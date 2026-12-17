@@ -92,13 +92,20 @@ _VM_REFERENCE_COMPATIBLE_WITH = loom_config_compatible_with([
     ]
 ]
 
-loom_test(
-    name = "bf16_columns_execution_test",
-    srcs = ["bf16_columns.loom"],
-    benchmark_smoke = False,
-    execution_profiles = [XDNA_PORTABLE_HARDWARE_PROFILE],
-    target_compatible_with = loom_config_compatible_with(["//loom/config/emit:aie4_elf"]),
-)
+[
+    loom_test(
+        name = name + "_execution_test",
+        srcs = [name + ".loom"],
+        benchmark_smoke = False,
+        execution_profiles = [XDNA_PORTABLE_HARDWARE_PROFILE],
+        target_compatible_with = loom_config_compatible_with(["//loom/config/emit:aie4_elf"]),
+    )
+    for name in [
+        "bf16_columns",
+        "row_normalization",
+        "streamed_offsets",
+    ]
+]
 
 loom_test(
     name = "matrix_columns_execution_test",

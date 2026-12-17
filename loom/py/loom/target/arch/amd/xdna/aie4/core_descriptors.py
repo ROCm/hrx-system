@@ -566,6 +566,15 @@ _OPERATIONS = (
             ("MAC", ("srca", "srcx", "srcy")),
         )
     ),
+    *(
+        Operation(
+            f"{name}.f",
+            f"{name.upper()}_nlf_{name}",
+            (Register("d0", "r"),),
+            (Register("s0", "r"),),
+        )
+        for name in ("inv", "invsqrt", "sqrt")
+    ),
     Operation("mac.r", "MAC", _R_RESULT, (Register("a0", "r"), *_R_SOURCES)),
     *(
         Operation(f"{form.lower()}.r", form, _R_RESULT, _R_SOURCES)
@@ -874,6 +883,63 @@ _OPERATIONS = (
             ("SUB", ("src0", "src1"), "Y_Y"),
             ("MUL", ("srcx", "srcy"), "Y_Y_Y"),
             ("MAC", ("srca", "srcx", "srcy"), "Y_Y_Y"),
+        )
+    ),
+    *(
+        Operation(
+            f"v{name}.f32{suffix}",
+            f"V{name.upper()}_f_v{name}_f32_{form}",
+            (Register("dst", "y"),),
+            (
+                *seed,
+                Register("srcx", left),
+                Register("srcy", right),
+                Register("c", "rv8"),
+            ),
+        )
+        for name, seed in (("mul", ()), ("mac", (Register("srca", "y"),)))
+        for suffix, form, left, right in (
+            (".r", "Y_R_Y", "y", "rs8"),
+            (".cm", "C_Y_Y_mCM_imm", "cm", "y"),
+            (".cm.r", "C_R_Y_mCM_imm", "cm", "rs8"),
+        )
+    ),
+    *(
+        Operation(
+            f"vmac.f32{suffix}.seed.r",
+            f"VMAC_f_vmac_f32_{form}",
+            (Register("dst", "y"),),
+            (
+                Register("srca", "rs8"),
+                Register("srcx", bank),
+                Register("srcy", "y"),
+                Register("c", "rv8"),
+            ),
+        )
+        for suffix, form, bank in (
+            ("", "Y_Y_R", "y"),
+            (".cm", "C_Y_R_mCM_imm", "cm"),
+        )
+    ),
+    *(
+        Operation(name, form, (Register("dst", bank),), (Register("src", "y"),))
+        for name, form, bank in (
+            ("vexp2.f32", "VEXP2_fp32", "y"),
+            ("vexp2.bf16", "VEXP2_bf16", "x"),
+            ("vtanh.bf16", "VTANH", "x"),
+        )
+    ),
+    *(
+        Operation(
+            f"vaddr.{element}{suffix}",
+            f"VADDR{kind}_add_red_{stem}{lane}",
+            (Register("dst", "r"),),
+            (Register("src", "y"), *seed),
+        )
+        for element, kind, lane in (("f32", "_f", "fp32"), ("i32", "", "int"))
+        for suffix, stem, seed in (
+            ("", "", ()),
+            (".r", "scalar_", (Register("scalar", "r"),)),
         )
     ),
     *(

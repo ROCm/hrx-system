@@ -1,0 +1,114 @@
+// All three workers stream an arithmetic progression from a static seed.
+// The two outer workers have wrapped to slot zero. The middle worker has
+// the same FIFO base and locks, but slot zero still holds the previous seed.
+func.def @progression(%seeds: channel<tile<1xi32>>, %results: channel<tile<1xi32>>) {
+  %read, %slot = channel.acquire %seeds : channel<tile<1xi32>> -> (read<tile<1xi32>>, view<1xi32>)
+  %seed = view.load %slot[0] : view<1xi32> -> i32
+  channel.release %read : read<tile<1xi32>>
+  %start = index.constant 0 : index
+  %step = index.constant 1 : index
+  %end = index.constant 7 : index
+  scf.for %i = [%start to %end step %step] {
+    %offset = index.cast %i : index to i32
+    %value = scalar.addi %seed, %offset : i32
+    %write, %payload = channel.reserve %results : channel<tile<1xi32>> -> (write<tile<1xi32>>, view<1xi32>)
+    view.store %value, %payload[0] : i32, view<1xi32>
+    channel.publish %write : write<tile<1xi32>>
+  }
+  func.return
+}
+
+pipeline.def @row(%id: index, %depth: index) run(%input: buffer, %output: buffer) {
+  %base = index.constant 2 : index
+  %row = index.add %id, %base : index
+  %memory = pipeline.memory<workgroup>[0, %row] : pool
+  %origin = index.constant 0 : offset
+  %bytes = index.constant 8 : offset
+  %seeds_storage = buffer.alloca<workgroup> pool(%memory) align(4) %bytes : buffer
+  %slots = buffer.view %seeds_storage[%origin] : buffer -> view<[%depth]x1xi32>
+  %seeds = channel.bind<fifo> %slots, %depth : view<[%depth]x1xi32>, index -> channel<tile<1xi32>>
+  %out_storage = buffer.alloca<workgroup> pool(%memory) align(4) %bytes : buffer
+  %ring = buffer.view %out_storage[%origin] : buffer -> view<2x1xi32>
+  %results = channel.bind<fifo> %ring, %base : view<2x1xi32>, index -> channel<tile<1xi32>>
+  %word = index.constant 4 : index
+  pipeline.strand workers([0, %row], [1, 1], [1, 1]) {
+    // Retire a previous seed before publishing the current one.
+    %previous = buffer.view %input[%origin] : buffer -> view<1xi32>
+    %old, %saved = channel.reserve %seeds : channel<tile<1xi32>> -> (write<tile<1xi32>>, view<1xi32>)
+    %preload = kernel.async.copy %previous to %saved {cache_scope = workgroup, cache_temporal = regular, direction = global_to_workgroup} : view<1xi32> to view<1xi32> -> kernel.async.token
+    %ready = kernel.async.group %preload : kernel.async.token -> kernel.async.group
+    kernel.async.wait %ready {newer_groups = 0} : kernel.async.group
+    channel.publish %old : write<tile<1xi32>>
+    %discard, %ignored = channel.acquire %seeds : channel<tile<1xi32>> -> (read<tile<1xi32>>, view<1xi32>)
+    channel.release %discard : read<tile<1xi32>>
+    %at = index.mul %id, %word : index
+    %offset = index.cast %at : index to offset
+    %source = buffer.view %input[%offset] : buffer -> view<1xi32>
+    %write, %slot = channel.reserve %seeds : channel<tile<1xi32>> -> (write<tile<1xi32>>, view<1xi32>)
+    %copy = kernel.async.copy %source to %slot {cache_scope = workgroup, cache_temporal = regular, direction = global_to_workgroup} : view<1xi32> to view<1xi32> -> kernel.async.token
+    %loads = kernel.async.group %copy : kernel.async.token -> kernel.async.group
+    kernel.async.wait %loads {newer_groups = 0} : kernel.async.group
+    channel.publish %write : write<tile<1xi32>>
+  }
+  pipeline.strand workers([0, %row], [1, 1], [1, 1]) {
+    func.call @progression(%seeds, %results) : (channel<tile<1xi32>>, channel<tile<1xi32>>)
+  }
+  pipeline.strand workers([0, %row], [1, 1], [1, 1]) {
+    %start = index.constant 0 : index
+    %step = index.constant 1 : index
+    %end = index.constant 7 : index
+    scf.for %i = [%start to %end step %step] {
+      %index = index.madd %id, %end, %i : index
+      %at = index.mul %index, %word : index
+      %offset = index.cast %at : index to offset
+      %target = buffer.view %output[%offset] : buffer -> view<1xi32>
+      %read, %slot = channel.acquire %results : channel<tile<1xi32>> -> (read<tile<1xi32>>, view<1xi32>)
+      %copy = kernel.async.copy %slot to %target {cache_scope = workgroup, cache_temporal = regular, direction = workgroup_to_global} : view<1xi32> to view<1xi32> -> kernel.async.token
+      %stores = kernel.async.group %copy : kernel.async.token -> kernel.async.group
+      kernel.async.wait %stores {newer_groups = 0} : kernel.async.group
+      channel.release %read : read<tile<1xi32>>
+    }
+  }
+}
+
+pipeline.def<kernel> public retain @expand() run(%input: buffer, %output: buffer) {
+  %x, %y = buffer.assume.noalias %input, %output : buffer, buffer
+  %src, %dst = buffer.assume.alignment %x, %y {minimum_alignment = 4} : buffer, buffer
+  %first = index.constant 0 : index
+  %single = index.constant 1 : index
+  %pair = index.constant 2 : index
+  pipeline.compose @row[%first, %single](%src, %dst) : [index, index](buffer, buffer)
+  pipeline.compose @row[%single, %pair](%src, %dst) : [index, index](buffer, buffer)
+  pipeline.compose @row[%pair, %single](%src, %dst) : [index, index](buffer, buffer)
+}
+
+func.def @reference(%input: buffer, %output: buffer) {
+  %origin = index.constant 0 : offset
+  %seeds = buffer.view %input[%origin] : buffer -> view<3xi32>
+  %values = buffer.view %output[%origin] : buffer -> view<3x7xi32>
+  %start = index.constant 0 : index
+  %step = index.constant 1 : index
+  %rows = index.constant 3 : index
+  %end = index.constant 7 : index
+  scf.for %r = [%start to %rows step %step] {
+    %seed = view.load %seeds[%r] : view<3xi32> -> i32
+    scf.for %i = [%start to %end step %step] {
+      %offset = index.cast %i : index to i32
+      %value = scalar.addi %seed, %offset : i32
+      view.store %value, %values[%r, %i] : i32, view<3x7xi32>
+    }
+  }
+  func.return
+}
+
+check.scenario @rotate {
+  check.requires<hal.target.family> {family = "amd.xdna.aie4"}
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %x = check.generate.iota offset(-21) step(21) : tensor<3xi32>
+    %y = check.generate.fill value(-1) : tensor<3x7xi32>
+    check.compare<@expand, @reference>(%x, %y) : (tensor<3xi32>, tensor<3x7xi32>) -> () {
+      check.expect.bitwise actual(%y) expected(%y) : tensor<3x7xi32>
+    }
+  }
+  check.return
+}

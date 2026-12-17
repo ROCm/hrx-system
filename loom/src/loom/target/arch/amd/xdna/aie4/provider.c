@@ -18,6 +18,8 @@
 
 enum loom_aie4_math_rule_e {
   LOOM_AIE4_MATH_RULE_F32_ARITHMETIC,
+  LOOM_AIE4_MATH_RULE_F32_ROOT,
+  LOOM_AIE4_MATH_RULE_F32_QUOTIENT,
   LOOM_AIE4_MATH_RULE_REMAINDER_U32,
   LOOM_AIE4_MATH_RULE_VECTOR_REMAINDER,
   LOOM_AIE4_MATH_RULE_INTEGRAL,
@@ -34,6 +36,9 @@ static const loom_target_math_policy_rule_span_t
         [LOOM_TARGET_MATH_OP_ADDF] = LOOM_AIE4_MATH_SPAN(F32_ARITHMETIC, 1),
         [LOOM_TARGET_MATH_OP_SUBF] = LOOM_AIE4_MATH_SPAN(F32_ARITHMETIC, 1),
         [LOOM_TARGET_MATH_OP_MULF] = LOOM_AIE4_MATH_SPAN(F32_ARITHMETIC, 1),
+        [LOOM_TARGET_MATH_OP_DIVF] = LOOM_AIE4_MATH_SPAN(F32_QUOTIENT, 1),
+        [LOOM_TARGET_MATH_OP_SQRTF] = LOOM_AIE4_MATH_SPAN(F32_ROOT, 1),
+        [LOOM_TARGET_MATH_OP_RSQRTF] = LOOM_AIE4_MATH_SPAN(F32_ROOT, 1),
         [LOOM_TARGET_MATH_OP_REMF] = LOOM_AIE4_MATH_SPAN(REMAINDER_U32, 2),
         [LOOM_TARGET_MATH_OP_CEILF] = LOOM_AIE4_MATH_SPAN(INTEGRAL, 1),
         [LOOM_TARGET_MATH_OP_FLOORF] = LOOM_AIE4_MATH_SPAN(INTEGRAL, 1),
@@ -50,6 +55,9 @@ static const loom_target_math_policy_rule_span_t
   _(SUPPORTED, supported, "math.op.supported")                 \
   _(F32_PACKET, f32_packet, "math.shape.aie4_f32_arithmetic")  \
   _(AFN, afn, "math.subnormal.afn")                            \
+  _(F32_SCALAR, f32_scalar, "math.shape.f32_scalar")           \
+  _(ROOT, root, "math.root.afn")                               \
+  _(QUOTIENT, quotient, "math.div.afn_arcp")                   \
   _(REMAINDER_U32, remainder_u32, "math.recipe.remainder_u32") \
   _(ROUND_INTEGRAL, round_integral, "math.recipe.round_integral")
 
@@ -116,6 +124,25 @@ static const loom_target_math_policy_rule_t kRules[] = {
          .element_constraint = LOOM_AIE4_MATH_F32_PACKET,
          .shape_constraint = LOOM_AIE4_MATH_F32_PACKET,
          .permission_constraint = LOOM_AIE4_MATH_AFN},
+    [LOOM_AIE4_MATH_RULE_F32_ROOT] =
+        {.match = {.element_types = LOOM_SCALAR_TYPE_SET_F32,
+                   .lane_domains = LOOM_TARGET_MATH_LANE_DOMAIN_SET_SCALAR,
+                   .shape = LOOM_TARGET_MATH_POLICY_SHAPE_ANY,
+                   .required_fastmath_flags =
+                       LOOM_TARGET_MATH_FASTMATH_FLAG_AFN},
+         .element_constraint = LOOM_AIE4_MATH_F32_SCALAR,
+         .shape_constraint = LOOM_AIE4_MATH_F32_SCALAR,
+         .permission_constraint = LOOM_AIE4_MATH_ROOT},
+    [LOOM_AIE4_MATH_RULE_F32_QUOTIENT] =
+        {.match = {.element_types = LOOM_SCALAR_TYPE_SET_F32,
+                   .lane_domains = LOOM_TARGET_MATH_LANE_DOMAIN_SET_SCALAR,
+                   .shape = LOOM_TARGET_MATH_POLICY_SHAPE_ANY,
+                   .required_fastmath_flags =
+                       LOOM_TARGET_MATH_FASTMATH_FLAG_AFN |
+                       LOOM_TARGET_MATH_FASTMATH_FLAG_ARCP},
+         .element_constraint = LOOM_AIE4_MATH_F32_SCALAR,
+         .shape_constraint = LOOM_AIE4_MATH_F32_SCALAR,
+         .permission_constraint = LOOM_AIE4_MATH_QUOTIENT},
     [LOOM_AIE4_MATH_RULE_REMAINDER_U32] =
         {.match = {.element_types = LOOM_SCALAR_TYPE_SET_FLOAT,
                    .lane_domains = LOOM_TARGET_MATH_LANE_DOMAIN_SET_SCALAR,

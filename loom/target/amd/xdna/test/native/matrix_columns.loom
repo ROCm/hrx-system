@@ -7,8 +7,8 @@ config.def @unsigned_weights = false : i1
 kernel.def @rows() {
   %unit = index.constant 1 : index
   kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%unit, %unit, %unit) : index
-} launch(%rows_arg: buffer, %weights_arg: buffer, %output_arg: buffer) {
-  %rows, %weights, %output = buffer.assume.noalias %rows_arg, %weights_arg, %output_arg : buffer, buffer, buffer
+} launch(%rows_arg: buffer, %weights_arg: buffer, %output_arg: buffer, %scales_arg: buffer, %rounded_arg: buffer) {
+  %rows, %weights, %output, %scales, %rounded = buffer.assume.noalias %rows_arg, %weights_arg, %output_arg, %scales_arg, %rounded_arg : buffer, buffer, buffer, buffer, buffer
   %nibbles = config.get @nibbles : i1
   %unsigned = config.get @unsigned_weights : i1
   %origin = index.constant 0 : offset
@@ -54,6 +54,17 @@ kernel.def @rows() {
     %next1 = vector.mma<saturate> %a1, %right, %clamp : vector<64xi8>, vector<4096xi8>, vector<64xi32>
     scf.yield %next0, %next1 : vector<64xi32>, vector<64xi32>
   }
+  // Scale both halves of the accumulator before the final BF16 rounding.
+  %source = buffer.view %scales[%origin] : buffer -> view<64xf32>
+  %target = buffer.view %rounded[%origin] : buffer -> view<64xbf16>
+  %scale = view.load %source[0] : view<64xf32> -> f32
+  %channels = vector.load %source[0] : view<64xf32> -> vector<64xf32>
+  %factor = vector.splat %scale : vector<64xf32>
+  %gain = vector.mulf<afn> %factor, %channels : vector<64xf32>
+  %wide = vector.sitofp %first : vector<64xi32> to vector<64xf32>
+  %product = vector.mulf<afn> %gain, %wide : vector<64xf32>
+  %narrow = vector.fptrunc %product : vector<64xf32> to vector<64xbf16>
+  vector.store %narrow, %target[0] : vector<64xbf16>, view<64xbf16>
   vector.store %first, %results[0, 0] : vector<64xi32>, view<2x64xi32>
   vector.store %second, %results[1, 0] : vector<64xi32>, view<2x64xi32>
   kernel.return
@@ -78,7 +89,7 @@ func.def inline @decode(%byte: i8, %unsigned: i1, %nibbles: i1) -> (i64, i64) {
   func.return %first, %second : i64, i64
 }
 
-func.def @reference(%rows: buffer, %weights: buffer, %output: buffer) {
+func.def @reference(%rows: buffer, %weights: buffer, %output: buffer, %scales: buffer, %rounded: buffer) {
   %nibbles = config.get @nibbles : i1
   %unsigned = config.get @unsigned_weights : i1
   %origin = index.constant 0 : offset
@@ -90,6 +101,9 @@ func.def @reference(%rows: buffer, %weights: buffer, %output: buffer) {
   %inputs = buffer.view %rows[%origin] : buffer -> view<3x2x64xi8>
   %panels = buffer.view %weights[%origin] : buffer -> view<3x64x64xi8>
   %results = buffer.view %output[%origin] : buffer -> view<2x64xi32>
+  %source = buffer.view %scales[%origin] : buffer -> view<64xf32>
+  %target = buffer.view %rounded[%origin] : buffer -> view<64xbf16>
+  %scale = view.load %source[0] : view<64xf32> -> f32
   %minimum = scalar.constant -2147483648 : i64
   %maximum = scalar.constant 2147483647 : i64
   %uniform = view.load %results[0, 0] : view<2x64xi32> -> i32
@@ -121,6 +135,13 @@ func.def @reference(%rows: buffer, %weights: buffer, %output: buffer) {
       }
       view.store %result, %results[%row, %col] : i32, view<2x64xi32>
     }
+    %first = view.load %results[0, %col] : view<2x64xi32> -> i32
+    %channel = view.load %source[%col] : view<64xf32> -> f32
+    %gain = scalar.mulf %scale, %channel : f32
+    %value = scalar.sitofp %first : i32 to f32
+    %scaled = scalar.mulf %gain, %value : f32
+    %narrow = scalar.fptrunc %scaled : f32 to bf16
+    view.store %narrow, %target[%col] : bf16, view<64xbf16>
   }
   func.return
 }
@@ -133,8 +154,11 @@ check.scenario @reuse_packed_columns {
     %weights = check.generate.random.uniform seed(%seed) range(-128 to 127) : tensor<12288xi8>
     // Start near overflow without saturating every unsigned column.
     %output = check.generate.iota offset(2147483647) step(-100000) : tensor<128xi32>
-    check.compare<@rows, @reference>(%rows, %weights, %output) : (tensor<384xi8>, tensor<12288xi8>, tensor<128xi32>) -> () {
+    %scales = check.generate.iota offset(-4.3000000000000002e-05) step(1.3e-06) : tensor<64xf32>
+    %rounded = check.generate.fill value(0.0) : tensor<64xbf16>
+    check.compare<@rows, @reference>(%rows, %weights, %output, %scales, %rounded) : (tensor<384xi8>, tensor<12288xi8>, tensor<128xi32>, tensor<64xf32>, tensor<64xbf16>) -> () {
       check.expect.bitwise actual(%output) expected(%output) : tensor<128xi32>
+      check.expect.bitwise actual(%rounded) expected(%rounded) : tensor<64xbf16>
     }
   }
   check.return

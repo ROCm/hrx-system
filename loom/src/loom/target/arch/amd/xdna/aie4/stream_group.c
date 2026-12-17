@@ -75,37 +75,6 @@ static uint32_t loom_aie4_place_inputs(loom_aie4_stream_t* streams,
   return direct;
 }
 
-// A core with only a run step has no static slot assignments. One distinct
-// stream per formal rules out other captures and aliased channels. For the
-// same function, first use then fixes which operand owns each pair of locks.
-// Only the local rings and locks enter the body. Each tile keeps its DMA plan.
-static bool loom_aie4_same_stream_program(const loom_aie4_progress_t* prior,
-                                          const loom_aie4_progress_t* added) {
-  const loom_aie4_stream_t* a = prior->streams;
-  const loom_aie4_stream_t* b = added->streams;
-  if (!a || a->owner->function.op != b->owner->function.op ||
-      prior->window != added->window || prior->count != 1 ||
-      added->count != 1) {
-    return false;
-  }
-  uint16_t argument_count;
-  loom_func_like_arg_ids(a->owner->function, &argument_count);
-  if (a->owner->binding_count != argument_count) {
-    return false;
-  }
-  uint32_t stream_count = 0;
-  for (; a && b; a = a->next, b = b->next, ++stream_count) {
-    if (a->capacity != b->capacity || a->free_lock != b->free_lock ||
-        a->storage->offset != b->storage->offset ||
-        a->storage->stride != b->storage->stride ||
-        a->storage->length != b->storage->length ||
-        loom_aie4_ingress(a) != loom_aie4_ingress(b)) {
-      return false;
-    }
-  }
-  return !a && !b && stream_count == argument_count;
-}
-
 static_assert(LOOM_AIE4_FIFO_LIMIT <= 64, "FIFO ordinals must fit a link mask");
 
 static bool loom_aie4_extend_multicast(const loom_xdna_array_family_t* family,
@@ -241,13 +210,8 @@ static bool loom_aie4_join_stream_group(const loom_xdna_array_family_t* family,
   loom_aie4_output_t candidates[LOOM_AIE4_SHIM_RECEIVERS + 1];
   uint32_t candidate_count = 0;
   uint8_t ordinal = 0;
-  iree_host_size_t program = added->program;
   for (const loom_aie4_action_t* run = first; run <= last; ++run) {
     loom_aie4_progress_t* worker = &workers[run->ordinal];
-    if (worker != added && program == added->program &&
-        loom_aie4_same_stream_program(worker, added)) {
-      program = worker->program;
-    }
     for (loom_aie4_stream_t* stream = worker->streams; stream;
          stream = stream->next, ++ordinal) {
       const bool leader = stream->peer == UINT8_MAX;
@@ -263,10 +227,10 @@ static bool loom_aie4_join_stream_group(const loom_xdna_array_family_t* family,
           // With one input or paired inputs, a faster producer can only
           // wait for a round whose input credits it has already returned.
           if (worker->paired_inputs || stream->owner->binding_count <= 2) {
-            candidates[candidate_count++] = (loom_aie4_output_t){
-                .stream = stream,
-                .program = worker == added ? program : worker->program,
-                .ordinal = ordinal};
+            candidates[candidate_count++] =
+                (loom_aie4_output_t){.stream = stream,
+                                     .program = worker->program,
+                                     .ordinal = ordinal};
           }
           if (stream->binding_policy == LOOM_AIE4_STREAM_EXCLUSIVE_OUTPUT &&
               stream->phase->transfers <= UINT32_MAX) {
@@ -323,7 +287,6 @@ static bool loom_aie4_join_stream_group(const loom_xdna_array_family_t* family,
     }
   }
   *used = next;
-  added->program = program;
   return true;
 }
 

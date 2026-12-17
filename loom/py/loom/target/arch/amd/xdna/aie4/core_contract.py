@@ -51,6 +51,7 @@ from loom.target.arch.amd.xdna.aie4.core_descriptors import (
 )
 from loom.target.arch.amd.xdna.aie4.core_lanes import (
     HALFWORD_UNZIP,
+    LaneProgram,
     lane_rules,
     packed_halves,
 )
@@ -595,6 +596,114 @@ def _part_transfers():
                     )
 
 
+def _floating_estimates():
+    result = ValueRef.result("result")
+    scalar_f32 = Guard.value_type("result", Scalar("f32"))
+    afn = Guard.instance_flags_has_all("fastmath", "afn")
+    for source, name in (
+        (scalar_math.scalar_sqrtf, "sqrt.f"),
+        (scalar_math.scalar_rsqrtf, "invsqrt.f"),
+    ):
+        op = _descriptor(name)
+        yield DescriptorRule(
+            source_op=source,
+            descriptor=op,
+            guards=(scalar_f32, afn),
+            emit=(register_op(op, result, ValueRef.operand("input")),),
+        )
+    inv = _descriptor("inv.f")
+    guards = (scalar_f32, afn, Guard.instance_flags_has_all("fastmath", "arcp"))
+    denominator = ValueRef.operand("rhs")
+    yield DescriptorRule(
+        source_op=scalar.scalar_divf,
+        descriptor=inv,
+        guards=(*guards, Guard.value_float_equals("lhs", 1.0)),
+        emit=(register_op(inv, result, denominator),),
+    )
+    reciprocal = ValueRef.temporary("reciprocal")
+    quotient = ValueRef.temporary("quotient")
+    yield DescriptorRule(
+        source_op=scalar.scalar_divf,
+        descriptor=inv,
+        guards=guards,
+        emit=(
+            register_op(inv, reciprocal, denominator),
+            register_op(
+                _descriptor("mul.f"),
+                quotient,
+                ValueRef.operand("lhs"),
+                reciprocal,
+                copy_operands=("srcx", "srcy"),
+            ),
+            EmitRegisterCopy(quotient, result),
+        ),
+    )
+
+
+def _sum_reductions():
+    # VADDR reads all 32 words, including any inactive lanes of a short
+    # packet. Floating addition uses a tree and can flush subnormals.
+    packet = dict(minimum_static_elements=32, maximum_static_elements=32)
+    result = ValueRef.result("result")
+    seed = ValueRef.operand("init")
+    for seeded in (False, True):
+        guards = (
+            Guard.enum_attr_equals("kind", "addf"),
+            Guard.value_type("input", Vector("f32", **packet)),
+            Guard.instance_flags_has_all("fastmath", "afn"),
+            Guard.instance_flags_has_all("fastmath", "reassoc"),
+        )
+        if not seeded:
+            guards += (
+                Guard.value_float_equals("init", 0.0),
+                Guard.instance_flags_has_all("fastmath", "nsz"),
+            )
+        op = _descriptor("vaddr.f32.r" if seeded else "vaddr.f32")
+        args = (seed,) if seeded else ()
+        yield DescriptorRule(
+            source_op=vector.vector_reduce,
+            descriptor=op,
+            guards=guards,
+            emit=(register_op(op, result, ValueRef.operand("input"), *args),),
+        )
+
+    # Integer VADDR saturates even with crSat and crVecSat both clear.
+    # Each unsigned halfword sum fits in 21 bits. Scalar MAC reconstructs
+    # their sum modulo 2^32, including all carries from the low half.
+    program = LaneProgram(_descriptor)
+    source = packed_halves("input", True, program.emits)
+    shift = program.literal("shift", "mov.s", 0)
+    ups = program.literal("ups", "mov.ups", 0)
+    sat = program.literal("sat", "mov.sat", 0)
+    sums = []
+    for part, mode in zip(("low", "high"), HALFWORD_UNZIP, strict=True):
+        select = program.literal(f"{part}_mode", "mov.rv8", mode)
+        half = program.op(part, "vshuffle.x", *source, select)
+        words = program.op(f"{part}_words", "vups.2x.unsigned", half, shift, ups, sat)
+        sums.append(program.op(f"{part}_sum", "vaddr.i32", words))
+    scale = program.literal("scale", "mov.r.long", 1 << 16)
+    low = program.op("seeded", "add.r", sums[0], seed)
+    program.op(result, "mac.r", low, sums[1], scale)
+    yield DescriptorRule(
+        source_op=vector.vector_reduce,
+        descriptor=_descriptor("vaddr.i32"),
+        guards=(
+            Guard.enum_attr_equals("kind", "addi"),
+            Guard.value_type("input", Vector("i32", **packet)),
+        ),
+        emit=tuple(program.emits),
+    )
+
+
+def _scalar_product_ports(fields):
+    # The multiplicands commute. FMA can instead take its seed from R.
+    *seed, lhs, rhs = fields
+    yield rhs, fields, ".r", "srcy"
+    yield lhs, (*seed, rhs, lhs), ".r", "srcy"
+    if seed:
+        yield seed[0], fields, ".seed.r", "srca"
+
+
 def _floating_arithmetic():
     # VADD/VSUB use the plain floating operation. VMUL/VMAC select two
     # signed F32 sources, a floating accumulator and the 32x32 data path.
@@ -626,22 +735,49 @@ def _floating_arithmetic():
                 EmitRegisterCopy(result, ValueRef.result("result")),
             ),
         )
-        op = _descriptor(f"v{name}.f32")
         control = ValueRef.temporary("control")
+        setup = constant(_descriptor("mov.rv8"), control, mode)
+        guards = (
+            Guard.value_type(
+                "result",
+                Vector("f32", minimum_static_elements=1, maximum_static_elements=32),
+            ),
+            permission,
+        )
+        if name in ("mul", "mac"):
+            for shared, ordered, suffix, port in _scalar_product_ports(fields):
+                op = _descriptor(f"v{name}.f32{suffix}")
+                sources = tuple(
+                    ValueRef.uniform_element_origin_operand(field)
+                    if field == shared
+                    else ValueRef.operand(field)
+                    for field in ordered
+                )
+                yield DescriptorRule(
+                    source_op=packet,
+                    descriptor=op,
+                    guards=(
+                        *guards,
+                        Guard.uniform_element_origin_type(shared, Scalar("f32")),
+                    ),
+                    emit=(
+                        setup,
+                        register_op(
+                            op,
+                            ValueRef.result("result"),
+                            *sources,
+                            control,
+                            copy_operands=(port,),
+                        ),
+                    ),
+                )
+        op = _descriptor(f"v{name}.f32")
         yield DescriptorRule(
             source_op=packet,
             descriptor=op,
-            guards=(
-                Guard.value_type(
-                    "result",
-                    Vector(
-                        "f32", minimum_static_elements=1, maximum_static_elements=32
-                    ),
-                ),
-                permission,
-            ),
+            guards=guards,
             emit=(
-                constant(_descriptor("mov.rv8"), control, mode),
+                setup,
                 register_op(op, ValueRef.result("result"), *args, control),
             ),
         )
@@ -766,6 +902,8 @@ AIE4_CORE_CONTRACT_FRAGMENT = ContractFragment(
         ),
         *_view_carriers(),
         *_floating_arithmetic(),
+        *_floating_estimates(),
+        *_sum_reductions(),
         *logic_rules(_descriptor),
         *shift_rules(_descriptor),
         *lane_rules(_descriptor, _PAYLOADS),
