@@ -11,6 +11,7 @@
 #include <string>
 
 #include "iree/base/internal/json.h"
+#include "loom/runtime/execution/workspace.h"
 #include "loom/runtime/telemetry/sample.h"
 #include "loom/runtime/testing/application.h"
 #include "loom/runtime/testing/native_allocator.h"
@@ -118,6 +119,47 @@ void SourceTextServiceTest::CompileWorkspaceVariant(
   if (out_source_path) {
     *out_source_path = path;
   }
+}
+
+iree_status_t SourceTextServiceTest::LoadWithDemand(
+    loom_runtime_device_t* device, loom_runtime_pool_t* pool,
+    const loom_serve_text_options_t& options, iree_allocator_t host_allocator,
+    loom_serve_text_model_t** out_model) {
+  *out_model = nullptr;
+  iree_notification_t notification;
+  iree_notification_initialize(&notification);
+  struct LoadWait {
+    // Registration exclusively advanced by this workspace owner.
+    loom_serve_text_load_t* load = nullptr;
+    // Terminal status joined with workspace progress.
+    iree_status_t status = iree_ok_status();
+    // Every accepted producer has retired before the model transfers.
+    bool complete = false;
+  } wait;
+  iree_status_t status = loom_serve_text_load_allocate(
+      device, pool, &options,
+      [](void* payload) {
+        iree_notification_post(static_cast<iree_notification_t*>(payload),
+                               IREE_ALL_WAITERS);
+      },
+      &notification, host_allocator, &wait.load);
+  if (iree_status_is_ok(status)) {
+    status = loom_runtime_workspace_await(
+        loom_runtime_pool_workspace(pool), &notification,
+        [](void* user_data) {
+          auto* wait = static_cast<LoadWait*>(user_data);
+          wait->status = loom_serve_text_load_advance(
+              wait->load, LOOM_SERVE_TEXT_LOAD_FLAG_DEMAND, &wait->complete);
+          return wait->complete || !iree_status_is_ok(wait->status);
+        },
+        &wait);
+    status = iree_status_join(status, wait.status);
+    EXPECT_TRUE(wait.complete);
+    *out_model = loom_serve_text_load_take_model(wait.load);
+    loom_serve_text_load_free(wait.load);
+  }
+  iree_notification_deinitialize(&notification);
+  return status;
 }
 
 void SourceTextServiceTest::CompleteResize(loom_serve_text_resize_t* resize) {

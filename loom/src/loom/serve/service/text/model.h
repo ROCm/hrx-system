@@ -465,9 +465,10 @@ iree_status_t loom_serve_text_load_allocate(
 enum loom_serve_text_load_flag_bits_e {
   // Irreversible cancellation stops new phases after accepted work returns.
   LOOM_SERVE_TEXT_LOAD_FLAG_CANCEL = 1u << 0,
-  // Current inference or explicit warmup allows prepared weights to activate
-  // on any owner turn while other preparation work remains pending. Ordinary
-  // registration stays cold; cancellation and failure prevent new activation.
+  // After permanent device storage admission, inference or explicit warmup
+  // can activate prepared weights on any owner turn, including during
+  // compilation, recording, or initialization. Ordinary registration stays
+  // cold. Cancellation and failure prevent new activation.
   LOOM_SERVE_TEXT_LOAD_FLAG_DEMAND = 1u << 1,
 };
 typedef uint32_t loom_serve_text_load_flags_t;

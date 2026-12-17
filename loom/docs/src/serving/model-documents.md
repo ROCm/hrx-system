@@ -396,12 +396,18 @@ page IDs can address at most `UINT32_MAX` pages. Physical admission, not the
 logical address range, decides whether competing live demand fits. Offloaded
 histories release resident page IDs and do not consume that address space.
 
-In an elastic pool, registration reserves backing for the model's persistent
-device buffers and the required initial ranges of sparse state together.
-Small buffers can share space in an existing slab. When another slab is
-needed, the whole native allocation must fit alongside work the pool has
-already admitted. A registration that cannot fit fails with
-`RESOURCE_EXHAUSTED`. Other models can keep serving.
+In an elastic pool, text model preparation checks the size of persistent
+device buffers and the required initial ranges of sparse state. If those
+bytes alone exceed the pool limit, preparation fails before opening the
+declared parameter files. The pool must also have room for the model's
+weights and the temporary workspace needed to load them alongside that
+persistent storage. Host storage and unused cache pages are excluded.
+
+Registration reserves the persistent buffers and initial ranges together
+before activating weights for a waiting request or an explicit warmup.
+Small buffers can share an existing slab. A new slab must fit in full
+alongside work the pool has already admitted. A registration that cannot
+fit fails with `RESOURCE_EXHAUSTED`. Other models can keep serving.
 
 Two-epoch continuation requires nonzero draft depth. A source can impose tighter
 shape limits or reject unsupported drafting modes. Endpoint capacities are
@@ -481,10 +487,12 @@ resulting pool must contain at most 4,294,967,295 physical pages, and each regio
 must fit its declared allocation. These representation limits do not guarantee
 that every page can be backed within the server's physical memory budget.
 
-Logical capacity is not eagerly committed physical storage under elastic
-backing. Sessions grow by blocks; admission reserves their requested completion
-high-water. Shared prefixes can reference the same resident blocks. Changing
-deployment capacities requires a new registration; they are not process flags.
+With elastic backing, request admission backs enough cache blocks for the
+prompt, the requested completion, and any speculative headroom. Shared
+prefixes can reference the same resident blocks. Active attention reads its
+history from the selected pool. An idle [named checkpoint](http-profiles.md#named-checkpoints)
+can move to host memory and must regain pool backing before reuse. Changing
+deployment capacities requires a new registration.
 
 The session maximum controls live ownership, not the number of sessions that
 can visit the deployment over its lifetime. Finished or cancelled requests

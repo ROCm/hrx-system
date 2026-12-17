@@ -18,12 +18,14 @@
 #include "loom/runtime/execution/execution.h"
 #include "loom/runtime/execution/workspace.h"
 #include "loom/runtime/host/host.h"
+#include "loom/runtime/parameter/residency.h"
 #include "loom/runtime/parameter/weights.h"
 #include "loom/runtime/program/jit.h"
 #include "loom/runtime/program/module.h"
 #include "loom/runtime/program/preparation.h"
 #include "loom/runtime/program/stage_set.h"
 #include "loom/runtime/program/tokenizer_load.h"
+#include "loom/runtime/storage/memory.h"
 #include "loom/serve/service/text/control.h"
 #include "loom/serve/service/text/epoch_plan.h"
 #include "loom/serve/service/text/epoch_upload.h"
@@ -41,9 +43,8 @@ typedef enum loom_serve_text_load_phase_e {
   TEXT_LOAD_COMPILE,
   TEXT_LOAD_BIND,
   TEXT_LOAD_WEIGHTS,
-  TEXT_LOAD_RESIDENCY,
-  TEXT_LOAD_RECORD,
   TEXT_LOAD_STORAGE,
+  TEXT_LOAD_RECORD,
   TEXT_LOAD_LINK,
   TEXT_LOAD_READY,
   TEXT_LOAD_COMPLETE,
@@ -165,9 +166,11 @@ static iree_status_t loom_serve_text_load_prepare(
   IREE_RETURN_IF_ERROR(loom_runtime_device_create_jit(
       model->device_owner, &options->sources, &options->kernel_sanitizer,
       &model->compilation, &model->jit));
+  const loom_runtime_memory_pool_t* memory =
+      loom_runtime_pool_memory(model->pool);
   IREE_RETURN_IF_ERROR(loom_serve_text_source_initialize(
-      model->jit, options, model->host_allocator, &model->source,
-      &model->state.storage));
+      model->jit, options, memory ? loom_runtime_memory_pool_limit(memory) : 0,
+      model->host_allocator, &model->source, &model->state.storage));
   model->state.cache.capacity = model->source.pool_capacity;
   model->state.checkpoints.capacity =
       (uint32_t)model->source.cache.checkpoint_capacity;
@@ -270,6 +273,37 @@ static iree_status_t loom_serve_text_load_bind(loom_serve_text_model_t* model) {
   return loom_runtime_residency_group_allocate(
       loom_runtime_pool_residency_cache(model->pool), model->parameters.count,
       model->parameters.plans, model->host_allocator, &model->parameter_group);
+}
+
+// Parameter preparation determines the staging requirement before storage
+// admission. Warmup follows placement so registration never waits for its
+// own parameter pin to retire.
+static iree_status_t loom_serve_text_load_storage(
+    loom_serve_text_load_t* load) {
+  loom_serve_text_model_t* model = load->model;
+  IREE_RETURN_IF_ERROR(loom_runtime_residency_allocate(
+      loom_runtime_pool_residency_cache(model->pool), model->execution, 1,
+      &model->parameter_group, model->host_allocator, &model->residency));
+  const loom_runtime_memory_pool_t* memory =
+      loom_runtime_pool_memory(model->pool);
+  if (memory) {
+    // Even an idle registration must allow cold activation while its
+    // permanent device storage is live. Each part already fits on its own.
+    const uint64_t limit = loom_runtime_memory_pool_limit(memory);
+    const uint64_t activation =
+        loom_runtime_residency_activation_footprint(model->residency);
+    if (model->source.initial_device_bytes > limit - activation) {
+      return iree_make_status(
+          IREE_STATUS_RESOURCE_EXHAUSTED,
+          "permanent model storage (at least %" PRIu64
+          " bytes) and parameter activation (%" PRIu64
+          " bytes) exceed the serving memory limit of %" PRIu64 " bytes",
+          model->source.initial_device_bytes, activation, limit);
+    }
+  }
+  return loom_serve_text_state_allocate(
+      &model->state, model->device_owner, model->pool, model->execution,
+      model->source.preparation, &load->acquisition);
 }
 
 static iree_status_t loom_serve_text_load_activate(
@@ -491,19 +525,7 @@ iree_status_t loom_serve_text_load_advance(loom_serve_text_load_t* load,
   if (iree_status_is_ok(status) && load->cancelled) {
     status = iree_make_status(IREE_STATUS_CANCELLED, "model load cancelled");
   }
-  // Demand can arrive after parameter preparation, including while recording
-  // or initialization owns a foreground callback. Warmup has independent
-  // execution ownership; accepted preparation still joins before retirement.
-  if (iree_status_is_ok(status) && load->phase != TEXT_LOAD_COMPLETE) {
-    status = loom_serve_text_load_activate(load, flags);
-  }
-  if (pending) {
-    load->terminal_status = status;
-    return iree_ok_status();
-  }
   if (load->acquisition) {
-    // Admission can need the staging credit held by our own warmup.
-    loom_serve_text_warmup_poll(load->model->warmup);
     const bool cancel = !iree_status_is_ok(status);
     status = iree_status_join(status, loom_runtime_storage_acquisition_advance(
                                           &load->acquisition, cancel));
@@ -511,6 +533,15 @@ iree_status_t loom_serve_text_load_advance(loom_serve_text_load_t* load,
       load->terminal_status = status;
       return iree_ok_status();
     }
+  }
+  // After placement, demand can arrive on any owner turn, including while
+  // recording or initialization still owns a foreground callback.
+  if (iree_status_is_ok(status) && load->phase != TEXT_LOAD_COMPLETE) {
+    status = loom_serve_text_load_activate(load, flags);
+  }
+  if (pending) {
+    load->terminal_status = status;
+    return iree_ok_status();
   }
   loom_serve_text_model_t* model = load->model;
   loom_runtime_host_t* host = loom_runtime_device_host(model->device_owner);
@@ -561,18 +592,16 @@ iree_status_t loom_serve_text_load_advance(loom_serve_text_load_t* load,
         load->phase = TEXT_LOAD_WEIGHTS;
         break;
       case TEXT_LOAD_WEIGHTS:
-        load->phase = TEXT_LOAD_RESIDENCY;
+        load->phase = TEXT_LOAD_STORAGE;
         loom_serve_text_load_prepare_weights(load);
         submitted = true;
         break;
-      case TEXT_LOAD_RESIDENCY:
-        // Source preparation defines captured-input lane storage. Register
-        // the complete cold working set before optional activation, while
-        // device compilation and tokenization can still be running.
-        status = loom_runtime_residency_allocate(
-            loom_runtime_pool_residency_cache(model->pool), model->execution, 1,
-            &model->parameter_group, model->host_allocator, &model->residency);
-        if (iree_status_is_ok(status)) {
+      case TEXT_LOAD_STORAGE:
+        // Placement is independent of compilation and tokenization. If it
+        // completes inline, warmup can start on this same owner turn.
+        status = loom_serve_text_load_storage(load);
+        submitted = load->acquisition != NULL;
+        if (iree_status_is_ok(status) && !submitted) {
           status = loom_serve_text_load_activate(load, flags);
         }
         load->phase = TEXT_LOAD_RECORD;
@@ -581,7 +610,7 @@ iree_status_t loom_serve_text_load_advance(loom_serve_text_load_t* load,
         if (stages_compiling) {
           return iree_ok_status();
         }
-        load->phase = TEXT_LOAD_STORAGE;
+        load->phase = TEXT_LOAD_LINK;
         iree_slim_mutex_lock(&load->event.mutex);
         load->event.pending = 1;
         iree_slim_mutex_unlock(&load->event.mutex);
@@ -593,7 +622,7 @@ iree_status_t loom_serve_text_load_advance(loom_serve_text_load_t* load,
             load, load->host_allocator);
         submitted = iree_status_is_ok(status);
         break;
-      case TEXT_LOAD_STORAGE:
+      case TEXT_LOAD_LINK:
         if (control_compiling) {
           return iree_ok_status();
         }
@@ -605,15 +634,9 @@ iree_status_t loom_serve_text_load_advance(loom_serve_text_load_t* load,
             model->source.mode == LOOM_SERVE_TEXT_MODE_GENERATE) {
           status = loom_serve_text_source_resolve_tokenizer(&model->source);
         }
-        if (iree_status_is_ok(status)) {
-          status = loom_serve_text_state_allocate(
-              &model->state, model->device_owner, model->pool, model->execution,
-              model->source.preparation, &load->acquisition);
-          submitted = load->acquisition != NULL;
-          load->phase = TEXT_LOAD_LINK;
+        if (!iree_status_is_ok(status)) {
+          break;
         }
-        break;
-      case TEXT_LOAD_LINK:
         iree_slim_mutex_lock(&load->event.mutex);
         load->event.pending = 1;
         iree_slim_mutex_unlock(&load->event.mutex);
@@ -647,8 +670,6 @@ iree_status_t loom_serve_text_load_advance(loom_serve_text_load_t* load,
       load->terminal_status = status;
       return iree_ok_status();
     }
-  }
-  if (!submitted) {
     loom_serve_text_warmup_poll(model->warmup);
     if (iree_status_is_ok(status)) {
       status = loom_serve_text_warmup_status(model->warmup);

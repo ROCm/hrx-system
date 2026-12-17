@@ -169,6 +169,7 @@ loom_cc_library(
         ":lifecycle",
         "//loom/binding/c:loomc",
         "//loom/src/loom/runtime/device",
+        "//loom/src/loom/runtime/execution:workspace",
         "//loom/src/loom/runtime/host",
         "//loom/src/loom/runtime/program:variant_pool",
         "//loom/src/loom/runtime/telemetry:sample",

@@ -67,19 +67,30 @@ class SourceStorageTest : public SourceTextServiceTest,
     options.sources.control = iree_make_cstring_view(control.c_str());
     options.sources.count = providers.size();
     options.sources.values = providers.data();
-    IREE_ASSERT_STATUS_IS(expected, loom_serve_text_model_allocate(
-                                        device_, storage_owner_, &options,
-                                        host_allocator_, &model_));
+    IREE_ASSERT_STATUS_IS(expected,
+                          LoadWithDemand(device_, storage_owner_, options,
+                                         host_allocator_, &model_));
+    ASSERT_NE(model_, nullptr);
+  }
+
+  void ReleaseRefusedModel() {
+    EXPECT_EQ(loom_serve_text_model_parameter_activity(model_).activations, 0u);
+    EXPECT_TRUE(loom_serve_text_model_is_retired(model_));
+    IREE_ASSERT_OK(loom_serve_text_model_free_retired(model_));
+    model_ = nullptr;
+    EXPECT_EQ(loom_runtime_pool_statistics(storage_owner_).retained.peak_bytes,
+              0u);
+    EXPECT_FALSE(loom_runtime_pool_is_in_use(storage_owner_));
   }
 };
 
 TEST_P(SourceStorageTest, DeclaredAndProtocolRootsShareOneAdmission) {
-  constexpr uint64_t kPage = 2 * 1024 * 1024;
+  constexpr uint64_t kSlabBytes = 2 * 1024 * 1024;
   const loom_runtime_pool_options_t options = {
       .elastic = true,
-      .weight_slab_size = kPage,
-      .state_slab_size = kPage,
-      .memory_limit = 4 * kPage,
+      .weight_slab_size = kSlabBytes,
+      .state_slab_size = kSlabBytes,
+      .memory_limit = 3 * kSlabBytes + kSlabBytes / 2,
   };
   const std::string name =
       "storage" + std::to_string(loom_runtime_device_group_pool_count(group_));
@@ -87,14 +98,43 @@ TEST_P(SourceStorageTest, DeclaredAndProtocolRootsShareOneAdmission) {
       group_, {iree_make_cstring_view(name.c_str()), 1}, &options,
       &storage_owner_));
 
-  // This declaration alone consumes the whole limit. Neither it nor the
-  // smaller adapter roots should acquire any backing before refusal.
+  // The declaration fills the pool by itself. Accounting for the protocol
+  // roots must rule it out before even opening the checkpoint.
   ASSERT_NO_FATAL_FAILURE(
       Prepare(false, options.memory_limit, IREE_STATUS_RESOURCE_EXHAUSTED));
-  EXPECT_EQ(model_, nullptr);
-  EXPECT_EQ(loom_runtime_pool_statistics(storage_owner_).retained.peak_bytes,
-            0u);
-  EXPECT_FALSE(loom_runtime_pool_is_in_use(storage_owner_));
+  EXPECT_EQ(model_->source.parameter_sources, nullptr);
+  EXPECT_EQ(loom_serve_text_model_weight_statistics(model_).reserved_bytes, 0u);
+  // The fixture's row arena is sparse. The smaller declared output belongs
+  // to this budget only in the device variant.
+  uint64_t other_bytes = GetParam() ? 0 : 64;
+  for (const auto& root : model_->state.storage.allocations) {
+    if (!root.cache) {
+      other_bytes += root.length;
+    }
+  }
+  EXPECT_EQ(model_->source.initial_device_bytes,
+            options.memory_limit + other_bytes);
+  ASSERT_NO_FATAL_FAILURE(ReleaseRefusedModel());
+
+  // Storage now fits exactly. Even the tiny bias cannot activate alongside
+  // it, so the joint check must reject before backing either one.
+  ASSERT_NO_FATAL_FAILURE(Prepare(false, options.memory_limit - other_bytes,
+                                  IREE_STATUS_RESOURCE_EXHAUSTED));
+  EXPECT_EQ(model_->source.initial_device_bytes, options.memory_limit);
+  EXPECT_GT(loom_serve_text_model_weight_statistics(model_).reserved_bytes, 0u);
+  ASSERT_NO_FATAL_FAILURE(ReleaseRefusedModel());
+
+  // Both logical footprints fit. Three whole slabs for the declaration
+  // leave insufficient physical capacity for a fourth to back the small
+  // roots. Demand must not pin weights while this placement is pending.
+  ASSERT_NO_FATAL_FAILURE(
+      Prepare(false, 3 * kSlabBytes, IREE_STATUS_RESOURCE_EXHAUSTED));
+  ASSERT_NE(model_->residency, nullptr);
+  EXPECT_LT(model_->source.initial_device_bytes +
+                loom_runtime_residency_activation_footprint(model_->residency),
+            options.memory_limit);
+  ASSERT_NO_FATAL_FAILURE(ReleaseRefusedModel());
+
   ASSERT_NO_FATAL_FAILURE(Prepare(false));
   const int32_t token = Oracle::Id('a');
   auto* row = loom_serve_text_model_row(model_, 0);

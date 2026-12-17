@@ -311,45 +311,17 @@ TEST_F(SourceTextServiceTest,
       group, {.name = IREE_SV("reclamation"), .device_mask = 1}, &pool_options,
       &pool));
   auto* device = loom_runtime_device_group_at(group, 0);
-  iree_notification_t notification;
-  iree_notification_initialize(&notification);
-  const auto wake = [](void* payload) {
-    iree_notification_post(static_cast<iree_notification_t*>(payload),
-                           IREE_ALL_WAITERS);
-  };
   const auto options = ModelOptions();
   for (const bool reject : {true, false}) {
     SCOPED_TRACE(reject);
     state.reject = reject;
     const auto trim_count = state.calls;
-    loom_serve_text_load_t* load = nullptr;
-    IREE_ASSERT_OK(loom_serve_text_load_allocate(
-        device, pool, &options, wake, &notification, allocator, &load));
-    struct LoadWait {
-      // Borrowed load advanced by this pool's exclusive outer owner.
-      loom_serve_text_load_t* load;
-      // Owned load result joined with physical allocation progress.
-      iree_status_t status = iree_ok_status();
-      // Terminal preparation and accepted consumer retirement have completed.
-      bool complete = false;
-    } wait{load};
-    iree_status_t status = loom_runtime_workspace_await(
-        loom_runtime_pool_workspace(pool), &notification,
-        [](void* user_data) {
-          auto* wait = static_cast<LoadWait*>(user_data);
-          wait->status = loom_serve_text_load_advance(
-              wait->load, LOOM_SERVE_TEXT_LOAD_FLAG_DEMAND, &wait->complete);
-          return wait->complete || !iree_status_is_ok(wait->status);
-        },
-        &wait);
-    status = iree_status_join(status, wait.status);
-    EXPECT_TRUE(wait.complete);
+    loom_serve_text_model_t* model = nullptr;
+    IREE_ASSERT_OK(LoadWithDemand(device, pool, options, allocator, &model));
     EXPECT_EQ(state.calls, trim_count);
-    auto* model = loom_serve_text_load_take_model(load);
-    loom_serve_text_load_free(load);
     EXPECT_EQ(loom_serve_text_model_parameter_activity(model).activations, 1u);
-    IREE_ASSERT_OK(status);
-    status = loom_runtime_host_trim_compiler_idle(host, 0, iree_time_now());
+    iree_status_t status =
+        loom_runtime_host_trim_compiler_idle(host, 0, iree_time_now());
     if (reject) {
       IREE_EXPECT_STATUS_IS(IREE_STATUS_UNAVAILABLE, status);
     } else {
@@ -371,7 +343,6 @@ TEST_F(SourceTextServiceTest,
     // Idle backing belongs to the shared pool; no model consumer may remain.
     EXPECT_FALSE(loom_runtime_pool_is_in_use(pool));
   }
-  iree_notification_deinitialize(&notification);
 }
 
 TEST_F(SourceTextServiceTest,
@@ -618,7 +589,7 @@ TEST_F(SourceTextServiceTest, FailedLinkRetiresAcceptedInitialization) {
     const auto offset = source.find("import(\"runner\")");
     ASSERT_NE(offset, std::string::npos);
     source.replace(offset, std::string("import(\"runner\")").size(),
-                   "import(\"missing\")");
+                   "import(\"missing_runner\")");
     std::ofstream output(package + "/control.loom");
     output << source;
     ASSERT_TRUE(output.good());
@@ -630,37 +601,20 @@ TEST_F(SourceTextServiceTest, FailedLinkRetiresAcceptedInitialization) {
   const auto before = loom_runtime_pool_statistics(storage_owner_);
   auto options = ModelOptions();
   options.sources.base_directory = iree_make_cstring_view(package.c_str());
+  loom_serve_text_model_t* partial = nullptr;
+  iree_status_t status = LoadWithDemand(device_, storage_owner_, options,
+                                        host_allocator_, &partial);
+  EXPECT_NE(iree::Status::ToString(status).find("missing_runner"),
+            std::string::npos);
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_NOT_FOUND, status);
+  ASSERT_NE(partial, nullptr);
+  EXPECT_EQ(loom_serve_text_model_parameter_activity(partial).activations, 1u);
   iree_notification_t notification;
   iree_notification_initialize(&notification);
   const auto wake = [](void* payload) {
     iree_notification_post(static_cast<iree_notification_t*>(payload),
                            IREE_ALL_WAITERS);
   };
-  loom_serve_text_load_t* load = nullptr;
-  IREE_ASSERT_OK(loom_serve_text_load_allocate(device_, storage_owner_,
-                                               &options, wake, &notification,
-                                               host_allocator_, &load));
-  bool complete = false;
-  iree_status_t status = iree_ok_status();
-  while (!complete) {
-    const auto ticket = iree_notification_prepare_wait(&notification);
-    status = loom_serve_text_load_advance(
-        load, LOOM_SERVE_TEXT_LOAD_FLAG_DEMAND, &complete);
-    if (complete) {
-      iree_notification_cancel_wait(&notification);
-    } else {
-      IREE_ASSERT_OK(status);
-      iree_notification_commit_wait(&notification, ticket, IREE_DURATION_ZERO,
-                                    IREE_TIME_INFINITE_FUTURE);
-    }
-  }
-  EXPECT_NE(
-      iree::Status::ToString(status).find("requires missing module 'missing'"),
-      std::string::npos);
-  IREE_EXPECT_STATUS_IS(IREE_STATUS_NOT_FOUND, status);
-  auto* partial = loom_serve_text_load_take_model(load);
-  EXPECT_EQ(loom_serve_text_model_parameter_activity(partial).activations, 1u);
-  loom_serve_text_load_free(load);
   loom_serve_text_model_retire(partial, wake, &notification);
   EXPECT_TRUE(iree_notification_await(
       &notification,
@@ -695,40 +649,17 @@ TEST_F(SourceTextServiceTest, MissingCheckpointFailsBeforeParameterPlacement) {
   const auto missing = iree::testing::MakeTempFilePath("missing_checkpoint");
   ASSERT_FALSE(std::filesystem::exists(missing));
   options.weights_path = iree_make_cstring_view(missing.c_str());
-  iree_notification_t notification;
-  iree_notification_initialize(&notification);
-  loom_serve_text_load_t* load = nullptr;
-  IREE_ASSERT_OK(loom_serve_text_load_allocate(
-      device_, storage_owner_, &options,
-      [](void* payload) {
-        iree_notification_post(static_cast<iree_notification_t*>(payload),
-                               IREE_ALL_WAITERS);
-      },
-      &notification, host_allocator_, &load));
-  bool complete = false;
-  iree_status_t status = iree_ok_status();
-  while (!complete) {
-    const auto ticket = iree_notification_prepare_wait(&notification);
-    status = loom_serve_text_load_advance(
-        load, LOOM_SERVE_TEXT_LOAD_FLAG_DEMAND, &complete);
-    if (complete) {
-      iree_notification_cancel_wait(&notification);
-    } else {
-      IREE_ASSERT_OK(status);
-      iree_notification_commit_wait(&notification, ticket, IREE_DURATION_ZERO,
-                                    IREE_TIME_INFINITE_FUTURE);
-    }
-  }
-  IREE_EXPECT_STATUS_IS(IREE_STATUS_NOT_FOUND, status);
-  auto* partial = loom_serve_text_load_take_model(load);
+  loom_serve_text_model_t* partial = nullptr;
+  IREE_ASSERT_STATUS_IS(IREE_STATUS_NOT_FOUND,
+                        LoadWithDemand(device_, storage_owner_, options,
+                                       host_allocator_, &partial));
+  ASSERT_NE(partial, nullptr);
   const auto parameters = loom_serve_text_model_weight_statistics(partial);
   EXPECT_EQ(parameters.reserved_bytes, 0u);
   EXPECT_EQ(parameters.committed_bytes, 0u);
   EXPECT_EQ(loom_serve_text_model_parameter_activity(partial).activations, 0u);
-  loom_serve_text_load_free(load);
   EXPECT_TRUE(loom_serve_text_model_is_retired(partial));
   IREE_ASSERT_OK(loom_serve_text_model_free_retired(partial));
-  iree_notification_deinitialize(&notification);
   if (pool) {
     IREE_ASSERT_OK(loom_runtime_memory_pool_await(pool));
   }

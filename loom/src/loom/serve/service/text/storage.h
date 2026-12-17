@@ -88,6 +88,17 @@ typedef struct loom_serve_text_storage_t {
   iree_host_size_t region_count;
 } loom_serve_text_storage_t;
 
+// Useful device bytes that must be backed at elastic registration. Private
+// row slots (root 1) and cache planes are backed by request admission.
+static inline iree_device_size_t loom_serve_text_storage_initial_bytes(
+    const loom_serve_text_storage_t* storage, iree_host_size_t index) {
+  const loom_serve_text_allocation_t* root = &storage->allocations[index];
+  if (!root->cache) {
+    return root->length;
+  }
+  return index == 1 ? 0 : root->clear_length;
+}
+
 // Moves bootstrap results into storage and validates the external model
 // records. Origin payload contents and record widths are source-owned; native
 // code only uploads them before the separate page-map extent. Pool capacity
