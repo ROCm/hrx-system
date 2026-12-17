@@ -288,10 +288,7 @@ class QueueTest : public MemoryBackendTest,
           .initialize = iree_hal_amd_gpu_aql_signal_storage_initialize,
       };
     }
-    iree_hal_queue_params_t params;
-    iree_hal_queue_params_initialize(&params);
-    IREE_ASSERT_OK(iree_hal_amd_gpu_sdma_queue_create(
-        families_[0], &context_, &options_, &params, allocator_, queue_.out()));
+    IREE_ASSERT_OK(CreateQueue());
     IREE_ASSERT_OK(
         CreatePool(IREE_HAL_BUFFER_USAGE_TRANSFER,
                    UINT64_C(1) << IREE_HAL_BUFFER_INTERFACE_DEVICE_ADDRESS,
@@ -342,6 +339,13 @@ class QueueTest : public MemoryBackendTest,
 
   const iree_hal_amd_gpu_queue_lifecycle_t& lifecycle() {
     return iree_hal_amd_gpu_sdma_queue_lifecycle;
+  }
+
+  iree_status_t CreateQueue() {
+    iree_hal_queue_params_t params;
+    iree_hal_queue_params_initialize(&params);
+    return iree_hal_amd_gpu_sdma_queue_create(
+        families_[0], &context_, &options_, &params, allocator_, queue_.out());
   }
 
   Ref<iree_hal_semaphore_t> Semaphore(bool native = false) {
@@ -541,6 +545,21 @@ class QueueTest : public MemoryBackendTest,
     ~AcquisitionGate() { resume->release(); }
   };
 };
+
+TEST_P(QueueTest, StagingAllocationFailureRollsBackCreation) {
+  // Keep the signal cache so the next native allocation is for staging.
+  ASSERT_EQ(lifecycle().shutdown(queue_), AMDF_STATUS_OK);
+  queue_.reset();
+
+  native_.create_failure =
+      amdf_make_api_status(AMDF_STATUS_CODE_RESOURCE_EXHAUSTED);
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_RESOURCE_EXHAUSTED, CreateQueue());
+  ASSERT_FALSE(queue_);
+
+  native_.create_failure = AMDF_STATUS_OK;
+  IREE_ASSERT_OK(CreateQueue());
+  EXPECT_TRUE(queue_);
+}
 
 TEST_P(QueueTest, HostTransferWrapsNativeSlotsAndRetainsBorrowedBytes) {
   std::vector<uint8_t> source(20003), target(source.size(), 0);

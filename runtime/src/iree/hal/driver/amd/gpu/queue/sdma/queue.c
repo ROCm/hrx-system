@@ -434,8 +434,10 @@ static amdf_status_t iree_hal_amd_gpu_sdma_queue_shutdown(
     return status;
   }
   queue->native = NULL;
-  iree_hal_amd_gpu_byte_storage_free(queue->context, queue->staging);
-  queue->staging = NULL;
+  if (queue->staging) {
+    iree_hal_amd_gpu_byte_storage_free(queue->context, queue->staging);
+    queue->staging = NULL;
+  }
   return AMDF_STATUS_OK;
 }
 
