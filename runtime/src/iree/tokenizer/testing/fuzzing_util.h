@@ -34,7 +34,7 @@ extern "C" {
 // or a file named for its tiktoken encoding (e.g., r50k_base.tiktoken).
 //
 // With no file specified, the built-in pipeline uses
-// - 256 one-byte spellings (IDs 0-255) and 8 longer spellings (IDs 256-263)
+// - 256 one-byte spellings, longer strings, and two ByteLevel fragments
 // - UNK=0, BOS=1 and EOS=2
 // - Whitespace segmentation and BPE with FUSE_UNK and no merges
 // - BOS/EOS templates for single sequences and pairs

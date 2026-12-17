@@ -352,6 +352,7 @@ iree_runtime_cc_fuzz(
         ":tokenizer",
         "//runtime/src/iree/base",
         "//runtime/src/iree/tokenizer/testing:fuzzing_util",
+        "//runtime/src/iree/tokenizer/vocab",
     ],
 )
 

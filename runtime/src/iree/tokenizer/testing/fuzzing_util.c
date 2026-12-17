@@ -44,9 +44,23 @@ iree_status_t iree_tokenizer_fuzz_feed(iree_tokenizer_encode_state_t* state,
 
 static iree_status_t iree_tokenizer_fuzz_populate_builder(
     iree_tokenizer_builder_t* builder) {
+  static const char* const extra_tokens[] = {
+      "hello",
+      "world",
+      "the ",
+      " and ",
+      "\n\n",
+      "  ",
+      "...",
+      "!!!",
+      // ByteLevel E2 97 and 80 6F form ◀o across two IDs.
+      "âĹ",
+      "Ģo",
+  };
   iree_tokenizer_vocab_builder_t* vocab_builder = NULL;
   IREE_RETURN_IF_ERROR(iree_tokenizer_vocab_builder_allocate(
-      /*capacity_hint=*/264, iree_allocator_system(), &vocab_builder));
+      /*capacity_hint=*/256 + IREE_ARRAYSIZE(extra_tokens),
+      iree_allocator_system(), &vocab_builder));
 
   // IDs 0-255 represent bytes. The remaining tokens exercise longer lookups.
   iree_status_t status = iree_ok_status();
@@ -56,9 +70,6 @@ static iree_status_t iree_tokenizer_fuzz_populate_builder(
         vocab_builder, iree_make_string_view(&c, 1), 0.0f,
         IREE_TOKENIZER_TOKEN_ATTR_NONE);
   }
-  static const char* const extra_tokens[] = {
-      "hello", "world", "the ", " and ", "\n\n", "  ", "...", "!!!",
-  };
   for (size_t i = 0;
        i < IREE_ARRAYSIZE(extra_tokens) && iree_status_is_ok(status); ++i) {
     status = iree_tokenizer_vocab_builder_add_token(

@@ -877,6 +877,16 @@ an 8-byte starting ring, one-byte input chunks, and zero then one
 output slot. The final count excludes mutations rejected as invalid
 UTF-8. The other integration targets also exercise malformed input.
 
+The [decode target](tokenizer_decode_fuzz.cc) compares every streamed byte
+against the one-shot decode of independently supplied IDs, with special
+tokens both visible and hidden. Its input is a list of little-endian
+32-bit IDs. An optional trailing byte selects the chunk size (upper five
+bits plus one) and output space (lower three bits plus one). A second byte
+can enable empty feeds and zero initial output space (bit 0, on by default)
+or reduce each unsigned word modulo the vocabulary capacity (bit 1, off
+by default). With the built-in vocabulary, IDs 264 and 265 form `◀o`.
+Three bytes of output space split that text in the middle of the second ID.
+
 The launcher stores the corpus and crash artifacts under the user's cache
 directory or `IREE_FUZZ_CACHE`. Keep the model digest, environment, and
 build revision with an artifact. With the same settings, replay and
