@@ -619,9 +619,11 @@ iree_status_t iree_tokenizer_vocab_builder_ensure_token(
                                                        attrs)) {
     return iree_ok_status();
   }
-  // Token doesn't exist - insert it.
-  return iree_tokenizer_vocab_builder_add_token_with_id(builder, token_id, text,
-                                                        score, attrs);
+  // An added spelling is always available for decoding. Only existing
+  // entries belong to the original model's vocabulary.
+  return iree_tokenizer_vocab_builder_add_token_with_id(
+      builder, token_id, text, score,
+      attrs | IREE_TOKENIZER_TOKEN_ATTR_ADDED_ONLY);
 }
 
 iree_status_t iree_tokenizer_vocab_builder_seal_tokens(
@@ -680,6 +682,17 @@ int32_t iree_tokenizer_vocab_builder_lookup(
   IREE_ASSERT_ARGUMENT(builder);
   IREE_ASSERT(builder->lookup_hash);
   return iree_tokenizer_vocab_hash_lookup(builder->lookup_hash, text);
+}
+
+int32_t iree_tokenizer_vocab_builder_lookup_model_token(
+    const iree_tokenizer_vocab_builder_t* builder, iree_string_view_t text) {
+  int32_t id = iree_tokenizer_vocab_builder_lookup(builder, text);
+  if (id < 0 || iree_any_bit_set(builder->tokens[id].attributes,
+                                 IREE_TOKENIZER_TOKEN_ATTR_ADDED_ONLY |
+                                     IREE_TOKENIZER_TOKEN_ATTR_UNUSED)) {
+    return -1;
+  }
+  return id;
 }
 
 iree_status_t iree_tokenizer_vocab_builder_add_merge(

@@ -95,11 +95,9 @@ iree_status_t iree_tokenizer_vocab_builder_add_token_attrs(
     iree_tokenizer_vocab_builder_t* builder, int32_t token_id,
     iree_tokenizer_token_attr_t attrs);
 
-// Ensures a token exists with the given ID and attributes.
-//
-// This is an "upsert" operation:
-// - If the token ID already exists: ORs in |attrs| to existing attributes.
-// - If the token ID doesn't exist: inserts with given |text|, |score|, |attrs|.
+// Overlays an added token on the model vocabulary. An existing ID keeps its
+// original spelling and score and gains |attrs|. A new ID is inserted with
+// |attrs| and IREE_TOKENIZER_TOKEN_ATTR_ADDED_ONLY.
 //
 // Use this when merging tokens from multiple sources where some tokens may
 // already exist in the vocabulary (e.g., special tokens that may or may not
@@ -126,6 +124,12 @@ iree_status_t iree_tokenizer_vocab_builder_seal_tokens(
 // Returns the token ID if found, or -1 if absent.
 // The token set must have been sealed successfully before calling this.
 int32_t iree_tokenizer_vocab_builder_lookup(
+    const iree_tokenizer_vocab_builder_t* builder, iree_string_view_t text);
+
+// Looks up an original model spelling in a sealed builder. Returns -1 for
+// absent, unused, or added-only entries. Attributes overlaid on a model
+// entry preserve its membership in the model.
+int32_t iree_tokenizer_vocab_builder_lookup_model_token(
     const iree_tokenizer_vocab_builder_t* builder, iree_string_view_t text);
 
 // Adds a BPE merge rule.

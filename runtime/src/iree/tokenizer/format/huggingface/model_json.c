@@ -9,6 +9,7 @@
 #include <float.h>
 
 #include "iree/base/internal/json.h"
+#include "iree/tokenizer/byte_level_tables.h"
 #include "iree/tokenizer/model/bpe.h"
 #include "iree/tokenizer/model/unigram.h"
 #include "iree/tokenizer/model/wordpiece.h"
@@ -25,20 +26,6 @@ typedef enum iree_tokenizer_model_type_e {
   IREE_TOKENIZER_MODEL_TYPE_WORDPIECE,
   IREE_TOKENIZER_MODEL_TYPE_UNIGRAM,
 } iree_tokenizer_model_type_t;
-
-// Reference: tokenizers/src/models/bpe/model.rs (BPE struct fields)
-static const iree_string_view_t kBPEAllowedKeys[] = {
-    IREE_SVL("type"),                       // "BPE"
-    IREE_SVL("vocab"),                      // {token: id, ...}
-    IREE_SVL("merges"),                     // ["a b", ...] or [["a","b"], ...]
-    IREE_SVL("dropout"),                    // float|null (training only)
-    IREE_SVL("unk_token"),                  // string|null
-    IREE_SVL("continuing_subword_prefix"),  // string|null
-    IREE_SVL("end_of_word_suffix"),         // string|null (CLIP uses "</w>")
-    IREE_SVL("fuse_unk"),                   // bool (default false)
-    IREE_SVL("byte_fallback"),              // bool (default false)
-    IREE_SVL("ignore_merges"),              // bool (default false)
-};
 
 // Reference: tokenizers/src/models/wordpiece/serialization.rs
 static const iree_string_view_t kWordPieceAllowedKeys[] = {
@@ -300,6 +287,180 @@ iree_host_size_t iree_tokenizer_huggingface_estimate_vocab_capacity(
   return estimate;
 }
 
+typedef enum iree_tokenizer_bpe_field_e {
+  IREE_TOKENIZER_BPE_FIELD_TYPE,
+  IREE_TOKENIZER_BPE_FIELD_VOCAB,
+  IREE_TOKENIZER_BPE_FIELD_MERGES,
+  IREE_TOKENIZER_BPE_FIELD_UNK_TOKEN,
+  IREE_TOKENIZER_BPE_FIELD_CONTINUING_SUBWORD_PREFIX,
+  IREE_TOKENIZER_BPE_FIELD_END_OF_WORD_SUFFIX,
+  IREE_TOKENIZER_BPE_FIELD_BYTE_FALLBACK,
+  IREE_TOKENIZER_BPE_FIELD_FUSE_UNK,
+  IREE_TOKENIZER_BPE_FIELD_IGNORE_MERGES,
+  IREE_TOKENIZER_BPE_FIELD_DROPOUT,
+} iree_tokenizer_bpe_field_t;
+
+static const iree_string_view_t kBPEFieldNames[] = {
+    [IREE_TOKENIZER_BPE_FIELD_TYPE] = IREE_SVL("type"),
+    [IREE_TOKENIZER_BPE_FIELD_VOCAB] = IREE_SVL("vocab"),
+    [IREE_TOKENIZER_BPE_FIELD_MERGES] = IREE_SVL("merges"),
+    [IREE_TOKENIZER_BPE_FIELD_UNK_TOKEN] = IREE_SVL("unk_token"),
+    [IREE_TOKENIZER_BPE_FIELD_CONTINUING_SUBWORD_PREFIX] =
+        IREE_SVL("continuing_subword_prefix"),
+    [IREE_TOKENIZER_BPE_FIELD_END_OF_WORD_SUFFIX] =
+        IREE_SVL("end_of_word_suffix"),
+    [IREE_TOKENIZER_BPE_FIELD_BYTE_FALLBACK] = IREE_SVL("byte_fallback"),
+    [IREE_TOKENIZER_BPE_FIELD_FUSE_UNK] = IREE_SVL("fuse_unk"),
+    [IREE_TOKENIZER_BPE_FIELD_IGNORE_MERGES] = IREE_SVL("ignore_merges"),
+    [IREE_TOKENIZER_BPE_FIELD_DROPOUT] = IREE_SVL("dropout"),
+};
+
+// BPE fields are unordered. Borrow each value in one pass while its JSON
+// type is still available: a suffix or unknown spelled "null" is real text.
+typedef struct iree_tokenizer_bpe_fields_t {
+  // Presence is independent of the value, including explicit nulls.
+  bool seen[IREE_ARRAYSIZE(kBPEFieldNames)];
+  // Original model spellings and IDs, before the added-token overlay.
+  iree_string_view_t vocab;
+  // Ordered pair list in tuple or legacy string form.
+  iree_string_view_t merges;
+  // Borrowed escaped spelling, or a null view if unknowns are disabled.
+  iree_string_view_t unknown;
+  // Borrowed escaped suffix on the last symbol of each segment.
+  iree_string_view_t suffix;
+  // Model behavior declared by the JSON, independent of pre-tokenization.
+  iree_tokenizer_bpe_flags_t flags;
+} iree_tokenizer_bpe_fields_t;
+
+static iree_status_t iree_tokenizer_bpe_field(void* user_data,
+                                              iree_string_view_t key,
+                                              iree_json_value_type_t type,
+                                              iree_string_view_t value) {
+  iree_tokenizer_bpe_fields_t* fields = (iree_tokenizer_bpe_fields_t*)user_data;
+  iree_host_size_t field = 0;
+  while (field < IREE_ARRAYSIZE(kBPEFieldNames) &&
+         !iree_string_view_equal(key, kBPEFieldNames[field])) {
+    ++field;
+  }
+  if (field == IREE_ARRAYSIZE(kBPEFieldNames)) {
+    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                            "unknown BPE field '%.*s'", (int)key.size,
+                            key.data);
+  }
+  if (fields->seen[field]) {
+    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                            "duplicate BPE field '%.*s'", (int)key.size,
+                            key.data);
+  }
+  fields->seen[field] = true;
+  switch ((iree_tokenizer_bpe_field_t)field) {
+    case IREE_TOKENIZER_BPE_FIELD_TYPE:
+      if (type != IREE_JSON_VALUE_TYPE_STRING ||
+          !iree_string_view_equal(value, IREE_SV("BPE"))) {
+        return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                                "expected a BPE model");
+      }
+      break;
+    case IREE_TOKENIZER_BPE_FIELD_VOCAB:
+      if (type != IREE_JSON_VALUE_TYPE_OBJECT) {
+        return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                                "BPE vocab must be an object");
+      }
+      fields->vocab = value;
+      break;
+    case IREE_TOKENIZER_BPE_FIELD_MERGES:
+      if (type != IREE_JSON_VALUE_TYPE_ARRAY) {
+        return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                                "BPE merges must be an array");
+      }
+      fields->merges = value;
+      break;
+    case IREE_TOKENIZER_BPE_FIELD_UNK_TOKEN:
+    case IREE_TOKENIZER_BPE_FIELD_END_OF_WORD_SUFFIX:
+    case IREE_TOKENIZER_BPE_FIELD_CONTINUING_SUBWORD_PREFIX:
+      if (type == IREE_JSON_VALUE_TYPE_NULL) {
+        break;
+      }
+      if (type != IREE_JSON_VALUE_TYPE_STRING) {
+        return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                                "BPE %.*s must be a string or null",
+                                (int)key.size, key.data);
+      }
+      if (field == IREE_TOKENIZER_BPE_FIELD_UNK_TOKEN) {
+        fields->unknown = value;
+      } else if (field == IREE_TOKENIZER_BPE_FIELD_END_OF_WORD_SUFFIX) {
+        fields->suffix = value;
+      } else if (value.size) {
+        return iree_make_status(
+            IREE_STATUS_UNIMPLEMENTED,
+            "BPE continuing_subword_prefix is not supported");
+      }
+      break;
+    case IREE_TOKENIZER_BPE_FIELD_BYTE_FALLBACK:
+    case IREE_TOKENIZER_BPE_FIELD_FUSE_UNK:
+    case IREE_TOKENIZER_BPE_FIELD_IGNORE_MERGES:
+      if (type == IREE_JSON_VALUE_TYPE_FALSE ||
+          type == IREE_JSON_VALUE_TYPE_NULL) {
+        break;
+      }
+      if (type != IREE_JSON_VALUE_TYPE_TRUE) {
+        return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                                "expected a boolean for BPE %.*s",
+                                (int)key.size, key.data);
+      }
+      if (field == IREE_TOKENIZER_BPE_FIELD_BYTE_FALLBACK) {
+        fields->flags &= ~IREE_TOKENIZER_BPE_FLAG_NO_BYTE_FALLBACK;
+      } else if (field == IREE_TOKENIZER_BPE_FIELD_FUSE_UNK) {
+        fields->flags |= IREE_TOKENIZER_BPE_FLAG_FUSE_UNK;
+      } else {
+        fields->flags |= IREE_TOKENIZER_BPE_FLAG_IGNORE_MERGES;
+      }
+      break;
+    case IREE_TOKENIZER_BPE_FIELD_DROPOUT:
+      if (type != IREE_JSON_VALUE_TYPE_NUMBER &&
+          type != IREE_JSON_VALUE_TYPE_NULL) {
+        return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                                "expected a number or null for BPE dropout");
+      }
+      break;
+  }
+  return iree_ok_status();
+}
+
+// Undecorated ByteLevel input always starts with exactly one alphabet
+// spelling per byte. A missing configured unknown is unreachable only if
+// the original model supplies every one. A matcher entry or <0xNN> fallback
+// does not establish that invariant.
+static iree_status_t iree_tokenizer_bpe_resolve_unknown(
+    iree_tokenizer_vocab_builder_t* builder, iree_string_view_t spelling,
+    bool byte_level_alphabet) {
+  int32_t id =
+      iree_tokenizer_vocab_builder_lookup_model_token(builder, spelling);
+  if (id >= 0) {
+    return iree_tokenizer_vocab_builder_set_special_token(
+        builder, IREE_TOKENIZER_SPECIAL_TOKEN_UNK, id);
+  }
+  if (!byte_level_alphabet) {
+    return iree_make_status(IREE_STATUS_NOT_FOUND,
+                            "unk_token '%.*s' not found in model vocabulary",
+                            (int)spelling.size, spelling.data);
+  }
+  iree_status_t status = iree_ok_status();
+  for (unsigned i = 0; i < 256 && iree_status_is_ok(status); ++i) {
+    const iree_tokenizer_byte_level_utf8_t byte =
+        iree_tokenizer_byte_level_utf8[i];
+    iree_string_view_t symbol =
+        iree_make_string_view((const char*)byte.bytes, byte.length);
+    if (iree_tokenizer_vocab_builder_lookup_model_token(builder, symbol) < 0) {
+      status = iree_make_status(IREE_STATUS_NOT_FOUND,
+                                "model vocabulary lacks unk_token '%.*s' and "
+                                "the ByteLevel spelling of 0x%02X",
+                                (int)spelling.size, spelling.data, i);
+    }
+  }
+  return status;
+}
+
 iree_status_t iree_tokenizer_huggingface_parse_bpe_model(
     iree_string_view_t model_json,
     const iree_tokenizer_huggingface_added_tokens_t* added_tokens,
@@ -311,72 +472,18 @@ iree_status_t iree_tokenizer_huggingface_parse_bpe_model(
   *out_vocab = NULL;
   IREE_TRACE_ZONE_BEGIN(z0);
 
-  // Validate allowed keys.
+  iree_tokenizer_bpe_fields_t fields = {
+      .flags = IREE_TOKENIZER_BPE_FLAG_NO_BYTE_FALLBACK,
+  };
   IREE_RETURN_AND_END_ZONE_IF_ERROR(
-      z0,
-      iree_json_validate_object_keys(model_json, kBPEAllowedKeys,
-                                     IREE_ARRAYSIZE(kBPEAllowedKeys)),
-      "in BPE model object");
-
-  // Look up required fields.
-  iree_string_view_t vocab_json = iree_string_view_empty();
-  IREE_RETURN_AND_END_ZONE_IF_ERROR(
-      z0,
-      iree_json_lookup_object_value(model_json, IREE_SV("vocab"), &vocab_json),
-      "BPE model missing vocab");
-
-  iree_string_view_t merges_json = iree_string_view_empty();
-  IREE_RETURN_AND_END_ZONE_IF_ERROR(
-      z0,
-      iree_json_lookup_object_value(model_json, IREE_SV("merges"),
-                                    &merges_json),
-      "BPE model missing merges");
-
-  // Parse optional flags.
-  bool byte_fallback = false;
-  IREE_RETURN_AND_END_ZONE_IF_ERROR(
-      z0, iree_json_try_lookup_bool(model_json, IREE_SV("byte_fallback"), false,
-                                    &byte_fallback));
-
-  bool fuse_unk = false;
-  IREE_RETURN_AND_END_ZONE_IF_ERROR(
-      z0, iree_json_try_lookup_bool(model_json, IREE_SV("fuse_unk"), false,
-                                    &fuse_unk));
-
-  bool ignore_merges = false;
-  IREE_RETURN_AND_END_ZONE_IF_ERROR(
-      z0, iree_json_try_lookup_bool(model_json, IREE_SV("ignore_merges"), false,
-                                    &ignore_merges));
-
-  // Reject features that affect merge/word computation which we do not
-  // implement. continuing_subword_prefix prepends a prefix (e.g. "##") to all
-  // non-initial subword tokens and strips it during merge result lookup.
-  // end_of_word_suffix appends a suffix (e.g. "</w>") to the last character in
-  // each word. Both fundamentally change tokenization output if non-null.
-
-  iree_string_view_t csp_value = iree_string_view_empty();
-  IREE_RETURN_AND_END_ZONE_IF_ERROR(
-      z0, iree_json_try_lookup_object_value(
-              model_json, IREE_SV("continuing_subword_prefix"), &csp_value));
-  if (csp_value.size > 0 &&
-      !iree_string_view_equal(csp_value, IREE_SV("null"))) {
+      z0, iree_json_enumerate_object_typed(model_json, iree_tokenizer_bpe_field,
+                                           &fields));
+  if (!fields.vocab.data || !fields.merges.data) {
     IREE_RETURN_AND_END_ZONE(
-        z0, iree_make_status(
-                IREE_STATUS_UNIMPLEMENTED,
-                "BPE continuing_subword_prefix is not supported (value: %.*s)",
-                (int)csp_value.size, csp_value.data));
+        z0, iree_make_status(IREE_STATUS_NOT_FOUND, "BPE model missing %s",
+                             fields.vocab.data ? "merges" : "vocab"));
   }
-
-  iree_string_view_t eow_value = iree_string_view_empty();
-  IREE_RETURN_AND_END_ZONE_IF_ERROR(
-      z0, iree_json_try_lookup_object_value(
-              model_json, IREE_SV("end_of_word_suffix"), &eow_value));
-
-  // Parse optional unk_token string for unknown byte fallback.
-  iree_string_view_t unk_token_value = iree_string_view_empty();
-  IREE_RETURN_AND_END_ZONE_IF_ERROR(
-      z0, iree_json_try_lookup_object_value(model_json, IREE_SV("unk_token"),
-                                            &unk_token_value));
+  iree_tokenizer_bpe_flags_t flags = extra_flags | fields.flags;
 
   // Resources that need cleanup from this point forward.
   iree_tokenizer_vocab_builder_t* builder = NULL;
@@ -387,13 +494,13 @@ iree_status_t iree_tokenizer_huggingface_parse_bpe_model(
 
   // Estimate capacity and create builder.
   iree_host_size_t capacity =
-      iree_tokenizer_huggingface_estimate_vocab_capacity(vocab_json.size);
+      iree_tokenizer_huggingface_estimate_vocab_capacity(fields.vocab.size);
   iree_status_t status =
       iree_tokenizer_vocab_builder_allocate(capacity, allocator, &builder);
 
   // Parse the vocabulary once into the builder.
   if (iree_status_is_ok(status)) {
-    status = iree_tokenizer_parse_vocab_object(vocab_json, builder, &scratch);
+    status = iree_tokenizer_parse_vocab_object(fields.vocab, builder, &scratch);
   }
 
   // Insert added tokens and update attributes before sealing the token set.
@@ -422,33 +529,23 @@ iree_status_t iree_tokenizer_huggingface_parse_bpe_model(
     status = iree_tokenizer_vocab_builder_seal_tokens(builder);
   }
 
-  // Resolve unk_token against the sealed token set.
-  iree_tokenizer_token_id_t unk_token_id = IREE_TOKENIZER_TOKEN_ID_INVALID;
-  if (iree_status_is_ok(status) && unk_token_value.size > 0 &&
-      !iree_string_view_equal(unk_token_value, IREE_SV("null"))) {
+  if (iree_status_is_ok(status) && fields.unknown.data) {
     iree_string_view_t spelling = iree_string_view_empty();
-    status = iree_tokenizer_model_json_unescape(unk_token_value, &scratch,
-                                                &spelling);
+    status =
+        iree_tokenizer_model_json_unescape(fields.unknown, &scratch, &spelling);
     if (iree_status_is_ok(status)) {
-      unk_token_id = iree_tokenizer_vocab_builder_lookup(builder, spelling);
-      if (unk_token_id == IREE_TOKENIZER_TOKEN_ID_INVALID) {
-        status = iree_make_status(IREE_STATUS_NOT_FOUND,
-                                  "unk_token '%.*s' not found in vocabulary",
-                                  (int)spelling.size, spelling.data);
-      }
+      bool byte_level_alphabet =
+          iree_any_bit_set(flags, IREE_TOKENIZER_BPE_FLAG_BYTE_LEVEL_INPUT) &&
+          fields.suffix.size == 0;
+      status = iree_tokenizer_bpe_resolve_unknown(builder, spelling,
+                                                  byte_level_alphabet);
     }
   }
 
   // Resolve merge token IDs against the same index transferred at build().
   if (iree_status_is_ok(status)) {
-    status = iree_tokenizer_parse_merges_array(merges_json, builder, &scratch);
-  }
-
-  // Set unk_token special ID on the builder.
-  if (iree_status_is_ok(status) &&
-      unk_token_id != IREE_TOKENIZER_TOKEN_ID_INVALID) {
-    status = iree_tokenizer_vocab_builder_set_special_token(
-        builder, IREE_TOKENIZER_SPECIAL_TOKEN_UNK, (int32_t)unk_token_id);
+    status =
+        iree_tokenizer_parse_merges_array(fields.merges, builder, &scratch);
   }
 
   // Build final vocab.
@@ -459,28 +556,16 @@ iree_status_t iree_tokenizer_huggingface_parse_bpe_model(
     }
   }
 
-  // Map flags from JSON and merge with extra_flags from caller.
-  iree_tokenizer_bpe_flags_t flags = extra_flags;
-  if (!byte_fallback) {
-    flags |= IREE_TOKENIZER_BPE_FLAG_NO_BYTE_FALLBACK;
-  }
-  if (fuse_unk) {
-    flags |= IREE_TOKENIZER_BPE_FLAG_FUSE_UNK;
-  }
-  if (ignore_merges) {
-    flags |= IREE_TOKENIZER_BPE_FLAG_IGNORE_MERGES;
-  }
-
   // Create BPE model.
   if (iree_status_is_ok(status)) {
     status = iree_tokenizer_bpe_model_allocate(vocab, flags, allocator, &model);
   }
 
   // Set end_of_word_suffix if specified (e.g., "</w>" for CLIP).
-  if (iree_status_is_ok(status) && eow_value.size > 0 &&
-      !iree_string_view_equal(eow_value, IREE_SV("null"))) {
+  if (iree_status_is_ok(status) && fields.suffix.size > 0) {
     iree_string_view_t suffix = iree_string_view_empty();
-    status = iree_tokenizer_model_json_unescape(eow_value, &scratch, &suffix);
+    status =
+        iree_tokenizer_model_json_unescape(fields.suffix, &scratch, &suffix);
     if (iree_status_is_ok(status)) {
       status = iree_tokenizer_bpe_model_set_end_of_word_suffix(model, suffix);
     }

@@ -11,6 +11,7 @@
 #include "iree/base/api.h"
 #include "iree/testing/gtest.h"
 #include "iree/testing/status_matchers.h"
+#include "iree/tokenizer/byte_level_tables.h"
 #include "iree/tokenizer/format/huggingface/added_tokens_json.h"
 #include "iree/tokenizer/format/huggingface/types.h"
 #include "iree/tokenizer/model.h"
@@ -410,6 +411,128 @@ TEST_F(ModelJsonTest, BPEModelUnkTokenNotInVocabError) {
       iree_make_cstring_view(json), &added_tokens_,
       IREE_TOKENIZER_BPE_FLAG_NONE, allocator_, &model_, &vocab_);
   IREE_EXPECT_STATUS_IS(IREE_STATUS_NOT_FOUND, status);
+}
+
+// Map using code points, independently of the model's UTF-8 spelling table.
+// Replace a missing symbol with a fallback so the entry count stays 256.
+static std::string ByteLevelBpe(int missing_byte = -1,
+                                const std::string& fields = "") {
+  std::string json =
+      R"({"type":"BPE","unk_token":"[UNK]","merges":[],"vocab":{)";
+  for (int byte = 0; byte < 256; ++byte) {
+    if (byte) {
+      json += ',';
+    }
+    char entry[32];
+    if (byte == missing_byte) {
+      iree_snprintf(entry, sizeof(entry), "\"<0x%02X>\":%d", byte, byte);
+    } else {
+      iree_snprintf(entry, sizeof(entry), "\"\\u%04x\":%d",
+                    iree_tokenizer_byte_level_mapping[byte], byte);
+    }
+    json += entry;
+  }
+  return json + '}' + fields + '}';
+}
+
+TEST_F(ModelJsonTest, ExhaustiveByteLevelModelNeedsNoUnknown) {
+  const std::string json = ByteLevelBpe(
+      -1, R"(,"continuing_subword_prefix":"","end_of_word_suffix":null)");
+  IREE_ASSERT_OK(iree_tokenizer_huggingface_parse_bpe_model(
+      iree_make_cstring_view(json.c_str()), &added_tokens_,
+      IREE_TOKENIZER_BPE_FLAG_BYTE_LEVEL_INPUT, allocator_, &model_, &vocab_));
+  EXPECT_EQ(iree_tokenizer_vocab_special_ids(vocab_).unk, -1);
+  EXPECT_EQ(iree_tokenizer_vocab_lookup(vocab_, IREE_SVL("[UNK]")), -1);
+  EXPECT_EQ(iree_tokenizer_vocab_token_count(vocab_), 256u);
+}
+
+TEST_F(ModelJsonTest, EveryByteLevelSymbolMustBelongToTheModel) {
+  // An opaque byte fallback and an added-only spelling cannot stand in for
+  // the symbol the model must find, even with byte fallback enabled.
+  IREE_ASSERT_OK(iree_tokenizer_huggingface_parse_added_tokens_json(
+      IREE_SV(R"({"added_tokens":[{"id":256,"content":"a","special":true,
+        "normalized":false,"single_word":false,"lstrip":false,"rstrip":false}]})"),
+      allocator_, &added_tokens_));
+  for (int byte = 0; byte < 256; ++byte) {
+    SCOPED_TRACE(byte);
+    const std::string json = ByteLevelBpe(byte, R"(,"byte_fallback":true)");
+    IREE_EXPECT_STATUS_IS(IREE_STATUS_NOT_FOUND,
+                          iree_tokenizer_huggingface_parse_bpe_model(
+                              iree_make_cstring_view(json.c_str()),
+                              byte == 'a' ? &added_tokens_ : nullptr,
+                              IREE_TOKENIZER_BPE_FLAG_BYTE_LEVEL_INPUT,
+                              allocator_, &model_, &vocab_));
+    ASSERT_EQ(model_, nullptr);
+    ASSERT_EQ(vocab_, nullptr);
+  }
+}
+
+TEST_F(ModelJsonTest, ByteLevelProofRequiresUndecoratedByteInput) {
+  std::string json = ByteLevelBpe();
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_NOT_FOUND,
+      iree_tokenizer_huggingface_parse_bpe_model(
+          iree_make_cstring_view(json.c_str()), nullptr,
+          IREE_TOKENIZER_BPE_FLAG_NONE, allocator_, &model_, &vocab_));
+  for (const char* fields :
+       {R"(,"end_of_word_suffix":"</w>")", R"(,"end_of_word_suffix":"null")"}) {
+    json = ByteLevelBpe(-1, fields);
+    IREE_EXPECT_STATUS_IS(IREE_STATUS_NOT_FOUND,
+                          iree_tokenizer_huggingface_parse_bpe_model(
+                              iree_make_cstring_view(json.c_str()), nullptr,
+                              IREE_TOKENIZER_BPE_FLAG_BYTE_LEVEL_INPUT,
+                              allocator_, &model_, &vocab_));
+    ASSERT_EQ(model_, nullptr);
+    ASSERT_EQ(vocab_, nullptr);
+  }
+}
+
+TEST_F(ModelJsonTest, UnknownStringMustIdentifyABaseEntry) {
+  IREE_ASSERT_OK(iree_tokenizer_huggingface_parse_added_tokens_json(
+      IREE_SV(R"({"added_tokens":[{"id":1,"content":"[UNK]","special":true,
+        "normalized":false,"single_word":false,"lstrip":false,"rstrip":false}]})"),
+      allocator_, &added_tokens_));
+  for (const char* token : {"[UNK]", "null", ""}) {
+    SCOPED_TRACE(token);
+    std::string json =
+        R"({"type":"BPE","vocab":{"a":0},"merges":[],"unk_token":")";
+    json += token;
+    json += R"("})";
+    IREE_EXPECT_STATUS_IS(
+        IREE_STATUS_NOT_FOUND,
+        iree_tokenizer_huggingface_parse_bpe_model(
+            iree_make_cstring_view(json.c_str()), &added_tokens_,
+            IREE_TOKENIZER_BPE_FLAG_BYTE_LEVEL_INPUT, allocator_, &model_,
+            &vocab_));
+    ASSERT_EQ(model_, nullptr);
+    ASSERT_EQ(vocab_, nullptr);
+  }
+}
+
+TEST_F(ModelJsonTest, RejectAmbiguousOrMistypedBpeFields) {
+  for (const char* fields : {
+           R"(,"end_of_word_suffix":"</w>","end_of_word_suffix":"")",
+           R"(,"unk_token":null,"unk_token":"u")",
+           R"(,"vocab":{})",
+           R"(,"merges":[])",
+           R"(,"byte_fallback":true,"byte_fallback":false)",
+           R"(,"unk_token":42)",
+           R"(,"end_of_word_suffix":false)",
+           R"(,"fuse_unk":"true")",
+           R"(,"dropout":"null")",
+       }) {
+    SCOPED_TRACE(fields);
+    const std::string json =
+        std::string(R"({"type":"BPE","vocab":{"u":0},"merges":[])") + fields +
+        '}';
+    IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT,
+                          iree_tokenizer_huggingface_parse_bpe_model(
+                              iree_make_cstring_view(json.c_str()), nullptr,
+                              IREE_TOKENIZER_BPE_FLAG_BYTE_LEVEL_INPUT,
+                              allocator_, &model_, &vocab_));
+    ASSERT_EQ(model_, nullptr);
+    ASSERT_EQ(vocab_, nullptr);
+  }
 }
 
 TEST_F(ModelJsonTest, BPEModelWithEscapedTokens) {
