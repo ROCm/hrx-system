@@ -133,20 +133,6 @@ class IreeProfileCliTest(unittest.TestCase):
         with open(output_path, "r", encoding="utf-8") as file:
             return _parse_jsonl(file)
 
-    def test_packed_records_at_every_byte_alignment(self):
-        # The session name shifts all subsequent records by its byte length.
-        with tempfile.TemporaryDirectory() as directory:
-            profile_path = self._create_profile(directory, "--session_name=x")
-            statistics = self._profile_jsonl(profile_path, "statistics")
-            export = self._export_jsonl(profile_path)
-            for offset in range(1, 8):
-                with self.subTest(offset=offset):
-                    self._create_profile(directory, "--session_name=x" + "x" * offset)
-                    self.assertEqual(
-                        self._profile_jsonl(profile_path, "statistics"), statistics
-                    )
-                    self.assertEqual(self._export_jsonl(profile_path), export)
-
     def test_reports_fail_when_stdout_is_unwritable(self):
         with tempfile.TemporaryDirectory() as directory:
             profile_path = self._create_profile(directory)

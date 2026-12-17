@@ -4,28 +4,11 @@
 // See https://llvm.org/LICENSE.txt for license information.
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
-#include <stdio.h>
-#include <stdlib.h>
+#include "iree/tooling/profile/test_fixture.h"
 
-#include "iree/base/api.h"
-#include "iree/base/tooling/flags.h"
 #include "iree/hal/api.h"
 #include "iree/hal/utils/profile_file.h"
 #include "iree/io/file_handle.h"
-
-IREE_FLAG(string, output, "", "Output .ireeprof file path.");
-IREE_FLAG(string, session_name, "cli-smoke", "Name of the first session.");
-IREE_FLAG(bool, omit_dispatch_events, false,
-          "Omits device dispatch events from the generated profile.");
-IREE_FLAG(bool, unaligned_device_clock, false,
-          "Marks device clock samples as unaligned with the host clock.");
-IREE_FLAG(bool, duplicate_local_ids, false,
-          "Emits a second session reusing every producer-local identifier.");
-
-static const char kUsage[] =
-    "Generates deterministic profile fixtures for iree-profile tests.\n"
-    "\n"
-    "$ test_fixture_generator --output=smoke.ireeprof [options]\n";
 
 static const iree_hal_profile_session_id_t kSmokeSessionId = 1;
 static const iree_hal_profile_session_id_t kSecondSmokeSessionId = 2;
@@ -607,11 +590,11 @@ static iree_status_t write_smoke_session(
   return status;
 }
 
-static iree_status_t write_smoke_profile(iree_string_view_t path,
-                                         iree_string_view_t session_name,
-                                         bool include_dispatch_events,
-                                         bool unaligned_device_clock,
-                                         bool duplicate_local_ids) {
+iree_status_t iree_profile_write_test_fixture(iree_string_view_t path,
+                                              iree_string_view_t session_name,
+                                              bool include_dispatch_events,
+                                              bool unaligned_device_clock,
+                                              bool duplicate_local_ids) {
   iree_io_file_handle_t* file_handle = NULL;
   IREE_RETURN_IF_ERROR(iree_io_file_handle_create(
       IREE_IO_FILE_MODE_READ | IREE_IO_FILE_MODE_WRITE, path,
@@ -633,31 +616,4 @@ static iree_status_t write_smoke_profile(iree_string_view_t path,
   }
   iree_hal_profile_sink_release(sink);
   return status;
-}
-
-int main(int argc, char** argv) {
-  iree_flags_set_usage("test_fixture_generator", kUsage);
-  iree_flags_parse_checked(IREE_FLAGS_PARSE_MODE_DEFAULT, &argc, &argv);
-
-  iree_status_t status = iree_ok_status();
-  if (argc != 1) {
-    status = iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                              "expected no positional arguments");
-  } else if (!FLAG_output[0]) {
-    status =
-        iree_make_status(IREE_STATUS_INVALID_ARGUMENT, "--output is required");
-  }
-
-  if (iree_status_is_ok(status)) {
-    status = write_smoke_profile(
-        iree_make_cstring_view(FLAG_output),
-        iree_make_cstring_view(FLAG_session_name), !FLAG_omit_dispatch_events,
-        FLAG_unaligned_device_clock, FLAG_duplicate_local_ids);
-  }
-  if (!iree_status_is_ok(status)) {
-    iree_status_fprint(stderr, status);
-    iree_status_free(status);
-    return EXIT_FAILURE;
-  }
-  return EXIT_SUCCESS;
 }

@@ -293,22 +293,36 @@ iree_runtime_cc_test(
     srcs = ["commands_test.cc"],
     deps = [
         ":commands",
+        ":test_fixture",
         "//runtime/src/iree/base",
         "//runtime/src/iree/testing:gtest",
         "//runtime/src/iree/testing:gtest_main",
+        "//runtime/src/iree/testing:temp_file",
+    ],
+)
+
+iree_runtime_cc_library(
+    name = "test_fixture",
+    testonly = True,
+    srcs = ["test_fixture.c"],
+    hdrs = ["test_fixture.h"],
+    visibility = ["//visibility:private"],
+    deps = [
+        "//runtime/src/iree/base",
+        "//runtime/src/iree/hal",
+        "//runtime/src/iree/hal/utils:profile_file",
+        "//runtime/src/iree/io:file_handle",
     ],
 )
 
 iree_runtime_cc_binary(
     name = "test_fixture_generator",
     testonly = True,
-    srcs = ["test_fixture_generator.c"],
+    srcs = ["test_fixture_main.c"],
     deps = [
+        ":test_fixture",
         "//runtime/src/iree/base",
         "//runtime/src/iree/base/tooling:flags",
-        "//runtime/src/iree/hal",
-        "//runtime/src/iree/hal/utils:profile_file",
-        "//runtime/src/iree/io:file_handle",
     ],
 )
 

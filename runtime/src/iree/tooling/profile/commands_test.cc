@@ -7,9 +7,15 @@
 #include "iree/tooling/profile/commands.h"
 
 #include <cstring>
+#include <fstream>
+#include <initializer_list>
+#include <iterator>
+#include <string>
 
 #include "iree/testing/gtest.h"
 #include "iree/testing/status_matchers.h"
+#include "iree/testing/temp_file.h"
+#include "iree/tooling/profile/test_fixture.h"
 
 namespace {
 
@@ -121,6 +127,79 @@ TEST(ProfileCommandValidationTest, FindCommandUsesProvidedRegistry) {
                                       IREE_SV("summary")));
   EXPECT_EQ(nullptr, iree_profile_find_command(
                          commands, IREE_ARRAYSIZE(commands), IREE_SV("att")));
+}
+
+static void CheckPackedReport(const iree_profile_command_t* command,
+                              std::initializer_list<const char*> fields) {
+  iree::testing::TempFilePath profile("packed", ".ireeprof");
+  iree::testing::TempFilePath report(command->name, ".jsonl");
+  const bool exporting = command == iree_profile_export_command();
+  auto options = DefaultOptions();
+  options.format = exporting ? IREE_SV("ireeperf-jsonl") : IREE_SV("jsonl");
+  if (exporting) {
+    options.output_path = report.path_view();
+  }
+  options.emit_counter_samples = command == iree_profile_counter_command();
+  IREE_ASSERT_OK(iree_profile_command_validate_options(command, &options));
+
+  // Each extra byte in the session name shifts all subsequent payloads by
+  // one byte. None of these reports includes the name.
+  std::string reference;
+  for (size_t name_length = 1; name_length <= sizeof(uint64_t); ++name_length) {
+    SCOPED_TRACE(name_length);
+    IREE_ASSERT_OK(iree_profile_write_test_fixture(
+        profile.path_view(), iree_make_string_view("xxxxxxxx", name_length),
+        /*include_dispatch_events=*/true, /*unaligned_device_clock=*/false,
+        /*duplicate_local_ids=*/false));
+
+    // Export opens its own output file. Other commands borrow a stream.
+    FILE* file = exporting ? stdout : fopen(report.path().c_str(), "wb");
+    ASSERT_NE(file, nullptr);
+    const iree_profile_command_invocation_t invocation = {profile.path_view(),
+                                                          file, &options};
+    IREE_EXPECT_OK(command->run(&invocation));
+    if (!exporting) {
+      EXPECT_EQ(0, ferror(file));
+      ASSERT_EQ(0, fclose(file));
+    }
+
+    std::ifstream input(report.path(), std::ios::binary);
+    ASSERT_TRUE(input.good());
+    std::string actual(std::istreambuf_iterator<char>(input), {});
+    if (name_length == 1) {
+      for (const char* field : fields) {
+        EXPECT_THAT(actual, ::testing::HasSubstr(field));
+      }
+      reference = actual;
+    } else {
+      EXPECT_EQ(reference, actual);
+    }
+  }
+  EXPECT_TRUE(profile.Remove());
+  EXPECT_TRUE(report.Remove());
+}
+
+TEST(ProfileCommandTest, PackedStatistics) {
+  CheckPackedReport(iree_profile_statistics_command(),
+                    {R"("row_type":"dispatch_function")",
+                     R"("row_type":"queue_host_operation")",
+                     R"("row_type":"queue_device_operation")",
+                     R"("row_type":"host_execution_function")",
+                     R"("row_type":"memory_lifecycle")"});
+}
+
+TEST(ProfileCommandTest, PackedCounters) {
+  CheckPackedReport(iree_profile_counter_command(),
+                    {R"("values":[4328719365,17])"});
+}
+
+TEST(ProfileCommandTest, PackedExport) {
+  // The null value below carries the signaling NaN 0x7FF0000000000042.
+  CheckPackedReport(
+      iree_profile_export_command(),
+      {R"("record_type":"clock_correlation")", R"("values":[4328719365,17])",
+       R"("value":1.0000000000000002,)", R"("value":-0.0,)",
+       R"("value":null,"value_bits":9218868437227405378)"});
 }
 
 }  // namespace
