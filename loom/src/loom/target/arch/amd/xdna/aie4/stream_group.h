@@ -72,6 +72,9 @@ typedef struct loom_aie4_stream_index_t {
 enum {
   LOOM_AIE4_STREAM_ORDINARY,
   LOOM_AIE4_STREAM_RETAIN_INPUT,
+  // One transfer acquired in the core's entry block. Later reservations
+  // in this worker can write back to its source.
+  LOOM_AIE4_STREAM_ENTRY_INPUT,
   LOOM_AIE4_STREAM_EXCLUSIVE_OUTPUT,
 };
 
@@ -99,7 +102,7 @@ typedef struct loom_aie4_stream_t {
   uint8_t capacity;
   // Local free-slot semaphore. The next selector counts ready records.
   uint8_t free_lock;
-  // Selected input retention or output ownership from the invocation proof.
+  // Input ordering, retention, or output ownership established at admission.
   uint8_t binding_policy;
   // Earlier FIFO owning the shared binding endpoint, or UINT8_MAX.
   uint8_t peer;
