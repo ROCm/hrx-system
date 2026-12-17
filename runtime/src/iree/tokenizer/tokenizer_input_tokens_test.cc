@@ -242,6 +242,48 @@ TEST_F(TokenizerInputTokensTest, CompleteInputRejectsTruncatedUTF8) {
   }
 }
 
+// A token beyond the writable region can still strip whitespace inside it.
+// All of the input is in a single borrowed feed, including the right boundary.
+TEST(TokenizerInputTokens, RawLookaheadAtWritableBoundary) {
+  iree_tokenizer_t* tokenizer = nullptr;
+  IREE_ASSERT_OK(iree_tokenizer_from_huggingface_json(
+      IREE_SV(R"({"model":{"type":"BPE","merges":[],
+        "vocab":{"a":0," ":1,"\u2003":2,"<":3,"m":4}},
+        "added_tokens":[
+          {"id":5,"content":"<m>","lstrip":true,"normalized":false,
+           "rstrip":false,"special":true,"single_word":false},
+          {"id":6,"content":"<n>","lstrip":false,"normalized":false,
+           "rstrip":false,"special":true,"single_word":false}]})"),
+      iree_allocator_system(), &tokenizer));
+  iree_host_size_t state_size = 0;
+  IREE_ASSERT_OK(
+      iree_tokenizer_encode_state_calculate_size(tokenizer, &state_size));
+  std::vector<uint8_t> storage(state_size);
+  uint8_t ring[8] = {};
+  auto check = [&](iree_string_view_t text, std::vector<int32_t> expected) {
+    std::vector<int32_t> actual(text.size);
+    iree_tokenizer_encode_batch_item_t item = {
+        .text = text,
+        .output = iree_tokenizer_make_token_output(actual.data(), nullptr,
+                                                   nullptr, actual.size()),
+    };
+    IREE_ASSERT_OK(iree_tokenizer_encode_batch(
+        tokenizer, &item, 1, IREE_TOKENIZER_ENCODE_FLAG_NONE,
+        iree_make_byte_span(storage.data(), storage.size()),
+        iree_make_byte_span(ring, sizeof(ring)),
+        iree_tokenizer_offset_run_list_empty(), iree_allocator_system()));
+    actual.resize(item.out_token_count);
+    EXPECT_EQ(actual, expected);
+  };
+  // The first EM SPACE straddles the four writable bytes. The token
+  // starts beyond even a full spelling of lookahead.
+  check(IREE_SV("aa\u2003 \u2003 <m>"), {0, 0, 5});
+  check(IREE_SV("aa\u2003 \u2003 <n>"), {0, 0, 2, 1, 2, 1, 6});
+  // A rejected prefix stops a later token from stripping any earlier text.
+  check(IREE_SV("aa\u2003 \u2003 <m <m>"), {0, 0, 2, 1, 2, 1, 3, 4, 5});
+  iree_tokenizer_free(tokenizer);
+}
+
 TEST(TokenizerInputTokens, PassthroughPreservesRecoveredBytesAtEnd) {
   iree_tokenizer_t* tokenizer = nullptr;
   IREE_ASSERT_OK(iree_tokenizer_from_huggingface_json(

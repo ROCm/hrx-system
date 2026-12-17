@@ -444,7 +444,10 @@ iree_tokenizer_special_token_match_t iree_tokenizer_special_tokens_find(
     iree_host_size_t remaining = input.size - position;
     const iree_tokenizer_special_tokens_bucket_t* bucket =
         &tokens->buckets[tokens->first_byte_to_bucket[bytes[0]]];
-    if (memcmp(bytes, bucket->prefix,
+    // The first byte is known. Comparing a common prefix only pays off
+    // when it can reject multiple entries.
+    if (bucket->prefix_length == 1 || bucket->end - bucket->start == 1 ||
+        memcmp(bytes, bucket->prefix,
                iree_min(remaining, bucket->prefix_length)) == 0) {
       // Entries are ordered longest first. A viable longer spelling takes
       // precedence over an exact shorter one until the span ends.

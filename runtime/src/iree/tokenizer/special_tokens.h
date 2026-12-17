@@ -257,7 +257,7 @@ iree_tokenizer_special_token_match_t iree_tokenizer_special_tokens_find(
 static inline iree_host_size_t iree_tokenizer_special_tokens_safe_prefix_length(
     const iree_tokenizer_special_tokens_t* special_tokens,
     iree_string_view_t input) {
-  if (special_tokens->count == 0) {
+  if (input.size == 0 || special_tokens->count == 0) {
     return input.size;
   }
 
@@ -265,6 +265,9 @@ static inline iree_host_size_t iree_tokenizer_special_tokens_safe_prefix_length(
   // byte. Use memchr which is SIMD-optimized (16-32 bytes per instruction).
   if (IREE_LIKELY(special_tokens->bucket_count == 1)) {
     uint8_t first_byte = special_tokens->buckets[0].prefix[0];
+    if ((uint8_t)input.data[0] == first_byte) {
+      return 0;
+    }
     const void* found = memchr(input.data, first_byte, input.size);
     return found ? (iree_host_size_t)((const char*)found - input.data)
                  : input.size;
