@@ -24,13 +24,26 @@
 #include "loom/util/fact_vector_partition.h"
 
 #define LOOM_VECTOR_COMPONENT_INDEX_INVALID UINT32_MAX
+#define LOOM_VECTOR_COMPONENT_SHARED_TERMINAL UINT32_MAX
 
-// Keeps static source expansion bounded independently of source program size.
-// Larger components retain their authored aggregate and use the ordinary
-// reference path instead of multiplying compiler work by packet count.
+// Limit the number of statically emitted packet operations per component.
+// A terminal can consume a larger expression with a single packet loop.
 #define LOOM_VECTOR_COMPONENT_PACKET_OP_LIMIT 64u
 #define LOOM_VECTOR_COMPONENT_MEMBER_LIMIT \
   (LOOM_VECTOR_COMPONENT_PACKET_OP_LIMIT / 2u)
+
+// The strongest requirement of any member governs the proposed union.
+typedef uint8_t loom_vector_component_partition_t;
+enum loom_vector_component_partition_e {
+  // One store or static extract can consume the entire expression.
+  LOOM_VECTOR_COMPONENT_PREFER_TERMINAL = 0,
+  // Preserve shared calculations in bounded packets during final legalization.
+  LOOM_VECTOR_COMPONENT_PREFER_PACKETS,
+  // Additional static subdivisions would replicate costly target operations.
+  LOOM_VECTOR_COMPONENT_PREFER_AGGREGATE,
+  // Consumer contracts require packet-local producer provenance.
+  LOOM_VECTOR_COMPONENT_REQUIRE_PACKETS,
+};
 
 typedef struct loom_vector_component_record_t {
   // Authored decomposable operation.
@@ -41,6 +54,8 @@ typedef struct loom_vector_component_record_t {
   uint32_t union_next_member_index;
   // Number of members owned by this union-find root.
   uint32_t union_member_count;
+  // Sole stored value reached through zero or more shape-only casts.
+  loom_value_id_t store_value;
   // Latest block ordinal owned by this union-find root.
   uint64_t union_last_block_ordinal;
   // Compact component ordinal assigned after classification.
@@ -53,6 +68,9 @@ typedef struct loom_vector_component_record_t {
   loom_value_id_t packet;
   // Logical lane count shared by the component.
   uint32_t lane_count;
+  // One-based record feeding the sole packet terminal, SHARED_TERMINAL for
+  // multiple terminals, or zero if any path escapes the packet consumers.
+  uint32_t packet_terminal;
   // Target-native packet candidates for this operation, by policy ordinal.
   uint64_t candidate_bits;
   // Candidate widths whose contract requires packet-local producer provenance.
@@ -65,16 +83,14 @@ typedef struct loom_vector_component_record_t {
   bool blocked;
   // True when this root contains an operation requiring packet legalization.
   bool demanded;
-  // All uses lead to stores or static scalar extracts in this block.
-  bool packet_terminal_owned;
   // True when the result escapes the selected component.
   bool escapes;
   // True when the operation only aliases the row-major shape of its operand.
   bool shape_alias;
   // The exact origin consumed by the authored contract requires packets.
   bool origin_requires_packets;
-  // This union contains a member requiring whole-packet producer provenance.
-  bool union_requires_provenance;
+  // Strongest partition requirement in the union.
+  loom_vector_component_partition_t union_partition;
 } loom_vector_component_record_t;
 
 typedef struct loom_vector_component_producer_closure_t {
@@ -101,6 +117,13 @@ typedef enum loom_vector_component_candidate_scope_e {
   LOOM_VECTOR_COMPONENT_CANDIDATE_SCOPE_LEGAL_PRODUCERS = 1,
 } loom_vector_component_candidate_scope_t;
 
+typedef uint8_t loom_vector_component_action_t;
+enum loom_vector_component_action_e {
+  LOOM_VECTOR_COMPONENT_RETAIN = 0,
+  LOOM_VECTOR_COMPONENT_DEFER_TO_STORE,
+  LOOM_VECTOR_COMPONENT_MATERIALIZE,
+};
+
 typedef struct loom_vector_component_t {
   // Unique source loads selected before mutation, in emission order.
   loom_vector_packet_load_plan_t* load_plans;
@@ -120,9 +143,8 @@ typedef struct loom_vector_component_t {
   uint64_t candidate_bits;
   // True when a member violates source IR rather than target capability.
   bool blocked;
-  // All memory roots admit the selected width and eager deferral is
-  // unnecessary.
-  bool memory_roots_ready;
+  // Disposition after native width, static budget, and memory root selection.
+  loom_vector_component_action_t action;
 } loom_vector_component_t;
 
 typedef struct loom_vector_component_retained_load_t {
@@ -200,9 +222,8 @@ static uint32_t loom_vector_component_expansion_op_limit(
              : LOOM_VECTOR_COMPONENT_PACKET_OP_LIMIT;
 }
 
-// Keeps candidate widths whose packet expansion fits the existing component
-// budget. Provenance closures use this bound before merging so rejected unions
-// remain separate bounded components connected through retained packets.
+// Keep widths whose static expansion fits one component. Applying this before
+// union preserves the opportunity to select each smaller group independently.
 static uint64_t loom_vector_component_bounded_candidates(
     const loom_target_vector_packet_policy_t* policy, uint32_t lane_count,
     uint32_t member_count, uint64_t candidate_bits) {
@@ -481,6 +502,7 @@ static iree_status_t loom_vector_component_classify_op(
       .parent_index = record_index,
       .union_next_member_index = record_index,
       .union_member_count = 1,
+      .store_value = LOOM_VALUE_ID_INVALID,
       .union_last_block_ordinal = op->block_ordinal,
       .component_index = LOOM_VECTOR_COMPONENT_INDEX_INVALID,
       .next_member_index = LOOM_VECTOR_COMPONENT_INDEX_INVALID,
@@ -517,49 +539,67 @@ static iree_status_t loom_vector_component_classify_op(
 }
 
 // A store consumes successive packets. A static scalar extract consumes one
-// known lane in one packet. Walk back from those uses in reverse dominance
-// order so that each producer inherits the classification of its consumers.
+// known lane in one packet. A single such use names its source record as the
+// terminal. Inheriting the identity in reverse dominance order distinguishes
+// repeated operands and reconverging paths from independent consumers. Only
+// a shape alias passes the exact stored value back to its producer.
 static void loom_vector_component_classify_packet_terminal_ownership(
     loom_vector_component_plan_t* plan) {
   for (uint32_t record_index = plan->record_count; record_index > 0;
        --record_index) {
     loom_vector_component_record_t* record = &plan->records[record_index - 1u];
+    if (record->blocked) {
+      continue;
+    }
     const loom_value_id_t result = loom_op_const_results(record->op)[0];
     const loom_value_t* result_value =
         loom_module_value(plan->context->module, result);
-    bool packet_terminal_owned =
-        !record->blocked && result_value->use_count != 0;
+    uint32_t terminal = 0;
     const loom_use_t* use = NULL;
     loom_value_for_each_use(result_value, use) {
       const loom_op_t* user_op = loom_use_user_op(*use);
       if (user_op->parent_block != record->op->parent_block) {
-        packet_terminal_owned = false;
+        terminal = 0;
         break;
       }
-      if (loom_vector_store_isa(user_op) &&
-          loom_vector_store_value(user_op) == result) {
-        continue;
-      }
-      if (loom_vector_extract_isa(user_op) &&
-          loom_vector_extract_indices(user_op).count == 0 &&
-          loom_type_is_scalar(loom_module_value_type(
-              plan->context->module, loom_vector_extract_result(user_op)))) {
+      const bool store = loom_vector_store_isa(user_op) &&
+                         loom_vector_store_value(user_op) == result;
+      if (store ||
+          (loom_vector_extract_isa(user_op) &&
+           loom_vector_extract_indices(user_op).count == 0 &&
+           loom_type_is_scalar(loom_module_value_type(
+               plan->context->module, loom_vector_extract_result(user_op))))) {
+        terminal = result_value->use_count == 1
+                       ? record_index
+                       : LOOM_VECTOR_COMPONENT_SHARED_TERMINAL;
+        if (store && result_value->use_count == 1) {
+          record->store_value = result;
+        }
         continue;
       }
       if (user_op->result_count != 1) {
-        packet_terminal_owned = false;
+        terminal = 0;
         break;
       }
       const uint32_t consumer_index = loom_vector_component_record_for_value(
           plan, loom_op_const_results(user_op)[0]);
       if (consumer_index == LOOM_VECTOR_COMPONENT_INDEX_INVALID ||
           plan->records[consumer_index].lane_count != record->lane_count ||
-          !plan->records[consumer_index].packet_terminal_owned) {
-        packet_terminal_owned = false;
+          !plan->records[consumer_index].packet_terminal) {
+        terminal = 0;
         break;
       }
+      const loom_vector_component_record_t* consumer =
+          &plan->records[consumer_index];
+      if (consumer->shape_alias && result_value->use_count == 1) {
+        record->store_value = consumer->store_value;
+      }
+      const uint32_t consumer_terminal = consumer->packet_terminal;
+      terminal = terminal && terminal != consumer_terminal
+                     ? LOOM_VECTOR_COMPONENT_SHARED_TERMINAL
+                     : consumer_terminal;
     }
-    record->packet_terminal_owned = packet_terminal_owned;
+    record->packet_terminal = terminal;
   }
 }
 
@@ -662,13 +702,13 @@ static void loom_vector_component_merge_roots(
 static bool loom_vector_component_can_forward_alias(
     const loom_vector_component_plan_t* plan,
     const loom_vector_component_record_t* record) {
-  if (!record->packet_terminal_owned) {
+  if (!record->packet_terminal) {
     return false;
   }
   const uint32_t producer_index =
       loom_vector_component_direct_producer_record(plan, record, 0);
   if (producer_index != LOOM_VECTOR_COMPONENT_INDEX_INVALID) {
-    return plan->records[producer_index].packet_terminal_owned;
+    return plan->records[producer_index].packet_terminal != 0;
   }
   const loom_value_id_t input_id = loom_vector_bitcast_input(record->op);
   const loom_value_t* input =
@@ -763,7 +803,7 @@ static bool loom_vector_component_load_is_component_owned(
         plan, loom_op_const_results(user_op)[0]);
     if (user_record_index == LOOM_VECTOR_COMPONENT_INDEX_INVALID ||
         user_op->parent_block != load_op->parent_block ||
-        !plan->records[user_record_index].packet_terminal_owned) {
+        !plan->records[user_record_index].packet_terminal) {
       return false;
     }
   }
@@ -1164,6 +1204,34 @@ static void loom_vector_component_constrain_producer_closures(
   }
 }
 
+static loom_vector_component_partition_t loom_vector_component_partition(
+    const loom_vector_component_plan_t* plan, uint32_t index) {
+  if (plan->producer_closures &&
+      plan->producer_closures[index].provenance_demanded) {
+    return LOOM_VECTOR_COMPONENT_REQUIRE_PACKETS;
+  }
+  const loom_vector_component_record_t* record = &plan->records[index];
+  const loom_scalar_type_set_t* costs =
+      plan->context->vector_packet_policy->costly_vector_elements;
+  const loom_op_kind_t kind = record->op->kind;
+  if (costs && loom_op_dialect_id(kind) == LOOM_DIALECT_VECTOR) {
+    const loom_scalar_type_set_t elements = costs[loom_op_dialect_index(kind)];
+    if (elements) {
+      const loom_type_t type = loom_module_value_type(
+          plan->context->module, loom_op_const_results(record->op)[0]);
+      if (loom_scalar_type_set_contains(elements,
+                                        loom_type_element_type(type))) {
+        return LOOM_VECTOR_COMPONENT_PREFER_AGGREGATE;
+      }
+    }
+  }
+  if (!record->packet_terminal ||
+      record->packet_terminal == LOOM_VECTOR_COMPONENT_SHARED_TERMINAL) {
+    return LOOM_VECTOR_COMPONENT_PREFER_PACKETS;
+  }
+  return LOOM_VECTOR_COMPONENT_PREFER_TERMINAL;
+}
+
 // Forms demanded components in dominance order. Earlier fanout consumers have
 // already joined a producer root when a later sibling considers it. Undemanded
 // legal producers remain external target snapshots consumed through slices.
@@ -1175,9 +1243,6 @@ static void loom_vector_component_form(loom_vector_component_plan_t* plan) {
         loom_vector_component_find_root(plan, record_index);
     loom_vector_component_record_t* component_root =
         &plan->records[component_root_index];
-    component_root->union_requires_provenance |=
-        plan->producer_closures != NULL &&
-        plan->producer_closures[record_index].provenance_demanded;
     if (!component_root->demanded || component_root->blocked ||
         component_root->candidate_bits == 0) {
       continue;
@@ -1186,7 +1251,9 @@ static void loom_vector_component_form(loom_vector_component_plan_t* plan) {
     uint64_t candidate_bits = component_root->candidate_bits;
     uint32_t member_count = component_root->union_member_count;
     uint64_t insertion_ordinal = component_root->union_last_block_ordinal;
-    bool requires_provenance = component_root->union_requires_provenance;
+    loom_vector_component_partition_t partition =
+        loom_vector_component_partition(plan, record_index);
+    component_root->union_partition = partition;
     bool has_producer_root = false;
     bool can_merge = true;
     for (uint16_t i = 0; i < record->op->operand_count; ++i) {
@@ -1211,7 +1278,7 @@ static void loom_vector_component_form(loom_vector_component_plan_t* plan) {
         break;
       }
       candidate_bits &= producer_root->candidate_bits;
-      requires_provenance |= producer_root->union_requires_provenance;
+      partition = iree_max(partition, producer_root->union_partition);
       member_count += producer_root->union_member_count;
       insertion_ordinal =
           iree_max(insertion_ordinal, producer_root->union_last_block_ordinal);
@@ -1220,10 +1287,12 @@ static void loom_vector_component_form(loom_vector_component_plan_t* plan) {
       continue;
     }
 
-    // Ordinary oversized graphs remain available to streaming loop lowering.
-    // Provenance closures must retain packets across component boundaries;
-    // rejecting their entire union would lose the native consumer contracts.
-    if (requires_provenance) {
+    // Keep the eager opportunity to form one loop. In the final pass, stop
+    // growing a shared computation while both sides can still use packets.
+    // Mandatory producer provenance requires bounded groups in both modes.
+    if (partition == LOOM_VECTOR_COMPONENT_REQUIRE_PACKETS ||
+        (plan->context->mode == LOOM_TARGET_LEGALIZATION_MODE_FINAL &&
+         partition == LOOM_VECTOR_COMPONENT_PREFER_PACKETS)) {
       candidate_bits = loom_vector_component_bounded_candidates(
           plan->context->vector_packet_policy, record->lane_count, member_count,
           candidate_bits);
@@ -1275,7 +1344,7 @@ static void loom_vector_component_form(loom_vector_component_plan_t* plan) {
     component_root->candidate_bits = candidate_bits;
     component_root->union_member_count = member_count;
     component_root->union_last_block_ordinal = insertion_ordinal;
-    component_root->union_requires_provenance = requires_provenance;
+    component_root->union_partition = partition;
   }
 }
 
@@ -1405,6 +1474,20 @@ static iree_status_t loom_vector_component_select(
   const uint64_t candidate_bits = loom_vector_component_bounded_candidates(
       policy, component->lane_count, component->member_count,
       component->candidate_bits);
+  if (!candidate_bits) {
+    // A native computation that only exceeded the static expansion budget
+    // may still feed a streaming store or a bounded store of the snapshot.
+    const loom_vector_component_record_t* last =
+        &plan->records[component->last_member_index];
+    if (component->candidate_bits &&
+        last->union_partition == LOOM_VECTOR_COMPONENT_PREFER_TERMINAL &&
+        last->store_value != LOOM_VALUE_ID_INVALID &&
+        (policy->maximum_indexed_bit_count ||
+         !loom_vector_packet_private_staging_allowed(policy))) {
+      component->action = LOOM_VECTOR_COMPONENT_DEFER_TO_STORE;
+    }
+    return iree_ok_status();
+  }
   for (uint8_t i = 0; i < policy->native_lane_count_count; ++i) {
     if ((candidate_bits & ((uint64_t)1u << i)) == 0) {
       continue;
@@ -1434,6 +1517,38 @@ static iree_status_t loom_vector_component_select(
   return iree_ok_status();
 }
 
+// Select native widths and reserve stable store markers before the first
+// component mutates the authored graph.
+static iree_status_t loom_vector_component_select_partitions(
+    loom_vector_component_plan_t* plan) {
+  loom_target_legalization_context_t* context = plan->context;
+  loom_value_id_t first_store = LOOM_VALUE_ID_INVALID;
+  loom_value_id_t last_store = 0;
+  for (uint32_t i = 0; i < plan->component_count; ++i) {
+    loom_vector_component_t* component = &plan->components[i];
+    IREE_RETURN_IF_ERROR(loom_vector_component_select(plan, component));
+    if (component->action == LOOM_VECTOR_COMPONENT_DEFER_TO_STORE) {
+      const loom_value_id_t value =
+          plan->records[component->last_member_index].store_value;
+      first_store = iree_min(first_store, value);
+      last_store = iree_max(last_store, value);
+    }
+  }
+  // The first rewrite invalidates the contract cache and its local ordinals.
+  // Keep just the span of deferred store operands by stable SSA identity.
+  if (first_store != LOOM_VALUE_ID_INVALID) {
+    const uint32_t bit_count = last_store - first_store + 1u;
+    uint64_t* words = NULL;
+    IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
+        context->arena, iree_bitmap_calculate_words(bit_count), sizeof(*words),
+        (void**)&words));
+    context->first_deferred_store_value = first_store;
+    context->deferred_packet_stores = (iree_bitmap_t){bit_count, words};
+    iree_bitmap_reset_all(context->deferred_packet_stores);
+  }
+  return iree_ok_status();
+}
+
 // A closure commits one partition, including its memory roots. A deferred
 // load or a store that needs a different partition leaves the whole closure
 // available to the next legalization step.
@@ -1454,7 +1569,7 @@ static void loom_vector_component_reconcile_producer_closure_selections(
         &plan->components[plan->records[root_index].component_index];
     const loom_vector_component_t* component =
         &plan->components[record->component_index];
-    if (!component->memory_roots_ready ||
+    if (component->action != LOOM_VECTOR_COMPONENT_MATERIALIZE ||
         root_component->packet_lane_count != component->packet_lane_count ||
         root_component->packet_count != component->packet_count) {
       plan->producer_closures[root_index].selection_rejected = true;
@@ -1473,7 +1588,7 @@ static void loom_vector_component_reconcile_producer_closure_selections(
           &plan->components[record->component_index];
       component->packet_lane_count = 0;
       component->packet_count = 0;
-      component->memory_roots_ready = false;
+      component->action = LOOM_VECTOR_COMPONENT_RETAIN;
     }
   }
 }
@@ -1788,7 +1903,7 @@ static iree_status_t loom_vector_component_emit_load_roots(
       rewriter->operation_creation.callback.fn != NULL;
   for (loom_vector_packet_load_plan_t* load_plan = component->load_plans;
        load_plan != NULL; load_plan = load_plan->next) {
-    if (!component->memory_roots_ready) {
+    if (component->action != LOOM_VECTOR_COMPONENT_MATERIALIZE) {
       // All consumers of a retained load share the rejected partition.
       // Leave the load intact so the store can stream it. An independent
       // snapshot may still feed selected components outside this closure.
@@ -1987,7 +2102,7 @@ static iree_status_t loom_vector_component_prepare_memory_roots(
   // an indexed carrier, give the store first claim on the expression.
   // Unary roots can consume two groups in straight-line code. Beyond that
   // the store can reuse one packet body instead of duplicating it.
-  if (policy->maximum_indexed_bit_count && terminal->packet_terminal_owned &&
+  if (policy->maximum_indexed_bit_count && terminal->packet_terminal &&
       plan->context->mode == LOOM_TARGET_LEGALIZATION_MODE_EAGER &&
       component->packet_count > LOOM_VECTOR_PACKET_TRANSFER_GROUP_LIMIT / 2 &&
       (component->packet_count > 2 * LOOM_VECTOR_PACKET_TRANSFER_GROUP_LIMIT ||
@@ -2032,7 +2147,7 @@ static iree_status_t loom_vector_component_prepare_memory_roots(
       return iree_ok_status();
     }
   }
-  component->memory_roots_ready = true;
+  component->action = LOOM_VECTOR_COMPONENT_MATERIALIZE;
   return iree_ok_status();
 }
 
@@ -2040,9 +2155,17 @@ static iree_status_t loom_vector_component_materialize(
     loom_vector_component_plan_t* plan, loom_vector_component_t* component,
     uint32_t* out_rewritten_op_count) {
   *out_rewritten_op_count = 0;
+  if (component->action == LOOM_VECTOR_COMPONENT_DEFER_TO_STORE) {
+    // Publish only after reconciling consumers that need a common partition.
+    const loom_value_id_t value =
+        plan->records[component->last_member_index].store_value;
+    iree_bitmap_set(plan->context->deferred_packet_stores,
+                    value - plan->context->first_deferred_store_value);
+    return iree_ok_status();
+  }
   IREE_RETURN_IF_ERROR(loom_vector_component_emit_load_roots(
       plan, component, out_rewritten_op_count));
-  if (!component->memory_roots_ready) {
+  if (component->action != LOOM_VECTOR_COMPONENT_MATERIALIZE) {
     return iree_ok_status();
   }
 
@@ -2283,6 +2406,7 @@ iree_status_t loom_vector_component_packet_legalize(
     loom_vector_component_packet_query_cache_t* out_query_cache,
     uint32_t* out_rewritten_op_count) {
   *out_query_cache = loom_vector_component_packet_query_cache_empty();
+  context->deferred_packet_stores = (iree_bitmap_t){0};
   *out_rewritten_op_count = 0;
   if (context->source_function_has_unsupported_vector_carrier) {
     return iree_ok_status();
@@ -2370,11 +2494,7 @@ iree_status_t loom_vector_component_packet_legalize(
   loom_vector_component_form(plan);
   IREE_RETURN_IF_ERROR(loom_vector_component_compact(plan));
 
-  for (uint32_t component_index = 0; component_index < plan->component_count;
-       ++component_index) {
-    IREE_RETURN_IF_ERROR(
-        loom_vector_component_select(plan, &plan->components[component_index]));
-  }
+  IREE_RETURN_IF_ERROR(loom_vector_component_select_partitions(plan));
   // Source-query analyses are valid only before mutation of the represented
   // function. Retain all memory decisions across the complete component batch.
   for (uint32_t remaining = plan->component_count; remaining > 0; --remaining) {

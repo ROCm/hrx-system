@@ -23,6 +23,9 @@ static bool loom_aie_native_store_uses_packets(
   if (bit_count <= 1024) {
     return bit_count == 1024;
   }
+  if (loom_target_legalization_store_has_deferred_packets(context, value)) {
+    return true;
+  }
   if (bit_count > context->vector_packet_policy->maximum_indexed_bit_count) {
     const loom_op_t* producer =
         loom_rewriter_value_defining_op(context->rewriter, value);

@@ -105,12 +105,6 @@ bool loom_vector_packet_static_operation_count_is_bounded(
     iree_host_size_t operations_per_chunk,
     const loom_vector_packet_shape_t* shape);
 
-iree_status_t loom_vector_packet_store_captured_value(
-    loom_vector_packetization_t* packetization,
-    const loom_vector_memory_footprint_t* store_footprint,
-    const loom_vector_packet_shape_t* shape,
-    loom_vector_memory_cache_policy_t store_cache_policy, loom_op_t* store_op);
-
 bool loom_vector_packet_static_expansion_is_bounded(
     const loom_vector_packetization_t* packetization,
     const loom_vector_packet_shape_t* shape);

@@ -603,6 +603,45 @@ static iree_status_t loom_vector_packet_try_stream_tuple(
       /*overlap_bitcasts=*/false, out_rewritten);
 }
 
+// Project the original SSA snapshot at the store. Each packet adds just a
+// slice and a store, independent of the size or effects of its producer.
+static iree_status_t loom_vector_packet_store_captured_value(
+    loom_vector_packetization_t* packetization,
+    const loom_vector_packet_shape_t* shape,
+    const loom_vector_packet_destination_t* destination, bool* out_rewritten) {
+  loom_rewriter_t* rewriter = packetization->context->rewriter;
+  loom_builder_t* builder = &rewriter->builder;
+  loom_builder_set_before(builder, destination->op);
+  for (uint32_t chunk_index = 0; chunk_index < shape->chunk_count;
+       ++chunk_index) {
+    const uint32_t lane_offset = chunk_index * shape->chunk_lane_count;
+    const loom_vector_packet_slice_t slice = {
+        .dynamic_lane_offset = LOOM_VALUE_ID_INVALID,
+        .static_lane_offset = lane_offset,
+        .lane_count =
+            iree_min(shape->lane_count - lane_offset, shape->chunk_lane_count),
+    };
+    const int64_t static_offset = lane_offset;
+    const loom_type_t packet_type = loom_vector_packet_type(
+        destination->footprint->vector_type, slice.lane_count);
+    loom_op_t* slice_op = NULL;
+    IREE_RETURN_IF_ERROR(loom_vector_slice_build(
+        builder, destination->footprint->value, /*offsets=*/NULL,
+        /*offsets_count=*/0, &static_offset, /*static_offsets_count=*/1,
+        packet_type, destination->op->location, &slice_op));
+    IREE_RETURN_IF_ERROR(loom_vector_packet_store(
+        packetization, destination->footprint, &slice,
+        (loom_vector_packet_value_t){
+            .vector = loom_vector_slice_result(slice_op),
+            .scalar = LOOM_VALUE_ID_INVALID,
+        },
+        destination->cache, destination->op));
+  }
+  IREE_RETURN_IF_ERROR(loom_rewriter_erase(rewriter, destination->op));
+  *out_rewritten = true;
+  return iree_ok_status();
+}
+
 // Count only full packets. The suffix is emitted once even in a loop.
 static bool loom_vector_packet_prefix_fits(
     const loom_vector_packet_shape_t* shape, uint32_t groups) {
@@ -721,17 +760,17 @@ iree_status_t loom_vector_packet_legalize_store(
     }
   }
   packetization.captured_value_location = op->location;
+  const loom_vector_packet_destination_t destination = {
+      .op = op, .footprint = &store_footprint, .cache = store_cache_policy};
+  const bool bounded_slices =
+      loom_vector_packet_static_operation_count_is_bounded(
+          /*operations_per_chunk=*/2, &shape);
   if (scalar_memory_for_compute &&
-      support == LOOM_VECTOR_PACKET_MEMORY_NATIVE &&
-      loom_vector_packet_static_operation_count_is_bounded(2, &shape)) {
+      support == LOOM_VECTOR_PACKET_MEMORY_NATIVE && bounded_slices) {
     // A native store can consume slices of the original SSA value. Its
     // transfer width is independent of the graph that computed those lanes.
-    loom_builder_set_before(&context->rewriter->builder, op);
-    IREE_RETURN_IF_ERROR(loom_vector_packet_store_captured_value(
-        &packetization, &store_footprint, &shape, store_cache_policy, op));
-    IREE_RETURN_IF_ERROR(loom_rewriter_erase(context->rewriter, op));
-    *out_rewritten = true;
-    return iree_ok_status();
+    return loom_vector_packet_store_captured_value(&packetization, &shape,
+                                                   &destination, out_rewritten);
   }
   // Scalar memory legalization can consume the original register tuple.
   // For packet transfers the producer graph determines the cost of a
@@ -785,24 +824,16 @@ iree_status_t loom_vector_packet_legalize_store(
         return iree_ok_status();
       }
     }
-    if (!loom_vector_packet_static_operation_count_is_bounded(
-            /*operations_per_chunk=*/2, &shape)) {
+    if (!bounded_slices) {
       return iree_ok_status();
     }
     // A legal producer already owns its target snapshot. Producer
     // decomposition is only needed to stream oversized computations; native
     // memory packets can consume slices of a captured value without replaying
     // its reads.
-    loom_rewriter_t* rewriter = context->rewriter;
-    loom_builder_set_before(&rewriter->builder, op);
-    IREE_RETURN_IF_ERROR(loom_vector_packet_store_captured_value(
-        &packetization, &store_footprint, &shape, store_cache_policy, op));
-    IREE_RETURN_IF_ERROR(loom_rewriter_erase(rewriter, op));
-    *out_rewritten = true;
-    return iree_ok_status();
+    return loom_vector_packet_store_captured_value(&packetization, &shape,
+                                                   &destination, out_rewritten);
   }
-  const loom_vector_packet_destination_t destination = {
-      .op = op, .footprint = &store_footprint, .cache = store_cache_policy};
   if (packetization.maximum_result_count > 1) {
     return loom_vector_packet_try_stream_tuple(&packetization, &shape,
                                                &destination, out_rewritten);
@@ -856,9 +887,10 @@ iree_status_t loom_vector_packet_legalize_store(
       iree_any_bit_set(packetization.selection_flags,
                        LOOM_VECTOR_PACKET_SELECTION_FLAG_STATIC_PREFIX) &&
       loom_vector_packet_prefix_fits(&shape, /*groups=*/2);
+  const bool needs_snapshot = !can_interleave || has_snapshots ||
+                              has_captured_values || requires_static_slices;
   if (static_expansion_is_bounded &&
-      (!can_interleave || has_snapshots || has_captured_values ||
-       requires_static_slices || overlap_bitcasts || short_native)) {
+      (needs_snapshot || overlap_bitcasts || short_native)) {
     // Retain at most one group of results across ordinary aligned stores.
     // Larger prefixes and split transfers need extra registers. Store each
     // result immediately while still exposing straight-line scheduling.
@@ -885,6 +917,15 @@ iree_status_t loom_vector_packet_legalize_store(
         loom_vector_packet_erase_dead_sources(&packetization, NULL));
     *out_rewritten = true;
     return iree_ok_status();
+  }
+  if (needs_snapshot && !loom_vector_packet_private_staging_allowed(policy) &&
+      support == LOOM_VECTOR_PACKET_MEMORY_NATIVE && bounded_slices &&
+      loom_target_legalization_store_has_deferred_packets(
+          context, store_footprint.value)) {
+    // The whole graph cannot stream or expand here. Slices let the final
+    // component planner split its arithmetic and preserve the original reads.
+    return loom_vector_packet_store_captured_value(&packetization, &shape,
+                                                   &destination, out_rewritten);
   }
   if (has_captured_values || requires_static_slices) {
     return iree_ok_status();

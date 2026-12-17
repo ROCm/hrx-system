@@ -85,6 +85,8 @@ loom_vector_component_packet_query_cache_lookup(
 // |out_query_cache| retains every authored target contract result established
 // by the plan so later legalization consumes the same classification. The
 // caller clears the cache before changing the IR or query scope.
+// Store decisions indexed by stable value ID remain in |context| for the
+// ensuing worklist. The next plan replaces them.
 //
 // Returns the number of authored operations replaced through
 // |out_rewritten_op_count|. A zero count means that no component admitted a

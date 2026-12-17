@@ -476,3 +476,63 @@ func.def @compensated_integer_product(%integer: vector<64xi32>, %scale_a: vector
   %product = vector.fmaf<nnan|ninf|nsz|afn> %input_high_exact, %scale_high_exact, %cross_sum : vector<64xf32>
   func.return %product : vector<64xf32>
 }
+
+// ====
+
+// RUN: pass target=amd.xdna.aie2p:core unroll-scf-for,canonicalize,target-legalize{mode=eager},canonicalize,dce
+
+// A native 2048-bit store can consume a loop over four 16-lane packets.
+// The reshape preserves ownership and each square uses its input twice.
+func.def @shaped_store(%input: buffer, %output: buffer) {
+  %src, %dst = buffer.assume.noalias %input, %output : buffer, buffer
+  %a, %b = buffer.assume.alignment %src, %dst {minimum_alignment = 64} : buffer, buffer
+  %base = index.constant 0 : offset
+  %inputs = buffer.view %a[%base] : buffer -> view<64xi32>
+  %outputs = buffer.view %b[%base] : buffer -> view<64xi32>
+  %values = vector.load %inputs[0] : view<64xi32> -> vector<64xi32>
+  %rows = vector.bitcast %values : vector<64xi32> to vector<4x16xi32>
+  %begin = index.constant 0 : index
+  %end = index.constant 17 : index
+  %step = index.constant 1 : index
+  %products = scf.for %i = [%begin to %end step %step](%x = %rows : vector<4x16xi32>) -> (vector<4x16xi32>) unroll(%end) {
+    %next = vector.muli %x, %x : vector<4x16xi32>
+    scf.yield %next : vector<4x16xi32>
+  }
+  %result = vector.bitcast %products : vector<4x16xi32> to vector<64xi32>
+  vector.store %result, %outputs[0] : vector<64xi32>, view<64xi32>
+  func.return
+}
+
+// ----
+func.def @shaped_store(%input: buffer, %output: buffer) {
+  %src, %dst = buffer.assume.noalias %input, %output : buffer, buffer
+  %a, %b = buffer.assume.alignment %src, %dst {minimum_alignment = 64} : buffer, buffer
+  %base = index.constant 0 : offset
+  %inputs = buffer.view %a[%base] : buffer -> view<64xi32>
+  %outputs = buffer.view %b[%base] : buffer -> view<64xi32>
+  %36 = index.constant 0 : index
+  %37 = index.constant 64 : index
+  %38 = index.constant 16 : index
+  scf.for %39 = [%36 to %37 step %38] {
+    %40 = vector.load %inputs[%39] : view<64xi32> -> vector<16xi32>
+    %41 = vector.muli %40, %40 : vector<16xi32>
+    %42 = vector.muli %41, %41 : vector<16xi32>
+    %43 = vector.muli %42, %42 : vector<16xi32>
+    %44 = vector.muli %43, %43 : vector<16xi32>
+    %45 = vector.muli %44, %44 : vector<16xi32>
+    %46 = vector.muli %45, %45 : vector<16xi32>
+    %47 = vector.muli %46, %46 : vector<16xi32>
+    %48 = vector.muli %47, %47 : vector<16xi32>
+    %49 = vector.muli %48, %48 : vector<16xi32>
+    %50 = vector.muli %49, %49 : vector<16xi32>
+    %51 = vector.muli %50, %50 : vector<16xi32>
+    %52 = vector.muli %51, %51 : vector<16xi32>
+    %53 = vector.muli %52, %52 : vector<16xi32>
+    %54 = vector.muli %53, %53 : vector<16xi32>
+    %55 = vector.muli %54, %54 : vector<16xi32>
+    %56 = vector.muli %55, %55 : vector<16xi32>
+    %57 = vector.muli %56, %56 : vector<16xi32>
+    vector.store %57, %outputs[%39] : vector<16xi32>, view<64xi32>
+  }
+  func.return
+}
