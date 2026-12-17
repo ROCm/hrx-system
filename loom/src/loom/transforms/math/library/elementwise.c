@@ -8,8 +8,6 @@
 
 #include <inttypes.h>
 
-#include "loom/error/error_catalog.h"
-#include "loom/error/parameter.h"
 #include "loom/format/bytecode/reader.h"
 #include "loom/ir/module.h"
 #include "loom/ops/func/ops.h"
@@ -31,6 +29,36 @@ iree_status_t loom_math_source_new_symbol(
   } while (loom_module_find_symbol(module, name_id) != LOOM_SYMBOL_ID_INVALID);
   *out_symbol = (loom_symbol_ref_t){.module_id = 0};
   return loom_module_add_symbol(module, name_id, &out_symbol->symbol_id);
+}
+
+// The tile's native call boundary owns exactly one copy of each software
+// operation. Preserve it through inlining, even for a one-operation source
+// body: a correctly rounded product expands during target lowering.
+iree_status_t loom_math_begin_private_function(
+    loom_module_t* module, loom_target_math_source_cache_t* functions,
+    loom_type_t type, loom_callable_effect_contract_t effects,
+    uint16_t argument_count, loom_location_id_t location,
+    loom_builder_t* builder, loom_symbol_ref_t* out_symbol,
+    loom_region_t** out_body) {
+  IREE_RETURN_IF_ERROR(
+      loom_math_source_new_symbol(module, functions, out_symbol));
+  loom_builder_restore(builder,
+                       (loom_builder_ip_t){.block = loom_module_block(module)});
+  const loom_type_t types[] = {type, type, type};
+  loom_op_t* function = NULL;
+  IREE_RETURN_IF_ERROR(loom_func_def_build(
+      builder,
+      LOOM_FUNC_DEF_BUILD_FLAG_HAS_EFFECT_CONTRACT |
+          LOOM_FUNC_DEF_BUILD_FLAG_HAS_INLINE_POLICY,
+      0, 0, 0, 0, effects, 0, LOOM_INLINE_POLICY_NOINLINE,
+      loom_symbol_ref_null(), loom_attr_absent(), 0,
+      loom_named_attr_slice_empty(), LOOM_STRING_ID_INVALID,
+      loom_named_attr_slice_empty(), *out_symbol, types, argument_count,
+      iree_const_byte_span_empty(), &type, 1, NULL, 0,
+      (loom_parameterized_attr_array_t){0}, NULL, 0, location, &function));
+  *out_body = loom_func_def_body(function);
+  loom_builder_enter_region(builder, function, *out_body);
+  return iree_ok_status();
 }
 
 // The private module owns exactly one definition. Cloning its declaration and
@@ -193,8 +221,8 @@ iree_status_t loom_math_apply_elementwise(
         LOOM_TYPE_VECTOR, loom_type_element_type(type), lane_count, 0);
     reshape = !loom_type_equal(type, call_type);
     IREE_RETURN_IF_ERROR(loom_math_elementwise_vector_function(
-        module, functions, definition, call_type, (uint16_t)lane_count,
-        operand_count, result_count, location, arena, &callee));
+        module, functions, definition, call_type, lane_count, operand_count,
+        result_count, location, arena, &callee));
     if (reshape) {
       for (uint16_t arg = 0; arg < operand_count; ++arg) {
         loom_op_t* flat = NULL;
@@ -222,31 +250,13 @@ iree_status_t loom_math_apply_elementwise(
 iree_status_t loom_math_materialize_elementwise(
     loom_pass_t* pass, loom_rewriter_t* rewriter,
     loom_target_math_source_cache_t* functions, loom_op_t* op,
-    loom_target_math_source_id_t definition, iree_const_byte_span_t bytecode,
-    uint16_t projection, loom_math_publish_source_fn_t publish) {
+    const loom_target_math_source_binding_t* binding,
+    iree_const_byte_span_t bytecode, loom_math_publish_source_fn_t publish) {
   loom_module_t* module = rewriter->module;
   const loom_location_id_t location = op->location;
   const uint16_t operand_count = op->operand_count;
   const loom_value_id_t* operands = loom_op_const_operands(op);
-  const loom_type_t type = loom_module_value_type(module, operands[0]);
-  uint64_t lane_count = 1;
-  if (loom_type_is_vector(type) &&
-      (!loom_type_static_element_count(type, &lane_count) ||
-       lane_count > UINT16_MAX)) {
-    const loom_diagnostic_param_t params[] = {
-        loom_param_string(loom_op_name(module, op)),
-        loom_param_string(pass->info->name), loom_param_type(type)};
-    const loom_diagnostic_emission_t emission = {
-        .op = op,
-        .error = LOOM_ERR_SHAPE_007,
-        .params = params,
-        .param_count = IREE_ARRAYSIZE(params)};
-    return iree_diagnostic_emit(pass->diagnostic_emitter, &emission);
-  }
-  if (lane_count == 0) {
-    return loom_rewriter_replace_all_uses_and_erase(rewriter, op, operands, 1);
-  }
-  loom_symbol_ref_t* scalar = &functions->scalars[definition];
+  loom_symbol_ref_t* scalar = &functions->scalars[binding->definition];
   if (!loom_symbol_ref_is_valid(*scalar)) {
     IREE_RETURN_IF_ERROR(
         publish(module, functions, bytecode, location, pass->arena, scalar));
@@ -255,9 +265,9 @@ iree_status_t loom_math_materialize_elementwise(
   loom_builder_set_before(&rewriter->builder, op);
   loom_value_id_t value;
   IREE_RETURN_IF_ERROR(loom_math_apply_elementwise(
-      module, functions, &rewriter->builder, definition, operands,
-      operand_count, type, (uint16_t)lane_count, projection, location,
-      pass->arena, &value));
+      module, functions, &rewriter->builder, binding->definition, operands,
+      operand_count, binding->query.value_type, binding->lane_count,
+      binding->projection, location, pass->arena, &value));
   IREE_RETURN_IF_ERROR(loom_rewriter_preserve_result_names_on_new_values(
       rewriter, op, &value, 1, checkpoint));
   return loom_rewriter_replace_all_uses_and_erase(rewriter, op, &value, 1);
@@ -266,9 +276,9 @@ iree_status_t loom_math_materialize_elementwise(
 iree_status_t loom_math_materialize_embedded(
     loom_pass_t* pass, loom_rewriter_t* rewriter,
     loom_target_math_source_cache_t* functions, loom_op_t* op,
-    loom_target_math_source_id_t definition, iree_const_byte_span_t bytecode,
-    uint16_t projection) {
+    const loom_target_math_source_binding_t* binding,
+    iree_const_byte_span_t bytecode) {
   return loom_math_materialize_elementwise(pass, rewriter, functions, op,
-                                           definition, bytecode, projection,
+                                           binding, bytecode,
                                            loom_math_source_clone_scalar);
 }

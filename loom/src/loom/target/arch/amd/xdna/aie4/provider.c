@@ -14,17 +14,23 @@
 #include "loom/target/arch/amd/xdna/aie4/target.h"
 #include "loom/target/arch/amd/xdna/array/verify.h"
 #include "loom/target/math_policy.h"
+#include "loom/transforms/math/callable.h"
 
 enum loom_aie4_math_rule_e {
   LOOM_AIE4_MATH_RULE_F32_ARITHMETIC,
   LOOM_AIE4_MATH_RULE_REMAINDER_U32,
   LOOM_AIE4_MATH_RULE_VECTOR_REMAINDER,
   LOOM_AIE4_MATH_RULE_INTEGRAL,
+  LOOM_AIE4_MATH_RULE_ANGLE,
 };
 #define LOOM_AIE4_MATH_SPAN(first_, count_) \
   {.rule_start = LOOM_AIE4_MATH_RULE_##first_, .rule_count = (count_)}
 static const loom_target_math_policy_rule_span_t
     kSpans[LOOM_TARGET_MATH_OP_COUNT] = {
+        [LOOM_TARGET_MATH_OP_ASINF] = LOOM_AIE4_MATH_SPAN(ANGLE, 1),
+        [LOOM_TARGET_MATH_OP_ACOSF] = LOOM_AIE4_MATH_SPAN(ANGLE, 1),
+        [LOOM_TARGET_MATH_OP_ATANF] = LOOM_AIE4_MATH_SPAN(ANGLE, 1),
+        [LOOM_TARGET_MATH_OP_ATAN2F] = LOOM_AIE4_MATH_SPAN(ANGLE, 1),
         [LOOM_TARGET_MATH_OP_ADDF] = LOOM_AIE4_MATH_SPAN(F32_ARITHMETIC, 1),
         [LOOM_TARGET_MATH_OP_SUBF] = LOOM_AIE4_MATH_SPAN(F32_ARITHMETIC, 1),
         [LOOM_TARGET_MATH_OP_MULF] = LOOM_AIE4_MATH_SPAN(F32_ARITHMETIC, 1),
@@ -38,6 +44,9 @@ static const loom_target_math_policy_rule_span_t
 #undef LOOM_AIE4_MATH_SPAN
 
 #define LOOM_AIE4_MATH_CONSTRAINTS(_)                          \
+  _(FLOAT_LE32, float_le32, "math.element.float_le32")         \
+  _(INVERSE_TRIGONOMETRY, inverse_trigonometry,                \
+    "math.recipe.inverse_trigonometry")                        \
   _(SUPPORTED, supported, "math.op.supported")                 \
   _(F32_PACKET, f32_packet, "math.shape.aie4_f32_arithmetic")  \
   _(AFN, afn, "math.subnormal.afn")                            \
@@ -72,7 +81,29 @@ static const loom_string_ref_t kConstraints[] = {
 };
 #undef LOOM_AIE4_MATH_CONSTRAINTS
 
+static const loom_target_math_source_function_t
+    kSourceFunctions[LOOM_TARGET_MATH_SOURCE_POLICY_COUNT] = {
+        [LOOM_TARGET_MATH_SOURCE_PACKET] = {.materialize =
+                                                loom_math_materialize_packet},
+};
+
+static const loom_target_math_evaluation_t kEvaluations[] = {
+    {.kind = LOOM_TARGET_MATH_EVALUATION_CALLABLE_PACKET,
+     .packet_lane_count = 16,
+     .product_element_type = LOOM_SCALAR_TYPE_F32,
+     .accumulator_element_type = LOOM_SCALAR_TYPE_F32},
+};
+
 static const loom_target_math_policy_rule_t kRules[] = {
+    [LOOM_AIE4_MATH_RULE_ANGLE] =
+        {.match = {.element_types = LOOM_SCALAR_TYPE_SET_FLOAT_LE16 |
+                                    LOOM_SCALAR_TYPE_SET_F32,
+                   .lane_domains = LOOM_TARGET_MATH_LANE_DOMAIN_SET_ALL,
+                   .shape = LOOM_TARGET_MATH_POLICY_SHAPE_ANY},
+         .recipe = LOOM_TARGET_MATH_RECIPE_INVERSE_TRIGONOMETRY,
+         .evaluation = 1,
+         .decision_constraint = LOOM_AIE4_MATH_INVERSE_TRIGONOMETRY,
+         .element_constraint = LOOM_AIE4_MATH_FLOAT_LE32},
     // Check arithmetic permissions on the logical shape. Packetization
     // splits wide vectors at the 32-lane limit of the native Y operations.
     [LOOM_AIE4_MATH_RULE_F32_ARITHMETIC] =
@@ -104,6 +135,8 @@ static const loom_target_math_policy_rule_t kRules[] = {
 };
 static const loom_target_math_policy_table_t kMathTable = {
     .operation_spans = kSpans,
+    .source_functions = kSourceFunctions,
+    .evaluations = kEvaluations,
     .rules = kRules,
     .default_constraint = LOOM_AIE4_MATH_SUPPORTED,
     .constraints = kConstraints,

@@ -17,6 +17,7 @@
 #include "loom/ops/scf/ops.h"
 #include "loom/ops/vector/fragment.h"
 #include "loom/ops/vector/ops.h"
+#include "loom/transforms/math/packet_arithmetic.h"
 
 static_assert(LOOM_TARGET_MATH_FLOAT_CONVERSION_FLAG_DAZ ==
                   LOOM_SCALAR_FLOATCONVERSIONFLAGS_DAZ,
@@ -370,7 +371,7 @@ iree_status_t loom_math_packet_concat(loom_builder_t* builder,
   return iree_ok_status();
 }
 
-static iree_status_t loom_math_evaluation_import_grouped_product(
+static iree_status_t loom_math_evaluation_import_packet(
     loom_math_evaluation_t* evaluation, loom_value_id_t source,
     loom_math_evaluation_value_t* out_value) {
   loom_builder_t* builder = &evaluation->rewriter->builder;
@@ -453,7 +454,9 @@ static void loom_math_evaluation_begin(
       .descriptor = descriptor,
       .lane_ops =
           loom_type_is_scalar(source_result_type) &&
-                  descriptor.kind != LOOM_TARGET_MATH_EVALUATION_GROUPED_PRODUCT
+                  descriptor.kind !=
+                      LOOM_TARGET_MATH_EVALUATION_GROUPED_PRODUCT &&
+                  descriptor.kind != LOOM_TARGET_MATH_EVALUATION_CALLABLE_PACKET
               ? &kScalarLaneOps
               : &kVectorLaneOps,
       .rewriter = rewriter,
@@ -556,10 +559,9 @@ iree_status_t loom_math_evaluation_initialize(
       return iree_ok_status();
     }
 
-    case LOOM_TARGET_MATH_EVALUATION_GROUPED_PRODUCT: {
+    case LOOM_TARGET_MATH_EVALUATION_GROUPED_PRODUCT:
+    case LOOM_TARGET_MATH_EVALUATION_CALLABLE_PACKET: {
       const loom_target_math_evaluation_t* descriptor = &decision->evaluation;
-      IREE_ASSERT(descriptor->product_element_type == LOOM_SCALAR_TYPE_F16 ||
-                  descriptor->product_element_type == LOOM_SCALAR_TYPE_BF16);
       IREE_ASSERT(descriptor->accumulator_element_type == LOOM_SCALAR_TYPE_F32);
       IREE_ASSERT(descriptor->packet_lane_count > 0);
       out_evaluation->value_type = loom_math_evaluation_packet_type(
@@ -579,10 +581,10 @@ iree_status_t loom_math_evaluation_initialize(
                     out_evaluation->source_element_count <=
                         descriptor->packet_lane_count);
       }
-      IREE_RETURN_IF_ERROR(loom_math_evaluation_import_grouped_product(
+      IREE_RETURN_IF_ERROR(loom_math_evaluation_import_packet(
           out_evaluation, operands[0], &out_evaluation->input));
       if (op->operand_count >= 2) {
-        IREE_RETURN_IF_ERROR(loom_math_evaluation_import_grouped_product(
+        IREE_RETURN_IF_ERROR(loom_math_evaluation_import_packet(
             out_evaluation, operands[1], &out_evaluation->secondary_input));
       }
       return iree_ok_status();
@@ -833,17 +835,19 @@ static iree_status_t loom_math_evaluation_build_grouped_product(
   return iree_ok_status();
 }
 
-static iree_status_t loom_math_evaluation_call(
+iree_status_t loom_math_evaluation_call(
     loom_math_evaluation_t* evaluation, loom_symbol_ref_t callee,
     const loom_value_id_t* operands, uint16_t operand_count,
     loom_math_evaluation_value_t* out_value) {
   loom_op_t* call = NULL;
-  IREE_RETURN_IF_ERROR(
-      loom_func_call_build(&evaluation->rewriter->builder,
-                           LOOM_FUNC_CALL_BUILD_FLAG_HAS_EFFECT_CONTRACT,
-                           LOOM_CALLABLE_EFFECT_CONTRACT_READONLY, 0, 0, callee,
-                           operands, operand_count, &evaluation->value_type, 1,
-                           NULL, 0, evaluation->location, &call));
+  IREE_RETURN_IF_ERROR(loom_func_call_build(
+      &evaluation->rewriter->builder,
+      LOOM_FUNC_CALL_BUILD_FLAG_HAS_EFFECT_CONTRACT,
+      loom_math_is_callable_packet(evaluation)
+          ? LOOM_CALLABLE_EFFECT_CONTRACT_PURE
+          : LOOM_CALLABLE_EFFECT_CONTRACT_READONLY,
+      0, 0, callee, operands, operand_count, &evaluation->value_type, 1, NULL,
+      0, evaluation->location, &call));
   *out_value = loom_math_evaluation_value_from_id(loom_op_results(call)[0]);
   return iree_ok_status();
 }
@@ -868,6 +872,10 @@ iree_status_t loom_math_evaluation_build_binary(
             : evaluation->scalar_arithmetic->add;
     return loom_math_evaluation_call(evaluation, callee, operands, 2,
                                      out_value);
+  }
+  if (binary_op == LOOM_MATH_EVALUATION_BINARY_MULF &&
+      loom_math_packet_uses_split_products(evaluation)) {
+    return loom_math_packet_split_product(evaluation, *lhs, *rhs, out_value);
   }
   if (binary_op == LOOM_MATH_EVALUATION_BINARY_MULF &&
       evaluation->descriptor.kind ==
@@ -912,7 +920,9 @@ iree_status_t loom_math_evaluation_build_multiply_add(
     loom_math_evaluation_value_t* rhs,
     loom_math_evaluation_value_t* accumulator,
     loom_math_evaluation_value_t* out_value) {
-  if (evaluation->scalar_arithmetic) {
+  if (evaluation->scalar_arithmetic ||
+      (loom_math_is_callable_packet(evaluation) &&
+       !loom_math_packet_uses_split_products(evaluation))) {
     return loom_math_evaluation_build_fma(evaluation, lhs, rhs, accumulator,
                                           out_value);
   }

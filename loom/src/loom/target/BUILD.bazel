@@ -581,6 +581,7 @@ loom_cc_library(
     name = "math_source",
     hdrs = ["math_source.h"],
     deps = [
+        ":math_policy",
         "//loom/src/loom/ir:headers",
         "//loom/src/loom/pass:types",
         "//loom/src/loom/util:ordinal_map",

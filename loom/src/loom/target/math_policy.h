@@ -235,6 +235,9 @@ enum loom_target_math_evaluation_kind_e {
   // Preserve scalar/vector shape while evaluating in wider element lanes.
   // Operands are extended once and the result is rounded once on export.
   LOOM_TARGET_MATH_EVALUATION_WIDENED = 2,
+  // Evaluate a fixed-width F32 packet in a shared private function. The
+  // product type describes the available multiplier, not the source precision.
+  LOOM_TARGET_MATH_EVALUATION_CALLABLE_PACKET = 3,
 };
 
 // Subnormal permissions applied at the representation boundaries of a
@@ -249,7 +252,7 @@ typedef struct loom_target_math_evaluation_conversion_t {
 } loom_target_math_evaluation_conversion_t;
 
 typedef struct loom_target_math_evaluation_t {
-  // Physical lanes of a grouped product, or the preferred width of an
+  // Physical lanes of a fixed packet, or the preferred width of an
   // ordinary recipe when the policy limits captured per-thread inputs.
   uint16_t packet_lane_count;
   // Evaluation mechanism selected for the recipe.

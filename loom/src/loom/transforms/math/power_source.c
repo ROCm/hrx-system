@@ -4,14 +4,13 @@
 // See https://llvm.org/LICENSE.txt for license information.
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
-#include "loom/transforms/math/power_source.h"
-
 #include <math.h>
 
 #include "iree/math/logarithm.h"
 #include "loom/ir/float_facts.h"
 #include "loom/ops/func/ops.h"
 #include "loom/ops/scalar/ops.h"
+#include "loom/transforms/math/callable.h"
 #include "loom/transforms/math/elementwise_program.h"
 #include "loom/transforms/math/exponential.h"
 #include "loom/transforms/math/library/elementwise.h"
@@ -29,43 +28,15 @@ static const uint8_t kAddF32[] = {
 #include "loom/transforms/math/library/add_f32.inl"
 };
 
-// The tile's native call boundary owns exactly one copy of each software
-// operation. Preserve it through inlining, even for a one-operation source
-// body: a correctly rounded product expands during target lowering.
-static iree_status_t loom_math_begin_scalar_function(
-    loom_module_t* module, loom_target_math_source_cache_t* functions,
-    uint16_t argument_count, loom_location_id_t location,
-    loom_builder_t* builder, loom_symbol_ref_t* out_symbol,
-    loom_region_t** out_body) {
-  IREE_RETURN_IF_ERROR(
-      loom_math_source_new_symbol(module, functions, out_symbol));
-  loom_builder_restore(builder,
-                       (loom_builder_ip_t){.block = loom_module_block(module)});
-  const loom_type_t type = loom_type_scalar(LOOM_SCALAR_TYPE_F32);
-  const loom_type_t types[] = {type, type, type};
-  loom_op_t* function = NULL;
-  IREE_RETURN_IF_ERROR(loom_func_def_build(
-      builder,
-      LOOM_FUNC_DEF_BUILD_FLAG_HAS_EFFECT_CONTRACT |
-          LOOM_FUNC_DEF_BUILD_FLAG_HAS_INLINE_POLICY,
-      0, 0, 0, 0, LOOM_CALLABLE_EFFECT_CONTRACT_READONLY, 0,
-      LOOM_INLINE_POLICY_NOINLINE, loom_symbol_ref_null(), loom_attr_absent(),
-      0, loom_named_attr_slice_empty(), LOOM_STRING_ID_INVALID,
-      loom_named_attr_slice_empty(), *out_symbol, types, argument_count,
-      iree_const_byte_span_empty(), &type, 1, NULL, 0,
-      (loom_parameterized_attr_array_t){0}, NULL, 0, location, &function));
-  *out_body = loom_func_def_body(function);
-  loom_builder_enter_region(builder, function, *out_body);
-  return iree_ok_status();
-}
-
 static iree_status_t loom_math_publish_product(
     loom_module_t* module, loom_target_math_source_cache_t* functions,
     bool fused, loom_location_id_t location, loom_builder_t* builder,
     loom_symbol_ref_t* out_symbol) {
   loom_region_t* body = NULL;
-  IREE_RETURN_IF_ERROR(loom_math_begin_scalar_function(
-      module, functions, fused ? 3 : 2, location, builder, out_symbol, &body));
+  IREE_RETURN_IF_ERROR(loom_math_begin_private_function(
+      module, functions, loom_type_scalar(LOOM_SCALAR_TYPE_F32),
+      LOOM_CALLABLE_EFFECT_CONTRACT_READONLY, fused ? 3 : 2, location, builder,
+      out_symbol, &body));
   const loom_type_t type = loom_type_scalar(LOOM_SCALAR_TYPE_F32);
   const loom_value_id_t lhs = loom_region_entry_arg_id(body, 0);
   const loom_value_id_t rhs = loom_region_entry_arg_id(body, 1);
@@ -126,8 +97,9 @@ static iree_status_t loom_math_publish_power_part(
   const bool exponential =
       definition == LOOM_TARGET_MATH_SOURCE_EXPONENTIAL_PRODUCT_F32;
   loom_region_t* body = NULL;
-  IREE_RETURN_IF_ERROR(loom_math_begin_scalar_function(
-      rewriter->module, functions, exponential ? 3 : 2, location,
+  IREE_RETURN_IF_ERROR(loom_math_begin_private_function(
+      rewriter->module, functions, loom_type_scalar(LOOM_SCALAR_TYPE_F32),
+      LOOM_CALLABLE_EFFECT_CONTRACT_READONLY, exponential ? 3 : 2, location,
       &rewriter->builder, &functions->scalars[definition], &body));
   const loom_math_scalar_arithmetic_t arithmetic =
       loom_math_power_arithmetic(functions);
@@ -250,8 +222,10 @@ static iree_status_t loom_math_publish_power(
   loom_rewriter_t rewriter;
   loom_rewriter_initialize(&rewriter, module, arena);
   loom_region_t* body = NULL;
-  iree_status_t status = loom_math_begin_scalar_function(
-      module, functions, 2, location, &rewriter.builder, out_scalar, &body);
+  iree_status_t status = loom_math_begin_private_function(
+      module, functions, loom_type_scalar(LOOM_SCALAR_TYPE_F32),
+      LOOM_CALLABLE_EFFECT_CONTRACT_READONLY, 2, location, &rewriter.builder,
+      out_scalar, &body);
   if (iree_status_is_ok(status)) {
     loom_math_evaluation_t evaluation;
     loom_math_evaluation_initialize_scalar_function(
@@ -276,11 +250,10 @@ static iree_status_t loom_math_publish_power(
 static iree_status_t loom_math_materialize_power(
     loom_pass_t* pass, loom_rewriter_t* rewriter,
     loom_target_math_source_cache_t* functions, loom_op_t* op,
-    loom_target_math_source_id_t definition, iree_const_byte_span_t bytecode,
-    uint16_t projection) {
+    const loom_target_math_source_binding_t* binding,
+    iree_const_byte_span_t bytecode) {
   const loom_value_id_t* operands = loom_op_const_operands(op);
-  const loom_type_t type =
-      loom_module_value_type(rewriter->module, operands[0]);
+  const loom_type_t type = binding->query.value_type;
   const loom_value_facts_t base =
       loom_rewriter_float_element_facts(rewriter, operands[0], type);
   const loom_value_facts_t exponent =
@@ -301,13 +274,9 @@ static iree_status_t loom_math_materialize_power(
       (loom_value_facts_is_not_nan(base) &&
        loom_value_facts_is_not_nan(exponent)) ||
       (permissions & LOOM_TARGET_MATH_FASTMATH_FLAG_NNAN);
-  uint64_t lane_count = 1;
-  if (!specialize_domain ||
-      (loom_type_is_vector(type) &&
-       (!loom_type_static_element_count(type, &lane_count) || !lane_count ||
-        lane_count > UINT16_MAX))) {
+  if (!specialize_domain) {
     return loom_math_materialize_elementwise(pass, rewriter, functions, op,
-                                             definition, bytecode, projection,
+                                             binding, bytecode,
                                              loom_math_publish_power);
   }
   const loom_target_math_policy_decision_t decision = {0};
@@ -327,7 +296,7 @@ static iree_status_t loom_math_materialize_power(
   loom_math_power_call_t call = {
       .functions = functions,
       .known_magnitude = known_base ? &magnitude : NULL,
-      .lane_count = (uint16_t)lane_count};
+      .lane_count = binding->lane_count};
   loom_math_evaluation_value_t value;
   IREE_RETURN_IF_ERROR(loom_math_build_power(&evaluation, base, exponent, false,
                                              loom_math_power_magnitude, &call,
@@ -339,7 +308,9 @@ static iree_status_t loom_math_materialize_power(
 }
 
 const loom_target_math_source_function_t
-    loom_math_callable_power_library[LOOM_TARGET_MATH_SOURCE_POLICY_COUNT] = {
+    loom_math_callable_f32_library[LOOM_TARGET_MATH_SOURCE_POLICY_COUNT] = {
+        [LOOM_TARGET_MATH_SOURCE_PACKET] = {.materialize =
+                                                loom_math_materialize_packet},
         [LOOM_TARGET_MATH_SOURCE_DIV_F32] =
             {.bytecode = {kDivF32, sizeof(kDivF32)},
              .materialize = loom_math_materialize_embedded},

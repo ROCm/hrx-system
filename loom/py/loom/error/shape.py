@@ -114,18 +114,15 @@ ERR_SHAPE_007 = ErrorDef(
     severity=Severity.ERROR,
     summary="Static vector element count is not representable.",
     message=(
-        "{op_name} cannot be scalarized by {pass_name} because static vector "
-        "type {vector_type} has more lanes than scalarization can represent"
+        "{pass_name} requires a static extent of at most 65535 lanes for "
+        "{op_name}, but got {vector_type}"
     ),
     params=(
         ErrorParam("op_name", ParamKind.STRING),
         ErrorParam("pass_name", ParamKind.STRING),
         ErrorParam("vector_type", ParamKind.TYPE),
     ),
-    fix_hint=(
-        "Refine the vector shape before scalarization or lower it with a "
-        "target primitive that preserves the vector aggregate"
-    ),
+    fix_hint=("Refine the vector shape or process the input in smaller vectors"),
 )
 
 # ERR_SHAPE_008: A refinement contradicts a static dimension.

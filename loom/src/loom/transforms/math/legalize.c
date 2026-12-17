@@ -382,12 +382,19 @@ static bool loom_math_legalize_query_for_op(
 
 static const loom_target_math_source_function_t* loom_math_recipe_source(
     const loom_target_math_policy_t* policy,
-    const loom_target_math_query_t* query, loom_target_math_recipe_t recipe,
+    const loom_target_math_query_t* query,
+    const loom_target_math_policy_decision_t* decision,
     loom_target_math_source_id_t* out_definition, uint16_t* out_projection) {
   if (!policy->table || !policy->table->source_functions) {
     return NULL;
   }
-  switch (recipe) {
+  if (decision->evaluation.kind ==
+      LOOM_TARGET_MATH_EVALUATION_CALLABLE_PACKET) {
+    *out_definition = LOOM_TARGET_MATH_SOURCE_PACKET;
+    *out_projection = 0;
+    return &policy->table->source_functions[*out_definition];
+  }
+  switch (decision->recipe) {
     case LOOM_TARGET_MATH_RECIPE_REDUCED_RADIANS:
       *out_projection = query->math_op == LOOM_TARGET_MATH_OP_COSF ? 1 : 0;
       *out_definition = query->element_type == LOOM_SCALAR_TYPE_F32
@@ -418,20 +425,21 @@ const loom_target_math_source_function_t* loom_math_source_function_query(
     const loom_module_t* module, const loom_op_t* op,
     const loom_target_bundle_t* bundle,
     const loom_target_math_policy_registry_t* policies,
-    loom_target_math_source_id_t* out_definition, uint16_t* out_projection) {
+    loom_target_math_source_binding_t* out_binding) {
   const loom_target_math_policy_t* policy =
       loom_target_math_policy_registry_lookup_for_bundle(policies, bundle);
   if (!policy || !policy->table || !policy->table->source_functions) {
     return NULL;
   }
-  loom_target_math_query_t query;
-  if (!loom_math_legalize_query_for_op(module, op, bundle, &query)) {
+  if (!loom_math_legalize_query_for_op(module, op, bundle,
+                                       &out_binding->query)) {
     return NULL;
   }
-  loom_target_math_policy_decision_t decision;
-  loom_target_math_policy_query(policy, &query, &decision);
-  return loom_math_recipe_source(policy, &query, decision.recipe,
-                                 out_definition, out_projection);
+  loom_target_math_policy_query(policy, &out_binding->query,
+                                &out_binding->decision);
+  return loom_math_recipe_source(
+      policy, &out_binding->query, &out_binding->decision,
+      &out_binding->definition, &out_binding->projection);
 }
 
 static iree_string_view_t loom_math_legalize_function_name(
@@ -676,8 +684,8 @@ static iree_status_t loom_math_legalize_build_value(
   // have selected their short recipes, including roots created by power.
   loom_target_math_source_id_t definition;
   uint16_t projection;
-  if (loom_math_recipe_source(state->policy, &query, decision.recipe,
-                              &definition, &projection)) {
+  if (loom_math_recipe_source(state->policy, &query, &decision, &definition,
+                              &projection)) {
     return iree_ok_status();
   }
   const loom_math_legalize_recipe_context_t context = {

@@ -20,6 +20,14 @@ iree_status_t loom_math_source_new_symbol(
     loom_module_t* module, loom_target_math_source_cache_t* functions,
     loom_symbol_ref_t* out_symbol);
 
+// Begins a homogeneous private function whose body must remain out of line.
+iree_status_t loom_math_begin_private_function(
+    loom_module_t* module, loom_target_math_source_cache_t* functions,
+    loom_type_t type, loom_callable_effect_contract_t effects,
+    uint16_t argument_count, loom_location_id_t location,
+    loom_builder_t* builder, loom_symbol_ref_t* out_symbol,
+    loom_region_t** out_body);
+
 typedef iree_status_t (*loom_math_publish_source_fn_t)(
     loom_module_t* module, loom_target_math_source_cache_t* functions,
     iree_const_byte_span_t bytecode, loom_location_id_t location,
@@ -47,15 +55,15 @@ iree_status_t loom_math_apply_elementwise(
 iree_status_t loom_math_materialize_elementwise(
     loom_pass_t* pass, loom_rewriter_t* rewriter,
     loom_target_math_source_cache_t* functions, loom_op_t* op,
-    loom_target_math_source_id_t definition, iree_const_byte_span_t bytecode,
-    uint16_t projection, loom_math_publish_source_fn_t publish);
+    const loom_target_math_source_binding_t* binding,
+    iree_const_byte_span_t bytecode, loom_math_publish_source_fn_t publish);
 
 // Binds a private function whose entire body is supplied as module bytecode.
 iree_status_t loom_math_materialize_embedded(
     loom_pass_t* pass, loom_rewriter_t* rewriter,
     loom_target_math_source_cache_t* functions, loom_op_t* op,
-    loom_target_math_source_id_t definition, iree_const_byte_span_t bytecode,
-    uint16_t projection);
+    const loom_target_math_source_binding_t* binding,
+    iree_const_byte_span_t bytecode);
 
 #ifdef __cplusplus
 }

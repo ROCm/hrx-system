@@ -48,6 +48,15 @@ loom_check_test(
 )
 
 loom_check_test(
+    name = "packet_functions",
+    src = "packet_functions.loom-test",
+    target_compatible_with = loom_config_compatible_with([
+        "//loom/config/arch:aie2p",
+        "//loom/config/arch:aie4",
+    ]),
+)
+
+loom_check_test(
     name = "recipe_packets",
     src = "recipe_packets.loom-test",
     target_compatible_with = loom_config_compatible_with([

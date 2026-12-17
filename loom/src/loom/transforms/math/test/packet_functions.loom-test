@@ -1,0 +1,40 @@
+// The two products need different numerical bodies in the same module.
+// Ordinary and approximate callers on one target share the first body.
+// RUN: with-checks pass materialize-math-functions
+aie2p.target<core> @split
+
+aie4.target<core> @native
+
+func.def public target(@split) @paired(%y: vector<16xf32>, %x: vector<16xf32>) -> (vector<16xf32>, vector<16xf32>) {
+  %yx = vector.atan2f %y, %x : vector<16xf32>
+  %xy = vector.atan2f<afn> %x, %y : vector<16xf32>
+  func.return %yx, %xy : vector<16xf32>, vector<16xf32>
+}
+
+func.def public target(@native) @native_pair(%imaginary: vector<16xf32>, %real: vector<16xf32>) -> (vector<16xf32>) {
+  %angle = vector.atan2f %imaginary, %real : vector<16xf32>
+  func.return %angle : vector<16xf32>
+}
+
+// ----
+CHECK: %yx = func.call pure @__loom_math_0(%y, %x) : (vector<16xf32>, vector<16xf32>) -> (vector<16xf32>)
+CHECK: %xy = func.call pure @__loom_math_0(%x, %y) : (vector<16xf32>, vector<16xf32>) -> (vector<16xf32>)
+CHECK: %angle = func.call pure @__loom_math_1(%imaginary, %real) : (vector<16xf32>, vector<16xf32>) -> (vector<16xf32>)
+
+// ====
+
+// Empty vectors export no values and require no private body.
+// RUN: pass materialize-math-functions
+aie4.target<core> @core
+
+func.def public target(@core) @empty(%y: vector<0xf32>, %x: vector<0xf32>) -> (vector<0xf32>) {
+  %angle = vector.atan2f %y, %x : vector<0xf32>
+  func.return %angle : vector<0xf32>
+}
+
+// ----
+aie4.target<core> @core
+
+func.def public target(@core) @empty(%y: vector<0xf32>, %x: vector<0xf32>) -> (vector<0xf32>) {
+  func.return %y : vector<0xf32>
+}
