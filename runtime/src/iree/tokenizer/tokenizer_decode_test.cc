@@ -168,6 +168,68 @@ TEST_F(TokenizerStatefulDecodeTest, BatchFailurePreservesCompletedItems) {
   }
 }
 
+TEST_F(TokenizerDecodeTest, EmptyFeedResumesTokenInputForJoinedText) {
+  // Fill the joined-text buffer before giving the caller any output space.
+  // CTC queues strings, while ByteLevel stalls in the middle of a raw token.
+  const std::string first(63, 'a');
+  const std::string second(63, 'b');
+  for (bool byte_level : {false, true}) {
+    SCOPED_TRACE(byte_level ? "ByteLevel" : "CTC");
+    ScopedVocabBuilder vocabulary;
+    vocabulary.AddToken(0, first.c_str());
+    vocabulary.AddToken(1, second.c_str());
+    vocabulary.AddToken(2, "<pad>");
+    vocabulary.AddToken(3, "Ã");
+    vocabulary.AddToken(4, "©abcdefghijklmnop");
+    ScopedVocab vocab = vocabulary.Build();
+    ScopedBuilder builder;
+    iree_tokenizer_builder_set_model(builder.get(),
+                                     CreateBPEModelIgnoreMerges(vocab.get()));
+    iree_tokenizer_builder_set_vocab(builder.get(), vocab.release());
+
+    iree_tokenizer_decoder_t* decoder = nullptr;
+    std::vector<int32_t> ids = {0, 1, 0, 1};
+    std::string expected = first + second + first + second;
+    if (byte_level) {
+      IREE_ASSERT_OK(iree_tokenizer_decoder_byte_level_allocate(
+          iree_allocator_system(), &decoder));
+      ids.insert(ids.end(), {3, 4});
+      expected += "éabcdefghijklmnop";
+    } else {
+      IREE_ASSERT_OK(iree_tokenizer_decoder_ctc_allocate(
+          IREE_SV("<pad>"), IREE_SV("|"), false, iree_allocator_system(),
+          &decoder));
+      ids.insert(ids.end(), {0, 1, 0, 2});
+      expected += first + second + first;
+    }
+    iree_tokenizer_builder_set_decoder(builder.get(), decoder);
+    iree_tokenizer_normalizer_t* transform = nullptr;
+    IREE_ASSERT_OK(iree_tokenizer_decoder_byte_fallback_allocate_text_transform(
+        iree_allocator_system(), &transform));
+    iree_tokenizer_builder_set_decode_transform(builder.get(), transform);
+    testing::TokenizerPtr tokenizer(BuildTokenizer(builder.get()));
+    IREE_ASSERT_OK_AND_ASSIGN(auto state,
+                              DecodeStateStorage::Allocate(tokenizer.get()));
+
+    std::vector<char> output(expected.size());
+    iree_host_size_t consumed = 0;
+    iree_host_size_t written = 0;
+    IREE_ASSERT_OK(iree_tokenizer_decode_state_feed(
+        state.state(), {ids.size(), ids.data()}, {output.data(), 0}, &consumed,
+        &written));
+    ASSERT_EQ(consumed, byte_level ? ids.size() - 1 : ids.size());
+    ASSERT_EQ(written, 0u);
+    IREE_ASSERT_OK(iree_tokenizer_decode_state_feed(
+        state.state(), iree_tokenizer_token_id_list_empty(),
+        {output.data(), output.size()}, &consumed, &written));
+    EXPECT_EQ(consumed, 0u);
+    EXPECT_EQ(std::string(output.data(), written), expected);
+    IREE_ASSERT_OK(iree_tokenizer_decode_state_finalize(
+        state.state(), {output.data(), output.size()}, &written));
+    EXPECT_EQ(written, 0u);
+  }
+}
+
 //===----------------------------------------------------------------------===//
 // ByteLevel Decoder (GPT-2 style, STATELESS_EXCEPT_PARTIAL_UTF8)
 //===----------------------------------------------------------------------===//
@@ -961,36 +1023,34 @@ TEST_F(TokenizerDecodeTest, EmptyTokenList) {
   iree_tokenizer_free(tokenizer);
 }
 
-TEST_F(TokenizerDecodeTest, OutOfRangeTokenIDsSkipped) {
-  ScopedVocabBuilder vocab_builder;
-  vocab_builder.AddToken(0, "hello");
-  vocab_builder.AddToken(1, "world");
-  ScopedVocab vocab = vocab_builder.Build();
-
-  iree_tokenizer_t* tokenizer = BuildByteLevelTokenizer(vocab.release());
-  ASSERT_NE(tokenizer, nullptr);
-
-  // Out-of-range IDs produce empty output (skipped silently).
-  // Token 999 is beyond vocab capacity.
-  IREE_ASSERT_OK_AND_ASSIGN(std::string result, Decode(tokenizer, {0, 999, 1}));
-  EXPECT_EQ(result, "helloworld");
-
-  iree_tokenizer_free(tokenizer);
+TEST_F(TokenizerDecodeTest, InvalidIDsPreserveFirstPosition) {
+  ScopedVocabBuilder builder;
+  builder.AddToken(0, "▁hello");
+  builder.AddToken(1, "▁world");
+  testing::TokenizerPtr tokenizer(
+      BuildMetaspaceTokenizer(builder.Build().release()));
+  for (int32_t id : {INT32_MIN, -1, 2, INT32_MAX}) {
+    SCOPED_TRACE(id);
+    IREE_ASSERT_OK_AND_ASSIGN(std::string result,
+                              Decode(tokenizer.get(), {id, 0, id, 1, id}));
+    EXPECT_EQ(result, "hello world");
+  }
 }
 
-TEST_F(TokenizerDecodeTest, NegativeTokenIDsSkipped) {
-  ScopedVocabBuilder vocab_builder;
-  vocab_builder.AddToken(0, "hello");
-  ScopedVocab vocab = vocab_builder.Build();
-
-  iree_tokenizer_t* tokenizer = BuildByteLevelTokenizer(vocab.release());
-  ASSERT_NE(tokenizer, nullptr);
-
-  // Negative IDs produce empty output (skipped silently).
-  IREE_ASSERT_OK_AND_ASSIGN(std::string result, Decode(tokenizer, {-1, 0, -5}));
-  EXPECT_EQ(result, "hello");
-
-  iree_tokenizer_free(tokenizer);
+TEST_F(TokenizerDecodeTest, InvalidIDsPreservePendingBytes) {
+  ScopedVocabBuilder builder;
+  builder.AddToken(0, "Ã");  // ByteLevel lead byte 0xC3.
+  builder.AddToken(1, "©");  // ByteLevel continuation byte 0xA9.
+  testing::TokenizerPtr tokenizer(
+      BuildByteLevelTokenizer(builder.Build().release()));
+  for (int32_t id : {INT32_MIN, -1, 2, INT32_MAX}) {
+    SCOPED_TRACE(id);
+    IREE_ASSERT_OK_AND_ASSIGN(
+        std::string result,
+        Decode(tokenizer.get(), {id, 0, id, 1, id},
+               IREE_TOKENIZER_DECODE_FLAG_SKIP_SPECIAL_TOKENS));
+    EXPECT_EQ(result, "é");
+  }
 }
 
 TEST_F(TokenizerDecodeTest, SparseVocabGapIDs) {
