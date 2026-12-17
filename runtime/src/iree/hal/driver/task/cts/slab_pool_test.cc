@@ -636,6 +636,12 @@ TEST_P(TaskSlabPoolTest, InteriorArenasInheritTheCompleteScope) {
   options.tlsf_options.frontier_capacity = 4;
   IREE_ASSERT_OK(iree_hal_tlsf_pool_create_from_buffer(
       region, 64, 768, &options, iree_allocator_system(), arena.out()));
+  for (auto* pool : {blocks.get(), arena.get()}) {
+    iree_hal_pool_capabilities_t capabilities;
+    iree_hal_pool_query_capabilities(pool, &capabilities);
+    EXPECT_EQ(capabilities.physical_capacity, 0u);
+    EXPECT_EQ(capabilities.allocation_limits, nullptr);
+  }
   Ref<iree_hal_buffer_t> buffer;
   IREE_ASSERT_OK(iree_hal_pool_allocate_buffer(
       arena, iree_hal_make_pool_reservation_request(sizeof(uint32_t), 0),
@@ -786,7 +792,14 @@ TEST_P(TaskSlabPoolTest, SharedBackingAcrossDevicesAndAllocationPolicies) {
       cache, &block_options, iree_allocator_system(), children[1].out()));
 
   const iree_hal_buffer_backing_facts_t* first_backing = nullptr;
+  ASSERT_NE(capabilities.allocation_limits, nullptr);
   for (auto& child : children) {
+    iree_hal_pool_capabilities_t child_capabilities;
+    iree_hal_pool_query_capabilities(child, &child_capabilities);
+    EXPECT_EQ(child_capabilities.physical_capacity,
+              capabilities.physical_capacity);
+    EXPECT_EQ(child_capabilities.allocation_limits,
+              capabilities.allocation_limits);
     for (DispatchMode mode :
          {DispatchMode::kQueue, DispatchMode::kInlineQueue,
           DispatchMode::kDirectRecording, DispatchMode::kIndirectRecording,

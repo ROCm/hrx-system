@@ -902,6 +902,11 @@ iree_status_t iree_hal_passthrough_pool_create(
   pool->slab_provider = slab_provider;
   iree_hal_slab_provider_retain(slab_provider);
   pool->slab_properties = slab_properties;
+  if (!pool->owned_enabled) {
+    // A shared provider may also serve pools that acquire owned slabs.
+    pool->slab_properties.physical_capacity = 0;
+    pool->slab_properties.allocation_limits = NULL;
+  }
   pool->allowed_usage = options.memory_contract
                             ? options.memory_contract->allowed_usage
                             : pool->slab_properties.supported_usage;
@@ -1776,6 +1781,7 @@ static void iree_hal_passthrough_pool_query_capabilities(
       pool->slab_properties.queue_family_affinity;
   out_capabilities->atomic_operations = pool->slab_properties.atomic_operations;
   out_capabilities->physical_capacity = pool->slab_properties.physical_capacity;
+  out_capabilities->allocation_limits = pool->slab_properties.allocation_limits;
   out_capabilities->min_allocation_size = 0;
   out_capabilities->max_allocation_size =
       pool->slab_properties.max_allocation_size;

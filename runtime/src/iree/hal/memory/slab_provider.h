@@ -43,6 +43,10 @@ typedef struct iree_hal_slab_provider_properties_t {
   // budget, or an allocation guarantee. External attachments report zero.
   uint64_t physical_capacity;
 
+  // Owned allocation resources borrowed for the provider lifetime.
+  // NULL for external attachments or when no resources are reported.
+  const iree_hal_pool_allocation_limits_t* allocation_limits;
+
   // Largest individual owned slab extent, or zero when no limit is known.
   // Imported storage is governed by its separately admitted external class.
   iree_device_size_t max_allocation_size;
