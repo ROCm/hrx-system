@@ -122,7 +122,8 @@ static inline iree_host_size_t iree_tokenizer_normalizer_state_size(
 }
 
 // Initializes streaming state in caller-provided storage.
-// |storage| must be at least iree_tokenizer_normalizer_state_size() bytes.
+// |storage| must have iree_max_align_t alignment and contain at least
+// iree_tokenizer_normalizer_state_size() bytes.
 static inline iree_status_t iree_tokenizer_normalizer_state_initialize(
     const iree_tokenizer_normalizer_t* normalizer, void* storage,
     iree_tokenizer_normalizer_state_t** out_state) {

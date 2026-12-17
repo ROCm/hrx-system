@@ -116,14 +116,22 @@ iree_status_t iree_tokenizer_normalizer_sequence_allocate(
   normalizer->allocator = allocator;
   normalizer->child_count = flattened_count;
 
-  iree_host_size_t state_size =
+  iree_struct_field_t fields[IREE_TOKENIZER_NORMALIZER_SEQUENCE_MAX_DEPTH];
+  for (iree_host_size_t i = 0; i < flattened_count; ++i) {
+    normalizer->children[i] = flattened_children[i];
+    fields[i] = (iree_struct_field_t)IREE_STRUCT_FIELD_ALIGNED(
+        iree_tokenizer_normalizer_state_size(flattened_children[i]), uint8_t,
+        iree_max_align_t, &normalizer->child_state_offsets[i]);
+  }
+  iree_host_size_t header_size =
       sizeof(iree_tokenizer_normalizer_sequence_state_t) +
       (flattened_count - 1) * sizeof(iree_tokenizer_normalizer_sequence_edge_t);
-  for (iree_host_size_t i = 0; i < flattened_count; ++i) {
-    state_size = iree_host_align(state_size, iree_max_align_t);
-    normalizer->child_state_offsets[i] = state_size;
-    state_size += iree_tokenizer_normalizer_state_size(flattened_children[i]);
-    normalizer->children[i] = flattened_children[i];
+  iree_host_size_t state_size = 0;
+  iree_status_t status = iree_struct_layout_calculate(
+      header_size, fields, flattened_count, &state_size);
+  if (!iree_status_is_ok(status)) {
+    iree_allocator_free(allocator, normalizer);
+    IREE_RETURN_AND_END_ZONE(z0, status);
   }
   iree_tokenizer_normalizer_initialize(
       &normalizer->base, &iree_tokenizer_normalizer_sequence_vtable,

@@ -45,14 +45,18 @@ iree_status_t iree_tokenizer_normalizer_span_allocate(
   IREE_ASSERT_ARGUMENT(out_normalizer);
   *out_normalizer = NULL;
   IREE_TRACE_ZONE_BEGIN(z0);
+  iree_host_size_t state_size = 0;
+  IREE_RETURN_AND_END_ZONE_IF_ERROR(
+      z0, IREE_STRUCT_LAYOUT(
+              iree_tokenizer_normalizer_span_header_size(), &state_size,
+              IREE_STRUCT_FIELD(iree_tokenizer_normalizer_state_size(child),
+                                uint8_t, NULL)));
   iree_tokenizer_normalizer_span_t* normalizer = NULL;
   IREE_RETURN_AND_END_ZONE_IF_ERROR(
       z0, iree_allocator_malloc(allocator, sizeof(*normalizer),
                                 (void**)&normalizer));
   iree_tokenizer_normalizer_initialize(
-      &normalizer->base, &iree_tokenizer_normalizer_span_vtable,
-      iree_tokenizer_normalizer_span_header_size() +
-          iree_tokenizer_normalizer_state_size(child));
+      &normalizer->base, &iree_tokenizer_normalizer_span_vtable, state_size);
   normalizer->allocator = allocator;
   normalizer->child = child;
   *out_normalizer = &normalizer->base;
