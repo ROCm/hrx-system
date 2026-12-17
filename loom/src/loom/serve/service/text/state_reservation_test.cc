@@ -31,7 +31,8 @@ class TextStateReservationTest
                                                   &compilation_, &jit_));
     const auto* memory = loom_runtime_pool_memory(storage_owner_);
     IREE_ASSERT_OK(loom_serve_text_source_initialize(
-        jit_, &options, memory ? loom_runtime_memory_pool_limit(memory) : 0,
+        jit_, &options,
+        memory ? loom_runtime_memory_pool_limit(memory) : UINT64_MAX,
         host_allocator_, &source_, &state_.storage));
     IREE_ASSERT_OK(loom_runtime_device_create_execution(device_, storage_owner_,
                                                         &execution_));
@@ -82,6 +83,20 @@ class TextStateReservationTest
   // Prepared continuation, cancelled by teardown if an assertion aborts.
   loom_serve_text_state_reservation_t* reservation_ = nullptr;
 };
+
+TEST_F(TextStateReservationTest, ZeroDeviceLimitPrecedesCheckpointOpen) {
+  const auto options = ModelOptions();
+  loom_serve_text_source_t source;
+  loom_serve_text_storage_t storage;
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_RESOURCE_EXHAUSTED,
+      loom_serve_text_source_initialize(jit_, &options, 0, host_allocator_,
+                                        &source, &storage));
+  EXPECT_GT(source.initial_device_bytes, 0u);
+  EXPECT_EQ(source.parameter_sources, nullptr);
+  loom_serve_text_storage_deinitialize(&storage);
+  loom_serve_text_source_deinitialize(&source);
+}
 
 TEST_F(TextStateReservationTest, PreparationOwnsIdsWithoutSubmittingOrMapping) {
   auto* row = state_.rows[0];

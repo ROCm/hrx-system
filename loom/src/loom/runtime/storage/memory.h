@@ -60,7 +60,7 @@ uint64_t loom_runtime_memory_demand_total(loom_runtime_memory_demand_t demand);
 // Physical budget and startup inventory for an elastic pool.
 typedef struct loom_runtime_memory_pool_options_t {
   // Maximum physical charge, including native retirement and backing loss.
-  // Zero uses source capacity. An unknown capacity requires a finite limit.
+  // Zero uses the smallest known capacity or allocation limit of the source.
   uint64_t limit_bytes;
   // Ready packed-page capacity requested at creation, rounded up to physical
   // parents and charged to the limit. Idle parents remain reclaimable.
@@ -71,8 +71,8 @@ typedef struct loom_runtime_memory_pool_options_t {
 // The sealed group and selected transfer queue outlive this pool. Geometries
 // have been qualified by query_geometry for this source and scope. The owner
 // controls the exclusive native slab source for its entire budget lifetime.
-// An explicit budget can tighten source capacity. Creation waits for any
-// requested initial backing before publishing the pool.
+// A finite limit must come from the source or an explicit budget. Creation
+// waits for any requested initial backing before publishing the pool.
 // Each reservation borrows this pool and is destroyed before the pool.
 iree_status_t loom_runtime_memory_pool_allocate(
     iree_hal_device_group_t* group, iree_hal_pool_scope_t scope,

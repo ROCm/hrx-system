@@ -345,11 +345,18 @@ iree_status_t loom_runtime_memory_pool_allocate(
   if (capabilities.physical_capacity) {
     limit_bytes = iree_min(limit_bytes, capabilities.physical_capacity);
   }
+  const iree_hal_pool_allocation_limits_t* limits =
+      capabilities.allocation_limits;
+  if (limits) {
+    for (iree_host_size_t i = 0; i < limits->count; ++i) {
+      limit_bytes = iree_min(limit_bytes, limits->values[i].limit_bytes);
+    }
+  }
   if (limit_bytes == UINT64_MAX) {
     return iree_make_status(
         IREE_STATUS_FAILED_PRECONDITION,
-        "elastic storage requires a backing capacity; the selected pool "
-        "does not report one, so specify its memory_bytes budget");
+        "elastic storage requires a finite limit. Specify memory_bytes when "
+        "the backing source has no known capacity or allocation limit");
   }
   loom_runtime_memory_pool_t* pool = NULL;
   IREE_RETURN_IF_ERROR(iree_allocator_malloc_struct_array(

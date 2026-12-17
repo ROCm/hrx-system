@@ -974,6 +974,11 @@ static iree_status_t loom_serve_text_registration_create(
   loom_runtime_memory_pool_t* memory_pool = loom_runtime_pool_memory(pool);
   const uint64_t cache_limit_bytes =
       memory_pool ? loom_runtime_memory_pool_limit(memory_pool) : 0;
+  if (memory_pool && !cache_limit_bytes) {
+    return iree_make_status(
+        IREE_STATUS_RESOURCE_EXHAUSTED,
+        "the elastic pool admits 0 bytes for model storage");
+  }
   const loom_runtime_memory_geometry_t state_geometry =
       memory_pool ? loom_runtime_pool_state_geometry(pool)
                   : (loom_runtime_memory_geometry_t){0};

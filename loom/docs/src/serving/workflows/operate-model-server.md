@@ -375,13 +375,13 @@ a promise that arbitrary slow clients leave connections free.
 
 Text cache addressability follows pool backing. Fixed backing reserves one
 model context shared across its rows. Elastic backing sizes its sparse address
-range from the selected pool's physical capacity, any tighter `memory_bytes`
-budget, and the model's declared cache bytes per page. Increasing addressability
-does not commit the corresponding cache or allocate its whole page directory.
-Physical admission uses the same ceiling across all models in the pool, whether
-it comes from the selected source or a tighter `memory_bytes` budget. Total
-addressability is not a promise that every model can fill it simultaneously.
-A backend reporting no physical capacity requires an explicit pool budget.
+range using the model's cache bytes per page and the pool's backing limit.
+This limit is the smallest reported physical capacity or native allocation
+limit, optionally reduced by `memory_bytes`. A source with no known bound
+requires an explicit pool budget. A reported allocation limit of zero permits
+no new backing. Increasing addressability does not commit the corresponding
+cache or allocate its whole page directory. All models in the pool share the
+same physical limit and may be unable to fill their caches simultaneously.
 
 Text admission reserves a request's completion high-water. Short contexts grow
 by blocks rather than eagerly reserving each row's maximum physical slab.

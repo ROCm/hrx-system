@@ -511,8 +511,7 @@ iree_status_t loom_serve_text_source_initialize(
   }
   iree_vm_module_release(sizing.module);
   IREE_RETURN_IF_ERROR(status);
-  if (elastic_limit_bytes &&
-      out_source->initial_device_bytes > elastic_limit_bytes) {
+  if (out_source->initial_device_bytes > elastic_limit_bytes) {
     return iree_make_status(
         IREE_STATUS_RESOURCE_EXHAUSTED,
         "permanent model storage needs at least %" PRIu64

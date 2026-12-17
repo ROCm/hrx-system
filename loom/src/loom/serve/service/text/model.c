@@ -169,7 +169,8 @@ static iree_status_t loom_serve_text_load_prepare(
   const loom_runtime_memory_pool_t* memory =
       loom_runtime_pool_memory(model->pool);
   IREE_RETURN_IF_ERROR(loom_serve_text_source_initialize(
-      model->jit, options, memory ? loom_runtime_memory_pool_limit(memory) : 0,
+      model->jit, options,
+      memory ? loom_runtime_memory_pool_limit(memory) : UINT64_MAX,
       model->host_allocator, &model->source, &model->state.storage));
   model->state.cache.capacity = model->source.pool_capacity;
   model->state.checkpoints.capacity =

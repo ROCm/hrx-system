@@ -32,8 +32,9 @@ struct DeferredBackingPool : iree_hal_pool_t {
   bool defer = false;
   // Rejects one acquisition before retaining arrays or accepting completion.
   bool reject_next_acquisition = false;
-  // Whether the dependency exposes its optional physical-capacity fact.
-  bool report_physical_capacity = true;
+  // Immutable parent capabilities. Tests can substitute allocation limits
+  // before publishing this source without changing its native geometry.
+  iree_hal_pool_capabilities_t capabilities = {};
   // Owner-installed observation boundary for completing a held dependency
   // between native statistics and the caller's next publication pass.
   std::function<void()> statistics_observer;
@@ -150,11 +151,8 @@ struct DeferredBackingPool : iree_hal_pool_t {
         .query_capabilities =
             [](const iree_hal_pool_t* base,
                iree_hal_pool_capabilities_t* capabilities) {
-              const auto* self = static_cast<const DeferredBackingPool*>(base);
-              iree_hal_pool_query_capabilities(self->backing, capabilities);
-              if (!self->report_physical_capacity) {
-                capabilities->physical_capacity = 0;
-              }
+              *capabilities =
+                  static_cast<const DeferredBackingPool*>(base)->capabilities;
             },
         .query_stats =
             [](const iree_hal_pool_t* base, iree_hal_pool_stats_t* stats) {
@@ -221,6 +219,7 @@ struct DeferredBackingPool : iree_hal_pool_t {
     if (iree_status_is_ok(status)) {
       self->backing = backing;
       iree_hal_pool_retain(backing);
+      iree_hal_pool_query_capabilities(backing, &self->capabilities);
       self->epoch_query = backing->epoch_query;
       *out_pool = self;
     } else {
