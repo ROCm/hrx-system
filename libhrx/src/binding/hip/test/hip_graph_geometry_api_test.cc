@@ -15,6 +15,131 @@ namespace {
 
 using hrx::hip::testing::HipGraphMemoryApiTest;
 
+TEST_F(HipGraphMemoryApiTest, AttributedVolumesPreserveElementsAndPadding) {
+  const auto allocate =
+      dso_.Resolve<decltype(&hipMalloc3DArray)>("hipMalloc3DArray");
+  const auto copy = dso_.Resolve<decltype(&hipMemcpy3DWithAttributesAsync)>(
+      "hipMemcpy3DWithAttributesAsync");
+  const auto batch =
+      dso_.Resolve<decltype(&hipMemcpy3DBatchAsync)>("hipMemcpy3DBatchAsync");
+  ASSERT_TRUE(allocate && copy && batch);
+  const hipChannelFormatDesc format = {
+      .x = 16,
+      .f = hipChannelFormatKindUnsigned,
+  };
+  ASSERT_EQ(hipSuccess, allocate(&array_, &format, {4, 4, 2}, hipArrayDefault));
+  ASSERT_EQ(hipSuccess, api_.allocate_host(&host_buffers_[0], source_.size(),
+                                           hipHostMallocDefault));
+  const auto pitched = [](void* data, size_t width, size_t height) {
+    hipMemcpy3DOperand pointer = {.type = hipMemcpyOperandTypePointer};
+    pointer.op.ptr = {.ptr = data, .rowLength = width, .layerHeight = height};
+    return pointer;
+  };
+  hipMemcpy3DBatchOp upload = {
+      .src = pitched(host_buffers_[0], 4, 3),
+      .dst =
+          {
+              .type = hipMemcpyOperandTypeArray,
+              .op = {.array = {.array = array_, .offset = {1, 1, 0}}},
+          },
+      .extent = {2, 2, 2},
+      .srcAccessOrder = hipMemcpySrcAccessOrderStream,
+      .flags = hipMemcpyFlagExtPreferCE,
+  };
+  hipMemcpy3DBatchOp download = {
+      .src = upload.dst,
+      .dst = pitched(destination_.data(), 3, 4),
+      .extent = upload.extent,
+      .srcAccessOrder = hipMemcpySrcAccessOrderStream,
+      .flags = hipMemcpyFlagPreferOverlapWithCompute,
+  };
+  hipMemcpy3DBatchOp downloads[] = {download, download};
+  downloads[1].dst.op.ptr.ptr = observed_.data();
+  for (bool capture : {false, true}) {
+    SCOPED_TRACE(capture);
+    std::memcpy(host_buffers_[0], source_.data(), source_.size());
+    destination_.fill(0xcd);
+    observed_ = destination_;
+    auto expected = destination_;
+    if (capture) {
+      ASSERT_EQ(hipSuccess,
+                api_.begin_capture_to_graph(stream_, graph_, nullptr, nullptr,
+                                            0, hipStreamCaptureModeGlobal));
+    }
+    EXPECT_EQ(hipSuccess, copy(&upload, 0, stream_));
+    size_t failure = 0;
+    downloads[1].dst.op.ptr.rowLength = SIZE_MAX;
+    EXPECT_EQ(hipErrorInvalidValue, batch(2, downloads, &failure, 0, stream_));
+    EXPECT_EQ(1u, failure);
+    EXPECT_EQ(expected, destination_);
+    downloads[1].dst.op.ptr.rowLength = 3;
+    EXPECT_EQ(hipSuccess, batch(2, downloads, &failure, 0, stream_));
+    EXPECT_EQ(SIZE_MAX, failure);
+    if (capture) {
+      hipGraph_t captured = nullptr;
+      ASSERT_EQ(hipSuccess, api_.end_capture(stream_, &captured));
+      ASSERT_EQ(graph_, captured);
+      size_t count = 0;
+      ASSERT_EQ(hipSuccess, api_.get_nodes(graph_, nullptr, &count));
+      ASSERT_EQ(3u, count);
+      std::array<hipGraphNode_t, 3> nodes;
+      ASSERT_EQ(hipSuccess, api_.get_nodes(graph_, nodes.data(), &count));
+      for (auto node : nodes) {
+        hipMemcpy3DParms params;
+        ASSERT_EQ(hipSuccess, api_.get_copy(node, &params));
+        EXPECT_EQ(2u, params.extent.width);
+        EXPECT_EQ(array_, params.srcArray ? params.srcArray : params.dstArray);
+        EXPECT_EQ(1u, params.srcArray ? params.srcPos.x : params.dstPos.x);
+        EXPECT_EQ(params.srcArray ? 6u : 8u,
+                  params.srcArray ? params.dstPtr.pitch : params.srcPtr.pitch);
+      }
+      ASSERT_EQ(hipSuccess, api_.instantiate(&executable_, graph_, 0));
+      std::memcpy(host_buffers_[0], replacement_.data(), replacement_.size());
+      ASSERT_EQ(hipSuccess, api_.launch(executable_, stream_));
+    }
+    ASSERT_EQ(hipSuccess, api_.stream_synchronize(stream_));
+    const auto& input = capture ? replacement_ : source_;
+    for (size_t layer = 0; layer < 2; ++layer) {
+      for (size_t row = 0; row < 2; ++row) {
+        std::memcpy(&expected[layer * 24 + row * 6],
+                    &input[layer * 24 + row * 8], 4);
+      }
+    }
+    EXPECT_EQ(expected, destination_);
+    EXPECT_EQ(expected, observed_);
+  }
+}
+
+TEST_F(HipGraphMemoryApiTest,
+       AttributedCaptureRejectsTransientAndExtendedCopies) {
+  const auto copy = dso_.Resolve<decltype(&hipMemcpyWithAttributesAsync)>(
+      "hipMemcpyWithAttributesAsync");
+  const auto extended =
+      dso_.Resolve<decltype(&hipExtMemcpyBatchAsync)>("hipExtMemcpyBatchAsync");
+  ASSERT_TRUE(copy && extended);
+  ASSERT_EQ(hipSuccess, api_.allocate(&device_, source_.size()));
+  void* source = source_.data();
+  size_t length = source_.size();
+  hipMemcpyAttributes attr = {
+      .srcAccessOrder = hipMemcpySrcAccessOrderDuringApiCall,
+  };
+  for (bool transient : {false, true}) {
+    SCOPED_TRACE(transient);
+    ASSERT_EQ(hipSuccess,
+              api_.begin_capture(stream_, hipStreamCaptureModeGlobal));
+    EXPECT_EQ(hipErrorStreamCaptureUnsupported,
+              transient ? copy(device_, source, length, &attr, stream_)
+                        : extended(&device_, &source, &length, nullptr, nullptr,
+                                   nullptr, 1, nullptr, nullptr, 0, stream_));
+    EXPECT_EQ(hipErrorStreamCaptureInvalidated,
+              copy(device_, source, length, &attr, stream_));
+    hipGraph_t captured = nullptr;
+    EXPECT_EQ(hipErrorStreamCaptureInvalidated,
+              api_.end_capture(stream_, &captured));
+    EXPECT_EQ(nullptr, captured);
+  }
+}
+
 TEST_F(HipGraphMemoryApiTest, PendingCopiesCanSwitchPinnedAndPageableBuffers) {
   ASSERT_EQ(hipSuccess, api_.allocate(&device_, source_.size()));
   for (auto& buffer : host_buffers_) {

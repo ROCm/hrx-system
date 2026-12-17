@@ -1325,6 +1325,7 @@ typedef enum hipMemAllocationType {
 
 typedef enum hipMemLocationType {
   hipMemLocationTypeInvalid = 0,
+  hipMemLocationTypeNone = 0,
   hipMemLocationTypeDevice = 1,
   hipMemLocationTypeHost = 2,
   hipMemLocationTypeHostNuma = 3,
@@ -1343,6 +1344,10 @@ typedef enum hipMemcpyFlags {
   hipMemcpyFlagExtOpSwap = 0x200,
   hipMemcpyFlagExtOpIndirectSrc = 0x400,
   hipMemcpyFlagExtOpIndirectDst = 0x800,
+  // The following preferences apply only to hipExtMemcpyBatchAsync.
+  hipMemcpyFlagExtPreferComputeEngine = 0x1000,
+  hipMemcpyFlagExtPreferLinear = 0x2000,
+  hipMemcpyFlagExtPreferBroadcast = 0x4000,
 } hipMemcpyFlags;
 
 typedef enum hipMemcpySrcAccessOrder {
@@ -1366,6 +1371,75 @@ typedef struct hipMemcpyAttributes {
   // Operation and placement flags from hipMemcpyFlags.
   unsigned int flags;
 } hipMemcpyAttributes;
+
+typedef struct hipExtMemcpyAttributes {
+  // Required source lifetime and ordering.
+  hipMemcpySrcAccessOrder srcAccessOrder;
+  // Advisory source locality.
+  hipMemLocation srcLocHint;
+  // Advisory target locality.
+  hipMemLocation dstLocHint;
+  // Operation and placement flags from hipMemcpyFlags.
+  unsigned int flags;
+  // Reserved for extensions. Must be zero.
+  uint32_t reserved[8];
+} hipExtMemcpyAttributes;
+
+// The beta batch ABI reserves these two arguments. Both must be NULL.
+typedef struct hipExtMemcpyWait hipExtMemcpyWait;
+typedef struct hipExtMemcpySignal hipExtMemcpySignal;
+
+typedef enum hipMemcpy3DOperandType {
+  hipMemcpyOperandTypePointer = 0x1,
+  hipMemcpyOperandTypeArray = 0x2,
+  hipMemcpyOperandTypeMax = 0x7fffffff,
+} hipMemcpy3DOperandType;
+
+typedef struct hipOffset3D {
+  // Horizontal offset in elements.
+  size_t x;
+  // Row within the layer.
+  size_t y;
+  // Layer within the array.
+  size_t z;
+} hipOffset3D;
+
+typedef struct hipMemcpy3DOperand {
+  // Selects the active member of op.
+  hipMemcpy3DOperandType type;
+  // Pointer layout or array origin.
+  union {
+    struct {
+      // Address of the first element.
+      void* ptr;
+      // Elements between rows. Zero uses the copy width.
+      size_t rowLength;
+      // Rows between layers. Zero uses the copy height.
+      size_t layerHeight;
+      // Advisory pointer locality.
+      hipMemLocation locHint;
+    } ptr;
+    struct {
+      // Array defining the element size of both operands.
+      hipArray_t array;
+      // Origin in array elements.
+      hipOffset3D offset;
+    } array;
+  } op;
+} hipMemcpy3DOperand;
+
+typedef struct hipMemcpy3DBatchOp {
+  // Source of the rectangular region.
+  hipMemcpy3DOperand src;
+  // Destination of the rectangular region.
+  hipMemcpy3DOperand dst;
+  // Size in elements, or bytes along X when both operands are pointers.
+  hipExtent extent;
+  // Required source lifetime and ordering.
+  hipMemcpySrcAccessOrder srcAccessOrder;
+  // Per-operation placement flags from hipMemcpyFlags.
+  unsigned int flags;
+} hipMemcpy3DBatchOp;
 
 typedef struct hipMemPoolProps {
   hipMemAllocationType allocType;
@@ -1602,23 +1676,26 @@ typedef struct hipChannelFormatDesc {
   hipChannelFormatKind f;  // Component format kind.
 } hipChannelFormatDesc;
 
+typedef struct hipPos {
+  // Horizontal offset in bytes for a pointer or elements for an array.
+  size_t x;
+  // Row offset.
+  size_t y;
+  // Layer offset.
+  size_t z;
+} hipPos;
+
 // Memory copy node parameters.
 typedef struct hipMemcpy3DParms {
-  hipArray_t srcArray;  // Source array.
-  struct {
-    size_t x, y, z;
-  } srcPos;              // Source position.
+  hipArray_t srcArray;   // Source array.
+  hipPos srcPos;         // Source position.
   hipPitchedPtr srcPtr;  // Source pitched pointer.
 
-  hipArray_t dstArray;  // Destination array.
-  struct {
-    size_t x, y, z;
-  } dstPos;              // Destination position.
+  hipArray_t dstArray;   // Destination array.
+  hipPos dstPos;         // Destination position.
   hipPitchedPtr dstPtr;  // Destination pitched pointer.
 
-  struct {
-    size_t width, height, depth;
-  } extent;            // Copy extent.
+  hipExtent extent;    // Copy extent.
   hipMemcpyKind kind;  // Copy kind.
 } hipMemcpy3DParms;
 
@@ -1944,6 +2021,27 @@ HIPAPI hipError_t hipMemcpyWithAttributesAsync(void* dst, const void* src,
                                                size_t size,
                                                hipMemcpyAttributes* attr,
                                                hipStream_t stream);
+// attrsIdxs gives the first copy of each successive attribute range.
+// failIdx is optional and is SIZE_MAX unless an individual copy failed.
+HIPAPI hipError_t hipMemcpyBatchAsync(void** dsts, void** srcs, size_t* sizes,
+                                      size_t count, hipMemcpyAttributes* attrs,
+                                      size_t* attrsIdxs, size_t numAttrs,
+                                      size_t* failIdx, hipStream_t stream);
+// Beta HIP 7.18 ABI. Supports explicit compute and copy engine preferences
+// for linear copies. Reserved waits and signals must be NULL.
+HIPAPI hipError_t hipExtMemcpyBatchAsync(
+    void** dsts, void** srcs, size_t* sizes, size_t* sizesDst,
+    hipExtMemcpyWait* waits, hipExtMemcpySignal* signals, size_t count,
+    hipExtMemcpyAttributes* attrs, size_t* attrsIdxs, size_t numAttrs,
+    hipStream_t stream);
+HIPAPI hipError_t hipMemcpy3DWithAttributesAsync(hipMemcpy3DBatchOp* op,
+                                                 unsigned long long flags,
+                                                 hipStream_t stream);
+HIPAPI hipError_t hipMemcpy3DBatchAsync(size_t numOps,
+                                        hipMemcpy3DBatchOp* opList,
+                                        size_t* failIdx,
+                                        unsigned long long flags,
+                                        hipStream_t stream);
 HIPAPI hipError_t hipMemcpyWithStream(void* dst, const void* src,
                                       size_t sizeBytes, hipMemcpyKind kind,
                                       hipStream_t stream);

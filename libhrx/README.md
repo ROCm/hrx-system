@@ -167,6 +167,54 @@ the application can reuse the source or read the destination. The
 [transfer measurements](cts/README.md#transfer-measurements) separate pageable
 and explicitly registered memory so that these different costs remain visible.
 
+### Per-copy engine preferences
+
+For a pinned upload or download, `hipMemcpyAsync` follows the stream's
+compute queue at every size. `hipMemcpyWithAttributesAsync` and
+`hipMemcpyBatchAsync` accept `hipMemcpyFlagExtPreferCE` or
+`hipMemcpyFlagPreferOverlapWithCompute` to prefer a copy engine.
+`hipMemcpy3DWithAttributesAsync` and `hipMemcpy3DBatchAsync` accept the same
+hints on each rectangle or volume. The preference applies to that copy
+alone. Subsequent fills, kernels, and events keep their stream ordering.
+
+The extended linear batch also accepts an explicit compute preference. A
+one-entry batch lets an application express that choice on each call. The
+driver chooses the instructions for the selected queue. For example, a
+PM4 compute queue can still use CP DMA.
+
+```c
+hipError_t upload(void* device, void* pinned, size_t bytes,
+                  hipMemcpyFlags engine, hipStream_t stream) {
+  hipExtMemcpyAttributes attr = {
+      .srcAccessOrder = hipMemcpySrcAccessOrderStream,
+  };
+  // Pass hipMemcpyFlagExtPreferCE or hipMemcpyFlagExtPreferComputeEngine.
+  attr.flags = engine;
+  size_t first = 0;
+  return hipExtMemcpyBatchAsync(&device, &pinned, &bytes, NULL, NULL, NULL,
+                                1, &attr, &first, 1, stream);
+}
+```
+
+An eligible stream acquires a transfer-only queue on first use and shares
+it with streams assigned to the same primary queue. A different priority,
+restricted compute resources, buffer permissions, an independent wait, or
+the absence of a compatible engine can keep the copy on the stream.
+Queue creation and submission errors are returned to the caller. HRX never
+retries an accepted copy.
+
+`hipMemcpySrcAccessOrderStream` reads after preceding stream operations.
+`hipMemcpySrcAccessOrderDuringApiCall` finishes source reads before returning.
+`hipMemcpySrcAccessOrderAny` permits reading a ready source until completion.
+Graph replay uses the graph's execution queue. Capture rejects transient
+sources and extended batches. Locality and grouping hints are advisory.
+Swap and indirect operations are unsupported.
+
+The two single-copy APIs and the beta extended batch use the `hip_7.18`
+symbol version. Applications using them need matching declarations and
+a runtime that exports those symbols. The original batch entry points
+retain their `hip_7.1` versions.
+
 ## Release artifacts
 
 The [Linux](../.github/workflows/build_core_linux.yml) and

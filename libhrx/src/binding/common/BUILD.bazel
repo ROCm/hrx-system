@@ -445,6 +445,7 @@ hrx_cc_test(
     deps = [
         ":common",
         ":hrx_bridge",
+        ":queue_pool",
         "//libhrx/src/libhrx:hrx_static",
         "//runtime/src/iree/base",
         "//runtime/src/iree/hal",
@@ -466,6 +467,7 @@ hrx_cc_test(
     deps = [
         ":common",
         ":hrx_bridge",
+        ":queue_pool",
         "//libhrx/src/libhrx:hrx_static",
         "//runtime/src/iree/base",
         "//runtime/src/iree/hal",
