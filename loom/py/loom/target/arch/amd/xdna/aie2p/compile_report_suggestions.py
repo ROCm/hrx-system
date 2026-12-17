@@ -8,6 +8,9 @@
 
 from __future__ import annotations
 
+from collections import defaultdict
+from dataclasses import dataclass, field
+
 from loom.reporting.compile_report import (
     CompileReportDocument,
     CompileReportError,
@@ -63,11 +66,14 @@ class Aie2pCompileReportSuggestionProvider:
         pipeline_plan_values = document.report.get("pipeline_plans", [])
         if not isinstance(pipeline_plan_values, list):
             raise CompileReportError("pipeline_plans: expected array")
+        expansions = _product_expansions(document) if pipeline_plan_values else {}
         for plan_index, pipeline_plan_value in enumerate(pipeline_plan_values):
             plan_path = f"pipeline_plans[{plan_index}]"
             pipeline_plan = _report_object(pipeline_plan_value, plan_path)
             root_name = _report_string(pipeline_plan.get("root"), f"{plan_path}.root")
-            suggestions.extend(_suggest_empty_loop_packets(pipeline_plan, plan_path))
+            suggestions.extend(
+                _suggest_placed_functions(pipeline_plan, plan_path, expansions)
+            )
             workers = _optional_indexed_rows(pipeline_plan, plan_path, "workers")
             memories = _optional_indexed_rows(pipeline_plan, plan_path, "memories")
             if workers:
@@ -113,7 +119,81 @@ class Aie2pCompileReportSuggestionProvider:
 AIE2P_COMPILE_REPORT_SUGGESTION_PROVIDER = Aie2pCompileReportSuggestionProvider()
 
 
-def _suggest_empty_loop_packets(plan: dict, path: str) -> list[CompileReportSuggestion]:
+@dataclass(slots=True)
+class _ProductExpansion:
+    """Static Low operation counts for one function."""
+
+    # Low operations emitted by all selections attributed to this function.
+    total_ops: int = 0
+    # Low operations emitted by scalar multiply and FMA rules.
+    product_ops: int = 0
+    # Summary row and static count of each contributing rule.
+    evidence: list[CompileReportSuggestionEvidence] = field(default_factory=list)
+
+
+def _product_expansions(
+    document: CompileReportDocument,
+) -> dict[str, _ProductExpansion]:
+    # Both modes retain these summaries. Loop trip counts do not affect size.
+    source_low = _report_object(document.report.get("source_low", {}), "source_low")
+    rows = _optional_indexed_rows(source_low, "source_low", "selection_summaries")
+    expansions = defaultdict(_ProductExpansion)
+    for index, row in enumerate(rows):
+        if "function" not in row:
+            continue
+        path = f"source_low.selection_summaries.rows[{index}]"
+        function = _report_string(row["function"], f"{path}.function")
+        count_path = f"{path}.emitted_low_op_count"
+        count = _report_integer(row.get("emitted_low_op_count"), count_path)
+        expansion = expansions[function]
+        expansion.total_ops += count
+        if row.get("selection") == "rule" and row.get("source_op") in (
+            "scalar.mulf",
+            "scalar.fmaf",
+        ):
+            expansion.product_ops += count
+            expansion.evidence.append(
+                CompileReportSuggestionEvidence(count_path, count)
+            )
+    return expansions
+
+
+def _suggest_software_products(
+    expansion: _ProductExpansion | None, row: dict[str, object], path: str
+) -> CompileReportSuggestion | None:
+    if expansion is None or not expansion.product_ops or "code_byte_count" not in row:
+        return None
+    # Entry code sizes include callees. Only the placed function size is
+    # comparable to its selection counts. Packing and moves make the byte
+    # share approximate, so cite the observations behind the estimate.
+    size_path = f"{path}.code_byte_count"
+    code_bytes = _report_integer(row["code_byte_count"], size_path)
+    if code_bytes * expansion.product_ops <= 4 * 1024 * expansion.total_ops:
+        return None
+    return CompileReportSuggestion(
+        suggestion_id="aie2p.software_products",
+        entry_name=f"{row['function']} (worker {row['worker_index']})",
+        example_magnitude=code_bytes * expansion.product_ops // expansion.total_ops,
+        action=(
+            f"This function uses {code_bytes:,} bytes. Software floating-point "
+            f"products account for {expansion.product_ops:,} of "
+            f"{expansion.total_ops:,} reported Low operations. "
+            "Use vector.mulf<nnan|ninf|nsz|afn> or vector.fmaf<nnan|ninf|nsz|afn> "
+            "only if both factors are provably BF16-exact and all four permissions "
+            "are valid. For strict results or ordered reductions, reuse the "
+            "scalar operation in a loop without unrolling. "
+            "Check numerical error, code size, and execution time."
+        ),
+        evidence=(
+            CompileReportSuggestionEvidence(size_path, code_bytes),
+            *expansion.evidence,
+        ),
+    )
+
+
+def _suggest_placed_functions(
+    plan: dict, path: str, expansions: dict[str, _ProductExpansion]
+) -> list[CompileReportSuggestion]:
     functions = plan.get("placed_functions", [])
     if not isinstance(functions, list):
         raise CompileReportError(f"{path}.placed_functions: expected array")
@@ -121,15 +201,16 @@ def _suggest_empty_loop_packets(plan: dict, path: str) -> list[CompileReportSugg
     for index, value in enumerate(functions):
         row_path = f"{path}.placed_functions[{index}]"
         row = _report_object(value, row_path)
+        name = _report_string(row.get("function"), f"{row_path}.function")
+        worker = _report_integer(row.get("worker_index"), f"{row_path}.worker_index")
+        product = _suggest_software_products(expansions.get(name), row, row_path)
+        if product is not None:
+            results.append(product)
         for ordinal, loop in enumerate(placed_packet_loops(row, row_path)):
             empty = loop.get("empty_packet_count")
             packets, trips = loop["packet_count"], loop["trip_count"]
             if empty is None or trips < 2 or empty * 4 < packets or empty * trips < 64:
                 continue
-            name = _report_string(row.get("function"), f"{row_path}.function")
-            worker = _report_integer(
-                row.get("worker_index"), f"{row_path}.worker_index"
-            )
             loop_path = f"{row_path}.packet_loops[{ordinal}]"
             results.append(
                 CompileReportSuggestion(
@@ -515,9 +596,9 @@ def _suggest_dma_record_coalescing(
 
 
 def _optional_indexed_rows(
-    pipeline_plan: dict[str, object], path_prefix: str, collection_name: str
+    section: dict[str, object], path_prefix: str, collection_name: str
 ) -> tuple[dict[str, object], ...]:
-    collection_value = pipeline_plan.get(collection_name)
+    collection_value = section.get(collection_name)
     if collection_value is None:
         return ()
     collection_path = f"{path_prefix}.{collection_name}"
@@ -534,6 +615,7 @@ def _optional_indexed_rows(
         )
     rows = []
     index_name = {
+        "selection_summaries": "index",
         "workers": "worker_index",
         "channels": "channel_index",
         "memories": "memory_index",
