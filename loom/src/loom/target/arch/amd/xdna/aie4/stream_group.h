@@ -58,14 +58,14 @@ typedef struct loom_aie4_action_t {
 } loom_aie4_action_t;
 
 typedef struct loom_aie4_stream_index_t {
+  // Progressions of both fields relative to the admitted record.
+  const loom_pipeline_indexed_transport_t* traversal;
   // Invocation channel supplying the relative address.
   iree_host_size_t channel;
   // Tile holding the offset record.
   loom_xdna_tile_coordinate_t tile;
-  // Byte offset on that tile, assigned when the record is admitted.
+  // Byte offset of the record on that tile, assigned on admission.
   uint32_t offset;
-  // Largest allowed displacement of the entire binding traversal.
-  uint32_t maximum;
 } loom_aie4_stream_index_t;
 
 // A transfer can have a stronger binding contract in its own direction.

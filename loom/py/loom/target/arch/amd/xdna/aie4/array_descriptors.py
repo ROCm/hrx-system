@@ -45,6 +45,13 @@ the aligned word at value_offset in tile (value_column, value_row). The
 binding must cover the full traversal even at value_maximum. The program
 must supply a word-aligned displacement in that range before the run.
 
+fifo.load.segments and fifo.store.segments stream records / period
+contiguous segments. Each starts at its own displacement, advancing
+value_stride bytes between displacement fields. Optional words_offset and
+words_stride select the count of 32-bit words in each segment on the same
+tile. Every count must describe one to period whole records. The core must
+consume or produce their sum. All fields remain immutable through the run.
+
 fifo.replay gathers one binding period into column SRAM at via_offset,
 disjoint from other live storage. A fixed period is loaded before the
 group starts. An advancing window keeps both circuits live. The next
@@ -135,7 +142,8 @@ def _operation(
                 ImmediateKind.UNSIGNED,
                 bit_width=64,
                 flags=(ImmediateFlag.DEFAULT_VALUE,)
-                if field == "storage_bytes" or field in _TRAVERSAL
+                if field in ("storage_bytes", "words_offset", "words_stride")
+                or field in _TRAVERSAL
                 else (),
                 unsigned_max=(1 << _FIELD_BITS.get(field, 32)) - 1,
             )
@@ -158,14 +166,15 @@ _RECORD = ("binding", "binding_offset", "tile_offset", "length")
 _SLOTS = ("capacity", "tile_stride", "free_lock")
 _RING = ("records", "period", "binding_stride", *_SLOTS)
 _VIA_COLUMN = (*_RING, "via_offset", *_TRAVERSAL)
-_INDEXED = (
+_DISPLACEMENT = (
     *_RING,
     "value_column",
     "value_row",
     "value_offset",
     "value_maximum",
-    *_TRAVERSAL,
 )
+_INDEXED = (*_DISPLACEMENT, *_TRAVERSAL)
+_SEGMENTS = (*_DISPLACEMENT, "value_stride", "words_offset", "words_stride")
 
 AIE4_ARRAY_DESCRIPTOR_SET = DescriptorSet(
     key=_KEY,
@@ -210,6 +219,8 @@ AIE4_ARRAY_DESCRIPTOR_SET = DescriptorSet(
         _operation("fifo.send", ("sink", "tile_offset"), _SLOTS),
         _operation("fifo.load.indexed", _RECORD, _INDEXED),
         _operation("fifo.store.indexed", _RECORD, _INDEXED),
+        _operation("fifo.load.segments", _RECORD, _SEGMENTS),
+        _operation("fifo.store.segments", _RECORD, _SEGMENTS),
     ),
     requires_explicit_asm_surface=True,
 )

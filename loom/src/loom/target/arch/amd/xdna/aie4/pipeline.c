@@ -501,6 +501,21 @@ static iree_status_t loom_aie4_stream_endpoint(
   return iree_ok_status();
 }
 
+static bool loom_aie4_index_field_fits(
+    const loom_xdna_channel_storage_t* storage, uint64_t count,
+    loom_pipeline_transport_field_t field) {
+  if ((field.width != 4 && field.width != 8) || field.offset < 0 ||
+      field.stride < 0 || field.stride > UINT32_MAX ||
+      (uint64_t)field.offset + field.width > storage->length ||
+      (((uint64_t)field.offset + storage->offset) & 3u) ||
+      (storage->stride & 3u) || ((uint32_t)field.stride & 3u)) {
+    return false;
+  }
+  const uint32_t remaining =
+      storage->length - (uint32_t)field.offset - field.width;
+  return !field.stride || count - 1 <= remaining / (uint32_t)field.stride;
+}
+
 static iree_status_t loom_aie4_select_stream(
     loom_aie4_pipeline_t* pipeline, const loom_module_t* module,
     const loom_pipeline_realization_t* source,
@@ -558,7 +573,8 @@ static iree_status_t loom_aie4_select_stream(
   const loom_pipeline_indexed_transport_t* indexed = worker->transport.indexed;
   if (indexed) {
     if (indexed->minimum < 0 || indexed->maximum > UINT32_MAX ||
-        (indexed->byte_length != 4 && indexed->byte_length != 8)) {
+        (indexed->displacement.width != 4 &&
+         indexed->displacement.width != 8)) {
       *out_valid = false;
       return loom_xdna_worker_reject(
           pipeline->pass, indexed->load,
@@ -568,11 +584,23 @@ static iree_status_t loom_aie4_select_stream(
         invocations, indexed->acquisition->channel);
     const loom_xdna_channel_storage_t* storage =
         &pipeline->channels[origin].storage;
-    if (indexed->byte_offset < 0 ||
-        (uint64_t)indexed->byte_offset + indexed->byte_length >
-            storage->length ||
-        ((storage->offset + (uint64_t)indexed->byte_offset) & 3u) ||
-        (storage->stride & 3u)) {
+    if ((indexed->segments > 1 || indexed->limit.width) &&
+        (phase->window || transfer.pattern ||
+         (phase->period > 1 && phase->byte_stride != transfer.length) ||
+         indexed->segments != phase->transfers / phase->period ||
+         (indexed->limit.width &&
+          (indexed->step != transfer.length / 4 ||
+           phase->period > UINT32_MAX / indexed->step)))) {
+      *out_valid = false;
+      return loom_xdna_worker_reject(
+          pipeline->pass, indexed->load,
+          IREE_SV("contiguous segments with lengths in 32-bit words"));
+    }
+    if (!loom_aie4_index_field_fits(storage, indexed->segments,
+                                    indexed->displacement) ||
+        (indexed->limit.width &&
+         !loom_aie4_index_field_fits(storage, indexed->segments,
+                                     indexed->limit))) {
       *out_valid = false;
       return loom_xdna_worker_reject(
           pipeline->pass, indexed->load,
@@ -583,10 +611,10 @@ static iree_status_t loom_aie4_select_stream(
     IREE_RETURN_IF_ERROR(iree_arena_allocate(
         pipeline->pass->arena, sizeof(*stream.index), (void**)&stream.index));
     *stream.index = (loom_aie4_stream_index_t){
+        .traversal = indexed,
         .channel = origin,
-        .tile = {(uint16_t)coordinates[0], (uint16_t)coordinates[1]},
-        .maximum = (uint32_t)indexed->maximum};
-    stream.transfer.binding_span += stream.index->maximum;
+        .tile = {(uint16_t)coordinates[0], (uint16_t)coordinates[1]}};
+    stream.transfer.binding_span += (uint32_t)indexed->maximum;
   } else if (transfer.descriptor == AIE4_ARRAY_DESCRIPTOR_REF_ARRAY_DMA_LOAD) {
     if (copy->cache_policy.cache_temporal ==
             LOOM_CACHE_TEMPORAL_HIGH_TEMPORAL &&
@@ -641,10 +669,22 @@ static iree_string_view_t loom_aie4_attach_stream(
   }
   const loom_channel_completion_action_t completion =
       worker->completion.actions[site];
-  if (!loom_cfg_execution_count_is_exact(
-          &worker->execution_counts, action->op->parent_block->region_index) ||
-      completion.maximum_admissions != stream->phase->transfers) {
+  const bool counted = stream->index && stream->index->traversal->limit.width;
+  if (!counted &&
+      (!loom_cfg_execution_count_is_exact(
+           &worker->execution_counts, action->op->parent_block->region_index) ||
+       completion.maximum_admissions != stream->phase->transfers)) {
     return IREE_SV("the same exact number of DMA records and core admissions");
+  }
+  // Runtime-sized segments keep their native FIFO credits. The core and
+  // the transport must exchange matching records for the supplied lengths.
+  // Alternative paths through the core can overestimate its admission bound.
+  if (counted &&
+      (completion.maximum_admissions == UINT32_MAX ||
+       completion.maximum_admissions < stream->index->traversal->segments ||
+       (worker->execution_counts.path == LOOM_CFG_EXECUTION_PATH_FIXED &&
+        completion.maximum_admissions > stream->phase->transfers))) {
+    return IREE_SV("bounded core admissions for the SRAM-sized segments");
   }
   if (completion.held_slots >= stream->capacity) {
     return IREE_SV("a free FIFO slot beyond the records held by this worker");
@@ -936,8 +976,7 @@ static void loom_aie4_schedule_index(loom_aie4_pipeline_t* pipeline,
           source->invocations.channels[index->channel].source->capacity;
       index->offset =
           (uint32_t)(channel->storage.offset +
-                     (position % capacity) * channel->storage.stride +
-                     (uint32_t)worker->transport.indexed->byte_offset);
+                     (position % capacity) * channel->storage.stride);
       --owner->pending_indices;
       ++cursor->next;
     }
@@ -1549,8 +1588,8 @@ static iree_status_t loom_aie4_programs(
   return iree_ok_status();
 }
 
-// A FIFO has ten common fields and up to four addressing fields before
-// the optional window and word dimensions.
+// A FIFO has ten common fields and up to four addressing fields. The
+// three segment fields occupy the same space as a rectangular window.
 enum { LOOM_AIE4_FIFO_FIELDS = 10 + 4 + LOOM_AIE4_WINDOW_FIELDS };
 
 // Values follow the descriptor's declaration order. The Low builder owns
@@ -1653,12 +1692,26 @@ static iree_status_t loom_aie4_emit_stream(loom_builder_t* builder,
   iree_host_size_t count = 10 + indirect + !!stream->partner;
   uint16_t descriptor;
   if (stream->index) {
+    const loom_pipeline_indexed_transport_t* traversal =
+        stream->index->traversal;
     descriptor = ingress ? AIE4_ARRAY_DESCRIPTOR_REF_ARRAY_FIFO_LOAD_INDEXED
                          : AIE4_ARRAY_DESCRIPTOR_REF_ARRAY_FIFO_STORE_INDEXED;
     values[count++] = stream->index->tile.column;
     values[count++] = stream->index->tile.row;
-    values[count++] = stream->index->offset;
-    values[count++] = stream->index->maximum;
+    values[count++] =
+        stream->index->offset + (uint32_t)traversal->displacement.offset;
+    values[count++] = (uint32_t)traversal->maximum;
+    if (traversal->segments > 1 || traversal->limit.width) {
+      descriptor = ingress
+                       ? AIE4_ARRAY_DESCRIPTOR_REF_ARRAY_FIFO_LOAD_SEGMENTS
+                       : AIE4_ARRAY_DESCRIPTOR_REF_ARRAY_FIFO_STORE_SEGMENTS;
+      values[count++] = (uint32_t)traversal->displacement.stride;
+      if (traversal->limit.width) {
+        values[count++] =
+            stream->index->offset + (uint32_t)traversal->limit.offset;
+        values[count++] = (uint32_t)traversal->limit.stride;
+      }
+    }
   } else if (stream->partner) {
     descriptor = AIE4_ARRAY_DESCRIPTOR_REF_ARRAY_FIFO_INTERLEAVE;
   } else if (ingress) {

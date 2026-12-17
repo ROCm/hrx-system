@@ -310,8 +310,7 @@ The [gather and scatter example](https://github.com/ROCm/hrx-system/blob/main/lo
 chooses a new source and destination on each pass. AIE2P runs the transfer
 strands on cores adjacent to the FIFOs. On AIE4 the controller reads the
 displacement from SRAM once when installing each DMA descriptor. The
-number of records and their traversal are fixed. Neither path returns
-the choice to the host.
+example uses a fixed number of records per pass.
 
 AIE4 samples one unsigned word. Use a word-aligned 32- or 64-bit field
 and establish that its byte displacement is nonnegative, word-aligned,
@@ -320,6 +319,35 @@ router's range and alignment into the transfer strand. These are promises
 about the values the router publishes. Keep a large fixed offset, such as
 the start of a layer in a model, in the wide binding origin. The binding
 must cover the last byte reachable at the largest allowed displacement.
+
+### Stream a list of selected regions
+
+A router can give each worker several experts in one invocation. Publish
+the list in one FIFO record. The transfer strand holds that record,
+visits each entry in order, and transfers a contiguous run of panels from
+each selected address. The compute strand sees one stream. Its FIFO slot
+cursor continues across segment boundaries.
+
+For variable lengths, publish the byte displacement and the number of
+32-bit words. For example, a 4 KiB panel occupies 1,024 words. A list of
+`{16384, 2048}, {0, 1024}` delivers the panels at bytes 16,384, 20,480,
+and 0. The inner loop advances by 1,024 words and adds four times its
+induction variable to the byte origin. For fixed lengths, use a constant
+inner bound and publish only the displacements.
+
+The [segmented stream example](https://github.com/ROCm/hrx-system/blob/main/loom/target/amd/xdna/test/native/segmented_streams.loom)
+gathers four variable-length prefixes, processes them in a two-slot
+ring, and scatters the results in reverse order. AIE4 installs one shim
+descriptor per segment and starts the chain once. Two input engines and
+one output engine share each pool of 16 descriptors. AIE2P executes the
+transfer loops on adjacent cores.
+
+On AIE4 the number of segments is fixed. Each length must fit in an
+unsigned word and describe a positive whole number of panels up to the
+declared maximum. Keep both fields stable through the transfer. The
+compute strand must acquire or publish exactly the sum of the actual
+panel counts. Use the same sizes on both sides. The hardware waits for
+FIFO credits, so a mismatch can stall the program.
 
 ## Return an output slot before the external write completes
 

@@ -1,0 +1,181 @@
+// Copyright 2026 The IREE Authors
+//
+// Licensed under the Apache License v2.0 with LLVM Exceptions.
+// See https://llvm.org/LICENSE.txt for license information.
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+
+#include "loom/target/arch/amd/xdna/aie4/shim.h"
+
+#include "loom/ops/low/ops.h"
+#include "loom/target/arch/amd/xdna/aie4/array_descriptors.h"
+
+static bool loom_aie4_attr_matches(const loom_module_t* module,
+                                   const loom_low_descriptor_set_t* set,
+                                   const loom_low_immediate_t* field,
+                                   loom_string_id_t name) {
+  return iree_string_view_equal(
+      loom_string_table_get(&module->strings, name),
+      loom_low_descriptor_set_string(set, field->field_name_string_ref));
+}
+
+// One outer dimension extends an inner address walk by a wrap count and
+// a step in words. The length supplies the final, unwrapped count.
+iree_string_view_t loom_aie4_plan_shim(
+    const loom_module_t* module, const loom_op_t* op,
+    const loom_xdna_dma_facts_t* shim, uint64_t external, uint32_t length,
+    uint32_t period, uint32_t stride, uint64_t records,
+    loom_aie4_shim_task_t* task, uint64_t* out_replays) {
+  const loom_named_attr_slice_t attributes = loom_low_op_attrs(op);
+  const loom_low_descriptor_set_t* set = loom_aie4_array_descriptor_set();
+  const loom_low_descriptor_layout_t* fields = loom_low_descriptor_layout(
+      set, &set->descriptors[loom_low_op_descriptor(op)]);
+  const uint32_t dimensions =
+      fields->immediate_count - 2 * LOOM_AIE4_SHIM_OUTER_AXES;
+  const loom_low_immediate_t* immediates =
+      &set->immediates[fields->immediate_start];
+  uint32_t first = records ? dimensions - LOOM_AIE4_WINDOW_FIELDS : dimensions;
+  uint64_t windows = 1, visits = 1, window_stride = 0;
+  if (records && attributes.count > first &&
+      !loom_aie4_attr_matches(module, set, &immediates[dimensions],
+                              attributes.entries[first].name_id)) {
+    // The sorted optional dictionary begins with three window fields or
+    // directly with word_d0_wrap. Window fields must be present together.
+    if (attributes.count < dimensions ||
+        !loom_aie4_attr_matches(module, set, &immediates[dimensions - 1],
+                                attributes.entries[dimensions - 1].name_id)) {
+      return IREE_SV("window_count, window_periods and window_stride together");
+    }
+    windows = (uint64_t)attributes.entries[first].value.i64;
+    visits = (uint64_t)attributes.entries[first + 1].value.i64;
+    window_stride = (uint64_t)attributes.entries[first + 2].value.i64;
+    const uint64_t periods = records / period;
+    if (windows < 2 || !visits || !window_stride || (window_stride & 3) ||
+        periods % visits || (periods / visits) % windows) {
+      return IREE_SV("complete FIFO traversals over word-aligned windows");
+    }
+    if (!stride) {
+      visits *= period;
+    }
+    first = dimensions;
+  }
+  const uint32_t count = (uint32_t)attributes.count - first;
+  if (count) {
+    // The verified dictionary has unique, sorted keys. The word pairs
+    // trail the optional window in both dictionary and declaration order.
+    // The last key proves the entire dimension prefix is present.
+    if ((count & 1) || !loom_aie4_attr_matches(
+                           module, set, &immediates[dimensions + count - 1],
+                           attributes.entries[attributes.count - 1].name_id)) {
+      return IREE_SV(
+          "consecutive word dimension pairs starting with "
+          "word_d0_wrap and word_d1_step");
+    }
+  }
+  const uint32_t axes = count / 2;
+  uint32_t extent = length / 4;
+  uint32_t step = 1;
+  uint64_t last_word = 0;
+  *task = (loom_aie4_shim_task_t){0};
+  for (uint32_t i = 0; i < axes; ++i) {
+    const uint32_t wrap = (uint32_t)attributes.entries[first + 2 * i].value.i64;
+    const uint32_t next_step =
+        (uint32_t)attributes.entries[first + 2 * i + 1].value.i64;
+    if (!wrap || wrap >= (1u << shim->wrap_bits) || !next_step ||
+        next_step >= (1u << shim->step_size_bits) || !extent || extent % wrap) {
+      return IREE_SV(
+          "complete word dimensions with nonzero shim wraps and steps");
+    }
+    task->wraps[i] = wrap;
+    task->steps[i] = next_step;
+    last_word += (uint64_t)(wrap - 1) * step;
+    extent /= wrap;
+    step = next_step;
+  }
+  const uint64_t record_span =
+      axes ? 4 * (last_word + (uint64_t)(extent - 1) * step + 1) : length;
+  uint64_t advance = 0;
+  if (!iree_checked_mul_u64(windows - 1, window_stride, &advance) ||
+      !iree_checked_add_u64(advance, (uint64_t)(period - 1) * stride,
+                            &advance) ||
+      advance > shim->address_maximum ||
+      external + record_span > shim->address_maximum - advance) {
+    return IREE_SV("a complete traversal in the shim address domain");
+  }
+  task->span = record_span + advance;
+  if (out_replays && windows > 1) {
+    // The memory tile owns repeated reads. The shim supplies each
+    // distinct window once per traversal.
+    *out_replays = visits;
+    visits = 1;
+  }
+  if (!loom_aie4_shim_traversal(shim, length / 4, axes, extent, step,
+                                stride ? period : 1, stride / 4, visits,
+                                windows, window_stride / 4, task)) {
+    return IREE_SV("a shim dimension or iterator for the binding traversal");
+  }
+  return iree_string_view_empty();
+}
+
+iree_string_view_t loom_aie4_plan_index(
+    const loom_xdna_array_family_t* family, const loom_op_t* op,
+    const loom_xdna_dma_facts_t* shim, uint64_t external, uint32_t length,
+    uint32_t period, uint32_t stride, uint64_t records, bool segmented,
+    loom_aie4_shim_task_t* task, loom_aie4_shim_index_t* index) {
+  const loom_named_attr_slice_t attributes = loom_low_op_attrs(op);
+#define VALUE(name)                                                           \
+  ((uint32_t)loom_aie4_array_array_fifo_load_indexed_value_##name(attributes) \
+       .i64)
+  const uint32_t column = VALUE(column);
+  const uint32_t row = VALUE(row);
+  const uint32_t offset = VALUE(offset);
+  const uint32_t maximum = VALUE(maximum);
+#undef VALUE
+  if (column >= family->column_count || !row || row >= family->row_count) {
+    return IREE_SV("an offset word on an admitted SRAM tile");
+  }
+  const loom_xdna_tile_coordinate_t coord = {(uint16_t)column, (uint16_t)row};
+  const uint32_t limit =
+      loom_xdna_array_tile_facts(family, coord)->memory.local_capacity;
+  const uint64_t count = segmented ? records / period : 1;
+  *index = (loom_aie4_shim_index_t){0};
+  if (segmented) {
+    const uint64_t span = (uint64_t)length * period;
+    if ((period != 1 && stride != length) ||
+        count > LOOM_AIE4_SHIM_POOL_SLOTS ||
+        span / 4 > shim->maximum_encoded_transfer_length ||
+        external > shim->address_maximum - span) {
+      return IREE_SV("contiguous segments in one shim descriptor pool");
+    }
+    *task = (loom_aie4_shim_task_t){.span = span, .records_per_issue = period};
+    index->segments = (uint8_t)count;
+    index->offset_stride =
+        (uint32_t)loom_aie4_array_array_fifo_load_segments_value_stride(
+            attributes)
+            .i64;
+    // The two optional word fields form a suffix of the sorted dictionary.
+    const loom_low_descriptor_set_t* set = loom_aie4_array_descriptor_set();
+    const uint32_t fields =
+        loom_low_descriptor_layout(
+            set, &set->descriptors[loom_low_op_descriptor(op)])
+            ->immediate_count;
+    if (attributes.count == fields) {
+      const uint32_t words = (uint32_t)attributes.entries[fields - 2].value.i64;
+      index->words_stride = (uint32_t)attributes.entries[fields - 1].value.i64;
+      if (((words | index->words_stride) & 3u) ||
+          words + (count - 1) * index->words_stride >= limit) {
+        return IREE_SV("aligned length words in tile SRAM");
+      }
+      index->words_address = loom_xdna_array_tile_address(family, coord, words);
+    } else if (attributes.count != fields - 2) {
+      return IREE_SV("words_offset and words_stride together");
+    }
+  }
+  if (((offset | index->offset_stride) & 3u) ||
+      offset + (count - 1) * index->offset_stride >= limit ||
+      maximum > shim->address_maximum - external - task->span) {
+    return IREE_SV("aligned displacement words and a bounded shim traversal");
+  }
+  index->offset_address = loom_xdna_array_tile_address(family, coord, offset);
+  task->span += maximum;
+  return iree_string_view_empty();
+}

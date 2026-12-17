@@ -358,13 +358,18 @@ loom_cc_library(
 
 loom_cc_library(
     name = "controller",
-    srcs = ["controller.c"],
+    srcs = [
+        "controller.c",
+        "shim.c",
+        "shim.h",
+    ],
     hdrs = ["controller.h"],
     deps = [
         ":array_descriptors",
         ":layout",
         ":worker",
         "//loom/src/loom/error:parameter",
+        "//loom/src/loom/ir",
         "//loom/src/loom/ops/low",
         "//loom/src/loom/target/arch/amd/xdna:error_defs",
         "//loom/src/loom/target/arch/amd/xdna/array:abi_layout",
