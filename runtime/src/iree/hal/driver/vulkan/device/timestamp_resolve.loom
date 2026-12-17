@@ -4,23 +4,41 @@
 // See https://llvm.org/LICENSE.txt for license information.
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
-// Each invocation scatters one tick through a published device address.
+// The HAL publishes an aligned destination address for each tick on replay.
 // Addresses and ticks both travel as pairs of words to avoid shaderInt64.
-low.kernel.def target<spirv.logical.core> export("main") workgroup_size(64, 1, 1) @main(
-    %values_lo: reg<spirv.id : i32>, %values_hi: reg<spirv.id : i32>,
-    %slots_lo: reg<spirv.id : i32>, %slots_hi: reg<spirv.id : i32>,
-    %count: reg<spirv.id : i32>) asm {
-  %index = OpLoadBuiltin.global_invocation_id.x : reg<spirv.id : i32>
-  %active = OpSLessThan %index, %count
-  low.scf.if %active {
-    %slots_address = OpCompositeConstruct.v2i32 %slots_lo, %slots_hi
-    %destination = OpLoad.address_table.v2i32 %slots_address, %index
-    %values_address = OpCompositeConstruct.v2i32 %values_lo, %values_hi
-    %values = OpBitcast.v2i32.storage_buffer.v2i32 %values_address
-    %source = OpPtrAccessChain.storage_buffer.v2i32.element_index %values, %index
-    %value = OpLoad.storage_buffer.v2i32 %source {alignment_log2 = 3}
-    %target = OpBitcast.v2i32.storage_buffer.v2i32 %destination
-    OpStore.storage_buffer.v2i32 %target, %value {alignment_log2 = 3}
+kernel.def export("main") @main(%groups: index) {
+  %width = index.constant 64 : index
+  %unit = index.constant 1 : index
+  %grid = index.assume %groups [range(%groups, 1, 65535)] : index
+  kernel.launch.config workgroups(%grid, %unit, %unit) workgroup_size(%width, %unit, %unit) : index
+} launch(%values_lo: i32, %values_hi: i32, %slots_lo: i32, %slots_hi: i32, %count: i32) {
+  %item = kernel.workitem.dispatch.id<x> : index
+  %ordinal = index.cast %item : index to i32
+  %active = scalar.cmpi slt, %ordinal, %count : i32
+  scf.if %active {
+    // The host rebases the two tables after at most 65535 groups of 64 ticks.
+    %count_index = index.cast %count : i32 to index
+    %batch = index.assume %count_index [range(%count_index, 1, 4194240)] : index
+    %tick_bytes = index.constant 8 : offset
+    %origin = index.constant 0 : offset
+    %table_bytes = index.scale %batch, %tick_bytes : index, offset -> offset
+
+    %slots_words = vector.from_elements %slots_lo, %slots_hi : vector<2xi32>
+    %slots_buffer = buffer.from_address<global> %slots_words, %table_bytes : vector<2xi32> -> buffer
+    %slots = buffer.assume.alignment %slots_buffer {minimum_alignment = 8} : buffer
+    %addresses = buffer.view %slots[%origin] : buffer -> view<[%batch]x2xi32>
+    %destination = vector.load %addresses[%item, 0] : view<[%batch]x2xi32> -> vector<2xi32>
+
+    %values_words = vector.from_elements %values_lo, %values_hi : vector<2xi32>
+    %values_buffer = buffer.from_address<global> %values_words, %table_bytes : vector<2xi32> -> buffer
+    %values = buffer.assume.alignment %values_buffer {minimum_alignment = 8} : buffer
+    %ticks = buffer.view %values[%origin] : buffer -> view<[%batch]x2xi32>
+    %tick = vector.load %ticks[%item, 0] : view<[%batch]x2xi32> -> vector<2xi32>
+
+    %target_buffer = buffer.from_address<global> %destination, %tick_bytes : vector<2xi32> -> buffer
+    %target = buffer.assume.alignment %target_buffer {minimum_alignment = 8} : buffer
+    %output = buffer.view %target[%origin] : buffer -> view<2xi32>
+    vector.store %tick, %output[0] : vector<2xi32>, view<2xi32>
   }
-  return
+  kernel.return
 }

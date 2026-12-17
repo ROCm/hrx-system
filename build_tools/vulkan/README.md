@@ -54,7 +54,12 @@ it as `main`. The root fixes the types of the value and mask in the push
 constants. Loom specializes the shared wait and update logic to that width.
 
 The driver passes buffer device addresses as pairs of 32-bit push constants.
-Timestamp and transfer programs therefore work without `shaderInt64`. Partial
+The timestamp kernel uses [`buffer.from_address`](../../loom/docs/src/guide/buffers-views-memory.md#borrow-storage-at-a-native-address)
+to borrow the query results and destination table for each batch. Each active
+invocation loads an address and a tick, then borrows exactly eight bytes at
+that address for the store. Both values stay in word pairs throughout.
+
+Timestamp and transfer programs work without `shaderInt64`. Partial transfer
 words use atomic compare-exchange to preserve neighboring bytes. An imported
 device can enable `vulkanMemoryModel` without `vulkanMemoryModelDeviceScope`.
 Only that combination uses `fill_queue_family`. In the other configurations
