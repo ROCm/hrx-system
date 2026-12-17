@@ -13,6 +13,7 @@
 
 #include "gtest/gtest.h"
 #include "libamdf/src/allocator.h"
+#include "libamdf/src/atomics.h"
 #include "libamdf/src/child_tracker.h"
 #include "libamdf/src/device.h"
 #include "libamdf/src/gpu/device.h"
@@ -47,6 +48,8 @@ struct FakeNativeState {
   // Native construction calls reached after public input validation.
   uint32_t create_call_count = 0;
   amdf_status_t create_status = AMDF_STATUS_OK;
+  // Detailed error returned by the native constructor on failure.
+  amdf_gpu_user_queue_create_result_t create_failure = {};
   amdf_status_t map_status = AMDF_STATUS_OK;
   amdf_status_t mapping_destroy_status = AMDF_STATUS_OK;
   // Native release result below the public mapping API.
@@ -186,6 +189,13 @@ class GpuUserQueueTest : public ::testing::Test {
     return create_info;
   }
 
+  amdf_status_t Create(const amdf_gpu_user_queue_create_info_t& create_info) {
+    return amdf_gpu_user_queue_create(&consumer_.base, &create_info, &queue_,
+                                      &creation_);
+  }
+
+  // Diagnostics from the last call to the public constructor.
+  amdf_gpu_user_queue_create_result_t creation_ = {};
   FakeNativeState consumer_state_;
   FakeNativeState producer_state_;
   TestGpuDevice consumer_;
@@ -201,8 +211,7 @@ TEST_F(GpuUserQueueTest, HostPublicationPreservesNativeFailureAndOwnership) {
   consumer_state_.host_publish_executor =
       AMDF_CACHE_TRANSITION_EXECUTOR_HOST_API;
   const auto create_info = MakeCreateInfo();
-  ASSERT_EQ(amdf_gpu_user_queue_create(&consumer_.base, &create_info, &queue_),
-            AMDF_STATUS_OK);
+  ASSERT_EQ(Create(create_info), AMDF_STATUS_OK);
   ASSERT_EQ(amdf_user_queue_map(queue_, nullptr, &mapping_), AMDF_STATUS_OK);
   ASSERT_EQ(amdf_user_queue_mapping_flush(mapping_), AMDF_STATUS_OK);
   EXPECT_EQ(consumer_state_.flush_count, 1u);
@@ -224,8 +233,7 @@ TEST_F(GpuUserQueueTest, RejectsReleaseWithoutANativeHostExecutor) {
   EXPECT_EQ(amdf_user_queue_mapping_flush(nullptr),
             amdf_make_api_status(AMDF_STATUS_CODE_INVALID_ARGUMENT));
   const auto create_info = MakeCreateInfo();
-  ASSERT_EQ(amdf_gpu_user_queue_create(&consumer_.base, &create_info, &queue_),
-            AMDF_STATUS_OK);
+  ASSERT_EQ(Create(create_info), AMDF_STATUS_OK);
   ASSERT_EQ(amdf_user_queue_map(queue_, nullptr, &mapping_), AMDF_STATUS_OK);
   EXPECT_EQ(amdf_user_queue_mapping_flush(mapping_),
             amdf_make_api_status(AMDF_STATUS_CODE_UNSUPPORTED));
@@ -236,8 +244,7 @@ TEST_F(GpuUserQueueTest, DeviceProducerDoesNotRunHostPublication) {
   consumer_state_.host_publish_executor =
       AMDF_CACHE_TRANSITION_EXECUTOR_HOST_API;
   const auto create_info = MakeCreateInfo();
-  ASSERT_EQ(amdf_gpu_user_queue_create(&consumer_.base, &create_info, &queue_),
-            AMDF_STATUS_OK);
+  ASSERT_EQ(Create(create_info), AMDF_STATUS_OK);
   ASSERT_EQ(amdf_user_queue_map(queue_, &consumer_.base, &mapping_),
             AMDF_STATUS_OK);
   EXPECT_EQ(amdf_user_queue_mapping_flush(mapping_),
@@ -248,14 +255,12 @@ TEST_F(GpuUserQueueTest, DeviceProducerDoesNotRunHostPublication) {
 TEST_F(GpuUserQueueTest, RequiresAdvertisedPlacementAndReportsAchievement) {
   auto create = MakeCreateInfo();
   create.placement = AMDF_QUEUE_PLACEMENT_DEVICE_LOCAL;
-  EXPECT_EQ(amdf_gpu_user_queue_create(&consumer_.base, &create, &queue_),
-            amdf_make_api_status(AMDF_STATUS_CODE_UNSUPPORTED));
+  EXPECT_EQ(Create(create), amdf_make_api_status(AMDF_STATUS_CODE_UNSUPPORTED));
   EXPECT_EQ(consumer_state_.create_call_count, 0u);
   EXPECT_EQ(queue_, nullptr);
   current_placement.placement_capabilities =
       AMDF_QUEUE_PLACEMENT_CAPABILITY_DEVICE_LOCAL;
-  ASSERT_EQ(amdf_gpu_user_queue_create(&consumer_.base, &create, &queue_),
-            AMDF_STATUS_OK);
+  ASSERT_EQ(Create(create), AMDF_STATUS_OK);
   EXPECT_EQ(consumer_state_.observed_create.placement, create.placement);
   amdf_user_queue_info_t info = {
       .type = AMDF_STRUCTURE_TYPE_USER_QUEUE_INFO,
@@ -307,13 +312,11 @@ TEST_F(GpuUserQueueTest, ExecutionSelectionRequiresCapabilityAndKeepsExactSet) {
       .resource_ordinals = ordinals,
   };
   create.next = &selection;
-  EXPECT_EQ(amdf_gpu_user_queue_create(&consumer_.base, &create, &queue_),
-            amdf_make_api_status(AMDF_STATUS_CODE_UNSUPPORTED));
+  EXPECT_EQ(Create(create), amdf_make_api_status(AMDF_STATUS_CODE_UNSUPPORTED));
   EXPECT_EQ(consumer_state_.create_call_count, 0u);
   current_family.user_queue_capabilities |=
       AMDF_USER_QUEUE_CAPABILITY_EXECUTION_RESOURCE_SELECTION;
-  ASSERT_EQ(amdf_gpu_user_queue_create(&consumer_.base, &create, &queue_),
-            AMDF_STATUS_OK);
+  ASSERT_EQ(Create(create), AMDF_STATUS_OK);
   EXPECT_EQ(consumer_state_.observed_create.resource_count, 2u);
   EXPECT_EQ(consumer_state_.observed_create.resource_ordinals, ordinals);
 }
@@ -329,8 +332,7 @@ TEST_F(GpuUserQueueTest, FullAndEmptyExecutionSelectionsNeedNoRestriction) {
   create.next = &selection;
   for (uint32_t count : {0u, 8u}) {
     selection.resource_count = count;
-    ASSERT_EQ(amdf_gpu_user_queue_create(&consumer_.base, &create, &queue_),
-              AMDF_STATUS_OK);
+    ASSERT_EQ(Create(create), AMDF_STATUS_OK);
     EXPECT_EQ(consumer_state_.observed_create.resource_count, 0u);
     EXPECT_EQ(consumer_state_.observed_create.resource_ordinals, nullptr);
     ASSERT_EQ(amdf_user_queue_destroy(queue_), AMDF_STATUS_OK);
@@ -353,14 +355,13 @@ TEST_F(GpuUserQueueTest, InvalidExecutionSelectionsNeverReachNativeCreation) {
   for (const auto& ordinals : invalid_sets) {
     selection.resource_count = ordinals.size();
     selection.resource_ordinals = ordinals.data();
-    EXPECT_NE(amdf_gpu_user_queue_create(&consumer_.base, &create, &queue_),
-              AMDF_STATUS_OK);
+    EXPECT_NE(Create(create), AMDF_STATUS_OK);
     EXPECT_EQ(queue_, nullptr);
     EXPECT_EQ(consumer_state_.create_call_count, 0u);
   }
   selection.resource_count = 1;
   selection.resource_ordinals = nullptr;
-  EXPECT_EQ(amdf_gpu_user_queue_create(&consumer_.base, &create, &queue_),
+  EXPECT_EQ(Create(create),
             amdf_make_api_status(AMDF_STATUS_CODE_INVALID_ARGUMENT));
   EXPECT_EQ(consumer_state_.create_call_count, 0u);
 }
@@ -387,8 +388,7 @@ TEST_F(GpuUserQueueTest, SelectionAndScratchExtensionsComposeInEitherOrder) {
     scratch.next = selection_first ? nullptr : &selection;
     create.next = selection_first ? static_cast<const void*>(&selection)
                                   : static_cast<const void*>(&scratch);
-    ASSERT_EQ(amdf_gpu_user_queue_create(&consumer_.base, &create, &queue_),
-              AMDF_STATUS_OK);
+    ASSERT_EQ(Create(create), AMDF_STATUS_OK);
     EXPECT_TRUE(consumer_state_.observed_create.scratch_service);
     EXPECT_EQ(consumer_state_.observed_create.resource_count, 2u);
     ASSERT_EQ(amdf_user_queue_destroy(queue_), AMDF_STATUS_OK);
@@ -397,7 +397,7 @@ TEST_F(GpuUserQueueTest, SelectionAndScratchExtensionsComposeInEitherOrder) {
   selection.next = &scratch;
   scratch.next = &selection;
   const auto prior_calls = consumer_state_.create_call_count;
-  EXPECT_EQ(amdf_gpu_user_queue_create(&consumer_.base, &create, &queue_),
+  EXPECT_EQ(Create(create),
             amdf_make_api_status(AMDF_STATUS_CODE_INVALID_ARGUMENT));
   EXPECT_EQ(consumer_state_.create_call_count, prior_calls);
 }
@@ -417,15 +417,14 @@ TEST_F(GpuUserQueueTest, CooperativeSelectionRequiresTheCompleteSet) {
       .resource_ordinals = ordinals,
   };
   create.next = &selection;
-  EXPECT_EQ(amdf_gpu_user_queue_create(&consumer_.base, &create, &queue_),
-            amdf_make_api_status(AMDF_STATUS_CODE_UNSUPPORTED));
+  EXPECT_EQ(Create(create), amdf_make_api_status(AMDF_STATUS_CODE_UNSUPPORTED));
   EXPECT_EQ(consumer_state_.create_call_count, 0u);
 }
 
 TEST_F(GpuUserQueueTest, RejectsUnknownPlacementBeforeNativeCreation) {
   auto create = MakeCreateInfo();
   create.placement = UINT32_MAX;
-  EXPECT_EQ(amdf_gpu_user_queue_create(&consumer_.base, &create, &queue_),
+  EXPECT_EQ(Create(create),
             amdf_make_api_status(AMDF_STATUS_CODE_INVALID_ARGUMENT));
   EXPECT_EQ(consumer_state_.create_call_count, 0u);
   EXPECT_EQ(queue_, nullptr);
@@ -433,8 +432,7 @@ TEST_F(GpuUserQueueTest, RejectsUnknownPlacementBeforeNativeCreation) {
 
 TEST_F(GpuUserQueueTest, InactivationPreservesLiveQueueAndMappingOwnership) {
   auto create = MakeCreateInfo();
-  ASSERT_EQ(amdf_gpu_user_queue_create(&consumer_.base, &create, &queue_),
-            AMDF_STATUS_OK);
+  ASSERT_EQ(Create(create), AMDF_STATUS_OK);
   ASSERT_EQ(amdf_user_queue_map(queue_, nullptr, &mapping_), AMDF_STATUS_OK);
   EXPECT_EQ(amdf_gpu_user_queue_inactivate(nullptr),
             amdf_make_api_status(AMDF_STATUS_CODE_INVALID_ARGUMENT));
@@ -449,8 +447,7 @@ TEST_F(GpuUserQueueTest, InactivationPreservesLiveQueueAndMappingOwnership) {
 
 TEST_F(GpuUserQueueTest, RetainsQueueAcrossRejectedDestruction) {
   const amdf_gpu_user_queue_create_info_t create_info = MakeCreateInfo();
-  ASSERT_EQ(amdf_gpu_user_queue_create(&consumer_.base, &create_info, &queue_),
-            AMDF_STATUS_OK);
+  ASSERT_EQ(Create(create_info), AMDF_STATUS_OK);
   ASSERT_NE(queue_, nullptr);
   EXPECT_EQ(amdf_child_tracker_count(&consumer_.base.children), 1u);
   EXPECT_EQ(consumer_state_.observed_create.scratch.device_address,
@@ -510,8 +507,7 @@ TEST_F(GpuUserQueueTest, RetainsQueueAcrossRejectedDestruction) {
 
 TEST_F(GpuUserQueueTest, NativeReleaseFailureConsumesQueue) {
   const amdf_gpu_user_queue_create_info_t create_info = MakeCreateInfo();
-  ASSERT_EQ(amdf_gpu_user_queue_create(&consumer_.base, &create_info, &queue_),
-            AMDF_STATUS_OK);
+  ASSERT_EQ(Create(create_info), AMDF_STATUS_OK);
   consumer_state_.destroy_status =
       amdf_make_status(AMDF_STATUS_DOMAIN_ERRNO, EBUSY);
   EXPECT_EQ(amdf_user_queue_destroy(queue_), consumer_state_.destroy_status);
@@ -524,18 +520,33 @@ TEST_F(GpuUserQueueTest, PreservesPublicOutputsAcrossNativeFailures) {
       reinterpret_cast<amdf_user_queue_t*>(uintptr_t{1});
   queue_ = queue_sentinel;
   consumer_state_.create_status =
-      amdf_make_api_status(AMDF_STATUS_CODE_RESOURCE_EXHAUSTED);
+      amdf_make_status(AMDF_STATUS_DOMAIN_ERRNO, ENOMEM);
+  consumer_state_.create_failure = {
+      .failed_step = AMDF_GPU_USER_QUEUE_CREATE_STEP_DEVICE_DOORBELL,
+      .memory_step = AMDF_MEMORY_CREATE_STEP_MAP_DEVICE,
+      .rollback_status = amdf_make_status(AMDF_STATUS_DOMAIN_ERRNO, EIO),
+  };
   const amdf_gpu_user_queue_create_info_t create_info = MakeCreateInfo();
-  EXPECT_EQ(amdf_status_code(amdf_gpu_user_queue_create(&consumer_.base,
-                                                        &create_info, &queue_)),
-            AMDF_STATUS_CODE_RESOURCE_EXHAUSTED);
+  EXPECT_EQ(Create(create_info), consumer_state_.create_status);
+  EXPECT_EQ(creation_.failed_step,
+            AMDF_GPU_USER_QUEUE_CREATE_STEP_DEVICE_DOORBELL);
+  EXPECT_EQ(creation_.memory_step, AMDF_MEMORY_CREATE_STEP_MAP_DEVICE);
+  EXPECT_EQ(creation_.rollback_status,
+            consumer_state_.create_failure.rollback_status);
+  EXPECT_EQ(consumer_state_.create_call_count, 1u);
+  EXPECT_EQ(queue_, queue_sentinel);
+  EXPECT_EQ(amdf_gpu_user_queue_create(&consumer_.base, &create_info, &queue_,
+                                       nullptr),
+            consumer_state_.create_status);
   EXPECT_EQ(queue_, queue_sentinel);
   queue_ = nullptr;
   EXPECT_EQ(amdf_child_tracker_count(&consumer_.base.children), 0u);
 
   consumer_state_.create_status = AMDF_STATUS_OK;
-  ASSERT_EQ(amdf_gpu_user_queue_create(&consumer_.base, &create_info, &queue_),
-            AMDF_STATUS_OK);
+  ASSERT_EQ(Create(create_info), AMDF_STATUS_OK);
+  EXPECT_EQ(creation_.failed_step, AMDF_GPU_USER_QUEUE_CREATE_STEP_NONE);
+  EXPECT_EQ(creation_.memory_step, AMDF_MEMORY_CREATE_STEP_NONE);
+  EXPECT_EQ(creation_.rollback_status, AMDF_STATUS_OK);
   auto* const mapping_sentinel =
       reinterpret_cast<amdf_user_queue_mapping_t*>(uintptr_t{1});
   mapping_ = mapping_sentinel;
@@ -563,8 +574,7 @@ TEST_F(GpuUserQueueTest, DeviceMappingRetainsExactProducer) {
   amdf_gpu_user_queue_create_info_t create_info = MakeCreateInfo();
   create_info.required_capabilities =
       AMDF_USER_QUEUE_CAPABILITY_DEVICE_PRODUCER;
-  ASSERT_EQ(amdf_gpu_user_queue_create(&consumer_.base, &create_info, &queue_),
-            AMDF_STATUS_OK);
+  ASSERT_EQ(Create(create_info), AMDF_STATUS_OK);
   ASSERT_EQ(amdf_user_queue_map(queue_, &producer_.base, &mapping_),
             AMDF_STATUS_OK);
   EXPECT_EQ(consumer_state_.observed_producer, &producer_.umd);
@@ -595,9 +605,7 @@ TEST_F(GpuUserQueueTest, DispatchTimestampsRequireExplicitQueueSelection) {
     auto create_info = MakeCreateInfo();
     create_info.flags =
         enabled ? AMDF_GPU_USER_QUEUE_FLAG_DISPATCH_TIMESTAMPS : 0;
-    ASSERT_EQ(
-        amdf_gpu_user_queue_create(&consumer_.base, &create_info, &queue_),
-        AMDF_STATUS_OK);
+    ASSERT_EQ(Create(create_info), AMDF_STATUS_OK);
     EXPECT_EQ(consumer_state_.observed_create.dispatch_timestamps, enabled);
     EXPECT_EQ(consumer_state_.observed_create.command_type,
               AMDF_QUEUE_COMMAND_TYPE_GPU_AQL);
@@ -634,9 +642,10 @@ TEST_F(GpuUserQueueTest, RejectsUnavailableDispatchTimestampsBeforeCreation) {
     current_family.command_type = test.command_type;
     current_family.format_features = test.format_features;
     auto* output = sentinel;
-    EXPECT_EQ(
-        amdf_gpu_user_queue_create(&consumer_.base, &create_info, &output),
-        amdf_make_api_status(AMDF_STATUS_CODE_UNSUPPORTED));
+    EXPECT_EQ(amdf_gpu_user_queue_create(&consumer_.base, &create_info, &output,
+                                         &creation_),
+              amdf_make_api_status(AMDF_STATUS_CODE_UNSUPPORTED));
+    EXPECT_EQ(creation_.failed_step, AMDF_GPU_USER_QUEUE_CREATE_STEP_VALIDATE);
     EXPECT_EQ(output, sentinel);
   }
   EXPECT_EQ(consumer_state_.create_call_count, 0u);
@@ -656,9 +665,7 @@ TEST_F(GpuUserQueueTest, TimestampSelectionValidatesBeforeNativeMutation) {
       current_family.command_type = command_type;
       current_family.format_features = features;
       auto create_info = MakeCreateInfo();
-      ASSERT_EQ(
-          amdf_gpu_user_queue_create(&consumer_.base, &create_info, &queue_),
-          AMDF_STATUS_OK);
+      ASSERT_EQ(Create(create_info), AMDF_STATUS_OK);
       const uint32_t before = consumer_state_.timestamp_call_count;
       EXPECT_EQ(amdf_gpu_user_queue_set_dispatch_timestamps(queue_, 2),
                 amdf_make_api_status(AMDF_STATUS_CODE_INVALID_ARGUMENT));
@@ -695,12 +702,11 @@ TEST_F(GpuUserQueueTest, ScratchServiceValidatesExactEventAndBacking) {
   };
   auto create_info = MakeCreateInfo();
   create_info.next = &service;
-  EXPECT_EQ(amdf_gpu_user_queue_create(&consumer_.base, &create_info, &queue_),
+  EXPECT_EQ(Create(create_info),
             amdf_make_api_status(AMDF_STATUS_CODE_INVALID_ARGUMENT));
   EXPECT_EQ(consumer_state_.create_call_count, 0u);
   event.device = &consumer_.base;
-  ASSERT_EQ(amdf_gpu_user_queue_create(&consumer_.base, &create_info, &queue_),
-            AMDF_STATUS_OK);
+  ASSERT_EQ(Create(create_info), AMDF_STATUS_OK);
   EXPECT_TRUE(consumer_state_.observed_create.scratch_service);
   EXPECT_EQ(consumer_state_.observed_create.inactive_event.mailbox_address,
             event.info.mailbox_address);
@@ -764,10 +770,32 @@ TEST_F(GpuUserQueueTest, ScratchServiceRequiresQualifiedAqlFamily) {
         command_type == AMDF_QUEUE_COMMAND_TYPE_GPU_AQL
             ? 0
             : AMDF_GPU_AQL_FORMAT_FEATURE_SCRATCH_SERVICE;
-    EXPECT_EQ(
-        amdf_gpu_user_queue_create(&consumer_.base, &create_info, &queue_),
-        amdf_make_api_status(AMDF_STATUS_CODE_UNSUPPORTED));
+    EXPECT_EQ(Create(create_info),
+              amdf_make_api_status(AMDF_STATUS_CODE_UNSUPPORTED));
   }
+  EXPECT_EQ(consumer_state_.create_call_count, 0u);
+}
+
+TEST_F(GpuUserQueueTest, IdentifiesExhaustionBeforeNativeConstruction) {
+  const auto create_info = MakeCreateInfo();
+  const amdf_status_t exhausted =
+      amdf_make_api_status(AMDF_STATUS_CODE_RESOURCE_EXHAUSTED);
+  consumer_.base.host_allocator.allocate =
+      [](void*, uint64_t, uint64_t) -> void* { return nullptr; };
+  EXPECT_EQ(Create(create_info), exhausted);
+  EXPECT_EQ(creation_.failed_step,
+            AMDF_GPU_USER_QUEUE_CREATE_STEP_ALLOCATE_METADATA);
+  EXPECT_EQ(queue_, nullptr);
+
+  consumer_.base.host_allocator = amdf_allocator_system();
+  amdf_atomic_uint32_initialize(&consumer_.base.children.count, UINT32_MAX);
+  EXPECT_EQ(Create(create_info), exhausted);
+  EXPECT_EQ(creation_.failed_step, AMDF_GPU_USER_QUEUE_CREATE_STEP_REGISTER);
+  EXPECT_EQ(creation_.memory_step, AMDF_MEMORY_CREATE_STEP_NONE);
+  EXPECT_EQ(creation_.rollback_status, AMDF_STATUS_OK);
+  EXPECT_EQ(amdf_child_tracker_count(&consumer_.base.children), UINT32_MAX);
+  amdf_child_tracker_initialize(&consumer_.base.children);
+  EXPECT_EQ(queue_, nullptr);
   EXPECT_EQ(consumer_state_.create_call_count, 0u);
 }
 
@@ -778,9 +806,9 @@ TEST_F(GpuUserQueueTest, RejectsUnknownQueueFlagsBeforeCreation) {
     SCOPED_TRACE(flags);
     create_info.flags = flags;
     auto* output = sentinel;
-    EXPECT_EQ(
-        amdf_gpu_user_queue_create(&consumer_.base, &create_info, &output),
-        amdf_make_api_status(AMDF_STATUS_CODE_INVALID_ARGUMENT));
+    EXPECT_EQ(amdf_gpu_user_queue_create(&consumer_.base, &create_info, &output,
+                                         &creation_),
+              amdf_make_api_status(AMDF_STATUS_CODE_INVALID_ARGUMENT));
     EXPECT_EQ(output, sentinel);
   }
   EXPECT_EQ(consumer_state_.create_call_count, 0u);
@@ -792,16 +820,14 @@ TEST_F(GpuUserQueueTest, RejectsInvalidScratchWithoutPublishingOutput) {
   create_info.scratch.byte_length = 0;
   auto* const sentinel = reinterpret_cast<amdf_user_queue_t*>(uintptr_t{1});
   queue_ = sentinel;
-  EXPECT_EQ(amdf_status_code(amdf_gpu_user_queue_create(&consumer_.base,
-                                                        &create_info, &queue_)),
+  EXPECT_EQ(amdf_status_code(Create(create_info)),
             AMDF_STATUS_CODE_INVALID_ARGUMENT);
   EXPECT_EQ(queue_, sentinel);
   queue_ = nullptr;
 
   create_info = MakeCreateInfo();
   create_info.scratch.byte_offset = scratch_.info.byte_length;
-  EXPECT_EQ(amdf_status_code(amdf_gpu_user_queue_create(&consumer_.base,
-                                                        &create_info, &queue_)),
+  EXPECT_EQ(amdf_status_code(Create(create_info)),
             AMDF_STATUS_CODE_OUT_OF_RANGE);
   EXPECT_EQ(queue_, nullptr);
 }
@@ -815,7 +841,7 @@ TEST_F(GpuUserQueueTest, RejectsInvalidRingCapacityWithoutNativeConstruction) {
     create_info.ring_byte_length = capacity;
     auto* queue = sentinel;
     EXPECT_EQ(amdf_status_code(amdf_gpu_user_queue_create(
-                  &consumer_.base, &create_info, &queue)),
+                  &consumer_.base, &create_info, &queue, &creation_)),
               AMDF_STATUS_CODE_OUT_OF_RANGE);
     EXPECT_EQ(queue, sentinel);
     EXPECT_EQ(consumer_state_.observed_create.ring_byte_length, 0u);
@@ -828,9 +854,7 @@ TEST_F(GpuUserQueueTest, PreservesRequestedRingCapacity) {
     SCOPED_TRACE(capacity);
     auto create_info = MakeCreateInfo();
     create_info.ring_byte_length = capacity;
-    ASSERT_EQ(
-        amdf_gpu_user_queue_create(&consumer_.base, &create_info, &queue_),
-        AMDF_STATUS_OK);
+    ASSERT_EQ(Create(create_info), AMDF_STATUS_OK);
     EXPECT_EQ(consumer_state_.observed_create.ring_byte_length, capacity);
     amdf_user_queue_info_t info = {
         .type = AMDF_STRUCTURE_TYPE_USER_QUEUE_INFO,
@@ -856,36 +880,31 @@ TEST_F(GpuUserQueueTest, PreservesRequestedRingCapacity) {
 TEST_F(GpuUserQueueTest, ValidatesTheSelectedScratchAccess) {
   amdf_gpu_user_queue_create_info_t create_info = MakeCreateInfo();
   create_info.scratch.access_ordinal = 2;
-  EXPECT_EQ(amdf_status_code(amdf_gpu_user_queue_create(&consumer_.base,
-                                                        &create_info, &queue_)),
+  EXPECT_EQ(amdf_status_code(Create(create_info)),
             AMDF_STATUS_CODE_OUT_OF_RANGE);
   EXPECT_EQ(queue_, nullptr);
 
   create_info.scratch.access_ordinal = 0;
-  EXPECT_EQ(amdf_status_code(amdf_gpu_user_queue_create(&consumer_.base,
-                                                        &create_info, &queue_)),
+  EXPECT_EQ(amdf_status_code(Create(create_info)),
             AMDF_STATUS_CODE_INVALID_ARGUMENT);
   EXPECT_EQ(queue_, nullptr);
 
   create_info.scratch.access_ordinal = 1;
   scratch_accesses_[1].info.access = AMDF_MEMORY_ACCESS_READ;
-  EXPECT_EQ(amdf_status_code(amdf_gpu_user_queue_create(&consumer_.base,
-                                                        &create_info, &queue_)),
+  EXPECT_EQ(amdf_status_code(Create(create_info)),
             AMDF_STATUS_CODE_UNSUPPORTED);
   EXPECT_EQ(queue_, nullptr);
 
   scratch_accesses_[1].info.access |= AMDF_MEMORY_ACCESS_WRITE;
   scratch_accesses_[1].info.reset_epoch = consumer_.info.reset_epoch + 1;
-  EXPECT_EQ(amdf_status_code(amdf_gpu_user_queue_create(&consumer_.base,
-                                                        &create_info, &queue_)),
+  EXPECT_EQ(amdf_status_code(Create(create_info)),
             AMDF_STATUS_CODE_FAILED_PRECONDITION);
   EXPECT_EQ(queue_, nullptr);
 
   scratch_accesses_[1].info.reset_epoch = consumer_.info.reset_epoch;
   scratch_accesses_[1].info.address_kinds =
       UINT64_C(1) << AMDF_MEMORY_ADDRESS_XDNA_FIRMWARE;
-  EXPECT_EQ(amdf_status_code(amdf_gpu_user_queue_create(&consumer_.base,
-                                                        &create_info, &queue_)),
+  EXPECT_EQ(amdf_status_code(Create(create_info)),
             AMDF_STATUS_CODE_UNSUPPORTED);
   EXPECT_EQ(queue_, nullptr);
 }
@@ -963,14 +982,17 @@ amdf_status_t amdf_gpu_umd_user_queue_create(
     amdf_gpu_umd_device_t* device,
     const amdf_gpu_umd_user_queue_create_info_t* create_info,
     amdf_gpu_umd_user_queue_t** out_queue,
-    amdf_gpu_umd_user_queue_result_t* out_result) {
+    amdf_gpu_umd_user_queue_result_t* out_info,
+    amdf_gpu_user_queue_create_result_t* out_result) {
   FakeNativeState* state = device->state;
   ++state->create_call_count;
   state->observed_create = *create_info;
   if (!amdf_status_is_ok(state->create_status)) {
+    *out_result = state->create_failure;
     return state->create_status;
   }
-  *out_result = {
+  *out_result = {};
+  *out_info = {
       .queue_id = {.words = {19, 23}},
       .capabilities = AMDF_USER_QUEUE_CAPABILITY_HOST_PRODUCER |
                       AMDF_USER_QUEUE_CAPABILITY_DEVICE_PRODUCER,

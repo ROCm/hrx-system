@@ -74,6 +74,38 @@ const char* iree_hal_amd_status_domain_string(amdf_status_domain_t domain) {
   }
 }
 
+const char* iree_hal_amd_memory_create_step_string(
+    amdf_memory_create_step_t step) {
+  switch (step) {
+    case AMDF_MEMORY_CREATE_STEP_VALIDATE:
+      return "validate request";
+    case AMDF_MEMORY_CREATE_STEP_ALLOCATE_METADATA:
+      return "allocate metadata";
+    case AMDF_MEMORY_CREATE_STEP_RESERVE_ADDRESS:
+      return "reserve address";
+    case AMDF_MEMORY_CREATE_STEP_ALLOCATE_BACKING:
+      return "allocate backing";
+    case AMDF_MEMORY_CREATE_STEP_REGISTER:
+      return "register pages";
+    case AMDF_MEMORY_CREATE_STEP_PLACE_BACKING:
+      return "place backing";
+    case AMDF_MEMORY_CREATE_STEP_MAP_HOST:
+      return "map host";
+    case AMDF_MEMORY_CREATE_STEP_MAP_DEVICE:
+      return "map device";
+    case AMDF_MEMORY_CREATE_STEP_MAKE_RESIDENT:
+      return "make resident";
+    case AMDF_MEMORY_CREATE_STEP_EXPORT:
+      return "export backing";
+    case AMDF_MEMORY_CREATE_STEP_ATTACH_ACCESS:
+      return "attach access";
+    case AMDF_MEMORY_CREATE_STEP_PREPARE_MAPPING_SOURCE:
+      return "prepare mapping source";
+    default:
+      return "memory_create";
+  }
+}
+
 iree_status_t iree_hal_amd_status_from_amdf_status(const char* file,
                                                    uint32_t line,
                                                    amdf_status_t amdf_status,

@@ -188,6 +188,11 @@ class KfdDoorbellTest : public ::testing::Test {
     amdf_gpu_kfd_memory_lock_deinitialize(&native_.memory_lock);
   }
 
+  amdf_status_t Create() {
+    return amdf_gpu_kfd_doorbell_create(&device_, 8192, &doorbell_, &address_,
+                                        &failed_step_, &rollback_);
+  }
+
   void ReclaimModeledLeak() {
     // No driver backing exists in this model. Verify the production owner
     // retained its actual reservation, then reclaim that test-only interval.
@@ -207,13 +212,18 @@ class KfdDoorbellTest : public ::testing::Test {
   amdf_gpu_kfd_doorbell_t* doorbell_ = nullptr;
   // Successful producer-local address result.
   uint64_t address_ = 0;
+  // Operation that caused the last create to fail.
+  amdf_memory_create_step_t failed_step_ = AMDF_MEMORY_CREATE_STEP_NONE;
+  // Independent release result from the last create.
+  amdf_status_t rollback_ = AMDF_STATUS_OK;
 };
 
 TEST_F(KfdDoorbellTest, OwnsUncachedExactDeviceMapping) {
   native_.allocation_interruptions = 2;
-  ASSERT_EQ(amdf_gpu_kfd_doorbell_create(&device_, 8192, &doorbell_, &address_),
-            AMDF_STATUS_OK);
+  ASSERT_EQ(Create(), AMDF_STATUS_OK);
   EXPECT_EQ(native_.allocation_count, 3u);
+  EXPECT_EQ(failed_step_, AMDF_MEMORY_CREATE_STEP_NONE);
+  EXPECT_EQ(rollback_, AMDF_STATUS_OK);
   EXPECT_EQ(address_, native_.allocation.va_addr);
   EXPECT_EQ(native_.allocation.size, 8192u);
   EXPECT_EQ(native_.allocation.gpu_id, 19u);
@@ -232,8 +242,7 @@ TEST_F(KfdDoorbellTest, OwnsUncachedExactDeviceMapping) {
 TEST_F(KfdDoorbellTest, ResumesMapAndUnmapWithCompletedPrefix) {
   native_.map_interruptions = 1;
   native_.unmap_interruptions = 1;
-  ASSERT_EQ(amdf_gpu_kfd_doorbell_create(&device_, 8192, &doorbell_, &address_),
-            AMDF_STATUS_OK);
+  ASSERT_EQ(Create(), AMDF_STATUS_OK);
   EXPECT_EQ(native_.map_progress, (std::vector<uint32_t>{0, 1}));
   ASSERT_EQ(amdf_gpu_kfd_doorbell_destroy(doorbell_), AMDF_STATUS_OK);
   doorbell_ = nullptr;
@@ -247,8 +256,11 @@ TEST_F(KfdDoorbellTest, FailedMapRollsBackCompletedAccessWithoutPublishing) {
       reinterpret_cast<amdf_gpu_kfd_doorbell_t*>(uintptr_t{1});
   auto* output = sentinel;
   uint64_t address = UINT64_C(0xabc123);
-  EXPECT_EQ(amdf_gpu_kfd_doorbell_create(&device_, 8192, &output, &address),
+  EXPECT_EQ(amdf_gpu_kfd_doorbell_create(&device_, 8192, &output, &address,
+                                         &failed_step_, &rollback_),
             amdf_make_status(AMDF_STATUS_DOMAIN_ERRNO, EIO));
+  EXPECT_EQ(failed_step_, AMDF_MEMORY_CREATE_STEP_MAP_DEVICE);
+  EXPECT_EQ(rollback_, AMDF_STATUS_OK);
   EXPECT_EQ(output, sentinel);
   EXPECT_EQ(address, UINT64_C(0xabc123));
   EXPECT_EQ(native_.unmap_progress, (std::vector<uint32_t>{0}));
@@ -258,9 +270,10 @@ TEST_F(KfdDoorbellTest, FailedMapRollsBackCompletedAccessWithoutPublishing) {
 TEST_F(KfdDoorbellTest, AllocationFailureCreatesNoNativeCleanupObligation) {
   native_.allocation_interruptions = 1;
   native_.allocation_error = ENOMEM;
-  EXPECT_EQ(amdf_gpu_kfd_doorbell_create(&device_, 8192, &doorbell_, &address_),
-            amdf_make_status(AMDF_STATUS_DOMAIN_ERRNO, ENOMEM));
+  EXPECT_EQ(Create(), amdf_make_status(AMDF_STATUS_DOMAIN_ERRNO, ENOMEM));
   EXPECT_EQ(native_.allocation_count, 2u);
+  EXPECT_EQ(failed_step_, AMDF_MEMORY_CREATE_STEP_ALLOCATE_BACKING);
+  EXPECT_EQ(rollback_, AMDF_STATUS_OK);
   EXPECT_EQ(doorbell_, nullptr);
   EXPECT_EQ(address_, 0u);
   EXPECT_TRUE(native_.map_progress.empty());
@@ -271,8 +284,9 @@ TEST_F(KfdDoorbellTest, AllocationFailureCreatesNoNativeCleanupObligation) {
 TEST_F(KfdDoorbellTest, FailedRollbackPreservesReservationAndReportsCleanup) {
   native_.map_error = ENOMEM;
   native_.unmap_error = EIO;
-  EXPECT_EQ(amdf_gpu_kfd_doorbell_create(&device_, 8192, &doorbell_, &address_),
-            amdf_make_status(AMDF_STATUS_DOMAIN_ERRNO, EIO));
+  EXPECT_EQ(Create(), amdf_make_status(AMDF_STATUS_DOMAIN_ERRNO, ENOMEM));
+  EXPECT_EQ(failed_step_, AMDF_MEMORY_CREATE_STEP_MAP_DEVICE);
+  EXPECT_EQ(rollback_, amdf_make_status(AMDF_STATUS_DOMAIN_ERRNO, EIO));
   EXPECT_EQ(doorbell_, nullptr);
   EXPECT_EQ(address_, 0u);
   EXPECT_EQ(native_.release_count, 0u);
@@ -281,8 +295,7 @@ TEST_F(KfdDoorbellTest, FailedRollbackPreservesReservationAndReportsCleanup) {
 }
 
 TEST_F(KfdDoorbellTest, TerminalReleaseDoesNotRetrySpecialAllocation) {
-  ASSERT_EQ(amdf_gpu_kfd_doorbell_create(&device_, 8192, &doorbell_, &address_),
-            AMDF_STATUS_OK);
+  ASSERT_EQ(Create(), AMDF_STATUS_OK);
   native_.release_error = EINTR;
   EXPECT_EQ(amdf_gpu_kfd_doorbell_destroy(doorbell_),
             amdf_make_status(AMDF_STATUS_DOMAIN_ERRNO, EINTR));
@@ -293,8 +306,7 @@ TEST_F(KfdDoorbellTest, TerminalReleaseDoesNotRetrySpecialAllocation) {
 }
 
 TEST_F(KfdDoorbellTest, AbandonPreservesNativeAccessAndReservation) {
-  ASSERT_EQ(amdf_gpu_kfd_doorbell_create(&device_, 8192, &doorbell_, &address_),
-            AMDF_STATUS_OK);
+  ASSERT_EQ(Create(), AMDF_STATUS_OK);
   amdf_gpu_kfd_doorbell_abandon(doorbell_);
   doorbell_ = nullptr;
   EXPECT_TRUE(native_.unmap_progress.empty());

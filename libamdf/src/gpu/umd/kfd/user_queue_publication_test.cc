@@ -34,9 +34,7 @@ TEST_P(KfdQueuePlacementTest, LocalRingKeepsCoherentControlAndProducerAccess) {
   if (device_producer) {
     create.required_capabilities |= AMDF_USER_QUEUE_CAPABILITY_DEVICE_PRODUCER;
   }
-  ASSERT_EQ(amdf_gpu_umd_user_queue_create(&device_, &create, &queue_,
-                                           &queue_result_),
-            AMDF_STATUS_OK);
+  ASSERT_EQ(Create(create), AMDF_STATUS_OK);
   EXPECT_EQ(queue_result_.placement, AMDF_QUEUE_PLACEMENT_DEVICE_LOCAL);
   EXPECT_EQ((queue_result_.capabilities &
              AMDF_USER_QUEUE_CAPABILITY_HOST_NON_TEMPORAL_PUBLICATION) != 0,
@@ -98,9 +96,7 @@ TEST_P(KfdQueuePlacementTest, UnifiedLocalRingUsesSystemBacking) {
       &device_.topology, device_.topology.integrated);
   auto create = MakeCreateInfo(GetParam());
   create.placement = AMDF_QUEUE_PLACEMENT_DEVICE_LOCAL;
-  ASSERT_EQ(amdf_gpu_umd_user_queue_create(&device_, &create, &queue_,
-                                           &queue_result_),
-            AMDF_STATUS_OK);
+  ASSERT_EQ(Create(create), AMDF_STATUS_OK);
   EXPECT_EQ(queue_result_.placement, AMDF_QUEUE_PLACEMENT_DEVICE_LOCAL);
   const auto placement =
       amdf_gpu_kfd_user_queue_placement(&device_, GetParam());
@@ -133,8 +129,13 @@ TEST_P(KfdQueuePlacementTest, FailedInitialReleaseCannotActivateNativeQueue) {
   amdf_gpu_umd_user_queue_result_t result;
   std::memset(&result, 0xA5, sizeof(result));
   const auto original_result = result;
-  EXPECT_EQ(amdf_gpu_umd_user_queue_create(&device_, &create, &queue, &result),
+  EXPECT_EQ(amdf_gpu_umd_user_queue_create(&device_, &create, &queue, &result,
+                                           &creation_),
             failure);
+  EXPECT_EQ(creation_.failed_step,
+            AMDF_GPU_USER_QUEUE_CREATE_STEP_PUBLISH_RING);
+  EXPECT_EQ(creation_.memory_step, AMDF_MEMORY_CREATE_STEP_NONE);
+  EXPECT_EQ(creation_.rollback_status, AMDF_STATUS_OK);
   EXPECT_EQ(queue, sentinel);
   EXPECT_EQ(std::memcmp(&result, &original_result, sizeof(result)), 0);
   EXPECT_EQ(native_state_.host_publication.call_count, 1u);
@@ -149,9 +150,7 @@ TEST_P(KfdQueueNativePublicationTest,
   SelectLocalTopology();
   auto create = MakeCreateInfo(GetParam());
   create.placement = AMDF_QUEUE_PLACEMENT_DEVICE_LOCAL;
-  ASSERT_EQ(amdf_gpu_umd_user_queue_create(&device_, &create, &queue_,
-                                           &queue_result_),
-            AMDF_STATUS_OK);
+  ASSERT_EQ(Create(create), AMDF_STATUS_OK);
   ASSERT_NO_FATAL_FAILURE(MapQueue());
   amdf_atomic_uint64_store_release(WriteIndex(), 8);
   amdf_atomic_uint64_store_release(ReadIndex(), 4);
@@ -197,9 +196,7 @@ TEST_P(KfdQueuePlacementTest, HostLocalRingNeedsNoNativeRelease) {
   SelectLocalTopology();
   auto create = MakeCreateInfo(GetParam());
   create.placement = AMDF_QUEUE_PLACEMENT_HOST_LOCAL;
-  ASSERT_EQ(amdf_gpu_umd_user_queue_create(&device_, &create, &queue_,
-                                           &queue_result_),
-            AMDF_STATUS_OK);
+  ASSERT_EQ(Create(create), AMDF_STATUS_OK);
   ASSERT_NO_FATAL_FAILURE(MapQueue());
   EXPECT_EQ(queue_result_.placement, AMDF_QUEUE_PLACEMENT_HOST_LOCAL);
   EXPECT_EQ(queue_result_.capabilities &
@@ -226,9 +223,7 @@ TEST_P(KfdQueuePlacementTest, FullBarWithoutPostingReadKeepsOnlyHostRings) {
             AMDF_QUEUE_HOST_PUBLICATION_FLAG_UNKNOWN);
   auto create = MakeCreateInfo(GetParam());
   create.placement = AMDF_QUEUE_PLACEMENT_DEVICE_LOCAL;
-  EXPECT_EQ(amdf_gpu_umd_user_queue_create(&device_, &create, &queue_,
-                                           &queue_result_),
-            amdf_make_api_status(AMDF_STATUS_CODE_UNSUPPORTED));
+  EXPECT_EQ(Create(create), amdf_make_api_status(AMDF_STATUS_CODE_UNSUPPORTED));
   EXPECT_EQ(native_state_.creation_operation_count, 0);
   ASSERT_NO_FATAL_FAILURE(CreateQueue(GetParam()));
   EXPECT_EQ(queue_result_.placement, AMDF_QUEUE_PLACEMENT_HOST_LOCAL);
@@ -248,9 +243,7 @@ TEST_P(KfdQueuePlacementTest,
         AMDF_USER_QUEUE_CAPABILITY_HOST_NON_TEMPORAL_PUBLICATION;
     if (GetParam() == AMDF_QUEUE_COMMAND_TYPE_GPU_AQL &&
         placement != AMDF_QUEUE_PLACEMENT_HOST_LOCAL) {
-      ASSERT_EQ(amdf_gpu_umd_user_queue_create(&device_, &create, &queue_,
-                                               &queue_result_),
-                AMDF_STATUS_OK);
+      ASSERT_EQ(Create(create), AMDF_STATUS_OK);
       EXPECT_NE(queue_result_.capabilities &
                     AMDF_USER_QUEUE_CAPABILITY_HOST_NON_TEMPORAL_PUBLICATION,
                 0u);
@@ -265,9 +258,9 @@ TEST_P(KfdQueuePlacementTest,
       amdf_gpu_umd_user_queue_result_t result;
       std::memset(&result, 0xA5, sizeof(result));
       const auto original_result = result;
-      EXPECT_EQ(
-          amdf_gpu_umd_user_queue_create(&device_, &create, &queue, &result),
-          amdf_make_api_status(AMDF_STATUS_CODE_UNSUPPORTED));
+      EXPECT_EQ(amdf_gpu_umd_user_queue_create(&device_, &create, &queue,
+                                               &result, &creation_),
+                amdf_make_api_status(AMDF_STATUS_CODE_UNSUPPORTED));
       EXPECT_EQ(queue, sentinel);
       EXPECT_EQ(std::memcmp(&result, &original_result, sizeof(result)), 0);
       EXPECT_EQ(native_state_.creation_operation_count, 0);
@@ -331,9 +324,9 @@ TEST_P(KfdAqlPlacementTest, ResolvesPlacementBeforeAllocationAndPublication) {
     amdf_gpu_umd_user_queue_result_t result;
     std::memset(&result, 0xA5, sizeof(result));
     const auto original_result = result;
-    EXPECT_EQ(
-        amdf_gpu_umd_user_queue_create(&device_, &create, &queue, &result),
-        amdf_make_api_status(AMDF_STATUS_CODE_UNSUPPORTED));
+    EXPECT_EQ(amdf_gpu_umd_user_queue_create(&device_, &create, &queue, &result,
+                                             &creation_),
+              amdf_make_api_status(AMDF_STATUS_CODE_UNSUPPORTED));
     EXPECT_EQ(queue, sentinel);
     EXPECT_EQ(std::memcmp(&result, &original_result, sizeof(result)), 0);
     EXPECT_EQ(native_state_.creation_operation_count, 0);
@@ -345,9 +338,7 @@ TEST_P(KfdAqlPlacementTest, ResolvesPlacementBeforeAllocationAndPublication) {
   const bool local_backing = local && route != AqlMemoryRoute::kUnified;
   const bool local_payload =
       local_backing && route == AqlMemoryRoute::kVisibleLocal;
-  ASSERT_EQ(amdf_gpu_umd_user_queue_create(&device_, &create, &queue_,
-                                           &queue_result_),
-            AMDF_STATUS_OK);
+  ASSERT_EQ(Create(create), AMDF_STATUS_OK);
   EXPECT_EQ(queue_result_.placement, local ? AMDF_QUEUE_PLACEMENT_DEVICE_LOCAL
                                            : AMDF_QUEUE_PLACEMENT_HOST_LOCAL);
   EXPECT_EQ((queue_result_.capabilities &

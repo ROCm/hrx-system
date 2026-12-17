@@ -7,8 +7,10 @@
 #include "iree/hal/driver/amd/gpu/queue/user_queue.h"
 
 #include <array>
+#include <cerrno>
 #include <cstdint>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "iree/testing/gtest.h"
@@ -38,6 +40,10 @@ struct NativeRing {
   // Original native result supplied at the selected failure boundary.
   amdf_status_t failure =
       amdf_make_api_status(AMDF_STATUS_CODE_RESOURCE_EXHAUSTED);
+  // Diagnostic supplied when creation fails before publishing a handle.
+  amdf_gpu_user_queue_create_result_t creation_failure = {
+      .failed_step = AMDF_GPU_USER_QUEUE_CREATE_STEP_CREATE_NATIVE,
+  };
   // Ordered calls made by the real owner.
   std::vector<std::string> calls;
   // Whether an owned native queue handle is still live.
@@ -60,11 +66,17 @@ struct NativeRing {
 
   static amdf_status_t AMDF_CALL
   Create(amdf_device_t* device, const amdf_gpu_user_queue_create_info_t* info,
-         amdf_user_queue_t** out_queue) {
+         amdf_user_queue_t** out_queue,
+         amdf_gpu_user_queue_create_result_t* out_result) {
     auto* self = reinterpret_cast<NativeRing*>(device);
     EXPECT_EQ(info, self->create_info);
     EXPECT_FALSE(self->queue_live);
     amdf_status_t status = self->Call("create");
+    if (out_result) {
+      *out_result = amdf_status_is_ok(status)
+                        ? amdf_gpu_user_queue_create_result_t{}
+                        : self->creation_failure;
+    }
     if (amdf_status_is_ok(status)) {
       self->queue_live = true;
       *out_queue = reinterpret_cast<amdf_user_queue_t*>(self);
@@ -204,6 +216,11 @@ class UserQueueTest : public ::testing::Test {
     context_.api = &api_;
     context_.gpu = &gpu_;
     context_.device = reinterpret_cast<amdf_device_t*>(&native_);
+    context_.event_sink = iree_hal_device_event_sink_discard();
+    context_.families = families_.data();
+    context_.endpoint_info.queue_family_count =
+        static_cast<uint32_t>(families_.size());
+    families_[3].command_type = AMDF_QUEUE_COMMAND_TYPE_GPU_PM4;
     native_.create_info = &create_info_;
   }
 
@@ -239,6 +256,8 @@ class UserQueueTest : public ::testing::Test {
   amdf_api_t api_ = {};
   // Controlled GPU queue constructor.
   amdf_gpu_api_t gpu_ = {};
+  // Cached native queue families indexed by the admitted ordinal.
+  std::array<amdf_queue_family_info_t, 4> families_ = {};
   // Borrowed native context retained through all cleanup attempts.
   iree_hal_amd_gpu_context_t context_ = {};
   // Admitted queue configuration forwarded intact to the native constructor.
@@ -312,6 +331,79 @@ TEST_F(UserQueueTest, ConstructionFailurePreservesPartialOwnerForCleanup) {
     EXPECT_FALSE(native_.queue_live);
     EXPECT_FALSE(native_.mapping_live);
   }
+}
+
+TEST_F(UserQueueTest, SameNativeErrorIdentifiesDifferentCreationFailures) {
+  native_.fail_operation = "create";
+  native_.failure = amdf_make_status(AMDF_STATUS_DOMAIN_ERRNO, ENOMEM);
+  using Reports = std::vector<std::pair<amdf_status_t, std::string>>;
+  Reports reports;
+  context_.event_sink = {
+      .fn =
+          [](void* data, const iree_hal_device_event_t* event) {
+            ASSERT_EQ(event->type, IREE_HAL_DEVICE_EVENT_TYPE_DRIVER_FAILURE);
+            const auto* failure =
+                reinterpret_cast<const iree_hal_device_driver_failure_event_t*>(
+                    event->payload.data);
+            static_cast<Reports*>(data)->emplace_back(
+                failure->backend_result_code,
+                std::string(failure->message.data, failure->message.size));
+          },
+      .user_data = &reports,
+  };
+  auto check = [&](amdf_queue_command_type_t protocol,
+                   amdf_gpu_user_queue_create_result_t failure,
+                   const char* operation) {
+    SCOPED_TRACE(operation);
+    families_[3].command_type = protocol;
+    native_.calls.clear();
+    reports.clear();
+    native_.creation_failure = failure;
+    amdf_user_queue_mapping_info_t device_mapping = {};
+    iree_status_t status = Initialize(&device_mapping);
+    if constexpr (IREE_STATUS_FEATURES & IREE_STATUS_FEATURE_ANNOTATIONS) {
+      const std::string message = iree::Status::ToString(status);
+      EXPECT_THAT(message,
+                  ::testing::HasSubstr(std::string("[") + operation +
+                                       "] libamdf ERRNO status 0x0000000C"));
+      if (!amdf_status_is_ok(failure.rollback_status)) {
+        EXPECT_THAT(message,
+                    ::testing::HasSubstr(
+                        "[queue rollback] libamdf ERRNO status 0x00000005"));
+      }
+    }
+    IREE_EXPECT_STATUS_IS(IREE_STATUS_RESOURCE_EXHAUSTED, status);
+    Reports expected = {{native_.failure, operation}};
+    if (!amdf_status_is_ok(failure.rollback_status)) {
+      expected.emplace_back(failure.rollback_status,
+                            std::string("cleanup after ") + operation);
+    }
+    EXPECT_EQ(reports, expected);
+    EXPECT_EQ(storage_.queue, nullptr);
+    EXPECT_EQ(Deinitialize(), AMDF_STATUS_OK);
+    EXPECT_EQ(native_.calls, std::vector<std::string>{"create"});
+  };
+  create_info_.ring_byte_length = 0;
+  check(AMDF_QUEUE_COMMAND_TYPE_GPU_AQL,
+        {
+            .failed_step = AMDF_GPU_USER_QUEUE_CREATE_STEP_RING,
+            .memory_step = AMDF_MEMORY_CREATE_STEP_ALLOCATE_BACKING,
+        },
+        "gpu.user_queue_create(AQL) / ring storage / allocate backing "
+        "(family 3, requested ring default)");
+  create_info_.ring_byte_length = 4096;
+  check(AMDF_QUEUE_COMMAND_TYPE_GPU_SDMA,
+        {.failed_step = AMDF_GPU_USER_QUEUE_CREATE_STEP_CREATE_NATIVE},
+        "gpu.user_queue_create(SDMA) / create native queue "
+        "(family 3, requested ring 4096 bytes)");
+  check(AMDF_QUEUE_COMMAND_TYPE_GPU_PM4,
+        {
+            .failed_step = AMDF_GPU_USER_QUEUE_CREATE_STEP_DEVICE_DOORBELL,
+            .memory_step = AMDF_MEMORY_CREATE_STEP_MAP_DEVICE,
+            .rollback_status = amdf_make_status(AMDF_STATUS_DOMAIN_ERRNO, EIO),
+        },
+        "gpu.user_queue_create(PM4) / device doorbell / map device "
+        "(family 3, requested ring 4096 bytes)");
 }
 
 TEST_F(UserQueueTest, DeviceViewSharesQueueAndJoinsBeforeHostView) {

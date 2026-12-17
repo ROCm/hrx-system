@@ -365,7 +365,14 @@ static amdf_status_t amdf_gpu_user_queue_validate_selection(
 
 amdf_status_t AMDF_CALL amdf_gpu_user_queue_create(
     amdf_device_t* device, const amdf_gpu_user_queue_create_info_t* create_info,
-    amdf_user_queue_t** out_queue) {
+    amdf_user_queue_t** out_queue,
+    amdf_gpu_user_queue_create_result_t* out_result) {
+  amdf_gpu_user_queue_create_result_t ignored;
+  amdf_gpu_user_queue_create_result_t* result =
+      out_result ? out_result : &ignored;
+  *result = (amdf_gpu_user_queue_create_result_t){
+      .failed_step = AMDF_GPU_USER_QUEUE_CREATE_STEP_VALIDATE,
+  };
   if (out_queue == NULL) {
     return amdf_make_api_status(AMDF_STATUS_CODE_INVALID_ARGUMENT);
   }
@@ -518,27 +525,29 @@ amdf_status_t AMDF_CALL amdf_gpu_user_queue_create(
   };
   const amdf_allocator_t host_allocator = amdf_device_host_allocator(device);
   amdf_gpu_user_queue_t* queue = NULL;
+  result->failed_step = AMDF_GPU_USER_QUEUE_CREATE_STEP_ALLOCATE_METADATA;
   status = amdf_calloc(host_allocator, sizeof(*queue),
                        amdf_alignof(amdf_gpu_user_queue_t), (void**)&queue);
   if (!amdf_status_is_ok(status)) {
     return status;
   }
+  result->failed_step = AMDF_GPU_USER_QUEUE_CREATE_STEP_REGISTER;
   status = amdf_user_queue_initialize(&queue->base, &amdf_gpu_user_queue_vtable,
                                       device, &info);
   queue->umd_api = amdf_gpu_device_get_umd_api(device);
-  amdf_gpu_umd_user_queue_result_t result = {0};
+  amdf_gpu_umd_user_queue_result_t native;
   if (amdf_status_is_ok(status)) {
     status = queue->umd_api->user_queue_create(amdf_gpu_device_get_umd(device),
                                                &umd_create_info, &queue->umd,
-                                               &result);
+                                               &native, result);
   }
   if (amdf_status_is_ok(status)) {
-    queue->base.info.queue_id = result.queue_id;
-    queue->base.info.capabilities = result.capabilities;
-    queue->base.info.placement = result.placement;
-    queue->base.info.ring_byte_length = result.ring_byte_length;
+    queue->base.info.queue_id = native.queue_id;
+    queue->base.info.capabilities = native.capabilities;
+    queue->base.info.placement = native.placement;
+    queue->base.info.ring_byte_length = native.ring_byte_length;
     queue->base.info.metadata_ring_byte_length =
-        result.metadata_ring_byte_length;
+        native.metadata_ring_byte_length;
     *out_queue = &queue->base;
   } else {
     if (queue->base.device != NULL) {

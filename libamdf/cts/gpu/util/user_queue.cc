@@ -32,7 +32,7 @@ void GpuUserQueue::Initialize(
       .ring_byte_length = ring_byte_length,
       .scratch = scratch,
   };
-  ASSERT_EQ(gpu_api->user_queue_create(device, &create, &queue),
+  ASSERT_EQ(gpu_api->user_queue_create(device, &create, &queue, nullptr),
             AMDF_STATUS_OK);
   info.type = AMDF_STRUCTURE_TYPE_USER_QUEUE_INFO;
   info.structure_size = sizeof(info);

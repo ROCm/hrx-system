@@ -17,12 +17,15 @@ typedef struct amdf_gpu_kfd_doorbell_t amdf_gpu_kfd_doorbell_t;
 
 // Creates an uncached GPU view of this device's process-owned doorbell slice.
 // The target plan supplies the complete native slice length. The device is
-// borrowed through destruction. Failure leaves both outputs unchanged and
-// rolls back locally; failed rollback preserves unreleased backing and VA as
-// leaks without a retained owner. The returned address is a GPU address only.
+// borrowed through destruction. The returned address is for GPU access only.
+// Failure leaves the doorbell and address unchanged. The required step and
+// rollback status are written on every return. Terminal rollback failure
+// leaks unreleased backing and its VA reservation without a retained owner.
 amdf_status_t amdf_gpu_kfd_doorbell_create(
     amdf_gpu_umd_device_t* device, size_t byte_length,
-    amdf_gpu_kfd_doorbell_t** out_doorbell, uint64_t* out_device_address);
+    amdf_gpu_kfd_doorbell_t** out_doorbell, uint64_t* out_device_address,
+    amdf_memory_create_step_t* out_failed_step,
+    amdf_status_t* out_rollback_status);
 
 // Consumes the owner on every result, after all producers and its native queue
 // have retired. Failed cleanup preserves unreleased backing and reserved VA;

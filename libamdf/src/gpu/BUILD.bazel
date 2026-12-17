@@ -188,6 +188,7 @@ amdf_cc_test(
         ":event",
         ":user_queue",
         "//libamdf/src:allocator",
+        "//libamdf/src:atomics",
         "//libamdf/src:child_tracker",
         "//libamdf/src:device",
         "//libamdf/src:memory",

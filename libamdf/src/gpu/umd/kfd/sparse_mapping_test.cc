@@ -238,8 +238,9 @@ class KfdSparseMappingBackend final : public SparseMappingBackend {
         .ring_byte_length = queue_family_.minimum_ring_byte_length,
     };
     amdf_gpu_umd_user_queue_result_t queue_result = {};
+    amdf_gpu_user_queue_create_result_t creation;
     RequireStatus(amdf_gpu_umd_user_queue_create(device_, &create, &queue_,
-                                                 &queue_result),
+                                                 &queue_result, &creation),
                   "create persistent SDMA queue");
     RequireStatus(amdf_gpu_umd_user_queue_map(queue_, nullptr, &queue_mapping_,
                                               &queue_view_),
@@ -381,9 +382,11 @@ class KfdSparseMappingBackend final : public SparseMappingBackend {
         .host_access = host_access,
     };
     amdf_gpu_kfd_buffer_result_t result = {};
-    RequireStatus(
-        amdf_gpu_kfd_buffer_create(device_, &create, out_buffer, &result),
-        "allocate retained native backing");
+    amdf_memory_create_step_t step;
+    amdf_status_t rollback;
+    RequireStatus(amdf_gpu_kfd_buffer_create(device_, &create, out_buffer,
+                                             &result, &step, &rollback),
+                  "allocate retained native backing");
     return result;
   }
 

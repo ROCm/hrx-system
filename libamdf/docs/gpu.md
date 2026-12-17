@@ -193,8 +193,19 @@ control, context-save and notification storage before returning. The caller
 then uses `user_queue_map(queue, NULL, ...)` and
 `user_queue_mapping_query_info` to obtain host ring, index and doorbell
 addresses. These addresses remain stable for the mapping lifetime. Queue
-creation belongs to device or execution-stream preparation; dispatch publication
+creation belongs to device or execution-stream preparation. Dispatch publication
 reuses its established storage.
+
+ABI 22 changes the signature of `user_queue_create` in every GPU extension
+table. Clients and providers must be rebuilt together. The fourth argument
+accepts an optional `amdf_gpu_user_queue_create_result_t*`. On failure the
+constructor returns the original status, leaves the queue handle unchanged,
+and records the failed queue step, any nested memory step, and the first
+rollback error. For example, a ring allocation and a native queue request can
+both return `ENOMEM`. The step distinguishes them, but even a failed native
+request cannot by itself identify queue-slot exhaustion. Success clears all
+three fields. Passing `NULL` omits the details and preserves the same status
+and ownership rules.
 
 Host producers order command and index stores before the write-only MMIO
 doorbell with a host-to-device store fence: `SFENCE` on x86-64, followed by one
@@ -245,7 +256,9 @@ const amdf_gpu_user_queue_create_info_t create_info = {
     .producer_mode = AMDF_QUEUE_PRODUCER_MODE_SINGLE,
     .required_capabilities = AMDF_USER_QUEUE_CAPABILITY_HOST_PRODUCER,
 };
-amdf_status_t status = gpu->user_queue_create(device, &create_info, &queue);
+amdf_gpu_user_queue_create_result_t result;
+amdf_status_t status =
+    gpu->user_queue_create(device, &create_info, &queue, &result);
 ```
 
 The constructor borrows the list only until it returns. Successful creation

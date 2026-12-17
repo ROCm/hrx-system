@@ -20,6 +20,10 @@ extern "C" {
 // Returns the static diagnostic name for a native status domain.
 const char* iree_hal_amd_status_domain_string(amdf_status_domain_t domain);
 
+// Names a libamdf memory operation in allocation and queue diagnostics.
+const char* iree_hal_amd_memory_create_step_string(
+    amdf_memory_create_step_t step);
+
 // Maps the native domain and code without constructing a diagnostic status.
 iree_status_code_t iree_hal_amd_status_code_from_amdf(amdf_status_t status);
 

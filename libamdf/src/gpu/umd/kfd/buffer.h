@@ -93,14 +93,17 @@ amdf_status_t amdf_gpu_kfd_buffer_prepare_import(
     amdf_gpu_kfd_buffer_t** buffer_state);
 
 // Creates one KFD allocation with stable mappings in the complete GPU group.
-// Failure rolls back locally and leaves both outputs unchanged. A terminal
-// native rollback failure leaks unreleased native resources and VA reservation;
-// buffer metadata is freed without transferring cleanup to another owner.
+// Failure rolls back locally and leaves the buffer and addresses unchanged.
+// The required step and rollback status are written on every return. A
+// terminal rollback failure leaks unreleased native resources and their VA
+// reservation. No metadata or cleanup obligation transfers to the caller.
 amdf_status_t amdf_gpu_kfd_buffer_create(
     amdf_gpu_umd_device_t* device,
     const amdf_gpu_kfd_buffer_create_info_t* create_info,
     amdf_gpu_kfd_buffer_t** out_buffer,
-    amdf_gpu_kfd_buffer_result_t* out_result);
+    amdf_gpu_kfd_buffer_result_t* out_result,
+    amdf_memory_create_step_t* out_failed_step,
+    amdf_status_t* out_rollback_status);
 
 // Returns the native KFD allocation identity.
 uint64_t amdf_gpu_kfd_buffer_handle(const amdf_gpu_kfd_buffer_t* buffer);

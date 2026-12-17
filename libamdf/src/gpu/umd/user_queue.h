@@ -102,13 +102,15 @@ typedef struct amdf_gpu_umd_user_queue_mapping_result_t {
   uint64_t metadata_ring_address;
 } amdf_gpu_umd_user_queue_mapping_result_t;
 
-// Creates a complete native user queue. Failure releases or retains every
-// partial resource internally and leaves both outputs unchanged.
+// Creates a complete native user queue. Failure handles partial resources
+// internally and leaves the queue and its immutable facts unchanged.
+// The required creation result is initialized on every call.
 amdf_status_t amdf_gpu_umd_user_queue_create(
     amdf_gpu_umd_device_t* device,
     const amdf_gpu_umd_user_queue_create_info_t* create_info,
     amdf_gpu_umd_user_queue_t** out_queue,
-    amdf_gpu_umd_user_queue_result_t* out_result);
+    amdf_gpu_umd_user_queue_result_t* out_info,
+    amdf_gpu_user_queue_create_result_t* out_result);
 
 // Maps one queue into the host when `producer_device` is NULL, or into the
 // exact producer device otherwise. Failure leaves both outputs unchanged.

@@ -960,7 +960,10 @@ TEST_F(KfdMemoryReservationTest,
                       amdf_gpu_kfd_buffer_t** out_buffer) {
     native_state = state;
     amdf_gpu_kfd_buffer_result_t result;
-    EXPECT_EQ(amdf_gpu_kfd_buffer_create(&device_, &info, out_buffer, &result),
+    amdf_memory_create_step_t step;
+    amdf_status_t rollback;
+    EXPECT_EQ(amdf_gpu_kfd_buffer_create(&device_, &info, out_buffer, &result,
+                                         &step, &rollback),
               AMDF_STATUS_OK);
     native_state = nullptr;
   };

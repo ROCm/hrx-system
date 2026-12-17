@@ -208,14 +208,18 @@ class QueueTest : public ::testing::Test {
       self->native_stopped_ = true;
       return AMDF_STATUS_OK;
     };
-    gpu_.user_queue_create = [](amdf_device_t* device,
-                                const amdf_gpu_user_queue_create_info_t* info,
-                                amdf_user_queue_t** queue) {
-      auto* self = reinterpret_cast<QueueTest*>(device);
-      self->user_.words.resize(info->ring_byte_length / 4);
-      *queue = reinterpret_cast<amdf_user_queue_t*>(self);
-      return AMDF_STATUS_OK;
-    };
+    gpu_.user_queue_create =
+        [](amdf_device_t* device, const amdf_gpu_user_queue_create_info_t* info,
+           amdf_user_queue_t** queue,
+           amdf_gpu_user_queue_create_result_t* out_result) {
+          if (out_result) {
+            *out_result = {};
+          }
+          auto* self = reinterpret_cast<QueueTest*>(device);
+          self->user_.words.resize(info->ring_byte_length / 4);
+          *queue = reinterpret_cast<amdf_user_queue_t*>(self);
+          return AMDF_STATUS_OK;
+        };
     api_.user_queue_map = [](amdf_user_queue_t* queue, amdf_device_t*,
                              amdf_user_queue_mapping_t** mapping) {
       *mapping = reinterpret_cast<amdf_user_queue_mapping_t*>(queue);
