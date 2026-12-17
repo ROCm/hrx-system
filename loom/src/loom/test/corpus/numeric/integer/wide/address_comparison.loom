@@ -548,3 +548,96 @@ check.scenario @positive_word_index_comparison_values {
   }
   check.return
 }
+
+// Reuse a uniform predicate across a branch and another across nested
+// selections. The word count has unsigned magnitude even in a signed index
+// comparison. The full-window test must also observe the offset's high word.
+kernel.def @saved_window_predicates() {
+  %unit = index.constant 1 : index
+  %windows = index.constant 65 : index
+  kernel.launch.config workgroups(%windows, %unit, %unit) workgroup_size(%unit, %unit, %unit) : index
+} launch(%input: buffer, %output: buffer) {
+  %row = kernel.workgroup.id<x> : index
+  %base = index.constant 0 : offset
+  %inputs = buffer.view %input[%base] : buffer -> view<65xi64>
+  %results = buffer.view %output[%base] : buffer -> view<65x3xi32>
+  %raw = view.load %inputs[%row] : view<65xi64> -> i64
+  %count = scalar.assume %raw [range(%raw, 0, 8589934591)] : i64
+  %total = index.cast %count : i64 to offset
+  %word = scalar.trunci %count : i64 to i32
+  %positive = scalar.extui %word : i32 to i64
+  %rows = index.cast %positive : i64 to index
+  %c4 = index.constant 4 : index
+  %limit = index.constant 64 : offset
+  %panel = index.cmp sgt, %rows, %c4 : index
+  scf.if %panel {
+    view.store %word, %results[%row, 0] : i32, view<65x3xi32>
+  }
+  %c0 = scalar.constant 0 : i32
+  %c1 = scalar.constant 1 : i32
+  %c8 = scalar.constant 8 : i32
+  %width = scalar.constant 64 : i32
+  %full = index.cmp ule, %limit, %total : offset
+  %full_budget = scf.select %full, %width, %c0 : i32
+  %small_budget = scf.select %panel, %c8, %c1 : i32
+  %nonempty = index.cmp ne, %total, %base : offset
+  %partial = scf.select %nonempty, %small_budget, %c0 : i32
+  %tail_budget = scf.select %full, %c0, %partial : i32
+  view.store %full_budget, %results[%row, 1] : i32, view<65x3xi32>
+  view.store %tail_budget, %results[%row, 2] : i32, view<65x3xi32>
+  kernel.return
+}
+
+func.def @saved_window_predicates_oracle(%input: buffer, %output: buffer) {
+  %base = index.constant 0 : offset
+  %inputs = buffer.view %input[%base] : buffer -> view<65xi64>
+  %results = buffer.view %output[%base] : buffer -> view<65x3xi32>
+  %begin = index.constant 0 : index
+  %step = index.constant 1 : index
+  %end = index.constant 65 : index
+  %c0 = scalar.constant 0 : i32
+  %c1 = scalar.constant 1 : i32
+  %c4 = scalar.constant 4 : i32
+  %c8 = scalar.constant 8 : i32
+  %width = scalar.constant 64 : i32
+  %limit = scalar.constant 64 : i64
+  scf.for %row = [%begin to %end step %step] {
+    %count = view.load %inputs[%row] : view<65xi64> -> i64
+    %word = scalar.trunci %count : i64 to i32
+    %panel = scalar.cmpi ugt, %word, %c4 : i32
+    scf.if %panel {
+      view.store %word, %results[%row, 0] : i32, view<65x3xi32>
+    }
+    %tail = scalar.cmpi ult, %count, %limit : i64
+    scf.if %tail {
+      %empty = scalar.cmpi eq, %word, %c0 : i32
+      %budget = scf.select %panel, %c8, %c1 : i32
+      %active = scf.select %empty, %c0, %budget : i32
+      view.store %c0, %results[%row, 1] : i32, view<65x3xi32>
+      view.store %active, %results[%row, 2] : i32, view<65x3xi32>
+    } else {
+      view.store %width, %results[%row, 1] : i32, view<65x3xi32>
+      view.store %c0, %results[%row, 2] : i32, view<65x3xi32>
+    }
+  }
+  func.return
+}
+
+check.scenario @saved_window_predicate_values {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %input = check.generate.iota offset(0) step(1) : tensor<65xi64>
+    %output = check.generate.fill value(-1) : tensor<65x3xi32>
+    check.compare<@saved_window_predicates, @saved_window_predicates_oracle>(%input, %output) : (tensor<65xi64>, tensor<65x3xi32>) -> () {
+      check.expect.bitwise actual(%output) expected(%output) : tensor<65x3xi32>
+    }
+  }
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    // 4, 2^31 + 4, and 2^32 + 4 separate signedness from high-word loss.
+    %input = check.generate.iota offset(4) step(2147483648) period(3) : tensor<65xi64>
+    %output = check.generate.fill value(-1) : tensor<65x3xi32>
+    check.compare<@saved_window_predicates, @saved_window_predicates_oracle>(%input, %output) : (tensor<65xi64>, tensor<65x3xi32>) -> () {
+      check.expect.bitwise actual(%output) expected(%output) : tensor<65x3xi32>
+    }
+  }
+  check.return
+}

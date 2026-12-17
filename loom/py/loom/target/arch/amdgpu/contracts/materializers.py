@@ -4,9 +4,9 @@
 # See https://llvm.org/LICENSE.txt for license information.
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
-"""AMDGPU source value materializers used by contract fragments."""
+"""AMDGPU source value materializers and register shape guards."""
 
-from loom.target.contracts import ValueMaterializer
+from loom.target.contracts import Guard, ValueMaterializer
 
 REGISTERS_VGPR_MATERIALIZER = ValueMaterializer(
     name="registers_vgpr",
@@ -143,3 +143,12 @@ I1_NATIVE_MASK_MATERIALIZER = ValueMaterializer(
     materialize="loom_amdgpu_emit_prepared_native_i1_mask",
     header="loom/target/arch/amdgpu/lower/materializers.h",
 )
+
+
+def native_i1_mask_guards(field: str) -> tuple[Guard, Guard]:
+    # Low reserves a pair for lane masks even on wave32. A saved uniform
+    # Boolean shares the SGPR class and holds 0 or 1 in a single word.
+    return (
+        Guard.low_value_register_class(field, "amdgpu.sgpr"),
+        Guard.low_value_register_unit_count(field, 2),
+    )
