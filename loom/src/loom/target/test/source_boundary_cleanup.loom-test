@@ -183,19 +183,19 @@ func.def public target(@target) @combine(%lhs: i32, %rhs: i32) -> (i32) {
 
 // ----
 low.func.def public target<test.low.core>(@target) abi(object_function) @combine(%lhs: reg<test.i32>, %rhs: reg<test.i32>) -> (reg<test.i32>) asm {
-  %38 = concat(%lhs, %lhs, %lhs, %lhs) : (reg<test.i32>, reg<test.i32>, reg<test.i32>, reg<test.i32>) -> reg<test.i32 x4>
-  %39 = move %38 : reg<test.i32 x4> -> reg<test.i32 x4>
-  %40 = copy %39 : reg<test.i32 x4> -> reg<test.phys x4>
-  %41 = slice %39[0] : reg<test.i32 x4> -> reg<test.i32>
-  %42 = slice %40[0] : reg<test.phys x4> -> reg<test.phys>
-  %43 = test.add.i32.phys_rhs %41, %42
-  %55 = concat(%rhs, %rhs, %rhs, %rhs) : (reg<test.i32>, reg<test.i32>, reg<test.i32>, reg<test.i32>) -> reg<test.i32 x4>
-  %56 = move %55 : reg<test.i32 x4> -> reg<test.i32 x4>
-  %57 = copy %56 : reg<test.i32 x4> -> reg<test.phys x4>
-  %58 = slice %56[0] : reg<test.i32 x4> -> reg<test.i32>
-  %59 = slice %57[0] : reg<test.phys x4> -> reg<test.phys>
-  %60 = test.add.i32.phys_rhs %58, %59
-  %result = test.add.i32 %43, %60
+  %32 = concat(%lhs, %lhs, %lhs, %lhs) : (reg<test.i32>, reg<test.i32>, reg<test.i32>, reg<test.i32>) -> reg<test.i32 x4>
+  %33 = move %32 : reg<test.i32 x4> -> reg<test.i32 x4>
+  %34 = copy %33 : reg<test.i32 x4> -> reg<test.phys x4>
+  %35 = slice %33[0] : reg<test.i32 x4> -> reg<test.i32>
+  %36 = slice %34[0] : reg<test.phys x4> -> reg<test.phys>
+  %37 = test.add.i32.phys_rhs %35, %36
+  %49 = concat(%rhs, %rhs, %rhs, %rhs) : (reg<test.i32>, reg<test.i32>, reg<test.i32>, reg<test.i32>) -> reg<test.i32 x4>
+  %50 = move %49 : reg<test.i32 x4> -> reg<test.i32 x4>
+  %51 = copy %50 : reg<test.i32 x4> -> reg<test.phys x4>
+  %52 = slice %50[0] : reg<test.i32 x4> -> reg<test.i32>
+  %53 = slice %51[0] : reg<test.phys x4> -> reg<test.phys>
+  %54 = test.add.i32.phys_rhs %52, %53
+  %result = test.add.i32 %37, %54
   return %result
 }
 

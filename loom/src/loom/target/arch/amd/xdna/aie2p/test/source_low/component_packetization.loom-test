@@ -135,25 +135,22 @@ func.def @bf16_origin_closure_with_early_native_use(%input: vector<64xbf16>, %bi
   %14 = vector.extf %13 : vector<16xbf16> to vector<16xf32>
   %15 = vector.slice %input[48] : vector<64xbf16> -> vector<16xbf16>
   %16 = vector.extf %15 : vector<16xbf16> to vector<16xf32>
-  %34 = vector.concat<0> %10, %12 : vector<16xf32>, vector<16xf32> -> vector<32xf32>
-  %35 = vector.concat<0> %14, %16 : vector<16xf32>, vector<16xf32> -> vector<32xf32>
-  %widened = vector.concat<0> %34, %35 : vector<32xf32>, vector<32xf32> -> vector<64xf32>
+  %31 = vector.concat<0> %10, %12 : vector<16xf32>, vector<16xf32> -> vector<32xf32>
+  %32 = vector.concat<0> %14, %16 : vector<16xf32>, vector<16xf32> -> vector<32xf32>
+  %widened = vector.concat<0> %31, %32 : vector<32xf32>, vector<32xf32> -> vector<64xf32>
   %early = vector.addf %widened, %bias : vector<64xf32>
-  %40 = vector.splatf 1.4453125 : vector<16xf32>
-  %19 = vector.mulf<nnan|ninf|nsz|contract> %10, %40 : vector<16xf32>
+  %18 = vector.splatf 1.4453125 : vector<16xf32>
+  %19 = vector.mulf<nnan|ninf|nsz|contract> %10, %18 : vector<16xf32>
   %20 = vector.fptrunc %19 : vector<16xf32> to vector<16xbf16>
-  %39 = vector.splatf 1.4453125 : vector<16xf32>
-  %22 = vector.mulf<nnan|ninf|nsz|contract> %12, %39 : vector<16xf32>
-  %23 = vector.fptrunc %22 : vector<16xf32> to vector<16xbf16>
-  %38 = vector.splatf 1.4453125 : vector<16xf32>
-  %25 = vector.mulf<nnan|ninf|nsz|contract> %14, %38 : vector<16xf32>
+  %21 = vector.mulf<nnan|ninf|nsz|contract> %12, %18 : vector<16xf32>
+  %22 = vector.fptrunc %21 : vector<16xf32> to vector<16xbf16>
+  %23 = vector.mulf<nnan|ninf|nsz|contract> %14, %18 : vector<16xf32>
+  %24 = vector.fptrunc %23 : vector<16xf32> to vector<16xbf16>
+  %25 = vector.mulf<nnan|ninf|nsz|contract> %16, %18 : vector<16xf32>
   %26 = vector.fptrunc %25 : vector<16xf32> to vector<16xbf16>
-  %37 = vector.splatf 1.4453125 : vector<16xf32>
-  %28 = vector.mulf<nnan|ninf|nsz|contract> %16, %37 : vector<16xf32>
-  %29 = vector.fptrunc %28 : vector<16xf32> to vector<16xbf16>
-  %31 = vector.concat<0> %20, %23 : vector<16xbf16>, vector<16xbf16> -> vector<32xbf16>
-  %32 = vector.concat<0> %26, %29 : vector<16xbf16>, vector<16xbf16> -> vector<32xbf16>
-  %rounded = vector.concat<0> %31, %32 : vector<32xbf16>, vector<32xbf16> -> vector<64xbf16>
+  %28 = vector.concat<0> %20, %22 : vector<16xbf16>, vector<16xbf16> -> vector<32xbf16>
+  %29 = vector.concat<0> %24, %26 : vector<16xbf16>, vector<16xbf16> -> vector<32xbf16>
+  %rounded = vector.concat<0> %28, %29 : vector<32xbf16>, vector<32xbf16> -> vector<64xbf16>
   func.return %early, %rounded : vector<64xf32>, vector<64xbf16>
 }
 

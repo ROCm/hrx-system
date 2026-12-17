@@ -12,6 +12,7 @@
 #include "loom/ir/module.h"
 #include "loom/ir/scalar_type.h"
 #include "loom/ops/op_defs.h"
+#include "loom/ops/vector/construction.h"
 #include "loom/ops/vector/ops.h"
 #include "loom/rewrite/rewriter.h"
 #include "loom/target/contract.h"
@@ -163,11 +164,11 @@ struct loom_vector_component_plan_t {
 typedef struct loom_vector_component_external_t {
   // Current SSA value captured outside the component.
   loom_value_id_t source;
-  // Authored aggregate vector type.
-  loom_type_t source_type;
-  // Rank-one row-major view used for packet slicing.
+  // First packet offset requiring a new value from this source.
+  uint32_t next_offset;
+  // Uniform source or rank-one row-major vector used for packet slicing.
   loom_value_id_t linear_source;
-  // Slice materialized for the current packet.
+  // Materialized packet valid up to |next_offset|.
   loom_value_id_t packet;
 } loom_vector_component_external_t;
 
@@ -1578,40 +1579,39 @@ static bool loom_vector_component_retained_producer_packet(
   return true;
 }
 
+static bool loom_vector_component_is_uniform(const loom_op_t* op) {
+  return op && (loom_vector_literal_splat_isa(op) || loom_vector_splat_isa(op));
+}
+
 static iree_status_t loom_vector_component_external_packet(
     loom_vector_component_plan_t* plan,
     loom_vector_component_external_t* values, iree_host_size_t* value_count,
     iree_host_size_t value_capacity, loom_value_id_t source,
-    uint32_t source_lane_count, uint32_t lane_offset, uint32_t lane_count,
-    loom_location_id_t location, loom_value_id_t* out_packet) {
-  for (iree_host_size_t i = 0; i < *value_count; ++i) {
-    if (values[i].source == source) {
-      if (values[i].packet == LOOM_VALUE_ID_INVALID) {
-        break;
-      }
-      *out_packet = values[i].packet;
-      return iree_ok_status();
-    }
-  }
-
+    loom_type_t source_type, uint32_t source_lane_count, uint32_t lane_offset,
+    uint32_t lane_count, loom_location_id_t location,
+    loom_value_id_t* out_packet) {
   iree_host_size_t value_index = 0;
   for (; value_index < *value_count; ++value_index) {
     if (values[value_index].source == source) {
+      if (lane_offset < values[value_index].next_offset) {
+        *out_packet = values[value_index].packet;
+        return iree_ok_status();
+      }
       break;
     }
   }
+  loom_vector_component_external_t* external = &values[value_index];
   if (value_index == *value_count) {
     IREE_ASSERT_LT(*value_count, value_capacity);
     ++*value_count;
-    values[value_index] = (loom_vector_component_external_t){
+    *external = (loom_vector_component_external_t){
         .source = source,
-        .source_type = loom_module_value_type(plan->context->module, source),
         .linear_source = source,
         .packet = LOOM_VALUE_ID_INVALID,
     };
-    if (loom_type_rank(values[value_index].source_type) != 1) {
-      const loom_type_t linear_type = loom_vector_component_packet_type(
-          values[value_index].source_type, source_lane_count);
+    if (loom_type_rank(source_type) != 1) {
+      const loom_type_t linear_type =
+          loom_vector_component_packet_type(source_type, source_lane_count);
       const loom_value_t* source_value =
           loom_module_value(plan->context->module, source);
       const loom_op_t* source_op = loom_value_is_block_arg(source_value)
@@ -1625,27 +1625,41 @@ static iree_status_t loom_vector_component_external_packet(
               loom_module_value_type(plan->context->module,
                                      loom_vector_bitcast_input(source_op)),
               linear_type)) {
-        values[value_index].linear_source =
-            loom_vector_bitcast_input(source_op);
-      } else {
+        external->linear_source = loom_vector_bitcast_input(source_op);
+      } else if (!loom_vector_component_is_uniform(source_op)) {
         loom_op_t* bitcast_op = NULL;
-        IREE_RETURN_IF_ERROR(
-            loom_vector_bitcast_build(&plan->context->rewriter->builder, source,
-                                      values[value_index].source_type,
-                                      linear_type, location, &bitcast_op));
-        values[value_index].linear_source =
-            loom_vector_bitcast_result(bitcast_op);
+        IREE_RETURN_IF_ERROR(loom_vector_bitcast_build(
+            &plan->context->rewriter->builder, source, source_type, linear_type,
+            location, &bitcast_op));
+        external->linear_source = loom_vector_bitcast_result(bitcast_op);
       }
     }
   }
   const int64_t static_offset = lane_offset;
-  const loom_type_t packet_type = loom_vector_component_packet_type(
-      values[value_index].source_type, lane_count);
-  const loom_value_t* linear_value = loom_module_value(
-      plan->context->module, values[value_index].linear_source);
+  external->next_offset = lane_offset + lane_count;
+  const loom_type_t packet_type =
+      loom_vector_component_packet_type(source_type, lane_count);
+  const loom_value_t* linear_value =
+      loom_module_value(plan->context->module, external->linear_source);
   const loom_op_t* linear_op = loom_value_is_block_arg(linear_value)
                                    ? NULL
                                    : loom_value_def_op(linear_value);
+  if (loom_vector_component_is_uniform(linear_op)) {
+    // One uniform packet dominates every subsequent packet of its shape.
+    // Only an incomplete terminal packet needs a distinct result type.
+    loom_builder_t* builder = &plan->context->rewriter->builder;
+    loom_op_t* splat = NULL;
+    IREE_RETURN_IF_ERROR(loom_vector_packet_allocate_op(builder, linear_op,
+                                                        packet_type, &splat));
+    if (loom_vector_splat_isa(linear_op)) {
+      loom_op_operands(splat)[0] = loom_vector_splat_scalar(linear_op);
+    }
+    external->packet = loom_op_const_results(splat)[0];
+    external->next_offset =
+        source_lane_count - (source_lane_count - lane_offset) % lane_count;
+    *out_packet = external->packet;
+    return loom_builder_finalize_op(builder, splat);
+  }
   if (linear_op != NULL && loom_vector_concat_isa(linear_op) &&
       loom_vector_concat_axis(linear_op) == 0) {
     const loom_value_slice_t inputs = loom_vector_concat_inputs(linear_op);
@@ -1669,16 +1683,16 @@ static iree_status_t loom_vector_component_external_packet(
         ++input_count;
         if (input_lane_offset == lane_end) {
           if (input_count == 1) {
-            values[value_index].packet = inputs.values[first_input];
+            external->packet = inputs.values[first_input];
           } else {
             loom_op_t* concat_op = NULL;
             IREE_RETURN_IF_ERROR(loom_vector_concat_build(
                 &plan->context->rewriter->builder, /*axis=*/0,
                 &inputs.values[first_input], input_count, packet_type, location,
                 &concat_op));
-            values[value_index].packet = loom_vector_concat_result(concat_op);
+            external->packet = loom_vector_concat_result(concat_op);
           }
-          *out_packet = values[value_index].packet;
+          *out_packet = external->packet;
           return iree_ok_status();
         }
         if (input_lane_offset > lane_end) {
@@ -1691,12 +1705,12 @@ static iree_status_t loom_vector_component_external_packet(
   }
   loom_op_t* slice_op = NULL;
   IREE_RETURN_IF_ERROR(loom_vector_slice_build(
-      &plan->context->rewriter->builder, values[value_index].linear_source,
+      &plan->context->rewriter->builder, external->linear_source,
       /*offsets=*/NULL,
       /*offsets_count=*/0, &static_offset, /*static_offsets_count=*/1,
       packet_type, location, &slice_op));
-  values[value_index].packet = loom_vector_slice_result(slice_op);
-  *out_packet = values[value_index].packet;
+  external->packet = loom_vector_slice_result(slice_op);
+  *out_packet = external->packet;
   return iree_ok_status();
 }
 
@@ -2101,9 +2115,6 @@ static iree_status_t loom_vector_component_materialize(
 
   for (uint32_t packet_index = 0; packet_index < component->packet_count;
        ++packet_index) {
-    for (iree_host_size_t i = 0; i < external_count; ++i) {
-      external_values[i].packet = LOOM_VALUE_ID_INVALID;
-    }
     const uint32_t lane_offset = packet_index * component->packet_lane_count;
     const uint32_t packet_lane_count = iree_min(
         component->lane_count - lane_offset, component->packet_lane_count);
@@ -2141,7 +2152,7 @@ static iree_status_t loom_vector_component_materialize(
                        &packet_operands[i])) {
           IREE_RETURN_IF_ERROR(loom_vector_component_external_packet(
               plan, external_values, &external_count, external_capacity,
-              source_operand, component->lane_count, lane_offset,
+              source_operand, operand_type, component->lane_count, lane_offset,
               packet_lane_count, source_op->location, &packet_operands[i]));
         }
       }
@@ -2152,7 +2163,10 @@ static iree_status_t loom_vector_component_materialize(
       if (record->shape_alias) {
         IREE_ASSERT_EQ(source_op->operand_count, 1u);
         record->packet = packet_operands[0];
-      } else {
+      } else if (!loom_vector_splat_isa(source_op) || packet_index == 0 ||
+                 packet_lane_count != component->packet_lane_count) {
+        // A scalar splat can itself be a component member. Its previous
+        // result still dominates this packet until the lane count changes.
         loom_op_t* packet_op = NULL;
         const loom_type_t source_result_type = loom_module_value_type(
             plan->context->module, loom_op_const_results(source_op)[0]);
