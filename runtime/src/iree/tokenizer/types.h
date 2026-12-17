@@ -38,7 +38,9 @@ typedef int32_t iree_tokenizer_token_id_t;
 // List of token IDs (const pointer + count).
 // Used for decode input where we pass a sequence of tokens to decode.
 typedef struct iree_tokenizer_token_id_list_t {
+  // Number of IDs in the input sequence.
   iree_host_size_t count;
+  // Borrowed array of |count| IDs in decode order.
   const iree_tokenizer_token_id_t* values;
 } iree_tokenizer_token_id_list_t;
 
@@ -60,11 +62,15 @@ static inline iree_tokenizer_token_id_list_t iree_tokenizer_make_token_id_list(
 // Offset Tracking
 //===----------------------------------------------------------------------===//
 
-// Offset pair mapping a token back to original input bytes.
+// Half-open byte range associated with a token. Models report positions
+// in transformed text. The encoder does not yet map these positions back
+// to original input bytes. Template tokens and normalized added tokens have
+// empty spans. Raw added tokens leave their offset slots untouched, so
+// initialize the output array before requesting spans for such a vocabulary.
 typedef struct iree_tokenizer_offset_t {
-  // Start byte in original input.
+  // Start byte (inclusive).
   iree_host_size_t start;
-  // End byte (exclusive) in original input.
+  // End byte (exclusive).
   iree_host_size_t end;
 } iree_tokenizer_offset_t;
 
@@ -81,7 +87,7 @@ typedef struct iree_tokenizer_token_output_t {
   iree_host_size_t capacity;
   // Output array for token IDs (must have capacity elements).
   iree_tokenizer_token_id_t* token_ids;
-  // Optional output array for byte offsets into original input (NULL to skip,
+  // Optional output array of byte ranges as described above (NULL to skip,
   // otherwise must have capacity elements).
   iree_tokenizer_offset_t* token_offsets;
   // Optional output array for type IDs / segment IDs (NULL to skip, otherwise

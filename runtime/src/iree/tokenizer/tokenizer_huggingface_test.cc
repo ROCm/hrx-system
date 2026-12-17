@@ -25,6 +25,7 @@
 #include "iree/tokenizer/format/huggingface/tokenizer_json.h"
 #include "iree/tokenizer/testdata/streaming_testdata.h"
 #include "iree/tokenizer/tokenizer.h"
+#include "iree/tokenizer/tokenizer_test_util.h"
 
 namespace iree::tokenizer {
 namespace {
@@ -44,12 +45,9 @@ static iree_string_view_t GetEmbeddedFile(const char* name) {
   return iree_string_view_empty();
 }
 
-struct TokenizerDeleter {
-  void operator()(iree_tokenizer_t* t) const { iree_tokenizer_free(t); }
-};
-using ScopedTokenizer = std::unique_ptr<iree_tokenizer_t, TokenizerDeleter>;
+using testing::TokenizerPtr;
 
-static iree::StatusOr<ScopedTokenizer> LoadTokenizer(const char* filename) {
+static iree::StatusOr<TokenizerPtr> LoadTokenizer(const char* filename) {
   iree_string_view_t json = GetEmbeddedFile(filename);
   if (json.size == 0) {
     return iree_make_status(IREE_STATUS_NOT_FOUND, "file '%s' not in testdata",
@@ -58,7 +56,7 @@ static iree::StatusOr<ScopedTokenizer> LoadTokenizer(const char* filename) {
   iree_tokenizer_t* tokenizer = nullptr;
   IREE_RETURN_IF_ERROR(iree_tokenizer_from_huggingface_json(
       json, iree_allocator_system(), &tokenizer));
-  return ScopedTokenizer(tokenizer);
+  return TokenizerPtr(tokenizer);
 }
 
 // Encodes text using the one-shot API.
@@ -75,96 +73,61 @@ static StatusOr<std::vector<iree_tokenizer_token_id_t>> EncodeOneShot(
   return ids;
 }
 
-// Encodes text using streaming API with specified transform buffer size.
-static StatusOr<std::vector<iree_tokenizer_token_id_t>> EncodeStreaming(
+// Encodes text with independent limits on the transform buffer, input
+// chunks and output batches. A zero chunk size offers all remaining input.
+static StatusOr<std::vector<int32_t>> EncodeStreaming(
     iree_tokenizer_t* tokenizer, iree_string_view_t text,
     iree_host_size_t buffer_size, iree_host_size_t chunk_size = 0,
     iree_host_size_t output_capacity = 256) {
-  iree_host_size_t state_size = 0;
-  IREE_RETURN_IF_ERROR(
-      iree_tokenizer_encode_state_calculate_size(tokenizer, &state_size));
-
-  std::vector<uint8_t> state_storage(state_size);
-  std::vector<uint8_t> transform_buffer(buffer_size);
-
-  iree_tokenizer_encode_state_t* state = nullptr;
-  IREE_RETURN_IF_ERROR(iree_tokenizer_encode_state_initialize(
-      tokenizer,
-      iree_make_byte_span(state_storage.data(), state_storage.size()),
-      iree_make_byte_span(transform_buffer.data(), transform_buffer.size()),
-      iree_tokenizer_offset_run_list_empty(),
-      IREE_TOKENIZER_ENCODE_FLAG_AT_INPUT_START, iree_allocator_system(),
-      &state));
-
-  std::vector<iree_tokenizer_token_id_t> all_ids;
-  std::vector<iree_tokenizer_token_id_t> batch_ids(output_capacity);
-  iree_host_size_t offset = 0;
-  iree_host_size_t available = 0;
-  if (chunk_size == 0) {
+  IREE_ASSIGN_OR_RETURN(auto storage,
+                        testing::EncodeStateStorage::Allocate(
+                            tokenizer, buffer_size, 0,
+                            IREE_TOKENIZER_ENCODE_FLAG_AT_INPUT_START));
+  std::vector<int32_t> ids;
+  std::vector<int32_t> batch(output_capacity);
+  auto output = iree_tokenizer_make_token_output(batch.data(), nullptr, nullptr,
+                                                 batch.size());
+  if (!chunk_size) {
     chunk_size = text.size;
   }
-
-  while (offset < text.size) {
-    if (available == offset) {
-      available += std::min(chunk_size, text.size - available);
-    }
-
-    iree_string_view_t chunk =
-        iree_make_string_view(text.data + offset, available - offset);
-
+  iree_status_t status = iree_ok_status();
+  iree_host_size_t available = 0;
+  bool done = false;
+  while (iree_status_is_ok(status) && !done) {
     iree_host_size_t consumed = 0;
     iree_host_size_t produced = 0;
-    iree_status_t status = iree_tokenizer_encode_state_feed(
-        state, chunk,
-        iree_tokenizer_make_token_output(batch_ids.data(), nullptr, nullptr,
-                                         batch_ids.size()),
-        &consumed, &produced);
+    if (text.size) {
+      if (!available) {
+        available = std::min(chunk_size, text.size);
+      }
+      status = iree_tokenizer_encode_state_feed(
+          storage.state(), iree_make_string_view(text.data, available), output,
+          &consumed, &produced);
+      text = iree_string_view_remove_prefix(text, consumed);
+      available -= consumed;
+    } else {
+      // Drain finalize across as many output batches as the last segment needs.
+      status = iree_tokenizer_encode_state_finalize(storage.state(), output,
+                                                    &produced);
+      done = !iree_tokenizer_encode_state_has_pending(storage.state());
+    }
     if (!iree_status_is_ok(status)) {
-      iree_tokenizer_encode_state_deinitialize(state);
-      return status;
+      break;
     }
-
-    for (iree_host_size_t i = 0; i < produced; ++i) {
-      all_ids.push_back(batch_ids[i]);
-    }
-    offset += consumed;
-
-    if (consumed == 0 && produced == 0) {
+    ids.insert(ids.end(), batch.begin(), batch.begin() + produced);
+    if (!done && !consumed && !produced) {
       if (available < text.size) {
-        // Preserve incomplete UTF-8 and append the next transport chunk.
+        // Retain partial UTF-8 bytes as the next chunk arrives.
         available += std::min(chunk_size, text.size - available);
       } else {
-        iree_tokenizer_encode_state_deinitialize(state);
-        return iree_make_status(IREE_STATUS_INTERNAL,
-                                "no progress at offset %zu", offset);
+        status = iree_make_status(IREE_STATUS_INTERNAL,
+                                  "encoder stalled with %" PRIhsz " bytes left",
+                                  available);
       }
     }
   }
-
-  // Drain finalize - may produce multiple batches for large outputs.
-  iree_host_size_t finalize_count = 0;
-  do {
-    iree_status_t status = iree_tokenizer_encode_state_finalize(
-        state,
-        iree_tokenizer_make_token_output(batch_ids.data(), nullptr, nullptr,
-                                         batch_ids.size()),
-        &finalize_count);
-    if (!iree_status_is_ok(status)) {
-      iree_tokenizer_encode_state_deinitialize(state);
-      return status;
-    }
-    for (iree_host_size_t i = 0; i < finalize_count; ++i) {
-      all_ids.push_back(batch_ids[i]);
-    }
-    if (!finalize_count && iree_tokenizer_encode_state_has_pending(state)) {
-      iree_tokenizer_encode_state_deinitialize(state);
-      return iree_make_status(IREE_STATUS_INTERNAL,
-                              "finalization retained work without progress");
-    }
-  } while (iree_tokenizer_encode_state_has_pending(state));
-
-  iree_tokenizer_encode_state_deinitialize(state);
-  return all_ids;
+  IREE_RETURN_IF_ERROR(status);
+  return ids;
 }
 
 //===----------------------------------------------------------------------===//
@@ -178,7 +141,7 @@ TEST(TokenizerBufferCreditTest, CompleteUnicodeDoesNotWaitForAnotherChunk) {
         "model":{"type":"BPE","vocab":{"a":0,"β":1,"中":2,"🦊":3},
                  "merges":[]}})"),
       iree_allocator_system(), &tokenizer));
-  ScopedTokenizer owner(tokenizer);
+  TokenizerPtr owner(tokenizer);
   int32_t token_id = 0;
   for (const char* character : {"β", "中", "🦊"}) {
     ++token_id;
@@ -213,220 +176,101 @@ TEST(TokenizerBufferCreditTest, CompleteUnicodeDoesNotWaitForAnotherChunk) {
 // BPE ByteLevel Tests
 //===----------------------------------------------------------------------===//
 
-class BPEByteLevelTest : public ::testing::Test {
- protected:
-  void SetUp() override {
-    auto result = LoadTokenizer("bpe_bytelevel_minimal.json");
-    if (!result.ok()) {
-      GTEST_SKIP() << result.status().ToString();
-    }
-    tokenizer_ = std::move(result.value());
-  }
-
-  iree_tokenizer_t* tokenizer() { return tokenizer_.get(); }
-
- private:
-  ScopedTokenizer tokenizer_;
-};
-
-TEST_F(BPEByteLevelTest, LoadsSuccessfully) { ASSERT_NE(tokenizer(), nullptr); }
-
-TEST_F(BPEByteLevelTest, EncodeHelloWorld) {
-  IREE_ASSERT_OK_AND_ASSIGN(auto ids,
-                            EncodeOneShot(tokenizer(), IREE_SV("hello world")));
-  // Correct BPE merge order: "hello" -> ["he", "llo"], " world" -> ["Ġworld"]
-  // The merge "l l" at rank 1 fires before "he l" at rank 9, so "hello"
-  // tokenizes as ["he", "llo"] not ["hello"].
-  EXPECT_EQ(ids.size(), 3u);
-  EXPECT_EQ(ids[0], 98);   // he
-  EXPECT_EQ(ids[1], 105);  // llo
-  EXPECT_EQ(ids[2], 110);  // Ġworld
-}
-
-TEST_F(BPEByteLevelTest, BufferInvarianceHelloWorld) {
-  iree_string_view_t text = IREE_SV("hello world");
-  IREE_ASSERT_OK_AND_ASSIGN(auto reference, EncodeOneShot(tokenizer(), text));
-
-  // Test various buffer sizes - all should produce same output.
-  for (iree_host_size_t buffer_size : {256, 512, 1024, 4096, 16384}) {
-    IREE_ASSERT_OK_AND_ASSIGN(auto result,
-                              EncodeStreaming(tokenizer(), text, buffer_size));
-    EXPECT_EQ(result, reference)
-        << "Buffer size " << buffer_size << " differs from one-shot";
-  }
-}
-
-TEST_F(BPEByteLevelTest, ChunkInvarianceHelloWorld) {
-  iree_string_view_t text = IREE_SV("hello world");
-  IREE_ASSERT_OK_AND_ASSIGN(auto reference, EncodeOneShot(tokenizer(), text));
-
-  // Test various chunk sizes with fixed buffer.
-  for (iree_host_size_t chunk_size : {1, 2, 3, 4, 5, 7, 11}) {
+// To inspect the reference IDs and spellings with Hugging Face tokenizers
+// 0.23.3, load the same fixture from this directory.
+//
+//   from tokenizers import Tokenizer
+//   tok = Tokenizer.from_file("testdata/bpe_bytelevel_minimal.json")
+//   e = tok.encode("hello world", add_special_tokens=False)
+//   print(e.ids, e.tokens)  # [98, 105, 110] ['he', 'llo', 'Ġworld']
+TEST(BPEByteLevelTest, ExactIdsWithWholeAndIncrementalInput) {
+  IREE_ASSERT_OK_AND_ASSIGN(auto tokenizer,
+                            LoadTokenizer("bpe_bytelevel_minimal.json"));
+  struct Case {
+    // UTF-8 input to the ByteLevel pipeline.
+    const char* text;
+    // IDs in the reference vocabulary.
+    std::vector<int32_t> expected;
+  };
+  const Case cases[] = {
+      {"", {}},
+      {"a", {64}},
+      // "l l" at rank 1 wins before "he l" at rank 9. Although the vocab
+      // contains "hello" (109), the merge order gives "he" and "llo".
+      {"hello", {98, 105}},
+      {"hello world", {98, 105, 110}},
+      // Ġ represents a space (94). "h e" wins before "Ġt h", so " the"
+      // gives "Ġt" and "he" even when the space arrives in its own feed.
+      {"hello the world", {98, 105, 95, 98, 110}},
+      {"  hello   world  ", {94, 94, 98, 105, 94, 94, 110, 94, 94}},
+      {"The quick brown fox",
+       {51, 98, 94, 80, 84, 72, 66, 74, 94, 65, 81, 78, 86, 77, 94, 69, 78,
+        87}},
+      {"12345", {16, 17, 18, 19, 20}},
+      {"!@#$%^&*()", {0, 31, 2, 3, 4, 61, 5, 9, 7, 8}},
+      // With single_word=false, the literal still matches between letters.
+      // The unprefixed "world" after it gives "w" and "orld". An incomplete
+      // spelling at EOF falls back to ordinary BPE.
+      {"x<|endoftext|>y", {87, 111, 88}},
+      {"hello<|endoftext|>world", {98, 105, 111, 86, 108}},
+      {"<|end", {27, 91, 68, 77, 67}},
+  };
+  for (const auto& test : cases) {
+    SCOPED_TRACE(test.text);
+    auto text = iree_make_cstring_view(test.text);
+    IREE_ASSERT_OK_AND_ASSIGN(auto direct,
+                              EncodeOneShot(tokenizer.get(), text));
+    EXPECT_EQ(direct, test.expected);
     IREE_ASSERT_OK_AND_ASSIGN(
-        auto result, EncodeStreaming(tokenizer(), text, 4096, chunk_size));
-    EXPECT_EQ(result, reference)
-        << "Chunk size " << chunk_size << " differs from one-shot";
+        auto streamed,
+        EncodeStreaming(tokenizer.get(), text, /*buffer_size=*/8,
+                        /*chunk_size=*/1, /*output_capacity=*/1));
+    EXPECT_EQ(streamed, test.expected);
   }
 }
 
-TEST_F(BPEByteLevelTest, BufferInvarianceTheQuickBrown) {
-  iree_string_view_t text = IREE_SV("the quick brown fox");
-  IREE_ASSERT_OK_AND_ASSIGN(auto reference, EncodeOneShot(tokenizer(), text));
-
-  for (iree_host_size_t buffer_size : {256, 512, 1024, 4096}) {
-    IREE_ASSERT_OK_AND_ASSIGN(auto result,
-                              EncodeStreaming(tokenizer(), text, buffer_size));
-    EXPECT_EQ(result, reference)
-        << "Buffer size " << buffer_size << " differs from one-shot";
-  }
-}
-
-TEST_F(BPEByteLevelTest, ChunkInvarianceTheQuickBrown) {
-  iree_string_view_t text = IREE_SV("the quick brown fox");
-  IREE_ASSERT_OK_AND_ASSIGN(auto reference, EncodeOneShot(tokenizer(), text));
-
-  for (iree_host_size_t chunk_size : {1, 2, 3, 5, 7}) {
+TEST(BPEByteLevelTest, SegmentCrossesTransformCapacity) {
+  IREE_ASSERT_OK_AND_ASSIGN(auto tokenizer,
+                            LoadTokenizer("bpe_bytelevel_minimal.json"));
+  // Half of the 128-byte ring is reserved for mirroring.
+  for (size_t size : {63, 64, 65}) {
+    SCOPED_TRACE(size);
+    std::string text(size, 'a');
     IREE_ASSERT_OK_AND_ASSIGN(
-        auto result, EncodeStreaming(tokenizer(), text, 4096, chunk_size));
-    EXPECT_EQ(result, reference)
-        << "Chunk size " << chunk_size << " differs from one-shot";
+        auto ids,
+        EncodeStreaming(tokenizer.get(), iree_make_cstring_view(text.c_str()),
+                        /*buffer_size=*/128));
+    EXPECT_EQ(ids, std::vector<int32_t>(size, 64));
   }
 }
 
-TEST_F(BPEByteLevelTest, EmptyInput) {
+TEST(BPEByteLevelTest, EmptyFeedPreservesPartialLiteral) {
+  // The empty chunk arrives after a viable prefix. Only finalize ends the
+  // stream, so the surrounding chunks still have to yield a single ID.
+  IREE_ASSERT_OK_AND_ASSIGN(auto tokenizer,
+                            LoadTokenizer("bpe_bytelevel_minimal.json"));
   IREE_ASSERT_OK_AND_ASSIGN(
-      auto ids, EncodeOneShot(tokenizer(), iree_string_view_empty()));
-  EXPECT_TRUE(ids.empty());
-
-  IREE_ASSERT_OK_AND_ASSIGN(
-      auto streaming,
-      EncodeStreaming(tokenizer(), iree_string_view_empty(), 4096));
-  EXPECT_TRUE(streaming.empty());
-}
-
-TEST_F(BPEByteLevelTest, SingleCharacter) {
-  iree_string_view_t text = IREE_SV("a");
-  IREE_ASSERT_OK_AND_ASSIGN(auto reference, EncodeOneShot(tokenizer(), text));
-
-  IREE_ASSERT_OK_AND_ASSIGN(auto streaming,
-                            EncodeStreaming(tokenizer(), text, 256));
-  EXPECT_EQ(streaming, reference);
-}
-
-TEST_F(BPEByteLevelTest, RepeatedCharacters) {
-  iree_string_view_t text = IREE_SV("aaaaaaaaaa");
-  IREE_ASSERT_OK_AND_ASSIGN(auto reference, EncodeOneShot(tokenizer(), text));
-
-  for (iree_host_size_t buffer_size : {256, 512, 1024}) {
-    IREE_ASSERT_OK_AND_ASSIGN(auto result,
-                              EncodeStreaming(tokenizer(), text, buffer_size));
-    EXPECT_EQ(result, reference)
-        << "Buffer size " << buffer_size << " differs for repeated chars";
+      auto storage,
+      testing::EncodeStateStorage::Allocate(
+          tokenizer.get(), 8, 0, IREE_TOKENIZER_ENCODE_FLAG_AT_INPUT_START));
+  int32_t id = -1;
+  auto output = iree_tokenizer_make_token_output(&id, nullptr, nullptr, 1);
+  iree_host_size_t count = 0;
+  for (const char* chunk : {"<|end", "", "oftext|>"}) {
+    auto input = iree_make_cstring_view(chunk);
+    iree_host_size_t consumed = 0;
+    iree_host_size_t produced = 0;
+    IREE_ASSERT_OK(iree_tokenizer_encode_state_feed(
+        storage.state(), input, output, &consumed, &produced));
+    ASSERT_EQ(consumed, input.size);
+    count += produced;
   }
-}
-
-TEST_F(BPEByteLevelTest, MultipleSpaces) {
-  iree_string_view_t text = IREE_SV("hello  world");  // Two spaces.
-  IREE_ASSERT_OK_AND_ASSIGN(auto reference, EncodeOneShot(tokenizer(), text));
-
-  for (iree_host_size_t chunk_size : {1, 2, 3}) {
-    IREE_ASSERT_OK_AND_ASSIGN(
-        auto result, EncodeStreaming(tokenizer(), text, 4096, chunk_size));
-    EXPECT_EQ(result, reference)
-        << "Chunk size " << chunk_size << " differs for multiple spaces";
-  }
-}
-
-// Tests that " the" correctly merges through the chain: Ġ+t -> Ġt -> Ġth ->
-// Ġthe even when the space and word are split across chunk boundaries.
-TEST_F(BPEByteLevelTest, SpacePrefixedWordMerge) {
-  iree_string_view_t text = IREE_SV("hello the world");
-  IREE_ASSERT_OK_AND_ASSIGN(auto reference, EncodeOneShot(tokenizer(), text));
-
-  // Chunk sizes that force " the" to split at different points:
-  // size 5: "hello" | " the " | "world" - space at chunk boundary
-  // size 6: "hello " | "the wo" | "rld" - after space
-  // size 7: "hello t" | "he worl" | "d" - mid-word
-  for (iree_host_size_t chunk_size : {1, 2, 3, 5, 6, 7}) {
-    IREE_ASSERT_OK_AND_ASSIGN(
-        auto result, EncodeStreaming(tokenizer(), text, 4096, chunk_size));
-    EXPECT_EQ(result, reference)
-        << "Chunk size " << chunk_size << " differs for space-prefixed word";
-  }
-}
-
-// Tests special token recognition when the token spans chunk boundaries.
-// "<|endoftext|>" is 13 characters - splitting it should still produce one
-// token.
-TEST_F(BPEByteLevelTest, SpecialTokenSpanning) {
-  iree_string_view_t text = IREE_SV("<|endoftext|>");
-  IREE_ASSERT_OK_AND_ASSIGN(auto reference, EncodeOneShot(tokenizer(), text));
-  // Special token should be recognized as a single token (ID 111).
-  EXPECT_EQ(reference.size(), 1u);
-  EXPECT_EQ(reference[0], 111);
-
-  // Feed the special token character by character.
-  for (iree_host_size_t chunk_size : {1, 2, 3, 4, 5, 6, 7}) {
-    IREE_ASSERT_OK_AND_ASSIGN(
-        auto result, EncodeStreaming(tokenizer(), text, 4096, chunk_size));
-    EXPECT_EQ(result, reference)
-        << "Chunk size " << chunk_size << " differs for special token spanning";
-  }
-}
-
-//===----------------------------------------------------------------------===//
-// Special Token Negative Tests
-//===----------------------------------------------------------------------===//
-
-// Tests that text around special tokens doesn't incorrectly match.
-// "x<|endoftext|>y" should NOT match the special token.
-TEST_F(BPEByteLevelTest, SpecialTokenNegative) {
-  iree_string_view_t text = IREE_SV("x<|endoftext|>y");
-  IREE_ASSERT_OK_AND_ASSIGN(auto reference, EncodeOneShot(tokenizer(), text));
-  // Should NOT be a single token - the surrounding chars prevent special match.
-  EXPECT_GT(reference.size(), 1u);
-
-  for (iree_host_size_t chunk_size : {1, 2, 3}) {
-    IREE_ASSERT_OK_AND_ASSIGN(
-        auto result, EncodeStreaming(tokenizer(), text, 4096, chunk_size));
-    EXPECT_EQ(result, reference)
-        << "Chunk size " << chunk_size << " differs for special token negative";
-  }
-}
-
-// Tests behavior at exact buffer boundaries - fill buffer exactly then
-// overflow.
-TEST_F(BPEByteLevelTest, BufferBoundaryExact) {
-  // 64 'a' characters to test exact buffer fill and slight overflow.
-  std::string text_64(64, 'a');
-  std::string text_65(65, 'a');
-  std::string text_128(128, 'a');
-  std::string text_129(129, 'a');
-
-  for (const auto& text : {text_64, text_65, text_128, text_129}) {
-    iree_string_view_t sv = iree_make_string_view(text.data(), text.size());
-    IREE_ASSERT_OK_AND_ASSIGN(auto reference, EncodeOneShot(tokenizer(), sv));
-
-    // Test with buffer sizes that match or nearly match input size.
-    for (iree_host_size_t buffer_size : {64, 128, 256}) {
-      IREE_ASSERT_OK_AND_ASSIGN(auto result,
-                                EncodeStreaming(tokenizer(), sv, buffer_size));
-      EXPECT_EQ(result, reference)
-          << "Buffer size " << buffer_size << " differs for " << text.size()
-          << " chars";
-    }
-  }
-}
-
-// Tests streaming with empty chunks interspersed between content.
-TEST_F(BPEByteLevelTest, EmptyChunks) {
-  iree_string_view_t text = IREE_SV("hello");
-  IREE_ASSERT_OK_AND_ASSIGN(auto reference, EncodeOneShot(tokenizer(), text));
-
-  // Feed character by character - the implementation should handle this.
-  IREE_ASSERT_OK_AND_ASSIGN(auto streaming,
-                            EncodeStreaming(tokenizer(), text, 4096, 1));
-  EXPECT_EQ(streaming, reference);
+  iree_host_size_t final_count = 0;
+  IREE_ASSERT_OK(iree_tokenizer_encode_state_finalize(storage.state(), output,
+                                                      &final_count));
+  EXPECT_FALSE(iree_tokenizer_encode_state_has_pending(storage.state()));
+  EXPECT_EQ(count + final_count, 1u);
+  EXPECT_EQ(id, 111);
 }
 
 //===----------------------------------------------------------------------===//
@@ -475,7 +319,7 @@ TEST(AddedTokenSearchTest, RejectedPrefixesPreserveLaterMatches) {
   IREE_ASSERT_OK(iree_tokenizer_from_huggingface_json(
       iree_make_cstring_view(kAddedTokenSearchTokenizerJson),
       iree_allocator_system(), &tokenizer));
-  ScopedTokenizer owner(tokenizer);
+  TokenizerPtr owner(tokenizer);
   struct Case {
     // Complete UTF-8 input, with no implicit chunk boundaries.
     std::string text;
@@ -535,7 +379,7 @@ TEST(AddedTokenSearchTest, SearchFrontierSurvivesRetainedSpans) {
   IREE_ASSERT_OK(iree_tokenizer_from_huggingface_json(
       iree_make_cstring_view(kAddedTokenSearchTokenizerJson),
       iree_allocator_system(), &tokenizer));
-  ScopedTokenizer owner(tokenizer);
+  TokenizerPtr owner(tokenizer);
 
   // Each parent span expands into many more segments than the batch capacity.
   // Rejected '<' candidates and their searched suffix survive output pressure,
@@ -574,7 +418,7 @@ TEST(AddedTokenSearchTest, SearchFrontierResetsBetweenSequences) {
   IREE_ASSERT_OK(iree_tokenizer_from_huggingface_json(
       iree_make_cstring_view(kAddedTokenSearchTokenizerJson),
       iree_allocator_system(), &tokenizer));
-  ScopedTokenizer owner(tokenizer);
+  TokenizerPtr owner(tokenizer);
 
   std::string text;
   std::vector<int32_t> expected;
@@ -649,7 +493,7 @@ class PostNormSpecialTokenTest : public ::testing::Test {
   iree_tokenizer_t* tokenizer() { return tokenizer_.get(); }
 
  private:
-  ScopedTokenizer tokenizer_;
+  TokenizerPtr tokenizer_;
 };
 
 // Verifies that post-norm special tokens appearing after regular text are
@@ -779,7 +623,7 @@ class WhitespacePreTokenizerTest : public ::testing::Test {
   iree_tokenizer_t* tokenizer() { return tokenizer_.get(); }
 
  private:
-  ScopedTokenizer tokenizer_;
+  TokenizerPtr tokenizer_;
 };
 
 TEST_F(WhitespacePreTokenizerTest, LoadsSuccessfully) {
@@ -877,385 +721,6 @@ TEST_F(WhitespacePreTokenizerTest, WhitespaceSplitAlias) {
   if (tokenizer) {
     iree_tokenizer_free(tokenizer);
   }
-}
-
-//===----------------------------------------------------------------------===//
-// HuggingFace Ground Truth Validation Tests
-//===----------------------------------------------------------------------===//
-// These tests verify that IREE's tokenizer produces IDENTICAL output to
-// HuggingFace across multiple buffer sizes. Expected token IDs are generated
-// from the HuggingFace tokenizers library:
-//   uv run --with tokenizers python generate_testdata_expected_ids.py
-
-// Buffer sizes to test. Smaller sizes force partial-segment mode.
-constexpr iree_host_size_t kGroundTruthBufferSizes[] = {64, 128, 256, 512,
-                                                        65536};
-
-// Expected token IDs from HuggingFace tokenizers library.
-// "hello" -> ['he', 'llo']
-static constexpr iree_tokenizer_token_id_t kHelloExpected[] = {98, 105};
-
-// "hello world" -> ['he', 'llo', 'Ġworld']
-static constexpr iree_tokenizer_token_id_t kHelloWorldExpected[] = {98, 105,
-                                                                    110};
-
-// "The quick brown fox" -> individual chars with Ġ for spaces
-static constexpr iree_tokenizer_token_id_t kSimpleASCIIExpected[] = {
-    51, 98, 94, 80, 84, 72, 66, 74, 94, 65, 81, 78, 86, 77, 94, 69, 78, 87};
-
-// "hello<|endoftext|>world" -> ['he', 'llo', '<|endoftext|>', 'w', 'orld']
-static constexpr iree_tokenizer_token_id_t kWithSpecialExpected[] = {
-    98, 105, 111, 86, 108};
-
-// "  hello   world  " -> spaces become Ġ tokens
-static constexpr iree_tokenizer_token_id_t kWhitespaceExpected[] = {
-    94, 94, 98, 105, 94, 94, 110, 94, 94};
-
-// "a" -> ['a']
-static constexpr iree_tokenizer_token_id_t kSingleCharExpected[] = {64};
-
-// "12345" -> ['1', '2', '3', '4', '5']
-static constexpr iree_tokenizer_token_id_t kNumbersExpected[] = {16, 17, 18, 19,
-                                                                 20};
-
-// "!@#$%^&*()" -> individual punctuation tokens
-static constexpr iree_tokenizer_token_id_t kPunctuationExpected[] = {
-    0, 31, 2, 3, 4, 61, 5, 9, 7, 8};
-
-// Parameterized test fixture for ground truth validation.
-class GroundTruthTest : public ::testing::TestWithParam<iree_host_size_t> {
- protected:
-  void SetUp() override {
-    iree_string_view_t json_str = GetEmbeddedFile("bpe_bytelevel_minimal.json");
-    ASSERT_GT(json_str.size, 0u) << "Tokenizer JSON not found";
-    IREE_ASSERT_OK(iree_tokenizer_from_huggingface_json(
-        json_str, iree_allocator_system(), &tokenizer_));
-  }
-
-  void TearDown() override {
-    if (tokenizer_) {
-      iree_tokenizer_free(tokenizer_);
-    }
-  }
-
-  // Encode input text using the current buffer size (from parameterized test).
-  std::vector<iree_tokenizer_token_id_t> EncodeWithBufferSize(
-      const char* input, iree_host_size_t buffer_size) {
-    iree_host_size_t state_size = 0;
-    IREE_EXPECT_OK(
-        iree_tokenizer_encode_state_calculate_size(tokenizer_, &state_size));
-
-    std::vector<uint8_t> state_storage(state_size);
-    std::vector<uint8_t> transform_buffer(buffer_size);
-
-    iree_tokenizer_encode_state_t* state = nullptr;
-    IREE_EXPECT_OK(iree_tokenizer_encode_state_initialize(
-        tokenizer_,
-        iree_make_byte_span(state_storage.data(), state_storage.size()),
-        iree_make_byte_span(transform_buffer.data(), transform_buffer.size()),
-        iree_tokenizer_offset_run_list_empty(),
-        IREE_TOKENIZER_ENCODE_FLAG_AT_INPUT_START, iree_allocator_system(),
-        &state));
-
-    std::vector<iree_tokenizer_token_id_t> tokens(1024);
-    iree_host_size_t total_tokens = 0;
-
-    iree_string_view_t input_view = iree_make_string_view(input, strlen(input));
-    iree_host_size_t bytes_consumed = 0;
-    iree_host_size_t token_count = 0;
-
-    IREE_EXPECT_OK(iree_tokenizer_encode_state_feed(
-        state, input_view,
-        iree_tokenizer_make_token_output(tokens.data(), NULL, NULL,
-                                         tokens.size()),
-        &bytes_consumed, &token_count));
-    total_tokens += token_count;
-
-    iree_host_size_t finalize_count = 0;
-    IREE_EXPECT_OK(iree_tokenizer_encode_state_finalize(
-        state,
-        iree_tokenizer_make_token_output(tokens.data() + total_tokens, NULL,
-                                         NULL, tokens.size() - total_tokens),
-        &finalize_count));
-    total_tokens += finalize_count;
-
-    tokens.resize(total_tokens);
-    iree_tokenizer_encode_state_deinitialize(state);
-
-    return tokens;
-  }
-
-  // Encode using byte-by-byte feeding (most stressful streaming test).
-  std::vector<iree_tokenizer_token_id_t> EncodeByteByByte(
-      const char* input, iree_host_size_t buffer_size) {
-    iree_host_size_t state_size = 0;
-    IREE_EXPECT_OK(
-        iree_tokenizer_encode_state_calculate_size(tokenizer_, &state_size));
-
-    std::vector<uint8_t> state_storage(state_size);
-    std::vector<uint8_t> transform_buffer(buffer_size);
-
-    iree_tokenizer_encode_state_t* state = nullptr;
-    IREE_EXPECT_OK(iree_tokenizer_encode_state_initialize(
-        tokenizer_,
-        iree_make_byte_span(state_storage.data(), state_storage.size()),
-        iree_make_byte_span(transform_buffer.data(), transform_buffer.size()),
-        iree_tokenizer_offset_run_list_empty(),
-        IREE_TOKENIZER_ENCODE_FLAG_AT_INPUT_START, iree_allocator_system(),
-        &state));
-
-    std::vector<iree_tokenizer_token_id_t> tokens(1024);
-    iree_host_size_t total_tokens = 0;
-    size_t input_length = strlen(input);
-
-    for (size_t i = 0; i < input_length; ++i) {
-      iree_string_view_t chunk = iree_make_string_view(input + i, 1);
-      iree_host_size_t bytes_consumed = 0;
-      iree_host_size_t token_count = 0;
-
-      IREE_EXPECT_OK(iree_tokenizer_encode_state_feed(
-          state, chunk,
-          iree_tokenizer_make_token_output(tokens.data() + total_tokens, NULL,
-                                           NULL, tokens.size() - total_tokens),
-          &bytes_consumed, &token_count));
-      total_tokens += token_count;
-    }
-
-    iree_host_size_t finalize_count = 0;
-    IREE_EXPECT_OK(iree_tokenizer_encode_state_finalize(
-        state,
-        iree_tokenizer_make_token_output(tokens.data() + total_tokens, NULL,
-                                         NULL, tokens.size() - total_tokens),
-        &finalize_count));
-    total_tokens += finalize_count;
-
-    tokens.resize(total_tokens);
-    iree_tokenizer_encode_state_deinitialize(state);
-
-    return tokens;
-  }
-
-  iree_tokenizer_t* tokenizer_ = nullptr;
-};
-
-TEST_P(GroundTruthTest, HelloWorld) {
-  iree_host_size_t buffer_size = GetParam();
-  auto tokens = EncodeWithBufferSize("hello world", buffer_size);
-
-  std::vector<iree_tokenizer_token_id_t> expected(
-      kHelloWorldExpected,
-      kHelloWorldExpected +
-          sizeof(kHelloWorldExpected) / sizeof(kHelloWorldExpected[0]));
-
-  EXPECT_EQ(tokens, expected)
-      << "Buffer size: " << buffer_size << ", input: 'hello world'";
-}
-
-TEST_P(GroundTruthTest, HelloWorldByteByByte) {
-  iree_host_size_t buffer_size = GetParam();
-  auto tokens = EncodeByteByByte("hello world", buffer_size);
-
-  std::vector<iree_tokenizer_token_id_t> expected(
-      kHelloWorldExpected,
-      kHelloWorldExpected +
-          sizeof(kHelloWorldExpected) / sizeof(kHelloWorldExpected[0]));
-
-  EXPECT_EQ(tokens, expected) << "Buffer size: " << buffer_size
-                              << ", input: 'hello world' (byte-by-byte)";
-}
-
-TEST_P(GroundTruthTest, SimpleASCII) {
-  iree_host_size_t buffer_size = GetParam();
-  auto tokens = EncodeWithBufferSize("The quick brown fox", buffer_size);
-
-  std::vector<iree_tokenizer_token_id_t> expected(
-      kSimpleASCIIExpected,
-      kSimpleASCIIExpected +
-          sizeof(kSimpleASCIIExpected) / sizeof(kSimpleASCIIExpected[0]));
-
-  EXPECT_EQ(tokens, expected)
-      << "Buffer size: " << buffer_size << ", input: 'The quick brown fox'";
-}
-
-TEST_P(GroundTruthTest, WithSpecialToken) {
-  iree_host_size_t buffer_size = GetParam();
-  auto tokens = EncodeWithBufferSize("hello<|endoftext|>world", buffer_size);
-
-  std::vector<iree_tokenizer_token_id_t> expected(
-      kWithSpecialExpected,
-      kWithSpecialExpected +
-          sizeof(kWithSpecialExpected) / sizeof(kWithSpecialExpected[0]));
-
-  EXPECT_EQ(tokens, expected)
-      << "Buffer size: " << buffer_size << ", input: 'hello<|endoftext|>world'";
-}
-
-TEST_P(GroundTruthTest, Whitespace) {
-  iree_host_size_t buffer_size = GetParam();
-  auto tokens = EncodeWithBufferSize("  hello   world  ", buffer_size);
-
-  std::vector<iree_tokenizer_token_id_t> expected(
-      kWhitespaceExpected,
-      kWhitespaceExpected +
-          sizeof(kWhitespaceExpected) / sizeof(kWhitespaceExpected[0]));
-
-  EXPECT_EQ(tokens, expected)
-      << "Buffer size: " << buffer_size << ", input: '  hello   world  '";
-}
-
-TEST_P(GroundTruthTest, SingleChar) {
-  iree_host_size_t buffer_size = GetParam();
-  auto tokens = EncodeWithBufferSize("a", buffer_size);
-
-  std::vector<iree_tokenizer_token_id_t> expected(
-      kSingleCharExpected,
-      kSingleCharExpected +
-          sizeof(kSingleCharExpected) / sizeof(kSingleCharExpected[0]));
-
-  EXPECT_EQ(tokens, expected)
-      << "Buffer size: " << buffer_size << ", input: 'a'";
-}
-
-TEST_P(GroundTruthTest, Numbers) {
-  iree_host_size_t buffer_size = GetParam();
-  auto tokens = EncodeWithBufferSize("12345", buffer_size);
-
-  std::vector<iree_tokenizer_token_id_t> expected(
-      kNumbersExpected, kNumbersExpected + sizeof(kNumbersExpected) /
-                                               sizeof(kNumbersExpected[0]));
-
-  EXPECT_EQ(tokens, expected)
-      << "Buffer size: " << buffer_size << ", input: '12345'";
-}
-
-TEST_P(GroundTruthTest, Punctuation) {
-  iree_host_size_t buffer_size = GetParam();
-  auto tokens = EncodeWithBufferSize("!@#$%^&*()", buffer_size);
-
-  std::vector<iree_tokenizer_token_id_t> expected(
-      kPunctuationExpected,
-      kPunctuationExpected +
-          sizeof(kPunctuationExpected) / sizeof(kPunctuationExpected[0]));
-
-  EXPECT_EQ(tokens, expected)
-      << "Buffer size: " << buffer_size << ", input: '!@#$%^&*()'";
-}
-
-TEST_P(GroundTruthTest, EmptyInput) {
-  iree_host_size_t buffer_size = GetParam();
-  auto tokens = EncodeWithBufferSize("", buffer_size);
-
-  EXPECT_TRUE(tokens.empty()) << "Buffer size: " << buffer_size
-                              << ", expected empty output for empty input";
-}
-
-// Run all parameterized tests with each buffer size.
-INSTANTIATE_TEST_SUITE_P(
-    BufferSizes, GroundTruthTest, ::testing::ValuesIn(kGroundTruthBufferSizes),
-    [](const ::testing::TestParamInfo<iree_host_size_t>& info) {
-      return "BufferSize" + std::to_string(info.param);
-    });
-
-// Helper to format strings for test output.
-static std::string repr(const char* s) {
-  std::string result = "'";
-  for (const char* p = s; *p; ++p) {
-    if (*p == '\n') {
-      result += "\\n";
-    } else if (*p == '\t') {
-      result += "\\t";
-    } else if (*p == '\'') {
-      result += "\\'";
-    } else if (*p < 32) {
-      result += "\\x" + std::to_string((unsigned char)*p);
-    } else {
-      result += *p;
-    }
-  }
-  result += "'";
-  return result;
-}
-
-// Verifies that ALL buffer sizes produce IDENTICAL output.
-TEST(GroundTruthInvarianceTest, AllBufferSizesProduceIdenticalOutput) {
-  iree_string_view_t json_str = GetEmbeddedFile("bpe_bytelevel_minimal.json");
-  ASSERT_GT(json_str.size, 0u);
-
-  iree_tokenizer_t* tokenizer = nullptr;
-  IREE_ASSERT_OK(iree_tokenizer_from_huggingface_json(
-      json_str, iree_allocator_system(), &tokenizer));
-
-  const char* test_inputs[] = {
-      "hello world",
-      "The quick brown fox jumps over the lazy dog",
-      "hello<|endoftext|>world",
-      "  lots   of   whitespace  ",
-      "!@#$%^&*()",
-      "12345",
-      "",
-  };
-
-  for (const char* input : test_inputs) {
-    std::vector<std::vector<iree_tokenizer_token_id_t>> results_per_size;
-
-    for (iree_host_size_t buffer_size : kGroundTruthBufferSizes) {
-      iree_host_size_t state_size = 0;
-      IREE_EXPECT_OK(
-          iree_tokenizer_encode_state_calculate_size(tokenizer, &state_size));
-
-      std::vector<uint8_t> state_storage(state_size);
-      std::vector<uint8_t> transform_buffer(buffer_size);
-
-      iree_tokenizer_encode_state_t* state = nullptr;
-      IREE_EXPECT_OK(iree_tokenizer_encode_state_initialize(
-          tokenizer,
-          iree_make_byte_span(state_storage.data(), state_storage.size()),
-          iree_make_byte_span(transform_buffer.data(), transform_buffer.size()),
-          iree_tokenizer_offset_run_list_empty(),
-          IREE_TOKENIZER_ENCODE_FLAG_AT_INPUT_START, iree_allocator_system(),
-          &state));
-
-      std::vector<iree_tokenizer_token_id_t> tokens(1024);
-      iree_host_size_t total_tokens = 0;
-
-      iree_string_view_t input_view =
-          iree_make_string_view(input, strlen(input));
-      iree_host_size_t bytes_consumed = 0;
-      iree_host_size_t token_count = 0;
-
-      IREE_EXPECT_OK(iree_tokenizer_encode_state_feed(
-          state, input_view,
-          iree_tokenizer_make_token_output(tokens.data(), NULL, NULL,
-                                           tokens.size()),
-          &bytes_consumed, &token_count));
-      total_tokens += token_count;
-
-      iree_host_size_t finalize_count = 0;
-      IREE_EXPECT_OK(iree_tokenizer_encode_state_finalize(
-          state,
-          iree_tokenizer_make_token_output(tokens.data() + total_tokens, NULL,
-                                           NULL, tokens.size() - total_tokens),
-          &finalize_count));
-      total_tokens += finalize_count;
-
-      tokens.resize(total_tokens);
-      iree_tokenizer_encode_state_deinitialize(state);
-
-      results_per_size.push_back(tokens);
-    }
-
-    // Verify all buffer sizes produced identical results.
-    for (size_t i = 1; i < results_per_size.size(); ++i) {
-      EXPECT_EQ(results_per_size[0], results_per_size[i])
-          << "Input: " << repr(input) << "\n"
-          << "Buffer size " << kGroundTruthBufferSizes[0] << " produced "
-          << results_per_size[0].size() << " tokens\n"
-          << "Buffer size " << kGroundTruthBufferSizes[i] << " produced "
-          << results_per_size[i].size() << " tokens";
-    }
-  }
-
-  iree_tokenizer_free(tokenizer);
 }
 
 //===----------------------------------------------------------------------===//

@@ -17,6 +17,7 @@
 //     // Use tokenizer for encode/decode
 //     iree_tokenizer_free(tokenizer);
 //   }
+//   return status;
 
 #ifndef IREE_TOKENIZER_FORMAT_HUGGINGFACE_TOKENIZER_JSON_H_
 #define IREE_TOKENIZER_FORMAT_HUGGINGFACE_TOKENIZER_JSON_H_
@@ -32,32 +33,37 @@ extern "C" {
 // Top-Level Tokenizer Parser
 //===----------------------------------------------------------------------===//
 
-// Creates a tokenizer from HuggingFace tokenizer.json format.
+// Creates a tokenizer from Hugging Face tokenizer.json. The version field
+// may be omitted or set to "1.0".
 //
 // This function auto-detects the tokenizer type by examining model.type in the
 // JSON. If model.type is absent, it infers the type from the model structure:
 // - Presence of "merges" array -> BPE
 // - Presence of "continuing_subword_prefix" -> WordPiece
-// - Presence of "unk_id" (integer) -> Unigram
+// - Presence of "unk_id" -> Unigram
+// - Presence of "unk_token" without the preceding fields -> WordLevel
+// The IREE "ranked_merges" extension requires an explicit "BPE" type.
 //
 // Supported model types:
 //   - "BPE" (GPT-2, LLaMA, Qwen, etc.)
+//   - "WordLevel" (whole-segment lookup, e.g., Surya OCR)
 //   - "WordPiece" (BERT, DistilBERT, etc.)
 //   - "Unigram" (SentencePiece-based models like T5, ALBERT)
 //
 // The returned tokenizer owns all parsed components (normalizer, segmenter,
 // model, decoder) and is freed via iree_tokenizer_free().
 //
-// |json| is the full tokenizer.json contents.
-// |allocator| is used for all allocations; stored for cleanup.
-// |out_tokenizer| receives the allocated tokenizer on success.
+// |json| is the full tokenizer.json contents, borrowed only for this call.
+// |allocator| is stored for cleanup and must outlive the tokenizer.
+// |out_tokenizer| receives the allocated tokenizer on success or NULL on error.
 //
 // Returns:
 //   - IREE_STATUS_OK on success
-//   - IREE_STATUS_INVALID_ARGUMENT for malformed JSON or missing required
-//     fields
+//   - IREE_STATUS_INVALID_ARGUMENT for malformed JSON or an invalid version
+//   - IREE_STATUS_NOT_FOUND for a missing model or BPE vocabulary
 //   - IREE_STATUS_UNIMPLEMENTED for unsupported model/component types
-//   - IREE_STATUS_OUT_OF_RANGE for allocation failures
+//   - IREE_STATUS_OUT_OF_RANGE for unrepresentable IDs, ranks, or sizes
+//   - Errors from |allocator|, such as IREE_STATUS_RESOURCE_EXHAUSTED
 iree_status_t iree_tokenizer_from_huggingface_json(
     iree_string_view_t json, iree_allocator_t allocator,
     iree_tokenizer_t** out_tokenizer);
@@ -76,13 +82,13 @@ iree_status_t iree_tokenizer_from_huggingface_json(
 // the builder owns all parsed components. On failure, the builder is left in
 // a valid but unspecified state (callers should deinitialize it).
 //
-// |json| is the full tokenizer.json contents.
+// |json| is the full tokenizer.json contents, borrowed only for this call.
 // |builder| is the pre-initialized builder to populate.
 //
 // Returns:
 //   - IREE_STATUS_OK on success
-//   - IREE_STATUS_INVALID_ARGUMENT for malformed JSON or missing required
-//     fields
+//   - IREE_STATUS_INVALID_ARGUMENT for malformed JSON or an invalid version
+//   - IREE_STATUS_NOT_FOUND for a missing model or BPE vocabulary
 //   - IREE_STATUS_UNIMPLEMENTED for unsupported model/component types
 iree_status_t iree_tokenizer_parse_huggingface_json(
     iree_string_view_t json, iree_tokenizer_builder_t* builder);

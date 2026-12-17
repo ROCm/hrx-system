@@ -4,6 +4,8 @@
 # See https://llvm.org/LICENSE.txt for license information.
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
+load("//build_tools/bazel:python.bzl", "iree_py_test")
+load("//runtime/build_tools/bazel:cc.bzl", "iree_runtime_cc_binary")
 load("//runtime/build_tools/bazel:cc_benchmark.bzl", "iree_runtime_cc_benchmark")
 
 package(
@@ -12,15 +14,57 @@ package(
     licenses = ["notice"],  # Apache 2.0
 )
 
+iree_runtime_cc_binary(
+    name = "iree-tokenize",
+    testonly = True,
+    srcs = ["iree-tokenize-main.cc"],
+    visibility = ["//visibility:private"],
+    deps = [
+        "//runtime/src/iree/base",
+        "//runtime/src/iree/base/internal:json",
+        "//runtime/src/iree/base/tooling:flags",
+        "//runtime/src/iree/tokenizer",
+        "//runtime/src/iree/tokenizer/testing:model_file",
+    ],
+)
+
+iree_py_test(
+    name = "smoketest_test",
+    size = "small",
+    srcs = [
+        "huggingface_smoketest.py",
+        "smoketest.py",
+        "smoketest_test.py",
+        "tiktoken_smoketest.py",
+    ],
+    args = [
+        "$(rootpath :iree-tokenize)",
+        "$(rootpath :comprehensive_benchmark)",
+    ],
+    data = [
+        ":comprehensive_benchmark",
+        ":iree-tokenize",
+    ],
+    imports = ["."],
+    main = "smoketest_test.py",
+)
+
 iree_runtime_cc_benchmark(
     name = "comprehensive_benchmark",
     srcs = ["comprehensive_benchmark.cc"],
+    # Exercise each shared benchmark body once on the small model's own text.
+    args = [
+        "--tokenizer_json=$(rootpath //runtime/src/iree/tokenizer/testdata:bpe_bytelevel_minimal.json)",
+        "--ascii_text=$(rootpath //runtime/src/iree/tokenizer/testdata:bpe_bytelevel_minimal.json)",
+        "--benchmark_filter=BM_ASCII_|BM_State",
+    ],
+    data = ["//runtime/src/iree/tokenizer/testdata:bpe_bytelevel_minimal.json"],
     deps = [
         "//runtime/src/iree/base",
         "//runtime/src/iree/base/internal:unicode",
         "//runtime/src/iree/base/tooling:flags",
+        "//runtime/src/iree/io:file_handle",
         "//runtime/src/iree/tokenizer",
-        "//runtime/src/iree/tokenizer/format/huggingface:tokenizer_json",
-        "//runtime/src/iree/tokenizer/format/tiktoken",
+        "//runtime/src/iree/tokenizer/testing:model_file",
     ],
 )

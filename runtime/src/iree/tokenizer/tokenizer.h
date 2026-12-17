@@ -25,18 +25,17 @@ extern "C" {
 // never establishes a segmentation boundary or changes the resulting tokens.
 //
 // The transform buffer uses double-buffer mode, so the logical capacity is half
-// the allocation. A 64KB allocation provides 32KB logical capacity.
+// the allocation. The second half mirrors wrapped bytes so the segmenter
+// and model can borrow one contiguous span across a wrap.
 //
-// Maximum recommended initial transform buffer allocation.
-// Recommended values:
-//   8KB:  Minimal memory, suitable for most English text
-//  16KB:  Good balance for mixed content and cache locality
+// Maximum recommended initial transform buffer allocation. When overriding
+// this cap, use a power of two at least as large as the minimum below.
+// An 8 KiB allocation gives the encoder 4 KiB of logical capacity. The
+// default 16 KiB allocation provides 8 KiB of logical capacity.
 //
-// Larger buffers accommodate longer segments without overflow growth, but
-// segments that exceed L1 data cache (typically 32KB) cause DFA cache misses
-// during multi-stage pre-tokenization. 16KB (8KB logical capacity after ring
-// buffer halving) keeps the working set cache-friendly for segmenters with
-// multiple children (e.g., DeepSeek V3's 4-stage Sequence pre-tokenizer).
+// A smaller ring leaves more cache space for other pipeline stages, such
+// as the DFAs in a multi-stage pre-tokenizer. A larger ring can accommodate
+// a longer unresolved segment before the encoder allocates and copies it.
 #ifndef IREE_TOKENIZER_TRANSFORM_BUFFER_MAX_SIZE
 #define IREE_TOKENIZER_TRANSFORM_BUFFER_MAX_SIZE (16 * 1024)
 #endif
@@ -58,34 +57,43 @@ extern "C" {
 // Smaller caller buffers are valid but may require overflow growth more often.
 //
 // The encode_state_initialize function accepts any power-of-two allocation
-// >= 8. This constant only affects recommended_size(), not the hard minimum.
+// >= 8. This constant sets the floor for both size helpers.
 #define IREE_TOKENIZER_TRANSFORM_BUFFER_MIN_SIZE 4096
 
 // Tokenizer with builder pattern for construction.
 // See README.md for architecture, streaming patterns, and design details.
 //
-// Usage:
+// Example using iree/tokenizer/format/huggingface/tokenizer_json.h.
+//
 //   // 1. Create builder (stack-allocated)
 //   iree_tokenizer_builder_t builder;
 //   iree_tokenizer_builder_initialize(allocator, &builder);
 //
 //   // 2. Format loader populates builder
-//   format_loader_parse_json(&builder, json);  // transfers ownership
+//   iree_status_t status =
+//       iree_tokenizer_parse_huggingface_json(json, &builder);
 //
 //   // 3. Build tokenizer (transfers ownership from builder)
 //   iree_tokenizer_t* tokenizer = NULL;
-//   IREE_RETURN_IF_ERROR(iree_tokenizer_builder_build(&builder, &tokenizer));
+//   if (iree_status_is_ok(status)) {
+//     status = iree_tokenizer_builder_build(&builder, &tokenizer);
+//   }
 //
 //   // 4. Cleanup builder (no-op after successful build)
 //   iree_tokenizer_builder_deinitialize(&builder);
+//   IREE_RETURN_IF_ERROR(status);
 //
 //   // 5. Use tokenizer for encode/decode
-//   iree_tokenizer_encode(tokenizer, text, ...);
+//   status = iree_tokenizer_encode(tokenizer, text,
+//                                  IREE_TOKENIZER_ENCODE_FLAG_NONE, output,
+//                                  allocator, out_count);
 //
 //   // 6. Free tokenizer when done
 //   iree_tokenizer_free(tokenizer);
+//   return status;
 //
-// Thread-safe, immutable.
+// Thread-safe and immutable. Each stream owns independent state and borrows
+// the tokenizer until that state is deinitialized.
 typedef struct iree_tokenizer_t iree_tokenizer_t;
 
 // Streaming encode state.
@@ -106,7 +114,8 @@ typedef struct iree_tokenizer_vocab_t iree_tokenizer_vocab_t;
 //===----------------------------------------------------------------------===//
 
 // Run-length encoded offset mapping (internal).
-// Used to track offset changes through length-changing transforms.
+// Describes offset changes through length-changing transforms. The encoder
+// accepts storage for this mapping but does not yet populate or apply it.
 typedef struct iree_tokenizer_offset_run_t {
   iree_host_size_t transform_position;  // Position in transform buffer.
   iree_host_size_t original_offset;     // Corresponding original input offset.
@@ -114,7 +123,9 @@ typedef struct iree_tokenizer_offset_run_t {
 
 // List of offset runs for tracking (pointer + capacity).
 typedef struct iree_tokenizer_offset_run_list_t {
+  // Number of entries available in |values|.
   iree_host_size_t capacity;
+  // Caller-owned storage for the runs.
   iree_tokenizer_offset_run_t* values;
 } iree_tokenizer_offset_run_list_t;
 
@@ -131,16 +142,20 @@ iree_tokenizer_offset_run_list_empty(void) {
 // Flags for encode state initialization.
 enum iree_tokenizer_encode_flag_bits_e {
   IREE_TOKENIZER_ENCODE_FLAG_NONE = 0u,
-  // Indicates this is the start of input (for Metaspace "First" prepend mode).
+  // Indicates the start of a new sequence. Clearing this flag does not
+  // preserve normalizer state (e.g., Metaspace prepend) across a reset.
   IREE_TOKENIZER_ENCODE_FLAG_AT_INPUT_START = 1u << 0,
-  // Request offset tracking (requires offset_runs storage at initialize).
+  // Request token spans in output.token_offsets. See iree_tokenizer_offset_t
+  // for the distinction between model positions and original input offsets.
   IREE_TOKENIZER_ENCODE_FLAG_TRACK_OFFSETS = 1u << 1,
   // Insert special tokens from the postprocessor template (prefix, suffix).
   // When set, the postprocessor's active template (single or pair) is used
   // to emit special tokens and assign type_ids to model-produced tokens.
-  // When not set, no special tokens are inserted and type_ids are not written.
+  // When not set, no template tokens are inserted and type_ids are not
+  // written. Added token spellings in the input can still match.
   IREE_TOKENIZER_ENCODE_FLAG_ADD_SPECIAL_TOKENS = 1u << 2,
-  // Disable special token matching in input text. When set, sequences like
+  // Disable matching of added tokens before and after normalization, including
+  // ordinary added tokens without the SPECIAL attribute. Sequences like
   // <|endoftext|> are tokenized as ordinary text instead of being matched
   // to special token IDs. Equivalent to tiktoken's encode_ordinary()
   // (also known as encode(text, disallowed_special=())).
@@ -177,14 +192,17 @@ typedef uint32_t iree_tokenizer_decode_flags_t;
 // After successful build(), deinitialize() is a no-op (ownership transferred).
 // On error, deinitialize() frees any partial state.
 typedef struct iree_tokenizer_builder_t {
+  // Allocates the tokenizer and must outlive it.
   iree_allocator_t allocator;
 
   // Pipeline components (owned by builder until build() transfers them).
   // Each set_*() method transfers ownership to the builder.
   // Optional - NULL for no-op normalizer.
   iree_tokenizer_normalizer_t* normalizer;
-  iree_tokenizer_segmenter_t* segmenter;  // Required.
-  iree_tokenizer_model_t* model;          // Required.
+  // Optional - NULL passes the normalized input directly to the model.
+  iree_tokenizer_segmenter_t* segmenter;
+  // Required - maps segments to token IDs.
+  iree_tokenizer_model_t* model;
   // Optional - NULL disables decoding.
   iree_tokenizer_decoder_t* decoder;
   // Optional owned transform on joined decoder text, finalized at decode EOF.
@@ -196,7 +214,7 @@ typedef struct iree_tokenizer_builder_t {
   iree_tokenizer_postprocessor_t postprocessor;
 
   // Special tokens for pre-normalization matching (value type, embedded).
-  // When empty (zero-initialized), no special token matching is performed.
+  // When empty (zero-initialized), no pre-norm matching is performed.
   iree_tokenizer_special_tokens_t special_tokens;
 
   // Special tokens for post-normalization matching (value type, embedded).
@@ -230,7 +248,8 @@ void iree_tokenizer_builder_set_normalizer(
     iree_tokenizer_builder_t* builder, iree_tokenizer_normalizer_t* normalizer);
 
 // Sets the segmenter for the tokenizer. Transfers ownership to the builder.
-// Required - must be set before build().
+// Optional - with no pre-tokenizer, the model sees one continuous segment
+// between added tokens.
 void iree_tokenizer_builder_set_segmenter(
     iree_tokenizer_builder_t* builder, iree_tokenizer_segmenter_t* segmenter);
 
@@ -247,7 +266,7 @@ void iree_tokenizer_builder_set_decoder(iree_tokenizer_builder_t* builder,
 // Sets the transform applied to joined decoder text. Transfers ownership to
 // the builder. The decoder remains token-oriented and may use predecoded
 // tables; this transform receives a continuing UTF-8 stream across all tokens.
-// Requires a decoder. NULL leaves decoder output unchanged.
+// Requires a decoder and vocabulary. NULL leaves decoder output unchanged.
 void iree_tokenizer_builder_set_decode_transform(
     iree_tokenizer_builder_t* builder, iree_tokenizer_normalizer_t* transform);
 
@@ -261,7 +280,7 @@ void iree_tokenizer_builder_set_postprocessor(
 // Sets the special tokens collection for pre-normalization matching.
 // Moves ownership of the collection's slab into the builder. After this call,
 // |special_tokens| is left in an empty state and should not be deinitialized.
-// Optional - if not set (zero-initialized), no special token matching occurs.
+// Optional - if not set (zero-initialized), no pre-norm matching occurs.
 void iree_tokenizer_builder_set_special_tokens(
     iree_tokenizer_builder_t* builder,
     iree_tokenizer_special_tokens_t* special_tokens);
@@ -283,9 +302,10 @@ void iree_tokenizer_builder_set_vocab(iree_tokenizer_builder_t* builder,
                                       iree_tokenizer_vocab_t* vocab);
 
 // Sets the string batch size for decode operations.
-// This controls how many token strings are looked up from vocab before feeding
-// to the decoder. Larger values (up to a few hundred) improve throughput by
-// amortizing vtable call overhead.
+// This controls how many token strings are looked up before feeding the
+// decoder. Larger batches can amortize vtable calls at the cost of more
+// decode state storage. Predecoded tables bypass the string batch.
+// The size must be nonzero.
 void iree_tokenizer_builder_set_string_batch_size(
     iree_tokenizer_builder_t* builder, iree_host_size_t batch_size);
 
@@ -333,15 +353,14 @@ iree_string_view_t iree_tokenizer_model_type_name(
 // AT_INPUT_START and TRACK_OFFSETS (when output.token_offsets is non-NULL) are
 // set automatically.
 //
-// Tokens are written to |output|. If output.token_offsets is non-NULL, byte
-// ranges mapping each token back to the original input are also written. The
-// actual number of tokens produced is returned in |out_token_count|.
+// Tokens are written to |output|. A non-NULL output.token_offsets requests
+// byte ranges as described by iree_tokenizer_offset_t. The actual number of
+// tokens produced is returned in |out_token_count|.
 //
-// |allocator| is used for temporary state storage during encoding and is
-// released before return.
+// Temporary state allocated with |allocator| is released before return.
 //
 // Returns IREE_STATUS_RESOURCE_EXHAUSTED if the output would exceed
-// output.capacity. Callers can retry with a larger buffer.
+// output.capacity. Retry the entire input with a larger buffer.
 iree_status_t iree_tokenizer_encode(const iree_tokenizer_t* tokenizer,
                                     iree_string_view_t text,
                                     iree_tokenizer_encode_flags_t flags,
@@ -358,11 +377,10 @@ iree_status_t iree_tokenizer_encode(const iree_tokenizer_t* tokenizer,
 // output is raw UTF-8 bytes and is not NUL-terminated. The actual number of
 // bytes produced is returned in |out_text_length|.
 //
-// |allocator| is used for temporary state storage during decoding and is
-// released before return.
+// Temporary state allocated with |allocator| is released before return.
 //
 // Returns IREE_STATUS_RESOURCE_EXHAUSTED if the output would exceed
-// text_output.size. Callers can retry with a larger buffer.
+// text_output.size. Retry the entire sequence with a larger buffer.
 iree_status_t iree_tokenizer_decode(const iree_tokenizer_t* tokenizer,
                                     iree_tokenizer_token_id_list_t tokens,
                                     iree_tokenizer_decode_flags_t flags,
@@ -396,8 +414,8 @@ typedef struct iree_tokenizer_encode_batch_item_t {
   // also set, the postprocessor's pair template is used instead of the single
   // template: the output is [prefix] text [infix] text_pair [suffix] with
   // type_ids assigned per the template's sequence_a_type_id and
-  // sequence_b_type_id. Token offsets for sequence B are relative to
-  // |text_pair|, and special tokens use zero-length offsets.
+  // sequence_b_type_id. Model positions start over for sequence B.
+  // Template tokens use zero-length offsets.
   iree_string_view_t text_pair;
 
   // Input: per-item options controlling batch encoding.
@@ -417,14 +435,14 @@ typedef struct iree_tokenizer_encode_batch_item_t {
 // AT_INPUT_START and TRACK_OFFSETS are set automatically per-item.
 //
 // |state_storage| and |transform_buffer| follow the storage requirements of
-// iree_tokenizer_encode_state_initialize. Provide |offset_runs| for offset
-// tracking across all items or pass an empty list.
+// iree_tokenizer_encode_state_initialize. The same |offset_runs| storage
+// is available across all items. An empty list is valid.
 // |workspace_allocator| owns model workspace growth and remains valid for this
 // call. Capacity is reused across items and released before returning.
 //
 // Each item in |items| must have valid text and output.token_ids pointer. If
 // any item's output.token_offsets is non-NULL, offset tracking is enabled for
-// that item (requires offset_runs to have sufficient capacity).
+// that item. See iree_tokenizer_offset_t for the coordinate system.
 //
 // On success, each item's out_token_count is set to the number of tokens
 // produced. Returns IREE_STATUS_RESOURCE_EXHAUSTED if any item's output would
@@ -489,12 +507,11 @@ iree_status_t iree_tokenizer_encode_state_calculate_size(
 // The text size is multiplied by
 // IREE_TOKENIZER_TRANSFORM_BUFFER_EXPANSION_FACTOR to account for normalizer
 // expansion (e.g., space → ▁ is 1→3 bytes). The ring buffer's logical capacity
-// is allocation/2, so a 3× multiplier yields 1.5× usable capacity relative to
-// input — sufficient for typical text where <50% of bytes are subject to
-// expansion.
+// is allocation/2. For example, with the defaults a 4 KiB chunk yields a
+// 12 KiB estimate, rounded up to a 16 KiB allocation with 8 KiB usable.
 //
 // For streaming encode with multiple feed() calls, use the max expected chunk
-// size as |text_size|. For one-shot encode, use the full text length.
+// size as |text_size|. The one-shot helper below uses the full text length.
 static inline iree_host_size_t iree_tokenizer_transform_buffer_recommended_size(
     iree_host_size_t text_size) {
   // Account for normalizer expansion (saturating multiply to avoid overflow).
@@ -516,11 +533,9 @@ static inline iree_host_size_t iree_tokenizer_transform_buffer_recommended_size(
   return size;
 }
 
-// Calculates the transform buffer size for one-shot (batch) encoding.
-// Unlike the streaming recommended_size (which caps the initial allocation),
-// one-shot encoding uses a buffer proportional to the full input since
-// it already allocates O(text_size) for output tokens. This avoids deadlocks
-// when pre-tokenizer segments span more than the streaming buffer cap.
+// Calculates the initial transform buffer size for one-shot encoding.
+// When the full input is available, sizing without the streaming cap
+// reduces ring growth and copying for long pre-tokenizer segments.
 static inline iree_host_size_t iree_tokenizer_transform_buffer_oneshot_size(
     iree_host_size_t text_size) {
   iree_host_size_t expanded =
@@ -538,8 +553,10 @@ static inline iree_host_size_t iree_tokenizer_transform_buffer_oneshot_size(
 //
 // |state_storage| must have iree_max_align_t alignment and at least the size
 // returned by iree_tokenizer_encode_state_calculate_size. |transform_buffer|
-// is byte-aligned scratch. For offset tracking, provide |offset_runs| storage
-// and set IREE_TOKENIZER_ENCODE_FLAG_TRACK_OFFSETS in |flags|.
+// is byte-aligned scratch with a power-of-two size of at least 8 bytes.
+// Set AT_INPUT_START for a new sequence. To request token spans, set
+// TRACK_OFFSETS and provide a token_offsets destination. The pipeline
+// accepts |offset_runs| but does not yet map spans back to the source.
 //
 // The initialized state is returned in |out_state|. The state does not own the
 // initial storage buffers; the caller keeps them valid until deinitialize.
@@ -606,7 +623,8 @@ iree_status_t iree_tokenizer_encode_state_feed(
 // by the encoder when output fills, and the call returns success with the
 // number of tokens written in |out_token_count|.
 //
-// Call again with more output space while state_has_pending() is true.
+// Finalize at least once, even for empty input. Publish the counted IDs on
+// each success and provide more output space while state_has_pending() is true.
 // Completion is idempotent: subsequent calls emit no tokens. Prefix and suffix
 // tokens retain their order across calls. No further feed is allowed until
 // reset. Complete encode/batch APIs report insufficient final output capacity
@@ -619,10 +637,11 @@ iree_status_t iree_tokenizer_encode_state_finalize(
 // Streaming Decode
 //===----------------------------------------------------------------------===//
 
-// Recommended output buffer size for decode_state_feed calls. Buffers of at
-// least this size achieve full decode throughput. Smaller buffers are valid
-// (minimum 4 bytes per IREE_TOKENIZER_DECODER_MIN_BUFFER_SIZE) but incur
-// per-call overhead that reduces throughput by up to 12% at 64 bytes.
+// Recommended initial output buffer size for decode_state_feed calls.
+// Smaller buffers are valid but may require more calls. Four bytes suffice
+// for a UTF-8 code point (IREE_TOKENIZER_DECODER_MIN_BUFFER_SIZE). A
+// predecoded token can require a larger contiguous span, even beyond the
+// recommended size.
 #define IREE_TOKENIZER_DECODE_OUTPUT_RECOMMENDED_SIZE 2048
 
 // Calculates the number of bytes required for decode state storage. Callers
@@ -659,17 +678,18 @@ void iree_tokenizer_decode_state_deinitialize(
 // pulls tokens through the pipeline to fill the text output. Processing
 // stops when output is full or tokens are exhausted.
 //
-// Returns iree_ok_status() always (errors are only from internal pipeline
-// failures). Progress is indicated by the output parameters:
+// A full output buffer is a successful partial feed. On success, progress
+// is indicated by the output parameters:
 // - |out_tokens_consumed|: Tokens consumed from |tokens|. May be less than
 //   tokens.count if text output fills up. Caller should retry with remaining
 //   tokens: tokens.values + *out_tokens_consumed.
 // - |out_text_length|: Bytes written to |text_output|.
 //
-// Zero-progress case: If both out_tokens_consumed and out_text_length are 0,
-// the output buffer is genuinely exhausted (the next token's text does not fit
-// in |text_output|). Callers must check for this to avoid infinite loops.
-// Provide a larger output buffer or consume the already-written text.
+// Either count can be zero. An accepted ID can leave an incomplete UTF-8
+// character, and a feed can emit retained text before accepting a new ID.
+// If IDs remain and both counts are zero, the next text does not fit in
+// |text_output|. Publish the bytes from earlier calls and retry the same IDs
+// with more contiguous space. Retrying with the same capacity can loop forever.
 iree_status_t iree_tokenizer_decode_state_feed(
     iree_tokenizer_decode_state_t* state, iree_tokenizer_token_id_list_t tokens,
     iree_mutable_string_view_t text_output,
@@ -682,8 +702,9 @@ iree_status_t iree_tokenizer_decode_state_feed(
 // Returns the number of bytes written in |out_text_length|. Returns
 // IREE_STATUS_RESOURCE_EXHAUSTED if the output would exceed text_output.size.
 // Queued token strings are processed before decoder finalization. On capacity
-// exhaustion, the written prefix is counted and remaining state is retained;
-// callers can provide more output space and call finalize again. Token decoder
+// exhaustion, the written prefix is counted and remaining state is retained.
+// Publish that prefix, free the exhaustion status, and retry with fresh space.
+// If nothing fit, increase the contiguous output capacity. Token decoder
 // output drains before any joined-text transform receives end-of-input. Once
 // finalization begins, no further feed is allowed until state is reinitialized.
 iree_status_t iree_tokenizer_decode_state_finalize(

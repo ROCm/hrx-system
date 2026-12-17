@@ -6,16 +6,11 @@
 
 // Fuzz target for tokenizer decoding with adversarial token sequences.
 //
-// Tests the decoding pipeline against:
-// - Invalid token IDs (negative, out of range)
-// - Very long token sequences
-// - Sequences with many special tokens
-// - Token ID patterns that stress decoder state
-// - Rapid switching between valid/invalid IDs
-//
-// Uses fuzzing_util for configured real-tokenizer or dummy-tokenizer loading.
-//
-// See https://iree.dev/developers/debugging/fuzzing/ for build and run info.
+// Up to 4096 little-endian IDs can alternate between vocabulary entries,
+// special tokens, negative IDs and out-of-range IDs. Decode the sequence
+// with both skip policies and vary the input batch size across feeds so a
+// change of ID can coincide with a pending character or word boundary.
+// See testing/fuzzing_util.h for model selection.
 
 #include <stddef.h>
 #include <stdint.h>
@@ -26,36 +21,25 @@
 
 // Global tokenizer instance built once at fuzzer startup.
 static iree_tokenizer_t* g_tokenizer = NULL;
-static int32_t g_vocab_size = 0;
 
-extern "C" int LLVMFuzzerInitialize(int* argc, char*** argv) {
-  (void)argc;
-  (void)argv;
-  iree_status_t status =
-      iree_tokenizer_fuzz_load_or_build(&g_tokenizer, &g_vocab_size);
-  if (!iree_status_is_ok(status)) {
-    iree_status_fprint(stderr, status);
-    iree_status_free(status);
-    return 1;
-  }
+extern "C" int LLVMFuzzerInitialize(int*, char***) {
+  g_tokenizer = iree_tokenizer_fuzz_initialize();
   return 0;
 }
 
 extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
-  if (g_tokenizer == NULL || size < 4) {
+  iree_tokenizer_token_id_t token_ids[4096];
+  size_t token_count = size / sizeof(token_ids[0]);
+  if (!token_count) {
     return 0;
   }
-
-  // Interpret fuzz data as a sequence of token IDs.
-  iree_host_size_t token_count = size / sizeof(int32_t);
-  if (token_count == 0) {
-    return 0;
+  if (token_count > IREE_ARRAYSIZE(token_ids)) {
+    token_count = IREE_ARRAYSIZE(token_ids);
   }
-  if (token_count > 4096) {
-    token_count = 4096;  // Limit to avoid OOM.
+  for (size_t i = 0; i < token_count; ++i) {
+    token_ids[i] =
+        (int32_t)iree_unaligned_load_le_u32(data + i * sizeof(int32_t));
   }
-
-  const int32_t* token_ids = reinterpret_cast<const int32_t*>(data);
   iree_tokenizer_token_id_list_t tokens =
       iree_tokenizer_make_token_id_list(token_ids, token_count);
 

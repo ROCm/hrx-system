@@ -90,11 +90,9 @@ static const iree_string_view_t kP50kEditSpecialStrings[] = {
 };
 static const int32_t kP50kEditSpecialIds[] = {50256, 50281, 50282, 50283};
 
-// o200k_harmony: 12 special tokens (10 named + endoftext + endofprompt).
-// The full o200k_harmony encoding defines 1091 special tokens, of which 1081
-// are reserved-range placeholders (<|reserved_NNNNN|>). This config includes
-// only the 12 tokens with semantic meaning. Callers needing the full reserved
-// range can construct a custom config.
+// o200k_harmony has 10 named spellings including endoftext and endofprompt.
+// Leave the <|reserved_NNNNN|> placeholders out of the literal index.
+// Callers needing those spellings can construct a custom config.
 static const iree_string_view_t kO200kHarmonySpecialStrings[] = {
     IREE_SVL("<|startoftext|>"), IREE_SVL("<|endoftext|>"),
     IREE_SVL("<|return|>"),      IREE_SVL("<|constrain|>"),
@@ -512,9 +510,8 @@ static iree_host_size_t iree_tokenizer_tiktoken_byte_level_encode(
 // exactly 2 parts remain, those form the merge pair.
 //
 // This exploits a property of BPE training: every merge at rank R was learned
-// by combining two existing tokens whose ranks are both < R. Verified against
-// HuggingFace's explicit merge list with 100% accuracy across all standard
-// encodings.
+// by combining two existing tokens whose ranks are both < R. Stopping before
+// rank R recovers the pair without an explicit merge list.
 
 // Builds a lookup table mapping each byte value to its tiktoken rank.
 // In real tiktoken files the mapping is NOT identity: cl100k_base has rank 0

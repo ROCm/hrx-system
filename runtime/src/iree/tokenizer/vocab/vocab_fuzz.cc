@@ -107,10 +107,9 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
 
   iree_tokenizer_vocab_t* vocab = NULL;
   status = iree_tokenizer_vocab_builder_build(builder, &vocab);
-  // builder is consumed by build() - do not free.
-
   if (!iree_status_is_ok(status)) {
     iree_status_ignore(status);
+    iree_tokenizer_vocab_builder_free(builder);
     return 0;
   }
 

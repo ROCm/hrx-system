@@ -283,6 +283,7 @@ iree_runtime_cc_test(
     srcs = ["tokenizer_huggingface_test.cc"],
     deps = [
         ":tokenizer",
+        ":tokenizer_test_util",
         "//runtime/src/iree/base",
         "//runtime/src/iree/testing:gtest",
         "//runtime/src/iree/testing:gtest_main",
