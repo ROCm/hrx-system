@@ -73,5 +73,6 @@ iree_status_t iree_hal_platform_query_pcie_bdf_from_path(
     const char* device_path, iree_hal_platform_pcie_bdf_t* out_bdf) {
   IREE_ASSERT_ARGUMENT(device_path);
   IREE_ASSERT_ARGUMENT(out_bdf);
+  *out_bdf = 0;
   return iree_hal_platform_query_pcie_bdf_from_path_impl(device_path, out_bdf);
 }

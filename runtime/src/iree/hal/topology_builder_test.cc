@@ -7,12 +7,17 @@
 #include "iree/hal/topology_builder.h"
 
 #include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <string>
 
 #include "iree/base/api.h"
 #include "iree/base/threading/numa.h"
 #include "iree/hal/api.h"
+#include "iree/hal/utils/platform_topology.h"
 #include "iree/testing/gtest.h"
 #include "iree/testing/status_matchers.h"
+#include "iree/testing/temp_file.h"
 
 namespace iree::hal {
 namespace {
@@ -593,6 +598,139 @@ TEST(TopologyBuilder, QueryEdges) {
   }
   iree_hal_topology_destroy(topology, iree_allocator_system());
 }
+
+//===----------------------------------------------------------------------===//
+// Platform PCIe addresses
+//===----------------------------------------------------------------------===//
+
+#if defined(IREE_PLATFORM_LINUX) && !defined(IREE_PLATFORM_WASM)
+
+namespace fs = std::filesystem;
+
+static void WriteAttribute(const fs::path& path, const std::string& contents) {
+  std::ofstream file(path, std::ios::binary);
+  file << contents;
+  file.close();
+  ASSERT_TRUE(file) << path;
+}
+
+static void ExpectPcieQueryFailure(const fs::path& path,
+                                   iree_status_code_t code) {
+  iree_hal_platform_pcie_bdf_t address = UINT32_MAX;
+  IREE_EXPECT_STATUS_IS(
+      code, iree_hal_platform_query_pcie_bdf_from_path(path.c_str(), &address));
+  EXPECT_EQ(address, 0u);
+}
+
+TEST(PlatformTopology, PhysicalPciFunctionAcrossClassAndPartitionPaths) {
+  const fs::path root = iree::testing::MakeTempFilePath("sysfs");
+  const fs::path function = root / "devices/pci000a:80/000a:82:00.1";
+  const fs::path render = function / "drm/renderD137";
+  const fs::path node = root / "devices/virtual/kfd/kfd/topology/nodes/42";
+  ASSERT_TRUE(fs::create_directories(render));
+  ASSERT_TRUE(fs::create_directories(node));
+  ASSERT_TRUE(fs::create_directories(root / "class/drm"));
+  ASSERT_TRUE(fs::create_directories(root / "bus/pci/devices"));
+  fs::create_directory_symlink(function, render / "device");
+  fs::create_directory_symlink(render, root / "class/drm/renderD137");
+  fs::create_directory_symlink(root / "devices/virtual/kfd",
+                               root / "class/kfd");
+  fs::create_directory_symlink(function, root / "bus/pci/devices/000a:82:00.1");
+
+  WriteAttribute(
+      function / "uevent",
+      "DRIVER=amdgpu\nPCI_SLOT_NAME=000a:82:00.1\nPCI_ID=1002:0000\n");
+  // The partition changes the low bits of location_id to 7. The physical
+  // function is 1 and the domain is nonzero.
+  WriteAttribute(node / "properties",
+                 "domain 10\nlocation_id 33287\ndrm_render_minor 137\n");
+  for (const fs::path& path : {function, root / "bus/pci/devices/000a:82:00.1/",
+                               render, root / "class/drm/renderD137", node,
+                               root / "class/kfd/kfd/topology/nodes/42/"}) {
+    SCOPED_TRACE(path.string());
+    iree_hal_platform_pcie_bdf_t address = 0;
+    IREE_ASSERT_OK(
+        iree_hal_platform_query_pcie_bdf_from_path(path.c_str(), &address));
+    EXPECT_EQ(address, 0x000A8201u);
+  }
+
+  // A container can expose a KFD node without exposing its render device.
+  ASSERT_TRUE(fs::remove(root / "class/drm/renderD137"));
+  ExpectPcieQueryFailure(node, IREE_STATUS_NOT_FOUND);
+}
+
+TEST(PlatformTopology, ValidatesCompletePciSlotBeforePacking) {
+  const fs::path path =
+      fs::path(iree::testing::MakeTempFilePath("sysfs")) / "0000:01:00.0";
+  ExpectPcieQueryFailure(path, IREE_STATUS_NOT_FOUND);
+  ASSERT_TRUE(fs::create_directories(path));
+  WriteAttribute(path / "uevent", "DRIVER=example\n");
+  ExpectPcieQueryFailure(path, IREE_STATUS_NOT_FOUND);
+
+  // Only the kernel's slot matters, even if the path looks like an address.
+  for (const char* slot : {"0000:00:00.0", "fFFF:fF:1F.7"}) {
+    WriteAttribute(path / "uevent", std::string("PCI_SLOT_NAME=") + slot);
+    iree_hal_platform_pcie_bdf_t address = 1;
+    IREE_ASSERT_OK(
+        iree_hal_platform_query_pcie_bdf_from_path(path.c_str(), &address));
+    EXPECT_EQ(address, slot[0] == '0' ? 0u : UINT32_MAX);
+  }
+  const std::string invalid_slots[] = {
+      "",
+      "01:00.0",
+      "0000:01:00",
+      "10000:00:00.0",
+      "0000:100:00.0",
+      "0000:01:20.0",
+      "0000:01:00.8",
+      "0x01:01:00.0",
+      "0000:-1:00.0",
+      "0000:01: 0.0",
+      "0000:01:00.0junk",
+      "0000:01:00.0 ",
+      std::string("0000:01:00.0") + '\0' + "tail",
+      "0000:01:00.0\nPCI_SLOT_NAME=0000:02:00.0"};
+  for (const std::string& slot : invalid_slots) {
+    SCOPED_TRACE(slot);
+    WriteAttribute(path / "uevent", "PCI_SLOT_NAME=" + slot + "\n");
+    ExpectPcieQueryFailure(path, IREE_STATUS_DATA_LOSS);
+  }
+
+  // A valid prefix cannot establish that the rest of the record is valid.
+  WriteAttribute(path / "uevent",
+                 "PCI_SLOT_NAME=0000:01:00.0\n" + std::string(8192, 'x'));
+  ExpectPcieQueryFailure(path, IREE_STATUS_OUT_OF_RANGE);
+}
+
+TEST(PlatformTopology, KfdRequiresOneDecimalRenderMinor) {
+  const fs::path node = fs::path(iree::testing::MakeTempFilePath("sysfs")) /
+                        "class/kfd/kfd/topology/nodes/1";
+  ASSERT_TRUE(fs::create_directories(node));
+  for (const char* record :
+       {"domain 1\nlocation_id 65535\n", "drm_render_minor 0\n"}) {
+    WriteAttribute(node / "properties", record);
+    ExpectPcieQueryFailure(node, IREE_STATUS_NOT_FOUND);
+  }
+  for (const char* value : {"", "-1", "+128", "0x80", "128junk", "4294967296",
+                            "128\ndrm_render_minor 129"}) {
+    SCOPED_TRACE(value);
+    WriteAttribute(node / "properties",
+                   std::string("drm_render_minor ") + value + "\n");
+    ExpectPcieQueryFailure(node, IREE_STATUS_DATA_LOSS);
+  }
+}
+
+#else
+
+TEST(PlatformTopology, PciDevicePathResolutionIsUnsupported) {
+  iree_hal_platform_pcie_bdf_t address = UINT32_MAX;
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_UNIMPLEMENTED,
+      iree_hal_platform_query_pcie_bdf_from_path("0000:01:00.0", &address));
+  EXPECT_EQ(address, 0u);
+}
+
+#endif  // IREE_PLATFORM_LINUX && !IREE_PLATFORM_WASM
 
 }  // namespace
 }  // namespace iree::hal

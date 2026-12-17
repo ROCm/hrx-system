@@ -128,15 +128,16 @@ static inline uint8_t iree_hal_platform_pcie_bdf_function(
 bool iree_hal_platform_query_pcie_same_root(iree_hal_platform_pcie_bdf_t bdf_a,
                                             iree_hal_platform_pcie_bdf_t bdf_b);
 
-// Queries the PCIe BDF for a device from a platform-specific path.
-// Platform-specific path formats:
-// - Linux: sysfs path like "/sys/class/kfd/kfd/topology/nodes/1"
-// - Windows: device instance path
-// - macOS: IORegistry path
+// Resolves a platform device path to its physical PCIe address.
+// Linux accepts a sysfs PCI function, DRM device, or KFD topology node
+// directory, including symlinks to those directories. KFD partition nodes
+// resolve through their DRM render device. The address comes from the PCI
+// function's uevent.
 //
-// Returns IREE_STATUS_NOT_FOUND if the device path doesn't exist or doesn't
-// correspond to a PCIe device.
-// Returns IREE_STATUS_UNIMPLEMENTED on platforms without PCIe topology support.
+// Missing paths and devices without a PCI identity return NOT_FOUND.
+// Malformed device records and I/O failures are reported to the caller.
+// Platforms without a path resolver return UNIMPLEMENTED.
+// |out_bdf| is zero on failure. Zero is also a valid PCI address on success.
 iree_status_t iree_hal_platform_query_pcie_bdf_from_path(
     const char* device_path, iree_hal_platform_pcie_bdf_t* out_bdf);
 

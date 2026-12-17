@@ -9,8 +9,9 @@
 #if defined(IREE_PLATFORM_LINUX) && !defined(IREE_PLATFORM_WASM)
 
 #include <errno.h>
+#include <limits.h>
 #include <stdint.h>
-#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "iree/base/internal/sysfs.h"
@@ -224,115 +225,118 @@ bool iree_hal_platform_query_pcie_same_root_impl(
   return hash_a == hash_b;
 }
 
+// Reads one complete field from a newline-delimited sysfs attribute.
+// The returned view borrows |buffer| until the next read.
+static iree_status_t iree_hal_platform_read_pcie_field(
+    const char* path, iree_string_view_t prefix, char* buffer,
+    iree_host_size_t capacity, iree_string_view_t* out_value) {
+  iree_host_size_t length = 0;
+  IREE_RETURN_IF_ERROR(
+      iree_sysfs_read_small_file(path, buffer, capacity, &length));
+  iree_string_view_t remaining = iree_make_string_view(buffer, length);
+  iree_host_size_t count = 0;
+  while (!iree_string_view_is_empty(remaining)) {
+    iree_string_view_t line;
+    iree_string_view_split(remaining, '\n', &line, &remaining);
+    if (iree_string_view_consume_prefix(&line, prefix)) {
+      *out_value = line;
+      ++count;
+    }
+  }
+  if (count != 1) {
+    return iree_make_status(
+        count ? IREE_STATUS_DATA_LOSS : IREE_STATUS_NOT_FOUND,
+        "expected a single '%.*s' field in %s", (int)prefix.size, prefix.data,
+        path);
+  }
+  return iree_ok_status();
+}
+
+// A PCI_SLOT_NAME has the form DDDD:BB:DD.F. Validate the whole spelling
+// before packing so an oversized coordinate cannot alias a different device.
+static bool iree_hal_platform_parse_pcie_slot(
+    iree_string_view_t slot, iree_hal_platform_pcie_bdf_t* out_bdf) {
+  uint8_t domain[2], bus, device;
+  if (slot.size != 12 || slot.data[4] != ':' || slot.data[7] != ':' ||
+      slot.data[10] != '.' || slot.data[11] < '0' || slot.data[11] > '7' ||
+      !iree_string_view_parse_hex_bytes(iree_string_view_substr(slot, 0, 4), 2,
+                                        domain) ||
+      !iree_string_view_parse_hex_bytes(iree_string_view_substr(slot, 5, 2), 1,
+                                        &bus) ||
+      !iree_string_view_parse_hex_bytes(iree_string_view_substr(slot, 8, 2), 1,
+                                        &device) ||
+      device > 31) {
+    return false;
+  }
+  *out_bdf = iree_hal_platform_make_pcie_bdf(
+      (uint16_t)((domain[0] << 8) | domain[1]), bus, device,
+      (uint8_t)(slot.data[11] - '0'));
+  return true;
+}
+
 iree_status_t iree_hal_platform_query_pcie_bdf_from_path_impl(
     const char* device_path, iree_hal_platform_pcie_bdf_t* out_bdf) {
-  IREE_ASSERT_ARGUMENT(device_path);
-  IREE_ASSERT_ARGUMENT(out_bdf);
-  *out_bdf = 0;
-
-  // Expected path format for KFD devices:
-  // /sys/class/kfd/kfd/topology/nodes/<N>/properties
-  // We need to read the properties file and extract pci_bus, pci_device,
-  // pci_function.
-
-  // Check if this is a KFD node path.
-  if (strstr(device_path, "/sys/class/kfd/kfd/topology/nodes/") ==
-      device_path) {
-    // Read properties file.
-    char properties_path[512];
-    iree_snprintf(properties_path, sizeof(properties_path), "%s/properties",
-                  device_path);
-
-    char buffer[4096];
-    iree_host_size_t length = 0;
-    IREE_RETURN_IF_ERROR(iree_sysfs_read_small_file(properties_path, buffer,
-                                                    sizeof(buffer), &length));
-
-    // Parse properties: look for pci_bus, pci_device, pci_function.
-    // Format: "key value\n" per line.
-    uint8_t bus = 0, device = 0, function = 0;
-    bool found_bus = false, found_device = false, found_function = false;
-
-    iree_string_view_t text = iree_make_string_view(buffer, length);
-    iree_host_size_t offset = 0;
-
-    while (offset < text.size) {
-      iree_host_size_t line_end =
-          iree_string_view_find_char(text, '\n', offset);
-      if (line_end == IREE_STRING_VIEW_NPOS) {
-        line_end = text.size;
-      }
-
-      iree_string_view_t line =
-          iree_string_view_substr(text, offset, line_end - offset);
-      line = iree_string_view_trim(line);
-
-      // Split on whitespace.
-      iree_host_size_t space_pos = iree_string_view_find_char(line, ' ', 0);
-      if (space_pos != IREE_STRING_VIEW_NPOS) {
-        iree_string_view_t key = iree_string_view_substr(line, 0, space_pos);
-        iree_string_view_t value =
-            iree_string_view_substr(line, space_pos + 1, IREE_HOST_SIZE_MAX);
-        value = iree_string_view_trim(value);
-
-        if (iree_string_view_equal(key, IREE_SV("pci_bus"))) {
-          uint32_t bus_u32;
-          if (iree_string_view_atoi_uint32(value, &bus_u32)) {
-            bus = (uint8_t)bus_u32;
-            found_bus = true;
-          }
-        } else if (iree_string_view_equal(key, IREE_SV("pci_device"))) {
-          uint32_t device_u32;
-          if (iree_string_view_atoi_uint32(value, &device_u32)) {
-            device = (uint8_t)device_u32;
-            found_device = true;
-          }
-        } else if (iree_string_view_equal(key, IREE_SV("pci_function"))) {
-          uint32_t function_u32;
-          if (iree_string_view_atoi_uint32(value, &function_u32)) {
-            function = (uint8_t)function_u32;
-            found_function = true;
-          }
-        }
-      }
-
-      offset = line_end + 1;
-    }
-
-    if (found_bus && found_device && found_function) {
-      // KFD properties don't include domain; assume domain 0 for KFD devices.
-      *out_bdf = iree_hal_platform_make_pcie_bdf(0, bus, device, function);
-      return iree_ok_status();
-    }
-
-    return iree_make_status(IREE_STATUS_NOT_FOUND,
-                            "PCIe BDF not found in KFD properties file");
+  // Resolve class symlinks and aliases before identifying the sysfs mount.
+  char path[PATH_MAX];
+  if (!realpath(device_path, path)) {
+    const int error = errno;
+    return iree_make_status(iree_status_code_from_errno(error),
+                            "cannot resolve device path %s (errno %d)",
+                            device_path, error);
   }
+  const iree_host_size_t length = strlen(path);
+  iree_string_view_t parent = iree_make_string_view(
+      path, (iree_host_size_t)(strrchr(path, '/') - path));
+  iree_string_view_t mount = parent;
+  const bool is_kfd =
+      iree_string_view_consume_suffix(
+          &mount, IREE_SV("/devices/virtual/kfd/kfd/topology/nodes")) ||
+      iree_string_view_consume_suffix(&mount,
+                                      IREE_SV("/class/kfd/kfd/topology/nodes"));
+  const char* attribute = "/uevent";
+  if (is_kfd) {
+    attribute = "/properties";
+  } else if (iree_string_view_ends_with(parent, IREE_SV("/drm"))) {
+    attribute = "/device/uevent";
+  }
+  const iree_host_size_t attribute_length = strlen(attribute);
+  if (attribute_length >= sizeof(path) - length) {
+    return iree_make_status(IREE_STATUS_OUT_OF_RANGE, "sysfs path too long");
+  }
+  memcpy(path + length, attribute, attribute_length + 1);
 
-  // Try parsing as direct sysfs PCIe device path: /sys/bus/pci/devices/<bdf>/
-  // Format: <domain>:<bus>:<device>.<function> or <bus>:<device>.<function>
-  const char* bdf_start = strrchr(device_path, '/');
-  if (bdf_start) {
-    bdf_start++;  // Skip '/'.
-
-    uint32_t domain, bus, device, function;
-    // Try full format with domain first: DDDD:BB:DD.F
-    if (sscanf(bdf_start, "%x:%x:%x.%x", &domain, &bus, &device, &function) ==
-        4) {
-      *out_bdf = iree_hal_platform_make_pcie_bdf(
-          (uint16_t)domain, (uint8_t)bus, (uint8_t)device, (uint8_t)function);
-      return iree_ok_status();
+  char buffer[4096];
+  iree_string_view_t value;
+  if (is_kfd) {
+    // KFD can encode a partition ID in location_id. Follow the render
+    // minor's device link to get the physical PCI function on this mount.
+    IREE_RETURN_IF_ERROR(iree_hal_platform_read_pcie_field(
+        path, IREE_SV("drm_render_minor "), buffer, sizeof(buffer), &value));
+    uint32_t minor;
+    if (!iree_string_view_atoi_uint32_base(value, 10, &minor)) {
+      return iree_make_status(IREE_STATUS_DATA_LOSS,
+                              "invalid DRM render minor in %s", path);
     }
-    // Try short format without domain: BB:DD.F (implies domain 0)
-    if (sscanf(bdf_start, "%x:%x.%x", &bus, &device, &function) == 3) {
-      *out_bdf = iree_hal_platform_make_pcie_bdf(
-          0, (uint8_t)bus, (uint8_t)device, (uint8_t)function);
-      return iree_ok_status();
+    if (!minor) {
+      return iree_make_status(IREE_STATUS_NOT_FOUND,
+                              "KFD node has no render device: %s", device_path);
+    }
+    const iree_host_size_t capacity = sizeof(path) - mount.size;
+    const int written =
+        iree_snprintf(path + mount.size, capacity,
+                      "/class/drm/renderD%u/device/uevent", minor);
+    if (written < 0 || (iree_host_size_t)written >= capacity) {
+      return iree_make_status(IREE_STATUS_OUT_OF_RANGE, "sysfs path too long");
     }
   }
 
-  return iree_make_status(IREE_STATUS_NOT_FOUND,
-                          "unrecognized device path format: %s", device_path);
+  IREE_RETURN_IF_ERROR(iree_hal_platform_read_pcie_field(
+      path, IREE_SV("PCI_SLOT_NAME="), buffer, sizeof(buffer), &value));
+  if (!iree_hal_platform_parse_pcie_slot(value, out_bdf)) {
+    return iree_make_status(IREE_STATUS_DATA_LOSS,
+                            "invalid PCI slot name in %s", path);
+  }
+  return iree_ok_status();
 }
 
 #endif  // IREE_PLATFORM_LINUX && !IREE_PLATFORM_WASM
