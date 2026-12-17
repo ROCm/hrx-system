@@ -698,6 +698,49 @@ def _sum_reductions():
     )
 
 
+def _word_extrema():
+    # VMINR and VMAXR consume all 32 signed words of a Y register. Flipping
+    # the sign bit maps unsigned ordering to signed ordering and back.
+    packet = Vector("i32", minimum_static_elements=32, maximum_static_elements=32)
+    for relation, signed_identity, unsigned_identity in (
+        ("min", 0x7FFFFFFF, -1),
+        ("max", -0x80000000, 0),
+    ):
+        for order, identity in (("si", signed_identity), ("ui", unsigned_identity)):
+            for seeded in (False, True):
+                guards = (
+                    Guard.enum_attr_equals("kind", relation + order),
+                    Guard.value_type("input", packet),
+                )
+                if not seeded:
+                    guards += (Guard.value_i64_range("init", identity, identity),)
+                program = LaneProgram(_descriptor)
+                lanes = ValueRef.operand("input")
+                seed = ValueRef.operand("init")
+                result = ValueRef.result("result")
+                if order == "ui":
+                    sign = program.literal("sign", "mov.r.long", -0x80000000)
+                    mask = program.op("mask", "vbroadcast.32.y", sign)
+                    lanes = program.op("signed_lanes", "vbxor.y", lanes, mask)
+                    if seeded:
+                        seed = program.op("signed_seed", "xor.r", seed, sign)
+                form = f"v{relation}r.i32" + (".r" if seeded else "")
+                value = program.op(
+                    result if order == "si" else "signed_result",
+                    form,
+                    lanes,
+                    *((seed,) if seeded else ()),
+                )
+                if order == "ui":
+                    program.op(result, "xor.r", value, sign)
+                yield DescriptorRule(
+                    source_op=vector.vector_reduce,
+                    descriptor=_descriptor(form),
+                    guards=guards,
+                    emit=tuple(program.emits),
+                )
+
+
 def _scalar_product_ports(fields):
     # The multiplicands commute. FMA can instead take its seed from R.
     *seed, lhs, rhs = fields
@@ -907,6 +950,7 @@ AIE4_CORE_CONTRACT_FRAGMENT = ContractFragment(
         *_floating_arithmetic(),
         *_floating_estimates(),
         *_sum_reductions(),
+        *_word_extrema(),
         *logic_rules(_descriptor),
         *shift_rules(_descriptor),
         *lane_rules(_descriptor, _PAYLOADS),
