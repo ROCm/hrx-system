@@ -476,6 +476,28 @@ TEST_F(SequenceDecoderTest, MatchesSpanFragmentsOfOneString) {
   TestLimitedOutputCapacity(decoder.get(), tokens, expected, 1);
 }
 
+TEST_F(SequenceDecoderTest, CTCLimitAppliesToTheGroupedString) {
+  std::vector<ScopedDecoder> children(2);
+  IREE_ASSERT_OK(iree_tokenizer_decoder_byte_fallback_allocate(
+      iree_allocator_system(), children[0].put()));
+  IREE_ASSERT_OK(iree_tokenizer_decoder_ctc_allocate(
+      IREE_SV("_"), IREE_SV("|"), false, iree_allocator_system(),
+      children[1].put()));
+  auto decoder = CreateSequence(std::move(children));
+  std::vector<std::string> run(IREE_TOKENIZER_DECODER_CTC_MAX_TOKEN_SIZE,
+                               "<0x61>");
+  EXPECT_EQ(testing::ProcessAndFinalize(decoder.get(), run, true),
+            std::string(run.size(), 'a'));
+  run.emplace_back("<0x62>");
+  auto tokens = ToStringViews(run);
+  ScopedDecoderState state(decoder.get());
+  iree_host_size_t consumed, written;
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT,
+                        iree_tokenizer_decoder_state_process(
+                            state.get(), testing::MakeStringList(tokens),
+                            {nullptr, 0}, &consumed, &written));
+}
+
 TEST_F(SequenceDecoderTest, ByteLevelResolvesEachByteRunSeparately) {
   std::vector<ScopedDecoder> children(2);
   IREE_ASSERT_OK(iree_tokenizer_decoder_byte_fallback_allocate(

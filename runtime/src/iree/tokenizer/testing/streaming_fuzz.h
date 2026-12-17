@@ -62,11 +62,20 @@ inline void CheckDecode(const iree_tokenizer_t* tokenizer,
                         const Schedule& schedule) {
   std::vector<char> expected;
   size_t length = 0;
+  iree_status_t rejection = iree_ok_status();
   for (size_t capacity = tokens.count * 4 + 16;; capacity *= 2) {
     expected.resize(capacity);
     iree_status_t status = iree_tokenizer_decode(
         tokenizer, tokens, flags, {expected.data(), capacity},
         iree_allocator_system(), &length);
+    // A grouped string can exceed CTC's token size (INVALID_ARGUMENT) or
+    // ByteLevel's lookahead (OUT_OF_RANGE). One-shot decode then publishes
+    // no result. Require the stream to report the same error.
+    if (iree_status_is_invalid_argument(status) ||
+        iree_status_is_out_of_range(status)) {
+      rejection = status;
+      break;
+    }
     if (!NeedsSpace(status, capacity)) {
       break;
     }
@@ -91,31 +100,44 @@ inline void CheckDecode(const iree_tokenizer_t* tokenizer,
   bool empty_feed = false;
   for (;;) {
     size_t consumed = 0, written = 0;
-    bool done = false;
-    if (tokens.count) {
+    bool finalizing = !tokens.count;
+    iree_status_t status;
+    if (!finalizing) {
       auto chunk = empty_feed ? iree_tokenizer_token_id_list_empty()
                               : iree_tokenizer_make_token_id_list(
                                     tokens.values,
                                     std::min(tokens.count, schedule.chunk));
-      IREE_CHECK_OK(iree_tokenizer_decode_state_feed(
-          state, chunk, {output.data(), credit}, &consumed, &written));
+      status = iree_tokenizer_decode_state_feed(
+          state, chunk, {output.data(), credit}, &consumed, &written);
       CheckCount(consumed, chunk.count);
       tokens.values += consumed;
       tokens.count -= consumed;
     } else {
-      iree_status_t status = iree_tokenizer_decode_state_finalize(
+      status = iree_tokenizer_decode_state_finalize(
           state, {output.data(), credit}, &written);
-      done = !NeedsSpace(status, credit);
     }
     CheckCount(written, credit);
-    if (written > length - position) {
-      CheckEqual("byte length", 0, length, position + written);
+    if (!iree_status_is_ok(rejection) &&
+        iree_status_code(status) == iree_status_code(rejection)) {
+      iree_status_free(status);
+      break;
     }
-    for (size_t i = 0; i < written; ++i, ++position) {
-      CheckEqual("byte", position, (uint8_t)expected[position],
-                 (uint8_t)output[i]);
+    if (!finalizing) {
+      IREE_CHECK_OK(status);
+    }
+    bool done = finalizing && !NeedsSpace(status, credit);
+    if (iree_status_is_ok(rejection)) {
+      if (written > length - position) {
+        CheckEqual("byte length", 0, length, position + written);
+      }
+      for (size_t i = 0; i < written; ++i, ++position) {
+        CheckEqual("byte", position, (uint8_t)expected[position],
+                   (uint8_t)output[i]);
+      }
     }
     if (done) {
+      IREE_CHECK_OK(rejection);
+      CheckEqual("byte length", 0, length, position);
       break;
     }
     if (empty_feed) {
@@ -135,8 +157,8 @@ inline void CheckDecode(const iree_tokenizer_t* tokenizer,
           consumed && !tokens.count && schedule.starve ? 0 : schedule.credit;
     }
   }
+  iree_status_free(rejection);
   iree_tokenizer_decode_state_deinitialize(state);
-  CheckEqual("byte length", 0, length, position);
 }
 
 }  // namespace iree::tokenizer::testing
