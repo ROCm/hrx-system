@@ -161,77 +161,6 @@ static iree_status_t iree_tokenizer_regex_nfa_fragment_merge_patches(
 }
 
 //===----------------------------------------------------------------------===//
-// Shorthand to Bitmap Conversion
-//===----------------------------------------------------------------------===//
-
-static void iree_tokenizer_regex_nfa_shorthand_to_bitmap(
-    iree_tokenizer_regex_shorthand_t shorthand, uint8_t* bitmap,
-    uint8_t* pseudo_mask) {
-  memset(bitmap, 0, 32);
-  *pseudo_mask = 0;
-
-  switch (shorthand) {
-    case IREE_TOKENIZER_UTIL_REGEX_SHORTHAND_d:
-      for (int c = '0'; c <= '9'; ++c) {
-        bitmap[c >> 3] |= (1u << (c & 7));
-      }
-      break;
-    case IREE_TOKENIZER_UTIL_REGEX_SHORTHAND_D:
-      memset(bitmap, 0xFF, 32);
-      for (int c = '0'; c <= '9'; ++c) {
-        bitmap[c >> 3] &= ~(1u << (c & 7));
-      }
-      break;
-    case IREE_TOKENIZER_UTIL_REGEX_SHORTHAND_w:
-      for (int c = 'a'; c <= 'z'; ++c) {
-        bitmap[c >> 3] |= (1u << (c & 7));
-      }
-      for (int c = 'A'; c <= 'Z'; ++c) {
-        bitmap[c >> 3] |= (1u << (c & 7));
-      }
-      for (int c = '0'; c <= '9'; ++c) {
-        bitmap[c >> 3] |= (1u << (c & 7));
-      }
-      bitmap['_' >> 3] |= (1u << ('_' & 7));
-      break;
-    case IREE_TOKENIZER_UTIL_REGEX_SHORTHAND_W:
-      memset(bitmap, 0xFF, 32);
-      for (int c = 'a'; c <= 'z'; ++c) {
-        bitmap[c >> 3] &= ~(1u << (c & 7));
-      }
-      for (int c = 'A'; c <= 'Z'; ++c) {
-        bitmap[c >> 3] &= ~(1u << (c & 7));
-      }
-      for (int c = '0'; c <= '9'; ++c) {
-        bitmap[c >> 3] &= ~(1u << (c & 7));
-      }
-      bitmap['_' >> 3] &= ~(1u << ('_' & 7));
-      break;
-    case IREE_TOKENIZER_UTIL_REGEX_SHORTHAND_s:
-      bitmap[' ' >> 3] |= (1u << (' ' & 7));
-      bitmap['\t' >> 3] |= (1u << ('\t' & 7));
-      bitmap['\r' >> 3] |= (1u << ('\r' & 7));
-      bitmap['\n' >> 3] |= (1u << ('\n' & 7));
-      bitmap['\f' >> 3] |= (1u << ('\f' & 7));
-      bitmap['\v' >> 3] |= (1u << ('\v' & 7));
-      *pseudo_mask =
-          (1u << (IREE_TOKENIZER_UTIL_REGEX_PSEUDO_WHITESPACE - 0x80));
-      break;
-    case IREE_TOKENIZER_UTIL_REGEX_SHORTHAND_S:
-      memset(bitmap, 0xFF, 32);
-      bitmap[' ' >> 3] &= ~(1u << (' ' & 7));
-      bitmap['\t' >> 3] &= ~(1u << ('\t' & 7));
-      bitmap['\r' >> 3] &= ~(1u << ('\r' & 7));
-      bitmap['\n' >> 3] &= ~(1u << ('\n' & 7));
-      bitmap['\f' >> 3] &= ~(1u << ('\f' & 7));
-      bitmap['\v' >> 3] &= ~(1u << ('\v' & 7));
-      *pseudo_mask =
-          0xFF & ~(1u << (IREE_TOKENIZER_UTIL_REGEX_PSEUDO_WHITESPACE - 0x80));
-      break;
-  }
-}
-
-//===----------------------------------------------------------------------===//
 // Case-Insensitive Expansion
 //===----------------------------------------------------------------------===//
 
@@ -758,11 +687,11 @@ static iree_status_t iree_tokenizer_regex_nfa_build_node(
           node->case_insensitive, out_frag);
 
     case IREE_TOKENIZER_UTIL_REGEX_AST_SHORTHAND: {
-      uint8_t bitmap[32];
-      uint8_t pseudo_mask;
-      iree_tokenizer_regex_nfa_shorthand_to_bitmap(
-          (iree_tokenizer_regex_shorthand_t)node->data.shorthand, bitmap,
-          &pseudo_mask);
+      uint8_t bitmap[32] = {0};
+      uint16_t pseudo_mask = 0;
+      iree_tokenizer_regex_bitmap_add_shorthand(
+          bitmap, &pseudo_mask,
+          (iree_tokenizer_regex_shorthand_t)node->data.shorthand);
       // Shorthands have no ranges - they use bitmap + pseudo_mask.
       return iree_tokenizer_regex_nfa_build_char_class(
           nfa, bitmap, pseudo_mask, NULL, 0, node->case_insensitive, out_frag);

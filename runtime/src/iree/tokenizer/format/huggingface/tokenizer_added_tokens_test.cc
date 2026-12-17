@@ -127,23 +127,23 @@ TEST(TokenizerAddedTokensTest, WordLevelLooksUpWholeBaseSpellings) {
 
 TEST(TokenizerAddedTokensTest, WordLevelBetweenRawAndNormalizedLiterals) {
   static constexpr char kModel[] = R"({
-    "model":{"type":"WordLevel","vocab":{"?":0,"水":1,"x":2,"xx":3},
+    "model":{"type":"WordLevel","vocab":{"?":0,"水":1,"x":2,"xx":3," ":4},
              "unk_token":"?"},
     "pre_tokenizer":{"type":"Split","pattern":{"Regex":"[\\s\\S]"},
                      "behavior":"Isolated","invert":false},
     "decoder":{"type":"Fuse"},
     "added_tokens":[
-      {"id":4,"content":"[label]","special":false,"normalized":false,
+      {"id":5,"content":"[label]","special":false,"normalized":false,
        "single_word":false,"lstrip":false,"rstrip":false},
-      {"id":5,"content":" Layout","special":false,"normalized":true,
+      {"id":6,"content":" Layout","special":false,"normalized":true,
        "single_word":false,"lstrip":false,"rstrip":false}]})";
   iree_tokenizer_t* tokenizer = nullptr;
   IREE_ASSERT_OK(iree_tokenizer_from_huggingface_json(
       IREE_SV(kModel), iree_allocator_system(), &tokenizer));
   // Only the literals bypass the character split. The base entry "xx"
   // cannot combine separate segments, including across an input boundary.
-  const std::string text = "水[label]xx Layout🚀";
-  const std::vector<int32_t> ids = {1, 4, 2, 2, 5, 0};
+  const std::string text = "水  [label]xx Layout🚀";
+  const std::vector<int32_t> ids = {1, 4, 4, 5, 2, 2, 6, 0};
   ExpectEncoding(tokenizer, text, ids);
   ExpectStreamingEncoding(tokenizer, text, ids);
   char buffer[64];
@@ -152,7 +152,7 @@ TEST(TokenizerAddedTokensTest, WordLevelBetweenRawAndNormalizedLiterals) {
       tokenizer, {ids.size(), ids.data()}, IREE_TOKENIZER_DECODE_FLAG_NONE,
       iree_make_mutable_string_view(buffer, sizeof(buffer)),
       iree_allocator_system(), &written));
-  EXPECT_EQ(std::string(buffer, written), "水[label]xx Layout?");
+  EXPECT_EQ(std::string(buffer, written), "水  [label]xx Layout?");
   iree_tokenizer_free(tokenizer);
 }
 

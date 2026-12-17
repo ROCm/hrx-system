@@ -120,6 +120,11 @@ typedef struct iree_tokenizer_regex_lexer_t {
 // Lexer API
 //===----------------------------------------------------------------------===//
 
+// Unions the given shorthand into an initialized ASCII and Unicode class.
+void iree_tokenizer_regex_bitmap_add_shorthand(
+    uint8_t bitmap[32], uint16_t* pseudo_mask,
+    iree_tokenizer_regex_shorthand_t shorthand);
+
 // Initializes the lexer with the given pattern.
 void iree_tokenizer_regex_lexer_initialize(iree_tokenizer_regex_lexer_t* lexer,
                                            iree_string_view_t pattern);

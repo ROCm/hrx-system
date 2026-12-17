@@ -451,77 +451,53 @@ static bool iree_tokenizer_regex_lexer_parse_escape(
 // Character Class Handling
 //===----------------------------------------------------------------------===//
 
-// Adds a shorthand class to the bitmap.
-static void iree_tokenizer_regex_bitmap_add_shorthand(
-    uint8_t* bitmap, uint16_t* pseudo_mask,
+// Compile a shorthand in isolation before taking its union with the class.
+// In particular, a complement applies only to this member of the class.
+// Non-ASCII codepoints use the pseudo-byte alphabet instead of the bitmap.
+void iree_tokenizer_regex_bitmap_add_shorthand(
+    uint8_t bitmap[32], uint16_t* pseudo_mask,
     iree_tokenizer_regex_shorthand_t shorthand) {
+  uint8_t ascii[128 / 8] = {0};
+  uint16_t properties = 0;
+  bool complement = false;
   switch (shorthand) {
     case IREE_TOKENIZER_UTIL_REGEX_SHORTHAND_d:
-      // [0-9]
-      for (int c = '0'; c <= '9'; ++c) {
-        BITMAP_SET(bitmap, c);
-      }
-      break;
     case IREE_TOKENIZER_UTIL_REGEX_SHORTHAND_D:
-      // [^0-9] - set all except digits
-      memset(bitmap, 0xFF, 32);
+      complement = shorthand == IREE_TOKENIZER_UTIL_REGEX_SHORTHAND_D;
       for (int c = '0'; c <= '9'; ++c) {
-        bitmap[c >> 3] &= ~(1u << (c & 7));
+        BITMAP_SET(ascii, c);
       }
       break;
     case IREE_TOKENIZER_UTIL_REGEX_SHORTHAND_w:
-      // [a-zA-Z0-9_]
-      for (int c = 'a'; c <= 'z'; ++c) {
-        BITMAP_SET(bitmap, c);
-      }
-      for (int c = 'A'; c <= 'Z'; ++c) {
-        BITMAP_SET(bitmap, c);
-      }
-      for (int c = '0'; c <= '9'; ++c) {
-        BITMAP_SET(bitmap, c);
-      }
-      BITMAP_SET(bitmap, '_');
-      break;
     case IREE_TOKENIZER_UTIL_REGEX_SHORTHAND_W:
-      // [^a-zA-Z0-9_]
-      memset(bitmap, 0xFF, 32);
+      complement = shorthand == IREE_TOKENIZER_UTIL_REGEX_SHORTHAND_W;
       for (int c = 'a'; c <= 'z'; ++c) {
-        bitmap[c >> 3] &= ~(1u << (c & 7));
+        BITMAP_SET(ascii, c);
       }
       for (int c = 'A'; c <= 'Z'; ++c) {
-        bitmap[c >> 3] &= ~(1u << (c & 7));
+        BITMAP_SET(ascii, c);
       }
       for (int c = '0'; c <= '9'; ++c) {
-        bitmap[c >> 3] &= ~(1u << (c & 7));
+        BITMAP_SET(ascii, c);
       }
-      bitmap['_' >> 3] &= ~(1u << ('_' & 7));
+      BITMAP_SET(ascii, '_');
       break;
     case IREE_TOKENIZER_UTIL_REGEX_SHORTHAND_s:
-      // [ \t\r\n\f\v] + Unicode whitespace via pseudo-byte
-      BITMAP_SET(bitmap, ' ');
-      BITMAP_SET(bitmap, '\t');
-      BITMAP_SET(bitmap, '\r');
-      BITMAP_SET(bitmap, '\n');
-      BITMAP_SET(bitmap, '\f');
-      BITMAP_SET(bitmap, '\v');
-      // Add pseudo-byte for non-ASCII whitespace.
-      *pseudo_mask |=
-          (1u << (IREE_TOKENIZER_UTIL_REGEX_PSEUDO_WHITESPACE - 0x80));
-      break;
     case IREE_TOKENIZER_UTIL_REGEX_SHORTHAND_S:
-      // [^ \t\r\n\f\v] - everything except whitespace
-      memset(bitmap, 0xFF, 32);
-      bitmap[' ' >> 3] &= ~(1u << (' ' & 7));
-      bitmap['\t' >> 3] &= ~(1u << ('\t' & 7));
-      bitmap['\r' >> 3] &= ~(1u << ('\r' & 7));
-      bitmap['\n' >> 3] &= ~(1u << ('\n' & 7));
-      bitmap['\f' >> 3] &= ~(1u << ('\f' & 7));
-      bitmap['\v' >> 3] &= ~(1u << ('\v' & 7));
-      // Clear the whitespace pseudo-byte, set all others.
-      *pseudo_mask =
-          0xFF & ~(1u << (IREE_TOKENIZER_UTIL_REGEX_PSEUDO_WHITESPACE - 0x80));
+      complement = shorthand == IREE_TOKENIZER_UTIL_REGEX_SHORTHAND_S;
+      BITMAP_SET(ascii, ' ');
+      for (int c = '\t'; c <= '\r'; ++c) {
+        BITMAP_SET(ascii, c);
+      }
+      properties = 1u << (IREE_TOKENIZER_UTIL_REGEX_PSEUDO_WHITESPACE - 0x80);
       break;
   }
+  for (iree_host_size_t i = 0; i < sizeof(ascii); ++i) {
+    bitmap[i] |= complement ? (uint8_t)~ascii[i] : ascii[i];
+  }
+  const uint16_t all_properties =
+      (1u << IREE_TOKENIZER_UTIL_REGEX_PSEUDO_COUNT) - 1u;
+  *pseudo_mask |= complement ? all_properties ^ properties : properties;
 }
 
 // Parses a character class [...].
