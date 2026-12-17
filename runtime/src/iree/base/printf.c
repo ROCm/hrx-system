@@ -824,28 +824,6 @@ static iree_printf_decimal_digits_t iree_printf_extract_significant_digits(
   return result;
 }
 
-static inline bool iree_printf_double_is_negative(double value) {
-  iree_printf_double_bits_t u = {0};
-  u.value = value;
-  return (u.bits >> 63) != 0;
-}
-
-static inline bool iree_printf_double_is_nan(double value) {
-  iree_printf_double_bits_t u = {0};
-  u.value = value;
-  uint64_t exponent = (u.bits >> 52) & 0x7FF;
-  uint64_t mantissa = u.bits & 0x000FFFFFFFFFFFFFull;
-  return exponent == 0x7FF && mantissa != 0;
-}
-
-static inline bool iree_printf_double_is_inf(double value) {
-  iree_printf_double_bits_t u = {0};
-  u.value = value;
-  uint64_t exponent = (u.bits >> 52) & 0x7FF;
-  uint64_t mantissa = u.bits & 0x000FFFFFFFFFFFFFull;
-  return exponent == 0x7FF && mantissa == 0;
-}
-
 // Exact powers of ten used by the bounded fractional-digit path (0..19).
 static const double kPowersOf10[] = {
     1e0,  1e1,  1e2,  1e3,  1e4,  1e5,  1e6,  1e7,  1e8,  1e9,
@@ -1023,90 +1001,33 @@ static int iree_printf_format_fixed(char* buffer, double value, int precision,
   return position;
 }
 
-// Format a non-negative, finite double in %e style (exponential notation).
-// Writes into |buffer| and returns the number of characters written.
-//
-// Trailing fractional zeros beyond the computational precision limit are NOT
-// written to the buffer; their count is stored in |*out_trailing_zeros|.
-// The caller must emit: buffer[0..mantissa_end], trailing zeros,
-// buffer[mantissa_end..end] (the exponent suffix). The split point is stored
-// in |*out_exponent_offset|.
-//
-// The significant digits come from the exact binary64-to-decimal coefficient
-// above. Keeping digit extraction in integer arithmetic avoids normalization
-// error at rounding boundaries and remains exact at DBL_MAX and subnormals.
+// Writes the zero-padded significand most significant digit first.
+static void iree_printf_write_significand(uint64_t significand, int digit_count,
+                                          char* out_digits) {
+  for (int i = digit_count - 1; i >= 0; --i) {
+    out_digits[i] = '0' + (char)(significand % 10);
+    significand /= 10;
+  }
+}
+
+// Emits %e or exponential %g from the rounded significant digits. The caller
+// inserts any trailing zeros at |out_exponent_offset| before the suffix.
 static int iree_printf_format_exponential(
-    char* buffer, double value, int precision, bool force_decimal_point,
-    bool uppercase, int* out_trailing_zeros, int* out_exponent_offset) {
-  *out_trailing_zeros = 0;
+    char* buffer, iree_printf_decimal_digits_t digits, int digit_count,
+    int precision, bool force_decimal_point, bool uppercase,
+    int* out_trailing_zeros, int* out_exponent_offset) {
+  char significant_digits[IREE_PRINTF_MAX_FLOAT_PRECISION];
+  iree_printf_write_significand(digits.significand, digit_count,
+                                significant_digits);
   int position = 0;
-
-  if (value == 0.0) {
-    // Zero: 0.000...e+00.
-    buffer[position++] = '0';
-    if (precision > 0 || force_decimal_point) {
-      buffer[position++] = '.';
-      // Write zeros up to our buffer limit; track the rest as trailing.
-      int zeros_to_write = precision;
-      if (zeros_to_write > IREE_PRINTF_MAX_FLOAT_PRECISION) {
-        *out_trailing_zeros = zeros_to_write - IREE_PRINTF_MAX_FLOAT_PRECISION;
-        zeros_to_write = IREE_PRINTF_MAX_FLOAT_PRECISION;
-      }
-      for (int i = 0; i < zeros_to_write; i++) {
-        buffer[position++] = '0';
-      }
-    }
-    *out_exponent_offset = position;
-    buffer[position++] = uppercase ? 'E' : 'e';
-    buffer[position++] = '+';
-    buffer[position++] = '0';
-    buffer[position++] = '0';
-    return position;
-  }
-
-  // We need (precision + 1) significant digits total: 1 before the decimal
-  // point and |precision| after. Clamp to the full binary64 precision; larger
-  // requested precisions are emitted as trailing zeros.
-  int effective_sig_count = precision < IREE_PRINTF_MAX_FLOAT_PRECISION
-                                ? precision + 1
-                                : IREE_PRINTF_MAX_FLOAT_PRECISION;
-
-  const iree_printf_decimal_digits_t digits =
-      iree_printf_extract_significant_digits(value, effective_sig_count);
-  uint64_t sig_integer = digits.significand;
-  int exponent = digits.exponent;
-  // Extract digits from the integer in reverse order.
-  char sig_digits[IREE_PRINTF_MAX_FLOAT_PRECISION + 1];
-  int digit_count = 0;
-  uint64_t temp = sig_integer;
-  while (temp > 0) {
-    sig_digits[digit_count++] = '0' + (char)(temp % 10);
-    temp /= 10;
-  }
-  // Pad to effective_sig_count if needed (e.g., value was 1.000000).
-  while (digit_count < effective_sig_count) {
-    sig_digits[digit_count++] = '0';
-  }
-
-  // Emit the leading digit (most significant).
-  buffer[position++] = sig_digits[digit_count - 1];
-
-  // Decimal point and fractional digits.
+  buffer[position++] = significant_digits[0];
   if (precision > 0 || force_decimal_point) {
     buffer[position++] = '.';
   }
-  // Emit computed significant digits after the decimal point.
-  int frac_digits_emitted = 0;
-  for (int i = digit_count - 2; i >= 0 && frac_digits_emitted < precision;
-       i--, frac_digits_emitted++) {
-    buffer[position++] = sig_digits[i];
-  }
-  // Track trailing zeros needed beyond our computational limit. These are NOT
-  // written to the buffer — the caller inserts them between the mantissa and
-  // the exponent suffix to avoid overflowing the fixed-size stack buffer.
-  if (precision > frac_digits_emitted) {
-    *out_trailing_zeros = precision - frac_digits_emitted;
-  }
+  const int fraction_count = digit_count - 1;
+  memcpy(buffer + position, significant_digits + 1, fraction_count);
+  position += fraction_count;
+  *out_trailing_zeros = precision - fraction_count;
 
   // Record where the exponent suffix starts so the caller can insert trailing
   // zeros before it.
@@ -1114,6 +1035,7 @@ static int iree_printf_format_exponential(
 
   // Exponent: e+dd (at least 2 digits, 3 for exponents >= 100).
   buffer[position++] = uppercase ? 'E' : 'e';
+  int exponent = digits.exponent;
   if (exponent >= 0) {
     buffer[position++] = '+';
   } else {
@@ -1138,10 +1060,8 @@ static int iree_printf_format_significant_fixed(
     char* buffer, iree_printf_decimal_digits_t digits, int digit_count,
     int precision, bool force_decimal_point, int* out_trailing_zeros) {
   char significant_digits[IREE_PRINTF_MAX_FLOAT_PRECISION];
-  for (int i = digit_count - 1; i >= 0; --i) {
-    significant_digits[i] = '0' + (char)(digits.significand % 10);
-    digits.significand /= 10;
-  }
+  iree_printf_write_significand(digits.significand, digit_count,
+                                significant_digits);
   int final_power = digits.exponent - digit_count + 1;
   if (final_power > 0) {
     final_power = 0;
@@ -1172,19 +1092,20 @@ static int iree_printf_format_significant_fixed(
 static void iree_printf_format_float(iree_printf_output_t* out,
                                      const iree_printf_spec_t* spec,
                                      va_list* args) {
-  double value = va_arg(*args, double);
+  iree_printf_double_bits_t magnitude = {.value = va_arg(*args, double)};
 
   bool uppercase = (spec->specifier == 'F' || spec->specifier == 'E' ||
                     spec->specifier == 'G');
 
-  // Handle sign.
-  bool is_negative = iree_printf_double_is_negative(value);
+  // Classify the input in bits. A floating-point comparison with zero can
+  // treat a subnormal operand as zero under the calling thread's FPU mode.
+  const bool is_negative = (magnitude.bits >> 63) != 0;
+  magnitude.bits &= UINT64_C(0x7FFFFFFFFFFFFFFF);
   const char* sign_prefix = "";
   int sign_length = 0;
   if (is_negative) {
     sign_prefix = "-";
     sign_length = 1;
-    value = -value;  // Work with absolute value.
   } else if (spec->flags & IREE_PRINTF_FLAG_PLUS) {
     sign_prefix = "+";
     sign_length = 1;
@@ -1193,28 +1114,10 @@ static void iree_printf_format_float(iree_printf_output_t* out,
     sign_length = 1;
   }
 
-  // Handle special values: NaN and Inf.
-  if (iree_printf_double_is_nan(value)) {
-    const char* text = uppercase ? "NAN" : "nan";
-    int content_width = sign_length + 3;
-    int padding = 0;
-    if (spec->width > content_width) {
-      padding = spec->width - content_width;
-    }
-
-    if (!(spec->flags & IREE_PRINTF_FLAG_LEFT)) {
-      iree_printf_output_fill(out, ' ', padding);
-    }
-    iree_printf_output_string(out, sign_prefix, sign_length);
-    iree_printf_output_string(out, text, 3);
-    if (spec->flags & IREE_PRINTF_FLAG_LEFT) {
-      iree_printf_output_fill(out, ' ', padding);
-    }
-    return;
-  }
-
-  if (iree_printf_double_is_inf(value)) {
-    const char* text = uppercase ? "INF" : "inf";
+  const uint64_t infinity = UINT64_C(0x7FF0000000000000);
+  if (magnitude.bits >= infinity) {
+    const char* text = magnitude.bits == infinity ? (uppercase ? "INF" : "inf")
+                                                  : (uppercase ? "NAN" : "nan");
     int content_width = sign_length + 3;
     int padding = 0;
     if (spec->width > content_width) {
@@ -1259,48 +1162,41 @@ static void iree_printf_format_float(iree_printf_output_t* out,
   }
 
   if (specifier == 'f') {
-    length = iree_printf_format_fixed(buffer, value, precision,
+    length = iree_printf_format_fixed(buffer, magnitude.value, precision,
                                       force_decimal_point, &trailing_zeros);
-  } else if (specifier == 'e') {
-    length = iree_printf_format_exponential(buffer, value, precision,
-                                            force_decimal_point, uppercase,
-                                            &trailing_zeros, &exponent_offset);
-    has_exponent_suffix = true;
   } else {
-    // %g: choose between %f and %e based on the exponent.
-    // Use %e if exponent < -4 or exponent >= precision.
-    // For %g, precision means "significant digits", not "digits after decimal".
-    int sig_precision = precision;
-    if (sig_precision == 0) {
-      sig_precision = 1;  // %g with precision 0 is 1.
-    }
-
-    int effective_sig_precision = sig_precision;
-    if (effective_sig_precision > IREE_PRINTF_MAX_FLOAT_PRECISION) {
-      effective_sig_precision = IREE_PRINTF_MAX_FLOAT_PRECISION;
-    }
+    // %e precision counts digits after the leading digit. %g includes the
+    // leading digit and treats precision zero as one significant digit.
+    const bool general = specifier == 'g';
+    const int exponential_precision =
+        general && precision > 0 ? precision - 1 : precision;
+    const int digit_count =
+        exponential_precision < IREE_PRINTF_MAX_FLOAT_PRECISION
+            ? exponential_precision + 1
+            : IREE_PRINTF_MAX_FLOAT_PRECISION;
     iree_printf_decimal_digits_t digits = {0};
-    if (value != 0.0) {
-      digits = iree_printf_extract_significant_digits(value,
-                                                      effective_sig_precision);
+    if (magnitude.bits != 0) {
+      digits =
+          iree_printf_extract_significant_digits(magnitude.value, digit_count);
     }
 
-    if (digits.exponent < -4 || digits.exponent >= sig_precision) {
-      // Use exponential notation. Precision for %e is sig_precision - 1
-      // (significant digits minus the one before the decimal point).
+    // %g chooses notation using the rounded exponent. Both writers consume
+    // the same digits that determined that exponent.
+    if (!general || digits.exponent < -4 ||
+        digits.exponent > exponential_precision) {
       length = iree_printf_format_exponential(
-          buffer, value, sig_precision - 1, force_decimal_point, uppercase,
-          &trailing_zeros, &exponent_offset);
+          buffer, digits, digit_count, exponential_precision,
+          force_decimal_point, uppercase, &trailing_zeros, &exponent_offset);
       has_exponent_suffix = true;
     } else {
       length = iree_printf_format_significant_fixed(
-          buffer, digits, effective_sig_precision, sig_precision,
+          buffer, digits, digit_count, exponential_precision + 1,
           force_decimal_point, &trailing_zeros);
     }
 
-    // Strip trailing zeros after the decimal point (unless '#' flag).
-    // Any virtual trailing zeros (not in the buffer) are also stripped.
-    if (!force_decimal_point) {
+    // %g without '#' strips trailing fractional zeros, including any
+    // virtual zeros beyond the digits in the buffer.
+    if (general && !force_decimal_point) {
       trailing_zeros = 0;
       // Find the decimal point and exponent marker positions.
       int decimal_position = -1;
