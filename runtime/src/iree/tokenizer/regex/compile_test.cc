@@ -360,10 +360,82 @@ TEST(Compile, TrailingAlternation) {
 }
 
 //===----------------------------------------------------------------------===//
-// Negative Lookahead Error Tests
+// Negative Lookahead Tests
 //===----------------------------------------------------------------------===//
 
-// Character class lookahead is not implemented - verify compile-time rejection.
+TEST(Compile, MaximalLiteralRunProducesIdenticalDfa) {
+  struct {
+    // User pattern with an explicit maximality check.
+    const char* asserted;
+    // Equivalent greedy pattern with no runtime lookahead.
+    const char* run;
+  } cases[] = {
+      {R"((?:\r?\n)+(?!\r?\n))", R"((?:\r?\n)+)"},
+      {R"((?:ab){2,}(?!ab))", R"((?:ab){2,})"},
+      {R"((?i:(?:ab?ac{1,3}a)+(?!ab?ac{1,3}a)))", R"((?i:(?:ab?ac{1,3}a)+))"},
+      {R"(((?:x?y)+(?!((x){0,1}y))))", R"((?:x?y)+)"},
+  };
+  for (const auto& test : cases) {
+    SCOPED_TRACE(test.asserted);
+    CompiledPattern asserted(test.asserted);
+    CompiledPattern run(test.run);
+    ASSERT_TRUE(asserted.ok()) << asserted.error_message();
+    ASSERT_TRUE(run.ok()) << run.error_message();
+    EXPECT_EQ(asserted.dfa()->lookahead, nullptr);
+    auto size = [](const iree_tokenizer_regex_dfa_t* dfa) {
+      return iree_tokenizer_regex_dfa_binary_size(
+          dfa->header->num_states, dfa->header->flags, dfa->num_ranges);
+    };
+    ASSERT_EQ(size(asserted.dfa()), size(run.dfa()));
+    EXPECT_EQ(0, std::memcmp(asserted.dfa()->header, run.dfa()->header,
+                             size(run.dfa())));
+  }
+}
+
+TEST(Compile, UnprovenCompoundLookaheadReportsAssertionPosition) {
+  for (const char* pattern : {
+           "a(?!bc)",
+           "(?:ab)+(?!ac)",
+           "(?:a?b)+(?!ab)",
+           "(?:a{1,3}b)+(?!a{1,2}b)",
+           "(?:a?b?)+(?!a?b?)",
+           "(?:a?a)+(?!a?a)",
+           "(?i:a?A)+(?!a?A)",
+           "(?i:ab)+(?!ab)",
+           "(?:ab|ba)+(?!ab|ba)",
+           "(?:ab)*(?!ab)",
+           "(?:ab){1,3}(?!ab)",
+           "(?:ab)+?(?!ab)",
+           "(?:ab){1,}?(?!ab)",
+           "(?:a?+b)+(?!a?b)",
+           "(?:ab)+(?!ab)|a",
+           "(?:(?:ab)+(?!ab))b",
+           "((?:ab)+(?!ab))+",
+       }) {
+    SCOPED_TRACE(pattern);
+    CompiledPattern pat(pattern);
+    EXPECT_EQ(pat.status_code(), IREE_STATUS_UNIMPLEMENTED);
+    EXPECT_EQ(pat.error_position(), std::string(pattern).find("(?!"));
+    EXPECT_NE(std::strstr(pat.error_message(), "lookahead"), nullptr);
+  }
+}
+
+TEST(Compile, MalformedCompoundLookaheadStillReportsSyntaxError) {
+  CompiledPattern pat(R"((?:\r?\n)+(?!\r?\n)");
+  EXPECT_EQ(pat.status_code(), IREE_STATUS_INVALID_ARGUMENT);
+  EXPECT_EQ(pat.error_position(), 10u);
+  EXPECT_NE(std::strstr(pat.error_message(), "unbalanced"), nullptr);
+
+  std::string nested;
+  for (size_t i = 0; i < 101; ++i) {
+    nested += "(?!";
+  }
+  nested += "a" + std::string(101, ')');
+  CompiledPattern too_deep(nested.c_str());
+  EXPECT_EQ(too_deep.status_code(), IREE_STATUS_INVALID_ARGUMENT);
+  EXPECT_NE(std::strstr(too_deep.error_message(), "nesting"), nullptr);
+}
+
 TEST(Compile, NegativeLookaheadCharClassRejectsAtCompileTime) {
   // Explicit character class in lookahead is not yet supported.
   CompiledPattern pat("a(?![abc])");

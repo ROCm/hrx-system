@@ -30,7 +30,12 @@
 // Negative Lookahead Restrictions:
 //   - Must be at end of alternation branch (not mid-pattern)
 //   - Supports: single literal char, shorthand class (\s, \S, \d, etc.)
-//   - NOT supported: character class (?![abc]), multi-char patterns
+//   - A standalone greedy run (?:E)+(?!E) also compiles when E is a finite
+//     sequence of ASCII literals and bounded repeats with a fixed positive
+//     count of its final byte, ignoring ASCII case. The repeated and asserted
+//     terms, bounds, and flags must agree. No runtime lookahead is emitted.
+//   - Other compound conditions, including classes, are unsupported.
+//   Valid:   (?:\r?\n)+(?!\r?\n) - a maximal run of LF or CRLF
 //   Valid:   \s+(?!\S)     - whitespace not followed by non-whitespace
 //   Valid:   word(?!s)     - "word" not followed by "s"
 //   Invalid: a(?!b)c       - lookahead in middle of pattern

@@ -23,13 +23,10 @@ typedef enum iree_tokenizer_regex_token_type_e {
   IREE_TOKENIZER_UTIL_REGEX_TOKEN_LITERAL,
 
   // Meta-characters.
-  IREE_TOKENIZER_UTIL_REGEX_TOKEN_DOT,       // .
-  IREE_TOKENIZER_UTIL_REGEX_TOKEN_CARET,     // ^
-  IREE_TOKENIZER_UTIL_REGEX_TOKEN_DOLLAR,    // $
-  IREE_TOKENIZER_UTIL_REGEX_TOKEN_PIPE,      // |
-  IREE_TOKENIZER_UTIL_REGEX_TOKEN_STAR,      // *
-  IREE_TOKENIZER_UTIL_REGEX_TOKEN_PLUS,      // +
-  IREE_TOKENIZER_UTIL_REGEX_TOKEN_QUESTION,  // ?
+  IREE_TOKENIZER_UTIL_REGEX_TOKEN_DOT,     // .
+  IREE_TOKENIZER_UTIL_REGEX_TOKEN_CARET,   // ^
+  IREE_TOKENIZER_UTIL_REGEX_TOKEN_DOLLAR,  // $
+  IREE_TOKENIZER_UTIL_REGEX_TOKEN_PIPE,    // |
 
   // Grouping.
   IREE_TOKENIZER_UTIL_REGEX_TOKEN_LPAREN,  // (
@@ -51,7 +48,7 @@ typedef enum iree_tokenizer_regex_token_type_e {
   // Unicode property (\p{L}, \p{N}, etc.).
   IREE_TOKENIZER_UTIL_REGEX_TOKEN_UNICODE_PROP,
 
-  // Quantifier with bounds {n}, {n,}, {n,m}.
+  // Quantifier *, +, ?, {n}, {n,}, or {n,m}.
   IREE_TOKENIZER_UTIL_REGEX_TOKEN_QUANTIFIER,
 
   // End of input.
@@ -84,8 +81,12 @@ typedef struct iree_tokenizer_regex_token_t {
 
     // For TOKEN_QUANTIFIER: min and max bounds.
     struct {
+      // Minimum number of repetitions.
       uint16_t min;
-      uint16_t max;  // UINT16_MAX for unbounded ({n,}).
+      // Maximum number of repetitions, or UINT16_MAX if unbounded.
+      uint16_t max;
+      // True for ordinary greedy syntax, without a lazy or possessive modifier.
+      bool greedy;
     } quantifier;
 
     // For TOKEN_CHAR_CLASS: bitmap + pseudo-byte mask + exact codepoint ranges.

@@ -28,6 +28,8 @@ typedef struct iree_tokenizer_regex_parser_t {
   iree_status_t status;
   bool case_insensitive;  // Inside (?i:...).
   uint32_t depth;         // Nesting depth.
+  // An assertion requiring a compile-time proof before NFA construction.
+  iree_tokenizer_regex_ast_node_t* complex_lookahead;
 } iree_tokenizer_regex_parser_t;
 
 static iree_tokenizer_regex_ast_node_t*
@@ -267,121 +269,62 @@ static iree_tokenizer_regex_ast_node_t* iree_tokenizer_regex_parser_parse_atom(
       return node;
     }
 
-    // Groups.
+    // All parenthesized expressions share the grammar and nesting limit.
     case IREE_TOKENIZER_UTIL_REGEX_TOKEN_LPAREN:
-    case IREE_TOKENIZER_UTIL_REGEX_TOKEN_GROUP_NC: {
-      iree_host_size_t position = tok->position;
-      // Check depth limit before recursing.
-      if (parser->depth >= IREE_TOKENIZER_UTIL_REGEX_MAX_NESTING_DEPTH) {
-        iree_tokenizer_regex_parser_set_error(
-            parser, position,
-            "maximum nesting depth exceeded (100 levels); simplify pattern");
-        return NULL;
-      }
-      iree_tokenizer_regex_parser_advance(parser);
-      ++parser->depth;
-      iree_tokenizer_regex_ast_node_t* inner =
-          iree_tokenizer_regex_parser_parse_alternation(parser);
-      --parser->depth;
-      if (!inner) {
-        return NULL;
-      }
-      if (!iree_tokenizer_regex_parser_match(
-              parser, IREE_TOKENIZER_UTIL_REGEX_TOKEN_RPAREN)) {
-        iree_tokenizer_regex_parser_set_error(parser, position,
-                                              "unbalanced parentheses");
-        return NULL;
-      }
-      // For non-capturing groups, we can just return the inner node.
-      // The group wrapper is only needed if we want to track case-insensitive.
-      iree_tokenizer_regex_ast_node_t* node =
-          iree_tokenizer_regex_parser_node_allocate(
-              parser, IREE_TOKENIZER_UTIL_REGEX_AST_GROUP, position);
-      if (!node) {
-        return NULL;
-      }
-      node->data.group_child = inner;
-      return node;
-    }
-
-    case IREE_TOKENIZER_UTIL_REGEX_TOKEN_GROUP_CASE_I: {
-      iree_host_size_t position = tok->position;
-      // Check depth limit before recursing.
-      if (parser->depth >= IREE_TOKENIZER_UTIL_REGEX_MAX_NESTING_DEPTH) {
-        iree_tokenizer_regex_parser_set_error(
-            parser, position,
-            "maximum nesting depth exceeded (100 levels); simplify pattern");
-        return NULL;
-      }
-      iree_tokenizer_regex_parser_advance(parser);
-      ++parser->depth;
-      bool prev_case_insensitive = parser->case_insensitive;
-      parser->case_insensitive = true;
-      iree_tokenizer_regex_ast_node_t* inner =
-          iree_tokenizer_regex_parser_parse_alternation(parser);
-      parser->case_insensitive = prev_case_insensitive;
-      --parser->depth;
-      if (!inner) {
-        return NULL;
-      }
-      if (!iree_tokenizer_regex_parser_match(
-              parser, IREE_TOKENIZER_UTIL_REGEX_TOKEN_RPAREN)) {
-        iree_tokenizer_regex_parser_set_error(parser, position,
-                                              "unbalanced parentheses");
-        return NULL;
-      }
-      iree_tokenizer_regex_ast_node_t* node =
-          iree_tokenizer_regex_parser_node_allocate(
-              parser, IREE_TOKENIZER_UTIL_REGEX_AST_GROUP, position);
-      if (!node) {
-        return NULL;
-      }
-      node->data.group_child = inner;
-      node->case_insensitive = true;  // Mark the group itself.
-      return node;
-    }
-
+    case IREE_TOKENIZER_UTIL_REGEX_TOKEN_GROUP_NC:
+    case IREE_TOKENIZER_UTIL_REGEX_TOKEN_GROUP_CASE_I:
     case IREE_TOKENIZER_UTIL_REGEX_TOKEN_GROUP_NEG_LA: {
       iree_host_size_t position = tok->position;
-      iree_tokenizer_regex_parser_advance(parser);
-      // Negative lookahead: must be a simple atom (single
-      // char/shorthand/class).
-      const iree_tokenizer_regex_token_t* la_tok =
-          iree_tokenizer_regex_parser_peek(parser);
-      iree_tokenizer_regex_ast_node_t* la_child = NULL;
-
-      switch (la_tok->type) {
-        case IREE_TOKENIZER_UTIL_REGEX_TOKEN_LITERAL:
-        case IREE_TOKENIZER_UTIL_REGEX_TOKEN_CHAR_CLASS:
-        case IREE_TOKENIZER_UTIL_REGEX_TOKEN_SHORTHAND:
-        case IREE_TOKENIZER_UTIL_REGEX_TOKEN_UNICODE_PROP:
-        case IREE_TOKENIZER_UTIL_REGEX_TOKEN_DOT:
-          la_child = iree_tokenizer_regex_parser_parse_atom(parser);
-          break;
-        default:
-          iree_tokenizer_regex_parser_set_error(
-              parser, la_tok->position,
-              "negative lookahead must contain single char/class");
-          return NULL;
+      bool lookahead =
+          tok->type == IREE_TOKENIZER_UTIL_REGEX_TOKEN_GROUP_NEG_LA;
+      if (parser->depth >= IREE_TOKENIZER_UTIL_REGEX_MAX_NESTING_DEPTH) {
+        iree_tokenizer_regex_parser_set_error(
+            parser, position,
+            "maximum nesting depth exceeded (100 levels); simplify pattern");
+        return NULL;
       }
-
-      if (!la_child) {
+      bool outer_case_insensitive = parser->case_insensitive;
+      bool case_insensitive =
+          outer_case_insensitive ||
+          tok->type == IREE_TOKENIZER_UTIL_REGEX_TOKEN_GROUP_CASE_I;
+      iree_tokenizer_regex_parser_advance(parser);
+      ++parser->depth;
+      parser->case_insensitive = case_insensitive;
+      iree_tokenizer_regex_ast_node_t* inner =
+          iree_tokenizer_regex_parser_parse_alternation(parser);
+      parser->case_insensitive = outer_case_insensitive;
+      --parser->depth;
+      if (!inner) {
         return NULL;
       }
       if (!iree_tokenizer_regex_parser_match(
               parser, IREE_TOKENIZER_UTIL_REGEX_TOKEN_RPAREN)) {
         iree_tokenizer_regex_parser_set_error(
-            parser, position, "unbalanced parentheses in lookahead");
+            parser, position,
+            lookahead ? "unbalanced parentheses in lookahead"
+                      : "unbalanced parentheses");
         return NULL;
       }
-
       iree_tokenizer_regex_ast_node_t* node =
           iree_tokenizer_regex_parser_node_allocate(
-              parser, IREE_TOKENIZER_UTIL_REGEX_AST_NEG_LOOKAHEAD, position);
+              parser,
+              lookahead ? IREE_TOKENIZER_UTIL_REGEX_AST_NEG_LOOKAHEAD
+                        : IREE_TOKENIZER_UTIL_REGEX_AST_GROUP,
+              position);
       if (!node) {
         return NULL;
       }
-      node->data.lookahead_child = la_child;
+      node->case_insensitive = case_insensitive;
+      if (lookahead) {
+        node->data.lookahead_child = inner;
+        if (inner->type != IREE_TOKENIZER_UTIL_REGEX_AST_LITERAL &&
+            inner->type != IREE_TOKENIZER_UTIL_REGEX_AST_SHORTHAND &&
+            !parser->complex_lookahead) {
+          parser->complex_lookahead = node;
+        }
+      } else {
+        node->data.group_child = inner;
+      }
       return node;
     }
 
@@ -413,39 +356,7 @@ iree_tokenizer_regex_parser_parse_quantified(
 
   const iree_tokenizer_regex_token_t* tok =
       iree_tokenizer_regex_parser_peek(parser);
-  uint16_t min = 0, max = 0;
-  bool has_quantifier = false;
-
-  switch (tok->type) {
-    case IREE_TOKENIZER_UTIL_REGEX_TOKEN_STAR:
-      min = 0;
-      max = UINT16_MAX;
-      has_quantifier = true;
-      iree_tokenizer_regex_parser_advance(parser);
-      break;
-    case IREE_TOKENIZER_UTIL_REGEX_TOKEN_PLUS:
-      min = 1;
-      max = UINT16_MAX;
-      has_quantifier = true;
-      iree_tokenizer_regex_parser_advance(parser);
-      break;
-    case IREE_TOKENIZER_UTIL_REGEX_TOKEN_QUESTION:
-      min = 0;
-      max = 1;
-      has_quantifier = true;
-      iree_tokenizer_regex_parser_advance(parser);
-      break;
-    case IREE_TOKENIZER_UTIL_REGEX_TOKEN_QUANTIFIER:
-      min = tok->value.quantifier.min;
-      max = tok->value.quantifier.max;
-      has_quantifier = true;
-      iree_tokenizer_regex_parser_advance(parser);
-      break;
-    default:
-      break;
-  }
-
-  if (!has_quantifier) {
+  if (tok->type != IREE_TOKENIZER_UTIL_REGEX_TOKEN_QUANTIFIER) {
     return atom;
   }
 
@@ -478,9 +389,10 @@ iree_tokenizer_regex_parser_parse_quantified(
     return NULL;
   }
   node->data.quantifier.child = atom;
-  node->data.quantifier.min = min;
-  node->data.quantifier.max = max;
-  node->data.quantifier.greedy = true;
+  node->data.quantifier.min = tok->value.quantifier.min;
+  node->data.quantifier.max = tok->value.quantifier.max;
+  node->data.quantifier.greedy = tok->value.quantifier.greedy;
+  iree_tokenizer_regex_parser_advance(parser);
   return node;
 }
 
@@ -632,6 +544,103 @@ iree_tokenizer_regex_parser_parse_alternation(
 }
 
 //===----------------------------------------------------------------------===//
+// Maximal runs
+//===----------------------------------------------------------------------===//
+
+// Groups carry no capture state. Case flags already belong to their leaves.
+static iree_tokenizer_regex_ast_node_t* iree_tokenizer_regex_ungroup(
+    iree_tokenizer_regex_ast_node_t* node) {
+  while (node->type == IREE_TOKENIZER_UTIL_REGEX_AST_GROUP) {
+    node = node->data.group_child;
+  }
+  return node;
+}
+
+// Compare finite literal sequences term by term, starting at the last byte.
+// Every spelling must end at the same positive occurrence count of that
+// marker. Variable-length terms may repeat other bytes, but never the marker.
+// No spelling can then be a prefix of another, even if the caller enables
+// global case folding after parsing.
+static bool iree_tokenizer_regex_same_run_unit(
+    const iree_tokenizer_regex_ast_node_t* unit,
+    const iree_tokenizer_regex_ast_node_t* assertion) {
+  if (unit->type != IREE_TOKENIZER_UTIL_REGEX_AST_CONCAT ||
+      assertion->type != IREE_TOKENIZER_UTIL_REGEX_AST_CONCAT ||
+      unit->data.compound.child_count != assertion->data.compound.child_count) {
+    return false;
+  }
+
+  uint8_t marker = 0;
+  const iree_host_size_t count = unit->data.compound.child_count;
+  for (iree_host_size_t i = count; i > 0; --i) {
+    const iree_tokenizer_regex_ast_node_t* lhs =
+        iree_tokenizer_regex_ungroup(unit->data.compound.children[i - 1]);
+    const iree_tokenizer_regex_ast_node_t* rhs =
+        iree_tokenizer_regex_ungroup(assertion->data.compound.children[i - 1]);
+    uint16_t min = 1, max = 1;
+    if (lhs->type == IREE_TOKENIZER_UTIL_REGEX_AST_QUANTIFIER &&
+        rhs->type == IREE_TOKENIZER_UTIL_REGEX_AST_QUANTIFIER) {
+      min = lhs->data.quantifier.min;
+      max = lhs->data.quantifier.max;
+      if (!lhs->data.quantifier.greedy || !rhs->data.quantifier.greedy ||
+          max == UINT16_MAX || min != rhs->data.quantifier.min ||
+          max != rhs->data.quantifier.max) {
+        return false;
+      }
+      lhs = iree_tokenizer_regex_ungroup(lhs->data.quantifier.child);
+      rhs = iree_tokenizer_regex_ungroup(rhs->data.quantifier.child);
+    }
+    if (lhs->type != IREE_TOKENIZER_UTIL_REGEX_AST_LITERAL ||
+        rhs->type != IREE_TOKENIZER_UTIL_REGEX_AST_LITERAL ||
+        lhs->case_insensitive != rhs->case_insensitive ||
+        lhs->data.literal != rhs->data.literal || lhs->data.literal >= 0x80) {
+      return false;
+    }
+    uint8_t byte = lhs->data.literal;
+    if (byte >= 'A' && byte <= 'Z') {
+      byte += 'a' - 'A';
+    }
+    if (i == count) {
+      if (min == 0 || min != max) {
+        return false;
+      }
+      marker = byte;
+    } else if (min != max && byte == marker) {
+      return false;
+    }
+  }
+  return true;
+}
+
+// A standalone greedy run of a prefix-free unit stops exactly when no next
+// unit matches. For example, (?:\r?\n)+(?!\r?\n) can use the run's DFA,
+// including its pending CR transition. A suffix or competing branch could
+// require backtracking or a branch priority, so only rewrite the entire AST.
+static iree_tokenizer_regex_ast_node_t* iree_tokenizer_regex_maximal_run(
+    iree_tokenizer_regex_ast_node_t* root,
+    const iree_tokenizer_regex_ast_node_t* lookahead) {
+  root = iree_tokenizer_regex_ungroup(root);
+  if (root->type != IREE_TOKENIZER_UTIL_REGEX_AST_CONCAT ||
+      root->data.compound.child_count != 2 ||
+      iree_tokenizer_regex_ungroup(root->data.compound.children[1]) !=
+          lookahead) {
+    return NULL;
+  }
+  iree_tokenizer_regex_ast_node_t* run =
+      iree_tokenizer_regex_ungroup(root->data.compound.children[0]);
+  if (run->type != IREE_TOKENIZER_UTIL_REGEX_AST_QUANTIFIER ||
+      !run->data.quantifier.greedy || !run->data.quantifier.min ||
+      run->data.quantifier.max != UINT16_MAX) {
+    return NULL;
+  }
+  return iree_tokenizer_regex_same_run_unit(
+             iree_tokenizer_regex_ungroup(run->data.quantifier.child),
+             iree_tokenizer_regex_ungroup(lookahead->data.lookahead_child))
+             ? run
+             : NULL;
+}
+
+//===----------------------------------------------------------------------===//
 // Public API
 //===----------------------------------------------------------------------===//
 
@@ -681,6 +690,24 @@ iree_status_t iree_tokenizer_regex_parse(
     }
     return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
                             "unexpected token at position %zu", tok->position);
+  }
+
+  if (parser.complex_lookahead) {
+    ast = iree_tokenizer_regex_maximal_run(ast, parser.complex_lookahead);
+    if (!ast) {
+      iree_host_size_t position = parser.complex_lookahead->source_position;
+      const char* message =
+          "negative lookahead requires a single literal or shorthand, or "
+          "the same literal sequence as a standalone maximal run";
+      if (out_error) {
+        out_error->position = position;
+        out_error->length = 3;
+        out_error->message = message;
+      }
+      return iree_make_status(IREE_STATUS_UNIMPLEMENTED,
+                              "unsupported pattern at position %zu: %s",
+                              position, message);
+    }
   }
 
   *out_ast = ast;

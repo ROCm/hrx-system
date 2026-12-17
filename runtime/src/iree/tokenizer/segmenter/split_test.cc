@@ -271,6 +271,21 @@ TEST(SplitSegmenterTest, MergedWithNextBasic) {
                         /*expect_pending_after_process=*/true);
 }
 
+TEST(SplitSegmenterTest, MergedWithNextMaximalNewlineRuns) {
+  ScopedSplitSegmenter segmenter(
+      R"((?:\r?\n)+(?!\r?\n))",
+      IREE_TOKENIZER_UTIL_REGEX_SPLIT_MERGED_WITH_NEXT);
+  IREE_ASSERT_OK(segmenter.status());
+
+  // A CR split from its LF may extend a run. A bare CR, including at
+  // end-of-input, belongs to the following gap instead.
+  TestWithAllChunkSizes(segmenter.get(), IREE_SVL("a\n\nB\r\n\r\nC\n\rd\r\n\r"),
+                        {"a", "\n\nB", "\r\n\r\nC", "\n\rd", "\r\n\r"},
+                        /*expect_pending_after_process=*/true);
+  TestWithAllChunkSizes(segmenter.get(), IREE_SVL("\r\r\n\n"), {"\r", "\r\n\n"},
+                        /*expect_pending_after_process=*/true);
+}
+
 TEST(SplitSegmenterTest, MergedWithNextAtEnd) {
   ScopedSplitSegmenter segmenter(
       ",", IREE_TOKENIZER_UTIL_REGEX_SPLIT_MERGED_WITH_NEXT);
