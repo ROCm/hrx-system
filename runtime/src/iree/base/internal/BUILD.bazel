@@ -587,6 +587,26 @@ iree_runtime_cc_fuzz(
     ],
 )
 
+iree_runtime_cc_library(
+    name = "unicode_grapheme",
+    srcs = [
+        "unicode_grapheme.c",
+        "unicode_grapheme_tables.h",
+    ],
+    hdrs = ["unicode_grapheme.h"],
+    deps = ["//runtime/src/iree/base:core_headers"],
+)
+
+iree_runtime_cc_test(
+    name = "unicode_grapheme_test",
+    srcs = ["unicode_grapheme_test.cc"],
+    deps = [
+        ":unicode_grapheme",
+        "//runtime/src/iree/testing:gtest",
+        "//runtime/src/iree/testing:gtest_main",
+    ],
+)
+
 iree_runtime_cc_test(
     name = "unicode_test",
     srcs = [
