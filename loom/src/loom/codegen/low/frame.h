@@ -224,8 +224,10 @@ typedef enum loom_low_spill_schedule_policy_e {
   // Compare one alternate order before mutating the IR for that allocation.
   // On initial unspillable bank overflow, accept a spill-free pressure order
   // before recreating any producers. Otherwise preserve the original repair.
-  // On the first predicted memory traffic, compare dependency-ready source
-  // order by spill bytes, breaking ties by the number of planned spills.
+  // On the first predicted memory traffic, try dependency-ready source
+  // order. Prefer avoiding memory spills, then minimizing the larger of
+  // spill traffic and repeated result writes. Break ties by memory bytes
+  // and plan count.
   LOOM_LOW_SPILL_SCHEDULE_COMPARE_TRAFFIC,
 } loom_low_spill_schedule_policy_t;
 

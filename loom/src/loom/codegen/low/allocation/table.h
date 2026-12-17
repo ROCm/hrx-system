@@ -473,6 +473,8 @@ typedef struct loom_low_allocation_table_t {
   iree_host_size_t spill_count;
   // Predicted spill traffic after pricing closed, replayable producers.
   uint64_t spill_traffic_bytes;
+  // Estimated extra result bytes at whole-value reconstruction sites.
+  uint64_t spill_reconstruction_bytes;
   // Number of low.copy ops coalesced into one location.
   iree_host_size_t coalesced_copy_count;
   // Number of low.copy ops that must remain materialized.

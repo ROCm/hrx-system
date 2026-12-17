@@ -212,3 +212,33 @@ low.func.def target<test.low.core>(@target) @retain_original_blockers(%left: reg
 
 // ----
 repair: frames=3 rematerialized_operands=5
+
+// ====
+
+// Both orders run out of registers. Source order prices one store and one
+// reload (8 bytes), but also displaces %factor at five uses (16 extra bytes).
+// The issue order prices 12 bytes and keeps %factor shared. Repairing that
+// order lets both branches of the expression fit without stack traffic.
+// RUN: emit low-allocation-query @preserve_shared_factor strategy=resource-stall spill-free=compare-traffic spill-count
+
+test.target<low_core> @target
+
+low.func.def target<test.low.core>(@target) @preserve_shared_factor(%left: reg<test.spillable.explicit32>, %right: reg<test.spillable.explicit32>) -> (reg<test.spillable.explicit32>) asm {
+  %seed = test.const.issued.i32 5
+  %factor = test.rematerialize.spillable.explicit32 %seed
+  %right_step = test.rematerialize.pair.explicit32.spillable %factor, %right
+  %right_scale = test.rematerialize.pair.explicit32.spillable %factor, %right_step
+  %right_delta = test.rematerialize.pair.explicit32.spillable %right_scale, %right
+  %left_step = test.rematerialize.pair.explicit32.spillable %left, %factor
+  %left_scale = test.rematerialize.pair.explicit32.spillable %factor, %left_step
+  %left_delta = test.rematerialize.pair.explicit32.spillable %left_step, %left
+  %right_correction = test.rematerialize.pair.explicit32.spillable %factor, %right_delta
+  %correction = test.rematerialize.pair.explicit32.spillable %right_correction, %left_delta
+  %base = test.rematerialize.pair.explicit32.spillable %right_scale, %left_scale
+  %result = test.rematerialize.pair.explicit32.spillable %base, %correction
+  return %result
+}
+
+// ----
+spills: 0
+materialized traffic: stores=0 reloads=0
