@@ -446,7 +446,7 @@ tokenizer/
 
   tools/                 Benchmarks and test infrastructure
     comprehensive_benchmark.cc  Google Benchmark suite
-    iree-tokenize-main.cc       Streaming C API driver for reference checks
+    iree-tokenize-main.cc       Streaming and batch C API driver for reference checks
     huggingface_smoketest.py    Correctness tests against HuggingFace
     tiktoken_smoketest.py       Correctness tests against tiktoken
 
@@ -463,7 +463,8 @@ format for zero-copy loading) would be additional subdirectories under
 ## Quick Start
 
 Run an encode and a decode using the small checked-in ByteLevel model.
-The test driver reads one JSON string or token ID array per line.
+The test driver reads one JSON string, pair of strings, or token ID array per
+line.
 
 ```sh
 build_tools/bin/iree-bazel-build --config=asan //runtime/src/iree/tokenizer/tools:iree-tokenize
@@ -538,6 +539,22 @@ Three independent choices affect special tokens.
 
 For example, disabling template insertion still lets `<|endoftext|>` in
 the input match its reserved ID.
+
+To see how a template separates two inputs, request byte spans and type IDs.
+
+```sh
+printf '%s\n' '["world","🌹"]' | "$tokenize" \
+  --tokenizer=runtime/src/iree/tokenizer/testdata/wordpiece_bert_pair_minimal.json \
+  --offsets --type_ids
+```
+
+```json
+{"ids":[101,2088,102,100,102],"offsets":[[0,0],[0,5],[0,0],[0,4],[0,0]],"type_ids":[0,0,0,1,1]}
+```
+
+Positions restart at byte zero for the second sequence. Its unknown token
+(`100`) covers all four bytes of the emoji. The inserted tokens have empty
+spans. Passing `["world",""]` still selects the pair template.
 
 ### Streaming Encode
 
@@ -723,6 +740,41 @@ omitting `--save-tokenizers`. This needs only the standard library and
 the local files (`google-t5_t5-small.json` and `r50k_base.tiktoken` above).
 Both runners accept `input` with `golden_ids` or `decode_ids` with
 `golden_text`. Set `skip_special_tokens` to false to check visible markers.
+
+### Pinned comparisons
+
+Replace `--model` or `--encoding` in the commands above with `--pinned`
+to run the selected BPE, WordPiece, Unigram, and WordLevel pipelines.
+The corpus records repository commits and file paths for the Hugging Face
+models, SHA-256 digests for both formats, and reference package versions.
+The runners check these pins whenever a listed model is used, including
+when reading from a cache. Live mode checks the installed reference version.
+Only tokenizer files are needed.
+
+Use `--pinned --encoding=r50k_base --cross-validate` to check the same
+requests with the ranked vocabulary and GPT-2 JSON. A pinned run requires
+both files to have pins. `--json-output=PATH` records the pins, token counts,
+and both outputs on failure. Mismatch counts are per output field and may
+overlap.
+
+An encode case can include `text_pair`, `golden_offsets`, and
+`golden_type_ids`. In Hugging Face cases `add_special_tokens` controls
+the template and `match_special_tokens` controls literal matching. Setting
+the latter to false suppresses all added tokens in IREE. The Hugging Face
+reference still matches ordinary added tokens such as Qwen's `<think>`.
+The ranked vocabulary cases have no template, so `add_special_tokens`
+also serves as their default matching policy.
+
+Use `--offsets` in live mode to compare source spans on **every** encode.
+Hugging Face character positions are converted to UTF-8 bytes separately
+for each input. Pieces of one character can share a span. Tiktoken splits
+the original bytes and can put a boundary inside a character. The driver
+reports IREE's transformed positions directly and uses `null` for an
+unwritten slot. Length-changing normalization and added tokens can therefore
+fail a source-span comparison even when every ID matches. Offline runs with
+`--offsets` require a saved span for every token.
+
+### Generated inputs
 
 The Hugging Face runner accepts `--fuzz --fuzz-seed=42 --fuzz-limit=48`
 to compare up to 48 generated inputs per generator and model. Use

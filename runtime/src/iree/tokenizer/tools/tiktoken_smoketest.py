@@ -48,7 +48,7 @@ CROSS_VALIDATION_HF_REPOS = {
 }
 
 
-def encoding_file(args, encoding):
+def encoding_file(args, encoding, asset):
     """Reuse the cached ranks or install a complete download atomically."""
     path = args.tokenizer_cache / f"{encoding}.tiktoken"
     if args.mode != "ci" and not path.is_file():
@@ -56,7 +56,10 @@ def encoding_file(args, encoding):
         with tempfile.TemporaryDirectory(dir=path.parent) as directory:
             temporary = Path(directory) / path.name
             urllib.request.urlretrieve(f"{ENCODING_URL}/{path.name}", temporary)
+            smoketest.check_asset(temporary, asset)
             temporary.replace(path)
+    else:
+        smoketest.check_asset(path, asset)
     return path
 
 
@@ -97,21 +100,22 @@ def reference_outputs(encoding, options, inputs):
     return [{"text": reference.decode(ids)} for ids in inputs]
 
 
-def check_encoding(args, config, result):
+def check_encoding(args, corpus, result):
     """Check the reference and, if requested, compare both IREE loaders."""
     encoding = result.model.removeprefix("tiktoken/")
+    if encoding not in CROSS_VALIDATION_HF_REPOS:
+        raise ValueError(f"unsupported ranked vocabulary {encoding}")
     if args.cross_validate:
         result.required *= 2
         repo = CROSS_VALIDATION_HF_REPOS[encoding]
-        if args.mode == "ci":
-            hf_path = smoketest.cached_json(args.tokenizer_cache, repo)
-        else:
-            from huggingface_hub import hf_hub_download
-
-            hf_path = Path(hf_hub_download(repo_id=repo, filename="tokenizer.json"))
-    path = encoding_file(args, encoding)
+        asset = result.asset(corpus, repo, args.pinned)
+        hf_path = smoketest.cached_json(args.tokenizer_cache, repo)
+        if args.mode != "ci" and not hf_path.is_file():
+            hf_path = smoketest.download_json(repo, asset or {})
+        smoketest.check_asset(hf_path, asset)
+    path = encoding_file(args, encoding, result.assets.get(result.model))
     for options, group, inputs in smoketest.batches(
-        config["tests"], ranked=True, offsets=args.offsets
+        corpus["models"][result.model]["tests"], ranked=True, offsets=args.offsets
     ):
         expected = (
             reference_outputs(encoding, options, inputs)
@@ -148,6 +152,10 @@ def main(argv=None):
     corpus = smoketest.load_corpus(parser, args)
     encodings = [args.encoding] if args.encoding else CROSS_VALIDATION_HF_REPOS
     models = [f"tiktoken/{name}" for name in encodings]
+    if args.pinned and not args.encoding:
+        models = [
+            name for name in corpus.get("assets", {}) if name.startswith("tiktoken/")
+        ]
     return smoketest.run(args, corpus, models, check_encoding)
 
 

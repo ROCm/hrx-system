@@ -46,13 +46,15 @@ from pathlib import Path
 import smoketest
 
 
-def tokenizer_file(model, directory):
+def tokenizer_file(model, asset, directory):
     """Retrieve the original JSON or convert a legacy vocabulary in directory."""
-    from huggingface_hub import hf_hub_download
+    if asset:
+        # Converting another vocabulary cannot reproduce a pinned file.
+        return smoketest.download_json(model, asset)
     from huggingface_hub.errors import RemoteEntryNotFoundError
 
     try:
-        return Path(hf_hub_download(repo_id=model, filename="tokenizer.json"))
+        return smoketest.download_json(model, {})
     except RemoteEntryNotFoundError:
         # Older repositories provide vocabulary files instead of tokenizer.json.
         try:
@@ -297,14 +299,17 @@ def generate(name, seed, limit, tokenizer):
             yield form.format(x=x, y=y, l=left, r=right)
 
 
-def check_model(args, config, result):
+def check_model(args, corpus, result):
     """Check saved or generated cases, keeping the exact mismatch for replay."""
     name = result.model
+    config = corpus["models"][name]
+    asset = result.assets.get(name)
     with tempfile.TemporaryDirectory() as directory:
         if args.tokenizer_cache:
             path = smoketest.cached_json(args.tokenizer_cache, name)
         else:
-            path = tokenizer_file(name, directory)
+            path = tokenizer_file(name, asset, directory)
+        smoketest.check_asset(path, asset)
         if args.save_tokenizers:
             args.save_tokenizers.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(path, smoketest.cached_json(args.save_tokenizers, name))
@@ -407,7 +412,7 @@ def main(argv=None):
     corpus = smoketest.load_corpus(parser, args)
     models = [
         name
-        for name in corpus["models"]
+        for name in (corpus.get("assets", {}) if args.pinned else corpus["models"])
         if not name.startswith("tiktoken/")
         and (args.model is None or args.model.lower() in name.lower())
         and (args.update_model is None or args.update_model == name)

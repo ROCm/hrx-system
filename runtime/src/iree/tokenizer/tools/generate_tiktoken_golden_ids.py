@@ -37,6 +37,8 @@ def main():
     )
     args = parser.parse_args()
     corpus = json.loads(smoketest.DEFAULT_CORPUS.read_bytes())
+    if "references" in corpus:
+        smoketest.check_version("tiktoken", corpus["references"]["tiktoken"])
     updated = {}
     for encoding in [args.encoding] if args.encoding else CROSS_VALIDATION_HF_REPOS:
         name = f"tiktoken/{encoding}"

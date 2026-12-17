@@ -5,6 +5,7 @@
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
 import base64
+import hashlib
 import json
 import subprocess
 import sys
@@ -105,11 +106,47 @@ class SmokeTest(unittest.TestCase):
         report = self.directory / "report.json"
         args = self.args + ["--mode=ci", f"--json-output={report}"]
         self.assertEqual(huggingface_smoketest.main(args), 1)
-        (result,) = json.loads(report.read_bytes())["models"]
+        output = json.loads(report.read_bytes())
+        self.assertEqual(output["summary"]["mismatches_by_output"], {"ids": 1})
+        (result,) = output["models"]
         self.assertEqual(result["passed"], 2)
         (failure,) = result["failures"]
         self.assertEqual(failure["actual"], {"ids": [0, 1]})
         self.assertEqual(failure["expected"], {"ids": [2]})
+
+    def test_pinned_file_and_reference(self):
+        self.write_hf_model({"a": 0})
+        path = self.directory / "test.json"
+        data = path.read_bytes()
+        asset = {"revision": "1" * 40, "sha256": hashlib.sha256(data).hexdigest()}
+        case = {"name": "letter", "input": "a", "golden_ids": [0]}
+        self.corpus.write_text(
+            json.dumps(
+                {
+                    "references": {"tokenizers": "1.2.3"},
+                    "assets": {"test": asset},
+                    "models": {
+                        "test": {"tests": [case]},
+                        "unpinned": {"tests": []},
+                    },
+                }
+            )
+        )
+        report = self.directory / "report.json"
+        args = self.args + ["--pinned", f"--json-output={report}"]
+        self.assertEqual(huggingface_smoketest.main(args + ["--mode=ci"]), 0)
+        # Equivalent JSON is still a different asset.
+        path.write_bytes(data + b"\n")
+        self.assertEqual(huggingface_smoketest.main(args + ["--mode=ci"]), 1)
+        path.write_bytes(data)
+        before = self.corpus.read_bytes()
+        with patch.dict(sys.modules, tokenizers=SimpleNamespace(__version__="0.9")):
+            self.assertEqual(huggingface_smoketest.main(args + ["--update-goldens"]), 1)
+        self.assertIn(
+            "expected tokenizers==1.2.3",
+            json.loads(report.read_bytes())["models"][0]["error"],
+        )
+        self.assertEqual(self.corpus.read_bytes(), before)
 
     def test_tiktoken_special_matching_and_record_boundaries(self):
         # Byte ranks equal their byte values. Only the reserved ID can match

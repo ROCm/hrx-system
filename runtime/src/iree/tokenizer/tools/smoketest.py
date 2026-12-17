@@ -7,11 +7,14 @@
 """Process, corpus, and result handling shared by the tokenizer smoke tests."""
 
 import argparse
+import hashlib
+import importlib
 import json
 import re
 import subprocess
 import sys
 import traceback
+from collections import Counter
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
@@ -45,6 +48,11 @@ def argument_parser(description, cache=None):
         choices=("dev", "verify", "ci"),
         default="dev",
         help="Select live comparisons (dev, default), saved goldens (verify) or offline replay (ci)",
+    )
+    parser.add_argument(
+        "--pinned",
+        action="store_true",
+        help="Select only models with pinned files and require every selected comparison",
     )
     parser.add_argument(
         "--update-goldens",
@@ -81,11 +89,16 @@ def load_corpus(parser, args):
 
 
 def save_corpus(corpus, path):
-    # Preserve model and case order. Keep each list of IDs on a single line.
+    # Preserve model and case order. Keep integer arrays and spans compact.
     text = json.dumps(corpus, indent=2, ensure_ascii=False)
     text = re.sub(
         r"\[ *\n *-?\d+(?: *, *\n *-?\d+)* *\n *\]",
         lambda m: "[" + ", ".join(re.findall(r"-?\d+", m[0])) + "]",
+        text,
+    )
+    text = re.sub(
+        r"\[\n *\[\d+, \d+\](?:,\n *\[\d+, \d+\])*\n *\]",
+        lambda m: json.dumps(json.loads(m[0])),
         text,
     )
     path.write_text(text + "\n", encoding="utf-8")
@@ -94,6 +107,39 @@ def save_corpus(corpus, path):
 def cached_json(directory, model):
     """Keep one JSON file per model, including its repository owner if present."""
     return directory / (model.replace("/", "_") + ".json")
+
+
+def download_json(model, asset):
+    """Fetch the original tokenizer file, including files in subdirectories."""
+    from huggingface_hub import hf_hub_download
+
+    return Path(
+        hf_hub_download(
+            repo_id=model,
+            filename=asset.get("filename", "tokenizer.json"),
+            revision=asset.get("revision"),
+        )
+    )
+
+
+def check_asset(path, asset):
+    """Check the actual bytes before loading or installing a pinned file."""
+    if asset is None:
+        return
+    digest = hashlib.sha256()
+    with path.open("rb") as source:
+        for chunk in iter(lambda: source.read(1 << 20), b""):
+            digest.update(chunk)
+    if digest.hexdigest() != asset["sha256"]:
+        raise ValueError(
+            f"{path.name} SHA-256 is {digest.hexdigest()}, expected {asset['sha256']}"
+        )
+
+
+def check_version(package, expected):
+    actual = importlib.import_module(package).__version__
+    if actual != expected:
+        raise ValueError(f"expected {package}=={expected}, found {actual}")
 
 
 @dataclass(frozen=True)
@@ -244,6 +290,10 @@ class ModelResult:
 
     # Corpus key, including the tiktoken/ prefix for ranked vocabularies.
     model: str
+    # Pinned tokenizer files used by this comparison, including a second loader.
+    assets: dict = field(default_factory=dict)
+    # Package and version used for live outputs or recorded goldens, if pinned.
+    reference: str = ""
     # Comparisons requested, including a second loader when cross-validating.
     required: int = 0
     # Completed comparisons identical in every requested column.
@@ -258,6 +308,22 @@ class ModelResult:
     failures: list = field(default_factory=list)
     # A diagnostic if setup or comparison could not finish.
     error: str = ""
+
+    def asset(self, corpus, name, required):
+        pins = corpus.get("assets", {})
+        if name not in pins:
+            if required:
+                raise ValueError(f"no pinned file for {name}")
+            return None
+        asset = pins[name]
+        if not re.fullmatch("[0-9a-f]{64}", asset["sha256"]):
+            raise ValueError(f"{name} requires a SHA-256 digest")
+        if not name.startswith("tiktoken/") and not re.fullmatch(
+            "[0-9a-f]{40}", asset["revision"]
+        ):
+            raise ValueError(f"{name} requires a repository commit")
+        self.assets[name] = asset
+        return asset
 
     def compare(
         self, options, tests, expected, actual, verbose, update=False, source=""
@@ -309,6 +375,8 @@ def run(args, corpus, names, check, *, fuzz=False, save_failures=False):
         try:
             config = corpus["models"][name]
             if config.get("xfail"):
+                if args.pinned:
+                    raise ValueError("a required model is marked xfail")
                 result.skipped = len(config["tests"])
                 print(f"  SKIP (xfail, {result.skipped} corpus cases)")
                 continue
@@ -316,7 +384,13 @@ def run(args, corpus, names, check, *, fuzz=False, save_failures=False):
                 result.required = len(config["tests"])
                 if not result.required:
                     raise ValueError("empty model test list")
-            check(args, config, result)
+            if result.asset(corpus, name, args.pinned):
+                package = "tiktoken" if name.startswith("tiktoken/") else "tokenizers"
+                version = corpus["references"][package]
+                result.reference = f"{package}=={version}"
+                if args.mode == "dev":
+                    check_version(package, version)
+            check(args, corpus, result)
             compared = result.passed + len(result.failures)
             if not compared or compared != result.required:
                 raise ValueError(
@@ -335,6 +409,15 @@ def run(args, corpus, names, check, *, fuzz=False, save_failures=False):
     required = sum(r.required for r in results)
     skipped = sum(r.skipped for r in results)
     errors = sum(bool(r.error) for r in results)
+    # One case can differ in more than one column. In particular an offset
+    # difference should not be mistaken for a different token sequence.
+    mismatches = Counter(
+        key
+        for result in results
+        for failure in result.failures
+        for key, value in failure["expected"].items()
+        if value != failure["actual"][key]
+    )
     if not required and not errors:
         print("No comparisons selected.", file=sys.stderr)
         errors += 1
@@ -353,6 +436,7 @@ def run(args, corpus, names, check, *, fuzz=False, save_failures=False):
             encoded_tokens=sum(r.encoded_tokens for r in results),
             decoded_tokens=sum(r.decoded_tokens for r in results),
             total_failed=failed,
+            mismatches_by_output=mismatches,
             total_skipped=skipped,
             total_errors=errors,
         )
@@ -360,6 +444,8 @@ def run(args, corpus, names, check, *, fuzz=False, save_failures=False):
         args.json_output.write_text(
             json.dumps(report, indent=2) + "\n", encoding="utf-8"
         )
+    if mismatches:
+        print("Mismatched cases by output", dict(mismatches))
     print(
         f"\n{'PASS' if success else 'FAIL'} {passed}/{required} matched, "
         f"{failed} mismatched, {skipped} skipped, {errors} errors"
