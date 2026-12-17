@@ -528,19 +528,8 @@ iree_host_size_t loom_low_lower_context_selected_plan_count(
 loom_low_lower_selected_plan_view_t loom_low_lower_context_selected_plan_view(
     const loom_low_lower_context_t* context, iree_host_size_t index) {
   IREE_ASSERT_LT(index, context->lowering->source_plan.selected_plan_count);
-  const loom_low_lower_selected_plan_t* selected_plan =
-      &context->lowering->source_plan.selected_plans[index];
-  return (loom_low_lower_selected_plan_view_t){
-      .source_op = selected_plan->source_op,
-      .plan = selected_plan->kind == LOOM_LOW_LOWER_SELECTED_PLAN_CALLBACK ||
-                      selected_plan->kind ==
-                          LOOM_LOW_LOWER_SELECTED_PLAN_DESCRIPTOR_MATRIX
-                  ? loom_low_lower_selected_plan_target(selected_plan)
-                  : loom_low_lower_plan_empty(),
-      .elided = iree_any_bit_set(selected_plan->flags,
-                                 LOOM_LOW_LOWER_SELECTED_PLAN_ELIDED |
-                                     LOOM_LOW_LOWER_SELECTED_PLAN_CLAIMED),
-  };
+  return loom_low_lower_selected_plan_view(
+      &context->lowering->source_plan.selected_plans[index]);
 }
 
 iree_arena_allocator_t* loom_low_lower_context_function_arena(

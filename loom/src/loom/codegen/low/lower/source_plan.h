@@ -254,6 +254,26 @@ static inline loom_low_lower_plan_t loom_low_lower_selected_plan_target(
   };
 }
 
+// Projects selected plans for entry resource planning and source reporting.
+static inline loom_low_lower_selected_plan_view_t
+loom_low_lower_selected_plan_view(
+    const loom_low_lower_selected_plan_t* selected_plan) {
+  const loom_low_lower_rule_t* rule =
+      loom_low_lower_selected_plan_rule(selected_plan);
+  return (loom_low_lower_selected_plan_view_t){
+      .source_op = selected_plan->source_op,
+      .plan = selected_plan->kind == LOOM_LOW_LOWER_SELECTED_PLAN_CALLBACK ||
+                      selected_plan->kind ==
+                          LOOM_LOW_LOWER_SELECTED_PLAN_DESCRIPTOR_MATRIX
+                  ? loom_low_lower_selected_plan_target(selected_plan)
+                  : loom_low_lower_plan_empty(),
+      .rule_emit_count = rule ? rule->emit_count : (uint16_t)0,
+      .elided = iree_any_bit_set(selected_plan->flags,
+                                 LOOM_LOW_LOWER_SELECTED_PLAN_ELIDED |
+                                     LOOM_LOW_LOWER_SELECTED_PLAN_CLAIMED),
+  };
+}
+
 // Shared descriptor-matrix plan retained between contract selection and
 // emission.
 typedef struct loom_low_lower_descriptor_matrix_plan_t {

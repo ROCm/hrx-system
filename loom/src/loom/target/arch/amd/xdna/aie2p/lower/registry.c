@@ -8,7 +8,9 @@
 #include "loom/ir/scalar_type.h"
 #include "loom/ops/global/ops.h"
 #include "loom/ops/op_defs.h"
+#include "loom/ops/scalar/ops.h"
 #include "loom/ops/vector/fragment.h"
+#include "loom/ops/vector/ops.h"
 #include "loom/target/arch/amd/xdna/aie/matrix.h"
 #include "loom/target/arch/amd/xdna/aie2p/contracts/core.h"
 #include "loom/target/arch/amd/xdna/aie2p/contracts/core_lower_rules.h"
@@ -24,6 +26,7 @@
 #include "loom/target/arch/amd/xdna/aie2p/lower/transpose.h"
 #include "loom/target/arch/amd/xdna/aie2p/lower/vector_construct.h"
 #include "loom/target/arch/amd/xdna/aie2p/lower/vector_transfer.h"
+#include "loom/target/arch/amd/xdna/aie2p/machine/machine.h"
 #include "loom/target/arch/amd/xdna/aie2p/ops/ops.h"
 #include "loom/target/arch/amd/xdna/aie2p/ops/source_types.h"
 #include "loom/target/arch/amd/xdna/aie2p/vector_carrier.h"
@@ -463,6 +466,99 @@ static iree_status_t loom_aie2p_finalize_module(
   return loom_aie2p_finalize_gather_module(module, module_state, scratch_arena);
 }
 
+// Reassembling lanes keeps independent results live and adds moves. In
+// measured F32 workers, chained products cost about 360 bytes per multiply
+// and 870 per FMA. Reassembling the same products costs about 510 and 980
+// bytes, respectively. A shared factor costs about 480 bytes per multiply
+// and squaring about 440. Each reused FMA input saves about 50 bytes.
+// Scale by rule length for power-of-two scales and F16 conversions.
+static uint32_t loom_aie2p_estimate_software_product_bytes(
+    const loom_module_t* module, const loom_op_t* op, uint16_t step_count,
+    bool fused) {
+  uint32_t bytes_per_four_steps = fused ? 17u : 14u;
+  const loom_value_id_t result =
+      fused ? loom_scalar_fmaf_result(op) : loom_scalar_mulf_result(op);
+  const loom_use_t* use =
+      loom_value_single_use(loom_module_value(module, result));
+  if (use && loom_vector_from_elements_isa(loom_use_user_op(*use))) {
+    if (fused) {
+      const loom_value_id_t a = loom_scalar_fmaf_a(op);
+      const loom_value_id_t b = loom_scalar_fmaf_b(op);
+      const loom_value_id_t c = loom_scalar_fmaf_c(op);
+      bytes_per_four_steps = 17u + (a != b) + (c != a && c != b);
+    } else {
+      const loom_value_id_t lhs = loom_scalar_mulf_lhs(op);
+      const loom_value_id_t rhs = loom_scalar_mulf_rhs(op);
+      if (lhs == rhs) {
+        bytes_per_four_steps = 17u;
+      } else if (loom_value_has_single_use(loom_module_value(module, lhs)) &&
+                 loom_value_has_single_use(loom_module_value(module, rhs))) {
+        bytes_per_four_steps = 20u;
+      } else {
+        bytes_per_four_steps = 18u;
+      }
+    }
+  }
+  return step_count * bytes_per_four_steps / 4u;
+}
+
+// Scalar floating-point products on AIE2P expand into integer programs.
+// Price only the live, selected rules. A loop pays once regardless of its
+// trip count, and a native vector packet pays nothing. Physical admission
+// separately checks the exact size of the complete linked program.
+static iree_status_t loom_aie2p_plan_software_products(
+    void* user_data, loom_low_lower_context_t* context) {
+  (void)user_data;
+  const uint32_t capacity = LOOM_AIE2P_CORE_PROGRAM_MEMORY_SIZE;
+  const uint32_t remark_bytes = capacity / 4;
+  const uint32_t reject_bytes = capacity * 7 / 8;
+  uint64_t multiplies = 0;
+  uint64_t fmas = 0;
+  uint64_t estimated_bytes = 0;
+  const loom_op_t* cost_op = NULL;
+  const loom_module_t* module = loom_low_lower_context_module(context);
+  const iree_host_size_t plan_count =
+      loom_low_lower_context_selected_plan_count(context);
+  for (iree_host_size_t i = 0; i < plan_count; ++i) {
+    const loom_low_lower_selected_plan_view_t selection =
+        loom_low_lower_context_selected_plan_view(context, i);
+    if (selection.elided || !selection.rule_emit_count) {
+      continue;
+    }
+    const bool fused = loom_scalar_fmaf_isa(selection.source_op);
+    if (!fused && !loom_scalar_mulf_isa(selection.source_op)) {
+      continue;
+    }
+    fmas += fused;
+    multiplies += !fused;
+    const uint64_t prior_bytes = estimated_bytes;
+    estimated_bytes += loom_aie2p_estimate_software_product_bytes(
+        module, selection.source_op, selection.rule_emit_count, fused);
+    if ((prior_bytes <= remark_bytes && estimated_bytes > remark_bytes) ||
+        (prior_bytes < reject_bytes && estimated_bytes >= reject_bytes)) {
+      cost_op = selection.source_op;
+    }
+  }
+  if (!cost_op) {
+    return iree_ok_status();
+  }
+  const bool reject = estimated_bytes >= reject_bytes;
+  if (!reject &&
+      !iree_any_bit_set(loom_low_lower_context_diagnostic_flags(context),
+                        LOOM_TARGET_LOW_LEGALITY_DIAGNOSTIC_OPERAND_FORM)) {
+    return iree_ok_status();
+  }
+  const loom_diagnostic_param_t params[] = {
+      loom_param_u64(multiplies),
+      loom_param_u64(fmas),
+      loom_param_u64(estimated_bytes),
+      loom_param_u32(capacity),
+  };
+  return loom_low_lower_emit_error_ref(
+      context, cost_op, reject ? LOOM_ERR_XDNA_067_REF : LOOM_ERR_XDNA_068_REF,
+      params, IREE_ARRAYSIZE(params));
+}
+
 static const uint16_t kAie2pVectorPacketBitCounts[] = {128u, 256u, 512u};
 static const uint16_t kAie2pVectorPacketLaneCounts[] = {128u, 64u, 32u, 16u,
                                                         8u};
@@ -546,6 +642,7 @@ static const loom_low_lower_policy_t kAie2pCoreLowLowerPolicy = {
     .map_argument = {.fn = loom_aie2p_map_argument, .user_data = NULL},
     .emit_preamble = {.fn = loom_aie2p_emit_fifo_state_preamble,
                       .user_data = NULL},
+    .entry_setup = {.plan = loom_aie2p_plan_software_products},
     .contract = LOOM_AIE2P_CORE_CONTRACT,
     .query_op_contract =
         {

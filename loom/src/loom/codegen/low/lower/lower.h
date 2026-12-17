@@ -588,7 +588,10 @@ typedef struct loom_low_lower_selected_plan_view_t {
   // All other selections return an empty plan; their payloads belong to core
   // lowering and cannot be interpreted as target plan IDs or data.
   loom_low_lower_plan_t plan;
-  // True when demand analysis proved the source op has no required low storage.
+  // Static emission steps in the selected table rule, or zero for other
+  // selections. One step may materialize additional operands during emission.
+  uint16_t rule_emit_count;
+  // True when demand removed the op or another selection claimed it.
   bool elided;
 } loom_low_lower_selected_plan_view_t;
 

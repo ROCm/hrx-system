@@ -1027,6 +1027,44 @@ ERR_XDNA_066 = ErrorDef(
     fix_hint="Reduce overlapping transfers or allow more columns for shim traffic.",
 )
 
+_SOFTWARE_PRODUCT_COST = (
+    "AIE2P software floating-point products in this function "
+    "({multiplies} multiplies, {fmas} FMAs) use an estimated "
+    "{estimated_bytes} of {capacity} tile program bytes"
+)
+_SOFTWARE_PRODUCT_PARAMS = (
+    ErrorParam("multiplies", ParamKind.U64),
+    ErrorParam("fmas", ParamKind.U64),
+    ErrorParam("estimated_bytes", ParamKind.U64),
+    ErrorParam("capacity", ParamKind.U32),
+)
+_SOFTWARE_PRODUCT_HINT = (
+    "For native vector.fmaf<nnan|ninf|nsz|afn>, both factors must be "
+    "provably BF16-exact (e.g. vector.extf from BF16) and all four "
+    "permissions must be valid. Use a zero addend for multiplication. "
+    "For full precision, reuse the scalar operation in a loop without unrolling."
+)
+
+ERR_XDNA_067 = ErrorDef(
+    domain=ErrorDomain.XDNA,
+    code=67,
+    severity=Severity.ERROR,
+    summary="Software floating-point products approach AIE2P tile program capacity.",
+    message=_SOFTWARE_PRODUCT_COST + ", reaching the 87.5% limit for software products",
+    params=_SOFTWARE_PRODUCT_PARAMS,
+    fix_hint=_SOFTWARE_PRODUCT_HINT,
+)
+
+ERR_XDNA_068 = ErrorDef(
+    domain=ErrorDomain.XDNA,
+    code=68,
+    severity=Severity.REMARK,
+    summary="Software floating-point products account for substantial AIE2P code.",
+    message=_SOFTWARE_PRODUCT_COST,
+    params=_SOFTWARE_PRODUCT_PARAMS,
+    fix_hint=_SOFTWARE_PRODUCT_HINT,
+)
+
 ALL_XDNA_ERRORS = (
     ERR_XDNA_001,
     ERR_XDNA_005,
@@ -1086,4 +1124,6 @@ ALL_XDNA_ERRORS = (
     ERR_XDNA_064,
     ERR_XDNA_065,
     ERR_XDNA_066,
+    ERR_XDNA_067,
+    ERR_XDNA_068,
 )
