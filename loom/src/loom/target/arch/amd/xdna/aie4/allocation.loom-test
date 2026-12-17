@@ -1,0 +1,22 @@
+// Three X registers remain. Both register-only orders overflow when they
+// start scaling %x before %mask retires %y. Once the bank allows spills,
+// pricing source order must still be able to eliminate the traffic.
+// RUN: emit low-allocation-query @price_deferred_spills strategy=resource-stall spill-free=compare-traffic repair-counts spill-count
+
+aie4.target<core> @core
+
+low.func.def target<amd.xdna.aie4.core>(@core) @price_deferred_spills(%held: reg<aie4.x x13>, %x: reg<aie4.x>, %y: reg<aie4.x>) -> (reg<aie4.x x13>, reg<aie4.x>) asm {
+  %delta = vsub.32.x %x, %y
+  %mask = vband.x %y, %x
+  %bias = vadd.32.x %x, %mask
+  %twice = vadd.32.x %x, %x
+  %scaled = vadd.32.x %twice, %twice
+  %masked = vband.x %delta, %scaled
+  %result = vadd.32.x %bias, %masked
+  return %held, %result
+}
+
+// ----
+repair: frames=4 rematerialized_operands=0
+spills: 0
+materialized traffic: stores=0 reloads=0

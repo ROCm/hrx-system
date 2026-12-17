@@ -396,6 +396,7 @@ loom_check_test_suite(
     name = "lower_test",
     srcs = [
         "address.loom-test",
+        "allocation.loom-test",
         "floating.loom-test",
         "integer.loom-test",
         "integer_shifts.loom-test",

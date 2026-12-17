@@ -1165,7 +1165,11 @@ static iree_status_t loom_low_emission_frame_build_spill_free_impl(
     const bool compare_traffic =
         schedule_policy == LOOM_LOW_SPILL_SCHEDULE_COMPARE_TRAFFIC &&
         frame.allocation.error_count == 0 &&
-        frame.allocation.spill_traffic_bytes != 0;
+        frame.allocation.spill_traffic_bytes != 0 &&
+        frame_options->schedule_strategy !=
+            LOOM_LOW_SCHEDULE_STRATEGY_SOURCE_PRIORITY &&
+        !iree_any_bit_set(frame_options->schedule_flags,
+                          LOOM_LOW_SCHEDULE_FLAG_PREFER_SOURCE_ORDER);
     // Above budget, pressure is the next order after rematerialization.
     // Try it while producers are still shared. Private setups and conflicts
     // within budget have other repairs ahead of this order.
@@ -1177,11 +1181,11 @@ static iree_status_t loom_low_emission_frame_build_spill_free_impl(
         frame.allocation.failure.peak_live_units >
             frame.allocation.failure.budget_units &&
         rematerialization.per_user_values.bit_count == 0;
-    // A replay-only repair can expose stack traffic on a later allocation.
-    // Leave its single comparison available until there is traffic to price.
+    // Register-first banks can fail several allocations before spilling is
+    // enabled. Neither those failures nor a replay-only plan price memory
+    // traffic. Keep the single comparison available across both repairs.
     if (schedule_policy != LOOM_LOW_SPILL_SCHEDULE_COMPARE_TRAFFIC ||
-        compare_traffic || frame.allocation.error_count != 0 ||
-        frame.schedule.error_count != 0) {
+        compare_traffic) {
       schedule_policy = LOOM_LOW_SPILL_SCHEDULE_NONE;
     }
     if (source_order_blocks.words != NULL || compare_traffic ||
