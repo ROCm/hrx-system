@@ -1129,7 +1129,12 @@ iree_status_t loom_vector_packet_legalize_load(
       loom_vector_slice_static_offsets(slice).count == 1) {
     const uint64_t offset =
         loom_vector_slice_static_offsets(slice).i64_array[0];
-    if (!plan || offset % plan->lane_counts[0] == 0) {
+    const uint64_t length = loom_type_dim_static_size_at(
+        loom_module_value_type(context->module,
+                               loom_vector_slice_result(slice)),
+        0);
+    if (!plan || (offset % plan->lane_counts[0] == 0 &&
+                  length % plan->lane_counts[0] == 0)) {
       IREE_RETURN_IF_ERROR(loom_vector_memory_project_load(
           context->rewriter, op, slice, out_rewritten));
       if (*out_rewritten) {

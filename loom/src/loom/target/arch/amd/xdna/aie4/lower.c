@@ -30,6 +30,7 @@
 #include "loom/target/registers.h"
 #include "loom/transforms/math/legalize.h"
 #include "loom/transforms/scalar/multiply_add.h"
+#include "loom/transforms/vector/packet_window.h"
 #include "loom/transforms/vector/target_legalization.h"
 
 // Controlled VADD takes one accumulator half and one vector. Its signed
@@ -656,6 +657,8 @@ static const loom_target_legalizer_rule_t kCoreRules[] = {
      .root_kind = LOOM_OP_SCALAR_MULI,
      .first_operand_element_types = LOOM_SCALAR_TYPE_SET_INTEGER_PAYLOAD_LE32,
      .legalize = loom_scalar_fuse_multiply_add},
+    {.root_kind = LOOM_OP_VECTOR_SLICE,
+     .legalize = loom_vector_legalize_indexed_slice},
     {.root_kind = LOOM_OP_VECTOR_LOAD,
      .legalize = loom_aie_legalize_vector_memory},
     {.flags = LOOM_TARGET_LEGALIZER_ENTRY_FLAG_REWRITE_LEGAL,

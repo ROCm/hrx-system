@@ -590,3 +590,46 @@ low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @broadcast_t
   %last = vextbcst.64 %wide, 7
   return %byte, %half, %word, %float, %last
 }
+
+// ====
+// RUN: pass target=amd.xdna.aie4:core target-legalize{mode=eager},canonicalize,dce
+
+// Only half the first input fits beside its neighbor in an indexed
+// pair. The final selection ends exactly at the short input's last lane.
+func.def @short_window(%left: vector<32xi32>, %right: vector<8xi32>) -> (vector<21xi32>) {
+  %source = vector.concat<0> %left, %right : vector<32xi32>, vector<8xi32> -> vector<40xi32>
+  %window = vector.slice %source[19] : vector<40xi32> -> vector<21xi32>
+  func.return %window : vector<21xi32>
+}
+
+// ----
+func.def @short_window(%left: vector<32xi32>, %right: vector<8xi32>) -> (vector<21xi32>) {
+  %5 = vector.slice %left[16] : vector<32xi32> -> vector<16xi32>
+  %6 = vector.concat<0> %5, %right : vector<16xi32>, vector<8xi32> -> vector<24xi32>
+  %7 = vector.slice %6[3] : vector<24xi32> -> vector<16xi32>
+  %8 = vector.slice %right[3] : vector<8xi32> -> vector<5xi32>
+  %window = vector.concat<0> %7, %8 : vector<16xi32>, vector<5xi32> -> vector<21xi32>
+  func.return %window : vector<21xi32>
+}
+
+// ====
+// RUN: pass target=amd.xdna.aie4:core canonicalize,target-legalize{mode=eager},canonicalize,dce
+
+// The aligned register already covers the short suffix. Cutting the
+// memory transfer to 31 words would require several smaller reads.
+func.def @short_packet(%storage: buffer) -> (vector<31xi32>) {
+  %base = index.constant 0 : offset
+  %words = buffer.view %storage[%base] : buffer -> view<128xi32>
+  %block = vector.load %words[0] : view<128xi32> -> vector<128xi32>
+  %window = vector.slice %block[32] : vector<128xi32> -> vector<31xi32>
+  func.return %window : vector<31xi32>
+}
+
+// ----
+func.def @short_packet(%storage: buffer) -> (vector<31xi32>) {
+  %base = index.constant 0 : offset
+  %words = buffer.view %storage[%base] : buffer -> view<128xi32>
+  %7 = vector.load %words[32] : view<128xi32> -> vector<32xi32>
+  %window = vector.slice %7[0] : vector<32xi32> -> vector<31xi32>
+  func.return %window : vector<31xi32>
+}

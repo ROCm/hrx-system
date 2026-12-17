@@ -19,6 +19,7 @@
 #include "loom/ops/view/ops.h"
 #include "loom/transforms/vector/index_bounds.h"
 #include "loom/transforms/vector/packet_materialization.h"
+#include "loom/transforms/vector/packet_window.h"
 #include "loom/util/fact_vector_partition.h"
 
 // Bounds static structural expansion. Broadcast planning counts every new

@@ -487,14 +487,13 @@ static iree_status_t loom_vector_canonicalize_load_projection(
     return iree_ok_status();
   }
   if (loom_vector_slice_isa(op)) {
-    // Keep the original packets available when cropping within a row could
-    // weaken the alignment of a power-of-two transfer that fits the result.
+    // Before transfer selection, narrow only to an aligned power-of-two
+    // width. Cutting a packet short can require several smaller transfers.
     const uint8_t axis = loom_type_rank(result_type) - 1u;
     const uint64_t offset =
         loom_vector_slice_static_offsets(op).i64_array[axis];
     const uint64_t width = loom_type_dim_static_size_at(result_type, axis);
-    if (offset && iree_math_count_trailing_zeros_u64(offset) <
-                      iree_math_floor_log2_u64(width)) {
+    if (!iree_math_is_power_of_two_i64(width) || (offset & (width - 1u))) {
       return iree_ok_status();
     }
   }
