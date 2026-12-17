@@ -22,8 +22,8 @@ extern "C" {
 //===----------------------------------------------------------------------===//
 
 // Native resource usage shared by cold qualification and actual allocation.
-// Transfer targets use device addresses for timestamp delivery and word
-// patches.
+// Transfer targets use device addresses for timestamp delivery, strided fills,
+// and unaligned fill and update edges.
 VkBufferUsageFlags iree_hal_vulkan_buffer_usage_from_hal(
     iree_hal_vulkan_features_t enabled_features,
     iree_hal_buffer_usage_t hal_usage);

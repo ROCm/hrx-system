@@ -256,8 +256,18 @@ void iree_hal_vulkan_physical_device_snapshot_deinitialize(
 bool iree_hal_vulkan_physical_device_has_compute_queue(
     const iree_hal_vulkan_physical_device_snapshot_t* snapshot);
 
-// Returns true if |snapshot| satisfies the current Vulkan HAL baseline.
-bool iree_hal_vulkan_physical_device_supports_baseline(
+// Maps the required HAL bits to the Vulkan feature structs and members used
+// for physical-device selection, VkDevice creation, and external wrapping.
+#define IREE_HAL_VULKAN_BASELINE_FEATURES(ROW)                 \
+  ROW(12, timelineSemaphore, TIMELINE_SEMAPHORES)              \
+  ROW(12, scalarBlockLayout, SCALAR_BLOCK_LAYOUT)              \
+  ROW(12, bufferDeviceAddress, BUFFER_DEVICE_ADDRESSES)        \
+  ROW(12, storageBuffer8BitAccess, STORAGE_BUFFER_8BIT_ACCESS) \
+  ROW(13, synchronization2, SYNCHRONIZATION2)                  \
+  ROW(13, computeFullSubgroups, COMPUTE_FULL_SUBGROUPS)
+
+// Returns the static name of the first missing HAL requirement, or NULL.
+const char* iree_hal_vulkan_physical_device_missing_requirement(
     const iree_hal_vulkan_physical_device_snapshot_t* snapshot);
 
 // Returns true if |snapshot| reports all |extension_bits|.

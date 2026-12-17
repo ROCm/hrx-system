@@ -101,6 +101,8 @@ static const loomc_spirv_iree_hal_feature_row_t
         LOOMC_SPIRV_IREE_HAL_GENERAL_FEATURE_ROW(
             IREE_HAL_VULKAN_FEATURE_ENABLE_SHADER_INT16, INT16, "shader_int16"),
         LOOMC_SPIRV_IREE_HAL_GENERAL_FEATURE_ROW(
+            IREE_HAL_VULKAN_FEATURE_ENABLE_SHADER_INT64, INT64, "shader_int64"),
+        LOOMC_SPIRV_IREE_HAL_GENERAL_FEATURE_ROW(
             IREE_HAL_VULKAN_FEATURE_ENABLE_SHADER_INTEGER_DOT_PRODUCT,
             INTEGER_DOT_PRODUCT, "shader_integer_dot_product"),
         LOOMC_SPIRV_IREE_HAL_GENERAL_FEATURE_ROW(
@@ -676,13 +678,6 @@ static loomc_status_t loomc_spirv_iree_hal_query_facts(
         result, "IREE HAL SPIR-V profile requires buffer_device_address");
   }
 
-  const bool shader_int64 = loomc_spirv_iree_hal_vulkan_feature_enabled(
-      &vulkan_spec, IREE_HAL_VULKAN_FEATURE_ENABLE_SHADER_INT64);
-  if (!shader_int64) {
-    return loomc_spirv_iree_hal_fail_cstring(
-        result, "IREE HAL SPIR-V profile requires shader_int64");
-  }
-
   const loomc_string_view_t api_provenance =
       loomc_make_cstring_view("iree-hal:vulkan.device.api_version");
   loomc_spirv_iree_hal_set_bool_feature(
@@ -724,9 +719,6 @@ static loomc_status_t loomc_spirv_iree_hal_query_facts(
       out_facts, buffer_device_address,
       LOOMC_SPIRV_FEATURE_PHYSICAL_STORAGE_BUFFER,
       loomc_make_cstring_view("iree-hal:vulkan.feature.buffer_device_address"));
-  loomc_spirv_iree_hal_set_bool_feature(
-      out_facts, shader_int64, LOOMC_SPIRV_FEATURE_INT64,
-      loomc_make_cstring_view("iree-hal:vulkan.feature.shader_int64"));
 
   loomc_spirv_iree_hal_set_limit_fact(
       out_facts, LOOMC_SPIRV_LIMIT_DEFAULT_SUBGROUP_SIZE,
@@ -1028,7 +1020,7 @@ loomc_status_t loomc_target_select_spirv_iree_hal(
           /*.structure_size=*/sizeof(profile_options),
           /*.next=*/NULL,
           /*.identifier=*/options->identifier,
-          /*.preset=*/LOOMC_SPIRV_PROFILE_PRESET_VULKAN_1_3_BDA,
+          /*.preset=*/LOOMC_SPIRV_PROFILE_PRESET_NONE,
           /*.feature_facts=*/facts.feature_facts + 1,
           /*.feature_fact_count=*/LOOMC_SPIRV_FEATURE_COUNT - 1,
           /*.limit_facts=*/facts.limit_facts + 1,

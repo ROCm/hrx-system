@@ -40,6 +40,8 @@ static loom_spirv_feature_bits_t loom_spirv_module_builder_base_feature_bits(
   // demand-driven through their descriptors so unrelated modules do not declare
   // unused capabilities and extensions.
   const loom_spirv_feature_bits_t demand_driven_feature_bits =
+      LOOM_SPIRV_FEATURE_STORAGE_BUFFER_8BIT_ACCESS |
+      LOOM_SPIRV_FEATURE_STORAGE_BUFFER_16BIT_ACCESS |
       LOOM_SPIRV_FEATURE_GROUP_NON_UNIFORM |
       LOOM_SPIRV_FEATURE_VULKAN_MEMORY_MODEL_DEVICE_SCOPE |
       LOOM_SPIRV_FEATURE_STORAGE_BUFFER_INT64_ATOMICS |

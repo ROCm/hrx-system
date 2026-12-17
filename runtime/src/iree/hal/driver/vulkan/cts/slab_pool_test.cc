@@ -388,6 +388,37 @@ TEST_P(VulkanSlabPoolTest, NativeAllocationDoesNotBlockCachedWorkOrRetirement) {
   native.WaitEmpty();
 }
 
+TEST_P(VulkanSlabPoolTest, QueuedAllocationFitsAThreeBytePoolBlock) {
+  Ref<iree_hal_pool_t> source;
+  IREE_ASSERT_OK(CreateSource(Scope(), source.out()));
+  const iree_hal_fixed_block_pool_options_t options = {
+      .block_size = 3,
+      .blocks_per_slab = 1,
+      .frontier_capacity = 2,
+  };
+  Ref<iree_hal_pool_t> pool;
+  IREE_ASSERT_OK(CreateFiniteBlockPool(source, options, iree_allocator_system(),
+                                       pool.out()));
+  const auto request = iree_hal_make_pool_reservation_request(3, 0);
+  SemaphoreList allocated(device_, {0}, {1});
+  Ref<iree_hal_buffer_t> buffer;
+  IREE_ASSERT_OK(iree_hal_queue_alloca(queues_[0], {}, allocated, pool, 1,
+                                       &request, buffer.out()));
+  EXPECT_EQ(iree_hal_buffer_allocation_size(buffer), 3u);
+  constexpr uint8_t pattern = 0xB3;
+  SemaphoreList filled(device_, {0}, {1});
+  IREE_ASSERT_OK(iree_hal_queue_fill_linear(queues_[0], allocated, filled,
+                                            buffer, 0, 3, &pattern, 1, nullptr,
+                                            IREE_HAL_FILL_FLAG_NONE));
+  Wait(filled);
+  EXPECT_EQ(ReadBufferBytes(buffer, 0, 3), std::vector<uint8_t>(3, pattern));
+  SemaphoreList returned(device_, {0}, {1});
+  auto* raw_buffer = buffer.get();
+  IREE_ASSERT_OK(
+      iree_hal_queue_dealloca(queues_[0], filled, returned, 1, &raw_buffer));
+  Wait(returned);
+}
+
 TEST_P(VulkanSlabPoolTest, PendingAllocationDoesNotBlockIndependentTransfer) {
   Ref<iree_hal_pool_t> source;
   IREE_ASSERT_OK(CreateSource(Scope(), source.out()));

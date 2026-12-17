@@ -4,6 +4,7 @@
 // See https://llvm.org/LICENSE.txt for license information.
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
+#include <algorithm>
 #include <cstdint>
 #include <vector>
 
@@ -73,9 +74,8 @@ TEST_P(VulkanTransferSubmissionTest, DeferredUploadsOverlapCallerRecording) {
 }
 
 TEST_P(VulkanTransferSubmissionTest, ReboundFillsShareRowEdgeWords) {
-  // A dense pair of rows shares a word. The gap after each slice keeps the
-  // fill rectangular. Exercise both many short rows and a second pass of the
-  // shader's X loop, with the binding starting on either half of a word.
+  // Dense rows form long contiguous runs separated by two-byte gaps. Each
+  // run takes multiple passes of the shader's X loop on either half of a word.
   for (uint32_t width : {2u, 65538u}) {
     SCOPED_TRACE(width);
     const uint32_t rows = width == 2 ? 65537 : 3;
@@ -112,6 +112,62 @@ TEST_P(VulkanTransferSubmissionTest, ReboundFillsShareRowEdgeWords) {
       }
       EXPECT_EQ(ReadBufferBytes(target, 0, expected.size()), expected);
     }
+  }
+}
+
+TEST_P(VulkanTransferSubmissionTest, ReboundTransfersOwnOnlyTheirBytes) {
+  // Enough strided rows to split the grid. Without a barrier, a native copy
+  // reads a neighbor of the first fill byte and writes a neighbor of the last.
+  // An inline update starts at the next byte. All three transfers are disjoint.
+  constexpr uint32_t kRows = 65;
+  constexpr uint32_t kSlices = 127;
+  constexpr uint32_t kLast = 4 * (kRows * kSlices - 1);
+  constexpr uint8_t kPattern = 0x79;
+  const auto update = MakeDeterministicBytes(9);
+  const iree_device_size_t length = kLast + 2 + update.size();
+  const iree_hal_fill_region_t region = {
+      .row_length = 1,
+      .row_count = kRows,
+      .slice_count = kSlices,
+      .target_strides = {.row_stride = 4, .slice_stride = 4 * kRows},
+  };
+  Ref<iree_hal_command_buffer_t> commands;
+  IREE_ASSERT_OK(CreateCommandBuffer(
+      IREE_HAL_COMMAND_BUFFER_MODE_DEFAULT,
+      IREE_HAL_COMMAND_CATEGORY_TRANSFER | IREE_HAL_COMMAND_CATEGORY_DISPATCH,
+      /*binding_capacity=*/1, commands.out()));
+  IREE_ASSERT_OK(iree_hal_command_buffer_begin(commands));
+  IREE_ASSERT_OK(iree_hal_command_buffer_fill_buffer(
+      commands, iree_hal_make_indirect_buffer_ref(0, 0, kLast + 1), &kPattern,
+      sizeof(kPattern), &region, IREE_HAL_FILL_FLAG_NONE));
+  IREE_ASSERT_OK(iree_hal_command_buffer_copy_buffer_linear(
+      commands, iree_hal_make_indirect_buffer_ref(0, 1, 1),
+      iree_hal_make_indirect_buffer_ref(0, kLast + 1, 1),
+      IREE_HAL_COPY_FLAG_NONE));
+  IREE_ASSERT_OK(iree_hal_command_buffer_update_buffer_linear(
+      commands, update.data(), 0,
+      iree_hal_make_indirect_buffer_ref(0, kLast + 2, update.size()),
+      IREE_HAL_UPDATE_FLAG_NONE));
+  IREE_ASSERT_OK(iree_hal_command_buffer_end(commands));
+
+  for (uint32_t origin = 0; origin < 4; ++origin) {
+    SCOPED_TRACE(origin);
+    auto expected = MakeDeterministicBytes(length + 4);
+    Ref<iree_hal_buffer_t> target;
+    IREE_ASSERT_OK(CreateDeviceBufferWithData(expected.data(), expected.size(),
+                                              target.out()));
+    Ref<iree_hal_buffer_t> view;
+    IREE_ASSERT_OK(iree_hal_buffer_subspan(
+        target, origin, length, iree_allocator_system(), view.out()));
+    const iree_hal_buffer_binding_t binding = {view, 0, length};
+    IREE_ASSERT_OK(SubmitCommandBufferAndWait(commands, {1, &binding}));
+    for (uint32_t i = 0; i <= kLast; i += 4) {
+      expected[origin + i] = kPattern;
+    }
+    expected[origin + kLast + 1] = expected[origin + 1];
+    std::copy(update.begin(), update.end(),
+              expected.begin() + origin + kLast + 2);
+    EXPECT_EQ(ReadBufferBytes(target, 0, expected.size()), expected);
   }
 }
 

@@ -158,13 +158,9 @@ func.def target(@target) @integer_boolean_matrix(%flag: i1, %i8_input: i8, %i16_
                OpCapability PhysicalStorageBufferAddresses
                OpCapability Int8
                OpCapability Int16
-               OpCapability StorageBuffer8BitAccess
-               OpCapability StorageBuffer16BitAccess
                OpCapability Int64
                OpExtension "SPV_KHR_vulkan_memory_model"
                OpExtension "SPV_KHR_physical_storage_buffer"
-               OpExtension "SPV_KHR_8bit_storage"
-               OpExtension "SPV_KHR_16bit_storage"
                OpMemoryModel PhysicalStorageBuffer64 Vulkan
                OpEntryPoint GLCompute %integer_boolean_matrix "integer_boolean_matrix"
                OpExecutionMode %integer_boolean_matrix LocalSize 1 1 1

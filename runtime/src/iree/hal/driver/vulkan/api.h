@@ -96,7 +96,7 @@ typedef enum iree_hal_vulkan_general_feature_bits_e {
   // Requests sparse residency with aliased sparse buffer mappings.
   IREE_HAL_VULKAN_FEATURE_ENABLE_SPARSE_RESIDENCY_ALIASED =
       IREE_HAL_VULKAN_FEATURE_ENABLE_SPARSE_BINDING | (1u << 5),
-  // Requests buffer device address support for pointer-first executables.
+  // Reports bufferDeviceAddress enabled on a logical device.
   IREE_HAL_VULKAN_FEATURE_ENABLE_BUFFER_DEVICE_ADDRESSES = 1u << 6,
   // Reports timeline semaphore support enabled on a logical device.
   IREE_HAL_VULKAN_FEATURE_ENABLE_TIMELINE_SEMAPHORES = 1u << 7,
@@ -108,7 +108,7 @@ typedef enum iree_hal_vulkan_general_feature_bits_e {
   IREE_HAL_VULKAN_FEATURE_ENABLE_SUBGROUP_SIZE_CONTROL = 1u << 10,
   // Requests and reports KHR cooperative matrix support.
   IREE_HAL_VULKAN_FEATURE_ENABLE_COOPERATIVE_MATRIX = 1u << 11,
-  // Requests and reports storageBuffer8BitAccess support.
+  // Reports storageBuffer8BitAccess enabled on a logical device.
   IREE_HAL_VULKAN_FEATURE_ENABLE_STORAGE_BUFFER_8BIT_ACCESS = 1u << 12,
   // Requests and reports shaderFloat16 support.
   IREE_HAL_VULKAN_FEATURE_ENABLE_SHADER_FLOAT16 = 1u << 13,
@@ -161,11 +161,12 @@ typedef enum iree_hal_vulkan_general_feature_bits_e {
 typedef uint64_t iree_hal_vulkan_general_features_t;
 
 // Required enabled logical-device feature set for the Vulkan HAL baseline.
-#define IREE_HAL_VULKAN_FEATURE_REQUIRED_BASELINE           \
-  (IREE_HAL_VULKAN_FEATURE_ENABLE_TIMELINE_SEMAPHORES |     \
-   IREE_HAL_VULKAN_FEATURE_ENABLE_SYNCHRONIZATION2 |        \
-   IREE_HAL_VULKAN_FEATURE_ENABLE_SCALAR_BLOCK_LAYOUT |     \
-   IREE_HAL_VULKAN_FEATURE_ENABLE_BUFFER_DEVICE_ADDRESSES | \
+#define IREE_HAL_VULKAN_FEATURE_REQUIRED_BASELINE              \
+  (IREE_HAL_VULKAN_FEATURE_ENABLE_TIMELINE_SEMAPHORES |        \
+   IREE_HAL_VULKAN_FEATURE_ENABLE_SYNCHRONIZATION2 |           \
+   IREE_HAL_VULKAN_FEATURE_ENABLE_SCALAR_BLOCK_LAYOUT |        \
+   IREE_HAL_VULKAN_FEATURE_ENABLE_BUFFER_DEVICE_ADDRESSES |    \
+   IREE_HAL_VULKAN_FEATURE_ENABLE_STORAGE_BUFFER_8BIT_ACCESS | \
    IREE_HAL_VULKAN_FEATURE_ENABLE_COMPUTE_FULL_SUBGROUPS)
 
 // Recognized feature bits accepted by public Vulkan HAL APIs.
@@ -173,11 +174,9 @@ typedef uint64_t iree_hal_vulkan_general_features_t;
   (IREE_HAL_VULKAN_FEATURE_ENABLE_ROBUST_BUFFER_ACCESS |                         \
    IREE_HAL_VULKAN_FEATURE_ENABLE_SPARSE_BINDING |                               \
    IREE_HAL_VULKAN_FEATURE_ENABLE_SPARSE_RESIDENCY_ALIASED |                     \
-   IREE_HAL_VULKAN_FEATURE_ENABLE_BUFFER_DEVICE_ADDRESSES |                      \
    IREE_HAL_VULKAN_FEATURE_REQUIRED_BASELINE |                                   \
    IREE_HAL_VULKAN_FEATURE_ENABLE_SUBGROUP_SIZE_CONTROL |                        \
    IREE_HAL_VULKAN_FEATURE_ENABLE_COOPERATIVE_MATRIX |                           \
-   IREE_HAL_VULKAN_FEATURE_ENABLE_STORAGE_BUFFER_8BIT_ACCESS |                   \
    IREE_HAL_VULKAN_FEATURE_ENABLE_STORAGE_BUFFER_16BIT_ACCESS |                  \
    IREE_HAL_VULKAN_FEATURE_ENABLE_SHADER_FLOAT16 |                               \
    IREE_HAL_VULKAN_FEATURE_ENABLE_SHADER_FLOAT64 |                               \
@@ -544,7 +543,7 @@ typedef struct iree_hal_vulkan_driver_options_t {
   // Non-device-feature behavior requested for driver-created instances.
   iree_hal_vulkan_request_flags_t request_flags;
 
-  // Minimum features required for driver-created logical devices.
+  // Features required in addition to IREE_HAL_VULKAN_FEATURE_REQUIRED_BASELINE.
   iree_hal_vulkan_features_t required_features;
 
   // Cutoff for debug output: 0=none, 1=errors, 2=warnings, 3=info, 4=debug.

@@ -66,7 +66,7 @@ static iree_hal_vulkan_queue_completion_action_t MakeCompletionAction(
 class VulkanQueueTest : public CtsTestBase<> {};
 
 TEST_P(VulkanQueueTest, RecordableTransferHasOneNativeCompletionPoint) {
-  // Compute queues patch the unaligned bytes of inline updates and uploads
+  // Compute queues store the unaligned bytes of inline updates and uploads
   // in the same command buffer as the ordinary transfer commands.
   transfer_queue_ = QueueForCommandCategories(
       IREE_HAL_COMMAND_CATEGORY_TRANSFER | IREE_HAL_COMMAND_CATEGORY_DISPATCH);

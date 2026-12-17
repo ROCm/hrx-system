@@ -71,7 +71,6 @@ func.def @reference(%words: buffer, %parameter: i16, %rounded: buffer, %signed_b
 }
 
 check.scenario @signed_and_unsigned_observers {
-  check.requires<hal.vulkan.feature> {feature = "storage_buffer_8bit_access"}
   check.requires<hal.vulkan.feature> {feature = "storage_buffer_16bit_access"}
   check.trial[1](%trial: index, %entropy: check.entropy) {
     // Every input word has nonzero upper bits. Replace the first low halfword

@@ -56,7 +56,6 @@ kernel.def target(@target) @dense_projection_tiled_u8_rectangular() {
 check.case @dense_projection_tiled_u8_rectangular_case {
   check.requires<hal.vulkan.feature> {feature = "cooperative_matrix_khr"}
   check.requires<hal.vulkan.feature> {feature = "shader_int8"}
-  check.requires<hal.vulkan.feature> {feature = "storage_buffer_8bit_access"}
   check.requires<hal.spirv.cooperative_matrix> {row = "khr.cooperative_matrix.u8.16x16x32.u32.subgroup"}
   %lhs = check.generate.fill value(1) : tensor<2x2x16x32xi8>
   %rhs = check.generate.fill value(2) : tensor<2x3x32x16xi8>

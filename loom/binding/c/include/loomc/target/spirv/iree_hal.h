@@ -13,17 +13,13 @@
 /// @file
 /// SPIR-V compiler-and-loader targets from IREE HAL devices.
 ///
-/// This optional leaf adapts an IREE HAL Vulkan device into the public SPIR-V
-/// target profile fact model. It does not expose Vulkan headers or driver
-/// private types. The adapter uses stable HAL device queries such as
-/// `vulkan.device :: api_version` and `vulkan.feature ::
-/// buffer_device_address`, then creates an ordinary `loomc_target_profile_t`
-/// with SPIR-V facts and diagnostics.
+/// The adapter selects a raw BDA SPIR-V executable target from the HAL device
+/// specification and builds a `loomc_target_profile_t` from its dispatch limits
+/// and enabled Vulkan features. Integer arithmetic widths are independent of
+/// the device's ability to address storage buffers and access individual bytes.
 ///
-/// The initial execution profile targets IREE HAL's raw Vulkan BDA SPIR-V
-/// executable target. Devices that cannot support that execution mode return a
-/// failed result with structured diagnostics instead of forcing callers to
-/// infer support from status codes.
+/// If the device cannot run this executable format, selection returns a failed
+/// result with structured diagnostics.
 ///
 /// @par Example
 /// Select a SPIR-V target directly from an IREE HAL Vulkan device:

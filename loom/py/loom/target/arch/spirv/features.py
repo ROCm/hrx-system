@@ -737,6 +737,7 @@ FEATURE_PROFILES = (
         atoms=(
             "vulkan_shader",
             "physical_storage_buffer",
+            "storage_buffer_8bit_access",
             "int64",
             "group_non_uniform",
         ),

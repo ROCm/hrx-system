@@ -21,7 +21,7 @@ iree_status_t iree_hal_vulkan_physical_device_selector_match(
   switch (selector->mode) {
     case IREE_HAL_VULKAN_PHYSICAL_DEVICE_SELECTOR_DEFAULT:
       *out_matches =
-          iree_hal_vulkan_physical_device_supports_baseline(snapshot);
+          !iree_hal_vulkan_physical_device_missing_requirement(snapshot);
       return iree_ok_status();
     case IREE_HAL_VULKAN_PHYSICAL_DEVICE_SELECTOR_ID:
       *out_matches =
@@ -92,6 +92,7 @@ iree_status_t iree_hal_vulkan_physical_device_select(
   }
 
   bool selected = false;
+  const char* first_missing = NULL;
   for (uint32_t i = 0;
        i < physical_device_count && iree_status_is_ok(status) && !selected;
        ++i) {
@@ -106,17 +107,14 @@ iree_status_t iree_hal_vulkan_physical_device_select(
     status = iree_hal_vulkan_physical_device_selector_match(selector, &snapshot,
                                                             &matches);
     if (iree_status_is_ok(status) && matches) {
-      if (iree_hal_vulkan_physical_device_supports_baseline(&snapshot)) {
-        *out_snapshot = snapshot;
-        memset(&snapshot, 0, sizeof(snapshot));
-        selected = true;
-      } else {
-        status = iree_make_status(
-            IREE_STATUS_UNAVAILABLE,
-            "Vulkan physical device %u does not satisfy the Vulkan 1.3 "
-            "baseline",
-            i);
-      }
+      // The device plan checks the baseline for explicit ID/path selections.
+      *out_snapshot = snapshot;
+      memset(&snapshot, 0, sizeof(snapshot));
+      selected = true;
+    } else if (i == 0 && selector->mode ==
+                             IREE_HAL_VULKAN_PHYSICAL_DEVICE_SELECTOR_DEFAULT) {
+      first_missing =
+          iree_hal_vulkan_physical_device_missing_requirement(&snapshot);
     }
     iree_hal_vulkan_physical_device_snapshot_deinitialize(host_allocator,
                                                           &snapshot);
@@ -127,7 +125,9 @@ iree_status_t iree_hal_vulkan_physical_device_select(
       case IREE_HAL_VULKAN_PHYSICAL_DEVICE_SELECTOR_DEFAULT:
         status = iree_make_status(
             IREE_STATUS_UNAVAILABLE,
-            "no Vulkan physical device satisfies the Vulkan 1.3 baseline");
+            "no Vulkan physical device satisfies the HAL baseline "
+            "(device 0 lacks %s)",
+            first_missing);
         break;
       case IREE_HAL_VULKAN_PHYSICAL_DEVICE_SELECTOR_ID:
         status = iree_make_status(IREE_STATUS_NOT_FOUND,

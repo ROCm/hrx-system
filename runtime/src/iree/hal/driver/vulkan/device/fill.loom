@@ -4,78 +4,86 @@
 // See https://llvm.org/LICENSE.txt for license information.
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
-// The host aligns the pattern to byte zero of a word. Every used stride is
-// a multiple of the pattern width. An update supplies a single word with
-// the source bytes in their final positions and uses the same masks.
-// Each (y, z) pair owns one row. Neighboring rows and independent transfers
-// may share an edge word, so only stores covering the full word are ordinary.
-low.kernel.def target<spirv.logical.core> export("main") workgroup_size(64, 1, 1) @main(
-    %lo: reg<spirv.id : i32>, %hi: reg<spirv.id : i32>,
-    %pattern: reg<spirv.id : i32>, %offset: reg<spirv.id : i32>,
-    %length: reg<spirv.id : i32>,
-    %row_stride: reg<spirv.id : i32>, %slice_stride: reg<spirv.id : i32>) asm {
-  %address = OpCompositeConstruct.v2i32 %lo, %hi
-  %base = OpBitcast.v2i32.storage_buffer.i32 %address
-  %x = OpLoadBuiltin.global_invocation_id.x
-  %y = OpLoadBuiltin.global_invocation_id.y
-  %z = OpLoadBuiltin.global_invocation_id.z
-  %groups = OpLoadBuiltin.num_workgroups.x
-  %zero = OpConstant.i32 0
-  %one = OpConstant.i32 1
-  %two = OpConstant.i32 2
-  %three = OpConstant.i32 3
-  %mask5 = OpConstant.i32 31
-  %all = OpConstant.i32 -1
-  %lanes = OpConstant.i32 64
-  %stride = OpIMul %groups, %lanes
+// Each (y, z) pair owns one row. Neighboring bytes can belong to concurrent
+// transfers or be unbacked. Borrow only the edge bytes and the whole words
+// we write. The host rotates the pattern into place within an aligned word.
+// Inline updates supply their edge bytes in the same positions.
+//
+// Tiles span less than 2 GiB. Adding a byte displacement to the low address
+// word therefore carries at most once. Address pairs and 32-bit arithmetic
+// let the same shader run without shaderInt8 or shaderInt64.
+kernel.def export("main") @main(%nx: index, %ny: index, %nz: index) {
+  %groups_x = index.assume %nx [range(%nx, 1, 256)] : index
+  %groups_y = index.assume %ny [range(%ny, 1, 8192)] : index
+  %groups_z = index.assume %nz [range(%nz, 1, 8192)] : index
+  %width = index.constant 64 : index
+  %unit = index.constant 1 : index
+  kernel.launch.config workgroups(%groups_x, %groups_y, %groups_z) workgroup_size(%width, %unit, %unit) : index
+} launch(%lo: i32, %hi: i32, %pattern: i32, %length: i32, %row_stride: i32, %slice_stride: i32) {
+  %x = kernel.workitem.dispatch.id<x> : index
+  %y = kernel.workgroup.id<y> : index
+  %z = kernel.workgroup.id<z> : index
+  %groups = kernel.workgroup.count<x> : index
+  %width = index.constant 64 : index
+  %step = index.mul %groups, %width : index
+  %stride = index.assume %step [range(%step, 64, 16384)] : index
+  %item = index.cast %x : index to i32
+  %row = index.cast %y : index to i32
+  %slice = index.cast %z : index to i32
+  %row_offset = scalar.muli %row, %row_stride : i32
+  %slice_offset = scalar.muli %slice, %slice_stride : i32
+  %tile_offset = scalar.addi %row_offset, %slice_offset : i32
+  %begin = scalar.addi %lo, %tile_offset : i32
+  %zero = scalar.constant 0 : i32
+  %two = scalar.constant 2 : i32
+  %three = scalar.constant 3 : i32
+  %origin = index.constant 0 : offset
 
-  %slice = OpIMul %z, %slice_stride
-  %row = OpIMul %y, %row_stride
-  %start = OpIAdd %offset, %slice
-  %begin = OpIAdd %start, %row
-  %end = OpIAdd %begin, %length
-  %last_byte = OpISub %end, %one
-  %first = OpShiftRightLogical %begin, %two
-  %last = OpShiftRightLogical %last_byte, %two
+  %negative = scalar.subi %zero, %begin : i32
+  %pad = scalar.andi %negative, %three : i32
+  %head = scalar.minui %length, %pad : i32
+  %remaining = scalar.subi %length, %head : i32
+  %count = scalar.shrui %remaining, %two : i32
+  %body = scalar.shli %count, %two : i32
 
-  %low_bits = OpShiftLeftLogical %begin, %three
-  %shift_low = OpBitwiseAnd %low_bits, %mask5
-  %low_mask = OpShiftLeftLogical %all, %shift_low
-  %tail = OpISub %zero, %end
-  %high_bits = OpShiftLeftLogical %tail, %three
-  %shift_high = OpBitwiseAnd %high_bits, %mask5
-  %high_mask = OpShiftRightLogical %all, %shift_high
-
-  %initial = OpIAdd %first, %x
-  %limit = low.scf.while(%index = %initial : reg<spirv.id : i32>) -> (reg<spirv.id : i32>) {
-    %active = OpSLessThanEqual %index, %last
-    low.scf.condition %active, %index : reg<spirv.id : i1>, reg<spirv.id : i32>
-  } do(%index: reg<spirv.id : i32>) {
-    %pointer = OpPtrAccessChain.storage_buffer.i32.element_index %base, %index
-    %head = OpIEqual %index, %first
-    %foot = OpIEqual %index, %last
-    %low = OpSelect %head, %low_mask, %all
-    %high = OpSelect %foot, %high_mask, %all
-    %mask = OpBitwiseAnd %low, %high
-    %whole = OpIEqual %mask, %all
-    low.scf.if %whole {
-      OpStore.storage_buffer.i32 %pointer, %pattern {alignment_log2 = 2}
-    } else {
-      %keep = OpBitwiseXor %mask, %all
-      %patch = OpBitwiseAnd %pattern, %mask
-      %word = OpAtomicLoad.storage_buffer.i32.queue_family %pointer, "relaxed"
-      %patched = low.scf.while(%old = %word : reg<spirv.id : i32>) -> (reg<spirv.id : i32>) {
-        %kept = OpBitwiseAnd %old, %keep
-        %new = OpBitwiseOr %kept, %patch
-        %previous = OpAtomicCompareExchange.relaxed.cmpxchg.storage_buffer.i32.queue_family %pointer, %new, %old, "relaxed"
-        %retry = OpINotEqual %previous, %old
-        low.scf.condition %retry, %previous : reg<spirv.id : i1>, reg<spirv.id : i32>
-      } do(%previous: reg<spirv.id : i32>) {
-        low.scf.yield %previous : reg<spirv.id : i32>
-      }
-    }
-    %next = OpIAdd %index, %stride
-    low.scf.yield %next : reg<spirv.id : i32>
+  // Up to three bytes on either side of the whole words belong to this row.
+  // The first lanes write one byte each, skipping over the aligned interior.
+  %edges = scalar.subi %length, %body : i32
+  %partial = scalar.cmpi ult, %item, %edges : i32
+  scf.if %partial {
+    %before = scalar.cmpi ult, %item, %head : i32
+    %skip = scf.select %before, %zero, %body : i32
+    %low = scalar.addi %begin, %item : i32
+    %byte_lo = scalar.addi %low, %skip : i32
+    %phase = scalar.andi %byte_lo, %three : i32
+    %shift = scalar.shli %phase, %three : i32
+    %payload = scalar.shrui %pattern, %shift : i32
+    %byte = scalar.trunci %payload : i32 to i8
+    %carry = scalar.cmpi ult, %byte_lo, %lo : i32
+    %extra = scalar.extui %carry : i1 to i32
+    %byte_hi = scalar.addi %hi, %extra : i32
+    %address = vector.from_elements %byte_lo, %byte_hi : vector<2xi32>
+    %one = index.constant 1 : offset
+    %window = buffer.from_address<global> %address, %one : vector<2xi32> -> buffer
+    %cell = buffer.view %window[%origin] : buffer -> view<1xi8>
+    view.store %byte, %cell[0] : i8, view<1xi8>
   }
-  return
+
+  // The interior starts on a word boundary whenever it is nonempty.
+  %size = index.cast %count : i32 to index
+  %words = index.assume %size [range(%size, 0, 536870911)] : index
+  scf.for %word = [%x to %words step %stride] {
+    %first_lo = scalar.addi %begin, %head : i32
+    %carry = scalar.cmpi ult, %first_lo, %lo : i32
+    %extra = scalar.extui %carry : i1 to i32
+    %first_hi = scalar.addi %hi, %extra : i32
+    %pair = vector.from_elements %first_lo, %first_hi : vector<2xi32>
+    %four = index.constant 4 : offset
+    %bytes = index.scale %words, %four : index, offset -> offset
+    %storage = buffer.from_address<global> %pair, %bytes : vector<2xi32> -> buffer
+    %aligned = buffer.assume.alignment %storage {minimum_alignment = 4} : buffer
+    %target = buffer.view %aligned[%origin] : buffer -> view<[%words]xi32>
+    view.store %pattern, %target[%word] : i32, view<[%words]xi32>
+  }
+  kernel.return
 }

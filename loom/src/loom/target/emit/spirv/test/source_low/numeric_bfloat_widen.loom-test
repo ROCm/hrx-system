@@ -21,14 +21,12 @@ func.def @replace_bfloat(%input: buffer, %replacement: bf16) -> (f32, f32) {
                OpCapability Float64
                OpCapability Int8
                OpCapability Int16
-               OpCapability StorageBuffer8BitAccess
                OpCapability StorageBuffer16BitAccess
                OpCapability BFloat16TypeKHR
                OpCapability Int64
                OpCapability DenormPreserve
                OpExtension "SPV_KHR_vulkan_memory_model"
                OpExtension "SPV_KHR_physical_storage_buffer"
-               OpExtension "SPV_KHR_8bit_storage"
                OpExtension "SPV_KHR_16bit_storage"
                OpExtension "SPV_KHR_bfloat16"
                OpExtension "SPV_KHR_float_controls"

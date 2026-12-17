@@ -632,7 +632,8 @@ typedef enum loomc_spirv_profile_preset_e {
   /// No preset facts.
   LOOMC_SPIRV_PROFILE_PRESET_NONE = 0,
 
-  /// Vulkan 1.3 shader profile with physical-storage-buffer addressing.
+  /// Vulkan 1.3 shaders with physical buffer addresses, byte storage, basic
+  /// subgroup operations, and 64-bit integer arithmetic.
   LOOMC_SPIRV_PROFILE_PRESET_VULKAN_1_3_BDA = 1,
 } loomc_spirv_profile_preset_t;
 

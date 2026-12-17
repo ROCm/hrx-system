@@ -134,11 +134,18 @@ The driver or host supplies the machine-specific execution.
 
 </div>
 
-The Vulkan path requires Vulkan 1.3 and buffer device address support. Scalar
-types, subgroup operations, and cooperative matrix/vector operations depend on
-the features and properties exposed by the device. Live selection carries those
-facts into compilation. A working model on one Vulkan device does not establish
-the same feature coverage or performance on every vendor's driver.
+Vulkan execution requires Vulkan 1.3, a compute queue, `timelineSemaphore`,
+`scalarBlockLayout`, `bufferDeviceAddress`, `storageBuffer8BitAccess`,
+`synchronization2`, and `computeFullSubgroups`. The driver requests sparse
+buffers by default. On a device without sparse buffers, use
+`--vulkan_sparse_binding=false --vulkan_sparse_residency=false`.
+
+Byte storage lets a kernel load or store one byte and compute in 32 bits.
+Arithmetic on 8-bit or 64-bit integers requires `shaderInt8` or `shaderInt64`,
+respectively. Live device selection uses the enabled arithmetic, subgroup,
+and cooperative matrix features. The offline `spirv:vulkan1.3+bda` profile
+also offers 64-bit integer arithmetic. Compiled modules declare narrow
+storage capabilities only for the buffer access widths they use.
 
 WebAssembly currently compiles ordinary functions, structured control flow, and
 supported scalar/vector operations. It does not yet emit dispatchable Loom

@@ -31,8 +31,8 @@ needs the [Microsoft Visual C++ v14 x64 Redistributable](https://learn.microsoft
 AMD execution uses libamdf and requires a supported operating-system device
 driver and device access. No ROCm SDK installation is required.
 Vulkan execution dynamically loads the system Vulkan loader and requires a
-Vulkan 1.3 device with buffer device address support. The SDK does not bundle a
-Vulkan loader or vendor driver.
+Vulkan 1.3 compute device with buffer device addresses and 8-bit storage
+buffer access. The SDK does not bundle a Vulkan loader or vendor driver.
 
 ## Fetch and serve a model
 

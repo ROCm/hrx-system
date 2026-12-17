@@ -98,16 +98,10 @@ iree_status_t iree_hal_vulkan_transient_buffer_create(
     iree_hal_buffer_placement_t placement, iree_hal_memory_type_t memory_type,
     iree_hal_memory_access_t allowed_access,
     iree_hal_buffer_usage_t allowed_usage, iree_device_size_t allocation_size,
-    iree_device_size_t byte_length, iree_hal_pool_t* source_pool,
-    iree_allocator_t host_allocator, iree_hal_buffer_t** out_buffer) {
+    iree_hal_pool_t* source_pool, iree_allocator_t host_allocator,
+    iree_hal_buffer_t** out_buffer) {
   IREE_ASSERT_ARGUMENT(source_pool);
   IREE_ASSERT_ARGUMENT(out_buffer);
-  if (IREE_UNLIKELY(byte_length > allocation_size)) {
-    return iree_make_status(IREE_STATUS_OUT_OF_RANGE,
-                            "transient buffer byte length (%" PRIu64
-                            ") exceeds allocation size (%" PRIu64 ")",
-                            (uint64_t)byte_length, (uint64_t)allocation_size);
-  }
   IREE_TRACE_ZONE_BEGIN(z0);
 
   iree_hal_vulkan_transient_buffer_t* buffer = NULL;
@@ -117,8 +111,9 @@ iree_status_t iree_hal_vulkan_transient_buffer_create(
 
   iree_hal_buffer_initialize(
       placement, /*allocated_buffer=*/&buffer->base, allocation_size,
-      /*byte_offset=*/0, byte_length, memory_type, allowed_access,
-      allowed_usage, &iree_hal_vulkan_transient_buffer_vtable, &buffer->base);
+      /*byte_offset=*/0, /*byte_length=*/allocation_size, memory_type,
+      allowed_access, allowed_usage, &iree_hal_vulkan_transient_buffer_vtable,
+      &buffer->base);
   buffer->host_allocator = host_allocator;
   buffer->profile_id = iree_hal_buffer_allocation_next_id();
   iree_slim_mutex_initialize(&buffer->mutex);

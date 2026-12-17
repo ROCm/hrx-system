@@ -129,9 +129,6 @@ struct NativeReplayCapture {
   // Count of fake vkCmdBindPipeline calls.
   int bind_pipeline_count = 0;
 
-  // Count of fake vkCmdDispatch calls.
-  int dispatch_count = 0;
-
   // Native ordering of captures, result copies, barriers, and dispatches.
   std::vector<std::pair<char, uint32_t>> events;
 
@@ -264,11 +261,9 @@ static VKAPI_ATTR void VKAPI_CALL
 FakeCmdDispatch(VkCommandBuffer command_buffer, uint32_t group_count_x,
                 uint32_t group_count_y, uint32_t group_count_z) {
   (void)command_buffer;
-  EXPECT_EQ(group_count_x, 1u);
   EXPECT_EQ(group_count_y, 1u);
   EXPECT_EQ(group_count_z, 1u);
-  ++g_native_replay_capture->dispatch_count;
-  g_native_replay_capture->events.emplace_back('D', 0);
+  g_native_replay_capture->events.emplace_back('D', group_count_x);
 }
 
 static VKAPI_ATTR void VKAPI_CALL FakeCmdInsertDebugUtilsLabelEXT(
@@ -384,13 +379,9 @@ TEST(QueueBarrierTest, TransferScopesCoverOnlyAvailableNativeEngines) {
           target_access ? VK_ACCESS_2_TRANSFER_WRITE_BIT |
                               (has_compute ? VK_ACCESS_2_SHADER_WRITE_BIT : 0)
                         : 0;
-      VkAccessFlags2 accesses = target_access;
-      if (target_access && has_compute) {
-        accesses |=
-            target_access == VK_ACCESS_2_TRANSFER_READ_BIT
-                ? VK_ACCESS_2_SHADER_READ_BIT
-                : VK_ACCESS_2_SHADER_READ_BIT | VK_ACCESS_2_SHADER_WRITE_BIT;
-      }
+      const VkAccessFlags2 accesses =
+          target_access == VK_ACCESS_2_TRANSFER_WRITE_BIT ? writes
+                                                          : target_access;
       NativeReplayCapture capture;
       g_native_replay_capture = &capture;
       iree_hal_vulkan_barrier_record(&syms, queue_flags, command_buffer,
@@ -503,10 +494,11 @@ class VulkanCommandBufferTest : public ::testing::Test {
 };
 
 TEST_F(VulkanCommandBufferTest, StridedFillRebasesLargeDisplacements) {
-  // Each displacement exceeds the signed indexing range. Even though the
-  // address crosses 4 GiB, every dispatch can use one local 32-bit index.
+  // Both strides exceed the signed indexing range. Each row also splits
+  // into a word multiple and a three-byte suffix. The last suffix starts
+  // one byte past 12 GiB, inside a word shared with the preceding tile.
   const iree_hal_fill_region_t region = {
-      .row_length = 3,
+      .row_length = INT32_MAX,
       .row_count = 2,
       .slice_count = 2,
       .target_strides =
@@ -528,13 +520,38 @@ TEST_F(VulkanCommandBufferTest, StridedFillRebasesLargeDisplacements) {
   g_native_replay_capture = nullptr;
   EXPECT_EQ(capture.pipeline, builtins_.fill);
   EXPECT_EQ(capture.bind_pipeline_count, 1);
-  EXPECT_EQ(capture.dispatch_count, 4);
-  EXPECT_EQ(capture.push_constants_count, 4);
-  std::array<uint32_t, 7> words;
+  ASSERT_EQ(capture.events.size(), 8u);
+  for (size_t i = 0; i < capture.events.size(); ++i) {
+    EXPECT_EQ(capture.events[i], std::make_pair('D', i % 2 ? 1u : 256u));
+  }
+  EXPECT_EQ(capture.push_constants_count, 8);
+  std::array<uint32_t, 6> words;
+  ASSERT_EQ(capture.push_constants_length, sizeof(words));
+  memcpy(words.data(), capture.push_constants.data(), sizeof(words));
+  EXPECT_EQ(words, (std::array<uint32_t, 6>{1, 3, 0x5A5A5A5Au, 3, 0, 0}));
+}
+
+TEST_F(VulkanCommandBufferTest, ShortUpdateSpansTwoWordsInOneDispatch) {
+  // Native alignment uses the offset. The shader selects its byte lanes
+  // using the resolved device address, including across a 32-bit carry.
+  const iree_hal_vulkan_resolved_buffer_t target = {
+      .offset = 3,
+      .address = 0x1FFFFFFFEull,
+  };
+  const uint8_t source[] = {0x12, 0x34, 0x56, 0x78};
+  const auto syms = MakeNativeReplaySyms();
+  NativeReplayCapture capture;
+  g_native_replay_capture = &capture;
+  iree_hal_vulkan_builtins_record_update(
+      &syms, &builtins_, reinterpret_cast<VkCommandBuffer>(uintptr_t{1}),
+      target, source, sizeof(source));
+  g_native_replay_capture = nullptr;
+  EXPECT_EQ(capture.events, (std::vector<std::pair<char, uint32_t>>{{'D', 1}}));
+  std::array<uint32_t, 6> words;
   ASSERT_EQ(capture.push_constants_length, sizeof(words));
   memcpy(words.data(), capture.push_constants.data(), sizeof(words));
   EXPECT_EQ(words,
-            (std::array<uint32_t, 7>{0x80000004u, 2, 0x5A5A5A5Au, 1, 3, 0, 0}));
+            (std::array<uint32_t, 6>{0xFFFFFFFEu, 1, 0x34127856u, 4, 0, 0}));
 }
 
 TEST_F(VulkanCommandBufferTest, FinalAtomicTargetAlignmentFollowsMode) {
@@ -884,11 +901,11 @@ TEST_F(VulkanCommandBufferTest, TimestampDeliveryFollowsDataDependencies) {
                                                         {'B', 0},
                                                         {'C', first},
                                                         {'B', 0},
-                                                        {'D', 0},
+                                                        {'D', 1},
                                                         {'B', 0},
                                                         {'C', 1 - first},
                                                         {'B', 0},
-                                                        {'D', 0}});
+                                                        {'D', 1}});
       EXPECT_EQ(capture.events, expected_events);
       EXPECT_EQ(capture.query_copies,
                 (std::vector<std::array<uint64_t, 3>>{
@@ -1141,17 +1158,17 @@ TEST_F(VulkanCommandBufferTest, AtomicDependenciesIncludeTimestampCaptures) {
             expected.emplace_back('C', 0);
             if (indirect) {
               expected.emplace_back('B', 0);
-              expected.emplace_back('D', 0);
+              expected.emplace_back('D', 1);
             }
           }
           expected.insert(expected.end(), {{'B', 0},
-                                           {'D', 0},
+                                           {'D', 1},
                                            {'B', 0},
                                            {'T', 1},
                                            {'C', delivers ? 1u : 0u}});
           if (indirect) {
             expected.emplace_back('B', 0);
-            expected.emplace_back('D', 0);
+            expected.emplace_back('D', 1);
           }
           EXPECT_EQ(capture.events, expected);
           const std::vector<std::array<uint64_t, 3>> expected_copies =
@@ -1175,10 +1192,9 @@ TEST_F(VulkanCommandBufferTest, AtomicDependenciesIncludeTimestampCaptures) {
           const bool acquires =
               (dependency.flags & IREE_HAL_ATOMIC_FLAG_ACQUIRE) &&
               operation != IREE_HAL_VULKAN_ATOMIC_OPERATION_STORE;
-          EXPECT_EQ(after.dstAccessMask,
-                    acquires ? kTransferWrites | VK_ACCESS_2_TRANSFER_READ_BIT |
-                                   VK_ACCESS_2_SHADER_READ_BIT
-                             : 0u);
+          EXPECT_EQ(
+              after.dstAccessMask,
+              acquires ? kTransferWrites | VK_ACCESS_2_TRANSFER_READ_BIT : 0u);
         }
       }
     }
@@ -1333,9 +1349,9 @@ TEST_F(VulkanCommandBufferTest,
               VK_ACCESS_2_SHADER_READ_BIT | VK_ACCESS_2_SHADER_WRITE_BIT,
           .post_target_stage_mask = VK_PIPELINE_STAGE_2_TRANSFER_BIT |
                                     VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
-          .post_target_access_mask =
-              VK_ACCESS_2_TRANSFER_READ_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT |
-              VK_ACCESS_2_SHADER_READ_BIT | VK_ACCESS_2_SHADER_WRITE_BIT,
+          .post_target_access_mask = VK_ACCESS_2_TRANSFER_READ_BIT |
+                                     VK_ACCESS_2_TRANSFER_WRITE_BIT |
+                                     VK_ACCESS_2_SHADER_WRITE_BIT,
       },
       {
           .flags = IREE_HAL_ATOMIC_FLAG_ACQUIRE | IREE_HAL_ATOMIC_FLAG_RELEASE,
@@ -1351,9 +1367,9 @@ TEST_F(VulkanCommandBufferTest,
               VK_ACCESS_2_SHADER_READ_BIT | VK_ACCESS_2_SHADER_WRITE_BIT,
           .post_target_stage_mask = VK_PIPELINE_STAGE_2_TRANSFER_BIT |
                                     VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
-          .post_target_access_mask =
-              VK_ACCESS_2_TRANSFER_READ_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT |
-              VK_ACCESS_2_SHADER_READ_BIT | VK_ACCESS_2_SHADER_WRITE_BIT,
+          .post_target_access_mask = VK_ACCESS_2_TRANSFER_READ_BIT |
+                                     VK_ACCESS_2_TRANSFER_WRITE_BIT |
+                                     VK_ACCESS_2_SHADER_WRITE_BIT,
       },
       {
           .flags = IREE_HAL_ATOMIC_FLAG_ACQUIRE | IREE_HAL_ATOMIC_FLAG_RELEASE,
@@ -1458,7 +1474,8 @@ TEST_F(VulkanCommandBufferTest,
               test_case.post_target_access_mask);
     EXPECT_EQ(capture.push_constants_count, 1);
     EXPECT_EQ(capture.bind_pipeline_count, 1);
-    EXPECT_EQ(capture.dispatch_count, 1);
+    EXPECT_EQ(capture.events, (std::vector<std::pair<char, uint32_t>>{
+                                  {'B', 0}, {'B', 0}, {'D', 1}, {'B', 0}}));
     EXPECT_EQ(capture.pipeline, builtins_.atomic_32);
     ASSERT_EQ(capture.push_constants_length, 24u);
     uint64_t pushed_target_address = 0;

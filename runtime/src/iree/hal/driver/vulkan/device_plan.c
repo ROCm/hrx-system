@@ -759,10 +759,12 @@ iree_status_t iree_hal_vulkan_device_plan_initialize_for_create(
   IREE_RETURN_IF_ERROR(
       iree_hal_vulkan_device_plan_verify_request_flags(request_flags));
   IREE_RETURN_IF_ERROR(iree_hal_vulkan_features_validate(required_features));
-  if (!iree_hal_vulkan_physical_device_supports_baseline(snapshot)) {
-    return iree_make_status(
-        IREE_STATUS_UNAVAILABLE,
-        "Vulkan physical device does not satisfy the Vulkan 1.3 baseline");
+  const char* missing =
+      iree_hal_vulkan_physical_device_missing_requirement(snapshot);
+  if (missing) {
+    return iree_make_status(IREE_STATUS_UNAVAILABLE,
+                            "Vulkan physical device %u lacks required %s",
+                            snapshot->ordinal, missing);
   }
   out_plan->request_flags = request_flags;
   // Owned queues use the full physical device. Wrapped queues may carry
@@ -782,14 +784,11 @@ iree_status_t iree_hal_vulkan_device_plan_initialize_for_create(
   out_plan->enabled_features13 = (VkPhysicalDeviceVulkan13Features){
       .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES,
       .subgroupSizeControl = snapshot->features13.subgroupSizeControl,
-      .computeFullSubgroups = VK_TRUE,
-      .synchronization2 = VK_TRUE,
       .shaderIntegerDotProduct = snapshot->features13.shaderIntegerDotProduct,
   };
   out_plan->enabled_features12 = (VkPhysicalDeviceVulkan12Features){
       .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES,
       .pNext = &out_plan->enabled_features13,
-      .storageBuffer8BitAccess = snapshot->features12.storageBuffer8BitAccess,
       .uniformAndStorageBuffer8BitAccess =
           snapshot->features12.uniformAndStorageBuffer8BitAccess,
       .storagePushConstant8 = snapshot->features12.storagePushConstant8,
@@ -799,9 +798,6 @@ iree_status_t iree_hal_vulkan_device_plan_initialize_for_create(
       .shaderInt8 = snapshot->features12.shaderInt8,
       .shaderSubgroupExtendedTypes =
           snapshot->features12.shaderSubgroupExtendedTypes,
-      .scalarBlockLayout = VK_TRUE,
-      .timelineSemaphore = VK_TRUE,
-      .bufferDeviceAddress = VK_TRUE,
       .vulkanMemoryModel = snapshot->features12.vulkanMemoryModel,
       .vulkanMemoryModelDeviceScope =
           snapshot->features12.vulkanMemoryModel &&
@@ -816,6 +812,10 @@ iree_status_t iree_hal_vulkan_device_plan_initialize_for_create(
       .storagePushConstant16 = snapshot->features11.storagePushConstant16,
       .storageInputOutput16 = snapshot->features11.storageInputOutput16,
   };
+#define IREE_HAL_VULKAN_ENABLE_FEATURE(version, member, bit) \
+  out_plan->enabled_features##version.member = VK_TRUE;
+  IREE_HAL_VULKAN_BASELINE_FEATURES(IREE_HAL_VULKAN_ENABLE_FEATURE)
+#undef IREE_HAL_VULKAN_ENABLE_FEATURE
   out_plan->enabled_cooperative_matrix_features =
       (VkPhysicalDeviceCooperativeMatrixFeaturesKHR){
           .sType =
@@ -908,12 +908,6 @@ iree_status_t iree_hal_vulkan_device_plan_initialize_for_create(
     out_plan->enabled_features.general |=
         IREE_HAL_VULKAN_FEATURE_ENABLE_SUBGROUP_SIZE_CONTROL;
   }
-  IREE_RETURN_IF_ERROR(
-      iree_hal_vulkan_device_plan_select_reported_general_feature(
-          required_features.general,
-          IREE_HAL_VULKAN_FEATURE_ENABLE_STORAGE_BUFFER_8BIT_ACCESS,
-          snapshot->features12.storageBuffer8BitAccess,
-          "storageBuffer8BitAccess", &out_plan->enabled_features.general));
   IREE_RETURN_IF_ERROR(
       iree_hal_vulkan_device_plan_select_reported_general_feature(
           required_features.general,
@@ -1138,31 +1132,22 @@ static iree_status_t iree_hal_vulkan_verify_external_enabled_features(
           snapshot->shader_float_controls2_features.shaderFloatControls2,
           "shaderFloatControls2"));
 
-#define IREE_HAL_VULKAN_REQUIRE_ENABLED_FEATURE(bit, name)                \
-  if (!iree_all_bits_set(enabled_features.general, (bit))) {              \
-    return iree_make_status(IREE_STATUS_FAILED_PRECONDITION,              \
-                            "external Vulkan VkDevice did not enable %s", \
-                            (name));                                      \
+#define IREE_HAL_VULKAN_REQUIRE_ENABLED_FEATURE(version, member, bit) \
+  if (!iree_all_bits_set(enabled_features.general,                    \
+                         IREE_HAL_VULKAN_FEATURE_ENABLE_##bit)) {     \
+    return iree_make_status(                                          \
+        IREE_STATUS_FAILED_PRECONDITION,                              \
+        "external Vulkan VkDevice did not enable " #member);          \
   }
-  IREE_HAL_VULKAN_REQUIRE_ENABLED_FEATURE(
-      IREE_HAL_VULKAN_FEATURE_ENABLE_TIMELINE_SEMAPHORES, "timelineSemaphore");
-  IREE_HAL_VULKAN_REQUIRE_ENABLED_FEATURE(
-      IREE_HAL_VULKAN_FEATURE_ENABLE_SYNCHRONIZATION2, "synchronization2");
-  IREE_HAL_VULKAN_REQUIRE_ENABLED_FEATURE(
-      IREE_HAL_VULKAN_FEATURE_ENABLE_SCALAR_BLOCK_LAYOUT, "scalarBlockLayout");
-  IREE_HAL_VULKAN_REQUIRE_ENABLED_FEATURE(
-      IREE_HAL_VULKAN_FEATURE_ENABLE_BUFFER_DEVICE_ADDRESSES,
-      "bufferDeviceAddress");
-  IREE_HAL_VULKAN_REQUIRE_ENABLED_FEATURE(
-      IREE_HAL_VULKAN_FEATURE_ENABLE_COMPUTE_FULL_SUBGROUPS,
-      "computeFullSubgroups");
+  IREE_HAL_VULKAN_BASELINE_FEATURES(IREE_HAL_VULKAN_REQUIRE_ENABLED_FEATURE)
 #undef IREE_HAL_VULKAN_REQUIRE_ENABLED_FEATURE
 
-  if (!iree_hal_vulkan_physical_device_supports_baseline(snapshot)) {
-    return iree_make_status(
-        IREE_STATUS_UNAVAILABLE,
-        "external Vulkan physical device does not satisfy the Vulkan 1.3 "
-        "baseline");
+  const char* missing =
+      iree_hal_vulkan_physical_device_missing_requirement(snapshot);
+  if (missing) {
+    return iree_make_status(IREE_STATUS_UNAVAILABLE,
+                            "external Vulkan physical device lacks required %s",
+                            missing);
   }
   if (iree_all_bits_set(enabled_features.general,
                         IREE_HAL_VULKAN_FEATURE_ENABLE_ROBUST_BUFFER_ACCESS) &&
@@ -1170,15 +1155,6 @@ static iree_status_t iree_hal_vulkan_verify_external_enabled_features(
     return iree_make_status(
         IREE_STATUS_FAILED_PRECONDITION,
         "external Vulkan VkDevice enabled robustBufferAccess but the physical "
-        "device did not report it");
-  }
-  if (iree_all_bits_set(
-          enabled_features.general,
-          IREE_HAL_VULKAN_FEATURE_ENABLE_BUFFER_DEVICE_ADDRESSES) &&
-      !snapshot->features12.bufferDeviceAddress) {
-    return iree_make_status(
-        IREE_STATUS_FAILED_PRECONDITION,
-        "external Vulkan VkDevice enabled bufferDeviceAddress but the physical "
         "device did not report it");
   }
   if (iree_all_bits_set(enabled_features.general,
@@ -1292,12 +1268,6 @@ static iree_status_t iree_hal_vulkan_verify_external_enabled_features(
               snapshot->shader_bfloat16_features
                   .shaderBFloat16CooperativeMatrix,
           "shaderBFloat16CooperativeMatrix"));
-  IREE_RETURN_IF_ERROR(
-      iree_hal_vulkan_device_plan_verify_external_reported_general_feature(
-          enabled_features.general,
-          IREE_HAL_VULKAN_FEATURE_ENABLE_STORAGE_BUFFER_8BIT_ACCESS,
-          snapshot->features12.storageBuffer8BitAccess,
-          "storageBuffer8BitAccess"));
   IREE_RETURN_IF_ERROR(
       iree_hal_vulkan_device_plan_verify_external_reported_general_feature(
           enabled_features.general,

@@ -68,6 +68,7 @@ static void CheckDeviceProgram(
 TEST(SpirvTest, EmbeddedDevicePrograms) {
   constexpr uint32_t kShader = 1;
   constexpr uint32_t kInt64Atomics = 12;
+  constexpr uint32_t kStorageBuffer8BitAccess = 4448;
   constexpr uint32_t kVulkanMemoryModel = 5345;
   constexpr uint32_t kVulkanMemoryModelDeviceScope = 5346;
   constexpr uint32_t kPhysicalStorageBufferAddresses = 5347;
@@ -79,13 +80,9 @@ TEST(SpirvTest, EmbeddedDevicePrograms) {
       "atomic_64.spv", 8, 1, IREE_HAL_VULKAN_SPIRV_BDA_MEMORY_MODEL_VULKAN,
       {kShader, kPhysicalStorageBufferAddresses, kVulkanMemoryModel,
        kVulkanMemoryModelDeviceScope, kInt64Atomics});
-  CheckDeviceProgram("fill.spv", 7, 64,
-                     IREE_HAL_VULKAN_SPIRV_BDA_MEMORY_MODEL_GLSL450,
-                     {kShader, kPhysicalStorageBufferAddresses});
   CheckDeviceProgram(
-      "fill_queue_family.spv", 7, 64,
-      IREE_HAL_VULKAN_SPIRV_BDA_MEMORY_MODEL_VULKAN,
-      {kShader, kPhysicalStorageBufferAddresses, kVulkanMemoryModel});
+      "fill.spv", 6, 64, IREE_HAL_VULKAN_SPIRV_BDA_MEMORY_MODEL_GLSL450,
+      {kShader, kPhysicalStorageBufferAddresses, kStorageBuffer8BitAccess});
   CheckDeviceProgram("timestamp_resolve.spv", 5, 64,
                      IREE_HAL_VULKAN_SPIRV_BDA_MEMORY_MODEL_GLSL450,
                      {kShader, kPhysicalStorageBufferAddresses});

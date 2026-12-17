@@ -121,8 +121,8 @@ VkPipelineStageFlags2 iree_hal_vulkan_barrier_stage_mask(
   if (iree_any_bit_set(stage_mask, IREE_HAL_EXECUTION_STAGE_TRANSFER)) {
     pipeline_stage_mask |= VK_PIPELINE_STAGE_2_TRANSFER_BIT;
     if (iree_any_bit_set(queue_flags, VK_QUEUE_COMPUTE_BIT)) {
-      // Unaligned fills and updates execute compute patches in the logical
-      // transfer domain. Their accesses participate in the same dependency.
+      // Strided fills and unaligned fill and update edges use shader stores
+      // in the logical transfer domain.
       pipeline_stage_mask |= VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
     }
   }
@@ -220,18 +220,12 @@ VkAccessFlags2 iree_hal_vulkan_access_scope_mask(
 }
 
 static VkAccessFlags2 iree_hal_vulkan_transfer_access_mask(
-    VkQueueFlags queue_flags, VkAccessFlags2 access_mask, bool is_target) {
-  if (iree_any_bit_set(queue_flags, VK_QUEUE_COMPUTE_BIT)) {
-    if (iree_any_bit_set(access_mask, VK_ACCESS_2_TRANSFER_READ_BIT)) {
-      access_mask |= VK_ACCESS_2_SHADER_READ_BIT;
-    }
-    if (iree_any_bit_set(access_mask, VK_ACCESS_2_TRANSFER_WRITE_BIT)) {
-      access_mask |= VK_ACCESS_2_SHADER_WRITE_BIT;
-      if (is_target) {
-        // Partial-word patches preserve neighboring bytes with atomic RMWs.
-        access_mask |= VK_ACCESS_2_SHADER_READ_BIT;
-      }
-    }
+    VkQueueFlags queue_flags, VkAccessFlags2 access_mask) {
+  // Transfer shaders only write caller buffers. Copies read their sources
+  // with native commands and timestamp scatter reads private staging.
+  if (iree_any_bit_set(queue_flags, VK_QUEUE_COMPUTE_BIT) &&
+      iree_any_bit_set(access_mask, VK_ACCESS_2_TRANSFER_WRITE_BIT)) {
+    access_mask |= VK_ACCESS_2_SHADER_WRITE_BIT;
   }
   return access_mask;
 }
@@ -248,11 +242,11 @@ void iree_hal_vulkan_barrier_record(const iree_hal_vulkan_device_syms_t* syms,
       .srcStageMask = iree_hal_vulkan_barrier_stage_mask(
           queue_flags, barrier->source_stage_mask, barrier->source_access_mask),
       .srcAccessMask = iree_hal_vulkan_transfer_access_mask(
-          queue_flags, barrier->source_access_mask, /*is_target=*/false),
+          queue_flags, barrier->source_access_mask),
       .dstStageMask = iree_hal_vulkan_barrier_stage_mask(
           queue_flags, barrier->target_stage_mask, barrier->target_access_mask),
       .dstAccessMask = iree_hal_vulkan_transfer_access_mask(
-          queue_flags, barrier->target_access_mask, /*is_target=*/true),
+          queue_flags, barrier->target_access_mask),
   };
   VkDependencyInfo dependency_info = {
       .sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO,
@@ -275,11 +269,11 @@ void iree_hal_vulkan_buffer_barrier_record(
       .srcStageMask = iree_hal_vulkan_barrier_stage_mask(
           queue_flags, barrier->source_stage_mask, barrier->source_access_mask),
       .srcAccessMask = iree_hal_vulkan_transfer_access_mask(
-          queue_flags, barrier->source_access_mask, /*is_target=*/false),
+          queue_flags, barrier->source_access_mask),
       .dstStageMask = iree_hal_vulkan_barrier_stage_mask(
           queue_flags, barrier->target_stage_mask, barrier->target_access_mask),
       .dstAccessMask = iree_hal_vulkan_transfer_access_mask(
-          queue_flags, barrier->target_access_mask, /*is_target=*/true),
+          queue_flags, barrier->target_access_mask),
       .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
       .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
       .buffer = buffer,

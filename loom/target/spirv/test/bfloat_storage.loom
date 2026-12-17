@@ -89,7 +89,6 @@ func.def @copy_bytes(%input: buffer, %output: buffer) {
 }
 
 check.scenario @independently_written_odd_halfwords {
-  check.requires<hal.vulkan.feature> {feature = "storage_buffer_8bit_access"}
   check.requires<hal.vulkan.feature> {feature = "shader_float16"}
   check.requires<hal.vulkan.feature> {feature = "shader_int16"}
   check.trial[4](%trial: index, %entropy: check.entropy) {

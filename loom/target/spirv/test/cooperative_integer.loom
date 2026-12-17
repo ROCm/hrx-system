@@ -55,7 +55,6 @@ kernel.def target(@target) @tiled_integer_k16() {
 
 check.case @tiled_integer_k16_case {
   check.requires<hal.vulkan.feature> {feature = "shader_int8"}
-  check.requires<hal.vulkan.feature> {feature = "storage_buffer_8bit_access"}
   check.requires<hal.spirv.cooperative_matrix> {row = "khr.cooperative_matrix.s8.16x16x16.s32.subgroup"}
   %lhs = check.generate.iota offset(-128) step(7) period(31) : tensor<2x2x16x16xi8>
   %rhs = check.generate.iota offset(-127) step(9) period(29) : tensor<2x3x16x16xi8>
