@@ -95,7 +95,8 @@ TEST(MathPolicyTest, ElementaryFamilies) {
             loom_target_math_policy_query(policy, &query, &decision);
             if (activation_recipe != LOOM_TARGET_MATH_RECIPE_UNKNOWN) {
               if (element == LOOM_SCALAR_TYPE_F64 ||
-                  !(flags & LOOM_TARGET_MATH_FASTMATH_FLAG_AFN)) {
+                  (operation == LOOM_TARGET_MATH_OP_TANHF &&
+                   !(flags & LOOM_TARGET_MATH_FASTMATH_FLAG_AFN))) {
                 EXPECT_EQ(decision.action,
                           LOOM_TARGET_MATH_POLICY_ACTION_REJECT);
               } else {

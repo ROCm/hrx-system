@@ -145,7 +145,6 @@ loom_corpus_test(
             "numeric/float/activations.loom:@activation_portable_values": "LOWERING/036",
             "numeric/float/activations.loom:@activation_values": "LOWERING/036",
             "numeric/float/activations.loom:@ordinary_activation_values": "LOWERING/036",
-            "numeric/float/weighted_activations.loom:@weighted_ordinary_values": "LOWERING/036",
         },
     },
 )
