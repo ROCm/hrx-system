@@ -713,29 +713,26 @@ iree_tokenizer_decode_state_feed_pre_decoded_with_byte_accumulator(
       continue;
     }
 
-    const bool is_byte_token =
-        iree_tokenizer_decode_is_raw_token(pre_decoded, id);
-    if (is_byte_token && is_byte_level) {
-      // Accept the ID once. The immutable slab owns any bytes still to emit.
-      state->partial_byte_token_offset = offsets[id];
-      state->partial_byte_token_end = offsets[id + 1];
-      state->is_first_token = false;
-      ++i;
-      if (!iree_tokenizer_decode_drain_byte_level(state, text_output,
-                                                  &total_written)) {
-        break;
-      }
-    } else if (is_byte_token) {
-      if (!iree_tokenizer_decode_feed_byte_fallback(
-              state, src_data[offsets[id]], output, &total_written,
-              output_capacity)) {
+    if (iree_tokenizer_decode_is_raw_token(pre_decoded, id)) {
+      if (!is_byte_level && !iree_tokenizer_decode_feed_byte_fallback(
+                                state, src_data[offsets[id]], output,
+                                &total_written, output_capacity)) {
         break;
       }
       state->is_first_token = false;
       ++i;
+      if (is_byte_level) {
+        // Accept the ID once. The immutable slab owns any bytes still to emit.
+        state->partial_byte_token_offset = offsets[id];
+        state->partial_byte_token_end = offsets[id + 1];
+        if (!iree_tokenizer_decode_drain_byte_level(state, text_output,
+                                                    &total_written)) {
+          break;
+        }
+      }
     } else {
       // Non-byte token: flush any pending byte accumulator first.
-      if (iree_tokenizer_decode_has_pending_bytes(state)) {
+      if (IREE_UNLIKELY(iree_tokenizer_decode_has_pending_bytes(state))) {
         // A hole in a sparse vocabulary is absent from the byte stream.
         // An empty ByteLevel token also contributes no bytes.
         if (offsets[id] == offsets[id + 1] &&

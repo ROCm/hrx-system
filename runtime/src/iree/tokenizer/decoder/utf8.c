@@ -54,8 +54,17 @@ bool iree_tokenizer_utf8_feed(iree_tokenizer_utf8_state_t* state, uint8_t byte,
       if (output.size - *position < length) {
         return false;
       }
-      memcpy(output.data + *position, state->pending, state->pending_count);
-      output.data[*position + state->pending_count] = (char)byte;
+      // The complete character has a one- to three-byte prefix. Keep
+      // these stores inline even when the prefix length varies.
+      char* character = output.data + *position;
+      character[0] = (char)lead;
+      if (length >= 3) {
+        character[1] = (char)state->pending[1];
+      }
+      if (length == 4) {
+        character[2] = (char)state->pending[2];
+      }
+      character[length - 1] = (char)byte;
       *position += length;
       state->pending_count = 0;
       return true;
