@@ -12,7 +12,6 @@
 
 #include <cstddef>
 #include <cstdint>
-#include <optional>
 #include <span>
 
 #include "loom/import/cxx/source/source.h"
@@ -30,7 +29,7 @@ class VectorArithmeticIntrinsic {
  public:
   // Source operation whose exact High opcode depends on the element category
   // and, for integer division, remainder, and right shift, signedness.
-  enum class Family {
+  enum class Family : uint8_t {
     Add,
     Sub,
     Mul,
@@ -79,13 +78,10 @@ class VectorArithmeticIntrinsic {
     bool operator==(const Operation&) const = default;
   };
 
-  // Admits one supported operation name independently of its dependent source
-  // type. Unknown names return no value; malformed recognized attributes
-  // diagnose at |owner|.
-  static std::optional<Operation> admit(cxx::TranslationUnit& unit,
-                                        Diagnostics& diagnostics,
-                                        const cxx::Attribute& attribute,
-                                        cxx::AST* owner);
+  // Admits explicit permissions before the source vector type is concrete.
+  static Operation admit(Family family, cxx::TranslationUnit& unit,
+                         Diagnostics& diagnostics,
+                         const cxx::Attribute& attribute, cxx::AST* owner);
 
   // Validates a concrete specialization and retains its semantic vector
   // partition. Source operands and result must use that same specialization.

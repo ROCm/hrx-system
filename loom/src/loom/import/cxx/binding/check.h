@@ -10,8 +10,6 @@
 #include <cxx/attributes.h>
 
 #include <cstdint>
-#include <optional>
-#include <string_view>
 
 #include "loom/import/cxx/value/types.h"
 
@@ -23,7 +21,7 @@ class LaunchContracts;
 // observation operations. Declaration admission retains their concrete types
 // and kernel identity; check-body translation owns constant arguments and IR.
 struct CheckIntrinsic {
-  enum class Operation {
+  enum class Operation : uint8_t {
     Equal,
     Approximate,
     CloseSigned,
@@ -42,11 +40,12 @@ struct CheckIntrinsic {
     EntropyRead,
   };
 
-  static std::optional<Operation> parse_operation(std::string_view name);
-  static std::optional<CheckIntrinsic> resolve(
-      cxx::TranslationUnit& unit, Diagnostics& diagnostics, Types& types,
-      LaunchContracts& launches, cxx::FunctionSymbol* function,
-      const cxx::Attribute& attribute, cxx::AST* owner);
+  static CheckIntrinsic resolve(Operation operation, cxx::TranslationUnit& unit,
+                                Diagnostics& diagnostics, Types& types,
+                                LaunchContracts& launches,
+                                cxx::FunctionSymbol* function,
+                                const cxx::Attribute& attribute,
+                                cxx::AST* owner);
 
   bool equivalent(const CheckIntrinsic& other) const;
   bool is_observation() const {
@@ -75,8 +74,8 @@ struct CheckIntrinsic {
   cxx::FunctionSymbol* oracle = nullptr;
   // Finite trial count selected by trial<Count>.
   int64_t trial_count = 0;
-  // Kernel-owned launch configuration, if one supplies this launch's geometry.
-  cxx::FunctionSymbol* configuration = nullptr;
+  // Selected kernel configuration when the check must supply workload operands.
+  cxx::FunctionSymbol* workload_configuration = nullptr;
 };
 
 }  // namespace loom::cxx_import

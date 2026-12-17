@@ -15,6 +15,7 @@
 #include <cstdint>
 #include <limits>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "iree/base/api.h"
@@ -157,51 +158,6 @@ uint64_t static_view_bit_count(cxx::TranslationUnit& unit,
 
 }  // namespace
 
-bool ViewIntrinsic::supports(std::string_view name) {
-  return parse_operation(name).has_value();
-}
-
-std::optional<ViewIntrinsic::Operation> ViewIntrinsic::parse_operation(
-    std::string_view name) {
-  if (name == "encoding.layout.dense") {
-    return Operation::LayoutDense;
-  }
-  if (name == "encoding.layout.strided") {
-    return Operation::LayoutStrided;
-  }
-  if (name == "buffer.view") {
-    return Operation::BufferView;
-  }
-  if (name == "view.alloca") {
-    return Operation::Alloca;
-  }
-  if (name == "view.subview") {
-    return Operation::Subview;
-  }
-  if (name == "view.assume.alignment") {
-    return Operation::AssumeAlignment;
-  }
-  if (name == "view.as_const") {
-    return Operation::AsConst;
-  }
-  if (name == "view.bitcast") {
-    return Operation::Bitcast;
-  }
-  if (name == "view.dim") {
-    return Operation::Dim;
-  }
-  if (name == "view.element") {
-    return Operation::Element;
-  }
-  if (name == "view.load") {
-    return Operation::Load;
-  }
-  if (name == "view.store") {
-    return Operation::Store;
-  }
-  return std::nullopt;
-}
-
 ViewDimension ViewDimension::resolve(cxx::TranslationUnit& unit,
                                      Diagnostics& diagnostics, Types& types,
                                      cxx::FunctionSymbol* function,
@@ -227,17 +183,12 @@ ViewDimension ViewDimension::resolve(cxx::TranslationUnit& unit,
   return {view.extents[index], static_cast<uint8_t>(component)};
 }
 
-std::optional<ViewIntrinsic> ViewIntrinsic::resolve(
-    cxx::TranslationUnit& unit, Diagnostics& diagnostics, Types& types,
-    cxx::FunctionSymbol* function, const cxx::Attribute& attribute,
-    cxx::AST* owner) {
-  if (attribute.arguments.empty()) {
-    return std::nullopt;
-  }
-  auto selected = parse_operation(attribute.arguments[0]->name());
-  if (!selected) {
-    return std::nullopt;
-  }
+ViewIntrinsic ViewIntrinsic::resolve(Operation operation,
+                                     cxx::TranslationUnit& unit,
+                                     Diagnostics& diagnostics, Types& types,
+                                     cxx::FunctionSymbol* function,
+                                     const cxx::Attribute& attribute,
+                                     cxx::AST* owner) {
   auto* signature = cxx::type_cast<cxx::FunctionType>(function->type());
   if (attribute.arguments.size() != 1 || signature->isVariadic()) {
     diagnostics.reject(unit, owner,
@@ -245,7 +196,7 @@ std::optional<ViewIntrinsic> ViewIntrinsic::resolve(
                        "source signature");
   }
 
-  auto parameters = signature->parameterTypes();
+  const auto& parameters = signature->parameterTypes();
   auto require_count = [&](size_t count) {
     if (parameters.size() != count) {
       diagnostics.reject(unit, owner,
@@ -258,8 +209,8 @@ std::optional<ViewIntrinsic> ViewIntrinsic::resolve(
     }
   };
 
-  ViewIntrinsic result(*selected);
-  switch (*selected) {
+  ViewIntrinsic result(operation);
+  switch (operation) {
     case Operation::Dim: {
       require_count(1);
       result.source_view_ =
@@ -278,17 +229,17 @@ std::optional<ViewIntrinsic> ViewIntrinsic::resolve(
       return result;
     }
     case Operation::LayoutStrided: {
-      for (size_t index = 0; index < parameters.size(); ++index) {
-        if (require_index_value(unit, diagnostics, types, parameters[index],
-                                owner, "layout stride")) {
-          result.unsigned_argument_mask_ |= uint32_t{1} << index;
-        }
-      }
       result.result_encoding_ = &require_layout(unit, diagnostics, types,
                                                 signature->returnType(), owner);
       if (result.result_encoding_->rank != parameters.size()) {
         diagnostics.reject(unit, owner,
                            "strided layout rank must match its stride count");
+      }
+      for (size_t index = 0; index < parameters.size(); ++index) {
+        if (require_index_value(unit, diagnostics, types, parameters[index],
+                                owner, "layout stride")) {
+          result.unsigned_argument_mask_ |= uint32_t{1} << index;
+        }
       }
       result.result_source_type_ = signature->returnType();
       return result;
@@ -645,8 +596,6 @@ Value ViewIntrinsic::build_load(Value source, std::span<const Value> indices,
   IREE_ASSERT_LE(result.component_count,
                  source_view_->column_count() - component_offset);
   std::array<loom_value_id_t, LOOM_TYPE_MAX_RANK> index_values;
-  std::array<int64_t, LOOM_TYPE_MAX_RANK> static_indices;
-  static_indices.fill(std::numeric_limits<int64_t>::min());
   for (size_t axis = 0; axis < indices.size(); ++axis) {
     const size_t argument_index = axis + index_argument_offset;
     index_values[axis] = cast_index(
@@ -670,7 +619,7 @@ Value ViewIntrinsic::build_load(Value source, std::span<const Value> indices,
     check(loom_view_load_build(
         builder, 0, source_view_->column_access_flags(column) | memory_flags_,
         view_component(source, column), index_values.data(),
-        source_view_->extents.size(), static_indices.data(),
+        source_view_->extents.size(), kDynamicIndexSelectors.data(),
         source_view_->extents.size(), 0, 0,
         source_view_->column_element(column), location, &op));
     columns[relative_column] = loom_op_results(op)[0];
@@ -690,8 +639,6 @@ void ViewIntrinsic::build_store(Value value, Value destination,
   IREE_ASSERT_LE(value.partition().component_count,
                  source_view_->column_count() - component_offset);
   std::array<loom_value_id_t, LOOM_TYPE_MAX_RANK> index_values;
-  std::array<int64_t, LOOM_TYPE_MAX_RANK> static_indices;
-  static_indices.fill(std::numeric_limits<int64_t>::min());
   for (size_t axis = 0; axis < indices.size(); ++axis) {
     const size_t argument_index = axis + index_argument_offset;
     index_values[axis] = cast_index(
@@ -708,7 +655,7 @@ void ViewIntrinsic::build_store(Value value, Value destination,
         builder, 0, source_view_->column_access_flags(column) | memory_flags_,
         value.components()[relative_column],
         view_component(destination, column), index_values.data(),
-        source_view_->extents.size(), static_indices.data(),
+        source_view_->extents.size(), kDynamicIndexSelectors.data(),
         source_view_->extents.size(), 0, 0, location, &op));
   }
 }
@@ -778,19 +725,16 @@ std::optional<Value> ViewIntrinsic::call(std::span<const Value> arguments,
           location, &op));
       return arena.capture(*result_encoding_, {loom_op_results(op), 1});
     case Operation::LayoutStrided: {
-      std::vector<loom_value_id_t> strides;
-      strides.reserve(arguments.size());
+      std::array<loom_value_id_t, LOOM_TYPE_MAX_RANK> strides;
       for (size_t index = 0; index < arguments.size(); ++index) {
-        strides.push_back(
+        strides[index] =
             cast_index(arguments[index],
                        is_unsigned_component(unsigned_argument_mask_, index),
-                       builder, location));
+                       builder, location);
       }
-      std::vector<int64_t> static_strides(arguments.size(),
-                                          std::numeric_limits<int64_t>::min());
       check(loom_encoding_layout_strided_build(
-          builder, strides.data(), strides.size(), static_strides.data(),
-          static_strides.size(),
+          builder, strides.data(), arguments.size(),
+          kDynamicIndexSelectors.data(), arguments.size(),
           loom_type_encoding_with_role(LOOM_ENCODING_ROLE_ADDRESS_LAYOUT),
           location, &op));
       return arena.capture(*result_encoding_, {loom_op_results(op), 1});
@@ -878,8 +822,6 @@ std::optional<Value> ViewIntrinsic::call(std::span<const Value> arguments,
                                        pointer->byte_offset, result_type,
                                        location, &op));
         } else {
-          std::array<int64_t, LOOM_TYPE_MAX_RANK> static_offsets;
-          static_offsets.fill(std::numeric_limits<int64_t>::min());
           std::array<loom_type_t, 2> subview_result_types = {result_type, {}};
           if (capture_physical_encoding) {
             subview_result_types[1] =
@@ -887,7 +829,7 @@ std::optional<Value> ViewIntrinsic::call(std::span<const Value> arguments,
           }
           check(loom_view_subview_build(
               builder, view_component(arguments[0], column), offsets.data(),
-              result_view_->extents.size(), static_offsets.data(),
+              result_view_->extents.size(), kDynamicIndexSelectors.data(),
               result_view_->extents.size(), subview_result_types.data(),
               result_count, location, &op));
         }

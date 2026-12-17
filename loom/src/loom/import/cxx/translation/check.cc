@@ -23,6 +23,7 @@
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
+#include <variant>
 #include <vector>
 
 #include "loom/import/cxx/binding/constant_attributes.h"
@@ -123,10 +124,10 @@ class CheckBody {
         fail(statement, "check case statements must be direct calls");
       }
       auto* function = callee(call);
-      if (auto* binding = intrinsics_.check_binding(function, call)) {
-        check_call(call, *binding);
-      } else if (auto* launch =
-                     intrinsics_.kernel_launch_binding(function, call)) {
+      const auto* binding = intrinsics_.lookup(function, call);
+      if (auto* operation = std::get_if<CheckIntrinsic>(binding)) {
+        check_call(call, *operation);
+      } else if (auto* launch = std::get_if<KernelLaunchIntrinsic>(binding)) {
         kernel_launch(call, *launch);
       } else {
         invocation(call, function);
@@ -597,15 +598,16 @@ class CheckBody {
            "kernel workloads require a direct "
            "loom::kernel::workload(...) call");
     }
-    auto parameters = configuration->parameters();
+    const auto* signature =
+        cxx::type_cast<cxx::FunctionType>(configuration->type());
     auto* argument = call->expressionList;
-    for (auto* parameter : parameters) {
+    for (auto* parameter : signature->parameterTypes()) {
       if (!argument) {
         fail(source,
              "loom::kernel::workload argument count must match the "
              "kernel configuration");
       }
-      auto* parameter_type = types_.unqualified(parameter->type());
+      auto* parameter_type = types_.unqualified(parameter);
       const auto& parameter_partition =
           types_.partition(parameter_type, argument->value);
       auto value = expression(argument->value);
@@ -725,14 +727,15 @@ class CheckBody {
       cxx::FunctionSymbol* function,
       std::span<cxx::ExpressionAST* const> source_arguments,
       std::span<const Value> values, cxx::AST* source) {
-    auto parameters = function->parameters();
+    const auto* signature = cxx::type_cast<cxx::FunctionType>(function->type());
+    const auto& parameters = signature->parameterTypes();
     if (parameters.size() != source_arguments.size() ||
         values.size() != source_arguments.size()) {
       fail(source, "check action arguments must match the subject signature");
     }
     bool kernel = is_kernel_function(function);
     for (size_t index = 0; index < parameters.size(); ++index) {
-      auto* parameter_type = parameters[index]->type();
+      auto* parameter_type = parameters[index];
       auto* argument_type = source_arguments[index]->type;
       if (kernel && admit_kernel_record_argument(unit_, diagnostics_, types_,
                                                  parameter_type, argument_type,
@@ -808,11 +811,12 @@ class CheckBody {
 
     ActionOperands result;
     size_t first_argument = 0;
-    if (binding.configuration && !binding.configuration->parameters().empty()) {
+    if (binding.workload_configuration) {
       if (sources.empty()) {
         fail(call, "configured check subject requires launch workloads");
       }
-      append_workloads(sources[0], binding.configuration, result.parameters);
+      append_workloads(sources[0], binding.workload_configuration,
+                       result.parameters);
       first_argument = 1;
     }
     std::vector<Value> values;
@@ -976,8 +980,9 @@ class CheckBody {
     }
     std::vector<loom_value_id_t> workloads;
     auto* argument = call->expressionList;
-    if (binding.configuration && !binding.configuration->parameters().empty()) {
-      append_workloads(argument->value, binding.configuration, workloads);
+    if (binding.workload_configuration) {
+      append_workloads(argument->value, binding.workload_configuration,
+                       workloads);
       argument = argument->next;
     }
     std::vector<loom_value_id_t> arguments;

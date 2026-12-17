@@ -10,9 +10,9 @@
 #include <cxx/attributes.h>
 #include <cxx/symbols_fwd.h>
 
+#include <cstdint>
 #include <optional>
 #include <span>
-#include <string_view>
 
 #include "loom/import/cxx/value/types.h"
 
@@ -23,27 +23,7 @@ namespace loom::cxx_import {
 // those contracts to already evaluated source values.
 class ChannelIntrinsic {
  public:
-  // Returns whether |name| belongs to the complete channel operation family.
-  static bool supports(std::string_view name);
-
-  // Resolves a concrete specialization. Unknown operation names return no
-  // value; malformed recognized declarations diagnose at |owner|.
-  static std::optional<ChannelIntrinsic> resolve(
-      cxx::TranslationUnit& unit, Diagnostics& diagnostics, Types& types,
-      cxx::FunctionSymbol* function, const cxx::Attribute& attribute,
-      cxx::AST* owner);
-
-  // Emits the admitted operation. Value absence is a handled consuming void
-  // operation, not an unrecognized intrinsic.
-  std::optional<Value> call(std::span<const Value> arguments, ValueArena& arena,
-                            loom_builder_t* builder,
-                            loom_location_id_t location) const;
-
-  // Compares the complete concrete source contract for redeclaration checks.
-  bool equivalent(const ChannelIntrinsic& other) const;
-
- private:
-  enum class Operation {
+  enum class Operation : uint8_t {
     Bind,
     Reserve,
     Accept,
@@ -56,8 +36,23 @@ class ChannelIntrinsic {
     Select,
   };
 
-  static std::optional<Operation> parse_operation(std::string_view name);
+  // Validates the selected operation against the concrete specialization.
+  static ChannelIntrinsic resolve(Operation operation,
+                                  cxx::TranslationUnit& unit,
+                                  Diagnostics& diagnostics, Types& types,
+                                  cxx::FunctionSymbol* function,
+                                  const cxx::Attribute& attribute,
+                                  cxx::AST* owner);
 
+  // Emits the admitted operation. Consuming void operations have no value.
+  std::optional<Value> call(std::span<const Value> arguments, ValueArena& arena,
+                            loom_builder_t* builder,
+                            loom_location_id_t location) const;
+
+  // Compares the complete concrete source contract for redeclaration checks.
+  bool equivalent(const ChannelIntrinsic& other) const;
+
+ private:
   explicit ChannelIntrinsic(Operation operation) : operation_(operation) {}
 
   // Selected operation kind.

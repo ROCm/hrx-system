@@ -12,8 +12,8 @@
 
 #include <algorithm>
 #include <array>
-#include <limits>
 #include <string>
+#include <string_view>
 #include <type_traits>
 #include <utility>
 #include <vector>
@@ -53,10 +53,17 @@ loom_vector_dot4i_kind_t dot4i_kind(bool lhs_unsigned, bool rhs_unsigned) {
 }
 
 struct StaticVector {
+  // Admitted vector type, including every static extent.
   loom_type_t type;
-  const VectorPartition* partition = nullptr;
+  // Nominal semantic vector, or null for a native C++ vector.
+  const VectorPartition* partition;
+  // Unqualified C++ lane type retaining signedness.
   const cxx::Type* element_type;
-  std::vector<int64_t> extents;
+
+  size_t rank() const { return loom_type_rank(type); }
+  int64_t extent(size_t axis) const {
+    return loom_type_dim_static_size_at(type, axis);
+  }
 };
 
 StaticVector require_static_vector(cxx::TranslationUnit& unit,
@@ -68,7 +75,6 @@ StaticVector require_static_vector(cxx::TranslationUnit& unit,
         types.get(native, owner),
         nullptr,
         types.unqualified(native->elementType()),
-        {static_cast<int64_t>(native->elementCount())},
     };
   }
   const auto& admitted = types.partition(source, owner);
@@ -86,7 +92,6 @@ StaticVector require_static_vector(cxx::TranslationUnit& unit,
       vector.static_type,
       &vector,
       types.unqualified(vector.element_type),
-      {vector.extents.begin(), vector.extents.end()},
   };
 }
 
@@ -114,14 +119,11 @@ uint64_t static_element_count(cxx::TranslationUnit& unit,
                               Diagnostics& diagnostics,
                               const StaticVector& vector, std::string_view role,
                               cxx::AST* owner) {
-  uint64_t count = 1;
-  for (int64_t extent : vector.extents) {
-    if (extent <= 0 || count > UINT64_MAX / static_cast<uint64_t>(extent)) {
-      diagnostics.reject(
-          unit, owner,
-          std::string(role) + " has an unrepresentable static element count");
-    }
-    count *= static_cast<uint64_t>(extent);
+  uint64_t count;
+  if (!loom_type_static_element_count(vector.type, &count) || !count) {
+    diagnostics.reject(
+        unit, owner,
+        std::string(role) + " has an unrepresentable static element count");
   }
   return count;
 }
@@ -142,7 +144,8 @@ uint64_t static_bit_count(cxx::TranslationUnit& unit, Diagnostics& diagnostics,
 }
 
 bool same_shape(const StaticVector& lhs, const StaticVector& rhs) {
-  return lhs.element_type == rhs.element_type && lhs.extents == rhs.extents;
+  return lhs.element_type == rhs.element_type &&
+         loom_type_shape_equals(lhs.type, rhs.type);
 }
 
 std::optional<uint8_t> integer_comparison_predicate(std::string_view name) {
@@ -227,199 +230,161 @@ std::optional<uint8_t> float_comparison_predicate(std::string_view name) {
 
 }  // namespace
 
-std::optional<ShapedIntrinsic::Operation> ShapedIntrinsic::admit(
-    cxx::TranslationUnit& unit, Diagnostics& diagnostics,
+ShapedIntrinsic::Operation ShapedIntrinsic::admit(
+    Member member, cxx::TranslationUnit& unit, Diagnostics& diagnostics,
     const cxx::Attribute& attribute, cxx::AST* owner) {
-  auto name = attribute.arguments[0]->name();
-  if (name == "vector.splat") {
+  auto require_plain = [&](std::string_view message) {
     if (attribute.arguments.size() != 1) {
-      diagnostics.reject(unit, owner, "vector splat has no semantic arguments");
+      diagnostics.reject(unit, owner, message);
     }
-    return Splat{};
-  }
-  if (name == "vector.slice") {
-    if (attribute.arguments.size() != 1) {
-      diagnostics.reject(unit, owner, "vector slice has no semantic arguments");
-    }
-    return Slice{};
-  }
-  if (name == "vector.iota") {
-    if (attribute.arguments.size() != 1) {
-      diagnostics.reject(unit, owner, "vector iota has no semantic arguments");
-    }
-    return Iota{};
-  }
-  if (name == "vector.concat") {
-    if (attribute.arguments.size() != 1) {
-      diagnostics.reject(unit, owner,
-                         "vector concat has no semantic arguments");
-    }
-    return Concat{};
-  }
-  if (name == "vector.transpose") {
-    if (attribute.arguments.size() != 1) {
-      diagnostics.reject(unit, owner,
-                         "vector transpose has no semantic arguments");
-    }
-    return Transpose{};
-  }
-  if (name == "vector.interleave") {
-    if (attribute.arguments.size() != 1) {
-      diagnostics.reject(unit, owner,
-                         "vector interleave has no semantic arguments");
-    }
-    return Interleave{};
-  }
-  if (name == "vector.bitcast") {
-    if (attribute.arguments.size() != 1) {
-      diagnostics.reject(unit, owner,
-                         "vector bitcast has no semantic arguments");
-    }
-    return Bitcast{};
-  }
-  if (name == "vector.bitpack" || name == "vector.bitunpacku" ||
-      name == "vector.bitunpacks") {
-    if (attribute.arguments.size() != 1) {
-      diagnostics.reject(unit, owner,
-                         "vector bit packing has no semantic arguments");
-    }
-    return BitFields{name == "vector.bitpack" ? BitFields::Kind::Pack
-                     : name == "vector.bitunpacku"
-                         ? BitFields::Kind::UnpackUnsigned
-                         : BitFields::Kind::UnpackSigned};
-  }
-  if (name == "vector.extract") {
-    if (attribute.arguments.size() != 1) {
-      diagnostics.reject(unit, owner,
-                         "vector extract has no semantic arguments");
-    }
-    return Extract{};
-  }
-  if (name == "vector.select") {
-    if (attribute.arguments.size() != 1) {
-      diagnostics.reject(unit, owner,
-                         "vector select has no semantic arguments");
-    }
-    return Select{};
-  }
-  if (name == "vector.cmpi" || name == "vector.cmpf") {
-    const bool floating = name == "vector.cmpf";
-    if (attribute.arguments.size() < 2) {
-      diagnostics.reject(unit, owner, "vector comparison requires a predicate");
-    }
-    auto predicate =
-        floating ? float_comparison_predicate(attribute.arguments[1]->name())
-                 : integer_comparison_predicate(attribute.arguments[1]->name());
-    if (!predicate) {
-      diagnostics.reject(unit, owner,
-                         "vector comparison has an unsupported predicate");
-    }
-    if (!floating && attribute.arguments.size() != 2) {
-      diagnostics.reject(unit, owner,
-                         "integer vector comparison has no fast-math flags");
-    }
-    return Comparison{
-        *predicate,
-        floating ? Comparison::Kind::Float : Comparison::Kind::Integer,
-        floating ? math_permissions(unit, diagnostics, attribute, 2, owner)
-                 : uint8_t{0},
-    };
-  }
-  if (name == "vector.table.lookup") {
-    if (attribute.arguments.size() != 1) {
-      diagnostics.reject(unit, owner,
-                         "register table lookup has no semantic arguments");
-    }
-    return TableLookup{};
-  }
-  if (name == "vector.absf" || name == "vector.absi") {
-    const bool floating = name == "vector.absf";
-    if (!floating && attribute.arguments.size() != 1) {
-      diagnostics.reject(unit, owner,
-                         "integer vector absolute value has no semantic "
-                         "arguments");
-    }
-    return Absolute{
-        floating ? Absolute::Kind::Float : Absolute::Kind::Integer,
-        floating ? math_permissions(unit, diagnostics, attribute, 1, owner)
-                 : uint8_t{0},
-    };
-  }
-  if (name == "vector.minimumf" || name == "vector.maximumf" ||
-      name == "vector.minnumf" || name == "vector.maxnumf") {
-    const FloatExtremum::Kind kind =
-        name == "vector.minimumf"   ? FloatExtremum::Kind::Minimum
-        : name == "vector.maximumf" ? FloatExtremum::Kind::Maximum
-        : name == "vector.minnumf"  ? FloatExtremum::Kind::MinNumber
-                                    : FloatExtremum::Kind::MaxNumber;
+  };
+  auto bit_fields = [&](BitFields::Kind kind) {
+    require_plain("vector bit packing has no semantic arguments");
+    return BitFields{kind};
+  };
+  auto float_extremum = [&](FloatExtremum::Kind kind) {
     return FloatExtremum{
         kind, math_permissions(unit, diagnostics, attribute, 1, owner)};
-  }
-  if (name == "vector.minsi" || name == "vector.maxsi" ||
-      name == "vector.minui" || name == "vector.maxui") {
-    if (attribute.arguments.size() != 1) {
-      diagnostics.reject(unit, owner,
-                         "integer vector extrema have no semantic arguments");
-    }
-    const IntegerExtremum::Kind kind =
-        name == "vector.minsi"   ? IntegerExtremum::Kind::MinSigned
-        : name == "vector.maxsi" ? IntegerExtremum::Kind::MaxSigned
-        : name == "vector.minui" ? IntegerExtremum::Kind::MinUnsigned
-                                 : IntegerExtremum::Kind::MaxUnsigned;
+  };
+  auto integer_extremum = [&](IntegerExtremum::Kind kind) {
+    require_plain("integer vector extrema have no semantic arguments");
     return IntegerExtremum{kind};
+  };
+
+  switch (member) {
+    case Member::Splat:
+      require_plain("vector splat has no semantic arguments");
+      return Splat{};
+    case Member::Slice:
+      require_plain("vector slice has no semantic arguments");
+      return Slice{};
+    case Member::Iota:
+      require_plain("vector iota has no semantic arguments");
+      return Iota{};
+    case Member::Concat:
+      require_plain("vector concat has no semantic arguments");
+      return Concat{};
+    case Member::Transpose:
+      require_plain("vector transpose has no semantic arguments");
+      return Transpose{};
+    case Member::Interleave:
+      require_plain("vector interleave has no semantic arguments");
+      return Interleave{};
+    case Member::Bitcast:
+      require_plain("vector bitcast has no semantic arguments");
+      return Bitcast{};
+    case Member::BitPack:
+      return bit_fields(BitFields::Kind::Pack);
+    case Member::BitUnpackUnsigned:
+      return bit_fields(BitFields::Kind::UnpackUnsigned);
+    case Member::BitUnpackSigned:
+      return bit_fields(BitFields::Kind::UnpackSigned);
+    case Member::Extract:
+      require_plain("vector extract has no semantic arguments");
+      return Extract{};
+    case Member::Select:
+      require_plain("vector select has no semantic arguments");
+      return Select{};
+    case Member::CompareInteger:
+    case Member::CompareFloat: {
+      const bool floating = member == Member::CompareFloat;
+      if (attribute.arguments.size() < 2) {
+        diagnostics.reject(unit, owner,
+                           "vector comparison requires a predicate");
+      }
+      auto predicate =
+          floating
+              ? float_comparison_predicate(attribute.arguments[1]->name())
+              : integer_comparison_predicate(attribute.arguments[1]->name());
+      if (!predicate) {
+        diagnostics.reject(unit, owner,
+                           "vector comparison has an unsupported predicate");
+      }
+      if (!floating && attribute.arguments.size() != 2) {
+        diagnostics.reject(unit, owner,
+                           "integer vector comparison has no fast-math flags");
+      }
+      return Comparison{
+          *predicate,
+          floating ? Comparison::Kind::Float : Comparison::Kind::Integer,
+          floating ? math_permissions(unit, diagnostics, attribute, 2, owner)
+                   : uint8_t{0},
+      };
+    }
+    case Member::TableLookup:
+      require_plain("register table lookup has no semantic arguments");
+      return TableLookup{};
+    case Member::AbsoluteFloat:
+      return Absolute{Absolute::Kind::Float,
+                      math_permissions(unit, diagnostics, attribute, 1, owner)};
+    case Member::AbsoluteInteger:
+      require_plain("integer vector absolute value has no semantic arguments");
+      return Absolute{Absolute::Kind::Integer, 0};
+    case Member::MinimumFloat:
+      return float_extremum(FloatExtremum::Kind::Minimum);
+    case Member::MaximumFloat:
+      return float_extremum(FloatExtremum::Kind::Maximum);
+    case Member::MinNumber:
+      return float_extremum(FloatExtremum::Kind::MinNumber);
+    case Member::MaxNumber:
+      return float_extremum(FloatExtremum::Kind::MaxNumber);
+    case Member::MinSigned:
+      return integer_extremum(IntegerExtremum::Kind::MinSigned);
+    case Member::MaxSigned:
+      return integer_extremum(IntegerExtremum::Kind::MaxSigned);
+    case Member::MinUnsigned:
+      return integer_extremum(IntegerExtremum::Kind::MinUnsigned);
+    case Member::MaxUnsigned:
+      return integer_extremum(IntegerExtremum::Kind::MaxUnsigned);
+    case Member::Dot4i: {
+      if (attribute.arguments.size() == 1) {
+        return Dot4i{std::nullopt};
+      }
+      if (attribute.arguments.size() != 2) {
+        diagnostics.reject(unit, owner,
+                           "dot4i accepts no semantic arguments or one "
+                           "signedness argument: s8s8, u8s8, s8u8, or u8u8");
+      }
+      std::string_view kind = attribute.arguments[1]->name();
+      if (kind == "s8s8") {
+        return Dot4i{LOOM_VECTOR_DOT4I_KIND_S8S8};
+      }
+      if (kind == "u8s8") {
+        return Dot4i{LOOM_VECTOR_DOT4I_KIND_U8S8};
+      }
+      if (kind == "s8u8") {
+        return Dot4i{LOOM_VECTOR_DOT4I_KIND_S8U8};
+      }
+      if (kind == "u8u8") {
+        return Dot4i{LOOM_VECTOR_DOT4I_KIND_U8U8};
+      }
+      diagnostics.reject(unit, owner, "unsupported dot4i signedness argument");
+    }
+    case Member::Dot2f:
+      require_plain("dot2f has no semantic arguments");
+      return Dot2f{};
+    case Member::Dotf:
+      return Dotf{math_permissions(unit, diagnostics, attribute, 1, owner)};
+    case Member::Reduce: {
+      if (attribute.arguments.size() < 2) {
+        diagnostics.reject(unit, owner,
+                           "vector reduction requires a combining kind");
+      }
+      auto kind = parse_combining_kind(attribute.arguments[1]->name());
+      if (!kind) {
+        diagnostics.reject(unit, owner,
+                           "unsupported vector reduction combining kind");
+      }
+      if (loom_combining_kind_accepts_integer(*kind) &&
+          attribute.arguments.size() != 2) {
+        diagnostics.reject(unit, owner,
+                           "integer vector reduction has no fast-math flags");
+      }
+      return Reduction{
+          *kind, math_permissions(unit, diagnostics, attribute, 2, owner)};
+    }
   }
-  if (name == "vector.dot4i") {
-    if (attribute.arguments.size() == 1) {
-      return Dot4i{std::nullopt};
-    }
-    if (attribute.arguments.size() != 2) {
-      diagnostics.reject(unit, owner,
-                         "dot4i accepts no semantic arguments or one "
-                         "signedness argument: s8s8, u8s8, s8u8, or u8u8");
-    }
-    auto kind = attribute.arguments[1]->name();
-    if (kind == "s8s8") {
-      return Dot4i{LOOM_VECTOR_DOT4I_KIND_S8S8};
-    }
-    if (kind == "u8s8") {
-      return Dot4i{LOOM_VECTOR_DOT4I_KIND_U8S8};
-    }
-    if (kind == "s8u8") {
-      return Dot4i{LOOM_VECTOR_DOT4I_KIND_S8U8};
-    }
-    if (kind == "u8u8") {
-      return Dot4i{LOOM_VECTOR_DOT4I_KIND_U8U8};
-    }
-    diagnostics.reject(unit, owner, "unsupported dot4i signedness argument");
-  }
-  if (name == "vector.dot2f") {
-    if (attribute.arguments.size() != 1) {
-      diagnostics.reject(unit, owner, "dot2f has no semantic arguments");
-    }
-    return Dot2f{};
-  }
-  if (name == "vector.dotf") {
-    return Dotf{math_permissions(unit, diagnostics, attribute, 1, owner)};
-  }
-  if (name == "vector.reduce") {
-    if (attribute.arguments.size() < 2) {
-      diagnostics.reject(unit, owner,
-                         "vector reduction requires a combining kind");
-    }
-    auto kind = parse_combining_kind(attribute.arguments[1]->name());
-    if (!kind) {
-      diagnostics.reject(unit, owner,
-                         "unsupported vector reduction combining kind");
-    }
-    if (loom_combining_kind_accepts_integer(*kind) &&
-        attribute.arguments.size() != 2) {
-      diagnostics.reject(unit, owner,
-                         "integer vector reduction has no fast-math flags");
-    }
-    return Reduction{*kind,
-                     math_permissions(unit, diagnostics, attribute, 2, owner)};
-  }
-  return std::nullopt;
+  IREE_BUILTIN_UNREACHABLE();
 }
 
 ShapedIntrinsic ShapedIntrinsic::resolve(Operation operation,
@@ -447,10 +412,10 @@ ShapedIntrinsic ShapedIntrinsic::resolve(Operation operation,
       diagnostics.reject(unit, owner,
                          "vector.splat value must match its result element");
     }
-    return ShapedIntrinsic(operation, loom_type_none(), &result);
+    return ShapedIntrinsic(std::move(operation), loom_type_none(), &result);
   }
   if (auto* slice = std::get_if<Slice>(&operation)) {
-    auto parameters = signature->parameterTypes();
+    const auto& parameters = signature->parameterTypes();
     if (signature->isVariadic() ||
         (parameters.size() != 2 && parameters.size() != 3)) {
       diagnostics.reject(unit, owner,
@@ -526,7 +491,7 @@ ShapedIntrinsic ShapedIntrinsic::resolve(Operation operation,
                          "dimensions");
     }
     return ShapedIntrinsic(
-        operation,
+        std::move(operation),
         semantic[1] ? loom_type_none() : types.get(vectors[1], owner),
         semantic[1], {semantic[0], nullptr, nullptr});
   }
@@ -550,10 +515,10 @@ ShapedIntrinsic ShapedIntrinsic::resolve(Operation operation,
           "vector.iota base, step, and result element types must be one "
           "non-boolean integer type");
     }
-    return ShapedIntrinsic(operation, result.type, result.partition);
+    return ShapedIntrinsic(std::move(operation), result.type, result.partition);
   }
   if (auto* concat = std::get_if<Concat>(&operation)) {
-    auto parameters = signature->parameterTypes();
+    const auto& parameters = signature->parameterTypes();
     if (signature->isVariadic() || parameters.empty()) {
       diagnostics.reject(unit, owner,
                          "vector.concat requires one or more vector operands");
@@ -568,7 +533,7 @@ ShapedIntrinsic ShapedIntrinsic::resolve(Operation operation,
     auto result =
         require_static_vector(unit, diagnostics, types, signature->returnType(),
                               "vector.concat result", owner);
-    if (static_cast<size_t>(concat->axis) >= result.extents.size()) {
+    if (static_cast<size_t>(concat->axis) >= result.rank()) {
       diagnostics.reject(unit, owner,
                          "vector.concat axis must select a result axis");
     }
@@ -577,35 +542,34 @@ ShapedIntrinsic ShapedIntrinsic::resolve(Operation operation,
       auto input = require_static_vector(unit, diagnostics, types, parameter,
                                          "vector.concat operand", owner);
       if (input.element_type != result.element_type ||
-          input.extents.size() != result.extents.size()) {
+          input.rank() != result.rank()) {
         diagnostics.reject(
             unit, owner,
             "vector.concat operands and result must share rank and element "
             "type");
       }
-      for (size_t axis = 0; axis < result.extents.size(); ++axis) {
+      for (size_t axis = 0; axis < result.rank(); ++axis) {
         if (axis != static_cast<size_t>(concat->axis) &&
-            input.extents[axis] != result.extents[axis]) {
+            input.extent(axis) != result.extent(axis)) {
           diagnostics.reject(
               unit, owner,
               "vector.concat must preserve every non-concatenated extent");
         }
       }
       const uint64_t input_extent =
-          static_cast<uint64_t>(input.extents[concat->axis]);
+          static_cast<uint64_t>(input.extent(concat->axis));
       if (input_extent > static_cast<uint64_t>(INT64_MAX) - combined_extent) {
         diagnostics.reject(unit, owner,
                            "vector.concat result extent is unrepresentable");
       }
       combined_extent += input_extent;
     }
-    if (combined_extent !=
-        static_cast<uint64_t>(result.extents[concat->axis])) {
+    if (combined_extent != static_cast<uint64_t>(result.extent(concat->axis))) {
       diagnostics.reject(
           unit, owner,
           "vector.concat result extent must equal the input extent sum");
     }
-    return ShapedIntrinsic(operation, result.type, result.partition);
+    return ShapedIntrinsic(std::move(operation), result.type, result.partition);
   }
   if (auto* transpose = std::get_if<Transpose>(&operation)) {
     if (signature->isVariadic() || signature->parameterTypes().size() != 1) {
@@ -619,41 +583,41 @@ ShapedIntrinsic ShapedIntrinsic::resolve(Operation operation,
         require_static_vector(unit, diagnostics, types, signature->returnType(),
                               "vector.transpose result", owner);
     auto arguments = expanded_template_arguments(function);
-    if (arguments.size() != source.extents.size() + 2) {
+    if (arguments.size() != source.rank() + 2) {
       diagnostics.reject(
           unit, owner,
           "vector.transpose requires one constant selector per source axis");
     }
-    transpose->permutation.reserve(source.extents.size());
+    transpose->permutation.reserve(source.rank());
     for (size_t index = 1; index + 1 < arguments.size(); ++index) {
       transpose->permutation.push_back(
           constant_template_index(unit, diagnostics, arguments[index],
                                   "vector.transpose permutation", owner));
     }
     if (source.element_type != result.element_type ||
-        source.extents.size() != result.extents.size()) {
+        source.rank() != result.rank()) {
       diagnostics.reject(
           unit, owner,
           "vector.transpose source and result must share rank and element "
           "type");
     }
-    std::vector<bool> selected(source.extents.size());
+    std::array<bool, LOOM_TYPE_MAX_RANK> selected{};
     for (size_t axis = 0; axis < transpose->permutation.size(); ++axis) {
       int64_t source_axis = transpose->permutation[axis];
-      if (static_cast<size_t>(source_axis) >= source.extents.size() ||
+      if (static_cast<size_t>(source_axis) >= source.rank() ||
           selected[source_axis]) {
         diagnostics.reject(unit, owner,
                            "vector.transpose permutation must select each "
                            "source axis exactly once");
       }
       selected[source_axis] = true;
-      if (result.extents[axis] != source.extents[source_axis]) {
+      if (result.extent(axis) != source.extent(source_axis)) {
         diagnostics.reject(
             unit, owner,
             "vector.transpose result shape must match its permutation");
       }
     }
-    return ShapedIntrinsic(operation, result.type, result.partition);
+    return ShapedIntrinsic(std::move(operation), result.type, result.partition);
   }
   if (auto* interleave = std::get_if<Interleave>(&operation)) {
     if (signature->isVariadic() || signature->parameterTypes().size() != 2) {
@@ -677,14 +641,14 @@ ShapedIntrinsic ShapedIntrinsic::resolve(Operation operation,
     interleave->axis = constant_template_index(unit, diagnostics, arguments[0],
                                                "vector.interleave axis", owner);
     if (!same_shape(even, odd) || even.element_type != result.element_type ||
-        even.extents.size() != result.extents.size() ||
-        static_cast<size_t>(interleave->axis) >= even.extents.size()) {
+        even.rank() != result.rank() ||
+        static_cast<size_t>(interleave->axis) >= even.rank()) {
       diagnostics.reject(
           unit, owner,
           "vector.interleave requires equal inputs and a same-rank result");
     }
-    for (size_t axis = 0; axis < even.extents.size(); ++axis) {
-      int64_t expected = even.extents[axis];
+    for (size_t axis = 0; axis < even.rank(); ++axis) {
+      int64_t expected = even.extent(axis);
       if (axis == static_cast<size_t>(interleave->axis)) {
         if (expected > INT64_MAX / 2) {
           diagnostics.reject(unit, owner,
@@ -693,13 +657,13 @@ ShapedIntrinsic ShapedIntrinsic::resolve(Operation operation,
         }
         expected *= 2;
       }
-      if (result.extents[axis] != expected) {
+      if (result.extent(axis) != expected) {
         diagnostics.reject(
             unit, owner,
             "vector.interleave result must double the selected input extent");
       }
     }
-    return ShapedIntrinsic(operation, result.type, result.partition);
+    return ShapedIntrinsic(std::move(operation), result.type, result.partition);
   }
   if (std::holds_alternative<Bitcast>(operation)) {
     if (signature->isVariadic() || signature->parameterTypes().size() != 1) {
@@ -720,8 +684,8 @@ ShapedIntrinsic ShapedIntrinsic::resolve(Operation operation,
       diagnostics.reject(
           unit, owner, "vector.bitcast requires equal total value bit counts");
     }
-    return ShapedIntrinsic(operation, result.type, result.partition, {},
-                           source.type);
+    return ShapedIntrinsic(std::move(operation), result.type, result.partition,
+                           {}, source.type);
   }
   if (auto* fields = std::get_if<BitFields>(&operation)) {
     if (signature->isVariadic() || signature->parameterTypes().size() != 1) {
@@ -765,19 +729,18 @@ ShapedIntrinsic ShapedIntrinsic::resolve(Operation operation,
           unit, owner,
           "vector bit fields must exactly fill the packed storage");
     }
-    return ShapedIntrinsic(operation, result.type, result.partition,
+    return ShapedIntrinsic(std::move(operation), result.type, result.partition,
                            {source.partition});
   }
   if (auto* extract = std::get_if<Extract>(&operation)) {
-    auto parameters = signature->parameterTypes();
+    const auto& parameters = signature->parameterTypes();
     if (signature->isVariadic() || parameters.empty()) {
       diagnostics.reject(unit, owner,
                          "vector.extract requires one vector source");
     }
     auto source = require_static_vector(unit, diagnostics, types, parameters[0],
                                         "vector.extract source", owner);
-    if (parameters.size() > 1 &&
-        parameters.size() - 1 > source.extents.size()) {
+    if (parameters.size() > 1 && parameters.size() - 1 > source.rank()) {
       diagnostics.reject(
           unit, owner,
           "vector.extract must consume one or more leading source axes");
@@ -805,18 +768,18 @@ ShapedIntrinsic ShapedIntrinsic::resolve(Operation operation,
     }
     size_t index_count = parameters.size() == 1 ? extract->static_indices.size()
                                                 : parameters.size() - 1;
-    if (index_count == 0 || index_count > source.extents.size()) {
+    if (index_count == 0 || index_count > source.rank()) {
       diagnostics.reject(
           unit, owner,
           "vector.extract must consume one or more leading source axes");
     }
     for (size_t index = 0; index < extract->static_indices.size(); ++index) {
-      if (extract->static_indices[index] >= source.extents[index]) {
+      if (extract->static_indices[index] >= source.extent(index)) {
         diagnostics.reject(unit, owner,
                            "vector.extract selector exceeds its source extent");
       }
     }
-    const size_t result_rank = source.extents.size() - index_count;
+    const size_t result_rank = source.rank() - index_count;
     if (result_rank == 0) {
       auto* result = types.unqualified(signature->returnType());
       if (result != source.element_type) {
@@ -824,19 +787,22 @@ ShapedIntrinsic ShapedIntrinsic::resolve(Operation operation,
             unit, owner,
             "vector.extract scalar result must match the source element type");
       }
-      return ShapedIntrinsic(operation, types.get(result, owner));
+      return ShapedIntrinsic(std::move(operation), types.get(result, owner));
     }
     auto result =
         require_static_vector(unit, diagnostics, types, signature->returnType(),
                               "vector.extract result", owner);
-    std::vector<int64_t> tail(source.extents.begin() + index_count,
-                              source.extents.end());
-    if (result.element_type != source.element_type || result.extents != tail) {
+    bool matches = result.element_type == source.element_type &&
+                   result.rank() == result_rank;
+    for (size_t axis = 0; matches && axis < result_rank; ++axis) {
+      matches = result.extent(axis) == source.extent(index_count + axis);
+    }
+    if (!matches) {
       diagnostics.reject(
           unit, owner,
           "vector.extract result must match the unconsumed source axes");
     }
-    return ShapedIntrinsic(operation, result.type, result.partition);
+    return ShapedIntrinsic(std::move(operation), result.type, result.partition);
   }
   if (std::holds_alternative<Select>(operation)) {
     if (signature->isVariadic() || signature->parameterTypes().size() != 3) {
@@ -857,7 +823,7 @@ ShapedIntrinsic ShapedIntrinsic::resolve(Operation operation,
         require_static_vector(unit, diagnostics, types, signature->returnType(),
                               "vector.select result", owner);
     if (loom_type_element_type(condition.type) != LOOM_SCALAR_TYPE_I1 ||
-        condition.extents != result.extents ||
+        !loom_type_shape_equals(condition.type, result.type) ||
         !same_shape(true_value, false_value) ||
         !same_shape(true_value, result)) {
       diagnostics.reject(
@@ -865,7 +831,7 @@ ShapedIntrinsic ShapedIntrinsic::resolve(Operation operation,
           "vector.select requires an i1 condition shape and one value type");
     }
     return ShapedIntrinsic(
-        operation, result.type, result.partition,
+        std::move(operation), result.type, result.partition,
         {condition.partition, true_value.partition, false_value.partition});
   }
   if (auto* comparison = std::get_if<Comparison>(&operation)) {
@@ -888,7 +854,7 @@ ShapedIntrinsic ShapedIntrinsic::resolve(Operation operation,
                  : unit.typeTraits().is_integral(left.element_type) &&
                        left.element_type->kind() != cxx::TypeKind::kBool;
     if (!loom_type_equal(left.type, right.type) ||
-        left.extents != result.extents ||
+        !loom_type_shape_equals(left.type, result.type) ||
         loom_type_element_type(result.type) != LOOM_SCALAR_TYPE_I1 ||
         !input_category_matches) {
       diagnostics.reject(
@@ -906,7 +872,7 @@ ShapedIntrinsic ShapedIntrinsic::resolve(Operation operation,
                            "must match its operands");
       }
     }
-    return ShapedIntrinsic(operation, result.type, result.partition,
+    return ShapedIntrinsic(std::move(operation), result.type, result.partition,
                            {left.partition, right.partition, nullptr},
                            left.type);
   }
@@ -935,7 +901,7 @@ ShapedIntrinsic ShapedIntrinsic::resolve(Operation operation,
                          "vector absolute value element type does not match "
                          "the operation category");
     }
-    return ShapedIntrinsic(operation, types.get(result, owner));
+    return ShapedIntrinsic(std::move(operation), types.get(result, owner));
   }
   if (std::holds_alternative<FloatExtremum>(operation)) {
     if (signature->isVariadic() || signature->parameterTypes().size() != 2) {
@@ -952,7 +918,7 @@ ShapedIntrinsic ShapedIntrinsic::resolve(Operation operation,
           "floating vector extremum requires one floating-point vector type "
           "for its operands and result");
     }
-    return ShapedIntrinsic(operation, types.get(result, owner));
+    return ShapedIntrinsic(std::move(operation), types.get(result, owner));
   }
   if (auto* extremum = std::get_if<IntegerExtremum>(&operation)) {
     if (signature->isVariadic() || signature->parameterTypes().size() != 2) {
@@ -979,7 +945,7 @@ ShapedIntrinsic ShapedIntrinsic::resolve(Operation operation,
           unit, owner,
           "integer vector extremum requires one matching signedness and type");
     }
-    return ShapedIntrinsic(operation, result.type, result.partition,
+    return ShapedIntrinsic(std::move(operation), result.type, result.partition,
                            {left.partition, right.partition, nullptr});
   }
   if (auto* reduction = std::get_if<Reduction>(&operation)) {
@@ -1030,8 +996,8 @@ ShapedIntrinsic ShapedIntrinsic::resolve(Operation operation,
     }
     std::array<const VectorPartition*, 3> semantic_operands = {};
     semantic_operands[0] = semantic;
-    return ShapedIntrinsic(operation, types.get(result, owner), nullptr,
-                           semantic_operands);
+    return ShapedIntrinsic(std::move(operation), types.get(result, owner),
+                           nullptr, semantic_operands);
   }
   bool scalar_result = std::holds_alternative<Dotf>(operation);
   size_t operand_count = lookup ? 2 : 3;
@@ -1120,7 +1086,7 @@ ShapedIntrinsic ShapedIntrinsic::resolve(Operation operation,
                          "dotf requires equal floating-point vector types");
     }
   }
-  return ShapedIntrinsic(operation, result_type);
+  return ShapedIntrinsic(std::move(operation), result_type);
 }
 
 Value ShapedIntrinsic::call(std::span<const Value> arguments, ValueArena& arena,
@@ -1152,8 +1118,6 @@ Value ShapedIntrinsic::call(std::span<const Value> arguments, ValueArena& arena,
   if (auto* slice = std::get_if<Slice>(&operation_)) {
     auto offsets = arguments[1].components();
     std::array<loom_value_id_t, LOOM_TYPE_MAX_RANK> indices;
-    std::array<int64_t, LOOM_TYPE_MAX_RANK> static_offsets;
-    static_offsets.fill(std::numeric_limits<int64_t>::min());
     for (size_t axis = 0; axis < offsets.size(); ++axis) {
       indices[axis] =
           cast_index(Value(offsets[axis]),
@@ -1170,7 +1134,7 @@ Value ShapedIntrinsic::call(std::span<const Value> arguments, ValueArena& arena,
                            : result_type_;
     loom_op_t* op;
     check(loom_vector_slice_build(builder, vector_value(0), indices.data(),
-                                  offsets.size(), static_offsets.data(),
+                                  offsets.size(), kDynamicIndexSelectors.data(),
                                   offsets.size(), result_type, location, &op));
     if (!result_vector_) {
       return Value(loom_op_results(op)[0]);
@@ -1221,26 +1185,22 @@ Value ShapedIntrinsic::call(std::span<const Value> arguments, ValueArena& arena,
     return capture_result(loom_op_results(op)[0]);
   }
   if (auto* extract = std::get_if<Extract>(&operation_)) {
-    std::vector<loom_value_id_t> indices;
-    std::vector<int64_t> static_indices;
-    if (extract->static_indices.empty()) {
-      indices.reserve(arguments.size() - 1);
-      static_indices.assign(arguments.size() - 1,
-                            std::numeric_limits<int64_t>::min());
-      for (size_t index = 1; index < arguments.size(); ++index) {
-        indices.push_back(cast_index(
-            arguments[index],
-            is_unsigned_component(extract->index_unsigned_mask, index - 1),
-            builder, location));
-      }
-    } else {
-      static_indices = extract->static_indices;
+    const size_t dynamic_count = arguments.size() - 1;
+    std::array<loom_value_id_t, LOOM_TYPE_MAX_RANK> indices;
+    for (size_t i = 0; i < dynamic_count; ++i) {
+      indices[i] =
+          cast_index(arguments[i + 1],
+                     is_unsigned_component(extract->index_unsigned_mask, i),
+                     builder, location);
     }
+    std::span<const int64_t> selectors =
+        dynamic_count ? std::span(kDynamicIndexSelectors).first(dynamic_count)
+                      : std::span(extract->static_indices);
     loom_op_t* op;
-    check(loom_vector_extract_build(
-        builder, arguments[0].components().back(), indices.data(),
-        indices.size(), static_indices.data(), static_indices.size(),
-        result_type_, location, &op));
+    check(loom_vector_extract_build(builder, arguments[0].components().back(),
+                                    indices.data(), dynamic_count,
+                                    selectors.data(), selectors.size(),
+                                    result_type_, location, &op));
     return capture_result(loom_op_results(op)[0]);
   }
   if (std::holds_alternative<Select>(operation_)) {
@@ -1253,8 +1213,8 @@ Value ShapedIntrinsic::call(std::span<const Value> arguments, ValueArena& arena,
   }
   loom_op_t* op;
   check(std::visit(
-      [&](auto operation) -> iree_status_t {
-        using T = decltype(operation);
+      [&](const auto& operation) -> iree_status_t {
+        using T = std::decay_t<decltype(operation)>;
         if constexpr (std::is_same_v<T, Splat> || std::is_same_v<T, Slice> ||
                       std::is_same_v<T, Iota> || std::is_same_v<T, Concat> ||
                       std::is_same_v<T, Transpose> ||

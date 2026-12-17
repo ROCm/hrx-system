@@ -12,7 +12,6 @@
 #include <cxx/types.h>
 
 #include <array>
-#include <utility>
 
 #include "loom/import/cxx/source/diagnostics.h"
 #include "loom/import/cxx/source/error.h"
@@ -20,40 +19,16 @@
 
 namespace loom::cxx_import {
 
-std::optional<ObjectIntrinsic::Operation> ObjectIntrinsic::find(
-    std::string_view name) {
-  static constexpr std::pair<std::string_view, Operation> operations[] = {
-      {"ref.null", Operation::Null},
-      {"ref.duplicate", Operation::Duplicate},
-      {"ref.borrow", Operation::Borrow},
-      {"ref.release", Operation::Release},
-      {"ref.compare.null", Operation::CompareNull},
-      {"ref.compare.eq", Operation::CompareEqual},
-  };
-  for (const auto& [spelling, operation] : operations) {
-    if (name == spelling) {
-      return operation;
-    }
-  }
-  return std::nullopt;
-}
-
-bool ObjectIntrinsic::supports(std::string_view name) {
-  return find(name).has_value();
-}
-
-std::optional<ObjectIntrinsic> ObjectIntrinsic::resolve(
-    cxx::TranslationUnit& unit, Diagnostics& diagnostics, Types& types,
-    cxx::FunctionSymbol* function, const cxx::Attribute& attribute,
-    cxx::AST* owner) {
-  auto operation = find(attribute.arguments[0]->name());
-  if (!operation) {
-    return std::nullopt;
-  }
+ObjectIntrinsic ObjectIntrinsic::resolve(Operation operation,
+                                         cxx::TranslationUnit& unit,
+                                         Diagnostics& diagnostics, Types& types,
+                                         cxx::FunctionSymbol* function,
+                                         const cxx::Attribute& attribute,
+                                         cxx::AST* owner) {
   auto* signature = cxx::type_cast<cxx::FunctionType>(function->type());
-  const size_t operand_count = *operation == Operation::Null           ? 0
-                               : *operation == Operation::CompareEqual ? 2
-                                                                       : 1;
+  const size_t operand_count = operation == Operation::Null           ? 0
+                               : operation == Operation::CompareEqual ? 2
+                                                                      : 1;
   if (attribute.arguments.size() != 1 || !signature ||
       signature->isVariadic() ||
       signature->parameterTypes().size() != operand_count) {
@@ -71,16 +46,16 @@ std::optional<ObjectIntrinsic> ObjectIntrinsic::resolve(
     operands[index++] = static_cast<const ObjectPartition&>(partition).type;
   }
   const bool returns_void = unit.typeTraits().is_void(signature->returnType());
-  if (returns_void != (*operation == Operation::Release)) {
+  if (returns_void != (operation == Operation::Release)) {
     diagnostics.reject(unit, owner, "object operation has an invalid result");
   }
   if (returns_void) {
-    return ObjectIntrinsic(*operation, nullptr, {});
+    return ObjectIntrinsic(operation, nullptr, {});
   }
   const auto& result = types.partition(signature->returnType(), owner);
   const auto result_type = types.get(signature->returnType(), owner);
-  const bool comparison = *operation == Operation::CompareNull ||
-                          *operation == Operation::CompareEqual;
+  const bool comparison = operation == Operation::CompareNull ||
+                          operation == Operation::CompareEqual;
   if (comparison) {
     if (!loom_type_equal(result_type, loom_type_scalar(LOOM_SCALAR_TYPE_I1))) {
       diagnostics.reject(unit, owner,
@@ -90,25 +65,24 @@ std::optional<ObjectIntrinsic> ObjectIntrinsic::resolve(
     diagnostics.reject(unit, owner,
                        "object operation requires a handle result");
   }
-  if (*operation == Operation::Duplicate &&
+  if (operation == Operation::Duplicate &&
       !loom_type_equal(operands[0], result_type)) {
     diagnostics.reject(
         unit, owner,
         "object duplication must preserve handle type and ownership");
   }
-  if (*operation == Operation::Borrow ||
-      *operation == Operation::CompareEqual) {
+  if (operation == Operation::Borrow || operation == Operation::CompareEqual) {
     const auto expected =
-        loom_type_reference(*operation == Operation::Borrow
+        loom_type_reference(operation == Operation::Borrow
                                 ? LOOM_REFERENCE_OWNERSHIP_BORROWED
                                 : loom_type_reference_ownership(operands[1]),
                             loom_type_reference_namespace_id(operands[0]),
                             loom_type_reference_name_id(operands[0]),
                             loom_type_reference_declaration_id(operands[0]));
     if (!loom_type_equal(
-            *operation == Operation::Borrow ? result_type : operands[1],
+            operation == Operation::Borrow ? result_type : operands[1],
             expected) ||
-        (*operation == Operation::Borrow &&
+        (operation == Operation::Borrow &&
          loom_type_reference_ownership(operands[0]) !=
              LOOM_REFERENCE_OWNERSHIP_OWNED)) {
       diagnostics.reject(
@@ -116,7 +90,7 @@ std::optional<ObjectIntrinsic> ObjectIntrinsic::resolve(
           "object operation must preserve payload identity and ownership");
     }
   }
-  return ObjectIntrinsic(*operation, &result, result_type);
+  return ObjectIntrinsic(operation, &result, result_type);
 }
 
 std::optional<Value> ObjectIntrinsic::call(std::span<const Value> arguments,

@@ -15,6 +15,7 @@
 #include <cxx/types.h>
 
 #include <limits>
+#include <optional>
 #include <string>
 
 #include "loom/import/cxx/binding/launch.h"
@@ -103,69 +104,12 @@ void resolve_typed_expectation(cxx::TranslationUnit& unit,
 
 }  // namespace
 
-std::optional<CheckIntrinsic::Operation> CheckIntrinsic::parse_operation(
-    std::string_view name) {
-  if (name == "check.expect.equal") {
-    return Operation::Equal;
-  }
-  if (name == "check.expect.approximate") {
-    return Operation::Approximate;
-  }
-  if (name == "check.expect.close.signed") {
-    return Operation::CloseSigned;
-  }
-  if (name == "check.expect.close.unsigned") {
-    return Operation::CloseUnsigned;
-  }
-  if (name == "check.generate.fill") {
-    return Operation::Fill;
-  }
-  if (name == "check.generate.iota") {
-    return Operation::Iota;
-  }
-  if (name == "check.tensor.view") {
-    return Operation::Slice;
-  }
-  if (name == "check.expect.bitwise") {
-    return Operation::Bitwise;
-  }
-  if (name == "check.requires") {
-    return Operation::Requires;
-  }
-  if (name == "check.expect.event") {
-    return Operation::Event;
-  }
-  if (name == "check.trial") {
-    return Operation::Trial;
-  }
-  if (name == "check.generate") {
-    return Operation::Generate;
-  }
-  if (name == "check.compare") {
-    return Operation::Compare;
-  }
-  if (name == "check.invoke") {
-    return Operation::Invoke;
-  }
-  if (name == "check.entropy.fork") {
-    return Operation::EntropyFork;
-  }
-  if (name == "check.entropy.read") {
-    return Operation::EntropyRead;
-  }
-  return std::nullopt;
-}
-
-std::optional<CheckIntrinsic> CheckIntrinsic::resolve(
-    cxx::TranslationUnit& unit, Diagnostics& diagnostics, Types& types,
-    LaunchContracts& launches, cxx::FunctionSymbol* function,
+CheckIntrinsic CheckIntrinsic::resolve(
+    Operation operation, cxx::TranslationUnit& unit, Diagnostics& diagnostics,
+    Types& types, LaunchContracts& launches, cxx::FunctionSymbol* function,
     const cxx::Attribute& attribute, cxx::AST* owner) {
-  auto operation = parse_operation(attribute.arguments[0]->name());
-  if (!operation) {
-    return std::nullopt;
-  }
   auto* signature = cxx::type_cast<cxx::FunctionType>(function->type());
-  auto parameters = signature->parameterTypes();
+  const auto& parameters = signature->parameterTypes();
   bool returns_void = unit.typeTraits().is_void(signature->returnType());
   auto fail = [&](const char* message) {
     diagnostics.reject(unit, owner, message);
@@ -191,8 +135,8 @@ std::optional<CheckIntrinsic> CheckIntrinsic::resolve(
   if (attribute.arguments.size() != 1 || signature->isVariadic()) {
     fail("check operations require one binding and a fixed source signature");
   }
-  CheckIntrinsic result{*operation};
-  switch (*operation) {
+  CheckIntrinsic result{operation};
+  switch (operation) {
     case Operation::Equal: {
       if (!returns_void || parameters.size() != 2 ||
           types.unqualified(parameters[0]) !=
@@ -371,14 +315,15 @@ std::optional<CheckIntrinsic> CheckIntrinsic::resolve(
               cxx::TypeKind::kClass) {
         fail("check.compare requires a subject and a final comparison lambda");
       }
-      result.configuration = bind_configuration(result.subject);
+      auto* configuration = bind_configuration(result.subject);
       auto* oracle_configuration = bind_configuration(result.oracle);
-      if (oracle_configuration &&
-          oracle_configuration != result.configuration) {
+      if (oracle_configuration && oracle_configuration != configuration) {
         fail(
             "a configured check.compare oracle must use the target workload "
             "configuration");
       }
+      result.workload_configuration =
+          configuration_with_workloads(configuration);
       break;
     }
     case Operation::Invoke: {
@@ -386,7 +331,8 @@ std::optional<CheckIntrinsic> CheckIntrinsic::resolve(
       if (!returns_void || !result.subject) {
         fail("check.invoke requires a subject function template argument");
       }
-      result.configuration = bind_configuration(result.subject);
+      result.workload_configuration =
+          configuration_with_workloads(bind_configuration(result.subject));
       break;
     }
     case Operation::EntropyFork: {
@@ -425,7 +371,7 @@ bool CheckIntrinsic::equivalent(const CheckIntrinsic& other) const {
          expected_tensor == other.expected_tensor &&
          result_tensor == other.result_tensor && subject == other.subject &&
          oracle == other.oracle && trial_count == other.trial_count &&
-         configuration == other.configuration;
+         workload_configuration == other.workload_configuration;
 }
 
 }  // namespace loom::cxx_import

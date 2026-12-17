@@ -14,7 +14,7 @@
 
 #include <array>
 #include <string>
-#include <utility>
+#include <string_view>
 #include <variant>
 #include <vector>
 
@@ -138,41 +138,12 @@ loom_value_id_t view_component(Value value) {
 
 }  // namespace
 
-std::optional<AsyncIntrinsic::Operation> AsyncIntrinsic::find(
-    std::string_view name) {
-  static constexpr std::pair<std::string_view, Operation> operations[] = {
-      {"kernel.async.copy", Operation::Copy},
-      {"kernel.async.copy.mask", Operation::CopyMask},
-      {"kernel.async.gather", Operation::Gather},
-      {"kernel.async.gather.mask", Operation::GatherMask},
-      {"kernel.async.cluster.gather", Operation::ClusterGather},
-      {"kernel.async.cluster.gather.mask", Operation::ClusterGatherMask},
-      {"kernel.async.group", Operation::Group},
-      {"kernel.async.wait", Operation::Wait},
-  };
-  for (auto [candidate, operation] : operations) {
-    if (candidate == name) {
-      return operation;
-    }
-  }
-  return std::nullopt;
-}
-
-bool AsyncIntrinsic::supports(std::string_view name) {
-  return find(name).has_value();
-}
-
-std::optional<AsyncIntrinsic> AsyncIntrinsic::resolve(
-    cxx::TranslationUnit& unit, Diagnostics& diagnostics, Types& types,
-    cxx::FunctionSymbol* function, const cxx::Attribute& attribute,
-    cxx::AST* owner) {
-  if (attribute.arguments.empty()) {
-    return std::nullopt;
-  }
-  auto operation = find(attribute.arguments[0]->name());
-  if (!operation) {
-    return std::nullopt;
-  }
+AsyncIntrinsic AsyncIntrinsic::resolve(Operation operation,
+                                       cxx::TranslationUnit& unit,
+                                       Diagnostics& diagnostics, Types& types,
+                                       cxx::FunctionSymbol* function,
+                                       const cxx::Attribute& attribute,
+                                       cxx::AST* owner) {
   if (attribute.arguments.size() != 1) {
     diagnostics.reject(unit, owner,
                        "kernel async binding accepts one operation name");
@@ -183,14 +154,14 @@ std::optional<AsyncIntrinsic> AsyncIntrinsic::resolve(
     diagnostics.reject(unit, owner,
                        "kernel async operations require fixed signatures");
   }
-  auto parameters = signature->parameterTypes();
+  const auto& parameters = signature->parameterTypes();
   auto cache_scope = LOOM_CACHE_SCOPE_WORKGROUP;
   auto cache_temporal = LOOM_CACHE_TEMPORAL_REGULAR;
   auto direction = LOOM_KERNEL_DIRECTION_GLOBAL_TO_WORKGROUP;
   uint16_t newer_groups = 0;
   const OpaqueDialectPartition* result = nullptr;
 
-  if (*operation == Operation::Wait) {
+  if (operation == Operation::Wait) {
     if (parameters.size() != 1 ||
         types.unqualified(signature->returnType())->kind() !=
             cxx::TypeKind::kVoid) {
@@ -202,11 +173,11 @@ std::optional<AsyncIntrinsic> AsyncIntrinsic::resolve(
     newer_groups = static_cast<uint16_t>(
         constant_selector(unit, diagnostics, function, 0, UINT16_MAX,
                           "kernel.async.wait", owner));
-    return AsyncIntrinsic(*operation, cache_scope, cache_temporal, direction,
+    return AsyncIntrinsic(operation, cache_scope, cache_temporal, direction,
                           newer_groups, result);
   }
 
-  if (*operation == Operation::Group) {
+  if (operation == Operation::Group) {
     result = &require_opaque(unit, diagnostics, types, signature->returnType(),
                              "kernel.async.group", "kernel.async.group result",
                              owner);
@@ -214,16 +185,15 @@ std::optional<AsyncIntrinsic> AsyncIntrinsic::resolve(
       require_opaque(unit, diagnostics, types, parameter, "kernel.async.token",
                      "kernel.async.group operand", owner);
     }
-    return AsyncIntrinsic(*operation, cache_scope, cache_temporal, direction,
+    return AsyncIntrinsic(operation, cache_scope, cache_temporal, direction,
                           newer_groups, result);
   }
 
   size_t operand_count = 2;
-  if (*operation == Operation::CopyMask ||
-      *operation == Operation::GatherMask ||
-      *operation == Operation::ClusterGather) {
+  if (operation == Operation::CopyMask || operation == Operation::GatherMask ||
+      operation == Operation::ClusterGather) {
     operand_count = 3;
-  } else if (*operation == Operation::ClusterGatherMask) {
+  } else if (operation == Operation::ClusterGatherMask) {
     operand_count = 4;
   }
   if (parameters.size() != operand_count) {
@@ -240,7 +210,7 @@ std::optional<AsyncIntrinsic> AsyncIntrinsic::resolve(
   result = &require_opaque(unit, diagnostics, types, signature->returnType(),
                            "kernel.async.token", "kernel async result", owner);
 
-  if (*operation == Operation::Copy || *operation == Operation::CopyMask) {
+  if (operation == Operation::Copy || operation == Operation::CopyMask) {
     auto selected_direction = constant_selector(
         unit, diagnostics, function, 0, UINT8_MAX, "kernel.async.copy", owner);
     if (selected_direction >= LOOM_KERNEL_DIRECTION_COUNT_) {
@@ -249,8 +219,7 @@ std::optional<AsyncIntrinsic> AsyncIntrinsic::resolve(
     direction = static_cast<loom_kernel_direction_t>(selected_direction);
   }
   size_t cache_index =
-      *operation == Operation::Copy || *operation == Operation::CopyMask ? 1
-                                                                         : 0;
+      operation == Operation::Copy || operation == Operation::CopyMask ? 1 : 0;
   auto selected_scope =
       constant_selector(unit, diagnostics, function, cache_index, UINT8_MAX,
                         "kernel async transfer", owner);
@@ -259,25 +228,24 @@ std::optional<AsyncIntrinsic> AsyncIntrinsic::resolve(
                         "kernel async transfer", owner);
   cache_scope = static_cast<loom_cache_scope_t>(selected_scope);
   cache_temporal = static_cast<loom_cache_temporal_t>(selected_temporal);
-  auto access = direction == LOOM_KERNEL_DIRECTION_WORKGROUP_TO_GLOBAL &&
-                        (*operation == Operation::Copy ||
-                         *operation == Operation::CopyMask)
-                    ? LOOM_CACHE_POLICY_ACCESS_STORE
-                    : LOOM_CACHE_POLICY_ACCESS_LOAD;
+  auto access =
+      direction == LOOM_KERNEL_DIRECTION_WORKGROUP_TO_GLOBAL &&
+              (operation == Operation::Copy || operation == Operation::CopyMask)
+          ? LOOM_CACHE_POLICY_ACCESS_STORE
+          : LOOM_CACHE_POLICY_ACCESS_LOAD;
   require_cache_policy(unit, diagnostics, cache_scope, cache_temporal, access,
                        owner);
 
-  if (*operation == Operation::CopyMask ||
-      *operation == Operation::GatherMask) {
+  if (operation == Operation::CopyMask || operation == Operation::GatherMask) {
     require_bool(unit, diagnostics, types, parameters[2], owner);
-  } else if (*operation == Operation::ClusterGather) {
+  } else if (operation == Operation::ClusterGather) {
     require_cluster_mask(unit, diagnostics, types, parameters[2], owner);
-  } else if (*operation == Operation::ClusterGatherMask) {
+  } else if (operation == Operation::ClusterGatherMask) {
     require_cluster_mask(unit, diagnostics, types, parameters[2], owner);
     require_bool(unit, diagnostics, types, parameters[3], owner);
   }
 
-  return AsyncIntrinsic(*operation, cache_scope, cache_temporal, direction,
+  return AsyncIntrinsic(operation, cache_scope, cache_temporal, direction,
                         newer_groups, result);
 }
 

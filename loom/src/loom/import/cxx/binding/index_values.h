@@ -11,8 +11,8 @@
 #include <cxx/symbols_fwd.h>
 #include <cxx/types_fwd.h>
 
+#include <array>
 #include <cstdint>
-#include <optional>
 #include <span>
 #include <string_view>
 
@@ -22,6 +22,14 @@
 #include "loom/ops/index/ops.h"
 
 namespace loom::cxx_import {
+
+// Mixed index lists mark each SSA operand with INT64_MIN in the static
+// selectors. Rank-bounded lists of dynamic indices share this prefix.
+inline constexpr auto kDynamicIndexSelectors = [] {
+  std::array<int64_t, LOOM_TYPE_MAX_RANK> selectors{};
+  selectors.fill(INT64_MIN);
+  return selectors;
+}();
 
 // Requires one non-Boolean source integer or enumeration and returns whether
 // its underlying C++ interpretation is unsigned. Explicit address casts admit
@@ -67,7 +75,7 @@ loom_value_id_t cast_index(Value value, bool unsigned_source,
 // retained operation.
 class AddressIntrinsic {
  public:
-  enum class Operation {
+  enum class Operation : uint8_t {
     Cast,
     Add,
     Sub,
@@ -93,14 +101,13 @@ class AddressIntrinsic {
     Compare,
   };
 
-  static bool supports(std::string_view name);
-
-  // Unknown operations return nullopt. A recognized operation with an invalid
-  // source signature diagnoses at owner.
-  static std::optional<AddressIntrinsic> resolve(
-      cxx::TranslationUnit& unit, Diagnostics& diagnostics, Types& types,
-      cxx::FunctionSymbol* function, const cxx::Attribute& attribute,
-      cxx::AST* owner);
+  // Validates the selected address operation against the source signature.
+  static AddressIntrinsic resolve(Operation operation,
+                                  cxx::TranslationUnit& unit,
+                                  Diagnostics& diagnostics, Types& types,
+                                  cxx::FunctionSymbol* function,
+                                  const cxx::Attribute& attribute,
+                                  cxx::AST* owner);
 
   // Emits the retained High operation and preserves the nominal C++ result
   // partition, including the two-component divrem result record.

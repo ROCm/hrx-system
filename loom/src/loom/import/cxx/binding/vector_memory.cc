@@ -12,8 +12,6 @@
 
 #include <algorithm>
 #include <array>
-#include <limits>
-#include <string_view>
 
 #include "loom/import/cxx/binding/index_values.h"
 #include "loom/import/cxx/binding/memory_access.h"
@@ -89,33 +87,6 @@ loom_value_id_t view_component(Value value) {
 
 }  // namespace
 
-std::optional<VectorMemoryIntrinsic::Operation>
-VectorMemoryIntrinsic::parse_operation(std::string_view name) {
-  if (name == "vector.load") {
-    return Operation::Load;
-  }
-  if (name == "vector.store") {
-    return Operation::Store;
-  }
-  if (name == "vector.load.mask") {
-    return Operation::LoadMask;
-  }
-  if (name == "vector.store.mask") {
-    return Operation::StoreMask;
-  }
-  if (name == "vector.load.expand") {
-    return Operation::LoadExpand;
-  }
-  if (name == "vector.store.compress") {
-    return Operation::StoreCompress;
-  }
-  return std::nullopt;
-}
-
-bool VectorMemoryIntrinsic::supports(std::string_view name) {
-  return parse_operation(name).has_value();
-}
-
 bool VectorMemoryIntrinsic::is_load() const {
   return operation_ == Operation::Load || operation_ == Operation::LoadMask ||
          operation_ == Operation::LoadExpand;
@@ -128,17 +99,10 @@ bool VectorMemoryIntrinsic::has_mask() const {
          operation_ == Operation::StoreCompress;
 }
 
-std::optional<VectorMemoryIntrinsic> VectorMemoryIntrinsic::resolve(
-    cxx::TranslationUnit& unit, Diagnostics& diagnostics, Types& types,
-    cxx::FunctionSymbol* function, const cxx::Attribute& attribute,
-    cxx::AST* owner) {
-  if (attribute.arguments.empty()) {
-    return std::nullopt;
-  }
-  auto operation = parse_operation(attribute.arguments[0]->name());
-  if (!operation) {
-    return std::nullopt;
-  }
+VectorMemoryIntrinsic VectorMemoryIntrinsic::resolve(
+    Operation operation, cxx::TranslationUnit& unit, Diagnostics& diagnostics,
+    Types& types, cxx::FunctionSymbol* function,
+    const cxx::Attribute& attribute, cxx::AST* owner) {
   auto* signature = cxx::type_cast<cxx::FunctionType>(function->type());
   if (attribute.arguments.size() != 1 || signature->isVariadic()) {
     diagnostics.reject(unit, owner,
@@ -146,14 +110,14 @@ std::optional<VectorMemoryIntrinsic> VectorMemoryIntrinsic::resolve(
                        "and a fixed source signature");
   }
 
-  auto parameters = signature->parameterTypes();
-  VectorMemoryIntrinsic result(*operation);
+  const auto& parameters = signature->parameterTypes();
+  VectorMemoryIntrinsic result(operation);
   size_t view_index;
   size_t origin_index;
   size_t mask_index = 0;
   size_t passthrough_index = 0;
   VectorContract vector;
-  switch (*operation) {
+  switch (operation) {
     case Operation::Load:
       if (parameters.size() != 2 && parameters.size() != 3) {
         diagnostics.reject(unit, owner,
@@ -231,7 +195,7 @@ std::optional<VectorMemoryIntrinsic> VectorMemoryIntrinsic::resolve(
       unit.typeTraits().is_const(result.view_->element_type)) {
     diagnostics.reject(
         unit, owner,
-        *operation == Operation::Store
+        operation == Operation::Store
             ? "vector.store requires a mutable destination view"
             : "masked vector store requires a mutable destination view");
   }
@@ -299,8 +263,6 @@ std::optional<Value> VectorMemoryIntrinsic::call(
   const size_t origin_index = is_load() ? 1 : 2;
   auto origin = arguments[origin_index].components();
   std::array<loom_value_id_t, LOOM_TYPE_MAX_RANK> indices;
-  std::array<int64_t, LOOM_TYPE_MAX_RANK> static_indices;
-  static_indices.fill(std::numeric_limits<int64_t>::min());
   for (size_t axis = 0; axis < origin.size(); ++axis) {
     indices[axis] = cast_index(
         Value(origin[axis]), is_unsigned_component(origin_unsigned_mask_, axis),
@@ -327,8 +289,8 @@ std::optional<Value> VectorMemoryIntrinsic::call(
     case Operation::Load:
       check(loom_vector_load_build(builder, 0, memory_flags_, view,
                                    indices.data(), origin.size(),
-                                   static_indices.data(), origin.size(), 0, 0,
-                                   vector_type, location, &op));
+                                   kDynamicIndexSelectors.data(), origin.size(),
+                                   0, 0, vector_type, location, &op));
       if (!semantic_vector_) {
         return Value(loom_op_results(op)[0]);
       }
@@ -341,8 +303,8 @@ std::optional<Value> VectorMemoryIntrinsic::call(
     case Operation::Store:
       check(loom_vector_store_build(builder, 0, memory_flags_, vector_value(0),
                                     view, indices.data(), origin.size(),
-                                    static_indices.data(), origin.size(), 0, 0,
-                                    location, &op));
+                                    kDynamicIndexSelectors.data(),
+                                    origin.size(), 0, 0, location, &op));
       return std::nullopt;
     case Operation::LoadMask:
     case Operation::LoadExpand: {
@@ -351,8 +313,8 @@ std::optional<Value> VectorMemoryIntrinsic::call(
                              ? loom_vector_load_mask_build
                              : loom_vector_load_expand_build;
       check(build(builder, 0, memory_flags_, view, indices.data(),
-                  origin.size(), static_indices.data(), origin.size(), mask,
-                  arguments[3].ssa(), 0, 0, vector_type_, location, &op));
+                  origin.size(), kDynamicIndexSelectors.data(), origin.size(),
+                  mask, arguments[3].ssa(), 0, 0, vector_type_, location, &op));
       return Value(loom_op_results(op)[0]);
     }
     case Operation::StoreMask:
@@ -362,7 +324,7 @@ std::optional<Value> VectorMemoryIntrinsic::call(
                              ? loom_vector_store_mask_build
                              : loom_vector_store_compress_build;
       check(build(builder, 0, memory_flags_, arguments[0].ssa(), view,
-                  indices.data(), origin.size(), static_indices.data(),
+                  indices.data(), origin.size(), kDynamicIndexSelectors.data(),
                   origin.size(), mask, 0, 0, location, &op));
       return std::nullopt;
     }

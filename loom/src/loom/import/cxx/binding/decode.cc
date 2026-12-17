@@ -21,14 +21,13 @@
 
 namespace loom::cxx_import {
 
-std::optional<DecodeIntrinsic> DecodeIntrinsic::resolve(
-    cxx::TranslationUnit& unit, Diagnostics& diagnostics, Types& types,
-    const cxx::FunctionType* signature, const cxx::Attribute& attribute,
-    loom_module_t* module, cxx::AST* owner) {
-  if (!supports(attribute.arguments[0]->name())) {
-    return std::nullopt;
-  }
-  auto parameters = signature->parameterTypes();
+DecodeIntrinsic DecodeIntrinsic::resolve(cxx::TranslationUnit& unit,
+                                         Diagnostics& diagnostics, Types& types,
+                                         const cxx::FunctionType* signature,
+                                         const cxx::Attribute& attribute,
+                                         loom_module_t* module,
+                                         cxx::AST* owner) {
+  const auto& parameters = signature->parameterTypes();
   if (attribute.arguments.size() != 1 || signature->isVariadic() ||
       (parameters.size() != 2 && parameters.size() != 3)) {
     diagnostics.reject(unit, owner,

@@ -50,11 +50,9 @@ TEST(AtomicTest, SemanticIdentityUsesAdmittedSpecialization) {
     ASSERT_NE(callee, nullptr);
     auto* function = cxx::symbol_cast<cxx::FunctionSymbol>(callee->symbol);
     ASSERT_NE(function, nullptr);
-    auto binding = AtomicIntrinsic::resolve(
-        source.unit(), source.diagnostics(), types, function,
-        function->attributes()->front(), call);
-    ASSERT_TRUE(binding);
-    bindings.push_back(*binding);
+    bindings.push_back(AtomicIntrinsic::resolve(
+        AtomicIntrinsic::Operation::Rmw, source.unit(), source.diagnostics(),
+        types, function, function->attributes()->front(), call));
   }
   ASSERT_EQ(bindings.size(), 5u);
   EXPECT_TRUE(bindings[0].equivalent(bindings[1]));

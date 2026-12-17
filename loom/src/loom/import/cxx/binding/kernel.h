@@ -10,9 +10,9 @@
 #include <cxx/attributes.h>
 #include <cxx/symbols_fwd.h>
 
+#include <cstdint>
 #include <optional>
 #include <span>
-#include <string_view>
 
 #include "loom/import/cxx/value/types.h"
 #include "loom/ir/facts.h"
@@ -27,14 +27,12 @@ namespace loom::cxx_import {
 // inactive-source handling remains explicit in the caller.
 class SubgroupShuffleIntrinsic {
  public:
-  static bool supports(std::string_view name) {
-    return name == "kernel.subgroup.shuffle";
-  }
-
-  static std::optional<SubgroupShuffleIntrinsic> resolve(
-      cxx::TranslationUnit& unit, Diagnostics& diagnostics, Types& types,
-      cxx::FunctionSymbol* function, const cxx::Attribute& attribute,
-      cxx::AST* owner);
+  static SubgroupShuffleIntrinsic resolve(cxx::TranslationUnit& unit,
+                                          Diagnostics& diagnostics,
+                                          Types& types,
+                                          cxx::FunctionSymbol* function,
+                                          const cxx::Attribute& attribute,
+                                          cxx::AST* owner);
 
   Value call(std::span<const Value> arguments, ValueArena& arena,
              loom_builder_t* builder, loom_location_id_t location) const;
@@ -57,33 +55,11 @@ class SubgroupShuffleIntrinsic {
 // Typed source projection of kernel topology, votes, broadcasts, reductions,
 // and scans. Stable topology queries may be used in ordinary helpers; the
 // translation driver checks placement for participation-dependent collectives.
-// Collective participation and convergence
-// remain High semantics, independent of the source spelling or target wave
-// width.
+// High owns participation and convergence independently of the source
+// spelling and target wave width.
 class KernelCollectiveIntrinsic {
  public:
-  static bool supports(std::string_view name);
-
-  // Admits one concrete scalar/vector signature. Unknown operations return
-  // nullopt; invalid source signatures diagnose at owner.
-  static std::optional<KernelCollectiveIntrinsic> resolve(
-      cxx::TranslationUnit& unit, Diagnostics& diagnostics, Types& types,
-      cxx::FunctionSymbol* function, const cxx::Attribute& attribute,
-      cxx::AST* owner);
-
-  // Emits the admitted collective from already evaluated arguments. Topology
-  // queries retain High's index result or project it to an explicit unsigned
-  // i32 source value.
-  Value call(std::span<const Value> arguments, ValueArena& arena,
-             loom_builder_t* builder, loom_location_id_t location) const;
-
-  // Uses the generated IR contract, shared with source input normalization.
-  bool is_invocation_input(const loom_module_t* module) const;
-
-  bool equivalent(const KernelCollectiveIntrinsic& other) const;
-
- private:
-  enum class Operation {
+  enum class Operation : loom_op_kind_t {
     Id = LOOM_OP_KERNEL_SUBGROUP_ID,
     Count = LOOM_OP_KERNEL_SUBGROUP_COUNT,
     Size = LOOM_OP_KERNEL_SUBGROUP_SIZE,
@@ -100,6 +76,24 @@ class KernelCollectiveIntrinsic {
     WorkgroupScan = LOOM_OP_KERNEL_WORKGROUP_SCAN,
   };
 
+  // Admits the concrete scalar/vector signature and collective selectors.
+  static KernelCollectiveIntrinsic resolve(
+      Operation operation, cxx::TranslationUnit& unit, Diagnostics& diagnostics,
+      Types& types, cxx::FunctionSymbol* function,
+      const cxx::Attribute& attribute, cxx::AST* owner);
+
+  // Emits the admitted collective from already evaluated arguments. Topology
+  // queries retain High's index result or project it to an explicit unsigned
+  // i32 source value.
+  Value call(std::span<const Value> arguments, ValueArena& arena,
+             loom_builder_t* builder, loom_location_id_t location) const;
+
+  // Uses the generated IR contract, shared with source input normalization.
+  bool is_invocation_input(const loom_module_t* module) const;
+
+  bool equivalent(const KernelCollectiveIntrinsic& other) const;
+
+ private:
   struct Scan {
     // Inclusive or exclusive prefix, in the High enum representation.
     uint8_t mode;
@@ -121,8 +115,6 @@ class KernelCollectiveIntrinsic {
     // Prefix semantics, present exactly for scan operations.
     std::optional<Scan> scan;
   };
-
-  static std::optional<Operation> find(std::string_view name);
 
   KernelCollectiveIntrinsic(Operation operation, loom_type_t result_type,
                             const Partition* result_partition)
@@ -151,14 +143,13 @@ class KernelCollectiveIntrinsic {
 // queries, High barriers may also appear in ordinary callable helpers.
 class BarrierIntrinsic {
  public:
-  static bool supports(std::string_view name);
-
   // Admits void() with leading memory-space, scope, and ordering template
   // arguments. High owns the allowed combinations of memory effects.
-  static std::optional<BarrierIntrinsic> resolve(
-      cxx::TranslationUnit& unit, Diagnostics& diagnostics,
-      cxx::FunctionSymbol* function, const cxx::Attribute& attribute,
-      cxx::AST* owner);
+  static BarrierIntrinsic resolve(cxx::TranslationUnit& unit,
+                                  Diagnostics& diagnostics,
+                                  cxx::FunctionSymbol* function,
+                                  const cxx::Attribute& attribute,
+                                  cxx::AST* owner);
 
   void call(loom_builder_t* builder, loom_location_id_t location) const;
 

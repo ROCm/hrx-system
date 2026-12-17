@@ -165,3 +165,27 @@ LOOM_CHECK_SCENARIO(implicit_runtime_call) {
         loom::check::invoke<identity>(value);
       });
 }
+
+// ====
+#include <loomcxx/check.h>
+
+// Equal fixed geometry does not make two configuration functions identical.
+static loom::kernel::configuration subject_config() {
+  return {{1, 1, 1}, {1, 1, 1}};
+}
+static loom::kernel::configuration oracle_config() {
+  return {{1, 1, 1}, {1, 1, 1}};
+}
+[[loom::kernel(subject_config)]] void subject(int* output) { output[0] = 1; }
+[[loom::kernel(oracle_config)]] void oracle(int* output) { output[0] = 1; }
+
+LOOM_CHECK_SCENARIO(distinct_configurations) {
+  loom::check::trial<1>(
+      [](loom::check::ordinal trial, loom::check::entropy entropy) {
+        const auto output = loom::check::fill<1, int>(0);
+        // ERROR@+1: LOWERING/059 "a configured check.compare oracle must use the target workload configuration"
+        loom::check::compare<subject, oracle>(output, [&] {
+          loom::check::expect_bitwise(output, output);
+        });
+      });
+}

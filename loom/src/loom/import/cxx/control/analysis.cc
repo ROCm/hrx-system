@@ -301,7 +301,7 @@ cxx::SubscriptExpressionAST* view_element_origin(
     return view_element_origin(unit, member->baseExpression);
   }
   auto* subscript = cxx::ast_cast<cxx::SubscriptExpressionAST>(expression);
-  return subscript && has_op_binding(subscript->symbol, "view.element")
+  return subscript && has_op_binding(subscript->symbol, kViewElementOperation)
              ? subscript
              : nullptr;
 }
@@ -354,7 +354,8 @@ ControlFlow::ControlFlow(cxx::TranslationUnit& unit, Diagnostics& diagnostics,
       if (!traits.is_reference(parameter->type()) && traits.is_volatile(type)) {
         binding_storage_[parameter].automatic_storage = true;
       }
-      if (const auto* object_type = candidate_pointer_object_type(parameter)) {
+      if (const auto* object_type =
+              candidate_pointer_object_type(parameter->type())) {
         construction_.declare_parameter(
             parameter, types_
                            .partition(types_.unqualified(object_type),
@@ -620,10 +621,10 @@ bool ControlFlow::borrowed_pointer_requires_storage(
 }
 
 const cxx::Type* ControlFlow::candidate_pointer_object_type(
-    cxx::Symbol* parameter) {
+    const cxx::Type* parameter_type) {
   auto traits = unit_.typeTraits();
   auto* pointer =
-      cxx::type_cast<cxx::PointerType>(types_.unqualified(parameter->type()));
+      cxx::type_cast<cxx::PointerType>(types_.unqualified(parameter_type));
   if (!pointer) {
     return nullptr;
   }
@@ -2170,7 +2171,8 @@ void ControlFlow::visit(cxx::CallExpressionAST* ast) {
       accept(member->baseExpression);
       capture_value_read_ = saved_read;
     }
-    auto parameters = function->parameters();
+    const auto* signature = cxx::type_cast<cxx::FunctionType>(function->type());
+    const auto& parameters = signature->parameterTypes();
     size_t ordinal = 0;
     for (auto* argument : cxx::ListView{ast->expressionList}) {
       const cxx::Type* object_type =
@@ -2293,7 +2295,7 @@ void ControlFlow::visit(cxx::LambdaExpressionAST* ast) {
 }
 
 void ControlFlow::visit(cxx::SubscriptExpressionAST* ast) {
-  if (has_op_binding(ast->symbol, "view.element")) {
+  if (has_op_binding(ast->symbol, kViewElementOperation)) {
     accept(ast->baseExpression);
     for (auto* index : cxx::ListView{ast->expressionList}) {
       accept(index);
@@ -2461,7 +2463,9 @@ const ArrayCopyInitialization* ControlFlow::array_copy(
 void ControlFlow::retain_call(cxx::CallExpressionAST* call,
                               cxx::FunctionSymbol* function) {
   DirectCall retained = {function, call, {}, std::nullopt, false, false};
-  auto parameters = function->parameters();
+  const auto* signature = cxx::type_cast<cxx::FunctionType>(function->type());
+  const auto& parameters = signature->parameterTypes();
+  retained.arguments.reserve(parameters.size());
   auto* definition = function->resolvedDefinition();
   const bool has_definition =
       function->isDefined() || function->hasPendingBody() ||
@@ -2510,6 +2514,8 @@ void ControlFlow::retain_object_method_call(cxx::CallExpressionAST* call,
       .current_receiver = false,
       .storage_receiver = false,
   };
+  const auto* signature = cxx::type_cast<cxx::FunctionType>(function->type());
+  retained.arguments.reserve(signature->parameterTypes().size());
   for (auto* argument : cxx::ListView{call->expressionList}) {
     retained.arguments.push_back(retain_call_argument(argument));
   }
@@ -2520,7 +2526,9 @@ void ControlFlow::retain_object_method_call(cxx::CallExpressionAST* call,
 void ControlFlow::retain_call(cxx::SubscriptExpressionAST* call,
                               cxx::FunctionSymbol* function) {
   DirectCall retained = {function, call, {}, std::nullopt, false, false};
-  auto parameters = function->parameters();
+  const auto* signature = cxx::type_cast<cxx::FunctionType>(function->type());
+  const auto& parameters = signature->parameterTypes();
+  retained.arguments.reserve(parameters.size());
   size_t ordinal = 0;
   for (auto* argument : cxx::ListView{call->expressionList}) {
     retained.arguments.push_back(retain_call_argument(
@@ -2543,8 +2551,10 @@ void ControlFlow::retain_call(cxx::SubscriptExpressionAST* call,
 void ControlFlow::retain_call(const DirectOperatorCall& call,
                               cxx::AST* source) {
   DirectCall retained = {call.function, source, {}, std::nullopt, false, false};
+  const auto* signature =
+      cxx::type_cast<cxx::FunctionType>(call.function->type());
+  const auto& parameters = signature->parameterTypes();
   retained.arguments.reserve(call.argument_count + call.has_postfix_dummy);
-  auto parameters = call.function->parameters();
   for (size_t index = 0; index < call.argument_count; ++index) {
     retained.arguments.push_back(
         retain_call_argument(call.arguments[index],
@@ -2603,18 +2613,17 @@ void ControlFlow::retain_call(const DirectOperatorCall& call,
 }
 
 void ControlFlow::retain_reference_arguments(DirectCall& call) {
-  call.pointer_result_observed =
-      call.source != borrowed_pointer_expression_ &&
-      unit_.typeTraits().is_pointer(
-          cxx::type_cast<cxx::FunctionType>(call.function->type())
-              ->returnType());
-  auto parameters = call.function->parameters();
+  const auto* signature =
+      cxx::type_cast<cxx::FunctionType>(call.function->type());
+  const auto& parameters = signature->parameterTypes();
   auto traits = unit_.typeTraits();
+  call.pointer_result_observed = call.source != borrowed_pointer_expression_ &&
+                                 traits.is_pointer(signature->returnType());
   for (size_t ordinal = 0; ordinal < parameters.size(); ++ordinal) {
     auto* argument = call.arguments[ordinal].source;
-    auto* parameter_type = parameters[ordinal]->type();
+    auto* parameter_type = parameters[ordinal];
     const bool borrowed_pointer =
-        candidate_pointer_object_type(parameters[ordinal]) != nullptr;
+        candidate_pointer_object_type(parameter_type) != nullptr;
     if (!traits.is_reference(parameter_type) && !borrowed_pointer && argument) {
       record_parameter_read(argument);
     }
@@ -3570,8 +3579,11 @@ void ControlFlow::retain_constructor_call(cxx::FunctionSymbol* constructor,
       .current_receiver = receiver.current_receiver,
       .storage_receiver = storage_receiver,
   };
-  auto parameters = constructor->parameters();
+  const auto* signature =
+      cxx::type_cast<cxx::FunctionType>(constructor->type());
+  const auto& parameters = signature->parameterTypes();
   auto arguments = constructor_arguments(initializer);
+  retained.arguments.reserve(arguments.size());
   size_t ordinal = 0;
   for (auto* argument : arguments) {
     retained.arguments.push_back(retain_call_argument(
@@ -4672,14 +4684,16 @@ void ControlFlow::bind_field_calls(
                          }),
           invocation.arguments.end());
     };
-    auto parameters = call.function->parameters();
+    // Field identities belong to the definition, which may have distinct
+    // parameter symbols from a forward declaration at the call site.
+    auto parameters =
+        (callee ? callee->function_ : call.function)->parameters();
     for (size_t ordinal = 0; ordinal < parameters.size(); ++ordinal) {
       auto* parameter = parameters[ordinal];
       const bool reference = unit_.typeTraits().is_reference(parameter->type());
       const cxx::Type* borrowed_object_type = nullptr;
       if (callee) {
-        auto found = callee->pointer_aliases_.find(
-            callee->function_->parameters()[ordinal]);
+        auto found = callee->pointer_aliases_.find(parameter);
         if (found != callee->pointer_aliases_.end()) {
           borrowed_object_type = found->second.parameter_object_type;
         }
@@ -4693,9 +4707,7 @@ void ControlFlow::bind_field_calls(
       bind(
           call.arguments[ordinal],
           types_.partition(object_type, call.source).component_count,
-          callee ? callee->construction_.parameter(
-                       callee->function_->parameters()[ordinal])
-                 : nullptr,
+          callee ? callee->construction_.parameter(parameter) : nullptr,
           !unit_.typeTraits().is_const(
               reference ? unit_.typeTraits().remove_reference(parameter->type())
                         : borrowed_object_type));

@@ -869,6 +869,9 @@ class Translator final : private Initialization::Evaluation,
         }
       }
     }
+    if (current_function_.indirect_parameters.empty()) {
+      return returned;
+    }
     auto parameters = current_function_.source->symbol->parameters();
     for (const auto& parameter : current_function_.indirect_parameters) {
       if (parameter.abi == IndirectParameterABI::Value &&
@@ -2290,12 +2293,14 @@ class Translator final : private Initialization::Evaluation,
     return {base, index.ssa(), index_type, base_type};
   }
 
-  const ViewIntrinsic* view_element_binding(
+  const Intrinsics::Binding* subscript_binding(
       cxx::SubscriptExpressionAST* subscript) {
-    auto* function = cxx::symbol_cast<cxx::FunctionSymbol>(subscript->symbol);
-    auto* binding =
-        function ? intrinsics_.lookup(function, subscript) : nullptr;
-    auto* view = binding ? std::get_if<ViewIntrinsic>(binding) : nullptr;
+    return subscript->symbol ? intrinsics_.lookup(subscript->symbol, subscript)
+                             : nullptr;
+  }
+
+  static const ViewIntrinsic* view_element(const Intrinsics::Binding* binding) {
+    const auto* view = std::get_if<ViewIntrinsic>(binding);
     return view && view->is_element() ? view : nullptr;
   }
 
@@ -2314,14 +2319,15 @@ class Translator final : private Initialization::Evaluation,
       return has_view_element_origin(member->baseExpression);
     }
     auto* subscript = cxx::ast_cast<cxx::SubscriptExpressionAST>(expression);
-    return subscript && view_element_binding(subscript);
+    return subscript && view_element(subscript_binding(subscript));
   }
 
-  Lvalue view_element_destination(cxx::SubscriptExpressionAST* subscript) {
-    const auto* binding = view_element_binding(subscript);
-    IREE_ASSERT(binding);
+  Lvalue view_element_destination(cxx::SubscriptExpressionAST* subscript,
+                                  const ViewIntrinsic* binding) {
     auto source_view = expression(subscript->baseExpression);
     std::vector<Value> indices;
+    indices.reserve(static_cast<const ViewPartition&>(source_view.partition())
+                        .extents.size());
     for (auto* index : cxx::ListView{subscript->expressionList}) {
       indices.push_back(expression(index));
     }
@@ -3285,9 +3291,11 @@ class Translator final : private Initialization::Evaluation,
     if (cxx::ast_cast<cxx::ConditionalExpressionAST>(projected)) {
       return reference_lvalue(projected, owner, access);
     }
-    if (auto* subscript = cxx::ast_cast<cxx::SubscriptExpressionAST>(projected);
-        subscript && view_element_binding(subscript)) {
-      return view_element_destination(subscript);
+    if (auto* subscript =
+            cxx::ast_cast<cxx::SubscriptExpressionAST>(projected)) {
+      if (auto* element = view_element(subscript_binding(subscript))) {
+        return view_element_destination(subscript, element);
+      }
     }
     if (auto target =
             array_element(projected, owner, access, preserve_identity)) {
@@ -3971,8 +3979,8 @@ class Translator final : private Initialization::Evaluation,
   };
 
   EvaluatedCallArgument evaluate_call_argument(
-      cxx::ExpressionAST* argument, cxx::ParameterSymbol* parameter,
-      const IndirectParameter* indirect, cxx::AST* owner) {
+      cxx::ExpressionAST* argument, const IndirectParameter* indirect,
+      cxx::AST* owner) {
     if (!indirect) {
       auto value = expression(argument);
       lifetimes_.adopt_temporary_result(argument);
@@ -4309,6 +4317,13 @@ class Translator final : private Initialization::Evaluation,
             written_fields};
   }
 
+  bool is_check_declaration(cxx::FunctionSymbol* function,
+                            const Intrinsics::Binding* binding) {
+    return std::get_if<CheckIntrinsic>(binding) ||
+           functions_.is_check_case(function) ||
+           annotated(function, "check_benchmark");
+  }
+
   std::optional<EvaluatedCallResult> reference_call(
       cxx::ExpressionAST* expression) {
     expression = unwrap_object_identity(unit_, expression);
@@ -4325,7 +4340,8 @@ class Translator final : private Initialization::Evaluation,
     if (auto* subscript =
             cxx::ast_cast<cxx::SubscriptExpressionAST>(expression);
         subscript && subscript->symbol) {
-      if (view_element_binding(subscript)) {
+      const auto* binding = subscript_binding(subscript);
+      if (view_element(binding)) {
         return std::nullopt;
       }
       auto* signature =
@@ -4333,7 +4349,7 @@ class Translator final : private Initialization::Evaluation,
       if (signature &&
           (unit_.typeTraits().is_reference(signature->returnType()) ||
            control_->borrowed_array_type(expression))) {
-        return overloaded_subscript_call(subscript);
+        return overloaded_subscript_call(subscript, binding);
       }
       return std::nullopt;
     }
@@ -4347,10 +4363,8 @@ class Translator final : private Initialization::Evaluation,
           control_->borrowed_array_type(expression))) {
       return std::nullopt;
     }
-    if (intrinsics_.check_binding(function, expression) ||
-        functions_.is_check_case(function) ||
-        annotated(function, "check_benchmark") ||
-        intrinsics_.lookup(function, expression)) {
+    const auto* binding = intrinsics_.lookup(function, expression);
+    if (binding || is_check_declaration(function, binding)) {
       fail(expression,
            "intrinsic and check calls cannot supply an implicit object");
     }
@@ -4381,13 +4395,14 @@ class Translator final : private Initialization::Evaluation,
     if (auto* subscript =
             cxx::ast_cast<cxx::SubscriptExpressionAST>(expression);
         subscript && subscript->symbol) {
-      if (view_element_binding(subscript)) {
+      const auto* binding = subscript_binding(subscript);
+      if (view_element(binding)) {
         return false;
       }
       if (!functions_.result_requires_storage(subscript->symbol)) {
         return false;
       }
-      overloaded_subscript_call(subscript, destination);
+      overloaded_subscript_call(subscript, binding, destination);
       return true;
     }
     auto* call = cxx::ast_cast<cxx::CallExpressionAST>(expression);
@@ -4750,21 +4765,13 @@ class Translator final : private Initialization::Evaluation,
   }
 
   EvaluatedCallResult overloaded_subscript_call(
-      cxx::SubscriptExpressionAST* call,
+      cxx::SubscriptExpressionAST* call, const Intrinsics::Binding* binding,
       std::optional<StorageProjection> destination = std::nullopt) {
     auto* function = call->symbol;
-    IREE_ASSERT(function);
-    if (view_element_binding(call)) {
-      fail(call,
-           "view element subscripts must be consumed as immediate reads or "
-           "writes");
-    }
-    if (intrinsics_.check_binding(function, call) ||
-        functions_.is_check_case(function) ||
-        annotated(function, "check_benchmark")) {
+    if (is_check_declaration(function, binding)) {
       fail(call, "check declarations cannot be used as overloaded subscripts");
     }
-    if (intrinsics_.lookup(function, call)) {
+    if (binding) {
       fail(call, "intrinsics cannot be used as overloaded subscripts");
     }
     if (is_kernel_function(function)) {
@@ -4783,13 +4790,12 @@ class Translator final : private Initialization::Evaluation,
     if (function->hasExplicitObjectParameter()) {
       fail(expression, "explicit object member functions are not admitted");
     }
-    if (intrinsics_.check_binding(function, expression) ||
-        functions_.is_check_case(function) ||
-        annotated(function, "check_benchmark")) {
+    const auto* binding = intrinsics_.lookup(function, expression);
+    if (is_check_declaration(function, binding)) {
       fail(expression,
            "check declarations cannot be used as ordinary operators");
     }
-    if (intrinsics_.lookup(function, expression)) {
+    if (binding) {
       fail(expression,
            "intrinsic operators must use their declared Loom operation");
     }
@@ -5262,14 +5268,14 @@ class Translator final : private Initialization::Evaluation,
       std::optional<StorageProjection> destination = std::nullopt) {
     auto* signature = cxx::type_cast<cxx::FunctionType>(function->type());
     IREE_ASSERT(signature);
-    auto parameters = function->parameters();
+    const size_t parameter_count = signature->parameterTypes().size();
     auto receiver_abi = receiver ? receiver->abi : ImplicitObjectABI::None;
     auto callee = functions_.declare(function, call, receiver_abi);
     auto indirect_parameters = functions_.indirect_parameters(function);
     if (indirect_parameters.empty() &&
         !(receiver && receiver->target && receiver->target->selection())) {
       std::vector<loom_value_id_t> arguments;
-      for (size_t ordinal = 0; ordinal < parameters.size(); ++ordinal) {
+      for (size_t ordinal = 0; ordinal < parameter_count; ++ordinal) {
         auto* argument = source_arguments.next();
         IREE_ASSERT(argument);
         auto value = expression(argument);
@@ -5290,9 +5296,9 @@ class Translator final : private Initialization::Evaluation,
                               source, destination);
     }
     std::vector<EvaluatedCallArgument> evaluated_arguments;
-    evaluated_arguments.reserve(parameters.size());
+    evaluated_arguments.reserve(parameter_count);
     size_t indirect_index = 0;
-    for (size_t ordinal = 0; ordinal < parameters.size(); ++ordinal) {
+    for (size_t ordinal = 0; ordinal < parameter_count; ++ordinal) {
       const IndirectParameter* indirect = nullptr;
       if (indirect_index < indirect_parameters.size() &&
           indirect_parameters[indirect_index].ordinal == ordinal) {
@@ -5309,8 +5315,7 @@ class Translator final : private Initialization::Evaluation,
       } else {
         auto* argument = source_arguments.next();
         IREE_ASSERT(argument);
-        evaluated = evaluate_call_argument(argument, parameters[ordinal],
-                                           indirect, call);
+        evaluated = evaluate_call_argument(argument, indirect, call);
       }
       evaluated_arguments.push_back(std::move(evaluated));
     }
@@ -5399,10 +5404,10 @@ class Translator final : private Initialization::Evaluation,
     }
     auto* signature = cxx::type_cast<cxx::FunctionType>(function->type());
     IREE_ASSERT(signature);
-    auto parameters = function->parameters();
-    const size_t parameter_count =
-        call.argument_count + (call.has_postfix_dummy ? 1u : 0u);
-    IREE_ASSERT(parameters.size() == parameter_count);
+    const auto& parameters = signature->parameterTypes();
+    const size_t parameter_count = parameters.size();
+    IREE_ASSERT(parameter_count ==
+                call.argument_count + (call.has_postfix_dummy ? 1u : 0u));
 
     auto indirect_parameters = functions_.indirect_parameters(function);
     std::array<const IndirectParameter*, 3> indirect_by_ordinal = {};
@@ -5421,9 +5426,8 @@ class Translator final : private Initialization::Evaluation,
     auto evaluate_argument = [&](size_t ordinal) {
       IREE_ASSERT(ordinal < call.argument_count &&
                   !evaluated_arguments[ordinal]);
-      evaluated_arguments[ordinal] =
-          evaluate_call_argument(call.arguments[ordinal], parameters[ordinal],
-                                 indirect_by_ordinal[ordinal], expression);
+      evaluated_arguments[ordinal] = evaluate_call_argument(
+          call.arguments[ordinal], indirect_by_ordinal[ordinal], expression);
     };
 
     switch (call.evaluation_order) {
@@ -5452,7 +5456,7 @@ class Translator final : private Initialization::Evaluation,
     if (call.has_postfix_dummy) {
       const size_t ordinal = call.argument_count;
       IREE_ASSERT(!indirect_by_ordinal[ordinal]);
-      auto type = types_.get(parameters[ordinal]->type(), expression);
+      auto type = types_.get(parameters[ordinal], expression);
       IREE_ASSERT(loom_type_kind(type) == LOOM_TYPE_SCALAR);
       evaluated_arguments[ordinal] = EvaluatedCallArgument{
           .value = Value(scalars_.integer(0, loom_type_element_type(type),
@@ -5871,12 +5875,10 @@ class Translator final : private Initialization::Evaluation,
     if (!function) {
       fail(call, "call must resolve to a function symbol");
     }
-    if (intrinsics_.check_binding(function, call) ||
-        functions_.is_check_case(function) ||
-        annotated(function, "check_benchmark")) {
+    auto* binding = intrinsics_.lookup(function, call);
+    if (is_check_declaration(function, binding)) {
       fail(call, "check declarations cannot be called from ordinary functions");
     }
-    auto* binding = intrinsics_.lookup(function, call);
     if (!binding) {
       if (is_kernel_function(function)) {
         fail(call, "kernels require an explicit launch operation");
@@ -5936,9 +5938,21 @@ class Translator final : private Initialization::Evaluation,
                              assembly_fragments_, module_, options_);
       expressions = expressions->next;
     }
-    std::vector<Value> source_arguments;
-    for (auto* argument : cxx::ListView{expressions}) {
-      source_arguments.push_back(expression(argument));
+    // Admitted signatures have fixed arity. The frontend supplies default
+    // arguments, and assembly has already consumed its leading literal.
+    const auto* signature = cxx::type_cast<cxx::FunctionType>(function->type());
+    const size_t count =
+        signature->parameterTypes().size() - (assembly ? 1 : 0);
+    std::array<Value, 4> local;
+    std::unique_ptr<Value[]> overflow;
+    if (count > local.size()) {
+      overflow = std::make_unique<Value[]>(count);
+    }
+    std::span<Value> source_arguments(overflow ? overflow.get() : local.data(),
+                                      count);
+    for (auto& argument : source_arguments) {
+      argument = expression(expressions->value);
+      expressions = expressions->next;
     }
     if (assembly) {
       return assembly->call(fragment, source_arguments, value_arena_, &builder_,
@@ -6074,15 +6088,14 @@ class Translator final : private Initialization::Evaluation,
     // reachable-function discovery so constexpr-only helpers remain source
     // semantics rather than unsupported Loom call signatures.
     auto traits = unit_.typeTraits();
-    bool has_reference = traits.is_reference(signature->returnType());
-    for (auto* parameter : function->parameters()) {
-      if (traits.is_reference(parameter->type())) {
-        has_reference = true;
-        break;
-      }
+    if (!traits.is_arithmetic(expression->type) &&
+        !traits.is_enum(expression->type)) {
+      return std::nullopt;
     }
-    if (!has_reference || (!traits.is_arithmetic(expression->type) &&
-                           !traits.is_enum(expression->type))) {
+    if (!traits.is_reference(signature->returnType()) &&
+        std::ranges::none_of(
+            signature->parameterTypes(),
+            [&](const auto* type) { return traits.is_reference(type); })) {
       return std::nullopt;
     }
     cxx::ASTInterpreter interpreter(&unit_);
@@ -6788,10 +6801,11 @@ class Translator final : private Initialization::Evaluation,
     }
     if (auto* subscript = cxx::ast_cast<cxx::SubscriptExpressionAST>(ast)) {
       if (subscript->symbol) {
-        if (view_element_binding(subscript)) {
-          return read(view_element_destination(subscript), ast);
+        const auto* binding = subscript_binding(subscript);
+        if (auto* element = view_element(binding)) {
+          return read(view_element_destination(subscript, element), ast);
         }
-        auto called = overloaded_subscript_call(subscript);
+        auto called = overloaded_subscript_call(subscript, binding);
         if (called.reference_target) {
           return read(*called.reference_target, ast);
         }

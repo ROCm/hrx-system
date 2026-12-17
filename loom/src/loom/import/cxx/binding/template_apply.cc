@@ -28,11 +28,6 @@
 
 namespace loom::cxx_import {
 
-bool TemplateApplyIntrinsic::is_explicit(const cxx::Attribute& attribute) {
-  return attribute.arguments.size() == 1 &&
-         supports(attribute.arguments[0]->name());
-}
-
 cxx::FunctionSymbol* TemplateApplyIntrinsic::resolve_family_argument(
     cxx::TranslationUnit& unit, Diagnostics& diagnostics,
     cxx::FunctionSymbol* function, cxx::AST* owner) {
@@ -55,12 +50,10 @@ cxx::FunctionSymbol* TemplateApplyIntrinsic::resolve_family_argument(
   return family;
 }
 
-std::optional<std::string_view> TemplateApplyIntrinsic::admit(
-    cxx::TranslationUnit& unit, Diagnostics& diagnostics,
-    const cxx::Attribute& attribute, cxx::AST* owner) {
-  if (!supports(attribute.arguments[0]->name())) {
-    return std::nullopt;
-  }
+std::string_view TemplateApplyIntrinsic::admit(cxx::TranslationUnit& unit,
+                                               Diagnostics& diagnostics,
+                                               const cxx::Attribute& attribute,
+                                               cxx::AST* owner) {
   if (attribute.arguments.size() != 2 ||
       !is_symbol_name(attribute.arguments[1]->name())) {
     diagnostics.reject(unit, owner,

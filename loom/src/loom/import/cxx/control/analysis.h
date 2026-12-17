@@ -573,7 +573,8 @@ class ControlFlow final : private cxx::ASTVisitor {
                                      WriteEffect effect);
   bool require_reference_storage(cxx::Symbol* parameter);
   bool require_borrowed_pointer_storage(cxx::Symbol* parameter);
-  const cxx::Type* candidate_pointer_object_type(cxx::Symbol* parameter);
+  const cxx::Type* candidate_pointer_object_type(
+      const cxx::Type* parameter_type);
   bool require_address(cxx::Symbol* binding);
   void retain_automatic_storage(cxx::VariableSymbol* variable,
                                 cxx::ExpressionAST* initializer);

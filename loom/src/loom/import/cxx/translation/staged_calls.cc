@@ -94,7 +94,7 @@ void StagedCalls::append_kernel_workloads(
          "kernel workloads require a direct loom::kernel::workload(...) "
          "call");
   }
-  auto parameters = launch.configuration->parameters();
+  auto parameters = launch.workload_configuration->parameters();
   auto* argument = call->expressionList;
   for (auto* parameter : parameters) {
     if (!argument) {
@@ -157,12 +157,12 @@ void StagedCalls::kernel_launch(cxx::CallExpressionAST* call,
         locations_.get(call), &op));
     return;
   }
-  if (launch.configuration && !launch.configuration->parameters().empty()) {
+  if (launch.workload_configuration) {
     append_kernel_workloads(argument->value, launch, workloads);
     argument = argument->next;
   }
   auto* kernel_type = cxx::type_cast<cxx::FunctionType>(launch.kernel->type());
-  auto kernel_parameters = kernel_type->parameterTypes();
+  const auto& kernel_parameters = kernel_type->parameterTypes();
   std::vector<loom_value_id_t> arguments;
   size_t ordinal = 0;
   for (; argument; argument = argument->next, ++ordinal) {

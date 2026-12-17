@@ -159,9 +159,9 @@ void PipelineContracts::finish() {
                             "parameter list");
       }
     }
-    const size_t parameter_count = function->parameters().size();
     if (contract.launch_parameter_ordinal &&
-        *contract.launch_parameter_ordinal >= parameter_count) {
+        *contract.launch_parameter_ordinal >=
+            signature->parameterTypes().size()) {
       diagnostics_.reject(unit_, contract.launch_source,
                           "launch boundary must name a source parameter");
     }

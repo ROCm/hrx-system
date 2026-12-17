@@ -13,6 +13,7 @@
 
 #include <array>
 #include <string>
+#include <string_view>
 
 #include "loom/import/cxx/binding/index_values.h"
 #include "loom/import/cxx/binding/memory_access.h"
@@ -116,26 +117,6 @@ loom_value_id_t view_component(Value value) {
 
 }  // namespace
 
-std::optional<FragmentIntrinsic::Operation> FragmentIntrinsic::parse_operation(
-    std::string_view name) {
-  if (name == "vector.fragment") {
-    return Operation::Attach;
-  }
-  if (name == "vector.fragment.repack") {
-    return Operation::Repack;
-  }
-  if (name == "vector.fragment.load") {
-    return Operation::Load;
-  }
-  if (name == "vector.fragment.store") {
-    return Operation::Store;
-  }
-  if (name == "vector.mma") {
-    return Operation::Mma;
-  }
-  return std::nullopt;
-}
-
 FragmentIntrinsic::Shape FragmentIntrinsic::require_shape(
     cxx::TranslationUnit& unit, Diagnostics& diagnostics, Types& types,
     const cxx::Type* type, cxx::AST* owner) {
@@ -170,25 +151,14 @@ FragmentIntrinsic::Shape FragmentIntrinsic::require_shape(
   };
 }
 
-bool FragmentIntrinsic::supports(std::string_view name) {
-  return parse_operation(name).has_value();
-}
-
-std::optional<FragmentIntrinsic> FragmentIntrinsic::resolve(
-    cxx::TranslationUnit& unit, Diagnostics& diagnostics, Types& types,
-    cxx::FunctionSymbol* function, const cxx::Attribute& attribute,
-    loom_module_t* module, cxx::AST* owner) {
-  if (attribute.arguments.empty()) {
-    return std::nullopt;
-  }
-  auto operation = parse_operation(attribute.arguments[0]->name());
-  if (!operation) {
-    return std::nullopt;
-  }
+FragmentIntrinsic FragmentIntrinsic::resolve(
+    Operation operation, cxx::TranslationUnit& unit, Diagnostics& diagnostics,
+    Types& types, cxx::FunctionSymbol* function,
+    const cxx::Attribute& attribute, loom_module_t* module, cxx::AST* owner) {
   const bool has_memory_access_selector =
       attribute.arguments.size() == 2 &&
       attribute.arguments[1]->name() == "memory_access" &&
-      (*operation == Operation::Load || *operation == Operation::Store);
+      (operation == Operation::Load || operation == Operation::Store);
   if (attribute.arguments.size() != 1 && !has_memory_access_selector) {
     diagnostics.reject(unit, owner, "fragment operation has unknown binding");
   }
@@ -197,10 +167,10 @@ std::optional<FragmentIntrinsic> FragmentIntrinsic::resolve(
     diagnostics.reject(unit, owner,
                        "fragment operations require fixed source signatures");
   }
-  auto parameters = signature->parameterTypes();
-  FragmentIntrinsic result(*operation);
+  const auto& parameters = signature->parameterTypes();
+  FragmentIntrinsic result(operation);
 
-  if (*operation == Operation::Mma) {
+  if (operation == Operation::Mma) {
     if (parameters.size() != 3) {
       diagnostics.reject(unit, owner,
                          "vector.mma requires lhs, rhs, and init vectors");
@@ -230,7 +200,7 @@ std::optional<FragmentIntrinsic> FragmentIntrinsic::resolve(
   result.role_ = static_cast<loom_vector_role_t>(role);
 
   size_t shape_index = 0;
-  switch (*operation) {
+  switch (operation) {
     case Operation::Attach: {
       if (parameters.size() != 2 && parameters.size() != 3) {
         diagnostics.reject(
@@ -336,7 +306,7 @@ std::optional<FragmentIntrinsic> FragmentIntrinsic::resolve(
   }
   result.shape_ = require_shape(unit, diagnostics, types,
                                 parameters[result.shape_argument_], owner);
-  if (*operation != Operation::Store) {
+  if (operation != Operation::Store) {
     result.result_type_ = types.get(signature->returnType(), owner);
   }
   return result;
@@ -402,9 +372,7 @@ std::optional<Value> FragmentIntrinsic::call(
       return Value(loom_op_results(op)[0]);
     case Operation::Load: {
       std::array<loom_value_id_t, LOOM_TYPE_MAX_RANK> indices;
-      std::array<int64_t, LOOM_TYPE_MAX_RANK> static_indices;
       const size_t rank = view_->extents.size();
-      static_indices.fill(INT64_MIN);
       cast_components(arguments[1], origin_unsigned_mask_,
                       std::span(indices).first(rank));
       if (named_operand_argument_ != UINT8_MAX) {
@@ -415,16 +383,14 @@ std::optional<Value> FragmentIntrinsic::call(
       check(loom_vector_fragment_load_build(
           builder, build_flags, role_, memory_flags_,
           view_component(arguments[0]), indices.data(), rank,
-          static_indices.data(), rank, blocks, rows, columns,
+          kDynamicIndexSelectors.data(), rank, blocks, rows, columns,
           named_operands.data(), named_operand_names_.size(), 0, 0,
           result_type_, location, &op));
       return Value(loom_op_results(op)[0]);
     }
     case Operation::Store: {
       std::array<loom_value_id_t, LOOM_TYPE_MAX_RANK> indices;
-      std::array<int64_t, LOOM_TYPE_MAX_RANK> static_indices;
       const size_t rank = view_->extents.size();
-      static_indices.fill(INT64_MIN);
       cast_components(arguments[2], origin_unsigned_mask_,
                       std::span(indices).first(rank));
       auto build_flags =
@@ -432,8 +398,8 @@ std::optional<Value> FragmentIntrinsic::call(
       check(loom_vector_fragment_store_build(
           builder, build_flags, role_, memory_flags_, arguments[0].ssa(),
           view_component(arguments[1]), indices.data(), rank,
-          static_indices.data(), rank, blocks, rows, columns, 0, 0, location,
-          &op));
+          kDynamicIndexSelectors.data(), rank, blocks, rows, columns, 0, 0,
+          location, &op));
       return std::nullopt;
     }
     case Operation::Mma:

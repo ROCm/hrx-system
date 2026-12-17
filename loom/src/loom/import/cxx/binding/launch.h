@@ -28,6 +28,11 @@ namespace loom::cxx_import {
 class SymbolNames;
 class Types;
 
+// Returns the configuration supplying a launch's workload parameters, or null
+// for fixed geometry and configurations that take no arguments.
+cxx::FunctionSymbol* configuration_with_workloads(
+    cxx::FunctionSymbol* configuration);
+
 // Shape of the launch aggregate retained after source admission.
 enum class LaunchConfigurationKind { Standard, Clustered };
 
@@ -41,9 +46,9 @@ struct LaunchConfiguration {
   cxx::CompoundStatementAST* body;
   // Aggregate source result retained for ordinary value translation.
   const cxx::Type* result_type;
-  // Admitted workload source types in source parameter order. The function
-  // builder binds their flattened High signature to config-region identities.
-  std::vector<const cxx::Type*> workloads;
+  // Workload types borrowed from the frontend's immutable function type.
+  // The builder binds their flattened signature to config-region identities.
+  std::span<const cxx::Type* const> workloads;
   // Selects the launch fields carried by the aggregate result.
   LaunchConfigurationKind kind;
 };

@@ -46,13 +46,6 @@ class TemplateApplyIntrinsic {
     loom_location_id_t declaration_location = LOOM_LOCATION_UNKNOWN;
   };
 
-  static bool supports(std::string_view name) {
-    return name == "template.apply";
-  }
-
-  // Whether the binding names its family through a C++ template argument.
-  static bool is_explicit(const cxx::Attribute& attribute);
-
   // Resolves the concrete helper's first template argument to a source
   // function.
   static cxx::FunctionSymbol* resolve_family_argument(
@@ -60,10 +53,10 @@ class TemplateApplyIntrinsic {
       cxx::FunctionSymbol* function, cxx::AST* owner);
 
   // Returns the family spelling after validating the operation arguments.
-  static std::optional<std::string_view> admit(cxx::TranslationUnit& unit,
-                                               Diagnostics& diagnostics,
-                                               const cxx::Attribute& attribute,
-                                               cxx::AST* owner);
+  static std::string_view admit(cxx::TranslationUnit& unit,
+                                Diagnostics& diagnostics,
+                                const cxx::Attribute& attribute,
+                                cxx::AST* owner);
 
   // Resolves a concrete source signature against an already interned family.
   static TemplateApplyIntrinsic resolve(

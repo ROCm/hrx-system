@@ -50,3 +50,23 @@ func.def public @linked_record(%value_count: i32, %value_scale: f32) -> (i32, f3
 }
 
 template.decl @test.pair(%17: i32, %18: f32) -> (i32, f32)
+
+// ====
+#include <loomcxx/kernel.h>
+
+LOOM_TEMPLATE_DECL("test.fold") int fold(int, int, int, int, int = 9);
+
+int nested_arguments(int x, int y) {
+  return fold(x, fold(y, x, y, x), y, fold(x, y, x, y, x), y);
+}
+
+// ----
+func.def public @nested_arguments(%x: i32, %y: i32) -> (i32) {
+  %3 = scalar.constant 9 : i32
+  %4 = template.apply<@test.fold>(%y, %x, %y, %x, %3) : (i32, i32, i32, i32, i32) -> (i32)
+  %5 = template.apply<@test.fold>(%x, %y, %x, %y, %x) : (i32, i32, i32, i32, i32) -> (i32)
+  %6 = template.apply<@test.fold>(%x, %4, %y, %5, %y) : (i32, i32, i32, i32, i32) -> (i32)
+  func.return %6 : i32
+}
+
+template.decl @test.fold(%7: i32, %8: i32, %9: i32, %10: i32, %11: i32) -> (i32)

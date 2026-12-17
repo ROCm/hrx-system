@@ -11,8 +11,6 @@
 #include <cxx/types_fwd.h>
 
 #include <cstdint>
-#include <optional>
-#include <string_view>
 #include <vector>
 
 namespace loom::cxx_import {
@@ -38,15 +36,17 @@ const KernelRecordProjection* admit_kernel_record_argument(
 // its source values: check cases materialize tensor storage while command
 // programs forward native buffer and scalar values.
 struct KernelLaunchIntrinsic {
-  static bool supports(std::string_view name);
-  static std::optional<KernelLaunchIntrinsic> resolve(
-      cxx::TranslationUnit& unit, Diagnostics& diagnostics, Types& types,
-      LaunchContracts& launches, PipelineContracts& pipelines,
-      cxx::FunctionSymbol* function, const cxx::Attribute& attribute,
-      cxx::AST* owner);
+  static KernelLaunchIntrinsic resolve(cxx::TranslationUnit& unit,
+                                       Diagnostics& diagnostics, Types& types,
+                                       LaunchContracts& launches,
+                                       PipelineContracts& pipelines,
+                                       cxx::FunctionSymbol* function,
+                                       const cxx::Attribute& attribute,
+                                       cxx::AST* owner);
 
   bool equivalent(const KernelLaunchIntrinsic& other) const {
-    return kernel == other.kernel && configuration == other.configuration &&
+    return kernel == other.kernel &&
+           workload_configuration == other.workload_configuration &&
            pipeline == other.pipeline &&
            pipeline_buffer_materializations ==
                other.pipeline_buffer_materializations;
@@ -54,13 +54,13 @@ struct KernelLaunchIntrinsic {
 
   // Statically selected concrete kernel declaration.
   cxx::FunctionSymbol* kernel;
-  // Kernel-owned launch configuration, absent for fixed geometry.
-  cxx::FunctionSymbol* configuration;
+  // Selected kernel configuration when the caller supplies workload operands.
+  cxx::FunctionSymbol* workload_configuration;
   // Staged source/native signature for a kernel-scoped pipeline contract.
   const StagedSignatureProjection* pipeline;
-  // Source arguments requiring buffer-boundary materialization. Exact source
-  // arguments remain zero; nonzero entries select one transport operand from
-  // a source buffer, shaped handle, or proven zero-origin pointer root.
+  // Empty when every argument already matches the pipeline. Otherwise each
+  // nonzero entry selects a transport operand from the corresponding source
+  // buffer, shaped handle, or proven zero-origin pointer root.
   std::vector<uint8_t> pipeline_buffer_materializations;
 };
 

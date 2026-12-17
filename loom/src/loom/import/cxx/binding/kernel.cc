@@ -15,7 +15,6 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
-#include <utility>
 #include <variant>
 
 #include "loom/import/cxx/binding/combining.h"
@@ -29,15 +28,12 @@
 
 namespace loom::cxx_import {
 
-std::optional<SubgroupShuffleIntrinsic> SubgroupShuffleIntrinsic::resolve(
+SubgroupShuffleIntrinsic SubgroupShuffleIntrinsic::resolve(
     cxx::TranslationUnit& unit, Diagnostics& diagnostics, Types& types,
     cxx::FunctionSymbol* function, const cxx::Attribute& attribute,
     cxx::AST* owner) {
-  if (!supports(attribute.arguments[0]->name())) {
-    return std::nullopt;
-  }
   auto* signature = cxx::type_cast<cxx::FunctionType>(function->type());
-  auto parameters = signature->parameterTypes();
+  const auto& parameters = signature->parameterTypes();
   if (attribute.arguments.size() != 2 || signature->isVariadic() ||
       parameters.size() != 3) {
     diagnostics.reject(unit, owner,
@@ -109,55 +105,21 @@ Value SubgroupShuffleIntrinsic::call(std::span<const Value> arguments,
                            .first(dimensions.size() + 2));
 }
 
-std::optional<KernelCollectiveIntrinsic::Operation>
-KernelCollectiveIntrinsic::find(std::string_view name) {
-  static constexpr std::pair<std::string_view, Operation> operations[] = {
-      {"kernel.subgroup.id", Operation::Id},
-      {"kernel.subgroup.count", Operation::Count},
-      {"kernel.subgroup.size", Operation::Size},
-      {"kernel.subgroup.lane.id", Operation::LaneId},
-      {"kernel.subgroup.vote.any", Operation::Any},
-      {"kernel.subgroup.vote.all", Operation::All},
-      {"kernel.subgroup.vote.ballot", Operation::Ballot},
-      {"kernel.subgroup.active.mask", Operation::ActiveMask},
-      {"kernel.subgroup.broadcast", Operation::Broadcast},
-      {"kernel.subgroup.broadcast.first", Operation::BroadcastFirst},
-      {"kernel.subgroup.reduce", Operation::SubgroupReduce},
-      {"kernel.workgroup.reduce", Operation::WorkgroupReduce},
-      {"kernel.subgroup.scan", Operation::SubgroupScan},
-      {"kernel.workgroup.scan", Operation::WorkgroupScan},
-  };
-  for (auto [candidate, operation] : operations) {
-    if (candidate == name) {
-      return operation;
-    }
-  }
-  return std::nullopt;
-}
-
-bool KernelCollectiveIntrinsic::supports(std::string_view name) {
-  return find(name).has_value();
-}
-
-std::optional<KernelCollectiveIntrinsic> KernelCollectiveIntrinsic::resolve(
-    cxx::TranslationUnit& unit, Diagnostics& diagnostics, Types& types,
-    cxx::FunctionSymbol* function, const cxx::Attribute& attribute,
-    cxx::AST* owner) {
-  auto operation = find(attribute.arguments[0]->name());
-  if (!operation) {
-    return std::nullopt;
-  }
+KernelCollectiveIntrinsic KernelCollectiveIntrinsic::resolve(
+    Operation operation, cxx::TranslationUnit& unit, Diagnostics& diagnostics,
+    Types& types, cxx::FunctionSymbol* function,
+    const cxx::Attribute& attribute, cxx::AST* owner) {
   auto* signature = cxx::type_cast<cxx::FunctionType>(function->type());
-  auto parameters = signature->parameterTypes();
+  const auto& parameters = signature->parameterTypes();
   auto* result = types.unqualified(signature->returnType());
-  const bool combines = *operation == Operation::SubgroupReduce ||
-                        *operation == Operation::WorkgroupReduce ||
-                        *operation == Operation::SubgroupScan ||
-                        *operation == Operation::WorkgroupScan;
-  const bool scans = *operation == Operation::SubgroupScan ||
-                     *operation == Operation::WorkgroupScan;
-  const bool clustered = *operation == Operation::SubgroupReduce ||
-                         *operation == Operation::SubgroupScan;
+  const bool combines = operation == Operation::SubgroupReduce ||
+                        operation == Operation::WorkgroupReduce ||
+                        operation == Operation::SubgroupScan ||
+                        operation == Operation::WorkgroupScan;
+  const bool scans = operation == Operation::SubgroupScan ||
+                     operation == Operation::WorkgroupScan;
+  const bool clustered = operation == Operation::SubgroupReduce ||
+                         operation == Operation::SubgroupScan;
   const size_t attribute_count = combines ? 2u : 1u;
   if (attribute.arguments.size() != attribute_count ||
       signature->isVariadic()) {
@@ -170,7 +132,7 @@ std::optional<KernelCollectiveIntrinsic> KernelCollectiveIntrinsic::resolve(
   }
 
   size_t operand_count = 0;
-  switch (*operation) {
+  switch (operation) {
     case Operation::Any:
     case Operation::All:
     case Operation::Ballot:
@@ -200,7 +162,7 @@ std::optional<KernelCollectiveIntrinsic> KernelCollectiveIntrinsic::resolve(
   auto i64 = loom_type_scalar(LOOM_SCALAR_TYPE_I64);
   auto i1 = loom_type_scalar(LOOM_SCALAR_TYPE_I1);
   std::optional<Combining> combining;
-  switch (*operation) {
+  switch (operation) {
     case Operation::Id:
     case Operation::Count:
     case Operation::Size:
@@ -223,7 +185,7 @@ std::optional<KernelCollectiveIntrinsic> KernelCollectiveIntrinsic::resolve(
         diagnostics.reject(unit, owner,
                            "subgroup vote requires a bool predicate");
       }
-      if (*operation != Operation::Ballot) {
+      if (operation != Operation::Ballot) {
         break;
       }
       [[fallthrough]];
@@ -309,7 +271,7 @@ std::optional<KernelCollectiveIntrinsic> KernelCollectiveIntrinsic::resolve(
                              "direction arguments");
         }
         std::array<uint8_t, 2> selectors;
-        const bool subgroup = *operation == Operation::SubgroupScan;
+        const bool subgroup = operation == Operation::SubgroupScan;
         const auto* descriptor =
             loom_kernel_dialect_vtables(nullptr)[loom_op_dialect_index(
                 subgroup ? LOOM_OP_KERNEL_SUBGROUP_SCAN
@@ -387,10 +349,10 @@ std::optional<KernelCollectiveIntrinsic> KernelCollectiveIntrinsic::resolve(
     }
   }
   if (combining) {
-    return KernelCollectiveIntrinsic(*operation, result_type, &result_partition,
+    return KernelCollectiveIntrinsic(operation, result_type, &result_partition,
                                      *combining);
   }
-  return KernelCollectiveIntrinsic(*operation, result_type, &result_partition);
+  return KernelCollectiveIntrinsic(operation, result_type, &result_partition);
 }
 
 bool KernelCollectiveIntrinsic::is_invocation_input(
@@ -528,17 +490,11 @@ bool KernelCollectiveIntrinsic::equivalent(
          combining_->scan == other.combining_->scan;
 }
 
-bool BarrierIntrinsic::supports(std::string_view name) {
-  return name == "kernel.barrier";
-}
-
-std::optional<BarrierIntrinsic> BarrierIntrinsic::resolve(
-    cxx::TranslationUnit& unit, Diagnostics& diagnostics,
-    cxx::FunctionSymbol* function, const cxx::Attribute& attribute,
-    cxx::AST* owner) {
-  if (!supports(attribute.arguments[0]->name())) {
-    return std::nullopt;
-  }
+BarrierIntrinsic BarrierIntrinsic::resolve(cxx::TranslationUnit& unit,
+                                           Diagnostics& diagnostics,
+                                           cxx::FunctionSymbol* function,
+                                           const cxx::Attribute& attribute,
+                                           cxx::AST* owner) {
   auto* signature = cxx::type_cast<cxx::FunctionType>(function->type());
   if (signature->isVariadic() || !signature->parameterTypes().empty() ||
       !unit.typeTraits().is_void(signature->returnType())) {

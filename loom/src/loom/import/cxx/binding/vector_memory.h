@@ -14,7 +14,6 @@
 #include <cstdint>
 #include <optional>
 #include <span>
-#include <string_view>
 
 #include "loom/import/cxx/source/source.h"
 #include "loom/import/cxx/value/representation.h"
@@ -29,15 +28,22 @@ namespace loom::cxx_import {
 // the already admitted full-rank origin to the corresponding High op.
 class VectorMemoryIntrinsic {
  public:
-  // Returns whether |name| belongs to this binding family.
-  static bool supports(std::string_view name);
+  enum class Operation : uint8_t {
+    Load,
+    Store,
+    LoadMask,
+    StoreMask,
+    LoadExpand,
+    StoreCompress,
+  };
 
-  // Resolves a concrete source specialization. Unknown operation names return
-  // no value; malformed recognized declarations diagnose at |owner|.
-  static std::optional<VectorMemoryIntrinsic> resolve(
-      cxx::TranslationUnit& unit, Diagnostics& diagnostics, Types& types,
-      cxx::FunctionSymbol* function, const cxx::Attribute& attribute,
-      cxx::AST* owner);
+  // Validates the selected operation against the concrete specialization.
+  static VectorMemoryIntrinsic resolve(Operation operation,
+                                       cxx::TranslationUnit& unit,
+                                       Diagnostics& diagnostics, Types& types,
+                                       cxx::FunctionSymbol* function,
+                                       const cxx::Attribute& attribute,
+                                       cxx::AST* owner);
 
   // Emits the admitted operation. A store has no result.
   std::optional<Value> call(std::span<const Value> arguments, ValueArena& arena,
@@ -48,17 +54,6 @@ class VectorMemoryIntrinsic {
   bool equivalent(const VectorMemoryIntrinsic& other) const;
 
  private:
-  enum class Operation {
-    Load,
-    Store,
-    LoadMask,
-    StoreMask,
-    LoadExpand,
-    StoreCompress,
-  };
-
-  static std::optional<Operation> parse_operation(std::string_view name);
-
   explicit VectorMemoryIntrinsic(Operation operation) : operation_(operation) {}
 
   bool is_load() const;

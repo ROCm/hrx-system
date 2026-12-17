@@ -15,7 +15,7 @@
 #include <algorithm>
 #include <array>
 #include <string>
-#include <utility>
+#include <string_view>
 #include <vector>
 
 #include "iree/base/assert.h"
@@ -167,32 +167,6 @@ bool count_fanout_reads(const Partition& partition,
 
 }  // namespace
 
-std::optional<ChannelIntrinsic::Operation> ChannelIntrinsic::parse_operation(
-    std::string_view name) {
-  static constexpr std::pair<std::string_view, Operation> operations[] = {
-      {"channel.bind", Operation::Bind},
-      {"channel.reserve", Operation::Reserve},
-      {"channel.accept", Operation::Accept},
-      {"channel.wait", Operation::Wait},
-      {"channel.acquire", Operation::Acquire},
-      {"channel.publish", Operation::Publish},
-      {"channel.release", Operation::Release},
-      {"channel.fanout", Operation::Fanout},
-      {"channel.copy", Operation::Copy},
-      {"channel.select", Operation::Select},
-  };
-  for (auto [candidate, operation] : operations) {
-    if (candidate == name) {
-      return operation;
-    }
-  }
-  return std::nullopt;
-}
-
-bool ChannelIntrinsic::supports(std::string_view name) {
-  return parse_operation(name).has_value();
-}
-
 bool ChannelIntrinsic::equivalent(const ChannelIntrinsic& other) const {
   return operation_ == other.operation_ && discipline_ == other.discipline_ &&
          storage_view_ == other.storage_view_ &&
@@ -203,43 +177,37 @@ bool ChannelIntrinsic::equivalent(const ChannelIntrinsic& other) const {
          fanout_count_ == other.fanout_count_;
 }
 
-std::optional<ChannelIntrinsic> ChannelIntrinsic::resolve(
-    cxx::TranslationUnit& unit, Diagnostics& diagnostics, Types& types,
-    cxx::FunctionSymbol* function, const cxx::Attribute& attribute,
-    cxx::AST* owner) {
-  auto operation = parse_operation(attribute.arguments[0]->name());
-  if (!operation) {
-    return std::nullopt;
-  }
+ChannelIntrinsic ChannelIntrinsic::resolve(
+    Operation operation, cxx::TranslationUnit& unit, Diagnostics& diagnostics,
+    Types& types, cxx::FunctionSymbol* function,
+    const cxx::Attribute& attribute, cxx::AST* owner) {
   if (attribute.arguments.size() != 1) {
     diagnostics.reject(unit, owner,
                        "channel operations accept no string selectors");
   }
   auto* signature = cxx::type_cast<cxx::FunctionType>(function->type());
-  auto parameters = signature->parameterTypes();
-  auto operation_name = attribute.arguments[0]->name();
+  const auto& parameters = signature->parameterTypes();
+  const auto& operation_name = attribute.arguments[0]->name();
   if (signature->isVariadic()) {
-    diagnostics.reject(
-        unit, owner,
-        std::string(operation_name) + " requires a non-variadic declaration");
+    diagnostics.reject(unit, owner,
+                       operation_name + " requires a non-variadic declaration");
   }
-  ChannelIntrinsic result(*operation);
+  ChannelIntrinsic result(operation);
   auto require_parameters = [&](size_t count) {
     if (parameters.size() != count) {
       diagnostics.reject(unit, owner,
-                         std::string(operation_name) + " requires " +
-                             std::to_string(count) + " operand" +
-                             (count == 1 ? "" : "s"));
+                         operation_name + " requires " + std::to_string(count) +
+                             " operand" + (count == 1 ? "" : "s"));
     }
   };
   auto require_void = [&] {
     if (!unit.typeTraits().is_void(signature->returnType())) {
-      diagnostics.reject(
-          unit, owner, std::string(operation_name) + " requires a void result");
+      diagnostics.reject(unit, owner,
+                         operation_name + " requires a void result");
     }
   };
 
-  switch (*operation) {
+  switch (operation) {
     case Operation::Bind: {
       if (parameters.size() < 2 || parameters.size() > 3) {
         diagnostics.reject(

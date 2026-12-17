@@ -58,13 +58,12 @@ void AssemblyFragments::verify(loom_module_t* module,
   }
 }
 
-std::optional<AssemblyIntrinsic> AssemblyIntrinsic::resolve(
-    cxx::TranslationUnit& unit, Diagnostics& diagnostics, Types& types,
-    cxx::FunctionSymbol* function, const cxx::Attribute& attribute,
-    cxx::AST* owner) {
-  if (!supports(attribute.arguments[0]->name())) {
-    return std::nullopt;
-  }
+AssemblyIntrinsic AssemblyIntrinsic::resolve(cxx::TranslationUnit& unit,
+                                             Diagnostics& diagnostics,
+                                             Types& types,
+                                             cxx::FunctionSymbol* function,
+                                             const cxx::Attribute& attribute,
+                                             cxx::AST* owner) {
   auto arguments = function->templateArguments();
   if (attribute.arguments.size() != 1 || arguments.size() < 2) {
     diagnostics.reject(

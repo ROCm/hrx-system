@@ -11,6 +11,7 @@
 #include <cxx/attributes.h>
 #include <cxx/types_fwd.h>
 
+#include <cstdint>
 #include <optional>
 #include <span>
 
@@ -38,21 +39,17 @@ class NumericConversionConstantEvaluator final
 // signedness after their signless High carriers have been selected.
 class NumericConversionIntrinsic {
  public:
-  struct Operation {
-    bool operator==(const Operation&) const = default;
-  };
-
   // Admits numeric.convert independently of a dependent specialization.
-  static std::optional<Operation> admit(cxx::TranslationUnit& unit,
-                                        Diagnostics& diagnostics,
-                                        const cxx::Attribute& attribute,
-                                        cxx::AST* owner);
+  static void admit(cxx::TranslationUnit& unit, Diagnostics& diagnostics,
+                    const cxx::Attribute& attribute, cxx::AST* owner);
 
   // Validates one concrete specialization and retains its source numeric
   // interpretation and value representation.
-  static NumericConversionIntrinsic resolve(
-      Operation operation, cxx::TranslationUnit& unit, Diagnostics& diagnostics,
-      Types& types, cxx::FunctionSymbol* function, cxx::AST* owner);
+  static NumericConversionIntrinsic resolve(cxx::TranslationUnit& unit,
+                                            Diagnostics& diagnostics,
+                                            Types& types,
+                                            cxx::FunctionSymbol* function,
+                                            cxx::AST* owner);
 
   // Emits the direct High conversion.
   Value call(std::span<const Value> arguments, ValueArena& arena,

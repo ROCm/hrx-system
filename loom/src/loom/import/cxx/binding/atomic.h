@@ -11,9 +11,9 @@
 #include <cxx/attributes.h>
 #include <cxx/symbols_fwd.h>
 
+#include <cstdint>
 #include <optional>
 #include <span>
-#include <string_view>
 
 #include "loom/import/cxx/value/storage.h"
 #include "loom/ops/atomic.h"
@@ -27,17 +27,16 @@ namespace loom::cxx_import {
 // views, the full-rank logical index contract.
 class AtomicIntrinsic {
  public:
-  static bool supports(std::string_view name);
+  enum class Operation : uint8_t { Load, Store, Rmw, Reduce, CompareExchange };
 
-  // Unknown operations return nullopt. Invalid signatures and selectors
-  // diagnose at owner and throw SourceRejected. The translation unit owns the
-  // retained element type and must outlive this binding.
-  static std::optional<AtomicIntrinsic> resolve(cxx::TranslationUnit& unit,
-                                                Diagnostics& diagnostics,
-                                                Types& types,
-                                                cxx::FunctionSymbol* function,
-                                                const cxx::Attribute& attribute,
-                                                cxx::AST* owner);
+  // Binds the memory selectors and validates the source signature. The
+  // translation unit owns the retained element type.
+  static AtomicIntrinsic resolve(Operation operation,
+                                 cxx::TranslationUnit& unit,
+                                 Diagnostics& diagnostics, Types& types,
+                                 cxx::FunctionSymbol* function,
+                                 const cxx::Attribute& attribute,
+                                 cxx::AST* owner);
 
   // Emits one atomic access using already evaluated source arguments and the
   // ordinary storage projection. Store and reduction have no result; load,
@@ -52,8 +51,6 @@ class AtomicIntrinsic {
 
  private:
   friend class AtomicBuiltin;
-
-  enum class Operation { Load, Store, Rmw, Reduce, CompareExchange };
 
   AtomicIntrinsic(Operation operation, const cxx::Type* element_type,
                   loom_type_t type, loom_atomic_kind_t kind,
@@ -138,15 +135,13 @@ class AtomicBuiltin {
 // storage operand nor an element type and is valid in ordinary functions.
 class FenceIntrinsic {
  public:
-  static bool supports(std::string_view name);
-
   // Admits a void() declaration with leading ordering/scope template arguments.
   // Invalid source signatures and selectors diagnose at owner.
-  static std::optional<FenceIntrinsic> resolve(cxx::TranslationUnit& unit,
-                                               Diagnostics& diagnostics,
-                                               cxx::FunctionSymbol* function,
-                                               const cxx::Attribute& attribute,
-                                               cxx::AST* owner);
+  static FenceIntrinsic resolve(cxx::TranslationUnit& unit,
+                                Diagnostics& diagnostics,
+                                cxx::FunctionSymbol* function,
+                                const cxx::Attribute& attribute,
+                                cxx::AST* owner);
 
   // Admits GCC thread fences with constant ordering and system scope.
   // A relaxed fence emits no operation; other orderings use buffer.fence.

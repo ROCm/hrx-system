@@ -124,7 +124,7 @@ BoundTemplateSignature bind_template_signature(
     const cxx::FunctionType* provider, cxx::AST* owner, loom_builder_t* builder,
     bool has_predicates) {
   BoundTemplateSignature result;
-  auto parameters = family->parameterTypes();
+  const auto& parameters = family->parameterTypes();
   std::vector<const cxx::Type*> sources(parameters.begin(), parameters.end());
   for (auto* parameter : parameters) {
     result.argument_count += types.partition(parameter, owner).component_count;

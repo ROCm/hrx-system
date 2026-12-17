@@ -208,13 +208,15 @@ bool Imports::is_protocol_operator(cxx::FunctionSymbol* function) const {
   auto* name =
       function ? cxx::name_cast<cxx::OperatorId>(function->name()) : nullptr;
   if (!name || name->op() != cxx::TokenKind::T_MINUS_GREATER ||
-      !function->isImplicitObjectMemberFunction() ||
-      !function->parameters().empty()) {
+      !function->isImplicitObjectMemberFunction()) {
     return false;
   }
   auto* signature = cxx::type_cast<cxx::FunctionType>(function->type());
+  if (!signature || !signature->parameterTypes().empty()) {
+    return false;
+  }
   auto traits = unit_.typeTraits();
-  auto* return_type = signature && traits.is_pointer(signature->returnType())
+  auto* return_type = traits.is_pointer(signature->returnType())
                           ? cxx::type_cast<cxx::ClassType>(
                                 traits.remove_pointer(signature->returnType()))
                           : nullptr;

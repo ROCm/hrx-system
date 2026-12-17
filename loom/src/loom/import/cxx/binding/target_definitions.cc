@@ -294,7 +294,7 @@ bool TargetDefinitions::admit_target(
     diagnostics_.reject(
         unit_, owner, "target facade type requires one target operation name");
   }
-  const auto operation_name = marker->arguments[0]->name();
+  const auto& operation_name = marker->arguments[0]->name();
   const bool is_declaration = operation_name == "target.decl";
   if (is_declaration) {
     if (variable->isTemplatePattern() || variable->isThreadLocal() ||

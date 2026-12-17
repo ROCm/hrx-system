@@ -12,7 +12,7 @@
 
 #include <optional>
 #include <span>
-#include <string>
+#include <string_view>
 #include <unordered_map>
 #include <variant>
 
@@ -34,6 +34,7 @@
 #include "loom/import/cxx/binding/math.h"
 #include "loom/import/cxx/binding/numeric_conversion.h"
 #include "loom/import/cxx/binding/object.h"
+#include "loom/import/cxx/binding/operation_projection.h"
 #include "loom/import/cxx/binding/pipeline.h"
 #include "loom/import/cxx/binding/pipeline_contracts.h"
 #include "loom/import/cxx/binding/refinement.h"
@@ -61,9 +62,9 @@ struct IntrinsicCallResult {
   std::optional<Value> value;
 };
 
-// Resolves annotated source declarations against operation contracts at
-// admission. Calls consume the retained binding directly; typed builders
-// consume the resulting trusted signature.
+// Admits an operation and its type-independent selectors at each annotated
+// declaration. Ordinary declarations and first uses of template instances
+// bind that operation to a concrete signature. Later uses share the binding.
 class Intrinsics {
  public:
   struct TemplateFamily {
@@ -128,16 +129,6 @@ class Intrinsics {
   const CheckIntrinsic* check_binding(cxx::FunctionSymbol* function,
                                       cxx::AST* owner);
 
-  // Returns an admitted explicit kernel launch, or null for another
-  // declaration. Check and command bodies consume the same source contract.
-  const KernelLaunchIntrinsic* kernel_launch_binding(
-      cxx::FunctionSymbol* function, cxx::AST* owner);
-
-  // Returns an admitted explicit command-program launch, or null for another
-  // declaration.
-  const CommandLaunchIntrinsic* command_launch_binding(
-      cxx::FunctionSymbol* function, cxx::AST* owner);
-
   // Resolves a concrete operation once for call admission. The returned binding
   // remains stable until this invocation ends, including across nested calls.
   // NULL means an ordinary source function rather than an owned operation.
@@ -163,19 +154,24 @@ class Intrinsics {
                            loom_location_id_t location);
 
  private:
+  // Shared type-independent admission result for ordinary declarations and
+  // template patterns. Source arguments remain available at specialization.
+  using Operation =
+      std::variant<OperationProjection, ScalarOperation,
+                   ShapedIntrinsic::Operation,
+                   VectorArithmeticIntrinsic::Operation,
+                   EncodingIntrinsic::Family, TemplateApplyIntrinsic::Family*>;
+
   struct TemplateBinding {
     // Immutable source binding interned by the owning translation unit.
     const cxx::Attribute* attribute;
-    // Type-independent semantics established at primary admission. Other
-    // bindings resolve their complete contract at concrete specialization.
-    std::variant<std::monostate, ScalarOperation, ShapedIntrinsic::Operation,
-                 VectorArithmeticIntrinsic::Operation,
-                 EncodingIntrinsic::Family,
-                 NumericConversionIntrinsic::Operation>
-        operation;
+    // Operation selected before the source types are concrete.
+    Operation operation;
   };
 
-  Binding resolve(cxx::FunctionSymbol* function,
+  Operation admit(cxx::FunctionSymbol* function,
+                  const cxx::Attribute& attribute, cxx::AST* owner);
+  Binding resolve(const Operation& operation, cxx::FunctionSymbol* function,
                   const cxx::Attribute& attribute, cxx::AST* owner);
   ScalarOperation resolve_scalar_operation(
       const loom_cxx_scalar_binding_t* scalar, const cxx::Attribute& attribute,
@@ -215,8 +211,9 @@ class Intrinsics {
   std::unordered_map<cxx::FunctionSymbol*, Binding> bindings_;
   // Template source contracts indexed by admitted primary declaration.
   std::unordered_map<cxx::FunctionSymbol*, TemplateBinding> template_bindings_;
-  // Distinct linked family names interned once in the output symbol table.
-  std::unordered_map<std::string, TemplateApplyIntrinsic::Family>
+  // Family names borrow frontend attribute storage for the lifetime of the
+  // invocation. Each linked name is interned once in the output module.
+  std::unordered_map<std::string_view, TemplateApplyIntrinsic::Family>
       template_families_;
 };
 
