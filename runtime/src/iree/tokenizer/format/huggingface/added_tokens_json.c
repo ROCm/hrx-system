@@ -43,20 +43,12 @@ static iree_status_t iree_tokenizer_huggingface_added_tokens_count_visitor(
     return iree_status_from_code(IREE_STATUS_CANCELLED);
   }
 
-  // Look up required content field to get its size.
-  iree_string_view_t content_value = iree_string_view_empty();
-  status = iree_json_lookup_object_value(token_json, IREE_SV("content"),
-                                         &content_value);
-  if (!iree_status_is_ok(status)) {
-    ctx->status =
-        iree_status_annotate_f(status, "in added_tokens[%" PRIhsz "]", index);
-    return iree_status_from_code(IREE_STATUS_CANCELLED);
-  }
-
-  // Query unescaped length (out_string=NULL computes length without writing).
+  // Measure the required JSON string before reserving storage.
   iree_host_size_t unescaped_length = 0;
-  IREE_RETURN_IF_ERROR(
-      iree_json_unescape_string(content_value, 0, NULL, &unescaped_length));
+  IREE_RETURN_IF_ERROR(iree_json_lookup_string(token_json, IREE_SV("content"),
+                                               iree_mutable_string_view_empty(),
+                                               &unescaped_length),
+                       "in added_tokens[%" PRIhsz "].content", index);
 
   // Overflow-safe accumulation of token count.
   iree_host_size_t new_token_count = 0;
@@ -120,27 +112,20 @@ static iree_status_t iree_tokenizer_huggingface_added_tokens_parse_visitor(
   iree_tokenizer_huggingface_added_token_t* token =
       &ctx->tokens[ctx->current_token_index];
 
-  // Parse required id field.
-  iree_string_view_t id_value = iree_string_view_empty();
-  iree_status_t status =
-      iree_json_lookup_object_value(token_json, IREE_SV("id"), &id_value);
-  if (!iree_status_is_ok(status)) {
-    ctx->status =
-        iree_status_annotate_f(status, "in added_tokens[%" PRIhsz "]", index);
-    return iree_status_from_code(IREE_STATUS_CANCELLED);
-  }
   int64_t id_int = 0;
-  status = iree_json_parse_int64(id_value, &id_int);
+  iree_status_t status =
+      iree_json_lookup_int64(token_json, IREE_SV("id"), &id_int);
   if (!iree_status_is_ok(status)) {
     ctx->status = iree_status_annotate_f(
         status, "in added_tokens[%" PRIhsz "].id", index);
     return iree_status_from_code(IREE_STATUS_CANCELLED);
   }
   if (id_int < 0 || id_int > INT32_MAX) {
-    ctx->status = iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                                   "added_tokens[%" PRIhsz
-                                   "].id must be non-negative: %" PRId64,
-                                   index, id_int);
+    ctx->status =
+        iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                         "added_tokens[%" PRIhsz
+                         "].id must fit a nonnegative int32, got %" PRId64,
+                         index, id_int);
     return iree_status_from_code(IREE_STATUS_CANCELLED);
   }
   token->id = (iree_tokenizer_token_id_t)id_int;
@@ -210,16 +195,6 @@ static iree_status_t iree_tokenizer_huggingface_added_tokens_parse_visitor(
   }
   token->flags = flags;
 
-  // Parse required content field.
-  iree_string_view_t content_value = iree_string_view_empty();
-  status = iree_json_lookup_object_value(token_json, IREE_SV("content"),
-                                         &content_value);
-  if (!iree_status_is_ok(status)) {
-    ctx->status =
-        iree_status_annotate_f(status, "in added_tokens[%" PRIhsz "]", index);
-    return iree_status_from_code(IREE_STATUS_CANCELLED);
-  }
-
   // Calculate remaining space in string pool (bounds check).
   if (ctx->string_pool_offset > ctx->string_pool_size) {
     ctx->status = iree_make_status(IREE_STATUS_OUT_OF_RANGE,
@@ -240,8 +215,10 @@ static iree_status_t iree_tokenizer_huggingface_added_tokens_parse_visitor(
   // Unescape content into the string pool.
   char* content_ptr = ctx->string_pool + ctx->string_pool_offset;
   iree_host_size_t unescaped_length = 0;
-  status = iree_json_unescape_string(content_value, remaining_size, content_ptr,
-                                     &unescaped_length);
+  status = iree_json_lookup_string(
+      token_json, IREE_SV("content"),
+      iree_make_mutable_string_view(content_ptr, remaining_size),
+      &unescaped_length);
   if (!iree_status_is_ok(status)) {
     ctx->status = iree_status_annotate_f(
         status, "in added_tokens[%" PRIhsz "].content", index);

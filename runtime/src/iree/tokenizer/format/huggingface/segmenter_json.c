@@ -7,6 +7,7 @@
 #include "iree/tokenizer/format/huggingface/segmenter_json.h"
 
 #include "iree/base/internal/json.h"
+#include "iree/tokenizer/format/huggingface/pattern_json.h"
 #include "iree/tokenizer/regex/compile.h"
 #include "iree/tokenizer/segmenter/bert.h"
 #include "iree/tokenizer/segmenter/digits.h"
@@ -156,27 +157,9 @@ static iree_status_t iree_tokenizer_parse_split_pre_tokenizer(
     iree_tokenizer_segmenter_t** out_segmenter) {
   *out_segmenter = NULL;
 
-  // Get the pattern object (required) and extract the regex string.
-  // Pattern is a tagged enum: {"Regex": "..."} or {"String": "..."}.
-  iree_string_view_t pattern_value = iree_string_view_empty();
-  IREE_RETURN_IF_ERROR(iree_json_lookup_object_value(
-      pre_tokenizer_value, IREE_SV("pattern"), &pattern_value));
-
-  // Check for Regex or String pattern. String patterns use optimized literal
-  // matching; Regex patterns use the DFA engine.
-  iree_string_view_t regex_str = iree_string_view_empty();
-  IREE_RETURN_IF_ERROR(iree_json_try_lookup_object_value(
-      pattern_value, IREE_SV("Regex"), &regex_str));
-
-  iree_string_view_t string_pattern = iree_string_view_empty();
-  if (regex_str.size == 0) {
-    IREE_RETURN_IF_ERROR(iree_json_try_lookup_object_value(
-        pattern_value, IREE_SV("String"), &string_pattern));
-    if (string_pattern.size == 0) {
-      return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                              "Split pattern must contain 'Regex' or 'String'");
-    }
-  }
+  iree_tokenizer_huggingface_pattern_t source;
+  IREE_RETURN_IF_ERROR(
+      iree_tokenizer_huggingface_lookup_pattern(pre_tokenizer_value, &source));
 
   // Parse behavior (required) and invert (required, no serde default in HF).
   iree_string_view_t behavior_str = iree_string_view_empty();
@@ -190,30 +173,16 @@ static iree_status_t iree_tokenizer_parse_split_pre_tokenizer(
   IREE_RETURN_IF_ERROR(
       iree_json_lookup_bool(pre_tokenizer_value, IREE_SV("invert"), &invert));
 
-  // Handle String patterns with optimized literal matching.
-  if (string_pattern.size > 0) {
-    // Unescape the JSON string to get the literal pattern.
-    char pattern_buffer[IREE_TOKENIZER_SPLIT_MAX_REGEX_LENGTH];
-    iree_host_size_t pattern_length = 0;
-    IREE_RETURN_IF_ERROR(
-        iree_json_unescape_string(string_pattern, sizeof(pattern_buffer),
-                                  pattern_buffer, &pattern_length));
-    iree_string_view_t pattern =
-        iree_make_string_view(pattern_buffer, pattern_length);
-
+  char pattern_buffer[IREE_TOKENIZER_SPLIT_MAX_REGEX_LENGTH];
+  iree_host_size_t pattern_length = 0;
+  IREE_RETURN_IF_ERROR(iree_json_unescape_string(
+      source.escaped, sizeof(pattern_buffer), pattern_buffer, &pattern_length));
+  iree_string_view_t pattern =
+      iree_make_string_view(pattern_buffer, pattern_length);
+  if (!source.is_regex) {
     return iree_tokenizer_segmenter_split_literal_allocate(
         pattern, behavior, invert, allocator, out_segmenter);
   }
-
-  // Handle Regex patterns with DFA engine.
-  // Unescape the JSON string to get the actual regex pattern. JSON escape
-  // sequences like \\p must be decoded to \p for the regex compiler.
-  char regex_buffer[IREE_TOKENIZER_SPLIT_MAX_REGEX_LENGTH];
-  iree_host_size_t regex_length = 0;
-  IREE_RETURN_IF_ERROR(iree_json_unescape_string(
-      regex_str, sizeof(regex_buffer), regex_buffer, &regex_length));
-  iree_string_view_t pattern =
-      iree_make_string_view(regex_buffer, regex_length);
 
   // Compile the regex pattern to a DFA.
   iree_tokenizer_regex_dfa_t dfa;
@@ -261,7 +230,7 @@ static iree_status_t iree_tokenizer_parse_punctuation_pre_tokenizer(
   iree_string_view_t behavior_value = iree_string_view_empty();
   IREE_RETURN_IF_ERROR(iree_json_try_lookup_object_value(
       pre_tokenizer_value, IREE_SV("behavior"), &behavior_value));
-  if (behavior_value.size > 0) {
+  if (behavior_value.data) {
     IREE_RETURN_IF_ERROR(
         iree_tokenizer_parse_split_behavior(behavior_value, &behavior));
   }

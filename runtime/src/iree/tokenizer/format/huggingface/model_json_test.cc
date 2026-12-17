@@ -699,6 +699,35 @@ TEST_F(ModelJsonTest, WordPieceModelWithAllFields) {
   EXPECT_EQ(ids.unk, 0);
 }
 
+TEST_F(ModelJsonTest, WordPieceRequiresUnambiguousTypedFields) {
+  for (const char* field :
+       {R"("max_input_chars_per_word":"1")",
+        R"("max_input_chars_per_word":"null")",
+        R"("max_input_chars_per_word":1.5)",
+        R"("max_input_chars_per_word":null,"max_input_chars_per_word":1)",
+        R"("continuing_subword_prefix":false)", R"("unk_token":1)",
+        R"("vocab":{})"}) {
+    SCOPED_TRACE(field);
+    const std::string json =
+        std::string(R"({"vocab":{"[UNK]":0,"1":1},)") + field + "}";
+    IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT,
+                          iree_tokenizer_huggingface_parse_wordpiece_model(
+                              iree_make_cstring_view(json.c_str()),
+                              &added_tokens_, allocator_, &model_, &vocab_));
+    ASSERT_EQ(model_, nullptr);
+    ASSERT_EQ(vocab_, nullptr);
+  }
+}
+
+TEST_F(ModelJsonTest, WordPieceLiteralNullNamesTheUnknownToken) {
+  IREE_ASSERT_OK(iree_tokenizer_huggingface_parse_wordpiece_model(
+      IREE_SV(
+          R"({"unk_token":"null","vocab":{"[UNK]":0,"null":1},)"
+          R"("max_input_chars_per_word":null,"continuing_subword_prefix":null})"),
+      &added_tokens_, allocator_, &model_, &vocab_));
+  EXPECT_EQ(iree_tokenizer_vocab_special_ids(vocab_).unk, 1);
+}
+
 TEST_F(ModelJsonTest, WordPieceModelDefaultUnkToken) {
   // When unk_token is not specified, defaults to "[UNK]".
   const char* json = R"({
@@ -817,8 +846,7 @@ TEST_F(ModelJsonTest, WordPieceModelWithEscapedTokens) {
 }
 
 TEST_F(ModelJsonTest, WordPieceModelNullUnkTokenError) {
-  // Null unk_token disables UNK resolution, but WordPiece fundamentally
-  // requires an UNK token (the algorithm emits UNK for untokenizable words).
+  // WordPiece emits the unknown token for untokenizable words.
   const char* json = R"({
     "type": "WordPiece",
     "vocab": {"a": 0, "b": 1},

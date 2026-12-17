@@ -53,6 +53,7 @@ iree_runtime_cc_library(
     srcs = ["decoder_json.c"],
     hdrs = ["decoder_json.h"],
     deps = [
+        ":pattern_json",
         "//runtime/src/iree/base",
         "//runtime/src/iree/base/internal:json",
         "//runtime/src/iree/base/internal:unicode",
@@ -128,6 +129,7 @@ iree_runtime_cc_library(
     srcs = ["normalizer_json.c"],
     hdrs = ["normalizer_json.h"],
     deps = [
+        ":pattern_json",
         "//runtime/src/iree/base",
         "//runtime/src/iree/base/internal:json",
         "//runtime/src/iree/tokenizer:normalizer",
@@ -172,6 +174,17 @@ iree_runtime_cc_test(
 )
 
 iree_runtime_cc_library(
+    name = "pattern_json",
+    srcs = ["pattern_json.c"],
+    hdrs = ["pattern_json.h"],
+    visibility = ["//visibility:private"],
+    deps = [
+        "//runtime/src/iree/base",
+        "//runtime/src/iree/base/internal:json",
+    ],
+)
+
+iree_runtime_cc_library(
     name = "postprocessor_json",
     srcs = ["postprocessor_json.c"],
     hdrs = ["postprocessor_json.h"],
@@ -198,6 +211,7 @@ iree_runtime_cc_library(
     srcs = ["segmenter_json.c"],
     hdrs = ["segmenter_json.h"],
     deps = [
+        ":pattern_json",
         ":types",
         "//runtime/src/iree/base",
         "//runtime/src/iree/base/internal:json",

@@ -135,6 +135,65 @@ TEST_F(TokenizerJsonTest, UnknownTopLevelKeyError) {
   iree_tokenizer_builder_deinitialize(&builder);
 }
 
+TEST_F(TokenizerJsonTest, RejectsWrongScalarTypesAcrossComponents) {
+  for (
+      const char* field : {
+          R"("pre_tokenizer":{"type":"ByteLevel","add_prefix_space":true,"trim_offsets":false,"use_regex":"false"})",
+          R"("pre_tokenizer":{"type":"Metaspace","replacement":"_","split":"null"})",
+          R"("pre_tokenizer":{"type":"Digits","individual_digits":""})",
+          R"("pre_tokenizer":{"type":"Punctuation","behavior":""})",
+          R"("normalizer":{"type":"BertNormalizer","clean_text":true,"handle_chinese_chars":true,"lowercase":true,"strip_accents":"false"})",
+          R"("decoder":{"type":"CTC","pad_token":"P","word_delimiter_token":"|","cleanup":"true"})",
+          R"("decoder":{"type":"CTC","pad_token":null,"word_delimiter_token":"|","cleanup":true})",
+          R"("decoder":{"type":"Strip","content":" ","start":"1","stop":0})",
+          R"("decoder":{"type":"Sequence","decoders":[{"type":"Fuse"},{"type":"Strip","content":" ","start":1,"stop":"0"}]})",
+          R"("decoder":{"type":"Replace","pattern":{"String":"a"},"content":0})",
+          R"("added_tokens":[{"id":"1","content":"b","single_word":false,"lstrip":false,"rstrip":false,"normalized":true,"special":false}])",
+          R"("added_tokens":[{"id":1,"content":false,"single_word":false,"lstrip":false,"rstrip":false,"normalized":true,"special":false}])",
+          R"("added_tokens":[{"id":1,"content":"b","single_word":false,"lstrip":false,"rstrip":false,"normalized":true,"special":"false"}])",
+      }) {
+    SCOPED_TRACE(field);
+    const std::string json =
+        std::string(R"({"model":{"type":"BPE","vocab":{"a":0},"merges":[]},)") +
+        field + "}";
+    iree_tokenizer_t* tokenizer = nullptr;
+    IREE_EXPECT_STATUS_IS(
+        IREE_STATUS_INVALID_ARGUMENT,
+        iree_tokenizer_from_huggingface_json(
+            iree_make_cstring_view(json.c_str()), allocator_, &tokenizer));
+    EXPECT_EQ(tokenizer, nullptr);
+    iree_tokenizer_free(tokenizer);
+  }
+}
+
+TEST_F(TokenizerJsonTest, PatternRequiresOneStringAlternative) {
+  for (const char* pattern :
+       {R"({"String":1})", R"({"Regex":false})", R"({"String":null})",
+        R"({"String":"a","Regex":"b"})", R"({"Regex":"a","Regex":"a"})",
+        R"({"String":"a","other":"b"})", R"({"String":""})", "{}"}) {
+    const std::string replace = std::string(R"({"type":"Replace","pattern":)") +
+                                pattern + R"(,"content":"b"})";
+    for (const auto& section :
+         {R"("normalizer":)" + replace, R"("decoder":)" + replace,
+          R"("decoder":{"type":"Sequence","decoders":[{"type":"Fuse"},)" +
+              replace + "]}",
+          std::string(R"("pre_tokenizer":{"type":"Split","pattern":)") +
+              pattern + R"(,"behavior":"Isolated","invert":false})"}) {
+      SCOPED_TRACE(section);
+      std::string json =
+          R"({"model":{"type":"BPE","vocab":{"a":0},"merges":[]},)" + section +
+          "}";
+      iree_tokenizer_t* tokenizer = nullptr;
+      IREE_EXPECT_STATUS_IS(
+          IREE_STATUS_INVALID_ARGUMENT,
+          iree_tokenizer_from_huggingface_json(
+              iree_make_cstring_view(json.c_str()), allocator_, &tokenizer));
+      EXPECT_EQ(tokenizer, nullptr);
+      iree_tokenizer_free(tokenizer);
+    }
+  }
+}
+
 TEST_F(TokenizerJsonTest, InvalidVersionError) {
   // Unsupported version should fail.
   iree_string_view_t json = IREE_SV(R"({
