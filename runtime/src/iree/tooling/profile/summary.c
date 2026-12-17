@@ -1244,12 +1244,12 @@ static void iree_profile_print_summary_text_device_clock(
             "event ticks; host timeline correlation is disabled\n");
   }
   if (timing->has_duration_scale) {
-    fprintf(file,
-            "    duration_scale: source=%s ns_per_tick=%.9f "
-            "tick_frequency_hz=%.3f\n",
-            iree_profile_model_duration_scale_source_name(
-                timing->duration_scale_source),
-            timing->ns_per_tick, timing->tick_frequency_hz);
+    iree_profile_fprintf(file,
+                         "    duration_scale: source=%s ns_per_tick=%.9f "
+                         "tick_frequency_hz=%.3f\n",
+                         iree_profile_model_duration_scale_source_name(
+                             timing->duration_scale_source),
+                         timing->ns_per_tick, timing->tick_frequency_hz);
   } else {
     fprintf(file, "    duration_scale: unavailable\n");
   }
@@ -1283,22 +1283,24 @@ static void iree_profile_print_summary_text_device_dispatches(
           device->earliest_dispatch_start_tick,
           device->latest_dispatch_end_tick,
           timing->clock_covers_dispatches ? "true" : "false");
-  fprintf(file,
-          "    dispatch_ticks: min=%" PRIu64 " avg=%.3f max=%" PRIu64
-          " total=%" PRIu64 "\n",
-          device->minimum_dispatch_ticks, timing->average_dispatch_ticks,
-          device->maximum_dispatch_ticks, device->total_dispatch_ticks);
+  iree_profile_fprintf(
+      file,
+      "    dispatch_ticks: min=%" PRIu64 " avg=%.3f max=%" PRIu64
+      " total=%" PRIu64 "\n",
+      device->minimum_dispatch_ticks, timing->average_dispatch_ticks,
+      device->maximum_dispatch_ticks, device->total_dispatch_ticks);
   if (!timing->has_duration_scale) {
     return;
   }
   if (timing->has_dispatch_ns) {
-    fprintf(file,
-            "    dispatch_time_ns: min=%" PRId64
-            " avg=%.3f"
-            " max=%" PRId64 " total=%" PRId64 "\n",
-            timing->minimum_dispatch_ns,
-            timing->average_dispatch_ticks * timing->ns_per_tick,
-            timing->maximum_dispatch_ns, timing->total_dispatch_ns);
+    iree_profile_fprintf(file,
+                         "    dispatch_time_ns: min=%" PRId64
+                         " avg=%.3f"
+                         " max=%" PRId64 " total=%" PRId64 "\n",
+                         timing->minimum_dispatch_ns,
+                         timing->average_dispatch_ticks * timing->ns_per_tick,
+                         timing->maximum_dispatch_ns,
+                         timing->total_dispatch_ns);
   } else {
     fprintf(file, "    dispatch_time_ns: unavailable\n");
   }
@@ -1491,7 +1493,7 @@ static void iree_profile_print_summary_jsonl_device(
     const iree_profile_device_summary_t* device, FILE* file) {
   const iree_profile_summary_device_timing_t timing =
       iree_profile_summary_calculate_device_timing(device);
-  fprintf(
+  iree_profile_fprintf(
       file,
       "{\"type\":\"device_summary\",\"session_id\":%" PRIu64
       ",\"physical_device_ordinal\":%u"

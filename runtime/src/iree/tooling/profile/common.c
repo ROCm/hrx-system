@@ -6,6 +6,7 @@
 
 #include "iree/tooling/profile/common.h"
 
+#include <stdarg.h>
 #include <string.h>
 
 const char* iree_profile_record_type_name(
@@ -25,6 +26,40 @@ const char* iree_profile_record_type_name(
 const char* iree_profile_status_code_name(uint32_t status_code) {
   const char* name = iree_status_code_string((iree_status_code_t)status_code);
   return name[0] != '\0' ? name : "UNKNOWN_STATUS";
+}
+
+// Batch the runtime formatter's character callbacks into stdio writes.
+typedef struct iree_profile_print_buffer_t {
+  // Borrowed report stream. The owner checks for write errors at completion.
+  FILE* file;
+  // Number of pending bytes in |data|.
+  size_t length;
+  // Pending output, flushed each time the buffer fills.
+  char data[128];
+} iree_profile_print_buffer_t;
+
+static void iree_profile_print_character(char c, void* user_data) {
+  iree_profile_print_buffer_t* buffer = (iree_profile_print_buffer_t*)user_data;
+  buffer->data[buffer->length++] = c;
+  if (buffer->length == sizeof(buffer->data)) {
+    fwrite(buffer->data, 1, buffer->length, buffer->file);
+    buffer->length = 0;
+  }
+}
+
+void iree_profile_fprintf(FILE* file, const char* format, ...) {
+  iree_profile_print_buffer_t buffer;
+  buffer.file = file;
+  buffer.length = 0;
+  va_list args;
+  va_start(args, format);
+  const int length =
+      iree_vfctprintf(iree_profile_print_character, &buffer, format, args);
+  va_end(args);
+  IREE_ASSERT_GE(length, 0, "invalid profile report format");
+  if (buffer.length) {
+    fwrite(buffer.data, 1, buffer.length, file);
+  }
 }
 
 void iree_profile_fprint_json_string(FILE* file, iree_string_view_t value) {

@@ -26,6 +26,11 @@ const char* iree_profile_record_type_name(
 // Returns the stable text name for a status code used in profile records.
 const char* iree_profile_status_code_name(uint32_t status_code);
 
+// Prints a literal report format with bounded fields. Use this for all
+// floating-point fields to keep decimal output independent of the locale.
+IREE_PRINTF_ATTRIBUTE(2, 3)
+void iree_profile_fprintf(FILE* file, const char* format, ...);
+
 // Prints |value| as a JSON string literal with control-character escaping.
 void iree_profile_fprint_json_string(FILE* file, iree_string_view_t value);
 

@@ -471,19 +471,21 @@ static void iree_profile_dispatch_print_text_group(
           aggregate->dispatch_count, aggregate->valid_count,
           aggregate->invalid_count);
   if (aggregate->valid_count != 0) {
-    fprintf(file,
-            "    ticks: min=%" PRIu64 " avg=%.3f stddev=%.3f max=%" PRIu64
-            " total=%" PRIu64 "\n",
-            aggregate->minimum_ticks, aggregate->mean_ticks, stddev_ticks,
-            aggregate->maximum_ticks, aggregate->total_ticks);
+    iree_profile_fprintf(
+        file,
+        "    ticks: min=%" PRIu64 " avg=%.3f stddev=%.3f max=%" PRIu64
+        " total=%" PRIu64 "\n",
+        aggregate->minimum_ticks, aggregate->mean_ticks, stddev_ticks,
+        aggregate->maximum_ticks, aggregate->total_ticks);
     if (timing.has_time_ns) {
-      fprintf(file,
-              "    time_ns: min=%" PRId64
-              " avg=%.3f stddev=%.3f"
-              " max=%" PRId64 " total=%" PRId64 "\n",
-              timing.minimum_ns, aggregate->mean_ticks * timing.ns_per_tick,
-              stddev_ticks * timing.ns_per_tick, timing.maximum_ns,
-              timing.total_ns);
+      iree_profile_fprintf(file,
+                           "    time_ns: min=%" PRId64
+                           " avg=%.3f stddev=%.3f"
+                           " max=%" PRId64 " total=%" PRId64 "\n",
+                           timing.minimum_ns,
+                           aggregate->mean_ticks * timing.ns_per_tick,
+                           stddev_ticks * timing.ns_per_tick, timing.maximum_ns,
+                           timing.total_ns);
     } else {
       fprintf(file, "    time_ns: unavailable\n");
     }
@@ -512,14 +514,15 @@ static void iree_profile_dispatch_print_text_host_group(
           aggregate->dispatch_count, aggregate->valid_count,
           aggregate->invalid_count);
   if (aggregate->valid_count != 0) {
-    fprintf(file,
-            "    time_ns: min=%" PRId64
-            " avg=%.3f stddev=%.3f"
-            " max=%" PRId64 " total=%" PRId64 " tile_count=%" PRIu64
-            " tile_sum_ns=%" PRId64 "\n",
-            aggregate->minimum_ns, aggregate->mean_ns, stddev_ns,
-            aggregate->maximum_ns, aggregate->total_ns,
-            aggregate->total_tile_count, aggregate->total_tile_duration_sum_ns);
+    iree_profile_fprintf(file,
+                         "    time_ns: min=%" PRId64
+                         " avg=%.3f stddev=%.3f"
+                         " max=%" PRId64 " total=%" PRId64
+                         " tile_count=%" PRIu64 " tile_sum_ns=%" PRId64 "\n",
+                         aggregate->minimum_ns, aggregate->mean_ns, stddev_ns,
+                         aggregate->maximum_ns, aggregate->total_ns,
+                         aggregate->total_tile_count,
+                         aggregate->total_tile_duration_sum_ns);
   }
   fprintf(file,
           "    last_geometry: workgroup_count=%ux%ux%u"
@@ -608,35 +611,37 @@ static void iree_profile_dispatch_print_jsonl_group(
           aggregate->session_id, aggregate->physical_device_ordinal,
           aggregate->executable_id, aggregate->function_ordinal);
   iree_profile_fprint_json_string(file, key);
-  fprintf(file,
-          ",\"count\":%" PRIu64 ",\"valid\":%" PRIu64 ",\"invalid\":%" PRIu64
-          ",\"min_ticks\":%" PRIu64
-          ",\"avg_ticks\":%.3f,\"stddev_ticks\":%.3f"
-          ",\"max_ticks\":%" PRIu64 ",\"total_ticks\":%" PRIu64,
-          aggregate->dispatch_count, aggregate->valid_count,
-          aggregate->invalid_count,
-          aggregate->valid_count ? aggregate->minimum_ticks : 0,
-          aggregate->valid_count ? aggregate->mean_ticks : 0.0, stddev_ticks,
-          aggregate->valid_count ? aggregate->maximum_ticks : 0,
-          aggregate->total_ticks);
+  iree_profile_fprintf(file,
+                       ",\"count\":%" PRIu64 ",\"valid\":%" PRIu64
+                       ",\"invalid\":%" PRIu64 ",\"min_ticks\":%" PRIu64
+                       ",\"avg_ticks\":%.3f,\"stddev_ticks\":%.3f"
+                       ",\"max_ticks\":%" PRIu64 ",\"total_ticks\":%" PRIu64,
+                       aggregate->dispatch_count, aggregate->valid_count,
+                       aggregate->invalid_count,
+                       aggregate->valid_count ? aggregate->minimum_ticks : 0,
+                       aggregate->valid_count ? aggregate->mean_ticks : 0.0,
+                       stddev_ticks,
+                       aggregate->valid_count ? aggregate->maximum_ticks : 0,
+                       aggregate->total_ticks);
   fprintf(file, ",\"clock_fit_available\":%s",
           timing.has_clock_fit ? "true" : "false");
-  fprintf(file,
-          ",\"duration_scale_available\":%s"
-          ",\"duration_scale_source\":\"%s\""
-          ",\"time_ns_available\":%s"
-          ",\"min_ns\":%" PRId64
-          ",\"avg_ns\":%.3f"
-          ",\"stddev_ns\":%.3f,\"max_ns\":%" PRId64 ",\"total_ns\":%" PRId64,
-          timing.has_duration_scale ? "true" : "false",
-          iree_profile_model_duration_scale_source_name(
-              timing.duration_scale_source),
-          timing.has_time_ns ? "true" : "false",
-          timing.has_time_ns ? timing.minimum_ns : 0,
-          timing.has_time_ns ? aggregate->mean_ticks * timing.ns_per_tick : 0.0,
-          timing.has_time_ns ? stddev_ticks * timing.ns_per_tick : 0.0,
-          timing.has_time_ns ? timing.maximum_ns : 0,
-          timing.has_time_ns ? timing.total_ns : 0);
+  iree_profile_fprintf(
+      file,
+      ",\"duration_scale_available\":%s"
+      ",\"duration_scale_source\":\"%s\""
+      ",\"time_ns_available\":%s"
+      ",\"min_ns\":%" PRId64
+      ",\"avg_ns\":%.3f"
+      ",\"stddev_ns\":%.3f,\"max_ns\":%" PRId64 ",\"total_ns\":%" PRId64,
+      timing.has_duration_scale ? "true" : "false",
+      iree_profile_model_duration_scale_source_name(
+          timing.duration_scale_source),
+      timing.has_time_ns ? "true" : "false",
+      timing.has_time_ns ? timing.minimum_ns : 0,
+      timing.has_time_ns ? aggregate->mean_ticks * timing.ns_per_tick : 0.0,
+      timing.has_time_ns ? stddev_ticks * timing.ns_per_tick : 0.0,
+      timing.has_time_ns ? timing.maximum_ns : 0,
+      timing.has_time_ns ? timing.total_ns : 0);
   fprintf(file,
           ",\"last_workgroup_count\":[%u,%u,%u]"
           ",\"last_workgroup_size\":[%u,%u,%u]}\n",
@@ -661,7 +666,7 @@ static void iree_profile_dispatch_print_jsonl_host_group(
           aggregate->session_id, aggregate->physical_device_ordinal,
           aggregate->executable_id, aggregate->function_ordinal);
   iree_profile_fprint_json_string(file, key);
-  fprintf(
+  iree_profile_fprintf(
       file,
       ",\"count\":%" PRIu64 ",\"valid\":%" PRIu64 ",\"invalid\":%" PRIu64
       ",\"min_ns\":%" PRId64
@@ -1167,21 +1172,21 @@ static void iree_profile_executable_print_text_dispatch_group(
     const iree_profile_dispatch_aggregate_t* aggregate, FILE* file) {
   const iree_profile_projection_dispatch_timing_t timing =
       iree_profile_projection_calculate_dispatch_timing(context, aggregate);
-  fprintf(file,
-          "    device=%u dispatches=%" PRIu64 " valid=%" PRIu64
-          " invalid=%" PRIu64 " ticks[min/avg/max/total]=%" PRIu64
-          "/%.3f/%" PRIu64 "/%" PRIu64,
-          aggregate->physical_device_ordinal, aggregate->dispatch_count,
-          aggregate->valid_count, aggregate->invalid_count,
-          aggregate->valid_count ? aggregate->minimum_ticks : 0,
-          timing.average_ticks,
-          aggregate->valid_count ? aggregate->maximum_ticks : 0,
-          aggregate->total_ticks);
+  iree_profile_fprintf(
+      file,
+      "    device=%u dispatches=%" PRIu64 " valid=%" PRIu64 " invalid=%" PRIu64
+      " ticks[min/avg/max/total]=%" PRIu64 "/%.3f/%" PRIu64 "/%" PRIu64,
+      aggregate->physical_device_ordinal, aggregate->dispatch_count,
+      aggregate->valid_count, aggregate->invalid_count,
+      aggregate->valid_count ? aggregate->minimum_ticks : 0,
+      timing.average_ticks,
+      aggregate->valid_count ? aggregate->maximum_ticks : 0,
+      aggregate->total_ticks);
   if (timing.has_time_ns) {
-    fprintf(file,
-            " ns[min/avg/max/total]=%" PRId64 "/%.3f/%" PRId64 "/%" PRId64,
-            timing.minimum_ns, timing.average_ticks * timing.ns_per_tick,
-            timing.maximum_ns, timing.total_ns);
+    iree_profile_fprintf(
+        file, " ns[min/avg/max/total]=%" PRId64 "/%.3f/%" PRId64 "/%" PRId64,
+        timing.minimum_ns, timing.average_ticks * timing.ns_per_tick,
+        timing.maximum_ns, timing.total_ns);
   }
   fputc('\n', file);
 }
@@ -1206,18 +1211,18 @@ static bool iree_profile_executable_print_text_dispatch_groups(
 
 static void iree_profile_executable_print_text_host_dispatch_group(
     const iree_profile_host_dispatch_aggregate_t* aggregate, FILE* file) {
-  fprintf(file,
-          "    timing=host_execution device=%u dispatches=%" PRIu64
-          " valid=%" PRIu64 " invalid=%" PRIu64
-          " ns[min/avg/max/total]=%" PRId64 "/%.3f/%" PRId64 "/%" PRId64
-          " tile_count=%" PRIu64 " tile_sum_ns=%" PRId64 "\n",
-          aggregate->physical_device_ordinal, aggregate->dispatch_count,
-          aggregate->valid_count, aggregate->invalid_count,
-          aggregate->valid_count ? aggregate->minimum_ns : 0,
-          aggregate->valid_count ? aggregate->mean_ns : 0.0,
-          aggregate->valid_count ? aggregate->maximum_ns : 0,
-          aggregate->total_ns, aggregate->total_tile_count,
-          aggregate->total_tile_duration_sum_ns);
+  iree_profile_fprintf(
+      file,
+      "    timing=host_execution device=%u dispatches=%" PRIu64
+      " valid=%" PRIu64 " invalid=%" PRIu64 " ns[min/avg/max/total]=%" PRId64
+      "/%.3f/%" PRId64 "/%" PRId64 " tile_count=%" PRIu64
+      " tile_sum_ns=%" PRId64 "\n",
+      aggregate->physical_device_ordinal, aggregate->dispatch_count,
+      aggregate->valid_count, aggregate->invalid_count,
+      aggregate->valid_count ? aggregate->minimum_ns : 0,
+      aggregate->valid_count ? aggregate->mean_ns : 0.0,
+      aggregate->valid_count ? aggregate->maximum_ns : 0, aggregate->total_ns,
+      aggregate->total_tile_count, aggregate->total_tile_duration_sum_ns);
 }
 
 static bool iree_profile_executable_print_text_host_dispatch_groups(
@@ -1381,32 +1386,32 @@ static void iree_profile_executable_print_jsonl_dispatch_group(
           aggregate->session_id, aggregate->physical_device_ordinal,
           aggregate->executable_id, aggregate->function_ordinal);
   iree_profile_fprint_json_string(file, key);
-  fprintf(file,
-          ",\"dispatches\":%" PRIu64 ",\"valid\":%" PRIu64
-          ",\"invalid\":%" PRIu64 ",\"min_ticks\":%" PRIu64
-          ",\"avg_ticks\":%.3f,\"max_ticks\":%" PRIu64
-          ",\"total_ticks\":%" PRIu64
-          ",\"clock_fit_available\":%s"
-          ",\"duration_scale_available\":%s"
-          ",\"duration_scale_source\":\"%s\""
-          ",\"time_ns_available\":%s"
-          ",\"min_ns\":%" PRId64
-          ",\"avg_ns\":%.3f"
-          ",\"max_ns\":%" PRId64 ",\"total_ns\":%" PRId64 "}\n",
-          aggregate->dispatch_count, aggregate->valid_count,
-          aggregate->invalid_count,
-          aggregate->valid_count ? aggregate->minimum_ticks : 0,
-          timing.average_ticks,
-          aggregate->valid_count ? aggregate->maximum_ticks : 0,
-          aggregate->total_ticks, timing.has_clock_fit ? "true" : "false",
-          timing.has_duration_scale ? "true" : "false",
-          iree_profile_model_duration_scale_source_name(
-              timing.duration_scale_source),
-          timing.has_time_ns ? "true" : "false",
-          timing.has_time_ns ? timing.minimum_ns : 0,
-          timing.has_time_ns ? timing.average_ticks * timing.ns_per_tick : 0.0,
-          timing.has_time_ns ? timing.maximum_ns : 0,
-          timing.has_time_ns ? timing.total_ns : 0);
+  iree_profile_fprintf(
+      file,
+      ",\"dispatches\":%" PRIu64 ",\"valid\":%" PRIu64 ",\"invalid\":%" PRIu64
+      ",\"min_ticks\":%" PRIu64 ",\"avg_ticks\":%.3f,\"max_ticks\":%" PRIu64
+      ",\"total_ticks\":%" PRIu64
+      ",\"clock_fit_available\":%s"
+      ",\"duration_scale_available\":%s"
+      ",\"duration_scale_source\":\"%s\""
+      ",\"time_ns_available\":%s"
+      ",\"min_ns\":%" PRId64
+      ",\"avg_ns\":%.3f"
+      ",\"max_ns\":%" PRId64 ",\"total_ns\":%" PRId64 "}\n",
+      aggregate->dispatch_count, aggregate->valid_count,
+      aggregate->invalid_count,
+      aggregate->valid_count ? aggregate->minimum_ticks : 0,
+      timing.average_ticks,
+      aggregate->valid_count ? aggregate->maximum_ticks : 0,
+      aggregate->total_ticks, timing.has_clock_fit ? "true" : "false",
+      timing.has_duration_scale ? "true" : "false",
+      iree_profile_model_duration_scale_source_name(
+          timing.duration_scale_source),
+      timing.has_time_ns ? "true" : "false",
+      timing.has_time_ns ? timing.minimum_ns : 0,
+      timing.has_time_ns ? timing.average_ticks * timing.ns_per_tick : 0.0,
+      timing.has_time_ns ? timing.maximum_ns : 0,
+      timing.has_time_ns ? timing.total_ns : 0);
 }
 
 static void iree_profile_executable_print_jsonl_dispatch_groups(
@@ -1443,20 +1448,20 @@ static void iree_profile_executable_print_jsonl_host_dispatch_group(
           aggregate->session_id, aggregate->physical_device_ordinal,
           aggregate->executable_id, aggregate->function_ordinal);
   iree_profile_fprint_json_string(file, key);
-  fprintf(file,
-          ",\"dispatches\":%" PRIu64 ",\"valid\":%" PRIu64
-          ",\"invalid\":%" PRIu64 ",\"min_ns\":%" PRId64
-          ",\"avg_ns\":%.3f,\"stddev_ns\":%.3f"
-          ",\"max_ns\":%" PRId64 ",\"total_ns\":%" PRId64
-          ",\"total_tile_count\":%" PRIu64
-          ",\"total_tile_duration_sum_ns\":%" PRId64 "}\n",
-          aggregate->dispatch_count, aggregate->valid_count,
-          aggregate->invalid_count,
-          aggregate->valid_count ? aggregate->minimum_ns : 0,
-          aggregate->valid_count ? aggregate->mean_ns : 0.0, stddev_ns,
-          aggregate->valid_count ? aggregate->maximum_ns : 0,
-          aggregate->total_ns, aggregate->total_tile_count,
-          aggregate->total_tile_duration_sum_ns);
+  iree_profile_fprintf(
+      file,
+      ",\"dispatches\":%" PRIu64 ",\"valid\":%" PRIu64 ",\"invalid\":%" PRIu64
+      ",\"min_ns\":%" PRId64
+      ",\"avg_ns\":%.3f,\"stddev_ns\":%.3f"
+      ",\"max_ns\":%" PRId64 ",\"total_ns\":%" PRId64
+      ",\"total_tile_count\":%" PRIu64
+      ",\"total_tile_duration_sum_ns\":%" PRId64 "}\n",
+      aggregate->dispatch_count, aggregate->valid_count,
+      aggregate->invalid_count,
+      aggregate->valid_count ? aggregate->minimum_ns : 0,
+      aggregate->valid_count ? aggregate->mean_ns : 0.0, stddev_ns,
+      aggregate->valid_count ? aggregate->maximum_ns : 0, aggregate->total_ns,
+      aggregate->total_tile_count, aggregate->total_tile_duration_sum_ns);
 }
 
 static void iree_profile_executable_print_jsonl_host_dispatch_groups(
@@ -1587,17 +1592,18 @@ static void iree_profile_command_print_text_execution(
           context, aggregate->session_id, aggregate->physical_device_ordinal,
           aggregate->earliest_start_tick, aggregate->latest_end_tick,
           aggregate->valid_count, aggregate->total_ticks);
-  fprintf(file,
-          "  submission=%" PRIu64 " queue=%u stream=%" PRIu64
-          " dispatches=%" PRIu64 " valid=%" PRIu64 " invalid=%" PRIu64
-          " span_ticks=%.3f total_dispatch_ticks=%" PRIu64,
-          aggregate->submission_id, aggregate->queue_ordinal,
-          aggregate->stream_id, aggregate->dispatch_count,
-          aggregate->valid_count, aggregate->invalid_count, timing.span_ticks,
-          aggregate->total_ticks);
+  iree_profile_fprintf(
+      file,
+      "  submission=%" PRIu64 " queue=%u stream=%" PRIu64 " dispatches=%" PRIu64
+      " valid=%" PRIu64 " invalid=%" PRIu64
+      " span_ticks=%.3f total_dispatch_ticks=%" PRIu64,
+      aggregate->submission_id, aggregate->queue_ordinal, aggregate->stream_id,
+      aggregate->dispatch_count, aggregate->valid_count,
+      aggregate->invalid_count, timing.span_ticks, aggregate->total_ticks);
   if (timing.has_total_dispatch_ns) {
-    fprintf(file, " span_ns=%.3f total_dispatch_ns=%" PRId64,
-            timing.span_ticks * timing.ns_per_tick, timing.total_dispatch_ns);
+    iree_profile_fprintf(file, " span_ns=%.3f total_dispatch_ns=%" PRId64,
+                         timing.span_ticks * timing.ns_per_tick,
+                         timing.total_dispatch_ns);
   }
   fputc('\n', file);
 }
@@ -1765,7 +1771,7 @@ static void iree_profile_command_print_jsonl_execution(
           context, aggregate->session_id, aggregate->physical_device_ordinal,
           aggregate->earliest_start_tick, aggregate->latest_end_tick,
           aggregate->valid_count, aggregate->total_ticks);
-  fprintf(
+  iree_profile_fprintf(
       file,
       "{\"type\":\"command_execution\",\"session_id\":%" PRIu64
       ",\"command_buffer_id\":%" PRIu64 ",\"submission_id\":%" PRIu64
@@ -1901,15 +1907,17 @@ static void iree_profile_queue_print_text_submission(
           context, aggregate->session_id, aggregate->physical_device_ordinal,
           aggregate->earliest_start_tick, aggregate->latest_end_tick,
           aggregate->valid_count, aggregate->total_ticks);
-  fprintf(file,
-          "  submission=%" PRIu64 " dispatches=%" PRIu64 " valid=%" PRIu64
-          " invalid=%" PRIu64 " span_ticks=%.3f total_dispatch_ticks=%" PRIu64,
-          aggregate->submission_id, aggregate->dispatch_count,
-          aggregate->valid_count, aggregate->invalid_count, timing.span_ticks,
-          aggregate->total_ticks);
+  iree_profile_fprintf(file,
+                       "  submission=%" PRIu64 " dispatches=%" PRIu64
+                       " valid=%" PRIu64 " invalid=%" PRIu64
+                       " span_ticks=%.3f total_dispatch_ticks=%" PRIu64,
+                       aggregate->submission_id, aggregate->dispatch_count,
+                       aggregate->valid_count, aggregate->invalid_count,
+                       timing.span_ticks, aggregate->total_ticks);
   if (timing.has_total_dispatch_ns) {
-    fprintf(file, " span_ns=%.3f total_dispatch_ns=%" PRId64,
-            timing.span_ticks * timing.ns_per_tick, timing.total_dispatch_ns);
+    iree_profile_fprintf(file, " span_ns=%.3f total_dispatch_ns=%" PRId64,
+                         timing.span_ticks * timing.ns_per_tick,
+                         timing.total_dispatch_ns);
   }
   fputc('\n', file);
 }
@@ -2126,30 +2134,31 @@ static void iree_profile_queue_print_jsonl_submissions(
             context, aggregate->session_id, aggregate->physical_device_ordinal,
             aggregate->earliest_start_tick, aggregate->latest_end_tick,
             aggregate->valid_count, aggregate->total_ticks);
-    fprintf(file,
-            "{\"type\":\"queue_submission\",\"session_id\":%" PRIu64
-            ",\"submission_id\":%" PRIu64
-            ",\"physical_device_ordinal\":%u,\"queue_ordinal\":%u"
-            ",\"stream_id\":%" PRIu64 ",\"dispatches\":%" PRIu64
-            ",\"valid\":%" PRIu64 ",\"invalid\":%" PRIu64
-            ",\"span_ticks\":%.3f,\"total_dispatch_ticks\":%" PRIu64
-            ",\"clock_fit_available\":%s"
-            ",\"duration_scale_available\":%s"
-            ",\"duration_scale_source\":\"%s\""
-            ",\"total_dispatch_time_ns_available\":%s"
-            ",\"span_ns\":%.3f,\"total_dispatch_ns\":%" PRId64 "}\n",
-            aggregate->session_id, aggregate->submission_id,
-            aggregate->physical_device_ordinal, aggregate->queue_ordinal,
-            aggregate->stream_id, aggregate->dispatch_count,
-            aggregate->valid_count, aggregate->invalid_count, timing.span_ticks,
-            aggregate->total_ticks, timing.has_clock_fit ? "true" : "false",
-            timing.has_duration_scale ? "true" : "false",
-            iree_profile_model_duration_scale_source_name(
-                timing.duration_scale_source),
-            timing.has_total_dispatch_ns ? "true" : "false",
-            timing.has_duration_scale ? timing.span_ticks * timing.ns_per_tick
-                                      : 0.0,
-            timing.has_total_dispatch_ns ? timing.total_dispatch_ns : 0);
+    iree_profile_fprintf(
+        file,
+        "{\"type\":\"queue_submission\",\"session_id\":%" PRIu64
+        ",\"submission_id\":%" PRIu64
+        ",\"physical_device_ordinal\":%u,\"queue_ordinal\":%u"
+        ",\"stream_id\":%" PRIu64 ",\"dispatches\":%" PRIu64
+        ",\"valid\":%" PRIu64 ",\"invalid\":%" PRIu64
+        ",\"span_ticks\":%.3f,\"total_dispatch_ticks\":%" PRIu64
+        ",\"clock_fit_available\":%s"
+        ",\"duration_scale_available\":%s"
+        ",\"duration_scale_source\":\"%s\""
+        ",\"total_dispatch_time_ns_available\":%s"
+        ",\"span_ns\":%.3f,\"total_dispatch_ns\":%" PRId64 "}\n",
+        aggregate->session_id, aggregate->submission_id,
+        aggregate->physical_device_ordinal, aggregate->queue_ordinal,
+        aggregate->stream_id, aggregate->dispatch_count, aggregate->valid_count,
+        aggregate->invalid_count, timing.span_ticks, aggregate->total_ticks,
+        timing.has_clock_fit ? "true" : "false",
+        timing.has_duration_scale ? "true" : "false",
+        iree_profile_model_duration_scale_source_name(
+            timing.duration_scale_source),
+        timing.has_total_dispatch_ns ? "true" : "false",
+        timing.has_duration_scale ? timing.span_ticks * timing.ns_per_tick
+                                  : 0.0,
+        timing.has_total_dispatch_ns ? timing.total_dispatch_ns : 0);
   }
 }
 

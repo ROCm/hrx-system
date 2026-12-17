@@ -696,24 +696,26 @@ static iree_status_t iree_profile_explain_print_text_devices(
     iree_profile_explain_device_row_t row;
     IREE_RETURN_IF_ERROR(iree_profile_explain_resolve_device_row(
         dispatch_context, device, &row));
-    fprintf(file,
-            "  session=%" PRIu64
-            " device[%u]: clock_fit=%s duration_scale=%s"
-            " clock_samples=%" PRIu64
-            " visible_span_ticks=%.3f active_dispatch_ticks=%" PRIu64
-            " active_over_visible=%.3f\n",
-            row.device->session_id, row.device->physical_device_ordinal,
-            row.has_clock_fit ? "true" : "false",
-            iree_profile_model_duration_scale_source_name(
-                row.duration_scale_source),
-            row.device->clock_sample_count, row.visible_span_ticks,
-            row.total_dispatch_ticks, row.active_over_visible_ratio);
+    iree_profile_fprintf(
+        file,
+        "  session=%" PRIu64
+        " device[%u]: clock_fit=%s duration_scale=%s"
+        " clock_samples=%" PRIu64
+        " visible_span_ticks=%.3f active_dispatch_ticks=%" PRIu64
+        " active_over_visible=%.3f\n",
+        row.device->session_id, row.device->physical_device_ordinal,
+        row.has_clock_fit ? "true" : "false",
+        iree_profile_model_duration_scale_source_name(
+            row.duration_scale_source),
+        row.device->clock_sample_count, row.visible_span_ticks,
+        row.total_dispatch_ticks, row.active_over_visible_ratio);
     if (row.has_total_dispatch_time_ns) {
-      fprintf(file,
-              "    visible_span_ns=%.3f active_dispatch_ns=%" PRId64
-              " tick_frequency_hz=%.3f\n",
-              row.visible_span_ticks * row.nanoseconds_per_tick,
-              row.total_dispatch_time_ns, row.tick_frequency_hz);
+      iree_profile_fprintf(
+          file,
+          "    visible_span_ns=%.3f active_dispatch_ns=%" PRId64
+          " tick_frequency_hz=%.3f\n",
+          row.visible_span_ticks * row.nanoseconds_per_tick,
+          row.total_dispatch_time_ns, row.tick_frequency_hz);
     }
   }
   return iree_ok_status();
@@ -729,29 +731,32 @@ static iree_status_t iree_profile_explain_print_text_queues(
     iree_profile_explain_queue_row_t row;
     IREE_RETURN_IF_ERROR(iree_profile_explain_resolve_queue_row(
         dispatch_context, queue, host_allocator, &row));
-    fprintf(file,
-            "  queue session=%" PRIu64 " device=%u ordinal=%u stream=%" PRIu64
-            ": submissions=%" PRIu64 " valid=%" PRIu64 " invalid=%" PRIu64
-            " busy_ticks=%.3f"
-            " total_dispatch_ticks=%" PRIu64,
-            row.queue->session_id, row.queue->record.physical_device_ordinal,
-            row.queue->record.queue_ordinal, row.queue->record.stream_id,
-            row.summary.submission_count, row.summary.valid_submission_count,
-            row.summary.invalid_submission_count, row.summary.busy_ticks,
-            row.summary.total_dispatch_ticks);
+    iree_profile_fprintf(
+        file,
+        "  queue session=%" PRIu64 " device=%u ordinal=%u stream=%" PRIu64
+        ": submissions=%" PRIu64 " valid=%" PRIu64 " invalid=%" PRIu64
+        " busy_ticks=%.3f"
+        " total_dispatch_ticks=%" PRIu64,
+        row.queue->session_id, row.queue->record.physical_device_ordinal,
+        row.queue->record.queue_ordinal, row.queue->record.stream_id,
+        row.summary.submission_count, row.summary.valid_submission_count,
+        row.summary.invalid_submission_count, row.summary.busy_ticks,
+        row.summary.total_dispatch_ticks);
     if (row.has_total_dispatch_time_ns) {
-      fprintf(file, " busy_ns=%.3f total_dispatch_ns=%" PRId64,
-              row.summary.busy_ticks * row.nanoseconds_per_tick,
-              row.total_dispatch_time_ns);
+      iree_profile_fprintf(file, " busy_ns=%.3f total_dispatch_ns=%" PRId64,
+                           row.summary.busy_ticks * row.nanoseconds_per_tick,
+                           row.total_dispatch_time_ns);
     }
     if (row.gap_analysis_available) {
-      fprintf(file, " gaps=%" PRIu64 " total_gap_ticks=%.3f max_gap_ticks=%.3f",
-              row.summary.gap_count, row.summary.total_gap_ticks,
-              row.summary.max_gap_ticks);
+      iree_profile_fprintf(
+          file, " gaps=%" PRIu64 " total_gap_ticks=%.3f max_gap_ticks=%.3f",
+          row.summary.gap_count, row.summary.total_gap_ticks,
+          row.summary.max_gap_ticks);
       if (row.has_duration_scale) {
-        fprintf(file, " total_gap_ns=%.3f max_gap_ns=%.3f",
-                row.summary.total_gap_ticks * row.nanoseconds_per_tick,
-                row.summary.max_gap_ticks * row.nanoseconds_per_tick);
+        iree_profile_fprintf(
+            file, " total_gap_ns=%.3f max_gap_ns=%.3f",
+            row.summary.total_gap_ticks * row.nanoseconds_per_tick,
+            row.summary.max_gap_ticks * row.nanoseconds_per_tick);
       }
     } else {
       fprintf(file, " gaps=unavailable_without_queue_events");
@@ -797,8 +802,9 @@ static iree_status_t iree_profile_explain_print_text_top_functions(
               rank->total_tile_count, rank->total_tile_duration_sum_ns);
     }
     if (rank->has_duration_ns) {
-      fprintf(file, " total_ns=%" PRId64 " avg_ns=%.3f max_ns=%" PRId64,
-              rank->total_ns, rank->average_ns, rank->maximum_ns);
+      iree_profile_fprintf(file,
+                           " total_ns=%" PRId64 " avg_ns=%.3f max_ns=%" PRId64,
+                           rank->total_ns, rank->average_ns, rank->maximum_ns);
     }
     fputc('\n', file);
   }
@@ -1120,32 +1126,32 @@ static iree_status_t iree_profile_explain_print_jsonl_devices(
     iree_profile_explain_device_row_t row;
     IREE_RETURN_IF_ERROR(iree_profile_explain_resolve_device_row(
         dispatch_context, device, &row));
-    fprintf(file,
-            "{\"type\":\"explain_device\",\"session_id\":%" PRIu64
-            ",\"physical_device_ordinal\":%u"
-            ",\"clock_fit_available\":%s,\"clock_samples\":%" PRIu64
-            ",\"duration_scale_available\":%s"
-            ",\"duration_scale_source\":\"%s\""
-            ",\"visible_span_ticks\":%.3f"
-            ",\"active_dispatch_ticks\":%" PRIu64
-            ",\"active_over_visible\":%.6f"
-            ",\"tick_frequency_hz\":%.3f,\"visible_span_ns\":%.3f"
-            ",\"active_dispatch_time_ns_available\":%s"
-            ",\"active_dispatch_ns\":%" PRId64 "}\n",
-            row.device->session_id, row.device->physical_device_ordinal,
-            row.has_clock_fit ? "true" : "false",
-            row.device->clock_sample_count,
-            row.has_duration_scale ? "true" : "false",
-            iree_profile_model_duration_scale_source_name(
-                row.duration_scale_source),
-            row.visible_span_ticks, row.total_dispatch_ticks,
-            row.active_over_visible_ratio,
-            row.has_duration_scale ? row.tick_frequency_hz : 0.0,
-            row.has_duration_scale
-                ? row.visible_span_ticks * row.nanoseconds_per_tick
-                : 0.0,
-            row.has_total_dispatch_time_ns ? "true" : "false",
-            row.has_total_dispatch_time_ns ? row.total_dispatch_time_ns : 0);
+    iree_profile_fprintf(
+        file,
+        "{\"type\":\"explain_device\",\"session_id\":%" PRIu64
+        ",\"physical_device_ordinal\":%u"
+        ",\"clock_fit_available\":%s,\"clock_samples\":%" PRIu64
+        ",\"duration_scale_available\":%s"
+        ",\"duration_scale_source\":\"%s\""
+        ",\"visible_span_ticks\":%.3f"
+        ",\"active_dispatch_ticks\":%" PRIu64
+        ",\"active_over_visible\":%.6f"
+        ",\"tick_frequency_hz\":%.3f,\"visible_span_ns\":%.3f"
+        ",\"active_dispatch_time_ns_available\":%s"
+        ",\"active_dispatch_ns\":%" PRId64 "}\n",
+        row.device->session_id, row.device->physical_device_ordinal,
+        row.has_clock_fit ? "true" : "false", row.device->clock_sample_count,
+        row.has_duration_scale ? "true" : "false",
+        iree_profile_model_duration_scale_source_name(
+            row.duration_scale_source),
+        row.visible_span_ticks, row.total_dispatch_ticks,
+        row.active_over_visible_ratio,
+        row.has_duration_scale ? row.tick_frequency_hz : 0.0,
+        row.has_duration_scale
+            ? row.visible_span_ticks * row.nanoseconds_per_tick
+            : 0.0,
+        row.has_total_dispatch_time_ns ? "true" : "false",
+        row.has_total_dispatch_time_ns ? row.total_dispatch_time_ns : 0);
   }
   return iree_ok_status();
 }
@@ -1159,46 +1165,46 @@ static iree_status_t iree_profile_explain_print_jsonl_queues(
     iree_profile_explain_queue_row_t row;
     IREE_RETURN_IF_ERROR(iree_profile_explain_resolve_queue_row(
         dispatch_context, queue, host_allocator, &row));
-    fprintf(file,
-            "{\"type\":\"explain_queue\",\"session_id\":%" PRIu64
-            ",\"physical_device_ordinal\":%u"
-            ",\"queue_ordinal\":%u,\"stream_id\":%" PRIu64
-            ",\"submissions\":%" PRIu64 ",\"valid_submissions\":%" PRIu64
-            ",\"invalid_submissions\":%" PRIu64
-            ",\"busy_ticks\":%.3f,\"total_dispatch_ticks\":%" PRIu64
-            ",\"clock_fit_available\":%s"
-            ",\"duration_scale_available\":%s"
-            ",\"duration_scale_source\":\"%s\""
-            ",\"busy_ns\":%.3f"
-            ",\"total_dispatch_time_ns_available\":%s"
-            ",\"total_dispatch_ns\":%" PRId64
-            ",\"gap_analysis_available\":%s,\"gaps\":%" PRIu64
-            ",\"total_gap_ticks\":%.3f,\"max_gap_ticks\":%.3f"
-            ",\"total_gap_ns\":%.3f,\"max_gap_ns\":%.3f}\n",
-            row.queue->session_id, row.queue->record.physical_device_ordinal,
-            row.queue->record.queue_ordinal, row.queue->record.stream_id,
-            row.summary.submission_count, row.summary.valid_submission_count,
-            row.summary.invalid_submission_count, row.summary.busy_ticks,
-            row.summary.total_dispatch_ticks,
-            row.has_clock_fit ? "true" : "false",
-            row.has_duration_scale ? "true" : "false",
-            iree_profile_model_duration_scale_source_name(
-                row.duration_scale_source),
-            row.has_duration_scale
-                ? row.summary.busy_ticks * row.nanoseconds_per_tick
-                : 0.0,
-            row.has_total_dispatch_time_ns ? "true" : "false",
-            row.has_total_dispatch_time_ns ? row.total_dispatch_time_ns : 0,
-            row.gap_analysis_available ? "true" : "false",
-            row.gap_analysis_available ? row.summary.gap_count : 0,
-            row.gap_analysis_available ? row.summary.total_gap_ticks : 0.0,
-            row.gap_analysis_available ? row.summary.max_gap_ticks : 0.0,
-            row.gap_analysis_available && row.has_duration_scale
-                ? row.summary.total_gap_ticks * row.nanoseconds_per_tick
-                : 0.0,
-            row.gap_analysis_available && row.has_duration_scale
-                ? row.summary.max_gap_ticks * row.nanoseconds_per_tick
-                : 0.0);
+    iree_profile_fprintf(
+        file,
+        "{\"type\":\"explain_queue\",\"session_id\":%" PRIu64
+        ",\"physical_device_ordinal\":%u"
+        ",\"queue_ordinal\":%u,\"stream_id\":%" PRIu64
+        ",\"submissions\":%" PRIu64 ",\"valid_submissions\":%" PRIu64
+        ",\"invalid_submissions\":%" PRIu64
+        ",\"busy_ticks\":%.3f,\"total_dispatch_ticks\":%" PRIu64
+        ",\"clock_fit_available\":%s"
+        ",\"duration_scale_available\":%s"
+        ",\"duration_scale_source\":\"%s\""
+        ",\"busy_ns\":%.3f"
+        ",\"total_dispatch_time_ns_available\":%s"
+        ",\"total_dispatch_ns\":%" PRId64
+        ",\"gap_analysis_available\":%s,\"gaps\":%" PRIu64
+        ",\"total_gap_ticks\":%.3f,\"max_gap_ticks\":%.3f"
+        ",\"total_gap_ns\":%.3f,\"max_gap_ns\":%.3f}\n",
+        row.queue->session_id, row.queue->record.physical_device_ordinal,
+        row.queue->record.queue_ordinal, row.queue->record.stream_id,
+        row.summary.submission_count, row.summary.valid_submission_count,
+        row.summary.invalid_submission_count, row.summary.busy_ticks,
+        row.summary.total_dispatch_ticks, row.has_clock_fit ? "true" : "false",
+        row.has_duration_scale ? "true" : "false",
+        iree_profile_model_duration_scale_source_name(
+            row.duration_scale_source),
+        row.has_duration_scale
+            ? row.summary.busy_ticks * row.nanoseconds_per_tick
+            : 0.0,
+        row.has_total_dispatch_time_ns ? "true" : "false",
+        row.has_total_dispatch_time_ns ? row.total_dispatch_time_ns : 0,
+        row.gap_analysis_available ? "true" : "false",
+        row.gap_analysis_available ? row.summary.gap_count : 0,
+        row.gap_analysis_available ? row.summary.total_gap_ticks : 0.0,
+        row.gap_analysis_available ? row.summary.max_gap_ticks : 0.0,
+        row.gap_analysis_available && row.has_duration_scale
+            ? row.summary.total_gap_ticks * row.nanoseconds_per_tick
+            : 0.0,
+        row.gap_analysis_available && row.has_duration_scale
+            ? row.summary.max_gap_ticks * row.nanoseconds_per_tick
+            : 0.0);
   }
   return iree_ok_status();
 }
@@ -1228,22 +1234,22 @@ static iree_status_t iree_profile_explain_print_jsonl_top_functions(
             i + 1, rank->session_id, rank->physical_device_ordinal,
             rank->executable_id, rank->function_ordinal);
     iree_profile_fprint_json_string(file, key);
-    fprintf(file,
-            ",\"dispatches\":%" PRIu64 ",\"valid\":%" PRIu64
-            ",\"invalid\":%" PRIu64 ",\"total_ticks\":%" PRIu64
-            ",\"max_ticks\":%" PRIu64
-            ",\"timing_source\":\"%s\""
-            ",\"duration_ns_available\":%s"
-            ",\"total_ns\":%" PRId64
-            ",\"avg_ns\":%.3f"
-            ",\"max_ns\":%" PRId64 ",\"total_tile_count\":%" PRIu64
-            ",\"total_tile_duration_sum_ns\":%" PRId64 "}\n",
-            rank->dispatch_count, rank->valid_count, rank->invalid_count,
-            rank->total_ticks, rank->maximum_ticks,
-            iree_profile_explain_timing_source_string(rank->timing_source),
-            rank->has_duration_ns ? "true" : "false", rank->total_ns,
-            rank->average_ns, rank->maximum_ns, rank->total_tile_count,
-            rank->total_tile_duration_sum_ns);
+    iree_profile_fprintf(
+        file,
+        ",\"dispatches\":%" PRIu64 ",\"valid\":%" PRIu64 ",\"invalid\":%" PRIu64
+        ",\"total_ticks\":%" PRIu64 ",\"max_ticks\":%" PRIu64
+        ",\"timing_source\":\"%s\""
+        ",\"duration_ns_available\":%s"
+        ",\"total_ns\":%" PRId64
+        ",\"avg_ns\":%.3f"
+        ",\"max_ns\":%" PRId64 ",\"total_tile_count\":%" PRIu64
+        ",\"total_tile_duration_sum_ns\":%" PRId64 "}\n",
+        rank->dispatch_count, rank->valid_count, rank->invalid_count,
+        rank->total_ticks, rank->maximum_ticks,
+        iree_profile_explain_timing_source_string(rank->timing_source),
+        rank->has_duration_ns ? "true" : "false", rank->total_ns,
+        rank->average_ns, rank->maximum_ns, rank->total_tile_count,
+        rank->total_tile_duration_sum_ns);
   }
   return iree_ok_status();
 }

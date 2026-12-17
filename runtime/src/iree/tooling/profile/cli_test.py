@@ -7,6 +7,7 @@
 import argparse
 import json
 import os
+import struct
 import subprocess
 import sys
 import tempfile
@@ -56,9 +57,11 @@ def _run_checked(argv):
     return completed
 
 
-def _run_jsonl(argv):
-    completed = _run_checked(argv)
-    return [json.loads(line) for line in completed.stdout.splitlines() if line.strip()]
+def _parse_jsonl(lines):
+    def reject_constant(token):
+        raise ValueError(f"Invalid JSON number {token}")
+
+    return [json.loads(line, parse_constant=reject_constant) for line in lines]
 
 
 def _find_row(rows, row_type):
@@ -111,9 +114,10 @@ class IreeProfileCliTest(unittest.TestCase):
         return profile_path
 
     def _profile_jsonl(self, profile_path, command, *flags):
-        return _run_jsonl(
+        report = _run_checked(
             [self.iree_profile, "--format=jsonl", *flags, command, profile_path]
         )
+        return _parse_jsonl(report.stdout.splitlines())
 
     def _export_jsonl(self, profile_path):
         output_path = f"{profile_path}.jsonl"
@@ -127,7 +131,7 @@ class IreeProfileCliTest(unittest.TestCase):
             ]
         )
         with open(output_path, "r", encoding="utf-8") as file:
-            return [json.loads(line) for line in file if line.strip()]
+            return _parse_jsonl(file)
 
     def test_packed_records_at_every_byte_alignment(self):
         # The session name shifts all subsequent records by its byte length.
@@ -142,6 +146,26 @@ class IreeProfileCliTest(unittest.TestCase):
                         self._profile_jsonl(profile_path, "statistics"), statistics
                     )
                     self.assertEqual(self._export_jsonl(profile_path), export)
+
+    def test_reports_fail_when_stdout_is_unwritable(self):
+        with tempfile.TemporaryDirectory() as directory:
+            profile_path = self._create_profile(directory)
+            # A read-only handle rejects writes regardless of file permissions.
+            with open(profile_path, "rb") as read_only:
+                for args in (
+                    ["--format=jsonl", "summary"],
+                    ["--format=ireeperf-jsonl", "export"],
+                ):
+                    with self.subTest(args=args):
+                        result = subprocess.run(
+                            [self.iree_profile, *args, profile_path],
+                            stdout=read_only,
+                            stderr=subprocess.PIPE,
+                            text=True,
+                            check=False,
+                        )
+                        self.assertNotEqual(result.returncode, 0)
+                        self.assertIn("DATA_LOSS", result.stderr)
 
     def test_report_commands_load_production_sink_bundle(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -453,8 +477,36 @@ class IreeProfileCliTest(unittest.TestCase):
         self.assertEqual(len(metric_sample["values"]), 2)
         self.assertEqual(
             [(v["name"], v["value"]) for v in metric_sample["values"]],
-            [("activity.compute", 87500), ("smoke.source_specific", 12345)],
+            [
+                ("activity.compute", 87500),
+                ("smoke.source_specific", 1.0000000000000002),
+            ],
         )
+
+    def test_binary64_metric_values_round_trip_in_strict_json(self):
+        with tempfile.TemporaryDirectory() as directory:
+            rows = self._export_jsonl(self._create_profile(directory))
+        values = [
+            sample["values"][1] for sample in _find_rows(rows, "device_metric_sample")
+        ]
+        finite = [0x3FF0000000000001, 0x8000000000000000, 1, 0x7FEFFFFFFFFFFFFF]
+        nonfinite = [
+            0x7FF0000000000000,
+            0xFFF0000000000000,
+            0x7FF0000000000042,
+            0xFFF8000000000017,
+        ]
+        self.assertEqual([v["value_bits"] for v in values], finite + nonfinite)
+        for metric in values:
+            bits = metric["value_bits"]
+            with self.subTest(bits=hex(bits)):
+                self.assertEqual(metric["value_kind"], "f64")
+                if bits in finite:
+                    self.assertEqual(
+                        struct.pack(">d", metric["value"]), struct.pack(">Q", bits)
+                    )
+                else:
+                    self.assertIsNone(metric["value"])
 
 
 if __name__ == "__main__":

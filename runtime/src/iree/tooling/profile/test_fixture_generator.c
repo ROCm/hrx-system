@@ -490,7 +490,7 @@ static iree_status_t write_smoke_session(
       source_specific_record.metric_id = kSmokeSourceSpecificMetricId;
       source_specific_record.unit = IREE_HAL_PROFILE_METRIC_UNIT_COUNT;
       source_specific_record.value_kind =
-          IREE_HAL_PROFILE_METRIC_VALUE_KIND_U64;
+          IREE_HAL_PROFILE_METRIC_VALUE_KIND_F64;
       source_specific_record.semantic =
           IREE_HAL_PROFILE_METRIC_SEMANTIC_INSTANT;
       source_specific_record.plot_hint =
@@ -526,7 +526,6 @@ static iree_status_t write_smoke_session(
         iree_hal_profile_device_metric_sample_record_default();
     sample_record.flags =
         IREE_HAL_PROFILE_DEVICE_METRIC_SAMPLE_FLAG_SOURCE_TIMESTAMP;
-    sample_record.sample_id = 1;
     sample_record.source_id = kSmokeMetricSourceId;
     sample_record.host_time_begin_ns = 3400;
     sample_record.host_time_end_ns = 3410;
@@ -546,7 +545,6 @@ static iree_status_t write_smoke_session(
         },
         {
             .metric_id = kSmokeSourceSpecificMetricId,
-            .value_bits = 12345,
             .flags = IREE_HAL_PROFILE_DEVICE_METRIC_VALUE_FLAG_NONE,
         },
     };
@@ -554,9 +552,28 @@ static iree_status_t write_smoke_session(
         iree_make_const_byte_span(&sample_record, sizeof(sample_record)),
         iree_make_const_byte_span(values, sizeof(values)),
     };
-    status = write_profile_chunk_iovecs(
-        &writer, IREE_HAL_PROFILE_CONTENT_TYPE_DEVICE_METRIC_SAMPLES,
-        IREE_SV("device-metric-samples"), IREE_ARRAYSIZE(iovecs), iovecs);
+    // Write the bits directly so even signaling NaNs reach the file intact.
+    static const uint64_t kMetricBits[] = {
+        UINT64_C(0x3FF0000000000001),  // Next value above one.
+        UINT64_C(0x8000000000000000),  // Negative zero.
+        UINT64_C(0x0000000000000001),  // Smallest positive subnormal.
+        UINT64_C(0x7FEFFFFFFFFFFFFF),  // Largest finite value.
+        UINT64_C(0x7FF0000000000000),  // Positive infinity.
+        UINT64_C(0xFFF0000000000000),  // Negative infinity.
+        UINT64_C(0x7FF0000000000042),  // Signaling NaN.
+        UINT64_C(0xFFF8000000000017),  // Negative quiet NaN.
+    };
+    for (iree_host_size_t i = 0;
+         iree_status_is_ok(status) && i < IREE_ARRAYSIZE(kMetricBits); ++i) {
+      sample_record.sample_id = i + 1;
+      values[1].value_bits = kMetricBits[i];
+      status = write_profile_chunk_iovecs(
+          &writer, IREE_HAL_PROFILE_CONTENT_TYPE_DEVICE_METRIC_SAMPLES,
+          IREE_SV("device-metric-samples"), IREE_ARRAYSIZE(iovecs), iovecs);
+      ++sample_record.source_timestamp;
+      sample_record.host_time_begin_ns += 1000;
+      sample_record.host_time_end_ns += 1000;
+    }
   }
 
   if (iree_status_is_ok(status)) {

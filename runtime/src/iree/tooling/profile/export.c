@@ -93,9 +93,19 @@ static void iree_profile_export_print_device_metric_value(
       fprintf(file, "%" PRIu64, value_bits);
       break;
     case IREE_HAL_PROFILE_METRIC_VALUE_KIND_F64: {
-      double value = 0.0;
-      memcpy(&value, &value_bits, sizeof(value));
-      fprintf(file, "%.17g", value);
+      const uint64_t exponent_mask = UINT64_C(0x7FF0000000000000);
+      if ((value_bits & exponent_mask) == exponent_mask) {
+        // JSON has no non-finite numbers. The adjacent value_bits preserves
+        // the sign and payload even for signaling NaNs.
+        fputs("null", file);
+      } else if (value_bits == UINT64_C(0x8000000000000000)) {
+        // A JSON reader may parse "-0" as an integer and drop the sign.
+        fputs("-0.0", file);
+      } else {
+        double value;
+        memcpy(&value, &value_bits, sizeof(value));
+        iree_profile_fprintf(file, "%.17g", value);
+      }
       break;
     }
     default:
@@ -1851,11 +1861,15 @@ iree_status_t iree_profile_export_file(iree_string_view_t path,
   iree_status_t status =
       iree_profile_export_ireeperf_jsonl_file(path, file, host_allocator);
   if (should_close_file) {
+    const bool write_failed = ferror(file) != 0;
     if (fclose(file) != 0 && iree_status_is_ok(status)) {
       const int close_errno = errno;
       status = iree_make_status(iree_status_code_from_errno(close_errno),
                                 "failed to close export output file: %s",
                                 strerror(close_errno));
+    } else if (write_failed && iree_status_is_ok(status)) {
+      status = iree_make_status(IREE_STATUS_DATA_LOSS,
+                                "failed to write profile export");
     }
   }
   return status;
