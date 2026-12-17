@@ -122,21 +122,52 @@ func.def @shared_clamp(%source: view<8xi32>, %saturated: view<8xi32>, %filtered:
 func.def @shared_clamp(%source: view<8xi32>, %saturated: view<8xi32>, %filtered: view<8xi32>) {
   %10 = vector.load %source[1] : view<8xi32> -> vector<3xi32>
   %11 = vector.load %source[4] : view<8xi32> -> vector<3xi32>
-  %31 = vector.splati 9 : vector<3xi32>
-  %14 = vector.cmpi ult, %10, %31 : vector<3xi32> -> vector<3xi1>
-  %15 = vector.select %14, %10, %31 : vector<3xi32>
-  %30 = vector.splati 9 : vector<3xi32>
-  %17 = vector.cmpi ult, %11, %30 : vector<3xi32> -> vector<3xi1>
-  %18 = vector.select %17, %11, %30 : vector<3xi32>
+  %13 = vector.splati 9 : vector<3xi32>
+  %14 = vector.cmpi ult, %10, %13 : vector<3xi32> -> vector<3xi1>
+  %15 = vector.select %14, %10, %13 : vector<3xi32>
+  %16 = vector.cmpi ult, %11, %13 : vector<3xi32> -> vector<3xi1>
+  %17 = vector.select %16, %11, %13 : vector<3xi32>
   vector.store %15, %saturated[1] : vector<3xi32>, view<8xi32>
-  vector.store %18, %saturated[4] : vector<3xi32>, view<8xi32>
-  %20 = vector.cmpi eq, %15, %10 : vector<3xi32> -> vector<3xi1>
-  %21 = vector.cmpi eq, %18, %11 : vector<3xi32> -> vector<3xi1>
-  %29 = vector.splati 0 : vector<3xi32>
-  %24 = vector.select %20, %15, %29 : vector<3xi32>
-  %28 = vector.splati 0 : vector<3xi32>
-  %26 = vector.select %21, %18, %28 : vector<3xi32>
-  vector.store %24, %filtered[1] : vector<3xi32>, view<8xi32>
-  vector.store %26, %filtered[4] : vector<3xi32>, view<8xi32>
+  vector.store %17, %saturated[4] : vector<3xi32>, view<8xi32>
+  %19 = vector.cmpi eq, %15, %10 : vector<3xi32> -> vector<3xi1>
+  %20 = vector.cmpi eq, %17, %11 : vector<3xi32> -> vector<3xi1>
+  %22 = vector.splati 0 : vector<3xi32>
+  %23 = vector.select %19, %15, %22 : vector<3xi32>
+  %24 = vector.select %20, %17, %22 : vector<3xi32>
+  vector.store %23, %filtered[1] : vector<3xi32>, view<8xi32>
+  vector.store %24, %filtered[4] : vector<3xi32>, view<8xi32>
   func.return
+}
+
+// ====
+
+// Both the scalar broadcast and the literal span the two full packets.
+// The two-lane tail needs a narrower value of each kind.
+func.def @shaped_scale_and_bias(%a: vector<4xf32>, %b: vector<4xf32>, %c: vector<2xf32>, %scale: f32) -> (vector<4xf32>, vector<4xf32>, vector<2xf32>) {
+  %flat = vector.concat<0> %a, %b, %c : vector<4xf32>, vector<4xf32>, vector<2xf32> -> vector<10xf32>
+  %rows = vector.bitcast %flat : vector<10xf32> to vector<2x5xf32>
+  %scales = vector.splat %scale : vector<2x5xf32>
+  %products = vector.mulf %rows, %scales : vector<2x5xf32>
+  %bias = vector.splatf 0.5 : vector<2x5xf32>
+  %biased = vector.addf %products, %bias : vector<2x5xf32>
+  %values = vector.bitcast %biased : vector<2x5xf32> to vector<10xf32>
+  %first = vector.slice %values[0] : vector<10xf32> -> vector<4xf32>
+  %second = vector.slice %values[4] : vector<10xf32> -> vector<4xf32>
+  %tail = vector.slice %values[8] : vector<10xf32> -> vector<2xf32>
+  func.return %first, %second, %tail : vector<4xf32>, vector<4xf32>, vector<2xf32>
+}
+
+// ----
+func.def @shaped_scale_and_bias(%a: vector<4xf32>, %b: vector<4xf32>, %c: vector<2xf32>, %scale: f32) -> (vector<4xf32>, vector<4xf32>, vector<2xf32>) {
+  %39 = vector.splat %scale : vector<4xf32>
+  %42 = vector.mulf %a, %39 : vector<4xf32>
+  %43 = vector.splatf 0.5 : vector<4xf32>
+  %44 = vector.addf %42, %43 : vector<4xf32>
+  %46 = vector.mulf %b, %39 : vector<4xf32>
+  %47 = vector.addf %46, %43 : vector<4xf32>
+  %48 = vector.splat %scale : vector<2xf32>
+  %50 = vector.mulf %c, %48 : vector<2xf32>
+  %51 = vector.splatf 0.5 : vector<2xf32>
+  %52 = vector.addf %50, %51 : vector<2xf32>
+  func.return %44, %47, %52 : vector<4xf32>, vector<4xf32>, vector<2xf32>
 }

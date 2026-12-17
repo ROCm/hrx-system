@@ -135,25 +135,22 @@ func.def @bf16_origin_closure_with_early_native_use(%input: vector<64xbf16>, %bi
   %14 = vector.extf %13 : vector<16xbf16> to vector<16xf32>
   %15 = vector.slice %input[48] : vector<64xbf16> -> vector<16xbf16>
   %16 = vector.extf %15 : vector<16xbf16> to vector<16xf32>
-  %34 = vector.concat<0> %10, %12 : vector<16xf32>, vector<16xf32> -> vector<32xf32>
-  %35 = vector.concat<0> %14, %16 : vector<16xf32>, vector<16xf32> -> vector<32xf32>
-  %widened = vector.concat<0> %34, %35 : vector<32xf32>, vector<32xf32> -> vector<64xf32>
+  %31 = vector.concat<0> %10, %12 : vector<16xf32>, vector<16xf32> -> vector<32xf32>
+  %32 = vector.concat<0> %14, %16 : vector<16xf32>, vector<16xf32> -> vector<32xf32>
+  %widened = vector.concat<0> %31, %32 : vector<32xf32>, vector<32xf32> -> vector<64xf32>
   %early = vector.addf %widened, %bias : vector<64xf32>
-  %40 = vector.splatf 1.4453125 : vector<16xf32>
-  %19 = vector.mulf<nnan|ninf|nsz|contract> %10, %40 : vector<16xf32>
+  %18 = vector.splatf 1.4453125 : vector<16xf32>
+  %19 = vector.mulf<nnan|ninf|nsz|contract> %10, %18 : vector<16xf32>
   %20 = vector.fptrunc %19 : vector<16xf32> to vector<16xbf16>
-  %39 = vector.splatf 1.4453125 : vector<16xf32>
-  %22 = vector.mulf<nnan|ninf|nsz|contract> %12, %39 : vector<16xf32>
-  %23 = vector.fptrunc %22 : vector<16xf32> to vector<16xbf16>
-  %38 = vector.splatf 1.4453125 : vector<16xf32>
-  %25 = vector.mulf<nnan|ninf|nsz|contract> %14, %38 : vector<16xf32>
+  %21 = vector.mulf<nnan|ninf|nsz|contract> %12, %18 : vector<16xf32>
+  %22 = vector.fptrunc %21 : vector<16xf32> to vector<16xbf16>
+  %23 = vector.mulf<nnan|ninf|nsz|contract> %14, %18 : vector<16xf32>
+  %24 = vector.fptrunc %23 : vector<16xf32> to vector<16xbf16>
+  %25 = vector.mulf<nnan|ninf|nsz|contract> %16, %18 : vector<16xf32>
   %26 = vector.fptrunc %25 : vector<16xf32> to vector<16xbf16>
-  %37 = vector.splatf 1.4453125 : vector<16xf32>
-  %28 = vector.mulf<nnan|ninf|nsz|contract> %16, %37 : vector<16xf32>
-  %29 = vector.fptrunc %28 : vector<16xf32> to vector<16xbf16>
-  %31 = vector.concat<0> %20, %23 : vector<16xbf16>, vector<16xbf16> -> vector<32xbf16>
-  %32 = vector.concat<0> %26, %29 : vector<16xbf16>, vector<16xbf16> -> vector<32xbf16>
-  %rounded = vector.concat<0> %31, %32 : vector<32xbf16>, vector<32xbf16> -> vector<64xbf16>
+  %28 = vector.concat<0> %20, %22 : vector<16xbf16>, vector<16xbf16> -> vector<32xbf16>
+  %29 = vector.concat<0> %24, %26 : vector<16xbf16>, vector<16xbf16> -> vector<32xbf16>
+  %rounded = vector.concat<0> %28, %29 : vector<32xbf16>, vector<32xbf16> -> vector<64xbf16>
   func.return %early, %rounded : vector<64xf32>, vector<64xbf16>
 }
 
@@ -478,4 +475,64 @@ func.def @compensated_integer_product(%integer: vector<64xi32>, %scale_a: vector
   %cross_sum = vector.fmaf<nnan|ninf|nsz|afn> %input_high_exact, %scale_low_wide, %cross : vector<64xf32>
   %product = vector.fmaf<nnan|ninf|nsz|afn> %input_high_exact, %scale_high_exact, %cross_sum : vector<64xf32>
   func.return %product : vector<64xf32>
+}
+
+// ====
+
+// RUN: pass target=amd.xdna.aie2p:core unroll-scf-for,canonicalize,target-legalize{mode=eager},canonicalize,dce
+
+// A native 2048-bit store can consume a loop over four 16-lane packets.
+// The reshape preserves ownership and each square uses its input twice.
+func.def @shaped_store(%input: buffer, %output: buffer) {
+  %src, %dst = buffer.assume.noalias %input, %output : buffer, buffer
+  %a, %b = buffer.assume.alignment %src, %dst {minimum_alignment = 64} : buffer, buffer
+  %base = index.constant 0 : offset
+  %inputs = buffer.view %a[%base] : buffer -> view<64xi32>
+  %outputs = buffer.view %b[%base] : buffer -> view<64xi32>
+  %values = vector.load %inputs[0] : view<64xi32> -> vector<64xi32>
+  %rows = vector.bitcast %values : vector<64xi32> to vector<4x16xi32>
+  %begin = index.constant 0 : index
+  %end = index.constant 17 : index
+  %step = index.constant 1 : index
+  %products = scf.for %i = [%begin to %end step %step](%x = %rows : vector<4x16xi32>) -> (vector<4x16xi32>) unroll(%end) {
+    %next = vector.muli %x, %x : vector<4x16xi32>
+    scf.yield %next : vector<4x16xi32>
+  }
+  %result = vector.bitcast %products : vector<4x16xi32> to vector<64xi32>
+  vector.store %result, %outputs[0] : vector<64xi32>, view<64xi32>
+  func.return
+}
+
+// ----
+func.def @shaped_store(%input: buffer, %output: buffer) {
+  %src, %dst = buffer.assume.noalias %input, %output : buffer, buffer
+  %a, %b = buffer.assume.alignment %src, %dst {minimum_alignment = 64} : buffer, buffer
+  %base = index.constant 0 : offset
+  %inputs = buffer.view %a[%base] : buffer -> view<64xi32>
+  %outputs = buffer.view %b[%base] : buffer -> view<64xi32>
+  %36 = index.constant 0 : index
+  %37 = index.constant 64 : index
+  %38 = index.constant 16 : index
+  scf.for %39 = [%36 to %37 step %38] {
+    %40 = vector.load %inputs[%39] : view<64xi32> -> vector<16xi32>
+    %41 = vector.muli %40, %40 : vector<16xi32>
+    %42 = vector.muli %41, %41 : vector<16xi32>
+    %43 = vector.muli %42, %42 : vector<16xi32>
+    %44 = vector.muli %43, %43 : vector<16xi32>
+    %45 = vector.muli %44, %44 : vector<16xi32>
+    %46 = vector.muli %45, %45 : vector<16xi32>
+    %47 = vector.muli %46, %46 : vector<16xi32>
+    %48 = vector.muli %47, %47 : vector<16xi32>
+    %49 = vector.muli %48, %48 : vector<16xi32>
+    %50 = vector.muli %49, %49 : vector<16xi32>
+    %51 = vector.muli %50, %50 : vector<16xi32>
+    %52 = vector.muli %51, %51 : vector<16xi32>
+    %53 = vector.muli %52, %52 : vector<16xi32>
+    %54 = vector.muli %53, %53 : vector<16xi32>
+    %55 = vector.muli %54, %54 : vector<16xi32>
+    %56 = vector.muli %55, %55 : vector<16xi32>
+    %57 = vector.muli %56, %56 : vector<16xi32>
+    vector.store %57, %outputs[%39] : vector<16xi32>, view<64xi32>
+  }
+  func.return
 }

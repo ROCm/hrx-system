@@ -177,6 +177,11 @@ typedef struct loom_target_legalization_context_t {
   loom_target_boundary_representation_t boundary_representation;
   // Strategy policy controlling native and reference legalizer participation.
   loom_target_legalization_policy_t policy;
+  // Stable SSA value ID represented by bit zero of |deferred_packet_stores|.
+  loom_value_id_t first_deferred_store_value;
+  // Values whose sole store may consume an over-budget native computation.
+  // These decisions live for one worklist, including unrelated rewrites.
+  iree_bitmap_t deferred_packet_stores;
   // Scoped arena available for rare legalization-side records.
   iree_arena_allocator_t* arena;
   // Target contract query result for the op currently being passed to a
@@ -185,6 +190,14 @@ typedef struct loom_target_legalization_context_t {
   // Read-only target contract query for already-legal checks.
   loom_target_contract_query_callback_t contract_query;
 } loom_target_legalization_context_t;
+
+// Tests the component planner's decision for the value still being stored.
+static inline bool loom_target_legalization_store_has_deferred_packets(
+    const loom_target_legalization_context_t* context, loom_value_id_t value) {
+  const uint32_t bit = value - context->first_deferred_store_value;
+  return bit < context->deferred_packet_stores.bit_count &&
+         iree_bitmap_test(context->deferred_packet_stores, bit);
+}
 
 // Records that the active legalizer is about to materialize a packet graph.
 // The target legalization driver uses the first checkpoint to give generated

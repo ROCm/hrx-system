@@ -102,15 +102,15 @@ func.def @broadcast_i1_wide_predicate(%source: vector<1xi1>) -> (vector<128xi1>)
 
 // ----
 low.func.def target<amd.xdna.aie2p.core> abi(object_function) @broadcast_i1_wide_predicate(%source: reg<aie2p.elpredicate>) -> (reg<aie2p.elpredicate x2>) asm {
-  %10 = mov.short 1
-  %11 = vbcst.8 %10
-  %12 = vsub.8 %11, %11
-  %13 = vsel.8 %12, %11, %source
-  %14 = vextract.8.imm %13, 0
-  %15 = vbcst.8 %14
-  %16 = vsub.8 %15, %15
-  %17 = vlt.u8x64 %16, %15
-  %result = concat(%17, %17) : (reg<aie2p.elpredicate>, reg<aie2p.elpredicate>) -> reg<aie2p.elpredicate x2>
+  %9 = mov.short 1
+  %10 = vbcst.8 %9
+  %11 = vsub.8 %10, %10
+  %12 = vsel.8 %11, %10, %source
+  %13 = vextract.8.imm %12, 0
+  %14 = vbcst.8 %13
+  %15 = vsub.8 %14, %14
+  %16 = vlt.u8x64 %15, %14
+  %result = concat(%16, %16) : (reg<aie2p.elpredicate>, reg<aie2p.elpredicate>) -> reg<aie2p.elpredicate x2>
   return %result
 }
 
@@ -139,10 +139,10 @@ func.def @broadcast_i64_wide_accumulator(%source: vector<1xi64>) -> (vector<32xi
 
 // ----
 low.func.def target<amd.xdna.aie2p.core> abi(object_function) @broadcast_i64_wide_accumulator(%source: reg<aie2p.vec256 x2>) -> (reg<aie2p.mbms x4>) asm {
-  %15 = vextract.64.imm %source, 0
-  %16 = vbcst.64 %15
-  %19 = vmov.vector512.to.accumulator512 %16
-  %result = concat(%19, %19, %19, %19) : (reg<aie2p.mbms>, reg<aie2p.mbms>, reg<aie2p.mbms>, reg<aie2p.mbms>) -> reg<aie2p.mbms x4>
+  %12 = vextract.64.imm %source, 0
+  %13 = vbcst.64 %12
+  %16 = vmov.vector512.to.accumulator512 %13
+  %result = concat(%16, %16, %16, %16) : (reg<aie2p.mbms>, reg<aie2p.mbms>, reg<aie2p.mbms>, reg<aie2p.mbms>) -> reg<aie2p.mbms x4>
   return %result
 }
 

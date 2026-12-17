@@ -930,40 +930,6 @@ bool loom_vector_packet_static_operation_count_is_bounded(
          operation_count <= LOOM_VECTOR_PACKET_STATIC_OP_LIMIT;
 }
 
-iree_status_t loom_vector_packet_store_captured_value(
-    loom_vector_packetization_t* packetization,
-    const loom_vector_memory_footprint_t* store_footprint,
-    const loom_vector_packet_shape_t* shape,
-    loom_vector_memory_cache_policy_t store_cache_policy, loom_op_t* store_op) {
-  loom_builder_t* builder = &packetization->context->rewriter->builder;
-  for (uint32_t chunk_index = 0; chunk_index < shape->chunk_count;
-       ++chunk_index) {
-    const uint32_t lane_offset = chunk_index * shape->chunk_lane_count;
-    const loom_vector_packet_slice_t slice = {
-        .dynamic_lane_offset = LOOM_VALUE_ID_INVALID,
-        .static_lane_offset = lane_offset,
-        .lane_count =
-            iree_min(shape->lane_count - lane_offset, shape->chunk_lane_count),
-    };
-    const int64_t static_offset = lane_offset;
-    const loom_type_t packet_type =
-        loom_vector_packet_type(store_footprint->vector_type, slice.lane_count);
-    loom_op_t* slice_op = NULL;
-    IREE_RETURN_IF_ERROR(loom_vector_slice_build(
-        builder, store_footprint->value, /*offsets=*/NULL, /*offsets_count=*/0,
-        &static_offset, /*static_offsets_count=*/1, packet_type,
-        store_op->location, &slice_op));
-    IREE_RETURN_IF_ERROR(loom_vector_packet_store(
-        packetization, store_footprint, &slice,
-        (loom_vector_packet_value_t){
-            .vector = loom_vector_slice_result(slice_op),
-            .scalar = LOOM_VALUE_ID_INVALID,
-        },
-        store_cache_policy, store_op));
-  }
-  return iree_ok_status();
-}
-
 bool loom_vector_packet_static_expansion_is_bounded(
     const loom_vector_packetization_t* packetization,
     const loom_vector_packet_shape_t* shape) {

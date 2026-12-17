@@ -187,6 +187,9 @@ typedef struct loom_target_vector_packet_policy_t {
   // imposes no extra bound. A wider matrix carrier may still support native
   // computation and whole-value transfers.
   uint16_t maximum_indexed_bit_count;
+  // Costly result elements indexed by vector operation ordinal, or NULL.
+  // These suppress optional splitting beyond the static component budget.
+  const loom_scalar_type_set_t* costly_vector_elements;
   // Sparse per-element lane ceilings for structural packet widths.
   const loom_target_vector_packet_lane_limit_t* structural_lane_limits;
   // Largest payload in bits that remains owned by ordinary structural

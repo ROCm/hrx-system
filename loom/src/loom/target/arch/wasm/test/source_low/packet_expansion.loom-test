@@ -1,0 +1,122 @@
+// RUN: pass target=wasm:simd128 target-legalize{mode=final},canonicalize,dce
+
+// Three operations across 32 packets exceed a single component's budget.
+// The shared prefix is needed by both extracts. Only its first packet is live.
+func.def @shared_sum(%input: buffer) -> (i64, i64) {
+  %origin = index.constant 0 : offset
+  %words = buffer.view %input[%origin] : buffer -> view<128xi64>
+  %x = vector.load %words[0] : view<128xi64> -> vector<64xi64>
+  %y = vector.load %words[64] : view<128xi64> -> vector<64xi64>
+  %sum = vector.addi %x, %y : vector<64xi64>
+  %mixed = vector.xori %sum, %x : vector<64xi64>
+  %result = vector.addi %mixed, %y : vector<64xi64>
+  %first = vector.extract %result[0] : vector<64xi64> -> i64
+  %second = vector.extract %mixed[1] : vector<64xi64> -> i64
+  func.return %first, %second : i64, i64
+}
+
+// ----
+func.def @shared_sum(%input: buffer) -> (i64, i64) {
+  %origin = index.constant 0 : offset
+  %words = buffer.view %input[%origin] : buffer -> view<128xi64>
+  %239 = vector.load %words[0] : view<128xi64> -> vector<2xi64>
+  %206 = vector.load %words[64] : view<128xi64> -> vector<2xi64>
+  %14 = vector.addi %239, %206 : vector<2xi64>
+  %15 = vector.xori %14, %239 : vector<2xi64>
+  %142 = vector.addi %15, %206 : vector<2xi64>
+  %first = vector.extract %142[0] : vector<2xi64> -> i64
+  %second = vector.extract %15[1] : vector<2xi64> -> i64
+  func.return %first, %second : i64, i64
+}
+
+// ====
+
+// The same split would introduce an expensive i64x2 product.
+func.def @shared_product(%input: buffer) -> (i64, i64) {
+  %origin = index.constant 0 : offset
+  %words = buffer.view %input[%origin] : buffer -> view<128xi64>
+  %x = vector.load %words[0] : view<128xi64> -> vector<64xi64>
+  %y = vector.load %words[64] : view<128xi64> -> vector<64xi64>
+  %sum = vector.addi %x, %y : vector<64xi64>
+  %mixed = vector.muli %sum, %x : vector<64xi64>
+  %result = vector.addi %mixed, %y : vector<64xi64>
+  %first = vector.extract %result[0] : vector<64xi64> -> i64
+  %second = vector.extract %mixed[1] : vector<64xi64> -> i64
+  func.return %first, %second : i64, i64
+}
+
+// ----
+func.def @shared_product(%input: buffer) -> (i64, i64) {
+  %origin = index.constant 0 : offset
+  %words = buffer.view %input[%origin] : buffer -> view<128xi64>
+  %17 = view.load %words[0] : view<128xi64> -> i64
+  %18 = view.load %words[1] : view<128xi64> -> i64
+  %82 = view.load %words[64] : view<128xi64> -> i64
+  %83 = view.load %words[65] : view<128xi64> -> i64
+  %147 = scalar.addi %17, %82 : i64
+  %148 = scalar.muli %147, %17 : i64
+  %first = scalar.addi %148, %82 : i64
+  %14 = scalar.addi %18, %83 : i64
+  %second = scalar.muli %14, %18 : i64
+  func.return %first, %second : i64, i64
+}
+
+// ====
+
+// RUN: pass target=wasm:simd128 unroll-scf-for,canonicalize,target-legalize{mode=eager,max-iterations=1},canonicalize,dce
+
+// Five packets of thirteen products exceed the 64-op budget by one.
+// Packetizing the independent sum invalidates the authored contract cache.
+// The store must still consume the snapshot within this same worklist.
+func.def @overlapping_store(%storage: buffer) -> (i32) {
+  %origin = index.constant 0 : offset
+  %words = buffer.view %storage[%origin] : buffer -> view<24xi32>
+  %last = vector.load %words[16] : view<24xi32> -> vector<8xi32>
+  %doubled = vector.addi %last, %last : vector<8xi32>
+  %previous = vector.extract %doubled[0] : vector<8xi32> -> i32
+  %input = vector.load %words[0] : view<24xi32> -> vector<20xi32>
+  %begin = index.constant 0 : index
+  %end = index.constant 13 : index
+  %step = index.constant 1 : index
+  %result = scf.for %i = [%begin to %end step %step](%x = %input : vector<20xi32>) -> (vector<20xi32>) unroll(%end) {
+    %next = vector.muli %x, %x : vector<20xi32>
+    scf.yield %next : vector<20xi32>
+  }
+  vector.store %result, %words[4] : vector<20xi32>, view<24xi32>
+  func.return %previous : i32
+}
+
+// ----
+func.def @overlapping_store(%storage: buffer) -> (i32) {
+  %origin = index.constant 0 : offset
+  %words = buffer.view %storage[%origin] : buffer -> view<24xi32>
+  %last = vector.load %words[16] : view<24xi32> -> vector<8xi32>
+  %28 = vector.slice %last[0] : vector<8xi32> -> vector<4xi32>
+  %29 = vector.addi %28, %28 : vector<4xi32>
+  %previous = vector.extract %29[0] : vector<4xi32> -> i32
+  %input = vector.load %words[0] : view<24xi32> -> vector<20xi32>
+  %next = vector.muli %input, %input : vector<20xi32>
+  %next_1 = vector.muli %next, %next : vector<20xi32>
+  %next_2 = vector.muli %next_1, %next_1 : vector<20xi32>
+  %next_3 = vector.muli %next_2, %next_2 : vector<20xi32>
+  %next_4 = vector.muli %next_3, %next_3 : vector<20xi32>
+  %next_5 = vector.muli %next_4, %next_4 : vector<20xi32>
+  %next_6 = vector.muli %next_5, %next_5 : vector<20xi32>
+  %next_7 = vector.muli %next_6, %next_6 : vector<20xi32>
+  %next_8 = vector.muli %next_7, %next_7 : vector<20xi32>
+  %next_9 = vector.muli %next_8, %next_8 : vector<20xi32>
+  %next_10 = vector.muli %next_9, %next_9 : vector<20xi32>
+  %next_11 = vector.muli %next_10, %next_10 : vector<20xi32>
+  %next_12 = vector.muli %next_11, %next_11 : vector<20xi32>
+  %33 = vector.slice %next_12[0] : vector<20xi32> -> vector<4xi32>
+  vector.store %33, %words[4] : vector<4xi32>, view<24xi32>
+  %34 = vector.slice %next_12[4] : vector<20xi32> -> vector<4xi32>
+  vector.store %34, %words[8] : vector<4xi32>, view<24xi32>
+  %35 = vector.slice %next_12[8] : vector<20xi32> -> vector<4xi32>
+  vector.store %35, %words[12] : vector<4xi32>, view<24xi32>
+  %36 = vector.slice %next_12[12] : vector<20xi32> -> vector<4xi32>
+  vector.store %36, %words[16] : vector<4xi32>, view<24xi32>
+  %37 = vector.slice %next_12[16] : vector<20xi32> -> vector<4xi32>
+  vector.store %37, %words[20] : vector<4xi32>, view<24xi32>
+  func.return %previous : i32
+}

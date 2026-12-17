@@ -5,6 +5,7 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
 #include "loom/ir/module.h"
+#include "loom/ops/vector/ops.h"
 #include "loom/target/arch/wasm/contracts/core_simd128.h"
 #include "loom/target/arch/wasm/contracts/core_simd128_lower_rules.h"
 #include "loom/target/arch/wasm/descriptors/descriptors.h"
@@ -298,7 +299,19 @@ static_assert(IREE_ARRAYSIZE(kWasmVectorPacketLaneCounts) <=
                   LOOM_TARGET_VECTOR_PACKET_LANE_COUNT_LIMIT,
               "packet lane candidates exceed the shared planner capacity");
 
+// A SIMD128 engine can require several instructions for the two-lane
+// products and extrema. Retain the ordinary expansion policy for these.
+static const loom_scalar_type_set_t
+    kWasmCostlyVectorElements[LOOM_OP_VECTOR_COUNT_] = {
+        [(uint8_t)LOOM_OP_VECTOR_MULI] = LOOM_SCALAR_TYPE_SET_I64,
+        [(uint8_t)LOOM_OP_VECTOR_MINSI] = LOOM_SCALAR_TYPE_SET_I64,
+        [(uint8_t)LOOM_OP_VECTOR_MAXSI] = LOOM_SCALAR_TYPE_SET_I64,
+        [(uint8_t)LOOM_OP_VECTOR_MINUI] = LOOM_SCALAR_TYPE_SET_I64,
+        [(uint8_t)LOOM_OP_VECTOR_MAXUI] = LOOM_SCALAR_TYPE_SET_I64,
+};
+
 static const loom_target_vector_packet_policy_t kWasmVectorPacketPolicy = {
+    .costly_vector_elements = kWasmCostlyVectorElements,
     .native_bit_counts = kWasmVectorPacketBitCounts,
     .native_lane_counts = kWasmVectorPacketLaneCounts,
     .index_bit_count = 32u,

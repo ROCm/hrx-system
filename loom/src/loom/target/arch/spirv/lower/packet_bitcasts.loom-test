@@ -23,19 +23,19 @@ func.def @computed_bytes(%a: f32, %b: f32, %c: f32, %d: f32, %e: f32, %f: f32, %
 
 // ----
 low.func.def target<spirv.logical.core> abi(shader_entry_point) @computed_bytes(%a: reg<spirv.id : f32>, %b: reg<spirv.id : f32>, %c: reg<spirv.id : f32>, %d: reg<spirv.id : f32>, %e: reg<spirv.id : f32>, %f: reg<spirv.id : f32>, %g: reg<spirv.id : f32>, %h: reg<spirv.id : f32>, %scale: reg<spirv.id : f32>) -> (reg<spirv.id : i32>) asm {
-  %68 = OpCompositeConstruct.v4f32 %scale, %scale, %scale, %scale
-  %69 = OpCompositeConstruct.v4f32 %a, %b, %c, %d
-  %70 = OpFDiv.v4f32 %69, %68
-  %71 = OpConvertFToS.v4f32.v4i8 %70
-  %72 = OpCompositeConstruct.v4f32 %e, %f, %g, %h
-  %73 = OpFDiv.v4f32 %72, %68
-  %74 = OpConvertFToS.v4f32.v4i8 %73
-  %word0 = OpBitcast.v4i8.i32 %71
-  %word1 = OpBitcast.v4i8.i32 %74
-  %77 = OpConstant.i8 1
-  %78 = OpCompositeConstruct.v4i8 %77, %77, %77, %77
-  %sum0 = OpSDot.v4i8 %71, %78
-  %sum1 = OpSDot.v4i8 %74, %78
+  %67 = OpCompositeConstruct.v4f32 %scale, %scale, %scale, %scale
+  %68 = OpCompositeConstruct.v4f32 %a, %b, %c, %d
+  %69 = OpFDiv.v4f32 %68, %67
+  %70 = OpConvertFToS.v4f32.v4i8 %69
+  %71 = OpCompositeConstruct.v4f32 %e, %f, %g, %h
+  %72 = OpFDiv.v4f32 %71, %67
+  %73 = OpConvertFToS.v4f32.v4i8 %72
+  %word0 = OpBitcast.v4i8.i32 %70
+  %word1 = OpBitcast.v4i8.i32 %73
+  %76 = OpConstant.i8 1
+  %77 = OpCompositeConstruct.v4i8 %76, %76, %76, %76
+  %sum0 = OpSDot.v4i8 %70, %77
+  %sum1 = OpSDot.v4i8 %73, %77
   %word_mix = OpBitwiseXor %word0, %word1
   %sum = OpIAdd %sum0, %sum1
   %result = OpBitwiseXor %word_mix, %sum
