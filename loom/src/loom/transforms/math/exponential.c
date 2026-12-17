@@ -260,9 +260,11 @@ static iree_status_t loom_math_exponential_residual(
 iree_status_t loom_math_exponential_nonpositive(
     loom_math_evaluation_t* evaluation, loom_math_exponential_value_t argument,
     bool native_exp2, loom_math_exponential_value_t* out_value) {
+  const bool wide =
+      loom_type_element_type(evaluation->value_type) == LOOM_SCALAR_TYPE_F64;
   loom_math_exponential_value_t floor, input, log2_e, grid, rounded;
-  IREE_RETURN_IF_ERROR(
-      loom_math_evaluation_build_constant(evaluation, -105.0, &floor));
+  IREE_RETURN_IF_ERROR(loom_math_evaluation_build_constant(
+      evaluation, wide ? -746.0 : -105.0, &floor));
   loom_value_id_t below;
   IREE_RETURN_IF_ERROR(loom_math_evaluation_build_ordered_greater(
       evaluation, &floor, &argument, &below));
@@ -271,15 +273,15 @@ iree_status_t loom_math_exponential_nonpositive(
   IREE_RETURN_IF_ERROR(
       loom_math_evaluation_build_constant(evaluation, kLog2E, &log2_e));
   IREE_RETURN_IF_ERROR(loom_math_evaluation_build_constant(
-      evaluation, 0x1.8p23 + 127 + 64, &grid));
+      evaluation, wide ? 0x1.8p52 + 1023 + 64 : 0x1.8p23 + 127 + 64, &grid));
   IREE_RETURN_IF_ERROR(loom_math_evaluation_build_multiply_add(
       evaluation, &input, &log2_e, &grid, &rounded));
   loom_math_exponential_value_t exponent, residual, factor;
   LOOM_EXP_STEP(SUBF, rounded, grid, exponent);
-  IREE_RETURN_IF_ERROR(loom_math_exponential_residual(evaluation, false, input,
+  IREE_RETURN_IF_ERROR(loom_math_exponential_residual(evaluation, wide, input,
                                                       exponent, &residual));
   IREE_RETURN_IF_ERROR(loom_math_evaluation_build_shifted_encoding(
-      evaluation, &rounded, 23, &factor));
+      evaluation, &rounded, wide ? 52 : 23, &factor));
 
   loom_math_exponential_value_t unit, significand;
   IREE_RETURN_IF_ERROR(

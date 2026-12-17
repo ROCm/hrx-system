@@ -217,7 +217,7 @@ enum loom_target_math_recipe_e {
   LOOM_TARGET_MATH_RECIPE_INVERSE_TRIGONOMETRY = 45,
   // Divide the binary exponent into thirds and correct a centered significand.
   LOOM_TARGET_MATH_RECIPE_CUBE_ROOT = 46,
-  // Reduce sigmoid and softplus to a nonpositive natural exponential.
+  // Reduce sigmoid, its weighted forms and softplus to a bounded exponential.
   LOOM_TARGET_MATH_RECIPE_RANGE_REDUCED_ACTIVATION = 47,
 };
 

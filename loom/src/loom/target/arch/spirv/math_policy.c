@@ -33,6 +33,8 @@
     "math.recipe.inverse_hyperbolic_f32")                                    \
   _(RECIPE_INVERSE_TRIGONOMETRY, recipe_inverse_trigonometry,                \
     "math.recipe.inverse_trigonometry")                                      \
+  _(RECIPE_RANGE_REDUCED_ACTIVATION, recipe_range_reduced_activation,        \
+    "math.recipe.range_reduced_activation")                                  \
   _(RECIPE_CUBE_ROOT, recipe_cube_root, "math.recipe.cube_root")             \
   _(RECIPE_ERF, recipe_erf, "math.recipe.erf")                               \
   _(RECIPE_SCALED_ERFC, recipe_scaled_erfc, "math.recipe.scaled_erfc")       \
@@ -136,14 +138,6 @@ static const loom_target_math_evaluation_t kSpirvMathEvaluations[] = {
         },
 };
 
-#define LOOM_SPIRV_MATH_ACTIVATION_OPS(_)          \
-  _(LOGISTICF, LOGISTIC_EXP2_F32, NONE, NONE)      \
-  _(SILUF, SILU_LOGISTIC_F32, NONE, NONE)          \
-  _(SOFTPLUSF, SOFTPLUS_EXP2_F32, NONE, NONE)      \
-  _(GELUF_TANH, GELU_TANH_F32, NONE, NONE)         \
-  _(GELUF_LOGISTIC, GELU_LOGISTIC_F32, NONE, NONE) \
-  _(TANHF, TANH_LOGISTIC_F32, AFN, ACTIVATION_AFN)
-
 #define LOOM_SPIRV_MATH_ARCP_AFN \
   (LOOM_TARGET_MATH_FASTMATH_FLAG_AFN | LOOM_TARGET_MATH_FASTMATH_FLAG_ARCP)
 
@@ -174,6 +168,11 @@ static const loom_target_math_policy_direct_rule_t
         LOOM_SPIRV_MATH_F32_RECIPE_RULE(ERFF, ERF),
         LOOM_SPIRV_MATH_F32_RECIPE_RULE(ERFCF, SCALED_ERFC),
         LOOM_SPIRV_MATH_F32_RECIPE_RULE(GELUF_ERF, SCALED_ERFC),
+        LOOM_SPIRV_MATH_F32_RECIPE_RULE(LOGISTICF, LOGISTIC_EXP2_F32),
+        LOOM_SPIRV_MATH_F32_RECIPE_RULE(SOFTPLUSF, SOFTPLUS_EXP2_F32),
+        LOOM_SPIRV_MATH_F32_RECIPE_RULE(SILUF, SILU_LOGISTIC_F32),
+        LOOM_SPIRV_MATH_F32_RECIPE_RULE(GELUF_TANH, GELU_TANH_F32),
+        LOOM_SPIRV_MATH_F32_RECIPE_RULE(GELUF_LOGISTIC, GELU_LOGISTIC_F32),
 #undef LOOM_SPIRV_MATH_F32_RECIPE_RULE
         [LOOM_TARGET_MATH_OP_CBRTF] = LOOM_SPIRV_MATH_DIRECT_RULE(
             LOOM_SCALAR_TYPE_SET_F32 | LOOM_SCALAR_TYPE_SET_FLOAT_LE16,
@@ -300,18 +299,15 @@ static const loom_target_math_policy_direct_rule_t
         LOOM_SPIRV_MATH_INVERSE_RULE(ACOSHF),
         LOOM_SPIRV_MATH_INVERSE_RULE(ATANHF),
 #undef LOOM_SPIRV_MATH_INVERSE_RULE
-#define LOOM_SPIRV_MATH_ACTIVATION_DIRECT_RULE(                       \
-    op_, recipe_, required_fastmath_, permission_constraint_)         \
-  [LOOM_TARGET_MATH_OP_##op_] = LOOM_TARGET_MATH_POLICY_DIRECT_RULE(  \
-      LOOM_SCALAR_TYPE_SET_F32, LOOM_TARGET_MATH_LANE_DOMAIN_SET_ALL, \
-      LOOM_TARGET_MATH_FASTMATH_FLAG_##required_fastmath_,            \
-      LOOM_TARGET_MATH_RECIPE_##recipe_, LOOM_SPIRV_MATH_ARCP_AFN,    \
-      LOOM_TARGET_MATH_FASTMATH_FLAG_NONE,                            \
-      LOOM_SPIRV_MATH_EVALUATION_SOURCE_F32,                          \
-      LOOM_SPIRV_MATH_CONSTRAINT_RECIPE_##recipe_,                    \
-      LOOM_SPIRV_MATH_CONSTRAINT_##permission_constraint_),
-        LOOM_SPIRV_MATH_ACTIVATION_OPS(LOOM_SPIRV_MATH_ACTIVATION_DIRECT_RULE)
-#undef LOOM_SPIRV_MATH_ACTIVATION_DIRECT_RULE
+        [LOOM_TARGET_MATH_OP_TANHF] = LOOM_TARGET_MATH_POLICY_DIRECT_RULE(
+            LOOM_SCALAR_TYPE_SET_F32 | LOOM_SCALAR_TYPE_SET_FLOAT_LE16,
+            LOOM_TARGET_MATH_LANE_DOMAIN_SET_ALL,
+            LOOM_TARGET_MATH_FASTMATH_FLAG_AFN,
+            LOOM_TARGET_MATH_RECIPE_TANH_LOGISTIC_F32, LOOM_SPIRV_MATH_ARCP_AFN,
+            LOOM_TARGET_MATH_FASTMATH_FLAG_NONE,
+            LOOM_SPIRV_MATH_EVALUATION_WIDENED_F32,
+            LOOM_SPIRV_MATH_CONSTRAINT_RECIPE_TANH_LOGISTIC_F32,
+            LOOM_SPIRV_MATH_CONSTRAINT_ACTIVATION_AFN),
 };
 
 #undef LOOM_SPIRV_MATH_DIRECT_RULE
@@ -373,12 +369,8 @@ enum loom_spirv_math_rule_e {
   LOOM_SPIRV_MATH_RULE_CUBE_ROOT_F64,
   LOOM_SPIRV_MATH_RULE_ERF_F64,
   LOOM_SPIRV_MATH_RULE_SCALED_ERFC_F64,
-#define LOOM_SPIRV_MATH_ACTIVATION_RULE_ENUM(op_, recipe_, required_fastmath_, \
-                                             permission_constraint_)           \
-  LOOM_SPIRV_MATH_RULE_ACTIVATION_##op_,
-  LOOM_SPIRV_MATH_ACTIVATION_OPS(LOOM_SPIRV_MATH_ACTIVATION_RULE_ENUM)
-#undef LOOM_SPIRV_MATH_ACTIVATION_RULE_ENUM
-      LOOM_SPIRV_MATH_RULE_COUNT_,
+  LOOM_SPIRV_MATH_RULE_RANGE_REDUCED_ACTIVATION_F64,
+  LOOM_SPIRV_MATH_RULE_COUNT_,
 };
 
 static const loom_target_math_policy_rule_t
@@ -395,6 +387,7 @@ static const loom_target_math_policy_rule_t
         LOOM_SPIRV_MATH_F64_RECIPE_RULE(CUBE_ROOT, NONE),
         LOOM_SPIRV_MATH_F64_RECIPE_RULE(ERF, NONE),
         LOOM_SPIRV_MATH_F64_RECIPE_RULE(SCALED_ERFC, NONE),
+        LOOM_SPIRV_MATH_F64_RECIPE_RULE(RANGE_REDUCED_ACTIVATION, NONE),
 #undef LOOM_SPIRV_MATH_F64_RECIPE_RULE
 #define LOOM_SPIRV_BF16_ROW(family)                                 \
   [LOOM_SPIRV_MATH_RULE_##family##_BF16] = {                        \
@@ -558,21 +551,6 @@ static const loom_target_math_policy_rule_t
                 .decision_constraint =
                     LOOM_SPIRV_MATH_CONSTRAINT_RECIPE_TRIGONOMETRIC_F32,
             },
-#define LOOM_SPIRV_MATH_ACTIVATION_RULE(op_, recipe_, required_fastmath_, \
-                                        permission_constraint_)           \
-  [LOOM_SPIRV_MATH_RULE_ACTIVATION_##op_] = {                             \
-      .match = LOOM_SPIRV_MATH_MATCH(                                     \
-          LOOM_SCALAR_TYPE_SET_FLOAT_LE16,                                \
-          LOOM_TARGET_MATH_FASTMATH_FLAG_##required_fastmath_),           \
-      .recipe = LOOM_TARGET_MATH_RECIPE_##recipe_,                        \
-      .recipe_fastmath_flags = LOOM_SPIRV_MATH_ARCP_AFN,                  \
-      .evaluation = LOOM_SPIRV_MATH_EVALUATION_WIDENED_F32,               \
-      .decision_constraint = LOOM_SPIRV_MATH_CONSTRAINT_RECIPE_##recipe_, \
-      .permission_constraint =                                            \
-          LOOM_SPIRV_MATH_CONSTRAINT_##permission_constraint_,            \
-  },
-        LOOM_SPIRV_MATH_ACTIVATION_OPS(LOOM_SPIRV_MATH_ACTIVATION_RULE)
-#undef LOOM_SPIRV_MATH_ACTIVATION_RULE
 };
 
 #undef LOOM_SPIRV_MATH_MATCH
@@ -604,6 +582,12 @@ static const loom_target_math_policy_rule_span_t
         LOOM_SPIRV_MATH_F64_RECIPE_SPAN(ERFF, ERF),
         LOOM_SPIRV_MATH_F64_RECIPE_SPAN(ERFCF, SCALED_ERFC),
         LOOM_SPIRV_MATH_F64_RECIPE_SPAN(GELUF_ERF, SCALED_ERFC),
+        LOOM_SPIRV_MATH_F64_RECIPE_SPAN(LOGISTICF, RANGE_REDUCED_ACTIVATION),
+        LOOM_SPIRV_MATH_F64_RECIPE_SPAN(SOFTPLUSF, RANGE_REDUCED_ACTIVATION),
+        LOOM_SPIRV_MATH_F64_RECIPE_SPAN(SILUF, RANGE_REDUCED_ACTIVATION),
+        LOOM_SPIRV_MATH_F64_RECIPE_SPAN(GELUF_TANH, RANGE_REDUCED_ACTIVATION),
+        LOOM_SPIRV_MATH_F64_RECIPE_SPAN(GELUF_LOGISTIC,
+                                        RANGE_REDUCED_ACTIVATION),
 #undef LOOM_SPIRV_MATH_F64_RECIPE_SPAN
 #define LOOM_SPIRV_MATH_BINARY_ARITHMETIC(op, family, count)            \
   [LOOM_TARGET_MATH_OP_##op] =                                          \
@@ -657,19 +641,13 @@ static const loom_target_math_policy_rule_span_t
         LOOM_SPIRV_MATH_INVERSE_SPAN(ACOSHF),
         LOOM_SPIRV_MATH_INVERSE_SPAN(ATANHF),
 #undef LOOM_SPIRV_MATH_INVERSE_SPAN
-#define LOOM_SPIRV_MATH_ACTIVATION_SPAN(op_, recipe_, required_fastmath_, \
-                                        permission_constraint_)           \
-  [LOOM_TARGET_MATH_OP_##op_] = LOOM_SPIRV_MATH_SPAN(                     \
-      LOOM_SPIRV_MATH_RULE_ACTIVATION_##op_, 1,                           \
-      LOOM_SPIRV_MATH_CONSTRAINT_ACTIVATION_F32_EVALUATION),
-        LOOM_SPIRV_MATH_ACTIVATION_OPS(LOOM_SPIRV_MATH_ACTIVATION_SPAN)
-#undef LOOM_SPIRV_MATH_ACTIVATION_SPAN
+        [LOOM_TARGET_MATH_OP_TANHF] = LOOM_SPIRV_MATH_SPAN(
+            0, 0, LOOM_SPIRV_MATH_CONSTRAINT_ACTIVATION_F32_EVALUATION),
 };
 
 #undef LOOM_SPIRV_MATH_RANGE
 #undef LOOM_SPIRV_MATH_SPAN
 #undef LOOM_SPIRV_MATH_ARCP_AFN
-#undef LOOM_SPIRV_MATH_ACTIVATION_OPS
 
 static const loom_target_math_policy_table_t kSpirvMathPolicyTable = {
     .operation_spans = kSpirvMathOperationSpans,

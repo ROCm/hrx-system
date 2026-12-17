@@ -142,7 +142,6 @@ loom_corpus_test(
             "memory/buffer/positions.loom:@shared_position_equality": "TARGET/003",
             "memory/buffer/positions.loom:@storage_domain_equality": "TARGET/001",
             "memory/storage/private.loom:@private_vector_lookup_values": "TARGET/001",
-            "numeric/float/activations.loom:@ordinary_activation_values": "LOWERING/036",
         },
     },
 )

@@ -255,11 +255,19 @@ TEST(MathPolicyTest, ExponentialAndActivationFamilies) {
             loom_target_math_policy_decision_t decision = {};
             loom_target_math_policy_query(entry.policy, &query, &decision);
             if (activation_recipe != LOOM_TARGET_MATH_RECIPE_UNKNOWN) {
-              if (element == LOOM_SCALAR_TYPE_F64 ||
-                  (operation == LOOM_TARGET_MATH_OP_TANHF &&
+              if (operation == LOOM_TARGET_MATH_OP_TANHF &&
+                  (element == LOOM_SCALAR_TYPE_F64 ||
                    !(flags & LOOM_TARGET_MATH_FASTMATH_FLAG_AFN))) {
                 EXPECT_EQ(decision.action,
                           LOOM_TARGET_MATH_POLICY_ACTION_REJECT);
+              } else if (element == LOOM_SCALAR_TYPE_F64) {
+                EXPECT_EQ(decision.action,
+                          LOOM_TARGET_MATH_POLICY_ACTION_REWRITE);
+                EXPECT_EQ(decision.recipe,
+                          LOOM_TARGET_MATH_RECIPE_RANGE_REDUCED_ACTIVATION);
+                EXPECT_EQ(decision.evaluation.kind,
+                          LOOM_TARGET_MATH_EVALUATION_SOURCE);
+                EXPECT_EQ(decision.recipe_fastmath_flags, 0);
               } else {
                 EXPECT_EQ(decision.action,
                           LOOM_TARGET_MATH_POLICY_ACTION_REWRITE);
