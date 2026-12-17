@@ -27,6 +27,13 @@ static inline bool loom_math_packet_uses_split_products(
          evaluation->descriptor.product_element_type == LOOM_SCALAR_TYPE_BF16;
 }
 
+// Packet bodies start without source permissions. Set these flags only where
+// the recipe bounds both the F32 factors and their BF16 approximations.
+enum {
+  LOOM_MATH_PACKET_FINITE =
+      LOOM_TARGET_MATH_FASTMATH_FLAG_NNAN | LOOM_TARGET_MATH_FASTMATH_FLAG_NINF,
+};
+
 // Compares signed encodings. For magnitudes these keys order subnormals
 // exactly and place NaNs above infinity. Compared to zero they retain -0.
 iree_status_t loom_math_packet_compare_encodings(

@@ -69,16 +69,18 @@ static iree_status_t loom_math_split_factor(loom_math_evaluation_t* evaluation,
   const loom_type_t narrow = evaluation->product_type;
   const loom_type_t pair = evaluation->paired_product_type;
   const uint8_t flags = evaluation->descriptor.conversion.product_flags;
+  const uint8_t residual_flags =
+      evaluation->fastmath_flags & LOOM_MATH_PACKET_FINITE;
   loom_value_id_t high, low, extended, residual;
   LOOM_VECTOR(fptrunc, high, flags, value, wide, narrow);
   LOOM_VECTOR(extf, extended, flags, high, narrow, wide);
-  LOOM_VECTOR(subf, residual, 0, value, extended, wide);
+  LOOM_VECTOR(subf, residual, residual_flags, value, extended, wide);
   LOOM_VECTOR(fptrunc, low, flags, residual, wide, narrow);
   LOOM_VECTOR(interleave, out->high_low, 0, high, low, pair);
   if (loom_math_packet_full_precision(evaluation)) {
     loom_value_id_t tail;
     LOOM_VECTOR(extf, extended, flags, low, narrow, wide);
-    LOOM_VECTOR(subf, residual, 0, residual, extended, wide);
+    LOOM_VECTOR(subf, residual, residual_flags, residual, extended, wide);
     LOOM_VECTOR(fptrunc, tail, flags, residual, wide, narrow);
     LOOM_VECTOR(interleave, out->cross, 0, tail, low, pair);
     LOOM_VECTOR(interleave, out->leading, 0, high, high, pair);
