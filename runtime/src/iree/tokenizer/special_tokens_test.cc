@@ -243,746 +243,136 @@ TEST_P(SpecialTokensLayoutTest, AlignedMetadataMatchesEveryToken) {
       0u);
   for (uint32_t i = 0; i < GetParam(); ++i) {
     const char content[] = {'<', static_cast<char>('0' + i), '>'};
-    iree_tokenizer_special_tokens_encode_state_t state;
-    iree_tokenizer_special_tokens_encode_state_initialize(&state);
-    iree_host_size_t length = 0;
-    iree_tokenizer_token_id_t id = -1;
-    EXPECT_EQ(iree_tokenizer_special_tokens_match(
-                  &tokens_, iree_make_string_view(content, sizeof(content)),
-                  &state, &length, &id),
-              IREE_TOKENIZER_SPECIAL_TOKENS_MATCHED);
-    EXPECT_EQ(length, sizeof(content));
-    EXPECT_EQ(id, i);
+    auto match = iree_tokenizer_special_tokens_find(
+        &tokens_, iree_make_string_view(content, sizeof(content)), true);
+    ASSERT_TRUE(match.complete);
+    EXPECT_EQ(match.offset, 0u);
+    EXPECT_EQ(tokens_.ids[match.index], i);
+    EXPECT_EQ(iree_tokenizer_special_tokens_content(&tokens_, match.index).size,
+              sizeof(content));
   }
 }
 
 INSTANTIATE_TEST_SUITE_P(TokenCounts, SpecialTokensLayoutTest,
                          ::testing::Range(1u, 9u));
 
-class SpecialTokensMatchTest : public ::testing::Test {
- protected:
-  void SetUp() override {
-    iree_tokenizer_special_tokens_builder_t builder;
-    iree_tokenizer_special_tokens_builder_initialize(iree_allocator_system(),
-                                                     &builder);
-
-    // GPT-2 style special tokens.
-    IREE_ASSERT_OK(iree_tokenizer_special_tokens_builder_add(
-        &builder, IREE_SV("<|endoftext|>"), 50256,
-        IREE_TOKENIZER_SPECIAL_TOKEN_FLAG_NONE));
-    IREE_ASSERT_OK(iree_tokenizer_special_tokens_builder_add(
-        &builder, IREE_SV("<|startoftext|>"), 50257,
-        IREE_TOKENIZER_SPECIAL_TOKEN_FLAG_NONE));
-    // BERT style.
-    IREE_ASSERT_OK(iree_tokenizer_special_tokens_builder_add(
-        &builder, IREE_SV("[CLS]"), 101,
-        IREE_TOKENIZER_SPECIAL_TOKEN_FLAG_NONE));
-    IREE_ASSERT_OK(iree_tokenizer_special_tokens_builder_add(
-        &builder, IREE_SV("[SEP]"), 102,
-        IREE_TOKENIZER_SPECIAL_TOKEN_FLAG_NONE));
-    IREE_ASSERT_OK(iree_tokenizer_special_tokens_builder_add(
-        &builder, IREE_SV("[MASK]"), 103,
-        IREE_TOKENIZER_SPECIAL_TOKEN_FLAG_NONE));
-
-    IREE_ASSERT_OK(iree_tokenizer_special_tokens_builder_build(
-        &builder, iree_allocator_system(), &special_tokens_));
-    iree_tokenizer_special_tokens_builder_deinitialize(&builder);
-
-    iree_tokenizer_special_tokens_encode_state_initialize(&state_);
-  }
-
-  void TearDown() override {
-    iree_tokenizer_special_tokens_deinitialize(&special_tokens_);
-  }
-
-  // Resets state between tests that need fresh state.
-  void ResetState() {
-    iree_tokenizer_special_tokens_encode_state_initialize(&state_);
-  }
-
-  iree_tokenizer_special_tokens_t special_tokens_;
-  iree_tokenizer_special_tokens_encode_state_t state_;
-};
-
-TEST_F(SpecialTokensMatchTest, ExactMatch) {
-  iree_host_size_t length = 0;
-  iree_tokenizer_token_id_t id = 0;
-
-  auto result = iree_tokenizer_special_tokens_match(
-      &special_tokens_, IREE_SV("<|endoftext|>"), &state_, &length, &id);
-
-  EXPECT_EQ(result, IREE_TOKENIZER_SPECIAL_TOKENS_MATCHED);
-  EXPECT_EQ(length, 13u);
-  EXPECT_EQ(id, 50256);
-}
-
-TEST_F(SpecialTokensMatchTest, MatchWithTrailingText) {
-  iree_host_size_t length = 0;
-  iree_tokenizer_token_id_t id = 0;
-
-  auto result = iree_tokenizer_special_tokens_match(
-      &special_tokens_, IREE_SV("[CLS]hello world"), &state_, &length, &id);
-
-  EXPECT_EQ(result, IREE_TOKENIZER_SPECIAL_TOKENS_MATCHED);
-  EXPECT_EQ(length, 5u);
-  EXPECT_EQ(id, 101);
-}
-
-TEST_F(SpecialTokensMatchTest, NoMatchDifferentFirstByte) {
-  iree_host_size_t length = 0;
-  iree_tokenizer_token_id_t id = 0;
-
-  auto result = iree_tokenizer_special_tokens_match(
-      &special_tokens_, IREE_SV("hello world"), &state_, &length, &id);
-
-  EXPECT_EQ(result, IREE_TOKENIZER_SPECIAL_TOKENS_NO_MATCH);
-}
-
-TEST_F(SpecialTokensMatchTest, NoMatchSameFirstByteDifferentContent) {
-  iree_host_size_t length = 0;
-  iree_tokenizer_token_id_t id = 0;
-
-  // Starts with '<' but doesn't match any token.
-  auto result = iree_tokenizer_special_tokens_match(
-      &special_tokens_, IREE_SV("<html>"), &state_, &length, &id);
-
-  EXPECT_EQ(result, IREE_TOKENIZER_SPECIAL_TOKENS_NO_MATCH);
-}
-
-TEST_F(SpecialTokensMatchTest, NeedMorePartialPrefix) {
-  iree_host_size_t length = 0;
-  iree_tokenizer_token_id_t id = 0;
-
-  // "<|" could be start of "<|endoftext|>" or "<|startoftext|>".
-  auto result = iree_tokenizer_special_tokens_match(
-      &special_tokens_, IREE_SV("<|"), &state_, &length, &id);
-
-  EXPECT_EQ(result, IREE_TOKENIZER_SPECIAL_TOKENS_NEED_MORE);
-}
-
-TEST_F(SpecialTokensMatchTest, NeedMorePartialToken) {
-  iree_host_size_t length = 0;
-  iree_tokenizer_token_id_t id = 0;
-
-  // Partial "<|endoftext|>" - could match if more data comes.
-  auto result = iree_tokenizer_special_tokens_match(
-      &special_tokens_, IREE_SV("<|endof"), &state_, &length, &id);
-
-  EXPECT_EQ(result, IREE_TOKENIZER_SPECIAL_TOKENS_NEED_MORE);
-}
-
-TEST_F(SpecialTokensMatchTest, LongestMatchWins) {
-  // Build a special tokens collection with overlapping tokens.
+TEST(SpecialTokensSearch, EarliestStartThenLongestSpelling) {
   iree_tokenizer_special_tokens_builder_t builder;
   iree_tokenizer_special_tokens_builder_initialize(iree_allocator_system(),
                                                    &builder);
-  IREE_ASSERT_OK(iree_tokenizer_special_tokens_builder_add(
-      &builder, IREE_SV("<s>"), 1, IREE_TOKENIZER_SPECIAL_TOKEN_FLAG_NONE));
-  IREE_ASSERT_OK(iree_tokenizer_special_tokens_builder_add(
-      &builder, IREE_SV("<special>"), 2,
-      IREE_TOKENIZER_SPECIAL_TOKEN_FLAG_NONE));
-
-  iree_tokenizer_special_tokens_t special_tokens;
+  int32_t next_id = 0;
+  for (const char* spelling : {"ab", "abc", "abcdef", "abcé", "zabq",
+                               "<|endoftext|>", "<|startoftext|>", "[CLS]"}) {
+    IREE_ASSERT_OK(iree_tokenizer_special_tokens_builder_add(
+        &builder, iree_make_cstring_view(spelling), next_id++,
+        IREE_TOKENIZER_SPECIAL_TOKEN_FLAG_NONE));
+  }
+  iree_tokenizer_special_tokens_t tokens;
   IREE_ASSERT_OK(iree_tokenizer_special_tokens_builder_build(
-      &builder, iree_allocator_system(), &special_tokens));
+      &builder, iree_allocator_system(), &tokens));
   iree_tokenizer_special_tokens_builder_deinitialize(&builder);
 
-  iree_host_size_t length = 0;
-  iree_tokenizer_token_id_t id = 0;
-
-  // Both "<s>" and "<special>" could match, but longest wins.
-  auto result = iree_tokenizer_special_tokens_match(
-      &special_tokens, IREE_SV("<special>token"), &state_, &length, &id);
-
-  EXPECT_EQ(result, IREE_TOKENIZER_SPECIAL_TOKENS_MATCHED);
-  EXPECT_EQ(length, 9u);  // "<special>" is 9 bytes.
-  EXPECT_EQ(id, 2);
-
-  iree_tokenizer_special_tokens_deinitialize(&special_tokens);
-}
-
-TEST_F(SpecialTokensMatchTest, EmptyInput) {
-  iree_host_size_t length = 0;
-  iree_tokenizer_token_id_t id = 0;
-
-  auto result = iree_tokenizer_special_tokens_match(
-      &special_tokens_, iree_string_view_empty(), &state_, &length, &id);
-
-  EXPECT_EQ(result, IREE_TOKENIZER_SPECIAL_TOKENS_NO_MATCH);
-}
-
-TEST_F(SpecialTokensMatchTest, EmptySpecialTokens) {
-  iree_tokenizer_special_tokens_t empty;
-  iree_tokenizer_special_tokens_initialize(&empty);
-
-  iree_host_size_t length = 0;
-  iree_tokenizer_token_id_t id = 0;
-
-  auto result = iree_tokenizer_special_tokens_match(
-      &empty, IREE_SV("<|endoftext|>"), &state_, &length, &id);
-
-  EXPECT_EQ(result, IREE_TOKENIZER_SPECIAL_TOKENS_NO_MATCH);
-
-  iree_tokenizer_special_tokens_deinitialize(&empty);
-}
-
-//===----------------------------------------------------------------------===//
-// Streaming Continuation Tests
-//===----------------------------------------------------------------------===//
-
-// Tests that match() correctly handles streaming continuation where caller
-// provides NEW bytes only (not re-provided bytes) after NEED_MORE.
-TEST_F(SpecialTokensMatchTest, StreamingContinuationFullMatch) {
-  // Simulate streaming "<|endoftext|>" in 3 chunks: "<|", "endoftext", "|>"
-  iree_host_size_t length = 0;
-  iree_tokenizer_token_id_t id = 0;
-
-  // Chunk 1: "<|" (2 bytes)
-  ResetState();
-  auto result = iree_tokenizer_special_tokens_match(
-      &special_tokens_, IREE_SV("<|"), &state_, &length, &id);
-  EXPECT_EQ(result, IREE_TOKENIZER_SPECIAL_TOKENS_NEED_MORE);
-  EXPECT_EQ(state_.match_position, 2u);
-
-  // Chunk 2: "endoftext" (9 bytes) - continuation, state tracks progress
-  result = iree_tokenizer_special_tokens_match(
-      &special_tokens_, IREE_SV("endoftext"), &state_, &length, &id);
-  EXPECT_EQ(result, IREE_TOKENIZER_SPECIAL_TOKENS_NEED_MORE);
-  EXPECT_EQ(state_.match_position, 11u);
-
-  // Chunk 3: "|>" (2 bytes) - completes the match
-  result = iree_tokenizer_special_tokens_match(&special_tokens_, IREE_SV("|>"),
-                                               &state_, &length, &id);
-  EXPECT_EQ(result, IREE_TOKENIZER_SPECIAL_TOKENS_MATCHED);
-  EXPECT_EQ(length, 2u);  // Only NEW bytes consumed.
-  EXPECT_EQ(id, 50256);
-  EXPECT_EQ(state_.match_position, 0u);  // Cleared on match.
-}
-
-TEST_F(SpecialTokensMatchTest, StreamingContinuationByteByByte) {
-  // Stream "<|endoftext|>" one byte at a time.
-  iree_host_size_t length = 0;
-  iree_tokenizer_token_id_t id = 0;
-  const char* token = "<|endoftext|>";
-  size_t token_len = strlen(token);
-
-  ResetState();
-  for (size_t i = 0; i < token_len - 1; ++i) {
-    auto result = iree_tokenizer_special_tokens_match(
-        &special_tokens_, iree_make_string_view(&token[i], 1), &state_, &length,
-        &id);
-    EXPECT_EQ(result, IREE_TOKENIZER_SPECIAL_TOKENS_NEED_MORE)
-        << "Failed at byte " << i << " ('" << token[i] << "')";
-    EXPECT_EQ(state_.match_position, i + 1);
+  // -1 means the view is exhausted. -2 means a spelling is still viable.
+  struct Case {
+    // Available bytes, possibly ending inside a character.
+    const char* text;
+    // First possible token start in an open span.
+    size_t open_offset;
+    // Match when more bytes may arrive.
+    int32_t open_id;
+    // First complete match when the producer has finished.
+    size_t final_offset;
+    // Match at end of input.
+    int32_t final_id;
+  };
+  const Case cases[] = {
+      {"", 0, -1, 0, -1},
+      {"xyz", 2, -2, 3, -1},
+      {"a", 0, -2, 1, -1},
+      {"ab", 0, -2, 0, 0},
+      {"abx", 0, 0, 0, 0},
+      {"abcd", 0, -2, 0, 1},
+      {"abcdefg", 0, 2, 0, 2},
+      {"abc\xc3", 0, -2, 0, 1},
+      {"abcé", 0, 3, 0, 3},
+      {"zab", 0, -2, 1, 0},
+      {"zabc", 1, -2, 1, 1},
+      {"zabq", 0, 4, 0, 4},
+      {"!zabcdef", 2, 2, 2, 2},
+      {"!<html>", 7, -1, 7, -1},
+      {"<|", 0, -2, 2, -1},
+      {"<|endof", 0, -2, 7, -1},
+      {"<|endoftext|>x", 0, 5, 0, 5},
+      {"<|startoftext|>", 0, 6, 0, 6},
+      {"<|start[CLS]", 7, 7, 7, 7},
+  };
+  for (const auto& item : cases) {
+    SCOPED_TRACE(item.text);
+    auto input = iree_make_cstring_view(item.text);
+    for (bool final : {false, true}) {
+      SCOPED_TRACE(final);
+      auto match = iree_tokenizer_special_tokens_find(&tokens, input, final);
+      int32_t expected = final ? item.final_id : item.open_id;
+      EXPECT_EQ(match.offset, final ? item.final_offset : item.open_offset);
+      ASSERT_EQ(match.complete, expected >= 0);
+      if (expected == -1) {
+        EXPECT_EQ(match.offset, input.size);
+      } else {
+        ASSERT_LT(match.offset, input.size);
+        ASSERT_LT(match.index, tokens.count);
+        auto suffix =
+            iree_string_view_substr(input, match.offset, IREE_HOST_SIZE_MAX);
+        auto spelling =
+            iree_tokenizer_special_tokens_content(&tokens, match.index);
+        if (match.complete) {
+          EXPECT_EQ(tokens.ids[match.index], expected);
+          EXPECT_TRUE(iree_string_view_starts_with(suffix, spelling));
+        } else {
+          EXPECT_GT(spelling.size, suffix.size);
+          EXPECT_TRUE(iree_string_view_starts_with(spelling, suffix));
+        }
+      }
+    }
   }
-
-  // Final byte completes the match.
-  auto result = iree_tokenizer_special_tokens_match(
-      &special_tokens_, iree_make_string_view(&token[token_len - 1], 1),
-      &state_, &length, &id);
-  EXPECT_EQ(result, IREE_TOKENIZER_SPECIAL_TOKENS_MATCHED);
-  EXPECT_EQ(length, 1u);
-  EXPECT_EQ(id, 50256);
+  iree_tokenizer_special_tokens_deinitialize(&tokens);
 }
 
-TEST_F(SpecialTokensMatchTest, StreamingContinuationMismatchMidway) {
-  // Start matching "<|endoftext|>" but diverge at byte 7 ("<|endofX").
-  iree_host_size_t length = 0;
-  iree_tokenizer_token_id_t id = 0;
-
-  ResetState();
-  auto result = iree_tokenizer_special_tokens_match(
-      &special_tokens_, IREE_SV("<|endof"), &state_, &length, &id);
-  EXPECT_EQ(result, IREE_TOKENIZER_SPECIAL_TOKENS_NEED_MORE);
-  EXPECT_EQ(state_.match_position, 7u);
-
-  // Now provide "X" which doesn't match "t" (expected next byte).
-  result = iree_tokenizer_special_tokens_match(&special_tokens_, IREE_SV("X"),
-                                               &state_, &length, &id);
-  EXPECT_EQ(result, IREE_TOKENIZER_SPECIAL_TOKENS_NO_MATCH);
-  // State still has match_position for get_partial() reconstruction.
-  EXPECT_EQ(state_.match_position, 7u);
-}
-
-TEST_F(SpecialTokensMatchTest, StreamingContinuationGetPartial) {
-  // Start a partial match, then verify get_partial() reconstructs correctly.
-  iree_host_size_t length = 0;
-  iree_tokenizer_token_id_t id = 0;
-
-  ResetState();
-  auto result = iree_tokenizer_special_tokens_match(
-      &special_tokens_, IREE_SV("<|endo"), &state_, &length, &id);
-  EXPECT_EQ(result, IREE_TOKENIZER_SPECIAL_TOKENS_NEED_MORE);
-  EXPECT_EQ(state_.match_position, 6u);
-
-  // Reconstruct the partial match bytes.
-  uint8_t buffer[32];
-  iree_host_size_t partial_size =
-      iree_tokenizer_special_tokens_encode_state_get_partial(
-          &state_, &special_tokens_, buffer);
-  EXPECT_EQ(partial_size, 6u);
-  EXPECT_EQ(memcmp(buffer, "<|endo", 6), 0);
-}
-
-TEST_F(SpecialTokensMatchTest, StreamingContinuationMatchWithExtraData) {
-  // Match completes but caller provides extra bytes beyond the token.
-  iree_host_size_t length = 0;
-  iree_tokenizer_token_id_t id = 0;
-
-  ResetState();
-  auto result = iree_tokenizer_special_tokens_match(
-      &special_tokens_, IREE_SV("<|endoftext"), &state_, &length, &id);
-  EXPECT_EQ(result, IREE_TOKENIZER_SPECIAL_TOKENS_NEED_MORE);
-  EXPECT_EQ(state_.match_position, 11u);
-
-  // Provide "|>extra" - should match and report only 2 bytes consumed.
-  result = iree_tokenizer_special_tokens_match(
-      &special_tokens_, IREE_SV("|>extra"), &state_, &length, &id);
-  EXPECT_EQ(result, IREE_TOKENIZER_SPECIAL_TOKENS_MATCHED);
-  EXPECT_EQ(length, 2u);  // Only "|>" consumed, "extra" remains.
-  EXPECT_EQ(id, 50256);
-}
-
-TEST_F(SpecialTokensMatchTest, StreamingContinuationEmptyChunk) {
-  // Empty chunk during continuation should return NO_MATCH (nothing to check).
-  iree_host_size_t length = 0;
-  iree_tokenizer_token_id_t id = 0;
-
-  ResetState();
-  auto result = iree_tokenizer_special_tokens_match(
-      &special_tokens_, IREE_SV("<|"), &state_, &length, &id);
-  EXPECT_EQ(result, IREE_TOKENIZER_SPECIAL_TOKENS_NEED_MORE);
-
-  // Empty continuation.
-  result = iree_tokenizer_special_tokens_match(
-      &special_tokens_, iree_string_view_empty(), &state_, &length, &id);
-  EXPECT_EQ(result, IREE_TOKENIZER_SPECIAL_TOKENS_NO_MATCH);
-}
-
-//===----------------------------------------------------------------------===//
-// Encode State Tests
-//===----------------------------------------------------------------------===//
-
-TEST(SpecialTokensEncodeState, Initialize) {
-  iree_tokenizer_special_tokens_encode_state_t state;
-  iree_tokenizer_special_tokens_encode_state_initialize(&state);
-
-  EXPECT_EQ(state.match_position, 0u);
-  EXPECT_FALSE(iree_tokenizer_special_tokens_encode_state_has_partial(&state));
-}
-
-TEST(SpecialTokensEncodeState, ClearPartial) {
-  iree_tokenizer_special_tokens_encode_state_t state;
-  state.match_position = 5;
-  state.partial_token_index = 1;
-
-  iree_tokenizer_special_tokens_encode_state_clear_partial(&state);
-
-  EXPECT_EQ(state.match_position, 0u);
-  EXPECT_FALSE(iree_tokenizer_special_tokens_encode_state_has_partial(&state));
-}
-
-//===----------------------------------------------------------------------===//
-// Flag Behavior Tests (lstrip/rstrip/single_word)
-//===----------------------------------------------------------------------===//
-
-// Test fixture for flag behavior tests. Builds special tokens with specific
-// flags to verify boundary checking works correctly.
-class SpecialTokensFlagsTest : public ::testing::Test {
- protected:
-  void SetUp() override {
-    iree_tokenizer_special_tokens_encode_state_initialize(&state_);
-  }
-
-  void TearDown() override {
-    iree_tokenizer_special_tokens_deinitialize(&special_tokens_);
-  }
-
-  // Builds special tokens with a single token having the specified flags.
-  void BuildWithFlags(const char* content, iree_tokenizer_token_id_t id,
-                      iree_tokenizer_special_token_flags_t flags) {
-    iree_tokenizer_special_tokens_builder_t builder;
-    iree_tokenizer_special_tokens_builder_initialize(iree_allocator_system(),
-                                                     &builder);
+TEST(SpecialTokensSearch, MatchedEntryIdentifiesSurroundingPolicy) {
+  iree_tokenizer_special_tokens_builder_t builder;
+  iree_tokenizer_special_tokens_builder_initialize(iree_allocator_system(),
+                                                   &builder);
+  for (uint8_t flags = 0; flags < 8; ++flags) {
+    const char spelling[] = {'t', static_cast<char>('0' + flags)};
     IREE_ASSERT_OK(iree_tokenizer_special_tokens_builder_add(
-        &builder, iree_make_cstring_view(content), id, flags));
-    IREE_ASSERT_OK(iree_tokenizer_special_tokens_builder_build(
-        &builder, iree_allocator_system(), &special_tokens_));
-    iree_tokenizer_special_tokens_builder_deinitialize(&builder);
+        &builder, iree_make_string_view(spelling, 2), flags, flags));
   }
+  iree_tokenizer_special_tokens_t tokens;
+  IREE_ASSERT_OK(iree_tokenizer_special_tokens_builder_build(
+      &builder, iree_allocator_system(), &tokens));
+  iree_tokenizer_special_tokens_builder_deinitialize(&builder);
 
-  // Attempts match and returns the result.
-  iree_tokenizer_special_tokens_match_result_t TryMatch(
-      iree_string_view_t input, iree_host_size_t* out_length = nullptr,
-      iree_tokenizer_token_id_t* out_id = nullptr) {
-    iree_host_size_t length = 0;
-    iree_tokenizer_token_id_t id = 0;
-    auto result = iree_tokenizer_special_tokens_match(&special_tokens_, input,
-                                                      &state_, &length, &id);
-    if (out_length) {
-      *out_length = length;
-    }
-    if (out_id) {
-      *out_id = id;
-    }
-    return result;
-  }
-
-  // Simulates consuming bytes before attempting match (updates prev_byte
-  // state).
-  void ConsumeBytes(iree_string_view_t bytes) {
-    for (iree_host_size_t i = 0; i < bytes.size; ++i) {
-      state_.prev_byte_plus_one = (uint8_t)bytes.data[i] + 1;
-      state_.at_start_of_input = false;
+  for (uint8_t flags = 0; flags < 8; ++flags) {
+    for (char before : {' ', '\t', '!', 'x'}) {
+      for (char after : {' ', '\n', '!', 'x'}) {
+        const char text[] = {before, 't', static_cast<char>('0' + flags),
+                             after};
+        auto match = iree_tokenizer_special_tokens_find(
+            &tokens, iree_make_string_view(text, sizeof(text)), true);
+        if ((flags & IREE_TOKENIZER_SPECIAL_TOKEN_FLAG_SINGLE_WORD) &&
+            (before == 'x' || after == 'x')) {
+          EXPECT_EQ(match.offset, sizeof(text));
+          EXPECT_FALSE(match.complete);
+        } else {
+          ASSERT_TRUE(match.complete);
+          EXPECT_EQ(match.offset, 1u);
+          EXPECT_EQ(tokens.ids[match.index], flags);
+          EXPECT_EQ(tokens.flags[match.index], flags);
+        }
+      }
     }
   }
-
-  void ResetState() {
-    iree_tokenizer_special_tokens_encode_state_initialize(&state_);
-  }
-
-  iree_tokenizer_special_tokens_t special_tokens_ = {};
-  iree_tokenizer_special_tokens_encode_state_t state_;
-};
-
-//===----------------------------------------------------------------------===//
-// LSTRIP flag tests
-//===----------------------------------------------------------------------===//
-
-TEST_F(SpecialTokensFlagsTest, LstripMatchesAtStartOfInput) {
-  BuildWithFlags("<|special|>", 100, IREE_TOKENIZER_SPECIAL_TOKEN_FLAG_LSTRIP);
-
-  // At start of input, lstrip should allow match.
-  ResetState();
-  EXPECT_EQ(TryMatch(IREE_SV("<|special|>")),
-            IREE_TOKENIZER_SPECIAL_TOKENS_MATCHED);
+  iree_tokenizer_special_tokens_deinitialize(&tokens);
 }
-
-TEST_F(SpecialTokensFlagsTest, LstripMatchesAfterWhitespace) {
-  BuildWithFlags("<|special|>", 100, IREE_TOKENIZER_SPECIAL_TOKEN_FLAG_LSTRIP);
-
-  // After space, lstrip should allow match.
-  ResetState();
-  ConsumeBytes(IREE_SV(" "));
-  EXPECT_EQ(TryMatch(IREE_SV("<|special|>")),
-            IREE_TOKENIZER_SPECIAL_TOKENS_MATCHED);
-
-  // After tab.
-  ResetState();
-  ConsumeBytes(IREE_SV("\t"));
-  EXPECT_EQ(TryMatch(IREE_SV("<|special|>")),
-            IREE_TOKENIZER_SPECIAL_TOKENS_MATCHED);
-
-  // After newline.
-  ResetState();
-  ConsumeBytes(IREE_SV("\n"));
-  EXPECT_EQ(TryMatch(IREE_SV("<|special|>")),
-            IREE_TOKENIZER_SPECIAL_TOKENS_MATCHED);
-}
-
-TEST_F(SpecialTokensFlagsTest, LstripRejectsAfterNonWhitespace) {
-  BuildWithFlags("<|special|>", 100, IREE_TOKENIZER_SPECIAL_TOKEN_FLAG_LSTRIP);
-
-  // After letter 'a', lstrip should NOT allow match.
-  ResetState();
-  ConsumeBytes(IREE_SV("abc"));
-  EXPECT_EQ(TryMatch(IREE_SV("<|special|>")),
-            IREE_TOKENIZER_SPECIAL_TOKENS_NO_MATCH);
-
-  // After digit.
-  ResetState();
-  ConsumeBytes(IREE_SV("123"));
-  EXPECT_EQ(TryMatch(IREE_SV("<|special|>")),
-            IREE_TOKENIZER_SPECIAL_TOKENS_NO_MATCH);
-
-  // After punctuation.
-  ResetState();
-  ConsumeBytes(IREE_SV("!"));
-  EXPECT_EQ(TryMatch(IREE_SV("<|special|>")),
-            IREE_TOKENIZER_SPECIAL_TOKENS_NO_MATCH);
-}
-
-//===----------------------------------------------------------------------===//
-// RSTRIP flag tests
-//===----------------------------------------------------------------------===//
-
-TEST_F(SpecialTokensFlagsTest, RstripMatchesAtEndOfInput) {
-  BuildWithFlags("<|special|>", 100, IREE_TOKENIZER_SPECIAL_TOKEN_FLAG_RSTRIP);
-
-  // Exact match (no trailing bytes) = at end of input.
-  ResetState();
-  iree_host_size_t length = 0;
-  EXPECT_EQ(TryMatch(IREE_SV("<|special|>"), &length),
-            IREE_TOKENIZER_SPECIAL_TOKENS_MATCHED);
-  EXPECT_EQ(length, 11u);
-}
-
-TEST_F(SpecialTokensFlagsTest, RstripMatchesBeforeWhitespace) {
-  BuildWithFlags("<|special|>", 100, IREE_TOKENIZER_SPECIAL_TOKEN_FLAG_RSTRIP);
-
-  // Before space, rstrip should allow match.
-  ResetState();
-  iree_host_size_t length = 0;
-  EXPECT_EQ(TryMatch(IREE_SV("<|special|> "), &length),
-            IREE_TOKENIZER_SPECIAL_TOKENS_MATCHED);
-  EXPECT_EQ(length, 11u);
-
-  // Before tab.
-  ResetState();
-  EXPECT_EQ(TryMatch(IREE_SV("<|special|>\t")),
-            IREE_TOKENIZER_SPECIAL_TOKENS_MATCHED);
-
-  // Before newline.
-  ResetState();
-  EXPECT_EQ(TryMatch(IREE_SV("<|special|>\n")),
-            IREE_TOKENIZER_SPECIAL_TOKENS_MATCHED);
-}
-
-TEST_F(SpecialTokensFlagsTest, RstripMatchesBeforeNonWhitespace) {
-  BuildWithFlags("<|special|>", 100, IREE_TOKENIZER_SPECIAL_TOKEN_FLAG_RSTRIP);
-
-  // rstrip is a post-processing directive (strip trailing whitespace after the
-  // token), NOT a match condition. Tokens with rstrip always match regardless
-  // of what follows.
-  ResetState();
-  iree_host_size_t length = 0;
-  EXPECT_EQ(TryMatch(IREE_SV("<|special|>abc"), &length),
-            IREE_TOKENIZER_SPECIAL_TOKENS_MATCHED);
-  EXPECT_EQ(length, 11u);
-
-  // Before digit.
-  ResetState();
-  EXPECT_EQ(TryMatch(IREE_SV("<|special|>123"), &length),
-            IREE_TOKENIZER_SPECIAL_TOKENS_MATCHED);
-  EXPECT_EQ(length, 11u);
-
-  // Before punctuation.
-  ResetState();
-  EXPECT_EQ(TryMatch(IREE_SV("<|special|>!"), &length),
-            IREE_TOKENIZER_SPECIAL_TOKENS_MATCHED);
-  EXPECT_EQ(length, 11u);
-}
-
-//===----------------------------------------------------------------------===//
-// SINGLE_WORD flag tests
-//===----------------------------------------------------------------------===//
-
-TEST_F(SpecialTokensFlagsTest, SingleWordMatchesAtWordBoundaries) {
-  BuildWithFlags("TOKEN", 100, IREE_TOKENIZER_SPECIAL_TOKEN_FLAG_SINGLE_WORD);
-
-  // At start (word boundary) and end (word boundary).
-  ResetState();
-  EXPECT_EQ(TryMatch(IREE_SV("TOKEN")), IREE_TOKENIZER_SPECIAL_TOKENS_MATCHED);
-
-  // After space, before space.
-  ResetState();
-  ConsumeBytes(IREE_SV(" "));
-  EXPECT_EQ(TryMatch(IREE_SV("TOKEN ")), IREE_TOKENIZER_SPECIAL_TOKENS_MATCHED);
-
-  // After punctuation, before punctuation.
-  ResetState();
-  ConsumeBytes(IREE_SV("!"));
-  EXPECT_EQ(TryMatch(IREE_SV("TOKEN!")), IREE_TOKENIZER_SPECIAL_TOKENS_MATCHED);
-}
-
-TEST_F(SpecialTokensFlagsTest, SingleWordRejectsWhenNotAtWordBoundary) {
-  BuildWithFlags("TOKEN", 100, IREE_TOKENIZER_SPECIAL_TOKEN_FLAG_SINGLE_WORD);
-
-  // After letter (not a word boundary).
-  ResetState();
-  ConsumeBytes(IREE_SV("abc"));
-  EXPECT_EQ(TryMatch(IREE_SV("TOKEN")), IREE_TOKENIZER_SPECIAL_TOKENS_NO_MATCH);
-
-  // Before letter (not a word boundary).
-  ResetState();
-  EXPECT_EQ(TryMatch(IREE_SV("TOKENabc")),
-            IREE_TOKENIZER_SPECIAL_TOKENS_NO_MATCH);
-
-  // After digit (not a word boundary).
-  ResetState();
-  ConsumeBytes(IREE_SV("123"));
-  EXPECT_EQ(TryMatch(IREE_SV("TOKEN")), IREE_TOKENIZER_SPECIAL_TOKENS_NO_MATCH);
-}
-
-//===----------------------------------------------------------------------===//
-// Combined flag tests
-//===----------------------------------------------------------------------===//
-
-TEST_F(SpecialTokensFlagsTest, LstripAndRstripCombined) {
-  BuildWithFlags("<|special|>", 100,
-                 IREE_TOKENIZER_SPECIAL_TOKEN_FLAG_LSTRIP |
-                     IREE_TOKENIZER_SPECIAL_TOKEN_FLAG_RSTRIP);
-
-  // At start and end - should match.
-  ResetState();
-  EXPECT_EQ(TryMatch(IREE_SV("<|special|>")),
-            IREE_TOKENIZER_SPECIAL_TOKENS_MATCHED);
-
-  // After space, before space - should match.
-  ResetState();
-  ConsumeBytes(IREE_SV(" "));
-  EXPECT_EQ(TryMatch(IREE_SV("<|special|> ")),
-            IREE_TOKENIZER_SPECIAL_TOKENS_MATCHED);
-
-  // After letter, before space - lstrip fails.
-  ResetState();
-  ConsumeBytes(IREE_SV("abc"));
-  EXPECT_EQ(TryMatch(IREE_SV("<|special|> ")),
-            IREE_TOKENIZER_SPECIAL_TOKENS_NO_MATCH);
-
-  // After space, before letter - rstrip is post-processing only, still matches.
-  ResetState();
-  ConsumeBytes(IREE_SV(" "));
-  EXPECT_EQ(TryMatch(IREE_SV("<|special|>abc")),
-            IREE_TOKENIZER_SPECIAL_TOKENS_MATCHED);
-}
-
-TEST_F(SpecialTokensFlagsTest, NoFlagsMatchesAnywhere) {
-  BuildWithFlags("<|special|>", 100, IREE_TOKENIZER_SPECIAL_TOKEN_FLAG_NONE);
-
-  // At start.
-  ResetState();
-  EXPECT_EQ(TryMatch(IREE_SV("<|special|>")),
-            IREE_TOKENIZER_SPECIAL_TOKENS_MATCHED);
-
-  // After letter.
-  ResetState();
-  ConsumeBytes(IREE_SV("abc"));
-  EXPECT_EQ(TryMatch(IREE_SV("<|special|>")),
-            IREE_TOKENIZER_SPECIAL_TOKENS_MATCHED);
-
-  // Before letter.
-  ResetState();
-  EXPECT_EQ(TryMatch(IREE_SV("<|special|>abc")),
-            IREE_TOKENIZER_SPECIAL_TOKENS_MATCHED);
-}
-
-//===----------------------------------------------------------------------===//
-// Streaming flag tests (token spans chunks)
-//===----------------------------------------------------------------------===//
-
-TEST_F(SpecialTokensFlagsTest, LstripStreamingRemembersPrevByte) {
-  BuildWithFlags("<|special|>", 100, IREE_TOKENIZER_SPECIAL_TOKEN_FLAG_LSTRIP);
-
-  // Scenario 1: Stream token in chunks, starting at input start (should match).
-  ResetState();
-  auto result = TryMatch(IREE_SV("<|spe"));  // Partial
-  EXPECT_EQ(result, IREE_TOKENIZER_SPECIAL_TOKENS_NEED_MORE);
-
-  // Continue - prev_byte check uses state set before first chunk.
-  result = TryMatch(IREE_SV("cial|>"));  // Complete
-  EXPECT_EQ(result, IREE_TOKENIZER_SPECIAL_TOKENS_MATCHED);
-
-  // Scenario 2: Stream after non-whitespace (should NOT match).
-  ResetState();
-  ConsumeBytes(IREE_SV("abc"));  // Set prev_byte to 'c'.
-  result = TryMatch(IREE_SV("<|spe"));
-  EXPECT_EQ(result, IREE_TOKENIZER_SPECIAL_TOKENS_NEED_MORE);
-
-  // When completing, lstrip should check the prev_byte from BEFORE the token
-  // started. Since 'c' preceded it, should reject.
-  result = TryMatch(IREE_SV("cial|>"));
-  EXPECT_EQ(result, IREE_TOKENIZER_SPECIAL_TOKENS_NO_MATCH);
-}
-
-TEST_F(SpecialTokensFlagsTest, RstripStreamingChecksNextByte) {
-  BuildWithFlags("<|special|>", 100, IREE_TOKENIZER_SPECIAL_TOKEN_FLAG_RSTRIP);
-
-  // Scenario 1: Stream token ending at input end (should match).
-  ResetState();
-  auto result = TryMatch(IREE_SV("<|spe"));
-  EXPECT_EQ(result, IREE_TOKENIZER_SPECIAL_TOKENS_NEED_MORE);
-
-  // Complete - no trailing bytes = at end.
-  result = TryMatch(IREE_SV("cial|>"));
-  EXPECT_EQ(result, IREE_TOKENIZER_SPECIAL_TOKENS_MATCHED);
-
-  // Scenario 2: Stream token with whitespace after.
-  ResetState();
-  result = TryMatch(IREE_SV("<|spe"));
-  EXPECT_EQ(result, IREE_TOKENIZER_SPECIAL_TOKENS_NEED_MORE);
-
-  // Complete with space after - should match.
-  result = TryMatch(IREE_SV("cial|> "));
-  EXPECT_EQ(result, IREE_TOKENIZER_SPECIAL_TOKENS_MATCHED);
-
-  // Scenario 3: Stream token with letter after - rstrip is post-processing
-  // only, so token still matches regardless of what follows.
-  ResetState();
-  result = TryMatch(IREE_SV("<|spe"));
-  EXPECT_EQ(result, IREE_TOKENIZER_SPECIAL_TOKENS_NEED_MORE);
-
-  // Complete with letter after - rstrip does not reject, still matches.
-  result = TryMatch(IREE_SV("cial|>abc"));
-  EXPECT_EQ(result, IREE_TOKENIZER_SPECIAL_TOKENS_MATCHED);
-}
-
-TEST_F(SpecialTokensFlagsTest, SingleWordStreamingChecksBothBoundaries) {
-  BuildWithFlags("TOKEN", 100, IREE_TOKENIZER_SPECIAL_TOKEN_FLAG_SINGLE_WORD);
-
-  // Scenario 1: At word boundaries on both sides (should match).
-  ResetState();
-  auto result = TryMatch(IREE_SV("TOK"));
-  EXPECT_EQ(result, IREE_TOKENIZER_SPECIAL_TOKENS_NEED_MORE);
-
-  result = TryMatch(IREE_SV("EN"));  // Complete at end.
-  EXPECT_EQ(result, IREE_TOKENIZER_SPECIAL_TOKENS_MATCHED);
-
-  // Scenario 2: Left boundary violated (should NOT match).
-  ResetState();
-  ConsumeBytes(IREE_SV("abc"));  // Prev is letter.
-  result = TryMatch(IREE_SV("TOK"));
-  EXPECT_EQ(result, IREE_TOKENIZER_SPECIAL_TOKENS_NEED_MORE);
-
-  result = TryMatch(IREE_SV("EN"));  // Complete.
-  EXPECT_EQ(result, IREE_TOKENIZER_SPECIAL_TOKENS_NO_MATCH);
-
-  // Scenario 3: Right boundary violated (should NOT match).
-  ResetState();
-  ConsumeBytes(IREE_SV(" "));  // Prev is space (word boundary).
-  result = TryMatch(IREE_SV("TOK"));
-  EXPECT_EQ(result, IREE_TOKENIZER_SPECIAL_TOKENS_NEED_MORE);
-
-  result = TryMatch(IREE_SV("ENabc"));  // Next is letter.
-  EXPECT_EQ(result, IREE_TOKENIZER_SPECIAL_TOKENS_NO_MATCH);
-}
-
-TEST_F(SpecialTokensFlagsTest, StreamingByteByByteWithFlags) {
-  BuildWithFlags("ABC", 100,
-                 IREE_TOKENIZER_SPECIAL_TOKEN_FLAG_LSTRIP |
-                     IREE_TOKENIZER_SPECIAL_TOKEN_FLAG_RSTRIP);
-
-  // Stream byte by byte after whitespace, before whitespace (should match).
-  ResetState();
-  ConsumeBytes(IREE_SV(" "));
-
-  auto result = TryMatch(IREE_SV("A"));
-  EXPECT_EQ(result, IREE_TOKENIZER_SPECIAL_TOKENS_NEED_MORE);
-
-  result = TryMatch(IREE_SV("B"));
-  EXPECT_EQ(result, IREE_TOKENIZER_SPECIAL_TOKENS_NEED_MORE);
-
-  result = TryMatch(IREE_SV("C "));  // Complete with trailing space.
-  EXPECT_EQ(result, IREE_TOKENIZER_SPECIAL_TOKENS_MATCHED);
-
-  // Same but with non-whitespace after - rstrip is post-processing only,
-  // so the token still matches. Only lstrip is a match condition.
-  ResetState();
-  ConsumeBytes(IREE_SV(" "));
-
-  result = TryMatch(IREE_SV("A"));
-  EXPECT_EQ(result, IREE_TOKENIZER_SPECIAL_TOKENS_NEED_MORE);
-
-  result = TryMatch(IREE_SV("B"));
-  EXPECT_EQ(result, IREE_TOKENIZER_SPECIAL_TOKENS_NEED_MORE);
-
-  result = TryMatch(IREE_SV("Cx"));  // Complete with 'x' after.
-  EXPECT_EQ(result, IREE_TOKENIZER_SPECIAL_TOKENS_MATCHED);
-}
-
-//===----------------------------------------------------------------------===//
-// Lifecycle Tests
-//===----------------------------------------------------------------------===//
 
 TEST(SpecialTokensLifecycle, InitializeDeinitialize) {
   iree_tokenizer_special_tokens_t special_tokens;

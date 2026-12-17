@@ -28,7 +28,25 @@ class TokenizerInputTokensTest : public ::testing::Test {
         {"id":12,"content":"<n>","single_word":false,"lstrip":false,
          "rstrip":false,"normalized":true,"special":true},
         {"id":13,"content":"<t>","single_word":false,"lstrip":false,
-         "rstrip":false,"normalized":true,"special":true}],
+         "rstrip":false,"normalized":true,"special":true},
+        {"id":14,"content":"ab","single_word":false,"lstrip":false,
+         "rstrip":false,"normalized":false,"special":false},
+        {"id":15,"content":"abé中","single_word":false,"lstrip":false,
+         "rstrip":false,"normalized":false,"special":false},
+        {"id":16,"content":"é🙂","single_word":false,"lstrip":false,
+         "rstrip":false,"normalized":false,"special":false},
+        {"id":17,"content":"qbéc","single_word":false,"lstrip":false,
+         "rstrip":false,"normalized":false,"special":false},
+        {"id":18,"content":"bé","single_word":false,"lstrip":false,
+         "rstrip":false,"normalized":false,"special":false},
+        {"id":19,"content":"bc","single_word":false,"lstrip":false,
+         "rstrip":false,"normalized":true,"special":false},
+        {"id":20,"content":"bc中","single_word":false,"lstrip":false,
+         "rstrip":false,"normalized":true,"special":false},
+        {"id":21,"content":"中a","single_word":false,"lstrip":false,
+         "rstrip":false,"normalized":false,"special":false},
+        {"id":22,"content":"abé中🙂","single_word":false,"lstrip":false,
+         "rstrip":false,"normalized":false,"special":false}],
       "model":{"type":"BPE","vocab":{
         "a":1,"b":2,"c":3,"<":4,">":5,"q":6,"é":7,"中":8,"🙂":9},
         "merges":[]}})";
@@ -38,7 +56,8 @@ class TokenizerInputTokensTest : public ::testing::Test {
     IREE_ASSERT_OK(
         iree_tokenizer_encode_state_calculate_size(tokenizer_, &state_size));
     state_storage_.resize(state_size);
-    transform_storage_.resize(IREE_TOKENIZER_TRANSFORM_BUFFER_MIN_SIZE);
+    // The shortest legal mirrored ring fits one four-byte character.
+    transform_storage_.resize(8);
     IREE_ASSERT_OK(iree_tokenizer_encode_state_initialize(
         tokenizer_,
         iree_make_byte_span(state_storage_.data(), state_storage_.size()),
@@ -127,14 +146,33 @@ TEST_F(TokenizerInputTokensTest,
       {"中", {8}},
       {"🙂", {9}},
       {"aÉ<N>中<R>🙂b", {1, 7, 12, 8, 10, 9, 2}},
+      // A run may end at any accepting prefix or continue past it.
+      {"ab", {14}},
+      {"abé", {14, 7}},
+      {"abé中", {15}},
+      {"abé中🙂", {22}},
+      {"abé中ab", {15, 14}},
+      // A later match can begin inside a rejected or overshot prefix.
+      {"abé🙂", {14, 16}},
+      {"qbé", {6, 18}},
+      {"qbéab", {6, 18, 14}},
+      {"qbéc", {17}},
+      // A possible raw match pauses normalization. Only a confirmed raw
+      // match ends the normalized span.
+      {"BC", {19}},
+      {"BC中", {20}},
+      {"BC中a", {19, 21}},
+      {"BC<R>中", {19, 10, 8}},
+      {"BC中qbé", {20, 6, 18}},
   };
   for (const auto& item : cases) {
-    std::string input = item.input;
-    SCOPED_TRACE(input);
-    for (size_t split = 0; split <= input.size(); ++split) {
+    const std::string text = item.input;
+    SCOPED_TRACE(text);
+    for (size_t split = 0; split <= text.size(); ++split) {
       SCOPED_TRACE(split);
       IREE_ASSERT_OK(iree_tokenizer_encode_state_reset(
           state_, IREE_TOKENIZER_ENCODE_FLAG_NONE));
+      std::string input = text;
       std::vector<int32_t> tokens;
       size_t position = 0;
       for (size_t end : {split, input.size()}) {
@@ -150,6 +188,10 @@ TEST_F(TokenizerInputTokensTest,
               iree_tokenizer_make_token_output(&output, nullptr, nullptr,
                                                capacity),
               &consumed, &count));
+          // Once consumed, input belongs to the caller again. Matches which
+          // span feeds must recover without reading those bytes.
+          ASSERT_LE(consumed, end - position);
+          input.replace(position, consumed, consumed, '?');
           position += consumed;
           if (count > 0) {
             tokens.push_back(output);
@@ -198,6 +240,32 @@ TEST_F(TokenizerInputTokensTest, CompleteInputRejectsTruncatedUTF8) {
               iree_tokenizer_offset_run_list_empty(), iree_allocator_system()));
     }
   }
+}
+
+TEST(TokenizerInputTokens, PassthroughPreservesRecoveredBytesAtEnd) {
+  iree_tokenizer_t* tokenizer = nullptr;
+  IREE_ASSERT_OK(iree_tokenizer_from_huggingface_json(
+      IREE_SV(R"({"model":{"type":"BPE","merges":[],"byte_fallback":true,
+        "vocab":{"a":0,"<0xF0>":1,"<0x9F>":2}},
+        "added_tokens":[{"id":3,"content":"a🙂","single_word":false,
+          "lstrip":false,"rstrip":false,"normalized":false,"special":true}]})"),
+      iree_allocator_system(), &tokenizer));
+  // With no Unicode normalizer, a byte fallback model can encode a truncated
+  // sequence. Holding a possible raw token until EOF must preserve the bytes.
+  for (auto flags : {IREE_TOKENIZER_ENCODE_FLAG_NONE,
+                     IREE_TOKENIZER_ENCODE_FLAG_NO_SPECIAL_TOKEN_MATCHING}) {
+    int32_t tokens[3] = {};
+    iree_host_size_t count = 0;
+    IREE_EXPECT_OK(iree_tokenizer_encode(
+        tokenizer, IREE_SV("a\xf0\x9f"), flags,
+        iree_tokenizer_make_token_output(tokens, nullptr, nullptr, 3),
+        iree_allocator_system(), &count));
+    EXPECT_EQ(count, 3u);
+    EXPECT_EQ(tokens[0], 0);
+    EXPECT_EQ(tokens[1], 1);
+    EXPECT_EQ(tokens[2], 2);
+  }
+  iree_tokenizer_free(tokenizer);
 }
 
 }  // namespace

@@ -75,14 +75,10 @@ struct iree_tokenizer_encode_state_t {
   // Flags from initialization.
   iree_tokenizer_encode_flags_t flags;
 
-  // Special token partial match state for streaming. Runs BEFORE the normalizer
-  // to match literal tokens like <|endoftext|> in raw input. Tracks partial
-  // matches that span chunk boundaries so they can be completed or recovered.
-  iree_tokenizer_special_tokens_encode_state_t special_token_match;
-
-  // Post-normalization special token match state. Runs AFTER the normalizer
-  // to match tokens with normalized=true in the transformed output.
-  iree_tokenizer_special_tokens_encode_state_t special_token_match_post;
+  // Unresolved raw bytes already consumed from the caller. The view always
+  // borrows an immutable token spelling, including any suffix left over
+  // when a shorter token wins. It never points into a caller's feed.
+  iree_string_view_t raw_prefix;
 
   // First logical normalized position not ruled out as an added-token start.
   // Retained while segmentation borrows the already searched prefix. Appending
@@ -698,11 +694,7 @@ static iree_status_t iree_tokenizer_encode_state_reset_internal(
         &state->segmenter_state));
   }
 
-  // Reset special token match states.
-  iree_tokenizer_special_tokens_encode_state_initialize(
-      &state->special_token_match);
-  iree_tokenizer_special_tokens_encode_state_initialize(
-      &state->special_token_match_post);
+  state->raw_prefix = iree_string_view_empty();
 
   if (!iree_all_bits_set(
           reset_flags,
@@ -1062,15 +1054,6 @@ iree_status_t iree_tokenizer_encode_state_initialize(
     uint8_t* base = (uint8_t*)state_storage.data;
     state->segments = (iree_tokenizer_segment_t*)(base + segments_offset);
 
-    // Initialize special token match state (runs before normalizer).
-    iree_tokenizer_special_tokens_encode_state_initialize(
-        &state->special_token_match);
-
-    // Initialize post-normalization special token match state (runs after
-    // normalizer, before segmenter).
-    iree_tokenizer_special_tokens_encode_state_initialize(
-        &state->special_token_match_post);
-
     // Set up postprocessor state if ADD_SPECIAL_TOKENS is requested.
     // The initializer is a no-op when the template has no special tokens.
     if (iree_all_bits_set(flags,
@@ -1150,9 +1133,7 @@ bool iree_tokenizer_encode_state_has_pending(
   if (state->pending_special_token >= 0) {
     return true;
   }
-  // Special token matching runs first, before normalizer.
-  if (iree_tokenizer_special_tokens_encode_state_has_partial(
-          &state->special_token_match)) {
+  if (state->raw_prefix.size > 0) {
     return true;
   }
   if (state->segment_count > state->segments_consumed) {
@@ -1163,11 +1144,6 @@ bool iree_tokenizer_encode_state_has_pending(
   }
   if (state->normalizer_state &&
       iree_tokenizer_normalizer_state_has_pending(state->normalizer_state)) {
-    return true;
-  }
-  // Post-normalization special token matching runs after normalizer output.
-  if (iree_tokenizer_special_tokens_encode_state_has_partial(
-          &state->special_token_match_post)) {
     return true;
   }
   if (state->segmenter_state &&
@@ -1188,53 +1164,14 @@ bool iree_tokenizer_encode_state_has_pending(
 }
 
 //===----------------------------------------------------------------------===//
-// LSTRIP Whitespace Stripping Helpers
+// Added Token Whitespace
 //===----------------------------------------------------------------------===//
 
-// Returns the flags for a token given its ID by searching the special tokens
-// collection. Returns NONE if not found (which shouldn't happen for valid
-// matches).
-static iree_tokenizer_special_token_flags_t
-iree_tokenizer_special_tokens_get_flags_for_id(
-    const iree_tokenizer_special_tokens_t* special_tokens,
-    iree_tokenizer_token_id_t token_id) {
-  for (iree_host_size_t i = 0; i < special_tokens->count; ++i) {
-    if (special_tokens->ids[i] == token_id) {
-      return special_tokens->flags[i];
-    }
-  }
-  return IREE_TOKENIZER_SPECIAL_TOKEN_FLAG_NONE;
-}
-
-// Strips trailing whitespace from a safe prefix length when a potential
-// special token at position |safe| has the LSTRIP flag. This prevents
-// the whitespace immediately preceding an LSTRIP token from being tokenized.
-//
-// |special_tokens|: the special tokens collection to check
-// |input|: the input text being processed
-// |safe|: the position where a special token could start (may be modified)
-// |check_result|: the result from a speculative match at position |safe|
-// |check_id|: the matched token ID (only valid if check_result is MATCHED)
-// |check_state|: the match state (contains partial_token_index for NEED_MORE)
-//
-// Returns the adjusted safe prefix length with trailing whitespace removed
-// if the potential token has LSTRIP.
+// The ordinary prefix ends at the match, excluding any leading whitespace
+// claimed by that entry. Its table index also identifies its flags.
 static iree_host_size_t iree_tokenizer_strip_lstrip_whitespace(
-    const iree_tokenizer_special_tokens_t* special_tokens,
     iree_string_view_t input, iree_host_size_t safe,
-    iree_tokenizer_special_tokens_match_result_t check_result,
-    iree_tokenizer_token_id_t check_id,
-    const iree_tokenizer_special_tokens_encode_state_t* check_state) {
-  // Get flags for the potential token.
-  iree_tokenizer_special_token_flags_t flags = 0;
-  if (check_result == IREE_TOKENIZER_SPECIAL_TOKENS_MATCHED) {
-    flags = iree_tokenizer_special_tokens_get_flags_for_id(special_tokens,
-                                                           check_id);
-  } else if (check_result == IREE_TOKENIZER_SPECIAL_TOKENS_NEED_MORE) {
-    // For partial matches, check the token being matched.
-    flags = special_tokens->flags[check_state->partial_token_index];
-  }
-
+    iree_tokenizer_special_token_flags_t flags) {
   // If LSTRIP is set, strip trailing Unicode whitespace from the safe prefix.
   if (iree_any_bit_set(flags, IREE_TOKENIZER_SPECIAL_TOKEN_FLAG_LSTRIP)) {
     while (safe > 0) {
@@ -1257,6 +1194,22 @@ static iree_host_size_t iree_tokenizer_strip_lstrip_whitespace(
   }
 
   return safe;
+}
+
+// Consume whitespace starting before |limit|. The last codepoint can extend
+// past the limit when a borrowed spelling and the current feed meet.
+static iree_host_size_t iree_tokenizer_strip_rstrip_whitespace(
+    iree_string_view_t input, iree_host_size_t position,
+    iree_host_size_t limit) {
+  while (position < limit) {
+    iree_host_size_t next = position;
+    uint32_t codepoint = iree_unicode_utf8_decode(input, &next);
+    if (!iree_unicode_is_whitespace(codepoint)) {
+      break;
+    }
+    position = next;
+  }
+  return position;
 }
 
 //===----------------------------------------------------------------------===//
@@ -1333,118 +1286,51 @@ iree_tokenizer_encode_state_match_post_norm_special_tokens(
       state->segmenter_state &&
       iree_tokenizer_segmenter_state_has_pending(state->segmenter_state);
 
-  // A rejected candidate proves only that no token starts at that position.
-  // Search the rest of the retained span before handing it to segmentation;
-  // another token can start inside a rejected candidate's prefix. Retained
-  // partial matches consume only newly normalized bytes while they remain
-  // viable, then release their entire original span back to this search.
-  iree_host_size_t already_matched =
-      state->special_token_match_post.match_position;
-  iree_host_size_t safe =
-      iree_max(state->post_norm_scan_position, state->segmenter_view_start) -
-      state->segmenter_view_start;
-  iree_host_size_t match_length = 0;
-  iree_tokenizer_token_id_t match_id = 0;
-  iree_tokenizer_special_tokens_encode_state_t match_state;
-  iree_tokenizer_special_tokens_match_result_t result;
-  for (;;) {
-    if (already_matched == 0) {
-      safe += iree_tokenizer_special_tokens_safe_prefix_length(
-          &tokenizer->special_tokens_post_norm,
-          iree_string_view_substr(normalized_text, safe, IREE_HOST_SIZE_MAX));
-      state->post_norm_scan_position = state->segmenter_view_start + safe;
-      if (safe == normalized_text.size) {
-        return IREE_TOKENIZER_POST_NORM_NO_MATCH;
-      }
-    }
-    match_state = state->special_token_match_post;
-    if (already_matched >= normalized_text.size) {
-      result = IREE_TOKENIZER_SPECIAL_TOKENS_NEED_MORE;
-    } else {
-      result = iree_tokenizer_special_tokens_match(
-          &tokenizer->special_tokens_post_norm,
-          iree_string_view_substr(normalized_text, safe + already_matched,
+  // Only re-examine the prefix that could still extend to a token. Both
+  // this prefix and any earlier ordinary text remain in the transform ring
+  // while the segmenter or model is under backpressure.
+  const iree_tokenizer_special_tokens_t* tokens =
+      &tokenizer->special_tokens_post_norm;
+  iree_host_size_t searched =
+      state->post_norm_scan_position - state->segmenter_view_start;
+  iree_tokenizer_special_token_match_t match =
+      iree_tokenizer_special_tokens_find(
+          tokens,
+          iree_string_view_substr(normalized_text, searched,
                                   IREE_HOST_SIZE_MAX),
-          &match_state, &match_length, &match_id);
-    }
-    if (result != IREE_TOKENIZER_SPECIAL_TOKENS_NO_MATCH &&
-        !(result == IREE_TOKENIZER_SPECIAL_TOKENS_NEED_MORE &&
-          normalized_span_complete)) {
-      break;
-    }
-    iree_tokenizer_special_tokens_encode_state_clear_partial(
-        &state->special_token_match_post);
-    already_matched = 0;
-    ++safe;
+          normalized_span_complete);
+  match.offset += searched;
+  state->post_norm_scan_position = state->segmenter_view_start + match.offset;
+  if (match.offset == normalized_text.size) {
+    return IREE_TOKENIZER_POST_NORM_NO_MATCH;
   }
 
-  if (safe > 0) {
-    // A special token matches or could match at position `safe`. Strip
-    // trailing whitespace if the token has LSTRIP - this prevents the
-    // whitespace from being tokenized when it should be consumed by the
-    // special token match (RoBERTa/BART <mask> with lstrip=true).
-    iree_host_size_t original_safe = safe;
-    safe = iree_tokenizer_strip_lstrip_whitespace(
-        &tokenizer->special_tokens_post_norm, normalized_text, safe, result,
-        match_id, &match_state);
-    bool confirmed = result == IREE_TOKENIZER_SPECIAL_TOKENS_MATCHED;
-    if (safe == 0 && original_safe > 0 && confirmed && !segmenter_pending) {
-      // All prefix was whitespace. Skip those bytes and let the match
-      // proceed on the next call. Update prev_byte context so LSTRIP check
-      // succeeds when using the real state.
-      uint8_t last_whitespace =
-          (uint8_t)normalized_text.data[original_safe - 1];
-      state->special_token_match_post.prev_byte_plus_one = last_whitespace + 1;
-      state->special_token_match_post.at_start_of_input = false;
-      state->segmenter_view_start += original_safe;
-      // Advance read_position if no segments are pending.
-      if (state->segment_count == state->segments_consumed) {
-        state->read_position = state->segmenter_view_start;
-      }
-    }
-    // Let the segmenter process the prefix first. Only a confirmed token
-    // completes that span; a possible prefix only limits available bytes.
+  iree_host_size_t safe = iree_tokenizer_strip_lstrip_whitespace(
+      normalized_text, match.offset, tokens->flags[match.index]);
+  if (safe > 0 || segmenter_pending) {
     *out_segment_limit = safe;
-    return confirmed ? IREE_TOKENIZER_POST_NORM_BOUNDARY
-                     : IREE_TOKENIZER_POST_NORM_LIMIT;
+    return match.complete ? IREE_TOKENIZER_POST_NORM_BOUNDARY
+                          : IREE_TOKENIZER_POST_NORM_LIMIT;
+  }
+  if (!match.complete) {
+    return IREE_TOKENIZER_POST_NORM_NEED_MORE;
   }
 
-  if (result == IREE_TOKENIZER_SPECIAL_TOKENS_MATCHED && segmenter_pending) {
-    *out_segment_limit = 0;
-    return IREE_TOKENIZER_POST_NORM_BOUNDARY;
+  // Commit the token only after everything preceding it has drained.
+  output.token_ids[*total_tokens] = tokens->ids[match.index];
+  iree_tokenizer_postprocessor_assign_type_ids(&state->postprocessor, output,
+                                               *total_tokens, 1);
+  if (output.token_offsets) {
+    output.token_offsets[*total_tokens].start = 0;
+    output.token_offsets[*total_tokens].end = 0;
   }
-  state->special_token_match_post = match_state;
-
-  if (result == IREE_TOKENIZER_SPECIAL_TOKENS_MATCHED) {
-    // Emit the special token.
-    output.token_ids[*total_tokens] = match_id;
-    iree_tokenizer_postprocessor_assign_type_ids(&state->postprocessor, output,
-                                                 *total_tokens, 1);
-    // Post-norm special tokens don't map directly to raw input bytes (they
-    // matched normalized text), so use zero-length offsets like the
-    // postprocessor does for added special tokens.
-    if (output.token_offsets) {
-      output.token_offsets[*total_tokens].start = 0;
-      output.token_offsets[*total_tokens].end = 0;
-    }
-    (*total_tokens)++;
-    // Advance segmenter_view_start past the matched bytes - the segmenter
-    // won't see them. Include any bytes from a partial match continuation.
-    iree_host_size_t skipped_bytes = already_matched + match_length;
-    state->segmenter_view_start += skipped_bytes;
-    // Advance read_position if no segments are pending. Pending segments
-    // reference physical offsets starting at read_position - advancing it
-    // prematurely would "free" memory the model still needs, corrupting data
-    // if the ring wraps.
-    if (state->segment_count == state->segments_consumed) {
-      state->read_position = state->segmenter_view_start;
-    }
-    return IREE_TOKENIZER_POST_NORM_MATCHED;
-  }
-
-  // A viable partial match retains its original bytes until more normalized
-  // output arrives. Completed spans were exhausted by the search above.
-  return IREE_TOKENIZER_POST_NORM_NEED_MORE;
+  ++*total_tokens;
+  state->segmenter_view_start +=
+      match.offset +
+      iree_tokenizer_special_tokens_content(tokens, match.index).size;
+  state->post_norm_scan_position = state->segmenter_view_start;
+  state->read_position = state->segmenter_view_start;
+  return IREE_TOKENIZER_POST_NORM_MATCHED;
 }
 
 // Attempts to emit a deferred special token.
@@ -1506,6 +1392,23 @@ static iree_status_t iree_tokenizer_encode_state_drain_segment_span(
     *made_progress |= count > 0;
   }
   return iree_ok_status();
+}
+
+// Consume in logical order: retained spelling bytes first, then new input.
+// In particular, accepting a shorter spelling may leave a retained suffix
+// that must go through the very same search.
+static void iree_tokenizer_consume_raw(iree_tokenizer_encode_state_t* state,
+                                       iree_string_view_t* chunk,
+                                       iree_host_size_t length) {
+  if (state->raw_prefix.size > 0) {
+    iree_host_size_t retained = iree_min(state->raw_prefix.size, length);
+    state->raw_prefix = iree_string_view_substr(state->raw_prefix, retained,
+                                                IREE_HOST_SIZE_MAX);
+    length -= retained;
+  }
+  if (length > 0) {
+    *chunk = iree_string_view_substr(*chunk, length, IREE_HOST_SIZE_MAX);
+  }
 }
 
 // Internal helper: run one iteration of the encode pipeline.
@@ -1600,8 +1503,7 @@ static iree_status_t iree_tokenizer_encode_state_pump(
   // every retained raw prefix byte has been accepted.
   bool finishing_normalizer =
       state->phase == IREE_TOKENIZER_ENCODE_PHASE_NORMALIZE &&
-      !iree_tokenizer_special_tokens_encode_state_has_partial(
-          &state->special_token_match);
+      state->raw_prefix.size == 0;
   if (state->pending_special_token >= 0 || finishing_normalizer) {
     if (state->normalizer_state) {
       iree_host_size_t physical_write = iree_tokenizer_ring_to_physical(
@@ -1686,15 +1588,12 @@ static iree_status_t iree_tokenizer_encode_state_pump(
     }
   }
 
-  // Segment normalized text. Requires: segment buffer has room, ring has data.
-  // get_segment_view handles wrap-around by copying to mirror region if needed.
-  // Truncate the view to exclude any incomplete UTF-8 trailing sequence. The
-  // ring may contain partial codepoints when input chunks split mid-sequence
-  // (passthrough path) - the segmenter must only see complete codepoints.
-  //
+  // Passthrough input can end inside a character. Wait for its remaining
+  // bytes while the span is open. At a boundary even a truncated sequence
+  // belongs to this span and must reach the model's byte fallback.
   iree_string_view_t normalized_text = iree_tokenizer_ring_get_view(
       state, state->segmenter_view_start, state->write_position);
-  if (normalized_text.size > 0) {
+  if (!normalized_span_complete && normalized_text.size > 0) {
     normalized_text.size -= iree_unicode_utf8_incomplete_tail_length(
         normalized_text.data, normalized_text.size);
   }
@@ -1743,310 +1642,126 @@ static iree_status_t iree_tokenizer_encode_state_pump(
     }
   }
 
-  // Match special tokens in raw input (runs BEFORE normalizer).
-  // Special tokens like <|endoftext|> must be matched literally before the
-  // normalizer or pre-tokenizer could transform them.
-  //
-  // The match() function handles continuation: if state->match_position > 0,
-  // we're continuing a partial match and |chunk| contains only NEW bytes.
-  // On NEED_MORE, we consume the bytes and track progress in state. The token
-  // content itself serves as the "buffer" for reconstruction via get_partial().
-  iree_host_size_t normalize_limit = IREE_HOST_SIZE_MAX;
-  if (!iree_tokenizer_special_tokens_is_empty(&tokenizer->special_tokens) &&
-      !iree_any_bit_set(state->flags,
-                        IREE_TOKENIZER_ENCODE_FLAG_NO_SPECIAL_TOKEN_MATCHING) &&
-      chunk->size > 0 && state->pending_special_token < 0 &&
-      state->special_token_match.drain_position == 0) {
-    // Continuing a partial match? Pass chunk directly to match().
-    // Starting fresh? Check if first byte could start a special token.
-    bool should_match = state->special_token_match.match_position > 0;
-    if (!should_match) {
-      iree_host_size_t safe = iree_tokenizer_special_tokens_safe_prefix_length(
-          &tokenizer->special_tokens,
-          iree_make_string_view(chunk->data, chunk->size));
-      if (safe == 0) {
-        should_match = true;
-      } else {
-        // Check if the potential token at position safe has LSTRIP.
-        // If so, strip trailing whitespace from the normalize limit to prevent
-        // the whitespace from being tokenized (RoBERTa/BART <mask> with
-        // lstrip=true).
-        if (safe < chunk->size) {
-          iree_string_view_t check_view = {
-              .data = chunk->data + safe,
-              .size = chunk->size - safe,
-          };
-          iree_host_size_t check_length = 0;
-          iree_tokenizer_token_id_t check_id = 0;
-          iree_tokenizer_special_tokens_encode_state_t check_state = {0};
-          iree_tokenizer_special_tokens_match_result_t check_result =
-              iree_tokenizer_special_tokens_match(&tokenizer->special_tokens,
-                                                  check_view, &check_state,
-                                                  &check_length, &check_id);
-          if (check_result != IREE_TOKENIZER_SPECIAL_TOKENS_NO_MATCH) {
-            iree_host_size_t original_safe = safe;
-            safe = iree_tokenizer_strip_lstrip_whitespace(
-                &tokenizer->special_tokens,
-                iree_make_string_view(chunk->data, chunk->size), safe,
-                check_result, check_id, &check_state);
-            if (safe == 0 && original_safe > 0) {
-              // All prefix was whitespace. Skip those bytes and match the
-              // special token directly. The whitespace is consumed by LSTRIP.
-              // Update prev_byte context to be the last whitespace byte so
-              // the LSTRIP match succeeds when using the real state.
-              uint8_t last_whitespace = (uint8_t)chunk->data[original_safe - 1];
-              state->special_token_match.prev_byte_plus_one =
-                  last_whitespace + 1;
-              state->special_token_match.at_start_of_input = false;
-              chunk->data += original_safe;
-              chunk->size -= original_safe;
-              *out_made_progress = true;
-              should_match = true;
-            }
-            // If safe > 0 (partial whitespace stripped), we just reduce the
-            // normalize limit to exclude trailing whitespace before the token.
-          }
-        }
-        if (!should_match) {
-          normalize_limit = safe;
-        }
-      }
-    }
-
-    if (should_match) {
-      iree_host_size_t match_length = 0;
-      iree_tokenizer_token_id_t match_id = 0;
-      iree_tokenizer_special_tokens_match_result_t result =
-          iree_tokenizer_special_tokens_match(
-              &tokenizer->special_tokens,
-              iree_make_string_view(chunk->data, chunk->size),
-              &state->special_token_match, &match_length, &match_id);
-
-      if (result == IREE_TOKENIZER_SPECIAL_TOKENS_MATCHED) {
-        // Track if this special token matched at position 0 of the original
-        // input. This affects prepend_scheme="first" semantics: text following
-        // a position-0 special token should NOT get metaspace prepended.
-        if (state->special_token_match.at_start_of_input) {
-          state->first_consumed_by_special_token = true;
-        }
-
-        // Consume matched bytes from input.
-        chunk->data += match_length;
-        chunk->size -= match_length;
-        *out_made_progress = true;
-
-        // rstrip: consume trailing Unicode whitespace after the matched token.
-        if (iree_any_bit_set(state->special_token_match.matched_flags,
-                             IREE_TOKENIZER_SPECIAL_TOKEN_FLAG_RSTRIP)) {
-          while (chunk->size > 0) {
-            iree_host_size_t pos = 0;
-            iree_string_view_t remaining =
-                iree_make_string_view(chunk->data, chunk->size);
-            uint32_t codepoint = iree_unicode_utf8_decode(remaining, &pos);
-            if (!iree_unicode_is_whitespace(codepoint)) {
-              break;
-            }
-            chunk->data += pos;
-            chunk->size -= pos;
-          }
-        }
-
-        // Retain the accepted match until earlier content has drained and an
-        // output slot is available. Consuming input transfers ownership even
-        // when the caller currently has no output credit.
-        bool pipeline_has_content =
-            iree_tokenizer_encode_state_pipeline_has_content(state);
-        if (state->normalizer_state || pipeline_has_content ||
-            output->capacity == *total_tokens) {
-          state->pending_special_token = match_id;
-        } else {
-          output->token_ids[*total_tokens] = match_id;
-          iree_tokenizer_postprocessor_assign_type_ids(
-              &state->postprocessor, *output, *total_tokens, 1);
-          (*total_tokens)++;
-        }
-        return iree_ok_status();
-      } else if (result == IREE_TOKENIZER_SPECIAL_TOKENS_NEED_MORE) {
-        // Partial match. Consume bytes (tracked in state), wait for more.
-        chunk->data += chunk->size;
-        chunk->size = 0;
-        *out_made_progress = true;
-        return iree_ok_status();
-      }
-      // NO_MATCH. If we had a partial match in progress, recover via finalize
-      // or drain the partial bytes through the normalizer.
-      if (state->special_token_match.match_position > 0) {
-        // Recover the partial match through the normalizer below.
-        // get_partial() reconstructs the bytes from the token data itself.
-        normalize_limit = 0;
-      } else {
-        // Match at position 0 definitively failed (not NEED_MORE). Find where
-        // the next potential special token could start and normalize up to it.
-        // This allows normalizing e.g. "<=" fully when we know it's not
-        // "<|...".
-        //
-        // Without this, we'd normalize only 1 byte (the '<'), causing post-norm
-        // matching to see just '<' and return NEED_MORE (could be start of
-        // special token), which incorrectly splits tokens like " <=" into " "
-        // and "<=".
-        if (chunk->size > 1) {
-          iree_host_size_t next_safe =
-              iree_tokenizer_special_tokens_safe_prefix_length(
-                  &tokenizer->special_tokens,
-                  iree_make_string_view(chunk->data + 1, chunk->size - 1));
-          normalize_limit = 1 + next_safe;
-        } else {
-          normalize_limit = 1;
-        }
-      }
+  // A feed normally borrows the caller's entire input. If a previous feed
+  // ended inside a spelling, join that prefix with enough lookahead to
+  // decide it. The extra UTF-8 character lets a failed prefix normalize
+  // even when the saved bytes end partway through a codepoint.
+  char joined[UINT8_MAX + IREE_UNICODE_UTF8_MAX_BYTE_LENGTH];
+  iree_string_view_t raw = *chunk;
+  if (state->raw_prefix.size > 0) {
+    raw = state->raw_prefix;
+    if (chunk->size > 0) {
+      iree_host_size_t appended =
+          iree_min(chunk->size, sizeof(joined) - raw.size);
+      memcpy(joined, raw.data, raw.size);
+      memcpy(joined + raw.size, chunk->data, appended);
+      raw = iree_make_string_view(joined, raw.size + appended);
     }
   }
 
-  // A failed raw match is ordinary input. Its existing drain cursor owns
-  // accepted bytes until normalization consumes them, including during EOF.
-  if (state->special_token_match.match_position > 0 &&
-      (normalize_limit == 0 || state->special_token_match.drain_position > 0 ||
-       state->phase == IREE_TOKENIZER_ENCODE_PHASE_NORMALIZE)) {
-    iree_host_size_t write_space = iree_tokenizer_ring_writable_space(state);
-    if (write_space > 0) {
-      uint8_t partial_buffer[256 + 4];
-      iree_host_size_t partial_size =
-          iree_tokenizer_special_tokens_encode_state_get_partial(
-              &state->special_token_match, &tokenizer->special_tokens,
-              partial_buffer);
-      iree_host_size_t drain_offset = state->special_token_match.drain_position;
-      iree_host_size_t retained = partial_size - drain_offset;
-      // A raw match may end inside a codepoint. Borrow only enough following
-      // input to complete it; those bytes advance with normalizer acceptance.
-      iree_host_size_t appended = 0;
-      iree_host_size_t incomplete = iree_unicode_utf8_incomplete_tail_length(
-          (const char*)partial_buffer + drain_offset, retained);
-      if (incomplete > 0) {
-        iree_host_size_t required =
-            iree_unicode_utf8_sequence_length(
-                partial_buffer[partial_size - incomplete]) -
-            incomplete;
-        appended = iree_min(chunk->size, required);
-        memcpy(partial_buffer + partial_size, chunk->data, appended);
-      }
-      iree_string_view_t recovered = iree_make_string_view(
-          (const char*)partial_buffer + drain_offset, retained + appended);
-      recovered.size -= iree_unicode_utf8_incomplete_tail_length(
-          recovered.data, recovered.size);
-      if (recovered.size == 0 &&
-          state->phase == IREE_TOKENIZER_ENCODE_PHASE_NORMALIZE) {
-        return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                                "encode input ends with incomplete UTF-8");
-      }
-      iree_host_size_t physical_write = iree_tokenizer_ring_to_physical(
-          state->write_position, state->capacity_mask);
-      iree_host_size_t bytes_consumed = 0;
-      iree_host_size_t bytes_written = 0;
-      if (state->normalizer_state) {
-        iree_mutable_string_view_t norm_output = iree_make_mutable_string_view(
-            (char*)state->transform_buffer.data + physical_write, write_space);
-        IREE_RETURN_IF_ERROR(iree_tokenizer_normalizer_state_process(
-            state->normalizer_state, recovered, norm_output,
-            IREE_TOKENIZER_NORMALIZER_FLAG_NONE, &bytes_consumed,
-            &bytes_written));
-      } else {
-        bytes_consumed = iree_min(recovered.size, write_space);
-        bytes_written = bytes_consumed;
-        memcpy(state->transform_buffer.data + physical_write, recovered.data,
-               bytes_written);
-      }
-      iree_tokenizer_ring_fixup_write_wrap(state, physical_write,
-                                           bytes_written);
-      state->write_position += bytes_written;
-      state->special_token_match.drain_position +=
-          (uint16_t)iree_min(bytes_consumed, retained);
-      if (bytes_consumed > retained) {
-        *chunk = iree_string_view_substr(*chunk, bytes_consumed - retained,
-                                         IREE_HOST_SIZE_MAX);
-      }
-      if (state->special_token_match.drain_position == partial_size) {
-        iree_tokenizer_special_tokens_encode_state_clear_partial(
-            &state->special_token_match);
-      }
-      *out_made_progress |= bytes_consumed > 0 || bytes_written > 0;
-      return iree_ok_status();
-    }
-  }
-
-  // Normalize input and write to ring buffer. Requires: ring has write space.
-  // If no normalizer is configured, copy input directly (passthrough).
-  //
-  // Skip normalization when there's a pending special token waiting to emit.
-  // This forces the pump to drain existing ring content first, ensuring correct
-  // output order: [content before special token, special token, content after].
+  const iree_tokenizer_special_tokens_t* tokens = &tokenizer->special_tokens;
   iree_host_size_t write_space = iree_tokenizer_ring_writable_space(state);
-  if (write_space > 0 && chunk->size > 0 && normalize_limit > 0 &&
-      state->pending_special_token < 0) {
+  if (raw.size > 0 && state->pending_special_token < 0 &&
+      !iree_tokenizer_special_tokens_is_empty(tokens) &&
+      !iree_any_bit_set(state->flags,
+                        IREE_TOKENIZER_ENCODE_FLAG_NO_SPECIAL_TOKEN_MATCHING)) {
+    // Search only as far as this pump can advance, with lookahead for the
+    // longest spelling and its right boundary. An entry that can absorb
+    // leading whitespace needs the full available view.
+    if (!tokens->has_lstrip) {
+      raw.size = iree_min(raw.size, write_space + tokens->max_length + 1);
+    }
+    iree_tokenizer_special_token_match_t match =
+        iree_tokenizer_special_tokens_find(
+            tokens, raw, state->phase == IREE_TOKENIZER_ENCODE_PHASE_NORMALIZE);
+    if (match.offset < raw.size) {
+      iree_tokenizer_special_token_flags_t flags = tokens->flags[match.index];
+      iree_host_size_t safe =
+          iree_tokenizer_strip_lstrip_whitespace(raw, match.offset, flags);
+      if (safe == 0) {
+        iree_string_view_t spelling =
+            iree_tokenizer_special_tokens_content(tokens, match.index);
+        if (!match.complete) {
+          // Every byte has matched the immutable spelling. Borrow those
+          // bytes until the next feed or EOF without retaining caller data.
+          iree_host_size_t accepted = raw.size - state->raw_prefix.size;
+          state->raw_prefix =
+              iree_make_string_view(spelling.data, raw.size - match.offset);
+          if (accepted > 0) {
+            *chunk =
+                iree_string_view_substr(*chunk, accepted, IREE_HOST_SIZE_MAX);
+            *out_made_progress = true;
+          }
+          return iree_ok_status();
+        }
+
+        iree_host_size_t consumed = match.offset + spelling.size;
+        if (iree_any_bit_set(flags, IREE_TOKENIZER_SPECIAL_TOKEN_FLAG_RSTRIP)) {
+          iree_host_size_t retained = state->raw_prefix.size;
+          if (consumed < retained) {
+            consumed =
+                iree_tokenizer_strip_rstrip_whitespace(raw, consumed, retained);
+          }
+          if (consumed >= retained) {
+            consumed = retained + iree_tokenizer_strip_rstrip_whitespace(
+                                      *chunk, consumed - retained, chunk->size);
+          }
+        }
+        iree_tokenizer_consume_raw(state, chunk, consumed);
+        state->first_consumed_by_special_token |= state->write_position == 0;
+        state->pending_special_token = tokens->ids[match.index];
+        if (!state->normalizer_state) {
+          iree_tokenizer_try_emit_pending_special_token(state, *output,
+                                                        total_tokens);
+        }
+        *out_made_progress = true;
+        return iree_ok_status();
+      }
+      raw.size = safe;
+    }
+  }
+
+  // Recovered and newly arrived bytes share one path to the normalizer.
+  // A pending raw token ends the preceding span and must drain first.
+  if (write_space > 0 && raw.size > 0 && state->pending_special_token < 0) {
     iree_host_size_t physical_write = iree_tokenizer_ring_to_physical(
         state->write_position, state->capacity_mask);
     iree_host_size_t bytes_consumed = 0;
     iree_host_size_t bytes_written = 0;
-
+    iree_host_size_t length = iree_min(raw.size, write_space);
+    char* destination = (char*)state->transform_buffer.data + physical_write;
     if (state->normalizer_state) {
-      // Normalizer requires complete UTF-8 codepoints (see normalizer.h
-      // contract). Truncate the view to exclude any incomplete trailing
-      // sequence so the normalizer always receives valid boundaries.
-      // Also respect normalize_limit from special token matching.
-      iree_host_size_t input_limit = iree_min(chunk->size, normalize_limit);
-      iree_host_size_t max_consume = iree_min(input_limit, write_space);
-      iree_host_size_t incomplete_tail =
-          iree_unicode_utf8_incomplete_tail_length(chunk->data, max_consume);
-      max_consume -= incomplete_tail;
-      if (max_consume == 0 && input_limit <= write_space) {
-        // The caller has not supplied a complete codepoint. More ring space
-        // cannot help until another input chunk arrives.
+      // Only complete codepoints go to normalization. A tail clipped by
+      // producer credit may need growth, whereas a split in the input must
+      // wait for more bytes.
+      length -= iree_unicode_utf8_incomplete_tail_length(raw.data, length);
+      if (length == 0 && raw.size <= write_space) {
+        if (state->phase == IREE_TOKENIZER_ENCODE_PHASE_NORMALIZE) {
+          return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                                  "encode input ends with incomplete UTF-8");
+        }
         return iree_ok_status();
       }
-      // A complete codepoint may instead be clipped by ring credit. Leave it
-      // unconsumed and let the ordinary growth path restore that credit.
-      if (max_consume > 0) {
-        iree_string_view_t safe_chunk =
-            iree_make_string_view(chunk->data, max_consume);
-        iree_mutable_string_view_t norm_output = {
-            .data = (char*)state->transform_buffer.data + physical_write,
-            .size = write_space,
-        };
+      if (length > 0) {
         iree_tokenizer_normalizer_flags_t flags =
-            IREE_TOKENIZER_NORMALIZER_FLAG_NONE;
-
-        // Signal to prepend normalizer that position 0 was consumed by a
-        // special token, so prepend_scheme="first" should skip prepending for
-        // this text.
-        if (state->first_consumed_by_special_token) {
-          flags |= IREE_TOKENIZER_NORMALIZER_FLAG_FIRST_CONSUMED;
-          // Clear after passing: only the first normalization gets this flag.
-          state->first_consumed_by_special_token = false;
-        }
-
+            state->first_consumed_by_special_token
+                ? IREE_TOKENIZER_NORMALIZER_FLAG_FIRST_CONSUMED
+                : IREE_TOKENIZER_NORMALIZER_FLAG_NONE;
+        state->first_consumed_by_special_token = false;
         IREE_RETURN_IF_ERROR(iree_tokenizer_normalizer_state_process(
-            state->normalizer_state, safe_chunk, norm_output, flags,
+            state->normalizer_state, iree_make_string_view(raw.data, length),
+            iree_make_mutable_string_view(destination, write_space), flags,
             &bytes_consumed, &bytes_written));
       }
     } else {
-      // Passthrough: copy raw bytes directly to the ring buffer. Partial
-      // UTF-8 sequences at the end are fine here - the ring accumulates bytes
-      // across feed() calls, and Step 2 truncates the segmenter view to
-      // exclude any incomplete trailing codepoint.
-      // Also respect normalize_limit from special token matching.
-      bytes_consumed =
-          iree_min(iree_min(chunk->size, write_space), normalize_limit);
-      memcpy((char*)state->transform_buffer.data + physical_write, chunk->data,
-             bytes_consumed);
-      bytes_written = bytes_consumed;
+      memcpy(destination, raw.data, length);
+      bytes_consumed = bytes_written = length;
     }
 
     iree_tokenizer_ring_fixup_write_wrap(state, physical_write, bytes_written);
-    chunk->data += bytes_consumed;
-    chunk->size -= bytes_consumed;
     state->write_position += bytes_written;
-    if (bytes_consumed > 0 || bytes_written > 0) {
-      *out_made_progress = true;
-    }
+    iree_tokenizer_consume_raw(state, chunk, bytes_consumed);
+    *out_made_progress |= bytes_consumed > 0 || bytes_written > 0;
   }
 
   // Input segmentation, not storage capacity, establishes model boundaries.
