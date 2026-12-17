@@ -190,6 +190,8 @@ typedef struct loom_low_allocation_interval_assignment_result_t {
   loom_low_allocation_retained_fixed_values_t retained_fixed_values;
   // Predicted store and reload bytes after closed producer reconstruction.
   uint64_t spill_traffic_bytes;
+  // Estimated extra result bytes at whole-value reconstruction sites.
+  uint64_t spill_reconstruction_bytes;
   // Allocation remark records in spill-decision order. Null when no assignment
   // spills; otherwise sized to |spill_count|.
   loom_low_allocation_remark_t* remarks;

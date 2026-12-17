@@ -703,11 +703,23 @@ static void loom_low_emission_frame_publish(
   destination->schedule.loop_nest.graph = &destination->schedule.cfg_graph;
 }
 
-// Recreating a batch of closed producers may cost one repair pass without
-// any memory traffic. Use plan count to break ties in priced spill bytes.
+// The original order requires memory spills. Prefer eliminating them.
+// Repeated definitions can introduce live ranges that force further spills.
+// Compare the larger cost in each order to retain the memory preference
+// whenever transfers dominate both.
 static bool loom_low_emission_frame_reduces_spill_cost(
     const loom_low_allocation_table_t* baseline,
     const loom_low_allocation_table_t* candidate) {
+  if (candidate->spill_traffic_bytes == 0) {
+    return true;
+  }
+  const uint64_t baseline_cost = iree_max(baseline->spill_traffic_bytes,
+                                          baseline->spill_reconstruction_bytes);
+  const uint64_t candidate_cost = iree_max(
+      candidate->spill_traffic_bytes, candidate->spill_reconstruction_bytes);
+  if (candidate_cost != baseline_cost) {
+    return candidate_cost < baseline_cost;
+  }
   if (candidate->spill_traffic_bytes != baseline->spill_traffic_bytes) {
     return candidate->spill_traffic_bytes < baseline->spill_traffic_bytes;
   }

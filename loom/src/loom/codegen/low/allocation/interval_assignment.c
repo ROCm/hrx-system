@@ -639,8 +639,16 @@ static iree_status_t loom_low_allocation_interval_assignment_record_spill(
       state->context->spill_analysis;
   const uint64_t cost = loom_low_allocation_spill_plan_traffic_cost(
       traffic, analysis->rematerialization_flags[value_ordinal]);
-  state->result.spill_traffic_bytes =
-      iree_math_saturating_add_u64(state->result.spill_traffic_bytes, cost);
+  if (cost != 0) {
+    state->result.spill_traffic_bytes =
+        iree_math_saturating_add_u64(state->result.spill_traffic_bytes, cost);
+  } else if (traffic->reload_count > 1) {
+    // A stable, closed producer can be rebuilt at each whole-value reload.
+    // Subtract the single store width for the definition those writes replace.
+    state->result.spill_reconstruction_bytes = iree_math_saturating_add_u64(
+        state->result.spill_reconstruction_bytes,
+        traffic->reload_bytes - traffic->store_bytes);
+  }
   if (analysis->exhausted_prefix.unit_count &&
       assignment->descriptor_reg_class_id ==
           analysis->exhausted_prefix.descriptor_reg_class_id) {
