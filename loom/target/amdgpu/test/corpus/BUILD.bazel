@@ -165,6 +165,7 @@ _ADAPTER_ONLY_SCENARIOS = [
     "numeric/vector/reductions.loom",
     "numeric/vector/refinement.loom",
     "numeric/vector/selection.loom",
+    "numeric/vector/table_lookup.loom",
 ]
 
 _NO_KERNEL_ARTIFACT_EXCLUDES = {

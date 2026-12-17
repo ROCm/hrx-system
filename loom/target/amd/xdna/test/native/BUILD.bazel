@@ -90,7 +90,6 @@ _VM_REFERENCE_COMPATIBLE_WITH = loom_config_compatible_with([
         "source_owned_accumulation",
         "vector_lanes",
         "vector_slices",
-        "vector_table",
         "word_division",
         "word_extrema",
     ]

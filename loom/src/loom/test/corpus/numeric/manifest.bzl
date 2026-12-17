@@ -133,5 +133,6 @@ NUMERIC_CORPUS = loom_corpus_manifest(
         "vector/reductions.loom",
         "vector/refinement.loom",
         "vector/selection.loom",
+        "vector/table_lookup.loom",
     ],
 )

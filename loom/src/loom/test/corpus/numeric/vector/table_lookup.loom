@@ -1,10 +1,7 @@
 // Decode every nibble pair with a 16-byte palette. A second lookup uses
-// the low nibble of each pair to select an FP32 coefficient. Its result
-// spans two registers. The scalar reference copies the coefficient bits.
-kernel.def @decode() {
-  %unit = index.constant 1 : index
-  kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%unit, %unit, %unit) : index
-} launch(%payload: buffer, %palette: buffer, %coefficients: buffer, %decoded: buffer, %selected: buffer) {
+// the low nibble of each pair to select an FP32 coefficient. The scalar
+// reference copies the coefficient bits, including arbitrary NaN payloads.
+func.def @decode(%payload: buffer, %palette: buffer, %coefficients: buffer, %decoded: buffer, %selected: buffer) {
   %a, %b, %c, %d, %e = buffer.assume.noalias %payload, %palette, %coefficients, %decoded, %selected : buffer, buffer, buffer, buffer, buffer
   %origin = index.constant 0 : offset
   %packed = buffer.view %a[%origin] : buffer -> view<8x32xi8>
@@ -27,7 +24,7 @@ kernel.def @decode() {
     %gain = vector.table.lookup %factors[%low] : vector<16xf32>, vector<32xi8> -> vector<32xf32>
     vector.store %gain, %weights[%row, 0] : vector<32xf32>, view<8x32xf32>
   }
-  kernel.return
+  func.return
 }
 
 func.def @reference(%payload: buffer, %palette: buffer, %coefficients: buffer, %decoded: buffer, %selected: buffer) {
@@ -77,10 +74,7 @@ check.scenario @packed_pair_lookups {
 
 // A 128-bit enable mask and 71 independent indices exercise both halves
 // of the mask. The odd result must keep lane order and leave byte 71 alone.
-kernel.def @filter() {
-  %unit = index.constant 1 : index
-  kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%unit, %unit, %unit) : index
-} launch(%payload: buffer, %flags: buffer, %enabled: buffer) {
+func.def @filter(%payload: buffer, %flags: buffer, %enabled: buffer) {
   %a, %b, %c = buffer.assume.noalias %payload, %flags, %enabled : buffer, buffer, buffer
   %origin = index.constant 0 : offset
   %indices = buffer.view %a[%origin] : buffer -> view<72xi8>
@@ -95,7 +89,7 @@ kernel.def @filter() {
   %selected = vector.table.lookup %bits[%codes] : vector<128xi1>, vector<71xi8> -> vector<71xi1>
   %result = vector.extui %selected : vector<71xi1> to vector<71xi8>
   vector.store %result, %out[0] : vector<71xi8>, view<72xi8>
-  kernel.return
+  func.return
 }
 
 func.def @filter_reference(%payload: buffer, %flags: buffer, %enabled: buffer) {

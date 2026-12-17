@@ -50,6 +50,7 @@ loom_corpus_test(
             "numeric/vector/integer_selection.loom",
             "numeric/vector/integer_shifts.loom",
             "numeric/vector/packed/dot.loom",
+            "numeric/vector/table_lookup.loom",
         ],
         XDNA_HARDWARE_PROFILE.name: [
             "control/branch/convergence.loom",
