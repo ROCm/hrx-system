@@ -827,9 +827,26 @@ optional offset tracking. For example, on a fuzzing host,
 IREE_TOKENIZER_FUZZ_TOKENIZER_JSON=/tmp/tokenizer-cache/r50k_base.tiktoken \
 IREE_TOKENIZER_FUZZ_TRACK_OFFSETS=1 \
 build_tools/bin/iree-bazel-fuzz --mutation-time=5 \
-  //runtime/src/iree/tokenizer:tokenizer_ringbuffer_fuzz
+  //runtime/src/iree/tokenizer:tokenizer_roundtrip_fuzz
 ```
 
+The [round-trip target](tokenizer_roundtrip_fuzz.cc) compares one-shot
+and streaming token IDs, type IDs, optional spans, and decoded bytes.
+Two control bytes before the UTF-8 input select the policies, reset,
+input chunk size, initial ring size, and output credit. For example,
+the bytes `89 00` in hex exercise a reset with template insertion,
+an 8-byte starting ring, one-byte input chunks, and zero then one
+output slot. The final count excludes mutations rejected as invalid
+UTF-8. The other integration targets also exercise malformed input.
+
 The launcher stores the corpus and crash artifacts under the user's cache
-directory or `IREE_FUZZ_CACHE`. Keep the model file and both settings with
-a reproducer. The bytes alone do not identify the pipeline to replay.
+directory or `IREE_FUZZ_CACHE`. Keep the model digest, environment, and
+build revision with an artifact. With the same settings, replay and
+minimize a failing schedule on a fuzzing host.
+
+```sh
+target=//runtime/src/iree/tokenizer:tokenizer_roundtrip_fuzz
+build_tools/bin/iree-bazel-run --config=fuzzer "$target" -- "$artifact"
+build_tools/bin/iree-bazel-run --config=fuzzer "$target" -- \
+  -minimize_crash=1 -runs=1000 -exact_artifact_path=/tmp/reduced "$artifact"
+```

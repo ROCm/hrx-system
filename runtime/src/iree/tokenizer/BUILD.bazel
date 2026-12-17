@@ -370,6 +370,7 @@ iree_runtime_cc_fuzz(
     deps = [
         ":tokenizer",
         "//runtime/src/iree/base",
+        "//runtime/src/iree/base/internal:unicode",
         "//runtime/src/iree/tokenizer/testing:fuzzing_util",
     ],
 )
