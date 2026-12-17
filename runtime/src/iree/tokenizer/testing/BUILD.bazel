@@ -15,7 +15,10 @@ package(
 iree_runtime_cc_library(
     name = "test_util",
     testonly = True,
-    hdrs = ["scoped_resource.h"],
+    hdrs = [
+        "build_allocator.h",
+        "scoped_resource.h",
+    ],
     deps = [
         "//runtime/src/iree/base",
         "//runtime/src/iree/testing:gtest",
