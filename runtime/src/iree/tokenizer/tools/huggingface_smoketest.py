@@ -76,9 +76,52 @@ def load_reference(path):
     from tokenizers import Tokenizer
 
     tokenizer = Tokenizer.from_file(str(path))
-    # The native API processes independent inputs. Do not pad to batch length.
+    # The native API processes complete, independent inputs.
     tokenizer.no_padding()
+    tokenizer.no_truncation()
     return tokenizer
+
+
+def byte_offsets(entry, text):
+    """Translate HF's character spans in each sequence to source UTF-8 bytes."""
+    sequences = (text,) if isinstance(text, str) else text
+    positions = [
+        list(itertools.accumulate((len(c.encode()) for c in s), initial=0))
+        for s in sequences
+    ]
+    spans = []
+    # Use sequence_ids. A template can assign type ID 0 to *both* sequences.
+    for sequence, (start, end) in zip(entry.sequence_ids, entry.offsets, strict=True):
+        if sequence is None:
+            if start or end:
+                raise ValueError("reference span without a source sequence")
+            spans.append([0, 0])
+        else:
+            spans.append([positions[sequence][start], positions[sequence][end]])
+    return spans
+
+
+def reference_outputs(reference, options, inputs):
+    if options.decode_special is not None:
+        return [
+            {"text": text}
+            for text in reference.decode_batch(
+                inputs, skip_special_tokens=not options.decode_special
+            )
+        ]
+    # HF can suppress special spellings only. IREE also suppresses ordinary
+    # added tokens. Report differences under that policy without changing IDs.
+    reference.encode_special_tokens = not options.match_special
+    entries = reference.encode_batch(inputs, add_special_tokens=options.special)
+    outputs = []
+    for text, entry in zip(inputs, entries, strict=True):
+        output = {"ids": entry.ids}
+        if options.offsets:
+            output["offsets"] = byte_offsets(entry, text)
+        if options.type_ids:
+            output["type_ids"] = entry.type_ids
+        outputs.append(output)
+    return outputs
 
 
 def generator_custom_text() -> Iterator[str]:
@@ -278,35 +321,26 @@ def check_model(args, config, result):
         else:
             tests = config["tests"]
 
-        for field, special, group, inputs in smoketest.batches(tests):
-            encode = field == "input"
-            if reference is None:
-                expected = smoketest.goldens(group)
-            elif encode:
-                expected = [
-                    entry.ids
-                    for entry in reference.encode_batch(
-                        inputs, add_special_tokens=special
-                    )
-                ]
-            else:
-                expected = reference.decode_batch(inputs, skip_special_tokens=special)
-            # add_special_tokens selects the HF template. Literal added tokens
-            # still match in both libraries with template insertion disabled.
-            actual = smoketest.tokenize(
-                args.iree_tokenize,
-                path,
-                inputs,
-                special=special if encode else False,
-                decode_special=not encode and not special,
+        for options, group, inputs in smoketest.batches(tests, offsets=args.offsets):
+            expected = (
+                reference_outputs(reference, options, inputs)
+                if reference is not None
+                else smoketest.goldens(group, options)
             )
-            result.compare(group, expected, actual, args.verbose, args.update_goldens)
+            actual = smoketest.tokenize(args.iree_tokenize, path, inputs, options)
+            result.compare(
+                options, group, expected, actual, args.verbose, args.update_goldens
+            )
 
         if args.fuzz_add_failures:
             existing = {
                 t["input"]
                 for t in config["tests"]
-                if "input" in t and t.get("add_special_tokens", True)
+                if "input" in t
+                and "text_pair" not in t
+                and t.get("add_special_tokens", True)
+                and t.get("match_special_tokens", True)
+                and (not args.offsets or "golden_offsets" in t)
             }
             for failure in result.failures:
                 if failure["input"] not in existing:
@@ -314,7 +348,9 @@ def check_model(args, config, result):
                         {
                             "name": failure["name"],
                             "input": failure["input"],
-                            "golden_ids": failure["expected"]["ids"],
+                            **{
+                                f"golden_{k}": v for k, v in failure["expected"].items()
+                            },
                         }
                     )
                     existing.add(failure["input"])

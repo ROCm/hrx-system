@@ -52,6 +52,11 @@ def argument_parser(description, cache=None):
         help="Write live reference outputs into --corpus, including cases where IREE differs",
     )
     parser.add_argument(
+        "--offsets",
+        action="store_true",
+        help="Compare source byte spans on every encode (otherwise only golden_offsets cases)",
+    )
+    parser.add_argument(
         "--json-output",
         type=Path,
         help="Write comparison counts, errors and exact mismatch inputs and outputs",
@@ -91,22 +96,38 @@ def cached_json(directory, model):
     return directory / (model.replace("/", "_") + ".json")
 
 
-def tokenize(
-    binary, path, inputs, *, special=True, match_special=True, decode_special=False
-):
+@dataclass(frozen=True)
+class Options:
+    """A batch uses one operation and one set of native flags."""
+
+    # Insert the single or pair template when encoding.
+    special: bool = True
+    # Recognize added token spellings independently of the template.
+    match_special: bool = True
+    # None for encoding. Otherwise controls marker visibility during decode.
+    decode_special: bool | None = None
+    # Request per-sequence source byte spans.
+    offsets: bool = False
+    # Request per-token segment IDs from the post-processor.
+    type_ids: bool = False
+
+    def columns(self):
+        if self.decode_special is not None:
+            return ["text"]
+        return ["ids"] + [k for k in ("offsets", "type_ids") if getattr(self, k)]
+
+
+def tokenize(binary, path, inputs, options):
     """Load the native tokenizer once for a batch with identical flags.
 
-    Each input line is a JSON string or ID array. Escaping within the string
+    Each input line is a JSON string, string pair or ID array. JSON escaping
     preserves embedded line breaks, NULs and the distinction between an empty
     last case and a missing result.
     """
     command = [str(binary.resolve()), f"--tokenizer={path}"]
-    if not special:
-        command.append("--special=false")
-    if not match_special:
-        command.append("--match_special=false")
-    if decode_special:
-        command.append("--decode_special")
+    for flag, value in asdict(options).items():
+        if value is not None:
+            command.append(f"--{flag}={str(value).lower()}")
     result = subprocess.run(
         command,
         input="".join(json.dumps(value) + "\n" for value in inputs),
@@ -122,41 +143,99 @@ def tokenize(
         raise ValueError(
             f"iree-tokenize returned {len(lines)} results for {len(inputs)} inputs"
         )
-    return [json.loads(line) for line in lines]
+    outputs = [json.loads(line) for line in lines]
+    columns = options.columns()
+    if len(columns) == 1:
+        return [{columns[0]: value} for value in outputs]
+    return outputs
 
 
 def is_id_list(value):
     return isinstance(value, list) and all(type(i) is int for i in value)
 
 
-def batches(tests):
+def batches(tests, *, ranked=False, offsets=False):
     """Group by operation and special token policy without losing case identity."""
     groups = {}
     for test in tests:
         if ("input" in test) == ("decode_ids" in test):
             raise ValueError(f"{test['name']} must specify either input or decode_ids")
+        for key in (
+            "skip_special_tokens",
+            "add_special_tokens",
+            "match_special_tokens",
+        ):
+            if key in test and not isinstance(test[key], bool):
+                raise ValueError(f"{test['name']} requires a boolean {key}")
         if "decode_ids" in test:
+            if {"text_pair", "golden_offsets", "golden_type_ids"} & test.keys():
+                raise ValueError(f"{test['name']} requests encode metadata on decode")
             if not is_id_list(test["decode_ids"]):
                 raise ValueError(f"{test['name']} requires integer decode_ids")
-            key = "decode_ids", test.get("skip_special_tokens", True)
+            options = Options(decode_special=not test.get("skip_special_tokens", True))
+            value = test["decode_ids"]
         else:
-            if not isinstance(test["input"], str):
+            value = test["input"]
+            if not isinstance(value, str):
                 raise ValueError(f"{test['name']} requires a text input")
-            key = "input", test.get("add_special_tokens", True)
-        if not isinstance(key[1], bool):
-            raise ValueError(f"{test['name']} requires a boolean special token setting")
-        groups.setdefault(key, []).append(test)
-    for (field_name, special), group in groups.items():
-        yield field_name, special, group, [test[field_name] for test in group]
+            if "text_pair" in test:
+                if ranked or not isinstance(test["text_pair"], str):
+                    raise ValueError(
+                        f"{test['name']} requires a Hugging Face text pair"
+                    )
+                value = (value, test["text_pair"])
+            special = test.get("add_special_tokens", True)
+            # The ranked corpus has no templates. Its original add_special_tokens
+            # option therefore selects literal matching.
+            options = Options(
+                special=special and not ranked,
+                match_special=test.get(
+                    "match_special_tokens", special if ranked else True
+                ),
+                offsets=offsets or "golden_offsets" in test,
+                type_ids="golden_type_ids" in test,
+            )
+            if options.type_ids and not options.special:
+                raise ValueError(f"{test['name']} requires a template for type IDs")
+        group, inputs = groups.setdefault(options, ([], []))
+        group.append(test)
+        inputs.append(value)
+    for options, (group, inputs) in groups.items():
+        yield options, group, inputs
 
 
-def goldens(tests):
+def goldens(tests, options):
     """Read every expected result for a single-operation batch in corpus order."""
-    key = "golden_ids" if "input" in tests[0] else "golden_text"
+    outputs = []
     for test in tests:
-        if key not in test:
-            raise ValueError(f"{test['name']} is missing {key}")
-    return [test[key] for test in tests]
+        try:
+            outputs.append({k: test[f"golden_{k}"] for k in options.columns()})
+        except KeyError as error:
+            raise ValueError(f"{test['name']} is missing {error}") from error
+    return outputs
+
+
+def valid_output(value, columns, *, native):
+    if not isinstance(value, dict) or value.keys() != set(columns):
+        return False
+    if "text" in value:
+        return isinstance(value["text"], str)
+    if not is_id_list(value["ids"]):
+        return False
+    count = len(value["ids"])
+    if "type_ids" in value:
+        if not is_id_list(value["type_ids"]) or len(value["type_ids"]) != count:
+            return False
+    if "offsets" in value:
+        spans = value["offsets"]
+        if not isinstance(spans, list) or len(spans) != count:
+            return False
+        for span in spans:
+            if native and span is None:
+                continue  # An unwritten slot always differs from the reference.
+            if not is_id_list(span) or len(span) != 2 or not 0 <= span[0] <= span[1]:
+                return False
+    return True
 
 
 @dataclass
@@ -167,8 +246,12 @@ class ModelResult:
     model: str
     # Comparisons requested, including a second loader when cross-validating.
     required: int = 0
-    # Completed comparisons with identical IDs or decoded text.
+    # Completed comparisons identical in every requested column.
     passed: int = 0
+    # Reference output IDs compared on encode.
+    encoded_tokens: int = 0
+    # Input IDs compared on decode, including skipped markers.
+    decoded_tokens: int = 0
     # Corpus cases explicitly excluded by the model's xfail marker.
     skipped: int = 0
     # Mismatches with the case, policy flags and both results for replay.
@@ -176,21 +259,28 @@ class ModelResult:
     # A diagnostic if setup or comparison could not finish.
     error: str = ""
 
-    def compare(self, tests, expected, actual, verbose, update=False, source=""):
+    def compare(
+        self, options, tests, expected, actual, verbose, update=False, source=""
+    ):
         for side, values in (("reference", expected), ("iree-tokenize", actual)):
             if len(values) != len(tests):
                 raise ValueError(
                     f"{side} returned {len(values)} results for {len(tests)} inputs"
                 )
+        columns = options.columns()
         for test, want, got in zip(tests, expected, actual, strict=True):
             name = source + test["name"]
-            key = "ids" if "input" in test else "text"
             for side, value in (("reference", want), ("iree-tokenize", got)):
-                valid = is_id_list(value) if key == "ids" else isinstance(value, str)
-                if not valid:
-                    raise ValueError(f"{name} received invalid {side} {key}: {value!r}")
+                if not valid_output(value, columns, native=side == "iree-tokenize"):
+                    raise ValueError(
+                        f"{name} expected {columns} from {side}, got {value!r}"
+                    )
+            if "ids" in want:
+                self.encoded_tokens += len(want["ids"])
+            else:
+                self.decoded_tokens += len(test["decode_ids"])
             if update:
-                test[f"golden_{key}"] = want
+                test.update({f"golden_{k}": v for k, v in want.items()})
             if want == got:
                 self.passed += 1
                 if verbose:
@@ -200,10 +290,11 @@ class ModelResult:
             failure = {
                 **test,
                 "name": name,
-                "expected": {key: want},
-                "actual": {key: got},
+                "expected": want,
+                "actual": got,
             }
-            failure.pop(f"golden_{key}", None)
+            for key in columns:
+                failure.pop(f"golden_{key}", None)
             self.failures.append(failure)
             print(f"  FAIL {json.dumps(failure)}")
 
@@ -259,6 +350,8 @@ def run(args, corpus, names, check, *, fuzz=False, save_failures=False):
             total_models=len(results),
             total_required=required,
             total_passed=passed,
+            encoded_tokens=sum(r.encoded_tokens for r in results),
+            decoded_tokens=sum(r.decoded_tokens for r in results),
             total_failed=failed,
             total_skipped=skipped,
             total_errors=errors,

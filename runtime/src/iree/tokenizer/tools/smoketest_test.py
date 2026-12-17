@@ -11,6 +11,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import huggingface_smoketest
@@ -57,6 +58,58 @@ class SmokeTest(unittest.TestCase):
             ],
         )
         self.assertEqual(huggingface_smoketest.main(self.args + ["--mode=ci"]), 0)
+
+    def test_pair_metadata(self):
+        (self.directory / "test.json").write_bytes(PAIR.read_bytes())
+        # Two sequences can have the same type ID. Sequence B starts at
+        # byte 0, and all pieces of its first character share a source span.
+        entry = SimpleNamespace(
+            sequence_ids=[0, None, 1, 1], offsets=[(1, 2), (0, 0), (0, 1), (0, 1)]
+        )
+        self.assertEqual(
+            huggingface_smoketest.byte_offsets(entry, ("éa", "🌹")),
+            [[2, 3], [0, 0], [0, 4], [0, 4]],
+        )
+        pair = {
+            "name": "restart",
+            "input": "world",
+            "text_pair": "🌹",
+            "golden_ids": [101, 2088, 102, 100, 102],
+            "golden_type_ids": [0, 0, 0, 1, 1],
+            "golden_offsets": [[0, 0], [0, 5], [0, 0], [0, 4], [0, 0]],
+        }
+        # This pair must grow its output and emit the suffix for an empty B.
+        grow = {
+            "name": "empty_second",
+            "input": "a " * 256,
+            "text_pair": "",
+            "golden_ids": [101] + [1037] * 256 + [102, 102],
+        }
+        self.write_corpus("test", [pair, grow])
+        args = self.args + ["--mode=ci"]
+        self.assertEqual(huggingface_smoketest.main(args), 0)
+        pair["golden_offsets"][3] = [0, 1]
+        self.write_corpus("test", [pair])
+        self.assertEqual(huggingface_smoketest.main(args), 1)
+
+    def test_different_ids_with_identical_decoded_bytes_fail(self):
+        self.write_hf_model({"a": 0, "b": 1, "ab": 2})
+        self.write_corpus(
+            "test",
+            [
+                {"name": "missing_merge", "input": "ab", "golden_ids": [2]},
+                {"name": "split", "decode_ids": [0, 1], "golden_text": "ab"},
+                {"name": "merged", "decode_ids": [2], "golden_text": "ab"},
+            ],
+        )
+        report = self.directory / "report.json"
+        args = self.args + ["--mode=ci", f"--json-output={report}"]
+        self.assertEqual(huggingface_smoketest.main(args), 1)
+        (result,) = json.loads(report.read_bytes())["models"]
+        self.assertEqual(result["passed"], 2)
+        (failure,) = result["failures"]
+        self.assertEqual(failure["actual"], {"ids": [0, 1]})
+        self.assertEqual(failure["expected"], {"ids": [2]})
 
     def test_tiktoken_special_matching_and_record_boundaries(self):
         # Byte ranks equal their byte values. Only the reserved ID can match
@@ -158,4 +211,5 @@ class SmokeTest(unittest.TestCase):
 if __name__ == "__main__":
     BINARY = Path(sys.argv.pop(1)).resolve()
     BENCHMARK = Path(sys.argv.pop(1)).resolve()
+    PAIR = Path(sys.argv.pop(1)).resolve()
     unittest.main()

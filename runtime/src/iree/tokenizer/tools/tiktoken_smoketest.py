@@ -28,6 +28,7 @@ To use it offline, put that file (gpt2.json for r50k_base) beside the
 .tiktoken file. The Hugging Face runner can save it with --save-tokenizers.
 """
 
+import itertools
 import os
 import tempfile
 import urllib.request
@@ -59,23 +60,41 @@ def encoding_file(args, encoding):
     return path
 
 
-def reference_outputs(encoding, field, special, inputs):
+def reference_outputs(encoding, options, inputs):
     """Apply the corpus policy for literal matching or decode filtering."""
     import tiktoken
 
     reference = tiktoken.get_encoding(encoding)
-    if field == "input":
-        # Tiktoken has no template. This flag controls matching in the input.
-        if special:
-            return [reference.encode(text, allowed_special="all") for text in inputs]
-        return [reference.encode_ordinary(text) for text in inputs]
+    if options.decode_special is None:
+        outputs = []
+        for text in inputs:
+            ids = (
+                reference.encode(text, allowed_special="all")
+                if options.match_special
+                else reference.encode_ordinary(text)
+            )
+            output = {"ids": ids}
+            if options.offsets:
+                # Ranked tokens partition the original bytes, even in the
+                # middle of a multi-byte code point.
+                pieces = reference.decode_tokens_bytes(ids)
+                if b"".join(pieces) != text.encode():
+                    raise ValueError(
+                        "reference token bytes do not reconstruct the input"
+                    )
+                positions = itertools.accumulate(map(len, pieces), initial=0)
+                output["offsets"] = [
+                    list(span) for span in itertools.pairwise(positions)
+                ]
+            outputs.append(output)
+        return outputs
 
     # Tiktoken decodes every ID, so implement skip_special_tokens by omitting
     # reserved IDs before joining the remaining token bytes.
-    if special:
+    if not options.decode_special:
         skip = {reference.encode_single_token(s) for s in reference.special_tokens_set}
         inputs = ([i for i in ids if i not in skip] for ids in inputs)
-    return [reference.decode(ids) for ids in inputs]
+    return [{"text": reference.decode(ids)} for ids in inputs]
 
 
 def check_encoding(args, config, result):
@@ -91,22 +110,23 @@ def check_encoding(args, config, result):
 
             hf_path = Path(hf_hub_download(repo_id=repo, filename="tokenizer.json"))
     path = encoding_file(args, encoding)
-    for field, special, group, inputs in smoketest.batches(config["tests"]):
+    for options, group, inputs in smoketest.batches(
+        config["tests"], ranked=True, offsets=args.offsets
+    ):
         expected = (
-            reference_outputs(encoding, field, special, inputs)
+            reference_outputs(encoding, options, inputs)
             if args.mode == "dev"
-            else smoketest.goldens(group)
+            else smoketest.goldens(group, options)
         )
-        flags = (
-            {"special": False, "match_special": special}
-            if field == "input"
-            else {"decode_special": not special}
+        actual = smoketest.tokenize(args.iree_tokenize, path, inputs, options)
+        result.compare(
+            options, group, expected, actual, args.verbose, args.update_goldens
         )
-        actual = smoketest.tokenize(args.iree_tokenize, path, inputs, **flags)
-        result.compare(group, expected, actual, args.verbose, args.update_goldens)
         if args.cross_validate:
-            other = smoketest.tokenize(args.iree_tokenize, hf_path, inputs, **flags)
-            result.compare(group, actual, other, args.verbose, source=f"{repo}/")
+            other = smoketest.tokenize(args.iree_tokenize, hf_path, inputs, options)
+            result.compare(
+                options, group, expected, other, args.verbose, source=f"{repo}/"
+            )
 
 
 def main(argv=None):

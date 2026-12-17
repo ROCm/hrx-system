@@ -43,11 +43,10 @@ def main():
         config = corpus["models"][name]
         if not config["tests"]:
             raise ValueError(f"no inputs for {name}")
-        for field, special, group, inputs in smoketest.batches(config["tests"]):
-            outputs = reference_outputs(encoding, field, special, inputs)
-            key = "golden_ids" if field == "input" else "golden_text"
+        for options, group, inputs in smoketest.batches(config["tests"], ranked=True):
+            outputs = reference_outputs(encoding, options, inputs)
             for test, golden in zip(group, outputs, strict=True):
-                test[key] = golden
+                test.update({f"golden_{k}": v for k, v in golden.items()})
         updated[name] = config
     if args.dry_run:
         print(json.dumps(updated, indent=2, ensure_ascii=False))

@@ -40,10 +40,12 @@ iree_py_test(
     args = [
         "$(rootpath :iree-tokenize)",
         "$(rootpath :comprehensive_benchmark)",
+        "$(rootpath //runtime/src/iree/tokenizer/testdata:wordpiece_bert_pair_minimal.json)",
     ],
     data = [
         ":comprehensive_benchmark",
         ":iree-tokenize",
+        "//runtime/src/iree/tokenizer/testdata:wordpiece_bert_pair_minimal.json",
     ],
     imports = ["."],
     main = "smoketest_test.py",
