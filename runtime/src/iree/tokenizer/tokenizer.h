@@ -685,8 +685,9 @@ void iree_tokenizer_decode_state_deinitialize(
 //   tokens: tokens.values + *out_tokens_consumed.
 // - |out_text_length|: Bytes written to |text_output|.
 //
-// Either count can be zero. An accepted ID can leave an incomplete UTF-8
-// character, and a feed can emit retained text before accepting a new ID.
+// Either count can be zero. Once an ID is counted as consumed the caller
+// can discard it, even if only part of its text fit. An empty feed can drain
+// retained text while leaving incomplete UTF-8 characters open for more IDs.
 // If IDs remain and both counts are zero, the next text does not fit in
 // |text_output|. Publish the bytes from earlier calls and retry the same IDs
 // with more contiguous space. Retrying with the same capacity can loop forever.

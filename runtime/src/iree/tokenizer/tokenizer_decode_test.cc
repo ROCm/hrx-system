@@ -251,7 +251,7 @@ TEST(TokenizerDecodeTest, EmptyFeedResumesTokenInputForJoinedText) {
     IREE_ASSERT_OK(iree_tokenizer_decode_state_feed(
         state.state(), {ids.size(), ids.data()}, {output.data(), 0}, &consumed,
         &written));
-    ASSERT_EQ(consumed, byte_level ? ids.size() - 1 : ids.size());
+    ASSERT_EQ(consumed, ids.size());
     ASSERT_EQ(written, 0u);
     IREE_ASSERT_OK(iree_tokenizer_decode_state_feed(
         state.state(), iree_tokenizer_token_id_list_empty(),
@@ -346,36 +346,60 @@ TEST(TokenizerDecodeTest, ByteLevelReplacesAnUnfinishedCharacterOnce) {
 TEST(TokenizerDecodeTest, ByteLevelResumesInMiddleOfToken) {
   // "ĳo" supplies 91 6F. Its first byte completes Ñ, filling the two-byte
   // output buffer before the decoder can emit the trailing "o".
-  auto tokenizer = BuildForDecode(MakeVocab({"Ã", "ĳo"}), ByteLevel());
-  const int32_t ids[] = {0, 1};
+  auto tokenizer = BuildForDecode(MakeVocab({"Ã", "ĳo", "!"}), ByteLevel());
+  const int32_t ids[] = {0, 1, 2};
   for (bool empty_feed : {false, true}) {
     SCOPED_TRACE(empty_feed);
     IREE_ASSERT_OK_AND_ASSIGN(auto state,
                               DecodeStateStorage::Allocate(tokenizer.get()));
-    char output[2];
+    char output[8];
     iree_host_size_t consumed = 0;
     iree_host_size_t written = 0;
-    IREE_ASSERT_OK(iree_tokenizer_decode_state_feed(state.state(), {2, ids},
-                                                    {output, sizeof(output)},
-                                                    &consumed, &written));
-    ASSERT_EQ(consumed, 1u);
+    IREE_ASSERT_OK(iree_tokenizer_decode_state_feed(
+        state.state(), {2, ids}, {output, 2}, &consumed, &written));
+    EXPECT_EQ(consumed, 2u);
     EXPECT_EQ(std::string(output, written), "Ñ");
 
-    // The decoder remembers the remaining byte of the second token. An
-    // empty feed can drain it but cannot count another ID as consumed.
-    iree_tokenizer_token_id_list_t remaining = {1, ids + 1};
+    const iree_tokenizer_token_id_list_t remaining = {
+        IREE_ARRAYSIZE(ids) - consumed, ids + consumed};
     if (empty_feed) {
-      remaining = iree_tokenizer_token_id_list_empty();
+      IREE_ASSERT_OK(iree_tokenizer_decode_state_feed(
+          state.state(), iree_tokenizer_token_id_list_empty(),
+          {output, sizeof(output)}, &consumed, &written));
+      EXPECT_EQ(consumed, 0u);
+      EXPECT_EQ(std::string(output, written), "o");
     }
     IREE_ASSERT_OK(iree_tokenizer_decode_state_feed(state.state(), remaining,
                                                     {output, sizeof(output)},
                                                     &consumed, &written));
     EXPECT_EQ(consumed, remaining.count);
-    EXPECT_EQ(std::string(output, written), "o");
+    EXPECT_EQ(std::string(output, written), empty_feed ? "!" : "o!");
     IREE_ASSERT_OK(iree_tokenizer_decode_state_finalize(
         state.state(), {output, sizeof(output)}, &written));
     EXPECT_EQ(written, 0u);
   }
+}
+
+TEST(TokenizerDecodeTest, ByteLevelFinalizesFromFirstByteOfSlab) {
+  // 80 E2 97 starts with an invalid byte and ends in an unfinished character.
+  auto tokenizer = BuildForDecode(MakeVocab({"ĢâĹ"}), ByteLevel());
+  IREE_ASSERT_OK_AND_ASSIGN(auto state,
+                            DecodeStateStorage::Allocate(tokenizer.get()));
+  const int32_t id = 0;
+  char output[3];
+  iree_host_size_t consumed = 0;
+  iree_host_size_t written = 0;
+  IREE_ASSERT_OK(iree_tokenizer_decode_state_feed(
+      state.state(), {1, &id}, {output, 0}, &consumed, &written));
+  ASSERT_EQ(consumed, 1u);
+  EXPECT_EQ(written, 0u);
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_RESOURCE_EXHAUSTED,
+                        iree_tokenizer_decode_state_finalize(
+                            state.state(), {output, sizeof(output)}, &written));
+  EXPECT_EQ(std::string(output, written), "�");
+  IREE_ASSERT_OK(iree_tokenizer_decode_state_finalize(
+      state.state(), {output, sizeof(output)}, &written));
+  EXPECT_EQ(std::string(output, written), "�");
 }
 
 //===----------------------------------------------------------------------===//
