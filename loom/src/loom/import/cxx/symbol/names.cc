@@ -8,19 +8,31 @@
 
 namespace loom::cxx_import {
 
+static bool is_identifier_byte(char character) {
+  return (character >= 'a' && character <= 'z') ||
+         (character >= 'A' && character <= 'Z') ||
+         (character >= '0' && character <= '9') || character == '_';
+}
+
 bool is_symbol_name(std::string_view name) {
   if (name.empty()) {
     return false;
   }
   for (char character : name) {
-    if (!((character >= 'a' && character <= 'z') ||
-          (character >= 'A' && character <= 'Z') ||
-          (character >= '0' && character <= '9') || character == '_' ||
-          character == '$' || character == '.' || character == '-')) {
+    if (!is_identifier_byte(character) && character != '$' &&
+        character != '.' && character != '-') {
       return false;
     }
   }
   return true;
+}
+
+void normalize_private_name(std::string& name) {
+  for (char& character : name) {
+    if (!is_identifier_byte(character)) {
+      character = '_';
+    }
+  }
 }
 
 void SymbolNames::reserve(std::string_view name, cxx::AST* source) {

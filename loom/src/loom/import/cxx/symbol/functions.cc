@@ -20,7 +20,6 @@
 #include <cxx/views/symbol_chain.h>
 
 #include <array>
-#include <cctype>
 #include <deque>
 #include <limits>
 #include <string>
@@ -1619,11 +1618,7 @@ loom_symbol_ref_t Functions::create_symbol(FunctionInstance instance,
     for (const auto& argument : function->templateArguments()) {
       spelling += "_" + cxx::to_string(argument);
     }
-    for (char& ch : spelling) {
-      if (!std::isalnum(static_cast<unsigned char>(ch)) && ch != '_') {
-        ch = '_';
-      }
-    }
+    normalize_private_name(spelling);
     if (instance.receiver_abi == ImplicitObjectABI::Value) {
       spelling += "_value";
     } else if (instance.receiver_abi == ImplicitObjectABI::Storage) {

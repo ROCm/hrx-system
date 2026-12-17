@@ -79,9 +79,12 @@ TEST_F(FunctionsTest, FrontendPreservesCvQualifiedOverloadIdentity) {
 
 TEST_F(FunctionsTest, RootsQueueEachConcreteHelperOnceWithPrivateVisibility) {
   Source source(IREE_SV(R"(
+    namespace detail {
     template<unsigned N> static int scale(int x) { return x * N; }
+    }
     int unused(int x) { return x; }
-    int entry(int x) { return scale<3>(x) + scale<3>(x); }
+    [[loom::symbol("detail__scale_3")]]
+    int entry(int x) { return detail::scale<3>(x) + detail::scale<3>(x); }
   )"),
                 IREE_SV("functions.cxx"), options());
   Types types(source.unit(), source.diagnostics());
@@ -133,7 +136,8 @@ TEST_F(FunctionsTest, RootsQueueEachConcreteHelperOnceWithPrivateVisibility) {
   EXPECT_EQ(loom_func_def_visibility(helper.operation), 0);
   auto name_id = module_->symbols.entries[first.symbol_id].name_id;
   auto name = loom_string_table_get(&module_->strings, name_id);
-  EXPECT_EQ(std::string_view(name.data, name.size), "scale_3");
+  // The explicit symbol reserved the normalized spelling of detail::scale<3>.
+  EXPECT_EQ(std::string_view(name.data, name.size), "detail__scale_3_1");
 }
 
 TEST_F(FunctionsTest,

@@ -11,15 +11,38 @@
 
 #include <algorithm>
 #include <array>
+#include <string>
+#include <string_view>
 
 #include "loom/import/cxx/binding/imports.h"
 #include "loom/import/cxx/control/analysis.h"
 #include "loom/import/cxx/source/error.h"
+#include "loom/import/cxx/symbol/names.h"
 #include "loom/import/cxx/value/builder_test.h"
 #include "loom/ops/global/ops.h"
 
 namespace loom::cxx_import {
 namespace {
+
+TEST(SymbolNamesTest, ExplicitAndGeneratedNamesUseAsciiBytes) {
+  constexpr std::string_view identifier_bytes =
+      "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_";
+  constexpr std::string_view symbol_punctuation = "$.-";
+  EXPECT_FALSE(is_symbol_name(""));
+  for (int byte = 0; byte < 256; ++byte) {
+    SCOPED_TRACE(byte);
+    const char character = static_cast<char>(byte);
+    std::string name(1, character);
+    const bool identifier =
+        identifier_bytes.find(character) != std::string_view::npos;
+    EXPECT_EQ(is_symbol_name(name),
+              identifier ||
+                  symbol_punctuation.find(character) != std::string_view::npos);
+    normalize_private_name(name);
+    EXPECT_EQ(name, std::string(1, identifier ? character : '_'));
+  }
+}
+
 using ImmutableObjectsTest = ValueBuilderTest;
 
 cxx::VariableSymbol* variable(cxx::TranslationUnit& unit, const char* name) {

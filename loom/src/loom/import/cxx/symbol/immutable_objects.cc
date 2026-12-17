@@ -17,7 +17,6 @@
 #include <cxx/types.h>
 
 #include <algorithm>
-#include <cctype>
 #include <string>
 
 #include "loom/import/cxx/source/constants.h"
@@ -61,27 +60,6 @@ std::string qualified_object_name(cxx::VariableSymbol* variable,
     auto* space = cxx::symbol_cast<cxx::NamespaceSymbol>(owner);
     if (space && space->name()) {
       spelling = cxx::to_string(space->name()) + separator + spelling;
-    }
-  }
-  return spelling;
-}
-
-std::string private_object_name(cxx::VariableSymbol* variable) {
-  auto spelling = qualified_object_name(variable, '_');
-  for (char& character : spelling) {
-    if (!std::isalnum(static_cast<unsigned char>(character)) &&
-        character != '_') {
-      character = '_';
-    }
-  }
-  return spelling;
-}
-
-std::string value_name(std::string spelling) {
-  for (char& character : spelling) {
-    if (!std::isalnum(static_cast<unsigned char>(character)) &&
-        character != '_') {
-      character = '_';
     }
   }
   return spelling;
@@ -160,7 +138,7 @@ ImmutableObject ImmutableObjects::reference(cxx::VariableSymbol* variable,
                                            : EmissionKind::PublicDefinition;
   auto spelling =
       has_internal_linkage
-          ? private_object_name(canonical)
+          ? qualified_object_name(canonical, '_')
           : external_object_name(unit_, diagnostics_, canonical, owner);
   return materialize(canonical,
                      declare(canonical, owner, kind, std::move(spelling)));
@@ -196,11 +174,12 @@ void ImmutableObjects::retain_locals(
     if (locals_.contains(variable)) {
       continue;
     }
-    locals_.emplace(variable, declare(variable, declaration,
-                                      shared ? EmissionKind::LinkOnceDefinition
-                                             : EmissionKind::PrivateDefinition,
-                                      shared ? prefix + std::to_string(ordinal)
-                                             : private_object_name(variable)));
+    locals_.emplace(variable,
+                    declare(variable, declaration,
+                            shared ? EmissionKind::LinkOnceDefinition
+                                   : EmissionKind::PrivateDefinition,
+                            shared ? prefix + std::to_string(ordinal)
+                                   : qualified_object_name(variable, '_')));
   }
 }
 
@@ -275,16 +254,19 @@ ImmutableObject ImmutableObjects::materialize(cxx::VariableSymbol* canonical,
   }
   auto spelling = std::move(declaration.spelling);
   if (declaration.kind == EmissionKind::PrivateDefinition) {
+    normalize_private_name(spelling);
     spelling = names_.unique(std::move(spelling));
   } else {
     names_.reserve(spelling, declaration.source);
   }
   loom_string_id_t name;
   check(loom_module_intern_string(module_, view(spelling), &name));
-  auto value_spelling = value_name(spelling);
-  loom_string_id_t value_name_id;
-  check(
-      loom_module_intern_string(module_, view(value_spelling), &value_name_id));
+  // A unique private symbol is already a valid SSA value name.
+  loom_string_id_t value_name_id = name;
+  if (declaration.kind != EmissionKind::PrivateDefinition) {
+    normalize_private_name(spelling);
+    check(loom_module_intern_string(module_, view(spelling), &value_name_id));
+  }
   loom_symbol_id_t symbol;
   check(loom_module_add_symbol(module_, name, &symbol));
   ImmutableObject object = {
