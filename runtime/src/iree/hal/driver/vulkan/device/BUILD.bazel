@@ -45,7 +45,7 @@ _IMAGES = {
     "atomic_64": ("atomic.loom", "@atomic_64", ":device_atomics"),
     "fill": ("fill.loom", "@main", ":glsl450"),
     "fill_queue_family": ("fill.loom", "@main", ":vulkan"),
-    "timestamp_resolve": ("timestamp_resolve.loom", "@main", ":vulkan"),
+    "timestamp_resolve": ("timestamp_resolve.loom", "@main", ":glsl450"),
 }
 
 [

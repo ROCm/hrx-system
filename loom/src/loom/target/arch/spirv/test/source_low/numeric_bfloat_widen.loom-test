@@ -23,8 +23,8 @@ func.def @load_bfloat(%input: buffer) -> (f32) {
 
 // ----
 low.func.def target<spirv.logical.core> abi(shader_entry_point) @load_bfloat(%input: reg<spirv.ptr.storage_buffer>) -> (reg<spirv.id : f32>) asm {
-  %8 = OpConstant.offset64 0
-  %9 = OpPtrAccessChain.storage_buffer.bf16.byte_offset %input, %8
+  %8 = OpConstant.i32 0 : reg<spirv.id : index>
+  %9 = OpPtrAccessChain.storage_buffer.bf16.address_index %input, %8
   %value = OpLoad.storage_buffer.bf16 %9
   %wide = OpFConvert.bf16.f32 %value
   return %wide
@@ -68,11 +68,11 @@ func.def @bfloat_pair_sum(%input: buffer) -> (f32) {
 
 // ----
 low.func.def target<spirv.logical.core> abi(shader_entry_point) @bfloat_pair_sum(%input: reg<spirv.ptr.storage_buffer>) -> (reg<spirv.id : f32>) asm {
-  %17 = OpConstant.offset64 0
-  %18 = OpPtrAccessChain.storage_buffer.bf16.byte_offset %input, %17
+  %17 = OpConstant.i32 0 : reg<spirv.id : index>
+  %18 = OpPtrAccessChain.storage_buffer.bf16.address_index %input, %17
   %19 = OpLoad.storage_buffer.bf16 %18
-  %20 = OpConstant.offset64 2
-  %21 = OpPtrAccessChain.storage_buffer.bf16.byte_offset %input, %20
+  %20 = OpConstant.i32 1 : reg<spirv.id : index>
+  %21 = OpPtrAccessChain.storage_buffer.bf16.address_index %input, %20
   %22 = OpLoad.storage_buffer.bf16 %21
   %first_wide = OpFConvert.bf16.f32 %19
   %second_wide = OpFConvert.bf16.f32 %22
@@ -96,8 +96,8 @@ func.def @replace_bfloat(%input: buffer, %replacement: bf16) -> (f32, f32) {
 
 // ----
 low.func.def target<spirv.logical.core> abi(shader_entry_point) @replace_bfloat(%input: reg<spirv.ptr.storage_buffer>, %replacement: reg<spirv.id : bf16>) -> (reg<spirv.id : f32>, reg<spirv.id : f32>) asm {
-  %14 = OpConstant.offset64 0
-  %15 = OpPtrAccessChain.storage_buffer.bf16.byte_offset %input, %14
+  %14 = OpConstant.i32 0 : reg<spirv.id : index>
+  %15 = OpPtrAccessChain.storage_buffer.bf16.address_index %input, %14
   %before = OpLoad.storage_buffer.bf16 %15
   OpStore.storage_buffer.bf16 %15, %replacement
   %after = OpLoad.storage_buffer.bf16<volatile> %15

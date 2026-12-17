@@ -30,9 +30,12 @@ enum loom_storage_access_effect_bits_e {
   LOOM_STORAGE_ACCESS_ASYNC = 1u << 3,
   // A result of a visible callable may carry this reference back to the caller.
   LOOM_STORAGE_ACCESS_RETURN = 1u << 4,
-  // Both escape the callable when the consumer does not follow its results.
-  LOOM_STORAGE_ACCESS_ESCAPE =
-      LOOM_STORAGE_ACCESS_CAPTURE | LOOM_STORAGE_ACCESS_RETURN,
+  // Native address bits escape without accessing the referenced bytes.
+  LOOM_STORAGE_ACCESS_EXPOSE = 1u << 5,
+  // Effects escaping a callable whose consumers do not follow its results.
+  LOOM_STORAGE_ACCESS_ESCAPE = LOOM_STORAGE_ACCESS_CAPTURE |
+                               LOOM_STORAGE_ACCESS_RETURN |
+                               LOOM_STORAGE_ACCESS_EXPOSE,
 };
 typedef uint8_t loom_storage_access_effects_t;
 
@@ -90,6 +93,8 @@ struct loom_storage_reference_t {
   // Envelope required when transporting this reference's accesses to origins.
   // Value-preserving relations retain the span; projections may change it.
   loom_storage_access_footprint_t origin_footprint;
+  // A local or transitive use requires this reference's storage position.
+  bool address_observed;
   // True while this node awaits monotone effect propagation.
   bool queued;
   // Next node in the construction worklist.

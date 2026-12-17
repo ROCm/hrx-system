@@ -111,6 +111,8 @@ static iree_status_t loom_buffer_meet_reference_extension(
                           : LOOM_VALUE_FACT_MEMORY_SPACE_UNKNOWN,
       .has_byte_bounds =
           lhs_reference.has_byte_bounds && rhs_reference.has_byte_bounds,
+      .may_have_address_window = lhs_reference.may_have_address_window ||
+                                 rhs_reference.may_have_address_window,
       .root_value_id =
           lhs_reference.root_value_id == rhs_reference.root_value_id
               ? lhs_reference.root_value_id
@@ -203,6 +205,7 @@ static iree_status_t loom_buffer_narrow_reference_extension(
       LOOM_SCALAR_TYPE_OFFSET, reference.maximum_byte_extent,
       incoming.maximum_byte_extent);
   reference.has_byte_bounds |= incoming.has_byte_bounds;
+  reference.may_have_address_window |= incoming.may_have_address_window;
   if (reference.minimum_alignment == 1) {
     reference.minimum_alignment = incoming.minimum_alignment;
   }
@@ -239,6 +242,37 @@ iree_status_t loom_buffer_null_facts(loom_fact_context_t* context,
   reference.nullability = LOOM_VALUE_FACT_REFERENCE_NULLABILITY_NULL;
   return loom_value_facts_make_buffer_reference(context, reference,
                                                 &result_facts[0]);
+}
+
+iree_status_t loom_buffer_from_address_facts(
+    loom_fact_context_t* context, const loom_module_t* module,
+    const loom_op_t* op, const loom_value_facts_t* operand_facts,
+    loom_value_facts_t* result_facts) {
+  // Even an interior address starts a new byte window. It gives no evidence
+  // of a distinct allocation or of alignment beyond a single byte.
+  loom_value_fact_buffer_reference_t reference =
+      loom_buffer_default_reference(loom_buffer_from_address_result(op));
+  reference.memory_space = loom_buffer_from_address_memory_space(op);
+  reference.maximum_byte_extent =
+      loom_buffer_clamp_nonnegative(operand_facts[1]);
+  reference.has_byte_bounds = true;
+  reference.may_have_address_window = true;
+  reference.nullability = LOOM_VALUE_FACT_REFERENCE_NULLABILITY_NON_NULL;
+  IREE_RETURN_IF_ERROR(loom_value_facts_make_buffer_reference(
+      context, reference, &result_facts[0]));
+  loom_value_facts_propagate_unary_distribution(operand_facts[0],
+                                                &result_facts[0]);
+  return iree_ok_status();
+}
+
+iree_status_t loom_buffer_to_address_facts(
+    loom_fact_context_t* context, const loom_module_t* module,
+    const loom_op_t* op, const loom_value_facts_t* operand_facts,
+    loom_value_facts_t* result_facts) {
+  result_facts[0] = loom_value_facts_unknown();
+  loom_value_facts_propagate_unary_distribution(operand_facts[0],
+                                                &result_facts[0]);
+  return iree_ok_status();
 }
 
 iree_status_t loom_buffer_compare_null_facts(

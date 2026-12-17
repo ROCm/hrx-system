@@ -74,13 +74,11 @@ low.func.def target<spirv.logical.core>(@target) abi(shader_entry_point) @signed
   %20 = OpConstant.i32 24
   %21 = OpShiftLeftLogical %19, %20
   %22 = OpShiftRightArithmetic %21, %20
-  %23 = OpSConvert.i32.offset64 %22
-  %24 = OpConstant.offset64 4
-  %25 = OpIMul.offset64 %23, %24
-  %26 = OpConstant.offset64 512
-  %27 = OpIAdd.offset64 %25, %26
-  %28 = OpPtrAccessChain.storage_buffer.i32.byte_offset %table, %27
-  %loaded = OpLoad.storage_buffer.i32 %28
+  %23 = OpCopyObject.i32 %22 : reg<spirv.id>
+  %24 = OpConstant.i32 128 : reg<spirv.id : index>
+  %25 = OpIAdd %23, %24 : reg<spirv.id>
+  %26 = OpPtrAccessChain.storage_buffer.i32.address_index %table, %25
+  %loaded = OpLoad.storage_buffer.i32 %26
   return %loaded
 }
 

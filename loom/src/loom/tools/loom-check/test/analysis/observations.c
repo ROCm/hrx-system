@@ -184,7 +184,7 @@ static iree_status_t loom_check_test_analysis_observe_storage_interference(
     status = iree_string_builder_append_format(
         output, "%.*s: accessed=%s single_instance=%s\n", (int)name.size,
         name.data,
-        loom_storage_interference_root_may_be_accessed(analysis, value_id)
+        loom_storage_interference_root_requires_storage(analysis, value_id)
             ? "yes"
             : "no",
         loom_storage_interference_root_has_single_live_instance(analysis,

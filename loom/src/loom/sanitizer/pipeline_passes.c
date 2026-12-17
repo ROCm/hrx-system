@@ -13,13 +13,14 @@
 #include "loom/ir/context.h"
 #include "loom/ir/module.h"
 #include "loom/ir/scalar_type.h"
+#include "loom/ops/buffer/ops.h"
 #include "loom/ops/index/ops.h"
+#include "loom/ops/op_defs.h"
 #include "loom/ops/sanitizer/ops.h"
 #include "loom/ops/scalar/ops.h"
 #include "loom/ops/scf/ops.h"
 #include "loom/ops/vector/memory.h"
 #include "loom/ops/vector/ops.h"
-#include "loom/ops/view/ops.h"
 #include "loom/pass/options.h"
 #include "loom/pass/pipeline.h"
 #include "loom/pass/registry.h"
@@ -367,10 +368,10 @@ static bool loom_sanitizer_i64_arrays_equal(loom_attribute_t lhs,
 }
 
 static bool loom_sanitizer_preceded_by_matching_access_assertion(
-    loom_op_t* op, loom_sanitizer_assert_access_kind_t kind,
+    const loom_op_t* op, loom_sanitizer_assert_access_kind_t kind,
     loom_value_id_t view, loom_value_slice_t indices,
     loom_attribute_t static_indices, loom_attribute_t static_extents) {
-  loom_op_t* previous_op = op->prev_op;
+  const loom_op_t* previous_op = op->prev_op;
   if (!previous_op || !loom_sanitizer_assert_access_isa(previous_op) ||
       loom_sanitizer_assert_access_kind(previous_op) != kind ||
       loom_sanitizer_assert_access_view(previous_op) != view) {
@@ -425,26 +426,6 @@ static iree_status_t loom_sanitizer_emit_vector_access_rank(
   };
   return loom_sanitizer_emit_pass_diagnostic(pass, op, LOOM_ERR_SUBRANGE_020,
                                              params, IREE_ARRAYSIZE(params));
-}
-
-static bool loom_sanitizer_access_kind_from_vector_footprint(
-    const loom_vector_memory_footprint_t* footprint,
-    loom_sanitizer_assert_access_kind_t* out_kind) {
-  const bool reads =
-      iree_any_bit_set(footprint->flags, LOOM_VECTOR_MEMORY_FOOTPRINT_READS);
-  const bool writes =
-      iree_any_bit_set(footprint->flags, LOOM_VECTOR_MEMORY_FOOTPRINT_WRITES);
-  if (reads && writes) {
-    *out_kind = LOOM_SANITIZER_ASSERT_ACCESS_KIND_READ_WRITE;
-    return true;
-  } else if (writes) {
-    *out_kind = LOOM_SANITIZER_ASSERT_ACCESS_KIND_WRITE;
-    return true;
-  } else if (reads) {
-    *out_kind = LOOM_SANITIZER_ASSERT_ACCESS_KIND_READ;
-    return true;
-  }
-  return false;
 }
 
 static iree_status_t loom_sanitizer_emit_vector_access_element_count(
@@ -1049,36 +1030,96 @@ static iree_status_t loom_sanitizer_try_instrument_vector_atomic_access_op(
   return iree_ok_status();
 }
 
+// Represent a physical byte as a single element at the original displacement.
+// This keeps the storage origin and extent available to access lowering.
+static iree_status_t loom_sanitizer_instrument_byte_access(
+    loom_pass_t* pass, loom_module_t* module, loom_rewriter_t* rewriter,
+    loom_memory_access_t access, loom_sanitizer_assert_access_kind_t kind) {
+  const loom_value_id_t buffer = loom_memory_access_view(access);
+  loom_value_fact_buffer_reference_t reference;
+  if (loom_value_facts_query_buffer_reference(
+          &rewriter->fact_table->context,
+          loom_rewriter_value_facts(rewriter, buffer), &reference) &&
+      !loom_sanitizer_access_memory_space_is_observable(
+          reference.memory_space)) {
+    return iree_ok_status();
+  }
+  const loom_op_t* op = access.op;
+  const loom_value_id_t offset = loom_memory_access_byte_offset(access);
+  const loom_type_t type = loom_type_shaped_1d(
+      LOOM_TYPE_VIEW, LOOM_SCALAR_TYPE_I8, loom_dim_pack_static(1), 0);
+  int64_t zero = 0;
+  const loom_attribute_t indices = loom_attr_i64_array(&zero, 1);
+  if (op->prev_op && loom_sanitizer_assert_access_isa(op->prev_op)) {
+    const loom_value_id_t view = loom_sanitizer_assert_access_view(op->prev_op);
+    const loom_op_t* projection =
+        loom_rewriter_value_defining_op(rewriter, view);
+    if (projection && loom_buffer_view_isa(projection) &&
+        loom_buffer_view_buffer(projection) == buffer &&
+        loom_buffer_view_byte_offset(projection) == offset &&
+        loom_type_equal(loom_module_value_type(module, view), type) &&
+        loom_sanitizer_preceded_by_matching_access_assertion(
+            op, kind, view, (loom_value_slice_t){0}, indices,
+            loom_attr_absent())) {
+      return iree_ok_status();
+    }
+  }
+  loom_builder_set_before(&rewriter->builder, op);
+  loom_op_t* projection = NULL;
+  IREE_RETURN_IF_ERROR(loom_buffer_view_build(
+      &rewriter->builder, buffer, offset, type, op->location, &projection));
+  return loom_sanitizer_insert_access_assertion(
+      pass, module, rewriter, kind, loom_buffer_view_result(projection),
+      (loom_value_slice_t){0}, indices, loom_attr_absent(), op->location);
+}
+
 static iree_status_t loom_sanitizer_try_instrument_access_op(
     loom_pass_t* pass, loom_module_t* module, loom_rewriter_t* rewriter,
     loom_op_t* op) {
-  loom_sanitizer_assert_access_kind_t kind = 0;
-  loom_value_id_t view = LOOM_VALUE_ID_INVALID;
-  loom_value_slice_t indices = {0};
-  loom_attribute_t static_indices = loom_attr_absent();
+  const loom_memory_access_t access = loom_memory_access_cast(module, op);
+  if (!loom_memory_access_isa(access)) {
+    return iree_ok_status();
+  }
+  loom_sanitizer_assert_access_kind_t kind;
+  switch (loom_memory_access_operation_kind(access)) {
+    case LOOM_MEMORY_ACCESS_OPERATION_LOAD:
+    case LOOM_MEMORY_ACCESS_OPERATION_ATOMIC_LOAD:
+      kind = LOOM_SANITIZER_ASSERT_ACCESS_KIND_READ;
+      break;
+    case LOOM_MEMORY_ACCESS_OPERATION_STORE:
+    case LOOM_MEMORY_ACCESS_OPERATION_ATOMIC_STORE:
+      kind = LOOM_SANITIZER_ASSERT_ACCESS_KIND_WRITE;
+      break;
+    case LOOM_MEMORY_ACCESS_OPERATION_ATOMIC_REDUCE:
+    case LOOM_MEMORY_ACCESS_OPERATION_ATOMIC_RMW:
+    case LOOM_MEMORY_ACCESS_OPERATION_ATOMIC_CMPXCHG:
+      kind = LOOM_SANITIZER_ASSERT_ACCESS_KIND_READ_WRITE;
+      break;
+    case LOOM_MEMORY_ACCESS_OPERATION_PREFETCH:
+      return iree_ok_status();
+    case LOOM_MEMORY_ACCESS_OPERATION_COUNT_:
+      IREE_BUILTIN_UNREACHABLE();
+  }
+  if (loom_op_dialect_id(op->kind) == LOOM_DIALECT_BUFFER) {
+    return loom_sanitizer_instrument_byte_access(pass, module, rewriter, access,
+                                                 kind);
+  }
+  const loom_value_id_t view = loom_memory_access_view(access);
+  if (!loom_sanitizer_access_view_is_observable(rewriter, view)) {
+    return iree_ok_status();
+  }
+  loom_value_slice_t indices;
+  loom_attribute_t static_indices;
   loom_attribute_t static_extents = loom_attr_absent();
-  if (loom_view_load_isa(op)) {
-    kind = LOOM_SANITIZER_ASSERT_ACCESS_KIND_READ;
-    view = loom_view_load_view(op);
-    indices = loom_view_load_indices(op);
-    static_indices = loom_view_load_static_indices(op);
-  } else if (loom_view_store_isa(op)) {
-    kind = LOOM_SANITIZER_ASSERT_ACCESS_KIND_WRITE;
-    view = loom_view_store_view(op);
-    indices = loom_view_store_indices(op);
-    static_indices = loom_view_store_static_indices(op);
+  if (loom_op_dialect_id(op->kind) != LOOM_DIALECT_VECTOR) {
+    indices = loom_memory_access_dynamic_indices(access);
+    static_indices = loom_memory_access_static_indices(access);
   } else {
     loom_vector_memory_footprint_t footprint = {0};
     const loom_fact_context_t* fact_context =
         rewriter->fact_table ? &rewriter->fact_table->context : NULL;
     if (!loom_vector_memory_footprint_describe(fact_context, module, op,
                                                &footprint)) {
-      return iree_ok_status();
-    }
-    if (!loom_sanitizer_access_view_is_observable(rewriter, footprint.view)) {
-      return iree_ok_status();
-    }
-    if (!loom_sanitizer_access_kind_from_vector_footprint(&footprint, &kind)) {
       return loom_sanitizer_emit_vector_access_unsupported(pass, module, op);
     }
     switch (footprint.kind) {
@@ -1102,7 +1143,6 @@ static iree_status_t loom_sanitizer_try_instrument_access_op(
       return loom_sanitizer_emit_vector_access_rank(
           pass, module, op, footprint.vector_access.vector_rank);
     }
-    view = footprint.view;
     indices = footprint.dynamic_indices;
     static_indices = footprint.static_indices;
     const uint8_t view_rank = footprint.vector_access.view_rank;
@@ -1129,9 +1169,6 @@ static iree_status_t loom_sanitizer_try_instrument_access_op(
       return loom_sanitizer_try_instrument_rectangular_access_op(
           pass, module, rewriter, &footprint, kind);
     }
-  }
-  if (!loom_sanitizer_access_view_is_observable(rewriter, view)) {
-    return iree_ok_status();
   }
   if (loom_sanitizer_preceded_by_matching_access_assertion(
           op, kind, view, indices, static_indices, static_extents)) {

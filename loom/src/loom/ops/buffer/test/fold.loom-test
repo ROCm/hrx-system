@@ -63,3 +63,45 @@ func.def @length_of_pooled_alloca(%memory: pool) -> (offset) {
   %actual_length = index.constant 48 : offset
   func.return %actual_length : offset
 }
+
+// ====
+
+// An address can denote live empty storage. Sharing an allocation keeps
+// each handle's own size, even if both handles have the same address.
+func.def @select_window(%bits: vector<2xi32>, %bytes: offset, %use: i1) -> (offset, i1) {
+  %empty_size = index.constant 0 : offset
+  %full = buffer.from_address<global> %bits, %bytes : vector<2xi32> -> buffer
+  %empty = buffer.from_address<global> %bits, %empty_size : vector<2xi32> -> buffer
+  %alias = buffer.assume.same_root %empty, %full : buffer
+  %selected = scf.select %use, %full, %alias : buffer
+  %size = buffer.length %selected
+  %missing = buffer.compare.null %selected : buffer
+  func.return %size, %missing : offset, i1
+}
+// ----
+func.def @select_window(%bits: vector<2xi32>, %bytes: offset, %use: i1) -> (offset, i1) {
+  %16 = index.constant 0 : offset
+  %size = scf.select %use, %bytes, %16 : offset
+  %missing = scalar.constant false : i1
+  func.return %size, %missing : offset, i1
+}
+
+// ====
+
+// A length query projects each shared selection once.
+func.def @shared_choice(%bits: i32, %a: offset, %b: offset, %p: i1, %q: i1, %r: i1) -> (offset) {
+  %lhs = buffer.from_address<global> %bits, %a : i32 -> buffer
+  %rhs = buffer.from_address<global> %bits, %b : i32 -> buffer
+  %first = scf.select %p, %lhs, %rhs : buffer
+  %second = scf.select %q, %first, %lhs : buffer
+  %third = scf.select %r, %second, %first : buffer
+  %size = buffer.length %third
+  func.return %size : offset
+}
+// ----
+func.def @shared_choice(%bits: i32, %a: offset, %b: offset, %p: i1, %q: i1, %r: i1) -> (offset) {
+  %15 = scf.select %p, %a, %b : offset
+  %17 = scf.select %q, %15, %a : offset
+  %size = scf.select %r, %17, %15 : offset
+  func.return %size : offset
+}

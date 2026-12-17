@@ -136,3 +136,46 @@ func.def @restrict_end_requires_storage_references(%source: i32) -> (i32) {
   %source_result = buffer.restrict.end %source : i32
   func.return %source_result : i32
 }
+
+// ====
+
+// Numeric byte offsets and target addresses are different quantities.
+func.def @offset_is_not_an_address(%bits: offset, %bytes: offset) {
+  // ERROR@+1: TYPE/003 "address" "offset" "i32, i64, or vector<2xi32> address bits"
+  %storage = buffer.from_address<global> %bits, %bytes : offset -> buffer
+  func.return
+}
+
+// ====
+
+func.def @address_requires_native_words(%storage: buffer) {
+  // ERROR@+1: TYPE/004 "result" "vector<4xi16>" "i32, i64, or vector<2xi32> address bits"
+  %bits = buffer.to_address %storage : vector<4xi16>
+  func.return
+}
+
+// ====
+
+func.def @address_requires_space(%bits: i64, %bytes: offset) {
+  // ERROR@+1: STRUCTURE/014 "memory_space" "concrete memory space"
+  %storage = buffer.from_address<unknown> %bits, %bytes : i64 -> buffer
+  func.return
+}
+
+// ====
+
+func.def @cannot_relabel_address(%bits: i32, %bytes: offset) {
+  %storage = buffer.from_address<private> %bits, %bytes : i32 -> buffer
+  // ERROR@+1: STRUCTURE/014 "memory_space" "existing memory-space fact"
+  %other = buffer.assume.memory_space<workgroup> %storage : buffer
+  func.return
+}
+
+// ====
+
+func.def @null_has_no_address() {
+  %missing = buffer.null : buffer
+  // ERROR@+1: TYPE/003 "buffer" "live storage with a native address"
+  %bits = buffer.to_address %missing : i64
+  func.return
+}

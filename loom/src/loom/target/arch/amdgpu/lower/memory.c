@@ -46,59 +46,29 @@ bool loom_amdgpu_source_memory_scalar_load_is_stable(
          (source->reads_entry_contents && source_is_kernel);
 }
 
-static loom_amdgpu_memory_access_rejection_flags_t
-loom_amdgpu_memory_access_alloca_root_rejection_bit(
-    loom_value_fact_memory_space_t memory_space) {
-  switch (memory_space) {
-    case LOOM_VALUE_FACT_MEMORY_SPACE_WORKGROUP:
-      return LOOM_AMDGPU_MEMORY_ACCESS_REJECTION_WORKGROUP_ROOT;
-    case LOOM_VALUE_FACT_MEMORY_SPACE_PRIVATE:
-      return LOOM_AMDGPU_MEMORY_ACCESS_REJECTION_PRIVATE_ROOT;
-    default:
-      return LOOM_AMDGPU_MEMORY_ACCESS_REJECTION_MEMORY_SPACE;
-  }
-}
-
 bool loom_amdgpu_memory_access_include_alloca_root_byte_offset(
     const loom_amdgpu_source_alloca_layout_t* alloca_layout,
     loom_low_source_memory_access_plan_t* source,
     bool* out_uses_dynamic_root_address,
     loom_amdgpu_memory_access_diagnostic_t* diagnostic) {
   *out_uses_dynamic_root_address = false;
-  bool allows_dynamic_root_address = false;
-  switch (source->memory_space) {
-    case LOOM_VALUE_FACT_MEMORY_SPACE_WORKGROUP:
-      break;
-    case LOOM_VALUE_FACT_MEMORY_SPACE_PRIVATE:
-      allows_dynamic_root_address = true;
-      if (loom_amdgpu_source_alloca_layout_requires_private_root_address(
-              alloca_layout)) {
-        *out_uses_dynamic_root_address = true;
-        return true;
-      }
-      break;
-    default:
-      return true;
+  const bool is_private =
+      source->memory_space == LOOM_VALUE_FACT_MEMORY_SPACE_PRIVATE;
+  if (!is_private &&
+      source->memory_space != LOOM_VALUE_FACT_MEMORY_SPACE_WORKGROUP) {
+    return true;
   }
-
+  // Fold only a packed allocation whose location is final. A borrowed
+  // address, a join, or a relocatable private root supplies its own base.
   uint64_t root_byte_offset = 0;
-  if (!loom_amdgpu_source_alloca_layout_lookup_byte_offset(
+  if ((is_private &&
+       loom_amdgpu_source_alloca_layout_requires_private_root_address(
+           alloca_layout)) ||
+      !loom_amdgpu_source_alloca_layout_lookup_byte_offset(
           alloca_layout, source->memory_space, source->byte_origin_value_id,
           &root_byte_offset)) {
-    if (allows_dynamic_root_address) {
-      *out_uses_dynamic_root_address = true;
-      return true;
-    }
-    diagnostic->rejection_bits |=
-        loom_amdgpu_memory_access_alloca_root_rejection_bit(
-            source->memory_space);
-    return false;
-  }
-  if (root_byte_offset > INT64_MAX) {
-    diagnostic->rejection_bits |=
-        loom_amdgpu_memory_access_alloca_root_rejection_bit(
-            source->memory_space);
-    return false;
+    *out_uses_dynamic_root_address = true;
+    return true;
   }
 
   if (!loom_low_source_memory_access_plan_include_root_byte_offset(

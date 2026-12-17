@@ -9,6 +9,7 @@
 import re
 from collections.abc import Iterator
 from contextlib import contextmanager
+from dataclasses import replace
 from typing import Any
 
 import loom.dsl as dsl
@@ -2851,22 +2852,28 @@ class TestOp:
                 Op("test.derive", operands=operands, results=[result])
 
     def test_reference_observations_exclude_payload_effects(self) -> None:
-        for reference_type in (BUFFER, dsl.VIEW):
+        for operand in (
+            Operand("input", BUFFER, observes_reference=True),
+            Operand("input", BUFFER, observes_address=True),
+        ):
+            for reference_type in (BUFFER, dsl.VIEW):
+                Op(
+                    "test.observe",
+                    operands=[replace(operand, type_constraint=reference_type)],
+                    traits=[PURE],
+                )
+            with _raises(ValueError, match="buffer or view fields"):
+                Op("test.observe", operands=[replace(operand, type_constraint=INTEGER)])
+            with _raises(ValueError, match="cannot access payload"):
+                Op("test.observe", operands=[operand], effects=[Reads("input")])
+        with _raises(ValueError, match="metadata or an address observation"):
             Op(
                 "test.observe",
-                operands=[Operand("input", reference_type, observes_reference=True)],
-                traits=[PURE],
-            )
-        with _raises(ValueError, match="buffer or view fields"):
-            Op(
-                "test.observe",
-                operands=[Operand("input", INTEGER, observes_reference=True)],
-            )
-        with _raises(ValueError, match="cannot access payload"):
-            Op(
-                "test.observe",
-                operands=[Operand("input", BUFFER, observes_reference=True)],
-                effects=[Reads("input")],
+                operands=[
+                    Operand(
+                        "input", BUFFER, observes_reference=True, observes_address=True
+                    )
+                ],
             )
 
     def test_lookup_attr(self) -> None:

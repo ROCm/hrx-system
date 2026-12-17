@@ -17,7 +17,7 @@ from loom.target.arch.spirv.contracts.descriptor_rule import (
 )
 from loom.target.arch.spirv.scalar_memory import (
     StorageBufferScalar,
-    StorageBufferVector,
+    StorageBufferType,
 )
 from loom.target.contracts import (
     DescriptorResultType,
@@ -45,6 +45,10 @@ from loom.target.contracts import (
 WRITABLE_STORAGE_BUFFER_MEMORY_SPACES = ("unknown", "generic", "global", "descriptor")
 STORAGE_BUFFER_MEMORY_SPACES = (*WRITABLE_STORAGE_BUFFER_MEMORY_SPACES, "constant")
 WORKGROUP_MEMORY_SPACES = ("workgroup",)
+TRANSFER_COORDINATES = (
+    SourceMemoryAddressCoordinateType.INDEX,
+    SourceMemoryAddressCoordinateType.OFFSET,
+)
 
 
 def storage_payload_load_emits(
@@ -122,11 +126,26 @@ def _storage_buffer_address_diagnostic() -> GuardDiagnostic:
 
 
 def storage_buffer_address_materializer(
-    scalar: StorageBufferScalar | StorageBufferVector,
+    scalar: StorageBufferType,
+    coordinate_type: SourceMemoryAddressCoordinateType = (
+        SourceMemoryAddressCoordinateType.OFFSET
+    ),
 ) -> SourceMemoryAddressMaterializer:
+    if coordinate_type is SourceMemoryAddressCoordinateType.INDEX:
+        # Vulkan guarantees signed 32-bit buffer indexing in bytes. The
+        # access plan proves the complete displacement and divisibility by
+        # the pointee stride before using OpPtrAccessChain.
+        stride = scalar.byte_width
+        return _element_address_materializer(
+            f"spirv.op_ptr_access_chain.storage_buffer.{scalar.suffix}.address_index",
+            SourceMemoryAddressBase.ROOT,
+            stride,
+            -(2**31 // stride),
+            (2**31 - 1) // stride,
+            _storage_buffer_address_diagnostic(),
+        )
     # Native-width byte arithmetic preserves the complete coordinate even
     # when conservative range analysis cannot bound a loop-carried base.
-    # Narrow workgroup coordinates override the complete-address bounds.
     return SourceMemoryAddressMaterializer(
         const_coordinate=logical_core_descriptor("spirv.op_constant.offset64"),
         add_coordinate=logical_core_descriptor("spirv.op_iadd.offset64"),
@@ -252,6 +271,24 @@ def workgroup_address_materializer(
             coordinate_maximum=((2**31) - 1) * scalar.byte_width,
             diagnostic=_workgroup_address_diagnostic(scalar),
         )
+    return _element_address_materializer(
+        f"spirv.op_access_chain.workgroup.{scalar.suffix}.element_index",
+        SourceMemoryAddressBase.BASE_VIEW,
+        scalar.byte_width,
+        0,
+        (2**31) - 1,
+        _workgroup_address_diagnostic(scalar),
+    )
+
+
+def _element_address_materializer(
+    address: str,
+    base: SourceMemoryAddressBase,
+    stride: int,
+    minimum: int,
+    maximum: int,
+    diagnostic: GuardDiagnostic,
+) -> SourceMemoryAddressMaterializer:
     return SourceMemoryAddressMaterializer(
         const_coordinate=logical_core_descriptor("spirv.op_constant.i32"),
         add_coordinate=logical_core_descriptor("spirv.op_iadd.i32"),
@@ -267,16 +304,14 @@ def workgroup_address_materializer(
                 ("i64", "spirv.op_s_convert.i64.i32"),
             )
         ),
-        address=logical_core_descriptor(
-            f"spirv.op_access_chain.workgroup.{scalar.suffix}.element_index"
-        ),
-        base=SourceMemoryAddressBase.BASE_VIEW,
+        address=logical_core_descriptor(address),
+        base=base,
         coordinate_type=SourceMemoryAddressCoordinateType.INDEX,
-        coordinate_unit_byte_count=scalar.byte_width,
-        coordinate_minimum=0,
-        coordinate_maximum=(2**31) - 1,
+        coordinate_unit_byte_count=stride,
+        coordinate_minimum=minimum,
+        coordinate_maximum=maximum,
         const_coordinate_immediate="i32_value",
-        diagnostic=_workgroup_address_diagnostic(scalar),
+        diagnostic=diagnostic,
     )
 
 

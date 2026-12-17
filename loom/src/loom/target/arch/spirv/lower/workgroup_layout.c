@@ -499,8 +499,8 @@ iree_status_t loom_spirv_workgroup_layout_record_alloca(
   const loom_spirv_scalar_type_descriptor_t* scalar_descriptor =
       loom_spirv_scalar_type_descriptor(scalar_type);
   if (scalar_descriptor == NULL ||
-      !loom_storage_interference_root_may_be_accessed(layout->interference,
-                                                      root_value_id)) {
+      !loom_storage_interference_root_requires_storage(layout->interference,
+                                                       root_value_id)) {
     return iree_ok_status();
   }
   const uint64_t scalar_byte_count = scalar_descriptor->bit_width / 8u;

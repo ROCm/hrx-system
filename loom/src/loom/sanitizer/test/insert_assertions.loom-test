@@ -816,3 +816,74 @@ func.def @assertion_site_payload_locations(%n: index, %x: f32) -> (index, f32) {
   %neg = scalar.negf %6 : f32 loc("sanitizer.loom":3:1)
   func.return %bounded, %neg : index, f32 loc("sanitizer.loom":4:1)
 } loc("sanitizer.loom":1:1 to 5:1)
+
+// ====
+
+// RUN: pass sanitizer-insert-assertions{checks=access},sanitizer-insert-assertions{checks=access}
+
+// A physical byte has the same assertion footprint as an i8 view at that
+// displacement. A second pass reuses the assertion and its projection.
+func.def @copy_byte(%address: i64, %output: buffer, %position: offset) {
+  %size = index.constant 1 : offset
+  %origin = index.constant 0 : offset
+  %source = buffer.from_address<global> %address, %size : i64 -> buffer
+  %scratch = buffer.alloca<private> align(1) %size : buffer
+  %byte = buffer.load.i8.u %source[%origin]
+  buffer.store.i8 %byte, %scratch[%origin]
+  buffer.store.i8 %byte, %output[%position]
+  func.return
+}
+// ----
+func.def @copy_byte(%address: i64, %output: buffer, %position: offset) {
+  %size = index.constant 1 : offset
+  %origin = index.constant 0 : offset
+  %source = buffer.from_address<global> %address, %size : i64 -> buffer
+  %scratch = buffer.alloca<private> align(1) %size : buffer
+  %9 = buffer.view %source[%origin] : buffer -> view<1xi8>
+  sanitizer.assert.access<read> %9[0] : view<1xi8>
+  %byte = buffer.load.i8.u %source[%origin]
+  buffer.store.i8 %byte, %scratch[%origin]
+  %8 = buffer.view %output[%position] : buffer -> view<1xi8>
+  sanitizer.assert.access<write> %8[0] : view<1xi8>
+  buffer.store.i8 %byte, %output[%position]
+  func.return
+}
+
+// ====
+
+// RUN: pass sanitizer-insert-assertions{checks=access}
+
+// Order and scope do not change the set of bytes read or written. A prefetch
+// has no access to check.
+func.def @atomic_cell(%address: i64, %update: i32) -> (i32) {
+  %size = index.constant 4 : offset
+  %origin = index.constant 0 : offset
+  %window = buffer.from_address<global> %address, %size : i64 -> buffer
+  %cell = buffer.view %window[%origin] : buffer -> view<1xi32>
+  view.prefetch %cell[0] {intent = read, locality = l2} : view<1xi32>
+  %loaded = view.atomic.load %cell[0] {ordering = acquire, scope = device} : view<1xi32> -> i32
+  view.atomic.store %update, %cell[0] {ordering = release, scope = device} : i32, view<1xi32>
+  view.atomic.reduce<addi> %update, %cell[0] {ordering = relaxed, scope = device} : i32, view<1xi32>
+  %old = view.atomic.rmw<xchgi> %loaded, %cell[0] {ordering = relaxed, scope = device} : i32, view<1xi32> -> i32
+  %value = view.atomic.cmpxchg %loaded, %old, %cell[0] {failure_ordering = acquire, scope = device, success_ordering = acq_rel} : i32, view<1xi32> -> i32
+  func.return %value : i32
+}
+// ----
+func.def @atomic_cell(%address: i64, %update: i32) -> (i32) {
+  %size = index.constant 4 : offset
+  %origin = index.constant 0 : offset
+  %window = buffer.from_address<global> %address, %size : i64 -> buffer
+  %cell = buffer.view %window[%origin] : buffer -> view<1xi32>
+  view.prefetch %cell[0] {intent = read, locality = l2} : view<1xi32>
+  sanitizer.assert.access<read> %cell[0] : view<1xi32>
+  %loaded = view.atomic.load %cell[0] {ordering = acquire, scope = device} : view<1xi32> -> i32
+  sanitizer.assert.access<write> %cell[0] : view<1xi32>
+  view.atomic.store %update, %cell[0] {ordering = release, scope = device} : i32, view<1xi32>
+  sanitizer.assert.access<read_write> %cell[0] : view<1xi32>
+  view.atomic.reduce<addi> %update, %cell[0] {ordering = relaxed, scope = device} : i32, view<1xi32>
+  sanitizer.assert.access<read_write> %cell[0] : view<1xi32>
+  %old = view.atomic.rmw<xchgi> %loaded, %cell[0] {ordering = relaxed, scope = device} : i32, view<1xi32> -> i32
+  sanitizer.assert.access<read_write> %cell[0] : view<1xi32>
+  %value = view.atomic.cmpxchg %loaded, %old, %cell[0] {failure_ordering = acquire, scope = device, success_ordering = acq_rel} : i32, view<1xi32> -> i32
+  func.return %value : i32
+}

@@ -81,11 +81,8 @@ low.kernel.def target<spirv.logical.core> abi_layout({signature = (buffer) -> ()
   %bits = OpLoad.workgroup.i32 %59
   %value = OpBitcast.i32.f32 %bits
   %thread = OpLoadBuiltin.local_invocation_id.x
-  %63 = OpSConvert.i32.offset64 %thread
-  %64 = OpConstant.offset64 4
-  %65 = OpIMul.offset64 %63, %64
-  %66 = OpPtrAccessChain.storage_buffer.f32.byte_offset %aligned, %65
-  OpStore.storage_buffer.f32 %66, %value
+  %63 = OpPtrAccessChain.storage_buffer.f32.address_index %aligned, %thread
+  OpStore.storage_buffer.f32 %63, %value
   return
 }
 
@@ -173,11 +170,8 @@ low.kernel.def target<spirv.logical.core> abi_layout({signature = (buffer) -> ()
   %63 = OpAccessChain.workgroup.i32.element_index %integer_view, %62
   %bits = OpLoad.workgroup.i32 %63
   %thread = OpLoadBuiltin.local_invocation_id.x
-  %66 = OpSConvert.i32.offset64 %thread
-  %67 = OpConstant.offset64 4
-  %68 = OpIMul.offset64 %66, %67
-  %69 = OpPtrAccessChain.storage_buffer.i32.byte_offset %aligned, %68
-  OpStore.storage_buffer.i32 %69, %bits
+  %66 = OpPtrAccessChain.storage_buffer.i32.address_index %aligned, %thread
+  OpStore.storage_buffer.i32 %66, %bits
   return
 }
 

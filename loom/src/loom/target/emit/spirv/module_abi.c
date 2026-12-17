@@ -312,8 +312,8 @@ static iree_status_t loom_spirv_module_abi_slot_type_info(
     }
     case LOOM_SPIRV_VALUE_CLASS_OFFSET64:
     case LOOM_SPIRV_VALUE_CLASS_STORAGE_BUFFER_ADDRESS: {
-      IREE_RETURN_IF_ERROR(loom_spirv_emit_type_u64(
-          context->type_context, &out_type_info->value_type_id));
+      IREE_RETURN_IF_ERROR(loom_spirv_emit_type_id_for_value_type(
+          context->type_context, value_type, &out_type_info->value_type_id));
       out_type_info->field_type_id = out_type_info->value_type_id;
       IREE_RETURN_IF_ERROR(
           loom_spirv_emit_type_ptr_storage_buffer_descriptor_struct(
@@ -834,21 +834,23 @@ static iree_status_t loom_spirv_module_abi_materialize_bda_root(
     return iree_ok_status();
   }
 
-  uint32_t u64_type_id = 0;
+  uint32_t address_type_id = 0;
   IREE_RETURN_IF_ERROR(
-      loom_spirv_emit_type_u64(context->type_context, &u64_type_id));
+      loom_spirv_emit_type_address(context->type_context, &address_type_id));
   uint32_t u32_type_id = 0;
   IREE_RETURN_IF_ERROR(
       loom_spirv_emit_type_u32(context->type_context, &u32_type_id));
-  uint32_t root_u64_pointer_type_id = 0;
-  IREE_RETURN_IF_ERROR(loom_spirv_emit_type_ptr_push_constant_u64(
-      context->type_context, &root_u64_pointer_type_id));
+  uint32_t root_address_pointer_type_id = 0;
+  IREE_RETURN_IF_ERROR(loom_spirv_emit_type_pointer(
+      context->type_context, LOOM_SPIRV_STORAGE_CLASS_PUSH_CONSTANT,
+      address_type_id, /*pointer_array_stride=*/0,
+      &root_address_pointer_type_id));
   uint32_t root_u32_pointer_type_id = 0;
   IREE_RETURN_IF_ERROR(loom_spirv_emit_type_ptr_push_constant_u32(
       context->type_context, &root_u32_pointer_type_id));
   uint32_t address_table_pointer_type_id = 0;
   IREE_RETURN_IF_ERROR(loom_spirv_emit_type_ptr_bda_address_table(
-      context->type_context, u64_type_id, &address_table_pointer_type_id));
+      context->type_context, address_type_id, &address_table_pointer_type_id));
 
   uint32_t binding_table_address_index_id = 0;
   IREE_RETURN_IF_ERROR(loom_spirv_emit_i32_constant(
@@ -859,23 +861,18 @@ static iree_status_t loom_spirv_module_abi_materialize_bda_root(
 
   uint32_t binding_table_address_pointer_id = 0;
   IREE_RETURN_IF_ERROR(loom_spirv_module_emit_access_chain(
-      context->builder, root_u64_pointer_type_id, plan->bda_root.variable_id,
-      &binding_table_address_index_id, 1, &binding_table_address_pointer_id));
+      context->builder, root_address_pointer_type_id,
+      plan->bda_root.variable_id, &binding_table_address_index_id, 1,
+      &binding_table_address_pointer_id));
   uint32_t binding_table_address_id = 0;
   IREE_RETURN_IF_ERROR(loom_spirv_module_emit_load_aligned(
-      context->builder, u64_type_id, binding_table_address_pointer_id, 8,
+      context->builder, address_type_id, binding_table_address_pointer_id, 8,
       &binding_table_address_id));
 
-  const uint32_t convert_operands[] = {
-      address_table_pointer_type_id,
-      loom_spirv_module_abi_allocate_id(context),
-      binding_table_address_id,
-  };
-  IREE_RETURN_IF_ERROR(loom_spirv_binary_write_instruction(
-      loom_spirv_module_abi_section(context,
-                                    LOOM_SPIRV_MODULE_SECTION_FUNCTION),
-      LOOM_SPIRV_OP_CONVERT_U_TO_PTR, convert_operands,
-      IREE_ARRAYSIZE(convert_operands)));
+  uint32_t binding_table_pointer_id = 0;
+  IREE_RETURN_IF_ERROR(loom_spirv_module_emit_unary_result(
+      context->builder, LOOM_SPIRV_OP_BITCAST, address_table_pointer_type_id,
+      binding_table_address_id, &binding_table_pointer_id));
 
   uint32_t binding_base_pointer_id = 0;
   IREE_RETURN_IF_ERROR(loom_spirv_module_emit_access_chain(
@@ -886,7 +883,7 @@ static iree_status_t loom_spirv_module_abi_materialize_bda_root(
       context->builder, u32_type_id, binding_base_pointer_id, 4,
       &binding_base_id));
 
-  plan->bda_root.binding_table_pointer_id = convert_operands[1];
+  plan->bda_root.binding_table_pointer_id = binding_table_pointer_id;
   plan->bda_root.binding_base_id = binding_base_id;
   return iree_ok_status();
 }
@@ -948,23 +945,23 @@ iree_status_t loom_spirv_module_abi_materialize_resource(
   IREE_RETURN_IF_ERROR(loom_spirv_module_abi_bda_binding_index(
       context, plan, binding_ordinal, &binding_index_id));
 
-  uint32_t u64_type_id = 0;
+  uint32_t address_type_id = 0;
   IREE_RETURN_IF_ERROR(
-      loom_spirv_emit_type_u64(context->type_context, &u64_type_id));
+      loom_spirv_emit_type_address(context->type_context, &address_type_id));
   uint32_t address_pointer_id = 0;
   IREE_RETURN_IF_ERROR(loom_spirv_module_abi_address_slot(
-      context->type_context, u64_type_id,
+      context->type_context, address_type_id,
       plan->bda_root.binding_table_pointer_id, binding_index_id,
       &address_pointer_id));
   uint32_t address_id = 0;
   IREE_RETURN_IF_ERROR(loom_spirv_module_emit_load_aligned(
-      context->builder, u64_type_id, address_pointer_id, 8, &address_id));
+      context->builder, address_type_id, address_pointer_id, 8, &address_id));
 
   return loom_spirv_module_abi_define_value(
       context, loom_low_resource_result(op),
       (loom_spirv_module_value_ref_t){
           .id = address_id,
-          .type_id = u64_type_id,
+          .type_id = address_type_id,
           .value_type =
               {
                   .value_class = LOOM_SPIRV_VALUE_CLASS_STORAGE_BUFFER_ADDRESS,

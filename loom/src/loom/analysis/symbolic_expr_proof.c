@@ -1041,6 +1041,20 @@ static iree_status_t loom_symbolic_expr_prove_le_by_condition_relations(
           context->fact_table, retained.value,
           loom_symbolic_expr_visit_retained_relation, &retained);
     }
+    // A single-iteration body can lose every use of its induction value
+    // during folding. Entry still implies lower <= induction < upper.
+    for (const loom_condition_fact_scope_t* scope = context->condition_scope;
+         scope && retained.remaining && iree_status_is_ok(proof.status) &&
+         proof.result == LOOM_SYMBOLIC_PROOF_UNKNOWN;
+         scope = scope->parent) {
+      if (!scope->constant_induction) {
+        continue;
+      }
+      retained.value = *scope->constant_induction;
+      (void)loom_value_fact_table_for_each_signed_integer_relation_while(
+          context->fact_table, retained.value,
+          loom_symbolic_expr_visit_retained_relation, &retained);
+    }
   }
   if (has_counted_domains) {
     for (iree_host_size_t i = 0;

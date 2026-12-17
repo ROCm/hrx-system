@@ -413,6 +413,9 @@ enum loom_operand_flag_bits_e {
   // Observes buffer/view metadata without accessing its payload or exposing
   // a usable reference/address through a result or side effect.
   LOOM_OPERAND_OBSERVES_REFERENCE = 1u << 4,
+  // Observes a storage position without exposing its address or accessing
+  // payload. Storage layout must preserve the position's identity.
+  LOOM_OPERAND_OBSERVES_ADDRESS = 1u << 5,
 };
 typedef uint8_t loom_operand_flags_t;
 

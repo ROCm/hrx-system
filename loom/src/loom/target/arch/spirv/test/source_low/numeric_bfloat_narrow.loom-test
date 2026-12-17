@@ -77,8 +77,8 @@ low.func.def target<spirv.logical.core> abi(shader_entry_point) @store_narrow_bf
   %22 = OpSelect %19, %21, %15 : reg<spirv.id>
   %23 = OpBitcast.i32.v2bf16 %22 : reg<spirv.id>
   %narrow = OpCompositeExtract.v2bf16.bf16 %23, 0
-  %25 = OpConstant.offset64 0
-  %26 = OpPtrAccessChain.storage_buffer.bf16.byte_offset %output, %25
+  %25 = OpConstant.i32 0 : reg<spirv.id : index>
+  %26 = OpPtrAccessChain.storage_buffer.bf16.address_index %output, %25
   OpStore.storage_buffer.bf16 %26, %narrow
   return
 }

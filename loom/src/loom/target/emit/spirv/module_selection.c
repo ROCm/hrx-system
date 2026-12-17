@@ -38,6 +38,17 @@ static iree_status_t loom_spirv_selection_splat_pair(
                                    type_id, *out_result_id, arguments, 2);
 }
 
+// SPIR-V 1.3 requires one condition per selected vector component.
+static iree_status_t loom_spirv_selection_pair_condition(
+    loom_spirv_type_context_t* context, uint32_t boolean_type_id,
+    uint32_t condition_id, uint32_t* out_mask_id) {
+  uint32_t mask_type_id = 0;
+  IREE_RETURN_IF_ERROR(
+      loom_spirv_emit_type_vector(context, boolean_type_id, 2, &mask_type_id));
+  return loom_spirv_selection_splat_pair(context, mask_type_id, condition_id,
+                                         out_mask_id);
+}
+
 // Bitcasts require equal total widths. A narrow float is paired with itself to
 // fill a u32; a double uses two u32 words. Neither requires optional Int16 or
 // Int64 support, and no floating-point conversion or arithmetic is introduced.
@@ -58,11 +69,8 @@ static iree_status_t loom_spirv_selection_float_component(
   } else {
     IREE_RETURN_IF_ERROR(loom_spirv_emit_type_vector(context, word_type_id, 2,
                                                      &carrier_type_id));
-    uint32_t mask_type_id = 0;
-    IREE_RETURN_IF_ERROR(loom_spirv_emit_type_vector(context, boolean_type_id,
-                                                     2, &mask_type_id));
-    IREE_RETURN_IF_ERROR(loom_spirv_selection_splat_pair(
-        context, mask_type_id, condition_id, &condition_id));
+    IREE_RETURN_IF_ERROR(loom_spirv_selection_pair_condition(
+        context, boolean_type_id, condition_id, &condition_id));
   }
   IREE_RETURN_IF_ERROR(loom_spirv_module_emit_unary_result(
       context->builder, LOOM_SPIRV_OP_BITCAST, carrier_type_id, true_id,
@@ -94,6 +102,12 @@ iree_status_t loom_spirv_module_emit_selection(
     loom_spirv_type_context_t* context, loom_spirv_value_type_t value_type,
     uint32_t result_type_id, uint32_t result_id, uint32_t condition_id,
     uint32_t true_id, uint32_t false_id) {
+  if (value_type.value_class == LOOM_SPIRV_VALUE_CLASS_STORAGE_BUFFER_ADDRESS) {
+    uint32_t boolean_type_id = 0;
+    IREE_RETURN_IF_ERROR(loom_spirv_emit_type_bool(context, &boolean_type_id));
+    IREE_RETURN_IF_ERROR(loom_spirv_selection_pair_condition(
+        context, boolean_type_id, condition_id, &condition_id));
+  }
   const loom_spirv_scalar_type_descriptor_t* scalar = NULL;
   if (value_type.value_class == LOOM_SPIRV_VALUE_CLASS_SCALAR ||
       value_type.value_class == LOOM_SPIRV_VALUE_CLASS_VECTOR) {

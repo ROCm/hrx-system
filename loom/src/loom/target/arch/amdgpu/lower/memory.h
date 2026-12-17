@@ -90,7 +90,6 @@ typedef uint32_t loom_amdgpu_memory_access_rejection_flags_t;
 #define LOOM_AMDGPU_MEMORY_ACCESS_REJECTION_DESCRIPTOR_OFFSET_RANGE \
   ((uint32_t)1u << 9)
 #define LOOM_AMDGPU_MEMORY_ACCESS_REJECTION_MEMORY_SPACE ((uint32_t)1u << 10)
-#define LOOM_AMDGPU_MEMORY_ACCESS_REJECTION_WORKGROUP_ROOT ((uint32_t)1u << 11)
 #define LOOM_AMDGPU_MEMORY_ACCESS_REJECTION_SCALAR_DYNAMIC_STRIDE \
   ((uint32_t)1u << 12)
 #define LOOM_AMDGPU_MEMORY_ACCESS_REJECTION_WORKGROUP_DYNAMIC_INDEX_SOURCE \
@@ -113,7 +112,6 @@ typedef uint32_t loom_amdgpu_memory_access_rejection_flags_t;
   ((uint32_t)1u << 21)
 #define LOOM_AMDGPU_MEMORY_ACCESS_REJECTION_SIGNED_NARROW_REPAIR_DESCRIPTOR_MISSING \
   ((uint32_t)1u << 22)
-#define LOOM_AMDGPU_MEMORY_ACCESS_REJECTION_PRIVATE_ROOT ((uint32_t)1u << 23)
 
 typedef struct loom_amdgpu_memory_access_diagnostic_t {
   // Atomic semantic constraint rejected before physical packet selection.
@@ -214,9 +212,8 @@ bool loom_amdgpu_memory_access_plan_select(
     loom_amdgpu_memory_access_selection_t* out_selection,
     loom_amdgpu_memory_access_diagnostic_t* out_diagnostic);
 
-// Resolves target-assigned workgroup/private alloca layout into a folded packet
-// offset or a retained private root address. The latter preserves a root that
-// whole-program callable layout may relocate after source lowering.
+// Resolves a segment address to a folded allocation offset or a retained
+// workgroup/private byte origin.
 bool loom_amdgpu_memory_access_include_alloca_root_byte_offset(
     const loom_amdgpu_source_alloca_layout_t* alloca_layout,
     loom_low_source_memory_access_plan_t* source,

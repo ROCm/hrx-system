@@ -27,20 +27,21 @@ kernel.def target(@device) @profile_width() {
                OpModuleProcessed "iree.vulkan.bda.v1[profile_width].constant_length=0"
                OpModuleProcessed "iree.vulkan.bda.v1[profile_width].bindings=0"
                OpModuleProcessed "iree.vulkan.bda.parameters.v1[profile_width]="
-               OpDecorate %_struct_8 Block
-               OpMemberDecorate %_struct_8 0 Offset 0
-               OpMemberDecorate %_struct_8 1 Offset 8
-               OpMemberDecorate %_struct_8 2 Offset 16
-               OpMemberDecorate %_struct_8 3 Offset 20
-               OpMemberDecorate %_struct_8 4 Offset 24
-               OpMemberDecorate %_struct_8 5 Offset 28
+               OpDecorate %_struct_9 Block
+               OpMemberDecorate %_struct_9 0 Offset 0
+               OpMemberDecorate %_struct_9 1 Offset 8
+               OpMemberDecorate %_struct_9 2 Offset 16
+               OpMemberDecorate %_struct_9 3 Offset 20
+               OpMemberDecorate %_struct_9 4 Offset 24
+               OpMemberDecorate %_struct_9 5 Offset 28
        %void = OpTypeVoid
           %4 = OpTypeFunction %void
        %uint = OpTypeInt 32 0
-     %v2uint = OpTypeVector %uint 2
-  %_struct_8 = OpTypeStruct %v2uint %v2uint %uint %uint %uint %uint
-%_ptr_PushConstant__struct_8 = OpTypePointer PushConstant %_struct_8
-          %2 = OpVariable %_ptr_PushConstant__struct_8 PushConstant
+        %int = OpTypeInt 32 1
+      %v2int = OpTypeVector %int 2
+  %_struct_9 = OpTypeStruct %v2int %v2int %uint %uint %uint %uint
+%_ptr_PushConstant__struct_9 = OpTypePointer PushConstant %_struct_9
+          %2 = OpVariable %_ptr_PushConstant__struct_9 PushConstant
 %profile_width = OpFunction %void None %4
           %5 = OpLabel
                OpReturn

@@ -69,10 +69,11 @@ low.kernel.def target<spirv.logical.core> abi_layout({signature = (buffer, i32) 
   %byte = OpCopyObject.i32 %57
   %64 = OpLoad.function.i32<volatile> %48 : reg<spirv.id>
   %loaded = OpCopyObject.i32 %64
-  %67 = OpPtrAccessChain.storage_buffer.i32.byte_offset %output, %20
+  %66 = OpConstant.i32 0 : reg<spirv.id : index>
+  %67 = OpPtrAccessChain.storage_buffer.i32.address_index %output, %66
   OpStore.storage_buffer.i32 %67, %byte
-  %68 = OpConstant.offset64 4
-  %69 = OpPtrAccessChain.storage_buffer.i32.byte_offset %output, %68
+  %68 = OpConstant.i32 1 : reg<spirv.id : index>
+  %69 = OpPtrAccessChain.storage_buffer.i32.address_index %output, %68
   OpStore.storage_buffer.i32 %69, %loaded
   return
 }
@@ -109,7 +110,8 @@ low.kernel.def target<spirv.logical.core> abi_layout({signature = (buffer, i32) 
   OpStore.function.i32<volatile> %18, %value
   %24 = OpLoad.function.i32<volatile> %18 : reg<spirv.id>
   %observed = OpCopyObject.i32 %24
-  %27 = OpPtrAccessChain.storage_buffer.i32.byte_offset %output, %14
+  %26 = OpConstant.i32 0 : reg<spirv.id : index>
+  %27 = OpPtrAccessChain.storage_buffer.i32.address_index %output, %26
   OpStore.storage_buffer.i32 %27, %observed
   return
 }
@@ -153,22 +155,23 @@ low.kernel.def target<spirv.logical.core> abi_layout({signature = (buffer, buffe
   %output = resource<hal_binding> {index = 1, source_type = hal.buffer} : reg<spirv.ptr.storage_buffer>
   %21 = storage {byte_alignment = 2, byte_length = 4} : low.storage<private>
   %22 = storage_address %21 : low.storage<private> -> reg<spirv.ptr.function.array.i8>
-  %23 = OpConstant.offset64 0
-  %24 = OpPtrAccessChain.storage_buffer.i8.byte_offset %input, %23
+  %23 = OpConstant.i32 0 : reg<spirv.id : index>
+  %24 = OpPtrAccessChain.storage_buffer.i8.address_index %input, %23
   %first_value = OpLoad.storage_buffer.i8 %24
-  %26 = OpConstant.offset64 1
-  %27 = OpPtrAccessChain.storage_buffer.i8.byte_offset %input, %26
+  %26 = OpConstant.i32 1 : reg<spirv.id : index>
+  %27 = OpPtrAccessChain.storage_buffer.i8.address_index %input, %26
   %second_value = OpLoad.storage_buffer.i8 %27
-  %29 = OpConstant.offset64 2
-  %30 = OpPtrAccessChain.storage_buffer.i8.byte_offset %input, %29
+  %29 = OpConstant.i32 2 : reg<spirv.id : index>
+  %30 = OpPtrAccessChain.storage_buffer.i8.address_index %input, %29
   %third_value = OpLoad.storage_buffer.i8 %30
   %first = OpConstant.offset64 68719476736
-  %34 = OpIAdd.offset64 %first, %26
+  %33 = OpConstant.offset64 1
+  %34 = OpIAdd.offset64 %first, %33
   %36 = OpISub.offset64 %34, %first
   %37 = OpAccessChain.function.i8.byte_offset %22, %36
   OpStore.function.i8<volatile> %37, %first_value
   %second = OpConstant.offset64 68719476738
-  %40 = OpIAdd.offset64 %second, %26
+  %40 = OpIAdd.offset64 %second, %33
   %42 = OpISub.offset64 %40, %first
   %43 = OpAccessChain.function.i8.byte_offset %22, %42
   OpStore.function.i8<volatile> %43, %second_value
@@ -179,11 +182,11 @@ low.kernel.def target<spirv.logical.core> abi_layout({signature = (buffer, buffe
   OpStore.function.i8<volatile> %37, %third_value
   %69 = OpLoad.function.i8<volatile> %37 : reg<spirv.id>
   %third_loaded = OpCopyObject.i8 %69
-  %72 = OpPtrAccessChain.storage_buffer.i8.byte_offset %output, %23
+  %72 = OpPtrAccessChain.storage_buffer.i8.address_index %output, %23
   OpStore.storage_buffer.i8 %72, %first_loaded
-  %74 = OpPtrAccessChain.storage_buffer.i8.byte_offset %output, %26
+  %74 = OpPtrAccessChain.storage_buffer.i8.address_index %output, %26
   OpStore.storage_buffer.i8 %74, %second_loaded
-  %76 = OpPtrAccessChain.storage_buffer.i8.byte_offset %output, %29
+  %76 = OpPtrAccessChain.storage_buffer.i8.address_index %output, %29
   OpStore.storage_buffer.i8 %76, %third_loaded
   return
 }
@@ -227,22 +230,23 @@ low.kernel.def target<spirv.logical.core> abi_layout({signature = (buffer, buffe
   %output = resource<hal_binding> {index = 1, source_type = hal.buffer} : reg<spirv.ptr.storage_buffer>
   %27 = storage {byte_alignment = 4, byte_length = 8} : low.storage<private>
   %28 = storage_address %27 : low.storage<private> -> reg<spirv.ptr.function.array.i16>
-  %29 = OpConstant.offset64 0
-  %30 = OpPtrAccessChain.storage_buffer.i16.byte_offset %input, %29
+  %29 = OpConstant.i32 0 : reg<spirv.id : index>
+  %30 = OpPtrAccessChain.storage_buffer.i16.address_index %input, %29
   %first_value = OpLoad.storage_buffer.i16 %30
-  %32 = OpConstant.offset64 2
-  %33 = OpPtrAccessChain.storage_buffer.i16.byte_offset %input, %32
+  %32 = OpConstant.i32 1 : reg<spirv.id : index>
+  %33 = OpPtrAccessChain.storage_buffer.i16.address_index %input, %32
   %34 = OpLoad.storage_buffer.i16 %33
-  %35 = OpConstant.offset64 4
-  %36 = OpPtrAccessChain.storage_buffer.i16.byte_offset %input, %35
+  %35 = OpConstant.i32 2 : reg<spirv.id : index>
+  %36 = OpPtrAccessChain.storage_buffer.i16.address_index %input, %35
   %37 = OpLoad.storage_buffer.i16 %36
   %first = OpConstant.offset64 68719476736
-  %40 = OpIAdd.offset64 %first, %32
+  %39 = OpConstant.offset64 2
+  %40 = OpIAdd.offset64 %first, %39
   %42 = OpISub.offset64 %40, %first
   %43 = OpAccessChain.function.i16.byte_offset %28, %42
   OpStore.function.i16<volatile> %43, %first_value
   %second = OpConstant.offset64 68719476740
-  %46 = OpIAdd.offset64 %second, %32
+  %46 = OpIAdd.offset64 %second, %39
   %48 = OpISub.offset64 %46, %first
   %49 = OpAccessChain.function.i16.byte_offset %28, %48
   OpStore.function.i16<volatile> %49, %34
@@ -253,11 +257,11 @@ low.kernel.def target<spirv.logical.core> abi_layout({signature = (buffer, buffe
   OpStore.function.i16<volatile> %43, %37
   %75 = OpLoad.function.i16<volatile> %43 : reg<spirv.id>
   %third_loaded = OpCopyObject.i16 %75
-  %78 = OpPtrAccessChain.storage_buffer.i16.byte_offset %output, %29
+  %78 = OpPtrAccessChain.storage_buffer.i16.address_index %output, %29
   OpStore.storage_buffer.i16 %78, %first_loaded
-  %80 = OpPtrAccessChain.storage_buffer.i16.byte_offset %output, %32
+  %80 = OpPtrAccessChain.storage_buffer.i16.address_index %output, %32
   OpStore.storage_buffer.i16 %80, %second_loaded
-  %82 = OpPtrAccessChain.storage_buffer.i16.byte_offset %output, %35
+  %82 = OpPtrAccessChain.storage_buffer.i16.address_index %output, %35
   OpStore.storage_buffer.i16 %82, %third_loaded
   return
 }
@@ -301,22 +305,23 @@ low.kernel.def target<spirv.logical.core> abi_layout({signature = (buffer, buffe
   %output = resource<hal_binding> {index = 1, source_type = hal.buffer} : reg<spirv.ptr.storage_buffer>
   %21 = storage {byte_alignment = 8, byte_length = 16} : low.storage<private>
   %22 = storage_address %21 : low.storage<private> -> reg<spirv.ptr.function.array.i32>
-  %23 = OpConstant.offset64 0
-  %24 = OpPtrAccessChain.storage_buffer.i32.byte_offset %input, %23
+  %23 = OpConstant.i32 0 : reg<spirv.id : index>
+  %24 = OpPtrAccessChain.storage_buffer.i32.address_index %input, %23
   %first_value = OpLoad.storage_buffer.i32 %24
-  %26 = OpConstant.offset64 4
-  %27 = OpPtrAccessChain.storage_buffer.i32.byte_offset %input, %26
+  %26 = OpConstant.i32 1 : reg<spirv.id : index>
+  %27 = OpPtrAccessChain.storage_buffer.i32.address_index %input, %26
   %second_value = OpLoad.storage_buffer.i32 %27
-  %29 = OpConstant.offset64 8
-  %30 = OpPtrAccessChain.storage_buffer.i32.byte_offset %input, %29
+  %29 = OpConstant.i32 2 : reg<spirv.id : index>
+  %30 = OpPtrAccessChain.storage_buffer.i32.address_index %input, %29
   %third_value = OpLoad.storage_buffer.i32 %30
   %first = OpConstant.offset64 68719476736
-  %34 = OpIAdd.offset64 %first, %26
+  %33 = OpConstant.offset64 4
+  %34 = OpIAdd.offset64 %first, %33
   %36 = OpISub.offset64 %34, %first
   %37 = OpAccessChain.function.i32.byte_offset %22, %36
   OpStore.function.i32<volatile> %37, %first_value
   %second = OpConstant.offset64 68719476744
-  %40 = OpIAdd.offset64 %second, %26
+  %40 = OpIAdd.offset64 %second, %33
   %42 = OpISub.offset64 %40, %first
   %43 = OpAccessChain.function.i32.byte_offset %22, %42
   OpStore.function.i32<volatile> %43, %second_value
@@ -327,11 +332,11 @@ low.kernel.def target<spirv.logical.core> abi_layout({signature = (buffer, buffe
   OpStore.function.i32<volatile> %37, %third_value
   %69 = OpLoad.function.i32<volatile> %37 : reg<spirv.id>
   %third_loaded = OpCopyObject.i32 %69
-  %72 = OpPtrAccessChain.storage_buffer.i32.byte_offset %output, %23
+  %72 = OpPtrAccessChain.storage_buffer.i32.address_index %output, %23
   OpStore.storage_buffer.i32 %72, %first_loaded
-  %74 = OpPtrAccessChain.storage_buffer.i32.byte_offset %output, %26
+  %74 = OpPtrAccessChain.storage_buffer.i32.address_index %output, %26
   OpStore.storage_buffer.i32 %74, %second_loaded
-  %76 = OpPtrAccessChain.storage_buffer.i32.byte_offset %output, %29
+  %76 = OpPtrAccessChain.storage_buffer.i32.address_index %output, %29
   OpStore.storage_buffer.i32 %76, %third_loaded
   return
 }
@@ -377,22 +382,23 @@ low.kernel.def target<spirv.logical.core> abi_layout({signature = (buffer, buffe
   %output = resource<hal_binding> {index = 1, source_type = hal.buffer} : reg<spirv.ptr.storage_buffer>
   %23 = storage {byte_alignment = 16, byte_length = 32} : low.storage<private>
   %24 = storage_address %23 : low.storage<private> -> reg<spirv.ptr.function.array.i64>
-  %25 = OpConstant.offset64 0
-  %26 = OpPtrAccessChain.storage_buffer.i64.byte_offset %input, %25
+  %25 = OpConstant.i32 0 : reg<spirv.id : index>
+  %26 = OpPtrAccessChain.storage_buffer.i64.address_index %input, %25
   %first_value = OpLoad.storage_buffer.i64 %26
-  %28 = OpConstant.offset64 8
-  %29 = OpPtrAccessChain.storage_buffer.i64.byte_offset %input, %28
+  %28 = OpConstant.i32 1 : reg<spirv.id : index>
+  %29 = OpPtrAccessChain.storage_buffer.i64.address_index %input, %28
   %second_value = OpLoad.storage_buffer.i64 %29
-  %31 = OpConstant.offset64 16
-  %32 = OpPtrAccessChain.storage_buffer.i64.byte_offset %input, %31
+  %31 = OpConstant.i32 2 : reg<spirv.id : index>
+  %32 = OpPtrAccessChain.storage_buffer.i64.address_index %input, %31
   %third_value = OpLoad.storage_buffer.i64 %32
   %first = OpConstant.offset64 68719476736
-  %36 = OpIAdd.offset64 %first, %28
+  %35 = OpConstant.offset64 8
+  %36 = OpIAdd.offset64 %first, %35
   %38 = OpISub.offset64 %36, %first
   %39 = OpAccessChain.function.i64.byte_offset %24, %38
   OpStore.function.i64<volatile> %39, %first_value
   %second = OpConstant.offset64 68719476752
-  %42 = OpIAdd.offset64 %second, %28
+  %42 = OpIAdd.offset64 %second, %35
   %44 = OpISub.offset64 %42, %first
   %45 = OpAccessChain.function.i64.byte_offset %24, %44
   OpStore.function.i64<volatile> %45, %second_value
@@ -403,11 +409,11 @@ low.kernel.def target<spirv.logical.core> abi_layout({signature = (buffer, buffe
   OpStore.function.i64<volatile> %39, %third_value
   %71 = OpLoad.function.i64<volatile> %39 : reg<spirv.id>
   %third_loaded = OpCopyObject.i64 %71
-  %74 = OpPtrAccessChain.storage_buffer.i64.byte_offset %output, %25
+  %74 = OpPtrAccessChain.storage_buffer.i64.address_index %output, %25
   OpStore.storage_buffer.i64 %74, %first_loaded
-  %76 = OpPtrAccessChain.storage_buffer.i64.byte_offset %output, %28
+  %76 = OpPtrAccessChain.storage_buffer.i64.address_index %output, %28
   OpStore.storage_buffer.i64 %76, %second_loaded
-  %78 = OpPtrAccessChain.storage_buffer.i64.byte_offset %output, %31
+  %78 = OpPtrAccessChain.storage_buffer.i64.address_index %output, %31
   OpStore.storage_buffer.i64 %78, %third_loaded
   return
 }

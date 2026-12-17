@@ -127,6 +127,10 @@ typedef struct loom_value_fact_buffer_reference_t {
   // Without this guarantee byte zero may be interior to accessible storage.
   bool has_byte_bounds;
 
+  // At least one alternative has a caller-declared address window. Allocation
+  // shadow memory cannot check this window, even when a join loses its bounds.
+  bool may_have_address_window;
+
   // SSA value that represents the root storage identity. INVALID means the
   // value carrying these facts is itself the dynamic storage root.
   loom_value_id_t root_value_id;
@@ -179,6 +183,9 @@ typedef struct loom_value_fact_view_reference_t {
   // Base-two logarithm of the byte origin's guaranteed alignment. Zero means
   // byte alignment. All representable power-of-two alignments fit in one byte.
   uint8_t root_minimum_alignment_log2;
+
+  // A possible borrowed window still needs checking after a view rebase.
+  bool may_have_address_window;
 
   // Intrinsic storage origin relative to a projected function entry.
   loom_value_fact_reference_origin_t origin;

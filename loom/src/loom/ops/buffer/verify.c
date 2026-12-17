@@ -160,6 +160,10 @@ static bool loom_buffer_try_get_local_memory_space_fact(
     *out_memory_space = LOOM_VALUE_FACT_MEMORY_SPACE_CONSTANT;
     return true;
   }
+  if (loom_buffer_from_address_isa(defining_op)) {
+    *out_memory_space = loom_buffer_from_address_memory_space(defining_op);
+    return true;
+  }
   if (loom_buffer_assume_memory_space_isa(defining_op)) {
     *out_memory_space =
         loom_buffer_assume_memory_space_memory_space(defining_op);
@@ -222,6 +226,63 @@ iree_status_t loom_buffer_alloca_verify(const loom_module_t* module,
                                    loom_buffer_alloca_base_alignment(op)));
   return loom_buffer_verify_allocatable_memory_space(
       emitter, op, loom_buffer_alloca_memory_space(op));
+}
+
+// The target selects the native width for the named space. Reject numeric
+// displacements and other shapes before any target can reinterpret the bits.
+static iree_status_t loom_buffer_verify_address_type(
+    const loom_module_t* module, const loom_op_t* op,
+    iree_diagnostic_emitter_t emitter, loom_value_id_t value_id,
+    iree_string_view_t field, const loom_error_def_t* error) {
+  const loom_type_t type = loom_module_value_type(module, value_id);
+  const loom_scalar_type_t element = loom_type_element_type(type);
+  if (loom_type_is_scalar(type) &&
+      (element == LOOM_SCALAR_TYPE_I32 || element == LOOM_SCALAR_TYPE_I64)) {
+    return iree_ok_status();
+  }
+  if (loom_type_is_vector(type) && element == LOOM_SCALAR_TYPE_I32 &&
+      loom_type_rank(type) == 1 &&
+      loom_type_dim(type, 0) == loom_dim_pack_static(2)) {
+    return iree_ok_status();
+  }
+  const loom_diagnostic_param_t params[] = {
+      loom_param_string(field),
+      loom_param_type(type),
+      loom_param_string(IREE_SV("i32, i64, or vector<2xi32> address bits")),
+  };
+  return loom_buffer_emit(emitter, op, error, params, IREE_ARRAYSIZE(params));
+}
+
+iree_status_t loom_buffer_from_address_verify(
+    const loom_module_t* module, const loom_op_t* op,
+    iree_diagnostic_emitter_t emitter) {
+  IREE_RETURN_IF_ERROR(loom_buffer_verify_concrete_memory_space(
+      emitter, op, IREE_SV("memory_space"),
+      loom_buffer_from_address_memory_space(op)));
+  return loom_buffer_verify_address_type(module, op, emitter,
+                                         loom_buffer_from_address_address(op),
+                                         IREE_SV("address"), LOOM_ERR_TYPE_003);
+}
+
+iree_status_t loom_buffer_to_address_verify(const loom_module_t* module,
+                                            const loom_op_t* op,
+                                            iree_diagnostic_emitter_t emitter) {
+  const loom_value_t* value =
+      loom_module_value(module, loom_buffer_to_address_buffer(op));
+  if (!loom_value_is_block_arg(value) && loom_value_def_op(value) &&
+      loom_buffer_null_isa(loom_value_def_op(value))) {
+    const loom_diagnostic_param_t params[] = {
+        loom_param_string(IREE_SV("buffer")),
+        loom_param_type(
+            loom_module_value_type(module, loom_buffer_to_address_buffer(op))),
+        loom_param_string(IREE_SV("live storage with a native address")),
+    };
+    return loom_buffer_emit(emitter, op, LOOM_ERR_TYPE_003, params,
+                            IREE_ARRAYSIZE(params));
+  }
+  return loom_buffer_verify_address_type(module, op, emitter,
+                                         loom_buffer_to_address_result(op),
+                                         IREE_SV("result"), LOOM_ERR_TYPE_004);
 }
 
 loom_trait_flags_t loom_buffer_alloca_init_effective_traits(

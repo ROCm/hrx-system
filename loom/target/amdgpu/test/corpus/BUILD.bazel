@@ -169,7 +169,11 @@ _ADAPTER_ONLY_SCENARIOS = [
     "numeric/vector/table_lookup.loom",
 ]
 
-_NO_KERNEL_ARTIFACT_EXCLUDES = {
+_ADDRESS_EXCLUDES = {
+    "memory/buffer/address32.loom": "AMDGPU global addresses have 64 bits.",
+}
+
+_NO_KERNEL_ARTIFACT_EXCLUDES = _ADDRESS_EXCLUDES | {
     source: "AMDGPU has no module artifact format."
     for source in _NO_DEVICE_SUBJECTS + _ADAPTER_ONLY_SCENARIOS
 }
@@ -233,6 +237,7 @@ loom_corpus_test(
     },
     args = ["--execution-progress"],
     catalog = LOOM_CORPUS,
+    excludes = _ADDRESS_EXCLUDES,
     execution_profiles = [
         AMD_GPU_HARDWARE_PROFILE,
         AMD_GPU_ACCESS_PROFILE,
@@ -240,6 +245,7 @@ loom_corpus_test(
     profile_sources = {
         AMD_GPU_ACCESS_PROFILE.name: [
             "control/loop/queued_routes.loom",
+            "memory/buffer/address64.loom",
             "memory/storage/load_snapshot.loom",
             "numeric/vector/dynamic_windows.loom",
             "numeric/vector/packed/arithmetic.loom",
@@ -247,7 +253,6 @@ loom_corpus_test(
     },
     xfails = {
         AMD_GPU_HARDWARE_PROFILE.name: {
-            "function/buffer/arguments.loom:@buffer_extent_values": "TARGET/001",
             "function/buffer/call_overflow.loom:@buffer_overflow_values": "TARGET/033",
             "function/buffer/calls.loom:@buffer_call_values": "LOWERING/044",
             "function/buffer/calls.loom:@buffer_cycle_values": "LOWERING/044",

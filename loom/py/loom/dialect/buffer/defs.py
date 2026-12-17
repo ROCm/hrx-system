@@ -147,7 +147,7 @@ buffer_compare_null = Op(
     name="buffer.compare.null",
     group=buffer_ops,
     doc=("Test whether a buffer is null. Returns true exactly when the operand identifies no storage, independently of its byte length. The query does not access memory or change ownership."),
-    operands=[Operand("buffer", BUFFER, doc="Storage reference to test.")],
+    operands=[Operand("buffer", BUFFER, doc="Storage reference to test.", observes_address=True)],
     results=[Result("result", I1, doc="True for null, false for storage.")],
     traits=[PURE, SAFE_TO_SPECULATE],
     ownership_effects=[Borrow("buffer")],
@@ -155,6 +155,68 @@ buffer_compare_null = Op(
     eager_execution_cost=1,
     format=[Ref("buffer"), COLON, TypeOf("buffer")],
     examples=["%missing = buffer.compare.null %input : buffer"],
+)
+
+# ============================================================================
+# Native address interop
+# ============================================================================
+
+buffer_from_address = Op(
+    name="buffer.from_address",
+    group=buffer_ops,
+    doc=(
+        "Borrow a nonnull byte window starting at a native address in the "
+        "specified memory space. The caller keeps the entire window resident "
+        "and accessible with the required permissions through its last use. "
+        "The address range must not wrap. A zero byte length describes live "
+        "empty storage. The result may alias other storage, has byte alignment "
+        "one, and carries no release obligation. Construction performs no "
+        "memory access or synchronization."
+    ),
+    operands=[
+        Operand(
+            "address",
+            ANY,
+            doc=("Raw address bits. A 32-bit space takes i32. A 64-bit space takes i64 or vector<2xi32>, low word first."),
+        ),
+        Operand("byte_length", OFFSET, doc="Accessible byte extent from this origin."),
+    ],
+    results=[Result("result", BUFFER, doc="Borrowed storage rooted at the address.")],
+    attrs=[AttrDef("memory_space", ATTR_TYPE_ENUM, enum_def=MemorySpace, doc="Target address space.")],
+    ownership_effects=[BorrowedResult("result")],
+    verify="loom_buffer_from_address_verify",
+    facts="loom_buffer_from_address_facts",
+    format=[
+        TemplateParam("memory_space"),
+        Ref("address"),
+        COMMA,
+        Ref("byte_length"),
+        COLON,
+        TypeOf("address"),
+        ARROW,
+        ResultType("result"),
+    ],
+    examples=["%window = buffer.from_address<global> %words, %bytes : vector<2xi32> -> buffer"],
+)
+
+buffer_to_address = Op(
+    name="buffer.to_address",
+    group=buffer_ops,
+    doc=(
+        "Expose the native address of byte zero of a live, addressable buffer. "
+        "The result uses the address representation of buffer.from_address in "
+        "the buffer's memory space. Exposure can escape an access restriction. "
+        "It neither reads the payload nor extends its lifetime. Null and "
+        "storage without a native address cannot be exported."
+    ),
+    operands=[Operand("buffer", BUFFER, doc="Live storage with a native address.")],
+    results=[Result("result", ANY, doc="Native address bits, low word first.")],
+    traits=[PURE],
+    ownership_effects=[Borrow("buffer")],
+    verify="loom_buffer_to_address_verify",
+    facts="loom_buffer_to_address_facts",
+    format=[Ref("buffer"), COLON, ResultType("result")],
+    examples=["%words = buffer.to_address %storage : vector<2xi32>"],
 )
 
 BufferAddressPredicate = EnumDef(
@@ -182,9 +244,9 @@ buffer_compare_address = Op(
         "bytes and changes no ownership."
     ),
     operands=[
-        Operand("lhs", BUFFER, doc="Left storage reference."),
+        Operand("lhs", BUFFER, doc="Left storage reference.", observes_address=True),
         Operand("lhs_offset", ADDRESS, doc="Left byte position."),
-        Operand("rhs", BUFFER, doc="Right storage reference."),
+        Operand("rhs", BUFFER, doc="Right storage reference.", observes_address=True),
         Operand("rhs_offset", ADDRESS, doc="Right byte position."),
     ],
     results=[Result("result", I1, doc="Result of the selected predicate.")],
@@ -234,9 +296,9 @@ buffer_distance = Op(
         "No address or payload bytes are observed."
     ),
     operands=[
-        Operand("lhs", BUFFER, doc="Left storage root."),
+        Operand("lhs", BUFFER, doc="Left storage root.", observes_address=True),
         Operand("lhs_offset", ADDRESS, doc="Left root-relative byte position."),
-        Operand("rhs", BUFFER, doc="Right storage root."),
+        Operand("rhs", BUFFER, doc="Right storage root.", observes_address=True),
         Operand("rhs_offset", ADDRESS, doc="Right root-relative byte position."),
     ],
     results=[Result("result", INTEGER, doc="Signed left-minus-right byte distance.")],
@@ -687,9 +749,9 @@ buffer_assume_same_root = Op(
     ),
     operands=[
         Operand("buffer", BUFFER, doc="Buffer value to refine."),
-        Operand("root", BUFFER, doc="Buffer whose storage root is shared."),
+        Operand("root", BUFFER, doc="Buffer whose storage root is shared.", observes_reference=True),
     ],
-    results=[Result("result", BUFFER, doc="Same buffer value with refined root identity.")],
+    results=[Result("result", BUFFER, doc="Same buffer value with refined root identity.", reference_source="buffer")],
     traits=[PURE],
     facts="loom_buffer_assume_same_root_facts",
     format=[
@@ -750,16 +812,21 @@ buffer_view = Op(
 buffer_length = Op(
     name="buffer.length",
     group=buffer_ops,
-    doc=("Query the physical byte length of a buffer root without accessing its payload. Returns zero when the buffer is null."),
-    operands=[Operand("buffer", BUFFER, doc="Opaque storage root, which may be null.", observes_reference=True)],
+    doc=(
+        "Query the byte length exposed by a buffer without accessing its payload. "
+        "For buffer.from_address this is the supplied window length, even when "
+        "the address lies inside a larger allocation. Null has length zero."
+    ),
+    operands=[Operand("buffer", BUFFER, doc="Storage handle, which may be null.", observes_reference=True)],
     results=[
         Result(
             "byte_length",
             OFFSET,
-            doc="Physical byte length of the complete buffer root.",
+            doc="Byte length exposed by this handle.",
         ),
     ],
     traits=[PURE, SAFE_TO_SPECULATE],
+    canonicalize="loom_buffer_length_canonicalize",
     facts="loom_buffer_length_facts",
     format=[Ref("buffer")],
     examples=[
@@ -1034,4 +1101,6 @@ ALL_BUFFER_OPS: tuple[Op, ...] = (
     buffer_distance,
     buffer_restrict_begin,
     buffer_restrict_end,
+    buffer_from_address,
+    buffer_to_address,
 )

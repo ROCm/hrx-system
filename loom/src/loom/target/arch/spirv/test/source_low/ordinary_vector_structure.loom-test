@@ -50,17 +50,17 @@ kernel.def @ordinary_vector_structure_i32() {
 low.kernel.def target<spirv.logical.core> abi_layout({signature = (buffer, buffer) -> ()}) workgroup_size(1, 1, 1) workgroup_count(1, 1, 1) @ordinary_vector_structure_i32() asm {
   %input_aligned = resource<hal_binding> {index = 0, source_type = hal.buffer} : reg<spirv.ptr.storage_buffer>
   %output_aligned = resource<hal_binding> {index = 1, source_type = hal.buffer} : reg<spirv.ptr.storage_buffer>
-  %51 = OpConstant.offset64 0
-  %52 = OpPtrAccessChain.storage_buffer.i32.byte_offset %input_aligned, %51
+  %51 = OpConstant.i32 0 : reg<spirv.id : index>
+  %52 = OpPtrAccessChain.storage_buffer.i32.address_index %input_aligned, %51
   %a = OpLoad.storage_buffer.i32 %52
-  %54 = OpConstant.offset64 4
-  %55 = OpPtrAccessChain.storage_buffer.i32.byte_offset %input_aligned, %54
+  %54 = OpConstant.i32 1 : reg<spirv.id : index>
+  %55 = OpPtrAccessChain.storage_buffer.i32.address_index %input_aligned, %54
   %b = OpLoad.storage_buffer.i32 %55
-  %57 = OpConstant.offset64 8
-  %58 = OpPtrAccessChain.storage_buffer.i32.byte_offset %input_aligned, %57
+  %57 = OpConstant.i32 2 : reg<spirv.id : index>
+  %58 = OpPtrAccessChain.storage_buffer.i32.address_index %input_aligned, %57
   %c = OpLoad.storage_buffer.i32 %58
-  %60 = OpConstant.offset64 12
-  %61 = OpPtrAccessChain.storage_buffer.i32.byte_offset %input_aligned, %60
+  %60 = OpConstant.i32 3 : reg<spirv.id : index>
+  %61 = OpPtrAccessChain.storage_buffer.i32.address_index %input_aligned, %60
   %d = OpLoad.storage_buffer.i32 %61
   %condition = OpSGreaterThan %a, %b
   %singleton_constant_value = OpConstant.i32 10
@@ -70,7 +70,7 @@ low.kernel.def target<spirv.logical.core> abi_layout({signature = (buffer, buffe
   %69 = OpCompositeConstruct.v4bool %condition, %condition, %condition, %condition
   %candidate = OpSelect.v4i32 %69, %shuffled, %constant
   %71, %72, %73, %74 = low.scf.if %condition -> (reg<spirv.id : i32>, reg<spirv.id : i32>, reg<spirv.id : i32>, reg<spirv.id : i32>) {
-    %76 = OpPtrAccessChain.storage_buffer.i32.byte_offset %output_aligned, %51
+    %76 = OpPtrAccessChain.storage_buffer.i32.address_index %output_aligned, %51
     OpStore.storage_buffer.i32 %76, %a
     %77 = OpCompositeExtract.v4i32.i32 %candidate, 0
     %78 = OpCompositeExtract.v4i32.i32 %candidate, 1
@@ -78,7 +78,7 @@ low.kernel.def target<spirv.logical.core> abi_layout({signature = (buffer, buffe
     %80 = OpCompositeExtract.v4i32.i32 %candidate, 3
     low.scf.yield %77, %78, %79, %80 : reg<spirv.id : i32>, reg<spirv.id : i32>, reg<spirv.id : i32>, reg<spirv.id : i32>
   } else {
-    %82 = OpPtrAccessChain.storage_buffer.i32.byte_offset %output_aligned, %51
+    %82 = OpPtrAccessChain.storage_buffer.i32.address_index %output_aligned, %51
     OpStore.storage_buffer.i32 %82, %b
     low.scf.yield %a, %a, %a, %a : reg<spirv.id : i32>, reg<spirv.id : i32>, reg<spirv.id : i32>, reg<spirv.id : i32>
   }
@@ -89,13 +89,13 @@ low.kernel.def target<spirv.logical.core> abi_layout({signature = (buffer, buffe
   %result1 = OpCompositeExtract.v4i32.i32 %final, 1
   %result2 = OpCompositeExtract.v4i32.i32 %final, 2
   %result3 = OpCompositeExtract.v4i32.i32 %final, 3
-  %92 = OpPtrAccessChain.storage_buffer.i32.byte_offset %output_aligned, %51
+  %92 = OpPtrAccessChain.storage_buffer.i32.address_index %output_aligned, %51
   OpStore.storage_buffer.i32 %92, %result0
-  %94 = OpPtrAccessChain.storage_buffer.i32.byte_offset %output_aligned, %54
+  %94 = OpPtrAccessChain.storage_buffer.i32.address_index %output_aligned, %54
   OpStore.storage_buffer.i32 %94, %result1
-  %96 = OpPtrAccessChain.storage_buffer.i32.byte_offset %output_aligned, %57
+  %96 = OpPtrAccessChain.storage_buffer.i32.address_index %output_aligned, %57
   OpStore.storage_buffer.i32 %96, %result2
-  %98 = OpPtrAccessChain.storage_buffer.i32.byte_offset %output_aligned, %60
+  %98 = OpPtrAccessChain.storage_buffer.i32.address_index %output_aligned, %60
   OpStore.storage_buffer.i32 %98, %result3
   return
 }
@@ -120,43 +120,27 @@ func.def @dynamic_snapshot_window(%input: buffer, %offset0: index) -> (i32) {
 
 // ----
 low.func.def target<spirv.logical.core> abi(shader_entry_point) @dynamic_snapshot_window(%aligned: reg<spirv.ptr.storage_buffer>, %offset: reg<spirv.id : index>) -> (reg<spirv.id : i32>) asm {
-  %36 = OpConstant.offset64 0
-  %37 = OpPtrAccessChain.storage_buffer.i32.byte_offset %aligned, %36
-  %38 = OpLoad.storage_buffer.i32 %37 {alignment_log2 = 4}
-  %39 = OpConstant.offset64 4
-  %40 = OpPtrAccessChain.storage_buffer.i32.byte_offset %aligned, %39
-  %41 = OpLoad.storage_buffer.i32 %40
-  %42 = OpConstant.offset64 8
-  %43 = OpPtrAccessChain.storage_buffer.i32.byte_offset %aligned, %42
-  %44 = OpLoad.storage_buffer.i32 %43 {alignment_log2 = 3}
-  %45 = OpConstant.offset64 12
-  %46 = OpPtrAccessChain.storage_buffer.i32.byte_offset %aligned, %45
-  %47 = OpLoad.storage_buffer.i32 %46
-  %low = OpCompositeConstruct.v4i32 %38, %41, %44, %47
-  %49 = OpConstant.offset64 16
-  %50 = OpPtrAccessChain.storage_buffer.i32.byte_offset %aligned, %49
-  %51 = OpLoad.storage_buffer.i32 %50 {alignment_log2 = 4}
-  %52 = OpConstant.offset64 20
-  %53 = OpPtrAccessChain.storage_buffer.i32.byte_offset %aligned, %52
-  %54 = OpLoad.storage_buffer.i32 %53
-  %55 = OpConstant.offset64 24
-  %56 = OpPtrAccessChain.storage_buffer.i32.byte_offset %aligned, %55
-  %57 = OpLoad.storage_buffer.i32 %56 {alignment_log2 = 3}
-  %58 = OpConstant.offset64 28
-  %59 = OpPtrAccessChain.storage_buffer.i32.byte_offset %aligned, %58
-  %60 = OpLoad.storage_buffer.i32 %59
-  %high = OpCompositeConstruct.v4i32 %51, %54, %57, %60
-  %62 = OpConstant.i32 2 : reg<spirv.id : index>
-  %63 = OpIEqual %offset, %62
-  %64 = OpConstant.i32 4 : reg<spirv.id : index>
-  %65 = OpIEqual %offset, %64
-  %66 = OpCompositeConstruct.v2i32 %44, %47
-  %67 = OpCompositeConstruct.v2i32 %51, %54
-  %68 = OpVectorShuffle.v2i32.v4i32 %66, %67, 0, 1, 2, 3
-  %69 = OpCompositeConstruct.v4bool %63, %63, %63, %63
-  %70 = OpSelect.v4i32 %69, %68, %low
-  %71 = OpCompositeConstruct.v4bool %65, %65, %65, %65
-  %window = OpSelect.v4i32 %71, %high, %70
+  %30 = OpConstant.i32 0 : reg<spirv.id : index>
+  %31 = OpPtrAccessChain.storage_buffer.v4i32.address_index %aligned, %30
+  %low = OpLoad.storage_buffer.v4i32 %31 {alignment_log2 = 4} : reg<spirv.id : vector<4xi32>>
+  %33 = OpConstant.i32 1 : reg<spirv.id : index>
+  %34 = OpPtrAccessChain.storage_buffer.v4i32.address_index %aligned, %33
+  %high = OpLoad.storage_buffer.v4i32 %34 {alignment_log2 = 4} : reg<spirv.id : vector<4xi32>>
+  %36 = OpConstant.i32 2 : reg<spirv.id : index>
+  %37 = OpIEqual %offset, %36
+  %38 = OpConstant.i32 4 : reg<spirv.id : index>
+  %39 = OpIEqual %offset, %38
+  %40 = OpCompositeExtract.v4i32.i32 %low, 2
+  %41 = OpCompositeExtract.v4i32.i32 %low, 3
+  %42 = OpCompositeConstruct.v2i32 %40, %41
+  %43 = OpCompositeExtract.v4i32.i32 %high, 0
+  %44 = OpCompositeExtract.v4i32.i32 %high, 1
+  %45 = OpCompositeConstruct.v2i32 %43, %44
+  %46 = OpVectorShuffle.v2i32.v4i32 %42, %45, 0, 1, 2, 3
+  %47 = OpCompositeConstruct.v4bool %37, %37, %37, %37
+  %48 = OpSelect.v4i32 %47, %46, %low
+  %49 = OpCompositeConstruct.v4bool %39, %39, %39, %39
+  %window = OpSelect.v4i32 %49, %high, %48
   %result = OpCompositeExtract.v4i32.i32 %window, 0
   return %result
 }

@@ -44,13 +44,10 @@ low.kernel.def target<spirv.logical.core> abi_layout({signature = (buffer, buffe
   %input = resource<hal_binding> {index = 0, source_type = hal.buffer} : reg<spirv.ptr.storage_buffer>
   %output = resource<hal_binding> {index = 1, source_type = hal.buffer} : reg<spirv.ptr.storage_buffer>
   %element = OpLoadBuiltin.local_invocation_id.x
-  %byte_stride = OpConstant.offset64 4
-  %19 = OpSConvert.i32.offset64 %element
-  %byte_offset = OpIMul.offset64 %19, %byte_stride
-  %21 = OpPtrAccessChain.storage_buffer.i32.byte_offset %input, %byte_offset
-  %22 = OpLoad.storage_buffer.i32 %21
-  %23 = OpPtrAccessChain.storage_buffer.i32.byte_offset %output, %byte_offset
-  OpStore.storage_buffer.i32 %23, %22
+  %18 = OpPtrAccessChain.storage_buffer.i32.address_index %input, %element
+  %19 = OpLoad.storage_buffer.i32 %18
+  %20 = OpPtrAccessChain.storage_buffer.i32.address_index %output, %element
+  OpStore.storage_buffer.i32 %20, %19
   return
 }
 
@@ -87,11 +84,8 @@ low.kernel.def target<spirv.logical.core> abi_layout({signature = (buffer) -> ()
   %23 = OpAccessChain.workgroup.i32.element_index %scratch_view, %row
   OpStore.workgroup.i32 %23, %22
   %25 = OpLoad.workgroup.i32 %23
-  %26 = OpSConvert.i32.offset64 %row
-  %27 = OpConstant.offset64 4
-  %28 = OpIMul.offset64 %26, %27
-  %29 = OpPtrAccessChain.storage_buffer.i32.byte_offset %output, %28
-  OpStore.storage_buffer.i32 %29, %25
+  %26 = OpPtrAccessChain.storage_buffer.i32.address_index %output, %row
+  OpStore.storage_buffer.i32 %26, %25
   return
 }
 
@@ -123,14 +117,10 @@ low.kernel.def target<spirv.logical.core> abi_layout({signature = (buffer) -> ()
   %dispatch_column = OpLoadBuiltin.global_invocation_id.x
   %dispatch_row = OpLoadBuiltin.global_invocation_id.y
   %18 = OpConstant.i32 1
-  %19 = OpSConvert.i32.offset64 %dispatch_column
-  %20 = OpConstant.offset64 4
-  %21 = OpIMul.offset64 %19, %20
-  %22 = OpSConvert.i32.offset64 %dispatch_row
-  %23 = OpConstant.offset64 128
-  %24 = OpIMul.offset64 %22, %23
-  %25 = OpIAdd.offset64 %21, %24
-  %26 = OpPtrAccessChain.storage_buffer.i32.byte_offset %output, %25
-  OpStore.storage_buffer.i32 %26, %18
+  %19 = OpConstant.i32 5 : reg<spirv.id : index>
+  %20 = OpShiftLeftLogical %dispatch_row, %19 : reg<spirv.id : index>
+  %21 = OpIAdd %dispatch_column, %20 : reg<spirv.id : index>
+  %22 = OpPtrAccessChain.storage_buffer.i32.address_index %output, %21
+  OpStore.storage_buffer.i32 %22, %18
   return
 }

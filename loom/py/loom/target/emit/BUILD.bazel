@@ -18,6 +18,16 @@ iree_py_library(
 )
 
 iree_py_library(
+    name = "buffer_address",
+    srcs = ["buffer_address.py"],
+    deps = [
+        "//loom/py/loom/dialect/buffer",
+        "//loom/py/loom/target:low_descriptors",
+        "//loom/py/loom/target/contracts",
+    ],
+)
+
+iree_py_library(
     name = "float_narrowing",
     srcs = ["float_narrowing.py"],
     deps = [

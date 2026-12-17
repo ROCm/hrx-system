@@ -25,14 +25,14 @@ low.func.def target<spirv.logical.core> abi(shader_entry_point) @software_bfloat
   %candidate = OpSelect %condition, %input, %fallback
   %result = low.scf.if %condition -> (reg<spirv.id : i32>) {
     %taken = OpConstant.i32 1
-    %19 = OpConstant.offset64 0
-    %20 = OpPtrAccessChain.storage_buffer.i32.byte_offset %output, %19
+    %19 = OpConstant.i32 0 : reg<spirv.id : index>
+    %20 = OpPtrAccessChain.storage_buffer.i32.address_index %output, %19
     OpStore.storage_buffer.i32 %20, %taken
     low.scf.yield %candidate : reg<spirv.id : i32>
   } else {
     %not_taken = OpConstant.i32 0
-    %22 = OpConstant.offset64 0
-    %23 = OpPtrAccessChain.storage_buffer.i32.byte_offset %output, %22
+    %22 = OpConstant.i32 0 : reg<spirv.id : index>
+    %23 = OpPtrAccessChain.storage_buffer.i32.address_index %output, %22
     OpStore.storage_buffer.i32 %23, %not_taken
     low.scf.yield %input : reg<spirv.id : i32>
   }
@@ -108,15 +108,14 @@ low.kernel.def target<spirv.logical.core> abi_layout({signature = (index, index,
   %step = OpConstant.i32 1 : reg<spirv.id : index>
   %27 = OpConstant.i32 128
   %initial = OpSConvert.i32.i8 %27
-  %29 = OpConstant.offset64 0
-  %30 = OpPtrAccessChain.storage_buffer.i8.byte_offset %input, %29
+  %30 = OpPtrAccessChain.storage_buffer.i8.address_index %input, %begin
   %loaded = OpLoad.storage_buffer.i8 %30
   %result = low.scf.for signed [%begin to %iterations step %step] iter_args(%initial: reg<spirv.id : i8>) -> (reg<spirv.id : i8>) do(%iteration: reg<spirv.id : index>, %state: reg<spirv.id : i8>) {
     %chosen = OpIEqual %iteration, %selected
     %next = OpSelect.i8 %chosen, %loaded, %state
     low.scf.yield %next : reg<spirv.id : i8>
   }
-  %38 = OpPtrAccessChain.storage_buffer.i8.byte_offset %output, %29
+  %38 = OpPtrAccessChain.storage_buffer.i8.address_index %output, %begin
   OpStore.storage_buffer.i8 %38, %result
   return
 }
@@ -154,14 +153,12 @@ low.kernel.def target<spirv.logical.core> abi_layout({signature = (index, index,
   %30 = OpConstant.i32 128
   %31 = OpSConvert.i32.i8 %30
   %initial = OpCompositeConstruct.v3i8 %31, %31, %31
-  %33 = OpConstant.offset64 0
-  %34 = OpPtrAccessChain.storage_buffer.i8.byte_offset %input, %33
+  %34 = OpPtrAccessChain.storage_buffer.i8.address_index %input, %begin
   %35 = OpLoad.storage_buffer.i8 %34
-  %36 = OpConstant.offset64 1
-  %37 = OpPtrAccessChain.storage_buffer.i8.byte_offset %input, %36
+  %37 = OpPtrAccessChain.storage_buffer.i8.address_index %input, %step
   %38 = OpLoad.storage_buffer.i8 %37
-  %39 = OpConstant.offset64 2
-  %40 = OpPtrAccessChain.storage_buffer.i8.byte_offset %input, %39
+  %39 = OpConstant.i32 2 : reg<spirv.id : index>
+  %40 = OpPtrAccessChain.storage_buffer.i8.address_index %input, %39
   %41 = OpLoad.storage_buffer.i8 %40
   %loaded = OpCompositeConstruct.v3i8 %35, %38, %41
   %result = low.scf.for signed [%begin to %iterations step %step] iter_args(%initial: reg<spirv.id : vector<3xi8>>) -> (reg<spirv.id : vector<3xi8>>) do(%iteration: reg<spirv.id : index>, %state: reg<spirv.id : vector<3xi8>>) {
@@ -173,11 +170,11 @@ low.kernel.def target<spirv.logical.core> abi_layout({signature = (index, index,
   %49 = OpCompositeExtract.v3i8.i8 %result, 0
   %50 = OpCompositeExtract.v3i8.i8 %result, 1
   %51 = OpCompositeExtract.v3i8.i8 %result, 2
-  %53 = OpPtrAccessChain.storage_buffer.i8.byte_offset %output, %33
+  %53 = OpPtrAccessChain.storage_buffer.i8.address_index %output, %begin
   OpStore.storage_buffer.i8 %53, %49
-  %55 = OpPtrAccessChain.storage_buffer.i8.byte_offset %output, %36
+  %55 = OpPtrAccessChain.storage_buffer.i8.address_index %output, %step
   OpStore.storage_buffer.i8 %55, %50
-  %57 = OpPtrAccessChain.storage_buffer.i8.byte_offset %output, %39
+  %57 = OpPtrAccessChain.storage_buffer.i8.address_index %output, %39
   OpStore.storage_buffer.i8 %57, %51
   return
 }
@@ -212,40 +209,38 @@ low.kernel.def target<spirv.logical.core> abi_layout({signature = (index, index,
   %output = resource<hal_binding> {index = 1, source_type = hal.buffer} : reg<spirv.ptr.storage_buffer>
   %begin = OpConstant.i32 0 : reg<spirv.id : index>
   %step = OpConstant.i32 1 : reg<spirv.id : index>
-  %86 = OpConstant.offset64 0
-  %87 = OpPtrAccessChain.storage_buffer.u16.byte_offset %input, %86
+  %87 = OpPtrAccessChain.storage_buffer.u16.address_index %input, %begin
   %88 = OpLoad.storage_buffer.u16 %87
   %89 = OpUConvert.storage_buffer.u16.u32 %88
   %90 = OpBitcast.u32.i32 %89
-  %91 = OpConstant.offset64 2
-  %92 = OpPtrAccessChain.storage_buffer.u16.byte_offset %input, %91
+  %92 = OpPtrAccessChain.storage_buffer.u16.address_index %input, %step
   %93 = OpLoad.storage_buffer.u16 %92
   %94 = OpUConvert.storage_buffer.u16.u32 %93
   %95 = OpBitcast.u32.i32 %94
-  %96 = OpConstant.offset64 4
-  %97 = OpPtrAccessChain.storage_buffer.u16.byte_offset %input, %96
+  %96 = OpConstant.i32 2 : reg<spirv.id : index>
+  %97 = OpPtrAccessChain.storage_buffer.u16.address_index %input, %96
   %98 = OpLoad.storage_buffer.u16 %97
   %99 = OpUConvert.storage_buffer.u16.u32 %98
   %100 = OpBitcast.u32.i32 %99
-  %101 = OpConstant.offset64 6
-  %102 = OpPtrAccessChain.storage_buffer.u16.byte_offset %input, %101
+  %101 = OpConstant.i32 3 : reg<spirv.id : index>
+  %102 = OpPtrAccessChain.storage_buffer.u16.address_index %input, %101
   %103 = OpLoad.storage_buffer.u16 %102
   %104 = OpUConvert.storage_buffer.u16.u32 %103
   %105 = OpBitcast.u32.i32 %104
   %106 = OpCompositeConstruct.v4i32 %90, %95, %100, %105
-  %107 = OpConstant.offset64 8
-  %108 = OpPtrAccessChain.storage_buffer.u16.byte_offset %input, %107
+  %107 = OpConstant.i32 4 : reg<spirv.id : index>
+  %108 = OpPtrAccessChain.storage_buffer.u16.address_index %input, %107
   %109 = OpLoad.storage_buffer.u16 %108
   %110 = OpUConvert.storage_buffer.u16.u32 %109
   %111 = OpBitcast.u32.i32 %110
-  %112 = OpConstant.offset64 10
-  %113 = OpPtrAccessChain.storage_buffer.u16.byte_offset %input, %112
+  %112 = OpConstant.i32 5 : reg<spirv.id : index>
+  %113 = OpPtrAccessChain.storage_buffer.u16.address_index %input, %112
   %114 = OpLoad.storage_buffer.u16 %113
   %115 = OpUConvert.storage_buffer.u16.u32 %114
   %116 = OpBitcast.u32.i32 %115
   %117 = OpCompositeConstruct.v2i32 %111, %116
-  %118 = OpConstant.offset64 12
-  %119 = OpPtrAccessChain.storage_buffer.u16.byte_offset %input, %118
+  %118 = OpConstant.i32 6 : reg<spirv.id : index>
+  %119 = OpPtrAccessChain.storage_buffer.u16.address_index %input, %118
   %120 = OpLoad.storage_buffer.u16 %119
   %121 = OpUConvert.storage_buffer.u16.u32 %120
   %122 = OpBitcast.u32.i32 %121
@@ -270,25 +265,25 @@ low.kernel.def target<spirv.logical.core> abi_layout({signature = (index, index,
   %144 = OpCompositeExtract.v3i32.i32 %133, 1
   %145 = OpCompositeExtract.v3i32.i32 %133, 2
   %146 = OpUConvert.storage_buffer.i32.u16 %139
-  %148 = OpPtrAccessChain.storage_buffer.u16.byte_offset %output, %86
+  %148 = OpPtrAccessChain.storage_buffer.u16.address_index %output, %begin
   OpStore.storage_buffer.u16 %148, %146
   %149 = OpUConvert.storage_buffer.i32.u16 %140
-  %151 = OpPtrAccessChain.storage_buffer.u16.byte_offset %output, %91
+  %151 = OpPtrAccessChain.storage_buffer.u16.address_index %output, %step
   OpStore.storage_buffer.u16 %151, %149
   %152 = OpUConvert.storage_buffer.i32.u16 %141
-  %154 = OpPtrAccessChain.storage_buffer.u16.byte_offset %output, %96
+  %154 = OpPtrAccessChain.storage_buffer.u16.address_index %output, %96
   OpStore.storage_buffer.u16 %154, %152
   %155 = OpUConvert.storage_buffer.i32.u16 %142
-  %157 = OpPtrAccessChain.storage_buffer.u16.byte_offset %output, %101
+  %157 = OpPtrAccessChain.storage_buffer.u16.address_index %output, %101
   OpStore.storage_buffer.u16 %157, %155
   %158 = OpUConvert.storage_buffer.i32.u16 %143
-  %160 = OpPtrAccessChain.storage_buffer.u16.byte_offset %output, %107
+  %160 = OpPtrAccessChain.storage_buffer.u16.address_index %output, %107
   OpStore.storage_buffer.u16 %160, %158
   %161 = OpUConvert.storage_buffer.i32.u16 %144
-  %163 = OpPtrAccessChain.storage_buffer.u16.byte_offset %output, %112
+  %163 = OpPtrAccessChain.storage_buffer.u16.address_index %output, %112
   OpStore.storage_buffer.u16 %163, %161
   %164 = OpUConvert.storage_buffer.i32.u16 %145
-  %166 = OpPtrAccessChain.storage_buffer.u16.byte_offset %output, %118
+  %166 = OpPtrAccessChain.storage_buffer.u16.address_index %output, %118
   OpStore.storage_buffer.u16 %166, %164
   return
 }
@@ -323,28 +318,26 @@ low.kernel.def target<spirv.logical.core> abi_layout({signature = (index, index,
   %output = resource<hal_binding> {index = 1, source_type = hal.buffer} : reg<spirv.ptr.storage_buffer>
   %begin = OpConstant.i32 0 : reg<spirv.id : index>
   %step = OpConstant.i32 1 : reg<spirv.id : index>
-  %86 = OpConstant.offset64 0
-  %87 = OpPtrAccessChain.storage_buffer.bf16.byte_offset %input, %86
+  %87 = OpPtrAccessChain.storage_buffer.bf16.address_index %input, %begin
   %88 = OpLoad.storage_buffer.bf16 %87
-  %89 = OpConstant.offset64 2
-  %90 = OpPtrAccessChain.storage_buffer.bf16.byte_offset %input, %89
+  %90 = OpPtrAccessChain.storage_buffer.bf16.address_index %input, %step
   %91 = OpLoad.storage_buffer.bf16 %90
-  %92 = OpConstant.offset64 4
-  %93 = OpPtrAccessChain.storage_buffer.bf16.byte_offset %input, %92
+  %92 = OpConstant.i32 2 : reg<spirv.id : index>
+  %93 = OpPtrAccessChain.storage_buffer.bf16.address_index %input, %92
   %94 = OpLoad.storage_buffer.bf16 %93
-  %95 = OpConstant.offset64 6
-  %96 = OpPtrAccessChain.storage_buffer.bf16.byte_offset %input, %95
+  %95 = OpConstant.i32 3 : reg<spirv.id : index>
+  %96 = OpPtrAccessChain.storage_buffer.bf16.address_index %input, %95
   %97 = OpLoad.storage_buffer.bf16 %96
   %98 = OpCompositeConstruct.v4bf16 %88, %91, %94, %97
-  %99 = OpConstant.offset64 8
-  %100 = OpPtrAccessChain.storage_buffer.bf16.byte_offset %input, %99
+  %99 = OpConstant.i32 4 : reg<spirv.id : index>
+  %100 = OpPtrAccessChain.storage_buffer.bf16.address_index %input, %99
   %101 = OpLoad.storage_buffer.bf16 %100
-  %102 = OpConstant.offset64 10
-  %103 = OpPtrAccessChain.storage_buffer.bf16.byte_offset %input, %102
+  %102 = OpConstant.i32 5 : reg<spirv.id : index>
+  %103 = OpPtrAccessChain.storage_buffer.bf16.address_index %input, %102
   %104 = OpLoad.storage_buffer.bf16 %103
   %105 = OpCompositeConstruct.v2bf16 %101, %104
-  %106 = OpConstant.offset64 12
-  %107 = OpPtrAccessChain.storage_buffer.bf16.byte_offset %input, %106
+  %106 = OpConstant.i32 6 : reg<spirv.id : index>
+  %107 = OpPtrAccessChain.storage_buffer.bf16.address_index %input, %106
   %108 = OpLoad.storage_buffer.bf16 %107
   %109 = OpCompositeConstruct.v2bf16 %108, %108
   %110 = OpVectorShuffle.v2bf16.v3bf16 %105, %109, 0, 1, 2
@@ -366,19 +359,19 @@ low.kernel.def target<spirv.logical.core> abi_layout({signature = (index, index,
   %129 = OpCompositeExtract.v3bf16.bf16 %119, 0
   %130 = OpCompositeExtract.v3bf16.bf16 %119, 1
   %131 = OpCompositeExtract.v3bf16.bf16 %119, 2
-  %133 = OpPtrAccessChain.storage_buffer.bf16.byte_offset %output, %86
+  %133 = OpPtrAccessChain.storage_buffer.bf16.address_index %output, %begin
   OpStore.storage_buffer.bf16 %133, %125
-  %135 = OpPtrAccessChain.storage_buffer.bf16.byte_offset %output, %89
+  %135 = OpPtrAccessChain.storage_buffer.bf16.address_index %output, %step
   OpStore.storage_buffer.bf16 %135, %126
-  %137 = OpPtrAccessChain.storage_buffer.bf16.byte_offset %output, %92
+  %137 = OpPtrAccessChain.storage_buffer.bf16.address_index %output, %92
   OpStore.storage_buffer.bf16 %137, %127
-  %139 = OpPtrAccessChain.storage_buffer.bf16.byte_offset %output, %95
+  %139 = OpPtrAccessChain.storage_buffer.bf16.address_index %output, %95
   OpStore.storage_buffer.bf16 %139, %128
-  %141 = OpPtrAccessChain.storage_buffer.bf16.byte_offset %output, %99
+  %141 = OpPtrAccessChain.storage_buffer.bf16.address_index %output, %99
   OpStore.storage_buffer.bf16 %141, %129
-  %143 = OpPtrAccessChain.storage_buffer.bf16.byte_offset %output, %102
+  %143 = OpPtrAccessChain.storage_buffer.bf16.address_index %output, %102
   OpStore.storage_buffer.bf16 %143, %130
-  %145 = OpPtrAccessChain.storage_buffer.bf16.byte_offset %output, %106
+  %145 = OpPtrAccessChain.storage_buffer.bf16.address_index %output, %106
   OpStore.storage_buffer.bf16 %145, %131
   return
 }

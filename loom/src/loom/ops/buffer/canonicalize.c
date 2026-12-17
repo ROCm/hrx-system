@@ -7,7 +7,130 @@
 #include "loom/ops/buffer/ops.h"
 #include "loom/ops/index/ops.h"
 #include "loom/ops/scalar/ops.h"
+#include "loom/ops/scf/ops.h"
+#include "loom/rewrite/remap.h"
 #include "loom/rewrite/rewriter.h"
+#include "loom/util/dominance.h"
+
+// A same-root assertion can change allocation identity while retaining the
+// byte origin and size of the window. Only project an available SSA origin.
+static const loom_op_t* loom_buffer_length_origin(
+    const loom_rewriter_t* rewriter, const loom_op_t* user,
+    loom_value_id_t buffer) {
+  loom_value_id_t origin = buffer;
+  loom_value_fact_buffer_reference_t reference = {0};
+  if (rewriter->fact_table &&
+      loom_value_facts_query_buffer_reference(
+          &rewriter->fact_table->context,
+          loom_rewriter_value_facts(rewriter, buffer), &reference)) {
+    origin = loom_value_fact_reference_resolve(reference.byte_origin_value_id,
+                                               buffer);
+  }
+  const loom_op_t* producer = loom_rewriter_value_defining_op(rewriter, origin);
+  if (!producer ||
+      (loom_scf_select_isa(producer) && !reference.has_byte_bounds)) {
+    return NULL;
+  }
+  const loom_dominance_info_t dominance = {.module = rewriter->module};
+  if (origin != buffer &&
+      (producer == user || !loom_dominates_op(&dominance, producer, user))) {
+    return NULL;
+  }
+  return producer;
+}
+
+// A demanded length follows the same predicates as the buffer. Materialize
+// each shared select once, with no recursion or work for unobserved lengths.
+typedef struct loom_buffer_length_frame_t {
+  // Parent selection awaiting this length.
+  struct loom_buffer_length_frame_t* parent;
+  // Source of the predicate and both storage alternatives.
+  const loom_op_t* select;
+  // Materialized length for each arm, in true/false order.
+  loom_value_id_t lengths[2];
+  // Count of arms already materialized.
+  uint8_t count;
+} loom_buffer_length_frame_t;
+
+static iree_status_t loom_buffer_project_selected_length(
+    loom_rewriter_t* rewriter, const loom_op_t* select,
+    loom_location_id_t location, loom_value_id_t* out_length) {
+  loom_ir_remap_t lengths;
+  IREE_RETURN_IF_ERROR(loom_ir_remap_initialize(
+      rewriter->module, rewriter->module, rewriter->arena, NULL, &lengths));
+  loom_buffer_length_frame_t first = {.select = select};
+  loom_buffer_length_frame_t* frame = &first;
+  iree_status_t status = iree_ok_status();
+  while (frame && iree_status_is_ok(status)) {
+    loom_op_t* op = NULL;
+    if (frame->count == 2) {
+      status = loom_scf_select_build(
+          &rewriter->builder, loom_scf_select_condition(frame->select),
+          frame->lengths[0], frame->lengths[1],
+          loom_type_scalar(LOOM_SCALAR_TYPE_OFFSET), location, &op);
+      if (iree_status_is_ok(status)) {
+        *out_length = loom_scf_select_result(op);
+        if (frame->parent) {
+          status = loom_ir_remap_map_value(
+              &lengths, loom_scf_select_result(frame->select), *out_length);
+          frame->parent->lengths[frame->parent->count++] = *out_length;
+        }
+      }
+      frame = frame->parent;
+      continue;
+    }
+    const loom_value_id_t arm =
+        frame->count == 0 ? loom_scf_select_true_value(frame->select)
+                          : loom_scf_select_false_value(frame->select);
+    const loom_op_t* producer =
+        loom_buffer_length_origin(rewriter, frame->select, arm);
+    if (!producer || !loom_scf_select_isa(producer)) {
+      status = loom_buffer_length_build(&rewriter->builder, arm, location, &op);
+      if (iree_status_is_ok(status)) {
+        frame->lengths[frame->count++] = loom_buffer_length_byte_length(op);
+      }
+    } else if (loom_ir_remap_try_lookup_value(&lengths,
+                                              loom_scf_select_result(producer),
+                                              &frame->lengths[frame->count])) {
+      ++frame->count;
+    } else {
+      loom_buffer_length_frame_t* child = NULL;
+      status =
+          iree_arena_allocate(rewriter->arena, sizeof(*child), (void**)&child);
+      if (iree_status_is_ok(status)) {
+        *child =
+            (loom_buffer_length_frame_t){.parent = frame, .select = producer};
+        frame = child;
+      }
+    }
+  }
+  return status;
+}
+
+iree_status_t loom_buffer_length_canonicalize(loom_op_t* op,
+                                              loom_rewriter_t* rewriter) {
+  const loom_op_t* producer =
+      loom_buffer_length_origin(rewriter, op, loom_buffer_length_buffer(op));
+  if (!producer) {
+    return iree_ok_status();
+  }
+  loom_value_id_t length;
+  if (loom_buffer_from_address_isa(producer)) {
+    length = loom_buffer_from_address_byte_length(producer);
+  } else if (loom_buffer_alloca_isa(producer)) {
+    length = loom_buffer_alloca_byte_length(producer);
+  } else if (loom_scf_select_isa(producer)) {
+    const loom_value_id_t checkpoint = loom_rewriter_value_checkpoint(rewriter);
+    loom_builder_set_before(&rewriter->builder, op);
+    IREE_RETURN_IF_ERROR(loom_buffer_project_selected_length(
+        rewriter, producer, op->location, &length));
+    IREE_RETURN_IF_ERROR(loom_rewriter_preserve_result_names_on_new_values(
+        rewriter, op, &length, 1, checkpoint));
+  } else {
+    return iree_ok_status();
+  }
+  return loom_rewriter_replace_all_uses_and_erase(rewriter, op, &length, 1);
+}
 
 iree_status_t loom_buffer_distance_canonicalize(loom_op_t* op,
                                                 loom_rewriter_t* rewriter) {

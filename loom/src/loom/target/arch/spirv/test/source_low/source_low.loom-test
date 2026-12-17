@@ -208,14 +208,14 @@ low.func.def target<spirv.logical.core>(@target_scalar_payloads) abi(shader_entr
   %bf16 = OpConstant.bf16 16320
   %f32 = OpConstant.f32 1078984704
   %f64 = OpConstant.f64 -4629700416936869888
-  %61 = OpConstant.offset64 0
-  %62 = OpPtrAccessChain.storage_buffer.f16.byte_offset %f16_output_aligned, %61
+  %61 = OpConstant.i32 0 : reg<spirv.id : index>
+  %62 = OpPtrAccessChain.storage_buffer.f16.address_index %f16_output_aligned, %61
   OpStore.storage_buffer.f16 %62, %f16
-  %64 = OpPtrAccessChain.storage_buffer.bf16.byte_offset %bf16_output_aligned, %61
+  %64 = OpPtrAccessChain.storage_buffer.bf16.address_index %bf16_output_aligned, %61
   OpStore.storage_buffer.bf16 %64, %bf16
-  %66 = OpPtrAccessChain.storage_buffer.f32.byte_offset %f32_output_aligned, %61
+  %66 = OpPtrAccessChain.storage_buffer.f32.address_index %f32_output_aligned, %61
   OpStore.storage_buffer.f32 %66, %f32
-  %68 = OpPtrAccessChain.storage_buffer.f64.byte_offset %f64_output_aligned, %61
+  %68 = OpPtrAccessChain.storage_buffer.f64.address_index %f64_output_aligned, %61
   OpStore.storage_buffer.f64 %68, %f64
   return
 }
@@ -349,17 +349,13 @@ low.kernel.def target<spirv.logical.core>(@hal_target) abi_layout({signature = (
   %local_y = OpLoadBuiltin.local_invocation_id.y
   %global_z = OpLoadBuiltin.workgroup_id.z
   %subgroup_lane = OpLoadBuiltin.subgroup_local_invocation_id
-  %sum = OpIAdd %workgroup_x, %local_y : reg<spirv.id : index>
-  %sum_with_lane = OpIAdd %sum, %subgroup_lane : reg<spirv.id : index>
-  %linear = OpIAdd %sum_with_lane, %global_z : reg<spirv.id : index>
-  %34 = OpConstant.i32 2 : reg<spirv.id : index>
-  %byte_index = OpShiftLeftLogical %linear, %34 : reg<spirv.id : index>
-  %36 = OpBitcast.i32.u32 %byte_index
-  %byte_offset_aligned = OpUConvert.u32.offset64 %36
-  %38 = OpPtrAccessChain.storage_buffer.i32.byte_offset %input_aligned, %byte_offset_aligned
-  %loaded = OpLoad.storage_buffer.i32 %38
-  %40 = OpPtrAccessChain.storage_buffer.i32.byte_offset %output_aligned, %byte_offset_aligned
-  OpStore.storage_buffer.i32 %40, %loaded
+  %31 = OpIAdd %workgroup_x, %local_y : reg<spirv.id : index>
+  %32 = OpIAdd %31, %subgroup_lane : reg<spirv.id : index>
+  %33 = OpIAdd %32, %global_z : reg<spirv.id : index>
+  %34 = OpPtrAccessChain.storage_buffer.i32.address_index %input_aligned, %33
+  %loaded = OpLoad.storage_buffer.i32 %34
+  %39 = OpPtrAccessChain.storage_buffer.i32.address_index %output_aligned, %33
+  OpStore.storage_buffer.i32 %39, %loaded
   return
 }
 
@@ -720,7 +716,7 @@ low.kernel.def target<spirv.logical.core>(@hal_target) abi_layout({signature = (
 
 // RUN: emit source-low output=low control-flow=structured-low
 
-spirv.target<vulkan1_3> @hal_target_coop_f16 {abi = hal_kernel, contract_feature_bits = 2318}
+spirv.target<vulkan1_3> @hal_target_coop_f16 {abi = hal_kernel, contract_feature_bits = 35086}
 
 kernel.def target(@hal_target_coop_f16) @spirv_hal_cooperative_matrix_f16() {
   %unit = index.constant 1 : index
@@ -867,7 +863,7 @@ low.kernel.def target<spirv.logical.core>(@hal_target_coop_f16) abi_layout({sign
 
 // ====
 
-spirv.target<vulkan1_3> @hal_target_coop_bf16 {abi = hal_kernel, contract_feature_bits = 22790}
+spirv.target<vulkan1_3> @hal_target_coop_bf16 {abi = hal_kernel, contract_feature_bits = 55558}
 
 kernel.def target(@hal_target_coop_bf16) @spirv_hal_cooperative_matrix_bf16() {
   %unit = index.constant 1 : index
@@ -922,7 +918,7 @@ low.kernel.def target<spirv.logical.core>(@hal_target_coop_bf16) abi_layout({sig
 
 // ====
 
-spirv.target<vulkan1_3> @hal_target_coop_i8 {abi = hal_kernel, contract_feature_bits = 2214}
+spirv.target<vulkan1_3> @hal_target_coop_i8 {abi = hal_kernel, contract_feature_bits = 34982}
 
 kernel.def target(@hal_target_coop_i8) @spirv_hal_cooperative_matrix_u8() {
   %unit = index.constant 1 : index

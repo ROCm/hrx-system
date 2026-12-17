@@ -62,10 +62,10 @@ func.def @replace_bfloat(%input: buffer, %replacement: bf16) -> (f32, f32) {
                OpDecorate %after_wide NoContraction
         %int = OpTypeInt 32 1
       %int_0 = OpConstant %int 0
-      %ulong = OpTypeInt 64 0
-  %_struct_6 = OpTypeStruct %ulong
+      %v2int = OpTypeVector %int 2
+  %_struct_6 = OpTypeStruct %v2int
 %_ptr_StorageBuffer__struct_6 = OpTypePointer StorageBuffer %_struct_6
-%_ptr_StorageBuffer_ulong = OpTypePointer StorageBuffer %ulong
+%_ptr_StorageBuffer_v2int = OpTypePointer StorageBuffer %v2int
           %4 = OpVariable %_ptr_StorageBuffer__struct_6 StorageBuffer
    %bfloat16 = OpTypeFloat 16 BFloat16KHR
  %_struct_11 = OpTypeStruct %bfloat16
@@ -80,19 +80,19 @@ func.def @replace_bfloat(%input: buffer, %replacement: bf16) -> (f32, f32) {
          %19 = OpVariable %_ptr_StorageBuffer__struct_16 StorageBuffer
        %void = OpTypeVoid
          %21 = OpTypeFunction %void
-    %ulong_0 = OpConstant %ulong 0
+    %int_0_0 = OpConstant %int 0
 %_ptr_PhysicalStorageBuffer_bfloat16 = OpTypePointer PhysicalStorageBuffer %bfloat16
 %replace_bfloat = OpFunction %void None %21
          %22 = OpLabel
-         %23 = OpAccessChain %_ptr_StorageBuffer_ulong %4 %int_0
-      %input = OpLoad %ulong %23 Aligned 8
+         %23 = OpAccessChain %_ptr_StorageBuffer_v2int %4 %int_0
+      %input = OpLoad %v2int %23 Aligned 8
          %25 = OpAccessChain %_ptr_StorageBuffer_bfloat16 %9 %int_0
 %replacement = OpLoad %bfloat16 %25 Aligned 2
-         %28 = OpIAdd %ulong %input %ulong_0
-         %30 = OpConvertUToPtr %_ptr_PhysicalStorageBuffer_bfloat16 %28
-     %before = OpLoad %bfloat16 %30 Aligned 2
-               OpStore %30 %replacement Aligned 2
-      %after = OpLoad %bfloat16 %30 Volatile|Aligned 2
+         %30 = OpBitcast %_ptr_PhysicalStorageBuffer_bfloat16 %input
+         %29 = OpPtrAccessChain %_ptr_PhysicalStorageBuffer_bfloat16 %30 %int_0_0
+     %before = OpLoad %bfloat16 %29 Aligned 2
+               OpStore %29 %replacement Aligned 2
+      %after = OpLoad %bfloat16 %29 Volatile|Aligned 2
 %before_wide = OpFConvert %float %before
  %after_wide = OpFConvert %float %after
          %35 = OpAccessChain %_ptr_StorageBuffer_float %14 %int_0

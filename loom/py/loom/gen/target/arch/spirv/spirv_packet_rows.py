@@ -124,6 +124,7 @@ from loom.target.arch.spirv.scalar_conversion import (  # noqa: E402
     ScalarConversion,
 )
 from loom.target.arch.spirv.scalar_memory import (  # noqa: E402
+    STORAGE_BUFFER_ADDRESS_CASTS,
     STORAGE_BUFFER_ADDRESS_WORDS,
     STORAGE_BUFFER_SCALARS,
     STORAGE_BUFFER_TRANSFERS,
@@ -690,9 +691,16 @@ def _storage_buffer_rows_for_type(scalar: StorageBufferType) -> tuple[_PacketRow
             operand_types=(pointer_type, _scalar_value(STORAGE_BUFFER_ADDRESS_WORDS.component)),
         ),
         _PacketRow(
+            f"spirv.op_ptr_access_chain.storage_buffer.{scalar.suffix}.address_index",
+            opcode="LOOM_SPIRV_OP_PTR_ACCESS_CHAIN",
+            form="LOOM_SPIRV_PACKET_FORM_PHYSICAL_ADDRESS",
+            result_type=pointer_type,
+            operand_types=(_storage_buffer_address_value(), _scalar_value(STORAGE_BUFFER_ADDRESS_WORDS.component)),
+        ),
+        _PacketRow(
             f"spirv.op_ptr_access_chain.storage_buffer.{scalar.suffix}.byte_offset",
             opcode="LOOM_SPIRV_OP_CONVERT_U_TO_PTR",
-            form="LOOM_SPIRV_PACKET_FORM_PHYSICAL_STORAGE_BUFFER_BYTE_OFFSET",
+            form="LOOM_SPIRV_PACKET_FORM_PHYSICAL_ADDRESS",
             result_type=pointer_type,
             operand_types=(
                 _storage_buffer_address_value(),
@@ -728,6 +736,20 @@ def _storage_buffer_rows() -> list[_PacketRow]:
             form="LOOM_SPIRV_PACKET_FORM_LOAD_ADDRESS_TABLE",
             result_type=address,
             operand_types=(address, _scalar_value(STORAGE_BUFFER_ADDRESS_WORDS.component)),
+        ),
+        *(
+            _PacketRow(
+                f"spirv.op_{cast}.{suffix}",
+                opcode=f"LOOM_SPIRV_OP_{cast.upper()}",
+                form="LOOM_SPIRV_PACKET_FORM_UNARY_TYPED",
+                result_type=target,
+                operand_types=(source,),
+            )
+            for bits, cast in STORAGE_BUFFER_ADDRESS_CASTS
+            for suffix, source, target in (
+                (f"{bits.suffix}.address", _storage_value_type(bits), _storage_buffer_address_value()),
+                (f"address.{bits.suffix}", _storage_buffer_address_value(), _storage_value_type(bits)),
+            )
         ),
         *(row for scalar in STORAGE_BUFFER_TRANSFERS for row in _storage_buffer_rows_for_type(scalar)),
     ]
@@ -1205,8 +1227,8 @@ def _coordinate_binary_rows() -> list[_PacketRow]:
         ),
         _PacketRow(
             "spirv.op_iadd.storage_buffer.byte_offset",
-            opcode="LOOM_SPIRV_OP_I_ADD",
-            form="LOOM_SPIRV_PACKET_FORM_BINARY_LHS_TYPE",
+            opcode="LOOM_SPIRV_OP_BITCAST",
+            form="LOOM_SPIRV_PACKET_FORM_PHYSICAL_ADDRESS",
             result_type=_storage_buffer_address_value(),
             operand_types=(_storage_buffer_address_value(), offset64_value),
         ),

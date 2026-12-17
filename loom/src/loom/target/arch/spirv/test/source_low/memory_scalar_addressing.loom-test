@@ -14,11 +14,11 @@ func.def @scalar_static_rank2_i32(%input: buffer, %output: buffer) -> (i32) {
 
 // ----
 low.func.def target<spirv.logical.core> abi(shader_entry_point) @scalar_static_rank2_i32(%input_aligned: reg<spirv.ptr.storage_buffer>, %output_aligned: reg<spirv.ptr.storage_buffer>) -> (reg<spirv.id : i32>) asm {
-  %16 = OpConstant.offset64 32
-  %17 = OpPtrAccessChain.storage_buffer.i32.byte_offset %input_aligned, %16
+  %16 = OpConstant.i32 8 : reg<spirv.id : index>
+  %17 = OpPtrAccessChain.storage_buffer.i32.address_index %input_aligned, %16
   %loaded = OpLoad.storage_buffer.i32 %17
-  %19 = OpConstant.offset64 24
-  %20 = OpPtrAccessChain.storage_buffer.i32.byte_offset %output_aligned, %19
+  %19 = OpConstant.i32 6 : reg<spirv.id : index>
+  %20 = OpPtrAccessChain.storage_buffer.i32.address_index %output_aligned, %19
   OpStore.storage_buffer.i32 %20, %loaded
   return %loaded
 }
@@ -43,8 +43,8 @@ low.func.def target<spirv.logical.core> abi(shader_entry_point) @scalar_dynamic_
   %16 = OpIAdd.offset64 %base_aligned, %15
   %17 = OpPtrAccessChain.storage_buffer.i32.byte_offset %input_aligned, %16
   %loaded = OpLoad.storage_buffer.i32 %17
-  %19 = OpConstant.offset64 0
-  %20 = OpPtrAccessChain.storage_buffer.i32.byte_offset %output_aligned, %19
+  %19 = OpConstant.i32 0 : reg<spirv.id : index>
+  %20 = OpPtrAccessChain.storage_buffer.i32.address_index %output_aligned, %19
   OpStore.storage_buffer.i32 %20, %loaded
   return %loaded
 }
@@ -93,13 +93,10 @@ func.def @scalar_dynamic_index_i32(%input: buffer, %output: buffer, %element: in
 
 // ----
 low.func.def target<spirv.logical.core> abi(shader_entry_point) @scalar_dynamic_index_i32(%input_aligned: reg<spirv.ptr.storage_buffer>, %output_aligned: reg<spirv.ptr.storage_buffer>, %element_bounded: reg<spirv.id : index>) -> (reg<spirv.id : i32>) asm {
-  %15 = OpSConvert.i32.offset64 %element_bounded
-  %16 = OpConstant.offset64 4
-  %17 = OpIMul.offset64 %15, %16
-  %18 = OpPtrAccessChain.storage_buffer.i32.byte_offset %input_aligned, %17
-  %loaded = OpLoad.storage_buffer.i32 %18
-  %23 = OpPtrAccessChain.storage_buffer.i32.byte_offset %output_aligned, %17
-  OpStore.storage_buffer.i32 %23, %loaded
+  %15 = OpPtrAccessChain.storage_buffer.i32.address_index %input_aligned, %element_bounded
+  %loaded = OpLoad.storage_buffer.i32 %15
+  %17 = OpPtrAccessChain.storage_buffer.i32.address_index %output_aligned, %element_bounded
+  OpStore.storage_buffer.i32 %17, %loaded
   return %loaded
 }
 
@@ -151,18 +148,12 @@ func.def @scalar_dynamic_stride_i32(%input: buffer, %output: buffer, %columns: i
 
 // ----
 low.func.def target<spirv.logical.core> abi(shader_entry_point) @scalar_dynamic_stride_i32(%input_aligned: reg<spirv.ptr.storage_buffer>, %output_aligned: reg<spirv.ptr.storage_buffer>, %columns_bounded: reg<spirv.id : index>, %row_bounded: reg<spirv.id : index>, %column_bounded: reg<spirv.id : index>) -> (reg<spirv.id : i32>) asm {
-  %21 = OpSConvert.i32.offset64 %row_bounded
-  %22 = OpSConvert.i32.offset64 %columns_bounded
-  %23 = OpIMul.offset64 %21, %22
-  %24 = OpConstant.offset64 4
-  %25 = OpIMul.offset64 %23, %24
-  %26 = OpSConvert.i32.offset64 %column_bounded
-  %28 = OpIMul.offset64 %26, %24
-  %29 = OpIAdd.offset64 %25, %28
-  %30 = OpPtrAccessChain.storage_buffer.i32.byte_offset %input_aligned, %29
-  %loaded = OpLoad.storage_buffer.i32 %30
-  %41 = OpPtrAccessChain.storage_buffer.i32.byte_offset %output_aligned, %29
-  OpStore.storage_buffer.i32 %41, %loaded
+  %21 = OpIMul %row_bounded, %columns_bounded : reg<spirv.id : index>
+  %22 = OpIAdd %21, %column_bounded : reg<spirv.id : index>
+  %23 = OpPtrAccessChain.storage_buffer.i32.address_index %input_aligned, %22
+  %loaded = OpLoad.storage_buffer.i32 %23
+  %27 = OpPtrAccessChain.storage_buffer.i32.address_index %output_aligned, %22
+  OpStore.storage_buffer.i32 %27, %loaded
   return %loaded
 }
 

@@ -11,6 +11,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from loom.target.arch.spirv.features import feature_bits_value
+from loom.target.arch.spirv.ordinary_vector import NATIVE_ORDINARY_VECTOR_LANE_COUNTS
 
 
 @dataclass(frozen=True, slots=True)
@@ -179,7 +180,7 @@ _SCALARS_BY_SUFFIX = {scalar.suffix: scalar for scalar in STORAGE_BUFFER_SCALARS
 
 @dataclass(frozen=True, slots=True)
 class StorageBufferVector:
-    """Integer memory packet with alignment determined by its component."""
+    """Physical vector transfer with alignment determined by its component."""
 
     # Scalar component type, including its storage and arithmetic capabilities.
     component: StorageBufferScalar
@@ -243,9 +244,22 @@ def storage_buffer_scalar_by_suffix(suffix: str) -> StorageBufferScalar | None:
 STORAGE_BUFFER_BYTE_PAIR = StorageBufferVector(STORAGE_BUFFER_BYTE, 2)
 # PhysicalStorageBuffer64 permits bitcasting a two-word vector to a pointer.
 STORAGE_BUFFER_ADDRESS_WORDS = StorageBufferVector(_SCALARS_BY_SUFFIX["i32"], 2)
+# Transport untyped roots in words. Only conversion to or from an integer
+# carrier changes the SPIR-V value type and requires Int64.
+STORAGE_BUFFER_ADDRESS_CASTS = (
+    (STORAGE_BUFFER_ADDRESS_WORDS, "copy_object"),
+    (_SCALARS_BY_SUFFIX["i64"], "bitcast"),
+)
+# Native vector types also cover the integer packets used to repack
+# under-aligned scalars and narrow vectors.
+NATIVE_STORAGE_BUFFER_VECTORS = tuple(
+    StorageBufferVector(scalar, lanes)
+    for scalar in SOURCE_STORAGE_BUFFER_SCALARS
+    for lanes in NATIVE_ORDINARY_VECTOR_LANE_COUNTS
+)
 STORAGE_BUFFER_TRANSFERS = (
     *STORAGE_BUFFER_SCALARS,
-    *PACKED_STORAGE_BUFFER_VECTORS,
+    *NATIVE_STORAGE_BUFFER_VECTORS,
     STORAGE_BUFFER_BYTE_PAIR,
 )
 

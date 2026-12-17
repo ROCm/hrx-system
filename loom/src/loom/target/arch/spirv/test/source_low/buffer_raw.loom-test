@@ -1,7 +1,8 @@
 // RUN: emit source-low output=low control-flow=structured-low
 
-// Vulkan shader plus StorageBuffer8BitAccess, deliberately without Int8.
-spirv.target<vulkan1_3> @target {contract_feature_bits = 130}
+// Physical storage with Int64 byte offsets and StorageBuffer8BitAccess.
+// The byte payload needs no Int8 arithmetic.
+spirv.target<vulkan1_3> @target {contract_feature_bits = 32902}
 
 func.def target(@target) @raw_byte_roundtrip(%source: buffer, %source_offset: offset, %target: buffer, %target_offset: offset) -> (i32) {
   %byte = buffer.load.i8.u %source[%source_offset]
@@ -19,4 +20,90 @@ low.func.def target<spirv.logical.core>(@target) abi(shader_entry_point) @raw_by
   %16 = OpUConvert.storage_buffer.i32.u8 %byte
   OpStore.storage_buffer.u8 %15, %16
   return %byte
+}
+
+// ====
+
+// Publishing a pair and loading through the borrowed address uses only
+// physical storage buffer pointers. The two words describe byte zero.
+spirv.target<vulkan1_3> @physical {contract_feature_bits = 6}
+
+func.def target(@physical) @indirect_pair(%input: buffer) {
+  %words = buffer.to_address %input : vector<2xi32>
+  %bytes = index.constant 16 : offset
+  %window = buffer.from_address<global> %words, %bytes : vector<2xi32> -> buffer
+  %aligned = buffer.assume.alignment %window {minimum_alignment = 8} : buffer
+  %origin = index.constant 0 : offset
+  %cells = buffer.view %aligned[%origin] : buffer -> view<4xi32>
+  %pair = vector.load %cells[2] : view<4xi32> -> vector<2xi32>
+  vector.store %pair, %cells[0] : vector<2xi32>, view<4xi32>
+  func.return
+}
+// ----
+low.func.def target<spirv.logical.core>(@physical) abi(shader_entry_point) @indirect_pair(%input: reg<spirv.ptr.storage_buffer>) asm {
+  %words = OpCopyObject.address.v2i32 %input
+  %aligned = OpCopyObject.v2i32.address %words
+  %11 = OpConstant.i32 1 : reg<spirv.id : index>
+  %12 = OpPtrAccessChain.storage_buffer.v2i32.address_index %aligned, %11
+  %pair = OpLoad.storage_buffer.v2i32 %12 {alignment_log2 = 3} : reg<spirv.id : vector<2xi32>>
+  %14 = OpConstant.i32 0 : reg<spirv.id : index>
+  %15 = OpPtrAccessChain.storage_buffer.v2i32.address_index %aligned, %14
+  OpStore.storage_buffer.v2i32 %15, %pair {alignment_log2 = 3}
+  return
+}
+
+// ====
+
+// The scalar address form additionally requires Int64.
+spirv.target<vulkan1_3> @physical {contract_feature_bits = 32774}
+
+func.def target(@physical) @address_bits(%first: buffer, %address: i64) {
+  %bits = buffer.to_address %first : i64
+  %bytes = index.constant 8 : offset
+  %second = buffer.from_address<global> %address, %bytes : i64 -> buffer
+  %origin = index.constant 0 : offset
+  %slot = buffer.view %second[%origin] : buffer -> view<1xi64>
+  view.store %bits, %slot[0] : i64, view<1xi64>
+  func.return
+}
+// ----
+low.func.def target<spirv.logical.core>(@physical) abi(shader_entry_point) @address_bits(%first: reg<spirv.ptr.storage_buffer>, %address: reg<spirv.id : i64>) asm {
+  %bits = OpBitcast.address.i64 %first
+  %second = OpBitcast.i64.address %address
+  %11 = OpConstant.i32 0 : reg<spirv.id : index>
+  %12 = OpPtrAccessChain.storage_buffer.i64.address_index %second, %11
+  OpStore.storage_buffer.i64 %12, %bits
+  return
+}
+
+// ====
+
+spirv.target<vulkan1_3> @physical {contract_feature_bits = 6}
+
+func.def target(@physical) @address_scalar_requires_int64(%input: buffer) -> (i64) {
+  // ERROR@+1: TARGET/003 {constraint_key="descriptor_available"}
+  %bits = buffer.to_address %input : i64
+  func.return %bits : i64
+}
+
+// ====
+
+spirv.target<vulkan1_3> @physical {contract_feature_bits = 6}
+
+func.def target(@physical) @physical_address_requires_both_words(%address: i32) -> (buffer) {
+  %bytes = index.constant 4 : offset
+  // ERROR@+1: TARGET/002 {op_name="buffer.from_address"}
+  %window = buffer.from_address<global> %address, %bytes : i32 -> buffer
+  func.return %window : buffer
+}
+
+// ====
+
+spirv.target<vulkan1_3> @physical {contract_feature_bits = 6}
+
+func.def target(@physical) @workgroup_pointer_is_logical(%words: vector<2xi32>) -> (buffer) {
+  %bytes = index.constant 8 : offset
+  // ERROR@+1: TARGET/003 {op_name="buffer.from_address"}
+  %window = buffer.from_address<workgroup> %words, %bytes : vector<2xi32> -> buffer
+  func.return %window : buffer
 }

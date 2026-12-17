@@ -643,7 +643,7 @@ INSTANTIATE_TEST_SUITE_P(
         BufferCase{LOOM_VALUE_FACT_MEMORY_SPACE_DESCRIPTOR, false, 2},
         BufferCase{LOOM_VALUE_FACT_MEMORY_SPACE_WORKGROUP, false, 1},
         BufferCase{LOOM_VALUE_FACT_MEMORY_SPACE_PRIVATE, false, 1},
-        BufferCase{LOOM_VALUE_FACT_MEMORY_SPACE_HOST, false, 0},
-        BufferCase{LOOM_VALUE_FACT_MEMORY_SPACE_GENERIC, false, 0}));
+        BufferCase{LOOM_VALUE_FACT_MEMORY_SPACE_HOST, false, 2},
+        BufferCase{LOOM_VALUE_FACT_MEMORY_SPACE_GENERIC, false, 2}));
 
 }  // namespace

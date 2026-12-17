@@ -14,3 +14,50 @@ low.func.def target<x86.scalar.core>(@target) abi(object_function) @raw_byte_rou
   mov.store.indexed.u8.gpr32 %byte, %target, %target_offset {disp32 = 0, scale = 1}
   return %byte
 }
+
+// ====
+
+x86.target<scalar> @target
+
+// Native scalar bits are already in the address register.
+func.def target(@target) @load_at_address(%address: i64) -> (i32) {
+  %bytes = index.constant 4 : offset
+  %origin = index.constant 0 : offset
+  %window = buffer.from_address<host> %address, %bytes : i64 -> buffer
+  %cell = buffer.view %window[%origin] : buffer -> view<1xi32>
+  %value = view.load %cell[0] : view<1xi32> -> i32
+  func.return %value : i32
+}
+// ----
+low.func.def target<x86.scalar.core>(@target) abi(object_function) @load_at_address(%window: reg<x86.gpr64>) -> (reg<x86.gpr32>) asm {
+  %value = mov.load.gpr32 %window {disp32 = 0}
+  return %value
+}
+
+// ====
+
+x86.target<avx2> @target
+
+func.def target(@target) @transport_words(%address: vector<2xi32>, %storage: buffer) -> (i64, vector<2xi32>) {
+  %bytes = index.constant 8 : offset
+  %window = buffer.from_address<host> %address, %bytes : vector<2xi32> -> buffer
+  %bits = buffer.to_address %window : i64
+  %words = buffer.to_address %storage : vector<2xi32>
+  func.return %bits, %words : i64, vector<2xi32>
+}
+// ----
+low.func.def target<x86.avx2.core>(@target) abi(object_function) abi_layout({signature = (vector<2xi32>, buffer) -> (i64, vector<2xi32>)}) @transport_words(%address: reg<x86.xmm>, %storage: reg<x86.gpr64>) -> (reg<x86.gpr64>, reg<x86.xmm>) asm {
+  %bits = vmovq.gpr64.xmm %address
+  %words = vmovq.xmm.gpr64 %storage
+  return %bits, %words
+}
+
+// ====
+
+x86.target<scalar> @target
+
+func.def target(@target) @narrow_address(%storage: buffer) -> (i32) {
+  // ERROR@+1: TARGET/002 {op_name="buffer.to_address"}
+  %bits = buffer.to_address %storage : i32
+  func.return %bits : i32
+}

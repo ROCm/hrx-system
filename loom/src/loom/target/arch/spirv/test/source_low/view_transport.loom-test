@@ -77,10 +77,7 @@ func.def @nested_dynamic_view_refinement(%input: buffer, %extent_input: index, %
 
 // ----
 low.func.def target<spirv.logical.core> abi(shader_entry_point) @nested_dynamic_view_refinement(%aligned: reg<spirv.ptr.storage_buffer>, %extent: reg<spirv.id : index>, %position: reg<spirv.id : index>, %condition: reg<spirv.id : i1>) -> (reg<spirv.id : i32>) asm {
-  %25 = OpSConvert.i32.offset64 %position
-  %26 = OpConstant.offset64 4
-  %27 = OpIMul.offset64 %25, %26
-  %28 = OpPtrAccessChain.storage_buffer.i32.byte_offset %aligned, %27
-  %result = OpLoad.storage_buffer.i32 %28
+  %25 = OpPtrAccessChain.storage_buffer.i32.address_index %aligned, %position
+  %result = OpLoad.storage_buffer.i32 %25
   return %result
 }

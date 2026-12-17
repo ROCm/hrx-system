@@ -22,47 +22,45 @@ low.kernel.def target<spirv.logical.core> abi_layout({signature = (buffer, buffe
   %input = resource<hal_binding> {index = 0, source_type = hal.buffer} : reg<spirv.ptr.storage_buffer>
   %output = resource<hal_binding> {index = 1, source_type = hal.buffer} : reg<spirv.ptr.storage_buffer>
   %lane = OpLoadBuiltin.subgroup_local_invocation_id
-  %38 = OpSConvert.i32.offset64 %lane
-  %39 = OpConstant.offset64 6
-  %40 = OpIMul.offset64 %38, %39
-  %41 = OpPtrAccessChain.storage_buffer.bf16.byte_offset %input, %40
-  %42 = OpLoad.storage_buffer.bf16 %41
-  %46 = OpConstant.offset64 2
-  %47 = OpIAdd.offset64 %40, %46
-  %48 = OpPtrAccessChain.storage_buffer.bf16.byte_offset %input, %47
-  %49 = OpLoad.storage_buffer.bf16 %48
-  %53 = OpConstant.offset64 4
-  %54 = OpIAdd.offset64 %40, %53
-  %55 = OpPtrAccessChain.storage_buffer.bf16.byte_offset %input, %54
-  %56 = OpLoad.storage_buffer.bf16 %55
-  %value = OpCompositeConstruct.v3bf16 %42, %49, %56
-  %58 = OpCompositeExtract.v3bf16.bf16 %value, 0 : reg<spirv.id>
-  %59 = OpCompositeExtract.v3bf16.bf16 %value, 1 : reg<spirv.id>
-  %60 = OpCompositeExtract.v3bf16.bf16 %value, 2 : reg<spirv.id>
-  %61 = OpCompositeConstruct.v4bf16 %58, %59, %60, %60 : reg<spirv.id>
-  %62 = OpBitcast.v4bf16.v2i32 %61 : reg<spirv.id>
-  %63 = OpGroupNonUniformBroadcastFirst.v2i32 %62 : reg<spirv.id>
-  %64 = OpBitcast.v2i32.v4bf16 %63 : reg<spirv.id>
-  %65 = OpCompositeExtract.v4bf16.bf16 %64, 0 : reg<spirv.id>
-  %66 = OpCompositeExtract.v4bf16.bf16 %64, 1 : reg<spirv.id>
-  %67 = OpCompositeExtract.v4bf16.bf16 %64, 2 : reg<spirv.id>
-  %result = OpCompositeConstruct.v3bf16 %65, %66, %67
-  %69 = OpCompositeExtract.v3bf16.bf16 %result, 0
-  %70 = OpCompositeExtract.v3bf16.bf16 %result, 1
-  %71 = OpCompositeExtract.v3bf16.bf16 %result, 2
-  %72 = OpSConvert.i32.offset64 %lane
-  %73 = OpConstant.offset64 6
-  %74 = OpIMul.offset64 %72, %73
-  %75 = OpPtrAccessChain.storage_buffer.bf16.byte_offset %output, %74
-  OpStore.storage_buffer.bf16 %75, %69
-  %79 = OpConstant.offset64 2
-  %80 = OpIAdd.offset64 %74, %79
-  %81 = OpPtrAccessChain.storage_buffer.bf16.byte_offset %output, %80
-  OpStore.storage_buffer.bf16 %81, %70
-  %85 = OpConstant.offset64 4
-  %86 = OpIAdd.offset64 %74, %85
-  %87 = OpPtrAccessChain.storage_buffer.bf16.byte_offset %output, %86
-  OpStore.storage_buffer.bf16 %87, %71
+  %38 = OpConstant.i32 3 : reg<spirv.id : index>
+  %39 = OpIMul %lane, %38 : reg<spirv.id : index>
+  %40 = OpPtrAccessChain.storage_buffer.bf16.address_index %input, %39
+  %41 = OpLoad.storage_buffer.bf16 %40
+  %44 = OpConstant.i32 1 : reg<spirv.id : index>
+  %45 = OpIAdd %39, %44 : reg<spirv.id : index>
+  %46 = OpPtrAccessChain.storage_buffer.bf16.address_index %input, %45
+  %47 = OpLoad.storage_buffer.bf16 %46
+  %50 = OpConstant.i32 2 : reg<spirv.id : index>
+  %51 = OpIAdd %39, %50 : reg<spirv.id : index>
+  %52 = OpPtrAccessChain.storage_buffer.bf16.address_index %input, %51
+  %53 = OpLoad.storage_buffer.bf16 %52
+  %value = OpCompositeConstruct.v3bf16 %41, %47, %53
+  %55 = OpCompositeExtract.v3bf16.bf16 %value, 0 : reg<spirv.id>
+  %56 = OpCompositeExtract.v3bf16.bf16 %value, 1 : reg<spirv.id>
+  %57 = OpCompositeExtract.v3bf16.bf16 %value, 2 : reg<spirv.id>
+  %58 = OpCompositeConstruct.v4bf16 %55, %56, %57, %57 : reg<spirv.id>
+  %59 = OpBitcast.v4bf16.v2i32 %58 : reg<spirv.id>
+  %60 = OpGroupNonUniformBroadcastFirst.v2i32 %59 : reg<spirv.id>
+  %61 = OpBitcast.v2i32.v4bf16 %60 : reg<spirv.id>
+  %62 = OpCompositeExtract.v4bf16.bf16 %61, 0 : reg<spirv.id>
+  %63 = OpCompositeExtract.v4bf16.bf16 %61, 1 : reg<spirv.id>
+  %64 = OpCompositeExtract.v4bf16.bf16 %61, 2 : reg<spirv.id>
+  %result = OpCompositeConstruct.v3bf16 %62, %63, %64
+  %66 = OpCompositeExtract.v3bf16.bf16 %result, 0
+  %67 = OpCompositeExtract.v3bf16.bf16 %result, 1
+  %68 = OpCompositeExtract.v3bf16.bf16 %result, 2
+  %69 = OpConstant.i32 3 : reg<spirv.id : index>
+  %70 = OpIMul %lane, %69 : reg<spirv.id : index>
+  %71 = OpPtrAccessChain.storage_buffer.bf16.address_index %output, %70
+  OpStore.storage_buffer.bf16 %71, %66
+  %74 = OpConstant.i32 1 : reg<spirv.id : index>
+  %75 = OpIAdd %70, %74 : reg<spirv.id : index>
+  %76 = OpPtrAccessChain.storage_buffer.bf16.address_index %output, %75
+  OpStore.storage_buffer.bf16 %76, %67
+  %79 = OpConstant.i32 2 : reg<spirv.id : index>
+  %80 = OpIAdd %70, %79 : reg<spirv.id : index>
+  %81 = OpPtrAccessChain.storage_buffer.bf16.address_index %output, %80
+  OpStore.storage_buffer.bf16 %81, %68
   return
 }
 
@@ -97,82 +95,79 @@ low.kernel.def target<spirv.logical.core> abi_layout({signature = (buffer, buffe
   %output = resource<hal_binding> {index = 1, source_type = hal.buffer} : reg<spirv.ptr.storage_buffer>
   %validity = resource<hal_binding> {index = 2, source_type = hal.buffer} : reg<spirv.ptr.storage_buffer>
   %lane = OpLoadBuiltin.subgroup_local_invocation_id
-  %74 = OpSConvert.i32.offset64 %lane
-  %75 = OpConstant.offset64 10
-  %76 = OpIMul.offset64 %74, %75
-  %77 = OpPtrAccessChain.storage_buffer.bf16.byte_offset %input, %76
-  %78 = OpLoad.storage_buffer.bf16<volatile> %77
-  %82 = OpConstant.offset64 2
-  %83 = OpIAdd.offset64 %76, %82
-  %84 = OpPtrAccessChain.storage_buffer.bf16.byte_offset %input, %83
-  %85 = OpLoad.storage_buffer.bf16<volatile> %84
-  %89 = OpConstant.offset64 4
-  %90 = OpIAdd.offset64 %76, %89
-  %91 = OpPtrAccessChain.storage_buffer.bf16.byte_offset %input, %90
-  %92 = OpLoad.storage_buffer.bf16<volatile> %91
-  %96 = OpConstant.offset64 6
-  %97 = OpIAdd.offset64 %76, %96
-  %98 = OpPtrAccessChain.storage_buffer.bf16.byte_offset %input, %97
-  %99 = OpLoad.storage_buffer.bf16<volatile> %98
-  %103 = OpConstant.offset64 8
-  %104 = OpIAdd.offset64 %76, %103
-  %105 = OpPtrAccessChain.storage_buffer.bf16.byte_offset %input, %104
-  %106 = OpLoad.storage_buffer.bf16<volatile> %105
+  %74 = OpConstant.i32 5 : reg<spirv.id : index>
+  %75 = OpIMul %lane, %74 : reg<spirv.id : index>
+  %76 = OpPtrAccessChain.storage_buffer.bf16.address_index %input, %75
+  %77 = OpLoad.storage_buffer.bf16<volatile> %76
+  %80 = OpConstant.i32 1 : reg<spirv.id : index>
+  %81 = OpIAdd %75, %80 : reg<spirv.id : index>
+  %82 = OpPtrAccessChain.storage_buffer.bf16.address_index %input, %81
+  %83 = OpLoad.storage_buffer.bf16<volatile> %82
+  %86 = OpConstant.i32 2 : reg<spirv.id : index>
+  %87 = OpIAdd %75, %86 : reg<spirv.id : index>
+  %88 = OpPtrAccessChain.storage_buffer.bf16.address_index %input, %87
+  %89 = OpLoad.storage_buffer.bf16<volatile> %88
+  %92 = OpConstant.i32 3 : reg<spirv.id : index>
+  %93 = OpIAdd %75, %92 : reg<spirv.id : index>
+  %94 = OpPtrAccessChain.storage_buffer.bf16.address_index %input, %93
+  %95 = OpLoad.storage_buffer.bf16<volatile> %94
+  %98 = OpConstant.i32 4 : reg<spirv.id : index>
+  %99 = OpIAdd %75, %98 : reg<spirv.id : index>
+  %100 = OpPtrAccessChain.storage_buffer.bf16.address_index %input, %99
+  %101 = OpLoad.storage_buffer.bf16<volatile> %100
   %distance = OpConstant.i32 1
   %width = OpConstant.i32 32
-  %109 = OpCompositeConstruct.v4bf16 %78, %85, %92, %99
-  %110 = OpBitcast.v4bf16.v2i32 %109 : reg<spirv.id>
-  %111 = OpBitcast.i32.u32 %distance
-  %112 = OpGroupNonUniformShuffleXor.v2i32 %110, %111 : reg<spirv.id>
-  %113 = OpBitcast.v2i32.v4bf16 %112
-  %114 = OpLoadBuiltin.subgroup_local_invocation_id : reg<spirv.id>
-  %115 = OpBitwiseXor %114, %distance : reg<spirv.id>
-  %116 = OpBitcast.i32.u32 %width
-  %117 = OpULessThan.u32 %111, %116 : reg<spirv.id>
-  %118 = OpBitcast.i32.u32 %115
-  %119 = OpULessThan.u32 %118, %116 : reg<spirv.id>
-  %120 = OpLogicalAnd.bool %117, %119 : reg<spirv.id>
-  %121 = OpSelect %120, %115, %114 : reg<spirv.id>
-  %122 = OpBitcast.i32.u32 %121
-  %123 = OpConstantTrue.bool : reg<spirv.id>
-  %124 = OpGroupNonUniformBallot.v4u32 %123
-  %125 = OpGroupNonUniformBallotBitExtract.bool %124, %122 : reg<spirv.id>
-  %valid = OpLogicalAnd.bool %120, %125
-  %127 = OpCompositeConstruct.v2bf16 %106, %106 : reg<spirv.id>
-  %128 = OpBitcast.v2bf16.i32 %127 : reg<spirv.id>
-  %129 = OpBitcast.i32.u32 %distance
-  %130 = OpGroupNonUniformShuffleXor.i32 %128, %129 : reg<spirv.id>
-  %131 = OpBitcast.i32.v2bf16 %130 : reg<spirv.id>
-  %132 = OpCompositeExtract.v2bf16.bf16 %131, 0
-  %133 = OpCompositeExtract.v4bf16.bf16 %113, 0
-  %134 = OpCompositeExtract.v4bf16.bf16 %113, 1
-  %135 = OpCompositeExtract.v4bf16.bf16 %113, 2
-  %136 = OpCompositeExtract.v4bf16.bf16 %113, 3
-  %137 = OpSConvert.i32.offset64 %lane
-  %138 = OpConstant.offset64 10
-  %139 = OpIMul.offset64 %137, %138
-  %140 = OpPtrAccessChain.storage_buffer.bf16.byte_offset %output, %139
-  OpStore.storage_buffer.bf16 %140, %133
-  %144 = OpConstant.offset64 2
-  %145 = OpIAdd.offset64 %139, %144
-  %146 = OpPtrAccessChain.storage_buffer.bf16.byte_offset %output, %145
-  OpStore.storage_buffer.bf16 %146, %134
-  %150 = OpConstant.offset64 4
-  %151 = OpIAdd.offset64 %139, %150
-  %152 = OpPtrAccessChain.storage_buffer.bf16.byte_offset %output, %151
-  OpStore.storage_buffer.bf16 %152, %135
-  %156 = OpConstant.offset64 6
-  %157 = OpIAdd.offset64 %139, %156
-  %158 = OpPtrAccessChain.storage_buffer.bf16.byte_offset %output, %157
-  OpStore.storage_buffer.bf16 %158, %136
-  %162 = OpConstant.offset64 8
-  %163 = OpIAdd.offset64 %139, %162
-  %164 = OpPtrAccessChain.storage_buffer.bf16.byte_offset %output, %163
-  OpStore.storage_buffer.bf16 %164, %132
-  %165 = OpConstant.i32 0
-  %valid_integer = OpSelect %valid, %distance, %165
-  %169 = OpIMul.offset64 %137, %150
-  %170 = OpPtrAccessChain.storage_buffer.i32.byte_offset %validity, %169
-  OpStore.storage_buffer.i32 %170, %valid_integer
+  %104 = OpCompositeConstruct.v4bf16 %77, %83, %89, %95
+  %105 = OpBitcast.v4bf16.v2i32 %104 : reg<spirv.id>
+  %106 = OpBitcast.i32.u32 %distance
+  %107 = OpGroupNonUniformShuffleXor.v2i32 %105, %106 : reg<spirv.id>
+  %108 = OpBitcast.v2i32.v4bf16 %107
+  %109 = OpLoadBuiltin.subgroup_local_invocation_id : reg<spirv.id>
+  %110 = OpBitwiseXor %109, %distance : reg<spirv.id>
+  %111 = OpBitcast.i32.u32 %width
+  %112 = OpULessThan.u32 %106, %111 : reg<spirv.id>
+  %113 = OpBitcast.i32.u32 %110
+  %114 = OpULessThan.u32 %113, %111 : reg<spirv.id>
+  %115 = OpLogicalAnd.bool %112, %114 : reg<spirv.id>
+  %116 = OpSelect %115, %110, %109 : reg<spirv.id>
+  %117 = OpBitcast.i32.u32 %116
+  %118 = OpConstantTrue.bool : reg<spirv.id>
+  %119 = OpGroupNonUniformBallot.v4u32 %118
+  %120 = OpGroupNonUniformBallotBitExtract.bool %119, %117 : reg<spirv.id>
+  %valid = OpLogicalAnd.bool %115, %120
+  %122 = OpCompositeConstruct.v2bf16 %101, %101 : reg<spirv.id>
+  %123 = OpBitcast.v2bf16.i32 %122 : reg<spirv.id>
+  %124 = OpBitcast.i32.u32 %distance
+  %125 = OpGroupNonUniformShuffleXor.i32 %123, %124 : reg<spirv.id>
+  %126 = OpBitcast.i32.v2bf16 %125 : reg<spirv.id>
+  %127 = OpCompositeExtract.v2bf16.bf16 %126, 0
+  %128 = OpCompositeExtract.v4bf16.bf16 %108, 0
+  %129 = OpCompositeExtract.v4bf16.bf16 %108, 1
+  %130 = OpCompositeExtract.v4bf16.bf16 %108, 2
+  %131 = OpCompositeExtract.v4bf16.bf16 %108, 3
+  %132 = OpConstant.i32 5 : reg<spirv.id : index>
+  %133 = OpIMul %lane, %132 : reg<spirv.id : index>
+  %134 = OpPtrAccessChain.storage_buffer.bf16.address_index %output, %133
+  OpStore.storage_buffer.bf16 %134, %128
+  %137 = OpConstant.i32 1 : reg<spirv.id : index>
+  %138 = OpIAdd %133, %137 : reg<spirv.id : index>
+  %139 = OpPtrAccessChain.storage_buffer.bf16.address_index %output, %138
+  OpStore.storage_buffer.bf16 %139, %129
+  %142 = OpConstant.i32 2 : reg<spirv.id : index>
+  %143 = OpIAdd %133, %142 : reg<spirv.id : index>
+  %144 = OpPtrAccessChain.storage_buffer.bf16.address_index %output, %143
+  OpStore.storage_buffer.bf16 %144, %130
+  %147 = OpConstant.i32 3 : reg<spirv.id : index>
+  %148 = OpIAdd %133, %147 : reg<spirv.id : index>
+  %149 = OpPtrAccessChain.storage_buffer.bf16.address_index %output, %148
+  OpStore.storage_buffer.bf16 %149, %131
+  %152 = OpConstant.i32 4 : reg<spirv.id : index>
+  %153 = OpIAdd %133, %152 : reg<spirv.id : index>
+  %154 = OpPtrAccessChain.storage_buffer.bf16.address_index %output, %153
+  OpStore.storage_buffer.bf16 %154, %127
+  %155 = OpConstant.i32 0
+  %valid_integer = OpSelect %valid, %distance, %155
+  %157 = OpPtrAccessChain.storage_buffer.i32.address_index %validity, %lane
+  OpStore.storage_buffer.i32 %157, %valid_integer
   return
 }

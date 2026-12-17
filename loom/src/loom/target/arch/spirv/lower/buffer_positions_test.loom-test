@@ -51,11 +51,10 @@ low.kernel.def target<spirv.logical.core> abi_layout({signature = (buffer, i32, 
   %47 = OpConstant.i32 0
   %equal_word = OpSelect %equal, %46, %47
   %different_word = OpSelect %different, %46, %47
-  %50 = OpConstant.offset64 0
-  %51 = OpPtrAccessChain.storage_buffer.i32.byte_offset %output, %50
+  %51 = OpPtrAccessChain.storage_buffer.i32.address_index %output, %34
   OpStore.storage_buffer.i32 %51, %equal_word
-  %52 = OpConstant.offset64 4
-  %53 = OpPtrAccessChain.storage_buffer.i32.byte_offset %output, %52
+  %52 = OpConstant.i32 1 : reg<spirv.id : index>
+  %53 = OpPtrAccessChain.storage_buffer.i32.address_index %output, %52
   OpStore.storage_buffer.i32 %53, %different_word
   return
 }
@@ -84,8 +83,8 @@ low.func.def target<spirv.logical.core> abi(hal_kernel) @physical_positions(%pos
   %21 = OpConstant.i32 1
   %22 = OpConstant.i32 0
   %word = OpSelect %same, %21, %22
-  %24 = OpConstant.offset64 0
-  %25 = OpPtrAccessChain.storage_buffer.i32.byte_offset %output, %24
+  %24 = OpConstant.i32 0 : reg<spirv.id : index>
+  %25 = OpPtrAccessChain.storage_buffer.i32.address_index %output, %24
   OpStore.storage_buffer.i32 %25, %word
   return
 }

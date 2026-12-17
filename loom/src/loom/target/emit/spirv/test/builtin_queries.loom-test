@@ -37,7 +37,6 @@ kernel.def @execution_queries(%groups_x: index, %groups_y: index, %groups_z: ind
 // ----
                OpCapability Shader
                OpCapability PhysicalStorageBufferAddresses
-               OpCapability Int64
                OpCapability GroupNonUniform
                OpExtension "SPV_KHR_physical_storage_buffer"
                OpMemoryModel PhysicalStorageBuffer64 GLSL450
@@ -71,10 +70,10 @@ kernel.def @execution_queries(%groups_x: index, %groups_y: index, %groups_z: ind
                OpModuleProcessed "iree.vulkan.bda.v1[execution_queries].constant_length=0"
                OpModuleProcessed "iree.vulkan.bda.v1[execution_queries].bindings=1"
                OpModuleProcessed "iree.vulkan.bda.parameters.v1[execution_queries]=b0"
-               OpDecorate %_runtimearr_ulong ArrayStride 8
-               OpDecorate %_struct_11 Block
-               OpMemberDecorate %_struct_11 0 Offset 0
-               OpMemberDecorate %_struct_11 0 NonWritable
+               OpDecorate %_runtimearr_v2int ArrayStride 8
+               OpDecorate %_struct_12 Block
+               OpMemberDecorate %_struct_12 0 Offset 0
+               OpMemberDecorate %_struct_12 0 NonWritable
                OpDecorate %num_workgroups BuiltIn NumWorkgroups
                OpDecorate %subgroup_id BuiltIn SubgroupId
                OpDecorate %num_subgroups BuiltIn NumSubgroups
@@ -82,26 +81,26 @@ kernel.def @execution_queries(%groups_x: index, %groups_y: index, %groups_z: ind
                OpDecorate %subgroup_local_invocation_id BuiltIn SubgroupLocalInvocationId
                OpDecorate %local_invocation_id BuiltIn LocalInvocationId
                OpDecorate %_ptr_PhysicalStorageBuffer_int ArrayStride 4
-               OpDecorate %_struct_90 Block
-               OpMemberDecorate %_struct_90 0 Offset 0
-               OpMemberDecorate %_struct_90 1 Offset 8
-               OpMemberDecorate %_struct_90 2 Offset 16
-               OpMemberDecorate %_struct_90 3 Offset 20
-               OpMemberDecorate %_struct_90 4 Offset 24
-               OpMemberDecorate %_struct_90 5 Offset 28
+               OpDecorate %_struct_89 Block
+               OpMemberDecorate %_struct_89 0 Offset 0
+               OpMemberDecorate %_struct_89 1 Offset 8
+               OpMemberDecorate %_struct_89 2 Offset 16
+               OpMemberDecorate %_struct_89 3 Offset 20
+               OpMemberDecorate %_struct_89 4 Offset 24
+               OpMemberDecorate %_struct_89 5 Offset 28
        %void = OpTypeVoid
           %4 = OpTypeFunction %void
-      %ulong = OpTypeInt 64 0
-       %uint = OpTypeInt 32 0
-%_ptr_PushConstant_ulong = OpTypePointer PushConstant %ulong
-%_ptr_PushConstant_uint = OpTypePointer PushConstant %uint
-%_runtimearr_ulong = OpTypeRuntimeArray %ulong
- %_struct_11 = OpTypeStruct %_runtimearr_ulong
-%_ptr_PhysicalStorageBuffer__struct_11 = OpTypePointer PhysicalStorageBuffer %_struct_11
         %int = OpTypeInt 32 1
+      %v2int = OpTypeVector %int 2
+       %uint = OpTypeInt 32 0
+%_ptr_PushConstant_v2int = OpTypePointer PushConstant %v2int
+%_ptr_PushConstant_uint = OpTypePointer PushConstant %uint
+%_runtimearr_v2int = OpTypeRuntimeArray %v2int
+ %_struct_12 = OpTypeStruct %_runtimearr_v2int
+%_ptr_PhysicalStorageBuffer__struct_12 = OpTypePointer PhysicalStorageBuffer %_struct_12
       %int_0 = OpConstant %int 0
       %int_2 = OpConstant %int 2
-%_ptr_PhysicalStorageBuffer_ulong = OpTypePointer PhysicalStorageBuffer %ulong
+%_ptr_PhysicalStorageBuffer_v2int = OpTypePointer PhysicalStorageBuffer %v2int
      %v3uint = OpTypeVector %uint 3
 %_ptr_Input_v3uint = OpTypePointer Input %v3uint
 %num_workgroups = OpVariable %_ptr_Input_v3uint Input
@@ -111,26 +110,26 @@ kernel.def @execution_queries(%groups_x: index, %groups_y: index, %groups_z: ind
 %subgroup_size = OpVariable %_ptr_Input_uint Input
 %subgroup_local_invocation_id = OpVariable %_ptr_Input_uint Input
 %local_invocation_id = OpVariable %_ptr_Input_v3uint Input
-   %ulong_28 = OpConstant %ulong 28
+      %int_7 = OpConstant %int 7
 %_ptr_PhysicalStorageBuffer_int = OpTypePointer PhysicalStorageBuffer %int
-    %ulong_4 = OpConstant %ulong 4
-    %ulong_8 = OpConstant %ulong 8
-   %ulong_12 = OpConstant %ulong 12
-   %ulong_16 = OpConstant %ulong 16
-   %ulong_20 = OpConstant %ulong 20
-   %ulong_24 = OpConstant %ulong 24
- %_struct_90 = OpTypeStruct %ulong %ulong %uint %uint %uint %uint
-%_ptr_PushConstant__struct_90 = OpTypePointer PushConstant %_struct_90
-          %2 = OpVariable %_ptr_PushConstant__struct_90 PushConstant
+      %int_1 = OpConstant %int 1
+    %int_2_0 = OpConstant %int 2
+      %int_3 = OpConstant %int 3
+      %int_4 = OpConstant %int 4
+      %int_5 = OpConstant %int 5
+      %int_6 = OpConstant %int 6
+ %_struct_89 = OpTypeStruct %v2int %v2int %uint %uint %uint %uint
+%_ptr_PushConstant__struct_89 = OpTypePointer PushConstant %_struct_89
+          %2 = OpVariable %_ptr_PushConstant__struct_89 PushConstant
 %execution_queries = OpFunction %void None %4
           %5 = OpLabel
-         %16 = OpAccessChain %_ptr_PushConstant_ulong %2 %int_0
-         %17 = OpLoad %ulong %16 Aligned 8
-         %18 = OpConvertUToPtr %_ptr_PhysicalStorageBuffer__struct_11 %17
+         %16 = OpAccessChain %_ptr_PushConstant_v2int %2 %int_0
+         %17 = OpLoad %v2int %16 Aligned 8
+         %18 = OpBitcast %_ptr_PhysicalStorageBuffer__struct_12 %17
          %19 = OpAccessChain %_ptr_PushConstant_uint %2 %int_2
          %20 = OpLoad %uint %19 Aligned 4
-         %22 = OpAccessChain %_ptr_PhysicalStorageBuffer_ulong %18 %int_0 %20
-    %aligned = OpLoad %ulong %22 Aligned 8
+         %22 = OpAccessChain %_ptr_PhysicalStorageBuffer_v2int %18 %int_0 %20
+    %aligned = OpLoad %v2int %22 Aligned 8
          %27 = OpLoad %v3uint %num_workgroups
          %28 = OpCompositeExtract %uint %27 0
    %groups_x = OpBitcast %int %28
@@ -158,34 +157,33 @@ kernel.def @execution_queries(%groups_x: index, %groups_y: index, %groups_z: ind
 %subgroup_count_word = OpCopyObject %int %subgroup_count
  %width_word = OpCopyObject %int %width
   %lane_word = OpCopyObject %int %lane
-         %60 = OpSConvert %ulong %thread
-         %62 = OpIMul %ulong %60 %ulong_28
-         %63 = OpIAdd %ulong %aligned %62
-         %65 = OpConvertUToPtr %_ptr_PhysicalStorageBuffer_int %63
-               OpStore %65 %groups_x_word Aligned 4
-         %67 = OpIAdd %ulong %62 %ulong_4
-         %68 = OpIAdd %ulong %aligned %67
-         %69 = OpConvertUToPtr %_ptr_PhysicalStorageBuffer_int %68
-               OpStore %69 %groups_y_word Aligned 4
-         %71 = OpIAdd %ulong %62 %ulong_8
-         %72 = OpIAdd %ulong %aligned %71
-         %73 = OpConvertUToPtr %_ptr_PhysicalStorageBuffer_int %72
-               OpStore %73 %groups_z_word Aligned 4
-         %75 = OpIAdd %ulong %62 %ulong_12
-         %76 = OpIAdd %ulong %aligned %75
-         %77 = OpConvertUToPtr %_ptr_PhysicalStorageBuffer_int %76
-               OpStore %77 %subgroup_word Aligned 4
-         %79 = OpIAdd %ulong %62 %ulong_16
-         %80 = OpIAdd %ulong %aligned %79
-         %81 = OpConvertUToPtr %_ptr_PhysicalStorageBuffer_int %80
-               OpStore %81 %subgroup_count_word Aligned 4
-         %83 = OpIAdd %ulong %62 %ulong_20
-         %84 = OpIAdd %ulong %aligned %83
-         %85 = OpConvertUToPtr %_ptr_PhysicalStorageBuffer_int %84
-               OpStore %85 %width_word Aligned 4
-         %87 = OpIAdd %ulong %62 %ulong_24
-         %88 = OpIAdd %ulong %aligned %87
-         %89 = OpConvertUToPtr %_ptr_PhysicalStorageBuffer_int %88
-               OpStore %89 %lane_word Aligned 4
+         %61 = OpIMul %int %thread %int_7
+         %64 = OpBitcast %_ptr_PhysicalStorageBuffer_int %aligned
+         %63 = OpPtrAccessChain %_ptr_PhysicalStorageBuffer_int %64 %61
+               OpStore %63 %groups_x_word Aligned 4
+         %66 = OpIAdd %int %61 %int_1
+         %68 = OpBitcast %_ptr_PhysicalStorageBuffer_int %aligned
+         %67 = OpPtrAccessChain %_ptr_PhysicalStorageBuffer_int %68 %66
+               OpStore %67 %groups_y_word Aligned 4
+         %70 = OpIAdd %int %61 %int_2_0
+         %72 = OpBitcast %_ptr_PhysicalStorageBuffer_int %aligned
+         %71 = OpPtrAccessChain %_ptr_PhysicalStorageBuffer_int %72 %70
+               OpStore %71 %groups_z_word Aligned 4
+         %74 = OpIAdd %int %61 %int_3
+         %76 = OpBitcast %_ptr_PhysicalStorageBuffer_int %aligned
+         %75 = OpPtrAccessChain %_ptr_PhysicalStorageBuffer_int %76 %74
+               OpStore %75 %subgroup_word Aligned 4
+         %78 = OpIAdd %int %61 %int_4
+         %80 = OpBitcast %_ptr_PhysicalStorageBuffer_int %aligned
+         %79 = OpPtrAccessChain %_ptr_PhysicalStorageBuffer_int %80 %78
+               OpStore %79 %subgroup_count_word Aligned 4
+         %82 = OpIAdd %int %61 %int_5
+         %84 = OpBitcast %_ptr_PhysicalStorageBuffer_int %aligned
+         %83 = OpPtrAccessChain %_ptr_PhysicalStorageBuffer_int %84 %82
+               OpStore %83 %width_word Aligned 4
+         %86 = OpIAdd %int %61 %int_6
+         %88 = OpBitcast %_ptr_PhysicalStorageBuffer_int %aligned
+         %87 = OpPtrAccessChain %_ptr_PhysicalStorageBuffer_int %88 %86
+               OpStore %87 %lane_word Aligned 4
                OpReturn
                OpFunctionEnd

@@ -46,13 +46,10 @@ iree_status_t loom_storage_interference_analyze_function(
     loom_storage_access_scope_t* access_scope, iree_arena_allocator_t* arena,
     loom_storage_interference_t** out_analysis);
 
-// Returns true when |root_value_id| may have a memory footprint.
-//
-// Complete roots with no recorded accesses return false. Missing roots,
-// incomplete provenance, and unknown memory effects conservatively return
-// true. Storage layout consumers use this to omit provably unused allocations
-// without repeating source traversal or demand analysis.
-bool loom_storage_interference_root_may_be_accessed(
+// Returns true when layout must assign a position to |root_value_id|.
+// A complete root can be omitted if no use accesses its bytes or observes
+// its position. An observation alone carries no synchronization requirement.
+bool loom_storage_interference_root_requires_storage(
     const loom_storage_interference_t* analysis, loom_value_id_t root_value_id);
 
 // Returns true when one static storage instance can represent every execution
@@ -80,8 +77,8 @@ bool loom_storage_interference_prove_private_nonoverlap(
     const loom_storage_interference_t* analysis,
     loom_value_id_t lhs_root_value_id, loom_value_id_t rhs_root_value_id);
 
-// Proves that two workgroup buffer.alloca roots never require their bytes at
-// the same time. The proof accepts workgroup-uniform mutually exclusive
+// Proves that two workgroup buffer.alloca roots may share a position without
+// aliasing observable addresses. The proof accepts workgroup-uniform exclusive
 // control or a verified workgroup acq_rel barrier separating all synchronous
 // and asynchronous access completions. Repeated phases additionally require
 // fresh single-live-instance allocations with ordered alias lifetimes and a

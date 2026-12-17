@@ -52,7 +52,7 @@ _DISP32_MAX = (2**31) - 1
 # Host-visible roots use the same pointer and addressing forms as global
 # roots. Constant sources can also participate in fused memory operands.
 _WRITABLE_MEMORY_SPACES = ("unknown", "generic", "global", "host", "private")
-_READABLE_MEMORY_SPACES = (*_WRITABLE_MEMORY_SPACES, "constant")
+READABLE_MEMORY_SPACES = (*_WRITABLE_MEMORY_SPACES, "constant")
 
 # Source element formats sharing one physical full-register transfer. Grouping
 # equal-width scalar types in one type pattern keeps the generated rule table
@@ -165,7 +165,7 @@ def _source_memory_constraint(
     return SourceMemoryConstraint(
         operation=operation,
         root_kind=SourceMemoryRootKind.ANY,
-        memory_spaces=_READABLE_MEMORY_SPACES
+        memory_spaces=READABLE_MEMORY_SPACES
         if operation is SourceMemoryOperation.LOAD
         else _WRITABLE_MEMORY_SPACES,
         element_byte_count=element_byte_count,
@@ -461,7 +461,7 @@ def _full_width_memory_rules(
         source_memory = SourceMemoryConstraint(
             operation=operation,
             root_kind=SourceMemoryRootKind.ANY,
-            memory_spaces=_READABLE_MEMORY_SPACES
+            memory_spaces=READABLE_MEMORY_SPACES
             if operation is SourceMemoryOperation.LOAD
             else _WRITABLE_MEMORY_SPACES,
             element_byte_count=element_byte_count,
@@ -569,7 +569,7 @@ def _view_carrier_constraint(
     return SourceMemoryConstraint(
         operation=SourceMemoryOperation.VIEW_CARRIER,
         root_kind=SourceMemoryRootKind.ANY,
-        memory_spaces=_READABLE_MEMORY_SPACES,
+        memory_spaces=READABLE_MEMORY_SPACES,
         element_byte_count=element_byte_count,
         vector_lane_count=1,
         vector_lane_byte_stride=element_byte_count,

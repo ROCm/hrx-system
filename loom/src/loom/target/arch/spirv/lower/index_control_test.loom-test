@@ -151,11 +151,11 @@ low.kernel.def target<spirv.logical.core>(@target) abi_layout({signature = (i1, 
   } else {
     low.scf.yield %wide, %wide : reg<spirv.id : i64>, reg<spirv.id : i64>
   }
-  %26 = OpConstant.offset64 0
-  %27 = OpPtrAccessChain.storage_buffer.i64.byte_offset %output, %26
+  %26 = OpConstant.i32 0 : reg<spirv.id : index>
+  %27 = OpPtrAccessChain.storage_buffer.i64.address_index %output, %26
   OpStore.storage_buffer.i64 %27, %count_output
-  %28 = OpConstant.offset64 8
-  %29 = OpPtrAccessChain.storage_buffer.i64.byte_offset %output, %28
+  %28 = OpConstant.i32 1 : reg<spirv.id : index>
+  %29 = OpPtrAccessChain.storage_buffer.i64.address_index %output, %28
   OpStore.storage_buffer.i64 %29, %group_output
   return
 }

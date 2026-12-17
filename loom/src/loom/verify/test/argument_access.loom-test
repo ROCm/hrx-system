@@ -147,3 +147,26 @@ func.def @counted_read(%input: view<1xi32> {access = read}) -> (i32) {
   global.store %value, @counter : i32
   func.return %value : i32
 }
+
+// ====
+
+// Comparing positions does not publish either address or read stored bytes.
+func.def @observe_position(%source: buffer {access = write}, %other: buffer) -> (i1) {
+  %origin = index.constant 0 : offset
+  %equal = buffer.compare.address eq, %source[%origin], %other[%origin]
+  func.return %equal : i1
+}
+
+// ====
+
+// Exporting even a pair of words exposes the whole handle to unrestricted use.
+func.def @native_address(%input: buffer) -> (vector<2xi32>) {
+  %address = buffer.to_address %input : vector<2xi32>
+  func.return %address : vector<2xi32>
+}
+
+// ERROR@+1: STRUCTURE/070 {argument_index="0", access="read"}
+func.def @escape_as_words(%input: buffer {access = read}) -> (vector<2xi32>) {
+  %address = func.call @native_address(%input) : (buffer) -> (vector<2xi32>)
+  func.return %address : vector<2xi32>
+}

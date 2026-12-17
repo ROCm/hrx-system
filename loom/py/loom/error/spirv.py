@@ -374,10 +374,11 @@ ERR_SPIRV_028 = ErrorDef(
     summary="SPIR-V source-memory address cannot be represented.",
     message=(
         "SPIR-V target '{target_key}' export '{export_name}' config "
-        "'{config_key}' rejected '{op_name}' in '@{function_name}': index "
-        "inputs must be proven in [{required_range_lo}, {required_range_hi}] "
-        "and integer terms must have supported numeric carrier conversions; constraint "
-        "'{constraint_key}' is not satisfied"
+        "'{config_key}' cannot address '{op_name}' in '@{function_name}'. "
+        "Without Int64, the complete byte displacement must fit in "
+        "[{required_range_lo}, {required_range_hi}] and be divisible by "
+        "the pointer stride. Each term needs a supported numeric carrier "
+        "('{constraint_key}')"
     ),
     params=(
         *_TARGET_CONTEXT_PARAMS,
@@ -386,8 +387,8 @@ ERR_SPIRV_028 = ErrorDef(
         ErrorParam("constraint_key", ParamKind.STRING),
     ),
     fix_hint=(
-        "Establish bounds on target index inputs and enable the integer "
-        "capabilities required by the address terms"
+        "Prove the scaled byte range and pointer stride or enable Int64 "
+        "for full-width byte offsets"
     ),
 )
 

@@ -413,14 +413,6 @@ static const loom_amdgpu_memory_access_rejection_key_t
             .rejection_bit = LOOM_AMDGPU_MEMORY_ACCESS_REJECTION_MEMORY_SPACE,
             .constraint_key = IREE_SVL("memory_access.memory_space"),
         },
-        {
-            .rejection_bit = LOOM_AMDGPU_MEMORY_ACCESS_REJECTION_WORKGROUP_ROOT,
-            .constraint_key = IREE_SVL("memory_access.workgroup_root"),
-        },
-        {
-            .rejection_bit = LOOM_AMDGPU_MEMORY_ACCESS_REJECTION_PRIVATE_ROOT,
-            .constraint_key = IREE_SVL("memory_access.private_root"),
-        },
 };
 
 static iree_string_view_t loom_amdgpu_memory_access_descriptor_key(

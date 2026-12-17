@@ -113,6 +113,62 @@ An opaque buffer argument can point into an allocation. The caller must then
 provide the accessible bytes on either side of that address. Two handles
 related by `buffer.assume.same_root` may have different byte origins.
 
+## Borrow storage at a native address
+
+Some device protocols carry addresses as data. The
+[Vulkan timestamp kernel](https://github.com/ROCm/hrx-system/blob/main/runtime/src/iree/hal/driver/vulkan/device/timestamp_resolve.loom)
+loads a destination address for each tick. Each address can point inside a
+different allocation. The protocol guarantees eight writable, eight-byte-aligned
+bytes there.
+
+```loom
+%tick_bytes = index.constant 8 : offset
+%origin = index.constant 0 : offset
+%target_buffer = buffer.from_address<global> %destination, %tick_bytes : vector<2xi32> -> buffer
+%target = buffer.assume.alignment %target_buffer {minimum_alignment = 8} : buffer
+%output = buffer.view %target[%origin] : buffer -> view<2xi32>
+vector.store %tick, %output[0] : vector<2xi32>, view<2xi32>
+```
+
+[`buffer.from_address`](../reference/dialects/buffer/ops/from_address.md)
+makes the supplied address byte zero of a borrowed window. The caller keeps
+the range resident and accessible until the last access completes, including
+asynchronous work. The range must fit in the address space without wrapping.
+Construction allocates nothing, transfers no ownership, and adds no
+synchronization. The window can alias other storage. Its initial alignment is
+one byte.
+
+[`buffer.to_address`](../reference/dialects/buffer/ops/to_address.md) exposes the
+address of byte zero in the same representation. For example,
+`%words = buffer.to_address %target : vector<2xi32>` recovers `%destination`.
+Exposing the bits lets other code access the storage, so access-restricted
+arguments cannot publish their address. Both operations require live storage.
+A zero-length window is live and empty. Use `buffer.null` for absence.
+
+| Target storage | Address representation |
+| --- | --- |
+| AMDGPU flat address | `i64` or `vector<2xi32>` |
+| AMDGPU workgroup (LDS) or private (scratch) segment | `i32` offset in the current segment |
+| Vulkan physical storage buffer | `vector<2xi32>`, or `i64` with `shaderInt64` |
+| x86-64 | `i64`, or `vector<2xi32>` with AVX2 |
+| WebAssembly memory32 | `i32` byte offset in linear memory |
+
+Word pairs always carry the low word first. A segment offset of zero can
+name live storage. Vulkan logical workgroup and private pointers, managed VM
+references, and XDNA DMA bindings have no native address in this interface.
+
+[`buffer.length`](../reference/dialects/buffer/ops/length.md) returns the
+window's supplied length. Two windows at the same address can have different
+lengths. `scf.select` preserves the length of the chosen window. Carry the
+length explicitly through a loop or a separate native call when the consumer
+needs it and the target ABI passes only an address.
+
+Accesses must stay within the window on each execution. A compile-time
+maximum alone cannot guarantee this for a runtime length. AMDGPU access
+sanitization checks the live allocation and requires proof that the accessed
+bytes fit within the window. For example, a load of byte zero requires a
+minimum length of one, even when the surrounding allocation is live.
+
 ## Cross the byte boundary once
 
 Use [`index.scale`](../reference/dialects/index/ops/scale.md) when a logical

@@ -1456,8 +1456,8 @@ static iree_status_t loom_vector_memory_footprint_check_access(
   }
   if (has_root_bounds && !state->current_access_failed) {
     IREE_RETURN_IF_ERROR(loom_memory_root_bounds_verify(
-        &root, footprint, elements, state->options->emitter,
-        &state->current_access_failed));
+        &state->expression_context, &root, footprint, elements,
+        state->options->emitter, &state->current_access_failed));
     state->result->error_count += state->current_access_failed;
   }
   return iree_ok_status();
@@ -1481,6 +1481,21 @@ static bool loom_vector_memory_footprint_describe_op(
     return false;
   }
   const loom_type_t view_type = loom_module_value_type(state->module, view);
+  if (loom_type_is_buffer(view_type)) {
+    // A physical byte access has no logical axes. Its byte offset is
+    // already in the handle's coordinate system.
+    *out_access = (loom_vector_memory_footprint_t){
+        .access = memory_access,
+        .view = view,
+        .mask = LOOM_VALUE_ID_INVALID,
+        .offsets = LOOM_VALUE_ID_INVALID,
+        .view_type = view_type,
+        .axis_scale.vector_axis = UINT8_MAX,
+        .vector_access = {.layout_kind = LOOM_VECTOR_MEMORY_LAYOUT_DENSE,
+                          .static_element_byte_count = 1},
+    };
+    return true;
+  }
   if (!loom_type_is_view(view_type) ||
       !loom_vector_memory_footprint_access_is_scalar_element(
           state, op, memory_access, view_type)) {

@@ -1,0 +1,96 @@
+// RUN: emit spirv-dis input=source-low validate
+// REQUIRES: spirv-dis, spirv-val
+
+spirv.target<vulkan1_3> @physical {abi = hal_kernel, contract_feature_bits = 6}
+
+// Both levels of the HAL binding table and the transferred payload use
+// two words. Each complete byte displacement fits in a signed index.
+kernel.def target(@physical) @copy_pairs() {
+  %unit = index.constant 1 : index
+  %width = index.constant 64 : index
+  kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%width, %unit, %unit) : index
+} launch(%input: buffer, %output: buffer) {
+  %item = kernel.workitem.id<x> : index
+  %origin = index.constant 0 : offset
+  %source = buffer.view %input[%origin] : buffer -> view<64x2xi32>
+  %target = buffer.view %output[%origin] : buffer -> view<64x2xi32>
+  %pair = vector.load %source[%item, 0] : view<64x2xi32> -> vector<2xi32>
+  vector.store %pair, %target[%item, 0] : vector<2xi32>, view<64x2xi32>
+  kernel.return
+}
+
+// ----
+               OpCapability Shader
+               OpCapability PhysicalStorageBufferAddresses
+               OpExtension "SPV_KHR_physical_storage_buffer"
+               OpMemoryModel PhysicalStorageBuffer64 GLSL450
+               OpEntryPoint GLCompute %copy_pairs "copy_pairs" %local_invocation_id
+               OpExecutionMode %copy_pairs LocalSize 64 1 1
+               OpName %copy_pairs "copy_pairs"
+               OpName %input "input"
+               OpName %output "output"
+               OpName %local_invocation_id "local_invocation_id"
+               OpName %item "item"
+               OpName %pair "pair"
+               OpModuleProcessed "iree.vulkan.bda.v1[copy_pairs].root=0,32"
+               OpModuleProcessed "iree.vulkan.bda.v1[copy_pairs].constant_offset=32"
+               OpModuleProcessed "iree.vulkan.bda.v1[copy_pairs].constant_length=0"
+               OpModuleProcessed "iree.vulkan.bda.v1[copy_pairs].bindings=2"
+               OpModuleProcessed "iree.vulkan.bda.parameters.v1[copy_pairs]=b0;b1"
+               OpDecorate %_runtimearr_v2int ArrayStride 8
+               OpDecorate %_struct_12 Block
+               OpMemberDecorate %_struct_12 0 Offset 0
+               OpMemberDecorate %_struct_12 0 NonWritable
+               OpDecorate %local_invocation_id BuiltIn LocalInvocationId
+               OpDecorate %_ptr_PhysicalStorageBuffer_v2int_0 ArrayStride 8
+               OpDecorate %_struct_40 Block
+               OpMemberDecorate %_struct_40 0 Offset 0
+               OpMemberDecorate %_struct_40 1 Offset 8
+               OpMemberDecorate %_struct_40 2 Offset 16
+               OpMemberDecorate %_struct_40 3 Offset 20
+               OpMemberDecorate %_struct_40 4 Offset 24
+               OpMemberDecorate %_struct_40 5 Offset 28
+       %void = OpTypeVoid
+          %4 = OpTypeFunction %void
+        %int = OpTypeInt 32 1
+      %v2int = OpTypeVector %int 2
+       %uint = OpTypeInt 32 0
+%_ptr_PushConstant_v2int = OpTypePointer PushConstant %v2int
+%_ptr_PushConstant_uint = OpTypePointer PushConstant %uint
+%_runtimearr_v2int = OpTypeRuntimeArray %v2int
+ %_struct_12 = OpTypeStruct %_runtimearr_v2int
+%_ptr_PhysicalStorageBuffer__struct_12 = OpTypePointer PhysicalStorageBuffer %_struct_12
+      %int_0 = OpConstant %int 0
+      %int_2 = OpConstant %int 2
+%_ptr_PhysicalStorageBuffer_v2int = OpTypePointer PhysicalStorageBuffer %v2int
+     %uint_1 = OpConstant %uint 1
+     %v3uint = OpTypeVector %uint 3
+%_ptr_Input_v3uint = OpTypePointer Input %v3uint
+%local_invocation_id = OpVariable %_ptr_Input_v3uint Input
+%_ptr_PhysicalStorageBuffer_v2int_0 = OpTypePointer PhysicalStorageBuffer %v2int
+ %_struct_40 = OpTypeStruct %v2int %v2int %uint %uint %uint %uint
+%_ptr_PushConstant__struct_40 = OpTypePointer PushConstant %_struct_40
+          %2 = OpVariable %_ptr_PushConstant__struct_40 PushConstant
+ %copy_pairs = OpFunction %void None %4
+          %5 = OpLabel
+         %16 = OpAccessChain %_ptr_PushConstant_v2int %2 %int_0
+         %17 = OpLoad %v2int %16 Aligned 8
+         %18 = OpBitcast %_ptr_PhysicalStorageBuffer__struct_12 %17
+         %19 = OpAccessChain %_ptr_PushConstant_uint %2 %int_2
+         %20 = OpLoad %uint %19 Aligned 4
+         %22 = OpAccessChain %_ptr_PhysicalStorageBuffer_v2int %18 %int_0 %20
+      %input = OpLoad %v2int %22 Aligned 8
+         %25 = OpIAdd %uint %20 %uint_1
+         %26 = OpAccessChain %_ptr_PhysicalStorageBuffer_v2int %18 %int_0 %25
+     %output = OpLoad %v2int %26 Aligned 8
+         %31 = OpLoad %v3uint %local_invocation_id
+         %32 = OpCompositeExtract %uint %31 0
+       %item = OpBitcast %int %32
+         %36 = OpBitcast %_ptr_PhysicalStorageBuffer_v2int_0 %input
+         %35 = OpPtrAccessChain %_ptr_PhysicalStorageBuffer_v2int_0 %36 %item
+       %pair = OpLoad %v2int %35 Aligned 4
+         %39 = OpBitcast %_ptr_PhysicalStorageBuffer_v2int_0 %output
+         %38 = OpPtrAccessChain %_ptr_PhysicalStorageBuffer_v2int_0 %39 %item
+               OpStore %38 %pair Aligned 4
+               OpReturn
+               OpFunctionEnd

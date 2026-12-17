@@ -53,11 +53,8 @@ low.kernel.def target<spirv.logical.core> abi_layout({signature = (buffer) -> ()
   %45 = OpUConvert.u32.u64 %44
   %extended = OpBitcast.u64.i64 %45
   %result = OpBitwiseXor.i64 %extended, %active_wide
-  %48 = OpSConvert.i32.offset64 %lane
-  %49 = OpConstant.offset64 8
-  %50 = OpIMul.offset64 %48, %49
-  %51 = OpPtrAccessChain.storage_buffer.i64.byte_offset %output, %50
-  OpStore.storage_buffer.i64 %51, %result
+  %48 = OpPtrAccessChain.storage_buffer.i64.address_index %output, %lane
+  OpStore.storage_buffer.i64 %48, %result
   return
 }
 

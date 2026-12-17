@@ -402,6 +402,33 @@ local: accessed=no single_instance=yes
 
 // ====
 
+// Each comparison requires two distinct positions. No lane reads or writes
+// either allocation, so the next iteration needs no workgroup barrier.
+func.def @different(%lhs: buffer, %rhs: buffer) -> (i1) {
+  %origin = index.constant 0 : offset
+  %result = buffer.compare.address ne, %lhs[%origin], %rhs[%origin]
+  func.return %result : i1
+}
+
+func.def @test(%limit: index) {
+  %bytes = index.constant 4 : offset
+  %begin = index.constant 0 : index
+  %step = index.constant 1 : index
+  scf.for %index = [%begin to %limit step %step] {
+    %first = buffer.alloca<workgroup> align(4) %bytes : buffer
+    %second = buffer.alloca<workgroup> align(4) %bytes : buffer
+    %different = func.call @different(%first, %second) : (buffer, buffer) -> (i1)
+  }
+  func.return
+}
+
+// ----
+first: accessed=yes single_instance=yes
+second: accessed=yes single_instance=yes
+first / second: workgroup_nonoverlap=unproven
+
+// ====
+
 // Unknown local effects keep formal references conservative. Their uncertainty
 // crosses the argument boundary without contaminating unexposed caller storage.
 func.def @unknown_use(%input: buffer, %value: i32) {

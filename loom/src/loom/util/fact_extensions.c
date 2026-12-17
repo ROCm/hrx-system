@@ -140,7 +140,8 @@ static uint32_t loom_value_fact_hash_buffer_reference(
   hash = loom_structural_hash_mix_u32(hash, reference.root_value_id);
   hash = loom_structural_hash_mix_u32(hash, reference.byte_origin_value_id);
   hash = loom_structural_hash_mix_u32(
-      hash, reference.has_root_symbol | (reference.has_byte_bounds << 1));
+      hash, reference.has_root_symbol | (reference.has_byte_bounds << 1) |
+                (reference.may_have_address_window << 2));
   if (reference.has_root_symbol) {
     hash = loom_structural_hash_mix_u32(
         hash, reference.root_symbol.module_id |
@@ -160,7 +161,8 @@ static uint32_t loom_value_fact_hash_view_reference(
   hash = loom_value_fact_hash_facts(reference.footprint_byte_length, hash);
   hash = loom_structural_hash_mix_u32(
       hash, reference.address_alignment_log2 |
-                (uint32_t)reference.root_minimum_alignment_log2 << 8);
+                (uint32_t)reference.root_minimum_alignment_log2 << 8 |
+                (uint32_t)reference.may_have_address_window << 16);
   hash =
       loom_structural_hash_mix_u64(hash, reference.static_element_byte_count);
   hash = loom_structural_hash_mix_u32(hash, (uint32_t)reference.memory_space);
@@ -192,6 +194,7 @@ static bool loom_value_fact_buffer_reference_equal(
          lhs.root_value_id == rhs.root_value_id &&
          lhs.byte_origin_value_id == rhs.byte_origin_value_id &&
          lhs.has_byte_bounds == rhs.has_byte_bounds &&
+         lhs.may_have_address_window == rhs.may_have_address_window &&
          lhs.has_root_symbol == rhs.has_root_symbol &&
          (!lhs.has_root_symbol ||
           (lhs.root_symbol.module_id == rhs.root_symbol.module_id &&
@@ -216,6 +219,7 @@ static bool loom_value_fact_view_reference_equal(
          lhs.root_value_id == rhs.root_value_id &&
          lhs.byte_origin_value_id == rhs.byte_origin_value_id &&
          lhs.buffer_value_id == rhs.buffer_value_id &&
+         lhs.may_have_address_window == rhs.may_have_address_window &&
          lhs.alias_scope_id == rhs.alias_scope_id &&
          lhs.restrict_access.domain_id == rhs.restrict_access.domain_id &&
          lhs.restrict_access.scope_id == rhs.restrict_access.scope_id &&
@@ -709,6 +713,7 @@ static bool loom_value_fact_table_buffer_reference_equal(
          lhs.root_value_id == rhs.root_value_id &&
          lhs.byte_origin_value_id == rhs.byte_origin_value_id &&
          lhs.has_byte_bounds == rhs.has_byte_bounds &&
+         lhs.may_have_address_window == rhs.may_have_address_window &&
          lhs.has_root_symbol == rhs.has_root_symbol &&
          (!lhs.has_root_symbol ||
           (lhs.root_symbol.module_id == rhs.root_symbol.module_id &&
@@ -737,6 +742,7 @@ static bool loom_value_fact_table_view_reference_equal(
          lhs.root_value_id == rhs.root_value_id &&
          lhs.byte_origin_value_id == rhs.byte_origin_value_id &&
          lhs.buffer_value_id == rhs.buffer_value_id &&
+         lhs.may_have_address_window == rhs.may_have_address_window &&
          lhs.alias_scope_id == rhs.alias_scope_id &&
          lhs.restrict_access.domain_id == rhs.restrict_access.domain_id &&
          lhs.restrict_access.scope_id == rhs.restrict_access.scope_id &&

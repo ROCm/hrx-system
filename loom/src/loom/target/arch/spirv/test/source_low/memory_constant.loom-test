@@ -25,36 +25,22 @@ func.def @constant_reads(%input: buffer, %output: buffer) {
 
 // ----
 low.func.def target<spirv.logical.core> abi(shader_entry_point) @constant_reads(%aligned: reg<spirv.ptr.storage_buffer>, %output_aligned: reg<spirv.ptr.storage_buffer>) asm {
-  %27 = OpConstant.offset64 12
-  %28 = OpPtrAccessChain.storage_buffer.i32.byte_offset %aligned, %27
-  %word = OpLoad.storage_buffer.i32 %28
-  %30 = OpConstant.offset64 0
-  %31 = OpPtrAccessChain.storage_buffer.f32.byte_offset %aligned, %30
-  %32 = OpLoad.storage_buffer.f32 %31 {alignment_log2 = 4}
-  %33 = OpConstant.offset64 4
-  %34 = OpPtrAccessChain.storage_buffer.f32.byte_offset %aligned, %33
-  %35 = OpLoad.storage_buffer.f32 %34
-  %36 = OpConstant.offset64 8
-  %37 = OpPtrAccessChain.storage_buffer.f32.byte_offset %aligned, %36
-  %38 = OpLoad.storage_buffer.f32 %37 {alignment_log2 = 3}
-  %40 = OpPtrAccessChain.storage_buffer.f32.byte_offset %aligned, %27
-  %41 = OpLoad.storage_buffer.f32 %40
-  %43 = OpPtrAccessChain.storage_buffer.bf16.byte_offset %aligned, %30
-  %half = OpLoad.storage_buffer.bf16 %43 {alignment_log2 = 4}
-  %45 = OpConstant.offset64 28
-  %46 = OpPtrAccessChain.storage_buffer.i32.byte_offset %output_aligned, %45
-  OpStore.storage_buffer.i32 %46, %word
-  %48 = OpPtrAccessChain.storage_buffer.f32.byte_offset %output_aligned, %30
-  OpStore.storage_buffer.f32 %48, %32 {alignment_log2 = 4}
-  %50 = OpPtrAccessChain.storage_buffer.f32.byte_offset %output_aligned, %33
-  OpStore.storage_buffer.f32 %50, %35
-  %52 = OpPtrAccessChain.storage_buffer.f32.byte_offset %output_aligned, %36
-  OpStore.storage_buffer.f32 %52, %38 {alignment_log2 = 3}
-  %54 = OpPtrAccessChain.storage_buffer.f32.byte_offset %output_aligned, %27
-  OpStore.storage_buffer.f32 %54, %41
-  %55 = OpConstant.offset64 22
-  %56 = OpPtrAccessChain.storage_buffer.bf16.byte_offset %output_aligned, %55
-  OpStore.storage_buffer.bf16 %56, %half
+  %18 = OpConstant.i32 3 : reg<spirv.id : index>
+  %19 = OpPtrAccessChain.storage_buffer.i32.address_index %aligned, %18
+  %word = OpLoad.storage_buffer.i32 %19
+  %21 = OpConstant.i32 0 : reg<spirv.id : index>
+  %22 = OpPtrAccessChain.storage_buffer.v4f32.address_index %aligned, %21
+  %values = OpLoad.storage_buffer.v4f32 %22 {alignment_log2 = 4} : reg<spirv.id : vector<4xf32>>
+  %25 = OpPtrAccessChain.storage_buffer.bf16.address_index %aligned, %21
+  %half = OpLoad.storage_buffer.bf16 %25 {alignment_log2 = 4}
+  %27 = OpConstant.i32 7 : reg<spirv.id : index>
+  %28 = OpPtrAccessChain.storage_buffer.i32.address_index %output_aligned, %27
+  OpStore.storage_buffer.i32 %28, %word
+  %30 = OpPtrAccessChain.storage_buffer.v4f32.address_index %output_aligned, %21
+  OpStore.storage_buffer.v4f32 %30, %values {alignment_log2 = 4}
+  %31 = OpConstant.i32 11 : reg<spirv.id : index>
+  %32 = OpPtrAccessChain.storage_buffer.bf16.address_index %output_aligned, %31
+  OpStore.storage_buffer.bf16 %32, %half
   return
 }
 
@@ -71,6 +57,7 @@ func.def @constant_i32_rejects_store(%output: buffer, %value: i32) {
 }
 
 // ====
+// RUN: emit source-low target=spirv:vulkan1.3+bda+device-atomics output=low control-flow=structured-low
 
 func.def @constant_i32_rejects_atomic(%output: buffer, %value: i32) -> (i32) {
   %base = index.constant 0 : offset
@@ -78,9 +65,8 @@ func.def @constant_i32_rejects_atomic(%output: buffer, %value: i32) -> (i32) {
   %readonly = buffer.assume.memory_space<constant> %output : buffer
   %aligned = buffer.assume.alignment %readonly {minimum_alignment = 4} : buffer
   %view = buffer.view %aligned[%base] : buffer -> view<1xi32>
-  // The storage atomic candidate excludes constant memory. Its workgroup
-  // alternative also cannot accept the storage-buffer address representation.
-  // ERROR@+1: TARGET/003 {op_name="view.atomic.cmpxchg", subject_role="field", subject_name="view", constraint_key="low_register_class.spirv.ptr.workgroup.array.i32"}
+  // Device atomics are available, but constant storage cannot be written.
+  // ERROR@+1: TARGET/003 {op_name="view.atomic.cmpxchg", subject_role="source-memory", subject_name="access", constraint_key="source_memory.memory_space"}
   %old = view.atomic.rmw<addi> %value, %view[%position] {ordering = relaxed, scope = device} : i32, view<1xi32> -> i32
   func.return %old : i32
 }

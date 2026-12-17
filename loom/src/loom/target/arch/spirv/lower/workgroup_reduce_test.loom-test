@@ -25,78 +25,73 @@ low.kernel.def target<spirv.logical.core> abi_layout({signature = (buffer, buffe
   %input = resource<hal_binding> {index = 0, source_type = hal.buffer} : reg<spirv.ptr.storage_buffer>
   %output = resource<hal_binding> {index = 1, source_type = hal.buffer} : reg<spirv.ptr.storage_buffer>
   %item = OpLoadBuiltin.local_invocation_id.x
-  %20 = OpSConvert.i32.offset64 %item
-  %21 = OpConstant.offset64 8
-  %22 = OpIMul.offset64 %20, %21
-  %23 = OpPtrAccessChain.storage_buffer.i64.byte_offset %input, %22
-  %value = OpLoad.storage_buffer.i64 %23
+  %20 = OpPtrAccessChain.storage_buffer.i64.address_index %input, %item
+  %value = OpLoad.storage_buffer.i64 %20
   %byte = OpSConvert.i64.i8 %value
-  %26 = OpConstant.i32 0
-  %27 = OpConstant.i32 1
-  %28 = OpLoadBuiltin.subgroup_id : reg<spirv.id : i32>
-  %29 = OpLoadBuiltin.num_subgroups : reg<spirv.id : i32>
-  %30 = OpGroupNonUniformIAdd.exclusive_scan.i32 %27
-  %31 = OpConstant.i8 -1
-  %32 = OpBitcast.i8.u8 %31 : reg<spirv.id : i8>
-  %33 = OpBitcast.i8.u8 %byte : reg<spirv.id : i8>
-  %34 = OpGroupNonUniformUMin.reduce.u8 %33 : reg<spirv.id : i8>
-  %35 = storage {byte_alignment = 1, byte_length = 68} : low.storage<workgroup>
-  %36 = storage_address %35 : low.storage<workgroup> -> reg<spirv.ptr.workgroup.array.u8>
-  %37 = OpConstant.i64 -1
-  %38 = OpBitcast.i64.u64 %37 : reg<spirv.id : i64>
-  %39 = OpBitcast.i64.u64 %value : reg<spirv.id : i64>
-  %40 = OpGroupNonUniformUMin.reduce.u64 %39 : reg<spirv.id : i64>
-  %41 = storage {byte_alignment = 8, byte_length = 544} : low.storage<workgroup>
-  %42 = storage_address %41 : low.storage<workgroup> -> reg<spirv.ptr.workgroup.array.u64>
-  %43 = OpIEqual %30, %26
-  low.scf.if %43 {
-    %44 = OpAccessChain.workgroup.u8.element_index %36, %28
-    OpStore.workgroup.u8 %44, %34
-    %45 = OpAccessChain.workgroup.u64.element_index %42, %28
-    OpStore.workgroup.u64 %45, %40
+  %23 = OpConstant.i32 0
+  %24 = OpConstant.i32 1
+  %25 = OpLoadBuiltin.subgroup_id : reg<spirv.id : i32>
+  %26 = OpLoadBuiltin.num_subgroups : reg<spirv.id : i32>
+  %27 = OpGroupNonUniformIAdd.exclusive_scan.i32 %24
+  %28 = OpConstant.i8 -1
+  %29 = OpBitcast.i8.u8 %28 : reg<spirv.id : i8>
+  %30 = OpBitcast.i8.u8 %byte : reg<spirv.id : i8>
+  %31 = OpGroupNonUniformUMin.reduce.u8 %30 : reg<spirv.id : i8>
+  %32 = storage {byte_alignment = 1, byte_length = 68} : low.storage<workgroup>
+  %33 = storage_address %32 : low.storage<workgroup> -> reg<spirv.ptr.workgroup.array.u8>
+  %34 = OpConstant.i64 -1
+  %35 = OpBitcast.i64.u64 %34 : reg<spirv.id : i64>
+  %36 = OpBitcast.i64.u64 %value : reg<spirv.id : i64>
+  %37 = OpGroupNonUniformUMin.reduce.u64 %36 : reg<spirv.id : i64>
+  %38 = storage {byte_alignment = 8, byte_length = 544} : low.storage<workgroup>
+  %39 = storage_address %38 : low.storage<workgroup> -> reg<spirv.ptr.workgroup.array.u64>
+  %40 = OpIEqual %27, %23
+  low.scf.if %40 {
+    %41 = OpAccessChain.workgroup.u8.element_index %33, %25
+    OpStore.workgroup.u8 %41, %31
+    %42 = OpAccessChain.workgroup.u64.element_index %39, %25
+    OpStore.workgroup.u64 %42, %37
   }
   OpControlBarrier.workgroup.workgroup.acq_rel
-  %46 = OpConstant.i32 67
-  %47 = OpAccessChain.workgroup.u8.element_index %36, %46
-  %48 = OpAccessChain.workgroup.u64.element_index %42, %46
-  %49 = OpIEqual %28, %26
-  low.scf.if %49 {
-    %50 = OpGroupNonUniformIAdd.reduce.i32 %27
-    %54, %55 = low.scf.for unsigned [%30 to %29 step %50] iter_args(%32: reg<spirv.id : i8>, %38: reg<spirv.id : i64>) -> (reg<spirv.id : i8>, reg<spirv.id : i64>) do(%51: reg<spirv.id : i32>, %52: reg<spirv.id : i8>, %53: reg<spirv.id : i64>) {
-      %56 = OpAccessChain.workgroup.u8.element_index %36, %51
-      %57 = OpLoad.workgroup.u8 %56 : reg<spirv.id : i8>
-      %58 = OpULessThan.u8 %52, %57
-      %59 = OpSelect.u8 %58, %52, %57 : reg<spirv.id : i8>
-      %60 = OpAccessChain.workgroup.u64.element_index %42, %51
-      %61 = OpLoad.workgroup.u64 %60 : reg<spirv.id : i64>
-      %62 = OpULessThan.u64 %53, %61
-      %63 = OpSelect.u64 %62, %53, %61 : reg<spirv.id : i64>
-      low.scf.yield %59, %63 : reg<spirv.id : i8>, reg<spirv.id : i64>
+  %43 = OpConstant.i32 67
+  %44 = OpAccessChain.workgroup.u8.element_index %33, %43
+  %45 = OpAccessChain.workgroup.u64.element_index %39, %43
+  %46 = OpIEqual %25, %23
+  low.scf.if %46 {
+    %47 = OpGroupNonUniformIAdd.reduce.i32 %24
+    %51, %52 = low.scf.for unsigned [%27 to %26 step %47] iter_args(%29: reg<spirv.id : i8>, %35: reg<spirv.id : i64>) -> (reg<spirv.id : i8>, reg<spirv.id : i64>) do(%48: reg<spirv.id : i32>, %49: reg<spirv.id : i8>, %50: reg<spirv.id : i64>) {
+      %53 = OpAccessChain.workgroup.u8.element_index %33, %48
+      %54 = OpLoad.workgroup.u8 %53 : reg<spirv.id : i8>
+      %55 = OpULessThan.u8 %49, %54
+      %56 = OpSelect.u8 %55, %49, %54 : reg<spirv.id : i8>
+      %57 = OpAccessChain.workgroup.u64.element_index %39, %48
+      %58 = OpLoad.workgroup.u64 %57 : reg<spirv.id : i64>
+      %59 = OpULessThan.u64 %50, %58
+      %60 = OpSelect.u64 %59, %50, %58 : reg<spirv.id : i64>
+      low.scf.yield %56, %60 : reg<spirv.id : i8>, reg<spirv.id : i64>
     }
-    %64 = OpGroupNonUniformUMin.reduce.u8 %54 : reg<spirv.id : i8>
-    %65 = OpGroupNonUniformUMin.reduce.u64 %55 : reg<spirv.id : i64>
-    low.scf.if %43 {
-      OpStore.workgroup.u8 %47, %64
-      OpStore.workgroup.u64 %48, %65
+    %61 = OpGroupNonUniformUMin.reduce.u8 %51 : reg<spirv.id : i8>
+    %62 = OpGroupNonUniformUMin.reduce.u64 %52 : reg<spirv.id : i64>
+    low.scf.if %40 {
+      OpStore.workgroup.u8 %44, %61
+      OpStore.workgroup.u64 %45, %62
     }
   }
   OpControlBarrier.workgroup.workgroup.acq_rel
-  %66 = OpLoad.workgroup.u8 %47 : reg<spirv.id : i8>
-  %byte_minimum = OpBitcast.u8.i8 %66
-  %68 = OpLoad.workgroup.u64 %48 : reg<spirv.id : i64>
-  %wide_minimum = OpBitcast.u64.i64 %68
-  %70 = OpBitcast.i8.u8 %byte_minimum
-  %71 = OpUConvert.u8.u64 %70
-  %byte_result = OpBitcast.u64.i64 %71
-  %73 = OpSConvert.i32.offset64 %item
-  %74 = OpConstant.offset64 16
-  %75 = OpIMul.offset64 %73, %74
-  %76 = OpPtrAccessChain.storage_buffer.i64.byte_offset %output, %75
-  OpStore.storage_buffer.i64 %76, %byte_result
-  %80 = OpConstant.offset64 8
-  %81 = OpIAdd.offset64 %75, %80
-  %82 = OpPtrAccessChain.storage_buffer.i64.byte_offset %output, %81
-  OpStore.storage_buffer.i64 %82, %wide_minimum
+  %63 = OpLoad.workgroup.u8 %44 : reg<spirv.id : i8>
+  %byte_minimum = OpBitcast.u8.i8 %63
+  %65 = OpLoad.workgroup.u64 %45 : reg<spirv.id : i64>
+  %wide_minimum = OpBitcast.u64.i64 %65
+  %67 = OpBitcast.i8.u8 %byte_minimum
+  %68 = OpUConvert.u8.u64 %67
+  %byte_result = OpBitcast.u64.i64 %68
+  %70 = OpConstant.i32 1 : reg<spirv.id : index>
+  %71 = OpShiftLeftLogical %item, %70 : reg<spirv.id : index>
+  %72 = OpPtrAccessChain.storage_buffer.i64.address_index %output, %71
+  OpStore.storage_buffer.i64 %72, %byte_result
+  %76 = OpIAdd %71, %70 : reg<spirv.id : index>
+  %77 = OpPtrAccessChain.storage_buffer.i64.address_index %output, %76
+  OpStore.storage_buffer.i64 %77, %wide_minimum
   return
 }
 
@@ -129,90 +124,73 @@ low.kernel.def target<spirv.logical.core> abi_layout({signature = (buffer, buffe
   %input = resource<hal_binding> {index = 0, source_type = hal.buffer} : reg<spirv.ptr.storage_buffer>
   %output = resource<hal_binding> {index = 1, source_type = hal.buffer} : reg<spirv.ptr.storage_buffer>
   %item = OpLoadBuiltin.local_invocation_id.x
-  %38 = OpSConvert.i32.offset64 %item
-  %39 = OpConstant.offset64 8
-  %40 = OpIMul.offset64 %38, %39
-  %41 = OpPtrAccessChain.storage_buffer.i32.byte_offset %input, %40
-  %42 = OpLoad.storage_buffer.i32 %41
-  %46 = OpConstant.offset64 4
-  %47 = OpIAdd.offset64 %40, %46
-  %48 = OpPtrAccessChain.storage_buffer.i32.byte_offset %input, %47
-  %49 = OpLoad.storage_buffer.i32 %48
-  %values = OpCompositeConstruct.v2i32 %42, %49
-  %51 = OpConstant.i32 1
-  %52 = OpCompositeConstruct.v2i32 %51, %51
-  %53 = OpBitwiseAnd.v2i32 %values, %52
-  %54 = OpConstant.i32 0
-  %55 = OpCompositeConstruct.v2i32 %54, %54
-  %56 = OpBitcast.v2i32.v2u32 %55
-  %57 = OpBitcast.v2i32.v2u32 %53
-  %predicates = OpULessThan.v2u32 %56, %57
-  %61 = OpLoadBuiltin.subgroup_id : reg<spirv.id : i32>
-  %62 = OpLoadBuiltin.num_subgroups : reg<spirv.id : i32>
-  %63 = OpGroupNonUniformIAdd.exclusive_scan.i32 %51
-  %64 = OpConstantFalse.bool
-  %65 = OpCompositeExtract.v2bool.bool %predicates, 0
-  %66 = OpGroupNonUniformLogicalXor.reduce.bool %65
-  %67 = OpSelect %66, %51, %54
-  %68 = storage {byte_alignment = 4, byte_length = 12} : low.storage<workgroup>
-  %69 = storage_address %68 : low.storage<workgroup> -> reg<spirv.ptr.workgroup.array.i32>
-  %70 = OpCompositeExtract.v2bool.bool %predicates, 1
-  %71 = OpGroupNonUniformLogicalXor.reduce.bool %70
-  %72 = OpSelect %71, %51, %54
-  %73 = storage {byte_alignment = 4, byte_length = 12} : low.storage<workgroup>
-  %74 = storage_address %73 : low.storage<workgroup> -> reg<spirv.ptr.workgroup.array.i32>
-  %75 = OpIEqual %63, %54
-  low.scf.if %75 {
-    %76 = OpAccessChain.workgroup.i32.element_index %69, %61
-    OpStore.workgroup.i32 %76, %67
-    %77 = OpAccessChain.workgroup.i32.element_index %74, %61
-    OpStore.workgroup.i32 %77, %72
+  %27 = OpConstant.i32 1
+  %28 = OpCompositeConstruct.v2i32 %27, %27
+  %29 = OpPtrAccessChain.storage_buffer.v2i32.address_index %input, %item
+  %values = OpLoad.storage_buffer.v2i32 %29 : reg<spirv.id : vector<2xi32>>
+  %31 = OpBitwiseAnd.v2i32 %values, %28
+  %32 = OpConstant.i32 0
+  %33 = OpCompositeConstruct.v2i32 %32, %32
+  %34 = OpBitcast.v2i32.v2u32 %33
+  %35 = OpBitcast.v2i32.v2u32 %31
+  %predicates = OpULessThan.v2u32 %34, %35
+  %39 = OpLoadBuiltin.subgroup_id : reg<spirv.id : i32>
+  %40 = OpLoadBuiltin.num_subgroups : reg<spirv.id : i32>
+  %41 = OpGroupNonUniformIAdd.exclusive_scan.i32 %27
+  %42 = OpConstantFalse.bool
+  %43 = OpCompositeExtract.v2bool.bool %predicates, 0
+  %44 = OpGroupNonUniformLogicalXor.reduce.bool %43
+  %45 = OpSelect %44, %27, %32
+  %46 = storage {byte_alignment = 4, byte_length = 12} : low.storage<workgroup>
+  %47 = storage_address %46 : low.storage<workgroup> -> reg<spirv.ptr.workgroup.array.i32>
+  %48 = OpCompositeExtract.v2bool.bool %predicates, 1
+  %49 = OpGroupNonUniformLogicalXor.reduce.bool %48
+  %50 = OpSelect %49, %27, %32
+  %51 = storage {byte_alignment = 4, byte_length = 12} : low.storage<workgroup>
+  %52 = storage_address %51 : low.storage<workgroup> -> reg<spirv.ptr.workgroup.array.i32>
+  %53 = OpIEqual %41, %32
+  low.scf.if %53 {
+    %54 = OpAccessChain.workgroup.i32.element_index %47, %39
+    OpStore.workgroup.i32 %54, %45
+    %55 = OpAccessChain.workgroup.i32.element_index %52, %39
+    OpStore.workgroup.i32 %55, %50
   }
   OpControlBarrier.workgroup.workgroup.acq_rel
-  %78 = OpConstant.i32 2
-  %79 = OpAccessChain.workgroup.i32.element_index %69, %78
-  %80 = OpAccessChain.workgroup.i32.element_index %74, %78
-  %81 = OpIEqual %61, %54
-  low.scf.if %81 {
-    %82 = OpGroupNonUniformIAdd.reduce.i32 %51
-    %86, %87 = low.scf.for unsigned [%63 to %62 step %82] iter_args(%64: reg<spirv.id : i1>, %64: reg<spirv.id : i1>) -> (reg<spirv.id : i1>, reg<spirv.id : i1>) do(%83: reg<spirv.id : i32>, %84: reg<spirv.id : i1>, %85: reg<spirv.id : i1>) {
-      %88 = OpAccessChain.workgroup.i32.element_index %69, %83
-      %89 = OpLoad.workgroup.i32 %88
-      %90 = OpINotEqual %89, %54
-      %91 = OpLogicalNotEqual.bool %84, %90
-      %92 = OpAccessChain.workgroup.i32.element_index %74, %83
-      %93 = OpLoad.workgroup.i32 %92
-      %94 = OpINotEqual %93, %54
-      %95 = OpLogicalNotEqual.bool %85, %94
-      low.scf.yield %91, %95 : reg<spirv.id : i1>, reg<spirv.id : i1>
+  %56 = OpConstant.i32 2
+  %57 = OpAccessChain.workgroup.i32.element_index %47, %56
+  %58 = OpAccessChain.workgroup.i32.element_index %52, %56
+  %59 = OpIEqual %39, %32
+  low.scf.if %59 {
+    %60 = OpGroupNonUniformIAdd.reduce.i32 %27
+    %64, %65 = low.scf.for unsigned [%41 to %40 step %60] iter_args(%42: reg<spirv.id : i1>, %42: reg<spirv.id : i1>) -> (reg<spirv.id : i1>, reg<spirv.id : i1>) do(%61: reg<spirv.id : i32>, %62: reg<spirv.id : i1>, %63: reg<spirv.id : i1>) {
+      %66 = OpAccessChain.workgroup.i32.element_index %47, %61
+      %67 = OpLoad.workgroup.i32 %66
+      %68 = OpINotEqual %67, %32
+      %69 = OpLogicalNotEqual.bool %62, %68
+      %70 = OpAccessChain.workgroup.i32.element_index %52, %61
+      %71 = OpLoad.workgroup.i32 %70
+      %72 = OpINotEqual %71, %32
+      %73 = OpLogicalNotEqual.bool %63, %72
+      low.scf.yield %69, %73 : reg<spirv.id : i1>, reg<spirv.id : i1>
     }
-    %96 = OpGroupNonUniformLogicalXor.reduce.bool %86
-    %97 = OpSelect %96, %51, %54
-    %98 = OpGroupNonUniformLogicalXor.reduce.bool %87
-    %99 = OpSelect %98, %51, %54
-    low.scf.if %75 {
-      OpStore.workgroup.i32 %79, %97
-      OpStore.workgroup.i32 %80, %99
+    %74 = OpGroupNonUniformLogicalXor.reduce.bool %64
+    %75 = OpSelect %74, %27, %32
+    %76 = OpGroupNonUniformLogicalXor.reduce.bool %65
+    %77 = OpSelect %76, %27, %32
+    low.scf.if %53 {
+      OpStore.workgroup.i32 %57, %75
+      OpStore.workgroup.i32 %58, %77
     }
   }
   OpControlBarrier.workgroup.workgroup.acq_rel
-  %100 = OpLoad.workgroup.i32 %79
-  %101 = OpINotEqual %100, %54
-  %102 = OpLoad.workgroup.i32 %80
-  %103 = OpINotEqual %102, %54
-  %parity = OpCompositeConstruct.v2bool %101, %103
-  %bits = OpSelect.v2i32 %parity, %52, %55
-  %106 = OpCompositeExtract.v2i32.i32 %bits, 0
-  %107 = OpCompositeExtract.v2i32.i32 %bits, 1
-  %108 = OpSConvert.i32.offset64 %item
-  %109 = OpConstant.offset64 8
-  %110 = OpIMul.offset64 %108, %109
-  %111 = OpPtrAccessChain.storage_buffer.i32.byte_offset %output, %110
-  OpStore.storage_buffer.i32 %111, %106
-  %115 = OpConstant.offset64 4
-  %116 = OpIAdd.offset64 %110, %115
-  %117 = OpPtrAccessChain.storage_buffer.i32.byte_offset %output, %116
-  OpStore.storage_buffer.i32 %117, %107
+  %78 = OpLoad.workgroup.i32 %57
+  %79 = OpINotEqual %78, %32
+  %80 = OpLoad.workgroup.i32 %58
+  %81 = OpINotEqual %80, %32
+  %parity = OpCompositeConstruct.v2bool %79, %81
+  %bits = OpSelect.v2i32 %parity, %28, %33
+  %84 = OpPtrAccessChain.storage_buffer.v2i32.address_index %output, %item
+  OpStore.storage_buffer.v2i32 %84, %bits
   return
 }
 
@@ -353,8 +331,8 @@ low.kernel.def target<spirv.logical.core> abi_layout({signature = (buffer, f16) 
   }
   OpControlBarrier.workgroup.workgroup.acq_rel
   %sum = OpLoad.workgroup.f16 %21
-  %32 = OpConstant.offset64 0
-  %33 = OpPtrAccessChain.storage_buffer.f16.byte_offset %output, %32
+  %32 = OpConstant.i32 0 : reg<spirv.id : index>
+  %33 = OpPtrAccessChain.storage_buffer.f16.address_index %output, %32
   OpStore.storage_buffer.f16 %33, %sum
   return
 }

@@ -23,19 +23,17 @@ low.func.def target<spirv.logical.core> abi(shader_entry_point) @advance(%input:
   %step = OpConstant.i32 1 : reg<spirv.id : index>
   %initial_sum = OpConstant.i32 0
   %last, %sum = low.scf.for signed [%begin to %count step %step] iter_args(%input: reg<spirv.ptr.storage_buffer>, %initial_sum: reg<spirv.id : i32>) -> (reg<spirv.ptr.storage_buffer>, reg<spirv.id : i32>) do(%iteration: reg<spirv.id : index>, %window: reg<spirv.ptr.storage_buffer>, %accumulator: reg<spirv.id : i32>) {
-    %27 = OpConstant.offset64 0
-    %28 = OpPtrAccessChain.storage_buffer.i32.byte_offset %window, %27
+    %28 = OpPtrAccessChain.storage_buffer.i32.address_index %window, %begin
     %value = OpLoad.storage_buffer.i32 %28
     %next_sum = OpIAdd %accumulator, %value
-    %31 = OpConstant.offset64 4
-    %32 = OpPtrAccessChain.storage_buffer.i32.byte_offset %window, %31
+    %32 = OpPtrAccessChain.storage_buffer.i32.address_index %window, %step
     OpStore.storage_buffer.i32 %32, %next_sum
-    %34 = OpIAdd.storage_buffer.byte_offset %window, %31
+    %33 = OpConstant.offset64 4
+    %34 = OpIAdd.storage_buffer.byte_offset %window, %33
     %next = OpCopyObject.storage_buffer %34
     low.scf.yield %next, %next_sum : reg<spirv.ptr.storage_buffer>, reg<spirv.id : i32>
   }
-  %36 = OpConstant.offset64 0
-  %37 = OpPtrAccessChain.storage_buffer.i32.byte_offset %last, %36
+  %37 = OpPtrAccessChain.storage_buffer.i32.address_index %last, %begin
   %tail = OpLoad.storage_buffer.i32 %37
   %result = OpIAdd %sum, %tail
   return %result

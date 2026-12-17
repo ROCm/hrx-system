@@ -6,6 +6,7 @@
 
 #include "loom/analysis/memory_root_bounds.h"
 
+#include "loom/analysis/symbolic_expr_proof.h"
 #include "loom/error/error_catalog.h"
 #include "loom/error/parameter.h"
 #include "loom/ir/context.h"
@@ -20,14 +21,22 @@ bool loom_memory_root_bounds_query(
     return false;
   }
   const loom_fact_context_t* context = &fact_table->context;
-  loom_value_fact_view_reference_t view_reference;
-  if (!loom_value_facts_query_view_reference(
-          context, loom_value_fact_table_lookup(fact_table, footprint->view),
-          &view_reference)) {
-    return false;
+  loom_value_id_t byte_origin = footprint->view;
+  loom_value_facts_t byte_offset;
+  if (loom_type_is_buffer(footprint->view_type)) {
+    byte_offset = loom_value_fact_table_lookup(
+        fact_table, loom_memory_access_byte_offset(footprint->access));
+  } else {
+    loom_value_fact_view_reference_t view_reference;
+    if (!loom_value_facts_query_view_reference(
+            context, loom_value_fact_table_lookup(fact_table, footprint->view),
+            &view_reference)) {
+      return false;
+    }
+    byte_origin = loom_value_fact_reference_resolve(
+        view_reference.byte_origin_value_id, footprint->view);
+    byte_offset = view_reference.base_byte_offset;
   }
-  const loom_value_id_t byte_origin = loom_value_fact_reference_resolve(
-      view_reference.byte_origin_value_id, footprint->view);
   loom_value_fact_buffer_reference_t root_reference;
   if (!loom_value_facts_query_buffer_reference(
           context, loom_value_fact_table_lookup(fact_table, byte_origin),
@@ -36,15 +45,17 @@ bool loom_memory_root_bounds_query(
     return false;
   }
   const loom_value_facts_t extent = root_reference.maximum_byte_extent;
+  out_bounds->minimum_byte_offset = byte_offset.range_lo;
+  out_bounds->maximum_byte_offset = byte_offset.range_hi;
   out_bounds->byte_extent =
       extent.range_hi < INT64_MAX || loom_value_facts_is_exact(extent)
           ? extent.range_hi
           : -1;
-  out_bounds->base_byte_offset = view_reference.base_byte_offset;
   return true;
 }
 
 iree_status_t loom_memory_root_bounds_verify(
+    loom_symbolic_expr_context_t* context,
     const loom_memory_root_bounds_t* bounds,
     const loom_vector_memory_footprint_t* footprint,
     loom_memory_element_bounds_t elements, iree_diagnostic_emitter_t emitter,
@@ -53,8 +64,8 @@ iree_status_t loom_memory_root_bounds_verify(
   // a finite lower bound or cause a signed displacement to wrap.
   const int64_t width = footprint->vector_access.static_element_byte_count;
   int64_t first = 0;
-  if (!iree_checked_mul_add_i64(bounds->base_byte_offset.range_lo,
-                                elements.first, width, &first)) {
+  if (!iree_checked_mul_add_i64(bounds->minimum_byte_offset, elements.first,
+                                width, &first)) {
     first = INT64_MIN;
   }
   int64_t end = 0;
@@ -62,15 +73,39 @@ iree_status_t loom_memory_root_bounds_verify(
   if (bounds->byte_extent >= 0) {
     int64_t element_end = 0;
     if (!iree_checked_add_i64(elements.last, 1, &element_end) ||
-        !iree_checked_mul_add_i64(bounds->base_byte_offset.range_hi,
-                                  element_end, width, &end)) {
+        !iree_checked_mul_add_i64(bounds->maximum_byte_offset, element_end,
+                                  width, &end)) {
       end = INT64_MAX;
       exceeds_extent = true;
     } else {
       exceeds_extent = end > bounds->byte_extent;
     }
   }
-  *out_failed = exceeds_extent || first < 0;
+  // A clipped copy can reach the end of the buffer on some lanes and
+  // transfer a full chunk on others. Use the live offset expression when
+  // independent intervals would reject a physical byte.
+  bool precedes_origin = first < 0;
+  if ((precedes_origin || exceeds_extent) &&
+      loom_type_is_buffer(footprint->view_type)) {
+    loom_symbolic_expr_t byte = {0};
+    IREE_RETURN_IF_ERROR(loom_symbolic_expr_from_value(
+        context, loom_memory_access_byte_offset(footprint->access), &byte));
+    loom_symbolic_expr_t bound = {0};
+    loom_symbolic_proof_result_t proof;
+    if (precedes_origin) {
+      loom_symbolic_expr_constant(0, &bound);
+      IREE_RETURN_IF_ERROR(
+          loom_symbolic_expr_prove_le(context, &bound, &byte, &proof));
+      precedes_origin = proof != LOOM_SYMBOLIC_PROOF_TRUE;
+    }
+    if (exceeds_extent) {
+      loom_symbolic_expr_constant(bounds->byte_extent - 1, &bound);
+      IREE_RETURN_IF_ERROR(
+          loom_symbolic_expr_prove_le(context, &byte, &bound, &proof));
+      exceeds_extent = proof != LOOM_SYMBOLIC_PROOF_TRUE;
+    }
+  }
+  *out_failed = exceeds_extent || precedes_origin;
   if (!*out_failed) {
     return iree_ok_status();
   }

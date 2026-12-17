@@ -360,6 +360,7 @@ iree_py_library(
     ],
     deps = [
         ":features",
+        ":ordinary_vector",
     ],
 )
 

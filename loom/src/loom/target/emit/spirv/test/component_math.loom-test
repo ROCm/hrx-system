@@ -58,13 +58,13 @@ low.kernel.def target<spirv.logical.core> workgroup_size(32, 1, 1) @second_entry
                OpModuleProcessed "iree.vulkan.bda.v1[second_entry].constant_offset=32"
                OpModuleProcessed "iree.vulkan.bda.v1[second_entry].constant_length=0"
                OpModuleProcessed "iree.vulkan.bda.v1[second_entry].bindings=0"
-               OpDecorate %_struct_69 Block
-               OpMemberDecorate %_struct_69 0 Offset 0
-               OpMemberDecorate %_struct_69 1 Offset 8
-               OpMemberDecorate %_struct_69 2 Offset 16
-               OpMemberDecorate %_struct_69 3 Offset 20
-               OpMemberDecorate %_struct_69 4 Offset 24
-               OpMemberDecorate %_struct_69 5 Offset 28
+               OpDecorate %_struct_70 Block
+               OpMemberDecorate %_struct_70 0 Offset 0
+               OpMemberDecorate %_struct_70 1 Offset 8
+               OpMemberDecorate %_struct_70 2 Offset 16
+               OpMemberDecorate %_struct_70 3 Offset 20
+               OpMemberDecorate %_struct_70 4 Offset 24
+               OpMemberDecorate %_struct_70 5 Offset 28
        %void = OpTypeVoid
           %4 = OpTypeFunction %void
       %float = OpTypeFloat 32
@@ -83,10 +83,11 @@ low.kernel.def target<spirv.logical.core> workgroup_size(32, 1, 1) @second_entry
      %uint_1 = OpConstant %uint 1
          %42 = OpTypeFunction %13 %13 %13
       %one_0 = OpConstant %float 1
-     %v2uint = OpTypeVector %uint 2
- %_struct_69 = OpTypeStruct %v2uint %v2uint %uint %uint %uint %uint
-%_ptr_PushConstant__struct_69 = OpTypePointer PushConstant %_struct_69
-          %2 = OpVariable %_ptr_PushConstant__struct_69 PushConstant
+        %int = OpTypeInt 32 1
+      %v2int = OpTypeVector %int 2
+ %_struct_70 = OpTypeStruct %v2int %v2int %uint %uint %uint %uint
+%_ptr_PushConstant__struct_70 = OpTypePointer PushConstant %_struct_70
+          %2 = OpVariable %_ptr_PushConstant__struct_70 PushConstant
 %component_math = OpFunction %void None %4
           %5 = OpLabel
           %a = OpCompositeConstruct %13 %one
@@ -201,50 +202,51 @@ kernel.def @unsigned_matrix() {
                OpModuleProcessed "iree.vulkan.bda.v1[unsigned_matrix].constant_length=0"
                OpModuleProcessed "iree.vulkan.bda.v1[unsigned_matrix].bindings=1"
                OpModuleProcessed "iree.vulkan.bda.parameters.v1[unsigned_matrix]=b0"
-               OpDecorate %_runtimearr_ulong ArrayStride 8
+               OpDecorate %_runtimearr_v2int ArrayStride 8
                OpDecorate %_struct_17 Block
                OpMemberDecorate %_struct_17 0 Offset 0
                OpMemberDecorate %_struct_17 0 NonWritable
                OpDecorate %_ptr_PhysicalStorageBuffer_uint ArrayStride 4
-               OpDecorate %_struct_70 Block
-               OpMemberDecorate %_struct_70 0 Offset 0
-               OpMemberDecorate %_struct_70 1 Offset 8
-               OpMemberDecorate %_struct_70 2 Offset 16
-               OpMemberDecorate %_struct_70 3 Offset 20
-               OpMemberDecorate %_struct_70 4 Offset 24
-               OpMemberDecorate %_struct_70 5 Offset 28
+               OpDecorate %_struct_73 Block
+               OpMemberDecorate %_struct_73 0 Offset 0
+               OpMemberDecorate %_struct_73 1 Offset 8
+               OpMemberDecorate %_struct_73 2 Offset 16
+               OpMemberDecorate %_struct_73 3 Offset 20
+               OpMemberDecorate %_struct_73 4 Offset 24
+               OpMemberDecorate %_struct_73 5 Offset 28
         %int = OpTypeInt 32 1
           %3 = OpTypeFunction %int %int
        %void = OpTypeVoid
          %10 = OpTypeFunction %void
-      %ulong = OpTypeInt 64 0
+      %v2int = OpTypeVector %int 2
        %uint = OpTypeInt 32 0
-%_ptr_PushConstant_ulong = OpTypePointer PushConstant %ulong
+%_ptr_PushConstant_v2int = OpTypePointer PushConstant %v2int
 %_ptr_PushConstant_uint = OpTypePointer PushConstant %uint
-%_runtimearr_ulong = OpTypeRuntimeArray %ulong
- %_struct_17 = OpTypeStruct %_runtimearr_ulong
+%_runtimearr_v2int = OpTypeRuntimeArray %v2int
+ %_struct_17 = OpTypeStruct %_runtimearr_v2int
 %_ptr_PhysicalStorageBuffer__struct_17 = OpTypePointer PhysicalStorageBuffer %_struct_17
       %int_0 = OpConstant %int 0
       %int_2 = OpConstant %int 2
-%_ptr_PhysicalStorageBuffer_ulong = OpTypePointer PhysicalStorageBuffer %ulong
+%_ptr_PhysicalStorageBuffer_v2int = OpTypePointer PhysicalStorageBuffer %v2int
+      %ulong = OpTypeInt 64 0
    %ulong_16 = OpConstant %ulong 16
     %ulong_0 = OpConstant %ulong 0
 %_ptr_PhysicalStorageBuffer_uint = OpTypePointer PhysicalStorageBuffer %uint
      %uint_3 = OpConstant %uint 3
     %uint_16 = OpConstant %uint 16
      %uint_2 = OpConstant %uint 2
-         %38 = OpTypeCooperativeMatrixKHR %uint %uint_3 %uint_16 %uint_16 %uint_2
+         %40 = OpTypeCooperativeMatrixKHR %uint %uint_3 %uint_16 %uint_16 %uint_2
      %uint_0 = OpConstant %uint 0
-%_ptr_Function_38 = OpTypePointer Function %38
+%_ptr_Function_40 = OpTypePointer Function %40
 %_ptr_Function_uint = OpTypePointer Function %uint
-         %45 = OpTypeFunction %38 %38
+         %47 = OpTypeFunction %40 %40
        %bool = OpTypeBool
      %uint_1 = OpConstant %uint 1
  %ulong_16_0 = OpConstant %ulong 16
   %ulong_0_0 = OpConstant %ulong 0
- %_struct_70 = OpTypeStruct %ulong %ulong %uint %uint %uint %uint
-%_ptr_PushConstant__struct_70 = OpTypePointer PushConstant %_struct_70
-          %8 = OpVariable %_ptr_PushConstant__struct_70 PushConstant
+ %_struct_73 = OpTypeStruct %v2int %v2int %uint %uint %uint %uint
+%_ptr_PushConstant__struct_73 = OpTypePointer PushConstant %_struct_73
+          %8 = OpVariable %_ptr_PushConstant__struct_73 PushConstant
 %__loom_component_0 = OpFunction %int Inline %3
           %4 = OpFunctionParameter %int
           %5 = OpLabel
@@ -253,50 +255,52 @@ kernel.def @unsigned_matrix() {
                OpFunctionEnd
 %unsigned_matrix = OpFunction %void None %10
          %11 = OpLabel
-         %21 = OpAccessChain %_ptr_PushConstant_ulong %8 %int_0
-         %22 = OpLoad %ulong %21 Aligned 8
-         %23 = OpConvertUToPtr %_ptr_PhysicalStorageBuffer__struct_17 %22
+         %21 = OpAccessChain %_ptr_PushConstant_v2int %8 %int_0
+         %22 = OpLoad %v2int %21 Aligned 8
+         %23 = OpBitcast %_ptr_PhysicalStorageBuffer__struct_17 %22
          %24 = OpAccessChain %_ptr_PushConstant_uint %8 %int_2
          %25 = OpLoad %uint %24 Aligned 4
-         %27 = OpAccessChain %_ptr_PhysicalStorageBuffer_ulong %23 %int_0 %25
-    %aligned = OpLoad %ulong %27 Aligned 8
-         %30 = OpUConvert %uint %ulong_16
-         %32 = OpIAdd %ulong %aligned %ulong_0
-         %34 = OpConvertUToPtr %_ptr_PhysicalStorageBuffer_uint %32
-       %mask = OpCooperativeMatrixLoadKHR %38 %34 %uint_0 %30 Aligned 16
-     %counts = OpFunctionCall %38 %42 %mask
-         %66 = OpUConvert %uint %ulong_16_0
-         %68 = OpIAdd %ulong %aligned %ulong_0_0
-         %69 = OpConvertUToPtr %_ptr_PhysicalStorageBuffer_uint %68
-               OpCooperativeMatrixStoreKHR %69 %counts %uint_0 %66 Aligned 16
+         %27 = OpAccessChain %_ptr_PhysicalStorageBuffer_v2int %23 %int_0 %25
+    %aligned = OpLoad %v2int %27 Aligned 8
+         %31 = OpUConvert %uint %ulong_16
+         %35 = OpBitcast %ulong %aligned
+         %36 = OpIAdd %ulong %35 %ulong_0
+         %34 = OpConvertUToPtr %_ptr_PhysicalStorageBuffer_uint %36
+       %mask = OpCooperativeMatrixLoadKHR %40 %34 %uint_0 %31 Aligned 16
+     %counts = OpFunctionCall %40 %44 %mask
+         %68 = OpUConvert %uint %ulong_16_0
+         %71 = OpBitcast %ulong %aligned
+         %72 = OpIAdd %ulong %71 %ulong_0_0
+         %70 = OpConvertUToPtr %_ptr_PhysicalStorageBuffer_uint %72
+               OpCooperativeMatrixStoreKHR %70 %counts %uint_0 %68 Aligned 16
                OpReturn
                OpFunctionEnd
-         %42 = OpFunction %38 Inline %45
-         %48 = OpFunctionParameter %38
-         %49 = OpLabel
-         %50 = OpVariable %_ptr_Function_38 Function
-               OpStore %50 %48
-         %51 = OpCooperativeMatrixLengthKHR %uint %38
-               OpBranch %52
-         %52 = OpLabel
-         %56 = OpPhi %uint %uint_0 %49 %57 %54
-         %58 = OpULessThan %bool %56 %51
-               OpLoopMerge %55 %54 Unroll
-               OpBranchConditional %58 %53 %55
-         %53 = OpLabel
-         %60 = OpAccessChain %_ptr_Function_uint %50 %56
-         %61 = OpLoad %uint %60
-         %62 = OpBitcast %int %61
-         %59 = OpFunctionCall %int %__loom_component_0 %62
-         %63 = OpBitcast %uint %59
-               OpStore %60 %63
+         %44 = OpFunction %40 Inline %47
+         %50 = OpFunctionParameter %40
+         %51 = OpLabel
+         %52 = OpVariable %_ptr_Function_40 Function
+               OpStore %52 %50
+         %53 = OpCooperativeMatrixLengthKHR %uint %40
                OpBranch %54
          %54 = OpLabel
-         %57 = OpIAdd %uint %56 %uint_1
-               OpBranch %52
+         %58 = OpPhi %uint %uint_0 %51 %59 %56
+         %60 = OpULessThan %bool %58 %53
+               OpLoopMerge %57 %56 Unroll
+               OpBranchConditional %60 %55 %57
          %55 = OpLabel
-         %64 = OpLoad %38 %50
-               OpReturnValue %64
+         %62 = OpAccessChain %_ptr_Function_uint %52 %58
+         %63 = OpLoad %uint %62
+         %64 = OpBitcast %int %63
+         %61 = OpFunctionCall %int %__loom_component_0 %64
+         %65 = OpBitcast %uint %61
+               OpStore %62 %65
+               OpBranch %56
+         %56 = OpLabel
+         %59 = OpIAdd %uint %58 %uint_1
+               OpBranch %54
+         %57 = OpLabel
+         %66 = OpLoad %40 %52
+               OpReturnValue %66
                OpFunctionEnd
 
 // ====

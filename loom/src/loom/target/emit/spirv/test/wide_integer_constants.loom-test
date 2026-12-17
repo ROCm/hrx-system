@@ -44,13 +44,13 @@ low.kernel.def target<spirv.logical.core>(@hal) workgroup_size(1, 1, 1) @limits(
                OpModuleProcessed "iree.vulkan.bda.v1[limits].constant_offset=32"
                OpModuleProcessed "iree.vulkan.bda.v1[limits].constant_length=0"
                OpModuleProcessed "iree.vulkan.bda.v1[limits].bindings=0"
-               OpDecorate %_struct_41 Block
-               OpMemberDecorate %_struct_41 0 Offset 0
-               OpMemberDecorate %_struct_41 1 Offset 8
-               OpMemberDecorate %_struct_41 2 Offset 16
-               OpMemberDecorate %_struct_41 3 Offset 20
-               OpMemberDecorate %_struct_41 4 Offset 24
-               OpMemberDecorate %_struct_41 5 Offset 28
+               OpDecorate %_struct_42 Block
+               OpMemberDecorate %_struct_42 0 Offset 0
+               OpMemberDecorate %_struct_42 1 Offset 8
+               OpMemberDecorate %_struct_42 2 Offset 16
+               OpMemberDecorate %_struct_42 3 Offset 20
+               OpMemberDecorate %_struct_42 4 Offset 24
+               OpMemberDecorate %_struct_42 5 Offset 28
        %void = OpTypeVoid
           %4 = OpTypeFunction %void
        %long = OpTypeInt 64 1
@@ -71,9 +71,10 @@ low.kernel.def target<spirv.logical.core>(@hal) workgroup_size(1, 1, 1) @limits(
      %v2uint = OpTypeVector %uint 2
     %uint_64 = OpConstant %uint 64
 %uint_4294967280 = OpConstant %uint 4294967280
- %_struct_41 = OpTypeStruct %ulong %ulong %uint %uint %uint %uint
-%_ptr_PushConstant__struct_41 = OpTypePointer PushConstant %_struct_41
-          %2 = OpVariable %_ptr_PushConstant__struct_41 PushConstant
+      %v2int = OpTypeVector %int 2
+ %_struct_42 = OpTypeStruct %v2int %v2int %uint %uint %uint %uint
+%_ptr_PushConstant__struct_42 = OpTypePointer PushConstant %_struct_42
+          %2 = OpVariable %_ptr_PushConstant__struct_42 PushConstant
      %limits = OpFunction %void None %4
           %5 = OpLabel
   %condition = OpSGreaterThan %bool %narrow %negative

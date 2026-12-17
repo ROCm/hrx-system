@@ -85,6 +85,8 @@ _KERNEL_SOURCES = [
     "memory/atomic/workgroup/observations.loom",
     "memory/atomic/workgroup/panel_stream.loom",
     "memory/atomic/workgroup/vector.loom",
+    "memory/buffer/address64.loom",
+    "memory/buffer/segment_address.loom",
     "memory/packed/alignment.loom",
     "memory/packed/consumers.loom",
     "memory/packed/lookup_widths.loom",
@@ -133,6 +135,8 @@ _KERNEL_SOURCES = [
 _NO_KERNEL_ARTIFACT_EXCLUDES = {
     source: "VM has no kernel artifact format."
     for source in _KERNEL_SOURCES
+} | {
+    "memory/buffer/address32.loom": "Managed VM references have no native address.",
 }
 
 loom_corpus_build(

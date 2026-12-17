@@ -34,3 +34,36 @@ low.func.def target<wasm.core.simd128>(@target) abi(wasm_function) @same_positio
   %same = i64.eq %27, %30
   return %same
 }
+
+// ====
+
+wasm.target<simd128> @target
+
+func.def target(@target) @address_words(%address: i32, %input: buffer, %size: offset) -> (i32, i32, offset) {
+  %window = buffer.from_address<global> %address, %size : i32 -> buffer
+  %bits = buffer.to_address %input : i32
+  %origin = index.constant 0 : offset
+  %value = buffer.load.i8.u %window[%origin]
+  %length = buffer.length %window
+  func.return %bits, %value, %length : i32, i32, offset
+}
+// ----
+low.func.def target<wasm.core.simd128>(@target) abi(wasm_function) @address_words(%window: reg<wasm.i32>, %bits: reg<wasm.i32>, %size: reg<wasm.i32>) -> (reg<wasm.i32>, reg<wasm.i32>, reg<wasm.i32>) asm {
+  %origin = i32.const 0
+  %18 = i32.add %window, %origin
+  %value = i32.load8_u %18
+  return %bits, %value, %size
+}
+
+// ====
+
+wasm.target<simd128> @target
+
+// Dropping the high word would silently redirect a native transfer.
+func.def target(@target) @wide_address(%lo: i32, %hi: i32) -> (buffer) {
+  %bits = vector.from_elements %lo, %hi : vector<2xi32>
+  %bytes = index.constant 8 : offset
+  // ERROR@+1: TARGET/002 {op_name="buffer.from_address"}
+  %window = buffer.from_address<global> %bits, %bytes : vector<2xi32> -> buffer
+  func.return %window : buffer
+}

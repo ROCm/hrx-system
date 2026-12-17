@@ -1059,7 +1059,7 @@ typedef struct loom_amdgpu_memory_access_t {
   uint32_t vector_lane_count;
   // The selected load keeps its tied destination in inactive SIMD lanes.
   bool preserve_inactive;
-  // The private allocation base remains in the lowered source root value.
+  // The segment base remains in the lowered source byte origin.
   bool uses_dynamic_root_address;
   // Effective static byte offset of this physical packet.
   int64_t static_byte_offset;

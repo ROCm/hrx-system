@@ -95,6 +95,7 @@ from loom.target.contracts.templates import (
     integer_absolute_descriptor_rule,
     reduction_descriptor_rules,
 )
+from loom.target.emit.buffer_address import buffer_address_rules
 from loom.target.low_descriptors import Descriptor
 
 _I1 = Scalar("i1")
@@ -1490,6 +1491,7 @@ WASM_CORE_SIMD128_CONTRACT_FRAGMENT = ContractFragment(
     cases=(
         *uniform_shift_rules(),
         *_view_carrier_rules(),
+        *buffer_address_rules(_READABLE_LINEAR_SPACES, _I32),
         *_buffer_compare_address_rules(),
         ValueAliasRule(
             source_op=view.view_refine,

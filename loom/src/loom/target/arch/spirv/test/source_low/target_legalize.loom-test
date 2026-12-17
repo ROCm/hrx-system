@@ -15,10 +15,11 @@ func.def @scalarizes_unavailable_float_narrowing(%input: buffer, %output: buffer
   %base = index.constant 0 : offset
   %source = buffer.view %input[%base] : buffer -> view<2xf32>
   %destination = buffer.view %output[%base] : buffer -> view<2xf16>
-  %14 = view.load %source[0] : view<2xf32> -> f32
-  %15 = view.load %source[1] : view<2xf32> -> f32
-  %10 = scalar.fptrunc %14 : f32 to f16
-  %12 = scalar.fptrunc %15 : f32 to f16
+  %values = vector.load %source[0] : view<2xf32> -> vector<2xf32>
+  %9 = vector.extract %values[0] : vector<2xf32> -> f32
+  %10 = scalar.fptrunc %9 : f32 to f16
+  %11 = vector.extract %values[1] : vector<2xf32> -> f32
+  %12 = scalar.fptrunc %11 : f32 to f16
   view.store %10, %destination[0] : f16, view<2xf16>
   view.store %12, %destination[1] : f16, view<2xf16>
   func.return
@@ -55,46 +56,50 @@ func.def target(@target) @reference_fallback_for_dense_logical_mma(%input: buffe
   %base = index.constant 0 : offset
   %source = buffer.view %input[%base] : buffer -> view<12xi32>
   %destination = buffer.view %output[%base] : buffer -> view<4xi32>
-  %75 = view.load %source[0] : view<12xi32> -> i32
-  %76 = view.load %source[1] : view<12xi32> -> i32
-  %77 = view.load %source[2] : view<12xi32> -> i32
-  %78 = view.load %source[3] : view<12xi32> -> i32
-  %70 = view.load %source[4] : view<12xi32> -> i32
-  %71 = view.load %source[5] : view<12xi32> -> i32
-  %72 = view.load %source[6] : view<12xi32> -> i32
-  %73 = view.load %source[7] : view<12xi32> -> i32
-  %65 = view.load %source[8] : view<12xi32> -> i32
-  %66 = view.load %source[9] : view<12xi32> -> i32
-  %67 = view.load %source[10] : view<12xi32> -> i32
-  %68 = view.load %source[11] : view<12xi32> -> i32
+  %lhs_data = vector.load %source[0] : view<12xi32> -> vector<4xi32>
+  %rhs_data = vector.load %source[4] : view<12xi32> -> vector<4xi32>
+  %init_data = vector.load %source[8] : view<12xi32> -> vector<4xi32>
   %m = index.constant 2 : index
   %n = index.constant 2 : index
-  %63 = scalar.muli %75, %70 : i32
-  %64 = scalar.addi %65, %63 : i32
-  %61 = scalar.muli %76, %72 : i32
-  %62 = scalar.addi %64, %61 : i32
-  %59 = scalar.muli %75, %71 : i32
-  %60 = scalar.addi %66, %59 : i32
-  %57 = scalar.muli %76, %73 : i32
+  %15 = vector.extract %init_data[0] : vector<4xi32> -> i32
+  %16 = vector.extract %lhs_data[0] : vector<4xi32> -> i32
+  %17 = vector.extract %rhs_data[0] : vector<4xi32> -> i32
+  %59 = scalar.muli %16, %17 : i32
+  %60 = scalar.addi %15, %59 : i32
+  %19 = vector.extract %lhs_data[1] : vector<4xi32> -> i32
+  %20 = vector.extract %rhs_data[2] : vector<4xi32> -> i32
+  %57 = scalar.muli %19, %20 : i32
   %58 = scalar.addi %60, %57 : i32
-  %55 = scalar.muli %77, %70 : i32
-  %56 = scalar.addi %67, %55 : i32
-  %53 = scalar.muli %78, %72 : i32
+  %22 = vector.extract %init_data[1] : vector<4xi32> -> i32
+  %23 = vector.extract %lhs_data[0] : vector<4xi32> -> i32
+  %24 = vector.extract %rhs_data[1] : vector<4xi32> -> i32
+  %55 = scalar.muli %23, %24 : i32
+  %56 = scalar.addi %22, %55 : i32
+  %26 = vector.extract %lhs_data[1] : vector<4xi32> -> i32
+  %27 = vector.extract %rhs_data[3] : vector<4xi32> -> i32
+  %53 = scalar.muli %26, %27 : i32
   %54 = scalar.addi %56, %53 : i32
-  %51 = scalar.muli %77, %71 : i32
-  %52 = scalar.addi %68, %51 : i32
-  %49 = scalar.muli %78, %73 : i32
+  %29 = vector.extract %init_data[2] : vector<4xi32> -> i32
+  %30 = vector.extract %lhs_data[2] : vector<4xi32> -> i32
+  %31 = vector.extract %rhs_data[0] : vector<4xi32> -> i32
+  %51 = scalar.muli %30, %31 : i32
+  %52 = scalar.addi %29, %51 : i32
+  %33 = vector.extract %lhs_data[3] : vector<4xi32> -> i32
+  %34 = vector.extract %rhs_data[2] : vector<4xi32> -> i32
+  %49 = scalar.muli %33, %34 : i32
   %50 = scalar.addi %52, %49 : i32
-  %47 = vector.from_elements %62, %58, %54, %50 : vector<4xi32>
-  %result = vector.fragment<result> %47 shape [%m, %n] : vector<4xi32>
-  %15 = vector.extract %result[0] : vector<4xi32> -> i32
-  %16 = vector.extract %result[1] : vector<4xi32> -> i32
-  %17 = vector.extract %result[2] : vector<4xi32> -> i32
-  %18 = vector.extract %result[3] : vector<4xi32> -> i32
-  view.store %15, %destination[0] : i32, view<4xi32>
-  view.store %16, %destination[1] : i32, view<4xi32>
-  view.store %17, %destination[2] : i32, view<4xi32>
-  view.store %18, %destination[3] : i32, view<4xi32>
+  %36 = vector.extract %init_data[3] : vector<4xi32> -> i32
+  %37 = vector.extract %lhs_data[2] : vector<4xi32> -> i32
+  %38 = vector.extract %rhs_data[1] : vector<4xi32> -> i32
+  %47 = scalar.muli %37, %38 : i32
+  %48 = scalar.addi %36, %47 : i32
+  %40 = vector.extract %lhs_data[3] : vector<4xi32> -> i32
+  %41 = vector.extract %rhs_data[3] : vector<4xi32> -> i32
+  %45 = scalar.muli %40, %41 : i32
+  %46 = scalar.addi %48, %45 : i32
+  %43 = vector.from_elements %58, %54, %50, %46 : vector<4xi32>
+  %result = vector.fragment<result> %43 shape [%m, %n] : vector<4xi32>
+  vector.store %result, %destination[0] : vector<4xi32>, view<4xi32>
   func.return
 }
 

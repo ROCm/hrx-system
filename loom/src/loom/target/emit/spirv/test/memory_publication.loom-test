@@ -104,14 +104,14 @@ low.kernel.def target<spirv.logical.core>(@target) workgroup_size(1, 1, 1) @inde
                OpModuleProcessed "iree.vulkan.bda.v1[independent].bindings=0"
                OpDecorate %_ptr_PhysicalStorageBuffer_int ArrayStride 4
                OpDecorate %_arr_uint_uint_2_0 ArrayStride 4
-               OpDecorate %_struct_72 Block
-               OpMemberDecorate %_struct_72 0 Offset 0
-               OpMemberDecorate %_struct_72 1 Offset 8
-               OpMemberDecorate %_struct_72 2 Offset 16
-               OpMemberDecorate %_struct_72 3 Offset 20
-               OpMemberDecorate %_struct_72 4 Offset 24
-               OpMemberDecorate %_struct_72 5 Offset 28
-               OpMemberDecorate %_struct_72 6 Offset 32
+               OpDecorate %_struct_71 Block
+               OpMemberDecorate %_struct_71 0 Offset 0
+               OpMemberDecorate %_struct_71 1 Offset 8
+               OpMemberDecorate %_struct_71 2 Offset 16
+               OpMemberDecorate %_struct_71 3 Offset 20
+               OpMemberDecorate %_struct_71 4 Offset 24
+               OpMemberDecorate %_struct_71 5 Offset 28
+               OpMemberDecorate %_struct_71 6 Offset 32
         %int = OpTypeInt 32 1
        %void = OpTypeVoid
           %4 = OpTypeFunction %void %int %int
@@ -140,12 +140,11 @@ low.kernel.def target<spirv.logical.core>(@target) workgroup_size(1, 1, 1) @inde
  %uint_24840 = OpConstant %uint 24840
      %uint_5 = OpConstant %uint 5
      %uint_0 = OpConstant %uint 0
-     %v2uint = OpTypeVector %uint 2
    %uint_2_0 = OpConstant %uint 2
 %_arr_uint_uint_2_0 = OpTypeArray %uint %uint_2_0
- %_struct_72 = OpTypeStruct %v2uint %v2uint %uint %uint %uint %uint %_arr_uint_uint_2_0
-%_ptr_PushConstant__struct_72 = OpTypePointer PushConstant %_struct_72
-         %32 = OpVariable %_ptr_PushConstant__struct_72 PushConstant
+ %_struct_71 = OpTypeStruct %v2int %v2int %uint %uint %uint %uint %_arr_uint_uint_2_0
+%_ptr_PushConstant__struct_71 = OpTypePointer PushConstant %_struct_71
+         %32 = OpVariable %_ptr_PushConstant__struct_71 PushConstant
   %increment = OpFunction %void None %4
          %lo = OpFunctionParameter %int
          %hi = OpFunctionParameter %int

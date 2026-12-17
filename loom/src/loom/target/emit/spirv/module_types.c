@@ -632,17 +632,8 @@ static iree_status_t loom_spirv_emit_type_bda_root_struct(
     uint32_t* out_type_id) {
   uint32_t u32_type_id = 0;
   IREE_RETURN_IF_ERROR(loom_spirv_emit_type_u32(context, &u32_type_id));
-  // Entries have already materialized any binding table reads as u64. If
-  // none required Int64, preserve the two unused address fields and their
-  // alignment without imposing shaderInt64 on a scalar-only dispatch.
   uint32_t address_type_id = 0;
-  if (iree_any_bit_set(context->builder->required_feature_bits,
-                       LOOM_SPIRV_FEATURE_INT64)) {
-    IREE_RETURN_IF_ERROR(loom_spirv_emit_type_u64(context, &address_type_id));
-  } else {
-    IREE_RETURN_IF_ERROR(
-        loom_spirv_emit_type_vector(context, u32_type_id, 2, &address_type_id));
-  }
+  IREE_RETURN_IF_ERROR(loom_spirv_emit_type_address(context, &address_type_id));
   uint32_t member_type_ids[7] = {
       address_type_id, address_type_id, u32_type_id,
       u32_type_id,     u32_type_id,     u32_type_id,
@@ -704,13 +695,11 @@ iree_status_t loom_spirv_emit_type_ptr_push_constant_u32(
       /*pointer_array_stride=*/0, out_type_id);
 }
 
-iree_status_t loom_spirv_emit_type_ptr_push_constant_u64(
-    loom_spirv_type_context_t* context, uint32_t* out_type_id) {
-  uint32_t u64_type_id = 0;
-  IREE_RETURN_IF_ERROR(loom_spirv_emit_type_u64(context, &u64_type_id));
-  return loom_spirv_emit_type_pointer(
-      context, LOOM_SPIRV_STORAGE_CLASS_PUSH_CONSTANT, u64_type_id,
-      /*pointer_array_stride=*/0, out_type_id);
+iree_status_t loom_spirv_emit_type_address(loom_spirv_type_context_t* context,
+                                           uint32_t* out_type_id) {
+  uint32_t word_type_id = 0;
+  IREE_RETURN_IF_ERROR(loom_spirv_emit_type_i32(context, &word_type_id));
+  return loom_spirv_emit_type_vector(context, word_type_id, 2, out_type_id);
 }
 
 iree_status_t loom_spirv_emit_type_ptr_bda_address_table(
@@ -896,8 +885,9 @@ iree_status_t loom_spirv_emit_type_id_for_value_type(
     case LOOM_SPIRV_VALUE_CLASS_BOOL:
       return loom_spirv_emit_type_bool(context, out_type_id);
     case LOOM_SPIRV_VALUE_CLASS_OFFSET64:
-    case LOOM_SPIRV_VALUE_CLASS_STORAGE_BUFFER_ADDRESS:
       return loom_spirv_emit_type_u64(context, out_type_id);
+    case LOOM_SPIRV_VALUE_CLASS_STORAGE_BUFFER_ADDRESS:
+      return loom_spirv_emit_type_address(context, out_type_id);
     case LOOM_SPIRV_VALUE_CLASS_PTR_PHYSICAL_STORAGE_BUFFER: {
       if (type.vector.lane_count) {
         uint32_t component_type_id = 0;

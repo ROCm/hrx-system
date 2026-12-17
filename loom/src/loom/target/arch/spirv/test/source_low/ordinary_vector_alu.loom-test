@@ -70,128 +70,38 @@ low.kernel.def target<spirv.logical.core> abi_layout({signature = (buffer, buffe
   %input = resource<hal_binding> {index = 0, source_type = hal.buffer} : reg<spirv.ptr.storage_buffer>
   %count_input = resource<hal_binding> {index = 1, source_type = hal.buffer} : reg<spirv.ptr.storage_buffer>
   %output = resource<hal_binding> {index = 2, source_type = hal.buffer} : reg<spirv.ptr.storage_buffer>
-  %68 = OpConstant.offset64 0
-  %69 = OpPtrAccessChain.storage_buffer.i64.byte_offset %input, %68
-  %70 = OpLoad.storage_buffer.i64 %69
-  %71 = OpConstant.offset64 8
-  %72 = OpPtrAccessChain.storage_buffer.i64.byte_offset %input, %71
-  %73 = OpLoad.storage_buffer.i64 %72
-  %74 = OpConstant.offset64 16
-  %75 = OpPtrAccessChain.storage_buffer.i64.byte_offset %input, %74
-  %76 = OpLoad.storage_buffer.i64 %75
-  %77 = OpConstant.offset64 24
-  %78 = OpPtrAccessChain.storage_buffer.i64.byte_offset %input, %77
-  %79 = OpLoad.storage_buffer.i64 %78
-  %80 = OpCompositeConstruct.v4i64 %70, %73, %76, %79
-  %81 = OpConstant.offset64 32
-  %82 = OpPtrAccessChain.storage_buffer.i64.byte_offset %input, %81
-  %83 = OpLoad.storage_buffer.i64 %82
-  %84 = OpConstant.offset64 40
-  %85 = OpPtrAccessChain.storage_buffer.i64.byte_offset %input, %84
-  %86 = OpLoad.storage_buffer.i64 %85
-  %87 = OpConstant.offset64 48
-  %88 = OpPtrAccessChain.storage_buffer.i64.byte_offset %input, %87
-  %89 = OpLoad.storage_buffer.i64 %88
-  %90 = OpCompositeConstruct.v3i64 %83, %86, %89
-  %92 = OpPtrAccessChain.storage_buffer.i64.byte_offset %count_input, %68
-  %93 = OpLoad.storage_buffer.i64 %92
-  %95 = OpPtrAccessChain.storage_buffer.i64.byte_offset %count_input, %71
-  %96 = OpLoad.storage_buffer.i64 %95
-  %98 = OpPtrAccessChain.storage_buffer.i64.byte_offset %count_input, %74
-  %99 = OpLoad.storage_buffer.i64 %98
-  %101 = OpPtrAccessChain.storage_buffer.i64.byte_offset %count_input, %77
-  %102 = OpLoad.storage_buffer.i64 %101
-  %103 = OpCompositeConstruct.v4i64 %93, %96, %99, %102
-  %105 = OpPtrAccessChain.storage_buffer.i64.byte_offset %count_input, %81
-  %106 = OpLoad.storage_buffer.i64 %105
-  %108 = OpPtrAccessChain.storage_buffer.i64.byte_offset %count_input, %84
-  %109 = OpLoad.storage_buffer.i64 %108
-  %111 = OpPtrAccessChain.storage_buffer.i64.byte_offset %count_input, %87
-  %112 = OpLoad.storage_buffer.i64 %111
-  %113 = OpCompositeConstruct.v3i64 %106, %109, %112
-  %114 = OpShiftLeftLogical.v4i64 %80, %103
-  %115 = OpCompositeExtract.v4i64.i64 %114, 0
-  %116 = OpCompositeExtract.v4i64.i64 %114, 1
-  %117 = OpCompositeExtract.v4i64.i64 %114, 2
-  %118 = OpCompositeExtract.v4i64.i64 %114, 3
-  %120 = OpPtrAccessChain.storage_buffer.i64.byte_offset %output, %68
-  OpStore.storage_buffer.i64 %120, %115
-  %122 = OpPtrAccessChain.storage_buffer.i64.byte_offset %output, %71
-  OpStore.storage_buffer.i64 %122, %116
-  %124 = OpPtrAccessChain.storage_buffer.i64.byte_offset %output, %74
-  OpStore.storage_buffer.i64 %124, %117
-  %126 = OpPtrAccessChain.storage_buffer.i64.byte_offset %output, %77
-  OpStore.storage_buffer.i64 %126, %118
-  %127 = OpShiftLeftLogical.v3i64 %90, %113
-  %128 = OpCompositeExtract.v3i64.i64 %127, 0
-  %129 = OpCompositeExtract.v3i64.i64 %127, 1
-  %130 = OpCompositeExtract.v3i64.i64 %127, 2
-  %132 = OpPtrAccessChain.storage_buffer.i64.byte_offset %output, %81
-  OpStore.storage_buffer.i64 %132, %128
-  %134 = OpPtrAccessChain.storage_buffer.i64.byte_offset %output, %84
-  OpStore.storage_buffer.i64 %134, %129
-  %136 = OpPtrAccessChain.storage_buffer.i64.byte_offset %output, %87
-  OpStore.storage_buffer.i64 %136, %130
-  %137 = OpShiftRightLogical.v4i64 %80, %103
-  %138 = OpCompositeExtract.v4i64.i64 %137, 0
-  %139 = OpCompositeExtract.v4i64.i64 %137, 1
-  %140 = OpCompositeExtract.v4i64.i64 %137, 2
-  %141 = OpCompositeExtract.v4i64.i64 %137, 3
-  %142 = OpConstant.offset64 56
-  %143 = OpPtrAccessChain.storage_buffer.i64.byte_offset %output, %142
-  OpStore.storage_buffer.i64 %143, %138
-  %144 = OpConstant.offset64 64
-  %145 = OpPtrAccessChain.storage_buffer.i64.byte_offset %output, %144
-  OpStore.storage_buffer.i64 %145, %139
-  %146 = OpConstant.offset64 72
-  %147 = OpPtrAccessChain.storage_buffer.i64.byte_offset %output, %146
-  OpStore.storage_buffer.i64 %147, %140
-  %148 = OpConstant.offset64 80
-  %149 = OpPtrAccessChain.storage_buffer.i64.byte_offset %output, %148
-  OpStore.storage_buffer.i64 %149, %141
-  %150 = OpShiftRightLogical.v3i64 %90, %113
-  %151 = OpCompositeExtract.v3i64.i64 %150, 0
-  %152 = OpCompositeExtract.v3i64.i64 %150, 1
-  %153 = OpCompositeExtract.v3i64.i64 %150, 2
-  %154 = OpConstant.offset64 88
-  %155 = OpPtrAccessChain.storage_buffer.i64.byte_offset %output, %154
-  OpStore.storage_buffer.i64 %155, %151
-  %156 = OpConstant.offset64 96
-  %157 = OpPtrAccessChain.storage_buffer.i64.byte_offset %output, %156
-  OpStore.storage_buffer.i64 %157, %152
-  %158 = OpConstant.offset64 104
-  %159 = OpPtrAccessChain.storage_buffer.i64.byte_offset %output, %158
-  OpStore.storage_buffer.i64 %159, %153
-  %160 = OpShiftRightArithmetic.v4i64 %80, %103
-  %161 = OpCompositeExtract.v4i64.i64 %160, 0
-  %162 = OpCompositeExtract.v4i64.i64 %160, 1
-  %163 = OpCompositeExtract.v4i64.i64 %160, 2
-  %164 = OpCompositeExtract.v4i64.i64 %160, 3
-  %165 = OpConstant.offset64 112
-  %166 = OpPtrAccessChain.storage_buffer.i64.byte_offset %output, %165
-  OpStore.storage_buffer.i64 %166, %161
-  %167 = OpConstant.offset64 120
-  %168 = OpPtrAccessChain.storage_buffer.i64.byte_offset %output, %167
-  OpStore.storage_buffer.i64 %168, %162
-  %169 = OpConstant.offset64 128
-  %170 = OpPtrAccessChain.storage_buffer.i64.byte_offset %output, %169
-  OpStore.storage_buffer.i64 %170, %163
-  %171 = OpConstant.offset64 136
-  %172 = OpPtrAccessChain.storage_buffer.i64.byte_offset %output, %171
-  OpStore.storage_buffer.i64 %172, %164
-  %173 = OpShiftRightArithmetic.v3i64 %90, %113
-  %174 = OpCompositeExtract.v3i64.i64 %173, 0
-  %175 = OpCompositeExtract.v3i64.i64 %173, 1
-  %176 = OpCompositeExtract.v3i64.i64 %173, 2
-  %177 = OpConstant.offset64 144
-  %178 = OpPtrAccessChain.storage_buffer.i64.byte_offset %output, %177
-  OpStore.storage_buffer.i64 %178, %174
-  %179 = OpConstant.offset64 152
-  %180 = OpPtrAccessChain.storage_buffer.i64.byte_offset %output, %179
-  OpStore.storage_buffer.i64 %180, %175
-  %181 = OpConstant.offset64 160
-  %182 = OpPtrAccessChain.storage_buffer.i64.byte_offset %output, %181
-  OpStore.storage_buffer.i64 %182, %176
+  %32 = OpConstant.i32 0 : reg<spirv.id : index>
+  %33 = OpPtrAccessChain.storage_buffer.v4i64.address_index %input, %32
+  %34 = OpLoad.storage_buffer.v4i64 %33 : reg<spirv.id : vector<4xi64>>
+  %35 = OpConstant.offset64 32
+  %36 = OpPtrAccessChain.storage_buffer.v3i64.byte_offset %input, %35
+  %37 = OpLoad.storage_buffer.v3i64 %36 : reg<spirv.id : vector<3xi64>>
+  %39 = OpPtrAccessChain.storage_buffer.v4i64.address_index %count_input, %32
+  %40 = OpLoad.storage_buffer.v4i64 %39 : reg<spirv.id : vector<4xi64>>
+  %42 = OpPtrAccessChain.storage_buffer.v3i64.byte_offset %count_input, %35
+  %43 = OpLoad.storage_buffer.v3i64 %42 : reg<spirv.id : vector<3xi64>>
+  %44 = OpShiftLeftLogical.v4i64 %34, %40
+  %45 = OpShiftLeftLogical.v3i64 %37, %43
+  %46 = OpShiftRightLogical.v4i64 %34, %40
+  %47 = OpShiftRightLogical.v3i64 %37, %43
+  %48 = OpShiftRightArithmetic.v4i64 %34, %40
+  %49 = OpShiftRightArithmetic.v3i64 %37, %43
+  %51 = OpPtrAccessChain.storage_buffer.v4i64.address_index %output, %32
+  OpStore.storage_buffer.v4i64 %51, %44
+  %53 = OpPtrAccessChain.storage_buffer.v3i64.byte_offset %output, %35
+  OpStore.storage_buffer.v3i64 %53, %45
+  %54 = OpConstant.offset64 56
+  %55 = OpPtrAccessChain.storage_buffer.v4i64.byte_offset %output, %54
+  OpStore.storage_buffer.v4i64 %55, %46
+  %56 = OpConstant.offset64 88
+  %57 = OpPtrAccessChain.storage_buffer.v3i64.byte_offset %output, %56
+  OpStore.storage_buffer.v3i64 %57, %47
+  %58 = OpConstant.offset64 112
+  %59 = OpPtrAccessChain.storage_buffer.v4i64.byte_offset %output, %58
+  OpStore.storage_buffer.v4i64 %59, %48
+  %60 = OpConstant.i32 6 : reg<spirv.id : index>
+  %61 = OpPtrAccessChain.storage_buffer.v3i64.address_index %output, %60
+  OpStore.storage_buffer.v3i64 %61, %49
   return
 }
 

@@ -936,6 +936,20 @@ const loom_loop_domain_t* loom_value_fact_table_lookup_counted_loop_domain(
              : NULL;
 }
 
+const loom_value_id_t* loom_value_fact_table_lookup_constant_induction(
+    const loom_value_fact_table_t* table, const loom_region_t* region) {
+  const loom_value_fact_region_entry_t* entry =
+      loom_value_fact_table_lookup_region_entry(table, region);
+  if (!entry || !entry->counted_domain) {
+    return NULL;
+  }
+  const loom_value_id_t* induction = &entry->counted_domain->induction_value;
+  return loom_value_facts_is_exact(
+             loom_value_fact_table_lookup(table, *induction))
+             ? induction
+             : NULL;
+}
+
 void loom_value_fact_table_release_cfg_region(
     loom_value_fact_table_t* table,
     const loom_value_fact_cfg_region_t* structure) {

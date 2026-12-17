@@ -459,7 +459,7 @@ def test_integer_matrix_packets_keep_independent_signs_and_saturation() -> None:
 def test_generation_offsets_storage_buffer_address_before_pointer_conversion() -> None:
     access_row = _packet_row("spirv.op_ptr_access_chain.storage_buffer.f32.byte_offset")
     assert access_row.opcode == "LOOM_SPIRV_OP_CONVERT_U_TO_PTR"
-    assert access_row.form == "LOOM_SPIRV_PACKET_FORM_PHYSICAL_STORAGE_BUFFER_BYTE_OFFSET"
+    assert access_row.form == "LOOM_SPIRV_PACKET_FORM_PHYSICAL_ADDRESS"
     assert "LOOM_SPIRV_VALUE_CLASS_PTR_PHYSICAL_STORAGE_BUFFER" in access_row.result_type
     assert "LOOM_SPIRV_SCALAR_TYPE_F32" in access_row.result_type
     assert "LOOM_SPIRV_VALUE_CLASS_STORAGE_BUFFER_ADDRESS" in access_row.operand_types[0]

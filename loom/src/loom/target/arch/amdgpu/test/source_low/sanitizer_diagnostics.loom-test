@@ -12,3 +12,51 @@ func.def target(@target) @access_assert_workgroup_memory_rejected() {
   sanitizer.assert.access<read> %scratch_view[%element_index] : view<1xi32>
   func.return
 }
+
+// ====
+
+amdgpu.target<gfx11-generic> @target
+
+// Both reads may be inside the same live allocation even though the second
+// read exceeds the smallest permitted window.
+func.def target(@target) @repeated_read_requires_the_whole_window(%address: i64, %length: offset) {
+  %bytes = index.assume %length [range(%length, 4, 8)] : offset
+  %window = buffer.from_address<global> %address, %bytes : i64 -> buffer
+  %base = index.constant 0 : offset
+  %view = buffer.view %window[%base] : buffer -> view<2xi32>
+  // ERROR@+1: AMDGPU/023 {constraint_key="target_contract.sanitizer_access.unproven_address_window"}
+  sanitizer.assert.accesses<read> %view[0] {static_count = 2, static_extents = [1], static_strides = [1]} : view<2xi32>
+  func.return
+}
+
+// ====
+
+amdgpu.target<gfx11-generic> @target
+
+// The view selected from two origins cannot be checked against an unrelated
+// allocation's size. Losing its coordinate must keep the check obligation.
+func.def target(@target) @view_join_can_include_a_window(%address: i64, %length: offset, %storage: buffer, %use: i1) {
+  %window = buffer.from_address<global> %address, %length : i64 -> buffer
+  %global = buffer.assume.memory_space<global> %storage : buffer
+  %base = index.constant 0 : offset
+  %lhs = buffer.view %window[%base] : buffer -> view<1xi32>
+  %rhs = buffer.view %global[%base] : buffer -> view<1xi32>
+  %view = scf.select %use, %lhs, %rhs : view<1xi32>
+  // ERROR@+1: AMDGPU/023 {constraint_key="target_contract.sanitizer_access.unproven_address_window"}
+  sanitizer.assert.access<read> %view[0] : view<1xi32>
+  func.return
+}
+
+// ====
+
+amdgpu.target<gfx11-generic> @target
+
+// Allocation shadow may allow byte zero even when the window is empty.
+func.def target(@target) @possibly_empty_window(%address: i64, %length: offset) -> (i32) {
+  %bytes = index.assume %length [range(%length, 0, 8)] : offset
+  %window = buffer.from_address<global> %address, %bytes : i64 -> buffer
+  %base = index.constant 0 : offset
+  // ERROR@+1: AMDGPU/023 {constraint_key="target_contract.sanitizer_access.unproven_address_window"}
+  %byte = buffer.load.i8.u %window[%base]
+  func.return %byte : i32
+}
