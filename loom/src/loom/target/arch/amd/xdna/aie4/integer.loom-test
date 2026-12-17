@@ -811,3 +811,30 @@ func.def @negate_words(%storage: buffer) {
   vector.store %13, %v[32] : vector<32xi32>, view<64xi32>
   func.return
 }
+
+// ====
+
+// RUN: emit source-low output=low
+
+aie4.target<core> @core
+
+// The signed identity needs no register. An unsigned seed and every
+// packet lane must enter the same signed ordering before the reduction.
+func.def target(@core) @word_extrema(%words: vector<32xi32>, %seed: i32) -> (i32, i32) {
+  %low = scalar.constant -2147483648 : i32
+  %peak = vector.reduce<maxsi> %words, %low : vector<32xi32>, i32
+  %least = vector.reduce<minui> %words, %seed : vector<32xi32>, i32
+  func.return %peak, %least : i32, i32
+}
+
+// ----
+low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @word_extrema(%words: reg<aie4.x x2>, %seed: reg<aie4.r>) -> (reg<aie4.r>, reg<aie4.r>) asm {
+  %peak = vmaxr.i32 %words
+  %12 = mov.r.long -2147483648
+  %13 = vbroadcast.32.y %12
+  %14 = vbxor.y %words, %13
+  %15 = xor.r %seed, %12
+  %16 = vminr.i32.r %14, %15
+  %least = xor.r %16, %12
+  return %peak, %least
+}

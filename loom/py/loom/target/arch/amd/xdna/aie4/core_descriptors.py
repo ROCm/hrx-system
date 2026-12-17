@@ -943,6 +943,19 @@ _OPERATIONS = (
         )
     ),
     *(
+        Operation(
+            f"v{relation}r.i32{suffix}",
+            f"V{relation.upper()}R_max_reduce{stem}",
+            (Register("dst", "r"),),
+            (Register("src", "y"), *seed),
+        )
+        for relation in ("min", "max")
+        for suffix, stem, seed in (
+            ("", "", ()),
+            (".r", "_scalar", (Register("scalar", "r"),)),
+        )
+    ),
+    *(
         op
         for kind, form in _MMAC.items()
         for op in (
