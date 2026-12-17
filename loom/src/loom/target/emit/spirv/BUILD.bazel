@@ -218,6 +218,7 @@ loom_cc_library(
         "//loom/src/loom/codegen/low:representation_binding",
         "//loom/src/loom/error:emitter",
         "//loom/src/loom/ir",
+        "//loom/src/loom/ops:vocabulary",
         "//loom/src/loom/ops/low",
         "//loom/src/loom/target:facts",
         "//loom/src/loom/target:math_policy",

@@ -1,4 +1,4 @@
-// RUN: with-checks emit spirv-dis validate
+// RUN: emit spirv-dis validate
 // REQUIRES: spirv-dis, spirv-val
 
 spirv.target<vulkan1_3> @target
@@ -16,8 +16,44 @@ low.func.def target<spirv.logical.core>(@target) abi(shader_entry_point) @named_
 }
 
 // ----
-CHECK: %old = OpAtomicIAdd %int %ptr %uint_2 %uint_258 %value
-CHECK: %prior = OpAtomicCompareExchange %int %ptr %uint_2 %uint_264 %uint_258 %value %old
+               OpCapability Shader
+               OpCapability VulkanMemoryModel
+               OpCapability PhysicalStorageBufferAddresses
+               OpCapability Int64
+               OpExtension "SPV_KHR_vulkan_memory_model"
+               OpExtension "SPV_KHR_physical_storage_buffer"
+               OpMemoryModel PhysicalStorageBuffer64 Vulkan
+               OpEntryPoint GLCompute %named_atomic_ordering "named_atomic_ordering"
+               OpExecutionMode %named_atomic_ordering LocalSize 1 1 1
+               OpName %named_atomic_ordering "named_atomic_ordering"
+               OpName %base "base"
+               OpName %index "index"
+               OpName %value "value"
+               OpName %ptr "ptr"
+               OpName %old "old"
+               OpName %prior "prior"
+       %void = OpTypeVoid
+          %3 = OpTypeFunction %void
+        %int = OpTypeInt 32 1
+       %uint = OpTypeInt 32 0
+     %uint_1 = OpConstant %uint 1
+%_arr_int_uint_1 = OpTypeArray %int %uint_1
+%_ptr_Workgroup__arr_int_uint_1 = OpTypePointer Workgroup %_arr_int_uint_1
+       %base = OpVariable %_ptr_Workgroup__arr_int_uint_1 Workgroup
+      %index = OpConstant %int 0
+      %value = OpConstant %int 7
+%_ptr_Workgroup_int = OpTypePointer Workgroup %int
+     %uint_2 = OpConstant %uint 2
+ %uint_16642 = OpConstant %uint 16642
+ %uint_24840 = OpConstant %uint 24840
+%named_atomic_ordering = OpFunction %void None %3
+          %4 = OpLabel
+        %ptr = OpAccessChain %_ptr_Workgroup_int %base %index
+               OpStore %ptr %index Aligned|NonPrivatePointer 4
+        %old = OpAtomicIAdd %int %ptr %uint_2 %uint_16642 %value
+      %prior = OpAtomicCompareExchange %int %ptr %uint_2 %uint_24840 %uint_16642 %value %old
+               OpReturn
+               OpFunctionEnd
 
 // ====
 // RUN: with-checks format bytecode

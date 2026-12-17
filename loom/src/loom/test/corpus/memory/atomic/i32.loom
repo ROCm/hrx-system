@@ -226,3 +226,61 @@ check.scenario @indirect_integer_atomic_i32_values {
   }
   check.return
 }
+
+// Each workgroup writes one payload word, then tries to publish first. The
+// failed comparison acquires the other workgroup's write. Either workgroup
+// can run to completion first, so there is no spin or scheduling assumption.
+kernel.def @atomic_publication_i32() {
+  %unit = index.constant 1 : index
+  %writers = index.constant 2 : index
+  kernel.launch.config workgroups(%writers, %unit, %unit) workgroup_size(%unit, %unit, %unit) : index
+} launch(%input: buffer, %storage: buffer) {
+  %group = kernel.workgroup.id<x> : index
+  %base = index.constant 0 : offset
+  %payload_base = index.constant 8 : offset
+  %source = buffer.view %input[%base] : buffer -> view<2xi32>
+  %global = buffer.assume.memory_space<global> %storage : buffer
+  %state = buffer.view %global[%base] : buffer -> view<8xi32>
+  %payload = buffer.view %global[%payload_base] : buffer -> view<2xi32>
+  %value = view.load %source[%group] : view<2xi32> -> i32
+  view.store %value, %payload[%group] : i32, view<2xi32>
+  %empty = scalar.constant 0 : i32
+  %ready = scalar.constant 1 : i32
+  %prior = view.atomic.cmpxchg %empty, %ready, %state[1] {failure_ordering = acquire, scope = device, success_ordering = acq_rel} : i32, view<8xi32> -> i32
+  %reader = scalar.cmpi eq, %prior, %ready : i32
+  scf.if %reader {
+    %left = view.load %payload[0] : view<2xi32> -> i32
+    %right = view.load %payload[1] : view<2xi32> -> i32
+    view.store %left, %state[4] : i32, view<8xi32>
+    view.store %right, %state[5] : i32, view<8xi32>
+  }
+  kernel.return
+}
+
+func.def @atomic_publication_i32_oracle(%input: buffer, %storage: buffer) {
+  %base = index.constant 0 : offset
+  %source = buffer.view %input[%base] : buffer -> view<2xi32>
+  %state = buffer.view %storage[%base] : buffer -> view<8xi32>
+  %ready = scalar.constant 1 : i32
+  %left = view.load %source[0] : view<2xi32> -> i32
+  %right = view.load %source[1] : view<2xi32> -> i32
+  view.store %ready, %state[1] : i32, view<8xi32>
+  view.store %left, %state[2] : i32, view<8xi32>
+  view.store %right, %state[3] : i32, view<8xi32>
+  view.store %left, %state[4] : i32, view<8xi32>
+  view.store %right, %state[5] : i32, view<8xi32>
+  func.return
+}
+
+check.scenario @atomic_publication_i32_values {
+  check.trial[32](%trial: index, %entropy: check.entropy) {
+    %seed = check.entropy.read %entropy[%trial] : check.entropy -> i64
+    %input = check.generate.random.uniform seed(%seed) range(1 to 2147483647) : tensor<2xi32>
+    %storage = check.generate.fill value(0) : tensor<8xi32>
+    check.compare<@atomic_publication_i32, @atomic_publication_i32_oracle>(%input, %storage) : (tensor<2xi32>, tensor<8xi32>) -> () {
+      check.expect.bitwise actual(%input) expected(%input) : tensor<2xi32>
+      check.expect.bitwise actual(%storage) expected(%storage) : tensor<8xi32>
+    }
+  }
+  check.return
+}

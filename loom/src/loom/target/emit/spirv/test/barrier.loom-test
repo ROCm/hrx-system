@@ -31,19 +31,19 @@ low.func.def target<spirv.logical.core>(@target) abi(shader_entry_point) @spirv_
        %uint = OpTypeInt 32 0
      %uint_3 = OpConstant %uint 3
      %uint_2 = OpConstant %uint 2
-   %uint_264 = OpConstant %uint 264
-    %uint_66 = OpConstant %uint 66
-    %uint_68 = OpConstant %uint 68
-    %uint_72 = OpConstant %uint 72
+ %uint_24840 = OpConstant %uint 24840
+ %uint_16450 = OpConstant %uint 16450
+  %uint_8260 = OpConstant %uint 8260
+ %uint_24648 = OpConstant %uint 24648
 %spirv_barriers = OpFunction %void None %3
           %4 = OpLabel
-               OpControlBarrier %uint_3 %uint_2 %uint_264
-               OpControlBarrier %uint_2 %uint_2 %uint_264
-               OpControlBarrier %uint_3 %uint_2 %uint_66
-               OpControlBarrier %uint_2 %uint_2 %uint_66
-               OpControlBarrier %uint_3 %uint_2 %uint_68
-               OpControlBarrier %uint_2 %uint_2 %uint_68
-               OpControlBarrier %uint_3 %uint_2 %uint_72
-               OpControlBarrier %uint_2 %uint_2 %uint_72
+               OpControlBarrier %uint_3 %uint_2 %uint_24840
+               OpControlBarrier %uint_2 %uint_2 %uint_24840
+               OpControlBarrier %uint_3 %uint_2 %uint_16450
+               OpControlBarrier %uint_2 %uint_2 %uint_16450
+               OpControlBarrier %uint_3 %uint_2 %uint_8260
+               OpControlBarrier %uint_2 %uint_2 %uint_8260
+               OpControlBarrier %uint_3 %uint_2 %uint_24648
+               OpControlBarrier %uint_2 %uint_2 %uint_24648
                OpReturn
                OpFunctionEnd

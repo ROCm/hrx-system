@@ -1,0 +1,201 @@
+// RUN: emit spirv-dis validate
+// REQUIRES: spirv-dis, spirv-val
+
+spirv.target<vulkan1_3> @target {abi = hal_kernel}
+
+// Workgroup atomics also order the caller's physical payload accesses. A
+// shared helper sees both calling contexts. The second entry's own physical
+// accesses remain independent of its Workgroup barrier.
+low.func.def target<spirv.logical.core>(@target) @claim() asm {
+  %zero = OpConstant.i32 0
+  %storage = storage {byte_alignment = 4, byte_length = 4} : low.storage<workgroup>
+  %base = storage_address %storage : low.storage<workgroup> -> reg<spirv.ptr.workgroup.array.i32>
+  %flag = OpAccessChain.workgroup.i32.element_index %base, %zero
+  OpStore.workgroup.i32 %flag, %zero
+  %one = OpConstant.i32 1
+  %prior = OpAtomicCompareExchange.acq_rel.cmpxchg.workgroup.i32.workgroup %flag, %one, %zero, "acquire"
+  return
+}
+
+low.func.def target<spirv.logical.core>(@target) @increment(%lo: reg<spirv.id : i32>, %hi: reg<spirv.id : i32>) asm {
+  %address = OpCompositeConstruct.v2i32 %lo, %hi
+  %ptr = OpBitcast.v2i32.storage_buffer.i32 %address
+  %value = OpLoad.storage_buffer.i32 %ptr
+  %one = OpConstant.i32 1
+  %next = OpIAdd %value, %one
+  OpStore.storage_buffer.i32 %ptr, %next
+  return
+}
+
+low.kernel.def target<spirv.logical.core>(@target) workgroup_size(1, 1, 1) @publish(%lo: reg<spirv.id : i32>, %hi: reg<spirv.id : i32>) asm {
+  %zero = OpConstant.i32 0
+  %storage = storage {byte_alignment = 4, byte_length = 4} : low.storage<private>
+  %base = storage_address %storage : low.storage<private> -> reg<spirv.ptr.function.array.i32>
+  %scratch = OpAccessChain.function.i32.element_index %base, %zero
+  OpStore.function.i32 %scratch, %lo
+  %payload = OpLoad.function.i32 %scratch
+  %address = OpCompositeConstruct.v2i32 %lo, %hi
+  %ptr = OpBitcast.v2i32.storage_buffer.i32 %address
+  OpStore.storage_buffer.i32 %ptr, %payload
+  low.func.call @claim() : ()
+  low.func.call @increment(%lo, %hi) : (reg<spirv.id : i32>, reg<spirv.id : i32>)
+  return
+}
+
+// Only this last relaxed operation selects the Vulkan memory model for
+// every function in the module, including the already emitted helpers.
+low.kernel.def target<spirv.logical.core>(@target) workgroup_size(1, 1, 1) @independent(%lo: reg<spirv.id : i32>, %hi: reg<spirv.id : i32>) asm {
+  low.func.call @increment(%lo, %hi) : (reg<spirv.id : i32>, reg<spirv.id : i32>)
+  %address = OpCompositeConstruct.v2i32 %lo, %hi
+  %ptr = OpBitcast.v2i32.storage_buffer.i32 %address
+  OpStore.storage_buffer.i32 %ptr, %lo
+  OpControlBarrier.workgroup.workgroup.acq_rel
+  %old = OpAtomicLoad.storage_buffer.i32.queue_family %ptr, "relaxed"
+  return
+}
+
+// ----
+               OpCapability Shader
+               OpCapability VulkanMemoryModel
+               OpCapability PhysicalStorageBufferAddresses
+               OpExtension "SPV_KHR_vulkan_memory_model"
+               OpExtension "SPV_KHR_physical_storage_buffer"
+               OpMemoryModel PhysicalStorageBuffer64 Vulkan
+               OpEntryPoint GLCompute %publish "publish"
+               OpEntryPoint GLCompute %independent "independent"
+               OpExecutionMode %publish LocalSize 1 1 1
+               OpExecutionMode %independent LocalSize 1 1 1
+               OpName %increment "increment"
+               OpName %lo "lo"
+               OpName %hi "hi"
+               OpName %address "address"
+               OpName %ptr "ptr"
+               OpName %value "value"
+               OpName %one "one"
+               OpName %next "next"
+               OpName %claim "claim"
+               OpName %zero "zero"
+               OpName %base "base"
+               OpName %flag "flag"
+               OpName %one_0 "one"
+               OpName %prior "prior"
+               OpName %publish "publish"
+               OpName %lo_0 "lo"
+               OpName %hi_0 "hi"
+               OpName %zero_0 "zero"
+               OpName %base_0 "base"
+               OpName %scratch "scratch"
+               OpName %payload "payload"
+               OpName %address_0 "address"
+               OpName %ptr_0 "ptr"
+               OpName %independent "independent"
+               OpName %lo_1 "lo"
+               OpName %hi_1 "hi"
+               OpName %address_1 "address"
+               OpName %ptr_1 "ptr"
+               OpName %old "old"
+               OpModuleProcessed "iree.vulkan.bda.v1[publish].root=0,32"
+               OpModuleProcessed "iree.vulkan.bda.v1[publish].constant_offset=32"
+               OpModuleProcessed "iree.vulkan.bda.v1[publish].constant_length=8"
+               OpModuleProcessed "iree.vulkan.bda.v1[publish].bindings=0"
+               OpModuleProcessed "iree.vulkan.bda.v1[independent].root=0,32"
+               OpModuleProcessed "iree.vulkan.bda.v1[independent].constant_offset=32"
+               OpModuleProcessed "iree.vulkan.bda.v1[independent].constant_length=8"
+               OpModuleProcessed "iree.vulkan.bda.v1[independent].bindings=0"
+               OpDecorate %_ptr_PhysicalStorageBuffer_int ArrayStride 4
+               OpDecorate %_arr_uint_uint_2_0 ArrayStride 4
+               OpDecorate %_struct_72 Block
+               OpMemberDecorate %_struct_72 0 Offset 0
+               OpMemberDecorate %_struct_72 1 Offset 8
+               OpMemberDecorate %_struct_72 2 Offset 16
+               OpMemberDecorate %_struct_72 3 Offset 20
+               OpMemberDecorate %_struct_72 4 Offset 24
+               OpMemberDecorate %_struct_72 5 Offset 28
+               OpMemberDecorate %_struct_72 6 Offset 32
+        %int = OpTypeInt 32 1
+       %void = OpTypeVoid
+          %4 = OpTypeFunction %void %int %int
+      %v2int = OpTypeVector %int 2
+%_ptr_PhysicalStorageBuffer_int = OpTypePointer PhysicalStorageBuffer %int
+        %one = OpConstant %int 1
+         %16 = OpTypeFunction %void
+       %zero = OpConstant %int 0
+       %uint = OpTypeInt 32 0
+     %uint_1 = OpConstant %uint 1
+%_arr_int_uint_1 = OpTypeArray %int %uint_1
+%_ptr_Workgroup__arr_int_uint_1 = OpTypePointer Workgroup %_arr_int_uint_1
+       %base = OpVariable %_ptr_Workgroup__arr_int_uint_1 Workgroup
+%_ptr_Workgroup_int = OpTypePointer Workgroup %int
+      %one_0 = OpConstant %int 1
+     %uint_2 = OpConstant %uint 2
+ %uint_24904 = OpConstant %uint 24904
+ %uint_16706 = OpConstant %uint 16706
+%_ptr_PushConstant_uint = OpTypePointer PushConstant %uint
+      %int_6 = OpConstant %int 6
+      %int_0 = OpConstant %int 0
+      %int_1 = OpConstant %int 1
+     %zero_0 = OpConstant %int 0
+%_ptr_Function__arr_int_uint_1 = OpTypePointer Function %_arr_int_uint_1
+%_ptr_Function_int = OpTypePointer Function %int
+ %uint_24840 = OpConstant %uint 24840
+     %uint_5 = OpConstant %uint 5
+     %uint_0 = OpConstant %uint 0
+     %v2uint = OpTypeVector %uint 2
+   %uint_2_0 = OpConstant %uint 2
+%_arr_uint_uint_2_0 = OpTypeArray %uint %uint_2_0
+ %_struct_72 = OpTypeStruct %v2uint %v2uint %uint %uint %uint %uint %_arr_uint_uint_2_0
+%_ptr_PushConstant__struct_72 = OpTypePointer PushConstant %_struct_72
+         %32 = OpVariable %_ptr_PushConstant__struct_72 PushConstant
+  %increment = OpFunction %void None %4
+         %lo = OpFunctionParameter %int
+         %hi = OpFunctionParameter %int
+          %7 = OpLabel
+    %address = OpCompositeConstruct %v2int %lo %hi
+        %ptr = OpBitcast %_ptr_PhysicalStorageBuffer_int %address
+      %value = OpLoad %int %ptr Aligned|NonPrivatePointer 4
+       %next = OpIAdd %int %value %one
+               OpStore %ptr %next Aligned|NonPrivatePointer 4
+               OpReturn
+               OpFunctionEnd
+      %claim = OpFunction %void None %16
+         %17 = OpLabel
+       %flag = OpAccessChain %_ptr_Workgroup_int %base %zero
+               OpStore %flag %zero Aligned|NonPrivatePointer 4
+      %prior = OpAtomicCompareExchange %int %flag %uint_2 %uint_24904 %uint_16706 %one_0 %zero
+               OpReturn
+               OpFunctionEnd
+    %publish = OpFunction %void None %16
+         %33 = OpLabel
+     %base_0 = OpVariable %_ptr_Function__arr_int_uint_1 Function
+         %37 = OpAccessChain %_ptr_PushConstant_uint %32 %int_6 %int_0
+         %38 = OpLoad %uint %37 Aligned 4
+       %lo_0 = OpBitcast %int %38
+         %41 = OpAccessChain %_ptr_PushConstant_uint %32 %int_6 %int_1
+         %42 = OpLoad %uint %41 Aligned 4
+       %hi_0 = OpBitcast %int %42
+    %scratch = OpAccessChain %_ptr_Function_int %base_0 %zero_0
+               OpStore %scratch %lo_0 Aligned 4
+    %payload = OpLoad %int %scratch Aligned 4
+  %address_0 = OpCompositeConstruct %v2int %lo_0 %hi_0
+      %ptr_0 = OpBitcast %_ptr_PhysicalStorageBuffer_int %address_0
+               OpStore %ptr_0 %payload Aligned|NonPrivatePointer 4
+         %52 = OpFunctionCall %void %claim
+         %53 = OpFunctionCall %void %increment %lo_0 %hi_0
+               OpReturn
+               OpFunctionEnd
+%independent = OpFunction %void None %16
+         %55 = OpLabel
+         %56 = OpAccessChain %_ptr_PushConstant_uint %32 %int_6 %int_0
+         %57 = OpLoad %uint %56 Aligned 4
+       %lo_1 = OpBitcast %int %57
+         %59 = OpAccessChain %_ptr_PushConstant_uint %32 %int_6 %int_1
+         %60 = OpLoad %uint %59 Aligned 4
+       %hi_1 = OpBitcast %int %60
+         %62 = OpFunctionCall %void %increment %lo_1 %hi_1
+  %address_1 = OpCompositeConstruct %v2int %lo_1 %hi_1
+      %ptr_1 = OpBitcast %_ptr_PhysicalStorageBuffer_int %address_1
+               OpStore %ptr_1 %lo_1 Aligned 4
+               OpControlBarrier %uint_2 %uint_2 %uint_24840
+        %old = OpAtomicLoad %int %ptr_1 %uint_5 %uint_0
+               OpReturn
+               OpFunctionEnd

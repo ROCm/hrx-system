@@ -171,7 +171,7 @@ low.func.def target<spirv.logical.core>(@target) abi(shader_entry_point) @ordina
      %v2long = OpTypeVector %long 2
      %v2bool = OpTypeVector %bool 2
      %uint_2 = OpConstant %uint 2
-   %uint_264 = OpConstant %uint 264
+ %uint_24840 = OpConstant %uint 24840
 %ordinary_vector_integer = OpFunction %void None %3
           %4 = OpLabel
         %lhs = OpCompositeConstruct %v4int %five %six %seven %eight
@@ -228,7 +228,7 @@ low.func.def target<spirv.logical.core>(@target) abi(shader_entry_point) @ordina
                OpSelectionMerge %77 None
                OpBranchConditional %final_condition %76 %77
          %76 = OpLabel
-               OpControlBarrier %uint_2 %uint_2 %uint_264
+               OpControlBarrier %uint_2 %uint_2 %uint_24840
                OpBranch %77
          %77 = OpLabel
                OpReturn

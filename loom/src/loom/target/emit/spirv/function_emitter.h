@@ -34,6 +34,27 @@
 extern "C" {
 #endif
 
+// Memory operands depend on the entry points that can execute this body and
+// the one memory model ultimately declared for the whole module.
+typedef struct loom_spirv_function_memory_t {
+  // Storage classes accessed by this function and its callees.
+  uint32_t accessed_classes;
+  // Storage classes ordered by a barrier or non-relaxed atomic.
+  uint32_t ordered_classes;
+  // Distinct functions that consume this function's memory effects.
+  struct loom_spirv_memory_caller_t* callers;
+  // Symbolic OpConstant declarations for distinct non-relaxed semantics.
+  struct loom_spirv_memory_constant_t* constants;
+  // Memory Access operands in the function section.
+  struct loom_spirv_memory_access_t* accesses;
+  // Number of deferred access masks.
+  iree_host_size_t access_count;
+  // Arena-owned capacity of |accesses|.
+  iree_host_size_t access_capacity;
+  // Number of declaration words inserted ahead of the recorded positions.
+  iree_host_size_t prefix_word_count;
+} loom_spirv_function_memory_t;
+
 // Module-planned physical identity and signature for one emitted function.
 typedef struct loom_spirv_function_emission_plan_t {
   // Semantic function plan owning the Low body and value types.
@@ -57,6 +78,8 @@ typedef struct loom_spirv_function_emission_plan_t {
   uint32_t builtin_interface_variable_ids[LOOM_SPIRV_BUILTIN_VARIABLE_COUNT];
   // Transitive non-Input/Output globals, retained for SPIR-V 1.4 interfaces.
   loom_spirv_entry_interface_t entry_interface;
+  // Memory effects and operand locations retained until the model is fixed.
+  loom_spirv_function_memory_t memory;
   // True after this function body and its transitive requirements are emitted.
   bool emission_complete;
   // Transitive Workgroup variables outside explicit-layout blocks. An entry
