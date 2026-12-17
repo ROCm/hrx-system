@@ -85,12 +85,12 @@ class SourceStorageTest : public SourceTextServiceTest,
 };
 
 TEST_P(SourceStorageTest, DeclaredAndProtocolRootsShareOneAdmission) {
-  constexpr uint64_t kPage = 2 * 1024 * 1024;
+  constexpr uint64_t kSlabBytes = 2 * 1024 * 1024;
   const loom_runtime_pool_options_t options = {
       .elastic = true,
-      .weight_slab_size = kPage,
-      .state_slab_size = kPage,
-      .memory_limit = 4 * kPage,
+      .weight_slab_size = kSlabBytes,
+      .state_slab_size = kSlabBytes,
+      .memory_limit = 3 * kSlabBytes + kSlabBytes / 2,
   };
   const std::string name =
       "storage" + std::to_string(loom_runtime_device_group_pool_count(group_));
@@ -122,6 +122,17 @@ TEST_P(SourceStorageTest, DeclaredAndProtocolRootsShareOneAdmission) {
                                   IREE_STATUS_RESOURCE_EXHAUSTED));
   EXPECT_EQ(model_->source.initial_device_bytes, options.memory_limit);
   EXPECT_GT(loom_serve_text_model_weight_statistics(model_).reserved_bytes, 0u);
+  ASSERT_NO_FATAL_FAILURE(ReleaseRefusedModel());
+
+  // Both logical footprints fit. Three whole slabs for the declaration
+  // leave insufficient physical capacity for a fourth to back the small
+  // roots. Demand must not pin weights while this placement is pending.
+  ASSERT_NO_FATAL_FAILURE(
+      Prepare(false, 3 * kSlabBytes, IREE_STATUS_RESOURCE_EXHAUSTED));
+  ASSERT_NE(model_->residency, nullptr);
+  EXPECT_LT(model_->source.initial_device_bytes +
+                loom_runtime_residency_activation_footprint(model_->residency),
+            options.memory_limit);
   ASSERT_NO_FATAL_FAILURE(ReleaseRefusedModel());
 
   ASSERT_NO_FATAL_FAILURE(Prepare(false));
