@@ -1198,6 +1198,10 @@ static iree_status_t loom_low_emission_frame_build_spill_free_impl(
       if (compare_pressure) {
         trial_options.schedule_strategy = LOOM_LOW_SCHEDULE_STRATEGY_PRESSURE;
       } else {
+        // Rewritten producers already sit next to their users in source
+        // order. Extra prerequisites here would prevent latency hiding.
+        trial_options.schedule_flags &=
+            ~LOOM_LOW_SCHEDULE_FLAG_REPAIR_PRIVATE_TRANSFERS;
         trial_options.schedule_flags |=
             LOOM_LOW_SCHEDULE_FLAG_PREFER_SOURCE_ORDER;
       }
@@ -1237,8 +1241,7 @@ static iree_status_t loom_low_emission_frame_build_spill_free_impl(
         repair_options.schedule_strategy = trial_options.schedule_strategy;
         if (compare_traffic && trial.allocation.spill_plan_count != 0) {
           // Repair the selected order after rematerialization changes the IR.
-          repair_options.schedule_flags |=
-              LOOM_LOW_SCHEDULE_FLAG_PREFER_SOURCE_ORDER;
+          repair_options.schedule_flags = trial_options.schedule_flags;
         }
         loom_low_emission_frame_accept_trial(&trial, scratch_arena,
                                              frame_checkpoint, &frame);
@@ -1346,9 +1349,9 @@ static iree_status_t loom_low_emission_frame_build_spill_free_impl(
         loom_low_emission_frame_advance_repair_iteration(statistics);
         continue;
       }
-      // Keep the successful register-only path intact. Once repairs are
-      // exhausted, retain their IR and permit native spill traffic for the
-      // rest of this function. No other function inherits this decision.
+      // Private transfers can float apart from their consumers even after
+      // replay splits their live ranges. Exhaust ordinary orders before
+      // imposing the lifetime constraints found by this schedule.
       if (!iree_any_bit_set(repair_options.allocation_flags,
                             LOOM_LOW_ALLOCATION_FLAG_ALLOW_DEFERRED_SPILLS) &&
           loom_low_allocation_failure_is_present(failure) &&
@@ -1357,6 +1360,19 @@ static iree_status_t loom_low_emission_frame_build_spill_free_impl(
                                ->reg_classes[failure->descriptor_reg_class_id]
                                .flags,
                            LOOM_LOW_REG_CLASS_FLAG_DEFERRED_SPILL)) {
+        if (schedule_policy == LOOM_LOW_SPILL_SCHEDULE_COMPARE_TRAFFIC &&
+            rematerialization.per_user_values.bit_count != 0) {
+          // Restart issue scheduling on the repaired graph. Keep register
+          // relocation and blocker replay available for the new constraints.
+          // If that fails, price this issue order against source order.
+          repair_options.schedule_strategy =
+              LOOM_LOW_SCHEDULE_STRATEGY_RESOURCE_STALL;
+          if (frame.schedule.available_repairs != 0) {
+            repair_options.schedule_flags |= frame.schedule.available_repairs;
+            loom_low_emission_frame_advance_repair_iteration(statistics);
+            continue;
+          }
+        }
         repair_options.allocation_flags |=
             LOOM_LOW_ALLOCATION_FLAG_ALLOW_DEFERRED_SPILLS;
         loom_low_emission_frame_advance_repair_iteration(statistics);

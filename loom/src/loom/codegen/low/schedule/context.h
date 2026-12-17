@@ -541,6 +541,8 @@ typedef struct loom_low_schedule_build_state_t {
   uint32_t current_issue_cycle;
   // Pending visible descriptor node that can start a target pair.
   uint32_t pending_pair_affinity_node;
+  // Optional lifetime constraints found during setup classification.
+  loom_low_schedule_flags_t available_repairs;
 } loom_low_schedule_build_state_t;
 
 // Returns the pressure set shared by active function classes, or zero when the

@@ -119,24 +119,49 @@ static bool loom_low_schedule_setup_order_is_member(
   return has_per_user_placement;
 }
 
+// A private, replayable, input-free producer can follow a transfer across
+// banks without prolonging the lifetime of any captured storage.
+static bool loom_low_schedule_setup_order_can_delay_transfer(
+    const loom_low_schedule_build_state_t* state,
+    const loom_low_schedule_node_t* node,
+    const loom_low_schedule_value_record_t* result,
+    loom_value_ordinal_t operand) {
+  if (!iree_any_bit_set(
+          result->flags & state->values[operand].flags,
+          LOOM_LOW_SCHEDULE_VALUE_FLAG_REPLAYABLE_OUTSIDE_DOMAIN) ||
+      !iree_any_bit_set(
+          state->target.descriptor_set->reg_classes[result->register_class_id]
+              .flags,
+          LOOM_LOW_REG_CLASS_FLAGS_REGISTER_FIRST)) {
+    return false;
+  }
+  const loom_low_schedule_node_t* producer =
+      &state->nodes[state->value_producer_nodes[operand]];
+  return producer->block_index == node->block_index &&
+         producer->operand_count == 0 &&
+         loom_value_has_single_use(loom_module_value(
+             state->module, state->value_domain->value_ids[operand]));
+}
+
 // Artificial prerequisites must preserve the footprint of constrained storage.
 // Keep conversions and contractions available to pressure scheduling so those
 // inputs can retire before independent work.
 static bool loom_low_schedule_setup_order_preserves_completion_pressure(
-    const loom_low_schedule_build_state_t* state,
+    loom_low_schedule_build_state_t* state,
     const loom_low_schedule_node_t* node) {
   if (node->result_count != 1) {
     return false;
   }
   const loom_low_schedule_value_record_t* result =
       &state->values[loom_low_schedule_node_const_result_ordinals(node)[0]];
+  const loom_low_descriptor_set_t* descriptors = state->target.descriptor_set;
   const uint16_t result_pressure_set =
       result->unit_count != 0
           ? loom_low_reg_class_pressure_set_id(
-                &state->target.descriptor_set
-                     ->reg_classes[result->register_class_id])
+                &descriptors->reg_classes[result->register_class_id])
           : 0;
   uint64_t operand_units = 0;
+  loom_low_schedule_flags_t repairs = 0;
   const loom_value_ordinal_t* operands =
       loom_low_schedule_node_const_operand_ordinals(node);
   for (uint16_t i = 0; i < node->operand_count; ++i) {
@@ -149,14 +174,11 @@ static bool loom_low_schedule_setup_order_preserves_completion_pressure(
     if (operand->register_class_id != result->register_class_id &&
         (result_pressure_set == 0 ||
          loom_low_reg_class_pressure_set_id(
-             &state->target.descriptor_set
-                  ->reg_classes[operand->register_class_id]) !=
+             &descriptors->reg_classes[operand->register_class_id]) !=
              result_pressure_set)) {
       // A singleton may constrain the same storage more tightly than its
       // source class. Retaining the flexible source does not add storage, and
       // the fixed destination still needs its exclusion ordering.
-      const loom_low_descriptor_set_t* descriptors =
-          state->target.descriptor_set;
       if (result->unit_count != 1 ||
           !iree_all_bits_set(
               descriptors->reg_classes[result->register_class_id].flags,
@@ -168,19 +190,31 @@ static bool loom_low_schedule_setup_order_preserves_completion_pressure(
               loom_low_descriptor_set_physical_register_candidate(
                   descriptors, result->register_class_id, 0),
               NULL)) {
-        return false;
+        if (!loom_low_schedule_setup_order_can_delay_transfer(
+                state, node, result, operands[i])) {
+          return false;
+        }
+        repairs |= LOOM_LOW_SCHEDULE_FLAG_REPAIR_PRIVATE_TRANSFERS;
+        continue;
       }
     }
     operand_units += operand->unit_count;
   }
-  if (operand_units == 0) {
-    return true;
+  if (operand_units != 0 &&
+      (!loom_low_schedule_value_has_constrained_register(result) ||
+       operand_units > result->unit_count ||
+       iree_any_bit_set(node->flags,
+                        LOOM_LOW_SCHEDULE_NODE_FLAG_EARLY_CLOBBER |
+                            LOOM_LOW_SCHEDULE_NODE_FLAG_LATE_READS))) {
+    return false;
   }
-  return loom_low_schedule_value_has_constrained_register(result) &&
-         operand_units <= result->unit_count &&
-         !iree_any_bit_set(node->flags,
-                           LOOM_LOW_SCHEDULE_NODE_FLAG_EARLY_CLOBBER |
-                               LOOM_LOW_SCHEDULE_NODE_FLAG_LATE_READS);
+  // Publish only after proving every operand. A successful issue order can
+  // hoist the transfer to hide latency. A failed one can shorten its result.
+  if (repairs && !iree_all_bits_set(state->options->flags, repairs)) {
+    state->available_repairs |= repairs;
+    return false;
+  }
+  return true;
 }
 
 static bool loom_low_schedule_setup_order_mark_node(

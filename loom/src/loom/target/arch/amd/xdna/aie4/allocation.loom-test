@@ -46,3 +46,29 @@ low.func.def target<amd.xdna.aie4.core>(@core) @price_deferred_spills(%held: reg
 repair: frames=4 rematerialized_operands=0
 spills: 0
 materialized traffic: stores=0 reloads=0
+
+// ====
+
+// Each Y value occupies two of the four remaining X registers. Replaying
+// the bias only helps if the second broadcast can wait until %sum retires
+// %x. Its scalar input is a private literal in a different register bank.
+// RUN: emit low-allocation-query @private_broadcast strategy=resource-stall spill-free=compare-traffic repair-counts spill-count
+
+aie4.target<core> @core
+
+low.func.def target<amd.xdna.aie4.core>(@core) @private_broadcast(%held: reg<aie4.x x12>, %x: reg<aie4.x x2>) -> (reg<aie4.x x12>, reg<aie4.x x2>) asm {
+  %bits = mov.r.long 1078530011
+  %bias = vbroadcast.32.y %bits
+  %add = mov.rv8 0
+  %biased = vadd.f32 %x, %bias, %add
+  %mul = mov.rv8 794
+  %square = vmul.f32 %bias, %bias, %mul
+  %sum = vadd.f32 %biased, %x, %add
+  %result = vsub.f32 %sum, %square, %add
+  return %held, %result
+}
+
+// ----
+repair: frames=6 rematerialized_operands=3
+spills: 0
+materialized traffic: stores=0 reloads=0
