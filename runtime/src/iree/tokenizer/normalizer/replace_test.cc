@@ -223,6 +223,46 @@ TEST_F(ReplaceNormalizerTest, LimitedOutputCapacity) {
                             "c");
 }
 
+TEST_F(ReplaceNormalizerTest, EmptyViewsPreservePendingReplacement) {
+  for (auto pattern : {IREE_SV("x"), IREE_SV("xy")}) {
+    auto normalizer = CreateReplace(pattern, IREE_SV("123"));
+    ScopedNormalizerState state(normalizer.get());
+    char byte = 0;
+    auto output = iree_make_mutable_string_view(&byte, 1);
+    iree_host_size_t consumed = 0;
+    iree_host_size_t written = 0;
+    IREE_ASSERT_OK(iree_tokenizer_normalizer_state_process(
+        state.get(), pattern, output, IREE_TOKENIZER_NORMALIZER_FLAG_NONE,
+        &consumed, &written));
+    ASSERT_EQ(consumed, pattern.size);
+    ASSERT_EQ(written, 1u);
+    EXPECT_EQ(byte, '1');
+
+    IREE_ASSERT_OK(iree_tokenizer_normalizer_state_process(
+        state.get(), iree_string_view_empty(), iree_mutable_string_view_empty(),
+        IREE_TOKENIZER_NORMALIZER_FLAG_NONE, &consumed, &written));
+    EXPECT_EQ(consumed, 0u);
+    EXPECT_EQ(written, 0u);
+
+    IREE_ASSERT_OK(iree_tokenizer_normalizer_state_process(
+        state.get(), iree_string_view_empty(), output,
+        IREE_TOKENIZER_NORMALIZER_FLAG_NONE, &consumed, &written));
+    EXPECT_EQ(consumed, 0u);
+    ASSERT_EQ(written, 1u);
+    EXPECT_EQ(byte, '2');
+
+    IREE_ASSERT_OK(iree_tokenizer_normalizer_state_finalize(
+        state.get(), iree_mutable_string_view_empty(), &written));
+    EXPECT_EQ(written, 0u);
+    EXPECT_TRUE(iree_tokenizer_normalizer_state_has_pending(state.get()));
+    IREE_ASSERT_OK(iree_tokenizer_normalizer_state_finalize(state.get(), output,
+                                                            &written));
+    ASSERT_EQ(written, 1u);
+    EXPECT_EQ(byte, '3');
+    EXPECT_FALSE(iree_tokenizer_normalizer_state_has_pending(state.get()));
+  }
+}
+
 TEST_F(ReplaceNormalizerTest, PartialReplacementResume) {
   // Output buffer of 1 byte with a 3-byte replacement: must resume correctly.
   auto normalizer = CreateSingleByteReplace(0x20, IREE_SV("\xE2\x96\x81"));
