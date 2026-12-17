@@ -26,10 +26,10 @@ extern "C" {
 // The decoder:
 // 1. Maps shifted/identity codepoints to their original byte values
 // 2. Passes through non-mapping codepoints unchanged
-// 3. Validates the resulting bytes as UTF-8 (lossy, invalid -> U+FFFD)
+// 3. Decodes the byte stream, replacing each malformed UTF-8 subpart once
 //
-// This is a SHRINKING decoder: identity/shifted codepoints (2 bytes UTF-8)
-// become single bytes, while passthrough stays the same size.
+// Reverse mapping shrinks valid mapped text. Invalid raw bytes may expand to
+// three-byte replacements. Short writes stop at character boundaries.
 iree_status_t iree_tokenizer_decoder_byte_level_allocate(
     iree_allocator_t allocator, iree_tokenizer_decoder_t** out_decoder);
 

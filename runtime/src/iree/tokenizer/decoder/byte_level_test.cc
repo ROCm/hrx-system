@@ -14,6 +14,7 @@
 #include "iree/testing/gtest.h"
 #include "iree/testing/status_matchers.h"
 #include "iree/tokenizer/decoder/decoder_test_util.h"
+#include "iree/tokenizer/normalizer/normalizer_test_util.h"
 
 namespace iree::tokenizer {
 namespace {
@@ -56,7 +57,7 @@ TEST_F(ByteLevelDecoderTest, CreateAndDestroy) {
 TEST_F(ByteLevelDecoderTest, StateSizeIsReasonable) {
   iree_host_size_t state_size = iree_tokenizer_decoder_state_size(decoder());
   EXPECT_GT(state_size, 0u);
-  EXPECT_LE(state_size, 48u);  // State has pending_bytes[4] + resume_position.
+  EXPECT_LE(state_size, 48u);  // Incomplete prefix and resume position.
 }
 
 //===----------------------------------------------------------------------===//
@@ -252,6 +253,26 @@ TEST_F(ByteLevelDecoderTest, InvalidIncompleteSequenceAtEnd) {
   EXPECT_EQ(result, "\xEF\xBF\xBD");
 }
 
+TEST_F(ByteLevelDecoderTest, InterruptedPrefixKeepsTheNextCharacter) {
+  // F0 9F 98 is a valid prefix. C3 A9 begins a new character.
+  TestWithAllBatchSizes(decoder(), {"ð", "Ł", "ĺ", "Ã", "©"}, "�é",
+                        /*expect_pending_after_process=*/false);
+  testing::ScopedNormalizer transform;
+  IREE_ASSERT_OK(iree_tokenizer_decoder_byte_level_allocate_text_transform(
+      iree_allocator_system(), transform.put()));
+  testing::TestWithAllChunkSizes(transform.get(), "ðŁĺÃ©âĹ", "�é�",
+                                 /*expect_pending_after_process=*/true);
+}
+
+TEST_F(ByteLevelDecoderTest, InvalidPrefixesCannotAbsorbContinuationBytes) {
+  // C1 and F5 cannot start a character. F0 8F is overlong, F4 90
+  // exceeds U+10FFFF. Each byte is already invalid before EOF.
+  for (const char* token : {"ÁĢ", "õĢ", "ðı", "ôĲ"}) {
+    TestWithAllBatchSizes(decoder(), {token}, "��",
+                          /*expect_pending_after_process=*/false);
+  }
+}
+
 TEST_F(ByteLevelDecoderTest, PassthroughFlushesPendingInvalid) {
   // Pending invalid bytes get flushed as U+FFFD when passthrough is seen.
   // U+00C3 "Ã" -> byte 0xC3 (incomplete), then emoji flushes it.
@@ -401,45 +422,20 @@ TEST_F(ByteLevelDecoderTest, InvalidSequenceSplitAcrossTokens) {
 }
 
 TEST_F(ByteLevelDecoderTest, InvalidSequenceWithLimitedBuffer) {
-  // 3-byte invalid sequence requires 9 bytes of output (3 * U+FFFD).
-  // Test with small buffer that forces multiple writes.
+  // E0 80 80 is overlong. With room for one U+FFFD per call the
+  // decoder must retry the first 80 after replacing E0.
   ScopedDecoderState state(decoder());
-
-  // E0 80 80 (overlong NUL) via à Ģ Ģ.
-  // Keep string alive - views point into this vector.
-  std::vector<std::string> token_vec = {"\xC3\xA0\xC4\xA2\xC4\xA2"};
-  auto views = ToStringViews(token_vec);
-
-  // Buffer can only hold 2 replacement chars (6 bytes), but we need 3 (9
-  // bytes).
-  char buffer[6];
-  std::string result;
-
-  iree_host_size_t strings_consumed = 0;
-  iree_host_size_t bytes_written = 0;
-
-  // First process call should write nothing (can't fit all 9 bytes).
-  IREE_ASSERT_OK(iree_tokenizer_decoder_state_process(
-      state.get(), iree_tokenizer_make_string_list(views.data(), 1),
-      iree_make_mutable_string_view(buffer, sizeof(buffer)), &strings_consumed,
-      &bytes_written));
-
-  // The 9-byte replacement output doesn't fit in 6-byte buffer, so nothing
-  // is written and the token is not consumed.
-  EXPECT_EQ(strings_consumed, 0u);
-  EXPECT_EQ(bytes_written, 0u);
-
-  // Retry with adequate buffer (9+ bytes).
-  char large_buffer[16];
-  IREE_ASSERT_OK(iree_tokenizer_decoder_state_process(
-      state.get(), iree_tokenizer_make_string_list(views.data(), 1),
-      iree_make_mutable_string_view(large_buffer, sizeof(large_buffer)),
-      &strings_consumed, &bytes_written));
-
-  EXPECT_EQ(strings_consumed, 1u);
-  EXPECT_EQ(bytes_written, 9u);  // 3 * U+FFFD (3 bytes each).
-  result = std::string(large_buffer, bytes_written);
-  EXPECT_EQ(result, "\xEF\xBF\xBD\xEF\xBF\xBD\xEF\xBF\xBD");
+  const auto token = IREE_SV("àĢĢ");
+  char output[3];
+  for (size_t i = 0; i < 3; ++i) {
+    iree_host_size_t consumed = 0, written = 0;
+    IREE_ASSERT_OK(iree_tokenizer_decoder_state_process(
+        state.get(), {1, &token}, {output, sizeof(output)}, &consumed,
+        &written));
+    EXPECT_EQ(consumed, i == 2 ? 1u : 0u);
+    EXPECT_EQ(std::string(output, written), "�");
+  }
+  EXPECT_FALSE(iree_tokenizer_decoder_state_has_pending(state.get()));
 }
 
 TEST_F(ByteLevelDecoderTest, ValidThenInvalidSequence) {

@@ -330,6 +330,19 @@ TEST(TokenizerDecodeTest, ByteLevelJoinsUtf8AcrossTokens) {
   ExpectDecode(tokenizer, {8}, "o");
 }
 
+TEST(TokenizerDecodeTest, ByteLevelReplacesAnUnfinishedCharacterOnce) {
+  ScopedVocabBuilder vocab;
+  vocab.AddToken(0, "âĹ");  // E2 97, the spelling of GPT-2 ID 15926.
+  vocab.AddToken(1, "Ģ");   // 80 completes ◀.
+  vocab.AddToken(3, "!", IREE_TOKENIZER_TOKEN_ATTR_SPECIAL);
+  auto tokenizer = BuildForDecode(vocab.Build(), ByteLevel());
+  ExpectDecode(tokenizer, {0}, "�");
+  ExpectDecode(tokenizer, {0, 3, 1}, "�!�");
+  ExpectDecode(tokenizer, {0, 2, 1}, "◀");  // ID 2 is unused.
+  ExpectDecode(tokenizer, {0, 3, 1}, "◀",
+               IREE_TOKENIZER_DECODE_FLAG_SKIP_SPECIAL_TOKENS);
+}
+
 TEST(TokenizerDecodeTest, ByteLevelResumesInMiddleOfToken) {
   // "ĳo" supplies 91 6F. Its first byte completes Ñ, filling the two-byte
   // output buffer before the decoder can emit the trailing "o".

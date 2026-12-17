@@ -10,22 +10,18 @@
 
 #include "iree/base/internal/unicode.h"
 #include "iree/tokenizer/byte_level_tables.h"
+#include "iree/tokenizer/decoder/utf8.h"
 
 //===----------------------------------------------------------------------===//
 // ByteLevel Decoder Implementation
 //===----------------------------------------------------------------------===//
 
 typedef struct iree_tokenizer_decoder_byte_level_t {
+  // Immutable token decoder interface.
   iree_tokenizer_decoder_t base;
+  // Allocator owning this decoder.
   iree_allocator_t allocator;
 } iree_tokenizer_decoder_byte_level_t;
-
-typedef struct iree_tokenizer_byte_level_stream_t {
-  // Mapped bytes forming an incomplete UTF-8 sequence.
-  uint8_t pending_bytes[IREE_UNICODE_UTF8_MAX_BYTE_LENGTH];
-  // Number of mapped bytes not yet emitted.
-  uint8_t pending_count;
-} iree_tokenizer_byte_level_stream_t;
 
 typedef struct iree_tokenizer_decoder_byte_level_state_t {
   // Token decoder interface and immutable configuration back-pointer.
@@ -33,7 +29,7 @@ typedef struct iree_tokenizer_decoder_byte_level_state_t {
   // Resume point within the first unconsumed token.
   iree_host_size_t resume_position;
   // Byte accumulation independent of vocabulary token boundaries.
-  iree_tokenizer_byte_level_stream_t stream;
+  iree_tokenizer_utf8_state_t stream;
 } iree_tokenizer_decoder_byte_level_state_t;
 
 static const iree_tokenizer_decoder_vtable_t
@@ -94,119 +90,8 @@ static void iree_tokenizer_decoder_byte_level_state_deinitialize(
     iree_tokenizer_decoder_state_t* state) {}
 
 //===----------------------------------------------------------------------===//
-// UTF-8 Validation Helpers
+// Mapping GPT-2 characters to UTF-8
 //===----------------------------------------------------------------------===//
-
-// Tries to emit a complete UTF-8 sequence from pending bytes.
-// Returns bytes written (0 if incomplete or no space).
-// For valid sequences, emits the original bytes.
-// For invalid sequences, emits one U+FFFD per invalid byte (matching
-// HuggingFace behavior where each byte in an invalid sequence gets its own
-// replacement character).
-static iree_host_size_t iree_tokenizer_byte_level_try_emit_pending(
-    iree_tokenizer_byte_level_stream_t* state,
-    iree_mutable_string_view_t output, iree_host_size_t write_position) {
-  if (state->pending_count == 0) {
-    return 0;
-  }
-
-  // Get expected sequence length from lead byte.
-  iree_host_size_t expected =
-      iree_unicode_utf8_sequence_length(state->pending_bytes[0]);
-
-  if (state->pending_count < expected) {
-    // Incomplete sequence - wait for more bytes.
-    return 0;
-  }
-
-  // Validate the sequence without extracting the codepoint.
-  bool is_valid = iree_unicode_utf8_is_valid_sequence(state->pending_bytes,
-                                                      state->pending_count);
-
-  if (!is_valid) {
-    // Invalid sequence - emit one U+FFFD per byte in the invalid sequence.
-    iree_host_size_t replacement_count = state->pending_count;
-    iree_host_size_t bytes_to_write = replacement_count * 3;
-
-    // Check if we have space.
-    if (write_position + bytes_to_write > output.size) {
-      return 0;  // No space, don't clear pending.
-    }
-
-    // Write N replacement characters.
-    for (iree_host_size_t i = 0; i < replacement_count; ++i) {
-      output.data[write_position + i * 3 + 0] = (char)0xEF;
-      output.data[write_position + i * 3 + 1] = (char)0xBF;
-      output.data[write_position + i * 3 + 2] = (char)0xBD;
-    }
-    state->pending_count = 0;
-    return bytes_to_write;
-  }
-
-  // Valid sequence or literal U+FFFD - emit as-is.
-  iree_host_size_t bytes_to_write = state->pending_count;
-
-  // Check if we have space.
-  if (write_position + bytes_to_write > output.size) {
-    return 0;  // No space, don't clear pending.
-  }
-
-  memcpy(output.data + write_position, state->pending_bytes, bytes_to_write);
-  state->pending_count = 0;
-  return bytes_to_write;
-}
-
-// Flushes any pending bytes as U+FFFD (called before passthrough and at
-// finalize). Returns true if successful, false if output buffer is full.
-static bool iree_tokenizer_byte_level_flush_pending(
-    iree_tokenizer_byte_level_stream_t* state,
-    iree_mutable_string_view_t output, iree_host_size_t* write_position) {
-  if (state->pending_count == 0) {
-    return true;
-  }
-
-  // Any pending bytes at flush time are incomplete -> U+FFFD.
-  static const uint8_t kUtf8ReplacementChar[3] = {0xEF, 0xBF, 0xBD};
-  if (*write_position + 3 > output.size) {
-    return false;
-  }
-
-  memcpy(output.data + *write_position, kUtf8ReplacementChar, 3);
-  *write_position += 3;
-  state->pending_count = 0;
-  return true;
-}
-
-// Handles a mapped byte (from identity or shifted codepoint).
-// Adds to pending buffer and tries to emit complete UTF-8 sequences.
-// Returns true if processing can continue, false if buffer is full.
-static bool iree_tokenizer_byte_level_handle_mapped_byte(
-    iree_tokenizer_byte_level_stream_t* state, uint8_t mapped_byte,
-    iree_mutable_string_view_t output, iree_host_size_t* write_position) {
-  state->pending_bytes[state->pending_count++] = mapped_byte;
-
-  // Check if we have a complete or invalid sequence.
-  iree_host_size_t expected =
-      iree_unicode_utf8_sequence_length(state->pending_bytes[0]);
-
-  // Case 1: Incomplete sequence (not enough bytes yet, and buffer not full).
-  if (state->pending_count < expected &&
-      state->pending_count < IREE_UNICODE_UTF8_MAX_BYTE_LENGTH) {
-    return true;  // Wait for more bytes.
-  }
-
-  // Case 2: Complete or overflowing - try to emit.
-  iree_host_size_t emitted = iree_tokenizer_byte_level_try_emit_pending(
-      state, output, *write_position);
-  if (emitted > 0) {
-    *write_position += emitted;
-    return true;
-  }
-
-  // Case 3: Couldn't emit (buffer full). Undo the byte and signal buffer full.
-  state->pending_count--;
-  return false;
-}
 
 // Processes a run of ASCII identity bytes (0x21-0x7E) with bulk copy.
 // Returns true if processing can continue, false if buffer is completely full.
@@ -249,7 +134,7 @@ static bool iree_tokenizer_byte_level_process_ascii_run(
 // Returns true if token was fully consumed, false if buffer full mid-token.
 // On false return, |*read_position| contains the resume position.
 static bool iree_tokenizer_byte_level_process_token(
-    iree_tokenizer_byte_level_stream_t* state, iree_string_view_t token,
+    iree_tokenizer_utf8_state_t* state, iree_string_view_t token,
     iree_host_size_t* read_position, iree_mutable_string_view_t output,
     iree_host_size_t* write_position) {
   while (*read_position < token.size) {
@@ -279,21 +164,18 @@ static bool iree_tokenizer_byte_level_process_token(
       // SHIFTED: reverse mapping table.
       uint8_t mapped =
           iree_tokenizer_byte_level_reverse_mapping[codepoint - 0x100];
-      if (!iree_tokenizer_byte_level_handle_mapped_byte(state, mapped, output,
-                                                        write_position)) {
+      if (!iree_tokenizer_utf8_feed(state, mapped, output, write_position)) {
         return false;  // Buffer full.
       }
     } else if (iree_tokenizer_byte_level_is_identity(codepoint)) {
       // IDENTITY: codepoint value IS the byte value.
       uint8_t mapped = (uint8_t)codepoint;
-      if (!iree_tokenizer_byte_level_handle_mapped_byte(state, mapped, output,
-                                                        write_position)) {
+      if (!iree_tokenizer_utf8_feed(state, mapped, output, write_position)) {
         return false;  // Buffer full.
       }
     } else {
       // PASSTHROUGH: flush pending, then handle the codepoint.
-      if (!iree_tokenizer_byte_level_flush_pending(state, output,
-                                                   write_position)) {
+      if (!iree_tokenizer_utf8_flush(state, output, write_position)) {
         return false;  // Buffer full.
       }
       if (codepoint == IREE_UNICODE_REPLACEMENT_CHAR) {
@@ -359,21 +241,10 @@ static iree_status_t iree_tokenizer_decoder_byte_level_state_process(
 }
 
 static iree_status_t iree_tokenizer_byte_level_stream_finalize(
-    iree_tokenizer_byte_level_stream_t* state,
-    iree_mutable_string_view_t output, iree_host_size_t* out_written) {
-  iree_host_size_t written = 0;
-  if (state->pending_count > 0) {
-    // Any pending bytes at end of stream are incomplete -> U+FFFD.
-    // If buffer is too small, preserve pending so caller can retry.
-    if (output.size >= 3) {
-      output.data[0] = (char)0xEF;
-      output.data[1] = (char)0xBF;
-      output.data[2] = (char)0xBD;
-      written = 3;
-      state->pending_count = 0;
-    }
-  }
-  *out_written = written;
+    iree_tokenizer_utf8_state_t* state, iree_mutable_string_view_t output,
+    iree_host_size_t* out_written) {
+  *out_written = 0;
+  iree_tokenizer_utf8_flush(state, output, out_written);
   return iree_ok_status();
 }
 
@@ -421,7 +292,7 @@ typedef struct iree_tokenizer_byte_level_text_state_t {
   // Interface and immutable configuration back-pointer.
   iree_tokenizer_normalizer_state_t base;
   // Shared byte mapping and UTF-8 accumulation state.
-  iree_tokenizer_byte_level_stream_t stream;
+  iree_tokenizer_utf8_state_t stream;
 } iree_tokenizer_byte_level_text_state_t;
 
 static const iree_tokenizer_normalizer_vtable_t
