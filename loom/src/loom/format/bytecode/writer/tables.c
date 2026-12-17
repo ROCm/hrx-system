@@ -269,6 +269,7 @@ iree_status_t loom_bytecode_write_types_section(
       }
       case LOOM_TYPE_BUFFER:
       case LOOM_TYPE_POOL:
+      case LOOM_TYPE_ERROR:
         // Opaque types have no additional data.
         break;
       case LOOM_TYPE_REFERENCE: {

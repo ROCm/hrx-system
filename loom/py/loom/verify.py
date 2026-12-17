@@ -38,6 +38,7 @@ from loom.ir import (
     DynamicEncoding,
     EncodingRole,
     EncodingType,
+    ErrorType,
     GroupType,
     Module,
     Operation,
@@ -1368,6 +1369,7 @@ _TYPE_CONSTRAINT_CLASSES = {
     TypeConstraint.REGISTER: RegisterType,
     TypeConstraint.STORAGE: StorageType,
     TypeConstraint.MANAGED_REFERENCE: ReferenceType,
+    TypeConstraint.ERROR: ErrorType,
     TypeConstraint.ANY_ENCODING: EncodingType,
 }
 

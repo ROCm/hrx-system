@@ -373,6 +373,7 @@ typedef enum loom_bytecode_section_kind_e {
 //     (ENCODING:
 //       [role: byte]                (loom_bytecode_encoding_role_t))
 //     (POOL: no additional data)
+//     (ERROR: no additional data)
 //     (GROUP:
 //       [rank: byte]
 //       For each dim (rank times):
@@ -1101,6 +1102,8 @@ typedef enum loom_bytecode_type_kind_e {
   LOOM_BYTECODE_TYPE_GROUP = 15,
   // Ownership mode, external key, and module-local declaration name.
   LOOM_BYTECODE_TYPE_REFERENCE = 16,
+  // Portable diagnostic value without target-specific type parameters.
+  LOOM_BYTECODE_TYPE_ERROR = 17,
 } loom_bytecode_type_kind_t;
 
 // Encoding role byte in the TYPES section (ENCODING payload).

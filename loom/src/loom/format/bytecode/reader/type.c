@@ -59,6 +59,9 @@ bool loom_bytecode_type_decode_kind(loom_bytecode_reader_decoder_t* decoder,
     case LOOM_BYTECODE_TYPE_POOL:
       *out_kind = LOOM_TYPE_POOL;
       return true;
+    case LOOM_BYTECODE_TYPE_ERROR:
+      *out_kind = LOOM_TYPE_ERROR;
+      return true;
     case LOOM_BYTECODE_TYPE_VECTOR:
       *out_kind = LOOM_TYPE_VECTOR;
       return true;

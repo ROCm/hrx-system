@@ -612,6 +612,9 @@ static bool loom_bytecode_type_plan_decode_entry(
     case LOOM_TYPE_POOL:
       direct_type = loom_type_pool();
       break;
+    case LOOM_TYPE_ERROR:
+      direct_type = loom_type_error();
+      break;
     case LOOM_TYPE_BUFFER:
       direct_type = loom_type_buffer();
       break;

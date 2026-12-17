@@ -30,6 +30,7 @@ TYPE_IR_KIND_MAP: dict[str, str] = {
     "vector": "LOOM_TYPE_VECTOR",
     "view": "LOOM_TYPE_VIEW",
     "buffer": "LOOM_TYPE_BUFFER",
+    "error": "LOOM_TYPE_ERROR",
     "encoding": "LOOM_TYPE_ENCODING",
     "storage": "LOOM_TYPE_STORAGE",
     "pool": "LOOM_TYPE_POOL",

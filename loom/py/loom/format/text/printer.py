@@ -100,6 +100,7 @@ from loom.ir import (
     EncodingInstance,
     EncodingType,
     EnumArrayAttr,
+    ErrorType,
     FloatArrayAttr,
     FunctionType,
     GroupType,
@@ -142,6 +143,7 @@ _IR_TYPE_CLASSES = (
     EncodingType,
     GroupType,
     PoolType,
+    ErrorType,
     NoneType,
 )
 
@@ -305,6 +307,8 @@ def print_type(
             return "buffer"
         case PoolType():
             return "pool"
+        case ErrorType():
+            return "error"
         case GroupType():
             return _print_group_type(
                 ir_type, _compact_shape_type_definition(ir_type), context

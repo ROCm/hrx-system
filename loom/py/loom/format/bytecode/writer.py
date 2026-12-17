@@ -47,6 +47,7 @@ from loom.ir import (
     EncodingInstance,
     EncodingType,
     EnumArrayAttr,
+    ErrorType,
     FileLocation,
     FloatArrayAttr,
     FunctionType,
@@ -97,6 +98,7 @@ _IR_TYPE_CLASSES = (
     ParameterizedType,
     ReferenceType,
     EncodingType,
+    ErrorType,
     PoolType,
     GroupType,
     NoneType,
@@ -190,6 +192,7 @@ BYTECODE_TYPE_KIND_BY_IR_KIND: dict[TypeKind, int] = {
     TypeKind.PARAMETERIZED: 14,
     TypeKind.GROUP: 15,
     TypeKind.REFERENCE: 16,
+    TypeKind.ERROR: 17,
 }
 
 BYTECODE_IR_KIND_BY_TYPE_KIND: dict[int, TypeKind] = {
@@ -1141,6 +1144,8 @@ class BytecodeWriter:
                 buf.write_u8(role.value)
             case PoolType():
                 buf.write_u8(BYTECODE_TYPE_KIND_BY_IR_KIND[TypeKind.POOL])
+            case ErrorType():
+                buf.write_u8(BYTECODE_TYPE_KIND_BY_IR_KIND[TypeKind.ERROR])
             case GroupType(dims=dims):
                 buf.write_u8(BYTECODE_TYPE_KIND_BY_IR_KIND[TypeKind.GROUP])
                 buf.write_u8(len(dims))

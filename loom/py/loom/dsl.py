@@ -90,6 +90,7 @@ __all__ = [
     "POOL",
     "GROUP",
     "MANAGED_REFERENCE",
+    "ERROR",
     "REGISTER",
     "STORAGE",
     "I1",
@@ -362,6 +363,7 @@ class TypeConstraint(Enum):
       ENCODING_STORAGE → EncodingType with role=storage
       ENCODING_TRANSFORM → EncodingType with role=transform
       POOL     → PoolType
+      ERROR    → ErrorType
       GROUP    → GroupType
       REGISTER → RegisterType
       STORAGE  → StorageType
@@ -413,6 +415,7 @@ class TypeConstraint(Enum):
     POOL = "pool"
     GROUP = "group"
     MANAGED_REFERENCE = "managed_reference"
+    ERROR = "error"
     REGISTER = "register"
     STORAGE = "storage"
     I1 = "i1"
@@ -457,6 +460,7 @@ ENCODING_TRANSFORM = TypeConstraint.ENCODING_TRANSFORM
 POOL = TypeConstraint.POOL
 GROUP = TypeConstraint.GROUP
 MANAGED_REFERENCE = TypeConstraint.MANAGED_REFERENCE
+ERROR = TypeConstraint.ERROR
 REGISTER = TypeConstraint.REGISTER
 STORAGE = TypeConstraint.STORAGE
 I1 = TypeConstraint.I1

@@ -64,8 +64,10 @@ iree_py_test(
         "$(location //loom/src/loom/format/bytecode:scoped_type_interop.loom-test)",
         "$(location //loom/src/loom/format/text/test:byte_attributes.loom-test)",
         "$(location //loom/src/loom/format/bytecode:managed_types.loom-test)",
+        "$(location //loom/src/loom/format/bytecode:errors.loom-test)",
     ],
     data = [
+        "//loom/src/loom/format/bytecode:errors.loom-test",
         "//loom/src/loom/format/bytecode:managed_types.loom-test",
         "//loom/src/loom/format/bytecode:scoped_type_interop.loom-test",
         "//loom/src/loom/format/text/test:byte_attributes.loom-test",

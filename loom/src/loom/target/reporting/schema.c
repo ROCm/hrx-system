@@ -540,6 +540,8 @@ iree_string_view_t loom_target_compile_report_type_kind_name(
       return IREE_SV("dialect");
     case LOOM_TYPE_POOL:
       return IREE_SV("pool");
+    case LOOM_TYPE_ERROR:
+      return IREE_SV("error");
     case LOOM_TYPE_REGISTER:
       return IREE_SV("register");
     case LOOM_TYPE_STORAGE:

@@ -1,0 +1,10 @@
+// RUN: format bytecode
+
+func.decl import("request") @observe(%cause: error)
+
+func.def @forward(%cause: error) -> (error) {
+  cfg.br ^observed(%cause: error)
+^observed(%problem: error):
+  func.call @observe(%problem) : (error)
+  func.return %problem : error
+}

@@ -63,6 +63,7 @@ from loom.ir import (
     ATTR_AGGREGATE_MAX_NESTING_DEPTH,
     BUFFER_TYPE,
     ENCODING_TYPE,
+    ERROR_TYPE,
     LOCATION_FLAG_SYNTHETIC,
     NONE_TYPE,
     PREDICATE_KINDS,
@@ -915,6 +916,8 @@ class BytecodeReader:
                 )
             case TypeKind.POOL:
                 ir_type = PoolType()
+            case TypeKind.ERROR:
+                ir_type = ERROR_TYPE
             case TypeKind.GROUP:
                 rank, offset = self._read_type_field(data, offset, values)
                 if rank == 0 or rank > 15:

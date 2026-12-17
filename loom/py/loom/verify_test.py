@@ -89,6 +89,19 @@ def test_managed_reference_constraint_preserves_modes(ownership) -> None:
         )
 
 
+def test_error_type_is_independent_of_its_target_representation() -> None:
+    assert type_satisfies_constraint(ir.ERROR_TYPE, TypeConstraint.ERROR)
+    assert not type_satisfies_constraint(ir.ERROR_TYPE, TypeConstraint.I32)
+    assert not type_satisfies_constraint(
+        ir.ERROR_TYPE, TypeConstraint.MANAGED_REFERENCE
+    )
+    assert not type_satisfies_constraint(ir.I32, TypeConstraint.ERROR)
+    handle = ir.ReferenceType(
+        ir.ReferenceOwnership.OWNED, "example", "status", ir.SymbolName("Status")
+    )
+    assert not type_satisfies_constraint(handle, TypeConstraint.ERROR)
+
+
 def test_type_constraints_match_byte_patterns() -> None:
     accepted_kinds = (
         ir.ScalarTypeKind.I8,

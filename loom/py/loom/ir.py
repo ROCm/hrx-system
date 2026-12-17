@@ -66,6 +66,8 @@ __all__ = [
     "ShapedType",
     "BufferType",
     "BUFFER_TYPE",
+    "ErrorType",
+    "ERROR_TYPE",
     "StorageSpace",
     "StorageType",
     "ReferenceOwnership",
@@ -224,7 +226,9 @@ class TypeKind(IntEnum):
     PARAMETERIZED = 14
     GROUP = 15
     REFERENCE = 16
-    PLACEHOLDER = 17
+    ERROR = 17
+    # Parser-only forward reference. Excluded from the wire format.
+    PLACEHOLDER = 255
 
 
 # ============================================================================
@@ -438,6 +442,21 @@ class BufferType:
 
 # Singleton for the first-class buffer type.
 BUFFER_TYPE = BufferType()
+
+
+@dataclass(frozen=True, slots=True)
+class ErrorType:
+    """An immutable error value with a portable code and optional diagnostics."""
+
+    @property
+    def type_kind(self) -> TypeKind:
+        return TypeKind.ERROR
+
+    def __repr__(self) -> str:
+        return "error"
+
+
+ERROR_TYPE = ErrorType()
 
 
 class StorageSpace(IntEnum):
@@ -799,6 +818,7 @@ type Type = (
     ScalarType
     | ShapedType
     | BufferType
+    | ErrorType
     | StorageType
     | ReferenceType
     | FunctionType
@@ -1553,6 +1573,7 @@ def _canonicalize_parameterized_value(
                     DialectType,
                     ParameterizedType,
                     EncodingType,
+                    ErrorType,
                     PoolType,
                     GroupType,
                     PlaceholderType,

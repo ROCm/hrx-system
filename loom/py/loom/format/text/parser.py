@@ -90,6 +90,7 @@ from loom.ir import (
     ENCODING_STORAGE_TYPE,
     ENCODING_TRANSFORM_TYPE,
     ENCODING_TYPE,
+    ERROR_TYPE,
     I1,
     I32,
     INDEX,
@@ -248,6 +249,8 @@ def _concrete_type_for_constraint(constraint: TypeConstraint) -> Type | None:
             return OFFSET
         case TypeConstraint.BUFFER:
             return BUFFER_TYPE
+        case TypeConstraint.ERROR:
+            return ERROR_TYPE
         case TypeConstraint.ANY_ENCODING:
             return ENCODING_TYPE
         case TypeConstraint.ENCODING_LAYOUT:
@@ -1387,6 +1390,8 @@ def parse_type_from_tokens(
                 return BUFFER_TYPE
             if type_def.ir_kind == "pool" and type_def.is_opaque:
                 return PoolType()
+            if type_def.ir_kind == "error" and type_def.is_opaque:
+                return ERROR_TYPE
             if type_def.is_opaque:
                 return DialectType(type_def.name)
             if type_def.omits_empty_parameter_list and not tokenizer.at(

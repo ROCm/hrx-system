@@ -13,7 +13,7 @@
 extern "C" {
 #endif
 
-static_assert(LOOM_TYPE_COUNT_ == 17,
+static_assert(LOOM_TYPE_COUNT_ == 18,
               "update symbol-bearing type classification for new kinds");
 
 // Shallow structural classification, without examining nested payloads. An

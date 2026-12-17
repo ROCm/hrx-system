@@ -46,6 +46,8 @@ static iree_string_view_t loom_liveness_type_kind_name(
       return IREE_SV("group");
     case LOOM_TYPE_REFERENCE:
       return IREE_SV("reference");
+    case LOOM_TYPE_ERROR:
+      return IREE_SV("error");
     case LOOM_TYPE_COUNT_:
       break;
   }
