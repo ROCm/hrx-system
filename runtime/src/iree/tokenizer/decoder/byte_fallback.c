@@ -83,35 +83,16 @@ static void iree_tokenizer_decoder_byte_fallback_state_deinitialize(
 // Returns true if the token matches, with the byte value in |out_byte|.
 bool iree_tokenizer_decoder_byte_fallback_parse_byte_token(
     iree_string_view_t token, uint8_t* out_byte) {
-  // Pattern: `<0xHH>` where H is hex digit. Exactly 6 characters.
-  if (token.size != 6) {
+  if (token.size != 6 || memcmp(token.data, "<0x", 3) != 0 ||
+      token.data[5] != '>') {
     return false;
   }
-  if (token.data[0] != '<') {
-    return false;
-  }
-  if (token.data[1] != '0') {
-    return false;
-  }
-  if (token.data[2] != 'x' && token.data[2] != 'X') {
-    return false;
-  }
-  if (token.data[5] != '>') {
-    return false;
-  }
-
-  // Extract the two hex digits and parse.
-  iree_string_view_t hex_digits = iree_make_string_view(&token.data[3], 2);
-  uint32_t value = 0;
-  if (!iree_string_view_atoi_uint32_base(hex_digits, 16, &value)) {
-    return false;
-  }
-  if (value > 255) {
-    return false;
-  }
-
-  *out_byte = (uint8_t)value;
-  return true;
+  // Hugging Face parses the two characters as an unsigned hexadecimal byte.
+  // A leading plus is legal, but neither whitespace nor a radix prefix is.
+  const char digits[2] = {token.data[3] == '+' ? '0' : token.data[3],
+                          token.data[4]};
+  return iree_string_view_parse_hex_bytes(
+      iree_make_string_view(digits, sizeof(digits)), 1, out_byte);
 }
 
 // Writes replacement characters to output for each pending byte.

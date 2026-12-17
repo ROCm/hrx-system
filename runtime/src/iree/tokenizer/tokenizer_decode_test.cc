@@ -311,7 +311,7 @@ TEST(TokenizerDecodeTest, ByteLevelPreservesWhitespaceInEveryPosition) {
 
 TEST(TokenizerDecodeTest, ByteLevelJoinsUtf8AcrossTokens) {
   // Predecoding "Ã" and "ĳ" in isolation would replace both halves of Ñ
-  // with U+FFFD. The partial_utf8_bitmap sends their bytes C3 and 91 to
+  // with U+FFFD. The raw token bitmap sends their bytes C3 and 91 to
   // the same accumulator. IDs 0 and 7 exercise both ends of a bitmap byte.
   // ID 8 is an ordinary predecoded token in the next byte.
   ScopedVocabBuilder vocab;
@@ -647,6 +647,16 @@ TEST(TokenizerDecodeTest, ByteFallbackMixedWithOrdinaryTokens) {
   ExpectDecode(tokenizer, {1, 5}, "� good");
   ExpectDecode(tokenizer, {0, 1}, "caf�");
   ExpectDecode(tokenizer, {1, 1, 3}, "�é");
+}
+
+TEST(TokenizerDecodeTest, ByteFallbackAliasesCanSpanMoreThan256Ids) {
+  ScopedVocabBuilder vocab;
+  vocab.AddToken(3, "<0xC3>");
+  vocab.AddToken(4, "<0xA9>");
+  vocab.AddToken(259, "<0xa9>");
+  auto tokenizer = BuildForDecode(vocab.Build(), ByteFallbackSequence());
+  ExpectDecode(tokenizer, {3, 4, 3, 258, 259}, "éé");  // Skip unused ID 258.
+  ExpectDecode(tokenizer, {259}, "�");
 }
 
 TEST(TokenizerDecodeTest, FinalizeResumesAfterPartialByteFallbackFlush) {

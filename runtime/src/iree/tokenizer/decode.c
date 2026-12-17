@@ -425,6 +425,15 @@ static inline bool iree_tokenizer_decode_id_in_range(
   return (uint32_t)id < (uint32_t)vocab_capacity;
 }
 
+// Unsigned subtraction also excludes IDs below the first bit. A table with
+// no raw tokens has a zero span and needs no bitmap lookup.
+static inline bool iree_tokenizer_decode_is_raw_token(
+    const iree_tokenizer_pre_decoded_t* table, iree_tokenizer_token_id_t id) {
+  const uint32_t bit = (uint32_t)id - table->raw_first_id;
+  return bit < table->raw_id_span &&
+         (table->raw_bitmap[bit / 8] & (1u << (bit % 8)));
+}
+
 // Handles the first token in a position-sensitive decode stream.
 // True authorizes the ordinary loop after a complete first form, or delegates
 // a raw first token to its byte accumulator. False preserves first-position
@@ -456,10 +465,7 @@ static bool iree_tokenizer_decode_pre_decoded_first_token(
     *out_tokens_consumed = i;
     // Raw bytes have the same form at every position. Preserve their token
     // ownership for the hybrid loop, including a lead byte producing no output.
-    if (table->needs_byte_accumulator && id >= table->byte_token_first_id &&
-        id <= table->byte_token_last_id &&
-        (table->byte_token_bitmap[(id - table->byte_token_first_id) / 8] &
-         (1u << ((id - table->byte_token_first_id) % 8)))) {
+    if (iree_tokenizer_decode_is_raw_token(table, id)) {
       return true;
     }
     const iree_tokenizer_decoded_span_t first = table->first_tokens[id];
@@ -480,7 +486,7 @@ static bool iree_tokenizer_decode_pre_decoded_first_token(
 // The table selects the state representation once at tokenizer construction.
 static bool iree_tokenizer_decode_has_pending_bytes(
     const iree_tokenizer_decode_state_t* state) {
-  return state->tokenizer->pre_decoded.partial_utf8_bitmap
+  return state->tokenizer->pre_decoded.is_byte_level
              ? state->bytes.byte_level.pending_count != 0
              : state->bytes.fallback.pending_count != 0;
 }
@@ -492,7 +498,7 @@ static iree_host_size_t iree_tokenizer_decode_flush_pending_as_replacement(
     iree_tokenizer_decode_state_t* state, uint8_t* output,
     iree_host_size_t position, iree_host_size_t output_capacity) {
   iree_host_size_t written = 0;
-  if (state->tokenizer->pre_decoded.partial_utf8_bitmap) {
+  if (state->tokenizer->pre_decoded.is_byte_level) {
     iree_tokenizer_utf8_flush(
         &state->bytes.byte_level,
         iree_make_mutable_string_view((char*)output + position,
@@ -652,11 +658,8 @@ static bool iree_tokenizer_decode_feed_byte_fallback(
 // handled by an inline UTF-8 accumulator that validates sequences and emits
 // raw bytes or U+FFFD replacement characters.
 //
-// Two detection modes:
-//   1. ByteFallback (has_partial_utf8 == false): byte tokens identified by
-//      contiguous ID range + bitmap. Each stores 1 raw byte.
-//   2. ByteLevel (has_partial_utf8 == true): byte tokens identified by
-//      partial_utf8_bitmap. Each stores N raw bytes (reverse-mapped).
+// The bitmap covers the raw token ID interval. ByteFallback contributes
+// one byte per marked ID, and ByteLevel contributes the mapped spelling.
 static iree_status_t
 iree_tokenizer_decode_state_feed_pre_decoded_with_byte_accumulator(
     iree_tokenizer_decode_state_t* state, iree_tokenizer_token_id_list_t tokens,
@@ -672,11 +675,7 @@ iree_tokenizer_decode_state_feed_pre_decoded_with_byte_accumulator(
       iree_tokenizer_vocab_capacity(tokenizer->vocab);
   const bool skip_special = iree_all_bits_set(
       state->flags, IREE_TOKENIZER_DECODE_FLAG_SKIP_SPECIAL_TOKENS);
-  const uint8_t* partial_utf8_bitmap = pre_decoded->partial_utf8_bitmap;
-  const bool use_partial_utf8_bitmap = (partial_utf8_bitmap != NULL);
-  const int32_t byte_first = pre_decoded->byte_token_first_id;
-  const int32_t byte_last = pre_decoded->byte_token_last_id;
-  const uint8_t* byte_bitmap = pre_decoded->byte_token_bitmap;
+  const bool is_byte_level = pre_decoded->is_byte_level;
 
   iree_host_size_t i = 0;
   iree_host_size_t total_written = 0;
@@ -714,19 +713,9 @@ iree_tokenizer_decode_state_feed_pre_decoded_with_byte_accumulator(
       continue;
     }
 
-    // Determine if this token is a "byte token" that needs the accumulator.
-    // For partial_utf8 (ByteLevel): check partial_utf8_bitmap.
-    // For byte_fallback (ByteFallback): check ID range + bitmap.
-    bool is_byte_token;
-    if (use_partial_utf8_bitmap) {
-      is_byte_token = !!(partial_utf8_bitmap[id / 8u] & (1u << (id % 8u)));
-    } else {
-      is_byte_token = (id >= byte_first && id <= byte_last &&
-                       (byte_bitmap[(id - byte_first) / 8] &
-                        (1u << ((id - byte_first) % 8))));
-    }
-
-    if (is_byte_token && use_partial_utf8_bitmap) {
+    const bool is_byte_token =
+        iree_tokenizer_decode_is_raw_token(pre_decoded, id);
+    if (is_byte_token && is_byte_level) {
       // Accept the ID once. The immutable slab owns any bytes still to emit.
       state->partial_byte_token_offset = offsets[id];
       state->partial_byte_token_end = offsets[id + 1];
@@ -750,7 +739,7 @@ iree_tokenizer_decode_state_feed_pre_decoded_with_byte_accumulator(
         // A hole in a sparse vocabulary is absent from the byte stream.
         // An empty ByteLevel token also contributes no bytes.
         if (offsets[id] == offsets[id + 1] &&
-            (use_partial_utf8_bitmap ||
+            (is_byte_level ||
              iree_any_bit_set(
                  iree_tokenizer_vocab_token_attrs(tokenizer->vocab, id),
                  IREE_TOKENIZER_TOKEN_ATTR_UNUSED))) {
@@ -794,8 +783,7 @@ static iree_status_t iree_tokenizer_decode_state_feed_pre_decoded(
     iree_tokenizer_decode_state_t* state, iree_tokenizer_token_id_list_t tokens,
     iree_mutable_string_view_t text_output,
     iree_host_size_t* out_tokens_consumed, iree_host_size_t* out_text_length) {
-  // Dispatch to hybrid path when byte fallback is active.
-  if (state->tokenizer->pre_decoded.needs_byte_accumulator) {
+  if (state->tokenizer->pre_decoded.raw_bitmap) {
     return iree_tokenizer_decode_state_feed_pre_decoded_with_byte_accumulator(
         state, tokens, text_output, out_tokens_consumed, out_text_length);
   }

@@ -93,9 +93,8 @@ TEST_F(ByteFallbackDecoderTest, SingleAsciiByteToken) {
                         /*expect_pending_after_process=*/false);
 }
 
-TEST_F(ByteFallbackDecoderTest, SingleAsciiByteTokenLowercase) {
-  // Lowercase hex: <0x41> -> 'A'.
-  TestWithAllBatchSizes(decoder(), {"<0x41>"}, "A",
+TEST_F(ByteFallbackDecoderTest, LowercaseAndPlusPrefixedBytes) {
+  TestWithAllBatchSizes(decoder(), {"<0x4a>", "<0x+1>", "<0x+A>"}, "J\x01\n",
                         /*expect_pending_after_process=*/false);
 }
 
@@ -446,7 +445,7 @@ TEST_F(ByteFallbackDecoderTest, InvalidPatternNotMatched) {
   // Tokens that look like byte patterns but aren't valid.
   TestWithAllBatchSizes(decoder(), {"<0x>"}, "<0x>",  // Too short.
                         /*expect_pending_after_process=*/false);
-  for (const char* token : {"<0xGG>", "<0x0Z>", "<0x+1>", "<0x 1>", "<0x0x>"}) {
+  for (const char* token : {"<0xGG>", "<0x0Z>", "<0X41>", "<0x 1>", "<0x0x>"}) {
     TestWithAllBatchSizes(decoder(), {token}, token,
                           /*expect_pending_after_process=*/false);
   }
