@@ -332,13 +332,10 @@ static iree_status_t iree_hal_buffer_view_format_impl(
   iree_host_size_t buffer_length = 0;
   if (iree_hal_buffer_view_shape_rank(buffer_view) > 0) {
     // Shape: 1x2x3
-    iree_host_size_t shape_length = 0;
-    iree_status_t status = iree_hal_format_shape(
-        iree_hal_buffer_view_shape_rank(buffer_view),
-        iree_hal_buffer_view_shape_dims(buffer_view),
-        buffer ? buffer_capacity - buffer_length : 0,
-        buffer ? buffer + buffer_length : NULL, &shape_length);
-    buffer_length += shape_length;
+    iree_status_t status =
+        iree_hal_format_shape(iree_hal_buffer_view_shape_rank(buffer_view),
+                              iree_hal_buffer_view_shape_dims(buffer_view),
+                              buffer_capacity, buffer, &buffer_length);
     if (iree_status_is_out_of_range(status)) {
       iree_status_free(status);
       buffer = NULL;
@@ -356,13 +353,18 @@ static iree_status_t iree_hal_buffer_view_format_impl(
       iree_hal_buffer_view_element_type(buffer_view),
       buffer ? buffer_capacity - buffer_length : 0,
       buffer ? buffer + buffer_length : NULL, &element_type_length);
-  buffer_length += element_type_length;
   if (iree_status_is_out_of_range(status)) {
     iree_status_free(status);
     buffer = NULL;
   } else if (!iree_status_is_ok(status)) {
     return status;
   }
+
+  if (element_type_length >= IREE_HOST_SIZE_MAX - buffer_length) {
+    return iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
+                            "formatted buffer view length overflows");
+  }
+  buffer_length += element_type_length;
 
   // TODO(benvanik): allow printing the encoding.
 
@@ -377,7 +379,6 @@ static iree_status_t iree_hal_buffer_view_format_impl(
       iree_hal_buffer_view_element_type(buffer_view), max_element_count,
       buffer ? buffer_capacity - buffer_length : 0,
       buffer ? buffer + buffer_length : NULL, &elements_length);
-  buffer_length += elements_length;
   if (iree_status_is_out_of_range(status)) {
     iree_status_free(status);
     buffer = NULL;
@@ -385,6 +386,12 @@ static iree_status_t iree_hal_buffer_view_format_impl(
     return status;
   }
 
+  if (!iree_host_size_checked_add(buffer_length, elements_length,
+                                  &buffer_length) ||
+      buffer_length == IREE_HOST_SIZE_MAX) {
+    return iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
+                            "formatted buffer view length overflows");
+  }
   if (out_buffer_length) {
     *out_buffer_length = buffer_length;
   }
