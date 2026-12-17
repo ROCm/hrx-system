@@ -389,3 +389,8 @@ namespace loomt = loom::type;
   // ERROR@+1: LOWERING/059 "schedule regions cannot contain function returns"
   [[loom::concurrent]] { return; }
 }
+
+// ====
+template <typename... T>
+// ERROR@+1: LOWERING/059 "pipeline launch boundaries require a fixed parameter list"
+[[loom::pipeline]] void variable(T... values) {}

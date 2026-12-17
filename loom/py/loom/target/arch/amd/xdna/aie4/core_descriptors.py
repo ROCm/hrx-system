@@ -355,7 +355,10 @@ def _cursor_transfers() -> Iterator[Operation]:
         )
 
 
-_MMAC = "MMAC_i_mmac_i_X_Z_mDM_imm"
+_MMAC = {
+    "i": "MMAC_i_mmac_i_X_Z_mDM_imm",
+    "f": "MMAC_f_mmac_bf_X_Z_mDM_imm",
+}
 _PRODUCT = (Register("acc_dst", "dm"),)
 _FACTORS = (Register("src1", "x"), Register("c", "rv8"), Register("zb", "zb"))
 _R_SOURCES = (Register("s0", "r"), Register("s1", "r"))
@@ -859,8 +862,18 @@ _OPERATIONS = (
             ("MAC", ("srca", "srcx", "srcy"), "Y_Y_Y"),
         )
     ),
-    Operation("mmul.i", _MMAC, _PRODUCT, _FACTORS, (("acc_src", "acc_dst"),)),
-    Operation("mmac.i", _MMAC, _PRODUCT, (Register("acc_src", "dm"), *_FACTORS)),
+    *(
+        op
+        for kind, form in _MMAC.items()
+        for op in (
+            Operation(
+                f"mmul.{kind}", form, _PRODUCT, _FACTORS, (("acc_src", "acc_dst"),)
+            ),
+            Operation(
+                f"mmac.{kind}", form, _PRODUCT, (Register("acc_src", "dm"), *_FACTORS)
+            ),
+        )
+    ),
     *(
         Operation(
             f"vmov.dm.{half}",
@@ -1175,7 +1188,7 @@ def _descriptors():
             instruction_classes = (d.InstructionClass.BRANCH,)
         elif op.lock:
             instruction_classes = (d.InstructionClass.SCALAR_ALU,)
-        elif op.form == _MMAC:
+        elif op.form in _MMAC.values():
             instruction_classes = (d.InstructionClass.MATRIX,)
         else:
             instruction_classes = () if op.access_bits else (d.InstructionClass.OTHER,)

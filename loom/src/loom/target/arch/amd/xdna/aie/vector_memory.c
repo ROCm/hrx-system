@@ -12,6 +12,7 @@
 #include "loom/transforms/vector/packet_transfer.h"
 #include "loom/transforms/vector/shape_legalization.h"
 #include "loom/transforms/vector/to_scalar.h"
+#include "loom/util/fact_vector_partition.h"
 
 iree_status_t loom_aie_legalize_vector_memory(
     const loom_target_legalizer_entry_t* entry,
@@ -35,12 +36,23 @@ iree_status_t loom_aie_legalize_vector_memory(
   const bool native_store = store && context->contract_query_result->outcome ==
                                          LOOM_TARGET_CONTRACT_QUERY_LEGAL;
   if (native_store) {
-    // A full 1024-bit vector can terminate a wider expression, e.g.
-    // 64 F32 lanes narrowed to BF16. Allow the store planner to consume
-    // that partition. Smaller native transfers and accumulator stores
-    // retain the selected instruction sequence.
-    if ((uint64_t)loom_type_dim_static_size_at(type, 0) * bits != 1024) {
+    // A full vector can terminate a wider expression, e.g. 64 F32 lanes
+    // narrowed to BF16. Wider native stores move intact accumulators directly
+    // unless a computed partition can write the packets without reassembly.
+    const uint64_t width =
+        (uint64_t)loom_type_dim_static_size_at(type, 0) * bits;
+    if (width < 1024) {
       return iree_ok_status();
+    }
+    if (width > 1024) {
+      const loom_value_fact_vector_partition_t partition =
+          loom_value_fact_table_query_vector_partition(
+              context->fact_table, loom_vector_store_value(op));
+      if (!iree_any_bit_set(
+              partition.flags,
+              LOOM_VALUE_FACT_VECTOR_PARTITION_FLAG_COMPUTED_PACKETS)) {
+        return iree_ok_status();
+      }
     }
   } else {
     out_result->action = LOOM_TARGET_LEGALIZER_ACTION_NO_COMMENT;

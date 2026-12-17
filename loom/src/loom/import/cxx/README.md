@@ -143,6 +143,14 @@ argument requires one directly loadable executable and permits
 through `loom::pipeline::compose`; it cannot be launched independently.
 Declarations and definitions share the same scope and specialization boundary.
 
+A namespace-scope function template can describe a family of pipelines.
+For example, `loom::pipeline::compose<project<32>>(column, input, result)`
+composes the 32-position instance. Implicit instantiations share the
+primary template's pipeline scope and `[[loom::launch]]` boundary. Each
+instantiation uses its own concrete channel, view, and value types. An
+explicit specialization declares its own scope and boundary. The function's
+parameter list has fixed arity.
+
 Inside a pipeline, `[[loom::serial]]` joins each composed child's strands and
 transfers before starting the next child. Repeated compositions execute inside
 the same resident invocation. Storage owned outside the serial region persists

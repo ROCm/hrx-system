@@ -4,7 +4,7 @@
 # See https://llvm.org/LICENSE.txt for license information.
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
-"""Transfer prepared integer weight panels directly from SRAM to the matrix unit."""
+"""Transfer prepared weight panels directly from SRAM to the matrix unit."""
 
 from dataclasses import replace
 
@@ -44,12 +44,14 @@ def _schema(element, k):
 
 def _panel_load(descriptor, address_pointer, mode, element, k):
     stage = descriptor("load.za")
+    carrier, element_bytes = ("bf16", 2) if element == "bf16" else ("i8", 1)
+    lanes = _PANEL_BYTES // element_bytes
     memory = replace(
         indexed_memory(
             SourceMemoryOperation.LOAD,
             stage,
-            element_byte_count=1,
-            vector_lane_count=_PANEL_BYTES,
+            element_byte_count=element_bytes,
+            vector_lane_count=lanes,
         ),
         static_byte_offset_minimum=-(1 << 31),
         static_byte_offset_maximum=(1 << 31) - _PANEL_BYTES,
@@ -85,7 +87,7 @@ def _panel_load(descriptor, address_pointer, mode, element, k):
             )
         )
         pointer, index = updated["ptr_out"], updated["dst_out"]
-    activate = descriptor("activate.zb" if k == _COLUMN_BYTES else "activate.zb.i4")
+    activate = descriptor("activate.zb.i4" if k == 2 * _COLUMN_BYTES else "activate.zb")
     emits.append(
         EmitDescriptorOp(
             descriptor=activate,
@@ -114,7 +116,7 @@ def _panel_load(descriptor, address_pointer, mode, element, k):
                 ),
             ),
         ),
-        guards=access_guards(memory, Vector("i8", lanes=_PANEL_BYTES)),
+        guards=access_guards(memory, Vector(carrier, lanes=lanes)),
         emit=emits,
     )
 
@@ -124,6 +126,9 @@ def panel_rules(descriptor, address_pointer):
     for mode, element in enumerate(("u4", "i4", "u8", "i8")):
         k = 2 * _COLUMN_BYTES if mode < 2 else _COLUMN_BYTES
         yield _panel_load(descriptor, address_pointer, mode, element, k)
+    # Unsigned byte staging preserves all 16 bits. The floating multiply
+    # interprets each pair of bytes in the active bank as BF16.
+    yield _panel_load(descriptor, address_pointer, 2, "bf16", _COLUMN_BYTES // 2)
 
     # Byte signedness changes only the multiply control. Four-bit sign
     # planes belong to the loaded state, so changing them requires a new load.

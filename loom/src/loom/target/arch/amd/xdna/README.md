@@ -78,6 +78,14 @@ required bytes, and available bytes. The extent is a compile-time fact
 and adds no controller command. In authored Low, omitting it declares
 that the worker needs no resident prefix.
 
+Each entry owns the data routes on every switch it traverses. Before the
+first transfer through a switch, the controller sets the selected outputs
+and disables all other data outputs. A leftover destination could otherwise
+stall the entire multicast, even during the initial fill of column SRAM.
+The controller disconnects each group's outputs after its transfers drain.
+Later groups reuse enabled inputs and configure only their own outputs.
+Control and trace ports and switches outside the placement are untouched.
+
 ## AIE2P compilation path
 
 ```text

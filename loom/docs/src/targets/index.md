@@ -88,7 +88,7 @@ Windows. AIE4 runs on Linux.
 | Target family | Compilation | Execution | Kernels | Pipelines | Correctness | Performance |
 | --- | --- | --- | --- | --- | --- | --- |
 | **XDNA 2 / AIE2P**<br>Strix, Strix Halo, Krackan | XDNA ELF | Native | Array entries | Partial | Focused | Baseline |
-| **AIE4** | XDNA ELF | Linux kernel queue | Integer matrix products | Finite DMA and compute | Focused | — |
+| **AIE4** | XDNA ELF | Linux kernel queue | Integer and BF16 matrix products | Finite DMA and compute | Focused | — |
 
 </div>
 

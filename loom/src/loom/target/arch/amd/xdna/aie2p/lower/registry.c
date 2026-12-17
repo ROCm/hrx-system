@@ -62,6 +62,7 @@ static const loom_aie_matrix_rules_t kMatrix = {
                     AIE2P_CORE_DESCRIPTOR_REF_MATRIX_MULTIPLY_BFP16EBS8_M8N8K8,
                     AIE2P_CORE_DESCRIPTOR_REF_MATRIX_ACCUMULATE_BFP16EBS8_M8N8K8,
                 },
+            [LOOM_AIE_MATRIX_NUMERIC_BF16] = {UINT32_MAX, UINT32_MAX},
         },
 };
 

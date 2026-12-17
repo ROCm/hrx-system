@@ -318,6 +318,14 @@ loom_aie4_switch_port_t loom_aie4_switch_port(
   return kRegisters[base + range->ordinal + channel];
 }
 
+const loom_aie4_switch_port_t* loom_aie4_switch_masters(
+    loom_xdna_tile_kind_t kind, uint32_t* out_mask) {
+  const uint8_t* starts = kPortStarts[kind - 1];
+  const uint32_t count = starts[1] - starts[0];
+  *out_mask = UINT32_MAX >> (32u - count);
+  return kRegisters + starts[0];
+}
+
 loom_aie4_dma_engine_t loom_aie4_dma_engine(loom_xdna_tile_kind_t kind,
                                             loom_xdna_dma_direction_t direction,
                                             uint8_t channel) {

@@ -39,11 +39,15 @@ const cxx::Attribute* semantic_attribute(cxx::Symbol* symbol,
   return nullptr;
 }
 
-bool is_kernel_function(cxx::FunctionSymbol* function) {
+cxx::FunctionSymbol* callable_declaration(cxx::FunctionSymbol* function) {
   auto* primary = function->primaryTemplateSymbol();
-  return annotated(
-      primary && !function->isExplicitSpecialization() ? primary : function,
-      "kernel");
+  return primary && !function->isExplicitSpecialization()
+             ? primary->canonical()
+             : function->canonical();
+}
+
+bool is_kernel_function(cxx::FunctionSymbol* function) {
+  return annotated(callable_declaration(function), "kernel");
 }
 
 bool has_op_binding(cxx::Symbol* symbol, std::string_view operation,

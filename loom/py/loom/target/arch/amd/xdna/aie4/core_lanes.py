@@ -1087,22 +1087,36 @@ def _predicate_concats(descriptor):
 
 def _accumulator_views(descriptor):
     """A 64-word DM transfers one CM half at a time through a Y pair."""
-    yield from _broadcasts(descriptor, 32, ("i32",), True, 64, 64, accumulator=True)
+    elements = ("i32", "f32")
+    yield from _broadcasts(descriptor, 32, elements, True, 64, 64, accumulator=True)
     yield bitcast_alias(
-        Vector("i32", minimum_static_elements=64, maximum_static_elements=64)
+        Vector(elements, minimum_static_elements=64, maximum_static_elements=64)
     )
-    accumulator = Vector("i32", lanes=64)
-    pair = Vector("i32", minimum_lanes=17, maximum_lanes=32)
+    accumulator = Vector(elements, lanes=64)
+    pair = Vector(elements, minimum_lanes=17, maximum_lanes=32)
     single = Vector("i32", minimum_lanes=1, maximum_lanes=16)
+    prefix = Vector("f32", minimum_lanes=1, maximum_lanes=16)
     source = ValueRef.operand("source")
     halves = tuple(ValueRef.temporary(name) for name in ("low", "high"))
     for half, move in enumerate(("vmov.dm.low", "vmov.dm.high")):
         start = 32 * half
         read = descriptor(move)
+        for shape in (pair, prefix):
+            yield DescriptorRule(
+                source_op=vector.vector_slice,
+                guards=static_slice_guards(accumulator, shape, start, start),
+                emit=(register_op(read, _RESULT, source),),
+            )
+        # Short F32 packets use the low X of a Y pair.
+        upper = ValueRef.temporary("upper")
         yield DescriptorRule(
             source_op=vector.vector_slice,
-            guards=static_slice_guards(accumulator, pair, start, start),
-            emit=(register_op(read, _RESULT, source),),
+            guards=static_slice_guards(accumulator, prefix, start + 16, start + 16),
+            emit=(
+                register_op(read, halves[half], source),
+                EmitRegisterSlice(halves[half], upper, unit_offset=1, unit_count=1),
+                register_op(descriptor("vmov.y.low"), _RESULT, upper),
+            ),
         )
         for unit in range(2):
             lane = start + 16 * unit
@@ -1117,7 +1131,7 @@ def _accumulator_views(descriptor):
     write = descriptor("vmov.y")
     yield DescriptorRule(
         source_op=vector.vector_concat,
-        guards=concat_guards(Vector("i32", lanes=32), accumulator),
+        guards=concat_guards(Vector(elements, lanes=32), accumulator),
         emit=(
             register_op(write, halves[0], ValueRef.operand("inputs", element=0)),
             register_op(write, halves[1], ValueRef.operand("inputs", element=1)),
