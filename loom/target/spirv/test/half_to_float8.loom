@@ -39,7 +39,6 @@ func.def @reference(%input: buffer, %e4m3: buffer, %e5m2: buffer) {
 }
 
 check.scenario @every_half_encoding {
-  check.requires<hal.vulkan.feature> {feature = "storage_buffer_8bit_access"}
   check.requires<hal.vulkan.feature> {feature = "storage_buffer_16bit_access"}
   check.requires<hal.vulkan.feature> {feature = "shader_float16"}
   check.requires<hal.vulkan.feature> {feature = "shader_int8"}

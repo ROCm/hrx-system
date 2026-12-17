@@ -31,7 +31,6 @@ kernel.def target(@byte_storage) @multiply_and_divide() {
 
 check.case @portable_fp8_arithmetic {
   check.requires<hal.vulkan.feature> {feature = "shader_int8"}
-  check.requires<hal.vulkan.feature> {feature = "storage_buffer_8bit_access"}
   // 0xff represents NaN in both encodings. In E4M3, 0x09 is 9/512.
   %numerators = check.generate.fill value(9) : tensor<4xi8>
   %multipliers = check.generate.fill value(-1) : tensor<4xi8>

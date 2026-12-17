@@ -49,7 +49,7 @@ func.def target(@target) @storage_buffer_f16_requires_target_features(%input: bu
   %input_aligned = buffer.assume.alignment %input {minimum_alignment = 2} : buffer
   %output_aligned = buffer.assume.alignment %output {minimum_alignment = 2} : buffer
   %input_view = buffer.view %input_aligned[%byte_offset_aligned] : buffer -> view<1xf16>
-  // ERROR@+1: TARGET/003 {subject_role="descriptor", subject_name="spirv.op_ptr_access_chain.storage_buffer.f16.byte_offset", constraint_key="descriptor_available"}
+  // ERROR@+1: TARGET/003 {subject_role="descriptor", subject_name="spirv.op_bitcast.i32.v2f16", constraint_key="descriptor_available"}
   %loaded = view.load %input_view[0] : view<1xf16> -> f16
   %output_view = buffer.view %output_aligned[%byte_offset_aligned] : buffer -> view<1xf16>
   // ERROR@+1: TARGET/003 {subject_role="descriptor", subject_name="spirv.op_ptr_access_chain.storage_buffer.f16.byte_offset", constraint_key="descriptor_available"}

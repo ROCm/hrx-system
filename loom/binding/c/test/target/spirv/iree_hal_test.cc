@@ -117,9 +117,10 @@ void InitializeFakeDevice(const iree_hal_device_spec_t* device_spec,
   iree_hal_resource_initialize(&kFakeHalDeviceVtable, &out_device->resource);
 }
 
+// Device features required to force the offline vulkan1.3+bda preset.
 iree_hal_vulkan_features_t RequiredVulkanFeatures() {
   return {
-      .general = IREE_HAL_VULKAN_FEATURE_ENABLE_BUFFER_DEVICE_ADDRESSES |
+      .general = IREE_HAL_VULKAN_FEATURE_REQUIRED_BASELINE |
                  IREE_HAL_VULKAN_FEATURE_ENABLE_SHADER_INT64,
       .atomics = 0,
   };
@@ -302,7 +303,6 @@ iree_hal_vulkan_features_t CooperativeMatrixVulkanFeatures() {
       IREE_HAL_VULKAN_FEATURE_ENABLE_VULKAN_MEMORY_MODEL |
       IREE_HAL_VULKAN_FEATURE_ENABLE_SHADER_FLOAT16 |
       IREE_HAL_VULKAN_FEATURE_ENABLE_SHADER_INT8 |
-      IREE_HAL_VULKAN_FEATURE_ENABLE_STORAGE_BUFFER_8BIT_ACCESS |
       IREE_HAL_VULKAN_FEATURE_ENABLE_SHADER_BFLOAT16_TYPE |
       IREE_HAL_VULKAN_FEATURE_ENABLE_SHADER_BFLOAT16_COOPERATIVE_MATRIX;
   return features;
@@ -477,10 +477,10 @@ void ExpectForcedSelection(loomc_target_environment_t* environment,
 }
 
 TEST(LoomcSpirvIreeHalTargetTest, CreatesProfileFromHalFacts) {
-  iree_hal_vulkan_features_t enabled_features = RequiredVulkanFeatures();
-  enabled_features.general |=
-      IREE_HAL_VULKAN_FEATURE_ENABLE_SHADER_FLOAT16 |
-      IREE_HAL_VULKAN_FEATURE_ENABLE_STORAGE_BUFFER_8BIT_ACCESS;
+  const iree_hal_vulkan_features_t enabled_features = {
+      .general = IREE_HAL_VULKAN_FEATURE_REQUIRED_BASELINE |
+                 IREE_HAL_VULKAN_FEATURE_ENABLE_SHADER_FLOAT16,
+  };
   DeviceSpecPtr device_spec;
   IREE_ASSERT_OK(CreateVulkanDeviceSpec(
       enabled_features, kCompleteDeviceSpecFlags, &device_spec));
@@ -531,6 +531,15 @@ TEST(LoomcSpirvIreeHalTargetTest, CreatesProfileFromHalFacts) {
       &feature_state));
   EXPECT_EQ(feature_state, LOOMC_TARGET_FACT_STATE_TRUE);
   LOOMC_EXPECT_OK(loomc_spirv_target_profile_query_feature(
+      profile.get(), LOOMC_SPIRV_FEATURE_STORAGE_BUFFER_8BIT_ACCESS,
+      &feature_state));
+  EXPECT_EQ(feature_state, LOOMC_TARGET_FACT_STATE_TRUE);
+  for (auto feature : {LOOMC_SPIRV_FEATURE_INT8, LOOMC_SPIRV_FEATURE_INT64}) {
+    LOOMC_EXPECT_OK(loomc_spirv_target_profile_query_feature(
+        profile.get(), feature, &feature_state));
+    EXPECT_EQ(feature_state, LOOMC_TARGET_FACT_STATE_FALSE);
+  }
+  LOOMC_EXPECT_OK(loomc_spirv_target_profile_query_feature(
       profile.get(), LOOMC_SPIRV_FEATURE_GROUP_NON_UNIFORM, &feature_state));
   EXPECT_EQ(feature_state, LOOMC_TARGET_FACT_STATE_TRUE);
   LOOMC_EXPECT_OK(loomc_spirv_target_profile_query_feature(
@@ -541,6 +550,12 @@ TEST(LoomcSpirvIreeHalTargetTest, CreatesProfileFromHalFacts) {
       profile.get(), LOOMC_SPIRV_FEATURE_GROUP_NON_UNIFORM_VOTE,
       &feature_state));
   EXPECT_EQ(feature_state, LOOMC_TARGET_FACT_STATE_FALSE);
+
+  // An explicit offline preset still promises Int64 to its caller.
+  auto preset = CreateRequestedProfile(
+      target_environment.get(),
+      {.preset = LOOMC_SPIRV_PROFILE_PRESET_VULKAN_1_3_BDA});
+  ExpectForcedSelection(target_environment.get(), &device, preset.get(), false);
 }
 
 TEST(LoomcSpirvIreeHalTargetTest, DisablesBrokenAmdFloat64ToFloat16Conversion) {
@@ -1137,6 +1152,7 @@ TEST(LoomcSpirvIreeHalTargetTest, ForcedProfilesCheckTheCompleteFeatureFamily) {
     const bool baseline_support =
         feature == LOOMC_SPIRV_FEATURE_VULKAN_SHADER ||
         feature == LOOMC_SPIRV_FEATURE_PHYSICAL_STORAGE_BUFFER ||
+        feature == LOOMC_SPIRV_FEATURE_STORAGE_BUFFER_8BIT_ACCESS ||
         feature == LOOMC_SPIRV_FEATURE_INT64 ||
         feature == LOOMC_SPIRV_FEATURE_GROUP_NON_UNIFORM ||
         feature == LOOMC_SPIRV_FEATURE_FLOAT64_TO_FLOAT16_CONVERSION ||

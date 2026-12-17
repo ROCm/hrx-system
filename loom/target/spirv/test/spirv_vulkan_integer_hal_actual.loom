@@ -291,7 +291,6 @@ kernel.def target(@target) @integer_i8_truth_table() {
 
 check.case @integer_i8_truth_table_case {
   check.requires<hal.vulkan.feature> {feature = "shader_int8"}
-  check.requires<hal.vulkan.feature> {feature = "storage_buffer_8bit_access"}
   %input = check.generate.iota offset(-8) step(14) : tensor<2xi8>
   %value_output = check.generate.fill value(99) : tensor<8xi8>
   %comparison_output = check.generate.fill value(99) : tensor<10xi32>

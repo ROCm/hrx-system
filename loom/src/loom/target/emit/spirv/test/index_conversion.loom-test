@@ -33,14 +33,10 @@ func.def target(@target) @index_address_conversions(%flag: i1, %i8: i8, %i16: i1
                OpCapability Float64
                OpCapability Int8
                OpCapability Int16
-               OpCapability StorageBuffer8BitAccess
-               OpCapability StorageBuffer16BitAccess
                OpCapability BFloat16TypeKHR
                OpCapability Int64
                OpExtension "SPV_KHR_vulkan_memory_model"
                OpExtension "SPV_KHR_physical_storage_buffer"
-               OpExtension "SPV_KHR_8bit_storage"
-               OpExtension "SPV_KHR_16bit_storage"
                OpExtension "SPV_KHR_bfloat16"
                OpMemoryModel PhysicalStorageBuffer64 Vulkan
                OpEntryPoint GLCompute %index_address_conversions "index_address_conversions"

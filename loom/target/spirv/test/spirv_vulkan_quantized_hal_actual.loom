@@ -47,7 +47,6 @@ kernel.def target(@target) @quantized_projection_u8_scalar_rectangular() {
 
 check.case @quantized_projection_u8_scalar_rectangular_case {
   check.requires<hal.vulkan.feature> {feature = "shader_int8"}
-  check.requires<hal.vulkan.feature> {feature = "storage_buffer_8bit_access"}
   %lhs = check.generate.fill value(1) : tensor<4x3xi8>
   %rhs = check.generate.fill value(2) : tensor<3x5xi8>
   %init = check.generate.fill value(5.0) : tensor<4x5xf32>

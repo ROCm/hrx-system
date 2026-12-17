@@ -17,12 +17,11 @@ Use Python 3.12 or newer and one of these platforms:
 
 AMD GPU and NPU execution uses libamdf with the operating system's device
 driver. The account running Loom needs permission to access the device.
-The SDK includes its native libraries and C++ importer support; a ROCm SDK
-installation is not required. Vulkan execution dynamically loads the system
-Vulkan loader and requires a Vulkan 1.3 device with buffer device address
-support. The SDK does not bundle a Vulkan loader or vendor driver. A model must
-supply programs for the chosen device: installing the SDK does not make every
-model portable to every target.
+The SDK includes its native libraries and C++ importer support. A separate
+ROCm SDK installation is unnecessary. Vulkan execution uses the system loader
+and vendor driver. See the [Vulkan device requirements](../targets/index.md#portable-execution),
+including buffer device addresses and 8-bit storage buffers. A model must
+supply programs for the chosen device.
 
 ## Install in a virtual environment
 

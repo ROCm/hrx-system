@@ -186,6 +186,9 @@ TEST(SpirvFeaturesTest, PreparesVulkanBdaProfile) {
                                  LOOM_SPIRV_CAPABILITY_VULKAN_MEMORY_MODEL));
   EXPECT_TRUE(ContainsCapability(
       feature_set, LOOM_SPIRV_CAPABILITY_PHYSICAL_STORAGE_BUFFER_ADDRESSES));
+  EXPECT_TRUE(ContainsCapability(
+      feature_set, LOOM_SPIRV_CAPABILITY_STORAGE_BUFFER8_BIT_ACCESS));
+  EXPECT_FALSE(ContainsCapability(feature_set, LOOM_SPIRV_CAPABILITY_INT8));
   EXPECT_TRUE(ContainsCapability(feature_set, LOOM_SPIRV_CAPABILITY_INT64));
   EXPECT_TRUE(ContainsStorageClass(
       feature_set, LOOM_SPIRV_STORAGE_CLASS_PHYSICAL_STORAGE_BUFFER));

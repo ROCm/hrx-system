@@ -22,7 +22,6 @@ kernel.def target(@target) @scalar_payload_i8() {
 
 check.case @scalar_payload_i8_case {
   check.requires<hal.vulkan.feature> {feature = "shader_int8"}
-  check.requires<hal.vulkan.feature> {feature = "storage_buffer_8bit_access"}
   %value0 = check.literal value(-128) : i8
   %output0 = check.generate.fill value(19) : tensor<1xi8>
   %expected0 = check.generate.fill value(-128) : tensor<1xi8>

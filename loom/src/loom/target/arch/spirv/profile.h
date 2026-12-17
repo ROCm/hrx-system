@@ -46,13 +46,14 @@ void loom_spirv_target_profile_initialize(
 
 // Selects the immutable profile matching one SPIR-V target selector.
 //
-// "vulkan1.3+bda" models the baseline Vulkan buffer-device-address environment.
-// "vulkan1.3+bda+glsl450" encodes queue-family atomics for logical devices
-// without vulkanMemoryModel and excludes instructions requiring that feature.
+// "vulkan1.3+bda" offers physical buffer addresses, byte storage, basic
+// subgroup operations, and 64-bit integer arithmetic.
+// "vulkan1.3+bda+glsl450" uses the GLSL450 memory model and excludes
+// instructions requiring vulkanMemoryModel.
 // "vulkan1.3+bda+device-atomics" admits device scope and 64-bit buffer atomics.
 // An image declares the optional capabilities it uses.
 // "vulkan1.3+bda+extended-types" adds f16/f64/i8/i16/bf16 arithmetic,
-// F32 denorm preservation for exact BF16 widening, and narrow buffer access.
+// F32 denorm preservation for exact BF16 widening, and 16-bit buffer access.
 // "vulkan1.3+bda+hal" selects the baseline with the HAL kernel entry ABI.
 // "vulkan1.3+bda+subgroup32+ballot+hal" additionally requires a fixed
 // subgroup size of 32 and subgroup ballot operations.
