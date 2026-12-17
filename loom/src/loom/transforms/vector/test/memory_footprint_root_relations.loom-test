@@ -413,3 +413,93 @@ func.def @mismatched_stride_count(%storage: buffer, %base: offset) {
   %value = view.load %view[0, 0] : view<2x1xi32, %layout> -> i32
   func.return
 }
+
+// ====
+
+// Allocation identity says nothing about the bytes preceding a borrowed
+// address. A runtime length still establishes a lower bound at byte zero.
+func.def @before_window(%storage: buffer, %bits: i64, %bytes: offset) -> (i32) {
+  %window = buffer.from_address<global> %bits, %bytes : i64 -> buffer
+  %shared = buffer.assume.same_root %window, %storage : buffer
+  %before = index.constant -4 : index
+  %view = buffer.view %shared[%before] : buffer -> view<2xi32>
+  // ERROR@+1: SUBRANGE/029 {op_name="view.load", minimum_access_byte_offset="-4"}
+  %value = view.load %view[0] : view<2xi32> -> i32
+  func.return %value : i32
+}
+
+// ====
+
+func.def @past_window(%bits: vector<2xi32>, %pair: vector<2xi32>) {
+  %bytes = index.constant 7 : offset
+  %origin = index.constant 0 : offset
+  %window = buffer.from_address<global> %bits, %bytes : vector<2xi32> -> buffer
+  %view = buffer.view %window[%origin] : buffer -> view<2xi32>
+  // ERROR@+1: SUBRANGE/026 {op_name="vector.store", maximum_access_byte_end="8", root_byte_extent="7"}
+  vector.store %pair, %view[0] : vector<2xi32>, view<2xi32>
+  func.return
+}
+
+// ====
+
+func.def @read_empty_window(%address: i64) -> (i32) {
+  %origin = index.constant 0 : offset
+  %window = buffer.from_address<global> %address, %origin : i64 -> buffer
+  // ERROR@+1: SUBRANGE/026 {op_name="buffer.load.i8.u", maximum_access_byte_end="1", root_byte_extent="0"}
+  %byte = buffer.load.i8.u %window[%origin]
+  func.return %byte : i32
+}
+
+// ====
+
+func.def @write_before_window(%address: i64, %length: offset, %byte: i32) {
+  %before = index.constant -1 : index
+  %window = buffer.from_address<global> %address, %length : i64 -> buffer
+  // ERROR@+1: SUBRANGE/029 {op_name="buffer.store.i8", minimum_access_byte_offset="-1"}
+  buffer.store.i8 %byte, %window[%before]
+  func.return
+}
+
+// ====
+
+// Clip both ends of a chunk. The extrema of its origin and its local
+// coordinate can belong to different chunks.
+func.def @clipped_bytes(%address: i64, %raw: index, %byte: i32) {
+  %base = index.assume %raw [range(%raw, -2, 7)] : index
+  %bytes = index.constant 7 : offset
+  %window = buffer.from_address<global> %address, %bytes : i64 -> buffer
+  %begin = index.constant 0 : index
+  %step = index.constant 1 : index
+  %chunk = index.constant 3 : index
+  %end = index.constant 7 : index
+  %skip = index.sub %begin, %base : index
+  %first = index.max %skip, %begin : index
+  %remaining = index.sub %end, %base : index
+  %stop = index.min %remaining, %chunk : index
+  scf.for %i = [%first to %stop step %step] {
+    %offset = index.add %base, %i : index
+    buffer.store.i8 %byte, %window[%offset]
+  }
+  func.return
+}
+
+// ====
+
+// A zero-or-one trip loop can fold away its entire induction expression.
+// Its entry condition still holds, but only inside the body.
+func.def @last_byte(%address: i64, %raw: index, %byte: i32) {
+  %base = index.assume %raw [range(%raw, 0, 3)] : index
+  %bytes = index.constant 3 : offset
+  %window = buffer.from_address<global> %address, %bytes : i64 -> buffer
+  %begin = index.constant 0 : index
+  %step = index.constant 1 : index
+  %end = index.constant 3 : index
+  %remaining = index.sub %end, %base : index
+  %stop = index.min %step, %remaining : index
+  scf.for %i = [%begin to %stop step %step] {
+    buffer.store.i8 %byte, %window[%base]
+  }
+  // ERROR@+1: SUBRANGE/026 {maximum_access_byte_end="4", root_byte_extent="3"}
+  buffer.store.i8 %byte, %window[%base]
+  func.return
+}

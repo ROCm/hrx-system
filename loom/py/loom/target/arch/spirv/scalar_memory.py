@@ -244,6 +244,12 @@ def storage_buffer_scalar_by_suffix(suffix: str) -> StorageBufferScalar | None:
 STORAGE_BUFFER_BYTE_PAIR = StorageBufferVector(STORAGE_BUFFER_BYTE, 2)
 # PhysicalStorageBuffer64 permits bitcasting a two-word vector to a pointer.
 STORAGE_BUFFER_ADDRESS_WORDS = StorageBufferVector(_SCALARS_BY_SUFFIX["i32"], 2)
+# Transport untyped roots in words. Only conversion to or from an integer
+# carrier changes the SPIR-V value type and requires Int64.
+STORAGE_BUFFER_ADDRESS_CASTS = (
+    (STORAGE_BUFFER_ADDRESS_WORDS, "copy_object"),
+    (_SCALARS_BY_SUFFIX["i64"], "bitcast"),
+)
 # Native vector types also cover the integer packets used to repack
 # under-aligned scalars and narrow vectors.
 NATIVE_STORAGE_BUFFER_VECTORS = tuple(

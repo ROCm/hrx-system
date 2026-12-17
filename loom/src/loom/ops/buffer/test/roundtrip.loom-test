@@ -29,6 +29,12 @@ func.def @query_buffer_length(%buffer: buffer) -> (offset) {
   func.return %byte_length : offset
 }
 
+func.def @borrow_prefix(%source: buffer, %bytes: offset) -> (buffer) {
+  %words = buffer.to_address %source : vector<2xi32>
+  %window = buffer.from_address<global> %words, %bytes : vector<2xi32> -> buffer
+  func.return %window : buffer
+}
+
 // ====
 
 func.def @bulk_byte_operations(%source: buffer, %target: buffer, %source_offset: offset, %target_offset: offset, %byte_length: offset, %pattern: bf16) -> (i32) {

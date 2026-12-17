@@ -463,37 +463,41 @@ iree_status_t loom_value_fact_integer_relations_define_counted_range(
                                                        &changed);
 }
 
-iree_status_t loom_value_fact_integer_relations_define_upper_bounds(
+iree_status_t loom_value_fact_integer_relations_define_bounds(
     loom_value_fact_table_t* table, loom_value_id_t value,
-    const loom_value_id_t* upper_bounds, const loom_value_id_t* equivalents,
-    const loom_value_facts_t* upper_facts, iree_host_size_t bound_count,
+    const loom_value_id_t* bounds, const loom_value_id_t* equivalents,
+    const loom_value_facts_t* bound_facts, iree_host_size_t bound_count,
     loom_symbolic_integer_relation_t relation,
     const loom_value_facts_t* value_facts, bool* inout_changed) {
   loom_value_fact_relation_roots_t roots = {0};
+  const loom_integer_order_outcome_bits_t outcomes =
+      loom_symbolic_integer_relation_outcomes(relation);
+  const bool upper = (outcomes & LOOM_INTEGER_ORDER_OUTCOME_BIT_LESS) != 0;
+  const bool strict = (outcomes & LOOM_INTEGER_ORDER_OUTCOME_BIT_EQUAL) == 0;
   iree_status_t status = iree_ok_status();
   for (iree_host_size_t i = 0; i < bound_count && iree_status_is_ok(status);
        ++i) {
-    if (upper_bounds[i] == LOOM_VALUE_ID_INVALID) {
+    if (bounds[i] == LOOM_VALUE_ID_INVALID) {
       continue;
     }
-    const bool overlaps = relation == LOOM_SYMBOLIC_INTEGER_RELATION_LT
-                              ? value_facts->range_hi >= upper_facts[i].range_lo
-                              : value_facts->range_hi > upper_facts[i].range_lo;
-    if (overlaps || !loom_value_fact_relation_roots_empty(
-                        loom_value_fact_integer_relations_snapshot(
-                            table, upper_bounds[i]))) {
-      status = loom_value_fact_relation_add_bound(
-          table, &roots, upper_bounds[i],
-          loom_symbolic_integer_relation_outcomes(relation));
+    const int64_t left =
+        upper ? value_facts->range_hi : bound_facts[i].range_hi;
+    const int64_t right =
+        upper ? bound_facts[i].range_lo : value_facts->range_lo;
+    const bool overlaps = strict ? left >= right : left > right;
+    if (overlaps ||
+        !loom_value_fact_relation_roots_empty(
+            loom_value_fact_integer_relations_snapshot(table, bounds[i]))) {
+      status = loom_value_fact_relation_add_bound(table, &roots, bounds[i],
+                                                  outcomes);
     }
     if (iree_status_is_ok(status) && equivalents &&
-        equivalents[i] != upper_bounds[i] &&
+        equivalents[i] != bounds[i] &&
         (overlaps || !loom_value_fact_relation_roots_empty(
                          loom_value_fact_integer_relations_snapshot(
                              table, equivalents[i])))) {
-      status = loom_value_fact_relation_add_bound(
-          table, &roots, equivalents[i],
-          loom_symbolic_integer_relation_outcomes(relation));
+      status = loom_value_fact_relation_add_bound(table, &roots, equivalents[i],
+                                                  outcomes);
     }
   }
   IREE_RETURN_IF_ERROR(status);

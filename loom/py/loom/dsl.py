@@ -502,6 +502,8 @@ class Operand:
         updated by the operation.
     observes_reference: Observes buffer/view metadata without accessing payload
         or exposing a usable reference/address through a result or side effect.
+    observes_address: Observes a storage position without accessing payload
+        or exposing a usable address. The position must survive storage layout.
     """
 
     name: str
@@ -511,6 +513,7 @@ class Operand:
     optional: bool = False
     role: OperandRole = OperandRole.NONE
     observes_reference: bool = False
+    observes_address: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -6659,8 +6662,12 @@ def _validate_reference_contracts(
 ) -> None:
     """Validates storage provenance independently of ownership or carriers."""
     for operand in operands:
-        if not operand.observes_reference:
+        if not (operand.observes_reference or operand.observes_address):
             continue
+        if operand.observes_reference and operand.observes_address:
+            raise ValueError(
+                f"Op '{op_name}': choose a metadata or an address observation"
+            )
         if operand.type_constraint not in (BUFFER, VIEW):
             raise ValueError(
                 f"Op '{op_name}': reference observations require buffer or view fields"

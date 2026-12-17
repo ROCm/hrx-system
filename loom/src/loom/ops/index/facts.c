@@ -284,7 +284,7 @@ static iree_status_t loom_index_publish_remainder_bound(
           : LOOM_VALUE_ID_INVALID;
   const loom_value_id_t* numeric_operands =
       context->publication->numeric_operands;
-  return loom_value_fact_integer_relations_define_upper_bounds(
+  return loom_value_fact_integer_relations_define_bounds(
       context->table, loom_op_const_results(op)[result_index], &divisor,
       numeric_operands ? &numeric_operands[1] : NULL, &operand_facts[1], 1,
       LOOM_SYMBOLIC_INTEGER_RELATION_LT, &result_facts[result_index],
@@ -314,30 +314,38 @@ iree_status_t loom_index_divrem_facts(loom_fact_context_t* context,
                                             result_facts);
 }
 
-typedef void (*loom_index_minmax_transfer_fn_t)(const loom_value_facts_t* lhs,
-                                                const loom_value_facts_t* rhs,
-                                                int32_t bit_count,
-                                                loom_value_facts_t* out_facts);
-
 static iree_status_t loom_index_minmax_facts(
     loom_fact_context_t* context, const loom_module_t* module,
     const loom_op_t* op, const loom_value_facts_t* operand_facts,
-    loom_index_minmax_transfer_fn_t transfer_fn,
+    loom_symbolic_integer_relation_t relation,
     loom_value_facts_t* result_facts) {
   const loom_value_id_t* operands = loom_op_const_operands(op);
   const int32_t bit_count = loom_index_cmp_value_carrier_bitwidth(
       context, module, LOOM_SCALAR_TYPE_INDEX, operands[0], &operand_facts[0],
       operands[1], &operand_facts[1]);
-  if (loom_index_cmp_facts_fit_carrier(bit_count, LOOM_INDEX_CMP_PREDICATE_SLE,
-                                       &operand_facts[0], &operand_facts[1])) {
-    transfer_fn(&operand_facts[0], &operand_facts[1], 64, &result_facts[0]);
+  const bool ordered =
+      loom_index_cmp_facts_fit_carrier(bit_count, LOOM_INDEX_CMP_PREDICATE_SLE,
+                                       &operand_facts[0], &operand_facts[1]);
+  if (!ordered) {
+    result_facts[0] = loom_value_facts_make_signed_bit_count_range(bit_count);
+    loom_value_facts_propagate_binary_distribution(
+        operand_facts[0], operand_facts[1], &result_facts[0]);
+  } else if (relation == LOOM_SYMBOLIC_INTEGER_RELATION_LE) {
+    loom_value_facts_minsi(&operand_facts[0], &operand_facts[1], 64,
+                           result_facts);
+  } else {
+    loom_value_facts_maxsi(&operand_facts[0], &operand_facts[1], 64,
+                           result_facts);
+  }
+  if (!context->publication) {
     return iree_ok_status();
   }
-
-  result_facts[0] = loom_value_facts_make_signed_bit_count_range(bit_count);
-  loom_value_facts_propagate_binary_distribution(
-      operand_facts[0], operand_facts[1], &result_facts[0]);
-  return iree_ok_status();
+  // Counted loops inherit both bounds when the carrier preserves their
+  // order. Withdraw previous relations if widening loses that proof.
+  return loom_value_fact_integer_relations_define_bounds(
+      context->table, loom_op_const_results(op)[0], operands,
+      context->publication->numeric_operands, operand_facts, ordered ? 2 : 0,
+      relation, result_facts, context->publication->changed);
 }
 
 iree_status_t loom_index_min_facts(loom_fact_context_t* context,
@@ -346,7 +354,8 @@ iree_status_t loom_index_min_facts(loom_fact_context_t* context,
                                    const loom_value_facts_t* operand_facts,
                                    loom_value_facts_t* result_facts) {
   return loom_index_minmax_facts(context, module, op, operand_facts,
-                                 loom_value_facts_minsi, result_facts);
+                                 LOOM_SYMBOLIC_INTEGER_RELATION_LE,
+                                 result_facts);
 }
 
 iree_status_t loom_index_max_facts(loom_fact_context_t* context,
@@ -355,7 +364,8 @@ iree_status_t loom_index_max_facts(loom_fact_context_t* context,
                                    const loom_value_facts_t* operand_facts,
                                    loom_value_facts_t* result_facts) {
   return loom_index_minmax_facts(context, module, op, operand_facts,
-                                 loom_value_facts_maxsi, result_facts);
+                                 LOOM_SYMBOLIC_INTEGER_RELATION_GE,
+                                 result_facts);
 }
 
 iree_status_t loom_index_madd_facts(loom_fact_context_t* context,
@@ -394,7 +404,7 @@ iree_status_t loom_index_andi_facts(loom_fact_context_t* context,
           ? loom_index_andi_rhs(op)
           : LOOM_VALUE_ID_INVALID,
   };
-  return loom_value_fact_integer_relations_define_upper_bounds(
+  return loom_value_fact_integer_relations_define_bounds(
       context->table, loom_index_andi_result(op), upper_bounds,
       context->publication->numeric_operands, operand_facts,
       IREE_ARRAYSIZE(upper_bounds), LOOM_SYMBOLIC_INTEGER_RELATION_LE,

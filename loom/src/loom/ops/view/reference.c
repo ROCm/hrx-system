@@ -39,6 +39,8 @@ static loom_value_fact_view_reference_t loom_view_join_reference_fields(
           iree_min(lhs.address_alignment_log2, rhs.address_alignment_log2),
       .root_minimum_alignment_log2 = iree_min(lhs.root_minimum_alignment_log2,
                                               rhs.root_minimum_alignment_log2),
+      .may_have_address_window =
+          lhs.may_have_address_window || rhs.may_have_address_window,
       .static_element_byte_count = lhs.static_element_byte_count,
       .memory_space = lhs.memory_space == rhs.memory_space
                           ? lhs.memory_space
@@ -163,6 +165,7 @@ static iree_status_t loom_view_narrow_reference_extension(
   loom_value_fact_view_reference_t incoming = {0};
   loom_view_query_references(previous_table, previous, next_table, next,
                              &reference, &incoming);
+  reference.may_have_address_window |= incoming.may_have_address_window;
   // Offset intervals are comparable only in the same retained coordinate.
   if (reference.byte_origin_value_id != LOOM_VALUE_ID_INVALID &&
       reference.byte_origin_value_id == incoming.byte_origin_value_id) {
@@ -716,6 +719,8 @@ iree_status_t loom_view_reference_make_buffer_view(
   view_reference.byte_origin_value_id = loom_value_fact_reference_resolve(
       buffer_reference.byte_origin_value_id, buffer_value_id);
   view_reference.buffer_value_id = buffer_value_id;
+  view_reference.may_have_address_window =
+      buffer_reference.may_have_address_window;
   view_reference.alias_scope_id = buffer_reference.alias_scope_id;
   view_reference.restrict_access = buffer_reference.restrict_access;
   view_reference.nullability = buffer_reference.nullability;
@@ -736,6 +741,8 @@ iree_status_t loom_view_reference_make_unplaced_view(
   view_reference.footprint_byte_length = loom_view_footprint_facts(
       context, module, result_type, view_reference.static_element_byte_count,
       /*address_layout=*/NULL);
+  view_reference.may_have_address_window =
+      buffer_reference.may_have_address_window;
   view_reference.memory_space = buffer_reference.memory_space;
   view_reference.alias_scope_id = buffer_reference.alias_scope_id;
   view_reference.restrict_access = buffer_reference.restrict_access;

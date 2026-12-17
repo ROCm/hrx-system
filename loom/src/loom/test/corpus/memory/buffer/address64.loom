@@ -1,0 +1,127 @@
+// Two windows share an address, with different accessible extents.
+func.def @borrow(%first: buffer, %choose: i1) -> (buffer) {
+  %words = buffer.to_address %first : vector<2xi32>
+  %bytes = index.constant 8 : offset
+  %full = index.constant 16 : offset
+  %small = buffer.from_address<global> %words, %bytes : vector<2xi32> -> buffer
+  %large = buffer.from_address<global> %words, %full : vector<2xi32> -> buffer
+  %window = scf.select %choose, %large, %small : buffer
+  func.return %window : buffer
+}
+
+// The incoming binding points into a larger allocation. Reload through the
+// original handle after writing through the imported one.
+kernel.def @alias() {
+  %unit = index.constant 1 : index
+  kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%unit, %unit, %unit) : index
+} launch(%first: buffer, %output: buffer) {
+  %origin = index.constant 0 : offset
+  %old = buffer.view %first[%origin] : buffer -> view<4xi32>
+  %before = view.load %old[0] : view<4xi32> -> i32
+  %boundary = scalar.constant 0 : i32
+  %choose = scalar.cmpi slt, %before, %boundary : i32
+  %window = func.call @borrow(%first, %choose) : (buffer, i1) -> (buffer)
+  %aligned = buffer.assume.alignment %window {minimum_alignment = 8} : buffer
+  %size = buffer.length %aligned
+  %length = index.cast %size : offset to i32
+  %new = buffer.view %aligned[%origin] : buffer -> view<2xi32>
+  %result = buffer.view %output[%origin] : buffer -> view<4xi32>
+  %left = view.load %old[2] : view<4xi32> -> i32
+  %right = view.load %old[3] : view<4xi32> -> i32
+  %both = vector.from_elements %left, %right : vector<2xi32>
+  vector.store %both, %new[0] : vector<2xi32>, view<2xi32>
+  %after = view.load %old[0] : view<4xi32> -> i32
+  %aliased = view.load %new[1] : view<2xi32> -> i32
+  view.store %before, %result[0] : i32, view<4xi32>
+  view.store %after, %result[1] : i32, view<4xi32>
+  view.store %aliased, %result[2] : i32, view<4xi32>
+  view.store %length, %result[3] : i32, view<4xi32>
+  kernel.return
+}
+
+// Use the original buffer and scalar transfers only.
+func.def @plain(%first: buffer, %output: buffer) {
+  %origin = index.constant 0 : offset
+  %input = buffer.view %first[%origin] : buffer -> view<4xi32>
+  %result = buffer.view %output[%origin] : buffer -> view<4xi32>
+  %a = view.load %input[0] : view<4xi32> -> i32
+  %c = view.load %input[2] : view<4xi32> -> i32
+  %d = view.load %input[3] : view<4xi32> -> i32
+  %boundary = scalar.constant 0 : i32
+  %short = scalar.constant 8 : i32
+  %long = scalar.constant 16 : i32
+  %choose = scalar.cmpi sge, %a, %boundary : i32
+  %expected = scf.select %choose, %short, %long : i32
+  view.store %c, %input[0] : i32, view<4xi32>
+  view.store %d, %input[1] : i32, view<4xi32>
+  view.store %a, %result[0] : i32, view<4xi32>
+  view.store %c, %result[1] : i32, view<4xi32>
+  view.store %d, %result[2] : i32, view<4xi32>
+  view.store %expected, %result[3] : i32, view<4xi32>
+  func.return
+}
+
+check.scenario @address_pair_aliases_interior_storage {
+  check.trial[32](%trial: index, %entropy: check.entropy) {
+    %seed = check.entropy.read %entropy[%trial] : check.entropy -> i64
+    %allocation = check.generate.random.uniform seed(%seed) range(-2147483648 to 2147483647) : tensor<16xi32>
+    %slice = check.tensor.view %allocation offset(16) : tensor<16xi32> -> tensor<4xi32>
+    %results = check.generate.fill value(-1) : tensor<4xi32>
+    check.compare<@alias, @plain>(%slice, %results) : (tensor<4xi32>, tensor<4xi32>) -> () {
+      check.expect.bitwise actual(%allocation) expected(%allocation) : tensor<16xi32>
+      check.expect.bitwise actual(%results) expected(%results) : tensor<4xi32>
+    }
+  }
+  check.return
+}
+
+// A divergent selection must route both address words to the same lane.
+kernel.def @route_address() {
+  %unit = index.constant 1 : index
+  %count = index.constant 2 : index
+  %subgroup = kernel.subgroup.size : index
+  %width = index.min %subgroup, %count : index
+  %groups = index.div %count, %width : index
+  kernel.launch.config workgroups(%groups, %unit, %unit) workgroup_size(%width, %unit, %unit) : index
+} launch(%left: buffer, %right: buffer, %output: buffer) {
+  %item = kernel.workitem.dispatch.id<x> : index
+  %lane = index.assume %item [range(%item, 0, 1)] : index
+  %first_lane = index.constant 0 : index
+  %origin = index.constant 0 : offset
+  %word = index.constant 4 : offset
+  %a = buffer.to_address %left : vector<2xi32>
+  %b = buffer.to_address %right : vector<2xi32>
+  %first = buffer.from_address<generic> %a, %word : vector<2xi32> -> buffer
+  %second = buffer.from_address<generic> %b, %word : vector<2xi32> -> buffer
+  %use_left = index.cmp eq, %lane, %first_lane : index
+  %handle = scf.select %use_left, %first, %second : buffer
+  %cell = buffer.view %handle[%origin] : buffer -> view<1xi32>
+  %value = view.load %cell[0] : view<1xi32> -> i32
+  %result = buffer.view %output[%origin] : buffer -> view<2xi32>
+  view.store %value, %result[%lane] : i32, view<2xi32>
+  kernel.return
+}
+
+func.def @route_values(%left: buffer, %right: buffer, %output: buffer) {
+  %origin = index.constant 0 : offset
+  %first = buffer.view %left[%origin] : buffer -> view<1xi32>
+  %second = buffer.view %right[%origin] : buffer -> view<1xi32>
+  %result = buffer.view %output[%origin] : buffer -> view<2xi32>
+  %a = view.load %first[0] : view<1xi32> -> i32
+  %b = view.load %second[0] : view<1xi32> -> i32
+  view.store %a, %result[0] : i32, view<2xi32>
+  view.store %b, %result[1] : i32, view<2xi32>
+  func.return
+}
+
+check.scenario @select_address_per_lane {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %left = check.generate.fill value(17) : tensor<1xi32>
+    %right = check.generate.fill value(23) : tensor<1xi32>
+    %result = check.generate.fill value(-1) : tensor<2xi32>
+    check.compare<@route_address, @route_values>(%left, %right, %result) : (tensor<1xi32>, tensor<1xi32>, tensor<2xi32>) -> () {
+      check.expect.bitwise actual(%result) expected(%result) : tensor<2xi32>
+    }
+  }
+  check.return
+}

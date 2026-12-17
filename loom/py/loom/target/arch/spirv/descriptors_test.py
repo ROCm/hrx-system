@@ -655,6 +655,13 @@ def test_result_asm_recipes_cover_every_spirv_descriptor_family() -> None:
         "spirv.op_load.address_table.v2i32",
         AsmResultValueType(i32, vector_lane_count=2),
     )
+    add_carrier_only("spirv.op_copy_object.v2i32.address")
+    add_carrier_only("spirv.op_bitcast.i64.address")
+    add_recipe(
+        "spirv.op_copy_object.address.v2i32",
+        AsmResultValueType(i32, vector_lane_count=2),
+    )
+    add_scalar_recipe("spirv.op_bitcast.address.i64", "i64")
 
     for scalar in STORAGE_BUFFER_SCALARS:
         carrier_only_keys.update(

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 
+from loom.dialect.buffer import ALL_BUFFER_OPS
 from loom.dialect.scalar import ALL_SCALAR_OPS
 from loom.dialect.scf import ALL_SCF_OPS
 from loom.dialect.vector import ALL_VECTOR_OPS
@@ -51,6 +52,7 @@ from loom.target.arch.x86.contracts.lane_movement import (
     avx2_lane_movement_rules,
 )
 from loom.target.arch.x86.contracts.memory import (
+    READABLE_MEMORY_SPACES,
     x86_scalar_float_memory_rules,
     x86_vector_memory_rules,
 )
@@ -87,8 +89,10 @@ from loom.target.contracts import (
     ContractFragment,
     DescriptorRule,
     GuardDiagnostic,
+    Vector,
     descriptor_by_key,
 )
+from loom.target.emit.buffer_address import buffer_address_rules
 from loom.target.low_descriptors import Descriptor
 
 _SOURCE_MEMORY_DIAGNOSTIC = GuardDiagnostic(
@@ -113,6 +117,14 @@ def _memory_rules() -> tuple[DescriptorRule, ...]:
 
 def _cases() -> Sequence[ContractCase]:
     return (
+        *buffer_address_rules(
+            READABLE_MEMORY_SPACES,
+            Vector("i32", lanes=2),
+            (
+                _descriptor("x86.avx2.vmovq.gpr64.xmm"),
+                _descriptor("x86.avx2.vmovq.xmm.gpr64"),
+            ),
+        ),
         *avx2_scalar_float_rules(_descriptor),
         *float_rounding_rules(
             _descriptor,
@@ -169,6 +181,7 @@ def _cases() -> Sequence[ContractCase]:
 
 
 X86_AVX2_CONTRACT_DIALECT_OPS = {
+    "buffer": ALL_BUFFER_OPS,
     "scalar": ALL_SCALAR_OPS,
     "scf": ALL_SCF_OPS,
     "vector": ALL_VECTOR_OPS,

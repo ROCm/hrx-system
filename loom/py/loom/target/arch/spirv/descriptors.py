@@ -128,6 +128,7 @@ from loom.target.arch.spirv.scalar_conversion import (
     ScalarConversion,
 )
 from loom.target.arch.spirv.scalar_memory import (
+    STORAGE_BUFFER_ADDRESS_CASTS,
     STORAGE_BUFFER_ADDRESS_WORDS,
     STORAGE_BUFFER_SCALARS,
     STORAGE_BUFFER_TRANSFERS,
@@ -1361,6 +1362,37 @@ def _storage_buffer_descriptors() -> tuple[Descriptor, ...]:
             flags=(DescriptorFlag.SIDE_EFFECTING,),
         ),
     ]
+    for bits, cast in STORAGE_BUFFER_ADDRESS_CASTS:
+        mnemonic = "Op" + cast.title().replace("_", "")
+        bits_type = (
+            AsmResultValueType(address_type, vector_lane_count=bits.lane_count)
+            if isinstance(bits, StorageBufferVector)
+            else _scalar_result_value_type(bits.source_type)
+        )
+        for suffix, operands, result_type in (
+            (
+                f"{bits.suffix}.address",
+                (_ptr_storage_buffer_result("dst"), _id_operand("input")),
+                None,
+            ),
+            (
+                f"address.{bits.suffix}",
+                (_id_result(), _ptr_storage_buffer_operand("input")),
+                bits_type,
+            ),
+        ):
+            key = f"spirv.op_{cast}.{suffix}"
+            descriptors.append(
+                _unary_typed_descriptor(
+                    key=key,
+                    mnemonic=f"{mnemonic}.{suffix}",
+                    semantic_tag=key,
+                    operands=operands,
+                    result_value_type=result_type,
+                    feature_bits=feature_bit_value("physical_storage_buffer")
+                    | bits.storage_feature_bits,
+                )
+            )
     for scalar in STORAGE_BUFFER_TRANSFERS:
         address_features = (
             feature_bit_value("physical_storage_buffer") | scalar.storage_feature_bits

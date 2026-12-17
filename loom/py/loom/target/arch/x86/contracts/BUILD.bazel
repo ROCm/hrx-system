@@ -69,6 +69,7 @@ iree_py_library(
         "//loom/py/loom/target/arch/x86:vector_families",
         "//loom/py/loom/target/arch/x86/descriptors",
         "//loom/py/loom/target/contracts",
+        "//loom/py/loom/target/emit:buffer_address",
         "//loom/py/loom/target/emit:float_narrowing",
         "//loom/py/loom/target/emit:integer_dot",
     ],

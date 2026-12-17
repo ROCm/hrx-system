@@ -24,7 +24,6 @@
 #include "loom/target/arch/amdgpu/lower/legality.h"
 #include "loom/target/arch/amdgpu/lower/memory.h"
 #include "loom/target/arch/amdgpu/lower/memory_packet.h"
-#include "loom/target/arch/amdgpu/lower/source_alloca_layout.h"
 #include "loom/target/arch/amdgpu/lower/source_value_analysis.h"
 #include "loom/target/arch/amdgpu/lower/types.h"
 #include "loom/target/arch/amdgpu/refs/target_refs.h"
@@ -791,7 +790,6 @@ static bool loom_amdgpu_atomic_select(
     const loom_low_descriptor_set_t* descriptor_set,
     const loom_view_region_table_t* view_regions,
     loom_amdgpu_source_value_analysis_t* analysis,
-    const loom_amdgpu_source_alloca_layout_t* alloca_layout,
     const loom_amdgpu_atomic_source_t* atomic_source,
     loom_amdgpu_atomic_selection_t* out_selection,
     loom_low_source_memory_access_diagnostic_t* source_diagnostic,
@@ -821,16 +819,6 @@ static bool loom_amdgpu_atomic_select(
   out_selection->operation_kind = memory_operation_kind;
   switch (out_selection->source.memory_space) {
     case LOOM_VALUE_FACT_MEMORY_SPACE_WORKGROUP:
-      out_selection->address_form = LOOM_AMDGPU_MEMORY_ADDRESS_FORM_DEFAULT;
-      uint64_t root_byte_offset = 0;
-      if (!loom_amdgpu_source_alloca_layout_lookup_byte_offset(
-              alloca_layout, LOOM_VALUE_FACT_MEMORY_SPACE_WORKGROUP,
-              out_selection->source.byte_origin_value_id, &root_byte_offset)) {
-        memory_diagnostic->rejection_bits |=
-            LOOM_AMDGPU_MEMORY_ACCESS_REJECTION_WORKGROUP_ROOT;
-        return false;
-      }
-      break;
     case LOOM_VALUE_FACT_MEMORY_SPACE_GLOBAL:
       out_selection->address_form = LOOM_AMDGPU_MEMORY_ADDRESS_FORM_DEFAULT;
       break;
@@ -1098,15 +1086,12 @@ iree_status_t loom_amdgpu_select_atomic_plan(
   loom_amdgpu_source_value_analysis_t* analysis = NULL;
   IREE_RETURN_IF_ERROR(
       loom_amdgpu_source_value_analysis_for_context(context, &analysis));
-  const loom_amdgpu_source_alloca_layout_t* alloca_layout = NULL;
-  IREE_RETURN_IF_ERROR(loom_amdgpu_source_alloca_layout_for_lower_context(
-      context, &alloca_layout));
   const bool selected = loom_amdgpu_atomic_select(
       module, loom_low_lower_context_fact_table(context),
       loom_low_lower_context_source_function(context),
       loom_low_lower_context_descriptor_set(context), view_regions, analysis,
-      alloca_layout, &atomic_source, &selection, &source_diagnostic,
-      &memory_diagnostic, &diagnostic);
+      &atomic_source, &selection, &source_diagnostic, &memory_diagnostic,
+      &diagnostic);
   if (!selected) {
     return iree_ok_status();
   }
@@ -1485,15 +1470,12 @@ iree_status_t loom_amdgpu_low_legality_verify_atomic(
   IREE_RETURN_IF_ERROR(
       loom_amdgpu_source_value_analysis_for_target_low_legality(context,
                                                                 &analysis));
-  const loom_amdgpu_source_alloca_layout_t* alloca_layout = NULL;
-  IREE_RETURN_IF_ERROR(loom_amdgpu_source_alloca_layout_for_low_legality(
-      context, &alloca_layout));
   const bool selected = loom_amdgpu_atomic_select(
       module, loom_target_low_legality_fact_table(context),
       loom_target_low_legality_function(context),
       loom_target_low_legality_descriptor_set(context), view_regions, analysis,
-      alloca_layout, &atomic_source, &selection, &source_diagnostic,
-      &memory_diagnostic, &diagnostic);
+      &atomic_source, &selection, &source_diagnostic, &memory_diagnostic,
+      &diagnostic);
   if (selected) {
     return iree_ok_status();
   }

@@ -11,6 +11,7 @@
 #include "loom/analysis/movement.h"
 #include "loom/analysis/value_relation.h"
 #include "loom/ir/context.h"
+#include "loom/ops/buffer/ops.h"
 #include "loom/ops/callable_effects.h"
 #include "loom/ops/global/ops.h"
 #include "loom/ops/kernel/ops.h"
@@ -35,6 +36,8 @@ typedef struct loom_storage_access_caller_t {
   struct loom_storage_access_function_record_t* function;
   // Next caller of the same callee.
   struct loom_storage_access_caller_t* next;
+  // Result columns for visible calls returning references. Empty otherwise.
+  loom_storage_reference_t* results[];
 } loom_storage_access_caller_t;
 
 typedef struct loom_storage_access_function_record_t {
@@ -65,9 +68,22 @@ typedef struct loom_storage_access_function_record_t {
   loom_storage_access_barrier_t* barrier_tail;
   // Calls receiving transitive unbounded-memory effects from this function.
   loom_storage_access_caller_t* callers;
+  // Spaces returned by native address, allocated only for such returns.
+  loom_memory_space_mask_t* returned_address_spaces;
   // Next function awaiting propagation of its unbounded-memory effect.
   struct loom_storage_access_function_record_t* next_unbounded;
 } loom_storage_access_function_record_t;
+
+typedef struct loom_storage_access_address_t {
+  // Body in which this imported reference may be accessed.
+  loom_storage_access_function_record_t* function;
+  // Native address constructor or a call result reached from one.
+  loom_storage_reference_t* reference;
+  // Address spaces newly reaching the reference.
+  loom_memory_space_mask_t spaces;
+  // Next address awaiting projection of its local uses and return paths.
+  struct loom_storage_access_address_t* next;
+} loom_storage_access_address_t;
 
 typedef struct loom_storage_access_state_t {
   // Borrowed immutable-source scope and its construction arena.
@@ -90,6 +106,8 @@ typedef struct loom_storage_access_state_t {
   loom_storage_reference_t* last_effect;
   // Worklist of newly discovered reference returns, empty for numeric results.
   loom_storage_return_path_t* pending_returns;
+  // Newly reached native addresses, empty for binding-relative programs.
+  loom_storage_access_address_t* pending_addresses;
   // Function whose source is currently being interpreted.
   loom_storage_access_function_record_t* current;
   // Reusable direct-operand classification scratch.
@@ -297,6 +315,29 @@ static iree_status_t loom_storage_access_reference(
   return iree_ok_status();
 }
 
+static void loom_storage_access_enqueue(loom_storage_access_state_t* state,
+                                        loom_storage_reference_t* reference) {
+  if (reference->queued) {
+    return;
+  }
+  reference->queued = true;
+  reference->next_pending = NULL;
+  if (state->last_effect) {
+    state->last_effect->next_pending = reference;
+  } else {
+    state->first_effect = reference;
+  }
+  state->last_effect = reference;
+}
+
+static void loom_storage_access_observe_address(
+    loom_storage_access_state_t* state, loom_storage_reference_t* reference) {
+  if (!reference->address_observed) {
+    reference->address_observed = true;
+    loom_storage_access_enqueue(state, reference);
+  }
+}
+
 static void loom_storage_access_include(
     loom_storage_access_state_t* state, loom_storage_reference_t* reference,
     loom_storage_access_effects_t effects,
@@ -314,22 +355,15 @@ static void loom_storage_access_include(
   }
   reference->effects |= effects;
   reference->footprint = footprint;
-  if (reference->queued) {
-    return;
-  }
-  reference->queued = true;
-  reference->next_pending = NULL;
-  if (state->last_effect) {
-    state->last_effect->next_pending = reference;
-  } else {
-    state->first_effect = reference;
-  }
-  state->last_effect = reference;
+  loom_storage_access_enqueue(state, reference);
 }
 
 static void loom_storage_access_include_origin(
     loom_storage_access_state_t* state, loom_storage_reference_t* origin,
     const loom_storage_reference_t* destination) {
+  if (destination->address_observed) {
+    loom_storage_access_observe_address(state, origin);
+  }
   loom_storage_access_include(
       state, origin, destination->effects,
       iree_max(destination->footprint, destination->origin_footprint));
@@ -406,25 +440,62 @@ static iree_status_t loom_storage_access_add_call_argument(
   return iree_ok_status();
 }
 
-static iree_status_t loom_storage_access_call_results(
+static iree_status_t loom_storage_access_add_address(
+    loom_storage_access_state_t* state,
+    loom_storage_access_function_record_t* function,
+    loom_storage_reference_t* reference, loom_memory_space_mask_t spaces) {
+  loom_storage_access_address_t* address = NULL;
+  IREE_RETURN_IF_ERROR(iree_arena_allocate(state->scope->arena,
+                                           sizeof(*address), (void**)&address));
+  *address = (loom_storage_access_address_t){
+      .function = function,
+      .reference = reference,
+      .spaces = spaces,
+      .next = state->pending_addresses,
+  };
+  state->pending_addresses = address;
+  return iree_ok_status();
+}
+
+static iree_status_t loom_storage_access_add_caller(
     loom_storage_access_state_t* state, const loom_op_t* op,
-    loom_storage_reference_t*** out_results) {
-  loom_storage_reference_t** results = NULL;
+    loom_storage_access_function_record_t* callee,
+    loom_storage_access_caller_t** out_caller) {
   const loom_value_id_t* values = loom_op_const_results(op);
-  for (uint16_t i = 0; i < op->result_count; ++i) {
+  const uint16_t result_count =
+      loom_func_like_body(callee->function) ? op->result_count : 0;
+  uint16_t first = 0;
+  while (first < result_count && !loom_storage_access_is_reference(
+                                     state->scope->module, values[first])) {
+    ++first;
+  }
+  // Share one call-local result map between the argument and address edges.
+  loom_storage_access_caller_t* caller = NULL;
+  const iree_host_size_t column_count = first < result_count ? result_count : 0;
+  IREE_RETURN_IF_ERROR(iree_arena_allocate(
+      state->scope->arena,
+      sizeof(*caller) + column_count * sizeof(*caller->results),
+      (void**)&caller));
+  caller->function = state->current;
+  caller->next = callee->callers;
+  callee->callers = caller;
+  for (uint16_t i = first; i < result_count; ++i) {
     if (loom_storage_access_is_reference(state->scope->module, values[i])) {
-      if (!results) {
-        IREE_RETURN_IF_ERROR(
-            iree_arena_allocate_array(state->scope->arena, op->result_count,
-                                      sizeof(*results), (void**)&results));
-      }
       IREE_RETURN_IF_ERROR(
-          loom_storage_access_reference(state, values[i], &results[i]));
+          loom_storage_access_reference(state, values[i], &caller->results[i]));
       // A returned view may describe a different window into its backing.
-      results[i]->origin_footprint = LOOM_STORAGE_ACCESS_FOOTPRINT_STORAGE;
+      caller->results[i]->origin_footprint =
+          LOOM_STORAGE_ACCESS_FOOTPRINT_STORAGE;
+      // A later scope query can reach an already completed callee.
+      if (callee->returned_address_spaces &&
+          callee->returned_address_spaces[i]) {
+        IREE_RETURN_IF_ERROR(loom_storage_access_add_address(
+            state, state->current, caller->results[i],
+            callee->returned_address_spaces[i]));
+      }
     }
   }
-  *out_results = results;
+  *out_caller = caller;
   return iree_ok_status();
 }
 
@@ -523,6 +594,20 @@ static iree_status_t loom_storage_access_visit(
   *out_result = LOOM_WALK_CONTINUE;
   loom_storage_access_state_t* state = user_data;
   loom_module_t* module = state->scope->module;
+  if (loom_buffer_from_address_isa(op)) {
+    loom_storage_reference_t* reference = NULL;
+    IREE_RETURN_IF_ERROR(loom_storage_access_reference(
+        state, loom_buffer_from_address_result(op), &reference));
+    return loom_storage_access_add_address(
+        state, state->current, reference,
+        (loom_memory_space_mask_t)(1u << loom_buffer_from_address_memory_space(
+                                       op)));
+  }
+  if (loom_buffer_to_address_isa(op)) {
+    return loom_storage_access_record_use(state, op,
+                                          loom_buffer_to_address_buffer(op),
+                                          LOOM_STORAGE_ACCESS_EXPOSE, NULL);
+  }
   if (loom_global_load_isa(op)) {
     const loom_symbol_ref_t symbol = loom_global_load_global(op);
     if (symbol.module_id == 0 &&
@@ -556,16 +641,12 @@ static iree_status_t loom_storage_access_visit(
     IREE_RETURN_IF_ERROR(
         loom_storage_access_enqueue_function(state, function, &callee_record));
   }
-  // Calls cannot access fresh caller storage without receiving a reference.
-  // Opaque calls keep the default escape effect on each exposed operand;
-  // ambient effects in a callee do not reach an unexposed caller root.
+  // An unexposed fresh root is unreachable from a callee's ambient accesses.
+  // An address passed as bits can still reach storage in its declared space.
   if (callee_record) {
     loom_storage_access_caller_t* caller = NULL;
-    IREE_RETURN_IF_ERROR(iree_arena_allocate(state->scope->arena,
-                                             sizeof(*caller), (void**)&caller));
-    *caller = (loom_storage_access_caller_t){.function = state->current,
-                                             .next = callee_record->callers};
-    callee_record->callers = caller;
+    IREE_RETURN_IF_ERROR(
+        loom_storage_access_add_caller(state, op, callee_record, &caller));
     if (callee_record->graph.has_unbounded_memory_access) {
       loom_storage_access_mark_unbounded(
           state, state->current, callee_record->graph.unbounded_read_spaces,
@@ -573,11 +654,6 @@ static iree_status_t loom_storage_access_visit(
     }
     const loom_value_slice_t arguments = loom_call_like_operands(call);
     const uint16_t argument_offset = loom_call_like_operand_offset(call);
-    loom_storage_reference_t** results = NULL;
-    if (op->result_count && loom_func_like_body(function)) {
-      IREE_RETURN_IF_ERROR(
-          loom_storage_access_call_results(state, op, &results));
-    }
     for (uint16_t i = 0; i < arguments.count; ++i) {
       loom_storage_reference_t* formal = callee_record->graph.arguments[i];
       if (!formal) {
@@ -587,7 +663,7 @@ static iree_status_t loom_storage_access_visit(
       IREE_RETURN_IF_ERROR(
           loom_storage_access_reference(state, arguments.values[i], &actual));
       IREE_RETURN_IF_ERROR(loom_storage_access_add_call_argument(
-          state, actual, formal, results));
+          state, actual, formal, caller->results));
       IREE_RETURN_IF_ERROR(loom_storage_access_record_use(
           state, op, arguments.values[i], 0, formal));
       state->operand_effects[argument_offset + i] = 0;
@@ -618,8 +694,14 @@ static iree_status_t loom_storage_access_visit(
                                          NULL)) {
         continue;
       }
-      if (iree_any_bit_set(descriptor->flags,
-                           LOOM_OPERAND_OBSERVES_REFERENCE)) {
+      if (iree_any_bit_set(descriptor->flags, LOOM_OPERAND_OBSERVES_ADDRESS)) {
+        loom_storage_reference_t* reference = NULL;
+        IREE_RETURN_IF_ERROR(
+            loom_storage_access_reference(state, operands[i], &reference));
+        loom_storage_access_observe_address(state, reference);
+        state->operand_effects[i] = 0;
+      } else if (iree_any_bit_set(descriptor->flags,
+                                  LOOM_OPERAND_OBSERVES_REFERENCE)) {
         state->operand_effects[i] = 0;
       }
       loom_storage_access_effects_t effects = 0;
@@ -756,6 +838,55 @@ static iree_status_t loom_storage_access_build_pending(
   return status;
 }
 
+// An imported window can reach storage absent from the argument list. Charge
+// its payload accesses to the body performing them. A returned window carries
+// the space to the corresponding result at each call, without charging the
+// callee for its callers' accesses.
+static iree_status_t loom_storage_access_project_address(
+    loom_storage_access_state_t* state,
+    const loom_storage_access_address_t* address) {
+  loom_storage_access_function_record_t* function = address->function;
+  const loom_storage_reference_t* reference = address->reference;
+  const loom_storage_access_effects_t effects = reference->effects;
+  const loom_memory_space_mask_t reads =
+      iree_any_bit_set(effects,
+                       LOOM_STORAGE_ACCESS_READ | LOOM_STORAGE_ACCESS_CAPTURE)
+          ? address->spaces
+          : 0;
+  const loom_memory_space_mask_t writes =
+      iree_any_bit_set(effects,
+                       LOOM_STORAGE_ACCESS_WRITE | LOOM_STORAGE_ACCESS_CAPTURE)
+          ? address->spaces
+          : 0;
+  if (reads || writes) {
+    loom_storage_access_mark_unbounded(state, function, reads, writes);
+  }
+  if (reference->returns && !function->returned_address_spaces) {
+    const iree_host_size_t size = function->function.op->result_count *
+                                  sizeof(*function->returned_address_spaces);
+    IREE_RETURN_IF_ERROR(iree_arena_allocate(
+        state->scope->arena, size, (void**)&function->returned_address_spaces));
+    memset(function->returned_address_spaces, 0, size);
+  }
+  for (const loom_storage_return_path_t* path = reference->returns; path;
+       path = path->next) {
+    loom_memory_space_mask_t* spaces =
+        &function->returned_address_spaces[path->result_index];
+    // Publish each space once per result, including through recursion.
+    const loom_memory_space_mask_t added = address->spaces & ~*spaces;
+    if (!added) {
+      continue;
+    }
+    *spaces |= added;
+    for (const loom_storage_access_caller_t* caller = function->callers; caller;
+         caller = caller->next) {
+      IREE_RETURN_IF_ERROR(loom_storage_access_add_address(
+          state, caller->function, caller->results[path->result_index], added));
+    }
+  }
+  return iree_ok_status();
+}
+
 static iree_status_t loom_storage_access_solve(
     loom_storage_access_state_t* state) {
   while (state->pending_returns) {
@@ -777,6 +908,23 @@ static iree_status_t loom_storage_access_solve(
       }
     }
   }
+  while (state->first_effect) {
+    loom_storage_reference_t* reference = state->first_effect;
+    state->first_effect = reference->next_pending;
+    if (!state->first_effect) {
+      state->last_effect = NULL;
+    }
+    reference->queued = false;
+    for (const loom_storage_reference_edge_t* edge = reference->origins; edge;
+         edge = edge->next_origin) {
+      loom_storage_access_include_origin(state, edge->origin, reference);
+    }
+  }
+  while (state->pending_addresses) {
+    const loom_storage_access_address_t* address = state->pending_addresses;
+    state->pending_addresses = address->next;
+    IREE_RETURN_IF_ERROR(loom_storage_access_project_address(state, address));
+  }
   while (state->first_unbounded) {
     loom_storage_access_function_record_t* function = state->first_unbounded;
     state->first_unbounded = function->next_unbounded;
@@ -789,18 +937,6 @@ static iree_status_t loom_storage_access_solve(
       loom_storage_access_mark_unbounded(
           state, caller->function, function->graph.unbounded_read_spaces,
           function->graph.unbounded_write_spaces);
-    }
-  }
-  while (state->first_effect) {
-    loom_storage_reference_t* reference = state->first_effect;
-    state->first_effect = reference->next_pending;
-    if (!state->first_effect) {
-      state->last_effect = NULL;
-    }
-    reference->queued = false;
-    for (const loom_storage_reference_edge_t* edge = reference->origins; edge;
-         edge = edge->next_origin) {
-      loom_storage_access_include_origin(state, edge->origin, reference);
     }
   }
   return iree_ok_status();

@@ -6,6 +6,7 @@
 
 #include "loom/util/fact_relation.h"
 
+#include <utility>
 #include <vector>
 
 #include "iree/base/internal/arena.h"
@@ -173,16 +174,18 @@ TEST_F(FactRelationTest, RelationFreeIdentityAllocatesNoRelationState) {
   EXPECT_EQ(table_.integer_relations, nullptr);
 }
 
-TEST_F(FactRelationTest, DisjointUpperBoundIntervalsAllocateNoRelationState) {
+TEST_F(FactRelationTest, DisjointBoundIntervalsAllocateNoRelationState) {
   const auto value_facts = loom_value_facts_make(0, 4, 1);
   const auto bytes = arena_.used_allocation_size;
-  for (const auto relation :
-       {LOOM_SYMBOLIC_INTEGER_RELATION_LT, LOOM_SYMBOLIC_INTEGER_RELATION_LE}) {
+  for (const auto& [relation, bound] :
+       {std::pair{LOOM_SYMBOLIC_INTEGER_RELATION_LT, 5},
+        std::pair{LOOM_SYMBOLIC_INTEGER_RELATION_LE, 4},
+        std::pair{LOOM_SYMBOLIC_INTEGER_RELATION_GT, -1},
+        std::pair{LOOM_SYMBOLIC_INTEGER_RELATION_GE, 0}}) {
     SCOPED_TRACE(relation);
-    const auto bound_facts = loom_value_facts_exact_i64(
-        relation == LOOM_SYMBOLIC_INTEGER_RELATION_LT ? 5 : 4);
+    const auto bound_facts = loom_value_facts_exact_i64(bound);
     bool changed = false;
-    IREE_ASSERT_OK(loom_value_fact_integer_relations_define_upper_bounds(
+    IREE_ASSERT_OK(loom_value_fact_integer_relations_define_bounds(
         &table_, inputs_[0], &inputs_[1], nullptr, &bound_facts, 1, relation,
         &value_facts, &changed));
     EXPECT_FALSE(changed);
@@ -201,7 +204,7 @@ TEST_F(FactRelationTest, ExactUpperBoundRetainsDynamicEndpointRelations) {
   IREE_ASSERT_OK(loom_value_fact_integer_relations_define_counted_range(
       &table_, bound, lower, inputs_[1]));
   bool changed = false;
-  IREE_ASSERT_OK(loom_value_fact_integer_relations_define_upper_bounds(
+  IREE_ASSERT_OK(loom_value_fact_integer_relations_define_bounds(
       &table_, value, &bound, nullptr, &bound_facts, 1,
       LOOM_SYMBOLIC_INTEGER_RELATION_LT, &value_facts, &changed));
   EXPECT_TRUE(changed);
@@ -211,7 +214,7 @@ TEST_F(FactRelationTest, ExactUpperBoundRetainsDynamicEndpointRelations) {
   const auto before = Snapshot(value);
   const auto bytes = arena_.used_allocation_size;
   changed = false;
-  IREE_ASSERT_OK(loom_value_fact_integer_relations_define_upper_bounds(
+  IREE_ASSERT_OK(loom_value_fact_integer_relations_define_bounds(
       &table_, value, &bound, nullptr, &bound_facts, 1,
       LOOM_SYMBOLIC_INTEGER_RELATION_LT, &value_facts, &changed));
   EXPECT_FALSE(changed);
@@ -219,7 +222,7 @@ TEST_F(FactRelationTest, ExactUpperBoundRetainsDynamicEndpointRelations) {
   const auto repeated = Snapshot(value);
   EXPECT_TRUE(loom_value_fact_auxiliary_snapshot_equal(&before, &repeated));
 
-  IREE_ASSERT_OK(loom_value_fact_integer_relations_define_upper_bounds(
+  IREE_ASSERT_OK(loom_value_fact_integer_relations_define_bounds(
       &table_, value, nullptr, nullptr, nullptr, 0,
       LOOM_SYMBOLIC_INTEGER_RELATION_LT, &value_facts, &changed));
   EXPECT_TRUE(changed);
@@ -233,14 +236,14 @@ TEST_F(FactRelationTest, ScopedEquivalentBoundsPreserveBothEndpoints) {
   const auto original = DefineValue(type_);
   const auto equivalent = DefineValue(loom_type_scalar(LOOM_SCALAR_TYPE_I32));
   const auto facts = loom_value_facts_unknown();
-  IREE_ASSERT_OK(loom_value_fact_integer_relations_define_upper_bounds(
+  IREE_ASSERT_OK(loom_value_fact_integer_relations_define_bounds(
       &table_, original, &inputs_[0], nullptr, &facts, 1,
       LOOM_SYMBOLIC_INTEGER_RELATION_LE, &facts, nullptr));
-  IREE_ASSERT_OK(loom_value_fact_integer_relations_define_upper_bounds(
+  IREE_ASSERT_OK(loom_value_fact_integer_relations_define_bounds(
       &table_, equivalent, &inputs_[1], nullptr, &facts, 1,
       LOOM_SYMBOLIC_INTEGER_RELATION_LE, &facts, nullptr));
   bool changed = false;
-  IREE_ASSERT_OK(loom_value_fact_integer_relations_define_upper_bounds(
+  IREE_ASSERT_OK(loom_value_fact_integer_relations_define_bounds(
       &table_, result, &original, &equivalent, &facts, 1,
       LOOM_SYMBOLIC_INTEGER_RELATION_LT, &facts, &changed));
   EXPECT_TRUE(changed);
@@ -256,13 +259,13 @@ TEST_F(FactRelationTest, ScopedEquivalentBoundsPreserveBothEndpoints) {
             LOOM_INTEGER_ORDER_OUTCOME_BIT_ALL);
   const auto bytes = arena_.used_allocation_size;
   changed = false;
-  IREE_ASSERT_OK(loom_value_fact_integer_relations_define_upper_bounds(
+  IREE_ASSERT_OK(loom_value_fact_integer_relations_define_bounds(
       &table_, result, &original, &equivalent, &facts, 1,
       LOOM_SYMBOLIC_INTEGER_RELATION_LT, &facts, &changed));
   EXPECT_FALSE(changed);
   EXPECT_EQ(arena_.used_allocation_size, bytes);
 
-  IREE_ASSERT_OK(loom_value_fact_integer_relations_define_upper_bounds(
+  IREE_ASSERT_OK(loom_value_fact_integer_relations_define_bounds(
       &table_, result, &original, nullptr, &facts, 1,
       LOOM_SYMBOLIC_INTEGER_RELATION_LT, &facts, &changed));
   EXPECT_TRUE(changed);
@@ -417,7 +420,7 @@ TEST_F(FactRelationTest, InclusiveUpperBoundsComposeEveryEndpointOrder) {
     IREE_ASSERT_OK(loom_value_fact_table_compute_op(&table_, module_, assume));
     const auto endpoint = loom_op_results(assume)[0];
     bool changed = false;
-    IREE_ASSERT_OK(loom_value_fact_integer_relations_define_upper_bounds(
+    IREE_ASSERT_OK(loom_value_fact_integer_relations_define_bounds(
         &table_, result, &endpoint, nullptr, &unknown, 1,
         LOOM_SYMBOLIC_INTEGER_RELATION_LE, &unknown, &changed));
     EXPECT_EQ(loom_value_fact_table_query_signed_integer_order(&table_, result,
@@ -673,7 +676,7 @@ TEST_F(FactRelationTest, InclusiveBoundsShareTransitiveStorage) {
   iree_host_size_t midpoint_bytes = 0;
   for (int i = 0; i < 1024; ++i) {
     const auto result = DefineValue(type_);
-    IREE_ASSERT_OK(loom_value_fact_integer_relations_define_upper_bounds(
+    IREE_ASSERT_OK(loom_value_fact_integer_relations_define_bounds(
         &table_, result, &endpoint, nullptr, &facts, 1,
         LOOM_SYMBOLIC_INTEGER_RELATION_LE, &facts, nullptr));
     EXPECT_EQ(loom_value_fact_table_query_signed_integer_order(&table_, result,
@@ -721,7 +724,7 @@ TEST_F(FactRelationTest, ContradictoryEndpointsDoNotProveTransitiveOrder) {
               LOOM_INTEGER_ORDER_OUTCOME_BIT_ALL);
   }
   const auto facts = loom_value_facts_unknown();
-  IREE_ASSERT_OK(loom_value_fact_integer_relations_define_upper_bounds(
+  IREE_ASSERT_OK(loom_value_fact_integer_relations_define_bounds(
       &table_, induction, &endpoint, nullptr, &facts, 1,
       LOOM_SYMBOLIC_INTEGER_RELATION_LE, &facts, nullptr));
   EXPECT_EQ(loom_value_fact_table_query_signed_integer_order(&table_, induction,

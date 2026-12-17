@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterator, Mapping
+from dataclasses import replace
 from itertools import product
 
 from loom.dialect.buffer import ALL_BUFFER_OPS
@@ -39,12 +40,14 @@ from loom.target.contracts import (
     SourceValueKind,
     ValueAliasRule,
     ValueRef,
+    Vector,
     View,
     descriptor_by_key,
     string_param,
     target_diagnostic,
     value_type_param,
 )
+from loom.target.emit.buffer_address import buffer_address_rules
 from loom.target.low_descriptors import Descriptor
 
 _ADDRESS_DESCRIPTOR_KEYS = (
@@ -245,6 +248,49 @@ def _mask_null_compare_rule(bank: str, unit_count: int) -> DescriptorRule:
 
 _FLAT_SPACES = ("unknown", "global", "constant", "host", "descriptor", "generic")
 _DOMAINS = ((_FLAT_SPACES, 2), (("private",), 1), (("workgroup",), 1))
+
+
+def _native_address_rules() -> Iterator[ValueAliasRule | DescriptorRule]:
+    for spaces, units in _DOMAINS:
+        forms = (
+            (Scalar("i32"),) if units == 1 else (Scalar("i64"), Vector("i32", lanes=2))
+        )
+        for bits in forms:
+            for rule in buffer_address_rules(spaces, bits):
+                if rule.source_op is buffer.buffer_to_address:
+                    # A refinement cannot change the physical carrier width.
+                    yield replace(
+                        rule,
+                        guards=(
+                            *rule.guards,
+                            Guard.low_value_register_unit_count("buffer", units),
+                        ),
+                    )
+                elif units == 1:
+                    # LDS and scratch instructions take a VGPR even when every
+                    # lane imported the same segment offset from an SGPR.
+                    yield DescriptorRule(
+                        source_op=rule.source_op,
+                        guards=(
+                            *rule.guards,
+                            Guard.low_value_register_class("address", "amdgpu.sgpr"),
+                        ),
+                        emit=(
+                            EmitRegisterCopy(
+                                source=ValueRef.operand("address"),
+                                result=ValueRef.result("result"),
+                            ),
+                        ),
+                    )
+                    yield replace(
+                        rule,
+                        guards=(
+                            *rule.guards,
+                            Guard.low_value_register_class("address", "amdgpu.vgpr"),
+                        ),
+                    )
+                else:
+                    yield rule
 
 
 def _op(
@@ -572,6 +618,7 @@ AMDGPU_BUFFER_CONTRACT_FRAGMENT = ContractFragment(
         ADDRESS_VGPR64_MATERIALIZER,
     ),
     cases=(
+        *_native_address_rules(),
         *_address_rules(),
         *_cross_domain_address_rules(),
         *_null_rules(),

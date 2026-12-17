@@ -188,6 +188,7 @@ from loom.target.arch.spirv.scalar_conversion import (
 from loom.target.arch.spirv.scalar_memory import (
     NATIVE_STORAGE_BUFFER_VECTORS,
     SOURCE_STORAGE_BUFFER_SCALARS,
+    STORAGE_BUFFER_ADDRESS_CASTS,
     STORAGE_BUFFER_BYTE,
     STORAGE_BUFFER_SCALARS,
     StorageBufferScalar,
@@ -222,6 +223,7 @@ from loom.target.contracts import (
     Vector,
     View,
 )
+from loom.target.emit.buffer_address import buffer_address_rules
 
 # Keep operations equivalent in Low IR when only source approximation or
 # reciprocal permissions differ. Those permissions have already selected
@@ -1529,6 +1531,20 @@ SPIRV_LOGICAL_CORE_CONTRACT_FRAGMENT = ContractFragment(
                 guards=(Guard.value_memory_space(side, _WORKGROUP_MEMORY_SPACES),),
             )
             for side in ("lhs", "rhs")
+        ),
+        *(
+            rule
+            for bits, cast in STORAGE_BUFFER_ADDRESS_CASTS
+            for rule in buffer_address_rules(
+                _STORAGE_BUFFER_MEMORY_SPACES,
+                Vector(bits.component.source_type, lanes=bits.lane_count)
+                if isinstance(bits, StorageBufferVector)
+                else Scalar(bits.source_type),
+                (
+                    _descriptor(f"spirv.op_{cast}.{bits.suffix}.address"),
+                    _descriptor(f"spirv.op_{cast}.address.{bits.suffix}"),
+                ),
+            )
         ),
         *_buffer_compare_address_rules(),
         _raw_storage_buffer_byte_load_rule(),

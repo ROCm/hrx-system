@@ -43,6 +43,7 @@ from loom.target.arch.x86.contracts.integer_rotation import (
     scalar_integer_rotation_rules,
 )
 from loom.target.arch.x86.contracts.memory import (
+    READABLE_MEMORY_SPACES,
     x86_reference_memory_rules,
     x86_scalar_memory_rules,
     x86_view_carrier_rules,
@@ -73,6 +74,7 @@ from loom.target.contracts import (
     unary_descriptor_rules,
 )
 from loom.target.contracts.templates import integer_absolute_descriptor_rule
+from loom.target.emit.buffer_address import buffer_address_rules
 from loom.target.low_descriptors import Descriptor
 
 _I1 = Scalar("i1")
@@ -1350,6 +1352,7 @@ def _cases() -> Sequence[ContractCase]:
             descriptor_lookup, diagnostic=_SOURCE_MEMORY_DIAGNOSTIC
         ),
         *_view_alias_rules(),
+        *buffer_address_rules(READABLE_MEMORY_SPACES, _I64),
         _buffer_compare_address_rule(descriptor_lookup),
         _buffer_load_i8_u_rule(descriptor_lookup),
         _buffer_store_i8_rule(descriptor_lookup),

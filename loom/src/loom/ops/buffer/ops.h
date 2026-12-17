@@ -44,7 +44,9 @@ enum {
   LOOM_OP_BUFFER_DISTANCE = LOOM_OP_KIND(LOOM_DIALECT_BUFFER, 20),
   LOOM_OP_BUFFER_RESTRICT_BEGIN = LOOM_OP_KIND(LOOM_DIALECT_BUFFER, 21),
   LOOM_OP_BUFFER_RESTRICT_END = LOOM_OP_KIND(LOOM_DIALECT_BUFFER, 22),
-  LOOM_OP_BUFFER_COUNT_ = 23,
+  LOOM_OP_BUFFER_FROM_ADDRESS = LOOM_OP_KIND(LOOM_DIALECT_BUFFER, 23),
+  LOOM_OP_BUFFER_TO_ADDRESS = LOOM_OP_KIND(LOOM_DIALECT_BUFFER, 24),
+  LOOM_OP_BUFFER_COUNT_ = 25,
 };
 
 // Equality predicates for opaque buffer positions.
@@ -219,7 +221,7 @@ iree_status_t loom_buffer_pack_verify(
     const loom_module_t* module, const loom_op_t* op,
     iree_diagnostic_emitter_t emitter);
 
-// LOOM_OP_BUFFER_LENGTH: Query the physical byte length of a buffer root without accessing its payload. Returns zero when the buffer is null.
+// LOOM_OP_BUFFER_LENGTH: Query the byte length exposed by a buffer without accessing its payload. For buffer.from_address this is the supplied window length, even when the address lies inside a larger allocation. Null has length zero.
 // %byte_length = buffer.length %buffer
 LOOM_DEFINE_ISA(loom_buffer_length_isa, LOOM_OP_BUFFER_LENGTH)
 LOOM_DEFINE_OPERAND(loom_buffer_length_buffer, 0)
@@ -229,6 +231,7 @@ iree_status_t loom_buffer_length_build(
     loom_value_id_t buffer,
     loom_location_id_t location,
     loom_op_t** out_op);
+iree_status_t loom_buffer_length_canonicalize(loom_op_t* op, loom_rewriter_t* rewriter);
 iree_status_t loom_buffer_length_facts(
     loom_fact_context_t* context,
     const loom_module_t* module, const loom_op_t* op,
@@ -535,6 +538,50 @@ iree_status_t loom_buffer_restrict_end_facts(
     const loom_value_facts_t* operand_facts,
     loom_value_facts_t* result_facts);
 iree_status_t loom_buffer_restrict_end_verify(
+    const loom_module_t* module, const loom_op_t* op,
+    iree_diagnostic_emitter_t emitter);
+
+// LOOM_OP_BUFFER_FROM_ADDRESS: Borrow a nonnull byte window starting at a native address in the specified memory space. The caller keeps the entire window resident and accessible with the required permissions through its last use. The address range must not wrap. A zero byte length describes live empty storage. The result may alias other storage, has byte alignment one, and carries no release obligation. Construction performs no memory access or synchronization.
+// %window = buffer.from_address<global> %words, %bytes : vector<2xi32> -> buffer
+LOOM_DEFINE_ISA(loom_buffer_from_address_isa, LOOM_OP_BUFFER_FROM_ADDRESS)
+LOOM_DEFINE_OPERAND(loom_buffer_from_address_address, 0)
+LOOM_DEFINE_OPERAND(loom_buffer_from_address_byte_length, 1)
+LOOM_DEFINE_RESULT(loom_buffer_from_address_result, 0)
+LOOM_DEFINE_ATTR_ENUM_TYPED(loom_buffer_from_address_memory_space, 0, loom_value_fact_memory_space_t)
+iree_status_t loom_buffer_from_address_build(
+    loom_builder_t* builder,
+    loom_value_fact_memory_space_t memory_space,
+    loom_may_consume loom_value_id_t address,
+    loom_may_consume loom_value_id_t byte_length,
+    loom_type_t result_type,
+    loom_location_id_t location,
+    loom_op_t** out_op);
+iree_status_t loom_buffer_from_address_facts(
+    loom_fact_context_t* context,
+    const loom_module_t* module, const loom_op_t* op,
+    const loom_value_facts_t* operand_facts,
+    loom_value_facts_t* result_facts);
+iree_status_t loom_buffer_from_address_verify(
+    const loom_module_t* module, const loom_op_t* op,
+    iree_diagnostic_emitter_t emitter);
+
+// LOOM_OP_BUFFER_TO_ADDRESS: Expose the native address of byte zero of a live, addressable buffer. The result uses the address representation of buffer.from_address in the buffer's memory space. Exposure can escape an access restriction. It neither reads the payload nor extends its lifetime. Null and storage without a native address cannot be exported.
+// %words = buffer.to_address %storage : vector<2xi32>
+LOOM_DEFINE_ISA(loom_buffer_to_address_isa, LOOM_OP_BUFFER_TO_ADDRESS)
+LOOM_DEFINE_OPERAND(loom_buffer_to_address_buffer, 0)
+LOOM_DEFINE_RESULT(loom_buffer_to_address_result, 0)
+iree_status_t loom_buffer_to_address_build(
+    loom_builder_t* builder,
+    loom_may_consume loom_value_id_t buffer,
+    loom_type_t result_type,
+    loom_location_id_t location,
+    loom_op_t** out_op);
+iree_status_t loom_buffer_to_address_facts(
+    loom_fact_context_t* context,
+    const loom_module_t* module, const loom_op_t* op,
+    const loom_value_facts_t* operand_facts,
+    loom_value_facts_t* result_facts);
+iree_status_t loom_buffer_to_address_verify(
     const loom_module_t* module, const loom_op_t* op,
     iree_diagnostic_emitter_t emitter);
 

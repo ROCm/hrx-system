@@ -798,13 +798,20 @@ static iree_status_t loom_kernel_synchronization_legality_check_call(
     if (!reference || !reference->effects) {
       continue;
     }
+    // Publishing address bits alone touches no pending bytes. Actual
+    // indirect accesses are covered by the callee's space bounds above.
+    const loom_storage_access_effects_t effects =
+        reference->effects & ~LOOM_STORAGE_ACCESS_EXPOSE;
+    if (!effects) {
+      continue;
+    }
     loom_operand_flags_t flags = 0;
-    if (iree_any_bit_set(reference->effects, LOOM_STORAGE_ACCESS_READ |
-                                                 LOOM_STORAGE_ACCESS_ESCAPE)) {
+    if (iree_any_bit_set(
+            effects, LOOM_STORAGE_ACCESS_READ | LOOM_STORAGE_ACCESS_ESCAPE)) {
       flags |= LOOM_OPERAND_READS;
     }
-    if (iree_any_bit_set(reference->effects, LOOM_STORAGE_ACCESS_WRITE |
-                                                 LOOM_STORAGE_ACCESS_ESCAPE)) {
+    if (iree_any_bit_set(
+            effects, LOOM_STORAGE_ACCESS_WRITE | LOOM_STORAGE_ACCESS_ESCAPE)) {
       flags |= LOOM_OPERAND_WRITES;
     }
     loom_view_region_t buffer_region = {0};

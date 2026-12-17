@@ -10,6 +10,7 @@
 #include <string.h>
 
 #include "iree/base/bitfield.h"
+#include "loom/analysis/view_regions.h"
 #include "loom/codegen/low/builder.h"
 #include "loom/codegen/low/source_memory_plan.h"
 #include "loom/ir/context.h"
@@ -721,6 +722,45 @@ static bool loom_amdgpu_sanitizer_access_byte_stride(
   return true;
 }
 
+// Allocation shadow memory may cover bytes on either side of a borrowed
+// window. Only emit the shadow check if the entire access also fits every
+// possible window. A join of views can lose the original byte coordinate.
+static bool loom_amdgpu_sanitizer_access_fits_window(
+    const loom_value_fact_table_t* fact_table, loom_value_id_t view_value_id,
+    const loom_low_source_memory_access_plan_t* source, uint32_t access_size,
+    uint16_t repeat_count, uint64_t repeat_byte_stride) {
+  loom_value_fact_view_reference_t view;
+  if (!loom_value_facts_query_view_reference(
+          &fact_table->context,
+          loom_value_fact_table_lookup(fact_table, view_value_id), &view) ||
+      !view.may_have_address_window) {
+    return true;
+  }
+  loom_value_fact_buffer_reference_t window;
+  if (!loom_value_facts_query_buffer_reference(
+          &fact_table->context,
+          loom_value_fact_table_lookup(fact_table,
+                                       source->byte_origin_value_id),
+          &window) ||
+      !window.has_byte_bounds) {
+    return false;
+  }
+  loom_value_facts_t start = loom_low_source_memory_dynamic_offset_facts(
+      source, source->static_byte_offset);
+  if (source->materialized_base_region) {
+    loom_value_facts_addi(
+        &start, &source->materialized_base_region->base_begin_byte_offset.facts,
+        &start);
+  }
+  int64_t span = 0;
+  int64_t end = 0;
+  return start.range_lo >= 0 &&
+         iree_checked_mul_add_i64(access_size, repeat_count - 1,
+                                  (int64_t)repeat_byte_stride, &span) &&
+         iree_checked_add_i64(start.range_hi, span, &end) &&
+         end <= window.maximum_byte_extent.range_lo;
+}
+
 static bool loom_amdgpu_sanitizer_assert_access_plan_build(
     const loom_module_t* module, const loom_value_fact_table_t* fact_table,
     const loom_view_region_table_t* view_regions, const loom_op_t* op,
@@ -810,6 +850,13 @@ static bool loom_amdgpu_sanitizer_assert_access_plan_build(
 
   if (!loom_amdgpu_memory_access_select_flat_address(
           module, out_source, &out_plan->address, &out_diagnostic->memory)) {
+    return false;
+  }
+  if (!loom_amdgpu_sanitizer_access_fits_window(
+          fact_table, view_value_id, out_source, access_size,
+          static_repeat_count, static_repeat_byte_stride)) {
+    out_diagnostic->sanitizer_constraint_key =
+        IREE_SV("target_contract.sanitizer_access.unproven_address_window");
     return false;
   }
 

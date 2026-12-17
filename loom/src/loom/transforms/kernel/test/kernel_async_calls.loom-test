@@ -391,3 +391,62 @@ func.def target(@target) @rejects_call_during_source_lowering(%input: buffer) {
   kernel.async.wait %group {newer_groups = 0} : kernel.async.group
   func.return
 }
+
+// ====
+// RUN: pass kernel-synchronization-legality
+
+// Track storage effects by returned position through the recursive call.
+// No parameter describes storage. Reading the global source is legal, but
+// writing it or reading the workgroup destination races the pending copy.
+func.def @windows(%address: i64, %lds: i32, %recurse: i1) -> (buffer, buffer) {
+  %src, %dst = scf.if %recurse -> (buffer, buffer) {
+    %stop = scalar.constant 0 : i1
+    %a, %b = func.call @windows(%address, %lds, %stop) : (i64, i32, i1) -> (buffer, buffer)
+    scf.yield %a, %b : buffer, buffer
+  } else {
+    %bytes = index.constant 16 : offset
+    %global = buffer.from_address<global> %address, %bytes : i64 -> buffer
+    %local = buffer.from_address<workgroup> %lds, %bytes : i32 -> buffer
+    scf.yield %global, %local : buffer, buffer
+  }
+  func.return %src, %dst : buffer, buffer
+}
+
+func.def @read_source(%address: i64, %lds: i32, %recurse: i1) -> (i8) {
+  %src, %dst = func.call @windows(%address, %lds, %recurse) : (i64, i32, i1) -> (buffer, buffer)
+  %base = index.constant 0 : offset
+  %source = buffer.view %src[%base] : buffer -> view<16xi8>
+  %value = view.load %source[0] : view<16xi8> -> i8
+  func.return %value : i8
+}
+
+func.def @write_source(%address: i64, %lds: i32, %recurse: i1, %value: i8) {
+  %src, %dst = func.call @windows(%address, %lds, %recurse) : (i64, i32, i1) -> (buffer, buffer)
+  %base = index.constant 0 : offset
+  %source = buffer.view %src[%base] : buffer -> view<16xi8>
+  view.store %value, %source[0] : i8, view<16xi8>
+  func.return
+}
+
+func.def @address_of(%buffer: buffer) -> (i32) {
+  %bits = buffer.to_address %buffer : i32
+  func.return %bits : i32
+}
+
+func.def @during_transfer(%input: buffer, %recurse: i1) {
+  %base = index.constant 0 : offset
+  %bytes = index.constant 16 : offset
+  %global = buffer.assume.memory_space<global> %input : buffer
+  %source = buffer.view %global[%base] : buffer -> view<16xi8>
+  %scratch = buffer.alloca<workgroup> align(16) %bytes : buffer
+  %dest = buffer.view %scratch[%base] : buffer -> view<16xi8>
+  %copy = kernel.async.copy %source to %dest {cache_scope = workgroup, cache_temporal = regular, direction = global_to_workgroup} : view<16xi8> to view<16xi8> -> kernel.async.token
+  %group = kernel.async.group %copy : kernel.async.token -> kernel.async.group
+  %address = buffer.to_address %global : i64
+  %lds = func.call @address_of(%scratch) : (buffer) -> (i32)
+  %value = func.call @read_source(%address, %lds, %recurse) : (i64, i32, i1) -> (i8)
+  // ERROR@+1: LOWERING/070 {op_name="func.call", phase_name="kernel-synchronization-legality"}
+  func.call @write_source(%address, %lds, %recurse, %value) : (i64, i32, i1, i8)
+  kernel.async.wait %group {newer_groups = 0} : kernel.async.group
+  func.return
+}

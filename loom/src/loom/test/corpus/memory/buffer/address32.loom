@@ -1,0 +1,48 @@
+// A memory32 address is one word. The accessible window can be empty or
+// shorter than a cell even though the enclosing allocation is large enough.
+func.def @update(%storage: buffer, %trial: index, %seed: i64) -> (i32) {
+  %available = index.cast %trial : index to i32
+  %value = scalar.trunci %seed : i64 to i32
+  %base = buffer.to_address %storage : i32
+  %step = scalar.constant 4 : i32
+  %address = scalar.addi %base, %step : i32
+  %size = index.cast %available : i32 to offset
+  %bytes = index.assume %size [range(%size, 0, 12)] : offset
+  %window = buffer.from_address<global> %address, %bytes : i32 -> buffer
+  %length = buffer.length %window
+  %required = index.constant 8 : offset
+  %fits = index.cmp uge, %length, %required : offset
+  %origin = index.constant 0 : offset
+  scf.if %fits {
+    %cell = buffer.view %window[%origin] : buffer -> view<2xi32>
+    view.store %value, %cell[1] : i32, view<2xi32>
+  }
+  %original = buffer.view %storage[%origin] : buffer -> view<4xi32>
+  %observed = view.load %original[2] : view<4xi32> -> i32
+  func.return %observed : i32
+}
+
+func.def @relative_update(%storage: buffer, %trial: index, %seed: i64) -> (i32) {
+  %available = index.cast %trial : index to i32
+  %value = scalar.trunci %seed : i64 to i32
+  %base = index.constant 0 : offset
+  %input = buffer.view %storage[%base] : buffer -> view<4xi32>
+  %before = view.load %input[2] : view<4xi32> -> i32
+  %threshold = scalar.constant 8 : i32
+  %short = scalar.cmpi slt, %available, %threshold : i32
+  %expected = scf.select %short, %before, %value : i32
+  view.store %expected, %input[2] : i32, view<4xi32>
+  func.return %expected : i32
+}
+
+check.scenario @memory32_window_lengths {
+  check.trial[13](%trial: index, %entropy: check.entropy) {
+    %seed = check.entropy.read %entropy[%trial] : check.entropy -> i64
+    %storage = check.generate.random.uniform seed(%seed) range(-2147483648 to 2147483647) : tensor<4xi32>
+    check.compare<@update, @relative_update>(%storage, %trial, %seed) : (tensor<4xi32>, index, i64) -> [actual(%value: i32), expected(%reference: i32)] {
+      check.expect.bitwise actual(%value) expected(%reference) : i32
+      check.expect.bitwise actual(%storage) expected(%storage) : tensor<4xi32>
+    }
+  }
+  check.return
+}

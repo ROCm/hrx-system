@@ -875,6 +875,11 @@ const loom_condition_edge_projection_t*
 loom_value_fact_table_lookup_region_condition_projection(
     const loom_value_fact_table_t* table, const loom_region_t* region);
 
+// Borrows the counted induction ID when its body has a single possible
+// induction value. The body's relations still hold if all uses fold away.
+const loom_value_id_t* loom_value_fact_table_lookup_constant_induction(
+    const loom_value_fact_table_t* table, const loom_region_t* region);
+
 // Returns mutable retained condition-projection storage for an owning fact
 // producer. Consumers query the const view above.
 loom_condition_edge_projection_t*

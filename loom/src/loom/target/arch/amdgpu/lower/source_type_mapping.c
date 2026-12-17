@@ -394,6 +394,8 @@ static bool loom_amdgpu_source_buffer_value_register_shape(
     case LOOM_VALUE_FACT_MEMORY_SPACE_GLOBAL:
     case LOOM_VALUE_FACT_MEMORY_SPACE_CONSTANT:
     case LOOM_VALUE_FACT_MEMORY_SPACE_DESCRIPTOR:
+    case LOOM_VALUE_FACT_MEMORY_SPACE_GENERIC:
+    case LOOM_VALUE_FACT_MEMORY_SPACE_HOST:
       *out_shape = loom_amdgpu_register_shape(
           loom_amdgpu_analyzed_source_value_prefers_vgpr(
               module, fact_table, view_regions, analysis, source_value_id)
@@ -405,9 +407,6 @@ static bool loom_amdgpu_source_buffer_value_register_shape(
     case LOOM_VALUE_FACT_MEMORY_SPACE_WORKGROUP:
       *out_shape = loom_amdgpu_register_shape(LOOM_AMDGPU_REG_CLASS_ID_VGPR, 1);
       return true;
-    case LOOM_VALUE_FACT_MEMORY_SPACE_HOST:
-    case LOOM_VALUE_FACT_MEMORY_SPACE_GENERIC:
-      return false;
   }
   return false;
 }

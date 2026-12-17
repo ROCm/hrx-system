@@ -231,7 +231,7 @@ static iree_status_t loom_scalar_publish_remainder_bound(
                                       : LOOM_VALUE_ID_INVALID;
   const loom_value_id_t* numeric_operands =
       context->publication->numeric_operands;
-  return loom_value_fact_integer_relations_define_upper_bounds(
+  return loom_value_fact_integer_relations_define_bounds(
       context->table, loom_op_const_results(op)[result_index], &divisor,
       numeric_operands ? &numeric_operands[1] : NULL, &operand_facts[1], 1,
       LOOM_SYMBOLIC_INTEGER_RELATION_LT, &result_facts[result_index],
@@ -638,7 +638,7 @@ iree_status_t loom_scalar_andi_facts(loom_fact_context_t* context,
           ? loom_scalar_andi_rhs(op)
           : LOOM_VALUE_ID_INVALID,
   };
-  return loom_value_fact_integer_relations_define_upper_bounds(
+  return loom_value_fact_integer_relations_define_bounds(
       context->table, loom_scalar_andi_result(op), upper_bounds,
       context->publication->numeric_operands, operand_facts,
       IREE_ARRAYSIZE(upper_bounds), LOOM_SYMBOLIC_INTEGER_RELATION_LE,

@@ -34,13 +34,19 @@ iree_status_t loom_condition_fact_scope_extend_region(
   const loom_condition_edge_projection_t* projection =
       loom_value_fact_table_lookup_region_condition_projection(fact_table,
                                                                region);
-  if (!projection || loom_condition_edge_projection_is_empty(projection)) {
+  const loom_value_id_t* induction =
+      fact_table->has_counted_loop_domains
+          ? loom_value_fact_table_lookup_constant_induction(fact_table, region)
+          : NULL;
+  if (!induction &&
+      (!projection || loom_condition_edge_projection_is_empty(projection))) {
     return iree_ok_status();
   }
   loom_condition_fact_scope_t* scope = NULL;
   IREE_RETURN_IF_ERROR(
       iree_arena_allocate(arena, sizeof(*scope), (void**)&scope));
   loom_condition_fact_scope_initialize_projected(parent, projection, scope);
+  scope->constant_induction = induction;
   *out_scope = scope;
   return iree_ok_status();
 }

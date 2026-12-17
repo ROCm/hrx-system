@@ -124,6 +124,7 @@ from loom.target.arch.spirv.scalar_conversion import (  # noqa: E402
     ScalarConversion,
 )
 from loom.target.arch.spirv.scalar_memory import (  # noqa: E402
+    STORAGE_BUFFER_ADDRESS_CASTS,
     STORAGE_BUFFER_ADDRESS_WORDS,
     STORAGE_BUFFER_SCALARS,
     STORAGE_BUFFER_TRANSFERS,
@@ -735,6 +736,20 @@ def _storage_buffer_rows() -> list[_PacketRow]:
             form="LOOM_SPIRV_PACKET_FORM_LOAD_ADDRESS_TABLE",
             result_type=address,
             operand_types=(address, _scalar_value(STORAGE_BUFFER_ADDRESS_WORDS.component)),
+        ),
+        *(
+            _PacketRow(
+                f"spirv.op_{cast}.{suffix}",
+                opcode=f"LOOM_SPIRV_OP_{cast.upper()}",
+                form="LOOM_SPIRV_PACKET_FORM_UNARY_TYPED",
+                result_type=target,
+                operand_types=(source,),
+            )
+            for bits, cast in STORAGE_BUFFER_ADDRESS_CASTS
+            for suffix, source, target in (
+                (f"{bits.suffix}.address", _storage_value_type(bits), _storage_buffer_address_value()),
+                (f"address.{bits.suffix}", _storage_buffer_address_value(), _storage_value_type(bits)),
+            )
         ),
         *(row for scalar in STORAGE_BUFFER_TRANSFERS for row in _storage_buffer_rows_for_type(scalar)),
     ]

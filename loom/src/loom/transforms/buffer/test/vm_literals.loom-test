@@ -1,6 +1,7 @@
 // RUN: emit source-low target=vm:core output=module
 
-func.def @literal_byte(%position: offset) -> (i32) {
+func.def @literal_byte(%input: offset) -> (i32) {
+  %position = index.assume %input [range(%input, 0, 5)] : offset
   %text = buffer.constant utf8("ready\u0000") : buffer
   %value = buffer.load.i8.u %text[%position]
   func.return %value : i32
@@ -19,7 +20,8 @@ vm.target<core> @__loom_target_context_0_0
 
 // ====
 
-func.def @initialized_byte(%position: offset, %replacement: i32) -> (i32) {
+func.def @initialized_byte(%input: offset, %replacement: i32) -> (i32) {
+  %position = index.assume %input [range(%input, 0, 5)] : offset
   %text = buffer.alloca.init<private> align(1) utf8("ready\u0000") : buffer
   buffer.store.i8 %replacement, %text[%position]
   %value = buffer.load.i8.u %text[%position]

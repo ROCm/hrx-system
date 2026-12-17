@@ -1,0 +1,67 @@
+// One word identifies a byte in each of two independent address spaces.
+// Use interior addresses so dropping a segment base changes the result.
+kernel.def @exchange() {
+  %unit = index.constant 1 : index
+  %size = index.constant 2 : index
+  kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%size, %unit, %unit) : index
+} launch(%input: buffer, %output: buffer) {
+  %lane = kernel.workitem.id<x> : index
+  %last = index.constant 1 : index
+  %peer = index.sub %last, %lane : index
+  %origin = index.constant 0 : offset
+  %word = index.constant 4 : offset
+  %pair = index.constant 8 : offset
+  %total = index.constant 12 : offset
+  %step = scalar.constant 4 : i32
+  %in = buffer.view %input[%origin] : buffer -> view<2xi32>
+  %out = buffer.view %output[%origin] : buffer -> view<2x2xi32>
+  %value = view.load %in[%lane] : view<2xi32> -> i32
+
+  %shared = buffer.alloca<workgroup> align(4) %total : buffer
+  %shared_base = buffer.to_address %shared : i32
+  %shared_address = scalar.addi %shared_base, %step : i32
+  %window = buffer.from_address<workgroup> %shared_address, %pair : i32 -> buffer
+  %cells = buffer.view %window[%origin] : buffer -> view<2xi32>
+  %relative = buffer.view %shared[%word] : buffer -> view<2xi32>
+  view.store %value, %cells[%lane] : i32, view<2xi32>
+  kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+  %previous = view.atomic.rmw<xchgi> %value, %cells[%peer] {ordering = relaxed, scope = workgroup} : i32, view<2xi32> -> i32
+  %current = view.load %relative[%peer] : view<2xi32> -> i32
+
+  %private = buffer.alloca<private> align(4) %pair : buffer
+  %private_base = buffer.to_address %private : i32
+  %private_address = scalar.addi %private_base, %step : i32
+  %tail = buffer.from_address<private> %private_address, %word : i32 -> buffer
+  %local = buffer.view %private[%word] : buffer -> view<1xi32>
+  %alias = buffer.view %tail[%origin] : buffer -> view<1xi32>
+  view.store %previous, %local[0] : i32, view<1xi32>
+  %other = view.load %alias[0] : view<1xi32> -> i32
+  view.store %other, %out[%lane, 0] : i32, view<2x2xi32>
+  view.store %current, %out[%lane, 1] : i32, view<2x2xi32>
+  kernel.return
+}
+
+func.def @permutation(%input: buffer, %output: buffer) {
+  %origin = index.constant 0 : offset
+  %in = buffer.view %input[%origin] : buffer -> view<2xi32>
+  %out = buffer.view %output[%origin] : buffer -> view<4xi32>
+  %first = view.load %in[0] : view<2xi32> -> i32
+  %last = view.load %in[1] : view<2xi32> -> i32
+  view.store %last, %out[0] : i32, view<4xi32>
+  view.store %first, %out[1] : i32, view<4xi32>
+  view.store %first, %out[2] : i32, view<4xi32>
+  view.store %last, %out[3] : i32, view<4xi32>
+  func.return
+}
+
+check.scenario @segment_address_exchange {
+  check.trial[8](%trial: index, %entropy: check.entropy) {
+    %seed = check.entropy.read %entropy[%trial] : check.entropy -> i64
+    %input = check.generate.random.uniform seed(%seed) range(-2147483648 to 2147483647) : tensor<2xi32>
+    %output = check.generate.fill value(-1) : tensor<4xi32>
+    check.compare<@exchange, @permutation>(%input, %output) : (tensor<2xi32>, tensor<4xi32>) -> () {
+      check.expect.bitwise actual(%output) expected(%output) : tensor<4xi32>
+    }
+  }
+  check.return
+}

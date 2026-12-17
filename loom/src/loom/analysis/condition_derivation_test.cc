@@ -344,7 +344,7 @@ TEST_F(ConditionDerivationTest, RetainedAliasesExtendOnlyOriginalAnchors) {
   bool changed = false;
   for (loom_value_id_t value : {3u, 2u}) {
     const loom_value_id_t bound = value + 1;
-    IREE_ASSERT_OK(loom_value_fact_integer_relations_define_upper_bounds(
+    IREE_ASSERT_OK(loom_value_fact_integer_relations_define_bounds(
         &table, value, &bound, nullptr, &unknown, 1,
         LOOM_SYMBOLIC_INTEGER_RELATION_LE, &unknown, &changed));
   }

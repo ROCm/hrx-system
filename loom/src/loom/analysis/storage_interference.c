@@ -1419,7 +1419,12 @@ loom_storage_interference_lookup_root(
              : NULL;
 }
 
-bool loom_storage_interference_root_may_be_accessed(
+static bool loom_storage_interference_address_observed(
+    const loom_storage_interference_entry_t* entry) {
+  return entry->reference && entry->reference->address_observed;
+}
+
+bool loom_storage_interference_root_requires_storage(
     const loom_storage_interference_t* analysis,
     loom_value_id_t root_value_id) {
   IREE_ASSERT_ARGUMENT(analysis);
@@ -1428,7 +1433,8 @@ bool loom_storage_interference_root_may_be_accessed(
   return entry == NULL ||
          !iree_all_bits_set(entry->flags,
                             LOOM_STORAGE_INTERFERENCE_ENTRY_COMPLETE) ||
-         entry->footprint.operation_count != 0;
+         entry->footprint.operation_count != 0 ||
+         loom_storage_interference_address_observed(entry);
 }
 
 bool loom_storage_interference_root_has_single_live_instance(
@@ -1781,6 +1787,12 @@ iree_status_t loom_storage_interference_prove_workgroup_nonoverlap(
                          LOOM_STORAGE_INTERFERENCE_ENTRY_COMPLETE) ||
       !iree_all_bits_set(rhs->flags,
                          LOOM_STORAGE_INTERFERENCE_ENTRY_COMPLETE)) {
+    return iree_ok_status();
+  }
+  // Separating payload accesses by a barrier cannot distinguish two
+  // positions compared in the same invocation.
+  if (loom_storage_interference_address_observed(lhs) &&
+      loom_storage_interference_address_observed(rhs)) {
     return iree_ok_status();
   }
   if (lhs->footprint.operation_count == 0 ||

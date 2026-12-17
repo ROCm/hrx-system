@@ -92,3 +92,12 @@ low.func.def public target<vm.core> abi(vm_function) @rotate_distinct_roots(%fir
   %sum = integer.add.i32 %left_value, %right_value
   return %sum
 }
+
+// ====
+
+// VM references are managed objects, with no associated native address.
+func.def public @address(%storage: buffer) -> (i64) {
+  // ERROR@+1: TARGET/001 {op_name="buffer.to_address"}
+  %bits = buffer.to_address %storage : i64
+  func.return %bits : i64
+}

@@ -21,12 +21,14 @@ from loom.dialect.buffer.defs import (
     buffer_duplicate,
     buffer_fence,
     buffer_fill,
+    buffer_from_address,
     buffer_length,
     buffer_load_i8_u,
     buffer_null,
     buffer_ops,
     buffer_pack,
     buffer_store_i8,
+    buffer_to_address,
     buffer_view,
 )
 from loom.dialect.memory import MemorySpace
@@ -48,10 +50,12 @@ __all__ = [
     "buffer_duplicate",
     "buffer_fill",
     "buffer_fence",
+    "buffer_from_address",
     "buffer_length",
     "buffer_load_i8_u",
     "buffer_null",
     "buffer_pack",
     "buffer_store_i8",
+    "buffer_to_address",
     "buffer_view",
 ]
