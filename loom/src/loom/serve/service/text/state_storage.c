@@ -144,7 +144,7 @@ iree_status_t loom_serve_text_state_allocate(
       .ranges = commitments,
   };
   return loom_runtime_storage_initialize(
-      preparation, device, execution, pool, &state->retirement, batch, load,
+      preparation, device, pool, &state->retirement, batch, load,
       state->host_allocator, &state->declared_storage);
 }
 

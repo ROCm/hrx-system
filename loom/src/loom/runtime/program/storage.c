@@ -13,46 +13,59 @@
 #include "loom/runtime/storage/native_batch.h"
 
 // Split declarations by their physical source while preserving the exported
-// slots. With no device declarations the protocol batch is borrowed directly.
+// slots. Only an elastic placement with additional device declarations needs
+// scratch to extend the caller's request and target arrays.
 static iree_status_t loom_runtime_storage_prepare(
     const loom_runtime_preparation_t* preparation,
-    loom_runtime_device_t* device, loom_runtime_retirement_t* retirement,
-    loom_runtime_storage_t* storage, loom_runtime_storage_load_t* load,
-    iree_allocator_t host_allocator, loom_runtime_storage_batch_t* batch,
-    uint8_t** out_scratch) {
+    loom_runtime_device_t* device,
+    const loom_runtime_allocation_source_t* fixed,
+    loom_runtime_retirement_t* retirement, loom_runtime_storage_t* storage,
+    loom_runtime_storage_load_t* load, iree_allocator_t host_allocator,
+    loom_runtime_storage_batch_t* batch, uint8_t** out_scratch) {
   const iree_host_size_t count =
       loom_runtime_preparation_storage_count(preparation);
-  if (!count) {
-    return iree_ok_status();
+  if (count) {
+    IREE_RETURN_IF_ERROR(iree_allocator_malloc_array(
+        host_allocator, count, sizeof(*storage->buffers),
+        (void**)&storage->buffers));
+    storage->count = count;
   }
-  IREE_RETURN_IF_ERROR(iree_allocator_malloc_array(host_allocator, count,
-                                                   sizeof(*storage->buffers),
-                                                   (void**)&storage->buffers));
-  storage->count = count;
   const iree_host_size_t host_count =
       loom_runtime_preparation_host_storage_count(preparation);
+  iree_host_size_t device_count;
+  if (!iree_host_size_checked_add(batch->count, count - host_count,
+                                  &device_count)) {
+    return iree_make_status(IREE_STATUS_OUT_OF_RANGE, "too many storage roots");
+  }
+  const loom_runtime_native_batch_t named = {.source = fixed,
+                                             .count = device_count};
+  const loom_runtime_native_batch_t* native =
+      fixed && device_count ? &named : NULL;
+  loom_runtime_native_batch_t host = {.count = host_count, .next = native};
   if (host_count) {
-    const loom_runtime_allocation_source_t* source = NULL;
-    IREE_RETURN_IF_ERROR(loom_runtime_device_host_storage(device, &source));
-    IREE_RETURN_IF_ERROR(loom_runtime_native_batch_allocate(
-        source, host_count, retirement, load->observer, host_allocator,
-        &load->host));
+    IREE_RETURN_IF_ERROR(
+        loom_runtime_device_host_storage(device, &host.source));
+    native = &host;
+  }
+  if (native) {
+    IREE_RETURN_IF_ERROR(loom_runtime_native_acquisition_allocate(
+        native, retirement, load->observer, host_allocator, &load->native));
   }
   iree_hal_pool_reservation_request_t* requests = NULL;
   iree_hal_buffer_t*** targets = NULL;
-  if (count > host_count) {
-    iree_host_size_t capacity;
-    if (!iree_host_size_checked_add(batch->count, count - host_count,
-                                    &capacity)) {
-      return iree_make_status(IREE_STATUS_OUT_OF_RANGE,
-                              "too many storage roots");
+  iree_host_size_t fixed_index = host_count;
+  if (fixed) {
+    for (iree_host_size_t i = 0; i < batch->count; ++i) {
+      loom_runtime_native_acquisition_set(
+          load->native, fixed_index++, batch->requests[i], batch->targets[i]);
     }
+  } else if (count > host_count) {
     iree_host_size_t length, requests_offset, targets_offset;
     IREE_RETURN_IF_ERROR(IREE_STRUCT_LAYOUT(
         0, &length,
-        IREE_STRUCT_FIELD(capacity, iree_hal_pool_reservation_request_t,
+        IREE_STRUCT_FIELD(device_count, iree_hal_pool_reservation_request_t,
                           &requests_offset),
-        IREE_STRUCT_FIELD(capacity, iree_hal_buffer_t**, &targets_offset)));
+        IREE_STRUCT_FIELD(device_count, iree_hal_buffer_t**, &targets_offset)));
     IREE_RETURN_IF_ERROR(iree_allocator_malloc_uninitialized(
         host_allocator, length, (void**)out_scratch));
     requests =
@@ -72,17 +85,19 @@ static iree_status_t loom_runtime_storage_prepare(
     const iree_hal_pool_reservation_request_t request =
         iree_hal_make_pool_reservation_request(declaration->byte_length,
                                                declaration->alignment);
-    if (declaration->host_local) {
-      loom_runtime_native_batch_set(load->host, host_index++, request,
-                                    &storage->buffers[i]);
+    if (declaration->host_local || fixed) {
+      const iree_host_size_t index =
+          declaration->host_local ? host_index++ : fixed_index++;
+      loom_runtime_native_acquisition_set(load->native, index, request,
+                                          &storage->buffers[i]);
     } else {
       requests[batch->count] = request;
       targets[batch->count++] = &storage->buffers[i];
     }
   }
-  return load->host ? loom_runtime_native_batch_quote(load->host,
-                                                      &load->registration.host)
-                    : iree_ok_status();
+  return load->native ? loom_runtime_native_acquisition_quote(
+                            load->native, &load->registration.fresh)
+                      : iree_ok_status();
 }
 
 // Fixed device roots acquire on the execution timeline. Transfer every
@@ -123,13 +138,13 @@ iree_status_t loom_runtime_storage_load_advance(
   iree_status_t status =
       loom_runtime_storage_acquisition_advance(&load->placement, cancel);
   cancel |= !iree_status_is_ok(status);
-  if (load->host && (cancel || !load->placement)) {
+  if (load->native && (cancel || !load->placement)) {
     // Placement owns no further admission attempts after cancellation. Return
     // unsent credit even if an accepted device mapping is still retiring.
     status = iree_status_join(
-        status, loom_runtime_native_batch_advance(&load->host, cancel));
-    if (!load->host) {
-      load->registration.host = NULL;
+        status, loom_runtime_native_acquisition_advance(&load->native, cancel));
+    if (!load->native) {
+      load->registration.fresh = (loom_runtime_allocation_requests_t){0};
     }
   }
   return status;
@@ -137,34 +152,29 @@ iree_status_t loom_runtime_storage_load_advance(
 
 iree_status_t loom_runtime_storage_initialize(
     const loom_runtime_preparation_t* preparation,
-    loom_runtime_device_t* device, loom_runtime_execution_t* execution,
-    loom_runtime_pool_t* pool, loom_runtime_retirement_t* retirement,
-    loom_runtime_storage_batch_t batch, loom_runtime_storage_load_t* load,
-    iree_allocator_t host_allocator, loom_runtime_storage_t* out_storage) {
+    loom_runtime_device_t* device, loom_runtime_pool_t* pool,
+    loom_runtime_retirement_t* retirement, loom_runtime_storage_batch_t batch,
+    loom_runtime_storage_load_t* load, iree_allocator_t host_allocator,
+    loom_runtime_storage_t* out_storage) {
   *out_storage = (loom_runtime_storage_t){0};
   load->registration.group = loom_runtime_device_allocation_group(device);
   uint8_t* scratch = NULL;
-  iree_status_t status =
-      loom_runtime_storage_prepare(preparation, device, retirement, out_storage,
-                                   load, host_allocator, &batch, &scratch);
-  if (iree_status_is_ok(status) && loom_runtime_pool_memory(pool)) {
+  const loom_runtime_allocation_source_t* fixed =
+      loom_runtime_pool_fixed_source(pool);
+  iree_status_t status = loom_runtime_storage_prepare(
+      preparation, device, fixed, retirement, out_storage, load, host_allocator,
+      &batch, &scratch);
+  if (iree_status_is_ok(status) && !fixed) {
     batch.registration = &load->registration;
     status = loom_runtime_residency_acquire_storage(
         loom_runtime_pool_residency_cache(pool), retirement, batch,
         &load->placement);
-  } else if (iree_status_is_ok(status)) {
-    if (load->host) {
-      status =
-          loom_runtime_memory_admit_registration(NULL, 0, &load->registration);
-    }
-    if (iree_status_is_ok(status)) {
-      status = loom_runtime_storage_allocate_fixed(
-          execution, loom_runtime_pool_storage(pool), retirement, batch,
-          host_allocator);
-    }
+  } else if (iree_status_is_ok(status) && load->native) {
+    status =
+        loom_runtime_memory_admit_registration(NULL, 0, &load->registration);
   }
   iree_allocator_free(host_allocator, scratch);
-  if (load->host && !load->placement) {
+  if (load->native && !load->placement) {
     const bool cancel = !iree_status_is_ok(status);
     status = iree_status_join(status,
                               loom_runtime_storage_load_advance(load, cancel));

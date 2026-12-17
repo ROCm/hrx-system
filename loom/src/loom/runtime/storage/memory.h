@@ -95,14 +95,14 @@ void loom_runtime_memory_pool_register_source(
 typedef struct loom_runtime_memory_registration_t {
   // All accounted native sources in the same sealed device group.
   const loom_runtime_allocation_group_t* group;
-  // Optional fresh host storage privately funded alongside device backing.
-  loom_runtime_allocation_request_t* host;
+  // Fresh native batches privately funded alongside elastic backing.
+  loom_runtime_allocation_requests_t fresh;
   // Required cold weights. Check their incremental cost after placement
   // without buying backing or reserving credit for a future activation.
   loom_runtime_memory_demand_t weights;
 } loom_runtime_memory_registration_t;
 
-// Also called for fully reused placements and for host-only registrations.
+// Also called for fully reused placements and for entirely fixed storage.
 // |placed_bytes| is new, already charged and still unsubmitted device backing.
 iree_status_t loom_runtime_memory_admit_registration(
     const loom_runtime_memory_pool_t* pool, uint64_t placed_bytes,

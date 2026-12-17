@@ -381,88 +381,174 @@ class MemoryLossTest : public ::testing::Test {
 
 class FreshStorageTest : public MemoryLossTest {
  protected:
-  void SetUp() override {
-    ASSERT_NO_FATAL_FAILURE(MemoryLossTest::SetUp());
-    loom_runtime_retirement_initialize(&retirement_);
+  void CreateDeferred(iree::hal::testing::DeferredBackingPool** pool,
+                      loom_runtime_allocation_source_t* source) {
     iree_hal_pool_t* backing = nullptr;
     IREE_ASSERT_OK(CreateSource(source_, &backing));
     auto status =
-        iree::hal::testing::DeferredBackingPool::Create(backing, &deferred_);
+        iree::hal::testing::DeferredBackingPool::Create(backing, pool);
     iree_hal_pool_release(backing);
     IREE_ASSERT_OK(status);
-    deferred_->capabilities.physical_capacity = kSlabSize;
+    (*pool)->capabilities.physical_capacity = kSlabSize;
     IREE_ASSERT_OK(loom_runtime_allocation_source_initialize(
-        deferred_, &deferred_->capabilities, kSlabSize, iree_allocator_system(),
-        &host_));
+        *pool, &(*pool)->capabilities, kSlabSize, iree_allocator_system(),
+        source));
+  }
+
+  void SetUp() override {
+    ASSERT_NO_FATAL_FAILURE(MemoryLossTest::SetUp());
+    loom_runtime_retirement_initialize(&retirement_);
+    ASSERT_NO_FATAL_FAILURE(CreateDeferred(&deferred_, &host_));
   }
 
   void TearDown() override {
-    EXPECT_EQ(batch_, nullptr);
+    EXPECT_EQ(pending_, nullptr);
     iree_hal_buffer_release(output_);
     EXPECT_TRUE(loom_runtime_retirement_is_idle(&retirement_));
     loom_runtime_retirement_deinitialize(&retirement_);
+    loom_runtime_allocation_source_deinitialize(&fixed_);
+    iree_hal_pool_release(other_);
     loom_runtime_allocation_source_deinitialize(&host_);
     iree_hal_pool_release(deferred_);
     MemoryLossTest::TearDown();
   }
 
   void Prepare() {
-    loom_runtime_wake_callback_t observer = {
-        [](void* data) { ++*static_cast<int*>(data); }, &wakes_};
-    IREE_ASSERT_OK(loom_runtime_native_batch_allocate(
-        &host_, 1, &retirement_, observer, iree_allocator_system(), &batch_));
-    loom_runtime_native_batch_set(batch_, 0, {kSlabSize, 256}, &output_);
-    loom_runtime_allocation_request_t* request = nullptr;
-    IREE_ASSERT_OK(loom_runtime_native_batch_quote(batch_, &request));
+    const loom_runtime_native_batch_t batch = {.source = &host_, .count = 1};
+    IREE_ASSERT_OK(loom_runtime_native_acquisition_allocate(
+        &batch, &retirement_, observer_, iree_allocator_system(), &pending_));
+    loom_runtime_native_acquisition_set(pending_, 0, {kSlabSize, 256},
+                                        &output_);
+    loom_runtime_allocation_requests_t requests;
+    IREE_ASSERT_OK(loom_runtime_native_acquisition_quote(pending_, &requests));
     IREE_ASSERT_OK(
-        loom_runtime_allocation_admit(&host_, nullptr, 0, 0, request));
+        loom_runtime_allocation_admit(&host_, nullptr, 0, 0, requests));
     EXPECT_EQ(iree_hal_memory_budget_charged(host_.budget), kSlabSize);
+  }
+
+  void PrepareThree(iree_hal_buffer_t* (&outputs)[3]) {
+    ASSERT_NO_FATAL_FAILURE(CreateDeferred(&other_, &fixed_));
+    host_.next = &fixed_;
+    const loom_runtime_native_batch_t last = {.source = &host_, .count = 1};
+    const loom_runtime_native_batch_t second = {
+        .source = &fixed_,
+        .count = 1,
+        .next = &last,
+    };
+    const loom_runtime_native_batch_t first = {
+        .source = &host_,
+        .count = 1,
+        .next = &second,
+    };
+    IREE_ASSERT_OK(loom_runtime_native_acquisition_allocate(
+        &first, &retirement_, observer_, iree_allocator_system(), &pending_));
+    for (size_t i = 0; i < IREE_ARRAYSIZE(outputs); ++i) {
+      loom_runtime_native_acquisition_set(pending_, i, {kSlabSize / 4, 256},
+                                          &outputs[i]);
+    }
+    loom_runtime_allocation_requests_t requests;
+    IREE_ASSERT_OK(loom_runtime_native_acquisition_quote(pending_, &requests));
+    IREE_ASSERT_OK(
+        loom_runtime_allocation_admit(&host_, nullptr, 0, 0, requests));
+    deferred_->defer = other_->defer = true;
   }
 
   // One physical source serving successive independent registrations.
   loom_runtime_allocation_source_t host_ = {};
   // Controls acceptance independently of native release and settlement.
   iree::hal::testing::DeferredBackingPool* deferred_ = nullptr;
+  // Independent source between two purchases on the first source.
+  loom_runtime_allocation_source_t fixed_ = {};
+  // Controls acceptance and completion of the middle batch.
+  iree::hal::testing::DeferredBackingPool* other_ = nullptr;
   // Joins exported buffer ownership separately from physical return.
   loom_runtime_retirement_t retirement_;
   // Private registration, cleared on terminal owner advance.
-  loom_runtime_native_batch_t* batch_ = nullptr;
+  loom_runtime_native_acquisition_t* pending_ = nullptr;
   // Stable slot that must stay empty on failure and cancellation.
   iree_hal_buffer_t* output_ = nullptr;
   // Completions from the inline provider, including explicitly resumed work.
   int wakes_ = 0;
+  // Completion schedules the owner once for the whole acquisition.
+  const loom_runtime_wake_callback_t observer_ = {
+      [](void* data) { ++*static_cast<int*>(data); }, &wakes_};
 };
+
+TEST_F(FreshStorageTest, RejectionReturnsTailAndJoinsEarlierAcceptance) {
+  iree_hal_buffer_t* outputs[3] = {};
+  ASSERT_NO_FATAL_FAILURE(PrepareThree(outputs));
+  other_->reject_next_acquisition = true;
+  IREE_ASSERT_OK(loom_runtime_native_acquisition_advance(&pending_, false));
+  ASSERT_NE(pending_, nullptr);
+  EXPECT_EQ(iree_hal_memory_budget_charged(host_.budget), kSlabSize / 4);
+  EXPECT_EQ(iree_hal_memory_budget_charged(fixed_.budget), 0u);
+  EXPECT_EQ(wakes_, 0);
+  deferred_->CompleteOne();
+  EXPECT_EQ(wakes_, 1);
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_RESOURCE_EXHAUSTED,
+      loom_runtime_native_acquisition_advance(&pending_, true));
+  EXPECT_EQ(pending_, nullptr);
+  for (auto* output : outputs) {
+    EXPECT_EQ(output, nullptr);
+  }
+  EXPECT_EQ(iree_hal_memory_budget_charged(host_.budget), 0u);
+  EXPECT_EQ(iree_hal_memory_budget_charged(fixed_.budget), 0u);
+}
+
+TEST_F(FreshStorageTest, CancellationJoinsIndependentCompletions) {
+  iree_hal_buffer_t* outputs[3] = {};
+  ASSERT_NO_FATAL_FAILURE(PrepareThree(outputs));
+  IREE_ASSERT_OK(loom_runtime_native_acquisition_advance(&pending_, false));
+  ASSERT_NE(pending_, nullptr);
+  other_->CompleteOne();
+  deferred_->CompleteOne();
+  IREE_ASSERT_OK(loom_runtime_native_acquisition_advance(&pending_, true));
+  ASSERT_NE(pending_, nullptr);
+  EXPECT_EQ(wakes_, 0);
+  deferred_->CompleteOne();
+  EXPECT_EQ(wakes_, 1);
+  IREE_ASSERT_OK(loom_runtime_native_acquisition_advance(&pending_, false));
+  EXPECT_EQ(pending_, nullptr);
+  for (auto* output : outputs) {
+    EXPECT_EQ(output, nullptr);
+  }
+  EXPECT_EQ(iree_hal_memory_budget_charged(host_.budget), 0u);
+  EXPECT_EQ(iree_hal_memory_budget_charged(fixed_.budget), 0u);
+}
 
 TEST_F(FreshStorageTest, CreditFollowsAcceptanceAndLastView) {
   ASSERT_NO_FATAL_FAILURE(Prepare());
-  IREE_ASSERT_OK(loom_runtime_native_batch_advance(&batch_, true));
+  IREE_ASSERT_OK(loom_runtime_native_acquisition_advance(&pending_, true));
   EXPECT_EQ(iree_hal_memory_budget_charged(host_.budget), 0u);
   EXPECT_EQ(wakes_, 0);
 
   ASSERT_NO_FATAL_FAILURE(Prepare());
   deferred_->reject_next_acquisition = true;
-  IREE_EXPECT_STATUS_IS(IREE_STATUS_RESOURCE_EXHAUSTED,
-                        loom_runtime_native_batch_advance(&batch_, false));
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_RESOURCE_EXHAUSTED,
+      loom_runtime_native_acquisition_advance(&pending_, false));
   EXPECT_EQ(iree_hal_memory_budget_charged(host_.budget), 0u);
   EXPECT_EQ(wakes_, 0);
   EXPECT_EQ(output_, nullptr);
 
   ASSERT_NO_FATAL_FAILURE(Prepare());
   deferred_->defer = true;
-  IREE_ASSERT_OK(loom_runtime_native_batch_advance(&batch_, false));
-  ASSERT_NE(batch_, nullptr);
+  IREE_ASSERT_OK(loom_runtime_native_acquisition_advance(&pending_, false));
+  ASSERT_NE(pending_, nullptr);
   deferred_->FailOne();
   EXPECT_EQ(wakes_, 1);
-  IREE_EXPECT_STATUS_IS(IREE_STATUS_RESOURCE_EXHAUSTED,
-                        loom_runtime_native_batch_advance(&batch_, true));
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_RESOURCE_EXHAUSTED,
+      loom_runtime_native_acquisition_advance(&pending_, true));
   EXPECT_EQ(iree_hal_memory_budget_charged(host_.budget), 0u);
   EXPECT_EQ(output_, nullptr);
 
   ASSERT_NO_FATAL_FAILURE(Prepare());
   deferred_->defer = false;
-  IREE_ASSERT_OK(loom_runtime_native_batch_advance(&batch_, false));
+  IREE_ASSERT_OK(loom_runtime_native_acquisition_advance(&pending_, false));
   EXPECT_EQ(wakes_, 2);
-  EXPECT_EQ(batch_, nullptr);
+  EXPECT_EQ(pending_, nullptr);
   ASSERT_NE(output_, nullptr);
   EXPECT_FALSE(loom_runtime_retirement_is_idle(&retirement_));
   EXPECT_EQ(iree_hal_memory_budget_charged(host_.budget), kSlabSize);
@@ -474,15 +560,15 @@ TEST_F(FreshStorageTest, CreditFollowsAcceptanceAndLastView) {
 TEST_F(FreshStorageTest, AcceptedCancellationPreservesLostNativeCharge) {
   ASSERT_NO_FATAL_FAILURE(Prepare());
   deferred_->defer = true;
-  IREE_ASSERT_OK(loom_runtime_native_batch_advance(&batch_, false));
-  IREE_ASSERT_OK(loom_runtime_native_batch_advance(&batch_, true));
-  ASSERT_NE(batch_, nullptr);
+  IREE_ASSERT_OK(loom_runtime_native_acquisition_advance(&pending_, false));
+  IREE_ASSERT_OK(loom_runtime_native_acquisition_advance(&pending_, true));
+  ASSERT_NE(pending_, nullptr);
   EXPECT_EQ(wakes_, 0);
   deferred_->CompleteOne();
   EXPECT_EQ(wakes_, 1);
   provider_->HoldNextRelease();
-  IREE_ASSERT_OK(loom_runtime_native_batch_advance(&batch_, false));
-  EXPECT_EQ(batch_, nullptr);
+  IREE_ASSERT_OK(loom_runtime_native_acquisition_advance(&pending_, false));
+  EXPECT_EQ(pending_, nullptr);
   EXPECT_EQ(output_, nullptr);
   EXPECT_TRUE(loom_runtime_retirement_is_idle(&retirement_));
   EXPECT_EQ(iree_hal_memory_budget_charged(host_.budget), kSlabSize);
@@ -493,12 +579,12 @@ TEST_F(FreshStorageTest, AcceptedCancellationPreservesLostNativeCharge) {
   };
   IREE_EXPECT_STATUS_IS(
       IREE_STATUS_RESOURCE_EXHAUSTED,
-      loom_runtime_allocation_admit(&host_, nullptr, 0, 0, &next));
+      loom_runtime_allocation_admit(&host_, nullptr, 0, 0, {1, &next}));
   provider_->AbandonHeldRelease();
   EXPECT_EQ(iree_hal_memory_budget_abandoned(host_.budget), kSlabSize);
   IREE_EXPECT_STATUS_IS(
       IREE_STATUS_INTERNAL,
-      loom_runtime_allocation_admit(&host_, nullptr, 0, 0, &next));
+      loom_runtime_allocation_admit(&host_, nullptr, 0, 0, {1, &next}));
   EXPECT_EQ(next.credit.budget, nullptr);
 }
 

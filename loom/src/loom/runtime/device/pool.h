@@ -8,6 +8,7 @@
 
 #include "loom/runtime/execution/workspace.h"
 #include "loom/runtime/parameter/residency.h"
+#include "loom/runtime/storage/allocation.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -161,6 +162,15 @@ iree_status_t loom_runtime_pool_trim_idle(
 // Borrowed source for fully backed reservations. Elastic model roots go
 // through residency admission to share physical pages and reserve as a batch.
 iree_hal_pool_t* loom_runtime_pool_storage(const loom_runtime_pool_t* pool);
+
+// The group links this pool's native account once, before it publishes the
+// owner. Both fixed and elastic allocations can share resources with peers.
+void loom_runtime_pool_register_source(loom_runtime_pool_t* pool,
+                                       loom_runtime_allocation_group_t* group);
+
+// Borrowed source for fresh fixed storage, or NULL for an elastic pool.
+const loom_runtime_allocation_source_t* loom_runtime_pool_fixed_source(
+    const loom_runtime_pool_t* pool);
 
 // Borrowed resources outliving every model, execution, and output using them.
 loom_runtime_workspace_t* loom_runtime_pool_workspace(

@@ -688,9 +688,9 @@ static iree_status_t loom_service_finite_model_acquire_storage(
   IREE_RETURN_IF_ERROR(loom_runtime_device_create_execution(
       model->owner, model->pool, &model->execution));
   return loom_runtime_storage_initialize(
-      model->preparation, model->owner, model->execution, model->pool,
-      &model->storage_retirement, (loom_runtime_storage_batch_t){0}, load,
-      model->host_allocator, &model->storage);
+      model->preparation, model->owner, model->pool, &model->storage_retirement,
+      (loom_runtime_storage_batch_t){0}, load, model->host_allocator,
+      &model->storage);
 }
 
 static iree_status_t loom_service_finite_model_bind(

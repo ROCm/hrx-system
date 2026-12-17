@@ -52,6 +52,7 @@ loom_cc_library(
     deps = [
         "//loom/src/loom/runtime/execution:workspace",
         "//loom/src/loom/runtime/parameter:residency",
+        "//loom/src/loom/runtime/storage:allocation",
         "//loom/src/loom/runtime/storage:memory",
         "//loom/src/loom/runtime/storage:virtual_pool",
         "//runtime/src/iree/base",

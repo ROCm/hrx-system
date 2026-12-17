@@ -8,8 +8,10 @@
 struct loom_runtime_pool_t {
   // Allocator owning this pool's metadata.
   iree_allocator_t host_allocator;
-  // Owned persistent backing source, native or a view of virtual_pool.
-  iree_hal_pool_t* storage;
+  // Owned persistent view of virtual_pool, NULL when fixed.
+  iree_hal_pool_t* virtual_storage;
+  // Native backing and independent budget for fixed model roots.
+  loom_runtime_allocation_source_t fixed;
   // Owned shared command backing, independent of model execution timelines.
   loom_runtime_workspace_t* workspace;
   // Owned stable sources for workspace and persistent ranges; NULL when fixed.
@@ -140,8 +142,8 @@ static iree_status_t loom_runtime_pool_initialize_elastic(
       pool->memory, pool->weight_geometry, pool->host_allocator,
       &pool->virtual_pool));
   IREE_RETURN_IF_ERROR(loom_runtime_virtual_pool_create_source(
-      pool->virtual_pool, &pool->storage));
-  iree_hal_pool_retain(pool->storage);
+      pool->virtual_pool, &pool->virtual_storage));
+  iree_hal_pool_retain(pool->virtual_storage);
   return loom_runtime_workspace_create_from_virtual(
       group, pool->virtual_pool, pool->host_allocator, &pool->workspace);
 }
@@ -187,18 +189,26 @@ iree_status_t loom_runtime_pool_allocate(
     status = loom_runtime_pool_initialize_elastic(
         pool, group, scope, allocation_queue, options, placement);
   } else {
+    iree_hal_pool_t* storage = NULL;
     status = iree_hal_slab_pool_create(group, scope, &storage_options,
-                                       host_allocator, &pool->storage);
+                                       host_allocator, &storage);
     if (iree_status_is_ok(status)) {
-      status =
-          loom_runtime_workspace_create(group, pool->storage, &options->asan,
-                                        host_allocator, &pool->workspace);
+      iree_hal_pool_capabilities_t capabilities;
+      iree_hal_pool_query_capabilities(storage, &capabilities);
+      status = loom_runtime_allocation_source_initialize(
+          storage, &capabilities, loom_runtime_allocation_limit(&capabilities),
+          host_allocator, &pool->fixed);
     }
+    if (iree_status_is_ok(status)) {
+      status = loom_runtime_workspace_create(group, storage, &options->asan,
+                                             host_allocator, &pool->workspace);
+    }
+    iree_hal_pool_release(storage);
   }
   if (iree_status_is_ok(status)) {
     status = loom_runtime_residency_cache_allocate(
-        pool->memory, pool->workspace, pool->memory ? pool->storage : NULL,
-        host_allocator, &pool->residency_cache);
+        pool->memory, pool->workspace, pool->virtual_storage, host_allocator,
+        &pool->residency_cache);
   }
   if (iree_status_is_ok(status)) {
     *out_pool = pool;
@@ -212,7 +222,8 @@ loom_runtime_pool_statistics_t loom_runtime_pool_statistics(
     const loom_runtime_pool_t* pool) {
   loom_runtime_pool_statistics_t statistics = {
       .workspace = loom_runtime_workspace_statistics(pool->workspace)};
-  iree_hal_pool_query_stats(pool->storage, &statistics.storage);
+  iree_hal_pool_query_stats(loom_runtime_pool_storage(pool),
+                            &statistics.storage);
   if (pool->memory) {
     statistics.retained = loom_runtime_memory_pool_statistics(pool->memory);
   }
@@ -293,9 +304,9 @@ bool loom_runtime_pool_is_in_use(const loom_runtime_pool_t* pool) {
   if (!pool->memory) {
     return false;
   }
-  if (pool->storage) {
+  if (pool->virtual_storage) {
     iree_hal_pool_stats_t storage;
-    iree_hal_pool_query_stats(pool->storage, &storage);
+    iree_hal_pool_query_stats(pool->virtual_storage, &storage);
     if (storage.reservation_count) {
       return true;
     }
@@ -321,17 +332,32 @@ iree_status_t loom_runtime_pool_free(loom_runtime_pool_t* pool) {
   pool->residency_cache = NULL;
   loom_runtime_workspace_release(pool->workspace);
   pool->workspace = NULL;
-  iree_hal_pool_release(pool->storage);
-  pool->storage = NULL;
+  iree_hal_pool_release(pool->virtual_storage);
+  pool->virtual_storage = NULL;
   IREE_RETURN_IF_ERROR(loom_runtime_virtual_pool_free(pool->virtual_pool));
   pool->virtual_pool = NULL;
   loom_runtime_memory_pool_free(pool->memory);
+  loom_runtime_allocation_source_deinitialize(&pool->fixed);
   iree_allocator_free(pool->host_allocator, pool);
   return iree_ok_status();
 }
 
 iree_hal_pool_t* loom_runtime_pool_storage(const loom_runtime_pool_t* pool) {
-  return pool->storage;
+  return pool->virtual_storage ? pool->virtual_storage : pool->fixed.pool;
+}
+
+void loom_runtime_pool_register_source(loom_runtime_pool_t* pool,
+                                       loom_runtime_allocation_group_t* group) {
+  if (pool->memory) {
+    loom_runtime_memory_pool_register_source(pool->memory, group);
+  } else {
+    loom_runtime_allocation_group_add(group, &pool->fixed);
+  }
+}
+
+const loom_runtime_allocation_source_t* loom_runtime_pool_fixed_source(
+    const loom_runtime_pool_t* pool) {
+  return pool->memory ? NULL : &pool->fixed;
 }
 
 loom_runtime_workspace_t* loom_runtime_pool_workspace(
