@@ -67,7 +67,7 @@ typedef struct iree_hal_vulkan_memory_operation_t {
   iree_host_size_t count;
   // Retained transient allocation roots.
   iree_hal_buffer_t** buffers;
-  // Canonical native allocation requests, absent for logical return.
+  // Captured pool requests, absent for logical return.
   iree_hal_pool_reservation_request_t* requests;
   // Reservation ownership transferred at commit or logical return.
   iree_hal_pool_reservation_t* reservations;
@@ -803,55 +803,44 @@ static iree_status_t iree_hal_vulkan_memory_operation_create(
 
 static iree_status_t iree_hal_vulkan_queue_create_transient_buffer(
     iree_hal_vulkan_queue_t* queue, iree_hal_pool_t* pool,
+    const iree_hal_pool_capabilities_t* capabilities,
     iree_host_size_t request_index,
     const iree_hal_pool_reservation_request_t* request,
-    iree_hal_pool_reservation_request_t* out_canonical_request,
     iree_hal_buffer_t** out_buffer) {
-  iree_hal_pool_capabilities_t pool_capabilities;
-  iree_hal_pool_query_capabilities(pool, &pool_capabilities);
-  iree_hal_pool_reservation_request_t canonical_request = *request;
-  if (!iree_device_size_checked_align(request->allocation_size, 4,
-                                      &canonical_request.allocation_size)) {
-    return iree_make_status(IREE_STATUS_OUT_OF_RANGE,
-                            "Vulkan allocation size overflows dword alignment");
-  }
-  if (IREE_UNLIKELY(pool_capabilities.max_allocation_size != 0 &&
-                    canonical_request.allocation_size >
-                        pool_capabilities.max_allocation_size)) {
+  if (IREE_UNLIKELY(capabilities->max_allocation_size != 0 &&
+                    request->allocation_size >
+                        capabilities->max_allocation_size)) {
     return iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
                             "Vulkan allocation request %" PRIhsz
-                            " exceeds the source pool maximum allocation size",
-                            request_index);
+                            " size %" PRIdsz
+                            " exceeds source pool maximum %" PRIdsz,
+                            request_index, request->allocation_size,
+                            capabilities->max_allocation_size);
   }
-  if (IREE_UNLIKELY(
-          !iree_device_size_is_valid_alignment(request->min_alignment) ||
-          request->min_alignment >
-              pool_capabilities.max_allocation_alignment)) {
+  if (IREE_UNLIKELY(request->min_alignment >
+                    capabilities->max_allocation_alignment)) {
     return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
                             "Vulkan allocation request %" PRIhsz
-                            " alignment exceeds the source pool maximum",
-                            request_index);
+                            " alignment %" PRIdsz
+                            " exceeds source pool maximum %" PRIdsz,
+                            request_index, request->min_alignment,
+                            capabilities->max_allocation_alignment);
   }
 
-  iree_hal_buffer_placement_t placement = {
+  const iree_hal_buffer_placement_t placement = {
       .device = (iree_hal_device_t*)queue->device,
-      .queue_family_affinity = pool_capabilities.queue_family_affinity,
+      .queue_family_affinity = capabilities->queue_family_affinity,
       .flags = IREE_HAL_BUFFER_PLACEMENT_FLAG_ASYNCHRONOUS,
   };
   const iree_hal_memory_access_t allowed_access =
       pool->memory_contract ? pool->memory_contract->allowed_access
-                            : pool_capabilities.allowed_access;
+                            : capabilities->allowed_access;
   const iree_hal_buffer_usage_t allowed_usage =
       pool->memory_contract ? pool->memory_contract->allowed_usage
-                            : pool_capabilities.supported_usage;
-  iree_hal_buffer_t* buffer = NULL;
-  IREE_RETURN_IF_ERROR(iree_hal_vulkan_transient_buffer_create(
-      placement, pool_capabilities.memory_type, allowed_access, allowed_usage,
-      canonical_request.allocation_size, request->allocation_size, pool,
-      queue->host_allocator, &buffer));
-  *out_canonical_request = canonical_request;
-  *out_buffer = buffer;
-  return iree_ok_status();
+                            : capabilities->supported_usage;
+  return iree_hal_vulkan_transient_buffer_create(
+      placement, capabilities->memory_type, allowed_access, allowed_usage,
+      request->allocation_size, pool, queue->host_allocator, out_buffer);
 }
 
 iree_status_t iree_hal_vulkan_queue_memory_alloca(
@@ -865,17 +854,19 @@ iree_status_t iree_hal_vulkan_queue_memory_alloca(
       queue, waits, signals, count, false, &operation));
   operation->pool = pool;
   operation->event.type = IREE_HAL_PROFILE_QUEUE_EVENT_TYPE_ALLOCA;
+  iree_hal_pool_capabilities_t capabilities;
+  iree_hal_pool_query_capabilities(pool, &capabilities);
   iree_status_t status = iree_ok_status();
   iree_host_size_t prepared_count = 0;
   for (; prepared_count < count && iree_status_is_ok(status);
        ++prepared_count) {
     status = iree_hal_vulkan_queue_create_transient_buffer(
-        queue, pool, prepared_count, &requests[prepared_count],
-        &operation->requests[prepared_count],
+        queue, pool, &capabilities, prepared_count, &requests[prepared_count],
         &operation->buffers[prepared_count]);
   }
   if (iree_status_is_ok(status)) {
     for (iree_host_size_t i = 0; i < count; ++i) {
+      operation->requests[i] = requests[i];
       out_buffers[i] = operation->buffers[i];
       iree_hal_buffer_retain(out_buffers[i]);
       operation->event.payload_length =

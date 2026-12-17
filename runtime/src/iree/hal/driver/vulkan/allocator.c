@@ -646,19 +646,6 @@ static bool iree_hal_vulkan_allocator_resolve_memory_placement(
   return true;
 }
 
-static iree_status_t iree_hal_vulkan_allocator_align_allocation_size(
-    iree_device_size_t* allocation_size) {
-  if (*allocation_size == 0) {
-    *allocation_size = 4;
-  }
-  if (!iree_device_size_checked_align(*allocation_size, 4, allocation_size)) {
-    return iree_make_status(IREE_STATUS_OUT_OF_RANGE,
-                            "Vulkan allocation size overflows 4-byte "
-                            "buffer alignment");
-  }
-  return iree_ok_status();
-}
-
 static bool iree_hal_vulkan_allocator_allocation_size_in_range(
     const iree_hal_vulkan_allocator_t* allocator,
     iree_device_size_t allocation_size) {
@@ -898,9 +885,8 @@ static iree_status_t iree_hal_vulkan_allocator_prepare_buffer(
                               " is not a power-of-two",
                               (uint64_t)params->min_alignment);
   }
-  if (iree_status_is_ok(status)) {
-    status = iree_hal_vulkan_allocator_align_allocation_size(&allocation_size);
-  }
+  // VkBufferCreateInfo requires a nonzero size even for an empty HAL view.
+  allocation_size = iree_max(allocation_size, 1);
   if (iree_status_is_ok(status) &&
       iree_hal_vulkan_allocator_uses_buffer_device_address(allocator,
                                                            params->usage) &&
@@ -1365,10 +1351,7 @@ iree_hal_vulkan_allocator_import_buffer_with_memory_type_bits(
       iree_hal_vulkan_allocator_validate_host_allocation_import(
           allocator, params, external_buffer);
 
-  iree_device_size_t allocation_size = external_buffer->byte_length;
-  if (iree_status_is_ok(status)) {
-    status = iree_hal_vulkan_allocator_align_allocation_size(&allocation_size);
-  }
+  const iree_device_size_t allocation_size = external_buffer->byte_length;
 
   iree_hal_vulkan_buffer_spec_t compat_params = *params;
   iree_hal_vulkan_allocator_normalize_host_allocation_import_params(
