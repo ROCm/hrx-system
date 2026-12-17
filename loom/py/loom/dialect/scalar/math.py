@@ -34,7 +34,7 @@ from loom.dsl import (
     binary_op,
     unary_op,
 )
-from loom.scalar_type import ScalarTypeKind
+from loom.scalar_type import FLOAT_TYPES_LE32, ScalarTypeKind
 
 __all__ = ["ALL_MATH_OPS"]
 
@@ -349,6 +349,7 @@ scalar_asinf = unary_op(
     type_constraint=FLOAT,
     doc="Arcsine.",
     flags=_FM,
+    source_function_types=FLOAT_TYPES_LE32,
     facts="loom_scalar_asinf_facts",
     facts_from_operands=True,
     examples=["%result = scalar.asinf %input : f32"],
@@ -362,6 +363,7 @@ scalar_acosf = unary_op(
     type_constraint=FLOAT,
     doc="Arccosine.",
     flags=_FM,
+    source_function_types=FLOAT_TYPES_LE32,
     facts="loom_scalar_acosf_facts",
     facts_from_operands=True,
     examples=["%result = scalar.acosf %input : f32"],
@@ -375,6 +377,7 @@ scalar_atanf = unary_op(
     type_constraint=FLOAT,
     doc="Arctangent.",
     flags=_FM,
+    source_function_types=FLOAT_TYPES_LE32,
     facts="loom_scalar_atanf_facts",
     facts_from_operands=True,
     examples=["%result = scalar.atanf %input : f32"],
@@ -388,6 +391,7 @@ scalar_atan2f = binary_op(
     type_constraint=FLOAT,
     doc="Two-argument arctangent: atan2(y, x).",
     flags=_FM,
+    source_function_types=FLOAT_TYPES_LE32,
     facts="loom_scalar_atan2f_facts",
     facts_from_operands=True,
     examples=["%result = scalar.atan2f %lhs, %rhs : f32"],

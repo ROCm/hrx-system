@@ -44,8 +44,8 @@ static iree_status_t loom_aie2p_callable_prepare_abi(
           side == 0 ? arguments[i] : loom_op_results(function_op)[i];
       loom_low_allocation_abi_location_t* location =
           &callable->locations[(side == 0 ? 0 : callable->argument_count) + i];
-      IREE_RETURN_IF_ERROR(loom_aie2p_call_abi_select_location(
-          loom_module_value_type(module, value), &requirements, location));
+      *location = loom_aie2p_call_abi_select_location(
+          loom_module_value_type(module, value), &requirements);
     }
   }
   callable->call_contract = (loom_low_call_contract_t){

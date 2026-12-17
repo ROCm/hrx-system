@@ -134,7 +134,7 @@ from loom.dsl import (
     value_duplication_op,
     value_refinement_op,
 )
-from loom.scalar_type import ScalarTypeKind
+from loom.scalar_type import FLOAT_TYPES_LE32, ScalarTypeKind
 
 # ============================================================================
 # Group and shared attrs
@@ -3714,6 +3714,7 @@ vector_asinf = _lanewise_unary(
     result_constraint=FLOAT_ELEMENT,
     doc=("Lanewise arcsine."),
     flags=_VF,
+    source_function_types=FLOAT_TYPES_LE32,
     facts="loom_vector_asinf_facts",
     facts_from_operands=True,
     canonicalize="loom_vector_uniform_result_canonicalize",
@@ -3726,6 +3727,7 @@ vector_acosf = _lanewise_unary(
     result_constraint=FLOAT_ELEMENT,
     doc=("Lanewise arccosine."),
     flags=_VF,
+    source_function_types=FLOAT_TYPES_LE32,
     facts="loom_vector_acosf_facts",
     facts_from_operands=True,
     canonicalize="loom_vector_uniform_result_canonicalize",
@@ -3738,6 +3740,7 @@ vector_atanf = _lanewise_unary(
     result_constraint=FLOAT_ELEMENT,
     doc=("Lanewise arctangent."),
     flags=_VF,
+    source_function_types=FLOAT_TYPES_LE32,
     facts="loom_vector_atanf_facts",
     facts_from_operands=True,
     canonicalize="loom_vector_uniform_result_canonicalize",
@@ -3750,6 +3753,7 @@ vector_atan2f = _lanewise_binary(
     result_constraint=FLOAT_ELEMENT,
     doc=("Lanewise two-argument arctangent atan2(lhs, rhs) over same-typed vector operands."),
     flags=_VF,
+    source_function_types=FLOAT_TYPES_LE32,
     facts="loom_vector_atan2f_facts",
     facts_from_operands=True,
     canonicalize="loom_vector_uniform_result_canonicalize",

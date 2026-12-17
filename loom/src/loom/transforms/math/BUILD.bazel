@@ -38,6 +38,9 @@ loom_cc_library(
         "logarithm.h",
         "narrow_arithmetic.c",
         "narrow_arithmetic.h",
+        "packet_arithmetic.c",
+        "packet_arithmetic.h",
+        "packet_source.c",
         "patterns.h",
         "patterns_elementwise.c",
         "power_source.c",
@@ -45,8 +48,8 @@ loom_cc_library(
         "trigonometry.h",
     ],
     hdrs = [
+        "callable.h",
         "legalize.h",
-        "power_source.h",
     ],
     textual_hdrs = [
         "//loom/src/loom/transforms/math/library:add_f32.inl",
@@ -99,6 +102,9 @@ loom_cc_library(
     hdrs = ["source_functions.h"],
     deps = [
         ":legalize",
+        "//loom/src/loom/error:error_defs",
+        "//loom/src/loom/error:parameter",
+        "//loom/src/loom/ir",
         "//loom/src/loom/ops:op_defs",
         "//loom/src/loom/pass:symbol_references",
         "//loom/src/loom/pass:types",

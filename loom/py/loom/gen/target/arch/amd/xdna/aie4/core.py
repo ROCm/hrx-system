@@ -16,6 +16,7 @@ from loom.target.arch.amd.xdna.aie4.core_descriptors import (
     AIE4_CORE_DESCRIPTOR_SET,
     AIE4_CORE_INSTRUCTIONS,
     AIE4_CORE_REGISTER_BANKS,
+    AIE4_CORE_SPILL_VIEWS,
 )
 from loom.target.arch.amd.xdna.aie4.core_encoding_data import CORE_ENCODING_TABLE
 from loom.target.arch.amd.xdna.aie4.core_machine_data import CORE_REGISTER_ENCODINGS
@@ -83,6 +84,40 @@ def _call_registers(spec, registers):
     return first_registers, ranges, len(units)
 
 
+def _spill_transfers(spec):
+    """Share whole-register loads and stores across their restricted views."""
+    ordinals = {op.mnemonic: i for i, op in enumerate(spec.descriptors)}
+    banks = {bank.name: bank for bank in spec.reg_classes}
+    classes = [[0, 0] for _ in spec.reg_class_slots]
+    recipes = [(0, 0, 0, 0)]
+    pieces = []
+    shared = {}
+    for bank_id, views in AIE4_CORE_SPILL_VIEWS.items():
+        for index, view in enumerate(views):
+            if view not in shared:
+                load, store = (ordinals[f"{kind}.{view}"] for kind in ("load", "store"))
+                carrier = banks[spec.descriptors[load].operands[0].reg_alts[0].reg_class]
+                units = index + 1
+                for ordinal in (load, store):
+                    op = spec.descriptors[ordinal]
+                    data, pointer = op.operands
+                    (offset,) = op.immediates
+                    (effect,) = op.effects
+                    if (data.reg_alts[0].reg_class, data.unit_count, pointer.reg_alts[0].reg_class, offset.field_name, effect.width_bits) != (
+                        carrier.name,
+                        units,
+                        "aie4.p",
+                        "imm",
+                        carrier.alloc_unit_bits * units,
+                    ):
+                        raise ValueError(f"{op.key} does not transfer the complete {view} register")
+                shared[view] = len(recipes)
+                recipes.append((carrier.class_id, len(pieces), 1, units))
+                pieces.append((((0, load), (0, store)), (0, 0), 0, carrier.alloc_unit_bits // 8, 0, 0))
+            classes[bank_id][index] = shared[view]
+    return classes, recipes, pieces
+
+
 def _encoding() -> tuple[str, str, str]:
     spec = AIE4_CORE_DESCRIPTOR_SET
     classes = {s.name: i for i, s in enumerate(spec.schedule_classes)}
@@ -91,8 +126,8 @@ def _encoding() -> tuple[str, str, str]:
     slots = {slot: i for i, slot in enumerate(sorted({instructions[op.form].slot for op in AIE4_CORE_INSTRUCTIONS}))}
     lines = []
 
-    def emit(kind, name, entries):
-        lines.append(f"static const {kind} k{name}[] = {{")
+    def emit(kind, name, entries, dimensions=""):
+        lines.append(f"static const {kind} k{name}[]{dimensions} = {{")
         lines.extend("  " + _initializer(v) + "," for v in entries)
         lines.append("};")
 
@@ -116,6 +151,11 @@ def _encoding() -> tuple[str, str, str]:
     emit("loom_aie4_field_t", "Fields", fields)
     emit("loom_aie4_register_t", "Registers", cells)
     emit("uint16_t", "Choices", choices)
+
+    spill_classes, recipes, pieces = _spill_transfers(spec)
+    emit("uint8_t", "SpillClassRecipes", spill_classes, "[2]")
+    emit("loom_aie_spill_recipe_t", "SpillRecipes", recipes)
+    emit("loom_aie_spill_piece_t", "SpillPieces", pieces)
 
     # Project compact worker packets and the full 32-byte packets used
     # at LE. A full packet can carry any subset of its native slots.

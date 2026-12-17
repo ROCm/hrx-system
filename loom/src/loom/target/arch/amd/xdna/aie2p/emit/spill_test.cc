@@ -111,7 +111,7 @@ class Aie2pSpillTest : public ::testing::TestWithParam<uint64_t> {
                   .narrow_slice_reload =
                       {
                           .slice_op = anchor,
-                          .unit_offset = narrow_offset,
+                          .target = loom_use_make(anchor, 0, 0),
                       },
               },
       };
@@ -287,7 +287,7 @@ TEST_P(Aie2pSpillTest, PreservesTupleWordsAndNarrowOffsetsAtEncodingBoundary) {
                   .narrow_slice_reload =
                       {
                           .slice_op = slice,
-                          .unit_offset = 1,
+                          .target = loom_use_make(slice, 0, 0),
                       },
               },
       },

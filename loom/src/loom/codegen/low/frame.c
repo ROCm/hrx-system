@@ -1332,6 +1332,32 @@ static iree_status_t loom_low_emission_frame_build_spill_free_impl(
         loom_low_emission_frame_advance_repair_iteration(statistics);
         continue;
       }
+      // A call can split a register-required producer from its spill store.
+      // Preserve the freedom to reorder until ordinary allocation repairs fail.
+      if (failure->is_spill_traffic && frame.allocation.call_boundaries.count &&
+          !iree_any_bit_set(repair_options.schedule_flags,
+                            LOOM_LOW_SCHEDULE_FLAG_REPAIR_PRIVATE_SETUP)) {
+        repair_options.schedule_flags |=
+            LOOM_LOW_SCHEDULE_FLAG_REPAIR_PRIVATE_SETUP;
+        loom_low_emission_frame_advance_repair_iteration(statistics);
+        continue;
+      }
+      // Keep the successful register-only path intact. Once repairs are
+      // exhausted, retain their IR and permit native spill traffic for the
+      // rest of this function. No other function inherits this decision.
+      if (!iree_any_bit_set(repair_options.allocation_flags,
+                            LOOM_LOW_ALLOCATION_FLAG_ALLOW_DEFERRED_SPILLS) &&
+          loom_low_allocation_failure_is_present(failure) &&
+          failure->descriptor_reg_class_id != LOOM_LOW_REG_CLASS_NONE &&
+          iree_any_bit_set(frame.target.descriptor_set
+                               ->reg_classes[failure->descriptor_reg_class_id]
+                               .flags,
+                           LOOM_LOW_REG_CLASS_FLAG_DEFERRED_SPILL)) {
+        repair_options.allocation_flags |=
+            LOOM_LOW_ALLOCATION_FLAG_ALLOW_DEFERRED_SPILLS;
+        loom_low_emission_frame_advance_repair_iteration(statistics);
+        continue;
+      }
       IREE_RETURN_IF_ERROR(
           loom_low_emission_frame_emit_diagnostics(frame_options, &frame));
       loom_low_emission_frame_publish(&frame, out_frame);

@@ -6,6 +6,9 @@
 
 #include "loom/transforms/math/source_functions.h"
 
+#include "loom/error/error_catalog.h"
+#include "loom/error/parameter.h"
+#include "loom/ir/context.h"
 #include "loom/ops/op_defs.h"
 #include "loom/pass/symbol_references.h"
 #include "loom/pass/value_facts.h"
@@ -68,13 +71,39 @@ iree_status_t loom_materialize_math_functions_run(loom_pass_t* pass,
         &workers, references, &module->symbols.entries[site.symbol],
         site.execution_scope, &versions, &facts, pass->arena, &target);
     if (iree_status_is_ok(status) && target.facts) {
-      loom_target_math_source_id_t definition;
-      uint16_t projection;
+      loom_target_math_source_binding_t binding;
       const loom_target_math_source_function_t* library =
           loom_math_source_function_query(module, site.op,
                                           &target.facts->storage.bundle,
-                                          policies, &definition, &projection);
-      if (library && definition == LOOM_TARGET_MATH_SOURCE_POWER_F32) {
+                                          policies, &binding);
+      if (!library) {
+        continue;
+      }
+      // The adapter's lane indices and variadic arity are 16-bit. Resolve
+      // the logical extent once before publishing any private definition.
+      const loom_type_t type = binding.query.value_type;
+      uint64_t lane_count = 1;
+      if (loom_type_is_vector(type) &&
+          (!loom_type_static_element_count(type, &lane_count) ||
+           lane_count > UINT16_MAX)) {
+        const loom_diagnostic_param_t params[] = {
+            loom_param_string(loom_op_name(module, site.op)),
+            loom_param_string(pass->info->name), loom_param_type(type)};
+        const loom_diagnostic_emission_t emission = {
+            .op = site.op,
+            .error = LOOM_ERR_SHAPE_007,
+            .params = params,
+            .param_count = IREE_ARRAYSIZE(params)};
+        status = iree_diagnostic_emit(pass->diagnostic_emitter, &emission);
+        continue;
+      }
+      if (!lane_count) {
+        status = loom_rewriter_replace_all_uses_and_erase(
+            &rewriter, (loom_op_t*)site.op, loom_op_const_operands(site.op), 1);
+        continue;
+      }
+      binding.lane_count = (uint16_t)lane_count;
+      if (binding.definition == LOOM_TARGET_MATH_SOURCE_POWER_F32) {
         // Base and degree facts belong to the execution scope that owns the
         // call. They can eliminate either half of the magnitude calculation.
         const loom_func_like_t function = loom_func_like_cast(
@@ -95,10 +124,10 @@ iree_status_t loom_materialize_math_functions_run(loom_pass_t* pass,
           loom_rewriter_attach_value_facts(&rewriter, values);
         }
       }
-      if (library && iree_status_is_ok(status)) {
+      if (iree_status_is_ok(status)) {
         status = library->materialize(pass, &rewriter, &functions,
-                                      (loom_op_t*)site.op, definition,
-                                      library->bytecode, projection);
+                                      (loom_op_t*)site.op, &binding,
+                                      library->bytecode);
       }
       if (rewriter.fact_table) {
         if (iree_status_is_ok(status)) {

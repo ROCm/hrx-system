@@ -38,6 +38,8 @@ enum loom_low_allocation_flag_bits_e {
   LOOM_LOW_ALLOCATION_FLAG_RETAIN_COALESCED_INCOMING_INDEX = 1u << 0,
   // Retain storage-release action chains indexed by insertion schedule node.
   LOOM_LOW_ALLOCATION_FLAG_RETAIN_STORAGE_RELEASE_ACTION_INDEX = 1u << 1,
+  // Register-only repairs exhausted a class with deferred spill transfers.
+  LOOM_LOW_ALLOCATION_FLAG_ALLOW_DEFERRED_SPILLS = 1u << 2,
 };
 typedef uint32_t loom_low_allocation_flags_t;
 

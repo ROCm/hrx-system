@@ -1319,7 +1319,7 @@ static iree_status_t loom_low_rematerialization_plan_failure_batch(
             ? table->failure.budget_units
             : reg_class->allocatable_count;
     if (iree_any_bit_set(reg_class->flags,
-                         LOOM_LOW_REG_CLASS_FLAG_UNSPILLABLE) &&
+                         LOOM_LOW_REG_CLASS_FLAGS_REGISTER_FIRST) &&
         capacity != 0 && summary->peak_live_units > capacity) {
       pressure_classes[class_id] |= PRESSURE_CLASS_OVERFLOW;
     }

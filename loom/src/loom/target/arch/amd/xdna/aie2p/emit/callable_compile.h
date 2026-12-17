@@ -25,7 +25,7 @@ typedef struct loom_aie2p_callable_t {
 } loom_aie2p_callable_t;
 
 // Compiles one admitted module-internal helper into a detached native result.
-// Source admission has established its supported scalar/pointer signature and
+// Source admission has established its supported register signature and
 // absence of resource imports and authored mutable storage. The retained
 // direct callee contracts are complete before this function is compiled.
 // |options| supplies target/source facts, ABI register reservations, and

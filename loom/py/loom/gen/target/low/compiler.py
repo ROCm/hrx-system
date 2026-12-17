@@ -1497,11 +1497,12 @@ def compile_descriptor_set(
 
     register_packing_resources: list[CompiledRegisterPackingResource] = []
     register_packing_resource_members: list[CompiledRegisterPackingResourceMember] = []
+    register_first_flags = {RegClassFlag.UNSPILLABLE, RegClassFlag.DEFERRED_SPILL}
     for resource in spec.register_packing_resources:
         member_start = len(register_packing_resource_members)
         capacity = validation.derive_register_packing_resource_capacity(reg_class_inputs, resource)
         resource_flags: list[RegisterPackingResourceFlag] = []
-        if all(RegClassFlag.UNSPILLABLE in reg_class_inputs[member.register_class].flags for member in resource.members):
+        if all(not register_first_flags.isdisjoint(reg_class_inputs[member.register_class].flags) for member in resource.members):
             resource_flags.append(RegisterPackingResourceFlag.UNSPILLABLE)
         if any(member.register_unit_count > 1 for member in resource.members):
             resource_flags.append(RegisterPackingResourceFlag.HAS_AGGREGATE_MEMBER)

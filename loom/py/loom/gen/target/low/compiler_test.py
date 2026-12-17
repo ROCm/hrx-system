@@ -41,6 +41,7 @@ from loom.target.low_descriptors import (
     RegClass,
     RegClassAlt,
     RegClassAltFlag,
+    RegClassFlag,
     Resource,
     ResourceKind,
     ScheduleClass,
@@ -942,6 +943,7 @@ def test_physical_view_lookup_preserves_exact_class_and_unit_relations() -> None
         {"spill_min_alignment": 3},
         {"spill_max_alignment": 65536},
         {"spill_min_alignment": 64, "spill_max_alignment": 16},
+        {"flags": (RegClassFlag.UNSPILLABLE, RegClassFlag.DEFERRED_SPILL)},
     ],
 )
 def test_register_spill_layout_rejects_invalid_machine_facts(options) -> None:

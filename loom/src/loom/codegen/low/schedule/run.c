@@ -136,8 +136,8 @@ static iree_status_t loom_low_schedule_initialize_value_records(
           requirement != LOOM_LOW_REGISTER_REQUIREMENT_NONE &&
           (requirement != LOOM_LOW_REGISTER_REQUIREMENT_NO_OPERAND_USES ||
            loom_module_value_has_uses(state->module, value_id));
-      if (iree_all_bits_set(reg_class->flags,
-                            LOOM_LOW_REG_CLASS_FLAG_UNSPILLABLE) ||
+      if (iree_any_bit_set(reg_class->flags,
+                           LOOM_LOW_REG_CLASS_FLAGS_REGISTER_FIRST) ||
           iree_all_bits_set(
               reg_class->flags,
               LOOM_LOW_REG_CLASS_FLAG_EXPLICIT_PHYSICAL_REGISTERS) ||
@@ -501,8 +501,8 @@ static iree_status_t loom_low_schedule_initialize_pressure_limits(
                                                     (uint16_t)reg_class_id);
     if (pressure_set_id != 0) {
       state->pressure_limits.pressure_sets[pressure_set_id]
-          .all_classes_unspillable &= iree_all_bits_set(
-          reg_class->flags, LOOM_LOW_REG_CLASS_FLAG_UNSPILLABLE);
+          .all_classes_unspillable &= iree_any_bit_set(
+          reg_class->flags, LOOM_LOW_REG_CLASS_FLAGS_REGISTER_FIRST);
     }
     const uint32_t schedulable_unit_capacity =
         state->pressure_limits.by_reg_class[reg_class_id];
@@ -1832,7 +1832,9 @@ static iree_status_t loom_low_schedule_build(
   if (iree_status_is_ok(status)) {
     if (state.setup_order.has_members ||
         (state.call_node_count != 0 &&
-         options->per_user_placement_values.bit_count != 0 &&
+         (options->per_user_placement_values.bit_count != 0 ||
+          iree_any_bit_set(options->flags,
+                           LOOM_LOW_SCHEDULE_FLAG_REPAIR_PRIVATE_SETUP)) &&
          options->required_register_values.bit_count != 0)) {
       status = loom_low_schedule_setup_order_initialize(
           (uint32_t)node_count, scratch_arena, &state.setup_order);

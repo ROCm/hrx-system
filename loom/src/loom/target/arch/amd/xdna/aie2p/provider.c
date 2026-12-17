@@ -131,32 +131,25 @@ static loom_target_call_policy_t loom_aie2p_select_call_policy(
     return LOOM_TARGET_CALL_POLICY_REQUIRE_INLINE;
   }
 
-  loom_aie2p_call_abi_requirements_t argument_requirements = {0};
   uint16_t argument_count = 0;
   const loom_value_id_t* arguments =
       loom_func_like_arg_ids(callee, &argument_count);
-  for (uint16_t i = 0; i < argument_count; ++i) {
-    const loom_type_t type = loom_module_value_type(module, arguments[i]);
-    const bool supported =
-        kind == LOOM_CALL_LIKE_KIND_SEMANTIC
-            ? loom_aie2p_call_abi_add_source_type(type, &argument_requirements)
-            : loom_aie2p_call_abi_add_low_type(type, &argument_requirements);
-    if (!supported ||
-        !loom_aie2p_call_abi_requirements_fit(argument_requirements)) {
-      return LOOM_TARGET_CALL_POLICY_REQUIRE_INLINE;
+  for (uint16_t side = 0; side < 2; ++side) {
+    const uint16_t count = side ? callee.op->result_count : argument_count;
+    const loom_value_id_t* values =
+        side ? loom_op_const_results(callee.op) : arguments;
+    loom_aie2p_call_abi_requirements_t requirements = {0};
+    for (uint16_t i = 0; i < count; ++i) {
+      const loom_type_t type = loom_module_value_type(module, values[i]);
+      const bool supported =
+          kind == LOOM_CALL_LIKE_KIND_SEMANTIC
+              ? loom_aie2p_call_abi_add_source_type(type, &requirements)
+              : loom_aie2p_call_abi_add_low_type(type, &requirements);
+      if (!supported) {
+        return LOOM_TARGET_CALL_POLICY_REQUIRE_INLINE;
+      }
     }
-  }
-
-  loom_aie2p_call_abi_requirements_t result_requirements = {0};
-  const loom_value_id_t* results = loom_op_const_results(callee.op);
-  for (uint16_t i = 0; i < callee.op->result_count; ++i) {
-    const loom_type_t type = loom_module_value_type(module, results[i]);
-    const bool supported =
-        kind == LOOM_CALL_LIKE_KIND_SEMANTIC
-            ? loom_aie2p_call_abi_add_source_type(type, &result_requirements)
-            : loom_aie2p_call_abi_add_low_type(type, &result_requirements);
-    if (!supported ||
-        !loom_aie2p_call_abi_requirements_fit(result_requirements)) {
+    if (!loom_aie2p_call_abi_requirements_fit(requirements)) {
       return LOOM_TARGET_CALL_POLICY_REQUIRE_INLINE;
     }
   }

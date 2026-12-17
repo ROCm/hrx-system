@@ -11,6 +11,7 @@ from __future__ import annotations
 from enum import IntEnum, unique
 
 __all__ = [
+    "FLOAT_TYPES_LE32",
     "SCALAR_TYPE_NONE",
     "SCALAR_TYPE_SPELLINGS",
     "ScalarTypeKind",
@@ -42,6 +43,16 @@ class ScalarTypeKind(IntEnum):
     BF16 = 11
     F32 = 12
     F64 = 13
+
+
+# Floating representations that widen exactly to binary32.
+FLOAT_TYPES_LE32 = (
+    ScalarTypeKind.F8E4M3,
+    ScalarTypeKind.F8E5M2,
+    ScalarTypeKind.F16,
+    ScalarTypeKind.BF16,
+    ScalarTypeKind.F32,
+)
 
 
 # Explicit absence of a scalar type. This matches ``LOOM_SCALAR_TYPE_NONE`` and

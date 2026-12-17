@@ -105,6 +105,7 @@ loom_cc_library(
         "//loom/src/loom/target:math_policy",
         "//loom/src/loom/target:provider",
         "//loom/src/loom/target/arch/amd/xdna/array:verify",
+        "//loom/src/loom/transforms/math:legalize",
     ],
 )
 
@@ -337,6 +338,7 @@ loom_cc_library(
         "//loom/src/loom/target/arch/amd/xdna/aie:bundle",
         "//loom/src/loom/target/arch/amd/xdna/aie:instruction",
         "//loom/src/loom/target/arch/amd/xdna/aie:loop_issue",
+        "//loom/src/loom/target/arch/amd/xdna/aie:spill",
         "//loom/src/loom/target/arch/amd/xdna/array:artifact",
         "//loom/src/loom/target/arch/amd/xdna/array:facts",
         "//loom/src/loom/target/reporting:low",

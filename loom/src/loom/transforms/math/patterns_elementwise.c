@@ -995,7 +995,7 @@ static iree_status_t loom_math_legalize_build_gelu_logistic(
                                          &source->input, &logistic, out_value);
 }
 
-static iree_status_t loom_math_legalize_build_evaluated_recipe(
+iree_status_t loom_math_legalize_build_evaluated_recipe(
     const loom_math_legalize_recipe_context_t* context, loom_op_t* op,
     loom_rewriter_t* rewriter, loom_math_legalize_source_t* source,
     loom_math_legalize_value_t* out_value) {
@@ -1135,8 +1135,15 @@ static iree_status_t loom_math_legalize_evaluate(
       rewriter, op, operands, type, context->query.fastmath_flags,
       &context->decision, context->matrix, &source));
   loom_math_legalize_value_t value = loom_math_evaluation_value_invalid();
-  IREE_RETURN_IF_ERROR(loom_math_legalize_build_evaluated_recipe(
-      context, op, rewriter, &source, &value));
+  if (source.descriptor.kind == LOOM_TARGET_MATH_EVALUATION_CALLABLE_PACKET) {
+    const loom_value_id_t inputs[] = {source.input.accumulator,
+                                      source.secondary_input.accumulator};
+    IREE_RETURN_IF_ERROR(loom_math_evaluation_call(
+        &source, context->packet_function, inputs, op->operand_count, &value));
+  } else {
+    IREE_RETURN_IF_ERROR(loom_math_legalize_build_evaluated_recipe(
+        context, op, rewriter, &source, &value));
+  }
   return loom_math_evaluation_export(&source, &value, out_value);
 }
 
@@ -1145,11 +1152,15 @@ static iree_status_t loom_math_legalize_evaluate_flat(
     loom_rewriter_t* rewriter, const loom_value_id_t* operands,
     loom_type_t type, uint32_t count, uint32_t width, bool power_of_two,
     loom_value_id_t* out_value) {
-  if (!width ||
-      (count <= width &&
-       (!power_of_two || iree_is_power_of_two_uint64(count))) ||
-      loom_math_packet_count(count, width, power_of_two) >
-          LOOM_VECTOR_PACKET_STATIC_OP_LIMIT) {
+  const bool callable = context->decision.evaluation.kind ==
+                        LOOM_TARGET_MATH_EVALUATION_CALLABLE_PACKET;
+  if (!width || (count <= width &&
+                 (!power_of_two || iree_is_power_of_two_uint64(count)))) {
+    return loom_math_legalize_evaluate(context, op, rewriter, operands, type,
+                                       out_value);
+  }
+  const uint32_t needed = loom_math_packet_count(count, width, power_of_two);
+  if (!callable && needed > LOOM_VECTOR_PACKET_STATIC_OP_LIMIT) {
     return loom_math_legalize_evaluate(context, op, rewriter, operands, type,
                                        out_value);
   }
@@ -1157,21 +1168,28 @@ static iree_status_t loom_math_legalize_evaluate_flat(
   // All packets share the authored permissions, degree and conversion mode.
   // Slice the existing SSA inputs without replaying any memory observation.
   loom_builder_t* builder = &rewriter->builder;
-  loom_value_id_t packets[LOOM_VECTOR_PACKET_STATIC_OP_LIMIT];
+  loom_value_id_t small[LOOM_VECTOR_PACKET_STATIC_OP_LIMIT];
+  loom_value_id_t* packets = small;
+  if (needed > IREE_ARRAYSIZE(small)) {
+    // A fixed-width call cannot use the source-shaped inline fallback.
+    IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
+        rewriter->arena, needed, sizeof(*packets), (void**)&packets));
+  }
   uint32_t packet_count = 0;
   for (uint32_t base = 0; base < count;) {
     const uint32_t size =
         loom_math_packet_size(count - base, width, power_of_two);
     const loom_type_t packet = loom_vector_packet_type(type, size);
+    const bool scalar = size == 1 && !callable;
     const loom_type_t domain =
-        size == 1 ? loom_type_scalar(context->query.element_type) : packet;
+        scalar ? loom_type_scalar(context->query.element_type) : packet;
     loom_value_id_t inputs[2];
     IREE_RETURN_IF_ERROR(
         loom_math_packet_operands(builder, op, operands, domain, base, inputs));
     loom_value_id_t result;
     IREE_RETURN_IF_ERROR(loom_math_legalize_evaluate(context, op, rewriter,
                                                      inputs, domain, &result));
-    if (size == 1) {
+    if (scalar) {
       loom_op_t* splat = NULL;
       IREE_RETURN_IF_ERROR(loom_vector_splat_build(builder, result, packet,
                                                    op->location, &splat));
@@ -1182,6 +1200,35 @@ static iree_status_t loom_math_legalize_evaluate_flat(
   }
   return loom_math_packet_concat(builder, op, type, packet_count, packets,
                                  out_value);
+}
+
+iree_status_t loom_math_legalize_evaluate_shaped(
+    const loom_math_legalize_recipe_context_t* context, loom_op_t* op,
+    loom_rewriter_t* rewriter, uint32_t count, uint32_t width,
+    bool power_of_two, loom_value_id_t* out_value) {
+  const loom_type_t type = context->query.value_type;
+  const loom_value_id_t* operands = loom_op_const_operands(op);
+  if (loom_type_rank(type) <= 1) {
+    return loom_math_legalize_evaluate_flat(context, op, rewriter, operands,
+                                            type, count, width, power_of_two,
+                                            out_value);
+  }
+
+  // Ordinary shaped vectors have row-major lane order. Only the arithmetic
+  // uses the flat type. The original coordinates of all observers survive.
+  const loom_type_t flat_type = loom_vector_packet_type(type, count);
+  loom_value_id_t inputs[2];
+  for (uint16_t i = 0; i < op->operand_count; ++i) {
+    IREE_RETURN_IF_ERROR(
+        loom_math_evaluation_reshape(&rewriter->builder, operands[i], type,
+                                     flat_type, op->location, &inputs[i]));
+  }
+  loom_value_id_t flat_result;
+  IREE_RETURN_IF_ERROR(loom_math_legalize_evaluate_flat(
+      context, op, rewriter, inputs, flat_type, count, width, power_of_two,
+      &flat_result));
+  return loom_math_evaluation_reshape(&rewriter->builder, flat_result,
+                                      flat_type, type, op->location, out_value);
 }
 
 // Range reduction and classification mix floating, integer, and mask lanes.
@@ -1242,27 +1289,8 @@ static iree_status_t loom_math_legalize_evaluate_packets(
     // without replicating the polynomials at every packet origin.
     width = 0;
   }
-  if (loom_type_rank(type) == 1) {
-    return loom_math_legalize_evaluate_flat(context, op, rewriter, operands,
-                                            type, (uint32_t)count, width,
-                                            power_of_two, out_value);
-  }
-
-  // Ordinary shaped vectors have row-major lane order. Only the arithmetic
-  // uses the flat type. The original coordinates of all observers survive.
-  const loom_type_t flat_type = loom_vector_packet_type(type, (uint32_t)count);
-  loom_value_id_t inputs[2];
-  for (uint16_t i = 0; i < op->operand_count; ++i) {
-    IREE_RETURN_IF_ERROR(
-        loom_math_evaluation_reshape(&rewriter->builder, operands[i], type,
-                                     flat_type, op->location, &inputs[i]));
-  }
-  loom_value_id_t flat_result;
-  IREE_RETURN_IF_ERROR(loom_math_legalize_evaluate_flat(
-      context, op, rewriter, inputs, flat_type, (uint32_t)count, width,
-      power_of_two, &flat_result));
-  return loom_math_evaluation_reshape(&rewriter->builder, flat_result,
-                                      flat_type, type, op->location, out_value);
+  return loom_math_legalize_evaluate_shaped(
+      context, op, rewriter, (uint32_t)count, width, power_of_two, out_value);
 }
 
 iree_status_t loom_math_legalize_build_elementwise_recipe(

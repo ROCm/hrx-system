@@ -8,9 +8,12 @@
 
 #include <stddef.h>
 
-#include "loom/transforms/math/power_source.h"
+#include "loom/transforms/math/callable.h"
 
 #define LOOM_AIE2P_MATH_CONSTRAINTS(_)                                        \
+  _(FLOAT_LE32, float_le32, "math.element.float_le32")                        \
+  _(INVERSE_TRIGONOMETRY, inverse_trigonometry,                               \
+    "math.recipe.inverse_trigonometry")                                       \
   _(ELEMENT_APPROXIMATE_ACTIVATION, element_approximate_activation,           \
     "math.element.aie2p_approximate_activation")                              \
   _(ELEMENT_F32, element_f32, "math.element.f32")                             \
@@ -120,9 +123,17 @@ enum loom_aie2p_math_evaluation_e {
   LOOM_AIE2P_MATH_EVALUATION_NONE = 0,
   LOOM_AIE2P_MATH_EVALUATION_GROUPED_PRODUCT = 1,
   LOOM_AIE2P_MATH_EVALUATION_GROUPED_PRODUCT_BF16 = 2,
+  LOOM_AIE2P_MATH_EVALUATION_PACKET = 3,
 };
 
 static const loom_target_math_evaluation_t kAie2pMathEvaluations[] = {
+    [LOOM_AIE2P_MATH_EVALUATION_PACKET -
+     1] = {.kind = LOOM_TARGET_MATH_EVALUATION_CALLABLE_PACKET,
+           .packet_lane_count = 16,
+           .product_element_type = LOOM_SCALAR_TYPE_BF16,
+           .accumulator_element_type = LOOM_SCALAR_TYPE_F32,
+           .conversion.product_flags =
+               LOOM_TARGET_MATH_FLOAT_CONVERSION_FLAG_DAZ},
     [LOOM_AIE2P_MATH_EVALUATION_GROUPED_PRODUCT - 1] =
         {
             .kind = LOOM_TARGET_MATH_EVALUATION_GROUPED_PRODUCT,
@@ -154,6 +165,9 @@ static const loom_target_math_evaluation_t kAie2pMathEvaluations[] = {
    LOOM_SCALAR_TYPE_SET_F32)
 
 #define LOOM_AIE2P_MATH_RULES(_)                                               \
+  _(ANGLE, LOOM_SCALAR_TYPE_SET_FLOAT_LE16 | LOOM_SCALAR_TYPE_SET_F32, ALL,    \
+    ANY, 0, 0, NONE, INVERSE_TRIGONOMETRY, PACKET, INVERSE_TRIGONOMETRY,       \
+    FLOAT_LE32, NONE, NONE)                                                    \
   _(POWER, LOOM_SCALAR_TYPE_SET_F32, ALL, ANY, 0, 0, NONE, EXTENDED_POWER,     \
     NONE, RECIPE_EXTENDED_POWER, ELEMENT_F32, NONE, NONE)                      \
   _(REMAINDER_U32, LOOM_SCALAR_TYPE_SET_8BIT_FLOAT | LOOM_SCALAR_TYPE_SET_F16, \
@@ -313,6 +327,10 @@ static const loom_target_math_policy_rule_t
 
 static const loom_target_math_policy_rule_span_t
     kAie2pMathOperationSpans[LOOM_TARGET_MATH_OP_COUNT] = {
+        [LOOM_TARGET_MATH_OP_ASINF] = LOOM_AIE2P_MATH_SPAN(ANGLE, 1),
+        [LOOM_TARGET_MATH_OP_ACOSF] = LOOM_AIE2P_MATH_SPAN(ANGLE, 1),
+        [LOOM_TARGET_MATH_OP_ATANF] = LOOM_AIE2P_MATH_SPAN(ANGLE, 1),
+        [LOOM_TARGET_MATH_OP_ATAN2F] = LOOM_AIE2P_MATH_SPAN(ANGLE, 1),
         [LOOM_TARGET_MATH_OP_POWF] = LOOM_AIE2P_MATH_SPAN(POWER, 1),
         [LOOM_TARGET_MATH_OP_REMF] = LOOM_AIE2P_MATH_SPAN(REMAINDER_U32, 3),
         [LOOM_TARGET_MATH_OP_EXP2F] = LOOM_AIE2P_MATH_SPAN(EXP2, 1),
@@ -351,7 +369,7 @@ static const loom_target_math_policy_rule_span_t
 #undef LOOM_AIE2P_MATH_SPAN
 
 static const loom_target_math_policy_table_t kAie2pMathPolicyTable = {
-    .source_functions = loom_math_callable_power_library,
+    .source_functions = loom_math_callable_f32_library,
     .operation_spans = kAie2pMathOperationSpans,
     .rules = kAie2pMathRules,
     .default_constraint = LOOM_AIE2P_MATH_CONSTRAINT_OP_SUPPORTED,

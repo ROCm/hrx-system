@@ -59,7 +59,7 @@ const loom_target_math_source_function_t* loom_math_source_function_query(
     const loom_module_t* module, const loom_op_t* op,
     const loom_target_bundle_t* bundle,
     const loom_target_math_policy_registry_t* policies,
-    loom_target_math_source_id_t* out_definition, uint16_t* out_projection);
+    loom_target_math_source_binding_t* out_binding);
 
 // Returns immutable metadata for the legalize-math pass.
 const loom_pass_info_t* loom_math_legalize_pass_info(void);

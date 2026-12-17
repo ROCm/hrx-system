@@ -643,6 +643,26 @@ def _emit_register_tables() -> str:
     return "\n".join(lines)
 
 
+def _emit_call_registers() -> str:
+    """Partitions each vector bank into disjoint four-unit ABI groups."""
+    spec = AIE2P_CORE_DESCRIPTOR_SET
+    ids = {register.name: ordinal for ordinal, register in enumerate(spec.physical_registers)}
+    classes = {row.name: row for row in spec.reg_classes}
+    lines = list(line_comment_header("//", generator="loom.gen.target.arch.amd.xdna.aie2p.encoding_tables"))
+    for bank, name in [("aie2p.vec256", "kVectorGroups"), ("aie2p.mbms", "kAccumulatorGroups")]:
+        views = {view.units: ids[view.physical_register] for view in spec.physical_register_views if view.reg_class == bank}
+        groups = sorted((register, units) for units, register in views.items() if len(units) == 4)
+        if sorted(unit for _, units in groups for unit in units) != sorted(classes[bank].physical_registers):
+            raise ValueError(f"{bank}: four-unit ABI groups must partition all candidates")
+        lines.append(f"static const loom_aie2p_call_register_group_t {name}[] = {{")
+        for register, units in groups:
+            singles = ", ".join(str(ids[unit]) for unit in units)
+            pairs = f"{views[units[:2]]}, {views[units[2:]]}"
+            lines.append(f"    {{{{{singles}}}, {{{pairs}}}, {register}}},")
+        lines.append("};")
+    return "\n".join(lines) + "\n"
+
+
 def _emit_spill_tables() -> str:
     spec = AIE2P_CORE_DESCRIPTOR_SET
     compiled = compile_descriptor_set(spec)
@@ -708,11 +728,11 @@ def _emit_spill_tables() -> str:
             *(f"    {{{narrow}, {wide}}}," for narrow, wide in classes),
             "};",
             "",
-            "static const loom_aie2p_spill_recipe_t kSpillRecipes[] = {",
+            "static const loom_aie_spill_recipe_t kSpillRecipes[] = {",
             *recipes,
             "};",
             "",
-            "static const loom_aie2p_spill_piece_t kSpillPieces[] = {",
+            "static const loom_aie_spill_piece_t kSpillPieces[] = {",
             *pieces,
             "};",
             "",
@@ -765,6 +785,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--configuration-descriptor-header-output", type=Path)
     parser.add_argument("--configuration-descriptor-source-output", type=Path)
     parser.add_argument("--spill-output", type=Path)
+    parser.add_argument("--call-registers-output", type=Path)
     args = parser.parse_args(argv)
     output_paths = (
         args.encoding_output,
@@ -777,6 +798,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         args.configuration_descriptor_header_output,
         args.configuration_descriptor_source_output,
         args.spill_output,
+        args.call_registers_output,
     )
     if args.check and any(path is not None for path in output_paths):
         parser.error("--check cannot be combined with output paths")
@@ -788,6 +810,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         (args.machine_output, lambda: machine_tables.emit_tables(CORE_MACHINE_TABLE, CORE_ENCODING_TABLE, CORE_REGISTER_ENCODINGS)),
         (args.register_output, _emit_register_tables),
         (args.spill_output, _emit_spill_tables),
+        (args.call_registers_output, _emit_call_registers),
     ):
         if args.check or path is not None:
             contents = generate()

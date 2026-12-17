@@ -230,7 +230,8 @@ bool loom_low_spill_materialization_plan_query_traffic(
       out_traffic->value_type = loom_module_value_type(
           module,
           loom_low_slice_result(action->value.narrow_slice_reload.slice_op));
-      out_traffic->unit_offset = action->value.narrow_slice_reload.unit_offset;
+      out_traffic->unit_offset = (uint32_t)loom_low_slice_offset(
+          action->value.narrow_slice_reload.slice_op);
       return true;
     case LOOM_LOW_SPILL_MATERIALIZATION_ACTION_REMOVE_ARGUMENTS:
       return false;
@@ -439,6 +440,14 @@ static bool loom_low_spill_materialization_skips_reload(
              builder->table->module, builder->body, argument);
 }
 
+// Entry arguments and call results keep exclusive cells so their definition
+// stores can join the ABI transport. Other slots may be reused by block.
+static bool loom_low_spill_has_abi_slot(const loom_value_t* value) {
+  return loom_value_is_block_arg(value)
+             ? loom_block_region_index(loom_value_def_block(value)) == 0
+             : loom_low_func_call_isa(loom_value_def_op(value));
+}
+
 static bool loom_low_spill_materialization_try_slice_use(
     const loom_low_spill_materialization_plan_builder_t* builder,
     const loom_low_allocation_assignment_t* assignment,
@@ -453,12 +462,25 @@ static bool loom_low_spill_materialization_try_slice_use(
                                    NULL)) {
     return false;
   }
-  // Keep the definition that initializes all lanes of a required slot.
+  // A required slot needs its own definition. A slice live outside this
+  // block can outlast the source reservation, which is reused by block.
   const uint32_t index = loom_value_u32_scratch_load(
       builder->value_index, loom_low_slice_result(slice_op));
-  if (index != LOOM_VALUE_ORDINAL_INVALID &&
-      loom_low_spill_materialization_has_required_storage(builder, index)) {
-    return false;
+  if (index != LOOM_VALUE_ORDINAL_INVALID) {
+    const loom_low_allocation_assignment_t* slice_assignment =
+        &builder->table
+             ->assignments[builder->spill_plans[index].assignment_index];
+    const loom_liveness_block_info_t* block =
+        &builder->table->liveness
+             .blocks[loom_block_region_index(slice_op->parent_block)];
+    const bool escapes_block =
+        slice_assignment->start_point < block->start_point ||
+        slice_assignment->end_point > block->end_point;
+    if (loom_low_spill_materialization_has_required_storage(builder, index) ||
+        (escapes_block && !loom_low_spill_has_abi_slot(loom_module_value(
+                              builder->table->module, assignment->value_id)))) {
+      return false;
+    }
   }
   *out_slice_op = slice_op;
   *out_scope_index =
@@ -596,23 +618,33 @@ static void loom_low_spill_materialization_append_reloads(
     }
 
     if (group_index != UINT32_MAX) {
-      loom_low_spill_materialization_append_action(
-          builder,
-          (loom_low_spill_materialization_action_t){
-              .kind = LOOM_LOW_SPILL_MATERIALIZATION_ACTION_NARROW_SLICE_RELOAD,
-              .spill_plan_index = spill_plan_index,
-              .value.narrow_slice_reload =
-                  {
-                      .slice_op = slice_op,
-                      .unit_offset = (uint32_t)loom_low_slice_offset(slice_op),
-                  },
-          });
-      // A narrow reload replaces the original slice and all its uses.
-      // Any independent spill plan for the retired SSA result is stale.
-      loom_module_value_ordinal_scratch_clear(builder->table->module,
-                                              loom_low_slice_result(slice_op));
-      ++record->reload_count;
-      record->reload_bytes += reload_byte_size;
+      // If the slice also spilled, one shared reload would recreate the
+      // rejected register lifetime (for example across a clobbering call).
+      // Serve its users directly from the original slot.
+      const loom_value_id_t slice = loom_low_slice_result(slice_op);
+      const loom_use_t* targets = &use;
+      uint32_t count = 1;
+      if (loom_value_u32_scratch_load(builder->value_index, slice) !=
+          LOOM_VALUE_ORDINAL_INVALID) {
+        const loom_value_t* result =
+            loom_module_value(builder->table->module, slice);
+        targets = loom_value_uses(result);
+        count = result->use_count;
+        loom_module_value_ordinal_scratch_clear(builder->table->module, slice);
+      }
+      for (uint32_t j = 0; j < count; ++j) {
+        loom_low_spill_materialization_append_action(
+            builder,
+            (loom_low_spill_materialization_action_t){
+                .kind =
+                    LOOM_LOW_SPILL_MATERIALIZATION_ACTION_NARROW_SLICE_RELOAD,
+                .spill_plan_index = spill_plan_index,
+                .value.narrow_slice_reload = {.slice_op = slice_op,
+                                              .target = targets[j]},
+            });
+      }
+      record->reload_count += count;
+      record->reload_bytes += (uint64_t)count * reload_byte_size;
       continue;
     }
 
@@ -866,7 +898,8 @@ static iree_status_t loom_low_spill_materialization_project_instructions(
         break;
       case LOOM_LOW_SPILL_MATERIALIZATION_ACTION_NARROW_SLICE_RELOAD:
         operation_index = loom_low_spill_materialization_operation_index(
-            builder, action->value.narrow_slice_reload.slice_op);
+            builder,
+            loom_use_user_op(action->value.narrow_slice_reload.target));
         break;
       case LOOM_LOW_SPILL_MATERIALIZATION_ACTION_SHARED_SLICE_RELOAD: {
         const uint32_t target_start =
@@ -1045,27 +1078,20 @@ loom_low_spill_materialization_storage_interval(
   };
   const loom_value_t* value =
       loom_module_value(table->module, assignment->value_id);
-  if (loom_value_is_block_arg(value)) {
-    const uint16_t block_index =
-        loom_block_region_index(loom_value_def_block(value));
-    if (block_index == 0) {
-      // Unique entry cells permit stores to join the incoming ABI transport.
-      interval.first_block = 0;
-      interval.last_block = UINT16_MAX;
-    } else {
-      const loom_cfg_block_index_span_t predecessors =
-          loom_cfg_graph_predecessors(&table->cfg_graph, block_index);
-      for (iree_host_size_t i = 0; i < predecessors.count; ++i) {
-        interval.first_block =
-            iree_min(interval.first_block, predecessors.values[i]);
-        interval.last_block =
-            iree_max(interval.last_block, predecessors.values[i]);
-      }
-    }
-  } else if (loom_low_func_call_isa(loom_value_def_op(value))) {
-    // Result stores can likewise join their call's outgoing ABI transport.
+  if (loom_low_spill_has_abi_slot(value)) {
     interval.first_block = 0;
     interval.last_block = UINT16_MAX;
+  } else if (loom_value_is_block_arg(value)) {
+    const uint16_t block_index =
+        loom_block_region_index(loom_value_def_block(value));
+    const loom_cfg_block_index_span_t predecessors =
+        loom_cfg_graph_predecessors(&table->cfg_graph, block_index);
+    for (iree_host_size_t i = 0; i < predecessors.count; ++i) {
+      interval.first_block =
+          iree_min(interval.first_block, predecessors.values[i]);
+      interval.last_block =
+          iree_max(interval.last_block, predecessors.values[i]);
+    }
   }
   return interval;
 }

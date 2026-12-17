@@ -105,16 +105,10 @@ TEST(SetupMembershipTest, StructuralSetupRetainsPrivateInputsOrItsOwnRepair) {
 }
 
 TEST(SetupMembershipTest, SingletonRequiredStorageNeedsExclusionOrdering) {
-  const loom_low_reg_class_t reg_class = {
-      .alloc_unit_bits = 32,
-      .allocatable_count = 8,
-  };
-  const loom_low_descriptor_set_t descriptors = {
-      .reg_classes = &reg_class,
-      .reg_class_count = 1,
-  };
   const loom_low_schedule_options_t options = {};
   const struct {
+    // Physical candidates declared by the register class.
+    uint16_t candidates;
     // Available physical units in the completion domain, or zero if unbounded.
     uint32_t capacity;
     // Physical units owned by the result.
@@ -126,15 +120,25 @@ TEST(SetupMembershipTest, SingletonRequiredStorageNeedsExclusionOrdering) {
     // Whether the singleton storage requires exclusion ordering.
     bool ordered;
   } cases[] = {
-      {1, 1, true, true, true},   {1, 1, false, true, false},
-      {1, 1, true, false, false}, {2, 1, true, true, false},
-      {2, 2, true, true, false},  {0, 1, true, true, false},
+      {8, 1, 1, true, true, true},   {8, 1, 1, false, true, false},
+      {8, 1, 1, true, false, false}, {8, 2, 1, true, true, false},
+      {8, 2, 2, true, true, false},  {8, 0, 1, true, true, false},
+      {1, 0, 1, true, true, true},   {1, 0, 1, false, true, false},
   };
   for (const auto& test_case : cases) {
     SCOPED_TRACE(::testing::Message()
+                 << "candidates=" << test_case.candidates << " "
                  << "capacity=" << test_case.capacity << " units="
                  << test_case.result_units << " required=" << test_case.required
                  << " storage setup=" << test_case.storage_setup);
+    const loom_low_reg_class_t reg_class = {
+        .alloc_unit_bits = 32,
+        .allocatable_count = test_case.candidates,
+    };
+    const loom_low_descriptor_set_t descriptors = {
+        .reg_classes = &reg_class,
+        .reg_class_count = 1,
+    };
     loom_low_schedule_completion_domain_t completion = {
         .capacity = test_case.capacity,
         .reg_class_id = 0,
@@ -154,7 +158,8 @@ TEST(SetupMembershipTest, SingletonRequiredStorageNeedsExclusionOrdering) {
         .pressure_limits =
             {
                 .constrained_completion_domains = &completion,
-                .constrained_completion_domain_ids_by_reg_class = &domain_id,
+                .constrained_completion_domain_ids_by_reg_class =
+                    test_case.capacity == 0 ? nullptr : &domain_id,
                 .constrained_completion_domain_count =
                     test_case.capacity == 0 ? uint16_t{0} : uint16_t{1},
             },
@@ -557,6 +562,34 @@ TEST_F(SetupOrderTest, APrivateReloadIsConsumedInsideItsCallScope) {
     Append(6, 7);  // Register required without private placement.
     // The reader of 9 is in the next block and contributes no local SSA edge.
     ExpectAddedOrder({{1, 4}, {4, 5}, {7, 8}, {8, 9}});
+  }
+}
+
+TEST_F(SetupOrderTest, RepairKeepsSpilledDefinitionAndStoreBetweenCalls) {
+  for (bool repair : {false, true}) {
+    SCOPED_TRACE(repair);
+    Initialize({4}, /*has_setup_chains=*/false);
+    loom_value_id_t value_ids[] = {17};
+    const loom_local_value_domain_t domain = {
+        .value_ids = value_ids,
+        .value_count = IREE_ARRAYSIZE(value_ids),
+    };
+    state_.value_domain = &domain;
+    nodes_[1].result_count = 1;
+    nodes_[1].value_ordinals.inline_value_ordinals[0] = 0;
+    uint32_t calls[] = {0, 3};
+    state_.call_node_indices = calls;
+    state_.call_node_count = IREE_ARRAYSIZE(calls);
+    uint64_t registers = 0;
+    options_.required_register_values = {64, &registers};
+    iree_bitmap_set(options_.required_register_values, value_ids[0]);
+    Append(1, 2);
+    if (repair) {
+      options_.flags = LOOM_LOW_SCHEDULE_FLAG_REPAIR_PRIVATE_SETUP;
+      ExpectAddedOrder({{0, 1}, {2, 3}});
+    } else {
+      ExpectAddedOrder({});
+    }
   }
 }
 

@@ -176,6 +176,12 @@ iree_status_t loom_math_evaluation_initialize(
     const loom_vector_fragment_fact_t* matrix,
     loom_math_evaluation_t* out_evaluation);
 
+// Calls a private arithmetic definition in the evaluation's lane domain.
+iree_status_t loom_math_evaluation_call(
+    loom_math_evaluation_t* evaluation, loom_symbol_ref_t callee,
+    const loom_value_id_t* operands, uint16_t operand_count,
+    loom_math_evaluation_value_t* out_value);
+
 // Restores |value| to the authored source result type and shape.
 iree_status_t loom_math_evaluation_export(
     loom_math_evaluation_t* evaluation,
