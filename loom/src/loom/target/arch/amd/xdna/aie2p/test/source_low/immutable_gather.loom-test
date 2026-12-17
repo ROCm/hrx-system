@@ -1,129 +1,42 @@
-// All native widths reinterpret one inline payload and reuse its derived pair.
-// RUN: emit source-low target=amd.xdna.aie2p:core output=module
+// Eight lanes receive two independent W halves of unmodified payloads.
+// RUN: emit source-low target=amd.xdna.aie2p:core output=low
 
-func.def @immutable_widths(%packed_bf16: vector<32xi8>, %packed_f32: vector<16xi8>, %packed_f64: vector<8xi8>) -> (vector<32xbf16>, vector<16xf32>, vector<8xf64>) {
-  %table = buffer.constant align(8) bytes("00000100020003000400050006000700080009000a000b000c000d000e000f0010001100120013001400150016001700180019001a001b001c001d001e001f00") : buffer
-  %origin = index.constant 0 : offset
-  %view_bf16 = buffer.view %table[%origin] : buffer -> view<32xbf16>
-  %view_f32 = buffer.view %table[%origin] : buffer -> view<16xf32>
-  %view_f64 = buffer.view %table[%origin] : buffer -> view<8xf64>
-  %mask_bf16 = vector.splati 31 : vector<32xi8>
-  %mask_f32 = vector.splati 15 : vector<16xi8>
-  %mask_f64 = vector.splati 7 : vector<8xi8>
-  %bounded_bf16 = vector.andi %packed_bf16, %mask_bf16 : vector<32xi8>
-  %bounded_f32 = vector.andi %packed_f32, %mask_f32 : vector<16xi8>
-  %bounded_f64 = vector.andi %packed_f64, %mask_f64 : vector<8xi8>
-  %indices_bf16 = vector.extui %bounded_bf16 : vector<32xi8> to vector<32xi32>
-  %indices_f32 = vector.extui %bounded_f32 : vector<16xi8> to vector<16xi32>
-  %indices_f64 = vector.extui %bounded_f64 : vector<8xi8> to vector<8xi32>
-  %result_bf16 = vector.gather %view_bf16[0][%indices_bf16] : view<32xbf16>, vector<32xi32> -> vector<32xbf16>
-  %result_f32 = vector.gather %view_f32[0][%indices_f32] : view<16xf32>, vector<16xi32> -> vector<16xf32>
-  %result_f64 = vector.gather %view_f64[0][%indices_f64] : view<8xf64>, vector<8xi32> -> vector<8xf64>
-  func.return %result_bf16, %result_f32, %result_f64 : vector<32xbf16>, vector<16xf32>, vector<8xf64>
+global.rodata.def @pairs = align(8) bytes("000102030405060708090a0b0c0d0e0f")
+
+func.def @lookup_pairs(%words: vector<8xi32>) -> (vector<8xi64>) {
+  %table = global.load @pairs : buffer
+  %z = index.constant 0 : offset
+  %view = buffer.view %table[%z] : buffer -> view<2xi64>
+  %mask = vector.splati 1 : vector<8xi32>
+  %indices = vector.andi %words, %mask : vector<8xi32>
+  %result = vector.gather %view[0][%indices] : view<2xi64>, vector<8xi32> -> vector<8xi64>
+  func.return %result : vector<8xi64>
 }
 
 // ----
-low.func.def target<amd.xdna.aie2p.core>(@__loom_target_context_0_0) abi(object_function) @immutable_widths(%packed_bf16: reg<aie2p.vec256 x2>, %packed_f32: reg<aie2p.vec256 x2>, %packed_f64: reg<aie2p.vec256 x2>) -> (reg<aie2p.vec256 x2>, reg<aie2p.vec256 x2>, reg<aie2p.vec256 x2>) asm {
-  %6 = mov.short 31
-  %mask_bf16 = vbcst.8 %6
-  %8 = mov.short 15
-  %mask_f32 = vbcst.8 %8
-  %10 = mov.short 7
-  %mask_f64 = vbcst.8 %10
-  %bounded_bf16 = vband %packed_bf16, %mask_bf16
-  %bounded_f32 = vband %packed_f32, %mask_f32
-  %bounded_f64 = vband %packed_f64, %mask_f64
-  %15 = slice %bounded_bf16[0] : reg<aie2p.vec256 x2> -> reg<aie2p.vec256>
-  %16 = mov.shift 0
-  set.saturation 0
-  set.ups-mode 0
-  %17 = vups.4x.w-to-c.unsigned %15, %16
-  %18 = slice %17[0] : reg<aie2p.mbms x2> -> reg<aie2p.mbms>
-  %19 = vmov.accumulator512.to.vector512 %18
-  %20 = slice %17[1] : reg<aie2p.mbms x2> -> reg<aie2p.mbms>
-  %21 = vmov.accumulator512.to.vector512 %20
-  %22 = slice %bounded_f32[0] : reg<aie2p.vec256 x2> -> reg<aie2p.vec256>
-  %23 = vups.4x.w-to-c.unsigned %22, %16
-  %24 = slice %23[0] : reg<aie2p.mbms x2> -> reg<aie2p.mbms>
-  %indices_f32 = vmov.accumulator512.to.vector512 %24
-  %26 = slice %bounded_f64[0] : reg<aie2p.vec256 x2> -> reg<aie2p.vec256>
-  %27 = vups.4x.w-to-c.unsigned %26, %16
-  %28 = slice %27[0] : reg<aie2p.mbms x2> -> reg<aie2p.mbms>
-  %indices_f64 = vmov.accumulator512.to.vector512 %28
-  %30 = mov.local-address @__low_rodata_d3e6b51f$aie2p$lookup$ab
-  %31 = mov.local-address @__low_rodata_d3e6b51f$aie2p$lookup$cd
-  %32 = mov.address-to-scalar %30
-  %33 = mov.address-to-scalar %31
-  %34 = vbcst.32 %32
-  %35 = vbcst.32 %33
-  %36 = mov.i32 52428
-  %37 = copy %36 : reg<aie2p.er> -> reg<aie2p.ers16>
-  %38 = vsel.32 %34, %35, %37
-  %39 = mova.i32 24
-  %40 = vadd.32 %19, %19
-  %41 = vadd.32 %40, %40
-  %42 = vadd.32 %38, %41
-  %43 = slice %42[0] : reg<aie2p.vec256 x2> -> reg<aie2p.vec256>
-  %44 = vldb.4x16.lo %43
-  %45 = vldb.4x16.hi %43
-  %46 = concat(%44, %45) : (reg<aie2p.vec256>, reg<aie2p.vec256>) -> reg<aie2p.vec256 x2>
-  %47 = slice %42[1] : reg<aie2p.vec256 x2> -> reg<aie2p.vec256>
-  %48 = vldb.4x16.lo %47
-  %49 = vldb.4x16.hi %47
-  %50 = concat(%48, %49) : (reg<aie2p.vec256>, reg<aie2p.vec256>) -> reg<aie2p.vec256 x2>
-  %51 = vshuffle %46, %50, %39
-  %52 = vadd.32 %21, %21
-  %53 = vadd.32 %52, %52
-  %54 = vadd.32 %38, %53
-  %55 = slice %54[0] : reg<aie2p.vec256 x2> -> reg<aie2p.vec256>
-  %56 = vldb.4x16.lo %55
-  %57 = vldb.4x16.hi %55
-  %58 = concat(%56, %57) : (reg<aie2p.vec256>, reg<aie2p.vec256>) -> reg<aie2p.vec256 x2>
-  %59 = slice %54[1] : reg<aie2p.vec256 x2> -> reg<aie2p.vec256>
-  %60 = vldb.4x16.lo %59
-  %61 = vldb.4x16.hi %59
-  %62 = concat(%60, %61) : (reg<aie2p.vec256>, reg<aie2p.vec256>) -> reg<aie2p.vec256 x2>
-  %63 = vshuffle %58, %62, %39
-  %64 = slice %51[0] : reg<aie2p.vec256 x2> -> reg<aie2p.vec256>
-  %65 = slice %63[0] : reg<aie2p.vec256 x2> -> reg<aie2p.vec256>
-  %result_bf16 = concat(%64, %65) : (reg<aie2p.vec256>, reg<aie2p.vec256>) -> reg<aie2p.vec256 x2>
-  %67 = copy %36 : reg<aie2p.er> -> reg<aie2p.ers16>
-  %68 = vsel.32 %34, %35, %67
-  %69 = mova.i32 4
-  %70 = vadd.32 %indices_f32, %indices_f32
-  %71 = vadd.32 %70, %70
-  %72 = vadd.32 %71, %71
-  %73 = vadd.32 %68, %72
-  %74 = slice %73[0] : reg<aie2p.vec256 x2> -> reg<aie2p.vec256>
-  %75 = vldb.4x32.lo %74
-  %76 = vldb.4x32.hi %74
-  %77 = concat(%75, %76) : (reg<aie2p.vec256>, reg<aie2p.vec256>) -> reg<aie2p.vec256 x2>
-  %78 = slice %73[1] : reg<aie2p.vec256 x2> -> reg<aie2p.vec256>
-  %79 = vldb.4x32.lo %78
-  %80 = vldb.4x32.hi %78
-  %81 = concat(%79, %80) : (reg<aie2p.vec256>, reg<aie2p.vec256>) -> reg<aie2p.vec256 x2>
-  %result_f32 = vshuffle %77, %81, %69
-  %83 = copy %36 : reg<aie2p.er> -> reg<aie2p.ers16>
-  %84 = vsel.32 %34, %35, %83
-  %85 = vadd.32 %indices_f64, %indices_f64
-  %86 = vadd.32 %85, %85
-  %87 = vadd.32 %86, %86
-  %88 = vadd.32 %87, %87
-  %89 = vadd.32 %84, %88
-  %90 = slice %89[0] : reg<aie2p.vec256 x2> -> reg<aie2p.vec256>
-  %91 = vldb.4x64.lo %90
-  %92 = vldb.4x64.hi %90
-  %result_f64 = concat(%91, %92) : (reg<aie2p.vec256>, reg<aie2p.vec256>) -> reg<aie2p.vec256 x2>
-  return %result_bf16, %result_f32, %result_f64
+low.func.def target<amd.xdna.aie2p.core> abi(object_function) @lookup_pairs(%words: reg<aie2p.vec256 x2>) -> (reg<aie2p.vec256 x2>) asm {
+  %11 = mov.short 1
+  %mask = vbcst.32 %11
+  %indices = vband %words, %mask
+  %14 = mov.local-address @pairs$aie2p$lookup$ab
+  %15 = mov.address-to-scalar %14
+  %16 = vbcst.32 %15
+  %17 = mov.local-address @pairs$aie2p$lookup$cd
+  %18 = mov.address-to-scalar %17
+  %19 = vbcst.32 %18
+  %20 = mova.i32 14
+  %21 = vshuffle %16, %19, %20
+  %22 = vadd.32 %indices, %indices
+  %23 = vadd.32 %22, %22
+  %24 = vadd.32 %23, %23
+  %25 = vadd.32 %24, %24
+  %26 = vadd.32 %21, %25
+  %27 = slice %26[0] : reg<aie2p.vec256 x2> -> reg<aie2p.vec256>
+  %28 = vldb.4x64.lo %27
+  %29 = vldb.4x64.hi %27
+  %result = concat(%28, %29) : (reg<aie2p.vec256>, reg<aie2p.vec256>) -> reg<aie2p.vec256 x2>
+  return %result
 }
-
-global.rodata.def @__low_rodata_d3e6b51f = align(8) bytes("00000100020003000400050006000700080009000a000b000c000d000e000f0010001100120013001400150016001700180019001a001b001c001d001e001f00")
-
-global.rodata.def @__low_rodata_d3e6b51f$aie2p$lookup$ab = align(64) conflicts([@__low_rodata_d3e6b51f$aie2p$lookup$cd]) bytes("00000100020003000400050006000700080009000a000b000c000d000e000f0000000100020003000400050006000700080009000a000b000c000d000e000f0010001100120013001400150016001700180019001a001b001c001d001e001f0010001100120013001400150016001700180019001a001b001c001d001e001f00")
-
-global.rodata.def @__low_rodata_d3e6b51f$aie2p$lookup$cd = align(64) conflicts([@__low_rodata_d3e6b51f$aie2p$lookup$ab]) bytes("00000100020003000400050006000700080009000a000b000c000d000e000f0000000100020003000400050006000700080009000a000b000c000d000e000f0010001100120013001400150016001700180019001a001b001c001d001e001f0010001100120013001400150016001700180019001a001b001c001d001e001f00")
-
-aie2p.target<core> @__loom_target_context_0_0
 
 // ====
 
@@ -186,20 +99,20 @@ func.def target(@target) @index_typed_offsets() -> (vector<8xi64>) {
   func.return %result_index : vector<8xi64>
 }
 
-func.def target(@target) @nonnative_lane_count() -> (vector<8xbf16>) {
+func.def target(@target) @nonnative_lane_count() -> (vector<7xbf16>) {
   %table = global.load @table : buffer
   %origin = index.constant 0 : offset
   %view = buffer.view %table[%origin] : buffer -> view<32xbf16>
-  %indices = vector.splati 0 : vector<8xi32>
-  %result_bf16 = vector.gather %view[0][%indices] : view<32xbf16>, vector<8xi32> -> vector<8xbf16>
-  func.return %result_bf16 : vector<8xbf16>
+  %indices = vector.splati 0 : vector<7xi32>
+  %result_bf16 = vector.gather %view[0][%indices] : view<32xbf16>, vector<7xi32> -> vector<7xbf16>
+  func.return %result_bf16 : vector<7xbf16>
 }
 
 // ----
 CHECK-NOT: vector.gather
 CHECK: %result_i8 = vector.from_elements * : vector<8xi8>
 CHECK: %result_index = vector.from_elements * : vector<8xi64>
-CHECK: %result_bf16 = vector.from_elements * : vector<8xbf16>
+CHECK: %result_bf16 = vector.from_elements * : vector<7xbf16>
 
 // ====
 
@@ -225,7 +138,7 @@ CHECK: %result = vector.from_elements * : vector<16xi32>
 
 // ====
 
-// A partial 32-byte block cannot use the duplicated native table layout.
+// Padding the last stripe makes its final element addressable.
 // RUN: with-checks pass target-legalize{mode=eager},dce,canonicalize
 
 global.rodata.def @table = align(4) bytes("000000000100000002000000030000000400000005000000060000000700000008000000")
@@ -236,7 +149,7 @@ func.def target(@target) @partial_block(%packed: vector<16xi8>) -> (vector<16xi3
   %table = global.load @table : buffer
   %origin = index.constant 0 : offset
   %view = buffer.view %table[%origin] : buffer -> view<9xi32>
-  %mask = vector.splati 7 : vector<16xi8>
+  %mask = vector.splati 8 : vector<16xi8>
   %bounded = vector.andi %packed, %mask : vector<16xi8>
   %indices = vector.extui %bounded : vector<16xi8> to vector<16xi32>
   %result = vector.gather %view[0][%indices] : view<9xi32>, vector<16xi32> -> vector<16xi32>
@@ -244,9 +157,7 @@ func.def target(@target) @partial_block(%packed: vector<16xi8>) -> (vector<16xi3
 }
 
 // ----
-CHECK-NOT: vector.gather
-CHECK: * = view.load %view[*] : view<9xi32> -> i32
-CHECK: %result = vector.from_elements * : vector<16xi32>
+CHECK: %result = vector.gather * : view<9xi32>, vector<16xi32> -> vector<16xi32>
 
 // ====
 

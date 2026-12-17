@@ -19,3 +19,67 @@ func.def public @load_less(%input: buffer, %input_byte_offset: index, %index: i6
   %14 = vector.load.mask<type_disjoint> %source[%11], %9, %passthrough : view<64xf32>, vector<4xi1>, vector<4xf32>
   func.return %14 : vector<4xf32>
 }
+
+// ====
+// Each offset adjusts the last coordinate. The same mask controls both
+// observations, while inactive gather lanes keep the supplied value.
+#include <loomcxx/vector.h>
+using Values = float __attribute__((ext_vector_type(4)));
+using Offsets = int __attribute__((ext_vector_type(4)));
+using Mask = unsigned char __attribute__((ext_vector_type(4)));
+
+Values copy_selected(const float* input, float* output, Offsets offsets,
+                     Mask mask, Values passthrough) {
+  auto source = loom::buffer::view<2, 64>(
+      input, {}, loom::encoding::layout::dense<2>());
+  auto destination = loom::buffer::view<128>(
+      output, {}, loom::encoding::layout::dense<1>());
+  auto values = loom::vector::gather_mask<Values>(source, {1, 16}, offsets,
+                                                  mask, passthrough);
+  loom::vector::scatter_mask<loom::memory_access::may_alias>(
+      values, destination, {80}, offsets, mask);
+  return values;
+}
+
+// ----
+func.def public @copy_selected(%input: buffer, %input_byte_offset: index, %output: buffer, %output_byte_offset: index, %offsets: vector<4xi32>, %mask: vector<4xi8>, %passthrough: vector<4xf32>) -> (vector<4xf32>) {
+  %source = buffer.view %input[%input_byte_offset] : buffer -> view<2x64xf32>
+  %destination = buffer.view %output[%output_byte_offset] : buffer -> view<128xf32>
+  %28 = index.constant 1 : index
+  %27 = index.constant 16 : index
+  %18 = vector.splati 0 : vector<4xi8>
+  %19 = vector.cmpi ne, %mask, %18 : vector<4xi8> -> vector<4xi1>
+  %values = vector.gather.mask<type_disjoint> %source[%28, %27][%offsets], %19, %passthrough : view<2x64xf32>, vector<4xi32>, vector<4xi1>, vector<4xf32>
+  %26 = index.constant 80 : index
+  vector.scatter.mask %values, %destination[%26][%offsets], %19 : vector<4xf32>, view<128xf32>, vector<4xi32>, vector<4xi1>
+  func.return %values : vector<4xf32>
+}
+
+// ====
+// A dependent gather takes its result shape directly from the offset vector.
+#include <loomcxx/vector.h>
+namespace loomt = loom::type;
+using Shape = loomt::shape<loomt::dynamic, 4>;
+using Offsets = loomt::vector<Shape, short>;
+using Values = loomt::vector<Shape, float>;
+
+Values copy_at(const float* input, float* output, Offsets offsets) {
+  auto source = loom::buffer::view<128>(
+      input, {}, loom::encoding::layout::dense<1>());
+  auto destination = loom::buffer::view<128>(
+      output, {}, loom::encoding::layout::dense<1>());
+  auto values = loom::vector::gather<Values>(source, {32}, offsets);
+  loom::vector::scatter(values, destination, {64}, offsets);
+  return values;
+}
+
+// ----
+func.def public @copy_at(%input: buffer, %input_byte_offset: index, %output: buffer, %output_byte_offset: index, %offsets_dim0: index, %offsets: vector<[%offsets_dim0]x4xi16>) -> (%6: index, vector<[%6]x4xf32>) {
+  %source = buffer.view %input[%input_byte_offset] : buffer -> view<128xf32>
+  %destination = buffer.view %output[%output_byte_offset] : buffer -> view<128xf32>
+  %20 = index.constant 32 : index
+  %values = vector.gather<type_disjoint> %source[%20][%offsets] : view<128xf32>, vector<[%offsets_dim0]x4xi16> -> vector<[%offsets_dim0]x4xf32>
+  %19 = index.constant 64 : index
+  vector.scatter<type_disjoint> %values, %destination[%19][%offsets] : vector<[%offsets_dim0]x4xf32>, view<128xf32>, vector<[%offsets_dim0]x4xi16>
+  func.return %offsets_dim0, %values : index, vector<[%offsets_dim0]x4xf32>
+}

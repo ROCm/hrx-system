@@ -42,7 +42,7 @@ _RESULT = ValueRef.result("result")
 
 
 def packed_word_rules(
-    multiply, project, *, minimum_wrapping_lanes: int, extend=None
+    multiply, project, *, minimum_wrapping_lanes: int, project_low: bool = False
 ) -> Iterator[DescriptorRule]:
     """Select packed word products and projections of doubleword lanes."""
     # The low word is independent of how the two inputs are signed. For
@@ -97,23 +97,8 @@ def packed_word_rules(
             )
 
         guards = (Guard.value_type("input", pair), Guard.value_type("result", word))
-        # Targets with general width conversions already own the low-word
-        # projection and the inverse sign/zero extensions.
-        if extend:
-            for op, signed in (
-                (vector.vector_extui, False),
-                (vector.vector_extsi, True),
-            ):
-                emits = extend(signed, wide)
-                yield DescriptorRule(
-                    source_op=op,
-                    descriptor=emits[-1].descriptor,
-                    guards=(
-                        Guard.value_type("input", word),
-                        Guard.value_type("result", pair),
-                    ),
-                    emit=emits,
-                )
+        # Targets with general truncation rules already own this projection.
+        if project_low:
             emits = project(ValueRef.operand("input"), wide, False)
             yield DescriptorRule(
                 source_op=vector.vector_trunci,

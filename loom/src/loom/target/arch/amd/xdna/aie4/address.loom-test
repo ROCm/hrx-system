@@ -668,3 +668,50 @@ low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @combine_wor
   store.r.32.dj %34, %aligned, %37
   return
 }
+
+// ====
+
+aie4.target<core> @core
+
+// A byte addresses a pair of words. The high half of the widened
+// indices carries the replicated table stride into four window reads.
+global.rodata.def @pairs = align(8) bytes("000102030405060708090a0b0c0d0e0f")
+
+func.def target(@core) @pairs_from_bytes(%packed: vector<32xi8>) -> (vector<16xi64>) {
+  %table = global.load @pairs : buffer
+  %z = index.constant 0 : offset
+  %view = buffer.view %table[%z] : buffer -> view<2xi64>
+  %mask = vector.splati 1 : vector<32xi8>
+  %codes = vector.andi %packed, %mask : vector<32xi8>
+  %words = vector.extui %codes : vector<32xi8> to vector<32xi32>
+  %upper = vector.slice %words[16] : vector<32xi32> -> vector<16xi32>
+  %result = vector.gather %view[0][%upper] : view<2xi64>, vector<16xi32> -> vector<16xi64>
+  func.return %result : vector<16xi64>
+}
+
+// ----
+low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @pairs_from_bytes(%packed: reg<aie4.x>) -> (reg<aie4.x x2>) asm {
+  %13 = mov.r.long 1
+  %mask = vbroadcast.8.x %13
+  %codes = vband.x %packed, %mask
+  %16 = mov.s 4
+  %17 = mov.ups 0
+  %18 = mov.sat 0
+  %19 = vups.4x.unsigned %codes, %16, %17, %18
+  %20 = mov.local-address @pairs$aie4$lookup$ab
+  %21 = mov.r.p %20
+  %22 = vbroadcast.32.x %21
+  %23 = mov.local-address @pairs$aie4$lookup$cd
+  %24 = mov.r.p %23
+  %25 = vbroadcast.32.x %24
+  %26 = mov.rv8 50
+  %27 = vshuffle.x %22, %25, %26
+  %28 = slice %19[1] : reg<aie4.x x2> -> reg<aie4.x>
+  %29 = vadd.32.x %27, %28
+  %30 = vldb.4x64.lo %29
+  %31 = vldb.4x64.hi %29, %30
+  %32 = vldb.4x64.lo.wh %29
+  %33 = vldb.4x64.hi.wh %29, %32
+  %result = concat(%31, %33) : (reg<aie4.x>, reg<aie4.x>) -> reg<aie4.x x2>
+  return %result
+}

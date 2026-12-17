@@ -162,7 +162,8 @@ check.scenario @rodata_extent_values {
 // One immutable table is observed as packed BF16 pairs, individual halfwords,
 // and raw 64-bit values. Runtime masks define each lookup domain.
 func.def @immutable_gather(%input: buffer, %output: buffer) {
-  %source, %destination = buffer.assume.alignment %input, %output {minimum_alignment = 64} : buffer, buffer
+  %src, %dst = buffer.assume.noalias %input, %output : buffer, buffer
+  %source, %destination = buffer.assume.alignment %src, %dst {minimum_alignment = 64} : buffer, buffer
   %table = buffer.constant align(32) bytes("803f004040408040a040c040e040004110412041304140415041604170418041884190419841a041a841b041b841c041c841d041d841e041e841f041f8410042") : buffer
   %origin = index.constant 0 : offset
   %table_i32 = buffer.view %table[%origin] : buffer -> view<16xi32>
@@ -401,9 +402,10 @@ func.def noinline @retained_rodata_word(%seed: i32) -> (i32) {
 }
 
 func.def @retained_rodata(%input: buffer, %output: buffer) {
+  %src, %dst = buffer.assume.noalias %input, %output : buffer, buffer
   %origin = index.constant 0 : offset
-  %source = buffer.view %input[%origin] : buffer -> view<64xi32>
-  %destination = buffer.view %output[%origin] : buffer -> view<192xi32>
+  %source = buffer.view %src[%origin] : buffer -> view<64xi32>
+  %destination = buffer.view %dst[%origin] : buffer -> view<192xi32>
   %table = global.load @retained_words : buffer
   %words = buffer.view %table[%origin] : buffer -> view<64xi32>
   %c0 = index.constant 0 : index
@@ -411,12 +413,19 @@ func.def @retained_rodata(%input: buffer, %output: buffer) {
   %c64 = index.constant 64 : index
   %c128 = index.constant 128 : index
   %mask = scalar.constant 63 : i32
-  %shift = scalar.constant 17 : i32
+  // The caller also reads the first and last bytes of a partial word.
+  %payload = buffer.constant bytes("11ff15") : buffer
+  %shifts = buffer.view %payload[%origin] : buffer -> view<3xi8>
+  %bit = scalar.constant 2 : i32
   scf.for %i = [%c0 to %c64 step %c1] {
     %seed = view.load %source[%i] : view<64xi32> -> i32
     %value = func.call readonly @retained_rodata_word(%seed) : (i32) -> (i32)
     view.store %value, %destination[%i] : i32, view<192xi32>
     %again = func.call readonly @retained_rodata_word(%seed) : (i32) -> (i32)
+    %selector = scalar.andi %seed, %bit : i32
+    %slot = index.cast %selector : i32 to index
+    %byte = view.load %shifts[%slot] : view<3xi8> -> i8
+    %shift = scalar.extui %byte : i8 to i32
     %shifted = scalar.addi %again, %shift : i32
     %bounded = scalar.andi %shifted, %mask : i32
     %position = index.cast %bounded : i32 to index
@@ -440,7 +449,8 @@ func.def @retained_rodata_oracle(%input: buffer, %output: buffer) {
   %c64 = index.constant 64 : index
   %c128 = index.constant 128 : index
   %mask = scalar.constant 63 : i32
-  %shift = scalar.constant 17 : i32
+  %base = scalar.constant 17 : i32
+  %c2 = scalar.constant 2 : i32
   %multiplier = scalar.constant 1103515245 : i32
   %bias = scalar.constant 12345 : i32
   scf.for %i = [%c0 to %c64 step %c1] {
@@ -449,6 +459,9 @@ func.def @retained_rodata_oracle(%input: buffer, %output: buffer) {
     %product = scalar.muli %bounded, %multiplier : i32
     %value = scalar.addi %product, %bias : i32
     view.store %value, %destination[%i] : i32, view<192xi32>
+    %selector = scalar.andi %seed, %c2 : i32
+    %delta = scalar.muli %selector, %c2 : i32
+    %shift = scalar.addi %base, %delta : i32
     %shifted = scalar.addi %value, %shift : i32
     %own_index = scalar.andi %shifted, %mask : i32
     %own_product = scalar.muli %own_index, %multiplier : i32
@@ -470,6 +483,81 @@ check.scenario @retained_rodata_values {
     check.compare<@retained_rodata, @retained_rodata_oracle>(%input, %output) : (tensor<64xi32>, tensor<192xi32>) -> () {
       check.expect.bitwise actual(%input) expected(%input) : tensor<64xi32>
       check.expect.bitwise actual(%storage) expected(%storage) : tensor<224xi32>
+    }
+  }
+  check.return
+}
+
+// A byte indexes either one word or an adjacent pair. Both views end
+// partway through a line. The scalar reference reads only whole words.
+global.rodata.def @components = align(8) bytes("0000003f000090bf00002040000048c0000090400000a4c00000d0400000e4c000000841000012c100002841000032c100004841000052c100006841000072c100008441000089c100009441000099c10000a4410000a9c10000b4410000b9c10000c4410000c9c10000d4410000d9c1")
+
+func.def @lookup_components(%input: buffer, %output: buffer) {
+  %src, %dst = buffer.assume.noalias %input, %output : buffer, buffer
+  %z = index.constant 0 : offset
+  %source = buffer.view %src[%z] : buffer -> view<32xi8>
+  %dest = buffer.view %dst[%z] : buffer -> view<64xf32>
+  %table = global.load @components : buffer
+  %words = buffer.view %table[%z] : buffer -> view<28xf32>
+  %pairs = view.bitcast %words : view<28xf32> -> view<14xi64>
+  %codes = vector.load %source[0] : view<32xi8> -> vector<32xi8>
+  %pair_mask = vector.splati 13 : vector<32xi8>
+  %pair_codes = vector.andi %codes, %pair_mask : vector<32xi8>
+  %indices = vector.extui %pair_codes : vector<32xi8> to vector<32xi32>
+  %pair_indices = vector.slice %indices[16] : vector<32xi32> -> vector<16xi32>
+  %paired = vector.gather %pairs[0][%pair_indices] : view<14xi64>, vector<16xi32> -> vector<16xi64>
+  %unpacked = vector.bitcast %paired : vector<16xi64> to vector<32xf32>
+  vector.store %unpacked, %dest[0] : vector<32xf32>, view<64xf32>
+  %halfwords = vector.extui %codes : vector<32xi8> to vector<32xi16>
+  %word_mask = vector.splati 27 : vector<32xi16>
+  %word_codes = vector.andi %halfwords, %word_mask : vector<32xi16>
+  %word_indices = vector.extui %word_codes : vector<32xi16> to vector<32xi32>
+  %single = vector.gather %words[0][%word_indices] : view<28xf32>, vector<32xi32> -> vector<32xf32>
+  vector.store %single, %dest[32] : vector<32xf32>, view<64xf32>
+  func.return
+}
+
+func.def @lookup_components_oracle(%input: buffer, %output: buffer) {
+  %z = index.constant 0 : offset
+  %src = buffer.view %input[%z] : buffer -> view<32xi8>
+  %dst = buffer.view %output[%z] : buffer -> view<64xi32>
+  %table = global.load @components : buffer
+  %words = buffer.view %table[%z] : buffer -> view<28xi32>
+  %c0 = index.constant 0 : index
+  %c1 = index.constant 1 : index
+  %c2 = index.constant 2 : index
+  %c16 = index.constant 16 : index
+  %c32 = index.constant 32 : index
+  %pair_mask = scalar.constant 13 : i8
+  %word_mask = scalar.constant 27 : i8
+  scf.for %i = [%c0 to %c32 step %c1] {
+    %pair = index.div %i, %c2 : index
+    %component = index.rem %i, %c2 : index
+    %upper = index.add %c16, %pair : index
+    %pair_code = view.load %src[%upper] : view<32xi8> -> i8
+    %pair_bits = scalar.andi %pair_code, %pair_mask : i8
+    %pair_id = index.cast %pair_bits : i8 to index
+    %first = index.mul %pair_id, %c2 : index
+    %place = index.add %first, %component : index
+    %paired = view.load %words[%place] : view<28xi32> -> i32
+    view.store %paired, %dst[%i] : i32, view<64xi32>
+    %word_code = view.load %src[%i] : view<32xi8> -> i8
+    %word_bits = scalar.andi %word_code, %word_mask : i8
+    %word_id = index.cast %word_bits : i8 to index
+    %single = view.load %words[%word_id] : view<28xi32> -> i32
+    %j = index.add %i, %c32 : index
+    view.store %single, %dst[%j] : i32, view<64xi32>
+  }
+  func.return
+}
+
+check.scenario @lookup_component_values {
+  check.trial[4](%trial: index, %entropy: check.entropy) {
+    %seed = check.entropy.read %entropy[%trial] : check.entropy -> i64
+    %input = check.generate.random.uniform seed(%seed) range(-128 to 127) : tensor<32xi8>
+    %output = check.generate.fill value(-1) : tensor<64xi32>
+    check.compare<@lookup_components, @lookup_components_oracle>(%input, %output) : (tensor<32xi8>, tensor<64xi32>) -> () {
+      check.expect.bitwise actual(%output) expected(%output) : tensor<64xi32>
     }
   }
   check.return

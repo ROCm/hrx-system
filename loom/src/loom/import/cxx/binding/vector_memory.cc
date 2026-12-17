@@ -39,6 +39,23 @@ struct VectorContract {
   const VectorPartition* semantic = nullptr;
   // Unqualified scalar element source type.
   const cxx::Type* element = nullptr;
+
+  size_t rank() const { return native ? 1 : semantic->extents.size(); }
+  int64_t extent(size_t axis) const {
+    return native ? static_cast<int64_t>(native->elementCount())
+                  : semantic->extents[axis];
+  }
+  bool same_shape(const VectorContract& other) const {
+    if (rank() != other.rank()) {
+      return false;
+    }
+    for (size_t i = 0; i < rank(); ++i) {
+      if (extent(i) != other.extent(i)) {
+        return false;
+      }
+    }
+    return true;
+  }
 };
 
 VectorContract require_vector(cxx::TranslationUnit& unit,
@@ -89,14 +106,23 @@ loom_value_id_t view_component(Value value) {
 
 bool VectorMemoryIntrinsic::is_load() const {
   return operation_ == Operation::Load || operation_ == Operation::LoadMask ||
-         operation_ == Operation::LoadExpand;
+         operation_ == Operation::LoadExpand ||
+         operation_ == Operation::Gather || operation_ == Operation::GatherMask;
 }
 
 bool VectorMemoryIntrinsic::has_mask() const {
   return operation_ == Operation::LoadMask ||
          operation_ == Operation::StoreMask ||
          operation_ == Operation::LoadExpand ||
-         operation_ == Operation::StoreCompress;
+         operation_ == Operation::StoreCompress ||
+         operation_ == Operation::GatherMask ||
+         operation_ == Operation::ScatterMask;
+}
+
+bool VectorMemoryIntrinsic::has_offsets() const {
+  return operation_ == Operation::Gather || operation_ == Operation::Scatter ||
+         operation_ == Operation::GatherMask ||
+         operation_ == Operation::ScatterMask;
 }
 
 VectorMemoryIntrinsic VectorMemoryIntrinsic::resolve(
@@ -112,10 +138,12 @@ VectorMemoryIntrinsic VectorMemoryIntrinsic::resolve(
 
   const auto& parameters = signature->parameterTypes();
   VectorMemoryIntrinsic result(operation);
-  size_t view_index;
-  size_t origin_index;
-  size_t mask_index = 0;
-  size_t passthrough_index = 0;
+  const bool load = result.is_load();
+  const bool masked = result.has_mask();
+  const bool indexed = result.has_offsets();
+  const size_t view_index = load ? 0 : 1;
+  const size_t origin_index = view_index + 1;
+  const size_t mask_index = origin_index + (indexed ? 2 : 1);
   VectorContract vector;
   switch (operation) {
     case Operation::Load:
@@ -124,8 +152,6 @@ VectorMemoryIntrinsic VectorMemoryIntrinsic::resolve(
                            "vector.load requires a view, full-rank origin, and "
                            "optional result dimensions");
       }
-      view_index = 0;
-      origin_index = 1;
       vector = require_vector(unit, diagnostics, types, signature->returnType(),
                               owner);
       if (vector.native && parameters.size() != 2) {
@@ -153,36 +179,50 @@ VectorMemoryIntrinsic VectorMemoryIntrinsic::resolve(
             unit, owner,
             "vector.store requires a value, view, and full-rank origin");
       }
-      view_index = 1;
-      origin_index = 2;
       vector = require_vector(unit, diagnostics, types, parameters[0], owner);
+      break;
+    case Operation::Gather:
+    case Operation::Scatter:
+      if (parameters.size() != origin_index + 2 ||
+          (!load && !unit.typeTraits().is_void(signature->returnType()))) {
+        diagnostics.reject(
+            unit, owner,
+            load
+                ? "vector.gather requires a view, full-rank origin, and offsets"
+                : "vector.scatter requires a value, view, full-rank origin, "
+                  "and offsets");
+      }
+      vector =
+          require_vector(unit, diagnostics, types,
+                         load ? signature->returnType() : parameters[0], owner);
       break;
     case Operation::LoadMask:
     case Operation::LoadExpand:
-      if (parameters.size() != 4) {
-        diagnostics.reject(unit, owner,
-                           "masked vector load requires a view, full-rank "
-                           "origin, mask, and passthrough");
+    case Operation::GatherMask:
+      if (parameters.size() != mask_index + 2) {
+        diagnostics.reject(
+            unit, owner,
+            indexed ? "masked gather requires a view, full-rank origin, "
+                      "offsets, mask, and passthrough"
+                    : "masked vector load requires a view, full-rank origin, "
+                      "mask, and passthrough");
       }
-      view_index = 0;
-      origin_index = 1;
-      mask_index = 2;
-      passthrough_index = 3;
       vector.native = &require_native_vector(unit, diagnostics, types,
                                              signature->returnType(), owner);
       vector.element = vector.native->elementType();
       break;
     case Operation::StoreMask:
     case Operation::StoreCompress:
-      if (parameters.size() != 4 ||
+    case Operation::ScatterMask:
+      if (parameters.size() != mask_index + 1 ||
           !unit.typeTraits().is_void(signature->returnType())) {
-        diagnostics.reject(unit, owner,
-                           "masked vector store requires a value, view, "
-                           "full-rank origin, and mask");
+        diagnostics.reject(
+            unit, owner,
+            indexed ? "masked scatter requires a value, view, full-rank "
+                      "origin, offsets, and mask"
+                    : "masked vector store requires a value, view, full-rank "
+                      "origin, and mask");
       }
-      view_index = 1;
-      origin_index = 2;
-      mask_index = 3;
       vector.native = &require_native_vector(unit, diagnostics, types,
                                              parameters[0], owner);
       vector.element = vector.native->elementType();
@@ -191,11 +231,11 @@ VectorMemoryIntrinsic VectorMemoryIntrinsic::resolve(
 
   result.view_ =
       &require_view(unit, diagnostics, types, parameters[view_index], owner);
-  if (!result.is_load() &&
-      unit.typeTraits().is_const(result.view_->element_type)) {
+  if (!load && unit.typeTraits().is_const(result.view_->element_type)) {
     diagnostics.reject(
         unit, owner,
-        operation == Operation::Store
+        indexed ? "vector.scatter requires a mutable destination view"
+        : operation == Operation::Store
             ? "vector.store requires a mutable destination view"
             : "masked vector store requires a mutable destination view");
   }
@@ -205,11 +245,26 @@ VectorMemoryIntrinsic VectorMemoryIntrinsic::resolve(
   if (vector.native) {
     result.vector_type_ = types.get(vector.native, owner);
   }
-  if (result.has_mask()) {
-    if (result.view_->access_flags != 0) {
-      diagnostics.reject(
-          unit, owner, "masked vector memory does not support volatile views");
+  if ((indexed || masked) && result.view_->access_flags != 0) {
+    diagnostics.reject(
+        unit, owner,
+        indexed ? "indexed vector memory does not support volatile views"
+                : "masked vector memory does not support volatile views");
+  }
+  if (indexed) {
+    const auto offsets = require_vector(unit, diagnostics, types,
+                                        parameters[origin_index + 1], owner);
+    if (require_index_value(unit, diagnostics, types, offsets.element, owner,
+                            "vector memory offset")) {
+      diagnostics.reject(unit, owner,
+                         "vector memory offsets must have signed lanes");
     }
+    if (!offsets.same_shape(vector)) {
+      diagnostics.reject(unit, owner,
+                         "vector memory offsets must match the value shape");
+    }
+  }
+  if (masked) {
     const auto& mask = require_native_vector(unit, diagnostics, types,
                                              parameters[mask_index], owner);
     if (!unit.typeTraits().is_integral(mask.elementType()) ||
@@ -224,20 +279,20 @@ VectorMemoryIntrinsic VectorMemoryIntrinsic::resolve(
     result.mask_type_ = types.get(&mask, owner);
     result.predicate_type_ = loom_type_shaped_1d(
         LOOM_TYPE_VECTOR, LOOM_SCALAR_TYPE_I1, mask.elementCount(), 0);
-    if (result.is_load() && types.unqualified(parameters[passthrough_index]) !=
-                                types.unqualified(signature->returnType())) {
+    if (load && types.unqualified(parameters[mask_index + 1]) !=
+                    types.unqualified(signature->returnType())) {
       diagnostics.reject(
           unit, owner,
           "masked vector load passthrough must match its result type");
     }
   }
   const loom_memory_access_flags_t allowed_flags =
-      result.has_mask() ? LOOM_MEMORY_ACCESS_FLAG_TYPE_DISJOINT
-                        : LOOM_MEMORY_ACCESS_FLAG_VOLATILE |
-                              LOOM_MEMORY_ACCESS_FLAG_ROOT_IN_BOUNDS |
-                              LOOM_MEMORY_ACCESS_FLAG_TYPE_DISJOINT;
+      (masked || indexed) ? LOOM_MEMORY_ACCESS_FLAG_TYPE_DISJOINT
+                          : LOOM_MEMORY_ACCESS_FLAG_VOLATILE |
+                                LOOM_MEMORY_ACCESS_FLAG_ROOT_IN_BOUNDS |
+                                LOOM_MEMORY_ACCESS_FLAG_TYPE_DISJOINT;
   result.memory_flags_ = read_memory_access_flags(
-      unit, diagnostics, function, result.is_load() ? 1 : 0, allowed_flags,
+      unit, diagnostics, function, load ? 1 : 0, allowed_flags,
       types.memory_access_flags(result.view_->element_type), owner);
   result.origin_unsigned_mask_ = require_index_record(
       unit, diagnostics, types, parameters[origin_index],
@@ -277,6 +332,10 @@ std::optional<Value> VectorMemoryIntrinsic::call(
   if (semantic_vector_ && is_load()) {
     if (dimensions_index_) {
       dimensions = arguments[*dimensions_index_].components();
+    } else if (operation_ == Operation::Gather) {
+      // An indexed result carries the dynamic dimensions of its offsets.
+      dimensions = arguments[2].components().first(
+          semantic_vector_->component_count - 1);
     }
     vector_type = semantic_vector_->bind_type(dimensions, type_storage);
   }
@@ -291,21 +350,42 @@ std::optional<Value> VectorMemoryIntrinsic::call(
                                    indices.data(), origin.size(),
                                    kDynamicIndexSelectors.data(), origin.size(),
                                    0, 0, vector_type, location, &op));
-      if (!semantic_vector_) {
-        return Value(loom_op_results(op)[0]);
-      }
-      std::array<loom_value_id_t, LOOM_TYPE_MAX_RANK + 1> components;
-      std::copy(dimensions.begin(), dimensions.end(), components.begin());
-      components[dimensions.size()] = loom_op_results(op)[0];
-      return arena.capture(*semantic_vector_,
-                           std::span<const loom_value_id_t>(components)
-                               .first(dimensions.size() + 1));
+      break;
+    case Operation::Gather:
+      check(loom_vector_gather_build(
+          builder, 0, memory_flags_, view, indices.data(), origin.size(),
+          kDynamicIndexSelectors.data(), origin.size(),
+          arguments[2].components().back(), 0, 0, vector_type, location, &op));
+      break;
     case Operation::Store:
       check(loom_vector_store_build(builder, 0, memory_flags_, vector_value(0),
                                     view, indices.data(), origin.size(),
                                     kDynamicIndexSelectors.data(),
                                     origin.size(), 0, 0, location, &op));
       return std::nullopt;
+    case Operation::Scatter:
+      check(loom_vector_scatter_build(
+          builder, 0, memory_flags_, vector_value(0), view, indices.data(),
+          origin.size(), kDynamicIndexSelectors.data(), origin.size(),
+          arguments[3].components().back(), 0, 0, location, &op));
+      return std::nullopt;
+    case Operation::GatherMask: {
+      const auto mask = build_mask(arguments[3].ssa(), builder, location);
+      check(loom_vector_gather_mask_build(
+          builder, 0, memory_flags_, view, indices.data(), origin.size(),
+          kDynamicIndexSelectors.data(), origin.size(),
+          arguments[2].components().back(), mask, arguments[4].ssa(), 0, 0,
+          vector_type_, location, &op));
+      return Value(loom_op_results(op)[0]);
+    }
+    case Operation::ScatterMask: {
+      const auto mask = build_mask(arguments[4].ssa(), builder, location);
+      check(loom_vector_scatter_mask_build(
+          builder, 0, memory_flags_, arguments[0].ssa(), view, indices.data(),
+          origin.size(), kDynamicIndexSelectors.data(), origin.size(),
+          arguments[3].components().back(), mask, 0, 0, location, &op));
+      return std::nullopt;
+    }
     case Operation::LoadMask:
     case Operation::LoadExpand: {
       const auto mask = build_mask(arguments[2].ssa(), builder, location);
@@ -329,8 +409,15 @@ std::optional<Value> VectorMemoryIntrinsic::call(
       return std::nullopt;
     }
   }
-  IREE_ASSERT_UNREACHABLE("unknown vector memory operation");
-  IREE_BUILTIN_UNREACHABLE();
+  if (!semantic_vector_) {
+    return Value(loom_op_results(op)[0]);
+  }
+  std::array<loom_value_id_t, LOOM_TYPE_MAX_RANK + 1> components;
+  std::copy(dimensions.begin(), dimensions.end(), components.begin());
+  components[dimensions.size()] = loom_op_results(op)[0];
+  return arena.capture(*semantic_vector_,
+                       std::span<const loom_value_id_t>(components.data(),
+                                                        dimensions.size() + 1));
 }
 
 bool VectorMemoryIntrinsic::equivalent(

@@ -166,6 +166,48 @@ template <loom::memory_access Access = loom::memory_access::inferred,
     loom::type::view<loom::type::shape<Extents...>, T, Encoding> destination,
     Origin origin);
 
+// Adds each signed element offset to the last coordinate of the full-rank
+// origin. The result has the shape of offsets, including dynamic dimensions.
+template <class Result,
+          loom::memory_access Access = loom::memory_access::inferred, class T,
+          loom::type::size_type... Extents, class Encoding, class Offsets,
+          class Origin = loom::type::coordinates<sizeof...(Extents)>>
+[[loom::op("vector.gather")]] Result gather(
+    loom::type::view<loom::type::shape<Extents...>, T, Encoding> source,
+    Origin origin, Offsets offsets);
+
+// Writes at distinct logical addresses selected by signed offsets from the
+// last coordinate of the origin. Offsets and value have the same shape.
+template <loom::memory_access Access = loom::memory_access::inferred,
+          class Vector, class T, loom::type::size_type... Extents,
+          class Encoding, class Offsets,
+          class Origin = loom::type::coordinates<sizeof...(Extents)>>
+[[loom::op("vector.scatter")]] void scatter(
+    Vector value,
+    loom::type::view<loom::type::shape<Extents...>, T, Encoding> destination,
+    Origin origin, Offsets offsets);
+
+// Gathers active native vector lanes. Zero mask lanes take their values
+// from passthrough without accessing the source.
+template <
+    class Result, loom::memory_access Access = loom::memory_access::inferred,
+    class T, loom::type::size_type... Extents, class Encoding, class Offsets,
+    class Mask, class Origin = loom::type::coordinates<sizeof...(Extents)>>
+[[loom::op("vector.gather.mask")]] Result gather_mask(
+    loom::type::view<loom::type::shape<Extents...>, T, Encoding> source,
+    Origin origin, Offsets offsets, Mask mask, Result passthrough);
+
+// Scatters native vector lanes with a nonzero mask. Only active lanes
+// access memory and their destination addresses must be distinct.
+template <loom::memory_access Access = loom::memory_access::inferred,
+          class Vector, class T, loom::type::size_type... Extents,
+          class Encoding, class Offsets, class Mask,
+          class Origin = loom::type::coordinates<sizeof...(Extents)>>
+[[loom::op("vector.scatter.mask")]] void scatter_mask(
+    Vector value,
+    loom::type::view<loom::type::shape<Extents...>, T, Encoding> destination,
+    Origin origin, Offsets offsets, Mask mask);
+
 // Loads active lanes from their corresponding footprint positions and takes
 // inactive lanes from passthrough. Nonzero integer mask lanes are active.
 template <class Result,

@@ -12,6 +12,8 @@ from enum import Enum, auto
 
 from loom.dialect.buffer import ALL_BUFFER_OPS
 from loom.dialect.buffer import defs as buffer
+from loom.dialect.globals import ALL_GLOBAL_OPS
+from loom.dialect.globals.defs import global_load
 from loom.dialect.index import ALL_INDEX_OPS
 from loom.dialect.index import defs as index
 from loom.dialect.scalar import ALL_SCALAR_OPS, bitwise, comparison
@@ -69,6 +71,7 @@ from loom.target.contracts import (
     EmitRegisterCopy,
     EmitRegisterSlice,
     Guard,
+    RecipeRule,
     Scalar,
     SourceMemoryAddressLayout,
     SourceMemoryByteOffsetMaterializer,
@@ -407,6 +410,7 @@ def _transfer_rules(
 
 AIE4_CORE_CONTRACT_DIALECT_OPS = {
     "buffer": ALL_BUFFER_OPS,
+    "global": ALL_GLOBAL_OPS,
     "index": ALL_INDEX_OPS,
     "scalar": ALL_SCALAR_OPS,
     "scf": ALL_SCF_OPS,
@@ -880,6 +884,7 @@ AIE4_CORE_CONTRACT_FRAGMENT = ContractFragment(
     descriptor_set=AIE4_CORE_DESCRIPTOR_SET,
     public_header="loom/target/arch/amd/xdna/aie4/core_contract.h",
     cases=(
+        RecipeRule(source_op=global_load),
         # Scalarized lanes use the same math recipe as an authored scalar.
         UnsupportedRule(source_op=scalar.scalar_remf),
         *_word_rules(),

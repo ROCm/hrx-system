@@ -875,3 +875,32 @@ func.def @square_prefix(%storage: buffer) {
   vector.store %squares, %v[1] : vector<19xi32>, view<20xi32>
   func.return
 }
+
+// ====
+
+// RUN: emit source-low output=low
+
+aie4.target<core> @core
+
+// Packed byte indices extend to words in one operation. The short signed
+// doubleword result keeps its sign through both widening stages.
+func.def target(@core) @widen(%input: vector<32xi8>, %short: vector<8xi8>) -> (vector<32xi32>, vector<8xi64>) {
+  %indices = vector.extui %input : vector<32xi8> to vector<32xi32>
+  %deltas = vector.extsi %short : vector<8xi8> to vector<8xi64>
+  func.return %indices, %deltas : vector<32xi32>, vector<8xi64>
+}
+
+// ----
+low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @widen(%input: reg<aie4.x>, %short: reg<aie4.x>) -> (reg<aie4.x x2>, reg<aie4.x>) asm {
+  %10 = mov.s 0
+  %11 = mov.ups 0
+  %12 = mov.sat 0
+  %indices = vups.4x.unsigned %input, %10, %11, %12
+  %14 = mov.unpack 1
+  %15 = vunpack.2x.signed %short, %14
+  %16 = slice %15[0] : reg<aie4.x x2> -> reg<aie4.x>
+  %18 = mov.ups 1
+  %20 = vups.4x.signed %16, %10, %18, %12
+  %deltas = slice %20[0] : reg<aie4.x x2> -> reg<aie4.x>
+  return %indices, %deltas
+}

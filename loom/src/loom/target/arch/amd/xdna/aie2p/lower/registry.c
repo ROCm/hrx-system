@@ -11,17 +11,16 @@
 #include "loom/ops/scalar/ops.h"
 #include "loom/ops/vector/fragment.h"
 #include "loom/ops/vector/ops.h"
+#include "loom/target/arch/amd/xdna/aie/gather.h"
 #include "loom/target/arch/amd/xdna/aie/matrix.h"
+#include "loom/target/arch/amd/xdna/aie/rodata.h"
 #include "loom/target/arch/amd/xdna/aie2p/contracts/core.h"
 #include "loom/target/arch/amd/xdna/aie2p/contracts/core_lower_rules.h"
 #include "loom/target/arch/amd/xdna/aie2p/descriptors/core_descriptors.h"
-#include "loom/target/arch/amd/xdna/aie2p/gather.h"
 #include "loom/target/arch/amd/xdna/aie2p/lower/f32_representation.h"
 #include "loom/target/arch/amd/xdna/aie2p/lower/fifo_state.h"
-#include "loom/target/arch/amd/xdna/aie2p/lower/gather.h"
 #include "loom/target/arch/amd/xdna/aie2p/lower/interleave.h"
 #include "loom/target/arch/amd/xdna/aie2p/lower/lower.h"
-#include "loom/target/arch/amd/xdna/aie2p/lower/rodata.h"
 #include "loom/target/arch/amd/xdna/aie2p/lower/shuffle.h"
 #include "loom/target/arch/amd/xdna/aie2p/lower/transpose.h"
 #include "loom/target/arch/amd/xdna/aie2p/lower/vector_construct.h"
@@ -32,6 +31,41 @@
 #include "loom/target/arch/amd/xdna/aie2p/vector_carrier.h"
 #include "loom/target/arch/amd/xdna/error_catalog.h"
 #include "loom/target/contract.h"
+
+static const loom_aie_rodata_rule_t kRodata = {
+    .move = AIE2P_CORE_DESCRIPTOR_REF_MATERIALIZE_LOCAL_ADDRESS_I32,
+    .pointer_class = AIE2P_CORE_REG_CLASS_ID_AIE2P_EP,
+};
+
+static const loom_aie_gather_rules_t kGather = {
+    .bank_bytes = 16384,
+    .stripe_bytes = 32,
+    .vector_units = 2,
+    .vector_class = AIE2P_CORE_REG_CLASS_ID_AIE2P_VEC256,
+    .word_class = AIE2P_CORE_REG_CLASS_ID_AIE2P_ER,
+    .mode_class = AIE2P_CORE_REG_CLASS_ID_AIE2P_ER,
+    .read_address = AIE2P_CORE_DESCRIPTOR_REF_MOVE_LOCAL_ADDRESS_TO_SCALAR,
+    .broadcast = AIE2P_CORE_DESCRIPTOR_REF_SPLAT_I32X16,
+    .add = AIE2P_CORE_DESCRIPTOR_REF_ADD_I32X16,
+    .mode = AIE2P_CORE_DESCRIPTOR_REF_CONSTANT_I32_MOVA,
+    .shuffle = AIE2P_CORE_DESCRIPTOR_REF_SHUFFLE_X_CONFIGURED,
+    .f32_shuffle =
+        AIE2P_CORE_DESCRIPTOR_REF_SHUFFLE_X_TO_ACCUMULATOR512_CONFIGURED,
+    .f32_shuffle_class = AIE2P_CORE_REG_CLASS_ID_AIE2P_MBMSM,
+    .base_mode = 14,
+    .widths =
+        {
+            {.loads = {{AIE2P_CORE_DESCRIPTOR_REF_LOAD_B_LOOKUP_4X16_LO,
+                        AIE2P_CORE_DESCRIPTOR_REF_LOAD_B_LOOKUP_4X16_HI}},
+             .shuffle_mode = 24},
+            {.loads = {{AIE2P_CORE_DESCRIPTOR_REF_LOAD_B_LOOKUP_4X32_LO,
+                        AIE2P_CORE_DESCRIPTOR_REF_LOAD_B_LOOKUP_4X32_HI}},
+             .shuffle_mode = 4},
+            {.loads = {{AIE2P_CORE_DESCRIPTOR_REF_LOAD_B_LOOKUP_4X64_LO,
+                        AIE2P_CORE_DESCRIPTOR_REF_LOAD_B_LOOKUP_4X64_HI}}},
+        },
+    .suffixes = {IREE_SVL("$aie2p$lookup$ab"), IREE_SVL("$aie2p$lookup$cd")},
+};
 
 static const loom_aie_matrix_rules_t kMatrix = {
     .constant = AIE2P_CORE_DESCRIPTOR_REF_CONSTANT_I32_MOVA,
@@ -94,13 +128,12 @@ static iree_status_t loom_aie2p_query_op_contract(
   if (out_result->outcome != LOOM_TARGET_CONTRACT_QUERY_UNHANDLED) {
     return iree_ok_status();
   }
-  IREE_RETURN_IF_ERROR(loom_aie2p_query_transpose_contract(
-      user_data, environment, source_op, out_result));
-  if (out_result->outcome != LOOM_TARGET_CONTRACT_QUERY_UNHANDLED) {
-    return iree_ok_status();
-  }
-  return loom_aie2p_query_gather_contract(user_data, environment, source_op,
+  if (loom_vector_gather_isa(source_op)) {
+    return loom_aie_query_gather_contract(&kGather, environment, source_op,
                                           out_result);
+  }
+  return loom_aie2p_query_transpose_contract(user_data, environment, source_op,
+                                             out_result);
 }
 
 static bool loom_aie2p_source_type_supported(void* user_data,
@@ -341,9 +374,13 @@ static iree_status_t loom_aie2p_preselect_op(void* user_data,
                                          LOOM_AIE2P_PLAN_MATRIX_MMA_M8N8K8,
                                          context, source_op, out_plan);
     case LOOM_OP_VECTOR_GATHER:
-      return loom_aie2p_select_gather_plan(context, source_op, out_plan);
+      return loom_aie_select_gather_plan(&kGather,
+                                         LOOM_AIE2P_PLAN_GATHER_IMMUTABLE,
+                                         context, source_op, out_plan);
     case LOOM_OP_GLOBAL_LOAD:
-      return loom_aie2p_select_rodata_plan(context, source_op, out_plan);
+      return loom_aie_select_rodata_plan(&kRodata,
+                                         LOOM_AIE2P_PLAN_RODATA_ADDRESS,
+                                         context, source_op, out_plan);
     default:
       *out_plan = loom_low_lower_plan_empty();
       return iree_ok_status();
@@ -374,10 +411,9 @@ static void loom_aie2p_mark_plan_storage_demands(
       loom_aie2p_mark_shuffle_plan_demands(context, source_op, plan);
       return;
     case LOOM_AIE2P_PLAN_GATHER_IMMUTABLE:
-      loom_aie2p_mark_gather_plan_demands(context, source_op, plan);
+      loom_aie_mark_gather_demands(context, plan);
       return;
     case LOOM_AIE2P_PLAN_RODATA_ADDRESS:
-      loom_aie2p_mark_rodata_plan_demands(context, source_op, plan);
       return;
     default:
       IREE_ASSERT_UNREACHABLE("AIE2P storage demand has unknown plan kind");
@@ -416,10 +452,11 @@ static iree_status_t loom_aie2p_describe_plan(
       loom_aie2p_describe_shuffle_plan(context, source_op, plan, out_report);
       break;
     case LOOM_AIE2P_PLAN_GATHER_IMMUTABLE:
-      loom_aie2p_describe_gather_plan(context, source_op, plan, out_report);
+      *out_report = loom_aie_describe_gather_plan(plan);
       break;
     case LOOM_AIE2P_PLAN_RODATA_ADDRESS:
-      loom_aie2p_describe_rodata_plan(context, source_op, plan, out_report);
+      *out_report = (loom_low_lower_plan_report_t){
+          .plan_key = IREE_SV("read-only-data.address")};
       break;
     default:
       IREE_ASSERT_UNREACHABLE("AIE2P report has unknown plan kind");
@@ -449,21 +486,14 @@ static iree_status_t loom_aie2p_emit_op(void* user_data,
     case LOOM_AIE2P_PLAN_SHUFFLE_FIXED:
       return loom_aie2p_emit_shuffle_plan(context, source_op, plan);
     case LOOM_AIE2P_PLAN_GATHER_IMMUTABLE:
-      return loom_aie2p_emit_gather_plan(context, source_op, plan);
+      return loom_aie_emit_gather_plan(&kGather, &kRodata, context, source_op,
+                                       plan);
     case LOOM_AIE2P_PLAN_RODATA_ADDRESS:
-      return loom_aie2p_emit_rodata_plan(context, source_op, plan);
+      return loom_aie_emit_rodata_plan(context, source_op, plan);
     default:
       IREE_ASSERT_UNREACHABLE("AIE2P emission has unknown plan kind");
       IREE_BUILTIN_UNREACHABLE();
   }
-}
-
-static iree_status_t loom_aie2p_finalize_module(
-    void* user_data, loom_module_t* module,
-    loom_low_lower_module_state_t* module_state,
-    iree_arena_allocator_t* scratch_arena) {
-  (void)user_data;
-  return loom_aie2p_finalize_gather_module(module, module_state, scratch_arena);
 }
 
 // Reassembling lanes keeps independent results live and adds moves. In
@@ -670,7 +700,8 @@ static const loom_low_lower_policy_t kAie2pCoreLowLowerPolicy = {
         },
     .describe_plan = {.fn = loom_aie2p_describe_plan, .user_data = NULL},
     .emit_op = {.fn = loom_aie2p_emit_op, .user_data = NULL},
-    .finalize_module = {.fn = loom_aie2p_finalize_module, .user_data = NULL},
+    .finalize_module = {.fn = loom_aie_finalize_gather_module,
+                        .user_data = (void*)&kGather},
 };
 
 const loom_low_lower_policy_t* loom_aie2p_core_low_lower_policy(void) {

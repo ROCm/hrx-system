@@ -16,7 +16,6 @@
 #include "loom/target/arch/amd/xdna/aie/vector_scalarization.h"
 #include "loom/target/arch/amd/xdna/aie/vector_table.h"
 #include "loom/target/arch/amd/xdna/aie2p/descriptors/core_descriptors.h"
-#include "loom/target/arch/amd/xdna/aie2p/gather.h"
 #include "loom/target/arch/amd/xdna/aie2p/legalization_float.h"
 #include "loom/target/arch/amd/xdna/aie2p/vector_carrier.h"
 #include "loom/transforms/math/legalize.h"
@@ -390,30 +389,6 @@ static iree_status_t loom_aie2p_legalize_table_quantize(
   return iree_ok_status();
 }
 
-static iree_status_t loom_aie2p_legalize_vector_gather(
-    const loom_target_legalizer_entry_t* entry,
-    loom_target_legalization_context_t* context, loom_op_t* op,
-    loom_target_legalizer_result_t* out_result) {
-  (void)entry;
-  *out_result = (loom_target_legalizer_result_t){
-      .action = LOOM_TARGET_LEGALIZER_ACTION_NO_COMMENT,
-  };
-
-  loom_low_source_memory_access_plan_t access = {0};
-  loom_low_source_memory_access_diagnostic_t diagnostic = {0};
-  loom_aie2p_immutable_gather_match_t match = {0};
-  IREE_RETURN_IF_ERROR(
-      loom_target_legalization_resolve_function_analysis(context));
-  if (loom_low_source_memory_access_plan_build(context->view_regions, op,
-                                               /*axis_byte_strides=*/NULL,
-                                               &access, &diagnostic) &&
-      loom_aie2p_match_immutable_gather(context->module, context->fact_table,
-                                        op, &access, &match)) {
-    out_result->action = LOOM_TARGET_LEGALIZER_ACTION_DEFER;
-  }
-  return iree_ok_status();
-}
-
 // The scalar packet plan shares a loop body once loading and combining
 // every lane would exceed its static operation budget. Preserve that loop
 // instead of creating a vector of keys too large to keep in registers.
@@ -659,11 +634,6 @@ static const loom_target_legalizer_rule_t kAie2pLegalizerRules[] = {
     {
         .root_kind = LOOM_OP_VECTOR_LOAD,
         .legalize = loom_aie_legalize_vector_memory,
-    },
-    {
-        .flags = LOOM_TARGET_LEGALIZER_ENTRY_FLAG_REWRITE_LEGAL,
-        .root_kind = LOOM_OP_VECTOR_GATHER,
-        .legalize = loom_aie2p_legalize_vector_gather,
     },
     {
         .flags = LOOM_TARGET_LEGALIZER_ENTRY_FLAG_REWRITE_LEGAL,
