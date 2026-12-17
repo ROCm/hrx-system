@@ -89,6 +89,35 @@ func.def public target(@core) @stream(%imaginary: buffer, %real: buffer, %result
 
 // ====
 
+// A repeated call can consume and replace one packet in place. No other
+// result or input needs to survive the call, even for two narrow packets.
+// RUN: pass legalize-math,canonicalize,cse
+aie2p.target<core> @core
+
+func.def public target(@core) @in_place(%values: view<32xf16>) {
+  %x = vector.load %values[0] : view<32xf16> -> vector<32xf16>
+  %angles = vector.asinf %x : vector<32xf16>
+  vector.store %angles, %values[0] : vector<32xf16>, view<32xf16>
+  func.return
+}
+
+// ----
+aie2p.target<core> @core
+
+func.def public target(@core) @in_place(%values: view<32xf16>) {
+  %3 = index.constant 0 : index
+  %4 = index.constant 32 : index
+  %5 = index.constant 16 : index
+  scf.for %6 = [%3 to %4 step %5] {
+    %7 = vector.load %values[%6] : view<32xf16> -> vector<16xf16>
+    %8 = vector.asinf %7 : vector<16xf16>
+    vector.store %8, %values[%6] : vector<16xf16>, view<32xf16>
+  }
+  func.return
+}
+
+// ====
+
 // The first packet would overwrite the next input. Keep the snapshot.
 // RUN: pass legalize-math
 aie2p.target<core> @core
