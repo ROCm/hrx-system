@@ -2554,7 +2554,7 @@ iree_status_t loom_vector_costurnsf_facts(
     const loom_value_facts_t* operand_facts,
     loom_value_facts_t* result_facts);
 
-// LOOM_OP_VECTOR_TANF: Lanewise tangent.
+// LOOM_OP_VECTOR_TANF: Lanewise tangent of angles in radians.
 // vector.tanf
 LOOM_DEFINE_ISA(loom_vector_tanf_isa, LOOM_OP_VECTOR_TANF)
 LOOM_DEFINE_OPERAND(loom_vector_tanf_input, 0)

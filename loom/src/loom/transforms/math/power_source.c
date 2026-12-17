@@ -83,8 +83,9 @@ static iree_status_t loom_math_call_exponential_product(
       evaluation->rewriter->module, call->functions,
       &evaluation->rewriter->builder,
       LOOM_TARGET_MATH_SOURCE_EXPONENTIAL_PRODUCT_F32, operands,
-      IREE_ARRAYSIZE(operands), evaluation->value_type, call->lane_count, 0,
-      evaluation->location, evaluation->rewriter->arena, &result));
+      IREE_ARRAYSIZE(operands), evaluation->value_type, call->lane_count,
+      LOOM_MATH_CALL_FIRST, evaluation->location, evaluation->rewriter->arena,
+      &result));
   *out = loom_math_evaluation_value_from_id(result);
   return iree_ok_status();
 }
@@ -204,8 +205,8 @@ static iree_status_t loom_math_power_magnitude(
   IREE_RETURN_IF_ERROR(loom_math_apply_elementwise(
       rewriter->module, call->functions, &rewriter->builder,
       LOOM_TARGET_MATH_SOURCE_FINITE_POWER_F32, operands,
-      IREE_ARRAYSIZE(operands), evaluation->value_type, call->lane_count, 0,
-      evaluation->location, rewriter->arena, &result));
+      IREE_ARRAYSIZE(operands), evaluation->value_type, call->lane_count,
+      LOOM_MATH_CALL_FIRST, evaluation->location, rewriter->arena, &result));
   *out = loom_math_evaluation_value_from_id(result);
   return iree_ok_status();
 }

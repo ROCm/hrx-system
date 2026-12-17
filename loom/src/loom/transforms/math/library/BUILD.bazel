@@ -41,11 +41,13 @@ loom_generated_source(
     args = [
         "$(rootpath periodic_f32.loom)",
         "$(rootpath radian_f32.loom)",
+        "$(rootpath tangent_f32.loom)",
     ],
     generator = ":elementwise_program",
     inputs = [
         "periodic_f32.loom",
         "radian_f32.loom",
+        "tangent_f32.loom",
     ],
     output = "fixed_f32.inl",
     output_flag = "--output",
@@ -98,6 +100,7 @@ loom_cc_library(
         "//loom/src/loom/ir",
         "//loom/src/loom/ops:builders",
         "//loom/src/loom/ops/func:builders",
+        "//loom/src/loom/ops/scalar:builders",
         "//loom/src/loom/ops/vector:builders",
         "//loom/src/loom/rewrite:materialize",
         "//loom/src/loom/rewrite:rewriter",

@@ -40,6 +40,7 @@ loom_corpus_test(
             "numeric/float/remainder_fp8.loom",
             "numeric/float/remainder_wide.loom",
             "numeric/float/rounding.loom",
+            "numeric/float/tangent.loom",
             "numeric/integer/arithmetic.loom",
             "numeric/integer/division.loom",
             "numeric/integer/index_carriers.loom",

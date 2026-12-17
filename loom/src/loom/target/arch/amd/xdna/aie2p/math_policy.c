@@ -12,6 +12,7 @@
 
 #define LOOM_AIE2P_MATH_CONSTRAINTS(_)                                        \
   _(FLOAT_LE32, float_le32, "math.element.float_le32")                        \
+  _(FIXED_RADIANS_F32, fixed_radians_f32, "math.recipe.fixed_radians_f32")    \
   _(INVERSE_TRIGONOMETRY, inverse_trigonometry,                               \
     "math.recipe.inverse_trigonometry")                                       \
   _(ELEMENT_APPROXIMATE_ACTIVATION, element_approximate_activation,           \
@@ -165,6 +166,9 @@ static const loom_target_math_evaluation_t kAie2pMathEvaluations[] = {
    LOOM_SCALAR_TYPE_SET_F32)
 
 #define LOOM_AIE2P_MATH_RULES(_)                                               \
+  _(RADIANS, LOOM_SCALAR_TYPE_SET_FLOAT_LE16 | LOOM_SCALAR_TYPE_SET_F32, ALL,  \
+    ANY, 0, 0, NONE, FIXED_RADIANS_F32, PACKET, FIXED_RADIANS_F32, FLOAT_LE32, \
+    NONE, NONE)                                                                \
   _(ANGLE, LOOM_SCALAR_TYPE_SET_FLOAT_LE16 | LOOM_SCALAR_TYPE_SET_F32, ALL,    \
     ANY, 0, 0, NONE, INVERSE_TRIGONOMETRY, PACKET, INVERSE_TRIGONOMETRY,       \
     FLOAT_LE32, NONE, NONE)                                                    \
@@ -327,6 +331,7 @@ static const loom_target_math_policy_rule_t
 
 static const loom_target_math_policy_rule_span_t
     kAie2pMathOperationSpans[LOOM_TARGET_MATH_OP_COUNT] = {
+        [LOOM_TARGET_MATH_OP_TANF] = LOOM_AIE2P_MATH_SPAN(RADIANS, 1),
         [LOOM_TARGET_MATH_OP_ASINF] = LOOM_AIE2P_MATH_SPAN(ANGLE, 1),
         [LOOM_TARGET_MATH_OP_ACOSF] = LOOM_AIE2P_MATH_SPAN(ANGLE, 1),
         [LOOM_TARGET_MATH_OP_ATANF] = LOOM_AIE2P_MATH_SPAN(ANGLE, 1),

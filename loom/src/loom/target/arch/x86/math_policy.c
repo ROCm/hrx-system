@@ -319,6 +319,7 @@ enum loom_x86_math_rule_e {
   LOOM_X86_MATH_RULE_NATIVE_FP16,
   LOOM_X86_MATH_RULE_WIDEN_NARROW,
   LOOM_X86_MATH_RULE_FOLDED_TURNS,
+  LOOM_X86_MATH_RULE_RADIANS_NARROW,
   LOOM_X86_MATH_RULE_REDUCED_RADIANS,
   LOOM_X86_MATH_RULE_RSQRT_ESTIMATE_F64,
   LOOM_X86_MATH_RULE_RSQRT_ESTIMATE_F16,
@@ -373,18 +374,17 @@ static const loom_target_math_policy_rule_t
                     LOOM_X86_MATH_FEATURE_CLASS_TARGET_FP16),
                 .decision_constraint = LOOM_X86_MATH_CONSTRAINT_OP_NATIVE_FLOAT,
             },
-        [LOOM_X86_MATH_RULE_WIDEN_NARROW] =
-            {
-                .match =
-                    LOOM_X86_MATH_MATCH(LOOM_SCALAR_TYPE_SET_FLOAT_LE16,
-                                        LOOM_TARGET_MATH_LANE_DOMAIN_SET_ALL,
-                                        LOOM_TARGET_MATH_POLICY_SHAPE_ANY, 0, 0,
-                                        LOOM_TARGET_MATH_FASTMATH_FLAG_NONE,
-                                        LOOM_X86_MATH_FEATURE_CLASS_NONE),
-                .recipe = LOOM_TARGET_MATH_RECIPE_WIDEN_F32_ROUND,
-                .decision_constraint =
-                    LOOM_X86_MATH_CONSTRAINT_RECIPE_WIDEN_F32_ROUND,
-            },
+#define LOOM_X86_MATH_WIDEN_RULE                                               \
+  {.match = LOOM_X86_MATH_MATCH(                                               \
+       LOOM_SCALAR_TYPE_SET_FLOAT_LE16, LOOM_TARGET_MATH_LANE_DOMAIN_SET_ALL,  \
+       LOOM_TARGET_MATH_POLICY_SHAPE_ANY, 0, 0,                                \
+       LOOM_TARGET_MATH_FASTMATH_FLAG_NONE, LOOM_X86_MATH_FEATURE_CLASS_NONE), \
+   .recipe = LOOM_TARGET_MATH_RECIPE_WIDEN_F32_ROUND,                          \
+   .decision_constraint = LOOM_X86_MATH_CONSTRAINT_RECIPE_WIDEN_F32_ROUND}
+        [LOOM_X86_MATH_RULE_WIDEN_NARROW] = LOOM_X86_MATH_WIDEN_RULE,
+        [LOOM_X86_MATH_RULE_RADIANS_NARROW] = LOOM_X86_MATH_WIDEN_RULE,
+        [LOOM_X86_MATH_RULE_ROOT_EXP_WIDEN] = LOOM_X86_MATH_WIDEN_RULE,
+#undef LOOM_X86_MATH_WIDEN_RULE
         [LOOM_X86_MATH_RULE_FOLDED_TURNS] =
             {
                 .match = LOOM_X86_MATH_MATCH(
@@ -509,18 +509,6 @@ static const loom_target_math_policy_rule_t
                 .decision_constraint =
                     LOOM_X86_MATH_CONSTRAINT_RECIPE_RSQRT_SQRT_DIV,
             },
-        [LOOM_X86_MATH_RULE_ROOT_EXP_WIDEN] =
-            {
-                .match =
-                    LOOM_X86_MATH_MATCH(LOOM_SCALAR_TYPE_SET_FLOAT_LE16,
-                                        LOOM_TARGET_MATH_LANE_DOMAIN_SET_ALL,
-                                        LOOM_TARGET_MATH_POLICY_SHAPE_ANY, 0, 0,
-                                        LOOM_TARGET_MATH_FASTMATH_FLAG_NONE,
-                                        LOOM_X86_MATH_FEATURE_CLASS_NONE),
-                .recipe = LOOM_TARGET_MATH_RECIPE_WIDEN_F32_ROUND,
-                .decision_constraint =
-                    LOOM_X86_MATH_CONSTRAINT_RECIPE_WIDEN_F32_ROUND,
-            },
         [LOOM_X86_MATH_RULE_EXPONENTIAL] =
             {
                 .match = LOOM_X86_MATH_MATCH(
@@ -628,12 +616,14 @@ static const loom_target_math_policy_rule_span_t
         LOOM_X86_MATH_PERIODIC_SPAN(SINPIF),
         LOOM_X86_MATH_PERIODIC_SPAN(COSPIF),
 #undef LOOM_X86_MATH_PERIODIC_SPAN
-        [LOOM_TARGET_MATH_OP_SINF] =
-            LOOM_X86_MATH_SPAN(LOOM_X86_MATH_RULE_REDUCED_RADIANS, 1,
-                               LOOM_X86_MATH_CONSTRAINT_ELEMENT_NATIVE_FLOAT),
-        [LOOM_TARGET_MATH_OP_COSF] =
-            LOOM_X86_MATH_SPAN(LOOM_X86_MATH_RULE_REDUCED_RADIANS, 1,
-                               LOOM_X86_MATH_CONSTRAINT_ELEMENT_NATIVE_FLOAT),
+#define LOOM_X86_MATH_RADIANS_SPAN(op_)                        \
+  [LOOM_TARGET_MATH_OP_##op_] =                                \
+      LOOM_X86_MATH_SPAN(LOOM_X86_MATH_RULE_RADIANS_NARROW, 2, \
+                         LOOM_X86_MATH_CONSTRAINT_ELEMENT_NATIVE_FLOAT)
+        LOOM_X86_MATH_RADIANS_SPAN(SINF),
+        LOOM_X86_MATH_RADIANS_SPAN(COSF),
+        LOOM_X86_MATH_RADIANS_SPAN(TANF),
+#undef LOOM_X86_MATH_RADIANS_SPAN
         [LOOM_TARGET_MATH_OP_EXPF] =
             LOOM_X86_MATH_SPAN(LOOM_X86_MATH_RULE_ROOT_EXP_WIDEN, 2,
                                LOOM_X86_MATH_CONSTRAINT_ELEMENT_NATIVE_FLOAT),

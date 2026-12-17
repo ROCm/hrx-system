@@ -62,6 +62,7 @@ NUMERIC_CORPUS = loom_corpus_manifest(
         "float/selectors.loom",
         "float/sign.loom",
         "float/turns.loom",
+        "float/tangent.loom",
         "float/trigonometry.loom",
         "float/trigonometry_f32.loom",
         "float/trigonometry_f64.loom",

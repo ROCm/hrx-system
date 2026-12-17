@@ -1,0 +1,103 @@
+// Radian tangent on runtime inputs. The references round directed MPFR
+// evaluations of the input as represented in each source format. In the
+// narrow packet, rounding the same angle can put it on either side of a pole.
+// The tangent of -177.5 overflows F16, the only format here that retains
+// that exact input.
+func.def @narrow_angles(%input: buffer, %expected: buffer) {
+  %base = index.constant 0 : offset
+  %angles = buffer.view %input[%base] : buffer -> view<4xf32>
+  %reference = buffer.view %expected[%base] : buffer -> view<16xf32>
+  %positions = vector.constantf [-0.0, 1.5707963705062866, -1.578125, -177.5] : vector<4xf32>
+  %values = vector.constantf [-0.0, -18.0, 18.0, -0.0703125, -0.0, 14.0, -14.0, -0.375, -0.0, 2066.0, 136.5, inf, -0.0, 2064.0, 136.0, 1.828125] : vector<16xf32>
+  vector.store %positions, %angles[0] : vector<4xf32>, view<4xf32>
+  vector.store %values, %reference[0] : vector<16xf32>, view<16xf32>
+  func.return
+}
+
+func.def @narrow_tangents(%input: buffer, %output: buffer) {
+  %src, %dst = buffer.assume.noalias %input, %output : buffer, buffer
+  %base = index.constant 0 : offset
+  %angles = buffer.view %src[%base] : buffer -> view<2x2xf32>
+  %values = buffer.view %dst[%base] : buffer -> view<4x2x2xf32>
+  %positions = vector.load %angles[0, 0] : view<2x2xf32> -> vector<2x2xf32>
+  %e4 = vector.fptrunc %positions : vector<2x2xf32> to vector<2x2xf8E4M3>
+  %e4_tan = vector.tanf %e4 : vector<2x2xf8E4M3>
+  %e4_wide = vector.extf %e4_tan : vector<2x2xf8E4M3> to vector<2x2xf32>
+  vector.store %e4_wide, %values[0, 0, 0] : vector<2x2xf32>, view<4x2x2xf32>
+  %e5 = vector.fptrunc %positions : vector<2x2xf32> to vector<2x2xf8E5M2>
+  %e5_tan = vector.tanf<afn> %e5 : vector<2x2xf8E5M2>
+  %e5_wide = vector.extf %e5_tan : vector<2x2xf8E5M2> to vector<2x2xf32>
+  vector.store %e5_wide, %values[1, 0, 0] : vector<2x2xf32>, view<4x2x2xf32>
+  %half = vector.fptrunc %positions : vector<2x2xf32> to vector<2x2xf16>
+  %half_tan = vector.tanf %half : vector<2x2xf16>
+  %half_wide = vector.extf %half_tan : vector<2x2xf16> to vector<2x2xf32>
+  vector.store %half_wide, %values[2, 0, 0] : vector<2x2xf32>, view<4x2x2xf32>
+  %brain = vector.fptrunc %positions : vector<2x2xf32> to vector<2x2xbf16>
+  %brain_tan = vector.tanf<afn> %brain : vector<2x2xbf16>
+  %brain_wide = vector.extf %brain_tan : vector<2x2xbf16> to vector<2x2xf32>
+  vector.store %brain_wide, %values[3, 0, 0] : vector<2x2xf32>, view<4x2x2xf32>
+  func.return
+}
+
+check.scenario @rounded_tangents {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %input = check.generate.fill value(0.0) : tensor<4xf32>
+    %expected = check.generate.fill value(0.0) : tensor<16xf32>
+    check.generate<@narrow_angles>(%input, %expected) : (tensor<4xf32>, tensor<16xf32>) -> ()
+    %output = check.generate.fill value(7.0) : tensor<16xf32>
+    check.compare<@narrow_tangents>(%input, %output) : (tensor<4xf32>, tensor<16xf32>) -> () {
+      check.expect.bitwise actual(%output) expected(%expected) : tensor<16xf32>
+    }
+  }
+  check.return
+}
+
+// Signed zeros and subnormals, the tiny-input cutoff, three radian
+// neighbors of pi/2, a large near-quadrant input, and both finite limits.
+// The last lane of the vector crosses a packet boundary. The scalar
+// evaluates the negative pole neighbor with approximation permitted.
+func.def @angles_f32(%input: buffer, %expected: buffer) {
+  %base = index.constant 0 : offset
+  %angles = buffer.view %input[%base] : buffer -> view<18xf32>
+  %reference = buffer.view %expected[%base] : buffer -> view<18xf32>
+  %positions = vector.constantf [inf, -inf, nan, 0.0, -0.0, 1.4012984643248171e-45, -1.4012984643248171e-45, 0.000244140625, 0.78539818525314331, 1.5707962512969971, 1.5707963705062866, 1.5707964897155762, -3.1415927410125732, 67108864.0, 7.729178919452902e+28, 3.4028234663852886e+38, -3.4028234663852886e+38, -1.5707963705062866] : vector<18xf32>
+  %values = vector.constantf [nan, nan, nan, 0.0, -0.0, 1.4012984643248171e-45, -1.4012984643248171e-45, 0.000244140625, 1.0, 13245402.0, -22877332.0, -6137956.0, -8.7422776573475858e-08, -0.46381488442420959, -619283328.0, -0.61179792881011963, 0.61179792881011963, 22877332.0] : vector<18xf32>
+  vector.store %positions, %angles[0] : vector<18xf32>, view<18xf32>
+  vector.store %values, %reference[0] : vector<18xf32>, view<18xf32>
+  func.return
+}
+
+func.def @tangents_f32(%input: buffer, %output: buffer) {
+  %src, %dst = buffer.assume.noalias %input, %output : buffer, buffer
+  %base = index.constant 0 : offset
+  %angles = buffer.view %src[%base] : buffer -> view<18xf32>
+  %values = buffer.view %dst[%base] : buffer -> view<18xf32>
+  %positions = vector.load %angles[0] : view<18xf32> -> vector<17xf32>
+  %results = vector.tanf %positions : vector<17xf32>
+  vector.store %results, %values[0] : vector<17xf32>, view<18xf32>
+  %last = view.load %angles[17] : view<18xf32> -> f32
+  %result = scalar.tanf<afn> %last : f32
+  view.store %result, %values[17] : f32, view<18xf32>
+  func.return
+}
+
+check.scenario @radian_tangents_f32 {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %input = check.generate.fill value(0.0) : tensor<18xf32>
+    %expected = check.generate.fill value(0.0) : tensor<18xf32>
+    check.generate<@angles_f32>(%input, %expected) : (tensor<18xf32>, tensor<18xf32>) -> ()
+    %output = check.generate.fill value(7.0) : tensor<18xf32>
+    %special = check.tensor.view %output offset(0) : tensor<18xf32> -> tensor<3xf32>
+    %nan = check.tensor.view %expected offset(0) : tensor<18xf32> -> tensor<3xf32>
+    %tiny = check.tensor.view %output offset(12) : tensor<18xf32> -> tensor<4xf32>
+    %unchanged = check.tensor.view %input offset(12) : tensor<18xf32> -> tensor<4xf32>
+    %finite = check.tensor.view %output offset(28) : tensor<18xf32> -> tensor<11xi32>
+    %reference = check.tensor.view %expected offset(28) : tensor<18xf32> -> tensor<11xi32>
+    check.compare<@tangents_f32>(%input, %output) : (tensor<18xf32>, tensor<18xf32>) -> () {
+      check.expect.approximate actual(%special) expected(%nan) atol(0.0) rtol(0.0) nan(same) : tensor<3xf32>, tensor<3xf32>
+      check.expect.bitwise actual(%tiny) expected(%unchanged) : tensor<4xf32>
+      check.expect.close.signed actual(%finite) expected(%reference) max_distance(2) : tensor<11xi32>, tensor<11xi32>
+    }
+  }
+  check.return
+}

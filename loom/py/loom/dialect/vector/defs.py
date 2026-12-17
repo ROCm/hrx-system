@@ -3700,8 +3700,9 @@ vector_cospif = _periodic_projection("cospif", "cosine", "half-turns")
 vector_tanf = _lanewise_unary(
     "vector.tanf",
     result_constraint=FLOAT_ELEMENT,
-    doc=("Lanewise tangent."),
+    doc="Lanewise tangent of angles in radians.",
     flags=_VF,
+    source_function_types=(*FLOAT_TYPES_LE32, ScalarTypeKind.F64),
     facts="loom_vector_tanf_facts",
     facts_from_operands=True,
     canonicalize="loom_vector_uniform_result_canonicalize",
