@@ -89,12 +89,19 @@ static bool loom_low_schedule_setup_order_is_member(
     // and issue-slot scheduling instead of acquiring these ordering edges.
     const loom_low_schedule_value_record_t* result =
         &state->values[loom_low_schedule_node_const_result_ordinals(node)[0]];
-    if (!loom_low_schedule_value_has_constrained_register(result)) {
+    if (result->unit_count != 1 ||
+        !loom_low_schedule_value_has_constrained_register(result)) {
       return false;
+    }
+    // A fixed location remains exclusive under strategies that omit the
+    // pressure model and its completion domains.
+    if (state->target.descriptor_set->reg_classes[result->register_class_id]
+            .allocatable_count == 1) {
+      return true;
     }
     const uint16_t domain = loom_low_schedule_constrained_completion_domain_id(
         state, result->register_class_id);
-    return domain != UINT16_MAX && result->unit_count == 1 &&
+    return domain != UINT16_MAX &&
            state->pressure_limits.constrained_completion_domains[domain]
                    .capacity == 1;
   }
