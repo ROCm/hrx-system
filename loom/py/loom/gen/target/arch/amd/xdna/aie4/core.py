@@ -108,12 +108,12 @@ def _spill_transfers(spec):
                         units,
                         "aie4.p",
                         "imm",
-                        carrier.alloc_unit_bits * units,
+                        carrier.spill_unit_bits * units,
                     ):
                         raise ValueError(f"{op.key} does not transfer the complete {view} register")
                 shared[view] = len(recipes)
                 recipes.append((carrier.class_id, len(pieces), 1, units))
-                pieces.append((((0, load), (0, store)), (0, 0), 0, carrier.alloc_unit_bits // 8, 0, 0))
+                pieces.append((((0, load), (0, store)), (0, 0), 0, carrier.spill_unit_bits // 8, 0, 0))
             classes[bank_id][index] = shared[view]
     return classes, recipes, pieces
 

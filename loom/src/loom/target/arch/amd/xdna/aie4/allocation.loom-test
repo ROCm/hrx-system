@@ -104,3 +104,23 @@ low.func.def target<amd.xdna.aie4.core>(@core) @closed_broadcast(%held: reg<aie4
 repair: frames=7 rematerialized_operands=4
 spills: 0
 materialized traffic: stores=0 reloads=0
+
+// ====
+
+// Address indices carry 20 bits but scalar stack transfers occupy a word.
+// Snapshot both offsets before either indexed store can overwrite them.
+// RUN: emit low-allocation-query @mutate strategy=source spill-free=compare-traffic spill-count
+
+aie4.target<core> @core
+
+low.func.def target<amd.xdna.aie4.core>(@core) @mutate(%held: reg<aie4.dj x7>, %base: reg<aie4.p>, %word: reg<aie4.r>) -> (reg<aie4.dj x7>) asm {
+  %a = load.dj %base, 0
+  %b = load.dj %base, 4
+  store.r.32.dj %word, %base, %b
+  store.r.32.dj %word, %base, %a
+  return %held
+}
+
+// ----
+spills: 0
+materialized traffic: stores=1 reloads=1
