@@ -42,6 +42,11 @@ typedef struct loom_aie4_switch_port_t {
 loom_aie4_switch_port_t loom_aie4_switch_port(
     const loom_xdna_stream_port_range_t* range, uint8_t channel);
 
+// Data destinations indexed by dense switch ordinal. The mask excludes
+// management ports and the addresses skip holes between register banks.
+const loom_aie4_switch_port_t* loom_aie4_switch_masters(
+    loom_xdna_tile_kind_t kind, uint32_t* out_mask);
+
 typedef struct loom_aie4_dma_engine_t {
   // First descriptor register in this engine's accessible pool.
   uint32_t pool_base;

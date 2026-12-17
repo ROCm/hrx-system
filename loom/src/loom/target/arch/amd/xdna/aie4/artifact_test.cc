@@ -137,6 +137,10 @@ void ReadDmaWindows(iree_hal_amd_xdna_image_t* image,
     bool shim;        // External streams must drain to an exact word count.
   };
   std::map<uint32_t, Queue> queues;
+  // An inherited destination can select a live source and stall every
+  // receiver. Model all data masters as unknown at program entry.
+  std::map<uint32_t, uint32_t> inherited;
+  std::set<uint32_t> touched;
   const auto* family = &loom_aie4_partitions[2];
   for (uint16_t column = 0; column < family->column_count; ++column) {
     for (uint16_t row = 0; row < family->row_count; ++row) {
@@ -144,6 +148,17 @@ void ReadDmaWindows(iree_hal_amd_xdna_image_t* image,
       const auto* facts = loom_xdna_array_tile_facts(family, tile);
       const auto base =
           static_cast<uint32_t>(loom_xdna_array_tile_address(family, tile, 0));
+      for (uint8_t p = 0; p < family->stream_port_count; ++p) {
+        const auto& port = family->stream_ports[p];
+        if (port.tile_kind != facts->kind ||
+            port.direction != LOOM_XDNA_STREAM_DIRECTION_MASTER) {
+          continue;
+        }
+        for (uint8_t lane = 0; lane < port.count; ++lane) {
+          inherited.emplace(base + loom_aie4_switch_port(&port, lane).offset,
+                            base);
+        }
+      }
       for (const auto direction : {LOOM_XDNA_DMA_DIRECTION_MEMORY_TO_STREAM,
                                    LOOM_XDNA_DMA_DIRECTION_STREAM_TO_MEMORY}) {
         for (uint8_t i = 0; i < facts->dma.channel_counts[direction - 1]; ++i) {
@@ -207,7 +222,14 @@ void ReadDmaWindows(iree_hal_amd_xdna_image_t* image,
         i += 4;
       } else if (command == 5) {
         ASSERT_LE(i + 12, length);
-        const auto it = queues.find(iree_unaligned_load_le_u32(base + i + 4));
+        const auto reg = iree_unaligned_load_le_u32(base + i + 4);
+        auto prior = inherited.find(reg);
+        if (prior != inherited.end()) {
+          EXPECT_TRUE(active.empty());
+          touched.insert(prior->second);
+          inherited.erase(prior);
+        }
+        const auto it = queues.find(reg);
         if (it != queues.end()) {
           const auto& queue = it->second;
           const auto slot = iree_unaligned_load_le_u16(base + i + 8);
@@ -215,6 +237,11 @@ void ReadDmaWindows(iree_hal_amd_xdna_image_t* image,
           const auto address = queue.pool + slot * queue.stride;
           ASSERT_EQ(descriptors.count(address), 1u);
           if (active.empty()) {
+            ASSERT_FALSE(touched.empty());
+            for (const auto& [master, tile] : inherited) {
+              ASSERT_EQ(touched.count(tile), 0u)
+                  << "stale selector at address " << master;
+            }
             windows->push_back({});
           }
           DmaWindow& window = windows->back();
