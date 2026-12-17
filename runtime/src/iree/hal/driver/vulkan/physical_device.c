@@ -117,6 +117,20 @@ iree_hal_memory_type_t iree_hal_vulkan_memory_type_from_properties(
   return memory_type;
 }
 
+void iree_hal_vulkan_physical_device_query_memory_heap(
+    const iree_hal_vulkan_physical_device_snapshot_t* snapshot,
+    uint32_t memory_type_index, iree_hal_memory_limit_id_t* out_storage_id,
+    uint64_t* out_capacity) {
+  const VkPhysicalDeviceMemoryProperties* memory =
+      &snapshot->memory_properties2.memoryProperties;
+  const uint32_t heap_index = memory->memoryTypes[memory_type_index].heapIndex;
+  *out_storage_id = (iree_hal_memory_limit_id_t){
+      .domain = snapshot->handle,
+      .words = {heap_index, 0},
+  };
+  *out_capacity = memory->memoryHeaps[heap_index].size;
+}
+
 //===----------------------------------------------------------------------===//
 // Instance creation
 //===----------------------------------------------------------------------===//

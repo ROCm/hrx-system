@@ -260,6 +260,10 @@ TEST_P(VulkanSlabPoolTest, CapturesExactFamiliesWithoutAllocatingBacking) {
   iree_hal_pool_capabilities_t capabilities;
   iree_hal_pool_query_capabilities(source, &capabilities);
   EXPECT_GT(capabilities.physical_capacity, 0u);
+  ASSERT_NE(capabilities.allocation_limits, nullptr);
+  EXPECT_NE(capabilities.allocation_limits->storage_id.domain, nullptr);
+  EXPECT_EQ(capabilities.allocation_limits->count, 0u);
+  EXPECT_EQ(capabilities.allocation_limits->values, nullptr);
   const iree_device_size_t min_alignment =
       iree_min((iree_device_size_t)256, capabilities.max_allocation_alignment);
   IREE_ASSERT_OK(iree_hal_pool_allocate_buffer(
@@ -1087,6 +1091,12 @@ TEST_P(VulkanSlabPoolTest, PlacementAndFamilyOrderAreIndependent) {
   EXPECT_EQ(original.placement.mode, capabilities.placement.mode);
   EXPECT_EQ(original.placement.node, capabilities.placement.node);
   EXPECT_EQ(original.memory_type, capabilities.memory_type);
+  EXPECT_EQ(original.physical_capacity, capabilities.physical_capacity);
+  ASSERT_NE(original.allocation_limits, nullptr);
+  ASSERT_NE(capabilities.allocation_limits, nullptr);
+  EXPECT_TRUE(iree_hal_memory_limit_id_equal(
+      original.allocation_limits->storage_id,
+      capabilities.allocation_limits->storage_id));
   EXPECT_EQ(iree_hal_pool_notification(source),
             iree_hal_pool_notification(reversed));
   if (original.placement.mode == IREE_HAL_POOL_PLACEMENT_REQUIRED) {

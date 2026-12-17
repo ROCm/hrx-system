@@ -44,6 +44,9 @@ typedef struct iree_hal_vulkan_slab_provider_t {
   // Immutable HAL memory properties exposed by this provider.
   iree_hal_slab_provider_properties_t properties;
 
+  // Heap supplying owned backing of the selected memory type.
+  iree_hal_pool_allocation_limits_t allocation_limits;
+
   // Queue families that may access buffers materialized from this provider.
   iree_hal_queue_family_affinity_t queue_family_affinity_mask;
 
@@ -142,7 +145,13 @@ iree_status_t iree_hal_vulkan_slab_provider_create(
   provider->memory_type_index = options.memory_type_index;
   provider->import_memory_type_bits = options.import_memory_type_bits;
   provider->properties.memory_type = options.memory_type;
-  provider->properties.physical_capacity = options.physical_capacity;
+  if (options.physical_device) {
+    iree_hal_vulkan_physical_device_query_memory_heap(
+        options.physical_device, options.memory_type_index,
+        &provider->allocation_limits.storage_id,
+        &provider->properties.physical_capacity);
+    provider->properties.allocation_limits = &provider->allocation_limits;
+  }
   provider->properties.supported_usage = options.supported_usage;
   provider->properties.queue_family_affinity =
       options.queue_family_affinity_mask;
@@ -327,6 +336,7 @@ static iree_status_t iree_hal_vulkan_slab_provider_import_slab(
     iree_hal_vulkan_slab_provider_populate_properties(
         provider, iree_hal_buffer_memory_type(buffer), &out_import->properties);
     out_import->properties.physical_capacity = 0;
+    out_import->properties.allocation_limits = NULL;
     out_import->properties.supported_usage =
         iree_hal_buffer_allowed_usage(buffer);
     out_import->slab.maintenance_range = storage->maintenance_range;
