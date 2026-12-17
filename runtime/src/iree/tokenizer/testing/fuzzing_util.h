@@ -4,35 +4,20 @@
 // See https://llvm.org/LICENSE.txt for license information.
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
-// Shared utility for tokenizer fuzz targets.
-//
-// Provides common infrastructure for all tokenizer fuzz targets:
-// - Loading a real tokenizer from HuggingFace JSON
-// - Building a complete dummy tokenizer when no JSON is specified
-// - Selecting offset tracking for encode fuzzers
-//
-// Usage from LLVMFuzzerInitialize:
+// Shared setup and incremental input for tokenizer integration fuzz targets.
+// Each libFuzzer process loads one immutable tokenizer and uses independent
+// encode and decode states for its inputs.
 //
 //   static iree_tokenizer_t* g_tokenizer = NULL;
-//   static int32_t g_vocab_size = 0;
 //
-//   extern "C" int LLVMFuzzerInitialize(int* argc, char*** argv) {
-//     (void)argc;
-//     (void)argv;
-//     iree_status_t status = iree_tokenizer_fuzz_load_or_build(
-//         &g_tokenizer, &g_vocab_size);
-//     if (!iree_status_is_ok(status)) {
-//       iree_status_fprint(stderr, status);
-//       iree_status_ignore(status);
-//       return 1;
-//     }
+//   extern "C" int LLVMFuzzerInitialize(int*, char***) {
+//     g_tokenizer = iree_tokenizer_fuzz_initialize();
 //     return 0;
 //   }
 //
-// Set IREE_TOKENIZER_FUZZ_TOKENIZER_JSON and
-// IREE_TOKENIZER_FUZZ_TRACK_OFFSETS in the fuzzer process environment before
-// invoking iree-bazel-fuzz. Every worker and crash-resistant merge subprocess
-// inherits that configuration.
+// Set IREE_TOKENIZER_FUZZ_TOKENIZER_JSON and IREE_TOKENIZER_FUZZ_TRACK_OFFSETS
+// in the fuzzer process environment. Workers and merge subprocesses inherit
+// them. Use the same settings when replaying a saved input.
 
 #ifndef IREE_TOKENIZER_TESTING_FUZZING_UTIL_H_
 #define IREE_TOKENIZER_TESTING_FUZZING_UTIL_H_
@@ -44,31 +29,35 @@
 extern "C" {
 #endif
 
-// Loads a tokenizer for fuzzing, either from a configured JSON file or by
-// building a dummy.
+// Returns a caller-owned tokenizer for the lifetime of the fuzz target.
+// IREE_TOKENIZER_FUZZ_TOKENIZER_JSON selects a Hugging Face tokenizer.json
+// or a file named for its tiktoken encoding (e.g., r50k_base.tiktoken).
 //
-// Environment:
-//   IREE_TOKENIZER_FUZZ_TOKENIZER_JSON  HuggingFace tokenizer.json path.
-//   IREE_TOKENIZER_FUZZ_TRACK_OFFSETS   Nonempty enables encode offsets.
+// With no file specified, the built-in pipeline uses
+// - 256 one-byte spellings (IDs 0-255) and 8 longer spellings (IDs 256-263)
+// - UNK=0, BOS=1 and EOS=2
+// - Whitespace segmentation and BPE with FUSE_UNK and no merges
+// - BOS/EOS templates for single sequences and pairs
+// - A ByteLevel decoder
 //
-// When IREE_TOKENIZER_FUZZ_TOKENIZER_JSON is absent, builds a complete dummy
-// tokenizer with:
-//   - 256 byte-level tokens (IDs 0-255)
-//   - 8 multi-character tokens (IDs 256-263)
-//   - Special tokens: UNK=0, BOS=1, EOS=2
-//   - Whitespace segmenter
-//   - BPE model with FUSE_UNK (no merges, character-level)
-//   - BOS/EOS postprocessor with single and pair templates
-//   - Byte-level decoder
-//
-// |out_vocab_size| receives the vocab capacity (max_token_id + 1). May be NULL
-// if the caller doesn't need it.
-iree_status_t iree_tokenizer_fuzz_load_or_build(
-    iree_tokenizer_t** out_tokenizer, int32_t* out_vocab_size);
+// Call once from LLVMFuzzerInitialize. libFuzzer ignores that function's
+// return value, so a setup error prints the diagnostic and exits the process.
+iree_tokenizer_t* iree_tokenizer_fuzz_initialize(void);
 
-// Returns true if offset tracking was configured. Only valid after
-// iree_tokenizer_fuzz_load_or_build has been called.
+// Returns true if IREE_TOKENIZER_FUZZ_TRACK_OFFSETS was nonempty at startup.
+// Only valid after iree_tokenizer_fuzz_initialize().
 bool iree_tokenizer_fuzz_track_offsets(void);
+
+// Starts with a positive |chunk_size| and extends the unconsumed prefix on
+// zero progress. With fresh output space, a split UTF-8 code point can need
+// more bytes even when the remaining input is valid. Both counts zero on
+// success means that offering all of |remaining| still made no progress.
+iree_status_t iree_tokenizer_fuzz_feed(iree_tokenizer_encode_state_t* state,
+                                       iree_string_view_t remaining,
+                                       iree_host_size_t chunk_size,
+                                       iree_tokenizer_token_output_t output,
+                                       iree_host_size_t* out_bytes_consumed,
+                                       iree_host_size_t* out_token_count);
 
 #ifdef __cplusplus
 }  // extern "C"

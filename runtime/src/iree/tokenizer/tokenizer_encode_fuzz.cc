@@ -6,19 +6,11 @@
 
 // Fuzz target for tokenizer encoding with adversarial inputs.
 //
-// Tests the encoding pipeline against:
-// - Very long input strings
-// - Inputs with all unknown characters
-// - Every Unicode category
-// - Rapid whitespace/non-whitespace alternation
-// - Invalid UTF-8 sequences
-// - Inputs that stress ring buffer wraparound
-// - Pathological patterns for BPE merging
-//
-// Uses fuzzing_util for configured real-tokenizer or dummy-tokenizer loading
-// and optional offset tracking.
-//
-// See https://iree.dev/developers/debugging/fuzzing/ for build and run info.
+// Treat the entire input as text, including malformed UTF-8. Alternating
+// whitespace and words creates many segment boundaries, while long runs
+// of unknown characters or competing BPE merges can span many feeds.
+// Exercise the one-shot and streaming APIs on the same bytes.
+// See testing/fuzzing_util.h for model selection and optional offsets.
 
 #include <stddef.h>
 #include <stdint.h>
@@ -30,28 +22,24 @@
 // Global tokenizer instance built once at fuzzer startup.
 static iree_tokenizer_t* g_tokenizer = NULL;
 
-extern "C" int LLVMFuzzerInitialize(int* argc, char*** argv) {
-  (void)argc;
-  (void)argv;
-  iree_status_t status = iree_tokenizer_fuzz_load_or_build(&g_tokenizer, NULL);
-  if (!iree_status_is_ok(status)) {
-    iree_status_fprint(stderr, status);
-    iree_status_free(status);
-    return 1;
-  }
+extern "C" int LLVMFuzzerInitialize(int*, char***) {
+  g_tokenizer = iree_tokenizer_fuzz_initialize();
   return 0;
 }
 
 extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
-  if (g_tokenizer == NULL) {
-    return 0;
-  }
-
   iree_string_view_t input =
       iree_make_string_view(reinterpret_cast<const char*>(data), size);
 
+  iree_tokenizer_token_id_t one_shot_tokens[8192];
+  iree_tokenizer_offset_t offset_storage[IREE_ARRAYSIZE(one_shot_tokens)];
+  auto* offsets =
+      iree_tokenizer_fuzz_track_offsets() ? offset_storage : nullptr;
   iree_tokenizer_encode_flags_t flags = IREE_TOKENIZER_ENCODE_FLAG_NONE;
-  if (iree_tokenizer_fuzz_track_offsets()) {
+  iree_tokenizer_offset_run_t runs[4096];
+  iree_tokenizer_offset_run_list_t offset_runs = {};
+  if (offsets) {
+    offset_runs = {IREE_ARRAYSIZE(runs), runs};
     flags |= IREE_TOKENIZER_ENCODE_FLAG_TRACK_OFFSETS;
   }
 
@@ -60,9 +48,8 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
   //===--------------------------------------------------------------------===//
 
   {
-    iree_tokenizer_token_id_t tokens[8192];
     iree_tokenizer_token_output_t output = iree_tokenizer_make_token_output(
-        tokens, NULL, NULL, IREE_ARRAYSIZE(tokens));
+        one_shot_tokens, offsets, NULL, IREE_ARRAYSIZE(one_shot_tokens));
     iree_host_size_t token_count = 0;
     iree_status_t status =
         iree_tokenizer_encode(g_tokenizer, input, flags, output,
@@ -110,41 +97,27 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
                             state_size),
         iree_make_byte_span(reinterpret_cast<uint8_t*>(transform_buffer),
                             buffer_size),
-        iree_tokenizer_offset_run_list_empty(),
-        IREE_TOKENIZER_ENCODE_FLAG_AT_INPUT_START, iree_allocator_system(),
-        &state);
+        offset_runs, IREE_TOKENIZER_ENCODE_FLAG_AT_INPUT_START | flags,
+        iree_allocator_system(), &state);
 
     if (iree_status_is_ok(status)) {
       iree_tokenizer_token_id_t tokens[1024];
       iree_tokenizer_token_output_t output = iree_tokenizer_make_token_output(
-          tokens, NULL, NULL, IREE_ARRAYSIZE(tokens));
+          tokens, offsets, NULL, IREE_ARRAYSIZE(tokens));
 
-      // Feed input in varying chunk sizes to stress edge cases.
+      static constexpr size_t kChunks[] = {1, 7, 64, 256, 512};
       iree_host_size_t offset = 0;
       while (offset < size) {
-        iree_host_size_t chunk_size = ((offset % 5) == 0)   ? 1
-                                      : ((offset % 5) == 1) ? 7
-                                      : ((offset % 5) == 2) ? 64
-                                      : ((offset % 5) == 3) ? 256
-                                                            : 512;
-        if (chunk_size > size - offset) {
-          chunk_size = size - offset;
-        }
-
-        iree_string_view_t chunk =
-            iree_make_string_view(input.data + offset, chunk_size);
-
         iree_host_size_t bytes_consumed = 0;
         iree_host_size_t token_count = 0;
-        status = iree_tokenizer_encode_state_feed(
-            state, chunk, output, &bytes_consumed, &token_count);
-        if (!iree_status_is_ok(status)) {
+        status = iree_tokenizer_fuzz_feed(
+            state, iree_string_view_remove_prefix(input, offset),
+            kChunks[offset % IREE_ARRAYSIZE(kChunks)], output, &bytes_consumed,
+            &token_count);
+        if (!iree_status_is_ok(status) || (!bytes_consumed && !token_count)) {
           break;
         }
         offset += bytes_consumed;
-        if (bytes_consumed == 0 && token_count == 0) {
-          break;  // No progress.
-        }
       }
 
       // Only accepted input belongs to completion. An invalid terminal UTF-8

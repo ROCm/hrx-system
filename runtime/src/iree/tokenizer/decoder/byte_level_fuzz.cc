@@ -36,18 +36,13 @@ static iree_tokenizer_decoder_t* g_decoder = NULL;
 extern "C" int LLVMFuzzerInitialize(int* argc, char*** argv) {
   (void)argc;
   (void)argv;
-  iree_status_t status = iree_tokenizer_decoder_byte_level_allocate(
-      iree_allocator_system(), &g_decoder);
-  if (!iree_status_is_ok(status)) {
-    iree_status_fprint(stderr, status);
-    iree_status_free(status);
-    return 1;
-  }
+  IREE_CHECK_OK(iree_tokenizer_decoder_byte_level_allocate(
+      iree_allocator_system(), &g_decoder));
   return 0;
 }
 
 extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
-  if (g_decoder == NULL || size < 2) {
+  if (size < 2) {
     return 0;
   }
 

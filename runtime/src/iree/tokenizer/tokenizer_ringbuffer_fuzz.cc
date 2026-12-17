@@ -4,25 +4,14 @@
 // See https://llvm.org/LICENSE.txt for license information.
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
-// Fuzz target for ring buffer wraparound edge cases in streaming encoding.
+// Fuzz target for ring buffer wraparound in streaming encoding.
 //
-// Tests the ring buffer management in tokenizer encode against:
-// - Alternating small/large chunks that cause wraparound
-// - Chunks that fill the buffer exactly
-// - Partial token emission followed by compaction
-// - Many small chunks accumulating
-// - Pathological patterns that stress buffer boundaries
-//
-// The key insight is that tokenizers use a ring buffer for streaming to avoid
-// copying data. Edge cases occur when:
-// - A segment spans the wraparound point
-// - The buffer fills up mid-segment
-// - Compaction must move live data while preserving segment boundaries
-//
-// Uses fuzzing_util for configured real-tokenizer or dummy-tokenizer loading
-// and optional offset tracking.
-//
-// See https://iree.dev/developers/debugging/fuzzing/ for build and run info.
+// A segment can cross the physical wrap, fill the ring exactly, or cause
+// growth while part of the segment is still live. The mirror and any copy
+// during growth must preserve those bytes and the logical segment positions.
+// The first byte selects the initial allocation. The remaining bytes supply
+// both the text and a sequence of small and large feeds.
+// See testing/fuzzing_util.h for model selection and optional offsets.
 
 #include <stddef.h>
 #include <stdint.h>
@@ -34,20 +23,13 @@
 // Global tokenizer instance.
 static iree_tokenizer_t* g_tokenizer = NULL;
 
-extern "C" int LLVMFuzzerInitialize(int* argc, char*** argv) {
-  (void)argc;
-  (void)argv;
-  iree_status_t status = iree_tokenizer_fuzz_load_or_build(&g_tokenizer, NULL);
-  if (!iree_status_is_ok(status)) {
-    iree_status_fprint(stderr, status);
-    iree_status_free(status);
-    return 1;
-  }
+extern "C" int LLVMFuzzerInitialize(int*, char***) {
+  g_tokenizer = iree_tokenizer_fuzz_initialize();
   return 0;
 }
 
 extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
-  if (g_tokenizer == NULL || size < 2) {
+  if (size < 2) {
     return 0;
   }
 
@@ -91,9 +73,16 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
     return 0;
   }
 
+  iree_tokenizer_token_id_t tokens[2048];
+  iree_tokenizer_offset_t offset_storage[IREE_ARRAYSIZE(tokens)];
+  auto* offsets =
+      iree_tokenizer_fuzz_track_offsets() ? offset_storage : nullptr;
   iree_tokenizer_encode_flags_t encode_flags =
       IREE_TOKENIZER_ENCODE_FLAG_AT_INPUT_START;
-  if (iree_tokenizer_fuzz_track_offsets()) {
+  iree_tokenizer_offset_run_t runs[4096];
+  iree_tokenizer_offset_run_list_t offset_runs = {};
+  if (offsets) {
+    offset_runs = {IREE_ARRAYSIZE(runs), runs};
     encode_flags |= IREE_TOKENIZER_ENCODE_FLAG_TRACK_OFFSETS;
   }
 
@@ -104,8 +93,7 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
                           state_size),
       iree_make_byte_span(reinterpret_cast<uint8_t*>(transform_buffer),
                           buffer_size),
-      iree_tokenizer_offset_run_list_empty(), encode_flags,
-      iree_allocator_system(), &state);
+      offset_runs, encode_flags, iree_allocator_system(), &state);
 
   if (!iree_status_is_ok(status)) {
     iree_allocator_free(iree_allocator_system(), transform_buffer);
@@ -114,42 +102,27 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
     return 0;
   }
 
-  iree_tokenizer_token_id_t tokens[2048];
   iree_tokenizer_token_output_t output = iree_tokenizer_make_token_output(
-      tokens, NULL, NULL, IREE_ARRAYSIZE(tokens));
+      tokens, offsets, NULL, IREE_ARRAYSIZE(tokens));
 
   // Feed input using chunk sizes derived from the input itself.
   // This creates data-dependent access patterns that stress ring buffer edges.
   iree_host_size_t offset = 0;
   iree_host_size_t chunk_index = 0;
   while (offset < size) {
-    // Derive chunk size from input data to create varied patterns.
-    iree_host_size_t chunk_base =
-        (chunk_index < size) ? (data[chunk_index % size] & 0x7F) + 1 : 64;
-    // Scale to range 1-512 bytes.
-    iree_host_size_t chunk_size = ((chunk_base % 64) + 1) * 8;
-    if (chunk_size > size - offset) {
-      chunk_size = size - offset;
-    }
-
-    iree_string_view_t chunk =
-        iree_make_string_view(input.data + offset, chunk_size);
-
+    iree_host_size_t selector = chunk_index < size ? data[chunk_index] + 1 : 0;
+    // Start with 8-512 bytes. A partial UTF-8 sequence can extend the offer.
+    iree_host_size_t chunk_size = ((selector % 64) + 1) * 8;
     iree_host_size_t bytes_consumed = 0;
     iree_host_size_t token_count = 0;
-    status = iree_tokenizer_encode_state_feed(state, chunk, output,
-                                              &bytes_consumed, &token_count);
-    if (!iree_status_is_ok(status)) {
+    status = iree_tokenizer_fuzz_feed(
+        state, iree_string_view_remove_prefix(input, offset), chunk_size,
+        output, &bytes_consumed, &token_count);
+    if (!iree_status_is_ok(status) || (!bytes_consumed && !token_count)) {
       break;
     }
-
     offset += bytes_consumed;
     ++chunk_index;
-
-    // Prevent infinite loops.
-    if (bytes_consumed == 0 && token_count == 0) {
-      break;
-    }
   }
 
   if (iree_status_is_ok(status) && offset == size) {

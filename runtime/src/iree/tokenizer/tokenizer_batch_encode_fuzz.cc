@@ -4,21 +4,14 @@
 // See https://llvm.org/LICENSE.txt for license information.
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
-// Fuzz target for batch encode API.
+// Fuzz target for the batch encode API.
 //
-// Tests iree_tokenizer_encode_batch which reuses state_storage across multiple
-// items via encode_state_reset. The inter-item state reuse is a distinct code
-// path from single-item encode and could have state leakage bugs.
-//
-// Exercises:
-// - Varying numbers of items (1-16)
-// - Varying text lengths per item
-// - Varying output buffer capacities per item
-// - State reuse across consecutive items
-//
-// Uses fuzzing_util for configured real-tokenizer or dummy-tokenizer loading.
-//
-// See https://iree.dev/developers/debugging/fuzzing/ for build and run info.
+// iree_tokenizer_encode_batch reuses state storage via encode_state_reset.
+// Alternating single sequences and pairs exercises both template selection
+// and the reset between items, where pending text or type IDs could leak.
+// The first two bytes select 1-16 items, template insertion and type ID
+// output. Each item's first byte determines whether and where to split it.
+// See testing/fuzzing_util.h for model selection and optional offsets.
 
 #include <stddef.h>
 #include <stdint.h>
@@ -29,15 +22,8 @@
 
 static iree_tokenizer_t* g_tokenizer = NULL;
 
-extern "C" int LLVMFuzzerInitialize(int* argc, char*** argv) {
-  (void)argc;
-  (void)argv;
-  iree_status_t status = iree_tokenizer_fuzz_load_or_build(&g_tokenizer, NULL);
-  if (!iree_status_is_ok(status)) {
-    iree_status_fprint(stderr, status);
-    iree_status_free(status);
-    return 1;
-  }
+extern "C" int LLVMFuzzerInitialize(int*, char***) {
+  g_tokenizer = iree_tokenizer_fuzz_initialize();
   return 0;
 }
 
@@ -48,7 +34,7 @@ static constexpr size_t kMaxBatchItems = 16;
 static constexpr size_t kMaxTokensPerItem = 1024;
 
 extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
-  if (g_tokenizer == NULL || size < 2) {
+  if (size < 2) {
     return 0;
   }
 

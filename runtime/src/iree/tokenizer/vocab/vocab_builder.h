@@ -6,16 +6,28 @@
 
 // Builder for constructing vocabularies from external data sources.
 //
-// Usage:
+// Example importing |count| spellings and scores in token ID order.
+//
+//   *out_vocab = NULL;
 //   iree_tokenizer_vocab_builder_t* builder = NULL;
-//   iree_tokenizer_vocab_builder_allocate(capacity, allocator, &builder);
-//   for (...) {
-//     iree_tokenizer_vocab_builder_add_token(builder, text, score, attrs);
+//   IREE_RETURN_IF_ERROR(
+//       iree_tokenizer_vocab_builder_allocate(count, allocator, &builder));
+//   iree_status_t status = iree_ok_status();
+//   for (iree_host_size_t i = 0; i < count && iree_status_is_ok(status); ++i) {
+//     status = iree_tokenizer_vocab_builder_add_token(
+//         builder, spellings[i], scores[i], attributes[i]);
 //   }
-//   iree_tokenizer_vocab_builder_set_special_token(builder, type, id);
-//   iree_tokenizer_vocab_t* vocab = NULL;
-//   iree_tokenizer_vocab_builder_build(builder, &vocab);
-//   // builder is consumed; use vocab
+//   if (iree_status_is_ok(status)) {
+//     status = iree_tokenizer_vocab_builder_set_special_token(
+//         builder, IREE_TOKENIZER_SPECIAL_TOKEN_UNK, unknown_id);
+//   }
+//   if (iree_status_is_ok(status)) {
+//     status = iree_tokenizer_vocab_builder_build(builder, out_vocab);
+//   }
+//   if (!iree_status_is_ok(status)) {
+//     iree_tokenizer_vocab_builder_free(builder);
+//   }
+//   return status;
 
 #ifndef IREE_TOKENIZER_VOCAB_BUILDER_H_
 #define IREE_TOKENIZER_VOCAB_BUILDER_H_
@@ -72,8 +84,10 @@ iree_status_t iree_tokenizer_vocab_builder_add_token_with_id(
 
 // Sets a special token ID.
 //
-// Can be called anytime before build(). Multiple calls for the same type
-// will overwrite the previous value.
+// Can be called even after the token set is sealed. Multiple calls for the
+// same type overwrite the previous value. This sets the role of the ID.
+// To skip the token during decode, also give it the SPECIAL attribute before
+// sealing the token set.
 //
 // |type| identifies which special token (UNK, BOS, EOS, etc.).
 // |token_id| is the ID of the token to mark as special (-1 to clear).
@@ -152,18 +166,20 @@ iree_status_t iree_tokenizer_vocab_builder_add_merge_with_rank(
 
 // Finalizes the vocabulary and transfers ownership.
 //
-// This consumes the builder: the builder is freed and must not be used after
-// this call. On failure, the builder is also freed.
+// On success the builder is freed and must not be used again. On failure
+// the caller still owns the builder. A failed seal leaves the token set
+// mutable. If special ID validation fails, the tokens are sealed but the
+// caller can correct the special IDs and retry build().
 //
-// |out_vocab| receives the constructed vocabulary on success.
+// |out_vocab| receives the constructed vocabulary on success or NULL on error.
 iree_status_t iree_tokenizer_vocab_builder_build(
     iree_tokenizer_vocab_builder_t* builder,
     iree_tokenizer_vocab_t** out_vocab);
 
 // Frees a builder without building a vocabulary.
 //
-// Only call this if build() will not be called (e.g., on error during token
-// addition). After build() is called, the builder is already freed.
+// Call this when abandoning construction, including after a failed build().
+// After a successful build() the builder is already freed.
 void iree_tokenizer_vocab_builder_free(iree_tokenizer_vocab_builder_t* builder);
 
 #ifdef __cplusplus

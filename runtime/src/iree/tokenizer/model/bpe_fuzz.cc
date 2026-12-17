@@ -188,6 +188,7 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
   status = iree_tokenizer_vocab_builder_build(builder, &vocab);
   if (!iree_status_is_ok(status)) {
     iree_status_ignore(status);
+    iree_tokenizer_vocab_builder_free(builder);
     return 0;
   }
 

@@ -158,20 +158,13 @@ extern "C" int LLVMFuzzerInitialize(int* argc, char*** argv) {
   iree_const_byte_span_t span =
       iree_make_const_byte_span(charsmap.data(), charsmap.size());
 
-  iree_status_t status = iree_tokenizer_precompiled_normalizer_allocate(
-      span, iree_allocator_system(), &g_normalizer);
-
-  if (!iree_status_is_ok(status)) {
-    iree_status_fprint(stderr, status);
-    iree_status_free(status);
-    return 1;
-  }
-
+  IREE_CHECK_OK(iree_tokenizer_precompiled_normalizer_allocate(
+      span, iree_allocator_system(), &g_normalizer));
   return 0;
 }
 
 extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
-  if (g_normalizer == NULL || size < 2) {
+  if (size < 2) {
     return 0;
   }
 

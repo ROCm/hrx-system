@@ -10,163 +10,99 @@
 #include <stdlib.h>
 
 #include "iree/tokenizer/decoder/byte_level.h"
-#include "iree/tokenizer/format/huggingface/tokenizer_json.h"
 #include "iree/tokenizer/model/bpe.h"
 #include "iree/tokenizer/segmenter/whitespace.h"
+#include "iree/tokenizer/testing/model_file.h"
 #include "iree/tokenizer/vocab/vocab.h"
 #include "iree/tokenizer/vocab/vocab_builder.h"
 
-// Process configuration captured during iree_tokenizer_fuzz_load_or_build.
+// Process configuration captured once during iree_tokenizer_fuzz_initialize.
 static bool g_track_offsets = false;
 
 bool iree_tokenizer_fuzz_track_offsets(void) { return g_track_offsets; }
 
-//===----------------------------------------------------------------------===//
-// Real Tokenizer Loading
-//===----------------------------------------------------------------------===//
-
-static iree_status_t iree_fuzz_load_tokenizer_from_file(
-    const char* path, iree_tokenizer_t** out_tokenizer,
-    int32_t* out_vocab_size) {
-  // Read the file contents.
-  FILE* file = fopen(path, "rb");
-  if (!file) {
-    return iree_make_status(IREE_STATUS_NOT_FOUND,
-                            "failed to open tokenizer JSON: %s", path);
+iree_status_t iree_tokenizer_fuzz_feed(iree_tokenizer_encode_state_t* state,
+                                       iree_string_view_t remaining,
+                                       iree_host_size_t chunk_size,
+                                       iree_tokenizer_token_output_t output,
+                                       iree_host_size_t* out_bytes_consumed,
+                                       iree_host_size_t* out_token_count) {
+  iree_host_size_t available = iree_min(chunk_size, remaining.size);
+  iree_status_t status = iree_ok_status();
+  while (iree_status_is_ok(status)) {
+    status = iree_tokenizer_encode_state_feed(
+        state, iree_make_string_view(remaining.data, available), output,
+        out_bytes_consumed, out_token_count);
+    if (*out_bytes_consumed || *out_token_count ||
+        available == remaining.size) {
+      break;
+    }
+    available += iree_min(available, remaining.size - available);
   }
-
-  fseek(file, 0, SEEK_END);
-  long file_size = ftell(file);
-  fseek(file, 0, SEEK_SET);
-
-  if (file_size <= 0 || file_size > 100 * 1024 * 1024) {
-    fclose(file);
-    return iree_make_status(IREE_STATUS_OUT_OF_RANGE,
-                            "tokenizer JSON file size out of range: %ld bytes",
-                            file_size);
-  }
-
-  char* buffer = NULL;
-  iree_status_t status = iree_allocator_malloc(
-      iree_allocator_system(), (iree_host_size_t)file_size, (void**)&buffer);
-  if (!iree_status_is_ok(status)) {
-    fclose(file);
-    return status;
-  }
-
-  size_t bytes_read = fread(buffer, 1, (size_t)file_size, file);
-  fclose(file);
-
-  if (bytes_read != (size_t)file_size) {
-    iree_allocator_free(iree_allocator_system(), buffer);
-    return iree_make_status(IREE_STATUS_DATA_LOSS,
-                            "short read on tokenizer JSON: %zu of %ld bytes",
-                            bytes_read, file_size);
-  }
-
-  // Parse the JSON.
-  iree_string_view_t json =
-      iree_make_string_view(buffer, (iree_host_size_t)file_size);
-  status = iree_tokenizer_from_huggingface_json(json, iree_allocator_system(),
-                                                out_tokenizer);
-  iree_allocator_free(iree_allocator_system(), buffer);
-
-  if (iree_status_is_ok(status) && out_vocab_size) {
-    *out_vocab_size = (int32_t)iree_tokenizer_vocab_capacity(
-        iree_tokenizer_vocab(*out_tokenizer));
-  }
-
   return status;
 }
 
-//===----------------------------------------------------------------------===//
-// Dummy Tokenizer Construction
-//===----------------------------------------------------------------------===//
-
-static iree_status_t iree_fuzz_build_dummy_tokenizer(
-    iree_tokenizer_t** out_tokenizer, int32_t* out_vocab_size) {
+static iree_status_t iree_tokenizer_fuzz_populate_builder(
+    iree_tokenizer_builder_t* builder) {
   iree_tokenizer_vocab_builder_t* vocab_builder = NULL;
   IREE_RETURN_IF_ERROR(iree_tokenizer_vocab_builder_allocate(
-      /*capacity_hint=*/512, iree_allocator_system(), &vocab_builder));
+      /*capacity_hint=*/264, iree_allocator_system(), &vocab_builder));
 
-  // Add 256 byte-level tokens (IDs 0-255).
-  for (int i = 0; i < 256; ++i) {
+  // IDs 0-255 represent bytes. The remaining tokens exercise longer lookups.
+  iree_status_t status = iree_ok_status();
+  for (int i = 0; i < 256 && iree_status_is_ok(status); ++i) {
     char c = (char)i;
-    iree_status_t status = iree_tokenizer_vocab_builder_add_token(
+    status = iree_tokenizer_vocab_builder_add_token(
         vocab_builder, iree_make_string_view(&c, 1), 0.0f,
         IREE_TOKENIZER_TOKEN_ATTR_NONE);
-    if (!iree_status_is_ok(status)) {
-      iree_tokenizer_vocab_builder_free(vocab_builder);
-      return status;
-    }
   }
-
-  // Add multi-character tokens to exercise merge/decode logic.
-  static const char* const kMultiTokens[] = {
+  static const char* const extra_tokens[] = {
       "hello", "world", "the ", " and ", "\n\n", "  ", "...", "!!!",
   };
-  for (size_t i = 0; i < sizeof(kMultiTokens) / sizeof(kMultiTokens[0]); ++i) {
-    iree_status_t status = iree_tokenizer_vocab_builder_add_token(
-        vocab_builder, iree_make_cstring_view(kMultiTokens[i]), 0.0f,
+  for (size_t i = 0;
+       i < IREE_ARRAYSIZE(extra_tokens) && iree_status_is_ok(status); ++i) {
+    status = iree_tokenizer_vocab_builder_add_token(
+        vocab_builder, iree_make_cstring_view(extra_tokens[i]), 0.0f,
         IREE_TOKENIZER_TOKEN_ATTR_NONE);
-    if (!iree_status_is_ok(status)) {
-      iree_tokenizer_vocab_builder_free(vocab_builder);
-      return status;
-    }
   }
-
-  // Mark special tokens.
-  IREE_RETURN_IF_ERROR(iree_tokenizer_vocab_builder_set_special_token(
-      vocab_builder, IREE_TOKENIZER_SPECIAL_TOKEN_UNK, 0));
-  IREE_RETURN_IF_ERROR(iree_tokenizer_vocab_builder_set_special_token(
-      vocab_builder, IREE_TOKENIZER_SPECIAL_TOKEN_BOS, 1));
-  IREE_RETURN_IF_ERROR(iree_tokenizer_vocab_builder_set_special_token(
-      vocab_builder, IREE_TOKENIZER_SPECIAL_TOKEN_EOS, 2));
-
+  // Assign roles without changing the ordinary vocabulary attributes.
+  static const iree_tokenizer_special_token_t special_tokens[] = {
+      IREE_TOKENIZER_SPECIAL_TOKEN_UNK,
+      IREE_TOKENIZER_SPECIAL_TOKEN_BOS,
+      IREE_TOKENIZER_SPECIAL_TOKEN_EOS,
+  };
+  for (size_t i = 0;
+       i < IREE_ARRAYSIZE(special_tokens) && iree_status_is_ok(status); ++i) {
+    status = iree_tokenizer_vocab_builder_set_special_token(
+        vocab_builder, special_tokens[i], (int32_t)i);
+  }
   iree_tokenizer_vocab_t* vocab = NULL;
-  iree_status_t status =
-      iree_tokenizer_vocab_builder_build(vocab_builder, &vocab);
+  if (iree_status_is_ok(status)) {
+    status = iree_tokenizer_vocab_builder_build(vocab_builder, &vocab);
+  }
   if (!iree_status_is_ok(status)) {
+    iree_tokenizer_vocab_builder_free(vocab_builder);
     return status;
   }
+  iree_tokenizer_builder_set_vocab(builder, vocab);
 
-  // Build the tokenizer.
-  iree_tokenizer_builder_t builder;
-  iree_tokenizer_builder_initialize(iree_allocator_system(), &builder);
-
-  // Whitespace segmenter.
   iree_tokenizer_segmenter_t* segmenter = NULL;
-  status = iree_tokenizer_segmenter_whitespace_allocate(iree_allocator_system(),
-                                                        &segmenter);
-  if (!iree_status_is_ok(status)) {
-    iree_tokenizer_builder_deinitialize(&builder);
-    iree_tokenizer_vocab_free(vocab);
-    return status;
-  }
-  iree_tokenizer_builder_set_segmenter(&builder, segmenter);
+  IREE_RETURN_IF_ERROR(iree_tokenizer_segmenter_whitespace_allocate(
+      iree_allocator_system(), &segmenter));
+  iree_tokenizer_builder_set_segmenter(builder, segmenter);
 
-  // BPE model (no merges = character-level tokenization).
   iree_tokenizer_model_t* model = NULL;
-  status = iree_tokenizer_bpe_model_allocate(
-      vocab, IREE_TOKENIZER_BPE_FLAG_FUSE_UNK, iree_allocator_system(), &model);
-  if (!iree_status_is_ok(status)) {
-    iree_tokenizer_builder_deinitialize(&builder);
-    iree_tokenizer_vocab_free(vocab);
-    return status;
-  }
-  iree_tokenizer_builder_set_model(&builder, model);
-  iree_tokenizer_builder_set_vocab(&builder, vocab);
+  IREE_RETURN_IF_ERROR(
+      iree_tokenizer_bpe_model_allocate(vocab, IREE_TOKENIZER_BPE_FLAG_FUSE_UNK,
+                                        iree_allocator_system(), &model));
+  iree_tokenizer_builder_set_model(builder, model);
 
-  // Byte-level decoder.
   iree_tokenizer_decoder_t* decoder = NULL;
-  status = iree_tokenizer_decoder_byte_level_allocate(iree_allocator_system(),
-                                                      &decoder);
-  if (!iree_status_is_ok(status)) {
-    iree_tokenizer_builder_deinitialize(&builder);
-    return status;
-  }
-  iree_tokenizer_builder_set_decoder(&builder, decoder);
+  IREE_RETURN_IF_ERROR(iree_tokenizer_decoder_byte_level_allocate(
+      iree_allocator_system(), &decoder));
+  iree_tokenizer_builder_set_decoder(builder, decoder);
 
+  // [BOS] A [EOS] or [BOS] A [EOS] B [EOS]. Type ID 1 starts with B.
   iree_tokenizer_postprocessor_template_t single_template = {0};
   single_template.prefix_count = 1;
   single_template.suffix_count = 1;
@@ -185,44 +121,37 @@ static iree_status_t iree_fuzz_build_dummy_tokenizer(
   pair_template.type_ids[2] = 1;
 
   iree_tokenizer_postprocessor_t postprocessor;
-  status = iree_tokenizer_postprocessor_initialize(
+  IREE_RETURN_IF_ERROR(iree_tokenizer_postprocessor_initialize(
       &single_template, &pair_template, IREE_TOKENIZER_POSTPROCESSOR_FLAG_NONE,
-      &postprocessor);
-  if (!iree_status_is_ok(status)) {
-    iree_tokenizer_builder_deinitialize(&builder);
-    return status;
-  }
-  iree_tokenizer_builder_set_postprocessor(&builder, postprocessor);
-
-  // Build.
-  status = iree_tokenizer_builder_build(&builder, out_tokenizer);
-  iree_tokenizer_builder_deinitialize(&builder);
-
-  if (iree_status_is_ok(status) && out_vocab_size) {
-    *out_vocab_size = (int32_t)iree_tokenizer_vocab_capacity(vocab);
-  }
-
-  return status;
+      &postprocessor));
+  iree_tokenizer_builder_set_postprocessor(builder, postprocessor);
+  return iree_ok_status();
 }
 
-//===----------------------------------------------------------------------===//
-// Public API
-//===----------------------------------------------------------------------===//
-
-iree_status_t iree_tokenizer_fuzz_load_or_build(
-    iree_tokenizer_t** out_tokenizer, int32_t* out_vocab_size) {
-  const char* tokenizer_json_path =
-      getenv("IREE_TOKENIZER_FUZZ_TOKENIZER_JSON");
+iree_tokenizer_t* iree_tokenizer_fuzz_initialize(void) {
+  const char* path = getenv("IREE_TOKENIZER_FUZZ_TOKENIZER_JSON");
   const char* track_offsets = getenv("IREE_TOKENIZER_FUZZ_TRACK_OFFSETS");
   g_track_offsets = track_offsets && track_offsets[0];
 
-  if (tokenizer_json_path && tokenizer_json_path[0]) {
-    fprintf(stderr, "fuzzing_util: loading tokenizer from %s\n",
-            tokenizer_json_path);
-    return iree_fuzz_load_tokenizer_from_file(tokenizer_json_path,
-                                              out_tokenizer, out_vocab_size);
+  iree_tokenizer_t* tokenizer = NULL;
+  fprintf(stderr, "Tokenizer: %s\n", path ? path : "built-in byte vocabulary");
+  iree_status_t status;
+  if (path) {
+    status = iree_tokenizer_test_load_file(path, "", &tokenizer);
+  } else {
+    iree_tokenizer_builder_t builder;
+    iree_tokenizer_builder_initialize(iree_allocator_system(), &builder);
+    status = iree_tokenizer_fuzz_populate_builder(&builder);
+    if (iree_status_is_ok(status)) {
+      status = iree_tokenizer_builder_build(&builder, &tokenizer);
+    }
+    iree_tokenizer_builder_deinitialize(&builder);
   }
-
-  fprintf(stderr, "fuzzing_util: using dummy tokenizer (264 tokens)\n");
-  return iree_fuzz_build_dummy_tokenizer(out_tokenizer, out_vocab_size);
+  if (!iree_status_is_ok(status)) {
+    // libFuzzer ignores LLVMFuzzerInitialize's return value.
+    iree_status_fprint(stderr, status);
+    iree_status_free(status);
+    exit(EXIT_FAILURE);
+  }
+  return tokenizer;
 }

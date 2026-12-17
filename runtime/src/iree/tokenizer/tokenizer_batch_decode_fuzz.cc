@@ -4,22 +4,14 @@
 // See https://llvm.org/LICENSE.txt for license information.
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
-// Fuzz target for batch decode API.
+// Fuzz target for the batch decode API.
 //
-// Tests iree_tokenizer_decode_batch which reuses state_storage across multiple
-// items. The inter-item state reuse is a distinct code path from single-item
-// decode and could have state leakage bugs.
-//
-// Exercises:
-// - Varying numbers of items (1-16)
-// - Varying token sequence lengths per item
-// - Varying output buffer capacities per item
-// - State reuse across consecutive items
-// - Mix of valid and out-of-range token IDs
-//
-// Uses fuzzing_util for configured real-tokenizer or dummy-tokenizer loading.
-//
-// See https://iree.dev/developers/debugging/fuzzing/ for build and run info.
+// iree_tokenizer_decode_batch reuses state storage across consecutive items.
+// A partial character or first-token state from one item must not carry
+// into the next. The first byte selects 1-16 items. The remaining bytes
+// supply little-endian IDs, including negative and out-of-range values.
+// Both special-token policies run on the same partition, even when some
+// items are empty. See testing/fuzzing_util.h for model selection.
 
 #include <stddef.h>
 #include <stdint.h>
@@ -29,18 +21,9 @@
 #include "iree/tokenizer/tokenizer.h"
 
 static iree_tokenizer_t* g_tokenizer = NULL;
-static int32_t g_vocab_size = 0;
 
-extern "C" int LLVMFuzzerInitialize(int* argc, char*** argv) {
-  (void)argc;
-  (void)argv;
-  iree_status_t status =
-      iree_tokenizer_fuzz_load_or_build(&g_tokenizer, &g_vocab_size);
-  if (!iree_status_is_ok(status)) {
-    iree_status_fprint(stderr, status);
-    iree_status_free(status);
-    return 1;
-  }
+extern "C" int LLVMFuzzerInitialize(int*, char***) {
+  g_tokenizer = iree_tokenizer_fuzz_initialize();
   return 0;
 }
 
@@ -54,7 +37,7 @@ static constexpr size_t kMaxTokensPerItem = 256;
 static constexpr size_t kMaxTextPerItem = 4096;
 
 extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
-  if (g_tokenizer == NULL || size < 6) {
+  if (size < 1 + sizeof(int32_t)) {
     return 0;
   }
 
@@ -63,56 +46,30 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
   data++;
   size--;
 
-  // Interpret remaining bytes as int32_t token IDs.
+  // The count byte leaves the ID payload unaligned.
+  iree_tokenizer_token_id_t token_ids[kMaxBatchItems * kMaxTokensPerItem];
   size_t total_tokens = size / sizeof(int32_t);
-  if (total_tokens == 0) {
-    return 0;
+  if (total_tokens > item_count * kMaxTokensPerItem) {
+    total_tokens = item_count * kMaxTokensPerItem;
   }
-  const int32_t* all_tokens = reinterpret_cast<const int32_t*>(data);
+  for (size_t i = 0; i < total_tokens; ++i) {
+    token_ids[i] =
+        (int32_t)iree_unaligned_load_le_u32(data + i * sizeof(int32_t));
+  }
 
-  // Partition tokens among items.
+  // Distribute the remainder so no item exceeds kMaxTokensPerItem.
   iree_tokenizer_decode_batch_item_t items[kMaxBatchItems];
   char text_storage[kMaxBatchItems * kMaxTextPerItem];
-
+  size_t per_item = total_tokens / item_count;
+  size_t remainder = total_tokens % item_count;
   size_t token_offset = 0;
-  size_t tokens_per_item = total_tokens / item_count;
-  if (tokens_per_item > kMaxTokensPerItem) {
-    tokens_per_item = kMaxTokensPerItem;
-  }
-  if (tokens_per_item == 0) {
-    tokens_per_item = 1;
-  }
-
   for (size_t i = 0; i < item_count; ++i) {
-    size_t item_tokens =
-        (i == item_count - 1) ? (total_tokens - token_offset) : tokens_per_item;
-    if (item_tokens > kMaxTokensPerItem) {
-      item_tokens = kMaxTokensPerItem;
-    }
-    if (token_offset + item_tokens > total_tokens) {
-      item_tokens = total_tokens - token_offset;
-    }
-
+    size_t count = per_item + (i < remainder);
     items[i].tokens = iree_tokenizer_make_token_id_list(
-        all_tokens + token_offset, item_tokens);
-
-    char* item_text = &text_storage[i * kMaxTextPerItem];
-    items[i].text_output =
-        iree_make_mutable_string_view(item_text, kMaxTextPerItem);
-    items[i].out_text_length = 0;
-
-    token_offset += item_tokens;
-    if (token_offset >= total_tokens) {
-      // Remaining items get empty token lists.
-      for (size_t j = i + 1; j < item_count; ++j) {
-        items[j].tokens = iree_tokenizer_make_token_id_list(NULL, 0);
-        char* empty_text = &text_storage[j * kMaxTextPerItem];
-        items[j].text_output =
-            iree_make_mutable_string_view(empty_text, kMaxTextPerItem);
-        items[j].out_text_length = 0;
-      }
-      break;
-    }
+        count ? token_ids + token_offset : nullptr, count);
+    items[i].text_output = iree_make_mutable_string_view(
+        text_storage + i * kMaxTextPerItem, kMaxTextPerItem);
+    token_offset += count;
   }
 
   //===--------------------------------------------------------------------===//
@@ -148,11 +105,6 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
   //===--------------------------------------------------------------------===//
   // Test: Batch decode with skip_special_tokens
   //===--------------------------------------------------------------------===//
-
-  // Reset output lengths for second pass.
-  for (size_t i = 0; i < item_count; ++i) {
-    items[i].out_text_length = 0;
-  }
 
   status = iree_tokenizer_decode_batch(
       g_tokenizer, items, item_count,

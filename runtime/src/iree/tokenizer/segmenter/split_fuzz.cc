@@ -52,39 +52,21 @@ static void check_segments(iree_host_size_t input_size,
 static iree_tokenizer_segmenter_t* compile_segmenter(
     const char* pattern, iree_tokenizer_regex_split_behavior_t behavior,
     bool invert) {
-  // Compile pattern to binary DFA data.
-  uint8_t* dfa_data = NULL;
+  uint8_t* dfa_data = nullptr;
   iree_host_size_t dfa_size = 0;
-  iree_tokenizer_regex_compile_error_t error = {0};
-  iree_status_t status = iree_tokenizer_regex_compile(
+  iree_tokenizer_regex_compile_error_t error = {};
+  IREE_CHECK_OK(iree_tokenizer_regex_compile(
       iree_make_cstring_view(pattern),
       IREE_TOKENIZER_UTIL_REGEX_COMPILE_FLAG_NONE, iree_allocator_system(),
-      &dfa_data, &dfa_size, &error);
-  if (!iree_status_is_ok(status)) {
-    iree_status_ignore(status);
-    return NULL;
-  }
-
-  // Load the DFA from binary data.
-  iree_tokenizer_regex_dfa_t dfa = {0};
-  status = iree_tokenizer_regex_dfa_load(
-      iree_make_const_byte_span(dfa_data, dfa_size), &dfa);
-  if (!iree_status_is_ok(status)) {
-    iree_status_ignore(status);
-    iree_allocator_free(iree_allocator_system(), dfa_data);
-    return NULL;
-  }
-
-  // Create segmenter (takes ownership of dfa_data on success).
-  iree_tokenizer_segmenter_t* segmenter = NULL;
-  status = iree_tokenizer_segmenter_split_allocate(
-      dfa, dfa_data, behavior, invert, iree_allocator_system(), &segmenter);
-  if (!iree_status_is_ok(status)) {
-    iree_status_ignore(status);
-    iree_allocator_free(iree_allocator_system(), dfa_data);
-    return NULL;
-  }
-
+      &dfa_data, &dfa_size, &error));
+  // Loading the DFA borrows its compiled bytes. On successful construction
+  // the segmenter takes ownership of dfa_data.
+  iree_tokenizer_regex_dfa_t dfa = {};
+  IREE_CHECK_OK(iree_tokenizer_regex_dfa_load(
+      iree_make_const_byte_span(dfa_data, dfa_size), &dfa));
+  iree_tokenizer_segmenter_t* segmenter = nullptr;
+  IREE_CHECK_OK(iree_tokenizer_segmenter_split_allocate(
+      dfa, dfa_data, behavior, invert, iree_allocator_system(), &segmenter));
   return segmenter;
 }
 
@@ -123,10 +105,6 @@ extern "C" int LLVMFuzzerInitialize(int* argc, char*** argv) {
 static void process_with_chunk_size(iree_tokenizer_segmenter_t* segmenter,
                                     const uint8_t* data, size_t size,
                                     size_t chunk_size) {
-  if (!segmenter) {
-    return;
-  }
-
   iree_host_size_t state_size = iree_tokenizer_segmenter_state_size(segmenter);
   if (state_size == 0 || state_size > 64 * 1024) {
     return;
@@ -212,11 +190,9 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
 
   // Test each pre-compiled segmenter with different chunk sizes.
   for (size_t i = 0; i < g_segmenter_count; ++i) {
-    if (g_segmenters[i]) {
-      process_with_chunk_size(g_segmenters[i], data, size, 1);
-      process_with_chunk_size(g_segmenters[i], data, size, 7);
-      process_with_chunk_size(g_segmenters[i], data, size, size);
-    }
+    process_with_chunk_size(g_segmenters[i], data, size, 1);
+    process_with_chunk_size(g_segmenters[i], data, size, 7);
+    process_with_chunk_size(g_segmenters[i], data, size, size);
   }
 
   return 0;
