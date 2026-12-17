@@ -132,17 +132,23 @@ int32_t iree_tokenizer_vocab_builder_lookup(
 int32_t iree_tokenizer_vocab_builder_lookup_model_token(
     const iree_tokenizer_vocab_builder_t* builder, iree_string_view_t text);
 
-// Adds a BPE merge rule.
-//
-// Merges are stored in the order added (rank order). Index 0 = highest
-// priority merge (applied first during encoding).
-//
-// |left_id| and |right_id| are the token IDs to merge. The result token ID
-// is implicitly determined by the vocabulary (the token whose text is the
-// concatenation of left and right).
+// Adds a BPE merge rule with its insertion index as its rank (0 first).
+// The result is the vocabulary token whose spelling is the concatenation of
+// the left and right spellings.
 iree_status_t iree_tokenizer_vocab_builder_add_merge(
     iree_tokenizer_vocab_builder_t* builder, uint32_t left_id,
     uint32_t right_id);
+
+// Adds a BPE rule with an explicit rank in [0, UINT32_MAX). Lower ranks
+// merge first. Among equally ranked adjacent pairs, the leftmost wins after
+// each merge. Every pair must be unique when using explicit ranks.
+//
+// To import score-based BPE, assign a rank to each distinct result score in
+// descending order and use it for every eligible decomposition of that result.
+// Rules added with add_merge() still take their insertion index as their rank.
+iree_status_t iree_tokenizer_vocab_builder_add_merge_with_rank(
+    iree_tokenizer_vocab_builder_t* builder, uint32_t left_id,
+    uint32_t right_id, uint32_t rank);
 
 // Finalizes the vocabulary and transfers ownership.
 //

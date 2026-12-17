@@ -23,7 +23,7 @@ namespace {
 struct Dictionary {
   // Token spellings indexed by ID.
   std::vector<std::string> vocabulary;
-  // Adjacent token pairs in priority order.
+  // Eligible adjacent pairs, in insertion order.
   std::vector<std::pair<int32_t, int32_t>> rules;
   // Virtual text appended to the final initial symbol.
   std::string suffix;
@@ -33,7 +33,8 @@ struct Dictionary {
     return it == vocabulary.end() ? -1 : it - vocabulary.begin();
   }
 
-  std::vector<int32_t> Reference(const std::string& text) const {
+  std::vector<int32_t> Reference(const std::string& text,
+                                 const std::vector<uint32_t>& ranks) const {
     std::vector<int32_t> tokens;
     for (size_t i = 0; i < text.size(); ++i) {
       std::string atom(1, text[i]);
@@ -46,17 +47,23 @@ struct Dictionary {
       }
     }
     while (tokens.size() > 1) {
-      size_t rank = rules.size(), position = 0;
+      uint32_t best_rank = UINT32_MAX;
+      size_t position = 0;
       for (size_t i = 0; i + 1 < tokens.size(); ++i) {
         auto pair = std::make_pair(tokens[i], tokens[i + 1]);
         auto it = std::find(rules.begin(), rules.end(), pair);
-        size_t candidate_rank = it - rules.begin();
-        if (candidate_rank < rank) {
-          rank = candidate_rank;
+        if (it == rules.end()) {
+          continue;
+        }
+        size_t index = it - rules.begin();
+        uint32_t rank =
+            ranks.empty() ? static_cast<uint32_t>(index) : ranks[index];
+        if (rank < best_rank) {
+          best_rank = rank;
           position = i;
         }
       }
-      if (rank == rules.size()) {
+      if (best_rank == UINT32_MAX) {
         break;
       }
       tokens[position] = Lookup(vocabulary[tokens[position]] +
@@ -66,13 +73,19 @@ struct Dictionary {
     return tokens;
   }
 
-  void Check(const std::vector<std::string>& inputs) const {
+  void Check(const std::vector<std::string>& inputs,
+             const std::vector<uint32_t>& ranks = {}) const {
     testing::ScopedVocabBuilder builder;
     for (const auto& token : vocabulary) {
       builder.AddToken(token.c_str());
     }
-    for (auto pair : rules) {
-      builder.AddMerge(pair.first, pair.second);
+    for (size_t i = 0; i < rules.size(); ++i) {
+      auto pair = rules[i];
+      if (ranks.empty()) {
+        builder.AddMerge(pair.first, pair.second);
+      } else {
+        builder.AddMergeWithRank(pair.first, pair.second, ranks[i]);
+      }
     }
     testing::ScopedVocab vocab(builder.Build());
     iree_tokenizer_model_t* raw_model = nullptr;
@@ -96,16 +109,12 @@ struct Dictionary {
           &consumed, &count));
       ASSERT_EQ(consumed, 1u);
       actual.resize(count);
-      ASSERT_EQ(actual, Reference(input));
+      ASSERT_EQ(actual, Reference(input, ranks));
     }
   }
 };
 
-TEST(BpeReference, CompleteMergeOrderFamily) {
-  Dictionary dictionary{{"a", "b", "aa", "ab", "ba", "bb", "aaa", "aab", "aba",
-                         "abb", "baa", "bab", "bba", "bbb"},
-                        {{0, 0}, {0, 1}, {1, 0}, {2, 0}, {0, 2}},
-                        ""};
+static std::vector<std::string> BinaryInputs() {
   std::vector<std::string> inputs;
   for (size_t length = 1; length <= 7; ++length) {
     for (size_t pattern = 0; pattern < (size_t{1} << length); ++pattern) {
@@ -116,11 +125,76 @@ TEST(BpeReference, CompleteMergeOrderFamily) {
       inputs.push_back(text);
     }
   }
+  return inputs;
+}
+
+TEST(BpeReference, CompleteMergeOrderFamily) {
+  Dictionary dictionary{{"a", "b", "aa", "ab", "ba", "bb", "aaa", "aab", "aba",
+                         "abb", "baa", "bab", "bba", "bbb"},
+                        {{0, 0}, {0, 1}, {1, 0}, {2, 0}, {0, 2}},
+                        ""};
+  const auto inputs = BinaryInputs();
   std::sort(dictionary.rules.begin(), dictionary.rules.end());
   do {
     dictionary.Check(inputs);
   } while (
       std::next_permutation(dictionary.rules.begin(), dictionary.rules.end()));
+}
+
+// Try every assignment of three sparse priority levels to four results.
+// Both decompositions of "aab" carry its priority, even when they become
+// eligible after a lower-priority merge.
+TEST(BpeReference, TiedResultPriorityFamily) {
+  Dictionary dictionary{{"a", "b", "aa", "ab", "ba", "aab"},
+                        {{0, 0}, {0, 1}, {1, 0}, {2, 1}, {0, 3}},
+                        ""};
+  const auto inputs = BinaryInputs();
+  const uint32_t ranks[] = {0, 7, UINT32_MAX - 1};
+  for (uint32_t aa : ranks) {
+    for (uint32_t ab : ranks) {
+      for (uint32_t ba : ranks) {
+        for (uint32_t aab : ranks) {
+          dictionary.Check(inputs, {aa, ab, ba, aab, aab});
+        }
+      }
+    }
+  }
+}
+
+// The new pair "ab" + "c" beats the pending "c" + "d" by position.
+// Cover the short-segment backtracker and the large-segment candidate heap.
+TEST(BpeReference, TiesAfterMerging) {
+  testing::ScopedVocabBuilder builder;
+  for (const char* token : {"a", "b", "c", "d", "ab", "abc", "cd"}) {
+    builder.AddToken(token);
+  }
+  builder.AddMergeWithRank(2, 3, UINT32_MAX - 1);
+  builder.AddMergeWithRank(4, 2, UINT32_MAX - 1);
+  builder.AddMergeWithRank(0, 1, UINT32_MAX - 1);
+  testing::ScopedVocab vocab(builder.Build());
+  iree_tokenizer_model_t* raw_model = nullptr;
+  IREE_ASSERT_OK(iree_tokenizer_bpe_model_allocate(
+      vocab.get(), IREE_TOKENIZER_BPE_FLAG_NONE, iree_allocator_system(),
+      &raw_model));
+  testing::ScopedModel model(raw_model);
+  for (size_t copies : {1u, 1025u}) {
+    std::string input;
+    for (size_t i = 0; i < copies; ++i) {
+      input += "abcd";
+    }
+    auto result = testing::EncodeWithOffsetsAndFinalize(
+        model.get(), input, /*expect_pending_after_encode=*/false);
+    ASSERT_EQ(result.tokens.size(), 2 * copies);
+    ASSERT_EQ(result.offsets.size(), 2 * copies);
+    for (size_t i = 0; i < copies; ++i) {
+      EXPECT_EQ(result.tokens[2 * i], 5);
+      EXPECT_EQ(result.offsets[2 * i].start, 4 * i);
+      EXPECT_EQ(result.offsets[2 * i].end, 4 * i + 3);
+      EXPECT_EQ(result.tokens[2 * i + 1], 3);
+      EXPECT_EQ(result.offsets[2 * i + 1].start, 4 * i + 3);
+      EXPECT_EQ(result.offsets[2 * i + 1].end, 4 * i + 4);
+    }
+  }
 }
 
 TEST(BpeReference, MissingAtomicTokens) {

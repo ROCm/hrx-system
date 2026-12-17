@@ -55,7 +55,7 @@ static_assert(sizeof(iree_tokenizer_token_t) == 8,
 //===----------------------------------------------------------------------===//
 
 // BPE merge rule: left_id + right_id merged to form a new token.
-// Stored in rank order (index 0 = highest priority merge).
+// The vocabulary holds any explicit priorities separately from these IDs.
 typedef struct iree_tokenizer_merge_t {
   uint32_t left_id;   // Left token ID.
   uint32_t right_id;  // Right token ID.

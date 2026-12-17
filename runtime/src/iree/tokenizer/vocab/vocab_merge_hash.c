@@ -22,7 +22,7 @@ iree_status_t iree_tokenizer_vocab_merge_hash_build(
   IREE_TRACE_ZONE_BEGIN(z0);
 
   iree_host_size_t merge_count = iree_tokenizer_vocab_merge_count(vocab);
-  if (merge_count > UINT32_MAX || merge_count > (IREE_HOST_SIZE_MAX - 6) / 10) {
+  if (merge_count > (IREE_HOST_SIZE_MAX - 6) / 10) {
     IREE_RETURN_AND_END_ZONE(
         z0,
         iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
@@ -52,7 +52,7 @@ iree_status_t iree_tokenizer_vocab_merge_hash_build(
 
   hash->allocator = allocator;
   hash->capacity = capacity;
-  hash->count = merge_count;
+  hash->count = 0;
 
   if (capacity == 0) {
     // No merges - return empty hash table (FAM has zero elements).
@@ -76,19 +76,24 @@ iree_status_t iree_tokenizer_vocab_merge_hash_build(
   // Validate the model's rules before publishing the immutable table. A found
   // entry must always contain a valid result ID for the encoding hot path.
   iree_host_size_t mask = capacity - 1;
-  for (iree_host_size_t rank = 0;
-       rank < merge_count && iree_status_is_ok(status); ++rank) {
-    iree_tokenizer_merge_t merge = iree_tokenizer_vocab_merge(vocab, rank);
+  const uint32_t* ranks = iree_tokenizer_vocab_merge_ranks(vocab);
+  const iree_tokenizer_token_t* tokens = iree_tokenizer_vocab_tokens(vocab);
+  for (iree_host_size_t i = 0; i < merge_count && iree_status_is_ok(status);
+       ++i) {
+    iree_tokenizer_merge_t merge = iree_tokenizer_vocab_merge(vocab, i);
     iree_string_view_t left_text =
         iree_tokenizer_vocab_token_text(vocab, merge.left_id);
     iree_string_view_t right_text =
         iree_tokenizer_vocab_token_text(vocab, merge.right_id);
-    if (left_text.size == 0 || right_text.size == 0) {
-      status = iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                                "BPE merge %" PRIhsz
-                                " references missing or empty token (%" PRIu32
-                                ", %" PRIu32 ")",
-                                rank, merge.left_id, merge.right_id);
+    if (left_text.size == 0 || right_text.size == 0 ||
+        iree_any_bit_set(tokens[merge.left_id].attributes |
+                             tokens[merge.right_id].attributes,
+                         IREE_TOKENIZER_TOKEN_ATTR_ADDED_ONLY)) {
+      status = iree_make_status(
+          IREE_STATUS_INVALID_ARGUMENT,
+          "BPE merge %" PRIhsz
+          " references missing or empty model token (%" PRIu32 ", %" PRIu32 ")",
+          i, merge.left_id, merge.right_id);
       continue;
     }
 
@@ -100,23 +105,38 @@ iree_status_t iree_tokenizer_vocab_merge_hash_build(
       result_id = iree_tokenizer_vocab_lookup(
           vocab, iree_make_string_view(concat_buffer, concat_length));
     }
-    if (result_id < 0) {
+    if (result_id < 0 ||
+        iree_any_bit_set(tokens[result_id].attributes,
+                         IREE_TOKENIZER_TOKEN_ATTR_ADDED_ONLY)) {
       status =
           iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
                            "BPE merge %" PRIhsz " result for tokens (%" PRIu32
-                           ", %" PRIu32 ") is absent from the vocabulary",
-                           rank, merge.left_id, merge.right_id);
+                           ", %" PRIu32 ") is absent from the model vocabulary",
+                           i, merge.left_id, merge.right_id);
       continue;
     }
 
     uint64_t key =
         iree_tokenizer_merge_hash_pack_key(merge.left_id, merge.right_id);
     iree_host_size_t index = iree_tokenizer_merge_hash_fn(key) & mask;
-    while (hash->entries[index].key != IREE_TOKENIZER_MERGE_HASH_EMPTY_KEY) {
+    while (hash->entries[index].key != IREE_TOKENIZER_MERGE_HASH_EMPTY_KEY &&
+           hash->entries[index].key != key) {
       index = (index + 1) & mask;
     }
+    if (hash->entries[index].key == key) {
+      // Ordered rules give the first occurrence priority. Explicitly
+      // ranked rules must assign a single priority to each pair.
+      if (ranks) {
+        status = iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                                  "duplicate ranked BPE pair (%" PRIu32
+                                  ", %" PRIu32 ") at index %" PRIhsz,
+                                  merge.left_id, merge.right_id, i);
+      }
+      continue;
+    }
+    ++hash->count;
     hash->entries[index].key = key;
-    hash->entries[index].rank = (uint32_t)rank;
+    hash->entries[index].rank = ranks ? ranks[i] : (uint32_t)i;
     hash->entries[index].result_id = result_id;
   }
 

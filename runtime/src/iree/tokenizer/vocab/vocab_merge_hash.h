@@ -85,10 +85,9 @@ typedef struct iree_tokenizer_vocab_merge_hash_t {
 } iree_tokenizer_vocab_merge_hash_t;
 
 // Builds a merge hash table from a vocabulary's merge rules.
-// The vocab's merges are stored in rank order where index 0 is the highest
-// priority merge. The result token for each merge is looked up from the vocab.
-// Rejects rules whose operands are empty/missing or whose concatenation is not
-// a vocabulary token. On failure, |out_hash| is NULL.
+// Each entry takes its explicit rank or the rule's insertion index. Explicitly
+// ranked pairs must be unique. Both operands and their concatenation must be
+// nonempty model vocabulary tokens. On failure, |out_hash| is NULL.
 iree_status_t iree_tokenizer_vocab_merge_hash_build(
     const struct iree_tokenizer_vocab_t* vocab, iree_allocator_t allocator,
     iree_tokenizer_vocab_merge_hash_t** out_hash);
