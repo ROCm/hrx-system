@@ -118,6 +118,7 @@ struct DmaWindow {
   size_t executions;  // Total task iterations on those endpoints.
   size_t workers;     // Cores enabled and joined with those endpoints.
   size_t resets;      // SRAM DMA channels explicitly stopped before reuse.
+  size_t selections;  // Master writes between this and the preceding window.
   uint64_t external_words;  // Total traffic in both directions at the shim.
 };
 
@@ -141,6 +142,9 @@ void ReadDmaWindows(iree_hal_amd_xdna_image_t* image,
   // receiver. Model all data masters as unknown at program entry.
   std::map<uint32_t, uint32_t> inherited;
   std::set<uint32_t> touched;
+  std::map<uint32_t, uint32_t> configured;
+  std::set<uint32_t> enabled;
+  size_t selections = 0;
   const auto* family = &loom_aie4_partitions[2];
   for (uint16_t column = 0; column < family->column_count; ++column) {
     for (uint16_t row = 0; row < family->row_count; ++row) {
@@ -223,15 +227,23 @@ void ReadDmaWindows(iree_hal_amd_xdna_image_t* image,
       } else if (command == 5) {
         ASSERT_LE(i + 12, length);
         const auto reg = iree_unaligned_load_le_u32(base + i + 4);
+        const auto value = iree_unaligned_load_le_u32(base + i + 8);
         auto prior = inherited.find(reg);
         if (prior != inherited.end()) {
-          EXPECT_TRUE(active.empty());
           touched.insert(prior->second);
           inherited.erase(prior);
+          configured.emplace(reg, 0);
+        }
+        auto master = configured.find(reg);
+        if (master != configured.end()) {
+          EXPECT_TRUE(active.empty());
+          master->second = value;
+          ++selections;
         }
         const auto it = queues.find(reg);
         if (it != queues.end()) {
           const auto& queue = it->second;
+          EXPECT_EQ(enabled.count(reg), 1u);
           const auto slot = iree_unaligned_load_le_u16(base + i + 8);
           ASSERT_LT(slot, 16u);
           const auto address = queue.pool + slot * queue.stride;
@@ -243,6 +255,8 @@ void ReadDmaWindows(iree_hal_amd_xdna_image_t* image,
                   << "stale selector at address " << master;
             }
             windows->push_back({});
+            windows->back().selections = selections;
+            selections = 0;
           }
           DmaWindow& window = windows->back();
           EXPECT_EQ(window.endpoints, active.size());
@@ -257,14 +271,17 @@ void ReadDmaWindows(iree_hal_amd_xdna_image_t* image,
           window.endpoints += inserted;
           window.external_words +=
               uint64_t{count} * descriptors.at(address).external_words;
-        } else if (iree_unaligned_load_le_u32(base + i + 8) == 2) {
-          const auto reset =
-              queues.find(iree_unaligned_load_le_u32(base + i + 4) + 4);
-          if (reset != queues.end()) {
+        } else if (auto channel = queues.find(reg + 4);
+                   channel != queues.end()) {
+          if (value == 0) {
+            EXPECT_TRUE(enabled.insert(reg + 4).second);
+          } else {
+            EXPECT_EQ(value, 2u);
+            EXPECT_EQ(enabled.erase(reg + 4), 1u);
             EXPECT_TRUE(running.empty());
-            EXPECT_FALSE(reset->second.shim);
-            ASSERT_EQ(active.count(reset->second.status), 1u);
-            auto& pending = active.at(reset->second.status);
+            EXPECT_FALSE(channel->second.shim);
+            ASSERT_EQ(active.count(channel->second.status), 1u);
+            auto& pending = active.at(channel->second.status);
             EXPECT_FALSE(pending.reset);
             pending.reset = true;
             ++windows->back().resets;
@@ -318,6 +335,32 @@ void ReadDmaWindows(iree_hal_amd_xdna_image_t* image,
   }
   EXPECT_TRUE(active.empty());
   EXPECT_TRUE(descriptors.empty());
+  for (const auto& [master, value] : configured) {
+    EXPECT_EQ(value, 0u) << "still connected at return: " << master;
+  }
+}
+
+TEST_F(ControllerTest, ReusesIdleCircuitAcrossIndependentTransfers) {
+  const std::string source = std::string(kTarget) + R"(@move() asm {
+    dma.load 0, 0, 0, 4, 0, 64
+    dma.load 0, 64, 1, 2, 0, 64
+    dma.load 0, 128, 0, 4, 64, 64
+    return
+  })";
+  ModulePtr module;
+  IREE_ASSERT_OK(ParseModule(iree_make_cstring_view(source.c_str()), &module));
+  bool emitted = false;
+  IREE_ASSERT_OK(
+      Compile(module.get(), {}, nullptr, iree_allocator_system(), &emitted));
+  ASSERT_TRUE(emitted);
+  const auto target = iree_hal_amd_xdna_image_target_aie4(3, 6);
+  IREE_ASSERT_OK(iree_hal_amd_xdna_image_allocate(
+      artifact_.contents, &target, iree_allocator_system(), &image_));
+  std::vector<DmaWindow> windows;
+  ASSERT_NO_FATAL_FAILURE(ReadDmaWindows(image_, &windows));
+  ASSERT_EQ(windows.size(), 3u);
+  EXPECT_EQ(windows.back().selections, 0u);
+  EXPECT_EQ(windows.back().external_words, 16u);
 }
 
 // Use every shim engine and all three channels sharing each core's pool.

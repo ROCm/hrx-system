@@ -518,6 +518,15 @@ are free. Workers that need the same tile or exceed the available
 channels run in successive groups. Each group finishes its workers
 and transfers before the next uses those resources.
 
+Suppose two consecutive groups read different weight panels into the
+same tiles. The controller writes new DMA descriptors and reuses the
+channels and switch connections. If the second group omits a receiver,
+the controller disconnects it before sending more data on that stream.
+An idle receiver could otherwise stall all the others. On first use
+of a switch the controller establishes every data output. It disconnects
+the remaining routes before returning. These decisions add no host work
+at dispatch and require no retained configuration across invocations.
+
 ### Share an input between workers
 
 Two workers computing different rows of a matrix can use the same
