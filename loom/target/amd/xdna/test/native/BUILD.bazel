@@ -90,6 +90,7 @@ _VM_REFERENCE_COMPATIBLE_WITH = loom_config_compatible_with([
         "segmented_streams",
         "serial_streams",
         "source_owned_accumulation",
+        "strided_records",
         "vector_lanes",
         "vector_slices",
         "word_division",

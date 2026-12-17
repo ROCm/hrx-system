@@ -375,6 +375,42 @@ iree_string_view_t loom_aie4_plan_core_ring(const loom_xdna_tile_facts_t* tile,
   return iree_string_view_empty();
 }
 
+// Split a linear walk into the requested number of nested shim dimensions.
+// For an inner run of N elements the next run begins N * step words later.
+// Try longer inner runs first. Only the last D0-D2 wraps of an otherwise
+// unencodable walk reach this search.
+static bool loom_aie4_split_wrap(const loom_xdna_dma_facts_t* shim,
+                                 uint32_t extent, uint32_t step, uint32_t axes,
+                                 uint32_t* wraps, uint32_t* steps) {
+  const uint32_t maximum = (1u << shim->wrap_bits) - 1u;
+  if (axes == 1) {
+    if (extent > maximum) {
+      return false;
+    }
+    wraps[0] = extent;
+    return true;
+  }
+
+  // With two or three axes the inner walk has one or two wraps left.
+  uint32_t limit = axes == 2 ? maximum : maximum * maximum;
+  if (step) {
+    limit = iree_min(limit, ((1u << shim->step_size_bits) - 1u) / step);
+  }
+  const uint32_t first = iree_max(2u, 1u + (extent - 1u) / limit);
+  for (uint32_t outer = first; outer <= maximum; ++outer) {
+    if (extent % outer) {
+      continue;
+    }
+    const uint32_t inner = extent / outer;
+    if (loom_aie4_split_wrap(shim, inner, step, axes - 1, wraps, steps)) {
+      wraps[axes - 1] = outer;
+      steps[axes - 2] = inner * step;
+      return true;
+    }
+  }
+  return false;
+}
+
 bool loom_aie4_shim_traversal(const loom_xdna_dma_facts_t* shim, uint32_t words,
                               uint32_t axes, uint32_t extent, uint32_t step,
                               uint32_t period, uint32_t record_step,
@@ -407,6 +443,20 @@ bool loom_aie4_shim_traversal(const loom_xdna_dma_facts_t* shim, uint32_t words,
       // The independent iterator advances once after a complete BD.
       task->iteration = ((uint32_t)(count - 1) << 22) | (uint32_t)stride;
       return true;
+    } else if (fits) {
+      uint32_t split = 2;
+      while (split <= LOOM_AIE4_SHIM_OUTER_AXES - axes &&
+             !loom_aie4_split_wrap(shim, extent, step, split,
+                                   task->wraps + axes, task->steps + axes)) {
+        ++split;
+      }
+      if (split > LOOM_AIE4_SHIM_OUTER_AXES - axes) {
+        return false;
+      }
+      axes += split;
+      task->steps[axes - 1] = (uint32_t)stride;
+      extent = (uint32_t)count;
+      step = (uint32_t)stride;
     } else {
       return false;
     }

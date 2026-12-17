@@ -1758,6 +1758,11 @@ TEST_F(ControllerTest, RejectsUnrepresentableOrConflictingFifos) {
            run + load(0, 64),                  // Cannot initialize free count.
            run + load(0, 2, 0, 1),             // No records.
            run + load(0, 2, 1u << 30, 1u << 30),  // Shim length overflow.
+           // A prime width of 4099 words cannot be split into shim wraps,
+           // and 65 strided records cannot use the independent iterator.
+           run + "fifo.load 0, 0, 0, 16396 {capacity = 1, free_lock = 0, "
+                 "records = 65, period = 65, tile_stride = 16396, "
+                 "binding_stride = 16400}\n",
            run + load(0, 2, UINT32_MAX, UINT32_MAX, 16, UINT32_MAX - 3,
                       UINT64_C(1) << 40),   // External reach would wrap.
            run + load(0, 2, 4, 3),          // Partial external period.

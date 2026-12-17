@@ -204,8 +204,8 @@ pipeline.def<kernel> public @held() run(%destination: buffer) {
 
 // RUN: emit source-low @overlap target=amd.xdna.aie4:1x6 output=none
 
-// The first input and output words are disjoint. The second input aliases
-// the first output, so running both DMA tasks throughout the core is unsafe.
+// The input reads pairs of words 12 bytes apart. The first output is
+// disjoint from the first input but hits the second word of its window.
 pipeline.def<kernel> public @overlap() run(%binding: buffer) {
   %data = buffer.assume.alignment %binding {minimum_alignment = 4} : buffer
   %memory = pipeline.memory<workgroup>[0, 2] : pool
@@ -214,7 +214,9 @@ pipeline.def<kernel> public @overlap() run(%binding: buffer) {
   %bytes = index.constant 8 : offset
   %begin = index.constant 0 : index
   %unit = index.constant 1 : index
-  %end = index.constant 2 : index
+  %pair = index.constant 2 : index
+  %end = index.constant 4 : index
+  %pitch = index.constant 12 : index
   %storage = buffer.alloca<workgroup> pool(%memory) align(4) %bytes : buffer
   %left = buffer.view %storage[%origin] : buffer -> view<1x1xi32>
   %right = buffer.view %storage[%word] : buffer -> view<1x1xi32>
@@ -234,7 +236,11 @@ pipeline.def<kernel> public @overlap() run(%binding: buffer) {
   pipeline.strand workers([0, 3], [1, 1], [1, 1]) {
     scf.for %i = [%begin to %end step %unit] {
       %stride = index.constant 4 : index
-      %record = index.mul %i, %stride : index
+      %window = index.div %i, %pair : index
+      %within = index.rem %i, %pair : index
+      %base = index.mul %window, %pitch : index
+      %inner = index.mul %within, %stride : index
+      %record = index.add %base, %inner : index
       %position = index.cast %record : index to offset
       %src = buffer.view %data[%position] : buffer -> view<1xi32>
       %w, %dst = channel.reserve %input : channel<tile<1xi32>> -> (write<tile<1xi32>>, view<1xi32>)
@@ -245,8 +251,11 @@ pipeline.def<kernel> public @overlap() run(%binding: buffer) {
     }
   }
   pipeline.strand workers([0, 4], [1, 1], [1, 1]) {
-    %dst = buffer.view %data[%word] : buffer -> view<1xi32>
     scf.for %i = [%begin to %end step %unit] {
+      %base = index.mul %i, %pitch : index
+      %offset = index.cast %base : index to offset
+      %position = index.add %offset, %word : offset
+      %dst = buffer.view %data[%position] : buffer -> view<1xi32>
       %r, %src = channel.acquire %output : channel<tile<1xi32>> -> (read<tile<1xi32>>, view<1xi32>)
       %copy = kernel.async.copy %src to %dst {cache_scope = workgroup, cache_temporal = regular, direction = workgroup_to_global} : view<1xi32> to view<1xi32> -> kernel.async.token
       %writes = kernel.async.group %copy : kernel.async.token -> kernel.async.group
