@@ -1,8 +1,12 @@
 # IREE Tokenizer
 
-A high-performance streaming tokenizer library for ML inference and training,
-written in C. Loads HuggingFace `tokenizer.json` and OpenAI tiktoken
-`.tiktoken` files and implements BPE, WordLevel, WordPiece, and Unigram models.
+A streaming [C library](tokenizer.h) for encoding text and decoding token
+IDs with a trained vocabulary. It loads Hugging Face `tokenizer.json` and
+OpenAI `.tiktoken` files and implements BPE, WordLevel, WordPiece, and
+Unigram models.
+
+The [quick start](#quick-start) covers both formats and includes C examples
+for complete requests, chunked input, and token-at-a-time output.
 
 ## What This Is
 
@@ -16,7 +20,7 @@ threads. Each encoder owns its progress, output credit, and workspace. Callers
 provide fixed state and transform storage, plus an explicit allocator for
 workspace that grows with unresolved input. Reset reuses that capacity, making
 pooled encoders useful for repeated requests. Bounded allocators can enforce a
-request's memory budget; exhaustion fails explicitly without changing tokens.
+request's memory budget. Exhaustion fails explicitly without changing tokens.
 
 ### Key Properties
 
@@ -34,92 +38,97 @@ request's memory budget; exhaustion fails explicitly without changing tokens.
   the model's byte positions alone do not provide that mapping.
 - **HuggingFace formats**: Loads vocabulary, normalization, segmentation,
   model, decoder, and post-processing configuration from `tokenizer.json`.
-- **Tiktoken compatible**: Loads OpenAI tiktoken `.tiktoken` files
-  (cl100k_base, o200k_base, r50k_base, p50k_base) and produces token-for-token
-  identical output to the tiktoken Python library. Merge pairs are
-  reconstructed from ranks via BPE simulation — verified 100% accurate against
-  HuggingFace's explicit merge lists.
-- **Safe for untrusted input**: All arithmetic uses checked overflow helpers.
-  No undefined behavior on malformed UTF-8, pathological regex patterns, or
-  adversarial input.
+- **Tiktoken formats** load ranked byte strings and reconstruct BPE merge
+  pairs. The encoding supplies the split pattern and reserved IDs.
+- **Input validation** includes checks on vocabulary IDs, merge ranks and
+  allocation sizes. [Reference checks and fuzzing](#reference-checks-and-fuzzing)
+  exercise the loaders and streaming pipeline.
 
 ## Running Benchmarks
 
-```bash
-# Single model (HuggingFace JSON):
-iree-bazel-run --config=opt \
-  //runtime/src/iree/tokenizer/tools:comprehensive_benchmark -- \
-  --tokenizer_json=path/to/tokenizer.json --benchmark_min_time=1s
+Build for the intended runner. Compare the same model and input bytes on
+the same CPU and target ISA. The examples select one row for ten requests.
 
-# Single model (tiktoken — encoding inferred from filename):
-iree-bazel-run --config=opt \
-  //runtime/src/iree/tokenizer/tools:comprehensive_benchmark -- \
-  --tokenizer_json=path/to/cl100k_base.tiktoken --benchmark_min_time=1s
+```sh
+build_tools/bin/iree-bazel-build --config=opt //runtime/src/iree/tokenizer/tools:comprehensive_benchmark
+benchmark=bazel-bin/runtime/src/iree/tokenizer/tools/comprehensive_benchmark
 
-# All 10 models (downloads tokenizers automatically):
-runtime/src/iree/tokenizer/tools/run_benchmarks.sh --benchmark_min_time=1s
+# Hugging Face JSON
+"$benchmark" --tokenizer_json=path/to/tokenizer.json \
+  --ascii_text=path/to/prompts.txt \
+  --benchmark_filter='^BM_ASCII_EncodeStreaming$' --benchmark_min_time=10x
+
+# Tiktoken (encoding inferred from the filename or selected with --encoding)
+"$benchmark" --tokenizer_json=path/to/cl100k_base.tiktoken \
+  --ascii_text=path/to/prompts.txt \
+  --benchmark_filter='^BM_ASCII_EncodeStreaming$' --benchmark_min_time=10x
 ```
 
-The `--rotate` flag allocates 64 copies of each corpus at separate heap
-addresses and cycles through them. The total working set exceeds L3 cache,
-defeating cache warming. Off by default.
+Use `--benchmark_list_tests` to see the English, CJK and source code rows.
+Each text defaults to a short seed repeated to about 256 KiB. Select a
+real workload with `--ascii_text`, `--cjk_text` or `--code_text`.
+The [reference runners](#reference-checks-and-fuzzing) can download models
+and leave the files in a local directory for benchmarking.
+
+The streaming and buffer-sweep rows process a continuous sequence. Each
+`1KB` row starts independent requests of up to 1 KiB of text or 256 IDs.
+Starting a new sequence at each boundary can change the result. Throughput
+counts IDs and bytes of text. Encode counts input bytes and decode counts
+emitted bytes. A failed row makes the process exit with an error.
+
+The optional `--rotate` flag cycles through 64 copies of the selected
+input at separate addresses. Whether they fit in cache depends on the
+input size and the runner.
 
 ## Architecture
 
 ### Streaming Encode Pipeline
 
 ```
-Input ──┐
-(bytes) │
-        v
- ┌─────────────┐       (by config)
- │ UTF-8       │  OR  ┌─────────────┐
- │ Decoder     │      │ ByteLevel   │
- └──────┬──────┘      │ Encoder     │
-        │             └──────┬──────┘
-        └───────┬────────────┘
-                │ codepoints (batched)
+        UTF-8 input bytes
+                │
+                ├── raw added token ──────────────┐
+                v                                 │
+ ┌──────────────────────────────┐                 │
+ │ Normalizer chain             │                 │
+ │ (NFC, lowercase, strip, ...) │                 │
+ └──────────────┬───────────────┘                 │
+                v                                 │
+ ┌──────────────────────────────┐                 │
+ │ Transform buffer             │                 │
+ │ (ring of normalized bytes)   │                 │
+ └──────────────┬───────────────┘                 │
+                ├── normalized added token ───────┤
+                v                                 │
+ ┌──────────────────────────────┐                 │
+ │ Segmenter                    │                 │
+ │ (Metaspace, BERT,            │                 │
+ │  whitespace, regex split)    │                 │
+ └──────────────┬───────────────┘                 │
+                │ segments (byte ranges)          │
+                v                                 │
+ ┌──────────────────────────────┐                 │
+ │ Model                        │                 │
+ │ (BPE, WordLevel, WordPiece,  │                 │
+ │  Unigram)                    │                 │
+ └──────────────┬───────────────┘                 │
+                │ token IDs                       │
+                ├─────────────────────────────────┘
                 v
- ┌──────────────────────────────┐
- │ Normalizer Chain             │
- │ (NFC, lowercase, strip, ...) │
- └──────────────┬───────────────┘
-                │ codepoints (batched)
-                v
-         ┌─────────────┐
-         │ UTF-8       │
-         │ Encoder     │
-         └──────┬──────┘
-                │ bytes
-                v
- ┌───────────────────────────────────┐
- │ Transform Buffer (ring buffer)    │
- │ [normalized bytes]                │
- └────────────────┬──────────────────┘
-                  │
-                  v
- ┌──────────────────────────────┐
- │ Segmenter                    │
- │ (Metaspace, ByteLevel, BERT, │
- │  whitespace, regex split)    │
- └──────────────┬───────────────┘
-                │ segments (byte ranges)
-                v
- ┌──────────────────────────────┐
- │ Model                        │
- │ (BPE, WordLevel, WordPiece,  │
- │  Unigram)                    │
- └──────────────┬───────────────┘
+        Postprocessor template
                 │
                 v
-        Token IDs + Offsets
+        Token IDs + optional type IDs and offsets
 ```
 
-The pipeline is **pull-based**: output buffer capacity drives processing. When
-the caller calls `feed()`, the encoder pulls data through each stage only as
-needed to fill the output. Each stage maintains a small batch buffer (default
-64 codepoints) to amortize indirect call overhead. For 1M codepoints through
-4 pipeline stages, this means ~63K indirect calls instead of 4M.
+The pipeline is **pull-based**. Output buffer capacity drives processing.
+On `feed()`, the encoder drains pending segments before pulling more bytes
+through the pipeline. Both kinds of added tokens bypass the model. Earlier
+text drains first so each matched ID keeps its place in the sequence.
+
+For a Hugging Face ByteLevel pre-tokenizer, the segmenter handles the
+optional regex split. The BPE model maps bytes within each segment to the
+ByteLevel alphabet. The normalizer sees the original text.
 
 ### Streaming Decode Pipeline
 
@@ -156,12 +165,12 @@ User                    Tokenizer                 Pipeline Stages
  │─────────────────────────>│                            │
  │                          │                            │
  │  feed(state, chunk1)     │                            │
- │─────────────────────────>│  pull codepoints           │
+ │─────────────────────────>│  process input bytes       │
  │                          │───────────────────────────>│
- │                          │  batched codepoints        │
+ │                          │  [transform, split, model] │
  │                          │<───────────────────────────│
- │                          │  [transform, split, BPE]   │
- │  (partial tokens)        │                            │
+ │  (bytes accepted,        │                            │
+ │   tokens written)        │                            │
  │<─────────────────────────│                            │
  │                          │                            │
  │  feed(state, chunk2)     │                            │
@@ -182,17 +191,15 @@ User                    Tokenizer                 Pipeline Stages
 
 ### Cache and Locality Efficiency
 
-The pipeline is organized to keep working data in L1/L2 cache:
-
-- **Batched pull model**: Each stage processes 64 items at a time from a small
-  internal buffer (~256 bytes), which fits in L1. The upstream indirect call
-  happens once per batch, not once per item.
-- **Ring buffer transform**: Normalized bytes flow through a power-of-two ring
-  buffer. The segmenter reads from one region while the normalizer writes to
-  another, keeping both hot in cache.
-- **Compact vocabulary**: Token strings are stored contiguously in a single
-  allocation with offset indexing. Vocabulary lookup is a single indexed load,
-  not a hash table chase.
+- **Batched pull model.** The encoder can queue 64 segments between the
+  segmenter and model. A decoder without predecoded tables batches vocabulary
+  lookups (64 strings by default). Both amortize calls between stages.
+- **Ring buffer transform.** Normalized bytes flow through a power-of-two
+  ring. Its second half mirrors bytes at a wrap so the segmenter and model
+  can read a contiguous span without moving the rest of the input.
+- **Compact vocabulary.** Token strings occupy a contiguous byte table.
+  A token ID indexes the spelling's offset and length. A separate hash table
+  maps spellings back to IDs.
 - **Merge hash table**: BPE merge lookups use an open-addressing hash table
   with linear probing, keeping probe sequences cache-line-local.
 
@@ -203,19 +210,19 @@ The pipeline is organized to keep working data in L1/L2 cache:
   Repeated words use a bounded cache. Explicit initial-symbol merging uses a
   rank-ordered heap with stable symbol indices and O(n log n) work per segment.
   Its workspace borrows fixed state storage for small segments and grows within
-  a per-state ceiling for larger ones. BPE waits for complete segments because
-  merge-priority chains can affect the first token from arbitrarily far away.
+  the limits of its position indices and allocator for larger ones. BPE waits
+  for complete segments because merge-priority chains can affect the first
+  token from arbitrarily far away.
 - **Unigram**: F64 Viterbi paths retain one best predecessor per future end.
   Only prefixes shared by every surviving path can publish before a segment
   ends. Vocabulary width bounds the frontier and input lookahead; unresolved
   paths retain their own workspace. Selected unknown pieces are fused before
   vocabulary lookup or byte expansion.
-- **Trie-based vocabulary**: Token lookup during encoding uses a trie for
-  longest-prefix matching, giving O(k) lookup where k is the max token length
-  (bounded, typically < 50 bytes).
-- **DFA regex**: The regex engine compiles patterns to DFA at tokenizer load
-  time. Matching is O(n) in input length with no backtracking, making it safe
-  for untrusted input patterns.
+- **Trie-based vocabulary.** A prefix walk can find all Unigram candidates
+  starting at a given byte. The walk takes O(k) steps for a longest candidate
+  of k bytes.
+- **DFA regex.** The regex engine compiles patterns at load time. Matching
+  follows transitions in the automaton without a recursive backtracking stack.
 
 ### Memory Consumption
 
@@ -253,15 +260,14 @@ Incremental input and output have independent ownership:
 - **Speculative decoding**: Feed accepted tokens into the continuing decode
   state after verification. The state retains the committed prefix; it has no
   rollback operation for tentative tokens that have already been fed.
-- **Streaming chat**: Feed each LLM-generated token to the decoder as it
-  arrives. UTF-8 output is produced as soon as complete characters are
-  available.
-- **Chunked encoding**: Feed input in arbitrary-sized chunks (network packets,
-  file read buffers). The tokenizer handles chunk boundaries transparently,
-  including mid-codepoint splits.
-- **Multi-turn context**: Control the `AT_INPUT_START` flag to handle
-  Metaspace prepend behavior correctly across conversation turns without
-  re-encoding history.
+- **Streaming chat.** Feed each committed ID as it arrives. A decoder may
+  retain partial UTF-8 or trailing text until another ID or end of input.
+- **Chunked encoding.** Feed network packets or file reads in order. If a
+  chunk ends inside a UTF-8 character, keep any bytes the encoder has yet to
+  accept and prepend them to the next chunk.
+- **Multi-turn context.** Use the same open stream for chunks of a single
+  sequence. Reset starts a new sequence, including normalizer state such
+  as a Metaspace prefix. Clearing `AT_INPUT_START` cannot undo a reset.
 
 ## Features
 
@@ -300,9 +306,10 @@ HuggingFace-compatible template pair support and type ID assignment.
 
 ### Format Loaders
 
-**HuggingFace `tokenizer.json`** supplies normalizer and pre-tokenizer
-configurations, a BPE, WordLevel, WordPiece, or Unigram model, decoders, added
-tokens, and post-processor templates. A single `tokenizer.json` is
+The **[Hugging Face loader](format/huggingface/tokenizer_json.h)** accepts
+version `1.0` or an omitted version. The file supplies normalizer and
+pre-tokenizer configurations, a BPE, WordLevel, WordPiece, or Unigram model,
+decoders, added tokens, and post-processor templates. A single `tokenizer.json` is
 self-contained — it carries the vocabulary, merge list, regex patterns, special
 tokens, and all pipeline configuration.
 
@@ -313,16 +320,15 @@ tree. An open input window can borrow a viable spelling from the index while
 waiting for enough bytes to choose the longest match. Each matching spelling
 can contain up to 255 bytes after any normalization.
 
-**OpenAI tiktoken `.tiktoken`**: Loads the `.tiktoken` BPE vocabulary format
-used by GPT-4, GPT-4o, GPT-3, and Codex models. Tiktoken files store only
-base64-encoded byte tokens with integer ranks — no explicit merge list, no
-regex pattern, no special tokens. The loader reconstructs the full BPE merge
-table from ranks via simulation: for each multi-byte token at rank R, it
-simulates BPE encoding of that token's raw bytes using only merges with rank
-< R, yielding the exact merge pair. Predefined configs provide the regex
-pattern and special tokens for each standard encoding (cl100k_base, o200k_base,
-r50k_base, p50k_base). Cross-validated against HuggingFace's explicit merge
-lists with 100% token-for-token accuracy.
+The **[tiktoken loader](format/tiktoken/tiktoken.h)** reads the BPE vocabulary
+format used by GPT-4, GPT-4o, GPT-3, and Codex models. A `.tiktoken` file
+contains only base64-encoded byte strings and integer ranks. To reconstruct
+the merge pair for a multi-byte token at rank R, the loader splits it into
+bytes and applies merges of rank less than R until two parts remain.
+Predefined configs supply the regex pattern and special tokens for encodings
+such as cl100k_base, o200k_base, r50k_base, and p50k_base.
+Look up the config with `iree_tokenizer_tiktoken_config_by_name` or
+supply your own pattern and reserved spellings.
 
 #### Explicit BPE merge priorities
 
@@ -362,17 +368,23 @@ The C vocabulary builder accepts the same priorities via
 
 ### Offset Tracking
 
-Model-level spans refer to the supplied transform buffer. The public pipeline
-accepts run-length offset-map storage, but does not populate and compose it
-through normalization and ring relocation. Original-input provenance requires
-that mapping before model spans reach the caller; token-ID correctness alone
-does not verify those offsets.
+Model-level spans refer to logical bytes in the transform buffer. The
+pipeline accepts storage for a run-length offset map but does not populate
+it. For example, if a normalizer prepends `#` to `a`, the model can report
+`[1, 2)` for `a` even though the input has only one byte.
+
+Template tokens and normalized added tokens receive empty spans. A raw
+added token leaves its offset slot untouched and its spelling is absent
+from the transform buffer. Initialize the offset array before requesting
+spans. In the ByteLevel example `x<|endoftext|>y`, the model sees `x`
+and `y` at `[0, 1)` and `[1, 2)`. The correct IDs alone cannot tell a
+caller where to highlight those tokens in the source.
 
 ### Regex Engine
 
-Self-contained regex compiler and DFA execution engine. Compiles patterns at
-tokenizer load time; no runtime regex dependency. O(n) matching with no
-backtracking.
+The self-contained regex compiler builds the DFA used by split and replace.
+Loading compiles the pattern once. Streaming execution has no external
+regex library dependency.
 
 ## Directory Layout
 
@@ -380,6 +392,7 @@ backtracking.
 tokenizer/
   tokenizer.h/c          Core API, construction, and encode state
   decode.c               Decode execution and streaming state
+  decode_table.h/c       Predecoded vocabulary and first-token forms
   types.h                Shared types (token_id_t, offset_t, etc.)
   model.h/c              Model vtable interface
   normalizer.h/c         Normalizer vtable interface
@@ -405,7 +418,7 @@ tokenizer/
 
   decoder/               Token-to-text transforms
     byte_level.c, byte_fallback.c, metaspace.c, wordpiece.c,
-    ctc.c, replace.c, strip.c, sequence.c, passthrough.c
+    ctc.c, replace.c, strip.c, sequence.c, join.c
 
   vocab/                 Vocabulary management
     vocab.h/c            Vocab lookup (id->string, string->id)
@@ -433,9 +446,9 @@ tokenizer/
 
   tools/                 Benchmarks and test infrastructure
     comprehensive_benchmark.cc  Google Benchmark suite
-    run_benchmarks.sh           Downloads models, runs full suite
+    iree-tokenize-main.cc       Streaming C API driver for reference checks
     huggingface_smoketest.py    Correctness tests against HuggingFace
-    run_smoketest.sh            Wrapper for smoketest dependencies
+    tiktoken_smoketest.py       Correctness tests against tiktoken
 
   testing/               Test utilities
     scoped_resource.h    RAII wrappers for test cleanup
@@ -449,112 +462,288 @@ format for zero-copy loading) would be additional subdirectories under
 
 ## Quick Start
 
+Run an encode and a decode using the small checked-in ByteLevel model.
+The test driver reads one JSON string or token ID array per line.
+
+```sh
+build_tools/bin/iree-bazel-build --config=asan //runtime/src/iree/tokenizer/tools:iree-tokenize
+tokenize=bazel-bin/runtime/src/iree/tokenizer/tools/iree-tokenize
+printf '%s\n' '"hello world"' '[98,105,110]' | "$tokenize" \
+  --tokenizer=runtime/src/iree/tokenizer/testdata/bpe_bytelevel_minimal.json
+```
+
+```text
+[98,105,110]
+"hello world"
+```
+
+### One-shot encode and decode
+
+Both loaders borrow the model bytes for the duration of the call. A service
+can load once and share the immutable tokenizer across requests. This example
+loads a model and processes one short input.
+
 ```c
 #include "iree/tokenizer/format/huggingface/tokenizer_json.h"
 #include "iree/tokenizer/format/tiktoken/tiktoken.h"
 #include "iree/tokenizer/tokenizer.h"
 
-// Load from HuggingFace JSON:
-iree_tokenizer_t* tokenizer = NULL;
-iree_status_t status = iree_tokenizer_from_huggingface_json(
-    json_contents, iree_allocator_system(), &tokenizer);
+iree_status_t round_trip(iree_string_view_t model_data,
+                         iree_mutable_string_view_t text,
+                         iree_host_size_t* out_text_length) {
+  *out_text_length = 0;
+  iree_allocator_t allocator = iree_allocator_system();
+  iree_tokenizer_t* tokenizer = NULL;
+  IREE_RETURN_IF_ERROR(
+      iree_tokenizer_from_huggingface_json(model_data, allocator, &tokenizer));
 
-// -- OR load from tiktoken (e.g., cl100k_base for GPT-4):
-// iree_status_t status = iree_tokenizer_from_tiktoken(
-//     tiktoken_contents, iree_tokenizer_tiktoken_config_cl100k_base(),
-//     iree_allocator_system(), &tokenizer);
-
-// One-shot encode.
-iree_tokenizer_token_id_t tokens[1024];
-iree_host_size_t count = 0;
-status = iree_tokenizer_encode(
-    tokenizer, iree_make_cstring_view("Hello, world!"),
-    IREE_TOKENIZER_ENCODE_FLAG_NONE,
-    iree_tokenizer_make_token_output(tokens, NULL, NULL, 1024),
-    iree_allocator_system(), &count);
-
-// One-shot decode.
-char text[4096];
-iree_host_size_t text_length = 0;
-status = iree_tokenizer_decode(
-    tokenizer, iree_tokenizer_make_token_id_list(tokens, count),
-    IREE_TOKENIZER_DECODE_FLAG_NONE,
-    iree_make_mutable_string_view(text, sizeof(text)),
-    iree_allocator_system(), &text_length);
-
-iree_tokenizer_free(tokenizer);
+  iree_tokenizer_token_id_t tokens[64];
+  iree_host_size_t count = 0;
+  iree_status_t status = iree_tokenizer_encode(
+      tokenizer, IREE_SV("hello world"), IREE_TOKENIZER_ENCODE_FLAG_NONE,
+      iree_tokenizer_make_token_output(tokens, NULL, NULL,
+                                       IREE_ARRAYSIZE(tokens)),
+      allocator, &count);
+  if (iree_status_is_ok(status)) {
+    status = iree_tokenizer_decode(
+        tokenizer, iree_tokenizer_make_token_id_list(tokens, count),
+        IREE_TOKENIZER_DECODE_FLAG_NONE, text, allocator, out_text_length);
+  }
+  iree_tokenizer_free(tokenizer);
+  return status;
+}
 ```
+
+For `cl100k_base.tiktoken`, replace the JSON load above with this call.
+
+```c
+IREE_RETURN_IF_ERROR(iree_tokenizer_from_tiktoken(
+    model_data, iree_tokenizer_tiktoken_config_cl100k_base(), allocator,
+    &tokenizer));
+```
+
+Use the returned length. Decoded text is not NUL-terminated, and normalization
+may have changed it. If the output is too small, the one-shot API returns
+`IREE_STATUS_RESOURCE_EXHAUSTED`. Retry the whole request with a larger
+destination. The batch APIs reuse scratch for independent requests and
+batch encoding also accepts a pair of sequences.
+
+Three independent choices affect special tokens.
+
+| Operation | C flag | Driver option |
+| --- | --- | --- |
+| Insert template tokens during encoding | `IREE_TOKENIZER_ENCODE_FLAG_ADD_SPECIAL_TOKENS` | `--special=true` |
+| Treat added spellings in the input as ordinary text | `IREE_TOKENIZER_ENCODE_FLAG_NO_SPECIAL_TOKEN_MATCHING` | `--match_special=false` |
+| Omit special IDs from decoded text | `IREE_TOKENIZER_DECODE_FLAG_SKIP_SPECIAL_TOKENS` | `--decode_special=false` |
+
+For example, disabling template insertion still lets `<|endoftext|>` in
+the input match its reserved ID.
 
 ### Streaming Encode
 
+Each stream borrows its tokenizer, storage and workspace allocator until
+deinitialization. State storage must be aligned to `iree_max_align_t`.
+For repeated requests, reset the encoder to reuse its allocated workspace.
+
+The application supplies `read_more` and `publish_tokens`. Each read keeps
+the unconsumed bytes in `chunk` and appends new bytes or signals end of input.
+For example, if a read ends with the first byte of `é` and the encoder
+consumes nothing, the next read must offer both bytes. The consumer copies
+or processes the IDs before returning.
+
 ```c
-// Calculate required state size.
-iree_host_size_t state_size = 0;
-iree_tokenizer_encode_state_calculate_size(tokenizer, &state_size);
+iree_status_t read_more(iree_string_view_t* chunk, bool* eof);
+iree_status_t publish_tokens(iree_tokenizer_token_id_list_t tokens);
 
-// Allocate state + transform buffer (caller controls placement).
-uint8_t* state_storage = malloc(state_size);
-size_t buffer_size = iree_tokenizer_transform_buffer_recommended_size(4096);
-uint8_t* transform_buffer = malloc(buffer_size);
+iree_status_t encode_stream(const iree_tokenizer_t* tokenizer,
+                            iree_allocator_t allocator) {
+  // Size the initial transform buffer for 4 KiB reads.
+  iree_host_size_t state_size = 0;
+  IREE_RETURN_IF_ERROR(
+      iree_tokenizer_encode_state_calculate_size(tokenizer, &state_size));
+  iree_host_size_t buffer_size =
+      iree_tokenizer_transform_buffer_recommended_size(4096);
+  void* storage = NULL;
+  IREE_RETURN_IF_ERROR(iree_allocator_malloc(allocator, state_size, &storage));
+  void* buffer = NULL;
+  iree_status_t status = iree_allocator_malloc(allocator, buffer_size, &buffer);
+  iree_tokenizer_encode_state_t* state = NULL;
+  if (iree_status_is_ok(status)) {
+    status = iree_tokenizer_encode_state_initialize(
+        tokenizer, iree_make_byte_span(storage, state_size),
+        iree_make_byte_span(buffer, buffer_size),
+        iree_tokenizer_offset_run_list_empty(),
+        IREE_TOKENIZER_ENCODE_FLAG_AT_INPUT_START, allocator, &state);
+  }
 
-// Initialize streaming state.
-iree_tokenizer_encode_state_t* state = NULL;
-iree_tokenizer_encode_state_initialize(
-    tokenizer,
-    iree_make_byte_span(state_storage, state_size),
-    iree_make_byte_span(transform_buffer, buffer_size),
-    iree_tokenizer_offset_run_list_empty(),
-    IREE_TOKENIZER_ENCODE_FLAG_AT_INPUT_START,
-    iree_allocator_system(),
-    &state);
-
-// Feed chunks as they arrive (network, file, etc.).
-while (has_more_input()) {
-    iree_string_view_t chunk = get_next_chunk();
-    while (chunk.size > 0) {
-        iree_host_size_t bytes_consumed = 0, tokens_written = 0;
-        iree_tokenizer_encode_state_feed(
-            state, chunk, output, &bytes_consumed, &tokens_written);
-        chunk.data += bytes_consumed;
-        chunk.size -= bytes_consumed;
-        process_tokens(output, tokens_written);
+  iree_tokenizer_token_id_t ids[64];
+  iree_tokenizer_token_output_t output =
+      iree_tokenizer_make_token_output(ids, NULL, NULL, IREE_ARRAYSIZE(ids));
+  iree_string_view_t chunk = iree_string_view_empty();
+  bool eof = false;
+  while (iree_status_is_ok(status) && !eof) {
+    status = read_more(&chunk, &eof);
+    while (iree_status_is_ok(status) && chunk.size) {
+      iree_host_size_t consumed = 0, written = 0;
+      status = iree_tokenizer_encode_state_feed(state, chunk, output, &consumed,
+                                                &written);
+      if (!iree_status_is_ok(status)) {
+        break;
+      }
+      // With fresh output space, no progress means we need more input.
+      if (!consumed && !written) {
+        break;
+      }
+      chunk = iree_string_view_remove_prefix(chunk, consumed);
+      if (written) {
+        status =
+            publish_tokens(iree_tokenizer_make_token_id_list(ids, written));
+      }
     }
+  }
+  if (iree_status_is_ok(status) && chunk.size) {
+    status = iree_make_status(IREE_STATUS_INVALID_ARGUMENT, "incomplete input");
+  }
+
+  // Finish even an empty stream. A single final segment can fill many spans.
+  if (iree_status_is_ok(status)) {
+    do {
+      iree_host_size_t written = 0;
+      status = iree_tokenizer_encode_state_finalize(state, output, &written);
+      if (iree_status_is_ok(status) && written) {
+        status =
+            publish_tokens(iree_tokenizer_make_token_id_list(ids, written));
+      }
+    } while (iree_status_is_ok(status) &&
+             iree_tokenizer_encode_state_has_pending(state));
+  }
+  iree_tokenizer_encode_state_deinitialize(state);
+  iree_allocator_free(allocator, buffer);
+  iree_allocator_free(allocator, storage);
+  return status;
 }
-
-// Flush remaining tokens.
-iree_host_size_t final_count = 0;
-iree_tokenizer_encode_state_finalize(state, output, &final_count);
-process_tokens(output, final_count);
-
-iree_tokenizer_encode_state_deinitialize(state);
-free(transform_buffer);
-free(state_storage);
 ```
 
 ### Streaming Decode (Token-at-a-Time)
 
+Here `next_token` supplies one committed ID or signals end of input.
+Keep the current ID until the decoder accepts it. An accepted ID can
+produce zero bytes, and earlier IDs can produce bytes while the current
+one remains unconsumed. `publish_text` must process or copy its span
+before the next call reuses the buffer.
+
 ```c
-iree_tokenizer_decode_state_t* state = NULL;
-iree_tokenizer_decode_state_initialize(
-    tokenizer, IREE_TOKENIZER_DECODE_FLAG_NONE,
-    iree_make_byte_span(state_storage, state_size), &state);
+iree_status_t next_token(iree_tokenizer_token_id_t* id, bool* eof);
+iree_status_t publish_text(iree_string_view_t text);
 
-// Feed each token as the LLM generates it.
-while (llm_has_more_tokens()) {
-    iree_tokenizer_token_id_t token = llm_sample_next();
-    char text[64];
-    iree_host_size_t consumed = 0, written = 0;
-    iree_tokenizer_decode_state_feed(
-        state, iree_tokenizer_make_token_id_list(&token, 1),
-        iree_make_mutable_string_view(text, sizeof(text)),
-        &consumed, &written);
-    if (written > 0) {
-        stream_to_user(text, written);  // UTF-8 safe for display
+iree_status_t decode_stream(const iree_tokenizer_t* tokenizer,
+                            iree_allocator_t allocator) {
+  iree_host_size_t state_size = 0;
+  IREE_RETURN_IF_ERROR(
+      iree_tokenizer_decode_state_calculate_size(tokenizer, &state_size));
+  void* storage = NULL;
+  IREE_RETURN_IF_ERROR(iree_allocator_malloc(allocator, state_size, &storage));
+  iree_tokenizer_decode_state_t* state = NULL;
+  iree_status_t status = iree_tokenizer_decode_state_initialize(
+      tokenizer, IREE_TOKENIZER_DECODE_FLAG_NONE,
+      iree_make_byte_span(storage, state_size), &state);
+  iree_host_size_t capacity = IREE_TOKENIZER_DECODE_OUTPUT_RECOMMENDED_SIZE;
+  void* buffer = NULL;
+  if (iree_status_is_ok(status)) {
+    status = iree_allocator_malloc(allocator, capacity, &buffer);
+  }
+
+  bool eof = false;
+  while (iree_status_is_ok(status) && !eof) {
+    iree_tokenizer_token_id_t id;
+    status = next_token(&id, &eof);
+    bool done = false;
+    while (iree_status_is_ok(status) && !done) {
+      iree_mutable_string_view_t output =
+          iree_make_mutable_string_view((char*)buffer, capacity);
+      iree_host_size_t consumed = 0, written = 0;
+      if (!eof) {
+        status = iree_tokenizer_decode_state_feed(
+            state, iree_tokenizer_make_token_id_list(&id, 1), output, &consumed,
+            &written);
+        done = consumed != 0;
+      } else {
+        status = iree_tokenizer_decode_state_finalize(state, output, &written);
+        done = iree_status_is_ok(status);
+        if (iree_status_is_resource_exhausted(status)) {
+          // The counted prefix is valid. Publish it and resume finalization.
+          iree_status_free(status);
+          status = iree_ok_status();
+        }
+      }
+      if (!iree_status_is_ok(status)) {
+        break;
+      }
+      if (written) {
+        status = publish_text(iree_make_string_view(output.data, written));
+      } else if (!done) {
+        // A single token or pending suffix may need more contiguous space.
+        if (!iree_host_size_checked_mul(capacity, 2, &capacity)) {
+          status = iree_make_status(IREE_STATUS_OUT_OF_RANGE, "text too large");
+          break;
+        }
+        status = iree_allocator_realloc(allocator, capacity, &buffer);
+      }
     }
+  }
+  iree_tokenizer_decode_state_deinitialize(state);
+  iree_allocator_free(allocator, buffer);
+  iree_allocator_free(allocator, storage);
+  return status;
 }
-
-iree_host_size_t final_bytes = 0;
-iree_tokenizer_decode_state_finalize(
-    state, iree_make_mutable_string_view(text, sizeof(text)), &final_bytes);
-iree_tokenizer_decode_state_deinitialize(state);
 ```
+
+See also Loom's [prompt encoder](../../../../loom/src/loom/runtime/program/input.c)
+and [response decoder](../../../../loom/src/loom/serve/service/text/decoder.c).
+The [test driver](tools/iree-tokenize-main.cc) feeds a whole input span and
+uses the same progress and finalization rules.
+
+## Reference checks and fuzzing
+
+Ordinary tests use local fixtures. Optional live comparisons use the driver
+from the quick start and may download models and Python reference libraries.
+
+```sh
+uv run runtime/src/iree/tokenizer/tools/huggingface_smoketest.py \
+  --iree-tokenize="$tokenize" --model=google-t5/t5-small \
+  --save-tokenizers=/tmp/tokenizer-cache
+uv run runtime/src/iree/tokenizer/tools/tiktoken_smoketest.py \
+  --iree-tokenize="$tokenize" --encoding=r50k_base \
+  --tokenizer-cache=/tmp/tokenizer-cache
+```
+
+To replay the [corpus](tools/testdata/tokenizer_corpus.json) offline, run
+the same scripts with `python3` and `--mode=ci --tokenizer-cache=DIR`,
+omitting `--save-tokenizers`. This needs only the standard library and
+the local files (`google-t5_t5-small.json` and `r50k_base.tiktoken` above).
+Both runners accept `input` with `golden_ids` or `decode_ids` with
+`golden_text`. Set `skip_special_tokens` to false to check visible markers.
+
+The Hugging Face runner accepts `--fuzz --fuzz-seed=42 --fuzz-limit=48`
+to compare up to 48 generated inputs per generator and model. Use
+`--json-output=PATH` to record both results on a mismatch.
+`--fuzz-add-failures` writes new cases to the selected corpus. Pass
+`--corpus=PATH` with a working copy to keep the checked-in corpus unchanged.
+
+The native [libFuzzer targets](BUILD.bazel) exercise individual components
+and complete pipelines without downloads. To build them all, run
+`build_tools/bin/iree-bazel-fuzz --compile-only //runtime/src/iree/tokenizer/...`.
+The six integration targets build a small byte vocabulary by default.
+[Their setup](testing/fuzzing_util.h) also accepts a model file and
+optional offset tracking. For example, on a fuzzing host,
+
+```sh
+IREE_TOKENIZER_FUZZ_TOKENIZER_JSON=/tmp/tokenizer-cache/r50k_base.tiktoken \
+IREE_TOKENIZER_FUZZ_TRACK_OFFSETS=1 \
+build_tools/bin/iree-bazel-fuzz --mutation-time=5 \
+  //runtime/src/iree/tokenizer:tokenizer_ringbuffer_fuzz
+```
+
+The launcher stores the corpus and crash artifacts under the user's cache
+directory or `IREE_FUZZ_CACHE`. Keep the model file and both settings with
+a reproducer. The bytes alone do not identify the pipeline to replay.

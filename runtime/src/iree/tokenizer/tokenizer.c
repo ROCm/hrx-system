@@ -548,12 +548,11 @@ iree_status_t iree_tokenizer_encode(const iree_tokenizer_t* tokenizer,
   iree_status_t status =
       iree_tokenizer_encode_state_calculate_size(tokenizer, &state_size);
 
-  // One-shot encoding needs a transform buffer proportional to the input since
-  // pre-tokenizers with infrequent splits (e.g., DeepSeek-V3's compound
-  // Sequence pre-tokenizer on English text) can produce segments spanning tens
-  // of KB, exceeding the streaming-optimized 64KB cap. The streaming
-  // recommended_size() caps at 64KB for bounded memory; one-shot is uncapped
-  // since we already allocate O(text_size) for output tokens.
+  // The whole input size is known here. An initial ring proportional to that
+  // size avoids repeated growth for pre-tokenizers with infrequent splits
+  // (e.g., DeepSeek-V3's Sequence on English text). The streaming size
+  // recommendation caps the initial allocation at 16 KiB by default.
+  // In either case, normalization can expand a segment beyond the estimate.
   iree_host_size_t transform_size =
       iree_tokenizer_transform_buffer_oneshot_size(text.size);
   iree_host_size_t total_size = 0;

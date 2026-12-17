@@ -12,7 +12,7 @@
 //
 //   <base64-encoded-bytes> <rank>
 //
-// Ranks are ordered sequentially and start from 0. Gaps are permitted (e.g.,
+// Ranks increase from 0. Each gap must be reserved by the configuration (e.g.,
 // p50k_base skips rank 50256, which is reserved for <|endoftext|>). Ranks
 // 0-255 encode the 256 single-byte tokens. Ranks 256+ encode multi-byte BPE
 // merge tokens.
@@ -34,6 +34,7 @@
 //     // Use tokenizer for encode/decode
 //     iree_tokenizer_free(tokenizer);
 //   }
+//   return status;
 
 #ifndef IREE_TOKENIZER_FORMAT_TIKTOKEN_TIKTOKEN_H_
 #define IREE_TOKENIZER_FORMAT_TIKTOKEN_TIKTOKEN_H_
@@ -52,8 +53,8 @@ extern "C" {
 // Configuration for a tiktoken encoding.
 //
 // A .tiktoken file contains only the BPE vocabulary. Everything else — regex
-// pattern, special tokens, encoding name — lives outside the file and varies
-// per encoding. This struct carries that external metadata.
+// pattern and special tokens — lives outside the file and varies per
+// encoding. This struct carries that external metadata.
 //
 // All string views must remain valid for the duration of the parse/load call.
 // Predefined configs (e.g., iree_tokenizer_tiktoken_config_cl100k_base())
@@ -74,7 +75,9 @@ typedef struct iree_tokenizer_tiktoken_config_t {
   // When non-zero, special_token_strings and special_token_ids must both
   // point to arrays of special_token_count elements.
   iree_host_size_t special_token_count;
+  // Spelling of each special token, borrowed for the duration of the call.
   const iree_string_view_t* special_token_strings;
+  // Reserved ID for the spelling at the same index.
   const int32_t* special_token_ids;
 } iree_tokenizer_tiktoken_config_t;
 
@@ -92,17 +95,15 @@ iree_tokenizer_tiktoken_config_cl100k_base(void);
 const iree_tokenizer_tiktoken_config_t*
 iree_tokenizer_tiktoken_config_o200k_base(void);
 
-// Returns the config for o200k_harmony (GPT-4o with extended special tokens).
-// Same BPE vocabulary as o200k_base. Adds 10 named special tokens used in
-// ChatGPT's message format (<|startoftext|>, <|return|>, <|constrain|>, etc.).
-// The 1081 reserved-range tokens (IDs 200000-201087 minus the 10 named ones)
-// are omitted from this predefined config — they reserve ID space for future
-// use and do not appear in normal input text. Callers who need the full set
-// can construct a custom iree_tokenizer_tiktoken_config_t.
+// Returns the config for o200k_harmony. Same BPE vocabulary as o200k_base.
+// It retains <|endoftext|> and <|endofprompt|> and adds eight named tokens
+// used in Harmony messages (<|startoftext|>, <|return|>, <|constrain|>, etc.).
+// Spellings such as <|reserved_200000|> are omitted from this configuration.
+// Callers who need them can supply a custom iree_tokenizer_tiktoken_config_t.
 const iree_tokenizer_tiktoken_config_t*
 iree_tokenizer_tiktoken_config_o200k_harmony(void);
 
-// Returns the config for r50k_base (GPT-3, text-davinci-002/003).
+// Returns the config for r50k_base (GPT-3).
 // 50,256 BPE tokens + 1 special token.
 const iree_tokenizer_tiktoken_config_t*
 iree_tokenizer_tiktoken_config_r50k_base(void);
@@ -112,7 +113,7 @@ iree_tokenizer_tiktoken_config_r50k_base(void);
 const iree_tokenizer_tiktoken_config_t* iree_tokenizer_tiktoken_config_gpt2(
     void);
 
-// Returns the config for p50k_base (Codex, code-davinci-002).
+// Returns p50k_base for Codex (code-davinci-002) and text-davinci-002/003.
 // 50,280 BPE tokens + 1 special token.
 const iree_tokenizer_tiktoken_config_t*
 iree_tokenizer_tiktoken_config_p50k_base(void);
@@ -146,20 +147,20 @@ const iree_tokenizer_tiktoken_config_t* iree_tokenizer_tiktoken_config_by_name(
 //
 // Parses the tiktoken data, constructs the BPE vocabulary with merge
 // reconstruction, compiles the regex pattern, and assembles a complete
-// tokenizer. The resulting tokenizer is behaviorally equivalent to OpenAI's
-// tiktoken library for the same encoding.
+// tokenizer. The tokenizer owns the parsed components. Release it with
+// iree_tokenizer_free().
 //
-// |data| is the contents of a .tiktoken file.
+// |data| is the contents of a .tiktoken file, borrowed only for this call.
 // |config| provides the regex pattern and special tokens for this encoding.
-// |allocator| is used for all allocations; stored for cleanup.
-// |out_tokenizer| receives the allocated tokenizer on success.
+// |allocator| is stored for cleanup and must outlive the tokenizer.
+// |out_tokenizer| receives the allocated tokenizer on success or NULL on error.
 //
 // Returns:
 //   IREE_STATUS_OK on success.
 //   IREE_STATUS_INVALID_ARGUMENT for malformed tiktoken data, invalid base64,
 //     unreserved rank gaps, or empty input.
-//   IREE_STATUS_FAILED_PRECONDITION for regex compilation failure.
-//   IREE_STATUS_OUT_OF_RANGE for allocation failures.
+//   IREE_STATUS_OUT_OF_RANGE for unrepresentable sizes.
+//   Regex compilation and allocation errors propagate from their source.
 iree_status_t iree_tokenizer_from_tiktoken(
     iree_string_view_t data, const iree_tokenizer_tiktoken_config_t* config,
     iree_allocator_t allocator, iree_tokenizer_t** out_tokenizer);
@@ -178,14 +179,14 @@ iree_status_t iree_tokenizer_from_tiktoken(
 // the builder owns all parsed components. On failure, the builder is left in
 // a valid but unspecified state (callers should deinitialize it).
 //
-// |data| is the contents of a .tiktoken file.
+// |data| is the contents of a .tiktoken file, borrowed only for this call.
 // |config| provides the regex pattern and special tokens for this encoding.
 // |builder| is the pre-initialized builder to populate.
 //
 // Returns:
 //   IREE_STATUS_OK on success.
 //   IREE_STATUS_INVALID_ARGUMENT for malformed tiktoken data.
-//   IREE_STATUS_FAILED_PRECONDITION for regex compilation failure.
+//   Regex compilation errors include the pattern position and diagnostic.
 iree_status_t iree_tokenizer_parse_tiktoken(
     iree_string_view_t data, const iree_tokenizer_tiktoken_config_t* config,
     iree_tokenizer_builder_t* builder);
