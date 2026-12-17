@@ -275,6 +275,35 @@ check.scenario @divide_doubleword_values {
   check.return
 }
 
+// Both results of a wide operation feed independent unary operations.
+// Subtraction observes the operand order through the entire expression.
+func.def @count_division_results(%dividends: buffer, %divisors: buffer, %output: buffer) {
+  %base = index.constant 0 : offset
+  %lhs = buffer.view %dividends[%base] : buffer -> view<17xi64>
+  %rhs = buffer.view %divisors[%base] : buffer -> view<17xi64>
+  %dst = buffer.view %output[%base] : buffer -> view<17xi64>
+  %x = vector.load %lhs[0] : view<17xi64> -> vector<17xi64>
+  %y = vector.load %rhs[0] : view<17xi64> -> vector<17xi64>
+  %q, %r = vector.divremui %x, %y : vector<17xi64>
+  %bits = vector.ctpopi %q : vector<17xi64>
+  %zeros = vector.ctlzi %r : vector<17xi64>
+  %difference = vector.subi %bits, %zeros : vector<17xi64>
+  vector.store %difference, %dst[0] : vector<17xi64>, view<17xi64>
+  func.return
+}
+
+check.scenario @count_division_values {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %x = check.generate.iota offset(-1125899906842625) step(140737488355329) : tensor<17xi64>
+    %y = check.generate.iota offset(1) step(4294967296) period(7) : tensor<17xi64>
+    %output = check.generate.fill value(-113) : tensor<17xi64>
+    check.compare<@count_division_results>(%x, %y, %output) : (tensor<17xi64>, tensor<17xi64>, tensor<17xi64>) -> () {
+      check.expect.bitwise actual(%output) expected(%output) : tensor<17xi64>
+    }
+  }
+  check.return
+}
+
 // Exercises every multiprecision builtin width through one runtime input
 // triple and retains direct i1 carry/borrow coverage. The third operand
 // is deliberately full-width rather than restricted to zero or one, matching

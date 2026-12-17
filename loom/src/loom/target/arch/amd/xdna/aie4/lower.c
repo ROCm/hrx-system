@@ -446,8 +446,8 @@ static iree_status_t loom_aie4_legalize_remainder(
                                           ? 4
                                       : element == LOOM_SCALAR_TYPE_F16 ? 2
                                                                         : 1;
-  return loom_aie_legalize_indexed_binary(max_unrolled_lanes, context, op,
-                                          out_result);
+  return loom_aie_legalize_indexed_lanes(max_unrolled_lanes, context, op,
+                                         out_result);
 }
 
 static const loom_target_legalizer_rule_t kCoreRules[] = {
@@ -459,6 +459,10 @@ static const loom_target_legalizer_rule_t kCoreRules[] = {
      .legalize = loom_aie_legalize_vector_decode},
     {.root_kind = LOOM_OP_VECTOR_REMF,
      .legalize = loom_aie4_legalize_remainder},
+    LOOM_AIE_LANE_RULE(CTLZI, LOOM_SCALAR_TYPE_SET_INTEGER_PAYLOAD, arithmetic),
+    LOOM_AIE_LANE_RULE(CTTZI, LOOM_SCALAR_TYPE_SET_INTEGER_PAYLOAD, arithmetic),
+    LOOM_AIE_LANE_RULE(CTPOPI, LOOM_SCALAR_TYPE_SET_INTEGER_PAYLOAD,
+                       arithmetic),
     LOOM_AIE_INTEGER_LANE_RULES(LOOM_SCALAR_TYPE_SET_INTEGER_PAYLOAD),
     {.flags = LOOM_TARGET_LEGALIZER_ENTRY_FLAG_REWRITE_LEGAL,
      .root_kind = LOOM_OP_SCALAR_MULI,

@@ -258,9 +258,13 @@ static iree_status_t loom_vector_to_scalar_lower_dynamic_aggregates(
   }
   for (uint16_t i = 0; i < result_count; ++i) {
     const loom_type_t type = loom_vector_to_scalar_result_type(state, i);
-    const uint16_t operand = result_count == 1
-                                 ? state->descriptor.seed_operand_index
-                                 : (carry_inputs ? i : UINT8_MAX);
+    // A generated static lane loop owns its input packets. A unary or
+    // multi-result rule without a preferred seed can reuse the input
+    // at the corresponding position when its type matches.
+    uint16_t operand = state->descriptor.seed_operand_index;
+    if (carry_inputs && operand == UINT8_MAX) {
+      operand = i;
+    }
     if (operand != UINT8_MAX && operand < state->op->operand_count) {
       const loom_value_id_t seed = loom_op_const_operands(state->op)[operand];
       if (loom_type_equal(

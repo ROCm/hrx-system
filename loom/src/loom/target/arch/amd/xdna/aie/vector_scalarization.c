@@ -9,10 +9,10 @@
 #include "loom/transforms/vector/shape_legalization.h"
 #include "loom/transforms/vector/target_legalization.h"
 
-// Only homogeneous binary operations reach this policy. Give a store first
-// claim on the full graph. If a tuple escapes, partition the producer while
-// the separate consumers can still use its contiguous result intervals.
-iree_status_t loom_aie_legalize_indexed_binary(
+// Only homogeneous unary or binary operations reach this policy. Give a store
+// first claim on the full graph. If a tuple escapes, partition the producer
+// while the separate consumers can still use its contiguous result intervals.
+iree_status_t loom_aie_legalize_indexed_lanes(
     uint32_t max_unrolled_lanes, loom_target_legalization_context_t* context,
     loom_op_t* op, loom_target_legalizer_result_t* out_result) {
   if ((context->mode != LOOM_TARGET_LEGALIZATION_MODE_FINAL &&
@@ -41,7 +41,7 @@ iree_status_t loom_aie_legalize_indexed_binary(
     }
     if (lanes > capacity || loom_type_rank(type) > 1) {
       bool rewritten = false;
-      IREE_RETURN_IF_ERROR(loom_vector_static_shape_project_binary(
+      IREE_RETURN_IF_ERROR(loom_vector_static_shape_project_lanes(
           context, op, (uint32_t)lanes, capacity, &rewritten));
       *out_result = (loom_target_legalizer_result_t){
           .action = rewritten ? LOOM_TARGET_LEGALIZER_ACTION_REWRITTEN
@@ -62,14 +62,21 @@ iree_status_t loom_aie_legalize_lane_division(
   const loom_scalar_type_t element = loom_type_element_type(
       loom_module_value_type(context->module, loom_op_const_results(op)[0]));
   const uint32_t limit = element == LOOM_SCALAR_TYPE_I64 ? 1 : 4;
-  return loom_aie_legalize_indexed_binary(limit, context, op, out_result);
+  return loom_aie_legalize_indexed_lanes(limit, context, op, out_result);
 }
 
-// Up to four scalar products or word-pair shifts can overlap in registers.
-// Keep larger inputs packed and extract just the current lane in a loop.
+// Sixteen independent single-word counts leave room for a second input in
+// the 32 scalar registers. Products, shifts, and doubleword counts need
+// more temporaries. Keep those packed above four lanes.
 iree_status_t loom_aie_legalize_lane_arithmetic(
     const loom_target_legalizer_entry_t* entry,
     loom_target_legalization_context_t* context, loom_op_t* op,
     loom_target_legalizer_result_t* out_result) {
-  return loom_aie_legalize_indexed_binary(4, context, op, out_result);
+  uint32_t limit = 4;
+  if (op->operand_count == 1) {
+    const loom_type_t type =
+        loom_module_value_type(context->module, loom_op_const_results(op)[0]);
+    limit = loom_type_element_type(type) == LOOM_SCALAR_TYPE_I64 ? 4 : 16;
+  }
+  return loom_aie_legalize_indexed_lanes(limit, context, op, out_result);
 }

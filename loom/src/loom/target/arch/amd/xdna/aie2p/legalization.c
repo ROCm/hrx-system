@@ -522,7 +522,7 @@ static iree_status_t loom_aie2p_legalize_remainder(
     const loom_target_legalizer_entry_t* entry,
     loom_target_legalization_context_t* context, loom_op_t* op,
     loom_target_legalizer_result_t* out_result) {
-  return loom_aie_legalize_indexed_binary(1, context, op, out_result);
+  return loom_aie_legalize_indexed_lanes(1, context, op, out_result);
 }
 
 static const loom_target_legalizer_rule_t kAie2pLegalizerRules[] = {

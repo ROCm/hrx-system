@@ -1970,12 +1970,14 @@ static iree_status_t loom_vector_component_prepare_memory_roots(
       &plan->records[component->last_member_index];
   // A multi-input root can keep two entire sets of operand packets live.
   // When the two sets exceed one transfer group and the result outgrows
-  // an indexed carrier, give the store first claim on the expression. A
-  // unary root can consume its inputs in a single straight-line sequence.
+  // an indexed carrier, give the store first claim on the expression.
+  // Unary roots can consume two groups in straight-line code. Beyond that
+  // the store can reuse one packet body instead of duplicating it.
   if (policy->maximum_indexed_bit_count && terminal->packet_terminal_owned &&
       plan->context->mode == LOOM_TARGET_LEGALIZATION_MODE_EAGER &&
       component->packet_count > LOOM_VECTOR_PACKET_TRANSFER_GROUP_LIMIT / 2 &&
-      plan->records[component->first_member_index].op->operand_count > 1) {
+      (component->packet_count > 2 * LOOM_VECTOR_PACKET_TRANSFER_GROUP_LIMIT ||
+       plan->records[component->first_member_index].op->operand_count > 1)) {
     const loom_type_t type = loom_module_value_type(
         plan->context->module, loom_op_const_results(terminal->op)[0]);
     const uint32_t bits = loom_vector_packet_element_bit_count(

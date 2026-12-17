@@ -14,9 +14,9 @@
 extern "C" {
 #endif
 
-// Project a homogeneous binary with one or two results onto indexable
-// carriers, then scalarize with a target-selected unroll limit.
-iree_status_t loom_aie_legalize_indexed_binary(
+// Project a homogeneous unary or binary operation with one or two results
+// onto indexable carriers, then scalarize with a target-selected unroll limit.
+iree_status_t loom_aie_legalize_indexed_lanes(
     uint32_t max_unrolled_lanes, loom_target_legalization_context_t* context,
     loom_op_t* op, loom_target_legalizer_result_t* out_result);
 
@@ -44,11 +44,11 @@ iree_status_t loom_aie_legalize_lane_arithmetic(
   LOOM_AIE_LANE_RULE(kind_, LOOM_SCALAR_TYPE_SET_INTEGER_PAYLOAD, division)
 
 // Both core descriptor sets give native packet contracts first claim.
-#define LOOM_AIE_INTEGER_LANE_RULES(arithmetic_types_)                    \
+#define LOOM_AIE_INTEGER_LANE_RULES(product_types_)                       \
   LOOM_AIE_DIVISION_RULE(DIVSI), LOOM_AIE_DIVISION_RULE(DIVUI),           \
       LOOM_AIE_DIVISION_RULE(REMSI), LOOM_AIE_DIVISION_RULE(REMUI),       \
       LOOM_AIE_DIVISION_RULE(DIVREMSI), LOOM_AIE_DIVISION_RULE(DIVREMUI), \
-      LOOM_AIE_LANE_RULE(MULI, arithmetic_types_, arithmetic),            \
+      LOOM_AIE_LANE_RULE(MULI, product_types_, arithmetic),               \
       LOOM_AIE_LANE_RULE(SHLI, LOOM_SCALAR_TYPE_SET_I64, arithmetic),     \
       LOOM_AIE_LANE_RULE(SHRSI, LOOM_SCALAR_TYPE_SET_I64, arithmetic),    \
       LOOM_AIE_LANE_RULE(SHRUI, LOOM_SCALAR_TYPE_SET_I64, arithmetic)

@@ -15,10 +15,11 @@
 extern "C" {
 #endif
 
-// Projects a homogeneous binary op with one or two results over contiguous
-// row-major packets. Each interval computes all results together at the
-// producer's original position. Declines expansions above the static budget.
-iree_status_t loom_vector_static_shape_project_binary(
+// Projects a homogeneous unary or binary op with one or two results over
+// contiguous row-major packets. Each interval computes all results together at
+// the producer's original position. Declines expansions above the static
+// budget.
+iree_status_t loom_vector_static_shape_project_lanes(
     loom_target_legalization_context_t* context, loom_op_t* op,
     uint32_t lane_count, uint32_t packet_lane_count, bool* out_rewritten);
 

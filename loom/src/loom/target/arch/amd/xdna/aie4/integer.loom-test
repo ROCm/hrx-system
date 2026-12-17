@@ -749,3 +749,65 @@ func.def @combine_doublewords(%storage: buffer) {
   }
   func.return
 }
+
+// ====
+
+// RUN: pass target-legalize{mode=final},canonicalize,cse,dce
+aie4.target<core> @core
+
+// Unrolling a full packet of byte counts exceeds the scalar registers.
+// Carry the packet and replace only the lane just read.
+func.def target(@core) @count_bytes(%v: vector<64xi8>) -> (vector<64xi8>) {
+  %r = vector.cttzi %v : vector<64xi8>
+  func.return %r : vector<64xi8>
+}
+
+// ----
+aie4.target<core> @core
+
+func.def target(@core) @count_bytes(%v: vector<64xi8>) -> (vector<64xi8>) {
+  %3 = index.constant 0 : index
+  %4 = index.constant 1 : index
+  %5 = index.constant 64 : index
+  %r = scf.for %6 = [%3 to %5 step %4](%7 = %v : vector<64xi8>) -> (vector<64xi8>) {
+    %9 = vector.extract %7[%6] : vector<64xi8> -> i8
+    %12 = scalar.extui %9 : i8 to i32
+    %13 = scalar.constant 256 : i32
+    %14 = scalar.ori %12, %13 : i32
+    %15 = scalar.cttzi %14 : i32
+    %16 = scalar.trunci %15 : i32 to i8
+    %11 = vector.insert %16 into %7[%6] : i8, vector<64xi8>
+    scf.yield %11 : vector<64xi8>
+  }
+  func.return %r : vector<64xi8>
+}
+
+// ====
+
+// RUN: pass target=amd.xdna.aie4:core target-legalize{mode=eager},canonicalize,cse,dce
+
+// Negation exposes native subtraction before the short store is planned.
+func.def @negate_words(%storage: buffer) {
+  %a = buffer.assume.alignment %storage {minimum_alignment = 128} : buffer
+  %base = index.constant 0 : offset
+  %v = buffer.view %a[%base] : buffer -> view<64xi32>
+  %x = vector.load %v[0] : view<64xi32> -> vector<64xi32>
+  %r = vector.negi %x : vector<64xi32>
+  vector.store %r, %v[0] : vector<64xi32>, view<64xi32>
+  func.return
+}
+
+// ----
+func.def @negate_words(%storage: buffer) {
+  %a = buffer.assume.alignment %storage {minimum_alignment = 128} : buffer
+  %base = index.constant 0 : offset
+  %v = buffer.view %a[%base] : buffer -> view<64xi32>
+  %8 = vector.splati 0 : vector<32xi32>
+  %10 = vector.load %v[0] : view<64xi32> -> vector<32xi32>
+  %11 = vector.load %v[32] : view<64xi32> -> vector<32xi32>
+  %12 = vector.subi %8, %10 : vector<32xi32>
+  %13 = vector.subi %8, %11 : vector<32xi32>
+  vector.store %12, %v[0] : vector<32xi32>, view<64xi32>
+  vector.store %13, %v[32] : vector<32xi32>, view<64xi32>
+  func.return
+}

@@ -1561,7 +1561,14 @@ static iree_status_t loom_vector_packet_select_decomposable_op_shape(
     if (packet_result.outcome != LOOM_TARGET_CONTRACT_QUERY_LEGAL ||
         !loom_vector_packet_component_has_carriers(
             packetization->context, op, inout_shape->chunk_lane_count)) {
-      if (require_native) {
+      // Signed unary arithmetic expands to vector subtract, compare, and
+      // select. Let the eager rewrite expose those native packet contracts
+      // before committing a short prefix to a loop.
+      if (require_native ||
+          (packetization->context->mode !=
+               LOOM_TARGET_LEGALIZATION_MODE_FINAL &&
+           (loom_vector_negi_isa(op) || loom_vector_absi_isa(op) ||
+            loom_vector_signi_isa(op)))) {
         return iree_ok_status();
       }
       packetization->selection_flags &=

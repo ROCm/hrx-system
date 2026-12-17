@@ -73,7 +73,7 @@ static iree_status_t loom_vector_static_shape_restore_result(
                                                   &replacement, 1);
 }
 
-iree_status_t loom_vector_static_shape_project_binary(
+iree_status_t loom_vector_static_shape_project_lanes(
     loom_target_legalization_context_t* context, loom_op_t* op,
     uint32_t lane_count, uint32_t packet_lane_count, bool* out_rewritten) {
   *out_rewritten = false;
@@ -85,9 +85,12 @@ iree_status_t loom_vector_static_shape_project_binary(
   // Each interval needs at most two operand slices and one computation.
   // Reserve the reshapes and a concatenation per result before expanding.
   const uint32_t reshapes =
-      loom_type_equal(type, flat_type) ? 0u : 2u + op->result_count;
-  if (count >
-      (LOOM_VECTOR_STATIC_SHAPE_OP_LIMIT - reshapes - op->result_count) / 3u) {
+      loom_type_equal(type, flat_type)
+          ? 0u
+          : (uint32_t)op->operand_count + op->result_count;
+  const uint64_t required_ops =
+      (uint64_t)count * (1u + op->operand_count) + reshapes + op->result_count;
+  if (required_ops > LOOM_VECTOR_STATIC_SHAPE_OP_LIMIT) {
     return iree_ok_status();
   }
   loom_rewriter_t* rewriter = context->rewriter;
@@ -95,20 +98,24 @@ iree_status_t loom_vector_static_shape_project_binary(
   loom_builder_set_before(builder, op);
   const loom_value_id_t checkpoint = loom_rewriter_value_checkpoint(rewriter);
   loom_value_id_t operands[2];
-  for (uint16_t i = 0; i < 2; ++i) {
+  for (uint16_t i = 0; i < op->operand_count; ++i) {
     IREE_RETURN_IF_ERROR(loom_vector_static_shape_flatten_value(
         builder, loom_op_const_operands(op)[i], type, lane_count, op->location,
         &operands[i]));
   }
 
-  loom_value_id_t pieces[2][LOOM_VECTOR_STATIC_SHAPE_OP_LIMIT / 3u];
+  loom_value_id_t pieces[2][LOOM_VECTOR_STATIC_SHAPE_OP_LIMIT / 2u];
   for (uint32_t i = 0; i < count; ++i) {
     const uint32_t start = i * packet_lane_count;
     const int64_t offset = start;
     const loom_type_t packet_type = loom_vector_packet_type(
         flat_type, iree_min(packet_lane_count, lane_count - start));
-    loom_value_id_t inputs[2] = {operands[0], operands[1]};
-    for (uint16_t j = 0; count > 1 && j < 2; ++j) {
+    loom_value_id_t inputs[2];
+    for (uint16_t j = 0; j < op->operand_count; ++j) {
+      if (count == 1) {
+        inputs[j] = operands[j];
+        continue;
+      }
       loom_op_t* slice = NULL;
       IREE_RETURN_IF_ERROR(loom_vector_slice_build(builder, operands[j], NULL,
                                                    0, &offset, 1, packet_type,
@@ -118,7 +125,9 @@ iree_status_t loom_vector_static_shape_project_binary(
     loom_op_t* packet = NULL;
     IREE_RETURN_IF_ERROR(
         loom_vector_packet_allocate_op(builder, op, packet_type, &packet));
-    memcpy(loom_op_operands(packet), inputs, sizeof(inputs));
+    for (uint16_t j = 0; j < op->operand_count; ++j) {
+      loom_op_operands(packet)[j] = inputs[j];
+    }
     IREE_RETURN_IF_ERROR(loom_builder_finalize_op(builder, packet));
     for (uint16_t j = 0; j < op->result_count; ++j) {
       pieces[j][i] = loom_op_const_results(packet)[j];
