@@ -20,18 +20,12 @@ extern "C" {
 //===----------------------------------------------------------------------===//
 
 // Allocates a segmenter that splits text on punctuation characters.
-// The |behavior| controls how punctuation matches are converted to segments.
-//
-// Splits text on punctuation characters with configurable split behavior.
-// Unlike BertPreTokenizer, this only splits on punctuation — whitespace is
-// treated as regular text (included in non-punctuation segments).
+// Whitespace is treated as regular text and stays in the surrounding segment.
 //
 // Punctuation is defined as ASCII punctuation (ranges 33-47, 58-64, 91-96,
-// 123-126) OR Unicode general category P. This matches HuggingFace's
-// tokenizers library definition exactly (char::is_ascii_punctuation || Unicode
-// P).
+// 123-126) or Unicode 8.0 general category P, as in BertPreTokenizer.
 //
-// The behavior parameter controls how punctuation delimiters interact with
+// The |behavior| parameter controls how punctuation delimiters interact with
 // surrounding text:
 //
 //   ISOLATED (default): Each punctuation char is its own segment.

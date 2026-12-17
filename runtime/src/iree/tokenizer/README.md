@@ -287,12 +287,21 @@ NFC, NFD, NFKD, lowercase, strip, strip accents, BERT normalization,
 precompiled (HuggingFace format), prepend, replace, regex replace, sequences
 of the above.
 
+BERT's normalizer can surround CJK ideographs with spaces. Its text
+cleanup and accent stripping use the Unicode 8.0 assignments from
+Hugging Face's `unicode_categories` dependency. Unassigned characters
+survive cleanup and can produce an unknown token.
+
 ### Segmenters (Pre-tokenizers)
 
-ByteLevel (GPT-2), Metaspace (SentencePiece), BERT (whitespace + punctuation +
-CJK), whitespace, digits, punctuation, regex split, sequences of the above.
+ByteLevel (GPT-2), Metaspace (SentencePiece), BERT (whitespace and punctuation),
+whitespace, digits, punctuation, regex split, sequences of the above.
 All five HuggingFace split behaviors (Removed, Isolated, MergedWithPrevious,
 MergedWithNext, Contiguous) are supported.
+
+`BertPreTokenizer` and `Punctuation` both split on ASCII punctuation
+(including symbols such as `+`) and Unicode 8.0 category P. A regex
+split on `\p{P}` uses the runtime's general Unicode categories.
 
 ### Decoders
 
@@ -780,8 +789,6 @@ In live mode, `--decode-outputs` feeds each reference encoding to both
 decoders twice, with special tokens hidden and visible. An encoder mismatch
 still fails the run, and both decoders see identical input IDs. This covers
 saved and generated texts without storing two more goldens per encode.
-
-### Generated comparisons
 
 Both runners accept `--fuzz`. In addition to text and added-token
 boundaries, `mixed_text` combines spellings, Unicode edge cases, and

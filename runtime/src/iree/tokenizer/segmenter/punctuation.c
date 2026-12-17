@@ -9,25 +9,11 @@
 #include <string.h>
 
 #include "iree/base/internal/unicode.h"
+#include "iree/tokenizer/segmenter/punctuation_class.h"
 
 //===----------------------------------------------------------------------===//
 // Character Classification
 //===----------------------------------------------------------------------===//
-
-// Returns true if the codepoint is punctuation (same definition as BERT).
-// Matches HuggingFace's is_punc(): ASCII punctuation OR Unicode P.
-static inline bool iree_tokenizer_is_punctuation(uint32_t codepoint) {
-  if ((codepoint >= 33 && codepoint <= 47) ||
-      (codepoint >= 58 && codepoint <= 64) ||
-      (codepoint >= 91 && codepoint <= 96) ||
-      (codepoint >= 123 && codepoint <= 126)) {
-    return true;
-  }
-  if (codepoint >= 0x80) {
-    return iree_unicode_is_punctuation(codepoint);
-  }
-  return false;
-}
 
 // Decodes the next codepoint at |position| in |data[0..size)| and returns
 // whether it is punctuation. On success, |*out_byte_length| is set to the

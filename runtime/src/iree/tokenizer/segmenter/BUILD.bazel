@@ -67,10 +67,19 @@ iree_runtime_cc_test(
 #===------------------------------------------------------------------------===#
 
 iree_runtime_cc_library(
+    name = "punctuation_class",
+    srcs = ["punctuation_class.c"],
+    hdrs = ["punctuation_class.h"],
+    visibility = ["//visibility:private"],
+    deps = ["//runtime/src/iree/base/internal:unicode"],
+)
+
+iree_runtime_cc_library(
     name = "bert",
     srcs = ["bert.c"],
     hdrs = ["bert.h"],
     deps = [
+        ":punctuation_class",
         "//runtime/src/iree/base",
         "//runtime/src/iree/base/internal:unicode",
         "//runtime/src/iree/tokenizer:segmenter",
@@ -138,6 +147,7 @@ iree_runtime_cc_library(
     srcs = ["punctuation.c"],
     hdrs = ["punctuation.h"],
     deps = [
+        ":punctuation_class",
         "//runtime/src/iree/base",
         "//runtime/src/iree/base/internal:unicode",
         "//runtime/src/iree/tokenizer:segmenter",

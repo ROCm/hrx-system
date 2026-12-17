@@ -353,6 +353,13 @@ TEST_F(BertStripAccentsTest, DecomposedAlsoStripped) {
                         /*expect_pending_after_process=*/false);
 }
 
+TEST_F(BertStripAccentsTest, PreservesReclassifiedPunctuation) {
+  // U+111C9 was punctuation in BERT's Unicode version. Preserve it for
+  // the pre-tokenizer while stripping the adjacent nonspacing mark.
+  TestWithAllChunkSizes(normalizer(), "\U000111C9\U000111CA", "\U000111C9",
+                        false);
+}
+
 TEST_F(BertStripAccentsTest, SpacingCombiningMarkPreserved) {
   // BERT's strip_accents only removes Mn (Nonspacing Mark), NOT Mc.
   // Devanagari visarga (U+0903) is Mc - should be preserved.

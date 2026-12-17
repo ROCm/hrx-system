@@ -162,6 +162,13 @@ TEST_F(PunctuationIsolatedTest, HF_MiddleDot) {
       /*expect_pending_after_process=*/false);
 }
 
+TEST_F(PunctuationIsolatedTest, IsolatesReclassifiedPunctuation) {
+  // A symbol and a nonspacing mark today, both punctuation in Unicode 8.
+  testing::TestWithAllChunkSizesUtf8(
+      segmenter(), iree_make_cstring_view("a\u166D\U000111C9b"),
+      {"a", "\u166D", "\U000111C9", "b"}, false);
+}
+
 TEST_F(PunctuationIsolatedTest, HF_AccentedNotSplit) {
   // Accented characters are NOT punctuation.
   testing::TestWithAllChunkSizesUtf8(

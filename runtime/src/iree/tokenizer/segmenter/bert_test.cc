@@ -229,6 +229,13 @@ TEST_F(BertSegmenterTest, HF_MiddleDot) {
       /*expect_pending_after_process=*/true);
 }
 
+TEST_F(BertSegmenterTest, PreservesLaterPunctuationInWord) {
+  // U+2E4E was unassigned in Unicode 8. Splitting here changes one unknown
+  // WordPiece into an unknown token followed by the known word "a".
+  testing::TestWithAllChunkSizesUtf8(
+      segmenter(), iree_make_cstring_view("\u2E4Ea"), {"\u2E4Ea"}, true);
+}
+
 //===----------------------------------------------------------------------===//
 // Output Buffer Handling
 //===----------------------------------------------------------------------===//

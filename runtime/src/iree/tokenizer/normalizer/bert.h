@@ -26,7 +26,7 @@ enum iree_tokenizer_bert_normalizer_flag_bits_e {
   IREE_TOKENIZER_BERT_NORMALIZER_FLAG_NONE = 0,
 
   // clean_text: Remove control characters and normalize whitespace.
-  //   - Filters U+FFFD and BERT's assigned control, format and private-use
+  //   - Filters U+FFFD and Unicode 8.0 control, format and private-use
   //     characters, including NUL but excluding tab, LF and CR.
   //   - Preserves unassigned codepoints.
   //   - Maps remaining whitespace to ASCII space.
@@ -40,13 +40,13 @@ enum iree_tokenizer_bert_normalizer_flag_bits_e {
 
   // strip_accents: Remove combining marks after NFD decomposition.
   //   - First performs NFD decomposition on each codepoint
-  //   - Then removes characters with category Mn (Nonspacing Mark)
-  //   - Unlike standalone StripAccents which filters Mn+Mc+Me, BERT's
-  //     strip_accents only filters Mn marks
+  //   - Removes only Unicode 8.0 Mn (Nonspacing Mark) characters.
+  //     Standalone StripAccents filters all three mark categories.
   IREE_TOKENIZER_BERT_NORMALIZER_FLAG_STRIP_ACCENTS = 1u << 2,
 
   // lowercase: Convert text to lowercase.
-  //   - Uses full Unicode case folding (handles İ → i etc.)
+  //   - Uses Unicode lowercase mappings, including expansions such as
+  //     U+0130 to i followed by a combining dot when accents are retained.
   IREE_TOKENIZER_BERT_NORMALIZER_FLAG_LOWERCASE = 1u << 3,
 };
 
