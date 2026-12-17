@@ -1,27 +1,127 @@
-// Runtime input buffers keep conversions out of constant folding. The
-// reference evaluator rounds each original operation directly; native paths
-// must agree bitwise, including every I8/I16 source pattern.
+// The runtime inputs visit every I8 and I16 pattern as signed and
+// unsigned integers. Each of the 16 trials owns a disjoint part of the I16
+// domain, so the full table need never fit in local memory.
+func.def @i16_window(%trial: index, %input: buffer) {
+  %base = index.constant 0 : offset
+  %source = buffer.view %input[%base] : buffer -> view<4096xi16>
+  %begin = index.constant 0 : index
+  %count = index.constant 4096 : index
+  %step = index.constant 1 : index
+  %start = index.mul %trial, %count : index
+  %minimum = scalar.constant -32768 : i32
+  scf.for %i = [%begin to %count step %step] {
+    %position = index.add %start, %i : index
+    %ordinal = index.cast %position : index to i32
+    %value = scalar.addi %minimum, %ordinal : i32
+    %bits = scalar.trunci %value : i32 to i16
+    view.store %bits, %source[%i] : i16, view<4096xi16>
+  }
+  func.return
+}
 
-func.def @i8_to_float_1(%input: buffer, %s_f16: buffer, %u_f16: buffer, %s_bf16: buffer, %u_bf16: buffer) {
+// Normalize the unsigned magnitude with its leading one in bit 31. The
+// remaining 31 bits are the exact fraction. Add half an ulp minus one,
+// plus the retained low bit, to round ties to even. A carry advances the
+// exponent. This reference uses no floating-point conversions.
+func.def inline @rounded_magnitude(%value: i32, %fraction_bits: i32, %bias: i32, %limit: i32) -> (i32) {
+  %minimum_magnitude = scalar.constant 0 : i32
+  %low_bit = scalar.constant 1 : i32
+  %leading_bit = scalar.constant 31 : i32
+  %fraction_mask = scalar.constant 2147483647 : i32
+  %nonzero = scalar.ori %value, %low_bit : i32
+  %shift = scalar.ctlzi %nonzero : i32
+  %power = scalar.subi %leading_bit, %shift : i32
+  %biased = scalar.addi %power, %bias : i32
+  %exponent = scalar.shli %biased, %fraction_bits : i32
+  %normalized = scalar.shli %value, %shift : i32
+  %fraction = scalar.andi %normalized, %fraction_mask : i32
+  %discard = scalar.subi %leading_bit, %fraction_bits : i32
+  %retained = scalar.shrui %fraction, %discard : i32
+  %parity = scalar.andi %retained, %low_bit : i32
+  %half_shift = scalar.subi %discard, %low_bit : i32
+  %half = scalar.shli %low_bit, %half_shift : i32
+  %below_half = scalar.subi %half, %low_bit : i32
+  %increment = scalar.addi %below_half, %parity : i32
+  %adjusted = scalar.addi %fraction, %increment : i32
+  %rounded = scalar.shrui %adjusted, %discard : i32
+  %bits = scalar.addi %exponent, %rounded : i32
+  %limited = scalar.minui %bits, %limit : i32
+  %is_zero = scalar.cmpi eq, %value, %minimum_magnitude : i32
+  %encoded = scf.select %is_zero, %minimum_magnitude, %limited : i32
+  func.return %encoded : i32
+}
+
+func.def inline @integer_encodings(%signed: i32, %unsigned: i32, %fraction_bits: i32, %bias: i32, %limit: i32) -> (i16, i16) {
+  %positive_sign = scalar.constant 0 : i32
+  %sign_bit = scalar.constant 32768 : i32
+  %negative = scalar.cmpi slt, %signed, %positive_sign : i32
+  %sign = scf.select %negative, %sign_bit, %positive_sign : i32
+  %opposite = scalar.negi %signed : i32
+  %absolute = scf.select %negative, %opposite, %signed : i32
+  %magnitude = func.call @rounded_magnitude(%absolute, %fraction_bits, %bias, %limit) : (i32, i32, i32, i32) -> (i32)
+  %positive = func.call @rounded_magnitude(%unsigned, %fraction_bits, %bias, %limit) : (i32, i32, i32, i32) -> (i32)
+  %with_sign = scalar.ori %magnitude, %sign : i32
+  %signed_bits = scalar.trunci %with_sign : i32 to i16
+  %unsigned_bits = scalar.trunci %positive : i32 to i16
+  func.return %signed_bits, %unsigned_bits : i16, i16
+}
+
+func.def inline @f16_bits(%signed: i32, %unsigned: i32) -> (i16, i16) {
+  %fraction_bits = scalar.constant 10 : i32
+  %bias = scalar.constant 15 : i32
+  %infinity = scalar.constant 31744 : i32
+  %s, %u = func.call @integer_encodings(%signed, %unsigned, %fraction_bits, %bias, %infinity) : (i32, i32, i32, i32, i32) -> (i16, i16)
+  func.return %s, %u : i16, i16
+}
+
+func.def inline @bf16_bits(%signed: i32, %unsigned: i32) -> (i16, i16) {
+  %fraction_bits = scalar.constant 7 : i32
+  %bias = scalar.constant 127 : i32
+  %infinity = scalar.constant 32640 : i32
+  %s, %u = func.call @integer_encodings(%signed, %unsigned, %fraction_bits, %bias, %infinity) : (i32, i32, i32, i32, i32) -> (i16, i16)
+  func.return %s, %u : i16, i16
+}
+
+func.def @i8_reference(%input: buffer, %output: buffer) {
+  %base = index.constant 0 : offset
+  %source = buffer.view %input[%base] : buffer -> view<256xi8>
+  %bits = buffer.view %output[%base] : buffer -> view<4x256xi16>
+  %begin = index.constant 0 : index
+  %end = index.constant 256 : index
+  %step = index.constant 1 : index
+  scf.for %i = [%begin to %end step %step] {
+    %value = view.load %source[%i] : view<256xi8> -> i8
+    %signed = scalar.extsi %value : i8 to i32
+    %unsigned = scalar.extui %value : i8 to i32
+    %s_f16, %u_f16 = func.call @f16_bits(%signed, %unsigned) : (i32, i32) -> (i16, i16)
+    %s_bf16, %u_bf16 = func.call @bf16_bits(%signed, %unsigned) : (i32, i32) -> (i16, i16)
+    view.store %s_f16, %bits[0, %i] : i16, view<4x256xi16>
+    view.store %u_f16, %bits[1, %i] : i16, view<4x256xi16>
+    view.store %s_bf16, %bits[2, %i] : i16, view<4x256xi16>
+    view.store %u_bf16, %bits[3, %i] : i16, view<4x256xi16>
+  }
+  func.return
+}
+
+func.def @i8_to_float_1(%input: buffer, %output: buffer) {
+  %input_bytes, %output_bytes = buffer.assume.noalias %input, %output : buffer, buffer
   %base = index.constant 0 : offset
   %begin = index.constant 0 : index
   %end = index.constant 256 : index
   %step = index.constant 1 : index
-  %source = buffer.view %input[%base] : buffer -> view<256xi8>
-  %s_f16_view = buffer.view %s_f16[%base] : buffer -> view<256xf16>
-  %u_f16_view = buffer.view %u_f16[%base] : buffer -> view<256xf16>
-  %s_bf16_view = buffer.view %s_bf16[%base] : buffer -> view<256xbf16>
-  %u_bf16_view = buffer.view %u_bf16[%base] : buffer -> view<256xbf16>
+  %source = buffer.view %input_bytes[%base] : buffer -> view<256xi8>
+  %f16_view = buffer.view %output_bytes[%base] : buffer -> view<4x256xf16>
+  %bf16_view = buffer.view %output_bytes[%base] : buffer -> view<4x256xbf16>
   scf.for %i = [%begin to %end step %step] {
     %value = view.load %source[%i] : view<256xi8> -> i8
     %s_f16_value = scalar.sitofp %value : i8 to f16
-    view.store %s_f16_value, %s_f16_view[%i] : f16, view<256xf16>
+    view.store %s_f16_value, %f16_view[0, %i] : f16, view<4x256xf16>
     %u_f16_value = scalar.uitofp %value : i8 to f16
-    view.store %u_f16_value, %u_f16_view[%i] : f16, view<256xf16>
+    view.store %u_f16_value, %f16_view[1, %i] : f16, view<4x256xf16>
     %s_bf16_value = scalar.sitofp %value : i8 to bf16
-    view.store %s_bf16_value, %s_bf16_view[%i] : bf16, view<256xbf16>
+    view.store %s_bf16_value, %bf16_view[2, %i] : bf16, view<4x256xbf16>
     %u_bf16_value = scalar.uitofp %value : i8 to bf16
-    view.store %u_bf16_value, %u_bf16_view[%i] : bf16, view<256xbf16>
+    view.store %u_bf16_value, %bf16_view[3, %i] : bf16, view<4x256xbf16>
   }
   func.return
 }
@@ -29,40 +129,33 @@ func.def @i8_to_float_1(%input: buffer, %s_f16: buffer, %u_f16: buffer, %s_bf16:
 check.scenario @i8_to_float_1_values_0 {
   check.trial[1](%trial: index, %entropy: check.entropy) {
     %input = check.generate.iota offset(-128) step(1) : tensor<256xi8>
-    %s_f16 = check.generate.fill value(0.0) : tensor<256xf16>
-    %u_f16 = check.generate.fill value(0.0) : tensor<256xf16>
-    %s_bf16 = check.generate.fill value(0.0) : tensor<256xbf16>
-    %u_bf16 = check.generate.fill value(0.0) : tensor<256xbf16>
-    check.compare<@i8_to_float_1>(%input, %s_f16, %u_f16, %s_bf16, %u_bf16) : (tensor<256xi8>, tensor<256xf16>, tensor<256xf16>, tensor<256xbf16>, tensor<256xbf16>) -> () {
-      check.expect.bitwise actual(%s_f16) expected(%s_f16) : tensor<256xf16>
-      check.expect.bitwise actual(%u_f16) expected(%u_f16) : tensor<256xf16>
-      check.expect.bitwise actual(%s_bf16) expected(%s_bf16) : tensor<256xbf16>
-      check.expect.bitwise actual(%u_bf16) expected(%u_bf16) : tensor<256xbf16>
+    %output = check.generate.fill value(42) : tensor<4x256xi16>
+    check.compare<@i8_to_float_1, @i8_reference>(%input, %output) : (tensor<256xi8>, tensor<4x256xi16>) -> () {
+      check.expect.bitwise actual(%output) expected(%output) : tensor<4x256xi16>
     }
   }
   check.return
 }
 
-func.def @i8_to_float_4(%input: buffer, %s_f16: buffer, %u_f16: buffer, %s_bf16: buffer, %u_bf16: buffer) {
+func.def @i8_to_float_4(%input: buffer, %output: buffer) {
+  %input_bytes, %output_bytes = buffer.assume.noalias %input, %output : buffer, buffer
   %base = index.constant 0 : offset
   %begin = index.constant 0 : index
   %end = index.constant 256 : index
   %step = index.constant 4 : index
-  %source = buffer.view %input[%base] : buffer -> view<256xi8>
-  %s_f16_view = buffer.view %s_f16[%base] : buffer -> view<256xf16>
-  %u_f16_view = buffer.view %u_f16[%base] : buffer -> view<256xf16>
-  %s_bf16_view = buffer.view %s_bf16[%base] : buffer -> view<256xbf16>
-  %u_bf16_view = buffer.view %u_bf16[%base] : buffer -> view<256xbf16>
+  %source = buffer.view %input_bytes[%base] : buffer -> view<256xi8>
+  %f16_view = buffer.view %output_bytes[%base] : buffer -> view<4x256xf16>
+  %bf16_view = buffer.view %output_bytes[%base] : buffer -> view<4x256xbf16>
   scf.for %i = [%begin to %end step %step] {
     %value = vector.load %source[%i] : view<256xi8> -> vector<4xi8>
     %s_f16_value = vector.sitofp %value : vector<4xi8> to vector<4xf16>
-    vector.store %s_f16_value, %s_f16_view[%i] : vector<4xf16>, view<256xf16>
+    vector.store %s_f16_value, %f16_view[0, %i] : vector<4xf16>, view<4x256xf16>
     %u_f16_value = vector.uitofp %value : vector<4xi8> to vector<4xf16>
-    vector.store %u_f16_value, %u_f16_view[%i] : vector<4xf16>, view<256xf16>
+    vector.store %u_f16_value, %f16_view[1, %i] : vector<4xf16>, view<4x256xf16>
     %s_bf16_value = vector.sitofp %value : vector<4xi8> to vector<4xbf16>
-    vector.store %s_bf16_value, %s_bf16_view[%i] : vector<4xbf16>, view<256xbf16>
+    vector.store %s_bf16_value, %bf16_view[2, %i] : vector<4xbf16>, view<4x256xbf16>
     %u_bf16_value = vector.uitofp %value : vector<4xi8> to vector<4xbf16>
-    vector.store %u_bf16_value, %u_bf16_view[%i] : vector<4xbf16>, view<256xbf16>
+    vector.store %u_bf16_value, %bf16_view[3, %i] : vector<4xbf16>, view<4x256xbf16>
   }
   func.return
 }
@@ -70,23 +163,54 @@ func.def @i8_to_float_4(%input: buffer, %s_f16: buffer, %u_f16: buffer, %s_bf16:
 check.scenario @i8_to_float_4_values_0 {
   check.trial[1](%trial: index, %entropy: check.entropy) {
     %input = check.generate.iota offset(-128) step(1) : tensor<256xi8>
-    %s_f16 = check.generate.fill value(0.0) : tensor<256xf16>
-    %u_f16 = check.generate.fill value(0.0) : tensor<256xf16>
-    %s_bf16 = check.generate.fill value(0.0) : tensor<256xbf16>
-    %u_bf16 = check.generate.fill value(0.0) : tensor<256xbf16>
-    check.compare<@i8_to_float_4>(%input, %s_f16, %u_f16, %s_bf16, %u_bf16) : (tensor<256xi8>, tensor<256xf16>, tensor<256xf16>, tensor<256xbf16>, tensor<256xbf16>) -> () {
-      check.expect.bitwise actual(%s_f16) expected(%s_f16) : tensor<256xf16>
-      check.expect.bitwise actual(%u_f16) expected(%u_f16) : tensor<256xf16>
-      check.expect.bitwise actual(%s_bf16) expected(%s_bf16) : tensor<256xbf16>
-      check.expect.bitwise actual(%u_bf16) expected(%u_bf16) : tensor<256xbf16>
+    %output = check.generate.fill value(42) : tensor<4x256xi16>
+    check.compare<@i8_to_float_4, @i8_reference>(%input, %output) : (tensor<256xi8>, tensor<4x256xi16>) -> () {
+      check.expect.bitwise actual(%output) expected(%output) : tensor<4x256xi16>
     }
   }
   check.return
 }
 
-// Full-width vectors and partial words share the same runtime byte inputs.
-// Separate output intervals preserve each conversion for bitwise comparison.
-func.def @i8_to_f16_vector_widths(%input: buffer, %signed: buffer, %unsigned: buffer) {
+// Rows contain the full conversion, then the first five lanes and the
+// first lane of each packet. Derive those positions from scalar ordinals.
+func.def @i8_width_reference(%input: buffer, %output: buffer) {
+  %base = index.constant 0 : offset
+  %source = buffer.view %input[%base] : buffer -> view<256xi8>
+  %bits = buffer.view %output[%base] : buffer -> view<2x304xi16>
+  %begin = index.constant 0 : index
+  %end = index.constant 256 : index
+  %step = index.constant 1 : index
+  %packet_width = index.constant 32 : index
+  %prefix_width = index.constant 5 : index
+  %single_start = index.constant 296 : index
+  scf.for %i = [%begin to %end step %step] {
+    %value = view.load %source[%i] : view<256xi8> -> i8
+    %signed = scalar.extsi %value : i8 to i32
+    %unsigned = scalar.extui %value : i8 to i32
+    %s, %u = func.call @f16_bits(%signed, %unsigned) : (i32, i32) -> (i16, i16)
+    view.store %s, %bits[0, %i] : i16, view<2x304xi16>
+    view.store %u, %bits[1, %i] : i16, view<2x304xi16>
+    %packet = index.div %i, %packet_width : index
+    %lane = index.rem %i, %packet_width : index
+    %in_prefix = index.cmp ult, %lane, %prefix_width : index
+    scf.if %in_prefix {
+      %prefix = index.madd %packet, %prefix_width, %end : index
+      %position = index.add %prefix, %lane : index
+      view.store %s, %bits[0, %position] : i16, view<2x304xi16>
+      view.store %u, %bits[1, %position] : i16, view<2x304xi16>
+    }
+    %first = index.cmp eq, %lane, %begin : index
+    scf.if %first {
+      %single = index.add %packet, %single_start : index
+      view.store %s, %bits[0, %single] : i16, view<2x304xi16>
+      view.store %u, %bits[1, %single] : i16, view<2x304xi16>
+    }
+  }
+  func.return
+}
+
+func.def @i8_to_f16_vector_widths(%input: buffer, %output: buffer) {
+  %input_bytes, %output_bytes = buffer.assume.noalias %input, %output : buffer, buffer
   %base = index.constant 0 : offset
   %begin = index.constant 0 : index
   %end = index.constant 256 : index
@@ -94,30 +218,29 @@ func.def @i8_to_f16_vector_widths(%input: buffer, %signed: buffer, %unsigned: bu
   %partial_width = index.constant 5 : index
   %tail_begin = index.constant 256 : index
   %single_begin = index.constant 296 : index
-  %source = buffer.view %input[%base] : buffer -> view<256xi8>
-  %signed_result = buffer.view %signed[%base] : buffer -> view<304xf16>
-  %unsigned_result = buffer.view %unsigned[%base] : buffer -> view<304xf16>
+  %source = buffer.view %input_bytes[%base] : buffer -> view<256xi8>
+  %result = buffer.view %output_bytes[%base] : buffer -> view<2x304xf16>
   scf.for %i = [%begin to %end step %step] {
     %packet = vector.load %source[%i] : view<256xi8> -> vector<32xi8>
     %signed_packet = vector.sitofp %packet : vector<32xi8> to vector<32xf16>
     %unsigned_packet = vector.uitofp %packet : vector<32xi8> to vector<32xf16>
-    vector.store %signed_packet, %signed_result[%i] : vector<32xf16>, view<304xf16>
-    vector.store %unsigned_packet, %unsigned_result[%i] : vector<32xf16>, view<304xf16>
+    vector.store %signed_packet, %result[0, %i] : vector<32xf16>, view<2x304xf16>
+    vector.store %unsigned_packet, %result[1, %i] : vector<32xf16>, view<2x304xf16>
 
     %ordinal = index.div %i, %step : index
     %tail = index.madd %ordinal, %partial_width, %tail_begin : index
     %partial = vector.load %source[%i] : view<256xi8> -> vector<5xi8>
     %signed_partial = vector.sitofp %partial : vector<5xi8> to vector<5xf16>
     %unsigned_partial = vector.uitofp %partial : vector<5xi8> to vector<5xf16>
-    vector.store %signed_partial, %signed_result[%tail] : vector<5xf16>, view<304xf16>
-    vector.store %unsigned_partial, %unsigned_result[%tail] : vector<5xf16>, view<304xf16>
+    vector.store %signed_partial, %result[0, %tail] : vector<5xf16>, view<2x304xf16>
+    vector.store %unsigned_partial, %result[1, %tail] : vector<5xf16>, view<2x304xf16>
 
     %single = index.add %ordinal, %single_begin : index
-    %one = vector.load %source[%i] : view<256xi8> -> vector<1xi8>
-    %signed_one = vector.sitofp %one : vector<1xi8> to vector<1xf16>
-    %unsigned_one = vector.uitofp %one : vector<1xi8> to vector<1xf16>
-    vector.store %signed_one, %signed_result[%single] : vector<1xf16>, view<304xf16>
-    vector.store %unsigned_one, %unsigned_result[%single] : vector<1xf16>, view<304xf16>
+    %single_lane = vector.load %source[%i] : view<256xi8> -> vector<1xi8>
+    %signed_one = vector.sitofp %single_lane : vector<1xi8> to vector<1xf16>
+    %unsigned_one = vector.uitofp %single_lane : vector<1xi8> to vector<1xf16>
+    vector.store %signed_one, %result[0, %single] : vector<1xf16>, view<2x304xf16>
+    vector.store %unsigned_one, %result[1, %single] : vector<1xf16>, view<2x304xf16>
   }
   func.return
 }
@@ -125,112 +248,137 @@ func.def @i8_to_f16_vector_widths(%input: buffer, %signed: buffer, %unsigned: bu
 check.scenario @i8_to_f16_vector_width_values {
   check.trial[1](%trial: index, %entropy: check.entropy) {
     %input = check.generate.iota offset(-128) step(1) : tensor<256xi8>
-    %signed = check.generate.fill value(-1.0) : tensor<304xf16>
-    %unsigned = check.generate.fill value(-1.0) : tensor<304xf16>
-    check.compare<@i8_to_f16_vector_widths>(%input, %signed, %unsigned) : (tensor<256xi8>, tensor<304xf16>, tensor<304xf16>) -> () {
-      check.expect.bitwise actual(%signed) expected(%signed) : tensor<304xf16>
-      check.expect.bitwise actual(%unsigned) expected(%unsigned) : tensor<304xf16>
+    %output = check.generate.fill value(42) : tensor<2x304xi16>
+    check.compare<@i8_to_f16_vector_widths, @i8_width_reference>(%input, %output) : (tensor<256xi8>, tensor<2x304xi16>) -> () {
+      check.expect.bitwise actual(%output) expected(%output) : tensor<2x304xi16>
     }
   }
   check.return
 }
 
-func.def @i16_to_float_1(%input: buffer, %s_f16: buffer, %u_f16: buffer, %s_bf16: buffer, %u_bf16: buffer) {
+func.def @i16_reference(%input: buffer, %output: buffer) {
+  %base = index.constant 0 : offset
+  %source = buffer.view %input[%base] : buffer -> view<4096xi16>
+  %bits = buffer.view %output[%base] : buffer -> view<4x4096xi16>
+  %begin = index.constant 0 : index
+  %end = index.constant 4096 : index
+  %step = index.constant 1 : index
+  scf.for %i = [%begin to %end step %step] {
+    %value = view.load %source[%i] : view<4096xi16> -> i16
+    %signed = scalar.extsi %value : i16 to i32
+    %unsigned = scalar.extui %value : i16 to i32
+    %s_f16, %u_f16 = func.call @f16_bits(%signed, %unsigned) : (i32, i32) -> (i16, i16)
+    %s_bf16, %u_bf16 = func.call @bf16_bits(%signed, %unsigned) : (i32, i32) -> (i16, i16)
+    view.store %s_f16, %bits[0, %i] : i16, view<4x4096xi16>
+    view.store %u_f16, %bits[1, %i] : i16, view<4x4096xi16>
+    view.store %s_bf16, %bits[2, %i] : i16, view<4x4096xi16>
+    view.store %u_bf16, %bits[3, %i] : i16, view<4x4096xi16>
+  }
+  func.return
+}
+
+func.def @i16_to_float_1(%input: buffer, %output: buffer) {
+  %input_bytes, %output_bytes = buffer.assume.noalias %input, %output : buffer, buffer
   %base = index.constant 0 : offset
   %begin = index.constant 0 : index
-  %end = index.constant 65536 : index
+  %end = index.constant 4096 : index
   %step = index.constant 1 : index
-  %source = buffer.view %input[%base] : buffer -> view<65536xi16>
-  %s_f16_view = buffer.view %s_f16[%base] : buffer -> view<65536xf16>
-  %u_f16_view = buffer.view %u_f16[%base] : buffer -> view<65536xf16>
-  %s_bf16_view = buffer.view %s_bf16[%base] : buffer -> view<65536xbf16>
-  %u_bf16_view = buffer.view %u_bf16[%base] : buffer -> view<65536xbf16>
+  %source = buffer.view %input_bytes[%base] : buffer -> view<4096xi16>
+  %f16_view = buffer.view %output_bytes[%base] : buffer -> view<4x4096xf16>
+  %bf16_view = buffer.view %output_bytes[%base] : buffer -> view<4x4096xbf16>
   scf.for %i = [%begin to %end step %step] {
-    %value = view.load %source[%i] : view<65536xi16> -> i16
+    %value = view.load %source[%i] : view<4096xi16> -> i16
     %s_f16_value = scalar.sitofp %value : i16 to f16
-    view.store %s_f16_value, %s_f16_view[%i] : f16, view<65536xf16>
+    view.store %s_f16_value, %f16_view[0, %i] : f16, view<4x4096xf16>
     %u_f16_value = scalar.uitofp %value : i16 to f16
-    view.store %u_f16_value, %u_f16_view[%i] : f16, view<65536xf16>
+    view.store %u_f16_value, %f16_view[1, %i] : f16, view<4x4096xf16>
     %s_bf16_value = scalar.sitofp %value : i16 to bf16
-    view.store %s_bf16_value, %s_bf16_view[%i] : bf16, view<65536xbf16>
+    view.store %s_bf16_value, %bf16_view[2, %i] : bf16, view<4x4096xbf16>
     %u_bf16_value = scalar.uitofp %value : i16 to bf16
-    view.store %u_bf16_value, %u_bf16_view[%i] : bf16, view<65536xbf16>
+    view.store %u_bf16_value, %bf16_view[3, %i] : bf16, view<4x4096xbf16>
   }
   func.return
 }
 
 check.scenario @i16_to_float_1_values_0 {
-  check.trial[1](%trial: index, %entropy: check.entropy) {
-    %input = check.generate.iota offset(-32768) step(1) : tensor<65536xi16>
-    %s_f16 = check.generate.fill value(0.0) : tensor<65536xf16>
-    %u_f16 = check.generate.fill value(0.0) : tensor<65536xf16>
-    %s_bf16 = check.generate.fill value(0.0) : tensor<65536xbf16>
-    %u_bf16 = check.generate.fill value(0.0) : tensor<65536xbf16>
-    check.compare<@i16_to_float_1>(%input, %s_f16, %u_f16, %s_bf16, %u_bf16) : (tensor<65536xi16>, tensor<65536xf16>, tensor<65536xf16>, tensor<65536xbf16>, tensor<65536xbf16>) -> () {
-      check.expect.bitwise actual(%s_f16) expected(%s_f16) : tensor<65536xf16>
-      check.expect.bitwise actual(%u_f16) expected(%u_f16) : tensor<65536xf16>
-      check.expect.bitwise actual(%s_bf16) expected(%s_bf16) : tensor<65536xbf16>
-      check.expect.bitwise actual(%u_bf16) expected(%u_bf16) : tensor<65536xbf16>
+  check.trial[16](%trial: index, %entropy: check.entropy) {
+    %input = check.generate.fill value(0) : tensor<4096xi16>
+    check.generate<@i16_window>(%trial, %input) : (index, tensor<4096xi16>) -> ()
+    %output = check.generate.fill value(42) : tensor<4x4096xi16>
+    check.compare<@i16_to_float_1, @i16_reference>(%input, %output) : (tensor<4096xi16>, tensor<4x4096xi16>) -> () {
+      check.expect.bitwise actual(%output) expected(%output) : tensor<4x4096xi16>
     }
   }
   check.return
 }
 
-func.def @i16_to_float_4(%input: buffer, %s_f16: buffer, %u_f16: buffer, %s_bf16: buffer, %u_bf16: buffer) {
+func.def @i16_to_float_4(%input: buffer, %output: buffer) {
+  %input_bytes, %output_bytes = buffer.assume.noalias %input, %output : buffer, buffer
   %base = index.constant 0 : offset
   %begin = index.constant 0 : index
-  %end = index.constant 65536 : index
+  %end = index.constant 4096 : index
   %step = index.constant 4 : index
-  %source = buffer.view %input[%base] : buffer -> view<65536xi16>
-  %s_f16_view = buffer.view %s_f16[%base] : buffer -> view<65536xf16>
-  %u_f16_view = buffer.view %u_f16[%base] : buffer -> view<65536xf16>
-  %s_bf16_view = buffer.view %s_bf16[%base] : buffer -> view<65536xbf16>
-  %u_bf16_view = buffer.view %u_bf16[%base] : buffer -> view<65536xbf16>
+  %source = buffer.view %input_bytes[%base] : buffer -> view<4096xi16>
+  %f16_view = buffer.view %output_bytes[%base] : buffer -> view<4x4096xf16>
+  %bf16_view = buffer.view %output_bytes[%base] : buffer -> view<4x4096xbf16>
   scf.for %i = [%begin to %end step %step] {
-    %value = vector.load %source[%i] : view<65536xi16> -> vector<4xi16>
+    %value = vector.load %source[%i] : view<4096xi16> -> vector<4xi16>
     %s_f16_value = vector.sitofp %value : vector<4xi16> to vector<4xf16>
-    vector.store %s_f16_value, %s_f16_view[%i] : vector<4xf16>, view<65536xf16>
+    vector.store %s_f16_value, %f16_view[0, %i] : vector<4xf16>, view<4x4096xf16>
     %u_f16_value = vector.uitofp %value : vector<4xi16> to vector<4xf16>
-    vector.store %u_f16_value, %u_f16_view[%i] : vector<4xf16>, view<65536xf16>
+    vector.store %u_f16_value, %f16_view[1, %i] : vector<4xf16>, view<4x4096xf16>
     %s_bf16_value = vector.sitofp %value : vector<4xi16> to vector<4xbf16>
-    vector.store %s_bf16_value, %s_bf16_view[%i] : vector<4xbf16>, view<65536xbf16>
+    vector.store %s_bf16_value, %bf16_view[2, %i] : vector<4xbf16>, view<4x4096xbf16>
     %u_bf16_value = vector.uitofp %value : vector<4xi16> to vector<4xbf16>
-    vector.store %u_bf16_value, %u_bf16_view[%i] : vector<4xbf16>, view<65536xbf16>
+    vector.store %u_bf16_value, %bf16_view[3, %i] : vector<4xbf16>, view<4x4096xbf16>
   }
   func.return
 }
 
 check.scenario @i16_to_float_4_values_0 {
-  check.trial[1](%trial: index, %entropy: check.entropy) {
-    %input = check.generate.iota offset(-32768) step(1) : tensor<65536xi16>
-    %s_f16 = check.generate.fill value(0.0) : tensor<65536xf16>
-    %u_f16 = check.generate.fill value(0.0) : tensor<65536xf16>
-    %s_bf16 = check.generate.fill value(0.0) : tensor<65536xbf16>
-    %u_bf16 = check.generate.fill value(0.0) : tensor<65536xbf16>
-    check.compare<@i16_to_float_4>(%input, %s_f16, %u_f16, %s_bf16, %u_bf16) : (tensor<65536xi16>, tensor<65536xf16>, tensor<65536xf16>, tensor<65536xbf16>, tensor<65536xbf16>) -> () {
-      check.expect.bitwise actual(%s_f16) expected(%s_f16) : tensor<65536xf16>
-      check.expect.bitwise actual(%u_f16) expected(%u_f16) : tensor<65536xf16>
-      check.expect.bitwise actual(%s_bf16) expected(%s_bf16) : tensor<65536xbf16>
-      check.expect.bitwise actual(%u_bf16) expected(%u_bf16) : tensor<65536xbf16>
+  check.trial[16](%trial: index, %entropy: check.entropy) {
+    %input = check.generate.fill value(0) : tensor<4096xi16>
+    check.generate<@i16_window>(%trial, %input) : (index, tensor<4096xi16>) -> ()
+    %output = check.generate.fill value(42) : tensor<4x4096xi16>
+    check.compare<@i16_to_float_4, @i16_reference>(%input, %output) : (tensor<4096xi16>, tensor<4x4096xi16>) -> () {
+      check.expect.bitwise actual(%output) expected(%output) : tensor<4x4096xi16>
     }
   }
   check.return
 }
 
-func.def @i32_to_float_1(%input: buffer, %s_f16: buffer, %u_f16: buffer) {
+// The two overflow windows straddle the midpoint between the largest
+// finite value and the next power of two, in both directions.
+func.def @i32_reference(%input: buffer, %output: buffer) {
+  %base = index.constant 0 : offset
+  %source = buffer.view %input[%base] : buffer -> view<64xi32>
+  %bits = buffer.view %output[%base] : buffer -> view<2x64xi16>
+  %begin = index.constant 0 : index
+  %end = index.constant 64 : index
+  %step = index.constant 1 : index
+  scf.for %i = [%begin to %end step %step] {
+    %word = view.load %source[%i] : view<64xi32> -> i32
+    %signed, %unsigned = func.call @f16_bits(%word, %word) : (i32, i32) -> (i16, i16)
+    view.store %signed, %bits[0, %i] : i16, view<2x64xi16>
+    view.store %unsigned, %bits[1, %i] : i16, view<2x64xi16>
+  }
+  func.return
+}
+
+func.def @i32_to_float_1(%input: buffer, %output: buffer) {
+  %input_bytes, %output_bytes = buffer.assume.noalias %input, %output : buffer, buffer
   %base = index.constant 0 : offset
   %begin = index.constant 0 : index
   %end = index.constant 64 : index
   %step = index.constant 1 : index
-  %source = buffer.view %input[%base] : buffer -> view<64xi32>
-  %s_f16_view = buffer.view %s_f16[%base] : buffer -> view<64xf16>
-  %u_f16_view = buffer.view %u_f16[%base] : buffer -> view<64xf16>
+  %source = buffer.view %input_bytes[%base] : buffer -> view<64xi32>
+  %f16_view = buffer.view %output_bytes[%base] : buffer -> view<2x64xf16>
   scf.for %i = [%begin to %end step %step] {
     %value = view.load %source[%i] : view<64xi32> -> i32
     %s_f16_value = scalar.sitofp %value : i32 to f16
-    view.store %s_f16_value, %s_f16_view[%i] : f16, view<64xf16>
+    view.store %s_f16_value, %f16_view[0, %i] : f16, view<2x64xf16>
     %u_f16_value = scalar.uitofp %value : i32 to f16
-    view.store %u_f16_value, %u_f16_view[%i] : f16, view<64xf16>
+    view.store %u_f16_value, %f16_view[1, %i] : f16, view<2x64xf16>
   }
   func.return
 }
@@ -238,11 +386,9 @@ func.def @i32_to_float_1(%input: buffer, %s_f16: buffer, %u_f16: buffer) {
 check.scenario @i32_to_float_1_values_0 {
   check.trial[1](%trial: index, %entropy: check.entropy) {
     %input = check.generate.iota offset(65488) step(1) : tensor<64xi32>
-    %s_f16 = check.generate.fill value(0.0) : tensor<64xf16>
-    %u_f16 = check.generate.fill value(0.0) : tensor<64xf16>
-    check.compare<@i32_to_float_1>(%input, %s_f16, %u_f16) : (tensor<64xi32>, tensor<64xf16>, tensor<64xf16>) -> () {
-      check.expect.bitwise actual(%s_f16) expected(%s_f16) : tensor<64xf16>
-      check.expect.bitwise actual(%u_f16) expected(%u_f16) : tensor<64xf16>
+    %output = check.generate.fill value(42) : tensor<2x64xi16>
+    check.compare<@i32_to_float_1, @i32_reference>(%input, %output) : (tensor<64xi32>, tensor<2x64xi16>) -> () {
+      check.expect.bitwise actual(%output) expected(%output) : tensor<2x64xi16>
     }
   }
   check.return
@@ -251,11 +397,9 @@ check.scenario @i32_to_float_1_values_0 {
 check.scenario @i32_to_float_1_values_1 {
   check.trial[1](%trial: index, %entropy: check.entropy) {
     %input = check.generate.iota offset(-65551) step(1) : tensor<64xi32>
-    %s_f16 = check.generate.fill value(0.0) : tensor<64xf16>
-    %u_f16 = check.generate.fill value(0.0) : tensor<64xf16>
-    check.compare<@i32_to_float_1>(%input, %s_f16, %u_f16) : (tensor<64xi32>, tensor<64xf16>, tensor<64xf16>) -> () {
-      check.expect.bitwise actual(%s_f16) expected(%s_f16) : tensor<64xf16>
-      check.expect.bitwise actual(%u_f16) expected(%u_f16) : tensor<64xf16>
+    %output = check.generate.fill value(42) : tensor<2x64xi16>
+    check.compare<@i32_to_float_1, @i32_reference>(%input, %output) : (tensor<64xi32>, tensor<2x64xi16>) -> () {
+      check.expect.bitwise actual(%output) expected(%output) : tensor<2x64xi16>
     }
   }
   check.return
@@ -264,30 +408,28 @@ check.scenario @i32_to_float_1_values_1 {
 check.scenario @i32_to_float_1_values_2 {
   check.trial[1](%trial: index, %entropy: check.entropy) {
     %input = check.generate.iota offset(2147483584) step(1) : tensor<64xi32>
-    %s_f16 = check.generate.fill value(0.0) : tensor<64xf16>
-    %u_f16 = check.generate.fill value(0.0) : tensor<64xf16>
-    check.compare<@i32_to_float_1>(%input, %s_f16, %u_f16) : (tensor<64xi32>, tensor<64xf16>, tensor<64xf16>) -> () {
-      check.expect.bitwise actual(%s_f16) expected(%s_f16) : tensor<64xf16>
-      check.expect.bitwise actual(%u_f16) expected(%u_f16) : tensor<64xf16>
+    %output = check.generate.fill value(42) : tensor<2x64xi16>
+    check.compare<@i32_to_float_1, @i32_reference>(%input, %output) : (tensor<64xi32>, tensor<2x64xi16>) -> () {
+      check.expect.bitwise actual(%output) expected(%output) : tensor<2x64xi16>
     }
   }
   check.return
 }
 
-func.def @i32_to_float_4(%input: buffer, %s_f16: buffer, %u_f16: buffer) {
+func.def @i32_to_float_4(%input: buffer, %output: buffer) {
+  %input_bytes, %output_bytes = buffer.assume.noalias %input, %output : buffer, buffer
   %base = index.constant 0 : offset
   %begin = index.constant 0 : index
   %end = index.constant 64 : index
   %step = index.constant 4 : index
-  %source = buffer.view %input[%base] : buffer -> view<64xi32>
-  %s_f16_view = buffer.view %s_f16[%base] : buffer -> view<64xf16>
-  %u_f16_view = buffer.view %u_f16[%base] : buffer -> view<64xf16>
+  %source = buffer.view %input_bytes[%base] : buffer -> view<64xi32>
+  %f16_view = buffer.view %output_bytes[%base] : buffer -> view<2x64xf16>
   scf.for %i = [%begin to %end step %step] {
     %value = vector.load %source[%i] : view<64xi32> -> vector<4xi32>
     %s_f16_value = vector.sitofp %value : vector<4xi32> to vector<4xf16>
-    vector.store %s_f16_value, %s_f16_view[%i] : vector<4xf16>, view<64xf16>
+    vector.store %s_f16_value, %f16_view[0, %i] : vector<4xf16>, view<2x64xf16>
     %u_f16_value = vector.uitofp %value : vector<4xi32> to vector<4xf16>
-    vector.store %u_f16_value, %u_f16_view[%i] : vector<4xf16>, view<64xf16>
+    vector.store %u_f16_value, %f16_view[1, %i] : vector<4xf16>, view<2x64xf16>
   }
   func.return
 }
@@ -295,11 +437,9 @@ func.def @i32_to_float_4(%input: buffer, %s_f16: buffer, %u_f16: buffer) {
 check.scenario @i32_to_float_4_values_0 {
   check.trial[1](%trial: index, %entropy: check.entropy) {
     %input = check.generate.iota offset(65488) step(1) : tensor<64xi32>
-    %s_f16 = check.generate.fill value(0.0) : tensor<64xf16>
-    %u_f16 = check.generate.fill value(0.0) : tensor<64xf16>
-    check.compare<@i32_to_float_4>(%input, %s_f16, %u_f16) : (tensor<64xi32>, tensor<64xf16>, tensor<64xf16>) -> () {
-      check.expect.bitwise actual(%s_f16) expected(%s_f16) : tensor<64xf16>
-      check.expect.bitwise actual(%u_f16) expected(%u_f16) : tensor<64xf16>
+    %output = check.generate.fill value(42) : tensor<2x64xi16>
+    check.compare<@i32_to_float_4, @i32_reference>(%input, %output) : (tensor<64xi32>, tensor<2x64xi16>) -> () {
+      check.expect.bitwise actual(%output) expected(%output) : tensor<2x64xi16>
     }
   }
   check.return
@@ -308,11 +448,9 @@ check.scenario @i32_to_float_4_values_0 {
 check.scenario @i32_to_float_4_values_1 {
   check.trial[1](%trial: index, %entropy: check.entropy) {
     %input = check.generate.iota offset(-65551) step(1) : tensor<64xi32>
-    %s_f16 = check.generate.fill value(0.0) : tensor<64xf16>
-    %u_f16 = check.generate.fill value(0.0) : tensor<64xf16>
-    check.compare<@i32_to_float_4>(%input, %s_f16, %u_f16) : (tensor<64xi32>, tensor<64xf16>, tensor<64xf16>) -> () {
-      check.expect.bitwise actual(%s_f16) expected(%s_f16) : tensor<64xf16>
-      check.expect.bitwise actual(%u_f16) expected(%u_f16) : tensor<64xf16>
+    %output = check.generate.fill value(42) : tensor<2x64xi16>
+    check.compare<@i32_to_float_4, @i32_reference>(%input, %output) : (tensor<64xi32>, tensor<2x64xi16>) -> () {
+      check.expect.bitwise actual(%output) expected(%output) : tensor<2x64xi16>
     }
   }
   check.return
@@ -321,283 +459,280 @@ check.scenario @i32_to_float_4_values_1 {
 check.scenario @i32_to_float_4_values_2 {
   check.trial[1](%trial: index, %entropy: check.entropy) {
     %input = check.generate.iota offset(2147483584) step(1) : tensor<64xi32>
-    %s_f16 = check.generate.fill value(0.0) : tensor<64xf16>
-    %u_f16 = check.generate.fill value(0.0) : tensor<64xf16>
-    check.compare<@i32_to_float_4>(%input, %s_f16, %u_f16) : (tensor<64xi32>, tensor<64xf16>, tensor<64xf16>) -> () {
-      check.expect.bitwise actual(%s_f16) expected(%s_f16) : tensor<64xf16>
-      check.expect.bitwise actual(%u_f16) expected(%u_f16) : tensor<64xf16>
+    %output = check.generate.fill value(42) : tensor<2x64xi16>
+    check.compare<@i32_to_float_4, @i32_reference>(%input, %output) : (tensor<64xi32>, tensor<2x64xi16>) -> () {
+      check.expect.bitwise actual(%output) expected(%output) : tensor<2x64xi16>
     }
   }
   check.return
 }
 
-func.def @f16_to_integer_1(%input: buffer, %negative_input: buffer, %s_i8: buffer, %u_i8: buffer, %s_i16: buffer, %u_i16: buffer, %s_i32: buffer, %u_i32: buffer) {
+// The first row contains positive inputs. Supply their exact sign mirrors
+// in the second row so both conversions consume runtime operands.
+func.def @mirror_sign(%input: buffer) {
+  %base = index.constant 0 : offset
+  %rows = buffer.view %input[%base] : buffer -> view<2x128xi16>
+  %positive = vector.load %rows[0, 0] : view<2x128xi16> -> vector<128xi16>
+  %sign = vector.splati -32768 : vector<128xi16>
+  %negative = vector.xori %positive, %sign : vector<128xi16>
+  vector.store %negative, %rows[1, 0] : vector<128xi16>, view<2x128xi16>
+  func.return
+}
+
+// Both formats exactly represent every half-integer from 0.5 to 127.5.
+// Each pair of rows holds the negative and positive truncated ordinals.
+func.def @fractional_reference(%input: buffer, %output: buffer) {
+  %base = index.constant 0 : offset
+  %halves_offset = index.constant 256 : offset
+  %words_offset = index.constant 768 : offset
+  %bytes = buffer.view %output[%base] : buffer -> view<2x128xi8>
+  %halves = buffer.view %output[%halves_offset] : buffer -> view<2x128xi16>
+  %words = buffer.view %output[%words_offset] : buffer -> view<2x128xi32>
+  %begin = index.constant 0 : index
+  %end = index.constant 128 : index
+  %step = index.constant 1 : index
+  scf.for %i = [%begin to %end step %step] {
+    %ordinal = index.cast %i : index to i32
+    %negative = scalar.negi %ordinal : i32
+    %signed_byte = scalar.trunci %negative : i32 to i8
+    %unsigned_byte = scalar.trunci %ordinal : i32 to i8
+    %signed_half = scalar.trunci %negative : i32 to i16
+    %unsigned_half = scalar.trunci %ordinal : i32 to i16
+    view.store %signed_byte, %bytes[0, %i] : i8, view<2x128xi8>
+    view.store %unsigned_byte, %bytes[1, %i] : i8, view<2x128xi8>
+    view.store %signed_half, %halves[0, %i] : i16, view<2x128xi16>
+    view.store %unsigned_half, %halves[1, %i] : i16, view<2x128xi16>
+    view.store %negative, %words[0, %i] : i32, view<2x128xi32>
+    view.store %ordinal, %words[1, %i] : i32, view<2x128xi32>
+  }
+  func.return
+}
+
+func.def @f16_to_integer_1(%input: buffer, %output: buffer) {
+  %input_bytes, %output_bytes = buffer.assume.noalias %input, %output : buffer, buffer
   %base = index.constant 0 : offset
   %begin = index.constant 0 : index
   %end = index.constant 128 : index
   %step = index.constant 1 : index
-  %source = buffer.view %input[%base] : buffer -> view<128xf16>
-  %negative_source = buffer.view %negative_input[%base] : buffer -> view<128xf16>
-  %s_i8_view = buffer.view %s_i8[%base] : buffer -> view<128xi8>
-  %u_i8_view = buffer.view %u_i8[%base] : buffer -> view<128xi8>
-  %s_i16_view = buffer.view %s_i16[%base] : buffer -> view<128xi16>
-  %u_i16_view = buffer.view %u_i16[%base] : buffer -> view<128xi16>
-  %s_i32_view = buffer.view %s_i32[%base] : buffer -> view<128xi32>
-  %u_i32_view = buffer.view %u_i32[%base] : buffer -> view<128xi32>
+  %values = buffer.view %input_bytes[%base] : buffer -> view<2x128xf16>
+  %halves_offset = index.constant 256 : offset
+  %words_offset = index.constant 768 : offset
+  %bytes = buffer.view %output_bytes[%base] : buffer -> view<2x128xi8>
+  %halves = buffer.view %output_bytes[%halves_offset] : buffer -> view<2x128xi16>
+  %words = buffer.view %output_bytes[%words_offset] : buffer -> view<2x128xi32>
   scf.for %i = [%begin to %end step %step] {
-    %value = view.load %source[%i] : view<128xf16> -> f16
-    %negative = view.load %negative_source[%i] : view<128xf16> -> f16
+    %value = view.load %values[0, %i] : view<2x128xf16> -> f16
+    %negative = view.load %values[1, %i] : view<2x128xf16> -> f16
     %s_i8_value = scalar.fptosi %negative : f16 to i8
-    view.store %s_i8_value, %s_i8_view[%i] : i8, view<128xi8>
+    view.store %s_i8_value, %bytes[0, %i] : i8, view<2x128xi8>
     %u_i8_value = scalar.fptoui %value : f16 to i8
-    view.store %u_i8_value, %u_i8_view[%i] : i8, view<128xi8>
+    view.store %u_i8_value, %bytes[1, %i] : i8, view<2x128xi8>
     %s_i16_value = scalar.fptosi %negative : f16 to i16
-    view.store %s_i16_value, %s_i16_view[%i] : i16, view<128xi16>
+    view.store %s_i16_value, %halves[0, %i] : i16, view<2x128xi16>
     %u_i16_value = scalar.fptoui %value : f16 to i16
-    view.store %u_i16_value, %u_i16_view[%i] : i16, view<128xi16>
+    view.store %u_i16_value, %halves[1, %i] : i16, view<2x128xi16>
     %s_i32_value = scalar.fptosi %negative : f16 to i32
-    view.store %s_i32_value, %s_i32_view[%i] : i32, view<128xi32>
+    view.store %s_i32_value, %words[0, %i] : i32, view<2x128xi32>
     %u_i32_value = scalar.fptoui %value : f16 to i32
-    view.store %u_i32_value, %u_i32_view[%i] : i32, view<128xi32>
+    view.store %u_i32_value, %words[1, %i] : i32, view<2x128xi32>
   }
   func.return
 }
 
 check.scenario @f16_to_integer_1_fractional {
   check.trial[1](%trial: index, %entropy: check.entropy) {
-    %input = check.generate.iota offset(0.5) step(1.0) : tensor<128xf16>
-    %negative_input = check.generate.iota offset(-0.5) step(-1.0) : tensor<128xf16>
-    %s_i8 = check.generate.fill value(42) : tensor<128xi8>
-    %u_i8 = check.generate.fill value(42) : tensor<128xi8>
-    %s_i16 = check.generate.fill value(42) : tensor<128xi16>
-    %u_i16 = check.generate.fill value(42) : tensor<128xi16>
-    %s_i32 = check.generate.fill value(42) : tensor<128xi32>
-    %u_i32 = check.generate.fill value(42) : tensor<128xi32>
-    check.compare<@f16_to_integer_1>(%input, %negative_input, %s_i8, %u_i8, %s_i16, %u_i16, %s_i32, %u_i32) : (tensor<128xf16>, tensor<128xf16>, tensor<128xi8>, tensor<128xi8>, tensor<128xi16>, tensor<128xi16>, tensor<128xi32>, tensor<128xi32>) -> () {
-      check.expect.bitwise actual(%s_i8) expected(%s_i8) : tensor<128xi8>
-      check.expect.bitwise actual(%u_i8) expected(%u_i8) : tensor<128xi8>
-      check.expect.bitwise actual(%s_i16) expected(%s_i16) : tensor<128xi16>
-      check.expect.bitwise actual(%u_i16) expected(%u_i16) : tensor<128xi16>
-      check.expect.bitwise actual(%s_i32) expected(%s_i32) : tensor<128xi32>
-      check.expect.bitwise actual(%u_i32) expected(%u_i32) : tensor<128xi32>
+    %input = check.generate.iota offset(0.5) step(1.0) period(128) : tensor<2x128xf16>
+    check.generate<@mirror_sign>(%input) : (tensor<2x128xf16>) -> ()
+    %output = check.generate.fill value(42) : tensor<1792xi8>
+    check.compare<@f16_to_integer_1, @fractional_reference>(%input, %output) : (tensor<2x128xf16>, tensor<1792xi8>) -> () {
+      check.expect.bitwise actual(%output) expected(%output) : tensor<1792xi8>
     }
   }
   check.return
 }
 
-func.def @f16_to_integer_4(%input: buffer, %negative_input: buffer, %s_i8: buffer, %u_i8: buffer, %s_i16: buffer, %u_i16: buffer, %s_i32: buffer, %u_i32: buffer) {
+func.def @f16_to_integer_4(%input: buffer, %output: buffer) {
+  %input_bytes, %output_bytes = buffer.assume.noalias %input, %output : buffer, buffer
   %base = index.constant 0 : offset
   %begin = index.constant 0 : index
   %end = index.constant 128 : index
   %step = index.constant 4 : index
-  %source = buffer.view %input[%base] : buffer -> view<128xf16>
-  %negative_source = buffer.view %negative_input[%base] : buffer -> view<128xf16>
-  %s_i8_view = buffer.view %s_i8[%base] : buffer -> view<128xi8>
-  %u_i8_view = buffer.view %u_i8[%base] : buffer -> view<128xi8>
-  %s_i16_view = buffer.view %s_i16[%base] : buffer -> view<128xi16>
-  %u_i16_view = buffer.view %u_i16[%base] : buffer -> view<128xi16>
-  %s_i32_view = buffer.view %s_i32[%base] : buffer -> view<128xi32>
-  %u_i32_view = buffer.view %u_i32[%base] : buffer -> view<128xi32>
+  %values = buffer.view %input_bytes[%base] : buffer -> view<2x128xf16>
+  %halves_offset = index.constant 256 : offset
+  %words_offset = index.constant 768 : offset
+  %bytes = buffer.view %output_bytes[%base] : buffer -> view<2x128xi8>
+  %halves = buffer.view %output_bytes[%halves_offset] : buffer -> view<2x128xi16>
+  %words = buffer.view %output_bytes[%words_offset] : buffer -> view<2x128xi32>
   scf.for %i = [%begin to %end step %step] {
-    %value = vector.load %source[%i] : view<128xf16> -> vector<4xf16>
-    %negative = vector.load %negative_source[%i] : view<128xf16> -> vector<4xf16>
+    %value = vector.load %values[0, %i] : view<2x128xf16> -> vector<4xf16>
+    %negative = vector.load %values[1, %i] : view<2x128xf16> -> vector<4xf16>
     %s_i8_value = vector.fptosi %negative : vector<4xf16> to vector<4xi8>
-    vector.store %s_i8_value, %s_i8_view[%i] : vector<4xi8>, view<128xi8>
+    vector.store %s_i8_value, %bytes[0, %i] : vector<4xi8>, view<2x128xi8>
     %u_i8_value = vector.fptoui %value : vector<4xf16> to vector<4xi8>
-    vector.store %u_i8_value, %u_i8_view[%i] : vector<4xi8>, view<128xi8>
+    vector.store %u_i8_value, %bytes[1, %i] : vector<4xi8>, view<2x128xi8>
     %s_i16_value = vector.fptosi %negative : vector<4xf16> to vector<4xi16>
-    vector.store %s_i16_value, %s_i16_view[%i] : vector<4xi16>, view<128xi16>
+    vector.store %s_i16_value, %halves[0, %i] : vector<4xi16>, view<2x128xi16>
     %u_i16_value = vector.fptoui %value : vector<4xf16> to vector<4xi16>
-    vector.store %u_i16_value, %u_i16_view[%i] : vector<4xi16>, view<128xi16>
+    vector.store %u_i16_value, %halves[1, %i] : vector<4xi16>, view<2x128xi16>
     %s_i32_value = vector.fptosi %negative : vector<4xf16> to vector<4xi32>
-    vector.store %s_i32_value, %s_i32_view[%i] : vector<4xi32>, view<128xi32>
+    vector.store %s_i32_value, %words[0, %i] : vector<4xi32>, view<2x128xi32>
     %u_i32_value = vector.fptoui %value : vector<4xf16> to vector<4xi32>
-    vector.store %u_i32_value, %u_i32_view[%i] : vector<4xi32>, view<128xi32>
+    vector.store %u_i32_value, %words[1, %i] : vector<4xi32>, view<2x128xi32>
   }
   func.return
 }
 
 check.scenario @f16_to_integer_4_fractional {
   check.trial[1](%trial: index, %entropy: check.entropy) {
-    %input = check.generate.iota offset(0.5) step(1.0) : tensor<128xf16>
-    %negative_input = check.generate.iota offset(-0.5) step(-1.0) : tensor<128xf16>
-    %s_i8 = check.generate.fill value(42) : tensor<128xi8>
-    %u_i8 = check.generate.fill value(42) : tensor<128xi8>
-    %s_i16 = check.generate.fill value(42) : tensor<128xi16>
-    %u_i16 = check.generate.fill value(42) : tensor<128xi16>
-    %s_i32 = check.generate.fill value(42) : tensor<128xi32>
-    %u_i32 = check.generate.fill value(42) : tensor<128xi32>
-    check.compare<@f16_to_integer_4>(%input, %negative_input, %s_i8, %u_i8, %s_i16, %u_i16, %s_i32, %u_i32) : (tensor<128xf16>, tensor<128xf16>, tensor<128xi8>, tensor<128xi8>, tensor<128xi16>, tensor<128xi16>, tensor<128xi32>, tensor<128xi32>) -> () {
-      check.expect.bitwise actual(%s_i8) expected(%s_i8) : tensor<128xi8>
-      check.expect.bitwise actual(%u_i8) expected(%u_i8) : tensor<128xi8>
-      check.expect.bitwise actual(%s_i16) expected(%s_i16) : tensor<128xi16>
-      check.expect.bitwise actual(%u_i16) expected(%u_i16) : tensor<128xi16>
-      check.expect.bitwise actual(%s_i32) expected(%s_i32) : tensor<128xi32>
-      check.expect.bitwise actual(%u_i32) expected(%u_i32) : tensor<128xi32>
+    %input = check.generate.iota offset(0.5) step(1.0) period(128) : tensor<2x128xf16>
+    check.generate<@mirror_sign>(%input) : (tensor<2x128xf16>) -> ()
+    %output = check.generate.fill value(42) : tensor<1792xi8>
+    check.compare<@f16_to_integer_4, @fractional_reference>(%input, %output) : (tensor<2x128xf16>, tensor<1792xi8>) -> () {
+      check.expect.bitwise actual(%output) expected(%output) : tensor<1792xi8>
     }
   }
   check.return
 }
 
-func.def @bf16_to_integer_1(%input: buffer, %negative_input: buffer, %s_i8: buffer, %u_i8: buffer, %s_i16: buffer, %u_i16: buffer, %s_i32: buffer, %u_i32: buffer) {
+func.def @bf16_to_integer_1(%input: buffer, %output: buffer) {
+  %input_bytes, %output_bytes = buffer.assume.noalias %input, %output : buffer, buffer
   %base = index.constant 0 : offset
   %begin = index.constant 0 : index
   %end = index.constant 128 : index
   %step = index.constant 1 : index
-  %source = buffer.view %input[%base] : buffer -> view<128xbf16>
-  %negative_source = buffer.view %negative_input[%base] : buffer -> view<128xbf16>
-  %s_i8_view = buffer.view %s_i8[%base] : buffer -> view<128xi8>
-  %u_i8_view = buffer.view %u_i8[%base] : buffer -> view<128xi8>
-  %s_i16_view = buffer.view %s_i16[%base] : buffer -> view<128xi16>
-  %u_i16_view = buffer.view %u_i16[%base] : buffer -> view<128xi16>
-  %s_i32_view = buffer.view %s_i32[%base] : buffer -> view<128xi32>
-  %u_i32_view = buffer.view %u_i32[%base] : buffer -> view<128xi32>
+  %values = buffer.view %input_bytes[%base] : buffer -> view<2x128xbf16>
+  %halves_offset = index.constant 256 : offset
+  %words_offset = index.constant 768 : offset
+  %bytes = buffer.view %output_bytes[%base] : buffer -> view<2x128xi8>
+  %halves = buffer.view %output_bytes[%halves_offset] : buffer -> view<2x128xi16>
+  %words = buffer.view %output_bytes[%words_offset] : buffer -> view<2x128xi32>
   scf.for %i = [%begin to %end step %step] {
-    %value = view.load %source[%i] : view<128xbf16> -> bf16
-    %negative = view.load %negative_source[%i] : view<128xbf16> -> bf16
+    %value = view.load %values[0, %i] : view<2x128xbf16> -> bf16
+    %negative = view.load %values[1, %i] : view<2x128xbf16> -> bf16
     %s_i8_value = scalar.fptosi %negative : bf16 to i8
-    view.store %s_i8_value, %s_i8_view[%i] : i8, view<128xi8>
+    view.store %s_i8_value, %bytes[0, %i] : i8, view<2x128xi8>
     %u_i8_value = scalar.fptoui %value : bf16 to i8
-    view.store %u_i8_value, %u_i8_view[%i] : i8, view<128xi8>
+    view.store %u_i8_value, %bytes[1, %i] : i8, view<2x128xi8>
     %s_i16_value = scalar.fptosi %negative : bf16 to i16
-    view.store %s_i16_value, %s_i16_view[%i] : i16, view<128xi16>
+    view.store %s_i16_value, %halves[0, %i] : i16, view<2x128xi16>
     %u_i16_value = scalar.fptoui %value : bf16 to i16
-    view.store %u_i16_value, %u_i16_view[%i] : i16, view<128xi16>
+    view.store %u_i16_value, %halves[1, %i] : i16, view<2x128xi16>
     %s_i32_value = scalar.fptosi %negative : bf16 to i32
-    view.store %s_i32_value, %s_i32_view[%i] : i32, view<128xi32>
+    view.store %s_i32_value, %words[0, %i] : i32, view<2x128xi32>
     %u_i32_value = scalar.fptoui %value : bf16 to i32
-    view.store %u_i32_value, %u_i32_view[%i] : i32, view<128xi32>
+    view.store %u_i32_value, %words[1, %i] : i32, view<2x128xi32>
   }
   func.return
 }
 
 check.scenario @bf16_to_integer_1_fractional {
   check.trial[1](%trial: index, %entropy: check.entropy) {
-    %input = check.generate.iota offset(0.5) step(1.0) : tensor<128xbf16>
-    %negative_input = check.generate.iota offset(-0.5) step(-1.0) : tensor<128xbf16>
-    %s_i8 = check.generate.fill value(42) : tensor<128xi8>
-    %u_i8 = check.generate.fill value(42) : tensor<128xi8>
-    %s_i16 = check.generate.fill value(42) : tensor<128xi16>
-    %u_i16 = check.generate.fill value(42) : tensor<128xi16>
-    %s_i32 = check.generate.fill value(42) : tensor<128xi32>
-    %u_i32 = check.generate.fill value(42) : tensor<128xi32>
-    check.compare<@bf16_to_integer_1>(%input, %negative_input, %s_i8, %u_i8, %s_i16, %u_i16, %s_i32, %u_i32) : (tensor<128xbf16>, tensor<128xbf16>, tensor<128xi8>, tensor<128xi8>, tensor<128xi16>, tensor<128xi16>, tensor<128xi32>, tensor<128xi32>) -> () {
-      check.expect.bitwise actual(%s_i8) expected(%s_i8) : tensor<128xi8>
-      check.expect.bitwise actual(%u_i8) expected(%u_i8) : tensor<128xi8>
-      check.expect.bitwise actual(%s_i16) expected(%s_i16) : tensor<128xi16>
-      check.expect.bitwise actual(%u_i16) expected(%u_i16) : tensor<128xi16>
-      check.expect.bitwise actual(%s_i32) expected(%s_i32) : tensor<128xi32>
-      check.expect.bitwise actual(%u_i32) expected(%u_i32) : tensor<128xi32>
+    %input = check.generate.iota offset(0.5) step(1.0) period(128) : tensor<2x128xbf16>
+    check.generate<@mirror_sign>(%input) : (tensor<2x128xbf16>) -> ()
+    %output = check.generate.fill value(42) : tensor<1792xi8>
+    check.compare<@bf16_to_integer_1, @fractional_reference>(%input, %output) : (tensor<2x128xbf16>, tensor<1792xi8>) -> () {
+      check.expect.bitwise actual(%output) expected(%output) : tensor<1792xi8>
     }
   }
   check.return
 }
 
-func.def @bf16_to_integer_4(%input: buffer, %negative_input: buffer, %s_i8: buffer, %u_i8: buffer, %s_i16: buffer, %u_i16: buffer, %s_i32: buffer, %u_i32: buffer) {
+func.def @bf16_to_integer_4(%input: buffer, %output: buffer) {
+  %input_bytes, %output_bytes = buffer.assume.noalias %input, %output : buffer, buffer
   %base = index.constant 0 : offset
   %begin = index.constant 0 : index
   %end = index.constant 128 : index
   %step = index.constant 4 : index
-  %source = buffer.view %input[%base] : buffer -> view<128xbf16>
-  %negative_source = buffer.view %negative_input[%base] : buffer -> view<128xbf16>
-  %s_i8_view = buffer.view %s_i8[%base] : buffer -> view<128xi8>
-  %u_i8_view = buffer.view %u_i8[%base] : buffer -> view<128xi8>
-  %s_i16_view = buffer.view %s_i16[%base] : buffer -> view<128xi16>
-  %u_i16_view = buffer.view %u_i16[%base] : buffer -> view<128xi16>
-  %s_i32_view = buffer.view %s_i32[%base] : buffer -> view<128xi32>
-  %u_i32_view = buffer.view %u_i32[%base] : buffer -> view<128xi32>
+  %values = buffer.view %input_bytes[%base] : buffer -> view<2x128xbf16>
+  %halves_offset = index.constant 256 : offset
+  %words_offset = index.constant 768 : offset
+  %bytes = buffer.view %output_bytes[%base] : buffer -> view<2x128xi8>
+  %halves = buffer.view %output_bytes[%halves_offset] : buffer -> view<2x128xi16>
+  %words = buffer.view %output_bytes[%words_offset] : buffer -> view<2x128xi32>
   scf.for %i = [%begin to %end step %step] {
-    %value = vector.load %source[%i] : view<128xbf16> -> vector<4xbf16>
-    %negative = vector.load %negative_source[%i] : view<128xbf16> -> vector<4xbf16>
+    %value = vector.load %values[0, %i] : view<2x128xbf16> -> vector<4xbf16>
+    %negative = vector.load %values[1, %i] : view<2x128xbf16> -> vector<4xbf16>
     %s_i8_value = vector.fptosi %negative : vector<4xbf16> to vector<4xi8>
-    vector.store %s_i8_value, %s_i8_view[%i] : vector<4xi8>, view<128xi8>
+    vector.store %s_i8_value, %bytes[0, %i] : vector<4xi8>, view<2x128xi8>
     %u_i8_value = vector.fptoui %value : vector<4xbf16> to vector<4xi8>
-    vector.store %u_i8_value, %u_i8_view[%i] : vector<4xi8>, view<128xi8>
+    vector.store %u_i8_value, %bytes[1, %i] : vector<4xi8>, view<2x128xi8>
     %s_i16_value = vector.fptosi %negative : vector<4xbf16> to vector<4xi16>
-    vector.store %s_i16_value, %s_i16_view[%i] : vector<4xi16>, view<128xi16>
+    vector.store %s_i16_value, %halves[0, %i] : vector<4xi16>, view<2x128xi16>
     %u_i16_value = vector.fptoui %value : vector<4xbf16> to vector<4xi16>
-    vector.store %u_i16_value, %u_i16_view[%i] : vector<4xi16>, view<128xi16>
+    vector.store %u_i16_value, %halves[1, %i] : vector<4xi16>, view<2x128xi16>
     %s_i32_value = vector.fptosi %negative : vector<4xbf16> to vector<4xi32>
-    vector.store %s_i32_value, %s_i32_view[%i] : vector<4xi32>, view<128xi32>
+    vector.store %s_i32_value, %words[0, %i] : vector<4xi32>, view<2x128xi32>
     %u_i32_value = vector.fptoui %value : vector<4xbf16> to vector<4xi32>
-    vector.store %u_i32_value, %u_i32_view[%i] : vector<4xi32>, view<128xi32>
+    vector.store %u_i32_value, %words[1, %i] : vector<4xi32>, view<2x128xi32>
   }
   func.return
 }
 
 check.scenario @bf16_to_integer_4_fractional {
   check.trial[1](%trial: index, %entropy: check.entropy) {
-    %input = check.generate.iota offset(0.5) step(1.0) : tensor<128xbf16>
-    %negative_input = check.generate.iota offset(-0.5) step(-1.0) : tensor<128xbf16>
-    %s_i8 = check.generate.fill value(42) : tensor<128xi8>
-    %u_i8 = check.generate.fill value(42) : tensor<128xi8>
-    %s_i16 = check.generate.fill value(42) : tensor<128xi16>
-    %u_i16 = check.generate.fill value(42) : tensor<128xi16>
-    %s_i32 = check.generate.fill value(42) : tensor<128xi32>
-    %u_i32 = check.generate.fill value(42) : tensor<128xi32>
-    check.compare<@bf16_to_integer_4>(%input, %negative_input, %s_i8, %u_i8, %s_i16, %u_i16, %s_i32, %u_i32) : (tensor<128xbf16>, tensor<128xbf16>, tensor<128xi8>, tensor<128xi8>, tensor<128xi16>, tensor<128xi16>, tensor<128xi32>, tensor<128xi32>) -> () {
-      check.expect.bitwise actual(%s_i8) expected(%s_i8) : tensor<128xi8>
-      check.expect.bitwise actual(%u_i8) expected(%u_i8) : tensor<128xi8>
-      check.expect.bitwise actual(%s_i16) expected(%s_i16) : tensor<128xi16>
-      check.expect.bitwise actual(%u_i16) expected(%u_i16) : tensor<128xi16>
-      check.expect.bitwise actual(%s_i32) expected(%s_i32) : tensor<128xi32>
-      check.expect.bitwise actual(%u_i32) expected(%u_i32) : tensor<128xi32>
+    %input = check.generate.iota offset(0.5) step(1.0) period(128) : tensor<2x128xbf16>
+    check.generate<@mirror_sign>(%input) : (tensor<2x128xbf16>) -> ()
+    %output = check.generate.fill value(42) : tensor<1792xi8>
+    check.compare<@bf16_to_integer_4, @fractional_reference>(%input, %output) : (tensor<2x128xbf16>, tensor<1792xi8>) -> () {
+      check.expect.bitwise actual(%output) expected(%output) : tensor<1792xi8>
     }
   }
   check.return
 }
 
-// Scalar and vector F64 conversions share the native 32-bit conversion before
-// narrowing. Keep both shapes observable with fractional values spanning each
-// destination type's defined range.
-func.def @f64_to_subword_integer(%signed_i8_input: buffer, %unsigned_i8_input: buffer, %signed_i16_input: buffer, %unsigned_i16_input: buffer, %i8_output: buffer, %i16_output: buffer) {
+// Both sides of 2^31 matter. Above that boundary binary32 integer
+// values are multiples of 256. The first and last unsigned values in
+// that range have word encodings 0x80000000 and 0xffffff00.
+func.def @word_limits(%input: buffer, %expected: buffer) {
   %base = index.constant 0 : offset
-  %signed_i8_source = buffer.view %signed_i8_input[%base] : buffer -> view<4xf64>
-  %unsigned_i8_source = buffer.view %unsigned_i8_input[%base] : buffer -> view<4xf64>
-  %signed_i16_source = buffer.view %signed_i16_input[%base] : buffer -> view<4xf64>
-  %unsigned_i16_source = buffer.view %unsigned_i16_input[%base] : buffer -> view<4xf64>
-  %i8_result = buffer.view %i8_output[%base] : buffer -> view<10xi8>
-  %i16_result = buffer.view %i16_output[%base] : buffer -> view<10xi16>
-
-  %signed_i8_scalar = view.load %signed_i8_source[0] : view<4xf64> -> f64
-  %unsigned_i8_scalar = view.load %unsigned_i8_source[3] : view<4xf64> -> f64
-  %signed_i8_scalar_result = scalar.fptosi %signed_i8_scalar : f64 to i8
-  %unsigned_i8_scalar_result = scalar.fptoui %unsigned_i8_scalar : f64 to i8
-  view.store %signed_i8_scalar_result, %i8_result[0] : i8, view<10xi8>
-  view.store %unsigned_i8_scalar_result, %i8_result[1] : i8, view<10xi8>
-  %signed_i8_vector = vector.load %signed_i8_source[0] : view<4xf64> -> vector<4xf64>
-  %unsigned_i8_vector = vector.load %unsigned_i8_source[0] : view<4xf64> -> vector<4xf64>
-  %signed_i8_vector_result = vector.fptosi %signed_i8_vector : vector<4xf64> to vector<4xi8>
-  %unsigned_i8_vector_result = vector.fptoui %unsigned_i8_vector : vector<4xf64> to vector<4xi8>
-  vector.store %signed_i8_vector_result, %i8_result[2] : vector<4xi8>, view<10xi8>
-  vector.store %unsigned_i8_vector_result, %i8_result[6] : vector<4xi8>, view<10xi8>
-
-  %signed_i16_scalar = view.load %signed_i16_source[0] : view<4xf64> -> f64
-  %unsigned_i16_scalar = view.load %unsigned_i16_source[3] : view<4xf64> -> f64
-  %signed_i16_scalar_result = scalar.fptosi %signed_i16_scalar : f64 to i16
-  %unsigned_i16_scalar_result = scalar.fptoui %unsigned_i16_scalar : f64 to i16
-  view.store %signed_i16_scalar_result, %i16_result[0] : i16, view<10xi16>
-  view.store %unsigned_i16_scalar_result, %i16_result[1] : i16, view<10xi16>
-  %signed_i16_vector = vector.load %signed_i16_source[0] : view<4xf64> -> vector<4xf64>
-  %unsigned_i16_vector = vector.load %unsigned_i16_source[0] : view<4xf64> -> vector<4xf64>
-  %signed_i16_vector_result = vector.fptosi %signed_i16_vector : vector<4xf64> to vector<4xi16>
-  %unsigned_i16_vector_result = vector.fptoui %unsigned_i16_vector : vector<4xf64> to vector<4xi16>
-  vector.store %signed_i16_vector_result, %i16_result[2] : vector<4xi16>, view<10xi16>
-  vector.store %unsigned_i16_vector_result, %i16_result[6] : vector<4xi16>, view<10xi16>
+  %values = buffer.view %input[%base] : buffer -> view<2x8xf32>
+  %answers = buffer.view %expected[%base] : buffer -> view<4x8xi32>
+  %signed = vector.constantf [-2147483648.0, -2147483520.0, -1.75, -0.75, 0.75, 1.75, 16777218.0, 2147483520.0] : vector<8xf32>
+  %unsigned = vector.constantf [-0.75, 0.75, 1.75, 16777218.0, 2147483520.0, 2147483648.0, 2147483904.0, 4294967040.0] : vector<8xf32>
+  %signed_words = vector.constanti [-2147483648, -2147483520, -1, 0, 0, 1, 16777218, 2147483520] : vector<8xi32>
+  %unsigned_words = vector.constanti [0, 0, 1, 16777218, 2147483520, -2147483648, -2147483392, -256] : vector<8xi32>
+  vector.store %signed, %values[0, 0] : vector<8xf32>, view<2x8xf32>
+  vector.store %unsigned, %values[1, 0] : vector<8xf32>, view<2x8xf32>
+  vector.store %signed_words, %answers[0, 0] : vector<8xi32>, view<4x8xi32>
+  vector.store %unsigned_words, %answers[1, 0] : vector<8xi32>, view<4x8xi32>
+  vector.store %signed_words, %answers[2, 0] : vector<8xi32>, view<4x8xi32>
+  vector.store %unsigned_words, %answers[3, 0] : vector<8xi32>, view<4x8xi32>
   func.return
 }
 
-check.scenario @f64_to_subword_integer_values {
+func.def @f32_to_word(%source: buffer, %destination: buffer) {
+  %input, %output = buffer.assume.noalias %source, %destination : buffer, buffer
+  %base = index.constant 0 : offset
+  %values = buffer.view %input[%base] : buffer -> view<2x8xf32>
+  %words = buffer.view %output[%base] : buffer -> view<4x8xi32>
+  %begin = index.constant 0 : index
+  %end = index.constant 8 : index
+  %step = index.constant 1 : index
+  scf.for %i = [%begin to %end step %step] {
+    %s = view.load %values[0, %i] : view<2x8xf32> -> f32
+    %u = view.load %values[1, %i] : view<2x8xf32> -> f32
+    %signed = scalar.fptosi %s : f32 to i32
+    %unsigned = scalar.fptoui %u : f32 to i32
+    view.store %signed, %words[0, %i] : i32, view<4x8xi32>
+    view.store %unsigned, %words[1, %i] : i32, view<4x8xi32>
+  }
+  %signed_lanes = vector.load %values[0, 0] : view<2x8xf32> -> vector<8xf32>
+  %unsigned_lanes = vector.load %values[1, 0] : view<2x8xf32> -> vector<8xf32>
+  %signed_packet = vector.fptosi %signed_lanes : vector<8xf32> to vector<8xi32>
+  %unsigned_packet = vector.fptoui %unsigned_lanes : vector<8xf32> to vector<8xi32>
+  vector.store %signed_packet, %words[2, 0] : vector<8xi32>, view<4x8xi32>
+  vector.store %unsigned_packet, %words[3, 0] : vector<8xi32>, view<4x8xi32>
+  func.return
+}
+
+check.scenario @f32_to_word_limits {
   check.trial[1](%trial: index, %entropy: check.entropy) {
-    %signed_i8 = check.generate.iota offset(-127.75) step(84.5) : tensor<4xf64>
-    %unsigned_i8 = check.generate.iota offset(0.5) step(84.75) : tensor<4xf64>
-    %signed_i16 = check.generate.iota offset(-32767.75) step(21845.0) : tensor<4xf64>
-    %unsigned_i16 = check.generate.iota offset(0.5) step(21844.5) : tensor<4xf64>
-    %i8_output = check.generate.fill value(42) : tensor<10xi8>
-    %i16_output = check.generate.fill value(42) : tensor<10xi16>
-    check.compare<@f64_to_subword_integer>(%signed_i8, %unsigned_i8, %signed_i16, %unsigned_i16, %i8_output, %i16_output) : (tensor<4xf64>, tensor<4xf64>, tensor<4xf64>, tensor<4xf64>, tensor<10xi8>, tensor<10xi16>) -> () {
-      check.expect.bitwise actual(%i8_output) expected(%i8_output) : tensor<10xi8>
-      check.expect.bitwise actual(%i16_output) expected(%i16_output) : tensor<10xi16>
+    %input = check.generate.fill value(0.0) : tensor<2x8xf32>
+    %expected = check.generate.fill value(0) : tensor<4x8xi32>
+    check.generate<@word_limits>(%input, %expected) : (tensor<2x8xf32>, tensor<4x8xi32>) -> ()
+    %output = check.generate.fill value(42) : tensor<4x8xi32>
+    check.compare<@f32_to_word>(%input, %output) : (tensor<2x8xf32>, tensor<4x8xi32>) -> () {
+      check.expect.bitwise actual(%output) expected(%expected) : tensor<4x8xi32>
     }
   }
   check.return

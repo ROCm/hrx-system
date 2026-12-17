@@ -33,6 +33,8 @@ loom_corpus_test(
             "function/rodata.loom",
             "numeric/conversion/float8_casts.loom",
             "numeric/conversion/float8_dequantization.loom",
+            "numeric/conversion/integer_float8.loom",
+            "numeric/conversion/narrow_integer_float.loom",
             "numeric/conversion/payload_bitcasts.loom",
             "numeric/float/classification.loom",
             "numeric/float/cube_root.loom",
