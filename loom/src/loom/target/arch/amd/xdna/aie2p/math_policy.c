@@ -266,8 +266,9 @@ static const loom_target_math_evaluation_t kAie2pMathEvaluations[] = {
     DIV_ARCP)                                                                  \
   _(MUL_F16, LOOM_SCALAR_TYPE_SET_F16, SCALAR, RANK_ONE, 1, 1, NONE, UNKNOWN,  \
     NONE, OP_EXACT_BINARY16, SHAPE_F16_MULTIPLY, SHAPE_F16_MULTIPLY, NONE)     \
-  _(MUL_F32, LOOM_SCALAR_TYPE_SET_F32, ALL, RANK_ONE, 1, 32, NONE, UNKNOWN,    \
-    NONE, OP_EXACT_BINARY32, SHAPE_F32_MULTIPLY, SHAPE_F32_MULTIPLY, NONE)     \
+  _(MUL_F32, LOOM_SCALAR_TYPE_SET_F32, ALL, STATIC_ELEMENTS, 1, 0, NONE,       \
+    UNKNOWN, NONE, OP_EXACT_BINARY32, SHAPE_F32_MULTIPLY, SHAPE_F32_MULTIPLY,  \
+    NONE)                                                                      \
   _(INTEGRAL_NATIVE, LOOM_SCALAR_TYPE_SET_F32, SCALAR, ANY, 0, 0, NONE,        \
     UNKNOWN, NONE, OP_EXACT_BINARY32, NONE, NONE, NONE)                        \
   _(INTEGRAL_F64, LOOM_SCALAR_TYPE_SET_F64, ALL, ANY, 0, 0, NONE,              \

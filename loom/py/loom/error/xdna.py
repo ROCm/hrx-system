@@ -1039,10 +1039,11 @@ _SOFTWARE_PRODUCT_PARAMS = (
     ErrorParam("capacity", ParamKind.U32),
 )
 _SOFTWARE_PRODUCT_HINT = (
-    "For native vector.fmaf<nnan|ninf|nsz|afn>, both factors must be "
-    "provably BF16-exact (e.g. vector.extf from BF16) and all four "
-    "permissions must be valid. Use a zero addend for multiplication. "
-    "For full precision, reuse the scalar operation in a loop without unrolling."
+    "For native F32 lanes, use vector.mulf<nnan|ninf|nsz|afn> or "
+    "vector.fmaf<nnan|ninf|nsz|afn> only when both factors are provably "
+    "BF16-exact (e.g. vector.extf from BF16) and all four permissions "
+    "are valid. For strict results or ordered reductions, reuse the scalar "
+    "operation in a loop without unrolling."
 )
 
 ERR_XDNA_067 = ErrorDef(

@@ -83,8 +83,8 @@ check.scenario @vector_f32_nonlinear_shape_values {
   check.return
 }
 
-// Widened BF16 operands retain their precision through fused arithmetic,
-// narrowing, and a second accumulation at full and partial vector widths.
+// Widened BF16 operands feed both direct and zero-seeded products, fused
+// chains, and narrowing at full and partial vector widths.
 func.def @vector_bf16_origin_fma(%input_buffer: buffer, %output_buffer: buffer) {
   %origin = index.constant 0 : offset
   %input = buffer.view %input_buffer[%origin] : buffer -> view<4x64xbf16>
@@ -98,7 +98,7 @@ func.def @vector_bf16_origin_fma(%input_buffer: buffer, %output_buffer: buffer) 
   %c = vector.extf %seed : vector<64xbf16> to vector<64xf32>
   %d = vector.extf %other : vector<64xbf16> to vector<64xf32>
   %identity = vector.splatf 0.0 : vector<64xf32>
-  %product = vector.fmaf<nnan|ninf|nsz|afn> %a, %b, %identity : vector<64xf32>
+  %product = vector.mulf<nnan|ninf|nsz|afn> %a, %b : vector<64xf32>
   %seeded = vector.fmaf<nnan|ninf|nsz|afn> %a, %d, %c : vector<64xf32>
   %rounded = vector.fptrunc<daz> %product : vector<64xf32> to vector<64xbf16>
   %wide = vector.extf %rounded : vector<64xbf16> to vector<64xf32>
@@ -120,8 +120,7 @@ func.def @vector_bf16_origin_fma(%input_buffer: buffer, %output_buffer: buffer) 
   %right16 = vector.slice %right[0] : vector<64xbf16> -> vector<16xbf16>
   %a16 = vector.extf %left16 : vector<16xbf16> to vector<16xf32>
   %b16 = vector.extf %right16 : vector<16xbf16> to vector<16xf32>
-  %identity16 = vector.splatf 0.0 : vector<16xf32>
-  %product16 = vector.fmaf<nnan|ninf|nsz|afn> %a16, %b16, %identity16 : vector<16xf32>
+  %product16 = vector.mulf<nnan|ninf|nsz|afn> %a16, %b16 : vector<16xf32>
   %chain16 = vector.fmaf<nnan|ninf|nsz|afn> %a16, %a16, %product16 : vector<16xf32>
   vector.store %chain16, %output[3, 0] : vector<16xf32>, view<5x64xf32>
   %initial_sum = scalar.constant 0.0 : f32

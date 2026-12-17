@@ -29,7 +29,7 @@ iree_py_library(
         "f32_compare.py",
         "floating.py",
         "floating_dot.py",
-        "floating_fma.py",
+        "floating_product.py",
         "floating_sign.py",
         "i64.py",
         "index_conversion.py",
@@ -222,6 +222,7 @@ iree_py_test(
     main = "pytest_style_runner.py",
     deps = [
         ":contracts",
+        "//loom/py/loom:core",
         "//loom/py/loom/dialect/buffer",
         "//loom/py/loom/dialect/index",
         "//loom/py/loom/dialect/scalar",
