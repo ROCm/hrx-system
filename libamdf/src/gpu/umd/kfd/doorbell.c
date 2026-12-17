@@ -90,7 +90,11 @@ void amdf_gpu_kfd_doorbell_abandon(amdf_gpu_kfd_doorbell_t* doorbell) {
 
 amdf_status_t amdf_gpu_kfd_doorbell_create(
     amdf_gpu_umd_device_t* device, size_t byte_length,
-    amdf_gpu_kfd_doorbell_t** out_doorbell, uint64_t* out_device_address) {
+    amdf_gpu_kfd_doorbell_t** out_doorbell, uint64_t* out_device_address,
+    amdf_memory_create_step_t* out_failed_step,
+    amdf_status_t* out_rollback_status) {
+  *out_rollback_status = AMDF_STATUS_OK;
+  *out_failed_step = AMDF_MEMORY_CREATE_STEP_ALLOCATE_METADATA;
   amdf_gpu_kfd_doorbell_t* doorbell = NULL;
   amdf_status_t status =
       amdf_calloc(device->host_allocator, sizeof(*doorbell),
@@ -100,6 +104,7 @@ amdf_status_t amdf_gpu_kfd_doorbell_create(
   }
   doorbell->device = device;
   doorbell->byte_length = byte_length;
+  *out_failed_step = AMDF_MEMORY_CREATE_STEP_RESERVE_ADDRESS;
   void* reservation =
       mmap(NULL, byte_length, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
   if (reservation == MAP_FAILED) {
@@ -125,6 +130,7 @@ amdf_status_t amdf_gpu_kfd_doorbell_create(
                KFD_IOC_ALLOC_MEM_FLAGS_UNCACHED,
   };
   if (amdf_status_is_ok(status)) {
+    *out_failed_step = AMDF_MEMORY_CREATE_STEP_ALLOCATE_BACKING;
     status = amdf_gpu_kfd_buffer_allocate_native(device, &allocate);
     if (amdf_status_is_ok(status)) {
       doorbell->handle = allocate.handle;
@@ -134,6 +140,7 @@ amdf_status_t amdf_gpu_kfd_doorbell_create(
     }
   }
   if (amdf_status_is_ok(status)) {
+    *out_failed_step = AMDF_MEMORY_CREATE_STEP_MAP_DEVICE;
     uint32_t gpu_id = device->topology.gpu_id;
     struct kfd_ioctl_map_memory_to_gpu_args map = {
         .handle = doorbell->handle,
@@ -156,14 +163,11 @@ amdf_status_t amdf_gpu_kfd_doorbell_create(
     }
   }
   if (amdf_status_is_ok(status)) {
+    *out_failed_step = AMDF_MEMORY_CREATE_STEP_NONE;
     *out_doorbell = doorbell;
     *out_device_address = address;
   } else {
-    const amdf_status_t release_status =
-        amdf_gpu_kfd_doorbell_destroy(doorbell);
-    if (!amdf_status_is_ok(release_status)) {
-      status = release_status;
-    }
+    *out_rollback_status = amdf_gpu_kfd_doorbell_destroy(doorbell);
   }
   return status;
 }

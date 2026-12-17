@@ -76,8 +76,13 @@ TEST_F(GpuDeviceFixture, InactivatesAdvertisedQueuesBeforeReleasingOwners) {
           .required_capabilities = AMDF_USER_QUEUE_CAPABILITY_HOST_PRODUCER,
       };
       amdf_user_queue_t* queue = nullptr;
-      ASSERT_EQ(gpu_api_->user_queue_create(device_, &create, &queue),
+      amdf_gpu_user_queue_create_result_t result;
+      std::memset(&result, 0xA5, sizeof(result));
+      ASSERT_EQ(gpu_api_->user_queue_create(device_, &create, &queue, &result),
                 AMDF_STATUS_OK);
+      EXPECT_EQ(result.failed_step, AMDF_GPU_USER_QUEUE_CREATE_STEP_NONE);
+      EXPECT_EQ(result.memory_step, AMDF_MEMORY_CREATE_STEP_NONE);
+      EXPECT_EQ(result.rollback_status, AMDF_STATUS_OK);
       const auto release = [this](amdf_user_queue_t* value) {
         EXPECT_EQ(api_->user_queue_destroy(value), AMDF_STATUS_OK);
       };
@@ -164,7 +169,7 @@ TEST_F(GpuQueuePriorityTest, ConstructsEveryAdvertisedPriority) {
           .required_capabilities = AMDF_USER_QUEUE_CAPABILITY_HOST_PRODUCER,
       };
       amdf_user_queue_t* queue = nullptr;
-      ASSERT_EQ(gpu_api_->user_queue_create(device_, &create, &queue),
+      ASSERT_EQ(gpu_api_->user_queue_create(device_, &create, &queue, nullptr),
                 AMDF_STATUS_OK);
       const auto release = [this](amdf_user_queue_t* value) {
         EXPECT_EQ(api_->user_queue_destroy(value), AMDF_STATUS_OK);
@@ -394,7 +399,17 @@ TEST(GpuExtensionTest, NegotiatesOriginalTableExtent) {
   EXPECT_EQ(gpu->extension_version, AMDF_GPU_EXTENSION_VERSION_1);
   EXPECT_EQ(gpu->structure_size,
             offsetof(amdf_gpu_api_t, device_query_queue_clock_info));
-  EXPECT_NE(gpu->user_queue_create, nullptr);
+  ASSERT_NE(gpu->user_queue_create, nullptr);
+  amdf_gpu_user_queue_create_result_t result;
+  std::memset(&result, 0xA5, sizeof(result));
+  auto* const sentinel = reinterpret_cast<amdf_user_queue_t*>(uintptr_t{1});
+  auto* queue = sentinel;
+  EXPECT_EQ(gpu->user_queue_create(nullptr, nullptr, &queue, &result),
+            amdf_make_api_status(AMDF_STATUS_CODE_INVALID_ARGUMENT));
+  EXPECT_EQ(result.failed_step, AMDF_GPU_USER_QUEUE_CREATE_STEP_VALIDATE);
+  EXPECT_EQ(result.memory_step, AMDF_MEMORY_CREATE_STEP_NONE);
+  EXPECT_EQ(result.rollback_status, AMDF_STATUS_OK);
+  EXPECT_EQ(queue, sentinel);
 }
 
 TEST(GpuExtensionTest, PreservesVersionTwoTableBoundary) {

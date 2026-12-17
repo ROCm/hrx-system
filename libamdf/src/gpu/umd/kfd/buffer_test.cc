@@ -431,7 +431,7 @@ class KfdBufferNativeTest : public ::testing::Test {
 
   amdf_status_t Create() {
     return amdf_gpu_kfd_buffer_create(&device_, &create_info_, &buffer_,
-                                      &result_);
+                                      &result_, &failed_step_, &rollback_);
   }
 
   void UseRegisteredPages(void* pages) {
@@ -497,6 +497,10 @@ class KfdBufferNativeTest : public ::testing::Test {
   amdf_gpu_kfd_buffer_t* buffer_ = nullptr;
   // Address information published together with the buffer.
   amdf_gpu_kfd_buffer_result_t result_ = {};
+  // Memory operation that caused the last create to fail.
+  amdf_memory_create_step_t failed_step_ = AMDF_MEMORY_CREATE_STEP_NONE;
+  // Independent release result from the last create.
+  amdf_status_t rollback_ = AMDF_STATUS_OK;
   // One buffer header, plus a memory header when exercising its native owner.
   uint32_t expected_metadata_free_count_ = 1;
 };
@@ -983,7 +987,9 @@ TEST_F(KfdBufferNativeTest, FailedGroupUnmapPreservesBackingAndReservation) {
   native_.map_completion_error = EIO;
   native_.unmap_completion_count = 1;
   native_.unmap_completion_error = ENOMEM;
-  EXPECT_EQ(Create(), amdf_make_status(AMDF_STATUS_DOMAIN_ERRNO, ENOMEM));
+  EXPECT_EQ(Create(), amdf_make_status(AMDF_STATUS_DOMAIN_ERRNO, EIO));
+  EXPECT_EQ(failed_step_, AMDF_MEMORY_CREATE_STEP_MAP_DEVICE);
+  EXPECT_EQ(rollback_, amdf_make_status(AMDF_STATUS_DOMAIN_ERRNO, ENOMEM));
   EXPECT_EQ(buffer_, nullptr);
   EXPECT_EQ(native_.unmap_progress, (std::vector<uint32_t>{0}));
   EXPECT_EQ(native_.free_count, 0u);
@@ -1040,7 +1046,9 @@ TEST_F(KfdBufferNativeTest,
   native_.unmap_error = ENOMEM;
   std::memset(&result_, 0xA5, sizeof(result_));
   const amdf_gpu_kfd_buffer_result_t original_result = result_;
-  EXPECT_EQ(Create(), amdf_make_status(AMDF_STATUS_DOMAIN_ERRNO, ENOMEM));
+  EXPECT_EQ(Create(), amdf_make_status(AMDF_STATUS_DOMAIN_ERRNO, EIO));
+  EXPECT_EQ(failed_step_, AMDF_MEMORY_CREATE_STEP_MAP_DEVICE);
+  EXPECT_EQ(rollback_, amdf_make_status(AMDF_STATUS_DOMAIN_ERRNO, ENOMEM));
   EXPECT_EQ(buffer_, nullptr);
   EXPECT_EQ(std::memcmp(&result_, &original_result, sizeof(result_)), 0);
   EXPECT_EQ(native_.map_progress, (std::vector<uint32_t>{0}));
@@ -1058,7 +1066,9 @@ TEST_F(KfdBufferNativeTest,
   native_.free_error = ENOMEM;
   std::memset(&result_, 0xA5, sizeof(result_));
   const amdf_gpu_kfd_buffer_result_t original_result = result_;
-  EXPECT_EQ(Create(), amdf_make_status(AMDF_STATUS_DOMAIN_ERRNO, ENOMEM));
+  EXPECT_EQ(Create(), amdf_make_status(AMDF_STATUS_DOMAIN_ERRNO, EIO));
+  EXPECT_EQ(failed_step_, AMDF_MEMORY_CREATE_STEP_MAP_DEVICE);
+  EXPECT_EQ(rollback_, amdf_make_status(AMDF_STATUS_DOMAIN_ERRNO, ENOMEM));
   EXPECT_EQ(buffer_, nullptr);
   EXPECT_EQ(std::memcmp(&result_, &original_result, sizeof(result_)), 0);
   EXPECT_EQ(native_.map_progress, (std::vector<uint32_t>{0}));
@@ -1380,25 +1390,27 @@ TEST(KfdBufferTest, RejectsMalformedConstructionWithoutPublishingOutputs) {
   std::memset(&result, 0xA5, sizeof(result));
   const amdf_gpu_kfd_buffer_result_t original_result = result;
 
+  amdf_memory_create_step_t step;
+  amdf_status_t rollback;
   create_info.byte_length = 0;
-  EXPECT_EQ(amdf_status_code(amdf_gpu_kfd_buffer_create(&device, &create_info,
-                                                        &buffer, &result)),
+  EXPECT_EQ(amdf_status_code(amdf_gpu_kfd_buffer_create(
+                &device, &create_info, &buffer, &result, &step, &rollback)),
             AMDF_STATUS_CODE_INVALID_ARGUMENT);
   EXPECT_EQ(buffer, sentinel);
   EXPECT_EQ(std::memcmp(&result, &original_result, sizeof(result)), 0);
 
   create_info.byte_length = 4096;
   create_info.alignment = 6144;
-  EXPECT_EQ(amdf_status_code(amdf_gpu_kfd_buffer_create(&device, &create_info,
-                                                        &buffer, &result)),
+  EXPECT_EQ(amdf_status_code(amdf_gpu_kfd_buffer_create(
+                &device, &create_info, &buffer, &result, &step, &rollback)),
             AMDF_STATUS_CODE_INVALID_ARGUMENT);
   EXPECT_EQ(buffer, sentinel);
   EXPECT_EQ(std::memcmp(&result, &original_result, sizeof(result)), 0);
 
   create_info.alignment = 4096;
   create_info.host_access = AMDF_GPU_KFD_BUFFER_HOST_ACCESS_BORROWED;
-  EXPECT_EQ(amdf_status_code(amdf_gpu_kfd_buffer_create(&device, &create_info,
-                                                        &buffer, &result)),
+  EXPECT_EQ(amdf_status_code(amdf_gpu_kfd_buffer_create(
+                &device, &create_info, &buffer, &result, &step, &rollback)),
             AMDF_STATUS_CODE_INVALID_ARGUMENT);
   EXPECT_EQ(buffer, sentinel);
   EXPECT_EQ(std::memcmp(&result, &original_result, sizeof(result)), 0);

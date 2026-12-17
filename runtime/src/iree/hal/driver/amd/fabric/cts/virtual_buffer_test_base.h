@@ -385,7 +385,8 @@ class FabricVirtualBufferTest
         .required_capabilities = AMDF_USER_QUEUE_CAPABILITY_HOST_PRODUCER,
         .ring_byte_length = 65536,
     };
-    ASSERT_EQ(gpu_->user_queue_create(native_device_, &queue_create, &queue_),
+    ASSERT_EQ(gpu_->user_queue_create(native_device_, &queue_create, &queue_,
+                                      nullptr),
               AMDF_STATUS_OK);
     ASSERT_EQ(api_->user_queue_map(queue_, nullptr, &queue_mapping_),
               AMDF_STATUS_OK);

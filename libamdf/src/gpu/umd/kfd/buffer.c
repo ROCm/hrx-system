@@ -341,20 +341,21 @@ amdf_status_t amdf_gpu_kfd_buffer_create(
     amdf_gpu_umd_device_t* device,
     const amdf_gpu_kfd_buffer_create_info_t* create_info,
     amdf_gpu_kfd_buffer_t** out_buffer,
-    amdf_gpu_kfd_buffer_result_t* out_result) {
+    amdf_gpu_kfd_buffer_result_t* out_result,
+    amdf_memory_create_step_t* out_failed_step,
+    amdf_status_t* out_rollback_status) {
+  *out_rollback_status = AMDF_STATUS_OK;
   if (out_buffer == NULL) {
+    *out_failed_step = AMDF_MEMORY_CREATE_STEP_VALIDATE;
     return amdf_make_api_status(AMDF_STATUS_CODE_INVALID_ARGUMENT);
   }
   amdf_gpu_kfd_buffer_t* buffer = NULL;
-  amdf_status_t status = amdf_gpu_kfd_buffer_prepare(device, create_info,
-                                                     &buffer, out_result, NULL);
+  const amdf_status_t status = amdf_gpu_kfd_buffer_prepare(
+      device, create_info, &buffer, out_result, out_failed_step);
   if (amdf_status_is_ok(status)) {
     *out_buffer = buffer;
   } else if (buffer != NULL) {
-    const amdf_status_t release_status = amdf_gpu_kfd_buffer_discard(buffer);
-    if (!amdf_status_is_ok(release_status)) {
-      status = release_status;
-    }
+    *out_rollback_status = amdf_gpu_kfd_buffer_discard(buffer);
   }
   return status;
 }

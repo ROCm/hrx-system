@@ -47,14 +47,20 @@ struct FakeNativeState {
       void* user_data, amdf_gpu_umd_device_t*,
       const amdf_gpu_kfd_buffer_create_info_t* create_info,
       amdf_gpu_kfd_buffer_t** out_buffer,
-      amdf_gpu_kfd_buffer_result_t* out_result) {
+      amdf_gpu_kfd_buffer_result_t* out_result,
+      amdf_memory_create_step_t* out_failed_step,
+      amdf_status_t* out_rollback_status) {
     auto* self = static_cast<FakeNativeState*>(user_data);
     ++self->buffer_create_count;
     FakeBuffer& buffer = self->buffers[self->buffer_create_count - 1];
     buffer.create_info = *create_info;
     if (self->FailCreationOperation()) {
+      *out_failed_step = AMDF_MEMORY_CREATE_STEP_ALLOCATE_BACKING;
+      *out_rollback_status = self->storage_rollback_status;
       return self->creation_failure;
     }
+    *out_failed_step = AMDF_MEMORY_CREATE_STEP_NONE;
+    *out_rollback_status = AMDF_STATUS_OK;
     buffer.storage.resize((create_info->byte_length + sizeof(uint64_t) - 1) /
                           sizeof(uint64_t));
     buffer.device_address =
@@ -234,13 +240,19 @@ struct FakeNativeState {
 
   static amdf_status_t DeviceDoorbellCreate(
       void* user_data, amdf_gpu_umd_device_t*, size_t byte_length,
-      amdf_gpu_kfd_doorbell_t** out_doorbell, uint64_t* out_device_address) {
+      amdf_gpu_kfd_doorbell_t** out_doorbell, uint64_t* out_device_address,
+      amdf_memory_create_step_t* out_failed_step,
+      amdf_status_t* out_rollback_status) {
     auto* self = static_cast<FakeNativeState*>(user_data);
     ++self->device_doorbell.create_count;
     EXPECT_EQ(byte_length, 8192u);
     if (self->FailCreationOperation()) {
+      *out_failed_step = AMDF_MEMORY_CREATE_STEP_MAP_DEVICE;
+      *out_rollback_status = self->storage_rollback_status;
       return self->creation_failure;
     }
+    *out_failed_step = AMDF_MEMORY_CREATE_STEP_NONE;
+    *out_rollback_status = AMDF_STATUS_OK;
     self->device_doorbell.live = true;
     *out_doorbell =
         reinterpret_cast<amdf_gpu_kfd_doorbell_t*>(&self->device_doorbell);
@@ -280,6 +292,7 @@ struct FakeNativeState {
     creation_operation_count = 0;
     failed_creation_operation = 0;
     creation_failure = amdf_make_status(AMDF_STATUS_DOMAIN_ERRNO, ENOMEM);
+    storage_rollback_status = AMDF_STATUS_OK;
     buffer_create_count = 0;
     buffer_destroy_count = 0;
     failed_buffer_destroy_call = 0;
@@ -321,6 +334,8 @@ struct FakeNativeState {
   int creation_operation_count = 0;
   int failed_creation_operation = 0;
   amdf_status_t creation_failure = AMDF_STATUS_OK;
+  // Independent cleanup status from a failed buffer or doorbell acquisition.
+  amdf_status_t storage_rollback_status = AMDF_STATUS_OK;
   int buffer_create_count = 0;
   int buffer_destroy_count = 0;
   int failed_buffer_destroy_call = 0;
@@ -495,13 +510,16 @@ class KfdUserQueueTest : public ::testing::Test {
     return {};
   }
 
+  amdf_status_t Create(const amdf_gpu_umd_user_queue_create_info_t& info) {
+    return amdf_gpu_umd_user_queue_create(&device_, &info, &queue_,
+                                          &queue_result_, &creation_);
+  }
+
   void CreateQueue(amdf_queue_command_type_t command_type =
                        AMDF_QUEUE_COMMAND_TYPE_GPU_PM4) {
     const amdf_gpu_umd_user_queue_create_info_t create_info =
         MakeCreateInfo(command_type);
-    ASSERT_EQ(amdf_gpu_umd_user_queue_create(&device_, &create_info, &queue_,
-                                             &queue_result_),
-              AMDF_STATUS_OK);
+    ASSERT_EQ(Create(create_info), AMDF_STATUS_OK);
     ASSERT_NE(queue_, nullptr);
   }
 
@@ -567,6 +585,8 @@ class KfdUserQueueTest : public ::testing::Test {
   amdf_gpu_umd_user_queue_t* queue_ = nullptr;
   amdf_gpu_umd_user_queue_mapping_t* mapping_ = nullptr;
   amdf_gpu_umd_user_queue_result_t queue_result_ = {};
+  // Diagnostics for the last queue creation, independent of ownership.
+  amdf_gpu_user_queue_create_result_t creation_ = {};
   amdf_gpu_umd_user_queue_mapping_result_t mapping_result_ = {};
 };
 

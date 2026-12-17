@@ -216,7 +216,8 @@ AMDF_GPU_UMD_DXG_SHARED_OPERATION(
     (amdf_gpu_umd_device_t * device,
      const amdf_gpu_umd_user_queue_create_info_t* create_info,
      amdf_gpu_umd_user_queue_t** out_queue,
-     amdf_gpu_umd_user_queue_result_t* out_result))
+     amdf_gpu_umd_user_queue_result_t* out_info,
+     amdf_gpu_user_queue_create_result_t* out_result))
 // Maps a queue into one producer domain.
 AMDF_GPU_UMD_DXG_SHARED_OPERATION(
     amdf_status_t, user_queue_map,

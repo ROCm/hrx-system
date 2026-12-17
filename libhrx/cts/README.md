@@ -107,21 +107,30 @@ to describe the HIP error enum, so `hipErrorNotInitialized` still maps to
 Successful initialization and queries with all devices explicitly hidden remain
 quiet.
 
-HIP initialization creates execution resources for every selected GPU, even when
-the caller only requests a device count. Native HRX discovery is passive and
-creates execution resources only when the caller constructs a group. On the
-native AMD GPU backend this includes an SDMA transfer queue where the device
-exposes that queue family. These queues
-come from a finite pool shared with other processes, with some slots reserved by
-the kernel. Consequently there is no portable fixed process-concurrency limit:
-the selected devices, driver, and other users determine available capacity.
-CPU thread and file-descriptor limits do not establish GPU queue capacity.
+HIP initialization creates compute resources for each selected GPU, even for a
+device count query. Native HRX discovery is passive until the caller creates a
+group. The AMD GPU backend exposes SDMA queues for acquisition on demand. For
+example, an eligible `hipMemcpyWithAttributesAsync` with
+`hipMemcpyFlagExtPreferCE` can acquire one after successful initialization.
+KFD shares a finite number of SDMA slots across processes and reserves some for
+the kernel. Available capacity depends on the device, driver, and other users.
 
-For example, `gpu.user_queue_create(SDMA)` with an ERRNO status of `0x0000000C`
-is `ENOMEM`. A matching kernel message about having no more SDMA queues identifies
-queue-slot exhaustion; the errno alone does not establish system RAM exhaustion.
-Releasing initialized processes makes their queue slots available again. Retrying
-inside a failed process also depends on the native connection lifetime: KFD's
+Native HRX callers can format the returned status. To capture native queue
+creation errors after HIP initialization, install a listener with
+`hipHRXSetDeviceEventSink` before initialization. The listener receives the
+original error and a separate event if rollback also fails. Without a
+listener, a copy that encounters `ENOMEM` returns `hipErrorOutOfMemory`
+without the native details.
+
+For example, `gpu.user_queue_create(SDMA) / create native queue`
+with an ERRNO status of `0x0000000C` means the native queue request returned
+`ENOMEM`. A ring allocation or doorbell failure reports a different step.
+The errno alone cannot distinguish queue-slot exhaustion from other resource
+failures. A matching kernel message about having no more SDMA queues identifies
+slot exhaustion.
+
+Exiting processes that own SDMA queues frees their slots. Retrying
+inside a failed process also depends on the native connection lifetime. KFD's
 process-lifetime VM binding can survive destruction of the runtime's driver,
 causing a new connection to report `EBUSY`. The native lifetime contract is
 documented in [libamdf's memory fabric guide](../../libamdf/docs/memory.md#fabric-discovery).

@@ -9,6 +9,103 @@
 #include "iree/hal/driver/amd/fabric/memory_transition.h"
 #include "iree/hal/driver/amd/status.h"
 
+static const char* iree_hal_amd_gpu_user_queue_protocol_string(
+    amdf_queue_command_type_t command_type) {
+  switch (command_type) {
+    case AMDF_QUEUE_COMMAND_TYPE_GPU_AQL:
+      return "AQL";
+    case AMDF_QUEUE_COMMAND_TYPE_GPU_PM4:
+      return "PM4";
+    case AMDF_QUEUE_COMMAND_TYPE_GPU_SDMA:
+      return "SDMA";
+    default:
+      return "unknown";
+  }
+}
+
+static const char* iree_hal_amd_gpu_user_queue_create_step_string(
+    amdf_gpu_user_queue_create_step_t step) {
+  switch (step) {
+    case AMDF_GPU_USER_QUEUE_CREATE_STEP_VALIDATE:
+      return "validate request";
+    case AMDF_GPU_USER_QUEUE_CREATE_STEP_ALLOCATE_METADATA:
+      return "allocate metadata";
+    case AMDF_GPU_USER_QUEUE_CREATE_STEP_REGISTER:
+      return "register queue";
+    case AMDF_GPU_USER_QUEUE_CREATE_STEP_RING:
+      return "ring storage";
+    case AMDF_GPU_USER_QUEUE_CREATE_STEP_CONTROL:
+      return "control storage";
+    case AMDF_GPU_USER_QUEUE_CREATE_STEP_END_OF_PIPE:
+      return "end-of-pipe storage";
+    case AMDF_GPU_USER_QUEUE_CREATE_STEP_CONTEXT:
+      return "context storage";
+    case AMDF_GPU_USER_QUEUE_CREATE_STEP_RETIREMENT:
+      return "retirement storage";
+    case AMDF_GPU_USER_QUEUE_CREATE_STEP_PUBLISH_RING:
+      return "publish initial ring";
+    case AMDF_GPU_USER_QUEUE_CREATE_STEP_CREATE_NATIVE:
+      return "create native queue";
+    case AMDF_GPU_USER_QUEUE_CREATE_STEP_SELECT_RESOURCES:
+      return "select execution resources";
+    case AMDF_GPU_USER_QUEUE_CREATE_STEP_ENABLE_COOPERATIVE:
+      return "enable cooperative dispatch";
+    case AMDF_GPU_USER_QUEUE_CREATE_STEP_MAP_HOST_DOORBELL:
+      return "map host doorbell";
+    case AMDF_GPU_USER_QUEUE_CREATE_STEP_DEVICE_DOORBELL:
+      return "device doorbell";
+    default:
+      return "unknown step";
+  }
+}
+
+static iree_status_t iree_hal_amd_gpu_user_queue_create(
+    const iree_hal_amd_gpu_context_t* context,
+    const amdf_gpu_user_queue_create_info_t* create_info,
+    amdf_user_queue_t** out_queue) {
+  amdf_gpu_user_queue_create_result_t result;
+  const amdf_status_t status = context->gpu->user_queue_create(
+      context->device, create_info, out_queue, &result);
+  if (amdf_status_is_ok(status)) {
+    return iree_ok_status();
+  }
+
+  // The provider may select a default ring or round the request. Report only
+  // the size available to this caller and keep the cause in the primary text.
+  char ring[32] = "default";
+  if (create_info->ring_byte_length) {
+    iree_snprintf(ring, sizeof(ring), "%" PRIu64 " bytes",
+                  create_info->ring_byte_length);
+  }
+  const char* memory_step =
+      result.memory_step != AMDF_MEMORY_CREATE_STEP_NONE
+          ? iree_hal_amd_memory_create_step_string(result.memory_step)
+          : NULL;
+  char operation[160];
+  iree_snprintf(
+      operation, sizeof(operation),
+      "gpu.user_queue_create(%s) / %s%s%s (family %u, requested ring %s)",
+      iree_hal_amd_gpu_user_queue_protocol_string(
+          context->families[create_info->queue_family_ordinal].command_type),
+      iree_hal_amd_gpu_user_queue_create_step_string(result.failed_step),
+      memory_step ? " / " : "", memory_step ? memory_step : "",
+      create_info->queue_family_ordinal, ring);
+  // A binding may consume the returned status to report a single error code.
+  // Keep the native cause observable without signaling an execution failure.
+  iree_hal_amd_gpu_context_report(context, status, operation);
+  iree_status_t failure = IREE_HAL_AMD_STATUS_FROM_AMDF(status, operation);
+  if (!amdf_status_is_ok(result.rollback_status)) {
+    char cleanup[192];
+    iree_snprintf(cleanup, sizeof(cleanup), "cleanup after %s", operation);
+    iree_hal_amd_gpu_context_report(context, result.rollback_status, cleanup);
+    // A caller may have no event listener during device construction.
+    failure = iree_status_join(
+        failure, IREE_HAL_AMD_STATUS_FROM_AMDF(result.rollback_status,
+                                               "queue rollback"));
+  }
+  return failure;
+}
+
 static iree_status_t iree_hal_amd_gpu_user_queue_map(
     const iree_hal_amd_gpu_context_t* context, amdf_user_queue_t* queue,
     amdf_device_t* producer, amdf_user_queue_mapping_t** out_mapping,
@@ -34,10 +131,8 @@ iree_status_t iree_hal_amd_gpu_user_queue_initialize(
   IREE_TRACE_ZONE_BEGIN(z0);
   *out_storage = (iree_hal_amd_gpu_user_queue_t){.context = context};
   IREE_RETURN_AND_END_ZONE_IF_ERROR(
-      z0, IREE_HAL_AMD_STATUS_FROM_AMDF(
-              context->gpu->user_queue_create(context->device, create_info,
-                                              &out_storage->queue),
-              "gpu.user_queue_create"));
+      z0, iree_hal_amd_gpu_user_queue_create(context, create_info,
+                                             &out_storage->queue));
   amdf_user_queue_info_t info = {
       .type = AMDF_STRUCTURE_TYPE_USER_QUEUE_INFO,
       .structure_size = sizeof(info),

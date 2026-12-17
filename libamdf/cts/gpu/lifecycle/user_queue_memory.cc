@@ -324,8 +324,9 @@ void UserQueueMemoryScenario::RunCopiesBetweenExactAccessAttachments(
       .ring_byte_length = std::max(family_.minimum_ring_byte_length,
                                    kUserQueueMemoryCommandByteCapacity),
   };
-  ASSERT_EQ(gpu_api_->user_queue_create(device_, &create_info, &queue_),
-            AMDF_STATUS_OK);
+  ASSERT_EQ(
+      gpu_api_->user_queue_create(device_, &create_info, &queue_, nullptr),
+      AMDF_STATUS_OK);
 
   amdf_user_queue_info_t queue_info = {
       .type = AMDF_STRUCTURE_TYPE_USER_QUEUE_INFO,

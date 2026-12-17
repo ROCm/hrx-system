@@ -40,11 +40,15 @@ amdf_status_t amdf_gpu_dxg_user_queue_create(
     amdf_gpu_umd_device_t* device,
     const amdf_gpu_umd_user_queue_create_info_t* create_info,
     amdf_gpu_umd_user_queue_t** out_queue,
-    amdf_gpu_umd_user_queue_result_t* out_result) {
+    amdf_gpu_umd_user_queue_result_t* out_info,
+    amdf_gpu_user_queue_create_result_t* out_result) {
   (void)device;
   (void)create_info;
   (void)out_queue;
-  (void)out_result;
+  (void)out_info;
+  *out_result = (amdf_gpu_user_queue_create_result_t){
+      .failed_step = AMDF_GPU_USER_QUEUE_CREATE_STEP_VALIDATE,
+  };
   return amdf_make_api_status(AMDF_STATUS_CODE_UNSUPPORTED);
 }
 

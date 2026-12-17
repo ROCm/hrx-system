@@ -49,10 +49,12 @@ static amdf_status_t amdf_gpu_kfd_user_queue_buffer_create(
     void* user_data, amdf_gpu_umd_device_t* device,
     const amdf_gpu_kfd_buffer_create_info_t* create_info,
     amdf_gpu_kfd_buffer_t** out_buffer,
-    amdf_gpu_kfd_buffer_result_t* out_result) {
+    amdf_gpu_kfd_buffer_result_t* out_result,
+    amdf_memory_create_step_t* out_failed_step,
+    amdf_status_t* out_rollback_status) {
   (void)user_data;
-  return amdf_gpu_kfd_buffer_create(device, create_info, out_buffer,
-                                    out_result);
+  return amdf_gpu_kfd_buffer_create(device, create_info, out_buffer, out_result,
+                                    out_failed_step, out_rollback_status);
 }
 
 static amdf_status_t amdf_gpu_kfd_user_queue_buffer_destroy(
@@ -185,10 +187,13 @@ static amdf_status_t amdf_gpu_kfd_user_queue_vm_fault_query(
 
 static amdf_status_t amdf_gpu_kfd_user_queue_device_doorbell_create(
     void* user_data, amdf_gpu_umd_device_t* device, size_t byte_length,
-    amdf_gpu_kfd_doorbell_t** out_doorbell, uint64_t* out_device_address) {
+    amdf_gpu_kfd_doorbell_t** out_doorbell, uint64_t* out_device_address,
+    amdf_memory_create_step_t* out_failed_step,
+    amdf_status_t* out_rollback_status) {
   (void)user_data;
   return amdf_gpu_kfd_doorbell_create(device, byte_length, out_doorbell,
-                                      out_device_address);
+                                      out_device_address, out_failed_step,
+                                      out_rollback_status);
 }
 
 static amdf_status_t amdf_gpu_kfd_user_queue_device_doorbell_destroy(

@@ -25,12 +25,15 @@ extern "C" {
 typedef struct amdf_gpu_kfd_user_queue_native_api_t {
   // Opaque state passed to every operation.
   void* user_data;
-  // Creates one mapped KFD allocation. Failure leaves both outputs unchanged.
+  // Creates one mapped KFD allocation, returning any failed step and
+  // rollback status separately. Only success publishes the buffer and views.
   amdf_status_t (*buffer_create)(
       void* user_data, amdf_gpu_umd_device_t* device,
       const amdf_gpu_kfd_buffer_create_info_t* create_info,
       amdf_gpu_kfd_buffer_t** out_buffer,
-      amdf_gpu_kfd_buffer_result_t* out_result);
+      amdf_gpu_kfd_buffer_result_t* out_result,
+      amdf_memory_create_step_t* out_failed_step,
+      amdf_status_t* out_rollback_status);
   // Releases one mapped KFD allocation, retaining it on failure.
   amdf_status_t (*buffer_destroy)(void* user_data,
                                   amdf_gpu_kfd_buffer_t* buffer);
@@ -71,10 +74,12 @@ typedef struct amdf_gpu_kfd_user_queue_native_api_t {
   // Releases one complete KFD doorbell aperture, retaining it on failure.
   amdf_status_t (*doorbell_unmap)(void* user_data, void* mapping,
                                   size_t byte_length);
-  // Creates a queue-owned GPU view; failure leaves both outputs unchanged.
+  // Creates a queue-owned GPU view with the same failure contract as backing.
   amdf_status_t (*device_doorbell_create)(
       void* user_data, amdf_gpu_umd_device_t* device, size_t byte_length,
-      amdf_gpu_kfd_doorbell_t** out_doorbell, uint64_t* out_device_address);
+      amdf_gpu_kfd_doorbell_t** out_doorbell, uint64_t* out_device_address,
+      amdf_memory_create_step_t* out_failed_step,
+      amdf_status_t* out_rollback_status);
   // Consumes the GPU view on every result after successful queue retirement.
   amdf_status_t (*device_doorbell_destroy)(void* user_data,
                                            amdf_gpu_kfd_doorbell_t* doorbell);

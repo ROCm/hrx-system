@@ -849,6 +849,53 @@ typedef struct amdf_gpu_user_queue_create_info_t {
   amdf_gpu_queue_scratch_t scratch;
 } amdf_gpu_user_queue_create_info_t;
 
+/// Operation returning the original queue construction error. The operation
+/// alone cannot identify which resource, if any, was exhausted.
+typedef uint32_t amdf_gpu_user_queue_create_step_t;
+enum amdf_gpu_user_queue_create_step_e {
+  /// Construction succeeded.
+  AMDF_GPU_USER_QUEUE_CREATE_STEP_NONE = 0,
+  /// Validate the request and select a supported queue configuration.
+  AMDF_GPU_USER_QUEUE_CREATE_STEP_VALIDATE = 1,
+  /// Allocate host metadata for the queue.
+  AMDF_GPU_USER_QUEUE_CREATE_STEP_ALLOCATE_METADATA = 2,
+  /// Register the queue with its owning device.
+  AMDF_GPU_USER_QUEUE_CREATE_STEP_REGISTER = 3,
+  /// Prepare command ring storage.
+  AMDF_GPU_USER_QUEUE_CREATE_STEP_RING = 4,
+  /// Prepare control storage, including producer and consumer indices.
+  AMDF_GPU_USER_QUEUE_CREATE_STEP_CONTROL = 5,
+  /// Prepare end-of-pipe storage.
+  AMDF_GPU_USER_QUEUE_CREATE_STEP_END_OF_PIPE = 6,
+  /// Prepare context save and restore storage.
+  AMDF_GPU_USER_QUEUE_CREATE_STEP_CONTEXT = 7,
+  /// Prepare storage required to retire queue access.
+  AMDF_GPU_USER_QUEUE_CREATE_STEP_RETIREMENT = 8,
+  /// Publish initial ring contents before activating the native queue.
+  AMDF_GPU_USER_QUEUE_CREATE_STEP_PUBLISH_RING = 9,
+  /// Request a native queue from the driver.
+  AMDF_GPU_USER_QUEUE_CREATE_STEP_CREATE_NATIVE = 10,
+  /// Restrict the queue to the requested execution resources.
+  AMDF_GPU_USER_QUEUE_CREATE_STEP_SELECT_RESOURCES = 11,
+  /// Enable cooperative dispatch.
+  AMDF_GPU_USER_QUEUE_CREATE_STEP_ENABLE_COOPERATIVE = 12,
+  /// Establish the host doorbell mapping.
+  AMDF_GPU_USER_QUEUE_CREATE_STEP_MAP_HOST_DOORBELL = 13,
+  /// Prepare the doorbell for device publication.
+  AMDF_GPU_USER_QUEUE_CREATE_STEP_DEVICE_DOORBELL = 14,
+};
+
+/// Optional result of user_queue_create. Owns no resources and is fully
+/// initialized on every call, including invalid requests and success.
+typedef struct amdf_gpu_user_queue_create_result_t {
+  /// First failing operation, or NONE on success.
+  amdf_gpu_user_queue_create_step_t failed_step;
+  /// Failing memory operation within that step, or NONE when inapplicable.
+  amdf_memory_create_step_t memory_step;
+  /// First cleanup failure, or OK if cleanup succeeded or was unnecessary.
+  amdf_status_t rollback_status;
+} amdf_gpu_user_queue_create_result_t;
+
 /// One already-materialized native GPU command stream.
 ///
 /// The command bytes reside in executable memory with a stable device address
@@ -1127,14 +1174,18 @@ typedef struct amdf_gpu_api_t {
   /// `GPU_AQL + USER` family and allocates every queue-owned ring and native
   /// sidecar before publication. The returned queue borrows `device` and any
   /// supplied scratch memory, which must outlive it. Commands are published
-  /// through a mapping from the base API. Failure leaves `out_queue` unchanged.
+  /// through a mapping from the base API. Failure leaves `out_queue` unchanged
+  /// and returns the original status even if cleanup fails. Optional
+  /// `out_result` identifies the failed operation and any cleanup error.
+  /// Neither result creates a cleanup or retry obligation on failure.
   /// This is a cold allocation boundary. Once explicitly mapped, publication
   /// consists of caller-owned native ring and doorbell operations, without a
   /// libamdf submit call or first-publication setup.
   amdf_status_t(AMDF_CALL* user_queue_create)(
       amdf_device_t* device,
       const amdf_gpu_user_queue_create_info_t* create_info,
-      amdf_user_queue_t** out_queue);
+      amdf_user_queue_t** out_queue,
+      amdf_gpu_user_queue_create_result_t* out_result);
 
   /// Queries the nominal timestamp rate for an admitted queue family.
   /// Available from GPU extension version 2.

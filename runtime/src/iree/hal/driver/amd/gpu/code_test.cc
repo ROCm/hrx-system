@@ -392,12 +392,16 @@ class CodeTest : public ::testing::Test {
     };
     gpu_.event_signal = [](amdf_gpu_event_t*) { return AMDF_STATUS_OK; };
     gpu_.event_destroy = [](amdf_gpu_event_t*) { return AMDF_STATUS_OK; };
-    gpu_.user_queue_create = [](amdf_device_t* device,
-                                const amdf_gpu_user_queue_create_info_t*,
-                                amdf_user_queue_t** out_queue) {
-      *out_queue = reinterpret_cast<amdf_user_queue_t*>(device);
-      return AMDF_STATUS_OK;
-    };
+    gpu_.user_queue_create =
+        [](amdf_device_t* device, const amdf_gpu_user_queue_create_info_t*,
+           amdf_user_queue_t** out_queue,
+           amdf_gpu_user_queue_create_result_t* out_result) {
+          if (out_result) {
+            *out_result = {};
+          }
+          *out_queue = reinterpret_cast<amdf_user_queue_t*>(device);
+          return AMDF_STATUS_OK;
+        };
     api_.user_queue_query_info = [](amdf_user_queue_t*,
                                     amdf_user_queue_info_t*) {
       return AMDF_STATUS_OK;

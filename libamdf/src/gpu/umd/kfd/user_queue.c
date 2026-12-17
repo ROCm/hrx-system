@@ -122,28 +122,51 @@ static void amdf_gpu_kfd_user_queue_sample_progress(
                                           queue->plan.control.read_index_mask);
 }
 
-static amdf_status_t amdf_gpu_kfd_user_queue_buffer_create(
+// Install each completed allocation in the unpublished queue. The queue
+// owns that prefix even if a later allocation fails.
+static amdf_status_t amdf_gpu_kfd_user_queue_prepare_storage(
     amdf_gpu_umd_user_queue_t* queue,
-    const amdf_gpu_kfd_buffer_create_info_t* create_info,
-    amdf_gpu_kfd_user_queue_buffer_t* out_buffer) {
-  if (create_info->byte_length == 0) {
-    *out_buffer = (amdf_gpu_kfd_user_queue_buffer_t){0};
-    return AMDF_STATUS_OK;
-  }
-  amdf_gpu_kfd_buffer_t* native = NULL;
-  amdf_gpu_kfd_buffer_result_t result = {0};
-  const amdf_status_t status = queue->native_api->buffer_create(
-      queue->native_api->user_data, queue->device, create_info, &native,
-      &result);
-  if (!amdf_status_is_ok(status)) {
-    return status;
-  }
-  *out_buffer = (amdf_gpu_kfd_user_queue_buffer_t){
-      .native = native,
-      .device_address = result.device_address,
-      .host_pointer = result.host_pointer,
+    amdf_gpu_user_queue_create_result_t* result) {
+  const struct {
+    // Queue operation identified by an allocation failure.
+    amdf_gpu_user_queue_create_step_t step;
+    // Native storage plan, empty for a resource this queue does not use.
+    const amdf_gpu_kfd_buffer_create_info_t* info;
+    // Initially empty owner within the queue.
+    amdf_gpu_kfd_user_queue_buffer_t* buffer;
+  } storage[] = {
+      {AMDF_GPU_USER_QUEUE_CREATE_STEP_RING, &queue->plan.ring.storage,
+       &queue->ring},
+      {AMDF_GPU_USER_QUEUE_CREATE_STEP_CONTROL, &queue->plan.control.storage,
+       &queue->control},
+      {AMDF_GPU_USER_QUEUE_CREATE_STEP_END_OF_PIPE,
+       &queue->plan.compute.end_of_pipe_storage, &queue->end_of_pipe},
+      {AMDF_GPU_USER_QUEUE_CREATE_STEP_CONTEXT,
+       &queue->plan.compute.context_storage, &queue->context},
+      {AMDF_GPU_USER_QUEUE_CREATE_STEP_RETIREMENT,
+       &queue->plan.retirement.flush_trigger_storage,
+       &queue->retirement_flush_trigger},
   };
-  return AMDF_STATUS_OK;
+  amdf_status_t status = AMDF_STATUS_OK;
+  for (size_t i = 0;
+       i < sizeof(storage) / sizeof(storage[0]) && amdf_status_is_ok(status);
+       ++i) {
+    if (!storage[i].info->byte_length) {
+      continue;
+    }
+    result->failed_step = storage[i].step;
+    amdf_gpu_kfd_user_queue_buffer_t* buffer = storage[i].buffer;
+    amdf_gpu_kfd_buffer_result_t addresses;
+    status = queue->native_api->buffer_create(
+        queue->native_api->user_data, queue->device, storage[i].info,
+        &buffer->native, &addresses, &result->memory_step,
+        &result->rollback_status);
+    if (amdf_status_is_ok(status)) {
+      buffer->device_address = addresses.device_address;
+      buffer->host_pointer = addresses.host_pointer;
+    }
+  }
+  return status;
 }
 
 static amdf_status_t amdf_gpu_kfd_user_queue_buffer_destroy(
@@ -417,9 +440,13 @@ amdf_status_t amdf_gpu_umd_user_queue_create(
     amdf_gpu_umd_device_t* device,
     const amdf_gpu_umd_user_queue_create_info_t* create_info,
     amdf_gpu_umd_user_queue_t** out_queue,
-    amdf_gpu_umd_user_queue_result_t* out_result) {
+    amdf_gpu_umd_user_queue_result_t* out_info,
+    amdf_gpu_user_queue_create_result_t* out_result) {
+  *out_result = (amdf_gpu_user_queue_create_result_t){
+      .failed_step = AMDF_GPU_USER_QUEUE_CREATE_STEP_VALIDATE,
+  };
   if (device == NULL || create_info == NULL || out_queue == NULL ||
-      out_result == NULL) {
+      out_info == NULL) {
     return amdf_make_api_status(AMDF_STATUS_CODE_INVALID_ARGUMENT);
   }
   amdf_gpu_kfd_user_queue_plan_t plan;
@@ -452,6 +479,7 @@ amdf_status_t amdf_gpu_umd_user_queue_create(
     return amdf_make_api_status(AMDF_STATUS_CODE_UNSUPPORTED);
   }
 
+  out_result->failed_step = AMDF_GPU_USER_QUEUE_CREATE_STEP_ALLOCATE_METADATA;
   amdf_gpu_umd_user_queue_t* queue = NULL;
   amdf_status_t status =
       amdf_calloc(device->host_allocator, sizeof(*queue),
@@ -469,25 +497,7 @@ amdf_status_t amdf_gpu_umd_user_queue_create(
   queue->scratch_service = create_info->scratch_service;
   amdf_atomic_uint64_initialize(&queue->terminal_status, AMDF_STATUS_OK);
 
-  status = amdf_gpu_kfd_user_queue_buffer_create(
-      queue, &queue->plan.ring.storage, &queue->ring);
-  if (amdf_status_is_ok(status)) {
-    status = amdf_gpu_kfd_user_queue_buffer_create(
-        queue, &queue->plan.control.storage, &queue->control);
-  }
-  if (amdf_status_is_ok(status)) {
-    status = amdf_gpu_kfd_user_queue_buffer_create(
-        queue, &queue->plan.compute.end_of_pipe_storage, &queue->end_of_pipe);
-  }
-  if (amdf_status_is_ok(status)) {
-    status = amdf_gpu_kfd_user_queue_buffer_create(
-        queue, &queue->plan.compute.context_storage, &queue->context);
-  }
-  if (amdf_status_is_ok(status)) {
-    status = amdf_gpu_kfd_user_queue_buffer_create(
-        queue, &queue->plan.retirement.flush_trigger_storage,
-        &queue->retirement_flush_trigger);
-  }
+  status = amdf_gpu_kfd_user_queue_prepare_storage(queue, out_result);
   if (amdf_status_is_ok(status)) {
     amdf_gpu_kfd_user_queue_initialize_ring(queue);
     memset(queue->control.host_pointer, 0,
@@ -539,6 +549,7 @@ amdf_status_t amdf_gpu_umd_user_queue_create(
   if (amdf_status_is_ok(status) &&
       queue->plan.ring.placement == AMDF_QUEUE_PLACEMENT_DEVICE_LOCAL &&
       !device->topology.integrated) {
+    out_result->failed_step = AMDF_GPU_USER_QUEUE_CREATE_STEP_PUBLISH_RING;
     status = queue->native_api->flush_host_writes(queue->native_api->user_data,
                                                   device);
   }
@@ -563,6 +574,7 @@ amdf_status_t amdf_gpu_umd_user_queue_create(
             queue->plan.compute.context_save_restore_byte_length,
         .ctl_stack_size = queue->plan.compute.control_stack_byte_length,
     };
+    out_result->failed_step = AMDF_GPU_USER_QUEUE_CREATE_STEP_CREATE_NATIVE;
     __atomic_thread_fence(__ATOMIC_SEQ_CST);
     status = queue->native_api->queue_create(queue->native_api->user_data,
                                              device, &arguments);
@@ -590,6 +602,7 @@ amdf_status_t amdf_gpu_umd_user_queue_create(
     }
     const uint32_t bit_count =
         (device->topology.properties.compute.compute_unit_count + 31u) & ~31u;
+    out_result->failed_step = AMDF_GPU_USER_QUEUE_CREATE_STEP_SELECT_RESOURCES;
     status = queue->native_api->queue_set_compute_unit_mask(
         queue->native_api->user_data, device, queue->queue_identifier,
         bit_count, mask);
@@ -597,10 +610,13 @@ amdf_status_t amdf_gpu_umd_user_queue_create(
 
   size_t doorbell_byte_offset = 0;
   if (amdf_status_is_ok(status) && cooperative) {
+    out_result->failed_step =
+        AMDF_GPU_USER_QUEUE_CREATE_STEP_ENABLE_COOPERATIVE;
     status = queue->native_api->queue_enable_cooperative(
         queue->native_api->user_data, device, queue->queue_identifier);
   }
   if (amdf_status_is_ok(status)) {
+    out_result->failed_step = AMDF_GPU_USER_QUEUE_CREATE_STEP_MAP_HOST_DOORBELL;
     const size_t mapping_byte_length = queue->plan.doorbell.mapping_byte_length;
     const uint64_t mapping_mask = mapping_byte_length - 1;
     doorbell_byte_offset = (size_t)(arguments.doorbell_offset & mapping_mask);
@@ -623,11 +639,13 @@ amdf_status_t amdf_gpu_umd_user_queue_create(
   if (amdf_status_is_ok(status) &&
       (create_info->required_capabilities &
        AMDF_USER_QUEUE_CAPABILITY_DEVICE_PRODUCER) != 0) {
+    out_result->failed_step = AMDF_GPU_USER_QUEUE_CREATE_STEP_DEVICE_DOORBELL;
     uint64_t device_address = 0;
     status = queue->native_api->device_doorbell_create(
         queue->native_api->user_data, device,
         queue->plan.doorbell.mapping_byte_length,
-        &queue->device_doorbell.native, &device_address);
+        &queue->device_doorbell.native, &device_address,
+        &out_result->memory_step, &out_result->rollback_status);
     if (amdf_status_is_ok(status)) {
       queue->device_doorbell.address = device_address + doorbell_byte_offset;
     }
@@ -636,7 +654,7 @@ amdf_status_t amdf_gpu_umd_user_queue_create(
   if (amdf_status_is_ok(status)) {
     queue->doorbell = (volatile uint64_t*)((uint8_t*)queue->doorbell_mapping +
                                            doorbell_byte_offset);
-    const amdf_gpu_umd_user_queue_result_t result = {
+    *out_info = (amdf_gpu_umd_user_queue_result_t){
         .queue_id =
             {
                 .words = {device->topology.gpu_id, (uintptr_t)queue},
@@ -655,12 +673,14 @@ amdf_status_t amdf_gpu_umd_user_queue_create(
         .ring_byte_length = queue->plan.ring.primary_byte_length,
         .metadata_ring_byte_length = queue->plan.ring.metadata_byte_length,
     };
+    out_result->failed_step = AMDF_GPU_USER_QUEUE_CREATE_STEP_NONE;
     *out_queue = queue;
-    *out_result = result;
   } else {
+    // A partially constructed buffer or device doorbell may have already
+    // failed cleanup. Always unwind the queue and preserve the first error.
     const amdf_status_t release_status = amdf_gpu_umd_user_queue_destroy(queue);
-    if (!amdf_status_is_ok(release_status)) {
-      status = release_status;
+    if (amdf_status_is_ok(out_result->rollback_status)) {
+      out_result->rollback_status = release_status;
     }
   }
   return status;

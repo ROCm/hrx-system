@@ -16,7 +16,8 @@ extern "C" {
 // Acquires one directly published native queue from a materialized GPU device.
 amdf_status_t AMDF_CALL amdf_gpu_user_queue_create(
     amdf_device_t* device, const amdf_gpu_user_queue_create_info_t* create_info,
-    amdf_user_queue_t** out_queue);
+    amdf_user_queue_t** out_queue,
+    amdf_gpu_user_queue_create_result_t* out_result);
 
 // Samples a firmware scratch request without native calls or allocation.
 amdf_status_t AMDF_CALL amdf_gpu_user_queue_query_scratch(
