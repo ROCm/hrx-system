@@ -687,6 +687,42 @@ TEST_F(ControllerTest, SplitsTheLastWordOfAStridedBinding) {
   }
 }
 
+TEST_F(ControllerTest, SpillsPartiallyFilledLookupVectors) {
+  // Keep the lookup addresses and sixteen low halves live at once. At least
+  // one incomplete X must survive a spill before its high half is filled.
+  std::string source = std::string(kTarget) + R"(@run() asm {
+  program.run @tile, 0, 2
+  return
+}
+aie4.target<core> @core
+low.func.def schedule(locked) target<amd.xdna.aie4.core>(@core) abi(object_function) @tile() asm {
+  %base = mov.p 917504
+  %addresses = load.x %base, 0
+  %middle = mov.p 918144
+)";
+  for (int i = 0; i < 16; ++i) {
+    source += "  %low" + std::to_string(i) + " = vldb.4x64.lo %addresses\n";
+  }
+  for (int i = 0; i < 16; ++i) {
+    const std::string ordinal = std::to_string(i);
+    source += "  %full" + ordinal + " = vldb.4x64.hi %addresses, %low" +
+              ordinal + "\n  store.x %full" + ordinal + ", %middle, " +
+              std::to_string(64 * (i - 8)) + "\n";
+  }
+  source += "  return\n}\n";
+  ModulePtr module;
+  IREE_ASSERT_OK(ParseModule(iree_make_cstring_view(source.c_str()), &module));
+  const auto allocator = iree_allocator_system();
+  loom_target_compile_report_initialize(allocator, &compile_report_);
+  compile_report_.requested_detail_flags =
+      LOOM_TARGET_COMPILE_REPORT_DETAIL_SPILL_ROWS;
+  bool emitted = false;
+  IREE_ASSERT_OK(
+      Compile(module.get(), {}, &compile_report_, allocator, &emitted));
+  ASSERT_TRUE(emitted);
+  EXPECT_GT(compile_report_.spill_rows.count, 0u);
+}
+
 // Two controller entries install the same program. In each worker execution
 // the leaf runs once directly and twice through a helper.
 TEST_F(ControllerTest, ReportsOneResidentWorkerAndThreeLeafInvocations) {
