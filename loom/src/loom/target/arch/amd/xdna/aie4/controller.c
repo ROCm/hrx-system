@@ -1191,9 +1191,74 @@ static void loom_aie4_apply_lengths(loom_aie4_controller_t* job,
   }
 }
 
-static iree_status_t loom_aie4_start_fifos(loom_aie4_controller_t* job,
-                                           const loom_aie4_fifos_t* fifos,
-                                           uint32_t workers) {
+// One image with independent destinations to install while configuring
+// segmented DMA. The controller keeps every destination core disabled.
+typedef struct loom_aie4_pending_program_t {
+  // Complete instruction image, borrowed from the worker cache.
+  iree_const_byte_span_t contents;
+  // Instruction apertures still missing this image.
+  uint32_t bases[LOOM_AIE4_CORE_LIMIT];
+  // Number of apertures. Zero when all installations are synchronous.
+  uint32_t count;
+} loom_aie4_pending_program_t;
+
+// A whole shim descriptor list and all its runtime patches share a page.
+// A batch can combine disjoint lists up to the size of one hardware pool.
+typedef struct loom_aie4_fifo_batch_t {
+  // Exclusive end of the consecutive range of stream indices.
+  uint32_t end;
+  // Shim and memory descriptors, including the tails of segmented lists.
+  uint32_t column_slots;
+} loom_aie4_fifo_batch_t;
+
+static uint32_t loom_aie4_batch_fifos(const loom_aie4_fifos_t* fifos,
+                                      loom_aie4_fifo_batch_t* batches) {
+  if (!fifos->segmented) {
+    batches[0] = (loom_aie4_fifo_batch_t){
+        .end = fifos->count, .column_slots = fifos->senders - fifos->links};
+    return 1;
+  }
+  const uint32_t limit = fifos->count - fifos->links;
+  uint32_t count = 0;
+  uint32_t slots = 0;
+  for (uint32_t i = 0; i < limit; ++i) {
+    const loom_aie4_fifo_t* fifo = &fifos->members[i];
+    const uint32_t extent =
+        fifo->source == i ? iree_max(1u, fifo->index.segments) : 0;
+    if (slots + extent > LOOM_AIE4_SHIM_POOL_SLOTS) {
+      batches[count++] =
+          (loom_aie4_fifo_batch_t){.end = i, .column_slots = slots};
+      slots = 0;
+    }
+    slots += extent;
+  }
+  batches[count++] =
+      (loom_aie4_fifo_batch_t){.end = limit, .column_slots = slots};
+  if (fifos->links) {
+    batches[count++] = (loom_aie4_fifo_batch_t){.end = fifos->count};
+  }
+  return count;
+}
+
+// Spread program DMA over the remaining descriptor batches. Each copy,
+// its join and the independent descriptor setup share one controller page.
+static uint32_t loom_aie4_program_slice(uint32_t remaining, uint32_t batches,
+                                        uint32_t text, uint32_t data) {
+  const uint32_t prefix = (uint32_t)iree_host_align(
+      AIE4_PREFIX_BYTES + text + AIE4_TRAILER_BYTES, 16);
+  // One shim pool, all local rings, and one install descriptor per
+  // destination still leave room for at least one instruction fetch.
+  IREE_ASSERT_LE(prefix + data + LOOM_AIE4_FETCH_BYTES, AIE4_PAGE_BYTES);
+  const uint32_t capacity =
+      (AIE4_PAGE_BYTES - prefix - data) & ~(LOOM_AIE4_FETCH_BYTES - 1u);
+  const uint32_t length = (uint32_t)iree_host_align(
+      (remaining + batches - 1) / batches, LOOM_AIE4_FETCH_BYTES);
+  return iree_min(remaining, iree_min(length, capacity));
+}
+
+static iree_status_t loom_aie4_start_fifos(
+    loom_aie4_controller_t* job, const loom_aie4_fifos_t* fifos,
+    uint32_t workers, const loom_aie4_pending_program_t* pending) {
   IREE_RETURN_IF_ERROR(loom_aie4_open_circuits(job, fifos->shims));
   uint32_t finish_bytes = 0;
   for (uint64_t mask = fifos->relays; mask; mask &= mask - 1) {
@@ -1203,34 +1268,55 @@ static iree_status_t loom_aie4_start_fifos(loom_aie4_controller_t* job,
     // Join both extra endpoints and stop any cyclic memory engines.
     finish_bytes += 32 + (fifo->cyclic ? (fifo->ingress ? 2 : 3) * 24 : 0);
   }
-  // Every core ring has two locks and a descriptor. A multicast receiver
-  // shares its sender. All single-descriptor streams fit on one page. For
-  // segmented streams, batch one complete list and its patches at a time.
   const uint32_t endpoints = fifos->count + fifos->senders;
   uint32_t task_bytes[2] = {0};
-  for (uint32_t first = 0; first < fifos->count;) {
-    const loom_aie4_fifo_t* member = &fifos->members[first];
-    // Segmented binding lists cannot cross pages. Links use only local
-    // descriptors and can always share the final installation.
-    const bool separate =
-        fifos->segmented && first < fifos->count - fifos->links;
-    const uint32_t streams = separate ? 1 : fifos->count - first;
-    const uint32_t core_slots = streams + (separate ? 0 : fifos->links);
-    uint32_t column_slots = first ? 0 : fifos->senders - fifos->links;
-    if (separate) {
-      column_slots =
-          member->source != first ? 0 : iree_max(1u, member->index.segments);
-    }
-    const uint32_t patches =
-        fifos->segmented ? 32 * column_slots : 12 * fifos->indexed;
+  loom_aie4_fifo_batch_t batches[LOOM_AIE4_FIFO_LIMIT];
+  const uint32_t batch_count = loom_aie4_batch_fifos(fifos, batches);
+  const uint32_t program_bytes = (uint32_t)pending->contents.data_length;
+  uint32_t offset = 0, first = 0, previous = 0;
+  for (uint32_t b = 0; b < batch_count; ++b) {
+    // Every stream has a core endpoint. Local links have two and belong
+    // to the final batch. A multicast receiver shares its sender.
+    const bool last = b + 1 == batch_count;
+    const uint32_t end = batches[b].end;
+    const uint32_t core_slots = end - first + (last ? fifos->links : 0);
+    const uint32_t column_slots = batches[b].column_slots;
+    const uint32_t patches = fifos->segmented ? column_slots : fifos->indexed;
     const uint32_t count = core_slots + column_slots;
     const uint32_t images = core_slots * AIE4_COMPUTE_BD_BYTES +
                             column_slots * AIE4_COLUMN_BD_BYTES;
-    IREE_RETURN_IF_ERROR(loom_aie4_reserve(
-        &job->page, 4 + 24 * core_slots + 12 * count + patches,
-        count * AIE4_UC_DMA_BD_BYTES + images));
+    // One synchronous chain, two locks per ring, up to one channel
+    // enable per descriptor and one APPLY_OFFSET_SRAM per patch.
+    uint32_t text = 4 + 24 * core_slots + 12 * (count + patches);
+    uint32_t data = count * AIE4_UC_DMA_BD_BYTES + images;
+    // Each length is a READ32/WRITE32_D pair (20 bytes). Interleave them
+    // with the next copy, while all receiving DMA queues are still idle.
+    if (b) {
+      text += 20 * batches[b - 1].column_slots;
+    }
+    if (last && fifos->segmented) {
+      text += 20 * column_slots;
+    }
+    const bool install = offset < program_bytes;
+    uint32_t length = 0;
+    if (install) {
+      text += 8 + 4;  // UC_DMA_WRITE_DES and WAIT_UC_DMA.
+      data += pending->count * AIE4_UC_DMA_BD_BYTES;
+      length = loom_aie4_program_slice(program_bytes - offset, batch_count - b,
+                                       text, data);
+      data += (uint32_t)iree_host_align(length, 16);
+    }
+    IREE_RETURN_IF_ERROR(loom_aie4_reserve(&job->page, text, data));
+    if (install) {
+      loom_aie4_start_install(&job->page, pending->count, pending->bases,
+                              offset, pending->contents.data + offset, length);
+      offset += length;
+    }
+    for (uint32_t f = previous; f < first; ++f) {
+      loom_aie4_apply_lengths(job, &fifos->members[f]);
+    }
     loom_aie4_chain_t chain = loom_aie4_begin_chain(&job->page, count, images);
-    for (uint32_t f = first; f < first + streams; ++f) {
+    for (uint32_t f = first; f < end; ++f) {
       const loom_aie4_fifo_t* fifo = &fifos->members[f];
       const loom_aie4_transfer_t* transfer = &fifo->transfer;
       for (int i = fifo->source != f; i < 2; ++i) {
@@ -1248,11 +1334,24 @@ static iree_status_t loom_aie4_start_fifos(loom_aie4_controller_t* job,
         task_bytes[i] += loom_aie4_task_bytes(&transfer->endpoints[i]);
       }
     }
-    loom_aie4_issue_chain(&job->page, &chain);
-    if (separate) {
-      loom_aie4_apply_lengths(job, member);
+    if (install) {
+      loom_aie4_join_install(&job->page);
     }
-    first += streams;
+    loom_aie4_issue_chain(&job->page, &chain);
+    if (last && fifos->segmented) {
+      for (uint32_t f = first; f < end; ++f) {
+        loom_aie4_apply_lengths(job, &fifos->members[f]);
+      }
+    }
+    previous = first;
+    first = end;
+  }
+  // A large image may need more pages than the descriptor batches supply.
+  if (offset < program_bytes) {
+    IREE_RETURN_IF_ERROR(loom_aie4_install_bytes(
+        &job->page, pending->count, pending->bases, offset,
+        iree_make_const_byte_span(pending->contents.data + offset,
+                                  program_bytes - offset)));
   }
   // Keep startup, DONE polls, drains and teardown together. Large groups
   // can prepost each direction on its own page while cores are disabled.
@@ -1332,7 +1431,7 @@ typedef struct loom_aie4_placement_t {
 // data SRAM between runs of the very same worker.
 static iree_status_t loom_aie4_install_workers(
     loom_aie4_controller_t* job, uint32_t count,
-    loom_aie4_placement_t* placements) {
+    loom_aie4_placement_t* placements, loom_aie4_pending_program_t* pending) {
   for (uint32_t i = 0; i < count; ++i) {
     const loom_aie4_worker_image_t* image = placements[i].install;
     if (!image) {
@@ -1351,7 +1450,13 @@ static iree_status_t loom_aie4_install_workers(
         placements[j].install = NULL;
       }
     }
-    if (program_count) {
+    // Defer only the first missing instruction image. Data initializers
+    // and other workers can be installed before any FIFO is configured.
+    if (program_count && pending && !pending->count) {
+      pending->contents = image->contents;
+      pending->count = program_count;
+      memcpy(pending->bases, programs, program_count * sizeof(*programs));
+    } else if (program_count) {
       IREE_RETURN_IF_ERROR(loom_aie4_install_bytes(
           &job->page, program_count, programs, 0, image->contents));
     }
@@ -1560,7 +1665,9 @@ static iree_status_t loom_aie4_run_workers(
     *command = op;
     op = op->next_op;
   }
-  IREE_RETURN_IF_ERROR(loom_aie4_install_workers(job, count, placements));
+  loom_aie4_pending_program_t pending = {0};
+  IREE_RETURN_IF_ERROR(loom_aie4_install_workers(
+      job, count, placements, fifos.segmented ? &pending : NULL));
   if (fifos.count) {
     if (fifos.column_masks[0]) {
       bool valid = false;
@@ -1600,7 +1707,7 @@ static iree_status_t loom_aie4_run_workers(
                                 IREE_SV("a column circuit per relayed stream"));
       }
     }
-    IREE_RETURN_IF_ERROR(loom_aie4_start_fifos(job, &fifos, count));
+    IREE_RETURN_IF_ERROR(loom_aie4_start_fifos(job, &fifos, count, &pending));
   } else {
     IREE_RETURN_IF_ERROR(loom_aie4_close_circuits(job));
     IREE_RETURN_IF_ERROR(loom_aie4_reserve(&job->page, 64 * count, 0));

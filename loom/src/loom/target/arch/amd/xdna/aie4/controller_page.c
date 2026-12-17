@@ -43,9 +43,8 @@ iree_status_t loom_aie4_seal(loom_aie4_page_builder_t* builder) {
     destination -= size;
     memcpy(bytes + destination, block, size);
     iree_unaligned_store_le_u32(bytes + destination + 12, 0);
-    iree_unaligned_store_le_u32(
-        bytes + site,
-        AIE4_UC_DMA_WRITE_DES_SYNC | ((destination - AIE4_HEADER_BYTES) << 16));
+    iree_unaligned_store_le_u16(bytes + site,
+                                (uint16_t)(destination - AIE4_HEADER_BYTES));
     source += size;
   }
   // Each pending offset instruction holds its predecessor and the location
@@ -79,6 +78,35 @@ iree_status_t loom_aie4_seal(loom_aie4_page_builder_t* builder) {
   return iree_ok_status();
 }
 
+// Every destination in the chain points at the same inline payload.
+static loom_aie4_chain_t loom_aie4_broadcast(loom_aie4_page_builder_t* builder,
+                                             uint32_t count,
+                                             const uint32_t* addresses,
+                                             uint32_t offset,
+                                             const uint8_t* contents,
+                                             uint32_t length) {
+  const uint32_t padded = (uint32_t)iree_host_align(length, 16);
+  loom_aie4_chain_t chain = loom_aie4_begin_chain(builder, count, padded);
+  for (uint32_t i = 0; i < count; ++i) {
+    loom_aie4_destination(&chain, addresses[i] + offset,
+                          (uint32_t)iree_host_align(length, 4));
+  }
+  memcpy(chain.image, contents, length);
+  memset(chain.image + length, 0, padded - length);
+  return chain;
+}
+
+void loom_aie4_start_install(loom_aie4_page_builder_t* builder, uint32_t count,
+                             const uint32_t* addresses, uint32_t offset,
+                             const uint8_t* contents, uint32_t length) {
+  const loom_aie4_chain_t chain =
+      loom_aie4_broadcast(builder, count, addresses, offset, contents, length);
+  loom_aie4_word(builder,
+                 AIE4_UC_DMA_WRITE_DES | (AIE4_INSTALL_REGISTER << 16));
+  loom_aie4_chain_reference(builder, &chain, builder->text_size);
+  loom_aie4_word(builder, 0);
+}
+
 iree_status_t loom_aie4_install_bytes(loom_aie4_page_builder_t* builder,
                                       uint32_t count, const uint32_t* addresses,
                                       uint32_t base,
@@ -94,14 +122,9 @@ iree_status_t loom_aie4_install_bytes(loom_aie4_page_builder_t* builder,
         (AIE4_PAGE_BYTES - start - builder->data_size - prefix) &
         ~(LOOM_AIE4_FETCH_BYTES - 1u);
     const uint32_t length = iree_min(available, total - offset);
-    const uint32_t padded = (uint32_t)iree_host_align(length, 16);
-    loom_aie4_chain_t chain = loom_aie4_begin_chain(builder, count, padded);
-    for (uint32_t i = 0; i < count; ++i) {
-      loom_aie4_destination(&chain, addresses[i] + base + offset,
-                            (uint32_t)iree_host_align(length, 4));
-    }
-    memcpy(chain.image, contents.data + offset, length);
-    memset(chain.image + length, 0, padded - length);
+    const loom_aie4_chain_t chain =
+        loom_aie4_broadcast(builder, count, addresses, base + offset,
+                            contents.data + offset, length);
     loom_aie4_issue_chain(builder, &chain);
     offset += length;
   }

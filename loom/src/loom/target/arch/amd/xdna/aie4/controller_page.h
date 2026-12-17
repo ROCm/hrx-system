@@ -20,6 +20,10 @@ enum {
   AIE4_HEADER_BYTES = 16,
   AIE4_PREFIX_BYTES = AIE4_HEADER_BYTES + 8,
   AIE4_TRAILER_BYTES = 8,
+  AIE4_UC_DMA_WRITE_DES = 0x01,
+  AIE4_WAIT_UC_DMA = 0x02,
+  // Keep the wait handle live across SRAM reads through register 0.
+  AIE4_INSTALL_REGISTER = 1,
   AIE4_MASK_WRITE32 = 0x03,
   AIE4_WRITE32 = 0x05,
   AIE4_END_JOB = 0x07,
@@ -144,15 +148,21 @@ static inline uint8_t* loom_aie4_next_image(loom_aie4_chain_t* chain,
   return image;
 }
 
-// Submit after all runtime offsets have been applied. Borrow the high
-// address word of the first destination for the command site and block size.
+// Until seal, the high address word of the first destination holds the
+// instruction's 16-bit pointer site and the size of the complete block.
+static inline void loom_aie4_chain_reference(loom_aie4_page_builder_t* builder,
+                                             const loom_aie4_chain_t* chain,
+                                             uint32_t site) {
+  uint8_t* block = builder->bytes + AIE4_PAGE_BYTES - builder->data_size;
+  iree_unaligned_store_le_u32(block + 12, site | (chain->size << 16));
+}
+
 static inline void loom_aie4_issue_chain(loom_aie4_page_builder_t* builder,
                                          const loom_aie4_chain_t* chain) {
-  uint8_t* block = builder->bytes + AIE4_PAGE_BYTES - builder->data_size;
-  iree_unaligned_store_le_u32(block + 12,
-                              builder->text_size | (chain->size << 16));
+  loom_aie4_chain_reference(builder, chain, builder->text_size + 2);
   loom_aie4_word(builder, AIE4_UC_DMA_WRITE_DES_SYNC);
 }
+
 // Adds a resident SRAM word to one relocated shim image before installation.
 static inline void loom_aie4_apply_offset(loom_aie4_page_builder_t* builder,
                                           uint32_t offset, uint32_t address) {
@@ -161,6 +171,16 @@ static inline void loom_aie4_apply_offset(loom_aie4_page_builder_t* builder,
   builder->last_apply = site;
   loom_aie4_word(builder, 1);
   loom_aie4_word(builder, address);
+}
+
+// Starts one reserved, fetch-aligned program copy to stopped cores. Join it
+// on the same page, before issuing another DMA or enabling a destination.
+void loom_aie4_start_install(loom_aie4_page_builder_t* builder, uint32_t count,
+                             const uint32_t* addresses, uint32_t offset,
+                             const uint8_t* contents, uint32_t length);
+
+static inline void loom_aie4_join_install(loom_aie4_page_builder_t* builder) {
+  loom_aie4_word(builder, AIE4_WAIT_UC_DMA | (AIE4_INSTALL_REGISTER << 16));
 }
 
 // Install one copy of each chunk on every destination. Full pages split on
