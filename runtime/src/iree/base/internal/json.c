@@ -456,6 +456,26 @@ static iree_status_t iree_json_consume_element(iree_string_view_t* str,
   return iree_ok_status();
 }
 
+// A complete walk stops on the closing delimiter. The common case is a
+// borrowed value span ending exactly there. A document may have a JSONC tail.
+static iree_status_t iree_json_finish_container(iree_string_view_t tail,
+                                                iree_status_t status) {
+  if (iree_status_is_cancelled(status)) {
+    iree_status_ignore(status);
+    return iree_ok_status();
+  }
+  if (!iree_status_is_ok(status) || tail.size == 1) {
+    return status;
+  }
+  tail = iree_string_view_remove_prefix(tail, 1);
+  IREE_RETURN_IF_ERROR(iree_json_skip_whitespace_and_comments(&tail));
+  if (tail.size) {
+    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                            "unexpected content after JSON container");
+  }
+  return iree_ok_status();
+}
+
 static iree_status_t iree_json_enumerate_object_impl(
     iree_string_view_t str, iree_json_object_visitor_fn_t visitor,
     iree_json_object_visitor_typed_fn_t typed_visitor, void* user_data) {
@@ -463,6 +483,7 @@ static iree_status_t iree_json_enumerate_object_impl(
     return iree_make_status(IREE_STATUS_INVALID_ARGUMENT, "missing object {");
   }
   IREE_RETURN_IF_ERROR(iree_json_skip_whitespace_and_comments(&str));
+  iree_status_t status = iree_ok_status();
   while (!iree_string_view_starts_with_char(str, '}')) {
     iree_string_view_t key = iree_string_view_empty();
     IREE_RETURN_IF_ERROR(iree_json_consume_string(&str, &key));
@@ -475,18 +496,16 @@ static iree_status_t iree_json_enumerate_object_impl(
     const char* token = str.data;
     iree_string_view_t value = iree_string_view_empty();
     IREE_RETURN_IF_ERROR(iree_json_consume_element(&str, '}', &value));
-    iree_status_t status =
-        typed_visitor ? typed_visitor(user_data, key,
-                                      iree_json_infer_value_type(*token), value)
-                      : visitor(user_data, key, value);
-    if (iree_status_is_cancelled(status)) {
-      iree_status_ignore(status);
+    status = typed_visitor
+                 ? typed_visitor(user_data, key,
+                                 iree_json_infer_value_type(*token), value)
+                 : visitor(user_data, key, value);
+    if (!iree_status_is_ok(status)) {
       break;
     }
-    IREE_RETURN_IF_ERROR(status);
     IREE_RETURN_IF_ERROR(iree_json_skip_whitespace_and_comments(&str));
   }
-  return iree_ok_status();
+  return iree_json_finish_container(str, status);
 }
 
 iree_status_t iree_json_enumerate_object(iree_string_view_t object_value,
@@ -571,23 +590,22 @@ static iree_status_t iree_json_enumerate_array_impl(
   }
   IREE_RETURN_IF_ERROR(iree_json_skip_whitespace_and_comments(&str));
   iree_host_size_t index = 0;
+  iree_status_t status = iree_ok_status();
   while (!iree_string_view_starts_with_char(str, ']')) {
     const char* token = str.data;
     iree_string_view_t value = iree_string_view_empty();
     IREE_RETURN_IF_ERROR(iree_json_consume_element(&str, ']', &value));
-    iree_status_t status =
-        typed_visitor ? typed_visitor(user_data, index,
-                                      iree_json_infer_value_type(*token), value)
-                      : visitor(user_data, index, value);
-    if (iree_status_is_cancelled(status)) {
-      iree_status_ignore(status);
+    status = typed_visitor
+                 ? typed_visitor(user_data, index,
+                                 iree_json_infer_value_type(*token), value)
+                 : visitor(user_data, index, value);
+    if (!iree_status_is_ok(status)) {
       break;
     }
-    IREE_RETURN_IF_ERROR(status);
     ++index;
     IREE_RETURN_IF_ERROR(iree_json_skip_whitespace_and_comments(&str));
   }
-  return iree_ok_status();
+  return iree_json_finish_container(str, status);
 }
 
 iree_status_t iree_json_enumerate_array(iree_string_view_t array_value,

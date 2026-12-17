@@ -28,8 +28,9 @@
 // - Number parsing is basic (use iree_json_parse_* helpers for conversion)
 //
 // Object and array visitors expect a single value span and may stop early.
-// To establish a complete document, consume the root value followed by
-// iree_json_consume_insignificant and require the cursor to be empty.
+// A complete walk permits only whitespace and comments after the container.
+// When using a cursor, consume the root value and trailing insignificant
+// input, then require the cursor to be empty.
 //
 // Usage:
 //   iree_string_view_t json = IREE_SV("{\"key\": 123}");

@@ -539,9 +539,9 @@ TEST_F(ModelJsonTest, ExhaustiveByteLevelModelNeedsNoUnknown) {
 TEST_F(ModelJsonTest, EveryByteLevelSymbolMustBelongToTheModel) {
   // An opaque byte fallback and an added-only spelling cannot stand in for
   // the symbol the model must find, even with byte fallback enabled.
-  IREE_ASSERT_OK(iree_tokenizer_huggingface_parse_added_tokens_json(
-      IREE_SV(R"({"added_tokens":[{"id":256,"content":"a","special":true,
-        "normalized":false,"single_word":false,"lstrip":false,"rstrip":false}]})"),
+  IREE_ASSERT_OK(iree_tokenizer_huggingface_parse_added_tokens(
+      IREE_SV(R"([{"id":256,"content":"a","special":true,
+        "normalized":false,"single_word":false,"lstrip":false,"rstrip":false}])"),
       allocator_, &added_tokens_));
   for (int byte = 0; byte < 256; ++byte) {
     SCOPED_TRACE(byte);
@@ -578,9 +578,9 @@ TEST_F(ModelJsonTest, ByteLevelProofRequiresUndecoratedByteInput) {
 }
 
 TEST_F(ModelJsonTest, UnknownStringMustIdentifyABaseEntry) {
-  IREE_ASSERT_OK(iree_tokenizer_huggingface_parse_added_tokens_json(
-      IREE_SV(R"({"added_tokens":[{"id":1,"content":"[UNK]","special":true,
-        "normalized":false,"single_word":false,"lstrip":false,"rstrip":false}]})"),
+  IREE_ASSERT_OK(iree_tokenizer_huggingface_parse_added_tokens(
+      IREE_SV(R"([{"id":1,"content":"[UNK]","special":true,
+        "normalized":false,"single_word":false,"lstrip":false,"rstrip":false}])"),
       allocator_, &added_tokens_));
   for (const char* token : {"[UNK]", "null", ""}) {
     SCOPED_TRACE(token);
@@ -1028,9 +1028,9 @@ TEST_F(ModelJsonTest, WordLevelRequiresAnUnknownSpellingInTheBaseModel) {
     EXPECT_EQ(model_, nullptr);
     EXPECT_EQ(vocab_, nullptr);
   }
-  IREE_ASSERT_OK(iree_tokenizer_huggingface_parse_added_tokens_json(
-      IREE_SV(R"({"added_tokens":[{"id":1,"content":"?","special":true,
-        "normalized":false,"single_word":false,"lstrip":false,"rstrip":false}]})"),
+  IREE_ASSERT_OK(iree_tokenizer_huggingface_parse_added_tokens(
+      IREE_SV(R"([{"id":1,"content":"?","special":true,
+        "normalized":false,"single_word":false,"lstrip":false,"rstrip":false}])"),
       allocator_, &added_tokens_));
   IREE_EXPECT_STATUS_IS(
       IREE_STATUS_NOT_FOUND,
@@ -1153,9 +1153,9 @@ TEST_F(ModelJsonTest, UnigramRequiresTypedUniqueFields) {
 }
 
 TEST_F(ModelJsonTest, UnigramUnknownIdMustNameAnOriginalToken) {
-  IREE_ASSERT_OK(iree_tokenizer_huggingface_parse_added_tokens_json(
-      IREE_SV(R"({"added_tokens":[{"id":2,"content":"?","special":true,
-        "normalized":false,"single_word":false,"lstrip":false,"rstrip":false}]})"),
+  IREE_ASSERT_OK(iree_tokenizer_huggingface_parse_added_tokens(
+      IREE_SV(R"([{"id":2,"content":"?","special":true,
+        "normalized":false,"single_word":false,"lstrip":false,"rstrip":false}])"),
       allocator_, &added_tokens_));
   // Only ID 0 belongs to the model. ID 1 is a hole and ID 2 is added-only.
   for (const char* id : {"1", "2", "-2", "2147483648"}) {

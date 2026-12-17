@@ -572,6 +572,19 @@ TEST(JsonEnumerateObjectTest, TrailingComma) {
   EXPECT_EQ(entries[0].value, "123");
 }
 
+TEST(JsonEnumerateObjectTest, FullWalkRejectsTrailingValues) {
+  std::vector<ObjectEntry> entries;
+  IREE_ASSERT_OK(iree_json_enumerate_object(IREE_SV("{} /* end */"),
+                                            CollectObjectEntries, &entries));
+  for (const char* input : {"{} {}", "{}null", "{} /*"}) {
+    SCOPED_TRACE(input);
+    IREE_EXPECT_STATUS_IS(
+        IREE_STATUS_INVALID_ARGUMENT,
+        iree_json_enumerate_object(iree_make_cstring_view(input),
+                                   CollectObjectEntries, &entries));
+  }
+}
+
 TEST(JsonEnumerateObjectTest, WhitespaceBeforeClose) {
   std::vector<ObjectEntry> entries;
   IREE_ASSERT_OK(iree_json_enumerate_object(IREE_SV("{\"key\": 123  }"),
@@ -785,6 +798,19 @@ TEST(JsonEnumerateArrayTest, TrailingComma) {
   ASSERT_EQ(entries.size(), 2);
   EXPECT_EQ(entries[0].value, "1");
   EXPECT_EQ(entries[1].value, "2");
+}
+
+TEST(JsonEnumerateArrayTest, FullWalkRejectsTrailingValues) {
+  std::vector<ArrayEntry> entries;
+  IREE_ASSERT_OK(iree_json_enumerate_array(IREE_SV("[] /* end */"),
+                                           CollectArrayEntries, &entries));
+  for (const char* input : {"[] []", "[]null", "[] /*"}) {
+    SCOPED_TRACE(input);
+    IREE_EXPECT_STATUS_IS(
+        IREE_STATUS_INVALID_ARGUMENT,
+        iree_json_enumerate_array(iree_make_cstring_view(input),
+                                  CollectArrayEntries, &entries));
+  }
 }
 
 TEST(JsonEnumerateArrayTest, WhitespaceBeforeClose) {

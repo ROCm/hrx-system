@@ -194,6 +194,56 @@ TEST_F(TokenizerJsonTest, PatternRequiresOneStringAlternative) {
   }
 }
 
+TEST_F(TokenizerJsonTest, SectionTypesAndDuplicates) {
+  const std::string model =
+      R"("model":{"type":"BPE","vocab":{"a":0},"merges":[]})";
+  for (const char* field :
+       {R"("version":1.0)", R"("version":"")",
+        R"("model":{"type":"WordPiece"})", R"("added_tokens":"[]")",
+        R"("normalizer":"null")", R"("pre_tokenizer":"")",
+        R"("decoder":"null")", R"("post_processor":"null")",
+        R"("truncation":false)", R"("padding":[])",
+        R"("added_tokens":null,"added_tokens":[])",
+        R"("decoder":null,"decoder":null)"}) {
+    SCOPED_TRACE(field);
+    const std::string json = "{" + model + "," + field + "}";
+    iree_tokenizer_t* tokenizer = nullptr;
+    IREE_EXPECT_STATUS_IS(
+        IREE_STATUS_INVALID_ARGUMENT,
+        iree_tokenizer_from_huggingface_json(
+            iree_make_cstring_view(json.c_str()), allocator_, &tokenizer));
+    EXPECT_EQ(tokenizer, nullptr);
+    iree_tokenizer_free(tokenizer);
+  }
+
+  // Null and omitted components use the same defaults in any field order.
+  const std::string options =
+      R"("added_tokens":null,"decoder":null,"normalizer":null,)"
+      R"("post_processor":null,"pre_tokenizer":null,"version":"1.0")";
+  for (const auto& members :
+       {model, model + "," + options, options + "," + model}) {
+    ExpectDecodedAcrossCredit("{" + members + "}", {0, 0}, "a a");
+  }
+}
+
+TEST_F(TokenizerJsonTest, RequiresOneCompleteObject) {
+  const std::string model =
+      R"({"model":{"type":"BPE","vocab":{"a":0},"merges":[]}})";
+  ExpectDecodedAcrossCredit("\xef\xbb\xbf /*model*/ " + model + "\n// end", {0},
+                            "a");
+  for (const auto& json : {model + "{}", model + " /*", model + "true",
+                           std::string(R"({"model":null})")}) {
+    SCOPED_TRACE(json);
+    iree_tokenizer_t* tokenizer = nullptr;
+    IREE_EXPECT_STATUS_IS(
+        IREE_STATUS_INVALID_ARGUMENT,
+        iree_tokenizer_from_huggingface_json(
+            iree_make_cstring_view(json.c_str()), allocator_, &tokenizer));
+    EXPECT_EQ(tokenizer, nullptr);
+    iree_tokenizer_free(tokenizer);
+  }
+}
+
 TEST_F(TokenizerJsonTest, InvalidVersionError) {
   // Unsupported version should fail.
   iree_string_view_t json = IREE_SV(R"({
