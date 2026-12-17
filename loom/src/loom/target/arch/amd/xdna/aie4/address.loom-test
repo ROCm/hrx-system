@@ -708,10 +708,9 @@ low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @pairs_from_
   %27 = vshuffle.x %22, %25, %26
   %28 = slice %19[1] : reg<aie4.x x2> -> reg<aie4.x>
   %29 = vadd.32.x %27, %28
-  %30 = vldb.4x64.lo %29
-  %31 = vldb.4x64.hi %29, %30
-  %32 = vldb.4x64.lo.wh %29
-  %33 = vldb.4x64.hi.wh %29, %32
-  %result = concat(%31, %33) : (reg<aie4.x>, reg<aie4.x>) -> reg<aie4.x x2>
+  %30 = vldb.4x64.y0 %29
+  %31 = vldb.4x64.y1 %29, %30
+  %32 = vldb.4x64.y2 %29, %31
+  %result = vldb.4x64.y3 %29, %32
   return %result
 }

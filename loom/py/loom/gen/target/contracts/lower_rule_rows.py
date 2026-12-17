@@ -87,6 +87,7 @@ _GUARD_VALUE_REF_KINDS = frozenset(
         GuardKind.VALUE_PACKED_INTEGER_LANES_FROM_PAYLOAD,
         GuardKind.VALUE_NO_USES,
         GuardKind.VALUE_LOOP_CARRIED,
+        GuardKind.VALUE_NO_STORAGE_SCHEMA,
         GuardKind.VALUE_NO_USES_AFTER,
         GuardKind.VECTOR_EXTRACT_SHAPE,
     )
@@ -134,6 +135,7 @@ _GUARD_NO_PAYLOAD_KINDS = frozenset(
         GuardKind.VALUE_STORAGE_OPERAND_SCHEMA,
         GuardKind.VALUE_NO_USES,
         GuardKind.VALUE_LOOP_CARRIED,
+        GuardKind.VALUE_NO_STORAGE_SCHEMA,
         GuardKind.VALUE_NO_USES_AFTER,
         GuardKind.VECTOR_EXTRACT_SHAPE,
     )

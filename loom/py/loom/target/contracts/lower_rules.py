@@ -1245,6 +1245,7 @@ class _LowerRuleSetCompiler:
             GuardKind.VALUE_FLOAT_EQUALS,
             GuardKind.VALUE_STORAGE_ELEMENT_FORMAT,
             GuardKind.VALUE_STORAGE_OPERAND_SCHEMA,
+            GuardKind.VALUE_NO_STORAGE_SCHEMA,
             GuardKind.VALUE_MEMORY_SPACE,
             GuardKind.VALUE_PACKED_INTEGER_PAYLOAD_FROM_LANES,
             GuardKind.VALUE_PACKED_INTEGER_LANES_FROM_PAYLOAD,
@@ -1882,8 +1883,14 @@ class _LowerRuleSetCompiler:
                 )
             )
             return
-        if guard.kind == GuardKind.VALUE_STORAGE_OPERAND_SCHEMA:
-            if guard.storage_operand_schema is None:
+        if guard.kind in (
+            GuardKind.VALUE_STORAGE_OPERAND_SCHEMA,
+            GuardKind.VALUE_NO_STORAGE_SCHEMA,
+        ):
+            if (
+                guard.kind == GuardKind.VALUE_STORAGE_OPERAND_SCHEMA
+                and guard.storage_operand_schema is None
+            ):
                 raise ValueError(
                     f"{source_op.name}: storage operand-schema guard needs a schema"
                 )

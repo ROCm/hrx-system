@@ -1388,6 +1388,13 @@ static iree_status_t loom_low_lower_rule_guard_matches(
           guard->selector.value.value_ref_index,
           loom_low_lower_rule_set_guard_payload(rule_set, guard)->u64);
       return iree_ok_status();
+    case LOOM_LOW_LOWER_GUARD_VALUE_NO_STORAGE_SCHEMA: {
+      loom_value_fact_storage_schema_t schema;
+      *out_matches = !loom_low_lower_rule_value_storage_schema(
+          match_context, rule_set, source_op,
+          guard->selector.value.value_ref_index, &schema);
+      return iree_ok_status();
+    }
     case LOOM_LOW_LOWER_GUARD_VALUE_STORAGE_OPERAND_SCHEMA:
       *out_matches = loom_low_lower_rule_value_storage_operand_schema(
           match_context, rule_set, source_op,

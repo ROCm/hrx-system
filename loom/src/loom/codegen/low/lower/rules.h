@@ -942,6 +942,8 @@ typedef enum loom_low_lower_guard_kind_e {
   LOOM_LOW_LOWER_GUARD_VALUE_POSITIVE_NORMAL_FINITE = 54,
   // Retained facts exclude infinities or source flags grant the permission.
   LOOM_LOW_LOWER_GUARD_VALUE_NOT_INF = 55,
+  // The payload has neither a fragment fact nor a type storage schema.
+  LOOM_LOW_LOWER_GUARD_VALUE_NO_STORAGE_SCHEMA = 56,
   // Maximum guard kind value plus one.
   LOOM_LOW_LOWER_GUARD_COUNT_,
 } loom_low_lower_guard_kind_t;

@@ -437,6 +437,30 @@ static iree_status_t loom_aie_gather_concat(loom_low_lower_context_t* context,
   return iree_ok_status();
 }
 
+// Build one X or an aligned pair of X registers in place. Each load
+// advances the live prefix of its destination until every W is defined.
+static iree_status_t loom_aie_gather_tied_windows(
+    loom_low_lower_context_t* context, loom_location_id_t location,
+    loom_value_id_t addresses, const uint32_t* loads, uint32_t count,
+    loom_type_t type, loom_value_id_t* out_value) {
+  loom_value_id_t operands[2] = {addresses};
+  IREE_RETURN_IF_ERROR(loom_aie_emit_register_op(
+      context, location, loads[0], operands, 1, type, &operands[1]));
+  const loom_tied_result_t tie = {.result_index = 0, .operand_index = 1};
+  for (uint32_t i = 1; i < count; ++i) {
+    const loom_low_lower_resolved_descriptor_t next = {
+        .descriptor = &loom_low_lower_context_descriptor_set(context)
+                           ->descriptors[loads[i]]};
+    loom_op_t* load;
+    IREE_RETURN_IF_ERROR(loom_low_lower_emit_resolved_descriptor_op(
+        context, &next, operands, 2, loom_named_attr_slice_empty(), &type, 1,
+        &tie, 1, location, &load));
+    operands[1] = loom_low_op_results(load).values[0];
+  }
+  *out_value = operands[1];
+  return iree_ok_status();
+}
+
 // Two VLDB instructions read eight addresses from one W and produce
 // eight 64-bit windows. A separately allocatable W can be concatenated
 // directly. On an X-only register file the second load defines its high
@@ -447,20 +471,9 @@ static iree_status_t loom_aie_gather_windows(
     loom_value_id_t addresses, uint32_t half, loom_type_t unit_type,
     loom_type_t vector_type, loom_value_id_t* out_windows) {
   if (rules->vector_units == 1) {
-    loom_value_id_t operands[2] = {addresses};
-    IREE_RETURN_IF_ERROR(
-        loom_aie_emit_register_op(context, location, width->loads[half][0],
-                                  operands, 1, vector_type, &operands[1]));
-    const loom_low_lower_resolved_descriptor_t high = {
-        .descriptor = &loom_low_lower_context_descriptor_set(context)
-                           ->descriptors[width->loads[half][1]]};
-    const loom_tied_result_t tie = {.result_index = 0, .operand_index = 1};
-    loom_op_t* load;
-    IREE_RETURN_IF_ERROR(loom_low_lower_emit_resolved_descriptor_op(
-        context, &high, operands, 2, loom_named_attr_slice_empty(),
-        &vector_type, 1, &tie, 1, location, &load));
-    *out_windows = loom_low_op_results(load).values[0];
-    return iree_ok_status();
+    return loom_aie_gather_tied_windows(context, location, addresses,
+                                        width->loads[half], 2, vector_type,
+                                        out_windows);
   }
   loom_value_id_t pointers;
   IREE_RETURN_IF_ERROR(loom_aie_gather_slice(context, location, addresses, half,
@@ -551,6 +564,14 @@ iree_status_t loom_aie_emit_gather_plan(
                                                    rules->add, address_operands,
                                                    2, vector_type, &addresses));
 
+    if (gather->width == 2 && halves == 2 && rules->paired_loads) {
+      // At 64 bits all four windows belong to the final result. Narrower
+      // accesses extract their payloads with a shuffle before joining.
+      IREE_RETURN_IF_ERROR(loom_aie_gather_tied_windows(
+          context, location, addresses, rules->paired_loads, 4, result_type,
+          &payloads[0]));
+      continue;
+    }
     loom_value_id_t windows[2];
     for (uint32_t half = 0; half < halves; ++half) {
       IREE_RETURN_IF_ERROR(loom_aie_gather_windows(

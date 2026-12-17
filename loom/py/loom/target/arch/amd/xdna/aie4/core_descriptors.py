@@ -359,6 +359,36 @@ def _transfers(*, register_offset: bool) -> tuple[Operation, ...]:
 def _cursor_transfers() -> Iterator[Operation]:
     pointer = Register("ptr", "p")
     advanced = Register("ptr_out", "p")
+    # The scalar and vector A-port forms advance the same pointer class.
+    for bits, form in (
+        (128, "VLDA_128_dmv_lda_w"),
+        (256, "VLDA_dmw_lda_w_ld"),
+        (512, "VLDA_dmx_lda_x_ld"),
+        (1024, "VLDA_dmy_lda_y_ld"),
+    ):
+        yield Operation(
+            f"load.a.{vector_transfer_view(bits, pair=bits > 512)}.post",
+            f"{form}_pstm_nrm_imm",
+            (Register("dst", "y" if bits > 512 else "x"), advanced),
+            (pointer,),
+            access_bits=bits,
+        )
+    # Unpack transfers read the packed width and define the expanded width.
+    for ratio, bits, bank, form in (
+        (2, 256, "x", "dmw_ldb_unpack"),
+        (2, 512, "y", "dmx_ldb_unpack"),
+        (4, 256, "y", "dmw_ldb_unpack_4x"),
+        (8, 128, "y", "dmv_ldb_unpack_8x"),
+    ):
+        controls = (Register("crUnpackSize", "unpack"),) if ratio < 8 else ()
+        for mode, sign in enumerate(("unsigned", "signed")):
+            yield Operation(
+                f"load.unpack.{ratio}x.{sign}.{bank}.post",
+                f"VLDB_UNPACK_{ratio}x_{form}_pstm_nrm_imm_unpackSign{mode}",
+                (Register("dst", bank), advanced),
+                (pointer, *controls),
+                access_bits=bits,
+            )
     for bits, bank, load, store in _SCALAR_TRANSFERS:
         yield Operation(
             f"load.r.{bits}.post",
@@ -810,15 +840,18 @@ _OPERATIONS = (
                 (Register("dst", "y"),),
                 (Register("src", "x"),),
             ),
-            Operation(
-                f"vfptrunc.{element}",
-                f"VCONV_{native}_fp32_mv_x_srs_{native}_y",
-                (Register("dst", "x"),),
-                (
-                    Register("src", "y"),
-                    Register("crRnd", "rnd"),
-                    Register("crFPConvSat", "fpconv"),
-                ),
+            *(
+                Operation(
+                    f"vfptrunc.{element}{suffix}",
+                    f"VCONV_{native}_fp32_mv_x_srs_{native}_y",
+                    (Register("dst", "x", part),),
+                    (
+                        Register("src", "y"),
+                        Register("crRnd", "rnd"),
+                        Register("crFPConvSat", "fpconv"),
+                    ),
+                )
+                for suffix, part in (("", None), (".y0", 0), (".y1", 1))
             ),
         )
     ),
@@ -889,6 +922,12 @@ _OPERATIONS = (
         (Register("za", "za"),),
     ),
     Operation("mov.i", "MOV_alu_mv_mv_mv_idx_cg", (Register("dst", "i"),)),
+    Operation(
+        "stage.za",
+        "VMOV_alu_mv_mv_mv_y_to_zz_idx_mI_idx_pm_E2",
+        (Register("dst_out", "i"), Register("za", "za")),
+        (Register("dst", "i"), Register("src", "y"), Register("crIntMMode", "intmode")),
+    ),
     Operation(
         "load.za",
         "VLDB_dmy_ldb_zz_idx_int_pstm_nrm_imm_mI_idx_pm_E5",
@@ -1038,6 +1077,20 @@ _OPERATIONS = (
         for width in (16, 32, 64)
         for source, suffix in enumerate(("", ".wh"))
         for result, half in enumerate(("lo", "hi"))
+    ),
+    # The four writes consume sixteen pointers from one X. Each
+    # consecutive pair of results fills one X of the same Y.
+    *(
+        Operation(
+            f"vldb.4x{width}.y{2 * part + half}",
+            f"VLDB_4x{width}_load_4x_pointer_{name}",
+            (Register("dst", "x", part, half),),
+            (Register("src", "x", subregister=part),),
+            access_bits=256,
+        )
+        for width in (16, 32, 64)
+        for part in range(2)
+        for half, name in enumerate(("lo", "hi"))
     ),
     Operation(
         "store.cm",
@@ -1362,17 +1415,29 @@ def _descriptors():
         # ownership through its explicit sequence of reads and writes.
         constraints = []
         asm_sources = tuple(r.field for r in op.sources)
-        if op.results and op.results[0].subregister == 1:
-            constraints.append(d.Constraint(d.ConstraintKind.TIED, 0, len(operands)))
-            operands.append(
-                d.Operand(
-                    "low",
-                    d.OperandRole.OPERAND,
-                    (d.RegClassAlt("aie4.x", register_part=_X_PARTS[0].name),),
-                    flags=(d.OperandFlag.IMPLICIT, d.OperandFlag.STORAGE_CONTINUATION),
+        if op.results:
+            written = op.results[0]
+            if written.subregister == 1 or written.part == 1:
+                # A W-high write retains W-low in its X. Advancing to
+                # the second X retains the complete first X in the pair.
+                flags = (d.OperandFlag.IMPLICIT,)
+                prior = None
+                if written.subregister == 1:
+                    prior = _X_PARTS[0].name
+                    flags += (d.OperandFlag.STORAGE_CONTINUATION,)
+                constraints.append(
+                    d.Constraint(d.ConstraintKind.TIED, 0, len(operands))
                 )
-            )
-            asm_sources += ("low",)
+                operands.append(
+                    d.Operand(
+                        "low",
+                        d.OperandRole.OPERAND,
+                        (d.RegClassAlt("aie4.x", register_part=prior),),
+                        unit_count=2 if written.part is not None else 1,
+                        flags=flags,
+                    )
+                )
+                asm_sources += ("low",)
         for tie in _FORMS[op.form].ties:
             dst = operand_names.index(tie.definition)
             src = operand_names.index(tie.use)
