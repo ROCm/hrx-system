@@ -20,7 +20,6 @@ namespace {
 //===----------------------------------------------------------------------===//
 
 // Helper class to build hand-crafted DFA binaries for testing.
-// This will be replaced by the actual compiler once implemented.
 class TestDfaBuilder {
  public:
   TestDfaBuilder() = default;
@@ -286,6 +285,13 @@ TEST(DfaLoad, ValidDfa) {
   EXPECT_FALSE(iree_tokenizer_regex_dfa_is_accepting(&dfa, 1));
   EXPECT_FALSE(iree_tokenizer_regex_dfa_is_accepting(&dfa, 2));
   EXPECT_TRUE(iree_tokenizer_regex_dfa_is_accepting(&dfa, 3));
+}
+
+TEST(DfaLoad, NullData) {
+  iree_tokenizer_regex_dfa_t dfa;
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT,
+                        iree_tokenizer_regex_dfa_load(
+                            iree_make_const_byte_span(nullptr, 16), &dfa));
 }
 
 TEST(DfaLoad, TooSmall) {

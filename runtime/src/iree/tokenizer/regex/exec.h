@@ -249,7 +249,9 @@ typedef enum iree_tokenizer_regex_dfa_flag_bits_e {
 } iree_tokenizer_regex_dfa_flag_bits_t;
 typedef uint16_t iree_tokenizer_regex_dfa_flags_t;
 
-// Binary DFA header. All fields are little-endian.
+// Binary DFA header. All fields are little-endian and sections are packed.
+// An odd number of four-byte lookahead entries leaves subsequent sections
+// only four-byte aligned, including the 64-bit anchor and branch data.
 // The header is followed by:
 //   1. Transition table: uint16_t[num_states][256]
 //   2. Accepting bitmap: uint64_t[ceil(num_states/64)]
@@ -372,19 +374,28 @@ typedef iree_status_t (*iree_tokenizer_regex_match_callback_fn_t)(
 // DFA Handle
 //===----------------------------------------------------------------------===//
 
+// One packed little-endian mask per DFA state, with a bit per branch.
+typedef uint8_t iree_tokenizer_regex_branch_mask_t[sizeof(uint64_t)];
+
 // Opaque handle to a loaded DFA.
 // This is a lightweight view into the binary DFA data (zero-copy when mmap'd).
 typedef struct iree_tokenizer_regex_dfa_t {
+  // Header at the start of the serialized data.
   const iree_tokenizer_regex_dfa_header_t* header;
   // [num_states][256] transition table.
   const uint16_t* transitions;
   // Bit i = state i is accepting.
   const uint64_t* accepting_bitmap;
-  const iree_tokenizer_regex_lookahead_t* lookahead;  // NULL if no lookahead.
-  const uint64_t* start_anchor_bitmap;                // NULL if no anchors.
-  const uint64_t* end_anchor_bitmap;                  // NULL if no anchors.
-  const uint64_t* alive_branches;                     // NULL if no branches.
-  const uint64_t* accepting_branches;                 // NULL if no branches.
+  // Optional lookahead predicate per state.
+  const iree_tokenizer_regex_lookahead_t* lookahead;
+  // Optional packed bitmap of states requiring a match at the start of input.
+  const uint8_t* start_anchor_bitmap;
+  // Optional packed bitmap of states requiring a match at the end of input.
+  const uint8_t* end_anchor_bitmap;
+  // Optional mask of branches still alive at each state.
+  const iree_tokenizer_regex_branch_mask_t* alive_branches;
+  // Optional mask of branches accepting at each state.
+  const iree_tokenizer_regex_branch_mask_t* accepting_branches;
   // Range transitions: flat array for zero-copy loading. NULL if no ranges.
   // At runtime, linear-search for ranges matching current state.
   const iree_tokenizer_regex_dfa_range_transition_t* ranges;
@@ -611,7 +622,7 @@ static inline bool iree_tokenizer_regex_split_creates_bpe_boundaries(
 // binary data. The caller must ensure |data| remains valid for the lifetime
 // of |out_dfa|.
 //
-// |data| is the binary DFA data (must remain valid).
+// |data| is the 8-byte aligned binary DFA data (must remain valid).
 // |out_dfa| receives the loaded DFA handle.
 //
 // Returns:
@@ -672,6 +683,18 @@ static inline bool iree_tokenizer_regex_dfa_is_accepting(
     const iree_tokenizer_regex_dfa_t* dfa, uint16_t state) {
   uint64_t word = dfa->accepting_bitmap[state / 64];
   return (word >> (state % 64)) & 1;
+}
+
+// Tests a state in either optional, little-endian anchor bitmap.
+static inline bool iree_tokenizer_regex_requires_anchor(const uint8_t* bitmap,
+                                                        uint16_t state) {
+  return bitmap && (bitmap[state / 8] & (1u << (state % 8))) != 0;
+}
+
+// Reads all branch bits for one state in a present branch table.
+static inline uint64_t iree_tokenizer_regex_branch_mask(
+    const iree_tokenizer_regex_branch_mask_t* masks, uint16_t state) {
+  return iree_unaligned_load_le_u64(masks[state]);
 }
 
 //===----------------------------------------------------------------------===//
@@ -847,7 +870,8 @@ static inline iree_host_size_t iree_tokenizer_regex_dfa_binary_size(
   }
   if (flags & IREE_TOKENIZER_UTIL_REGEX_DFA_FLAG_HAS_BRANCHES) {
     // alive_branches and accepting_branches arrays.
-    size += 2 * (iree_host_size_t)num_states * sizeof(uint64_t);
+    size += 2 * (iree_host_size_t)num_states *
+            sizeof(iree_tokenizer_regex_branch_mask_t);
   }
   if (flags & IREE_TOKENIZER_UTIL_REGEX_DFA_FLAG_HAS_RANGES) {
     // Range header (num_ranges + reserved) + range array.
