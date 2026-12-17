@@ -124,6 +124,25 @@ TEST_F(ModuleBlockOrderTest, MoveWithinBlockPreservesMembership) {
   CheckOrder();
 }
 
+TEST_F(ModuleBlockOrderTest, RefinedReadSpacesFollowMembership) {
+  loom_op_t* unknown = AppendOp();
+  unknown->traits = LOOM_TRAIT_READS_MEMORY;
+  loom_module_record_op_summaries(module_, unknown);
+  loom_op_t* table = AppendOp();
+  table->traits = LOOM_TRAIT_READS_MEMORY;
+  loom_module_record_op_summaries(module_, table);
+
+  const loom_region_t* region = block_->parent_region;
+  constexpr auto kUnknown = 1u << LOOM_VALUE_FACT_MEMORY_SPACE_UNKNOWN;
+  constexpr auto kConstant = 1u << LOOM_VALUE_FACT_MEMORY_SPACE_CONSTANT;
+  loom_module_refine_op_read_spaces(table, kConstant);
+  EXPECT_EQ(loom_region_read_memory_spaces(region), kUnknown | kConstant);
+  loom_block_unlink_op(module_, unknown);
+  EXPECT_EQ(loom_region_read_memory_spaces(region), kConstant);
+  loom_block_unlink_op(module_, table);
+  EXPECT_EQ(loom_region_read_memory_spaces(region), 0u);
+}
+
 TEST_F(ModuleBlockOrderTest, ForwardMovesRepairDenseDestinationsOnce) {
   constexpr uint32_t kCount = 128;
   loom_op_t* reads[kCount];

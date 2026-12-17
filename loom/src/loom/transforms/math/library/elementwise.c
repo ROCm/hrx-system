@@ -123,10 +123,15 @@ static iree_status_t loom_math_elementwise_call(
     const loom_value_id_t* operands, uint16_t operand_count, loom_type_t type,
     uint16_t result_count, loom_location_id_t location, loom_op_t** out_call) {
   const loom_type_t types[] = {type, type};
-  return loom_func_call_build(
+  IREE_RETURN_IF_ERROR(loom_func_call_build(
       builder, LOOM_FUNC_CALL_BUILD_FLAG_HAS_EFFECT_CONTRACT,
       LOOM_CALLABLE_EFFECT_CONTRACT_READONLY, 0, 0, callee, operands,
-      operand_count, types, result_count, NULL, 0, location, out_call);
+      operand_count, types, result_count, NULL, 0, location, out_call));
+  // These closed numerical functions and their vector adapters read at most
+  // immutable tables. They are published after boundary refinement.
+  loom_module_refine_op_read_spaces(
+      *out_call, 1u << LOOM_VALUE_FACT_MEMORY_SPACE_CONSTANT);
+  return iree_ok_status();
 }
 
 static iree_status_t loom_math_elementwise_vector_function(

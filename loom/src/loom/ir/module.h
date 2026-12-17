@@ -825,6 +825,11 @@ void loom_module_update_op_direct_summaries(loom_module_t* module,
                                             loom_trait_flags_t old_traits,
                                             loom_trait_flags_t new_traits);
 
+// Refines a published operation's direct reads with an operand-independent
+// upper bound. Every enclosing region retains its aggregate read spaces.
+void loom_module_refine_op_read_spaces(loom_op_t* op,
+                                       loom_memory_space_mask_t spaces);
+
 // Unlinks a live op from its parent block while preserving the op object for
 // arena lifetime and diagnostics. The op's parent_block remains set so dead-op
 // diagnostics can still report where it came from.

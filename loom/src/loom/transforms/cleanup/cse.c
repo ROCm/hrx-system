@@ -30,6 +30,25 @@ const loom_pass_info_t* loom_cse_pass_info(void) {
   return &loom_cse_pass_info_storage;
 }
 
+// An intrinsic bound (for example, a private lookup table) is independent
+// of value facts. A load through a view needs a proof about that reference.
+static bool loom_cse_reads_immutable_storage(
+    const loom_module_t* module, const loom_op_t* op,
+    const loom_value_fact_table_t* facts) {
+  if (op->intrinsic_read_spaces ==
+      (1u << LOOM_VALUE_FACT_MEMORY_SPACE_CONSTANT)) {
+    return true;
+  }
+  if (!facts) {
+    return false;
+  }
+  const loom_memory_access_t access = loom_memory_access_cast(module, op);
+  return loom_memory_access_operation_kind(access) ==
+             LOOM_MEMORY_ACCESS_OPERATION_LOAD &&
+         loom_value_fact_table_reference_is_immutable(
+             facts, loom_memory_access_view(access));
+}
+
 iree_status_t loom_cse_run(loom_pass_t* pass, loom_module_t* module,
                            loom_func_like_t function) {
   // Low definitions have a separate descriptor-backed identity policy.
@@ -78,17 +97,11 @@ iree_status_t loom_cse_run(loom_pass_t* pass, loom_module_t* module,
           // A dominating pure SSA result retains its meaning across
           // collectives.
           minimum_epoch = 0;
-        } else if (facts && minimum_epoch > barriers.convergence) {
-          // A write cannot change an immutable load's result. Keep the
+        } else if (minimum_epoch > barriers.convergence &&
+                   loom_cse_reads_immutable_storage(module, cursor.op, facts)) {
+          // A write cannot change an immutable read's result. Keep the
           // convergence boundary and the stateful expression's dominance scope.
-          const loom_memory_access_t access =
-              loom_memory_access_cast(module, cursor.op);
-          if (loom_memory_access_operation_kind(access) ==
-                  LOOM_MEMORY_ACCESS_OPERATION_LOAD &&
-              loom_value_fact_table_reference_is_immutable(
-                  facts, loom_memory_access_view(access))) {
-            minimum_epoch = barriers.convergence;
-          }
+          minimum_epoch = barriers.convergence;
         }
         status = loom_expression_scope_reuse_or_record(
             &cursor, &hash_cache,
