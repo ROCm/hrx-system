@@ -57,6 +57,17 @@ typedef struct loom_aie4_action_t {
   loom_value_fact_alias_scope_id_t binding_scope;
 } loom_aie4_action_t;
 
+typedef struct loom_aie4_stream_index_t {
+  // Invocation channel supplying the relative address.
+  iree_host_size_t channel;
+  // Tile holding the offset record.
+  loom_xdna_tile_coordinate_t tile;
+  // Byte offset on that tile, assigned when the record is admitted.
+  uint32_t offset;
+  // Largest allowed displacement of the entire binding traversal.
+  uint32_t maximum;
+} loom_aie4_stream_index_t;
+
 // A transfer can have a stronger binding contract in its own direction.
 enum {
   LOOM_AIE4_STREAM_ORDINARY,
@@ -72,6 +83,8 @@ typedef struct loom_aie4_stream_t {
   loom_aie4_action_t transfer;
   // Exact transfer count and enclosing address progression.
   const loom_pipeline_transport_phase_t* phase;
+  // Optional SRAM word added to the binding base by the controller.
+  loom_aie4_stream_index_t* index;
   // Unique instruction worker owning the opposite endpoint.
   const loom_pipeline_worker_t* owner;
   // Other concurrent streams of the same worker.
@@ -115,7 +128,9 @@ typedef struct loom_aie4_progress_t {
   bool paired_inputs;
   // Sole shared sender of an unpaired core, or UINT8_MAX if unconstrained.
   uint8_t multicast_source;
-  // Streams started and joined with this core.
+  // Number of this core's streams still waiting for an address record.
+  uint8_t pending_indices;
+  // Streams of a core, or the one stream awaiting this strand's index.
   loom_aie4_stream_t* streams;
   // Captured local buffers and views resolved in the same aperture.
   loom_xdna_worker_storage_t captures;
@@ -129,8 +144,10 @@ static inline bool loom_aie4_ingress(const loom_aie4_stream_t* stream) {
 // A read may share any other read. Every write must be disjoint from all
 // concurrent accesses in its address space. FIFO offsets are tile-relative.
 // Different caller bindings can still alias unless their roots are disjoint.
+// With variable origins only the enclosing binding intervals are exact.
 bool loom_aie4_bindings_independent(const loom_aie4_action_t* a,
-                                    const loom_aie4_action_t* b);
+                                    const loom_aie4_action_t* b,
+                                    bool fixed_origins);
 
 // Two writes can share an issue group when the invocation proved exclusive
 // ownership in their bindings' coordinates. Otherwise compare the actual

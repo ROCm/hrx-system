@@ -7,7 +7,8 @@
 #include "loom/target/arch/amd/xdna/aie4/stream_group.h"
 
 bool loom_aie4_bindings_independent(const loom_aie4_action_t* a,
-                                    const loom_aie4_action_t* b) {
+                                    const loom_aie4_action_t* b,
+                                    bool fixed_origins) {
   if (a->descriptor == AIE4_ARRAY_DESCRIPTOR_REF_ARRAY_DMA_LOAD &&
       b->descriptor == AIE4_ARRAY_DESCRIPTOR_REF_ARRAY_DMA_LOAD) {
     return true;
@@ -22,7 +23,7 @@ bool loom_aie4_bindings_independent(const loom_aie4_action_t* a,
     if (distance >= a->binding_span || !b->binding_span) {
       return true;
     }
-    if (!a->pattern || !b->pattern) {
+    if (!fixed_origins || !a->pattern || !b->pattern) {
       return false;
     }
     loom_storage_geometry_band_t band = a->pattern->band;
@@ -41,7 +42,8 @@ bool loom_aie4_streams_independent(const loom_aie4_stream_t* a,
                                    const loom_aie4_stream_t* b) {
   return (a->binding_policy == LOOM_AIE4_STREAM_EXCLUSIVE_OUTPUT &&
           b->binding_policy == LOOM_AIE4_STREAM_EXCLUSIVE_OUTPUT) ||
-         loom_aie4_bindings_independent(&a->transfer, &b->transfer);
+         loom_aie4_bindings_independent(&a->transfer, &b->transfer,
+                                        !a->index && !b->index);
 }
 
 // Reserve one packed period for each eligible input of the new worker.
@@ -111,7 +113,7 @@ static bool loom_aie4_extend_multicast(const loom_xdna_array_family_t* family,
 static bool loom_aie4_adjacent_outputs(const loom_xdna_dma_facts_t* shim,
                                        const loom_aie4_stream_t* a,
                                        const loom_aie4_stream_t* b) {
-  if (a->transfer.ordinal != b->transfer.ordinal ||
+  if (a->index || b->index || a->transfer.ordinal != b->transfer.ordinal ||
       a->transfer.length != b->transfer.length ||
       a->phase->transfers != b->phase->transfers ||
       a->phase->period != b->phase->period ||

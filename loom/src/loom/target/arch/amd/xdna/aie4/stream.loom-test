@@ -1,3 +1,47 @@
+// RUN: emit source-low @wide_displacement target=amd.xdna.aie4:1x6 output=none
+
+// The relocated binding can be larger than 4 GiB. The controller only
+// samples the low word of a resident displacement, even for an i64 load.
+pipeline.def<kernel> public @wide_displacement() run(%binding: buffer) {
+  %bank = buffer.assume.alignment %binding {minimum_alignment = 8} : buffer
+  %pool = pipeline.memory<workgroup>[0, 2] : pool
+  %origin = index.constant 0 : offset
+  %bytes = index.constant 8 : offset
+  %capacity = index.constant 1 : index
+  %a = buffer.alloca<workgroup> pool(%pool) align(8) %bytes : buffer
+  %b = buffer.alloca<workgroup> pool(%pool) align(8) %bytes : buffer
+  %left = buffer.view %a[%origin] : buffer -> view<1x1xi64>
+  %right = buffer.view %b[%origin] : buffer -> view<1x1xi64>
+  %addresses = channel.bind<fifo> %left, %capacity : view<1x1xi64>, index -> channel<tile<1xi64>>
+  %values = channel.bind<fifo> %right, %capacity : view<1x1xi64>, index -> channel<tile<1xi64>>
+  pipeline.strand workers([0, 2], [1, 1], [1, 1]) {
+    %write, %slot = channel.reserve %addresses : channel<tile<1xi64>> -> (write<tile<1xi64>>, view<1xi64>)
+    %wide = scalar.constant 4294967296 : i64
+    view.store %wide, %slot[0] : i64, view<1xi64>
+    channel.publish %write : write<tile<1xi64>>
+  }
+  pipeline.strand workers([0, 3], [1, 1], [1, 1]) {
+    %read, %slot = channel.acquire %addresses : channel<tile<1xi64>> -> (read<tile<1xi64>>, view<1xi64>)
+    // ERROR@+1: XDNA/051 {requirement="a nonnegative displacement fitting one unsigned SRAM word"}
+    %raw = view.load %slot[0] : view<1xi64> -> i64
+    %bounded = scalar.assume %raw [range(%raw, 0, 4294967296), multiple_of(%raw, 8)] : i64
+    %offset = index.cast %bounded : i64 to offset
+    %value = buffer.view %bank[%offset] : buffer -> view<1xi64>
+    %write, %payload = channel.reserve %values : channel<tile<1xi64>> -> (write<tile<1xi64>>, view<1xi64>)
+    %copy = kernel.async.copy %value to %payload {cache_scope = workgroup, cache_temporal = regular, direction = global_to_workgroup} : view<1xi64> to view<1xi64> -> kernel.async.token
+    %group = kernel.async.group %copy : kernel.async.token -> kernel.async.group
+    kernel.async.wait %group {newer_groups = 0} : kernel.async.group
+    channel.publish %write : write<tile<1xi64>>
+    channel.release %read : read<tile<1xi64>>
+  }
+  pipeline.strand workers([0, 2], [1, 1], [1, 1]) {
+    %read, %payload = channel.acquire %values : channel<tile<1xi64>> -> (read<tile<1xi64>>, view<1xi64>)
+    channel.release %read : read<tile<1xi64>>
+  }
+}
+
+// ====
+
 // RUN: emit source-low @emit_pair target=amd.xdna.aie4:1x6 output=module
 
 // The worker completes two records in reverse order. Egress must take one
