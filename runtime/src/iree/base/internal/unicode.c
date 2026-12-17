@@ -194,6 +194,52 @@ iree_unicode_category_t iree_unicode_category_lookup(uint32_t codepoint) {
   return IREE_UNICODE_CATEGORY_OTHER;
 }
 
+iree_unicode_category_t iree_unicode_non_ascii_categories(uint32_t first,
+                                                          uint32_t last) {
+  // Major categories occupy the bits below MARK_NONSPACING.
+  const uint32_t all = IREE_UNICODE_CATEGORY_MARK_NONSPACING - 1;
+  if (first == last && (first < 0xD800 || first > 0xDFFF)) {
+    return (iree_unicode_category_t)(iree_unicode_category(first) & all);
+  }
+
+  // Find the first intersecting table row, then visit whole runs and gaps.
+  iree_host_size_t lo = 0;
+  iree_host_size_t hi = iree_unicode_category_ranges_count;
+  while (lo < hi) {
+    const iree_host_size_t mid = lo + (hi - lo) / 2;
+    if (iree_unicode_category_ranges[mid].end < first) {
+      lo = mid + 1;
+    } else {
+      hi = mid;
+    }
+  }
+
+  uint32_t categories = 0;
+  while (first <= last && categories != all) {
+    if (first >= 0xD800 && first <= 0xDFFF) {
+      first = 0xE000;
+      continue;
+    }
+    if (lo == iree_unicode_category_ranges_count) {
+      categories |= IREE_UNICODE_CATEGORY_OTHER;
+      break;
+    }
+    const iree_unicode_category_range_t* range =
+        &iree_unicode_category_ranges[lo];
+    if (first < range->start) {
+      categories |= IREE_UNICODE_CATEGORY_OTHER;
+      first = range->start;
+    } else {
+      if (first <= range->end) {
+        categories |= range->category & all;
+        first = range->end + 1;
+      }
+      ++lo;
+    }
+  }
+  return (iree_unicode_category_t)categories;
+}
+
 // Binary search for codepoint in whitespace list.
 bool iree_unicode_whitespace_lookup(uint32_t codepoint) {
   iree_host_size_t low = 0;

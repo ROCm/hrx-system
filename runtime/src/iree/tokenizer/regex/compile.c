@@ -12,54 +12,6 @@
 #include "iree/tokenizer/regex/internal/parser.h"
 
 //===----------------------------------------------------------------------===//
-// AST Helpers
-//===----------------------------------------------------------------------===//
-
-// Recursively sets case_insensitive=true on all nodes in the AST.
-// Used to propagate the global CASE_INSENSITIVE flag to all nodes.
-static void iree_tokenizer_regex_ast_propagate_case_insensitive(
-    iree_tokenizer_regex_ast_node_t* node) {
-  if (!node) {
-    return;
-  }
-  node->case_insensitive = true;
-
-  switch (node->type) {
-    case IREE_TOKENIZER_UTIL_REGEX_AST_EMPTY:
-    case IREE_TOKENIZER_UTIL_REGEX_AST_LITERAL:
-    case IREE_TOKENIZER_UTIL_REGEX_AST_DOT:
-    case IREE_TOKENIZER_UTIL_REGEX_AST_CHAR_CLASS:
-    case IREE_TOKENIZER_UTIL_REGEX_AST_SHORTHAND:
-    case IREE_TOKENIZER_UTIL_REGEX_AST_ANCHOR_START:
-    case IREE_TOKENIZER_UTIL_REGEX_AST_ANCHOR_END:
-      break;  // Leaf nodes.
-
-    case IREE_TOKENIZER_UTIL_REGEX_AST_CONCAT:
-    case IREE_TOKENIZER_UTIL_REGEX_AST_ALTERNATION:
-      for (iree_host_size_t i = 0; i < node->data.compound.child_count; ++i) {
-        iree_tokenizer_regex_ast_propagate_case_insensitive(
-            node->data.compound.children[i]);
-      }
-      break;
-
-    case IREE_TOKENIZER_UTIL_REGEX_AST_QUANTIFIER:
-      iree_tokenizer_regex_ast_propagate_case_insensitive(
-          node->data.quantifier.child);
-      break;
-
-    case IREE_TOKENIZER_UTIL_REGEX_AST_GROUP:
-      iree_tokenizer_regex_ast_propagate_case_insensitive(
-          node->data.group_child);
-      break;
-
-    case IREE_TOKENIZER_UTIL_REGEX_AST_NEG_LOOKAHEAD:
-      iree_tokenizer_regex_ast_propagate_case_insensitive(
-          node->data.lookahead_child);
-      break;
-  }
-}
-
-//===----------------------------------------------------------------------===//
 // Compilation Pipeline
 //===----------------------------------------------------------------------===//
 
@@ -102,22 +54,16 @@ iree_status_t iree_tokenizer_regex_compile(
   // Stage 1: Parse pattern to AST.
   iree_tokenizer_regex_ast_node_t* ast = NULL;
   iree_tokenizer_regex_parse_error_t parse_error = {0};
-  iree_status_t status =
-      iree_tokenizer_regex_parse(pattern, &arena, &ast, &parse_error);
+  iree_status_t status = iree_tokenizer_regex_parse(
+      pattern,
+      (flags & IREE_TOKENIZER_UTIL_REGEX_COMPILE_FLAG_CASE_INSENSITIVE) != 0,
+      &arena, &ast, &parse_error);
   if (!iree_status_is_ok(status) && out_error) {
     out_error->position = parse_error.position;
     out_error->length = parse_error.length;
     // An arena allocation can fail without a syntax diagnostic.
     out_error->message =
         parse_error.message ? parse_error.message : "AST construction failed";
-  }
-
-  // Apply global case-insensitive flag if set.
-  // Must propagate to all nodes, not just root, since NFA builder reads
-  // the flag from each individual node.
-  if (iree_status_is_ok(status) &&
-      (flags & IREE_TOKENIZER_UTIL_REGEX_COMPILE_FLAG_CASE_INSENSITIVE)) {
-    iree_tokenizer_regex_ast_propagate_case_insensitive(ast);
   }
 
   // Stage 2: Build NFA from AST (Thompson's construction).
@@ -138,42 +84,16 @@ iree_status_t iree_tokenizer_regex_compile(
     }
   }
 
-  // Stage 3.5: Validate DFA doesn't match empty strings.
-  //
-  // The start state being accepting (without end anchor) means the pattern
-  // can match empty strings at every position, which would cause infinite
-  // loops in the executor. Patterns like a*, a?, (a|)* fall into this category.
-  //
-  // Patterns with end anchor like ^.*$ are safe because acceptance is deferred
-  // until end of input - no intermediate empty matches occur.
-  if (iree_status_is_ok(status) && dfa.states[0]->is_accepting &&
-      !dfa.states[0]->requires_end_anchor) {
-    if (out_error) {
-      out_error->position = 0;
-      out_error->message = "pattern matches empty string";
-    }
-    status = iree_make_status(
-        IREE_STATUS_INVALID_ARGUMENT,
-        "pattern matches empty string (use + instead of * for required match)");
-  }
-
-  // Additional check: if start is accepting with end anchor but no transitions,
-  // it can only match empty strings (e.g., ^$).
-  if (iree_status_is_ok(status) && dfa.states[0]->is_accepting &&
-      dfa.states[0]->requires_end_anchor) {
-    bool has_transition = dfa.states[0]->range_count != 0;
-    for (int byte = 0; byte < 256 && !has_transition; ++byte) {
-      if (dfa.states[0]->transitions[byte] != UINT32_MAX) {
-        has_transition = true;
-      }
-    }
-    if (!has_transition) {
+  // The initial row owns the first slice of the interval table.
+  if (iree_status_is_ok(status)) {
+    const char* error = iree_tokenizer_regex_start_error(
+        &dfa.start->row, &dfa.unanchored_start->row, dfa.ranges,
+        dfa.start->range_limit);
+    if (error) {
       if (out_error) {
-        out_error->position = 0;
-        out_error->message = "pattern can only match empty string";
+        out_error->message = error;
       }
-      status = iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                                "pattern can only match empty strings");
+      status = iree_make_status(IREE_STATUS_INVALID_ARGUMENT, "%s", error);
     }
   }
 

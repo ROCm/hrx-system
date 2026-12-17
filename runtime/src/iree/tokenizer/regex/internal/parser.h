@@ -32,6 +32,7 @@ typedef struct iree_tokenizer_regex_parse_error_t {
 // Parses a regex pattern and returns the AST root.
 //
 // |pattern| is the regex pattern string.
+// |case_insensitive| enables ASCII case folding at the root scope.
 // |arena| is used for all AST node allocations (caller manages lifetime).
 // |out_ast| receives the root AST node on success.
 // |out_error| receives error details on failure (optional, may be NULL).
@@ -41,8 +42,8 @@ typedef struct iree_tokenizer_regex_parse_error_t {
 //   - IREE_STATUS_INVALID_ARGUMENT for syntax errors.
 //   - IREE_STATUS_UNIMPLEMENTED for unsupported lookahead.
 iree_status_t iree_tokenizer_regex_parse(
-    iree_string_view_t pattern, iree_arena_allocator_t* arena,
-    iree_tokenizer_regex_ast_node_t** out_ast,
+    iree_string_view_t pattern, bool case_insensitive,
+    iree_arena_allocator_t* arena, iree_tokenizer_regex_ast_node_t** out_ast,
     iree_tokenizer_regex_parse_error_t* out_error);
 
 #ifdef __cplusplus

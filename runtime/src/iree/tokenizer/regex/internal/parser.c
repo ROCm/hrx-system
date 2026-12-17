@@ -234,12 +234,7 @@ static iree_tokenizer_regex_ast_node_t* iree_tokenizer_regex_parser_parse_atom(
       if (!node) {
         return NULL;
       }
-      memcpy(node->data.char_class.bitmap, tok->value.char_class.bitmap, 32);
-      node->data.char_class.pseudo_mask = tok->value.char_class.pseudo_mask;
-      node->data.char_class.negated = tok->value.char_class.negated;
-      node->data.char_class.range_count = tok->value.char_class.range_count;
-      memcpy(node->data.char_class.ranges, tok->value.char_class.ranges,
-             sizeof(node->data.char_class.ranges));
+      node->data.char_class = tok->value.char_class;
       iree_tokenizer_regex_parser_advance(parser);
       return node;
     }
@@ -304,12 +299,25 @@ static iree_tokenizer_regex_ast_node_t* iree_tokenizer_regex_parser_parse_atom(
       node->case_insensitive = case_insensitive;
       if (lookahead) {
         node->data.lookahead_child = inner;
-        if (inner->type != IREE_TOKENIZER_UTIL_REGEX_AST_LITERAL &&
-            inner->type != IREE_TOKENIZER_UTIL_REGEX_AST_SHORTHAND &&
-            !parser->complex_lookahead) {
+        if (inner->type == IREE_TOKENIZER_UTIL_REGEX_AST_LITERAL) {
+          const uint8_t folded = inner->data.literal | 0x20;
+          if (inner->case_insensitive && folded >= 'a' && folded <= 'z') {
+            node->lookahead.type =
+                IREE_TOKENIZER_UTIL_REGEX_LOOKAHEAD_NEG_FOLDED_CHAR;
+            node->lookahead.data = folded;
+          } else {
+            node->lookahead.type = IREE_TOKENIZER_UTIL_REGEX_LOOKAHEAD_NEG_CHAR;
+            node->lookahead.data = inner->data.literal;
+          }
+        } else if (inner->type == IREE_TOKENIZER_UTIL_REGEX_AST_SHORTHAND) {
+          node->lookahead.type =
+              IREE_TOKENIZER_UTIL_REGEX_LOOKAHEAD_NEG_SHORTHAND;
+          node->lookahead.data = inner->data.shorthand;
+        } else if (!parser->complex_lookahead) {
           parser->complex_lookahead = node;
         }
       } else {
+        node->lookahead = inner->lookahead;
         node->data.group_child = inner;
       }
       return node;
@@ -374,6 +382,9 @@ iree_tokenizer_regex_parser_parse_quantified(
           atom->source_position);
   if (!node) {
     return NULL;
+  }
+  if (tok->value.quantifier.max) {
+    node->lookahead = atom->lookahead;
   }
   node->data.quantifier.child = atom;
   node->data.quantifier.min = tok->value.quantifier.min;
@@ -447,28 +458,23 @@ iree_tokenizer_regex_parser_parse_concat(
     return first;
   }
 
-  // Validate: lookahead can only appear at the end of a concatenation.
-  // Mid-pattern lookahead would be silently ignored by the NFA builder.
-  // Exception: end anchors ($) can follow lookahead since they're not content.
-  for (iree_host_size_t i = 0; i < concat->data.compound.child_count - 1; ++i) {
-    iree_tokenizer_regex_ast_node_t* child = concat->data.compound.children[i];
-    if (child->type == IREE_TOKENIZER_UTIL_REGEX_AST_NEG_LOOKAHEAD) {
-      // Check if all remaining children are end anchors.
-      bool only_end_anchors_follow = true;
-      for (iree_host_size_t j = i + 1; j < concat->data.compound.child_count;
-           ++j) {
-        if (concat->data.compound.children[j]->type !=
-            IREE_TOKENIZER_UTIL_REGEX_AST_ANCHOR_END) {
-          only_end_anchors_follow = false;
-          break;
-        }
-      }
-      if (!only_end_anchors_follow) {
-        iree_tokenizer_regex_parser_set_error(
-            parser, child->source_position,
-            "negative lookahead must be at end of pattern or branch");
-        return NULL;
-      }
+  // A lookahead terminates a branch. Trailing $ anchors are assertions,
+  // so they do not hide the predicate from an enclosing alternation.
+  bool at_end = true;
+  for (iree_host_size_t i = concat->data.compound.child_count; i > 0; --i) {
+    const iree_tokenizer_regex_ast_node_t* child =
+        concat->data.compound.children[i - 1];
+    if (child->type == IREE_TOKENIZER_UTIL_REGEX_AST_ANCHOR_END) {
+      continue;
+    }
+    if (at_end) {
+      concat->lookahead = child->lookahead;
+      at_end = false;
+    } else if (child->type == IREE_TOKENIZER_UTIL_REGEX_AST_NEG_LOOKAHEAD) {
+      iree_tokenizer_regex_parser_set_error(
+          parser, child->source_position,
+          "negative lookahead must be at end of pattern or branch");
+      return NULL;
     }
   }
 
@@ -505,6 +511,7 @@ iree_tokenizer_regex_parser_parse_alternation(
     return NULL;
   }
 
+  alt->lookahead = first->lookahead;
   if (!iree_tokenizer_regex_parser_add_child(parser, alt, first)) {
     return NULL;
   }
@@ -515,6 +522,11 @@ iree_tokenizer_regex_parser_parse_alternation(
         iree_tokenizer_regex_parser_parse_concat(parser);
     if (!branch) {
       return NULL;
+    }
+    if (branch->lookahead.type != alt->lookahead.type ||
+        branch->lookahead.data != alt->lookahead.data) {
+      alt->lookahead.type = IREE_TOKENIZER_REGEX_MIXED_LOOKAHEAD;
+      alt->lookahead.data = 0;
     }
     if (!iree_tokenizer_regex_parser_add_child(parser, alt, branch)) {
       return NULL;
@@ -626,8 +638,8 @@ static iree_tokenizer_regex_ast_node_t* iree_tokenizer_regex_maximal_run(
 //===----------------------------------------------------------------------===//
 
 iree_status_t iree_tokenizer_regex_parse(
-    iree_string_view_t pattern, iree_arena_allocator_t* arena,
-    iree_tokenizer_regex_ast_node_t** out_ast,
+    iree_string_view_t pattern, bool case_insensitive,
+    iree_arena_allocator_t* arena, iree_tokenizer_regex_ast_node_t** out_ast,
     iree_tokenizer_regex_parse_error_t* out_error) {
   if (!arena) {
     return iree_make_status(IREE_STATUS_INVALID_ARGUMENT, "arena is NULL");
@@ -641,6 +653,7 @@ iree_status_t iree_tokenizer_regex_parse(
   memset(&parser, 0, sizeof(parser));  // Zeroes status to iree_ok_status().
   iree_tokenizer_regex_lexer_initialize(&parser.lexer, pattern);
   parser.arena = arena;
+  parser.case_insensitive = case_insensitive;
 
   iree_tokenizer_regex_ast_node_t* ast =
       iree_tokenizer_regex_parser_parse_alternation(&parser);

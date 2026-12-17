@@ -831,8 +831,9 @@ static iree_status_t iree_tokenizer_segmenter_split_state_process(
                          ? self->literal_match_start
                          : self->scan_end;
       } else {
-        commit_end = self->regex_state.in_match ? self->regex_state.match_start
-                                                : self->scan_end;
+        commit_end = iree_tokenizer_regex_exec_has_pending(&self->regex_state)
+                         ? self->regex_state.match_start
+                         : self->scan_end;
       }
     }
 
@@ -920,6 +921,9 @@ static iree_status_t iree_tokenizer_segmenter_split_state_finalize(
         } else if (!iree_status_is_ok(feed_status)) {
           return feed_status;
         }
+        // On backpressure the executor owns a confirmed match and will
+        // resume from its endpoint in remaining_input. Never feed it twice.
+        self->scan_end = input_end;
       }
 
       // Finalize regex (may produce one final match at end-of-input).
@@ -1045,15 +1049,10 @@ static bool iree_tokenizer_segmenter_split_state_has_pending(
     return true;
   }
 
-  // Check if the regex has a partial match that finalize() will complete.
-  // This is critical for patterns like \w+ where the match extends to end of
-  // input but the regex stays in "in_match" state waiting for more input.
-  if (!self->is_literal && self->regex_state.in_match &&
-      (self->regex_state.has_accept || self->regex_state.has_accept_fallback)) {
-    return true;
-  }
-
-  return false;
+  // End of input can settle a lookahead, enable $, or expose a match
+  // inside an unfinished prefix.
+  return !self->is_literal &&
+         iree_tokenizer_regex_exec_has_pending(&self->regex_state);
 }
 
 static iree_status_t iree_tokenizer_segmenter_split_state_flush(
@@ -1079,13 +1078,12 @@ static iree_status_t iree_tokenizer_segmenter_split_state_flush(
       .full = false,
   };
 
-  // If we have an accepted match, emit it first.
-  if (self->regex_state.in_match &&
-      (self->regex_state.has_accept || self->regex_state.has_accept_fallback)) {
-    iree_host_size_t match_end = self->regex_state.has_accept
-                                     ? self->regex_state.last_accept
-                                     : self->regex_state.last_accept_fallback;
-
+  // A forced flush cannot assume end of input. Use only the winning
+  // acceptance already confirmed by the matcher.
+  if (!self->is_literal &&
+      iree_tokenizer_regex_exec_has_pending(&self->regex_state) &&
+      self->regex_state.best_branch != IREE_TOKENIZER_UTIL_REGEX_NO_BRANCH) {
+    const iree_host_size_t match_end = self->regex_state.match_end;
     // Gap is between last emit and match start, match is the regex match.
     // Invert flag is passed to handler to swap semantics internally.
     iree_tokenizer_split_match_result_t result =

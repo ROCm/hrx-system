@@ -12,13 +12,6 @@
 #include "iree/tokenizer/regex/exec.h"
 
 //===----------------------------------------------------------------------===//
-// Helper Macros
-//===----------------------------------------------------------------------===//
-
-// Set bitmap bit for byte value.
-#define BITMAP_SET(bitmap, byte) ((bitmap)[(byte) >> 3] |= (1u << ((byte) & 7)))
-
-//===----------------------------------------------------------------------===//
 // Character Class Range Utilities
 //===----------------------------------------------------------------------===//
 
@@ -298,27 +291,18 @@ static bool iree_tokenizer_regex_lexer_add_property(
   static const struct {
     // One-letter Unicode general category name.
     char name;
-    // Its transition selector for non-ASCII input.
-    uint8_t pseudo;
-    // Its classification bit for matching ASCII input.
+    // Major Unicode category shared by ASCII and non-ASCII members.
     uint8_t category;
     // Recognized second letters for bracketed subcategories.
     char suffixes[8];
   } properties[] = {
-      {'L', IREE_TOKENIZER_UTIL_REGEX_PSEUDO_LETTER,
-       IREE_UNICODE_CATEGORY_LETTER, "ultmoc"},
-      {'N', IREE_TOKENIZER_UTIL_REGEX_PSEUDO_NUMBER,
-       IREE_UNICODE_CATEGORY_NUMBER, "dlo"},
-      {'P', IREE_TOKENIZER_UTIL_REGEX_PSEUDO_PUNCT,
-       IREE_UNICODE_CATEGORY_PUNCTUATION, "cdseifo"},
-      {'M', IREE_TOKENIZER_UTIL_REGEX_PSEUDO_MARK, IREE_UNICODE_CATEGORY_MARK,
-       "nce"},
-      {'S', IREE_TOKENIZER_UTIL_REGEX_PSEUDO_SYMBOL,
-       IREE_UNICODE_CATEGORY_SYMBOL, "mcko"},
-      {'Z', IREE_TOKENIZER_UTIL_REGEX_PSEUDO_SEPARATOR,
-       IREE_UNICODE_CATEGORY_SEPARATOR, "slp"},
-      {'C', IREE_TOKENIZER_UTIL_REGEX_PSEUDO_OTHER, IREE_UNICODE_CATEGORY_OTHER,
-       "cfson"},
+      {'L', IREE_UNICODE_CATEGORY_LETTER, "ultmoc"},
+      {'N', IREE_UNICODE_CATEGORY_NUMBER, "dlo"},
+      {'P', IREE_UNICODE_CATEGORY_PUNCTUATION, "cdseifo"},
+      {'M', IREE_UNICODE_CATEGORY_MARK, "nce"},
+      {'S', IREE_UNICODE_CATEGORY_SYMBOL, "mcko"},
+      {'Z', IREE_UNICODE_CATEGORY_SEPARATOR, "slp"},
+      {'C', IREE_UNICODE_CATEGORY_OTHER, "cfson"},
   };
   iree_host_size_t i = 0;
   while (i < IREE_ARRAYSIZE(properties)) {
@@ -346,11 +330,16 @@ static bool iree_tokenizer_regex_lexer_add_property(
 
   for (uint32_t c = 0; c < 0x80; ++c) {
     if (iree_unicode_category(c) & properties[i].category) {
-      BITMAP_SET(lexer->current.value.char_class.bitmap, c);
+      iree_tokenizer_regex_class_add_ascii(&lexer->current.value.char_class,
+                                           (uint8_t)c);
     }
   }
-  lexer->current.value.char_class.pseudo_mask |=
-      1u << (properties[i].pseudo - 0x80);
+  lexer->current.value.char_class.pseudo_mask |= properties[i].category;
+  if (properties[i].category == IREE_UNICODE_CATEGORY_OTHER) {
+    // NEL is both a control character and whitespace.
+    lexer->current.value.char_class.pseudo_mask |=
+        1u << (IREE_TOKENIZER_UTIL_REGEX_PSEUDO_NEL - 0x80);
+  }
   return true;
 }
 
@@ -397,50 +386,50 @@ static void iree_tokenizer_regex_lexer_parse_escape(
 // Compile a shorthand in isolation before taking its union with the class.
 // In particular, a complement applies only to this member of the class.
 // Non-ASCII codepoints use the pseudo-byte alphabet instead of the bitmap.
-void iree_tokenizer_regex_bitmap_add_shorthand(
-    uint8_t bitmap[32], uint16_t* pseudo_mask,
+void iree_tokenizer_regex_class_add_shorthand(
+    iree_tokenizer_regex_char_class_t* members,
     iree_tokenizer_regex_shorthand_t shorthand) {
-  uint8_t ascii[128 / 8] = {0};
-  uint16_t properties = 0;
+  iree_tokenizer_regex_char_class_t member = {0};
   bool complement = false;
   switch (shorthand) {
     case IREE_TOKENIZER_UTIL_REGEX_SHORTHAND_d:
     case IREE_TOKENIZER_UTIL_REGEX_SHORTHAND_D:
       complement = shorthand == IREE_TOKENIZER_UTIL_REGEX_SHORTHAND_D;
       for (int c = '0'; c <= '9'; ++c) {
-        BITMAP_SET(ascii, c);
+        iree_tokenizer_regex_class_add_ascii(&member, (uint8_t)c);
       }
       break;
     case IREE_TOKENIZER_UTIL_REGEX_SHORTHAND_w:
     case IREE_TOKENIZER_UTIL_REGEX_SHORTHAND_W:
       complement = shorthand == IREE_TOKENIZER_UTIL_REGEX_SHORTHAND_W;
       for (int c = 'a'; c <= 'z'; ++c) {
-        BITMAP_SET(ascii, c);
+        iree_tokenizer_regex_class_add_ascii(&member, (uint8_t)c);
       }
       for (int c = 'A'; c <= 'Z'; ++c) {
-        BITMAP_SET(ascii, c);
+        iree_tokenizer_regex_class_add_ascii(&member, (uint8_t)c);
       }
       for (int c = '0'; c <= '9'; ++c) {
-        BITMAP_SET(ascii, c);
+        iree_tokenizer_regex_class_add_ascii(&member, (uint8_t)c);
       }
-      BITMAP_SET(ascii, '_');
+      iree_tokenizer_regex_class_add_ascii(&member, '_');
       break;
     case IREE_TOKENIZER_UTIL_REGEX_SHORTHAND_s:
     case IREE_TOKENIZER_UTIL_REGEX_SHORTHAND_S:
       complement = shorthand == IREE_TOKENIZER_UTIL_REGEX_SHORTHAND_S;
-      BITMAP_SET(ascii, ' ');
+      iree_tokenizer_regex_class_add_ascii(&member, ' ');
       for (int c = '\t'; c <= '\r'; ++c) {
-        BITMAP_SET(ascii, c);
+        iree_tokenizer_regex_class_add_ascii(&member, (uint8_t)c);
       }
-      properties = 1u << (IREE_TOKENIZER_UTIL_REGEX_PSEUDO_WHITESPACE - 0x80);
+      member.pseudo_mask =
+          IREE_UNICODE_CATEGORY_SEPARATOR |
+          (1u << (IREE_TOKENIZER_UTIL_REGEX_PSEUDO_NEL - 0x80));
       break;
   }
-  for (iree_host_size_t i = 0; i < sizeof(ascii); ++i) {
-    bitmap[i] |= complement ? (uint8_t)~ascii[i] : ascii[i];
+  for (iree_host_size_t i = 0; i < IREE_ARRAYSIZE(member.ascii); ++i) {
+    members->ascii[i] |= complement ? ~member.ascii[i] : member.ascii[i];
   }
-  const uint16_t all_properties =
-      (1u << IREE_TOKENIZER_UTIL_REGEX_PSEUDO_COUNT) - 1u;
-  *pseudo_mask |= complement ? all_properties ^ properties : properties;
+  members->pseudo_mask |=
+      complement ? (uint8_t)~member.pseudo_mask : member.pseudo_mask;
 }
 
 // Read one range endpoint. Punctuation in a class can also be escaped
@@ -481,7 +470,7 @@ static bool iree_tokenizer_regex_lexer_at_range(
 static bool iree_tokenizer_regex_lexer_add_class_member(
     iree_tokenizer_regex_lexer_t* lexer) {
   const iree_host_size_t start = lexer->position;
-  uint8_t* bitmap = lexer->current.value.char_class.bitmap;
+  iree_tokenizer_regex_char_class_t* members = &lexer->current.value.char_class;
   if (lexer->input.data[start] == '\\' && start + 1 < lexer->input.size) {
     int escape = (uint8_t)lexer->input.data[start + 1];
     iree_tokenizer_regex_shorthand_t shorthand;
@@ -493,8 +482,7 @@ static bool iree_tokenizer_regex_lexer_add_class_member(
           return false;
         }
       } else {
-        iree_tokenizer_regex_bitmap_add_shorthand(
-            bitmap, &lexer->current.value.char_class.pseudo_mask, shorthand);
+        iree_tokenizer_regex_class_add_shorthand(members, shorthand);
       }
       if (iree_tokenizer_regex_lexer_at_range(lexer)) {
         iree_tokenizer_regex_lexer_set_error(lexer, start,
@@ -533,11 +521,10 @@ static bool iree_tokenizer_regex_lexer_add_class_member(
   }
   if (first < 0x80) {
     for (uint32_t c = first; c <= last; ++c) {
-      BITMAP_SET(bitmap, c);
+      iree_tokenizer_regex_class_add_ascii(members, (uint8_t)c);
     }
   } else if (!iree_tokenizer_regex_insert_sorted_range(
-                 lexer->current.value.char_class.ranges,
-                 &lexer->current.value.char_class.range_count, first, last)) {
+                 members->ranges, &members->range_count, first, last)) {
     iree_tokenizer_regex_lexer_set_error(
         lexer, start, "character class has too many Unicode ranges");
     return false;
@@ -584,15 +571,7 @@ static void iree_tokenizer_regex_lexer_parse_char_class(
     return;
   }
 
-  if (negated) {
-    uint8_t* bitmap = lexer->current.value.char_class.bitmap;
-    for (int i = 0; i < 32; ++i) {
-      bitmap[i] = ~bitmap[i];
-    }
-    lexer->current.value.char_class.pseudo_mask =
-        ~lexer->current.value.char_class.pseudo_mask;
-    lexer->current.value.char_class.negated = true;
-  }
+  lexer->current.value.char_class.negated = negated;
   iree_tokenizer_regex_lexer_set_simple(
       lexer, IREE_TOKENIZER_UTIL_REGEX_TOKEN_CHAR_CLASS, start,
       lexer->position - start);

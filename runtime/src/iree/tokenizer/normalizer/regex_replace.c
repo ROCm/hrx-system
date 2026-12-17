@@ -406,9 +406,10 @@ static iree_status_t iree_tokenizer_normalizer_regex_replace_state_process(
   iree_status_ignore(feed_status);
   iree_host_size_t input_end = chunk_base + input.size;
   if (!output_full) {
-    iree_host_size_t confirmed_end = state->regex_state.in_match
-                                         ? state->regex_state.match_start
-                                         : input_end;
+    iree_host_size_t confirmed_end =
+        iree_tokenizer_regex_exec_has_pending(&state->regex_state)
+            ? state->regex_state.match_start
+            : input_end;
     IREE_RETURN_IF_ERROR(
         iree_tokenizer_regex_replace_emit_passthrough(&context, confirmed_end));
     output_full = context.output_position < confirmed_end;

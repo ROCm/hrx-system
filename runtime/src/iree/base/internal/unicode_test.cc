@@ -390,6 +390,30 @@ TEST(UnicodeCategoryTest, NonAsciiWhitespace) {
   EXPECT_TRUE(iree_unicode_is_whitespace(0x3000));  // Ideographic Space
 }
 
+TEST(UnicodeCategoryTest, NonAsciiCategoryIntervals) {
+  // Compare the run walk with scalar lookup. Vary the boundaries across
+  // scripts, unassigned gaps, supplementary planes, and the surrogate hole.
+  for (uint32_t first = 0x80; first <= IREE_UNICODE_MAX_CODEPOINT;) {
+    const uint32_t last =
+        iree_min(first + first % 251, IREE_UNICODE_MAX_CODEPOINT);
+    uint32_t expected = 0;
+    for (uint32_t c = first; c <= last; ++c) {
+      if (c >= 0xD800 && c <= 0xDFFF) {
+        continue;
+      }
+      expected |=
+          iree_unicode_category(c) & ~IREE_UNICODE_CATEGORY_MARK_NONSPACING;
+    }
+    ASSERT_EQ(iree_unicode_non_ascii_categories(first, last), expected)
+        << first << ".." << last;
+    first = last + 1;
+  }
+  EXPECT_EQ(iree_unicode_non_ascii_categories(0xD800, 0xDFFF), 0);
+  EXPECT_EQ(iree_unicode_non_ascii_categories(0x80, 0x7F), 0);
+  EXPECT_EQ(iree_unicode_non_ascii_categories(0x80, IREE_UNICODE_MAX_CODEPOINT),
+            IREE_UNICODE_CATEGORY_MARK_NONSPACING - 1);
+}
+
 TEST(UnicodeCategoryTest, CjkLetters) {
   EXPECT_TRUE(iree_unicode_is_letter(0x4E00));  // 一 (first CJK)
   EXPECT_TRUE(iree_unicode_is_letter(0x4E2D));  // 中

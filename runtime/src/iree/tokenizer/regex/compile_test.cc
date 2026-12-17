@@ -274,7 +274,7 @@ TEST(Compile, ExcessiveNestingDepthFails) {
 
 TEST(Compile, ExcessiveAlternationBranchesFails) {
   // Build a pattern with 256 alternation branches: a0|a1|a2|...|a255.
-  // The NFA has a limit of 255 branches because branch_index is uint8_t.
+  // Priorities occupy a byte and reserve the last value for absence.
   std::string pattern;
   for (int i = 0; i < 256; ++i) {
     if (i > 0) {
@@ -303,59 +303,56 @@ TEST(Compile, MaxAlternationBranchesSucceeds) {
 }
 
 TEST(Compile, TrackedAlternationCapacity) {
-  for (size_t count : {64u, 65u}) {
+  for (size_t count : {64u, 65u, 255u, 256u}) {
     SCOPED_TRACE(count);
     std::string pattern = "a(?!x)";
     for (size_t i = 1; i < count; ++i) {
-      pattern += "|a" + std::to_string(i);
+      pattern += "|z" + std::to_string(i) + "!";
     }
     CompiledPattern compiled(pattern.c_str());
-    if (count == 64) {
-      ASSERT_TRUE(compiled.ok()) << compiled.error_message();
-      const auto* dfa = compiled.dfa();
-      EXPECT_EQ(iree_tokenizer_regex_branch_mask(dfa->alive_branches,
-                                                 dfa->header->start_state),
-                UINT64_MAX);
-    } else {
+    if (count == 256) {
       EXPECT_EQ(compiled.status_code(), IREE_STATUS_RESOURCE_EXHAUSTED);
+      continue;
     }
+    ASSERT_TRUE(compiled.ok()) << compiled.error_message();
+    const auto* dfa = compiled.dfa();
+    EXPECT_EQ(dfa->header->num_branches, count);
+    uint16_t state = dfa->header->start_state;
+    for (uint8_t byte : "z" + std::to_string(count - 1) + "!") {
+      state = iree_tokenizer_regex_dfa_step(dfa, state, byte, byte);
+      ASSERT_NE(state, IREE_TOKENIZER_UTIL_REGEX_NO_TRANSITION);
+    }
+    EXPECT_EQ(dfa->rows[state].accept_branch, count - 1);
   }
 }
 
-TEST(Compile, PackedV2TablesAfterLookahead) {
-  // Exercise both parities and the second bitmap word. The final range
-  // transition enters the state that requires the end anchor.
+TEST(Compile, AlignedDirectoryAfterOddAndEvenRowCounts) {
   for (size_t length : {1u, 2u, 62u, 63u}) {
     SCOPED_TRACE(length);
     std::string pattern = "b(?!x)|" + std::string(length, 'a') + "[一-龥]$";
     CompiledPattern compiled(pattern.c_str());
     ASSERT_TRUE(compiled.ok()) << compiled.error_message();
     const auto* dfa = compiled.dfa();
-    ASSERT_EQ(dfa->header->version, 2);
-    size_t states = dfa->header->num_states;
+    const size_t states = dfa->header->num_states;
     ASSERT_EQ(states, length + 3);
-    ASSERT_EQ(dfa->num_ranges, 1);
+    ASSERT_NE(dfa->range_indices, nullptr);
+    ASSERT_EQ(dfa->range_indices[states], 1u);
 
+    // Rows have 16-bit alignment. The directory and ranges need 32 bits.
     const auto* bytes = reinterpret_cast<const uint8_t*>(dfa->header);
-    size_t bitmap_size = 8 * ((states + 63) / 64);
-    size_t anchors = 16 + 512 * states + bitmap_size + 4 * states;
-    size_t branches = anchors + 2 * bitmap_size;
-    size_t ranges = branches + 16 * states;
-    EXPECT_EQ(dfa->start_anchor_bitmap, bytes + anchors);
-    EXPECT_EQ(dfa->end_anchor_bitmap, bytes + anchors + bitmap_size);
-    EXPECT_EQ(reinterpret_cast<const uint8_t*>(dfa->alive_branches),
-              bytes + branches);
-    ASSERT_EQ(reinterpret_cast<const uint8_t*>(dfa->accepting_branches),
-              bytes + branches + 8 * states);
-    ASSERT_EQ(reinterpret_cast<const uint8_t*>(dfa->ranges),
-              bytes + ranges + 4);
+    const size_t indices = (16 + 278 * states + 3) / 4 * 4;
+    EXPECT_EQ(reinterpret_cast<const uint8_t*>(dfa->rows), bytes + 16);
+    EXPECT_EQ(reinterpret_cast<const uint8_t*>(dfa->range_indices),
+              bytes + indices);
+    EXPECT_EQ(reinterpret_cast<const uint8_t*>(dfa->ranges),
+              bytes + indices + (states + 1) * 4);
 
-    uint16_t accept = dfa->ranges[0].target_state;
+    const uint16_t accept =
+        dfa->ranges[0].targets[IREE_TOKENIZER_UTIL_REGEX_PSEUDO_LETTER - 0x80];
     ASSERT_EQ(accept, states - 1);
-    EXPECT_TRUE(
-        iree_tokenizer_regex_requires_anchor(dfa->end_anchor_bitmap, accept));
-    EXPECT_EQ(iree_tokenizer_regex_branch_mask(dfa->accepting_branches, accept),
-              2u);
+    EXPECT_EQ(dfa->rows[accept].accept_branch,
+              IREE_TOKENIZER_UTIL_REGEX_NO_BRANCH);
+    EXPECT_EQ(dfa->rows[accept].end_branch, 1);
   }
 }
 
@@ -369,8 +366,7 @@ TEST(Compile, RetainsUnconditionalBranchIdentity) {
     auto state =
         iree_tokenizer_regex_dfa_step(dfa, dfa->header->start_state, 'a', 'a');
     ASSERT_NE(state, IREE_TOKENIZER_UTIL_REGEX_NO_TRANSITION);
-    ASSERT_NE(dfa->lookahead, nullptr);
-    EXPECT_EQ(dfa->lookahead[state].fallback_branch, branch);
+    EXPECT_EQ(dfa->rows[state].fallback_branch, branch);
   }
 }
 
@@ -381,11 +377,10 @@ TEST(Compile, SerializedFallbackBranchValidation) {
   auto state =
       iree_tokenizer_regex_dfa_step(dfa, dfa->header->start_state, 'a', 'a');
   ASSERT_NE(state, IREE_TOKENIZER_UTIL_REGEX_NO_TRANSITION);
-  auto* lookahead =
-      const_cast<iree_tokenizer_regex_lookahead_t*>(dfa->lookahead);
-  for (uint8_t branch : {3, 64}) {
+  auto* rows = const_cast<iree_tokenizer_regex_dfa_row_t*>(dfa->rows);
+  for (uint8_t branch : {0, 2, 64}) {
     SCOPED_TRACE(branch);
-    lookahead[state].fallback_branch = branch;
+    rows[state].fallback_branch = branch;
     IREE_EXPECT_STATUS_IS(IREE_STATUS_DATA_LOSS,
                           iree_tokenizer_regex_dfa_validate(dfa));
   }
@@ -500,10 +495,15 @@ TEST(Compile, MaximalLiteralRunProducesIdenticalDfa) {
     CompiledPattern run(test.run);
     ASSERT_TRUE(asserted.ok()) << asserted.error_message();
     ASSERT_TRUE(run.ok()) << run.error_message();
-    EXPECT_EQ(asserted.dfa()->lookahead, nullptr);
+    for (uint16_t i = 0; i < asserted.dfa()->header->num_states; ++i) {
+      EXPECT_EQ(asserted.dfa()->rows[i].lookahead_type,
+                IREE_TOKENIZER_UTIL_REGEX_LOOKAHEAD_NONE);
+    }
     auto size = [](const iree_tokenizer_regex_dfa_t* dfa) {
-      return iree_tokenizer_regex_dfa_binary_size(
-          dfa->header->num_states, dfa->header->flags, dfa->num_ranges);
+      EXPECT_EQ(dfa->ranges, nullptr);
+      return iree_tokenizer_regex_dfa_layout(dfa->header->num_states,
+                                             dfa->header->flags)
+          .ranges;
     };
     ASSERT_EQ(size(asserted.dfa()), size(run.dfa()));
     EXPECT_EQ(0, std::memcmp(asserted.dfa()->header, run.dfa()->header,
@@ -688,12 +688,133 @@ TEST(Compile, ExactRangeCannotHideAnInvalidCategoryTransition) {
   ASSERT_TRUE(pattern.ok()) << pattern.error_message();
   const auto* dfa = pattern.dfa();
   const uint16_t start = dfa->header->start_state;
-  auto* row = const_cast<uint16_t*>(dfa->transitions) + start * 256;
+  auto* row = const_cast<uint16_t*>(dfa->rows[start].transitions);
   // U+0080 takes the exact range, but other codepoints such as U+03B1
   // still use the letter category at byte 0x80.
   row[IREE_TOKENIZER_UTIL_REGEX_PSEUDO_LETTER] = dfa->header->num_states;
   IREE_EXPECT_STATUS_IS(IREE_STATUS_DATA_LOSS,
                         iree_tokenizer_regex_dfa_validate(dfa));
+}
+
+TEST(Compile, ReachableCategoriesDetermineLookaheadConflicts) {
+  // Greek letters and numbers never take both edges, even within the same
+  // interval. The opposite holds when both edges can accept a letter.
+  for (const char* pattern : {R"([\u03B1-\u03B4](?!x)|\p{N}(?!y))",
+                              R"([^\u0080-\uFFFF](?!x)|[\u00E9](?!y))",
+                              R"(\u0085(?!x)|\p{Z}(?!y))"}) {
+    SCOPED_TRACE(pattern);
+    CompiledPattern compiled(pattern);
+    EXPECT_TRUE(compiled.ok()) << compiled.error_message();
+  }
+  for (const char* pattern :
+       {R"([\u03B1-\u03B4](?!x)|\p{L}(?!y))", R"(\u0085(?!x)|\p{C}(?!y))",
+        R"(\uFFFD(?!x)|\p{S}(?!y))"}) {
+    SCOPED_TRACE(pattern);
+    CompiledPattern compiled(pattern);
+    EXPECT_EQ(compiled.status_code(), IREE_STATUS_INVALID_ARGUMENT);
+  }
+}
+
+TEST(Compile, WideMixedIntervalUsesOneRecord) {
+  CompiledPattern compiled("[\\u0080-\U0010FFFF]x|\\p{L}y");
+  ASSERT_TRUE(compiled.ok()) << compiled.error_message();
+  const auto* dfa = compiled.dfa();
+  ASSERT_NE(dfa->range_indices, nullptr);
+  ASSERT_EQ(dfa->range_indices[dfa->header->num_states], 1u);
+  const auto& range = dfa->ranges[0];
+  EXPECT_EQ(range.start, 0x80u);
+  EXPECT_EQ(range.end, 0x10FFFFu);
+  EXPECT_NE(range.targets[IREE_TOKENIZER_UTIL_REGEX_PSEUDO_LETTER - 0x80],
+            range.targets[IREE_TOKENIZER_UTIL_REGEX_PSEUDO_SYMBOL - 0x80]);
+}
+
+TEST(Compile, RowCombinesIntervalsFromManyClasses) {
+  std::string pattern;
+  for (int i = 0; i < 26; ++i) {
+    if (i) {
+      pattern += "|";
+    }
+    pattern += "[\\u" + std::to_string(4100 + i) + "]";
+    pattern += 'a' + i;
+  }
+  CompiledPattern compiled(pattern.c_str());
+  ASSERT_TRUE(compiled.ok()) << compiled.error_message();
+  const auto* dfa = compiled.dfa();
+  ASSERT_NE(dfa->range_indices, nullptr);
+  EXPECT_EQ(dfa->range_indices[dfa->header->start_state + 1], 26u);
+}
+
+TEST(Compile, ExclusionsAloneCannotMakeAnEmptyMatchConsumable) {
+  // The surrogate gap contains no valid UTF-8 scalar.
+  CompiledPattern empty(
+      "^[^\\u0000-\\u007F\\u0080-\\uD7FF\\uE000-\U0010FFFF]*$");
+  EXPECT_EQ(empty.status_code(), IREE_STATUS_INVALID_ARGUMENT);
+  CompiledPattern last(
+      "^[^\\u0000-\\u007F\\u0080-\\uD7FF\\uE000-\U0010FFFE]*$");
+  ASSERT_TRUE(last.ok()) << last.error_message();
+  bool matched = false;
+  IREE_ASSERT_OK(iree_tokenizer_regex_has_match(
+      last.dfa(), IREE_SVL("\U0010FFFF"), &matched));
+  EXPECT_TRUE(matched);
+}
+
+TEST(Compile, LoadRejectsCorruptedRangeDirectoriesAndRecords) {
+  CompiledPattern compiled(R"([\u00E9\u03B1]x)");
+  ASSERT_TRUE(compiled.ok()) << compiled.error_message();
+  const auto* dfa = compiled.dfa();
+  const uint16_t states = dfa->header->num_states;
+  ASSERT_GE(states, 3);
+  ASSERT_NE(dfa->range_indices, nullptr);
+  ASSERT_EQ(dfa->range_indices[1], 2u);
+  ASSERT_EQ(dfa->range_indices[states], 2u);
+  const auto* bytes = reinterpret_cast<const uint8_t*>(dfa->header);
+  const size_t size = reinterpret_cast<const uint8_t*>(dfa->ranges + 2) - bytes;
+  auto check = [&](size_t length, iree_status_code_t code) {
+    iree_tokenizer_regex_dfa_t loaded = *dfa;
+    IREE_EXPECT_STATUS_IS(
+        code, iree_tokenizer_regex_dfa_load(
+                  iree_make_const_byte_span(bytes, length), &loaded));
+    EXPECT_EQ(loaded.header, nullptr);
+    EXPECT_EQ(loaded.ranges, nullptr);
+  };
+  check(size - 1, IREE_STATUS_INVALID_ARGUMENT);
+  check(size - 2 * sizeof(*dfa->ranges) - 1, IREE_STATUS_INVALID_ARGUMENT);
+
+  auto* indices = const_cast<uint32_t*>(dfa->range_indices);
+  indices[states] = UINT32_MAX;
+  check(size, IREE_STATUS_INVALID_ARGUMENT);
+  indices[states] = 0;
+  check(size, IREE_STATUS_DATA_LOSS);
+  indices[states] = 2;
+  indices[0] = 1;
+  check(size, IREE_STATUS_DATA_LOSS);
+  indices[0] = 0;
+  for (uint32_t bad : {1u, 3u}) {
+    indices[2] = bad;
+    check(size, IREE_STATUS_DATA_LOSS);
+  }
+  indices[2] = 2;
+
+  auto* ranges =
+      const_cast<iree_tokenizer_regex_dfa_range_transition_t*>(dfa->ranges);
+  // Reject ASCII, reversed bounds, overlap between neighboring records,
+  // surrogate endpoints, and values beyond the scalar domain.
+  for (uint32_t bad : {0x7Fu, 0xEAu}) {
+    ranges[0].start = bad;
+    check(size, IREE_STATUS_DATA_LOSS);
+  }
+  ranges[0].start = 0xE9;
+  ranges[0].end = ranges[1].start;
+  check(size, IREE_STATUS_DATA_LOSS);
+  ranges[0].end = 0xE9;
+  for (uint32_t bad : {0xD800u, 0x110000u}) {
+    ranges[1].end = bad;
+    check(size, IREE_STATUS_DATA_LOSS);
+  }
+  ranges[1].end = 0x3B1;
+  // Check even a column that U+03B1 never selects.
+  ranges[1].targets[IREE_TOKENIZER_UTIL_REGEX_PSEUDO_OTHER - 0x80] = states;
+  check(size, IREE_STATUS_DATA_LOSS);
 }
 
 TEST(Compile, DfaUnicodeFlag) {
@@ -710,54 +831,44 @@ TEST(Compile, DfaNoUnicodeFlag) {
   EXPECT_FALSE(iree_tokenizer_regex_dfa_uses_unicode(pat.dfa()));
 }
 
-TEST(Compile, CaseInsensitiveCompiles) {
-  // Case insensitive flag should be accepted by the compiler.
-  // Note: The DFA flag is informational only - the compiler handles case
-  // expansion in the transitions, not at runtime.
-  CompiledPattern pat("abc",
+TEST(Compile, GlobalCaseFoldingAppliesToTheClassAndItsLookahead) {
+  CompiledPattern pat("[^a](?!B)",
                       IREE_TOKENIZER_UTIL_REGEX_COMPILE_FLAG_CASE_INSENSITIVE);
   ASSERT_TRUE(pat.ok()) << pat.error_message();
+  const auto* dfa = pat.dfa();
+  const auto* columns = dfa->rows[dfa->header->start_state].transitions;
+  EXPECT_EQ(columns['a'], IREE_TOKENIZER_UTIL_REGEX_NO_TRANSITION);
+  EXPECT_EQ(columns['A'], IREE_TOKENIZER_UTIL_REGEX_NO_TRANSITION);
+  ASSERT_NE(columns['C'], IREE_TOKENIZER_UTIL_REGEX_NO_TRANSITION);
+  EXPECT_EQ(dfa->rows[columns['C']].lookahead_type,
+            IREE_TOKENIZER_UTIL_REGEX_LOOKAHEAD_NEG_FOLDED_CHAR);
+  EXPECT_EQ(dfa->rows[columns['C']].lookahead_data, 'b');
 }
 
-TEST(Compile, StartAnchorSetsDfaFlag) {
-  // ^abc should set the anchor flag.
-  CompiledPattern pat("^abc");
-  ASSERT_TRUE(pat.ok()) << pat.error_message();
-
-  // Verify the DFA has the anchor flag set.
-  EXPECT_TRUE((pat.dfa()->header->flags &
-               IREE_TOKENIZER_UTIL_REGEX_DFA_FLAG_HAS_ANCHORS) != 0)
-      << "DFA should have HAS_ANCHORS flag set for ^abc";
-  EXPECT_NE(pat.dfa()->start_anchor_bitmap, nullptr)
-      << "start_anchor_bitmap should be non-null";
-
-  // Check that start state requires start anchor.
-  uint16_t start_state = pat.dfa()->header->start_state;
-  EXPECT_TRUE(iree_tokenizer_regex_requires_anchor(
-      pat.dfa()->start_anchor_bitmap, start_state))
-      << "Start state should require start anchor for ^abc";
+TEST(Compile, AnchoredPatternHasADistinctDeadStartAfterByteZero) {
+  CompiledPattern compiled("^abc");
+  ASSERT_TRUE(compiled.ok()) << compiled.error_message();
+  const auto* dfa = compiled.dfa();
+  EXPECT_NE(dfa->header->flags & IREE_TOKENIZER_UTIL_REGEX_DFA_FLAG_ANCHORED,
+            0);
+  EXPECT_NE(dfa->header->start_state, dfa->header->unanchored_start_state);
+  EXPECT_EQ(dfa->rows[dfa->header->unanchored_start_state].transitions['a'],
+            IREE_TOKENIZER_UTIL_REGEX_NO_TRANSITION);
 }
 
-TEST(Compile, EndAnchorSetsDfaFlag) {
-  CompiledPattern pat("abc$");
-  ASSERT_TRUE(pat.ok()) << pat.error_message();
-
-  EXPECT_TRUE((pat.dfa()->header->flags &
-               IREE_TOKENIZER_UTIL_REGEX_DFA_FLAG_HAS_ANCHORS) != 0)
-      << "DFA should have HAS_ANCHORS flag set for abc$";
-  EXPECT_NE(pat.dfa()->end_anchor_bitmap, nullptr)
-      << "end_anchor_bitmap should be non-null";
-}
-
-TEST(Compile, LookaheadSetsDfaFlag) {
-  CompiledPattern pat("\\s+(?!\\S)");
-  ASSERT_TRUE(pat.ok()) << pat.error_message();
-
-  EXPECT_TRUE((pat.dfa()->header->flags &
-               IREE_TOKENIZER_UTIL_REGEX_DFA_FLAG_HAS_LOOKAHEAD) != 0)
-      << "DFA should have HAS_LOOKAHEAD flag set for \\s+(?!\\S)";
-  EXPECT_NE(pat.dfa()->lookahead, nullptr)
-      << "lookahead table should be non-null";
+TEST(Compile, LookaheadDefersAcceptanceUntilItPassesOrInputEnds) {
+  CompiledPattern compiled(R"(\s+(?!\S))");
+  ASSERT_TRUE(compiled.ok()) << compiled.error_message();
+  const auto* dfa = compiled.dfa();
+  const auto next = dfa->rows[dfa->header->start_state].transitions[' '];
+  ASSERT_NE(next, IREE_TOKENIZER_UTIL_REGEX_NO_TRANSITION);
+  const auto& row = dfa->rows[next];
+  EXPECT_EQ(row.lookahead_type,
+            IREE_TOKENIZER_UTIL_REGEX_LOOKAHEAD_NEG_SHORTHAND);
+  EXPECT_EQ(row.lookahead_data, IREE_TOKENIZER_UTIL_REGEX_SHORTHAND_S);
+  EXPECT_EQ(row.accept_branch, 0);
+  EXPECT_EQ(row.end_branch, 0);
+  EXPECT_EQ(row.fallback_branch, IREE_TOKENIZER_UTIL_REGEX_NO_BRANCH);
 }
 
 //===----------------------------------------------------------------------===//
@@ -889,7 +1000,7 @@ TEST(Parse, NullArenaReturnsError) {
   iree_tokenizer_regex_ast_node_t* ast = nullptr;
   iree_tokenizer_regex_parse_error_t error = {};
   iree_status_t status =
-      iree_tokenizer_regex_parse(IREE_SV("abc"), nullptr, &ast, &error);
+      iree_tokenizer_regex_parse(IREE_SV("abc"), false, nullptr, &ast, &error);
   IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT, status);
   EXPECT_EQ(ast, nullptr);
 }
@@ -900,112 +1011,33 @@ TEST(Parse, NullOutAstReturnsError) {
   iree_arena_allocator_t arena;
   iree_arena_initialize(&block_pool, &arena);
   iree_tokenizer_regex_parse_error_t error = {};
-  iree_status_t status =
-      iree_tokenizer_regex_parse(IREE_SV("abc"), &arena, nullptr, &error);
+  iree_status_t status = iree_tokenizer_regex_parse(IREE_SV("abc"), false,
+                                                    &arena, nullptr, &error);
   IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT, status);
   iree_arena_deinitialize(&arena);
   iree_arena_block_pool_deinitialize(&block_pool);
 }
 
 //===----------------------------------------------------------------------===//
-// End Anchor Bitmap Tests
-//
-// These tests verify that end_anchor_bitmap is correctly computed when
-// an accept state is reachable via both anchored ($) and unanchored paths.
+// End Anchor Decisions
 //===----------------------------------------------------------------------===//
 
-TEST(Compile, EndAnchorBitmapOptionalAnchor) {
-  // Pattern: a$|a - accept state reachable via anchored and unanchored paths.
-  // The accept state should NOT require end anchor (unanchored path exists).
-  // Since no state requires anchors, HAS_ANCHORS flag should NOT be set.
-  CompiledPattern pat("a$|a");
-  ASSERT_TRUE(pat.ok()) << pat.error_message();
-
-  // HAS_ANCHORS flag should NOT be set because no state requires anchors.
-  // The pattern contains `$`, but the accept is reachable without it.
-  EXPECT_FALSE((pat.dfa()->header->flags &
-                IREE_TOKENIZER_UTIL_REGEX_DFA_FLAG_HAS_ANCHORS) != 0)
-      << "DFA should NOT have HAS_ANCHORS flag (no state requires anchor)";
-
-  // If HAS_ANCHORS is set for some reason, verify no accepts are in bitmap.
-  if (pat.dfa()->end_anchor_bitmap) {
-    for (uint16_t i = 0; i < pat.dfa()->header->num_states; ++i) {
-      if (iree_tokenizer_regex_dfa_is_accepting(pat.dfa(), i)) {
-        EXPECT_FALSE(iree_tokenizer_regex_requires_anchor(
-            pat.dfa()->end_anchor_bitmap, i))
-            << "Accepting state " << i
-            << " should NOT require end anchor for pattern 'a$|a' "
-            << "(reachable via unanchored path)";
+TEST(Compile, OptionalAndRequiredEndAnchors) {
+  for (const char* pattern : {"a$|a", "a|a$", "ab$|ab", "a$|b$", "abc$"}) {
+    SCOPED_TRACE(pattern);
+    const bool requires_end =
+        std::strcmp(pattern, "a$|b$") == 0 || std::strcmp(pattern, "abc$") == 0;
+    CompiledPattern compiled(pattern);
+    ASSERT_TRUE(compiled.ok()) << compiled.error_message();
+    const auto* dfa = compiled.dfa();
+    ASSERT_GT(dfa->header->num_accepting, 0);
+    for (uint16_t i = 0; i < dfa->header->num_states; ++i) {
+      if (!iree_tokenizer_regex_dfa_is_accepting(dfa, i)) {
+        continue;
       }
-    }
-  }
-}
-
-TEST(Compile, EndAnchorBitmapOptionalAnchorReversed) {
-  // Pattern: a|a$ - order reversed, should behave the same as a$|a.
-  // Since no state requires anchors, HAS_ANCHORS flag should NOT be set.
-  CompiledPattern pat("a|a$");
-  ASSERT_TRUE(pat.ok()) << pat.error_message();
-
-  EXPECT_FALSE((pat.dfa()->header->flags &
-                IREE_TOKENIZER_UTIL_REGEX_DFA_FLAG_HAS_ANCHORS) != 0)
-      << "DFA should NOT have HAS_ANCHORS flag (no state requires anchor)";
-
-  if (pat.dfa()->end_anchor_bitmap) {
-    for (uint16_t i = 0; i < pat.dfa()->header->num_states; ++i) {
-      if (iree_tokenizer_regex_dfa_is_accepting(pat.dfa(), i)) {
-        EXPECT_FALSE(iree_tokenizer_regex_requires_anchor(
-            pat.dfa()->end_anchor_bitmap, i))
-            << "Accepting state " << i
-            << " should NOT require end anchor for pattern 'a|a$'";
-      }
-    }
-  }
-}
-
-TEST(Compile, EndAnchorBitmapAllAnchored) {
-  // Pattern: a$|b$ - both branches require end anchor.
-  // All accepting states SHOULD be in end_anchor_bitmap.
-  CompiledPattern pat("a$|b$");
-  ASSERT_TRUE(pat.ok()) << pat.error_message();
-
-  EXPECT_TRUE((pat.dfa()->header->flags &
-               IREE_TOKENIZER_UTIL_REGEX_DFA_FLAG_HAS_ANCHORS) != 0);
-
-  // All accepting states should require end anchor.
-  bool found_accepting = false;
-  for (uint16_t i = 0; i < pat.dfa()->header->num_states; ++i) {
-    if (iree_tokenizer_regex_dfa_is_accepting(pat.dfa(), i)) {
-      found_accepting = true;
-      EXPECT_TRUE(
-          iree_tokenizer_regex_requires_anchor(pat.dfa()->end_anchor_bitmap, i))
-          << "Accepting state " << i
-          << " SHOULD require end anchor for pattern 'a$|b$' "
-          << "(all paths go through $)";
-    }
-  }
-  EXPECT_TRUE(found_accepting) << "Should have at least one accepting state";
-}
-
-TEST(Compile, EndAnchorBitmapTransitive) {
-  // Pattern: ab$|ab - tests transitive propagation through intermediate states.
-  // Since no state requires anchors (unanchored path exists), HAS_ANCHORS
-  // should NOT be set.
-  CompiledPattern pat("ab$|ab");
-  ASSERT_TRUE(pat.ok()) << pat.error_message();
-
-  EXPECT_FALSE((pat.dfa()->header->flags &
-                IREE_TOKENIZER_UTIL_REGEX_DFA_FLAG_HAS_ANCHORS) != 0)
-      << "DFA should NOT have HAS_ANCHORS flag (no state requires anchor)";
-
-  if (pat.dfa()->end_anchor_bitmap) {
-    for (uint16_t i = 0; i < pat.dfa()->header->num_states; ++i) {
-      if (iree_tokenizer_regex_dfa_is_accepting(pat.dfa(), i)) {
-        EXPECT_FALSE(iree_tokenizer_regex_requires_anchor(
-            pat.dfa()->end_anchor_bitmap, i))
-            << "Accepting state " << i
-            << " should NOT require end anchor for pattern 'ab$|ab'";
-      }
+      EXPECT_EQ(dfa->rows[i].end_branch, 0);
+      EXPECT_EQ(dfa->rows[i].accept_branch,
+                requires_end ? IREE_TOKENIZER_UTIL_REGEX_NO_BRANCH : 0);
     }
   }
 }

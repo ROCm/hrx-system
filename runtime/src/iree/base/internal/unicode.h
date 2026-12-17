@@ -374,6 +374,13 @@ iree_unicode_category(uint32_t codepoint) {
   return iree_unicode_category_lookup(codepoint);
 }
 
+// Union of the major category bits of all Unicode scalars in the inclusive
+// non-ASCII interval [first, last]. Unassigned scalars belong to Other.
+// Empty intervals, including surrogate-only intervals, have no categories.
+// The independent MARK_NONSPACING flag is excluded.
+iree_unicode_category_t iree_unicode_non_ascii_categories(uint32_t first,
+                                                          uint32_t last);
+
 // Returns true if |codepoint| is a letter (L category).
 static inline bool iree_unicode_is_letter(uint32_t codepoint) {
   return (iree_unicode_category(codepoint) & IREE_UNICODE_CATEGORY_LETTER) != 0;

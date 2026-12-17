@@ -423,6 +423,33 @@ TEST_F(TiktokenTest, ConstructFromMinimalData) {
   iree_tokenizer_free(tokenizer);
 }
 
+TEST_F(TiktokenTest, OverlappingClassChangesBpeMergeBoundary) {
+  const std::string data = GenerateMinimalTiktokenData();
+  const iree_tokenizer_tiktoken_config_t config = {
+      .pattern = IREE_SVL(R"([\u0080-\u00FF]x|\p{L}th|.)"),
+      .special_token_count = 0,
+      .special_token_strings = nullptr,
+      .special_token_ids = nullptr,
+  };
+  iree_tokenizer_t* tokenizer = nullptr;
+  IREE_ASSERT_OK(iree_tokenizer_from_tiktoken(
+      iree_make_string_view(data.data(), data.size()), &config, allocator_,
+      &tokenizer));
+
+  // Both non-ASCII scalars are in the range, but only the letter enables
+  // the second branch. The two bytes of "th" merge only within one match.
+  std::vector<int32_t> ids(8);
+  iree_host_size_t count = 0;
+  IREE_EXPECT_OK(iree_tokenizer_encode(
+      tokenizer, IREE_SVL("éth±th"), IREE_TOKENIZER_ENCODE_FLAG_NONE,
+      iree_tokenizer_make_token_output(ids.data(), nullptr, nullptr,
+                                       ids.size()),
+      allocator_, &count));
+  ids.resize(count);
+  EXPECT_EQ(ids, (std::vector<int32_t>{195, 169, 258, 194, 177, 116, 104}));
+  iree_tokenizer_free(tokenizer);
+}
+
 TEST_F(TiktokenTest, ConstructWithShuffledByteOrder) {
   std::string data = GenerateShuffledTiktokenData();
 
