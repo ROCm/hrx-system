@@ -620,7 +620,7 @@ class SlabAllocationQueueTest : public AllocationQueueTest {
     };
     IREE_ASSERT_OK(iree_hal_amd_fabric_slab_provider_create(
         device_, &native_.api, iree_hal_device_event_sink_discard(), queue_,
-        &provider_options, iree_allocator_system(), &provider_));
+        &provider_options, {}, iree_allocator_system(), &provider_));
   }
 
   void TearDown() override {

@@ -228,6 +228,16 @@ class CpuXdnaNativeTest : public ::testing::TestWithParam<CpuHandoffMode> {
     IREE_ASSERT_OK(iree_hal_slab_pool_create(device_group_, scope, &options,
                                              iree_allocator_system(),
                                              &memory_pool_));
+    iree_hal_pool_capabilities_t capabilities;
+    iree_hal_pool_query_capabilities(memory_pool_, &capabilities);
+    if (options.owned.mode == IREE_HAL_SLAB_POOL_IMPORT_ONLY) {
+      EXPECT_EQ(capabilities.allocation_limits, nullptr);
+    } else {
+      ASSERT_NE(capabilities.allocation_limits, nullptr);
+      EXPECT_TRUE(iree_hal_memory_limit_id_equal(
+          capabilities.allocation_limits->storage_id,
+          iree_hal_pool_host_allocation_limits()->storage_id));
+    }
   }
 
   iree_hal_memory_scope_t QueueScope(iree_hal_queue_t* queue) {

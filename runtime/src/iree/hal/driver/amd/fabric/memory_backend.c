@@ -30,6 +30,8 @@ typedef struct iree_hal_amd_fabric_slab_pool_plan_t {
   iree_hal_device_event_sink_t event_sink;
   // Qualified native allocation policy copied by the created provider.
   iree_hal_amd_fabric_slab_provider_options_t provider_options;
+  // Immutable native limits translated only if this plan is selected.
+  iree_hal_amd_fabric_slab_limits_t limits;
   // Whether this pool may acquire owned backing.
   iree_hal_slab_pool_owned_mode_t owned_mode;
   // Import policies borrowed through synchronous pool construction.
@@ -69,7 +71,7 @@ static iree_status_t iree_hal_amd_fabric_slab_pool_plan_create(
   iree_hal_slab_provider_t* provider = NULL;
   iree_status_t status = iree_hal_amd_fabric_slab_provider_create(
       plan->device, plan->api, plan->event_sink,
-      plan->progress.allocation_queue, &plan->provider_options,
+      plan->progress.allocation_queue, &plan->provider_options, plan->limits,
       iree_hal_device_host_allocator(plan->device), &provider);
   if (iree_status_is_ok(status)) {
     const iree_hal_passthrough_pool_options_t options = {
@@ -407,14 +409,67 @@ static iree_status_t iree_hal_amd_fabric_slab_pool_prepare_host_source(
   return iree_ok_status();
 }
 
+// A profile and the immutable bounds of the creator selected for its complete
+// access set. Registration and import profiles have no owned bounds.
+typedef struct iree_hal_amd_fabric_slab_profile_t {
+  // Qualified profile detached from the temporary output extension.
+  amdf_memory_profile_t profile;
+  // Number of additional limits reported by the selected creator.
+  uint32_t limit_count;
+  // Immutable native bounds borrowed from the scope and access devices.
+  const amdf_memory_limit_t* limits;
+} iree_hal_amd_fabric_slab_profile_t;
+
+static amdf_status_t iree_hal_amd_fabric_slab_pool_query_profile(
+    const amdf_api_t* api, amdf_memory_scope_t* scope, uint32_t ordinal,
+    uint32_t access_count, const amdf_memory_device_access_t* accesses,
+    iree_hal_amd_fabric_slab_profile_t* out_candidate,
+    amdf_memory_access_capabilities_t* out_capabilities) {
+  amdf_memory_profile_limits_t limits = {
+      .type = AMDF_STRUCTURE_TYPE_MEMORY_PROFILE_LIMITS,
+      .structure_size = sizeof(limits),
+  };
+  out_candidate->profile = (amdf_memory_profile_t){
+      .type = AMDF_STRUCTURE_TYPE_MEMORY_PROFILE,
+      .structure_size = sizeof(out_candidate->profile),
+      .next = &limits,
+  };
+  const amdf_status_t status = api->memory_scope_query_device_profile(
+      scope, ordinal, access_count, accesses, &out_candidate->profile,
+      out_capabilities);
+  out_candidate->profile.next = NULL;
+  out_candidate->limit_count = limits.count;
+  out_candidate->limits = limits.values;
+  return status;
+}
+
+static iree_hal_memory_limit_id_t iree_hal_amd_fabric_memory_storage_id(
+    amdf_instance_t* instance, amdf_memory_scope_t* scope,
+    const amdf_memory_scope_info_t* info) {
+  if (iree_any_bit_set(info->flags, AMDF_MEMORY_SCOPE_FLAG_SYSTEM_BACKED)) {
+    return iree_hal_pool_host_allocation_limits()->storage_id;
+  }
+  if (info->kind == AMDF_MEMORY_SCOPE_KIND_LOCAL) {
+    return (iree_hal_memory_limit_id_t){
+        .domain = instance,
+        .words = {info->physical_endpoint_id.words[0],
+                  info->physical_endpoint_id.words[1]},
+    };
+  }
+  // A private scope identifies only its own storage.
+  return (iree_hal_memory_limit_id_t){.domain = scope};
+}
+
 static iree_status_t iree_hal_amd_fabric_slab_pool_emit_plan(
     const iree_hal_amd_fabric_memory_backend_t* owner,
     const iree_hal_amd_fabric_memory_storage_t* storage,
     iree_hal_pool_placement_t placement,
     const iree_hal_amd_fabric_slab_pool_query_t* query,
-    const amdf_memory_profile_t* profile, uint64_t physical_capacity,
+    iree_hal_amd_fabric_slab_profile_t* candidate,
+    const amdf_memory_scope_info_t* scope_info,
     const iree_hal_amd_fabric_import_route_t* imports,
     const amdf_memory_access_capabilities_t* profile_capabilities) {
+  amdf_memory_profile_t* profile = candidate ? &candidate->profile : NULL;
   iree_hal_memory_type_t memory_type = storage->memory_type;
   amdf_memory_placement_t native_placement = {0};
   if (profile && query->placement_node &&
@@ -462,15 +517,12 @@ static iree_status_t iree_hal_amd_fabric_slab_pool_emit_plan(
                (iree_host_size_t)profile->ordinal * query->access_count))) {
     return iree_ok_status();
   }
-  amdf_memory_profile_t owned_profile = {0};
-  if (profile) {
-    owned_profile = *profile;
-    if (!iree_hal_amd_fabric_memory_constrain_profile(
-            (iree_hal_external_storage_class_t){0},
-            query->options->owned.exports, &owned_profile)) {
-      return iree_ok_status();
-    }
-    profile = &owned_profile;
+  // Import profiles have already been copied. This is the final use of the
+  // candidate, so owned geometry can be constrained in place.
+  if (profile && !iree_hal_amd_fabric_memory_constrain_profile(
+                     (iree_hal_external_storage_class_t){0},
+                     query->options->owned.exports, profile)) {
+    return iree_ok_status();
   }
 
   iree_hal_pool_host_access_t host = query->scope.host;
@@ -700,7 +752,6 @@ static iree_status_t iree_hal_amd_fabric_slab_pool_emit_plan(
       .memory =
           {
               .scope = storage->scope,
-              .profile = profile ? *profile : (amdf_memory_profile_t){0},
               .placement = native_placement,
               .access_count = query->access_count,
               .accesses = plan->accesses,
@@ -713,7 +764,6 @@ static iree_status_t iree_hal_amd_fabric_slab_pool_emit_plan(
               .atomic_accesses = atomic_accesses,
               .exports = query->options->owned.exports,
           },
-      .physical_capacity = physical_capacity,
       .import_count = query->options->imports.class_count,
       .imports = import_routes,
       .binding_count = binding_count,
@@ -744,10 +794,12 @@ static iree_status_t iree_hal_amd_fabric_slab_pool_emit_plan(
     }
     plan->provider_options.memory.required_flags |=
         query->asan->application_source_flags;
+    // The stronger access set may select a different creator. Replace its
+    // limits together with the owned profile.
     const amdf_status_t native_status =
-        owner->native.api->memory_scope_query_device_profile(
-            storage->scope, profile->ordinal, query->access_count,
-            plan->accesses, &plan->provider_options.memory.profile,
+        iree_hal_amd_fabric_slab_pool_query_profile(
+            owner->native.api, storage->scope, profile->ordinal,
+            query->access_count, plan->accesses, candidate,
             query->capabilities);
     if (!amdf_status_is_ok(native_status)) {
       iree_hal_amd_fabric_slab_pool_plan_destroy(&plan->base);
@@ -756,20 +808,30 @@ static iree_status_t iree_hal_amd_fabric_slab_pool_emit_plan(
                  : IREE_HAL_AMD_STATUS_FROM_AMDF(native_status,
                                                  "ASAN owned backing profile");
     }
-    amdf_memory_construction_capabilities_t* allocation =
-        &plan->provider_options.memory.profile.allocation;
-    if (!iree_math_checked_lcm_u64(
+    amdf_memory_construction_capabilities_t* allocation = &profile->allocation;
+    if (!amdf_status_is_ok(profile->availability) ||
+        !iree_math_checked_lcm_u64(
             allocation->byte_length_granularity,
             query->asan->application_info.mapping_granularity,
             &allocation->byte_length_granularity) ||
         allocation->byte_length_granularity > allocation->maximum_byte_length ||
         !iree_hal_amd_fabric_memory_constrain_profile(
             (iree_hal_external_storage_class_t){0},
-            query->options->owned.exports,
-            &plan->provider_options.memory.profile)) {
+            query->options->owned.exports, profile)) {
       iree_hal_amd_fabric_slab_pool_plan_destroy(&plan->base);
       return iree_ok_status();
     }
+  }
+  if (profile) {
+    plan->provider_options.memory.profile = *profile;
+    plan->limits = (iree_hal_amd_fabric_slab_limits_t){
+        .storage_id = iree_hal_amd_fabric_memory_storage_id(
+            owner->native.instance, storage->scope, scope_info),
+        .physical_capacity = scope_info->capacity_byte_length,
+        .instance = owner->native.instance,
+        .count = candidate->limit_count,
+        .values = candidate->limits,
+    };
   }
   plan->owned_mode = query->options->owned.mode;
   plan->import_classes = query->options->imports.classes;
@@ -1074,8 +1136,8 @@ static iree_status_t iree_hal_amd_fabric_slab_pool_query_storage(
   }
   IREE_RETURN_IF_ERROR(IREE_STRUCT_LAYOUT(
       0, &routes_size,
-      IREE_STRUCT_FIELD(scope_info.memory_profile_count, amdf_memory_profile_t,
-                        &profiles_offset),
+      IREE_STRUCT_FIELD(scope_info.memory_profile_count,
+                        iree_hal_amd_fabric_slab_profile_t, &profiles_offset),
       IREE_STRUCT_FIELD(capabilities_count, amdf_memory_access_capabilities_t,
                         &capabilities_offset),
       IREE_STRUCT_FIELD(capabilities_count, amdf_memory_program_atomics_t,
@@ -1085,8 +1147,9 @@ static iree_status_t iree_hal_amd_fabric_slab_pool_query_storage(
   uint8_t* routes = NULL;
   IREE_RETURN_IF_ERROR(iree_allocator_malloc(query->host_allocator, routes_size,
                                              (void**)&routes));
-  amdf_memory_profile_t* profiles =
-      routes ? (amdf_memory_profile_t*)(routes + profiles_offset) : NULL;
+  iree_hal_amd_fabric_slab_profile_t* profiles =
+      routes ? (iree_hal_amd_fabric_slab_profile_t*)(routes + profiles_offset)
+             : NULL;
   amdf_memory_access_capabilities_t* profile_capabilities =
       routes
           ? (amdf_memory_access_capabilities_t*)(routes + capabilities_offset)
@@ -1104,22 +1167,18 @@ static iree_status_t iree_hal_amd_fabric_slab_pool_query_storage(
        profile_ordinal < scope_info.memory_profile_count &&
        iree_status_is_ok(status);
        ++profile_ordinal) {
-    amdf_memory_profile_t* profile = &profiles[profile_count];
+    iree_hal_amd_fabric_slab_profile_t* candidate = &profiles[profile_count];
     amdf_memory_access_capabilities_t* capabilities =
         profile_capabilities +
         (iree_host_size_t)profile_ordinal * query->access_count;
-    *profile = (amdf_memory_profile_t){
-        .type = AMDF_STRUCTURE_TYPE_MEMORY_PROFILE,
-        .structure_size = sizeof(*profile),
-    };
     iree_hal_amd_fabric_memory_initialize_capabilities(
         query->access_count, capabilities,
         program_atomics +
             (iree_host_size_t)profile_ordinal * query->access_count);
     const amdf_status_t native_status =
-        owner->native.api->memory_scope_query_device_profile(
-            storage->scope, profile_ordinal, query->access_count,
-            query->accesses, profile, capabilities);
+        iree_hal_amd_fabric_slab_pool_query_profile(
+            owner->native.api, storage->scope, profile_ordinal,
+            query->access_count, query->accesses, candidate, capabilities);
     if (native_status == amdf_make_api_status(AMDF_STATUS_CODE_UNSUPPORTED)) {
       continue;
     }
@@ -1127,7 +1186,8 @@ static iree_status_t iree_hal_amd_fabric_slab_pool_query_storage(
                                            "memory_scope_query_device_profile");
     // Optional routes retain their description even when a native prerequisite
     // is absent. Only available routes can supply allocations or imports.
-    if (iree_status_is_ok(status) && amdf_status_is_ok(profile->availability)) {
+    if (iree_status_is_ok(status) &&
+        amdf_status_is_ok(candidate->profile.availability)) {
       ++profile_count;
     }
   }
@@ -1140,7 +1200,7 @@ static iree_status_t iree_hal_amd_fabric_slab_pool_query_storage(
         policy->storage_class;
     supported = false;
     for (uint32_t p = 0; p < profile_count; ++p) {
-      amdf_memory_profile_t candidate = profiles[p];
+      amdf_memory_profile_t candidate = profiles[p].profile;
       const amdf_memory_profile_t* profile = &candidate;
       if (iree_all_bits_set(profile->supported_flags, query->required_flags) &&
           iree_hal_amd_fabric_memory_supports_import(profile, storage_class) &&
@@ -1168,14 +1228,14 @@ static iree_status_t iree_hal_amd_fabric_slab_pool_query_storage(
   if (supported && iree_status_is_ok(status)) {
     if (query->options->owned.mode == IREE_HAL_SLAB_POOL_IMPORT_ONLY) {
       status = iree_hal_amd_fabric_slab_pool_emit_plan(
-          owner, storage, placement, query, NULL, 0, imports,
+          owner, storage, placement, query, NULL, &scope_info, imports,
           profile_capabilities);
     } else {
       for (uint32_t p = 0; p < profile_count && iree_status_is_ok(status);
            ++p) {
         status = iree_hal_amd_fabric_slab_pool_emit_plan(
-            owner, storage, placement, query, &profiles[p],
-            scope_info.capacity_byte_length, imports, profile_capabilities);
+            owner, storage, placement, query, &profiles[p], &scope_info,
+            imports, profile_capabilities);
       }
     }
   }

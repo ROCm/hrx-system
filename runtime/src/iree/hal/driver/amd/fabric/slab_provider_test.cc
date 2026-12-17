@@ -497,7 +497,7 @@ class SlabProviderTest : public ::testing::Test {
     options.maintenance_alignment = 64;
     IREE_ASSERT_OK(iree_hal_amd_fabric_slab_provider_create(
         devices_[0], &native_.api, iree_hal_device_event_sink_discard(),
-        allocation_queue_, &options, iree_allocator_system(), &provider_));
+        allocation_queue_, &options, {}, iree_allocator_system(), &provider_));
   }
 
   void TearDown() override {

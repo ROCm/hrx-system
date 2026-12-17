@@ -12,22 +12,6 @@
 
 namespace iree::hal::amd::fabric {
 
-TEST_F(MemoryBackendTest, PhysicalCapacityIsCapturedWithoutBacking) {
-  for (uint64_t capacity : {UINT64_C(0), UINT64_C(1) << 40}) {
-    SCOPED_TRACE(capacity);
-    native_.system_scope.physical_capacity = capacity;
-    iree_hal_pool_t* pool = nullptr;
-    IREE_ASSERT_OK(CreatePool(IREE_HAL_BUFFER_USAGE_STORAGE, &pool));
-    const int query_count = native_.scope_query_count;
-    iree_hal_pool_capabilities_t capabilities;
-    iree_hal_pool_query_capabilities(pool, &capabilities);
-    EXPECT_EQ(capabilities.physical_capacity, capacity);
-    EXPECT_EQ(native_.scope_query_count, query_count);
-    EXPECT_EQ(native_.create_count, 0);
-    iree_hal_pool_release(pool);
-  }
-}
-
 TEST_F(MemoryBackendTest, ProgramVisibilityUsesTheNativeMemoryIssuer) {
   // Shader and DMA programs need visibility even when neither has atomics and
   // queue commands cannot fall back to shader execution.
@@ -391,6 +375,7 @@ TEST_F(MemoryBackendTest, RegisteredIoRequiresConcurrentRegistration) {
 
 TEST_F(MemoryBackendTest, UnavailableProfilesPreserveAvailableAllocation) {
   native_.host_placement_enabled = true;
+  native_.system_scope.limits = {{{{1, 2}}, UINT64_C(1) << 32}};
   for (const int error : {ENOENT, EACCES}) {
     SCOPED_TRACE(error);
     for (uint32_t unavailable_ordinal : {0u, 1u}) {
@@ -403,6 +388,11 @@ TEST_F(MemoryBackendTest, UnavailableProfilesPreserveAvailableAllocation) {
       IREE_ASSERT_OK(CreatePool(IREE_HAL_BUFFER_USAGE_STORAGE, &pool));
       const int qualified_queries = native_.pair_query_count;
       EXPECT_GT(qualified_queries, pair_queries);
+      iree_hal_pool_capabilities_t capabilities;
+      iree_hal_pool_query_capabilities(pool, &capabilities);
+      ASSERT_NE(capabilities.allocation_limits, nullptr);
+      EXPECT_EQ(capabilities.allocation_limits->count,
+                unavailable_ordinal == 0 ? 0u : 1u);
       iree_hal_buffer_t* buffer = nullptr;
       IREE_ASSERT_OK(iree_hal_pool_allocate_buffer(
           pool, iree_hal_make_pool_reservation_request(64, 64),

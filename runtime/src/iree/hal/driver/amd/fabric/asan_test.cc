@@ -433,7 +433,7 @@ TEST_P(QuarantineLifetimeTest, ProviderCleanupPrecedesBothBorrowedDevices) {
   iree_hal_slab_provider_t* provider = nullptr;
   IREE_ASSERT_OK(iree_hal_amd_fabric_slab_provider_create(
       devices[GetParam() % 2], &native_.api,
-      iree_hal_device_event_sink_stderr(), queue, &options,
+      iree_hal_device_event_sink_stderr(), queue, &options, {},
       iree_allocator_system(), &provider));
 
   iree_hal_slab_t slab = {};
