@@ -10,6 +10,7 @@
 
 #include "loom/analysis/storage_access.h"
 #include "loom/analysis/symbolic_projection.h"
+#include "loom/analysis/view_regions.h"
 #include "loom/error/error_catalog.h"
 #include "loom/error/parameter.h"
 #include "loom/ops/channel/ops.h"
@@ -17,6 +18,7 @@
 #include "loom/ops/kernel/ops.h"
 #include "loom/ops/pipeline/ops.h"
 #include "loom/ops/type_registry.h"
+#include "loom/ops/view/ops.h"
 #include "loom/util/fact_cfg.h"
 #include "loom/util/fact_extensions.h"
 
@@ -741,9 +743,10 @@ static bool loom_pipeline_transport_recurrence(
 // the entire invocation. Capture ordinals survive worker cloning and pruning.
 static iree_status_t loom_pipeline_transport_address(
     iree_arena_allocator_t* arena, const loom_pipeline_worker_t* worker,
-    const loom_value_fact_cfg_region_t* structure, uint16_t scope,
-    const loom_symbolic_expr_t* offset, loom_pipeline_transport_phase_t* phase,
-    bool* out_valid) {
+    const loom_value_fact_cfg_region_t* structure,
+    const loom_symbolic_expr_t* offset,
+    loom_pipeline_indexed_transport_t* indexed,
+    loom_pipeline_transport_phase_t* phase, bool* out_valid) {
   *out_valid = false;
   if (!loom_symbolic_expr_is_linear(offset)) {
     return iree_ok_status();
@@ -755,23 +758,39 @@ static iree_status_t loom_pipeline_transport_address(
   const loom_symbolic_term_t* terms[2] = {NULL, NULL};
   uint32_t count = 0;
   iree_host_size_t capture_count = 0;
+  const loom_symbolic_term_t* displacement = NULL;
   for (iree_host_size_t i = 0; i < offset->term_count; ++i) {
-    const loom_value_t* value =
-        loom_module_value(module, offset->terms[i].value_id);
+    const loom_symbolic_term_t* term = &offset->terms[i];
+    if (indexed && term->value_id == loom_view_load_result(indexed->load) &&
+        term->coefficient == 1) {
+      displacement = term;
+      continue;
+    }
+    const loom_value_t* value = loom_module_value(module, term->value_id);
     if (loom_value_is_block_arg(value) &&
         loom_value_def_block(value) == entry) {
       ++capture_count;
     } else if (count == IREE_ARRAYSIZE(terms)) {
       return iree_ok_status();
     } else {
-      terms[count++] = &offset->terms[i];
+      terms[count++] = term;
     }
+  }
+  if (indexed) {
+    if (!displacement) {
+      return iree_ok_status();
+    }
+    const loom_value_facts_t facts = loom_value_fact_table_lookup(
+        &worker->facts, displacement->relation_value_id);
+    indexed->minimum = facts.range_lo;
+    indexed->maximum = facts.range_hi;
   }
   phase->base_byte_offset = offset->constant;
   phase->period = phase->transfers;
   loom_pipeline_transport_window_t window = {0};
-  if (count && !loom_pipeline_transport_recurrence(
-                   worker, structure, scope, terms, count, phase, &window)) {
+  if (count &&
+      !loom_pipeline_transport_recurrence(worker, structure, phase->scope,
+                                          terms, count, phase, &window)) {
     return iree_ok_status();
   }
   if (window.count) {
@@ -784,9 +803,9 @@ static iree_status_t loom_pipeline_transport_address(
   loom_pipeline_transport_capture_t* captures = NULL;
   IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
       arena, capture_count, sizeof(*captures), (void**)&captures));
-  for (iree_host_size_t i = 0, capture = 0; i < offset->term_count; ++i) {
+  for (iree_host_size_t i = 0, capture = 0; capture < capture_count; ++i) {
     const loom_symbolic_term_t* term = &offset->terms[i];
-    if (term != terms[0] && term != terms[1]) {
+    if (term != terms[0] && term != terms[1] && term != displacement) {
       captures[capture++] = (loom_pipeline_transport_capture_t){
           .argument =
               loom_value_def_index(loom_module_value(module, term->value_id)),
@@ -801,27 +820,32 @@ static iree_status_t loom_pipeline_transport_address(
 
 // A phase completes each copy before returning its record. An input can
 // additionally hold one outer read across several independently published
-// records. A standalone output (input == NULL) has no such lease.
+// records. An indexed phase reads its binding displacement from a
+// separate channel and may either receive or send records.
 static iree_status_t loom_pipeline_transport_phase(
     iree_arena_allocator_t* arena, const loom_pipeline_worker_t* worker,
     const loom_value_fact_cfg_region_t* structure,
     const loom_kernel_async_stream_t* const* block_streams,
     const loom_pipeline_transport_step_t* body,
     const loom_pipeline_transport_input_t* input,
+    loom_pipeline_indexed_transport_t* indexed,
     loom_pipeline_transport_phase_t* phase, bool* out_valid) {
   *out_valid = false;
   if (body[1].kind != LOOM_PIPELINE_TRANSPORT_STEP_TRANSFER ||
       body[2].kind != LOOM_PIPELINE_TRANSPORT_STEP_WAIT) {
     return iree_ok_status();
   }
-  if (input) {
+  const bool ingress =
+      input || (indexed && loom_channel_reserve_isa(body[0].op));
+  if (ingress) {
     if (!loom_channel_reserve_isa(body[0].op) ||
         !loom_channel_publish_isa(body[3].op) ||
         loom_channel_publish_write(body[3].op) !=
             loom_channel_reserve_write(body[0].op)) {
       return iree_ok_status();
     }
-  } else if (!loom_channel_release_isa(body[3].op) ||
+  } else if (!loom_channel_acquire_isa(body[0].op) ||
+             !loom_channel_release_isa(body[3].op) ||
              loom_channel_plan_admission(
                  &worker->channels, loom_channel_release_read(body[3].op)) !=
                  loom_channel_acquire_read(body[0].op)) {
@@ -868,10 +892,11 @@ static iree_status_t loom_pipeline_transport_phase(
   loom_view_region_table_try_lookup(&worker->asynchronous.movement.view_regions,
                                     transfer->request.dest.value_id,
                                     &destination);
-  const loom_view_region_t* record = input ? destination : source;
-  const loom_view_region_t* enclosing = input ? source : destination;
-  const loom_value_id_t payload = input ? loom_channel_reserve_view(body[0].op)
-                                        : loom_channel_acquire_view(body[0].op);
+  const loom_view_region_t* record = ingress ? destination : source;
+  const loom_view_region_t* enclosing = ingress ? source : destination;
+  const loom_value_id_t payload = ingress
+                                      ? loom_channel_reserve_view(body[0].op)
+                                      : loom_channel_acquire_view(body[0].op);
   if (record->base_view_value_id != payload ||
       !loom_symbolic_expr_is_constant(&record->projection_byte_offset)) {
     return iree_ok_status();
@@ -885,8 +910,8 @@ static iree_status_t loom_pipeline_transport_phase(
     }
     offset = &enclosing->projection_byte_offset;
   }
-  return loom_pipeline_transport_address(arena, worker, structure, phase->scope,
-                                         offset, phase, out_valid);
+  return loom_pipeline_transport_address(arena, worker, structure, offset,
+                                         indexed, phase, out_valid);
 }
 
 static iree_status_t loom_pipeline_transport_phases(
@@ -904,8 +929,9 @@ static iree_status_t loom_pipeline_transport_phases(
   if (acquired && transport->count == 4) {
     loom_pipeline_transport_phase_t phase;
     bool valid = false;
-    IREE_RETURN_IF_ERROR(loom_pipeline_transport_phase(
-        arena, worker, structure, block_streams, steps, NULL, &phase, &valid));
+    IREE_RETURN_IF_ERROR(
+        loom_pipeline_transport_phase(arena, worker, structure, block_streams,
+                                      steps, NULL, NULL, &phase, &valid));
     if (valid) {
       loom_pipeline_transport_phase_t* output;
       IREE_RETURN_IF_ERROR(
@@ -944,8 +970,9 @@ static iree_status_t loom_pipeline_transport_phases(
   const loom_pipeline_transport_step_t* body = steps + acquired;
   loom_pipeline_transport_phase_t first;
   bool valid = false;
-  IREE_RETURN_IF_ERROR(loom_pipeline_transport_phase(
-      arena, worker, structure, block_streams, body, &input, &first, &valid));
+  IREE_RETURN_IF_ERROR(
+      loom_pipeline_transport_phase(arena, worker, structure, block_streams,
+                                    body, &input, NULL, &first, &valid));
   if (!valid) {
     return iree_ok_status();
   }
@@ -958,7 +985,7 @@ static iree_status_t loom_pipeline_transport_phases(
   phases[0] = first;
   for (iree_host_size_t i = 1; i < input.phase_count; ++i) {
     IREE_RETURN_IF_ERROR(loom_pipeline_transport_phase(
-        arena, worker, structure, block_streams, &body[i * 4], &input,
+        arena, worker, structure, block_streams, &body[i * 4], &input, NULL,
         &phases[i], &valid));
     if (!valid) {
       return iree_ok_status();
@@ -967,6 +994,54 @@ static iree_status_t loom_pipeline_transport_phases(
   input.phases = phases;
   *retained = input;
   worker->transport.input = retained;
+  return iree_ok_status();
+}
+
+// Keep the controlling read separate from the records passed through the
+// DMA ring. The load contributes exactly once, outside the record loops.
+static iree_status_t loom_pipeline_indexed_transport(
+    iree_arena_allocator_t* arena,
+    const loom_value_fact_cfg_region_t* structure,
+    const loom_kernel_async_stream_t* const* block_streams,
+    const loom_pipeline_transport_step_t* steps, const loom_op_t* load,
+    loom_pipeline_worker_t* worker) {
+  if (steps[0].scope != LOOM_CFG_LOOP_NEST_NONE ||
+      steps[5].scope != LOOM_CFG_LOOP_NEST_NONE ||
+      !loom_channel_release_isa(steps[5].op) ||
+      loom_channel_plan_admission(&worker->channels,
+                                  loom_channel_release_read(steps[5].op)) !=
+          loom_channel_acquire_read(steps[0].op) ||
+      worker->completion.requirement !=
+          LOOM_CHANNEL_COMPLETION_REQUIREMENT_NONE) {
+    return iree_ok_status();
+  }
+  loom_pipeline_indexed_transport_t indexed = {
+      .acquisition = steps[0].source.channel, .load = load};
+  bool valid = false;
+  IREE_RETURN_IF_ERROR(loom_pipeline_transport_phase(
+      arena, worker, structure, block_streams, steps + 1, NULL, &indexed,
+      &indexed.phase, &valid));
+  if (!valid) {
+    return iree_ok_status();
+  }
+  loom_view_region_t element;
+  bool derived;
+  IREE_RETURN_IF_ERROR(loom_view_region_table_derive_element_region(
+      &worker->asynchronous.movement.view_regions, loom_view_load_view(load),
+      loom_view_load_static_indices(load), loom_view_load_indices(load),
+      &element, &derived));
+  if (!derived ||
+      element.base_view_value_id != loom_channel_acquire_view(steps[0].op) ||
+      !loom_symbolic_expr_is_constant(&element.projection_byte_offset)) {
+    return iree_ok_status();
+  }
+  indexed.byte_offset = element.projection_byte_offset.constant;
+  indexed.byte_length = element.static_element_byte_count;
+  loom_pipeline_indexed_transport_t* retained;
+  IREE_RETURN_IF_ERROR(
+      iree_arena_allocate(arena, sizeof(*retained), (void**)&retained));
+  *retained = indexed;
+  worker->transport.indexed = retained;
   return iree_ok_status();
 }
 
@@ -1016,6 +1091,7 @@ static iree_status_t loom_pipeline_worker_transport(
       arena, graph->block_count, sizeof(*streams), (void**)&streams));
   const uint16_t* order = worker->block_order;
   iree_host_size_t count = 0, stream_count = 0;
+  const loom_op_t* load = NULL;
   for (iree_host_size_t b = 0; b < graph->reverse_postorder.count; ++b) {
     const uint16_t block_index = order[b];
     const uint16_t scope =
@@ -1051,6 +1127,13 @@ static iree_status_t loom_pipeline_worker_transport(
             .kind = LOOM_PIPELINE_TRANSPORT_STEP_WAIT,
             .scope = scope};
         ++wait;
+      } else if (loom_view_load_isa(op) && worker->asynchronous.streams &&
+                 !load && count == 1 && scope == LOOM_CFG_LOOP_NEST_NONE &&
+                 loom_channel_acquire_isa(steps[0].op) &&
+                 !loom_channel_acquire_mode(steps[0].op) &&
+                 !loom_traits_have_observable_effects(
+                     loom_op_effective_traits(module, op))) {
+        load = op;
       } else if (!iree_any_bit_set(op->traits, LOOM_TRAIT_TERMINATOR) &&
                  !loom_kernel_async_group_isa(op)) {
         const loom_trait_flags_t traits = loom_op_effective_traits(module, op);
@@ -1062,6 +1145,13 @@ static iree_status_t loom_pipeline_worker_transport(
         }
       }
     }
+  }
+  if (load) {
+    if (count != 6) {
+      return iree_ok_status();
+    }
+    return loom_pipeline_indexed_transport(arena, structure, block_streams,
+                                           steps, load, worker);
   }
   const loom_value_fact_induction_t* induction = NULL;
   uint64_t repetitions = 1;

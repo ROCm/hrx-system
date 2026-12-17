@@ -296,6 +296,31 @@ publish this single record directly, even in a FIFO with multiple slots.
 There is no read-ahead or iterator to reset. This is how the weight pair
 reaches SRAM.
 
+### Select a stream on the device
+
+A router can pick an expert in a weight bank and start reading its panels
+in the same invocation. Bind the bank once. Have the router compute the
+byte displacement of the selected expert and publish it in a tile FIFO.
+The transfer strand acquires the record, loads that field once, and holds
+the read until the entire panel loop finishes. Each panel address is the
+sum of the binding origin, the selected displacement, and the panel's
+offset within the expert. The same pattern can select an output region.
+
+The [gather and scatter example](https://github.com/ROCm/hrx-system/blob/main/loom/target/amd/xdna/test/native/indexed_streams.loom)
+chooses a new source and destination on each pass. AIE2P runs the transfer
+strands on cores adjacent to the FIFOs. On AIE4 the controller reads the
+displacement from SRAM once when installing each DMA descriptor. The
+number of records and their traversal are fixed. Neither path returns
+the choice to the host.
+
+AIE4 samples one unsigned word. Use a word-aligned 32- or 64-bit field
+and establish that its byte displacement is nonnegative, word-aligned,
+and less than 4 GiB. The example uses `scalar.assume` to carry the
+router's range and alignment into the transfer strand. These are promises
+about the values the router publishes. Keep a large fixed offset, such as
+the start of a layer in a model, in the wide binding origin. The binding
+must cover the last byte reachable at the largest allowed displacement.
+
 ## Return an output slot before the external write completes
 
 The tile can reuse a slot as soon as DMA has read its last byte. The

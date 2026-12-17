@@ -39,6 +39,12 @@ restarts every period records and the local address every capacity records.
 The core and DMA exchange credits on free_lock and free_lock + 1. The group
 joins all cores and both ends of every stream before reusing the placement.
 
+fifo.load.indexed and fifo.store.indexed add one unsigned byte displacement
+to the relocated binding address before enabling the shim. Its source is
+the aligned word at value_offset in tile (value_column, value_row). The
+binding must cover the full traversal even at value_maximum. The program
+must supply a word-aligned displacement in that range before the run.
+
 fifo.replay gathers one binding period into column SRAM at via_offset,
 disjoint from other live storage. A fixed period is loaded before the
 group starts. An advancing window keeps both circuits live. The next
@@ -152,6 +158,14 @@ _RECORD = ("binding", "binding_offset", "tile_offset", "length")
 _SLOTS = ("capacity", "tile_stride", "free_lock")
 _RING = ("records", "period", "binding_stride", *_SLOTS)
 _VIA_COLUMN = (*_RING, "via_offset", *_TRAVERSAL)
+_INDEXED = (
+    *_RING,
+    "value_column",
+    "value_row",
+    "value_offset",
+    "value_maximum",
+    *_TRAVERSAL,
+)
 
 AIE4_ARRAY_DESCRIPTOR_SET = DescriptorSet(
     key=_KEY,
@@ -194,6 +208,8 @@ AIE4_ARRAY_DESCRIPTOR_SET = DescriptorSet(
             (*_RING, "via_offset", "via_part", *_TRAVERSAL),
         ),
         _operation("fifo.send", ("sink", "tile_offset"), _SLOTS),
+        _operation("fifo.load.indexed", _RECORD, _INDEXED),
+        _operation("fifo.store.indexed", _RECORD, _INDEXED),
     ),
     requires_explicit_asm_surface=True,
 )

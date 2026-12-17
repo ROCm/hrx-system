@@ -1451,6 +1451,45 @@ low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @tile() asm 
   }
 }
 
+// All records share one relocated bank address. The furthest word can lie
+// past the 32-bit displacement even before adding the wide layer origin.
+TEST_F(ControllerTest, BoundsIndexedTraversalAtTheLargestDisplacement) {
+  const std::string source = std::string(kTarget) + R"(@indexed() asm {
+  program.run @tile, 0, 2
+  fifo.load.indexed 0, 4294967296, 0, 16 {binding_stride = 32, capacity = 2, free_lock = 0, period = 2, records = 2, tile_stride = 16, value_column = 1, value_row = 3, value_offset = 8, value_maximum = 4294967292}
+  return
+}
+aie4.target<core> @core
+low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @tile() asm {
+  %take = mov.r.long -2
+  acq %take, 49
+  %give = mov.r.long 2
+  rel %give, 48
+  return
+}
+)";
+  ModulePtr module;
+  IREE_ASSERT_OK(ParseModule(iree_make_cstring_view(source.c_str()), &module));
+  bool emitted = false;
+  IREE_ASSERT_OK(
+      Compile(module.get(), {}, nullptr, iree_allocator_system(), &emitted));
+  ASSERT_TRUE(emitted);
+  const auto target = iree_hal_amd_xdna_image_target_aie4(3, 6);
+  IREE_ASSERT_OK(iree_hal_amd_xdna_image_allocate(
+      artifact_.contents, &target, iree_allocator_system(), &image_));
+  const auto* tables = iree_hal_amd_xdna_image_tables(image_);
+  const auto& entry = tables->entries[0];
+  ASSERT_EQ(entry.binding_count, 1u);
+  ASSERT_EQ(entry.dynamic_relocation_count, 1u);
+  constexpr uint64_t kOrigin = UINT64_C(1) << 32;
+  constexpr uint64_t kSpan = kOrigin - 4 + 32 + 16;
+  EXPECT_EQ(tables->bindings[entry.first_binding].minimum_byte_length,
+            kOrigin + kSpan);
+  const auto& field = tables->relocations[entry.first_dynamic_relocation];
+  EXPECT_EQ(field.addend, static_cast<int64_t>(kOrigin));
+  EXPECT_EQ(field.maximum_value, (UINT64_C(1) << 57) - kSpan);
+}
+
 TEST_F(ControllerTest, RejectsUnrepresentableOrConflictingFifos) {
   const std::string run = "program.run @tile, 0, 2\n";
   const auto load = [](uint32_t free_lock, uint32_t slots = 2,
@@ -1465,6 +1504,14 @@ TEST_F(ControllerTest, RejectsUnrepresentableOrConflictingFifos) {
            ", period = " + std::to_string(period) +
            ", tile_stride = " + std::to_string(tile_stride) +
            ", binding_stride = " + std::to_string(step) + "}\n";
+  };
+  const auto indexed = [](uint32_t row, uint32_t offset, uint64_t base = 0) {
+    return "fifo.store.indexed 0, " + std::to_string(base) +
+           ", 0, 16 {free_lock = 0, capacity = 2, records = 2, period = 2, "
+           "tile_stride = 16, binding_stride = 16, value_maximum = 4, "
+           "value_column = 0, value_row = " +
+           std::to_string(row) + ", value_offset = " + std::to_string(offset) +
+           "}\n";
   };
   const auto replay = [](uint32_t offset) {
     return "fifo.replay 0, 0, 0, 16 {capacity = 1, free_lock = 0, "
@@ -1510,6 +1557,10 @@ TEST_F(ControllerTest, RejectsUnrepresentableOrConflictingFifos) {
            run + load(0, 2, 4, 2, 131056),  // Second slot hits private data.
            run + load(0, 2, 4, 2, 16, 1u << 24),
            run + load(0, 2, 4, 2, 16, 16, (UINT64_C(1) << 57) - 16),
+           run + indexed(0, 0),           // Shim has no SRAM word.
+           run + indexed(2, 2),           // Split word.
+           run + indexed(2, 128 * 1024),  // Outside compute SRAM.
+           run + indexed(2, 0, (UINT64_C(1) << 57) - 32),
            window + "window_stride = 64, word_d0_wrap = 2, word_d1_step = 8}\n",
            window + "window_count = 3, window_periods = 2}\n",
            window +

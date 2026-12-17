@@ -196,6 +196,26 @@ typedef struct loom_pipeline_transport_phase_t {
   uint16_t scope;
 } loom_pipeline_transport_phase_t;
 
+// A scalar load from an immutable record supplies the byte displacement
+// for a complete FIFO transfer. Targets unable to source the displacement
+// in hardware keep the instruction worker, including the original load.
+typedef struct loom_pipeline_indexed_transport_t {
+  // Record progression relative to the loaded displacement.
+  loom_pipeline_transport_phase_t phase;
+  // One outer read held for the entire phase.
+  const loom_channel_plan_action_t* acquisition;
+  // Scalar load supplying the displacement before the first record.
+  const loom_op_t* load;
+  // Byte location of the integer within the borrowed record.
+  int64_t byte_offset;
+  // Width of the loaded integer in bytes.
+  int64_t byte_length;
+  // Inclusive lower bound on the displacement in the address expression.
+  int64_t minimum;
+  // Inclusive upper bound on the displacement in the address expression.
+  int64_t maximum;
+} loom_pipeline_indexed_transport_t;
+
 // One source lifetime feeding independently published records in ordered
 // phases. Source stability and physical transport support are separate gates.
 typedef struct loom_pipeline_transport_input_t {
@@ -213,6 +233,9 @@ typedef struct loom_pipeline_transport_input_t {
 } loom_pipeline_transport_input_t;
 
 typedef struct loom_pipeline_transport_t {
+  // Alternative to instruction execution for a worker whose only extra
+  // effect is a load of the external base displacement. Excludes steps.
+  const loom_pipeline_indexed_transport_t* indexed;
   // All observable sites in structural execution order. Counts in this plan
   // describe one iteration when the worker has a captured channel repeat,
   // or the complete invocation otherwise. The traversal visits loop bodies
