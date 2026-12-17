@@ -51,19 +51,19 @@ typedef struct loom_runtime_native_batch_t loom_runtime_native_batch_t;
 // roots in separate calls, then records with both populated slots. The same
 // tensor name in distinct checkpoint domains does not imply shared storage.
 //
-// With pool, roots have stable virtual addresses and start without physical
-// backing. geometry is the device's qualified weight replacement geometry.
-// A NULL pool selects explicitly fixed storage (including device ASAN use);
-// deactivation is unavailable in that mode. The plan prepends its unique
-// fixed roots to |batches| for joint acquisition with other model storage.
+// An elastic |pool| publishes stable virtual addresses immediately, using
+// |geometry| for replacement. Physical backing stays lazy. Both |fixed| and
+// |batches| may be NULL.
+//
+// Without |pool|, the plan prepends its unique roots to |batches| for joint
+// acquisition on |fixed|. Slots remain empty until publication. The source
+// supports dispatch and transfer and outlives all roots. Fixed storage stays
+// backed until retirement.
+//
 // Reflection is borrowed only during this call. Output slots and plans stay
-// live through terminal acquisition. Source preparation can proceed without
-// backing. Both must succeed before activation or command recording.
-// Callers without a batch list use ordered fixed allocation joined during
-// source preparation. Activation precedes any consumer execution.
-// |fixed| supplies dispatch- and transfer-compatible roots and outlives
-// the plan and every resolved root. workspace supplies bounded
-// transient staging for out-of-place preparation and outlives the plan.
+// live until acquisition finishes. Source preparation needs no backing. Both
+// must succeed before activation or command recording. Activation precedes
+// execution. |workspace| supplies bounded staging and outlives the plan.
 // An optional arena supplies independently owned ranges within one shared
 // address interval instead of separate reservations. It belongs to pool and
 // outlives the plan and every resolved root. Layout and source preparation are
@@ -183,20 +183,17 @@ uint64_t loom_runtime_weights_staging_bytes(
 bool loom_runtime_weights_query_activation_workspace(
     loom_runtime_weights_t* weights, uint64_t* out_bytes);
 
-// Commits storage and streams directly into final roots through four read
-// lanes. Four preparation lanes join each tensor's reads and captured inputs.
-// An already active plan does not reload or prepare again. Success means
-// producer acceptance, not completion or consumer ordering. Native backing
-// runs on the shared cold-memory executor and gates file loading with each
-// slab's readiness. Reusable tasks on the host preparation pool admit bounded
-// read/preparation windows, replenished by earlier completion while later work
-// remains queued. Final readiness is published before those producers start;
-// their ownership retires independently of readiness failure.
-// Neither native preparation nor device completion blocks the submitting
-// owner. The caller pins backing until every
-// consuming domain retires. A failed load is terminal: later consumers receive
-// its error without replaying accepted I/O, whose ownership remains protected
-// through plan destruction.
+// Streams directly into published roots through four read lanes. Four
+// preparation lanes join each tensor's reads and captured inputs. An active
+// plan does not reload or prepare again. Success means the producers have
+// been accepted. Elastic backing runs on the shared cold-memory executor.
+// Each slab gates its own file reads. Reusable host tasks replenish bounded
+// submission windows as earlier work completes. The plan publishes the final
+// readiness dependency before starting these producers.
+//
+// The caller imports readiness and pins backing through the last consuming
+// domain's retirement. A failed load is terminal. Later consumers receive
+// its error without replaying accepted I/O, which retires before destruction.
 iree_status_t loom_runtime_weights_activate(loom_runtime_weights_t* weights);
 
 // Retrieves the first available failure from submitting or streaming these

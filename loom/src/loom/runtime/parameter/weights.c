@@ -73,10 +73,6 @@ struct loom_runtime_weights_t {
     iree_host_size_t backing_retired;
     // Aggregate native result retained after operation reclamation.
     iree_status_t backing_status;
-    // Owned fixed-allocation readiness imported by file-loading lanes.
-    iree_hal_semaphore_t* backing_ready;
-    // Private fixed-allocation completion, independent of streaming failures.
-    iree_async_semaphore_timepoint_t backing_timepoint;
     // Accepted I/O/preparation views, including after failed readiness.
     loom_runtime_retirement_t retirement;
     // Residency owner awaiting activation retirement before releasing backing.
@@ -301,8 +297,6 @@ typedef struct loom_runtime_weight_preparation_t {
   iree_host_size_t* span_preparers;
   // CPU policy outcome, consumed by the initial task destructor.
   iree_status_t status;
-  // Joins the already-queued fixed root allocation before publication.
-  iree_async_semaphore_timepoint_t backing_timepoint;
   // Terminal ownership transfer, invoked after all job storage is released.
   loom_runtime_weights_completion_fn_t completion;
   // Borrowed terminal callback payload.
@@ -510,12 +504,6 @@ static void loom_runtime_weight_preparation_finish(
   completion(user_data, status);
 }
 
-static void loom_runtime_weight_preparation_backing_ready(
-    void* user_data, iree_async_semaphore_timepoint_t* timepoint,
-    iree_status_t status) {
-  loom_runtime_weight_preparation_finish(user_data, status);
-}
-
 // Each native completion submits the next preparer without a worker join.
 static void loom_runtime_weight_preparation_compiled(
     void* user_data, iree_status_t status, loom_runtime_jit_stage_t* compiled);
@@ -523,20 +511,7 @@ static void loom_runtime_weight_preparation_compiled(
 static void loom_runtime_weight_preparation_next(
     loom_runtime_weight_preparation_t* job) {
   if (job->preparer_index == job->preparer_count) {
-    iree_hal_semaphore_t* backing = job->weights->activation.backing_ready;
-    if (!backing) {
-      loom_runtime_weight_preparation_finish(job, iree_ok_status());
-      return;
-    }
-    job->backing_timepoint.callback =
-        loom_runtime_weight_preparation_backing_ready;
-    job->backing_timepoint.user_data = job;
-    // Completion may run inline and release job before acceptance returns.
-    iree_status_t status = iree_async_semaphore_acquire_timepoint(
-        (iree_async_semaphore_t*)backing, 1, &job->backing_timepoint);
-    if (!iree_status_is_ok(status)) {
-      loom_runtime_weight_preparation_finish(job, status);
-    }
+    loom_runtime_weight_preparation_finish(job, iree_ok_status());
     return;
   }
   const loom_runtime_preparation_stage_t* stage =
@@ -921,15 +896,12 @@ static iree_status_t loom_runtime_weight_stream_direct(
   const loom_runtime_weight_group_t* group = &job->plan.groups[lane->cursor];
   iree_hal_semaphore_t** signal = &job->lanes[lane->ordinal];
   if (!group->count) {
-    iree_hal_semaphore_t* mapped = job->weights->pool
-                                       ? group->mapped
-                                       : job->weights->activation.backing_ready;
-    iree_hal_semaphore_t* waits[] = {*signal, mapped};
+    iree_hal_semaphore_t* waits[] = {*signal, group->mapped};
     uint64_t values[] = {group->signal_value - 1, 1};
     uint64_t signal_value = group->signal_value;
     IREE_RETURN_IF_ERROR(iree_hal_queue_barrier(
         job->weights->transfer,
-        (iree_hal_semaphore_list_t){mapped ? 2 : 1, waits, values},
+        (iree_hal_semaphore_list_t){group->mapped ? 2 : 1, waits, values},
         (iree_hal_semaphore_list_t){1, signal, &signal_value}, NULL,
         IREE_HAL_QUEUE_BARRIER_FLAG_NONE));
     window->frontier =
@@ -1341,8 +1313,6 @@ static iree_status_t loom_runtime_weight_stream(
     for (iree_host_size_t i = 0; i < plan->group_count; ++i) {
       loom_runtime_weight_group_t* group = &plan->groups[i];
       const iree_host_size_t lane = i % WEIGHT_LANES;
-      iree_hal_semaphore_t* mapped =
-          weights->pool ? group->mapped : weights->activation.backing_ready;
       for (iree_host_size_t r = group->read_begin; r < group->read_end; ++r) {
         loom_runtime_weight_direct_read_t* read = &plan->reads[r];
         read->target_offset =
@@ -1350,7 +1320,7 @@ static iree_status_t loom_runtime_weight_stream(
                           : 0;
         read->waits[0] = lanes[lane];
         read->wait_values[0] = frontiers[lane];
-        read->waits[1] = mapped;
+        read->waits[1] = group->mapped;
         read->wait_values[1] = 1;
         const iree_host_size_t chunks =
             (read->count - 1) / WEIGHT_STREAM_WINDOW + 1;
@@ -1454,15 +1424,6 @@ static void loom_runtime_weights_await_backing(
   loom_runtime_weights_collect_backing(weights);
 }
 
-static void loom_runtime_weights_backing_completed(
-    void* user_data, iree_async_semaphore_timepoint_t* timepoint,
-    iree_status_t status) {
-  loom_runtime_weights_t* weights = user_data;
-  // The private semaphore preserves the allocation result for streaming waits.
-  iree_status_free(status);
-  loom_runtime_retirement_release(&weights->activation.retirement);
-}
-
 static void loom_runtime_weights_activation_retired(void* user_data) {
   loom_runtime_weights_t* weights = user_data;
   // The final-retirement mutex joins both callback payloads. The activation
@@ -1553,7 +1514,7 @@ iree_status_t loom_runtime_weights_allocate(
                                        weights);
   *out_weights = weights;
   IREE_TRACE_ZONE_BEGIN(z0);
-  iree_host_size_t length, request_offset, target_offset, buffer_offset;
+  iree_host_size_t length, request_offset, target_offset;
   IREE_RETURN_AND_END_ZONE_IF_ERROR(
       z0,
       IREE_STRUCT_LAYOUT(
@@ -1561,9 +1522,7 @@ iree_status_t loom_runtime_weights_allocate(
           IREE_STRUCT_FIELD(capacity, loom_runtime_weight_root_binding_t, NULL),
           IREE_STRUCT_FIELD(capacity, iree_hal_pool_reservation_request_t,
                             &request_offset),
-          IREE_STRUCT_FIELD(root_count, iree_hal_buffer_t**, &target_offset),
-          IREE_STRUCT_FIELD(!pool && !batches ? capacity : 0,
-                            iree_hal_buffer_t*, &buffer_offset)));
+          IREE_STRUCT_FIELD(root_count, iree_hal_buffer_t**, &target_offset)));
   IREE_RETURN_AND_END_ZONE_IF_ERROR(
       z0, iree_allocator_malloc(host_allocator, length,
                                 (void**)&weights->bindings));
@@ -1574,8 +1533,6 @@ iree_status_t loom_runtime_weights_allocate(
   loom_runtime_weight_root_binding_t* bindings = layout->roots;
   iree_hal_pool_reservation_request_t* requests =
       (iree_hal_pool_reservation_request_t*)((uint8_t*)layout + request_offset);
-  iree_hal_buffer_t** buffers =
-      (iree_hal_buffer_t**)((uint8_t*)layout + buffer_offset);
   iree_host_size_t span_capacity = 0;
   for (iree_host_size_t i = 0; i < root_count; ++i) {
     layout->targets[i] = roots[i].buffer;
@@ -1630,36 +1587,7 @@ iree_status_t loom_runtime_weights_allocate(
       }
     }
   }
-  if (iree_status_is_ok(status) && !pool && !batches &&
-      weights->storage_count) {
-    status = iree_hal_semaphore_create(
-        device, IREE_HAL_QUEUE_FAMILY_AFFINITY_ANY, 0,
-        IREE_HAL_SEMAPHORE_FLAG_DEFAULT, &weights->activation.backing_ready);
-    if (iree_status_is_ok(status)) {
-      weights->activation.backing_timepoint.callback =
-          loom_runtime_weights_backing_completed;
-      weights->activation.backing_timepoint.user_data = weights;
-      loom_runtime_retirement_acquire(&weights->activation.retirement);
-      status = iree_async_semaphore_acquire_timepoint(
-          (iree_async_semaphore_t*)weights->activation.backing_ready, 1,
-          &weights->activation.backing_timepoint);
-      if (!iree_status_is_ok(status)) {
-        loom_runtime_retirement_release(&weights->activation.retirement);
-      }
-    }
-    if (iree_status_is_ok(status)) {
-      uint64_t value = 1;
-      status = iree_hal_queue_alloca(
-          transfer, iree_hal_semaphore_list_empty(),
-          (iree_hal_semaphore_list_t){1, &weights->activation.backing_ready,
-                                      &value},
-          fixed->pool, weights->storage_count, requests, buffers);
-      if (!iree_status_is_ok(status)) {
-        iree_hal_semaphore_fail(weights->activation.backing_ready,
-                                iree_status_clone(status));
-      }
-    }
-  }
+
   if (pool) {
     for (iree_host_size_t i = 0;
          i < weights->storage_count && iree_status_is_ok(status); ++i) {
@@ -1683,7 +1611,7 @@ iree_status_t loom_runtime_weights_allocate(
     }
   }
   if (iree_status_is_ok(status)) {
-    if (!pool && batches && weights->storage_count) {
+    if (!pool && weights->storage_count) {
       layout->batch = (loom_runtime_native_batch_t){
           .source = fixed,
           .count = weights->storage_count,
@@ -1693,8 +1621,7 @@ iree_status_t loom_runtime_weights_allocate(
       };
       *batches = &layout->batch;
     } else {
-      status =
-          loom_runtime_weight_publish(&layout->batch, pool ? NULL : buffers);
+      status = loom_runtime_weight_publish(&layout->batch, NULL);
     }
   }
   IREE_TRACE_ZONE_END(z0);
@@ -1905,8 +1832,6 @@ iree_status_t loom_runtime_weights_deactivate(loom_runtime_weights_t* weights,
     weights->activation.backing = NULL;
     weights->activation.backing_count = 0;
     weights->activation.backing_retired = 0;
-    iree_hal_semaphore_release(weights->activation.backing_ready);
-    weights->activation.backing_ready = NULL;
     *out_complete = !weights->deactivation;
   }
   IREE_TRACE_ZONE_END(z0);
@@ -2010,7 +1935,6 @@ iree_status_t loom_runtime_weights_free(loom_runtime_weights_t* weights) {
     iree_status_free(weights->activation.backing_status);
     iree_allocator_free(weights->host_allocator, weights->activation.backing);
     loom_runtime_memory_operation_free(weights->deactivation);
-    iree_hal_semaphore_release(weights->activation.backing_ready);
     loom_runtime_retirement_deinitialize(&weights->retirement);
     loom_runtime_retirement_deinitialize(&weights->activation.retirement);
     for (iree_host_size_t i = 0; i < weights->activation.count; ++i) {

@@ -333,9 +333,7 @@ class WeightsTest : public ::testing::TestWithParam<bool> {
           IREE_RETURN_IF_ERROR(loom_runtime_parameter_bank_allocate(
               device_owner_, storage_owner_, program, &load->bindings,
               host_allocator_, out_bank));
-          return loom_runtime_storage_load_acquire_fixed(
-              load, loom_runtime_device_allocation_group(device_owner_),
-              host_allocator_);
+          return AcquireFixed(load);
         });
   }
 
@@ -565,19 +563,37 @@ class WeightsTest : public ::testing::TestWithParam<bool> {
     return {program, root, &buffers_[stage_index][root.fixed_buffer_index]};
   }
 
+  iree_status_t BindRoots(loom_runtime_storage_load_t* load,
+                          iree_host_size_t shared_count,
+                          iree_host_size_t root_count,
+                          const loom_runtime_weight_root_t* roots) {
+    return loom_runtime_weights_allocate(
+        device_, transfer_, dispatch_,
+        loom_runtime_pool_fixed_source(storage_owner_), &load->bindings, pool_,
+        loom_runtime_pool_weight_geometry(storage_owner_), arena_,
+        loom_runtime_pool_workspace(storage_owner_), shared_count, root_count,
+        roots, host_allocator_, &plans_[plan_count_++]);
+  }
+
+  iree_status_t AcquireFixed(loom_runtime_storage_load_t* load) {
+    return loom_runtime_storage_load_acquire_fixed(
+        load, loom_runtime_device_allocation_group(device_owner_),
+        host_allocator_);
+  }
+
   iree_status_t CreateSourceRoots(
       iree_host_size_t shared_count, iree_host_size_t root_count,
       const loom_runtime_weight_root_t* roots,
       std::initializer_list<std::initializer_list<std::string>> sources,
       const char* policy_name) {
-    auto** plan = &plans_[plan_count_++];
-    IREE_RETURN_IF_ERROR(loom_runtime_weights_allocate(
-        device_, transfer_, dispatch_,
-        loom_runtime_pool_fixed_source(storage_owner_), nullptr, pool_,
-        loom_runtime_pool_weight_geometry(storage_owner_), arena_,
-        loom_runtime_pool_workspace(storage_owner_), shared_count, root_count,
-        roots, host_allocator_, plan));
-    return PrepareSources(*plan, sources, policy_name);
+    return LoadStorage(loom_runtime_pool_workspace(storage_owner_),
+                       [&](loom_runtime_storage_load_t* load) {
+                         IREE_RETURN_IF_ERROR(
+                             BindRoots(load, shared_count, root_count, roots));
+                         IREE_RETURN_IF_ERROR(PrepareSources(
+                             plans_[plan_count_ - 1], sources, policy_name));
+                         return AcquireFixed(load);
+                       });
   }
 
   iree_status_t PrepareSources(

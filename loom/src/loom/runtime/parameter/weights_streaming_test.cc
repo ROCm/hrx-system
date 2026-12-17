@@ -355,6 +355,7 @@ class ReadQueueWeightsTest : public WindowedWeightsTest {
     };
     iree_hal_queue_initialize(iree_hal_queue_family(transfer_), &params,
                               &vtable, &read_queue_.base);
+    transfer_ = &read_queue_.base;
     initialized_ = true;
   }
 
@@ -419,14 +420,8 @@ void ReadQueueWeightsTest::VerifyRejectedRead(const char* policy,
       WriteWindowedCheckpoint(adapter_path_.path(), 100000));
   IREE_ASSERT_OK(Compile(0, "windowed"));
   const auto root = Root(0, 0);
-  IREE_ASSERT_OK(loom_runtime_weights_allocate(
-      device_, &read_queue_.base, dispatch_,
-      loom_runtime_pool_fixed_source(storage_owner_), nullptr, pool_,
-      loom_runtime_pool_weight_geometry(storage_owner_), nullptr,
-      loom_runtime_pool_workspace(storage_owner_), 0, 1, &root, host_allocator_,
-      &plans_[0]));
-  IREE_ASSERT_OK(PrepareSources(
-      plans_[0], {{path_.path()}, {adapter_path_.path()}}, policy));
+  IREE_ASSERT_OK(CreateSourceRoots(
+      0, 1, &root, {{path_.path()}, {adapter_path_.path()}}, policy));
   {
     WorkerGate gate(
         loom_runtime_host_executor(loom_runtime_device_host(device_owner_)));
@@ -472,14 +467,7 @@ void ReadQueueWeightsTest::PrepareRetainedRead() {
   ASSERT_NO_FATAL_FAILURE(WriteWindowedCheckpoint(path_.path()));
   IREE_ASSERT_OK(Compile(0, "windowed"));
   const auto root = Root(0, 0);
-  IREE_ASSERT_OK(loom_runtime_weights_allocate(
-      device_, &read_queue_.base, dispatch_,
-      loom_runtime_pool_fixed_source(storage_owner_), nullptr, pool_,
-      loom_runtime_pool_weight_geometry(storage_owner_), nullptr,
-      loom_runtime_pool_workspace(storage_owner_), 0, 1, &root, host_allocator_,
-      &plans_[0]));
-  IREE_ASSERT_OK(Prepare(plans_[0], {path_.path()}));
-  plan_count_ = 1;
+  IREE_ASSERT_OK(CreateRoots(0, 1, &root, {path_.path()}));
   IREE_ASSERT_OK(Register(0, 0, 1));
 }
 

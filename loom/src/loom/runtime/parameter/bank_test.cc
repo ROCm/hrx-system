@@ -174,9 +174,7 @@ TEST_P(ParameterBankTest, SelectedDomainReusesBaseAtChangedBindingOrdinal) {
             device_owner_, storage_owner_,
             loom_runtime_jit_stage_program(compiled_[1]), 1, nullptr,
             &load->bindings, host_allocator_, &adapter_bank_));
-        return loom_runtime_storage_load_acquire_fixed(
-            load, loom_runtime_device_allocation_group(device_owner_),
-            host_allocator_);
+        return AcquireFixed(load);
       }));
   ASSERT_EQ(loom_runtime_parameter_bank_count(adapter_bank_), 1u);
   const auto after = loom_runtime_pool_statistics(storage_owner_);
