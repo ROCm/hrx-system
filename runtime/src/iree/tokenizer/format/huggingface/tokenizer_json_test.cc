@@ -284,6 +284,23 @@ TEST_F(TokenizerJsonTest, UnigramReferencePaths) {
     // Whether encoding succeeds after the model imports successfully.
     bool success = true;
   } cases[] = {
+      // Equivalent decimal spellings must preserve the winning path.
+      {R"({"model":{"type":"Unigram","unk_id":0,"vocab":[
+        ["<unk>",-1],["a",-1e-18],["b",0],["ab",-0.000000000000000002]]}})",
+       "ab",
+       {1, 2}},
+      {R"({"model":{"type":"Unigram","unk_id":0,"vocab":[
+        ["<unk>",-1],["a",-1e-18],["b",0],["ab",-2e-18]]}})",
+       "ab",
+       {1, 2}},
+      {R"({"model":{"type":"Unigram","unk_id":0,"vocab":[
+        ["<unk>",-1],["a",-2e17],["b",0],["ab",-1000000000000000000]]}})",
+       "ab",
+       {1, 2}},
+      {R"({"model":{"type":"Unigram","unk_id":0,"vocab":[
+        ["<unk>",-1],["a",-2e17],["b",0],["ab",-1e18]]}})",
+       "ab",
+       {1, 2}},
       {R"({"model":{"type":"Unigram","unk_id":0,"vocab":[
         ["<unk>",0],["a",-1],["b",-1],["ab",-2.00000001]]}})",
        "ab",

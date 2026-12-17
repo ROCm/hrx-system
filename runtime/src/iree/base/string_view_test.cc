@@ -6,6 +6,8 @@
 
 #include <array>
 #include <cstdint>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <string>
 #include <string_view>
@@ -459,6 +461,7 @@ TEST(StringViewTest, Trim) {
   EXPECT_EQ(trim("\t\t\na b\n \t "), "a b");
   EXPECT_EQ(trim("\n"), "");
   EXPECT_EQ(trim("\r\n"), "");
+  EXPECT_EQ(trim(" \v\xA0\f "), "\xA0");
 }
 
 TEST(StringViewTest, Substr) {
@@ -911,11 +914,160 @@ TEST(StringViewTest, ParseHexFloat64) {
   }
 }
 
+static void ExpectFloat32Bits(std::string_view text, uint32_t bits) {
+  float value;
+  ASSERT_TRUE(iree_string_view_atof(
+      iree_make_string_view(text.data(), text.size()), &value))
+      << text;
+  EXPECT_EQ(FloatBits(value), bits) << text;
+}
+
+static void ExpectFloat64Bits(std::string_view text, uint64_t bits) {
+  double value;
+  ASSERT_TRUE(iree_string_view_atod(
+      iree_make_string_view(text.data(), text.size()), &value))
+      << text;
+  EXPECT_EQ(DoubleBits(value), bits) << text;
+}
+
+TEST(StringViewTest, ParseDecimalAndSpecialSpellings) {
+  for (const char* text : {"1.25", "+.125e+1", "00125.E-2", "\v1.25\f"}) {
+    ExpectFloat32Bits(text, FloatBits(1.25f));
+    ExpectFloat64Bits(text, DoubleBits(1.25));
+  }
+  ExpectFloat32Bits("-INFINITY", 0xFF800000);
+  ExpectFloat64Bits("+iNf", UINT64_C(0x7FF0000000000000));
+  ExpectFloat32Bits("-NaN", 0xFFC00000);
+  ExpectFloat64Bits("nan()", UINT64_C(0x7FF8000000000000));
+  ExpectFloat64Bits("-nAN(Tag_42)", UINT64_C(0xFFF8000000000000));
+  ExpectFloat32Bits("nan(123)", 0x7FC0007B);
+  ExpectFloat32Bits("nan(0173)", 0x7FC0007B);
+  ExpectFloat64Bits("-nan(0x7b)", UINT64_C(0xFFF800000000007B));
+  ExpectFloat32Bits("nan(0x800007)", 0x7FC00007);
+  ExpectFloat64Bits("nan(18446744073709551616)", UINT64_C(0x7FFFFFFFFFFFFFFF));
+  ExpectFloat32Bits("1.000000059604644775390625", 0x3F800000);
+  // Going through binary64 rounds this to the exact binary32 midpoint,
+  // causing a second rounding to select the wrong neighbor.
+  ExpectFloat32Bits("1.0000000596046448", 0x3F800001);
+  ExpectFloat32Bits("1.0000001788139343", 0x3F800001);
+  ExpectFloat64Bits("9007199254740993", DoubleBits(9007199254740992.0));
+  ExpectFloat64Bits("9007199254740995", DoubleBits(9007199254740996.0));
+}
+
+TEST(StringViewTest, ParseDecimalCancelsUnboundedPowers) {
+  const std::string zeros(4096, '0');
+  for (const std::string& text :
+       {"125" + zeros + "e-4098", "0." + zeros + "125e4097",
+        "1.25" + zeros + "e-" + zeros}) {
+    ExpectFloat32Bits(text, FloatBits(1.25f));
+    ExpectFloat64Bits(text, DoubleBits(1.25));
+  }
+  const std::string large(4096, '9');
+  ExpectFloat32Bits("0e" + large, 0);
+  ExpectFloat64Bits("-0.000e" + large, UINT64_C(0x8000000000000000));
+  ExpectFloat32Bits("-1e" + large, 0xFF800000);
+  ExpectFloat64Bits("1e" + large, UINT64_C(0x7FF0000000000000));
+  ExpectFloat32Bits("-1e-" + large, 0x80000000);
+  ExpectFloat64Bits("-1e-" + large, UINT64_C(0x8000000000000000));
+}
+
+// Construct decimal midpoint spellings independently, one digit and one
+// power of two (or five for a negative exponent) at a time.
+static std::string MidpointDigits(uint64_t integer, int exponent) {
+  std::string digits = std::to_string(integer);
+  const int factor = exponent < 0 ? 5 : 2;
+  for (int i = 0; i < std::abs(exponent); ++i) {
+    int carry = 0;
+    for (auto digit = digits.rbegin(); digit != digits.rend(); ++digit) {
+      const int product = (*digit - '0') * factor + carry;
+      *digit = '0' + product % 10;
+      carry = product / 10;
+    }
+    if (carry) {
+      digits.insert(digits.begin(), '0' + carry);
+    }
+  }
+  return digits;
+}
+
+TEST(StringViewTest, ParseDecimalMidpointsAndDistantNeighbors) {
+  for (int fraction_bits : {23, 52}) {
+    const int bias = fraction_bits == 23 ? 127 : 1023;
+    const uint64_t normal = UINT64_C(1) << fraction_bits;
+    const uint64_t one = normal * bias;
+    const uint64_t infinity = normal * (2 * bias + 1);
+    // Both parities, the subnormal/normal boundary, the longest midpoint,
+    // a change of spacing at 1, and the finite/infinity boundary.
+    for (uint64_t lower :
+         std::array<uint64_t, 9>{0, 1, normal - 1, normal, 2 * normal - 1,
+                                 one - 1, one, one + 1, infinity - 1}) {
+      SCOPED_TRACE(lower);
+      const int field = static_cast<int>(lower >> fraction_bits);
+      const uint64_t mantissa = (lower % normal) + (field ? normal : 0);
+      const int exponent = (field ? field : 1) - bias - fraction_bits - 1;
+      const std::string digits = MidpointDigits(2 * mantissa + 1, exponent);
+      const int scale = exponent < 0 ? -exponent : 0;
+      const std::string suffix = "e-" + std::to_string(scale + 1024);
+      auto check = [&](std::string text, uint64_t expected) {
+        if (fraction_bits == 23) {
+          ExpectFloat32Bits(text, static_cast<uint32_t>(expected));
+          ExpectFloat32Bits("-" + text,
+                            static_cast<uint32_t>(expected) | 0x80000000);
+        } else {
+          ExpectFloat64Bits(text, expected);
+          ExpectFloat64Bits("-" + text,
+                            expected | UINT64_C(0x8000000000000000));
+        }
+      };
+      check(digits + std::string(1024, '0') + suffix, lower + (lower & 1));
+      check(digits + std::string(1023, '0') + "1" + suffix, lower + 1);
+      std::string previous = digits;
+      ASSERT_NE(previous.back(), '0');
+      --previous.back();
+      check(previous + std::string(1024, '9') + suffix, lower);
+    }
+  }
+}
+
+TEST(StringViewTest, ParseDecimalRoundTripsEveryExponent) {
+  // Nine and seventeen significant digits uniquely identify binary32 and
+  // binary64, respectively. Use an independent formatter to vary the decimal
+  // powers and test that the original bits survive.
+  char text[32];
+  for (uint32_t field = 0; field < 255; ++field) {
+    const uint32_t bits = (field << 23) | 0x562C1B;
+    float value;
+    std::memcpy(&value, &bits, sizeof(value));
+    std::snprintf(text, sizeof(text), "%.8e", static_cast<double>(value));
+    ExpectFloat32Bits(text, bits);
+  }
+  for (uint64_t field = 0; field < 2047; ++field) {
+    const uint64_t bits = (field << 52) | UINT64_C(0x34C567890ABCD);
+    double value;
+    std::memcpy(&value, &bits, sizeof(value));
+    std::snprintf(text, sizeof(text), "%.16e", value);
+    ExpectFloat64Bits(text, bits);
+  }
+}
+
 TEST(StringViewTest, ParseFloatRequiresCompleteValidSpelling) {
   const char* invalid_values[] = {
-      "0x",    "0xp0",  "0x.p0",  "0x1",        "0x1.",  "0x1p",
-      "0x1p+", "0x1p-", "0x1p0x", "1.25suffix", "--1.0", "   ",
+      "0x",    "0xp0",   "0x.p0",      "0x1",     "0x1.",     "0x1p", "0x1p+",
+      "0x1p-", "0x1p0x", "1.25suffix", "--1.0",   "   ",      "+",    "-",
+      ".",     ".e1",    "1e",         "99.9.9",  "1e999+",   "0,7",  "inf.",
+      "infin", "nan(",   "nan(a-b)",   "nan(1)2", "nan(a b)",
   };
+  const std::string enormous = "0e-" + std::string(1000, '9') + "x";
+  for (iree_string_view_t text :
+       {iree_make_string_view("1\0.0", 4), iree_make_string_view(nullptr, 1),
+        iree_make_cstring_view(enormous.c_str())}) {
+    float f32 = 42;
+    double f64 = 42;
+    EXPECT_FALSE(iree_string_view_atof(text, &f32));
+    EXPECT_FALSE(iree_string_view_atod(text, &f64));
+    EXPECT_EQ(f32, 42);
+    EXPECT_EQ(f64, 42);
+  }
   for (const char* text : invalid_values) {
     float f32 = 42.0f;
     double f64 = 42.0;

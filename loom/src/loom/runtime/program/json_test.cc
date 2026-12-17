@@ -219,6 +219,22 @@ TEST_F(JsonTest, FloatingRangesPreserveDecimalMagnitudeAndSignedZero) {
   }
 }
 
+TEST_F(JsonTest, LongFloatingRangesDistinguishUnderflowFromZero) {
+  const std::string zeros(1024, '0');
+  const std::string tiny = "-0." + zeros + "1";
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_OUT_OF_RANGE,
+                        Number(IREE_SV("parse_f64"), tiny, 0, tiny.size()));
+  IREE_ASSERT_OK(Number(IREE_SV("parse_f64"), tiny, 0, tiny.size() - 1));
+  double value = 0;
+  IREE_ASSERT_OK(iree_vm_f64_from_variant(results_[0], &value));
+  EXPECT_EQ(value, 0);
+  EXPECT_TRUE(std::signbit(value));
+  const std::string scaled = tiny + "e1025";
+  IREE_ASSERT_OK(Number(IREE_SV("parse_f64"), scaled, 0, scaled.size()));
+  IREE_ASSERT_OK(iree_vm_f64_from_variant(results_[0], &value));
+  EXPECT_EQ(value, -1);
+}
+
 TEST_F(JsonTest, FixedNumbersPreservePrecisionAndOwnedBytes) {
   for (const auto& [value, expected] :
        std::array<std::pair<double, const char*>, 5>{
@@ -243,6 +259,10 @@ TEST_F(JsonTest, FixedNumbersPreservePrecisionAndOwnedBytes) {
                           std::numeric_limits<double>::max()),
             maximum.size());
   EXPECT_EQ(maximum, expected);
+  IREE_ASSERT_OK(Number(IREE_SV("parse_f64"), maximum, 0, maximum.size()));
+  double parsed = 0;
+  IREE_ASSERT_OK(iree_vm_f64_from_variant(results_[0], &parsed));
+  EXPECT_EQ(parsed, std::numeric_limits<double>::max());
 }
 
 TEST_F(JsonTest, FixedNumbersRejectInvalidValuesAndRecover) {

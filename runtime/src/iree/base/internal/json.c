@@ -8,6 +8,7 @@
 
 #include <stdlib.h>
 
+#include "iree/base/internal/decimal.h"
 #include "iree/base/internal/unicode.h"
 
 //===----------------------------------------------------------------------===//
@@ -171,69 +172,14 @@ iree_status_t iree_json_consume_keyword(iree_string_view_t* str,
 
 iree_status_t iree_json_consume_number(iree_string_view_t* str,
                                        iree_string_view_t* out_value) {
-  if (str->size == 0) {
-    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT, "empty number");
+  iree_host_size_t length = 0;
+  if (!iree_decimal_scan_json(str->data, str->size, &length)) {
+    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                            "expected digit at byte %" PRIhsz " of JSON number",
+                            length);
   }
-
-  iree_host_size_t i = 0;
-
-  // Optional leading minus sign.
-  if (str->data[i] == '-') {
-    ++i;
-    if (i >= str->size) {
-      return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                              "number with only minus sign");
-    }
-  }
-
-  // Integer part.
-  if (i < str->size && str->data[i] == '0') {
-    // Leading zero must be followed by '.' or end of number (no 00, 01, etc).
-    ++i;
-  } else {
-    // Non-zero leading digit followed by more digits.
-    if (i >= str->size || !iree_json_is_digit(str->data[i])) {
-      return iree_make_status(IREE_STATUS_INVALID_ARGUMENT, "invalid number");
-    }
-    while (i < str->size && iree_json_is_digit(str->data[i])) {
-      ++i;
-    }
-  }
-
-  // Optional fractional part.
-  if (i < str->size && str->data[i] == '.') {
-    ++i;
-    if (i >= str->size || !iree_json_is_digit(str->data[i])) {
-      return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                              "invalid fractional part in number");
-    }
-    while (i < str->size && iree_json_is_digit(str->data[i])) {
-      ++i;
-    }
-  }
-
-  // Optional exponent part.
-  if (i < str->size && (str->data[i] == 'e' || str->data[i] == 'E')) {
-    ++i;
-    // Optional exponent sign.
-    if (i < str->size && (str->data[i] == '+' || str->data[i] == '-')) {
-      ++i;
-    }
-    if (i >= str->size || !iree_json_is_digit(str->data[i])) {
-      return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                              "invalid exponent in number");
-    }
-    while (i < str->size && iree_json_is_digit(str->data[i])) {
-      ++i;
-    }
-  }
-
-  if (i == 0 || (i == 1 && str->data[0] == '-')) {
-    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT, "invalid number");
-  }
-
-  *out_value = iree_string_view_substr(*str, 0, i);
-  *str = iree_string_view_remove_prefix(*str, i);
+  *out_value = iree_string_view_substr(*str, 0, length);
+  *str = iree_string_view_remove_prefix(*str, length);
   return iree_ok_status();
 }
 
@@ -1144,130 +1090,33 @@ iree_status_t iree_json_parse_uint64(iree_string_view_t value, uint64_t* out) {
   return iree_ok_status();
 }
 
-// Parses a JSON number as a double, locale-independent.
-// JSON numbers are always in "C" format: optional '-', digits, optional
-// '.digits', optional 'e'/'E' with optional sign and digits. This avoids
-// strtod() which is locale-aware and would misparse in non-C locales.
-iree_status_t iree_json_parse_double(iree_string_view_t value, double* out) {
-  if (value.size == 0) {
-    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT, "empty number");
+static iree_status_t iree_json_parse_double_impl(iree_string_view_t value,
+                                                 bool require_range,
+                                                 double* out) {
+  uint64_t bits;
+  const iree_decimal_result_t result =
+      iree_decimal_parse(value.data, value.size, IREE_DECIMAL_SYNTAX_JSON,
+                         IREE_DECIMAL_BINARY64, &bits);
+  if (result == IREE_DECIMAL_INVALID) {
+    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                            "invalid JSON number");
   }
-
-  const char* p = value.data;
-  const char* end = value.data + value.size;
-
-  // Handle sign.
-  bool negative = false;
-  if (p < end && *p == '-') {
-    negative = true;
-    p++;
+  if (require_range && result != IREE_DECIMAL_OK) {
+    return iree_make_status(
+        IREE_STATUS_OUT_OF_RANGE, "JSON number %s F64",
+        result == IREE_DECIMAL_OVERFLOW ? "overflows" : "underflows");
   }
-
-  // Parse integer part.
-  if (p >= end || !iree_json_is_digit(*p)) {
-    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT, "invalid number");
-  }
-  uint64_t mantissa = 0;
-  int mantissa_digits = 0;
-  while (p < end && iree_json_is_digit(*p)) {
-    if (mantissa_digits <
-        18) {  // Avoid overflow, ~18 decimal digits fit in uint64.
-      mantissa = mantissa * 10 + (*p - '0');
-      mantissa_digits++;
-    }
-    p++;
-  }
-
-  // Parse fractional part.
-  int decimal_exponent = 0;
-  if (p < end && *p == '.') {
-    p++;
-    if (p >= end || !iree_json_is_digit(*p)) {
-      return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                              "invalid fractional part");
-    }
-    while (p < end && iree_json_is_digit(*p)) {
-      if (mantissa_digits < 18) {
-        mantissa = mantissa * 10 + (*p - '0');
-        mantissa_digits++;
-        decimal_exponent--;
-      }
-      p++;
-    }
-  }
-
-  // Parse exponent.
-  int exponent = 0;
-  if (p < end && (*p == 'e' || *p == 'E')) {
-    p++;
-    bool exp_negative = false;
-    if (p < end && (*p == '+' || *p == '-')) {
-      exp_negative = (*p == '-');
-      p++;
-    }
-    if (p >= end || !iree_json_is_digit(*p)) {
-      return iree_make_status(IREE_STATUS_INVALID_ARGUMENT, "invalid exponent");
-    }
-    while (p < end && iree_json_is_digit(*p)) {
-      exponent = exponent * 10 + (*p - '0');
-      if (exponent > 400) {  // Prevent overflow, IEEE 754 max exponent is ~308.
-        exponent = 400;
-      }
-      p++;
-    }
-    if (exp_negative) {
-      exponent = -exponent;
-    }
-  }
-
-  // Check we consumed all input.
-  if (p != end) {
-    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT, "invalid number");
-  }
-
-  // Combine mantissa with total exponent.
-  int total_exponent = decimal_exponent + exponent;
-  double result = (double)mantissa;
-
-  // Apply exponent using powers of 10.
-  // Use a lookup table for common exponents to avoid pow() function call.
-  static const double pos_powers[] = {
-      1e0,  1e1,  1e2,  1e3,  1e4,  1e5,  1e6,  1e7,  1e8,  1e9,  1e10, 1e11,
-      1e12, 1e13, 1e14, 1e15, 1e16, 1e17, 1e18, 1e19, 1e20, 1e21, 1e22,
-  };
-  static const double neg_powers[] = {
-      1e0,   1e-1,  1e-2,  1e-3,  1e-4,  1e-5,  1e-6,  1e-7,
-      1e-8,  1e-9,  1e-10, 1e-11, 1e-12, 1e-13, 1e-14, 1e-15,
-      1e-16, 1e-17, 1e-18, 1e-19, 1e-20, 1e-21, 1e-22,
-  };
-
-  if (total_exponent >= 0) {
-    if (total_exponent < (int)(sizeof(pos_powers) / sizeof(pos_powers[0]))) {
-      result *= pos_powers[total_exponent];
-    } else {
-      // Large positive exponent - multiply in steps to avoid overflow.
-      while (total_exponent >= 22) {
-        result *= 1e22;
-        total_exponent -= 22;
-      }
-      result *= pos_powers[total_exponent];
-    }
-  } else {
-    int abs_exp = -total_exponent;
-    if (abs_exp < (int)(sizeof(neg_powers) / sizeof(neg_powers[0]))) {
-      result *= neg_powers[abs_exp];
-    } else {
-      // Large negative exponent - multiply in steps.
-      while (abs_exp >= 22) {
-        result *= 1e-22;
-        abs_exp -= 22;
-      }
-      result *= neg_powers[abs_exp];
-    }
-  }
-
-  *out = negative ? -result : result;
+  memcpy(out, &bits, sizeof(*out));
   return iree_ok_status();
+}
+
+iree_status_t iree_json_parse_double(iree_string_view_t value, double* out) {
+  return iree_json_parse_double_impl(value, /*require_range=*/false, out);
+}
+
+iree_status_t iree_json_parse_double_in_range(iree_string_view_t value,
+                                              double* out) {
+  return iree_json_parse_double_impl(value, /*require_range=*/true, out);
 }
 
 iree_status_t iree_json_parse_bool(iree_string_view_t value, bool* out) {
