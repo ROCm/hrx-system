@@ -6,10 +6,9 @@
 
 #include "iree/testing/benchmark.h"
 
+#include <inttypes.h>
 #include <stdint.h>
 #include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
 
 #include "iree/async/util/proactor_pool.h"
 #include "iree/base/api.h"
@@ -52,28 +51,31 @@ IREE_FLAG(int32_t, workgroup_size_z, 1,
 IREE_FLAG(int32_t, max_concurrency, 1,
           "Maximum available concurrency exposed to the dispatch.");
 
-// Parsed parameters from flags.
-// Used to construct the dispatch parameters for the benchmark invocation.
-struct {
-  int32_t constant_count;
-  union {
-    uint32_t ui32;
-  } constants[IREE_HAL_EXECUTABLE_MAX_CONSTANT_COUNT];
-
-  int32_t binding_count;
+// Parameters collected in command-line order for the benchmark dispatch.
+static struct {
+  // Number of populated constant words.
+  uint32_t constant_count;
+  // Raw 32-bit words passed to the executable.
+  uint32_t constants[IREE_HAL_EXECUTABLE_MAX_CONSTANT_COUNT];
+  // Number of populated binding specifications.
+  uint32_t binding_count;
+  // Buffer view specifications referencing flag storage.
   iree_string_view_t bindings[IREE_HAL_EXECUTABLE_MAX_BINDING_COUNT];
-} dispatch_params = {
-    .constant_count = 0,
-    .binding_count = 0,
-};
+} dispatch_params;
 
 static iree_status_t parse_constant(iree_string_view_t flag_name, void* storage,
                                     iree_string_view_t value) {
-  IREE_ASSERT_LE(dispatch_params.constant_count + 1,
-                 IREE_ARRAYSIZE(dispatch_params.constants),
-                 "too many push constants");
-  dispatch_params.constants[dispatch_params.constant_count++].ui32 =
-      atoi(value.data);
+  if (dispatch_params.constant_count >=
+      IREE_ARRAYSIZE(dispatch_params.constants)) {
+    return iree_make_status(IREE_STATUS_OUT_OF_RANGE,
+                            "too many push constants");
+  }
+  uint32_t constant = 0;
+  if (!iree_string_view_atoi_uint32(value, &constant)) {
+    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                            "expected an unsigned 32-bit push constant");
+  }
+  dispatch_params.constants[dispatch_params.constant_count++] = constant;
   return iree_ok_status();
 }
 static void print_constant(iree_string_view_t flag_name, void* storage,
@@ -83,22 +85,21 @@ static void print_constant(iree_string_view_t flag_name, void* storage,
             flag_name.data);
     return;
   }
-  for (int32_t i = 0; i < dispatch_params.constant_count; ++i) {
-    fprintf(file, "--%.*s=%u", (int)flag_name.size, flag_name.data,
-            dispatch_params.constants[i].ui32);
-    if (i < dispatch_params.constant_count - 1) {
-      fprintf(file, "\n");
-    }
+  for (uint32_t i = 0; i < dispatch_params.constant_count; ++i) {
+    fprintf(file, "--%.*s=%" PRIu32 "\n", (int)flag_name.size, flag_name.data,
+            dispatch_params.constants[i]);
   }
 }
-IREE_FLAG_CALLBACK(parse_constant, print_constant, &dispatch_params,
-                   constant_callback,
-                   "Appends a uint32_t push constant value.\n");
+IREE_FLAG_CALLBACK(
+    parse_constant, print_constant, &dispatch_params, constant_callback,
+    "Appends a decimal or hexadecimal uint32_t push constant.\n");
 
 static iree_status_t parse_binding(iree_string_view_t flag_name, void* storage,
                                    iree_string_view_t value) {
-  IREE_ASSERT_LE(dispatch_params.binding_count + 1,
-                 IREE_ARRAYSIZE(dispatch_params.bindings), "too many bindings");
+  if (dispatch_params.binding_count >=
+      IREE_ARRAYSIZE(dispatch_params.bindings)) {
+    return iree_make_status(IREE_STATUS_OUT_OF_RANGE, "too many bindings");
+  }
   dispatch_params.bindings[dispatch_params.binding_count++] = value;
   return iree_ok_status();
 }
@@ -109,7 +110,7 @@ static void print_binding(iree_string_view_t flag_name, void* storage,
             flag_name.data);
     return;
   }
-  for (int32_t i = 0; i < dispatch_params.binding_count; ++i) {
+  for (uint32_t i = 0; i < dispatch_params.binding_count; ++i) {
     const iree_string_view_t binding_str = dispatch_params.bindings[i];
     fprintf(file, "--%.*s=\"%.*s\"\n", (int)flag_name.size, flag_name.data,
             (int)binding_str.size, binding_str.data);
@@ -323,7 +324,7 @@ static iree_status_t iree_hal_executable_library_run(
       .workgroup_size_y = FLAG_workgroup_size_y,
       .workgroup_size_z = FLAG_workgroup_size_z,
       .max_concurrency = FLAG_max_concurrency,
-      .constants = {(const uint8_t*)&dispatch_params.constants[0].ui32,
+      .constants = {(const uint8_t*)dispatch_params.constants,
                     (size_t)dispatch_params.constant_count * sizeof(uint32_t)},
       .binding_count = dispatch_params.binding_count,
       .binding_ptrs = binding_ptrs,

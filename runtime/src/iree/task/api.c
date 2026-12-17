@@ -162,6 +162,7 @@ static iree_status_t iree_task_topologies_select_nodes_from_flags(
     while (!iree_string_view_is_empty(remaining)) {
       iree_string_view_t node_value;
       iree_string_view_split(remaining, ',', &node_value, &remaining);
+      node_value = iree_string_view_trim(node_value);
       uint32_t node_id = 0;
       if (!iree_string_view_atoi_uint32(node_value, &node_id)) {
         return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,

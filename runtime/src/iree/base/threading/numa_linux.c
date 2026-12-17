@@ -14,7 +14,6 @@
 
 #include <dirent.h>
 #include <errno.h>
-#include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
 #include <sys/syscall.h>
@@ -99,15 +98,12 @@ void iree_numa_initialize(void) {
 
   struct dirent* entry;
   while ((entry = readdir(dir)) != NULL) {
-    // Match "node" prefix followed by a digit.
-    if (strncmp(entry->d_name, "node", 4) == 0 && entry->d_name[4] >= '0' &&
-        entry->d_name[4] <= '9') {
-      // Parse node number from "nodeN" name.
-      iree_host_size_t node_id =
-          (iree_host_size_t)strtoul(entry->d_name + 4, NULL, 10);
-      if (node_id < IREE_NUMA_MAX_NODES) {
-        iree_bitmap_set(bitmap, node_id);
-      }
+    iree_string_view_t name = iree_make_cstring_view(entry->d_name);
+    uint32_t node_id;
+    if (iree_string_view_consume_prefix(&name, IREE_SV("node")) &&
+        iree_string_view_atoi_uint32_base(name, 10, &node_id) &&
+        node_id < IREE_NUMA_MAX_NODES) {
+      iree_bitmap_set(bitmap, node_id);
     }
   }
   closedir(dir);

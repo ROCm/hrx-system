@@ -6,10 +6,7 @@
 
 #include "iree/base/string_view.h"
 
-#include <errno.h>
 #include <float.h>
-#include <limits.h>
-#include <stdlib.h>
 #include <string.h>
 
 #include "iree/base/api.h"
@@ -362,33 +359,88 @@ IREE_API_EXPORT iree_host_size_t iree_string_view_append_to_buffer(
   return source_value.size;
 }
 
-// NOTE: these implementations aren't great due to the enforced memcpy we
-// perform. These _should_ never be on a hot path, though, so this keeps our
-// code size small.
+// ASCII digit value for radices up to 36, or -1 for a non-digit.
+static int iree_digit_value(char c) {
+  if (c >= '0' && c <= '9') {
+    return c - '0';
+  }
+  c = iree_tolower(c);
+  return c >= 'a' && c <= 'z' ? c - 'a' + 10 : -1;
+}
+
+static bool iree_string_view_parse_magnitude(iree_string_view_t value, int base,
+                                             uint64_t maximum,
+                                             uint64_t* out_value) {
+  if (!value.data || (base != 0 && (base < 2 || base > 36))) {
+    return false;
+  }
+  if ((base == 0 || base == 16) && value.size >= 2 && value.data[0] == '0' &&
+      iree_tolower(value.data[1]) == 'x') {
+    base = 16;
+    value.data += 2;
+    value.size -= 2;
+  } else if (base == 0) {
+    base = 10;
+  }
+  if (value.size == 0) {
+    return false;
+  }
+
+  // At the last representable prefix only the remainder fits as a digit.
+  // Precompute the bounds once so the loop needs no division.
+  const uint64_t prefix_limit = maximum / (unsigned)base;
+  const int digit_limit = (int)(maximum % (unsigned)base);
+  uint64_t result = 0;
+  iree_host_size_t i = 0;
+  for (; i < value.size; ++i) {
+    const int digit = iree_digit_value(value.data[i]);
+    if (digit < 0 || digit >= base || result > prefix_limit ||
+        (result == prefix_limit && digit > digit_limit)) {
+      break;
+    }
+    result = result * (unsigned)base + (unsigned)digit;
+  }
+  if (i != value.size) {
+    return false;
+  }
+  *out_value = result;
+  return true;
+}
+
+static bool iree_string_view_parse_signed_integer(iree_string_view_t value,
+                                                  int base, uint64_t maximum,
+                                                  int64_t* out_value) {
+  if (!value.data || value.size == 0) {
+    return false;
+  }
+  const bool negative = value.data[0] == '-';
+  if (negative || value.data[0] == '+') {
+    ++value.data;
+    --value.size;
+  }
+  uint64_t magnitude = 0;
+  if (!iree_string_view_parse_magnitude(value, base, maximum + negative,
+                                        &magnitude)) {
+    return false;
+  }
+  // The magnitude of INT64_MIN cannot be converted to a positive int64_t.
+  if (magnitude > INT64_MAX) {
+    *out_value = INT64_MIN;
+  } else {
+    *out_value = negative ? -(int64_t)magnitude : (int64_t)magnitude;
+  }
+  return true;
+}
 
 IREE_API_EXPORT bool iree_string_view_atoi_int32_base(iree_string_view_t value,
                                                       int base,
                                                       int32_t* out_value) {
-  // Copy to scratch memory with a NUL terminator.
-  char temp[16] = {0};
-  if (iree_string_view_is_empty(value) || value.size >= IREE_ARRAYSIZE(temp)) {
+  int64_t result = 0;
+  if (!iree_string_view_parse_signed_integer(value, base, INT32_MAX, &result)) {
     return false;
   }
-  memcpy(temp, value.data, value.size);
-
-  // Attempt to parse.
-  errno = 0;
-  char* end = NULL;
-  long parsed_value = strtol(temp, &end, base);
-  if (temp == end) {
-    return false;
-  }
-  if ((parsed_value == LONG_MIN || parsed_value == LONG_MAX) &&
-      errno == ERANGE) {
-    return false;
-  }
-  *out_value = (int32_t)parsed_value;
-  return parsed_value != 0 || errno == 0;
+  *out_value = (int32_t)result;
+  return true;
 }
 
 IREE_API_EXPORT bool iree_string_view_atoi_int32(iree_string_view_t value,
@@ -399,25 +451,12 @@ IREE_API_EXPORT bool iree_string_view_atoi_int32(iree_string_view_t value,
 IREE_API_EXPORT bool iree_string_view_atoi_uint32_base(iree_string_view_t value,
                                                        int base,
                                                        uint32_t* out_value) {
-  // Copy to scratch memory with a NUL terminator.
-  char temp[16] = {0};
-  if (iree_string_view_is_empty(value) || value.size >= IREE_ARRAYSIZE(temp)) {
+  uint64_t result = 0;
+  if (!iree_string_view_parse_magnitude(value, base, UINT32_MAX, &result)) {
     return false;
   }
-  memcpy(temp, value.data, value.size);
-
-  // Attempt to parse.
-  errno = 0;
-  char* end = NULL;
-  unsigned long parsed_value = strtoul(temp, &end, base);
-  if (temp == end) {
-    return false;
-  }
-  if (parsed_value == ULONG_MAX && errno == ERANGE) {
-    return false;
-  }
-  *out_value = (uint32_t)parsed_value;
-  return parsed_value != 0 || errno == 0;
+  *out_value = (uint32_t)result;
+  return true;
 }
 
 IREE_API_EXPORT bool iree_string_view_atoi_uint32(iree_string_view_t value,
@@ -428,26 +467,8 @@ IREE_API_EXPORT bool iree_string_view_atoi_uint32(iree_string_view_t value,
 IREE_API_EXPORT bool iree_string_view_atoi_int64_base(iree_string_view_t value,
                                                       int base,
                                                       int64_t* out_value) {
-  // Copy to scratch memory with a NUL terminator.
-  char temp[32] = {0};
-  if (iree_string_view_is_empty(value) || value.size >= IREE_ARRAYSIZE(temp)) {
-    return false;
-  }
-  memcpy(temp, value.data, value.size);
-
-  // Attempt to parse.
-  errno = 0;
-  char* end = NULL;
-  long long parsed_value = strtoll(temp, &end, base);
-  if (temp == end) {
-    return false;
-  }
-  if ((parsed_value == LLONG_MIN || parsed_value == LLONG_MAX) &&
-      errno == ERANGE) {
-    return false;
-  }
-  *out_value = (int64_t)parsed_value;
-  return parsed_value != 0 || errno == 0;
+  return iree_string_view_parse_signed_integer(value, base, INT64_MAX,
+                                               out_value);
 }
 
 IREE_API_EXPORT bool iree_string_view_atoi_int64(iree_string_view_t value,
@@ -458,25 +479,7 @@ IREE_API_EXPORT bool iree_string_view_atoi_int64(iree_string_view_t value,
 IREE_API_EXPORT bool iree_string_view_atoi_uint64_base(iree_string_view_t value,
                                                        int base,
                                                        uint64_t* out_value) {
-  // Copy to scratch memory with a NUL terminator.
-  char temp[32] = {0};
-  if (iree_string_view_is_empty(value) || value.size >= IREE_ARRAYSIZE(temp)) {
-    return false;
-  }
-  memcpy(temp, value.data, value.size);
-
-  // Attempt to parse.
-  errno = 0;
-  char* end = NULL;
-  unsigned long long parsed_value = strtoull(temp, &end, base);
-  if (temp == end) {
-    return false;
-  }
-  if (parsed_value == ULLONG_MAX && errno == ERANGE) {
-    return false;
-  }
-  *out_value = (uint64_t)parsed_value;
-  return parsed_value != 0 || errno == 0;
+  return iree_string_view_parse_magnitude(value, base, UINT64_MAX, out_value);
 }
 
 IREE_API_EXPORT bool iree_string_view_atoi_uint64(iree_string_view_t value,
@@ -515,11 +518,8 @@ static int64_t iree_saturating_sub_int64(int64_t lhs, int64_t rhs) {
 }
 
 static int iree_hex_digit_value(char c) {
-  if (c >= '0' && c <= '9') {
-    return c - '0';
-  }
-  c = iree_tolower(c);
-  return c >= 'a' && c <= 'f' ? c - 'a' + 10 : -1;
+  int digit = iree_digit_value(c);
+  return digit < 16 ? digit : -1;
 }
 
 static void iree_hex_float_append_significand_bits(iree_hex_float_t* parsed,
@@ -891,20 +891,6 @@ IREE_API_EXPORT bool iree_string_view_atod_in_range(iree_string_view_t value,
                                       /*require_range=*/true, out_value);
 }
 
-static bool iree_string_view_parse_hex_nibble(char c, uint8_t* out_b) {
-  if ('0' <= c && c <= '9') {
-    *out_b = (uint8_t)(c - '0');
-    return true;
-  } else if ('a' <= c && c <= 'f') {
-    *out_b = (uint8_t)(c - 'a' + 10);
-    return true;
-  } else if ('A' <= c && c <= 'F') {
-    *out_b = (uint8_t)(c - 'A' + 10);
-    return true;
-  }
-  return false;
-}
-
 IREE_API_EXPORT bool iree_string_view_parse_hex_bytes(
     iree_string_view_t value, iree_host_size_t buffer_length,
     uint8_t* out_buffer) {
@@ -927,12 +913,12 @@ IREE_API_EXPORT bool iree_string_view_parse_hex_bytes(
     }
 
     // Hex nibbles to byte; fail if invalid characters.
-    uint8_t b0 = 0, b1 = 0;
-    if (!iree_string_view_parse_hex_nibble(value.data[0], &b0) ||
-        !iree_string_view_parse_hex_nibble(value.data[1], &b1)) {
+    const int high = iree_hex_digit_value(value.data[0]);
+    const int low = iree_hex_digit_value(value.data[1]);
+    if (high < 0 || low < 0) {
       return false;
     }
-    out_buffer[i] = (b0 << 4) + b1;
+    out_buffer[i] = (uint8_t)((high << 4) | low);
 
     // Eat the nibbles.
     value = iree_string_view_remove_prefix(value, 2);

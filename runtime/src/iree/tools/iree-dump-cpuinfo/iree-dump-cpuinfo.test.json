@@ -2,6 +2,41 @@
   "version": 1,
   "cases": [
     {
+      "name": "placement list trims individual node IDs",
+      "run": {
+        "tool": "iree-dump-cpuinfo",
+        "args": [
+          "--dump_task_topologies",
+          "--task_topology_nodes=0, 0",
+          "--task_topology_group_count=1"
+        ]
+      },
+      "stdout": {
+        "contains": [
+          "# topology[0]: 1 worker groups"
+        ]
+      },
+      "stderr": {
+        "empty": true
+      }
+    },
+    {
+      "name": "a malformed placement ID cannot select node zero",
+      "run": {
+        "tool": "iree-dump-cpuinfo",
+        "args": [
+          "--dump_task_topologies",
+          "--task_topology_nodes=0, 0x"
+        ]
+      },
+      "exit": 1,
+      "stderr": {
+        "contains": [
+          "invalid placement node ID"
+        ]
+      }
+    },
+    {
       "name": "dump host cpu features",
       "run": {
         "tool": "iree-dump-cpuinfo"

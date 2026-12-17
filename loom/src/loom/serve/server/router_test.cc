@@ -548,12 +548,13 @@ TEST_P(HttpRouterTest, DashboardAssetsUseTheExistingCarrierAndRelativePaths) {
               std::string::npos);
     EXPECT_NE(response.find("Content-Encoding: gzip\r\n"), std::string::npos);
     EXPECT_NE(response.find("Vary: Accept-Encoding\r\n"), std::string::npos);
-    const auto header = response.find("Content-Length: ");
-    ASSERT_NE(header, std::string::npos);
     const auto separator = response.find("\r\n\r\n");
     ASSERT_NE(separator, std::string::npos);
     const auto body = separator + 4;
-    EXPECT_EQ(std::stoul(response.substr(header + 16)), response.size() - body);
+    const auto header = response.find(
+        "\r\nContent-Length: " + std::to_string(response.size() - body) +
+        "\r\n");
+    EXPECT_LT(header, separator);
     EXPECT_EQ(response.substr(body), std::string(file.data, file.size));
     EXPECT_EQ(response.substr(body, 3), std::string("\x1f\x8b\x08", 3));
 

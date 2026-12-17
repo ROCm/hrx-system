@@ -89,6 +89,25 @@ std::string FormatBitfieldValue(
   return std::string(sv.data, sv.size);
 }
 
+TEST(BitfieldTest, NumericMembersRoundTrip) {
+  static const iree_bitfield_string_mapping_t mappings[] = {
+      {1, IREE_SV("Ah")},
+  };
+  EXPECT_THAT(ParseBitfieldValue("aH | 10h", mappings), IsOkAndHolds(17u));
+  EXPECT_THAT(ParseBitfieldValue("09 | f0H", mappings), IsOkAndHolds(249u));
+  for (uint32_t bits : {0x10u, 0x1Fu, 0xAAu, 0xFFu, UINT32_MAX}) {
+    std::string formatted = FormatBitfieldValue(bits, mappings);
+    EXPECT_THAT(ParseBitfieldValue(formatted.c_str(), mappings),
+                IsOkAndHolds(bits))
+        << formatted;
+  }
+  for (const char* invalid : {"h", "1hh", "1junk", "1Gh", "100000000h"}) {
+    EXPECT_THAT(ParseBitfieldValue(invalid, mappings),
+                StatusIs(StatusCode::kInvalidArgument))
+        << invalid;
+  }
+}
+
 // Tests general formatting usage.
 TEST(BitfieldTest, FormatBitfieldValue) {
   static const iree_bitfield_string_mapping_t mappings[] = {

@@ -6,9 +6,6 @@
 
 #include "iree/tooling/value_io.h"
 
-#include <errno.h>
-#include <limits.h>
-#include <stdlib.h>
 #include <string.h>
 
 #include "iree/io/stdio_stream.h"
@@ -19,75 +16,11 @@
 // Scalar Values
 //===----------------------------------------------------------------------===//
 
-static bool iree_tooling_value_copy_to_cstring(iree_string_view_t value,
-                                               char* buffer,
-                                               iree_host_size_t capacity) {
-  if (value.size >= capacity) {
-    return false;
-  }
-  memcpy(buffer, value.data, value.size);
-  buffer[value.size] = 0;
-  return true;
-}
-
-static iree_status_t iree_tooling_value_parse_failure(
-    iree_tooling_value_kind_t kind, iree_string_view_t literal) {
+static iree_status_t iree_tooling_value_invalid_integer(
+    const char* type, iree_string_view_t literal) {
   return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                          "parsing value `%.*s` as kind %u", (int)literal.size,
-                          literal.data, (unsigned)kind);
-}
-
-static bool iree_tooling_value_parse_int64_range(iree_string_view_t literal,
-                                                 int64_t min_value,
-                                                 int64_t max_value,
-                                                 int64_t* out_value) {
-  char buffer[64] = {0};
-  if (!iree_tooling_value_copy_to_cstring(literal, buffer,
-                                          IREE_ARRAYSIZE(buffer))) {
-    return false;
-  }
-  errno = 0;
-  char* end = NULL;
-  long long parsed_value = strtoll(buffer, &end, /*base=*/0);
-  if (buffer == end || *end != 0) {
-    return false;
-  }
-  if ((parsed_value == LLONG_MIN || parsed_value == LLONG_MAX) &&
-      errno == ERANGE) {
-    return false;
-  }
-  if (parsed_value < min_value || parsed_value > max_value) {
-    return false;
-  }
-  *out_value = (int64_t)parsed_value;
-  return true;
-}
-
-static bool iree_tooling_value_parse_uint64_range(iree_string_view_t literal,
-                                                  uint64_t max_value,
-                                                  uint64_t* out_value) {
-  if (iree_string_view_starts_with_char(literal, '-')) {
-    return false;
-  }
-  char buffer[64] = {0};
-  if (!iree_tooling_value_copy_to_cstring(literal, buffer,
-                                          IREE_ARRAYSIZE(buffer))) {
-    return false;
-  }
-  errno = 0;
-  char* end = NULL;
-  unsigned long long parsed_value = strtoull(buffer, &end, /*base=*/0);
-  if (buffer == end || *end != 0) {
-    return false;
-  }
-  if (parsed_value == ULLONG_MAX && errno == ERANGE) {
-    return false;
-  }
-  if (parsed_value > max_value) {
-    return false;
-  }
-  *out_value = (uint64_t)parsed_value;
-  return true;
+                          "invalid or out-of-range %s literal `%.*s`", type,
+                          (int)literal.size, literal.data);
 }
 
 IREE_API_EXPORT iree_status_t iree_tooling_value_parse(
@@ -97,43 +30,23 @@ IREE_API_EXPORT iree_status_t iree_tooling_value_parse(
   memset(out_value, 0, sizeof(*out_value));
   out_value->kind = kind;
   switch (kind) {
-    case IREE_TOOLING_VALUE_KIND_I32: {
-      int64_t parsed_value = 0;
-      if (!iree_tooling_value_parse_int64_range(literal, INT32_MIN, INT32_MAX,
-                                                &parsed_value)) {
-        return iree_tooling_value_parse_failure(kind, literal);
-      }
-      out_value->storage.i32 = (int32_t)parsed_value;
-      return iree_ok_status();
-    }
+    case IREE_TOOLING_VALUE_KIND_I32:
+      return iree_string_view_atoi_int32(literal, &out_value->storage.i32)
+                 ? iree_ok_status()
+                 : iree_tooling_value_invalid_integer("i32", literal);
     case IREE_TOOLING_VALUE_KIND_U32:
-    case IREE_TOOLING_VALUE_KIND_RAW_U32: {
-      uint64_t parsed_value = 0;
-      if (!iree_tooling_value_parse_uint64_range(literal, UINT32_MAX,
-                                                 &parsed_value)) {
-        return iree_tooling_value_parse_failure(kind, literal);
-      }
-      out_value->storage.u32 = (uint32_t)parsed_value;
-      return iree_ok_status();
-    }
-    case IREE_TOOLING_VALUE_KIND_I64: {
-      int64_t parsed_value = 0;
-      if (!iree_tooling_value_parse_int64_range(literal, INT64_MIN, INT64_MAX,
-                                                &parsed_value)) {
-        return iree_tooling_value_parse_failure(kind, literal);
-      }
-      out_value->storage.i64 = parsed_value;
-      return iree_ok_status();
-    }
-    case IREE_TOOLING_VALUE_KIND_U64: {
-      uint64_t parsed_value = 0;
-      if (!iree_tooling_value_parse_uint64_range(literal, UINT64_MAX,
-                                                 &parsed_value)) {
-        return iree_tooling_value_parse_failure(kind, literal);
-      }
-      out_value->storage.u64 = parsed_value;
-      return iree_ok_status();
-    }
+    case IREE_TOOLING_VALUE_KIND_RAW_U32:
+      return iree_string_view_atoi_uint32(literal, &out_value->storage.u32)
+                 ? iree_ok_status()
+                 : iree_tooling_value_invalid_integer("u32", literal);
+    case IREE_TOOLING_VALUE_KIND_I64:
+      return iree_string_view_atoi_int64(literal, &out_value->storage.i64)
+                 ? iree_ok_status()
+                 : iree_tooling_value_invalid_integer("i64", literal);
+    case IREE_TOOLING_VALUE_KIND_U64:
+      return iree_string_view_atoi_uint64(literal, &out_value->storage.u64)
+                 ? iree_ok_status()
+                 : iree_tooling_value_invalid_integer("u64", literal);
     case IREE_TOOLING_VALUE_KIND_F32:
     case IREE_TOOLING_VALUE_KIND_F64: {
       const bool narrow = kind == IREE_TOOLING_VALUE_KIND_F32;

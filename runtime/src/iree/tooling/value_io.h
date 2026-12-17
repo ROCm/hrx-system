@@ -60,7 +60,9 @@ typedef struct iree_tooling_value_t {
   } storage;
 } iree_tooling_value_t;
 
-// Parses |literal| as an explicit scalar |kind|. Floating-point literals use
+// Parses the entire |literal| as an explicit scalar |kind|. Integers are
+// decimal or 0x-prefixed hexadecimal and must fit the requested width.
+// Only signed integers accept a leading sign. Floating-point literals use
 // the syntax and range checks of iree_string_view_atof_in_range and
 // iree_string_view_atod_in_range. Hexadecimal floats require a binary
 // exponent, as in `f32=0x1p0`.

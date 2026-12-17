@@ -2,6 +2,23 @@
   "version": 1,
   "cases": [
     {
+      "name": "push constants accept whole hexadecimal words",
+      "run": {"tool": "benchmark", "args": ["--constant_callback=0xFFFFFFFF", "--help"]},
+      "stdout": {"contains": ["--constant_callback=4294967295"]}
+    },
+    {
+      "name": "push constants cannot wrap",
+      "run": {"tool": "benchmark", "args": ["--constant_callback=4294967296"]},
+      "exit": 1,
+      "stderr": {"contains": ["expected an unsigned 32-bit push constant"]}
+    },
+    {
+      "name": "push constants cannot ignore a suffix",
+      "run": {"tool": "benchmark", "args": ["--constant_callback=1x"]},
+      "exit": 1,
+      "stderr": {"contains": ["expected an unsigned 32-bit push constant"]}
+    },
+    {
       "name": "artifact benchmark usage",
       "run": {"tool": "benchmark", "args": ["--help"]},
       "stdout": {"contains": ["executable_loader", "executable_file"]}

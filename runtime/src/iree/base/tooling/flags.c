@@ -14,6 +14,24 @@
 
 #include "iree/base/api.h"
 
+// Boolean flags, including callbacks, accept a bare flag to mean true.
+iree_status_t iree_flag_parse_bool(iree_string_view_t flag_name,
+                                   iree_string_view_t value, bool* out_value) {
+  if (iree_string_view_is_empty(value) ||
+      iree_string_view_equal(value, IREE_SV("true")) ||
+      iree_string_view_equal(value, IREE_SV("1"))) {
+    *out_value = true;
+  } else if (iree_string_view_equal(value, IREE_SV("false")) ||
+             iree_string_view_equal(value, IREE_SV("0"))) {
+    *out_value = false;
+  } else {
+    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                            "flag '--%.*s' requires true, false, 1, or 0",
+                            (int)flag_name.size, flag_name.data);
+  }
+  return iree_ok_status();
+}
+
 #if IREE_FLAGS_ENABLE_CLI == 1
 
 #include "iree/base/internal/debugging.h"
@@ -264,12 +282,15 @@ static iree_status_t iree_flag_parse(iree_flag_t* flag,
   IREE_TRACE_ZONE_APPEND_TEXT(z0, flag->name.data, flag->name.size);
   IREE_TRACE_ZONE_APPEND_TEXT(z0, value.data, value.size);
 
-  // Insert NUL on the flag value. This is safe as the value is either coming
-  // from C argv memory which is mutable or a flagfile that we loaded into
-  // memory ourselves.
-  char* str_value = (char*)value.data;
-  if (value.size > 0) {
-    str_value[value.size] = 0;
+  // Only strings and callbacks need a C string. Both argv and loaded
+  // flag files provide writable storage with room for a terminator.
+  if (flag->type == IREE_FLAG_TYPE_string ||
+      flag->type == IREE_FLAG_TYPE_callback) {
+    if (iree_string_view_is_empty(value)) {
+      value = IREE_SV("");
+    } else {
+      ((char*)value.data)[value.size] = 0;
+    }
   }
 
   iree_status_t status = iree_ok_status();
@@ -278,19 +299,22 @@ static iree_status_t iree_flag_parse(iree_flag_t* flag,
       status = flag->parse_callback(flag->name, flag->storage, value);
       break;
     case IREE_FLAG_TYPE_bool:
-      if (value.size == 0 || strcmp(str_value, "true") == 0 ||
-          strcmp(str_value, "1") == 0) {
-        *(bool*)flag->storage = true;
-      } else {
-        *(bool*)flag->storage = false;
-      }
+      status = iree_flag_parse_bool(flag->name, value, flag->storage);
       break;
     case IREE_FLAG_TYPE_int32_t:
-      *(int32_t*)flag->storage = value.size ? atoi(str_value) : 0;
+    case IREE_FLAG_TYPE_int64_t: {
+      const bool narrow = flag->type == IREE_FLAG_TYPE_int32_t;
+      const bool parsed =
+          narrow ? iree_string_view_atoi_int32_base(value, 10, flag->storage)
+                 : iree_string_view_atoi_int64_base(value, 10, flag->storage);
+      if (!parsed) {
+        status = iree_make_status(
+            IREE_STATUS_INVALID_ARGUMENT,
+            "flag '--%.*s' requires a signed %d-bit decimal integer",
+            (int)flag->name.size, flag->name.data, narrow ? 32 : 64);
+      }
       break;
-    case IREE_FLAG_TYPE_int64_t:
-      *(int64_t*)flag->storage = value.size ? atoll(str_value) : 0;
-      break;
+    }
     case IREE_FLAG_TYPE_float:
     case IREE_FLAG_TYPE_double: {
       const bool narrow = flag->type == IREE_FLAG_TYPE_float;
@@ -307,17 +331,13 @@ static iree_status_t iree_flag_parse(iree_flag_t* flag,
       break;
     }
     case IREE_FLAG_TYPE_string: {
-      iree_host_size_t str_length = value.size;
-      if (str_length > 2) {
-        // Strip double quotes: "foo" -> foo.
-        // This may not be worth the complexity.
-        if (str_value[0] == '"' && str_value[str_length - 1] == '"') {
-          str_value[str_length - 1] = 0;
-          ++str_value;
-          str_length = str_length - 2;
-        }
+      if (value.size >= 2 && value.data[0] == '"' &&
+          value.data[value.size - 1] == '"') {
+        // Strip the paired quotes written by the flag dumper.
+        ((char*)value.data)[value.size - 1] = 0;
+        value = iree_make_string_view(value.data + 1, value.size - 2);
       }
-      *(const char**)flag->storage = str_value;
+      *(const char**)flag->storage = value.data;
       break;
     }
     default:
@@ -640,6 +660,12 @@ static iree_status_t iree_flags_parse_file(iree_string_view_t file_path) {
     line = iree_string_view_trim(line);
     if (iree_string_view_is_empty(line)) {
       continue;
+    }
+
+    if (iree_string_view_find_char(line, '\0', 0) != IREE_STRING_VIEW_NPOS) {
+      return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                              "%.*s:%d: embedded NUL in flag file",
+                              (int)file_path.size, file_path.data, line_number);
     }
 
     // Ignore comments.

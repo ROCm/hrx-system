@@ -406,9 +406,16 @@ class HttpRouterRegistrationTest : public HttpRouterTest {
     const std::string key = "\"preparation_duration_ns\":";
     const auto position = status.find(key);
     EXPECT_NE(position, std::string::npos);
-    return position == std::string::npos
-               ? 0
-               : std::stoull(status.substr(position + key.size()));
+    uint64_t duration = 0;
+    if (position != std::string::npos) {
+      const auto start = position + key.size();
+      const auto end = status.find_first_of(",}", start);
+      EXPECT_TRUE(end != std::string::npos &&
+                  iree_string_view_atoi_uint64_base(
+                      iree_make_string_view(status.data() + start, end - start),
+                      10, &duration));
+    }
+    return duration;
   }
   static auto HasModelError(iree_status_code_t code, const char* primary,
                             const char* summary) {

@@ -31,8 +31,9 @@ typedef struct iree_bitfield_string_mapping_t {
 } iree_bitfield_string_mapping_t;
 
 // Parses the bitfield |value| from a string.
-// The provided |mappings| table is used for string lookup. Unknown values
-// result in a failure.
+// Members separated by '|' are case-insensitive names in |mappings| or
+// unsigned integers. Names take precedence. Numbers are decimal unless a
+// 0x prefix or h suffix indicates hexadecimal.
 //
 // Usage:
 //  // Static mapping table:

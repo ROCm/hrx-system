@@ -2,6 +2,30 @@
   "version": 1,
   "cases": [
     {
+      "name": "an explicit iteration count requires a value",
+      "run": {"tool": "benchmark", "args": ["--iterations"]},
+      "exit": 1,
+      "stderr": {"contains": ["flag '--iterations' requires a signed 32-bit decimal integer"]}
+    },
+    {
+      "name": "batch size cannot ignore a suffix",
+      "run": {"tool": "benchmark", "args": ["--batch-size=2oops"]},
+      "exit": 1,
+      "stderr": {"contains": ["flag '--batch-size' requires a signed 32-bit decimal integer"]}
+    },
+    {
+      "name": "a misspelling cannot turn off correctness checks",
+      "run": {"tool": "benchmark", "args": ["--scenario-correctness=truu"]},
+      "exit": 1,
+      "stderr": {"contains": ["flag '--scenario-correctness' requires true, false, 1, or 0"]}
+    },
+    {
+      "name": "the optional profile flag uses the same boolean syntax",
+      "run": {"tool": "benchmark", "args": ["--profile-final-batch=2"]},
+      "exit": 1,
+      "stderr": {"contains": ["flag '--profile-final-batch' requires true, false, 1, or 0"]}
+    },
+    {
       "name": "default scenario timing is unchecked even when authored expectations fail",
       "run": {
         "tool": "benchmark",

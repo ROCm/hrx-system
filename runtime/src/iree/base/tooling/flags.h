@@ -126,12 +126,12 @@ typedef enum iree_flag_type_e {
   IREE_FLAG_TYPE_callback = 1,
   // Boolean flag:
   //  --foo (set true)
-  //  --foo=true | --foo=false
+  //  --foo=true | --foo=false | --foo=1 | --foo=0
   IREE_FLAG_TYPE_bool,
-  // 32-bit integer flag:
+  // Signed 32-bit decimal integer flag:
   //  --foo=123
   IREE_FLAG_TYPE_int32_t,
-  // 64-bit integer flag:
+  // Signed 64-bit decimal integer flag:
   //  --foo=123
   IREE_FLAG_TYPE_int64_t,
   // Binary32 flag such as --foo=1.2 or --foo=0x1.8p0. Uses the syntax and
@@ -336,6 +336,12 @@ void iree_flag_string_list_print(iree_string_view_t flag_name, void* storage,
 //===----------------------------------------------------------------------===//
 // Flag parsing
 //===----------------------------------------------------------------------===//
+
+// Parses the trimmed value of a boolean flag. An empty value, true or 1
+// sets |out_value| to true. A value of false or 0 sets it to false. All
+// other values fail without changing |out_value|.
+iree_status_t iree_flag_parse_bool(iree_string_view_t flag_name,
+                                   iree_string_view_t value, bool* out_value);
 
 // Controls how flag parsing is performed.
 enum iree_flags_parse_mode_bits_t {

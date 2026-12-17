@@ -5,10 +5,12 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
 #include <array>
+#include <charconv>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <limits>
 #include <string>
 #include <string_view>
 
@@ -848,6 +850,93 @@ TEST(StringViewTest, ParseEmptyNumber) {
   EXPECT_FALSE(iree_string_view_atoi_uint64(empty, &u64));
   EXPECT_FALSE(iree_string_view_atof(empty, &f32));
   EXPECT_FALSE(iree_string_view_atod(empty, &f64));
+}
+
+// Generate exact boundary spellings independently in every supported radix.
+template <typename T>
+void CheckIntegerBounds(bool (*parse)(iree_string_view_t, int, T*),
+                        const char* below_minimum, const char* above_maximum) {
+  for (int base = 2; base <= 36; ++base) {
+    SCOPED_TRACE(base);
+    for (T expected :
+         {std::numeric_limits<T>::min(), std::numeric_limits<T>::max()}) {
+      char digits[65];
+      auto result =
+          std::to_chars(digits, digits + sizeof(digits), expected, base);
+      ASSERT_EQ(result.ec, std::errc());
+      T actual = 42;
+      ASSERT_TRUE(parse(iree_make_string_view(digits, result.ptr - digits),
+                        base, &actual));
+      EXPECT_EQ(actual, expected);
+    }
+  }
+  for (const char* invalid : {below_minimum, above_maximum, "1.5", "2MiB", "0x",
+                              "1:2", " 3", "3 ", "--2", "+", "-"}) {
+    SCOPED_TRACE(invalid);
+    T actual = 42;
+    EXPECT_FALSE(parse(iree_make_cstring_view(invalid), 0, &actual));
+    EXPECT_EQ(actual, 42);
+  }
+  T actual = 42;
+  EXPECT_FALSE(parse(iree_make_string_view("1\0x", 3), 10, &actual));
+  EXPECT_EQ(actual, 42);
+  EXPECT_TRUE(parse(iree_make_string_view("42more", 2), 10, &actual));
+  EXPECT_EQ(actual, 42);
+}
+
+TEST(StringViewTest, IntegerBounds) {
+  CheckIntegerBounds(iree_string_view_atoi_int32_base, "-2147483649",
+                     "2147483648");
+  CheckIntegerBounds(iree_string_view_atoi_uint32_base, "-1", "4294967296");
+  CheckIntegerBounds(iree_string_view_atoi_int64_base, "-9223372036854775809",
+                     "9223372036854775808");
+  CheckIntegerBounds(iree_string_view_atoi_uint64_base, "-1",
+                     "18446744073709551616");
+}
+
+TEST(StringViewTest, IntegerSyntax) {
+  int32_t signed_value = 0;
+  EXPECT_TRUE(iree_string_view_atoi_int32(IREE_SV("+010"), &signed_value));
+  EXPECT_EQ(signed_value, 10);
+  EXPECT_TRUE(
+      iree_string_view_atoi_int32(IREE_SV("-0X80000000"), &signed_value));
+  EXPECT_EQ(signed_value, INT32_MIN);
+  int64_t wide_value = 0;
+  EXPECT_TRUE(
+      iree_string_view_atoi_int64(IREE_SV("-0x8000000000000000"), &wide_value));
+  EXPECT_EQ(wide_value, INT64_MIN);
+  uint32_t unsigned_value = 0;
+  EXPECT_TRUE(iree_string_view_atoi_uint32(IREE_SV("09"), &unsigned_value));
+  EXPECT_EQ(unsigned_value, 9u);
+  EXPECT_TRUE(
+      iree_string_view_atoi_uint32_base(IREE_SV("010"), 8, &unsigned_value));
+  EXPECT_EQ(unsigned_value, 8u);
+  EXPECT_TRUE(
+      iree_string_view_atoi_uint32_base(IREE_SV("0xfF"), 16, &unsigned_value));
+  EXPECT_EQ(unsigned_value, 255u);
+  EXPECT_TRUE(
+      iree_string_view_atoi_uint32_base(IREE_SV("zZ"), 36, &unsigned_value));
+  EXPECT_EQ(unsigned_value, 1295u);
+  for (int base : {-1, 1, 37}) {
+    EXPECT_FALSE(
+        iree_string_view_atoi_uint32_base(IREE_SV("0"), base, &unsigned_value));
+  }
+  for (const char* invalid : {"-0", "+1", "0b1", "0Xg", "0x-1", "\xFF"}) {
+    EXPECT_FALSE(
+        iree_string_view_atoi_uint32(IREE_SV(invalid), &unsigned_value));
+  }
+  EXPECT_FALSE(
+      iree_string_view_atoi_uint32_base(IREE_SV("0x12"), 10, &unsigned_value));
+  EXPECT_FALSE(
+      iree_string_view_atoi_uint32_base(IREE_SV("109"), 8, &unsigned_value));
+  EXPECT_EQ(unsigned_value, 1295u);
+
+  std::string padded(4096, '0');
+  padded += "18446744073709551615";
+  uint64_t result = 0;
+  EXPECT_TRUE(iree_string_view_atoi_uint64(
+      iree_make_string_view(padded.data(), padded.size()), &result));
+  EXPECT_EQ(result, UINT64_MAX);
 }
 
 TEST(StringViewTest, ParseHexFloat32) {
