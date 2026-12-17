@@ -89,10 +89,12 @@ iree_status_t loom_runtime_parameter_bank_allocate(
 iree_status_t loom_runtime_parameter_bank_allocate_domain(
     loom_runtime_device_t* device, loom_runtime_pool_t* pool,
     const loom_cmd_program_t* program, uint32_t domain,
-    loom_runtime_memory_arena_t* arena, iree_allocator_t host_allocator,
-    loom_runtime_parameter_bank_t** out_bank) {
-  return loom_runtime_parameter_bank_allocate_range(
-      device, pool, program, domain, 1, arena, NULL, host_allocator, out_bank);
+    loom_runtime_memory_arena_t* arena,
+    const loom_runtime_native_batch_t** batches,
+    iree_allocator_t host_allocator, loom_runtime_parameter_bank_t** out_bank) {
+  return loom_runtime_parameter_bank_allocate_range(device, pool, program,
+                                                    domain, 1, arena, batches,
+                                                    host_allocator, out_bank);
 }
 
 iree_host_size_t loom_runtime_parameter_bank_count(
@@ -220,12 +222,11 @@ iree_status_t loom_runtime_parameter_bank_check_layout(
 }
 
 bool loom_runtime_parameter_bank_matches_domain(
-    const loom_runtime_parameter_bank_t* bank,
+    const loom_runtime_parameter_bank_t* bank, uint64_t byte_length,
     const loom_cmd_program_t* program, uint32_t domain) {
   const loom_cmd_program_parameter_root_t root =
       loom_cmd_program_parameter_root_at(program, domain);
-  if (iree_hal_buffer_byte_length(bank->buffers[0]) !=
-          root.required_byte_length ||
+  if (byte_length != root.required_byte_length ||
       (UINT64_C(1) << loom_runtime_parameter_bank_alignments(bank)[0]) !=
           iree_max(root.minimum_alignment, 1)) {
     return false;

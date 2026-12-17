@@ -13,6 +13,7 @@
 #include "loom/runtime/parameter/module.h"
 #include "loom/runtime/program/parameter_layout.h"
 #include "loom/runtime/program/stage_set.h"
+#include "loom/runtime/storage/load.h"
 #include "loomc/iree.h"
 
 typedef struct loom_service_generation_t {
@@ -80,7 +81,7 @@ typedef struct loom_service_checkpoint_t {
   iree_host_size_t users;
   // Final packed root bytes, independent of physical commitment and host cost.
   uint64_t bytes;
-  // Source/index/native preparation succeeded; incomplete entries cannot hit.
+  // Both policy and addresses are ready for other captures to reuse.
   bool ready;
 } loom_service_checkpoint_t;
 
@@ -923,6 +924,7 @@ static iree_status_t loom_service_checkpoint_allocate(
     const loom_runtime_preparation_parameter_t* declaration,
     const loom_cmd_program_t* program, uint32_t domain,
     loom_service_parameter_arena_t* arena,
+    const loom_runtime_native_batch_t** batches,
     loom_service_checkpoint_t** out_checkpoint) {
   *out_checkpoint = NULL;
   iree_host_size_t size = 0;
@@ -1000,7 +1002,7 @@ static iree_status_t loom_service_checkpoint_allocate(
   *out_checkpoint = checkpoint;
   iree_status_t status = loom_runtime_parameter_bank_allocate_domain(
       executables->options.device, executables->options.pool, program, domain,
-      arena ? arena->memory : NULL, executables->host_allocator,
+      arena ? arena->memory : NULL, batches, executables->host_allocator,
       &checkpoint->bank);
   if (iree_status_is_ok(status)) {
     if (arena && !arena->range_bytes) {
@@ -1039,6 +1041,8 @@ struct loom_service_choice_job_t {
   iree_host_size_t index;
   // Newly allocated entry whose preparation is being joined, or NULL.
   loom_service_checkpoint_t* preparing;
+  // Only new fixed domains need a purchase. Shared hits already own addresses.
+  loom_runtime_storage_load_t storage;
   // Fixed roots and selected banks, followed by fixed buffer pointers and
   // distinct group pointers. Arena roots borrow a selected bank for checking.
   loom_runtime_parameter_binding_t bindings[];
@@ -1091,12 +1095,15 @@ static loom_service_checkpoint_t* loom_service_choice_find_parameter(
           : NULL;
   for (loom_service_checkpoint_t* checkpoint = executables->parameters.entries;
        checkpoint; checkpoint = checkpoint->next) {
-    if (checkpoint->ready && checkpoint->generation == choice->generation &&
+    // This capture may select its own prepared domain more than once before
+    // the joint fixed purchase. Only published addresses survive as hits.
+    if ((checkpoint->ready || checkpoint->capture == choice) &&
+        checkpoint->generation == choice->generation &&
         checkpoint->arena == arena &&
         loom_runtime_preparation_parameter_equal(declaration,
                                                  &checkpoint->declaration) &&
         (arena || loom_runtime_parameter_bank_matches_domain(
-                      checkpoint->bank,
+                      checkpoint->bank, checkpoint->bytes,
                       loom_runtime_jit_stage_program(choice->code->compiled[0]),
                       declaration->binding))) {
       return checkpoint;
@@ -1187,7 +1194,7 @@ static iree_status_t loom_service_choice_bind_parameter(
   IREE_RETURN_IF_ERROR(loom_service_checkpoint_allocate(
       choice, declaration,
       loom_runtime_jit_stage_program(choice->code->compiled[0]),
-      declaration->binding, arena, &checkpoint));
+      declaration->binding, arena, &job->storage.bindings, &checkpoint));
   loom_service_choice_retain_parameter(job, index, checkpoint);
   *out_preparing = checkpoint;
   return iree_ok_status();
@@ -1442,6 +1449,7 @@ static iree_status_t loom_service_choice_allocate_residency(
     groups[group_count++] = base;
   }
   for (iree_host_size_t i = 0; i < choice->checkpoint_count; ++i) {
+    choice->checkpoints[i]->ready = true;
     groups[group_count++] =
         loom_runtime_parameter_bank_group(choice->checkpoints[i]->bank);
   }
@@ -1481,7 +1489,9 @@ static void loom_service_choice_advance(
     return;
   }
   if (job->preparing && iree_status_is_ok(status)) {
-    job->preparing->ready = true;
+    // Elastic domains already have recordable addresses. Fixed domains
+    // become reusable together after all the selected policies succeed.
+    job->preparing->ready = !job->storage.bindings;
     job->preparing = NULL;
   }
   if (cancel && iree_status_is_ok(status)) {
@@ -1539,6 +1549,19 @@ static void loom_service_choice_advance(
       }
       job->pending = false;
     }
+  }
+  if (iree_status_is_ok(status) && job->storage.bindings) {
+    job->storage.observer = executables->cache.observer;
+    status = loom_runtime_storage_load_acquire_fixed(
+        &job->storage,
+        loom_runtime_device_allocation_group(executables->options.device),
+        executables->host_allocator);
+  } else if (loom_runtime_storage_load_is_pending(&job->storage)) {
+    loom_runtime_storage_load_advance(&job->storage, &status);
+  }
+  if (loom_runtime_storage_load_is_pending(&job->storage)) {
+    job->status = status;
+    return;
   }
   if (iree_status_is_ok(status)) {
     status = loom_service_choice_allocate_residency(job);

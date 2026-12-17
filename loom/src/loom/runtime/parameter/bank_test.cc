@@ -167,10 +167,17 @@ TEST_P(ParameterBankTest, SelectedDomainReusesBaseAtChangedBindingOrdinal) {
   const auto before = loom_runtime_pool_statistics(storage_owner_);
 
   IREE_ASSERT_OK(Compile(1, "domains"));
-  IREE_ASSERT_OK(loom_runtime_parameter_bank_allocate_domain(
-      device_owner_, storage_owner_,
-      loom_runtime_jit_stage_program(compiled_[1]), 1, nullptr, host_allocator_,
-      &adapter_bank_));
+  IREE_ASSERT_OK(LoadStorage(
+      loom_runtime_pool_workspace(storage_owner_),
+      [&](loom_runtime_storage_load_t* load) {
+        IREE_RETURN_IF_ERROR(loom_runtime_parameter_bank_allocate_domain(
+            device_owner_, storage_owner_,
+            loom_runtime_jit_stage_program(compiled_[1]), 1, nullptr,
+            &load->bindings, host_allocator_, &adapter_bank_));
+        return loom_runtime_storage_load_acquire_fixed(
+            load, loom_runtime_device_allocation_group(device_owner_),
+            host_allocator_);
+      }));
   ASSERT_EQ(loom_runtime_parameter_bank_count(adapter_bank_), 1u);
   const auto after = loom_runtime_pool_statistics(storage_owner_);
   EXPECT_EQ(after.retained.reserved_bytes - before.retained.reserved_bytes,

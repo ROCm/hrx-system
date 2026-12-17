@@ -43,8 +43,9 @@ iree_status_t loom_runtime_parameter_bank_allocate(
 iree_status_t loom_runtime_parameter_bank_allocate_domain(
     loom_runtime_device_t* device, loom_runtime_pool_t* pool,
     const loom_cmd_program_t* program, uint32_t domain,
-    loom_runtime_memory_arena_t* arena, iree_allocator_t host_allocator,
-    loom_runtime_parameter_bank_t** out_bank);
+    loom_runtime_memory_arena_t* arena,
+    const loom_runtime_native_batch_t** batches,
+    iree_allocator_t host_allocator, loom_runtime_parameter_bank_t** out_bank);
 
 // Domain count and borrowed plans in allocation order.
 // A NULL bank has zero domains.
@@ -84,11 +85,11 @@ iree_status_t loom_runtime_parameter_bindings_check_layout(
     iree_host_size_t count, const loom_runtime_parameter_binding_t* bindings,
     const loom_cmd_program_t* program, iree_allocator_t host_allocator);
 
-// Cache-key comparison for a single-domain bank and one checked command root.
-// Same checkpoint contents may need distinct packed placement; incompatible
-// layout is a cache miss, not an invalid source declaration.
+// Matches a single-domain cache entry to a checked command root. The cache
+// retains the original packed |byte_length| for its budget. Using that same
+// length permits matching another binding before publishing a buffer.
 bool loom_runtime_parameter_bank_matches_domain(
-    const loom_runtime_parameter_bank_t* bank,
+    const loom_runtime_parameter_bank_t* bank, uint64_t byte_length,
     const loom_cmd_program_t* program, uint32_t domain);
 
 // Checks a new source program against the bank's retained placement facts.
