@@ -323,7 +323,38 @@ enum iree_tokenizer_regex_exec_phase_e {
 };
 typedef uint8_t iree_tokenizer_regex_exec_phase_t;
 
-// State for streaming DFA execution.
+// The matcher owns offsets and decisions, never input bytes. Consumers that
+// retain the uncommitted suffix need only this cursor.
+typedef struct iree_tokenizer_regex_cursor_t {
+  // Start position of current potential match.
+  iree_host_size_t match_start;
+  // Exclusive end of the best match so far, valid when a branch has accepted.
+  iree_host_size_t match_end;
+  // Row describing the current input prefix, including any pending lookahead.
+  uint16_t dfa_state;
+  // Priority of the best match so far, or NO_BRANCH.
+  uint8_t best_branch;
+  // Whether we are searching, extending a match, or delivering its result.
+  iree_tokenizer_regex_exec_phase_t phase;
+} iree_tokenizer_regex_cursor_t;
+
+// Start a new search. Only absolute position zero permits paths through ^.
+static inline void iree_tokenizer_regex_cursor_reset(
+    iree_tokenizer_regex_cursor_t* cursor,
+    const iree_tokenizer_regex_dfa_t* dfa, iree_host_size_t position) {
+  cursor->dfa_state =
+      position ? dfa->header->unanchored_start_state : dfa->header->start_state;
+  cursor->match_start = position;
+  cursor->best_branch = IREE_TOKENIZER_UTIL_REGEX_NO_BRANCH;
+  cursor->phase = IREE_TOKENIZER_UTIL_REGEX_SEARCHING;
+}
+
+static inline bool iree_tokenizer_regex_cursor_has_pending(
+    const iree_tokenizer_regex_cursor_t* cursor) {
+  return cursor->phase != IREE_TOKENIZER_UTIL_REGEX_SEARCHING;
+}
+
+// State for streaming DFA execution with transient input chunks.
 //
 // This allows feeding text in chunks while maintaining match state across
 // calls. The state is O(1) size and can be stack-allocated.
@@ -354,16 +385,8 @@ typedef uint8_t iree_tokenizer_regex_exec_phase_t;
 //   Replay beyond the retained buffer returns IREE_STATUS_OUT_OF_RANGE.
 //   Finalization may additionally use a caller-retained suffix.
 typedef struct iree_tokenizer_regex_exec_state_t {
-  // Start position of current potential match.
-  iree_host_size_t match_start;
-  // Exclusive end of the best match so far, valid when a branch has accepted.
-  iree_host_size_t match_end;
-  // Row describing the current input prefix, including any pending lookahead.
-  uint16_t dfa_state;
-  // Priority of the best match so far, or NO_BRANCH.
-  uint8_t best_branch;
-  // Whether we are searching, extending a match, or delivering its result.
-  iree_tokenizer_regex_exec_phase_t phase;
+  // Decisions shared with callers that retain their own input.
+  iree_tokenizer_regex_cursor_t cursor;
 
   // Rewind buffer for cross-chunk backtracking.
   //
@@ -386,7 +409,7 @@ typedef struct iree_tokenizer_regex_exec_state_t {
 // A partial match or a suspended emission still owns its input prefix.
 static inline bool iree_tokenizer_regex_exec_has_pending(
     const iree_tokenizer_regex_exec_state_t* state) {
-  return state->phase != IREE_TOKENIZER_UTIL_REGEX_SEARCHING;
+  return iree_tokenizer_regex_cursor_has_pending(&state->cursor);
 }
 
 //===----------------------------------------------------------------------===//
@@ -607,6 +630,19 @@ static inline uint16_t iree_tokenizer_regex_dfa_step(
 // Streaming Executor
 //===----------------------------------------------------------------------===//
 
+// Scans the newly appended suffix of a caller-owned view, beginning at
+// |scanned_prefix|. The view starts at |base_offset| in the stream and must
+// include the entire pending match. No bytes are copied. Set |final| when
+// the view ends the span. A callback failure suspends the confirmed match.
+// Resume with that match's end as the next scan position to redeliver it
+// before scanning the suffix.
+iree_status_t iree_tokenizer_regex_cursor_advance(
+    const iree_tokenizer_regex_dfa_t* dfa,
+    iree_tokenizer_regex_cursor_t* cursor, iree_string_view_t input,
+    iree_host_size_t base_offset, iree_host_size_t scanned_prefix, bool final,
+    const iree_tokenizer_regex_stride_t* stride,
+    iree_tokenizer_regex_match_callback_fn_t callback, void* user_data);
+
 // Initializes execution state for a new matching session.
 //
 // |state| is caller-owned storage for execution state (typically stack).
@@ -673,8 +709,7 @@ iree_status_t iree_tokenizer_regex_exec_finalize(
 
 // Executes the DFA on complete text, emitting matches via callback.
 //
-// This is a thin wrapper around init/feed/finalize for the common case
-// where complete text is available.
+// The cursor borrows |text| through finalization, with no replay limit.
 //
 // |dfa| is the DFA to execute.
 // |text| is the complete UTF-8 input text.

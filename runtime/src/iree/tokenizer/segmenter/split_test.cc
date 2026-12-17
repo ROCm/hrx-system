@@ -85,10 +85,9 @@ TEST(SplitSegmenterTest, StateSizeIsReasonable) {
 
   iree_host_size_t state_size =
       iree_tokenizer_segmenter_state_size(segmenter.get());
-  // State should be reasonable size (regex exec state ~300 bytes plus
-  // position tracking fields).
+  // Only positions and match decisions belong here. The input is borrowed.
   EXPECT_GT(state_size, 0u);
-  EXPECT_LT(state_size, 1024u);
+  EXPECT_LE(state_size, 128u);
 }
 
 //===----------------------------------------------------------------------===//
@@ -342,13 +341,17 @@ TEST(SplitSegmenterTest, UnicodeWhitespace) {
                                  IREE_TOKENIZER_UTIL_REGEX_SPLIT_ISOLATED);
   IREE_ASSERT_OK(segmenter.status());
 
-  // Japanese text with ASCII space.
-  // Uses UTF-8-aware chunking since regex DFA requires complete codepoints.
-  std::string input = "日本語 テスト";
-  TestWithAllChunkSizesUtf8(segmenter.get(),
-                            iree_make_string_view(input.c_str(), input.size()),
-                            {"日本語", " ", "テスト"},
-                            /*expect_pending_after_process=*/false);
+  TestWithAllChunkSizes(segmenter.get(), IREE_SVL("日本語 テスト"),
+                        {"日本語", " ", "テスト"},
+                        /*expect_pending_after_process=*/false);
+}
+
+TEST(SplitSegmenterTest, OverlappingRangesAcrossByteBoundaries) {
+  ScopedSplitSegmenter segmenter(R"(\u00E9x|\p{L}y)",
+                                 IREE_TOKENIZER_UTIL_REGEX_SPLIT_REMOVED);
+  IREE_ASSERT_OK(segmenter.status());
+  TestWithAllChunkSizes(segmenter.get(), IREE_SVL("éxéy±!"), {"±!"},
+                        /*expect_pending_after_process=*/false);
 }
 
 TEST(SplitSegmenterTest, UnicodeLetterPattern) {
@@ -357,13 +360,9 @@ TEST(SplitSegmenterTest, UnicodeLetterPattern) {
                                  IREE_TOKENIZER_UTIL_REGEX_SPLIT_ISOLATED);
   IREE_ASSERT_OK(segmenter.status());
 
-  // "hello 世界" -> ["hello", " ", "世界"]
-  // Uses UTF-8-aware chunking since regex DFA requires complete codepoints.
-  std::string input = "hello 世界";
-  TestWithAllChunkSizesUtf8(segmenter.get(),
-                            iree_make_string_view(input.c_str(), input.size()),
-                            {"hello", " ", "世界"},
-                            /*expect_pending_after_process=*/true);
+  TestWithAllChunkSizes(segmenter.get(), IREE_SVL("hello 世界"),
+                        {"hello", " ", "世界"},
+                        /*expect_pending_after_process=*/true);
 }
 
 //===----------------------------------------------------------------------===//
@@ -548,14 +547,11 @@ TEST(SplitSegmenterTest, GPT2FullPattern_SpacePlusPunctuation) {
 //===----------------------------------------------------------------------===//
 
 TEST(SplitSegmenterTest, LargeInputNoDataLoss) {
-  // Pattern matches each space individually. With 300 words we get 299 matches
-  // (spaces), which exceeds the old 128-match buffer. The inline callback
-  // approach handles unlimited matches without data loss.
+  // More matches than the first output batch can hold. The next
+  // confirmed match must remain pending until the consumer drains it.
   ScopedSplitSegmenter segmenter(" ", IREE_TOKENIZER_UTIL_REGEX_SPLIT_REMOVED);
   IREE_ASSERT_OK(segmenter.status());
 
-  // Build input: "w0 w1 w2 ... w299" (300 single-char "words" separated by
-  // spaces, exceeding the old 128-match limit).
   std::string input;
   std::vector<std::string> expected;
   for (int i = 0; i < 300; ++i) {
@@ -570,17 +566,16 @@ TEST(SplitSegmenterTest, LargeInputNoDataLoss) {
   iree_string_view_t input_view =
       iree_make_string_view(input.data(), input.size());
 
-  // Process entire input in one call with large capacity.
+  // The 256-slot batch leaves the next match pending.
   auto segments = ProcessAndFinalize(segmenter.get(), input_view,
-                                     /*expect_pending_after_process=*/false);
+                                     /*expect_pending_after_process=*/true);
   ASSERT_EQ(segments.size(), expected.size())
       << "All 300 words should be produced as segments (299 matches)";
   EXPECT_EQ(segments, expected);
 }
 
 TEST(SplitSegmenterTest, LargeInputIsolatedNoDataLoss) {
-  // ISOLATED produces 2 segments per match (gap + match). With 200 matches
-  // we get up to 400+ segments total — well beyond the old buffer limit.
+  // Both gaps and delimiters must survive a full output batch.
   ScopedSplitSegmenter segmenter(",", IREE_TOKENIZER_UTIL_REGEX_SPLIT_ISOLATED);
   IREE_ASSERT_OK(segmenter.status());
 
@@ -600,7 +595,7 @@ TEST(SplitSegmenterTest, LargeInputIsolatedNoDataLoss) {
       iree_make_string_view(input.data(), input.size());
 
   auto segments = ProcessAndFinalize(segmenter.get(), input_view,
-                                     /*expect_pending_after_process=*/false);
+                                     /*expect_pending_after_process=*/true);
   EXPECT_EQ(segments, expected);
 }
 
@@ -610,7 +605,7 @@ TEST(SplitSegmenterTest, LargeInputIsolatedNoDataLoss) {
 
 TEST(SplitSegmenterTest, OutputCapacityOneSlotIsolated) {
   // ISOLATED with capacity=1: each match produces gap + match (2 segments).
-  // With capacity=1, only the gap fits. The match is re-discovered next call.
+  // With capacity=1, only the gap fits. The match resumes on the next call.
   ScopedSplitSegmenter segmenter(" ", IREE_TOKENIZER_UTIL_REGEX_SPLIT_ISOLATED);
   IREE_ASSERT_OK(segmenter.status());
 
@@ -630,37 +625,22 @@ TEST(SplitSegmenterTest, OutputCapacityOneSlotRemoved) {
                             {"a", "b", "c"});
 }
 
-TEST(SplitSegmenterTest, OutputCapacityMultiSegmentAtomicity) {
-  // With ISOLATED and capacity=2, verify that a 2-segment result (gap + match)
-  // is emitted atomically — both or neither — rather than splitting.
+TEST(SplitSegmenterTest, GapAndMatchFillTwoSlots) {
   ScopedSplitSegmenter segmenter(" ", IREE_TOKENIZER_UTIL_REGEX_SPLIT_ISOLATED);
   IREE_ASSERT_OK(segmenter.status());
-
   ScopedSegmenterState state(segmenter.get());
-
-  // "hello world foo" has 2 spaces → 5 segments: [hello][ ][world][ ][foo]
-  iree_string_view_t input = IREE_SVL("hello world foo");
-
   iree_tokenizer_segment_t segments[2];
   iree_host_size_t consumed = 0;
-  iree_host_size_t segment_count = 0;
-
-  // First call with capacity=2: should get exactly 2 segments (gap + match)
-  // as one atomic result, not 1.5 of a result.
-  IREE_EXPECT_OK(iree_tokenizer_segmenter_state_process(
-      state.get(), input, iree_tokenizer_make_segment_output(segments, 2),
-      &consumed, &segment_count));
-
-  EXPECT_EQ(segment_count, 2u);
-  if (segment_count >= 2) {
-    // "hello" and " " should be the first atomic result.
-    std::string seg0(input.data + segments[0].start,
-                     segments[0].end - segments[0].start);
-    std::string seg1(input.data + segments[1].start,
-                     segments[1].end - segments[1].start);
-    EXPECT_EQ(seg0, "hello");
-    EXPECT_EQ(seg1, " ");
-  }
+  iree_host_size_t count = 0;
+  IREE_ASSERT_OK(iree_tokenizer_segmenter_state_process(
+      state.get(), IREE_SVL("hello world foo"),
+      iree_tokenizer_make_segment_output(segments, 2), &consumed, &count));
+  EXPECT_EQ(consumed, 6u);
+  ASSERT_EQ(count, 2u);
+  EXPECT_EQ(segments[0].start, 0u);
+  EXPECT_EQ(segments[0].end, 5u);
+  EXPECT_EQ(segments[1].start, 5u);
+  EXPECT_EQ(segments[1].end, 6u);
 }
 
 //===----------------------------------------------------------------------===//
@@ -1216,7 +1196,7 @@ TEST(SplitLiteralTest, StateSizeIsReasonable) {
   // Literal mode state should be similar size to regex (same struct, just
   // different fields used).
   EXPECT_GT(state_size, 0u);
-  EXPECT_LT(state_size, 1024u);
+  EXPECT_LE(state_size, 128u);
 }
 
 TEST(SplitLiteralTest, EmptyPatternRejected) {
@@ -1548,14 +1528,74 @@ TEST(SplitLiteralTest, LargeInputNoDataLoss) {
       iree_make_string_view(input.data(), input.size());
 
   auto segments = ProcessAndFinalize(segmenter.get(), input_view,
-                                     /*expect_pending_after_process=*/false);
+                                     /*expect_pending_after_process=*/true);
   ASSERT_EQ(segments.size(), expected.size());
   EXPECT_EQ(segments, expected);
 }
 
 //===----------------------------------------------------------------------===//
-// LITERAL: Inverted Mode
+// Inverted Matches and Prefixes
 //===----------------------------------------------------------------------===//
+
+// Inversion exchanges gaps and matches. Merging must still preserve byte
+// order, including between adjacent delimiters and at either end of a span.
+TEST(SplitSegmenterTest, InversionPreservesSegmentOrderThroughBackpressure) {
+  struct Case {
+    // Delimiter policy from tokenizer.json.
+    iree_tokenizer_regex_split_behavior_t behavior;
+    // Hugging Face spans for normal and inverted matches, respectively.
+    std::vector<std::string> expected[2];
+  };
+  const Case cases[] = {
+      {IREE_TOKENIZER_UTIL_REGEX_SPLIT_REMOVED,
+       {{"a", "b"}, {",", ",", ",", ","}}},
+      {IREE_TOKENIZER_UTIL_REGEX_SPLIT_ISOLATED,
+       {{",", "a", ",", ",", "b", ","}, {",", "a", ",", ",", "b", ","}}},
+      {IREE_TOKENIZER_UTIL_REGEX_SPLIT_MERGED_WITH_PREVIOUS,
+       {{",", "a,", ",", "b,"}, {",a", ",", ",b", ","}}},
+      {IREE_TOKENIZER_UTIL_REGEX_SPLIT_MERGED_WITH_NEXT,
+       {{",a", ",", ",b", ","}, {",", "a,", ",", "b,"}}},
+      {IREE_TOKENIZER_UTIL_REGEX_SPLIT_CONTIGUOUS,
+       {{",", "a", ",,", "b", ","}, {",", "a", ",,", "b", ","}}},
+  };
+  const iree_string_view_t input = IREE_SVL(",a,,b,");
+  for (const auto& item : cases) {
+    SCOPED_TRACE(item.behavior);
+    for (bool invert : {false, true}) {
+      SCOPED_TRACE(invert);
+      ScopedSplitSegmenter regex(",", item.behavior, invert);
+      ScopedSplitLiteralSegmenter literal(",", item.behavior, invert);
+      IREE_ASSERT_OK(regex.status());
+      IREE_ASSERT_OK(literal.status());
+      for (auto* segmenter : {regex.get(), literal.get()}) {
+        TestLimitedOutputCapacity(segmenter, input, item.expected[invert]);
+        ScopedSegmenterState state(segmenter);
+        for (const auto& text : item.expected[invert]) {
+          iree_tokenizer_segment_t segment;
+          iree_host_size_t count = 0;
+          IREE_ASSERT_OK(iree_tokenizer_segmenter_state_finalize(
+              state.get(), input,
+              iree_tokenizer_make_segment_output(&segment, 1), &count));
+          ASSERT_EQ(count, 1u);
+          ASSERT_LT(segment.start, segment.end);
+          ASSERT_LE(segment.end, input.size);
+          EXPECT_EQ(std::string(input.data + segment.start,
+                                segment.end - segment.start),
+                    text);
+        }
+        EXPECT_FALSE(iree_tokenizer_segmenter_state_has_pending(state.get()));
+      }
+    }
+  }
+}
+
+TEST(SplitLiteralTest, OverlappingPrefixesSurviveChunkBoundaries) {
+  ScopedSplitLiteralSegmenter segmenter(
+      "aab", IREE_TOKENIZER_UTIL_REGEX_SPLIT_ISOLATED);
+  IREE_ASSERT_OK(segmenter.status());
+  TestWithAllChunkSizes(segmenter.get(), IREE_SVL("aaaabaaaba"),
+                        {"aa", "aab", "a", "aab", "a"}, false);
+}
 
 TEST(SplitLiteralTest, InvertBasic) {
   // Inverted REMOVED: matches become content, gaps are discarded.
@@ -1623,9 +1663,6 @@ TEST(SplitLiteralTest, PatternLongerThanInput) {
 // - Chinese characters (U+4E00-U+9FA5, CJK Unified Ideographs)
 // - Hiragana (U+3040-U+309F)
 // - Katakana (U+30A0-U+30FF)
-//
-// Note: We use literal UTF-8 characters because the regex parser's handling
-// of Unicode escapes in ranges for non-ASCII codepoints differs from literals.
 
 TEST(SplitSegmenterTest, DeepSeekV3CJKPattern) {
   // DeepSeek-V3 CJK pattern using literal UTF-8 characters.
@@ -1634,16 +1671,9 @@ TEST(SplitSegmenterTest, DeepSeekV3CJKPattern) {
                                  IREE_TOKENIZER_UTIL_REGEX_SPLIT_ISOLATED);
   IREE_ASSERT_OK(segmenter.status());
 
-  // "Hello 你好世界 こんにちは"
-  // ASCII "Hello " -> gap
-  // Chinese "你好世界" -> match
-  // Space " " -> gap
-  // Japanese "こんにちは" -> match
-  std::string input = "Hello 你好世界 こんにちは";
-  TestWithAllChunkSizesUtf8(segmenter.get(),
-                            iree_make_string_view(input.c_str(), input.size()),
-                            {"Hello ", "你好世界", " ", "こんにちは"},
-                            /*expect_pending_after_process=*/true);
+  TestWithAllChunkSizes(segmenter.get(), IREE_SVL("Hello 你好世界 こんにちは"),
+                        {"Hello ", "你好世界", " ", "こんにちは"},
+                        /*expect_pending_after_process=*/true);
 }
 
 TEST(SplitSegmenterTest, DeepSeekV3CJKPatternLimitedCapacity) {
@@ -1668,67 +1698,28 @@ TEST(SplitSegmenterTest, DeepSeekV3CJKFinalizeWithLimitedCapacity) {
   IREE_ASSERT_OK(segmenter.status());
   ScopedSegmenterState state(segmenter.get());
 
-  // Input ends with CJK text (no trailing ASCII to terminate match).
-  // This forces the match to be finalized rather than emitted during process.
-  std::string input = "Test 日本語";
-  iree_string_view_t input_sv =
-      iree_make_string_view(input.c_str(), input.size());
-
+  // The whole CJK run is still live after process. Its preceding gap
+  // and the run itself reach different finalize batches.
+  const iree_string_view_t input = IREE_SVL("Test 日本語");
   iree_tokenizer_segment_t segment;
+  const auto output = iree_tokenizer_make_segment_output(&segment, 1);
   iree_host_size_t consumed = 0;
-  iree_host_size_t segment_count = 0;
-
-  // Process with capacity=1. The DFA will be in an accept state at EOS,
-  // so no segments are emitted during process (match pending).
+  iree_host_size_t count = 0;
   IREE_ASSERT_OK(iree_tokenizer_segmenter_state_process(
-      state.get(), input_sv, iree_tokenizer_make_segment_output(&segment, 1),
-      &consumed, &segment_count));
-
-  // The "Test " gap should be emitted, but "日本語" is pending in accept state.
-  // Exact behavior depends on when the DFA confirms the match.
-
-  // Finalize to get remaining segments one at a time.
-  std::vector<std::string> results;
-  iree_string_view_t remaining =
-      iree_make_string_view(input_sv.data + consumed, input_sv.size - consumed);
-
-  // Loop until finalize completes (returns OK with count=0).
-  // RESOURCE_EXHAUSTED means "buffer full, call again for more segments".
-  while (true) {
-    iree_host_size_t finalize_count = 0;
-    iree_status_t status = iree_tokenizer_segmenter_state_finalize(
-        state.get(), remaining, iree_tokenizer_make_segment_output(&segment, 1),
-        &finalize_count);
-
-    if (iree_status_is_resource_exhausted(status)) {
-      // Buffer full - consume segment and continue.
-      iree_status_ignore(status);
-      ASSERT_EQ(finalize_count, 1u);
-      std::string seg(remaining.data + segment.start,
-                      segment.end - segment.start);
-      results.push_back(seg);
-      continue;
-    }
-
-    // Any other error is unexpected.
-    IREE_ASSERT_OK(status);
-
-    // OK status: consume any remaining segment(s) and check if done.
-    if (finalize_count > 0) {
-      std::string seg(remaining.data + segment.start,
-                      segment.end - segment.start);
-      results.push_back(seg);
-    }
-
-    // Check if finalize is complete.
-    if (!iree_tokenizer_segmenter_state_has_pending(state.get())) {
-      break;
-    }
+      state.get(), input, output, &consumed, &count));
+  ASSERT_EQ(consumed, 0u);
+  ASSERT_EQ(count, 0u);
+  iree_host_size_t start = 0;
+  for (iree_host_size_t end : {5u, 14u}) {
+    IREE_ASSERT_OK(iree_tokenizer_segmenter_state_finalize(state.get(), input,
+                                                           output, &count));
+    ASSERT_EQ(count, 1u);
+    EXPECT_EQ(segment.start, start);
+    EXPECT_EQ(segment.end, end);
+    EXPECT_EQ(iree_tokenizer_segmenter_state_has_pending(state.get()),
+              end < input.size);
+    start = end;
   }
-
-  // Verify we got both segments: "Test " and "日本語".
-  EXPECT_GE(results.size(), 1u);
-  // The exact segments depend on what was emitted during process vs finalize.
 }
 
 // Test with mixed ASCII and CJK, alternating characters.
@@ -1788,6 +1779,99 @@ TEST(SplitSegmenterTest, ReplayedMatchesWithLimitedOutput) {
   IREE_ASSERT_OK(segmenter.status());
   TestLimitedOutputCapacity(segmenter.get(), IREE_SVL("abbbc"),
                             {"a", "b", "b", "b", "c"});
+}
+
+// End of input promotes the first alternative only for the final match.
+// Each earlier match can require resuming the same callback, even if
+// finalize itself receives all the input and offers a single output slot.
+TEST(SplitSegmenterTest, FinalizeResumesConfirmedMatchesBeforeTestingEnd) {
+  for (auto behavior : {IREE_TOKENIZER_UTIL_REGEX_SPLIT_ISOLATED,
+                        IREE_TOKENIZER_UTIL_REGEX_SPLIT_CONTIGUOUS}) {
+    SCOPED_TRACE(behavior);
+    ScopedSplitSegmenter segmenter(R"(\u00E9x$|\u00E9(?!q)|[\u00E9-\u00EA]x)",
+                                   behavior);
+    IREE_ASSERT_OK(segmenter.status());
+    ScopedSegmenterState state(segmenter.get());
+    const iree_string_view_t input = IREE_SVL("A\u00E9xB\u00E9x");
+    iree_host_size_t start = 0;
+    for (iree_host_size_t end : {1u, 3u, 5u, 8u}) {
+      iree_tokenizer_segment_t segment;
+      iree_host_size_t count = 0;
+      IREE_ASSERT_OK(iree_tokenizer_segmenter_state_finalize(
+          state.get(), input, iree_tokenizer_make_segment_output(&segment, 1),
+          &count));
+      ASSERT_EQ(count, 1u);
+      EXPECT_EQ(segment.start, start);
+      EXPECT_EQ(segment.end, end);
+      EXPECT_EQ(iree_tokenizer_segmenter_state_has_pending(state.get()),
+                end < input.size);
+      start = end;
+    }
+  }
+}
+
+// With more input possible, only the middle alternative has won. The gap,
+// match and still-unmatched suffix must each be committed exactly once.
+TEST(SplitSegmenterTest, LimitedFlushDoesNotInventEndOfInput) {
+  for (auto behavior : {IREE_TOKENIZER_UTIL_REGEX_SPLIT_ISOLATED,
+                        IREE_TOKENIZER_UTIL_REGEX_SPLIT_CONTIGUOUS}) {
+    SCOPED_TRACE(behavior);
+    ScopedSplitSegmenter segmenter(R"(\u00E9x$|\u00E9(?!q)|[\u00E9-\u00EA]x)",
+                                   behavior);
+    IREE_ASSERT_OK(segmenter.status());
+    ScopedSegmenterState state(segmenter.get());
+    const iree_string_view_t input = IREE_SVL("A\u00E9x");
+    iree_tokenizer_segment_t segment;
+    auto output = iree_tokenizer_make_segment_output(&segment, 1);
+    iree_host_size_t count = 0;
+    iree_host_size_t committed = 0;
+    IREE_ASSERT_OK(iree_tokenizer_segmenter_state_process(
+        state.get(), input, output, &committed, &count));
+    ASSERT_EQ(count, 0u);
+    ASSERT_EQ(committed, 0u);
+    iree_host_size_t start = 0;
+    for (iree_host_size_t end : {1u, 3u, 4u}) {
+      IREE_ASSERT_OK(iree_tokenizer_segmenter_state_flush(state.get(), output,
+                                                          &count, &committed));
+      ASSERT_EQ(count, 1u);
+      EXPECT_EQ(segment.start, start);
+      EXPECT_EQ(segment.end, end);
+      EXPECT_EQ(committed, end);
+      EXPECT_EQ(iree_tokenizer_segmenter_state_has_pending(state.get()),
+                end < input.size);
+      start = end;
+    }
+  }
+}
+
+// A trailing delimiter can still be pending with no trailing gap. Flush
+// delivers it and permits further scanning without re-enabling ^.
+TEST(SplitSegmenterTest, FlushDrainsTrailingDelimiterAndPreservesStart) {
+  for (auto behavior : {IREE_TOKENIZER_UTIL_REGEX_SPLIT_MERGED_WITH_NEXT,
+                        IREE_TOKENIZER_UTIL_REGEX_SPLIT_CONTIGUOUS}) {
+    ScopedSplitSegmenter segmenter("^,", behavior);
+    IREE_ASSERT_OK(segmenter.status());
+    ScopedSegmenterState state(segmenter.get());
+    iree_tokenizer_segment_t segment;
+    const auto output = iree_tokenizer_make_segment_output(&segment, 1);
+    iree_host_size_t count = 0;
+    iree_host_size_t committed = 0;
+    IREE_ASSERT_OK(iree_tokenizer_segmenter_state_process(
+        state.get(), IREE_SVL(","), output, &committed, &count));
+    EXPECT_EQ(count, 0u);
+    IREE_ASSERT_OK(iree_tokenizer_segmenter_state_flush(state.get(), output,
+                                                        &count, &committed));
+    ASSERT_EQ(count, 1u);
+    EXPECT_EQ(segment.start, 0u);
+    EXPECT_EQ(segment.end, 1u);
+    EXPECT_EQ(committed, 1u);
+    IREE_ASSERT_OK(iree_tokenizer_segmenter_state_finalize(
+        state.get(), IREE_SVL(",a"), output, &count));
+    ASSERT_EQ(count, 1u);
+    EXPECT_EQ(segment.start, 0u);
+    EXPECT_EQ(segment.end, 2u);
+    EXPECT_FALSE(iree_tokenizer_segmenter_state_has_pending(state.get()));
+  }
 }
 
 TEST(SplitSegmenterTest, LookaheadBacktrackingWithInvert) {

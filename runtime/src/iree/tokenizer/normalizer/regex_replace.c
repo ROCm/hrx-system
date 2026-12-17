@@ -237,7 +237,7 @@ static iree_status_t iree_tokenizer_regex_replace_emit_passthrough(
     iree_host_size_t to_write =
         iree_min(source_end - context->output_position,
                  (iree_host_size_t)(context->out_end - *context->out_ptr));
-    memcpy(*context->out_ptr, source + context->output_position - source_base,
+    memcpy(*context->out_ptr, source + (context->output_position - source_base),
            to_write);
     *context->out_ptr += to_write;
     context->output_position += to_write;
@@ -386,7 +386,7 @@ static iree_status_t iree_tokenizer_normalizer_regex_replace_state_process(
       feed_status = iree_tokenizer_regex_exec_feed(
           &normalizer->dfa, &state->regex_state,
           iree_make_string_view(
-              preceding_input.data + state->output_position - prefix_start,
+              preceding_input.data + (state->output_position - prefix_start),
               chunk_base - state->output_position),
           state->output_position, normalizer->stride,
           iree_tokenizer_regex_replace_match_callback, &context);
@@ -408,7 +408,7 @@ static iree_status_t iree_tokenizer_normalizer_regex_replace_state_process(
   if (!output_full) {
     iree_host_size_t confirmed_end =
         iree_tokenizer_regex_exec_has_pending(&state->regex_state)
-            ? state->regex_state.match_start
+            ? state->regex_state.cursor.match_start
             : input_end;
     IREE_RETURN_IF_ERROR(
         iree_tokenizer_regex_replace_emit_passthrough(&context, confirmed_end));

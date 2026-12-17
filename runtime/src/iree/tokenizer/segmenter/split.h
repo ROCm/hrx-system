@@ -43,9 +43,9 @@
 //   so matches become the segments directly (no delimiter concept).
 //
 // Streaming Behavior:
-//   - Uses regex executor's streaming API for cross-chunk matching
-//   - Retains uncommitted input while matcher state spans chunk boundaries
-//   - process() and finalize() return offsets relative to their input views
+//   - Borrows the uncommitted prefix of each input view for regex replay.
+//   - process() and finalize() return offsets relative to their input views.
+//   - flush() returns absolute offsets in the current span and leaves it open.
 
 #ifndef IREE_TOKENIZER_SEGMENTER_SPLIT_H_
 #define IREE_TOKENIZER_SEGMENTER_SPLIT_H_
@@ -74,16 +74,16 @@ extern "C" {
 // discarded. MERGED_WITH_PREVIOUS and MERGED_WITH_NEXT attach the matched
 // delimiter to the adjacent segment. CONTIGUOUS merges consecutive matches.
 //
-// When |invert| is true the pattern semantics are flipped: matches become
-// segment boundaries rather than segment content.
+// With |invert|, gaps are delimiters. REMOVED keeps matches, the two merge
+// directions exchange roles, and ISOLATED and CONTIGUOUS are unchanged.
 iree_status_t iree_tokenizer_segmenter_split_allocate(
     iree_tokenizer_regex_dfa_t dfa, uint8_t* dfa_data,
     iree_tokenizer_regex_split_behavior_t behavior, bool invert,
     iree_allocator_t allocator, iree_tokenizer_segmenter_t** out_segmenter);
 
 // Allocates a segmenter that splits text on literal string matches.
-// Unlike the regex version, this uses efficient byte-by-byte substring search.
-// The |pattern| is copied and owned by the segmenter.
+// The segmenter owns |pattern| and its prefix lengths. Matching takes linear
+// time even when a partial match overlaps the next candidate.
 //
 // The |behavior| and |invert| flags work identically to the regex version:
 // - ISOLATED: Each match becomes its own segment (with gaps between)

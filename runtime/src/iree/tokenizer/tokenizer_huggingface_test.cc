@@ -226,6 +226,42 @@ TEST(TokenizerRegexTest, OverlappingClassesPreserveBpeInput) {
   }
 }
 
+// The transform ring already owns the unfinished prefix. A failed first path
+// must expose the match starting inside it, even when the source arrived in
+// chunks and the prefix is longer than the regex rewind buffer.
+TEST(TokenizerRegexTest, SplitReplaysTheUncommittedTransformSpan) {
+  iree_tokenizer_t* tokenizer = nullptr;
+  IREE_ASSERT_OK(iree_tokenizer_from_huggingface_json(IREE_SVL(R"({
+        "model":{"type":"BPE","vocab":{"a":0,"b":1,"c":2,"!":3},
+                 "merges":[]},
+        "pre_tokenizer":{"type":"Split","behavior":"Removed","invert":false,
+                         "pattern":{"Regex":"ab+c|b+"}}
+      })"),
+                                                      iree_allocator_system(),
+                                                      &tokenizer));
+  TokenizerPtr owner(tokenizer);
+  struct Case {
+    // Reject the first alternative, complete it, or end inside it.
+    const char* suffix;
+    // Token IDs from the remaining text.
+    std::vector<int32_t> ids;
+  };
+  const Case cases[] = {{"!", {0, 3}}, {"c!", {3}}, {"", {0}}};
+  for (const auto& [suffix, expected] : cases) {
+    SCOPED_TRACE(suffix);
+    const std::string text = "a" + std::string(512, 'b') + suffix;
+    const auto input = iree_make_string_view(text.data(), text.size());
+    IREE_ASSERT_OK_AND_ASSIGN(auto ids, EncodeOneShot(tokenizer, input));
+    EXPECT_EQ(ids, expected);
+    for (size_t chunk : {1u, 32u, 257u, 513u}) {
+      SCOPED_TRACE(chunk);
+      IREE_ASSERT_OK_AND_ASSIGN(
+          auto streamed, EncodeStreaming(tokenizer, input, 2048, chunk, 1));
+      EXPECT_EQ(streamed, expected);
+    }
+  }
+}
+
 //===----------------------------------------------------------------------===//
 // BPE ByteLevel Tests
 //===----------------------------------------------------------------------===//

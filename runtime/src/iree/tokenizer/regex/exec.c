@@ -532,7 +532,7 @@ void iree_tokenizer_regex_stride_free(iree_tokenizer_regex_stride_t* stride,
 // The winning branch is monotone within one match. Ties extend that
 // branch greedily. Split's forced flush observes this same endpoint.
 static inline void iree_tokenizer_regex_accept(
-    iree_tokenizer_regex_exec_state_t* state, uint8_t branch,
+    iree_tokenizer_regex_cursor_t* state, uint8_t branch,
     iree_host_size_t position) {
   if (branch != IREE_TOKENIZER_UTIL_REGEX_NO_BRANCH &&
       branch <= state->best_branch) {
@@ -546,7 +546,7 @@ static inline void iree_tokenizer_regex_accept(
 // End of input resolves it in finalize. Neither case needs a second decode.
 static inline void iree_tokenizer_regex_check_lookahead(
     const iree_tokenizer_regex_dfa_row_t* row,
-    iree_tokenizer_regex_exec_state_t* state, uint32_t codepoint,
+    iree_tokenizer_regex_cursor_t* state, uint32_t codepoint,
     iree_host_size_t position) {
   if (row->lookahead_type == IREE_TOKENIZER_UTIL_REGEX_LOOKAHEAD_NONE) {
     return;
@@ -568,28 +568,8 @@ static inline void iree_tokenizer_regex_check_lookahead(
   }
 }
 
-// Starts a fresh match attempt without changing the retained input.
-static inline void iree_tokenizer_regex_reset_to_start(
-    iree_tokenizer_regex_exec_state_t* state,
-    const iree_tokenizer_regex_dfa_t* dfa, iree_host_size_t position) {
-  state->dfa_state =
-      position ? dfa->header->unanchored_start_state : dfa->header->start_state;
-  state->match_start = position;
-  state->best_branch = IREE_TOKENIZER_UTIL_REGEX_NO_BRANCH;
-  state->phase = IREE_TOKENIZER_UTIL_REGEX_SEARCHING;
-}
-
-void iree_tokenizer_regex_exec_initialize(
-    iree_tokenizer_regex_exec_state_t* state,
-    const iree_tokenizer_regex_dfa_t* dfa) {
-  iree_tokenizer_regex_reset_to_start(state, dfa, 0);
-  state->match_end = 0;
-  state->rewind_buffer_length = 0;
-  state->rewind_buffer_start = 0;
-}
-
 static inline iree_status_t iree_tokenizer_regex_emit_match(
-    iree_tokenizer_regex_exec_state_t* state,
+    iree_tokenizer_regex_cursor_t* state,
     iree_tokenizer_regex_match_callback_fn_t callback, void* user_data) {
   if (!callback) {
     return iree_ok_status();
@@ -598,158 +578,46 @@ static inline iree_status_t iree_tokenizer_regex_emit_match(
       .start = state->match_start,
       .end = state->match_end,
   };
-  // If output is full, finalize will deliver this exact span, even when
+  // If output is full, resume by delivering this exact span, even when
   // the scan stopped in the middle of a replayed suffix.
   state->phase = IREE_TOKENIZER_UTIL_REGEX_EMITTING;
   return callback(user_data, match);
 }
 
-// Selects a prior chunk when a failed continuation must be replayed. Buffered
-// bytes use the ordinary scan loop, including its predicates and callbacks.
+// Replay can reach an earlier chunk of transient input. For a caller that
+// retains its own input, the scan starts inside that view and never needs
+// to switch to a prior chunk.
 static iree_status_t iree_tokenizer_regex_seek(
-    const iree_tokenizer_regex_exec_state_t* state,
+    iree_string_view_t previous, iree_host_size_t previous_end,
     iree_host_size_t absolute_position, iree_string_view_t* chunk,
     iree_host_size_t* base_offset, iree_host_size_t* position) {
   if (absolute_position < *base_offset) {
-    iree_host_size_t buffer_end =
-        state->rewind_buffer_start + state->rewind_buffer_length;
-    if (absolute_position < state->rewind_buffer_start ||
-        absolute_position >= buffer_end) {
-      return iree_make_status(
-          IREE_STATUS_OUT_OF_RANGE,
-          "streaming regex requires byte %" PRIhsz
-          " before the available input and outside the retained buffer "
-          "[%" PRIhsz ", %" PRIhsz ")",
-          absolute_position, state->rewind_buffer_start, buffer_end);
+    const iree_host_size_t previous_start = previous_end - previous.size;
+    if (absolute_position < previous_start) {
+      return iree_make_status(IREE_STATUS_OUT_OF_RANGE,
+                              "streaming regex requires byte %" PRIhsz
+                              " before the available input at %" PRIhsz,
+                              absolute_position, previous_start);
     }
-    *chunk = iree_make_string_view((const char*)state->rewind_buffer,
-                                   state->rewind_buffer_length);
-    *base_offset = state->rewind_buffer_start;
+    *chunk = previous;
+    *base_offset = previous_start;
   }
   *position = absolute_position - *base_offset;
   return iree_ok_status();
 }
 
-// Updates the rewind buffer at the end of chunk processing.
-//
-// When streaming across chunk boundaries, proper leftmost-longest matching
-// requires the ability to resume after the first character if a partial match
-// fails. If match_start is in a previous chunk, those bytes are normally lost.
-// The rewind buffer preserves bytes from match_start onward so backtracking
-// can succeed in the next chunk.
-//
-// This function is called at the end of exec_feed() and handles three cases:
-//
-// 1. No active match (SEARCHING):
-//    Clear the buffer. No backtracking will be needed.
-//
-// 2. Match started in current chunk (match_start >= base_offset):
-//    Copy bytes from match_start to end of chunk into the buffer.
-//    These bytes will be available for backtracking in the next chunk.
-//
-// 3. Match started in previous chunk (match_start < base_offset):
-//    Append current chunk bytes to the existing buffer contents.
-//    The buffer should already contain bytes from match_start onward
-//    (copied by the previous chunk's call to this function).
-//
-// If the buffer is too small to hold all needed bytes, we keep the most recent
-// IREE_TOKENIZER_UTIL_REGEX_REWIND_BUFFER_SIZE bytes. Backtracking will fail
-// with OUT_OF_RANGE if match_start falls outside the buffer range.
-//
-// Parameters:
-//   state: Executor state with rewind buffer to update.
-//   chunk: The chunk that was just processed.
-//   base_offset: Absolute byte offset of the chunk's first byte.
-static void iree_tokenizer_regex_update_rewind_buffer(
-    iree_tokenizer_regex_exec_state_t* state, iree_string_view_t chunk,
-    iree_host_size_t base_offset) {
-  iree_host_size_t chunk_end = base_offset + chunk.size;
-
-  if (state->phase == IREE_TOKENIZER_UTIL_REGEX_SEARCHING) {
-    // No active match - clear the buffer.
-    state->rewind_buffer_length = 0;
-    state->rewind_buffer_start = chunk_end;
-    return;
-  }
-
-  // We're in a partial match - preserve bytes from match_start onward.
-  if (state->match_start >= base_offset) {
-    // Match started in this chunk - copy from match_start to end.
-    iree_host_size_t local_start = state->match_start - base_offset;
-    iree_host_size_t bytes_to_copy = chunk.size - local_start;
-    if (bytes_to_copy <= sizeof(state->rewind_buffer)) {
-      memcpy(state->rewind_buffer, chunk.data + local_start, bytes_to_copy);
-      state->rewind_buffer_length = bytes_to_copy;
-      state->rewind_buffer_start = state->match_start;
-    } else {
-      // Buffer too small - keep the most recent bytes.
-      iree_host_size_t skip = bytes_to_copy - sizeof(state->rewind_buffer);
-      memcpy(state->rewind_buffer, chunk.data + local_start + skip,
-             sizeof(state->rewind_buffer));
-      state->rewind_buffer_length = sizeof(state->rewind_buffer);
-      state->rewind_buffer_start = state->match_start + skip;
-    }
-    return;
-  }
-
-  // Match started in a previous chunk - append this chunk's bytes.
-  iree_host_size_t buffer_end =
-      state->rewind_buffer_start + state->rewind_buffer_length;
-  if (buffer_end != base_offset) {
-    // Gap between buffer and chunk - shouldn't happen in normal streaming.
-    // Leave buffer as-is; backtracking will fail with an appropriate error.
-    return;
-  }
-
-  // Append current chunk to buffer.
-  // Guard against state corruption: buffer_length must not exceed buffer size.
-  IREE_ASSERT(state->rewind_buffer_length <= sizeof(state->rewind_buffer));
-  iree_host_size_t space_left =
-      sizeof(state->rewind_buffer) - state->rewind_buffer_length;
-  if (chunk.size <= space_left) {
-    // Entire chunk fits - simple append.
-    memcpy(state->rewind_buffer + state->rewind_buffer_length, chunk.data,
-           chunk.size);
-    state->rewind_buffer_length += chunk.size;
-    IREE_ASSERT(state->rewind_buffer_length <= sizeof(state->rewind_buffer));
-    return;
-  }
-
-  // Chunk doesn't fit - shift buffer to make room.
-  // Invariant: chunk.size > space_left (otherwise we'd have returned).
-  IREE_ASSERT(chunk.size > space_left);
-  iree_host_size_t shift_needed = chunk.size - space_left;
-  if (shift_needed < state->rewind_buffer_length) {
-    // Shift out oldest bytes to make room for new chunk.
-    memmove(state->rewind_buffer, state->rewind_buffer + shift_needed,
-            state->rewind_buffer_length - shift_needed);
-    state->rewind_buffer_length -= shift_needed;
-    state->rewind_buffer_start += shift_needed;
-    memcpy(state->rewind_buffer + state->rewind_buffer_length, chunk.data,
-           chunk.size);
-    state->rewind_buffer_length += chunk.size;
-    IREE_ASSERT(state->rewind_buffer_length <= sizeof(state->rewind_buffer));
-  } else {
-    // Entire buffer replaced by this chunk's most recent bytes.
-    iree_host_size_t copy_start = chunk.size - sizeof(state->rewind_buffer);
-    memcpy(state->rewind_buffer, chunk.data + copy_start,
-           sizeof(state->rewind_buffer));
-    state->rewind_buffer_length = sizeof(state->rewind_buffer);
-    state->rewind_buffer_start = base_offset + copy_start;
-    IREE_ASSERT(state->rewind_buffer_length <= sizeof(state->rewind_buffer));
-  }
-}
-
 static iree_status_t iree_tokenizer_regex_scan(
-    const iree_tokenizer_regex_dfa_t* dfa,
-    iree_tokenizer_regex_exec_state_t* state, iree_string_view_t chunk,
-    iree_host_size_t base_offset, const iree_tokenizer_regex_stride_t* stride,
+    const iree_tokenizer_regex_dfa_t* dfa, iree_tokenizer_regex_cursor_t* state,
+    iree_string_view_t chunk, iree_host_size_t base_offset,
+    iree_host_size_t position, iree_string_view_t previous,
+    const iree_tokenizer_regex_stride_t* stride,
     iree_tokenizer_regex_match_callback_fn_t callback, void* user_data) {
   // A consumer can restart the executor partway through the input. Only
   // absolute byte zero may enter the initial state's anchored branches.
   const bool requires_start =
       (dfa->header->flags & IREE_TOKENIZER_UTIL_REGEX_DFA_FLAG_ANCHORED) != 0;
-  if (base_offset && state->phase == IREE_TOKENIZER_UTIL_REGEX_SEARCHING) {
+  if ((base_offset || position) &&
+      state->phase == IREE_TOKENIZER_UTIL_REGEX_SEARCHING) {
     if (requires_start) {
       return iree_ok_status();
     }
@@ -760,7 +628,6 @@ static iree_status_t iree_tokenizer_regex_scan(
   // incoming chunk preserves a single execution path for both kinds of input.
   const iree_string_view_t incoming_chunk = chunk;
   const iree_host_size_t incoming_base = base_offset;
-  iree_host_size_t position = 0;
   while (true) {
     if (position == chunk.size) {
       if (base_offset == incoming_base) {
@@ -839,13 +706,14 @@ static iree_status_t iree_tokenizer_regex_scan(
       const iree_host_size_t resume_position = state->match_end;
       IREE_RETURN_IF_ERROR(
           iree_tokenizer_regex_emit_match(state, callback, user_data));
-      iree_tokenizer_regex_reset_to_start(state, dfa, resume_position);
+      iree_tokenizer_regex_cursor_reset(state, dfa, resume_position);
       if (requires_start) {
         return iree_ok_status();
       }
       if (resume_position != abs_pos) {
-        IREE_RETURN_IF_ERROR(iree_tokenizer_regex_seek(
-            state, resume_position, &chunk, &base_offset, &position));
+        IREE_RETURN_IF_ERROR(
+            iree_tokenizer_regex_seek(previous, incoming_base, resume_position,
+                                      &chunk, &base_offset, &position));
         continue;
       }
       // A greedy match commonly ends just before this character. Reuse
@@ -865,14 +733,15 @@ static iree_status_t iree_tokenizer_regex_scan(
         continue;
       }
       if (requires_start) {
-        iree_tokenizer_regex_reset_to_start(state, dfa, abs_pos);
+        iree_tokenizer_regex_cursor_reset(state, dfa, abs_pos);
         return iree_ok_status();
       }
       // Retry after one complete character, or one malformed byte.
-      IREE_RETURN_IF_ERROR(iree_tokenizer_regex_seek(
-          state, state->match_start, &chunk, &base_offset, &position));
+      IREE_RETURN_IF_ERROR(iree_tokenizer_regex_seek(previous, incoming_base,
+                                                     state->match_start, &chunk,
+                                                     &base_offset, &position));
       (void)iree_unicode_utf8_decode(chunk, &position);
-      iree_tokenizer_regex_reset_to_start(state, dfa, base_offset + position);
+      iree_tokenizer_regex_cursor_reset(state, dfa, base_offset + position);
       continue;
     }
 
@@ -900,12 +769,129 @@ static iree_status_t iree_tokenizer_regex_scan(
   return iree_ok_status();
 }
 
+static iree_status_t iree_tokenizer_regex_finish(
+    const iree_tokenizer_regex_dfa_t* dfa, iree_tokenizer_regex_cursor_t* state,
+    iree_host_size_t total_length, iree_string_view_t available_tail,
+    iree_tokenizer_regex_match_callback_fn_t callback, void* user_data) {
+  const iree_host_size_t tail_start = total_length - available_tail.size;
+  const bool requires_start =
+      (dfa->header->flags & IREE_TOKENIZER_UTIL_REGEX_DFA_FLAG_ANCHORED) != 0;
+  while (iree_tokenizer_regex_cursor_has_pending(state)) {
+    if (state->phase == IREE_TOKENIZER_UTIL_REGEX_MATCHING) {
+      iree_tokenizer_regex_accept(state, dfa->rows[state->dfa_state].end_branch,
+                                  total_length);
+    }
+    const bool matched =
+        state->best_branch != IREE_TOKENIZER_UTIL_REGEX_NO_BRANCH;
+    iree_host_size_t resume_position =
+        matched ? state->match_end : state->match_start;
+    if (matched) {
+      IREE_RETURN_IF_ERROR(
+          iree_tokenizer_regex_emit_match(state, callback, user_data));
+    }
+    if (resume_position == total_length || requires_start) {
+      iree_tokenizer_regex_cursor_reset(state, dfa, total_length);
+      return iree_ok_status();
+    }
+    if (resume_position < tail_start) {
+      return iree_make_status(IREE_STATUS_OUT_OF_RANGE,
+                              "regex finalization requires byte %" PRIhsz
+                              " before the available tail at %" PRIhsz,
+                              resume_position, tail_start);
+    }
+    if (!matched) {
+      // An unfinished match can conceal a later complete match at EOF.
+      iree_host_size_t tail_position = resume_position - tail_start;
+      (void)iree_unicode_utf8_decode(available_tail, &tail_position);
+      resume_position = tail_start + tail_position;
+    }
+    iree_tokenizer_regex_cursor_reset(state, dfa, resume_position);
+    // Resume inside the same immutable tail. It may even be the streaming
+    // executor's own rewind buffer.
+    IREE_RETURN_IF_ERROR(iree_tokenizer_regex_scan(
+        dfa, state, available_tail, tail_start, resume_position - tail_start,
+        iree_string_view_empty(), /*stride=*/NULL, callback, user_data));
+  }
+  return iree_ok_status();
+}
+
+iree_status_t iree_tokenizer_regex_cursor_advance(
+    const iree_tokenizer_regex_dfa_t* dfa,
+    iree_tokenizer_regex_cursor_t* cursor, iree_string_view_t input,
+    iree_host_size_t base_offset, iree_host_size_t scanned_prefix, bool final,
+    const iree_tokenizer_regex_stride_t* stride,
+    iree_tokenizer_regex_match_callback_fn_t callback, void* user_data) {
+  if (cursor->phase == IREE_TOKENIZER_UTIL_REGEX_EMITTING) {
+    // The previous call chose this endpoint. End of input must not promote
+    // any other path while a consumer is still delivering that match.
+    IREE_RETURN_IF_ERROR(
+        iree_tokenizer_regex_emit_match(cursor, callback, user_data));
+    iree_tokenizer_regex_cursor_reset(cursor, dfa, cursor->match_end);
+  }
+  if (scanned_prefix < input.size) {
+    IREE_RETURN_IF_ERROR(iree_tokenizer_regex_scan(
+        dfa, cursor, input, base_offset, scanned_prefix,
+        iree_string_view_empty(), stride, callback, user_data));
+  }
+  if (final) {
+    IREE_RETURN_IF_ERROR(iree_tokenizer_regex_finish(
+        dfa, cursor, base_offset + input.size, input, callback, user_data));
+  }
+  return iree_ok_status();
+}
+
+//===----------------------------------------------------------------------===//
+// Transient Input
+//===----------------------------------------------------------------------===//
+
+void iree_tokenizer_regex_exec_initialize(
+    iree_tokenizer_regex_exec_state_t* state,
+    const iree_tokenizer_regex_dfa_t* dfa) {
+  iree_tokenizer_regex_cursor_reset(&state->cursor, dfa, 0);
+  state->rewind_buffer_length = 0;
+  state->rewind_buffer_start = 0;
+}
+
+// Retain the suffix of the active match that fits. It consists of bytes
+// at the end of the previous buffer followed by bytes from this chunk.
+static void iree_tokenizer_regex_update_rewind_buffer(
+    iree_tokenizer_regex_exec_state_t* state, iree_string_view_t chunk,
+    iree_host_size_t base_offset) {
+  const iree_host_size_t end = base_offset + chunk.size;
+  const iree_host_size_t length =
+      iree_tokenizer_regex_exec_has_pending(state)
+          ? iree_min(end - state->cursor.match_start,
+                     sizeof(state->rewind_buffer))
+          : 0;
+  const iree_host_size_t incoming = iree_min(chunk.size, length);
+  const iree_host_size_t retained = length - incoming;
+  if (retained && retained < state->rewind_buffer_length) {
+    memmove(state->rewind_buffer,
+            state->rewind_buffer + (state->rewind_buffer_length - retained),
+            retained);
+  }
+  if (incoming) {
+    memcpy(state->rewind_buffer + retained,
+           chunk.data + (chunk.size - incoming), incoming);
+  }
+  state->rewind_buffer_start = end - length;
+  state->rewind_buffer_length = length;
+}
+
 iree_status_t iree_tokenizer_regex_exec_feed(
     const iree_tokenizer_regex_dfa_t* dfa,
     iree_tokenizer_regex_exec_state_t* state, iree_string_view_t chunk,
     iree_host_size_t base_offset, const iree_tokenizer_regex_stride_t* stride,
     iree_tokenizer_regex_match_callback_fn_t callback, void* user_data) {
-  IREE_RETURN_IF_ERROR(iree_tokenizer_regex_scan(dfa, state, chunk, base_offset,
+  if (state->rewind_buffer_length &&
+      state->rewind_buffer_start + state->rewind_buffer_length != base_offset) {
+    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                            "streaming regex chunks must be consecutive");
+  }
+  const iree_string_view_t previous = iree_make_string_view(
+      (const char*)state->rewind_buffer, state->rewind_buffer_length);
+  IREE_RETURN_IF_ERROR(iree_tokenizer_regex_scan(dfa, &state->cursor, chunk,
+                                                 base_offset, 0, previous,
                                                  stride, callback, user_data));
   iree_tokenizer_regex_update_rewind_buffer(state, chunk, base_offset);
   return iree_ok_status();
@@ -929,49 +915,8 @@ iree_status_t iree_tokenizer_regex_exec_finalize(
     available_tail = iree_make_string_view((const char*)state->rewind_buffer,
                                            state->rewind_buffer_length);
   }
-  const iree_host_size_t tail_start = total_length - available_tail.size;
-  const bool requires_start =
-      (dfa->header->flags & IREE_TOKENIZER_UTIL_REGEX_DFA_FLAG_ANCHORED) != 0;
-  while (iree_tokenizer_regex_exec_has_pending(state)) {
-    if (state->phase == IREE_TOKENIZER_UTIL_REGEX_MATCHING) {
-      iree_tokenizer_regex_accept(state, dfa->rows[state->dfa_state].end_branch,
-                                  total_length);
-    }
-    const bool matched =
-        state->best_branch != IREE_TOKENIZER_UTIL_REGEX_NO_BRANCH;
-    iree_host_size_t resume_position =
-        matched ? state->match_end : state->match_start;
-    if (matched) {
-      IREE_RETURN_IF_ERROR(
-          iree_tokenizer_regex_emit_match(state, callback, user_data));
-    }
-    if (resume_position == total_length || requires_start) {
-      iree_tokenizer_regex_reset_to_start(state, dfa, total_length);
-      return iree_ok_status();
-    }
-    if (resume_position < tail_start) {
-      return iree_make_status(IREE_STATUS_OUT_OF_RANGE,
-                              "regex finalization requires byte %" PRIhsz
-                              " before the available tail at %" PRIhsz,
-                              resume_position, tail_start);
-    }
-    if (!matched) {
-      // An unfinished match can conceal a later complete match at EOF.
-      iree_host_size_t tail_position = resume_position - tail_start;
-      (void)iree_unicode_utf8_decode(available_tail, &tail_position);
-      resume_position = tail_start + tail_position;
-    }
-    iree_tokenizer_regex_reset_to_start(state, dfa, resume_position);
-    // Replay the unconsumed suffix through the same scan loop. Do not update
-    // the retained buffer: available_tail may point directly into it.
-    IREE_RETURN_IF_ERROR(iree_tokenizer_regex_scan(
-        dfa, state,
-        iree_make_string_view(
-            available_tail.data + (resume_position - tail_start),
-            total_length - resume_position),
-        resume_position, /*stride=*/NULL, callback, user_data));
-  }
-  return iree_ok_status();
+  return iree_tokenizer_regex_finish(dfa, &state->cursor, total_length,
+                                     available_tail, callback, user_data);
 }
 
 //===----------------------------------------------------------------------===//
@@ -981,14 +926,11 @@ iree_status_t iree_tokenizer_regex_exec_finalize(
 iree_status_t iree_tokenizer_regex_exec(
     const iree_tokenizer_regex_dfa_t* dfa, iree_string_view_t text,
     iree_tokenizer_regex_match_callback_fn_t callback, void* user_data) {
-  iree_tokenizer_regex_exec_state_t state;
-  iree_tokenizer_regex_exec_initialize(&state, dfa);
-
-  IREE_RETURN_IF_ERROR(iree_tokenizer_regex_exec_feed(
-      dfa, &state, text, 0, /*stride=*/NULL, callback, user_data));
-
-  return iree_tokenizer_regex_exec_finalize(dfa, &state, text.size, text,
-                                            callback, user_data);
+  iree_tokenizer_regex_cursor_t cursor;
+  iree_tokenizer_regex_cursor_reset(&cursor, dfa, 0);
+  return iree_tokenizer_regex_cursor_advance(dfa, &cursor, text, 0, 0,
+                                             /*final=*/true, /*stride=*/NULL,
+                                             callback, user_data);
 }
 
 // Callback for counting matches.

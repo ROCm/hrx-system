@@ -191,22 +191,20 @@ static inline iree_status_t iree_tokenizer_segmenter_state_finalize(
                                                   output, out_segment_count);
 }
 
-// Returns true if state has a pending segment that would be emitted on
-// finalize. Useful for checking if finalize() will produce output.
+// During processing the matcher may be holding a partial match or segment.
+// Always finalize the unconsumed input at the end of a span, even if this
+// returns false. After finalize, true means another output batch is needed.
 static inline bool iree_tokenizer_segmenter_state_has_pending(
     const iree_tokenizer_segmenter_state_t* state) {
   return state->segmenter->vtable->state_has_pending(state);
 }
 
-// Forces emission of any pending segment for deadlock prevention.
-//
-// Called by the tokenizer when the transform buffer is full and no progress
-// can be made (e.g., patterns like \p{L}+ that match unbounded runs of
-// Unicode letters). Unlike finalize(), state continues to be usable after
-// flush. The caller uses |out_bytes_committed| to determine how many bytes
-// were actually emitted as segments; any bytes beyond this were scanned but
-// not committed and should be re-provided on the next process() call.
-// Returns immediately if the segmenter doesn't implement flush (vtable NULL).
+// Forces a boundary inside an open span, if supported. The segmenter
+// settles confirmed matches without assuming end of input. Segment offsets
+// and |out_bytes_committed| are absolute within the span, including all
+// prefixes consumed by process(). Drain a partial flush while has_pending()
+// is true, then resume processing at |out_bytes_committed|. Segmenters
+// without a flush implementation return zero for both outputs.
 static inline iree_status_t iree_tokenizer_segmenter_state_flush(
     iree_tokenizer_segmenter_state_t* state,
     iree_tokenizer_segment_output_t output, iree_host_size_t* out_segment_count,
