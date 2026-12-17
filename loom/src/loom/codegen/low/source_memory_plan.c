@@ -1771,7 +1771,9 @@ static bool loom_low_source_memory_access_plan_build_byte_offset_impl(
       loom_value_fact_table_lookup(fact_table, byte_offset_value_id);
   int64_t static_byte_offset = 0;
   loom_symbolic_expr_summary_t summary;
-  if (loom_value_facts_as_exact_i64(byte_offset_facts, &static_byte_offset)) {
+  if (loom_value_facts_as_exact_i64(byte_offset_facts, &static_byte_offset) &&
+      loom_low_source_memory_access_can_extract_static_index_offset(
+          static_byte_offset)) {
     out_plan->static_byte_offset = static_byte_offset;
     out_plan->static_view_base_byte_offset = static_byte_offset;
   } else if (!loom_value_is_block_arg(
@@ -1780,7 +1782,8 @@ static bool loom_low_source_memory_access_plan_build_byte_offset_impl(
                  view_regions->expression_context, byte_offset_value_id,
                  &summary) &&
              loom_symbolic_expr_is_linear(&summary.expression) &&
-             summary.expression.constant >= 0 &&
+             loom_low_source_memory_access_can_extract_static_index_offset(
+                 summary.expression.constant) &&
              summary.expression.term_count <=
                  LOOM_LOW_SOURCE_MEMORY_DYNAMIC_TERM_CAPACITY) {
     out_plan->static_byte_offset = summary.expression.constant;

@@ -26,8 +26,8 @@ low.func.def target<spirv.logical.core> abi(shader_entry_point) @exchange_select
   %17 = OpLoad.storage_buffer.u8 %16
   %18 = OpUConvert.storage_buffer.u8.u32 %17
   %previous = OpBitcast.u32.i32 %18
-  %21 = OpUConvert.storage_buffer.i32.u8 %replacement
-  OpStore.storage_buffer.u8 %16, %21
+  %20 = OpUConvert.storage_buffer.i32.u8 %replacement
+  OpStore.storage_buffer.u8 %16, %20
   return %previous
 }
 

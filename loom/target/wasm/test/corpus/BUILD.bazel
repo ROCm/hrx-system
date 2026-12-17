@@ -274,7 +274,6 @@ loom_corpus_build(
             "function/buffer/calls.loom",
             "memory/atomic/float64.loom",
             "memory/buffer/allocation_freshness.loom",
-            "memory/buffer/buffer_access.loom",
             "memory/buffer/buffers.loom",
             "memory/view/boundary_transport.loom",
             "memory/view/nested_selection.loom",

@@ -210,9 +210,7 @@ def storage_buffer_source_memory(
         dynamic_term_count=None,
         dynamic_index_source=SourceMemoryDynamicIndexSource.NONE,
         alignment_diagnostic=(
-            None
-            if is_carrier
-            else storage_buffer_alignment_diagnostic(scalar.byte_width)
+            None if byte_width == 1 else storage_buffer_alignment_diagnostic(byte_width)
         ),
     )
 

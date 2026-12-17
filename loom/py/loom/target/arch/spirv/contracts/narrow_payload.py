@@ -6,6 +6,7 @@
 
 """Narrow payload conversions between shader registers and physical storage."""
 
+from loom.dialect.buffer import defs as buffer
 from loom.dialect.scalar import conversion
 from loom.dialect.view import defs as view
 from loom.dsl import Op
@@ -142,8 +143,9 @@ def narrow_payload_memory_rules() -> tuple[DescriptorRule, ...]:
         for operation in (SourceMemoryOperation.LOAD, SourceMemoryOperation.STORE):
             is_load = operation is SourceMemoryOperation.LOAD
             descriptor = logical_core_descriptor(
-                f"spirv.op_{'load' if is_load else 'store'}.{space}.{scalar.suffix}"
+                f"spirv.op_{operation.value}.{space}.{scalar.suffix}"
             )
+            footprint = source_memory(operation, scalar)
             operands = {"ptr": ValueRef.source_memory_address()}
             if not is_load:
                 operands["value"] = bits
@@ -157,10 +159,14 @@ def narrow_payload_memory_rules() -> tuple[DescriptorRule, ...]:
                 }
                 if space == "storage_buffer"
                 else None,
-                source_memory=source_memory(operation, scalar),
+                source_memory=footprint,
                 source_memory_address_materializer=address_materializer,
             )
             emits = (memory_emit, *unpack) if is_load else (*pack, memory_emit)
+            feature_guards = (
+                *source_memory_address_feature_guards(address_materializer),
+                *descriptor_feature_guards(*(step.descriptor for step in emits)),
+            )
             rules.append(
                 DescriptorRule(
                     source_op=view.view_load if is_load else view.view_store,
@@ -171,14 +177,30 @@ def narrow_payload_memory_rules() -> tuple[DescriptorRule, ...]:
                             "result" if is_load else "value", Scalar(types)
                         ),
                         *carrier_guards,
-                        *source_memory_address_feature_guards(address_materializer),
-                        *descriptor_feature_guards(
-                            *(step.descriptor for step in emits)
-                        ),
+                        *feature_guards,
                     ),
                     emit=emits,
                 )
             )
+            if scalar is STORAGE_BUFFER_BYTE:
+                # Raw bytes have a fixed i32 carrier. Their physical address,
+                # alignment and payload conversions are the same as a view's.
+                rules.append(
+                    DescriptorRule(
+                        source_op=buffer.buffer_load_i8_u
+                        if is_load
+                        else buffer.buffer_store_i8,
+                        descriptor=descriptor,
+                        guards=(
+                            Guard.value_memory_space(
+                                "source" if is_load else "target",
+                                footprint.memory_spaces,
+                            ),
+                            *feature_guards,
+                        ),
+                        emit=emits,
+                    )
+                )
     return tuple(rules)
 
 
