@@ -697,7 +697,11 @@ static iree_string_view_t loom_aie4_attach_stream(
           prior->storage->offset < loom_aie4_ring_end(stream)) {
         return IREE_SV("disjoint SRAM slots for simultaneous AIE4 streams");
       }
-      if (!loom_aie4_streams_independent(stream, prior)) {
+      // The channel plan visits entry actions in source order. Acquiring
+      // the sole input record waits for every byte before this worker can
+      // publish an output. Other workers still need disjoint bindings.
+      if (prior->binding_policy != LOOM_AIE4_STREAM_ENTRY_INPUT &&
+          !loom_aie4_streams_independent(stream, prior)) {
         return IREE_SV(
             "disjoint binding ranges or buffer.assume.noalias for "
             "concurrent AIE4 stream writes");
@@ -706,6 +710,10 @@ static iree_string_view_t loom_aie4_attach_stream(
     }
     if (engines > tile->dma.channel_counts[ingress]) {
       return IREE_SV("one local DMA engine per concurrent AIE4 stream");
+    }
+    if (ingress && stream->phase->transfers == 1 &&
+        action->op->parent_block->region_index == 0) {
+      stream->binding_policy = LOOM_AIE4_STREAM_ENTRY_INPUT;
     }
     stream->owner = worker;
     stream->free_lock = cursor->streams ? cursor->streams->free_lock + 2 : 0;

@@ -173,3 +173,89 @@ check.scenario @device_selected {
   }
   check.return
 }
+
+// Snapshot one device-selected row before streaming results over the
+// same storage. The worker keeps reading that row after DMA overwrites it.
+pipeline.def<kernel> public retain @expand_row() run(%address: buffer, %table: buffer) {
+  %offsets, %data = buffer.assume.alignment %address, %table {minimum_alignment = 64} : buffer, buffer
+  %memory = pipeline.memory<workgroup>[0, 3] : pool
+  %origin = index.constant 0 : offset
+  %stride = index.constant 64 : offset
+  %bytes = index.constant 192 : offset
+  %tail = index.constant 128 : offset
+  %begin = index.constant 0 : index
+  %unit = index.constant 1 : index
+  %rows = index.constant 8 : index
+  %storage = buffer.alloca<workgroup> pool(%memory) align(64) %bytes : buffer
+  %a = buffer.view %storage[%origin] : buffer -> view<1x16xi32>
+  %b = buffer.view %storage[%stride] : buffer -> view<1x16xi32>
+  %c = buffer.view %storage[%tail] : buffer -> view<1x1xi32>
+  %input = channel.bind<fifo> %a, %unit : view<1x16xi32>, index -> channel<tile<16xi32>>
+  %output = channel.bind<fifo> %b, %unit : view<1x16xi32>, index -> channel<tile<16xi32>>
+  %index = channel.bind<fifo> %c, %unit : view<1x1xi32>, index -> channel<tile<1xi32>>
+  pipeline.compose @init(%index, %offsets) : (channel<tile<1xi32>>, buffer)
+  pipeline.strand workers([0, 2], [1, 1], [1, 1]) {
+    %r, %address_row = channel.acquire %index : channel<tile<1xi32>> -> (read<tile<1xi32>>, view<1xi32>)
+    %at = view.load %address_row[0] : view<1xi32> -> i32
+    %bounded = scalar.assume %at [range(%at, 0, 448), multiple_of(%at, 64)] : i32
+    %offset = index.cast %bounded : i32 to offset
+    %source = buffer.view %data[%offset] : buffer -> view<16xi32>
+    %w, %payload = channel.reserve %input : channel<tile<16xi32>> -> (write<tile<16xi32>>, view<16xi32>)
+    %copy = kernel.async.copy %source to %payload {cache_scope = workgroup, cache_temporal = regular, direction = global_to_workgroup} : view<16xi32> to view<16xi32> -> kernel.async.token
+    %loads = kernel.async.group %copy : kernel.async.token -> kernel.async.group
+    kernel.async.wait %loads {newer_groups = 0} : kernel.async.group
+    channel.publish %w : write<tile<16xi32>>
+    channel.release %r : read<tile<1xi32>>
+  }
+  pipeline.strand workers([0, 3], [1, 1], [1, 1]) {
+    %r, %row = channel.acquire %input : channel<tile<16xi32>> -> (read<tile<16xi32>>, view<16xi32>)
+    scf.for %i = [%begin to %rows step %unit] {
+      %w, %answer = channel.reserve %output : channel<tile<16xi32>> -> (write<tile<16xi32>>, view<16xi32>)
+      %values = vector.load %row[0] : view<16xi32> -> vector<16xi32>
+      %twice = vector.addi %values, %values : vector<16xi32>
+      vector.store %twice, %answer[0] : vector<16xi32>, view<16xi32>
+      channel.publish %w : write<tile<16xi32>>
+    }
+    channel.release %r : read<tile<16xi32>>
+  }
+  pipeline.strand workers([0, 4], [1, 1], [1, 1]) {
+    scf.for %i = [%begin to %rows step %unit] {
+      %offset = index.scale %i, %stride : index, offset -> offset
+      %target = buffer.view %data[%offset] : buffer -> view<16xi32>
+      %r, %payload = channel.acquire %output : channel<tile<16xi32>> -> (read<tile<16xi32>>, view<16xi32>)
+      %copy = kernel.async.copy %payload to %target {cache_scope = workgroup, cache_temporal = regular, direction = workgroup_to_global} : view<16xi32> to view<16xi32> -> kernel.async.token
+      %stores = kernel.async.group %copy : kernel.async.token -> kernel.async.group
+      kernel.async.wait %stores {newer_groups = 0} : kernel.async.group
+      channel.release %r : read<tile<16xi32>>
+    }
+  }
+}
+
+func.def @expand_reference(%address: buffer, %table: buffer) {
+  %origin = index.constant 0 : offset
+  %address_row = buffer.view %address[%origin] : buffer -> view<1xi32>
+  %byte = view.load %address_row[0] : view<1xi32> -> i32
+  %offset = index.cast %byte : i32 to offset
+  %row = buffer.view %table[%offset] : buffer -> view<16xi32>
+  %values = vector.load %row[0] : view<16xi32> -> vector<16xi32>
+  %twice = vector.addi %values, %values : vector<16xi32>
+  %all = buffer.view %table[%origin] : buffer -> view<128xi32>
+  %begin = index.constant 0 : index
+  %step = index.constant 16 : index
+  %end = index.constant 128 : index
+  scf.for %i = [%begin to %end step %step] {
+    vector.store %twice, %all[%i] : vector<16xi32>, view<128xi32>
+  }
+  func.return
+}
+
+check.scenario @in_place {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %address = check.generate.fill value(64) : tensor<1xi32>
+    %table = check.generate.iota offset(1) step(1) : tensor<128xi32>
+    check.compare<@expand_row, @expand_reference>(%address, %table) : (tensor<1xi32>, tensor<128xi32>) -> () {
+      check.expect.bitwise actual(%table) expected(%table) : tensor<128xi32>
+    }
+  }
+  check.return
+}
