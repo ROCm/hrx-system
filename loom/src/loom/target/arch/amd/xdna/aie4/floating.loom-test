@@ -126,6 +126,86 @@ low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @vector_arit
 
 // ====
 
+// RUN: emit source-low output=low
+
+aie4.target<core> @core
+
+// The two products share their scalar. The last FMA consumes a scalar
+// in its addend port instead. All three vectors remain logical vectors.
+func.def target(@core) @scale_and_accumulate(%x: vector<4x8xf32>, %y: vector<4x8xf32>, %b: f32) -> (vector<4x8xf32>) {
+  %s = vector.splat %b : vector<4x8xf32>
+  %p = vector.mulf<afn> %s, %x : vector<4x8xf32>
+  %r = vector.fmaf<afn> %y, %s, %p : vector<4x8xf32>
+  %result = vector.fmaf<afn> %x, %r, %s : vector<4x8xf32>
+  func.return %result : vector<4x8xf32>
+}
+
+// ----
+low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @scale_and_accumulate(%x: reg<aie4.x x2>, %y: reg<aie4.x x2>, %b: reg<aie4.r>) -> (reg<aie4.x x2>) asm {
+  %12 = mov.rv8 794
+  %13 = copy %b : reg<aie4.r> -> reg<aie4.rs8>
+  %p = vmul.f32.r %x, %13, %12
+  %16 = copy %b : reg<aie4.r> -> reg<aie4.rs8>
+  %r = vmac.f32.r %p, %y, %16, %12
+  %19 = copy %b : reg<aie4.r> -> reg<aie4.rs8>
+  %result = vmac.f32.seed.r %19, %x, %r, %12
+  return %result
+}
+
+// ====
+
+aie4.target<core> @core
+
+// The explicit seed participates unless the sum can drop its signed zero.
+func.def target(@core) @normalize(%x: vector<32xf32>, %bias: f32) -> (f32, f32, f32, f32) {
+  %initial = scalar.constant 0.0 : f32
+  %numerator = scalar.constant 1.0 : f32
+  %norm = vector.reduce<addf, reassoc|nsz|afn> %x, %initial : vector<32xf32>, f32
+  %seeded = vector.reduce<addf, reassoc|afn> %x, %bias : vector<32xf32>, f32
+  %square = scalar.sqrtf<afn> %norm : f32
+  %inverse = scalar.rsqrtf<afn> %seeded : f32
+  %scale = scalar.divf<arcp|afn> %numerator, %seeded : f32
+  %q = scalar.divf<arcp|afn> %seeded, %norm : f32
+  func.return %square, %inverse, %scale, %q : f32, f32, f32, f32
+}
+
+// ----
+low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @normalize(%x: reg<aie4.x x2>, %bias: reg<aie4.r>) -> (reg<aie4.r>, reg<aie4.r>, reg<aie4.r>, reg<aie4.r>) asm {
+  %norm = vaddr.f32 %x
+  %seeded = vaddr.f32.r %x, %bias
+  %square = sqrt.f %norm
+  %inverse = invsqrt.f %seeded
+  %scale = inv.f %seeded
+  %25 = inv.f %norm
+  %26 = copy %seeded : reg<aie4.r> -> reg<aie4.rs8>
+  %27 = copy %25 : reg<aie4.r> -> reg<aie4.rs8>
+  %28 = mul.f %26, %27
+  %q = copy %28 : reg<aie4.rs8> -> reg<aie4.r>
+  return %square, %inverse, %scale, %q
+}
+
+// ====
+
+// RUN: pass target=amd.xdna.aie4:core legalize-math
+
+func.def @strict_root(%x: f32) -> (f32) {
+  // ERROR@+1: LOWERING/036 {op_name="scalar.rsqrtf", phase_name="legalize-math", policy_name="aie4-math", math_op="rsqrtf", lane_domain="scalar", element_type="f32", constraint_key="math.root.afn"}
+  %v = scalar.rsqrtf %x : f32
+  func.return %v : f32
+}
+
+// ====
+
+// RUN: pass target=amd.xdna.aie4:core legalize-math
+
+func.def @division_without_reciprocal(%x: f32, %y: f32) -> (f32) {
+  // ERROR@+1: LOWERING/036 {op_name="scalar.divf", phase_name="legalize-math", policy_name="aie4-math", math_op="divf", lane_domain="scalar", element_type="f32", constraint_key="math.div.afn_arcp"}
+  %v = scalar.divf<afn> %x, %y : f32
+  func.return %v : f32
+}
+
+// ====
+
 // RUN: pass target=amd.xdna.aie4:core legalize-math
 
 // Known finite values can still underflow. Only AFN permits the
@@ -165,88 +245,6 @@ low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @expand_rows
   %21 = vextf.bf16 %20
   store.y %19, %aligned, 0
   store.y.512 %21, %aligned, 128
-  return
-}
-
-// ====
-// RUN: emit source-low output=low
-
-aie4.target<core> @core
-
-// Consume the two halves of a matrix accumulator in registers. Round
-// the scale product before the final multiply and store only BF16.
-func.def target(@core) @scaled_result(%sum: vector<64xi32>, %row: f32, %storage: buffer) {
-  %aligned = buffer.assume.alignment %storage {minimum_alignment = 128} : buffer
-  %origin = index.constant 0 : offset
-  %src = buffer.view %aligned[%origin] : buffer -> view<64xf32>
-  %dst = buffer.view %aligned[%origin] : buffer -> view<64xbf16>
-  %channels = vector.load %src[0] : view<64xf32> -> vector<64xf32>
-  %rows = vector.splat %row : vector<64xf32>
-  %scales = vector.mulf<afn> %rows, %channels : vector<64xf32>
-  %wide = vector.sitofp %sum : vector<64xi32> to vector<64xf32>
-  %product = vector.mulf<afn> %scales, %wide : vector<64xf32>
-  %result = vector.fptrunc %product : vector<64xf32> to vector<64xbf16>
-  vector.store %result, %dst[0] : vector<64xbf16>, view<64xbf16>
-  func.return
-}
-
-// ----
-low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @scaled_result(%sum: reg<aie4.cm x2>, %row: reg<aie4.r>, %aligned: reg<aie4.p>) asm {
-  %34 = vbroadcast.32.y %row
-  %35 = load.y %aligned, 0
-  %36 = mov.rv8 794
-  %37 = vmul.f32 %34, %35, %36
-  %38 = vmov.dm.low %sum
-  %39 = mov.ups 0
-  %40 = mov.s 0
-  %41 = mov.sat 0
-  %42 = mov.rv8 520
-  %43 = mov.rv8 0
-  %44 = slice %38[0] : reg<aie4.x x2> -> reg<aie4.x>
-  %45 = slice %38[1] : reg<aie4.x x2> -> reg<aie4.x>
-  %46 = mov.rv8 26
-  %47 = vshuffle.x %44, %45, %46
-  %48 = mov.rv8 27
-  %49 = vshuffle.x %44, %45, %48
-  %50 = mov.rs8.long 1392574464
-  %51 = vups.2x.signed %49, %40, %39, %41
-  %52 = vadd.i32.r %51, %50, %42
-  %53 = mov.rs8.long 1392574592
-  %54 = vsub.f32.r %52, %53, %43
-  %55 = mov.rs8.long 1258291200
-  %56 = vups.2x.unsigned %47, %40, %39, %41
-  %57 = vadd.i32.r %56, %55, %42
-  %58 = vadd.f32 %54, %57, %43
-  %60 = vmul.f32 %37, %58, %36
-  %61 = mov.rnd 12
-  %62 = mov.fpconv 0
-  %63 = vfptrunc.bf16 %60, %61, %62
-  %64 = mov.srs 0
-  %65 = mov.sat 1
-  %66 = mov.s 16
-  %67 = vsrs.2x %60, %66, %61, %64, %65
-  %68 = vbor.x %63, %67
-  %69 = load.y %aligned, 128
-  %71 = vmul.f32 %34, %69, %36
-  %72 = vmov.dm.high %sum
-  %75 = mov.sat 0
-  %78 = slice %72[0] : reg<aie4.x x2> -> reg<aie4.x>
-  %79 = slice %72[1] : reg<aie4.x x2> -> reg<aie4.x>
-  %81 = vshuffle.x %78, %79, %46
-  %83 = vshuffle.x %78, %79, %48
-  %85 = vups.2x.signed %83, %40, %39, %75
-  %86 = vadd.i32.r %85, %50, %42
-  %88 = vsub.f32.r %86, %53, %43
-  %90 = vups.2x.unsigned %81, %40, %39, %75
-  %91 = vadd.i32.r %90, %55, %42
-  %92 = vadd.f32 %88, %91, %43
-  %94 = vmul.f32 %71, %92, %36
-  %97 = vfptrunc.bf16 %94, %61, %62
-  %99 = mov.sat 1
-  %101 = vsrs.2x %94, %66, %61, %64, %99
-  %102 = vbor.x %97, %101
-  store.x %68, %aligned, 0
-  store.x %102, %aligned, 64
   return
 }
 

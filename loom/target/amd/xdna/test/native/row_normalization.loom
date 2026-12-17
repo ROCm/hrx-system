@@ -1,0 +1,98 @@
+// Scale a row by its inverse norm and keep both seeded and unseeded
+// statistics. The bias and the scale use different scalar ports of FMA.
+kernel.def @normalize() {
+  %unit = index.constant 1 : index
+  kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%unit, %unit, %unit) : index
+} launch(%input: buffer, %output: buffer, %words: buffer) {
+  %src, %dst, %bits = buffer.assume.noalias %input, %output, %words : buffer, buffer, buffer
+  %origin = index.constant 0 : offset
+  %row = buffer.view %src[%origin] : buffer -> view<32xf32>
+  %result = buffer.view %dst[%origin] : buffer -> view<36xf32>
+  %sums = buffer.view %bits[%origin] : buffer -> view<2xi32>
+  %bias = view.load %row[0] : view<32xf32> -> f32
+  %x = vector.load %row[0] : view<32xf32> -> vector<32xf32>
+  %initial = scalar.constant 0.0 : f32
+  %numerator = scalar.constant 1.0 : f32
+  %offset = vector.splat %bias : vector<32xf32>
+  %terms = vector.fmaf<afn> %x, %x, %offset : vector<32xf32>
+  %norm = vector.reduce<addf, reassoc|nsz|afn> %terms, %initial : vector<32xf32>, f32
+  %seeded = vector.reduce<addf, reassoc|afn> %terms, %bias : vector<32xf32>, f32
+  %root = scalar.sqrtf<afn> %norm : f32
+  %inverse = scalar.rsqrtf<afn> %seeded : f32
+  %scale = vector.splat %inverse : vector<32xf32>
+  %y = vector.fmaf<afn> %scale, %x, %offset : vector<32xf32>
+  %reciprocal = scalar.divf<arcp|afn> %numerator, %seeded : f32
+  %ratio = scalar.divf<arcp|afn> %seeded, %norm : f32
+  vector.store %y, %result[0] : vector<32xf32>, view<36xf32>
+  view.store %root, %result[32] : f32, view<36xf32>
+  view.store %inverse, %result[33] : f32, view<36xf32>
+  view.store %reciprocal, %result[34] : f32, view<36xf32>
+  view.store %ratio, %result[35] : f32, view<36xf32>
+
+  // Sum the input words modulo 2^32, with and without the first word as seed.
+  %values = vector.bitcast %x : vector<32xf32> to vector<32xi32>
+  %init = scalar.bitcast %bias : f32 to i32
+  %empty = scalar.constant 0 : i32
+  %a = vector.reduce<addi> %values, %empty : vector<32xi32>, i32
+  %b = vector.reduce<addi> %values, %init : vector<32xi32>, i32
+  view.store %a, %sums[0] : i32, view<2xi32>
+  view.store %b, %sums[1] : i32, view<2xi32>
+  kernel.return
+}
+
+func.def @reference(%input: buffer, %output: buffer, %words: buffer) {
+  %origin = index.constant 0 : offset
+  %row = buffer.view %input[%origin] : buffer -> view<32xf32>
+  %result = buffer.view %output[%origin] : buffer -> view<36xf32>
+  %sums = buffer.view %words[%origin] : buffer -> view<2xi32>
+  %bias = view.load %row[0] : view<32xf32> -> f32
+  %start = index.constant 0 : index
+  %end = index.constant 32 : index
+  %step = index.constant 1 : index
+  %initial = scalar.constant 0.0 : f32
+  %numerator = scalar.constant 1.0 : f32
+  %empty = scalar.constant 0 : i32
+  %norm, %a = scf.for %i = [%start to %end step %step](%sum = %initial : f32, %acc = %empty : i32) -> (f32, i32) {
+    %x = view.load %row[%i] : view<32xf32> -> f32
+    %term = scalar.fmaf %x, %x, %bias : f32
+    %next = scalar.addf %sum, %term : f32
+    %word = scalar.bitcast %x : f32 to i32
+    %total = scalar.addi %acc, %word : i32
+    scf.yield %next, %total : f32, i32
+  }
+  %seeded = scalar.addf %norm, %bias : f32
+  %root = scalar.sqrtf %norm : f32
+  %inverse = scalar.rsqrtf %seeded : f32
+  scf.for %i = [%start to %end step %step] {
+    %x = view.load %row[%i] : view<32xf32> -> f32
+    %y = scalar.fmaf %x, %inverse, %bias : f32
+    view.store %y, %result[%i] : f32, view<36xf32>
+  }
+  %reciprocal = scalar.divf %numerator, %seeded : f32
+  %ratio = scalar.divf %seeded, %norm : f32
+  view.store %root, %result[32] : f32, view<36xf32>
+  view.store %inverse, %result[33] : f32, view<36xf32>
+  view.store %reciprocal, %result[34] : f32, view<36xf32>
+  view.store %ratio, %result[35] : f32, view<36xf32>
+  %init = scalar.bitcast %bias : f32 to i32
+  %b = scalar.addi %a, %init : i32
+  view.store %a, %sums[0] : i32, view<2xi32>
+  view.store %b, %sums[1] : i32, view<2xi32>
+  func.return
+}
+
+check.scenario @scale_row {
+  check.requires<hal.target.family> {family = "amd.xdna.aie4"}
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    // The signs differ, the raw word sum exceeds INT32_MAX, and the
+    // low halfwords generate carries into the high halfword.
+    %x = check.generate.iota offset(1.0000076293945312) step(-0.04693603515625) : tensor<32xf32>
+    %y = check.generate.fill value(0.0) : tensor<36xf32>
+    %sums = check.generate.fill value(0) : tensor<2xi32>
+    check.compare<@normalize, @reference>(%x, %y, %sums) : (tensor<32xf32>, tensor<36xf32>, tensor<2xi32>) -> () {
+      check.expect.approximate actual(%y) expected(%y) atol(0.0) rtol(9.9999999999999995e-07) nan(same) : tensor<36xf32>, tensor<36xf32>
+      check.expect.bitwise actual(%sums) expected(%sums) : tensor<2xi32>
+    }
+  }
+  check.return
+}

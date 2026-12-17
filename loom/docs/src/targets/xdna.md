@@ -200,6 +200,39 @@ requires.
 Here `<afn>` permits the multiplies to flush subnormals. Both conversions
 still round to nearest, ties to even.
 
+### Normalizing a row on AIE4
+
+Compute the sum of squares for 32 F32 values, add a stabilizing term, and
+scale every lane by the inverse square root.
+
+```loom
+%squares = vector.mulf<afn> %x, %x : vector<32xf32>
+%norm = vector.reduce<addf, reassoc|afn> %squares, %epsilon : vector<32xf32>, f32
+%scale = scalar.rsqrtf<afn> %norm : f32
+%factors = vector.splat %scale : vector<32xf32>
+%normalized = vector.mulf<afn> %x, %factors : vector<32xf32>
+```
+
+The reduction uses the hardware addition tree when `reassoc` permits
+changing the order of additions and `afn` permits flushing subnormals.
+It takes the seed as a scalar operand. If the seed is zero, `nsz` lets
+the compiler omit it. A 32-lane integer sum wraps modulo 2³². The core
+sums the unsigned halves of each word separately because its native
+integer reduction saturates.
+
+Scalar F32 `sqrtf` and `rsqrtf` admit native estimates with `afn`.
+`scalar.divf<arcp|afn>` multiplies by a reciprocal estimate. A numerator
+of one needs only the estimate. A uniform factor or FMA addend can stay
+in a scalar register across all 32 lanes, leaving the vector registers
+available for row values and partial sums.
+
+In Low assembly, `vmac.f32.cm.r` multiplies 32 words in a CM register
+by a scalar and adds the product to a Y register. A recurrent update
+can keep a correction vector in CM while using Y for state and sums.
+The Low `vexp2.f32` instruction takes a biased argument and produces
+a reduced-precision estimate in F32 lanes. To estimate `exp(x)`, a
+worker can form `fma(x, log2(e), 895.0f)` before `vexp2.f32`.
+
 ## Integer worker loops
 
 Both cores keep an `i8`, `i16`, or `i32` running sum in one scalar
