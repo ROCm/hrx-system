@@ -15,6 +15,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+import fuzz_cases
 import huggingface_smoketest
 import minimize
 import tiktoken_smoketest
@@ -183,6 +184,13 @@ class SmokeTest(unittest.TestCase):
         self.assertTrue(decode["skip_special_tokens"])
         self.assertEqual(decode["golden_text"], "")
 
+    def test_generated_pairs_follow_template_availability(self):
+        for specials, policies in ((None, set()), (0, {False}), (3, {False, True})):
+            cases = fuzz_cases.mixed_text(42, 8, ["[CLS]"], specials)
+            self.assertEqual(
+                {c["add_special_tokens"] for c in cases if "text_pair" in c}, policies
+            )
+
     def test_pinned_file_and_reference(self):
         self.write_hf_model({"a": 0})
         path = self.directory / "test.json"
@@ -245,6 +253,28 @@ class SmokeTest(unittest.TestCase):
                 "golden_text": marker,
             },
         ]
+        # Restrict sampling to two ordinary IDs and a distant reserved ID.
+        # A hole in the vocabulary has no spelling and cannot be a valid
+        # decode request. Exercise both policies through the actual loader.
+        letters = {b"a": 97, b"z": 122}
+        samples = list(fuzz_cases.decode_ids(42, 3, {marker: 50256}, letters.items))
+        self.assertEqual(
+            {c["skip_special_tokens"] for c in samples if 50256 in c["decode_ids"]},
+            {False, True},
+        )
+        for i, case in enumerate(samples):
+            text = {
+                97: "a",
+                122: "z",
+                50256: "" if case["skip_special_tokens"] else marker,
+            }
+            tests.append(
+                {
+                    "name": f"sample_{i}",
+                    **case,
+                    "golden_text": "".join(text[k] for k in case["decode_ids"]),
+                }
+            )
         args = self.args + ["--mode=ci", "--encoding=r50k_base"]
         self.write_corpus("tiktoken/r50k_base", tests)
         self.assertEqual(tiktoken_smoketest.main(args), 0)
@@ -306,12 +336,19 @@ class SmokeTest(unittest.TestCase):
         self.write_hf_model({"a": 0})
         self.write_corpus("test", [{"name": "letter", "input": "a", "golden_ids": [0]}])
         before = self.corpus.read_bytes()
+        report = self.directory / "report.json"
         with patch.object(huggingface_smoketest, "load_reference") as reference:
             reference.return_value.encode_batch.return_value = []
             self.assertEqual(
-                huggingface_smoketest.main(self.args + ["--update-goldens"]), 1
+                huggingface_smoketest.main(
+                    self.args + ["--update-goldens", f"--json-output={report}"]
+                ),
+                1,
             )
         self.assertEqual(self.corpus.read_bytes(), before)
+        summary = json.loads(report.read_bytes())["summary"]
+        self.assertEqual(summary["total_missing"], 1)
+        self.assertEqual(summary["total_failed"], 0)
 
 
 if __name__ == "__main__":

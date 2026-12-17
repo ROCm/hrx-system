@@ -18,6 +18,8 @@ from collections import Counter
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
+import fuzz_cases
+
 DEFAULT_CORPUS = Path(__file__).parent / "testdata" / "tokenizer_corpus.json"
 
 
@@ -80,10 +82,15 @@ def argument_parser(description, cache=None):
         action="store_true",
         help="Also print passing cases and error tracebacks",
     )
+    fuzz_cases.add_arguments(parser)
     return parser
 
 
 def load_corpus(parser, args):
+    if args.fuzz and (args.mode != "dev" or args.update_goldens):
+        parser.error("--fuzz requires --mode=dev and cannot update existing goldens")
+    if args.fuzz_limit <= 0:
+        parser.error("--fuzz-limit must be positive")
     if args.mode == "ci" and not args.tokenizer_cache:
         parser.error("--mode=ci requires --tokenizer-cache")
     if args.mode != "dev" and args.update_goldens:
@@ -188,6 +195,10 @@ def tokenize(binary, path, inputs, options):
         encoding="utf-8",
         timeout=60,
     )
+    if result.returncode < 0:
+        raise RuntimeError(
+            f"iree-tokenize terminated by signal {-result.returncode}\n{result.stderr}"
+        )
     if result.returncode:
         raise RuntimeError(f"iree-tokenize exited {result.returncode}\n{result.stderr}")
     # splitlines() would interpret Unicode separators inside quoted text.
@@ -356,20 +367,18 @@ class ModelResult:
         self.assets[name] = asset
         return asset
 
-    def compare(
-        self, options, tests, expected, actual, verbose, update=False, source=""
-    ):
+    def compare(self, args, options, tests, expected, actual, source):
         for test, want, got in comparisons(options, tests, expected, actual):
             name = source + test["name"]
             if "ids" in want:
                 self.encoded_tokens += len(want["ids"])
             else:
                 self.decoded_tokens += len(test["decode_ids"])
-            if update:
+            if args.update_goldens and not source:
                 test.update({f"golden_{k}": v for k, v in want.items()})
             if want == got:
                 self.passed += 1
-                if verbose:
+                if args.verbose:
                     print(f"  PASS {name}")
                 continue
             # Only retain mismatches. Keep the exact input and both results.
@@ -384,7 +393,8 @@ class ModelResult:
             for key in want:
                 failure.pop(f"golden_{key}", None)
             self.failures.append(failure)
-            print(f"  FAIL {json.dumps(failure)}")
+            if not args.json_output or args.verbose or len(self.failures) == 1:
+                print(f"  FAIL {json.dumps(failure)}")
 
 
 def check_cases(args, result, tests, loaders, reference):
@@ -392,6 +402,8 @@ def check_cases(args, result, tests, loaders, reference):
     ranked = result.model.startswith("tiktoken/")
     encodes = [t for t in tests if "input" in t]
     decodes = [t for t in tests if "input" not in t]
+    if args.fuzz:
+        result.required = len(tests) * len(loaders)
     if args.decode_outputs:
         result.required += 2 * len(encodes) * len(loaders)
 
@@ -408,15 +420,7 @@ def check_cases(args, result, tests, loaders, reference):
             )
             for source, path in loaders.items():
                 actual = tokenize(args.iree_tokenize, path, inputs, options)
-                result.compare(
-                    options,
-                    group,
-                    expected,
-                    actual,
-                    args.verbose,
-                    update=args.update_goldens and not source,
-                    source=source,
-                )
+                result.compare(args, options, group, expected, actual, source)
             if args.decode_outputs and options.decode_special is None:
                 # Feed both decoders the reference IDs even when an encode
                 # differs. A successful round trip can hide a missing merge.
@@ -431,8 +435,14 @@ def check_cases(args, result, tests, loaders, reference):
                         )
 
 
-def run(args, corpus, names, check, *, fuzz=False, save_failures=False):
+def run(args, corpus, names, check, *, save_failures=False):
     """Run all requested models, report their results and return an exit code."""
+    if args.fuzz:
+        print(
+            f"Generators {', '.join(args.fuzz_generators)}, "
+            f"seed {args.fuzz_seed}, limit {args.fuzz_limit}",
+            flush=True,
+        )
     results = []
     for name in names:
         result = ModelResult(name)
@@ -446,7 +456,7 @@ def run(args, corpus, names, check, *, fuzz=False, save_failures=False):
                 result.skipped = len(config["tests"])
                 print(f"  SKIP (xfail, {result.skipped} corpus cases)")
                 continue
-            if not fuzz:
+            if not args.fuzz:
                 result.required = len(config["tests"])
                 if not result.required:
                     raise ValueError("empty model test list")
@@ -462,7 +472,11 @@ def run(args, corpus, names, check, *, fuzz=False, save_failures=False):
                 raise ValueError(
                     f"compared {compared} of {result.required} required cases"
                 )
-            print(f"  {result.passed}/{result.required} matched")
+            print(
+                f"  {result.passed}/{result.required} matched, "
+                f"{result.encoded_tokens} encoded and {result.decoded_tokens} decoded IDs",
+                flush=True,
+            )
         except Exception as error:
             # A broken model or reference must not hide results from other models.
             result.error = f"{type(error).__name__}: {error}"
@@ -473,6 +487,7 @@ def run(args, corpus, names, check, *, fuzz=False, save_failures=False):
     passed = sum(r.passed for r in results)
     failed = sum(len(r.failures) for r in results)
     required = sum(r.required for r in results)
+    missing = required - passed - failed
     skipped = sum(r.skipped for r in results)
     errors = sum(bool(r.error) for r in results)
     # One case can differ in more than one column. In particular an offset
@@ -502,18 +517,28 @@ def run(args, corpus, names, check, *, fuzz=False, save_failures=False):
             encoded_tokens=sum(r.encoded_tokens for r in results),
             decoded_tokens=sum(r.decoded_tokens for r in results),
             total_failed=failed,
+            total_missing=missing,
             mismatches_by_output=mismatches,
             total_skipped=skipped,
             total_errors=errors,
         )
         report = {"summary": summary, "models": [asdict(r) for r in results]}
+        if args.fuzz:
+            report["fuzz"] = dict(
+                seed=args.fuzz_seed,
+                limit=args.fuzz_limit,
+                generators=args.fuzz_generators,
+                offsets=args.offsets,
+                decode_outputs=args.decode_outputs,
+            )
         args.json_output.write_text(
             json.dumps(report, indent=2) + "\n", encoding="utf-8"
         )
+        print(f"Report written to {args.json_output}")
     if mismatches:
         print("Mismatched cases by output", dict(mismatches))
     print(
         f"\n{'PASS' if success else 'FAIL'} {passed}/{required} matched, "
-        f"{failed} mismatched, {skipped} skipped, {errors} errors"
+        f"{failed} mismatched, {missing} missing, {skipped} skipped, {errors} errors"
     )
     return int(not success)

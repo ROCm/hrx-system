@@ -26,6 +26,9 @@ both loaders and replay the r50k_base goldens from this directory.
 Cross-validation also loads the corresponding Hugging Face JSON in IREE.
 To use it offline, put that file (gpt2.json for r50k_base) beside the
 .tiktoken file. The Hugging Face runner can save it with --save-tokenizers.
+
+Add --fuzz to generate inputs and valid sequences of byte and reserved IDs.
+Use --pinned --json-output=PATH to save failures for minimize.py.
 """
 
 import itertools
@@ -35,6 +38,7 @@ import urllib.request
 from functools import partial
 from pathlib import Path
 
+import fuzz_cases
 import smoketest
 
 ENCODING_URL = "https://openaipublic.blob.core.windows.net/encodings"
@@ -118,10 +122,25 @@ def check_encoding(args, corpus, result):
             hf_path = smoketest.download_json(repo, asset or {})
         smoketest.check_asset(hf_path, asset)
         loaders[f"{repo}/"] = hf_path
+    if args.fuzz:
+        import tiktoken
+
+        reference = tiktoken.get_encoding(encoding)
+        added = {
+            s: reference.encode_single_token(s) for s in reference.special_tokens_set
+        }
+
+        def vocabulary():
+            for token in reference.token_byte_values():
+                yield token, reference.encode_single_token(token)
+
+        tests = fuzz_cases.generate(args, added, vocabulary)
+    else:
+        tests = config["tests"]
     smoketest.check_cases(
         args,
         result,
-        config["tests"],
+        tests,
         loaders,
         partial(reference_outputs, encoding),
     )

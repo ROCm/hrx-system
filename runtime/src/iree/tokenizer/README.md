@@ -781,11 +781,42 @@ decoders twice, with special tokens hidden and visible. An encoder mismatch
 still fails the run, and both decoders see identical input IDs. This covers
 saved and generated texts without storing two more goldens per encode.
 
-The Hugging Face runner accepts `--fuzz --fuzz-seed=42 --fuzz-limit=48`
-to compare up to 48 generated inputs per generator and model. Use
-`--json-output=PATH` to record both results on a mismatch.
-`--fuzz-add-failures` writes new cases to the selected corpus. Pass
-`--corpus=PATH` with a working copy to keep the checked-in corpus unchanged.
+### Generated comparisons
+
+Both runners accept `--fuzz`. In addition to text and added-token
+boundaries, `mixed_text` combines spellings, Unicode edge cases, and
+matching policies. Hugging Face inputs include pairs, with template
+insertion when the reference has tokens to add. `decode_ids` samples
+ordinary IDs, byte fragments, and markers from the actual vocabulary.
+It checks each sequence with markers both visible and hidden. These
+sequences can end a byte run mid-character.
+
+For repeated checks, use a fresh process and report per seed. This
+example compares up to 48 inputs per generator and model in each round.
+`--fuzz-generators mixed_text decode_ids` selects just the two families
+above. Add `--decode-outputs` to check the reference encodings as well.
+
+```sh
+tools=runtime/src/iree/tokenizer/tools
+reports=$(mktemp -d)
+failed=0
+for seed in 42 43 44; do
+  for runner in huggingface tiktoken; do
+    uv run "$tools/${runner}_smoketest.py" --pinned --fuzz \
+      --iree-tokenize="$tokenize" --tokenizer-cache=/tmp/tokenizer-cache \
+      --fuzz-seed="$seed" --fuzz-limit=48 \
+      --json-output="$reports/$runner-$seed.json" || failed=1
+  done
+done
+test "$failed" -eq 0
+```
+
+Each completed model reports comparison and token counts. With
+`--json-output`, the console shows the first mismatch per model and
+the report keeps them all. Missing replies, process failures, and
+timeouts fail the run separately from mismatches. The Hugging Face
+option `--fuzz-add-failures` appends unfiltered cases and requires a
+working copy supplied with `--corpus=PATH`.
 
 ### Reducing a mismatch
 
