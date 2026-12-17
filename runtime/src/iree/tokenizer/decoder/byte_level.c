@@ -30,6 +30,8 @@ typedef struct iree_tokenizer_decoder_byte_level_state_t {
   iree_host_size_t resume_position;
   // Byte accumulation independent of vocabulary token boundaries.
   iree_tokenizer_utf8_state_t stream;
+  // Whole-token mapping decision, retained when resuming a short write.
+  bool literal;
 } iree_tokenizer_decoder_byte_level_state_t;
 
 static const iree_tokenizer_decoder_vtable_t
@@ -117,24 +119,32 @@ static bool iree_tokenizer_byte_level_process_ascii_run(
     ++run_length;
   }
 
-  // Truncate to available space if needed.
-  if (run_length > available) {
-    run_length = available;
-  }
-
-  // Bulk copy the ASCII run (partial or full).
-  memcpy(output.data + *write_position, token.data + *read_position,
-         run_length);
+  // Sequence decoders can compact a spelling in place. After a two-byte
+  // character maps to one byte, the following ASCII run overlaps itself.
+  memmove(output.data + *write_position, token.data + *read_position,
+          run_length);
   *write_position += run_length;
   *read_position += run_length;
   return true;
 }
 
-// Processes a single token, writing decoded output.
+// A single out-of-alphabet character makes the complete token literal,
+// including any preceding characters that look like mapped bytes.
+static bool iree_tokenizer_byte_level_is_literal(iree_string_view_t token) {
+  iree_host_size_t position = 0;
+  bool literal = false;
+  while (position < token.size && !literal) {
+    uint32_t codepoint = iree_unicode_utf8_decode(token, &position);
+    literal = iree_tokenizer_byte_level_decode_byte(codepoint) < 0;
+  }
+  return literal;
+}
+
+// Processes a spelling or a chunk of an already joined stream.
 // Returns true if token was fully consumed, false if buffer full mid-token.
 // On false return, |*read_position| contains the resume position.
 static bool iree_tokenizer_byte_level_process_token(
-    iree_tokenizer_utf8_state_t* state, iree_string_view_t token,
+    iree_tokenizer_utf8_state_t* state, iree_string_view_t token, bool literal,
     iree_host_size_t* read_position, iree_mutable_string_view_t output,
     iree_host_size_t* write_position) {
   while (*read_position < token.size) {
@@ -159,19 +169,12 @@ static bool iree_tokenizer_byte_level_process_token(
     uint32_t codepoint = iree_unicode_utf8_decode(remaining, &local_position);
     iree_host_size_t codepoint_bytes = local_position;
 
-    // Map codepoint to byte(s).
-    if (codepoint >= 0x100 && codepoint <= 0x143) {
-      // SHIFTED: reverse mapping table.
-      uint8_t mapped =
-          iree_tokenizer_byte_level_reverse_mapping[codepoint - 0x100];
-      if (!iree_tokenizer_utf8_feed(state, mapped, output, write_position)) {
-        return false;  // Buffer full.
-      }
-    } else if (iree_tokenizer_byte_level_is_identity(codepoint)) {
-      // IDENTITY: codepoint value IS the byte value.
-      uint8_t mapped = (uint8_t)codepoint;
-      if (!iree_tokenizer_utf8_feed(state, mapped, output, write_position)) {
-        return false;  // Buffer full.
+    const int32_t byte =
+        literal ? -1 : iree_tokenizer_byte_level_decode_byte(codepoint);
+    if (byte >= 0) {
+      if (!iree_tokenizer_utf8_feed(state, (uint8_t)byte, output,
+                                    write_position)) {
+        return false;
       }
     } else {
       // PASSTHROUGH: flush pending, then handle the codepoint.
@@ -223,8 +226,12 @@ static iree_status_t iree_tokenizer_decoder_byte_level_state_process(
     iree_string_view_t token = token_strings.values[i];
     iree_host_size_t read_position = (i == 0) ? state->resume_position : 0;
 
+    if (!read_position) {
+      state->literal = iree_tokenizer_byte_level_is_literal(token);
+    }
     bool token_consumed = iree_tokenizer_byte_level_process_token(
-        &state->stream, token, &read_position, output, &write_position);
+        &state->stream, token, state->literal, &read_position, output,
+        &write_position);
 
     if (!token_consumed) {
       // Buffer full mid-token - save position for resume.
@@ -342,8 +349,10 @@ static iree_status_t iree_tokenizer_byte_level_text_process(
       (iree_tokenizer_byte_level_text_state_t*)base_state;
   *out_consumed = 0;
   *out_written = 0;
-  iree_tokenizer_byte_level_process_token(&state->stream, input, out_consumed,
-                                          output, out_written);
+  // A transport chunk has no token boundary. Keep applying the stream
+  // mapping across chunks, regardless of where a short write split them.
+  iree_tokenizer_byte_level_process_token(&state->stream, input, false,
+                                          out_consumed, output, out_written);
   return iree_ok_status();
 }
 

@@ -160,22 +160,18 @@ TEST_F(ByteLevelDecoderTest, PassthroughCJK) {
 }
 
 TEST_F(ByteLevelDecoderTest, PassthroughControlChar) {
-  // Control chars like U+0000-U+001F are NOT passthrough (they're in shifted
-  // range). But U+0020 (space) IS passthrough because it's a literal space, not
-  // the GPT-2 encoded space (U+0120).
-  // Let's test a different passthrough: U+0080-U+009F in input would be
-  // passthrough because they're C1 controls in Unicode (not the same as
-  // 0x80-0x9F bytes which are shifted range U+0122-U+0141).
-  // Actually U+0080-U+009F are also control characters and may or may not be
-  // valid in input. Let's stick with emoji and CJK tests.
+  // U+0001 is literal. The spelling for raw byte 0x01 is U+0101.
+  TestWithAllBatchSizes(decoder(), {"Ġ\x01"}, "Ġ\x01",
+                        /*expect_pending_after_process=*/false);
 }
 
 TEST_F(ByteLevelDecoderTest, PassthroughMixed) {
-  // Mix of shifted + identity + passthrough.
-  // "Ġhello😀" -> " hello😀"
-  std::string input = "\xC4\xA0hello\xF0\x9F\x98\x80";
-  TestWithAllBatchSizes(decoder(), {input}, " hello\xF0\x9F\x98\x80",
+  // An out-of-alphabet character makes its whole token literal.
+  TestWithAllBatchSizes(decoder(), {"Ġhello😀", "Ġhello", "😀"},
+                        "Ġhello😀 hello😀",
                         /*expect_pending_after_process=*/false);
+  // The first output ends after 😀. Its token's final Ġ stays literal.
+  TestLimitedOutputCapacity(decoder(), {"ab", "😀Ġ", "Ġ"}, "ab😀Ġ ");
 }
 
 //===----------------------------------------------------------------------===//
@@ -192,18 +188,10 @@ TEST_F(ByteLevelDecoderTest, IdentityFormsTwoByteUtf8) {
                         /*expect_pending_after_process=*/false);
 }
 
-TEST_F(ByteLevelDecoderTest, IdentityFormsThreeByteUtf8) {
-  // U+00E2 (â, C3 A2 in UTF-8) -> byte 0xE2
-  // U+0082 (C2 82 in UTF-8) -> byte 0x82 (via shifted range U+0122)
-  // Wait, 0x82 is in shifted range. Let me recalculate...
-  // Actually 0x80-0x9F are in shifted range (U+0122-U+0141).
-  // So to form a 3-byte UTF-8 starting with 0xE2, we need:
-  // 0xE2 -> U+00E2 (identity range 0xAE-0xFF includes 0xE2? No, 0xE2 > 0xFF...
-  // Wait, 0xE2 = 226 which is < 256 but > 0xFF in the sense that 0xE2 is in
-  // 0xAE-0xFF range. Let me check: 0xAE = 174, 0xFF = 255, 0xE2 = 226.
-  // Yes, 0xE2 is in identity range.
-  // But 0x80-0x9F continuation bytes are shifted range...
-  // This gets complex. Let's test what we can.
+TEST_F(ByteLevelDecoderTest, IdentityAndShiftedFormThreeByteUtf8) {
+  // The middle byte of E2 82 AC is shifted to Ĥ (U+0124).
+  TestWithAllBatchSizes(decoder(), {"âĤ¬"}, "€",
+                        /*expect_pending_after_process=*/false);
 }
 
 //===----------------------------------------------------------------------===//
@@ -274,10 +262,9 @@ TEST_F(ByteLevelDecoderTest, InvalidPrefixesCannotAbsorbContinuationBytes) {
 }
 
 TEST_F(ByteLevelDecoderTest, PassthroughFlushesPendingInvalid) {
-  // Pending invalid bytes get flushed as U+FFFD when passthrough is seen.
-  // U+00C3 "Ã" -> byte 0xC3 (incomplete), then emoji flushes it.
-  std::string input = "\xC3\x83\xF0\x9F\x98\x80";  // Ã + 😀
-  TestWithAllBatchSizes(decoder(), {input}, "\xEF\xBF\xBD\xF0\x9F\x98\x80",
+  // A pending lead cannot combine with a mapped-looking character in a
+  // literal token. Only the spelling in the next token maps to byte 0xA9.
+  TestWithAllBatchSizes(decoder(), {"Ã", "©😀", "©"}, "�©😀�",
                         /*expect_pending_after_process=*/false);
 }
 

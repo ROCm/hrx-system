@@ -343,6 +343,21 @@ TEST(TokenizerDecodeTest, ByteLevelReplacesAnUnfinishedCharacterOnce) {
                IREE_TOKENIZER_DECODE_FLAG_SKIP_SPECIAL_TOKENS);
 }
 
+TEST(TokenizerDecodeTest, ByteLevelPreservesWholeLiteralTokens) {
+  auto tokenizer = BuildForDecode(
+      MakeVocab({"Ã", "©😀", "😀©", "©", "Ġhello😀"}), ByteLevel());
+  ExpectDecode(tokenizer, {0, 1, 0, 2, 0, 3, 4}, "�©😀�😀©éĠhello😀");
+}
+
+TEST(TokenizerDecodeTest, ByteLevelCompactsTransformedSpellingInPlace) {
+  iree_tokenizer_decoder_t* replace = nullptr;
+  IREE_ASSERT_OK(iree_tokenizer_decoder_replace_allocate(
+      IREE_SV("▁"), IREE_SV("Ġ"), iree_allocator_system(), &replace));
+  auto tokenizer =
+      BuildForDecode(MakeVocab({"▁hello"}), Sequence(replace, ByteLevel()));
+  ExpectDecode(tokenizer, {0}, " hello");
+}
+
 TEST(TokenizerDecodeTest, ByteLevelResumesInMiddleOfToken) {
   // "ĳo" supplies 91 6F. Its first byte completes Ñ, filling the two-byte
   // output buffer before the decoder can emit the trailing "o".
