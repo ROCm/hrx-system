@@ -18,6 +18,7 @@
 #include "loom/runtime/program/json.h"
 #include "loom/runtime/program/preparation.h"
 #include "loom/runtime/program/program.h"
+#include "loom/runtime/storage/native_batch.h"
 #include "loomc/iree.h"
 
 enum { WEIGHT_LANES = 4, WEIGHT_COMPLETIONS = 2 * WEIGHT_LANES };
@@ -40,8 +41,8 @@ struct loom_runtime_weights_t {
   iree_allocator_t host_allocator;
   // Borrowed device enclosing the complete plan lifetime.
   iree_hal_device_t* device;
-  // Borrowed native pool for fixed roots; outlives all resolved storage.
-  iree_hal_pool_t* storage_pool;
+  // Resolved fixed roots until publication or failed registration teardown.
+  struct loom_runtime_weight_bindings_t* bindings;
   // Borrowed host preparation queue, valid through final plan retirement.
   loomc_task_sink_t sink;
   // Borrowed exact file transfer queue.
@@ -100,8 +101,6 @@ struct loom_runtime_weights_t {
   char* keys;
   // Number of initialized placement records, including partial creation.
   iree_host_size_t span_count;
-  // Owned unique root records; aliasing output slots do not duplicate these.
-  loom_runtime_weight_storage_t* storages;
   // Number of initialized unique roots, including partial creation.
   iree_host_size_t storage_count;
   // Backing and bounded file/preparation producers were accepted for
@@ -109,6 +108,8 @@ struct loom_runtime_weights_t {
   bool active;
   // Owned terminal producer failure, replayed to later consumers without I/O.
   iree_status_t activation_status;
+  // Unique root records. Aliasing output slots share a storage index.
+  loom_runtime_weight_storage_t storages[];
 };
 
 static const loom_runtime_weight_span_t* loom_runtime_weight_find(
@@ -133,6 +134,23 @@ typedef struct loom_runtime_weight_root_binding_t {
   iree_hal_buffer_range_t range;
 } loom_runtime_weight_root_binding_t;
 
+// The binding lifetime ends at publication. Only final slot addresses, the
+// shared prefix, and resolved subspans survive the caller's layout arrays.
+typedef struct loom_runtime_weight_bindings_t {
+  // Native publisher prefix for a deferred fixed plan.
+  loom_runtime_native_batch_t batch;
+  // Plan that owns this allocation and the raw root references.
+  loom_runtime_weights_t* weights;
+  // Root slots in original stage order.
+  iree_hal_buffer_t*** targets;
+  // Initial slots sharing the same tracked view.
+  iree_host_size_t shared_count;
+  // Subspans after coalescing the identical prefix.
+  iree_host_size_t count;
+  // Subspans in layout resolution order.
+  loom_runtime_weight_root_binding_t roots[];
+} loom_runtime_weight_bindings_t;
+
 // A strict superset has more tensors even when callers extend both root
 // footprints to the same reservation granularity. Equal sets keep caller order.
 static int loom_runtime_weight_compare_roots(const void* lhs_ptr,
@@ -151,11 +169,9 @@ static int loom_runtime_weight_compare_roots(const void* lhs_ptr,
 // exactly once.
 static iree_status_t loom_runtime_weight_resolve_root(
     loom_runtime_weights_t* weights, const loom_cmd_program_t* program,
-    loom_cmd_program_parameter_root_t root, iree_host_size_t* span_count,
-    loom_runtime_weight_span_t* spans,
+    loom_cmd_program_parameter_root_t root, iree_host_size_t* key_bytes,
     iree_hal_pool_reservation_request_t* requests,
     loom_runtime_weight_root_binding_t* out_binding) {
-  const iree_host_size_t prior_count = *span_count;
   const loom_runtime_weight_span_t* shared = NULL;
   iree_device_size_t origin = 0;
   iree_host_size_t count = 0;
@@ -165,9 +181,9 @@ static iree_status_t loom_runtime_weight_resolve_root(
     if (parameter.fixed_buffer_index != root.fixed_buffer_index) {
       continue;
     }
-    const loom_runtime_weight_span_t* existing =
-        loom_runtime_weight_find(prior_count, spans, parameter.key);
-    if (!count++) {
+    const loom_runtime_weight_span_t* existing = loom_runtime_weight_find(
+        weights->span_count, weights->spans, parameter.key);
+    if (!count) {
       shared = existing;
       if (shared) {
         if (shared->parameter.byte_offset < parameter.byte_offset) {
@@ -196,6 +212,17 @@ static iree_status_t loom_runtime_weight_resolve_root(
           existing ? existing->parameter.byte_offset : 0,
           existing ? existing->parameter.byte_length : 0, existing != NULL);
     }
+    if (!shared) {
+      // Search only earlier roots. Publish this root's spans together once
+      // its last tensor agrees on an independent placement.
+      weights->spans[weights->span_count + count] =
+          (loom_runtime_weight_span_t){
+              .parameter = parameter,
+              .storage_index = weights->storage_count,
+          };
+      *key_bytes += parameter.key.size;
+    }
+    ++count;
   }
   if (!count) {
     return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
@@ -226,17 +253,7 @@ static iree_status_t loom_runtime_weight_resolve_root(
       root.required_byte_length, root.minimum_alignment);
   out_binding->storage_index = storage_index;
   out_binding->range = (iree_hal_buffer_range_t){0, root.required_byte_length};
-  for (uint32_t i = 0; i < program->parameters.count; ++i) {
-    const loom_cmd_program_parameter_t parameter =
-        loom_cmd_program_parameter_at(program, i);
-    if (parameter.fixed_buffer_index != root.fixed_buffer_index) {
-      continue;
-    }
-    spans[(*span_count)++] = (loom_runtime_weight_span_t){
-        .parameter = parameter,
-        .storage_index = storage_index,
-    };
-  }
+  weights->span_count += count;
   return iree_ok_status();
 }
 
@@ -1468,23 +1485,65 @@ void loom_runtime_weights_set_activation_observer(
   iree_slim_mutex_unlock(&weights->retirement.mutex);
 }
 
+// The plan retains each raw allocation until its last consumer retires.
+// Track only exported subspans. Tracking the plan's own reference would make
+// retirement wait for the very allocation it must release.
+static iree_status_t loom_runtime_weight_publish(
+    const loom_runtime_native_batch_t* batch, iree_hal_buffer_t** buffers) {
+  const loom_runtime_weight_bindings_t* bindings =
+      (const loom_runtime_weight_bindings_t*)batch;
+  loom_runtime_weights_t* weights = bindings->weights;
+  const iree_allocator_t host_allocator = weights->host_allocator;
+  if (buffers) {
+    for (iree_host_size_t i = 0; i < weights->storage_count; ++i) {
+      weights->storages[i].buffer = buffers[i];
+    }
+  }
+  iree_status_t status = iree_ok_status();
+  for (iree_host_size_t i = 0; i < bindings->count && iree_status_is_ok(status);
+       ++i) {
+    const loom_runtime_weight_root_binding_t binding = bindings->roots[i];
+    iree_hal_buffer_t** buffer = bindings->targets[binding.root_index];
+    status = iree_hal_buffer_subspan(
+        weights->storages[binding.storage_index].buffer,
+        binding.range.byte_offset, binding.range.byte_length, host_allocator,
+        buffer);
+    if (iree_status_is_ok(status)) {
+      status = loom_runtime_retirement_track(&weights->retirement, buffer,
+                                             host_allocator);
+    }
+  }
+  if (iree_status_is_ok(status)) {
+    for (iree_host_size_t i = 1; i < bindings->shared_count; ++i) {
+      *bindings->targets[i] = *bindings->targets[0];
+      iree_hal_buffer_retain(*bindings->targets[i]);
+    }
+  }
+  iree_allocator_free(host_allocator, weights->bindings);
+  weights->bindings = NULL;
+  return status;
+}
+
 iree_status_t loom_runtime_weights_allocate(
     iree_hal_device_t* device, iree_hal_queue_t* transfer,
-    iree_hal_queue_t* dispatch, iree_hal_pool_t* storage_pool,
+    iree_hal_queue_t* dispatch, const loom_runtime_allocation_source_t* fixed,
+    const loom_runtime_native_batch_t** batches,
     loom_runtime_memory_pool_t* pool, loom_runtime_memory_geometry_t geometry,
     loom_runtime_memory_arena_t* arena, loom_runtime_workspace_t* workspace,
     iree_host_size_t shared_root_count, iree_host_size_t root_count,
     const loom_runtime_weight_root_t* roots, iree_allocator_t host_allocator,
     loom_runtime_weights_t** out_weights) {
   *out_weights = NULL;
+  const iree_host_size_t capacity =
+      root_count - (shared_root_count ? shared_root_count - 1 : 0);
   loom_runtime_weights_t* weights = NULL;
-  IREE_RETURN_IF_ERROR(iree_allocator_malloc(host_allocator, sizeof(*weights),
-                                             (void**)&weights));
+  IREE_RETURN_IF_ERROR(iree_allocator_malloc_struct_array(
+      host_allocator, sizeof(*weights), capacity, sizeof(*weights->storages),
+      (void**)&weights));
   weights->host_allocator = host_allocator;
   weights->device = device;
   weights->transfer = transfer;
   weights->dispatch = dispatch;
-  weights->storage_pool = storage_pool;
   weights->pool = pool;
   weights->workspace = workspace;
   loom_runtime_retirement_initialize(&weights->retirement);
@@ -1494,49 +1553,55 @@ iree_status_t loom_runtime_weights_allocate(
                                        weights);
   *out_weights = weights;
   IREE_TRACE_ZONE_BEGIN(z0);
-  iree_status_t status = iree_allocator_malloc_array(
-      host_allocator, root_count, sizeof(*weights->storages),
-      (void**)&weights->storages);
-  loom_runtime_weight_root_binding_t* bindings = NULL;
-  if (iree_status_is_ok(status)) {
-    status = iree_allocator_malloc_array(
-        host_allocator, root_count,
-        sizeof(*bindings) + sizeof(iree_hal_pool_reservation_request_t) +
-            sizeof(iree_hal_buffer_t*),
-        (void**)&bindings);
-  }
+  iree_host_size_t length, request_offset, target_offset, buffer_offset;
+  IREE_RETURN_AND_END_ZONE_IF_ERROR(
+      z0,
+      IREE_STRUCT_LAYOUT(
+          sizeof(loom_runtime_weight_bindings_t), &length,
+          IREE_STRUCT_FIELD(capacity, loom_runtime_weight_root_binding_t, NULL),
+          IREE_STRUCT_FIELD(capacity, iree_hal_pool_reservation_request_t,
+                            &request_offset),
+          IREE_STRUCT_FIELD(root_count, iree_hal_buffer_t**, &target_offset),
+          IREE_STRUCT_FIELD(!pool && !batches ? capacity : 0,
+                            iree_hal_buffer_t*, &buffer_offset)));
+  IREE_RETURN_AND_END_ZONE_IF_ERROR(
+      z0, iree_allocator_malloc(host_allocator, length,
+                                (void**)&weights->bindings));
+  loom_runtime_weight_bindings_t* layout = weights->bindings;
+  layout->weights = weights;
+  layout->shared_count = shared_root_count;
+  layout->targets = (iree_hal_buffer_t***)((uint8_t*)layout + target_offset);
+  loom_runtime_weight_root_binding_t* bindings = layout->roots;
   iree_hal_pool_reservation_request_t* requests =
-      bindings ? (iree_hal_pool_reservation_request_t*)(bindings + root_count)
-               : NULL;
+      (iree_hal_pool_reservation_request_t*)((uint8_t*)layout + request_offset);
   iree_hal_buffer_t** buffers =
-      requests ? (iree_hal_buffer_t**)(requests + root_count) : NULL;
-  iree_host_size_t binding_count = 0;
-  if (iree_status_is_ok(status)) {
-    iree_host_size_t capacity = 0;
-    for (iree_host_size_t i = 0; i < root_count; ++i) {
-      if (i && i < shared_root_count) {
-        continue;
-      }
-      loom_runtime_weight_root_binding_t* binding = &bindings[binding_count++];
-      binding->root_index = i;
-      const loom_cmd_program_t* program = roots[i].program;
-      for (uint32_t p = 0; p < program->parameters.count; ++p) {
-        if (loom_cmd_program_parameter_at(program, p).fixed_buffer_index ==
-            roots[i].root.fixed_buffer_index) {
-          ++binding->parameter_count;
-        }
-      }
-      capacity += binding->parameter_count;
+      (iree_hal_buffer_t**)((uint8_t*)layout + buffer_offset);
+  iree_host_size_t span_capacity = 0;
+  for (iree_host_size_t i = 0; i < root_count; ++i) {
+    layout->targets[i] = roots[i].buffer;
+    if (i && i < shared_root_count) {
+      continue;
     }
-    status = iree_allocator_malloc_array(host_allocator, capacity,
-                                         sizeof(*weights->spans),
-                                         (void**)&weights->spans);
-    if (iree_status_is_ok(status) && binding_count > 1) {
-      qsort(bindings, binding_count, sizeof(*bindings),
-            loom_runtime_weight_compare_roots);
+    loom_runtime_weight_root_binding_t* binding = &bindings[layout->count++];
+    binding->root_index = i;
+    const loom_cmd_program_t* program = roots[i].program;
+    for (uint32_t p = 0; p < program->parameters.count; ++p) {
+      if (loom_cmd_program_parameter_at(program, p).fixed_buffer_index ==
+          roots[i].root.fixed_buffer_index) {
+        ++binding->parameter_count;
+      }
     }
+    span_capacity += binding->parameter_count;
   }
-  for (iree_host_size_t i = 0; i < binding_count && iree_status_is_ok(status);
+  iree_status_t status = iree_allocator_malloc_array(
+      host_allocator, span_capacity, sizeof(*weights->spans),
+      (void**)&weights->spans);
+  if (iree_status_is_ok(status) && layout->count > 1) {
+    qsort(bindings, layout->count, sizeof(*bindings),
+          loom_runtime_weight_compare_roots);
+  }
+  iree_host_size_t key_bytes = 0;
+  for (iree_host_size_t i = 0; i < layout->count && iree_status_is_ok(status);
        ++i) {
     const iree_host_size_t index = bindings[i].root_index;
     loom_cmd_program_parameter_root_t root = roots[index].root;
@@ -1548,11 +1613,25 @@ iree_status_t loom_runtime_weights_allocate(
             iree_max(root.minimum_alignment, roots[j].root.minimum_alignment);
       }
     }
-    status = loom_runtime_weight_resolve_root(
-        weights, roots[index].program, root, &weights->span_count,
-        weights->spans, requests, &bindings[i]);
+    status =
+        loom_runtime_weight_resolve_root(weights, roots[index].program, root,
+                                         &key_bytes, requests, &bindings[i]);
   }
-  if (iree_status_is_ok(status) && !pool && weights->storage_count) {
+  if (iree_status_is_ok(status)) {
+    status = iree_allocator_malloc(host_allocator, key_bytes,
+                                   (void**)&weights->keys);
+    if (iree_status_is_ok(status)) {
+      char* target = weights->keys;
+      for (iree_host_size_t i = 0; i < weights->span_count; ++i) {
+        iree_string_view_t* key = &weights->spans[i].parameter.key;
+        memcpy(target, key->data, key->size);
+        key->data = target;
+        target += key->size;
+      }
+    }
+  }
+  if (iree_status_is_ok(status) && !pool && !batches &&
+      weights->storage_count) {
     status = iree_hal_semaphore_create(
         device, IREE_HAL_QUEUE_FAMILY_AFFINITY_ANY, 0,
         IREE_HAL_SEMAPHORE_FLAG_DEFAULT, &weights->activation.backing_ready);
@@ -1574,17 +1653,17 @@ iree_status_t loom_runtime_weights_allocate(
           transfer, iree_hal_semaphore_list_empty(),
           (iree_hal_semaphore_list_t){1, &weights->activation.backing_ready,
                                       &value},
-          storage_pool, weights->storage_count, requests, buffers);
+          fixed->pool, weights->storage_count, requests, buffers);
       if (!iree_status_is_ok(status)) {
         iree_hal_semaphore_fail(weights->activation.backing_ready,
                                 iree_status_clone(status));
       }
     }
   }
-  for (iree_host_size_t i = 0;
-       i < weights->storage_count && iree_status_is_ok(status); ++i) {
-    loom_runtime_weight_storage_t* storage = &weights->storages[i];
-    if (pool) {
+  if (pool) {
+    for (iree_host_size_t i = 0;
+         i < weights->storage_count && iree_status_is_ok(status); ++i) {
+      loom_runtime_weight_storage_t* storage = &weights->storages[i];
       status = arena ? loom_runtime_virtual_buffer_allocate_in_arena(
                            arena, requests[i].allocation_size,
                            requests[i].min_alignment, &weights->statistics,
@@ -1597,53 +1676,25 @@ iree_status_t loom_runtime_weights_allocate(
         loom_runtime_memory_demand_add(
             &weights->cold_demand,
             loom_runtime_virtual_buffer_missing_demand(storage->reservation));
-        buffers[i] = loom_runtime_virtual_buffer_handle(storage->reservation);
-        iree_hal_buffer_retain(buffers[i]);
+        storage->buffer =
+            loom_runtime_virtual_buffer_handle(storage->reservation);
+        iree_hal_buffer_retain(storage->buffer);
       }
-    }
-    storage->buffer = buffers[i];
-    buffers[i] = NULL;
-  }
-  for (iree_host_size_t i = 0; i < binding_count && iree_status_is_ok(status);
-       ++i) {
-    const loom_runtime_weight_root_binding_t binding = bindings[i];
-    iree_hal_buffer_t** buffer = roots[binding.root_index].buffer;
-    status = iree_hal_buffer_subspan(
-        weights->storages[binding.storage_index].buffer,
-        binding.range.byte_offset, binding.range.byte_length, host_allocator,
-        buffer);
-    if (iree_status_is_ok(status)) {
-      status = loom_runtime_retirement_track(&weights->retirement, buffer,
-                                             host_allocator);
     }
   }
   if (iree_status_is_ok(status)) {
-    for (iree_host_size_t i = 1; i < shared_root_count; ++i) {
-      *roots[i].buffer = *roots[0].buffer;
-      iree_hal_buffer_retain(*roots[i].buffer);
-    }
-  }
-  if (bindings) {
-    for (iree_host_size_t i = 0; i < weights->storage_count; ++i) {
-      iree_hal_buffer_release(buffers[i]);
-    }
-  }
-  iree_allocator_free(host_allocator, bindings);
-  if (iree_status_is_ok(status)) {
-    iree_host_size_t key_bytes = 0;
-    for (iree_host_size_t i = 0; i < weights->span_count; ++i) {
-      key_bytes += weights->spans[i].parameter.key.size;
-    }
-    status = iree_allocator_malloc(host_allocator, key_bytes,
-                                   (void**)&weights->keys);
-    if (iree_status_is_ok(status)) {
-      char* target = weights->keys;
-      for (iree_host_size_t i = 0; i < weights->span_count; ++i) {
-        iree_string_view_t* key = &weights->spans[i].parameter.key;
-        memcpy(target, key->data, key->size);
-        key->data = target;
-        target += key->size;
-      }
+    if (!pool && batches && weights->storage_count) {
+      layout->batch = (loom_runtime_native_batch_t){
+          .source = fixed,
+          .count = weights->storage_count,
+          .next = *batches,
+          .requests = requests,
+          .publish = loom_runtime_weight_publish,
+      };
+      *batches = &layout->batch;
+    } else {
+      status =
+          loom_runtime_weight_publish(&layout->batch, pool ? NULL : buffers);
     }
   }
   IREE_TRACE_ZONE_END(z0);
@@ -1970,7 +2021,7 @@ iree_status_t loom_runtime_weights_free(loom_runtime_weights_t* weights) {
     }
     loom_runtime_weight_inputs_free(weights->inputs);
     iree_status_ignore(weights->activation_status);
-    iree_allocator_free(weights->host_allocator, weights->storages);
+    iree_allocator_free(weights->host_allocator, weights->bindings);
     iree_allocator_free(weights->host_allocator, weights->keys);
     iree_allocator_free(weights->host_allocator, weights->spans);
     iree_allocator_free(weights->host_allocator, weights);

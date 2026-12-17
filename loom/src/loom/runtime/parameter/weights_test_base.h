@@ -548,7 +548,7 @@ class WeightsTest : public ::testing::TestWithParam<bool> {
     auto** plan = &plans_[plan_count_++];
     IREE_RETURN_IF_ERROR(loom_runtime_weights_allocate(
         device_, transfer_, dispatch_,
-        loom_runtime_pool_storage(storage_owner_), pool_,
+        loom_runtime_pool_fixed_source(storage_owner_), nullptr, pool_,
         loom_runtime_pool_weight_geometry(storage_owner_), arena_,
         loom_runtime_pool_workspace(storage_owner_), shared_count, root_count,
         roots, host_allocator_, plan));

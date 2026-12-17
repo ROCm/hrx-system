@@ -61,9 +61,9 @@ static iree_status_t loom_runtime_parameter_bank_allocate_range(
         loom_runtime_device_handle(device),
         loom_runtime_device_transfer_queue(device),
         loom_runtime_device_dispatch_queue(device),
-        loom_runtime_pool_storage(pool), loom_runtime_pool_memory(pool),
-        loom_runtime_pool_weight_geometry(pool), arena,
-        loom_runtime_pool_workspace(pool), 0, 1, &root, host_allocator,
+        loom_runtime_pool_fixed_source(pool), NULL,
+        loom_runtime_pool_memory(pool), loom_runtime_pool_weight_geometry(pool),
+        arena, loom_runtime_pool_workspace(pool), 0, 1, &root, host_allocator,
         &plans[i]);
   }
   if (iree_status_is_ok(status)) {

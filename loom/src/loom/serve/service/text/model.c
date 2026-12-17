@@ -268,13 +268,14 @@ static void loom_serve_text_load_ready(void* user_data,
   loom_serve_text_load_complete(user_data, status);
 }
 
-static iree_status_t loom_serve_text_load_bind(loom_serve_text_model_t* model) {
+static iree_status_t loom_serve_text_load_bind(loom_serve_text_load_t* load) {
+  loom_serve_text_model_t* model = load->model;
   IREE_RETURN_IF_ERROR(loom_runtime_device_create_execution(
       model->device_owner, model->pool, &model->execution));
   IREE_RETURN_IF_ERROR(loom_serve_text_stages_bind(
       model->device_owner, model->pool, model->source.preparation,
       model->source.shared_stage_count, model->stage_count, model->stages,
-      &model->parameters, model->host_allocator));
+      &model->parameters, &load->storage.bindings, model->host_allocator));
   return loom_runtime_residency_group_allocate(
       loom_runtime_pool_residency_cache(model->pool), model->parameters.count,
       model->parameters.plans, model->host_allocator, &model->parameter_group);
@@ -591,7 +592,7 @@ iree_status_t loom_serve_text_load_advance(loom_serve_text_load_t* load,
         if (!layouts_ready) {
           return iree_ok_status();
         }
-        status = loom_serve_text_load_bind(model);
+        status = loom_serve_text_load_bind(load);
         load->phase = TEXT_LOAD_WEIGHTS;
         break;
       case TEXT_LOAD_WEIGHTS:

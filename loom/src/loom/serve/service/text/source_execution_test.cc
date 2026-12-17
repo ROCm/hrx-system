@@ -493,6 +493,9 @@ TEST_F(RegisteredSourceTextServiceTest,
       IREE_ASSERT_OK(loom_runtime_memory_pool_await(pool));
     }
     const auto after = loom_runtime_pool_statistics(storage_owner_);
+    if (!pool && fail_policy) {
+      EXPECT_EQ(after.storage.reserve_count, before.storage.reserve_count);
+    }
     EXPECT_EQ(after.retained.reserved_bytes, before.retained.reserved_bytes);
     EXPECT_EQ(after.retained.committed_bytes, before.retained.committed_bytes);
   }

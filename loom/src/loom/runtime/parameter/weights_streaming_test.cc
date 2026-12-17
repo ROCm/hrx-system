@@ -421,7 +421,7 @@ void ReadQueueWeightsTest::VerifyRejectedRead(const char* policy,
   const auto root = Root(0, 0);
   IREE_ASSERT_OK(loom_runtime_weights_allocate(
       device_, &read_queue_.base, dispatch_,
-      loom_runtime_pool_storage(storage_owner_), pool_,
+      loom_runtime_pool_fixed_source(storage_owner_), nullptr, pool_,
       loom_runtime_pool_weight_geometry(storage_owner_), nullptr,
       loom_runtime_pool_workspace(storage_owner_), 0, 1, &root, host_allocator_,
       &plans_[0]));
@@ -474,7 +474,7 @@ void ReadQueueWeightsTest::PrepareRetainedRead() {
   const auto root = Root(0, 0);
   IREE_ASSERT_OK(loom_runtime_weights_allocate(
       device_, &read_queue_.base, dispatch_,
-      loom_runtime_pool_storage(storage_owner_), pool_,
+      loom_runtime_pool_fixed_source(storage_owner_), nullptr, pool_,
       loom_runtime_pool_weight_geometry(storage_owner_), nullptr,
       loom_runtime_pool_workspace(storage_owner_), 0, 1, &root, host_allocator_,
       &plans_[0]));

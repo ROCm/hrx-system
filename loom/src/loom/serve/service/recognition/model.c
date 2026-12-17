@@ -778,7 +778,7 @@ static iree_status_t loom_serve_recognition_bind_parameters(
         loom_runtime_device_handle(model->owner),
         loom_runtime_device_transfer_queue(model->owner),
         loom_runtime_device_dispatch_queue(model->owner),
-        loom_runtime_pool_storage(model->pool),
+        loom_runtime_pool_fixed_source(model->pool), NULL,
         loom_runtime_pool_memory(model->pool),
         loom_runtime_pool_weight_geometry(model->pool), NULL,
         loom_runtime_pool_workspace(model->pool), 0, count, roots,

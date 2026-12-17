@@ -23,6 +23,12 @@ typedef struct loom_runtime_native_batch_t {
   iree_host_size_t count;
   // Next batch participating in the same admission.
   const struct loom_runtime_native_batch_t* next;
+  // Borrowed geometry for pre-resolved roots, otherwise set in place.
+  const iree_hal_pool_reservation_request_t* requests;
+  // For pre-resolved roots, takes every buffer reference even on failure.
+  // Called on the owner after successful acquisition and materialization.
+  iree_status_t (*publish)(const struct loom_runtime_native_batch_t* batch,
+                           iree_hal_buffer_t** buffers);
 } loom_runtime_native_batch_t;
 
 // One cold acquisition across independently settling native sources.
@@ -30,6 +36,8 @@ typedef struct loom_runtime_native_acquisition_t
     loom_runtime_native_acquisition_t;
 
 // Captures |batches| and allocates the transaction and all its arrays once.
+// Batches populated by set come first. Pre-resolved batches follow and are
+// borrowed until publication or terminal advance, whichever comes first.
 // The source and retirement owner outlive the published buffers. The required
 // observer only schedules the owner and remains live through terminal advance.
 iree_status_t loom_runtime_native_acquisition_allocate(

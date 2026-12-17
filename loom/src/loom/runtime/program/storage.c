@@ -37,10 +37,10 @@ static iree_status_t loom_runtime_storage_prepare(
                                   &device_count)) {
     return iree_make_status(IREE_STATUS_OUT_OF_RANGE, "too many storage roots");
   }
-  const loom_runtime_native_batch_t named = {.source = fixed,
-                                             .count = device_count};
+  const loom_runtime_native_batch_t named = {
+      .source = fixed, .count = device_count, .next = load->bindings};
   const loom_runtime_native_batch_t* native =
-      fixed && device_count ? &named : NULL;
+      fixed && device_count ? &named : load->bindings;
   loom_runtime_native_batch_t host = {.count = host_count, .next = native};
   if (host_count) {
     IREE_RETURN_IF_ERROR(
@@ -50,6 +50,7 @@ static iree_status_t loom_runtime_storage_prepare(
   if (native) {
     IREE_RETURN_IF_ERROR(loom_runtime_native_acquisition_allocate(
         native, retirement, load->observer, host_allocator, &load->native));
+    load->bindings = NULL;
   }
   iree_hal_pool_reservation_request_t* requests = NULL;
   iree_hal_buffer_t*** targets = NULL;

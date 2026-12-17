@@ -267,7 +267,7 @@ TEST_P(WeightsTest, PreparationPublishesOnlyRecordableRootAddresses) {
   auto allocate = [&] {
     return loom_runtime_weights_allocate(
         device_, transfer_, dispatch_,
-        loom_runtime_pool_storage(storage_owner_), pool_,
+        loom_runtime_pool_fixed_source(storage_owner_), nullptr, pool_,
         loom_runtime_pool_weight_geometry(storage_owner_), nullptr,
         loom_runtime_pool_workspace(storage_owner_), 0, 1, &root,
         host_allocator_, &plans_[plan_count_++]);
@@ -483,7 +483,7 @@ TEST_P(WeightsTest, InitialBackingRetirementMatchesAcceptedWork) {
   auto allocate_and_release_view = [&] {
     IREE_ASSERT_OK(loom_runtime_weights_allocate(
         device_, transfer_, dispatch_,
-        loom_runtime_pool_storage(storage_owner_), pool_,
+        loom_runtime_pool_fixed_source(storage_owner_), nullptr, pool_,
         loom_runtime_pool_weight_geometry(storage_owner_), nullptr,
         loom_runtime_pool_workspace(storage_owner_), 0, 1, &root,
         host_allocator_, &plans_[0]));
@@ -1923,9 +1923,9 @@ TEST_P(RejectedPreparationWeightsTest,
   const auto root = Root(0, 0, 0);
   IREE_ASSERT_OK(loom_runtime_weights_allocate(
       device_, transfer_, &rejected_dispatch_,
-      loom_runtime_pool_storage(storage_owner_), pool_, geometry, arena_,
-      loom_runtime_pool_workspace(storage_owner_), 0, 1, &root, host_allocator_,
-      &plans_[0]));
+      loom_runtime_pool_fixed_source(storage_owner_), nullptr, pool_, geometry,
+      arena_, loom_runtime_pool_workspace(storage_owner_), 0, 1, &root,
+      host_allocator_, &plans_[0]));
   IREE_ASSERT_OK(Prepare(plans_[0], {path_.path()}));
   const auto original = iree_hal_buffer_virtual_view(buffers_[0][0]);
   IREE_ASSERT_OK(loom_runtime_weights_activate(plans_[0]));

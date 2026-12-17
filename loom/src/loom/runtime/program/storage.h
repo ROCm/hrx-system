@@ -21,6 +21,7 @@ extern "C" {
 typedef struct loom_runtime_preparation_t loom_runtime_preparation_t;
 typedef struct loom_runtime_pool_t loom_runtime_pool_t;
 typedef struct loom_runtime_device_t loom_runtime_device_t;
+typedef struct loom_runtime_native_batch_t loom_runtime_native_batch_t;
 typedef struct loom_runtime_native_acquisition_t
     loom_runtime_native_acquisition_t;
 
@@ -39,6 +40,8 @@ typedef struct loom_runtime_storage_t {
 typedef struct loom_runtime_storage_load_t {
   // Consumer of asynchronous native completion.
   loom_runtime_wake_callback_t observer;
+  // Pre-resolved fixed roots borrowed from their plans until capture.
+  const loom_runtime_native_batch_t* bindings;
   // Shared resource check borrowed by the pending device placement.
   loom_runtime_memory_registration_t registration;
   // Assigned device ranges, held through admission and mapping.

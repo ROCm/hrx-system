@@ -15,6 +15,10 @@ typedef struct loom_runtime_native_result_t {
   iree_host_size_t first;
   // Number of roots in this provider call.
   iree_host_size_t count;
+  // Borrowed immutable geometry or the corresponding slice populated by set.
+  const iree_hal_pool_reservation_request_t* requests;
+  // Optional owner of pre-resolved roots, live through publication.
+  const loom_runtime_native_batch_t* binding;
   // The callback transferred live reservations requiring publication or return.
   bool acquired;
 } loom_runtime_native_result_t;
@@ -36,7 +40,7 @@ struct loom_runtime_native_acquisition_t {
   iree_hal_pool_reservation_t* reservations;
   // HAL result metadata borrowed by the providers through completion.
   iree_hal_pool_acquire_info_t* infos;
-  // Private materialized views through successful retirement tracking.
+  // Reused across batches during serialized publication.
   iree_hal_buffer_t** buffers;
   // The last callback schedules the serialized owner.
   loom_runtime_wake_callback_t observer;
@@ -58,13 +62,17 @@ iree_status_t loom_runtime_native_acquisition_allocate(
     loom_runtime_wake_callback_t observer, iree_allocator_t host_allocator,
     loom_runtime_native_acquisition_t** out_acquisition) {
   *out_acquisition = NULL;
-  iree_host_size_t batch_count = 0, count = 0;
+  iree_host_size_t batch_count = 0, count = 0, target_count = 0, largest = 0;
   for (const loom_runtime_native_batch_t* batch = batches; batch;
        batch = batch->next) {
     ++batch_count;
     if (!iree_host_size_checked_add(count, batch->count, &count)) {
       return iree_make_status(IREE_STATUS_OUT_OF_RANGE,
                               "too many native storage roots");
+    }
+    largest = iree_max(largest, batch->count);
+    if (!batch->requests) {
+      target_count += batch->count;
     }
   }
   iree_host_size_t length, allocations, results, requests, targets;
@@ -74,11 +82,12 @@ iree_status_t loom_runtime_native_acquisition_allocate(
       IREE_STRUCT_FIELD(batch_count, loom_runtime_allocation_request_t,
                         &allocations),
       IREE_STRUCT_FIELD(batch_count, loom_runtime_native_result_t, &results),
-      IREE_STRUCT_FIELD(count, iree_hal_pool_reservation_request_t, &requests),
-      IREE_STRUCT_FIELD(count, iree_hal_buffer_t**, &targets),
+      IREE_STRUCT_FIELD(target_count, iree_hal_pool_reservation_request_t,
+                        &requests),
+      IREE_STRUCT_FIELD(target_count, iree_hal_buffer_t**, &targets),
       IREE_STRUCT_FIELD(count, iree_hal_pool_reservation_t, &reservations),
       IREE_STRUCT_FIELD(count, iree_hal_pool_acquire_info_t, &infos),
-      IREE_STRUCT_FIELD(count, iree_hal_buffer_t*, &buffers)));
+      IREE_STRUCT_FIELD(largest, iree_hal_buffer_t*, &buffers)));
   uint8_t* storage = NULL;
   IREE_RETURN_IF_ERROR(
       iree_allocator_malloc(host_allocator, length, (void**)&storage));
@@ -102,7 +111,13 @@ iree_status_t loom_runtime_native_acquisition_allocate(
   for (iree_host_size_t i = 0; i < batch_count; ++i, batches = batches->next) {
     acquisition->allocations.values[i].source = batches->source;
     acquisition->results[i] = (loom_runtime_native_result_t){
-        .owner = acquisition, .first = first, .count = batches->count};
+        .owner = acquisition,
+        .first = first,
+        .count = batches->count,
+        .requests = batches->requests ? batches->requests
+                                      : acquisition->requests + first,
+        .binding = batches->requests ? batches : NULL,
+    };
     first += batches->count;
   }
   *out_acquisition = acquisition;
@@ -126,8 +141,8 @@ iree_status_t loom_runtime_native_acquisition_quote(
         &acquisition->allocations.values[i];
     const loom_runtime_native_result_t* result = &acquisition->results[i];
     status = iree_hal_slab_pool_query_allocation_cost(
-        allocation->source->pool, result->count,
-        acquisition->requests + result->first, &allocation->cost);
+        allocation->source->pool, result->count, result->requests,
+        &allocation->cost);
   }
   if (iree_status_is_ok(status)) {
     *out_requests = acquisition->allocations;
@@ -160,8 +175,8 @@ static void loom_runtime_native_acquisition_submit(
         &acquisition->allocations.values[accepted];
     loom_runtime_native_result_t* result = &acquisition->results[accepted];
     iree_status_t status = iree_hal_slab_pool_acquire_with_credit(
-        allocation->source->pool, result->count,
-        acquisition->requests + result->first, &allocation->credit,
+        allocation->source->pool, result->count, result->requests,
+        &allocation->credit,
         (iree_hal_pool_acquire_callback_t){
             loom_runtime_native_acquisition_completed, result},
         acquisition->reservations + result->first,
@@ -194,9 +209,9 @@ static iree_status_t loom_runtime_native_acquisition_publish(
   const loom_runtime_native_result_t* result = &acquisition->results[index];
   iree_hal_pool_reservation_t* reservations =
       acquisition->reservations + result->first;
-  iree_hal_buffer_t** buffers = acquisition->buffers + result->first;
+  iree_hal_buffer_t** buffers = acquisition->buffers;
   iree_status_t status = iree_hal_pool_materialize_reservations(
-      pool, result->count, acquisition->requests + result->first, reservations,
+      pool, result->count, result->requests, reservations,
       IREE_HAL_POOL_MATERIALIZE_FLAG_TRANSFER_RESERVATION_OWNERSHIP, buffers);
   if (!iree_status_is_ok(status)) {
     iree_hal_pool_release_reservations(pool, result->count, reservations, NULL);
@@ -205,6 +220,9 @@ static iree_status_t loom_runtime_native_acquisition_publish(
   iree_hal_pool_advise_asan_reservations(
       pool, result->count, reservations,
       IREE_HAL_ASAN_RANGE_ADVICE_FLAG_ALLOCATED);
+  if (result->binding) {
+    return result->binding->publish(result->binding, buffers);
+  }
   for (iree_host_size_t i = 0; i < result->count && iree_status_is_ok(status);
        ++i) {
     status = loom_runtime_retirement_track(acquisition->retirement, &buffers[i],

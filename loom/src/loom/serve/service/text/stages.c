@@ -144,6 +144,7 @@ iree_status_t loom_serve_text_stages_bind(
     const loom_runtime_preparation_t* preparation,
     iree_host_size_t shared_count, iree_host_size_t stage_count,
     loom_serve_text_stage_t* stages, loom_serve_text_parameters_t* parameters,
+    const loom_runtime_native_batch_t** batches,
     iree_allocator_t host_allocator) {
   iree_host_size_t root_count = 0;
   IREE_RETURN_IF_ERROR(loom_serve_text_stages_initialize(
@@ -207,7 +208,8 @@ iree_status_t loom_serve_text_stages_bind(
           loom_runtime_device_handle(device),
           loom_runtime_device_transfer_queue(device),
           loom_runtime_device_dispatch_queue(device),
-          loom_runtime_pool_storage(pool), loom_runtime_pool_memory(pool),
+          loom_runtime_pool_fixed_source(pool), batches,
+          loom_runtime_pool_memory(pool),
           loom_runtime_pool_weight_geometry(pool), NULL,
           loom_runtime_pool_workspace(pool), domain == 0 ? shared_count : 0,
           count, roots, host_allocator, &parameters->plans[domain]);
