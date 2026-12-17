@@ -95,6 +95,13 @@ iree_status_t loom_math_exponential_correction(
       loom_type_element_type(evaluation->value_type) == LOOM_SCALAR_TYPE_F64;
   int count;
   const double* coefficients = loom_math_exponential_coefficients(wide, &count);
+  if (loom_math_packet_uses_split_products(evaluation) &&
+      loom_type_element_type(evaluation->source_result_type) !=
+          LOOM_SCALAR_TYPE_F32) {
+    // On the reduced interval the sixth-order term contributes less
+    // than 2.5e-6 to exp(r), below the precision of a two-part product.
+    count = 4;
+  }
   loom_math_exponential_value_t polynomial;
   IREE_RETURN_IF_ERROR(loom_math_evaluation_build_polynomial(
       evaluation, residual, coefficients, count, &polynomial));
@@ -314,6 +321,12 @@ static iree_status_t loom_math_build_hyperbolic(
   loom_value_id_t regular;
   IREE_RETURN_IF_ERROR(loom_math_evaluation_build_finite_interval(
       evaluation, &magnitude, minimum, &regular));
+  // The unsigned cap also bounds unordered inputs. Only the final exponent
+  // adjustment can overflow, so all intermediate BF16 components are finite.
+  const bool split = loom_math_packet_uses_split_products(evaluation);
+  if (split) {
+    evaluation->fastmath_flags |= LOOM_MATH_PACKET_FINITE;
+  }
   IREE_RETURN_IF_ERROR(
       loom_math_evaluation_build_constant(evaluation, kLog2E, &log2_e));
   LOOM_EXP_STEP(MULF, input, log2_e, scaled);
@@ -331,7 +344,6 @@ static iree_status_t loom_math_build_hyperbolic(
 
   // Subtract 2k exponent units from 1. Cap k at 13 or 28 for the
   // weight alone. Beyond that point 1 +/- 2^(-2k) both round to 1.
-  const bool split = loom_math_packet_uses_split_products(evaluation);
   const loom_math_evaluation_binary_op_t even_op =
       odd ? LOOM_MATH_EVALUATION_BINARY_SUBF : LOOM_MATH_EVALUATION_BINARY_ADDF;
   const loom_math_evaluation_binary_op_t odd_op =
@@ -401,6 +413,7 @@ static iree_status_t loom_math_build_hyperbolic(
       evaluation, &linear, &odd_terms, &correction, &correction));
   IREE_RETURN_IF_ERROR(loom_math_evaluation_build_multiply_add(
       evaluation, &square, &correction, &leading, &result));
+  evaluation->fastmath_flags &= ~LOOM_MATH_PACKET_FINITE;
 
   // The smallest normal encodes one exponent unit. Subtract (1-k) units
   // from the significand, retaining finite values even when 2^(k-1)

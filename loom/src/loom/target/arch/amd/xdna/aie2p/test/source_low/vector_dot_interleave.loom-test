@@ -2,24 +2,29 @@
 
 aie2p.target<core> @target
 
-func.def target(@target) @dot_interleaved_source(%lhs: vector<32xbf16>, %even: vector<16xbf16>, %odd: vector<16xbf16>, %initial: vector<16xf32>) -> (vector<16xf32>) {
+// Computing the accumulator after the factors leaves their lanes available.
+func.def target(@target) @dot_interleaved_source(%lhs: vector<32xbf16>, %even: vector<16xbf16>, %odd: vector<16xbf16>, %bias: vector<16xf32>) -> (vector<16xf32>) {
   %rhs = vector.interleave<0> %even, %odd : vector<16xbf16>, vector<16xbf16> -> vector<32xbf16>
+  %initial = vector.addf %bias, %bias : vector<16xf32>
   %result = vector.dot2f %lhs, %rhs, %initial : vector<32xbf16>, vector<32xbf16>, vector<16xf32>
   func.return %result : vector<16xf32>
 }
 
 // ----
-low.func.def target<amd.xdna.aie2p.core>(@target) abi(object_function) @dot_interleaved_source(%lhs: reg<aie2p.vec256 x2>, %even: reg<aie2p.vec256 x2>, %odd: reg<aie2p.vec256 x2>, %initial: reg<aie2p.vec256 x2>) -> (reg<aie2p.vec256 x2>) asm {
-  %12 = mova.i32 2
-  %13 = vshuffle %lhs, %lhs, %12
-  %14 = mova.i32 3
-  %15 = vshuffle %lhs, %lhs, %14
-  %16 = vmov.vector512.to.accumulator512.low %initial
-  %17 = mova.i32 60
-  %18 = vmac.bf16x16 %16, %13, %even, %17
-  %19 = vmac.bf16x32 %18, %15, %odd, %17
-  %20 = slice %19[0] : reg<aie2p.mbms x4> -> reg<aie2p.mbms>
-  %result = vmov.accumulator512.to.vector512 %20
+low.func.def target<amd.xdna.aie2p.core>(@target) abi(object_function) @dot_interleaved_source(%lhs: reg<aie2p.vec256 x2>, %even: reg<aie2p.vec256 x2>, %odd: reg<aie2p.vec256 x2>, %bias: reg<aie2p.vec256 x2>) -> (reg<aie2p.vec256 x2>) asm {
+  %13 = vmov.vector512.to.accumulator512.low %bias
+  %15 = mova.i32 60
+  %16 = vadd.f32x16 %13, %13, %15
+  %17 = slice %16[0] : reg<aie2p.mbms x4> -> reg<aie2p.mbms>
+  %initial = copy %17 : reg<aie2p.mbms> -> reg<aie2p.ebmll>
+  %19 = mova.i32 2
+  %20 = vshuffle %lhs, %lhs, %19
+  %21 = mova.i32 3
+  %22 = vshuffle %lhs, %lhs, %21
+  %24 = vmac.bf16x16 %initial, %20, %even, %15
+  %25 = vmac.bf16x32 %24, %22, %odd, %15
+  %26 = slice %25[0] : reg<aie2p.mbms x4> -> reg<aie2p.mbms>
+  %result = vmov.accumulator512.to.vector512 %26
   return %result
 }
 

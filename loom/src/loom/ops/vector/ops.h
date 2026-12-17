@@ -2732,7 +2732,7 @@ iree_status_t loom_vector_atanhf_facts(
     const loom_value_facts_t* operand_facts,
     loom_value_facts_t* result_facts);
 
-// LOOM_OP_VECTOR_ERFF: Lanewise error function, used by GeLU-style activations.
+// LOOM_OP_VECTOR_ERFF: Lanewise Gaussian error function.
 // vector.erff
 LOOM_DEFINE_ISA(loom_vector_erff_isa, LOOM_OP_VECTOR_ERFF)
 LOOM_DEFINE_OPERAND(loom_vector_erff_input, 0)
@@ -2748,7 +2748,7 @@ iree_status_t loom_vector_erff_facts(
     const loom_value_facts_t* operand_facts,
     loom_value_facts_t* result_facts);
 
-// LOOM_OP_VECTOR_ERFCF: Lanewise complementary error function 1-erf(x).
+// LOOM_OP_VECTOR_ERFCF: Lanewise complementary error function, including tails where erf(x) rounds to one.
 // vector.erfcf
 LOOM_DEFINE_ISA(loom_vector_erfcf_isa, LOOM_OP_VECTOR_ERFCF)
 LOOM_DEFINE_OPERAND(loom_vector_erfcf_input, 0)

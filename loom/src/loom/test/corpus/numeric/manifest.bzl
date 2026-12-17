@@ -49,6 +49,7 @@ NUMERIC_CORPUS = loom_corpus_manifest(
         "float/inverse_hyperbolic.loom",
         "float/inverse_hyperbolic_narrow.loom",
         "float/error_functions.loom",
+        "float/error_functions_f64.loom",
         "float/inverse_trigonometry.loom",
         "float/logarithm.loom",
         "float/narrow_reduction.loom",

@@ -1,5 +1,7 @@
 // The two products need different numerical bodies in the same module.
 // Ordinary and approximate callers on one target share the first body.
+// The reduced slope gives finite split residuals, even at an unordered
+// coordinate. Restoring the sign must still admit an unordered result.
 // RUN: with-checks pass materialize-math-functions
 aie2p.target<core> @split
 
@@ -20,6 +22,8 @@ func.def public target(@native) @native_pair(%imaginary: vector<16xf32>, %real: 
 CHECK: %yx = func.call pure @__loom_math_0(%y, %x) : (vector<16xf32>, vector<16xf32>) -> (vector<16xf32>)
 CHECK: %xy = func.call pure @__loom_math_0(%x, %y) : (vector<16xf32>, vector<16xf32>) -> (vector<16xf32>)
 CHECK: %angle = func.call pure @__loom_math_1(%imaginary, %real) : (vector<16xf32>, vector<16xf32>) -> (vector<16xf32>)
+CHECK: * = vector.subf<nnan|ninf> *
+CHECK-NOT: * = vector.copysignf<nnan*
 
 // ====
 
@@ -48,6 +52,7 @@ CHECK-NOT: * @__loom_math_1(*
 
 // A split multiplier needs one short and one full-precision body. F16
 // and BF16 share the short one despite their different exponent ranges.
+// The split residuals are finite even when the result overflows.
 // RUN: with-checks pass materialize-math-functions
 aie2p.target<core> @core
 
@@ -61,6 +66,8 @@ func.def public target(@core) @split_sinh(%half: vector<16xf16>, %brain: vector<
 // ----
 CHECK: %single_sine = func.call pure @__loom_math_1(%single) : (vector<16xf32>) -> (vector<16xf32>)
 CHECK-NOT: * @__loom_math_2(*
+CHECK: * = vector.subf<nnan|ninf> *
+CHECK-NOT: * = vector.copysignf<nnan*
 
 // ====
 
@@ -200,6 +207,7 @@ func.def public target(@core) @overlap(%values: view<1026xf16>) {
 
 // FP8 and F16 always widen to normal F32 magnitudes. BF16 needs the
 // full exponent reduction. Keep its short polynomial distinct from F32.
+// The polynomial works on finite components for every source encoding.
 // RUN: with-checks pass materialize-math-functions
 aie2p.target<core> @core
 
@@ -214,3 +222,24 @@ func.def public target(@core) @cube_roots(%bytes: vector<16xf8E4M3>, %halves: ve
 // ----
 CHECK: %roots = func.call pure @__loom_math_2(%single) : (vector<16xf32>) -> (vector<16xf32>)
 CHECK-NOT: * @__loom_math_3(*
+CHECK: * = vector.subf<nnan|ninf> *
+CHECK-NOT: * = vector.copysignf<nnan*
+
+// ====
+
+// AFN preserves the requested GELU formula. Both Gaussian callers share
+// a packet and explicit tanh retains its separate inline lowering.
+// RUN: with-checks pass materialize-math-functions
+aie2p.target<core> @core
+
+func.def public target(@core) @gelu_formulas(%x: vector<16xf32>, %y: vector<16xf32>) -> (vector<16xf32>, vector<16xf32>, vector<16xf32>) {
+  %ordinary = vector.geluf<erf> %x : vector<16xf32>
+  %approximate = vector.geluf<erf, afn> %y : vector<16xf32>
+  %tanh = vector.geluf<tanh, afn> %x : vector<16xf32>
+  func.return %ordinary, %approximate, %tanh : vector<16xf32>, vector<16xf32>, vector<16xf32>
+}
+
+// ----
+CHECK: %ordinary = func.call pure @__loom_math_0(%x) : (vector<16xf32>) -> (vector<16xf32>)
+CHECK: %approximate = func.call pure @__loom_math_0(%y) : (vector<16xf32>) -> (vector<16xf32>)
+CHECK: %tanh = vector.geluf<tanh, afn> %x : vector<16xf32>

@@ -27,6 +27,13 @@ static inline bool loom_math_packet_uses_split_products(
          evaluation->descriptor.product_element_type == LOOM_SCALAR_TYPE_BF16;
 }
 
+// Packet bodies start without source permissions. Set these flags only where
+// the recipe bounds both the F32 factors and their BF16 approximations.
+enum {
+  LOOM_MATH_PACKET_FINITE =
+      LOOM_TARGET_MATH_FASTMATH_FLAG_NNAN | LOOM_TARGET_MATH_FASTMATH_FLAG_NINF,
+};
+
 // Compares signed encodings. For magnitudes these keys order subnormals
 // exactly and place NaNs above infinity. Compared to zero they retain -0.
 iree_status_t loom_math_packet_compare_encodings(
@@ -46,16 +53,18 @@ iree_status_t loom_math_packet_reduce_multiple(
     loom_math_evaluation_value_t k, float high, float low,
     loom_math_evaluation_value_t* out_residual);
 
-// Builds z*P(z), sharing the interleaved form of z across all Horner steps.
-iree_status_t loom_math_packet_split_correction(
-    loom_math_evaluation_t* evaluation, loom_math_evaluation_value_t z,
-    const double* coefficients, int count,
-    loom_math_evaluation_value_t* out_result);
+typedef enum loom_math_packet_reciprocal_mode_e {
+  // Both the divisor and its reciprocal stay in the normal range.
+  LOOM_MATH_PACKET_RECIPROCAL_NORMAL,
+  // The consumer can neglect a reciprocal below the normal range.
+  LOOM_MATH_PACKET_RECIPROCAL_ZERO_TAIL,
+  // One fewer step when the caller refines the quotient directly.
+  LOOM_MATH_PACKET_RECIPROCAL_QUOTIENT,
+} loom_math_packet_reciprocal_mode_t;
 
-// Reciprocal on [1, +inf] for range reduction, with a negligible tail
-// rounded to zero when the reciprocal leaves the normal range.
 iree_status_t loom_math_packet_reciprocal(
     loom_math_evaluation_t* evaluation, loom_math_evaluation_value_t input,
+    loom_math_packet_reciprocal_mode_t mode,
     loom_math_evaluation_value_t* out_result);
 
 // Square root on [0, 1/4]. Nonzero arguments are normal.
@@ -69,6 +78,25 @@ iree_status_t loom_math_packet_phase_ratio(
     loom_math_evaluation_t* evaluation, loom_math_evaluation_value_t smaller,
     loom_math_evaluation_value_t larger, bool wide_exponent,
     loom_math_evaluation_value_t* out_result);
+
+// Computes x + correction*x in x's binade, including gradual underflow.
+iree_status_t loom_math_packet_correct_magnitude(
+    loom_math_evaluation_t* evaluation, loom_math_evaluation_value_t x,
+    loom_math_evaluation_value_t correction,
+    loom_math_evaluation_value_t* out_result);
+
+// Rounds x*2^-k including subnormals. The positive scale k is encoded
+// in the low bits of the grid value 0x1.8p23 + k.
+iree_status_t loom_math_packet_scale_down(
+    loom_math_evaluation_t* evaluation, loom_math_evaluation_value_t x,
+    loom_math_evaluation_value_t grid,
+    loom_math_evaluation_value_t* out_result);
+
+// Rounds half a magnitude. On the subnormal grid, |round_down| chooses
+// which way to break ties.
+iree_status_t loom_math_packet_half_magnitude(
+    loom_math_evaluation_t* evaluation, loom_math_evaluation_value_t x,
+    loom_value_id_t round_down, loom_math_evaluation_value_t* out_result);
 
 #ifdef __cplusplus
 }  // extern "C"

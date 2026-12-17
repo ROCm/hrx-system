@@ -229,7 +229,7 @@ def _vector_dot2f_bf16_rule(
         descriptor=accumulate,
         source_nodes=(
             (
-                SourceNode.adjacent_definition(
+                SourceNode.exclusive_definition(
                     "interleave",
                     source_op=vector.vector_interleave,
                     parent_operand=ValueRef.operand("rhs"),

@@ -27,6 +27,8 @@ enum loom_aie4_math_rule_e {
   LOOM_AIE4_MATH_RULE_RADIANS,
   LOOM_AIE4_MATH_RULE_HYPERBOLIC,
   LOOM_AIE4_MATH_RULE_CUBE_ROOT,
+  LOOM_AIE4_MATH_RULE_ERF,
+  LOOM_AIE4_MATH_RULE_SCALED_ERFC,
 };
 #define LOOM_AIE4_MATH_SPAN(first_, count_) \
   {.rule_start = LOOM_AIE4_MATH_RULE_##first_, .rule_count = (count_)}
@@ -40,6 +42,9 @@ static const loom_target_math_policy_rule_span_t
         [LOOM_TARGET_MATH_OP_SINHF] = LOOM_AIE4_MATH_SPAN(HYPERBOLIC, 1),
         [LOOM_TARGET_MATH_OP_COSHF] = LOOM_AIE4_MATH_SPAN(HYPERBOLIC, 1),
         [LOOM_TARGET_MATH_OP_CBRTF] = LOOM_AIE4_MATH_SPAN(CUBE_ROOT, 1),
+        [LOOM_TARGET_MATH_OP_ERFF] = LOOM_AIE4_MATH_SPAN(ERF, 1),
+        [LOOM_TARGET_MATH_OP_ERFCF] = LOOM_AIE4_MATH_SPAN(SCALED_ERFC, 1),
+        [LOOM_TARGET_MATH_OP_GELUF_ERF] = LOOM_AIE4_MATH_SPAN(SCALED_ERFC, 1),
         [LOOM_TARGET_MATH_OP_ADDF] = LOOM_AIE4_MATH_SPAN(F32_ARITHMETIC, 1),
         [LOOM_TARGET_MATH_OP_SUBF] = LOOM_AIE4_MATH_SPAN(F32_ARITHMETIC, 1),
         [LOOM_TARGET_MATH_OP_MULF] = LOOM_AIE4_MATH_SPAN(F32_ARITHMETIC, 1),
@@ -63,6 +68,8 @@ static const loom_target_math_policy_rule_span_t
   _(RANGE_REDUCED_EXPONENTIAL, range_reduced_exponential,                  \
     "math.recipe.range_reduced_exponential")                               \
   _(CUBE_ROOT, cube_root, "math.recipe.cube_root")                         \
+  _(ERF, erf, "math.recipe.erf")                                           \
+  _(SCALED_ERFC, scaled_erfc, "math.recipe.scaled_erfc")                   \
   _(SUPPORTED, supported, "math.op.supported")                             \
   _(F32_PACKET, f32_packet, "math.shape.aie4_f32_arithmetic")              \
   _(AFN, afn, "math.subnormal.afn")                                        \
@@ -130,6 +137,8 @@ static const loom_target_math_policy_rule_t kRules[] = {
     [LOOM_AIE4_MATH_RULE_HYPERBOLIC] =
         LOOM_AIE4_MATH_PACKET_RULE(RANGE_REDUCED_EXPONENTIAL),
     [LOOM_AIE4_MATH_RULE_CUBE_ROOT] = LOOM_AIE4_MATH_PACKET_RULE(CUBE_ROOT),
+    [LOOM_AIE4_MATH_RULE_ERF] = LOOM_AIE4_MATH_PACKET_RULE(ERF),
+    [LOOM_AIE4_MATH_RULE_SCALED_ERFC] = LOOM_AIE4_MATH_PACKET_RULE(SCALED_ERFC),
 #undef LOOM_AIE4_MATH_PACKET_RULE
     // Check arithmetic permissions on the logical shape. Packetization
     // splits wide vectors at the 32-lane limit of the native Y operations.

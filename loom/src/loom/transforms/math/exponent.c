@@ -691,12 +691,18 @@ iree_status_t loom_math_build_cube_root(
   loom_math_evaluation_value_t t, scale, polynomial, scaled, result;
   IREE_RETURN_IF_ERROR(loom_math_cube_root_reduce(
       &arithmetic, magnitude.accumulator, &t, &scale));
+  // Even for exceptional encodings the centered fraction lies in [a, 2a)
+  // and the divided exponent is small. All BF16 components are finite.
+  if (loom_math_packet_uses_split_products(&arithmetic)) {
+    arithmetic.fastmath_flags |= LOOM_MATH_PACKET_FINITE;
+  }
   IREE_RETURN_IF_ERROR(loom_math_evaluation_build_polynomial(
       &arithmetic, &t, coefficients, count, &polynomial));
   IREE_RETURN_IF_ERROR(loom_math_evaluation_build_binary(
       &arithmetic, LOOM_MATH_EVALUATION_BINARY_MULF, &scale, &t, &scaled));
   IREE_RETURN_IF_ERROR(loom_math_evaluation_build_multiply_add(
       &arithmetic, &scaled, &polynomial, &scale, &result));
+  arithmetic.fastmath_flags &= ~LOOM_MATH_PACKET_FINITE;
   IREE_RETURN_IF_ERROR(loom_math_evaluation_build_binary(
       &arithmetic, LOOM_MATH_EVALUATION_BINARY_COPYSIGNF, &result,
       &arithmetic.input, &result));

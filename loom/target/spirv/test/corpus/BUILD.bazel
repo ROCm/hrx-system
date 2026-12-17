@@ -96,6 +96,7 @@ _ADAPTER_ONLY_SCENARIOS = [
     "numeric/float/remainder_fp8.loom",
     "numeric/float/remainder_wide.loom",
     "numeric/float/error_functions.loom",
+    "numeric/float/error_functions_f64.loom",
     "numeric/float/exponential.loom",
     "numeric/float/power_f32.loom",
     "numeric/float/extrema.loom",

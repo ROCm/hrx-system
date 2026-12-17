@@ -41,25 +41,20 @@ static double loom_math_half_pi_tail(loom_scalar_type_t element) {
 // leading coefficient at one and interpolate (f(sqrt(z))/sqrt(z)-1)/z
 // at the largest n of n+1 Chebyshev roots on [0, 1] for atan and [0, 1/4]
 // for asin. Narrow sources use shorter polynomials in binary32 lanes.
-#define LOOM_CORRECTION(name, element, square, result)             \
-  do {                                                             \
-    const double* coefficients = k##name##32;                      \
-    int count = IREE_ARRAYSIZE(k##name##32);                       \
-    if ((element) == LOOM_SCALAR_TYPE_F64) {                       \
-      coefficients = k##name##64;                                  \
-      count = IREE_ARRAYSIZE(k##name##64);                         \
-    } else if ((element) != LOOM_SCALAR_TYPE_F32) {                \
-      coefficients = k##name##Narrow;                              \
-      count = IREE_ARRAYSIZE(k##name##Narrow);                     \
-    }                                                              \
-    if (loom_math_packet_uses_split_products(evaluation)) {        \
-      IREE_RETURN_IF_ERROR(loom_math_packet_split_correction(      \
-          evaluation, square, coefficients, count, &(result)));    \
-    } else {                                                       \
-      IREE_RETURN_IF_ERROR(loom_math_evaluation_build_polynomial(  \
-          evaluation, &(square), coefficients, count, &(result))); \
-      LOOM_BINARY(MULF, square, result, result);                   \
-    }                                                              \
+#define LOOM_CORRECTION(name, element, square, result)           \
+  do {                                                           \
+    const double* coefficients = k##name##32;                    \
+    int count = IREE_ARRAYSIZE(k##name##32);                     \
+    if ((element) == LOOM_SCALAR_TYPE_F64) {                     \
+      coefficients = k##name##64;                                \
+      count = IREE_ARRAYSIZE(k##name##64);                       \
+    } else if ((element) != LOOM_SCALAR_TYPE_F32) {              \
+      coefficients = k##name##Narrow;                            \
+      count = IREE_ARRAYSIZE(k##name##Narrow);                   \
+    }                                                            \
+    IREE_RETURN_IF_ERROR(loom_math_evaluation_build_polynomial(  \
+        evaluation, &(square), coefficients, count, &(result))); \
+    LOOM_BINARY(MULF, square, result, result);                   \
   } while (0)
 
 // Finite, nonzero FP8 and F16 coordinates and their ratios are normal in F32.
@@ -153,11 +148,20 @@ static iree_status_t loom_math_build_reduced_atan(
       -0x1.32e8233c2d9d1p-13, 0x1.a86319a61958ap-17};
   const loom_scalar_type_t element =
       loom_type_element_type(evaluation->source_result_type);
+  if (loom_math_packet_uses_split_products(evaluation)) {
+    // The reduced slope lies in [0, 1]. Cap even unordered encodings so
+    // every polynomial factor and its BF16 residuals are finite. The
+    // original coordinates still govern the quadrant and NaN result.
+    IREE_RETURN_IF_ERROR(loom_math_evaluation_build_capped_magnitude(
+        evaluation, &ratio, 1.0, &ratio));
+    evaluation->fastmath_flags |= LOOM_MATH_PACKET_FINITE;
+  }
   loom_math_value_t square, correction;
   LOOM_BINARY(MULF, ratio, ratio, square);
   LOOM_CORRECTION(Atan, element, square, correction);
-  return loom_math_evaluation_build_multiply_add(
-      evaluation, &ratio, &correction, &ratio, out_value);
+  LOOM_MADD(ratio, correction, ratio, *out_value);
+  evaluation->fastmath_flags &= ~LOOM_MATH_PACKET_FINITE;
+  return iree_ok_status();
 }
 
 // Only inputs with magnitude above one use the reciprocal.
@@ -170,8 +174,9 @@ static iree_status_t loom_math_build_atan(loom_math_evaluation_t* evaluation,
   LOOM_UNARY(ABSF, evaluation->input, magnitude);
   LOOM_CONSTANT(1.0, unit);
   if (loom_math_is_callable_packet(evaluation)) {
-    IREE_RETURN_IF_ERROR(
-        loom_math_packet_reciprocal(evaluation, magnitude, &reciprocal));
+    IREE_RETURN_IF_ERROR(loom_math_packet_reciprocal(
+        evaluation, magnitude, LOOM_MATH_PACKET_RECIPROCAL_ZERO_TAIL,
+        &reciprocal));
   } else {
     LOOM_BINARY(DIVF, unit, magnitude, reciprocal);
   }
@@ -416,10 +421,16 @@ static iree_status_t loom_math_build_asin_acos(
       loom_math_angle_greater(evaluation, &magnitude, &half, &outer));
 
   // Select the squared argument before evaluating the shared polynomial.
-  // The square root and polynomial are independent. Outside [-1, 1] the
-  // selected square root is of a negative value and supplies the NaN.
+  // The square root and polynomial are independent. Packets restore NaNs
+  // from the original magnitude, so both split products can stay bounded.
+  loom_math_value_t bounded = magnitude;
+  if (split) {
+    IREE_RETURN_IF_ERROR(loom_math_evaluation_build_capped_magnitude(
+        evaluation, &magnitude, 1.0, &bounded));
+    evaluation->fastmath_flags |= LOOM_MATH_PACKET_FINITE;
+  }
   loom_math_value_t inner_square, outer_square, square, root, twice_root;
-  LOOM_BINARY(MULF, magnitude, magnitude, inner_square);
+  LOOM_BINARY(MULF, bounded, bounded, inner_square);
   if (packet) {
     // Reflect [1/2, 1] into [1/2, 1/4] in the encoding domain.
     // Subtracting 1/4 in that binade produces (1-|x|)/2 exactly,
@@ -428,7 +439,7 @@ static iree_status_t loom_math_build_asin_acos(
     LOOM_CONSTANT(0x1p125, bias);
     LOOM_CONSTANT(0.25, quarter);
     IREE_RETURN_IF_ERROR(loom_math_evaluation_build_subtract_encodings(
-        evaluation, &bias, &magnitude, &outer_square));
+        evaluation, &bias, &bounded, &outer_square));
     LOOM_BINARY(SUBF, outer_square, quarter, outer_square);
   } else {
     LOOM_MADD(minus_half, magnitude, half, outer_square);
@@ -451,6 +462,7 @@ static iree_status_t loom_math_build_asin_acos(
     LOOM_SELECT(outer, twice_root, evaluation->input, argument);
     LOOM_BINARY(MULF, argument, correction, term);
     LOOM_BINARY(ADDF, term, argument, center);
+    evaluation->fastmath_flags &= ~LOOM_MATH_PACKET_FINITE;
   } else {
     LOOM_MADD(evaluation->input, correction, evaluation->input, center);
   }
