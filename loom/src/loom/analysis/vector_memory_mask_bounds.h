@@ -19,8 +19,9 @@ extern "C" {
 
 // Active-lane facts for one vector memory mask.
 typedef struct loom_vector_memory_mask_bounds_t {
-  // True when every mask lane is proven inactive.
-  bool definitely_empty;
+  // Potentially active logical lanes of a small static mask. Zero denotes
+  // an empty access. UINT32_MAX admits every lane, including larger shapes.
+  uint32_t possible_lanes;
 
   // True when lower_bound and upper_bound describe a unit-step prefix mask.
   bool has_unit_range;

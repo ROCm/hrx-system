@@ -123,6 +123,10 @@ typedef struct loom_value_fact_buffer_reference_t {
   // Whether root_symbol names the byte origin.
   bool has_root_symbol;
 
+  // The handle exposes [0, byte length), even when the length is dynamic.
+  // Without this guarantee byte zero may be interior to accessible storage.
+  bool has_byte_bounds;
+
   // SSA value that represents the root storage identity. INVALID means the
   // value carrying these facts is itself the dynamic storage root.
   loom_value_id_t root_value_id;

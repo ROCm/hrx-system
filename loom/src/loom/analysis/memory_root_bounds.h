@@ -10,22 +10,45 @@
 #define LOOM_ANALYSIS_MEMORY_ROOT_BOUNDS_H_
 
 #include "loom/error/emitter.h"
-#include "loom/ir/module.h"
+#include "loom/ops/vector/memory.h"
 #include "loom/util/fact_table.h"
 
 #ifdef __cplusplus
 extern "C" {
 #endif
 
-// Rejects |op| when its exclusive access byte end is not proven to fit in an
-// exact storage-root extent underlying |view_value_id|. Roots without exact
-// extents are left unresolved. |element_end_facts| is the exclusive linear
-// element end relative to the view base.
-iree_status_t loom_memory_root_bounds_verify_exact_root(
-    const loom_module_t* module, const loom_value_fact_table_t* fact_table,
-    iree_diagnostic_emitter_t emitter, const loom_op_t* op,
-    loom_value_id_t view_value_id, int64_t static_element_byte_count,
-    loom_value_facts_t element_end_facts, bool* out_failed);
+// Byte coordinates of a view relative to the storage exposed by its handle.
+typedef struct loom_memory_root_bounds_t {
+  // Signed displacement of the view from byte zero of the handle.
+  loom_value_facts_t base_byte_offset;
+
+  // Maximum byte extent exposed by the handle, or -1 if unknown.
+  int64_t byte_extent;
+} loom_memory_root_bounds_t;
+
+// Inclusive linear element indices relative to a view base.
+typedef struct loom_memory_element_bounds_t {
+  // Lower bound on the index of any potentially active element.
+  int64_t first;
+
+  // Upper bound on the index of any potentially active element.
+  int64_t last;
+} loom_memory_element_bounds_t;
+
+// Returns true if |footprint| requires a proof relative to a storage boundary.
+// Opaque handles can denote interior addresses even with a known allocation.
+bool loom_memory_root_bounds_query(
+    const loom_value_fact_table_t* fact_table,
+    const loom_vector_memory_footprint_t* footprint,
+    loom_memory_root_bounds_t* out_bounds);
+
+// Checks the inclusive range of accessed linear element indices relative to
+// the view base against byte zero and the exclusive byte extent, if known.
+iree_status_t loom_memory_root_bounds_verify(
+    const loom_memory_root_bounds_t* bounds,
+    const loom_vector_memory_footprint_t* footprint,
+    loom_memory_element_bounds_t elements, iree_diagnostic_emitter_t emitter,
+    bool* out_failed);
 
 #ifdef __cplusplus
 }  // extern "C"

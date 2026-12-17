@@ -131,6 +131,7 @@ test.func @load_message() -> (buffer) {
   EXPECT_TRUE(loom_value_facts_is_exact(facts.reference.maximum_byte_extent));
   EXPECT_EQ(facts.reference.maximum_byte_extent.range_lo, 4);
   EXPECT_EQ(facts.reference.maximum_byte_extent.range_hi, 4);
+  EXPECT_TRUE(facts.reference.has_byte_bounds);
   EXPECT_EQ(facts.reference.minimum_alignment, 16u);
   EXPECT_EQ(facts.reference.memory_space,
             LOOM_VALUE_FACT_MEMORY_SPACE_CONSTANT);
@@ -161,6 +162,7 @@ test.func @load_message() -> (buffer) {
   EXPECT_FALSE(loom_value_facts_is_exact(facts.reference.maximum_byte_extent));
   EXPECT_EQ(facts.reference.maximum_byte_extent.range_lo, 0);
   EXPECT_EQ(facts.reference.maximum_byte_extent.range_hi, INT64_MAX);
+  EXPECT_FALSE(facts.reference.has_byte_bounds);
   EXPECT_EQ(facts.reference.minimum_alignment, 1u);
   EXPECT_EQ(facts.reference.memory_space,
             LOOM_VALUE_FACT_MEMORY_SPACE_CONSTANT);
@@ -190,6 +192,7 @@ global.rodata.def @message = align(32) bytes("6c6f6f6d")
   EXPECT_TRUE(loom_value_facts_is_exact(facts.reference.maximum_byte_extent));
   EXPECT_EQ(facts.reference.maximum_byte_extent.range_lo, 4);
   EXPECT_EQ(facts.reference.maximum_byte_extent.range_hi, 4);
+  EXPECT_TRUE(facts.reference.has_byte_bounds);
   EXPECT_EQ(facts.reference.minimum_alignment, 32u);
   EXPECT_EQ(facts.reference.memory_space,
             LOOM_VALUE_FACT_MEMORY_SPACE_CONSTANT);

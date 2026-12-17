@@ -200,7 +200,9 @@ func.def public @prepare_batch(%state: buffer, %tags: buffer, %batch: ptr<@Finit
       %first = index.cast %first_bounded : i64 to index
       %width_bounded = scalar.assume %width64 [range(%width64, 1, 255)] : i64
       %width = index.cast %width_bounded : i64 to index
-      %row = index.add %first_row, %j : index
+      // Each request consumes its own slice of the rows counted above.
+      %row_value = index.add %first_row, %j : index
+      %row = index.assume %row_value [ge(%row_value, 0), lt(%row_value, %rows)] : index
       %relative_row = index.scale %row, %c16 : index, offset -> offset
       %metadata_offset = index.add %c16, %relative_row : offset
       %metadata = buffer.view %payload[%metadata_offset] : buffer -> view<4xi32>

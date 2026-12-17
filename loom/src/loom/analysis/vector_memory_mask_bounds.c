@@ -68,36 +68,27 @@ static iree_status_t loom_vector_memory_mask_uniform_scope(
   return iree_ok_status();
 }
 
-static bool loom_vector_memory_mask_facts_exact_i64(loom_value_facts_t facts,
-                                                    int64_t* out_value) {
-  if (!loom_value_facts_is_exact(facts) || loom_value_facts_is_float(facts)) {
-    return false;
-  }
-  *out_value = facts.range_lo;
-  return true;
-}
-
-static bool loom_vector_memory_mask_facts_all_false(
+static uint32_t loom_vector_memory_mask_possible_lanes(
     const loom_fact_context_t* context, loom_value_facts_t facts) {
   loom_value_fact_uniform_element_t uniform = {0};
   if (loom_value_facts_query_uniform_element(context, facts, &uniform)) {
-    int64_t value = 0;
-    return loom_vector_memory_mask_facts_exact_i64(uniform.element, &value) &&
-           value == 0;
+    return loom_value_facts_is_false(uniform.element) ? 0 : UINT32_MAX;
   }
 
   loom_value_fact_small_static_lanes_t lanes = {0};
   if (!loom_value_facts_query_small_static_lanes(context, facts, &lanes)) {
-    return false;
+    return UINT32_MAX;
   }
+  static_assert(LOOM_VALUE_FACT_SMALL_STATIC_LANE_LIMIT < 32,
+                "small masks must fit in the lane bitset");
+  uint32_t possible_lanes = 0;
   for (iree_host_size_t i = 0; i < lanes.count; ++i) {
-    int64_t value = 0;
-    if (!loom_vector_memory_mask_facts_exact_i64(lanes.lanes[i], &value) ||
-        value != 0) {
-      return false;
+    if (!loom_value_facts_is_false(lanes.lanes[i])) {
+      possible_lanes |= UINT32_C(1) << i;
     }
   }
-  return true;
+  return possible_lanes == (UINT32_C(1) << lanes.count) - 1 ? UINT32_MAX
+                                                            : possible_lanes;
 }
 
 static bool loom_vector_memory_mask_range_op(const loom_module_t* module,
@@ -132,7 +123,9 @@ iree_status_t loom_vector_memory_mask_bounds_analyze(
     loom_value_id_t mask_value_id,
     loom_vector_memory_mask_scope_t** inout_mask_scope,
     loom_vector_memory_mask_bounds_t* out_bounds) {
-  *out_bounds = (loom_vector_memory_mask_bounds_t){0};
+  *out_bounds = (loom_vector_memory_mask_bounds_t){
+      .possible_lanes = UINT32_MAX,
+  };
   const loom_module_t* module = expression_context->module;
   const loom_value_fact_table_t* fact_table = expression_context->fact_table;
   const loom_condition_fact_scope_t* active_scope = lexical_scope;
@@ -142,10 +135,10 @@ iree_status_t loom_vector_memory_mask_bounds_analyze(
         expression_context->value_identities, mask_value_id);
     const loom_value_facts_t mask_facts =
         loom_value_fact_table_lookup(fact_table, mask_value_id);
-    out_bounds->definitely_empty = loom_vector_memory_mask_facts_all_false(
+    out_bounds->possible_lanes = loom_vector_memory_mask_possible_lanes(
         &fact_table->context, mask_facts);
     loom_value_id_t condition = LOOM_VALUE_ID_INVALID;
-    if (!out_bounds->definitely_empty &&
+    if (out_bounds->possible_lanes &&
         loom_value_fact_table_query_uniform_element_origin(
             fact_table, module, mask_value_id, &condition)) {
       condition = loom_cfg_value_identity_table_lookup(
@@ -154,7 +147,9 @@ iree_status_t loom_vector_memory_mask_bounds_analyze(
           expression_context, lexical_scope, condition, inout_mask_scope,
           &scope_changed));
       active_scope = (*inout_mask_scope)->active_scope;
-      out_bounds->definitely_empty = (*inout_mask_scope)->definitely_empty;
+      if ((*inout_mask_scope)->definitely_empty) {
+        out_bounds->possible_lanes = 0;
+      }
     }
   }
   // A reused scope has a stable address even when its derivation changes.
@@ -162,7 +157,8 @@ iree_status_t loom_vector_memory_mask_bounds_analyze(
     expression_context->condition_scope = active_scope;
     loom_symbolic_expr_context_reset(expression_context);
   }
-  if (mask_value_id == LOOM_VALUE_ID_INVALID || out_bounds->definitely_empty) {
+  if (mask_value_id == LOOM_VALUE_ID_INVALID ||
+      out_bounds->possible_lanes != UINT32_MAX) {
     return iree_ok_status();
   }
 
@@ -173,8 +169,7 @@ iree_status_t loom_vector_memory_mask_bounds_analyze(
   const loom_value_facts_t step_facts = loom_value_fact_table_lookup(
       fact_table, loom_vector_mask_range_step(mask_op));
   int64_t step = 0;
-  if (!loom_vector_memory_mask_facts_exact_i64(step_facts, &step) ||
-      step != 1) {
+  if (!loom_value_facts_as_exact_i64(step_facts, &step) || step != 1) {
     return iree_ok_status();
   }
 
@@ -205,9 +200,14 @@ iree_status_t loom_vector_memory_mask_bounds_analyze(
       expression_context, loom_vector_mask_range_upper_bound(mask_op),
       &out_bounds->upper_bound));
   out_bounds->has_unit_range = true;
-  return loom_vector_memory_mask_prove_le(
+  bool definitely_empty = false;
+  IREE_RETURN_IF_ERROR(loom_vector_memory_mask_prove_le(
       expression_context, &out_bounds->upper_bound, &out_bounds->lower_bound,
-      &out_bounds->definitely_empty);
+      &definitely_empty));
+  if (definitely_empty) {
+    out_bounds->possible_lanes = 0;
+  }
+  return iree_ok_status();
 }
 
 iree_status_t loom_vector_memory_mask_bounds_tail_end(

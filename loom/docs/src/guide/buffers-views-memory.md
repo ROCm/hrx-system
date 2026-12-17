@@ -79,7 +79,8 @@ The operation neither allocates nor copies. `%input_view` refers to the same
 storage root as `%input`. Its two dimensions and `f32` element type establish
 the logical coordinates accepted by later accesses.
 
-The value between brackets on `buffer.view` is an `offset` measured in bytes.
+The value between brackets on `buffer.view` is a byte displacement. Use
+`offset` for a nonnegative displacement or `index` for a signed one.
 Indices on [`view.load`](../reference/dialects/view/ops/load.md),
 [`view.store`](../reference/dialects/view/ops/store.md), and vector memory
 operations are `index` values measured in logical elements:
@@ -92,6 +93,25 @@ view.store %value, %output_view[%row, %column] : f32, view<[%row_count]x[%column
 The full-rank index list names a position in view coordinates. An attached
 address layout, when present, maps that position to storage. Source operations
 do not reproduce the layout as flattened pointer arithmetic.
+
+### Check the bytes touched by an access
+
+A view can begin before its storage. For example, a dense `i32` view displaced
+by −16 bytes reaches the first word of the buffer at element 4. A load of
+`vector<4xi32>` starting there reads bytes 0 through 15. The
+[signed-origin example](https://github.com/ROCm/hrx-system/blob/main/loom/src/loom/test/corpus/memory/address/origins.loom)
+uses this displacement for scalar stores and a vector load.
+
+Both the logical coordinates and the bytes touched by active lanes must fit.
+For a scratch allocation or a constant payload, Loom knows where storage
+starts. `SUBRANGE/029` means the access may begin before byte zero.
+`SUBRANGE/026` means its exclusive byte end may exceed the known extent.
+For a runtime-sized allocation, a proven maximum only bounds the largest
+possible allocation. Each execution still requires enough storage.
+
+An opaque buffer argument can point into an allocation. The caller must then
+provide the accessible bytes on either side of that address. Two handles
+related by `buffer.assume.same_root` may have different byte origins.
 
 ## Cross the byte boundary once
 
