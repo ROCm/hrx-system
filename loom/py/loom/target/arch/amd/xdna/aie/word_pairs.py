@@ -8,6 +8,7 @@
 
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
+from itertools import product
 
 from loom.dialect.scalar import arithmetic, bitwise, comparison, conversion
 from loom.dialect.scf import defs as scf
@@ -28,6 +29,7 @@ from loom.target.contracts import (
     EmitRegisterSlice,
     Guard,
     Scalar,
+    SourceNode,
     SourceValueKind,
     ValueProject,
     ValueRef,
@@ -37,6 +39,87 @@ from loom.target.low_descriptors import Descriptor, OperandRole
 
 _I64 = Scalar("i64")
 _RESULT = ValueRef.result("result")
+
+
+def packed_word_rules(multiply, project, *, extend=None) -> Iterator[DescriptorRule]:
+    """Select packed widening products and projections of doubleword lanes."""
+    for first, last in ((1, 8), (9, 16)):
+        wide = last > 8
+        word = Vector(
+            "i32", minimum_static_elements=first, maximum_static_elements=last
+        )
+        pair = Vector(
+            "i64", minimum_static_elements=first, maximum_static_elements=last
+        )
+        # A lane origin gives us the actual bits before extension. The range
+        # in the *extended* domain chooses how the multiply interprets them.
+        for signs in product((False, True), repeat=2):
+            guards = [Guard.value_type("result", pair)]
+            inputs = []
+            for field, signed in zip(("lhs", "rhs"), signs, strict=True):
+                bounds = (-(1 << 31), (1 << 31) - 1) if signed else (0, (1 << 32) - 1)
+                guards.extend(
+                    (
+                        Guard.exact_lane_origin_type(field, word),
+                        Guard.value_i64_range(field, *bounds),
+                    )
+                )
+                inputs.append(ValueRef.exact_lane_origin_operand(field))
+            operation, emits = multiply(inputs, signs, wide)
+            yield DescriptorRule(
+                source_op=vector.vector_muli,
+                descriptor=operation,
+                guards=tuple(guards),
+                emit=emits,
+                report_key="integer_product.widening",
+            )
+
+        guards = (Guard.value_type("input", pair), Guard.value_type("result", word))
+        # Targets with general width conversions already own the low-word
+        # projection and the inverse sign/zero extensions.
+        if extend:
+            for op, signed in (
+                (vector.vector_extui, False),
+                (vector.vector_extsi, True),
+            ):
+                emits = extend(signed, wide)
+                yield DescriptorRule(
+                    source_op=op,
+                    descriptor=emits[-1].descriptor,
+                    guards=(
+                        Guard.value_type("input", word),
+                        Guard.value_type("result", pair),
+                    ),
+                    emit=emits,
+                )
+            emits = project(ValueRef.operand("input"), wide, False)
+            yield DescriptorRule(
+                source_op=vector.vector_trunci,
+                descriptor=emits[-1].descriptor,
+                guards=guards,
+                emit=emits,
+            )
+        # Either shift by one word followed by truncation extracts the
+        # original high bits. The product itself may have any number of users.
+        emits = project(ValueRef.operand("lhs", source_node="shift"), wide, True)
+        for shift in (vector.vector_shrui, vector.vector_shrsi):
+            yield DescriptorRule(
+                source_op=vector.vector_trunci,
+                descriptor=emits[-1].descriptor,
+                priority=1,
+                guards=guards,
+                source_nodes=(
+                    SourceNode.exclusive_definition(
+                        "shift",
+                        source_op=shift,
+                        parent_operand=ValueRef.operand("input"),
+                        node_result=_RESULT,
+                        guards=(Guard.value_i64_range("rhs", 32, 32),),
+                    ),
+                ),
+                emit=emits,
+                report_key="integer_projection.high_word",
+            )
 
 
 def split(

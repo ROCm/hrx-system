@@ -508,3 +508,32 @@ low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @narrow_pane
   %rounded = concat(%24, %33) : (reg<aie4.x>, reg<aie4.x>) -> reg<aie4.x x2>
   return %tail, %rounded
 }
+
+// ====
+
+aie4.target<core> @core
+
+func.def target(@core) @signed_unsigned_product_words(%lhs: vector<16xi32>, %rhs: vector<16xi32>) -> (vector<16xi32>, vector<16xi32>) {
+  %left = vector.extsi %lhs : vector<16xi32> to vector<16xi64>
+  %right = vector.extui %rhs : vector<16xi32> to vector<16xi64>
+  %product = vector.muli %left, %right : vector<16xi64>
+  %word_bits = vector.splati 32 : vector<16xi64>
+  %shifted = vector.shrsi %product, %word_bits : vector<16xi64>
+  %high = vector.trunci %shifted : vector<16xi64> to vector<16xi32>
+  %low = vector.trunci %product : vector<16xi64> to vector<16xi32>
+  func.return %low, %high : vector<16xi32>, vector<16xi32>
+}
+
+// ----
+low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @signed_unsigned_product_words(%lhs: reg<aie4.x>, %rhs: reg<aie4.x>) -> (reg<aie4.x>, reg<aie4.x>) asm {
+  %15 = mov.rv8 536
+  %16 = mov.vecsat 0
+  %product = vmul.i %lhs, %rhs, %15, %16
+  %18 = slice %product[0] : reg<aie4.x x2> -> reg<aie4.x>
+  %19 = slice %product[1] : reg<aie4.x x2> -> reg<aie4.x>
+  %20 = mov.rv8 25
+  %high = vshuffle.x %18, %19, %20
+  %24 = mov.rv8 24
+  %low = vshuffle.x %18, %19, %24
+  return %low, %high
+}

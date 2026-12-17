@@ -673,9 +673,9 @@ func.def @overlapping_results(%storage: buffer) {
 
 // RUN: pass target=amd.xdna.aie4:core target-legalize{mode=eager},canonicalize,cse,dce
 
-// A word difference fits one register. Its doubleword inputs and output
-// cross the boundary. A split at the last conversion would strand the two
-// narrowing operations with operands that have no whole-register carrier.
+// Narrow each 16-lane doubleword input packet before joining the words.
+// The subtraction fits one register. Each half then widens directly into
+// its own output packet.
 func.def @low_word_difference(%a: buffer, %b: buffer) {
   %aa, %bb = buffer.assume.alignment %a, %b {minimum_alignment = 128} : buffer, buffer
   %src, %dst = buffer.assume.noalias %aa, %bb : buffer, buffer
@@ -699,17 +699,23 @@ func.def @low_word_difference(%a: buffer, %b: buffer) {
   %base = index.constant 0 : offset
   %input = buffer.view %src[%base] : buffer -> view<64xi64>
   %out = buffer.view %dst[%base] : buffer -> view<32xi64>
-  %18 = vector.load %input[0] : view<64xi64> -> vector<16xi64>
-  %19 = vector.load %input[16] : view<64xi64> -> vector<16xi64>
-  %x = vector.concat<0> %18, %19 : vector<16xi64>, vector<16xi64> -> vector<32xi64>
-  %15 = vector.load %input[32] : view<64xi64> -> vector<16xi64>
-  %16 = vector.load %input[48] : view<64xi64> -> vector<16xi64>
-  %y = vector.concat<0> %15, %16 : vector<16xi64>, vector<16xi64> -> vector<32xi64>
-  %l = vector.trunci %x : vector<32xi64> to vector<32xi32>
-  %r = vector.trunci %y : vector<32xi64> to vector<32xi32>
+  %15 = vector.load %input[0] : view<64xi64> -> vector<16xi64>
+  %16 = vector.load %input[16] : view<64xi64> -> vector<16xi64>
+  %21 = vector.load %input[32] : view<64xi64> -> vector<16xi64>
+  %22 = vector.load %input[48] : view<64xi64> -> vector<16xi64>
+  %18 = vector.trunci %15 : vector<16xi64> to vector<16xi32>
+  %19 = vector.trunci %16 : vector<16xi64> to vector<16xi32>
+  %l = vector.concat<0> %18, %19 : vector<16xi32>, vector<16xi32> -> vector<32xi32>
+  %24 = vector.trunci %21 : vector<16xi64> to vector<16xi32>
+  %25 = vector.trunci %22 : vector<16xi64> to vector<16xi32>
+  %r = vector.concat<0> %24, %25 : vector<16xi32>, vector<16xi32> -> vector<32xi32>
   %word = vector.subi %l, %r : vector<32xi32>
-  %wide = vector.extui %word : vector<32xi32> to vector<32xi64>
-  vector.store %wide, %out[0] : vector<32xi64>, view<32xi64>
+  %27 = vector.slice %word[0] : vector<32xi32> -> vector<16xi32>
+  %28 = vector.extui %27 : vector<16xi32> to vector<16xi64>
+  %29 = vector.slice %word[16] : vector<32xi32> -> vector<16xi32>
+  %30 = vector.extui %29 : vector<16xi32> to vector<16xi64>
+  vector.store %28, %out[0] : vector<16xi64>, view<32xi64>
+  vector.store %30, %out[16] : vector<16xi64>, view<32xi64>
   func.return
 }
 
