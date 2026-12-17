@@ -74,3 +74,58 @@ check.scenario @packed_pair_lookups {
   }
   check.return
 }
+
+// A 128-bit enable mask and 71 independent indices exercise both halves
+// of the mask. The odd result must keep lane order and leave byte 71 alone.
+kernel.def @filter() {
+  %unit = index.constant 1 : index
+  kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%unit, %unit, %unit) : index
+} launch(%payload: buffer, %flags: buffer, %enabled: buffer) {
+  %a, %b, %c = buffer.assume.noalias %payload, %flags, %enabled : buffer, buffer, buffer
+  %origin = index.constant 0 : offset
+  %indices = buffer.view %a[%origin] : buffer -> view<72xi8>
+  %table = buffer.view %b[%origin] : buffer -> view<128xi8>
+  %out = buffer.view %c[%origin] : buffer -> view<72xi8>
+  %bytes = vector.load %indices[0] : view<72xi8> -> vector<71xi8>
+  %mask = vector.splati 127 : vector<71xi8>
+  %codes = vector.andi %bytes, %mask : vector<71xi8>
+  %values = vector.load %table[0] : view<128xi8> -> vector<128xi8>
+  %disabled = vector.splati 0 : vector<128xi8>
+  %bits = vector.cmpi ne, %values, %disabled : vector<128xi8> -> vector<128xi1>
+  %selected = vector.table.lookup %bits[%codes] : vector<128xi1>, vector<71xi8> -> vector<71xi1>
+  %result = vector.extui %selected : vector<71xi1> to vector<71xi8>
+  vector.store %result, %out[0] : vector<71xi8>, view<72xi8>
+  kernel.return
+}
+
+func.def @filter_reference(%payload: buffer, %flags: buffer, %enabled: buffer) {
+  %origin = index.constant 0 : offset
+  %indices = buffer.view %payload[%origin] : buffer -> view<72xi8>
+  %table = buffer.view %flags[%origin] : buffer -> view<128xi8>
+  %out = buffer.view %enabled[%origin] : buffer -> view<72xi8>
+  %begin = index.constant 0 : index
+  %stride = index.constant 1 : index
+  %end = index.constant 71 : index
+  %mask = scalar.constant 127 : i8
+  scf.for %i = [%begin to %end step %stride] {
+    %value = view.load %indices[%i] : view<72xi8> -> i8
+    %code = scalar.andi %value, %mask : i8
+    %lane = index.cast %code : i8 to index
+    %bit = view.load %table[%lane] : view<128xi8> -> i8
+    view.store %bit, %out[%i] : i8, view<72xi8>
+  }
+  func.return
+}
+
+check.scenario @predicate_lookup {
+  check.trial[2](%trial: index, %entropy: check.entropy) {
+    %seed = check.entropy.read %entropy[%trial] : check.entropy -> i64
+    %indices = check.generate.random.uniform seed(%seed) range(-128 to 127) : tensor<72xi8>
+    %flags = check.generate.random.uniform seed(%seed) range(0 to 1) : tensor<128xi8>
+    %enabled = check.generate.fill value(2) : tensor<72xi8>
+    check.compare<@filter, @filter_reference>(%indices, %flags, %enabled) : (tensor<72xi8>, tensor<128xi8>, tensor<72xi8>) -> () {
+      check.expect.bitwise actual(%enabled) expected(%enabled) : tensor<72xi8>
+    }
+  }
+  check.return
+}

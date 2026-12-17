@@ -14,31 +14,10 @@
 #include "loom/ops/vector/ops.h"
 #include "loom/rewrite/rewriter.h"
 #include "loom/transforms/vector/packet_legalization.h"
+#include "loom/transforms/vector/packet_plan.h"
 
 // Caps the slices, packet operations, and final concat created for one cast.
 #define LOOM_VECTOR_CAST_PACKET_OP_LIMIT 64u
-
-static bool loom_vector_packet_static_lane_count(loom_type_t vector_type,
-                                                 uint32_t* out_lane_count) {
-  *out_lane_count = 0;
-  if (!loom_type_is_vector(vector_type) || loom_type_rank(vector_type) != 1 ||
-      !loom_type_is_all_static(vector_type)) {
-    return false;
-  }
-  const int64_t lane_count_i64 = loom_type_dim_static_size_at(vector_type, 0);
-  if (lane_count_i64 < 1 || lane_count_i64 > UINT32_MAX) {
-    return false;
-  }
-  *out_lane_count = (uint32_t)lane_count_i64;
-  return true;
-}
-
-static loom_type_t loom_vector_packet_type(loom_type_t vector_type,
-                                           uint32_t lane_count) {
-  return loom_type_shaped_1d(
-      LOOM_TYPE_VECTOR, loom_type_element_type(vector_type),
-      loom_dim_pack_static(lane_count), vector_type.encoding_id);
-}
 
 typedef struct loom_vector_packet_bitstream_shape_t {
   // Number of ordinary logical lanes represented by the authored operation.

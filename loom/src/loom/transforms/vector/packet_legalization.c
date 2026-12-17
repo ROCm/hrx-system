@@ -998,7 +998,8 @@ iree_status_t loom_vector_packet_legalize_dynamic_slice(
 
 iree_status_t loom_vector_packet_legalize_table_lookup(
     loom_target_legalization_context_t* context, loom_op_t* op,
-    const loom_target_vector_packet_policy_t* policy, bool* out_rewritten) {
+    const loom_target_vector_packet_policy_t* policy,
+    loom_vector_packet_shape_t shape, bool* out_rewritten) {
   *out_rewritten = false;
 
   const loom_value_id_t indices = loom_vector_table_lookup_indices(op);
@@ -1006,12 +1007,6 @@ iree_status_t loom_vector_packet_legalize_table_lookup(
       loom_module_value_type(context->module, indices);
   const loom_type_t result_type = loom_module_value_type(
       context->module, loom_vector_table_lookup_result(op));
-  loom_vector_packet_shape_t shape = {0};
-  if (!loom_vector_packet_table_lookup_shape(policy, index_type, result_type,
-                                             &shape)) {
-    return iree_ok_status();
-  }
-
   loom_vector_packetization_t packetization = {0};
   loom_vector_packetization_initialize(context, policy, &packetization);
   packetization.selection_flags =
