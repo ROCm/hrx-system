@@ -98,6 +98,8 @@ class _RegisterBank:
     unit_bits: int
     # Physical registers in allocation order.
     candidates: tuple[str, ...]
+    # Native memory width when it differs from the allocated value width.
+    spill_bits: int | None = None
 
 
 # Arithmetic and control fields name overlapping subsets of the R and S
@@ -137,7 +139,12 @@ _BANKS = {
     "cm": _RegisterBank(16, 1024, _HALVES["cm"]),
     "za": _RegisterBank(17, 32768, ("za",)),
     "zb": _RegisterBank(18, 32768, ("zb",)),
-    "dj": _RegisterBank(19, AIE4_ADDRESS_INDEX_BITS, _candidates("eDJ")),
+    "dj": _RegisterBank(
+        19,
+        AIE4_ADDRESS_INDEX_BITS,
+        _candidates("eDJ"),
+        _CLASSES["eDJ"].layout.spill_size_bits,
+    ),
     "i": _RegisterBank(20, 32, _candidates("eI")),
     **_CONTROL_REGISTERS,
     "carry": _RegisterBank(29, 32, _candidates("mSRCarry")),
@@ -163,7 +170,13 @@ AIE4_CORE_REGISTER_BANKS = {
 # Ordinary data and restricted views of the same registers share transfers.
 # A singleton like the select input is a fixed physical constraint. Spilling
 # it would need that very same location to reload the value.
-_SPILL_VIEWS = {"r": ("r.32", "r.64"), "x": ("x", "y"), "cm": ("cm",)}
+_SPILL_VIEWS = {
+    "r": ("r.32", "r.64"),
+    "x": ("x", "y"),
+    "cm": ("cm",),
+    "p": ("p",),
+    "dj": ("dj",),
+}
 _TRANSFER_BANKS = {
     layout.class_id: carrier
     for bank, layout in _BANKS.items()
@@ -716,19 +729,25 @@ _OPERATIONS = (
         for bank in ("r", "s")
     ),
     Operation("jump.link", "JL_lng_jump_link_imm", (Register("lr", "lr"),)),
-    Operation(
-        "load.link",
-        "LDA_dms_lda_scalar_ld_idx_imm",
-        (Register("dst", "lr"),),
-        (Register("ptr", "p"),),
-        access_bits=32,
-    ),
-    Operation(
-        "store.link",
-        "ST_dms_sts_scalar_st_idx_imm",
-        (),
-        (Register("src", "lr"), Register("ptr", "p")),
-        access_bits=32,
+    *(
+        op
+        for name, bank in (("link", "lr"), ("p", "p"), ("dj", "dj"))
+        for op in (
+            Operation(
+                f"load.{name}",
+                "LDA_dms_lda_scalar_ld_idx_imm",
+                (Register("dst", bank),),
+                (Register("ptr", "p"),),
+                access_bits=32,
+            ),
+            Operation(
+                f"store.{name}",
+                "ST_dms_sts_scalar_st_idx_imm",
+                (),
+                (Register("src", bank), Register("ptr", "p")),
+                access_bits=32,
+            ),
+        )
     ),
     Operation("jump", "J_lng_jump_imm", ()),
     Operation("jz", "JZ_lng_jumpc_imm", (), (Register("s0", "r"),)),
@@ -1325,12 +1344,14 @@ def _reg_class(bank: str, layout: _RegisterBank) -> d.RegClass:
     views = AIE4_CORE_SPILL_VIEWS.get(layout.class_id)
     # XOR and VBXOR cover a whole R or X without changing other state.
     can_exchange = _TRANSFER_BANKS.get(layout.class_id) in ("r", "x")
-    unit_bytes = layout.unit_bits // 8
+    spill_bits = layout.spill_bits or layout.unit_bits
+    unit_bytes = spill_bits // 8
     return d.RegClass(
         f"aie4.{bank}",
         layout.unit_bits,
         d.SpillSlotSpace.PRIVATE,
         class_id=layout.class_id,
+        spill_unit_bits=spill_bits,
         spill_min_alignment=unit_bytes if views else 1,
         spill_max_alignment=unit_bytes * len(views) if views else 16,
         flags=(
