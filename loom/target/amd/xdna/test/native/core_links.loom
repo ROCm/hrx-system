@@ -1,0 +1,128 @@
+// Each step depends on the word that made the previous round trip.
+// The send and receive slots wrap independently at both ends. The longer
+// run exceeds the number of records in a single finite DMA task.
+func.def inline @rings(%memory: pool) -> (channel<tile<1xi32>>, channel<tile<1xi32>>) {
+  %origin = index.constant 0 : offset
+  %tx_size = index.constant 8 : offset
+  %rx_size = index.constant 12 : offset
+  %tx_slots = index.constant 2 : index
+  %rx_slots = index.constant 3 : index
+  %tx = buffer.alloca<workgroup> pool(%memory) align(4) %tx_size : buffer
+  %rx = buffer.alloca<workgroup> pool(%memory) align(4) %rx_size : buffer
+  %writes = buffer.view %tx[%origin] : buffer -> view<2x1xi32>
+  %reads = buffer.view %rx[%origin] : buffer -> view<3x1xi32>
+  %out = channel.bind<fifo> %writes, %tx_slots : view<2x1xi32>, index -> channel<tile<1xi32>>
+  %in = channel.bind<fifo> %reads, %rx_slots : view<3x1xi32>, index -> channel<tile<1xi32>>
+  func.return %out, %in : channel<tile<1xi32>>, channel<tile<1xi32>>
+}
+
+pipeline.def @link(%count: index) run(%source: channel<tile<1xi32>>, %sink: channel<tile<1xi32>>) {
+  pipeline.strand workers([0, 2], [1, 1], [1, 1]) {
+    %c0 = index.constant 0 : index
+    %c1 = index.constant 1 : index
+    scf.for %i = [%c0 to %count step %c1] {
+      %read, %from = channel.acquire %source : channel<tile<1xi32>> -> (read<tile<1xi32>>, view<1xi32>)
+      %write, %to = channel.reserve %sink : channel<tile<1xi32>> -> (write<tile<1xi32>>, view<1xi32>)
+      channel.copy %read -> %write : read<tile<1xi32>>, write<tile<1xi32>>
+    }
+  }
+}
+
+pipeline.def @bounce(%count: index) run(%target: buffer) {
+  %first = pipeline.memory<workgroup>[0, 2] : pool
+  %second = pipeline.memory<workgroup>[0, 3] : pool
+  %request, %reply = func.call @rings(%first) : (pool) -> (channel<tile<1xi32>>, channel<tile<1xi32>>)
+  %send, %recv = func.call @rings(%second) : (pool) -> (channel<tile<1xi32>>, channel<tile<1xi32>>)
+  pipeline.compose @link[%count](%request, %recv) : [index](channel<tile<1xi32>>, channel<tile<1xi32>>)
+  pipeline.compose @link[%count](%send, %reply) : [index](channel<tile<1xi32>>, channel<tile<1xi32>>)
+  %origin = index.constant 0 : offset
+  %size = index.constant 4 : offset
+  %c1 = index.constant 1 : index
+  %c0 = index.constant 0 : index
+  %storage = buffer.alloca<workgroup> pool(%first) align(4) %size : buffer
+  %slots = buffer.view %storage[%origin] : buffer -> view<1x1xi32>
+  %result = channel.bind<fifo> %slots, %c1 : view<1x1xi32>, index -> channel<tile<1xi32>>
+  pipeline.strand workers([0, 2], [1, 1], [1, 1]) {
+    %initial = scalar.constant 0 : i32
+    %sum = scf.for %i = [%c0 to %count step %c1](%value = %initial : i32) -> (i32) {
+      %write, %to = channel.reserve %request : channel<tile<1xi32>> -> (write<tile<1xi32>>, view<1xi32>)
+      view.store %value, %to[0] : i32, view<1xi32>
+      channel.publish %write : write<tile<1xi32>>
+      %read, %from = channel.acquire %reply : channel<tile<1xi32>> -> (read<tile<1xi32>>, view<1xi32>)
+      %next = view.load %from[0] : view<1xi32> -> i32
+      channel.release %read : read<tile<1xi32>>
+      scf.yield %next : i32
+    }
+    %write, %to = channel.reserve %result : channel<tile<1xi32>> -> (write<tile<1xi32>>, view<1xi32>)
+    view.store %sum, %to[0] : i32, view<1xi32>
+    channel.publish %write : write<tile<1xi32>>
+  }
+  pipeline.strand workers([0, 3], [1, 1], [1, 1]) {
+    %step = scalar.constant 1 : i32
+    scf.for %i = [%c0 to %count step %c1] {
+      %read, %from = channel.acquire %recv : channel<tile<1xi32>> -> (read<tile<1xi32>>, view<1xi32>)
+      %value = view.load %from[0] : view<1xi32> -> i32
+      channel.release %read : read<tile<1xi32>>
+      %write, %to = channel.reserve %send : channel<tile<1xi32>> -> (write<tile<1xi32>>, view<1xi32>)
+      %next = scalar.addi %value, %step : i32
+      view.store %next, %to[0] : i32, view<1xi32>
+      channel.publish %write : write<tile<1xi32>>
+    }
+  }
+  pipeline.strand workers([0, 2], [1, 1], [1, 1]) {
+    %read, %from = channel.acquire %result : channel<tile<1xi32>> -> (read<tile<1xi32>>, view<1xi32>)
+    %to = buffer.view %target[%origin] : buffer -> view<1xi32>
+    %copy = kernel.async.copy %from to %to {cache_scope = workgroup, cache_temporal = regular, direction = workgroup_to_global} : view<1xi32> to view<1xi32> -> kernel.async.token
+    %group = kernel.async.group %copy : kernel.async.token -> kernel.async.group
+    kernel.async.wait %group {newer_groups = 0} : kernel.async.group
+    channel.release %read : read<tile<1xi32>>
+  }
+}
+
+pipeline.def<kernel> public retain @finite() run(%output: buffer) {
+  %target = buffer.assume.alignment %output {minimum_alignment = 4} : buffer
+  %count = index.constant 7 : index
+  pipeline.compose @bounce[%count](%target) : [index](buffer)
+}
+
+func.def @finite_result(%output: buffer) {
+  %origin = index.constant 0 : offset
+  %result = buffer.view %output[%origin] : buffer -> view<1xi32>
+  %value = scalar.constant 7 : i32
+  view.store %value, %result[0] : i32, view<1xi32>
+  func.return
+}
+
+pipeline.def<kernel> public retain @cycled() run(%output: buffer) {
+  %target = buffer.assume.alignment %output {minimum_alignment = 4} : buffer
+  %count = index.constant 65537 : index
+  pipeline.compose @bounce[%count](%target) : [index](buffer)
+}
+
+func.def @cycled_result(%output: buffer) {
+  %origin = index.constant 0 : offset
+  %result = buffer.view %output[%origin] : buffer -> view<1xi32>
+  %value = scalar.constant 65537 : i32
+  view.store %value, %result[0] : i32, view<1xi32>
+  func.return
+}
+
+check.scenario @finite_round_trip {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %output = check.generate.fill value(-1) : tensor<1xi32>
+    check.compare<@finite, @finite_result>(%output) : (tensor<1xi32>) -> () {
+      check.expect.bitwise actual(%output) expected(%output) : tensor<1xi32>
+    }
+  }
+  check.return
+}
+
+check.scenario @long_round_trip {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %output = check.generate.fill value(-1) : tensor<1xi32>
+    check.compare<@cycled, @cycled_result>(%output) : (tensor<1xi32>) -> () {
+      check.expect.bitwise actual(%output) expected(%output) : tensor<1xi32>
+    }
+  }
+  check.return
+}

@@ -39,7 +39,7 @@ typedef struct loom_aie4_action_t {
   uint16_t group_size;
   // Source effect used for diagnostics on the resulting array instruction.
   loom_location_id_t location;
-  // Worker index or binding index.
+  // Worker, binding, or ordered core action for a local link.
   uint64_t ordinal;
   // External byte displacement within the caller binding.
   uint64_t binding_offset;
@@ -68,7 +68,7 @@ typedef struct loom_aie4_stream_index_t {
   uint32_t offset;
 } loom_aie4_stream_index_t;
 
-// A transfer can have a stronger binding contract in its own direction.
+// A stream connects a core to a caller binding or another local ring.
 enum {
   LOOM_AIE4_STREAM_ORDINARY,
   LOOM_AIE4_STREAM_RETAIN_INPUT,
@@ -76,6 +76,7 @@ enum {
   // in this worker can write back to its source.
   LOOM_AIE4_STREAM_ENTRY_INPUT,
   LOOM_AIE4_STREAM_EXCLUSIVE_OUTPUT,
+  LOOM_AIE4_STREAM_CORE_LINK,
 };
 
 // One complete transport on the opposite side of a core endpoint. Repetition
@@ -84,8 +85,12 @@ enum {
 typedef struct loom_aie4_stream_t {
   // Selected direction, binding and first record.
   loom_aie4_action_t transfer;
-  // Exact transfer count and enclosing address progression.
-  const loom_pipeline_transport_phase_t* phase;
+  union {
+    // Transfer count and address progression for a binding.
+    const loom_pipeline_transport_phase_t* phase;
+    // Number of complete records carried by a core link.
+    uint64_t link_records;
+  };
   // Optional SRAM word added to the binding base by the controller.
   loom_aie4_stream_index_t* index;
   // Unique instruction worker owning the opposite endpoint.
@@ -94,7 +99,7 @@ typedef struct loom_aie4_stream_t {
   struct loom_aie4_stream_t* next;
   // Complete ring storage before projection onto the transferred bytes.
   const loom_xdna_channel_storage_t* storage;
-  // Second producer of a merged output. NULL on all other streams.
+  // Second producer of a merged output or opposite end of a core link.
   const struct loom_aie4_stream_t* partner;
   // Packed records in column SRAM, or UINT32_MAX for a direct stream.
   uint32_t via_offset;
@@ -102,7 +107,7 @@ typedef struct loom_aie4_stream_t {
   uint8_t capacity;
   // Local free-slot semaphore. The next selector counts ready records.
   uint8_t free_lock;
-  // Input ordering, retention, or output ownership established at admission.
+  // Local link or binding policy established at admission.
   uint8_t binding_policy;
   // Earlier FIFO owning the shared binding endpoint, or UINT8_MAX.
   uint8_t peer;
@@ -139,10 +144,22 @@ typedef struct loom_aie4_progress_t {
   loom_xdna_worker_storage_t captures;
 } loom_aie4_progress_t;
 
+static inline bool loom_aie4_core_link(const loom_aie4_stream_t* stream) {
+  return stream->binding_policy == LOOM_AIE4_STREAM_CORE_LINK;
+}
+
 static inline bool loom_aie4_ingress(const loom_aie4_stream_t* stream) {
   return stream->transfer.descriptor ==
          AIE4_ARRAY_DESCRIPTOR_REF_ARRAY_DMA_LOAD;
 }
+
+// Assigns a complete FIFO to this worker and checks an admission site's
+// record and credit counts. Returns an unmet requirement or an empty view.
+iree_string_view_t loom_aie4_attach_stream(loom_aie4_progress_t* cursor,
+                                           const loom_pipeline_worker_t* worker,
+                                           const loom_xdna_tile_facts_t* tile,
+                                           loom_aie4_stream_t* stream,
+                                           iree_host_size_t site);
 
 // A read may share any other read. Every write must be disjoint from all
 // concurrent accesses in its address space. FIFO offsets are tile-relative.

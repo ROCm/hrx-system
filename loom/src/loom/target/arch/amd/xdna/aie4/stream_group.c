@@ -6,6 +6,87 @@
 
 #include "loom/target/arch/amd/xdna/aie4/stream_group.h"
 
+#include "loom/util/cfg_execution.h"
+
+static uint32_t loom_aie4_ring_end(const loom_aie4_stream_t* stream) {
+  return stream->storage->offset +
+         (stream->capacity - 1) * stream->storage->stride +
+         stream->storage->length;
+}
+
+// Every admission must have a corresponding DMA record and room to make
+// progress even while the worker retains earlier records of this endpoint.
+iree_string_view_t loom_aie4_attach_stream(loom_aie4_progress_t* cursor,
+                                           const loom_pipeline_worker_t* worker,
+                                           const loom_xdna_tile_facts_t* tile,
+                                           loom_aie4_stream_t* stream,
+                                           iree_host_size_t site) {
+  const loom_channel_plan_action_t* action = &worker->channels.actions[site];
+  const bool ingress = loom_aie4_ingress(stream);
+  if ((action->kind == LOOM_CHANNEL_PLAN_ACTION_KIND_ACQUIRE) != ingress ||
+      (stream->owner && stream->owner != worker)) {
+    return IREE_SV("one core endpoint opposite each AIE4 DMA stream");
+  }
+  const loom_channel_completion_action_t completion =
+      worker->completion.actions[site];
+  const uint64_t records = loom_aie4_core_link(stream)
+                               ? stream->link_records
+                               : stream->phase->transfers;
+  const bool counted = stream->index && stream->index->traversal->limit.width;
+  if (!counted &&
+      (!loom_cfg_execution_count_is_exact(
+           &worker->execution_counts, action->op->parent_block->region_index) ||
+       completion.maximum_admissions != records)) {
+    return IREE_SV("the same exact number of DMA records and core admissions");
+  }
+  // Runtime-sized segments keep their native FIFO credits. The core and
+  // the transport must exchange matching records for the supplied lengths.
+  // Alternative paths through the core can overestimate its admission bound.
+  if (counted &&
+      (completion.maximum_admissions == UINT32_MAX ||
+       completion.maximum_admissions < stream->index->traversal->segments ||
+       (worker->execution_counts.path == LOOM_CFG_EXECUTION_PATH_FIXED &&
+        completion.maximum_admissions > records))) {
+    return IREE_SV("bounded core admissions for the SRAM-sized segments");
+  }
+  if (completion.held_slots >= stream->capacity) {
+    return IREE_SV("a free FIFO slot beyond the records held by this worker");
+  }
+  if (!stream->owner) {
+    uint8_t engines = 1;
+    for (const loom_aie4_stream_t* prior = cursor->streams; prior;
+         prior = prior->next) {
+      if (stream->storage->offset < loom_aie4_ring_end(prior) &&
+          prior->storage->offset < loom_aie4_ring_end(stream)) {
+        return IREE_SV("disjoint SRAM slots for simultaneous AIE4 streams");
+      }
+      // The channel plan visits entry actions in source order. Acquiring
+      // the sole input record waits for every byte before this worker can
+      // publish an output. Other workers still need disjoint bindings.
+      if (prior->binding_policy != LOOM_AIE4_STREAM_ENTRY_INPUT &&
+          !loom_aie4_streams_independent(stream, prior)) {
+        return IREE_SV(
+            "disjoint binding ranges or buffer.assume.noalias for "
+            "concurrent AIE4 stream writes");
+      }
+      engines += ingress == loom_aie4_ingress(prior);
+    }
+    if (engines > tile->dma.channel_counts[ingress]) {
+      return IREE_SV("one local DMA engine per concurrent AIE4 stream");
+    }
+    if (ingress && !loom_aie4_core_link(stream) && records == 1 &&
+        action->op->parent_block->region_index == 0) {
+      stream->binding_policy = LOOM_AIE4_STREAM_ENTRY_INPUT;
+    }
+    stream->owner = worker;
+    stream->free_lock = cursor->streams ? cursor->streams->free_lock + 2 : 0;
+    stream->next = cursor->streams;
+    cursor->streams = stream;
+    cursor->pending_indices += stream->index != NULL;
+  }
+  return iree_string_view_empty();
+}
+
 bool loom_aie4_bindings_independent(const loom_aie4_action_t* a,
                                     const loom_aie4_action_t* b,
                                     bool fixed_origins) {
@@ -40,7 +121,8 @@ bool loom_aie4_bindings_independent(const loom_aie4_action_t* a,
 
 bool loom_aie4_streams_independent(const loom_aie4_stream_t* a,
                                    const loom_aie4_stream_t* b) {
-  return (a->binding_policy == LOOM_AIE4_STREAM_EXCLUSIVE_OUTPUT &&
+  return loom_aie4_core_link(a) || loom_aie4_core_link(b) ||
+         (a->binding_policy == LOOM_AIE4_STREAM_EXCLUSIVE_OUTPUT &&
           b->binding_policy == LOOM_AIE4_STREAM_EXCLUSIVE_OUTPUT) ||
          loom_aie4_bindings_independent(&a->transfer, &b->transfer,
                                         !a->index && !b->index);
@@ -57,7 +139,8 @@ static uint32_t loom_aie4_place_inputs(loom_aie4_stream_t* streams,
     if (fresh_group) {
       stream->peer = UINT8_MAX;
     }
-    if (stream->peer != UINT8_MAX || !loom_aie4_ingress(stream)) {
+    if (loom_aie4_core_link(stream) || stream->peer != UINT8_MAX ||
+        !loom_aie4_ingress(stream)) {
       continue;
     }
     stream->via_offset = UINT32_MAX;
@@ -211,11 +294,15 @@ static bool loom_aie4_join_stream_group(const loom_xdna_array_family_t* family,
   loom_aie4_stream_t* drain = NULL;
   loom_aie4_output_t candidates[LOOM_AIE4_SHIM_RECEIVERS + 1];
   uint32_t candidate_count = 0;
-  uint8_t ordinal = 0;
+  uint8_t binding_count = 0;
   for (const loom_aie4_action_t* run = first; run <= last; ++run) {
     loom_aie4_progress_t* worker = &workers[run->ordinal];
     for (loom_aie4_stream_t* stream = worker->streams; stream;
-         stream = stream->next, ++ordinal) {
+         stream = stream->next) {
+      if (loom_aie4_core_link(stream)) {
+        continue;
+      }
+      const uint8_t ordinal = binding_count++;
       const bool leader = stream->peer == UINT8_MAX;
       if (leader && run->tile.column == column) {
         if (loom_aie4_ingress(stream)) {
@@ -250,6 +337,9 @@ static bool loom_aie4_join_stream_group(const loom_xdna_array_family_t* family,
       }
       for (loom_aie4_stream_t* other = added->streams; other;
            other = other->next) {
+        if (loom_aie4_core_link(other)) {
+          continue;
+        }
         if (!loom_aie4_streams_independent(stream, other)) {
           return false;
         }

@@ -339,6 +339,40 @@ loom_aie4_dma_engine_t loom_aie4_dma_engine(loom_xdna_tile_kind_t kind,
   return kEngines[first - kChannels + channel];
 }
 
+// A local ring fits in SRAM, so a nontrivial stride fits the tile iterator.
+// The native fields encode the step itself and the wrap minus one.
+iree_string_view_t loom_aie4_plan_core_ring(const loom_xdna_tile_facts_t* tile,
+                                            loom_aie4_core_usage_t* usage,
+                                            uint32_t direction, uint32_t offset,
+                                            uint32_t length, uint32_t capacity,
+                                            uint32_t stride, uint32_t lock,
+                                            loom_aie4_core_ring_t* out_ring) {
+  if (usage->channels[direction] == tile->dma.channel_counts[direction]) {
+    return IREE_SV(
+        "an available core DMA engine for each simultaneous FIFO "
+        "direction");
+  }
+  if (!capacity || capacity > (uint32_t)tile->lock_value_maximum ||
+      lock >= (uint32_t)tile->lock_count - 1 || (usage->locks & (3u << lock))) {
+    return IREE_SV(
+        "a representable FIFO capacity and two available local "
+        "credit locks");
+  }
+  const uint64_t end = offset + (uint64_t)(capacity - 1) * stride + length;
+  if (!length || ((offset | length | stride) & 3u) ||
+      length / 4 > tile->dma.maximum_encoded_transfer_length ||
+      (capacity > 1 && stride < length) || end > usage->resident_capacity) {
+    return IREE_SV("word-aligned FIFO records in the worker's available SRAM");
+  }
+  *out_ring = (loom_aie4_core_ring_t){
+      .iteration = capacity > 1 ? ((capacity - 1) << 17) | (stride / 4) : 0,
+      .free_lock = (uint8_t)lock,
+      .capacity = (uint8_t)capacity};
+  ++usage->channels[direction];
+  usage->locks |= (uint16_t)(3u << lock);
+  return iree_string_view_empty();
+}
+
 bool loom_aie4_shim_traversal(const loom_xdna_dma_facts_t* shim, uint32_t words,
                               uint32_t axes, uint32_t extent, uint32_t step,
                               uint32_t period, uint32_t record_step,

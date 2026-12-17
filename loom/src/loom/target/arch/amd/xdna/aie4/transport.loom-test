@@ -194,3 +194,39 @@ pipeline.def<kernel> public retain target(@array) @late_drain() run(%output: buf
     pipeline.compose @drain(%records, %destination) : (channel<tile<1xi32>>, buffer)
   }
 }
+
+// ====
+
+// RUN: emit source-low output=none
+
+// Two distinct workers cannot run simultaneously on one tile.
+aie4.target<array> @array {device_profile = "amd.xdna.aie4:1x6"}
+
+pipeline.def<kernel> public retain target(@array) @split_link() run() {
+  %memory = pipeline.memory<workgroup>[0, 2] : pool
+  %origin = index.constant 0 : offset
+  %word = index.constant 4 : offset
+  %c1 = index.constant 1 : index
+  %a = buffer.alloca<workgroup> pool(%memory) align(4) %word : buffer
+  %b = buffer.alloca<workgroup> pool(%memory) align(4) %word : buffer
+  %out = buffer.view %a[%origin] : buffer -> view<1x1xi32>
+  %in = buffer.view %b[%origin] : buffer -> view<1x1xi32>
+  %sender = channel.bind<fifo> %out, %c1 : view<1x1xi32>, index -> channel<tile<1xi32>>
+  %receiver = channel.bind<fifo> %in, %c1 : view<1x1xi32>, index -> channel<tile<1xi32>>
+  pipeline.strand workers([0, 2], [1, 1], [1, 1]) {
+    %write, %to = channel.reserve %sender : channel<tile<1xi32>> -> (write<tile<1xi32>>, view<1xi32>)
+    %value = scalar.constant 42 : i32
+    view.store %value, %to[0] : i32, view<1xi32>
+    channel.publish %write : write<tile<1xi32>>
+  }
+  pipeline.strand workers([0, 2], [1, 1], [1, 1]) {
+    %read, %from = channel.acquire %sender : channel<tile<1xi32>> -> (read<tile<1xi32>>, view<1xi32>)
+    %write, %to = channel.reserve %receiver : channel<tile<1xi32>> -> (write<tile<1xi32>>, view<1xi32>)
+    channel.copy %read -> %write : read<tile<1xi32>>, write<tile<1xi32>>
+  }
+  // ERROR@+1: XDNA/051 {requirement="both ends of a core FIFO copy in the same program group"}
+  pipeline.strand workers([0, 2], [1, 1], [1, 1]) {
+    %read, %from = channel.acquire %receiver : channel<tile<1xi32>> -> (read<tile<1xi32>>, view<1xi32>)
+    channel.release %read : read<tile<1xi32>>
+  }
+}

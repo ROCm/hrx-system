@@ -1684,6 +1684,10 @@ TEST_F(ControllerTest, RejectsUnrepresentableOrConflictingFifos) {
       "value_stride = 8, ";
   const std::string receive =
       "fifo.receive 0, 0 {capacity = 1, free_lock = 0, tile_stride = 16}\n";
+  const std::string link =
+      "fifo.link 0, 1, 16 {records = 1, source_offset = 0, "
+      "source_capacity = 1, source_stride = 16, source_lock = 0, "
+      "sink_offset = 0, sink_capacity = 1, sink_stride = 16, sink_lock = 0}\n";
   const std::string interleave =
       "fifo.interleave 1, 0, 0, 16 {capacity = 1, free_lock = 0, records = 4, "
       "period = 4, tile_stride = 16, binding_stride = 32, via_offset = 0, "
@@ -1698,8 +1702,11 @@ TEST_F(ControllerTest, RejectsUnrepresentableOrConflictingFifos) {
       "fifo.load 0, 16, 0, 16 {capacity = 1, free_lock = 0, "
       "records = 24, period = 4, tile_stride = 16, binding_stride = 16, ";
   for (const auto& schedule : {
-           load(0),                            // No worker.
-           run + load(0) + load(1),            // Overlapping credit pairs.
+           run + link,                    // Missing receiving worker.
+           pair + next + load(1) + link,  // Overlapping receive credits.
+           pair + store + next + link,    // Outgoing engine already occupied.
+           load(0),                       // No worker.
+           run + load(0) + load(1),       // Overlapping credit pairs.
            run + load(0) + load(2) + load(4),  // Only two receive engines.
            run + load(15),                     // Missing ready lock.
            run + load(0, 64),                  // Cannot initialize free count.
