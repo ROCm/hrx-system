@@ -6,7 +6,7 @@
 
 """AIE4 operations on X and Y lanes and transfers to the accumulator bank."""
 
-from itertools import product
+from itertools import combinations, product
 
 from loom.dialect.scalar import conversion as scalar
 from loom.dialect.vector import defs as vector
@@ -311,25 +311,55 @@ def _word_products(descriptor):
         program.op(_RESULT, "vshuffle.x", *parts, mode)
         return program.emits
 
-    def extend(signed, wide):
-        program = LaneProgram(descriptor)
-        shift = program.literal("shift", "mov.s", 0)
-        mode = program.literal("mode", "mov.ups", 1)
-        wrap = program.literal("wrap", "mov.sat", 0)
-        sign = "signed" if signed else "unsigned"
-        port = "" if wide else ".x"
-        program.op(
-            _RESULT,
-            f"vups.2x.{sign}{port}",
-            ValueRef.operand("input"),
-            shift,
-            mode,
-            wrap,
-        )
-        return program.emits
-
     yield from word_pairs.packed_word_rules(
-        multiply, project, minimum_wrapping_lanes=4, extend=extend
+        multiply, project, minimum_wrapping_lanes=4, project_low=True
+    )
+
+
+def _integer_extension(descriptor, source_bits, result_bits, signed, pair):
+    """Widens ordinary lanes into one X or Y without scalar extraction."""
+    program = LaneProgram(descriptor)
+    sign = "signed" if signed else "unsigned"
+    source = ValueRef.operand("input")
+    factor = result_bits // source_bits
+    # VUNPACK and VUPS.4x both produce a Y even for a short vector.
+    slice_result = not pair and (result_bits == 16 or factor >= 4)
+    result = ValueRef.temporary("wide") if slice_result else _RESULT
+    if result_bits == 16 or factor == 8:
+        # A byte extends to a doubleword via a halfword of the same sign.
+        mode = program.literal("unpack", "mov.unpack", 1)
+        halves = program.op(
+            result if result_bits == 16 else "halves",
+            f"vunpack.2x.{sign}",
+            source,
+            mode,
+        )
+        if factor == 8:
+            source = ValueRef.temporary("low")
+            program.emits.append(EmitRegisterSlice(halves, source, unit_count=1))
+            factor = 4
+    if result_bits >= 32:
+        shift = program.literal("shift", "mov.s", 0)
+        mode = program.literal("mode", "mov.ups", int(result_bits == 64))
+        wrap = program.literal("wrap", "mov.sat", 0)
+        port = ".x" if factor == 2 and not pair else ""
+        program.op(result, f"vups.{factor}x.{sign}{port}", source, shift, mode, wrap)
+    instruction = program.emits[-1].descriptor
+    if slice_result:
+        program.emits.append(EmitRegisterSlice(result, _RESULT))
+    lanes = 512 // result_bits
+    shape = dict(
+        minimum_static_elements=lanes + 1 if pair else 1,
+        maximum_static_elements=2 * lanes if pair else lanes,
+    )
+    return DescriptorRule(
+        source_op=vector.vector_extsi if signed else vector.vector_extui,
+        descriptor=instruction,
+        guards=(
+            Guard.value_type("input", Vector(f"i{source_bits}", **shape)),
+            Guard.value_type("result", Vector(f"i{result_bits}", **shape)),
+        ),
+        emit=tuple(program.emits),
     )
 
 
@@ -1239,6 +1269,9 @@ def lane_rules(descriptor, payloads):
     )
     yield from _packed_bitcasts(descriptor, payloads)
     yield from _nibble_unpacks(descriptor)
+    for source_bits, result_bits in combinations((8, 16, 32, 64), 2):
+        for signed, pair in product((False, True), repeat=2):
+            yield _integer_extension(descriptor, source_bits, result_bits, signed, pair)
     yield from _word_products(descriptor)
     for bits, left, right in product((8, 4), (False, True), (False, True)):
         yield from dot_accumulator_rules(
