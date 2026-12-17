@@ -8,39 +8,7 @@
 
 #include <string.h>
 
-//===----------------------------------------------------------------------===//
-// UTF-8 Encoding Helper
-//===----------------------------------------------------------------------===//
-
-// Encodes a Unicode codepoint to UTF-8.
-// Returns the number of bytes written (1-4), or 0 on invalid codepoint.
-static uint8_t iree_unicode_codepoint_to_utf8(uint32_t codepoint,
-                                              uint8_t* out_bytes) {
-  if (codepoint <= 0x7F) {
-    out_bytes[0] = (uint8_t)codepoint;
-    return 1;
-  } else if (codepoint <= 0x7FF) {
-    out_bytes[0] = (uint8_t)(0xC0 | (codepoint >> 6));
-    out_bytes[1] = (uint8_t)(0x80 | (codepoint & 0x3F));
-    return 2;
-  } else if (codepoint <= 0xFFFF) {
-    out_bytes[0] = (uint8_t)(0xE0 | (codepoint >> 12));
-    out_bytes[1] = (uint8_t)(0x80 | ((codepoint >> 6) & 0x3F));
-    out_bytes[2] = (uint8_t)(0x80 | (codepoint & 0x3F));
-    return 3;
-  } else if (codepoint <= 0x10FFFF) {
-    out_bytes[0] = (uint8_t)(0xF0 | (codepoint >> 18));
-    out_bytes[1] = (uint8_t)(0x80 | ((codepoint >> 12) & 0x3F));
-    out_bytes[2] = (uint8_t)(0x80 | ((codepoint >> 6) & 0x3F));
-    out_bytes[3] = (uint8_t)(0x80 | (codepoint & 0x3F));
-    return 4;
-  }
-  return 0;  // Invalid codepoint.
-}
-
-//===----------------------------------------------------------------------===//
-// Metaspace Segmenter Implementation
-//===----------------------------------------------------------------------===//
+#include "iree/base/internal/unicode.h"
 
 // Metaspace segmenter configuration.
 typedef struct iree_tokenizer_segmenter_metaspace_t {
@@ -94,11 +62,6 @@ iree_status_t iree_tokenizer_segmenter_metaspace_allocate(
   IREE_ASSERT_ARGUMENT(out_segmenter);
   *out_segmenter = NULL;
 
-  // Use default if 0 specified.
-  if (replacement_codepoint == 0) {
-    replacement_codepoint = IREE_TOKENIZER_METASPACE_DEFAULT_REPLACEMENT;
-  }
-
   iree_tokenizer_segmenter_metaspace_t* segmenter = NULL;
   iree_status_t status =
       iree_allocator_malloc(allocator, sizeof(*segmenter), (void**)&segmenter);
@@ -111,8 +74,8 @@ iree_status_t iree_tokenizer_segmenter_metaspace_allocate(
     segmenter->split_enabled = split_enabled;
 
     // Encode replacement codepoint to UTF-8.
-    segmenter->replacement_length = iree_unicode_codepoint_to_utf8(
-        replacement_codepoint, segmenter->replacement_bytes);
+    segmenter->replacement_length = (uint8_t)iree_unicode_utf8_encode(
+        replacement_codepoint, (char*)segmenter->replacement_bytes);
     if (segmenter->replacement_length == 0) {
       status = iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
                                 "invalid replacement codepoint U+%04X",

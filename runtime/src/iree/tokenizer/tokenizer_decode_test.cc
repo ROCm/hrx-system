@@ -83,7 +83,7 @@ iree_tokenizer_decoder_t* Metaspace(
         IREE_TOKENIZER_DECODER_METASPACE_PREPEND_ALWAYS) {
   iree_tokenizer_decoder_t* decoder = nullptr;
   IREE_CHECK_OK(iree_tokenizer_decoder_metaspace_allocate(
-      0, scheme, iree_allocator_system(), &decoder));
+      0x2581, scheme, iree_allocator_system(), &decoder));
   return decoder;
 }
 

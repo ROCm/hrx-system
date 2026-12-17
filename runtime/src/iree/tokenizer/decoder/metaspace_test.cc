@@ -37,7 +37,7 @@ class MetaspaceDecoderAlwaysTest : public ::testing::Test {
   void SetUp() override {
     iree_tokenizer_decoder_t* raw_decoder = nullptr;
     IREE_ASSERT_OK(iree_tokenizer_decoder_metaspace_allocate(
-        0, IREE_TOKENIZER_DECODER_METASPACE_PREPEND_ALWAYS,
+        0x2581, IREE_TOKENIZER_DECODER_METASPACE_PREPEND_ALWAYS,
         iree_allocator_system(), &raw_decoder));
     decoder_ = ScopedDecoder(raw_decoder);
   }
@@ -52,7 +52,7 @@ class MetaspaceDecoderNeverTest : public ::testing::Test {
   void SetUp() override {
     iree_tokenizer_decoder_t* raw_decoder = nullptr;
     IREE_ASSERT_OK(iree_tokenizer_decoder_metaspace_allocate(
-        0, IREE_TOKENIZER_DECODER_METASPACE_PREPEND_NEVER,
+        0x2581, IREE_TOKENIZER_DECODER_METASPACE_PREPEND_NEVER,
         iree_allocator_system(), &raw_decoder));
     decoder_ = ScopedDecoder(raw_decoder);
   }
@@ -67,7 +67,7 @@ class MetaspaceDecoderFirstTest : public ::testing::Test {
   void SetUp() override {
     iree_tokenizer_decoder_t* raw_decoder = nullptr;
     IREE_ASSERT_OK(iree_tokenizer_decoder_metaspace_allocate(
-        0, IREE_TOKENIZER_DECODER_METASPACE_PREPEND_FIRST,
+        0x2581, IREE_TOKENIZER_DECODER_METASPACE_PREPEND_FIRST,
         iree_allocator_system(), &raw_decoder));
     decoder_ = ScopedDecoder(raw_decoder);
   }
@@ -185,6 +185,73 @@ TEST_F(MetaspaceDecoderFirstTest, NoLeadingMetaspace) {
 //===----------------------------------------------------------------------===//
 // Streaming Behavior
 //===----------------------------------------------------------------------===//
+
+TEST_F(MetaspaceDecoderAlwaysTest, ResubmittedTokensResumeAfterPartialWrites) {
+  const std::vector<std::string> tokens = {
+      kMetaspace + "héllo", kMetaspace + "世" + kMetaspace + "界"};
+  const auto views = ToStringViews(tokens);
+  const std::string expected = "héllo 世 界";
+  for (size_t window = 1; window <= expected.size(); ++window) {
+    SCOPED_TRACE(window);
+    ScopedDecoderState state(decoder());
+    std::string result;
+    size_t token = 0;
+    while (token < views.size()) {
+      char output[32];
+      size_t consumed = 0;
+      size_t written = 0;
+      IREE_ASSERT_OK(iree_tokenizer_decoder_state_process(
+          state.get(),
+          iree_tokenizer_make_string_list(&views[token], views.size() - token),
+          iree_make_mutable_string_view(output, window), &consumed, &written));
+      ASSERT_TRUE(consumed || written);
+      ASSERT_LE(written, window);
+      ASSERT_LE(consumed, views.size() - token);
+      token += consumed;
+      result.append(output, written);
+      ASSERT_LE(result.size(), expected.size());
+      if (result.size() == expected.size()) {
+        EXPECT_EQ(token, views.size());
+      }
+    }
+    EXPECT_EQ(result, expected);
+    EXPECT_FALSE(iree_tokenizer_decoder_state_has_pending(state.get()));
+  }
+}
+
+TEST(MetaspaceDecoderTest, ZeroIsAMarker) {
+  iree_tokenizer_decoder_t* raw = nullptr;
+  IREE_ASSERT_OK(iree_tokenizer_decoder_metaspace_allocate(
+      0, IREE_TOKENIZER_DECODER_METASPACE_PREPEND_NEVER,
+      iree_allocator_system(), &raw));
+  ScopedDecoder decoder(raw);
+  TestWithAllBatchSizes(decoder.get(), {std::string("a\0b", 3), kMetaspace},
+                        "a b" + kMetaspace,
+                        /*expect_pending_after_process=*/false);
+}
+
+TEST(MetaspaceDecoderTest, RejectsUnknownScheme) {
+  ScopedDecoder decoder;
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_INVALID_ARGUMENT,
+      iree_tokenizer_decoder_metaspace_allocate(
+          0x2581,
+          static_cast<iree_tokenizer_decoder_metaspace_prepend_scheme_t>(3),
+          iree_allocator_system(), decoder.put()));
+  EXPECT_EQ(decoder.get(), nullptr);
+}
+
+TEST(MetaspaceDecoderTest, RejectsNonScalarValues) {
+  for (uint32_t value : {0xD800u, 0xDFFFu, 0x110000u, UINT32_MAX}) {
+    iree_tokenizer_decoder_t* decoder = nullptr;
+    IREE_EXPECT_STATUS_IS(
+        IREE_STATUS_INVALID_ARGUMENT,
+        iree_tokenizer_decoder_metaspace_allocate(
+            value, IREE_TOKENIZER_DECODER_METASPACE_PREPEND_ALWAYS,
+            iree_allocator_system(), &decoder));
+    EXPECT_EQ(decoder, nullptr);
+  }
+}
 
 TEST_F(MetaspaceDecoderAlwaysTest, BatchedProcessing) {
   std::vector<std::string> tokens = {kMetaspace + "The", kMetaspace + "quick",

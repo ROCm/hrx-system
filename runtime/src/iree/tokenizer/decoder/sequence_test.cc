@@ -97,7 +97,7 @@ TEST_F(SequenceDecoderTest, CreateWithMultipleChildren) {
 
   ScopedDecoder metaspace;
   IREE_ASSERT_OK(iree_tokenizer_decoder_metaspace_allocate(
-      0, IREE_TOKENIZER_DECODER_METASPACE_PREPEND_ALWAYS,
+      0x2581, IREE_TOKENIZER_DECODER_METASPACE_PREPEND_ALWAYS,
       iree_allocator_system(), metaspace.put()));
 
   std::vector<ScopedDecoder> children;
@@ -243,7 +243,7 @@ TEST_F(SequenceDecoderTest, ByteFallbackThenMetaspace) {
 
   ScopedDecoder metaspace;
   IREE_ASSERT_OK(iree_tokenizer_decoder_metaspace_allocate(
-      0, IREE_TOKENIZER_DECODER_METASPACE_PREPEND_ALWAYS,
+      0x2581, IREE_TOKENIZER_DECODER_METASPACE_PREPEND_ALWAYS,
       iree_allocator_system(), metaspace.put()));
 
   std::vector<ScopedDecoder> children;
@@ -267,7 +267,7 @@ TEST_F(SequenceDecoderTest, ByteFallbackThenMetaspaceMultipleWords) {
 
   ScopedDecoder metaspace;
   IREE_ASSERT_OK(iree_tokenizer_decoder_metaspace_allocate(
-      0, IREE_TOKENIZER_DECODER_METASPACE_PREPEND_ALWAYS,
+      0x2581, IREE_TOKENIZER_DECODER_METASPACE_PREPEND_ALWAYS,
       iree_allocator_system(), metaspace.put()));
 
   std::vector<ScopedDecoder> children;
@@ -296,7 +296,7 @@ TEST_F(SequenceDecoderTest, StreamingWithPendingFromFirstDecoder) {
 
   ScopedDecoder metaspace;
   IREE_ASSERT_OK(iree_tokenizer_decoder_metaspace_allocate(
-      0, IREE_TOKENIZER_DECODER_METASPACE_PREPEND_ALWAYS,
+      0x2581, IREE_TOKENIZER_DECODER_METASPACE_PREPEND_ALWAYS,
       iree_allocator_system(), metaspace.put()));
 
   std::vector<ScopedDecoder> children;
@@ -461,7 +461,7 @@ TEST_F(SequenceDecoderTest, HF_MistralPattern) {
 
   ScopedDecoder metaspace;
   IREE_ASSERT_OK(iree_tokenizer_decoder_metaspace_allocate(
-      0, IREE_TOKENIZER_DECODER_METASPACE_PREPEND_ALWAYS,
+      0x2581, IREE_TOKENIZER_DECODER_METASPACE_PREPEND_ALWAYS,
       iree_allocator_system(), metaspace.put()));
 
   std::vector<ScopedDecoder> children;

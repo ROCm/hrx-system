@@ -10,35 +10,30 @@
 
 #include "iree/base/internal/unicode.h"
 
-// Default replacement character: U+2581 (LOWER ONE EIGHTH BLOCK).
-#define IREE_TOKENIZER_METASPACE_DEFAULT_REPLACEMENT 0x2581
-
-//===----------------------------------------------------------------------===//
-// Metaspace Decoder Implementation
-//===----------------------------------------------------------------------===//
-
 typedef struct iree_tokenizer_decoder_metaspace_t {
+  // Common decoder interface.
   iree_tokenizer_decoder_t base;
+  // Owns this decoder.
   iree_allocator_t allocator;
-  // Replacement codepoint (default U+2581).
-  uint32_t replacement_codepoint;
-  // UTF-8 encoding of the replacement codepoint.
+  // Encoded marker, possibly U+0000.
   char replacement_utf8[4];
+  // Byte length of the marker.
   uint8_t replacement_utf8_length;
-  // Prepend scheme for first token handling.
-  iree_tokenizer_decoder_metaspace_prepend_scheme_t prepend_scheme;
+  // Whether to remove a marker at the start of the stream.
+  bool strip_leading_marker;
 } iree_tokenizer_decoder_metaspace_t;
 
-// State is cache-line friendly: all data needed for hot path is here.
-// process() never touches the decoder pointer after initialization.
 typedef struct iree_tokenizer_decoder_metaspace_state_t {
+  // Common decoder state.
   iree_tokenizer_decoder_state_t base;
-  // Copied from decoder at init time for cache locality.
+  // Next byte of the token the caller will resubmit if the output fills.
+  iree_host_size_t token_offset;
+  // Encoded marker, copied at initialization.
   char replacement_utf8[4];
+  // Byte length of the marker.
   uint8_t replacement_utf8_length;
-  uint8_t prepend_scheme;
-  // Whether we've produced any output yet.
-  bool seen_first_output;
+  // Cleared at the start of the first nonempty token.
+  bool strip_leading_marker;
 } iree_tokenizer_decoder_metaspace_state_t;
 
 static const iree_tokenizer_decoder_vtable_t
@@ -50,11 +45,12 @@ iree_status_t iree_tokenizer_decoder_metaspace_allocate(
     iree_allocator_t allocator, iree_tokenizer_decoder_t** out_decoder) {
   IREE_ASSERT_ARGUMENT(out_decoder);
   *out_decoder = NULL;
-  IREE_TRACE_ZONE_BEGIN(z0);
-
-  if (replacement_codepoint == 0) {
-    replacement_codepoint = IREE_TOKENIZER_METASPACE_DEFAULT_REPLACEMENT;
+  if ((unsigned)prepend_scheme >
+      IREE_TOKENIZER_DECODER_METASPACE_PREPEND_FIRST) {
+    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                            "invalid Metaspace prepend scheme");
   }
+  IREE_TRACE_ZONE_BEGIN(z0);
 
   iree_tokenizer_decoder_metaspace_t* decoder = NULL;
   IREE_RETURN_AND_END_ZONE_IF_ERROR(
@@ -62,15 +58,16 @@ iree_status_t iree_tokenizer_decoder_metaspace_allocate(
 
   iree_tokenizer_decoder_capability_t capabilities =
       IREE_TOKENIZER_DECODER_CAPABILITY_STATELESS;
-  if (prepend_scheme != IREE_TOKENIZER_DECODER_METASPACE_PREPEND_NEVER) {
+  const bool strip_leading_marker =
+      prepend_scheme != IREE_TOKENIZER_DECODER_METASPACE_PREPEND_NEVER;
+  if (strip_leading_marker) {
     capabilities |= IREE_TOKENIZER_DECODER_CAPABILITY_POSITION_SENSITIVE;
   }
   iree_tokenizer_decoder_initialize(
       &decoder->base, &iree_tokenizer_decoder_metaspace_vtable,
       sizeof(iree_tokenizer_decoder_metaspace_state_t), capabilities);
   decoder->allocator = allocator;
-  decoder->replacement_codepoint = replacement_codepoint;
-  decoder->prepend_scheme = prepend_scheme;
+  decoder->strip_leading_marker = strip_leading_marker;
 
   // Pre-encode the replacement character to UTF-8.
   iree_status_t status = iree_ok_status();
@@ -117,8 +114,7 @@ static iree_status_t iree_tokenizer_decoder_metaspace_state_initialize(
   memcpy(state->replacement_utf8, self->replacement_utf8,
          self->replacement_utf8_length);
   state->replacement_utf8_length = self->replacement_utf8_length;
-  state->prepend_scheme = (uint8_t)self->prepend_scheme;
-  state->seen_first_output = false;
+  state->strip_leading_marker = self->strip_leading_marker;
 
   *out_state = &state->base;
   return iree_ok_status();
@@ -127,121 +123,6 @@ static iree_status_t iree_tokenizer_decoder_metaspace_state_initialize(
 static void iree_tokenizer_decoder_metaspace_state_deinitialize(
     iree_tokenizer_decoder_state_t* state) {}
 
-// Processes a single token, replacing metaspace characters with spaces.
-// Returns the number of bytes written to output.
-// Updates |*token_fully_consumed| to indicate if the entire token was
-// processed.
-static iree_host_size_t iree_tokenizer_decoder_metaspace_process_token(
-    iree_tokenizer_decoder_metaspace_state_t* state, iree_string_view_t token,
-    iree_mutable_string_view_t output, iree_host_size_t output_position,
-    bool* token_fully_consumed) {
-  const char* replacement_utf8 = state->replacement_utf8;
-  const iree_host_size_t replacement_length = state->replacement_utf8_length;
-  iree_host_size_t bytes_written = 0;
-  iree_host_size_t token_position = 0;
-
-  *token_fully_consumed = false;
-
-  while (token_position < token.size) {
-    // Check if we're at a metaspace character.
-    bool is_metaspace = false;
-    if (token_position + replacement_length <= token.size) {
-      is_metaspace = (memcmp(token.data + token_position, replacement_utf8,
-                             replacement_length) == 0);
-    }
-
-    if (is_metaspace) {
-      // Determine if we should strip this metaspace.
-      bool strip_metaspace = false;
-      if (!state->seen_first_output && token_position == 0 &&
-          bytes_written == 0) {
-        switch (state->prepend_scheme) {
-          case IREE_TOKENIZER_DECODER_METASPACE_PREPEND_ALWAYS:
-            strip_metaspace = true;
-            break;
-          case IREE_TOKENIZER_DECODER_METASPACE_PREPEND_NEVER:
-            strip_metaspace = false;
-            break;
-          case IREE_TOKENIZER_DECODER_METASPACE_PREPEND_FIRST:
-            strip_metaspace = true;
-            break;
-          default:
-            IREE_ASSERT(false && "invalid metaspace prepend scheme");
-            break;
-        }
-      }
-
-      if (strip_metaspace) {
-        token_position += replacement_length;
-        state->seen_first_output = true;
-      } else {
-        // Replace metaspace with space.
-        iree_host_size_t required_size = 0;
-        if (!iree_host_size_checked_add(output_position, bytes_written,
-                                        &required_size) ||
-            !iree_host_size_checked_add(required_size, 1, &required_size) ||
-            required_size > output.size) {
-          return bytes_written;  // Overflow or no room.
-        }
-        output.data[output_position + bytes_written] = ' ';
-        bytes_written++;
-        token_position += replacement_length;
-        state->seen_first_output = true;
-      }
-    } else {
-      // Find the next metaspace or end of token.
-      iree_host_size_t copy_start = token_position;
-      while (token_position < token.size) {
-        if (token_position + replacement_length <= token.size &&
-            memcmp(token.data + token_position, replacement_utf8,
-                   replacement_length) == 0) {
-          break;
-        }
-        iree_host_size_t cp_length = iree_unicode_utf8_sequence_length(
-            (uint8_t)token.data[token_position]);
-        if (token_position + cp_length > token.size) {
-          cp_length = token.size - token_position;
-        }
-        token_position += cp_length;
-      }
-
-      iree_host_size_t copy_length = token_position - copy_start;
-      // Compute available space with overflow check. If overflow, treat as 0.
-      iree_host_size_t used = 0;
-      iree_host_size_t available = 0;
-      if (iree_host_size_checked_add(output_position, bytes_written, &used) &&
-          used <= output.size) {
-        available = output.size - used;
-      }
-      if (copy_length > available) {
-        copy_length = available;
-        token_position = copy_start + copy_length;  // Partial.
-      }
-
-      if (copy_length > 0) {
-        // Use memmove - source and destination may overlap when used in
-        // sequence decoder (same buffer for input and output).
-        memmove(output.data + output_position + bytes_written,
-                token.data + copy_start, copy_length);
-        bytes_written += copy_length;
-        state->seen_first_output = true;
-      }
-
-      // Only return early if buffer is full (or if position calculation
-      // overflows, which implies we've somehow exceeded addressable memory).
-      iree_host_size_t current_position = 0;
-      if (!iree_host_size_checked_add(output_position, bytes_written,
-                                      &current_position) ||
-          current_position >= output.size) {
-        return bytes_written;
-      }
-    }
-  }
-
-  *token_fully_consumed = true;
-  return bytes_written;
-}
-
 static iree_status_t iree_tokenizer_decoder_metaspace_state_process(
     iree_tokenizer_decoder_state_t* base_state,
     iree_tokenizer_string_list_t token_strings,
@@ -249,30 +130,53 @@ static iree_status_t iree_tokenizer_decoder_metaspace_state_process(
     iree_host_size_t* out_bytes_written) {
   iree_tokenizer_decoder_metaspace_state_t* state =
       (iree_tokenizer_decoder_metaspace_state_t*)base_state;
+  const char* marker = state->replacement_utf8;
+  const iree_host_size_t marker_length = state->replacement_utf8_length;
 
-  iree_host_size_t strings_consumed = 0;
-  iree_host_size_t bytes_written = 0;
-
-  for (iree_host_size_t i = 0; i < token_strings.count; ++i) {
-    if (bytes_written >= output.size) {
+  iree_host_size_t consumed = 0;
+  iree_host_size_t written = 0;
+  while (consumed < token_strings.count && written < output.size) {
+    const iree_string_view_t token = token_strings.values[consumed];
+    iree_host_size_t position = state->token_offset;
+    if (state->strip_leading_marker && token.size) {
+      if (token.size >= marker_length &&
+          memcmp(token.data, marker, marker_length) == 0) {
+        position = marker_length;
+      }
+      state->strip_leading_marker = false;
+    }
+    while (position < token.size && written < output.size) {
+      const char* source = token.data + position;
+      const iree_host_size_t remaining = token.size - position;
+      if (source[0] == marker[0] && remaining >= marker_length &&
+          memcmp(source, marker, marker_length) == 0) {
+        output.data[written++] = ' ';
+        position += marker_length;
+      } else {
+        // Scan only bytes that can be copied this call. The first byte of
+        // a UTF-8 marker is never a continuation byte.
+        iree_host_size_t length = iree_min(remaining, output.size - written);
+        const char* next =
+            (const char*)memchr(source + 1, marker[0], length - 1);
+        if (next) {
+          length = (iree_host_size_t)(next - source);
+        }
+        // Sequence decoders can run shrinking transforms in place.
+        memmove(output.data + written, source, length);
+        written += length;
+        position += length;
+      }
+    }
+    if (position != token.size) {
+      state->token_offset = position;
       break;
     }
-
-    bool token_fully_consumed = false;
-    iree_host_size_t written = iree_tokenizer_decoder_metaspace_process_token(
-        state, token_strings.values[i], output, bytes_written,
-        &token_fully_consumed);
-    bytes_written += written;
-
-    if (token_fully_consumed) {
-      strings_consumed++;
-    } else {
-      break;  // Couldn't finish this token - buffer full.
-    }
+    ++consumed;
+    state->token_offset = 0;
   }
 
-  *out_strings_consumed = strings_consumed;
-  *out_bytes_written = bytes_written;
+  *out_strings_consumed = consumed;
+  *out_bytes_written = written;
   return iree_ok_status();
 }
 

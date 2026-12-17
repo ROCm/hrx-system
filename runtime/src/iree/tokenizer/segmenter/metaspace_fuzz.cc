@@ -131,7 +131,9 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
   uint32_t replacement_codepoint;
   switch (config_byte & 0x03) {
     case 0:
-      replacement_codepoint = 0;  // Default (U+2581).
+      replacement_codepoint =
+          (config_byte & 0x08) ? 0
+                               : IREE_TOKENIZER_METASPACE_DEFAULT_REPLACEMENT;
       break;
     case 1:
       replacement_codepoint = ' ';  // ASCII space.

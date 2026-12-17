@@ -57,7 +57,8 @@ class SequenceSegmenterTest : public ::testing::Test {
   ScopedSegmenter CreateMetaspace() {
     iree_tokenizer_segmenter_t* raw = nullptr;
     iree_status_t status = iree_tokenizer_segmenter_metaspace_allocate(
-        0, /*split_enabled=*/true, iree_allocator_system(), &raw);
+        IREE_TOKENIZER_METASPACE_DEFAULT_REPLACEMENT, /*split_enabled=*/true,
+        iree_allocator_system(), &raw);
     IREE_CHECK_OK(status);
     return ScopedSegmenter(raw);
   }

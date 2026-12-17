@@ -42,7 +42,8 @@ extern "C" {
 // the delimiter that precedes it (matching HuggingFace tokenizers behavior).
 //
 // |replacement_codepoint| is the Unicode codepoint to split on.
-//   Use 0 for default (U+2581, LOWER ONE EIGHTH BLOCK).
+//   Pass IREE_TOKENIZER_METASPACE_DEFAULT_REPLACEMENT for U+2581.
+//   U+0000 is a literal marker.
 // |split_enabled| controls splitting behavior:
 //   true: split on delimiter (normal operation)
 //   false: entire input is one segment (delimiter ignored)

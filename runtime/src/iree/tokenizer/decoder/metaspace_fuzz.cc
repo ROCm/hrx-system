@@ -20,7 +20,9 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include <cstdlib>
 #include <cstring>
+#include <vector>
 
 #include "iree/base/api.h"
 #include "iree/tokenizer/decoder/metaspace.h"
@@ -28,7 +30,6 @@
 // Maximum limits to prevent OOM during fuzzing.
 static constexpr iree_host_size_t kMaxTokens = 64;
 static constexpr iree_host_size_t kMaxTokenLength = 255;
-static constexpr iree_host_size_t kMaxOutputSize = 2048;
 
 extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
   if (size < 4) {
@@ -45,19 +46,13 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
   iree_tokenizer_decoder_metaspace_prepend_scheme_t prepend_scheme =
       (iree_tokenizer_decoder_metaspace_prepend_scheme_t)(data[pos++] % 3);
 
-  // Bytes 1-2: Replacement codepoint (0 = default U+2581).
+  // Use both the basic plane and supplementary scalars, including zero.
   uint32_t replacement_codepoint =
       (uint32_t)data[pos] | ((uint32_t)data[pos + 1] << 8);
+  if (data[0] & 0x80) {
+    replacement_codepoint |= (uint32_t)(1 + (data[0] & 15)) << 16;
+  }
   pos += 2;
-
-  // Sanitize codepoint: 0 means default, otherwise clamp to valid Unicode.
-  if (replacement_codepoint > 0x10FFFF) {
-    replacement_codepoint = replacement_codepoint % 0x10FFFF;
-  }
-  // Avoid surrogates (0xD800-0xDFFF).
-  if (replacement_codepoint >= 0xD800 && replacement_codepoint <= 0xDFFF) {
-    replacement_codepoint = 0;  // Use default.
-  }
 
   // Byte 3: Token count.
   iree_host_size_t token_count = data[pos++];
@@ -122,112 +117,58 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
     return 0;
   }
 
-  char output_buffer[kMaxOutputSize];
-
-  //===--------------------------------------------------------------------===//
-  // Test 1: Full output capacity
-  //===--------------------------------------------------------------------===//
-
-  {
-    iree_tokenizer_decoder_state_t* state = NULL;
-    status =
-        iree_tokenizer_decoder_state_initialize(decoder, state_storage, &state);
-    if (!iree_status_is_ok(status)) {
-      iree_allocator_free(iree_allocator_system(), state_storage);
-      iree_tokenizer_decoder_free(decoder);
-      iree_status_ignore(status);
-      return 0;
-    }
-
-    iree_tokenizer_string_list_t token_list = {actual_token_count, tokens};
-    iree_mutable_string_view_t output = {output_buffer, kMaxOutputSize};
-
-    iree_host_size_t strings_consumed = 0;
-    iree_host_size_t bytes_written = 0;
-    status = iree_tokenizer_decoder_state_process(
-        state, token_list, output, &strings_consumed, &bytes_written);
-    iree_status_ignore(status);
-
-    iree_host_size_t final_written = 0;
-    status =
-        iree_tokenizer_decoder_state_finalize(state, output, &final_written);
-    iree_status_ignore(status);
-
-    iree_tokenizer_decoder_state_deinitialize(state);
+  // For a shrinking decoder one byte more than the input lets the decoder
+  // consume even trailing empty tokens in the full-capacity call.
+  iree_host_size_t input_size = 0;
+  for (iree_host_size_t i = 0; i < actual_token_count; ++i) {
+    input_size += tokens[i].size;
   }
-
-  //===--------------------------------------------------------------------===//
-  // Test 2: Limited output capacity
-  //===--------------------------------------------------------------------===//
-
-  {
-    iree_tokenizer_decoder_state_t* state = NULL;
-    status =
-        iree_tokenizer_decoder_state_initialize(decoder, state_storage, &state);
-    if (iree_status_is_ok(status)) {
-      // Use varying small capacity based on fuzz input.
-      iree_host_size_t small_capacity = (data[0] % 8) + 1;
-      iree_mutable_string_view_t small_output = {output_buffer, small_capacity};
-
-      iree_tokenizer_string_list_t remaining = {actual_token_count, tokens};
-      iree_host_size_t total_consumed = 0;
-
-      for (int iter = 0; iter < 500 && total_consumed < actual_token_count;
-           ++iter) {
-        iree_host_size_t strings_consumed = 0;
-        iree_host_size_t bytes_written = 0;
-        status = iree_tokenizer_decoder_state_process(
-            state, remaining, small_output, &strings_consumed, &bytes_written);
-        if (!iree_status_is_ok(status)) {
-          iree_status_ignore(status);
-          break;
-        }
-
-        total_consumed += strings_consumed;
-        remaining.values += strings_consumed;
-        remaining.count -= strings_consumed;
-
-        if (strings_consumed == 0 && bytes_written == 0 &&
-            remaining.count > 0) {
-          continue;
-        }
-      }
-
-      iree_tokenizer_decoder_state_deinitialize(state);
-    } else {
-      iree_status_ignore(status);
-    }
+  std::vector<char> full(input_size + 1);
+  iree_tokenizer_decoder_state_t* state = nullptr;
+  IREE_CHECK_OK(
+      iree_tokenizer_decoder_state_initialize(decoder, state_storage, &state));
+  iree_host_size_t consumed = 0;
+  iree_host_size_t length = 0;
+  IREE_CHECK_OK(iree_tokenizer_decoder_state_process(
+      state, iree_tokenizer_make_string_list(tokens, actual_token_count),
+      iree_make_mutable_string_view(full.data(), full.size()), &consumed,
+      &length));
+  if (consumed != actual_token_count || length > input_size) {
+    std::abort();
   }
+  iree_tokenizer_decoder_state_deinitialize(state);
 
-  //===--------------------------------------------------------------------===//
-  // Test 3: One token at a time
-  //===--------------------------------------------------------------------===//
-
-  {
-    iree_tokenizer_decoder_state_t* state = NULL;
-    status =
-        iree_tokenizer_decoder_state_initialize(decoder, state_storage, &state);
-    if (iree_status_is_ok(status)) {
-      iree_mutable_string_view_t output = {output_buffer, kMaxOutputSize};
-
-      for (iree_host_size_t i = 0; i < actual_token_count; ++i) {
-        iree_tokenizer_string_list_t single = {1, &tokens[i]};
-        iree_host_size_t strings_consumed = 0;
-        iree_host_size_t bytes_written = 0;
-        status = iree_tokenizer_decoder_state_process(
-            state, single, output, &strings_consumed, &bytes_written);
-        iree_status_ignore(status);
-      }
-
-      iree_tokenizer_decoder_state_deinitialize(state);
-    } else {
-      iree_status_ignore(status);
+  // Every resubmission must make progress and produce exactly the next
+  // bytes of the full-capacity result, independent of token batch size.
+  IREE_CHECK_OK(
+      iree_tokenizer_decoder_state_initialize(decoder, state_storage, &state));
+  char output[8];
+  const iree_host_size_t capacity = 1 + data[0] % sizeof(output);
+  const iree_host_size_t batch_size = 1 + data[3] % actual_token_count;
+  iree_host_size_t index = 0;
+  iree_host_size_t offset = 0;
+  while (index < actual_token_count) {
+    const iree_host_size_t count =
+        iree_min(batch_size, actual_token_count - index);
+    iree_host_size_t written = 0;
+    IREE_CHECK_OK(iree_tokenizer_decoder_state_process(
+        state, iree_tokenizer_make_string_list(tokens + index, count),
+        iree_make_mutable_string_view(output, capacity), &consumed, &written));
+    if ((!consumed && !written) || consumed > count || written > capacity ||
+        written > length - offset ||
+        memcmp(output, full.data() + offset, written) != 0) {
+      std::abort();
     }
+    index += consumed;
+    offset += written;
   }
-
-  //===--------------------------------------------------------------------===//
-  // Cleanup
-  //===--------------------------------------------------------------------===//
+  iree_host_size_t written = 0;
+  IREE_CHECK_OK(iree_tokenizer_decoder_state_finalize(
+      state, iree_make_mutable_string_view(output, sizeof(output)), &written));
+  if (offset != length || written) {
+    std::abort();
+  }
+  iree_tokenizer_decoder_state_deinitialize(state);
 
   iree_allocator_free(iree_allocator_system(), state_storage);
   iree_tokenizer_decoder_free(decoder);
