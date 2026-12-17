@@ -53,8 +53,9 @@ class RegexBranches : public ::testing::Test {
         count -= iree_unicode_utf8_incomplete_tail_length(text.data() + offset,
                                                           count);
         if (count == 0) {
-          count = iree_unicode_utf8_sequence_length(
-              static_cast<uint8_t>(text[offset]));
+          count = std::min<size_t>(text.size() - offset,
+                                   iree_unicode_utf8_sequence_length(
+                                       static_cast<uint8_t>(text[offset])));
         }
         IREE_ASSERT_OK(iree_tokenizer_regex_exec_feed(
             &dfa_, &state, iree_make_string_view(text.data() + offset, count),
@@ -126,7 +127,7 @@ TEST_F(RegexBranches, StrideCommitsWhenTheWinningBranchDies) {
   Check(text, {"a", "z63!"}, 1, true);
 }
 
-TEST_F(RegexBranches, PackedStartAnchorAfterLookahead) {
+TEST_F(RegexBranches, StartAnchorWithLookahead) {
   ASSERT_NO_FATAL_FAILURE(Compile("^a(?!x)"));
   CheckAllBoundaries("a a", {"a"});
   CheckAllBoundaries("ax a", {});
@@ -169,6 +170,143 @@ TEST_F(RegexBranches, EndAnchorCanSupersedeEarlierAcceptance) {
   ASSERT_NO_FATAL_FAILURE(Compile(R"(a*b$|a+(?!c)|a+)"));
   CheckAllBoundaries("aaab", {"aaab"});
   CheckAllBoundaries("abab", {"a", "ab"});
+}
+
+TEST_F(RegexBranches, DuplicateLiteralsKeepBothContinuations) {
+  ASSERT_NO_FATAL_FAILURE(Compile(R"([\u00E9]x|\u00E9y)"));
+  CheckAllBoundaries("\u00E9x\u00E9y\u00E9z", {"\u00E9x", "\u00E9y"});
+}
+
+TEST_F(RegexBranches, PartialAndNestedRangesSplitAtBothEndpoints) {
+  ASSERT_NO_FATAL_FAILURE(
+      Compile(R"([\u03B1-\u03B4]x|[\u03B2-\u03B3]y|[\u03B3-\u03B5]z)"));
+  CheckAllBoundaries(
+      "\u03B1y\u03B2x\u03B2y\u03B3x\u03B3y\u03B3z\u03B4z\u03B5x\u03B5z",
+      {"\u03B2x", "\u03B2y", "\u03B3x", "\u03B3y", "\u03B3z", "\u03B4z",
+       "\u03B5z"});
+}
+
+TEST_F(RegexBranches, RangeAndCategoryKeepBothContinuations) {
+  ASSERT_NO_FATAL_FAILURE(Compile(R"(\p{L}y|[\u0080-\u00FF]x)"));
+  CheckAllBoundaries("\u00E9x\u00E9y\u00B1x\u00B1y\u0100x\u0100y",
+                     {"\u00E9x", "\u00E9y", "\u00B1x", "\u0100y"});
+}
+
+TEST_F(RegexBranches, NegationComplementsTheEntireFoldedClass) {
+  ASSERT_NO_FATAL_FAILURE(Compile(R"((?i:[^a\u00E9\p{N}])+|[\u00E9]x)"));
+  CheckAllBoundaries("baAC\u00C9\u00E9\u00E9x6\u0662\u03B2!!",
+                     {"b", "C\u00C9", "\u00E9x", "\u03B2!!"});
+}
+
+TEST_F(RegexBranches, LookaheadUsesTheSameAsciiFoldAsTheConsumingClass) {
+  ASSERT_NO_FATAL_FAILURE(Compile(R"((?i:\u00E9(?!X))|[\u00E9-\u00EA][xX])"));
+  CheckAllBoundaries("\u00E9x\u00E9X\u00E9!\u00E9",
+                     {"\u00E9x", "\u00E9X", "\u00E9", "\u00E9"});
+}
+
+TEST_F(RegexBranches, SeparatorsAndNextLineAreBothWhitespace) {
+  ASSERT_NO_FATAL_FAILURE(Compile(R"(\p{Z}z|\p{C}c|\ss)"));
+  CheckAllBoundaries("\u00A0z\u2028s\u2029c\u0085z\u0085c\u0085s\u0084s",
+                     {"\u00A0z", "\u2028s", "\u0085c", "\u0085s"});
+}
+
+TEST_F(RegexBranches, ReplacementLiteralAndMalformedByteDifferInCategory) {
+  ASSERT_NO_FATAL_FAILURE(Compile(R"(\uFFFDx|\p{S}y|\p{C}z)"));
+  CheckAllBoundaries("\uFFFDx\uFFFDy\uFFFDz\xFFx\xFFy\xFFz",
+                     {"\uFFFDx", "\uFFFDy", "\xFFx", "\xFFz"});
+}
+
+TEST_F(RegexBranches, TruncatedSequenceAtEndCountsAsMalformedBytes) {
+  ASSERT_NO_FATAL_FAILURE(Compile(R"(\uFFFDx|\p{C}$)"));
+  CheckAllBoundaries("!\xE2\x82", {"\x82"});
+}
+
+TEST_F(RegexBranches, ExactAndCategoryPathsPreserveLookaheadPriority) {
+  ASSERT_NO_FATAL_FAILURE(Compile(R"(\u00E9+(?!x)|\p{L}+)"));
+  CheckAllBoundaries("\u00E9\u00E9x \u00E9\u00E9y",
+                     {"\u00E9", "\u00E9x", "\u00E9\u00E9", "y"});
+}
+
+TEST_F(RegexBranches, OnlyOneOfTwoOverlappingPathsRequiresEndOfInput) {
+  ASSERT_NO_FATAL_FAILURE(Compile(R"([\u03B1-\u03B3]|[\u03B2-\u03B4]$)"));
+  CheckAllBoundaries("\u03B4\u03B2\u03B1\u03B4",
+                     {"\u03B2", "\u03B1", "\u03B4"});
+}
+
+TEST_F(RegexBranches, EndAnchorCannotEnableAnotherConsumingEdge) {
+  ASSERT_NO_FATAL_FAILURE(Compile(R"(\u00E9$x|\p{L}y)"));
+  CheckAllBoundaries("\u00E9x\u00E9y", {"\u00E9y"});
+}
+
+TEST_F(RegexBranches, LookaheadCannotSatisfyAnEndAnchor) {
+  ASSERT_NO_FATAL_FAILURE(Compile(R"(\u00E9(?!x)$)"));
+  CheckAllBoundaries("\u00E9y\u00E9", {"\u00E9"});
+}
+
+TEST_F(RegexBranches, EndAnchorCannotBypassAnotherPathsLookahead) {
+  ASSERT_NO_FATAL_FAILURE(Compile(R"(\u00E9$|\p{L}(?!x))"));
+  CheckAllBoundaries("\u00E9x\u00E9", {"x", "\u00E9"});
+}
+
+TEST_F(RegexBranches, EndOfInputSelectsItsOwnHighestPriorityBranch) {
+  ASSERT_NO_FATAL_FAILURE(Compile(R"(\u00E9x$|\u00E9(?!q)|\p{L}x)"));
+  CheckAllBoundaries("\u00E9x!\u00E9x", {"\u00E9", "\u00E9x"});
+}
+
+TEST_F(RegexBranches, GroupedAlternativesShareTheirEndAnchor) {
+  ASSERT_NO_FATAL_FAILURE(Compile(R"((\u00E9x(?!z)|\u00E9)$)"));
+  CheckAllBoundaries("\u00E9q \u00E9x! \u00E9x", {"\u00E9x"});
+  CheckAllBoundaries("\u00E9x \u00E9", {"\u00E9"});
+}
+
+TEST_F(RegexBranches, NestedPrioritiesPrecedeTheNextSibling) {
+  ASSERT_NO_FATAL_FAILURE(Compile(R"((\u00E9x$|\u00E9(?!q))|\p{L}x)"));
+  CheckAllBoundaries("\u00E9x!\u00E9x", {"\u00E9", "\u00E9x"});
+}
+
+TEST_F(RegexBranches, NestedPrioritiesFollowThePreviousSibling) {
+  ASSERT_NO_FATAL_FAILURE(Compile(R"(\u00E9x$|(\u00E9(?!q)|\p{L}x))"));
+  CheckAllBoundaries("\u00E9x!\u00E9x", {"\u00E9", "\u00E9x"});
+}
+
+// Each term can match empty, but each also has a real path or assertion.
+TEST_F(RegexBranches, OptionalAndConditionalPathsArePreserved) {
+  ASSERT_NO_FATAL_FAILURE(Compile(R"(a(?:x{0}|é)b?c|q(?:$))"));
+  CheckAllBoundaries("ac aéc abc aébc q!q", {"ac", "aéc", "abc", "aébc", "q"});
+}
+
+TEST_F(RegexBranches, RepeatedLookaheadGuardsTheNextIteration) {
+  ASSERT_NO_FATAL_FAILURE(Compile(R"((?i:(\p{L}(?!x))+))"));
+  CheckAllBoundaries("\u00E9aXb\u00E9x", {"\u00E9", "Xb", "x"});
+}
+
+TEST_F(RegexBranches, RepeatedLookaheadIntersectsExactRangesAndCategories) {
+  ASSERT_NO_FATAL_FAILURE(Compile(R"(([\u0080-\u00FF](?!\s))+)"));
+  CheckAllBoundaries("\u00E9\u00E9\u0085\u00E9\u00A0\u00E9",
+                     {"\u00E9", "\u0085", "\u00A0\u00E9"});
+}
+
+TEST_F(RegexBranches, GroupedLookaheadCannotBypassAConsumingSuffix) {
+  ASSERT_NO_FATAL_FAILURE(Compile(R"((\u00E9(?!q)|\p{N})[xq])"));
+  CheckAllBoundaries("\u00E9q!\u00E9x!7q!", {"\u00E9x", "7q"});
+}
+
+TEST_F(RegexBranches, ConditionalStartAnchorRequiresAbsolutePositionZero) {
+  ASSERT_NO_FATAL_FAILURE(Compile(R"(((?!x))^\u00E9b|\u00E9)"));
+  CheckAllBoundaries("\u00E9b \u00E9b", {"\u00E9b", "\u00E9"});
+  CheckAllBoundaries("!\u00E9b", {"\u00E9"});
+}
+
+TEST_F(RegexBranches, InitialMismatchDisablesAnchoredContinuations) {
+  ASSERT_NO_FATAL_FAILURE(Compile(R"(^\u00E9x|\p{L}y)"));
+  CheckAllBoundaries("\u00E9x\u00E9x\u00E9y", {"\u00E9x", "\u00E9y"});
+  CheckAllBoundaries("!\u00E9x\u00E9y", {"\u00E9y"});
+}
+
+TEST_F(RegexBranches, RepeatingRunsStopAtLookaheadAndNonAsciiInput) {
+  ASSERT_NO_FATAL_FAILURE(Compile(R"([a\u00E9]+(?!z)|[a-z]+)"));
+  CheckAllBoundaries("aaaaaaaz \u00E9aaa\u00E9z",
+                     {"aaaaaa", "az", "\u00E9aaa", "z"});
 }
 
 TEST_F(RegexBranches, OneShotRetainsItsCompleteInput) {

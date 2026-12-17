@@ -8,7 +8,6 @@
 #include <cstdint>
 #include <cstring>
 #include <memory>
-#include <set>
 #include <string>
 #include <vector>
 
@@ -24,110 +23,19 @@
 namespace {
 
 //===----------------------------------------------------------------------===//
-// Test DFA Builder
-//===----------------------------------------------------------------------===//
-
-class TestDfaBuilder {
- public:
-  void SetNumStates(uint16_t num_states) { num_states_ = num_states; }
-  void SetStartState(uint16_t start) { start_state_ = start; }
-  void SetFlags(uint16_t flags) { flags_ = flags; }
-
-  void AddTransition(uint16_t state, uint8_t byte, uint16_t next_state) {
-    transitions_.push_back({state, byte, next_state});
-  }
-
-  void AddTransitionRange(uint16_t state, uint8_t lo, uint8_t hi,
-                          uint16_t next_state) {
-    for (int b = lo; b <= hi; ++b) {
-      AddTransition(state, (uint8_t)b, next_state);
-    }
-  }
-
-  void SetAccepting(uint16_t state) { accepting_.insert(state); }
-
-  std::vector<uint8_t> Build() {
-    size_t header_size = sizeof(iree_tokenizer_regex_dfa_header_t);
-    size_t trans_size = (size_t)num_states_ * 256 * sizeof(uint16_t);
-    size_t bitmap_words = (num_states_ + 63) / 64;
-    size_t bitmap_size = bitmap_words * sizeof(uint64_t);
-    size_t total_size = header_size + trans_size + bitmap_size;
-
-    std::vector<uint8_t> data(total_size, 0);
-
-    auto* header = (iree_tokenizer_regex_dfa_header_t*)data.data();
-    header->magic = IREE_TOKENIZER_UTIL_REGEX_DFA_MAGIC;
-    header->version = IREE_TOKENIZER_UTIL_REGEX_DFA_VERSION;
-    header->flags = flags_;
-    header->num_states = num_states_;
-    header->num_accepting = (uint16_t)accepting_.size();
-    header->start_state = start_state_;
-
-    auto* trans = (uint16_t*)(data.data() + header_size);
-    for (size_t i = 0; i < (size_t)num_states_ * 256; ++i) {
-      trans[i] = IREE_TOKENIZER_UTIL_REGEX_NO_TRANSITION;
-    }
-    for (const auto& t : transitions_) {
-      trans[(size_t)t.state * 256 + t.byte] = t.next_state;
-    }
-
-    auto* bitmap = (uint64_t*)(data.data() + header_size + trans_size);
-    for (uint16_t state : accepting_) {
-      bitmap[state / 64] |= (1ULL << (state % 64));
-    }
-
-    return data;
-  }
-
- private:
-  struct Transition {
-    uint16_t state;
-    uint8_t byte;
-    uint16_t next_state;
-  };
-  uint16_t num_states_ = 0;
-  uint16_t start_state_ = 0;
-  uint16_t flags_ = 0;
-  std::vector<Transition> transitions_;
-  std::set<uint16_t> accepting_;
-};
-
-//===----------------------------------------------------------------------===//
 // DFA Patterns
 //===----------------------------------------------------------------------===//
 
-static std::vector<uint8_t> BuildLowerAlphaDfa() {
-  TestDfaBuilder builder;
-  builder.SetNumStates(2);
-  builder.SetStartState(0);
-  builder.AddTransitionRange(0, 'a', 'z', 1);
-  builder.AddTransitionRange(1, 'a', 'z', 1);
-  builder.SetAccepting(1);
-  return builder.Build();
-}
-
-static std::vector<uint8_t> BuildDigitsDfa() {
-  TestDfaBuilder builder;
-  builder.SetNumStates(2);
-  builder.SetStartState(0);
-  builder.AddTransitionRange(0, '0', '9', 1);
-  builder.AddTransitionRange(1, '0', '9', 1);
-  builder.SetAccepting(1);
-  return builder.Build();
-}
-
-static std::vector<uint8_t> BuildNonSpaceDfa() {
-  TestDfaBuilder builder;
-  builder.SetNumStates(2);
-  builder.SetStartState(0);
-  for (int b = 0; b < 256; ++b) {
-    if (b != ' ') {
-      builder.AddTransition(0, (uint8_t)b, 1);
-      builder.AddTransition(1, (uint8_t)b, 1);
-    }
-  }
-  builder.SetAccepting(1);
-  return builder.Build();
+// Use the compiler's actual table layout for execution and loading benchmarks.
+static std::vector<uint8_t> BuildDfa(const char* pattern) {
+  uint8_t* data = nullptr;
+  iree_host_size_t size = 0;
+  IREE_CHECK_OK(iree_tokenizer_regex_compile(iree_make_cstring_view(pattern), 0,
+                                             iree_allocator_system(), &data,
+                                             &size, nullptr));
+  std::vector<uint8_t> bytes(data, data + size);
+  iree_allocator_free(iree_allocator_system(), data);
+  return bytes;
 }
 
 //===----------------------------------------------------------------------===//
@@ -180,9 +88,9 @@ class DfaExecBenchmark : public benchmark::Fixture {
     text_ = GenerateWords(size, 5);
 
     if (alpha_dfa_.empty()) {
-      alpha_dfa_ = BuildLowerAlphaDfa();
-      digits_dfa_ = BuildDigitsDfa();
-      nonspace_dfa_ = BuildNonSpaceDfa();
+      alpha_dfa_ = BuildDfa("[a-z]+");
+      digits_dfa_ = BuildDfa("[0-9]+");
+      nonspace_dfa_ = BuildDfa("[^ ]+");
     }
   }
 
@@ -307,7 +215,7 @@ class HasMatchBenchmark : public benchmark::Fixture {
  public:
   void SetUp(benchmark::State&) override {
     if (alpha_dfa_.empty()) {
-      alpha_dfa_ = BuildLowerAlphaDfa();
+      alpha_dfa_ = BuildDfa("[a-z]+");
     }
     words_1m_ = GenerateWords(1000000, 5);
     digits_1m_ = GenerateDigitsOnly(1000000);
@@ -375,7 +283,7 @@ class StreamingBenchmark : public benchmark::Fixture {
   void SetUp(benchmark::State& state) override {
     chunk_size_ = state.range(0);
     if (alpha_dfa_.empty()) {
-      alpha_dfa_ = BuildLowerAlphaDfa();
+      alpha_dfa_ = BuildDfa("[a-z]+");
       text_1m_ = GenerateWords(1000000, 5);
     }
   }
@@ -427,7 +335,7 @@ BENCHMARK_REGISTER_F(StreamingBenchmark, ChunkSize)
 //===----------------------------------------------------------------------===//
 
 void BM_DfaLoad(benchmark::State& state) {
-  static auto dfa_data = BuildLowerAlphaDfa();
+  static auto dfa_data = BuildDfa("[a-z]+");
 
   for (auto _ : state) {
     iree_tokenizer_regex_dfa_t dfa;
@@ -528,6 +436,42 @@ static const char kSimpleWordPattern[] = "\\p{L}+";
 
 // Whitespace split pattern.
 static const char kWhitespaceSplitPattern[] = "\\S+";
+
+// Compare category-only matching with exact intervals, including a pattern
+// whose ranges apply at different positions in the match.
+static void BM_UnicodeTransitions(benchmark::State& state, const char* pattern,
+                                  const char* sample) {
+  CompiledPattern compiled(pattern);
+  if (!compiled.valid()) {
+    state.SkipWithError("failed to compile pattern");
+    return;
+  }
+  std::string input;
+  for (int i = 0; i < 4096; ++i) {
+    input.append(sample);
+  }
+  const auto text = iree_make_string_view(input.data(), input.size());
+  for (auto _ : state) {
+    iree_host_size_t count = 0;
+    IREE_CHECK_OK(
+        iree_tokenizer_regex_count_matches(compiled.dfa(), text, &count));
+    benchmark::DoNotOptimize(count);
+  }
+  state.SetBytesProcessed(state.iterations() * input.size());
+}
+BENCHMARK_CAPTURE(BM_UnicodeTransitions, GPT2, kGPT2Pattern,
+                  "café 日本語 123 αβγ!\n");
+BENCHMARK_CAPTURE(BM_UnicodeTransitions, CJK,
+                  "[一-龥\u3040-\u309F\u30A0-\u30FF]+",
+                  "日本語のテスト 漢字 and kana ");
+BENCHMARK_CAPTURE(BM_UnicodeTransitions, LiteralSequence, "αβγδεζηθικλμ",
+                  "αβγδεζηθικλμ ascii ");
+BENCHMARK_CAPTURE(BM_UnicodeTransitions, AsciiWithRanges, "[a-zα-δ]+",
+                  "one two three four ");
+BENCHMARK_CAPTURE(BM_UnicodeTransitions, ShortTokens, kGPT2Pattern,
+                  "a+b=1, i*x, 0/0.\n");
+BENCHMARK_CAPTURE(BM_UnicodeTransitions, SparseMatches, "αx|ab",
+                  "one ab, two αx, and thirty-three\n");
 
 class CompiledPatternBenchmark : public benchmark::Fixture {
  public:
@@ -668,9 +612,7 @@ BENCHMARK_REGISTER_F(CompiledPatternBenchmark, WhitespaceSplit)
 // Pathological Pattern Benchmarks
 //===----------------------------------------------------------------------===//
 
-// Pattern with many '.' (any byte) metacharacters. Each '.' creates 256
-// transitions in the DFA, and sequences of dots can cause state explosion
-// during compilation or slow execution due to the large transition tables.
+// Repeated dots allow many partial continuations to stay live.
 static const char kPathologicalDotPattern[] = "..*.......................";
 
 // Simpler version isolating the core issue: repeated '.' metacharacters.

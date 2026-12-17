@@ -9,6 +9,8 @@
 #include <string.h>
 
 #include "iree/base/internal/math.h"
+#include "iree/base/internal/unicode.h"
+#include "iree/tokenizer/regex/internal/lexer.h"
 
 //===----------------------------------------------------------------------===//
 // NFA State Set Operations
@@ -17,8 +19,7 @@
 static iree_status_t iree_tokenizer_regex_nfa_state_set_init(
     iree_arena_allocator_t* arena, uint32_t nfa_state_count,
     iree_tokenizer_regex_nfa_state_set_t* out_set) {
-  out_set->nfa_state_count = nfa_state_count;
-  out_set->capacity = (nfa_state_count + 63) / 64;
+  out_set->capacity = 1 + (nfa_state_count - 1) / 64;
   IREE_RETURN_IF_ERROR(iree_arena_allocate(
       arena, out_set->capacity * sizeof(uint64_t), (void**)&out_set->bits));
   memset(out_set->bits, 0, out_set->capacity * sizeof(uint64_t));
@@ -32,35 +33,17 @@ static void iree_tokenizer_regex_nfa_state_set_clear(
 
 static void iree_tokenizer_regex_nfa_state_set_add(
     iree_tokenizer_regex_nfa_state_set_t* set, uint32_t state_id) {
-  if (state_id < set->nfa_state_count) {
-    set->bits[state_id / 64] |= (1ULL << (state_id % 64));
-  }
+  set->bits[state_id / 64] |= 1ULL << (state_id % 64);
 }
 
 static bool iree_tokenizer_regex_nfa_state_set_contains(
     const iree_tokenizer_regex_nfa_state_set_t* set, uint32_t state_id) {
-  if (state_id >= set->nfa_state_count) {
-    return false;
-  }
   return (set->bits[state_id / 64] & (1ULL << (state_id % 64))) != 0;
-}
-
-static bool iree_tokenizer_regex_nfa_state_set_is_empty(
-    const iree_tokenizer_regex_nfa_state_set_t* set) {
-  for (uint32_t i = 0; i < set->capacity; ++i) {
-    if (set->bits[i] != 0) {
-      return false;
-    }
-  }
-  return true;
 }
 
 static bool iree_tokenizer_regex_nfa_state_set_equals(
     const iree_tokenizer_regex_nfa_state_set_t* a,
     const iree_tokenizer_regex_nfa_state_set_t* b) {
-  if (a->capacity != b->capacity) {
-    return false;
-  }
   return memcmp(a->bits, b->bits, a->capacity * sizeof(uint64_t)) == 0;
 }
 
@@ -84,333 +67,80 @@ static uint64_t iree_tokenizer_regex_nfa_state_set_hash(
 }
 
 //===----------------------------------------------------------------------===//
-// NFA State Set Utilities
-//===----------------------------------------------------------------------===//
-
-// Returns true if the NFA state set contains any consuming states (MATCH_BYTE
-// or MATCH_CLASS). If false, the set cannot consume input and represents a
-// dead-end in the DFA.
-static bool iree_tokenizer_regex_nfa_state_set_has_consuming(
-    const iree_tokenizer_regex_nfa_t* nfa,
-    const iree_tokenizer_regex_nfa_state_set_t* set) {
-  for (uint32_t i = 0; i < nfa->state_count; ++i) {
-    if (!iree_tokenizer_regex_nfa_state_set_contains(set, i)) {
-      continue;
-    }
-    const iree_tokenizer_regex_nfa_state_t* state = nfa->states[i];
-    if (state->type == IREE_TOKENIZER_UTIL_REGEX_NFA_MATCH_BYTE ||
-        state->type == IREE_TOKENIZER_UTIL_REGEX_NFA_MATCH_CLASS) {
-      return true;
-    }
-  }
-  return false;
-}
-
-//===----------------------------------------------------------------------===//
 // Epsilon Closure
 //===----------------------------------------------------------------------===//
 
-// Anchor tracking for epsilon closure.
-typedef struct iree_tokenizer_regex_anchor_info_t {
-  // Set of ACCEPT state IDs that require end anchor.
-  // An accept requires end anchor only if ALL paths to it go through
-  // ANCHOR_END. Computed via two-pass: (accepts in full closure) - (accepts in
-  // unanchored closure).
-  iree_tokenizer_regex_nfa_state_set_t* end_anchor_accepts;
-  // Set of states reachable WITHOUT going through ANCHOR_END.
-  // Used to determine which accepts don't require end anchor.
-  iree_tokenizer_regex_nfa_state_set_t* unanchored_reachable;
-} iree_tokenizer_regex_anchor_info_t;
+// A closure may traverse ^ only at the initial position and $ only when
+// checking acceptance at the end of the input.
+enum iree_tokenizer_regex_closure_flag_bits_e {
+  IREE_TOKENIZER_REGEX_CLOSURE_START = 1u << 0,
+  IREE_TOKENIZER_REGEX_CLOSURE_END = 1u << 1,
+  IREE_TOKENIZER_REGEX_CLOSURE_LOOKAHEAD = 1u << 2,
+};
 
-// Worklist item for iterative epsilon closure.
-// Tracks the state to visit and whether we reached it via ANCHOR_END.
-typedef struct iree_tokenizer_regex_epsilon_work_item_t {
-  const iree_tokenizer_regex_nfa_state_t* state;
-  bool through_end_anchor;
-} iree_tokenizer_regex_epsilon_work_item_t;
-
-// Computes the epsilon closure of a single NFA state into |out_set|.
-// Uses an iterative worklist to avoid stack overflow on deep patterns.
-// The set acts as the visited marker.
-//
-// |nfa| is the source NFA.
-// |initial_state| is the state to start the closure from.
-// |at_start| controls whether ANCHOR_START transitions can be followed:
-//   - true: we're computing the initial DFA start state (position 0)
-//   - false: we're computing a target after consuming input (position > 0)
-// |worklist| is pre-allocated workspace of size >= nfa->state_count.
-// |out_set| receives the epsilon closure (states reachable via epsilon).
-// |inout_anchor_info| optionally tracks which accepts were reached via
-// ANCHOR_END.
-static void iree_tokenizer_regex_epsilon_closure_single_with_anchors(
-    const iree_tokenizer_regex_nfa_t* nfa,
-    const iree_tokenizer_regex_nfa_state_t* initial_state, bool at_start,
-    iree_tokenizer_regex_epsilon_work_item_t* worklist,
-    iree_tokenizer_regex_anchor_info_t* inout_anchor_info,
-    iree_tokenizer_regex_nfa_state_set_t* out_set) {
-  if (!initial_state) {
-    return;
-  }
-
-  // Initialize worklist with the starting state.
-  iree_host_size_t worklist_head = 0;
-  iree_host_size_t worklist_tail = 0;
-  worklist[worklist_tail++] = (iree_tokenizer_regex_epsilon_work_item_t){
-      .state = initial_state,
-      .through_end_anchor = false,
-  };
-
-  while (worklist_head < worklist_tail) {
-    // Pop next item from worklist.
-    iree_tokenizer_regex_epsilon_work_item_t item = worklist[worklist_head++];
-    const iree_tokenizer_regex_nfa_state_t* state = item.state;
-    bool through_end_anchor = item.through_end_anchor;
-
-    if (!state) {
-      continue;
-    }
-    if (iree_tokenizer_regex_nfa_state_set_contains(out_set, state->id)) {
-      continue;
-    }
-
-    iree_tokenizer_regex_nfa_state_set_add(out_set, state->id);
-
-    // Track accept states reached via end anchor.
-    if (state->type == IREE_TOKENIZER_UTIL_REGEX_NFA_ACCEPT &&
-        through_end_anchor && inout_anchor_info &&
-        inout_anchor_info->end_anchor_accepts) {
-      iree_tokenizer_regex_nfa_state_set_add(
-          inout_anchor_info->end_anchor_accepts, state->id);
-    }
-
-    // Follow epsilon-like transitions by pushing to worklist.
-    // We check if successors are already visited before pushing to avoid
-    // redundant worklist entries. This prevents overflow with dense epsilon
-    // graphs (e.g., from `(a?){100}` where each state has 2 epsilon
-    // successors).
-    if (state->type == IREE_TOKENIZER_UTIL_REGEX_NFA_EPSILON) {
-      if (state->data.epsilon.out1 &&
-          !iree_tokenizer_regex_nfa_state_set_contains(
-              out_set, state->data.epsilon.out1->id)) {
-        worklist[worklist_tail++] = (iree_tokenizer_regex_epsilon_work_item_t){
-            .state = state->data.epsilon.out1,
-            .through_end_anchor = through_end_anchor,
-        };
-      }
-      if (state->data.epsilon.out2 &&
-          !iree_tokenizer_regex_nfa_state_set_contains(
-              out_set, state->data.epsilon.out2->id)) {
-        worklist[worklist_tail++] = (iree_tokenizer_regex_epsilon_work_item_t){
-            .state = state->data.epsilon.out2,
-            .through_end_anchor = through_end_anchor,
-        };
-      }
-    } else if (state->type == IREE_TOKENIZER_UTIL_REGEX_NFA_ANCHOR_START) {
-      // Start anchor can only be traversed at position 0 (beginning of input).
-      // After consuming any character, we're at position > 0, so start anchor
-      // transitions become dead ends. This makes patterns like `a^b` correctly
-      // fail to match and `^a|b` only match 'a' at the actual start.
-      if (at_start && state->data.anchor_out &&
-          !iree_tokenizer_regex_nfa_state_set_contains(
-              out_set, state->data.anchor_out->id)) {
-        worklist[worklist_tail++] = (iree_tokenizer_regex_epsilon_work_item_t){
-            .state = state->data.anchor_out,
-            .through_end_anchor = through_end_anchor,
-        };
-      }
-    } else if (state->type == IREE_TOKENIZER_UTIL_REGEX_NFA_ANCHOR_END) {
-      // End anchor - mark that subsequent accept states require end anchor.
-      if (state->data.anchor_out &&
-          !iree_tokenizer_regex_nfa_state_set_contains(
-              out_set, state->data.anchor_out->id)) {
-        worklist[worklist_tail++] = (iree_tokenizer_regex_epsilon_work_item_t){
-            .state = state->data.anchor_out,
-            .through_end_anchor = true,  // Now through end anchor.
-        };
-      }
-    }
-    // MATCH_BYTE, MATCH_CLASS, ACCEPT: no epsilon successors to follow.
+static void iree_tokenizer_regex_enqueue(
+    const iree_tokenizer_regex_nfa_state_t* successor,
+    iree_tokenizer_regex_nfa_state_set_t* visited, uint32_t* worklist,
+    uint32_t* tail) {
+  if (!iree_tokenizer_regex_nfa_state_set_contains(visited, successor->id)) {
+    iree_tokenizer_regex_nfa_state_set_add(visited, successor->id);
+    worklist[(*tail)++] = successor->id;
   }
 }
 
-// Computes the epsilon closure of a state set with anchor tracking.
-// |at_start| controls whether ANCHOR_START transitions can be followed.
-// |worklist| is pre-allocated workspace of size >= nfa->state_count.
-static void iree_tokenizer_regex_epsilon_closure_set_with_anchors(
+// Close the entire union of destinations. Marking a state on enqueue
+// bounds the workspace to one entry per NFA state, even with cycles or
+// multiple edges leading to the same destination.
+static uint8_t iree_tokenizer_regex_epsilon_closure(
     const iree_tokenizer_regex_nfa_t* nfa,
-    const iree_tokenizer_regex_nfa_state_set_t* input_set, bool at_start,
-    iree_tokenizer_regex_epsilon_work_item_t* worklist,
-    iree_tokenizer_regex_anchor_info_t* inout_anchor_info,
-    iree_tokenizer_regex_nfa_state_set_t* out_set) {
-  iree_tokenizer_regex_nfa_state_set_clear(out_set);
-  if (inout_anchor_info && inout_anchor_info->end_anchor_accepts) {
-    iree_tokenizer_regex_nfa_state_set_clear(
-        inout_anchor_info->end_anchor_accepts);
-  }
-  for (uint32_t i = 0; i < nfa->state_count; ++i) {
-    if (iree_tokenizer_regex_nfa_state_set_contains(input_set, i)) {
-      iree_tokenizer_regex_epsilon_closure_single_with_anchors(
-          nfa, nfa->states[i], at_start, worklist, inout_anchor_info, out_set);
+    const iree_tokenizer_regex_nfa_state_set_t* input, uint32_t flags,
+    uint32_t* worklist, iree_tokenizer_regex_nfa_state_set_t* output) {
+  iree_tokenizer_regex_nfa_state_set_copy(output, input);
+  uint32_t tail = 0;
+  for (uint32_t i = 0; i < input->capacity; ++i) {
+    uint64_t bits = input->bits[i];
+    while (bits) {
+      worklist[tail++] = 64 * i + iree_math_count_trailing_zeros_u64(bits);
+      bits &= bits - 1;
     }
   }
-}
 
-//===----------------------------------------------------------------------===//
-// Unanchored Epsilon Closure (for two-pass anchor tracking)
-//===----------------------------------------------------------------------===//
-
-// Computes epsilon closure while treating ANCHOR_END as a dead-end.
-// Used to find states reachable WITHOUT going through end anchor.
-// This is the second pass of the two-pass anchor tracking algorithm:
-//   Pass 1: Full closure (all reachable states)
-//   Pass 2: Unanchored closure (states reachable without ANCHOR_END)
-//   Result: end_anchor_accepts = (accepts in pass1) - (accepts in pass2)
-//
-// |worklist| is just state IDs (simpler than the anchor-tracking version).
-static void iree_tokenizer_regex_epsilon_closure_single_ignoring_end_anchor(
-    const iree_tokenizer_regex_nfa_t* nfa,
-    const iree_tokenizer_regex_nfa_state_t* initial_state, bool at_start,
-    uint32_t* worklist, iree_tokenizer_regex_nfa_state_set_t* out_set) {
-  if (!initial_state) {
-    return;
-  }
-
-  // Initialize worklist with the starting state.
-  iree_host_size_t worklist_head = 0;
-  iree_host_size_t worklist_tail = 0;
-  worklist[worklist_tail++] = initial_state->id;
-
-  while (worklist_head < worklist_tail) {
-    // Pop next state ID from worklist.
-    uint32_t state_id = worklist[worklist_head++];
-    if (state_id >= nfa->state_count) {
-      continue;
-    }
-
-    const iree_tokenizer_regex_nfa_state_t* state = nfa->states[state_id];
-    if (!state) {
-      continue;
-    }
-    if (iree_tokenizer_regex_nfa_state_set_contains(out_set, state->id)) {
-      continue;
-    }
-
-    iree_tokenizer_regex_nfa_state_set_add(out_set, state->id);
-
-    // Follow epsilon-like transitions EXCEPT ANCHOR_END.
-    if (state->type == IREE_TOKENIZER_UTIL_REGEX_NFA_EPSILON) {
-      if (state->data.epsilon.out1 &&
-          !iree_tokenizer_regex_nfa_state_set_contains(
-              out_set, state->data.epsilon.out1->id)) {
-        worklist[worklist_tail++] = state->data.epsilon.out1->id;
-      }
-      if (state->data.epsilon.out2 &&
-          !iree_tokenizer_regex_nfa_state_set_contains(
-              out_set, state->data.epsilon.out2->id)) {
-        worklist[worklist_tail++] = state->data.epsilon.out2->id;
-      }
-    } else if (state->type == IREE_TOKENIZER_UTIL_REGEX_NFA_ANCHOR_START) {
-      // Start anchor: same rules as full closure.
-      if (at_start && state->data.anchor_out &&
-          !iree_tokenizer_regex_nfa_state_set_contains(
-              out_set, state->data.anchor_out->id)) {
-        worklist[worklist_tail++] = state->data.anchor_out->id;
-      }
-    }
-    // ANCHOR_END: treat as dead-end (don't follow its successor).
-    // MATCH_BYTE, MATCH_CLASS, ACCEPT: no epsilon successors.
-  }
-}
-
-// Computes the unanchored closure of a state set (ignoring ANCHOR_END).
-static void iree_tokenizer_regex_epsilon_closure_set_ignoring_end_anchor(
-    const iree_tokenizer_regex_nfa_t* nfa,
-    const iree_tokenizer_regex_nfa_state_set_t* input_set, bool at_start,
-    uint32_t* worklist, iree_tokenizer_regex_nfa_state_set_t* out_set) {
-  iree_tokenizer_regex_nfa_state_set_clear(out_set);
-  for (uint32_t i = 0; i < nfa->state_count; ++i) {
-    if (iree_tokenizer_regex_nfa_state_set_contains(input_set, i)) {
-      iree_tokenizer_regex_epsilon_closure_single_ignoring_end_anchor(
-          nfa, nfa->states[i], at_start, worklist, out_set);
-    }
-  }
-}
-
-// Computes end_anchor_accepts using two-pass algorithm.
-// An accept state requires end anchor only if it's in the full closure
-// but NOT in the unanchored closure (i.e., only reachable via ANCHOR_END).
-static void iree_tokenizer_regex_compute_end_anchor_accepts(
-    const iree_tokenizer_regex_nfa_t* nfa,
-    const iree_tokenizer_regex_nfa_state_set_t* full_closure,
-    const iree_tokenizer_regex_nfa_state_set_t* unanchored_closure,
-    iree_tokenizer_regex_nfa_state_set_t* end_anchor_accepts) {
-  iree_tokenizer_regex_nfa_state_set_clear(end_anchor_accepts);
-  for (uint32_t i = 0; i < nfa->state_count; ++i) {
-    if (!iree_tokenizer_regex_nfa_state_set_contains(full_closure, i)) {
-      continue;
-    }
-    const iree_tokenizer_regex_nfa_state_t* state = nfa->states[i];
-    if (state->type != IREE_TOKENIZER_UTIL_REGEX_NFA_ACCEPT) {
-      continue;
-    }
-    // Accept is in full closure. Is it also reachable without ANCHOR_END?
-    if (!iree_tokenizer_regex_nfa_state_set_contains(unanchored_closure, i)) {
-      // Only reachable via anchored path - requires end anchor.
-      iree_tokenizer_regex_nfa_state_set_add(end_anchor_accepts, i);
-    }
-  }
-}
-
-//===----------------------------------------------------------------------===//
-// Move Function
-//===----------------------------------------------------------------------===//
-
-// Computes move(state_set, byte): the set of NFA states reachable from
-// |state_set| by consuming |byte|.
-static void iree_tokenizer_regex_nfa_move(
-    const iree_tokenizer_regex_nfa_t* nfa,
-    const iree_tokenizer_regex_nfa_state_set_t* state_set, uint8_t byte,
-    iree_tokenizer_regex_nfa_state_set_t* out_set) {
-  iree_tokenizer_regex_nfa_state_set_clear(out_set);
-
-  for (uint32_t i = 0; i < nfa->state_count; ++i) {
-    if (!iree_tokenizer_regex_nfa_state_set_contains(state_set, i)) {
-      continue;
-    }
-
-    const iree_tokenizer_regex_nfa_state_t* state = nfa->states[i];
+  uint8_t branch = IREE_TOKENIZER_UTIL_REGEX_NO_BRANCH;
+  for (uint32_t head = 0; head < tail; ++head) {
+    const iree_tokenizer_regex_nfa_state_t* state = nfa->states[worklist[head]];
     switch (state->type) {
-      case IREE_TOKENIZER_UTIL_REGEX_NFA_MATCH_BYTE:
-        if (state->data.match_byte.byte == byte) {
-          iree_tokenizer_regex_nfa_state_set_add(
-              out_set, state->data.match_byte.out->id);
+      case IREE_TOKENIZER_UTIL_REGEX_NFA_EPSILON:
+        iree_tokenizer_regex_enqueue(state->data.epsilon.out1, output, worklist,
+                                     &tail);
+        iree_tokenizer_regex_enqueue(state->data.epsilon.out2, output, worklist,
+                                     &tail);
+        break;
+      case IREE_TOKENIZER_UTIL_REGEX_NFA_ANCHOR_START:
+        if (flags & IREE_TOKENIZER_REGEX_CLOSURE_START) {
+          iree_tokenizer_regex_enqueue(state->data.anchor_out, output, worklist,
+                                       &tail);
         }
         break;
-
-      case IREE_TOKENIZER_UTIL_REGEX_NFA_MATCH_CLASS: {
-        bool matches = false;
-        if (byte < 0x80) {
-          // Regular byte: check bitmap.
-          matches = (state->data.match_class.bitmap[byte / 8] &
-                     (1 << (byte % 8))) != 0;
-        } else if (byte >= 0x80 &&
-                   byte < 0x80 + IREE_TOKENIZER_UTIL_REGEX_PSEUDO_COUNT) {
-          // Pseudo-byte: check pseudo_mask.
-          matches =
-              (state->data.match_class.pseudo_mask & (1 << (byte - 0x80))) != 0;
-        }
-        if (matches) {
-          iree_tokenizer_regex_nfa_state_set_add(
-              out_set, state->data.match_class.out->id);
+      case IREE_TOKENIZER_UTIL_REGEX_NFA_ANCHOR_END:
+        if (flags & IREE_TOKENIZER_REGEX_CLOSURE_END) {
+          iree_tokenizer_regex_enqueue(state->data.anchor_out, output, worklist,
+                                       &tail);
         }
         break;
-      }
-
-      default:
-        // Other state types don't consume input.
+      case IREE_TOKENIZER_UTIL_REGEX_NFA_LOOKAHEAD:
+        if (flags & IREE_TOKENIZER_REGEX_CLOSURE_LOOKAHEAD) {
+          iree_tokenizer_regex_enqueue(state->data.lookahead.out, output,
+                                       worklist, &tail);
+        }
+        break;
+      case IREE_TOKENIZER_UTIL_REGEX_NFA_ACCEPT:
+        branch = iree_min(branch, state->first_branch);
+        break;
+      case IREE_TOKENIZER_UTIL_REGEX_NFA_MATCH_CLASS:
         break;
     }
   }
+  return branch;
 }
 
 //===----------------------------------------------------------------------===//
@@ -476,8 +206,6 @@ static iree_status_t iree_tokenizer_regex_dfa_state_map_resize(
   return iree_ok_status();
 }
 
-// Looks up or creates a DFA state for the given NFA state set.
-// Returns the existing state if found, or NULL if not found (and out_new=true).
 static iree_tokenizer_regex_dfa_state_t*
 iree_tokenizer_regex_dfa_state_map_find(
     iree_tokenizer_regex_dfa_state_map_t* map,
@@ -522,7 +250,7 @@ static iree_status_t iree_tokenizer_regex_dfa_state_map_insert(
 // Creates a new DFA state with the given NFA state set.
 static iree_status_t iree_tokenizer_regex_dfa_state_allocate(
     iree_arena_allocator_t* arena,
-    const iree_tokenizer_regex_nfa_state_set_t* nfa_states, uint32_t id,
+    const iree_tokenizer_regex_nfa_state_set_t* nfa_states, uint16_t id,
     iree_tokenizer_regex_dfa_state_t** out_state) {
   IREE_TRACE_ZONE_BEGIN(z0);
   iree_tokenizer_regex_dfa_state_t* state;
@@ -530,27 +258,10 @@ static iree_status_t iree_tokenizer_regex_dfa_state_allocate(
       z0, iree_arena_allocate(arena, sizeof(iree_tokenizer_regex_dfa_state_t),
                               (void**)&state));
 
+  memset(state, 0, sizeof(*state));
   state->id = id;
-  state->is_accepting = false;
-  state->has_lookahead = false;
-  state->lookahead_type = IREE_TOKENIZER_UTIL_REGEX_LOOKAHEAD_NONE;
-  state->lookahead_data = 0;
-  state->has_fallback = false;
-  state->has_early_no_lookahead = false;
-  state->fallback_branch = 0;
-  state->requires_start_anchor = false;
-  state->requires_end_anchor = false;
-  state->alive_branches = 0;
-  state->accepting_branches = 0;
-  state->range_count = 0;
+  memset(state->row.transitions, 0xFF, sizeof(state->row.transitions));
 
-  // Initialize transitions to no-transition.
-  for (int i = 0; i < 256; ++i) {
-    state->transitions[i] = UINT32_MAX;
-  }
-
-  // Copy NFA state set.
-  state->nfa_states.nfa_state_count = nfa_states->nfa_state_count;
   state->nfa_states.capacity = nfa_states->capacity;
   IREE_RETURN_AND_END_ZONE_IF_ERROR(
       z0, iree_arena_allocate(arena, nfa_states->capacity * sizeof(uint64_t),
@@ -563,273 +274,360 @@ static iree_status_t iree_tokenizer_regex_dfa_state_allocate(
 }
 
 //===----------------------------------------------------------------------===//
-// Branch Reachability
-//===----------------------------------------------------------------------===//
-
-// Computes which alternation branches are reachable from each NFA state.
-// Uses fixed-point iteration: a state can reach any branch reachable from its
-// successors. Accept states initialize with their own branch_index.
-//
-// This enables computing alive_branches for DFA states: a branch is alive in a
-// DFA state if any NFA state in the set can reach an accept for that branch.
-static iree_status_t iree_tokenizer_regex_compute_branch_reachability(
-    const iree_tokenizer_regex_nfa_t* nfa, iree_arena_allocator_t* arena,
-    uint64_t** out_reachable) {
-  uint64_t* reachable;
-  IREE_RETURN_IF_ERROR(iree_arena_allocate(
-      arena, nfa->state_count * sizeof(uint64_t), (void**)&reachable));
-
-  // Initialize: accept states can reach their own branch.
-  for (uint32_t i = 0; i < nfa->state_count; ++i) {
-    reachable[i] = 0;
-    if (nfa->states[i]->type == IREE_TOKENIZER_UTIL_REGEX_NFA_ACCEPT) {
-      reachable[i] = (1ULL << nfa->states[i]->data.accept.branch_index);
-    }
-  }
-
-  // Fixed-point: propagate reachability forward through transitions.
-  // A state can reach any branch reachable from its successors.
-  // Mathematically bounded to O(N) iterations where N is state count, but
-  // we add an explicit limit as defense against pathological patterns.
-  bool changed = true;
-  uint32_t iterations = 0;
-  while (changed) {
-    if (++iterations > IREE_TOKENIZER_UTIL_REGEX_DFA_MAX_ITERATIONS) {
-      return iree_make_status(
-          IREE_STATUS_RESOURCE_EXHAUSTED,
-          "branch reachability exceeded iteration limit (%d); "
-          "pattern may be pathological",
-          IREE_TOKENIZER_UTIL_REGEX_DFA_MAX_ITERATIONS);
-    }
-    changed = false;
-    for (uint32_t i = 0; i < nfa->state_count; ++i) {
-      uint64_t old = reachable[i];
-      const iree_tokenizer_regex_nfa_state_t* state = nfa->states[i];
-
-      switch (state->type) {
-        case IREE_TOKENIZER_UTIL_REGEX_NFA_EPSILON:
-          if (state->data.epsilon.out1) {
-            reachable[i] |= reachable[state->data.epsilon.out1->id];
-          }
-          if (state->data.epsilon.out2) {
-            reachable[i] |= reachable[state->data.epsilon.out2->id];
-          }
-          break;
-        case IREE_TOKENIZER_UTIL_REGEX_NFA_MATCH_BYTE:
-          if (state->data.match_byte.out) {
-            reachable[i] |= reachable[state->data.match_byte.out->id];
-          }
-          break;
-        case IREE_TOKENIZER_UTIL_REGEX_NFA_MATCH_CLASS:
-          if (state->data.match_class.out) {
-            reachable[i] |= reachable[state->data.match_class.out->id];
-          }
-          break;
-        case IREE_TOKENIZER_UTIL_REGEX_NFA_ANCHOR_START:
-        case IREE_TOKENIZER_UTIL_REGEX_NFA_ANCHOR_END:
-          if (state->data.anchor_out) {
-            reachable[i] |= reachable[state->data.anchor_out->id];
-          }
-          break;
-        case IREE_TOKENIZER_UTIL_REGEX_NFA_ACCEPT:
-          // Accept states don't have outgoing transitions.
-          break;
-      }
-
-      if (reachable[i] != old) {
-        changed = true;
-      }
-    }
-  }
-
-  *out_reachable = reachable;
-  return iree_ok_status();
-}
-
-// Computes alive_branches and accepting_branches for a DFA state from its NFA
-// state set.
-static void iree_tokenizer_regex_compute_branch_masks(
-    const iree_tokenizer_regex_nfa_t* nfa,
-    const iree_tokenizer_regex_nfa_state_set_t* nfa_states,
-    const uint64_t* nfa_reachable_branches,
-    iree_tokenizer_regex_dfa_state_t* dfa_state) {
-  dfa_state->alive_branches = 0;
-  dfa_state->accepting_branches = 0;
-
-  for (uint32_t i = 0; i < nfa->state_count; ++i) {
-    if (!iree_tokenizer_regex_nfa_state_set_contains(nfa_states, i)) {
-      continue;
-    }
-
-    // This NFA state contributes its reachable branches to alive_branches.
-    dfa_state->alive_branches |= nfa_reachable_branches[i];
-
-    // If it's an accept state, add its branch to accepting_branches.
-    if (nfa->states[i]->type == IREE_TOKENIZER_UTIL_REGEX_NFA_ACCEPT) {
-      dfa_state->accepting_branches |=
-          (1ULL << nfa->states[i]->data.accept.branch_index);
-    }
-  }
-}
-
-//===----------------------------------------------------------------------===//
-// Lookahead Extraction
-//===----------------------------------------------------------------------===//
-
-// Extracts lookahead info from accepting NFA states in the set.
-//
-// For alternation patterns like `\s+(?!\S)|\s+`, the DFA state may contain
-// multiple NFA accept states - some with lookahead, some without. The correct
-// semantic is:
-//   - If ANY accepting NFA state has NO lookahead → accept unconditionally
-//   - Only if ALL accepting states have lookahead → lookahead is required
-//
-// This is because a path through a non-lookahead branch succeeds regardless
-// of what follows.
-//
-// Returns an error if multiple accepting states have DIFFERENT lookahead
-// constraints. This detects patterns like `a(?!b)|a(?!c)` where the same
-// input reaches accept states with conflicting constraints.
-static iree_status_t iree_tokenizer_regex_extract_lookahead(
-    const iree_tokenizer_regex_nfa_t* nfa,
-    const iree_tokenizer_regex_nfa_state_set_t* nfa_states,
-    iree_tokenizer_regex_dfa_state_t* dfa_state) {
-  bool found_accept_without_lookahead = false;
-  bool found_accept_with_lookahead = false;
-  // Track minimum branch index for lookahead and non-lookahead accepts.
-  // Used to compute has_early_no_lookahead per-DFA-state for PCRE semantics.
-  uint8_t min_lookahead_branch = UINT8_MAX;
-  uint8_t min_no_lookahead_branch = UINT8_MAX;
-  iree_tokenizer_regex_lookahead_type_t first_lookahead_type =
-      IREE_TOKENIZER_UTIL_REGEX_LOOKAHEAD_NONE;
-  uint8_t first_lookahead_data = 0;
-
-  for (uint32_t i = 0; i < nfa->state_count; ++i) {
-    if (!iree_tokenizer_regex_nfa_state_set_contains(nfa_states, i)) {
-      continue;
-    }
-
-    const iree_tokenizer_regex_nfa_state_t* state = nfa->states[i];
-    if (state->type == IREE_TOKENIZER_UTIL_REGEX_NFA_ACCEPT) {
-      dfa_state->is_accepting = true;
-
-      if (state->data.accept.has_lookahead) {
-        // Track minimum branch index for lookahead accepts.
-        if (state->data.accept.branch_index < min_lookahead_branch) {
-          min_lookahead_branch = state->data.accept.branch_index;
-        }
-        if (!found_accept_with_lookahead) {
-          // First lookahead found - record it.
-          first_lookahead_type = state->data.accept.lookahead_type;
-          first_lookahead_data = state->data.accept.lookahead_data;
-        } else {
-          // Subsequent lookahead - check for conflict.
-          if (state->data.accept.lookahead_type != first_lookahead_type ||
-              state->data.accept.lookahead_data != first_lookahead_data) {
-            return iree_make_status(
-                IREE_STATUS_INVALID_ARGUMENT,
-                "alternation branches have conflicting lookahead constraints "
-                "(e.g., a(?!b)|a(?!c) is not supported)");
-          }
-        }
-        found_accept_with_lookahead = true;
-      } else {
-        // Track minimum branch index for non-lookahead accepts.
-        if (state->data.accept.branch_index < min_no_lookahead_branch) {
-          min_no_lookahead_branch = state->data.accept.branch_index;
-        }
-        found_accept_without_lookahead = true;
-      }
-    }
-  }
-
-  // Handle lookahead based on which NFA accept paths exist.
-  if (found_accept_with_lookahead) {
-    dfa_state->has_lookahead = true;
-    dfa_state->lookahead_data = first_lookahead_data;
-
-    if (found_accept_without_lookahead) {
-      // Mixed alternation: both lookahead and non-lookahead branches merge.
-      // Example: \s+(?!\S)|\s+ - first branch has lookahead, second doesn't.
-      // The executor must track BOTH positions and prefer lookahead-passed.
-      // Use the WITH_FALLBACK lookahead type to signal this.
-      dfa_state->has_fallback = true;
-      dfa_state->fallback_branch = min_no_lookahead_branch;
-      // Compute has_early_no_lookahead based on branch indices of accepts
-      // actually present in this DFA state. This correctly handles cases like
-      // \s*[\r\n]+|\s+(?!\S)|\s+ where branch 0 may or may not contribute.
-      dfa_state->has_early_no_lookahead =
-          min_no_lookahead_branch < min_lookahead_branch;
-      switch (first_lookahead_type) {
-        case IREE_TOKENIZER_UTIL_REGEX_LOOKAHEAD_NEG_CHAR:
-          dfa_state->lookahead_type =
-              IREE_TOKENIZER_UTIL_REGEX_LOOKAHEAD_NEG_CHAR_WITH_FALLBACK;
-          break;
-        case IREE_TOKENIZER_UTIL_REGEX_LOOKAHEAD_NEG_SHORTHAND:
-          dfa_state->lookahead_type =
-              IREE_TOKENIZER_UTIL_REGEX_LOOKAHEAD_NEG_SHORTHAND_WITH_FALLBACK;
-          break;
-        case IREE_TOKENIZER_UTIL_REGEX_LOOKAHEAD_NEG_CLASS:
-          dfa_state->lookahead_type =
-              IREE_TOKENIZER_UTIL_REGEX_LOOKAHEAD_NEG_CLASS_WITH_FALLBACK;
-          break;
-        default:
-          dfa_state->lookahead_type = first_lookahead_type;
-          break;
-      }
-    } else {
-      // Only lookahead branches - no fallback needed.
-      dfa_state->lookahead_type = first_lookahead_type;
-    }
-  }
-
-  return iree_ok_status();
-}
-
-//===----------------------------------------------------------------------===//
-// Anchor Extraction
-//===----------------------------------------------------------------------===//
-
-// Extracts end anchor info from accepting NFA states.
-//
-// Similar logic to lookahead: if ALL accepting NFA states in the DFA state
-// went through ANCHOR_END, then the DFA state requires end anchor.
-// If ANY accepting state didn't go through end anchor, accept without check.
-static void iree_tokenizer_regex_extract_end_anchor(
-    const iree_tokenizer_regex_nfa_t* nfa,
-    const iree_tokenizer_regex_nfa_state_set_t* nfa_states,
-    const iree_tokenizer_regex_nfa_state_set_t* end_anchor_accepts,
-    iree_tokenizer_regex_dfa_state_t* dfa_state) {
-  if (!dfa_state->is_accepting) {
-    return;
-  }
-
-  bool found_accept_without_end_anchor = false;
-  bool found_accept_with_end_anchor = false;
-
-  for (uint32_t i = 0; i < nfa->state_count; ++i) {
-    if (!iree_tokenizer_regex_nfa_state_set_contains(nfa_states, i)) {
-      continue;
-    }
-
-    const iree_tokenizer_regex_nfa_state_t* state = nfa->states[i];
-    if (state->type == IREE_TOKENIZER_UTIL_REGEX_NFA_ACCEPT) {
-      if (iree_tokenizer_regex_nfa_state_set_contains(end_anchor_accepts, i)) {
-        found_accept_with_end_anchor = true;
-      } else {
-        found_accept_without_end_anchor = true;
-      }
-    }
-  }
-
-  // Require end anchor only if ALL accepting states went through ANCHOR_END.
-  dfa_state->requires_end_anchor =
-      found_accept_with_end_anchor && !found_accept_without_end_anchor;
-}
-
-//===----------------------------------------------------------------------===//
 // Subset Construction
 //===----------------------------------------------------------------------===//
+
+// A consuming edge of the current DFA state.
+typedef struct iree_tokenizer_regex_edge_t {
+  // Class and destination borrowed from the NFA.
+  const iree_tokenizer_regex_nfa_state_t* state;
+  // Matching symbols within the current ASCII word or Unicode interval.
+  uint64_t symbols;
+} iree_tokenizer_regex_edge_t;
+
+// Reusable scratch for subset construction, independent of the width of a
+// Unicode interval and bounded by the NFA size.
+typedef struct iree_tokenizer_regex_subset_t {
+  // Immutable predicates and epsilon edges.
+  const iree_tokenizer_regex_nfa_t* nfa;
+  // DFA under construction.
+  iree_tokenizer_regex_dfa_build_t* dfa;
+  // Interned closures.
+  iree_tokenizer_regex_dfa_state_map_t map;
+  // Consuming edges of the current state.
+  iree_tokenizer_regex_edge_t* edges;
+  // Number of populated edges.
+  uint32_t edge_count;
+  // First edge reached only after a negative lookahead succeeds.
+  uint32_t conditional_begin;
+  // Symbols excluded on those edges, if any.
+  iree_tokenizer_regex_char_class_t excluded;
+  // Destinations reached by one input symbol.
+  iree_tokenizer_regex_nfa_state_set_t move;
+  // Scratch for interning moves and resolving assertions.
+  iree_tokenizer_regex_nfa_state_set_t closure;
+  // One slot for each NFA state visited during closure.
+  uint32_t* worklist;
+} iree_tokenizer_regex_subset_t;
+
+// Intern the closure with $ and lookahead blocked. Its earliest acceptance
+// is unconditional, even if other paths have outstanding assertions.
+static iree_status_t iree_tokenizer_regex_intern_move(
+    iree_tokenizer_regex_subset_t* subset, uint32_t flags,
+    iree_tokenizer_regex_dfa_state_t** out_state) {
+  const iree_tokenizer_regex_nfa_t* nfa = subset->nfa;
+  iree_tokenizer_regex_dfa_build_t* dfa = subset->dfa;
+  uint8_t accept = iree_tokenizer_regex_epsilon_closure(
+      nfa, &subset->move, flags, subset->worklist, &subset->closure);
+  iree_tokenizer_regex_dfa_state_t* state =
+      iree_tokenizer_regex_dfa_state_map_find(&subset->map, &subset->closure);
+  if (!state) {
+    if (dfa->state_count >= IREE_TOKENIZER_UTIL_REGEX_DFA_MAX_STATES) {
+      return iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
+                              "DFA state limit exceeded (%d max)",
+                              IREE_TOKENIZER_UTIL_REGEX_DFA_MAX_STATES);
+    }
+    IREE_RETURN_IF_ERROR(iree_arena_grow_array(
+        dfa->arena, dfa->state_count, dfa->state_count + 1,
+        sizeof(*dfa->states), &dfa->state_capacity, (void**)&dfa->states));
+    IREE_RETURN_IF_ERROR(iree_tokenizer_regex_dfa_state_allocate(
+        dfa->arena, &subset->closure, (uint16_t)dfa->state_count, &state));
+    state->row.fallback_branch = accept;
+    // A lookahead may conceal ^ until the row is expanded. Even when
+    // the ordinary closure is identical, an anchored start is unique to
+    // position zero and must not be reused by later moves.
+    if (!nfa->has_start_anchor ||
+        !(flags & IREE_TOKENIZER_REGEX_CLOSURE_START)) {
+      IREE_RETURN_IF_ERROR(
+          iree_tokenizer_regex_dfa_state_map_insert(&subset->map, state));
+    }
+    dfa->states[dfa->state_count++] = state;
+  }
+  *out_state = state;
+  return iree_ok_status();
+}
+
+// Partition up to 64 input symbols by the set of consuming edges they
+// satisfy. Symbols that agree on every predicate share one closure. A
+// symbol satisfying no predicates keeps its initial NO_TRANSITION.
+static iree_status_t iree_tokenizer_regex_build_transitions(
+    iree_tokenizer_regex_subset_t* subset, uint64_t symbols,
+    uint16_t* targets) {
+  iree_status_t status = iree_ok_status();
+  while (symbols && iree_status_is_ok(status)) {
+    const uint64_t first = symbols & (~symbols + 1);
+    uint64_t equivalent = symbols;
+    iree_tokenizer_regex_nfa_state_set_clear(&subset->move);
+    for (uint32_t i = 0; i < subset->edge_count; ++i) {
+      const iree_tokenizer_regex_edge_t* edge = &subset->edges[i];
+      if (edge->symbols & first) {
+        equivalent &= edge->symbols;
+        iree_tokenizer_regex_nfa_state_set_add(
+            &subset->move, edge->state->data.match_class.out->id);
+      } else {
+        equivalent &= ~edge->symbols;
+      }
+    }
+    symbols &= ~equivalent;
+    iree_tokenizer_regex_dfa_state_t* target = NULL;
+    status = iree_tokenizer_regex_intern_move(subset, 0, &target);
+    if (iree_status_is_ok(status)) {
+      while (equivalent) {
+        targets[iree_math_count_trailing_zeros_u64(equivalent)] = target->id;
+        equivalent &= equivalent - 1;
+      }
+    }
+  }
+  return status;
+}
+
+// Return the last codepoint for which this edge's range membership is
+// unchanged. A positive range hit matches every category. Negation applies
+// to that union, so an excluded scalar overrides even a dense category hit.
+static uint32_t iree_tokenizer_regex_edge_interval(
+    iree_tokenizer_regex_edge_t* edge, uint32_t first, bool* has_exact) {
+  const iree_tokenizer_regex_char_class_t* members =
+      &edge->state->data.match_class.members;
+  uint8_t mask = members->pseudo_mask;
+  uint32_t last = IREE_UNICODE_MAX_CODEPOINT;
+  for (uint8_t i = 0; i < members->range_count; ++i) {
+    const iree_tokenizer_regex_codepoint_range_t* range = &members->ranges[i];
+    if (first < range->start) {
+      last = range->start - 1;
+      break;
+    }
+    if (first <= range->end) {
+      last = range->end;
+      mask = UINT8_MAX;
+      *has_exact = true;
+      break;
+    }
+  }
+  edge->symbols = members->negated ? (uint8_t)~mask : mask;
+  return last;
+}
+
+// Append in state and scalar order. Adjacent intervals with identical
+// destinations are indistinguishable to the executor.
+static iree_status_t iree_tokenizer_regex_append_range(
+    iree_tokenizer_regex_dfa_build_t* dfa, uint32_t state_begin,
+    const iree_tokenizer_regex_dfa_range_transition_t* range) {
+  if (dfa->range_count > state_begin) {
+    iree_tokenizer_regex_dfa_range_transition_t* previous =
+        &dfa->ranges[dfa->range_count - 1];
+    if (previous->end + 1 == range->start &&
+        memcmp(previous->targets, range->targets, sizeof(range->targets)) ==
+            0) {
+      previous->end = range->end;
+      return iree_ok_status();
+    }
+  }
+  if (dfa->range_count == UINT32_MAX) {
+    return iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
+                            "DFA range directory overflows 32 bits");
+  }
+  IREE_RETURN_IF_ERROR(iree_arena_grow_array(
+      dfa->arena, dfa->range_count, dfa->range_count + 1, sizeof(*dfa->ranges),
+      &dfa->range_capacity, (void**)&dfa->ranges));
+  dfa->ranges[dfa->range_count++] = *range;
+  return iree_ok_status();
+}
+
+// Walk only endpoints of active edges. In each gap the category predicates
+// are the same, so each dense column is built at most once. Exact intervals
+// have their own destinations, which may explicitly be NO_TRANSITION.
+static iree_status_t iree_tokenizer_regex_build_unicode(
+    iree_tokenizer_regex_subset_t* subset,
+    iree_tokenizer_regex_dfa_state_t* state) {
+  const uint32_t range_begin = subset->dfa->range_count;
+  uint8_t dense_categories = 0;
+  uint32_t first = 0x80;
+  iree_status_t status = iree_ok_status();
+  while (first <= IREE_UNICODE_MAX_CODEPOINT && iree_status_is_ok(status)) {
+    uint32_t last = IREE_UNICODE_MAX_CODEPOINT;
+    bool has_exact = false;
+    bool category_dependent = false;
+    uint8_t live = 0;
+    for (uint32_t i = 0; i < subset->edge_count; ++i) {
+      iree_tokenizer_regex_edge_t* edge = &subset->edges[i];
+      uint32_t end =
+          iree_tokenizer_regex_edge_interval(edge, first, &has_exact);
+      if (i >= subset->conditional_begin) {
+        edge->symbols &= (uint8_t)~subset->excluded.pseudo_mask;
+      }
+      last = iree_min(last, end);
+      live |= (uint8_t)edge->symbols;
+      category_dependent |= edge->symbols && edge->symbols != UINT8_MAX;
+    }
+    // A partition boundary at U+E000 leaves U+DFFF on its left.
+    if (last == 0xDFFF) {
+      last = 0xD7FF;
+    }
+    if (has_exact || dense_categories != UINT8_MAX) {
+      // Impossible intersections can invent conflicting lookahead paths.
+      // If no predicate distinguishes categories, one closure suffices.
+      const uint8_t possible =
+          category_dependent
+              ? iree_tokenizer_regex_range_categories(first, last)
+              : UINT8_MAX;
+      if (has_exact) {
+        iree_tokenizer_regex_dfa_range_transition_t range;
+        range.start = first;
+        range.end = last;
+        memset(range.targets, 0xFF, sizeof(range.targets));
+        status = iree_tokenizer_regex_build_transitions(subset, live & possible,
+                                                        range.targets);
+        if (iree_status_is_ok(status)) {
+          status = iree_tokenizer_regex_append_range(subset->dfa, range_begin,
+                                                     &range);
+        }
+      } else {
+        status = iree_tokenizer_regex_build_transitions(
+            subset, live & possible & ~dense_categories,
+            state->row.transitions + 0x80);
+        dense_categories |= possible;
+      }
+    }
+    first = last == 0xD7FF ? 0xE000 : last + 1;
+  }
+  return status;
+}
+
+// Collect the unconditional edges first. A passing negative lookahead
+// may also enable consuming edges (for example, another iteration of a
+// group). They must test the same next scalar as the accepting paths.
+static iree_status_t iree_tokenizer_regex_prepare_row(
+    iree_tokenizer_regex_subset_t* subset,
+    iree_tokenizer_regex_dfa_state_t* state) {
+  iree_tokenizer_regex_dfa_row_t* row = &state->row;
+  const uint32_t flags =
+      state == subset->dfa->start ? IREE_TOKENIZER_REGEX_CLOSURE_START : 0;
+  uint8_t live_branch = IREE_TOKENIZER_UTIL_REGEX_NO_BRANCH;
+  row->accept_branch = row->fallback_branch;
+  bool has_end = false;
+  bool conflicting = false;
+  iree_tokenizer_regex_lookahead_t predicate = {0};
+  subset->edge_count = 0;
+  for (int pass = 0; pass < 2; ++pass) {
+    if (pass) {
+      subset->conditional_begin = subset->edge_count;
+      if (predicate.type == IREE_TOKENIZER_UTIL_REGEX_LOOKAHEAD_NONE) {
+        break;
+      }
+      row->accept_branch = iree_tokenizer_regex_epsilon_closure(
+          subset->nfa, &state->nfa_states,
+          flags | IREE_TOKENIZER_REGEX_CLOSURE_LOOKAHEAD, subset->worklist,
+          &subset->closure);
+    }
+    for (uint32_t i = 0; i < state->nfa_states.capacity; ++i) {
+      uint64_t bits = state->nfa_states.bits[i];
+      if (pass) {
+        bits = subset->closure.bits[i] & ~bits;
+      }
+      while (bits) {
+        const uint32_t id = 64 * i + iree_math_count_trailing_zeros_u64(bits);
+        bits &= bits - 1;
+        const iree_tokenizer_regex_nfa_state_t* source =
+            subset->nfa->states[id];
+        switch (source->type) {
+          case IREE_TOKENIZER_UTIL_REGEX_NFA_MATCH_CLASS:
+            live_branch = iree_min(live_branch, source->first_branch);
+            subset->edges[subset->edge_count++].state = source;
+            break;
+          case IREE_TOKENIZER_UTIL_REGEX_NFA_ANCHOR_END:
+            has_end = true;
+            break;
+          case IREE_TOKENIZER_UTIL_REGEX_NFA_LOOKAHEAD: {
+            // This terminal path cannot change the winner.
+            if (source->data.lookahead.out->type ==
+                    IREE_TOKENIZER_UTIL_REGEX_NFA_ACCEPT &&
+                source->first_branch >= row->fallback_branch) {
+              break;
+            }
+            const iree_tokenizer_regex_lookahead_t test =
+                source->data.lookahead.predicate;
+            if (predicate.type == IREE_TOKENIZER_UTIL_REGEX_LOOKAHEAD_NONE) {
+              predicate = test;
+            } else {
+              conflicting |=
+                  predicate.type != test.type || predicate.data != test.data;
+            }
+            break;
+          }
+        }
+      }
+    }
+  }
+  const bool conditional_edges = subset->edge_count > subset->conditional_begin;
+  const bool conditional_accept = row->accept_branch != row->fallback_branch;
+  if (conflicting && (conditional_edges || conditional_accept)) {
+    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                            "alternation branches have conflicting lookaheads");
+  }
+  if (conditional_accept) {
+    row->lookahead_type = predicate.type;
+    row->lookahead_data = predicate.data;
+  }
+  if (conditional_edges) {
+    memset(&subset->excluded, 0, sizeof(subset->excluded));
+    if (predicate.type == IREE_TOKENIZER_UTIL_REGEX_LOOKAHEAD_NEG_SHORTHAND) {
+      iree_tokenizer_regex_class_add_shorthand(
+          &subset->excluded, (iree_tokenizer_regex_shorthand_t)predicate.data);
+    } else {
+      iree_tokenizer_regex_class_add_ascii(&subset->excluded, predicate.data);
+      if (predicate.type ==
+          IREE_TOKENIZER_UTIL_REGEX_LOOKAHEAD_NEG_FOLDED_CHAR) {
+        iree_tokenizer_regex_class_add_ascii(&subset->excluded,
+                                             predicate.data - 0x20);
+      }
+    }
+  }
+
+  // At end of input every negative lookahead succeeds and $ can enable
+  // acceptance, but never a consuming edge.
+  row->end_branch = has_end ? iree_tokenizer_regex_epsilon_closure(
+                                  subset->nfa, &state->nfa_states,
+                                  flags | IREE_TOKENIZER_REGEX_CLOSURE_END |
+                                      IREE_TOKENIZER_REGEX_CLOSURE_LOOKAHEAD,
+                                  subset->worklist, &subset->closure)
+                            : row->accept_branch;
+  row->live_branch = iree_min(live_branch, row->end_branch);
+  return iree_ok_status();
+}
+
+static iree_status_t iree_tokenizer_regex_build_row(
+    iree_tokenizer_regex_subset_t* subset,
+    iree_tokenizer_regex_dfa_state_t* state) {
+  IREE_RETURN_IF_ERROR(iree_tokenizer_regex_prepare_row(subset, state));
+  if (subset->nfa->has_start_anchor && state == subset->dfa->unanchored_start) {
+    subset->dfa->anchored = !subset->edge_count;
+  }
+  if (!subset->edge_count) {
+    return iree_ok_status();
+  }
+
+  iree_status_t status = iree_ok_status();
+  for (int word = 0; word < 2 && iree_status_is_ok(status); ++word) {
+    uint64_t symbols = 0;
+    for (uint32_t i = 0; i < subset->edge_count; ++i) {
+      iree_tokenizer_regex_edge_t* edge = &subset->edges[i];
+      const iree_tokenizer_regex_char_class_t* members =
+          &edge->state->data.match_class.members;
+      const uint64_t mask = members->ascii[word];
+      edge->symbols = members->negated ? ~mask : mask;
+      if (i >= subset->conditional_begin) {
+        edge->symbols &= ~subset->excluded.ascii[word];
+      }
+      symbols |= edge->symbols;
+    }
+    status = iree_tokenizer_regex_build_transitions(
+        subset, symbols, state->row.transitions + 64 * word);
+  }
+  if (iree_status_is_ok(status) && subset->dfa->uses_unicode) {
+    status = iree_tokenizer_regex_build_unicode(subset, state);
+  }
+  return status;
+}
 
 iree_status_t iree_tokenizer_regex_dfa_build(
     const iree_tokenizer_regex_nfa_t* nfa, iree_arena_allocator_t* arena,
@@ -837,409 +635,38 @@ iree_status_t iree_tokenizer_regex_dfa_build(
   memset(out_dfa, 0, sizeof(*out_dfa));
   out_dfa->arena = arena;
   out_dfa->uses_unicode = nfa->uses_unicode;
-  out_dfa->has_lookahead = nfa->has_lookahead;
-  out_dfa->has_anchors = nfa->has_anchors;
-
-  // Compute branch reachability for all NFA states.
-  // This enables tracking which alternation branches are alive in each DFA
-  // state, which is needed for PCRE-compatible priority-based matching.
-  uint64_t* nfa_reachable_branches;
-  IREE_RETURN_IF_ERROR(iree_tokenizer_regex_compute_branch_reachability(
-      nfa, arena, &nfa_reachable_branches));
-
-  // Allocate initial state storage.
-  out_dfa->state_capacity = 256;
-  IREE_RETURN_IF_ERROR(iree_arena_allocate(
-      arena,
-      out_dfa->state_capacity * sizeof(iree_tokenizer_regex_dfa_state_t*),
-      (void**)&out_dfa->states));
-
-  // Create hash table for state deduplication.
-  iree_tokenizer_regex_dfa_state_map_t state_map;
+  out_dfa->branch_count = nfa->branch_count;
+  iree_tokenizer_regex_subset_t subset = {.nfa = nfa, .dfa = out_dfa};
   IREE_RETURN_IF_ERROR(
-      iree_tokenizer_regex_dfa_state_map_init(arena, 1024, &state_map));
-
-  // Working sets for subset construction.
-  iree_tokenizer_regex_nfa_state_set_t current_set;
-  iree_tokenizer_regex_nfa_state_set_t move_set;
-  iree_tokenizer_regex_nfa_state_set_t closure_set;
+      iree_tokenizer_regex_dfa_state_map_init(arena, 1024, &subset.map));
+  IREE_RETURN_IF_ERROR(iree_arena_allocate_array(arena, nfa->state_count,
+                                                 sizeof(*subset.worklist),
+                                                 (void**)&subset.worklist));
+  IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
+      arena, nfa->state_count, sizeof(*subset.edges), (void**)&subset.edges));
   IREE_RETURN_IF_ERROR(iree_tokenizer_regex_nfa_state_set_init(
-      arena, nfa->state_count, &current_set));
+      arena, nfa->state_count, &subset.move));
   IREE_RETURN_IF_ERROR(iree_tokenizer_regex_nfa_state_set_init(
-      arena, nfa->state_count, &move_set));
-  IREE_RETURN_IF_ERROR(iree_tokenizer_regex_nfa_state_set_init(
-      arena, nfa->state_count, &closure_set));
+      arena, nfa->state_count, &subset.closure));
 
-  // Anchor tracking using two-pass algorithm.
-  // Pass 1: Full closure (all reachable states).
-  // Pass 2: Unanchored closure (states reachable without ANCHOR_END).
-  // Result: end_anchor_accepts = (accepts in full) - (accepts in unanchored).
-  iree_tokenizer_regex_nfa_state_set_t end_anchor_accepts;
-  iree_tokenizer_regex_nfa_state_set_t unanchored_reachable;
-  iree_tokenizer_regex_anchor_info_t anchor_info = {0};
-  if (nfa->has_anchors) {
-    IREE_RETURN_IF_ERROR(iree_tokenizer_regex_nfa_state_set_init(
-        arena, nfa->state_count, &end_anchor_accepts));
-    IREE_RETURN_IF_ERROR(iree_tokenizer_regex_nfa_state_set_init(
-        arena, nfa->state_count, &unanchored_reachable));
-    anchor_info.end_anchor_accepts = &end_anchor_accepts;
-    anchor_info.unanchored_reachable = &unanchored_reachable;
+  iree_tokenizer_regex_nfa_state_set_add(&subset.move, nfa->start->id);
+  IREE_RETURN_IF_ERROR(iree_tokenizer_regex_intern_move(
+      &subset, IREE_TOKENIZER_REGEX_CLOSURE_START, &out_dfa->start));
+  out_dfa->unanchored_start = out_dfa->start;
+  if (nfa->has_start_anchor) {
+    // At later positions only paths that do not cross ^ can start a match.
+    IREE_RETURN_IF_ERROR(iree_tokenizer_regex_intern_move(
+        &subset, 0, &out_dfa->unanchored_start));
   }
 
-  // Allocate worklist for iterative epsilon closure.
-  // Size is 2 * state_count to handle worst-case fan-in (each state pushed
-  // twice before duplicate check).
-  iree_tokenizer_regex_epsilon_work_item_t* epsilon_worklist;
-  IREE_RETURN_IF_ERROR(iree_arena_allocate(
-      arena,
-      2 * nfa->state_count * sizeof(iree_tokenizer_regex_epsilon_work_item_t),
-      (void**)&epsilon_worklist));
-
-  // Simpler worklist for unanchored closure (just state IDs).
-  uint32_t* unanchored_worklist = NULL;
-  if (nfa->has_anchors) {
-    IREE_RETURN_IF_ERROR(
-        iree_arena_allocate(arena, 2 * nfa->state_count * sizeof(uint32_t),
-                            (void**)&unanchored_worklist));
+  // Interning appends newly discovered states to this worklist.
+  iree_status_t status = iree_ok_status();
+  for (uint32_t i = 0; i < out_dfa->state_count && iree_status_is_ok(status);
+       ++i) {
+    status = iree_tokenizer_regex_build_row(&subset, out_dfa->states[i]);
+    out_dfa->states[i]->range_limit = out_dfa->range_count;
   }
-
-  // Compute epsilon closure of NFA start state.
-  // at_start=true because we're at position 0, so ANCHOR_START is valid.
-  iree_tokenizer_regex_nfa_state_set_clear(&current_set);
-  iree_tokenizer_regex_epsilon_closure_single_with_anchors(
-      nfa, nfa->start, /*at_start=*/true, epsilon_worklist, NULL, &current_set);
-
-  // For anchors, use two-pass algorithm to compute end_anchor_accepts.
-  // Pass 1: Full closure (done above).
-  // Pass 2: Unanchored closure (ignoring ANCHOR_END transitions).
-  // Result: end_anchor_accepts = (accepts in full) - (accepts in unanchored).
-  if (nfa->has_anchors) {
-    iree_tokenizer_regex_nfa_state_set_clear(&unanchored_reachable);
-    iree_tokenizer_regex_epsilon_closure_single_ignoring_end_anchor(
-        nfa, nfa->start, /*at_start=*/true, unanchored_worklist,
-        &unanchored_reachable);
-    iree_tokenizer_regex_compute_end_anchor_accepts(
-        nfa, &current_set, &unanchored_reachable, &end_anchor_accepts);
-  }
-
-  // Create start DFA state.
-  iree_tokenizer_regex_dfa_state_t* start_state;
-  IREE_RETURN_IF_ERROR(iree_tokenizer_regex_dfa_state_allocate(
-      arena, &current_set, 0, &start_state));
-  iree_tokenizer_regex_compute_branch_masks(
-      nfa, &current_set, nfa_reachable_branches, start_state);
-  IREE_RETURN_IF_ERROR(
-      iree_tokenizer_regex_extract_lookahead(nfa, &current_set, start_state));
-
-  // Extract end anchor requirement for start state (if it's accepting).
-  if (nfa->has_anchors) {
-    iree_tokenizer_regex_extract_end_anchor(nfa, &current_set,
-                                            &end_anchor_accepts, start_state);
-  }
-
-  out_dfa->states[0] = start_state;
-  out_dfa->start = start_state;
-  out_dfa->state_count = 1;
-  IREE_RETURN_IF_ERROR(
-      iree_tokenizer_regex_dfa_state_map_insert(&state_map, start_state));
-
-  // Compute unanchored start state (for matching at position > 0).
-  // This excludes paths through ANCHOR_START, so patterns like ^a|b
-  // will only allow 'b' matches at non-zero positions.
-  iree_tokenizer_regex_nfa_state_set_t unanchored_set;
-  IREE_RETURN_IF_ERROR(iree_tokenizer_regex_nfa_state_set_init(
-      arena, nfa->state_count, &unanchored_set));
-  iree_tokenizer_regex_epsilon_closure_single_with_anchors(
-      nfa, nfa->start, /*at_start=*/false, epsilon_worklist, NULL,
-      &unanchored_set);
-
-  // Determine if pattern requires start anchor. This is true when:
-  // 1. NFA starts directly with ANCHOR_START, OR
-  // 2. Unanchored closure has no consuming states (all paths go through ^)
-  // For patterns like ^a|^b, the unanchored set contains only epsilon/anchor
-  // states with no way to consume input, so it's effectively a dead-end.
-  if (nfa->has_anchors) {
-    if (nfa->start &&
-        nfa->start->type == IREE_TOKENIZER_UTIL_REGEX_NFA_ANCHOR_START) {
-      start_state->requires_start_anchor = true;
-    } else if (!iree_tokenizer_regex_nfa_state_set_has_consuming(
-                   nfa, &unanchored_set)) {
-      // Unanchored start is a dead-end - pattern can only match at position 0.
-      start_state->requires_start_anchor = true;
-    }
-  }
-
-  // Check if unanchored closure is same as anchored closure.
-  if (iree_tokenizer_regex_nfa_state_set_equals(&current_set,
-                                                &unanchored_set)) {
-    // Same set - use the same start state.
-    out_dfa->unanchored_start = start_state;
-  } else {
-    // Different set - look up or create a separate state.
-    iree_tokenizer_regex_dfa_state_t* unanchored_start =
-        iree_tokenizer_regex_dfa_state_map_find(&state_map, &unanchored_set);
-    if (!unanchored_start) {
-      // Create new state for unanchored start.
-      IREE_RETURN_IF_ERROR(iree_tokenizer_regex_dfa_state_allocate(
-          arena, &unanchored_set, out_dfa->state_count, &unanchored_start));
-      iree_tokenizer_regex_compute_branch_masks(
-          nfa, &unanchored_set, nfa_reachable_branches, unanchored_start);
-      IREE_RETURN_IF_ERROR(iree_tokenizer_regex_extract_lookahead(
-          nfa, &unanchored_set, unanchored_start));
-      if (nfa->has_anchors) {
-        // Two-pass anchor tracking for unanchored start state.
-        iree_tokenizer_regex_nfa_state_set_clear(&unanchored_reachable);
-        iree_tokenizer_regex_epsilon_closure_set_ignoring_end_anchor(
-            nfa, &unanchored_set, /*at_start=*/false, unanchored_worklist,
-            &unanchored_reachable);
-        iree_tokenizer_regex_compute_end_anchor_accepts(
-            nfa, &unanchored_set, &unanchored_reachable, &end_anchor_accepts);
-        iree_tokenizer_regex_extract_end_anchor(
-            nfa, &unanchored_set, &end_anchor_accepts, unanchored_start);
-      }
-      out_dfa->states[out_dfa->state_count] = unanchored_start;
-      out_dfa->state_count++;
-      IREE_RETURN_IF_ERROR(iree_tokenizer_regex_dfa_state_map_insert(
-          &state_map, unanchored_start));
-    }
-    out_dfa->unanchored_start = unanchored_start;
-  }
-
-  // Worklist: DFA states that need their transitions computed.
-  // We use a simple array and process states in order.
-  uint32_t worklist_head = 0;
-  uint32_t iterations = 0;
-
-  while (worklist_head < out_dfa->state_count) {
-    // Safety limit to prevent hangs from pathological patterns.
-    if (++iterations > IREE_TOKENIZER_UTIL_REGEX_DFA_MAX_ITERATIONS) {
-      return iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
-                              "DFA construction exceeded iteration limit (%d); "
-                              "pattern may cause exponential state growth",
-                              IREE_TOKENIZER_UTIL_REGEX_DFA_MAX_ITERATIONS);
-    }
-
-    iree_tokenizer_regex_dfa_state_t* current_dfa_state =
-        out_dfa->states[worklist_head++];
-
-    // Compute transitions for each input byte.
-    // We iterate 0-255 (regular bytes) plus pseudo-bytes 0x80-0x8B.
-    for (int byte = 0; byte < 256; ++byte) {
-      // Skip continuation bytes (0x8C-0xBF) that aren't pseudo-bytes.
-      // These can't appear as standalone input.
-      if (byte >= 0x80 + IREE_TOKENIZER_UTIL_REGEX_PSEUDO_COUNT &&
-          byte <= 0xBF) {
-        continue;
-      }
-      // Also skip invalid lead bytes (0xC0, 0xC1, 0xF5-0xFF).
-      if (byte == 0xC0 || byte == 0xC1) {
-        continue;
-      }
-      if (byte >= 0xF5) {
-        continue;
-      }
-
-      // Compute move(current_nfa_states, byte).
-      iree_tokenizer_regex_nfa_move(nfa, &current_dfa_state->nfa_states,
-                                    (uint8_t)byte, &move_set);
-
-      if (iree_tokenizer_regex_nfa_state_set_is_empty(&move_set)) {
-        // No transition for this byte.
-        continue;
-      }
-
-      // Compute epsilon closure of move set.
-      // at_start=false because we've consumed input, so ANCHOR_START is
-      // invalid. This makes patterns like `a^b` correctly produce dead-end
-      // transitions.
-      iree_tokenizer_regex_epsilon_closure_set_with_anchors(
-          nfa, &move_set, /*at_start=*/false, epsilon_worklist, NULL,
-          &closure_set);
-
-      // Look up or create DFA state for this closure.
-      iree_tokenizer_regex_dfa_state_t* target_state =
-          iree_tokenizer_regex_dfa_state_map_find(&state_map, &closure_set);
-
-      if (!target_state) {
-        // Check state limit.
-        if (out_dfa->state_count >= IREE_TOKENIZER_UTIL_REGEX_DFA_MAX_STATES) {
-          return iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
-                                  "DFA state limit exceeded (%d max)",
-                                  IREE_TOKENIZER_UTIL_REGEX_DFA_MAX_STATES);
-        }
-
-        // Expand state array if needed.
-        if (out_dfa->state_count >= out_dfa->state_capacity) {
-          // Overflow is impossible: MAX_STATES (65534) bounds state_count,
-          // so capacity never exceeds 131072 (next power of 2), far below
-          // UINT32_MAX/2. The initial capacity of 256 ensures non-zero.
-          IREE_ASSERT(out_dfa->state_capacity > 0 &&
-                      out_dfa->state_capacity <= UINT32_MAX / 2);
-          uint32_t new_capacity = out_dfa->state_capacity * 2;
-          iree_tokenizer_regex_dfa_state_t** new_states;
-          IREE_RETURN_IF_ERROR(iree_arena_allocate(
-              arena, new_capacity * sizeof(iree_tokenizer_regex_dfa_state_t*),
-              (void**)&new_states));
-          memcpy(
-              new_states, out_dfa->states,
-              out_dfa->state_count * sizeof(iree_tokenizer_regex_dfa_state_t*));
-          out_dfa->states = new_states;
-          out_dfa->state_capacity = new_capacity;
-        }
-
-        // Create new DFA state.
-        IREE_RETURN_IF_ERROR(iree_tokenizer_regex_dfa_state_allocate(
-            arena, &closure_set, out_dfa->state_count, &target_state));
-        iree_tokenizer_regex_compute_branch_masks(
-            nfa, &closure_set, nfa_reachable_branches, target_state);
-        IREE_RETURN_IF_ERROR(iree_tokenizer_regex_extract_lookahead(
-            nfa, &closure_set, target_state));
-
-        // Extract end anchor requirement using two-pass algorithm.
-        if (nfa->has_anchors) {
-          iree_tokenizer_regex_nfa_state_set_clear(&unanchored_reachable);
-          iree_tokenizer_regex_epsilon_closure_set_ignoring_end_anchor(
-              nfa, &move_set, /*at_start=*/false, unanchored_worklist,
-              &unanchored_reachable);
-          iree_tokenizer_regex_compute_end_anchor_accepts(
-              nfa, &closure_set, &unanchored_reachable, &end_anchor_accepts);
-          iree_tokenizer_regex_extract_end_anchor(
-              nfa, &closure_set, &end_anchor_accepts, target_state);
-        }
-
-        out_dfa->states[out_dfa->state_count] = target_state;
-        out_dfa->state_count++;
-        IREE_RETURN_IF_ERROR(iree_tokenizer_regex_dfa_state_map_insert(
-            &state_map, target_state));
-      }
-
-      // Record transition.
-      current_dfa_state->transitions[byte] = target_state->id;
-    }
-
-    // Collect exact codepoint range transitions from NFA states.
-    // For each NFA match_class state that has ranges, we compute the target
-    // DFA state and record the range transition.
-    for (uint32_t i = 0; i < nfa->state_count; ++i) {
-      if (!iree_tokenizer_regex_nfa_state_set_contains(
-              &current_dfa_state->nfa_states, i)) {
-        continue;
-      }
-
-      const iree_tokenizer_regex_nfa_state_t* nfa_state = nfa->states[i];
-      if (nfa_state->type != IREE_TOKENIZER_UTIL_REGEX_NFA_MATCH_CLASS) {
-        continue;
-      }
-      if (nfa_state->data.match_class.range_count == 0) {
-        continue;
-      }
-
-      // This NFA state has exact ranges. Compute the target DFA state.
-      // The target is the epsilon closure of the match_class.out state.
-      iree_tokenizer_regex_nfa_state_set_clear(&move_set);
-      iree_tokenizer_regex_nfa_state_set_add(
-          &move_set, nfa_state->data.match_class.out->id);
-
-      iree_tokenizer_regex_epsilon_closure_set_with_anchors(
-          nfa, &move_set, /*at_start=*/false, epsilon_worklist, NULL,
-          &closure_set);
-
-      // Look up or create target DFA state.
-      iree_tokenizer_regex_dfa_state_t* range_target =
-          iree_tokenizer_regex_dfa_state_map_find(&state_map, &closure_set);
-
-      if (!range_target) {
-        // Check state limit.
-        if (out_dfa->state_count >= IREE_TOKENIZER_UTIL_REGEX_DFA_MAX_STATES) {
-          return iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
-                                  "DFA state limit exceeded (%d max)",
-                                  IREE_TOKENIZER_UTIL_REGEX_DFA_MAX_STATES);
-        }
-
-        // Expand state array if needed.
-        if (out_dfa->state_count >= out_dfa->state_capacity) {
-          // Overflow is impossible: MAX_STATES (65534) bounds state_count,
-          // so capacity never exceeds 131072 (next power of 2), far below
-          // UINT32_MAX/2. The initial capacity of 256 ensures non-zero.
-          IREE_ASSERT(out_dfa->state_capacity > 0 &&
-                      out_dfa->state_capacity <= UINT32_MAX / 2);
-          uint32_t new_capacity = out_dfa->state_capacity * 2;
-          iree_tokenizer_regex_dfa_state_t** new_states;
-          IREE_RETURN_IF_ERROR(iree_arena_allocate(
-              arena, new_capacity * sizeof(iree_tokenizer_regex_dfa_state_t*),
-              (void**)&new_states));
-          memcpy(
-              new_states, out_dfa->states,
-              out_dfa->state_count * sizeof(iree_tokenizer_regex_dfa_state_t*));
-          out_dfa->states = new_states;
-          out_dfa->state_capacity = new_capacity;
-        }
-
-        // Create new DFA state.
-        IREE_RETURN_IF_ERROR(iree_tokenizer_regex_dfa_state_allocate(
-            arena, &closure_set, out_dfa->state_count, &range_target));
-        iree_tokenizer_regex_compute_branch_masks(
-            nfa, &closure_set, nfa_reachable_branches, range_target);
-        IREE_RETURN_IF_ERROR(iree_tokenizer_regex_extract_lookahead(
-            nfa, &closure_set, range_target));
-
-        // Extract end anchor requirement using two-pass algorithm.
-        if (nfa->has_anchors) {
-          iree_tokenizer_regex_nfa_state_set_clear(&unanchored_reachable);
-          iree_tokenizer_regex_epsilon_closure_set_ignoring_end_anchor(
-              nfa, &move_set, /*at_start=*/false, unanchored_worklist,
-              &unanchored_reachable);
-          iree_tokenizer_regex_compute_end_anchor_accepts(
-              nfa, &closure_set, &unanchored_reachable, &end_anchor_accepts);
-          iree_tokenizer_regex_extract_end_anchor(
-              nfa, &closure_set, &end_anchor_accepts, range_target);
-        }
-
-        out_dfa->states[out_dfa->state_count] = range_target;
-        out_dfa->state_count++;
-        IREE_RETURN_IF_ERROR(iree_tokenizer_regex_dfa_state_map_insert(
-            &state_map, range_target));
-      }
-
-      // Add all ranges from this NFA state to the DFA state.
-      for (uint8_t r = 0; r < nfa_state->data.match_class.range_count; ++r) {
-        const iree_tokenizer_regex_codepoint_range_t* nfa_range =
-            &nfa_state->data.match_class.ranges[r];
-
-        // Check if we already have this range (deduplication).
-        bool found = false;
-        for (uint8_t existing = 0; existing < current_dfa_state->range_count;
-             ++existing) {
-          if (current_dfa_state->range_transitions[existing].start ==
-                  nfa_range->start &&
-              current_dfa_state->range_transitions[existing].end ==
-                  nfa_range->end &&
-              current_dfa_state->range_transitions[existing].target_id ==
-                  range_target->id) {
-            found = true;
-            break;
-          }
-        }
-
-        if (!found) {
-          if (current_dfa_state->range_count >=
-              IREE_TOKENIZER_UTIL_REGEX_MAX_CHAR_CLASS_RANGES) {
-            return iree_make_status(
-                IREE_STATUS_RESOURCE_EXHAUSTED,
-                "DFA state exceeds %d range transitions",
-                IREE_TOKENIZER_UTIL_REGEX_MAX_CHAR_CLASS_RANGES);
-          }
-          uint8_t idx = current_dfa_state->range_count++;
-          current_dfa_state->range_transitions[idx].start = nfa_range->start;
-          current_dfa_state->range_transitions[idx].end = nfa_range->end;
-          current_dfa_state->range_transitions[idx].target_id =
-              range_target->id;
-        }
-      }
-    }
-  }
-
-  return iree_ok_status();
+  return status;
 }
 
 //===----------------------------------------------------------------------===//
@@ -1249,210 +676,57 @@ iree_status_t iree_tokenizer_regex_dfa_build(
 iree_status_t iree_tokenizer_regex_dfa_serialize(
     const iree_tokenizer_regex_dfa_build_t* dfa, iree_allocator_t allocator,
     uint8_t** out_data, iree_host_size_t* out_size) {
-  // Validate state count fits in uint16_t.
-  if (dfa->state_count > IREE_TOKENIZER_UTIL_REGEX_DFA_MAX_STATES) {
-    return iree_make_status(
-        IREE_STATUS_RESOURCE_EXHAUSTED, "DFA has too many states: %u > %u",
-        dfa->state_count, IREE_TOKENIZER_UTIL_REGEX_DFA_MAX_STATES);
-  }
-
-  // Count accepting states, ranges, and build header flags.
-  uint16_t num_states = (uint16_t)dfa->state_count;
-  uint16_t num_accepting = 0;
-  uint16_t num_ranges = 0;
-  bool has_branch_tracking = false;
+  // State IDs are bounded by construction. All fixed sections are sized
+  // by the state count. Check the variable range extent before allocating.
+  const uint16_t num_states = (uint16_t)dfa->state_count;
   iree_tokenizer_regex_dfa_flags_t flags =
       IREE_TOKENIZER_UTIL_REGEX_DFA_FLAG_NONE;
   if (dfa->uses_unicode) {
     flags |= IREE_TOKENIZER_UTIL_REGEX_DFA_FLAG_UNICODE;
   }
-  for (uint32_t i = 0; i < dfa->state_count; ++i) {
-    if (dfa->states[i]->is_accepting) {
-      num_accepting++;
-      if (dfa->states[i]->has_lookahead) {
-        flags |= IREE_TOKENIZER_UTIL_REGEX_DFA_FLAG_HAS_LOOKAHEAD;
-      }
-    }
-    if (dfa->states[i]->requires_start_anchor ||
-        dfa->states[i]->requires_end_anchor) {
-      flags |= IREE_TOKENIZER_UTIL_REGEX_DFA_FLAG_HAS_ANCHORS;
-    }
-    // Check if branch tracking is needed (more than one branch alive).
-    if (iree_math_count_ones_u64(dfa->states[i]->alive_branches) > 1) {
-      has_branch_tracking = true;
-    }
-    // Count range transitions.
-    num_ranges += dfa->states[i]->range_count;
-  }
-  if (has_branch_tracking) {
-    flags |= IREE_TOKENIZER_UTIL_REGEX_DFA_FLAG_HAS_BRANCHES;
-  }
-  if (num_ranges > 0) {
+  if (dfa->range_count) {
     flags |= IREE_TOKENIZER_UTIL_REGEX_DFA_FLAG_HAS_RANGES;
   }
-
-  // Calculate layout with overflow checking.
-  // Conditional counts: 0 disables the section.
-  iree_host_size_t bitmap_qwords = iree_host_align(num_states, 64) / 64;
-  iree_host_size_t lookahead_count =
-      (flags & IREE_TOKENIZER_UTIL_REGEX_DFA_FLAG_HAS_LOOKAHEAD) ? num_states
-                                                                 : 0;
-  iree_host_size_t anchor_bitmap_count =
-      (flags & IREE_TOKENIZER_UTIL_REGEX_DFA_FLAG_HAS_ANCHORS) ? 2 : 0;
-  iree_host_size_t branch_array_count =
-      (flags & IREE_TOKENIZER_UTIL_REGEX_DFA_FLAG_HAS_BRANCHES) ? 2 : 0;
-  iree_host_size_t range_header_count =
-      (flags & IREE_TOKENIZER_UTIL_REGEX_DFA_FLAG_HAS_RANGES) ? 1 : 0;
-  iree_host_size_t range_array_count =
-      (flags & IREE_TOKENIZER_UTIL_REGEX_DFA_FLAG_HAS_RANGES) ? num_ranges : 0;
-
+  if (dfa->anchored) {
+    flags |= IREE_TOKENIZER_UTIL_REGEX_DFA_FLAG_ANCHORED;
+  }
+  const iree_tokenizer_regex_dfa_layout_t layout =
+      iree_tokenizer_regex_dfa_layout(num_states, flags);
   iree_host_size_t total_size = 0;
-  iree_host_size_t transitions_offset = 0;
-  iree_host_size_t accepting_bitmap_offset = 0;
-  iree_host_size_t lookahead_offset = 0;
-  iree_host_size_t anchor_bitmaps_offset = 0;
-  iree_host_size_t branches_offset = 0;
-  iree_host_size_t range_header_offset = 0;
-  iree_host_size_t range_transitions_offset = 0;
   IREE_RETURN_IF_ERROR(IREE_STRUCT_LAYOUT(
-      sizeof(iree_tokenizer_regex_dfa_header_t), &total_size,
-      // Transitions: num_states rows of 256 uint16_t values.
-      IREE_STRUCT_ARRAY_FIELD(num_states, 256, uint16_t, &transitions_offset),
-      // Accepting bitmap: ceil(num_states/64) qwords.
-      IREE_STRUCT_FIELD(bitmap_qwords, uint64_t, &accepting_bitmap_offset),
-      // Lookahead (optional): one entry per state.
-      IREE_STRUCT_FIELD(lookahead_count, iree_tokenizer_regex_lookahead_t,
-                        &lookahead_offset),
-      // Anchor bitmaps (optional): 2 bitmaps of bitmap_qwords each.
-      IREE_STRUCT_ARRAY_FIELD(anchor_bitmap_count, bitmap_qwords, uint64_t,
-                              &anchor_bitmaps_offset),
-      // Branches (optional): 2 arrays of num_states each.
-      IREE_STRUCT_ARRAY_FIELD(branch_array_count, num_states,
-                              iree_tokenizer_regex_branch_mask_t,
-                              &branches_offset),
-      // Range header (optional): num_ranges + reserved.
-      IREE_STRUCT_FIELD(range_header_count, uint32_t, &range_header_offset),
-      // Range transitions (optional).
-      IREE_STRUCT_FIELD(range_array_count,
-                        iree_tokenizer_regex_dfa_range_transition_t,
-                        &range_transitions_offset)));
+      layout.ranges, &total_size,
+      IREE_STRUCT_FIELD(dfa->range_count,
+                        iree_tokenizer_regex_dfa_range_transition_t, NULL)));
 
-  // Allocate output buffer.
   uint8_t* data;
   IREE_RETURN_IF_ERROR(
       iree_allocator_malloc(allocator, total_size, (void**)&data));
-  memset(data, 0, total_size);
-
-  // Write header.
   iree_tokenizer_regex_dfa_header_t* header =
       (iree_tokenizer_regex_dfa_header_t*)data;
   header->magic = IREE_TOKENIZER_UTIL_REGEX_DFA_MAGIC;
   header->version = IREE_TOKENIZER_UTIL_REGEX_DFA_VERSION;
   header->flags = flags;
   header->num_states = num_states;
-  header->num_accepting = num_accepting;
-  header->start_state = 0;  // Start is always state 0.
-  header->unanchored_start_state = (uint16_t)dfa->unanchored_start->id;
+  header->num_branches = dfa->branch_count;
+  header->start_state = dfa->start->id;
+  header->unanchored_start_state = dfa->unanchored_start->id;
 
-  // Write transition table.
-  uint16_t* transitions = (uint16_t*)(data + transitions_offset);
-  for (uint32_t state_idx = 0; state_idx < dfa->state_count; ++state_idx) {
-    const iree_tokenizer_regex_dfa_state_t* state = dfa->states[state_idx];
-    uint16_t* state_trans = &transitions[state_idx * 256];
-    for (int byte = 0; byte < 256; ++byte) {
-      if (state->transitions[byte] == UINT32_MAX) {
-        state_trans[byte] = IREE_TOKENIZER_UTIL_REGEX_NO_TRANSITION;
-      } else {
-        state_trans[byte] = (uint16_t)state->transitions[byte];
-      }
+  // Copy the compiled rows verbatim. The allocator initializes index zero
+  // and any padding before the directory.
+  iree_tokenizer_regex_dfa_row_t* rows =
+      (iree_tokenizer_regex_dfa_row_t*)(header + 1);
+  for (uint32_t i = 0; i < num_states; ++i) {
+    rows[i] = dfa->states[i]->row;
+    if (rows[i].end_branch != IREE_TOKENIZER_UTIL_REGEX_NO_BRANCH) {
+      ++header->num_accepting;
+    }
+    if (dfa->range_count) {
+      uint32_t* indices = (uint32_t*)(data + layout.range_indices);
+      indices[i + 1] = dfa->states[i]->range_limit;
     }
   }
-
-  // Write accepting bitmap.
-  uint64_t* accepting_bitmap = (uint64_t*)(data + accepting_bitmap_offset);
-  for (uint32_t state_idx = 0; state_idx < dfa->state_count; ++state_idx) {
-    if (dfa->states[state_idx]->is_accepting) {
-      accepting_bitmap[state_idx / 64] |= (1ULL << (state_idx % 64));
-    }
-  }
-
-  // Write lookahead table (if any).
-  if (flags & IREE_TOKENIZER_UTIL_REGEX_DFA_FLAG_HAS_LOOKAHEAD) {
-    iree_tokenizer_regex_lookahead_t* lookahead =
-        (iree_tokenizer_regex_lookahead_t*)(data + lookahead_offset);
-    for (uint32_t state_idx = 0; state_idx < dfa->state_count; ++state_idx) {
-      const iree_tokenizer_regex_dfa_state_t* state = dfa->states[state_idx];
-      if (state->has_lookahead) {
-        lookahead[state_idx].type = (uint8_t)state->lookahead_type;
-        lookahead[state_idx].data = state->lookahead_data;
-        // Serialize PCRE-compatibility flag for match selection.
-        lookahead[state_idx].flags =
-            state->has_early_no_lookahead
-                ? IREE_TOKENIZER_UTIL_REGEX_LOOKAHEAD_FLAG_HAS_EARLY_NO_LOOKAHEAD
-                : IREE_TOKENIZER_UTIL_REGEX_LOOKAHEAD_FLAG_NONE;
-        lookahead[state_idx].fallback_branch = state->fallback_branch;
-      } else {
-        lookahead[state_idx].type = IREE_TOKENIZER_UTIL_REGEX_LOOKAHEAD_NONE;
-        lookahead[state_idx].data = 0;
-        lookahead[state_idx].flags =
-            IREE_TOKENIZER_UTIL_REGEX_LOOKAHEAD_FLAG_NONE;
-        lookahead[state_idx].fallback_branch = 0;
-      }
-    }
-  }
-
-  // Anchor and branch tables follow the packed four-byte lookahead entries.
-  if (flags & IREE_TOKENIZER_UTIL_REGEX_DFA_FLAG_HAS_ANCHORS) {
-    uint8_t* start_anchor_bitmap = data + anchor_bitmaps_offset;
-    uint8_t* end_anchor_bitmap =
-        start_anchor_bitmap + bitmap_qwords * sizeof(uint64_t);
-    for (uint32_t i = 0; i < num_states; ++i) {
-      const iree_tokenizer_regex_dfa_state_t* state = dfa->states[i];
-      if (state->requires_start_anchor) {
-        start_anchor_bitmap[i / 8] |= (uint8_t)(1u << (i % 8));
-      }
-      if (state->requires_end_anchor) {
-        end_anchor_bitmap[i / 8] |= (uint8_t)(1u << (i % 8));
-      }
-    }
-  }
-
-  if (flags & IREE_TOKENIZER_UTIL_REGEX_DFA_FLAG_HAS_BRANCHES) {
-    iree_tokenizer_regex_branch_mask_t* alive_branches =
-        (iree_tokenizer_regex_branch_mask_t*)(data + branches_offset);
-    iree_tokenizer_regex_branch_mask_t* accepting_branches =
-        alive_branches + num_states;
-    for (uint32_t i = 0; i < num_states; ++i) {
-      const iree_tokenizer_regex_dfa_state_t* state = dfa->states[i];
-      iree_unaligned_store_le_u64(alive_branches[i], state->alive_branches);
-      iree_unaligned_store_le_u64(accepting_branches[i],
-                                  state->accepting_branches);
-    }
-  }
-
-  // Write range transitions (if any).
-  if (flags & IREE_TOKENIZER_UTIL_REGEX_DFA_FLAG_HAS_RANGES) {
-    // Write range header: num_ranges (u16) + reserved (u16).
-    uint16_t* range_header = (uint16_t*)(data + range_header_offset);
-    range_header[0] = num_ranges;
-    range_header[1] = 0;  // Reserved.
-
-    // Write range transitions as flat array.
-    iree_tokenizer_regex_dfa_range_transition_t* range_transitions =
-        (iree_tokenizer_regex_dfa_range_transition_t*)(data +
-                                                       range_transitions_offset);
-    uint16_t range_idx = 0;
-    for (uint32_t state_idx = 0; state_idx < dfa->state_count; ++state_idx) {
-      const iree_tokenizer_regex_dfa_state_t* state = dfa->states[state_idx];
-      for (uint8_t r = 0; r < state->range_count; ++r) {
-        range_transitions[range_idx].from_state = (uint16_t)state_idx;
-        range_transitions[range_idx].target_state =
-            (uint16_t)state->range_transitions[r].target_id;
-        range_transitions[range_idx].start = state->range_transitions[r].start;
-        range_transitions[range_idx].end = state->range_transitions[r].end;
-        ++range_idx;
-      }
-    }
+  if (dfa->range_count) {
+    memcpy(data + layout.ranges, dfa->ranges, total_size - layout.ranges);
   }
 
   *out_data = data;

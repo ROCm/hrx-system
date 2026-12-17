@@ -19,7 +19,7 @@
 //   pre-compiled at build time, while still supporting on-demand compilation
 //   from JSON tokenizer configs at runtime when needed.
 //
-// Supported Features (covers 95%+ of HuggingFace tokenizers):
+// Supported Features:
 //   - Literals: a, ab, abc
 //   - Any character: .
 //   - Character classes: [abc], [a-z], [^abc]
@@ -46,13 +46,10 @@
 //   - \D = [^0-9] (anything except ASCII digits)
 //   - \w = [a-zA-Z0-9_] (ASCII word chars only, not Unicode letters/digits)
 //   - \W = [^a-zA-Z0-9_] (anything except ASCII word chars)
-//   - \s = ASCII whitespace + Unicode White_Space property (via
-//   PSEUDO_WHITESPACE)
+//   - \s = Unicode White_Space (including ASCII whitespace)
 //   - \S = non-whitespace (complement of \s)
 //
-//   Note: \d and \w are ASCII-only for compatibility with Python's re module
-//   default behavior and most tokenizer patterns. Use \p{N} and [\p{L}\p{N}_]
-//   for Unicode-aware digit/word matching.
+//   Use \p{N} and [\p{L}\p{N}_] for Unicode-aware digit/word matching.
 //
 // Matching Semantics:
 //   - Matches start as early as possible; alternatives are leftmost-longest
@@ -60,7 +57,8 @@
 //   - With branch priorities, the earliest viable branch wins and extends
 //     greedily while that branch remains live
 //   - Search mode: The executor finds matches anywhere in input (not anchored)
-//   - After failed partial match, executor rescans from match_start + 1
+//   - After failed partial match, search advances one decoded character from
+//   the start
 //   - Example: Pattern "ab" on "aab" finds match at position 1
 //
 // Streaming:
@@ -74,7 +72,7 @@
 //   that is still available. One-shot execution retains the complete view.
 //
 // Why DFA:
-//   - Constant-time transition lookup for each consumed codepoint
+//   - Direct byte/category lookup with optional per-state Unicode intervals
 //   - Streamable execution with checkpoint/resume support
 //   - Pre-compilable to compact binary format
 //   - Fixed-size streaming state with bounded cross-chunk replay storage
@@ -116,18 +114,9 @@ extern "C" {
   (((uint32_t)'I') | ((uint32_t)'T' << 8) | ((uint32_t)'D' << 16) | \
    ((uint32_t)'F' << 24))
 
-// Current DFA binary format version.
-// Increment when making breaking changes to the format.
-//
-// Layout: header + transitions + bitmap + lookahead + anchors
-//   - Dense 256-entry transition table per state (512 bytes/state)
-//   - Maximum 65534 states (65535 reserved for NO_TRANSITION sentinel)
-//
-// ALIGNMENT: DFA data must be 8-byte aligned for zero-copy loading.
-// The accepting_bitmap uses uint64_t which requires 8-byte alignment on
-// strict architectures (ARM, SPARC). Unaligned data will be rejected by
-// iree_tokenizer_regex_dfa_load() with INVALID_ARGUMENT status.
-#define IREE_TOKENIZER_UTIL_REGEX_DFA_VERSION 2
+// The compiler and loader use a single table format. The base address must
+// be four-byte aligned for the zero-copy view.
+#define IREE_TOKENIZER_UTIL_REGEX_DFA_VERSION 3
 
 // Sentinel value for "no transition" in the transition table.
 #define IREE_TOKENIZER_UTIL_REGEX_NO_TRANSITION 0xFFFFu
@@ -141,9 +130,8 @@ extern "C" {
 // Unicode Pseudo-Bytes
 //===----------------------------------------------------------------------===//
 
-// The DFA operates on bytes (0-255), but we need to match Unicode categories
-// (\p{L}, \p{N}, etc.) which span multiple codepoints. We use "pseudo-bytes"
-// in the range 0x80-0x8F (invalid as UTF-8 lead bytes) to represent categories.
+// Each row contains 128 ASCII columns followed by eight category columns.
+// The latter use "pseudo-bytes" 0x80-0x87, all invalid as UTF-8 lead bytes.
 //
 // At runtime, the executor decodes UTF-8 codepoints, classifies them via
 // iree_unicode_category(), and looks up transitions using the pseudo-byte.
@@ -153,67 +141,38 @@ extern "C" {
 // When executing on "Hello", 'H' (0x48) uses direct lookup, but on "Héllo",
 // the 'é' (U+00E9) is classified as Letter and uses PSEUDO_LETTER transition.
 
+// The low three bits of a pseudo-byte select a major Unicode category by
+// bit position in iree_unicode_category_t. NEL (U+0085) is the one non-ASCII
+// control with White_Space. All other non-ASCII whitespace is a separator.
 typedef enum iree_tokenizer_regex_pseudo_byte_e {
-  // Unicode categories (0x80-0x87).
-  IREE_TOKENIZER_UTIL_REGEX_PSEUDO_LETTER = 0x80,     // \p{L} - Letters
-  IREE_TOKENIZER_UTIL_REGEX_PSEUDO_NUMBER = 0x81,     // \p{N} - Numbers
-  IREE_TOKENIZER_UTIL_REGEX_PSEUDO_PUNCT = 0x82,      // \p{P} - Punctuation
-  IREE_TOKENIZER_UTIL_REGEX_PSEUDO_MARK = 0x83,       // \p{M} - Marks
-  IREE_TOKENIZER_UTIL_REGEX_PSEUDO_SYMBOL = 0x84,     // \p{S} - Symbols
-  IREE_TOKENIZER_UTIL_REGEX_PSEUDO_SEPARATOR = 0x85,  // \p{Z} - Separators
-  IREE_TOKENIZER_UTIL_REGEX_PSEUDO_OTHER = 0x86,      // \p{C} - Other
-  IREE_TOKENIZER_UTIL_REGEX_PSEUDO_WHITESPACE =
-      0x87,  // \s (non-ASCII whitespace)
+  IREE_TOKENIZER_UTIL_REGEX_PSEUDO_LETTER = 0x80,
+  IREE_TOKENIZER_UTIL_REGEX_PSEUDO_MARK = 0x81,
+  IREE_TOKENIZER_UTIL_REGEX_PSEUDO_NUMBER = 0x82,
+  IREE_TOKENIZER_UTIL_REGEX_PSEUDO_PUNCT = 0x83,
+  IREE_TOKENIZER_UTIL_REGEX_PSEUDO_SYMBOL = 0x84,
+  IREE_TOKENIZER_UTIL_REGEX_PSEUDO_SEPARATOR = 0x85,
+  IREE_TOKENIZER_UTIL_REGEX_PSEUDO_OTHER = 0x86,
+  IREE_TOKENIZER_UTIL_REGEX_PSEUDO_NEL = 0x87,
   IREE_TOKENIZER_UTIL_REGEX_PSEUDO_COUNT = 8,
 } iree_tokenizer_regex_pseudo_byte_t;
 
-//===----------------------------------------------------------------------===//
-// Exact Codepoint Ranges
-//===----------------------------------------------------------------------===//
+// Returns the set of category columns reachable in an inclusive non-ASCII
+// interval. Includes malformed bytes where the decoder produces U+FFFD.
+uint8_t iree_tokenizer_regex_range_categories(uint32_t first, uint32_t last);
 
-// Maximum number of exact codepoint ranges in a character class.
-// This limit keeps the match_class structure cache-friendly (2 cache lines)
-// while supporting the Unicode ranges found in HuggingFace tokenizers
-// (e.g., DeepSeek's [一-龥] or BLOOM's multi-script punctuation).
-// Exceeding this limit produces a compile-time error with guidance to
-// use \p{L} for broad matching instead of many literal ranges.
-#define IREE_TOKENIZER_UTIL_REGEX_MAX_CHAR_CLASS_RANGES 10
-
-// An exact Unicode codepoint range [start, end] (inclusive).
-// Used for precise matching of literal Unicode ranges in character classes
-// like [一-龥] (U+4E00-U+9FA5). Ranges are stored sorted by start codepoint
-// to enable early-exit optimization during matching.
-typedef struct iree_tokenizer_regex_codepoint_range_t {
-  // First codepoint in range (inclusive).
-  uint32_t start;
-  // Last codepoint in range (inclusive).
-  uint32_t end;
-} iree_tokenizer_regex_codepoint_range_t;
-
-// A DFA range transition maps a codepoint range to a target state.
-// When the executor sees a codepoint in [start, end], it transitions to
-// target_state. Range transitions are checked BEFORE pseudo-byte fallback,
-// enabling exact matching that would otherwise over-approximate via categories.
-//
-// Binary format for range transitions section (when HAS_RANGES flag is set):
-//   uint16_t num_ranges     // Total number of range transitions
-//   uint16_t reserved       // Padding for 4-byte alignment
-//   iree_tokenizer_regex_dfa_range_transition_t[num_ranges]  // Flat array
-//
-// The flat array design enables zero-copy loading without per-DFA allocation.
-// At runtime, we linear-search the array for ranges matching the current state.
-// This is O(n) in the number of ranges, but tokenizers typically have 0-4
-// ranges total, so this is negligible compared to UTF-8 decoding overhead.
+// The matching exact predicates are constant throughout a range. Predicates
+// from other branches can still depend on the scalar's category. Each entry
+// gives the combined destination, including NO_TRANSITION for an exclusion.
 typedef struct iree_tokenizer_regex_dfa_range_transition_t {
-  // DFA state this range applies to.
-  uint16_t from_state;
-  // DFA state to transition to on match.
-  uint16_t target_state;
-  uint32_t start;  // Range start (inclusive).
-  uint32_t end;    // Range end (inclusive).
+  // First scalar in the range.
+  uint32_t start;
+  // Last scalar in the range, inclusive.
+  uint32_t end;
+  // Destinations indexed by pseudo-byte minus 0x80.
+  uint16_t targets[IREE_TOKENIZER_UTIL_REGEX_PSEUDO_COUNT];
 } iree_tokenizer_regex_dfa_range_transition_t;
-static_assert(sizeof(iree_tokenizer_regex_dfa_range_transition_t) == 12,
-              "range transition must be 12 bytes");
+static_assert(sizeof(iree_tokenizer_regex_dfa_range_transition_t) == 24,
+              "range transition must be 24 bytes");
 
 //===----------------------------------------------------------------------===//
 // DFA Header
@@ -222,58 +181,27 @@ static_assert(sizeof(iree_tokenizer_regex_dfa_range_transition_t) == 12,
 // DFA header flags.
 typedef enum iree_tokenizer_regex_dfa_flag_bits_e {
   IREE_TOKENIZER_UTIL_REGEX_DFA_FLAG_NONE = 0,
-  // DFA has lookahead data (lookahead table follows accepting bitmap).
-  IREE_TOKENIZER_UTIL_REGEX_DFA_FLAG_HAS_LOOKAHEAD = 1 << 0,
-  // DFA uses Unicode pseudo-bytes for category matching (\p{L}, \s, etc.).
-  // The executor always performs UTF-8 decoding; this flag indicates the
-  // DFA contains category-based transitions rather than ASCII-only patterns.
-  IREE_TOKENIZER_UTIL_REGEX_DFA_FLAG_UNICODE = 1 << 1,
-  // DFA is case-insensitive (ASCII letters only).
-  // This flag is informational for tooling and debugging. The compiler
-  // is responsible for emitting transitions for both cases (e.g., 'a'
-  // and 'A' transitions for case-insensitive [a-z]). The executor does
-  // not perform runtime case folding.
-  IREE_TOKENIZER_UTIL_REGEX_DFA_FLAG_CASE_INSENSITIVE = 1 << 2,
-  // DFA has anchor bitmaps (start_anchor and end_anchor bitmaps follow).
-  // Start anchor: states that require match to start at position 0.
-  // End anchor: accepting states that require match to end at end of input.
-  IREE_TOKENIZER_UTIL_REGEX_DFA_FLAG_HAS_ANCHORS = 1 << 3,
-  // DFA has branch tracking bitmasks for PCRE-compatible alternation.
-  // alive_branches: which alternation branches can reach each state.
-  // accepting_branches: which branches accept at each state.
-  IREE_TOKENIZER_UTIL_REGEX_DFA_FLAG_HAS_BRANCHES = 1 << 4,
-  // DFA has exact codepoint range transitions.
-  // Ranges are stored per-state and checked before pseudo-byte fallback.
-  // This enables precise matching of Unicode ranges like [一-龥].
-  IREE_TOKENIZER_UTIL_REGEX_DFA_FLAG_HAS_RANGES = 1 << 5,
+  // Some edges match non-ASCII characters.
+  IREE_TOKENIZER_UTIL_REGEX_DFA_FLAG_UNICODE = 1 << 0,
+  // Only the initial state at absolute offset zero can begin a match.
+  IREE_TOKENIZER_UTIL_REGEX_DFA_FLAG_ANCHORED = 1 << 1,
+  // The rows are followed by an interval directory and intervals.
+  IREE_TOKENIZER_UTIL_REGEX_DFA_FLAG_HAS_RANGES = 1 << 2,
 } iree_tokenizer_regex_dfa_flag_bits_t;
-typedef uint16_t iree_tokenizer_regex_dfa_flags_t;
+typedef uint8_t iree_tokenizer_regex_dfa_flags_t;
 
-// Binary DFA header. All fields are little-endian and sections are packed.
-// An odd number of four-byte lookahead entries leaves subsequent sections
-// only four-byte aligned, including the 64-bit anchor and branch data.
-// The header is followed by:
-//   1. Transition table: uint16_t[num_states][256]
-//   2. Accepting bitmap: uint64_t[ceil(num_states/64)]
-//   3. Lookahead table (if HAS_LOOKAHEAD):
-//        iree_tokenizer_regex_lookahead_t[num_states]
-//   4. Start anchor bitmap (if HAS_ANCHORS): uint64_t[ceil(num_states/64)]
-//        States that require matching to start at position 0.
-//   5. End anchor bitmap (if HAS_ANCHORS): uint64_t[ceil(num_states/64)]
-//        Accepting states that require matching to end at end of input.
-//   6. Alive branches (if HAS_BRANCHES): uint64_t[num_states]
-//        For each state, which alternation branches can reach it.
-//   7. Accepting branches (if HAS_BRANCHES): uint64_t[num_states]
-//        For each state, which branches accept at this state.
-//   8. Range transitions (if HAS_RANGES):
-//        uint16_t num_ranges   // Total range count
-//        uint16_t reserved     // Padding for alignment
-//        iree_tokenizer_regex_dfa_range_transition_t[num_ranges]  // Flat
-//        array
+// Binary DFA header. See iree_tokenizer_regex_dfa_layout for the shared
+// section order. Each table is naturally aligned within the buffer.
 typedef struct iree_tokenizer_regex_dfa_header_t {
-  uint32_t magic;    // = DFA_MAGIC.
-  uint16_t version;  // Format version.
-  uint16_t flags;    // iree_tokenizer_regex_dfa_flags_t.
+  // IREE_TOKENIZER_UTIL_REGEX_DFA_MAGIC.
+  uint32_t magic;
+  // IREE_TOKENIZER_UTIL_REGEX_DFA_VERSION.
+  uint16_t version;
+  // Optional sections and pattern flags.
+  iree_tokenizer_regex_dfa_flags_t flags;
+  // Number of alternation priorities. Leftmost-longest patterns use one.
+  uint8_t num_branches;
+  // Number of rows in the transition table.
   uint16_t num_states;
   // Number of accepting states (for validation).
   uint16_t num_accepting;
@@ -297,50 +225,10 @@ enum iree_tokenizer_regex_lookahead_type_e {
   IREE_TOKENIZER_UTIL_REGEX_LOOKAHEAD_NEG_CHAR = 1,
   // Negative lookahead for shorthand class: (?!\S), (?!\s), (?!\d), etc.
   IREE_TOKENIZER_UTIL_REGEX_LOOKAHEAD_NEG_SHORTHAND = 2,
-  // Negative lookahead for character class: (?![abc]), (?![a-z])
-  // The class is stored as a 256-bit bitmap in lookahead_data.
-  IREE_TOKENIZER_UTIL_REGEX_LOOKAHEAD_NEG_CLASS = 3,
-
-  // Lookahead types with fallback (for alternation patterns like
-  // \s+(?!\S)|\s+). When alternation has both lookahead and non-lookahead
-  // branches, the DFA state is accepting for BOTH. The executor must track two
-  // positions:
-  //   1. Last position where lookahead passed (preferred)
-  //   2. Last position where fallback would accept (used if lookahead fails)
-  // This gives PCRE-like semantics where the lookahead branch has priority.
-  IREE_TOKENIZER_UTIL_REGEX_LOOKAHEAD_NEG_CHAR_WITH_FALLBACK = 4,
-  IREE_TOKENIZER_UTIL_REGEX_LOOKAHEAD_NEG_SHORTHAND_WITH_FALLBACK = 5,
-  IREE_TOKENIZER_UTIL_REGEX_LOOKAHEAD_NEG_CLASS_WITH_FALLBACK = 6,
+  // Case-insensitive ASCII literal stored as a lowercase letter.
+  IREE_TOKENIZER_UTIL_REGEX_LOOKAHEAD_NEG_FOLDED_CHAR = 3,
 };
 typedef uint8_t iree_tokenizer_regex_lookahead_type_t;
-
-// Flags for PCRE-compatible match selection in lookahead table.
-// See nfa.h accept struct comment for full documentation on limitations.
-typedef enum iree_tokenizer_regex_lookahead_flag_bits_e {
-  IREE_TOKENIZER_UTIL_REGEX_LOOKAHEAD_FLAG_NONE = 0,
-  // True if alternation has a non-lookahead branch BEFORE the first lookahead.
-  // When set, prefer longer match (independent branch extends greedily).
-  // When not set, prefer lookahead-passed position (fallback branches).
-  IREE_TOKENIZER_UTIL_REGEX_LOOKAHEAD_FLAG_HAS_EARLY_NO_LOOKAHEAD = 1u << 0,
-} iree_tokenizer_regex_lookahead_flag_bits_t;
-typedef uint8_t iree_tokenizer_regex_lookahead_flags_t;
-
-// Lookahead data for a single state.
-// For LOOKAHEAD_NEG_CHAR: data is the character to NOT match.
-// For LOOKAHEAD_NEG_SHORTHAND: data encodes the shorthand type.
-// For LOOKAHEAD_NEG_CLASS: data is offset into extended lookahead bitmap table.
-typedef struct iree_tokenizer_regex_lookahead_t {
-  // Predicate evaluated against the next codepoint.
-  iree_tokenizer_regex_lookahead_type_t type;
-  // Character or shorthand selected by the predicate type.
-  uint8_t data;
-  // Ordering of conditional and unconditional accept paths.
-  iree_tokenizer_regex_lookahead_flags_t flags;
-  // Highest-priority unconditional accept for WITH_FALLBACK states.
-  uint8_t fallback_branch;
-} iree_tokenizer_regex_lookahead_t;
-static_assert(sizeof(iree_tokenizer_regex_lookahead_t) == 4,
-              "lookahead entry must be 4 bytes");
 
 // Shorthand class identifiers for LOOKAHEAD_NEG_SHORTHAND.
 typedef enum iree_tokenizer_regex_shorthand_e {
@@ -351,6 +239,42 @@ typedef enum iree_tokenizer_regex_shorthand_e {
   IREE_TOKENIZER_UTIL_REGEX_SHORTHAND_w = 4,  // \w - word character
   IREE_TOKENIZER_UTIL_REGEX_SHORTHAND_W = 5,  // \W - non-word character
 } iree_tokenizer_regex_shorthand_t;
+
+// Lower branch indices have priority. The sentinel sorts after every branch.
+#define IREE_TOKENIZER_UTIL_REGEX_NO_BRANCH UINT8_MAX
+#define IREE_TOKENIZER_UTIL_REGEX_COLUMN_COUNT \
+  (0x80 + IREE_TOKENIZER_UTIL_REGEX_PSEUDO_COUNT)
+
+// A row combines all paths that survive the same input prefix. Each outcome
+// needs only its earliest accepting branch. With one priority this gives
+// leftmost-longest matching. Competing lookaheads preserve alternative order.
+typedef struct iree_tokenizer_regex_dfa_row_t {
+  // Dense destinations for ASCII bytes and non-ASCII category columns.
+  uint16_t transitions[IREE_TOKENIZER_UTIL_REGEX_COLUMN_COUNT];
+  // Earliest branch that can still accept, now or after consuming more input.
+  uint8_t live_branch;
+  // Earliest branch that accepts if the negative lookahead passes.
+  uint8_t accept_branch;
+  // Earliest unconditional acceptance, even if the lookahead fails.
+  uint8_t fallback_branch;
+  // Earliest acceptance at end of input, including paths through $.
+  uint8_t end_branch;
+  // Test of the next character, or NONE if pass and fallback agree.
+  iree_tokenizer_regex_lookahead_type_t lookahead_type;
+  // ASCII character or shorthand identifier selected by lookahead_type.
+  uint8_t lookahead_data;
+} iree_tokenizer_regex_dfa_row_t;
+static_assert(sizeof(iree_tokenizer_regex_dfa_row_t) == 278,
+              "DFA row must contain 136 destinations and a 6-byte decision");
+
+// Validates progress when admitting a new pattern or an untrusted table.
+// Returns a diagnostic for empty matches, or NULL. The ranges describe
+// only the initial row.
+const char* iree_tokenizer_regex_start_error(
+    const iree_tokenizer_regex_dfa_row_t* start,
+    const iree_tokenizer_regex_dfa_row_t* unanchored_start,
+    const iree_tokenizer_regex_dfa_range_transition_t* ranges,
+    uint32_t range_count);
 
 //===----------------------------------------------------------------------===//
 // Match Result
@@ -374,40 +298,63 @@ typedef iree_status_t (*iree_tokenizer_regex_match_callback_fn_t)(
 // DFA Handle
 //===----------------------------------------------------------------------===//
 
-// One packed little-endian mask per DFA state, with a bit per branch.
-typedef uint8_t iree_tokenizer_regex_branch_mask_t[sizeof(uint64_t)];
-
-// Opaque handle to a loaded DFA.
-// This is a lightweight view into the binary DFA data (zero-copy when mmap'd).
+// Read-only view borrowing all tables from the loaded buffer.
 typedef struct iree_tokenizer_regex_dfa_t {
   // Header at the start of the serialized data.
   const iree_tokenizer_regex_dfa_header_t* header;
-  // [num_states][256] transition table.
-  const uint16_t* transitions;
-  // Bit i = state i is accepting.
-  const uint64_t* accepting_bitmap;
-  // Optional lookahead predicate per state.
-  const iree_tokenizer_regex_lookahead_t* lookahead;
-  // Optional packed bitmap of states requiring a match at the start of input.
-  const uint8_t* start_anchor_bitmap;
-  // Optional packed bitmap of states requiring a match at the end of input.
-  const uint8_t* end_anchor_bitmap;
-  // Optional mask of branches still alive at each state.
-  const iree_tokenizer_regex_branch_mask_t* alive_branches;
-  // Optional mask of branches accepting at each state.
-  const iree_tokenizer_regex_branch_mask_t* accepting_branches;
-  // Range transitions: flat array for zero-copy loading. NULL if no ranges.
-  // At runtime, linear-search for ranges matching current state.
+  // Dense transitions and acceptance decisions indexed by state.
+  const iree_tokenizer_regex_dfa_row_t* rows;
+  // First range index per state, followed by the total count. NULL if empty.
+  const uint32_t* range_indices;
+  // Sorted, disjoint intervals within each state's slice. NULL if empty.
   const iree_tokenizer_regex_dfa_range_transition_t* ranges;
-  // Number of range transitions (0 if no ranges).
-  uint16_t num_ranges;
 } iree_tokenizer_regex_dfa_t;
 
 //===----------------------------------------------------------------------===//
 // Streaming Execution State
 //===----------------------------------------------------------------------===//
 
-// State for streaming DFA execution.
+// An output callback may suspend after a match has become final. That
+// match must be delivered before resuming the search in the suffix.
+enum iree_tokenizer_regex_exec_phase_e {
+  IREE_TOKENIZER_UTIL_REGEX_SEARCHING = 0,
+  IREE_TOKENIZER_UTIL_REGEX_MATCHING,
+  IREE_TOKENIZER_UTIL_REGEX_EMITTING,
+};
+typedef uint8_t iree_tokenizer_regex_exec_phase_t;
+
+// The matcher owns offsets and decisions, never input bytes. Consumers that
+// retain the uncommitted suffix need only this cursor.
+typedef struct iree_tokenizer_regex_cursor_t {
+  // Start position of current potential match.
+  iree_host_size_t match_start;
+  // Exclusive end of the best match so far, valid when a branch has accepted.
+  iree_host_size_t match_end;
+  // Row describing the current input prefix, including any pending lookahead.
+  uint16_t dfa_state;
+  // Priority of the best match so far, or NO_BRANCH.
+  uint8_t best_branch;
+  // Whether we are searching, extending a match, or delivering its result.
+  iree_tokenizer_regex_exec_phase_t phase;
+} iree_tokenizer_regex_cursor_t;
+
+// Start a new search. Only absolute position zero permits paths through ^.
+static inline void iree_tokenizer_regex_cursor_reset(
+    iree_tokenizer_regex_cursor_t* cursor,
+    const iree_tokenizer_regex_dfa_t* dfa, iree_host_size_t position) {
+  cursor->dfa_state =
+      position ? dfa->header->unanchored_start_state : dfa->header->start_state;
+  cursor->match_start = position;
+  cursor->best_branch = IREE_TOKENIZER_UTIL_REGEX_NO_BRANCH;
+  cursor->phase = IREE_TOKENIZER_UTIL_REGEX_SEARCHING;
+}
+
+static inline bool iree_tokenizer_regex_cursor_has_pending(
+    const iree_tokenizer_regex_cursor_t* cursor) {
+  return cursor->phase != IREE_TOKENIZER_UTIL_REGEX_SEARCHING;
+}
+
+// State for streaming DFA execution with transient input chunks.
 //
 // This allows feeding text in chunks while maintaining match state across
 // calls. The state is O(1) size and can be stack-allocated.
@@ -438,52 +385,13 @@ typedef struct iree_tokenizer_regex_dfa_t {
 //   Replay beyond the retained buffer returns IREE_STATUS_OUT_OF_RANGE.
 //   Finalization may additionally use a caller-retained suffix.
 typedef struct iree_tokenizer_regex_exec_state_t {
-  // Start position of current potential match.
-  iree_host_size_t match_start;
-  // End position where lookahead passed (or unconditional accept if no
-  // lookahead).
-  iree_host_size_t last_accept;
-  uint16_t dfa_state;  // Current DFA state.
-  // Whether we're tracking a potential match.
-  bool in_match;
-  // Whether we've seen an accepting state.
-  bool has_accept;
-
-  // Pending lookahead state for chunk boundary handling.
-  // When we reach an accepting state with lookahead at chunk end, we can't
-  // evaluate the lookahead until we see the next character. We store the
-  // pending state here and resolve it on the next chunk or at finalize.
-  // Waiting for next char for lookahead.
-  bool pending_lookahead;
-  // DFA state awaiting lookahead check.
-  uint16_t pending_lookahead_state;
-  // Match end position if accepted.
-  iree_host_size_t pending_match_end;
-
-  // Fallback acceptance for mixed lookahead/non-lookahead alternation.
-  // For patterns like \s+(?!\S)|\s+, the DFA state accepts for BOTH branches.
-  // We track positions separately:
-  //   - last_accept/has_accept: Position where lookahead PASSED
-  //   - last_accept_fallback/has_accept_fallback: Position that would accept
-  //     without lookahead (fallback)
-  // At match boundary, we prefer lookahead-passed position. Only if no
-  // lookahead-passed position exists do we use the fallback.
-  // Have a fallback accept position.
-  bool has_accept_fallback;
-  iree_host_size_t last_accept_fallback;  // Fallback position.
-
-  // Branch-aware best candidate tracking (for PCRE-compatible alternation).
-  // Only used when DFA has HAS_BRANCHES flag set.
-  // Tracks the highest-priority branch that has accepted so far.
-  // Lowest accepting branch (0=highest priority, 64=none).
-  uint8_t best_branch_idx;
-  // End position of best candidate.
-  iree_host_size_t best_match_end;
+  // Decisions shared with callers that retain their own input.
+  iree_tokenizer_regex_cursor_t cursor;
 
   // Rewind buffer for cross-chunk backtracking.
   //
   // When a partial match starts in chunk A and fails in chunk B, proper
-  // leftmost-longest semantics require trying match_start + 1. If match_start
+  // search resumes one decoded character after the start. If match_start
   // is in a previous chunk, we need those bytes to backtrack correctly.
   //
   // At the end of each chunk, if we're in a partial match, we copy bytes from
@@ -498,6 +406,12 @@ typedef struct iree_tokenizer_regex_exec_state_t {
   iree_host_size_t rewind_buffer_start;   // Absolute offset of buffer[0].
 } iree_tokenizer_regex_exec_state_t;
 
+// A partial match or a suspended emission still owns its input prefix.
+static inline bool iree_tokenizer_regex_exec_has_pending(
+    const iree_tokenizer_regex_exec_state_t* state) {
+  return iree_tokenizer_regex_cursor_has_pending(&state->cursor);
+}
+
 //===----------------------------------------------------------------------===//
 // Stride (DFA execution acceleration)
 //===----------------------------------------------------------------------===//
@@ -507,10 +421,8 @@ typedef struct iree_tokenizer_regex_exec_state_t {
 // skipping per-byte bookkeeping for boring states and scanning entire runs
 // for self-loop states.
 //
-// A state is "boring" when it is non-accepting, has no lookahead, no anchors,
-// and all branches are still alive (no branch-commit can trigger). For these
-// states, the DFA transition lookup alone determines the next state — no
-// bookkeeping is needed beyond updating dfa_state and position.
+// A state is "boring" when it cannot accept and the highest-priority
+// branch remains live. Entering it cannot commit a match.
 //
 // Single slab allocation using IREE_STRUCT_LAYOUT:
 //   [iree_tokenizer_regex_stride_t header]
@@ -545,7 +457,7 @@ static inline bool iree_tokenizer_regex_stride_is_boring(
 
 // Returns the self-loop category for a state, or 0xFF if no self-loop.
 // A self-loop category C means: for all ASCII bytes in category C,
-// transitions[state * 256 + byte] == state.
+// the dense transition returns to the same state.
 static inline uint8_t iree_tokenizer_regex_stride_self_loop_category(
     const iree_tokenizer_regex_stride_t* stride, uint16_t state) {
   const uint8_t* table =
@@ -622,7 +534,7 @@ static inline bool iree_tokenizer_regex_split_creates_bpe_boundaries(
 // binary data. The caller must ensure |data| remains valid for the lifetime
 // of |out_dfa|.
 //
-// |data| is the 8-byte aligned binary DFA data (must remain valid).
+// |data| is the 4-byte aligned binary DFA data (must remain valid).
 // |out_dfa| receives the loaded DFA handle.
 //
 // Returns:
@@ -634,8 +546,8 @@ iree_status_t iree_tokenizer_regex_dfa_load(
 
 // Validates a loaded DFA for internal consistency.
 //
-// This performs additional validation beyond load-time checks:
-// - Verifies accepting state count matches bitmap population count
+// The loader calls this after establishing the extent of every table:
+// - Checks acceptance priorities and the number of accepting states
 // - Checks all transitions reference valid states or NO_TRANSITION
 // - Validates lookahead data if present
 //
@@ -671,30 +583,11 @@ static inline bool iree_tokenizer_regex_dfa_uses_unicode(
   return (dfa->header->flags & IREE_TOKENIZER_UTIL_REGEX_DFA_FLAG_UNICODE) != 0;
 }
 
-// Returns true if state |index| is an accepting state.
-//
-// Branch-free implementation for hot path performance. The state parameter
-// comes from dfa_step() which only returns valid states or NO_TRANSITION.
-// Callers check for NO_TRANSITION before calling this function, so state is
-// always valid in the hot path. DFA validation
-// (iree_tokenizer_regex_dfa_validate) ensures all states reference valid
-// indices at load time.
+// End of input satisfies both $ and negative lookahead. A state can
+// accept under some condition exactly when it can accept at end of input.
 static inline bool iree_tokenizer_regex_dfa_is_accepting(
     const iree_tokenizer_regex_dfa_t* dfa, uint16_t state) {
-  uint64_t word = dfa->accepting_bitmap[state / 64];
-  return (word >> (state % 64)) & 1;
-}
-
-// Tests a state in either optional, little-endian anchor bitmap.
-static inline bool iree_tokenizer_regex_requires_anchor(const uint8_t* bitmap,
-                                                        uint16_t state) {
-  return bitmap && (bitmap[state / 8] & (1u << (state % 8))) != 0;
-}
-
-// Reads all branch bits for one state in a present branch table.
-static inline uint64_t iree_tokenizer_regex_branch_mask(
-    const iree_tokenizer_regex_branch_mask_t* masks, uint16_t state) {
-  return iree_unaligned_load_le_u64(masks[state]);
+  return dfa->rows[state].end_branch != IREE_TOKENIZER_UTIL_REGEX_NO_BRANCH;
 }
 
 //===----------------------------------------------------------------------===//
@@ -706,37 +599,49 @@ static inline uint64_t iree_tokenizer_regex_branch_mask(
 // Checks exact codepoint range transitions first (for patterns like [一-龥]),
 // then falls back to byte/pseudo-byte transitions.
 //
-// |byte| is the ASCII byte or Unicode category for |codepoint|. Exact
-// ranges can overlap the numeric values of category bytes.
+// |byte| must be an ASCII byte or a category column (0x80-0x87) for
+// |codepoint|. UTF-8 lead and continuation bytes are never column indices.
 //
 // Returns the next state or IREE_TOKENIZER_UTIL_REGEX_NO_TRANSITION.
 static inline uint16_t iree_tokenizer_regex_dfa_step(
     const iree_tokenizer_regex_dfa_t* dfa, uint16_t current_state,
     uint32_t codepoint, uint8_t byte) {
-  // Check exact codepoint range transitions first.
-  if (dfa->num_ranges > 0) {
-    for (uint16_t i = 0; i < dfa->num_ranges; ++i) {
+  const uint8_t category = (uint8_t)(byte - 0x80);
+  if (category < IREE_TOKENIZER_UTIL_REGEX_PSEUDO_COUNT && dfa->range_indices) {
+    uint32_t lo = dfa->range_indices[current_state];
+    uint32_t hi = dfa->range_indices[current_state + 1];
+    while (lo < hi) {
+      const uint32_t mid = lo + (hi - lo) / 2;
       const iree_tokenizer_regex_dfa_range_transition_t* range =
-          &dfa->ranges[i];
-      if (range->from_state != current_state) {
-        continue;
-      }
+          &dfa->ranges[mid];
       if (codepoint < range->start) {
-        continue;  // Before this range.
-      }
-      if (codepoint <= range->end) {
-        return range->target_state;  // Exact match!
+        hi = mid;
+      } else if (codepoint > range->end) {
+        lo = mid + 1;
+      } else {
+        return range->targets[category];
       }
     }
   }
-
-  // Fall back to byte/pseudo-byte transition.
-  return dfa->transitions[(iree_host_size_t)current_state * 256 + byte];
+  return dfa->rows[current_state].transitions[byte];
 }
 
 //===----------------------------------------------------------------------===//
 // Streaming Executor
 //===----------------------------------------------------------------------===//
+
+// Scans the newly appended suffix of a caller-owned view, beginning at
+// |scanned_prefix|. The view starts at |base_offset| in the stream and must
+// include the entire pending match. No bytes are copied. Set |final| when
+// the view ends the span. A callback failure suspends the confirmed match.
+// Resume with that match's end as the next scan position to redeliver it
+// before scanning the suffix.
+iree_status_t iree_tokenizer_regex_cursor_advance(
+    const iree_tokenizer_regex_dfa_t* dfa,
+    iree_tokenizer_regex_cursor_t* cursor, iree_string_view_t input,
+    iree_host_size_t base_offset, iree_host_size_t scanned_prefix, bool final,
+    const iree_tokenizer_regex_stride_t* stride,
+    iree_tokenizer_regex_match_callback_fn_t callback, void* user_data);
 
 // Initializes execution state for a new matching session.
 //
@@ -766,7 +671,8 @@ void iree_tokenizer_regex_exec_initialize(
 // |callback| is invoked for each complete match found (may be NULL).
 // |user_data| is passed to the callback.
 //
-// Returns status from callback if it returns non-OK.
+// A callback error stops the scan at a confirmed match. Reinitialize before
+// feeding again, or finalize with the retained suffix to finish this input.
 iree_status_t iree_tokenizer_regex_exec_feed(
     const iree_tokenizer_regex_dfa_t* dfa,
     iree_tokenizer_regex_exec_state_t* state, iree_string_view_t chunk,
@@ -776,8 +682,9 @@ iree_status_t iree_tokenizer_regex_exec_feed(
 // Finalizes execution, flushing any pending match at end of input.
 //
 // Must be called after all chunks have been fed to ensure the final match
-// (if any) is emitted. After this call, the state should not be reused
-// without calling exec_init again.
+// (if any) is emitted. A callback that has run out of output space may
+// resume by calling finalize again with the same input tail. After successful
+// finalization the state must be reinitialized before reuse.
 //
 // |dfa| is the DFA that was executed.
 // |state| is the execution state.
@@ -802,8 +709,7 @@ iree_status_t iree_tokenizer_regex_exec_finalize(
 
 // Executes the DFA on complete text, emitting matches via callback.
 //
-// This is a thin wrapper around init/feed/finalize for the common case
-// where complete text is available.
+// The cursor borrows |text| through finalization, with no replay limit.
 //
 // |dfa| is the DFA to execute.
 // |text| is the complete UTF-8 input text.
@@ -840,41 +746,30 @@ iree_status_t iree_tokenizer_regex_has_match(
     bool* out_has_match);
 
 //===----------------------------------------------------------------------===//
-// Binary Size Calculation
+// Binary Layout
 //===----------------------------------------------------------------------===//
 
-// Calculates the minimum binary size for a DFA with the given parameters.
-// Useful for pre-allocating buffers when building DFAs.
-//
-// |num_states| is the number of states.
-// |flags| specifies which optional sections are included.
-// |num_ranges| is the number of range transitions (0 if HAS_RANGES not set).
-static inline iree_host_size_t iree_tokenizer_regex_dfa_binary_size(
-    uint16_t num_states, iree_tokenizer_regex_dfa_flags_t flags,
-    uint16_t num_ranges) {
-  iree_host_size_t bitmap_qwords =
-      iree_host_align(num_states, 64) / 64;  // ceil(num_states / 64)
-  iree_host_size_t size = sizeof(iree_tokenizer_regex_dfa_header_t);
-  size +=
-      (iree_host_size_t)num_states * 256 * sizeof(uint16_t);  // Transitions.
-  size += bitmap_qwords * sizeof(uint64_t);                   // Accept bitmap.
-  if (flags & IREE_TOKENIZER_UTIL_REGEX_DFA_FLAG_HAS_LOOKAHEAD) {
-    size += num_states * sizeof(iree_tokenizer_regex_lookahead_t);
-  }
-  if (flags & IREE_TOKENIZER_UTIL_REGEX_DFA_FLAG_HAS_ANCHORS) {
-    size += 2 * bitmap_qwords * sizeof(uint64_t);  // Anchor bitmaps.
-  }
-  if (flags & IREE_TOKENIZER_UTIL_REGEX_DFA_FLAG_HAS_BRANCHES) {
-    // alive_branches and accepting_branches arrays.
-    size += 2 * (iree_host_size_t)num_states *
-            sizeof(iree_tokenizer_regex_branch_mask_t);
-  }
+// The header and rows precede the optional interval tables. Their extent
+// is bounded by the 16-bit state count even on a 32-bit host.
+typedef struct iree_tokenizer_regex_dfa_layout_t {
+  // First directory index, aligned for uint32_t access.
+  iree_host_size_t range_indices;
+  // Start of the interval array, or total size if there are no intervals.
+  iree_host_size_t ranges;
+} iree_tokenizer_regex_dfa_layout_t;
+
+static inline iree_tokenizer_regex_dfa_layout_t iree_tokenizer_regex_dfa_layout(
+    uint16_t num_states, iree_tokenizer_regex_dfa_flags_t flags) {
+  iree_tokenizer_regex_dfa_layout_t layout;
+  layout.range_indices =
+      iree_host_align(sizeof(iree_tokenizer_regex_dfa_header_t) +
+                          num_states * sizeof(iree_tokenizer_regex_dfa_row_t),
+                      sizeof(uint32_t));
+  layout.ranges = layout.range_indices;
   if (flags & IREE_TOKENIZER_UTIL_REGEX_DFA_FLAG_HAS_RANGES) {
-    // Range header (num_ranges + reserved) + range array.
-    size += sizeof(uint32_t);  // Header: uint16_t num_ranges + uint16_t pad.
-    size += num_ranges * sizeof(iree_tokenizer_regex_dfa_range_transition_t);
+    layout.ranges += (num_states + 1u) * sizeof(uint32_t);
   }
-  return size;
+  return layout;
 }
 
 #ifdef __cplusplus

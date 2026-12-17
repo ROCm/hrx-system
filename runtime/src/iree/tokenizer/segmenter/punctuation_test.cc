@@ -70,6 +70,27 @@ TEST_F(PunctuationIsolatedTest, ZeroCapacityOutput) {
                                   iree_make_cstring_view("hello world!"));
 }
 
+// A single punctuation match can require one slot for the preceding text
+// and one for the mark. Reentering finalize must emit only what's left.
+TEST_F(PunctuationIsolatedTest, FinalizeCommitsIndividualSegments) {
+  testing::ScopedSegmenterState state(segmenter());
+  const iree_string_view_t input = IREE_SVL("a\u3001b,c");
+  iree_host_size_t start = 0;
+  for (iree_host_size_t end : {1u, 4u, 5u, 6u, 7u}) {
+    iree_tokenizer_segment_t segment;
+    iree_host_size_t count = 0;
+    IREE_ASSERT_OK(iree_tokenizer_segmenter_state_finalize(
+        state.get(), input, iree_tokenizer_make_segment_output(&segment, 1),
+        &count));
+    ASSERT_EQ(count, 1u);
+    EXPECT_EQ(segment.start, start);
+    EXPECT_EQ(segment.end, end);
+    EXPECT_EQ(iree_tokenizer_segmenter_state_has_pending(state.get()),
+              end < input.size);
+    start = end;
+  }
+}
+
 TEST_F(PunctuationIsolatedTest, HF_BasicSentence) {
   // From HuggingFace punctuation.rs test.
   testing::TestWithAllChunkSizesUtf8(

@@ -24,12 +24,14 @@
 //   - Quantifiers: *, +, ?, {n}, {n,}, {n,m}
 //   - Alternation: a|b|c
 //   - Grouping: (...), (?:...)
-//   - Case-insensitive: (?i:...)
+//   - ASCII case folding: (?i:...)
 //   - Anchors: ^, $
 //   - Negative lookahead: (?!x), (?!\S) (restrictions below)
 //
 // Negative Lookahead Restrictions:
-//   - Must be at end of alternation branch (not mid-pattern)
+//   - Must end its branch. A following $ is allowed. At the end of a
+//     repeated group, the condition also guards the next iteration.
+//   - Paths reaching the same DFA row may require one distinct test.
 //   - Supports: single ASCII literal, shorthand class (\s, \S, \d, etc.)
 //   - A standalone greedy run (?:E)+(?!E) also compiles when E is a finite
 //     sequence of ASCII literals and bounded repeats with a fixed positive

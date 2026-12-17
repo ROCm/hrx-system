@@ -7,7 +7,6 @@
 #include "iree/tokenizer/regex/exec.h"
 
 #include <cstring>
-#include <map>
 #include <vector>
 
 #include "iree/testing/gtest.h"
@@ -22,139 +21,83 @@ namespace {
 // Helper class to build hand-crafted DFA binaries for testing.
 class TestDfaBuilder {
  public:
-  TestDfaBuilder() = default;
+  void SetNumStates(uint16_t count) {
+    header_.magic = IREE_TOKENIZER_UTIL_REGEX_DFA_MAGIC;
+    header_.version = IREE_TOKENIZER_UTIL_REGEX_DFA_VERSION;
+    header_.num_branches = 1;
+    header_.num_states = count;
+    rows_.resize(count);
+    for (auto& row : rows_) {
+      memset(row.transitions, 0xFF, sizeof(row.transitions));
+      row.accept_branch = row.fallback_branch = row.end_branch =
+          IREE_TOKENIZER_UTIL_REGEX_NO_BRANCH;
+    }
+  }
 
-  void SetNumStates(uint16_t num_states) { num_states_ = num_states; }
-  void SetStartState(uint16_t start) { start_state_ = start; }
-  // Set unanchored start state (for position > 0, excludes ^ paths).
-  // If not called, defaults to same as start_state.
+  void SetStartState(uint16_t start) {
+    header_.start_state = header_.unanchored_start_state = start;
+  }
+
   void SetUnanchoredStartState(uint16_t start) {
-    unanchored_start_state_ = start;
-    has_unanchored_start_ = true;
+    header_.unanchored_start_state = start;
   }
-  void SetFlags(uint16_t flags) { flags_ = flags; }
 
-  // Add a transition: state --byte--> next_state.
+  void SetFlags(iree_tokenizer_regex_dfa_flags_t flags) {
+    header_.flags = flags;
+  }
+
   void AddTransition(uint16_t state, uint8_t byte, uint16_t next_state) {
-    transitions_.push_back({state, byte, next_state});
+    rows_[state].transitions[byte] = next_state;
   }
 
-  // Add range of transitions: state --[lo,hi]--> next_state.
   void AddTransitionRange(uint16_t state, uint8_t lo, uint8_t hi,
                           uint16_t next_state) {
     for (int b = lo; b <= hi; ++b) {
-      AddTransition(state, (uint8_t)b, next_state);
+      AddTransition(state, static_cast<uint8_t>(b), next_state);
     }
   }
 
-  void SetAccepting(uint16_t state) { accepting_.insert(state); }
-
-  // Set lookahead for a state (negative character lookahead).
-  void SetLookaheadNegChar(uint16_t state, uint8_t reject_char) {
-    lookahead_[state] = {IREE_TOKENIZER_UTIL_REGEX_LOOKAHEAD_NEG_CHAR,
-                         reject_char};
-    flags_ |= IREE_TOKENIZER_UTIL_REGEX_DFA_FLAG_HAS_LOOKAHEAD;
+  void SetAccepting(uint16_t state) {
+    auto& row = rows_[state];
+    row.accept_branch = row.fallback_branch = row.end_branch = 0;
+    ++header_.num_accepting;
   }
 
-  // Set lookahead for a state (negative shorthand class).
+  void SetLookaheadNegChar(uint16_t state, uint8_t reject_char) {
+    auto& row = rows_[state];
+    row.lookahead_type = IREE_TOKENIZER_UTIL_REGEX_LOOKAHEAD_NEG_CHAR;
+    row.lookahead_data = reject_char;
+    row.fallback_branch = IREE_TOKENIZER_UTIL_REGEX_NO_BRANCH;
+  }
+
   void SetLookaheadNegShorthand(uint16_t state,
                                 iree_tokenizer_regex_shorthand_t shorthand) {
-    lookahead_[state] = {IREE_TOKENIZER_UTIL_REGEX_LOOKAHEAD_NEG_SHORTHAND,
-                         (uint8_t)shorthand};
-    flags_ |= IREE_TOKENIZER_UTIL_REGEX_DFA_FLAG_HAS_LOOKAHEAD;
+    auto& row = rows_[state];
+    row.lookahead_type = IREE_TOKENIZER_UTIL_REGEX_LOOKAHEAD_NEG_SHORTHAND;
+    row.lookahead_data = static_cast<uint8_t>(shorthand);
+    row.fallback_branch = IREE_TOKENIZER_UTIL_REGEX_NO_BRANCH;
   }
 
-  // Set lookahead for a state with fallback (for patterns like a+(?!b)|a+).
-  void SetLookaheadNegCharWithFallback(uint16_t state, uint8_t reject_char) {
-    lookahead_[state] = {
-        IREE_TOKENIZER_UTIL_REGEX_LOOKAHEAD_NEG_CHAR_WITH_FALLBACK,
-        reject_char};
-    flags_ |= IREE_TOKENIZER_UTIL_REGEX_DFA_FLAG_HAS_LOOKAHEAD;
+  void SetFallback(uint16_t state) {
+    header_.num_branches = 2;
+    rows_[state].fallback_branch = 1;
   }
 
-  // Set lookahead for a state with fallback (shorthand class).
-  void SetLookaheadNegShorthandWithFallback(
-      uint16_t state, iree_tokenizer_regex_shorthand_t shorthand) {
-    lookahead_[state] = {
-        IREE_TOKENIZER_UTIL_REGEX_LOOKAHEAD_NEG_SHORTHAND_WITH_FALLBACK,
-        (uint8_t)shorthand};
-    flags_ |= IREE_TOKENIZER_UTIL_REGEX_DFA_FLAG_HAS_LOOKAHEAD;
-  }
-
-  std::vector<uint8_t> Build() {
-    bool has_lookahead =
-        (flags_ & IREE_TOKENIZER_UTIL_REGEX_DFA_FLAG_HAS_LOOKAHEAD) != 0;
-
-    // Calculate sizes.
-    size_t header_size = sizeof(iree_tokenizer_regex_dfa_header_t);
-    size_t trans_size = (size_t)num_states_ * 256 * sizeof(uint16_t);
-    size_t bitmap_words = (num_states_ + 63) / 64;
-    size_t bitmap_size = bitmap_words * sizeof(uint64_t);
-    size_t lookahead_size =
-        has_lookahead ? num_states_ * sizeof(iree_tokenizer_regex_lookahead_t)
-                      : 0;
-    size_t total_size = header_size + trans_size + bitmap_size + lookahead_size;
-
-    std::vector<uint8_t> data(total_size, 0);
-
-    // Fill header.
-    auto* header = (iree_tokenizer_regex_dfa_header_t*)data.data();
-    header->magic = IREE_TOKENIZER_UTIL_REGEX_DFA_MAGIC;
-    header->version = IREE_TOKENIZER_UTIL_REGEX_DFA_VERSION;
-    header->flags = flags_;
-    header->num_states = num_states_;
-    header->num_accepting = (uint16_t)accepting_.size();
-    header->start_state = start_state_;
-    header->unanchored_start_state =
-        has_unanchored_start_ ? unanchored_start_state_ : start_state_;
-
-    // Fill transition table (default to NO_TRANSITION).
-    auto* trans = (uint16_t*)(data.data() + header_size);
-    for (size_t i = 0; i < (size_t)num_states_ * 256; ++i) {
-      trans[i] = IREE_TOKENIZER_UTIL_REGEX_NO_TRANSITION;
-    }
-    for (const auto& t : transitions_) {
-      trans[(size_t)t.state * 256 + t.byte] = t.next_state;
-    }
-
-    // Fill accepting bitmap.
-    auto* bitmap = (uint64_t*)(data.data() + header_size + trans_size);
-    for (uint16_t state : accepting_) {
-      bitmap[state / 64] |= (1ULL << (state % 64));
-    }
-
-    // Fill lookahead table if present.
-    if (has_lookahead) {
-      auto* la = (iree_tokenizer_regex_lookahead_t*)(data.data() + header_size +
-                                                     trans_size + bitmap_size);
-      for (uint16_t i = 0; i < num_states_; ++i) {
-        auto it = lookahead_.find(i);
-        if (it != lookahead_.end()) {
-          la[i] = it->second;
-        } else {
-          la[i] = {IREE_TOKENIZER_UTIL_REGEX_LOOKAHEAD_NONE, 0};
-        }
-      }
-    }
-
+  std::vector<uint8_t> Build() const {
+    const auto layout =
+        iree_tokenizer_regex_dfa_layout(header_.num_states, header_.flags);
+    std::vector<uint8_t> data(layout.ranges, 0);
+    memcpy(data.data(), &header_, sizeof(header_));
+    memcpy(data.data() + sizeof(header_), rows_.data(),
+           rows_.size() * sizeof(rows_[0]));
     return data;
   }
 
  private:
-  struct Transition {
-    uint16_t state;
-    uint8_t byte;
-    uint16_t next_state;
-  };
-
-  uint16_t num_states_ = 0;
-  uint16_t start_state_ = 0;
-  uint16_t unanchored_start_state_ = 0;
-  bool has_unanchored_start_ = false;
-  uint16_t flags_ = 0;
-  std::vector<Transition> transitions_;
-  std::set<uint16_t> accepting_;
-  std::map<uint16_t, iree_tokenizer_regex_lookahead_t> lookahead_;
+  // Header describing the fixture's ordinary and unanchored entry points.
+  iree_tokenizer_regex_dfa_header_t header_ = {};
+  // Rows in state order. These fixtures have no interval overrides.
+  std::vector<iree_tokenizer_regex_dfa_row_t> rows_;
 };
 
 // Build a DFA that matches exactly "abc".
@@ -313,7 +256,7 @@ TEST(DfaLoad, InvalidMagic) {
 }
 
 TEST(DfaLoad, UnsupportedVersion) {
-  for (uint16_t version : {0, 1, 3}) {
+  for (uint16_t version : {0, 1, 2, 4}) {
     SCOPED_TRACE(version);
     auto data = BuildAbcDfa();
     auto* header = (iree_tokenizer_regex_dfa_header_t*)data.data();
@@ -336,19 +279,19 @@ TEST(DfaLoad, TruncatedData) {
 
 TEST(DfaLoad, UnalignedDataRejected) {
   auto data = BuildAbcDfa();
-  // Create a buffer with extra byte at start to make data unaligned.
-  std::vector<uint8_t> unaligned(data.size() + 16);
-  // Find an offset that makes the data pointer non-8-byte-aligned.
-  size_t offset = 1;
-  while (((uintptr_t)(unaligned.data() + offset) % 8) == 0) {
-    offset++;
+  std::vector<uint8_t> buffer(data.size() + 4);
+  for (size_t offset = 1; offset <= 4; ++offset) {
+    SCOPED_TRACE(offset);
+    memcpy(buffer.data() + offset, data.data(), data.size());
+    iree_tokenizer_regex_dfa_t dfa;
+    iree_status_t status = iree_tokenizer_regex_dfa_load(
+        iree_make_const_byte_span(buffer.data() + offset, data.size()), &dfa);
+    if (offset == 4) {
+      IREE_EXPECT_OK(status);
+    } else {
+      IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT, status);
+    }
   }
-  memcpy(unaligned.data() + offset, data.data(), data.size());
-
-  iree_tokenizer_regex_dfa_t dfa;
-  iree_status_t status = iree_tokenizer_regex_dfa_load(
-      iree_make_const_byte_span(unaligned.data() + offset, data.size()), &dfa);
-  IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT, status);
 }
 
 //===----------------------------------------------------------------------===//
@@ -374,30 +317,24 @@ TEST(DfaValidate, AcceptingCountMismatch) {
   IREE_EXPECT_STATUS_IS(IREE_STATUS_DATA_LOSS, status);
 }
 
-TEST(DfaValidate, LookaheadNegClassRejected) {
-  // LOOKAHEAD_NEG_CLASS is defined but not implemented.
-  TestDfaBuilder builder;
-  builder.SetNumStates(2);
-  builder.SetStartState(0);
-  builder.AddTransition(0, 'a', 1);
-  builder.SetAccepting(1);
-  builder.SetFlags(IREE_TOKENIZER_UTIL_REGEX_DFA_FLAG_HAS_LOOKAHEAD);
-  auto data = builder.Build();
-
-  // Manually patch the lookahead type to NEG_CLASS.
-  size_t header_size = sizeof(iree_tokenizer_regex_dfa_header_t);
-  size_t trans_size = 2 * 256 * sizeof(uint16_t);
-  size_t bitmap_size = sizeof(uint64_t);
-  auto* lookahead =
-      (iree_tokenizer_regex_lookahead_t*)(data.data() + header_size +
-                                          trans_size + bitmap_size);
-  lookahead[1].type = IREE_TOKENIZER_UTIL_REGEX_LOOKAHEAD_NEG_CLASS;
-  lookahead[1].data = 0;
-
-  iree_tokenizer_regex_dfa_t dfa;
-  iree_status_t status = iree_tokenizer_regex_dfa_load(
-      iree_make_const_byte_span(data.data(), data.size()), &dfa);
-  IREE_EXPECT_STATUS_IS(IREE_STATUS_UNIMPLEMENTED, status);
+TEST(DfaValidate, InvalidLookaheadRejected) {
+  auto data = BuildAbcDfa();
+  auto* header =
+      reinterpret_cast<iree_tokenizer_regex_dfa_header_t*>(data.data());
+  auto& accept =
+      reinterpret_cast<iree_tokenizer_regex_dfa_row_t*>(header + 1)[3];
+  accept.fallback_branch = IREE_TOKENIZER_UTIL_REGEX_NO_BRANCH;
+  for (uint8_t type : {0, 1, 2, 3, 255}) {
+    SCOPED_TRACE(type);
+    accept.lookahead_type = type;
+    accept.lookahead_data = 255;
+    iree_tokenizer_regex_dfa_t dfa;
+    IREE_EXPECT_STATUS_IS(
+        IREE_STATUS_DATA_LOSS,
+        iree_tokenizer_regex_dfa_load(
+            iree_make_const_byte_span(data.data(), data.size()), &dfa));
+    EXPECT_EQ(nullptr, dfa.rows);
+  }
 }
 
 TEST(DfaValidate, EmptyStringMatchRejected) {
@@ -1286,7 +1223,6 @@ TEST(Lookahead, NegCharAscii) {
   TestDfaBuilder builder;
   builder.SetNumStates(2);
   builder.SetStartState(0);
-  builder.SetFlags(IREE_TOKENIZER_UTIL_REGEX_DFA_FLAG_HAS_LOOKAHEAD);
   builder.AddTransition(0, 'a', 1);
   builder.SetAccepting(1);
   builder.SetLookaheadNegChar(1, 'b');
@@ -1392,7 +1328,6 @@ TEST(Streaming, MultipleLookaheadDefers) {
   TestDfaBuilder builder;
   builder.SetNumStates(2);
   builder.SetStartState(0);
-  builder.SetFlags(IREE_TOKENIZER_UTIL_REGEX_DFA_FLAG_HAS_LOOKAHEAD);
   builder.AddTransition(0, 'a', 1);
   builder.SetAccepting(1);
   builder.SetLookaheadNegChar(1, 'b');
@@ -1815,9 +1750,8 @@ TEST(CrossChunkBacktrack, BacktrackMultipleTimes) {
 //===----------------------------------------------------------------------===//
 
 // These tests verify that executor state is properly reset on backtrack.
-// Both within-chunk and within-buffer backtrack paths must clear state like
-// has_accept_fallback and best_branch_idx/best_match_end to prevent stale
-// state from leaking into subsequent match attempts.
+// A winning branch and endpoint belong to exactly one match attempt,
+// whether replay starts in the current chunk or in the retained tail.
 
 // Build a DFA that matches a+(?!X)|a+ (one or more 'a' with lookahead and
 // fallback).
@@ -1830,7 +1764,8 @@ std::vector<uint8_t> BuildOnePlusAWithFallbackDfa() {
   builder.AddTransition(0, 'a', 1);
   builder.AddTransition(1, 'a', 1);  // Self-loop for a+.
   builder.SetAccepting(1);
-  builder.SetLookaheadNegCharWithFallback(1, 'X');  // (?!X) with fallback.
+  builder.SetLookaheadNegChar(1, 'X');
+  builder.SetFallback(1);
   return builder.Build();
 }
 
@@ -1863,8 +1798,8 @@ std::vector<uint8_t> BuildWhitespaceWithFallbackDfa() {
   builder.AddTransition(1, '\r', 1);
   builder.SetAccepting(1);
   // (?!\S) with fallback to |\s+.
-  builder.SetLookaheadNegShorthandWithFallback(
-      1, IREE_TOKENIZER_UTIL_REGEX_SHORTHAND_S);
+  builder.SetLookaheadNegShorthand(1, IREE_TOKENIZER_UTIL_REGEX_SHORTHAND_S);
+  builder.SetFallback(1);
   return builder.Build();
 }
 
@@ -2323,9 +2258,7 @@ TEST(ShorthandFallbackStreaming, FallbackStateNotLeakedOnBacktrack) {
   // Input: " x y"
   //
   // This specifically tests that fallback state from a failed match doesn't
-  // leak into subsequent match attempts. The executor must properly reset:
-  // - has_accept_fallback
-  // - last_accept_fallback
+  // leak into subsequent match attempts.
   //
   // Processing:
   // - Pos 0: ' ' matches, lookahead at pos 1 ('x') -> FAIL
@@ -2451,8 +2384,7 @@ std::vector<uint8_t> BuildStartAnchoredHelloDfa() {
   builder.SetNumStates(7);  // 0-5 for path, 6 for dead state.
   builder.SetStartState(0);
   builder.SetUnanchoredStartState(6);  // Dead state for pos > 0.
-  // Note: No HAS_ANCHORS flag needed - the different start states alone give
-  // us start anchor semantics. HAS_ANCHORS is for per-state anchor bitmaps.
+  // Distinct entry points are sufficient even without the anchored flag.
 
   // Path: 0 --'H'--> 1 --'e'--> 2 --'l'--> 3 --'l'--> 4 --'o'--> 5 (accept)
   builder.AddTransition(0, 'H', 1);
@@ -2470,7 +2402,7 @@ std::vector<uint8_t> BuildStartAnchoredHelloDfa() {
 
 TEST(AnchorState, StartAnchorResetsInMatch) {
   // After matching a start-anchored pattern (^), the executor must reset
-  // in_match=false so callers don't incorrectly believe they're mid-match
+  // pending=false so callers don't incorrectly believe they're mid-match
   // when processing subsequent input.
   auto data = BuildStartAnchoredHelloDfa();
   iree_tokenizer_regex_dfa_t dfa;
@@ -2487,10 +2419,11 @@ TEST(AnchorState, StartAnchorResetsInMatch) {
       &dfa, &state, iree_make_string_view(text, strlen(text)), 0,
       /*stride=*/NULL, MatchCollector::Callback, &collector));
 
-  // Critical assertion: After processing, in_match must be false.
+  // Critical assertion: After processing, pending must be false.
   // The match at [0,5) was emitted; there's no ongoing partial match.
-  EXPECT_FALSE(state.in_match) << "in_match should be false after anchored "
-                                  "match completes";
+  EXPECT_FALSE(iree_tokenizer_regex_exec_has_pending(&state))
+      << "pending should be false after anchored "
+         "match completes";
 
   // Verify the match was found correctly.
   ASSERT_EQ(collector.matches.size(), 1);
@@ -2517,21 +2450,23 @@ TEST(AnchorState, StartAnchorStreamingResetsInMatch) {
   iree_tokenizer_regex_exec_state_t state;
   iree_tokenizer_regex_exec_initialize(&state, &dfa);
 
-  // Chunk 1: "He" - partial match, in_match should be true.
+  // Chunk 1: "He" - partial match, pending should be true.
   IREE_EXPECT_OK(iree_tokenizer_regex_exec_feed(
       &dfa, &state, iree_make_string_view("He", 2), 0, /*stride=*/NULL,
       MatchCollector::Callback, &collector));
-  EXPECT_TRUE(state.in_match) << "Should be mid-match after 'He'";
+  EXPECT_TRUE(iree_tokenizer_regex_exec_has_pending(&state))
+      << "Should be mid-match after 'He'";
   EXPECT_EQ(collector.matches.size(), 0) << "No match emitted yet";
 
-  // Chunk 2: "llo World" - completes match, in_match should become false.
+  // Chunk 2: "llo World" - completes match, pending should become false.
   IREE_EXPECT_OK(iree_tokenizer_regex_exec_feed(
       &dfa, &state, iree_make_string_view("llo World", 9), 2,
       /*stride=*/NULL, MatchCollector::Callback, &collector));
 
-  // Critical: After match completes, in_match must be false.
-  EXPECT_FALSE(state.in_match) << "in_match should be false after anchored "
-                                  "match completes (streaming)";
+  // Critical: After match completes, pending must be false.
+  EXPECT_FALSE(iree_tokenizer_regex_exec_has_pending(&state))
+      << "pending should be false after anchored "
+         "match completes (streaming)";
 
   // Verify match.
   ASSERT_EQ(collector.matches.size(), 1);

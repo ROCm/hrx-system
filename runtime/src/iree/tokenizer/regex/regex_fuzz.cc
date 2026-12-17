@@ -19,16 +19,41 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include <vector>
+
 #include "iree/base/api.h"
 #include "iree/base/internal/unicode.h"
 #include "iree/tokenizer/regex/compile.h"
 #include "iree/tokenizer/regex/exec.h"
 
-// Match callback that does nothing but count.
-static iree_status_t count_callback(void* user_data,
-                                    iree_tokenizer_regex_match_t match) {
-  (void)user_data;
-  (void)match;
+struct Matches {
+  // One entry per nonempty match in a full-input scan.
+  std::vector<iree_tokenizer_regex_match_t> expected;
+  // Next match to compare in the incremental scan.
+  size_t position = 0;
+};
+
+static iree_status_t CollectMatch(void* user_data,
+                                  iree_tokenizer_regex_match_t match) {
+  auto& matches = static_cast<Matches*>(user_data)->expected;
+  if (match.start >= match.end ||
+      (!matches.empty() && matches.back().end > match.start)) {
+    iree_abort();
+  }
+  matches.push_back(match);
+  return iree_ok_status();
+}
+
+static iree_status_t CompareMatch(void* user_data,
+                                  iree_tokenizer_regex_match_t match) {
+  auto& matches = *static_cast<Matches*>(user_data);
+  if (matches.position >= matches.expected.size()) {
+    iree_abort();
+  }
+  const auto expected = matches.expected[matches.position++];
+  if (match.start != expected.start || match.end != expected.end) {
+    iree_abort();
+  }
   return iree_ok_status();
 }
 
@@ -37,37 +62,27 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
     return 0;
   }
 
-  // First 2 bytes encode pattern length as a fraction of remaining data.
-  // This ensures we always have valid bounds.
-  uint16_t pattern_frac = (uint16_t)(data[0] | (data[1] << 8));
+  const uint16_t control = (uint16_t)(data[0] | (data[1] << 8));
   data += 2;
   size -= 2;
-
-  // Calculate pattern length (max half the remaining data, min 1 byte).
-  iree_host_size_t max_pattern_len = size / 2;
-  if (max_pattern_len == 0) {
-    max_pattern_len = size;
-  }
-  iree_host_size_t pattern_len = pattern_frac % (max_pattern_len + 1);
-  if (pattern_len == 0 && size > 0) {
-    pattern_len = 1;
-  }
-
-  iree_string_view_t pattern =
-      iree_make_string_view(reinterpret_cast<const char*>(data), pattern_len);
-  iree_string_view_t input = iree_make_string_view(
-      reinterpret_cast<const char*>(data + pattern_len), size - pattern_len);
-
-  //===--------------------------------------------------------------------===//
-  // Test 1: Compile pattern (may fail gracefully)
-  //===--------------------------------------------------------------------===//
+  // Preserve the corpus's pattern/input split and vary compilation and
+  // acceleration independently in the high bits.
+  const size_t pattern_size = iree_max(1u, control % (size / 2 + 1));
+  const auto pattern =
+      iree_make_string_view(reinterpret_cast<const char*>(data), pattern_size);
+  const auto input = iree_make_string_view(
+      reinterpret_cast<const char*>(data + pattern_size), size - pattern_size);
+  const auto flags =
+      (control & 0x8000)
+          ? IREE_TOKENIZER_UTIL_REGEX_COMPILE_FLAG_CASE_INSENSITIVE
+          : IREE_TOKENIZER_UTIL_REGEX_COMPILE_FLAG_NONE;
 
   uint8_t* dfa_data = NULL;
   iree_host_size_t dfa_size = 0;
   iree_tokenizer_regex_compile_error_t compile_error = {0};
-  iree_status_t status = iree_tokenizer_regex_compile(
-      pattern, IREE_TOKENIZER_UTIL_REGEX_COMPILE_FLAG_NONE,
-      iree_allocator_system(), &dfa_data, &dfa_size, &compile_error);
+  iree_status_t status =
+      iree_tokenizer_regex_compile(pattern, flags, iree_allocator_system(),
+                                   &dfa_data, &dfa_size, &compile_error);
 
   if (!iree_status_is_ok(status)) {
     iree_status_ignore(status);
@@ -84,65 +99,57 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
     iree_abort();
   }
 
-  //===--------------------------------------------------------------------===//
-  // Test 2: Every successful compilation must pass the validating loader.
-  //===--------------------------------------------------------------------===//
-
+  // Every compiled pattern must pass the loader and produce bounded,
+  // ordered spans without replay limits when the entire input is available.
   iree_tokenizer_regex_dfa_t dfa;
   IREE_CHECK_OK(iree_tokenizer_regex_dfa_load(
       iree_make_const_byte_span(dfa_data, dfa_size), &dfa));
-
-  //===--------------------------------------------------------------------===//
-  // Test 3: Execute DFA on input (streaming mode)
-  //===--------------------------------------------------------------------===//
-
-  iree_tokenizer_regex_exec_state_t exec_state;
-  iree_tokenizer_regex_exec_initialize(&exec_state, &dfa);
-
-  // Feed input in chunks to stress streaming edge cases.
-  iree_host_size_t offset = 0;
-  while (offset < input.size) {
-    // Vary chunk sizes to stress boundary handling.
-    iree_host_size_t chunk_size = ((offset % 7) + 1) * 16;
-    if (chunk_size > input.size - offset) {
-      chunk_size = input.size - offset;
-    }
-
-    iree_string_view_t chunk =
-        iree_make_string_view(input.data + offset, chunk_size);
-    status = iree_tokenizer_regex_exec_feed(&dfa, &exec_state, chunk, offset,
-                                            NULL, count_callback, NULL);
-    if (!iree_status_is_ok(status)) {
-      // Feed failed - may happen for pathological patterns.
-      iree_status_ignore(status);
-      iree_allocator_free(iree_allocator_system(), dfa_data);
-      return 0;
-    }
-    offset += chunk_size;
+  Matches matches;
+  IREE_CHECK_OK(iree_tokenizer_regex_exec(&dfa, input, CollectMatch, &matches));
+  if (!matches.expected.empty() && matches.expected.back().end > input.size) {
+    iree_abort();
+  }
+  iree_host_size_t match_count = 0;
+  IREE_CHECK_OK(iree_tokenizer_regex_count_matches(&dfa, input, &match_count));
+  if (match_count != matches.expected.size()) {
+    iree_abort();
   }
 
-  status = iree_tokenizer_regex_exec_finalize(&dfa, &exec_state, input.size,
-                                              iree_string_view_empty(),
-                                              count_callback, NULL);
-  iree_status_ignore(status);
-
-  //===--------------------------------------------------------------------===//
-  // Test 4: Execute DFA in one-shot mode
-  //===--------------------------------------------------------------------===//
-
-  status = iree_tokenizer_regex_exec(&dfa, input, count_callback, NULL);
-  iree_status_ignore(status);
-
-  //===--------------------------------------------------------------------===//
-  // Test 5: Count matches
-  //===--------------------------------------------------------------------===//
-
-  iree_host_size_t match_count = 0;
-  status = iree_tokenizer_regex_count_matches(&dfa, input, &match_count);
-  iree_status_ignore(status);
-
-  // Clean up.
+  iree_tokenizer_regex_stride_t* stride = NULL;
+  if (control & 0x4000) {
+    IREE_CHECK_OK(iree_tokenizer_regex_stride_allocate(
+        &dfa, iree_allocator_system(), &stride));
+  }
+  iree_tokenizer_regex_exec_state_t state;
+  iree_tokenizer_regex_exec_initialize(&state, &dfa);
+  size_t offset = 0;
+  while (iree_status_is_ok(status) && offset < input.size) {
+    size_t chunk_size = iree_min(4 + offset % 13, input.size - offset);
+    if (chunk_size < input.size - offset) {
+      chunk_size -= iree_unicode_utf8_incomplete_tail_length(
+          input.data + offset, chunk_size);
+    }
+    status = iree_tokenizer_regex_exec_feed(
+        &dfa, &state, iree_make_string_view(input.data + offset, chunk_size),
+        offset, stride, CompareMatch, &matches);
+    offset += chunk_size;
+  }
+  if (iree_status_is_ok(status)) {
+    status = iree_tokenizer_regex_exec_finalize(&dfa, &state, input.size,
+                                                iree_string_view_empty(),
+                                                CompareMatch, &matches);
+  }
+  if (iree_status_is_out_of_range(status) &&
+      offset > IREE_TOKENIZER_UTIL_REGEX_REWIND_BUFFER_SIZE) {
+    // Every span emitted before exhausting the retained tail was checked.
+    iree_status_ignore(status);
+  } else {
+    IREE_CHECK_OK(status);
+    if (matches.position != matches.expected.size()) {
+      iree_abort();
+    }
+  }
+  iree_tokenizer_regex_stride_free(stride, iree_allocator_system());
   iree_allocator_free(iree_allocator_system(), dfa_data);
-
   return 0;
 }

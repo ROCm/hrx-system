@@ -59,6 +59,39 @@ typedef enum iree_tokenizer_regex_token_type_e {
 // Token Structure
 //===----------------------------------------------------------------------===//
 
+// Inclusive non-ASCII endpoints from the pattern.
+typedef struct iree_tokenizer_regex_codepoint_range_t {
+  // First scalar in the range.
+  uint32_t start;
+  // Last scalar in the range.
+  uint32_t end;
+} iree_tokenizer_regex_codepoint_range_t;
+
+// Bounds the representation of one parsed class. A DFA state can combine
+// many such classes and has no corresponding limit on its interval count.
+#define IREE_TOKENIZER_UTIL_REGEX_MAX_CHAR_CLASS_RANGES 10
+
+// Positive members are unioned before the whole class is complemented.
+// The lexer, parser, and NFA builder carry the same predicate.
+typedef struct iree_tokenizer_regex_char_class_t {
+  // Membership bits for ASCII codepoints 0-63 and 64-127.
+  uint64_t ascii[2];
+  // Membership bits for the non-ASCII category columns.
+  uint8_t pseudo_mask;
+  // Whether to exclude the union, after expanding ASCII case.
+  bool negated;
+  // Number of populated ranges.
+  uint8_t range_count;
+  // Exact intervals in ascending order of their start.
+  iree_tokenizer_regex_codepoint_range_t
+      ranges[IREE_TOKENIZER_UTIL_REGEX_MAX_CHAR_CLASS_RANGES];
+} iree_tokenizer_regex_char_class_t;
+
+static inline void iree_tokenizer_regex_class_add_ascii(
+    iree_tokenizer_regex_char_class_t* members, uint8_t byte) {
+  members->ascii[byte / 64] |= 1ULL << (byte % 64);
+}
+
 typedef struct iree_tokenizer_regex_token_t {
   // Discriminant for the token payload.
   iree_tokenizer_regex_token_type_t type;
@@ -84,20 +117,8 @@ typedef struct iree_tokenizer_regex_token_t {
       bool greedy;
     } quantifier;
 
-    // For TOKEN_CHAR_CLASS: bitmap + pseudo-byte mask + exact codepoint ranges.
-    struct {
-      // Byte transition bitmap. ASCII uses the low 128 bits.
-      uint8_t bitmap[32];
-      // Category transitions for non-ASCII input.
-      uint16_t pseudo_mask;
-      // Number of exact codepoint ranges.
-      uint8_t range_count;
-      // True for a complemented class.
-      bool negated;
-      // Inclusive, sorted non-ASCII intervals.
-      iree_tokenizer_regex_codepoint_range_t
-          ranges[IREE_TOKENIZER_UTIL_REGEX_MAX_CHAR_CLASS_RANGES];
-    } char_class;
+    // Union of class members and the class complement flag.
+    iree_tokenizer_regex_char_class_t char_class;
 
     // For TOKEN_ERROR: error message (static string).
     const char* error_message;
@@ -124,8 +145,8 @@ typedef struct iree_tokenizer_regex_lexer_t {
 //===----------------------------------------------------------------------===//
 
 // Unions the given shorthand into an initialized ASCII and Unicode class.
-void iree_tokenizer_regex_bitmap_add_shorthand(
-    uint8_t bitmap[32], uint16_t* pseudo_mask,
+void iree_tokenizer_regex_class_add_shorthand(
+    iree_tokenizer_regex_char_class_t* members,
     iree_tokenizer_regex_shorthand_t shorthand);
 
 // Initializes the lexer with the given pattern.

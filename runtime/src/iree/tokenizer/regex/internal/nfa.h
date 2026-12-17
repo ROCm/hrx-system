@@ -11,6 +11,7 @@
 #include "iree/base/internal/arena.h"
 #include "iree/tokenizer/regex/exec.h"
 #include "iree/tokenizer/regex/internal/ast.h"
+#include "iree/tokenizer/regex/internal/lexer.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -20,12 +21,10 @@ extern "C" {
 // NFA State Types
 //===----------------------------------------------------------------------===//
 
-typedef enum iree_tokenizer_regex_nfa_state_type_e {
+enum iree_tokenizer_regex_nfa_state_type_e {
   // Epsilon transition(s) - no input consumed.
   IREE_TOKENIZER_UTIL_REGEX_NFA_EPSILON,
-  // Match a single byte.
-  IREE_TOKENIZER_UTIL_REGEX_NFA_MATCH_BYTE,
-  // Match a character class (bitmap + pseudo-byte mask).
+  // Consume a scalar matching a literal, dot, shorthand, or character class.
   IREE_TOKENIZER_UTIL_REGEX_NFA_MATCH_CLASS,
   // Accepting state.
   IREE_TOKENIZER_UTIL_REGEX_NFA_ACCEPT,
@@ -33,22 +32,25 @@ typedef enum iree_tokenizer_regex_nfa_state_type_e {
   IREE_TOKENIZER_UTIL_REGEX_NFA_ANCHOR_START,
   // End anchor ($).
   IREE_TOKENIZER_UTIL_REGEX_NFA_ANCHOR_END,
-} iree_tokenizer_regex_nfa_state_type_t;
+  // Cross this assertion when the following character passes its predicate.
+  IREE_TOKENIZER_UTIL_REGEX_NFA_LOOKAHEAD,
+};
+typedef uint8_t iree_tokenizer_regex_nfa_state_type_t;
 
-// Maximum number of alternation branches supported.
-// Limited to 255 because branch_index is uint8_t for memory efficiency.
-// Patterns with >255 branches should use a trie-based approach instead.
-#define IREE_TOKENIZER_UTIL_REGEX_MAX_ALTERNATION_BRANCHES 255
-
-// Mixed lookahead alternatives retain branch identities in 64-bit DFA masks.
-#define IREE_TOKENIZER_UTIL_REGEX_MAX_TRACKED_BRANCHES 64
+// Branch indices share a byte with the absence marker.
+#define IREE_TOKENIZER_UTIL_REGEX_MAX_ALTERNATION_BRANCHES \
+  IREE_TOKENIZER_UTIL_REGEX_NO_BRANCH
 
 //===----------------------------------------------------------------------===//
 // NFA State Structure
 //===----------------------------------------------------------------------===//
 
 typedef struct iree_tokenizer_regex_nfa_state_t {
+  // Type of outgoing edge.
   iree_tokenizer_regex_nfa_state_type_t type;
+  // Earliest terminal priority reachable through this continuation.
+  uint8_t first_branch;
+  // Index used by the subset construction.
   uint32_t id;
 
   union {
@@ -58,65 +60,20 @@ typedef struct iree_tokenizer_regex_nfa_state_t {
       struct iree_tokenizer_regex_nfa_state_t* out2;
     } epsilon;
 
-    // NFA_MATCH_BYTE: single byte + next state.
+    // One predicate for all consuming edges.
     struct {
-      uint8_t byte;
+      // Destination before epsilon closure.
       struct iree_tokenizer_regex_nfa_state_t* out;
-    } match_byte;
-
-    // NFA_MATCH_CLASS: character class matching data.
-    //
-    // Cache-optimized layout (fits in 2 cache lines):
-    //   - out pointer at offset 0 (always accessed first)
-    //   - bitmap at offset 8 (ASCII matching)
-    //   - pseudo_mask + range_count at offset 40 (fits in 4 bytes)
-    //   - ranges at offset 44 (exact Unicode ranges, accessed only when
-    //   present)
-    //
-    // The common case (0 ranges) accesses bytes 0-43, fitting in one cache
-    // line. Full structure with max ranges still fits in 2 cache lines.
-    //
-    // Ranges are stored sorted by start codepoint to enable early-exit:
-    // if codepoint < ranges[i].start, it cannot match any remaining ranges.
-    struct {
-      struct iree_tokenizer_regex_nfa_state_t* out;  // Next state on match.
-      // 256-bit bitmap for bytes 0-255.
-      uint8_t bitmap[32];
-      uint16_t pseudo_mask;  // Pseudo-bytes 0x80-0x87.
-      // Number of exact codepoint ranges.
-      uint8_t range_count;
-      uint8_t reserved;  // Padding.
-      iree_tokenizer_regex_codepoint_range_t
-          ranges[IREE_TOKENIZER_UTIL_REGEX_MAX_CHAR_CLASS_RANGES];
+      // Class membership after expanding the lexical case flag.
+      iree_tokenizer_regex_char_class_t members;
     } match_class;
 
-    // NFA_ACCEPT: optional lookahead with PCRE-compatible branch tracking.
-    //
-    // The branch_index field provides PCRE-compatible match selection by
-    // tracking which alternation branch each accept came from. During DFA
-    // extraction, we compare branch indices of lookahead vs non-lookahead
-    // accepts to determine preference:
-    //   - \s+(?!\S)|\s+ : lookahead at branch 0, fallback at branch 1
-    //     -> min_no_lookahead (1) > min_lookahead (0) -> prefer
-    //     lookahead-passed
-    //   - \s*[\r\n]+|\s+(?!\S)|\s+ : no-lookahead at branch 0, lookahead at 1
-    //     -> min_no_lookahead (0) < min_lookahead (1) -> prefer longer match
-    //
-    // LIMITATIONS (not seen in real tokenizers, but could arise):
-    //   - Interleaved alternations: a|ab(?!c)|ab where branch priority matters
-    //     beyond longest-match semantics
-    //   - Nested alternations with lookahead: (a|b(?!c)|d)|(e|f) - branch index
-    //     is relative to innermost alternation, not global
-    //   - Mixed positive/negative lookahead in same alternation
     struct {
-      bool has_lookahead;
-      iree_tokenizer_regex_lookahead_type_t lookahead_type;
-      uint8_t lookahead_data;
-      // Branch index within the containing alternation (0-based).
-      // Used to compute has_early_no_lookahead per-DFA-state.
-      // Accepts outside alternations have branch_index = 0.
-      uint8_t branch_index;
-    } accept;
+      // Continuation when the next scalar passes, or at end of input.
+      struct iree_tokenizer_regex_nfa_state_t* out;
+      // A single literal or shorthand.
+      iree_tokenizer_regex_lookahead_t predicate;
+    } lookahead;
 
     // NFA_ANCHOR_START, NFA_ANCHOR_END: next state.
     struct iree_tokenizer_regex_nfa_state_t* anchor_out;
@@ -124,51 +81,24 @@ typedef struct iree_tokenizer_regex_nfa_state_t {
 } iree_tokenizer_regex_nfa_state_t;
 
 //===----------------------------------------------------------------------===//
-// NFA Fragment (for composition during Thompson construction)
-//===----------------------------------------------------------------------===//
-
-typedef struct iree_tokenizer_regex_nfa_fragment_t {
-  iree_tokenizer_regex_nfa_state_t* start;
-  // List of dangling pointers that need to be patched.
-  // These are state pointers that point to the "next" state which hasn't
-  // been created yet.
-  iree_tokenizer_regex_nfa_state_t*** patch_list;
-  iree_host_size_t patch_count;
-  iree_host_size_t patch_capacity;
-
-  // Per-fragment lookahead tracking.
-  // This allows alternation branches to have different lookahead requirements.
-  // When patching to accept, fragments with lookahead get a separate accept
-  // state from those without, enabling patterns like `\s+(?!\S)|\s+` to work.
-  // lookahead_type == NONE means no lookahead required.
-  iree_tokenizer_regex_lookahead_type_t lookahead_type;
-  uint8_t lookahead_data;
-} iree_tokenizer_regex_nfa_fragment_t;
-
-//===----------------------------------------------------------------------===//
 // NFA Structure
 //===----------------------------------------------------------------------===//
 
 typedef struct iree_tokenizer_regex_nfa_t {
-  // Start and accept states.
+  // Entry point of the complete expression.
   iree_tokenizer_regex_nfa_state_t* start;
-  iree_tokenizer_regex_nfa_state_t* accept;
-
-  // All states (for traversal/serialization).
+  // All allocated states indexed by ID.
   iree_tokenizer_regex_nfa_state_t** states;
+  // Number of allocated states.
   uint32_t state_count;
-  uint32_t state_capacity;
-
-  // Flags derived from AST analysis.
-  // Any \p{} or non-ASCII matching.
+  // Capacity of the state pointer array.
+  iree_host_size_t state_capacity;
+  // Number of distinct acceptance priorities.
+  uint8_t branch_count;
+  // Whether any edge matches non-ASCII input.
   bool uses_unicode;
-  bool has_lookahead;  // Any (?!...) patterns.
-  bool has_anchors;    // Any ^ or $ anchors.
-
-  // Pending lookahead info (extracted from AST, applied to accept state).
-  // Only one lookahead per pattern is supported; last one wins.
-  iree_tokenizer_regex_lookahead_type_t pending_lookahead_type;
-  uint8_t pending_lookahead_data;
+  // Whether the initial position can enable additional paths.
+  bool has_start_anchor;
 
   // Allocator for state storage.
   iree_arena_allocator_t* arena;

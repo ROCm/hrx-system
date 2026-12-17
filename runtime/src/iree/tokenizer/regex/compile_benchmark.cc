@@ -269,7 +269,7 @@ void BM_CompileAndLoad(benchmark::State& state, const char* pattern) {
     }
 
     benchmark::DoNotOptimize(dfa.header);
-    benchmark::DoNotOptimize(dfa.transitions);
+    benchmark::DoNotOptimize(dfa.rows);
 
     iree_allocator_free(iree_allocator_system(), storage);
   }
@@ -354,7 +354,7 @@ BENCHMARK_REGISTER_F(PatternScaling, Alternation)
 // nesting.
 
 void BM_PathologicalManyDots(benchmark::State& state) {
-  // Pattern with many dots - each dot expands to 256 transitions.
+  // Each dot matches nearly every input column.
   BM_CompilePattern(state, "..*.......................");
 }
 BENCHMARK(BM_PathologicalManyDots);
@@ -390,7 +390,7 @@ void BM_PathologicalDotAlternation(benchmark::State& state) {
 BENCHMARK(BM_PathologicalDotAlternation);
 
 void BM_PathologicalLongDotSequence(benchmark::State& state) {
-  // 50 dots in a row - 50 states with 256 transitions each.
+  // A long chain of nearly full rows.
   BM_CompilePattern(state,
                     "..................................................");
 }

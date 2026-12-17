@@ -67,6 +67,16 @@ iree_runtime_cc_test(
 #===------------------------------------------------------------------------===#
 
 iree_runtime_cc_library(
+    name = "delimiter",
+    hdrs = ["delimiter.h"],
+    visibility = ["//visibility:private"],
+    deps = [
+        "//runtime/src/iree/tokenizer:segmenter",
+        "//runtime/src/iree/tokenizer/regex:exec",
+    ],
+)
+
+iree_runtime_cc_library(
     name = "punctuation_class",
     srcs = ["punctuation_class.c"],
     hdrs = ["punctuation_class.h"],
@@ -148,6 +158,7 @@ iree_runtime_cc_library(
     srcs = ["punctuation.c"],
     hdrs = ["punctuation.h"],
     deps = [
+        ":delimiter",
         ":punctuation_class",
         "//runtime/src/iree/base",
         "//runtime/src/iree/base/internal:unicode",
@@ -200,7 +211,9 @@ iree_runtime_cc_library(
     srcs = ["split.c"],
     hdrs = ["split.h"],
     deps = [
+        ":delimiter",
         "//runtime/src/iree/base",
+        "//runtime/src/iree/base/internal:unicode",
         "//runtime/src/iree/tokenizer:segmenter",
         "//runtime/src/iree/tokenizer/regex:exec",
     ],
@@ -277,7 +290,10 @@ iree_runtime_cc_fuzz(
 
 iree_runtime_cc_fuzz(
     name = "punctuation_fuzz",
-    srcs = ["punctuation_fuzz.cc"],
+    srcs = [
+        "delimiter_fuzz.h",
+        "punctuation_fuzz.cc",
+    ],
     deps = [
         ":punctuation",
         "//runtime/src/iree/base",
@@ -287,7 +303,10 @@ iree_runtime_cc_fuzz(
 
 iree_runtime_cc_fuzz(
     name = "split_fuzz",
-    srcs = ["split_fuzz.cc"],
+    srcs = [
+        "delimiter_fuzz.h",
+        "split_fuzz.cc",
+    ],
     deps = [
         ":split",
         "//runtime/src/iree/base",

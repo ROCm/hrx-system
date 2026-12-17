@@ -17,816 +17,255 @@
 
 static iree_status_t iree_tokenizer_regex_nfa_state_allocate(
     iree_tokenizer_regex_nfa_t* nfa, iree_tokenizer_regex_nfa_state_type_t type,
-    iree_tokenizer_regex_nfa_state_t** out_state) {
-  IREE_TRACE_ZONE_BEGIN(z0);
-  *out_state = NULL;
-
-  // Allocate state.
+    uint8_t first_branch, iree_tokenizer_regex_nfa_state_t** out_state) {
+  if (nfa->state_count == UINT32_MAX) {
+    return iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
+                            "NFA state indices exhausted");
+  }
+  IREE_RETURN_IF_ERROR(iree_arena_grow_array(
+      nfa->arena, nfa->state_count, nfa->state_count + 1, sizeof(*nfa->states),
+      &nfa->state_capacity, (void**)&nfa->states));
   iree_tokenizer_regex_nfa_state_t* state = NULL;
-  iree_status_t status =
-      iree_arena_allocate(nfa->arena, sizeof(*state), (void**)&state);
-
-  if (iree_status_is_ok(status)) {
-    memset(state, 0, sizeof(*state));
-    state->type = type;
-    state->id = nfa->state_count;
-  }
-
-  // Add to state list.
-  if (iree_status_is_ok(status) && nfa->state_count >= nfa->state_capacity) {
-    iree_host_size_t new_capacity;
-    if (nfa->state_capacity == 0) {
-      new_capacity = 64;
-    } else if (nfa->state_capacity > UINT32_MAX / 2) {
-      status = iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
-                                "NFA state capacity overflow: %" PRIu32
-                                " states cannot be doubled",
-                                nfa->state_capacity);
-    } else {
-      new_capacity = nfa->state_capacity * 2;
-    }
-    // Guard against allocation size overflow.
-    if (iree_status_is_ok(status) &&
-        new_capacity >
-            IREE_HOST_SIZE_MAX / sizeof(iree_tokenizer_regex_nfa_state_t*)) {
-      status = iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
-                                "NFA state allocation overflow: %" PRIhsz
-                                " * sizeof(state*)",
-                                new_capacity);
-    }
-    if (iree_status_is_ok(status)) {
-      iree_tokenizer_regex_nfa_state_t** new_states = NULL;
-      status = iree_arena_allocate(
-          nfa->arena, new_capacity * sizeof(iree_tokenizer_regex_nfa_state_t*),
-          (void**)&new_states);
-      if (iree_status_is_ok(status)) {
-        if (nfa->states) {
-          memcpy(new_states, nfa->states,
-                 nfa->state_count * sizeof(iree_tokenizer_regex_nfa_state_t*));
-        }
-        nfa->states = new_states;
-        nfa->state_capacity = (uint32_t)new_capacity;
-      }
-    }
-  }
-
-  if (iree_status_is_ok(status)) {
-    nfa->states[nfa->state_count++] = state;
-    *out_state = state;
-  }
-  IREE_TRACE_ZONE_END(z0);
-  return status;
-}
-
-//===----------------------------------------------------------------------===//
-// Fragment Helpers
-//===----------------------------------------------------------------------===//
-
-// Initializes a fragment with a single state.
-static void iree_tokenizer_regex_nfa_fragment_initialize(
-    iree_tokenizer_regex_nfa_fragment_t* frag,
-    iree_tokenizer_regex_nfa_state_t* start) {
-  IREE_TRACE_ZONE_BEGIN(z0);
-  memset(frag, 0, sizeof(*frag));
-  frag->start = start;
-  frag->lookahead_type = IREE_TOKENIZER_UTIL_REGEX_LOOKAHEAD_NONE;
-  frag->lookahead_data = 0;
-  IREE_TRACE_ZONE_END(z0);
-}
-
-// Returns true if fragment has a lookahead requirement.
-static inline bool iree_tokenizer_regex_nfa_fragment_has_lookahead(
-    const iree_tokenizer_regex_nfa_fragment_t* frag) {
-  return frag->lookahead_type != IREE_TOKENIZER_UTIL_REGEX_LOOKAHEAD_NONE;
-}
-
-// Adds a patch pointer to the fragment's patch list.
-static iree_status_t iree_tokenizer_regex_nfa_fragment_add_patch(
-    iree_tokenizer_regex_nfa_t* nfa, iree_tokenizer_regex_nfa_fragment_t* frag,
-    iree_tokenizer_regex_nfa_state_t** ptr) {
-  if (frag->patch_count >= frag->patch_capacity) {
-    iree_host_size_t new_capacity;
-    if (frag->patch_capacity == 0) {
-      new_capacity = 8;
-    } else if (frag->patch_capacity > IREE_HOST_SIZE_MAX / 2) {
-      return iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
-                              "NFA patch capacity overflow: %" PRIhsz
-                              " patches cannot be doubled",
-                              frag->patch_capacity);
-    } else {
-      new_capacity = frag->patch_capacity * 2;
-    }
-    // Guard against allocation size overflow.
-    if (new_capacity >
-        IREE_HOST_SIZE_MAX / sizeof(iree_tokenizer_regex_nfa_state_t**)) {
-      return iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
-                              "NFA patch allocation overflow: %" PRIhsz
-                              " * sizeof(state**)",
-                              new_capacity);
-    }
-    iree_tokenizer_regex_nfa_state_t*** new_list = NULL;
-    IREE_RETURN_IF_ERROR(iree_arena_allocate(
-        nfa->arena, new_capacity * sizeof(iree_tokenizer_regex_nfa_state_t**),
-        (void**)&new_list));
-    if (frag->patch_list) {
-      memcpy(new_list, frag->patch_list,
-             frag->patch_count * sizeof(iree_tokenizer_regex_nfa_state_t**));
-    }
-    frag->patch_list = new_list;
-    frag->patch_capacity = new_capacity;
-  }
-  frag->patch_list[frag->patch_count++] = ptr;
+  IREE_RETURN_IF_ERROR(
+      iree_arena_allocate(nfa->arena, sizeof(*state), (void**)&state));
+  memset(state, 0, sizeof(*state));
+  state->type = type;
+  state->first_branch = first_branch;
+  state->id = nfa->state_count;
+  nfa->states[nfa->state_count++] = state;
+  *out_state = state;
   return iree_ok_status();
 }
 
-// Patches all dangling pointers to point to the given state.
-static void iree_tokenizer_regex_nfa_fragment_patch(
-    iree_tokenizer_regex_nfa_fragment_t* frag,
-    iree_tokenizer_regex_nfa_state_t* target) {
-  for (iree_host_size_t i = 0; i < frag->patch_count; ++i) {
-    *frag->patch_list[i] = target;
+static iree_status_t iree_tokenizer_regex_nfa_accept(
+    iree_tokenizer_regex_nfa_t* nfa,
+    iree_tokenizer_regex_nfa_state_t** out_state) {
+  if (nfa->branch_count == IREE_TOKENIZER_UTIL_REGEX_NO_BRANCH) {
+    return iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
+                            "too many ordered regex alternatives");
   }
-}
-
-// Merges patch lists from src fragment into dest.
-static iree_status_t iree_tokenizer_regex_nfa_fragment_merge_patches(
-    iree_tokenizer_regex_nfa_t* nfa, iree_tokenizer_regex_nfa_fragment_t* dest,
-    const iree_tokenizer_regex_nfa_fragment_t* src) {
-  for (iree_host_size_t i = 0; i < src->patch_count; ++i) {
-    IREE_RETURN_IF_ERROR(iree_tokenizer_regex_nfa_fragment_add_patch(
-        nfa, dest, src->patch_list[i]));
-  }
-  return iree_ok_status();
+  return iree_tokenizer_regex_nfa_state_allocate(
+      nfa, IREE_TOKENIZER_UTIL_REGEX_NFA_ACCEPT, nfa->branch_count++,
+      out_state);
 }
 
 //===----------------------------------------------------------------------===//
-// Case-Insensitive Expansion
+// Thompson construction
 //===----------------------------------------------------------------------===//
 
-// Expands a byte to include both cases if ASCII letter.
-static void iree_tokenizer_regex_nfa_expand_case_byte(uint8_t byte,
-                                                      uint8_t* bitmap) {
-  bitmap[byte >> 3] |= (1u << (byte & 7));
-  if (byte >= 'a' && byte <= 'z') {
-    uint8_t upper = byte - 32;
-    bitmap[upper >> 3] |= (1u << (upper & 7));
-  } else if (byte >= 'A' && byte <= 'Z') {
-    uint8_t lower = byte + 32;
-    bitmap[lower >> 3] |= (1u << (lower & 7));
-  }
-}
-
-// Expands a bitmap to include both cases for all ASCII letters.
-static void iree_tokenizer_regex_nfa_expand_case_bitmap(uint8_t* bitmap) {
-  for (int c = 'a'; c <= 'z'; ++c) {
-    if (bitmap[c >> 3] & (1u << (c & 7))) {
-      uint8_t upper = c - 32;
-      bitmap[upper >> 3] |= (1u << (upper & 7));
-    }
-  }
-  for (int c = 'A'; c <= 'Z'; ++c) {
-    if (bitmap[c >> 3] & (1u << (c & 7))) {
-      uint8_t lower = c + 32;
-      bitmap[lower >> 3] |= (1u << (lower & 7));
-    }
-  }
-}
-
-//===----------------------------------------------------------------------===//
-// Thompson Construction - Build Fragment from AST Node
-//===----------------------------------------------------------------------===//
-
+// Build toward a known continuation. Every edge inherits its earliest
+// reachable priority at construction, including a loop with a known exit.
+// Only terminal alternatives can allocate separate accepting continuations.
 static iree_status_t iree_tokenizer_regex_nfa_build_node(
     iree_tokenizer_regex_nfa_t* nfa,
     const iree_tokenizer_regex_ast_node_t* node,
-    iree_tokenizer_regex_nfa_fragment_t* out_frag);
+    iree_tokenizer_regex_nfa_state_t* next, bool terminal,
+    iree_tokenizer_regex_nfa_state_t** out_start);
 
-// Builds fragment for literal byte.
-static iree_status_t iree_tokenizer_regex_nfa_build_literal(
-    iree_tokenizer_regex_nfa_t* nfa, uint8_t byte, bool case_insensitive,
-    iree_tokenizer_regex_nfa_fragment_t* out_frag) {
-  if (case_insensitive &&
-      ((byte >= 'a' && byte <= 'z') || (byte >= 'A' && byte <= 'Z'))) {
-    // Expand to character class with both cases.
-    iree_tokenizer_regex_nfa_state_t* state = NULL;
-    IREE_RETURN_IF_ERROR(iree_tokenizer_regex_nfa_state_allocate(
-        nfa, IREE_TOKENIZER_UTIL_REGEX_NFA_MATCH_CLASS, &state));
-    memset(state->data.match_class.bitmap, 0, 32);
-    iree_tokenizer_regex_nfa_expand_case_byte(byte,
-                                              state->data.match_class.bitmap);
-    state->data.match_class.pseudo_mask = 0;
-    iree_tokenizer_regex_nfa_fragment_initialize(out_frag, state);
-    IREE_RETURN_IF_ERROR(iree_tokenizer_regex_nfa_fragment_add_patch(
-        nfa, out_frag, &state->data.match_class.out));
-    return iree_ok_status();
-  }
-
-  iree_tokenizer_regex_nfa_state_t* state = NULL;
-  IREE_RETURN_IF_ERROR(iree_tokenizer_regex_nfa_state_allocate(
-      nfa, IREE_TOKENIZER_UTIL_REGEX_NFA_MATCH_BYTE, &state));
-  state->data.match_byte.byte = byte;
-
-  iree_tokenizer_regex_nfa_fragment_initialize(out_frag, state);
-  IREE_RETURN_IF_ERROR(iree_tokenizer_regex_nfa_fragment_add_patch(
-      nfa, out_frag, &state->data.match_byte.out));
-  return iree_ok_status();
-}
-
-// Builds fragment for character class.
-static iree_status_t iree_tokenizer_regex_nfa_build_char_class(
-    iree_tokenizer_regex_nfa_t* nfa, const uint8_t* bitmap,
-    uint16_t pseudo_mask, const iree_tokenizer_regex_codepoint_range_t* ranges,
-    uint8_t range_count, bool case_insensitive,
-    iree_tokenizer_regex_nfa_fragment_t* out_frag) {
-  iree_tokenizer_regex_nfa_state_t* state = NULL;
-  IREE_RETURN_IF_ERROR(iree_tokenizer_regex_nfa_state_allocate(
-      nfa, IREE_TOKENIZER_UTIL_REGEX_NFA_MATCH_CLASS, &state));
-
-  memcpy(state->data.match_class.bitmap, bitmap, 32);
-  state->data.match_class.pseudo_mask = pseudo_mask;
-  state->data.match_class.range_count = range_count;
-  for (uint8_t i = 0; i < range_count; ++i) {
-    state->data.match_class.ranges[i] = ranges[i];
-  }
-
-  if (case_insensitive) {
-    iree_tokenizer_regex_nfa_expand_case_bitmap(state->data.match_class.bitmap);
-  }
-
-  if (pseudo_mask != 0 || range_count > 0) {
-    nfa->uses_unicode = true;
-  }
-
-  iree_tokenizer_regex_nfa_fragment_initialize(out_frag, state);
-  IREE_RETURN_IF_ERROR(iree_tokenizer_regex_nfa_fragment_add_patch(
-      nfa, out_frag, &state->data.match_class.out));
-  return iree_ok_status();
-}
-
-// Builds fragment for dot (any character except newline).
-static iree_status_t iree_tokenizer_regex_nfa_build_dot(
-    iree_tokenizer_regex_nfa_t* nfa,
-    iree_tokenizer_regex_nfa_fragment_t* out_frag) {
-  iree_tokenizer_regex_nfa_state_t* state = NULL;
-  IREE_RETURN_IF_ERROR(iree_tokenizer_regex_nfa_state_allocate(
-      nfa, IREE_TOKENIZER_UTIL_REGEX_NFA_MATCH_CLASS, &state));
-
-  // Match any byte except \n and \r.
-  memset(state->data.match_class.bitmap, 0xFF, 32);
-  state->data.match_class.bitmap['\n' >> 3] &= ~(1u << ('\n' & 7));
-  state->data.match_class.bitmap['\r' >> 3] &= ~(1u << ('\r' & 7));
-  // Match all pseudo-bytes (Unicode characters including script blocks).
-  state->data.match_class.pseudo_mask =
-      (1u << IREE_TOKENIZER_UTIL_REGEX_PSEUDO_COUNT) - 1;
-  nfa->uses_unicode = true;
-
-  iree_tokenizer_regex_nfa_fragment_initialize(out_frag, state);
-  IREE_RETURN_IF_ERROR(iree_tokenizer_regex_nfa_fragment_add_patch(
-      nfa, out_frag, &state->data.match_class.out));
-  return iree_ok_status();
-}
-
-// Builds fragment for concatenation.
-static iree_status_t iree_tokenizer_regex_nfa_build_concat(
+static iree_status_t iree_tokenizer_regex_nfa_build_class(
     iree_tokenizer_regex_nfa_t* nfa,
     const iree_tokenizer_regex_ast_node_t* node,
-    iree_tokenizer_regex_nfa_fragment_t* out_frag) {
-  if (node->data.compound.child_count == 0) {
-    iree_tokenizer_regex_nfa_fragment_initialize(out_frag, NULL);
-    return iree_ok_status();
+    iree_tokenizer_regex_nfa_state_t* next,
+    iree_tokenizer_regex_nfa_state_t** out_start) {
+  iree_tokenizer_regex_nfa_state_t* state = NULL;
+  IREE_RETURN_IF_ERROR(iree_tokenizer_regex_nfa_state_allocate(
+      nfa, IREE_TOKENIZER_UTIL_REGEX_NFA_MATCH_CLASS, next->first_branch,
+      &state));
+  state->data.match_class.out = next;
+  iree_tokenizer_regex_char_class_t* members = &state->data.match_class.members;
+  switch (node->type) {
+    case IREE_TOKENIZER_UTIL_REGEX_AST_LITERAL:
+      iree_tokenizer_regex_class_add_ascii(members, node->data.literal);
+      break;
+    case IREE_TOKENIZER_UTIL_REGEX_AST_DOT:
+      iree_tokenizer_regex_class_add_ascii(members, '\n');
+      iree_tokenizer_regex_class_add_ascii(members, '\r');
+      members->negated = true;
+      break;
+    case IREE_TOKENIZER_UTIL_REGEX_AST_CHAR_CLASS:
+      *members = node->data.char_class;
+      break;
+    case IREE_TOKENIZER_UTIL_REGEX_AST_SHORTHAND:
+      iree_tokenizer_regex_class_add_shorthand(
+          members, (iree_tokenizer_regex_shorthand_t)node->data.shorthand);
+      break;
+    default:
+      IREE_BUILTIN_UNREACHABLE();
   }
 
-  IREE_RETURN_IF_ERROR(iree_tokenizer_regex_nfa_build_node(
-      nfa, node->data.compound.children[0], out_frag));
-
-  for (iree_host_size_t i = 1; i < node->data.compound.child_count; ++i) {
-    iree_tokenizer_regex_nfa_fragment_t next;
-    IREE_RETURN_IF_ERROR(iree_tokenizer_regex_nfa_build_node(
-        nfa, node->data.compound.children[i], &next));
-    if (!next.start) {
-      iree_tokenizer_regex_nfa_fragment_initialize(out_frag, NULL);
-      return iree_ok_status();
-    }
-
-    // Patch result's outputs to next's start.
-    iree_tokenizer_regex_nfa_fragment_patch(out_frag, next.start);
-
-    // Result now has next's patch list and lookahead info.
-    out_frag->patch_list = next.patch_list;
-    out_frag->patch_count = next.patch_count;
-    out_frag->patch_capacity = next.patch_capacity;
-
-    // Propagate lookahead from the next fragment (if it has one).
-    if (iree_tokenizer_regex_nfa_fragment_has_lookahead(&next)) {
-      out_frag->lookahead_type = next.lookahead_type;
-      out_frag->lookahead_data = next.lookahead_data;
-    }
+  if (node->case_insensitive) {
+    // Both 26-letter runs occupy the second ASCII word.
+    const uint64_t letters = ((members->ascii[1] >> ('A' - 64)) |
+                              (members->ascii[1] >> ('a' - 64))) &
+                             ((1u << 26) - 1);
+    members->ascii[1] |= (letters << ('A' - 64)) | (letters << ('a' - 64));
   }
-
+  nfa->uses_unicode |=
+      members->range_count != 0 ||
+      members->pseudo_mask != (members->negated ? UINT8_MAX : 0);
+  *out_start = state;
   return iree_ok_status();
 }
 
-// Helper to allocate an accept state with optional lookahead.
-static iree_status_t iree_tokenizer_regex_nfa_accept_state_allocate(
-    iree_tokenizer_regex_nfa_t* nfa, bool has_lookahead,
-    iree_tokenizer_regex_lookahead_type_t lookahead_type,
-    uint8_t lookahead_data, uint8_t branch_index,
-    iree_tokenizer_regex_nfa_state_t** out_state) {
-  IREE_TRACE_ZONE_BEGIN(z0);
-  IREE_RETURN_AND_END_ZONE_IF_ERROR(
-      z0, iree_tokenizer_regex_nfa_state_allocate(
-              nfa, IREE_TOKENIZER_UTIL_REGEX_NFA_ACCEPT, out_state));
-
-  (*out_state)->data.accept.has_lookahead = has_lookahead;
-  (*out_state)->data.accept.lookahead_type = lookahead_type;
-  (*out_state)->data.accept.lookahead_data = lookahead_data;
-  (*out_state)->data.accept.branch_index = branch_index;
-  IREE_TRACE_ZONE_END(z0);
-  return iree_ok_status();
-}
-
-// Builds fragment for alternation.
-// Handles mixed lookahead requirements by creating separate accept states.
+// Visit siblings in source order. Nested ordered alternatives reserve their
+// own priorities before the next sibling. All other paths share the suffix.
 static iree_status_t iree_tokenizer_regex_nfa_build_alternation(
     iree_tokenizer_regex_nfa_t* nfa,
     const iree_tokenizer_regex_ast_node_t* node,
-    iree_tokenizer_regex_nfa_fragment_t* out_frag) {
-  if (node->data.compound.child_count == 0) {
-    iree_tokenizer_regex_nfa_fragment_initialize(out_frag, NULL);
-    return iree_ok_status();
-  }
-
-  if (node->data.compound.child_count == 1) {
-    return iree_tokenizer_regex_nfa_build_node(
-        nfa, node->data.compound.children[0], out_frag);
-  }
-
-  // Validate branch count fits in uint8_t (branch_index field).
-  if (node->data.compound.child_count >
-      IREE_TOKENIZER_UTIL_REGEX_MAX_ALTERNATION_BRANCHES) {
-    return iree_make_status(
-        IREE_STATUS_RESOURCE_EXHAUSTED,
-        "alternation has %" PRIhsz
-        " branches but maximum supported is %d; "
-        "consider using a trie-based approach for large keyword lists",
-        node->data.compound.child_count,
-        IREE_TOKENIZER_UTIL_REGEX_MAX_ALTERNATION_BRANCHES);
-  }
-
-  // First, build all children to check for mixed lookahead requirements.
-  iree_host_size_t child_count = node->data.compound.child_count;
-  iree_tokenizer_regex_nfa_fragment_t* children = NULL;
-  IREE_RETURN_IF_ERROR(iree_arena_allocate(
-      nfa->arena, child_count * sizeof(iree_tokenizer_regex_nfa_fragment_t),
-      (void**)&children));
-
-  bool has_lookahead_branch = false;
-  bool has_non_lookahead_branch = false;
-  bool has_conflicting_lookaheads = false;
-  iree_tokenizer_regex_lookahead_type_t first_lookahead_type =
-      IREE_TOKENIZER_UTIL_REGEX_LOOKAHEAD_NONE;
-  uint8_t first_lookahead_data = 0;
-
-  for (iree_host_size_t i = 0; i < child_count; ++i) {
-    IREE_RETURN_IF_ERROR(iree_tokenizer_regex_nfa_build_node(
-        nfa, node->data.compound.children[i], &children[i]));
-    if (!children[i].start) {
-      iree_tokenizer_regex_nfa_fragment_initialize(out_frag, NULL);
-      return iree_ok_status();
-    }
-
-    if (iree_tokenizer_regex_nfa_fragment_has_lookahead(&children[i])) {
-      if (!has_lookahead_branch) {
-        first_lookahead_type = children[i].lookahead_type;
-        first_lookahead_data = children[i].lookahead_data;
-      } else {
-        // Check if this lookahead conflicts with the first one.
-        if (children[i].lookahead_type != first_lookahead_type ||
-            children[i].lookahead_data != first_lookahead_data) {
-          has_conflicting_lookaheads = true;
-        }
-      }
-      has_lookahead_branch = true;
-    } else {
-      has_non_lookahead_branch = true;
-    }
-  }
-
-  // Create split state.
-  iree_tokenizer_regex_nfa_state_t* split = NULL;
-  IREE_RETURN_IF_ERROR(iree_tokenizer_regex_nfa_state_allocate(
-      nfa, IREE_TOKENIZER_UTIL_REGEX_NFA_EPSILON, &split));
-
-  iree_tokenizer_regex_nfa_fragment_initialize(out_frag, split);
-
-  // Check if we need separate accept states:
-  // - Mixed lookahead/no-lookahead branches (for PCRE-compatible matching)
-  // - All-lookahead but with different constraints (conflicting)
-  // In either case, we create per-branch accept states so DFA extraction
-  // can compute min branch indices for PCRE-compatible match selection.
-  bool needs_separate_accepts =
-      (has_lookahead_branch && has_non_lookahead_branch) ||
-      has_conflicting_lookaheads;
-
-  if (needs_separate_accepts &&
-      child_count > IREE_TOKENIZER_UTIL_REGEX_MAX_TRACKED_BRANCHES) {
+    iree_tokenizer_regex_nfa_state_t* next, bool terminal,
+    iree_tokenizer_regex_nfa_state_t** out_start) {
+  const iree_host_size_t count = node->data.compound.child_count;
+  if (count > IREE_TOKENIZER_UTIL_REGEX_MAX_ALTERNATION_BRANCHES) {
     return iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
-                            "mixed lookahead alternation has %" PRIhsz
-                            " branches but branch tracking supports at most %d",
-                            child_count,
-                            IREE_TOKENIZER_UTIL_REGEX_MAX_TRACKED_BRANCHES);
+                            "too many regex alternatives (%" PRIhsz ")", count);
   }
-
-  if (needs_separate_accepts) {
-    // Create SEPARATE accept states for each branch to preserve branch index.
-    // This is necessary for PCRE-compatible match selection: we need to know
-    // which branches are actually represented in each DFA state to compute
-    // min_lookahead_branch vs min_no_lookahead_branch at runtime.
-    //
-    // For conflicting lookaheads (a(?!b)|a(?!c)): DFA extraction detects if
-    // paths converge and reports an error.
-    //
-    // For mixed lookahead/non-lookahead (\s*[\r\n]+|\s+(?!\S)|\s+): DFA
-    // extraction computes has_early_no_lookahead per-state based on which
-    // branches' accept states are actually present.
-    for (iree_host_size_t i = 0; i < child_count; ++i) {
-      iree_tokenizer_regex_nfa_state_t* accept = NULL;
-      if (iree_tokenizer_regex_nfa_fragment_has_lookahead(&children[i])) {
-        IREE_RETURN_IF_ERROR(iree_tokenizer_regex_nfa_accept_state_allocate(
-            nfa, true, children[i].lookahead_type, children[i].lookahead_data,
-            (uint8_t)i, &accept));
-      } else {
-        IREE_RETURN_IF_ERROR(iree_tokenizer_regex_nfa_accept_state_allocate(
-            nfa, false, IREE_TOKENIZER_UTIL_REGEX_LOOKAHEAD_NONE, 0, (uint8_t)i,
-            &accept));
-      }
-      iree_tokenizer_regex_nfa_fragment_patch(&children[i], accept);
-    }
-
-    // Wire up splits.
-    if (child_count == 2) {
-      split->data.epsilon.out1 = children[0].start;
-      split->data.epsilon.out2 = children[1].start;
-    } else {
-      iree_tokenizer_regex_nfa_state_t* current_split = split;
-      for (iree_host_size_t i = 0; i < child_count; ++i) {
-        if (i == child_count - 1) {
-          current_split->data.epsilon.out2 = children[i].start;
-        } else if (i == 0) {
-          current_split->data.epsilon.out1 = children[i].start;
-        } else {
-          iree_tokenizer_regex_nfa_state_t* next_split = NULL;
-          IREE_RETURN_IF_ERROR(iree_tokenizer_regex_nfa_state_allocate(
-              nfa, IREE_TOKENIZER_UTIL_REGEX_NFA_EPSILON, &next_split));
-          current_split->data.epsilon.out2 = next_split;
-          current_split = next_split;
-          current_split->data.epsilon.out1 = children[i].start;
-        }
+  const bool ordered =
+      terminal && node->lookahead.type == IREE_TOKENIZER_REGEX_MIXED_LOOKAHEAD;
+  iree_tokenizer_regex_nfa_state_t** tail = out_start;
+  iree_status_t status = iree_ok_status();
+  for (iree_host_size_t i = 0; i < count && iree_status_is_ok(status); ++i) {
+    if (ordered && i > 0) {
+      status = iree_tokenizer_regex_nfa_accept(nfa, &next);
+      if (!iree_status_is_ok(status)) {
+        break;
       }
     }
-
-    // Result has no patches - everything is already connected to accept.
-    out_frag->lookahead_type = IREE_TOKENIZER_UTIL_REGEX_LOOKAHEAD_NONE;
-    return iree_ok_status();
-  }
-
-  // No mixed lookahead - normal alternation with merged patches.
-  if (child_count == 2) {
-    split->data.epsilon.out1 = children[0].start;
-    split->data.epsilon.out2 = children[1].start;
-
-    IREE_RETURN_IF_ERROR(iree_tokenizer_regex_nfa_fragment_merge_patches(
-        nfa, out_frag, &children[0]));
-    IREE_RETURN_IF_ERROR(iree_tokenizer_regex_nfa_fragment_merge_patches(
-        nfa, out_frag, &children[1]));
-
-    // Propagate lookahead if all branches have the same one.
-    if (has_lookahead_branch && !has_non_lookahead_branch) {
-      out_frag->lookahead_type = first_lookahead_type;
-      out_frag->lookahead_data = first_lookahead_data;
+    iree_tokenizer_regex_nfa_state_t** entry = tail;
+    if (i + 1 < count) {
+      status = iree_tokenizer_regex_nfa_state_allocate(
+          nfa, IREE_TOKENIZER_UTIL_REGEX_NFA_EPSILON, next->first_branch, tail);
+      if (!iree_status_is_ok(status)) {
+        break;
+      }
+      entry = &(*tail)->data.epsilon.out1;
+      tail = &(*tail)->data.epsilon.out2;
     }
-    return iree_ok_status();
+    status = iree_tokenizer_regex_nfa_build_node(
+        nfa, node->data.compound.children[i], next, terminal, entry);
   }
-
-  // N-way alternation.
-  iree_tokenizer_regex_nfa_state_t* current_split = split;
-  for (iree_host_size_t i = 0; i < child_count; ++i) {
-    if (i == child_count - 1) {
-      current_split->data.epsilon.out2 = children[i].start;
-    } else if (i == 0) {
-      current_split->data.epsilon.out1 = children[i].start;
-    } else {
-      iree_tokenizer_regex_nfa_state_t* next_split = NULL;
-      IREE_RETURN_IF_ERROR(iree_tokenizer_regex_nfa_state_allocate(
-          nfa, IREE_TOKENIZER_UTIL_REGEX_NFA_EPSILON, &next_split));
-      current_split->data.epsilon.out2 = next_split;
-      current_split = next_split;
-      current_split->data.epsilon.out1 = children[i].start;
-    }
-
-    IREE_RETURN_IF_ERROR(iree_tokenizer_regex_nfa_fragment_merge_patches(
-        nfa, out_frag, &children[i]));
-  }
-
-  // Propagate lookahead if all branches have the same one.
-  if (has_lookahead_branch && !has_non_lookahead_branch) {
-    out_frag->lookahead_type = first_lookahead_type;
-    out_frag->lookahead_data = first_lookahead_data;
-  }
-
-  return iree_ok_status();
+  return status;
 }
 
-// Builds fragment for quantifier.
 static iree_status_t iree_tokenizer_regex_nfa_build_quantifier(
     iree_tokenizer_regex_nfa_t* nfa,
     const iree_tokenizer_regex_ast_node_t* node,
-    iree_tokenizer_regex_nfa_fragment_t* out_frag) {
-  uint16_t min = node->data.quantifier.min;
-  uint16_t max = node->data.quantifier.max;
-
-  // Special case: {0} - matches nothing (empty).
-  if (max == 0) {
-    iree_tokenizer_regex_nfa_state_t* state = NULL;
+    iree_tokenizer_regex_nfa_state_t* next, bool terminal,
+    iree_tokenizer_regex_nfa_state_t** out_start) {
+  const iree_tokenizer_regex_ast_node_t* child = node->data.quantifier.child;
+  uint16_t required = node->data.quantifier.min;
+  const uint16_t maximum = node->data.quantifier.max;
+  if (required == 1 && maximum == 1) {
+    return iree_tokenizer_regex_nfa_build_node(nfa, child, next, terminal,
+                                               out_start);
+  }
+  iree_tokenizer_regex_nfa_state_t* start = next;
+  iree_status_t status = iree_ok_status();
+  if (maximum == UINT16_MAX) {
+    // The last required copy and all further copies share the loop body.
+    iree_tokenizer_regex_nfa_state_t* loop = NULL;
     IREE_RETURN_IF_ERROR(iree_tokenizer_regex_nfa_state_allocate(
-        nfa, IREE_TOKENIZER_UTIL_REGEX_NFA_EPSILON, &state));
-    iree_tokenizer_regex_nfa_fragment_initialize(out_frag, state);
-    IREE_RETURN_IF_ERROR(iree_tokenizer_regex_nfa_fragment_add_patch(
-        nfa, out_frag, &state->data.epsilon.out1));
-    return iree_ok_status();
-  }
-
-  // Build required repetitions (min copies).
-  memset(out_frag, 0, sizeof(*out_frag));
-
-  for (uint16_t i = 0; i < min; ++i) {
-    iree_tokenizer_regex_nfa_fragment_t child;
+        nfa, IREE_TOKENIZER_UTIL_REGEX_NFA_EPSILON, next->first_branch, &loop));
+    loop->data.epsilon.out2 = next;
     IREE_RETURN_IF_ERROR(iree_tokenizer_regex_nfa_build_node(
-        nfa, node->data.quantifier.child, &child));
-    if (!child.start) {
-      iree_tokenizer_regex_nfa_fragment_initialize(out_frag, NULL);
-      return iree_ok_status();
+        nfa, child, loop, false, &loop->data.epsilon.out1));
+    start = required ? loop->data.epsilon.out1 : loop;
+    if (required) {
+      --required;
     }
-
-    if (i == 0) {
-      *out_frag = child;
-    } else {
-      iree_tokenizer_regex_nfa_fragment_patch(out_frag, child.start);
-      out_frag->patch_list = child.patch_list;
-      out_frag->patch_count = child.patch_count;
-      out_frag->patch_capacity = child.patch_capacity;
+  } else {
+    for (uint16_t i = required; i < maximum && iree_status_is_ok(status); ++i) {
+      iree_tokenizer_regex_nfa_state_t* split = NULL;
+      status = iree_tokenizer_regex_nfa_state_allocate(
+          nfa, IREE_TOKENIZER_UTIL_REGEX_NFA_EPSILON, next->first_branch,
+          &split);
+      if (!iree_status_is_ok(status)) {
+        break;
+      }
+      split->data.epsilon.out2 = next;
+      status = iree_tokenizer_regex_nfa_build_node(nfa, child, start, false,
+                                                   &split->data.epsilon.out1);
+      start = split;
     }
   }
-
-  // Handle optional/unbounded part.
-  if (max == UINT16_MAX) {
-    // * or + semantics: add loop.
-    iree_tokenizer_regex_nfa_fragment_t child;
-    IREE_RETURN_IF_ERROR(iree_tokenizer_regex_nfa_build_node(
-        nfa, node->data.quantifier.child, &child));
-    if (!child.start) {
-      iree_tokenizer_regex_nfa_fragment_initialize(out_frag, NULL);
-      return iree_ok_status();
-    }
-
-    iree_tokenizer_regex_nfa_state_t* loop_split = NULL;
-    IREE_RETURN_IF_ERROR(iree_tokenizer_regex_nfa_state_allocate(
-        nfa, IREE_TOKENIZER_UTIL_REGEX_NFA_EPSILON, &loop_split));
-
-    loop_split->data.epsilon.out1 = child.start;  // Loop into child.
-    iree_tokenizer_regex_nfa_fragment_patch(&child,
-                                            loop_split);  // Child loops back.
-
-    if (min == 0) {
-      // * - split is the start.
-      iree_tokenizer_regex_nfa_fragment_initialize(out_frag, loop_split);
-      IREE_RETURN_IF_ERROR(iree_tokenizer_regex_nfa_fragment_add_patch(
-          nfa, out_frag, &loop_split->data.epsilon.out2));
-    } else {
-      // + - patch previous to split.
-      iree_tokenizer_regex_nfa_fragment_patch(out_frag, loop_split);
-      out_frag->patch_list = NULL;
-      out_frag->patch_count = 0;
-      out_frag->patch_capacity = 0;
-      IREE_RETURN_IF_ERROR(iree_tokenizer_regex_nfa_fragment_add_patch(
-          nfa, out_frag, &loop_split->data.epsilon.out2));
-    }
-  } else if (max > min) {
-    // {n,m} where m > n: add optional copies.
-    for (uint16_t i = min; i < max; ++i) {
-      iree_tokenizer_regex_nfa_fragment_t child;
-      IREE_RETURN_IF_ERROR(iree_tokenizer_regex_nfa_build_node(
-          nfa, node->data.quantifier.child, &child));
-      if (!child.start) {
-        iree_tokenizer_regex_nfa_fragment_initialize(out_frag, NULL);
-        return iree_ok_status();
-      }
-
-      iree_tokenizer_regex_nfa_state_t* opt_split = NULL;
-      IREE_RETURN_IF_ERROR(iree_tokenizer_regex_nfa_state_allocate(
-          nfa, IREE_TOKENIZER_UTIL_REGEX_NFA_EPSILON, &opt_split));
-
-      opt_split->data.epsilon.out1 = child.start;  // Take child.
-
-      if (i == min && min == 0) {
-        // First optional, no required - split is start.
-        iree_tokenizer_regex_nfa_fragment_initialize(out_frag, opt_split);
-      } else {
-        // Patch previous to split.
-        iree_tokenizer_regex_nfa_fragment_patch(out_frag, opt_split);
-      }
-
-      // Merge child's patches and split's skip.
-      out_frag->patch_list = NULL;
-      out_frag->patch_count = 0;
-      out_frag->patch_capacity = 0;
-      IREE_RETURN_IF_ERROR(iree_tokenizer_regex_nfa_fragment_merge_patches(
-          nfa, out_frag, &child));
-      IREE_RETURN_IF_ERROR(iree_tokenizer_regex_nfa_fragment_add_patch(
-          nfa, out_frag, &opt_split->data.epsilon.out2));
-    }
+  for (uint16_t i = 0; i < required && iree_status_is_ok(status); ++i) {
+    status =
+        iree_tokenizer_regex_nfa_build_node(nfa, child, start, false, &start);
   }
-
-  return iree_ok_status();
+  *out_start = start;
+  return status;
 }
 
-// Main dispatch for building a node.
 static iree_status_t iree_tokenizer_regex_nfa_build_node(
     iree_tokenizer_regex_nfa_t* nfa,
     const iree_tokenizer_regex_ast_node_t* node,
-    iree_tokenizer_regex_nfa_fragment_t* out_frag) {
-  if (!node) {
-    iree_tokenizer_regex_nfa_fragment_initialize(out_frag, NULL);
-    return iree_ok_status();
-  }
-
+    iree_tokenizer_regex_nfa_state_t* next, bool terminal,
+    iree_tokenizer_regex_nfa_state_t** out_start) {
   switch (node->type) {
-    case IREE_TOKENIZER_UTIL_REGEX_AST_EMPTY: {
-      // Empty expression - epsilon transition.
-      iree_tokenizer_regex_nfa_state_t* state = NULL;
-      IREE_RETURN_IF_ERROR(iree_tokenizer_regex_nfa_state_allocate(
-          nfa, IREE_TOKENIZER_UTIL_REGEX_NFA_EPSILON, &state));
-      iree_tokenizer_regex_nfa_fragment_initialize(out_frag, state);
-      IREE_RETURN_IF_ERROR(iree_tokenizer_regex_nfa_fragment_add_patch(
-          nfa, out_frag, &state->data.epsilon.out1));
+    case IREE_TOKENIZER_UTIL_REGEX_AST_EMPTY:
+      *out_start = next;
       return iree_ok_status();
-    }
-
     case IREE_TOKENIZER_UTIL_REGEX_AST_LITERAL:
-      return iree_tokenizer_regex_nfa_build_literal(
-          nfa, node->data.literal, node->case_insensitive, out_frag);
-
     case IREE_TOKENIZER_UTIL_REGEX_AST_DOT:
-      return iree_tokenizer_regex_nfa_build_dot(nfa, out_frag);
-
     case IREE_TOKENIZER_UTIL_REGEX_AST_CHAR_CLASS:
-      return iree_tokenizer_regex_nfa_build_char_class(
-          nfa, node->data.char_class.bitmap, node->data.char_class.pseudo_mask,
-          node->data.char_class.ranges, node->data.char_class.range_count,
-          node->case_insensitive, out_frag);
-
-    case IREE_TOKENIZER_UTIL_REGEX_AST_SHORTHAND: {
-      uint8_t bitmap[32] = {0};
-      uint16_t pseudo_mask = 0;
-      iree_tokenizer_regex_bitmap_add_shorthand(
-          bitmap, &pseudo_mask,
-          (iree_tokenizer_regex_shorthand_t)node->data.shorthand);
-      // Shorthands have no ranges - they use bitmap + pseudo_mask.
-      return iree_tokenizer_regex_nfa_build_char_class(
-          nfa, bitmap, pseudo_mask, NULL, 0, node->case_insensitive, out_frag);
-    }
-
-    case IREE_TOKENIZER_UTIL_REGEX_AST_ANCHOR_START: {
-      iree_tokenizer_regex_nfa_state_t* state = NULL;
-      IREE_RETURN_IF_ERROR(iree_tokenizer_regex_nfa_state_allocate(
-          nfa, IREE_TOKENIZER_UTIL_REGEX_NFA_ANCHOR_START, &state));
-      nfa->has_anchors = true;
-      iree_tokenizer_regex_nfa_fragment_initialize(out_frag, state);
-      IREE_RETURN_IF_ERROR(iree_tokenizer_regex_nfa_fragment_add_patch(
-          nfa, out_frag, &state->data.anchor_out));
-      return iree_ok_status();
-    }
-
+    case IREE_TOKENIZER_UTIL_REGEX_AST_SHORTHAND:
+      return iree_tokenizer_regex_nfa_build_class(nfa, node, next, out_start);
+    case IREE_TOKENIZER_UTIL_REGEX_AST_ANCHOR_START:
     case IREE_TOKENIZER_UTIL_REGEX_AST_ANCHOR_END: {
-      iree_tokenizer_regex_nfa_state_t* state = NULL;
+      const bool start =
+          node->type == IREE_TOKENIZER_UTIL_REGEX_AST_ANCHOR_START;
+      nfa->has_start_anchor |= start;
       IREE_RETURN_IF_ERROR(iree_tokenizer_regex_nfa_state_allocate(
-          nfa, IREE_TOKENIZER_UTIL_REGEX_NFA_ANCHOR_END, &state));
-      nfa->has_anchors = true;
-      iree_tokenizer_regex_nfa_fragment_initialize(out_frag, state);
-      IREE_RETURN_IF_ERROR(iree_tokenizer_regex_nfa_fragment_add_patch(
-          nfa, out_frag, &state->data.anchor_out));
+          nfa,
+          start ? IREE_TOKENIZER_UTIL_REGEX_NFA_ANCHOR_START
+                : IREE_TOKENIZER_UTIL_REGEX_NFA_ANCHOR_END,
+          next->first_branch, out_start));
+      (*out_start)->data.anchor_out = next;
       return iree_ok_status();
     }
-
-    case IREE_TOKENIZER_UTIL_REGEX_AST_CONCAT:
-      return iree_tokenizer_regex_nfa_build_concat(nfa, node, out_frag);
-
-    case IREE_TOKENIZER_UTIL_REGEX_AST_ALTERNATION:
-      return iree_tokenizer_regex_nfa_build_alternation(nfa, node, out_frag);
-
-    case IREE_TOKENIZER_UTIL_REGEX_AST_QUANTIFIER:
-      return iree_tokenizer_regex_nfa_build_quantifier(nfa, node, out_frag);
-
+    case IREE_TOKENIZER_UTIL_REGEX_AST_NEG_LOOKAHEAD:
+      // The next character does not exist at $, so every negative test passes.
+      if (next->type == IREE_TOKENIZER_UTIL_REGEX_NFA_ANCHOR_END) {
+        *out_start = next;
+        return iree_ok_status();
+      }
+      IREE_RETURN_IF_ERROR(iree_tokenizer_regex_nfa_state_allocate(
+          nfa, IREE_TOKENIZER_UTIL_REGEX_NFA_LOOKAHEAD, next->first_branch,
+          out_start));
+      (*out_start)->data.lookahead.out = next;
+      (*out_start)->data.lookahead.predicate = node->lookahead;
+      return iree_ok_status();
     case IREE_TOKENIZER_UTIL_REGEX_AST_GROUP:
       return iree_tokenizer_regex_nfa_build_node(nfa, node->data.group_child,
-                                                 out_frag);
-
-    case IREE_TOKENIZER_UTIL_REGEX_AST_NEG_LOOKAHEAD: {
-      // Negative lookahead - extracts constraint and stores on fragment.
-      nfa->has_lookahead = true;
-
-      // Create epsilon transition (lookahead is checked at DFA level).
-      iree_tokenizer_regex_nfa_state_t* state = NULL;
-      IREE_RETURN_IF_ERROR(iree_tokenizer_regex_nfa_state_allocate(
-          nfa, IREE_TOKENIZER_UTIL_REGEX_NFA_EPSILON, &state));
-      iree_tokenizer_regex_nfa_fragment_initialize(out_frag, state);
-      IREE_RETURN_IF_ERROR(iree_tokenizer_regex_nfa_fragment_add_patch(
-          nfa, out_frag, &state->data.epsilon.out1));
-
-      // The parser has discharged or rejected every compound assertion.
-      const iree_tokenizer_regex_ast_node_t* child = node->data.lookahead_child;
-      if (child->type == IREE_TOKENIZER_UTIL_REGEX_AST_LITERAL) {
-        out_frag->lookahead_type = IREE_TOKENIZER_UTIL_REGEX_LOOKAHEAD_NEG_CHAR;
-        out_frag->lookahead_data = child->data.literal;
-      } else {
-        out_frag->lookahead_type =
-            IREE_TOKENIZER_UTIL_REGEX_LOOKAHEAD_NEG_SHORTHAND;
-        out_frag->lookahead_data = child->data.shorthand;
+                                                 next, terminal, out_start);
+    case IREE_TOKENIZER_UTIL_REGEX_AST_CONCAT: {
+      iree_status_t status = iree_ok_status();
+      iree_tokenizer_regex_nfa_state_t* start = next;
+      for (iree_host_size_t i = node->data.compound.child_count;
+           i > 0 && iree_status_is_ok(status); --i) {
+        status = iree_tokenizer_regex_nfa_build_node(
+            nfa, node->data.compound.children[i - 1], start,
+            terminal && start == next, &start);
       }
-      return iree_ok_status();
+      *out_start = start;
+      return status;
     }
-
-    default:
-      iree_tokenizer_regex_nfa_fragment_initialize(out_frag, NULL);
-      return iree_ok_status();
+    case IREE_TOKENIZER_UTIL_REGEX_AST_ALTERNATION:
+      return iree_tokenizer_regex_nfa_build_alternation(nfa, node, next,
+                                                        terminal, out_start);
+    case IREE_TOKENIZER_UTIL_REGEX_AST_QUANTIFIER:
+      return iree_tokenizer_regex_nfa_build_quantifier(nfa, node, next,
+                                                       terminal, out_start);
   }
+  IREE_BUILTIN_UNREACHABLE();
 }
-
-//===----------------------------------------------------------------------===//
-// Public API
-//===----------------------------------------------------------------------===//
 
 iree_status_t iree_tokenizer_regex_nfa_build(
     const iree_tokenizer_regex_ast_node_t* ast, iree_arena_allocator_t* arena,
     iree_tokenizer_regex_nfa_t* out_nfa) {
-  if (!ast || !arena || !out_nfa) {
-    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT, "NULL argument");
-  }
-
   memset(out_nfa, 0, sizeof(*out_nfa));
   out_nfa->arena = arena;
-  out_nfa->pending_lookahead_type = IREE_TOKENIZER_UTIL_REGEX_LOOKAHEAD_NONE;
-  out_nfa->pending_lookahead_data = 0;
-
-  // Build NFA fragment from AST.
-  iree_tokenizer_regex_nfa_fragment_t frag;
-  IREE_RETURN_IF_ERROR(
-      iree_tokenizer_regex_nfa_build_node(out_nfa, ast, &frag));
-  if (!frag.start) {
-    return iree_make_status(IREE_STATUS_INTERNAL,
-                            "failed to build NFA from AST");
-  }
-
-  out_nfa->start = frag.start;
-
-  // If fragment has no dangling outputs, accept states were already created
-  // (e.g., by mixed-lookahead alternation). No need to create another.
-  if (frag.patch_count == 0) {
-    // Find an accept state for out_nfa->accept (used for traversal).
-    for (uint32_t i = 0; i < out_nfa->state_count; ++i) {
-      if (out_nfa->states[i]->type == IREE_TOKENIZER_UTIL_REGEX_NFA_ACCEPT) {
-        out_nfa->accept = out_nfa->states[i];
-        break;
-      }
-    }
-    return iree_ok_status();
-  }
-
-  // Allocate accept state with lookahead from the fragment.
-  // For patterns without mixed-lookahead alternation, has_early_no_lookahead
-  // is false (no alternation means no "early" non-lookahead branch to prefer).
   iree_tokenizer_regex_nfa_state_t* accept = NULL;
-  IREE_RETURN_IF_ERROR(iree_tokenizer_regex_nfa_state_allocate(
-      out_nfa, IREE_TOKENIZER_UTIL_REGEX_NFA_ACCEPT, &accept));
-
-  // Apply fragment's lookahead info to the accept state.
-  if (iree_tokenizer_regex_nfa_fragment_has_lookahead(&frag)) {
-    accept->data.accept.has_lookahead = true;
-    accept->data.accept.lookahead_type = frag.lookahead_type;
-    accept->data.accept.lookahead_data = frag.lookahead_data;
-  } else {
-    accept->data.accept.has_lookahead = false;
-    accept->data.accept.lookahead_type =
-        IREE_TOKENIZER_UTIL_REGEX_LOOKAHEAD_NONE;
-    accept->data.accept.lookahead_data = 0;
-  }
-  // No alternation means single branch at index 0.
-  accept->data.accept.branch_index = 0;
-
-  // Patch all dangling outputs to accept.
-  iree_tokenizer_regex_nfa_fragment_patch(&frag, accept);
-
-  out_nfa->accept = accept;
-
-  return iree_ok_status();
+  IREE_RETURN_IF_ERROR(iree_tokenizer_regex_nfa_accept(out_nfa, &accept));
+  return iree_tokenizer_regex_nfa_build_node(out_nfa, ast, accept, true,
+                                             &out_nfa->start);
 }

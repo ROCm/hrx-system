@@ -173,6 +173,98 @@ TEST(TokenizerBufferCreditTest, CompleteUnicodeDoesNotWaitForAnotherChunk) {
 }
 
 //===----------------------------------------------------------------------===//
+// Regex Normalization and Pre-Tokenization
+//===----------------------------------------------------------------------===//
+
+TEST(TokenizerRegexTest, OverlappingClassesPreserveBpeInput) {
+  struct Case {
+    // Pattern encoded as JSON string contents.
+    const char* pattern;
+    // Unnormalized UTF-8 text.
+    const char* input;
+    // Tokens left after removing the matches.
+    std::vector<int32_t> ids;
+  };
+  const Case cases[] = {
+      {R"([\u00E9]x|[\u00E9]y)", "aéxéyb", {0, 1}},
+      {R"([\u0080-\u00FF]x|\\p{L}y)", "aéxéy±x±yb", {0, 5, 4, 1}},
+      {R"((?i:[^a\u00E9])+)", "xA±aéyb", {6, 0, 2}},
+      {R"(\u00E9x$|\u00E9(?!q)|\\p{L}x)", "aéxbéx", {0, 3, 1}},
+      {R"((é(?!q))b{0}|éx)", "aéxb", {0, 3, 1}},
+      {R"(é(?!q)(?:()|b{0}c{0}){1,4}|éx)", "aéxb", {0, 3, 1}},
+      {R"(\\p{Z}|\\p{C})", "a\u00A0é\u0085b", {0, 2, 1}},
+  };
+  // With no merges, removing delimiters before BPE and deleting their text
+  // during normalization must agree, even with a single output slot.
+  for (const auto& item : cases) {
+    SCOPED_TRACE(item.pattern);
+    for (bool replace : {false, true}) {
+      SCOPED_TRACE(replace);
+      std::string json = R"({
+        "model":{"type":"BPE","vocab":{"a":0,"b":1,"é":2,"x":3,"y":4,
+                                      "±":5,"A":6,"<unk>":7},
+                 "merges":[],"unk_token":"<unk>"},)";
+      json += replace ? R"("normalizer":{"type":"Replace","content":"",)"
+                      : R"("pre_tokenizer":{"type":"Split","behavior":"Removed",
+                                           "invert":false,)";
+      json += R"("pattern":{"Regex":")";
+      json += item.pattern;
+      json += R"("}}})";
+      iree_tokenizer_t* tokenizer = nullptr;
+      IREE_ASSERT_OK(iree_tokenizer_from_huggingface_json(
+          iree_make_string_view(json.data(), json.size()),
+          iree_allocator_system(), &tokenizer));
+      TokenizerPtr owner(tokenizer);
+      const auto input = iree_make_cstring_view(item.input);
+      IREE_ASSERT_OK_AND_ASSIGN(auto ids, EncodeOneShot(tokenizer, input));
+      EXPECT_EQ(ids, item.ids);
+      for (size_t chunk = 1; chunk <= input.size; ++chunk) {
+        SCOPED_TRACE(chunk);
+        IREE_ASSERT_OK_AND_ASSIGN(
+            auto streamed, EncodeStreaming(tokenizer, input, 64, chunk, 1));
+        EXPECT_EQ(streamed, item.ids);
+      }
+    }
+  }
+}
+
+// The transform ring already owns the unfinished prefix. A failed first path
+// must expose the match starting inside it, even when the source arrived in
+// chunks and the prefix is longer than the regex rewind buffer.
+TEST(TokenizerRegexTest, SplitReplaysTheUncommittedTransformSpan) {
+  iree_tokenizer_t* tokenizer = nullptr;
+  IREE_ASSERT_OK(iree_tokenizer_from_huggingface_json(IREE_SVL(R"({
+        "model":{"type":"BPE","vocab":{"a":0,"b":1,"c":2,"!":3},
+                 "merges":[]},
+        "pre_tokenizer":{"type":"Split","behavior":"Removed","invert":false,
+                         "pattern":{"Regex":"ab+c|b+"}}
+      })"),
+                                                      iree_allocator_system(),
+                                                      &tokenizer));
+  TokenizerPtr owner(tokenizer);
+  struct Case {
+    // Reject the first alternative, complete it, or end inside it.
+    const char* suffix;
+    // Token IDs from the remaining text.
+    std::vector<int32_t> ids;
+  };
+  const Case cases[] = {{"!", {0, 3}}, {"c!", {3}}, {"", {0}}};
+  for (const auto& [suffix, expected] : cases) {
+    SCOPED_TRACE(suffix);
+    const std::string text = "a" + std::string(512, 'b') + suffix;
+    const auto input = iree_make_string_view(text.data(), text.size());
+    IREE_ASSERT_OK_AND_ASSIGN(auto ids, EncodeOneShot(tokenizer, input));
+    EXPECT_EQ(ids, expected);
+    for (size_t chunk : {1u, 32u, 257u, 513u}) {
+      SCOPED_TRACE(chunk);
+      IREE_ASSERT_OK_AND_ASSIGN(
+          auto streamed, EncodeStreaming(tokenizer, input, 2048, chunk, 1));
+      EXPECT_EQ(streamed, expected);
+    }
+  }
+}
+
+//===----------------------------------------------------------------------===//
 // BPE ByteLevel Tests
 //===----------------------------------------------------------------------===//
 

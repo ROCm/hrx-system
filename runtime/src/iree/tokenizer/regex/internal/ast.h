@@ -8,7 +8,7 @@
 #define IREE_TOKENIZER_UTIL_REGEX_INTERNAL_AST_H_
 
 #include "iree/base/api.h"
-#include "iree/tokenizer/regex/exec.h"
+#include "iree/tokenizer/regex/internal/lexer.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -40,17 +40,26 @@ typedef enum iree_tokenizer_regex_ast_type_e {
 // AST Node Structure
 //===----------------------------------------------------------------------===//
 
-// Forward declaration for recursive references.
-struct iree_tokenizer_regex_ast_node_t;
+// A terminal alternation needs separate priorities only when its paths
+// disagree about the next character.
+#define IREE_TOKENIZER_REGEX_MIXED_LOOKAHEAD UINT8_MAX
+
+typedef struct iree_tokenizer_regex_lookahead_t {
+  // Executor predicate type, or MIXED for an ordered alternation.
+  uint8_t type;
+  // Literal or shorthand to exclude, or zero for NONE and MIXED.
+  uint8_t data;
+} iree_tokenizer_regex_lookahead_t;
 
 typedef struct iree_tokenizer_regex_ast_node_t {
+  // Kind of expression stored in data.
   iree_tokenizer_regex_ast_type_t type;
-
-  // Source position for error reporting.
+  // ASCII case folding within this lexical scope.
+  bool case_insensitive;
+  // Predicate at this expression's exit, propagated through groups.
+  iree_tokenizer_regex_lookahead_t lookahead;
+  // Byte offset of the expression for diagnostics.
   iree_host_size_t source_position;
-
-  // Flags.
-  bool case_insensitive;  // Set when inside (?i:...).
 
   union {
     // AST_LITERAL: ASCII scalar.
@@ -58,17 +67,8 @@ typedef struct iree_tokenizer_regex_ast_node_t {
 
     // AST_DOT: no extra data.
 
-    // AST_CHAR_CLASS: bitmap + pseudo-byte mask + exact codepoint ranges.
-    struct {
-      // 256-bit bitmap for bytes 0-255.
-      uint8_t bitmap[32];
-      uint16_t pseudo_mask;  // Pseudo-bytes 0x80-0x87.
-      // Number of exact codepoint ranges.
-      uint8_t range_count;
-      bool negated;
-      iree_tokenizer_regex_codepoint_range_t
-          ranges[IREE_TOKENIZER_UTIL_REGEX_MAX_CHAR_CLASS_RANGES];
-    } char_class;
+    // Class membership before lexical case expansion.
+    iree_tokenizer_regex_char_class_t char_class;
 
     // AST_SHORTHAND: which shorthand class.
     uint8_t shorthand;  // iree_tokenizer_regex_shorthand_t

@@ -26,7 +26,10 @@ iree_runtime_cc_library(
 iree_runtime_cc_library(
     name = "ast",
     hdrs = ["ast.h"],
-    deps = ["//runtime/src/iree/base"],
+    deps = [
+        ":lexer",
+        "//runtime/src/iree/base",
+    ],
 )
 
 iree_runtime_cc_library(
@@ -60,10 +63,12 @@ iree_runtime_cc_library(
     srcs = ["dfa.c"],
     hdrs = ["dfa.h"],
     deps = [
+        ":lexer",
         ":nfa",
         "//runtime/src/iree/base",
         "//runtime/src/iree/base/internal",
         "//runtime/src/iree/base/internal:arena",
+        "//runtime/src/iree/base/internal:unicode",
         "//runtime/src/iree/tokenizer/regex:exec",
     ],
 )
