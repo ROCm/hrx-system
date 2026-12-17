@@ -12,7 +12,6 @@
 
 #include <algorithm>
 #include <array>
-#include <limits>
 #include <string_view>
 
 #include "loom/import/cxx/binding/index_values.h"
@@ -146,7 +145,7 @@ std::optional<VectorMemoryIntrinsic> VectorMemoryIntrinsic::resolve(
                        "and a fixed source signature");
   }
 
-  auto parameters = signature->parameterTypes();
+  const auto& parameters = signature->parameterTypes();
   VectorMemoryIntrinsic result(*operation);
   size_t view_index;
   size_t origin_index;
@@ -299,8 +298,6 @@ std::optional<Value> VectorMemoryIntrinsic::call(
   const size_t origin_index = is_load() ? 1 : 2;
   auto origin = arguments[origin_index].components();
   std::array<loom_value_id_t, LOOM_TYPE_MAX_RANK> indices;
-  std::array<int64_t, LOOM_TYPE_MAX_RANK> static_indices;
-  static_indices.fill(std::numeric_limits<int64_t>::min());
   for (size_t axis = 0; axis < origin.size(); ++axis) {
     indices[axis] = cast_index(
         Value(origin[axis]), is_unsigned_component(origin_unsigned_mask_, axis),
@@ -327,8 +324,8 @@ std::optional<Value> VectorMemoryIntrinsic::call(
     case Operation::Load:
       check(loom_vector_load_build(builder, 0, memory_flags_, view,
                                    indices.data(), origin.size(),
-                                   static_indices.data(), origin.size(), 0, 0,
-                                   vector_type, location, &op));
+                                   kDynamicIndexSelectors.data(), origin.size(),
+                                   0, 0, vector_type, location, &op));
       if (!semantic_vector_) {
         return Value(loom_op_results(op)[0]);
       }
@@ -341,8 +338,8 @@ std::optional<Value> VectorMemoryIntrinsic::call(
     case Operation::Store:
       check(loom_vector_store_build(builder, 0, memory_flags_, vector_value(0),
                                     view, indices.data(), origin.size(),
-                                    static_indices.data(), origin.size(), 0, 0,
-                                    location, &op));
+                                    kDynamicIndexSelectors.data(),
+                                    origin.size(), 0, 0, location, &op));
       return std::nullopt;
     case Operation::LoadMask:
     case Operation::LoadExpand: {
@@ -351,8 +348,8 @@ std::optional<Value> VectorMemoryIntrinsic::call(
                              ? loom_vector_load_mask_build
                              : loom_vector_load_expand_build;
       check(build(builder, 0, memory_flags_, view, indices.data(),
-                  origin.size(), static_indices.data(), origin.size(), mask,
-                  arguments[3].ssa(), 0, 0, vector_type_, location, &op));
+                  origin.size(), kDynamicIndexSelectors.data(), origin.size(),
+                  mask, arguments[3].ssa(), 0, 0, vector_type_, location, &op));
       return Value(loom_op_results(op)[0]);
     }
     case Operation::StoreMask:
@@ -362,7 +359,7 @@ std::optional<Value> VectorMemoryIntrinsic::call(
                              ? loom_vector_store_mask_build
                              : loom_vector_store_compress_build;
       check(build(builder, 0, memory_flags_, arguments[0].ssa(), view,
-                  indices.data(), origin.size(), static_indices.data(),
+                  indices.data(), origin.size(), kDynamicIndexSelectors.data(),
                   origin.size(), mask, 0, 0, location, &op));
       return std::nullopt;
     }

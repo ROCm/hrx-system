@@ -14,7 +14,6 @@
 
 #include <array>
 #include <cstdint>
-#include <limits>
 #include <utility>
 #include <variant>
 
@@ -185,7 +184,7 @@ std::optional<AtomicIntrinsic> AtomicIntrinsic::resolve(
   auto scope = static_cast<loom_atomic_scope_t>(selected_scope);
 
   auto* signature = cxx::type_cast<cxx::FunctionType>(function->type());
-  auto parameters = signature->parameterTypes();
+  const auto& parameters = signature->parameterTypes();
   size_t storage_index = operation == Operation::Load              ? 0
                          : operation == Operation::CompareExchange ? 2
                                                                    : 1;
@@ -384,16 +383,13 @@ std::optional<Value> AtomicIntrinsic::call(std::span<const Value> arguments,
                                                                           : 1;
   loom_value_id_t view;
   std::array<loom_value_id_t, LOOM_TYPE_MAX_RANK> indices;
-  std::array<int64_t, LOOM_TYPE_MAX_RANK> static_indices;
-  const loom_value_id_t* dynamic_indices = nullptr;
+  static constexpr int64_t kPointerIndex = 0;
+  std::span<const int64_t> selectors(&kPointerIndex, 1);
   size_t dynamic_index_count = 0;
-  size_t static_index_count = 1;
-  static_indices.fill(std::numeric_limits<int64_t>::min());
   if (source_view_) {
     view = arguments[storage_index].components().back();
-    dynamic_indices = indices.data();
     dynamic_index_count = source_view_->extents.size();
-    static_index_count = source_view_->extents.size();
+    selectors = std::span(kDynamicIndexSelectors).first(dynamic_index_count);
     for (size_t axis = 0; axis < dynamic_index_count; ++axis) {
       const size_t argument_index = storage_index + 1 + axis;
       indices[axis] = cast_index(
@@ -402,7 +398,6 @@ std::optional<Value> AtomicIntrinsic::call(std::span<const Value> arguments,
           location);
     }
   } else {
-    static_indices[0] = 0;
     auto access =
         storage.dereference(storage.project(arguments[storage_index].pointer(),
                                             element_type_, owner),
@@ -416,33 +411,33 @@ std::optional<Value> AtomicIntrinsic::call(std::span<const Value> arguments,
   switch (operation_) {
     case Operation::Load:
       check(loom_view_atomic_load_build(
-          builder, 0, memory_flags, view, dynamic_indices, dynamic_index_count,
-          static_indices.data(), static_index_count, ordering_, scope_, 0, 0,
-          type_, location, &op));
+          builder, 0, memory_flags, view, indices.data(), dynamic_index_count,
+          selectors.data(), selectors.size(), ordering_, scope_, 0, 0, type_,
+          location, &op));
       return Value(loom_op_results(op)[0]);
     case Operation::Store:
       check(loom_view_atomic_store_build(
-          builder, 0, memory_flags, arguments[0].ssa(), view, dynamic_indices,
-          dynamic_index_count, static_indices.data(), static_index_count,
-          ordering_, scope_, 0, 0, location, &op));
+          builder, 0, memory_flags, arguments[0].ssa(), view, indices.data(),
+          dynamic_index_count, selectors.data(), selectors.size(), ordering_,
+          scope_, 0, 0, location, &op));
       return std::nullopt;
     case Operation::Rmw:
       check(loom_view_atomic_rmw_build(
           builder, 0, kind_, memory_flags, arguments[0].ssa(), view,
-          dynamic_indices, dynamic_index_count, static_indices.data(),
-          static_index_count, ordering_, scope_, 0, 0, type_, location, &op));
+          indices.data(), dynamic_index_count, selectors.data(),
+          selectors.size(), ordering_, scope_, 0, 0, type_, location, &op));
       return Value(loom_op_results(op)[0]);
     case Operation::Reduce:
       check(loom_view_atomic_reduce_build(
           builder, 0, kind_, memory_flags, arguments[0].ssa(), view,
-          dynamic_indices, dynamic_index_count, static_indices.data(),
-          static_index_count, ordering_, scope_, 0, 0, location, &op));
+          indices.data(), dynamic_index_count, selectors.data(),
+          selectors.size(), ordering_, scope_, 0, 0, location, &op));
       return std::nullopt;
     case Operation::CompareExchange:
       check(loom_view_atomic_cmpxchg_build(
           builder, 0, memory_flags, arguments[0].ssa(), arguments[1].ssa(),
-          view, dynamic_indices, dynamic_index_count, static_indices.data(),
-          static_index_count, ordering_, failure_ordering_, scope_, 0, 0, type_,
+          view, indices.data(), dynamic_index_count, selectors.data(),
+          selectors.size(), ordering_, failure_ordering_, scope_, 0, 0, type_,
           location, &op));
       return Value(loom_op_results(op)[0]);
   }

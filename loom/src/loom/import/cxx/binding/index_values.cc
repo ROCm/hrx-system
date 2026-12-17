@@ -244,7 +244,7 @@ std::optional<AddressIntrinsic> AddressIntrinsic::resolve(
     diagnostics.reject(unit, owner,
                        "address operations require fixed source signatures");
   }
-  auto parameters = signature->parameterTypes();
+  const auto& parameters = signature->parameterTypes();
   auto require_count = [&](size_t expected) {
     if (parameters.size() != expected) {
       diagnostics.reject(unit, owner,

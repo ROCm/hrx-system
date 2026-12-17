@@ -216,7 +216,7 @@ std::optional<ChannelIntrinsic> ChannelIntrinsic::resolve(
                        "channel operations accept no string selectors");
   }
   auto* signature = cxx::type_cast<cxx::FunctionType>(function->type());
-  auto parameters = signature->parameterTypes();
+  const auto& parameters = signature->parameterTypes();
   std::string_view operation_name = attribute.arguments[0]->name();
   if (signature->isVariadic()) {
     diagnostics.reject(

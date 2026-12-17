@@ -193,3 +193,14 @@ int boolean_field(loom::type::view<loom::type::shape<4>, int> row, bool field) {
   // ERROR@+1: LOWERING/059 "view index requires an integer value"
   return row[field];
 }
+
+// ====
+// The stride count must match the bounded layout rank before any operand
+// can select a bit in the unsigned index mask.
+#include <loomcxx/view.h>
+using Layout = loom::type::encoding<loom::encoding::role::layout, 1>;
+using U = unsigned;
+// ERROR@+1: LOWERING/059 "strided layout rank must match its stride count"
+[[loom::op("encoding.layout.strided")]] Layout invalid(
+    U, U, U, U, U, U, U, U, U, U, U, U, U, U, U, U,
+    U, U, U, U, U, U, U, U, U, U, U, U, U, U, U, U, U);

@@ -197,7 +197,7 @@ std::optional<FragmentIntrinsic> FragmentIntrinsic::resolve(
     diagnostics.reject(unit, owner,
                        "fragment operations require fixed source signatures");
   }
-  auto parameters = signature->parameterTypes();
+  const auto& parameters = signature->parameterTypes();
   FragmentIntrinsic result(*operation);
 
   if (*operation == Operation::Mma) {
@@ -402,9 +402,7 @@ std::optional<Value> FragmentIntrinsic::call(
       return Value(loom_op_results(op)[0]);
     case Operation::Load: {
       std::array<loom_value_id_t, LOOM_TYPE_MAX_RANK> indices;
-      std::array<int64_t, LOOM_TYPE_MAX_RANK> static_indices;
       const size_t rank = view_->extents.size();
-      static_indices.fill(INT64_MIN);
       cast_components(arguments[1], origin_unsigned_mask_,
                       std::span(indices).first(rank));
       if (named_operand_argument_ != UINT8_MAX) {
@@ -415,16 +413,14 @@ std::optional<Value> FragmentIntrinsic::call(
       check(loom_vector_fragment_load_build(
           builder, build_flags, role_, memory_flags_,
           view_component(arguments[0]), indices.data(), rank,
-          static_indices.data(), rank, blocks, rows, columns,
+          kDynamicIndexSelectors.data(), rank, blocks, rows, columns,
           named_operands.data(), named_operand_names_.size(), 0, 0,
           result_type_, location, &op));
       return Value(loom_op_results(op)[0]);
     }
     case Operation::Store: {
       std::array<loom_value_id_t, LOOM_TYPE_MAX_RANK> indices;
-      std::array<int64_t, LOOM_TYPE_MAX_RANK> static_indices;
       const size_t rank = view_->extents.size();
-      static_indices.fill(INT64_MIN);
       cast_components(arguments[2], origin_unsigned_mask_,
                       std::span(indices).first(rank));
       auto build_flags =
@@ -432,8 +428,8 @@ std::optional<Value> FragmentIntrinsic::call(
       check(loom_vector_fragment_store_build(
           builder, build_flags, role_, memory_flags_, arguments[0].ssa(),
           view_component(arguments[1]), indices.data(), rank,
-          static_indices.data(), rank, blocks, rows, columns, 0, 0, location,
-          &op));
+          kDynamicIndexSelectors.data(), rank, blocks, rows, columns, 0, 0,
+          location, &op));
       return std::nullopt;
     }
     case Operation::Mma:

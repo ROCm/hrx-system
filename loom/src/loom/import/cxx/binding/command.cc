@@ -71,7 +71,7 @@ std::optional<CommandLaunchIntrinsic> CommandLaunchIntrinsic::resolve(
         "template argument");
   }
   const auto& projection = programs.project(program, types, owner);
-  auto parameters = signature->parameterTypes();
+  const auto& parameters = signature->parameterTypes();
   if (parameters.size() != projection.source_types.size()) {
     fail("command.launch arguments must match the command signature");
   }
@@ -108,7 +108,7 @@ std::optional<CommandParameterIntrinsic> CommandParameterIntrinsic::resolve(
         "command parameter operations require one binding and a fixed "
         "signature");
   }
-  auto parameters = signature->parameterTypes();
+  const auto& parameters = signature->parameterTypes();
   if (attribute.arguments[0]->name() == "command.parameter.base") {
     if (parameters.size() != 1) {
       fail("command.parameter.base requires one typed view operand");

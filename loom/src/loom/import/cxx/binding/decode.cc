@@ -28,7 +28,7 @@ std::optional<DecodeIntrinsic> DecodeIntrinsic::resolve(
   if (!supports(attribute.arguments[0]->name())) {
     return std::nullopt;
   }
-  auto parameters = signature->parameterTypes();
+  const auto& parameters = signature->parameterTypes();
   if (attribute.arguments.size() != 1 || signature->isVariadic() ||
       (parameters.size() != 2 && parameters.size() != 3)) {
     diagnostics.reject(unit, owner,

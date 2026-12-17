@@ -174,7 +174,7 @@ VectorArithmeticIntrinsic VectorArithmeticIntrinsic::resolve(
     diagnostics.reject(unit, owner,
                        "vector arithmetic requires a fixed source signature");
   }
-  auto parameters = signature->parameterTypes();
+  const auto& parameters = signature->parameterTypes();
   const size_t expected_count = is_unary(operation.family) ? 1 : 2;
   if (parameters.size() != expected_count) {
     diagnostics.reject(unit, owner,

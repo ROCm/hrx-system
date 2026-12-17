@@ -172,7 +172,7 @@ std::optional<RefinementIntrinsic> RefinementIntrinsic::resolve(
     return std::nullopt;
   }
   const auto* signature = cxx::type_cast<cxx::FunctionType>(function->type());
-  const auto parameters = signature->parameterTypes();
+  const auto& parameters = signature->parameterTypes();
   if (attribute.arguments.size() != 1 || signature->isVariadic() ||
       parameters.empty()) {
     diagnostics.reject(unit, owner,

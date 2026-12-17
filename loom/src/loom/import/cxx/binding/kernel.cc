@@ -37,7 +37,7 @@ std::optional<SubgroupShuffleIntrinsic> SubgroupShuffleIntrinsic::resolve(
     return std::nullopt;
   }
   auto* signature = cxx::type_cast<cxx::FunctionType>(function->type());
-  auto parameters = signature->parameterTypes();
+  const auto& parameters = signature->parameterTypes();
   if (attribute.arguments.size() != 2 || signature->isVariadic() ||
       parameters.size() != 3) {
     diagnostics.reject(unit, owner,
@@ -148,7 +148,7 @@ std::optional<KernelCollectiveIntrinsic> KernelCollectiveIntrinsic::resolve(
     return std::nullopt;
   }
   auto* signature = cxx::type_cast<cxx::FunctionType>(function->type());
-  auto parameters = signature->parameterTypes();
+  const auto& parameters = signature->parameterTypes();
   auto* result = types.unqualified(signature->returnType());
   const bool combines = *operation == Operation::SubgroupReduce ||
                         *operation == Operation::WorkgroupReduce ||

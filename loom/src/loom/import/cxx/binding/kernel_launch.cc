@@ -97,7 +97,7 @@ std::optional<KernelLaunchIntrinsic> KernelLaunchIntrinsic::resolve(
   if (pipeline) {
     const auto& projection = pipelines.project(kernel, types, owner);
     auto source_parameters = kernel->parameters();
-    auto parameters = signature->parameterTypes();
+    const auto& parameters = signature->parameterTypes();
     std::vector<uint8_t> buffer_materializations(parameters.size());
     if (source_parameters.size() != parameters.size()) {
       fail("kernel.launch arguments must match the pipeline signature");
@@ -126,7 +126,7 @@ std::optional<KernelLaunchIntrinsic> KernelLaunchIntrinsic::resolve(
                                  std::move(buffer_materializations)};
   }
   auto* configuration = launches.configuration_function(kernel);
-  auto parameters = signature->parameterTypes();
+  const auto& parameters = signature->parameterTypes();
   const bool has_workload =
       !parameters.empty() && is_workload_type(types, parameters[0]);
   const bool requires_workload =
@@ -143,7 +143,7 @@ std::optional<KernelLaunchIntrinsic> KernelLaunchIntrinsic::resolve(
   }
 
   auto* kernel_type = cxx::type_cast<cxx::FunctionType>(kernel->type());
-  auto kernel_parameters = kernel_type->parameterTypes();
+  const auto& kernel_parameters = kernel_type->parameterTypes();
   const size_t parameter_offset = has_workload ? 1 : 0;
   if (kernel_parameters.size() + parameter_offset != parameters.size()) {
     fail("kernel.launch arguments must match the kernel signature");

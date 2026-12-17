@@ -110,7 +110,7 @@ EncodingIntrinsic EncodingIntrinsic::resolve(
     cxx::AST* owner) {
   auto* signature = cxx::type_cast<cxx::FunctionType>(function->type());
   if (family.operation == Operation::PhysicalStorage) {
-    auto parameters = signature->parameterTypes();
+    const auto& parameters = signature->parameterTypes();
     const auto& layout_partition = types.partition(parameters[0], owner);
     const auto& schema_partition = types.partition(parameters[1], owner);
     const auto& result_partition =

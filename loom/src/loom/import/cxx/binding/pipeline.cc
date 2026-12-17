@@ -81,7 +81,7 @@ PipelineComposeIntrinsic PipelineComposeIntrinsic::resolve(
     fail("pipeline.compose requires a pipeline as its first template argument");
   }
   const auto& projection = pipelines.project(pipeline, types, owner);
-  auto parameters = signature->parameterTypes();
+  const auto& parameters = signature->parameterTypes();
   if (parameters.size() != projection.source_types.size()) {
     fail("pipeline.compose arguments must match the pipeline signature");
   }

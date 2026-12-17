@@ -13,6 +13,7 @@
 #include <array>
 #include <optional>
 #include <span>
+#include <utility>
 #include <variant>
 #include <vector>
 
@@ -168,11 +169,11 @@ class ShapedIntrinsic {
   bool equivalent(const ShapedIntrinsic& other) const;
 
  private:
-  ShapedIntrinsic(Operation operation, loom_type_t result_type,
+  ShapedIntrinsic(Operation&& operation, loom_type_t result_type,
                   const VectorPartition* result_vector = nullptr,
                   std::array<const VectorPartition*, 3> semantic_operands = {},
                   loom_type_t input_type = {})
-      : operation_(operation),
+      : operation_(std::move(operation)),
         result_type_(result_type),
         result_vector_(result_vector),
         semantic_operands_(semantic_operands),

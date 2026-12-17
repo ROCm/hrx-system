@@ -284,3 +284,39 @@ func.def public @roundtrip(%fields: vector<2x4xi16>) -> (vector<2x4xi16>, vector
   %5 = vector.bitunpacks<3> %bytes : vector<3xi8> -> vector<2x4xi16>
   func.return %4, %5 : vector<2x4xi16>, vector<2x4xi16>
 }
+
+// ====
+// Both forms of extract consume all 15 axes of a transposed vector.
+// The final coordinate uses a separate unsigned argument.
+#include <loomcxx/vector.h>
+
+using Forward = loom::type::vector<
+    loom::type::shape<2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 3>, int>;
+using Reverse = loom::type::vector<
+    loom::type::shape<3, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 2>, int>;
+
+int endpoints(Forward source, loom::type::index first, unsigned last) {
+  auto reversed = loom::vector::transpose<
+      Reverse, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0>(source);
+  int fixed = loom::vector::extract<
+      int, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1>(reversed);
+  loom::type::index zero{0};
+  int dynamic = loom::vector::extract<int>(
+      reversed, first, zero, zero, zero, zero, zero, zero, zero,
+      zero, zero, zero, zero, zero, zero, last);
+  return fixed + dynamic;
+}
+
+// ----
+func.def public @endpoints(%source: vector<2x1x1x1x1x1x1x1x1x1x1x1x1x1x3xi32>, %first: index, %last: i32) -> (i32) {
+  %reversed = vector.transpose<[14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0]> %source : vector<2x1x1x1x1x1x1x1x1x1x1x1x1x1x3xi32> -> vector<3x1x1x1x1x1x1x1x1x1x1x1x1x1x2xi32>
+  %fixed = vector.extract %reversed[2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1] : vector<3x1x1x1x1x1x1x1x1x1x1x1x1x1x2xi32> -> i32
+  %6 = scalar.constant 0 : i32
+  %7 = scalar.extsi %6 : i32 to i64
+  %zero = index.cast %7 : i64 to index
+  %9 = scalar.extui %last : i32 to i64
+  %10 = index.cast %9 : i64 to index
+  %dynamic = vector.extract %reversed[%first, %zero, %zero, %zero, %zero, %zero, %zero, %zero, %zero, %zero, %zero, %zero, %zero, %zero, %10] : vector<3x1x1x1x1x1x1x1x1x1x1x1x1x1x2xi32> -> i32
+  %12 = scalar.addi %fixed, %dynamic : i32
+  func.return %12 : i32
+}

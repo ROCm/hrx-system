@@ -165,7 +165,7 @@ std::optional<CheckIntrinsic> CheckIntrinsic::resolve(
     return std::nullopt;
   }
   auto* signature = cxx::type_cast<cxx::FunctionType>(function->type());
-  auto parameters = signature->parameterTypes();
+  const auto& parameters = signature->parameterTypes();
   bool returns_void = unit.typeTraits().is_void(signature->returnType());
   auto fail = [&](const char* message) {
     diagnostics.reject(unit, owner, message);

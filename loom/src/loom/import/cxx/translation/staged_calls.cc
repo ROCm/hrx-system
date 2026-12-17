@@ -162,7 +162,7 @@ void StagedCalls::kernel_launch(cxx::CallExpressionAST* call,
     argument = argument->next;
   }
   auto* kernel_type = cxx::type_cast<cxx::FunctionType>(launch.kernel->type());
-  auto kernel_parameters = kernel_type->parameterTypes();
+  const auto& kernel_parameters = kernel_type->parameterTypes();
   std::vector<loom_value_id_t> arguments;
   size_t ordinal = 0;
   for (; argument; argument = argument->next, ++ordinal) {

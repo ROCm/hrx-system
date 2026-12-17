@@ -183,7 +183,7 @@ std::optional<AsyncIntrinsic> AsyncIntrinsic::resolve(
     diagnostics.reject(unit, owner,
                        "kernel async operations require fixed signatures");
   }
-  auto parameters = signature->parameterTypes();
+  const auto& parameters = signature->parameterTypes();
   auto cache_scope = LOOM_CACHE_SCOPE_WORKGROUP;
   auto cache_temporal = LOOM_CACHE_TEMPORAL_REGULAR;
   auto direction = LOOM_KERNEL_DIRECTION_GLOBAL_TO_WORKGROUP;

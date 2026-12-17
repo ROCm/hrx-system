@@ -11,6 +11,7 @@
 #include <cxx/symbols_fwd.h>
 #include <cxx/types_fwd.h>
 
+#include <array>
 #include <cstdint>
 #include <optional>
 #include <span>
@@ -22,6 +23,14 @@
 #include "loom/ops/index/ops.h"
 
 namespace loom::cxx_import {
+
+// Mixed index lists mark each SSA operand with INT64_MIN in the static
+// selectors. Rank-bounded lists of dynamic indices share this prefix.
+inline constexpr auto kDynamicIndexSelectors = [] {
+  std::array<int64_t, LOOM_TYPE_MAX_RANK> selectors{};
+  selectors.fill(INT64_MIN);
+  return selectors;
+}();
 
 // Requires one non-Boolean source integer or enumeration and returns whether
 // its underlying C++ interpretation is unsigned. Explicit address casts admit

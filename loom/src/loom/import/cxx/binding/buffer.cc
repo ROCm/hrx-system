@@ -50,7 +50,7 @@ std::optional<BufferIntrinsic> BufferIntrinsic::resolve(
     return std::nullopt;
   }
   auto* signature = cxx::type_cast<cxx::FunctionType>(function->type());
-  auto parameters = signature->parameterTypes();
+  const auto& parameters = signature->parameterTypes();
   auto* result = cxx::type_cast<cxx::PointerType>(
       types.unqualified(signature->returnType()));
   if (name == "buffer.length") {
