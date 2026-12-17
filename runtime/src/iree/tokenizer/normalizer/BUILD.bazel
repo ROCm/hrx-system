@@ -200,8 +200,17 @@ iree_runtime_cc_library(
     deps = [
         "//runtime/src/iree/base",
         "//runtime/src/iree/base/internal:unicode",
+        "//runtime/src/iree/base/internal:unicode_grapheme",
         "//runtime/src/iree/tokenizer:normalizer",
     ],
+)
+
+iree_runtime_cc_library(
+    name = "precompiled_test_util",
+    testonly = True,
+    hdrs = ["precompiled_test_util.h"],
+    visibility = ["//visibility:private"],
+    deps = ["//runtime/src/iree/base"],
 )
 
 iree_runtime_cc_test(
@@ -210,6 +219,7 @@ iree_runtime_cc_test(
     deps = [
         ":normalizer_test_util",
         ":precompiled",
+        ":precompiled_test_util",
         "//runtime/src/iree/base",
         "//runtime/src/iree/testing:gtest",
         "//runtime/src/iree/testing:gtest_main",
@@ -452,7 +462,9 @@ iree_runtime_cc_fuzz(
     srcs = ["precompiled_normalize_fuzz.cc"],
     deps = [
         ":precompiled",
+        ":precompiled_test_util",
         "//runtime/src/iree/base",
+        "//runtime/src/iree/base/internal:unicode",
     ],
 )
 

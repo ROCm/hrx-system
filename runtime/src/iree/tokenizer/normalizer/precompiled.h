@@ -17,35 +17,23 @@ extern "C" {
 // Allocates a Precompiled (SentencePiece) normalizer from binary charsmap data.
 //
 // The precompiled normalizer uses a double-array trie for fast prefix matching
-// of Unicode sequences to normalized replacement strings. This implements NFKC
-// and similar normalizations as used by SentencePiece-based tokenizers.
+// of Unicode sequences to replacement strings. SentencePiece supplies the
+// substitutions (typically derived from NFKC), and the consumer determines
+// which input sequences are eligible.
 //
-// ALGORITHM (matching HuggingFace tokenizers):
-//   For each grapheme in input:
-//     1. If grapheme.length < 6 bytes:
-//          Try trie lookup on whole grapheme
-//          If match found: emit replacement, advance past grapheme, continue
-//     2. Character-by-character fallback:
-//          For each codepoint in grapheme:
-//            Perform longest-match trie lookup starting at codepoint
-//            If match: emit replacement, advance by matched bytes
-//            Else: emit original codepoint bytes (passthrough)
+// Hugging Face Precompiled looks up a whole extended grapheme when its UTF-8
+// length is less than six bytes. The first matching trie prefix replaces the
+// entire grapheme. A miss or a longer grapheme causes independent lookups of
+// each scalar, preserving unmapped scalars. No key crosses a grapheme boundary.
 //
 // BINARY FORMAT (precompiled_charsmap after base64 decoding):
 //   [4 bytes: trie_size (little-endian uint32, size in bytes)]
 //   [trie_size bytes: double-array trie units (uint32[])]
 //   [remaining bytes: NUL-terminated replacement string pool]
 //
-// INTERNAL POOL FORMAT:
-//   During allocation, the NUL-terminated pool is transformed to
-//   length-prefixed format for O(1) string lookup. Pool offset translation:
-//   stored = input + 1.
-//
-// STREAMING:
-//   Uses a 32-byte overlap buffer for pattern matching across chunk boundaries
-//   and a 64-byte pending buffer for replacement strings awaiting output.
-//   Both buffers are sized to guarantee identical behavior regardless of
-//   chunk boundaries.
+// The normalizer owns a copy of the data. Streaming retains at most five
+// bytes of input, the grapheme context, and a view into unwritten output.
+// Grapheme and replacement lengths do not determine the state size.
 //
 // Parameters:
 //   charsmap: Raw binary blob (after base64 decoding from JSON).
