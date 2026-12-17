@@ -1124,7 +1124,7 @@ iree_status_t loom_runtime_storage_acquisition_advance(
         acquisition->operation, loom_runtime_virtual_pool_wake, pool);
   } else if (iree_status_is_ok(status) && !cancel &&
              !acquisition->range_count && acquisition->registration) {
-    // TLSF found space in live parents. Only the other sources may grow.
+    // TLSF reused live parents. Host storage and cold weights may still grow.
     status = loom_runtime_memory_admit_registration(pool->memory_pool, 0,
                                                     acquisition->registration);
   }

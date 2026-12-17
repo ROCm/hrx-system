@@ -12,6 +12,7 @@ namespace {
 
 using VirtualPoolTest = loom_runtime::testing::memory::MemoryTest;
 using DeviceMemoryTest = loom_runtime::testing::memory::DeviceMemoryTest;
+using loom_runtime::testing::memory::kMemoryTestSlabSize;
 
 TEST_F(VirtualPoolTest, RoundsRequestsToWholeNativeExtents) {
   auto geometry = loom_runtime_pool_weight_geometry(storage_owner);
@@ -65,7 +66,8 @@ class PermanentStorageTest : public VirtualPoolTest {
 };
 
 TEST_F(PermanentStorageTest, AdmitsActualParentGrowthTogether) {
-  ASSERT_NO_FATAL_FAILURE(UseBacking(false, 3 * kSlabSize / 2, nullptr, false));
+  ASSERT_NO_FATAL_FAILURE(
+      UseBacking(false, 3 * kSlabSize / 2, nullptr, kSlabSize));
   ASSERT_NO_FATAL_FAILURE(CreateStorage());
   const iree_hal_pool_reservation_request_t requests[] = {{kSlabSize, 256},
                                                           {256, 256}};
@@ -132,7 +134,7 @@ TEST_F(PermanentStorageTest, RegistrationFitsEverySharedNativeResource) {
                                                    2 * kSlabSize};
   static const iree_hal_pool_allocation_limits_t gpu = {ram, 1, &aperture};
   static const iree_hal_pool_allocation_limits_t cpu = {ram, 0, nullptr};
-  ASSERT_NO_FATAL_FAILURE(UseBacking(true, 0, nullptr, false, 0, &gpu));
+  ASSERT_NO_FATAL_FAILURE(UseBacking(true, 0, nullptr, kSlabSize, 0, &gpu));
   ASSERT_NO_FATAL_FAILURE(CreateStorage());
   constexpr uint64_t kPage = 4096;
   constexpr uint64_t kRamBytes = 3 * kSlabSize + kPage;
@@ -211,8 +213,104 @@ TEST_F(PermanentStorageTest, RegistrationFitsEverySharedNativeResource) {
   iree_hal_memory_budget_release(host.budget);
 }
 
+class ColdStorageTest : public PermanentStorageTest,
+                        public ::testing::WithParamInterface<uint64_t> {};
+
+TEST_P(ColdStorageTest, PricesWeightsAfterStateTakesAnIdleParent) {
+  // A simultaneous commitment would reuse the entire idle weight parent
+  // and buy one state parent. Registration must place state first.
+  const uint64_t state_size = GetParam();
+  constexpr uint64_t kPage = 4096;
+  static const char domain = 0;
+  static const iree_hal_memory_limit_t limit = {{&domain, {1, 0}},
+                                                2 * kSlabSize + kPage};
+  static const iree_hal_pool_allocation_limits_t limits = {{}, 1, &limit};
+  ASSERT_NO_FATAL_FAILURE(UseBacking(true, 0, nullptr, state_size, 0, &limits));
+  ASSERT_NO_FATAL_FAILURE(CreateStorage());
+  const auto bulk = loom_runtime_pool_weight_geometry(storage_owner);
+  IREE_ASSERT_OK(loom_runtime_virtual_buffer_allocate(
+      pool, bulk, kSlabSize, 256, &statistics[0], &first));
+  IREE_ASSERT_OK(loom_runtime_virtual_buffer_commit(first, 0, kSlabSize));
+  IREE_ASSERT_OK(Trim(first));
+  EXPECT_EQ(loom_runtime_memory_pool_statistics(pool).cached_bytes, kSlabSize);
+
+  loom_runtime_allocation_source_t host = {.limits = &limits};
+  IREE_ASSERT_OK(iree_hal_memory_budget_create(
+      limit.limit_bytes, nullptr, iree_allocator_system(), &host.budget));
+  loom_runtime_allocation_group_t sources = {&host};
+  loom_runtime_memory_pool_register_source(pool, &sources);
+  loom_runtime_allocation_request_t purchase = {.source = &host, .cost = kPage};
+  loom_runtime_memory_registration_t registration = {
+      .group = &sources,
+      .host = &purchase,
+      .weights = loom_runtime_virtual_buffer_missing_demand(first),
+  };
+  ASSERT_EQ(registration.weights.weight_bytes, kSlabSize);
+  // If two cold domains need a small and a whole weight root, either order
+  // may win. Require exactly the cheaper additional parent.
+  IREE_ASSERT_OK(loom_runtime_virtual_buffer_allocate(pool, bulk, 256, 256,
+                                                      &statistics[1], &second));
+  auto mixed = registration;
+  loom_runtime_memory_demand_add(
+      &mixed.weights, loom_runtime_virtual_buffer_missing_demand(second));
+  ASSERT_EQ(mixed.weights.packed_count, 1u);
+  iree_hal_memory_credit_t held;
+  ASSERT_TRUE(iree_hal_memory_budget_try_reserve(
+      host.budget, kSlabSize - iree_min(kSlabSize, state_size) + kPage, &held));
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_RESOURCE_EXHAUSTED,
+      loom_runtime_memory_admit_registration(pool, 0, &mixed));
+  EXPECT_EQ(purchase.credit.budget, nullptr);
+  auto returned = iree_hal_memory_credit_split(&held, kPage);
+  iree_hal_memory_credit_return(&returned);
+  IREE_ASSERT_OK(loom_runtime_memory_admit_registration(pool, 0, &mixed));
+  iree_hal_memory_credit_return(&purchase.credit);
+  iree_hal_memory_credit_return(&held);
+
+  const auto request = iree_hal_make_pool_reservation_request(256, 256);
+  iree_hal_buffer_t* root = nullptr;
+  auto* target = &root;
+  auto acquire = [&]() {
+    loom_runtime_storage_acquisition_t* pending = nullptr;
+    IREE_RETURN_IF_ERROR(loom_runtime_residency_acquire_storage(
+        cache, &retirement, {1, &request, &target, 0, nullptr, &registration},
+        &pending));
+    return loom_runtime_test_storage_await(virtual_workspace, pending);
+  };
+  ASSERT_TRUE(iree_hal_memory_budget_try_reserve(host.budget, kPage, &held));
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_RESOURCE_EXHAUSTED, acquire());
+  EXPECT_EQ(root, nullptr);
+  EXPECT_EQ(purchase.credit.budget, nullptr);
+  EXPECT_EQ(loom_runtime_memory_pool_statistics(pool).cached_bytes, kSlabSize);
+  iree_hal_memory_credit_return(&held);
+  if (root) {
+    iree_hal_buffer_release(root);
+    iree_hal_memory_credit_return(&purchase.credit);
+    iree_hal_memory_budget_release(host.budget);
+    return;
+  }
+
+  IREE_ASSERT_OK(acquire());
+  EXPECT_EQ(purchase.credit.byte_length, kPage);
+  EXPECT_EQ(loom_runtime_memory_pool_retained_bytes(pool), kSlabSize);
+  EXPECT_EQ(statistics[0].committed_bytes, 0u);
+  RoundTrip(root, 0, 55);
+  IREE_ASSERT_OK(loom_runtime_virtual_buffer_commit(first, 0, kSlabSize));
+  EXPECT_EQ(loom_runtime_memory_pool_retained_bytes(pool), 2 * kSlabSize);
+  RoundTrip(loom_runtime_virtual_buffer_handle(first), 0, 23);
+  CheckRetained(root, 0, 55);
+  iree_hal_buffer_release(root);
+  loom_runtime_retirement_await(&retirement);
+  iree_hal_memory_credit_return(&purchase.credit);
+  iree_hal_memory_budget_release(host.budget);
+}
+
+INSTANTIATE_TEST_SUITE_P(StateSlabBytes, ColdStorageTest,
+                         ::testing::Values(kMemoryTestSlabSize / 4,
+                                           2 * kMemoryTestSlabSize));
+
 TEST_F(PermanentStorageTest, WorkspacePromiseSurvivesRegistration) {
-  ASSERT_NO_FATAL_FAILURE(UseBacking(false, kSlabSize, nullptr, false));
+  ASSERT_NO_FATAL_FAILURE(UseBacking(false, kSlabSize, nullptr, kSlabSize));
   ASSERT_NO_FATAL_FAILURE(CreateStorage());
   loom_runtime_residency_t* consumer = nullptr;
   IREE_ASSERT_OK(loom_runtime_residency_allocate(
@@ -266,7 +364,8 @@ TEST_F(PermanentStorageTest, WorkspacePromiseSurvivesRegistration) {
 
 TEST_F(PermanentStorageTest, CancelledPlacementProtectsHolesThroughMapping) {
   mapping_queue.Initialize(loom_runtime_device_transfer_queue(device));
-  ASSERT_NO_FATAL_FAILURE(UseBacking(false, kSlabSize, &mapping_queue, false));
+  ASSERT_NO_FATAL_FAILURE(
+      UseBacking(false, kSlabSize, &mapping_queue, kSlabSize));
   ASSERT_NO_FATAL_FAILURE(CreateStorage());
   const auto release_gate = [](iree_hal_semaphore_t* semaphore) {
     IREE_EXPECT_OK(iree_hal_semaphore_signal(semaphore, 1, nullptr));
@@ -336,7 +435,8 @@ TEST_F(PermanentStorageTest, CancelledPlacementProtectsHolesThroughMapping) {
 
 TEST_F(PermanentStorageTest, MappingFailureReleasesUnpublishedStorage) {
   mapping_queue.Initialize(loom_runtime_device_transfer_queue(device));
-  ASSERT_NO_FATAL_FAILURE(UseBacking(false, kSlabSize, &mapping_queue, false));
+  ASSERT_NO_FATAL_FAILURE(
+      UseBacking(false, kSlabSize, &mapping_queue, kSlabSize));
   ASSERT_NO_FATAL_FAILURE(CreateStorage());
   mapping_queue.fail_next_map = true;
   const auto request = iree_hal_make_pool_reservation_request(256, 256);

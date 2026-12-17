@@ -407,8 +407,12 @@ Small buffers can share an existing slab. A new slab must fit in full
 alongside work the pool has already admitted. Before acquiring that backing,
 registration also checks declared host buffers and elastic pools in the
 same device group against each physical capacity or allocation limit they
-share. Exceeding a bound fails registration with `RESOURCE_EXHAUSTED`.
-Other models can keep serving.
+share. For text models, it includes the least additional backing known to
+be needed for cold weights after the persistent buffers take their slots.
+Those weights remain lazy and receive no credit for a future activation.
+Exceeding a bound fails registration with `RESOURCE_EXHAUSTED` and leaves
+other models serving. A successful check cannot guarantee a later native
+allocation or cover future workspace and cache growth.
 
 Two-epoch continuation requires nonzero draft depth. A source can impose tighter
 shape limits or reject unsupported drafting modes. Endpoint capacities are

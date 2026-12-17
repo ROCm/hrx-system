@@ -68,6 +68,13 @@ uint64_t loom_runtime_backing_pages_growth_cost(
     const loom_runtime_backing_pages_t* pages, uint64_t packed_count,
     uint64_t weight_count, uint64_t dedicated_cost);
 
+// Lower bound for cold roots acquired in independent batches against the
+// current inventory. Unlike a single commitment the batches need not claim
+// whole weight parents before packed slots.
+uint64_t loom_runtime_backing_pages_minimum_growth(
+    const loom_runtime_backing_pages_t* pages, uint64_t packed_count,
+    uint64_t weight_count, uint64_t dedicated_cost);
+
 // Captures exactly the additional packed parents admitted for this cohort.
 // Call after whole-parent claims, before packed claims. Existing free slots
 // still satisfy the remainder; no speculative capacity is acquired.

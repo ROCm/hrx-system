@@ -1055,10 +1055,9 @@ TEST_F(MemoryTest, WeightTailAndStateMappingsShareOnePhysicalParent) {
 }
 
 TEST_F(MemoryTest, IdleWeightExtentBecomesPackedStateParent) {
-  for (bool distinct_classes : {false, true}) {
-    SCOPED_TRACE(distinct_classes);
-    ASSERT_NO_FATAL_FAILURE(
-        UseBacking(false, kSlabSize, nullptr, distinct_classes));
+  for (uint64_t state_size : {kSlabSize, kSlabSize / 4}) {
+    SCOPED_TRACE(state_size);
+    ASSERT_NO_FATAL_FAILURE(UseBacking(false, kSlabSize, nullptr, state_size));
     const auto bulk = loom_runtime_pool_weight_geometry(storage_owner);
     const auto state = loom_runtime_pool_state_geometry(storage_owner);
     ASSERT_LT(state.mapping_size, bulk.mapping_size);
@@ -1104,8 +1103,8 @@ TEST_F(MemoryTest, WeightTailsShareBackingAtNativeMappingGranularity) {
   const auto state = loom_runtime_pool_state_geometry(storage_owner);
   ASSERT_LT(state.mapping_size, bulk.mapping_size);
   ASSERT_GE(state.backing_size, 2 * state.mapping_size);
-  ASSERT_NO_FATAL_FAILURE(UseBacking(false, state.backing_size, nullptr,
-                                     /*distinct_classes=*/true));
+  ASSERT_NO_FATAL_FAILURE(
+      UseBacking(false, state.backing_size, nullptr, state.backing_size));
   const uint64_t length = bulk.mapping_size + state.mapping_size - 1;
   IREE_ASSERT_OK(loom_runtime_virtual_buffer_allocate(pool, bulk, length, 256,
                                                       &statistics[0], &first));

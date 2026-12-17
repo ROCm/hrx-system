@@ -313,11 +313,13 @@ class MemoryTest : public ::testing::Test {
   void UseDeferredBacking(uint64_t limit_bytes = 3 * kSlabSize,
                           iree_hal_queue_t* queue = nullptr,
                           bool distinct_classes = false) {
-    UseBacking(true, limit_bytes, queue, distinct_classes);
+    UseBacking(true, limit_bytes, queue,
+               distinct_classes ? kSlabSize / 4 : kSlabSize);
   }
 
   void UseBacking(bool deferred, uint64_t limit_bytes, iree_hal_queue_t* queue,
-                  bool distinct_classes = true, uint64_t state_mapping_size = 0,
+                  uint64_t state_slab_size = kSlabSize / 4,
+                  uint64_t state_mapping_size = 0,
                   const iree_hal_pool_allocation_limits_t* limits = nullptr) {
     // Selection happens before this case allocates any reservations.
     loom_runtime_memory_pool_free(owned_pool);
@@ -379,8 +381,7 @@ class MemoryTest : public ::testing::Test {
     }
     if (iree_status_is_ok(status)) {
       status = loom_runtime_memory_pool_query_geometry(
-          &reservation_capabilities, backing,
-          distinct_classes ? kSlabSize / 4 : kSlabSize, &geometries[1]);
+          &reservation_capabilities, backing, state_slab_size, &geometries[1]);
       if (iree_status_is_ok(status)) {
         geometries[1].mapping_size = state_mapping_size
                                          ? state_mapping_size

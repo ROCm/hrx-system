@@ -161,7 +161,7 @@ class MemoryGranularityTest
   }
 
   void SetUpPool() override {
-    UseBacking(false, 3 * kSlabSize, nullptr, false, mapping_size());
+    UseBacking(false, 3 * kSlabSize, nullptr, kSlabSize, mapping_size());
   }
 };
 

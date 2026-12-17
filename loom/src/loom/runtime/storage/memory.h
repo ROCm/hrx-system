@@ -97,6 +97,9 @@ typedef struct loom_runtime_memory_registration_t {
   const loom_runtime_allocation_group_t* group;
   // Optional fresh host storage privately funded alongside device backing.
   loom_runtime_allocation_request_t* host;
+  // Required cold weights. Check their incremental cost after placement
+  // without buying backing or reserving credit for a future activation.
+  loom_runtime_memory_demand_t weights;
 } loom_runtime_memory_registration_t;
 
 // Also called for fully reused placements and for host-only registrations.

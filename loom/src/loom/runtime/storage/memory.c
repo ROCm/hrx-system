@@ -439,9 +439,19 @@ void loom_runtime_memory_pool_register_source(
 iree_status_t loom_runtime_memory_admit_registration(
     const loom_runtime_memory_pool_t* pool, uint64_t placed_bytes,
     const loom_runtime_memory_registration_t* registration) {
-  return loom_runtime_allocation_admit(registration->group->sources,
-                                       pool ? &pool->source : NULL,
-                                       placed_bytes, registration->host);
+  // Placement may have split an idle weight parent or provided reusable
+  // slots. Price the next purchase against that inventory.
+  const loom_runtime_memory_demand_t weights = registration->weights;
+  uint64_t activation_bytes = 0;
+  if (pool && loom_runtime_memory_demand_total(weights)) {
+    activation_bytes = loom_runtime_backing_pages_minimum_growth(
+        pool->pages, weights.packed_count,
+        weights.weight_bytes / pool->weight_request.allocation_size,
+        weights.dedicated_cost);
+  }
+  return loom_runtime_allocation_admit(
+      registration->group->sources, pool ? &pool->source : NULL, placed_bytes,
+      activation_bytes, registration->host);
 }
 
 loom_runtime_storage_statistics_t loom_runtime_memory_pool_statistics(

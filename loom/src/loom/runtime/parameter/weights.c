@@ -56,6 +56,8 @@ struct loom_runtime_weights_t {
   uint64_t staging_bytes;
   // Parameter-only accounting across all unique roots.
   loom_runtime_storage_statistics_t statistics;
+  // Unbacked geometry folded once when the unique elastic roots are bound.
+  loom_runtime_memory_demand_t cold_demand;
   // Accepted streaming/preparation work, never reconstructed from events.
   loom_runtime_parameter_activity_t activity;
   // Final consumer ownership before virtual roots can be unmapped at teardown.
@@ -1592,6 +1594,9 @@ iree_status_t loom_runtime_weights_allocate(
                            requests[i].min_alignment, &weights->statistics,
                            &storage->reservation);
       if (iree_status_is_ok(status)) {
+        loom_runtime_memory_demand_add(
+            &weights->cold_demand,
+            loom_runtime_virtual_buffer_missing_demand(storage->reservation));
         buffers[i] = loom_runtime_virtual_buffer_handle(storage->reservation);
         iree_hal_buffer_retain(buffers[i]);
       }
@@ -1688,13 +1693,15 @@ bool loom_runtime_weights_query_activation_workspace(
 
 loom_runtime_memory_demand_t loom_runtime_weights_missing_demand(
     const loom_runtime_weights_t* weights) {
+  if (!weights->pool || (!weights->statistics.committed_bytes &&
+                         !weights->statistics.pending_bytes)) {
+    return weights->cold_demand;
+  }
   loom_runtime_memory_demand_t demand = {0};
-  if (weights->pool) {
-    for (iree_host_size_t i = 0; i < weights->storage_count; ++i) {
-      loom_runtime_memory_demand_add(&demand,
-                                     loom_runtime_virtual_buffer_missing_demand(
-                                         weights->storages[i].reservation));
-    }
+  for (iree_host_size_t i = 0; i < weights->storage_count; ++i) {
+    loom_runtime_memory_demand_add(&demand,
+                                   loom_runtime_virtual_buffer_missing_demand(
+                                       weights->storages[i].reservation));
   }
   return demand;
 }

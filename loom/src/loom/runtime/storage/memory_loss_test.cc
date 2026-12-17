@@ -414,7 +414,8 @@ class FreshStorageTest : public MemoryLossTest {
     loom_runtime_native_batch_set(batch_, 0, {kSlabSize, 256}, &output_);
     loom_runtime_allocation_request_t* request = nullptr;
     IREE_ASSERT_OK(loom_runtime_native_batch_quote(batch_, &request));
-    IREE_ASSERT_OK(loom_runtime_allocation_admit(&host_, nullptr, 0, request));
+    IREE_ASSERT_OK(
+        loom_runtime_allocation_admit(&host_, nullptr, 0, 0, request));
     EXPECT_EQ(iree_hal_memory_budget_charged(host_.budget), kSlabSize);
   }
 
@@ -492,11 +493,12 @@ TEST_F(FreshStorageTest, AcceptedCancellationPreservesLostNativeCharge) {
   };
   IREE_EXPECT_STATUS_IS(
       IREE_STATUS_RESOURCE_EXHAUSTED,
-      loom_runtime_allocation_admit(&host_, nullptr, 0, &next));
+      loom_runtime_allocation_admit(&host_, nullptr, 0, 0, &next));
   provider_->AbandonHeldRelease();
   EXPECT_EQ(iree_hal_memory_budget_abandoned(host_.budget), kSlabSize);
-  IREE_EXPECT_STATUS_IS(IREE_STATUS_INTERNAL, loom_runtime_allocation_admit(
-                                                  &host_, nullptr, 0, &next));
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_INTERNAL,
+      loom_runtime_allocation_admit(&host_, nullptr, 0, 0, &next));
   EXPECT_EQ(next.credit.budget, nullptr);
 }
 

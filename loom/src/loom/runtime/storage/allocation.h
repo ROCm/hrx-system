@@ -65,12 +65,13 @@ typedef struct loom_runtime_allocation_request_t {
 
 // Decides on the serialized owner after |placed_bytes| have been charged to
 // |device| and before submitting any acquisition. Checks each affected native
-// resource once and funds |host| only when the entire placement fits. Either
-// source can be absent. No payload is acquired or reclaimed here.
+// resource once and funds |host| only when the entire placement fits.
+// |activation_bytes| is a lower bound on the additional device cost of
+// activating cold weights. It consumes no credit. Either source can be absent.
 iree_status_t loom_runtime_allocation_admit(
     const loom_runtime_allocation_source_t* sources,
     const loom_runtime_allocation_source_t* device, uint64_t placed_bytes,
-    loom_runtime_allocation_request_t* host);
+    uint64_t activation_bytes, loom_runtime_allocation_request_t* host);
 
 #ifdef __cplusplus
 }  // extern "C"

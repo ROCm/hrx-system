@@ -74,8 +74,9 @@ static iree_status_t loom_runtime_allocation_check(
     const loom_runtime_allocation_source_t* sources,
     const loom_runtime_allocation_source_t* origin, iree_host_size_t index,
     const loom_runtime_allocation_source_t* device, uint64_t placed_bytes,
-    const loom_runtime_allocation_request_t* host) {
-  uint64_t limit = UINT64_MAX, charged = 0, needed = 0, abandoned = 0;
+    uint64_t activation_bytes, const loom_runtime_allocation_request_t* host) {
+  uint64_t limit = UINT64_MAX, charged = 0, abandoned = 0;
+  uint64_t placement = 0, fresh = 0, cold = 0;
   iree_hal_memory_budget_t* loss = NULL;
   for (const loom_runtime_allocation_source_t* peer = sources; peer;
        peer = peer->next) {
@@ -90,10 +91,11 @@ static iree_status_t loom_runtime_allocation_check(
     const uint64_t lost = iree_hal_memory_budget_abandoned(peer->budget);
     if (peer == device) {
       existing -= placed_bytes;
-      needed += placed_bytes;
+      placement = placed_bytes;
+      cold = activation_bytes;
     }
     if (host && peer == host->source) {
-      needed += host->cost;
+      fresh = host->cost;
     }
     if (!iree_checked_add_u64(charged, existing, &charged)) {
       return iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
@@ -104,8 +106,10 @@ static iree_status_t loom_runtime_allocation_check(
       loss = peer->budget;
     }
   }
-  uint64_t total;
-  if (!iree_checked_add_u64(charged, needed, &total)) {
+  uint64_t needed, total;
+  if (!iree_checked_add_u64(placement, fresh, &needed) ||
+      !iree_checked_add_u64(charged, needed, &total) ||
+      !iree_checked_add_u64(total, cold, &total)) {
     return iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
                             "native storage demand exceeds UINT64_MAX bytes");
   }
@@ -113,14 +117,15 @@ static iree_status_t loom_runtime_allocation_check(
     return iree_ok_status();
   }
   const uint64_t deficit = total - limit;
-  iree_status_t status = iree_make_status(
-      IREE_STATUS_RESOURCE_EXHAUSTED,
-      "%s %s limit of %" PRIu64 " bytes has %" PRIu64
-      " bytes already charged. Model storage requires %" PRIu64
-      " additional bytes, exceeding the limit by %" PRIu64 " bytes",
-      origin == device ? "device" : "host",
-      index ? "native allocation" : "physical storage", limit, charged, needed,
-      deficit);
+  iree_status_t status =
+      iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
+                       "%s %s limit of %" PRIu64 " bytes has %" PRIu64
+                       " bytes already charged. Registration needs %" PRIu64
+                       " new bytes and cold weights need at least %" PRIu64
+                       " more, exceeding the limit by %" PRIu64 " bytes",
+                       origin == device ? "device" : "host",
+                       index ? "native allocation" : "physical storage", limit,
+                       charged, needed, cold, deficit);
   if (abandoned >= deficit) {
     status = iree_status_join(iree_hal_memory_budget_query_loss(loss), status);
   }
@@ -130,13 +135,10 @@ static iree_status_t loom_runtime_allocation_check(
 iree_status_t loom_runtime_allocation_admit(
     const loom_runtime_allocation_source_t* sources,
     const loom_runtime_allocation_source_t* device, uint64_t placed_bytes,
-    loom_runtime_allocation_request_t* host) {
-  if (placed_bytes > UINT64_MAX - (host ? host->cost : 0)) {
-    return iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
-                            "model storage exceeds UINT64_MAX bytes");
-  }
+    uint64_t activation_bytes, loom_runtime_allocation_request_t* host) {
   const loom_runtime_allocation_source_t* incoming[] = {
-      placed_bytes ? device : NULL, host ? host->source : NULL};
+      (placed_bytes || activation_bytes) ? device : NULL,
+      host ? host->source : NULL};
   iree_status_t status = iree_ok_status();
   for (iree_host_size_t i = 0;
        i < IREE_ARRAYSIZE(incoming) && iree_status_is_ok(status); ++i) {
@@ -151,8 +153,8 @@ iree_status_t loom_runtime_allocation_admit(
           loom_runtime_allocation_matches(source, j, incoming[0], &bound)) {
         continue;
       }
-      status = loom_runtime_allocation_check(sources, source, j, device,
-                                             placed_bytes, host);
+      status = loom_runtime_allocation_check(
+          sources, source, j, device, placed_bytes, activation_bytes, host);
     }
   }
   if (iree_status_is_ok(status) && host) {

@@ -134,6 +134,10 @@ static void loom_serve_text_load_prepare_weights(loom_serve_text_load_t* load) {
   iree_status_t status = iree_ok_status();
   iree_host_size_t accepted = 0;
   for (iree_host_size_t i = 0; i < count && iree_status_is_ok(status); ++i) {
+    // Each just-bound plan already knows its complete cold root demand.
+    loom_runtime_memory_demand_add(
+        &load->storage.registration.weights,
+        loom_runtime_weights_missing_demand(model->parameters.plans[i]));
     status = loom_runtime_weights_prepare_async(
         model->parameters.plans[i], host, model->jit, model->command_mode,
         &load->options.sources, model->parameters.sources[i],

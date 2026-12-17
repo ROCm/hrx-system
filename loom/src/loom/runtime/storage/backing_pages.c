@@ -320,6 +320,31 @@ uint64_t loom_runtime_backing_pages_growth_cost(
       total, missing / slots + (missing % slots != 0), packed->cost);
 }
 
+uint64_t loom_runtime_backing_pages_minimum_growth(
+    const loom_runtime_backing_pages_t* pages, uint64_t packed_count,
+    uint64_t weight_count, uint64_t dedicated_cost) {
+  const uint64_t whole_first = loom_runtime_backing_pages_growth_cost(
+      pages, packed_count, weight_count, dedicated_cost);
+  const loom_runtime_backing_class_t* weight =
+      &pages->classes[pages->weight_class];
+  // For equal parents, replacing one idle weight parent can save at most
+  // one packed parent of the same cost.
+  if (!pages->weight_class || !packed_count || !weight_count ||
+      !weight->idle_count) {
+    return whole_first;
+  }
+  // Either the batches reuse every available whole parent they need, or
+  // they must buy at least one more whole parent. In the latter case, give
+  // packed slots access to all free inventory to bound their minimum cost.
+  const uint64_t packed_first = loom_runtime_backing_pages_growth_cost(
+      pages, packed_count, 0, dedicated_cost);
+  const uint64_t missing =
+      weight_count - iree_min(weight_count, weight->idle_count);
+  const uint64_t split =
+      loom_runtime_backing_add_cost(packed_first, missing + 1, weight->cost);
+  return iree_min(whole_first, split);
+}
+
 static iree_status_t loom_runtime_backing_parent_allocate(
     loom_runtime_backing_pages_t* pages, loom_runtime_backing_class_t* category,
     iree_hal_pool_reservation_request_t request, uint64_t cost,
