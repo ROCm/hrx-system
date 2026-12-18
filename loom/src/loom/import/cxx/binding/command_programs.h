@@ -10,9 +10,7 @@
 #include <cxx/ast_fwd.h>
 #include <cxx/symbols_fwd.h>
 
-#include <memory>
 #include <optional>
-#include <span>
 #include <unordered_map>
 #include <vector>
 
@@ -62,8 +60,6 @@ class CommandPrograms {
     std::optional<size_t> launch_parameter_ordinal;
     // Best parameter source ranges, preferring the concrete definition.
     std::vector<cxx::ParameterDeclarationAST*> parameter_sources;
-    // Final immutable projection, constructed on first signature use.
-    std::unique_ptr<StagedSignatureProjection> projection;
   };
 
   cxx::AST* parameter_source(const Contract& contract, size_t ordinal,
@@ -73,8 +69,11 @@ class CommandPrograms {
   cxx::TranslationUnit& unit_;
   // Source admission diagnostic boundary.
   Diagnostics& diagnostics_;
-  // Only command-program declarations occupy the index.
+  // Redeclarations and implicit instantiations share the source boundary.
   std::unordered_map<cxx::FunctionSymbol*, Contract> contracts_;
+  // Concrete parameter types determine the native component permutation.
+  std::unordered_map<cxx::FunctionSymbol*, StagedSignatureProjection>
+      projections_;
 };
 
 }  // namespace loom::cxx_import

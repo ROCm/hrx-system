@@ -1,11 +1,11 @@
 // RUN: verify
-// ERROR@+1: LOWERING/059 "command_program requires a concrete non-variadic void namespace-scope function"
+// ERROR@+1: LOWERING/059 "command_program requires a non-variadic void namespace-scope function"
 [[loom::command_program]] unsigned bad_result() { return 0u; }
 
 // ====
-// ERROR@+2: LOWERING/059 "command_program requires a concrete non-variadic void namespace-scope function"
-template <typename T>
-[[loom::command_program]] void pattern(T value) { (void)value; }
+// ERROR@+2: LOWERING/059 "command_program launch boundaries require a fixed parameter list"
+template <typename... T>
+[[loom::command_program]] void packed(T... values) {}
 
 // ====
 // ERROR@+1: LOWERING/059 "launch requires a leading command_program or pipeline parameter attribute"
