@@ -52,11 +52,10 @@ loom_callable_effect_contract_t loom_callable_effects_callee_contract(
 bool loom_callable_effects_may_raise(const loom_module_t* module,
                                      const loom_op_t* op);
 
-// Source readers construct calls before forward declarations and callee
-// body summaries are available. Only provisionally observable calls need
-// another look once all symbols are bound.
+// Readers and linkers can construct calls before callee definitions and body
+// summaries are available. Bind provisional effects after selecting symbols.
 typedef struct loom_callable_bindings_t {
-  // Reader scratch that lives until all requested symbols are materialized.
+  // Scratch that lives until all requested symbols are materialized.
   iree_arena_allocator_t* arena;
   // Applications awaiting final callee summaries.
   struct loom_callable_binding_t* pending;
@@ -71,7 +70,8 @@ static inline bool loom_callable_effects_need_binding(const loom_op_t* op) {
 
 // Records an observable application with its enclosing symbol, if any.
 iree_status_t loom_callable_bindings_record(loom_callable_bindings_t* bindings,
-                                            loom_op_t* owner, loom_op_t* op);
+                                            loom_symbol_id_t owner,
+                                            loom_op_t* op);
 
 // Discharges provisional effects to a fixed point. This updates the traits
 // and containing-region summaries without modifying the authored contracts.

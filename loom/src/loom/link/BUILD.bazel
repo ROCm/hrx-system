@@ -169,6 +169,7 @@ loom_cc_library(
         "//loom/src/loom/error:parameter",
         "//loom/src/loom/ir",
         "//loom/src/loom/ir:symbol_map",
+        "//loom/src/loom/ops:callable_effects",
         "//loom/src/loom/ops:op_defs",
         "//loom/src/loom/ops/func",
         "//loom/src/loom/ops/template",

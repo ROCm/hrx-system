@@ -170,14 +170,15 @@ bool loom_callable_effects_may_raise(const loom_module_t* module,
 typedef struct loom_callable_binding_t {
   // Next pending site or site waiting for the same callee.
   struct loom_callable_binding_t* next;
-  // Source symbol already known to the reader.
-  loom_op_t* owner;
+  // Enclosing symbol, whose defining op may still be under construction.
+  loom_symbol_id_t owner;
   // Application with a provisional control effect.
   loom_op_t* op;
 } loom_callable_binding_t;
 
 iree_status_t loom_callable_bindings_record(loom_callable_bindings_t* bindings,
-                                            loom_op_t* owner, loom_op_t* op) {
+                                            loom_symbol_id_t owner,
+                                            loom_op_t* op) {
   loom_callable_binding_t* site = NULL;
   IREE_RETURN_IF_ERROR(
       iree_arena_allocate(bindings->arena, sizeof(*site), (void**)&site));
@@ -219,15 +220,15 @@ iree_status_t loom_callable_bindings_finish(loom_callable_bindings_t* bindings,
     }
     loom_module_update_op_direct_summaries(module, site->op, previous,
                                            site->op->traits);
-    if (!waiting) {
+    const loom_symbol_id_t id = site->owner;
+    if (!waiting || id == LOOM_SYMBOL_ID_INVALID || !waiting[id]) {
       continue;
     }
-    const loom_func_like_t owner = loom_func_like_cast(module, site->owner);
-    if (!loom_func_like_isa(owner) ||
-        loom_region_has_observable_effects(loom_func_like_body(owner))) {
+    const loom_func_like_t owner =
+        loom_func_like_cast(module, module->symbols.entries[id].defining_op);
+    if (loom_region_has_observable_effects(loom_func_like_body(owner))) {
       continue;
     }
-    const loom_symbol_id_t id = loom_func_like_callee(owner).symbol_id;
     while (waiting[id]) {
       loom_callable_binding_t* ready = waiting[id];
       waiting[id] = ready->next;

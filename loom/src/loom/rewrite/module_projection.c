@@ -88,9 +88,9 @@ iree_status_t loom_ir_module_projection_track_operations(
   return iree_ok_status();
 }
 
-iree_status_t loom_ir_module_projection_clone(
+static iree_status_t loom_ir_module_projection_clone_body(
     loom_ir_module_projection_t* projection,
-    iree_arena_allocator_t* scratch_arena) {
+    iree_arena_allocator_t* scratch_arena, bool exact_module_clone) {
   IREE_RETURN_IF_ERROR(loom_ir_remap_initialize(
       projection->source_module, projection->target_module, scratch_arena,
       &(loom_ir_remap_options_t){
@@ -110,9 +110,12 @@ iree_status_t loom_ir_module_projection_clone(
   loom_builder_initialize(
       projection->target_module, &projection->target_module->arena,
       loom_module_block(projection->target_module), &builder);
-  IREE_RETURN_IF_ERROR(loom_ir_clone_block_ops(
+  projection->remap.exact_module_clone = exact_module_clone;
+  iree_status_t status = loom_ir_clone_block_ops(
       &builder, loom_region_const_entry_block(projection->source_module->body),
-      &projection->remap, /*options=*/NULL));
+      &projection->remap, /*options=*/NULL);
+  projection->remap.exact_module_clone = false;
+  IREE_RETURN_IF_ERROR(status);
   if (projection->remap.op_projection.cursor !=
       projection->remap.op_projection.count) {
     return iree_make_status(
@@ -122,6 +125,14 @@ iree_status_t loom_ir_module_projection_clone(
         projection->remap.op_projection.count);
   }
   return iree_ok_status();
+}
+
+iree_status_t loom_ir_module_projection_clone(
+    loom_ir_module_projection_t* projection,
+    iree_arena_allocator_t* scratch_arena) {
+  // Caller-provided symbol mappings can change the selected definition.
+  return loom_ir_module_projection_clone_body(projection, scratch_arena,
+                                              /*exact_module_clone=*/false);
 }
 
 iree_status_t loom_ir_module_clone(
@@ -210,7 +221,8 @@ iree_status_t loom_ir_module_clone(
         clone_options.operations.count);
   }
   if (iree_status_is_ok(status)) {
-    status = loom_ir_module_projection_clone(out_projection, scratch_arena);
+    status = loom_ir_module_projection_clone_body(out_projection, scratch_arena,
+                                                  /*exact_module_clone=*/true);
   }
   if (iree_status_is_ok(status)) {
     *out_module = target_module;

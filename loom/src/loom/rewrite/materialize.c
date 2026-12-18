@@ -548,7 +548,12 @@ static iree_status_t loom_ir_clone_op_impl(
     loom_builder_restore(builder, saved_ip);
     IREE_RETURN_IF_ERROR(status);
   }
-  IREE_RETURN_IF_ERROR(loom_builder_finalize_op(builder, target_op));
+  if (remap->exact_module_clone) {
+    IREE_RETURN_IF_ERROR(
+        loom_builder_finalize_exact_clone(builder, target_op, source_op));
+  } else {
+    IREE_RETURN_IF_ERROR(loom_builder_finalize_op(builder, target_op));
+  }
   IREE_RETURN_IF_ERROR(loom_ir_clone_op_comments(remap, source_op, target_op));
   loom_ir_remap_record_cloned_op(remap, source_op, target_op);
   if (remap->clone_observer.finish_fn != NULL) {

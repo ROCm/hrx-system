@@ -216,6 +216,44 @@ func.def @identity(%x: i32) -> (i32) {
   EXPECT_NE(text.find("func.def @identity"), std::string::npos);
 }
 
+TEST_F(LinkerTest, CommandPreparationFollowsLinkedCallEffects) {
+  loom_module_t* caller = Parse(IREE_SV(R"(
+func.decl pure @leaf(%offset: index) -> (index)
+
+func.def pure @helper(%offset: index) -> (index) {
+  %result = func.call pure @leaf(%offset) : (index) -> (index)
+  func.return %result : index
+}
+
+command.def public @run() launch(%storage: buffer) {
+  %zero = index.constant 0 : index
+  %offset = func.call pure @helper(%zero) : (index) -> (index)
+  %view = buffer.view %storage[%offset] : buffer -> view<8xi32>
+  command.return
+}
+)"));
+  loom_module_t* provider = Parse(IREE_SV(R"(
+func.def public pure @leaf(%offset: index) -> (index) {
+  func.return %offset : index
+}
+)"));
+  Verify(Link({caller, provider}));
+  Verify(Link({provider, caller}));
+
+  loom_module_t* raising = Parse(IREE_SV(R"(
+func.def public pure @leaf(%offset: index) -> (index) {
+  %cause = error.constant<out_of_range> "invalid offset" : error
+  scf.throw %cause : error
+}
+)"));
+  Verify(raising);
+  loom_verify_result_t result = {};
+  loom_verify_options_t options = {};
+  IREE_ASSERT_OK(
+      loom_verify_module(Link({caller, raising}), &options, &result));
+  EXPECT_GT(result.error_count, 0u);
+}
+
 TEST_F(LinkerTest, FileLocalEncodingAliasesDoNotConstrainImports) {
   auto source = [](const char* function_name, int stride) {
     return std::string("#layout = #encoding.layout.strided<strides=[") +
