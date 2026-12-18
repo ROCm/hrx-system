@@ -16,30 +16,46 @@
 //===----------------------------------------------------------------------===//
 
 typedef struct iree_tokenizer_normalizer_bert_t {
+  // Shared normalizer interface.
   iree_tokenizer_normalizer_t base;
+  // Allocator owning this configuration.
   iree_allocator_t allocator;
+  // Ordered cleanup, Han spacing, accent stripping, and lowercase policies.
   iree_tokenizer_bert_normalizer_flags_t flags;
 } iree_tokenizer_normalizer_bert_t;
 
-// Maximum bytes a single input codepoint can expand to in the BERT pipeline:
-//   - CJK spacing: adds 2 bytes (" X ")
-//   - NFD decomposition: up to 4 codepoints output
-//   - Lowercase: each codepoint can become 2 codepoints (İ → i + dot)
-//   - UTF-8 encoding: each codepoint up to 4 bytes
-// Conservative max: 4 decomposed * 2 lowercase * 4 bytes = 32 bytes
-// Plus 2 bytes for CJK spaces = 34 bytes, round up to 48 for safety.
-#define IREE_BERT_MAX_CODEPOINT_OUTPUT 48
+// Each starter needs at most four UTF-8 bytes even after lowercasing.
+// The only expanding lowercase mapping, İ -> i + dot, needs three.
+// A Han character additionally needs a space on each side.
+#define IREE_BERT_MAX_STARTER_BYTES \
+  (2 + IREE_UNICODE_MAX_CANONICAL_STARTERS * IREE_UNICODE_UTF8_MAX_BYTE_LENGTH)
 
-// State for streaming BERT processing.
-// Handles pending output from codepoint expansion.
+// Keep a stream-safe run of surviving marks open for reordering. A scalar
+// with no starter can extend that run by up to two marks before we emit
+// the earliest ones. Discarded accents occupy no slots.
+#define IREE_BERT_MARK_WINDOW 30
+#define IREE_BERT_MARK_CAPACITY \
+  (IREE_BERT_MARK_WINDOW + IREE_UNICODE_MAX_CANONICAL_LEADING_MARKS)
+
 typedef struct iree_tokenizer_normalizer_bert_state_t {
+  // Interface and back-pointer to the shared configuration.
   iree_tokenizer_normalizer_state_t base;
-  // Cached flags for fast access.
+  // Immutable policies cached for use during emission.
   iree_tokenizer_bert_normalizer_flags_t flags;
-  // Pending output bytes from expansion that didn't fit in output buffer.
-  uint8_t pending_output[IREE_BERT_MAX_CODEPOINT_OUTPUT];
-  uint8_t pending_output_count;
-  uint8_t pending_output_position;
+  // Bytes left by a partial write of a starter expansion or ordered marks.
+  char pending[IREE_BERT_MAX_STARTER_BYTES];
+  // Encoded length of pending.
+  uint8_t pending_length;
+  // First pending byte to deliver.
+  uint8_t pending_position;
+  // Number of surviving nonstarters in canonical order.
+  uint8_t mark_count;
+  // First mark not yet rendered when output credit runs out.
+  uint8_t mark_position;
+  // Last combining class emitted from the open run, or zero for a new run.
+  uint8_t emitted_class;
+  // Immutable expansion indices. Present only when strip_accents is enabled.
+  uint16_t marks[];
 } iree_tokenizer_normalizer_bert_state_t;
 
 static const iree_tokenizer_normalizer_vtable_t
@@ -48,11 +64,6 @@ static const iree_tokenizer_normalizer_vtable_t
 //===----------------------------------------------------------------------===//
 // HuggingFace-Compatible Character Classification
 //===----------------------------------------------------------------------===//
-
-// Returns true if byte is ASCII (high bit clear).
-static inline bool iree_tokenizer_bert_is_ascii(uint8_t byte) {
-  return (byte & 0x80) == 0;
-}
 
 // BertNormalizer filters Cc, Cf and Co from unicode_categories 0.1.1.
 // The general Other property also includes unassigned scalars, and newer
@@ -93,143 +104,103 @@ static inline bool iree_tokenizer_bert_is_control(uint32_t codepoint) {
 }
 
 // The shared Han predicate includes CJK Extension E starting at U+2B820.
-// Hugging Face's is_chinese_char starts this range at U+2B920, so spacing
-// differs for the first 256 codepoints of the block.
+// BertNormalizer starts this range at U+2B920.
 static inline bool iree_tokenizer_bert_is_chinese_char(uint32_t codepoint) {
-  return iree_unicode_is_han(codepoint);
+  return iree_unicode_is_han(codepoint) &&
+         !(codepoint >= 0x2B820 && codepoint < 0x2B920);
 }
 
 //===----------------------------------------------------------------------===//
 // Pending Output Management
 //===----------------------------------------------------------------------===//
 
-// Emits pending output bytes to the output buffer.
-// Returns number of bytes written.
-static iree_host_size_t iree_tokenizer_bert_emit_pending(
-    iree_tokenizer_normalizer_bert_state_t* state, uint8_t* output,
-    iree_host_size_t output_capacity) {
-  iree_host_size_t available =
-      state->pending_output_count - state->pending_output_position;
-  iree_host_size_t to_write =
-      available < output_capacity ? available : output_capacity;
-  if (to_write > 0) {
-    memcpy(output, state->pending_output + state->pending_output_position,
-           to_write);
-    state->pending_output_position += (uint8_t)to_write;
-    if (state->pending_output_position >= state->pending_output_count) {
-      state->pending_output_count = 0;
-      state->pending_output_position = 0;
-    }
+// Flushes a partial UTF-8 write before accepting any more text.
+static void iree_tokenizer_bert_emit_pending(
+    iree_tokenizer_normalizer_bert_state_t* state,
+    iree_mutable_string_view_t output, iree_host_size_t* written) {
+  iree_host_size_t remaining = state->pending_length - state->pending_position;
+  iree_host_size_t count = iree_min(output.size - *written, remaining);
+  if (!count) {
+    return;
   }
-  return to_write;
-}
-
-// Appends a byte to the pending output buffer.
-static inline void iree_tokenizer_bert_append_byte(
-    iree_tokenizer_normalizer_bert_state_t* state, uint8_t byte) {
-  IREE_ASSERT(state->pending_output_count < IREE_BERT_MAX_CODEPOINT_OUTPUT);
-  state->pending_output[state->pending_output_count++] = byte;
-}
-
-// Appends a codepoint (encoded as UTF-8) to the pending output buffer.
-static inline void iree_tokenizer_bert_append_codepoint(
-    iree_tokenizer_normalizer_bert_state_t* state, uint32_t codepoint) {
-  int encoded = iree_unicode_utf8_encode(
-      codepoint, (char*)(state->pending_output + state->pending_output_count));
-  if (encoded > 0) {
-    state->pending_output_count += (uint8_t)encoded;
+  memcpy(output.data + *written, state->pending + state->pending_position,
+         count);
+  *written += count;
+  state->pending_position += (uint8_t)count;
+  if (state->pending_position == state->pending_length) {
+    state->pending_position = 0;
+    state->pending_length = 0;
   }
 }
 
-//===----------------------------------------------------------------------===//
-// BERT Transformation Pipeline
-//===----------------------------------------------------------------------===//
-
-// Processes a single codepoint through the BERT transformation pipeline.
-// Output is accumulated in state->pending_output.
-// Order: clean_text → handle_chinese_chars → strip_accents → lowercase
-static void iree_tokenizer_bert_process_codepoint(
-    iree_tokenizer_normalizer_bert_state_t* state, uint32_t codepoint) {
-  const iree_tokenizer_bert_normalizer_flags_t flags = state->flags;
-
-  // Reset pending output for this codepoint.
-  state->pending_output_count = 0;
-  state->pending_output_position = 0;
-
-  //-------------------------------------------------------------------------
-  // Phase 1: clean_text (character filtering and mapping)
-  //-------------------------------------------------------------------------
-  if (flags & IREE_TOKENIZER_BERT_NORMALIZER_FLAG_CLEAN_TEXT) {
-    // Filtering precedes whitespace mapping. VT, FF and NEL have both
-    // properties, but only tab, LF and CR are exempt from the filter.
-    if (codepoint == IREE_UNICODE_REPLACEMENT_CHAR ||
-        iree_tokenizer_bert_is_control(codepoint)) {
-      return;
-    }
-    if (iree_unicode_is_whitespace(codepoint)) {
-      codepoint = ' ';
-    }
+// Lowercasing follows NFD and accent stripping. Write directly to a large
+// output grant and use the small byte buffer only to bridge a short write.
+static void iree_tokenizer_bert_emit(
+    iree_tokenizer_normalizer_bert_state_t* state, const uint32_t* scalars,
+    iree_host_size_t count, bool pad, iree_mutable_string_view_t output,
+    iree_host_size_t* written) {
+  bool direct = output.size - *written >= sizeof(state->pending);
+  char* target = direct ? output.data + *written : state->pending;
+  iree_host_size_t length = 0;
+  if (pad) {
+    target[length++] = ' ';
   }
-
-  //-------------------------------------------------------------------------
-  // Phase 2: handle_chinese_chars (leading space before CJK)
-  //-------------------------------------------------------------------------
-  bool is_chinese = false;
-  if ((flags & IREE_TOKENIZER_BERT_NORMALIZER_FLAG_HANDLE_CHINESE_CHARS) &&
-      iree_tokenizer_bert_is_chinese_char(codepoint)) {
-    is_chinese = true;
-    iree_tokenizer_bert_append_byte(state, ' ');
-  }
-
-  //-------------------------------------------------------------------------
-  // Phase 3 & 4: strip_accents + lowercase
-  //-------------------------------------------------------------------------
-  if (flags & IREE_TOKENIZER_BERT_NORMALIZER_FLAG_STRIP_ACCENTS) {
-    // NFD decompose the codepoint.
-    uint32_t decomposed[IREE_UNICODE_MAX_CANONICAL_DECOMPOSITION];
-    iree_host_size_t decomposed_count =
-        iree_unicode_decompose(codepoint, decomposed);
-
-    // Process each decomposed codepoint.
-    for (iree_host_size_t i = 0; i < decomposed_count; ++i) {
-      uint32_t cp = decomposed[i];
-
-      // Skip Nonspacing Marks (Mn category) - this is the accent stripping.
-      // HuggingFace uses is_mark_nonspacing() which is specifically Mn,
-      // NOT Mc (Spacing Combining) or Me (Enclosing).
-      if (iree_unicode_is_mark_nonspacing(cp)) {
-        continue;
-      }
-
-      // Apply lowercase if enabled.
-      if (flags & IREE_TOKENIZER_BERT_NORMALIZER_FLAG_LOWERCASE) {
-        uint32_t lower[2];
-        iree_host_size_t lower_count = iree_unicode_to_lower(cp, lower);
-        for (iree_host_size_t j = 0; j < lower_count; ++j) {
-          iree_tokenizer_bert_append_codepoint(state, lower[j]);
-        }
-      } else {
-        iree_tokenizer_bert_append_codepoint(state, cp);
-      }
+  for (iree_host_size_t i = 0; i < count; ++i) {
+    uint32_t lower[2] = {scalars[i]};
+    iree_host_size_t lower_count = 1;
+    if (state->flags & IREE_TOKENIZER_BERT_NORMALIZER_FLAG_LOWERCASE) {
+      lower_count = iree_unicode_to_lower(scalars[i], lower);
     }
-  } else if (flags & IREE_TOKENIZER_BERT_NORMALIZER_FLAG_LOWERCASE) {
-    // Lowercase only (no NFD decomposition needed).
-    uint32_t lower[2];
-    iree_host_size_t lower_count = iree_unicode_to_lower(codepoint, lower);
     for (iree_host_size_t j = 0; j < lower_count; ++j) {
-      iree_tokenizer_bert_append_codepoint(state, lower[j]);
+      length +=
+          (iree_host_size_t)iree_unicode_utf8_encode(lower[j], target + length);
     }
+  }
+  if (pad) {
+    target[length++] = ' ';
+  }
+  if (direct) {
+    *written += length;
   } else {
-    // No strip_accents or lowercase - emit codepoint as-is.
-    iree_tokenizer_bert_append_codepoint(state, codepoint);
+    state->pending_length = (uint8_t)length;
+    iree_tokenizer_bert_emit_pending(state, output, written);
   }
+}
 
-  //-------------------------------------------------------------------------
-  // Phase 2 continued: handle_chinese_chars (trailing space after CJK)
-  //-------------------------------------------------------------------------
-  if (is_chinese) {
-    iree_tokenizer_bert_append_byte(state, ' ');
+// Closes the open run before a new starter or at the end of the stream.
+// Once the cursor advances, pending owns any undelivered bytes of the mark.
+static void iree_tokenizer_bert_emit_marks(
+    iree_tokenizer_normalizer_bert_state_t* state,
+    iree_mutable_string_view_t output, iree_host_size_t* written) {
+  while (state->mark_position < state->mark_count && *written < output.size) {
+    uint32_t scalar =
+        iree_unicode_mark_scalar(state->marks[state->mark_position++]);
+    iree_tokenizer_bert_emit(state, &scalar, 1, /*pad=*/false, output, written);
   }
+  if (state->mark_position == state->mark_count) {
+    state->mark_count = 0;
+    state->mark_position = 0;
+    state->emitted_class = 0;
+  }
+}
+
+// Only a decomposition without a starter can overflow the ordering window.
+// Release the smallest classes, keeping the rest available for reordering.
+// This preserves unbounded ordered runs without retaining client input.
+static IREE_ATTRIBUTE_NOINLINE IREE_ATTRIBUTE_COLD void
+iree_tokenizer_bert_advance_marks(iree_tokenizer_normalizer_bert_state_t* state,
+                                  iree_mutable_string_view_t output,
+                                  iree_host_size_t* written) {
+  uint8_t count = state->mark_count - IREE_BERT_MARK_WINDOW;
+  uint32_t ready[IREE_UNICODE_MAX_CANONICAL_LEADING_MARKS];
+  for (uint8_t i = 0; i < count; ++i) {
+    ready[i] = iree_unicode_mark_scalar(state->marks[i]);
+  }
+  state->emitted_class = iree_unicode_mark_class(state->marks[count - 1]);
+  iree_tokenizer_bert_emit(state, ready, count, /*pad=*/false, output, written);
+  memmove(state->marks, state->marks + count,
+          IREE_BERT_MARK_WINDOW * sizeof(state->marks[0]));
+  state->mark_count = IREE_BERT_MARK_WINDOW;
 }
 
 //===----------------------------------------------------------------------===//
@@ -248,9 +219,12 @@ iree_status_t iree_tokenizer_normalizer_bert_allocate(
       z0, iree_allocator_malloc(allocator, sizeof(*normalizer),
                                 (void**)&normalizer));
 
+  iree_host_size_t state_size = sizeof(iree_tokenizer_normalizer_bert_state_t);
+  if (flags & IREE_TOKENIZER_BERT_NORMALIZER_FLAG_STRIP_ACCENTS) {
+    state_size += IREE_BERT_MARK_CAPACITY * sizeof(uint16_t);
+  }
   iree_tokenizer_normalizer_initialize(
-      &normalizer->base, &iree_tokenizer_normalizer_bert_vtable,
-      sizeof(iree_tokenizer_normalizer_bert_state_t));
+      &normalizer->base, &iree_tokenizer_normalizer_bert_vtable, state_size);
   normalizer->allocator = allocator;
   normalizer->flags = flags;
 
@@ -298,100 +272,103 @@ static iree_status_t iree_tokenizer_normalizer_bert_state_process(
     iree_mutable_string_view_t output, iree_tokenizer_normalizer_flags_t flags,
     iree_host_size_t* IREE_RESTRICT out_consumed,
     iree_host_size_t* IREE_RESTRICT out_written) {
-  (void)flags;  // BERT normalizer is stateless within codepoints.
-
   iree_tokenizer_normalizer_bert_state_t* state =
       (iree_tokenizer_normalizer_bert_state_t*)base_state;
-
-  const uint8_t* in_ptr = (const uint8_t*)input.data;
-  const uint8_t* in_end = in_ptr + input.size;
-  uint8_t* out_ptr = (uint8_t*)output.data;
-  uint8_t* out_end = out_ptr + output.size;
-
-  // First, emit any pending output from previous call.
-  if (state->pending_output_count > state->pending_output_position) {
-    iree_host_size_t written = iree_tokenizer_bert_emit_pending(
-        state, out_ptr, (iree_host_size_t)(out_end - out_ptr));
-    out_ptr += written;
-    if (state->pending_output_count > state->pending_output_position) {
-      // Output buffer full, couldn't emit all pending.
-      *out_consumed = 0;
-      *out_written = (iree_host_size_t)(out_ptr - (uint8_t*)output.data);
-      return iree_ok_status();
-    }
-  }
-
-  // Check if all flags are disabled - fast passthrough path.
-  if (state->flags == IREE_TOKENIZER_BERT_NORMALIZER_FLAG_NONE) {
-    iree_host_size_t copy_size = (iree_host_size_t)(in_end - in_ptr);
-    iree_host_size_t output_space = (iree_host_size_t)(out_end - out_ptr);
-    if (copy_size > output_space) {
-      copy_size = output_space;
-    }
-    memcpy(out_ptr, in_ptr, copy_size);
-    *out_consumed = copy_size;
-    *out_written =
-        (iree_host_size_t)((out_ptr + copy_size) - (uint8_t*)output.data);
+  const iree_tokenizer_bert_normalizer_flags_t policies = state->flags;
+  if (policies == IREE_TOKENIZER_BERT_NORMALIZER_FLAG_NONE) {
+    iree_host_size_t count = iree_min(input.size, output.size);
+    memcpy(output.data, input.data, count);
+    *out_consumed = *out_written = count;
     return iree_ok_status();
   }
 
-  // Main processing loop.
-  while (in_ptr < in_end && out_ptr < out_end) {
-    // ASCII fast path: for common ASCII text with simple flags.
-    // Only applies when clean_text is off or character is printable ASCII.
-    if (iree_tokenizer_bert_is_ascii(*in_ptr)) {
-      uint32_t codepoint = *in_ptr;
-
-      // Process through pipeline.
-      iree_tokenizer_bert_process_codepoint(state, codepoint);
-
-      // Try to emit pending output.
-      if (state->pending_output_count > 0) {
-        iree_host_size_t written = iree_tokenizer_bert_emit_pending(
-            state, out_ptr, (iree_host_size_t)(out_end - out_ptr));
-        out_ptr += written;
-
-        if (state->pending_output_count > state->pending_output_position) {
-          // Output buffer full - consumed the input byte but couldn't emit all.
-          ++in_ptr;
-          break;
-        }
+  const bool strip =
+      (policies & IREE_TOKENIZER_BERT_NORMALIZER_FLAG_STRIP_ACCENTS) != 0;
+  iree_host_size_t position = 0;
+  iree_host_size_t written = 0;
+  iree_tokenizer_bert_emit_pending(state, output, &written);
+  iree_status_t status = iree_ok_status();
+  while (position < input.size && written < output.size &&
+         iree_status_is_ok(status)) {
+    iree_host_size_t next = position;
+    uint32_t scalar = iree_unicode_utf8_decode(input, &next);
+    if (policies & IREE_TOKENIZER_BERT_NORMALIZER_FLAG_CLEAN_TEXT) {
+      // Control removal precedes NFD and leaves any mark run open. VT,
+      // FF and NEL are removed even though they also count as whitespace.
+      if (scalar == IREE_UNICODE_REPLACEMENT_CHAR ||
+          iree_tokenizer_bert_is_control(scalar)) {
+        position = next;
+        continue;
       }
+      if (iree_unicode_is_whitespace(scalar)) {
+        scalar = ' ';
+      }
+    }
 
-      ++in_ptr;
+    // Every surviving ASCII byte is a starter with a single output byte.
+    if (scalar < 0x80 && !state->mark_count) {
+      if ((policies & IREE_TOKENIZER_BERT_NORMALIZER_FLAG_LOWERCASE) &&
+          scalar >= 'A' && scalar <= 'Z') {
+        scalar += 'a' - 'A';
+      }
+      output.data[written++] = (char)scalar;
+      position = next;
       continue;
     }
 
-    // Non-ASCII byte encountered - decode full codepoint.
-    iree_string_view_t remaining = {
-        (const char*)in_ptr,
-        (iree_host_size_t)(in_end - in_ptr),
-    };
-    iree_host_size_t position = 0;
-    uint32_t codepoint = iree_unicode_utf8_decode(remaining, &position);
-
-    // Process through pipeline.
-    iree_tokenizer_bert_process_codepoint(state, codepoint);
-
-    // Try to emit pending output.
-    if (state->pending_output_count > 0) {
-      iree_host_size_t written = iree_tokenizer_bert_emit_pending(
-          state, out_ptr, (iree_host_size_t)(out_end - out_ptr));
-      out_ptr += written;
-
-      if (state->pending_output_count > state->pending_output_position) {
-        // Output buffer full - consumed the input but couldn't emit all.
-        in_ptr += position;
-        break;
+    bool pad =
+        (policies & IREE_TOKENIZER_BERT_NORMALIZER_FLAG_HANDLE_CHINESE_CHARS) &&
+        iree_tokenizer_bert_is_chinese_char(scalar);
+    if (!strip) {
+      iree_tokenizer_bert_emit(state, &scalar, 1, pad, output, &written);
+    } else {
+      iree_unicode_decomposition_t expanded = iree_unicode_decompose(scalar);
+      if (expanded.starter_count) {
+        // Even a subsequently filtered starter such as U+034F closes the
+        // previous run. Leave the new input unconsumed until that run drains.
+        if (state->mark_count) {
+          iree_tokenizer_bert_emit_marks(state, output, &written);
+          if (written == output.size) {
+            break;
+          }
+        }
+        uint8_t kept = 0;
+        for (uint8_t i = 0; i < expanded.starter_count; ++i) {
+          if (!iree_unicode_is_mark_nonspacing(expanded.starters[i])) {
+            expanded.starters[kept++] = expanded.starters[i];
+          }
+        }
+        // Padded Han ideographs have only a starter, even when mapped.
+        iree_tokenizer_bert_emit(state, expanded.starters, kept, pad, output,
+                                 &written);
+      }
+      // Filtering out Mn commutes with stable ordering inside a run.
+      // Reject only a mark that would cross an already emitted prefix.
+      for (uint8_t i = 0; i < expanded.mark_count; ++i) {
+        uint16_t mark = expanded.first_mark + i;
+        if (iree_unicode_is_mark_nonspacing(iree_unicode_mark_scalar(mark))) {
+          continue;
+        }
+        if (state->emitted_class &&
+            iree_unicode_mark_class(mark) < state->emitted_class) {
+          status = iree_make_status(
+              IREE_STATUS_RESOURCE_EXHAUSTED,
+              "BERT normalization cannot move U+%04X across more than %d "
+              "retained nonstarters",
+              (unsigned)iree_unicode_mark_scalar(mark), IREE_BERT_MARK_WINDOW);
+          break;
+        }
+        iree_unicode_insert_mark(mark, state->marks, state->mark_count++);
+      }
+      if (state->mark_count > IREE_BERT_MARK_WINDOW) {
+        iree_tokenizer_bert_advance_marks(state, output, &written);
       }
     }
-
-    in_ptr += position;
+    position = next;
   }
-
-  *out_consumed = (iree_host_size_t)(in_ptr - (const uint8_t*)input.data);
-  *out_written = (iree_host_size_t)(out_ptr - (uint8_t*)output.data);
-  return iree_ok_status();
+  *out_consumed = position;
+  *out_written = written;
+  return status;
 }
 
 static iree_status_t iree_tokenizer_normalizer_bert_state_finalize(
@@ -400,18 +377,10 @@ static iree_status_t iree_tokenizer_normalizer_bert_state_finalize(
     iree_host_size_t* IREE_RESTRICT out_written) {
   iree_tokenizer_normalizer_bert_state_t* state =
       (iree_tokenizer_normalizer_bert_state_t*)base_state;
-
-  uint8_t* out_ptr = (uint8_t*)output.data;
-  uint8_t* out_end = out_ptr + output.size;
-
-  // Emit any pending output.
-  if (state->pending_output_count > state->pending_output_position) {
-    iree_host_size_t written = iree_tokenizer_bert_emit_pending(
-        state, out_ptr, (iree_host_size_t)(out_end - out_ptr));
-    out_ptr += written;
-  }
-
-  *out_written = (iree_host_size_t)(out_ptr - (uint8_t*)output.data);
+  iree_host_size_t written = 0;
+  iree_tokenizer_bert_emit_pending(state, output, &written);
+  iree_tokenizer_bert_emit_marks(state, output, &written);
+  *out_written = written;
   return iree_ok_status();
 }
 
@@ -419,7 +388,7 @@ static bool iree_tokenizer_normalizer_bert_state_has_pending(
     const iree_tokenizer_normalizer_state_t* base_state) {
   const iree_tokenizer_normalizer_bert_state_t* state =
       (const iree_tokenizer_normalizer_bert_state_t*)base_state;
-  return state->pending_output_count > state->pending_output_position;
+  return state->pending_length || state->mark_count;
 }
 
 static const iree_tokenizer_normalizer_vtable_t

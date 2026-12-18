@@ -86,23 +86,51 @@ static iree_host_size_t iree_unicode_decompose_hangul(uint32_t syllable,
   return 3;
 }
 
-iree_host_size_t iree_unicode_decompose(uint32_t scalar,
-                                        uint32_t* out_scalars) {
+iree_unicode_decomposition_t iree_unicode_decompose(uint32_t scalar) {
+  iree_unicode_decomposition_t result = {0};
   if (scalar - IREE_HANGUL_S_BASE < IREE_HANGUL_S_COUNT) {
-    return iree_unicode_decompose_hangul(scalar, out_scalars);
+    result.starter_count =
+        (uint8_t)iree_unicode_decompose_hangul(scalar, result.starters);
+    return result;
   }
   uint16_t offset = iree_unicode_expansion(scalar, /*compatible=*/false);
   if (!offset) {
-    out_scalars[0] = scalar;
-    return 1;
+    result.starters[0] = scalar;
+    result.starter_count = 1;
+    return result;
   }
-  iree_host_size_t count = 0;
   uint32_t symbol;
   do {
     symbol = iree_unicode_symbols[offset++];
-    out_scalars[count++] = symbol & IREE_UNICODE_SCALAR_MASK;
+    if (symbol >> 24) {
+      ++result.mark_count;
+    } else {
+      result.starters[result.starter_count++] =
+          symbol & IREE_UNICODE_SCALAR_MASK;
+    }
   } while (symbol & IREE_UNICODE_MORE);
-  return count;
+  if (result.mark_count) {
+    result.first_mark = offset - result.mark_count;
+  }
+  return result;
+}
+
+uint32_t iree_unicode_mark_scalar(uint16_t mark) {
+  return iree_unicode_symbols[mark] & IREE_UNICODE_SCALAR_MASK;
+}
+
+uint8_t iree_unicode_mark_class(uint16_t mark) {
+  return (uint8_t)(iree_unicode_symbols[mark] >> 24);
+}
+
+void iree_unicode_insert_mark(uint16_t mark, uint16_t* marks, uint8_t count) {
+  uint8_t combining_class = iree_unicode_mark_class(mark);
+  uint8_t i = count;
+  while (i && iree_unicode_mark_class(marks[i - 1]) > combining_class) {
+    marks[i] = marks[i - 1];
+    --i;
+  }
+  marks[i] = mark;
 }
 
 // Called only for right-hand operands of non-excluded composition pairs.
@@ -202,8 +230,7 @@ static void iree_unicode_drain(iree_unicode_normalization_state_t* state,
     uint32_t scalar =
         state->starter
             ? state->starter - 1
-            : iree_unicode_symbols[state->marks[state->mark_position]] &
-                  IREE_UNICODE_SCALAR_MASK;
+            : iree_unicode_mark_scalar(state->marks[state->mark_position]);
     char* target = output.data + *written;
     iree_host_size_t capacity = output.size - *written;
     char utf8[3 * IREE_UNICODE_UTF8_MAX_BYTE_LENGTH];
@@ -275,15 +302,7 @@ iree_status_t iree_unicode_normalize(
                                   IREE_UNICODE_MAX_NONSTARTERS);
         break;
       }
-      // Stable insertion includes leading nonstarters. Every nonstarter has
-      // an entry in the immutable table, including those with no mapping.
-      uint8_t i = state->mark_count++;
-      while (i && (iree_unicode_symbols[state->marks[i - 1]] >> 24) >
-                      combining_class) {
-        state->marks[i] = state->marks[i - 1];
-        --i;
-      }
-      state->marks[i] = offset;
+      iree_unicode_insert_mark(offset, state->marks, state->mark_count++);
     } else {
       if (compose && state->mark_count) {
         iree_unicode_compose_marks(state);

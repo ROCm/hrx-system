@@ -24,13 +24,36 @@ typedef enum iree_unicode_normalization_form_e {
   IREE_UNICODE_NFKC,
 } iree_unicode_normalization_form_t;
 
-// Maximum number of scalars in one complete canonical (NFD) decomposition.
-#define IREE_UNICODE_MAX_CANONICAL_DECOMPOSITION 4
+// Canonical decomposition of one scalar. In Unicode 17, at most three
+// starters precede a suffix of nonstarters, in canonical order. The table
+// generator checks this shape and the maximum length of an expansion
+// without a starter. Compatibility mappings can interleave the two.
+#define IREE_UNICODE_MAX_CANONICAL_STARTERS 3
+#define IREE_UNICODE_MAX_CANONICAL_LEADING_MARKS 2
 
-// Fully decomposes one scalar, including algorithmic Hangul syllables.
-// |out_scalars| must have space for IREE_UNICODE_MAX_CANONICAL_DECOMPOSITION
-// scalars. Returns the number written, including one for an unchanged scalar.
-iree_host_size_t iree_unicode_decompose(uint32_t scalar, uint32_t* out_scalars);
+typedef struct iree_unicode_decomposition_t {
+  // Leading class-zero scalars, including algorithmic Hangul Jamo.
+  uint32_t starters[IREE_UNICODE_MAX_CANONICAL_STARTERS];
+  // Number of valid starters. May be zero for an all-mark expansion.
+  uint8_t starter_count;
+  // Number of consecutive nonstarter entries in the immutable table.
+  uint8_t mark_count;
+  // Index of the first nonstarter, or zero if there are none.
+  uint16_t first_mark;
+} iree_unicode_decomposition_t;
+
+// Decomposes one scalar for transforms that filter the resulting scalars.
+// Nonstarters can move across source boundaries. Order any surviving marks
+// together until the next starter, even if that starter is itself filtered.
+iree_unicode_decomposition_t iree_unicode_decompose(uint32_t scalar);
+
+// Scalar and canonical combining class of a nonstarter in a decomposition.
+uint32_t iree_unicode_mark_scalar(uint16_t mark);
+uint8_t iree_unicode_mark_class(uint16_t mark);
+
+// Stably inserts |mark| into |count| ordered nonstarters in |marks|.
+// The caller provides room for one more entry.
+void iree_unicode_insert_mark(uint16_t mark, uint16_t* marks, uint8_t count);
 
 // Consecutive nonstarters may need to move ahead of all prior marks. This
 // bound accommodates Stream-Safe Text (at most 30 such scalars after NFKD)

@@ -338,6 +338,9 @@ TEST(TokenizerAddedTokensTest, DeclaredNormalizerProducesMatchingSpelling) {
       {R"({"type":"NFC"})", "e\\u0301", "é", "e\u0301"},
       {R"({"type":"NFC"})", "Ḋ\\u0323", "Ḍ\u0307", "Ḋ\u0323"},
       {R"({"type":"NFKC"})", "Ａ\\u030a", "Å", "Ａ\u030A"},
+      {R"({"type":"BertNormalizer","clean_text":true,"handle_chinese_chars":true,
+           "strip_accents":null,"lowercase":true})",
+       "a\\u1715\\u302Eb", "A\u302E\u200D\u1715B", "a\u1715\u302Eb"},
       {R"({"type":"Sequence","normalizers":[
              {"type":"NFD"},{"type":"StripAccents"},
              {"type":"Lowercase"}]})",

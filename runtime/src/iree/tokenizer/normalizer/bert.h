@@ -34,12 +34,13 @@ enum iree_tokenizer_bert_normalizer_flag_bits_e {
 
   // handle_chinese_chars: Add spaces around CJK ideographs.
   //   - Inserts space before AND after each CJK character
-  //   - Uses iree_unicode_is_han, including all of CJK Extension E
+  //   - Follows BertNormalizer's CJK ranges, including Extension E from
+  //     U+2B920 onward
   //   - Does not affect Japanese hiragana/katakana or Korean hangul
   IREE_TOKENIZER_BERT_NORMALIZER_FLAG_HANDLE_CHINESE_CHARS = 1u << 1,
 
   // strip_accents: Remove combining marks after NFD decomposition.
-  //   - First performs NFD decomposition on each codepoint
+  //   - Decomposes and orders the cleaned stream using Unicode 17.0.
   //   - Removes only Unicode 8.0 Mn (Nonspacing Mark) characters.
   //     Standalone StripAccents filters all three mark categories.
   IREE_TOKENIZER_BERT_NORMALIZER_FLAG_STRIP_ACCENTS = 1u << 2,
@@ -83,8 +84,10 @@ enum iree_tokenizer_bert_normalizer_flag_bits_e {
 //   - NFD decomposition: precomposed chars expand to base + marks
 //   - Lowercase expansion: İ → i + combining dot above (rare)
 //
-// The normalizer buffers pending output to handle these expansions in a
-// streaming context.
+// State holds partial UTF-8 output. With strip_accents, it also keeps 30
+// surviving nonstarters available for reordering. Already ordered runs and
+// discarded accents have no length limit. An inversion past marks already
+// delivered to the caller returns RESOURCE_EXHAUSTED.
 iree_status_t iree_tokenizer_normalizer_bert_allocate(
     iree_tokenizer_bert_normalizer_flags_t flags, iree_allocator_t allocator,
     iree_tokenizer_normalizer_t** out_normalizer);

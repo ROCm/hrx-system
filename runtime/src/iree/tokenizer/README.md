@@ -329,7 +329,12 @@ decomposition return `RESOURCE_EXHAUSTED`. No joiners are inserted.
 BERT's normalizer can surround CJK ideographs with spaces. Its text
 cleanup and accent stripping use the Unicode 8.0 assignments from
 Hugging Face's `unicode_categories` dependency. Unassigned characters
-survive cleanup and can produce an unknown token.
+survive cleanup and can produce an unknown token. With accent stripping,
+BERT orders the cleaned text using Unicode 17.0 NFD and removes nonspacing
+marks. It keeps the last 30 surviving nonstarters in canonical order.
+Discarded accents and already ordered runs have no length limit. A later
+mark that must move ahead of an already emitted mark returns
+`RESOURCE_EXHAUSTED`.
 
 ### Segmenters (Pre-tokenizers)
 

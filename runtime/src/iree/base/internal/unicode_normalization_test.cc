@@ -111,9 +111,13 @@ TEST(UnicodeNormalizationTest, NonstarterLimitCountsDecomposedScalars) {
 
 TEST(UnicodeNormalizationTest, CanonicalScalarExpansion) {
   auto decompose = [](uint32_t scalar) {
-    uint32_t scalars[IREE_UNICODE_MAX_CANONICAL_DECOMPOSITION];
-    size_t count = iree_unicode_decompose(scalar, scalars);
-    return std::vector<uint32_t>(scalars, scalars + count);
+    auto expansion = iree_unicode_decompose(scalar);
+    std::vector<uint32_t> scalars(expansion.starters,
+                                  expansion.starters + expansion.starter_count);
+    for (uint8_t i = 0; i < expansion.mark_count; ++i) {
+      scalars.push_back(iree_unicode_mark_scalar(expansion.first_mark + i));
+    }
+    return scalars;
   };
   EXPECT_THAT(decompose(0), ::testing::ElementsAre(0u));
   EXPECT_THAT(decompose(0xFB01), ::testing::ElementsAre(0xFB01u));

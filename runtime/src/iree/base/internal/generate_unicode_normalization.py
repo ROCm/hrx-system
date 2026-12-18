@@ -77,7 +77,13 @@ def generate(directory):
     assert min(keys) >= 0x80 and not (compatibility & (classes.keys() | backwards))
     canonical = {k: expand(k, False) for k in keys - compatibility}
     compatible = {k: expand(k, True) for k in keys}
-    assert max(map(len, canonical.values())) <= 4
+    # The scalar API returns the starter prefix and a view of the ordered
+    # nonstarter suffix. Check that canonical expansions fit that shape.
+    for sequence in canonical.values():
+        starter_count = sum(c not in classes for c in sequence)
+        assert starter_count <= 3 and len(sequence) <= 4
+        assert all(c not in classes for c in sequence[:starter_count])
+        assert starter_count or len(sequence) <= 2
     assert max(map(len, compatible.values())) <= 18
 
     # Store expansions longest first so shorter mappings can share suffixes.
