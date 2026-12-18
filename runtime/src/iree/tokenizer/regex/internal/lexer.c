@@ -51,11 +51,13 @@ static void iree_tokenizer_regex_lexer_scan(
 // Lexer Initialization
 //===----------------------------------------------------------------------===//
 
-void iree_tokenizer_regex_lexer_initialize(iree_tokenizer_regex_lexer_t* lexer,
-                                           iree_string_view_t pattern) {
+void iree_tokenizer_regex_lexer_initialize(
+    iree_tokenizer_regex_lexer_t* lexer, iree_string_view_t pattern,
+    iree_tokenizer_regex_compile_flags_t flags) {
   IREE_TRACE_ZONE_BEGIN(z0);
   memset(lexer, 0, sizeof(*lexer));
   lexer->input = pattern;
+  lexer->flags = flags;
   lexer->position = 0;
   lexer->has_peeked = false;
   IREE_TRACE_ZONE_END(z0);
@@ -328,6 +330,14 @@ static bool iree_tokenizer_regex_lexer_add_property(
     return false;
   }
 
+  if (name.size != 1 &&
+      iree_any_bit_set(lexer->flags,
+                       IREE_TOKENIZER_UTIL_REGEX_COMPILE_FLAG_STRICT)) {
+    iree_tokenizer_regex_lexer_set_error(
+        lexer, name_start, "exact Unicode subcategories are unsupported");
+    return false;
+  }
+
   for (uint32_t c = 0; c < 0x80; ++c) {
     if (iree_unicode_category(c) & properties[i].category) {
       iree_tokenizer_regex_class_add_ascii(&lexer->current.value.char_class,
@@ -343,6 +353,22 @@ static bool iree_tokenizer_regex_lexer_add_property(
   return true;
 }
 
+// The DFA and lookahead predicate use ASCII digits and word characters.
+// Both external dialects require Unicode sets, including in brackets.
+static bool iree_tokenizer_regex_lexer_check_shorthand(
+    iree_tokenizer_regex_lexer_t* lexer, iree_host_size_t start,
+    iree_tokenizer_regex_shorthand_t shorthand) {
+  if (iree_any_bit_set(lexer->flags,
+                       IREE_TOKENIZER_UTIL_REGEX_COMPILE_FLAG_STRICT) &&
+      shorthand != IREE_TOKENIZER_UTIL_REGEX_SHORTHAND_s &&
+      shorthand != IREE_TOKENIZER_UTIL_REGEX_SHORTHAND_S) {
+    iree_tokenizer_regex_lexer_set_error(
+        lexer, start, "Unicode word and digit shorthands are unsupported");
+    return false;
+  }
+  return true;
+}
+
 // Parses an escaped atom following the backslash.
 static void iree_tokenizer_regex_lexer_parse_escape(
     iree_tokenizer_regex_lexer_t* lexer, iree_host_size_t start) {
@@ -354,7 +380,16 @@ static void iree_tokenizer_regex_lexer_parse_escape(
   ++lexer->position;
 
   iree_tokenizer_regex_shorthand_t shorthand;
-  if (iree_tokenizer_regex_lexer_try_shorthand(c, &shorthand)) {
+  if (c == 'A' || c == 'z') {
+    iree_tokenizer_regex_lexer_set_simple(
+        lexer,
+        c == 'A' ? IREE_TOKENIZER_UTIL_REGEX_TOKEN_CARET
+                 : IREE_TOKENIZER_UTIL_REGEX_TOKEN_DOLLAR,
+        start, 2);
+  } else if (iree_tokenizer_regex_lexer_try_shorthand(c, &shorthand)) {
+    if (!iree_tokenizer_regex_lexer_check_shorthand(lexer, start, shorthand)) {
+      return;
+    }
     iree_tokenizer_regex_lexer_set_simple(
         lexer, IREE_TOKENIZER_UTIL_REGEX_TOKEN_SHORTHAND, start, 2);
     lexer->current.value.shorthand = shorthand;
@@ -482,6 +517,10 @@ static bool iree_tokenizer_regex_lexer_add_class_member(
           return false;
         }
       } else {
+        if (!iree_tokenizer_regex_lexer_check_shorthand(lexer, start,
+                                                        shorthand)) {
+          return false;
+        }
         iree_tokenizer_regex_class_add_shorthand(members, shorthand);
       }
       if (iree_tokenizer_regex_lexer_at_range(lexer)) {
@@ -590,6 +629,13 @@ static void iree_tokenizer_regex_lexer_finish_quantifier(
   int modifier = iree_tokenizer_regex_lexer_peek_char(lexer);
   bool greedy = modifier != '+' && modifier != '?';
   if (!greedy) {
+    if (iree_any_bit_set(lexer->flags,
+                         IREE_TOKENIZER_UTIL_REGEX_COMPILE_FLAG_STRICT)) {
+      iree_tokenizer_regex_lexer_set_error(
+          lexer, start,
+          "lazy, possessive, and nested repetition is unsupported");
+      return;
+    }
     ++lexer->position;
   }
   lexer->current.type = IREE_TOKENIZER_UTIL_REGEX_TOKEN_QUANTIFIER;
@@ -693,12 +739,19 @@ static void iree_tokenizer_regex_lexer_scan(
           lexer, IREE_TOKENIZER_UTIL_REGEX_TOKEN_DOT, start_pos, 1);
       return;
     case '^':
-      iree_tokenizer_regex_lexer_set_simple(
-          lexer, IREE_TOKENIZER_UTIL_REGEX_TOKEN_CARET, start_pos, 1);
-      return;
     case '$':
+      if (iree_any_bit_set(lexer->flags,
+                           IREE_TOKENIZER_UTIL_REGEX_COMPILE_FLAG_MULTILINE)) {
+        iree_tokenizer_regex_lexer_set_error(
+            lexer, start_pos,
+            "line anchors are unsupported (absolute anchors are \\A and \\z)");
+        return;
+      }
       iree_tokenizer_regex_lexer_set_simple(
-          lexer, IREE_TOKENIZER_UTIL_REGEX_TOKEN_DOLLAR, start_pos, 1);
+          lexer,
+          c == '^' ? IREE_TOKENIZER_UTIL_REGEX_TOKEN_CARET
+                   : IREE_TOKENIZER_UTIL_REGEX_TOKEN_DOLLAR,
+          start_pos, 1);
       return;
     case '|':
       iree_tokenizer_regex_lexer_set_simple(

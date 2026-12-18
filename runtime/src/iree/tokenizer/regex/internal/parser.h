@@ -9,6 +9,7 @@
 
 #include "iree/base/api.h"
 #include "iree/base/internal/arena.h"
+#include "iree/tokenizer/regex/flags.h"
 #include "iree/tokenizer/regex/internal/ast.h"
 
 #ifdef __cplusplus
@@ -32,7 +33,7 @@ typedef struct iree_tokenizer_regex_parse_error_t {
 // Parses a regex pattern and returns the AST root.
 //
 // |pattern| is the regex pattern string.
-// |case_insensitive| enables ASCII case folding at the root scope.
+// |flags| controls syntax and root-scope ASCII case folding.
 // |arena| is used for all AST node allocations (caller manages lifetime).
 // |out_ast| receives the root AST node on success.
 // |out_error| receives error details on failure (optional, may be NULL).
@@ -42,7 +43,7 @@ typedef struct iree_tokenizer_regex_parse_error_t {
 //   - IREE_STATUS_INVALID_ARGUMENT for syntax errors.
 //   - IREE_STATUS_UNIMPLEMENTED for unsupported lookahead.
 iree_status_t iree_tokenizer_regex_parse(
-    iree_string_view_t pattern, bool case_insensitive,
+    iree_string_view_t pattern, iree_tokenizer_regex_compile_flags_t flags,
     iree_arena_allocator_t* arena, iree_tokenizer_regex_ast_node_t** out_ast,
     iree_tokenizer_regex_parse_error_t* out_error);
 

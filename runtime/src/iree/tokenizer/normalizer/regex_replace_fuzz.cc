@@ -218,7 +218,8 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
 
   iree_tokenizer_normalizer_t* normalizer = nullptr;
   iree_status_t status = iree_tokenizer_normalizer_regex_replace_allocate(
-      pattern, content, iree_allocator_system(), &normalizer);
+      pattern, content, IREE_TOKENIZER_UTIL_REGEX_COMPILE_FLAG_NONE,
+      iree_allocator_system(), &normalizer);
 
   if (!iree_status_is_ok(status)) {
     // Invalid regex - expected, just skip.

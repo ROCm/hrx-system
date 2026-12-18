@@ -165,9 +165,10 @@ TEST(NormalizerStreamingTest, ComposedTransformsPreserveBoundariesAndCredit) {
   for (const auto& test_case : cases) {
     SCOPED_TRACE(test_case.json);
     ScopedNormalizer normalizer;
+    const iree_tokenizer_huggingface_reader_t reader = {
+        iree_allocator_system(), IREE_TOKENIZER_HUGGINGFACE_V1, {}};
     IREE_ASSERT_OK(iree_tokenizer_huggingface_parse_normalizer(
-        iree_make_cstring_view(test_case.json), iree_allocator_system(),
-        normalizer.put()));
+        iree_make_cstring_view(test_case.json), &reader, normalizer.put()));
     ExpectStreamingNormalization(normalizer.get(), test_case.input,
                                  test_case.expected);
     ExpectStreamingNormalization(normalizer.get(), "", "");
@@ -193,9 +194,11 @@ TEST(NormalizerStreamingTest, ExpansionAndContractionOwnIntermediateBytes) {
                          "]}";
       SCOPED_TRACE(json);
       ScopedNormalizer normalizer;
+      const iree_tokenizer_huggingface_reader_t reader = {
+          iree_allocator_system(), IREE_TOKENIZER_HUGGINGFACE_V1, {}};
       IREE_ASSERT_OK(iree_tokenizer_huggingface_parse_normalizer(
-          iree_make_string_view(json.data(), json.size()),
-          iree_allocator_system(), normalizer.put()));
+          iree_make_string_view(json.data(), json.size()), &reader,
+          normalizer.put()));
       ExpectStreamingNormalization(normalizer.get(), std::string(20, 'a'),
                                    std::string(expanding ? 20480 : 20, 'c'));
     }

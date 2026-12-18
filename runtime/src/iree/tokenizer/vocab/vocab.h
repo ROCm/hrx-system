@@ -76,7 +76,12 @@ iree_host_size_t iree_tokenizer_vocab_token_count(
 const iree_tokenizer_token_t* iree_tokenizer_vocab_tokens(
     const iree_tokenizer_vocab_t* vocab);
 
-// Returns the special token IDs for the vocabulary.
+// Returns the encoding fallback, or -1 when the model declares none.
+int32_t iree_tokenizer_vocab_model_unknown_id(
+    const iree_tokenizer_vocab_t* vocab);
+
+// Returns the special token roles. The unknown role normally names the
+// model fallback, but explicit metadata can bind it independently.
 iree_tokenizer_special_ids_t iree_tokenizer_vocab_special_ids(
     const iree_tokenizer_vocab_t* vocab);
 

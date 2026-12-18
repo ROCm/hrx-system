@@ -25,6 +25,8 @@
 #include <stdint.h>
 #include <string.h>
 
+#include <initializer_list>
+
 #include "iree/base/api.h"
 #include "iree/tokenizer/decoder.h"
 #include "iree/tokenizer/format/huggingface/decoder_json.h"
@@ -272,26 +274,30 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
   iree_string_view_t decoder_json =
       iree_make_string_view(reinterpret_cast<const char*>(data), size);
 
-  // Try parsing the JSON as a decoder.
-  iree_tokenizer_decoder_t* decoder = NULL;
-  iree_tokenizer_normalizer_t* transform = NULL;
-  iree_status_t status = iree_tokenizer_huggingface_parse_decoder(
-      decoder_json, iree_allocator_system(), &decoder, &transform);
+  // A standalone section has no version tag. Exercise both readers with
+  // the same unmodified JSON.
+  for (auto version :
+       {IREE_TOKENIZER_HUGGINGFACE_V1, IREE_TOKENIZER_HUGGINGFACE_V2}) {
+    const iree_tokenizer_huggingface_reader_t reader = {
+        iree_allocator_system(), version, {}};
+    iree_tokenizer_decoder_t* decoder = NULL;
+    iree_tokenizer_normalizer_t* transform = NULL;
+    iree_status_t status = iree_tokenizer_huggingface_parse_decoder(
+        decoder_json, &reader, &decoder, &transform);
 
-  if (iree_status_is_ok(status) && decoder != NULL) {
-    // Successfully parsed - exercise the decoder with test tokens.
-    exercise_decoder(decoder);
+    if (iree_status_is_ok(status) && decoder != NULL) {
+      // Successfully parsed - exercise the decoder with test tokens.
+      exercise_decoder(decoder);
+    }
+    if (iree_status_is_ok(status) && transform != NULL) {
+      exercise_text_transform(transform);
+    }
+
+    iree_status_ignore(status);
+
+    // Free unconditionally - IREE free functions are null-safe.
+    iree_tokenizer_decoder_free(decoder);
+    iree_tokenizer_normalizer_free(transform);
   }
-  if (iree_status_is_ok(status) && transform != NULL) {
-    exercise_text_transform(transform);
-  }
-
-  // Always ignore status - most fuzzed inputs will fail parsing.
-  iree_status_ignore(status);
-
-  // Free unconditionally - IREE free functions are null-safe.
-  iree_tokenizer_decoder_free(decoder);
-  iree_tokenizer_normalizer_free(transform);
-
   return 0;
 }

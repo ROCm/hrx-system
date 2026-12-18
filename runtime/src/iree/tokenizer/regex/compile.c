@@ -335,10 +335,8 @@ iree_status_t iree_tokenizer_regex_compile(
 
   iree_tokenizer_regex_ast_node_t* ast = NULL;
   iree_tokenizer_regex_parse_error_t parse_error = {0};
-  iree_status_t status = iree_tokenizer_regex_parse(
-      pattern,
-      (flags & IREE_TOKENIZER_UTIL_REGEX_COMPILE_FLAG_CASE_INSENSITIVE) != 0,
-      &arena, &ast, &parse_error);
+  iree_status_t status =
+      iree_tokenizer_regex_parse(pattern, flags, &arena, &ast, &parse_error);
   if (!iree_status_is_ok(status)) {
     error.position = parse_error.position;
     error.length = parse_error.length;

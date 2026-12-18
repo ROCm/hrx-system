@@ -22,6 +22,7 @@
 #define IREE_TOKENIZER_FORMAT_HUGGINGFACE_NORMALIZER_JSON_H_
 
 #include "iree/base/api.h"
+#include "iree/tokenizer/format/huggingface/reader.h"
 #include "iree/tokenizer/normalizer.h"
 
 #ifdef __cplusplus
@@ -48,7 +49,8 @@ extern "C" {
 //   - IREE_STATUS_INVALID_ARGUMENT for malformed JSON
 //   - IREE_STATUS_UNIMPLEMENTED for unsupported normalizer types
 iree_status_t iree_tokenizer_huggingface_parse_normalizer(
-    iree_string_view_t normalizer_value, iree_allocator_t allocator,
+    iree_string_view_t normalizer_value,
+    const iree_tokenizer_huggingface_reader_t* reader,
     iree_tokenizer_normalizer_t** out_normalizer);
 
 #ifdef __cplusplus

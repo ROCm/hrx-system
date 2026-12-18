@@ -16,7 +16,8 @@ namespace {
 
 class DecoderJsonTest : public ::testing::Test {
  protected:
-  iree_allocator_t allocator_ = iree_allocator_system();
+  const iree_tokenizer_huggingface_reader_t reader_ = {
+      iree_allocator_system(), IREE_TOKENIZER_HUGGINGFACE_V1, {}};
 };
 
 TEST_F(DecoderJsonTest, InvalidJoinedTextProgramReleasesBothStages) {
@@ -44,7 +45,7 @@ TEST_F(DecoderJsonTest, InvalidJoinedTextProgramReleasesBothStages) {
     iree_tokenizer_decoder_t* decoder = nullptr;
     iree_tokenizer_normalizer_t* transform = nullptr;
     iree_status_t status = iree_tokenizer_huggingface_parse_decoder(
-        iree_make_string_view(json.data(), json.size()), allocator_, &decoder,
+        iree_make_string_view(json.data(), json.size()), &reader_, &decoder,
         &transform);
     IREE_EXPECT_STATUS_IS(codes[i], status);
     EXPECT_EQ(decoder, nullptr);
@@ -62,7 +63,7 @@ TEST_F(DecoderJsonTest, NullDecoder) {
   iree_tokenizer_decoder_t* decoder = nullptr;
   iree_tokenizer_normalizer_t* transform = nullptr;
   IREE_ASSERT_OK(iree_tokenizer_huggingface_parse_decoder(
-      IREE_SV("null"), allocator_, &decoder, &transform));
+      IREE_SV("null"), &reader_, &decoder, &transform));
   EXPECT_NE(decoder, nullptr);
   iree_tokenizer_decoder_free(decoder);
   iree_tokenizer_normalizer_free(transform);
@@ -76,7 +77,7 @@ TEST_F(DecoderJsonTest, ByteFallbackDecoder) {
   iree_tokenizer_decoder_t* decoder = nullptr;
   iree_tokenizer_normalizer_t* transform = nullptr;
   IREE_ASSERT_OK(iree_tokenizer_huggingface_parse_decoder(
-      IREE_SV(R"({"type":"ByteFallback"})"), allocator_, &decoder, &transform));
+      IREE_SV(R"({"type":"ByteFallback"})"), &reader_, &decoder, &transform));
   EXPECT_NE(decoder, nullptr);
   iree_tokenizer_decoder_free(decoder);
   iree_tokenizer_normalizer_free(transform);
@@ -92,7 +93,7 @@ TEST_F(DecoderJsonTest, ByteLevelMissingFieldsError) {
   iree_tokenizer_decoder_t* decoder = nullptr;
   iree_tokenizer_normalizer_t* transform = nullptr;
   iree_status_t status = iree_tokenizer_huggingface_parse_decoder(
-      IREE_SV(R"({"type":"ByteLevel"})"), allocator_, &decoder, &transform);
+      IREE_SV(R"({"type":"ByteLevel"})"), &reader_, &decoder, &transform);
   IREE_EXPECT_STATUS_IS(IREE_STATUS_NOT_FOUND, status);
 }
 
@@ -102,7 +103,7 @@ TEST_F(DecoderJsonTest, ByteLevelDecoder) {
   IREE_ASSERT_OK(iree_tokenizer_huggingface_parse_decoder(
       IREE_SV(R"({"type":"ByteLevel","add_prefix_space":true,)"
               R"("trim_offsets":true})"),
-      allocator_, &decoder, &transform));
+      &reader_, &decoder, &transform));
   EXPECT_NE(decoder, nullptr);
   iree_tokenizer_decoder_free(decoder);
   iree_tokenizer_normalizer_free(transform);
@@ -117,7 +118,7 @@ TEST_F(DecoderJsonTest, MetaspaceDecoderMissingReplacementError) {
   iree_tokenizer_decoder_t* decoder = nullptr;
   iree_tokenizer_normalizer_t* transform = nullptr;
   iree_status_t status = iree_tokenizer_huggingface_parse_decoder(
-      IREE_SV(R"({"type":"Metaspace"})"), allocator_, &decoder, &transform);
+      IREE_SV(R"({"type":"Metaspace"})"), &reader_, &decoder, &transform);
   IREE_EXPECT_STATUS_IS(IREE_STATUS_NOT_FOUND, status);
 }
 
@@ -125,7 +126,7 @@ TEST_F(DecoderJsonTest, MetaspaceDecoderWithReplacement) {
   iree_tokenizer_decoder_t* decoder = nullptr;
   iree_tokenizer_normalizer_t* transform = nullptr;
   IREE_ASSERT_OK(iree_tokenizer_huggingface_parse_decoder(
-      IREE_SV(R"({"type":"Metaspace","replacement":"\u2581"})"), allocator_,
+      IREE_SV(R"({"type":"Metaspace","replacement":"\u2581"})"), &reader_,
       &decoder, &transform));
   EXPECT_NE(decoder, nullptr);
   iree_tokenizer_decoder_free(decoder);
@@ -138,7 +139,7 @@ TEST_F(DecoderJsonTest, MetaspaceDecoderWithPrependScheme) {
   IREE_ASSERT_OK(iree_tokenizer_huggingface_parse_decoder(
       IREE_SV(R"({"type":"Metaspace","replacement":"\u2581",)"
               R"("prepend_scheme":"first"})"),
-      allocator_, &decoder, &transform));
+      &reader_, &decoder, &transform));
   EXPECT_NE(decoder, nullptr);
   iree_tokenizer_decoder_free(decoder);
   iree_tokenizer_normalizer_free(transform);
@@ -150,7 +151,7 @@ TEST_F(DecoderJsonTest, MetaspaceDecoderFullConfig) {
   IREE_ASSERT_OK(iree_tokenizer_huggingface_parse_decoder(
       IREE_SV(R"({"type":"Metaspace","replacement":"\u2581",)"
               R"("prepend_scheme":"always","split":true})"),
-      allocator_, &decoder, &transform));
+      &reader_, &decoder, &transform));
   EXPECT_NE(decoder, nullptr);
   iree_tokenizer_decoder_free(decoder);
   iree_tokenizer_normalizer_free(transform);
@@ -167,7 +168,7 @@ TEST_F(DecoderJsonTest, ReplaceDecoder) {
   IREE_ASSERT_OK(iree_tokenizer_huggingface_parse_decoder(
       IREE_SV(R"({"type":"Replace","pattern":{"String":"\u2581"},)"
               R"("content":" "})"),
-      allocator_, &decoder, &transform));
+      &reader_, &decoder, &transform));
   EXPECT_NE(decoder, nullptr);
   iree_tokenizer_decoder_free(decoder);
   iree_tokenizer_normalizer_free(transform);
@@ -181,8 +182,8 @@ TEST_F(DecoderJsonTest, StripDecoder) {
   iree_tokenizer_decoder_t* decoder = nullptr;
   iree_tokenizer_normalizer_t* transform = nullptr;
   IREE_ASSERT_OK(iree_tokenizer_huggingface_parse_decoder(
-      IREE_SV(R"({"type":"Strip","content":" ","start":1,"stop":0})"),
-      allocator_, &decoder, &transform));
+      IREE_SV(R"({"type":"Strip","content":" ","start":1,"stop":0})"), &reader_,
+      &decoder, &transform));
   EXPECT_NE(decoder, nullptr);
   iree_tokenizer_decoder_free(decoder);
   iree_tokenizer_normalizer_free(transform);
@@ -196,8 +197,8 @@ TEST_F(DecoderJsonTest, WordPieceDecoder) {
   iree_tokenizer_decoder_t* decoder = nullptr;
   iree_tokenizer_normalizer_t* transform = nullptr;
   IREE_ASSERT_OK(iree_tokenizer_huggingface_parse_decoder(
-      IREE_SV(R"({"type":"WordPiece","prefix":"##","cleanup":true})"),
-      allocator_, &decoder, &transform));
+      IREE_SV(R"({"type":"WordPiece","prefix":"##","cleanup":true})"), &reader_,
+      &decoder, &transform));
   EXPECT_NE(decoder, nullptr);
   iree_tokenizer_decoder_free(decoder);
   iree_tokenizer_normalizer_free(transform);
@@ -208,7 +209,7 @@ TEST_F(DecoderJsonTest, WordPieceDecoderMissingFieldsError) {
   iree_tokenizer_decoder_t* decoder = nullptr;
   iree_tokenizer_normalizer_t* transform = nullptr;
   iree_status_t status = iree_tokenizer_huggingface_parse_decoder(
-      IREE_SV(R"({"type":"WordPiece"})"), allocator_, &decoder, &transform);
+      IREE_SV(R"({"type":"WordPiece"})"), &reader_, &decoder, &transform);
   IREE_EXPECT_STATUS_IS(IREE_STATUS_NOT_FOUND, status);
 }
 
@@ -220,7 +221,7 @@ TEST_F(DecoderJsonTest, FuseDecoder) {
   iree_tokenizer_decoder_t* decoder = nullptr;
   iree_tokenizer_normalizer_t* transform = nullptr;
   IREE_ASSERT_OK(iree_tokenizer_huggingface_parse_decoder(
-      IREE_SV(R"({"type":"Fuse"})"), allocator_, &decoder, &transform));
+      IREE_SV(R"({"type":"Fuse"})"), &reader_, &decoder, &transform));
   EXPECT_NE(decoder, nullptr);
   iree_tokenizer_decoder_free(decoder);
   iree_tokenizer_normalizer_free(transform);
@@ -235,7 +236,7 @@ TEST_F(DecoderJsonTest, SequenceDecoderEmpty) {
   iree_tokenizer_decoder_t* decoder = nullptr;
   iree_tokenizer_normalizer_t* transform = nullptr;
   IREE_ASSERT_OK(iree_tokenizer_huggingface_parse_decoder(
-      IREE_SV(R"({"type":"Sequence","decoders":[]})"), allocator_, &decoder,
+      IREE_SV(R"({"type":"Sequence","decoders":[]})"), &reader_, &decoder,
       &transform));
   EXPECT_NE(decoder, nullptr);
   iree_tokenizer_decoder_free(decoder);
@@ -248,7 +249,7 @@ TEST_F(DecoderJsonTest, SequenceDecoderSingleChild) {
   iree_tokenizer_normalizer_t* transform = nullptr;
   IREE_ASSERT_OK(iree_tokenizer_huggingface_parse_decoder(
       IREE_SV(R"({"type":"Sequence","decoders":[{"type":"ByteFallback"}]})"),
-      allocator_, &decoder, &transform));
+      &reader_, &decoder, &transform));
   EXPECT_NE(decoder, nullptr);
   iree_tokenizer_decoder_free(decoder);
   iree_tokenizer_normalizer_free(transform);
@@ -262,7 +263,7 @@ TEST_F(DecoderJsonTest, SequenceDecoderMultipleChildren) {
               R"({"type":"ByteFallback"},)"
               R"({"type":"Metaspace","replacement":"\u2581"})"
               R"(]})"),
-      allocator_, &decoder, &transform));
+      &reader_, &decoder, &transform));
   EXPECT_NE(decoder, nullptr);
   iree_tokenizer_decoder_free(decoder);
   iree_tokenizer_normalizer_free(transform);
@@ -277,7 +278,7 @@ TEST_F(DecoderJsonTest, SequenceDecoderWithReplace) {
           R"({"type":"Sequence","decoders":[)"
           R"({"type":"Replace","pattern":{"String":"\u2581"},"content":" "})"
           R"(]})"),
-      allocator_, &decoder, &transform));
+      &reader_, &decoder, &transform));
   EXPECT_NE(decoder, nullptr);
   iree_tokenizer_decoder_free(decoder);
   iree_tokenizer_normalizer_free(transform);
@@ -288,8 +289,8 @@ TEST_F(DecoderJsonTest, SequenceDecoderWithFuse) {
   iree_tokenizer_decoder_t* decoder = nullptr;
   iree_tokenizer_normalizer_t* transform = nullptr;
   IREE_ASSERT_OK(iree_tokenizer_huggingface_parse_decoder(
-      IREE_SV(R"({"type":"Sequence","decoders":[{"type":"Fuse"}]})"),
-      allocator_, &decoder, &transform));
+      IREE_SV(R"({"type":"Sequence","decoders":[{"type":"Fuse"}]})"), &reader_,
+      &decoder, &transform));
   EXPECT_NE(decoder, nullptr);
   iree_tokenizer_decoder_free(decoder);
   iree_tokenizer_normalizer_free(transform);
@@ -305,7 +306,7 @@ TEST_F(DecoderJsonTest, SequenceDecoderReplacePlusFuse) {
           R"({"type":"Replace","pattern":{"String":"\u2581"},"content":" "},)"
           R"({"type":"Fuse"})"
           R"(]})"),
-      allocator_, &decoder, &transform));
+      &reader_, &decoder, &transform));
   EXPECT_NE(decoder, nullptr);
   iree_tokenizer_decoder_free(decoder);
   iree_tokenizer_normalizer_free(transform);
@@ -323,7 +324,7 @@ TEST_F(DecoderJsonTest, MistralStyleDecoder) {
           R"({"type":"Fuse"},)"
           R"({"type":"Strip","content":" ","start":1,"stop":0})"
           R"(]})"),
-      allocator_, &decoder, &transform));
+      &reader_, &decoder, &transform));
   EXPECT_NE(decoder, nullptr);
   iree_tokenizer_decoder_free(decoder);
   iree_tokenizer_normalizer_free(transform);
@@ -339,7 +340,7 @@ TEST_F(DecoderJsonTest, CTCDecoderBasic) {
   IREE_ASSERT_OK(iree_tokenizer_huggingface_parse_decoder(
       IREE_SV(R"({"type":"CTC","pad_token":"<pad>",)"
               R"("word_delimiter_token":"|","cleanup":true})"),
-      allocator_, &decoder, &transform));
+      &reader_, &decoder, &transform));
   EXPECT_NE(decoder, nullptr);
   iree_tokenizer_decoder_free(decoder);
   iree_tokenizer_normalizer_free(transform);
@@ -351,7 +352,7 @@ TEST_F(DecoderJsonTest, CTCDecoderCustomPadToken) {
   IREE_ASSERT_OK(iree_tokenizer_huggingface_parse_decoder(
       IREE_SV(R"({"type":"CTC","pad_token":"[PAD]",)"
               R"("word_delimiter_token":"|","cleanup":true})"),
-      allocator_, &decoder, &transform));
+      &reader_, &decoder, &transform));
   EXPECT_NE(decoder, nullptr);
   iree_tokenizer_decoder_free(decoder);
   iree_tokenizer_normalizer_free(transform);
@@ -363,7 +364,7 @@ TEST_F(DecoderJsonTest, CTCDecoderCustomWordDelimiter) {
   IREE_ASSERT_OK(iree_tokenizer_huggingface_parse_decoder(
       IREE_SV(R"({"type":"CTC","pad_token":"<pad>",)"
               R"("word_delimiter_token":"<space>","cleanup":true})"),
-      allocator_, &decoder, &transform));
+      &reader_, &decoder, &transform));
   EXPECT_NE(decoder, nullptr);
   iree_tokenizer_decoder_free(decoder);
   iree_tokenizer_normalizer_free(transform);
@@ -375,7 +376,7 @@ TEST_F(DecoderJsonTest, CTCDecoderCleanupFalse) {
   IREE_ASSERT_OK(iree_tokenizer_huggingface_parse_decoder(
       IREE_SV(R"({"type":"CTC","pad_token":"<pad>",)"
               R"("word_delimiter_token":"|","cleanup":false})"),
-      allocator_, &decoder, &transform));
+      &reader_, &decoder, &transform));
   EXPECT_NE(decoder, nullptr);
   iree_tokenizer_decoder_free(decoder);
   iree_tokenizer_normalizer_free(transform);
@@ -386,7 +387,7 @@ TEST_F(DecoderJsonTest, CTCDecoderMissingPadToken) {
   iree_tokenizer_normalizer_t* transform = nullptr;
   iree_status_t status = iree_tokenizer_huggingface_parse_decoder(
       IREE_SV(R"({"type":"CTC","word_delimiter_token":"|","cleanup":true})"),
-      allocator_, &decoder, &transform);
+      &reader_, &decoder, &transform);
   IREE_EXPECT_STATUS_IS(IREE_STATUS_NOT_FOUND, status);
   EXPECT_EQ(decoder, nullptr);
 }
@@ -395,8 +396,8 @@ TEST_F(DecoderJsonTest, CTCDecoderMissingWordDelimiter) {
   iree_tokenizer_decoder_t* decoder = nullptr;
   iree_tokenizer_normalizer_t* transform = nullptr;
   iree_status_t status = iree_tokenizer_huggingface_parse_decoder(
-      IREE_SV(R"({"type":"CTC","pad_token":"<pad>","cleanup":true})"),
-      allocator_, &decoder, &transform);
+      IREE_SV(R"({"type":"CTC","pad_token":"<pad>","cleanup":true})"), &reader_,
+      &decoder, &transform);
   IREE_EXPECT_STATUS_IS(IREE_STATUS_NOT_FOUND, status);
   EXPECT_EQ(decoder, nullptr);
 }
@@ -407,7 +408,7 @@ TEST_F(DecoderJsonTest, CTCDecoderMissingCleanup) {
   iree_status_t status = iree_tokenizer_huggingface_parse_decoder(
       IREE_SV(R"({"type":"CTC","pad_token":"<pad>",)"
               R"("word_delimiter_token":"|"})"),
-      allocator_, &decoder, &transform);
+      &reader_, &decoder, &transform);
   IREE_EXPECT_STATUS_IS(IREE_STATUS_NOT_FOUND, status);
   EXPECT_EQ(decoder, nullptr);
 }
@@ -418,7 +419,7 @@ TEST_F(DecoderJsonTest, CTCDecoderInvalidCleanup) {
   iree_status_t status = iree_tokenizer_huggingface_parse_decoder(
       IREE_SV(R"({"type":"CTC","pad_token":"<pad>",)"
               R"("word_delimiter_token":"|","cleanup":"yes"})"),
-      allocator_, &decoder, &transform);
+      &reader_, &decoder, &transform);
   IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT, status);
   EXPECT_EQ(decoder, nullptr);
 }
@@ -433,7 +434,7 @@ TEST_F(DecoderJsonTest, CTCDecoderInSequence) {
               R"("word_delimiter_token":"|","cleanup":true},)"
               R"({"type":"Metaspace","replacement":"\u2581"})"
               R"(]})"),
-      allocator_, &decoder, &transform));
+      &reader_, &decoder, &transform));
   EXPECT_NE(decoder, nullptr);
   iree_tokenizer_decoder_free(decoder);
   iree_tokenizer_normalizer_free(transform);
@@ -447,8 +448,7 @@ TEST_F(DecoderJsonTest, UnsupportedDecoderType) {
   iree_tokenizer_decoder_t* decoder = nullptr;
   iree_tokenizer_normalizer_t* transform = nullptr;
   iree_status_t status = iree_tokenizer_huggingface_parse_decoder(
-      IREE_SV(R"({"type":"UnknownDecoder"})"), allocator_, &decoder,
-      &transform);
+      IREE_SV(R"({"type":"UnknownDecoder"})"), &reader_, &decoder, &transform);
   IREE_EXPECT_STATUS_IS(IREE_STATUS_UNIMPLEMENTED, status);
   EXPECT_EQ(decoder, nullptr);
 }
@@ -458,8 +458,8 @@ TEST_F(DecoderJsonTest, MissingTypeField) {
   iree_tokenizer_normalizer_t* transform = nullptr;
   IREE_EXPECT_STATUS_IS(IREE_STATUS_NOT_FOUND,
                         iree_tokenizer_huggingface_parse_decoder(
-                            IREE_SV(R"({"not_type":"ByteFallback"})"),
-                            allocator_, &decoder, &transform));
+                            IREE_SV(R"({"not_type":"ByteFallback"})"), &reader_,
+                            &decoder, &transform));
   EXPECT_EQ(decoder, nullptr);
 }
 

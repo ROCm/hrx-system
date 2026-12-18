@@ -85,11 +85,12 @@ static iree_status_t iree_tokenizer_parse_ctc_decoder(
 //===----------------------------------------------------------------------===//
 
 static iree_status_t iree_tokenizer_parse_metaspace_decoder(
-    iree_string_view_t value, iree_allocator_t allocator,
+    iree_string_view_t value, const iree_tokenizer_huggingface_reader_t* reader,
     iree_tokenizer_decoder_t** out_decoder) {
+  iree_allocator_t allocator = reader->allocator;
   iree_tokenizer_huggingface_metaspace_t options;
-  IREE_RETURN_IF_ERROR(
-      iree_tokenizer_huggingface_parse_metaspace(value, &options));
+  IREE_RETURN_IF_ERROR(iree_tokenizer_huggingface_parse_metaspace(
+      reader->version, value, &options));
   return iree_tokenizer_decoder_metaspace_allocate(
       options.replacement,
       options.prepend != IREE_TOKENIZER_PREPEND_NEVER
@@ -108,12 +109,13 @@ static iree_status_t iree_tokenizer_parse_metaspace_decoder(
 #define IREE_TOKENIZER_REPLACE_DECODER_MAX_STRING_LENGTH 16
 
 static iree_status_t iree_tokenizer_parse_decoder_replacement(
+    iree_tokenizer_huggingface_version_t version,
     iree_string_view_t decoder_value, iree_mutable_string_view_t pattern_buffer,
     iree_mutable_string_view_t content_buffer, iree_string_view_t* out_pattern,
     iree_string_view_t* out_content) {
   iree_tokenizer_huggingface_pattern_t pattern;
-  IREE_RETURN_IF_ERROR(
-      iree_tokenizer_huggingface_lookup_pattern(decoder_value, &pattern));
+  IREE_RETURN_IF_ERROR(iree_tokenizer_huggingface_lookup_pattern(
+      version, decoder_value, &pattern));
   if (pattern.is_regex) {
     return iree_make_status(IREE_STATUS_UNIMPLEMENTED,
                             "Replace decoder requires a literal pattern");
@@ -142,15 +144,17 @@ static iree_status_t iree_tokenizer_parse_decoder_replacement(
 // the lookahead on a fragmented string and the space needed to cache a
 // transformed vocabulary spelling.
 static iree_status_t iree_tokenizer_parse_replace_decoder(
-    iree_string_view_t decoder_value, iree_allocator_t allocator,
+    iree_string_view_t decoder_value,
+    const iree_tokenizer_huggingface_reader_t* reader,
     iree_tokenizer_decoder_t** out_decoder) {
+  iree_allocator_t allocator = reader->allocator;
   *out_decoder = NULL;
   char pattern_buffer[IREE_TOKENIZER_REPLACE_DECODER_MAX_STRING_LENGTH];
   char content_buffer[IREE_TOKENIZER_REPLACE_DECODER_MAX_STRING_LENGTH];
   iree_string_view_t pattern;
   iree_string_view_t content;
   IREE_RETURN_IF_ERROR(iree_tokenizer_parse_decoder_replacement(
-      decoder_value,
+      reader->version, decoder_value,
       iree_make_mutable_string_view(pattern_buffer, sizeof(pattern_buffer)),
       iree_make_mutable_string_view(content_buffer, sizeof(content_buffer)),
       &pattern, &content));
@@ -246,9 +250,27 @@ static iree_status_t iree_tokenizer_parse_wordpiece_decoder(
                                                    out_decoder);
 }
 
+// ByteLevel reverses the byte alphabet in either schema. Only the 1.0
+// decoder must carry the two options shared with the encoder.
+static iree_status_t iree_tokenizer_validate_byte_level_decoder(
+    iree_tokenizer_huggingface_version_t version, iree_string_view_t value) {
+  bool ignored;
+  if (version == IREE_TOKENIZER_HUGGINGFACE_V1) {
+    IREE_RETURN_IF_ERROR(
+        iree_json_lookup_bool(value, IREE_SV("add_prefix_space"), &ignored));
+    return iree_json_lookup_bool(value, IREE_SV("trim_offsets"), &ignored);
+  }
+  IREE_RETURN_IF_ERROR(iree_json_try_lookup_bool(
+      value, IREE_SV("add_prefix_space"), false, &ignored));
+  return iree_json_try_lookup_bool(value, IREE_SV("trim_offsets"), false,
+                                   &ignored);
+}
+
 static iree_status_t iree_tokenizer_parse_token_decoder(
-    iree_string_view_t decoder_value, iree_allocator_t allocator,
+    iree_string_view_t decoder_value,
+    const iree_tokenizer_huggingface_reader_t* reader,
     iree_tokenizer_decoder_t** out_decoder) {
+  iree_allocator_t allocator = reader->allocator;
   IREE_ASSERT_ARGUMENT(out_decoder);
   *out_decoder = NULL;
 
@@ -265,25 +287,17 @@ static iree_status_t iree_tokenizer_parse_token_decoder(
     return iree_tokenizer_parse_ctc_decoder(decoder_value, allocator,
                                             out_decoder);
   } else if (iree_string_view_equal(type_value, IREE_SV("Metaspace"))) {
-    return iree_tokenizer_parse_metaspace_decoder(decoder_value, allocator,
+    return iree_tokenizer_parse_metaspace_decoder(decoder_value, reader,
                                                   out_decoder);
   } else if (iree_string_view_equal(type_value, IREE_SV("Replace"))) {
-    return iree_tokenizer_parse_replace_decoder(decoder_value, allocator,
+    return iree_tokenizer_parse_replace_decoder(decoder_value, reader,
                                                 out_decoder);
   } else if (iree_string_view_equal(type_value, IREE_SV("Strip"))) {
     return iree_tokenizer_parse_strip_decoder(decoder_value, allocator,
                                               out_decoder);
   } else if (iree_string_view_equal(type_value, IREE_SV("ByteLevel"))) {
-    // ByteLevel decoder only reverses byte-to-unicode encoding. The
-    // add_prefix_space and trim_offsets fields affect encoding/offset-tracking
-    // (pre_tokenizer role), not decoding. We validate their presence for HF
-    // schema compliance; their values have no effect on decoding.
-    bool add_prefix_space = false;
-    IREE_RETURN_IF_ERROR(iree_json_lookup_bool(
-        decoder_value, IREE_SV("add_prefix_space"), &add_prefix_space));
-    bool trim_offsets = false;
-    IREE_RETURN_IF_ERROR(iree_json_lookup_bool(
-        decoder_value, IREE_SV("trim_offsets"), &trim_offsets));
+    IREE_RETURN_IF_ERROR(iree_tokenizer_validate_byte_level_decoder(
+        reader->version, decoder_value));
     return iree_tokenizer_decoder_byte_level_allocate(allocator, out_decoder);
   } else if (iree_string_view_equal(type_value, IREE_SV("WordPiece"))) {
     return iree_tokenizer_parse_wordpiece_decoder(decoder_value, allocator,
@@ -408,8 +422,9 @@ static iree_status_t iree_tokenizer_parse_ctc_text_decoder(
 }
 
 static iree_status_t iree_tokenizer_parse_text_decoder(
-    iree_string_view_t value, iree_allocator_t allocator,
+    iree_string_view_t value, const iree_tokenizer_huggingface_reader_t* reader,
     iree_tokenizer_normalizer_t** out_transform) {
+  iree_allocator_t allocator = reader->allocator;
   *out_transform = NULL;
   iree_string_view_t type = iree_string_view_empty();
   IREE_RETURN_IF_ERROR(
@@ -419,18 +434,15 @@ static iree_status_t iree_tokenizer_parse_text_decoder(
         allocator, out_transform);
   }
   if (iree_string_view_equal(type, IREE_SV("ByteLevel"))) {
-    bool ignored = false;
     IREE_RETURN_IF_ERROR(
-        iree_json_lookup_bool(value, IREE_SV("add_prefix_space"), &ignored));
-    IREE_RETURN_IF_ERROR(
-        iree_json_lookup_bool(value, IREE_SV("trim_offsets"), &ignored));
+        iree_tokenizer_validate_byte_level_decoder(reader->version, value));
     return iree_tokenizer_decoder_byte_level_allocate_text_transform(
         allocator, out_transform);
   }
   if (iree_string_view_equal(type, IREE_SV("Metaspace"))) {
     iree_tokenizer_huggingface_metaspace_t options;
-    IREE_RETURN_IF_ERROR(
-        iree_tokenizer_huggingface_parse_metaspace(value, &options));
+    IREE_RETURN_IF_ERROR(iree_tokenizer_huggingface_parse_metaspace(
+        reader->version, value, &options));
     char encoded[4];
     int length = iree_unicode_utf8_encode(options.replacement, encoded);
     // Fuse produces one logical string. The prepend schemes remove every
@@ -478,7 +490,7 @@ static iree_status_t iree_tokenizer_parse_text_decoder(
     iree_string_view_t pattern;
     iree_string_view_t content;
     IREE_RETURN_IF_ERROR(iree_tokenizer_parse_decoder_replacement(
-        value,
+        reader->version, value,
         iree_make_mutable_string_view(pattern_buffer, sizeof(pattern_buffer)),
         iree_make_mutable_string_view(content_buffer, sizeof(content_buffer)),
         &pattern, &content));
@@ -492,9 +504,10 @@ static iree_status_t iree_tokenizer_parse_text_decoder(
 }
 
 iree_status_t iree_tokenizer_huggingface_parse_decoder(
-    iree_string_view_t value, iree_allocator_t allocator,
+    iree_string_view_t value, const iree_tokenizer_huggingface_reader_t* reader,
     iree_tokenizer_decoder_t** out_decoder,
     iree_tokenizer_normalizer_t** out_text_transform) {
+  iree_allocator_t allocator = reader->allocator;
   *out_decoder = NULL;
   *out_text_transform = NULL;
   if (iree_string_view_equal(value, IREE_SV("null"))) {
@@ -513,14 +526,13 @@ iree_status_t iree_tokenizer_huggingface_parse_decoder(
   iree_host_size_t text_count = 0;
   for (; token_count < program.token_count && iree_status_is_ok(status);
        ++token_count) {
-    status = iree_tokenizer_parse_token_decoder(
-        program.tokens[token_count], allocator, &tokens[token_count]);
+    status = iree_tokenizer_parse_token_decoder(program.tokens[token_count],
+                                                reader, &tokens[token_count]);
   }
   for (iree_host_size_t i = 0;
        i < program.text_count && iree_status_is_ok(status); ++i) {
     iree_tokenizer_normalizer_t* child = NULL;
-    status =
-        iree_tokenizer_parse_text_decoder(program.text[i], allocator, &child);
+    status = iree_tokenizer_parse_text_decoder(program.text[i], reader, &child);
     if (iree_status_is_ok(status) && child) {
       text[text_count++] = child;
     }

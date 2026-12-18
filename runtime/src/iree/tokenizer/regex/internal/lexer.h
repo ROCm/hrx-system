@@ -9,6 +9,7 @@
 
 #include "iree/base/api.h"
 #include "iree/tokenizer/regex/exec.h"
+#include "iree/tokenizer/regex/flags.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -136,6 +137,8 @@ typedef struct iree_tokenizer_regex_lexer_t {
   iree_host_size_t position;
   // Most recently scanned token.
   iree_tokenizer_regex_token_t current;
+  // Dialect requirements checked while classifying each token.
+  iree_tokenizer_regex_compile_flags_t flags;
   // Whether current is still available to the parser.
   bool has_peeked;
 } iree_tokenizer_regex_lexer_t;
@@ -150,8 +153,9 @@ void iree_tokenizer_regex_class_add_shorthand(
     iree_tokenizer_regex_shorthand_t shorthand);
 
 // Initializes the lexer with the given pattern.
-void iree_tokenizer_regex_lexer_initialize(iree_tokenizer_regex_lexer_t* lexer,
-                                           iree_string_view_t pattern);
+void iree_tokenizer_regex_lexer_initialize(
+    iree_tokenizer_regex_lexer_t* lexer, iree_string_view_t pattern,
+    iree_tokenizer_regex_compile_flags_t flags);
 
 // Peeks at the current token without consuming it.
 // Returns pointer to internal token; valid until next peek/advance.

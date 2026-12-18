@@ -67,6 +67,7 @@ static const struct {
     {IREE_SVL("normalized"),
      IREE_TOKENIZER_HUGGINGFACE_ADDED_TOKEN_FLAG_NORMALIZED},
     {IREE_SVL("special"), IREE_TOKENIZER_HUGGINGFACE_ADDED_TOKEN_FLAG_SPECIAL},
+    {IREE_SVL("control"), IREE_TOKENIZER_HUGGINGFACE_ADDED_TOKEN_FLAG_CONTROL},
 };
 
 typedef struct {
@@ -136,6 +137,8 @@ static iree_status_t iree_tokenizer_huggingface_read_added_token_field(
 
 // Context for the second pass: parsing tokens into the allocated buffer.
 typedef struct {
+  // All flags are required except control on a legacy file.
+  iree_tokenizer_huggingface_added_token_flags_t optional_flags;
   // Token array sized to the number of entries in the measured source.
   iree_tokenizer_huggingface_added_token_t* tokens;
   // Storage for all decoded spellings and their terminators.
@@ -167,7 +170,8 @@ static iree_status_t iree_tokenizer_huggingface_added_tokens_parse_visitor(
   }
   iree_host_size_t i = 0;
   while (i < IREE_ARRAYSIZE(kAddedTokenFlags) &&
-         iree_any_bit_set(fields.seen, kAddedTokenFlags[i].flag)) {
+         iree_any_bit_set(fields.seen | ctx->optional_flags,
+                          kAddedTokenFlags[i].flag)) {
     ++i;
   }
   if (i != IREE_ARRAYSIZE(kAddedTokenFlags)) {
@@ -213,8 +217,10 @@ void iree_tokenizer_huggingface_added_tokens_free(
 //===----------------------------------------------------------------------===//
 
 iree_status_t iree_tokenizer_huggingface_parse_added_tokens(
-    iree_string_view_t added_tokens_array, iree_allocator_t allocator,
+    iree_string_view_t added_tokens_array,
+    const iree_tokenizer_huggingface_reader_t* reader,
     iree_tokenizer_huggingface_added_tokens_t* out_tokens) {
+  iree_allocator_t allocator = reader->allocator;
   IREE_ASSERT_ARGUMENT(out_tokens);
   IREE_TRACE_ZONE_BEGIN(z0);
   memset(out_tokens, 0, sizeof(*out_tokens));
@@ -277,6 +283,10 @@ iree_status_t iree_tokenizer_huggingface_parse_added_tokens(
     string_pool = (char*)(buffer + tokens_array_size);
 
     iree_tokenizer_huggingface_added_tokens_parse_ctx_t parse_ctx = {
+        .optional_flags =
+            reader->version == IREE_TOKENIZER_HUGGINGFACE_V1
+                ? IREE_TOKENIZER_HUGGINGFACE_ADDED_TOKEN_FLAG_CONTROL
+                : 0,
         .tokens = tokens_array,
         .string_pool = string_pool,
         .string_pool_size = count_ctx.total_content_size,

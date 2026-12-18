@@ -83,6 +83,8 @@ typedef struct iree_tokenizer_vocab_parse_context_t {
   iree_string_builder_t* scratch;
   // True when enumerating triples in an explicit BPE rank list.
   bool ranked_merges;
+  // Space-separated rules are a 1.0 spelling of unranked merges only.
+  bool string_merges;
   // Callback failure retained because JSON treats CANCELLED as early success.
   iree_status_t status;
 } iree_tokenizer_vocab_parse_context_t;
@@ -168,6 +170,10 @@ static iree_status_t iree_tokenizer_apply_added_tokens(
                          IREE_TOKENIZER_HUGGINGFACE_ADDED_TOKEN_FLAG_SPECIAL)
             ? IREE_TOKENIZER_TOKEN_ATTR_SPECIAL
             : IREE_TOKENIZER_TOKEN_ATTR_NONE;
+    if (iree_any_bit_set(token->flags,
+                         IREE_TOKENIZER_HUGGINGFACE_ADDED_TOKEN_FLAG_CONTROL)) {
+      attrs |= IREE_TOKENIZER_TOKEN_ATTR_CONTROL;
+    }
     status = iree_tokenizer_vocab_builder_ensure_token(
         builder, token->id,
         iree_tokenizer_huggingface_added_token_content(added_tokens, token),
@@ -176,13 +182,79 @@ static iree_status_t iree_tokenizer_apply_added_tokens(
   return status;
 }
 
-// WordPiece and WordLevel both declare model IDs by spelling and identify
-// the unknown entry by name. A null view disables that entry for WordPiece.
+// Bind metadata by spelling after the original and added entries share
+// one lookup index. No name table or input JSON survives in the tokenizer.
+static iree_status_t iree_tokenizer_bind_roles(
+    iree_string_view_t roles, iree_tokenizer_vocab_builder_t* builder,
+    iree_string_builder_t* scratch) {
+  static const iree_tokenizer_huggingface_field_t
+      kRoles[IREE_TOKENIZER_SPECIAL_TOKEN_COUNT] = {
+          [IREE_TOKENIZER_SPECIAL_TOKEN_UNK] = {IREE_SVL("unk_token"),
+                                                IREE_JSON_VALUE_TYPE_STRING,
+                                                false},
+          [IREE_TOKENIZER_SPECIAL_TOKEN_BOS] = {IREE_SVL("bos_token"),
+                                                IREE_JSON_VALUE_TYPE_STRING,
+                                                false},
+          [IREE_TOKENIZER_SPECIAL_TOKEN_EOS] = {IREE_SVL("eos_token"),
+                                                IREE_JSON_VALUE_TYPE_STRING,
+                                                false},
+          [IREE_TOKENIZER_SPECIAL_TOKEN_PAD] = {IREE_SVL("pad_token"),
+                                                IREE_JSON_VALUE_TYPE_STRING,
+                                                false},
+          [IREE_TOKENIZER_SPECIAL_TOKEN_SEP] = {IREE_SVL("sep_token"),
+                                                IREE_JSON_VALUE_TYPE_STRING,
+                                                false},
+          [IREE_TOKENIZER_SPECIAL_TOKEN_CLS] = {IREE_SVL("cls_token"),
+                                                IREE_JSON_VALUE_TYPE_STRING,
+                                                false},
+          [IREE_TOKENIZER_SPECIAL_TOKEN_MASK] = {IREE_SVL("mask_token"),
+                                                 IREE_JSON_VALUE_TYPE_STRING,
+                                                 false},
+      };
+  iree_string_view_t fields[IREE_ARRAYSIZE(kRoles)];
+  IREE_RETURN_IF_ERROR(iree_tokenizer_huggingface_read_object(
+                           roles, kRoles, IREE_ARRAYSIZE(kRoles), fields),
+                       "in role_to_token");
+  IREE_RETURN_IF_ERROR(iree_tokenizer_vocab_builder_seal_tokens(builder));
+  iree_status_t status = iree_ok_status();
+  for (iree_host_size_t i = 0;
+       i < IREE_ARRAYSIZE(kRoles) && iree_status_is_ok(status); ++i) {
+    if (!fields[i].data) {
+      continue;
+    }
+    iree_string_view_t spelling;
+    status = iree_tokenizer_model_json_unescape(fields[i], scratch, &spelling);
+    if (iree_status_is_ok(status)) {
+      status = iree_status_annotate(
+          iree_tokenizer_vocab_builder_bind_role(
+              builder, (iree_tokenizer_special_token_t)i, spelling),
+          kRoles[i].name);
+    }
+  }
+  return status;
+}
+
+// All model families resolve explicit roles on the final vocabulary.
+// Only success consumes the builder.
+static iree_status_t iree_tokenizer_build_model_vocab(
+    const iree_tokenizer_huggingface_reader_t* reader,
+    iree_tokenizer_vocab_builder_t* builder, iree_string_builder_t* scratch,
+    iree_tokenizer_vocab_t** out_vocab) {
+  if (reader->role_to_token.size) {
+    IREE_RETURN_IF_ERROR(
+        iree_tokenizer_bind_roles(reader->role_to_token, builder, scratch));
+  }
+  return iree_tokenizer_vocab_builder_build(builder, out_vocab);
+}
+
+// WordPiece and WordLevel both identify the unknown model entry by spelling.
 static iree_status_t iree_tokenizer_parse_word_vocab(
     const char* model_name, iree_string_view_t vocab_json,
     iree_string_view_t unknown_token,
     const iree_tokenizer_huggingface_added_tokens_t* added_tokens,
-    iree_allocator_t allocator, iree_tokenizer_vocab_t** out_vocab) {
+    const iree_tokenizer_huggingface_reader_t* reader,
+    iree_tokenizer_vocab_t** out_vocab) {
+  iree_allocator_t allocator = reader->allocator;
   *out_vocab = NULL;
   iree_host_size_t capacity =
       iree_tokenizer_huggingface_estimate_vocab_capacity(vocab_json.size);
@@ -196,7 +268,7 @@ static iree_status_t iree_tokenizer_parse_word_vocab(
   if (iree_status_is_ok(status)) {
     status = iree_tokenizer_apply_added_tokens(builder, added_tokens);
   }
-  if (iree_status_is_ok(status) && unknown_token.data) {
+  if (iree_status_is_ok(status)) {
     status = iree_tokenizer_vocab_builder_seal_tokens(builder);
     iree_string_view_t spelling = iree_string_view_empty();
     if (iree_status_is_ok(status)) {
@@ -218,7 +290,8 @@ static iree_status_t iree_tokenizer_parse_word_vocab(
     }
   }
   if (iree_status_is_ok(status)) {
-    status = iree_tokenizer_vocab_builder_build(builder, out_vocab);
+    status =
+        iree_tokenizer_build_model_vocab(reader, builder, &scratch, out_vocab);
   }
   if (!iree_status_is_ok(status)) {
     iree_tokenizer_vocab_builder_free(builder);
@@ -260,7 +333,7 @@ static iree_status_t iree_tokenizer_parse_merge(
   if (type == IREE_JSON_VALUE_TYPE_ARRAY) {
     IREE_RETURN_IF_ERROR(iree_json_enumerate_array_typed(
         value, iree_tokenizer_merge_field, &fields));
-  } else if (type == IREE_JSON_VALUE_TYPE_STRING && !context->ranked_merges) {
+  } else if (type == IREE_JSON_VALUE_TYPE_STRING && context->string_merges) {
     iree_string_view_t text = iree_string_view_empty();
     IREE_RETURN_IF_ERROR(
         iree_tokenizer_model_json_unescape(value, context->scratch, &text));
@@ -330,12 +403,15 @@ static iree_status_t iree_tokenizer_merge_visitor(void* user_data,
 
 // Parses merges array into a vocab builder.
 static iree_status_t iree_tokenizer_parse_merges_array(
+    iree_tokenizer_huggingface_version_t version,
     iree_string_view_t merges_json, bool ranked_merges,
     iree_tokenizer_vocab_builder_t* builder, iree_string_builder_t* scratch) {
   iree_tokenizer_vocab_parse_context_t context = {
       .builder = builder,
       .scratch = scratch,
       .ranked_merges = ranked_merges,
+      .string_merges =
+          version == IREE_TOKENIZER_HUGGINGFACE_V1 && !ranked_merges,
   };
 
   iree_status_t status = iree_json_enumerate_array_typed(
@@ -374,6 +450,7 @@ typedef enum iree_tokenizer_bpe_field_e {
   IREE_TOKENIZER_BPE_FIELD_UNK_TOKEN,
   IREE_TOKENIZER_BPE_FIELD_CONTINUING_SUBWORD_PREFIX,
   IREE_TOKENIZER_BPE_FIELD_END_OF_WORD_SUFFIX,
+  IREE_TOKENIZER_BPE_FIELD_BYTE_LEVEL,
   IREE_TOKENIZER_BPE_FIELD_BYTE_FALLBACK,
   IREE_TOKENIZER_BPE_FIELD_FUSE_UNK,
   IREE_TOKENIZER_BPE_FIELD_IGNORE_MERGES,
@@ -390,6 +467,7 @@ static const iree_string_view_t kBPEFieldNames[] = {
         IREE_SVL("continuing_subword_prefix"),
     [IREE_TOKENIZER_BPE_FIELD_END_OF_WORD_SUFFIX] =
         IREE_SVL("end_of_word_suffix"),
+    [IREE_TOKENIZER_BPE_FIELD_BYTE_LEVEL] = IREE_SVL("byte_level"),
     [IREE_TOKENIZER_BPE_FIELD_BYTE_FALLBACK] = IREE_SVL("byte_fallback"),
     [IREE_TOKENIZER_BPE_FIELD_FUSE_UNK] = IREE_SVL("fuse_unk"),
     [IREE_TOKENIZER_BPE_FIELD_IGNORE_MERGES] = IREE_SVL("ignore_merges"),
@@ -472,6 +550,14 @@ static iree_status_t iree_tokenizer_bpe_field(void* user_data,
             "BPE continuing_subword_prefix is not supported");
       }
       break;
+    case IREE_TOKENIZER_BPE_FIELD_BYTE_LEVEL:
+      if (type == IREE_JSON_VALUE_TYPE_TRUE) {
+        fields->flags |= IREE_TOKENIZER_BPE_FLAG_BYTE_LEVEL_INPUT;
+      } else if (type != IREE_JSON_VALUE_TYPE_FALSE) {
+        return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                                "BPE byte_level must be a boolean");
+      }
+      break;
     case IREE_TOKENIZER_BPE_FIELD_BYTE_FALLBACK:
     case IREE_TOKENIZER_BPE_FIELD_FUSE_UNK:
     case IREE_TOKENIZER_BPE_FIELD_IGNORE_MERGES:
@@ -540,8 +626,10 @@ static iree_status_t iree_tokenizer_bpe_resolve_unknown(
 iree_status_t iree_tokenizer_huggingface_parse_bpe_model(
     iree_string_view_t model_json,
     const iree_tokenizer_huggingface_added_tokens_t* added_tokens,
-    iree_tokenizer_bpe_flags_t extra_flags, iree_allocator_t allocator,
+    iree_tokenizer_bpe_flags_t extra_flags,
+    const iree_tokenizer_huggingface_reader_t* reader,
     iree_tokenizer_model_t** out_model, iree_tokenizer_vocab_t** out_vocab) {
+  iree_allocator_t allocator = reader->allocator;
   IREE_ASSERT_ARGUMENT(out_model);
   IREE_ASSERT_ARGUMENT(out_vocab);
   *out_model = NULL;
@@ -558,6 +646,14 @@ iree_status_t iree_tokenizer_huggingface_parse_bpe_model(
     IREE_RETURN_AND_END_ZONE(
         z0, iree_make_status(IREE_STATUS_NOT_FOUND, "BPE model missing %s",
                              fields.vocab.data ? "merges" : "vocab"));
+  }
+  if (fields.seen[IREE_TOKENIZER_BPE_FIELD_BYTE_LEVEL] !=
+      (reader->version == IREE_TOKENIZER_HUGGINGFACE_V2)) {
+    IREE_RETURN_AND_END_ZONE(
+        z0,
+        iree_make_status(
+            IREE_STATUS_INVALID_ARGUMENT,
+            "BPE byte_level is required in 2.0 and must be omitted in 1.0"));
   }
   bool ranked_merges = fields.seen[IREE_TOKENIZER_BPE_FIELD_RANKED_MERGES];
   if (ranked_merges && !fields.seen[IREE_TOKENIZER_BPE_FIELD_TYPE]) {
@@ -611,13 +707,14 @@ iree_status_t iree_tokenizer_huggingface_parse_bpe_model(
 
   // Resolve merge token IDs against the same index transferred at build().
   if (iree_status_is_ok(status)) {
-    status = iree_tokenizer_parse_merges_array(fields.merges, ranked_merges,
-                                               builder, &scratch);
+    status = iree_tokenizer_parse_merges_array(
+        reader->version, fields.merges, ranked_merges, builder, &scratch);
   }
 
   // Build final vocab.
   if (iree_status_is_ok(status)) {
-    status = iree_tokenizer_vocab_builder_build(builder, &vocab);
+    status =
+        iree_tokenizer_build_model_vocab(reader, builder, &scratch, &vocab);
     if (iree_status_is_ok(status)) {
       builder = NULL;  // Consumed by build on success.
     }
@@ -655,54 +752,30 @@ iree_status_t iree_tokenizer_huggingface_parse_bpe_model(
 // WordLevel Model Parser
 //===----------------------------------------------------------------------===//
 
-typedef struct iree_tokenizer_word_level_fields_t {
-  // Borrowed JSON object mapping each complete spelling to its ID.
-  iree_string_view_t vocab;
-  // Borrowed string contents, with JSON escapes still intact.
-  iree_string_view_t unknown_token;
-} iree_tokenizer_word_level_fields_t;
-
-static iree_status_t iree_tokenizer_word_level_field(
-    void* user_data, iree_string_view_t key, iree_json_value_type_t type,
-    iree_string_view_t value) {
-  iree_tokenizer_word_level_fields_t* fields =
-      (iree_tokenizer_word_level_fields_t*)user_data;
-  if (iree_string_view_equal(key, IREE_SV("vocab"))) {
-    if (type != IREE_JSON_VALUE_TYPE_OBJECT || fields->vocab.data) {
-      return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                              "WordLevel requires one vocab object");
-    }
-    fields->vocab = value;
-  } else if (iree_string_view_equal(key, IREE_SV("unk_token"))) {
-    if (type != IREE_JSON_VALUE_TYPE_STRING || fields->unknown_token.data) {
-      return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                              "WordLevel requires one unk_token string");
-    }
-    fields->unknown_token = value;
-  } else if (!iree_string_view_equal(key, IREE_SV("type")) ||
-             !iree_string_view_equal(value, IREE_SV("WordLevel"))) {
-    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                            "unexpected WordLevel field '%.*s'", (int)key.size,
-                            key.data);
-  }
-  return iree_ok_status();
-}
-
 static iree_status_t iree_tokenizer_huggingface_parse_word_level_model(
     iree_string_view_t model_json,
     const iree_tokenizer_huggingface_added_tokens_t* added_tokens,
-    bool byte_level_input, iree_allocator_t allocator,
+    bool byte_level_input, const iree_tokenizer_huggingface_reader_t* reader,
     iree_tokenizer_model_t** out_model, iree_tokenizer_vocab_t** out_vocab) {
-  iree_tokenizer_word_level_fields_t fields = {0};
-  IREE_RETURN_IF_ERROR(iree_json_enumerate_object_typed(
-      model_json, iree_tokenizer_word_level_field, &fields));
-  if (!fields.vocab.data || !fields.unknown_token.data) {
+  iree_allocator_t allocator = reader->allocator;
+  enum { TYPE, VOCAB, UNKNOWN };
+  static const iree_tokenizer_huggingface_field_t kFields[] = {
+      [TYPE] = {IREE_SVL("type"), IREE_JSON_VALUE_TYPE_STRING, false},
+      [VOCAB] = {IREE_SVL("vocab"), IREE_JSON_VALUE_TYPE_OBJECT, false},
+      [UNKNOWN] = {IREE_SVL("unk_token"), IREE_JSON_VALUE_TYPE_STRING, false},
+  };
+  iree_string_view_t fields[IREE_ARRAYSIZE(kFields)];
+  IREE_RETURN_IF_ERROR(
+      iree_tokenizer_huggingface_read_object(model_json, kFields,
+                                             IREE_ARRAYSIZE(kFields), fields),
+      "in WordLevel");
+  if (!fields[VOCAB].data || !fields[UNKNOWN].data) {
     return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
                             "WordLevel requires vocab and unk_token");
   }
   iree_tokenizer_vocab_t* vocab = NULL;
   IREE_RETURN_IF_ERROR(iree_tokenizer_parse_word_vocab(
-      "WordLevel", fields.vocab, fields.unknown_token, added_tokens, allocator,
+      "WordLevel", fields[VOCAB], fields[UNKNOWN], added_tokens, reader,
       &vocab));
   iree_status_t status = iree_tokenizer_word_level_model_allocate(
       vocab, byte_level_input, allocator, out_model);
@@ -737,6 +810,8 @@ static const iree_string_view_t kWordPieceFieldNames[] = {
 };
 
 typedef struct iree_tokenizer_wordpiece_fields_t {
+  // Schema 1.0 permits defaults, while 2.0 uses null for an unlimited word.
+  iree_tokenizer_huggingface_version_t version;
   // Presence is independent of the value, including explicit nulls.
   bool seen[IREE_ARRAYSIZE(kWordPieceFieldNames)];
   // Borrowed object mapping token spellings to IDs.
@@ -781,18 +856,22 @@ static iree_status_t iree_tokenizer_wordpiece_field(void* user_data,
       fields->unknown_token = value;
       break;
     case IREE_TOKENIZER_WORDPIECE_FIELD_PREFIX:
-      if (type == IREE_JSON_VALUE_TYPE_NULL) {
+      if (type == IREE_JSON_VALUE_TYPE_NULL &&
+          fields->version == IREE_TOKENIZER_HUGGINGFACE_V1) {
         break;
       }
       if (type != IREE_JSON_VALUE_TYPE_STRING) {
         return iree_make_status(
             IREE_STATUS_INVALID_ARGUMENT,
-            "WordPiece continuing_subword_prefix must be a string or null");
+            "expected a WordPiece continuing_subword_prefix string");
       }
       fields->prefix = value;
       break;
     case IREE_TOKENIZER_WORDPIECE_FIELD_MAX_CHARS: {
       if (type == IREE_JSON_VALUE_TYPE_NULL) {
+        if (fields->version == IREE_TOKENIZER_HUGGINGFACE_V2) {
+          fields->max_input_chars_per_word = IREE_HOST_SIZE_MAX;
+        }
         break;
       }
       if (type != IREE_JSON_VALUE_TYPE_NUMBER) {
@@ -800,12 +879,12 @@ static iree_status_t iree_tokenizer_wordpiece_field(void* user_data,
             IREE_STATUS_INVALID_ARGUMENT,
             "WordPiece max_input_chars_per_word must be an integer or null");
       }
-      int64_t limit = 0;
-      IREE_RETURN_IF_ERROR(iree_json_parse_int64(value, &limit));
-      if (limit <= 0 || (uint64_t)limit > IREE_HOST_SIZE_MAX) {
-        return iree_make_status(
-            IREE_STATUS_INVALID_ARGUMENT,
-            "WordPiece max_input_chars_per_word must fit a positive host size");
+      uint64_t limit = 0;
+      IREE_RETURN_IF_ERROR(iree_json_parse_uint64(value, &limit));
+      if ((!limit && fields->version == IREE_TOKENIZER_HUGGINGFACE_V1) ||
+          limit > IREE_HOST_SIZE_MAX) {
+        return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                                "invalid WordPiece max_input_chars_per_word");
       }
       fields->max_input_chars_per_word = (iree_host_size_t)limit;
       break;
@@ -817,8 +896,9 @@ static iree_status_t iree_tokenizer_wordpiece_field(void* user_data,
 iree_status_t iree_tokenizer_huggingface_parse_wordpiece_model(
     iree_string_view_t model_json,
     const iree_tokenizer_huggingface_added_tokens_t* added_tokens,
-    iree_allocator_t allocator, iree_tokenizer_model_t** out_model,
-    iree_tokenizer_vocab_t** out_vocab) {
+    const iree_tokenizer_huggingface_reader_t* reader,
+    iree_tokenizer_model_t** out_model, iree_tokenizer_vocab_t** out_vocab) {
+  iree_allocator_t allocator = reader->allocator;
   IREE_ASSERT_ARGUMENT(out_model);
   IREE_ASSERT_ARGUMENT(out_vocab);
   *out_model = NULL;
@@ -826,6 +906,7 @@ iree_status_t iree_tokenizer_huggingface_parse_wordpiece_model(
   IREE_TRACE_ZONE_BEGIN(z0);
 
   iree_tokenizer_wordpiece_fields_t fields = {
+      .version = reader->version,
       .unknown_token = IREE_SV("[UNK]"),
       .prefix = IREE_SV("##"),
       .max_input_chars_per_word = 100,
@@ -838,21 +919,32 @@ iree_status_t iree_tokenizer_huggingface_parse_wordpiece_model(
                              iree_make_status(IREE_STATUS_NOT_FOUND,
                                               "WordPiece model missing vocab"));
   }
-  char prefix_buffer[16];
-  iree_host_size_t prefix_length = 0;
-  IREE_RETURN_AND_END_ZONE_IF_ERROR(
-      z0, iree_json_unescape_string(fields.prefix, sizeof(prefix_buffer),
-                                    prefix_buffer, &prefix_length));
-
+  if (reader->version == IREE_TOKENIZER_HUGGINGFACE_V2 &&
+      (!fields.seen[IREE_TOKENIZER_WORDPIECE_FIELD_UNK_TOKEN] ||
+       !fields.seen[IREE_TOKENIZER_WORDPIECE_FIELD_PREFIX] ||
+       !fields.seen[IREE_TOKENIZER_WORDPIECE_FIELD_MAX_CHARS])) {
+    IREE_RETURN_AND_END_ZONE(
+        z0, iree_make_status(
+                IREE_STATUS_INVALID_ARGUMENT,
+                "WordPiece 2.0 requires unk_token, continuing_subword_prefix "
+                "and max_input_chars_per_word"));
+  }
   iree_tokenizer_vocab_t* vocab = NULL;
   IREE_RETURN_AND_END_ZONE_IF_ERROR(
       z0, iree_tokenizer_parse_word_vocab("WordPiece", fields.vocab,
                                           fields.unknown_token, added_tokens,
-                                          allocator, &vocab));
-  iree_status_t status = iree_tokenizer_wordpiece_model_allocate(
-      vocab, iree_make_string_view(prefix_buffer, prefix_length),
-      fields.max_input_chars_per_word, IREE_TOKENIZER_WORDPIECE_FLAG_NONE,
-      allocator, out_model);
+                                          reader, &vocab));
+  iree_string_builder_t scratch;
+  iree_string_builder_initialize(allocator, &scratch);
+  iree_string_view_t prefix;
+  iree_status_t status =
+      iree_tokenizer_model_json_unescape(fields.prefix, &scratch, &prefix);
+  if (iree_status_is_ok(status)) {
+    status = iree_tokenizer_wordpiece_model_allocate(
+        vocab, prefix, fields.max_input_chars_per_word,
+        IREE_TOKENIZER_WORDPIECE_FLAG_NONE, allocator, out_model);
+  }
+  iree_string_builder_deinitialize(&scratch);
   if (iree_status_is_ok(status)) {
     *out_vocab = vocab;
   } else {
@@ -1025,8 +1117,9 @@ static iree_status_t iree_tokenizer_unigram_vocab_entry_visitor(
 iree_status_t iree_tokenizer_huggingface_parse_unigram_model(
     iree_string_view_t model_json,
     const iree_tokenizer_huggingface_added_tokens_t* added_tokens,
-    iree_allocator_t allocator, iree_tokenizer_model_t** out_model,
-    iree_tokenizer_vocab_t** out_vocab) {
+    const iree_tokenizer_huggingface_reader_t* reader,
+    iree_tokenizer_model_t** out_model, iree_tokenizer_vocab_t** out_vocab) {
+  iree_allocator_t allocator = reader->allocator;
   IREE_ASSERT_ARGUMENT(out_model);
   IREE_ASSERT_ARGUMENT(out_vocab);
   *out_model = NULL;
@@ -1061,7 +1154,6 @@ iree_status_t iree_tokenizer_huggingface_parse_unigram_model(
   iree_status_t status = iree_json_enumerate_array_typed(
       fields.vocab, iree_tokenizer_unigram_vocab_entry_visitor, &context);
   status = iree_status_join(context.status, status);
-  iree_string_builder_deinitialize(&scratch);
 
   // The unknown ID indexes the original scored array. Added tokens may
   // extend the ID range and leave unused slots in it.
@@ -1083,8 +1175,10 @@ iree_status_t iree_tokenizer_huggingface_parse_unigram_model(
   }
   iree_tokenizer_vocab_t* vocab = NULL;
   if (iree_status_is_ok(status)) {
-    status = iree_tokenizer_vocab_builder_build(builder, &vocab);
+    status =
+        iree_tokenizer_build_model_vocab(reader, builder, &scratch, &vocab);
   }
+  iree_string_builder_deinitialize(&scratch);
   if (!iree_status_is_ok(status)) {
     iree_tokenizer_vocab_builder_free(builder);
     IREE_RETURN_AND_END_ZONE(z0, status);
@@ -1108,7 +1202,8 @@ iree_status_t iree_tokenizer_huggingface_parse_unigram_model(
 
 // Detects the model type from JSON structure.
 static iree_status_t iree_tokenizer_detect_model_type(
-    iree_string_view_t model_json, iree_tokenizer_model_type_t* out_type) {
+    iree_tokenizer_huggingface_version_t version, iree_string_view_t model_json,
+    iree_tokenizer_model_type_t* out_type) {
   *out_type = IREE_TOKENIZER_MODEL_TYPE_UNKNOWN;
 
   // Check for explicit type field.
@@ -1116,6 +1211,10 @@ static iree_status_t iree_tokenizer_detect_model_type(
   IREE_RETURN_IF_ERROR(iree_json_try_lookup_object_value(
       model_json, IREE_SV("type"), &type_str));
 
+  if (version == IREE_TOKENIZER_HUGGINGFACE_V2 && !type_str.size) {
+    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                            "tokenizer.json 2.0 requires model.type");
+  }
   if (type_str.size > 0) {
     if (iree_string_view_equal(type_str, IREE_SV("BPE"))) {
       *out_type = IREE_TOKENIZER_MODEL_TYPE_BPE;
@@ -1181,8 +1280,8 @@ iree_status_t iree_tokenizer_huggingface_parse_model(
     iree_string_view_t model_json,
     const iree_tokenizer_huggingface_added_tokens_t* added_tokens,
     iree_tokenizer_huggingface_pre_tokenizer_flags_t pre_tokenizer_flags,
-    iree_allocator_t allocator, iree_tokenizer_model_t** out_model,
-    iree_tokenizer_vocab_t** out_vocab) {
+    const iree_tokenizer_huggingface_reader_t* reader,
+    iree_tokenizer_model_t** out_model, iree_tokenizer_vocab_t** out_vocab) {
   IREE_ASSERT_ARGUMENT(out_model);
   IREE_ASSERT_ARGUMENT(out_vocab);
   *out_model = NULL;
@@ -1190,8 +1289,8 @@ iree_status_t iree_tokenizer_huggingface_parse_model(
 
   // Auto-detect model type from JSON.
   iree_tokenizer_model_type_t model_type = IREE_TOKENIZER_MODEL_TYPE_UNKNOWN;
-  IREE_RETURN_IF_ERROR(
-      iree_tokenizer_detect_model_type(model_json, &model_type));
+  IREE_RETURN_IF_ERROR(iree_tokenizer_detect_model_type(
+      reader->version, model_json, &model_type));
 
   // Map format-level pre_tokenizer flags to BPE-specific flags.
   iree_tokenizer_bpe_flags_t extra_flags = IREE_TOKENIZER_BPE_FLAG_NONE;
@@ -1210,8 +1309,7 @@ iree_status_t iree_tokenizer_huggingface_parse_model(
   switch (model_type) {
     case IREE_TOKENIZER_MODEL_TYPE_BPE:
       return iree_tokenizer_huggingface_parse_bpe_model(
-          model_json, added_tokens, extra_flags, allocator, out_model,
-          out_vocab);
+          model_json, added_tokens, extra_flags, reader, out_model, out_vocab);
 
     case IREE_TOKENIZER_MODEL_TYPE_WORD_LEVEL:
       return iree_tokenizer_huggingface_parse_word_level_model(
@@ -1219,15 +1317,15 @@ iree_status_t iree_tokenizer_huggingface_parse_model(
           iree_any_bit_set(
               pre_tokenizer_flags,
               IREE_TOKENIZER_HUGGINGFACE_PRE_TOKENIZER_FLAG_BYTE_LEVEL),
-          allocator, out_model, out_vocab);
+          reader, out_model, out_vocab);
 
     case IREE_TOKENIZER_MODEL_TYPE_WORDPIECE:
       return iree_tokenizer_huggingface_parse_wordpiece_model(
-          model_json, added_tokens, allocator, out_model, out_vocab);
+          model_json, added_tokens, reader, out_model, out_vocab);
 
     case IREE_TOKENIZER_MODEL_TYPE_UNIGRAM:
       return iree_tokenizer_huggingface_parse_unigram_model(
-          model_json, added_tokens, allocator, out_model, out_vocab);
+          model_json, added_tokens, reader, out_model, out_vocab);
 
     case IREE_TOKENIZER_MODEL_TYPE_UNKNOWN:
     default:

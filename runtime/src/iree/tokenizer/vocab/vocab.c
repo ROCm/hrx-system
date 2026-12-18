@@ -71,6 +71,11 @@ const iree_tokenizer_token_t* iree_tokenizer_vocab_tokens(
   return vocab ? vocab->tokens : NULL;
 }
 
+int32_t iree_tokenizer_vocab_model_unknown_id(
+    const iree_tokenizer_vocab_t* vocab) {
+  return vocab ? vocab->model_unknown_id : -1;
+}
+
 iree_tokenizer_special_ids_t iree_tokenizer_vocab_special_ids(
     const iree_tokenizer_vocab_t* vocab) {
   if (!vocab) {

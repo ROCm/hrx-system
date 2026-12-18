@@ -244,6 +244,56 @@ TEST_F(TokenizerJsonTest, PatternRequiresOneStringAlternative) {
   }
 }
 
+TEST_F(TokenizerJsonTest, Schema2ReplaceAndSplitUseTheirDeclaredSyntax) {
+  const iree_string_view_t json = IREE_SV(R"({
+    "version":"2.0",
+    "normalizer":{"type":"Replace","content":"x",
+                  "pattern":{"Regex":{"pattern":"\\Aab","syntax":"oniguruma"}}},
+    "pre_tokenizer":{"type":"Split",
+                     "pattern":{"Regex":{"pattern":"^x","syntax":"fancy_regex"}}},
+    "model":{"type":"WordLevel","vocab":{"?":0,"x":1,"ab":2},"unk_token":"?"}
+  })");
+  iree_tokenizer_t* tokenizer = nullptr;
+  IREE_ASSERT_OK(
+      iree_tokenizer_from_huggingface_json(json, allocator_, &tokenizer));
+  int32_t tokens[2] = {};
+  iree_host_size_t count = 0;
+  IREE_EXPECT_OK(iree_tokenizer_encode(
+      tokenizer, IREE_SV("abab"), IREE_TOKENIZER_ENCODE_FLAG_NONE,
+      iree_tokenizer_make_token_output(tokens, nullptr, nullptr, 2), allocator_,
+      &count));
+  EXPECT_EQ(count, 2u);
+  EXPECT_EQ(tokens[0], 1);
+  EXPECT_EQ(tokens[1], 2);
+  iree_tokenizer_free(tokenizer);
+}
+
+TEST_F(TokenizerJsonTest, Schema2RejectsIncompatibleSections) {
+  for (
+      const char* section : {
+          R"("role_to_token":{"bos_token":0})",
+          R"("piece_normalizer":{"type":"PrefixSpace","prepend":"never"})",
+          R"("pre_tokenizer":{"type":"ByteLevel"})",
+          R"("pre_tokenizer":{"type":"Split","pattern":{"Regex":"x"}})",
+          R"("pre_tokenizer":{"type":"Split","pattern":{"Regex":{"pattern":"x","syntax":"unknown"}}})",
+          R"("pre_tokenizer":{"type":"Split","pattern":{"Regex":{"pattern":"^a","syntax":"oniguruma"}}})",
+          R"("post_processor":{"type":"TemplateProcessing","single":[{"seq":"A","ids":[0]}],"pair":[]})",
+      }) {
+    SCOPED_TRACE(section);
+    const std::string json =
+        std::string(R"({"version":"2.0","model":{"type":"WordLevel",
+                      "unk_token":"?","vocab":{"?":0}},)") +
+        section + "}";
+    iree_tokenizer_t* tokenizer = nullptr;
+    IREE_EXPECT_STATUS_IS(
+        IREE_STATUS_INVALID_ARGUMENT,
+        iree_tokenizer_from_huggingface_json(
+            iree_make_cstring_view(json.c_str()), allocator_, &tokenizer));
+    EXPECT_EQ(tokenizer, nullptr);
+    iree_tokenizer_free(tokenizer);
+  }
+}
+
 TEST_F(TokenizerJsonTest, SectionTypesAndDuplicates) {
   const std::string model =
       R"("model":{"type":"BPE","vocab":{"a":0},"merges":[]})";
@@ -252,7 +302,8 @@ TEST_F(TokenizerJsonTest, SectionTypesAndDuplicates) {
         R"("model":{"type":"WordPiece"})", R"("added_tokens":"[]")",
         R"("normalizer":"null")", R"("pre_tokenizer":"")",
         R"("decoder":"null")", R"("post_processor":"null")",
-        R"("truncation":false)", R"("padding":[])",
+        R"("truncation":false)", R"("padding":[])", R"("role_to_token":{})",
+        R"("piece_normalizer":{"type":"PrefixSpace"})",
         R"("added_tokens":null,"added_tokens":[])",
         R"("decoder":null,"decoder":null)"}) {
     SCOPED_TRACE(field);
@@ -297,7 +348,7 @@ TEST_F(TokenizerJsonTest, RequiresOneCompleteObject) {
 TEST_F(TokenizerJsonTest, InvalidVersionError) {
   // Unsupported version should fail.
   iree_string_view_t json = IREE_SV(R"({
-    "version": "2.0",
+    "version": "3.0",
     "model": {"type": "BPE", "vocab": {}, "merges": []}
   })");
   iree_tokenizer_builder_t builder;
@@ -344,6 +395,29 @@ TEST_F(TokenizerJsonTest, ExplicitBPEType) {
   EXPECT_NE(builder.vocab, nullptr);
 
   iree_tokenizer_builder_deinitialize(&builder);
+}
+
+TEST_F(TokenizerJsonTest, Schema2WordPieceDistinguishesNullAndZeroLimits) {
+  const std::string word(101, 'a');
+  for (const std::string limit : {"null", "0"}) {
+    const std::string json = R"({"version":"2.0","model":{"type":"WordPiece",
+        "unk_token":"?","continuing_subword_prefix":"##","vocab":{"?":0,")" +
+                             word + R"(":1},"max_input_chars_per_word":)" +
+                             limit + "}}";
+    iree_tokenizer_t* tokenizer = nullptr;
+    IREE_ASSERT_OK(iree_tokenizer_from_huggingface_json(
+        iree_make_cstring_view(json.c_str()), allocator_, &tokenizer));
+    int32_t token = -1;
+    iree_host_size_t count = 0;
+    IREE_EXPECT_OK(iree_tokenizer_encode(
+        tokenizer, iree_make_cstring_view(word.c_str()),
+        IREE_TOKENIZER_ENCODE_FLAG_NONE,
+        iree_tokenizer_make_token_output(&token, nullptr, nullptr, 1),
+        allocator_, &count));
+    EXPECT_EQ(count, 1u);
+    EXPECT_EQ(token, limit == "null" ? 1 : 0);
+    iree_tokenizer_free(tokenizer);
+  }
 }
 
 TEST_F(TokenizerJsonTest, ExplicitWordPieceType) {

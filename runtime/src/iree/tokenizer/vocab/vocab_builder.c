@@ -65,6 +65,8 @@ struct iree_tokenizer_vocab_builder_t {
 
   // Special token IDs.
   iree_tokenizer_special_ids_t special_ids;
+  // Explicit UNK role, which can name a different ID from the fallback.
+  int32_t unknown_role;
 
   // Growable BPE merge array (NULL if no merges added).
   iree_tokenizer_merge_t* merges;
@@ -246,7 +248,7 @@ static iree_status_t iree_tokenizer_vocab_builder_reserve_strings(
 }
 
 // Sets a special token ID by type enum.
-static void iree_tokenizer_vocab_builder_set_special_id(
+static iree_status_t iree_tokenizer_vocab_builder_set_special_id(
     iree_tokenizer_special_ids_t* ids, iree_tokenizer_special_token_t type,
     int32_t token_id) {
   switch (type) {
@@ -272,8 +274,10 @@ static void iree_tokenizer_vocab_builder_set_special_id(
       ids->mask = token_id;
       break;
     default:
-      break;
+      return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                              "unknown special token role %d", (int)type);
   }
+  return iree_ok_status();
 }
 
 // Validates that all special token IDs are either -1 (unset) or in range.
@@ -316,6 +320,7 @@ iree_status_t iree_tokenizer_vocab_builder_allocate(
   memset(builder, 0, sizeof(*builder));
   builder->allocator = allocator;
   builder->special_ids = iree_tokenizer_special_ids_none();
+  builder->unknown_role = -1;
   builder->sealed_max_token_id = -1;
 
   // Pre-allocate if hint provided.
@@ -566,9 +571,8 @@ iree_status_t iree_tokenizer_vocab_builder_set_special_token(
     iree_tokenizer_vocab_builder_t* builder,
     iree_tokenizer_special_token_t type, int32_t token_id) {
   IREE_ASSERT_ARGUMENT(builder);
-  iree_tokenizer_vocab_builder_set_special_id(&builder->special_ids, type,
-                                              token_id);
-  return iree_ok_status();
+  return iree_tokenizer_vocab_builder_set_special_id(&builder->special_ids,
+                                                     type, token_id);
 }
 
 // Finds a token by its target ID and ORs in |attrs|. Returns true if found.
@@ -690,6 +694,23 @@ int32_t iree_tokenizer_vocab_builder_lookup_model_token(
   return id;
 }
 
+iree_status_t iree_tokenizer_vocab_builder_bind_role(
+    iree_tokenizer_vocab_builder_t* builder,
+    iree_tokenizer_special_token_t role, iree_string_view_t spelling) {
+  int32_t id = iree_tokenizer_vocab_builder_lookup(builder, spelling);
+  if (id < 0) {
+    return iree_make_status(IREE_STATUS_NOT_FOUND,
+                            "role token '%.*s' is absent from the vocabulary",
+                            (int)spelling.size, spelling.data);
+  }
+  if (role == IREE_TOKENIZER_SPECIAL_TOKEN_UNK) {
+    builder->unknown_role = id;
+    return iree_ok_status();
+  }
+  return iree_tokenizer_vocab_builder_set_special_id(&builder->special_ids,
+                                                     role, id);
+}
+
 // Reserve both columns before committing the new rule. A NULL rank leaves
 // ordinary ordered vocabularies in their compact two-ID representation.
 static iree_status_t iree_tokenizer_vocab_builder_append_merge(
@@ -777,6 +798,10 @@ iree_status_t iree_tokenizer_vocab_builder_build(
   vocab->string_size = builder->string_size;
   vocab->hash = hash;
   vocab->special_ids = builder->special_ids;
+  vocab->model_unknown_id = builder->special_ids.unk;
+  if (builder->unknown_role >= 0) {
+    vocab->special_ids.unk = builder->unknown_role;
+  }
   vocab->merges = builder->merges;
   vocab->merge_ranks = builder->merge_ranks;
   vocab->merge_count = builder->merge_count;

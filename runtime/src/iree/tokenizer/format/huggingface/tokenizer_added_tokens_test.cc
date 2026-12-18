@@ -108,6 +108,63 @@ void ExpectStreamingEncoding(iree_tokenizer_t* tokenizer,
   }
 }
 
+TEST(TokenizerAddedTokensTest, RolesAndControlAreIndependentOfModelFallback) {
+  // Version can follow the sections it governs. Even escaped role spellings
+  // must resolve before the file storage goes away.
+  std::string json = R"({
+    "model":{"type":"BPE","byte_level":true,"unk_token":"?",
+             "vocab":{"?":0,"a":1,"Ġ":2,"Ġa":3},"merges":[["Ġ","a"]]},
+    "piece_normalizer":{"type":"PrefixSpace"},
+    "added_tokens":[{"id":4,"content":"<c>","special":false,"control":true,
+                     "single_word":false,"normalized":false,"lstrip":false,"rstrip":false}],
+    "role_to_token":{"unk_token":"<c>","eos_token":"\u003cc>","bos_token":"a"},
+    "decoder":{"type":"ByteLevel"},"version":"2.0"
+  })";
+  iree_tokenizer_t* tokenizer = nullptr;
+  IREE_ASSERT_OK(iree_tokenizer_from_huggingface_json(
+      iree_make_cstring_view(json.c_str()), iree_allocator_system(),
+      &tokenizer));
+  json.assign(json.size(), '#');
+  const auto* vocab = iree_tokenizer_vocab(tokenizer);
+  const auto roles = iree_tokenizer_vocab_special_ids(vocab);
+  EXPECT_EQ(roles.unk, 4);
+  EXPECT_EQ(roles.eos, 4);
+  EXPECT_EQ(roles.bos, 1);
+  EXPECT_TRUE(iree_any_bit_set(iree_tokenizer_vocab_token_attrs(vocab, 4),
+                               IREE_TOKENIZER_TOKEN_ATTR_CONTROL));
+  const std::vector<int32_t> expected{3, 4, 2, 0};
+  ExpectStreamingEncoding(tokenizer, "a<c>z", expected);
+  char output[8];
+  iree_host_size_t length = 0;
+  IREE_EXPECT_OK(iree_tokenizer_decode(
+      tokenizer, {expected.size(), expected.data()},
+      IREE_TOKENIZER_DECODE_FLAG_SKIP_SPECIAL_TOKENS,
+      iree_make_mutable_string_view(output, sizeof(output)),
+      iree_allocator_system(), &length));
+  EXPECT_EQ(std::string(output, length), " a<c> ?");
+  iree_tokenizer_free(tokenizer);
+}
+
+TEST(TokenizerAddedTokensTest, FirstPieceAndUnicodeWhitespaceInSchema2) {
+  const iree_string_view_t json = IREE_SV(R"({
+    "version":"2.0",
+    "piece_normalizer":{"type":"Metaspace","replacement":"_",
+                        "prepend":"first","whitespace_match":"any_unicode"},
+    "pre_tokenizer":{"type":"Split","pattern":{"String":"_"},
+                     "behavior":"MergedWithNext"},
+    "model":{"type":"WordLevel","unk_token":"?",
+             "vocab":{"?":0,"_a":1,"_b":2,"b":3}},
+    "added_tokens":[{"id":4,"content":"#","special":true,"control":false,
+                     "single_word":false,"normalized":false,"lstrip":false,"rstrip":false}]
+  })");
+  iree_tokenizer_t* tokenizer = nullptr;
+  IREE_ASSERT_OK(iree_tokenizer_from_huggingface_json(
+      json, iree_allocator_system(), &tokenizer));
+  ExpectStreamingEncoding(tokenizer, "a\u3000b#b", {1, 2, 4, 3});
+  ExpectStreamingEncoding(tokenizer, "#b", {4, 3});
+  iree_tokenizer_free(tokenizer);
+}
+
 TEST(TokenizerAddedTokensTest, PiecePrefixesFollowBothMatchingPasses) {
   // Lowercasing makes "B B" match. Replacing its space first would hide
   // the match. Both extracted IDs delimit pieces, even at position zero.

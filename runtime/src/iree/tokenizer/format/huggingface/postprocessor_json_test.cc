@@ -16,6 +16,29 @@ namespace iree {
 namespace tokenizer {
 namespace {
 
+constexpr auto kV1 = IREE_TOKENIZER_HUGGINGFACE_V1;
+
+TEST(PostprocessorJson, Schema2InlineIdsAndSequenceTypeIds) {
+  iree_tokenizer_postprocessor_t pp;
+  IREE_ASSERT_OK(iree_tokenizer_huggingface_parse_postprocessor(
+      IREE_TOKENIZER_HUGGINGFACE_V2,
+      IREE_SV(R"({"type":"TemplateProcessing","single":[{"seq":"A"}],
+                  "pair":[{"ids":[4]},{"seq":"A"},{"ids":[5,6],"type_id":2},
+                          {"seq":"B","type_id":1},{"ids":[7]}]})"),
+      &pp));
+  ASSERT_TRUE(iree_tokenizer_postprocessor_supports_pair(&pp));
+  EXPECT_EQ(pp.pair.prefix_count, 1);
+  EXPECT_EQ(pp.pair.infix_count, 2);
+  EXPECT_EQ(pp.pair.suffix_count, 1);
+  EXPECT_EQ(pp.pair.sequence_a_type_id, 0);
+  EXPECT_EQ(pp.pair.sequence_b_type_id, 1);
+  for (int i = 0; i < 4; ++i) {
+    EXPECT_EQ(pp.pair.token_ids[i], 4 + i);
+    EXPECT_EQ(pp.pair.type_ids[i], i == 1 || i == 2 ? 2 : 0);
+  }
+  iree_tokenizer_postprocessor_deinitialize(&pp);
+}
+
 //===----------------------------------------------------------------------===//
 // BertProcessing
 //===----------------------------------------------------------------------===//
@@ -23,6 +46,7 @@ namespace {
 TEST(PostprocessorJson, BertProcessing) {
   iree_tokenizer_postprocessor_t pp;
   IREE_ASSERT_OK(iree_tokenizer_huggingface_parse_postprocessor(
+      kV1,
       IREE_SV(
           R"({"type":"BertProcessing","sep":["[SEP]",102],"cls":["[CLS]",101]})"),
       &pp));
@@ -78,7 +102,7 @@ TEST(PostprocessorJson, RequiredTuplesAreTypedAndRepresentable) {
         IREE_EXPECT_STATUS_IS(
             IREE_STATUS_INVALID_ARGUMENT,
             iree_tokenizer_huggingface_parse_postprocessor(
-                iree_make_cstring_view(json.c_str()), &result));
+                kV1, iree_make_cstring_view(json.c_str()), &result));
         EXPECT_FALSE(result.has_pair);
       }
     }
@@ -86,7 +110,7 @@ TEST(PostprocessorJson, RequiredTuplesAreTypedAndRepresentable) {
                              R"(,"sep":["",0],"cls":["null",2147483647]})";
     iree_tokenizer_postprocessor_t result;
     IREE_ASSERT_OK(iree_tokenizer_huggingface_parse_postprocessor(
-        iree_make_cstring_view(json.c_str()), &result));
+        kV1, iree_make_cstring_view(json.c_str()), &result));
     EXPECT_EQ(result.single.token_ids[0], INT32_MAX);
     EXPECT_EQ(result.single.token_ids[1], 0);
     iree_tokenizer_postprocessor_deinitialize(&result);
@@ -98,6 +122,7 @@ TEST(PostprocessorJson, BertProcessingUnknownKey) {
   IREE_EXPECT_STATUS_IS(
       IREE_STATUS_INVALID_ARGUMENT,
       iree_tokenizer_huggingface_parse_postprocessor(
+          kV1,
           IREE_SV(
               R"({"type":"BertProcessing","sep":["[SEP]",102],"cls":["[CLS]",101],"extra":true})"),
           &pp));
@@ -110,6 +135,7 @@ TEST(PostprocessorJson, BertProcessingUnknownKey) {
 TEST(PostprocessorJson, RobertaProcessing) {
   iree_tokenizer_postprocessor_t pp;
   IREE_ASSERT_OK(iree_tokenizer_huggingface_parse_postprocessor(
+      kV1,
       IREE_SV(
           R"({"type":"RobertaProcessing","sep":["</s>",2],"cls":["<s>",0],"trim_offsets":false,"add_prefix_space":false})"),
       &pp));
@@ -144,6 +170,7 @@ TEST(PostprocessorJson, RobertaProcessingTrimOffsets) {
   // trim_offsets=true is now implemented.
   iree_tokenizer_postprocessor_t pp;
   IREE_ASSERT_OK(iree_tokenizer_huggingface_parse_postprocessor(
+      kV1,
       IREE_SV(
           R"({"type":"RobertaProcessing","sep":["</s>",2],"cls":["<s>",0],"trim_offsets":true,"add_prefix_space":false})"),
       &pp));
@@ -161,6 +188,7 @@ TEST(PostprocessorJson, RobertaProcessingMissingFieldsError) {
   IREE_EXPECT_STATUS_IS(
       IREE_STATUS_NOT_FOUND,
       iree_tokenizer_huggingface_parse_postprocessor(
+          kV1,
           IREE_SV(
               R"({"type":"RobertaProcessing","sep":["</s>",2],"cls":["<s>",0]})"),
           &pp));
@@ -174,6 +202,7 @@ TEST(PostprocessorJson, ByteLevel) {
   // GPT-2 style: trim_offsets=false, add_prefix_space=false.
   iree_tokenizer_postprocessor_t pp;
   IREE_ASSERT_OK(iree_tokenizer_huggingface_parse_postprocessor(
+      kV1,
       IREE_SV(
           R"({"type":"ByteLevel","add_prefix_space":false,"trim_offsets":false,"use_regex":true})"),
       &pp));
@@ -195,6 +224,7 @@ TEST(PostprocessorJson, ByteLevelTrimOffsets) {
   // trim_offsets=true is now implemented.
   iree_tokenizer_postprocessor_t pp;
   IREE_ASSERT_OK(iree_tokenizer_huggingface_parse_postprocessor(
+      kV1,
       IREE_SV(
           R"({"type":"ByteLevel","add_prefix_space":false,"trim_offsets":true})"),
       &pp));
@@ -209,6 +239,7 @@ TEST(PostprocessorJson, ByteLevelAddPrefixSpace) {
   // add_prefix_space=true is now implemented.
   iree_tokenizer_postprocessor_t pp;
   IREE_ASSERT_OK(iree_tokenizer_huggingface_parse_postprocessor(
+      kV1,
       IREE_SV(
           R"({"type":"ByteLevel","add_prefix_space":true,"trim_offsets":false})"),
       &pp));
@@ -226,7 +257,8 @@ TEST(PostprocessorJson, ByteLevelAddPrefixSpace) {
 TEST(PostprocessorJson, TemplateProcessingBert) {
   // BERT-style template.
   iree_tokenizer_postprocessor_t pp;
-  IREE_ASSERT_OK(iree_tokenizer_huggingface_parse_postprocessor(IREE_SV(R"({
+  IREE_ASSERT_OK(iree_tokenizer_huggingface_parse_postprocessor(kV1,
+                                                                IREE_SV(R"({
         "type": "TemplateProcessing",
         "single": [
           {"SpecialToken": {"id": "[CLS]", "type_id": 0}},
@@ -275,7 +307,8 @@ TEST(PostprocessorJson, TemplateProcessingBert) {
 TEST(PostprocessorJson, TemplateProcessingLlama) {
   // LLaMA 2 style: <bos> $A (prefix only, no suffix).
   iree_tokenizer_postprocessor_t pp;
-  IREE_ASSERT_OK(iree_tokenizer_huggingface_parse_postprocessor(IREE_SV(R"({
+  IREE_ASSERT_OK(iree_tokenizer_huggingface_parse_postprocessor(kV1,
+                                                                IREE_SV(R"({
         "type": "TemplateProcessing",
         "single": [
           {"SpecialToken": {"id": "<s>", "type_id": 0}},
@@ -316,7 +349,8 @@ TEST(PostprocessorJson, TemplateProcessingLlama) {
 TEST(PostprocessorJson, TemplateProcessingMultiTokenSpecial) {
   // A special token that expands to multiple IDs.
   iree_tokenizer_postprocessor_t pp;
-  IREE_ASSERT_OK(iree_tokenizer_huggingface_parse_postprocessor(IREE_SV(R"({
+  IREE_ASSERT_OK(iree_tokenizer_huggingface_parse_postprocessor(kV1,
+                                                                IREE_SV(R"({
         "type": "TemplateProcessing",
         "single": [
           {"SpecialToken": {"id": "PREFIX", "type_id": 0}},
@@ -364,9 +398,10 @@ TEST(PostprocessorJson, TemplateIdsAreTypedAndRepresentable) {
     SCOPED_TRACE(ids);
     std::string json = Template(a, a + "," + tag + "," + b, ids);
     iree_tokenizer_postprocessor_t result;
-    IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT,
-                          iree_tokenizer_huggingface_parse_postprocessor(
-                              iree_make_cstring_view(json.c_str()), &result));
+    IREE_EXPECT_STATUS_IS(
+        IREE_STATUS_INVALID_ARGUMENT,
+        iree_tokenizer_huggingface_parse_postprocessor(
+            kV1, iree_make_cstring_view(json.c_str()), &result));
     EXPECT_FALSE(result.has_pair);
   }
   for (const char* type_id : {"-1", "-0", "256", "4294967297", R"("1")", "null",
@@ -380,9 +415,10 @@ TEST(PostprocessorJson, TemplateIdsAreTypedAndRepresentable) {
                              Template(a, a + "," + b + "," + special, "[1]")}) {
       SCOPED_TRACE(json);
       iree_tokenizer_postprocessor_t result;
-      IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT,
-                            iree_tokenizer_huggingface_parse_postprocessor(
-                                iree_make_cstring_view(json.c_str()), &result));
+      IREE_EXPECT_STATUS_IS(
+          IREE_STATUS_INVALID_ARGUMENT,
+          iree_tokenizer_huggingface_parse_postprocessor(
+              kV1, iree_make_cstring_view(json.c_str()), &result));
       EXPECT_FALSE(result.has_pair);
     }
   }
@@ -394,7 +430,7 @@ TEST(PostprocessorJson, TemplateIdsAreTypedAndRepresentable) {
                "[0,2147483647]", R"(["a","b"])");
   iree_tokenizer_postprocessor_t result;
   IREE_ASSERT_OK(iree_tokenizer_huggingface_parse_postprocessor(
-      iree_make_cstring_view(json.c_str()), &result));
+      kV1, iree_make_cstring_view(json.c_str()), &result));
   EXPECT_EQ(result.single.prefix_count, 2);
   EXPECT_EQ(result.pair.infix_count, 2);
   EXPECT_EQ(result.pair.suffix_count, 2);
@@ -421,9 +457,10 @@ TEST(PostprocessorJson, RejectsAmbiguousOrMistypedPieces) {
     SCOPED_TRACE(piece);
     std::string json = Template(piece, "", "[1]");
     iree_tokenizer_postprocessor_t result;
-    IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT,
-                          iree_tokenizer_huggingface_parse_postprocessor(
-                              iree_make_cstring_view(json.c_str()), &result));
+    IREE_EXPECT_STATUS_IS(
+        IREE_STATUS_INVALID_ARGUMENT,
+        iree_tokenizer_huggingface_parse_postprocessor(
+            kV1, iree_make_cstring_view(json.c_str()), &result));
     EXPECT_FALSE(result.has_pair);
   }
 }
@@ -438,22 +475,24 @@ TEST(PostprocessorJson, TemplatesRespectStreamingSequenceOrder) {
         Template(a, a + "," + tag, "[0]")}) {
     SCOPED_TRACE(json);
     iree_tokenizer_postprocessor_t result;
-    IREE_EXPECT_STATUS_IS(IREE_STATUS_UNIMPLEMENTED,
-                          iree_tokenizer_huggingface_parse_postprocessor(
-                              iree_make_cstring_view(json.c_str()), &result));
+    IREE_EXPECT_STATUS_IS(
+        IREE_STATUS_UNIMPLEMENTED,
+        iree_tokenizer_huggingface_parse_postprocessor(
+            kV1, iree_make_cstring_view(json.c_str()), &result));
     EXPECT_FALSE(result.has_pair);
   }
   for (const auto& json : {Template(a + "," + a, "", "[0]"),
                            Template(a, a + "," + b + "," + b, "[0]")}) {
     iree_tokenizer_postprocessor_t result;
-    IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT,
-                          iree_tokenizer_huggingface_parse_postprocessor(
-                              iree_make_cstring_view(json.c_str()), &result));
+    IREE_EXPECT_STATUS_IS(
+        IREE_STATUS_INVALID_ARGUMENT,
+        iree_tokenizer_huggingface_parse_postprocessor(
+            kV1, iree_make_cstring_view(json.c_str()), &result));
   }
   std::string json = Template(a, "", "[0]");
   iree_tokenizer_postprocessor_t result;
   IREE_ASSERT_OK(iree_tokenizer_huggingface_parse_postprocessor(
-      iree_make_cstring_view(json.c_str()), &result));
+      kV1, iree_make_cstring_view(json.c_str()), &result));
   EXPECT_TRUE(result.has_pair);
   EXPECT_EQ(iree_tokenizer_postprocessor_template_total_count(&result.pair),
             0u);
@@ -474,7 +513,7 @@ TEST(PostprocessorJson, RejectsAmbiguousOrMistypedContainers) {
     iree_tokenizer_postprocessor_t result;
     IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT,
                           iree_tokenizer_huggingface_parse_postprocessor(
-                              iree_make_cstring_view(json), &result));
+                              kV1, iree_make_cstring_view(json), &result));
     EXPECT_FALSE(result.has_pair);
   }
 }
@@ -484,7 +523,7 @@ TEST(PostprocessorJson, TemplateProcessingMaxPiecesExceeded) {
   iree_tokenizer_postprocessor_t pp;
   IREE_EXPECT_STATUS_IS(
       IREE_STATUS_INVALID_ARGUMENT,
-      iree_tokenizer_huggingface_parse_postprocessor(IREE_SV(R"({
+      iree_tokenizer_huggingface_parse_postprocessor(kV1, IREE_SV(R"({
         "type": "TemplateProcessing",
         "single": [
           {"SpecialToken": {"id": "BIG", "type_id": 0}},
@@ -508,7 +547,7 @@ TEST(PostprocessorJson, TemplateProcessingMissingSpecialToken) {
   iree_tokenizer_postprocessor_t pp;
   IREE_EXPECT_STATUS_IS(
       IREE_STATUS_NOT_FOUND,
-      iree_tokenizer_huggingface_parse_postprocessor(IREE_SV(R"({
+      iree_tokenizer_huggingface_parse_postprocessor(kV1, IREE_SV(R"({
         "type": "TemplateProcessing",
         "single": [
           {"SpecialToken": {"id": "MISSING", "type_id": 0}},
@@ -530,7 +569,8 @@ TEST(PostprocessorJson, TemplateProcessingMissingSpecialToken) {
 TEST(PostprocessorJson, SequenceByteLevelPlusTemplate) {
   // LLaMA 3 style: ByteLevel + TemplateProcessing.
   iree_tokenizer_postprocessor_t pp;
-  IREE_ASSERT_OK(iree_tokenizer_huggingface_parse_postprocessor(IREE_SV(R"({
+  IREE_ASSERT_OK(iree_tokenizer_huggingface_parse_postprocessor(kV1,
+                                                                IREE_SV(R"({
         "type": "Sequence",
         "processors": [
           {
@@ -574,7 +614,8 @@ TEST(PostprocessorJson, SequenceByteLevelPlusTemplate) {
 
 TEST(PostprocessorJson, NestedSequenceRetainsFlagsAndTemplate) {
   iree_tokenizer_postprocessor_t result;
-  IREE_ASSERT_OK(iree_tokenizer_huggingface_parse_postprocessor(IREE_SV(R"({
+  IREE_ASSERT_OK(iree_tokenizer_huggingface_parse_postprocessor(kV1,
+                                                                IREE_SV(R"({
     "type":"Sequence","processors":[
       {"type":"Sequence","processors":[
         {"type":"ByteLevel","trim_offsets":true,"add_prefix_space":false}
@@ -595,7 +636,7 @@ TEST(PostprocessorJson, SequenceCannotDiscardAnotherTemplate) {
   iree_tokenizer_postprocessor_t result;
   IREE_EXPECT_STATUS_IS(
       IREE_STATUS_UNIMPLEMENTED,
-      iree_tokenizer_huggingface_parse_postprocessor(IREE_SV(R"({
+      iree_tokenizer_huggingface_parse_postprocessor(kV1, IREE_SV(R"({
     "type":"Sequence","processors":[
       {"type":"BertProcessing","cls":["c",1],"sep":["s",2]},
       {"type":"Sequence","processors":[
@@ -610,7 +651,8 @@ TEST(PostprocessorJson, SequenceCannotDiscardAnotherTemplate) {
 TEST(PostprocessorJson, SequenceByteLevelOnly) {
   // A Sequence with only ByteLevel (no template).
   iree_tokenizer_postprocessor_t pp;
-  IREE_ASSERT_OK(iree_tokenizer_huggingface_parse_postprocessor(IREE_SV(R"({
+  IREE_ASSERT_OK(iree_tokenizer_huggingface_parse_postprocessor(kV1,
+                                                                IREE_SV(R"({
         "type": "Sequence",
         "processors": [
           {"type": "ByteLevel", "add_prefix_space": false, "trim_offsets": false}
@@ -633,8 +675,8 @@ TEST(PostprocessorJson, SequenceByteLevelOnly) {
 
 TEST(PostprocessorJson, NullValue) {
   iree_tokenizer_postprocessor_t pp;
-  IREE_ASSERT_OK(
-      iree_tokenizer_huggingface_parse_postprocessor(IREE_SV("null"), &pp));
+  IREE_ASSERT_OK(iree_tokenizer_huggingface_parse_postprocessor(
+      kV1, IREE_SV("null"), &pp));
 
   EXPECT_EQ(pp.single.prefix_count, 0);
   EXPECT_FALSE(iree_any_bit_set(
@@ -646,7 +688,7 @@ TEST(PostprocessorJson, NullValue) {
 TEST(PostprocessorJson, EmptyString) {
   iree_tokenizer_postprocessor_t pp;
   IREE_ASSERT_OK(iree_tokenizer_huggingface_parse_postprocessor(
-      iree_string_view_empty(), &pp));
+      kV1, iree_string_view_empty(), &pp));
 
   EXPECT_EQ(pp.single.prefix_count, 0);
 }
@@ -657,9 +699,10 @@ TEST(PostprocessorJson, EmptyString) {
 
 TEST(PostprocessorJson, UnsupportedType) {
   iree_tokenizer_postprocessor_t pp;
-  IREE_EXPECT_STATUS_IS(IREE_STATUS_UNIMPLEMENTED,
-                        iree_tokenizer_huggingface_parse_postprocessor(
-                            IREE_SV(R"({"type":"FutureProcessing"})"), &pp));
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_UNIMPLEMENTED,
+      iree_tokenizer_huggingface_parse_postprocessor(
+          kV1, IREE_SV(R"({"type":"FutureProcessing"})"), &pp));
 }
 
 }  // namespace

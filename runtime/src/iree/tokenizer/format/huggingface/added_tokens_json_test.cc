@@ -16,7 +16,8 @@ namespace {
 
 class AddedTokensJsonTest : public ::testing::Test {
  protected:
-  iree_allocator_t allocator_ = iree_allocator_system();
+  const iree_tokenizer_huggingface_reader_t reader_ = {
+      iree_allocator_system(), IREE_TOKENIZER_HUGGINGFACE_V1, {}};
 };
 
 TEST_F(AddedTokensJsonTest, EmptyArray) {
@@ -24,7 +25,7 @@ TEST_F(AddedTokensJsonTest, EmptyArray) {
   iree_string_view_t json = IREE_SV("[]");
   iree_tokenizer_huggingface_added_tokens_t tokens = {0};
   IREE_ASSERT_OK(
-      iree_tokenizer_huggingface_parse_added_tokens(json, allocator_, &tokens));
+      iree_tokenizer_huggingface_parse_added_tokens(json, &reader_, &tokens));
   EXPECT_EQ(tokens.count, 0u);
   iree_tokenizer_huggingface_added_tokens_free(&tokens);
 }
@@ -45,7 +46,7 @@ TEST_F(AddedTokensJsonTest, SingleToken) {
 
   iree_tokenizer_huggingface_added_tokens_t tokens = {0};
   IREE_ASSERT_OK(
-      iree_tokenizer_huggingface_parse_added_tokens(json, allocator_, &tokens));
+      iree_tokenizer_huggingface_parse_added_tokens(json, &reader_, &tokens));
   ASSERT_EQ(tokens.count, 1u);
 
   const iree_tokenizer_huggingface_added_token_t* token =
@@ -95,7 +96,7 @@ TEST_F(AddedTokensJsonTest, MultipleTokens) {
 
   iree_tokenizer_huggingface_added_tokens_t tokens = {0};
   IREE_ASSERT_OK(
-      iree_tokenizer_huggingface_parse_added_tokens(json, allocator_, &tokens));
+      iree_tokenizer_huggingface_parse_added_tokens(json, &reader_, &tokens));
   ASSERT_EQ(tokens.count, 3u);
 
   // Token 0: [PAD]
@@ -146,7 +147,7 @@ TEST_F(AddedTokensJsonTest, MissingBoolFieldError) {
 
   iree_tokenizer_huggingface_added_tokens_t tokens = {0};
   iree_status_t status =
-      iree_tokenizer_huggingface_parse_added_tokens(json, allocator_, &tokens);
+      iree_tokenizer_huggingface_parse_added_tokens(json, &reader_, &tokens);
   IREE_EXPECT_STATUS_IS(IREE_STATUS_NOT_FOUND, status);
 }
 
@@ -175,7 +176,7 @@ TEST_F(AddedTokensJsonTest, AllBoolFieldsPresent) {
 
   iree_tokenizer_huggingface_added_tokens_t tokens = {0};
   IREE_ASSERT_OK(
-      iree_tokenizer_huggingface_parse_added_tokens(json, allocator_, &tokens));
+      iree_tokenizer_huggingface_parse_added_tokens(json, &reader_, &tokens));
   ASSERT_EQ(tokens.count, 2u);
 
   // Normal token: only normalized flag set.
@@ -212,7 +213,7 @@ TEST_F(AddedTokensJsonTest, EscapedContent) {
 
   iree_tokenizer_huggingface_added_tokens_t tokens = {0};
   IREE_ASSERT_OK(
-      iree_tokenizer_huggingface_parse_added_tokens(json, allocator_, &tokens));
+      iree_tokenizer_huggingface_parse_added_tokens(json, &reader_, &tokens));
   ASSERT_EQ(tokens.count, 1u);
 
   const iree_tokenizer_huggingface_added_token_t* token =
@@ -238,7 +239,7 @@ TEST_F(AddedTokensJsonTest, UnknownKeyError) {
 
   iree_tokenizer_huggingface_added_tokens_t tokens = {0};
   iree_status_t status =
-      iree_tokenizer_huggingface_parse_added_tokens(json, allocator_, &tokens);
+      iree_tokenizer_huggingface_parse_added_tokens(json, &reader_, &tokens);
   IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT, status);
 }
 
@@ -258,7 +259,7 @@ TEST_F(AddedTokensJsonTest, RejectsAmbiguousDeclarations) {
     IREE_EXPECT_STATUS_IS(
         IREE_STATUS_INVALID_ARGUMENT,
         iree_tokenizer_huggingface_parse_added_tokens(
-            iree_make_cstring_view(json.c_str()), allocator_, &tokens));
+            iree_make_cstring_view(json.c_str()), &reader_, &tokens));
     EXPECT_EQ(tokens.count, 0u);
     EXPECT_EQ(tokens.tokens, nullptr);
     iree_tokenizer_huggingface_added_tokens_free(&tokens);
@@ -275,7 +276,7 @@ TEST_F(AddedTokensJsonTest, MissingIdError) {
 
   iree_tokenizer_huggingface_added_tokens_t tokens = {0};
   iree_status_t status =
-      iree_tokenizer_huggingface_parse_added_tokens(json, allocator_, &tokens);
+      iree_tokenizer_huggingface_parse_added_tokens(json, &reader_, &tokens);
   IREE_EXPECT_STATUS_IS(IREE_STATUS_NOT_FOUND, status);
 }
 
@@ -289,7 +290,7 @@ TEST_F(AddedTokensJsonTest, MissingContentError) {
 
   iree_tokenizer_huggingface_added_tokens_t tokens = {0};
   iree_status_t status =
-      iree_tokenizer_huggingface_parse_added_tokens(json, allocator_, &tokens);
+      iree_tokenizer_huggingface_parse_added_tokens(json, &reader_, &tokens);
   IREE_EXPECT_STATUS_IS(IREE_STATUS_NOT_FOUND, status);
 }
 

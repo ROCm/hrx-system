@@ -149,14 +149,13 @@ iree_status_t iree_tokenizer_wordpiece_model_allocate(
                          "non-empty continuing_subword_prefix requires data"));
   }
   // Resolve UNK token from vocabulary.
-  iree_tokenizer_special_ids_t special_ids =
-      iree_tokenizer_vocab_special_ids(vocab);
-  iree_tokenizer_token_id_t unk_token_id = special_ids.unk;
+  iree_tokenizer_token_id_t unk_token_id =
+      iree_tokenizer_vocab_model_unknown_id(vocab);
   if (unk_token_id == IREE_TOKENIZER_TOKEN_ID_INVALID) {
     IREE_RETURN_AND_END_ZONE(
         z0, iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
                              "WordPiece model requires [UNK] token in "
-                             "vocabulary (none found via special_ids)"));
+                             "model vocabulary"));
   }
 
   iree_host_size_t max_token_length =

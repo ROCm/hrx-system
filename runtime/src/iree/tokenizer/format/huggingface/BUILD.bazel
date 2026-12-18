@@ -27,10 +27,22 @@ iree_runtime_cc_library(
 )
 
 iree_runtime_cc_library(
+    name = "reader",
+    srcs = ["reader.c"],
+    hdrs = ["reader.h"],
+    visibility = ["//visibility:private"],
+    deps = [
+        "//runtime/src/iree/base",
+        "//runtime/src/iree/base/internal:json",
+    ],
+)
+
+iree_runtime_cc_library(
     name = "added_tokens_json",
     srcs = ["added_tokens_json.c"],
     hdrs = ["added_tokens_json.h"],
     deps = [
+        ":reader",
         "//runtime/src/iree/base",
         "//runtime/src/iree/base/internal:json",
         "//runtime/src/iree/tokenizer:types",
@@ -55,6 +67,7 @@ iree_runtime_cc_library(
     deps = [
         ":metaspace_json",
         ":pattern_json",
+        ":reader",
         "//runtime/src/iree/base",
         "//runtime/src/iree/base/internal:json",
         "//runtime/src/iree/base/internal:unicode",
@@ -94,6 +107,7 @@ iree_runtime_cc_library(
     hdrs = ["metaspace_json.h"],
     visibility = ["//visibility:private"],
     deps = [
+        ":reader",
         "//runtime/src/iree/base",
         "//runtime/src/iree/base/internal:json",
         "//runtime/src/iree/tokenizer:piece",
@@ -106,6 +120,7 @@ iree_runtime_cc_library(
     hdrs = ["model_json.h"],
     deps = [
         ":added_tokens_json",
+        ":reader",
         ":types",
         "//runtime/src/iree/base",
         "//runtime/src/iree/base/internal:json",
@@ -143,6 +158,7 @@ iree_runtime_cc_library(
     hdrs = ["normalizer_json.h"],
     deps = [
         ":pattern_json",
+        ":reader",
         "//runtime/src/iree/base",
         "//runtime/src/iree/base/internal:json",
         "//runtime/src/iree/tokenizer:normalizer",
@@ -192,8 +208,10 @@ iree_runtime_cc_library(
     hdrs = ["pattern_json.h"],
     visibility = ["//visibility:private"],
     deps = [
+        ":reader",
         "//runtime/src/iree/base",
         "//runtime/src/iree/base/internal:json",
+        "//runtime/src/iree/tokenizer/regex:flags",
     ],
 )
 
@@ -202,6 +220,7 @@ iree_runtime_cc_library(
     srcs = ["postprocessor_json.c"],
     hdrs = ["postprocessor_json.h"],
     deps = [
+        ":reader",
         "//runtime/src/iree/base",
         "//runtime/src/iree/base/internal:json",
         "//runtime/src/iree/tokenizer:postprocessor",
@@ -226,9 +245,11 @@ iree_runtime_cc_library(
     deps = [
         ":metaspace_json",
         ":pattern_json",
+        ":reader",
         ":types",
         "//runtime/src/iree/base",
         "//runtime/src/iree/base/internal:json",
+        "//runtime/src/iree/base/internal:unicode",
         "//runtime/src/iree/tokenizer:piece",
         "//runtime/src/iree/tokenizer:segmenter",
         "//runtime/src/iree/tokenizer/regex:compile",
@@ -260,9 +281,11 @@ iree_runtime_cc_library(
     deps = [
         ":added_tokens_json",
         ":decoder_json",
+        ":metaspace_json",
         ":model_json",
         ":normalizer_json",
         ":postprocessor_json",
+        ":reader",
         ":segmenter_json",
         "//runtime/src/iree/base",
         "//runtime/src/iree/base/internal:json",

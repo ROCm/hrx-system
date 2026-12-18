@@ -11,9 +11,11 @@
 #include "iree/base/internal/json.h"
 #include "iree/tokenizer/format/huggingface/added_tokens_json.h"
 #include "iree/tokenizer/format/huggingface/decoder_json.h"
+#include "iree/tokenizer/format/huggingface/metaspace_json.h"
 #include "iree/tokenizer/format/huggingface/model_json.h"
 #include "iree/tokenizer/format/huggingface/normalizer_json.h"
 #include "iree/tokenizer/format/huggingface/postprocessor_json.h"
+#include "iree/tokenizer/format/huggingface/reader.h"
 #include "iree/tokenizer/format/huggingface/segmenter_json.h"
 #include "iree/tokenizer/normalizer.h"
 #include "iree/tokenizer/normalizer/span.h"
@@ -33,61 +35,70 @@ enum {
   IREE_TOKENIZER_SECTION_POST_PROCESSOR,
   IREE_TOKENIZER_SECTION_DECODER,
   IREE_TOKENIZER_SECTION_MODEL,
+  IREE_TOKENIZER_SECTION_PIECE_NORMALIZER,
+  IREE_TOKENIZER_SECTION_ROLE_TO_TOKEN,
 };
 
-static const iree_string_view_t kSectionNames[] = {
-    [IREE_TOKENIZER_SECTION_VERSION] = IREE_SVL("version"),
-    [IREE_TOKENIZER_SECTION_TRUNCATION] = IREE_SVL("truncation"),
-    [IREE_TOKENIZER_SECTION_PADDING] = IREE_SVL("padding"),
-    [IREE_TOKENIZER_SECTION_ADDED_TOKENS] = IREE_SVL("added_tokens"),
-    [IREE_TOKENIZER_SECTION_NORMALIZER] = IREE_SVL("normalizer"),
-    [IREE_TOKENIZER_SECTION_PRE_TOKENIZER] = IREE_SVL("pre_tokenizer"),
-    [IREE_TOKENIZER_SECTION_POST_PROCESSOR] = IREE_SVL("post_processor"),
-    [IREE_TOKENIZER_SECTION_DECODER] = IREE_SVL("decoder"),
-    [IREE_TOKENIZER_SECTION_MODEL] = IREE_SVL("model"),
+// Locate the boundaries of the potentially large model in a single walk.
+// Version-dependent validation follows because any key may occur first.
+static const iree_tokenizer_huggingface_field_t kSections[] = {
+    [IREE_TOKENIZER_SECTION_VERSION] = {IREE_SVL("version"),
+                                        IREE_JSON_VALUE_TYPE_STRING, false},
+    [IREE_TOKENIZER_SECTION_TRUNCATION] = {IREE_SVL("truncation"),
+                                           IREE_JSON_VALUE_TYPE_OBJECT, true},
+    [IREE_TOKENIZER_SECTION_PADDING] = {IREE_SVL("padding"),
+                                        IREE_JSON_VALUE_TYPE_OBJECT, true},
+    [IREE_TOKENIZER_SECTION_ADDED_TOKENS] = {IREE_SVL("added_tokens"),
+                                             IREE_JSON_VALUE_TYPE_ARRAY, true},
+    [IREE_TOKENIZER_SECTION_NORMALIZER] = {IREE_SVL("normalizer"),
+                                           IREE_JSON_VALUE_TYPE_OBJECT, true},
+    [IREE_TOKENIZER_SECTION_PRE_TOKENIZER] = {IREE_SVL("pre_tokenizer"),
+                                              IREE_JSON_VALUE_TYPE_OBJECT,
+                                              true},
+    [IREE_TOKENIZER_SECTION_POST_PROCESSOR] = {IREE_SVL("post_processor"),
+                                               IREE_JSON_VALUE_TYPE_OBJECT,
+                                               true},
+    [IREE_TOKENIZER_SECTION_DECODER] = {IREE_SVL("decoder"),
+                                        IREE_JSON_VALUE_TYPE_OBJECT, true},
+    [IREE_TOKENIZER_SECTION_MODEL] = {IREE_SVL("model"),
+                                      IREE_JSON_VALUE_TYPE_OBJECT, false},
+    [IREE_TOKENIZER_SECTION_PIECE_NORMALIZER] = {IREE_SVL("piece_normalizer"),
+                                                 IREE_JSON_VALUE_TYPE_OBJECT,
+                                                 true},
+    [IREE_TOKENIZER_SECTION_ROLE_TO_TOKEN] = {IREE_SVL("role_to_token"),
+                                              IREE_JSON_VALUE_TYPE_OBJECT,
+                                              true},
 };
 
-// Borrow each section in a single walk. In particular, the potentially large
-// vocabulary is traversed only once to find the boundaries of the sections.
-static iree_status_t iree_tokenizer_huggingface_read_section(
-    void* user_data, iree_string_view_t key, iree_json_value_type_t type,
-    iree_string_view_t value) {
-  iree_string_view_t* sections = user_data;
-  iree_host_size_t index = 0;
-  while (index < IREE_ARRAYSIZE(kSectionNames) &&
-         !iree_string_view_equal(key, kSectionNames[index])) {
-    ++index;
-  }
-  if (index == IREE_ARRAYSIZE(kSectionNames) || sections[index].data) {
-    return iree_make_status(
-        IREE_STATUS_INVALID_ARGUMENT, "%s tokenizer.json section '%.*s'",
-        index == IREE_ARRAYSIZE(kSectionNames) ? "unknown" : "duplicate",
-        (int)key.size, key.data);
-  }
-
-  if (index == IREE_TOKENIZER_SECTION_VERSION) {
-    if (type != IREE_JSON_VALUE_TYPE_STRING ||
-        !iree_string_view_equal(value, IREE_SV("1.0"))) {
-      return iree_make_status(
-          IREE_STATUS_INVALID_ARGUMENT,
-          "tokenizer.json version must be the string '1.0'");
-    }
-  } else if (type == IREE_JSON_VALUE_TYPE_NULL &&
-             index != IREE_TOKENIZER_SECTION_MODEL) {
-    // A null section has no contents. Retain its address to detect duplicates.
-    value.size = 0;
-  } else if (index == IREE_TOKENIZER_SECTION_ADDED_TOKENS) {
-    if (type != IREE_JSON_VALUE_TYPE_ARRAY) {
+static iree_status_t iree_tokenizer_huggingface_read_document(
+    iree_string_view_t json, iree_string_view_t* out_sections,
+    iree_tokenizer_huggingface_version_t* out_version) {
+  IREE_RETURN_IF_ERROR(iree_json_consume_insignificant(&json));
+  IREE_RETURN_IF_ERROR(
+      iree_tokenizer_huggingface_read_object(
+          json, kSections, IREE_ARRAYSIZE(kSections), out_sections),
+      "in tokenizer.json");
+  iree_string_view_t version = out_sections[IREE_TOKENIZER_SECTION_VERSION];
+  if (iree_string_view_equal(version, IREE_SV("2.0"))) {
+    *out_version = IREE_TOKENIZER_HUGGINGFACE_V2;
+  } else if (!version.data || iree_string_view_equal(version, IREE_SV("1.0"))) {
+    if (out_sections[IREE_TOKENIZER_SECTION_PIECE_NORMALIZER].data ||
+        out_sections[IREE_TOKENIZER_SECTION_ROLE_TO_TOKEN].data) {
       return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                              "added_tokens must be an array or null");
+                              "piece_normalizer and role_to_token require "
+                              "tokenizer.json version 2.0");
     }
-  } else if (type != IREE_JSON_VALUE_TYPE_OBJECT) {
+    *out_version = IREE_TOKENIZER_HUGGINGFACE_V1;
+  } else {
     return iree_make_status(
-        IREE_STATUS_INVALID_ARGUMENT, "%.*s must be an object%s", (int)key.size,
-        key.data, index == IREE_TOKENIZER_SECTION_MODEL ? "" : " or null");
+        IREE_STATUS_INVALID_ARGUMENT,
+        "unsupported tokenizer.json version '%.*s' (expected 1.0 or 2.0)",
+        (int)version.size, version.data);
   }
-
-  sections[index] = value;
+  if (!out_sections[IREE_TOKENIZER_SECTION_MODEL].data) {
+    return iree_make_status(IREE_STATUS_NOT_FOUND,
+                            "missing tokenizer.json model");
+  }
   return iree_ok_status();
 }
 
@@ -274,17 +285,16 @@ iree_status_t iree_tokenizer_parse_huggingface_json(
   IREE_ASSERT_ARGUMENT(builder);
   IREE_TRACE_ZONE_BEGIN(z0);
 
-  iree_string_view_t sections[IREE_ARRAYSIZE(kSectionNames)] = {0};
-  iree_status_t status = iree_json_consume_insignificant(&json);
-  if (iree_status_is_ok(status)) {
-    status = iree_json_enumerate_object_typed(
-        json, iree_tokenizer_huggingface_read_section, sections);
-  }
-  if (iree_status_is_ok(status) &&
-      !sections[IREE_TOKENIZER_SECTION_MODEL].data) {
-    status =
-        iree_make_status(IREE_STATUS_NOT_FOUND, "missing tokenizer.json model");
-  }
+  iree_string_view_t sections[IREE_ARRAYSIZE(kSections)];
+  iree_tokenizer_huggingface_version_t version;
+  IREE_RETURN_AND_END_ZONE_IF_ERROR(
+      z0, iree_tokenizer_huggingface_read_document(json, sections, &version));
+  const iree_tokenizer_huggingface_reader_t reader = {
+      .allocator = builder->allocator,
+      .version = version,
+      .role_to_token = sections[IREE_TOKENIZER_SECTION_ROLE_TO_TOKEN],
+  };
+  iree_status_t status = iree_ok_status();
 
   // Other components depend on added tokens regardless of declaration order.
   iree_allocator_t allocator = builder->allocator;
@@ -292,15 +302,14 @@ iree_status_t iree_tokenizer_parse_huggingface_json(
   if (iree_status_is_ok(status) &&
       sections[IREE_TOKENIZER_SECTION_ADDED_TOKENS].size) {
     status = iree_tokenizer_huggingface_parse_added_tokens(
-        sections[IREE_TOKENIZER_SECTION_ADDED_TOKENS], allocator,
-        &added_tokens);
+        sections[IREE_TOKENIZER_SECTION_ADDED_TOKENS], &reader, &added_tokens);
   }
 
   iree_tokenizer_normalizer_t* normalizer = NULL;
   if (iree_status_is_ok(status) &&
       sections[IREE_TOKENIZER_SECTION_NORMALIZER].size) {
     status = iree_tokenizer_huggingface_parse_normalizer(
-        sections[IREE_TOKENIZER_SECTION_NORMALIZER], allocator, &normalizer);
+        sections[IREE_TOKENIZER_SECTION_NORMALIZER], &reader, &normalizer);
   }
 
   // Build special_tokens collections from added_tokens.
@@ -341,7 +350,7 @@ iree_status_t iree_tokenizer_parse_huggingface_json(
   if (iree_status_is_ok(status) &&
       sections[IREE_TOKENIZER_SECTION_PRE_TOKENIZER].size) {
     status = iree_tokenizer_huggingface_parse_segmenter(
-        sections[IREE_TOKENIZER_SECTION_PRE_TOKENIZER], allocator, &segmenter,
+        sections[IREE_TOKENIZER_SECTION_PRE_TOKENIZER], &reader, &segmenter,
         &pre_tokenizer);
   }
   if (iree_status_is_ok(status) && segmenter) {
@@ -349,7 +358,13 @@ iree_status_t iree_tokenizer_parse_huggingface_json(
   }
 
   if (iree_status_is_ok(status)) {
-    builder->piece_normalizer = pre_tokenizer.piece_normalizer;
+    if (sections[IREE_TOKENIZER_SECTION_PIECE_NORMALIZER].size) {
+      status = iree_tokenizer_huggingface_parse_piece_normalizer(
+          sections[IREE_TOKENIZER_SECTION_PIECE_NORMALIZER],
+          &builder->piece_normalizer);
+    } else {
+      builder->piece_normalizer = pre_tokenizer.piece_normalizer;
+    }
   }
 
   if (iree_status_is_ok(status) && normalizer) {
@@ -365,7 +380,7 @@ iree_status_t iree_tokenizer_parse_huggingface_json(
   if (iree_status_is_ok(status)) {
     iree_string_view_t value = sections[IREE_TOKENIZER_SECTION_DECODER];
     status = iree_tokenizer_huggingface_parse_decoder(
-        value.size ? value : IREE_SV("null"), allocator, &decoder,
+        value.size ? value : IREE_SV("null"), &reader, &decoder,
         &decode_transform);
   }
   if (iree_status_is_ok(status) && decoder) {
@@ -377,7 +392,8 @@ iree_status_t iree_tokenizer_parse_huggingface_json(
       sections[IREE_TOKENIZER_SECTION_POST_PROCESSOR].size) {
     iree_tokenizer_postprocessor_t postprocessor = {0};
     status = iree_tokenizer_huggingface_parse_postprocessor(
-        sections[IREE_TOKENIZER_SECTION_POST_PROCESSOR], &postprocessor);
+        version, sections[IREE_TOKENIZER_SECTION_POST_PROCESSOR],
+        &postprocessor);
     if (iree_status_is_ok(status)) {
       iree_tokenizer_builder_set_postprocessor(builder, postprocessor);
     }
@@ -389,7 +405,7 @@ iree_status_t iree_tokenizer_parse_huggingface_json(
   if (iree_status_is_ok(status)) {
     status = iree_tokenizer_huggingface_parse_model(
         sections[IREE_TOKENIZER_SECTION_MODEL], &added_tokens,
-        pre_tokenizer.flags, allocator, &parsed_model, &parsed_vocab);
+        pre_tokenizer.flags, &reader, &parsed_model, &parsed_vocab);
   }
   if (iree_status_is_ok(status) && parsed_model) {
     iree_tokenizer_builder_set_model(builder, parsed_model);

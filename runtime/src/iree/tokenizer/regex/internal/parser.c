@@ -644,7 +644,7 @@ static iree_tokenizer_regex_ast_node_t* iree_tokenizer_regex_maximal_run(
 //===----------------------------------------------------------------------===//
 
 iree_status_t iree_tokenizer_regex_parse(
-    iree_string_view_t pattern, bool case_insensitive,
+    iree_string_view_t pattern, iree_tokenizer_regex_compile_flags_t flags,
     iree_arena_allocator_t* arena, iree_tokenizer_regex_ast_node_t** out_ast,
     iree_tokenizer_regex_parse_error_t* out_error) {
   if (!arena) {
@@ -657,9 +657,10 @@ iree_status_t iree_tokenizer_regex_parse(
 
   iree_tokenizer_regex_parser_t parser;
   memset(&parser, 0, sizeof(parser));  // Zeroes status to iree_ok_status().
-  iree_tokenizer_regex_lexer_initialize(&parser.lexer, pattern);
+  iree_tokenizer_regex_lexer_initialize(&parser.lexer, pattern, flags);
   parser.arena = arena;
-  parser.case_insensitive = case_insensitive;
+  parser.case_insensitive = iree_any_bit_set(
+      flags, IREE_TOKENIZER_UTIL_REGEX_COMPILE_FLAG_CASE_INSENSITIVE);
 
   iree_tokenizer_regex_ast_node_t* ast =
       iree_tokenizer_regex_parser_parse_alternation(&parser);

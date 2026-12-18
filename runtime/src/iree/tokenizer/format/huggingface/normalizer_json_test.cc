@@ -14,7 +14,8 @@ namespace {
 
 class NormalizerJsonTest : public ::testing::Test {
  protected:
-  iree_allocator_t allocator_ = iree_allocator_system();
+  const iree_tokenizer_huggingface_reader_t reader_ = {
+      iree_allocator_system(), IREE_TOKENIZER_HUGGINGFACE_V1, {}};
 };
 
 //===----------------------------------------------------------------------===//
@@ -24,7 +25,7 @@ class NormalizerJsonTest : public ::testing::Test {
 TEST_F(NormalizerJsonTest, NullNormalizer) {
   iree_tokenizer_normalizer_t* normalizer = nullptr;
   IREE_ASSERT_OK(iree_tokenizer_huggingface_parse_normalizer(
-      IREE_SV("null"), allocator_, &normalizer));
+      IREE_SV("null"), &reader_, &normalizer));
   EXPECT_EQ(normalizer, nullptr);
 }
 
@@ -35,7 +36,7 @@ TEST_F(NormalizerJsonTest, NullNormalizer) {
 TEST_F(NormalizerJsonTest, LowercaseNormalizer) {
   iree_tokenizer_normalizer_t* normalizer = nullptr;
   IREE_ASSERT_OK(iree_tokenizer_huggingface_parse_normalizer(
-      IREE_SV(R"({"type":"Lowercase"})"), allocator_, &normalizer));
+      IREE_SV(R"({"type":"Lowercase"})"), &reader_, &normalizer));
   EXPECT_NE(normalizer, nullptr);
   iree_tokenizer_normalizer_free(normalizer);
 }
@@ -47,7 +48,7 @@ TEST_F(NormalizerJsonTest, LowercaseNormalizer) {
 TEST_F(NormalizerJsonTest, NFCNormalizer) {
   iree_tokenizer_normalizer_t* normalizer = nullptr;
   IREE_ASSERT_OK(iree_tokenizer_huggingface_parse_normalizer(
-      IREE_SV(R"({"type":"NFC"})"), allocator_, &normalizer));
+      IREE_SV(R"({"type":"NFC"})"), &reader_, &normalizer));
   EXPECT_NE(normalizer, nullptr);
   iree_tokenizer_normalizer_free(normalizer);
 }
@@ -60,7 +61,7 @@ TEST_F(NormalizerJsonTest, StripNormalizerBoth) {
   iree_tokenizer_normalizer_t* normalizer = nullptr;
   IREE_ASSERT_OK(iree_tokenizer_huggingface_parse_normalizer(
       IREE_SV(R"({"type":"Strip","strip_left":true,"strip_right":true})"),
-      allocator_, &normalizer));
+      &reader_, &normalizer));
   EXPECT_NE(normalizer, nullptr);
   iree_tokenizer_normalizer_free(normalizer);
 }
@@ -69,7 +70,7 @@ TEST_F(NormalizerJsonTest, StripNormalizerLeftOnly) {
   iree_tokenizer_normalizer_t* normalizer = nullptr;
   IREE_ASSERT_OK(iree_tokenizer_huggingface_parse_normalizer(
       IREE_SV(R"({"type":"Strip","strip_left":true,"strip_right":false})"),
-      allocator_, &normalizer));
+      &reader_, &normalizer));
   EXPECT_NE(normalizer, nullptr);
   iree_tokenizer_normalizer_free(normalizer);
 }
@@ -78,7 +79,7 @@ TEST_F(NormalizerJsonTest, StripNormalizerMissingFieldsError) {
   // strip_left and strip_right are required (no serde default in HF).
   iree_tokenizer_normalizer_t* normalizer = nullptr;
   iree_status_t status = iree_tokenizer_huggingface_parse_normalizer(
-      IREE_SV(R"({"type":"Strip"})"), allocator_, &normalizer);
+      IREE_SV(R"({"type":"Strip"})"), &reader_, &normalizer);
   IREE_EXPECT_STATUS_IS(IREE_STATUS_NOT_FOUND, status);
 }
 
@@ -87,7 +88,7 @@ TEST_F(NormalizerJsonTest, StripNormalizerBothFalse) {
   iree_tokenizer_normalizer_t* normalizer = nullptr;
   IREE_ASSERT_OK(iree_tokenizer_huggingface_parse_normalizer(
       IREE_SV(R"({"type":"Strip","strip_left":false,"strip_right":false})"),
-      allocator_, &normalizer));
+      &reader_, &normalizer));
   EXPECT_NE(normalizer, nullptr);
   iree_tokenizer_normalizer_free(normalizer);
 }
@@ -99,7 +100,7 @@ TEST_F(NormalizerJsonTest, StripNormalizerBothFalse) {
 TEST_F(NormalizerJsonTest, PrependNormalizerAscii) {
   iree_tokenizer_normalizer_t* normalizer = nullptr;
   IREE_ASSERT_OK(iree_tokenizer_huggingface_parse_normalizer(
-      IREE_SV(R"({"type":"Prepend","prepend":"X"})"), allocator_, &normalizer));
+      IREE_SV(R"({"type":"Prepend","prepend":"X"})"), &reader_, &normalizer));
   EXPECT_NE(normalizer, nullptr);
   iree_tokenizer_normalizer_free(normalizer);
 }
@@ -108,7 +109,7 @@ TEST_F(NormalizerJsonTest, PrependNormalizerUnicode) {
   // U+2581 "▁" used by SentencePiece.
   iree_tokenizer_normalizer_t* normalizer = nullptr;
   IREE_ASSERT_OK(iree_tokenizer_huggingface_parse_normalizer(
-      IREE_SV(R"({"type":"Prepend","prepend":"\u2581"})"), allocator_,
+      IREE_SV(R"({"type":"Prepend","prepend":"\u2581"})"), &reader_,
       &normalizer));
   EXPECT_NE(normalizer, nullptr);
   iree_tokenizer_normalizer_free(normalizer);
@@ -121,7 +122,7 @@ TEST_F(NormalizerJsonTest, PrependNormalizerUnicode) {
 TEST_F(NormalizerJsonTest, StripAccentsNormalizer) {
   iree_tokenizer_normalizer_t* normalizer = nullptr;
   IREE_ASSERT_OK(iree_tokenizer_huggingface_parse_normalizer(
-      IREE_SV(R"({"type":"StripAccents"})"), allocator_, &normalizer));
+      IREE_SV(R"({"type":"StripAccents"})"), &reader_, &normalizer));
   EXPECT_NE(normalizer, nullptr);
   iree_tokenizer_normalizer_free(normalizer);
 }
@@ -134,7 +135,7 @@ TEST_F(NormalizerJsonTest, BertNormalizerMissingFieldsError) {
   // clean_text, handle_chinese_chars, lowercase are required.
   iree_tokenizer_normalizer_t* normalizer = nullptr;
   iree_status_t status = iree_tokenizer_huggingface_parse_normalizer(
-      IREE_SV(R"({"type":"BertNormalizer"})"), allocator_, &normalizer);
+      IREE_SV(R"({"type":"BertNormalizer"})"), &reader_, &normalizer);
   IREE_EXPECT_STATUS_IS(IREE_STATUS_NOT_FOUND, status);
 }
 
@@ -145,7 +146,7 @@ TEST_F(NormalizerJsonTest, BertNormalizerAllTrue) {
       IREE_SV(R"({"type":"BertNormalizer","clean_text":true,)"
               R"("handle_chinese_chars":true,"strip_accents":null,)"
               R"("lowercase":true})"),
-      allocator_, &normalizer));
+      &reader_, &normalizer));
   EXPECT_NE(normalizer, nullptr);
   iree_tokenizer_normalizer_free(normalizer);
 }
@@ -156,7 +157,7 @@ TEST_F(NormalizerJsonTest, BertNormalizerAllFalse) {
       IREE_SV(R"({"type":"BertNormalizer","clean_text":false,)"
               R"("handle_chinese_chars":false,"strip_accents":false,)"
               R"("lowercase":false})"),
-      allocator_, &normalizer));
+      &reader_, &normalizer));
   EXPECT_NE(normalizer, nullptr);
   iree_tokenizer_normalizer_free(normalizer);
 }
@@ -168,7 +169,7 @@ TEST_F(NormalizerJsonTest, BertNormalizerStripAccentsNull) {
       IREE_SV(R"({"type":"BertNormalizer","clean_text":true,)"
               R"("handle_chinese_chars":true,"strip_accents":null,)"
               R"("lowercase":true})"),
-      allocator_, &normalizer));
+      &reader_, &normalizer));
   EXPECT_NE(normalizer, nullptr);
   iree_tokenizer_normalizer_free(normalizer);
 }
@@ -184,7 +185,7 @@ TEST_F(NormalizerJsonTest, SequenceNormalizerMultipleTypes) {
               R"({"type":"Lowercase"},)"
               R"({"type":"Strip","strip_left":true,"strip_right":true})"
               R"(]})"),
-      allocator_, &normalizer));
+      &reader_, &normalizer));
   EXPECT_NE(normalizer, nullptr);
   iree_tokenizer_normalizer_free(normalizer);
 }
@@ -193,7 +194,7 @@ TEST_F(NormalizerJsonTest, SequenceNormalizerEmpty) {
   // Empty sequence compacts to NULL (passthrough).
   iree_tokenizer_normalizer_t* normalizer = nullptr;
   IREE_ASSERT_OK(iree_tokenizer_huggingface_parse_normalizer(
-      IREE_SV(R"({"type":"Sequence","normalizers":[]})"), allocator_,
+      IREE_SV(R"({"type":"Sequence","normalizers":[]})"), &reader_,
       &normalizer));
   EXPECT_EQ(normalizer, nullptr);
 }
@@ -203,7 +204,7 @@ TEST_F(NormalizerJsonTest, SequenceNormalizerSingleChild) {
   iree_tokenizer_normalizer_t* normalizer = nullptr;
   IREE_ASSERT_OK(iree_tokenizer_huggingface_parse_normalizer(
       IREE_SV(R"({"type":"Sequence","normalizers":[{"type":"Lowercase"}]})"),
-      allocator_, &normalizer));
+      &reader_, &normalizer));
   EXPECT_NE(normalizer, nullptr);
   iree_tokenizer_normalizer_free(normalizer);
 }
@@ -215,7 +216,7 @@ TEST_F(NormalizerJsonTest, SequenceNormalizerSingleChild) {
 TEST_F(NormalizerJsonTest, UnsupportedNormalizerError) {
   iree_tokenizer_normalizer_t* normalizer = nullptr;
   iree_status_t status = iree_tokenizer_huggingface_parse_normalizer(
-      IREE_SV(R"({"type":"SomeUnknownNormalizer"})"), allocator_, &normalizer);
+      IREE_SV(R"({"type":"SomeUnknownNormalizer"})"), &reader_, &normalizer);
   IREE_EXPECT_STATUS_IS(IREE_STATUS_UNIMPLEMENTED, status);
   EXPECT_EQ(normalizer, nullptr);
 }
@@ -225,7 +226,7 @@ TEST_F(NormalizerJsonTest, MissingTypeField) {
   IREE_EXPECT_STATUS_IS(
       IREE_STATUS_NOT_FOUND,
       iree_tokenizer_huggingface_parse_normalizer(
-          IREE_SV(R"({"not_type":"Lowercase"})"), allocator_, &normalizer));
+          IREE_SV(R"({"not_type":"Lowercase"})"), &reader_, &normalizer));
   EXPECT_EQ(normalizer, nullptr);
 }
 
@@ -238,7 +239,7 @@ TEST_F(NormalizerJsonTest, PrecompiledNormalizerEmptyTrie) {
   iree_tokenizer_normalizer_t* normalizer = nullptr;
   IREE_ASSERT_OK(iree_tokenizer_huggingface_parse_normalizer(
       IREE_SV(R"({"type":"Precompiled","precompiled_charsmap":"AAAAAA=="})"),
-      allocator_, &normalizer));
+      &reader_, &normalizer));
   EXPECT_NE(normalizer, nullptr);
   iree_tokenizer_normalizer_free(normalizer);
 }
@@ -246,7 +247,7 @@ TEST_F(NormalizerJsonTest, PrecompiledNormalizerEmptyTrie) {
 TEST_F(NormalizerJsonTest, PrecompiledNormalizerMissingCharsmap) {
   iree_tokenizer_normalizer_t* normalizer = nullptr;
   iree_status_t status = iree_tokenizer_huggingface_parse_normalizer(
-      IREE_SV(R"({"type":"Precompiled"})"), allocator_, &normalizer);
+      IREE_SV(R"({"type":"Precompiled"})"), &reader_, &normalizer);
   IREE_EXPECT_STATUS_IS(IREE_STATUS_NOT_FOUND, status);
   EXPECT_EQ(normalizer, nullptr);
 }
@@ -256,7 +257,7 @@ TEST_F(NormalizerJsonTest, PrecompiledNormalizerInvalidBase64) {
   iree_tokenizer_normalizer_t* normalizer = nullptr;
   iree_status_t status = iree_tokenizer_huggingface_parse_normalizer(
       IREE_SV(R"({"type":"Precompiled","precompiled_charsmap":"!!!"})"),
-      allocator_, &normalizer);
+      &reader_, &normalizer);
   IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT, status);
   EXPECT_EQ(normalizer, nullptr);
 }
@@ -266,7 +267,7 @@ TEST_F(NormalizerJsonTest, PrecompiledNormalizerTruncatedData) {
   iree_tokenizer_normalizer_t* normalizer = nullptr;
   iree_status_t status = iree_tokenizer_huggingface_parse_normalizer(
       IREE_SV(R"({"type":"Precompiled","precompiled_charsmap":"AQI="})"),
-      allocator_, &normalizer);
+      &reader_, &normalizer);
   IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT, status);
   EXPECT_EQ(normalizer, nullptr);
 }
@@ -277,8 +278,8 @@ TEST_F(NormalizerJsonTest, PrecompiledNormalizerEmptyBase64) {
   // normalization.
   iree_tokenizer_normalizer_t* normalizer = nullptr;
   IREE_ASSERT_OK(iree_tokenizer_huggingface_parse_normalizer(
-      IREE_SV(R"({"type":"Precompiled","precompiled_charsmap":""})"),
-      allocator_, &normalizer));
+      IREE_SV(R"({"type":"Precompiled","precompiled_charsmap":""})"), &reader_,
+      &normalizer));
   EXPECT_EQ(normalizer, nullptr);  // NULL = passthrough/identity.
 }
 
@@ -289,7 +290,7 @@ TEST_F(NormalizerJsonTest, PrecompiledNormalizerInvalidTrieSize) {
   iree_status_t status = iree_tokenizer_huggingface_parse_normalizer(
       IREE_SV(
           R"({"type":"Precompiled","precompiled_charsmap":"BQAAAAAAAAAAA=="})"),
-      allocator_, &normalizer);
+      &reader_, &normalizer);
   IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT, status);
   EXPECT_EQ(normalizer, nullptr);
 }
@@ -303,7 +304,7 @@ TEST_F(NormalizerJsonTest, ReplaceNormalizerStringPattern) {
   iree_tokenizer_normalizer_t* normalizer = nullptr;
   IREE_ASSERT_OK(iree_tokenizer_huggingface_parse_normalizer(
       IREE_SV(R"({"type":"Replace","pattern":{"String":" "},"content":"_"})"),
-      allocator_, &normalizer));
+      &reader_, &normalizer));
   EXPECT_NE(normalizer, nullptr);
   iree_tokenizer_normalizer_free(normalizer);
 }
@@ -314,7 +315,7 @@ TEST_F(NormalizerJsonTest, ReplaceNormalizerUnicodePattern) {
   IREE_ASSERT_OK(iree_tokenizer_huggingface_parse_normalizer(
       IREE_SV(
           R"({"type":"Replace","pattern":{"String":"\u2581"},"content":" "})"),
-      allocator_, &normalizer));
+      &reader_, &normalizer));
   EXPECT_NE(normalizer, nullptr);
   iree_tokenizer_normalizer_free(normalizer);
 }
@@ -324,7 +325,7 @@ TEST_F(NormalizerJsonTest, ReplaceNormalizerEmptyContent) {
   iree_tokenizer_normalizer_t* normalizer = nullptr;
   IREE_ASSERT_OK(iree_tokenizer_huggingface_parse_normalizer(
       IREE_SV(R"({"type":"Replace","pattern":{"String":"X"},"content":""})"),
-      allocator_, &normalizer));
+      &reader_, &normalizer));
   EXPECT_NE(normalizer, nullptr);
   iree_tokenizer_normalizer_free(normalizer);
 }
@@ -334,7 +335,7 @@ TEST_F(NormalizerJsonTest, ReplaceNormalizerMultiBytePattern) {
   iree_tokenizer_normalizer_t* normalizer = nullptr;
   IREE_ASSERT_OK(iree_tokenizer_huggingface_parse_normalizer(
       IREE_SV(R"({"type":"Replace","pattern":{"String":"XY"},"content":"Z"})"),
-      allocator_, &normalizer));
+      &reader_, &normalizer));
   EXPECT_NE(normalizer, nullptr);
   iree_tokenizer_normalizer_free(normalizer);
 }
@@ -344,7 +345,7 @@ TEST_F(NormalizerJsonTest, ReplaceNormalizerEmptyStringPattern) {
   iree_tokenizer_normalizer_t* normalizer = nullptr;
   iree_status_t status = iree_tokenizer_huggingface_parse_normalizer(
       IREE_SV(R"({"type":"Replace","pattern":{"String":""},"content":"X"})"),
-      allocator_, &normalizer);
+      &reader_, &normalizer);
   IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT, status);
   EXPECT_EQ(normalizer, nullptr);
 }
@@ -354,7 +355,7 @@ TEST_F(NormalizerJsonTest, ReplaceNormalizerRegexPattern) {
   iree_tokenizer_normalizer_t* normalizer = nullptr;
   IREE_ASSERT_OK(iree_tokenizer_huggingface_parse_normalizer(
       IREE_SV(R"({"type":"Replace","pattern":{"Regex":"\\s+"},"content":" "})"),
-      allocator_, &normalizer));
+      &reader_, &normalizer));
   EXPECT_NE(normalizer, nullptr);
   iree_tokenizer_normalizer_free(normalizer);
 }
@@ -363,7 +364,7 @@ TEST_F(NormalizerJsonTest, ReplaceNormalizerMissingPattern) {
   // Missing pattern field.
   iree_tokenizer_normalizer_t* normalizer = nullptr;
   iree_status_t status = iree_tokenizer_huggingface_parse_normalizer(
-      IREE_SV(R"({"type":"Replace","content":"X"})"), allocator_, &normalizer);
+      IREE_SV(R"({"type":"Replace","content":"X"})"), &reader_, &normalizer);
   IREE_EXPECT_STATUS_IS(IREE_STATUS_NOT_FOUND, status);
   EXPECT_EQ(normalizer, nullptr);
 }
@@ -372,7 +373,7 @@ TEST_F(NormalizerJsonTest, ReplaceNormalizerMissingContent) {
   // Missing content field.
   iree_tokenizer_normalizer_t* normalizer = nullptr;
   iree_status_t status = iree_tokenizer_huggingface_parse_normalizer(
-      IREE_SV(R"({"type":"Replace","pattern":{"String":"X"}})"), allocator_,
+      IREE_SV(R"({"type":"Replace","pattern":{"String":"X"}})"), &reader_,
       &normalizer);
   IREE_EXPECT_STATUS_IS(IREE_STATUS_NOT_FOUND, status);
   EXPECT_EQ(normalizer, nullptr);
@@ -382,7 +383,7 @@ TEST_F(NormalizerJsonTest, ReplaceNormalizerInvalidPatternObject) {
   // Pattern object with neither String nor Regex.
   iree_tokenizer_normalizer_t* normalizer = nullptr;
   iree_status_t status = iree_tokenizer_huggingface_parse_normalizer(
-      IREE_SV(R"({"type":"Replace","pattern":{},"content":"X"})"), allocator_,
+      IREE_SV(R"({"type":"Replace","pattern":{},"content":"X"})"), &reader_,
       &normalizer);
   IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT, status);
   EXPECT_EQ(normalizer, nullptr);
@@ -394,7 +395,7 @@ TEST_F(NormalizerJsonTest, ReplaceNormalizerUnknownField) {
   iree_status_t status = iree_tokenizer_huggingface_parse_normalizer(
       IREE_SV(R"({"type":"Replace","pattern":{"String":"X"},"content":"Y",)"
               R"("unknown_field":true})"),
-      allocator_, &normalizer);
+      &reader_, &normalizer);
   IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT, status);
   EXPECT_EQ(normalizer, nullptr);
 }
@@ -404,7 +405,7 @@ TEST_F(NormalizerJsonTest, ReplaceNormalizerUnknownPatternType) {
   iree_tokenizer_normalizer_t* normalizer = nullptr;
   iree_status_t status = iree_tokenizer_huggingface_parse_normalizer(
       IREE_SV(R"({"type":"Replace","pattern":{"Unknown":"X"},"content":"Y"})"),
-      allocator_, &normalizer);
+      &reader_, &normalizer);
   IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT, status);
   EXPECT_EQ(normalizer, nullptr);
 }

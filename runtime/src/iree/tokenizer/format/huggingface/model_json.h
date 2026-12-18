@@ -21,6 +21,7 @@
 
 #include "iree/base/api.h"
 #include "iree/tokenizer/format/huggingface/added_tokens_json.h"
+#include "iree/tokenizer/format/huggingface/reader.h"
 #include "iree/tokenizer/format/huggingface/types.h"
 #include "iree/tokenizer/model.h"
 #include "iree/tokenizer/model/bpe.h"
@@ -40,7 +41,8 @@ extern "C" {
 //
 // The BPE model contains:
 //   - vocab: Object mapping token strings to IDs
-//   - merges: Array of ordered rules (string "a b" or tuple ["a","b"])
+//   - merges: Ordered ["a","b"] pairs (or "a b" strings in 1.0)
+//   - byte_level: Required in 2.0 and inferred from pre_tokenizer in 1.0
 //   - ranked_merges: IREE extension replacing merges for type "BPE". Each
 //     ["a","b",rank] triple assigns a priority in [0, UINT32_MAX). Lower ranks
 //     win, with ties resolved by the leftmost eligible pair after each merge.
@@ -70,7 +72,8 @@ extern "C" {
 iree_status_t iree_tokenizer_huggingface_parse_bpe_model(
     iree_string_view_t model_json,
     const iree_tokenizer_huggingface_added_tokens_t* added_tokens,
-    iree_tokenizer_bpe_flags_t extra_flags, iree_allocator_t allocator,
+    iree_tokenizer_bpe_flags_t extra_flags,
+    const iree_tokenizer_huggingface_reader_t* reader,
     iree_tokenizer_model_t** out_model, iree_tokenizer_vocab_t** out_vocab);
 
 //===----------------------------------------------------------------------===//
@@ -79,11 +82,12 @@ iree_status_t iree_tokenizer_huggingface_parse_bpe_model(
 
 // Parses a WordPiece model section from HuggingFace tokenizer.json.
 //
-// The WordPiece model contains:
+// WordPiece requires these fields in 2.0. Defaults apply to 1.0 only.
 //   - vocab: Object mapping token strings to IDs
 //   - unk_token: Unknown token text (default "[UNK]")
 //   - continuing_subword_prefix: Prefix for non-initial subwords (default "##")
 //   - max_input_chars_per_word: Max Unicode chars per word (default 100)
+//     A null in 2.0 removes the limit.
 //
 // Parses a WordPiece model from |model_json| (the "model" section, not the full
 // file), using |added_tokens| for special token marking. On success,
@@ -98,8 +102,8 @@ iree_status_t iree_tokenizer_huggingface_parse_bpe_model(
 iree_status_t iree_tokenizer_huggingface_parse_wordpiece_model(
     iree_string_view_t model_json,
     const iree_tokenizer_huggingface_added_tokens_t* added_tokens,
-    iree_allocator_t allocator, iree_tokenizer_model_t** out_model,
-    iree_tokenizer_vocab_t** out_vocab);
+    const iree_tokenizer_huggingface_reader_t* reader,
+    iree_tokenizer_model_t** out_model, iree_tokenizer_vocab_t** out_vocab);
 
 //===----------------------------------------------------------------------===//
 // Unigram Model Parser
@@ -125,8 +129,8 @@ iree_status_t iree_tokenizer_huggingface_parse_wordpiece_model(
 iree_status_t iree_tokenizer_huggingface_parse_unigram_model(
     iree_string_view_t model_json,
     const iree_tokenizer_huggingface_added_tokens_t* added_tokens,
-    iree_allocator_t allocator, iree_tokenizer_model_t** out_model,
-    iree_tokenizer_vocab_t** out_vocab);
+    const iree_tokenizer_huggingface_reader_t* reader,
+    iree_tokenizer_model_t** out_model, iree_tokenizer_vocab_t** out_vocab);
 
 //===----------------------------------------------------------------------===//
 // Generic Model Parser
@@ -150,8 +154,8 @@ iree_status_t iree_tokenizer_huggingface_parse_model(
     iree_string_view_t model_json,
     const iree_tokenizer_huggingface_added_tokens_t* added_tokens,
     iree_tokenizer_huggingface_pre_tokenizer_flags_t pre_tokenizer_flags,
-    iree_allocator_t allocator, iree_tokenizer_model_t** out_model,
-    iree_tokenizer_vocab_t** out_vocab);
+    const iree_tokenizer_huggingface_reader_t* reader,
+    iree_tokenizer_model_t** out_model, iree_tokenizer_vocab_t** out_vocab);
 
 //===----------------------------------------------------------------------===//
 // Utilities

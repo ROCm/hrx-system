@@ -67,23 +67,11 @@
 
 #include "iree/base/api.h"
 #include "iree/tokenizer/regex/exec.h"
+#include "iree/tokenizer/regex/flags.h"
 
 #ifdef __cplusplus
 extern "C" {
 #endif
-
-//===----------------------------------------------------------------------===//
-// Compilation Flags
-//===----------------------------------------------------------------------===//
-
-typedef enum iree_tokenizer_regex_compile_flag_bits_e {
-  IREE_TOKENIZER_UTIL_REGEX_COMPILE_FLAG_NONE = 0,
-  // Enable case-insensitive matching for the entire pattern.
-  // This expands all ASCII letter transitions to include both cases.
-  // Only affects ASCII letters (a-z, A-Z), not Unicode letters.
-  IREE_TOKENIZER_UTIL_REGEX_COMPILE_FLAG_CASE_INSENSITIVE = 1 << 0,
-} iree_tokenizer_regex_compile_flag_bits_t;
-typedef uint32_t iree_tokenizer_regex_compile_flags_t;
 
 //===----------------------------------------------------------------------===//
 // Compilation Errors

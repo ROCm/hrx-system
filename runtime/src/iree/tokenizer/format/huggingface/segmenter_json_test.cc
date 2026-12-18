@@ -14,7 +14,8 @@ namespace {
 
 class SegmenterJsonTest : public ::testing::Test {
  protected:
-  iree_allocator_t allocator_ = iree_allocator_system();
+  const iree_tokenizer_huggingface_reader_t reader_ = {
+      iree_allocator_system(), IREE_TOKENIZER_HUGGINGFACE_V1, {}};
   iree_tokenizer_huggingface_pre_tokenizer_info_t info_ = {};
 };
 
@@ -27,7 +28,7 @@ TEST_F(SegmenterJsonTest, NullPreTokenizer) {
   info_.piece_normalizer.replacement = '#';
   iree_tokenizer_segmenter_t* segmenter = nullptr;
   IREE_ASSERT_OK(iree_tokenizer_huggingface_parse_segmenter(
-      IREE_SV("null"), allocator_, &segmenter, &info_));
+      IREE_SV("null"), &reader_, &segmenter, &info_));
   EXPECT_EQ(segmenter, nullptr);
   EXPECT_EQ(info_.flags, IREE_TOKENIZER_HUGGINGFACE_PRE_TOKENIZER_FLAG_NONE);
   EXPECT_EQ(info_.piece_normalizer.replacement, 0u);
@@ -40,8 +41,7 @@ TEST_F(SegmenterJsonTest, NullPreTokenizer) {
 TEST_F(SegmenterJsonTest, BertPreTokenizer) {
   iree_tokenizer_segmenter_t* segmenter = nullptr;
   IREE_ASSERT_OK(iree_tokenizer_huggingface_parse_segmenter(
-      IREE_SV(R"({"type":"BertPreTokenizer"})"), allocator_, &segmenter,
-      &info_));
+      IREE_SV(R"({"type":"BertPreTokenizer"})"), &reader_, &segmenter, &info_));
   EXPECT_NE(segmenter, nullptr);
   EXPECT_TRUE(iree_any_bit_set(
       info_.flags,
@@ -57,7 +57,7 @@ TEST_F(SegmenterJsonTest, PunctuationDefault) {
   // Default behavior is Isolated.
   iree_tokenizer_segmenter_t* segmenter = nullptr;
   IREE_ASSERT_OK(iree_tokenizer_huggingface_parse_segmenter(
-      IREE_SV(R"({"type":"Punctuation"})"), allocator_, &segmenter, &info_));
+      IREE_SV(R"({"type":"Punctuation"})"), &reader_, &segmenter, &info_));
   EXPECT_NE(segmenter, nullptr);
   EXPECT_TRUE(iree_any_bit_set(
       info_.flags,
@@ -68,7 +68,7 @@ TEST_F(SegmenterJsonTest, PunctuationDefault) {
 TEST_F(SegmenterJsonTest, PunctuationExplicitIsolated) {
   iree_tokenizer_segmenter_t* segmenter = nullptr;
   IREE_ASSERT_OK(iree_tokenizer_huggingface_parse_segmenter(
-      IREE_SV(R"({"type":"Punctuation","behavior":"Isolated"})"), allocator_,
+      IREE_SV(R"({"type":"Punctuation","behavior":"Isolated"})"), &reader_,
       &segmenter, &info_));
   EXPECT_NE(segmenter, nullptr);
   iree_tokenizer_segmenter_free(segmenter);
@@ -77,7 +77,7 @@ TEST_F(SegmenterJsonTest, PunctuationExplicitIsolated) {
 TEST_F(SegmenterJsonTest, PunctuationRemoved) {
   iree_tokenizer_segmenter_t* segmenter = nullptr;
   IREE_ASSERT_OK(iree_tokenizer_huggingface_parse_segmenter(
-      IREE_SV(R"({"type":"Punctuation","behavior":"Removed"})"), allocator_,
+      IREE_SV(R"({"type":"Punctuation","behavior":"Removed"})"), &reader_,
       &segmenter, &info_));
   EXPECT_NE(segmenter, nullptr);
   iree_tokenizer_segmenter_free(segmenter);
@@ -87,7 +87,7 @@ TEST_F(SegmenterJsonTest, PunctuationMergedWithPrevious) {
   iree_tokenizer_segmenter_t* segmenter = nullptr;
   IREE_ASSERT_OK(iree_tokenizer_huggingface_parse_segmenter(
       IREE_SV(R"({"type":"Punctuation","behavior":"MergedWithPrevious"})"),
-      allocator_, &segmenter, &info_));
+      &reader_, &segmenter, &info_));
   EXPECT_NE(segmenter, nullptr);
   iree_tokenizer_segmenter_free(segmenter);
 }
@@ -96,7 +96,7 @@ TEST_F(SegmenterJsonTest, PunctuationMergedWithNext) {
   iree_tokenizer_segmenter_t* segmenter = nullptr;
   IREE_ASSERT_OK(iree_tokenizer_huggingface_parse_segmenter(
       IREE_SV(R"({"type":"Punctuation","behavior":"MergedWithNext"})"),
-      allocator_, &segmenter, &info_));
+      &reader_, &segmenter, &info_));
   EXPECT_NE(segmenter, nullptr);
   iree_tokenizer_segmenter_free(segmenter);
 }
@@ -104,7 +104,7 @@ TEST_F(SegmenterJsonTest, PunctuationMergedWithNext) {
 TEST_F(SegmenterJsonTest, PunctuationContiguous) {
   iree_tokenizer_segmenter_t* segmenter = nullptr;
   IREE_ASSERT_OK(iree_tokenizer_huggingface_parse_segmenter(
-      IREE_SV(R"({"type":"Punctuation","behavior":"Contiguous"})"), allocator_,
+      IREE_SV(R"({"type":"Punctuation","behavior":"Contiguous"})"), &reader_,
       &segmenter, &info_));
   EXPECT_NE(segmenter, nullptr);
   iree_tokenizer_segmenter_free(segmenter);
@@ -115,7 +115,7 @@ TEST_F(SegmenterJsonTest, PunctuationUnknownBehavior) {
   IREE_EXPECT_STATUS_IS(
       IREE_STATUS_INVALID_ARGUMENT,
       iree_tokenizer_huggingface_parse_segmenter(
-          IREE_SV(R"({"type":"Punctuation","behavior":"Unknown"})"), allocator_,
+          IREE_SV(R"({"type":"Punctuation","behavior":"Unknown"})"), &reader_,
           &segmenter, &info_));
   EXPECT_EQ(segmenter, nullptr);
 }
@@ -130,7 +130,7 @@ TEST_F(SegmenterJsonTest, MetaspaceMissingReplacementError) {
   IREE_EXPECT_STATUS_IS(
       IREE_STATUS_NOT_FOUND,
       iree_tokenizer_huggingface_parse_segmenter(
-          IREE_SV(R"({"type":"Metaspace"})"), allocator_, &segmenter, &info_));
+          IREE_SV(R"({"type":"Metaspace"})"), &reader_, &segmenter, &info_));
 }
 
 TEST_F(SegmenterJsonTest, MetaspaceFullConfig) {
@@ -138,7 +138,7 @@ TEST_F(SegmenterJsonTest, MetaspaceFullConfig) {
   IREE_ASSERT_OK(iree_tokenizer_huggingface_parse_segmenter(
       IREE_SV(R"({"type":"Metaspace","replacement":"\u2581",)"
               R"("prepend_scheme":"first","split":false})"),
-      allocator_, &segmenter, &info_));
+      &reader_, &segmenter, &info_));
   EXPECT_EQ(segmenter, nullptr);
   EXPECT_EQ(info_.piece_normalizer.prepend, IREE_TOKENIZER_PREPEND_FIRST);
   EXPECT_EQ(info_.piece_normalizer.whitespace,
@@ -151,7 +151,7 @@ TEST_F(SegmenterJsonTest, MetaspacePrependNever) {
   IREE_ASSERT_OK(iree_tokenizer_huggingface_parse_segmenter(
       IREE_SV(R"({"type":"Metaspace","replacement":"\u2581",)"
               R"("prepend_scheme":"never","split":true})"),
-      allocator_, &segmenter, &info_));
+      &reader_, &segmenter, &info_));
   EXPECT_NE(segmenter, nullptr);
   EXPECT_EQ(info_.piece_normalizer.prepend, IREE_TOKENIZER_PREPEND_NEVER);
   EXPECT_EQ(info_.piece_normalizer.whitespace,
@@ -169,7 +169,7 @@ TEST_F(SegmenterJsonTest, ByteLevelMissingFieldsError) {
   IREE_EXPECT_STATUS_IS(
       IREE_STATUS_NOT_FOUND,
       iree_tokenizer_huggingface_parse_segmenter(
-          IREE_SV(R"({"type":"ByteLevel"})"), allocator_, &segmenter, &info_));
+          IREE_SV(R"({"type":"ByteLevel"})"), &reader_, &segmenter, &info_));
 }
 
 TEST_F(SegmenterJsonTest, ByteLevelDefault) {
@@ -178,7 +178,7 @@ TEST_F(SegmenterJsonTest, ByteLevelDefault) {
   IREE_ASSERT_OK(iree_tokenizer_huggingface_parse_segmenter(
       IREE_SV(R"({"type":"ByteLevel","add_prefix_space":false,)"
               R"("trim_offsets":false,"use_regex":true})"),
-      allocator_, &segmenter, &info_));
+      &reader_, &segmenter, &info_));
   EXPECT_NE(segmenter, nullptr);
   EXPECT_TRUE(iree_any_bit_set(
       info_.flags, IREE_TOKENIZER_HUGGINGFACE_PRE_TOKENIZER_FLAG_BYTE_LEVEL));
@@ -192,7 +192,7 @@ TEST_F(SegmenterJsonTest, ByteLevelUseRegexFalse) {
   IREE_ASSERT_OK(iree_tokenizer_huggingface_parse_segmenter(
       IREE_SV(R"({"type":"ByteLevel","add_prefix_space":false,)"
               R"("trim_offsets":false,"use_regex":false})"),
-      allocator_, &segmenter, &info_));
+      &reader_, &segmenter, &info_));
   EXPECT_EQ(segmenter, nullptr);
 }
 
@@ -201,7 +201,7 @@ TEST_F(SegmenterJsonTest, ByteLevelAddPrefixSpace) {
   IREE_ASSERT_OK(iree_tokenizer_huggingface_parse_segmenter(
       IREE_SV(R"({"type":"ByteLevel","add_prefix_space":true,)"
               R"("trim_offsets":false})"),
-      allocator_, &segmenter, &info_));
+      &reader_, &segmenter, &info_));
   EXPECT_NE(segmenter, nullptr);
   EXPECT_TRUE(iree_any_bit_set(
       info_.flags, IREE_TOKENIZER_HUGGINGFACE_PRE_TOKENIZER_FLAG_BYTE_LEVEL));
@@ -215,7 +215,7 @@ TEST_F(SegmenterJsonTest, ByteLevelFullConfig) {
   IREE_ASSERT_OK(iree_tokenizer_huggingface_parse_segmenter(
       IREE_SV(R"({"type":"ByteLevel","add_prefix_space":false,)"
               R"("trim_offsets":false,"use_regex":true})"),
-      allocator_, &segmenter, &info_));
+      &reader_, &segmenter, &info_));
   EXPECT_NE(segmenter, nullptr);
   EXPECT_TRUE(iree_any_bit_set(
       info_.flags, IREE_TOKENIZER_HUGGINGFACE_PRE_TOKENIZER_FLAG_BYTE_LEVEL));
@@ -233,7 +233,7 @@ TEST_F(SegmenterJsonTest, SplitBasicRegex) {
   IREE_ASSERT_OK(iree_tokenizer_huggingface_parse_segmenter(
       IREE_SV(R"({"type":"Split","pattern":{"Regex":"\\s+"},)"
               R"("behavior":"Removed","invert":false})"),
-      allocator_, &segmenter, &info_));
+      &reader_, &segmenter, &info_));
   EXPECT_NE(segmenter, nullptr);
   iree_tokenizer_segmenter_free(segmenter);
 }
@@ -243,7 +243,7 @@ TEST_F(SegmenterJsonTest, SplitBehaviorIsolated) {
   IREE_ASSERT_OK(iree_tokenizer_huggingface_parse_segmenter(
       IREE_SV(R"({"type":"Split","pattern":{"Regex":"\\s+"},)"
               R"("behavior":"Isolated","invert":false})"),
-      allocator_, &segmenter, &info_));
+      &reader_, &segmenter, &info_));
   EXPECT_NE(segmenter, nullptr);
   iree_tokenizer_segmenter_free(segmenter);
 }
@@ -253,7 +253,7 @@ TEST_F(SegmenterJsonTest, SplitBehaviorMergedWithPrevious) {
   IREE_ASSERT_OK(iree_tokenizer_huggingface_parse_segmenter(
       IREE_SV(R"({"type":"Split","pattern":{"Regex":"\\s+"},)"
               R"("behavior":"MergedWithPrevious","invert":false})"),
-      allocator_, &segmenter, &info_));
+      &reader_, &segmenter, &info_));
   EXPECT_NE(segmenter, nullptr);
   iree_tokenizer_segmenter_free(segmenter);
 }
@@ -263,7 +263,7 @@ TEST_F(SegmenterJsonTest, SplitBehaviorMergedWithNext) {
   IREE_ASSERT_OK(iree_tokenizer_huggingface_parse_segmenter(
       IREE_SV(R"({"type":"Split","pattern":{"Regex":"\\s+"},)"
               R"("behavior":"MergedWithNext","invert":false})"),
-      allocator_, &segmenter, &info_));
+      &reader_, &segmenter, &info_));
   EXPECT_NE(segmenter, nullptr);
   iree_tokenizer_segmenter_free(segmenter);
 }
@@ -273,7 +273,7 @@ TEST_F(SegmenterJsonTest, SplitBehaviorContiguous) {
   IREE_ASSERT_OK(iree_tokenizer_huggingface_parse_segmenter(
       IREE_SV(R"({"type":"Split","pattern":{"Regex":"\\s+"},)"
               R"("behavior":"Contiguous","invert":false})"),
-      allocator_, &segmenter, &info_));
+      &reader_, &segmenter, &info_));
   EXPECT_NE(segmenter, nullptr);
   iree_tokenizer_segmenter_free(segmenter);
 }
@@ -283,7 +283,7 @@ TEST_F(SegmenterJsonTest, SplitInvertTrue) {
   IREE_ASSERT_OK(iree_tokenizer_huggingface_parse_segmenter(
       IREE_SV(R"({"type":"Split","pattern":{"Regex":"\\s+"},)"
               R"("behavior":"Isolated","invert":true})"),
-      allocator_, &segmenter, &info_));
+      &reader_, &segmenter, &info_));
   EXPECT_NE(segmenter, nullptr);
   iree_tokenizer_segmenter_free(segmenter);
 }
@@ -294,7 +294,7 @@ TEST_F(SegmenterJsonTest, SplitUnicodeRegex) {
   IREE_ASSERT_OK(iree_tokenizer_huggingface_parse_segmenter(
       IREE_SV(R"({"type":"Split","pattern":{"Regex":"\\p{L}+"},)"
               R"("behavior":"Isolated","invert":false})"),
-      allocator_, &segmenter, &info_));
+      &reader_, &segmenter, &info_));
   EXPECT_NE(segmenter, nullptr);
   iree_tokenizer_segmenter_free(segmenter);
 }
@@ -308,7 +308,7 @@ TEST_F(SegmenterJsonTest, SplitLlama3Pattern) {
           R"([^\\r\\n\\p{L}\\p{N}]?\\p{L}+|\\p{N}{1,3}| ?[^\\s\\p{L}\\p{N}]+)"
           R"([\\r\\n]*|\\s*[\\r\\n]+|\\s+(?!\\S)|\\s+"},)"
           R"("behavior":"Isolated","invert":false})"),
-      allocator_, &segmenter, &info_));
+      &reader_, &segmenter, &info_));
   EXPECT_NE(segmenter, nullptr);
   iree_tokenizer_segmenter_free(segmenter);
 }
@@ -321,7 +321,7 @@ TEST_F(SegmenterJsonTest, SplitMissingInvertError) {
       iree_tokenizer_huggingface_parse_segmenter(
           IREE_SV(R"({"type":"Split","pattern":{"Regex":"\\s+"},)"
                   R"("behavior":"Removed"})"),
-          allocator_, &segmenter, &info_));
+          &reader_, &segmenter, &info_));
   EXPECT_EQ(segmenter, nullptr);
 }
 
@@ -331,7 +331,7 @@ TEST_F(SegmenterJsonTest, SplitMissingPattern) {
       IREE_STATUS_NOT_FOUND,
       iree_tokenizer_huggingface_parse_segmenter(
           IREE_SV(R"({"type":"Split","behavior":"Isolated","invert":false})"),
-          allocator_, &segmenter, &info_));
+          &reader_, &segmenter, &info_));
   EXPECT_EQ(segmenter, nullptr);
 }
 
@@ -342,7 +342,7 @@ TEST_F(SegmenterJsonTest, SplitMissingBehavior) {
       iree_tokenizer_huggingface_parse_segmenter(
           IREE_SV(
               R"({"type":"Split","pattern":{"Regex":"\\s+"},"invert":false})"),
-          allocator_, &segmenter, &info_));
+          &reader_, &segmenter, &info_));
   EXPECT_EQ(segmenter, nullptr);
 }
 
@@ -353,7 +353,7 @@ TEST_F(SegmenterJsonTest, SplitUnknownBehavior) {
       iree_tokenizer_huggingface_parse_segmenter(
           IREE_SV(R"({"type":"Split","pattern":{"Regex":"\\s+"},)"
                   R"("behavior":"Unknown","invert":false})"),
-          allocator_, &segmenter, &info_));
+          &reader_, &segmenter, &info_));
   EXPECT_EQ(segmenter, nullptr);
 }
 
@@ -365,7 +365,7 @@ TEST_F(SegmenterJsonTest, SplitInvalidRegex) {
       iree_tokenizer_huggingface_parse_segmenter(
           IREE_SV(R"({"type":"Split","pattern":{"Regex":"(abc"},)"
                   R"("behavior":"Isolated","invert":false})"),
-          allocator_, &segmenter, &info_));
+          &reader_, &segmenter, &info_));
   EXPECT_EQ(segmenter, nullptr);
 }
 
@@ -375,7 +375,7 @@ TEST_F(SegmenterJsonTest, SplitStringPatternBasic) {
   IREE_ASSERT_OK(iree_tokenizer_huggingface_parse_segmenter(
       IREE_SV(R"({"type":"Split","pattern":{"String":" "},)"
               R"("behavior":"Isolated","invert":false})"),
-      allocator_, &segmenter, &info_));
+      &reader_, &segmenter, &info_));
   EXPECT_NE(segmenter, nullptr);
   iree_tokenizer_segmenter_free(segmenter);
 }
@@ -386,7 +386,7 @@ TEST_F(SegmenterJsonTest, SplitStringPatternRemoved) {
   IREE_ASSERT_OK(iree_tokenizer_huggingface_parse_segmenter(
       IREE_SV(R"({"type":"Split","pattern":{"String":","},)"
               R"("behavior":"Removed","invert":false})"),
-      allocator_, &segmenter, &info_));
+      &reader_, &segmenter, &info_));
   EXPECT_NE(segmenter, nullptr);
   iree_tokenizer_segmenter_free(segmenter);
 }
@@ -396,7 +396,7 @@ TEST_F(SegmenterJsonTest, SplitStringPatternMergedWithPrevious) {
   IREE_ASSERT_OK(iree_tokenizer_huggingface_parse_segmenter(
       IREE_SV(R"({"type":"Split","pattern":{"String":":"},)"
               R"("behavior":"MergedWithPrevious","invert":false})"),
-      allocator_, &segmenter, &info_));
+      &reader_, &segmenter, &info_));
   EXPECT_NE(segmenter, nullptr);
   iree_tokenizer_segmenter_free(segmenter);
 }
@@ -406,7 +406,7 @@ TEST_F(SegmenterJsonTest, SplitStringPatternMergedWithNext) {
   IREE_ASSERT_OK(iree_tokenizer_huggingface_parse_segmenter(
       IREE_SV(R"({"type":"Split","pattern":{"String":"-"},)"
               R"("behavior":"MergedWithNext","invert":false})"),
-      allocator_, &segmenter, &info_));
+      &reader_, &segmenter, &info_));
   EXPECT_NE(segmenter, nullptr);
   iree_tokenizer_segmenter_free(segmenter);
 }
@@ -416,7 +416,7 @@ TEST_F(SegmenterJsonTest, SplitStringPatternContiguous) {
   IREE_ASSERT_OK(iree_tokenizer_huggingface_parse_segmenter(
       IREE_SV(R"({"type":"Split","pattern":{"String":"\n"},)"
               R"("behavior":"Contiguous","invert":false})"),
-      allocator_, &segmenter, &info_));
+      &reader_, &segmenter, &info_));
   EXPECT_NE(segmenter, nullptr);
   iree_tokenizer_segmenter_free(segmenter);
 }
@@ -427,7 +427,7 @@ TEST_F(SegmenterJsonTest, SplitStringPatternInvert) {
   IREE_ASSERT_OK(iree_tokenizer_huggingface_parse_segmenter(
       IREE_SV(R"({"type":"Split","pattern":{"String":" "},)"
               R"("behavior":"Removed","invert":true})"),
-      allocator_, &segmenter, &info_));
+      &reader_, &segmenter, &info_));
   EXPECT_NE(segmenter, nullptr);
   iree_tokenizer_segmenter_free(segmenter);
 }
@@ -438,7 +438,7 @@ TEST_F(SegmenterJsonTest, SplitStringPatternMultiByte) {
   IREE_ASSERT_OK(iree_tokenizer_huggingface_parse_segmenter(
       IREE_SV(R"({"type":"Split","pattern":{"String":"\u2581"},)"
               R"("behavior":"Isolated","invert":false})"),
-      allocator_, &segmenter, &info_));
+      &reader_, &segmenter, &info_));
   EXPECT_NE(segmenter, nullptr);
   iree_tokenizer_segmenter_free(segmenter);
 }
@@ -449,7 +449,7 @@ TEST_F(SegmenterJsonTest, SplitStringPatternMultiChar) {
   IREE_ASSERT_OK(iree_tokenizer_huggingface_parse_segmenter(
       IREE_SV(R"({"type":"Split","pattern":{"String":"<|endoftext|>"},)"
               R"("behavior":"Isolated","invert":false})"),
-      allocator_, &segmenter, &info_));
+      &reader_, &segmenter, &info_));
   EXPECT_NE(segmenter, nullptr);
   iree_tokenizer_segmenter_free(segmenter);
 }
@@ -460,7 +460,7 @@ TEST_F(SegmenterJsonTest, SplitStringPatternEscapedChars) {
   IREE_ASSERT_OK(iree_tokenizer_huggingface_parse_segmenter(
       IREE_SV(R"({"type":"Split","pattern":{"String":"\t"},)"
               R"("behavior":"Removed","invert":false})"),
-      allocator_, &segmenter, &info_));
+      &reader_, &segmenter, &info_));
   EXPECT_NE(segmenter, nullptr);
   iree_tokenizer_segmenter_free(segmenter);
 }
@@ -473,7 +473,7 @@ TEST_F(SegmenterJsonTest, SplitStringPatternEmpty) {
       iree_tokenizer_huggingface_parse_segmenter(
           IREE_SV(R"({"type":"Split","pattern":{"String":""},)"
                   R"("behavior":"Isolated","invert":false})"),
-          allocator_, &segmenter, &info_));
+          &reader_, &segmenter, &info_));
   EXPECT_EQ(segmenter, nullptr);
 }
 
@@ -484,7 +484,7 @@ TEST_F(SegmenterJsonTest, SplitEmptyPatternObject) {
                         iree_tokenizer_huggingface_parse_segmenter(
                             IREE_SV(R"({"type":"Split","pattern":{},)"
                                     R"("behavior":"Isolated","invert":false})"),
-                            allocator_, &segmenter, &info_));
+                            &reader_, &segmenter, &info_));
   EXPECT_EQ(segmenter, nullptr);
 }
 
@@ -499,7 +499,7 @@ TEST_F(SegmenterJsonTest, SequenceTwoChildren) {
       IREE_SV(R"({"type":"Sequence","pretokenizers":[)"
               R"({"type":"Metaspace","replacement":"\u2581","split":true},)"
               R"({"type":"Metaspace","replacement":"\u2581","split":true}]})"),
-      allocator_, &segmenter, &info_));
+      &reader_, &segmenter, &info_));
   EXPECT_NE(segmenter, nullptr);
   iree_tokenizer_segmenter_free(segmenter);
 }
@@ -512,7 +512,7 @@ TEST_F(SegmenterJsonTest, SequenceMixedChildren) {
               R"({"type":"Split","pattern":{"Regex":"\\s+"},)"
               R"("behavior":"Isolated","invert":false},)"
               R"({"type":"Metaspace","replacement":"\u2581","split":true}]})"),
-      allocator_, &segmenter, &info_));
+      &reader_, &segmenter, &info_));
   EXPECT_NE(segmenter, nullptr);
   iree_tokenizer_segmenter_free(segmenter);
 }
@@ -523,7 +523,7 @@ TEST_F(SegmenterJsonTest, SequenceSingleChildUnwrapped) {
   IREE_ASSERT_OK(iree_tokenizer_huggingface_parse_segmenter(
       IREE_SV(R"({"type":"Sequence","pretokenizers":[)"
               R"({"type":"Metaspace","replacement":"\u2581","split":true}]})"),
-      allocator_, &segmenter, &info_));
+      &reader_, &segmenter, &info_));
   EXPECT_NE(segmenter, nullptr);
   iree_tokenizer_segmenter_free(segmenter);
 }
@@ -532,7 +532,7 @@ TEST_F(SegmenterJsonTest, SequenceEmptyArray) {
   // Empty pretokenizers array -> passthrough (NULL).
   iree_tokenizer_segmenter_t* segmenter = nullptr;
   IREE_ASSERT_OK(iree_tokenizer_huggingface_parse_segmenter(
-      IREE_SV(R"({"type":"Sequence","pretokenizers":[]})"), allocator_,
+      IREE_SV(R"({"type":"Sequence","pretokenizers":[]})"), &reader_,
       &segmenter, &info_));
   EXPECT_EQ(segmenter, nullptr);
 }
@@ -546,7 +546,7 @@ TEST_F(SegmenterJsonTest, SequenceAllChildrenNull) {
               R"("trim_offsets":false,"use_regex":false},)"
               R"({"type":"ByteLevel","add_prefix_space":false,)"
               R"("trim_offsets":false,"use_regex":false}]})"),
-      allocator_, &segmenter, &info_));
+      &reader_, &segmenter, &info_));
   EXPECT_EQ(segmenter, nullptr);
 }
 
@@ -561,7 +561,7 @@ TEST_F(SegmenterJsonTest, SequenceNullChildrenSkipped) {
               R"({"type":"Metaspace","replacement":"\u2581","split":true},)"
               R"({"type":"ByteLevel","add_prefix_space":false,)"
               R"("trim_offsets":false,"use_regex":false}]})"),
-      allocator_, &segmenter, &info_));
+      &reader_, &segmenter, &info_));
   EXPECT_NE(segmenter, nullptr);
   iree_tokenizer_segmenter_free(segmenter);
 }
@@ -577,7 +577,7 @@ TEST_F(SegmenterJsonTest, SequenceNullChildrenWithTwoNonNull) {
               R"({"type":"ByteLevel","add_prefix_space":false,)"
               R"("trim_offsets":false,"use_regex":false},)"
               R"({"type":"Metaspace","replacement":"\u2581","split":false}]})"),
-      allocator_, &segmenter, &info_));
+      &reader_, &segmenter, &info_));
   EXPECT_NE(segmenter, nullptr);
   iree_tokenizer_segmenter_free(segmenter);
 }
@@ -587,7 +587,7 @@ TEST_F(SegmenterJsonTest, SequenceMissingPretokenizers) {
   IREE_EXPECT_STATUS_IS(
       IREE_STATUS_NOT_FOUND,
       iree_tokenizer_huggingface_parse_segmenter(
-          IREE_SV(R"({"type":"Sequence"})"), allocator_, &segmenter, &info_));
+          IREE_SV(R"({"type":"Sequence"})"), &reader_, &segmenter, &info_));
   EXPECT_EQ(segmenter, nullptr);
 }
 
@@ -601,7 +601,7 @@ TEST_F(SegmenterJsonTest, SequenceChildParseError) {
           IREE_SV(R"({"type":"Sequence","pretokenizers":[)"
                   R"({"type":"Metaspace","replacement":"\u2581","split":true},)"
                   R"({"type":"Unsupported"}]})"),
-          allocator_, &segmenter, &info_));
+          &reader_, &segmenter, &info_));
   EXPECT_EQ(segmenter, nullptr);
 }
 
@@ -621,7 +621,7 @@ TEST_F(SegmenterJsonTest, SequenceTooManyChildren) {
                   R"({"type":"Metaspace","replacement":"\u2581"},)"
                   R"({"type":"Metaspace","replacement":"\u2581"},)"
                   R"({"type":"Metaspace","replacement":"\u2581"}]})"),
-          allocator_, &segmenter, &info_));
+          &reader_, &segmenter, &info_));
   EXPECT_EQ(segmenter, nullptr);
 }
 
@@ -635,7 +635,7 @@ TEST_F(SegmenterJsonTest, SequenceWithSplitChild) {
               R"("behavior":"Isolated","invert":false},)"
               R"({"type":"ByteLevel","add_prefix_space":false,)"
               R"("trim_offsets":false,"use_regex":true}]})"),
-      allocator_, &segmenter, &info_));
+      &reader_, &segmenter, &info_));
   EXPECT_NE(segmenter, nullptr);
   EXPECT_TRUE(iree_any_bit_set(
       info_.flags, IREE_TOKENIZER_HUGGINGFACE_PRE_TOKENIZER_FLAG_BYTE_LEVEL));
@@ -649,7 +649,7 @@ TEST_F(SegmenterJsonTest, SequenceWithoutByteLevelNoFlag) {
       IREE_SV(R"({"type":"Sequence","pretokenizers":[)"
               R"({"type":"Metaspace","replacement":"\u2581","split":true},)"
               R"({"type":"Metaspace","replacement":"\u2581","split":true}]})"),
-      allocator_, &segmenter, &info_));
+      &reader_, &segmenter, &info_));
   EXPECT_NE(segmenter, nullptr);
   EXPECT_FALSE(iree_any_bit_set(
       info_.flags, IREE_TOKENIZER_HUGGINGFACE_PRE_TOKENIZER_FLAG_BYTE_LEVEL));
@@ -666,7 +666,7 @@ TEST_F(SegmenterJsonTest, ConflictingMetaspaceMarkers) {
                   R"({"type":"Sequence","pretokenizers":[)"
                   R"({"type":"Metaspace","replacement":"#"})"
                   R"(]}]})"),
-          allocator_, &segmenter, &info_));
+          &reader_, &segmenter, &info_));
   EXPECT_EQ(segmenter, nullptr);
 }
 
@@ -675,7 +675,7 @@ TEST_F(SegmenterJsonTest, LegacyFalseWithNeverPreservesMarker) {
   IREE_ASSERT_OK(iree_tokenizer_huggingface_parse_segmenter(
       IREE_SV(R"({"type":"Metaspace","replacement":"\u0061",)"
               R"("add_prefix_space":false,"prepend_scheme":"never"})"),
-      allocator_, &segmenter, &info_));
+      &reader_, &segmenter, &info_));
   EXPECT_EQ(info_.piece_normalizer.replacement, uint32_t{'a'});
   EXPECT_EQ(info_.piece_normalizer.prepend, IREE_TOKENIZER_PREPEND_NEVER);
   iree_tokenizer_segmenter_free(segmenter);
@@ -685,7 +685,7 @@ TEST_F(SegmenterJsonTest, MetaspacePrependDefault) {
   iree_tokenizer_segmenter_t* segmenter = nullptr;
   IREE_ASSERT_OK(iree_tokenizer_huggingface_parse_segmenter(
       IREE_SV(R"({"type":"Metaspace","replacement":"\u2581","split":true})"),
-      allocator_, &segmenter, &info_));
+      &reader_, &segmenter, &info_));
   EXPECT_NE(segmenter, nullptr);
   EXPECT_EQ(info_.piece_normalizer.prepend, IREE_TOKENIZER_PREPEND_ALWAYS);
   EXPECT_EQ(info_.piece_normalizer.whitespace,
@@ -701,7 +701,7 @@ TEST_F(SegmenterJsonTest, WhitespaceBasic) {
   // Whitespace pre_tokenizer: split on whitespace, discard whitespace.
   iree_tokenizer_segmenter_t* segmenter = nullptr;
   IREE_ASSERT_OK(iree_tokenizer_huggingface_parse_segmenter(
-      IREE_SV(R"({"type":"Whitespace"})"), allocator_, &segmenter, &info_));
+      IREE_SV(R"({"type":"Whitespace"})"), &reader_, &segmenter, &info_));
   EXPECT_NE(segmenter, nullptr);
   EXPECT_TRUE(iree_any_bit_set(
       info_.flags,
@@ -713,8 +713,7 @@ TEST_F(SegmenterJsonTest, WhitespaceSplitBasic) {
   // WhitespaceSplit is equivalent to Whitespace.
   iree_tokenizer_segmenter_t* segmenter = nullptr;
   IREE_ASSERT_OK(iree_tokenizer_huggingface_parse_segmenter(
-      IREE_SV(R"({"type":"WhitespaceSplit"})"), allocator_, &segmenter,
-      &info_));
+      IREE_SV(R"({"type":"WhitespaceSplit"})"), &reader_, &segmenter, &info_));
   EXPECT_NE(segmenter, nullptr);
   EXPECT_TRUE(iree_any_bit_set(
       info_.flags,
@@ -729,7 +728,7 @@ TEST_F(SegmenterJsonTest, WhitespaceInSequence) {
       IREE_SV(R"({"type":"Sequence","pretokenizers":[)"
               R"({"type":"Whitespace"},)"
               R"({"type":"Punctuation"}]})"),
-      allocator_, &segmenter, &info_));
+      &reader_, &segmenter, &info_));
   EXPECT_NE(segmenter, nullptr);
   iree_tokenizer_segmenter_free(segmenter);
 }
@@ -743,7 +742,7 @@ TEST_F(SegmenterJsonTest, UnsupportedPreTokenizerType) {
   IREE_EXPECT_STATUS_IS(IREE_STATUS_UNIMPLEMENTED,
                         iree_tokenizer_huggingface_parse_segmenter(
                             IREE_SV(R"({"type":"SomeUnimplementedType"})"),
-                            allocator_, &segmenter, &info_));
+                            &reader_, &segmenter, &info_));
   EXPECT_EQ(segmenter, nullptr);
 }
 
@@ -751,7 +750,7 @@ TEST_F(SegmenterJsonTest, MissingTypeField) {
   iree_tokenizer_segmenter_t* segmenter = nullptr;
   IREE_EXPECT_STATUS_IS(IREE_STATUS_NOT_FOUND,
                         iree_tokenizer_huggingface_parse_segmenter(
-                            IREE_SV(R"({"not_type":"ByteLevel"})"), allocator_,
+                            IREE_SV(R"({"not_type":"ByteLevel"})"), &reader_,
                             &segmenter, &info_));
   EXPECT_EQ(segmenter, nullptr);
 }

@@ -9,6 +9,7 @@
 
 #include "iree/base/api.h"
 #include "iree/tokenizer/normalizer.h"
+#include "iree/tokenizer/regex/flags.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -33,6 +34,7 @@ extern "C" {
 //
 // |pattern|: the regex pattern to match (must be non-empty, uses tokenizer
 //            regex syntax - see iree/tokenizer/regex/compile.h).
+// |flags|: the syntax and match policy used when compiling the pattern.
 // |content|: the byte sequence to substitute (0-32 bytes, empty = deletion).
 //
 // Returns:
@@ -43,7 +45,8 @@ extern "C" {
 //   IREE_STATUS_RESOURCE_EXHAUSTED if regex compilation exceeds state limits.
 iree_status_t iree_tokenizer_normalizer_regex_replace_allocate(
     iree_string_view_t pattern, iree_string_view_t content,
-    iree_allocator_t allocator, iree_tokenizer_normalizer_t** out_normalizer);
+    iree_tokenizer_regex_compile_flags_t flags, iree_allocator_t allocator,
+    iree_tokenizer_normalizer_t** out_normalizer);
 
 #ifdef __cplusplus
 }  // extern "C"

@@ -26,6 +26,7 @@
 
 #include "iree/base/api.h"
 #include "iree/tokenizer/decoder.h"
+#include "iree/tokenizer/format/huggingface/reader.h"
 #include "iree/tokenizer/normalizer.h"
 
 #ifdef __cplusplus
@@ -55,7 +56,8 @@ extern "C" {
 //   - IREE_STATUS_NOT_FOUND for missing required fields (e.g., CTC tokens)
 //   - IREE_STATUS_UNIMPLEMENTED for unsupported decoder types or Regex Replace
 iree_status_t iree_tokenizer_huggingface_parse_decoder(
-    iree_string_view_t decoder_value, iree_allocator_t allocator,
+    iree_string_view_t decoder_value,
+    const iree_tokenizer_huggingface_reader_t* reader,
     iree_tokenizer_decoder_t** out_decoder,
     iree_tokenizer_normalizer_t** out_text_transform);
 

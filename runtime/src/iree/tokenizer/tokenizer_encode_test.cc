@@ -4082,7 +4082,8 @@ TEST_F(TokenizerDebertaTest, LeadingWhitespaceWithMetaspaceUnigram) {
   // RegexReplace: collapse multiple whitespace and normalize control chars.
   iree_tokenizer_normalizer_t* regex_replace = nullptr;
   IREE_ASSERT_OK(iree_tokenizer_normalizer_regex_replace_allocate(
-      IREE_SV("\\s{2,}|[\\n\\r\\t]"), IREE_SV(" "), iree_allocator_system(),
+      IREE_SV("\\s{2,}|[\\n\\r\\t]"), IREE_SV(" "),
+      IREE_TOKENIZER_UTIL_REGEX_COMPILE_FLAG_NONE, iree_allocator_system(),
       &regex_replace));
 
   // NFC: Unicode normalization.
@@ -5839,7 +5840,8 @@ TEST_F(TokenizerAlbertTest, MultipleWhitespaceWithMetaspaceUnigram) {
   iree_tokenizer_normalizer_t* regex_replace = nullptr;
   IREE_ASSERT_OK(iree_tokenizer_normalizer_regex_replace_allocate(
       IREE_SV("\\s+"), iree_make_string_view(kMetaspace, 3),
-      iree_allocator_system(), &regex_replace));
+      IREE_TOKENIZER_UTIL_REGEX_COMPILE_FLAG_NONE, iree_allocator_system(),
+      &regex_replace));
 
   // Prepend: add leading ▁ (skip if already starts with ▁).
   iree_tokenizer_normalizer_t* prepend = nullptr;
@@ -5923,7 +5925,8 @@ TEST_F(TokenizerAlbertTest, SmallBufferRingWrap) {
   iree_tokenizer_normalizer_t* regex_replace = nullptr;
   IREE_ASSERT_OK(iree_tokenizer_normalizer_regex_replace_allocate(
       IREE_SV("\\s+"), iree_make_string_view(kMetaspace, 3),
-      iree_allocator_system(), &regex_replace));
+      IREE_TOKENIZER_UTIL_REGEX_COMPILE_FLAG_NONE, iree_allocator_system(),
+      &regex_replace));
 
   iree_tokenizer_normalizer_t* prepend = nullptr;
   IREE_ASSERT_OK(iree_tokenizer_normalizer_prepend_allocate(

@@ -28,7 +28,8 @@ class RegexReplaceNormalizerTest : public ::testing::Test {
                                       iree_string_view_t content) {
     iree_tokenizer_normalizer_t* raw_normalizer = nullptr;
     IREE_EXPECT_OK(iree_tokenizer_normalizer_regex_replace_allocate(
-        pattern, content, iree_allocator_system(), &raw_normalizer));
+        pattern, content, IREE_TOKENIZER_UTIL_REGEX_COMPILE_FLAG_NONE,
+        iree_allocator_system(), &raw_normalizer));
     return ScopedNormalizer(raw_normalizer);
   }
 };
@@ -47,13 +48,15 @@ TEST_F(RegexReplaceNormalizerTest, RejectsEmptyPatternAndMalformedViews) {
     IREE_EXPECT_STATUS_IS(
         IREE_STATUS_INVALID_ARGUMENT,
         iree_tokenizer_normalizer_regex_replace_allocate(
-            pattern, IREE_SV("x"), iree_allocator_system(), normalizer.put()));
+            pattern, IREE_SV("x"), IREE_TOKENIZER_UTIL_REGEX_COMPILE_FLAG_NONE,
+            iree_allocator_system(), normalizer.put()));
     EXPECT_EQ(normalizer.get(), nullptr);
   }
   IREE_EXPECT_STATUS_IS(
       IREE_STATUS_INVALID_ARGUMENT,
       iree_tokenizer_normalizer_regex_replace_allocate(
-          IREE_SV("x"), missing, iree_allocator_system(), normalizer.put()));
+          IREE_SV("x"), missing, IREE_TOKENIZER_UTIL_REGEX_COMPILE_FLAG_NONE,
+          iree_allocator_system(), normalizer.put()));
   EXPECT_EQ(normalizer.get(), nullptr);
 }
 
@@ -64,6 +67,7 @@ TEST_F(RegexReplaceNormalizerTest, PropagatesRegexAllocationFailure) {
       IREE_STATUS_RESOURCE_EXHAUSTED,
       iree_tokenizer_normalizer_regex_replace_allocate(
           IREE_SV("x+"), iree_string_view_empty(),
+          IREE_TOKENIZER_UTIL_REGEX_COMPILE_FLAG_NONE,
           iree_allocator_inline_arena(&storage.header), normalizer.put()));
   EXPECT_EQ(normalizer.get(), nullptr);
 }
@@ -77,7 +81,8 @@ TEST_F(RegexReplaceNormalizerTest, EmptyContentAllowed) {
 TEST_F(RegexReplaceNormalizerTest, InvalidRegexFails) {
   iree_tokenizer_normalizer_t* raw_normalizer = nullptr;
   iree_status_t status = iree_tokenizer_normalizer_regex_replace_allocate(
-      IREE_SV("[unclosed"), IREE_SV(" "), iree_allocator_system(),
+      IREE_SV("[unclosed"), IREE_SV(" "),
+      IREE_TOKENIZER_UTIL_REGEX_COMPILE_FLAG_NONE, iree_allocator_system(),
       &raw_normalizer);
   IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT, status);
   EXPECT_EQ(raw_normalizer, nullptr);
@@ -89,7 +94,8 @@ TEST_F(RegexReplaceNormalizerTest, ContentTooLong) {
   iree_status_t status = iree_tokenizer_normalizer_regex_replace_allocate(
       IREE_SV(" +"),
       iree_make_string_view(long_content.data(), long_content.size()),
-      iree_allocator_system(), &raw_normalizer);
+      IREE_TOKENIZER_UTIL_REGEX_COMPILE_FLAG_NONE, iree_allocator_system(),
+      &raw_normalizer);
   IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT, status);
   EXPECT_EQ(raw_normalizer, nullptr);
 }
