@@ -93,16 +93,18 @@ typedef struct loom_low_lower_rule_source_memory_state_t {
   const loom_op_t* source_op;
   // True after canonical source-memory planning has been attempted.
   bool plan_attempted;
-  // True when |access_plan| contains a canonical source-memory plan.
-  bool plan_available;
   // Smallest alignment admitting an otherwise eligible transfer, or zero.
   uint16_t required_alignment;
-  // Caller-owned storage receiving the canonical source-memory plan.
-  loom_low_source_memory_access_plan_t* access_plan;
+  // Accepted plan, borrowed from observation or resolved in storage.
+  const loom_low_source_memory_access_plan_t* access;
+  // Caller-owned space for standalone planning or a displaced root.
+  loom_low_source_memory_access_plan_t* storage;
   // Optional caller-owned axis storage used by read-only fragment legality.
   loom_low_source_memory_axis_byte_stride_t* axis_byte_strides;
-  // Shared preselection's immutable source plan, or NULL in read-only legality.
-  const loom_low_source_memory_access_plan_t* retained_access;
+  // Observed access or rejection in selection order, when available.
+  const struct loom_low_lower_source_memory_record_t* record;
+  // Body legality looks up the exact operation on its first memory guard.
+  const struct loom_low_lower_source_graph_node_index_t* memory_records;
   // Exact source-access rejection facts when planning did not succeed.
   loom_low_source_memory_access_diagnostic_t diagnostic;
 } loom_low_lower_rule_source_memory_state_t;
@@ -110,6 +112,7 @@ typedef struct loom_low_lower_rule_source_memory_state_t {
 // Initializes source-memory match state for one source op.
 void loom_low_lower_rule_source_memory_state_initialize(
     const loom_op_t* source_op,
+    const struct loom_low_lower_source_memory_record_t* record,
     loom_low_source_memory_access_plan_t* access_plan_storage,
     loom_low_lower_rule_source_memory_state_t* out_state);
 
@@ -226,14 +229,33 @@ iree_status_t loom_low_lower_rule_source_memory_emit_resolved_op(
     loom_named_attr_slice_t attributes, loom_location_id_t location,
     loom_value_id_t* out_value_id);
 
+// Low values shared within one block by address operands with the same
+// canonical dynamic byte sum, arithmetic recipe and coordinate carrier.
+typedef struct loom_low_lower_rule_coordinate_binding_t {
+  // Bias already present in the mapped prefix, in bytes.
+  int64_t prefix_bias;
+  // Source SSA prefix, or INVALID for reconstruction from canonical terms.
+  loom_value_id_t prefix;
+  // Materialized dynamic coordinate including the prefix bias.
+  loom_value_id_t dynamic_value;
+  // Signed distance in coordinate units, or zero before the first step.
+  int64_t displacement;
+  // Low SSA value for the most recent nonzero displacement.
+  loom_value_id_t displaced_value;
+  // Exact add descriptor for this step, including any no-wrap promise.
+  loom_low_lower_descriptor_ref_t add_descriptor_ref;
+} loom_low_lower_rule_coordinate_binding_t;
+
 // Materializes the complete target address using its planned semantic
 // coordinate carrier. Descriptor register widths alone do not encode typed
-// coordinates.
+// coordinates. When present, |binding| shares arithmetic with other uses of
+// this recipe. The pointer and memory effects always belong to the access.
 iree_status_t loom_low_lower_rule_materialize_source_memory_address(
     loom_low_lower_context_t* context,
     const loom_low_lower_rule_set_t* rule_set, const loom_op_t* source_op,
     const loom_low_lower_source_memory_t* source_memory,
     const loom_low_source_memory_access_plan_t* source_memory_access,
+    loom_low_lower_rule_coordinate_binding_t* binding,
     loom_type_t coordinate_type, loom_value_id_t* out_value_id);
 
 // Materializes a selected view-axis stride in element units, using the same

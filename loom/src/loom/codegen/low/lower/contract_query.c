@@ -807,8 +807,9 @@ static void loom_low_lower_contract_query_match_state_initialize(
   const loom_target_bundle_t* bundle =
       loom_target_contract_query_environment_bundle(environment);
   loom_low_lower_rule_source_memory_state_initialize(
-      source_op, &out_state->source_memory_access,
+      source_op, /*record=*/NULL, &out_state->source_memory_access,
       &out_state->source_memory_state);
+  out_state->source_memory_state.memory_records = options->memory_records;
   const loom_vector_memory_footprint_kind_t footprint =
       loom_vector_memory_op_footprint_kind(environment->module, source_op);
   if (footprint == LOOM_VECTOR_MEMORY_FOOTPRINT_FRAGMENT) {
@@ -892,11 +893,11 @@ iree_status_t loom_low_lower_query_target_contract_with_selection(
       out_result->outcome == LOOM_TARGET_CONTRACT_QUERY_UNSUPPORTED) {
     const uint32_t lane_count = loom_target_contract_query_vector_lane_count(
         environment->vector_lane_projection,
-        state.source_memory_access.vector_lane_count);
+        state.source_memory_state.access->vector_lane_count);
     if (lane_count > 1) {
       options->alignment_observer->fn(
           options->alignment_observer->user_data, source_op,
-          &state.source_memory_access, lane_count,
+          state.source_memory_state.access, lane_count,
           state.source_memory_state.required_alignment);
     }
   }

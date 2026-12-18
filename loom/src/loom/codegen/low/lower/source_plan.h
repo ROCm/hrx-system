@@ -102,14 +102,6 @@ enum loom_low_lower_selected_plan_kind_e {
 };
 typedef uint8_t loom_low_lower_selected_plan_kind_t;
 
-// Canonical source-memory data retained with a selected table rule.
-typedef struct loom_low_lower_selected_source_memory_t {
-  // Root-adjusted canonical access consumed by the selected rule.
-  loom_low_source_memory_access_plan_t access;
-  // Function-owned canonical facts captured from the unadjusted source access.
-  const loom_low_lower_source_memory_record_t* record;
-} loom_low_lower_selected_source_memory_t;
-
 // Sparse retained source graph for a multi-node table rule.
 typedef struct loom_low_lower_selected_rule_source_graph_t {
   // Canonical source-memory selection, or NULL when unused.
@@ -335,8 +327,7 @@ typedef struct loom_low_lower_source_plan_t {
   // Selection encountered a pure operation without a target recipe. Only
   // those functions need the post-demand check before consumer finalization.
   bool has_unavailable_plans;
-  // Canonical accesses joined across observation and selection without an op
-  // lookup table or a second address-analysis walk.
+  // Ordered selection and emission consume the observation cursor directly.
   struct {
     // First retained access in shared source traversal order.
     loom_low_lower_source_memory_record_t* first;

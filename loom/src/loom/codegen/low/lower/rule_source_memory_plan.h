@@ -16,20 +16,21 @@ extern "C" {
 
 typedef struct loom_low_lower_selected_plan_t loom_low_lower_selected_plan_t;
 typedef struct loom_low_lower_resolved_emit_t loom_low_lower_resolved_emit_t;
-typedef struct loom_low_lower_rule_byte_offset_entry_t
-    loom_low_lower_rule_byte_offset_entry_t;
+typedef struct loom_low_lower_rule_offset_entry_t
+    loom_low_lower_rule_offset_entry_t;
 typedef struct loom_low_lower_rule_source_memory_recurrence_t
     loom_low_lower_rule_source_memory_recurrence_t;
 
 // Construction scratch shared by selected-rule finalization. Logical
 // identities come from source observation; this table binds their physical
-// byte arithmetic within an emission block. No source expressions are walked.
+// byte or element arithmetic within an emission block. No source expressions
+// are walked.
 typedef struct loom_low_lower_rule_source_memory_plan_builder_t {
   // Scratch arena lasting through finalization of all selected rules.
   iree_arena_allocator_t* arena;
   // Physical recipes indexed by logical identity, carrier, bias, and block.
-  loom_low_lower_rule_byte_offset_entry_t** buckets;
-  // Power-of-two bucket count, or zero before the first byte-offset use.
+  loom_low_lower_rule_offset_entry_t** buckets;
+  // Power-of-two bucket count, or zero before the first shared offset.
   iree_host_size_t bucket_count;
   // Number of distinct physical recipes.
   iree_host_size_t entry_count;
@@ -78,10 +79,10 @@ iree_status_t loom_low_lower_rule_source_memory_plan_offer_recurrences(
     loom_low_lower_context_t* context,
     loom_low_lower_rule_source_memory_plan_builder_t* builder);
 
-// Retains a direct reference to a function-owned byte-offset binding. The
-// earliest actual emit/operand use defines it. Finalization may update that
-// definition while every previously retained reference remains valid.
-iree_status_t loom_low_lower_rule_source_memory_plan_byte_offset(
+// Binds the selected arithmetic within the actual source emission block.
+// Byte registers track their first and last uses for recurrence placement.
+// Complete addresses share only the arithmetic independent of their base.
+iree_status_t loom_low_lower_rule_source_memory_plan_offset(
     loom_low_lower_context_t* context,
     loom_low_lower_rule_source_memory_plan_builder_t* builder,
     const loom_low_lower_selected_plan_t* selected_plan,

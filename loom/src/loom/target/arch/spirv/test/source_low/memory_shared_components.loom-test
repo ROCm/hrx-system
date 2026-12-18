@@ -167,10 +167,10 @@ low.func.def target<spirv.logical.core> abi(shader_entry_point) @nested_scoped_o
       OpStore.storage_buffer.i32<volatile> %36, %value
     }
   }
-  %41 = OpConstant.i32 8 : reg<spirv.id : index>
-  %42 = OpIAdd %origin, %41 : reg<spirv.id : index>
-  %43 = OpPtrAccessChain.storage_buffer.i32.address_index %input, %42
-  %last = OpLoad.storage_buffer.i32<volatile> %43
+  %39 = OpConstant.i32 8 : reg<spirv.id : index>
+  %40 = OpIAdd %origin, %39 : reg<spirv.id : index>
+  %41 = OpPtrAccessChain.storage_buffer.i32.address_index %input, %40
+  %last = OpLoad.storage_buffer.i32<volatile> %41
   %result = OpIAdd %first, %last
   return %result
 }

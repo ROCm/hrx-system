@@ -7,16 +7,20 @@
 #include "iree/base/internal/math.h"
 #include "loom/codegen/low/lower/rule_match.h"
 #include "loom/codegen/low/lower/rule_source_memory.h"
+#include "loom/codegen/low/lower/source_graph_nodes.h"
+#include "loom/codegen/low/lower/source_memory.h"
 #include "loom/ir/context.h"
 #include "loom/ir/module.h"
 
 void loom_low_lower_rule_source_memory_state_initialize(
     const loom_op_t* source_op,
+    const loom_low_lower_source_memory_record_t* record,
     loom_low_source_memory_access_plan_t* access_plan_storage,
     loom_low_lower_rule_source_memory_state_t* out_state) {
   *out_state = (loom_low_lower_rule_source_memory_state_t){
       .source_op = source_op,
-      .access_plan = access_plan_storage,
+      .storage = access_plan_storage,
+      .record = record,
   };
 }
 
@@ -27,37 +31,58 @@ static iree_status_t loom_low_lower_rule_source_memory_state_resolve(
     const loom_low_source_memory_access_plan_t** out_access) {
   IREE_ASSERT_EQ(state->source_op, source_op);
   if (!state->plan_attempted) {
-    const loom_view_region_table_t* view_regions = match_context->view_regions;
-    if (view_regions == NULL && match_context->function_analysis.fn != NULL) {
-      loom_local_value_domain_t* value_domain = NULL;
-      IREE_RETURN_IF_ERROR(match_context->function_analysis.fn(
-          match_context->function_analysis.user_data, &value_domain,
-          &view_regions));
+    const loom_low_lower_source_memory_record_t* record = state->record;
+    if (state->memory_records != NULL) {
+      const loom_low_lower_source_graph_node_t* node =
+          loom_low_lower_source_graph_node_index_lookup(state->memory_records,
+                                                        source_op);
+      if (node != NULL) {
+        record = (const loom_low_lower_source_memory_record_t*)node->user_data;
+      }
+    }
+    if (record != NULL) {
+      IREE_ASSERT_EQ(record->source_op, source_op);
+      if (record->available) {
+        state->access = &record->memory.access;
+      } else {
+        state->diagnostic = record->diagnostic;
+      }
+    } else {
+      const loom_view_region_table_t* view_regions =
+          match_context->view_regions;
+      if (view_regions == NULL && match_context->function_analysis.fn != NULL) {
+        loom_local_value_domain_t* value_domain = NULL;
+        IREE_RETURN_IF_ERROR(match_context->function_analysis.fn(
+            match_context->function_analysis.user_data, &value_domain,
+            &view_regions));
+      }
+      if (view_regions != NULL &&
+          loom_low_source_memory_access_plan_build(
+              view_regions, source_op, state->axis_byte_strides, state->storage,
+              &state->diagnostic)) {
+        state->access = state->storage;
+      }
+    }
+    if (state->access != NULL &&
+        state->access->materialized_base_region == NULL &&
+        match_context->source_memory_root_byte_offset.fn != NULL) {
+      const uint64_t offset = match_context->source_memory_root_byte_offset.fn(
+          match_context->source_memory_root_byte_offset.user_data,
+          state->access);
+      if (offset != 0) {
+        if (state->access != state->storage) {
+          *state->storage = *state->access;
+        }
+        state->access =
+            loom_low_source_memory_access_plan_include_root_byte_offset(
+                state->storage, offset)
+                ? state->storage
+                : NULL;
+      }
     }
     state->plan_attempted = true;
-    if (view_regions != NULL) {
-      IREE_ASSERT(state->access_plan != NULL);
-      if (state->retained_access != NULL) {
-        *state->access_plan = *state->retained_access;
-        state->plan_available = true;
-      } else {
-        state->plan_available = loom_low_source_memory_access_plan_build(
-            view_regions, source_op, state->axis_byte_strides,
-            state->access_plan, &state->diagnostic);
-      }
-      if (state->plan_available &&
-          match_context->source_memory_root_byte_offset.fn != NULL) {
-        const uint64_t root_byte_offset =
-            match_context->source_memory_root_byte_offset.fn(
-                match_context->source_memory_root_byte_offset.user_data,
-                state->access_plan);
-        state->plan_available =
-            loom_low_source_memory_access_plan_include_root_byte_offset(
-                state->access_plan, root_byte_offset);
-      }
-    }
   }
-  *out_access = state->plan_available ? state->access_plan : NULL;
+  *out_access = state->access;
   return iree_ok_status();
 }
 

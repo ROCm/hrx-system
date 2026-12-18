@@ -593,17 +593,8 @@ static iree_status_t loom_low_lower_emit_source_rejection(
       loom_low_source_memory_access_plan_t source_memory_access;
       loom_low_lower_rule_source_memory_state_t source_memory_state;
       loom_low_lower_rule_source_memory_state_initialize(
-          source_op, &source_memory_access, &source_memory_state);
-      const loom_low_lower_source_memory_record_t* memory_record =
-          plan->data.unavailable.memory;
-      if (memory_record != NULL) {
-        if (memory_record->available) {
-          source_memory_state.retained_access = &memory_record->access;
-        } else {
-          source_memory_state.plan_attempted = true;
-          source_memory_state.diagnostic = memory_record->diagnostic;
-        }
-      }
+          source_op, plan->data.unavailable.memory, &source_memory_access,
+          &source_memory_state);
       return loom_low_lower_rule_set_emit_selection_failure(
           context, rejection->failed_rule_set, source_op,
           rejection->rule_failure, &source_memory_state);
@@ -723,10 +714,10 @@ static iree_status_t loom_low_lower_finalize_selected_plans(
     loom_low_lower_context_t* context) {
   const loom_low_lower_source_plan_t* source_plan =
       &context->lowering->source_plan;
-  iree_arena_allocator_t construction_arena;
-  iree_arena_initialize(context->module->arena.block_pool, &construction_arena);
+  // Lookup tables span per-op scratch resets and retire with function
+  // analysis. Only the bindings they reference survive into emission.
   loom_low_lower_rule_source_memory_plan_builder_t source_memory_builder = {
-      .arena = &construction_arena,
+      .arena = &context->analysis_arena,
   };
   iree_status_t status = iree_ok_status();
   const bool prepare_rule_recurrences =
@@ -770,7 +761,6 @@ static iree_status_t loom_low_lower_finalize_selected_plans(
   if (iree_status_is_ok(status) && context->result->error_count == 0) {
     status = loom_low_lower_realizations_finalize(context);
   }
-  iree_arena_deinitialize(&construction_arena);
   return status;
 }
 
@@ -806,6 +796,32 @@ static bool loom_low_lower_rule_selection_can_record_plan(
   return true;
 }
 
+// A selection normally borrows the immutable source access. Only a physical
+// displacement needs independent storage. Both outlive source-graph scratch.
+static iree_status_t loom_low_lower_select_rule_memory(
+    loom_low_lower_context_t* context,
+    const loom_low_lower_rule_source_memory_state_t* state,
+    const loom_low_lower_selected_source_memory_t** out_memory) {
+  IREE_ASSERT(state->record != NULL && state->access != NULL);
+  const loom_low_lower_selected_source_memory_t* memory =
+      &state->record->memory;
+  if (state->access == &memory->access) {
+    *out_memory = memory;
+    return iree_ok_status();
+  }
+  loom_low_lower_selected_source_memory_t* adjusted = NULL;
+  IREE_RETURN_IF_ERROR(loom_low_lower_allocate_plan_data(
+      context, sizeof(*adjusted), (void**)&adjusted));
+  *adjusted = (loom_low_lower_selected_source_memory_t){
+      .access = *state->access,
+      .origin = memory->origin,
+      .dynamic_byte_offset_identity = memory->dynamic_byte_offset_identity,
+      .recurrences = memory->recurrences,
+  };
+  *out_memory = adjusted;
+  return iree_ok_status();
+}
+
 static iree_status_t loom_low_lower_record_selected_rule_plan(
     loom_low_lower_context_t* context, const loom_op_t* source_op,
     uint16_t rule_set_index, const loom_low_lower_rule_set_t* rule_set,
@@ -822,21 +838,8 @@ static iree_status_t loom_low_lower_record_selected_rule_plan(
   }
   const loom_low_lower_selected_source_memory_t* source_memory = NULL;
   if (rule_selection->uses_source_memory_access) {
-    IREE_ASSERT(source_memory_state != NULL);
-    IREE_ASSERT_EQ(source_memory_state->source_op, source_op);
-    IREE_ASSERT(source_memory_state->plan_available);
-    const loom_low_lower_source_memory_record_t* memory_record =
-        context->lowering->source_plan.memory.current;
-    IREE_ASSERT(memory_record != NULL && memory_record->source_op == source_op);
-    loom_low_lower_selected_source_memory_t* retained_source_memory = NULL;
-    IREE_RETURN_IF_ERROR(loom_low_lower_allocate_plan_data(
-        context, sizeof(*retained_source_memory),
-        (void**)&retained_source_memory));
-    *retained_source_memory = (loom_low_lower_selected_source_memory_t){
-        .access = *source_memory_state->access_plan,
-        .record = memory_record,
-    };
-    source_memory = retained_source_memory;
+    IREE_RETURN_IF_ERROR(loom_low_lower_select_rule_memory(
+        context, source_memory_state, &source_memory));
   }
   loom_low_lower_record_selected_plan(
       context,
@@ -971,20 +974,10 @@ static iree_status_t loom_low_lower_source_candidate_add_rule(
   source_candidate->data.rule.emission_source_node_index =
       selection->emission_source_node_index;
   if (selection->uses_source_memory_access) {
-    IREE_ASSERT(source_memory_state->plan_available);
     if (candidate_node->matched_source_memory == NULL) {
-      const loom_low_lower_source_memory_record_t* memory_record =
-          candidate_node->memory_record;
-      IREE_ASSERT(memory_record != NULL && memory_record->available);
-      loom_low_lower_selected_source_memory_t* retained_source_memory = NULL;
-      IREE_RETURN_IF_ERROR(iree_arena_allocate(
-          &candidate_plan->arena, sizeof(*retained_source_memory),
-          (void**)&retained_source_memory));
-      *retained_source_memory = (loom_low_lower_selected_source_memory_t){
-          .access = *source_memory_state->access_plan,
-          .record = memory_record,
-      };
-      candidate_node->matched_source_memory = retained_source_memory;
+      IREE_RETURN_IF_ERROR(loom_low_lower_select_rule_memory(
+          context, source_memory_state,
+          &candidate_node->matched_source_memory));
     }
     source_candidate->data.rule.source_memory =
         candidate_node->matched_source_memory;
@@ -1545,17 +1538,8 @@ static iree_status_t loom_low_lower_source_candidate_collect_contract(
   loom_low_source_memory_access_plan_t source_memory_access;
   loom_low_lower_rule_source_memory_state_t source_memory_state;
   loom_low_lower_rule_source_memory_state_initialize(
-      source_op, &source_memory_access, &source_memory_state);
-  if (candidate_node->memory_record != NULL) {
-    if (candidate_node->memory_record->available) {
-      source_memory_state.retained_access =
-          &candidate_node->memory_record->access;
-    } else {
-      source_memory_state.plan_attempted = true;
-      source_memory_state.diagnostic =
-          candidate_node->memory_record->diagnostic;
-    }
-  }
+      source_op, candidate_node->memory_record, &source_memory_access,
+      &source_memory_state);
   loom_low_lower_rule_match_context_t match_context;
   loom_low_lower_rule_match_context_initialize_from_lowering(
       context, contracts->environment->view_regions, &source_memory_state,
@@ -1620,17 +1604,8 @@ static iree_status_t loom_low_lower_source_graph_discover_root(
   loom_low_source_memory_access_plan_t source_memory_access;
   loom_low_lower_rule_source_memory_state_t source_memory_state;
   loom_low_lower_rule_source_memory_state_initialize(
-      source_op, &source_memory_access, &source_memory_state);
-  const loom_low_lower_source_memory_record_t* memory_record =
-      root->memory_record;
-  if (memory_record != NULL) {
-    if (memory_record->available) {
-      source_memory_state.retained_access = &memory_record->access;
-    } else {
-      source_memory_state.plan_attempted = true;
-      source_memory_state.diagnostic = memory_record->diagnostic;
-    }
-  }
+      source_op, root->memory_record, &source_memory_access,
+      &source_memory_state);
   loom_low_lower_rule_match_context_t match_context;
   loom_low_lower_rule_match_context_initialize_from_lowering(
       context, contracts->environment->view_regions, &source_memory_state,
@@ -1640,7 +1615,7 @@ static iree_status_t loom_low_lower_source_graph_discover_root(
   match_context.consumption_query = consumption_query;
   loom_low_lower_source_candidate_node_t candidate_node = {
       .source_op = source_op,
-      .memory_record = memory_record,
+      .memory_record = root->memory_record,
   };
   loom_low_lower_source_candidate_contract_state_t collect_state = {
       .context = context,
@@ -1884,17 +1859,8 @@ static iree_status_t loom_low_lower_plan_op(
   loom_low_source_memory_access_plan_t source_memory_access;
   loom_low_lower_rule_source_memory_state_t source_memory_state;
   loom_low_lower_rule_source_memory_state_initialize(
-      source_op, &source_memory_access, &source_memory_state);
-  const loom_low_lower_source_memory_record_t* memory_record =
-      context->lowering->source_plan.memory.current;
-  if (memory_record != NULL) {
-    if (memory_record->available) {
-      source_memory_state.retained_access = &memory_record->access;
-    } else {
-      source_memory_state.plan_attempted = true;
-      source_memory_state.diagnostic = memory_record->diagnostic;
-    }
-  }
+      source_op, context->lowering->source_plan.memory.current,
+      &source_memory_access, &source_memory_state);
   bool selected_rule = false;
   if (context->policy->contract.index != NULL) {
     IREE_RETURN_IF_ERROR(loom_low_lower_plan_op_from_contract_index(
@@ -2167,15 +2133,8 @@ static iree_status_t loom_low_lower_source_candidate_materialize_node(
   const uint8_t source_node_count =
       loom_low_lower_source_graph_candidate_node_count(graph_candidate);
   IREE_ASSERT(source_node_count == 1 || graph != NULL);
-  const loom_low_lower_selected_source_memory_t* source_memory = NULL;
-  if (source_candidate->data.rule.source_memory != NULL) {
-    loom_low_lower_selected_source_memory_t* retained_source_memory = NULL;
-    IREE_RETURN_IF_ERROR(loom_low_lower_allocate_plan_data(
-        context, sizeof(*retained_source_memory),
-        (void**)&retained_source_memory));
-    *retained_source_memory = *source_candidate->data.rule.source_memory;
-    source_memory = retained_source_memory;
-  }
+  const loom_low_lower_selected_source_memory_t* source_memory =
+      source_candidate->data.rule.source_memory;
   const loom_low_lower_selected_rule_source_graph_t* selected_source_graph =
       NULL;
   if (source_node_count > 1) {

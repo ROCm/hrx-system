@@ -13,6 +13,8 @@
 #include "iree/testing/gtest.h"
 #include "iree/testing/status_matchers.h"
 #include "loom/analysis/view_regions.h"
+#include "loom/codegen/low/lower/source_graph_nodes.h"
+#include "loom/codegen/low/lower/source_memory.h"
 #include "loom/error/error_catalog.h"
 #include "loom/ir/attribute.h"
 #include "loom/ir/context.h"
@@ -1609,7 +1611,7 @@ TEST_F(LowContractQuerySourceMemoryTest,
                                     loom_type_scalar(LOOM_SCALAR_TYPE_INDEX),
                                     LOOM_LOCATION_UNKNOWN, &workitem_op));
   loom_value_id_t assumed_workitem =
-      BuildIndexAssumeRange(loom_kernel_workitem_id_result(workitem_op), 0, 63);
+      BuildIndexAssumeRange(loom_kernel_workitem_id_result(workitem_op), 0, 60);
   const loom_value_id_t dynamic_indices[] = {
       assumed_workitem,
   };
@@ -1618,7 +1620,7 @@ TEST_F(LowContractQuerySourceMemoryTest,
   IREE_ASSERT_OK(loom_vector_load_build(
       &builder_, 0, /*instance_flags=*/0, loom_buffer_view_result(view_op),
       dynamic_indices, IREE_ARRAYSIZE(dynamic_indices), static_indices,
-      IREE_ARRAYSIZE(static_indices), 0, 0, VectorType1D(1),
+      IREE_ARRAYSIZE(static_indices), 0, 0, VectorType1D(4),
       LOOM_LOCATION_UNKNOWN, &load_op));
 
   loom_value_fact_table_t facts = {};
@@ -1646,7 +1648,7 @@ TEST_F(LowContractQuerySourceMemoryTest,
                            LOOM_LOW_LOWER_MEMORY_SPACE_PRIVATE |
                            LOOM_LOW_LOWER_MEMORY_SPACE_CONSTANT |
                            LOOM_LOW_LOWER_MEMORY_SPACE_DESCRIPTOR,
-      .vector_lane_count = 1,
+      .vector_lane_count = 4,
       .element_byte_count = 4,
   };
   loom_low_lower_source_memory_shape_t source_memory_shape = {
@@ -1717,6 +1719,41 @@ TEST_F(LowContractQuerySourceMemoryTest,
 
   EXPECT_EQ(result.outcome, LOOM_TARGET_CONTRACT_QUERY_LEGAL);
   EXPECT_EQ(result.rule_index, 0);
+
+  // With observation the same guard can report a missing alignment proof
+  // directly from the retained source plan. Its local scratch is unwritten.
+  loom_low_lower_source_memory_record_t record = {.source_op = load_op};
+  record.available = loom_low_source_memory_access_plan_build(
+      &view_regions, load_op, nullptr, &record.memory.access,
+      &record.diagnostic);
+  ASSERT_TRUE(record.available);
+  loom_low_lower_source_graph_node_index_t records;
+  loom_low_lower_source_graph_node_index_initialize(nullptr, &arena, &records);
+  loom_low_lower_source_graph_node_t* node = nullptr;
+  IREE_ASSERT_OK(loom_low_lower_source_graph_node_index_get_or_add(
+      &records, load_op, &node));
+  node->user_data = &record;
+  const loom_low_source_memory_access_plan_t* observed = nullptr;
+  const loom_low_lower_transfer_alignment_observer_t observer = {
+      .fn =
+          [](void* user_data, const loom_op_t*,
+             const loom_low_source_memory_access_plan_t* access, uint32_t lanes,
+             uint16_t alignment) {
+            EXPECT_EQ(lanes, 4u);
+            EXPECT_EQ(alignment, 16);
+            *static_cast<const loom_low_source_memory_access_plan_t**>(
+                user_data) = access;
+          },
+      .user_data = &observed,
+  };
+  source_memory.minimum_alignment = 16;
+  auto observed_options = options;
+  observed_options.memory_records = &records;
+  observed_options.alignment_observer = &observer;
+  IREE_ASSERT_OK(loom_low_lower_query_target_contract(
+      &environment, &observed_options, load_op, &result));
+  EXPECT_EQ(result.outcome, LOOM_TARGET_CONTRACT_QUERY_UNSUPPORTED);
+  EXPECT_EQ(observed, &record.memory.access);
 
   loom_local_value_domain_release(&value_domain);
   iree_arena_deinitialize(&arena);

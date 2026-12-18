@@ -760,7 +760,7 @@ static void loom_low_lower_mark_unavailable_storage_demands(
     return;
   }
   loom_low_lower_require_source_memory_complete_byte_offset_storage(
-      context, &record->access);
+      context, &record->memory.access);
   const loom_memory_access_t access =
       loom_memory_access_cast(context->module, selected_plan->source_op);
   const loom_value_id_t inputs[] = {

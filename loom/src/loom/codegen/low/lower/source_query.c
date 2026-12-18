@@ -527,6 +527,10 @@ static iree_status_t loom_low_lower_source_query_contract(
               .fn = loom_low_lower_source_query_accept_placement,
               .user_data = context,
           },
+      .memory_records = query_environment.view_regions ==
+                                &context->function_analysis.view_regions
+                            ? context->function_analysis.memory_records
+                            : NULL,
       .alignment_observer = context->options->alignment_observer,
   };
   loom_low_lower_source_query_coverage_t* coverage = NULL;

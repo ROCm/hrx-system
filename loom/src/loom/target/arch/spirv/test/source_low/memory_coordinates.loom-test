@@ -1,0 +1,183 @@
+// RUN: pass source-to-low{control-flow=structured-low}
+
+// Inspect the lowering before Low CSE. Two buffer roots and two byte
+// displacements need one product, one sum and one nonwrapping step.
+spirv.target<vulkan1_3_glsl450> @storage {contract_feature_bits = 134}
+
+func.def target(@storage) @byte_pairs(%source: buffer, %target: buffer, %lane: index, %base: i32) where [range(%lane, 0, 65535), range(%base, 0, 15)] {
+  %origin = index.cast %base : i32 to offset
+  %stride = index.constant 7 : offset
+  %bytes = index.scale %lane, %stride : index, offset -> offset
+  %position = index.add %origin, %bytes : offset
+  %byte = buffer.load.i8.u %source[%position]
+  buffer.store.i8 %byte, %target[%position]
+  %distance = index.constant 2 : offset
+  %next = index.add %position, %distance : offset
+  %read = buffer.view %source[%next] : buffer -> view<1xi8>
+  %write = buffer.view %target[%next] : buffer -> view<1xi8>
+  %next_byte = view.load %read[0] : view<1xi8> -> i8
+  view.store %next_byte, %write[0] : i8, view<1xi8>
+  func.return
+}
+
+// ----
+spirv.target<vulkan1_3_glsl450> @storage {contract_feature_bits = 134}
+
+low.func.def target<spirv.logical.core>(@storage) abi(shader_entry_point) @byte_pairs(%source: reg<spirv.ptr.storage_buffer>, %target: reg<spirv.ptr.storage_buffer>, %lane: reg<spirv.id : index>, %base: reg<spirv.id : i32>) where [range(%lane, 0, 65535), range(%base, 0, 15)] asm {
+  %18 = OpConstant.i32 7 : reg<spirv.id : index>
+  %19 = OpIMul %lane, %18 : reg<spirv.id : index>
+  %20 = OpCopyObject.i32 %base : reg<spirv.id>
+  %21 = OpIAdd %19, %20 : reg<spirv.id : index>
+  %22 = OpInBoundsAccessChain.storage_buffer.u8.address_index %source, %21
+  %23 = OpLoad.storage_buffer.u8 %22
+  %24 = OpUConvert.storage_buffer.u8.u32 %23
+  %byte = OpBitcast.u32.i32 %24
+  %26 = OpUConvert.storage_buffer.i32.u8 %byte
+  %27 = OpInBoundsAccessChain.storage_buffer.u8.address_index %target, %21
+  OpStore.storage_buffer.u8 %27, %26
+  %28 = OpConstant.i32 2 : reg<spirv.id : index>
+  %29 = OpIAdd.nuw %21, %28 : reg<spirv.id : index>
+  %30 = OpInBoundsAccessChain.storage_buffer.u8.address_index %source, %29
+  %31 = OpLoad.storage_buffer.u8 %30
+  %32 = OpUConvert.storage_buffer.u8.u32 %31
+  %next_byte = OpBitcast.u32.i32 %32
+  %34 = OpUConvert.storage_buffer.i32.u8 %next_byte
+  %35 = OpInBoundsAccessChain.storage_buffer.u8.address_index %target, %29
+  OpStore.storage_buffer.u8 %35, %34
+  return
+}
+
+// ====
+
+// A wide position also feeds the payload. Both arms can use the mapped
+// position, but a step emitted in one arm cannot reach its sibling.
+spirv.target<vulkan1_3_glsl450> @storage {contract_feature_bits = 32902}
+
+func.def target(@storage) @wide_siblings(%source: buffer, %target: buffer, %origin: offset, %lane: index, %forward: i1) where [range(%origin, 0, 4294967295), range(%lane, 0, 65535)] {
+  %bytes = index.cast %lane : index to offset
+  %position = index.add %origin, %bytes : offset
+  %distance = index.constant 2 : offset
+  %next = index.add %position, %distance : offset
+  %bits = index.cast %position : offset to i32
+  scf.if %forward {
+    %byte = buffer.load.i8.u %source[%next]
+    %word = scalar.xori %byte, %bits : i32
+    buffer.store.i8 %word, %target[%next]
+  } else {
+    %reverse_byte = buffer.load.i8.u %target[%next]
+    buffer.store.i8 %reverse_byte, %source[%next]
+  }
+  func.return
+}
+
+// ----
+spirv.target<vulkan1_3_glsl450> @storage {contract_feature_bits = 32902}
+
+low.func.def target<spirv.logical.core>(@storage) abi(shader_entry_point) @wide_siblings(%source: reg<spirv.ptr.storage_buffer>, %target: reg<spirv.ptr.storage_buffer>, %origin: reg<spirv.offset64>, %lane: reg<spirv.id : index>, %forward: reg<spirv.id : i1>) where [range(%origin, 0, 4294967295), range(%lane, 0, 65535)] asm {
+  %18 = OpBitcast.i32.u32 %lane
+  %bytes = OpUConvert.u32.offset64 %18
+  %position = OpIAdd.offset64 %origin, %bytes
+  %21 = OpUConvert.offset64.u32 %position
+  %bits = OpBitcast.u32.i32 %21
+  low.scf.if %forward {
+    %23 = OpConstant.offset64 2
+    %24 = OpIAdd.offset64 %position, %23
+    %25 = OpPtrAccessChain.storage_buffer.u8.byte_offset %source, %24
+    %26 = OpLoad.storage_buffer.u8 %25
+    %27 = OpUConvert.storage_buffer.u8.u32 %26
+    %byte = OpBitcast.u32.i32 %27
+    %word = OpBitwiseXor %byte, %bits
+    %30 = OpUConvert.storage_buffer.i32.u8 %word
+    %31 = OpPtrAccessChain.storage_buffer.u8.byte_offset %target, %24
+    OpStore.storage_buffer.u8 %31, %30
+  } else {
+    %32 = OpConstant.offset64 2
+    %33 = OpIAdd.offset64 %position, %32
+    %34 = OpPtrAccessChain.storage_buffer.u8.byte_offset %target, %33
+    %35 = OpLoad.storage_buffer.u8 %34
+    %36 = OpUConvert.storage_buffer.u8.u32 %35
+    %reverse_byte = OpBitcast.u32.i32 %36
+    %38 = OpUConvert.storage_buffer.i32.u8 %reverse_byte
+    %39 = OpPtrAccessChain.storage_buffer.u8.byte_offset %source, %33
+    OpStore.storage_buffer.u8 %39, %38
+  }
+  return
+}
+
+// ====
+
+// The two displacements are equal in bytes. The first chain indexes words,
+// the second indexes bytes. Lane -1 makes both positions zero, so the byte
+// step must use an ordinary add even though the result is in bounds.
+spirv.target<vulkan1_3_glsl450> @storage {contract_feature_bits = 134}
+
+func.def target(@storage) @word_to_byte(%source: buffer, %target: buffer, %lane: index) where [range(%lane, -1, 126)] {
+  %origin = index.constant 0 : offset
+  %words = buffer.view %source[%origin] : buffer -> view<128xi32>
+  %bias = index.constant 1 : index
+  %index = index.add %lane, %bias : index
+  %word = view.load %words[%index] : view<128xi32> -> i32
+  %word_bytes = index.constant 4 : index
+  %bytes = index.mul %lane, %word_bytes : index
+  %position = index.add %bytes, %word_bytes : index
+  buffer.store.i8 %word, %target[%position]
+  func.return
+}
+
+// ----
+spirv.target<vulkan1_3_glsl450> @storage {contract_feature_bits = 134}
+
+low.func.def target<spirv.logical.core>(@storage) abi(shader_entry_point) @word_to_byte(%source: reg<spirv.ptr.storage_buffer>, %target: reg<spirv.ptr.storage_buffer>, %lane: reg<spirv.id : index>) where [range(%lane, -1, 126)] asm {
+  %14 = OpConstant.i32 1 : reg<spirv.id : index>
+  %15 = OpIAdd %lane, %14 : reg<spirv.id : index>
+  %16 = OpPtrAccessChain.storage_buffer.i32.address_index %source, %15
+  %word = OpLoad.storage_buffer.i32 %16
+  %18 = OpUConvert.storage_buffer.i32.u8 %word
+  %19 = OpConstant.i32 2 : reg<spirv.id : index>
+  %20 = OpShiftLeftLogical %lane, %19 : reg<spirv.id : index>
+  %21 = OpConstant.i32 4 : reg<spirv.id : index>
+  %22 = OpIAdd %20, %21 : reg<spirv.id : index>
+  %23 = OpInBoundsAccessChain.storage_buffer.u8.address_index %target, %22
+  OpStore.storage_buffer.u8 %23, %18
+  return
+}
+
+// ====
+
+// The live payload is 4 * lane + 1. Its canonical dynamic term is also
+// the complete destination position. The store must not inherit the +1.
+spirv.target<vulkan1_3_glsl450> @storage {contract_feature_bits = 134}
+
+func.def target(@storage) @biased_payload(%source: buffer, %target: buffer, %lane: index) where [range(%lane, 0, 65535)] {
+  %lane_stride = index.constant 4 : index
+  %bias = index.constant 1 : index
+  %position = index.madd %lane, %lane_stride, %bias : index
+  %byte = buffer.load.i8.u %source[%position]
+  %bits = index.cast %position : index to i32
+  %result = scalar.xori %byte, %bits : i32
+  %stride = index.constant 4 : offset
+  %bytes = index.scale %lane, %stride : index, offset -> offset
+  buffer.store.i8 %result, %target[%bytes]
+  func.return
+}
+
+// ----
+spirv.target<vulkan1_3_glsl450> @storage {contract_feature_bits = 134}
+
+low.func.def target<spirv.logical.core>(@storage) abi(shader_entry_point) @biased_payload(%source: reg<spirv.ptr.storage_buffer>, %target: reg<spirv.ptr.storage_buffer>, %lane: reg<spirv.id : index>) where [range(%lane, 0, 65535)] asm {
+  %lane_stride = OpConstant.i32 4 : reg<spirv.id : index>
+  %bias = OpConstant.i32 1 : reg<spirv.id : index>
+  %position = OpIMulAdd %lane, %lane_stride, %bias : reg<spirv.id : index>
+  %17 = OpInBoundsAccessChain.storage_buffer.u8.address_index %source, %position
+  %18 = OpLoad.storage_buffer.u8 %17
+  %19 = OpUConvert.storage_buffer.u8.u32 %18
+  %byte = OpBitcast.u32.i32 %19
+  %bits = OpCopyObject.i32 %position
+  %result = OpBitwiseXor %byte, %bits
+  %23 = OpUConvert.storage_buffer.i32.u8 %result
+  %24 = OpConstant.i32 2 : reg<spirv.id : index>
+  %25 = OpShiftLeftLogical %lane, %24 : reg<spirv.id : index>
+  %26 = OpInBoundsAccessChain.storage_buffer.u8.address_index %target, %25
+  OpStore.storage_buffer.u8 %26, %23
+  return
+}

@@ -51,6 +51,8 @@ typedef struct loom_low_lower_contract_query_options_t {
   loom_low_lower_descriptor_matrix_t descriptor_matrix;
   // Optional source-graph ownership filter applied after a rule matches.
   loom_low_lower_contract_accept_rule_callback_t accept_rule;
+  // Source-op index from observation under the queried view analysis.
+  const struct loom_low_lower_source_graph_node_index_t* memory_records;
   // Optional consumer of stronger alignment requirements on failed transfers.
   const loom_low_lower_transfer_alignment_observer_t* alignment_observer;
 } loom_low_lower_contract_query_options_t;

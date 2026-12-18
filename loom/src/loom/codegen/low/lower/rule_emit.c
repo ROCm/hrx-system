@@ -193,8 +193,15 @@ static iree_status_t loom_low_lower_rule_low_value(
       IREE_ASSERT(source_memory != NULL);
       IREE_ASSERT(source_memory_access != NULL);
       IREE_ASSERT_EQ(value_ref->materializer_index, 0);
+      loom_low_lower_rule_coordinate_binding_t* binding =
+          (resolved_emit->materializer_mask & (UINT64_C(1) << operand_ordinal))
+              ? (loom_low_lower_rule_coordinate_binding_t*)
+                    loom_low_lower_resolved_emit_materializer(resolved_emit,
+                                                              operand_ordinal)
+              : NULL;
       return loom_low_lower_rule_materialize_source_memory_address(
           context, rule_set, source_op, source_memory, source_memory_access,
+          binding,
           loom_type_table_get(
               &context->module->types,
               loom_low_lower_resolved_emit_address_coordinate_type_id(
@@ -460,7 +467,7 @@ static iree_status_t loom_low_lower_rule_record_source_memory_packet(
       loom_low_lower_memory_packet_geometry_from_source(&source_memory->access);
   return loom_low_lower_record_memory_packet(
       context, low_op, resolved_emit->descriptor.descriptor,
-      source_memory->record->origin, &source_memory->access, &geometry,
+      source_memory->origin, &source_memory->access, &geometry,
       loom_value_facts_exact_i64(0));
 }
 
