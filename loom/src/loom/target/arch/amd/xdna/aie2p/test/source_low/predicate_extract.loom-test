@@ -189,3 +189,23 @@ low.func.def target<amd.xdna.aie2p.core> abi(object_function) @multidimensional_
   %selected = vextract.8.imm %10, 2
   return %selected
 }
+
+// ====
+
+// A single native comparison produces the packed bits of the lane matches.
+func.def @matching_lanes(%lhs: vector<32xi16>, %rhs: vector<32xi16>) -> (i32) {
+  %equal = vector.cmpi eq, %lhs, %rhs : vector<32xi16> -> vector<32xi1>
+  %bits = vector.bitcast %equal : vector<32xi1> to vector<1xi32>
+  %word = vector.extract %bits[0] : vector<1xi32> -> i32
+  func.return %word : i32
+}
+
+// ----
+low.func.def target<amd.xdna.aie2p.core> abi(object_function) @matching_lanes(%lhs: reg<aie2p.vec256 x2>, %rhs: reg<aie2p.vec256 x2>) -> (reg<aie2p.er>) asm {
+  %9 = vsub.16 %lhs, %rhs
+  %10 = veqz.16.el.low32 %9
+  %equal = predicate.complete.zero.high32 %10, 0
+  %bits = vbcst.predicate64 %equal
+  %word = vextract.32.imm %bits, 0
+  return %word
+}

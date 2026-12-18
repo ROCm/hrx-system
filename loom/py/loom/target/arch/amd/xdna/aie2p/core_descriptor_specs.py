@@ -1496,6 +1496,22 @@ _BASE_DESCRIPTOR_SPECS = (
         f"{_TARGET_KEY}.extract.i32.register",
         "integer.extract.i32",
     ),
+    # A packed predicate is one eLPredicate allocation unit. The integer
+    # views of these instructions instead bind two scalar eR units.
+    _DescriptorSpec(
+        "VBCST_64",
+        f"{_TARGET_KEY}.splat.predicate64",
+        "integer.splat.predicate64",
+        storage_overrides=(("src", "eLPredicate"),),
+        asm_mnemonic="vbcst.predicate64",
+    ),
+    _DescriptorSpec(
+        "VINSERT_64_mIdxImm0",
+        f"{_TARGET_KEY}.insert.predicate64.zero",
+        "integer.insert.predicate64",
+        storage_overrides=(("src", "eLPredicate"),),
+        asm_mnemonic="vinsert.predicate64.zero",
+    ),
     _DescriptorSpec(
         "VEXTRACT_64_vec_extract_imm_vaddSign1",
         f"{_TARGET_KEY}.extract.predicate64.immediate",

@@ -224,3 +224,25 @@ low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @byte_window
   %window = vshift.x %mask, %mask, %5
   return %window
 }
+
+// ====
+
+aie4.target<core> @core
+
+// A single native comparison produces the packed bits of the lane matches.
+func.def target(@core) @matching_lanes(%lhs: vector<32xi32>, %rhs: vector<32xi32>) -> (i32) {
+  %equal = vector.cmpi eq, %lhs, %rhs : vector<32xi32> -> vector<32xi1>
+  %bits = vector.bitcast %equal : vector<32xi1> to vector<1xi32>
+  %word = vector.extract %bits[0] : vector<1xi32> -> i32
+  func.return %word : i32
+}
+
+// ----
+low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @matching_lanes(%lhs: reg<aie4.x x2>, %rhs: reg<aie4.x x2>) -> (reg<aie4.r>) asm {
+  %9 = vbxor.y %lhs, %rhs
+  %equal = veqz.32.y %9
+  %11 = copy %equal : reg<aie4.rcmp> -> reg<aie4.r>
+  %bits = vbroadcast.32.x %11
+  %word = vextract.32 %bits, 0
+  return %word
+}
