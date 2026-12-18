@@ -130,8 +130,9 @@ iree_status_t iree_tokenizer_vocab_builder_ensure_token(
 //
 // Sealing is idempotent. Tokens and their attributes may no longer be added or
 // changed after this call succeeds. Merge rules and special token IDs remain
-// mutable until build(). The lookup index is transferred into the final
-// vocabulary without rebuilding it.
+// mutable until build(). Sealing packs the initialized records, spelling
+// bytes, and lookup index into their final allocation and releases the
+// builder's spare capacity. Failure leaves the token set mutable.
 iree_status_t iree_tokenizer_vocab_builder_seal_tokens(
     iree_tokenizer_vocab_builder_t* builder);
 

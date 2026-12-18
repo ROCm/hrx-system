@@ -42,9 +42,7 @@ struct iree_tokenizer_vocab_builder_t {
   // Allocator owning builder storage until build transfers it to the vocab.
   iree_allocator_t allocator;
 
-  // Owned combined [tokens][optional scores] allocation.
-  void* token_slab;
-  // Slab token array in insertion order until sorting by explicit ID.
+  // Owns the growable [tokens][optional scores] slab in insertion order.
   iree_tokenizer_token_t* tokens;
   // Slab score array, or NULL while all supplied scores are positive zero.
   double* scores;
@@ -83,12 +81,8 @@ struct iree_tokenizer_vocab_builder_t {
   // Maximum token text length seen so far.
   iree_host_size_t max_token_length;
 
-  // Combined vocabulary header and lookup hash allocated when tokens seal.
+  // Owns the fixed token columns and spelling index once the tokens seal.
   iree_tokenizer_vocab_t* sealed_vocab;
-  // Lookup hash embedded in sealed_vocab, or NULL before tokens seal.
-  iree_tokenizer_vocab_hash_t* lookup_hash;
-  // Highest token ID captured when tokens seal (-1 for an empty vocabulary).
-  int32_t sealed_max_token_id;
 };
 
 //===----------------------------------------------------------------------===//
@@ -134,7 +128,7 @@ static int32_t iree_tokenizer_vocab_builder_find_id(
 // Rejects token mutations after their lookup index has been constructed.
 static iree_status_t iree_tokenizer_vocab_builder_require_mutable_tokens(
     const iree_tokenizer_vocab_builder_t* builder) {
-  if (builder->lookup_hash) {
+  if (builder->sealed_vocab) {
     return iree_make_status(IREE_STATUS_FAILED_PRECONDITION,
                             "vocabulary token set has already been sealed");
   }
@@ -166,11 +160,10 @@ static iree_status_t iree_tokenizer_vocab_builder_reserve_tokens(
 
   // Calculate slab layout: [tokens][scores].
   iree_host_size_t total_size = 0;
-  iree_host_size_t tokens_offset = 0;
   iree_host_size_t scores_offset = 0;
   iree_status_t status = IREE_STRUCT_LAYOUT(
       /*base_size=*/0, &total_size,
-      IREE_STRUCT_FIELD(new_capacity, iree_tokenizer_token_t, &tokens_offset),
+      IREE_STRUCT_FIELD(new_capacity, iree_tokenizer_token_t, NULL),
       IREE_STRUCT_FIELD(needs_scores ? new_capacity : 0, double,
                         &scores_offset));
   if (!iree_status_is_ok(status)) {
@@ -180,7 +173,8 @@ static iree_status_t iree_tokenizer_vocab_builder_reserve_tokens(
 
   // Allocate new slab.
   void* new_slab = NULL;
-  status = iree_allocator_malloc(builder->allocator, total_size, &new_slab);
+  status = iree_allocator_malloc_uninitialized(builder->allocator, total_size,
+                                               &new_slab);
   if (!iree_status_is_ok(status)) {
     IREE_TRACE_ZONE_END(z0);
     return status;
@@ -188,19 +182,19 @@ static iree_status_t iree_tokenizer_vocab_builder_reserve_tokens(
 
   // Compute new array pointers.
   uint8_t* base = (uint8_t*)new_slab;
-  iree_tokenizer_token_t* new_tokens =
-      (iree_tokenizer_token_t*)(base + tokens_offset);
+  iree_tokenizer_token_t* new_tokens = (iree_tokenizer_token_t*)base;
   double* new_scores = needs_scores ? (double*)(base + scores_offset) : NULL;
 
   // Copy existing data from old slab.
   if (builder->token_count > 0) {
     memcpy(new_tokens, builder->tokens,
            builder->token_count * sizeof(iree_tokenizer_token_t));
-    // A newly materialized score array retains the allocator's zero fill for
-    // all previously added, unscored tokens.
     if (builder->scores) {
       memcpy(new_scores, builder->scores,
              builder->token_count * sizeof(double));
+    } else if (new_scores) {
+      // Earlier entries had implicit positive zero scores.
+      memset(new_scores, 0, builder->token_count * sizeof(double));
     }
   }
 
@@ -219,10 +213,7 @@ static iree_status_t iree_tokenizer_vocab_builder_reserve_tokens(
   }
 
   // Free old slab and commit new pointers.
-  if (builder->token_slab) {
-    iree_allocator_free(builder->allocator, builder->token_slab);
-  }
-  builder->token_slab = new_slab;
+  iree_allocator_free(builder->allocator, builder->tokens);
   builder->tokens = new_tokens;
   builder->scores = new_scores;
   builder->token_capacity = new_capacity;
@@ -280,22 +271,35 @@ static iree_status_t iree_tokenizer_vocab_builder_set_special_id(
   return iree_ok_status();
 }
 
-// Validates that all special token IDs are either -1 (unset) or in range.
+// Roles can be set before a token is added or corrected after sealing.
+// Resolve them against actual records, including gaps in the ID range.
 static iree_status_t iree_tokenizer_vocab_builder_validate_special_ids(
-    const iree_tokenizer_special_ids_t* ids, int32_t max_token_id) {
-  const int32_t* id_array = &ids->bos;
-  static const char* names[] = {"bos", "eos", "unk", "pad",
-                                "sep", "cls", "mask"};
+    const iree_tokenizer_special_ids_t* ids,
+    const iree_tokenizer_vocab_t* vocab) {
+  const int32_t id_array[] = {ids->bos, ids->eos, ids->unk, ids->pad,
+                              ids->sep, ids->cls, ids->mask};
+  static const char* const names[] = {"bos", "eos", "unk", "pad",
+                                      "sep", "cls", "mask"};
   (void)names;
-  for (int i = 0; i < 7; ++i) {
+  iree_status_t status = iree_ok_status();
+  for (iree_host_size_t i = 0;
+       i < IREE_ARRAYSIZE(id_array) && iree_status_is_ok(status); ++i) {
     int32_t id = id_array[i];
-    if (id != -1 && (id < 0 || id > max_token_id)) {
-      return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                              "special token %s ID %d out of range [0, %d]",
-                              names[i], id, max_token_id);
+    if (id == -1) {
+      continue;
+    }
+    if (id < 0 || id > vocab->max_token_id) {
+      status = iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                                "special token %s ID %d out of range [0, %d]",
+                                names[i], id, vocab->max_token_id);
+    } else if (iree_any_bit_set(vocab->tokens[id].attributes,
+                                IREE_TOKENIZER_TOKEN_ATTR_UNUSED)) {
+      status =
+          iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                           "special token %s ID %d is unused", names[i], id);
     }
   }
-  return iree_ok_status();
+  return status;
 }
 
 //===----------------------------------------------------------------------===//
@@ -321,7 +325,6 @@ iree_status_t iree_tokenizer_vocab_builder_allocate(
   builder->allocator = allocator;
   builder->special_ids = iree_tokenizer_special_ids_none();
   builder->unknown_role = -1;
-  builder->sealed_max_token_id = -1;
 
   // Pre-allocate if hint provided.
   if (capacity_hint > 0) {
@@ -394,14 +397,8 @@ iree_status_t iree_tokenizer_vocab_builder_add_token_with_id(
   IREE_RETURN_IF_ERROR(iree_tokenizer_vocab_builder_reserve_tokens(
       builder, builder->token_count + 1, /*needs_scores=*/score_bits != 0));
 
-  // Ensure capacity for the string (always reserve at least 1 byte to avoid
-  // NULL string_data when all tokens are empty strings).
-  iree_host_size_t min_string_capacity = builder->string_size + text.size;
-  if (min_string_capacity == 0) {
-    min_string_capacity = 1;
-  }
   IREE_RETURN_IF_ERROR(iree_tokenizer_vocab_builder_reserve_strings(
-      builder, min_string_capacity));
+      builder, builder->string_size + text.size));
 
   // An explicit ID equal to its insertion position needs no permutation.
   // Materialize the identity prefix only when an ID first breaks that order.
@@ -523,31 +520,29 @@ static iree_status_t iree_tokenizer_vocab_builder_validate_ids(
   return iree_ok_status();
 }
 
-// Place validated entries into ID order, marking any intervening unused IDs.
-static iree_status_t iree_tokenizer_vocab_builder_order_tokens(
-    iree_tokenizer_vocab_builder_t* builder, iree_host_size_t array_size) {
+// Copy into the final, ID-indexed columns. A dense permutation writes each
+// record exactly once. Only a sparse vocabulary needs gap initialization.
+static void iree_tokenizer_vocab_builder_copy_tokens(
+    const iree_tokenizer_vocab_builder_t* builder, iree_host_size_t id_count,
+    iree_tokenizer_token_t* tokens, double* scores) {
+  if (!id_count) {
+    return;
+  }
   if (!builder->id_index) {
-    return iree_ok_status();
+    memcpy(tokens, builder->tokens, id_count * sizeof(*tokens));
+    if (scores) {
+      memcpy(scores, builder->scores, id_count * sizeof(*scores));
+    }
+    return;
   }
 
-  iree_host_size_t total_size = 0;
-  iree_host_size_t tokens_offset = 0;
-  iree_host_size_t scores_offset = 0;
-  IREE_RETURN_IF_ERROR(IREE_STRUCT_LAYOUT(
-      /*base_size=*/0, &total_size,
-      IREE_STRUCT_FIELD(array_size, iree_tokenizer_token_t, &tokens_offset),
-      IREE_STRUCT_FIELD(builder->scores ? array_size : 0, double,
-                        &scores_offset)));
-  void* slab = NULL;
-  IREE_RETURN_IF_ERROR(
-      iree_allocator_malloc(builder->allocator, total_size, &slab));
-  iree_tokenizer_token_t* tokens =
-      (iree_tokenizer_token_t*)((uint8_t*)slab + tokens_offset);
-  double* scores =
-      builder->scores ? (double*)((uint8_t*)slab + scores_offset) : NULL;
-  if (array_size > builder->token_count) {
-    for (iree_host_size_t i = 0; i < array_size; ++i) {
-      tokens[i].attributes = IREE_TOKENIZER_TOKEN_ATTR_UNUSED;
+  if (id_count > builder->token_count) {
+    for (iree_host_size_t i = 0; i < id_count; ++i) {
+      tokens[i] = (iree_tokenizer_token_t){
+          .attributes = IREE_TOKENIZER_TOKEN_ATTR_UNUSED};
+    }
+    if (scores) {
+      memset(scores, 0, id_count * sizeof(*scores));
     }
   }
   for (iree_host_size_t i = 0; i < builder->token_count; ++i) {
@@ -557,14 +552,6 @@ static iree_status_t iree_tokenizer_vocab_builder_order_tokens(
       scores[id] = builder->scores[i];
     }
   }
-  iree_allocator_free(builder->allocator, builder->id_index);
-  builder->id_index = NULL;
-  iree_allocator_free(builder->allocator, builder->token_slab);
-  builder->token_slab = slab;
-  builder->tokens = tokens;
-  builder->scores = scores;
-  builder->token_capacity = array_size;
-  return iree_ok_status();
 }
 
 iree_status_t iree_tokenizer_vocab_builder_set_special_token(
@@ -622,7 +609,7 @@ iree_status_t iree_tokenizer_vocab_builder_ensure_token(
 iree_status_t iree_tokenizer_vocab_builder_seal_tokens(
     iree_tokenizer_vocab_builder_t* builder) {
   IREE_ASSERT_ARGUMENT(builder);
-  if (builder->lookup_hash) {
+  if (builder->sealed_vocab) {
     return iree_ok_status();
   }
   IREE_TRACE_ZONE_BEGIN(z0);
@@ -630,47 +617,72 @@ iree_status_t iree_tokenizer_vocab_builder_seal_tokens(
   int32_t max_token_id = -1;
   IREE_RETURN_AND_END_ZONE_IF_ERROR(
       z0, iree_tokenizer_vocab_builder_validate_ids(builder, &max_token_id));
-  const iree_host_size_t array_size =
-      max_token_id >= 0 ? (iree_host_size_t)max_token_id + 1 : 0;
+  const iree_host_size_t id_count = (iree_host_size_t)(max_token_id + 1);
 
-  // Allocate the final vocabulary header and lookup hash together. build()
-  // fills the header and transfers this allocation without rebuilding the
-  // hash.
+  // Allocate only the initialized columns. The model may live for the
+  // entire process, while the builder's growth slack and permutation index
+  // are needed only during import.
   iree_host_size_t hash_storage_size = 0;
   IREE_RETURN_AND_END_ZONE_IF_ERROR(
-      z0, iree_tokenizer_vocab_hash_storage_size(
-              array_size, IREE_TOKENIZER_VOCAB_HASH_DEFAULT_LOAD_PERCENT,
-              &hash_storage_size));
+      z0,
+      iree_tokenizer_vocab_hash_storage_size(
+          builder->token_count, IREE_TOKENIZER_VOCAB_HASH_DEFAULT_LOAD_PERCENT,
+          &hash_storage_size));
   iree_host_size_t total_size = 0;
   iree_host_size_t hash_offset = 0;
+  iree_host_size_t tokens_offset = 0;
+  iree_host_size_t scores_offset = 0;
+  iree_host_size_t strings_offset = 0;
   IREE_RETURN_AND_END_ZONE_IF_ERROR(
-      z0, IREE_STRUCT_LAYOUT(
-              sizeof(iree_tokenizer_vocab_t), &total_size,
-              IREE_STRUCT_FIELD_ALIGNED(hash_storage_size, uint8_t,
-                                        sizeof(void*), &hash_offset)));
+      z0,
+      IREE_STRUCT_LAYOUT(
+          sizeof(iree_tokenizer_vocab_t), &total_size,
+          IREE_STRUCT_FIELD_ALIGNED(hash_storage_size, uint8_t, sizeof(void*),
+                                    &hash_offset),
+          IREE_STRUCT_FIELD(id_count, iree_tokenizer_token_t, &tokens_offset),
+          IREE_STRUCT_FIELD_ALIGNED(builder->scores ? id_count : 0, double,
+                                    iree_alignof(double), &scores_offset),
+          IREE_STRUCT_FIELD(builder->string_size, uint8_t, &strings_offset)));
 
-  void* slab = NULL;
+  // This is the last fallible step. Until it succeeds the mutable builder
+  // still owns every spelling, score, and external ID in insertion order.
+  uint8_t* storage = NULL;
   IREE_RETURN_AND_END_ZONE_IF_ERROR(
-      z0, iree_allocator_malloc(builder->allocator, total_size, &slab));
-  // Reordering replaces the source index. Commit it last so an allocation
-  // failure leaves the mutable builder and every sparse ID intact.
-  iree_status_t status =
-      iree_tokenizer_vocab_builder_order_tokens(builder, array_size);
-  if (!iree_status_is_ok(status)) {
-    iree_allocator_free(builder->allocator, slab);
-    IREE_TRACE_ZONE_END(z0);
-    return status;
+      z0, iree_allocator_malloc_uninitialized(builder->allocator, total_size,
+                                              (void**)&storage));
+  iree_tokenizer_token_t* tokens =
+      (iree_tokenizer_token_t*)(storage + tokens_offset);
+  double* scores = builder->scores ? (double*)(storage + scores_offset) : NULL;
+  uint8_t* strings = storage + strings_offset;
+  iree_tokenizer_vocab_builder_copy_tokens(builder, id_count, tokens, scores);
+  if (builder->string_size) {
+    memcpy(strings, builder->string_data, builder->string_size);
   }
-  builder->sealed_vocab = (iree_tokenizer_vocab_t*)slab;
-  builder->lookup_hash =
-      (iree_tokenizer_vocab_hash_t*)((uint8_t*)slab + hash_offset);
-  builder->sealed_max_token_id = max_token_id;
 
-  iree_const_byte_span_t string_span = {builder->string_data,
-                                        builder->string_size};
-  iree_tokenizer_vocab_hash_initialize(
-      builder->tokens, array_size, string_span,
-      IREE_TOKENIZER_VOCAB_HASH_DEFAULT_LOAD_PERCENT, builder->lookup_hash);
+  iree_allocator_free(builder->allocator, builder->tokens);
+  iree_allocator_free(builder->allocator, builder->id_index);
+  iree_allocator_free(builder->allocator, builder->string_data);
+  builder->tokens = NULL;
+  builder->scores = NULL;
+  builder->id_index = NULL;
+  builder->string_data = NULL;
+
+  iree_tokenizer_vocab_t* vocab = (iree_tokenizer_vocab_t*)storage;
+  *vocab = (iree_tokenizer_vocab_t){
+      .allocator = builder->allocator,
+      .tokens = tokens,
+      .scores = scores,
+      .token_count = builder->token_count,
+      .max_token_id = max_token_id,
+      .string_data = strings,
+      .string_size = builder->string_size,
+      .hash = iree_tokenizer_vocab_hash_initialize(
+          tokens, id_count,
+          iree_make_const_byte_span(strings, builder->string_size),
+          iree_make_byte_span(storage + hash_offset, hash_storage_size)),
+      .max_token_length = builder->max_token_length,
+  };
+  builder->sealed_vocab = vocab;
 
   IREE_TRACE_ZONE_END(z0);
   return iree_ok_status();
@@ -679,16 +691,15 @@ iree_status_t iree_tokenizer_vocab_builder_seal_tokens(
 int32_t iree_tokenizer_vocab_builder_lookup(
     const iree_tokenizer_vocab_builder_t* builder, iree_string_view_t text) {
   IREE_ASSERT_ARGUMENT(builder);
-  IREE_ASSERT(builder->lookup_hash);
-  return iree_tokenizer_vocab_hash_lookup(builder->lookup_hash, text);
+  IREE_ASSERT(builder->sealed_vocab);
+  return iree_tokenizer_vocab_hash_lookup(builder->sealed_vocab->hash, text);
 }
 
 int32_t iree_tokenizer_vocab_builder_lookup_model_token(
     const iree_tokenizer_vocab_builder_t* builder, iree_string_view_t text) {
   int32_t id = iree_tokenizer_vocab_builder_lookup(builder, text);
-  if (id < 0 || iree_any_bit_set(builder->tokens[id].attributes,
-                                 IREE_TOKENIZER_TOKEN_ATTR_ADDED_ONLY |
-                                     IREE_TOKENIZER_TOKEN_ATTR_UNUSED)) {
+  if (id < 0 || iree_any_bit_set(builder->sealed_vocab->tokens[id].attributes,
+                                 IREE_TOKENIZER_TOKEN_ATTR_ADDED_ONLY)) {
     return -1;
   }
   return id;
@@ -774,29 +785,14 @@ iree_status_t iree_tokenizer_vocab_builder_build(
   *out_vocab = NULL;
   IREE_TRACE_ZONE_BEGIN(z0);
 
-  iree_allocator_t allocator = builder->allocator;
   IREE_RETURN_AND_END_ZONE_IF_ERROR(
       z0, iree_tokenizer_vocab_builder_seal_tokens(builder));
-  const int32_t max_token_id = builder->sealed_max_token_id;
-
-  // Validate special token IDs are in range.
+  iree_tokenizer_vocab_t* vocab = builder->sealed_vocab;
   IREE_RETURN_AND_END_ZONE_IF_ERROR(
       z0, iree_tokenizer_vocab_builder_validate_special_ids(
-              &builder->special_ids, max_token_id));
+              &builder->special_ids, vocab));
 
-  iree_tokenizer_vocab_t* vocab = builder->sealed_vocab;
-  iree_tokenizer_vocab_hash_t* hash = builder->lookup_hash;
-
-  // Transfer ownership from builder to vocab (zero-copy).
-  vocab->allocator = allocator;
-  vocab->token_slab = builder->token_slab;
-  vocab->tokens = builder->tokens;
-  vocab->scores = builder->scores;
-  vocab->token_count = builder->token_count;
-  vocab->max_token_id = max_token_id;
-  vocab->string_data = builder->string_data;
-  vocab->string_size = builder->string_size;
-  vocab->hash = hash;
+  // Publish the roles and transfer the merge columns without copying.
   vocab->special_ids = builder->special_ids;
   vocab->model_unknown_id = builder->special_ids.unk;
   if (builder->unknown_role >= 0) {
@@ -805,18 +801,7 @@ iree_status_t iree_tokenizer_vocab_builder_build(
   vocab->merges = builder->merges;
   vocab->merge_ranks = builder->merge_ranks;
   vocab->merge_count = builder->merge_count;
-  vocab->max_token_length = builder->max_token_length;
-
-  // Clear builder's pointers so free() doesn't double-free.
-  builder->token_slab = NULL;
-  builder->string_data = NULL;
-  builder->merges = NULL;
-  builder->merge_ranks = NULL;
-  builder->sealed_vocab = NULL;
-  builder->lookup_hash = NULL;
-
-  // Free builder struct (but not the data we transferred).
-  iree_allocator_free(allocator, builder);
+  iree_allocator_free(builder->allocator, builder);
 
   *out_vocab = vocab;
   IREE_TRACE_ZONE_END(z0);
@@ -831,7 +816,7 @@ void iree_tokenizer_vocab_builder_free(
   IREE_TRACE_ZONE_BEGIN(z0);
   iree_allocator_t allocator = builder->allocator;
 
-  iree_allocator_free(allocator, builder->token_slab);
+  iree_allocator_free(allocator, builder->tokens);
   iree_allocator_free(allocator, builder->id_index);
   iree_allocator_free(allocator, builder->string_data);
   iree_allocator_free(allocator, builder->merges);

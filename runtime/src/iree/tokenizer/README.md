@@ -141,8 +141,10 @@ unmodified normalized bytes. Otherwise matching and segmentation share
 the transform ring.
 
 For a Hugging Face ByteLevel pre-tokenizer, the segmenter handles the
-optional regex split. The BPE model maps bytes within each segment to the
-ByteLevel alphabet. The normalizer sees the original text.
+optional regex split. The BPE model indexes each ByteLevel spelling by its
+input bytes at load time. For example, a prefix lookup follows a single
+space byte for `Ġ` (U+0120). The vocabulary keeps the original spelling
+for token lookup and decoding. The normalizer sees the original text.
 
 ### Streaming Decode Pipeline
 
@@ -225,11 +227,14 @@ User                    Tokenizer                 Pipeline Stages
 - **Ring buffer transform.** Normalized bytes flow through a power-of-two
   ring. Its second half mirrors bytes at a wrap so the segmenter and model
   can read a contiguous span without moving the rest of the input.
-- **Compact vocabulary.** Token strings occupy a contiguous byte table.
-  A token ID indexes the spelling's offset and length. A separate hash table
-  maps spellings back to IDs.
-- **Merge hash table**: BPE merge lookups use an open-addressing hash table
-  with linear probing, keeping probe sequences cache-line-local.
+- **Compact vocabulary.** Sealing packs the spelling bytes, ID-indexed
+  records, optional scores, and spelling index into one allocation and
+  releases the builder's spare capacity. Each index slot stores the ID and
+  a hash fingerprint in one 32-bit word. A lookup compares the full spelling
+  before returning an ID. Gaps in the ID range need no index slots.
+- **BPE merge index.** Linear probing over 32-bit slots rejects most misses
+  without touching a rule. On a hit, the rule's ordinal indexes the original
+  operands, any explicit rank, and the resolved result ID.
 
 ### Algorithmic Efficiency
 

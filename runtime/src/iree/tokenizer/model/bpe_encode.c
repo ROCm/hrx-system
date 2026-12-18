@@ -62,25 +62,22 @@ static iree_status_t iree_tokenizer_bpe_encode_segment(
     }
     const bool ignore_merges =
         iree_any_bit_set(model->flags, IREE_TOKENIZER_BPE_FLAG_IGNORE_MERGES);
+    iree_tokenizer_bpe_prefix_t prefix = {-1, 0};
     if (!model->end_of_word_suffix_length || ignore_merges) {
-      int32_t token = -1;
-      iree_host_size_t length = 0;
-      iree_tokenizer_bpe_trie_longest_match_byte_level(model, segment, &token,
-                                                       &length);
-      if (token >= 0 && length == segment.size &&
-          (ignore_merges || iree_tokenizer_bpe_is_first_token_reachable(
-                                model, (uint32_t)token))) {
+      prefix = iree_tokenizer_bpe_match_prefix(
+          model, (const uint8_t*)segment.data, segment.size, ignore_merges);
+      if (prefix.length == segment.size) {
         // The caller only enters with output credit.
-        iree_tokenizer_bpe_emit(&cursor, token, 0, (uint32_t)segment.size);
+        iree_tokenizer_bpe_emit(&cursor, prefix.token_id, 0, prefix.length);
         *out_token_count = 1;
         *out_segment_complete = true;
         return iree_ok_status();
       }
     }
     if (segment.size <= model->max_backtrack_segment_bytes &&
-        !model->end_of_word_suffix_length &&
+        !model->end_of_word_suffix_length && prefix.token_id >= 0 &&
         iree_tokenizer_bpe_backtrack_encode(
-            model, state, (const uint8_t*)segment.data, segment.size)) {
+            model, state, (const uint8_t*)segment.data, segment.size, prefix)) {
       iree_tokenizer_bpe_cache_populate(
           model, state, segment,
           iree_tokenizer_bpe_state_backtrack_stack(state, model),

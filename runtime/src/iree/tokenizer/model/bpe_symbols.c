@@ -4,6 +4,7 @@
 // See https://llvm.org/LICENSE.txt for license information.
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
+#include "iree/tokenizer/byte_level_tables.h"
 #include "iree/tokenizer/model/bpe_state.h"
 
 // Each merge removes a live symbol and queues at most two candidates. Starting
@@ -19,7 +20,7 @@ static iree_status_t iree_tokenizer_bpe_symbols_reserve(
   iree_host_size_t bytes_per_symbol =
       sizeof(iree_tokenizer_bpe_symbol_t) +
       2 * sizeof(iree_tokenizer_bpe_heap_entry_t);
-  iree_host_size_t inline_size = model->backtrack_stack_capacity *
+  iree_host_size_t inline_size = model->max_backtrack_segment_bytes *
                                  sizeof(iree_tokenizer_bpe_backtrack_entry_t);
   // Symbols retain compact byte offsets and linked-list indices. Bound both
   // those coordinates and the complete allocation before computing its size.

@@ -115,17 +115,27 @@ TEST_F(VocabMergeHashTest, MergeOrderPreserved) {
   EXPECT_LT(bc_result.rank, ab_result.rank);
 }
 
-TEST_F(VocabMergeHashTest, OrderedPairKeepsFirstRank) {
-  for (const char* text : {"a", "aa"}) {
-    IREE_ASSERT_OK(iree_tokenizer_vocab_builder_add_token(
-        builder_, iree_make_cstring_view(text), 0.0,
+TEST_F(VocabMergeHashTest, CollidingPairsWithExplicitRanks) {
+  // Both pairs hash to the same low 32 bits (0x47496785). Distinguish
+  // them by their operands and keep priorities independent of rule order.
+  const int32_t ids[] = {194, 351, 171, 110, 0, 1};
+  const char* spellings[] = {"a", "b", "c", "d", "ab", "cd"};
+  for (size_t i = 0; i < IREE_ARRAYSIZE(ids); ++i) {
+    IREE_ASSERT_OK(iree_tokenizer_vocab_builder_add_token_with_id(
+        builder_, ids[i], iree_make_cstring_view(spellings[i]), 0.0,
         IREE_TOKENIZER_TOKEN_ATTR_NONE));
   }
-  IREE_ASSERT_OK(iree_tokenizer_vocab_builder_add_merge(builder_, 0, 0));
-  IREE_ASSERT_OK(iree_tokenizer_vocab_builder_add_merge(builder_, 0, 0));
+  IREE_ASSERT_OK(iree_tokenizer_vocab_builder_add_merge_with_rank(
+      builder_, 194, 351, UINT32_MAX - 1));
+  IREE_ASSERT_OK(
+      iree_tokenizer_vocab_builder_add_merge_with_rank(builder_, 171, 110, 0));
   BuildVocabAndHash();
-  EXPECT_EQ(hash_->count, 1u);
-  EXPECT_EQ(iree_tokenizer_vocab_merge_hash_lookup(hash_, 0, 0).rank, 0u);
+  auto ab = iree_tokenizer_vocab_merge_hash_lookup(hash_, 194, 351);
+  auto cd = iree_tokenizer_vocab_merge_hash_lookup(hash_, 171, 110);
+  EXPECT_EQ(ab.rank, UINT32_MAX - 1);
+  EXPECT_EQ(ab.result_id, 0);
+  EXPECT_EQ(cd.rank, 0u);
+  EXPECT_EQ(cd.result_id, 1);
 }
 
 TEST_F(VocabMergeHashTest, RejectsDuplicateRankedPair) {

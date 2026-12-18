@@ -113,7 +113,8 @@ void TrieViterbiTraversal(benchmark::State& state) {
 
   iree_tokenizer_vocab_trie_t* trie = nullptr;
   iree_status_t status = iree_tokenizer_vocab_trie_build(
-      tokens.data(), tokens.size(), table_span, iree_allocator_system(), &trie);
+      tokens.data(), tokens.size(), table_span, /*byte_level=*/false,
+      iree_allocator_system(), &trie);
   if (!iree_status_is_ok(status)) {
     state.SkipWithError("failed to build trie");
     iree_status_ignore(status);
@@ -235,8 +236,8 @@ void TrieBuild(benchmark::State& state) {
   for (auto _ : state) {
     iree_tokenizer_vocab_trie_t* trie = nullptr;
     iree_status_t status = iree_tokenizer_vocab_trie_build(
-        tokens.data(), tokens.size(), table_span, iree_allocator_system(),
-        &trie);
+        tokens.data(), tokens.size(), table_span, /*byte_level=*/false,
+        iree_allocator_system(), &trie);
     benchmark::DoNotOptimize(trie);
     if (iree_status_is_ok(status)) {
       iree_tokenizer_vocab_trie_free(trie);
@@ -384,8 +385,8 @@ void TrieBuildLarge(benchmark::State& state) {
   for (auto _ : state) {
     iree_tokenizer_vocab_trie_t* trie = nullptr;
     iree_status_t status = iree_tokenizer_vocab_trie_build(
-        tokens.data(), tokens.size(), table_span, iree_allocator_system(),
-        &trie);
+        tokens.data(), tokens.size(), table_span, /*byte_level=*/false,
+        iree_allocator_system(), &trie);
     benchmark::DoNotOptimize(trie);
     if (iree_status_is_ok(status)) {
       iree_tokenizer_vocab_trie_free(trie);

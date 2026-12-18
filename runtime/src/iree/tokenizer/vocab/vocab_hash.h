@@ -32,38 +32,36 @@ extern "C" {
 // Opaque hash table type for vocabulary lookup.
 typedef struct iree_tokenizer_vocab_hash_t iree_tokenizer_vocab_hash_t;
 
-// Calculates the storage size required for a hash table.
+// Calculates the storage size required for |token_count| occupied IDs.
+// Sparse IDs marked ATTR_UNUSED need no slots.
 // Returns IREE_STATUS_OUT_OF_RANGE if size calculation overflows.
 iree_status_t iree_tokenizer_vocab_hash_storage_size(
     iree_host_size_t token_count, uint8_t load_percent,
     iree_host_size_t* out_size);
 
-// Initializes a hash table in pre-allocated storage.
-// |out_hash| must point to storage of at least the size returned by
-// iree_tokenizer_vocab_hash_storage_size.
-// The hash table references but does not own |tokens| and |string_table|.
-void iree_tokenizer_vocab_hash_initialize(
-    const iree_tokenizer_token_t* tokens, iree_host_size_t token_count,
-    iree_const_byte_span_t string_table, uint8_t load_percent,
-    iree_tokenizer_vocab_hash_t* out_hash);
-
-// Deinitializes a hash table.
-void iree_tokenizer_vocab_hash_deinitialize(iree_tokenizer_vocab_hash_t* hash);
+// Initializes an embedded index over validated, immutable token records and
+// spelling bytes. |id_count| includes gaps. Every used ID must fit in int32_t
+// and reference a valid range of |string_table|. |storage| must be pointer
+// aligned and have the exact size returned by the storage size query.
+// The returned index borrows all three spans and needs no deinitialization.
+iree_tokenizer_vocab_hash_t* iree_tokenizer_vocab_hash_initialize(
+    const iree_tokenizer_token_t* tokens, iree_host_size_t id_count,
+    iree_const_byte_span_t string_table, iree_byte_span_t storage);
 
 // Builds an immutable hash table from token array and string table.
 //
 // The hash table references but does not own |tokens| and |string_table|.
-// These must remain valid for the lifetime of the hash table.
+// These must remain valid and immutable for the lifetime of the hash table.
 //
 // |tokens| is the array of token entries.
-// |token_count| is the number of tokens in the array.
+// |id_count| is the size of the array, including any ATTR_UNUSED gaps.
 // |string_table| contains the UTF-8 string data referenced by tokens.
 // |load_percent| is the target load factor (1-100). Use
 //     IREE_TOKENIZER_VOCAB_HASH_DEFAULT_LOAD_PERCENT for typical usage.
 // |allocator| is used for hash table storage allocation.
 // |out_hash| receives the built hash table on success.
 iree_status_t iree_tokenizer_vocab_hash_build(
-    const iree_tokenizer_token_t* tokens, iree_host_size_t token_count,
+    const iree_tokenizer_token_t* tokens, iree_host_size_t id_count,
     iree_const_byte_span_t string_table, uint8_t load_percent,
     iree_allocator_t allocator, iree_tokenizer_vocab_hash_t** out_hash);
 

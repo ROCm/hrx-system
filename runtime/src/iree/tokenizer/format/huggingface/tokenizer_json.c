@@ -305,45 +305,6 @@ iree_status_t iree_tokenizer_parse_huggingface_json(
         sections[IREE_TOKENIZER_SECTION_ADDED_TOKENS], &reader, &added_tokens);
   }
 
-  iree_tokenizer_normalizer_t* normalizer = NULL;
-  if (iree_status_is_ok(status) &&
-      sections[IREE_TOKENIZER_SECTION_NORMALIZER].size) {
-    status = iree_tokenizer_huggingface_parse_normalizer(
-        sections[IREE_TOKENIZER_SECTION_NORMALIZER], &reader, &normalizer);
-  }
-
-  // Build special_tokens collections from added_tokens.
-  // All added tokens are routed by normalized flag: pre-norm (normalized=false)
-  // are matched before the normalizer, post-norm (normalized=true) are matched
-  // after normalization but before segmentation.
-  if (iree_status_is_ok(status) && added_tokens.count > 0) {
-    iree_tokenizer_special_tokens_t special_tokens;
-    iree_tokenizer_special_tokens_t special_tokens_post_norm;
-    status = iree_tokenizer_huggingface_build_special_tokens(
-        &added_tokens, normalizer, allocator, &special_tokens,
-        &special_tokens_post_norm);
-    if (iree_status_is_ok(status) &&
-        !iree_tokenizer_special_tokens_is_empty(&special_tokens)) {
-      iree_tokenizer_builder_set_special_tokens(builder, &special_tokens);
-    }
-    if (iree_status_is_ok(status) &&
-        !iree_tokenizer_special_tokens_is_empty(&special_tokens_post_norm)) {
-      iree_tokenizer_builder_set_special_tokens_post_norm(
-          builder, &special_tokens_post_norm);
-    }
-  }
-
-  // Raw added tokens delimit independent invocations of the declared
-  // normalizer. Normalized added tokens delimit pieces within each span.
-  if (iree_status_is_ok(status) && normalizer) {
-    iree_tokenizer_normalizer_t* span = NULL;
-    status =
-        iree_tokenizer_normalizer_span_allocate(normalizer, allocator, &span);
-    if (iree_status_is_ok(status)) {
-      normalizer = span;
-    }
-  }
-
   // Parse pre_tokenizer section → segmenter + format-level flags (optional).
   iree_tokenizer_segmenter_t* segmenter = NULL;
   iree_tokenizer_huggingface_pre_tokenizer_info_t pre_tokenizer = {0};
@@ -365,13 +326,6 @@ iree_status_t iree_tokenizer_parse_huggingface_json(
     } else {
       builder->piece_normalizer = pre_tokenizer.piece_normalizer;
     }
-  }
-
-  if (iree_status_is_ok(status) && normalizer) {
-    iree_tokenizer_builder_set_normalizer(builder, normalizer);
-  } else if (normalizer) {
-    iree_tokenizer_normalizer_free(normalizer);
-    normalizer = NULL;
   }
 
   // Parse decoder section (optional).
@@ -414,9 +368,50 @@ iree_status_t iree_tokenizer_parse_huggingface_json(
     iree_tokenizer_builder_set_vocab(builder, parsed_vocab);
   }
 
-  // Free added_tokens now that all section parsers have extracted what they
-  // need. Each component stores its own copy of relevant data.
+  // The vocabulary builder has released its staging arrays. Large
+  // normalization tables and added-token matchers can now reuse that memory.
+  iree_tokenizer_normalizer_t* normalizer = NULL;
+  if (iree_status_is_ok(status) &&
+      sections[IREE_TOKENIZER_SECTION_NORMALIZER].size) {
+    status = iree_tokenizer_huggingface_parse_normalizer(
+        sections[IREE_TOKENIZER_SECTION_NORMALIZER], &reader, &normalizer);
+  }
+
+  // All added tokens are routed by normalized flag: pre-norm (normalized=false)
+  // are matched before the normalizer, post-norm (normalized=true) are matched
+  // after normalization but before segmentation.
+  if (iree_status_is_ok(status) && added_tokens.count > 0) {
+    iree_tokenizer_special_tokens_t special_tokens;
+    iree_tokenizer_special_tokens_t special_tokens_post_norm;
+    status = iree_tokenizer_huggingface_build_special_tokens(
+        &added_tokens, normalizer, allocator, &special_tokens,
+        &special_tokens_post_norm);
+    if (iree_status_is_ok(status) &&
+        !iree_tokenizer_special_tokens_is_empty(&special_tokens)) {
+      iree_tokenizer_builder_set_special_tokens(builder, &special_tokens);
+    }
+    if (iree_status_is_ok(status) &&
+        !iree_tokenizer_special_tokens_is_empty(&special_tokens_post_norm)) {
+      iree_tokenizer_builder_set_special_tokens_post_norm(
+          builder, &special_tokens_post_norm);
+    }
+  }
+
+  // Both the model and the matchers now own their spelling bytes.
   iree_tokenizer_huggingface_added_tokens_free(&added_tokens);
+
+  // Raw added tokens delimit independent invocations of the declared
+  // normalizer. Normalized added tokens delimit pieces within each span.
+  if (iree_status_is_ok(status) && normalizer) {
+    iree_tokenizer_normalizer_t* span = NULL;
+    status =
+        iree_tokenizer_normalizer_span_allocate(normalizer, allocator, &span);
+    if (iree_status_is_ok(status)) {
+      iree_tokenizer_builder_set_normalizer(builder, span);
+      normalizer = NULL;  // Owned by the span.
+    }
+  }
+  iree_tokenizer_normalizer_free(normalizer);
 
   IREE_TRACE_ZONE_END(z0);
   return status;

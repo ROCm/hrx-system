@@ -17,30 +17,28 @@
 extern "C" {
 #endif
 
-// Token and optional score arrays share one owned slab. The builder transfers
-// this slab without copying when the vocabulary is finalized.
+// Sealing embeds the immutable token columns and spelling index here.
+// Merge rules can still be appended and are transferred separately at build.
 struct iree_tokenizer_vocab_t {
   // Allocator owning all vocabulary storage.
   iree_allocator_t allocator;
 
-  // Owned combined [tokens][optional scores] allocation.
-  void* token_slab;
-  // Slab token array indexed by ID; sparse gap slots have ATTR_UNUSED set.
-  iree_tokenizer_token_t* tokens;
-  // Slab score array indexed by ID, or NULL when every score is positive zero.
-  double* scores;
+  // Embedded records indexed by ID. Gaps have ATTR_UNUSED set.
+  const iree_tokenizer_token_t* tokens;
+  // Embedded scores indexed by ID, or NULL if all scores are positive zero.
+  const double* scores;
   // Actual number of tokens (excludes gaps).
   iree_host_size_t token_count;
   // Highest valid token ID (-1 if empty).
   int32_t max_token_id;
 
-  // String table (owned).
-  uint8_t* string_data;
+  // Embedded spelling bytes referenced by the records.
+  const uint8_t* string_data;
   // Length of the string table in bytes.
   iree_host_size_t string_size;
 
   // Hash table embedded in the vocabulary allocation.
-  iree_tokenizer_vocab_hash_t* hash;
+  const iree_tokenizer_vocab_hash_t* hash;
 
   // Special token IDs.
   iree_tokenizer_special_ids_t special_ids;

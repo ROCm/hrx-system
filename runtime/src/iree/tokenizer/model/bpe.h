@@ -61,10 +61,9 @@ typedef enum iree_tokenizer_bpe_flag_bits_e {
   // Used by Phi-3, Mistral, TinyLlama, Gemma-3.
   IREE_TOKENIZER_BPE_FLAG_FUSE_UNK = 1 << 2,
   // Enable ByteLevel input transformation (GPT-2/RoBERTa style).
-  // When set: each input byte is mapped to a Unicode codepoint before vocab
-  // lookup. Printable ASCII maps to itself; non-printable bytes map to
-  // Unicode codepoints 0x100-0x143 (Ā-ƃ range). This allows the vocabulary
-  // to represent all possible byte sequences using visible Unicode characters.
+  // Each input byte corresponds to one visible vocabulary character. For
+  // example, Ġ (U+0120) represents a space. The model compiles prefix keys
+  // in input bytes while keeping the original spellings for lookup and decode.
   // Used by GPT-2, RoBERTa, BART, GPT-J, GPT-Neo, and many others.
   IREE_TOKENIZER_BPE_FLAG_BYTE_LEVEL_INPUT = 1 << 3,
   // Enable the word cache for repeated-segment memoization.

@@ -376,6 +376,10 @@ TEST_F(BPEModelTest, IgnoreMergesAllowsDirectVocabLookup) {
   // This contrasts with NoMergeForRepeatedToken where ignore_merges=false
   // produces [0, 0] because there's no merge rule for a+a->aa.
   TestEncode(model(), "aa", {1}, /*expect_pending_after_encode=*/false);
+
+  // Neither the leading nor the trailing "aa" can bypass merge rules when
+  // the segment as a whole has no dictionary entry.
+  TestEncode(model(), "aaa", {0, 0, 0}, /*expect_pending_after_encode=*/false);
 }
 
 // Verified: HuggingFace "abcd" -> [6]
@@ -891,9 +895,8 @@ TEST_F(BPEModelTest, OffsetsNullDoesNotCrash) {
 // Boundary Blocking Merges
 //===----------------------------------------------------------------------===//
 
-// Tests that the is_first_token_reachable logic correctly handles blocking
-// merges at split boundaries. A boundary merge can only block if it fires
-// before either boundary token is consumed by internal merges.
+// A boundary merge can only block if it fires before either boundary
+// token is consumed by internal merges.
 
 // Tests that a boundary merge does not block when both boundary tokens are
 // consumed by internal merges before the boundary merge can fire.
@@ -1686,11 +1689,11 @@ TEST(BPEByteLevelMultiByteTest, MultiByteThenMerge) {
   auto model = ScopedModel(raw_model);
 
   // Input 'él' is raw UTF-8: c3 a9 6c (3 bytes).
-  // With BYTE_LEVEL_INPUT, each byte is transformed:
+  // Each byte corresponds to one character of the ByteLevel spelling.
   //   c3 -> UTF-8(U+00C3) = c3 83
   //   a9 -> UTF-8(U+00A9) = c2 a9
   //   6c -> 6c (ASCII identity)
-  // So BPE should look up c3 83 c2 a9 6c in the trie = 'Ã©l' = token 18503.
+  // The model indexes 'Ã©l' (token 18503) by the three input bytes.
   std::string input = "él";  // UTF-8: c3 a9 6c
   auto tokens = EncodeAndFinalize(model.get(), input,
                                   /*expect_pending_after_encode=*/false);

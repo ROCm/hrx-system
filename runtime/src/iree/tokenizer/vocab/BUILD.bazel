@@ -70,6 +70,7 @@ iree_runtime_cc_test(
         ":vocab_builder",
         "//runtime/src/iree/testing:gtest",
         "//runtime/src/iree/testing:gtest_main",
+        "//runtime/src/iree/tokenizer/testing:test_util",
     ],
 )
 
@@ -109,10 +110,14 @@ iree_runtime_cc_test(
 
 iree_runtime_cc_library(
     name = "vocab_merge_hash",
-    srcs = ["vocab_merge_hash.c"],
+    srcs = [
+        "vocab_merge_hash.c",
+        "vocab_storage.h",
+    ],
     hdrs = ["vocab_merge_hash.h"],
     deps = [
         ":vocab",
+        ":vocab_hash",
         "//runtime/src/iree/base",
     ],
 )
@@ -136,7 +141,8 @@ iree_runtime_cc_library(
     deps = [
         ":token",
         "//runtime/src/iree/base",
-        "//runtime/src/iree/base/internal:arena",
+        "//runtime/src/iree/base/internal:unicode",
+        "//runtime/src/iree/tokenizer:byte_level_tables",
     ],
 )
 
