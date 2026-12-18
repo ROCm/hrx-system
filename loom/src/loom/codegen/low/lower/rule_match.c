@@ -2218,8 +2218,8 @@ static iree_status_t loom_low_lower_rule_set_select_range_from_lowering(
   IREE_RETURN_IF_ERROR(loom_low_lower_rule_set_match_view_regions(
       context, rule_set, &view_regions));
   loom_low_lower_rule_source_memory_state_t source_memory_state;
-  loom_low_lower_rule_source_memory_state_initialize(source_op, access_plan,
-                                                     &source_memory_state);
+  loom_low_lower_rule_source_memory_state_initialize(
+      source_op, /*record=*/NULL, access_plan, &source_memory_state);
   loom_low_lower_rule_match_context_t match_context;
   loom_low_lower_rule_match_context_initialize_from_lowering(
       context, view_regions, &source_memory_state, &match_context);

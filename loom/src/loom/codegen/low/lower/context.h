@@ -76,6 +76,9 @@ typedef struct loom_low_lower_function_analysis_t {
   loom_symbolic_expr_context_t expression_context;
   // View-region table borrowing expression_context.
   loom_view_region_table_t view_regions;
+  // Sparse observed records for querying this analysis in structural or
+  // source-graph order. Absent in standalone and projected analyses.
+  struct loom_low_lower_source_graph_node_index_t* memory_records;
   // Source body multiplicities retained independently of optional reports.
   loom_low_lower_execution_counts_t execution_counts;
   // Source control participation shared by target planning and reports.

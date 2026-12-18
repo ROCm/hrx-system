@@ -13,6 +13,7 @@
 #include "iree/testing/status_matchers.h"
 #include "loom/analysis/consumption.h"
 #include "loom/codegen/low/lower/rule_source_memory.h"
+#include "loom/codegen/low/lower/source_memory.h"
 #include "loom/codegen/low/testing/source_workload.h"
 #include "loom/ir/context.h"
 #include "loom/ir/float_facts.h"
@@ -166,6 +167,55 @@ TEST(LowLowerSourceMemoryMatchTest, SelectsExactRejectionReason) {
             LOOM_LOW_SOURCE_MEMORY_REJECTION_REASON_LAYOUT);
 }
 
+TEST(LowLowerSourceMemoryMatchTest, PhysicalOffsetLeavesSourceUnchanged) {
+  const loom_low_lower_source_memory_record_t record = {
+      .memory =
+          {
+              .access =
+                  {
+                      .memory_space = LOOM_VALUE_FACT_MEMORY_SPACE_WORKGROUP,
+                      .static_byte_offset = 4,
+                      .minimum_alignment = 4,
+                  },
+          },
+      .available = true,
+  };
+  loom_low_source_memory_access_plan_t scratch;
+  for (uint64_t offset : {UINT64_C(0), UINT64_C(16), uint64_t{INT64_MAX}}) {
+    loom_low_lower_rule_source_memory_state_t state;
+    loom_low_lower_rule_source_memory_state_initialize(
+        record.source_op, &record, &scratch, &state);
+    const loom_low_lower_rule_match_context_t context = {
+        .source_memory_root_byte_offset =
+            {
+                .fn =
+                    [](void* user_data,
+                       const loom_low_source_memory_access_plan_t*) {
+                      return *static_cast<const uint64_t*>(user_data);
+                    },
+                .user_data = &offset,
+            },
+        .source_memory_state = &state,
+    };
+    uint32_t alignment = 0;
+    IREE_ASSERT_OK(loom_low_lower_rule_source_memory_minimum_alignment(
+        &context, record.source_op, &alignment));
+    if (offset == INT64_MAX) {
+      EXPECT_EQ(alignment, 0u);
+      EXPECT_EQ(state.access, nullptr);
+    } else {
+      EXPECT_EQ(alignment, 4u);
+      ASSERT_EQ(state.access, offset == 0 ? &record.memory.access : &scratch);
+      EXPECT_EQ(state.access->static_byte_offset,
+                4 + static_cast<int64_t>(offset));
+      EXPECT_EQ(state.access->physical_root_byte_offset,
+                static_cast<int64_t>(offset));
+    }
+    EXPECT_EQ(record.memory.access.static_byte_offset, 4);
+    EXPECT_EQ(record.memory.access.physical_root_byte_offset, 0);
+  }
+}
+
 TEST(LowLowerSourceMemoryMatchTest, NativeDisplacementAndUnsignedImmediate) {
   loom_low_lower_source_memory_diagnostics_t diagnostics = {};
   for (uint16_t reason = 0;
@@ -234,8 +284,7 @@ TEST(LowLowerSourceMemoryMatchTest, NativeDisplacementAndUnsignedImmediate) {
     };
     loom_low_lower_rule_source_memory_state_t state = {
         .plan_attempted = true,
-        .plan_available = true,
-        .access_plan = &access,
+        .access = &access,
     };
     for (uint32_t address_bitwidth : {32, 64}) {
       SCOPED_TRACE(address_bitwidth);
@@ -315,8 +364,7 @@ TEST(LowLowerSourceMemoryMatchTest, AlignmentMustAdmitEveryEmit) {
   };
   loom_low_lower_rule_source_memory_state_t state = {
       .plan_attempted = true,
-      .plan_available = true,
-      .access_plan = &access,
+      .access = &access,
   };
   const loom_target_snapshot_t snapshot = {.offset_bitwidth = 64};
   const loom_target_bundle_t bundle = {.snapshot = &snapshot};

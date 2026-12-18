@@ -1113,7 +1113,7 @@ iree_status_t loom_low_lower_rule_source_memory_plan_recurrences(
   const loom_low_lower_selected_source_memory_t* selected_source_memory =
       loom_low_lower_selected_plan_source_memory(selected_plan);
   const loom_low_lower_source_memory_recurrence_set_t* recurrences =
-      selected_source_memory->record->recurrences;
+      selected_source_memory->recurrences;
   if (recurrences == NULL || recurrences->producer_count == 0) {
     return iree_ok_status();
   }
@@ -1209,13 +1209,12 @@ iree_status_t loom_low_lower_rule_source_memory_plan_byte_offset(
                                                                  access);
   const int64_t static_bias =
       (int64_t)((uint64_t)access->static_byte_offset - (uint64_t)displacement);
-  const loom_low_lower_source_memory_record_t* memory_record =
-      selected_source_memory->record;
-  const iree_host_size_t identity = memory_record->dynamic_byte_offset_identity;
+  const iree_host_size_t identity =
+      selected_source_memory->dynamic_byte_offset_identity;
   const loom_op_t* emission_op =
       loom_low_lower_selected_plan_emission_op(selected_plan);
   const loom_low_lower_source_memory_recurrence_set_t* recurrences =
-      memory_record->recurrences;
+      selected_source_memory->recurrences;
   const loom_block_t* block = emission_op->parent_block;
   uint32_t hash = loom_structural_hash_initialize();
   hash = loom_structural_hash_mix_u64(hash, identity);

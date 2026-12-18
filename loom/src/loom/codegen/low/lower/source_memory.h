@@ -57,13 +57,11 @@ typedef struct loom_low_lower_source_memory_recurrence_set_t {
   loom_low_lower_source_memory_recurrence_t producers[];
 } loom_low_lower_source_memory_recurrence_set_t;
 
-// Canonical source access retained by the shared preselection traversal.
-typedef struct loom_low_lower_source_memory_record_t {
-  // Operation whose logical memory origin is described by access.
-  const loom_op_t* source_op;
-  // Next access in shared traversal order, or NULL at the end.
-  struct loom_low_lower_source_memory_record_t* next;
-  // Function-owned canonical access, finalized before per-operation selection.
+// Memory evidence shared by the source record and selected rules. An
+// allocation displaced by the target has its own access with the same source
+// identity, effect proof and recurrence candidates.
+typedef struct loom_low_lower_selected_source_memory_t {
+  // Function-owned access relative to its logical or placed root.
   loom_low_source_memory_access_plan_t access;
   // Shared dynamic memory-effect proof, or NULL for static/unproved origins.
   const loom_low_lower_memory_origin_t* origin;
@@ -72,6 +70,16 @@ typedef struct loom_low_lower_source_memory_record_t {
   iree_host_size_t dynamic_byte_offset_identity;
   // Sparse recurrence families established during observation, or NULL.
   const loom_low_lower_source_memory_recurrence_set_t* recurrences;
+} loom_low_lower_selected_source_memory_t;
+
+// Canonical source access retained by the shared preselection traversal.
+typedef struct loom_low_lower_source_memory_record_t {
+  // Operation whose logical memory origin is described by memory.
+  const loom_op_t* source_op;
+  // Next access in shared traversal order, or NULL at the end.
+  struct loom_low_lower_source_memory_record_t* next;
+  // Source-relative plan shared with rule selections at the same origin.
+  loom_low_lower_selected_source_memory_t memory;
   // Source-level rejection preserved for target selection diagnostics.
   loom_low_source_memory_access_diagnostic_t diagnostic;
   // Complete target memory plan prepared after representation selection, or

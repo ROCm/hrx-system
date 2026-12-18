@@ -460,7 +460,7 @@ static iree_status_t loom_low_lower_rule_record_source_memory_packet(
       loom_low_lower_memory_packet_geometry_from_source(&source_memory->access);
   return loom_low_lower_record_memory_packet(
       context, low_op, resolved_emit->descriptor.descriptor,
-      source_memory->record->origin, &source_memory->access, &geometry,
+      source_memory->origin, &source_memory->access, &geometry,
       loom_value_facts_exact_i64(0));
 }
 

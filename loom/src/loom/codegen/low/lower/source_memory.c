@@ -12,6 +12,7 @@
 #include "loom/analysis/symbolic_product.h"
 #include "loom/codegen/low/lower/context.h"
 #include "loom/codegen/low/lower/realization.h"
+#include "loom/codegen/low/lower/source_graph_nodes.h"
 #include "loom/ir/structural_hash.h"
 #include "loom/ops/buffer/ops.h"
 #include "loom/ops/view/ops.h"
@@ -53,7 +54,7 @@ typedef struct loom_low_lower_memory_component_entry_t {
 
 // Only this index changes order. The source cursor and memory effects retain
 // the original records in program order.
-typedef loom_low_lower_source_memory_record_t* loom_low_lower_displacement_t;
+typedef loom_low_lower_selected_source_memory_t* loom_low_lower_displacement_t;
 
 typedef struct loom_low_lower_memory_component_scope_t {
   // Block whose operations and dominated descendants share this scope.
@@ -102,8 +103,8 @@ struct loom_low_lower_source_memory_builder_t {
 static bool loom_low_lower_memory_displacement_less(
     const loom_low_lower_displacement_t* lhs,
     const loom_low_lower_displacement_t* rhs) {
-  const loom_low_lower_source_memory_record_t* a = *lhs;
-  const loom_low_lower_source_memory_record_t* b = *rhs;
+  const loom_low_lower_selected_source_memory_t* a = *lhs;
+  const loom_low_lower_selected_source_memory_t* b = *rhs;
   if (a->dynamic_byte_offset_identity != b->dynamic_byte_offset_identity) {
     return a->dynamic_byte_offset_identity < b->dynamic_byte_offset_identity;
   }
@@ -126,7 +127,7 @@ static void loom_low_lower_memory_mark_displacements(
   loom_low_lower_sort_displacements(records, count);
   iree_host_size_t first = 0, prior = 0;
   for (iree_host_size_t i = 0; i < count;) {
-    const loom_low_lower_source_memory_record_t* record = records[i];
+    const loom_low_lower_selected_source_memory_t* record = records[i];
     iree_host_size_t end = i + 1;
     while (end < count && !loom_low_lower_memory_displacement_less(
                               &records[i], &records[end])) {
@@ -363,13 +364,13 @@ static void loom_low_lower_memory_component_select(
   }
   loom_low_lower_memory_component_entry_t* entry =
       loom_low_lower_memory_component_find(
-          builder, &record->access, mask,
-          loom_low_lower_memory_component_hash(&record->access, mask));
+          builder, &record->memory.access, mask,
+          loom_low_lower_memory_component_hash(&record->memory.access, mask));
   if (entry == NULL) {
     return;
   }
   if (entry->candidate != NULL) {
-    record->access.retained_component =
+    record->memory.access.retained_component =
         (loom_low_source_memory_dynamic_component_t){
             .term = entry->candidate->term,
             .term_mask = mask,
@@ -378,7 +379,7 @@ static void loom_low_lower_memory_component_select(
     // consume it too. This matters for coordinate materializers that do not
     // opportunistically reuse local source expressions during emission.
     loom_low_source_memory_dynamic_component_t* producer_component =
-        &entry->candidate->record->access.retained_component;
+        &entry->candidate->record->memory.access.retained_component;
     if (producer_component->term == NULL) {
       *producer_component = (loom_low_source_memory_dynamic_component_t){
           .term = entry->candidate->term,
@@ -416,9 +417,9 @@ static uint16_t loom_low_lower_memory_invariant_terms(
   }
   *out_loop_index = loop_index;
   uint16_t mask = 0;
-  for (uint8_t i = 0; i < record->access.dynamic_term_count; ++i) {
+  for (uint8_t i = 0; i < record->memory.access.dynamic_term_count; ++i) {
     const loom_low_source_memory_dynamic_term_t* term =
-        &record->access.dynamic_terms[i];
+        &record->memory.access.dynamic_terms[i];
     bool invariant =
         term->source != LOOM_LOW_SOURCE_MEMORY_DYNAMIC_INDEX_SOURCE_VALUE ||
         loom_low_lower_memory_value_is_loop_invariant(
@@ -525,7 +526,7 @@ static iree_status_t loom_low_lower_memory_append_term_recurrence(
     loom_low_lower_source_memory_term_recurrence_t* candidate,
     uint8_t* inout_candidate_count) {
   const loom_low_source_memory_dynamic_term_t* term =
-      &record->access.dynamic_terms[term_ordinal];
+      &record->memory.access.dynamic_terms[term_ordinal];
   if (term->source != LOOM_LOW_SOURCE_MEMORY_DYNAMIC_INDEX_SOURCE_VALUE ||
       (term->stride_value_count == 0 && term->byte_stride == 1) ||
       loom_value_fact_table_query_identity(context->fact_table, term->index) !=
@@ -540,7 +541,7 @@ static iree_status_t loom_low_lower_memory_append_term_recurrence(
   }
   loom_low_lower_memory_component_entry_t* entry = NULL;
   IREE_RETURN_IF_ERROR(loom_low_lower_memory_component_intern(
-      builder, &record->access, (uint16_t)(1u << term_ordinal), &entry));
+      builder, &record->memory.access, (uint16_t)(1u << term_ordinal), &entry));
   if (*inout_candidate_count == 0) {
     *candidate = (loom_low_lower_source_memory_term_recurrence_t){
         .term_identity = entry->identity,
@@ -570,6 +571,7 @@ static iree_status_t loom_low_lower_memory_retain_recurrences(
   const loom_value_id_t induction_identity =
       loom_value_fact_table_query_identity(context->fact_table,
                                            induction_value);
+  const loom_low_source_memory_access_plan_t* access = &record->memory.access;
   // Each canonical term and realization can name one producer. A separately
   // materialized view base can name one additional producer for a single term.
   loom_low_lower_source_memory_recurrence_t
@@ -578,14 +580,14 @@ static iree_status_t loom_low_lower_memory_retain_recurrences(
   uint8_t candidate_count = 0;
   loom_low_lower_source_memory_term_recurrence_t term_candidate = {0};
   uint8_t term_candidate_count = 0;
-  for (uint8_t i = 0; i < record->access.dynamic_term_count; ++i) {
+  for (uint8_t i = 0; i < access->dynamic_term_count; ++i) {
     if (record->invariant_term_mask & (1u << i)) {
       continue;
     }
     if (builder->supports_producer_recurrences) {
       loom_low_lower_memory_append_recurrence(
-          context, &cfg->loops, loop_index, &record->access.dynamic_terms[i],
-          record->access.dynamic_terms[i].index, induction_identity, candidates,
+          context, &cfg->loops, loop_index, &access->dynamic_terms[i],
+          access->dynamic_terms[i].index, induction_identity, candidates,
           &candidate_count);
     }
     if (builder->supports_term_recurrences) {
@@ -595,19 +597,19 @@ static iree_status_t loom_low_lower_memory_retain_recurrences(
     }
   }
   if (builder->supports_producer_recurrences &&
-      record->access.dynamic_term_count == 1 &&
+      access->dynamic_term_count == 1 &&
       loom_low_source_memory_access_dynamic_offset_has_materialized_view_base(
-          &record->access)) {
+          access)) {
     loom_low_lower_memory_append_recurrence(
-        context, &cfg->loops, loop_index, &record->access.dynamic_terms[0],
-        record->access.dynamic_view_base_value_id, induction_identity,
-        candidates, &candidate_count);
+        context, &cfg->loops, loop_index, &access->dynamic_terms[0],
+        access->dynamic_view_base_value_id, induction_identity, candidates,
+        &candidate_count);
   }
   for (uint8_t i = 0; builder->supports_producer_recurrences &&
-                      i < record->access.dynamic_realization_count;
+                      i < access->dynamic_realization_count;
        ++i) {
     const loom_low_source_memory_dynamic_realization_t* realization =
-        &record->access.dynamic_realizations[i];
+        &access->dynamic_realizations[i];
     if ((realization->term_mask & (uint16_t)~record->invariant_term_mask) ==
         0) {
       continue;
@@ -626,9 +628,9 @@ static iree_status_t loom_low_lower_memory_retain_recurrences(
     const uint16_t varying_term_mask =
         (uint16_t)(1u << term_candidate.term_ordinal);
     const uint16_t all_term_mask =
-        loom_low_lower_memory_term_range(0, record->access.dynamic_term_count);
+        loom_low_lower_memory_term_range(0, access->dynamic_term_count);
     term_candidate.can_carry_complete_offset =
-        record->access.dynamic_term_count > 1 &&
+        access->dynamic_term_count > 1 &&
         (record->invariant_term_mask | varying_term_mask) == all_term_mask;
   }
   if (candidate_count == 0 && term_candidate_count == 0) {
@@ -646,7 +648,7 @@ static iree_status_t loom_low_lower_memory_retain_recurrences(
   };
   memcpy(recurrence_set->producers, candidates,
          candidate_count * sizeof(*candidates));
-  record->recurrences = recurrence_set;
+  record->memory.recurrences = recurrence_set;
   if (term_candidate_count != 0 &&
       builder->finalizes_term_recurrences_in_rules) {
     context->lowering->source_plan.has_source_memory_rule_term_recurrences =
@@ -667,7 +669,7 @@ static iree_status_t loom_low_lower_memory_retain_recurrences(
 static iree_status_t loom_low_lower_memory_components_publish(
     loom_low_lower_source_memory_builder_t* builder,
     loom_low_lower_source_memory_record_t* record) {
-  const loom_low_source_memory_access_plan_t* access = &record->access;
+  const loom_low_source_memory_access_plan_t* access = &record->memory.access;
   // A one-term view base is already its own exact realization. View carriers
   // are producers, not memory demands, and cannot activate sharing alone.
   // Unit-stride values have no repeated arithmetic to remove and must not
@@ -695,13 +697,13 @@ static iree_status_t loom_low_lower_memory_components_publish(
       builder->scope->first = entry;
     }
   }
-  for (uint8_t i = 0; i < record->access.dynamic_realization_count; ++i) {
+  for (uint8_t i = 0; i < access->dynamic_realization_count; ++i) {
     const loom_low_source_memory_dynamic_realization_t* realization =
-        &record->access.dynamic_realizations[i];
+        &access->dynamic_realizations[i];
     const uint16_t mask = realization->term_mask;
     loom_low_lower_memory_component_entry_t* entry = NULL;
-    IREE_RETURN_IF_ERROR(loom_low_lower_memory_component_intern(
-        builder, &record->access, mask, &entry));
+    IREE_RETURN_IF_ERROR(
+        loom_low_lower_memory_component_intern(builder, access, mask, &entry));
     // An enclosing realization already serves this scope and its descendants.
     // Keeping it avoids extending a redundant local expression's live range.
     if (entry->candidate != NULL) {
@@ -794,58 +796,56 @@ iree_status_t loom_low_lower_source_memory_observe(
         context, loom_type_rank(view_type), sizeof(*axis_byte_strides),
         (void**)&axis_byte_strides));
   }
+  loom_low_source_memory_access_plan_t* access = &record->memory.access;
   record->available = loom_low_source_memory_access_plan_build(
-      view_regions, source_op, axis_byte_strides, &record->access,
-      &record->diagnostic);
+      view_regions, source_op, axis_byte_strides, access, &record->diagnostic);
   if (record->available) {
     if (is_memory_access) {
       // One participant observes one address per captured root. Private
       // allocations can reuse stack bytes, so their source alias scopes
       // cannot describe the storage seen by the instruction scheduler.
       if (context->policy->single_memory_participant &&
-          record->access.memory_space != LOOM_VALUE_FACT_MEMORY_SPACE_PRIVATE) {
-        record->access.root_uniform_scope =
-            iree_max(record->access.root_uniform_scope,
+          access->memory_space != LOOM_VALUE_FACT_MEMORY_SPACE_PRIVATE) {
+        access->root_uniform_scope =
+            iree_max(access->root_uniform_scope,
                      LOOM_VALUE_FACT_UNIFORM_SCOPE_WORKGROUP);
       }
       IREE_RETURN_IF_ERROR(loom_low_lower_memory_origin_plan(
-          loom_low_lower_context_symbolic_expr_context(context),
-          &record->access, context->function_arena, &record->origin));
+          loom_low_lower_context_symbolic_expr_context(context), access,
+          context->function_arena, &record->memory.origin));
     }
     uint16_t loop_index = LOOM_CFG_LOOP_NEST_NONE;
     record->invariant_term_mask =
         loom_low_lower_memory_invariant_terms(context, record, &loop_index);
     loom_low_lower_memory_component_select(builder, record,
                                            record->invariant_term_mask);
-    if (record->access.retained_component.term == NULL &&
-        record->access.dynamic_view_base_term_count != 0) {
+    if (access->retained_component.term == NULL &&
+        access->dynamic_view_base_term_count != 0) {
       loom_low_lower_memory_component_select(
           builder, record,
           loom_low_lower_memory_term_range(
-              0, record->access.dynamic_view_base_term_count));
+              0, access->dynamic_view_base_term_count));
     }
-    for (uint8_t i = 0; record->access.retained_component.term == NULL &&
-                        i < record->access.dynamic_realization_count;
+    for (uint8_t i = 0; access->retained_component.term == NULL &&
+                        i < access->dynamic_realization_count;
          ++i) {
       loom_low_lower_memory_component_select(
-          builder, record, record->access.dynamic_realizations[i].term_mask);
+          builder, record, access->dynamic_realizations[i].term_mask);
     }
-    if (record->access.retained_component.term == NULL) {
+    if (access->retained_component.term == NULL) {
       loom_low_lower_memory_component_select(
           builder, record,
-          loom_low_lower_memory_term_range(0,
-                                           record->access.dynamic_term_count));
+          loom_low_lower_memory_term_range(0, access->dynamic_term_count));
     }
     IREE_RETURN_IF_ERROR(
         loom_low_lower_memory_components_publish(builder, record));
-    if (builder->intern_byte_offsets && record->access.dynamic_term_count) {
+    if (builder->intern_byte_offsets && access->dynamic_term_count) {
       loom_low_lower_memory_component_entry_t* entry = NULL;
       IREE_RETURN_IF_ERROR(loom_low_lower_memory_component_intern(
-          builder, &record->access,
-          loom_low_lower_memory_term_range(0,
-                                           record->access.dynamic_term_count),
+          builder, access,
+          loom_low_lower_memory_term_range(0, access->dynamic_term_count),
           &entry));
-      record->dynamic_byte_offset_identity = entry->identity;
+      record->memory.dynamic_byte_offset_identity = entry->identity;
       if (is_memory_access && builder->uses_shared_displacements) {
         if (builder->displacement_count == builder->displacement_capacity) {
           IREE_RETURN_IF_ERROR(iree_arena_grow_array(
@@ -854,13 +854,33 @@ iree_status_t loom_low_lower_source_memory_observe(
               &builder->displacement_capacity,
               (void**)&builder->displacements));
         }
-        builder->displacements[builder->displacement_count++] = record;
+        builder->displacements[builder->displacement_count++] = &record->memory;
       }
     }
     if (is_memory_access) {
       IREE_RETURN_IF_ERROR(loom_low_lower_memory_retain_recurrences(
           builder, context, record, loop_index));
     }
+  }
+  const loom_target_contract_index_t* index = context->policy->contract.index;
+  if (context->policy->source_plan_observer != NULL && index != NULL &&
+      loom_target_contract_index_lookup_kind(index, source_op->kind)
+              .query_rule_count != 0) {
+    // Body legality can visit CFG blocks and source-graph nodes in a
+    // different order than the selection cursor.
+    loom_low_lower_function_analysis_t* analysis = &context->function_analysis;
+    if (analysis->memory_records == NULL) {
+      IREE_RETURN_IF_ERROR(iree_arena_allocate(
+          &context->analysis_arena, sizeof(*analysis->memory_records),
+          (void**)&analysis->memory_records));
+      loom_low_lower_source_graph_node_index_initialize(
+          /*value_domain=*/NULL, &context->analysis_arena,
+          analysis->memory_records);
+    }
+    loom_low_lower_source_graph_node_t* node = NULL;
+    IREE_RETURN_IF_ERROR(loom_low_lower_source_graph_node_index_get_or_add(
+        analysis->memory_records, source_op, &node));
+    node->user_data = record;
   }
   if (builder->last != NULL) {
     builder->last->next = record;
@@ -925,14 +945,14 @@ const loom_low_source_memory_access_plan_t* loom_low_lower_source_memory_access(
       context->lowering->source_plan.memory.current;
   IREE_ASSERT(record != NULL && record->source_op == source_op);
   *out_diagnostic = record->diagnostic;
-  return record->available ? &record->access : NULL;
+  return record->available ? &record->memory.access : NULL;
 }
 
 const loom_low_lower_memory_origin_t* loom_low_lower_source_memory_origin(
     const loom_low_lower_context_t* context) {
   const loom_low_lower_source_memory_record_t* record =
       context->lowering->source_plan.memory.current;
-  return record != NULL ? record->origin : NULL;
+  return record != NULL ? record->memory.origin : NULL;
 }
 
 uint16_t loom_low_lower_source_memory_invariant_terms(
@@ -947,12 +967,13 @@ loom_low_lower_source_memory_term_recurrence(
   const loom_low_lower_source_memory_record_t* record =
       context->lowering->source_plan.memory.current;
   const loom_low_lower_source_memory_recurrence_set_t* recurrences =
-      record->recurrences;
+      record->memory.recurrences;
   *out_dynamic_byte_offset_identity = 0;
   if (recurrences == NULL || !recurrences->has_term) {
     return NULL;
   }
-  IREE_ASSERT_NE(record->dynamic_byte_offset_identity, 0u);
-  *out_dynamic_byte_offset_identity = record->dynamic_byte_offset_identity;
+  IREE_ASSERT_NE(record->memory.dynamic_byte_offset_identity, 0u);
+  *out_dynamic_byte_offset_identity =
+      record->memory.dynamic_byte_offset_identity;
   return &recurrences->term;
 }

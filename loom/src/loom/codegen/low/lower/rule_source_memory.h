@@ -93,16 +93,18 @@ typedef struct loom_low_lower_rule_source_memory_state_t {
   const loom_op_t* source_op;
   // True after canonical source-memory planning has been attempted.
   bool plan_attempted;
-  // True when |access_plan| contains a canonical source-memory plan.
-  bool plan_available;
   // Smallest alignment admitting an otherwise eligible transfer, or zero.
   uint16_t required_alignment;
-  // Caller-owned storage receiving the canonical source-memory plan.
-  loom_low_source_memory_access_plan_t* access_plan;
+  // Accepted plan, borrowed from observation or resolved in storage.
+  const loom_low_source_memory_access_plan_t* access;
+  // Caller-owned space for standalone planning or a displaced root.
+  loom_low_source_memory_access_plan_t* storage;
   // Optional caller-owned axis storage used by read-only fragment legality.
   loom_low_source_memory_axis_byte_stride_t* axis_byte_strides;
-  // Shared preselection's immutable source plan, or NULL in read-only legality.
-  const loom_low_source_memory_access_plan_t* retained_access;
+  // Observed access or rejection in selection order, when available.
+  const struct loom_low_lower_source_memory_record_t* record;
+  // Body legality looks up the exact operation on its first memory guard.
+  const struct loom_low_lower_source_graph_node_index_t* memory_records;
   // Exact source-access rejection facts when planning did not succeed.
   loom_low_source_memory_access_diagnostic_t diagnostic;
 } loom_low_lower_rule_source_memory_state_t;
@@ -110,6 +112,7 @@ typedef struct loom_low_lower_rule_source_memory_state_t {
 // Initializes source-memory match state for one source op.
 void loom_low_lower_rule_source_memory_state_initialize(
     const loom_op_t* source_op,
+    const struct loom_low_lower_source_memory_record_t* record,
     loom_low_source_memory_access_plan_t* access_plan_storage,
     loom_low_lower_rule_source_memory_state_t* out_state);
 
