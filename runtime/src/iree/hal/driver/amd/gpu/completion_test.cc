@@ -1735,13 +1735,16 @@ TEST_F(CompletionTest, ReturnedSourceInterruptsUnchangedNativeObservation) {
   };
   WaitCallback waiting = [&](amdf_status_t,
                              iree_hal_amd_gpu_completion_wait_t* out_wait) {
+    if (!begin_observation.load()) {
+      return false;
+    }
     *out_wait = {
         .address = word,
         .value = 1,
         .signal = signal,
         .pending = true,
     };
-    return begin_observation.exchange(false);
+    return false;
   };
   iree_hal_amd_gpu_completion_source_t sources[] = {
       Source(other), Source(callout), Source(waiting)};
