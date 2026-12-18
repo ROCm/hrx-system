@@ -714,10 +714,10 @@ static iree_status_t loom_low_lower_finalize_selected_plans(
     loom_low_lower_context_t* context) {
   const loom_low_lower_source_plan_t* source_plan =
       &context->lowering->source_plan;
-  iree_arena_allocator_t construction_arena;
-  iree_arena_initialize(context->module->arena.block_pool, &construction_arena);
+  // Lookup tables span per-op scratch resets and retire with function
+  // analysis. Only the bindings they reference survive into emission.
   loom_low_lower_rule_source_memory_plan_builder_t source_memory_builder = {
-      .arena = &construction_arena,
+      .arena = &context->analysis_arena,
   };
   iree_status_t status = iree_ok_status();
   const bool prepare_rule_recurrences =
@@ -761,7 +761,6 @@ static iree_status_t loom_low_lower_finalize_selected_plans(
   if (iree_status_is_ok(status) && context->result->error_count == 0) {
     status = loom_low_lower_realizations_finalize(context);
   }
-  iree_arena_deinitialize(&construction_arena);
   return status;
 }
 
