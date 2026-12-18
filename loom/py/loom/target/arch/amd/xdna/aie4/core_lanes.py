@@ -693,60 +693,30 @@ def _float8_widening(descriptor, element, dest, *, may_be_nan):
 
 
 def _integer_to_float(descriptor, element, sign, first, last):
-    """Converts up to 32 integer lanes with one final F32 rounding."""
+    """Rounds signed or unsigned integers once with mixed multiplication."""
     program = LaneProgram(descriptor)
     emits, literal = program.emits, program.literal
-    emits.append(_control(descriptor, "ups", 0))  # Widen to 32 bits.
-    shift = literal("shift", "mov.s", 0)
-    sat = literal("sat", "mov.sat", 0)
-    integer = literal("integer_mode", "mov.rv8", _WORD_ADD_MODE)
-    floating = literal("floating_mode", "mov.rv8", 0)
-
-    def place(name, source, kind, bias):
-        # Both the unshifted integer and the biased bits fit in i32
-        # regardless of the incoming saturation modes.
-        factor = 4 if element == "i8" else 2
-        unpack = descriptor(f"vups.{factor}x.{kind}")
-        wide = ValueRef.temporary(f"{name}_wide")
-        biased = ValueRef.temporary(f"{name}_biased")
-        emits.extend(
-            (
-                register_op(
-                    unpack, wide, source, shift, ValueRef.temporary("ups"), sat
-                ),
-                register_op(descriptor("vadd.i32.r"), biased, wide, bias, integer),
-            )
-        )
-        return biased
-
-    subtract = descriptor("vsub.f32.r")
+    words = ValueRef.operand("input")
     if element != "i32":
-        # The interior mantissa keeps both signs in the unit-spaced binade.
-        bias = literal("bias", "mov.rs8.long", 0x4B010000)
-        value = place("input", ValueRef.operand("input"), sign, bias)
-        emits.append(register_op(subtract, _RESULT, value, bias, floating))
-    else:
-        # Put the high half at spacing 2^16 and the unsigned low half at
-        # spacing 1. Absorb the low bias (2^23) into the high subtraction
-        # as 128 high units. The subtraction is exact. The final addition
-        # rounds the original integer once, including midpoint ties.
-        parts = packed_halves("input", first > 16, emits)
-        halves = []
-        for name, mode in zip(("low", "high"), HALFWORD_UNZIP, strict=True):
-            selector = literal(f"{name}_control", "mov.rv8", mode)
-            half = ValueRef.temporary(name)
-            emits.append(register_op(descriptor("vshuffle.x"), half, *parts, selector))
-            halves.append(half)
-        high_bias = literal("high_bias", "mov.rs8.long", 0x53010000)
-        high = place("high", halves[1], sign, high_bias)
-        bias = literal("bias", "mov.rs8.long", 0x53010080)
-        coarse = ValueRef.temporary("coarse")
-        emits.append(register_op(subtract, coarse, high, bias, floating))
-        low_bias = literal("low_bias", "mov.rs8.long", 0x4B000000)
-        low = place("low", halves[0], "unsigned", low_bias)
+        ups = literal("ups", "mov.ups", 0)
+        shift = literal("shift", "mov.s", 0)
+        sat = literal("sat", "mov.sat", 0)
+        factor = 4 if element == "i8" else 2
+        words = program.op("words", f"vups.{factor}x.{sign}", words, shift, ups, sat)
+    elif last <= 16:
+        # VMUL reads a Y pair. Only the first X holds observable lanes.
+        pair = ValueRef.temporary("pair")
         emits.append(
-            register_op(descriptor("vadd.f32"), _RESULT, coarse, low, floating)
+            EmitRegisterConcat(sources=(words, words), result=pair, unit_count=2)
         )
+        words = pair
+
+    # AMODE_I_FP and BMODE_32x32 interpret X as an integer and Y as F32.
+    # Multiplication by one preserves the rounding boundary of the conversion.
+    mode = ((sign == "signed") << 9) | (1 << 8) | (3 << 3) | (2 << 1)
+    control = literal("mode", "mov.rv8", mode)
+    one = literal("one", "mov.rs8.long", 0x3F800000)
+    emits.append(register_op(descriptor("vmul.f32.r"), _RESULT, words, one, control))
     return DescriptorRule(
         source_op=vector.vector_sitofp if sign == "signed" else vector.vector_uitofp,
         descriptor=emits[-1].descriptor,

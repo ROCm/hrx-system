@@ -276,6 +276,25 @@ low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @unsigned_wo
 
 aie4.target<core> @core
 
+func.def target(@core) @unsigned_words(%x: vector<16xi32>) -> (vector<16xf32>) {
+  %wide = vector.uitofp %x : vector<16xi32> to vector<16xf32>
+  func.return %wide : vector<16xf32>
+}
+
+// ----
+low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @unsigned_words(%x: reg<aie4.x>) -> (reg<aie4.x x2>) asm {
+  %5 = concat(%x, %x) : (reg<aie4.x>, reg<aie4.x>) -> reg<aie4.x x2>
+  %6 = mov.rv8 284
+  %7 = mov.rs8.long 1065353216
+  %wide = vmul.f32.r %5, %7, %6
+  return %wide
+}
+
+// ====
+// RUN: emit source-low output=low
+
+aie4.target<core> @core
+
 func.def target(@core) @widen_bytes(%x: vector<2x12xi8>) -> (vector<2x12xf32>) {
   %wide = vector.sitofp %x : vector<2x12xi8> to vector<2x12xf32>
   func.return %wide : vector<2x12xf32>
@@ -286,12 +305,10 @@ low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @widen_bytes
   %5 = mov.ups 0
   %6 = mov.s 0
   %7 = mov.sat 0
-  %8 = mov.rv8 520
-  %9 = mov.rv8 0
-  %10 = mov.rs8.long 1258356736
-  %11 = vups.4x.signed %x, %6, %5, %7
-  %12 = vadd.i32.r %11, %10, %8
-  %wide = vsub.f32.r %12, %10, %9
+  %8 = vups.4x.signed %x, %6, %5, %7
+  %9 = mov.rv8 796
+  %10 = mov.rs8.long 1065353216
+  %wide = vmul.f32.r %8, %10, %9
   return %wide
 }
 
