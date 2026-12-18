@@ -130,6 +130,9 @@ TEST(NormalizerStreamingTest, ComposedTransformsPreserveBoundariesAndCredit) {
           {"type":"NFKD"},{"type":"NFC"}]})",
        "Ａﬁe\u0301", "Afié"},
       {R"({"type":"Sequence","normalizers":[
+          {"type":"NFKC"},{"type":"Lowercase"}]})",
+       "Ａ\u030Aﬁ", "åfi"},
+      {R"({"type":"Sequence","normalizers":[
           {"type":"Prepend","prepend":"_"},
           {"type":"Strip","strip_left":true,"strip_right":true}]})",
        std::string(63, 'a') + " b c  ", "_" + std::string(63, 'a') + " b c"},

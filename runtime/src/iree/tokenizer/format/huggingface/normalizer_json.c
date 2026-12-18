@@ -10,9 +10,6 @@
 #include "iree/tokenizer/format/huggingface/pattern_json.h"
 #include "iree/tokenizer/normalizer/bert.h"
 #include "iree/tokenizer/normalizer/lowercase.h"
-#include "iree/tokenizer/normalizer/nfc.h"
-#include "iree/tokenizer/normalizer/nfd.h"
-#include "iree/tokenizer/normalizer/nfkd.h"
 #include "iree/tokenizer/normalizer/precompiled.h"
 #include "iree/tokenizer/normalizer/prepend.h"
 #include "iree/tokenizer/normalizer/regex_replace.h"
@@ -20,6 +17,7 @@
 #include "iree/tokenizer/normalizer/sequence.h"
 #include "iree/tokenizer/normalizer/strip.h"
 #include "iree/tokenizer/normalizer/strip_accents.h"
+#include "iree/tokenizer/normalizer/unicode.h"
 
 //===----------------------------------------------------------------------===//
 // Base64 Decoding
@@ -560,11 +558,17 @@ iree_status_t iree_tokenizer_huggingface_parse_normalizer(
     return iree_tokenizer_normalizer_lowercase_allocate(allocator,
                                                         out_normalizer);
   } else if (iree_string_view_equal(type_value, IREE_SV("NFC"))) {
-    return iree_tokenizer_normalizer_nfc_allocate(allocator, out_normalizer);
+    *out_normalizer = iree_tokenizer_normalizer_nfc();
+    return iree_ok_status();
   } else if (iree_string_view_equal(type_value, IREE_SV("NFD"))) {
-    return iree_tokenizer_normalizer_nfd_allocate(allocator, out_normalizer);
+    *out_normalizer = iree_tokenizer_normalizer_nfd();
+    return iree_ok_status();
+  } else if (iree_string_view_equal(type_value, IREE_SV("NFKC"))) {
+    *out_normalizer = iree_tokenizer_normalizer_nfkc();
+    return iree_ok_status();
   } else if (iree_string_view_equal(type_value, IREE_SV("NFKD"))) {
-    return iree_tokenizer_normalizer_nfkd_allocate(allocator, out_normalizer);
+    *out_normalizer = iree_tokenizer_normalizer_nfkd();
+    return iree_ok_status();
   } else if (iree_string_view_equal(type_value, IREE_SV("Strip"))) {
     return iree_tokenizer_parse_strip_normalizer(normalizer_value, allocator,
                                                  out_normalizer);

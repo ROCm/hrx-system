@@ -319,9 +319,8 @@ TEST(TokenizerAddedTokensTest, WordLevelUsesByteLevelSpellingsForLookup) {
 }
 
 TEST(TokenizerAddedTokensTest, DeclaredNormalizerProducesMatchingSpelling) {
-  // Independent tokenizers 0.23.3 oracle: the declared normalizer applies to
-  // normalized added-token patterns as well as unmatched input spans. The
-  // original vocabulary spelling and raw-token matching remain unchanged.
+  // The declared normalizer applies to normalized added-token patterns and
+  // unmatched input spans. Vocabulary spelling and raw matching are preserved.
   struct TestCase {
     // Declared normalizer JSON, excluding pre-tokenizer transformations.
     const char* normalizer;
@@ -337,6 +336,8 @@ TEST(TokenizerAddedTokensTest, DeclaredNormalizerProducesMatchingSpelling) {
       {R"({"type":"Strip","strip_left":true,"strip_right":true})", " ab ", "ab",
        " ab "},
       {R"({"type":"NFC"})", "e\\u0301", "é", "e\u0301"},
+      {R"({"type":"NFC"})", "Ḋ\\u0323", "Ḍ\u0307", "Ḋ\u0323"},
+      {R"({"type":"NFKC"})", "Ａ\\u030a", "Å", "Ａ\u030A"},
       {R"({"type":"Sequence","normalizers":[
              {"type":"NFD"},{"type":"StripAccents"},
              {"type":"Lowercase"}]})",

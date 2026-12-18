@@ -9,6 +9,7 @@
 #include <string.h>
 
 #include "iree/base/internal/unicode.h"
+#include "iree/base/internal/unicode_normalization.h"
 
 //===----------------------------------------------------------------------===//
 // BERT Normalizer Implementation
@@ -185,7 +186,7 @@ static void iree_tokenizer_bert_process_codepoint(
   //-------------------------------------------------------------------------
   if (flags & IREE_TOKENIZER_BERT_NORMALIZER_FLAG_STRIP_ACCENTS) {
     // NFD decompose the codepoint.
-    uint32_t decomposed[4];
+    uint32_t decomposed[IREE_UNICODE_MAX_CANONICAL_DECOMPOSITION];
     iree_host_size_t decomposed_count =
         iree_unicode_decompose(codepoint, decomposed);
 

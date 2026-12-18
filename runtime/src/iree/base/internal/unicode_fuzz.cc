@@ -5,7 +5,7 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
 // Fuzz target for Unicode utilities: UTF-8 decoding/validation, category
-// classification, case folding, and composition. Includes invariant assertions
+// classification, and case mapping. Includes invariant assertions
 // that crash on consistency violations.
 //
 // See https://iree.dev/developers/debugging/fuzzing/ for build and run info.
@@ -62,12 +62,6 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
     uint32_t upper_out[3];
     (void)iree_unicode_to_lower(codepoint, lower_out);
     (void)iree_unicode_to_upper(codepoint, upper_out);
-
-    // NFD decomposition.
-    (void)iree_unicode_nfd_base(codepoint);
-
-    // Canonical Combining Class.
-    (void)iree_unicode_ccc(codepoint);
 
     // Malformed bytes decode to U+FFFD. Only valid input roundtrips exactly.
     char encoded[IREE_UNICODE_UTF8_MAX_BYTE_LENGTH];
@@ -135,13 +129,11 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
       FUZZ_ASSERT((category & IREE_UNICODE_CATEGORY_OTHER) != 0);
     }
 
-    // Test case mapping and NFD.
+    // Test case mapping.
     uint32_t lower_out[2];
     iree_host_size_t lower_count = iree_unicode_to_lower(codepoint, lower_out);
     uint32_t upper_out[3];
     iree_host_size_t upper_count = iree_unicode_to_upper(codepoint, upper_out);
-    uint32_t nfd = iree_unicode_nfd_base(codepoint);
-    (void)iree_unicode_ccc(codepoint);
 
     // Invariant: case mapping idempotency.
     // Applying the same case operation twice should yield the same result.
@@ -160,20 +152,6 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
       FUZZ_ASSERT(upper2_count == 1);
       FUZZ_ASSERT(upper2_out[0] == upper_out[i]);
     }
-
-    // Note: NFD decomposition may be multi-level (e.g., ẳ → ạ → a), so
-    // nfd_base is NOT necessarily idempotent. Instead, verify it converges
-    // to a fixed point within a reasonable number of steps.
-    uint32_t nfd_current = nfd;
-    for (int depth = 0; depth < 10; ++depth) {
-      uint32_t nfd_next = iree_unicode_nfd_base(nfd_current);
-      if (nfd_next == nfd_current) {
-        break;  // Reached fixed point.
-      }
-      nfd_current = nfd_next;
-    }
-    // After at most 10 iterations, we must have reached a fixed point.
-    FUZZ_ASSERT(iree_unicode_nfd_base(nfd_current) == nfd_current);
 
     // Invariant: encode/decode roundtrip for valid codepoints.
     int encoded_length = iree_unicode_utf8_encoded_length(codepoint);
@@ -195,49 +173,6 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
       FUZZ_ASSERT(decode_position ==
                   static_cast<iree_host_size_t>(actual_length));
     }
-  }
-
-  //===--------------------------------------------------------------------===//
-  // Composition testing with status verification
-  //===--------------------------------------------------------------------===//
-  // Test composition on valid UTF-8 sequences, verifying status codes.
-  if (valid_utf8) {
-    // Allocate output buffer (composition can only shrink).
-    char* compose_buffer = new char[size + 1];
-    iree_host_size_t out_length = 0;
-    iree_status_t status =
-        iree_unicode_compose(input, size + 1, compose_buffer, &out_length);
-    iree_status_code_t status_code = iree_status_consume_code(status);
-
-    // Status must be OK or RESOURCE_EXHAUSTED (for very long combining seqs).
-    // Any other status indicates a bug in the compose function.
-    FUZZ_ASSERT(status_code == IREE_STATUS_OK ||
-                status_code == IREE_STATUS_RESOURCE_EXHAUSTED);
-
-    if (status_code == IREE_STATUS_OK) {
-      // Invariant: output length must not exceed input length.
-      // Composition can only shrink (combining base + mark -> precomposed).
-      FUZZ_ASSERT(out_length <= input.size);
-
-      // The output should also be valid UTF-8.
-      iree_string_view_t output =
-          iree_make_string_view(compose_buffer, out_length);
-      FUZZ_ASSERT(iree_unicode_utf8_validate(output));
-    }
-    delete[] compose_buffer;
-  }
-
-  // Test pairwise composition with interpreted codepoints.
-  if (size >= 8) {
-    uint32_t base = (static_cast<uint32_t>(data[0]) << 24) |
-                    (static_cast<uint32_t>(data[1]) << 16) |
-                    (static_cast<uint32_t>(data[2]) << 8) |
-                    static_cast<uint32_t>(data[3]);
-    uint32_t combining = (static_cast<uint32_t>(data[4]) << 24) |
-                         (static_cast<uint32_t>(data[5]) << 16) |
-                         (static_cast<uint32_t>(data[6]) << 8) |
-                         static_cast<uint32_t>(data[7]);
-    (void)iree_unicode_compose_pair(base, combining);
   }
 
   return 0;

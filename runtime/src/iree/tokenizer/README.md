@@ -316,9 +316,15 @@ Incremental input and output have independent ownership:
 
 ### Normalizers
 
-NFC, NFD, NFKD, lowercase, strip, strip accents, BERT normalization,
+NFC, NFD, NFKC, NFKD, lowercase, strip, strip accents, BERT normalization,
 precompiled (HuggingFace format), prepend, replace, regex replace, sequences
 of the above.
+
+The four Unicode forms use Unicode 17.0. Canonical ordering can move a
+new mark ahead of one in the previous chunk, even when the earlier mark
+was part of a precomposed character. The stream holds the unfinished
+sequence in caller storage. More than 63 consecutive nonstarters after
+decomposition return `RESOURCE_EXHAUSTED`. No joiners are inserted.
 
 BERT's normalizer can surround CJK ideographs with spaces. Its text
 cleanup and accent stripping use the Unicode 8.0 assignments from
@@ -501,7 +507,7 @@ tokenizer/
     unigram.h/c          Unigram (Viterbi) model
 
   normalizer/            Codepoint transforms
-    nfc.c, nfd.c, nfkd.c, lowercase.c, strip.c, strip_accents.c,
+    unicode.c, lowercase.c, strip.c, strip_accents.c,
     bert.c, precompiled.c, prepend.c, replace.c, regex_replace.c,
     sequence.c, passthrough.c
 
