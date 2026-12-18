@@ -556,9 +556,9 @@ iree_status_t loom_value_fact_table_narrow_for_type(
 // Fact extensions
 //===----------------------------------------------------------------------===//
 
-// Creates facts for a vector whose every lane has |element| facts. Float
-// bounds, predicates, and exact destination formats common to every lane are
-// also available directly on the vector. Execution distribution remains
+// Creates facts for a vector whose every lane has |element| facts. Numeric
+// bounds, integer divisibility, and floating-point classes and exact formats
+// are also available directly on the vector. Execution distribution remains
 // separate.
 iree_status_t loom_value_facts_make_uniform_element(
     loom_fact_context_t* context, loom_value_facts_t element,
@@ -576,12 +576,9 @@ bool loom_value_facts_all_positive_normal_finite(
     const loom_fact_context_t* context, loom_type_t type,
     loom_value_facts_t facts);
 
-// Creates common facts for an all-static vector and retains explicit per-lane
-// facts when the vector is small.
-// Float predicates and exact destination formats common to every lane are also
-// available directly on the vector. Vectors with more than
-// LOOM_VALUE_FACT_SMALL_STATIC_LANE_LIMIT lanes retain only these common facts,
-// without allocating per-lane extension storage.
+// Publishes the numeric properties shared by all elements of a static vector.
+// Up to LOOM_VALUE_FACT_SMALL_STATIC_LANE_LIMIT lanes also retain individual
+// facts. Larger vectors use only the common facts, with no per-lane storage.
 iree_status_t loom_value_facts_make_small_static_lanes(
     loom_fact_context_t* context, loom_value_fact_small_static_lanes_t lanes,
     loom_value_facts_t* out);

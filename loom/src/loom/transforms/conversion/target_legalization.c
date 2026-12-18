@@ -12,7 +12,6 @@
 #include "loom/ops/scf/ops.h"
 #include "loom/ops/vector/ops.h"
 #include "loom/rewrite/rewriter.h"
-#include "loom/util/fact_extensions.h"
 #include "loom/util/fact_table.h"
 
 // Staged conversions are attribute-free one-operand, one-result operations.
@@ -115,15 +114,8 @@ static bool loom_conversion_integer_exact_in_f32(
       op->kind == LOOM_OP_SCALAR_SITOFP || op->kind == LOOM_OP_VECTOR_SITOFP
           ? LOOM_FLOAT_INTEGER_CONVERSION_SIGNED
           : LOOM_FLOAT_INTEGER_CONVERSION_UNSIGNED;
-  loom_value_facts_t facts = loom_value_fact_table_lookup(
+  const loom_value_facts_t facts = loom_value_fact_table_lookup(
       context->fact_table, loom_op_const_operands(op)[0]);
-  // A vector's common integer range and divisor belong to its elements.
-  loom_value_fact_uniform_element_t uniform;
-  if (facts.extension_id != LOOM_VALUE_FACT_EXTENSION_ID_NONE &&
-      loom_value_facts_query_uniform_element(&context->fact_table->context,
-                                             facts, &uniform)) {
-    facts = uniform.element;
-  }
   return loom_scalar_type_set_contains(
       loom_value_facts_integer_exact_float_types(input_element, kind, facts),
       LOOM_SCALAR_TYPE_F32);
