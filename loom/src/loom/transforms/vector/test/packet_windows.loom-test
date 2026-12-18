@@ -417,7 +417,7 @@ func.def @halfword_tail(%input: view<19xi16>, %output: view<19xi16>) {
 // 31 full packets plus 4 and 2 lanes need 33 reads and 33 products.
 // This in-place store can stream the prefix within the static budget.
 func.def @streamed_product(%data: view<254xi32>) {
-  %values = vector.load %data[0] : view<254xi32> -> vector<254xi32>
+  %values = vector.load %data[0] {cache_scope = device, cache_temporal = high_temporal} : view<254xi32> -> vector<254xi32>
   %square = vector.muli %values, %values : vector<254xi32>
   vector.store %square, %data[0] : vector<254xi32>, view<254xi32>
   func.return
@@ -429,12 +429,12 @@ func.def @streamed_product(%data: view<254xi32>) {
   %4 = index.constant 248 : index
   %5 = index.constant 8 : index
   scf.for %6 = [%3 to %4 step %5] {
-    %7 = vector.load %data[%6] : view<254xi32> -> vector<8xi32>
+    %7 = vector.load %data[%6] {cache_scope = device, cache_temporal = high_temporal} : view<254xi32> -> vector<8xi32>
     %8 = vector.muli %7, %7 : vector<8xi32>
     vector.store %8, %data[%6] : vector<8xi32>, view<254xi32>
   }
-  %11 = vector.load %data[248] : view<254xi32> -> vector<4xi32>
-  %12 = vector.load %data[252] : view<254xi32> -> vector<2xi32>
+  %11 = vector.load %data[248] {cache_scope = device, cache_temporal = high_temporal} : view<254xi32> -> vector<4xi32>
+  %12 = vector.load %data[252] {cache_scope = device, cache_temporal = high_temporal} : view<254xi32> -> vector<2xi32>
   %14 = vector.muli %11, %11 : vector<4xi32>
   vector.store %14, %data[248] : vector<4xi32>, view<254xi32>
   %15 = vector.muli %12, %12 : vector<2xi32>
@@ -448,21 +448,21 @@ func.def @streamed_product(%data: view<254xi32>) {
 // Only the trailing coordinate changes between the two packets. The
 // input and output have different mixes of static and dynamic axes.
 func.def @packet_origins(%input: view<3x4x24xi32>, %output: view<3x4x24xi32>, %row: index, %column: index) {
-  %values = vector.load %input[%row, 1, %column] : view<3x4x24xi32> -> vector<16xi32>
+  %values = vector.load %input[%row, 1, %column] {cache_scope = device, cache_temporal = non_temporal} : view<3x4x24xi32> -> vector<16xi32>
   %square = vector.muli %values, %values : vector<16xi32>
-  vector.store %square, %output[%row, 2, 3] : vector<16xi32>, view<3x4x24xi32>
+  vector.store %square, %output[%row, 2, 3] {cache_scope = system, cache_temporal = writeback} : vector<16xi32>, view<3x4x24xi32>
   func.return
 }
 
 // ----
 func.def @packet_origins(%input: view<3x4x24xi32>, %output: view<3x4x24xi32>, %row: index, %column: index) {
-  %6 = vector.load %input[%row, 1, %column] : view<3x4x24xi32> -> vector<8xi32>
+  %6 = vector.load %input[%row, 1, %column] {cache_scope = device, cache_temporal = non_temporal} : view<3x4x24xi32> -> vector<8xi32>
   %7 = index.constant 8 : index
   %8 = index.add %column, %7 : index
-  %9 = vector.load %input[%row, 1, %8] : view<3x4x24xi32> -> vector<8xi32>
+  %9 = vector.load %input[%row, 1, %8] {cache_scope = device, cache_temporal = non_temporal} : view<3x4x24xi32> -> vector<8xi32>
   %11 = vector.muli %6, %6 : vector<8xi32>
   %12 = vector.muli %9, %9 : vector<8xi32>
-  vector.store %11, %output[%row, 2, 3] : vector<8xi32>, view<3x4x24xi32>
-  vector.store %12, %output[%row, 2, 11] : vector<8xi32>, view<3x4x24xi32>
+  vector.store %11, %output[%row, 2, 3] {cache_scope = system, cache_temporal = writeback} : vector<8xi32>, view<3x4x24xi32>
+  vector.store %12, %output[%row, 2, 11] {cache_scope = system, cache_temporal = writeback} : vector<8xi32>, view<3x4x24xi32>
   func.return
 }

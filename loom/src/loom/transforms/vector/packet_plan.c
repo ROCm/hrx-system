@@ -1343,8 +1343,8 @@ static iree_status_t loom_vector_packet_record_captured(
   return iree_ok_status();
 }
 
-static iree_status_t loom_vector_packet_select_memory_load_shape(
-    const loom_vector_packetization_t* packetization, const loom_op_t* op,
+static iree_status_t loom_vector_packet_select_memory_load(
+    loom_vector_packetization_t* packetization, const loom_op_t* op,
     loom_vector_packet_shape_t* inout_shape, bool* out_selected) {
   *out_selected = false;
   loom_target_legalization_context_t* context = packetization->context;
@@ -1352,30 +1352,32 @@ static iree_status_t loom_vector_packet_select_memory_load_shape(
   if (!loom_vector_memory_footprint_describe(
           loom_vector_packet_fact_context(context), context->module, op,
           &footprint) ||
-      footprint.kind != LOOM_VECTOR_MEMORY_FOOTPRINT_DENSE ||
-      !loom_type_equal(footprint.vector_type,
-                       loom_module_value_type(context->module,
-                                              loom_vector_load_result(op)))) {
+      footprint.kind != LOOM_VECTOR_MEMORY_FOOTPRINT_DENSE) {
     return iree_ok_status();
   }
-  loom_vector_memory_cache_policy_t cache_policy = {0};
-  if (!loom_vector_memory_cache_policy_from_op(context->module, op,
-                                               &cache_policy)) {
+  loom_vector_packet_memory_t memory;
+  if (!loom_vector_packet_memory_select(context->module, op, &footprint,
+                                        inout_shape->lane_count, &memory)) {
     return iree_ok_status();
   }
-  // Scalar packet materialization uses view.load and wraps the result in a
-  // one-lane vector. It does not require a native vector.load contract.
-  if (loom_vector_packet_is_scalar_lane(packetization->policy,
-                                        footprint.vector_type,
-                                        inout_shape->chunk_lane_count)) {
-    *out_selected = true;
-    return iree_ok_status();
+  // Scalar packets use view.load followed by a one-lane splat.
+  if (!loom_vector_packet_is_scalar_lane(packetization->policy,
+                                         footprint.vector_type,
+                                         inout_shape->chunk_lane_count)) {
+    loom_vector_packet_memory_support_t support;
+    IREE_RETURN_IF_ERROR(loom_vector_packet_memory_shape_constrain(
+        context, op, packetization->policy, footprint.vector_type, inout_shape,
+        &support));
+    if (support == LOOM_VECTOR_PACKET_MEMORY_UNSUPPORTED) {
+      return iree_ok_status();
+    }
   }
-  loom_vector_packet_memory_support_t support;
-  IREE_RETURN_IF_ERROR(loom_vector_packet_memory_shape_constrain(
-      context, op, packetization->policy, footprint.vector_type, inout_shape,
-      &support));
-  *out_selected = support != LOOM_VECTOR_PACKET_MEMORY_UNSUPPORTED;
+  IREE_RETURN_IF_ERROR(loom_vector_packet_record(
+      packetization, loom_vector_load_result(op), footprint.vector_type,
+      LOOM_VECTOR_PACKET_SOURCE_ACTION_MEMORY_LOAD,
+      LOOM_VECTOR_PACKET_SOURCE_MODE_STREAMED));
+  packetization->values[packetization->value_count - 1u].memory = memory;
+  *out_selected = true;
   return iree_ok_status();
 }
 
@@ -1389,7 +1391,6 @@ static bool loom_vector_packet_select_snapshot_shape(
   *out_partition = loom_value_fact_table_query_vector_partition(
       packetization->context->fact_table, source_value);
   if (out_partition->snapshot_count == 0) {
-    *out_partition = (loom_value_fact_vector_partition_t){0};
     return false;
   }
   const uint32_t packet_lane_count = out_partition->snapshot_lane_count;
@@ -1525,9 +1526,23 @@ iree_status_t loom_vector_packet_select_value_shape(
   if (op == NULL) {
     return iree_ok_status();
   }
-  loom_value_fact_vector_partition_t source_partition = {0};
-  const bool has_snapshot = loom_vector_packet_select_snapshot_shape(
-      packetization, source, inout_shape, &source_partition);
+  loom_value_fact_vector_partition_t source_partition;
+  if (loom_vector_packet_select_snapshot_shape(
+          packetization, source, inout_shape, &source_partition)) {
+    IREE_RETURN_IF_ERROR(
+        loom_vector_packet_record(packetization, source, source_type,
+                                  LOOM_VECTOR_PACKET_SOURCE_ACTION_OPERATION,
+                                  LOOM_VECTOR_PACKET_SOURCE_MODE_SNAPSHOT));
+    packetization->values[packetization->value_count - 1u].source_partition =
+        source_partition;
+    // Static consumers can slice predicate registers directly. Private
+    // staging of the original lanes requires byte-addressable elements.
+    const int32_t element_bits = loom_vector_packet_element_bit_count(
+        packetization->policy, loom_type_element_type(source_type));
+    packetization->can_stage_snapshots &= element_bits % 8 == 0;
+    *out_selected = true;
+    return iree_ok_status();
+  }
   loom_vector_packet_source_action_t source_action =
       LOOM_VECTOR_PACKET_SOURCE_ACTION_OPERATION;
   loom_vector_packet_source_mode_t source_mode =
@@ -1539,19 +1554,12 @@ iree_status_t loom_vector_packet_select_value_shape(
       if (loom_type_rank(source_type) != 1) {
         return iree_ok_status();
       }
-      source_action = LOOM_VECTOR_PACKET_SOURCE_ACTION_MEMORY_LOAD;
-      if (has_snapshot) {
-        *out_selected = true;
-      } else {
-        IREE_RETURN_IF_ERROR(loom_vector_packet_select_memory_load_shape(
-            packetization, op, inout_shape, out_selected));
-      }
-      break;
+      return loom_vector_packet_select_memory_load(packetization, op,
+                                                   inout_shape, out_selected);
     }
     case LOOM_OP_VECTOR_CONCAT:
       // Irregular concatenations are not replayable packet snapshots.
-      *out_selected = has_snapshot;
-      break;
+      return iree_ok_status();
     case LOOM_OP_VECTOR_FROM_ELEMENTS:
       source_action = LOOM_VECTOR_PACKET_SOURCE_ACTION_FROM_ELEMENTS;
       *out_selected = true;
@@ -1570,10 +1578,6 @@ iree_status_t loom_vector_packet_select_value_shape(
       *out_selected = true;
       break;
     default: {
-      if (has_snapshot) {
-        *out_selected = true;
-        break;
-      }
       if (iree_any_bit_set(
               packetization->selection_flags,
               LOOM_VECTOR_PACKET_SELECTION_FLAG_CAPTURE_EXTERNAL) &&
@@ -1709,18 +1713,6 @@ iree_status_t loom_vector_packet_select_value_shape(
   if (*out_selected) {
     IREE_RETURN_IF_ERROR(loom_vector_packet_record(
         packetization, source, source_type, source_action, source_mode));
-    loom_vector_packetized_value_t* packetized_value =
-        loom_vector_packet_find(packetization, source);
-    IREE_ASSERT(packetized_value != NULL);
-    if (source_partition.snapshot_count != 0) {
-      // Static consumers can slice predicate registers directly. Private
-      // staging of the original lanes requires byte-addressable elements.
-      const int32_t element_bits = loom_vector_packet_element_bit_count(
-          packetization->policy, loom_type_element_type(source_type));
-      packetization->can_stage_snapshots &= element_bits % 8 == 0;
-      packetized_value->source_mode = LOOM_VECTOR_PACKET_SOURCE_MODE_SNAPSHOT;
-      packetized_value->source_partition = source_partition;
-    }
   }
   return iree_ok_status();
 }
@@ -1892,39 +1884,11 @@ iree_status_t loom_vector_packet_classify_memory_loads(
   return iree_ok_status();
 }
 
-static bool loom_vector_packet_can_materialize_memory_load(
-    const loom_target_legalization_context_t* context, const loom_op_t* op,
-    const loom_vector_packet_shape_t* shape) {
-  loom_vector_memory_footprint_t footprint = {0};
-  if (!loom_vector_memory_footprint_describe(
-          loom_vector_packet_fact_context(context), context->module, op,
-          &footprint) ||
-      footprint.kind != LOOM_VECTOR_MEMORY_FOOTPRINT_DENSE ||
-      !loom_type_equal(footprint.vector_type,
-                       loom_module_value_type(context->module,
-                                              loom_vector_load_result(op)))) {
-    return false;
-  }
-  loom_vector_memory_cache_policy_t cache_policy = {0};
-  return loom_vector_memory_cache_policy_from_op(context->module, op,
-                                                 &cache_policy) &&
-         loom_vector_packet_memory_can_build_chunk_origins(&footprint,
-                                                           shape->lane_count);
-}
-
 bool loom_vector_packet_can_materialize(
     const loom_vector_packetization_t* packetization,
     const loom_vector_packet_shape_t* shape) {
   for (uint32_t i = 0; i < packetization->value_count; ++i) {
     const loom_vector_packetized_value_t* value = &packetization->values[i];
-    if (value->source_action == LOOM_VECTOR_PACKET_SOURCE_ACTION_MEMORY_LOAD) {
-      const loom_op_t* op = loom_value_def_op(
-          loom_module_value(packetization->context->module, value->source));
-      if (!loom_vector_packet_can_materialize_memory_load(
-              packetization->context, op, shape)) {
-        return false;
-      }
-    }
     if (value->source_mode == LOOM_VECTOR_PACKET_SOURCE_MODE_SNAPSHOT) {
       const uint32_t packet_lane_count =
           value->source_partition.snapshot_lane_count;
