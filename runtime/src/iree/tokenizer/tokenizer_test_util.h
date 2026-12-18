@@ -149,7 +149,7 @@ static inline iree_tokenizer_model_t* CreateBPEModelIgnoreMerges(
 static inline iree_tokenizer_segmenter_t* CreateWhitespaceSegmenter() {
   iree_tokenizer_segmenter_t* segmenter = nullptr;
   IREE_CHECK_OK(iree_tokenizer_segmenter_whitespace_allocate(
-      iree_allocator_system(), &segmenter));
+      /*split_words=*/false, iree_allocator_system(), &segmenter));
   return segmenter;
 }
 

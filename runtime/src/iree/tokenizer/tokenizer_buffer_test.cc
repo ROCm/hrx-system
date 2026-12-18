@@ -53,8 +53,8 @@ class TokenizerBufferTest : public ::testing::Test {
     iree_tokenizer_builder_set_model(&builder, model);
     iree_tokenizer_builder_set_vocab(&builder, vocab.release());
     iree_tokenizer_segmenter_t* segmenter = nullptr;
-    IREE_CHECK_OK(
-        iree_tokenizer_segmenter_whitespace_allocate(allocator, &segmenter));
+    IREE_CHECK_OK(iree_tokenizer_segmenter_whitespace_allocate(
+        /*split_words=*/false, allocator, &segmenter));
     iree_tokenizer_builder_set_segmenter(&builder, segmenter);
     IREE_CHECK_OK(iree_tokenizer_builder_build(&builder, &tokenizer_));
     iree_tokenizer_builder_deinitialize(&builder);

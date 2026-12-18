@@ -6,9 +6,13 @@
 
 #include "iree/tokenizer/format/huggingface/segmenter_json.h"
 
+#include <string>
+#include <vector>
+
 #include "iree/base/api.h"
 #include "iree/testing/gtest.h"
 #include "iree/testing/status_matchers.h"
+#include "iree/tokenizer/segmenter/segmenter_test_util.h"
 
 namespace {
 
@@ -697,28 +701,25 @@ TEST_F(SegmenterJsonTest, MetaspacePrependDefault) {
 // Whitespace Pre-Tokenizer
 //===----------------------------------------------------------------------===//
 
-TEST_F(SegmenterJsonTest, WhitespaceBasic) {
-  // Whitespace pre_tokenizer: split on whitespace, discard whitespace.
-  iree_tokenizer_segmenter_t* segmenter = nullptr;
-  IREE_ASSERT_OK(iree_tokenizer_huggingface_parse_segmenter(
-      IREE_SV(R"({"type":"Whitespace"})"), &reader_, &segmenter, &info_));
-  EXPECT_NE(segmenter, nullptr);
-  EXPECT_TRUE(iree_any_bit_set(
-      info_.flags,
-      IREE_TOKENIZER_HUGGINGFACE_PRE_TOKENIZER_FLAG_WORD_LEVEL_SPLIT));
-  iree_tokenizer_segmenter_free(segmenter);
-}
-
-TEST_F(SegmenterJsonTest, WhitespaceSplitBasic) {
-  // WhitespaceSplit is equivalent to Whitespace.
-  iree_tokenizer_segmenter_t* segmenter = nullptr;
-  IREE_ASSERT_OK(iree_tokenizer_huggingface_parse_segmenter(
-      IREE_SV(R"({"type":"WhitespaceSplit"})"), &reader_, &segmenter, &info_));
-  EXPECT_NE(segmenter, nullptr);
-  EXPECT_TRUE(iree_any_bit_set(
-      info_.flags,
-      IREE_TOKENIZER_HUGGINGFACE_PRE_TOKENIZER_FLAG_WORD_LEVEL_SPLIT));
-  iree_tokenizer_segmenter_free(segmenter);
+TEST_F(SegmenterJsonTest, WhitespaceSeparatesWordAndSymbolRuns) {
+  const auto input = IREE_SV("a_!?\u00a0b");
+  for (bool split_words : {false, true}) {
+    iree_tokenizer_segmenter_t* segmenter = nullptr;
+    IREE_ASSERT_OK(iree_tokenizer_huggingface_parse_segmenter(
+        split_words ? IREE_SV(R"({"type":"Whitespace"})")
+                    : IREE_SV(R"({"type":"WhitespaceSplit"})"),
+        &reader_, &segmenter, &info_));
+    EXPECT_TRUE(iree_any_bit_set(
+        info_.flags,
+        IREE_TOKENIZER_HUGGINGFACE_PRE_TOKENIZER_FLAG_WORD_LEVEL_SPLIT));
+    const std::vector<std::string> expected =
+        split_words ? std::vector<std::string>{"a_", "!?", "b"}
+                    : std::vector<std::string>{"a_!?", "b"};
+    iree::tokenizer::testing::TestWithAllChunkSizes(
+        segmenter, input, expected,
+        /*expect_pending_after_process=*/true);
+    iree_tokenizer_segmenter_free(segmenter);
+  }
 }
 
 TEST_F(SegmenterJsonTest, WhitespaceInSequence) {

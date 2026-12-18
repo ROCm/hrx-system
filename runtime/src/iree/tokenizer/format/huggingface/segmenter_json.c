@@ -492,13 +492,12 @@ static iree_status_t iree_tokenizer_parse_pre_tokenizer(
         pre_tokenizer_value, reader, info, out_segmenter);
   } else if (iree_string_view_equal(type_value, IREE_SV("Whitespace")) ||
              iree_string_view_equal(type_value, IREE_SV("WhitespaceSplit"))) {
-    // Whitespace and WhitespaceSplit are equivalent: split on whitespace,
-    // discard whitespace, keep non-whitespace segments. No additional JSON
-    // fields to parse.
     info->flags |=
         IREE_TOKENIZER_HUGGINGFACE_PRE_TOKENIZER_FLAG_WORD_LEVEL_SPLIT;
-    return iree_tokenizer_segmenter_whitespace_allocate(allocator,
-                                                        out_segmenter);
+    return iree_tokenizer_segmenter_whitespace_allocate(
+        /*split_words=*/iree_string_view_equal(type_value,
+                                               IREE_SV("Whitespace")),
+        allocator, out_segmenter);
   }
 
   return iree_make_status(IREE_STATUS_UNIMPLEMENTED,

@@ -5859,7 +5859,7 @@ TEST_F(TokenizerAlbertTest, MultipleWhitespaceWithMetaspaceUnigram) {
   // Build ALBERT-style segmenter: Sequence[WhitespaceSplit, Metaspace].
   iree_tokenizer_segmenter_t* whitespace = nullptr;
   IREE_ASSERT_OK(iree_tokenizer_segmenter_whitespace_allocate(
-      iree_allocator_system(), &whitespace));
+      /*split_words=*/false, iree_allocator_system(), &whitespace));
 
   iree_tokenizer_segmenter_t* metaspace = nullptr;
   IREE_ASSERT_OK(iree_tokenizer_segmenter_metaspace_allocate(
@@ -5942,7 +5942,7 @@ TEST_F(TokenizerAlbertTest, SmallBufferRingWrap) {
   // Sequence[WhitespaceSplit, Metaspace] segmenter.
   iree_tokenizer_segmenter_t* whitespace = nullptr;
   IREE_ASSERT_OK(iree_tokenizer_segmenter_whitespace_allocate(
-      iree_allocator_system(), &whitespace));
+      /*split_words=*/false, iree_allocator_system(), &whitespace));
 
   iree_tokenizer_segmenter_t* metaspace = nullptr;
   IREE_ASSERT_OK(iree_tokenizer_segmenter_metaspace_allocate(

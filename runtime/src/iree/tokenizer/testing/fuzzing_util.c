@@ -99,7 +99,7 @@ static iree_status_t iree_tokenizer_fuzz_populate_builder(
 
   iree_tokenizer_segmenter_t* segmenter = NULL;
   IREE_RETURN_IF_ERROR(iree_tokenizer_segmenter_whitespace_allocate(
-      iree_allocator_system(), &segmenter));
+      /*split_words=*/false, iree_allocator_system(), &segmenter));
   iree_tokenizer_builder_set_segmenter(builder, segmenter);
 
   iree_tokenizer_model_t* model = NULL;

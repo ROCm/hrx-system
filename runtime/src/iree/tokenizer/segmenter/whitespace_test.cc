@@ -26,7 +26,7 @@ class WhitespaceSegmenterTest : public ::testing::Test {
   void SetUp() override {
     iree_tokenizer_segmenter_t* raw_segmenter = nullptr;
     IREE_ASSERT_OK(iree_tokenizer_segmenter_whitespace_allocate(
-        iree_allocator_system(), &raw_segmenter));
+        /*split_words=*/false, iree_allocator_system(), &raw_segmenter));
     segmenter_ = ScopedSegmenter(raw_segmenter);
   }
 
@@ -264,11 +264,23 @@ TEST_F(WhitespaceSegmenterTest, MultipleConsecutiveWhitespace) {
 }
 
 TEST_F(WhitespaceSegmenterTest, UnicodeContent) {
-  // Non-ASCII content should be preserved as segments (whitespace is ASCII).
+  // An ideographic space closes the run even across input chunks.
   testing::TestWithAllChunkSizes(segmenter(),
-                                 iree_make_cstring_view("こんにちは 世界"),
+                                 iree_make_cstring_view("こんにちは\u3000世界"),
                                  /*expected_segments=*/{"こんにちは", "世界"},
                                  /*expect_pending_after_process=*/true);
+}
+
+TEST(WhitespaceWords, SymbolRunsExcludeAlphabeticNumbersAndJoinControls) {
+  iree_tokenizer_segmenter_t* raw = nullptr;
+  IREE_ASSERT_OK(iree_tokenizer_segmenter_whitespace_allocate(
+      /*split_words=*/true, iree_allocator_system(), &raw));
+  ScopedSegmenter segmenter(raw);
+  // Fraction, emoji and punctuation form a single symbol run. The Roman
+  // numeral, joiner, combining mark, connector, and decimal digit are words.
+  const auto text = IREE_SV("a½☺!Ⅲ\u200d\u0301‿١\u0085\u1c89b");
+  testing::TestLimitedOutputCapacity(
+      segmenter.get(), text, {"a", "½☺!", "Ⅲ\u200d\u0301‿١", "\u1c89b"});
 }
 
 TEST_F(WhitespaceSegmenterTest, MixedAsciiAndUnicode) {

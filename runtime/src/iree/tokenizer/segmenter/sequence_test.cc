@@ -67,7 +67,7 @@ class SequenceSegmenterTest : public ::testing::Test {
   ScopedSegmenter CreateWhitespace() {
     iree_tokenizer_segmenter_t* raw = nullptr;
     iree_status_t status = iree_tokenizer_segmenter_whitespace_allocate(
-        iree_allocator_system(), &raw);
+        /*split_words=*/false, iree_allocator_system(), &raw);
     IREE_CHECK_OK(status);
     return ScopedSegmenter(raw);
   }

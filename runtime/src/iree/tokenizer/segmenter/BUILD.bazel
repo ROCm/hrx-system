@@ -237,7 +237,9 @@ iree_runtime_cc_library(
     srcs = ["whitespace.c"],
     hdrs = ["whitespace.h"],
     deps = [
+        ":delimiter",
         "//runtime/src/iree/base",
+        "//runtime/src/iree/base/internal:unicode",
         "//runtime/src/iree/tokenizer:segmenter",
     ],
 )
@@ -317,7 +319,10 @@ iree_runtime_cc_fuzz(
 
 iree_runtime_cc_fuzz(
     name = "whitespace_fuzz",
-    srcs = ["whitespace_fuzz.cc"],
+    srcs = [
+        "delimiter_fuzz.h",
+        "whitespace_fuzz.cc",
+    ],
     deps = [
         ":whitespace",
         "//runtime/src/iree/base",
