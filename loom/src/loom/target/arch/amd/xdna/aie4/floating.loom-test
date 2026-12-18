@@ -329,6 +329,35 @@ low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @unsigned_wo
 
 aie4.target<core> @core
 
+// All values of this centered word field fit exactly in F32.
+func.def target(@core) @scaled_field(%x: vector<32xi32>, %units: vector<32xf32>) -> (vector<32xf32>) {
+  %mask = vector.splati 63 : vector<32xi32>
+  %bias = vector.splati 32 : vector<32xi32>
+  %field = vector.andi %x, %mask : vector<32xi32>
+  %centered = vector.subi %field, %bias : vector<32xi32>
+  %wide = vector.sitofp %centered : vector<32xi32> to vector<32xf32>
+  %product = vector.mulf<afn> %wide, %units : vector<32xf32>
+  func.return %product : vector<32xf32>
+}
+
+// ----
+low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @scaled_field(%x: reg<aie4.x x2>, %units: reg<aie4.x x2>) -> (reg<aie4.x x2>) asm {
+  %12 = mov.r.long 63
+  %mask = vbroadcast.32.y %12
+  %14 = mov.r.long 32
+  %bias = vbroadcast.32.y %14
+  %field = vband.y %x, %mask
+  %centered = vsub.32.y %field, %bias
+  %18 = mov.rv8 796
+  %product = vmul.f32 %centered, %units, %18
+  return %product
+}
+
+// ====
+// RUN: emit source-low output=low
+
+aie4.target<core> @core
+
 // Commute the multiplicands into the integer X and floating scalar Y
 // ports, leaving the separate F32 seed in its vector registers.
 func.def target(@core) @scaled_halfwords(%x: vector<32xi16>, %scale: f32, %seed: vector<32xf32>) -> (vector<32xf32>) {

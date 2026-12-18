@@ -279,6 +279,13 @@ requires.
 Here `<afn>` permits the multiplies to flush subnormals. Both conversions
 still round to nearest, ties to even.
 
+For a packed coefficient, keep the mask and bias in integer arithmetic
+before converting to F32. If every lane is provably between −2²⁴ and
+2²⁴ inclusive, an AIE4 multiply or fused multiply-add can consume the
+integer factor directly. For example, `(field & 63) - 32` fits even
+when `field` is a full signed word. The separate rounding step remains
+for an unrestricted word.
+
 ### Normalizing a row on AIE4
 
 Compute the sum of squares for 32 F32 values, add a stabilizing term, and

@@ -804,14 +804,27 @@ def _mixed_products(name, packet, fields, guards):
         ("signed", vector.vector_sitofp),
         ("unsigned", vector.vector_uitofp),
     ):
-        for element in ("i8", "i16"):
+        for element, first, last in (
+            ("i8", 1, 32),
+            ("i16", 1, 32),
+            ("i32", 1, 16),
+            ("i32", 17, 32),
+        ):
+            exact = ()
+            if element == "i32":
+                bound = 1 << 24
+                exact = (
+                    Guard.value_i64_range(
+                        "input", -bound if sign == "signed" else 0, bound
+                    ),
+                )
             program = LaneProgram(_descriptor)
             words, control = integer_product_input(
                 program,
                 ValueRef.operand("input", source_node="cast"),
                 element,
                 sign,
-                32,
+                last,
             )
             for x, y in ((lhs, rhs), (rhs, lhs)):
                 source = SourceNode.exclusive_definition(
@@ -824,10 +837,11 @@ def _mixed_products(name, packet, fields, guards):
                             "input",
                             Vector(
                                 element,
-                                minimum_static_elements=1,
-                                maximum_static_elements=32,
+                                minimum_static_elements=first,
+                                maximum_static_elements=last,
                             ),
                         ),
+                        *exact,
                     ),
                 )
                 yield from _product_rules(
