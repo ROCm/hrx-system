@@ -1402,21 +1402,22 @@ func.def @dot4f8_uniform_dynamic_extract(%n: index) -> (f32) {
 
 // ====
 
-// Oversized explicit vectors deliberately degrade to unknown facts instead of
-// allocating unbounded per-lane analysis payloads. Scalar results still retain
-// their type domain.
-func.def @oversized_from_elements_degrades_to_unknown() -> (i64) {
+// The reduction retains the common [0, 1] element range even when there are
+// too many inputs to retain individual lane facts.
+func.def @oversized_from_elements_retains_bounds() -> (i64, i64) {
   %c0 = scalar.constant 0 : i32
   %c1 = scalar.constant 1 : i32
   %v = vector.from_elements %c0, %c0, %c0, %c0, %c0, %c0, %c0, %c0, %c0, %c0, %c0, %c0, %c0, %c0, %c0, %c0, %c1 : vector<17xi32>
   %r = vector.reduce<addi> %v, %c0 : vector<17xi32>, i32
   %lo = test.fact_range_lo %r : i32 -> i64
-  func.return %lo : i64
+  %hi = test.fact_range_hi %r : i32 -> i64
+  func.return %lo, %hi : i64, i64
 }
 // ----
-func.def @oversized_from_elements_degrades_to_unknown() -> (i64) {
-  %lo = scalar.constant -2147483648 : i64
-  func.return %lo : i64
+func.def @oversized_from_elements_retains_bounds() -> (i64, i64) {
+  %lo = scalar.constant 0 : i64
+  %hi = scalar.constant 17 : i64
+  func.return %lo, %hi : i64, i64
 }
 
 // ====

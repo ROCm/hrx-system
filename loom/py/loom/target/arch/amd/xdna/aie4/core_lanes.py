@@ -32,6 +32,10 @@ from loom.target.arch.amd.xdna.aie.vector_views import (
     register_slice,
     static_slice_guards,
 )
+from loom.target.arch.amd.xdna.aie4.core_descriptors import (
+    AIE4_FLOAT_TO_INTEGER,
+    AIE4_X_BYTES,
+)
 from loom.target.contracts import (
     AttrProject,
     DescriptorRule,
@@ -691,6 +695,61 @@ def _float8_widening(descriptor, element, dest, *, may_be_nan):
         + (() if may_be_nan else (Guard.value_not_nan("input"),)),
         emit=tuple(program.emits),
     )
+
+
+def _float_to_integer(descriptor, sign):
+    """Truncates a scalar or packet with the same VCONV rounding mode."""
+    scalar_op = scalar.scalar_fptosi if sign == "signed" else scalar.scalar_fptoui
+    vector_op = vector.vector_fptosi if sign == "signed" else vector.vector_fptoui
+    for element, source_width, width, _ in AIE4_FLOAT_TO_INTEGER:
+        lanes = AIE4_X_BYTES * 8 // source_width
+        short = "y" if width == 8 else "x"
+        shapes = [(None, None, short)]
+        if element == "f32" and short == "y":
+            shapes.append((1, 2 * lanes, "y"))
+        else:
+            shapes.extend(((1, lanes, short), (lanes + 1, 2 * lanes, "y")))
+        for first, last, bank in shapes:
+            program = LaneProgram(descriptor)
+            scale = program.literal("scale", "mov.s3", 0)
+            rnd = program.literal("rnd", "mov.rnd", 2)  # Symmetric floor (to zero).
+            sat = program.literal("sat", "mov.sat", 0)
+            source = ValueRef.operand("input")
+            if first is None:
+                real, integer = Scalar(element), Scalar(f"i{width}")
+                source = program.op(
+                    "packed", f"vbroadcast.{source_width}.{bank}", source
+                )
+            else:
+                bounds = dict(
+                    minimum_static_elements=first, maximum_static_elements=last
+                )
+                real, integer = Vector(element, **bounds), Vector(f"i{width}", **bounds)
+                # F32 packets always occupy a Y, even if all live lanes
+                # fit in its low X. Short halfword packets occupy one X.
+                if element == "f32" and bank == "x":
+                    low = ValueRef.temporary("low")
+                    program.emits.append(EmitRegisterSlice(source, low, unit_count=1))
+                    source = low
+                elif last <= lanes and bank == "y":
+                    source = program.op("pair", "vmov.y.low", source)
+            conv = f"vfptoi.{element}.i{width}.{sign}.{bank}"
+            result = program.op(
+                "converted" if first is None else _RESULT, conv, source, scale, rnd, sat
+            )
+            if first is None:
+                program.emits.append(
+                    extract_immediate(descriptor(f"vextract.{width}"), result, 0)
+                )
+            yield DescriptorRule(
+                source_op=scalar_op if first is None else vector_op,
+                descriptor=descriptor(conv),
+                guards=(
+                    Guard.value_type("input", real),
+                    Guard.value_type("result", integer),
+                ),
+                emit=tuple(program.emits),
+            )
 
 
 def integer_product_input(program, words, element, sign, last):
@@ -1404,6 +1463,7 @@ def lane_rules(descriptor, payloads):
         yield _frexp(descriptor, first, last, normalize=False)
         yield _frexp(descriptor, first, last, normalize=True)
     for sign in ("signed", "unsigned"):
+        yield from _float_to_integer(descriptor, sign)
         for element, first, last in (
             ("i8", 1, 32),
             ("i16", 1, 32),

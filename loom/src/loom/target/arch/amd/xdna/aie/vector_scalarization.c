@@ -80,3 +80,31 @@ iree_status_t loom_aie_legalize_lane_arithmetic(
   }
   return loom_aie_legalize_indexed_lanes(limit, context, op, out_result);
 }
+
+// For short BF16 results, scalar conversions avoid padding and extracting
+// a full F32 packet. The more expensive unsigned word conversion crosses
+// over earlier. FP8 packing pays for itself as soon as it has two lanes.
+iree_status_t loom_aie_legalize_lane_integer_to_float(
+    const loom_target_legalizer_entry_t* entry,
+    loom_target_legalization_context_t* context, loom_op_t* op,
+    loom_target_legalizer_result_t* out_result) {
+  const loom_type_t type =
+      loom_module_value_type(context->module, loom_op_const_results(op)[0]);
+  uint32_t limit = 1;
+  if (loom_type_element_type(type) == LOOM_SCALAR_TYPE_BF16) {
+    const bool unsigned_word =
+        op->kind == LOOM_OP_VECTOR_UITOFP &&
+        loom_type_element_type(loom_module_value_type(
+            context->module, loom_op_const_operands(op)[0])) ==
+            LOOM_SCALAR_TYPE_I32;
+    limit = unsigned_word ? 2 : 4;
+  }
+  if (loom_type_rank(type) != 1 ||
+      loom_type_dim(type, 0) > loom_dim_pack_static(limit)) {
+    *out_result = (loom_target_legalizer_result_t){
+        .action = LOOM_TARGET_LEGALIZER_ACTION_NO_COMMENT,
+    };
+    return iree_ok_status();
+  }
+  return loom_vector_legalize_bounded_lanes(limit, context, op, out_result);
+}

@@ -26,6 +26,7 @@ NUMERIC_CORPUS = loom_corpus_manifest(
         "conversion/mxfp8_record_layout.loom",
         "conversion/narrow_arithmetic.loom",
         "conversion/narrow_integer_float.loom",
+        "conversion/narrow_integer_float64.loom",
         "conversion/narrow_vectors.loom",
         "conversion/narrow_widening.loom",
         "conversion/payload_bitcasts.loom",

@@ -2,6 +2,55 @@
 
 aie4.target<core> @core
 
+// The half conversion rounds to nearest even. Both integer conversions then
+// round toward zero, with a Y input for bytes and the low X for short words.
+func.def target(@core) @round_then_truncate(%input: vector<16xf32>) -> (vector<16xi8>, vector<16xi32>) {
+  %half = vector.fptrunc %input : vector<16xf32> to vector<16xf16>
+  %bytes = vector.fptosi %half : vector<16xf16> to vector<16xi8>
+  %words = vector.fptoui %input : vector<16xf32> to vector<16xi32>
+  func.return %bytes, %words : vector<16xi8>, vector<16xi32>
+}
+
+// ----
+low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @round_then_truncate(%input: reg<aie4.x x2>) -> (reg<aie4.x>, reg<aie4.x>) asm {
+  %9 = mov.rnd 12
+  %10 = mov.fpconv 0
+  %half = vfptrunc.f16 %input, %9, %10
+  %12 = mov.s3 0
+  %13 = mov.rnd 2
+  %14 = mov.sat 0
+  %15 = vmov.y.low %half
+  %bytes = vfptoi.f16.i8.signed.y %15, %12, %13, %14
+  %20 = slice %input[0] : reg<aie4.x x2> -> reg<aie4.x>
+  %words = vfptoi.f32.i32.unsigned.x %20, %12, %13, %14
+  return %bytes, %words
+}
+
+// ====
+
+aie4.target<core> @core
+
+// The scalar conversion uses the same rounding and saturation controls.
+func.def target(@core) @truncate_bfloat(%input: bf16) -> (i16) {
+  %value = scalar.fptosi %input : bf16 to i16
+  func.return %value : i16
+}
+
+// ----
+low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @truncate_bfloat(%input: reg<aie4.r>) -> (reg<aie4.r>) asm {
+  %5 = mov.s3 0
+  %6 = mov.rnd 2
+  %7 = mov.sat 0
+  %8 = vbroadcast.16.x %input
+  %9 = vfptoi.bf16.i16.signed.x %8, %5, %6, %7
+  %value = vextract.16 %9, 0
+  return %value
+}
+
+// ====
+
+aie4.target<core> @core
+
 // Halfwords change the unpack size. Words take the unshifted widening path.
 func.def target(@core) @nibble_views(%input: vector<4xi32>) -> (vector<32xi8>, vector<32xi16>, vector<32xi32>) {
   %bytes = vector.bitunpacks<4> %input : vector<4xi32> -> vector<32xi8>

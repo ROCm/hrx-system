@@ -1086,11 +1086,15 @@ TEST_F(FactTableTest, SmallStaticLanesPreserveCommonFloatPredicates) {
   EXPECT_FALSE(loom_value_facts_float_sign_clear(facts));
 }
 
-TEST_F(FactTableTest, OversizedSmallStaticLanesDegradesToUnknown) {
+TEST_F(FactTableTest, OversizedVectorWithUnknownLaneHasNoCommonFacts) {
   loom_value_fact_table_t table = {0};
   IREE_ASSERT_OK(loom_value_fact_table_initialize(&table, &arena_, 0));
 
-  loom_value_facts_t lanes[LOOM_VALUE_FACT_SMALL_STATIC_LANE_LIMIT + 1] = {};
+  loom_value_facts_t lanes[LOOM_VALUE_FACT_SMALL_STATIC_LANE_LIMIT + 1];
+  for (auto& lane : lanes) {
+    lane = loom_value_facts_exact_i64(512);
+  }
+  lanes[LOOM_VALUE_FACT_SMALL_STATIC_LANE_LIMIT] = loom_value_facts_unknown();
   loom_value_fact_small_static_lanes_t lane_slice = {
       .lanes = lanes,
       .count = IREE_ARRAYSIZE(lanes),

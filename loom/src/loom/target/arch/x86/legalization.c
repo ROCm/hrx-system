@@ -62,6 +62,19 @@ static bool loom_x86_match_vector_narrow_float_truncation(
                                        loom_type_element_type(result_type));
 }
 
+// Only F32/F64 have direct integer conversion descriptors. Narrow results
+// stage through F32 and let each stage choose its own native packet width.
+static bool loom_x86_match_vector_integer_to_float(
+    const loom_target_legalizer_entry_t* entry,
+    const loom_target_legalization_context_t* context, const loom_op_t* op) {
+  (void)entry;
+  const loom_type_t result_type =
+      loom_module_value_type(context->module, loom_op_const_results(op)[0]);
+  return loom_scalar_type_set_contains(
+      LOOM_SCALAR_TYPE_SET_F32 | LOOM_SCALAR_TYPE_SET_F64,
+      loom_type_element_type(result_type));
+}
+
 static iree_status_t loom_x86_legalize_vector_conversion(
     const loom_target_legalizer_entry_t* entry,
     loom_target_legalization_context_t* context, loom_op_t* op,
@@ -267,6 +280,7 @@ static const loom_target_legalizer_rule_t kX86LegalizerRules[] = {
         .root_kind = LOOM_OP_VECTOR_SITOFP,
         .first_operand_element_types =
             LOOM_SCALAR_TYPE_SET_I32 | LOOM_SCALAR_TYPE_SET_I64,
+        .match = loom_x86_match_vector_integer_to_float,
         .legalize = loom_x86_legalize_vector_conversion,
     },
     {
@@ -274,6 +288,7 @@ static const loom_target_legalizer_rule_t kX86LegalizerRules[] = {
         .root_kind = LOOM_OP_VECTOR_UITOFP,
         .first_operand_element_types =
             LOOM_SCALAR_TYPE_SET_I32 | LOOM_SCALAR_TYPE_SET_I64,
+        .match = loom_x86_match_vector_integer_to_float,
         .legalize = loom_x86_legalize_vector_conversion,
     },
     {

@@ -63,6 +63,42 @@ TEST_F(FactExtensionsTest, TypedMeetPreservesStableExtension) {
   EXPECT_EQ(uniform.element.range_lo, 7);
 }
 
+TEST_F(FactExtensionsTest, AggregateIntegerBoundsAndDivisibility) {
+  loom_value_fact_table_t table = {};
+  IREE_ASSERT_OK(loom_value_fact_table_initialize(&table, &arena_, 0));
+  auto word = loom_value_facts_make(-1536, 1536, 768);
+  loom_value_facts_mark_workgroup_uniform(&word);
+  loom_value_facts_t uniform;
+  IREE_ASSERT_OK(
+      loom_value_facts_make_uniform_element(&table.context, word, &uniform));
+  EXPECT_EQ(uniform.range_lo, -1536);
+  EXPECT_EQ(uniform.range_hi, 1536);
+  EXPECT_EQ(uniform.known_divisor, 768);
+  EXPECT_FALSE(loom_value_facts_is_subgroup_uniform(uniform));
+
+  // Zero preserves the preceding divisor. The last lane extends the range
+  // and reduces the common divisor on either side of the storage limit.
+  loom_value_facts_t lanes[LOOM_VALUE_FACT_SMALL_STATIC_LANE_LIMIT + 1];
+  for (size_t count : {IREE_ARRAYSIZE(lanes) - 1, IREE_ARRAYSIZE(lanes)}) {
+    for (auto& lane : lanes) {
+      lane = word;
+    }
+    lanes[1] = loom_value_facts_exact_i64(0);
+    lanes[count - 1] = loom_value_facts_make(0, 2048, 512);
+    loom_value_facts_t aggregate;
+    IREE_ASSERT_OK(loom_value_facts_make_small_static_lanes(
+        &table.context, {lanes, count}, &aggregate));
+    EXPECT_EQ(aggregate.range_lo, -1536);
+    EXPECT_EQ(aggregate.range_hi, 2048);
+    EXPECT_EQ(aggregate.known_divisor, 256);
+    EXPECT_FALSE(loom_value_facts_is_non_zero(aggregate));
+    EXPECT_FALSE(loom_value_facts_is_subgroup_uniform(aggregate));
+    EXPECT_EQ(loom_value_facts_query_small_static_lanes(&table.context,
+                                                        aggregate, nullptr),
+              count <= LOOM_VALUE_FACT_SMALL_STATIC_LANE_LIMIT);
+  }
+}
+
 TEST_F(FactExtensionsTest, AggregateExactFloatFormats) {
   loom_value_fact_table_t table = {};
   IREE_ASSERT_OK(loom_value_fact_table_initialize(&table, &arena_, 0));

@@ -259,3 +259,96 @@ low.func.def target<x86.avx2.core> abi(object_function) abi_layout({signature = 
   %result = vinsertps.xmm %12, %15, 16
   return %result
 }
+
+// ====
+
+// The common divisor proves every word is exact in F32. The staged vector
+// needs two AVX2 packets, each without the BF16 rounding adjustment.
+// RUN: pass target=x86:avx2 target-legalize{mode=eager},canonicalize,dce
+
+func.def @aligned_words(%src: view<16xi32>, %dst: view<16xbf16>) {
+  %words = vector.load %src[0] : view<16xi32> -> vector<16xi32>
+  %mask = vector.splati -256 : vector<16xi32>
+  %aligned = vector.andi %words, %mask : vector<16xi32>
+  %result = vector.sitofp %aligned : vector<16xi32> to vector<16xbf16>
+  vector.store %result, %dst[0] : vector<16xbf16>, view<16xbf16>
+  func.return
+}
+
+// ----
+func.def @aligned_words(%src: view<16xi32>, %dst: view<16xbf16>) {
+  %8 = vector.load %src[0] : view<16xi32> -> vector<8xi32>
+  %9 = vector.load %src[8] : view<16xi32> -> vector<8xi32>
+  %11 = vector.splati -256 : vector<8xi32>
+  %12 = vector.andi %8, %11 : vector<8xi32>
+  %13 = vector.sitofp %12 : vector<8xi32> to vector<8xf32>
+  %14 = vector.fptrunc %13 : vector<8xf32> to vector<8xbf16>
+  %15 = vector.andi %9, %11 : vector<8xi32>
+  %16 = vector.sitofp %15 : vector<8xi32> to vector<8xf32>
+  %17 = vector.fptrunc %16 : vector<8xf32> to vector<8xbf16>
+  vector.store %14, %dst[0] : vector<8xbf16>, view<16xbf16>
+  vector.store %17, %dst[8] : vector<8xbf16>, view<16xbf16>
+  func.return
+}
+
+// ====
+
+// The first load splits into 4 + 2. Keep both reads at their original
+// offsets and join the two short pieces before the eight-lane conversion.
+// Different masks still imply a common divisor of 256.
+// RUN: pass target=x86:avx2 target-legalize{mode=eager},canonicalize,target-legalize{mode=final},dce
+
+func.def @joined_words(%src: view<8xi32>) -> (vector<8xbf16>) {
+  %prefix = vector.load %src[2] : view<8xi32> -> vector<6xi32>
+  %prefix_mask = vector.splati -256 : vector<6xi32>
+  %head = vector.andi %prefix, %prefix_mask : vector<6xi32>
+  %suffix = vector.load %src[0] : view<8xi32> -> vector<2xi32>
+  %suffix_mask = vector.splati -512 : vector<2xi32>
+  %tail = vector.andi %suffix, %suffix_mask : vector<2xi32>
+  %words = vector.concat<0> %head, %tail : vector<6xi32>, vector<2xi32> -> vector<8xi32>
+  %result = vector.sitofp %words : vector<8xi32> to vector<8xbf16>
+  func.return %result : vector<8xbf16>
+}
+
+// ----
+func.def @joined_words(%src: view<8xi32>) -> (vector<8xbf16>) {
+  %10 = vector.load %src[2] : view<8xi32> -> vector<4xi32>
+  %11 = vector.load %src[6] : view<8xi32> -> vector<2xi32>
+  %13 = vector.splati -256 : vector<4xi32>
+  %14 = vector.andi %10, %13 : vector<4xi32>
+  %15 = vector.splati -256 : vector<2xi32>
+  %16 = vector.andi %11, %15 : vector<2xi32>
+  %suffix = vector.load %src[0] : view<8xi32> -> vector<2xi32>
+  %suffix_mask = vector.splati -512 : vector<2xi32>
+  %tail = vector.andi %suffix, %suffix_mask : vector<2xi32>
+  %20 = vector.concat<0> %16, %tail : vector<2xi32>, vector<2xi32> -> vector<4xi32>
+  %words = vector.concat<0> %14, %20 : vector<4xi32>, vector<4xi32> -> vector<8xi32>
+  %18 = vector.sitofp %words : vector<8xi32> to vector<8xf32>
+  %result = vector.fptrunc %18 : vector<8xf32> to vector<8xbf16>
+  func.return %result : vector<8xbf16>
+}
+
+// ====
+
+// A store can consume the same pieces directly. Capture every input before
+// overwriting the aliased view and avoid assembling a whole register.
+// RUN: pass target=x86:avx2 target-legalize{mode=eager},canonicalize,target-legalize{mode=final},dce
+
+func.def @rotate_words(%words: view<8xi32>) {
+  %prefix = vector.load %words[2] : view<8xi32> -> vector<6xi32>
+  %suffix = vector.load %words[0] : view<8xi32> -> vector<2xi32>
+  %rotated = vector.concat<0> %prefix, %suffix : vector<6xi32>, vector<2xi32> -> vector<8xi32>
+  vector.store %rotated, %words[0] : vector<8xi32>, view<8xi32>
+  func.return
+}
+
+// ----
+func.def @rotate_words(%words: view<8xi32>) {
+  %4 = vector.load %words[2] : view<8xi32> -> vector<4xi32>
+  %5 = vector.load %words[6] : view<8xi32> -> vector<2xi32>
+  %suffix = vector.load %words[0] : view<8xi32> -> vector<2xi32>
+  vector.store %4, %words[0] : vector<4xi32>, view<8xi32>
+  vector.store %5, %words[4] : vector<2xi32>, view<8xi32>
+  vector.store %suffix, %words[6] : vector<2xi32>, view<8xi32>
+  func.return
+}

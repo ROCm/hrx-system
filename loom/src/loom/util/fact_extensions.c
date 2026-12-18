@@ -871,6 +871,35 @@ bool loom_value_fact_table_facts_equal_for_type(
 // Fact extensions
 //===----------------------------------------------------------------------===//
 
+// Publish the numeric properties shared by all elements independently of
+// the structural extension. Selecting a different lane can widen the range
+// and weaken the divisor, but cannot confer a lane's execution identity.
+static void loom_value_facts_project_elements(
+    const loom_value_facts_t* elements, iree_host_size_t count,
+    loom_value_facts_t* aggregate) {
+  if (!count) {
+    return;
+  }
+  if (loom_value_facts_is_float(elements[0])) {
+    loom_value_facts_project_float_elements(elements, count, aggregate);
+    return;
+  }
+  loom_value_facts_t common = elements[0];
+  for (iree_host_size_t i = 1; i < count; ++i) {
+    if (loom_value_facts_is_unknown(common)) {
+      return;
+    }
+    loom_value_facts_meet(&common, &elements[i], &common);
+  }
+  aggregate->range_lo = common.range_lo;
+  aggregate->range_hi = common.range_hi;
+  aggregate->known_divisor = common.known_divisor;
+  aggregate->flags |=
+      common.flags & (LOOM_VALUE_FACT_NON_NEGATIVE | LOOM_VALUE_FACT_NON_ZERO |
+                      LOOM_VALUE_FACT_POSITIVE | LOOM_VALUE_FACT_POWER_OF_TWO |
+                      LOOM_VALUE_FACT_BOOLEAN);
+}
+
 iree_status_t loom_value_facts_make_uniform_element(
     loom_fact_context_t* context, loom_value_facts_t element,
     loom_value_facts_t* out) {
@@ -878,7 +907,7 @@ iree_status_t loom_value_facts_make_uniform_element(
   entry.kind = LOOM_VALUE_FACT_EXTENSION_UNIFORM_ELEMENT;
   entry.payload.uniform_element.element = element;
   IREE_RETURN_IF_ERROR(loom_value_facts_make_extension(context, &entry, out));
-  loom_value_facts_project_float_elements(&element, 1, out);
+  loom_value_facts_project_elements(&element, 1, out);
   return iree_ok_status();
 }
 
@@ -941,7 +970,7 @@ iree_status_t loom_value_facts_make_small_static_lanes(
     entry.payload.small_static_lanes = lanes;
     IREE_RETURN_IF_ERROR(loom_value_facts_make_extension(context, &entry, out));
   }
-  loom_value_facts_project_float_elements(lanes.lanes, lanes.count, out);
+  loom_value_facts_project_elements(lanes.lanes, lanes.count, out);
   return iree_ok_status();
 }
 

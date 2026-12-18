@@ -118,6 +118,7 @@ _SCALAR_BANKS = {
     "rrel": _RegisterBank(10, 32, _candidates("mR_rel")),
     "s": _RegisterBank(11, 32, _candidates("eS")),
     "s2": _RegisterBank(12, 32, _candidates("mS2")),
+    "s3": _RegisterBank(31, 32, _candidates("mS3")),
 }
 
 _CONTROL_REGISTERS = {
@@ -595,6 +596,19 @@ def _integer_shifts() -> Iterator[Operation]:
         )
 
 
+# Source element, source width, integer width, and native conversion form.
+# The byte forms consume a Y. All others have both X and Y input ports.
+AIE4_FLOAT_TO_INTEGER = (
+    ("f32", 32, 32, "VCONV_i32_fp32_mv_fp32_to_int32"),
+    ("f32", 32, 16, "VCONV_i16_fp32_mv_fp32_to_int16"),
+    ("f32", 32, 8, "VCONV_i8_fp32"),
+    ("f16", 16, 16, "VCONV_i16_fp16_mv_fp16_to_int16"),
+    ("f16", 16, 8, "VCONV_i8_fp16"),
+    ("bf16", 16, 16, "VCONV_i16_bf16_mv_bf16_to_int16"),
+    ("bf16", 16, 8, "VCONV_i8_bf16"),
+)
+
+
 _OPERATIONS = (
     Operation("mov.r.long", "MOVXM_lng_cg", (Register("dst", "r"),)),
     Operation("mov.rs8.long", "MOVXM_lng_cg", (Register("dst", "rs8"),)),
@@ -870,6 +884,7 @@ _OPERATIONS = (
     ),
     Operation("mov.s", "MOV_alu_mv_mv_mv_cg_or", (Register("dst", "s"),)),
     Operation("mov.s2", "MOV_alu_mv_mv_mv_cg_or", (Register("dst", "s2"),)),
+    Operation("mov.s3", "MOV_alu_mv_mv_mv_cg_or", (Register("dst", "s3"),)),
     Operation(
         "mov.s2.r",
         "MOV_alu_mv_mv_mv_scl",
@@ -905,6 +920,23 @@ _OPERATIONS = (
         "VSUB_f_vsub_f32_Y_R",
         (Register("dst", "y"),),
         (Register("src0", "y"), Register("src1", "rs8"), Register("c", "rv8")),
+    ),
+    *(
+        Operation(
+            f"vfptoi.{element}.i{width}.{sign}.{bank}",
+            f"{form}{suffix}_srsSign{bit}",
+            (Register("dst", bank if width == source_width else "x"),),
+            (
+                Register("src", bank),
+                Register("s3", "s3"),
+                Register("crRnd", "rnd"),
+                Register("crSat", "sat"),
+            ),
+        )
+        for element, source_width, width, form in AIE4_FLOAT_TO_INTEGER
+        for bank, suffix in (("x", "_X"), ("y", ""))
+        if width != 8 or bank == "y"
+        for bit, sign in enumerate(("unsigned", "signed"))
     ),
     *(
         operation

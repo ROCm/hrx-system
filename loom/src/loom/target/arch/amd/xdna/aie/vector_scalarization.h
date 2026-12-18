@@ -31,6 +31,13 @@ iree_status_t loom_aie_legalize_lane_arithmetic(
     loom_target_legalization_context_t* context, loom_op_t* op,
     loom_target_legalizer_result_t* out_result);
 
+// Selects scalar conversion when a short result costs less than setting up
+// the vector intermediate. Wider results use shared shape-preserving staging.
+iree_status_t loom_aie_legalize_lane_integer_to_float(
+    const loom_target_legalizer_entry_t* entry,
+    loom_target_legalization_context_t* context, loom_op_t* op,
+    loom_target_legalizer_result_t* out_result);
+
 #ifdef __cplusplus
 }  // extern "C"
 #endif
@@ -44,13 +51,17 @@ iree_status_t loom_aie_legalize_lane_arithmetic(
   LOOM_AIE_LANE_RULE(kind_, LOOM_SCALAR_TYPE_SET_INTEGER_PAYLOAD, division)
 
 // Both core descriptor sets give native packet contracts first claim.
-#define LOOM_AIE_INTEGER_LANE_RULES(product_types_)                       \
-  LOOM_AIE_DIVISION_RULE(DIVSI), LOOM_AIE_DIVISION_RULE(DIVUI),           \
-      LOOM_AIE_DIVISION_RULE(REMSI), LOOM_AIE_DIVISION_RULE(REMUI),       \
-      LOOM_AIE_DIVISION_RULE(DIVREMSI), LOOM_AIE_DIVISION_RULE(DIVREMUI), \
-      LOOM_AIE_LANE_RULE(MULI, product_types_, arithmetic),               \
-      LOOM_AIE_LANE_RULE(SHLI, LOOM_SCALAR_TYPE_SET_I64, arithmetic),     \
-      LOOM_AIE_LANE_RULE(SHRSI, LOOM_SCALAR_TYPE_SET_I64, arithmetic),    \
+#define LOOM_AIE_INTEGER_LANE_RULES(product_types_)                         \
+  LOOM_AIE_DIVISION_RULE(DIVSI), LOOM_AIE_DIVISION_RULE(DIVUI),             \
+      LOOM_AIE_DIVISION_RULE(REMSI), LOOM_AIE_DIVISION_RULE(REMUI),         \
+      LOOM_AIE_DIVISION_RULE(DIVREMSI), LOOM_AIE_DIVISION_RULE(DIVREMUI),   \
+      LOOM_AIE_LANE_RULE(SITOFP, LOOM_SCALAR_TYPE_SET_INTEGER_PAYLOAD_LE32, \
+                         integer_to_float),                                 \
+      LOOM_AIE_LANE_RULE(UITOFP, LOOM_SCALAR_TYPE_SET_INTEGER_PAYLOAD_LE32, \
+                         integer_to_float),                                 \
+      LOOM_AIE_LANE_RULE(MULI, product_types_, arithmetic),                 \
+      LOOM_AIE_LANE_RULE(SHLI, LOOM_SCALAR_TYPE_SET_I64, arithmetic),       \
+      LOOM_AIE_LANE_RULE(SHRSI, LOOM_SCALAR_TYPE_SET_I64, arithmetic),      \
       LOOM_AIE_LANE_RULE(SHRUI, LOOM_SCALAR_TYPE_SET_I64, arithmetic)
 
 #endif  // LOOM_TARGET_ARCH_AMD_XDNA_AIE_VECTOR_SCALARIZATION_H_
