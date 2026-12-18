@@ -24,7 +24,7 @@ iree_string_view_t loom_aie4_plan_shim(
     const loom_module_t* module, const loom_op_t* op,
     const loom_xdna_dma_facts_t* shim, uint64_t external, uint32_t length,
     uint32_t period, uint32_t stride, uint64_t records,
-    loom_aie4_shim_task_t* task, uint64_t* out_replays) {
+    loom_aie4_shim_task_t* task, loom_aie4_replay_t* out_replay) {
   const loom_named_attr_slice_t attributes = loom_low_op_attrs(op);
   const loom_low_descriptor_set_t* set = loom_aie4_array_descriptor_set();
   const loom_low_descriptor_layout_t* fields = loom_low_descriptor_layout(
@@ -102,10 +102,10 @@ iree_string_view_t loom_aie4_plan_shim(
     return IREE_SV("a complete traversal in the shim address domain");
   }
   task->span = record_span + advance;
-  if (out_replays && windows > 1) {
+  if (out_replay) {
     // The memory tile owns repeated reads. The shim supplies each
     // distinct window once per traversal.
-    *out_replays = visits;
+    *out_replay = (loom_aie4_replay_t){.windows = windows, .visits = visits};
     visits = 1;
   }
   if (!loom_aie4_shim_traversal(shim, length / 4, axes, extent, step,

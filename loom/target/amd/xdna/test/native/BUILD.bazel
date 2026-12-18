@@ -218,6 +218,21 @@ loom_test(
 )
 
 loom_test(
+    name = "streamed_windows_execution_test",
+    srcs = ["streamed_windows.loom"],
+    benchmark_smoke = False,
+    execution_profiles = [xdna_hardware_profile(
+        "xdna_hardware",
+        columns = 3,
+        portable = True,
+    )],
+    workloads = {
+        "full_pool_gather": {"config": {"segments": "16"}},
+        "short_gather": {},
+    },
+)
+
+loom_test(
     name = "fanout_execution_test",
     srcs = ["streamed_fanout.loom"],
     benchmark_smoke = False,

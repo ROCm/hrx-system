@@ -63,7 +63,7 @@ typedef struct loom_aie4_transfer_t {
   uint32_t remaining;
   // Local bytes issued together in a finite transfer window.
   uint32_t issue_length;
-  // Consecutive logical records in one memory tile descriptor.
+  // Consecutive records packed into column SRAM.
   uint32_t memory_records;
 } loom_aie4_transfer_t;
 
@@ -74,12 +74,6 @@ typedef struct loom_aie4_relay_t {
   uint8_t free_lock;
   // Sender executions per input window, or two slots per output producer.
   uint8_t credits;
-  // Packed input words sent per credit, including complete replays.
-  uint32_t read_words;
-  // Contiguous words before wrapping. Zero for a single pass.
-  uint16_t columns;
-  // Contiguous rows before returning to the first word. Zero for one row.
-  uint16_t rows;
 } loom_aie4_relay_t;
 
 // Each transfer has a private receiver and can share its sender.
@@ -88,6 +82,8 @@ typedef struct loom_aie4_fifo_t {
   loom_aie4_transfer_t transfer;
   // Live column circuit, or NULL for a direct or prepacked stream.
   loom_aie4_relay_t* relay;
+  // Column read dimensions for a replayed input.
+  loom_aie4_panel_t panel;
   // Local ring at either or both ends of the circuit, in DMA direction order.
   loom_aie4_core_ring_t rings[2];
   // SRAM fields consulted while installing the shim traversal.

@@ -28,13 +28,21 @@ typedef struct loom_aie4_shim_index_t {
   uint8_t segments;
 } loom_aie4_shim_index_t;
 
+// Binding traversal delegated to the column's memory DMA.
+typedef struct loom_aie4_replay_t {
+  // Number of distinct windows in one traversal.
+  uint64_t windows;
+  // Reads of each packed panel before advancing.
+  uint64_t visits;
+} loom_aie4_replay_t;
+
 // Converts an explicit Low traversal into native address dimensions. Returns
 // the unmet target requirement or an empty view on success.
 iree_string_view_t loom_aie4_plan_shim(
     const loom_module_t* module, const loom_op_t* op,
     const loom_xdna_dma_facts_t* shim, uint64_t external, uint32_t length,
     uint32_t period, uint32_t stride, uint64_t records,
-    loom_aie4_shim_task_t* task, uint64_t* out_replays);
+    loom_aie4_shim_task_t* task, loom_aie4_replay_t* out_replay);
 
 // Resolves the displacement fields for an indexed FIFO. For a list each
 // period gets its own descriptor, optionally shortened by a resident count.

@@ -72,6 +72,8 @@ typedef struct loom_aie4_stream_index_t {
 enum {
   LOOM_AIE4_STREAM_ORDINARY,
   LOOM_AIE4_STREAM_RETAIN_INPUT,
+  // All distinct windows of a stable input fit before the group starts.
+  LOOM_AIE4_STREAM_PRELOAD_INPUT,
   // One transfer acquired in the core's entry block. Later reservations
   // in this worker can write back to its source.
   LOOM_AIE4_STREAM_ENTRY_INPUT,
@@ -182,14 +184,26 @@ typedef struct loom_aie4_multicast_row_t {
   uint64_t senders[2][LOOM_AIE4_COLUMN_LIMIT - 1];
 } loom_aie4_multicast_row_t;
 
+// The authored column prefix is immovable. Scratch following it can grow
+// while admitting workers, up to one allocation per local FIFO endpoint.
+typedef struct loom_aie4_column_scratch_t {
+  // Live extent, including the authored prefix, in bytes.
+  uint32_t used;
+  // Number of packed allocations after the prefix.
+  uint32_t count;
+  // Owners in increasing address order.
+  loom_aie4_stream_t*
+      owners[LOOM_AIE4_COMPUTE_ROWS * LOOM_AIE4_CORE_STREAM_LIMIT];
+} loom_aie4_column_scratch_t;
+
 // Incremental admission state for consecutive, ready core runs.
 typedef struct loom_aie4_stream_group_t {
   // First run, which owns the group size.
   loom_aie4_action_t* first;
   // Physical tiles occupied until the group drains.
   uint64_t occupied;
-  // Live column scratch, including authored storage, in bytes.
-  uint32_t used[LOOM_AIE4_COLUMN_LIMIT];
+  // Scratch reserved by binding streams in each column.
+  loom_aie4_column_scratch_t scratch[LOOM_AIE4_COLUMN_LIMIT];
   // Senders sharing each directed horizontal link.
   loom_aie4_multicast_row_t rows[LOOM_AIE4_COMPUTE_ROWS];
 } loom_aie4_stream_group_t;

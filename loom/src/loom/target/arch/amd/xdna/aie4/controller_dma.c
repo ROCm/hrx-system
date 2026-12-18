@@ -27,6 +27,16 @@ static void loom_aie4_memory_credits(uint8_t* bd, uint32_t words, uint32_t lock,
                               (take << 20) | (credits << 11) | (give << 1) | 1);
 }
 
+// The zero step beyond the innermost packed rows revisits the panel.
+// A finite iterator then advances to the next preloaded panel, if any.
+static void loom_aie4_panel_dimensions(uint8_t* bd,
+                                       const loom_aie4_panel_t* panel) {
+  iree_unaligned_store_le_u32(bd + 12, panel->rows ? panel->columns : 0);
+  iree_unaligned_store_le_u32(bd + 24, panel->step);
+  iree_unaligned_store_le_u32(
+      bd + 36, ((uint32_t)panel->rows << 19) | ((uint32_t)panel->columns << 5));
+}
+
 static void loom_aie4_relay_descriptors(loom_aie4_chain_t* chain,
                                         uint32_t destination, uint32_t address,
                                         const loom_aie4_fifo_t* fifo,
@@ -39,14 +49,12 @@ static void loom_aie4_relay_descriptors(loom_aie4_chain_t* chain,
     // last visit to the panel. The step beyond the last wrap is zero.
     uint8_t* bd = loom_aie4_next_image(chain, destination, 11 * 4);
     iree_unaligned_store_le_u32(bd, address / 4);
-    const uint32_t count =
-        sending ? relay->read_words : words * fifo->transfer.memory_records;
+    const uint32_t count = sending ? fifo->panel.read_words
+                                   : words * fifo->transfer.memory_records;
     loom_aie4_memory_credits(bd, count, first_lock, sending,
                              sending ? 1u : relay->credits);
     if (sending) {
-      iree_unaligned_store_le_u32(bd + 12, relay->rows ? relay->columns : 0);
-      iree_unaligned_store_le_u32(bd + 36, ((uint32_t)relay->rows << 19) |
-                                               ((uint32_t)relay->columns << 5));
+      loom_aie4_panel_dimensions(bd, &fifo->panel);
     }
     iree_unaligned_store_le_u32(bd + 40, fifo->cyclic ? 1u << 26 : 0);
     return;
@@ -147,7 +155,13 @@ static void loom_aie4_descriptor(loom_aie4_controller_t* job,
       }
       uint8_t* bd = loom_aie4_next_image(chain, destination, 11 * 4);
       iree_unaligned_store_le_u32(bd, address / 4);
-      iree_unaligned_store_le_u32(bd + 4, words * transfer->memory_records);
+      if (fifo && fifo->panel.step) {
+        iree_unaligned_store_le_u32(bd + 4, fifo->panel.read_words);
+        loom_aie4_panel_dimensions(bd, &fifo->panel);
+        iree_unaligned_store_le_u32(bd + 40, fifo->panel.last_window);
+      } else {
+        iree_unaligned_store_le_u32(bd + 4, words * transfer->memory_records);
+      }
       // Both inert lock fields address this tile's own lock window.
       iree_unaligned_store_le_u32(bd + 8, (AIE4_MEMORY_LOCK_WINDOW << 20) |
                                               (AIE4_MEMORY_LOCK_WINDOW << 1));

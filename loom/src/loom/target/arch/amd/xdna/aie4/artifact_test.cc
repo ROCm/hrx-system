@@ -1826,6 +1826,13 @@ TEST_F(ControllerTest, RejectsUnrepresentableOrConflictingFifos) {
            "via_offset = " +
            std::to_string(offset) + "}\n";
   };
+  const auto preload = [](uint32_t windows) {
+    return "fifo.preload 0, 0, 0, 16 {capacity = 1, free_lock = 0, "
+           "period = 1, binding_stride = 0, tile_stride = 16, via_offset = 0, "
+           "window_stride = 32, window_periods = 2, window_count = " +
+           std::to_string(windows) +
+           ", records = " + std::to_string(windows * 2) + "}\n";
+  };
   const std::string pair = "program.group 2\n" + run;
   const std::string next = "program.run @tile, 0, 3\n";
   const auto segments = [&run](uint64_t extent = 1056) {
@@ -1903,6 +1910,8 @@ TEST_F(ControllerTest, RejectsUnrepresentableOrConflictingFifos) {
                std::to_string((UINT64_C(1) << 56) - 32) + "}\n",
            run + replay(2),                     // Misaligned staging address.
            run + replay(3 * 1024 * 1024 - 60),  // Last word outside SRAM.
+           run + preload(257),  // Exceeds the column DMA's iteration wrap.
+           pair + preload(3) + next + drain(44),  // Last word of window three.
            pair + replay(0) + next + replay(60),
            run + drain(3 * 1024 * 1024 - 124),
            pair + replay(0) + next + drain(60),

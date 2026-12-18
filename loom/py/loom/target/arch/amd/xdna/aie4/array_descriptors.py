@@ -60,12 +60,18 @@ group starts. An advancing window keeps both circuits live. The next
 window replaces the panel only after the column sender finishes all its
 visits. A zero binding stride needs only one scratch record.
 
+fifo.preload gathers every distinct window before the cores start. Its
+scratch at via_offset holds window_count packed periods in binding order.
+The column sender repeats a period window_periods times, advances to the
+next, and wraps to the first on subsequent traversals. The binding must
+remain stable throughout the group. No live shim sender is required.
+
 fifo.drain holds all records published by a worker in the same kind of
 column scratch. After the cores and their streams finish, the shim scatters
 the packed records to the binding. The group joins these writes. The binding
 bytes must be private to the writer until the group completes.
 
-fifo.receive branches an earlier fifo.load or fifo.replay to a different core
+fifo.receive branches an earlier binding input to a different core
 of the same group. A cross-column circuit turns on the receiving core's row.
 The source index counts FIFO instructions from zero in the enclosing program
 group. Each receiver supplies its own ring and locks.
@@ -250,6 +256,7 @@ AIE4_ARRAY_DESCRIPTOR_SET = DescriptorSet(
                 "sink_lock",
             ),
         ),
+        _operation("fifo.preload", _RECORD, _VIA_COLUMN),
     ),
     requires_explicit_asm_surface=True,
 )

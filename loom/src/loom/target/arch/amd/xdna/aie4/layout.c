@@ -259,7 +259,9 @@ static const loom_xdna_tile_facts_t kTiles[] = {
              .maximum_task_repeat_count = LOOM_AIE4_TASK_REPEAT_LIMIT,
              .task_queue_depth = LOOM_AIE4_TASK_QUEUE_DEPTH,
              .transfer_length_granularity = 4,
+             .step_size_bits = 23,
              .wrap_bits = 12,
+             .iteration_bits = 8,
              .buffer_descriptor_count = 288}},
     {.kind = LOOM_XDNA_TILE_KIND_COMPUTE,
      .first_row = 2,
@@ -464,4 +466,50 @@ bool loom_aie4_shim_traversal(const loom_xdna_dma_facts_t* shim, uint32_t words,
     task->records_per_issue *= (uint32_t)count;
   }
   return true;
+}
+
+uint8_t loom_aie4_plan_panel(const loom_xdna_tile_facts_t* memory,
+                             uint32_t words, uint64_t visits, uint64_t windows,
+                             loom_aie4_panel_t* out_panel) {
+  // An advancing iterator sends every visit in a single execution.
+  // A relay can split visits across credits before releasing the panel.
+  if (windows > (1u << memory->dma.iteration_bits)) {
+    return 0;
+  }
+  *out_panel = (loom_aie4_panel_t){.step = windows > 1 ? words : 0,
+                                   .last_window = (uint8_t)(windows - 1)};
+  const uint32_t limit =
+      windows > 1 ? 1u : (uint32_t)memory->lock_value_maximum;
+  const uint32_t maximum = memory->dma.maximum_encoded_transfer_length / words;
+  uint64_t credits = (visits - 1) / maximum + 1;
+  while (credits <= limit && visits % credits) {
+    ++credits;
+  }
+  if (credits > limit) {
+    return 0;
+  }
+
+  // With a zero outer step the word stream wraps to the packed origin.
+  // A wide panel can be described as contiguous rows. The search is
+  // bounded by the square root of SRAM capacity in words, never visits.
+  const uint32_t wrap = (1u << memory->dma.wrap_bits) - 1;
+  if (credits < visits && words <= wrap) {
+    out_panel->columns = (uint16_t)words;
+  } else if (credits < visits) {
+    uint32_t rows = (words + wrap - 1) / wrap;
+    while (rows * rows <= words && words % rows) {
+      ++rows;
+    }
+    if (rows * rows <= words) {
+      out_panel->columns = (uint16_t)(words / rows);
+      out_panel->rows = (uint16_t)rows;
+    } else if (visits <= limit) {
+      // An indivisible panel needs one linear read per credit.
+      credits = visits;
+    } else {
+      return 0;
+    }
+  }
+  out_panel->read_words = words * (uint32_t)(visits / credits);
+  return (uint8_t)credits;
 }
