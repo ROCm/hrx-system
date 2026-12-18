@@ -104,16 +104,14 @@ func.def target(@target) @i32x8_iota(%base: i32, %step: i32) -> (vector<8xi32>, 
 
 // ----
 low.func.def target<x86.avx2.core>(@target) abi(object_function) abi_layout({signature = (i32, i32) -> (vector<8xi32>, vector<8xi32>)}) @i32x8_iota(%base: reg<x86.gpr32>, %step: reg<x86.gpr32>) -> (reg<x86.ymm>, reg<x86.ymm>) asm {
-  %11 = mov.imm64 506097522914230528
-  %12 = vmovq.xmm.gpr64 %11
-  %13 = vpmovzxbd.ymm %12
-  %14 = vmovd.xmm.gpr32 %base
-  %15 = vpbroadcastd.ymm %14
-  %consecutive = vpaddd.ymm %15, %13
-  %20 = vmovd.xmm.gpr32 %step
-  %21 = vpbroadcastd.ymm %20
-  %22 = vpmulld.ymm %13, %21
-  %strided = vpaddd.ymm %15, %22
+  %11 = avx2.vmovdqu.rodata.ymm @__low_rodata_6e89bfff
+  %12 = vmovd.xmm.gpr32 %base
+  %13 = vpbroadcastd.ymm %12
+  %consecutive = vpaddd.ymm %13, %11
+  %16 = vmovd.xmm.gpr32 %step
+  %17 = vpbroadcastd.ymm %16
+  %18 = vpmulld.ymm %11, %17
+  %strided = vpaddd.ymm %13, %18
   return %consecutive, %strided
 }
 
@@ -135,14 +133,12 @@ func.def target(@target) @masked_scale(%base: i32, %limit: i32, %values: vector<
 
 // ----
 low.func.def target<x86.avx2.core>(@target) abi(object_function) abi_layout({signature = (i32, i32, vector<8xf32>, f32) -> (vector<8xf32>)}) @masked_scale(%base: reg<x86.gpr32>, %limit: reg<x86.gpr32>, %values: reg<x86.ymm>, %scale: reg<x86.xmm>) -> (reg<x86.ymm>) asm {
-  %18 = mov.imm64 506097522914230528
-  %19 = vmovq.xmm.gpr64 %18
-  %20 = vpmovzxbd.ymm %19
-  %21 = vmovd.xmm.gpr32 %base
-  %22 = vpbroadcastd.ymm %21
-  %lanes = vpaddd.ymm %22, %20
-  %24 = vmovd.xmm.gpr32 %limit
-  %limits = vpbroadcastd.ymm %24
+  %18 = avx2.vmovdqu.rodata.ymm @__low_rodata_6e89bfff
+  %19 = vmovd.xmm.gpr32 %base
+  %20 = vpbroadcastd.ymm %19
+  %lanes = vpaddd.ymm %20, %18
+  %22 = vmovd.xmm.gpr32 %limit
+  %limits = vpbroadcastd.ymm %22
   %active = vpcmpgtd.ymm %limits, %lanes
   %scales = vbroadcastss.ymm %scale
   %scaled = vmulps.ymm %values, %scales

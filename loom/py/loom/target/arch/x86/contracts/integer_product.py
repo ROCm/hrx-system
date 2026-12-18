@@ -24,12 +24,18 @@ from loom.target.contracts import DescriptorRule, ValueRef
 
 
 def byte_product(
-    program: SimdProgram, name: str | None, lhs: ValueRef, rhs: ValueRef
+    program: SimdProgram,
+    name: str | None,
+    lhs: ValueRef,
+    rhs: ValueRef,
+    *,
+    uniform_rhs: bool = False,
 ) -> ValueRef:
     # Only even bytes of a word product are independent of the adjacent
     # lane. Shift odd inputs into that position for a second word product.
+    # A broadcast already has the odd multiplier in the even byte too.
     odd_lhs = program.shift("odd_lhs", "vpsrlw", lhs, 8)
-    odd_rhs = program.shift("odd_rhs", "vpsrlw", rhs, 8)
+    odd_rhs = rhs if uniform_rhs else program.shift("odd_rhs", "vpsrlw", rhs, 8)
     odd = program.binary("odd_product", "vpmullw", odd_lhs, odd_rhs)
     even = program.binary("word_product", "vpmullw", lhs, rhs)
     even = program.shift("even_high", "vpsllw", even, 8)
