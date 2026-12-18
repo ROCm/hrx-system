@@ -138,7 +138,7 @@ func.def @second() {
 
 // RUN: verify
 
-// Without a selected provider the family does not bound exceptional control.
+// An unqualified family cannot bound exceptional control before selection.
 template.decl @family(%value: i32) -> (i32)
 
 func.def nothrow @unresolved(%value: i32) -> (i32) {
@@ -160,4 +160,33 @@ template.def<@family> @identity(%value: i32) -> (i32) {
 func.def nothrow @resolved(%value: i32) -> (i32) {
   %result = template.call @identity(%value) : (i32) -> (i32)
   func.return %result : i32
+}
+
+// ====
+
+// RUN: roundtrip
+
+// The family owns the promise, even for separately supplied implementations.
+template.decl pure nothrow @family(%value: i32) -> (i32)
+
+template.def<@family> pure @identity(%value: i32) -> (i32) {
+  template.return %value : i32
+}
+
+func.def nothrow @apply(%value: i32) -> (i32) {
+  %result = template.apply<@family>(%value) pure : (i32) -> (i32)
+  func.return %result : i32
+}
+
+// ====
+
+// RUN: verify
+
+// Check every implementation, including one no caller currently selects.
+template.decl nothrow @family() -> (index)
+
+template.def<@family> @rejected() -> (index) {
+  %cause = error.constant<invalid_argument> "invalid extent" : error
+  // ERROR@+1: STRUCTURE/073 "can raise out of nothrow function '@rejected'"
+  scf.throw %cause : error
 }

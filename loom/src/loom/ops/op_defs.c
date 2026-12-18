@@ -659,11 +659,25 @@ loom_callable_effect_contract_t loom_func_like_effect_contract(
       loom_op_attrs(func.op)[func.vtable->effect_contract_attr_index]);
 }
 
-bool loom_func_like_is_nothrow(loom_func_like_t func) {
-  return func.vtable &&
-         func.vtable->raise_contract_attr_index != LOOM_ATTR_INDEX_NONE &&
-         !loom_attr_is_absent(loom_op_const_attrs(
-             func.op)[func.vtable->raise_contract_attr_index]);
+const loom_op_t* loom_func_like_nothrow_promise(const loom_module_t* module,
+                                                loom_func_like_t func) {
+  const loom_symbol_ref_t family = loom_func_like_template_family(func);
+  if (loom_symbol_ref_is_valid(family)) {
+    // Effective traits can be requested before a forward declaration is bound.
+    if (family.module_id != 0 || family.symbol_id >= module->symbols.count) {
+      return NULL;
+    }
+    func = loom_func_like_cast(
+        module, module->symbols.entries[family.symbol_id].defining_op);
+  }
+  if (!func.vtable ||
+      func.vtable->raise_contract_attr_index == LOOM_ATTR_INDEX_NONE) {
+    return NULL;
+  }
+  return loom_attr_is_absent(loom_op_const_attrs(
+             func.op)[func.vtable->raise_contract_attr_index])
+             ? NULL
+             : func.op;
 }
 
 void loom_func_like_set_effect_contract(

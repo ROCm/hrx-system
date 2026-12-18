@@ -223,6 +223,7 @@ void loom_bytecode_selected_symbol_materializer_initialize(
   };
   out_materializer->body_materializer =
       (loom_bytecode_selected_body_materializer_t){
+          .bindings = {.arena = &tables->retained_arena},
           .tables = tables,
           .block_pool = block_pool,
           .low_repr_environment = &out_materializer->low_repr_environment,
@@ -390,5 +391,9 @@ bool loom_bytecode_selected_symbols_materialize(
     }
     iree_arena_checkpoint_restore(&checkpoint);
   }
-  return accepted;
+  return accepted && loom_bytecode_reader_check_status(
+                         materializer->decoder,
+                         loom_callable_bindings_finish(
+                             &materializer->body_materializer.bindings,
+                             materializer->output_module));
 }

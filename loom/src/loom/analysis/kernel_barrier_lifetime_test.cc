@@ -173,8 +173,20 @@ func.def @test(%lo: index, %hi: index, %step: index) {
 )");
 }
 
-TEST_F(KernelBarrierLifetimeTest, AcceptsPureCallWhilePhaseIsActive) {
+TEST_F(KernelBarrierLifetimeTest, AcceptsPureNothrowCallWithinPhase) {
   ExpectValid(R"(
+func.decl pure nothrow @helper()
+func.def @test() {
+  %phase = kernel.barrier.arrive<workgroup> scope(workgroup) ordering(acq_rel) -> kernel.barrier.phase
+  func.call pure @helper() : ()
+  kernel.barrier.wait %phase : kernel.barrier.phase
+  func.return
+}
+)");
+}
+
+TEST_F(KernelBarrierLifetimeTest, RejectsRaisingPureCallWithinPhase) {
+  ExpectInvalid(R"(
 func.decl pure @helper()
 func.def @test() {
   %phase = kernel.barrier.arrive<workgroup> scope(workgroup) ordering(acq_rel) -> kernel.barrier.phase

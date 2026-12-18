@@ -21,11 +21,11 @@ func.def @dead_pure_call_dies(%value: i32) {
 
 // ====
 
-// Explicitly pure template.apply contract demands use the same effective-trait path.
+// A payload contract on an unresolved application cannot rule out a raise.
 // RUN: pass canonicalize,dce
 template.decl @test.effect(%value: i32) -> (i32)
 
-func.def @dead_pure_apply_dies(%value: i32) {
+func.def @unselected_pure_apply_stays(%value: i32) {
   %dead = template.apply<@test.effect>(%value) pure : (i32) -> (i32)
   func.return
 }
@@ -33,31 +33,33 @@ func.def @dead_pure_apply_dies(%value: i32) {
 // ----
 template.decl @test.effect(%value: i32) -> (i32)
 
-func.def @dead_pure_apply_dies(%value: i32) {
+func.def @unselected_pure_apply_stays(%value: i32) {
+  %dead = template.apply<@test.effect>(%value) pure : (i32) -> (i32)
   func.return
 }
 
 // ====
 
-// Canonicalization propagates read-only contracts through semantic and
-// template call sites. Deterministic reads with unused results are dead.
+// Both sites inherit a readonly payload contract. Only the exact declaration
+// promises that its read cannot raise.
 // RUN: pass canonicalize,dce
-func.decl readonly @read_first(%input: buffer) -> (i32)
+func.decl readonly nothrow @read_first(%input: buffer) -> (i32)
 
 template.decl readonly @test.read_first(%input: buffer) -> (i32)
 
-func.def @dead_readonly_calls_die(%input: buffer) {
+func.def @readonly_applications(%input: buffer) {
   %call = func.call @read_first(%input) : (buffer) -> (i32)
   %apply = template.apply<@test.read_first>(%input) : (buffer) -> (i32)
   func.return
 }
 
 // ----
-func.decl readonly @read_first(%input: buffer) -> (i32)
+func.decl readonly nothrow @read_first(%input: buffer) -> (i32)
 
 template.decl readonly @test.read_first(%input: buffer) -> (i32)
 
-func.def @dead_readonly_calls_die(%input: buffer) {
+func.def @readonly_applications(%input: buffer) {
+  %apply = template.apply<@test.read_first>(%input) readonly : (buffer) -> (i32)
   func.return
 }
 

@@ -58,7 +58,13 @@ typedef enum loom_template_retain_e {
   LOOM_TEMPLATE_RETAIN_COUNT_ = 2,
 } loom_template_retain_t;
 
-// LOOM_OP_TEMPLATE_DECL: Abstract compile-time callable-family declaration. The declaration owns the stable signature and coarse applicability contract.
+// Without a promise, an opaque callee may raise independently of its payload effects.
+typedef enum loom_template_decl_raise_contract_e {
+  LOOM_TEMPLATE_DECL_RAISE_CONTRACT_NOTHROW = 1,
+  LOOM_TEMPLATE_DECL_RAISE_CONTRACT_COUNT_ = 2,
+} loom_template_decl_raise_contract_t;
+
+// LOOM_OP_TEMPLATE_DECL: Abstract compile-time callable-family declaration. The declaration owns the stable signature and coarse applicability contract. A nothrow promise applies to every implementation, so callers can rely on it before specialization.
 // template.decl public @vector_transform(%value: vector<32xf32>) -> (vector<32xf32>)
 LOOM_DEFINE_ISA(loom_template_decl_isa, LOOM_OP_TEMPLATE_DECL)
 LOOM_DEFINE_VARIADIC_OPERANDS(loom_template_decl_args, 0)
@@ -73,6 +79,7 @@ LOOM_DEFINE_ATTR_BYTES(loom_template_decl_signature_flags, 6)
 LOOM_DEFINE_ATTR_SYMBOL(loom_template_decl_target, 7)
 LOOM_DEFINE_ATTR_PARAMETERIZED_ARRAY(loom_template_decl_requires, 8)
 LOOM_DEFINE_ATTR_ENUM_TYPED(loom_template_decl_retain, 9, loom_template_retain_t)
+LOOM_DEFINE_ATTR_ENUM_TYPED(loom_template_decl_raise_contract, 10, loom_template_decl_raise_contract_t)
 enum loom_template_decl_build_flag_bits_e {
   LOOM_TEMPLATE_DECL_BUILD_FLAG_HAS_VISIBILITY = 1u << 0,
   LOOM_TEMPLATE_DECL_BUILD_FLAG_HAS_RETAIN = 1u << 1,
@@ -83,6 +90,7 @@ enum loom_template_decl_build_flag_bits_e {
   LOOM_TEMPLATE_DECL_BUILD_FLAG_HAS_REQUIRES = 1u << 6,
   LOOM_TEMPLATE_DECL_BUILD_FLAG_HAS_SIGNATURE_FLAGS = 1u << 7,
   LOOM_TEMPLATE_DECL_BUILD_FLAG_HAS_PREDICATES = 1u << 8,
+  LOOM_TEMPLATE_DECL_BUILD_FLAG_NOTHROW = 1u << 9,
 };
 typedef uint32_t loom_template_decl_build_flags_t;
 iree_status_t loom_template_decl_build(

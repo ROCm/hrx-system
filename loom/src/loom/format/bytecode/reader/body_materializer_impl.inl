@@ -74,6 +74,8 @@ typedef struct loom_bytecode_body_counts_t {
 typedef struct loom_bytecode_body_reader_t {
   // Shared module, attribute, and representation materialization state.
   loom_bytecode_body_policy_materializer_t* materializer;
+  // Symbol owning every application materialized under this root.
+  loom_op_t* owner;
   // Root-region-local SSA value namespace and type-binding state.
   loom_bytecode_body_policy_value_scope_t values;
   // True while decoding the entry block owning the predefined values.
@@ -549,7 +551,7 @@ IREE_ATTRIBUTE_NOINLINE static bool loom_bytecode_body_reader_read_op_record(
           .values = body_reader->values.value_map,
           .value_count = body_reader->values.next_value_number,
           .bindings = &body_reader->values.bindings,
-  };
+      };
   for (uint64_t i = 0; i < present_attr_count; ++i) {
     uint64_t key_offset = loom_bytecode_reader_cursor_absolute_position(cursor);
     uint64_t key_id = 0;
@@ -731,6 +733,12 @@ static bool loom_bytecode_body_reader_read_op(
   LOOM_BYTECODE_RETURN_IF_REJECTED(loom_bytecode_reader_check_status(
       loom_bytecode_body_policy_decoder(body_reader->materializer),
       loom_builder_finalize_op(builder, record.op)));
+  if (loom_callable_effects_need_binding(record.op)) {
+    LOOM_BYTECODE_RETURN_IF_REJECTED(loom_bytecode_reader_check_status(
+        loom_bytecode_body_policy_decoder(body_reader->materializer),
+        loom_callable_bindings_record(&body_reader->materializer->bindings,
+                                      body_reader->owner, record.op)));
+  }
   if (record.source_trivia.comment_count > 0) {
     LOOM_BYTECODE_RETURN_IF_REJECTED(loom_bytecode_reader_check_status(
         loom_bytecode_body_policy_decoder(body_reader->materializer),
@@ -970,6 +978,7 @@ bool LOOM_BYTECODE_BODY_MATERIALIZE_REGION(
       &cursor);
   loom_bytecode_body_reader_t body_reader = {
       .materializer = materializer,
+      .owner = parent_op,
       .low_descriptor_set = low_descriptor_set,
   };
   loom_bytecode_body_policy_initialize_value_scope(

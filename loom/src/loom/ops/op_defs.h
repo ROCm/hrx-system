@@ -1141,9 +1141,10 @@ bool loom_func_like_region_projects_args(const loom_module_t* module,
 loom_callable_effect_contract_t loom_func_like_effect_contract(
     loom_func_like_t func);
 
-// Whether the author promises that no deliberate raise escapes |func|.
-// Verification checks definitions. Call graph inference never sets this.
-bool loom_func_like_is_nothrow(loom_func_like_t func);
+// Returns the author of the nothrow promise that binds |func|, or NULL.
+// Template implementations inherit the promise from their family.
+const loom_op_t* loom_func_like_nothrow_promise(const loom_module_t* module,
+                                                loom_func_like_t func);
 
 // Sets the callable effect contract on a function-like operation.
 //

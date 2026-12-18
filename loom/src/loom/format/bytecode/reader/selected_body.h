@@ -11,6 +11,7 @@
 
 #include "loom/format/bytecode/reader/body.h"
 #include "loom/format/bytecode/reader/selected_tables.h"
+#include "loom/ops/callable_effects.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -18,6 +19,8 @@ extern "C" {
 
 // State required to materialize selected symbol IR bodies.
 typedef struct loom_bytecode_selected_body_materializer_t {
+  // Provisional call effects to resolve after the last symbol is bound.
+  loom_callable_bindings_t bindings;
   // Reached-only source-to-output table materializer.
   loom_bytecode_selected_table_materializer_t* tables;
   // Block source for root-region-local scratch arenas.

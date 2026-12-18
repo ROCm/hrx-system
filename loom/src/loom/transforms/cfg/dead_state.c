@@ -102,7 +102,8 @@ loom_dead_state_op_kind_t loom_dead_state_classify_op(
   const bool qualified_call =
       loom_callable_effects_application_contract(op, semantics) !=
       LOOM_CALLABLE_EFFECT_CONTRACT_UNSPECIFIED;
-  if (!qualified_call && !loom_op_is_dead_if_unused(module, op)) {
+  if (qualified_call ? loom_callable_effects_may_raise(module, op)
+                     : !loom_op_is_dead_if_unused(module, op)) {
     return LOOM_DEAD_STATE_OP_ROOT;
   }
   for (uint16_t i = 0; i < op->operand_count; ++i) {

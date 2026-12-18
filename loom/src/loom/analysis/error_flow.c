@@ -6,6 +6,7 @@
 
 #include "loom/analysis/error_flow.h"
 
+#include "loom/ops/callable_effects.h"
 #include "loom/ops/op_defs.h"
 #include "loom/ops/scf/ops.h"
 
@@ -142,13 +143,12 @@ static iree_status_t loom_error_collect(void* user_data, uint16_t node_index,
                                     .clause = clause,
                                     .caller = node_index};
       function->callers = site;
-    } else if (!loom_func_like_is_nothrow(loom_func_like_cast(
-                   module, module->symbols.entries[callee].defining_op))) {
+    } else if (loom_callable_effects_may_raise(module, op)) {
       loom_error_propagate(discovery, node_index, clause, op);
     }
   } else if (loom_scf_throw_isa(op) ||
-             iree_any_bit_set(op->traits, LOOM_TRAIT_CALLABLE_BOUNDARY)) {
-    // An unresolved application has no exact callee to prove non-raising.
+             (iree_any_bit_set(op->traits, LOOM_TRAIT_CALLABLE_BOUNDARY) &&
+              loom_callable_effects_may_raise(module, op))) {
     loom_error_propagate(discovery, node_index, clause, op);
   }
   return iree_ok_status();

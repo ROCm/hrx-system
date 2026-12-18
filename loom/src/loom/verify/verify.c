@@ -725,7 +725,8 @@ loom_verify_op(loom_verify_state_t* state, const loom_op_t* op,
     const loom_func_like_t function = {.op = (loom_op_t*)op,
                                        .vtable = vtable->func_like};
     IREE_RETURN_IF_ERROR(loom_verify_argument_access_record(state, function));
-    if (loom_func_like_is_nothrow(function) && loom_func_like_body(function)) {
+    if (loom_func_like_body(function) &&
+        loom_func_like_nothrow_promise(state->module, function)) {
       IREE_RETURN_IF_ERROR(iree_arena_grow_array(
           &state->arena, state->nothrow.count, state->nothrow.count + 1,
           sizeof(*state->nothrow.roots), &state->nothrow.capacity,
@@ -765,7 +766,11 @@ static iree_status_t loom_verify_callable_contracts(
     };
     const loom_diagnostic_related_op_t promise = {
         .label = IREE_SV("nothrow promise"),
-        .op = state->module->symbols.entries[root].defining_op,
+        .op = loom_func_like_nothrow_promise(
+            state->module,
+            loom_func_like_cast(
+                state->module,
+                state->module->symbols.entries[root].defining_op)),
     };
     const loom_diagnostic_emission_t emission = {
         .op = site,
