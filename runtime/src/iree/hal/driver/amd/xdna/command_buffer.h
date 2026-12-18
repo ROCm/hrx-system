@@ -41,7 +41,7 @@ typedef struct iree_hal_amd_xdna_record_t {
       iree_host_size_t binding_count;
       // Stable direct slots or indirect references, owned by the recording.
       iree_hal_amd_xdna_executable_binding_t* bindings;
-      // Dispatches from this record through the end of its consecutive run.
+      // Consecutive dispatches from this record on the same controller set.
       // Finalized once during recording; replay never scans to recover it.
       iree_host_size_t remaining;
     } dispatch;

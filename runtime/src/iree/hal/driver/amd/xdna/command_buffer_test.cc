@@ -33,6 +33,64 @@ void RecordDispatches(QueueHarness& harness, iree_host_size_t count,
   *out_command_buffer = command_buffer;
 }
 
+TEST(XdnaCommandBufferTest, RetiresBeforeChangingControllersInOneRecording) {
+  QueueHarness harness;
+  harness.native.pending_capacity = 32;
+  harness.native.maximum_command_count = 16;
+  harness.native.HoldRetirement();
+  ASSERT_NO_FATAL_FAILURE(
+      harness.Initialize(iree_allocator_system(), /*controller_columns=*/2));
+  ASSERT_NO_FATAL_FAILURE(harness.RegisterNativeObserver());
+  iree_hal_command_buffer_t* commands = nullptr;
+  IREE_ASSERT_OK(iree_hal_command_buffer_create(
+      iree_hal_queue_family(harness.queue),
+      IREE_HAL_COMMAND_BUFFER_MODE_DEFAULT, IREE_HAL_COMMAND_CATEGORY_DISPATCH,
+      1, &commands));
+  IREE_ASSERT_OK(iree_hal_command_buffer_begin(commands));
+  const auto reference = iree_hal_make_indirect_buffer_ref(0, 0, 64);
+  for (bool parallel : {true, false, true}) {
+    auto fixture =
+        parallel ? ImageFixture::ColumnPrograms() : ImageFixture::Controller();
+    fixture.header.column_count = 2;
+    iree_hal_executable_t* executable = nullptr;
+    iree_hal_executable_function_t function;
+    ASSERT_NO_FATAL_FAILURE(
+        harness.LoadExecutable(fixture, &executable, &function));
+    for (int i = 0; i < (parallel ? 8 : 1); ++i) {
+      IREE_ASSERT_OK(iree_hal_command_buffer_dispatch(
+          commands, executable, function,
+          iree_hal_make_static_dispatch_config(1, 1, 1), {}, {1, &reference},
+          IREE_HAL_DISPATCH_FLAG_NONE));
+    }
+    iree_hal_executable_release(executable);
+  }
+  IREE_ASSERT_OK(iree_hal_command_buffer_end(commands));
+
+  iree_hal_buffer_t* buffer = nullptr;
+  ASSERT_NO_FATAL_FAILURE(harness.MakeBuffer(&buffer));
+  iree_hal_buffer_binding_t binding = {buffer, 0, 64};
+  uint64_t value = 1;
+  IREE_ASSERT_OK(iree_hal_queue_execute(harness.queue, {},
+                                        {1, &harness.done, &value}, commands,
+                                        {1, &binding}, 0));
+  iree_hal_command_buffer_release(commands);
+  iree_hal_buffer_release(buffer);
+  // All 17 dispatches fit the available credits. The primary-only dispatch
+  // stays prepared until the first group retires, then gates the last group.
+  for (uint64_t run = 1; run <= 3; ++run) {
+    ASSERT_NO_FATAL_FAILURE(harness.PollUntilSubmitted(run));
+    {
+      std::lock_guard<std::mutex> lock(harness.native.mutex);
+      const auto& pending = harness.native.pending_commands;
+      ASSERT_EQ(pending.size(), run == 2 ? 1u : 8u);
+      EXPECT_EQ(pending.front().controller_mask, run == 2 ? 0u : 5u);
+      harness.native.retirement_limit = pending.front().submission;
+    }
+    harness.native.Wake();
+  }
+  ASSERT_NO_FATAL_FAILURE(harness.PollUntilValue(harness.done, value));
+}
+
 TEST(XdnaCommandBufferTest, WindowedPublicationDoesNotSignalAnAcceptedPrefix) {
   QueueHarness harness;
   harness.native.pending_capacity = 16;

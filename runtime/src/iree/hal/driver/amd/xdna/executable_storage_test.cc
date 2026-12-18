@@ -167,6 +167,26 @@ TEST_F(XdnaExecutableTest, BindsBothControllerFieldLayoutsWithoutTruncation) {
             UINT64_C(0xF000000100000000));
 }
 
+TEST_F(XdnaExecutableTest, BindsColumnProgramsInOneCommandRange) {
+  auto target = iree_hal_amd_xdna_image_target_aie4(2, 6);
+  target.supports_controller_groups = true;
+  ASSERT_NO_FATAL_FAILURE(ReplaceImage(ImageFixture::ColumnPrograms(), target));
+  IREE_ASSERT_OK(Load());
+  amdf_xdna_kernel_command_t command = {};
+  IREE_ASSERT_OK(iree_hal_amd_xdna_executable_storage_query_invocation(
+      image_, 0, storage_.size(), storage_.data(), &command));
+  ASSERT_EQ(command.memory, storage_[0].memory);
+  ASSERT_EQ(command.byte_offset, storage_[0].memory_byte_offset);
+  ASSERT_EQ(command.byte_length, 2u * IREE_XDNA_ELF_CONTROLLER_PAGE_SIZE);
+  ASSERT_EQ(command.controller_mask, (1u << 0) | (1u << 2));
+  Patch();
+  const uint8_t* first = storage_[0].mapping.data;
+  const uint8_t* second = first + command.byte_length / 2;
+  EXPECT_EQ(iree_unaligned_load_le_u64(first), storage_[1].device_address + 4);
+  EXPECT_EQ(iree_unaligned_load_le_u32(second + 12),
+            (uint32_t)(binding_.device_address + 4) | 1u);
+}
+
 TEST_F(XdnaExecutableTest, RebindsWithoutReloadingOrChangingOtherStorage) {
   IREE_ASSERT_OK(Load());
   for (uint64_t address :

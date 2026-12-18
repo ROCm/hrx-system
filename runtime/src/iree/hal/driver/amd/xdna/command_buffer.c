@@ -36,7 +36,7 @@ typedef struct iree_hal_amd_xdna_command_buffer_t {
   struct {
     // First dispatch whose remaining count is finalized when the run ends.
     iree_hal_amd_xdna_record_t* first;
-    // Number of dispatches since the last host transfer.
+    // Number of consecutive dispatches using the same native controllers.
     iree_host_size_t length;
     // Largest consecutive dispatch run in the recording.
     iree_host_size_t maximum_length;
@@ -245,6 +245,13 @@ static void iree_hal_amd_xdna_command_buffer_append(
   buffer->tail = record;
   record->ordinal = (uint32_t)buffer->record_count++;
   if (record->kind == IREE_HAL_AMD_XDNA_RECORD_DISPATCH) {
+    const iree_hal_amd_xdna_record_t* first = buffer->dispatch_run.first;
+    if (first && first->dispatch.function != record->dispatch.function &&
+        iree_hal_amd_xdna_function_controller_mask(first->dispatch.function) !=
+            iree_hal_amd_xdna_function_controller_mask(
+                record->dispatch.function)) {
+      iree_hal_amd_xdna_command_buffer_finish_dispatch_run(buffer);
+    }
     if (!buffer->dispatch_run.first) {
       buffer->dispatch_run.first = record;
     }

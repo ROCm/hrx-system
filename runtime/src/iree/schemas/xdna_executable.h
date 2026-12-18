@@ -61,7 +61,7 @@ enum {
   IREE_XDNA_ELF_CONTROLLER_PAGE_SIZE = 8192,
 };
 
-// Common AIE4 instructions and the primary controller page protocol. Core
+// Common AIE4 instructions and the controller page protocol. Core
 // features specific to one AIE4 variant require a distinct execution profile.
 #define IREE_XDNA_ELF_PROFILE_AIE4 UINT64_C(0x4149453400000001)
 #define IREE_XDNA_ELF_ABI_CONTROLLER_1 UINT64_C(0x4345525400000001)
@@ -106,7 +106,18 @@ typedef enum iree_xdna_elf_allocation_flag_bits_e {
   IREE_XDNA_ELF_ALLOCATION_FLAG_IMMUTABLE = 1u << 0,
   // Device code writes this allocation during execution.
   IREE_XDNA_ELF_ALLOCATION_FLAG_DEVICE_WRITE = 1u << 1,
+  // Each command range holds equal page-aligned slots in column order.
+  // Controller V1 starts the primary controller of each column at its slot
+  // and retires the whole range together. Unmarked ranges run on controller 0.
+  IREE_XDNA_ELF_ALLOCATION_FLAG_COLUMN_PROGRAMS = 1u << 2,
 } iree_xdna_elf_allocation_flag_bits_t;
+
+// Controller V1 numbers a pair of controllers per partition-relative column.
+// The even bits select the primaries of 1..16 admitted columns.
+static inline uint32_t iree_xdna_elf_column_controller_mask(
+    uint32_t column_count) {
+  return UINT32_C(0x55555555) >> (32 - 2 * column_count);
+}
 
 // Field interpretation of an eight-byte address patch.
 typedef enum iree_xdna_elf_relocation_kind_e {
@@ -213,7 +224,7 @@ iree_xdna_elf_header_record_t iree_xdna_elf_decode_header(
 typedef struct iree_xdna_elf_allocation_record_t {
   // Native-command or DMA address domain.
   uint32_t domain;
-  // Immutability and device-write requirements.
+  // Access requirements and native command layout.
   uint32_t flags;
   // Required backing capacity in bytes.
   uint64_t byte_length;

@@ -199,6 +199,11 @@ iree_status_t iree_hal_amd_xdna_executable_storage_query_invocation(
   *out_command = (amdf_xdna_kernel_command_t){
       .memory = backing->memory,
       .access_ordinal = backing->access_ordinal,
+      .controller_mask =
+          allocation.flags & IREE_XDNA_ELF_ALLOCATION_FLAG_COLUMN_PROGRAMS
+              ? iree_xdna_elf_column_controller_mask(
+                    tables->header.column_count)
+              : 0,
       .byte_offset = backing->memory_byte_offset + invocation.byte_offset,
       .byte_length = invocation.byte_length,
   };

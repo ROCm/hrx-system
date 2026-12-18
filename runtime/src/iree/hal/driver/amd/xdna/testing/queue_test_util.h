@@ -541,13 +541,19 @@ struct NativeProvider {
     }
     {
       std::lock_guard<std::mutex> lock(self->mutex);
+      const uint32_t controllers = info->commands[0].controller_mask;
+      if (!self->pending_commands.empty() &&
+          controllers != self->pending_commands.front().controller_mask) {
+        return amdf_make_api_status(AMDF_STATUS_CODE_BUSY);
+      }
       for (uint32_t i = 0; i < info->command_count; ++i) {
         const auto& command = info->commands[i];
+        EXPECT_EQ(controllers, command.controller_mask);
         auto* memory = reinterpret_cast<Memory*>(command.memory);
         self->AppendTimerResults(command);
         self->pending_commands.push_back(
             {memory, submission_ordinal * self->point_stride,
-             command.byte_offset,
+             command.byte_offset, command.controller_mask,
              std::vector<uint8_t>(
                  memory->contents.begin() + command.byte_offset,
                  memory->contents.begin() + command.byte_offset +
@@ -726,6 +732,8 @@ struct NativeProvider {
     uint64_t submission;
     // Instruction range start within the allocation.
     uint64_t offset;
+    // Controllers in use until checked retirement of this range.
+    uint32_t controller_mask;
     // Exact bytes observed at native acceptance.
     std::vector<uint8_t> bytes;
   };
@@ -896,7 +904,8 @@ class QueueHarness {
     ReleasePool();
   }
 
-  void Initialize(iree_allocator_t allocator = iree_allocator_system()) {
+  void Initialize(iree_allocator_t allocator = iree_allocator_system(),
+                  uint16_t controller_columns = 0) {
     host_allocator = allocator;
     auto options = iree_async_proactor_pool_options_default();
     options.runner = {};  // This test owns the polling thread.
@@ -916,12 +925,21 @@ class QueueHarness {
     context->endpoint = reinterpret_cast<amdf_endpoint_t*>(&native);
     context->xdna = &native.xdna;
     context->handle = reinterpret_cast<amdf_xdna_context_t*>(&native);
-    context->target = iree::hal::amd::xdna::testing::MakeImageTarget();
-    context->device_info.instruction.format = {
-        AMDF_XDNA_BINARY_FORMAT_TRANSACTION,
-        AMDF_XDNA_TRANSACTION_FORMAT_VERSION_0_1};
-    std::strcpy(context->endpoint_info.target_id,
-                "amd.xdna.strix_halo.17f0_11");
+    if (controller_columns) {
+      context->target =
+          iree_hal_amd_xdna_image_target_aie4(controller_columns, 6);
+      context->target.supports_controller_groups = true;
+      context->device_info.instruction.format = {
+          AMDF_XDNA_BINARY_FORMAT_CONTROLLER,
+          AMDF_XDNA_CONTROLLER_FORMAT_VERSION_1};
+    } else {
+      context->target = iree::hal::amd::xdna::testing::MakeImageTarget();
+      context->device_info.instruction.format = {
+          AMDF_XDNA_BINARY_FORMAT_TRANSACTION,
+          AMDF_XDNA_TRANSACTION_FORMAT_VERSION_0_1};
+      std::strcpy(context->endpoint_info.target_id,
+                  "amd.xdna.strix_halo.17f0_11");
+    }
     context->event_sink = {
         +[](void* user_data, const iree_hal_device_event_t* event) {
           auto* harness = static_cast<QueueHarness*>(user_data);

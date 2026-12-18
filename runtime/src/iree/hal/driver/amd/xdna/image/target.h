@@ -45,6 +45,8 @@ typedef struct iree_hal_amd_xdna_image_target_t {
   uint32_t instruction_granularity;
   // The active queue accepts firmware-addressed LOAD_PDI transactions.
   bool supports_load_pdi;
+  // Multiple controllers can execute and retire as one command.
+  bool supports_controller_groups;
 } iree_hal_amd_xdna_image_target_t;
 
 // Selects the NPU2 transaction profile for a logical AIE2P placement. An
