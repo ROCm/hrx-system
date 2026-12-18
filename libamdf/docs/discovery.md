@@ -98,10 +98,21 @@ including XDNA, retain their numeric diagnostic names. Native Windows retains
 the driver description. Names are neither unique identifiers nor capability
 selectors.
 
-The build generates a compact, deduplicated registry from the checksummed
-libdrm source dependency. Lookup performs no allocation, file access, or
-runtime parsing. Updating the dependency refreshes the names for both native
-Linux and Linux DXG; installed `amdgpu.ids` files do not affect this snapshot.
+By default the build generates a compact, deduplicated registry from the
+checksummed libdrm source dependency. Lookup performs no allocation, file
+access, or runtime parsing. Updating the dependency refreshes the names for
+both native Linux and Linux DXG; installed `amdgpu.ids` files do not affect
+this snapshot.
+
+A distribution can instead take the names from the database it already
+installs for libdrm. With CMake `AMDF_SYSTEM_PCI_IDS=ON`, or the Bazel flag
+`--//libamdf/config:system_pci_ids=true`, the library embeds no names and needs
+no libdrm source at build time. The first lookup reads
+`/usr/share/libdrm/amdgpu.ids` once and keeps it for the life of the process;
+define `AMDF_PCI_IDS_PATH` to a string literal to read another location. The
+lookup selects the same name as the generated registry for the same file. A
+missing, unreadable, or unsupported database is not an error: endpoints report
+the numeric diagnostic names that devices without a registry name use.
 
 For a Linux GPU, the identity contains its DRM render-node major and minor
 numbers. A Vulkan consumer can compare these with
