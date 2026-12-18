@@ -327,9 +327,17 @@ whitespace, digits, punctuation, regex split, sequences of the above.
 All five HuggingFace split behaviors (Removed, Isolated, MergedWithPrevious,
 MergedWithNext, Contiguous) are supported.
 
-`BertPreTokenizer` and `Punctuation` both split on ASCII punctuation
-(including symbols such as `+`) and Unicode 8.0 category P. A regex
-split on `\p{P}` uses the runtime's general Unicode categories.
+`BertPreTokenizer` and `Punctuation` include ASCII symbols such as `+`
+in addition to Unicode punctuation. For `1.0` files both use Unicode 8.
+For `2.0`, BERT and the isolated and removed punctuation modes use Unicode
+16. The other three punctuation modes keep the older assignments, as in
+Hugging Face `tokenizers==1.0.0`. A regex split on `\p{P}` uses the
+runtime's general Unicode categories.
+
+`Digits` covers decimal digits, letter numbers, and other numbers. It uses
+Unicode 17 for `1.0` files and Unicode 18 for `2.0` files. For example,
+`٣Ⅳ²` forms one numeric run or three segments with `individual_digits`.
+
 `WhitespaceSplit` drops Unicode whitespace and keeps each remaining run.
 `Whitespace` also splits between Unicode 16 word characters and symbols,
 so `a_!?` becomes `a_` and `!?`.
@@ -493,7 +501,7 @@ tokenizer/
     sequence.c, passthrough.c
 
   segmenter/             Pre-tokenization (word boundaries)
-    bert.c, whitespace.c, metaspace.c, digits.c, punctuation.c,
+    character.c (BERT, digits, punctuation), whitespace.c, metaspace.c,
     split.c, sequence.c, passthrough.c
 
   decoder/               Token-to-text transforms
@@ -861,6 +869,9 @@ The opt-in `--upgrade` check loads each pinned file with Hugging Face
 files through IREE against the same reference. It checks IDs, requested
 type IDs, and text. This reference does not expose source spans, so the
 check omits saved offsets and leaves the corpus unchanged.
+Both comparisons use the newer reference's Unicode assignments. A difference
+confined to the original file can be checked against the older reference
+by running the same inputs without `--upgrade`.
 
 ```sh
 tools=runtime/src/iree/tokenizer/tools

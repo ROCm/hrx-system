@@ -39,79 +39,53 @@ TEST_F(SegmenterJsonTest, NullPreTokenizer) {
 }
 
 //===----------------------------------------------------------------------===//
-// BertPreTokenizer
+// Character boundaries
 //===----------------------------------------------------------------------===//
 
-TEST_F(SegmenterJsonTest, BertPreTokenizer) {
-  iree_tokenizer_segmenter_t* segmenter = nullptr;
-  IREE_ASSERT_OK(iree_tokenizer_huggingface_parse_segmenter(
-      IREE_SV(R"({"type":"BertPreTokenizer"})"), &reader_, &segmenter, &info_));
-  EXPECT_NE(segmenter, nullptr);
-  EXPECT_TRUE(iree_any_bit_set(
-      info_.flags,
-      IREE_TOKENIZER_HUGGINGFACE_PRE_TOKENIZER_FLAG_WORD_LEVEL_SPLIT));
-  iree_tokenizer_segmenter_free(segmenter);
-}
-
-//===----------------------------------------------------------------------===//
-// Punctuation Pre-Tokenizer
-//===----------------------------------------------------------------------===//
-
-TEST_F(SegmenterJsonTest, PunctuationDefault) {
-  // Default behavior is Isolated.
-  iree_tokenizer_segmenter_t* segmenter = nullptr;
-  IREE_ASSERT_OK(iree_tokenizer_huggingface_parse_segmenter(
-      IREE_SV(R"({"type":"Punctuation"})"), &reader_, &segmenter, &info_));
-  EXPECT_NE(segmenter, nullptr);
-  EXPECT_TRUE(iree_any_bit_set(
-      info_.flags,
-      IREE_TOKENIZER_HUGGINGFACE_PRE_TOKENIZER_FLAG_WORD_LEVEL_SPLIT));
-  iree_tokenizer_segmenter_free(segmenter);
-}
-
-TEST_F(SegmenterJsonTest, PunctuationExplicitIsolated) {
-  iree_tokenizer_segmenter_t* segmenter = nullptr;
-  IREE_ASSERT_OK(iree_tokenizer_huggingface_parse_segmenter(
-      IREE_SV(R"({"type":"Punctuation","behavior":"Isolated"})"), &reader_,
-      &segmenter, &info_));
-  EXPECT_NE(segmenter, nullptr);
-  iree_tokenizer_segmenter_free(segmenter);
-}
-
-TEST_F(SegmenterJsonTest, PunctuationRemoved) {
-  iree_tokenizer_segmenter_t* segmenter = nullptr;
-  IREE_ASSERT_OK(iree_tokenizer_huggingface_parse_segmenter(
-      IREE_SV(R"({"type":"Punctuation","behavior":"Removed"})"), &reader_,
-      &segmenter, &info_));
-  EXPECT_NE(segmenter, nullptr);
-  iree_tokenizer_segmenter_free(segmenter);
-}
-
-TEST_F(SegmenterJsonTest, PunctuationMergedWithPrevious) {
-  iree_tokenizer_segmenter_t* segmenter = nullptr;
-  IREE_ASSERT_OK(iree_tokenizer_huggingface_parse_segmenter(
-      IREE_SV(R"({"type":"Punctuation","behavior":"MergedWithPrevious"})"),
-      &reader_, &segmenter, &info_));
-  EXPECT_NE(segmenter, nullptr);
-  iree_tokenizer_segmenter_free(segmenter);
-}
-
-TEST_F(SegmenterJsonTest, PunctuationMergedWithNext) {
-  iree_tokenizer_segmenter_t* segmenter = nullptr;
-  IREE_ASSERT_OK(iree_tokenizer_huggingface_parse_segmenter(
-      IREE_SV(R"({"type":"Punctuation","behavior":"MergedWithNext"})"),
-      &reader_, &segmenter, &info_));
-  EXPECT_NE(segmenter, nullptr);
-  iree_tokenizer_segmenter_free(segmenter);
-}
-
-TEST_F(SegmenterJsonTest, PunctuationContiguous) {
-  iree_tokenizer_segmenter_t* segmenter = nullptr;
-  IREE_ASSERT_OK(iree_tokenizer_huggingface_parse_segmenter(
-      IREE_SV(R"({"type":"Punctuation","behavior":"Contiguous"})"), &reader_,
-      &segmenter, &info_));
-  EXPECT_NE(segmenter, nullptr);
-  iree_tokenizer_segmenter_free(segmenter);
+TEST_F(SegmenterJsonTest, CharacterClassesFollowTheReferenceRelease) {
+  auto check = [&](const char* json, const char* text,
+                   const std::vector<std::string>& legacy,
+                   const std::vector<std::string>& current) {
+    SCOPED_TRACE(json);
+    for (auto version :
+         {IREE_TOKENIZER_HUGGINGFACE_V1, IREE_TOKENIZER_HUGGINGFACE_V2}) {
+      auto reader = reader_;
+      reader.version = version;
+      iree_tokenizer_segmenter_t* segmenter = nullptr;
+      IREE_ASSERT_OK(iree_tokenizer_huggingface_parse_segmenter(
+          iree_make_cstring_view(json), &reader, &segmenter, &info_));
+      EXPECT_TRUE(iree_any_bit_set(
+          info_.flags,
+          IREE_TOKENIZER_HUGGINGFACE_PRE_TOKENIZER_FLAG_WORD_LEVEL_SPLIT));
+      iree::tokenizer::testing::TestLimitedOutputCapacity(
+          segmenter, iree_make_cstring_view(text),
+          version == IREE_TOKENIZER_HUGGINGFACE_V1 ? legacy : current);
+      iree_tokenizer_segmenter_free(segmenter);
+    }
+  };
+  // U+2E4E became punctuation. U+166D changed from punctuation to a symbol.
+  check(R"({"type":"BertPreTokenizer"})", "\u2e4ea \u166db",
+        {"\u2e4ea", "\u166d", "b"}, {"\u2e4e", "a", "\u166db"});
+  for (const char* json : {R"({"type":"Punctuation"})",
+                           R"({"type":"Punctuation","behavior":"Isolated"})"}) {
+    check(json, "a\u2e4eb", {"a\u2e4eb"}, {"a", "\u2e4e", "b"});
+  }
+  check(R"({"type":"Punctuation","behavior":"Removed"})", "a\u2e4eb",
+        {"a\u2e4eb"}, {"a", "b"});
+  // The merge and contiguous modes still use the older category set.
+  check(R"({"type":"Punctuation","behavior":"MergedWithPrevious"})",
+        "a\u2e4eb.c", {"a\u2e4eb.", "c"}, {"a\u2e4eb.", "c"});
+  check(R"({"type":"Punctuation","behavior":"MergedWithNext"})", "a\u2e4eb.c",
+        {"a\u2e4eb", ".c"}, {"a\u2e4eb", ".c"});
+  check(R"({"type":"Punctuation","behavior":"Contiguous"})", "a\u2e4eb!!",
+        {"a\u2e4eb", "!!"}, {"a\u2e4eb", "!!"});
+  // Decimal digits, letter numbers and other numbers can share one run.
+  // U+12550 is an archaic cuneiform numeral added in Unicode 18.
+  check(R"({"type":"Digits","individual_digits":false})", "a٣Ⅳ²\U00012550b",
+        {"a", "٣Ⅳ²", "\U00012550b"}, {"a", "٣Ⅳ²\U00012550", "b"});
+  check(R"({"type":"Digits","individual_digits":true})", "a٣Ⅳ²\U00012550b",
+        {"a", "٣", "Ⅳ", "²", "\U00012550b"},
+        {"a", "٣", "Ⅳ", "²", "\U00012550", "b"});
 }
 
 TEST_F(SegmenterJsonTest, PunctuationUnknownBehavior) {

@@ -15,8 +15,7 @@
 #include "iree/tokenizer/model/bpe.h"
 #include "iree/tokenizer/model/wordpiece.h"
 #include "iree/tokenizer/normalizer/bert.h"
-#include "iree/tokenizer/segmenter/bert.h"
-#include "iree/tokenizer/segmenter/punctuation.h"
+#include "iree/tokenizer/segmenter/character.h"
 #include "iree/tokenizer/segmenter/whitespace.h"
 #include "iree/tokenizer/testing/scoped_resource.h"
 #include "iree/tokenizer/tokenizer.h"
@@ -187,8 +186,8 @@ static inline iree_tokenizer_normalizer_t* CreateBertNormalizer(
 // Creates a BERT segmenter (whitespace + punctuation splitting).
 static inline iree_tokenizer_segmenter_t* CreateBertSegmenter() {
   iree_tokenizer_segmenter_t* segmenter = nullptr;
-  IREE_CHECK_OK(iree_tokenizer_segmenter_bert_allocate(iree_allocator_system(),
-                                                       &segmenter));
+  IREE_CHECK_OK(iree_tokenizer_segmenter_bert_allocate(
+      IREE_TOKENIZER_PUNCTUATION_8, iree_allocator_system(), &segmenter));
   return segmenter;
 }
 
@@ -198,7 +197,8 @@ static inline iree_tokenizer_segmenter_t* CreatePunctuationSegmenter(
         IREE_TOKENIZER_UTIL_REGEX_SPLIT_ISOLATED) {
   iree_tokenizer_segmenter_t* segmenter = nullptr;
   IREE_CHECK_OK(iree_tokenizer_segmenter_punctuation_allocate(
-      behavior, iree_allocator_system(), &segmenter));
+      IREE_TOKENIZER_PUNCTUATION_8, behavior, iree_allocator_system(),
+      &segmenter));
   return segmenter;
 }
 

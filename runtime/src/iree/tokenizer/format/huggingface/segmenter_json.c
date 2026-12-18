@@ -11,10 +11,8 @@
 #include "iree/tokenizer/format/huggingface/metaspace_json.h"
 #include "iree/tokenizer/format/huggingface/pattern_json.h"
 #include "iree/tokenizer/regex/compile.h"
-#include "iree/tokenizer/segmenter/bert.h"
-#include "iree/tokenizer/segmenter/digits.h"
+#include "iree/tokenizer/segmenter/character.h"
 #include "iree/tokenizer/segmenter/metaspace.h"
-#include "iree/tokenizer/segmenter/punctuation.h"
 #include "iree/tokenizer/segmenter/sequence.h"
 #include "iree/tokenizer/segmenter/split.h"
 #include "iree/tokenizer/segmenter/whitespace.h"
@@ -253,7 +251,8 @@ static iree_status_t iree_tokenizer_parse_split_pre_tokenizer(
 // The behavior field uses the same SplitDelimiterBehavior enum as Split:
 // "Removed", "Isolated", "MergedWithPrevious", "MergedWithNext", "Contiguous".
 static iree_status_t iree_tokenizer_parse_punctuation_pre_tokenizer(
-    iree_string_view_t pre_tokenizer_value, iree_allocator_t allocator,
+    iree_string_view_t pre_tokenizer_value,
+    const iree_tokenizer_huggingface_reader_t* reader,
     iree_tokenizer_segmenter_t** out_segmenter) {
   *out_segmenter = NULL;
 
@@ -268,8 +267,17 @@ static iree_status_t iree_tokenizer_parse_punctuation_pre_tokenizer(
         iree_tokenizer_parse_split_behavior(behavior_value, &behavior));
   }
 
-  return iree_tokenizer_segmenter_punctuation_allocate(behavior, allocator,
-                                                       out_segmenter);
+  // tokenizers 1.0 uses the same Unicode 16 scanner as BERT for isolated
+  // and removed punctuation. Its merge and contiguous modes still use
+  // unicode_categories' Unicode 8 assignments.
+  const bool uses_unicode_16 =
+      reader->version == IREE_TOKENIZER_HUGGINGFACE_V2 &&
+      (behavior == IREE_TOKENIZER_UTIL_REGEX_SPLIT_ISOLATED ||
+       behavior == IREE_TOKENIZER_UTIL_REGEX_SPLIT_REMOVED);
+  return iree_tokenizer_segmenter_punctuation_allocate(
+      uses_unicode_16 ? IREE_TOKENIZER_PUNCTUATION_16
+                      : IREE_TOKENIZER_PUNCTUATION_8,
+      behavior, reader->allocator, out_segmenter);
 }
 
 //===----------------------------------------------------------------------===//
@@ -456,7 +464,11 @@ static iree_status_t iree_tokenizer_parse_pre_tokenizer(
     // splitting). No additional JSON fields to parse.
     info->flags |=
         IREE_TOKENIZER_HUGGINGFACE_PRE_TOKENIZER_FLAG_WORD_LEVEL_SPLIT;
-    return iree_tokenizer_segmenter_bert_allocate(allocator, out_segmenter);
+    return iree_tokenizer_segmenter_bert_allocate(
+        reader->version == IREE_TOKENIZER_HUGGINGFACE_V2
+            ? IREE_TOKENIZER_PUNCTUATION_16
+            : IREE_TOKENIZER_PUNCTUATION_8,
+        allocator, out_segmenter);
   } else if (iree_string_view_equal(type_value, IREE_SV("ByteLevel"))) {
     return iree_tokenizer_parse_byte_level_pre_tokenizer(
         pre_tokenizer_value, allocator, info, out_segmenter);
@@ -469,8 +481,11 @@ static iree_status_t iree_tokenizer_parse_pre_tokenizer(
     IREE_RETURN_IF_ERROR(iree_json_try_lookup_bool(
         pre_tokenizer_value, IREE_SV("individual_digits"),
         /*default_value=*/false, &individual_digits));
-    return iree_tokenizer_segmenter_digits_allocate(individual_digits,
-                                                    allocator, out_segmenter);
+    return iree_tokenizer_segmenter_digits_allocate(
+        reader->version == IREE_TOKENIZER_HUGGINGFACE_V2
+            ? IREE_TOKENIZER_NUMBER_18
+            : IREE_TOKENIZER_NUMBER_17,
+        individual_digits, allocator, out_segmenter);
   } else if (iree_string_view_equal(type_value, IREE_SV("Metaspace"))) {
     return iree_tokenizer_parse_metaspace_pre_tokenizer(
         pre_tokenizer_value, allocator, info, out_segmenter);
@@ -480,7 +495,7 @@ static iree_status_t iree_tokenizer_parse_pre_tokenizer(
     info->flags |=
         IREE_TOKENIZER_HUGGINGFACE_PRE_TOKENIZER_FLAG_WORD_LEVEL_SPLIT;
     return iree_tokenizer_parse_punctuation_pre_tokenizer(
-        pre_tokenizer_value, allocator, out_segmenter);
+        pre_tokenizer_value, reader, out_segmenter);
   } else if (iree_string_view_equal(type_value, IREE_SV("Split"))) {
     // Split pre-tokenizer always produces word-level segments via regex.
     info->flags |=

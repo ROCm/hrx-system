@@ -4,11 +4,10 @@
 // See https://llvm.org/LICENSE.txt for license information.
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
-#include "iree/tokenizer/segmenter/bert.h"
-
 #include "iree/base/api.h"
 #include "iree/testing/gtest.h"
 #include "iree/testing/status_matchers.h"
+#include "iree/tokenizer/segmenter/character.h"
 #include "iree/tokenizer/segmenter/segmenter_test_util.h"
 
 namespace iree::tokenizer {
@@ -26,7 +25,7 @@ class BertSegmenterTest : public ::testing::Test {
   void SetUp() override {
     iree_tokenizer_segmenter_t* raw_segmenter = nullptr;
     IREE_ASSERT_OK(iree_tokenizer_segmenter_bert_allocate(
-        iree_allocator_system(), &raw_segmenter));
+        IREE_TOKENIZER_PUNCTUATION_8, iree_allocator_system(), &raw_segmenter));
     segmenter_ = ScopedSegmenter(raw_segmenter);
   }
 
