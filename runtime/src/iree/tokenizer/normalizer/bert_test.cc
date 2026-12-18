@@ -56,12 +56,12 @@ TEST_F(BertNormalizerTest, CreateAndDestroy) {
   EXPECT_NE(normalizer(), nullptr);
 }
 
-TEST_F(BertNormalizerTest, StateSizeIsReasonable) {
-  iree_host_size_t state_size =
-      iree_tokenizer_normalizer_state_size(normalizer());
-  EXPECT_GT(state_size, 0u);
-  // State includes pending buffer, flags, etc.
-  EXPECT_LE(state_size, 128u);
+TEST_F(BertNormalizerTest, OnlyAccentStrippingReservesMarkStorage) {
+  auto cased = CreateBertNormalizer(
+      IREE_TOKENIZER_BERT_NORMALIZER_FLAG_CLEAN_TEXT |
+      IREE_TOKENIZER_BERT_NORMALIZER_FLAG_HANDLE_CHINESE_CHARS);
+  EXPECT_LE(iree_tokenizer_normalizer_state_size(cased.get()), 32u);
+  EXPECT_LE(iree_tokenizer_normalizer_state_size(normalizer()), 96u);
 }
 
 //===----------------------------------------------------------------------===//
@@ -297,6 +297,12 @@ TEST_F(BertChineseTest, KoreanHangulUnchanged) {
                         /*expect_pending_after_process=*/false);
 }
 
+TEST_F(BertChineseTest, ExtensionESpacingStartsAt2B920) {
+  TestWithAllChunkSizes(normalizer(),
+                        "\U0002B81F\U0002B820\U0002B91F\U0002B920",
+                        " \U0002B81F \U0002B820\U0002B91F \U0002B920 ", false);
+}
+
 TEST_F(BertChineseTest, CJKExtensionB) {
   // Test CJK Extension B (U+20000-U+2A6DF).
   // 𠀀 (U+20000): 0xF0 0xA0 0x80 0x80
@@ -377,6 +383,56 @@ TEST_F(BertStripAccentsTest, EnclosingMarkPreserved) {
                         /*expect_pending_after_process=*/false);
 }
 
+TEST_F(BertNormalizerTest, CleanupAndAccentStrippingBracketOrdering) {
+  // Cleanup removes ZWJ before ordering the surviving marks. CGJ
+  // separates the two runs until after ordering, when it is stripped.
+  TestWithAllChunkSizes(normalizer(), "A\u302E\u200D\u1715B", "a\u1715\u302Eb",
+                        false);
+  TestWithAllChunkSizes(normalizer(), "A\u302E\u034F\u1715B", "a\u302E\u1715b",
+                        false);
+  auto keep_accents =
+      CreateBertNormalizer(IREE_TOKENIZER_BERT_NORMALIZER_FLAG_CLEAN_TEXT |
+                           IREE_TOKENIZER_BERT_NORMALIZER_FLAG_LOWERCASE);
+  TestWithAllChunkSizes(keep_accents.get(), "A\u302E\u200D\u1715B",
+                        "a\u302E\u1715b", false);
+}
+
+TEST_F(BertStripAccentsTest, OrdersMarksFromInsideAnExpansion) {
+  // The eighth note's stem and flag survive and move together (class 216).
+  const std::string input = "\U0001D160\u1715";
+  const std::string expected = "\U0001D158\u1715\U0001D165\U0001D16E";
+  TestWithAllChunkSizes(normalizer(), input, expected, true);
+  TestLimitedOutputCapacity(normalizer(), input, expected);
+}
+
+TEST_F(BertStripAccentsTest, OnlyInversionsPastCommittedMarksExhaustStorage) {
+  std::string low, high, discarded;
+  for (int i = 0; i < 30; ++i) {
+    low += "\u1715";
+    high += "\u302E";
+    discarded += "\u0344";  // Decomposes to two filtered marks.
+  }
+  // A long run with a late inversion can still move before 30 higher marks.
+  // The next starter resets the class of the committed prefix.
+  const std::string input =
+      low + high + discarded + "\u1715" + high + "a\u1715";
+  const std::string expected = low + "\u1715" + high + high + "a\u1715";
+  TestWithAllChunkSizes(normalizer(), input, expected, true);
+  TestLimitedOutputCapacity(normalizer(), input, expected);
+
+  // One additional high mark has to be delivered before the low one arrives.
+  ScopedNormalizerState state(normalizer());
+  const std::string too_late = high + "\u302E\u1715";
+  char output[8];
+  iree_host_size_t consumed = 0, written = 0;
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_RESOURCE_EXHAUSTED,
+      iree_tokenizer_normalizer_state_process(
+          state.get(), {too_late.data(), too_late.size()},
+          {output, sizeof(output)}, IREE_TOKENIZER_NORMALIZER_FLAG_NONE,
+          &consumed, &written));
+}
+
 TEST_F(BertStripAccentsTest, VietnameseAccentsStripped) {
   // Vietnamese with complex accents.
   // ử (U+1EED) → u
@@ -431,16 +487,9 @@ TEST_F(BertLowercaseTest, GreekUpperToLower) {
 }
 
 TEST_F(BertLowercaseTest, TurkishI) {
-  // İ (U+0130) → i + combining dot above (expands to 2 codepoints)
-  // This is the main case where lowercase can expand.
-  // UTF-8: 0xC4 0xB0 → 0x69 + 0xCC 0x87
-  std::string result =
-      ProcessAndFinalize(normalizer(), "\xC4\xB0",
-                         /*expect_pending_after_process=*/false);
-  // The exact expansion depends on our unicode_to_lower implementation.
-  // Common behavior is İ → i or İ → i + combining dot.
-  EXPECT_FALSE(result.empty());
-  EXPECT_EQ(result[0], 'i');  // First char should be 'i'.
+  // With accent stripping disabled, lowercase must retain the dot.
+  TestWithAllChunkSizes(normalizer(), "İ", "i\u0307", false);
+  TestLimitedOutputCapacity(normalizer(), "İ", "i\u0307");
 }
 
 TEST_F(BertLowercaseTest, NumbersUnchanged) {

@@ -15,14 +15,13 @@
 #include "iree/tokenizer/model/wordpiece.h"
 #include "iree/tokenizer/normalizer/bert.h"
 #include "iree/tokenizer/normalizer/lowercase.h"
-#include "iree/tokenizer/normalizer/nfc.h"
-#include "iree/tokenizer/normalizer/nfd.h"
 #include "iree/tokenizer/normalizer/prepend.h"
 #include "iree/tokenizer/normalizer/regex_replace.h"
 #include "iree/tokenizer/normalizer/replace.h"
 #include "iree/tokenizer/normalizer/sequence.h"
 #include "iree/tokenizer/normalizer/strip.h"
 #include "iree/tokenizer/normalizer/strip_accents.h"
+#include "iree/tokenizer/normalizer/unicode.h"
 #include "iree/tokenizer/regex/compile.h"
 #include "iree/tokenizer/segmenter/metaspace.h"
 #include "iree/tokenizer/segmenter/sequence.h"
@@ -3704,9 +3703,7 @@ TEST_F(TokenizerNFCNormalizerSpecialTokenTest,
       &st_builder, iree_allocator_system(), &special_tokens));
   iree_tokenizer_special_tokens_builder_deinitialize(&st_builder);
 
-  iree_tokenizer_normalizer_t* normalizer = nullptr;
-  IREE_ASSERT_OK(iree_tokenizer_normalizer_nfc_allocate(iree_allocator_system(),
-                                                        &normalizer));
+  iree_tokenizer_normalizer_t* normalizer = iree_tokenizer_normalizer_nfc();
 
   ScopedBuilder builder;
   iree_tokenizer_builder_set_normalizer(builder.get(), normalizer);
@@ -3808,9 +3805,7 @@ TEST_F(TokenizerNFCNormalizerSpecialTokenTest,
       &st_builder, iree_allocator_system(), &special_tokens));
   iree_tokenizer_special_tokens_builder_deinitialize(&st_builder);
 
-  iree_tokenizer_normalizer_t* normalizer = nullptr;
-  IREE_ASSERT_OK(iree_tokenizer_normalizer_nfc_allocate(iree_allocator_system(),
-                                                        &normalizer));
+  iree_tokenizer_normalizer_t* normalizer = iree_tokenizer_normalizer_nfc();
 
   ScopedBuilder builder;
   iree_tokenizer_builder_set_normalizer(builder.get(), normalizer);
@@ -3909,9 +3904,7 @@ TEST_F(TokenizerNFCNormalizerSpecialTokenTest, OneShotNFCWithSpecialToken) {
       &st_builder, iree_allocator_system(), &special_tokens));
   iree_tokenizer_special_tokens_builder_deinitialize(&st_builder);
 
-  iree_tokenizer_normalizer_t* normalizer = nullptr;
-  IREE_ASSERT_OK(iree_tokenizer_normalizer_nfc_allocate(iree_allocator_system(),
-                                                        &normalizer));
+  iree_tokenizer_normalizer_t* normalizer = iree_tokenizer_normalizer_nfc();
 
   ScopedBuilder builder;
   iree_tokenizer_builder_set_normalizer(builder.get(), normalizer);
@@ -3979,9 +3972,7 @@ TEST_F(TokenizerSequenceStripSpecialTokenTest,
   // Build a Sequence normalizer: NFC -> Strip(right).
   // This mimics DeBERTa's normalizer chain where Strip can hold pending
   // trailing whitespace.
-  iree_tokenizer_normalizer_t* nfc = nullptr;
-  IREE_ASSERT_OK(
-      iree_tokenizer_normalizer_nfc_allocate(iree_allocator_system(), &nfc));
+  iree_tokenizer_normalizer_t* nfc = iree_tokenizer_normalizer_nfc();
 
   iree_tokenizer_normalizer_t* strip = nullptr;
   IREE_ASSERT_OK(iree_tokenizer_normalizer_strip_allocate(
@@ -4085,9 +4076,7 @@ TEST_F(TokenizerDebertaTest, LeadingWhitespaceWithMetaspaceUnigram) {
       &regex_replace));
 
   // NFC: Unicode normalization.
-  iree_tokenizer_normalizer_t* nfc = nullptr;
-  IREE_ASSERT_OK(
-      iree_tokenizer_normalizer_nfc_allocate(iree_allocator_system(), &nfc));
+  iree_tokenizer_normalizer_t* nfc = iree_tokenizer_normalizer_nfc();
 
   // Strip: right-strip only.
   iree_tokenizer_normalizer_t* strip_right = nullptr;
@@ -5514,9 +5503,7 @@ TEST_F(NormalizerPipelineTest, NFDDecomposition) {
   vocab_builder.SetSpecialToken(IREE_TOKENIZER_SPECIAL_TOKEN_UNK, 99);
   ScopedVocab vocab = vocab_builder.Build();
 
-  iree_tokenizer_normalizer_t* normalizer = nullptr;
-  IREE_ASSERT_OK(iree_tokenizer_normalizer_nfd_allocate(iree_allocator_system(),
-                                                        &normalizer));
+  iree_tokenizer_normalizer_t* normalizer = iree_tokenizer_normalizer_nfd();
 
   ScopedBuilder builder;
   iree_tokenizer_builder_set_normalizer(builder.get(), normalizer);
@@ -5547,9 +5534,7 @@ TEST_F(NormalizerPipelineTest, StripAccentsAfterNFD) {
   vocab_builder.SetSpecialToken(IREE_TOKENIZER_SPECIAL_TOKEN_UNK, 99);
   ScopedVocab vocab = vocab_builder.Build();
 
-  iree_tokenizer_normalizer_t* nfd = nullptr;
-  IREE_ASSERT_OK(
-      iree_tokenizer_normalizer_nfd_allocate(iree_allocator_system(), &nfd));
+  iree_tokenizer_normalizer_t* nfd = iree_tokenizer_normalizer_nfd();
   iree_tokenizer_normalizer_t* strip_accents = nullptr;
   IREE_ASSERT_OK(iree_tokenizer_normalizer_strip_accents_allocate(
       iree_allocator_system(), &strip_accents));

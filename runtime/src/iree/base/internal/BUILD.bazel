@@ -607,6 +607,40 @@ iree_runtime_cc_test(
     ],
 )
 
+iree_runtime_cc_library(
+    name = "unicode_normalization",
+    srcs = [
+        "unicode_normalization.c",
+        "unicode_normalization_tables.h",
+    ],
+    hdrs = ["unicode_normalization.h"],
+    deps = [
+        ":internal",
+        ":unicode",
+        "//runtime/src/iree/base",
+    ],
+)
+
+iree_runtime_cc_fuzz(
+    name = "unicode_normalization_fuzz",
+    srcs = ["unicode_normalization_fuzz.cc"],
+    deps = [
+        ":unicode",
+        ":unicode_normalization",
+        "//runtime/src/iree/base",
+    ],
+)
+
+iree_runtime_cc_test(
+    name = "unicode_normalization_test",
+    srcs = ["unicode_normalization_test.cc"],
+    deps = [
+        ":unicode_normalization",
+        "//runtime/src/iree/testing:gtest",
+        "//runtime/src/iree/testing:gtest_main",
+    ],
+)
+
 iree_runtime_cc_test(
     name = "unicode_test",
     srcs = [

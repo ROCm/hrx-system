@@ -164,9 +164,6 @@ iree_runtime_cc_library(
         "//runtime/src/iree/tokenizer:normalizer",
         "//runtime/src/iree/tokenizer/normalizer:bert",
         "//runtime/src/iree/tokenizer/normalizer:lowercase",
-        "//runtime/src/iree/tokenizer/normalizer:nfc",
-        "//runtime/src/iree/tokenizer/normalizer:nfd",
-        "//runtime/src/iree/tokenizer/normalizer:nfkd",
         "//runtime/src/iree/tokenizer/normalizer:precompiled",
         "//runtime/src/iree/tokenizer/normalizer:prepend",
         "//runtime/src/iree/tokenizer/normalizer:regex_replace",
@@ -174,6 +171,7 @@ iree_runtime_cc_library(
         "//runtime/src/iree/tokenizer/normalizer:sequence",
         "//runtime/src/iree/tokenizer/normalizer:strip",
         "//runtime/src/iree/tokenizer/normalizer:strip_accents",
+        "//runtime/src/iree/tokenizer/normalizer:unicode",
     ],
 )
 

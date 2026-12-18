@@ -6,9 +6,9 @@
 
 // Unicode utilities for text processing.
 //
-// Provides UTF-8 encoding/decoding, Unicode category classification, case
-// mapping, and normalization. Designed for tokenizer preprocessing with sparse
-// tables and arithmetic handling of regular Unicode ranges.
+// Provides UTF-8 encoding/decoding, Unicode category classification, and
+// case mapping. See unicode_normalization.h for normalization and
+// unicode_grapheme.h for extended grapheme cluster boundaries.
 
 #ifndef IREE_BASE_INTERNAL_UNICODE_H_
 #define IREE_BASE_INTERNAL_UNICODE_H_
@@ -195,6 +195,23 @@ static inline bool iree_unicode_utf8_is_valid_sequence(
 // Each invalid byte is counted as one codepoint (replacement character).
 iree_host_size_t iree_unicode_utf8_codepoint_count(iree_string_view_t text);
 
+// Returns the length in bytes of the ASCII prefix of |data[0..size)|.
+// Skip whole words, then finish the run byte by byte so the first non-ASCII
+// byte is probed by at most one word load. Embedded NULs are ordinary ASCII.
+static inline iree_host_size_t iree_unicode_ascii_prefix_length(
+    const char* data, iree_host_size_t size) {
+  const uint64_t high_bits = UINT64_C(0x8080808080808080);
+  iree_host_size_t position = 0;
+  while (size - position >= sizeof(uint64_t) &&
+         !(iree_unaligned_load_le_u64(data + position) & high_bits)) {
+    position += sizeof(uint64_t);
+  }
+  while (position < size && (uint8_t)data[position] < 0x80) {
+    ++position;
+  }
+  return position;
+}
+
 // Validates that |text| contains only valid UTF-8 sequences.
 // Returns true if valid, false if any invalid sequences are found.
 bool iree_unicode_utf8_validate(iree_string_view_t text);
@@ -257,60 +274,6 @@ typedef struct iree_unicode_case_mapping_simple_t {
   uint32_t codepoint;
   uint32_t target;
 } iree_unicode_case_mapping_simple_t;
-
-// Singleton flag for NFD decomposition entries. Set in the high bit of the
-// base field for 1:1 decompositions (like CJK Compatibility Ideographs).
-// For NFC normalization, only singleton decompositions are applied.
-#define IREE_UNICODE_NFD_SINGLETON_FLAG 0x80000000u
-#define IREE_UNICODE_NFD_BASE_MASK 0x7FFFFFFFu
-
-// NFD decomposition entry (codepoint -> base + combining mark).
-// The base field's high bit indicates singleton (see above); use the mask
-// to extract the actual base codepoint.
-// The combining field is 0 for singleton decompositions or the combining mark
-// codepoint for 2-codepoint decompositions.
-typedef struct iree_unicode_nfd_mapping_t {
-  uint32_t codepoint;
-  uint32_t base;
-  uint32_t combining;  // 0 if singleton, else the combining mark.
-} iree_unicode_nfd_mapping_t;
-
-// Canonical Combining Class (CCC) entry for combining marks.
-typedef struct iree_unicode_ccc_entry_t {
-  uint32_t codepoint;
-  uint8_t ccc;
-} iree_unicode_ccc_entry_t;
-
-// NFC composition pair: (base, combining) -> composed.
-typedef struct iree_unicode_nfc_pair_t {
-  uint32_t base;
-  uint32_t combining;
-  uint32_t composed;
-} iree_unicode_nfc_pair_t;
-
-// NFC canonical decomposition entry for NFC_QC=No characters.
-// Contains the fully-expanded (recursive) canonical decomposition.
-// Unused target slots are zero. Sorted by codepoint for binary search.
-typedef struct iree_unicode_nfc_decomp_t {
-  uint32_t codepoint;
-  uint32_t target[3];  // Decomposed codepoints (0-terminated).
-} iree_unicode_nfc_decomp_t;
-
-// Maximum length of an NFKD decomposition.
-// The longest is U+FDFA (Arabic ligature) which decomposes to 18 codepoints.
-#define IREE_UNICODE_NFKD_MAX_DECOMPOSITION_LENGTH 18
-
-// NFKD compatibility decomposition entry.
-// Sorted by codepoint for binary search.
-//
-// Short decompositions (length <= 4) are stored inline in |inline_targets|.
-// Long decompositions use |offset| to index into the overflow array.
-typedef struct iree_unicode_nfkd_mapping_t {
-  uint32_t codepoint;
-  uint16_t length;             // Number of codepoints in decomposition (1-18).
-  uint16_t offset;             // For length > 4: index into overflow array.
-  uint32_t inline_targets[4];  // Inline storage for short decompositions.
-} iree_unicode_nfkd_mapping_t;
 
 // Binary search fallback for category lookup (defined in unicode.c).
 iree_unicode_category_t iree_unicode_category_lookup(uint32_t codepoint);
@@ -519,173 +482,6 @@ iree_host_size_t iree_unicode_to_lower(uint32_t codepoint, uint32_t out[2]);
 // expansions such as U+00DF (ß) to "SS". Locale-specific rules are not applied.
 // Codepoints with no uppercase mapping are returned unchanged.
 iree_host_size_t iree_unicode_to_upper(uint32_t codepoint, uint32_t out[3]);
-
-//===----------------------------------------------------------------------===//
-// Simple NFD Decomposition
-//===----------------------------------------------------------------------===//
-
-// Returns the NFD base character of |codepoint| (strips combining marks).
-// For precomposed characters like 'é' (U+00E9), returns 'e' (U+0065).
-// For characters without decomposition, returns |codepoint| unchanged.
-//
-// This is a simplified 1:1 mapping suitable for BERT-style accent stripping.
-// It handles common Latin, Greek, and Cyrillic accented characters.
-// For full decomposition (1:N mappings), use iree_unicode_decompose().
-uint32_t iree_unicode_nfd_base(uint32_t codepoint);
-
-// Full canonical (NFD) decomposition of |codepoint| into constituent
-// codepoints. Writes decomposed codepoints to |out_codepoints| and returns the
-// count. |out_codepoints| must have space for at least 4 codepoints.
-//
-// Handles:
-// - Hangul syllables (U+AC00-U+D7A3): algorithmic decomposition to 2-3 Jamo
-// - Precomposed Latin/Greek/Cyrillic: table lookup returning base + combining
-// - Characters without decomposition: returns the input unchanged (count=1)
-//
-// Used for NFD normalization and accent stripping. For accent stripping,
-// decompose then filter out combining marks (codepoints with CCC > 0).
-//
-// Example: '뮨' (U+BBA8) -> [U+1106, U+1172, U+11AB] (count=3)
-// Example: 'é' (U+00E9) -> [U+0065, U+0301] (count=2, base + combining acute)
-// Example: 'A' (U+0041) -> [U+0041] (count=1, unchanged)
-iree_host_size_t iree_unicode_decompose(uint32_t codepoint,
-                                        uint32_t* out_codepoints);
-
-//===----------------------------------------------------------------------===//
-// Unicode Composition
-//===----------------------------------------------------------------------===//
-
-// Returns the Canonical Combining Class (CCC) for |codepoint|.
-// Returns 0 for base characters (starters), non-zero for combining marks.
-// CCC values are used to canonically order combining marks.
-uint8_t iree_unicode_ccc(uint32_t codepoint);
-
-// Looks up a canonical composition: base + combining -> composed.
-// Returns the composed codepoint, or 0 if no composition exists.
-// This is a building block for NFC normalization.
-uint32_t iree_unicode_compose_pair(uint32_t base, uint32_t combining);
-
-// Applies canonical ordering and composition to UTF-8 input.
-// Writes result to |out_buffer| (max |capacity| bytes).
-// Returns the output length in |*out_length|.
-//
-// IMPORTANT: This is NOT full NFC normalization. It performs:
-//   1. Canonical ordering (sort combining marks by CCC)
-//   2. Canonical composition (combine base + combining -> precomposed)
-//
-// It does NOT perform NFD decomposition first, which full NFC requires.
-// Full NFC is: Compose(Decompose(input)). This function only does Compose().
-//
-// This is sufficient when:
-//   - Input is already in NFD form (fully decomposed)
-//   - Input is already in NFC form (nothing to compose)
-//   - Input is from typical user keyboards (OS normalizes to NFC)
-//
-// This may produce incorrect results when:
-//   - Input has precomposed characters followed by additional combining marks
-//     that would interact differently if the precomposed char were decomposed
-//   - Example: é (U+00E9) + combining mark might need decomposition first
-//
-// For tokenizer use cases (BERT, GPT, LLaMA), this limitation is acceptable:
-//   - BERT uses NFD + accent stripping, not NFC
-//   - GPT-2/LLaMA use no normalizer at all
-//   - Real-world input text is typically already NFC from OS input methods
-//
-// If full NFC is needed later, add iree_unicode_nfc() that decomposes first.
-//
-// Buffer requirements:
-//   |capacity| must be >= input.size (output can only shrink via composition).
-//   Uses a small fixed internal buffer (~128 bytes) for processing.
-//
-// Combining sequence limit:
-//   Returns IREE_STATUS_RESOURCE_EXHAUSTED if any combining sequence exceeds
-//   32 codepoints (starter + combining marks). This limit exceeds Unicode's
-//   Stream-Safe Text Format (30 characters) and handles all real-world text.
-//
-// Requires valid UTF-8 input. Behavior is undefined for invalid sequences.
-iree_status_t iree_unicode_compose(iree_string_view_t input,
-                                   iree_host_size_t capacity, char* out_buffer,
-                                   iree_host_size_t* out_length);
-
-// Applies full NFC (Canonical Composition) normalization to UTF-8 input.
-// This performs the complete NFC algorithm:
-//   1. NFD decomposition (canonically decompose all characters)
-//   2. Canonical ordering (sort combining marks by CCC)
-//   3. Canonical composition (combine base + combining -> precomposed)
-//
-// Unlike iree_unicode_compose() which only performs steps 2-3, this function
-// handles characters that require decomposition first, such as:
-//   - CJK Compatibility Ideographs (U+2F800-U+2FA1D)
-//   - Characters with canonical decompositions that differ from their form
-//
-// Use this function when processing text that may contain non-NFC characters,
-// such as tokenizer inputs from arbitrary sources.
-//
-// Buffer requirements:
-//   |out_capacity| should be >= input.size * 4 to handle worst-case NFD
-//   expansion (Hangul syllables can decompose to 3 Jamo, each up to 3 bytes
-//   UTF-8). In practice, most text does not expand significantly.
-//
-// Requires valid UTF-8 input. Behavior is undefined for invalid sequences.
-iree_status_t iree_unicode_nfc(iree_string_view_t input,
-                               iree_host_size_t out_capacity, char* out_buffer,
-                               iree_host_size_t* out_length);
-
-// Decomposes only singleton mappings and Hangul syllables.
-// Writes decomposed codepoints to |out_codepoints| (must have space for 4).
-// Returns the number of codepoints written (1-3).
-//
-// This is a subset of full decomposition, handling only:
-// - Hangul syllables (U+AC00-U+D7A3): algorithmic decomposition to 2-3 Jamo
-// - CJK Compatibility Ideographs: singleton decomposition to canonical form
-// - All other characters: unchanged (including precomposed like é)
-//
-// Used by NFC normalization where precomposed characters should be preserved,
-// but compatibility mappings and Hangul must still be decomposed for proper
-// canonical composition.
-//
-// Unlike iree_unicode_decompose() which decomposes ALL precomposed characters
-// (for accent stripping), this function preserves them (é stays as é).
-iree_host_size_t iree_unicode_decompose_singleton(uint32_t codepoint,
-                                                  uint32_t* out_codepoints);
-
-// Decomposes a codepoint for NFC canonical normalization.
-// Writes decomposed codepoints to |out_codepoints| (must have space for 4).
-// Returns the number of codepoints written (1-4).
-//
-// Handles ALL NFC-required decompositions:
-// - Hangul syllables (U+AC00-U+D7A3): algorithmic decomposition to 2-3 Jamo
-// - CJK Compatibility Ideographs: singleton decomposition to canonical form
-// - NFC_QC=No characters: full recursive canonical decomposition (singletons,
-//   Indic nukta combinations, Tibetan subjoined, Hebrew dagesh, Musical
-//   symbols)
-// - All other characters: unchanged
-//
-// Unlike iree_unicode_decompose_singleton, this function handles the complete
-// set of characters that must be decomposed for NFC correctness, including
-// multi-codepoint canonical decompositions and singleton NFC_QC=No characters
-// not in the CJK compatibility range.
-iree_host_size_t iree_unicode_decompose_nfc_canonical(uint32_t codepoint,
-                                                      uint32_t* out_codepoints);
-
-// NFKD (Normalization Form Compatibility Decomposition) of |codepoint|.
-// Writes decomposed codepoints to |out_codepoints|.
-// |out_codepoints| must have space for
-// IREE_UNICODE_NFKD_MAX_DECOMPOSITION_LENGTH codepoints (18). Returns the
-// number of codepoints written (1-18).
-//
-// NFKD = NFD (canonical decomposition) + compatibility decomposition:
-// - Canonical (NFD): é → e + combining acute (preserves visual appearance)
-// - Compatibility (K): ﬁ → fi, ① → 1, ㎞ → km (normalizes for comparison)
-//
-// Handles:
-// - Compatibility decompositions (table lookup)
-// - Hangul syllables (algorithmic to 2-3 Jamo)
-// - Recursive canonical decomposition on results
-//
-// Used by NFKD normalizer for tokenizers like XLNet and ALBERT.
-iree_host_size_t iree_unicode_decompose_nfkd(uint32_t codepoint,
-                                             uint32_t* out_codepoints);
 
 #ifdef __cplusplus
 }  // extern "C"

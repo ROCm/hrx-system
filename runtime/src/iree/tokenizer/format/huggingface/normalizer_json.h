@@ -12,11 +12,14 @@
 //
 // Supported normalizer types:
 //   - Sequence: Chains multiple normalizers in order
-//   - Lowercase: Unicode case folding
+//   - NFC, NFD, NFKC, NFKD: Unicode 17 normalization
+//   - Lowercase: Unicode lowercasing
 //   - Strip: Leading/trailing whitespace removal
 //   - Prepend: Prefix string insertion
 //   - StripAccents: Removes combining marks (without NFD)
 //   - BertNormalizer: Combined BERT normalization pipeline
+//   - Precompiled: SentencePiece character map
+//   - Replace: Literal or regular expression replacement
 
 #ifndef IREE_TOKENIZER_FORMAT_HUGGINGFACE_NORMALIZER_JSON_H_
 #define IREE_TOKENIZER_FORMAT_HUGGINGFACE_NORMALIZER_JSON_H_

@@ -85,6 +85,7 @@ iree_runtime_cc_library(
     deps = [
         "//runtime/src/iree/base",
         "//runtime/src/iree/base/internal:unicode",
+        "//runtime/src/iree/base/internal:unicode_normalization",
         "//runtime/src/iree/tokenizer:normalizer",
     ],
 )
@@ -117,75 +118,6 @@ iree_runtime_cc_test(
     srcs = ["lowercase_test.cc"],
     deps = [
         ":lowercase",
-        ":normalizer_test_util",
-        "//runtime/src/iree/base",
-        "//runtime/src/iree/testing:gtest",
-        "//runtime/src/iree/testing:gtest_main",
-    ],
-)
-
-iree_runtime_cc_library(
-    name = "nfc",
-    srcs = ["nfc.c"],
-    hdrs = ["nfc.h"],
-    deps = [
-        "//runtime/src/iree/base",
-        "//runtime/src/iree/base/internal:unicode",
-        "//runtime/src/iree/tokenizer:normalizer",
-    ],
-)
-
-iree_runtime_cc_test(
-    name = "nfc_test",
-    srcs = ["nfc_test.cc"],
-    deps = [
-        ":nfc",
-        ":normalizer_test_util",
-        "//runtime/src/iree/base",
-        "//runtime/src/iree/testing:gtest",
-        "//runtime/src/iree/testing:gtest_main",
-    ],
-)
-
-iree_runtime_cc_library(
-    name = "nfd",
-    srcs = ["nfd.c"],
-    hdrs = ["nfd.h"],
-    deps = [
-        "//runtime/src/iree/base",
-        "//runtime/src/iree/base/internal:unicode",
-        "//runtime/src/iree/tokenizer:normalizer",
-    ],
-)
-
-iree_runtime_cc_test(
-    name = "nfd_test",
-    srcs = ["nfd_test.cc"],
-    deps = [
-        ":nfd",
-        ":normalizer_test_util",
-        "//runtime/src/iree/base",
-        "//runtime/src/iree/testing:gtest",
-        "//runtime/src/iree/testing:gtest_main",
-    ],
-)
-
-iree_runtime_cc_library(
-    name = "nfkd",
-    srcs = ["nfkd.c"],
-    hdrs = ["nfkd.h"],
-    deps = [
-        "//runtime/src/iree/base",
-        "//runtime/src/iree/base/internal:unicode",
-        "//runtime/src/iree/tokenizer:normalizer",
-    ],
-)
-
-iree_runtime_cc_test(
-    name = "nfkd_test",
-    srcs = ["nfkd_test.cc"],
-    deps = [
-        ":nfkd",
         ":normalizer_test_util",
         "//runtime/src/iree/base",
         "//runtime/src/iree/testing:gtest",
@@ -395,15 +327,49 @@ iree_runtime_cc_test(
     ],
 )
 
+iree_runtime_cc_library(
+    name = "unicode",
+    srcs = ["unicode.c"],
+    hdrs = ["unicode.h"],
+    deps = [
+        "//runtime/src/iree/base/internal:unicode_normalization",
+        "//runtime/src/iree/tokenizer:normalizer",
+    ],
+)
+
+iree_runtime_cc_test(
+    name = "unicode_test",
+    srcs = ["unicode_test.cc"],
+    deps = [
+        ":normalizer_test_util",
+        ":unicode",
+        "//runtime/src/iree/base",
+        "//runtime/src/iree/testing:gtest",
+        "//runtime/src/iree/testing:gtest_main",
+    ],
+)
+
 #===------------------------------------------------------------------------===#
 # Fuzz Targets
 #===------------------------------------------------------------------------===#
+
+iree_runtime_cc_library(
+    name = "normalizer_fuzz_util",
+    testonly = True,
+    hdrs = ["normalizer_fuzz_util.h"],
+    deps = [
+        "//runtime/src/iree/base",
+        "//runtime/src/iree/base/internal:unicode",
+        "//runtime/src/iree/tokenizer:normalizer",
+    ],
+)
 
 iree_runtime_cc_fuzz(
     name = "bert_fuzz",
     srcs = ["bert_fuzz.cc"],
     deps = [
         ":bert",
+        ":normalizer_fuzz_util",
         "//runtime/src/iree/base",
         "//runtime/src/iree/tokenizer:normalizer",
     ],
@@ -414,36 +380,7 @@ iree_runtime_cc_fuzz(
     srcs = ["lowercase_fuzz.cc"],
     deps = [
         ":lowercase",
-        "//runtime/src/iree/base",
-        "//runtime/src/iree/tokenizer:normalizer",
-    ],
-)
-
-iree_runtime_cc_fuzz(
-    name = "nfc_fuzz",
-    srcs = ["nfc_fuzz.cc"],
-    deps = [
-        ":nfc",
-        "//runtime/src/iree/base",
-        "//runtime/src/iree/tokenizer:normalizer",
-    ],
-)
-
-iree_runtime_cc_fuzz(
-    name = "nfd_fuzz",
-    srcs = ["nfd_fuzz.cc"],
-    deps = [
-        ":nfd",
-        "//runtime/src/iree/base",
-        "//runtime/src/iree/tokenizer:normalizer",
-    ],
-)
-
-iree_runtime_cc_fuzz(
-    name = "nfkd_fuzz",
-    srcs = ["nfkd_fuzz.cc"],
-    deps = [
-        ":nfkd",
+        ":normalizer_fuzz_util",
         "//runtime/src/iree/base",
         "//runtime/src/iree/tokenizer:normalizer",
     ],
@@ -462,10 +399,10 @@ iree_runtime_cc_fuzz(
     name = "precompiled_normalize_fuzz",
     srcs = ["precompiled_normalize_fuzz.cc"],
     deps = [
+        ":normalizer_fuzz_util",
         ":precompiled",
         ":precompiled_test_util",
         "//runtime/src/iree/base",
-        "//runtime/src/iree/base/internal:unicode",
     ],
 )
 
@@ -501,6 +438,7 @@ iree_runtime_cc_fuzz(
     name = "strip_accents_fuzz",
     srcs = ["strip_accents_fuzz.cc"],
     deps = [
+        ":normalizer_fuzz_util",
         ":strip_accents",
         "//runtime/src/iree/base",
         "//runtime/src/iree/tokenizer:normalizer",
