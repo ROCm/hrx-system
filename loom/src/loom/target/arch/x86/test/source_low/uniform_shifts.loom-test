@@ -379,3 +379,19 @@ low.func.def target<x86.avx2.core> abi(object_function) abi_layout({signature = 
   %shifted = vinsertf128.concat.ymm %30, %40
   return %shifted
 }
+
+// ====
+
+// A word shift would propagate bit 7 into the adjacent byte.
+// RUN: emit source-low target=x86:avx2 output=low
+func.def @double_bytes(%input: vector<32xi8>) -> (vector<32xi8>) {
+  %c1 = vector.splati 1 : vector<32xi8>
+  %result = vector.shli %input, %c1 : vector<32xi8>
+  func.return %result : vector<32xi8>
+}
+
+// ----
+low.func.def target<x86.avx2.core> abi(object_function) abi_layout({signature = (vector<32xi8>) -> (vector<32xi8>)}) @double_bytes(%input: reg<x86.ymm>) -> (reg<x86.ymm>) asm {
+  %result = vpaddb.ymm %input, %input
+  return %result
+}
