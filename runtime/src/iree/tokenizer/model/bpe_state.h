@@ -131,7 +131,7 @@ typedef struct iree_tokenizer_bpe_model_t {
   // Borrowed vocabulary, which outlives the model and its states.
   const iree_tokenizer_vocab_t* vocab;
 
-  // Prefix trie for token lookup (owned).
+  // Owned prefix trie keyed by the bytes received from the segmenter.
   iree_tokenizer_vocab_trie_t* trie;
 
   // Merge hash table for O(1) merge lookup (owned).
@@ -470,6 +470,21 @@ static inline iree_host_size_t iree_tokenizer_bpe_character_length(
   return length <= size && iree_unicode_utf8_is_valid_sequence(data, length)
              ? length
              : 1;
+}
+
+// During a forward trie walk, only the last byte of an initial character
+// may end a token. ASCII can never be part of a multibyte codepoint.
+static inline bool iree_tokenizer_bpe_ends_character(
+    const uint8_t* data, iree_host_size_t size, iree_host_size_t position,
+    iree_host_size_t* character_end) {
+  if (data[position] < 0x80) {
+    return true;
+  }
+  if (position >= *character_end) {
+    *character_end = position + iree_tokenizer_bpe_character_length(
+                                    data + position, size - position);
+  }
+  return position + 1 == *character_end;
 }
 
 //===----------------------------------------------------------------------===//

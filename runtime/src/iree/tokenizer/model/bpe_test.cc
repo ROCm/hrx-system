@@ -1689,11 +1689,11 @@ TEST(BPEByteLevelMultiByteTest, MultiByteThenMerge) {
   auto model = ScopedModel(raw_model);
 
   // Input 'él' is raw UTF-8: c3 a9 6c (3 bytes).
-  // With BYTE_LEVEL_INPUT, each byte is transformed:
+  // Each byte corresponds to one character of the ByteLevel spelling.
   //   c3 -> UTF-8(U+00C3) = c3 83
   //   a9 -> UTF-8(U+00A9) = c2 a9
   //   6c -> 6c (ASCII identity)
-  // So BPE should look up c3 83 c2 a9 6c in the trie = 'Ã©l' = token 18503.
+  // The model indexes 'Ã©l' (token 18503) by the three input bytes.
   std::string input = "él";  // UTF-8: c3 a9 6c
   auto tokens = EncodeAndFinalize(model.get(), input,
                                   /*expect_pending_after_encode=*/false);

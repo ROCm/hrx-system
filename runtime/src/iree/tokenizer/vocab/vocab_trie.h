@@ -19,7 +19,7 @@
 //
 // Usage:
 //   iree_tokenizer_vocab_trie_t* trie = NULL;
-//   iree_tokenizer_vocab_trie_build(tokens, count, string_table,
+//   iree_tokenizer_vocab_trie_build(tokens, count, string_table, false,
 //       allocator, &trie);
 //
 //   // Traverse from each position to find all matching tokens
@@ -89,12 +89,15 @@ typedef struct iree_tokenizer_vocab_trie_t {
 // |tokens| is the array of token entries.
 // |token_count| is the number of tokens in the array.
 // |string_table| contains the UTF-8 string data referenced by tokens.
+// With |byte_level| enabled, keys are the input bytes represented by the
+// GPT-2 alphabet. Spellings outside that alphabet cannot match. With it
+// disabled, keys are the spelling bytes themselves, including embedded NULs.
 // |allocator| is used for trie storage allocation.
 // |out_trie| receives the built trie on success or NULL on failure.
 iree_status_t iree_tokenizer_vocab_trie_build(
     const iree_tokenizer_token_t* tokens, iree_host_size_t token_count,
-    iree_const_byte_span_t string_table, iree_allocator_t allocator,
-    iree_tokenizer_vocab_trie_t** out_trie);
+    iree_const_byte_span_t string_table, bool byte_level,
+    iree_allocator_t allocator, iree_tokenizer_vocab_trie_t** out_trie);
 
 // Frees a trie built by iree_tokenizer_vocab_trie_build.
 void iree_tokenizer_vocab_trie_free(iree_tokenizer_vocab_trie_t* trie);

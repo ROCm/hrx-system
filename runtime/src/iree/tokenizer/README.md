@@ -141,8 +141,10 @@ unmodified normalized bytes. Otherwise matching and segmentation share
 the transform ring.
 
 For a Hugging Face ByteLevel pre-tokenizer, the segmenter handles the
-optional regex split. The BPE model maps bytes within each segment to the
-ByteLevel alphabet. The normalizer sees the original text.
+optional regex split. The BPE model indexes each ByteLevel spelling by its
+input bytes at load time. For example, a prefix lookup follows a single
+space byte for `Ġ` (U+0120). The vocabulary keeps the original spelling
+for token lookup and decoding. The normalizer sees the original text.
 
 ### Streaming Decode Pipeline
 

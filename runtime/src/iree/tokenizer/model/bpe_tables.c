@@ -6,6 +6,7 @@
 
 #include <string.h>
 
+#include "iree/tokenizer/byte_level_tables.h"
 #include "iree/tokenizer/model/bpe_state.h"
 
 // Records the actual final merge, not the first dictionary rule producing the
@@ -160,7 +161,10 @@ iree_status_t iree_tokenizer_bpe_build_backtrack_tables(
   }
   iree_allocator_free(model->allocator, history);
 
-  // A prefix can only be used once all token histories are known.
+  // Link proper prefixes once all histories are known. Walk each spelling
+  // in the same alphabet and at the same symbol boundaries as the encoder.
+  const bool byte_level =
+      iree_any_bit_set(model->flags, IREE_TOKENIZER_BPE_FLAG_BYTE_LEVEL_INPUT);
   for (iree_host_size_t i = 0; i < capacity; ++i) {
     uint32_t longest_prefix = UINT32_MAX;
     iree_string_view_t text =
@@ -168,15 +172,17 @@ iree_status_t iree_tokenizer_bpe_build_backtrack_tables(
     iree_tokenizer_trie_cursor_t cursor;
     iree_tokenizer_trie_cursor_reset(&cursor, model->trie);
     iree_host_size_t character_end = 0;
-    for (iree_host_size_t j = 0; j + 1 < text.size; ++j) {
-      if (j == character_end) {
-        character_end += iree_tokenizer_bpe_character_length(
-            (const uint8_t*)text.data + j, text.size - j);
-      }
-      if (!iree_tokenizer_trie_cursor_advance(&cursor, (uint8_t)text.data[j])) {
+    for (iree_host_size_t j = 0; j + 1 < text.size;) {
+      const int32_t byte = byte_level ? iree_tokenizer_byte_level_decode_byte(
+                                            iree_unicode_utf8_decode(text, &j))
+                                      : (uint8_t)text.data[j++];
+      if (byte < 0 || j == text.size ||
+          !iree_tokenizer_trie_cursor_advance(&cursor, (uint8_t)byte)) {
         break;
       }
-      if (j + 1 != character_end) {
+      if (!byte_level &&
+          !iree_tokenizer_bpe_ends_character(
+              (const uint8_t*)text.data, text.size, j - 1, &character_end)) {
         continue;
       }
       int32_t prefix = iree_tokenizer_trie_cursor_token_id(&cursor);

@@ -25,6 +25,9 @@
 
 #include <string.h>
 
+#include "iree/base/internal/unicode.h"
+#include "iree/tokenizer/byte_level_tables.h"
+
 #define IREE_TOKENIZER_DAAC_CHILD_CACHE_CAPACITY 512
 static_assert((IREE_TOKENIZER_DAAC_CHILD_CACHE_CAPACITY &
                (IREE_TOKENIZER_DAAC_CHILD_CACHE_CAPACITY - 1)) == 0,
@@ -213,39 +216,44 @@ static iree_status_t iree_tokenizer_daac_add_child(
 // Builder - Temporary Trie Construction
 //===----------------------------------------------------------------------===//
 
-// Inserts a token string into the temporary trie.
+// Insert one edge per input byte. Literal spellings outside the GPT-2
+// alphabet can be added tokens but cannot terminate a ByteLevel match.
 static iree_status_t iree_tokenizer_daac_builder_insert(
-    iree_tokenizer_daac_builder_t* builder, const uint8_t* string,
-    iree_host_size_t length, int32_t token_id) {
+    iree_tokenizer_daac_builder_t* builder, iree_string_view_t text,
+    bool byte_level, int32_t token_id) {
   uint32_t node_index = 0;
-
-  for (iree_host_size_t i = 0; i < length; ++i) {
-    uint8_t byte = string[i];
-
-    // Look for existing child with this byte.
+  iree_host_size_t depth = 0;
+  iree_host_size_t position = 0;
+  iree_status_t status = iree_ok_status();
+  while (position < text.size) {
+    iree_host_size_t next = position;
+    const int32_t byte = byte_level ? iree_tokenizer_byte_level_decode_byte(
+                                          iree_unicode_utf8_decode(text, &next))
+                                    : (uint8_t)text.data[next++];
+    if (byte < 0) {
+      break;
+    }
     uint32_t previous_sibling = UINT32_MAX;
     uint32_t child_index = iree_tokenizer_daac_find_child(
-        builder, node_index, byte, &previous_sibling);
-
-    if (child_index != UINT32_MAX) {
-      // Child exists, follow it.
-      node_index = child_index;
-    } else {
-      // Create new child.
-      uint32_t new_child = 0;
-      IREE_RETURN_IF_ERROR(iree_tokenizer_daac_add_child(
-          builder, node_index, byte, previous_sibling, &new_child));
-      node_index = new_child;
+        builder, node_index, (uint8_t)byte, &previous_sibling);
+    if (child_index == UINT32_MAX) {
+      status = iree_tokenizer_daac_add_child(builder, node_index, (uint8_t)byte,
+                                             previous_sibling, &child_index);
+      if (!iree_status_is_ok(status)) {
+        break;
+      }
     }
+    node_index = child_index;
+    position = next;
+    ++depth;
   }
 
-  // Mark token at final node.
-  builder->nodes[node_index].token_id = token_id;
-  if (length > builder->max_depth) {
-    builder->max_depth = length;
+  if (position == text.size) {
+    builder->nodes[node_index].token_id = token_id;
+    builder->max_depth = iree_max(builder->max_depth, depth);
   }
 
-  return iree_ok_status();
+  return status;
 }
 
 //===----------------------------------------------------------------------===//
@@ -373,8 +381,8 @@ static iree_status_t iree_tokenizer_daac_freeze(
 
 iree_status_t iree_tokenizer_vocab_trie_build(
     const iree_tokenizer_token_t* tokens, iree_host_size_t token_count,
-    iree_const_byte_span_t string_table, iree_allocator_t allocator,
-    iree_tokenizer_vocab_trie_t** out_trie) {
+    iree_const_byte_span_t string_table, bool byte_level,
+    iree_allocator_t allocator, iree_tokenizer_vocab_trie_t** out_trie) {
   IREE_ASSERT_ARGUMENT(out_trie);
   *out_trie = NULL;
 
@@ -426,8 +434,10 @@ iree_status_t iree_tokenizer_vocab_trie_build(
     }
     const uint8_t* string =
         token->string_length ? string_table.data + token->string_offset : NULL;
-    status = iree_tokenizer_daac_builder_insert(
-        &builder, string, token->string_length, (int32_t)i);
+    iree_string_view_t text =
+        iree_make_string_view((const char*)string, token->string_length);
+    status = iree_tokenizer_daac_builder_insert(&builder, text, byte_level,
+                                                (int32_t)i);
   }
 
   if (iree_status_is_ok(status)) {

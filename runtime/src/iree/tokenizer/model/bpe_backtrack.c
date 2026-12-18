@@ -91,29 +91,12 @@ iree_tokenizer_bpe_prefix_t iree_tokenizer_bpe_match_prefix(
   iree_host_size_t character_end = 0;
   for (iree_host_size_t i = 0; i < size; ++i) {
     const uint8_t byte = data[i];
-    if (byte_level && (byte < 0x21 || byte > 0x7E)) {
-      // Outside printable ASCII the byte alphabet maps to two UTF-8 bytes.
-      const iree_tokenizer_byte_level_utf8_t* utf8 =
-          &iree_tokenizer_byte_level_utf8[byte];
-      if (!iree_tokenizer_trie_cursor_advance(&cursor, utf8->bytes[0]) ||
-          !iree_tokenizer_trie_cursor_advance(&cursor, utf8->bytes[1])) {
-        break;
-      }
-    } else {
-      if (!iree_tokenizer_trie_cursor_advance(&cursor, byte)) {
-        break;
-      }
-      // In a character model a valid codepoint is one initial symbol.
-      // Its component bytes cannot match dictionary entries independently.
-      if (byte >= 0x80) {
-        if (i >= character_end) {
-          character_end =
-              i + iree_tokenizer_bpe_character_length(data + i, size - i);
-        }
-        if (i + 1 < character_end) {
-          continue;
-        }
-      }
+    if (!iree_tokenizer_trie_cursor_advance(&cursor, byte)) {
+      break;
+    }
+    if (!byte_level &&
+        !iree_tokenizer_bpe_ends_character(data, size, i, &character_end)) {
+      continue;
     }
     int32_t token = iree_tokenizer_trie_cursor_token_id(&cursor);
     if (token >= 0) {

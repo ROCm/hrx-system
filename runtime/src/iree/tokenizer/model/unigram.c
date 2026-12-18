@@ -774,7 +774,8 @@ iree_status_t iree_tokenizer_unigram_model_allocate(
         iree_tokenizer_vocab_lookup(vocab, iree_make_string_view(spelling, 6));
   }
   status = iree_tokenizer_vocab_trie_build(tokens, token_count, strings,
-                                           allocator, &model->trie);
+                                           /*byte_level=*/false, allocator,
+                                           &model->trie);
   if (iree_status_is_ok(status)) {
     iree_tokenizer_model_initialize(&model->base,
                                     &iree_tokenizer_unigram_model_vtable,

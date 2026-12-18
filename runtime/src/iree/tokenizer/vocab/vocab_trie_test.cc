@@ -37,6 +37,16 @@ std::vector<uint8_t> BuildStringTable(
   return table;
 }
 
+// Drop the source descriptors and spellings before traversing the trie.
+iree_status_t BuildTrie(const std::vector<std::string>& strings,
+                        iree_tokenizer_vocab_trie_t** out_trie) {
+  std::vector<iree_tokenizer_token_t> tokens;
+  auto table = BuildStringTable(strings, &tokens);
+  return iree_tokenizer_vocab_trie_build(
+      tokens.data(), tokens.size(), {table.data(), table.size()},
+      /*byte_level=*/false, iree_allocator_system(), out_trie);
+}
+
 // Helper to traverse a trie with a cursor and collect all matching token IDs.
 std::vector<std::pair<int32_t, size_t>> TraverseTrie(
     const iree_tokenizer_vocab_trie_t* trie, const std::string& input) {
@@ -61,7 +71,8 @@ TEST(VocabTrieTest, EmptyVocab) {
   iree_tokenizer_vocab_trie_t* trie = nullptr;
   iree_const_byte_span_t empty_table = iree_const_byte_span_empty();
   IREE_ASSERT_OK(iree_tokenizer_vocab_trie_build(
-      nullptr, 0, empty_table, iree_allocator_system(), &trie));
+      nullptr, 0, empty_table, /*byte_level=*/false, iree_allocator_system(),
+      &trie));
   ASSERT_NE(trie, nullptr);
 
   EXPECT_EQ(iree_tokenizer_vocab_trie_max_depth(trie), 0u);
@@ -78,7 +89,8 @@ TEST(VocabTrieTest, EmptySpellingMatchesOnlyAtRoot) {
   iree_tokenizer_token_t token = {};
   iree_tokenizer_vocab_trie_t* trie = nullptr;
   IREE_ASSERT_OK(iree_tokenizer_vocab_trie_build(
-      &token, 1, iree_const_byte_span_empty(), iree_allocator_system(), &trie));
+      &token, 1, iree_const_byte_span_empty(), /*byte_level=*/false,
+      iree_allocator_system(), &trie));
   iree_tokenizer_trie_cursor_t cursor;
   iree_tokenizer_trie_cursor_reset(&cursor, trie);
   EXPECT_EQ(iree_tokenizer_trie_cursor_token_id(&cursor), 0);
@@ -88,14 +100,8 @@ TEST(VocabTrieTest, EmptySpellingMatchesOnlyAtRoot) {
 }
 
 TEST(VocabTrieTest, SingleToken) {
-  std::vector<iree_tokenizer_token_t> tokens;
-  auto table = BuildStringTable({"hello"}, &tokens);
-  iree_const_byte_span_t table_span = {table.data(), table.size()};
-
   iree_tokenizer_vocab_trie_t* trie = nullptr;
-  IREE_ASSERT_OK(
-      iree_tokenizer_vocab_trie_build(tokens.data(), tokens.size(), table_span,
-                                      iree_allocator_system(), &trie));
+  IREE_ASSERT_OK(BuildTrie({"hello"}, &trie));
   ASSERT_NE(trie, nullptr);
 
   EXPECT_EQ(iree_tokenizer_vocab_trie_max_depth(trie), 5u);
@@ -124,14 +130,8 @@ TEST(VocabTrieTest, SingleToken) {
 }
 
 TEST(VocabTrieTest, MultipleTokensNoSharedPrefix) {
-  std::vector<iree_tokenizer_token_t> tokens;
-  auto table = BuildStringTable({"the", "quick", "brown", "fox"}, &tokens);
-  iree_const_byte_span_t table_span = {table.data(), table.size()};
-
   iree_tokenizer_vocab_trie_t* trie = nullptr;
-  IREE_ASSERT_OK(
-      iree_tokenizer_vocab_trie_build(tokens.data(), tokens.size(), table_span,
-                                      iree_allocator_system(), &trie));
+  IREE_ASSERT_OK(BuildTrie({"the", "quick", "brown", "fox"}, &trie));
   ASSERT_NE(trie, nullptr);
 
   EXPECT_EQ(iree_tokenizer_vocab_trie_max_depth(trie),
@@ -158,14 +158,8 @@ TEST(VocabTrieTest, MultipleTokensNoSharedPrefix) {
 
 TEST(VocabTrieTest, SharedPrefixes) {
   // Tokens that share prefixes: "a", "ab", "abc", "abcd"
-  std::vector<iree_tokenizer_token_t> tokens;
-  auto table = BuildStringTable({"a", "ab", "abc", "abcd"}, &tokens);
-  iree_const_byte_span_t table_span = {table.data(), table.size()};
-
   iree_tokenizer_vocab_trie_t* trie = nullptr;
-  IREE_ASSERT_OK(
-      iree_tokenizer_vocab_trie_build(tokens.data(), tokens.size(), table_span,
-                                      iree_allocator_system(), &trie));
+  IREE_ASSERT_OK(BuildTrie({"a", "ab", "abc", "abcd"}, &trie));
   ASSERT_NE(trie, nullptr);
 
   EXPECT_EQ(iree_tokenizer_vocab_trie_max_depth(trie), 4u);
@@ -199,14 +193,8 @@ TEST(VocabTrieTest, SharedPrefixes) {
 
 TEST(VocabTrieTest, BranchingTokens) {
   // Tokens that branch: "cat", "car", "cab", "can"
-  std::vector<iree_tokenizer_token_t> tokens;
-  auto table = BuildStringTable({"cat", "car", "cab", "can"}, &tokens);
-  iree_const_byte_span_t table_span = {table.data(), table.size()};
-
   iree_tokenizer_vocab_trie_t* trie = nullptr;
-  IREE_ASSERT_OK(
-      iree_tokenizer_vocab_trie_build(tokens.data(), tokens.size(), table_span,
-                                      iree_allocator_system(), &trie));
+  IREE_ASSERT_OK(BuildTrie({"cat", "car", "cab", "can"}, &trie));
   ASSERT_NE(trie, nullptr);
 
   // All tokens have same length.
@@ -241,14 +229,8 @@ TEST(VocabTrieTest, BranchingTokens) {
 
 TEST(VocabTrieTest, LongToken) {
   std::string long_token(100, 'x');
-  std::vector<iree_tokenizer_token_t> tokens;
-  auto table = BuildStringTable({long_token, "short"}, &tokens);
-  iree_const_byte_span_t table_span = {table.data(), table.size()};
-
   iree_tokenizer_vocab_trie_t* trie = nullptr;
-  IREE_ASSERT_OK(
-      iree_tokenizer_vocab_trie_build(tokens.data(), tokens.size(), table_span,
-                                      iree_allocator_system(), &trie));
+  IREE_ASSERT_OK(BuildTrie({long_token, "short"}, &trie));
   ASSERT_NE(trie, nullptr);
 
   EXPECT_EQ(iree_tokenizer_vocab_trie_max_depth(trie), 100u);
@@ -272,14 +254,8 @@ TEST(VocabTrieTest, BinaryData) {
   binary_token.push_back('\xFF');
   binary_token.push_back('\x80');
 
-  std::vector<iree_tokenizer_token_t> tokens;
-  auto table = BuildStringTable({binary_token, "ascii"}, &tokens);
-  iree_const_byte_span_t table_span = {table.data(), table.size()};
-
   iree_tokenizer_vocab_trie_t* trie = nullptr;
-  IREE_ASSERT_OK(
-      iree_tokenizer_vocab_trie_build(tokens.data(), tokens.size(), table_span,
-                                      iree_allocator_system(), &trie));
+  IREE_ASSERT_OK(BuildTrie({binary_token, "ascii"}, &trie));
   ASSERT_NE(trie, nullptr);
 
   // Manual traversal for binary data.
@@ -291,6 +267,22 @@ TEST(VocabTrieTest, BinaryData) {
   EXPECT_EQ(iree_tokenizer_trie_cursor_token_id(&cursor), 0);
   EXPECT_EQ(iree_tokenizer_trie_cursor_depth(&cursor), 3u);
 
+  iree_tokenizer_vocab_trie_free(trie);
+}
+
+TEST(VocabTrieTest, ByteLevelKeysUseInputBytes) {
+  // Ġ and Ā represent space and NUL. A literal space must not shadow Ġ.
+  // A suffix outside the alphabet must not terminate at its last valid byte.
+  std::vector<iree_tokenizer_token_t> tokens;
+  auto table = BuildStringTable({"Ġ", "ĠĀ", " ", "ĠĀ☃", "Ġ\xFF"}, &tokens);
+  iree_tokenizer_vocab_trie_t* trie = nullptr;
+  IREE_ASSERT_OK(iree_tokenizer_vocab_trie_build(
+      tokens.data(), tokens.size(), {table.data(), table.size()},
+      /*byte_level=*/true, iree_allocator_system(), &trie));
+  EXPECT_EQ(iree_tokenizer_vocab_trie_max_depth(trie), 2u);
+  const std::vector<std::pair<int32_t, size_t>> prefixes = {{0, 1}, {1, 2}};
+  EXPECT_EQ(TraverseTrie(trie, std::string(" \0", 2)), prefixes);
+  EXPECT_TRUE(TraverseTrie(trie, "Ġ").empty());
   iree_tokenizer_vocab_trie_free(trie);
 }
 
@@ -310,7 +302,7 @@ TEST(VocabTrieTest, FullByteAlphabet) {
     auto table = BuildStringTable(strings, &tokens);
     IREE_ASSERT_OK(iree_tokenizer_vocab_trie_build(
         tokens.data(), tokens.size(), {table.data(), table.size()},
-        allocator.allocator(), &trie));
+        /*byte_level=*/false, allocator.allocator(), &trie));
   }
   // Only the immutable slab escapes; temporary nodes and the source vocabulary
   // need not remain alive.
@@ -331,12 +323,8 @@ TEST(VocabTrieTest, DistantSiblingsSurvivePlacementWindowWraparound) {
   const std::string path(513, '\0');
   std::vector<std::string> strings = {path, std::string(1, '\xff'),
                                       path.substr(0, 257) + '\xff'};
-  std::vector<iree_tokenizer_token_t> tokens;
-  auto table = BuildStringTable(strings, &tokens);
   iree_tokenizer_vocab_trie_t* trie = nullptr;
-  IREE_ASSERT_OK(iree_tokenizer_vocab_trie_build(
-      tokens.data(), tokens.size(), {table.data(), table.size()},
-      iree_allocator_system(), &trie));
+  IREE_ASSERT_OK(BuildTrie(strings, &trie));
   for (size_t i = 0; i < strings.size(); ++i) {
     auto matches = TraverseTrie(trie, strings[i]);
     ASSERT_EQ(matches.size(), 1u);
@@ -362,9 +350,9 @@ TEST(VocabTrieTest, ConstructionStorageAndAllocationFailures) {
   // per node. This dense trie also fits one 8-byte lookup slot per node.
   allocator.remaining_bytes = (4 * 16 + 8) * (table.size() + 1);
   iree_tokenizer_vocab_trie_t* trie = nullptr;
-  IREE_ASSERT_OK(iree_tokenizer_vocab_trie_build(tokens.data(), tokens.size(),
-                                                 {table.data(), table.size()},
-                                                 allocator.allocator(), &trie));
+  IREE_ASSERT_OK(iree_tokenizer_vocab_trie_build(
+      tokens.data(), tokens.size(), {table.data(), table.size()},
+      /*byte_level=*/false, allocator.allocator(), &trie));
   EXPECT_EQ(allocator.live_count, 1u);
   // Heap calls scale with backing storage, not the many thousands of nodes.
   EXPECT_LT(allocator.allocation_count, 64u);
@@ -385,9 +373,9 @@ TEST(VocabTrieTest, ConstructionStorageAndAllocationFailures) {
     trie = nullptr;
     IREE_EXPECT_STATUS_IS(
         IREE_STATUS_RESOURCE_EXHAUSTED,
-        iree_tokenizer_vocab_trie_build(tokens.data(), tokens.size(),
-                                        {table.data(), table.size()},
-                                        failing_allocator.allocator(), &trie));
+        iree_tokenizer_vocab_trie_build(
+            tokens.data(), tokens.size(), {table.data(), table.size()},
+            /*byte_level=*/false, failing_allocator.allocator(), &trie));
     EXPECT_EQ(trie, nullptr);
     EXPECT_EQ(failing_allocator.live_count, 0u);
   }
@@ -401,9 +389,9 @@ TEST(VocabTrieTest, InvalidTokenAfterPartialConstruction) {
   iree_tokenizer_vocab_trie_t* trie = nullptr;
   IREE_EXPECT_STATUS_IS(
       IREE_STATUS_INVALID_ARGUMENT,
-      iree_tokenizer_vocab_trie_build(tokens.data(), tokens.size(),
-                                      {table.data(), table.size()},
-                                      allocator.allocator(), &trie));
+      iree_tokenizer_vocab_trie_build(
+          tokens.data(), tokens.size(), {table.data(), table.size()},
+          /*byte_level=*/false, allocator.allocator(), &trie));
   EXPECT_EQ(trie, nullptr);
   EXPECT_EQ(allocator.live_count, 0u);
 }
@@ -415,14 +403,8 @@ TEST(VocabTrieTest, ManyTokens) {
     strings.push_back("token_" + std::to_string(i));
   }
 
-  std::vector<iree_tokenizer_token_t> tokens;
-  auto table = BuildStringTable(strings, &tokens);
-  iree_const_byte_span_t table_span = {table.data(), table.size()};
-
   iree_tokenizer_vocab_trie_t* trie = nullptr;
-  IREE_ASSERT_OK(
-      iree_tokenizer_vocab_trie_build(tokens.data(), tokens.size(), table_span,
-                                      iree_allocator_system(), &trie));
+  IREE_ASSERT_OK(BuildTrie(strings, &trie));
   ASSERT_NE(trie, nullptr);
 
   // A spelling may have multiple proper prefixes. Its last match is exact.
@@ -440,14 +422,8 @@ TEST(VocabTrieTest, ManyTokens) {
 }
 
 TEST(VocabTrieTest, CursorResetMidTraversal) {
-  std::vector<iree_tokenizer_token_t> tokens;
-  auto table = BuildStringTable({"abc", "xyz"}, &tokens);
-  iree_const_byte_span_t table_span = {table.data(), table.size()};
-
   iree_tokenizer_vocab_trie_t* trie = nullptr;
-  IREE_ASSERT_OK(
-      iree_tokenizer_vocab_trie_build(tokens.data(), tokens.size(), table_span,
-                                      iree_allocator_system(), &trie));
+  IREE_ASSERT_OK(BuildTrie({"abc", "xyz"}, &trie));
   ASSERT_NE(trie, nullptr);
 
   iree_tokenizer_trie_cursor_t cursor;
@@ -486,49 +462,15 @@ TEST(VocabTrieTest, NullTrieHandling) {
 }
 
 TEST(VocabTrieTest, UnusedTokensSkipped) {
-  // Create tokens where some are marked as UNUSED (gap tokens).
-  std::vector<uint8_t> table;
   std::vector<iree_tokenizer_token_t> tokens;
-
-  // Token 0: "hello" (normal)
-  {
-    iree_tokenizer_token_t token = {
-        .string_offset = static_cast<uint32_t>(table.size()),
-        .string_length = 5,
-        .attributes = IREE_TOKENIZER_TOKEN_ATTR_NONE,
-    };
-    tokens.push_back(token);
-    table.insert(table.end(), {'h', 'e', 'l', 'l', 'o'});
-  }
-
-  // Token 1: "gap" (UNUSED - should be skipped)
-  {
-    iree_tokenizer_token_t token = {
-        .string_offset = static_cast<uint32_t>(table.size()),
-        .string_length = 3,
-        .attributes = IREE_TOKENIZER_TOKEN_ATTR_UNUSED,
-    };
-    tokens.push_back(token);
-    table.insert(table.end(), {'g', 'a', 'p'});
-  }
-
-  // Token 2: "world" (normal)
-  {
-    iree_tokenizer_token_t token = {
-        .string_offset = static_cast<uint32_t>(table.size()),
-        .string_length = 5,
-        .attributes = IREE_TOKENIZER_TOKEN_ATTR_NONE,
-    };
-    tokens.push_back(token);
-    table.insert(table.end(), {'w', 'o', 'r', 'l', 'd'});
-  }
-
+  auto table = BuildStringTable({"hello", "gap", "world"}, &tokens);
+  tokens[1].attributes = IREE_TOKENIZER_TOKEN_ATTR_UNUSED;
   iree_const_byte_span_t table_span = {table.data(), table.size()};
 
   iree_tokenizer_vocab_trie_t* trie = nullptr;
-  IREE_ASSERT_OK(
-      iree_tokenizer_vocab_trie_build(tokens.data(), tokens.size(), table_span,
-                                      iree_allocator_system(), &trie));
+  IREE_ASSERT_OK(iree_tokenizer_vocab_trie_build(
+      tokens.data(), tokens.size(), table_span,
+      /*byte_level=*/false, iree_allocator_system(), &trie));
   ASSERT_NE(trie, nullptr);
 
   // "hello" should be found with ID 0.

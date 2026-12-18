@@ -141,6 +141,8 @@ iree_runtime_cc_library(
     deps = [
         ":token",
         "//runtime/src/iree/base",
+        "//runtime/src/iree/base/internal:unicode",
+        "//runtime/src/iree/tokenizer:byte_level_tables",
     ],
 )
 

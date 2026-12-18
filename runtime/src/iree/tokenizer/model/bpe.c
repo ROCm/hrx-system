@@ -111,12 +111,14 @@ iree_status_t iree_tokenizer_bpe_model_allocate(
                                     &iree_tokenizer_bpe_model_vtable,
                                     state_size, IREE_SV("BPE"));
 
-    // Build prefix trie for token lookup.
+    // Compile prefix keys in the alphabet the model receives.
     const iree_tokenizer_token_t* tokens = iree_tokenizer_vocab_tokens(vocab);
     iree_const_byte_span_t string_table =
         iree_tokenizer_vocab_string_table(vocab);
-    status = iree_tokenizer_vocab_trie_build(tokens, capacity, string_table,
-                                             allocator, &model->trie);
+    status = iree_tokenizer_vocab_trie_build(
+        tokens, capacity, string_table,
+        iree_any_bit_set(flags, IREE_TOKENIZER_BPE_FLAG_BYTE_LEVEL_INPUT),
+        allocator, &model->trie);
   }
 
   // Build merge hash table.
