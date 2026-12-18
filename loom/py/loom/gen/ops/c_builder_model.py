@@ -349,6 +349,7 @@ def extract_c_params(op: Op, shared_enums: SharedEnumMap) -> list[dict[str, Any]
                 "c_type": c_type,
                 "attr_type": attr_def.attr_type,
                 "optional": attr_def.optional,
+                "builder_flag": attr_def.enum_def.cases[0] if attr_def.builder_flag and attr_def.enum_def else None,
                 "attr_index": c_queries.resolve_attr_index(op, name, "builder"),
             }
         )
@@ -815,7 +816,11 @@ def build_flag_params(params: list[dict[str, object]]) -> list[dict[str, object]
     flagged_params = [param for param in params if optional_param_uses_build_flag(param)]
     existing_params: list[dict[str, object]] = []
     aggregate_params: list[dict[str, object]] = []
+    keyword_params: list[dict[str, object]] = []
     for param in flagged_params:
+        if param.get("builder_flag"):
+            keyword_params.append(param)
+            continue
         is_aggregate = param["kind"] == "predicate_list" or (param["kind"] == "attr" and param.get("attr_type") in _TRAILING_BUILD_FLAG_OPTIONAL_ATTR_TYPES)
         # Newly flag-controlled aggregates trail fields with established public
         # bit ordinals so enabling explicit presence does not renumber them.
@@ -823,7 +828,7 @@ def build_flag_params(params: list[dict[str, object]]) -> list[dict[str, object]
             aggregate_params.append(param)
         else:
             existing_params.append(param)
-    return existing_params + aggregate_params
+    return existing_params + aggregate_params + keyword_params
 
 
 def build_flags_type_name(prefix: str) -> str:
@@ -845,6 +850,8 @@ def build_flag_bit_literal(flag_count: int) -> str:
 
 
 def build_flag_bit_name(prefix: str, param: dict[str, object]) -> str:
+    if keyword := param.get("builder_flag"):
+        return f"{prefix.upper()}_BUILD_FLAG_{keyword.keyword.upper()}"
     return f"{prefix.upper()}_BUILD_FLAG_HAS_{str(param['name']).upper()}"
 
 
@@ -857,6 +864,8 @@ def build_c_param_list(op: Op, params: list[dict[str, object]], layout: FieldLay
     if build_flag_params(params):
         c_params.append(f"{build_flags_type_name(prefix)} build_flags")
     for param in params:
+        if param.get("builder_flag"):
+            continue
         opt = "loom_optional " if param.get("optional") else ""
         consume = "loom_may_consume " if param.get("may_consume") else ""
         name = c_parameter_name(param["name"])

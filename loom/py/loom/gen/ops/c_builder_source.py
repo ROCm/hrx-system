@@ -1071,6 +1071,8 @@ def _generate_builder_implementation(
                 "any": name,
             }
             constructor = constructor_map.get(attr_type, name)
+            if keyword := param.get("builder_flag"):
+                constructor = f"loom_attr_enum({keyword.value})"
             optional_flag = c_builder_model.build_flag_bit_name(prefix, param) if c_builder_model.optional_param_uses_build_flag(param) else ""
             if attr_type == "f64_array":
                 storage = f"_{field_name}_storage"

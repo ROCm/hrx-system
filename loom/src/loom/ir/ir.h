@@ -1345,6 +1345,9 @@ typedef struct loom_func_like_vtable_t {
   // LOOM_ATTR_INDEX_NONE if absent.
   uint8_t effect_contract_attr_index;
 
+  // Optional nothrow promise. LOOM_ATTR_INDEX_NONE for other callables.
+  uint8_t raise_contract_attr_index;
+
   // Index of optional boundary flags in [arguments | results] order, or
   // LOOM_ATTR_INDEX_NONE. Each byte stores one loom_signature_flags_t in
   // argument-then-result order.

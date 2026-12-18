@@ -159,6 +159,11 @@ def test_optional_aggregates_preserve_established_flag_ordinals() -> None:
     assert [param["name"] for param in build_flag_params(extract_c_params(op, {}))] == ["before", "after", "dict"]
 
 
+def test_presence_only_keyword_requires_one_value() -> None:
+    with pytest.raises(ValueError, match="optional single-keyword enum"):
+        AttrDef("policy", "enum", enum_def=EnumDef("Policy", [EnumCase("first", 1), EnumCase("last", 2)]), optional=True, builder_flag=True)
+
+
 def test_compact_builders_require_matching_parameter_names() -> None:
     for names in (("lhs", "rhs"), ("table", "indices")):
         op = Op(

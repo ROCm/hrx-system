@@ -22,6 +22,8 @@ typedef struct loom_call_graph_builder_t {
   iree_host_size_t node_capacity;
   // Optional local consumers of the shared traversal.
   loom_call_graph_visitor_t visitor;
+  // Whether compile-time composition participates in this graph.
+  bool include_static_calls;
   // Node whose root regions are currently being walked.
   uint16_t caller;
   // Current caller's first-seen callee symbols, including declarations.
@@ -120,7 +122,8 @@ static iree_status_t loom_call_graph_visit(void* user_data, loom_op_t* op,
   loom_call_graph_builder_t* builder = user_data;
   loom_call_like_t call = loom_call_like_cast(builder->module, op);
   if (loom_call_like_isa(call) &&
-      loom_call_graph_tracks_call_kind(loom_call_like_kind(call))) {
+      (builder->include_static_calls ||
+       loom_call_graph_tracks_call_kind(loom_call_like_kind(call)))) {
     builder->graph->call_kinds |= (uint8_t)(1u << loom_call_like_kind(call));
     IREE_RETURN_IF_ERROR(loom_call_graph_collect_edge(
         builder, loom_call_like_callee(call).symbol_id));
@@ -166,6 +169,7 @@ iree_status_t loom_call_graph_build(const loom_module_t* module,
       .arena = arena,
       .graph = out_graph,
       .visitor = options ? options->visitor : (loom_call_graph_visitor_t){0},
+      .include_static_calls = options && options->include_static_calls,
   };
   if (options && options->roots) {
     for (iree_host_size_t i = 0; i < options->root_count; ++i) {

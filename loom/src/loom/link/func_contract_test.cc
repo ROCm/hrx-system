@@ -220,6 +220,18 @@ TEST_F(LinkFuncContractTest, RejectsDifferentRetainedSourceSignature) {
       iree_string_view_equal(mismatch.field_name, IREE_SV("source_signature")));
 }
 
+TEST_F(LinkFuncContractTest, NothrowMustMatchEvenForANonRaisingDefinition) {
+  EXPECT_EQ(Check(IREE_SV("promised"), IREE_SV("nothrow_impl")).kind,
+            LOOM_LINK_FUNC_CONTRACT_MISMATCH_NONE);
+  for (const auto& mismatch :
+       {Check(IREE_SV("promised"), IREE_SV("ordinary_impl")),
+        Check(IREE_SV("selected"), IREE_SV("nothrow_impl"))}) {
+    EXPECT_EQ(mismatch.kind, LOOM_LINK_FUNC_CONTRACT_MISMATCH_FIELD);
+    EXPECT_TRUE(
+        iree_string_view_equal(mismatch.field_name, IREE_SV("nothrow")));
+  }
+}
+
 TEST_F(LinkFuncContractTest, ReadonlyRequirementAcceptsPureProvider) {
   const loom_link_func_contract_mismatch_t mismatch =
       Check(IREE_SV("readonly_source"), IREE_SV("pure_selected"));

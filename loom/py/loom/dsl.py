@@ -979,6 +979,8 @@ class AttrDef:
     enum_def: For enum and enum-array attrs, the EnumDef describing valid
         values. Required for both kinds.
     optional: If True, this attribute may be absent.
+    builder_flag: A closed, optional single-keyword enum is supplied to C
+        builders by its presence bit alone.
     elide_default: If True, inline AttrDict text printing omits this
         zero/false scalar attribute when its value equals default, and parsing
         restores the default when the attribute is omitted from that inline
@@ -1013,8 +1015,20 @@ class AttrDef:
     bare_identifier: bool = False
     executable_predicates: bool = False
     elide_empty: bool = False
+    builder_flag: bool = False
 
     def __post_init__(self) -> None:
+        if self.builder_flag and not (
+            self.optional
+            and self.attr_type == ATTR_TYPE_ENUM
+            and not self.open_enum
+            and self.enum_def
+            and len(self.enum_def.cases) == 1
+        ):
+            raise ValueError(
+                f"AttrDef '{self.name}': builder_flag requires "
+                "an optional single-keyword enum"
+            )
         if self.attr_type not in _VALID_ATTR_TYPES:
             raise ValueError(
                 f"AttrDef '{self.name}': invalid attr_type "
@@ -5996,6 +6010,8 @@ class FuncLikeInterface(NamedTuple):
     cc: str | None = None
     # Callable effect-contract enum attr. None if not applicable.
     effect_contract: str | None = None
+    # Optional promise that no deliberate raise escapes this function.
+    raise_contract: str | None = None
     # Compact boundary flags in argument-then-result order. Zero entries carry
     # no additional contract; the access enum describes the low subfield.
     signature_flags: str | None = None

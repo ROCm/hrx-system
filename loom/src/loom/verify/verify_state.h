@@ -151,6 +151,16 @@ typedef struct loom_verify_state_t {
   // Functions awaiting access-bound checks after structural verification.
   struct loom_verify_argument_access_t* argument_access;
 
+  // Roots of the deferred escape proof. Unannotated programs allocate none.
+  struct {
+    // Definitions with explicit promises, in verification order.
+    loom_symbol_id_t* roots;
+    // Number of promised definitions.
+    iree_host_size_t count;
+    // Allocated root slots.
+    iree_host_size_t capacity;
+  } nothrow;
+
   // Active definitions filtered by the innermost isolation boundary.
   struct {
     // Value-ID indexed definition depth plus one; zero means undefined.

@@ -110,13 +110,25 @@ EffectContract = EnumDef(
         EnumCase(
             "readonly",
             2,
-            doc="May deterministically read memory but has no other effects.",
+            doc="May deterministically read memory but has no other payload effects.",
         ),
     ],
     doc=("Callable effect contract. Absent (0) means unspecified (conservative)."),
     c_type="loom_callable_effect_contract_t",
     c_const_prefix="LOOM_CALLABLE_EFFECT_CONTRACT",
     c_include="loom/ir/ir.h",
+)
+
+RaiseContract = EnumDef(
+    "RaiseContract",
+    [
+        EnumCase(
+            "nothrow",
+            1,
+            doc="No deliberate raise escapes the callable. It can still handle a raise, return an error value, suspend, or fail terminally.",
+        ),
+    ],
+    doc="Without a promise, an opaque callee may raise independently of its payload effects.",
 )
 
 ArgumentAccess = EnumDef(
@@ -281,6 +293,7 @@ func_abi_c_signature_attr = ParameterizedAttrDef(
 )
 
 _RETAIN_ATTR = AttrDef("retain", "enum", enum_def=Retain, optional=True)
+_RAISE_CONTRACT = AttrDef("raise_contract", "enum", enum_def=RaiseContract, optional=True, builder_flag=True)
 
 # ============================================================================
 # Shared format fragments
@@ -298,6 +311,7 @@ _MODIFIER_FORMAT: list[FormatElement] = [
     OptionalGroup([Attr("retain")], anchor="retain"),
     OptionalGroup([Attr("cc")], anchor="cc"),
     OptionalGroup([Attr("effect_contract")], anchor="effect_contract"),
+    OptionalGroup([Attr("raise_contract")], anchor="raise_contract"),
     OptionalGroup([Attr("temperature")], anchor="temperature"),
     OptionalGroup([Attr("inline_policy")], anchor="inline_policy"),
 ]
@@ -455,6 +469,7 @@ _FUNC_LIKE_COMMON: dict[str, Any] = dict(
     visibility="visibility",
     cc="cc",
     effect_contract="effect_contract",
+    raise_contract="raise_contract",
     signature_flags="signature_flags",
     temperature="temperature",
     inline_policy="inline_policy",
@@ -498,6 +513,7 @@ func_def = Op(
         *_CONTRACT_ATTRS,
         _RETAIN_ATTR,
         target_requirements_attr(),
+        _RAISE_CONTRACT,
     ],
     symbol_def=SymbolDefinition(
         field="callee",
@@ -525,6 +541,7 @@ func_def = Op(
         "func.def @negate(%input: f32) -> (f32) {\n  func.return %input : f32\n}",
         "func.def public device @entry(%a: f32) -> (f32) {\n  func.return %a : f32\n}",
         "func.def public pure @add(%a: f32, %b: f32) -> (f32) {\n  func.return %a : f32\n}",
+        "func.def nothrow @forward(%cause: error) -> (error) {\n  func.return %cause : error\n}",
         "func.def cold noinline @serializer(%a: f32) -> (f32) {\n  func.return %a : f32\n}",
     ],
 )
@@ -540,7 +557,7 @@ func_decl = Op(
     doc="External function declaration. Callable by name via func.call.",
     traits=[SYMBOL_DEFINE],
     operands=[Operand("args", ANY, variadic=True)],
-    attrs=[*_DECL_ATTRS, target_requirements_attr()],
+    attrs=[*_DECL_ATTRS, target_requirements_attr(), _RAISE_CONTRACT],
     symbol_def=SymbolDefinition(
         field="callee",
         name="function",
@@ -559,6 +576,7 @@ func_decl = Op(
         *_IMPORT_FORMAT,
         OptionalGroup([Attr("cc")], anchor="cc"),
         OptionalGroup([Attr("effect_contract")], anchor="effect_contract"),
+        OptionalGroup([Attr("raise_contract")], anchor="raise_contract"),
         OptionalGroup([Attr("temperature")], anchor="temperature"),
         OptionalGroup([Attr("inline_policy")], anchor="inline_policy"),
         *_TARGET_FORMAT,
@@ -573,6 +591,7 @@ func_decl = Op(
         "func.decl hot inline @tiny(%a: f32) -> (f32)",
         'func.decl public import("hal") @hal_buffer_view_create(%a: i32) -> (i64)',
         'func.decl import("hal", "buffer_view.create") @hal_buffer_view_create(%a: i32) -> (i64)',
+        'func.decl import("trace") nothrow @complete(%id: i64)',
     ],
 )
 

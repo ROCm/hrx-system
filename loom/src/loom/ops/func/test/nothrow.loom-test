@@ -1,0 +1,163 @@
+// RUN: verify
+
+// A nonempty error result is just a value.
+func.def nothrow @failure() -> (error) {
+  %cause = error.constant<out_of_range> "empty input" : error
+  func.return %cause : error
+}
+
+// ====
+
+// RUN: verify
+
+// Only one member of this recursive component can let a raise escape.
+func.def nothrow @handle(%cause: error, %more: i1) -> (error) {
+  %value = scf.try -> (error) {
+    func.call @recurse(%cause, %more) : (error, i1)
+    %ok = error.none : error
+    scf.yield %ok : error
+  } catch(%raised: error) {
+    scf.yield %raised : error
+  }
+  func.return %value : error
+}
+
+func.def @recurse(%cause: error, %more: i1) {
+  scf.if %more {
+    %handled = func.call @handle(%cause, %more) : (error, i1) -> (error)
+    test.use %handled : error
+  }
+  scf.throw %cause : error
+}
+
+// ====
+
+// RUN: verify
+
+func.def nothrow @two_sites(%cause: error) {
+  scf.try {
+    func.call @raise(%cause) : (error)
+  } catch(%handled: error) {
+  }
+  // ERROR@+1: STRUCTURE/073 "can raise out of nothrow function '@two_sites'"
+  func.call @raise(%cause) : (error)
+  func.return
+}
+
+func.def @raise(%cause: error) {
+  scf.throw %cause : error
+}
+
+// ====
+
+// RUN: verify
+
+func.decl import("request") pure @check()
+
+func.def nothrow @rethrow() {
+  scf.try {
+    func.call pure @check() : ()
+  } catch(%cause: error) {
+    // ERROR@+1: STRUCTURE/073
+    scf.throw %cause : error
+  }
+  func.return
+}
+
+// ====
+
+// RUN: verify
+
+func.decl import("request") @check()
+
+func.def nothrow @cleanup() {
+  scf.try {
+    func.call @check() : ()
+  } catch(%cause: error) {
+  } finally {
+    // ERROR@+1: STRUCTURE/073
+    func.call @check() : ()
+  }
+  func.return
+}
+
+// ====
+
+// RUN: verify
+
+func.decl import("request") nothrow @check()
+
+func.decl import("request") @report()
+
+func.def nothrow @unreachable() {
+  scf.try {
+    func.call @check() : ()
+  } catch(%cause: error) {
+    func.call @report() : ()
+    scf.throw %cause : error
+  }
+  func.return
+}
+
+// ====
+
+// RUN: verify
+
+func.decl import("request") @check()
+
+func.def nothrow @enclosing() {
+  scf.try {
+    scf.try {
+      func.call @check() : ()
+    } catch(%cause: error) {
+      scf.throw %cause : error
+    } finally {
+      func.call @check() : ()
+    }
+  } catch(%handled: error) {
+  }
+  func.return
+}
+
+// ====
+
+// RUN: verify
+
+// A recursive cycle cannot raise on its own. It may still never return.
+func.def nothrow @first() {
+  func.call @second() : ()
+  func.return
+}
+
+func.def @second() {
+  func.call @first() : ()
+  func.return
+}
+
+// ====
+
+// RUN: verify
+
+// Without a selected provider the family does not bound exceptional control.
+template.decl @family(%value: i32) -> (i32)
+
+func.def nothrow @unresolved(%value: i32) -> (i32) {
+  // ERROR@+1: STRUCTURE/073
+  %result = template.apply<@family>(%value) pure : (i32) -> (i32)
+  func.return %result : i32
+}
+
+// ====
+
+// RUN: verify
+
+template.decl @family(%value: i32) -> (i32)
+
+template.def<@family> @identity(%value: i32) -> (i32) {
+  template.return %value : i32
+}
+
+func.def nothrow @resolved(%value: i32) -> (i32) {
+  %result = template.call @identity(%value) : (i32) -> (i32)
+  func.return %result : i32
+}

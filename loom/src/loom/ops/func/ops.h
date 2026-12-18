@@ -426,6 +426,12 @@ typedef enum loom_func_retain_e {
   LOOM_FUNC_RETAIN_COUNT_ = 2,
 } loom_func_retain_t;
 
+// Without a promise, an opaque callee may raise independently of its payload effects.
+typedef enum loom_func_raise_contract_e {
+  LOOM_FUNC_RAISE_CONTRACT_NOTHROW = 1,
+  LOOM_FUNC_RAISE_CONTRACT_COUNT_ = 2,
+} loom_func_raise_contract_t;
+
 // LOOM_OP_FUNC_DEF: Function definition. Callable by name via func.call. Function arguments retain their initial values throughout the body, including in dependent result types and predicates. The entry block has no internal predecessors; CFG loops carry changing values on separate header blocks.
 // func.def @negate(%input: f32) -> (f32) {
 //   func.return %input : f32
@@ -449,6 +455,7 @@ LOOM_DEFINE_ATTR_STRING(loom_func_def_export_symbol, 13)
 LOOM_DEFINE_ATTR_DICT(loom_func_def_export_attrs, 14)
 LOOM_DEFINE_ATTR_ENUM_TYPED(loom_func_def_retain, 15, loom_func_retain_t)
 LOOM_DEFINE_ATTR_PARAMETERIZED_ARRAY(loom_func_def_requires, 16)
+LOOM_DEFINE_ATTR_ENUM_TYPED(loom_func_def_raise_contract, 17, loom_func_raise_contract_t)
 LOOM_DEFINE_REGION(loom_func_def_body, 0)
 enum loom_func_def_build_flag_bits_e {
   LOOM_FUNC_DEF_BUILD_FLAG_HAS_VISIBILITY = 1u << 0,
@@ -466,6 +473,7 @@ enum loom_func_def_build_flag_bits_e {
   LOOM_FUNC_DEF_BUILD_FLAG_HAS_SIGNATURE_FLAGS = 1u << 12,
   LOOM_FUNC_DEF_BUILD_FLAG_HAS_REQUIRES = 1u << 13,
   LOOM_FUNC_DEF_BUILD_FLAG_HAS_PREDICATES = 1u << 14,
+  LOOM_FUNC_DEF_BUILD_FLAG_NOTHROW = 1u << 15,
 };
 typedef uint32_t loom_func_def_build_flags_t;
 iree_status_t loom_func_def_build(
@@ -524,6 +532,7 @@ LOOM_DEFINE_ATTR_PREDICATE_LIST(loom_func_decl_predicates, 14)
 LOOM_DEFINE_ATTR_ENUM_TYPED(loom_func_decl_retain, 15, loom_func_retain_t)
 LOOM_DEFINE_ATTR_BYTES(loom_func_decl_signature_flags, 16)
 LOOM_DEFINE_ATTR_PARAMETERIZED_ARRAY(loom_func_decl_requires, 17)
+LOOM_DEFINE_ATTR_ENUM_TYPED(loom_func_decl_raise_contract, 18, loom_func_raise_contract_t)
 enum loom_func_decl_build_flag_bits_e {
   LOOM_FUNC_DECL_BUILD_FLAG_HAS_VISIBILITY = 1u << 0,
   LOOM_FUNC_DECL_BUILD_FLAG_HAS_RETAIN = 1u << 1,
@@ -541,6 +550,7 @@ enum loom_func_decl_build_flag_bits_e {
   LOOM_FUNC_DECL_BUILD_FLAG_HAS_SIGNATURE_FLAGS = 1u << 13,
   LOOM_FUNC_DECL_BUILD_FLAG_HAS_REQUIRES = 1u << 14,
   LOOM_FUNC_DECL_BUILD_FLAG_HAS_PREDICATES = 1u << 15,
+  LOOM_FUNC_DECL_BUILD_FLAG_NOTHROW = 1u << 16,
 };
 typedef uint32_t loom_func_decl_build_flags_t;
 iree_status_t loom_func_decl_build(

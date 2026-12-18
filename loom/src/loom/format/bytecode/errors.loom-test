@@ -34,9 +34,9 @@ func.def @literals() -> (error, error, error) {
 
 func.decl import("request") @check(%request: i64)
 
-func.decl import("request") @finish(%request: i64)
+func.decl import("request") nothrow @finish(%request: i64)
 
-func.def @check_request(%request: i64) -> (error) {
+func.def nothrow @check_request(%request: i64) -> (error) {
   %problem = scf.try -> (error) {
     func.call @check(%request) : (i64)
     %none = error.none : error

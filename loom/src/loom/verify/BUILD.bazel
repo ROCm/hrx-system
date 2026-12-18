@@ -37,6 +37,7 @@ loom_cc_library(
         "verify_value_types.h",
     ],
     deps = [
+        "//loom/src/loom/analysis:error_flow",
         "//loom/src/loom/analysis:ownership",
         "//loom/src/loom/analysis:storage_access",
         "//loom/src/loom/analysis:value_relation",

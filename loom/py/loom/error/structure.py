@@ -1184,6 +1184,18 @@ ERR_STRUCTURE_072 = ErrorDef(
     ),
 )
 
+ERR_STRUCTURE_073 = ErrorDef(
+    domain=ErrorDomain.STRUCTURE,
+    code=73,
+    severity=Severity.ERROR,
+    summary="A deliberate raise can escape a nothrow function.",
+    message="{op_name} can raise out of nothrow function '@{function}'",
+    params=(
+        ErrorParam("op_name", ParamKind.STRING),
+        ErrorParam("function", ParamKind.STRING),
+    ),
+)
+
 ALL_STRUCTURE_ERRORS: tuple[ErrorDef, ...] = (
     ERR_STRUCTURE_001,
     ERR_STRUCTURE_002,
@@ -1255,4 +1267,5 @@ ALL_STRUCTURE_ERRORS: tuple[ErrorDef, ...] = (
     ERR_STRUCTURE_070,
     ERR_STRUCTURE_071,
     ERR_STRUCTURE_072,
+    ERR_STRUCTURE_073,
 )

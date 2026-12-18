@@ -111,6 +111,9 @@ typedef struct loom_call_graph_options_t {
   iree_host_size_t root_count;
   // Optional local collectors invoked during the owning body walk.
   loom_call_graph_visitor_t visitor;
+  // Include exact compile-time implementation and composition edges. Their
+  // bodies execute in the caller after source expansion.
+  bool include_static_calls;
 } loom_call_graph_options_t;
 
 // Walks every root region of each admitted definition, records distinct

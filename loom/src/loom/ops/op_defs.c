@@ -659,6 +659,13 @@ loom_callable_effect_contract_t loom_func_like_effect_contract(
       loom_op_attrs(func.op)[func.vtable->effect_contract_attr_index]);
 }
 
+bool loom_func_like_is_nothrow(loom_func_like_t func) {
+  return func.vtable &&
+         func.vtable->raise_contract_attr_index != LOOM_ATTR_INDEX_NONE &&
+         !loom_attr_is_absent(loom_op_const_attrs(
+             func.op)[func.vtable->raise_contract_attr_index]);
+}
+
 void loom_func_like_set_effect_contract(
     loom_module_t* module, loom_func_like_t func,
     loom_callable_effect_contract_t effect_contract) {
