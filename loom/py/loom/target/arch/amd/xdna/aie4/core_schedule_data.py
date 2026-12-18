@@ -16,6 +16,8 @@ from loom.target.arch.amd.xdna.aie.itineraries import (
 from loom.target.arch.amd.xdna.aie.schedule import (
     NO_ITINERARY,
     Itinerary,
+    PipelineStage,
+    PipelineStageKind,
     RegisterSchedule,
     ScheduleTable,
     validate_schedule_table,
@@ -34,13 +36,25 @@ _BANKS = {
 _REGISTERS = RegisterBanks(CORE_MACHINE_TABLE, _BANKS)
 
 
+def _accumulator_reads(stages: tuple[PipelineStage, ...]) -> tuple[PipelineStage, ...]:
+    """Reserve the move port shared by half- and full-width accumulator reads."""
+    # The native stage groups track DM reads per bank. On the move path a
+    # full DM read also drives the CM read port. For example, VSRS from dma
+    # and VMOV from cmbl in the same cycle mix bits from both operands.
+    # MMAC reads its accumulator through the independent vector port.
+    resources = {name for stage in stages for name in stage.resources}
+    if resources.isdisjoint(("DM0_R", "DM1_R")) or "MMAC__ACC" in resources:
+        return stages
+    return (PipelineStage(("CM_RM",), 1, 0, PipelineStageKind.REQUIRED), *stages)
+
+
 def _schedule_table() -> tuple[
     ScheduleTable, dict[str, tuple[tuple[int, ...], tuple[Itinerary, ...]]]
 ]:
     resources = tuple(core_pipeline_data.RESOURCE_RECORDS.splitlines())
     bypasses = tuple(core_pipeline_data.BYPASS_RECORDS.splitlines())
     stages = tuple(
-        stages_from_record(row, resources)
+        _accumulator_reads(stages_from_record(row, resources))
         for row in core_pipeline_data.STAGE_RECORDS.splitlines()
     )
     timings = tuple(

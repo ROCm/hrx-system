@@ -1,0 +1,79 @@
+// Multiply signed base-256 digits by one panel of byte weights. Each row
+// produces two accumulators. Shifts read full accumulators while other sums
+// move to vector registers a half at a time.
+kernel.def @pair() {
+  %unit = index.constant 1 : index
+  kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%unit, %unit, %unit) : index
+} launch(%input_arg: buffer, %weights_arg: buffer, %output_arg: buffer) {
+  %input, %weights, %output = buffer.assume.noalias %input_arg, %weights_arg, %output_arg : buffer, buffer, buffer
+  %begin = index.constant 0 : index
+  %unit = index.constant 1 : index
+  %width = index.constant 64 : index
+  %rows = index.constant 8 : index
+  %origin = index.constant 0 : offset
+  %schema = encoding.define #encoding.i8<payload_elements=4096, payload_packing=target_fragment, payload_registers=1024> : encoding<schema>
+  %digits = buffer.view %input[%origin] : buffer -> view<8x2x64xi8>
+  %columns = buffer.view %weights[%origin] : buffer -> view<4096xi8>
+  %results = buffer.view %output[%origin] : buffer -> view<8x64xi32>
+  %bytes = vector.load %columns[0] : view<4096xi8> -> vector<4096xi8>
+  %rhs = vector.fragment<rhs> %bytes shape [%width, %width] using {schema = %schema : encoding<schema>} : vector<4096xi8>
+  %initial = vector.splati 0 : vector<64xi32>
+  %init = vector.fragment<init> %initial shape [%unit, %width] : vector<64xi32>
+  %shift = vector.splati 8 : vector<64xi32>
+  scf.for %row = [%begin to %rows step %unit] unroll {
+    %a = vector.load %digits[%row, 0, 0] : view<8x2x64xi8> -> vector<64xi8>
+    %b = vector.load %digits[%row, 1, 0] : view<8x2x64xi8> -> vector<64xi8>
+    %high = vector.fragment<lhs> %a shape [%unit, %width] : vector<64xi8>
+    %low = vector.fragment<lhs> %b shape [%unit, %width] : vector<64xi8>
+    %upper = vector.mma %high, %rhs, %init : vector<64xi8>, vector<4096xi8>, vector<64xi32>
+    %lower = vector.mma %low, %rhs, %init : vector<64xi8>, vector<4096xi8>, vector<64xi32>
+    %scaled = vector.shli %upper, %shift : vector<64xi32>
+    %sum = vector.addi %scaled, %lower : vector<64xi32>
+    vector.store %sum, %results[%row, 0] : vector<64xi32>, view<8x64xi32>
+  }
+  kernel.return
+}
+
+// Combine the input digits first, then take one dot product per column.
+func.def @reference(%input: buffer, %weights: buffer, %output: buffer) {
+  %origin = index.constant 0 : offset
+  %digits = buffer.view %input[%origin] : buffer -> view<8x2x64xi8>
+  %columns = buffer.view %weights[%origin] : buffer -> view<64x64xi8>
+  %results = buffer.view %output[%origin] : buffer -> view<8x64xi32>
+  %begin = index.constant 0 : index
+  %unit = index.constant 1 : index
+  %width = index.constant 64 : index
+  %rows = index.constant 8 : index
+  %base = vector.splati 256 : vector<64xi32>
+  %initial = scalar.constant 0 : i32
+  scf.for %row = [%begin to %rows step %unit] {
+    %a = vector.load %digits[%row, 0, 0] : view<8x2x64xi8> -> vector<64xi8>
+    %b = vector.load %digits[%row, 1, 0] : view<8x2x64xi8> -> vector<64xi8>
+    %high = vector.extsi %a : vector<64xi8> to vector<64xi32>
+    %low = vector.extsi %b : vector<64xi8> to vector<64xi32>
+    %scaled = vector.muli %high, %base : vector<64xi32>
+    %sample = vector.addi %scaled, %low : vector<64xi32>
+    scf.for %column = [%begin to %width step %unit] {
+      %bytes = vector.load %columns[%column, 0] : view<64x64xi8> -> vector<64xi8>
+      %factors = vector.extsi %bytes : vector<64xi8> to vector<64xi32>
+      %products = vector.muli %sample, %factors : vector<64xi32>
+      %sum = vector.reduce<addi> %products, %initial : vector<64xi32>, i32
+      view.store %sum, %results[%row, %column] : i32, view<8x64xi32>
+    }
+  }
+  func.return
+}
+
+check.scenario @digit_columns {
+  check.requires<hal.target.family> {family = "amd.xdna.aie4"}
+  check.trial[2](%trial: index, %entropy: check.entropy) {
+    %seed = check.entropy.read %entropy[%trial] : check.entropy -> i64
+    %digits = check.generate.random.uniform seed(%seed) range(-128 to 127) : tensor<1024xi8>
+    %weights = check.generate.random.uniform seed(%seed) range(-128 to 127) : tensor<4096xi8>
+    %output = check.generate.fill value(-1) : tensor<512xi32>
+    check.compare<@pair, @reference>(%digits, %weights, %output) : (tensor<1024xi8>, tensor<4096xi8>, tensor<512xi32>) -> () {
+      check.expect.bitwise actual(%output) expected(%output) : tensor<512xi32>
+    }
+  }
+  check.return
+}
