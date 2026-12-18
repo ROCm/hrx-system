@@ -1,6 +1,8 @@
 // A complete two-record batch stays resident across three ordered replays.
-// The 36 KiB records exceed the compute DMA slot-step field; fixed receivers
-// and contiguous retained sends use no iterator step.
+// Each external row contains one 1 KiB strip from each of four records.
+// The shim gathers 36 strips per record while the memory tile fills dense
+// slots. These 36 KiB records exceed the compute DMA slot-step field.
+// Fixed receivers and contiguous retained sends use no iterator step.
 // Each helper retains one source obligation while copying another; nested
 // fanouts and loop-carried reads must preserve the same admitted records.
 
@@ -10,12 +12,13 @@ func.def inline @ingress(%input: buffer, %incoming: channel<tile<9216xi32>>) {
   %c0 = index.constant 0 : index
   %c1 = index.constant 1 : index
   %c4 = index.constant 4 : index
-  %bytes = index.constant 36864 : offset
+  %strip_bytes = index.constant 1024 : offset
   scf.for %record = [%c0 to %c4 step %c1] {
-    %offset = index.scale %record, %bytes : index, offset -> offset
-    %external = buffer.view %input[%offset] : buffer -> view<9216xi32>
+    %offset = index.scale %record, %strip_bytes : index, offset -> offset
+    %external = buffer.view %input[%offset] : buffer -> view<36x256xi32, #encoding.layout.strided<strides=[1024, 1]>>
     %write, %payload = channel.reserve %incoming : channel<tile<9216xi32>> -> (write<tile<9216xi32>>, view<9216xi32>)
-    %copy = kernel.async.copy %external to %payload {cache_scope = workgroup, cache_temporal = regular, direction = global_to_workgroup} : view<9216xi32> to view<9216xi32> -> kernel.async.token
+    %local = view.bitcast %payload : view<9216xi32> -> view<36x256xi32>
+    %copy = kernel.async.copy %external to %local {cache_scope = workgroup, cache_temporal = regular, direction = global_to_workgroup} : view<36x256xi32, #encoding.layout.strided<strides=[1024, 1]>> to view<36x256xi32> -> kernel.async.token
     %group = kernel.async.group %copy : kernel.async.token -> kernel.async.group
     kernel.async.wait %group {newer_groups = 0} : kernel.async.group
     channel.publish %write : write<tile<9216xi32>>
@@ -110,16 +113,19 @@ func.def @reference(%input: buffer, %output: buffer) {
   %c1 = index.constant 1 : index
   %c2 = index.constant 2 : index
   %c3 = index.constant 3 : index
-  %words = index.constant 9216 : index
-  %source = buffer.view %input[%origin] : buffer -> view<2x2x9216xi32>
-  %destination = buffer.view %output[%origin] : buffer -> view<2x2x3x2x9216xi32>
+  %rows = index.constant 36 : index
+  %words = index.constant 256 : index
+  %source = buffer.view %input[%origin] : buffer -> view<36x2x2x256xi32>
+  %destination = buffer.view %output[%origin] : buffer -> view<2x2x3x2x36x256xi32>
   scf.for %consumer = [%c0 to %c2 step %c1] {
     scf.for %batch = [%c0 to %c2 step %c1] {
       scf.for %replay = [%c0 to %c3 step %c1] {
         scf.for %record = [%c0 to %c2 step %c1] {
-          scf.for %word = [%c0 to %words step %c1] {
-            %value = view.load %source[%batch, %record, %word] : view<2x2x9216xi32> -> i32
-            view.store %value, %destination[%consumer, %batch, %replay, %record, %word] : i32, view<2x2x3x2x9216xi32>
+          scf.for %row = [%c0 to %rows step %c1] {
+            scf.for %word = [%c0 to %words step %c1] {
+              %value = view.load %source[%row, %batch, %record, %word] : view<36x2x2x256xi32> -> i32
+              view.store %value, %destination[%consumer, %batch, %replay, %record, %row, %word] : i32, view<2x2x3x2x36x256xi32>
+            }
           }
         }
       }

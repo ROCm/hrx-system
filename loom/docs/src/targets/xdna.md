@@ -788,6 +788,20 @@ becomes available to the next group at the join. If stability is
 unknown or the period does not fit, the worker receives the stream
 directly from the shim with `fifo.load`.
 
+On AIE2P, retain a batch explicitly to read a stable input once.
+Allocate one dense FIFO slot per record on the memory tile and acquire
+the whole batch. On each pass, use `channel.fanout` to keep one read
+of each record and `channel.copy` to forward the others to the workers.
+Release the retained reads after the last pass so the next batch can
+reuse the slots.
+
+The [retained replay example](https://github.com/ROCm/hrx-system/blob/main/loom/src/loom/target/arch/amd/xdna/aie2p/pipeline/test/retained_replay.loom)
+gathers a 1 KiB strip from each of 36 rows. Successive strips start
+1 KiB apart within a row, while each packed record occupies 36 KiB
+in SRAM. Two slots hold a batch for three passes by both workers.
+The shim must be able to encode the source strides, and each gather
+must fill a complete slot.
+
 ### Keep a worker running as the input changes
 
 For a full projection, the input sequence also advances to the next

@@ -495,8 +495,17 @@ static bool loom_aie2p_native_select_autonomous_transfer(
     // The shim can read a later record before its local slot is free.
     return false;
   }
+  // Local DMA fills a whole retained batch under one pair of lock actions.
+  // The shim gathers the same bytes with its own layout and record stride.
+  if (channel->replay.record_count &&
+      ((uint64_t)request->transferred_byte_count !=
+           channel->record_byte_length ||
+       phase->record_byte_offset != 0 ||
+       transport->repetitions % channel->replay.record_count)) {
+    return false;
+  }
   const int64_t begin = phase->base_byte_offset;
-  const int64_t stride = phase->byte_stride;
+  const int64_t external_stride = phase->byte_stride;
   const loom_xdna_dma_facts_t* shim_dma =
       &context
            ->tiles[loom_xdna_array_physical_tile_index(
@@ -504,30 +513,22 @@ static bool loom_aie2p_native_select_autonomous_transfer(
                (loom_xdna_tile_coordinate_t){worker->tile->coordinate.column,
                                              0})]
            .facts->dma;
-  if (channel->replay.record_count &&
-      ((uint64_t)request->transferred_byte_count !=
-           channel->record_byte_length ||
-       phase->record_byte_offset != 0 ||
-       stride != channel->record_byte_length ||
-       transport->repetitions % channel->replay.record_count)) {
-    return false;
-  }
   const uint32_t capacity = loom_aie2p_native_dma_slots(channel);
-  const uint32_t byte_stride = capacity > 1 ? channel->byte_stride : 0;
+  const uint32_t slot_stride = capacity > 1 ? channel->byte_stride : 0;
   loom_storage_geometry_t record;
-  if (begin < 0 || begin > UINT32_MAX || stride < 0 || stride > UINT32_MAX ||
-      transport->repetitions > UINT32_MAX ||
+  if (begin < 0 || begin > UINT32_MAX || external_stride < 0 ||
+      external_stride > UINT32_MAX || transport->repetitions > UINT32_MAX ||
       capacity > (UINT64_C(1) << local_dma->iteration_bits) ||
-      (byte_stride % local_dma->transfer_length_granularity) ||
-      (stride % shim_dma->transfer_length_granularity) ||
-      byte_stride / local_dma->transfer_length_granularity >
+      (slot_stride % local_dma->transfer_length_granularity) ||
+      (external_stride % shim_dma->transfer_length_granularity) ||
+      slot_stride / local_dma->transfer_length_granularity >
           (UINT64_C(1) << local_dma->step_size_bits) ||
       !loom_storage_geometry_query(&source->facts.context, context->code.module,
                                    external->type, &record)) {
     return false;
   }
   uint32_t bytes = (uint32_t)request->transferred_byte_count;
-  uint32_t step = (uint32_t)stride;
+  uint32_t step = (uint32_t)external_stride;
   uint32_t count = (uint32_t)transport->repetitions;
   uint32_t period = (uint32_t)phase->period;
   const loom_pipeline_transport_window_t* window = phase->window;
