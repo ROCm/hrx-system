@@ -113,8 +113,12 @@ static iree_status_t loomc_cmd_entry_allocator_ctl(
   if (command == IREE_ALLOCATOR_COMMAND_TRIM) {
     return iree_allocator_trim(entry->allocator);
   }
-  loomc_cmd_source_allocation_t* allocation =
-      *inout_ptr ? (loomc_cmd_source_allocation_t*)*inout_ptr - 1 : NULL;
+  loomc_cmd_source_allocation_t* allocation = NULL;
+  if ((command == IREE_ALLOCATOR_COMMAND_REALLOC ||
+       command == IREE_ALLOCATOR_COMMAND_FREE) &&
+      *inout_ptr) {
+    allocation = (loomc_cmd_source_allocation_t*)*inout_ptr - 1;
+  }
   if (command == IREE_ALLOCATOR_COMMAND_FREE) {
     if (allocation != NULL) {
       entry->owned_bytes -= allocation->length;

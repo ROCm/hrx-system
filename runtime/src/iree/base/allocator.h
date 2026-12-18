@@ -330,9 +330,10 @@ typedef struct iree_allocator_alloc_params_t iree_allocator_alloc_params_t;
 
 // Function pointer for an iree_allocator_t control function.
 // |command| provides the operation to perform. Optionally some commands may use
-// |params| to pass additional operation-specific parameters. |inout_ptr| usage
-// is defined by each operation but is generally a pointer to the pointer to
-// set to the newly allocated memory or a pointer to the pointer to free.
+// |params| to pass additional operation-specific parameters.
+// MALLOC and CALLOC write to |inout_ptr|, which may hold uninitialized data.
+// Only REALLOC and FREE read the previous pointer. A failed REALLOC preserves
+// both the pointer and its allocation. TRIM has no pointer slot.
 typedef iree_status_t(IREE_API_PTR* iree_allocator_ctl_fn_t)(
     void* self, iree_allocator_command_t command, const void* params,
     void** inout_ptr);

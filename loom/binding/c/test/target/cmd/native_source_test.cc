@@ -108,7 +108,10 @@ class CompilerAllocator {
       }
       --tracker->failure_countdown_;
     }
-    void* original = *inout_ptr;
+    void* original = (command == LOOMC_ALLOCATOR_COMMAND_REALLOC ||
+                      command == LOOMC_ALLOCATOR_COMMAND_FREE)
+                         ? *inout_ptr
+                         : nullptr;
     const auto backing = loomc_allocator_system();
     loomc_status_t status =
         backing.ctl(backing.self, command, params, inout_ptr);
