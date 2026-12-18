@@ -40,17 +40,25 @@ typedef struct iree_tokenizer_bpe_symbol_t {
 } iree_tokenizer_bpe_symbol_t;
 
 // Inverse merge entry: for a token formed by a merge, stores its constituents.
-// Character atoms and unreachable dictionary entries store (self, self).
+// Character atoms and unreachable entries have zero ranks and no operands.
 typedef struct iree_tokenizer_bpe_split_entry_t {
-  // Left operand of the canonical token's final merge, or self for an atom.
+  // Left operand of the canonical token's final merge.
   uint32_t left_id;
-  // Right operand of the canonical token's final merge, or self for an atom.
+  // Right operand of the canonical token's final merge.
   uint32_t right_id;
   // One-based priority barrier before the left boundary reaches this token.
   uint32_t left_boundary_rank;
   // One-based priority barrier before the right boundary reaches this token.
   uint32_t right_boundary_rank;
 } iree_tokenizer_bpe_split_entry_t;
+
+// Both boundaries include the final merge rank. One also includes the
+// larger operand rank, so their maximum covers the entire history even
+// when an operand formed at a later priority than the final merge.
+static inline uint32_t iree_tokenizer_bpe_effective_rank(
+    iree_tokenizer_bpe_split_entry_t split) {
+  return iree_max(split.left_boundary_rank, split.right_boundary_rank);
+}
 
 // Complete-segment token workspace shared by boundary validation and explicit
 // atom merging. Both offsets fit in 16 bits because complete segments routed
@@ -85,14 +93,11 @@ static inline void iree_tokenizer_bpe_backtrack_entry_set(
 // Built once during model allocation, read-only after construction.
 // All tables are indexed by token ID and sized to vocab_capacity.
 typedef struct iree_tokenizer_bpe_backtrack_tables_t {
-  // Single allocation for all tables below.
-  void* slab;
-  // Canonical final merge and priority barriers per token.
+  // Canonical final merge and priority barriers per token. Owns the allocation
+  // containing all three columns.
   iree_tokenizer_bpe_split_entry_t* split_table;
   // Longest proper prefix token, or UINT32_MAX.
   uint32_t* next_prefix_match;
-  // Maximum one-based merge priority in the canonical history; zero for atoms.
-  uint32_t* effective_rank;
   // Bit per token reachable from the model's initial symbols.
   uint64_t* token_reachable;
 } iree_tokenizer_bpe_backtrack_tables_t;
@@ -148,21 +153,13 @@ typedef struct iree_tokenizer_bpe_model_t {
   // snprintf + vocab hash lookup per unknown byte during encoding.
   int32_t byte_fallback_token[256];
 
-  // Maximum encoded vocabulary spelling length in bytes.
-  iree_host_size_t max_token_length;
-
-  // Backtracking algorithm tables (owned).
-  // Each table is indexed by token ID and sized to vocab_capacity.
+  // Owned canonical histories indexed by vocabulary ID.
   iree_tokenizer_bpe_backtrack_tables_t backtrack_tables;
-  // Number of addressable token IDs in the table arrays.
-  iree_host_size_t vocab_capacity;
 
   // Backtracking encode configuration and state buffer offsets.
   // Segments <= max_backtrack_segment_bytes use the backtracking path;
   // longer segments use the indexed explicit-symbol heap.
   iree_host_size_t max_backtrack_segment_bytes;
-  // Number of compact token slots in fixed state storage.
-  iree_host_size_t backtrack_stack_capacity;
   // Number of uint64_t words in the boundary-search bitfield.
   iree_host_size_t backtrack_bitfield_capacity;
   // Byte offset of compact tokens from the state base.
@@ -545,8 +542,8 @@ iree_tokenizer_bpe_backtrack_longest_match(
 // Table Construction (bpe_tables.c)
 //===----------------------------------------------------------------------===//
 
-// Builds the backtracking tables (split_table, effective_rank,
-// token_reachable). Called during model allocation.
+// Builds histories on an unpublished model. The model owns any installed
+// storage even if allocating the temporary merge workspace fails.
 iree_status_t iree_tokenizer_bpe_build_backtrack_tables(
     iree_tokenizer_bpe_model_t* model);
 

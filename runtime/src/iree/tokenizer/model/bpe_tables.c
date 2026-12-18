@@ -20,8 +20,10 @@ bool iree_tokenizer_bpe_is_first_token_reachable(
 static void iree_tokenizer_bpe_record_merge(iree_tokenizer_bpe_model_t* model,
                                             uint32_t left, uint32_t right,
                                             uint32_t result, uint32_t rank) {
-  uint32_t left_rank = model->backtrack_tables.effective_rank[left];
-  uint32_t right_rank = model->backtrack_tables.effective_rank[right];
+  const uint32_t left_rank = iree_tokenizer_bpe_effective_rank(
+      model->backtrack_tables.split_table[left]);
+  const uint32_t right_rank = iree_tokenizer_bpe_effective_rank(
+      model->backtrack_tables.split_table[right]);
   model->backtrack_tables.split_table[result] =
       (iree_tokenizer_bpe_split_entry_t){
           .left_id = left,
@@ -31,8 +33,6 @@ static void iree_tokenizer_bpe_record_merge(iree_tokenizer_bpe_model_t* model,
           .right_boundary_rank =
               iree_max(rank, left_rank > right_rank ? left_rank : 0),
       };
-  model->backtrack_tables.effective_rank[result] =
-      iree_max(rank, iree_max(left_rank, right_rank));
   model->backtrack_tables.token_reachable[result / 64] |= 1ull << (result % 64);
 }
 
@@ -115,99 +115,84 @@ static void iree_tokenizer_bpe_build_token_history(
 
 iree_status_t iree_tokenizer_bpe_build_backtrack_tables(
     iree_tokenizer_bpe_model_t* model) {
+  const iree_host_size_t capacity = iree_tokenizer_vocab_capacity(model->vocab);
+  if (!capacity) {
+    return iree_ok_status();
+  }
   IREE_TRACE_ZONE_BEGIN(z0);
-  iree_host_size_t capacity = model->vocab_capacity;
   iree_host_size_t reachable_words = iree_host_size_ceil_div(capacity, 64);
   iree_host_size_t slab_size = 0;
-  iree_host_size_t split_offset = 0;
-  iree_host_size_t prefix_offset = 0;
-  iree_host_size_t rank_offset = 0;
   iree_host_size_t reachable_offset = 0;
+  iree_host_size_t prefix_offset = 0;
+  // Put the bitmap before the 32-bit prefixes so odd capacities need no
+  // padding between the 16-byte splits and the 64-bit words.
   IREE_RETURN_AND_END_ZONE_IF_ERROR(
-      z0, IREE_STRUCT_LAYOUT(
-              0, &slab_size,
-              IREE_STRUCT_FIELD(capacity, iree_tokenizer_bpe_split_entry_t,
-                                &split_offset),
-              IREE_STRUCT_FIELD(capacity, uint32_t, &prefix_offset),
-              IREE_STRUCT_FIELD(capacity, uint32_t, &rank_offset),
-              IREE_STRUCT_FIELD(reachable_words, uint64_t, &reachable_offset)));
+      z0,
+      IREE_STRUCT_LAYOUT(
+          0, &slab_size,
+          IREE_STRUCT_FIELD(capacity, iree_tokenizer_bpe_split_entry_t, NULL),
+          IREE_STRUCT_FIELD_ALIGNED(reachable_words, uint64_t,
+                                    iree_alignof(uint64_t), &reachable_offset),
+          IREE_STRUCT_FIELD(capacity, uint32_t, &prefix_offset)));
   void* slab = NULL;
   IREE_RETURN_AND_END_ZONE_IF_ERROR(
       z0, iree_allocator_malloc(model->allocator, slab_size, &slab));
 
-  iree_tokenizer_bpe_model_t builder = *model;
-  builder.backtrack_tables = (iree_tokenizer_bpe_backtrack_tables_t){
-      .slab = slab,
-      .split_table =
-          (iree_tokenizer_bpe_split_entry_t*)((uint8_t*)slab + split_offset),
+  // The unpublished model owns the slab immediately. Zeroed entries have
+  // no merge history. Only actual merges need to write a split.
+  model->backtrack_tables = (iree_tokenizer_bpe_backtrack_tables_t){
+      .split_table = (iree_tokenizer_bpe_split_entry_t*)slab,
       .next_prefix_match = (uint32_t*)((uint8_t*)slab + prefix_offset),
-      .effective_rank = (uint32_t*)((uint8_t*)slab + rank_offset),
       .token_reachable = (uint64_t*)((uint8_t*)slab + reachable_offset),
   };
-  for (iree_host_size_t i = 0; i < capacity; ++i) {
-    builder.backtrack_tables.split_table[i] =
-        (iree_tokenizer_bpe_split_entry_t){
-            .left_id = (uint32_t)i,
-            .right_id = (uint32_t)i,
-        };
-    builder.backtrack_tables.next_prefix_match[i] = UINT32_MAX;
-    builder.backtrack_tables.effective_rank[i] = 0;
-  }
-  memset(builder.backtrack_tables.token_reachable, 0,
-         reachable_words * sizeof(uint64_t));
 
+  // Even a spelling with no merged pairs uses at most one atom per byte.
+  const iree_host_size_t max_length =
+      iree_tokenizer_vocab_max_token_length(model->vocab);
   iree_tokenizer_bpe_history_entry_t* history = NULL;
-  iree_host_size_t work_size = 0;
-  iree_status_t status = iree_ok_status();
-  if (!iree_host_size_checked_mul(model->max_token_length, sizeof(*history),
-                                  &work_size)) {
-    status = iree_make_status(IREE_STATUS_OUT_OF_RANGE,
-                              "BPE canonical history workspace overflow");
+  if (max_length) {
+    IREE_RETURN_AND_END_ZONE_IF_ERROR(
+        z0,
+        iree_allocator_malloc_array_uninitialized(
+            model->allocator, max_length, sizeof(*history), (void**)&history));
   }
-  if (iree_status_is_ok(status)) {
-    status =
-        iree_allocator_malloc(model->allocator, work_size, (void**)&history);
-  }
-  if (iree_status_is_ok(status)) {
-    for (iree_host_size_t i = 0; i < capacity; ++i) {
-      if (iree_tokenizer_bpe_is_first_token_reachable(&builder, (uint32_t)i)) {
-        continue;
-      }
-      iree_tokenizer_bpe_build_token_history(
-          &builder, iree_tokenizer_vocab_token_text(model->vocab, (int32_t)i),
-          history);
+  for (iree_host_size_t i = 0; i < capacity; ++i) {
+    if (iree_tokenizer_bpe_is_first_token_reachable(model, (uint32_t)i)) {
+      continue;
     }
-    for (iree_host_size_t i = 0; i < capacity; ++i) {
-      iree_string_view_t text =
-          iree_tokenizer_vocab_token_text(model->vocab, (int32_t)i);
-      iree_tokenizer_trie_cursor_t cursor;
-      iree_tokenizer_trie_cursor_reset(&cursor, model->trie);
-      iree_host_size_t character_end = 0;
-      for (iree_host_size_t j = 0; j + 1 < text.size; ++j) {
-        if (j == character_end) {
-          character_end += iree_tokenizer_bpe_character_length(
-              (const uint8_t*)text.data + j, text.size - j);
-        }
-        if (!iree_tokenizer_trie_cursor_advance(&cursor,
-                                                (uint8_t)text.data[j])) {
-          break;
-        }
-        if (j + 1 != character_end) {
-          continue;
-        }
-        int32_t prefix = iree_tokenizer_trie_cursor_token_id(&cursor);
-        if (prefix >= 0 && iree_tokenizer_bpe_is_first_token_reachable(
-                               &builder, (uint32_t)prefix)) {
-          builder.backtrack_tables.next_prefix_match[i] = (uint32_t)prefix;
-        }
-      }
-    }
-    iree_allocator_free(model->allocator, model->backtrack_tables.slab);
-    model->backtrack_tables = builder.backtrack_tables;
-  } else {
-    iree_allocator_free(model->allocator, slab);
+    iree_tokenizer_bpe_build_token_history(
+        model, iree_tokenizer_vocab_token_text(model->vocab, (int32_t)i),
+        history);
   }
   iree_allocator_free(model->allocator, history);
+
+  // A prefix can only be used once all token histories are known.
+  for (iree_host_size_t i = 0; i < capacity; ++i) {
+    uint32_t longest_prefix = UINT32_MAX;
+    iree_string_view_t text =
+        iree_tokenizer_vocab_token_text(model->vocab, (int32_t)i);
+    iree_tokenizer_trie_cursor_t cursor;
+    iree_tokenizer_trie_cursor_reset(&cursor, model->trie);
+    iree_host_size_t character_end = 0;
+    for (iree_host_size_t j = 0; j + 1 < text.size; ++j) {
+      if (j == character_end) {
+        character_end += iree_tokenizer_bpe_character_length(
+            (const uint8_t*)text.data + j, text.size - j);
+      }
+      if (!iree_tokenizer_trie_cursor_advance(&cursor, (uint8_t)text.data[j])) {
+        break;
+      }
+      if (j + 1 != character_end) {
+        continue;
+      }
+      int32_t prefix = iree_tokenizer_trie_cursor_token_id(&cursor);
+      if (prefix >= 0 && iree_tokenizer_bpe_is_first_token_reachable(
+                             model, (uint32_t)prefix)) {
+        longest_prefix = (uint32_t)prefix;
+      }
+    }
+    model->backtrack_tables.next_prefix_match[i] = longest_prefix;
+  }
   IREE_TRACE_ZONE_END(z0);
-  return status;
+  return iree_ok_status();
 }

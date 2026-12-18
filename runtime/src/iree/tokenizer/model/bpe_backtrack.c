@@ -20,21 +20,21 @@ static bool iree_tokenizer_bpe_is_valid_token_pair(
     if (merge.rank != UINT32_MAX && merge.rank + 1 < limit) {
       return false;
     }
-    uint32_t left_rank = model->backtrack_tables.effective_rank[left];
-    uint32_t right_rank = model->backtrack_tables.effective_rank[right];
+    const iree_tokenizer_bpe_split_entry_t left_split =
+        model->backtrack_tables.split_table[left];
+    const iree_tokenizer_bpe_split_entry_t right_split =
+        model->backtrack_tables.split_table[right];
+    const uint32_t left_rank = iree_tokenizer_bpe_effective_rank(left_split);
+    const uint32_t right_rank = iree_tokenizer_bpe_effective_rank(right_split);
     if (left_rank == 0 && right_rank == 0) {
       return true;
     }
     if (left_rank > right_rank) {
-      iree_tokenizer_bpe_split_entry_t split =
-          model->backtrack_tables.split_table[left];
-      limit = split.right_boundary_rank;
-      left = split.right_id;
+      limit = left_split.right_boundary_rank;
+      left = left_split.right_id;
     } else {
-      iree_tokenizer_bpe_split_entry_t split =
-          model->backtrack_tables.split_table[right];
-      limit = (uint64_t)split.left_boundary_rank + 1;
-      right = split.left_id;
+      limit = (uint64_t)right_split.left_boundary_rank + 1;
+      right = right_split.left_id;
     }
   }
 }
