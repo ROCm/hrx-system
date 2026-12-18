@@ -13,7 +13,7 @@
 extern "C" {
 #endif
 
-// Primary controller command pages. START_JOB and its size follow the page
+// Controller command pages. START_JOB and its size follow the page
 // header. END_JOB contributes to that size and EOF begins the data trailer.
 enum {
   AIE4_PAGE_BYTES = IREE_XDNA_ELF_CONTROLLER_PAGE_SIZE,
@@ -33,6 +33,7 @@ enum {
   AIE4_UC_DMA_BD_LOCAL = 1u << 18,
   AIE4_WRITE32_D = 0x0b | (2u << 16),
   AIE4_READ32 = 0x0c,
+  AIE4_REMOTE_BARRIER = 0x12,
   AIE4_MASK_POLL32 = 0x14,
   AIE4_APPLY_OFFSET_SRAM = 0x24,
   AIE4_EOF = 0xff,
@@ -43,8 +44,8 @@ enum {
 typedef struct loom_aie4_page_builder_t {
   // Invocation-local storage for controller output.
   iree_arena_allocator_t* arena;
-  // Product receiving pages, bindings, and relocations.
-  loom_aie4_program_t* program;
+  // Program receiving pages and relocations in issue order.
+  loom_aie4_controller_program_t* program;
   // Last sealed page, linked when the next page length is known.
   loom_aie4_page_t* tail;
   // First relocation relative to this page's inline data.

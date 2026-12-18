@@ -110,7 +110,9 @@ static iree_status_t iree_hal_amd_xdna_device_build_spec(
                                   AMDF_XDNA_BINARY_FORMAT_CONTROLLER
                               ? "amd.xdna.aie4"
                               : context->endpoint_info.target_id;
-  char target_key[AMDF_XDNA_TARGET_ID_CAPACITY + sizeof(":65535x65535") - 1];
+  static const char column_suffix[] = "+column-programs";
+  char target_key[AMDF_XDNA_TARGET_ID_CAPACITY + sizeof(":65535x65535") +
+                  sizeof(column_suffix) - 2];
   iree_snprintf(target_key, sizeof(target_key), "%s:%ux%u", target_id,
                 (unsigned)context->target.context.column_count,
                 (unsigned)context->target.context.row_count);
@@ -133,6 +135,18 @@ static iree_status_t iree_hal_amd_xdna_device_build_spec(
   if (iree_status_is_ok(status)) {
     status =
         iree_hal_device_spec_builder_add_executable_target(&builder, &target);
+  }
+  if (iree_status_is_ok(status) && context->target.supports_controller_groups &&
+      context->target.context.column_count > 1) {
+    // The baseline key remains selectable by AOT programs and older JITs.
+    // A compiler that understands both profiles prefers parallel setup.
+    memcpy(target_key + target.target_key.size, column_suffix,
+           sizeof(column_suffix));
+    iree_hal_executable_target_t parallel = target;
+    parallel.target_key.size += sizeof(column_suffix) - 1;
+    parallel.priority = target.priority + 1;
+    status =
+        iree_hal_device_spec_builder_add_executable_target(&builder, &parallel);
   }
   if (iree_status_is_ok(status)) {
     status = iree_hal_device_spec_builder_finalize(&builder, out_spec);

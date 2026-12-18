@@ -73,19 +73,26 @@ const loom_target_bundle_table_t loom_aie4_target_bundles = {
     .count = IREE_ARRAYSIZE(kTargetBundles),
 };
 
-#define LOOM_AIE4_PARTITION(columns)                             \
-  {                                                              \
-      .base = {.type = &loom_aie4_target_profile_type,           \
-               .target_bundle = &loom_aie4_array_target_bundle}, \
-      .deployment =                                              \
-          &(const loom_xdna_deployment_t){                       \
-              .key = IREE_SVL("amd.xdna.aie4:" #columns "x6"),   \
-              .partition = &loom_aie4_partitions[columns - 1],   \
-          },                                                     \
+#define LOOM_AIE4_DEPLOYMENT(columns, suffix, parallel)               \
+  {                                                                   \
+      .base = {.type = &loom_aie4_target_profile_type,                \
+               .target_bundle = &loom_aie4_array_target_bundle},      \
+      .deployment =                                                   \
+          &(const loom_xdna_deployment_t){                            \
+              .key = IREE_SVL("amd.xdna.aie4:" #columns "x6" suffix), \
+              .partition = &loom_aie4_partitions[columns - 1],        \
+              .column_programs = parallel,                            \
+          },                                                          \
   }
+#define LOOM_AIE4_PRIMARY(columns) LOOM_AIE4_DEPLOYMENT(columns, "", false)
+#define LOOM_AIE4_PARALLEL(columns) \
+  LOOM_AIE4_DEPLOYMENT(columns, "+column-programs", true)
 static const loom_xdna_target_profile_t kPartitions[] = {
-    LOOM_AIE4_PARTITIONS(LOOM_AIE4_PARTITION)};
-#undef LOOM_AIE4_PARTITION
+    LOOM_AIE4_PARTITIONS(LOOM_AIE4_PRIMARY),
+    LOOM_AIE4_WIDE_PARTITIONS(LOOM_AIE4_PARALLEL)};
+#undef LOOM_AIE4_PARALLEL
+#undef LOOM_AIE4_PRIMARY
+#undef LOOM_AIE4_DEPLOYMENT
 
 static bool loom_aie4_satisfies_identity(const loom_target_facts_t* effective,
                                          const loom_target_facts_t* required) {

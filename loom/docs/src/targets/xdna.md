@@ -65,6 +65,25 @@ For AIE4, the controller target always specifies the partition size.
 | Two columns | `amd.xdna.aie4:2x6` | `xdna://0?columns=2` |
 | Three columns | `amd.xdna.aie4:3x6` | `xdna://0?columns=3` |
 
+These targets use a single controller to configure the partition. On
+devices that support concurrent controllers, the JIT prefers one controller
+per column for wider partitions. To select that layout offline, append
+`+column-programs` to the two- or three-column target.
+
+```sh
+loom-compile matrix_partition.loom --target=amd.xdna.aie4:2x6+column-programs --output=products.xdna
+```
+
+Each controller installs its local workers and DMA descriptors in parallel.
+The controllers synchronize on the array before starting a shared circuit
+and before reusing its resources. An idle column still participates. The
+entire partition has one set of bindings and one completion point.
+
+The HAL rejects a parallel image when the device lacks the capability.
+Use the same layout across successive dispatches to keep the queue full.
+Switching layouts on a live queue requires the earlier commands to retire
+before the new controller set can start.
+
 ## Integer values and addresses
 
 Both cores can interpret the same byte as a signed position or an

@@ -15,7 +15,8 @@ extern "C" {
 
 // Controller-v1 partitions indexed by width minus one. The profile keys and
 // immutable data-circuit, DMA, and aperture descriptions cover the same set.
-#define LOOM_AIE4_PARTITIONS(X) X(1), X(2), X(3)
+#define LOOM_AIE4_WIDE_PARTITIONS(X) X(2), X(3)
+#define LOOM_AIE4_PARTITIONS(X) X(1), LOOM_AIE4_WIDE_PARTITIONS(X)
 extern const loom_xdna_array_family_t loom_aie4_partitions[];
 
 // Addressable banks of a compute tile's local data memory.
