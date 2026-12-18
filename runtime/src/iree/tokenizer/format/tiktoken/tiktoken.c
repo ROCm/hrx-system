@@ -542,14 +542,21 @@ iree_status_t iree_tokenizer_parse_tiktoken(
   status = iree_tokenizer_tiktoken_parse_file(
       data, config, allocator, byte_to_rank, &rank_count, &vocab_builder);
 
-  // Configured specials may occupy reserved gaps or IDs above the last
-  // rank. Added-only spellings do not participate in reconstruction.
+  // A reserved ID decodes to the configured UTF-8 literal, even if the
+  // spelling looks like ByteLevel text. An overlay on an existing rank
+  // leaves its original spelling and ByteLevel interpretation intact.
   for (iree_host_size_t i = 0;
        i < config->special_token_count && iree_status_is_ok(status); ++i) {
+    iree_string_view_t spelling = config->special_token_strings[i];
+    if (!iree_unicode_utf8_validate(spelling)) {
+      status = iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                                "special token %" PRIhsz " is not UTF-8", i);
+      break;
+    }
     status = iree_tokenizer_vocab_builder_ensure_token(
-        vocab_builder, config->special_token_ids[i],
-        config->special_token_strings[i], 0.0,
-        IREE_TOKENIZER_TOKEN_ATTR_SPECIAL);
+        vocab_builder, config->special_token_ids[i], spelling, 0.0,
+        IREE_TOKENIZER_TOKEN_ATTR_SPECIAL |
+            IREE_TOKENIZER_TOKEN_ATTR_PREDECODED);
   }
 
   // Seal once so merge reconstruction and the final vocabulary share one

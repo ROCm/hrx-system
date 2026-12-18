@@ -13,9 +13,12 @@
 // spelling, which can differ between first and ordinary positions.
 static iree_tokenizer_decoder_form_t iree_tokenizer_decode_table_form(
     const iree_tokenizer_decoder_t* decoder, iree_string_view_t spelling,
-    bool first, iree_mutable_string_view_t scratch) {
+    iree_tokenizer_token_attr_t attributes, bool first,
+    iree_mutable_string_view_t scratch) {
   iree_tokenizer_decoder_form_t form = {.bytes = spelling};
-  decoder->vtable->predecode(decoder, first, scratch, &form);
+  if (!iree_any_bit_set(attributes, IREE_TOKENIZER_TOKEN_ATTR_PREDECODED)) {
+    decoder->vtable->predecode(decoder, first, scratch, &form);
+  }
   return form;
 }
 
@@ -72,6 +75,7 @@ iree_status_t iree_tokenizer_decode_table_initialize(
   uint64_t distinct_size = 0;
   iree_tokenizer_pre_decoded_t table = {0};
   table.is_byte_level = byte_level;
+  const iree_tokenizer_token_t* tokens = iree_tokenizer_vocab_tokens(vocab);
   for (iree_host_size_t id = 0; id < capacity; ++id) {
     iree_string_view_t spelling =
         iree_tokenizer_vocab_token_text(vocab, (int32_t)id);
@@ -79,7 +83,7 @@ iree_status_t iree_tokenizer_decode_table_initialize(
       continue;
     }
     iree_tokenizer_decoder_form_t ordinary = iree_tokenizer_decode_table_form(
-        decoder, spelling, false, ordinary_storage);
+        decoder, spelling, tokens[id].attributes, false, ordinary_storage);
     ordinary_size += ordinary.bytes.size;
     if (ordinary.is_raw) {
       table.has_raw = true;
@@ -93,7 +97,7 @@ iree_status_t iree_tokenizer_decode_table_initialize(
     }
     if (positional) {
       iree_tokenizer_decoder_form_t first = iree_tokenizer_decode_table_form(
-          decoder, spelling, true, first_storage);
+          decoder, spelling, tokens[id].attributes, true, first_storage);
       if (first.is_raw) {
         table.has_raw = true;
       } else {
@@ -159,7 +163,7 @@ iree_status_t iree_tokenizer_decode_table_initialize(
         continue;
       }
       iree_tokenizer_decoder_form_t ordinary = iree_tokenizer_decode_table_form(
-          decoder, spelling, false, ordinary_storage);
+          decoder, spelling, tokens[id].attributes, false, ordinary_storage);
       memcpy(data + position, ordinary.bytes.data, ordinary.bytes.size);
       position += (uint32_t)ordinary.bytes.size;
       if (ordinary.is_raw) {
@@ -168,7 +172,7 @@ iree_status_t iree_tokenizer_decode_table_initialize(
       }
       if (positional) {
         iree_tokenizer_decoder_form_t first = iree_tokenizer_decode_table_form(
-            decoder, spelling, true, first_storage);
+            decoder, spelling, tokens[id].attributes, true, first_storage);
         const uint32_t length = (uint32_t)first.bytes.size;
         uint32_t offset;
         if (iree_tokenizer_decode_table_shares_bytes(ordinary.bytes,

@@ -115,9 +115,9 @@ TEST(TokenizerAddedTokensTest, RolesAndControlAreIndependentOfModelFallback) {
     "model":{"type":"BPE","byte_level":true,"unk_token":"?",
              "vocab":{"?":0,"a":1,"Ġ":2,"Ġa":3},"merges":[["Ġ","a"]]},
     "piece_normalizer":{"type":"PrefixSpace"},
-    "added_tokens":[{"id":4,"content":"<c>","special":false,"control":true,
+    "added_tokens":[{"id":4,"content":"<Ġ>","special":false,"control":true,
                      "single_word":false,"normalized":false,"lstrip":false,"rstrip":false}],
-    "role_to_token":{"unk_token":"<c>","eos_token":"\u003cc>","bos_token":"a"},
+    "role_to_token":{"unk_token":"<Ġ>","eos_token":"\u003cĠ>","bos_token":"a"},
     "decoder":{"type":"ByteLevel"},"version":"2.0"
   })";
   iree_tokenizer_t* tokenizer = nullptr;
@@ -133,7 +133,7 @@ TEST(TokenizerAddedTokensTest, RolesAndControlAreIndependentOfModelFallback) {
   EXPECT_TRUE(iree_any_bit_set(iree_tokenizer_vocab_token_attrs(vocab, 4),
                                IREE_TOKENIZER_TOKEN_ATTR_CONTROL));
   const std::vector<int32_t> expected{3, 4, 2, 0};
-  ExpectStreamingEncoding(tokenizer, "a<c>z", expected);
+  ExpectStreamingEncoding(tokenizer, "a<Ġ>z", expected);
   char output[8];
   iree_host_size_t length = 0;
   IREE_EXPECT_OK(iree_tokenizer_decode(
@@ -141,7 +141,8 @@ TEST(TokenizerAddedTokensTest, RolesAndControlAreIndependentOfModelFallback) {
       IREE_TOKENIZER_DECODE_FLAG_SKIP_SPECIAL_TOKENS,
       iree_make_mutable_string_view(output, sizeof(output)),
       iree_allocator_system(), &length));
-  EXPECT_EQ(std::string(output, length), " a<c> ?");
+  // Hugging Face applies the decoder even to added spellings.
+  EXPECT_EQ(std::string(output, length), " a< > ?");
   iree_tokenizer_free(tokenizer);
 }
 

@@ -33,6 +33,8 @@ enum iree_tokenizer_token_attr_bits_e {
   IREE_TOKENIZER_TOKEN_ATTR_UNUSED = 1u << 4,   // Placeholder/unused slot
   // Supplemental spelling absent from the model's own vocabulary.
   IREE_TOKENIZER_TOKEN_ATTR_ADDED_ONLY = 1u << 5,
+  // Spelling is already the UTF-8 output for the predecoded table.
+  IREE_TOKENIZER_TOKEN_ATTR_PREDECODED = 1u << 6,
 };
 typedef uint16_t iree_tokenizer_token_attr_t;
 

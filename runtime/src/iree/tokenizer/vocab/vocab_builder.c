@@ -599,9 +599,12 @@ iree_status_t iree_tokenizer_vocab_builder_ensure_token(
   IREE_RETURN_IF_ERROR(
       iree_tokenizer_vocab_builder_require_mutable_tokens(builder));
 
-  // Try to update attributes on existing token first.
+  // Membership and spelling representation belong to the original entry.
+  const iree_tokenizer_token_attr_t overlay_attrs =
+      attrs & ~(IREE_TOKENIZER_TOKEN_ATTR_ADDED_ONLY |
+                IREE_TOKENIZER_TOKEN_ATTR_PREDECODED);
   if (iree_tokenizer_vocab_builder_try_add_token_attrs(builder, token_id,
-                                                       attrs)) {
+                                                       overlay_attrs)) {
     return iree_ok_status();
   }
   // An added spelling is always available for decoding. Only existing

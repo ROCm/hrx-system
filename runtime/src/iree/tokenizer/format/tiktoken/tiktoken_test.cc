@@ -282,28 +282,22 @@ TEST_F(TiktokenTest, ConstructWithShuffledByteOrder) {
   iree_tokenizer_free(tokenizer);
 }
 
-TEST_F(TiktokenTest, ConstructWithSpecialTokens) {
-  std::string data = GenerateMinimalTiktokenData();
-
-  static const iree_string_view_t special_strings[] = {
-      IREE_SVL("<|endoftext|>"),
-  };
-  static const int32_t special_ids[] = {260};
-
-  iree_tokenizer_tiktoken_config_t config = {
+TEST_F(TiktokenTest, RejectsInvalidUtf8Special) {
+  const std::string data = ByteRanks();
+  const iree_string_view_t special = IREE_SVL("\xC4");
+  const int32_t id = 256;
+  const iree_tokenizer_tiktoken_config_t config = {
       .pattern = IREE_SVL(kTestPattern),
       .special_token_count = 1,
-      .special_token_strings = special_strings,
-      .special_token_ids = special_ids,
+      .special_token_strings = &special,
+      .special_token_ids = &id,
   };
-
   iree_tokenizer_t* tokenizer = nullptr;
-  IREE_ASSERT_OK(iree_tokenizer_from_tiktoken(
-      iree_make_string_view(data.data(), data.size()), &config, allocator_,
-      &tokenizer));
-
-  ASSERT_NE(tokenizer, nullptr);
-  iree_tokenizer_free(tokenizer);
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT,
+                        iree_tokenizer_from_tiktoken(
+                            iree_make_string_view(data.data(), data.size()),
+                            &config, allocator_, &tokenizer));
+  EXPECT_EQ(tokenizer, nullptr);
 }
 
 TEST_F(TiktokenTest, ConstructWithRankGap) {
@@ -330,7 +324,7 @@ TEST_F(TiktokenTest, ConstructWithRankGap) {
   iree_tokenizer_free(tokenizer);
 }
 
-TEST_F(TiktokenTest, ReservedSpecialIsNotAMergeOperand) {
+TEST_F(TiktokenTest, CollidingReservedAndModelSpellingsRoundTrip) {
   auto check = [&](const char* merges, int32_t id,
                    const std::vector<int32_t>& expected) {
     SCOPED_TRACE(merges);
@@ -347,6 +341,14 @@ TEST_F(TiktokenTest, ReservedSpecialIsNotAMergeOperand) {
         iree_make_string_view(data.data(), data.size()), &config, allocator_,
         &tokenizer));
     ExpectEncoding(tokenizer, " a abĠa", expected);
+    char output[16];
+    iree_host_size_t length = 0;
+    IREE_EXPECT_OK(iree_tokenizer_decode(
+        tokenizer, {expected.size(), expected.data()},
+        IREE_TOKENIZER_DECODE_FLAG_NONE,
+        iree_make_mutable_string_view(output, sizeof(output)), allocator_,
+        &length));
+    EXPECT_EQ(std::string(output, length), " a abĠa");
     iree_tokenizer_free(tokenizer);
   };
   // The literal special "Ġa" shares its spelling with the mapped " a".

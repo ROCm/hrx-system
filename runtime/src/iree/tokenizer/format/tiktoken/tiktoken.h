@@ -75,7 +75,7 @@ typedef struct iree_tokenizer_tiktoken_config_t {
   // When non-zero, special_token_strings and special_token_ids must both
   // point to arrays of special_token_count elements.
   iree_host_size_t special_token_count;
-  // Spelling of each special token, borrowed for the duration of the call.
+  // Literal UTF-8 spellings, borrowed for the duration of the call.
   const iree_string_view_t* special_token_strings;
   // Reserved ID for the spelling at the same index.
   const int32_t* special_token_ids;

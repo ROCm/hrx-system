@@ -1045,10 +1045,11 @@ TEST(VocabBuilderTest, EnsureTokenUpdatesExistingToken) {
   IREE_ASSERT_OK(iree_tokenizer_vocab_builder_add_token_with_id(
       builder, 3, IREE_SVL("hello"), 0.0f, IREE_TOKENIZER_TOKEN_ATTR_NONE));
 
-  // ensure_token with same ID should just add attributes.
+  // The original spelling also retains its interpretation.
   IREE_ASSERT_OK(iree_tokenizer_vocab_builder_ensure_token(
       builder, 3, IREE_SVL("ignored"), 0.0f,
-      IREE_TOKENIZER_TOKEN_ATTR_SPECIAL));
+      IREE_TOKENIZER_TOKEN_ATTR_SPECIAL |
+          IREE_TOKENIZER_TOKEN_ATTR_PREDECODED));
 
   iree_tokenizer_vocab_t* vocab = nullptr;
   IREE_ASSERT_OK(iree_tokenizer_vocab_builder_build(builder, &vocab));
@@ -1056,10 +1057,8 @@ TEST(VocabBuilderTest, EnsureTokenUpdatesExistingToken) {
   // Token should have original text but new attributes.
   iree_string_view_t text = iree_tokenizer_vocab_token_text(vocab, 3);
   EXPECT_TRUE(iree_string_view_equal(text, IREE_SVL("hello")));
-  EXPECT_TRUE(iree_tokenizer_vocab_token_attrs(vocab, 3) &
-              IREE_TOKENIZER_TOKEN_ATTR_SPECIAL);
-  EXPECT_FALSE(iree_tokenizer_vocab_token_attrs(vocab, 3) &
-               IREE_TOKENIZER_TOKEN_ATTR_ADDED_ONLY);
+  EXPECT_EQ(iree_tokenizer_vocab_token_attrs(vocab, 3),
+            IREE_TOKENIZER_TOKEN_ATTR_SPECIAL);
 
   iree_tokenizer_vocab_free(vocab);
 }

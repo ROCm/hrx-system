@@ -111,9 +111,10 @@ iree_status_t iree_tokenizer_vocab_builder_add_token_attrs(
     iree_tokenizer_vocab_builder_t* builder, int32_t token_id,
     iree_tokenizer_token_attr_t attrs);
 
-// Overlays an added token on the model vocabulary. An existing ID keeps its
-// original spelling and score and gains |attrs|. A new ID is inserted with
-// |attrs| and IREE_TOKENIZER_TOKEN_ATTR_ADDED_ONLY.
+// Overlays an added token on the model vocabulary. An existing ID keeps
+// its spelling, score, and the flags describing that spelling (ADDED_ONLY
+// and PREDECODED). Other attributes accumulate. A new ID is inserted
+// with |attrs| and ADDED_ONLY.
 //
 // Use this when merging tokens from multiple sources where some tokens may
 // already exist in the vocabulary (e.g., special tokens that may or may not
