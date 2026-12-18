@@ -1351,7 +1351,7 @@ static iree_status_t loom_low_target_legalize_rewrite_op(
   const iree_string_view_t source_op_name =
       report_wants_rows ? loom_op_name(state->module, op)
                         : iree_string_view_empty();
-  const uint32_t source_op_kind = op->kind;
+  const loom_op_kind_t source_op_kind = op->kind;
 
   state->legalization_context.rewriter = &driver->rewriter;
   state->legalization_context.arena = driver->scratch_arena;
@@ -1469,6 +1469,9 @@ static iree_status_t loom_low_target_legalize_rewrite_op(
     const uint64_t erased_op_count_before = driver->rewriter.erased_op_count;
     const uint64_t scalarized_op_count_before =
         driver->rewriter.scalarized_op_count;
+    const bool pointwise =
+        loom_op_dialect_id(source_op_kind) == LOOM_DIALECT_SCALAR ||
+        iree_any_bit_set(op->traits, LOOM_TRAIT_ELEMENTWISE);
     loom_target_legalizer_result_t legalizer_result = {
         .action = LOOM_TARGET_LEGALIZER_ACTION_NO_COMMENT,
     };
@@ -1521,6 +1524,13 @@ static iree_status_t loom_low_target_legalize_rewrite_op(
                   state->legalization_context.component_packet_materialization
                       .value_checkpoint,
                   loom_rewriter_value_checkpoint(&driver->rewriter)));
+        } else if (pointwise && state->legalization_context.mode ==
+                                    LOOM_TARGET_LEGALIZATION_MODE_FINAL) {
+          // Each edit invalidates the target query scope. Let arithmetic
+          // expansions settle before retrying downstream memory contracts.
+          // Packet and transfer edits retain eager consumer visits so newly
+          // exposed lane partitions can guide the rest of the expression.
+          driver->rewriter.flags |= LOOM_REWRITER_FLAG_BATCH_TRANSITIVE_USERS;
         }
         loom_greedy_rewrite_result_record_change(
             result, &driver->rewriter,
@@ -1665,6 +1675,7 @@ static iree_status_t loom_low_target_legalize_begin_iteration(
   *out_changed = false;
   loom_low_target_legalize_function_state_t* state =
       (loom_low_target_legalize_function_state_t*)user_data;
+  driver->rewriter.flags = 0;
   // Invocation summaries can prove a branch unreachable after ordinary source
   // cleanup. Fold exact decisions before checking their contents, using the
   // existing facts and dialect rewrite instead of another canonicalizer run.

@@ -229,12 +229,17 @@ struct loom_rewriter_worklist_chunk_t {
   loom_op_t* entries[];
 };
 
-IREE_ATTRIBUTE_NOINLINE static iree_status_t
-loom_rewriter_worklist_chunk_allocate(
-    loom_rewriter_t* rewriter, iree_host_size_t desired_capacity,
-    loom_rewriter_worklist_chunk_t* previous,
-    loom_rewriter_worklist_chunk_t** out_chunk) {
-  *out_chunk = NULL;
+// Keeps capacity selection and allocation out of the inlined push path.
+IREE_ATTRIBUTE_NOINLINE static iree_status_t loom_rewriter_worklist_advance(
+    loom_rewriter_t* rewriter, loom_rewriter_worklist_chunk_t** active) {
+  loom_rewriter_worklist_chunk_t* previous = *active;
+  if (previous && previous->next) {
+    *active = previous->next;
+    return iree_ok_status();
+  }
+  const iree_host_size_t desired_capacity =
+      previous ? previous->entry_capacity * 2
+               : LOOM_REWRITER_INITIAL_WORKLIST_CAPACITY;
   const iree_host_size_t pooled_size =
       iree_arena_block_pool_max_allocation_size(rewriter->arena->block_pool);
   const iree_host_size_t chunk_size = iree_min(
@@ -259,24 +264,8 @@ loom_rewriter_worklist_chunk_allocate(
   if (previous) {
     previous->next = chunk;
   }
-  *out_chunk = chunk;
+  *active = chunk;
   return iree_ok_status();
-}
-
-// Advances from a full chunk without inflating the inlined queueing path with
-// geometric capacity selection and allocation failure handling.
-IREE_ATTRIBUTE_NOINLINE static iree_status_t loom_rewriter_worklist_advance(
-    loom_rewriter_t* rewriter) {
-  loom_rewriter_worklist_chunk_t* chunk = rewriter->worklist_chunk;
-  if (chunk->next) {
-    rewriter->worklist_chunk = chunk->next;
-    return iree_ok_status();
-  }
-  const iree_host_size_t desired_capacity =
-      iree_max(chunk->entry_capacity * 2,
-               (iree_host_size_t)LOOM_REWRITER_INITIAL_WORKLIST_CAPACITY);
-  return loom_rewriter_worklist_chunk_allocate(
-      rewriter, desired_capacity, chunk, &rewriter->worklist_chunk);
 }
 
 //===----------------------------------------------------------------------===//
@@ -302,19 +291,22 @@ void loom_rewriter_initialize(loom_rewriter_t* rewriter, loom_module_t* module,
       .fn = loom_rewriter_on_argument_defined, .user_data = rewriter};
 }
 
-void loom_rewriter_deinitialize(loom_rewriter_t* rewriter) {
-  loom_rewriter_attach_value_facts(rewriter, NULL);
-  // Clear ON_WORKLIST bits on any remaining ops. Start at the oldest chunk so
-  // emptied newer chunks retained for reuse are harmless.
-  loom_rewriter_worklist_chunk_t* chunk = rewriter->worklist_chunk;
-  while (chunk && chunk->previous) {
-    chunk = chunk->previous;
-  }
-  for (; chunk; chunk = chunk->next) {
+// Only the active chunk and its predecessors can have pending entries.
+static void loom_rewriter_worklist_clear(
+    loom_rewriter_worklist_chunk_t* chunk) {
+  for (; chunk; chunk = chunk->previous) {
     for (iree_host_size_t i = 0; i < chunk->entry_count; ++i) {
       chunk->entries[i]->flags &= ~LOOM_OP_FLAG_ON_WORKLIST;
     }
   }
+}
+
+// Share cleanup of partially drained stacks across rewrite drivers.
+IREE_ATTRIBUTE_NOINLINE void loom_rewriter_deinitialize(
+    loom_rewriter_t* rewriter) {
+  loom_rewriter_attach_value_facts(rewriter, NULL);
+  loom_rewriter_worklist_clear(rewriter->worklist_chunk);
+  loom_rewriter_worklist_clear(rewriter->revisit_chunk);
   // Worklist chunks are arena-allocated and released with the pass arena.
   memset(rewriter, 0, sizeof(*rewriter));
 }
@@ -334,9 +326,7 @@ iree_status_t loom_rewriter_enable_worklist(loom_rewriter_t* rewriter) {
   if (rewriter->worklist_chunk) {
     return iree_ok_status();
   }
-  return loom_rewriter_worklist_chunk_allocate(
-      rewriter, LOOM_REWRITER_INITIAL_WORKLIST_CAPACITY, /*previous=*/NULL,
-      &rewriter->worklist_chunk);
+  return loom_rewriter_worklist_advance(rewriter, &rewriter->worklist_chunk);
 }
 
 iree_status_t loom_rewriter_seed_region(loom_rewriter_t* rewriter,
@@ -717,37 +707,45 @@ iree_status_t loom_rewriter_erase_if_dead(loom_rewriter_t* rewriter,
 // Worklist
 //===----------------------------------------------------------------------===//
 
-iree_status_t loom_rewriter_add_to_worklist(loom_rewriter_t* rewriter,
-                                            loom_op_t* op) {
+iree_status_t loom_rewriter_revisit_user(
+    loom_rewriter_t* rewriter, loom_op_t* op,
+    loom_rewriter_user_change_flags_t flags) {
   if (!rewriter->worklist_chunk ||
       (op->flags & (LOOM_OP_FLAG_DEAD | LOOM_OP_FLAG_ON_WORKLIST))) {
     return iree_ok_status();
   }
-  op->flags |= LOOM_OP_FLAG_ON_WORKLIST;
-
-  loom_rewriter_worklist_chunk_t* chunk = rewriter->worklist_chunk;
-  if (IREE_UNLIKELY(chunk->entry_count >= chunk->entry_capacity)) {
-    iree_status_t status = loom_rewriter_worklist_advance(rewriter);
-    if (!iree_status_is_ok(status)) {
-      op->flags &= ~LOOM_OP_FLAG_ON_WORKLIST;
-      return status;
-    }
-    chunk = rewriter->worklist_chunk;
+  // An operand replacement is a direct edit even if its producer also changed.
+  loom_rewriter_worklist_chunk_t** active = &rewriter->worklist_chunk;
+  if (flags == LOOM_REWRITER_USER_CHANGE_FLAG_SEMANTIC &&
+      iree_any_bit_set(rewriter->flags,
+                       LOOM_REWRITER_FLAG_BATCH_TRANSITIVE_USERS)) {
+    active = &rewriter->revisit_chunk;
   }
-
+  loom_rewriter_worklist_chunk_t* chunk = *active;
+  if (IREE_UNLIKELY(!chunk || chunk->entry_count >= chunk->entry_capacity)) {
+    IREE_RETURN_IF_ERROR(loom_rewriter_worklist_advance(rewriter, active));
+    chunk = *active;
+  }
+  op->flags |= LOOM_OP_FLAG_ON_WORKLIST;
   chunk->entries[chunk->entry_count++] = op;
   return iree_ok_status();
 }
 
-loom_op_t* loom_rewriter_pop(loom_rewriter_t* rewriter) {
-  loom_rewriter_worklist_chunk_t* chunk = rewriter->worklist_chunk;
+iree_status_t loom_rewriter_add_to_worklist(loom_rewriter_t* rewriter,
+                                            loom_op_t* op) {
+  return loom_rewriter_revisit_user(rewriter, op, /*flags=*/0);
+}
+
+static loom_op_t* loom_rewriter_worklist_pop(
+    loom_rewriter_worklist_chunk_t** active) {
+  loom_rewriter_worklist_chunk_t* chunk = *active;
   while (chunk) {
     if (chunk->entry_count == 0) {
       if (!chunk->previous) {
         return NULL;
       }
       chunk = chunk->previous;
-      rewriter->worklist_chunk = chunk;
+      *active = chunk;
       continue;
     }
     loom_op_t* op = chunk->entries[--chunk->entry_count];
@@ -759,6 +757,11 @@ loom_op_t* loom_rewriter_pop(loom_rewriter_t* rewriter) {
     return op;
   }
   return NULL;
+}
+
+loom_op_t* loom_rewriter_pop(loom_rewriter_t* rewriter) {
+  loom_op_t* op = loom_rewriter_worklist_pop(&rewriter->worklist_chunk);
+  return op ? op : loom_rewriter_worklist_pop(&rewriter->revisit_chunk);
 }
 
 //===----------------------------------------------------------------------===//

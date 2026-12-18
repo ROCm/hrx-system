@@ -388,7 +388,6 @@ static void loom_rewriter_consume_pending_fact(
 static iree_status_t loom_rewriter_add_fact_equation(loom_rewriter_t* rewriter,
                                                      loom_op_t* op,
                                                      bool inputs_changed) {
-  IREE_RETURN_IF_ERROR(loom_rewriter_add_to_worklist(rewriter, op));
   if (!rewriter->fact_table || (op->flags & LOOM_OP_FLAG_DEAD)) {
     return iree_ok_status();
   }
@@ -424,12 +423,14 @@ static iree_status_t loom_rewriter_add_fact_equation(loom_rewriter_t* rewriter,
 
 iree_status_t loom_rewriter_add_fact_user_to_worklist(loom_rewriter_t* rewriter,
                                                       loom_op_t* op) {
+  IREE_RETURN_IF_ERROR(loom_rewriter_add_to_worklist(rewriter, op));
   return loom_rewriter_add_fact_equation(rewriter, op, true);
 }
 
 static iree_status_t loom_rewriter_add_changed_fact_equation(
     loom_rewriter_t* rewriter, loom_op_t* op,
     loom_rewriter_user_change_flags_t flags, bool inputs_changed) {
+  IREE_RETURN_IF_ERROR(loom_rewriter_revisit_user(rewriter, op, flags));
   IREE_RETURN_IF_ERROR(
       loom_rewriter_add_fact_equation(rewriter, op, inputs_changed));
   if (!rewriter->fact_table || (op->flags & LOOM_OP_FLAG_DEAD) ||

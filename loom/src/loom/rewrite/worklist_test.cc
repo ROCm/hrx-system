@@ -115,10 +115,14 @@ TEST_F(RewriterWorklistTest, ChunksPreserveLifoOrderAcrossReuse) {
 TEST_F(RewriterWorklistTest, DeinitializeClearsPendingMembershipAcrossChunks) {
   const std::vector<loom_op_t*> operations = BuildOperations(1025);
   IREE_ASSERT_OK(loom_rewriter_enable_worklist(&rewriter_));
-  for (loom_op_t* operation : operations) {
-    IREE_ASSERT_OK(loom_rewriter_add_to_worklist(&rewriter_, operation));
+  rewriter_.flags = LOOM_REWRITER_FLAG_BATCH_TRANSITIVE_USERS;
+  for (iree_host_size_t i = 0; i < operations.size(); ++i) {
+    IREE_ASSERT_OK(loom_rewriter_revisit_user(
+        &rewriter_, operations[i],
+        i % 2 ? LOOM_REWRITER_USER_CHANGE_FLAG_REPLACED
+              : LOOM_REWRITER_USER_CHANGE_FLAG_SEMANTIC));
   }
-  EXPECT_EQ(loom_rewriter_pop(&rewriter_), operations.back());
+  EXPECT_EQ(loom_rewriter_pop(&rewriter_), operations[operations.size() - 2]);
 
   loom_rewriter_deinitialize(&rewriter_);
   for (loom_op_t* operation : operations) {

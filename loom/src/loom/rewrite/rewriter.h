@@ -52,6 +52,9 @@ enum loom_rewriter_flag_bits_e {
   LOOM_REWRITER_FLAG_TYPE_CHANGED = 1u << 1,
   // Set when incremental fact recomputation changes a value's facts.
   LOOM_REWRITER_FLAG_FACTS_CHANGED = 1u << 2,
+  // This rewrite may batch transitive user visits behind direct edits. Fact
+  // publication still updates the entire dependency closure.
+  LOOM_REWRITER_FLAG_BATCH_TRANSITIVE_USERS = 1u << 3,
 };
 typedef uint8_t loom_rewriter_flags_t;
 
@@ -131,8 +134,8 @@ struct loom_rewriter_t {
   // Pass arena for scratch allocations (worklist growth, etc.).
   iree_arena_allocator_t* arena;
 
-  // Mutation tracking. Set by any mutation, cleared by the driver
-  // before each pattern invocation.
+  // Changes and user scheduling for the current rewrite. The driver clears
+  // these after fact publication and before the next pattern invocation.
   loom_rewriter_flags_t flags;
 
   // Number of operations finalized by the builder during this rewrite run.
@@ -161,6 +164,9 @@ struct loom_rewriter_t {
   // Active chunk in the LIFO worklist, or NULL when scheduling is disabled.
   // Entries are deduplicated through LOOM_OP_FLAG_ON_WORKLIST.
   loom_rewriter_worklist_chunk_t* worklist_chunk;
+
+  // Lazy second stack for transitive users, sharing the same membership bit.
+  loom_rewriter_worklist_chunk_t* revisit_chunk;
 
   // Borrowed per-value analysis facts. Populated when a pass calls
   // loom_rewriter_enable_analysis. NULL means analysis is disabled.
@@ -384,6 +390,12 @@ iree_status_t loom_rewriter_erase_if_dead(loom_rewriter_t* rewriter,
 // operation is dead or already queued.
 iree_status_t loom_rewriter_add_to_worklist(loom_rewriter_t* rewriter,
                                             loom_op_t* op);
+
+// Schedules a user according to the change that reached it. A pending op
+// keeps its position on either stack and sees all intervening edits.
+iree_status_t loom_rewriter_revisit_user(
+    loom_rewriter_t* rewriter, loom_op_t* op,
+    loom_rewriter_user_change_flags_t flags);
 
 // Pops the next op from the worklist. Returns NULL when empty.
 // Clears LOOM_OP_FLAG_ON_WORKLIST on the returned op.
