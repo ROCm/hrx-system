@@ -1,0 +1,7 @@
+{
+  "listen": "127.0.0.1:8000",
+  "instances": [
+    {"name": "a", "address": "127.0.0.1:8001", "models": ["my-model"]},
+    {"name": "b", "address": "127.0.0.1:8002", "models": ["my-model"]}
+  ]
+}
