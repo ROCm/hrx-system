@@ -12,6 +12,7 @@ import pytest
 
 from loom.target.arch.amd.xdna.aie.schedule import (
     DependencyKind,
+    Itinerary,
     dependency_separation,
     pipeline_uses,
 )
@@ -32,6 +33,25 @@ def test_all_machine_operands_have_timing_in_every_placement() -> None:
         count += len(form.implicit_defs) + len(form.implicit_uses)
         for row in register_schedule(form.name).itineraries:
             assert len(row.operand_cycles) == count, form.name
+
+
+def test_shift_and_half_moves_conflict_across_accumulator_banks() -> None:
+    def ports(itinerary: Itinerary, cycle: int) -> set[str]:
+        return {
+            resource
+            for use in pipeline_uses(itinerary)
+            if use.start_cycle <= cycle < use.start_cycle + use.cycles
+            for resource in use.resources
+        }
+
+    shift = register_schedule("VSRS_2x_mv_y_srs_dm_mDM_imm_srsSign1")
+    move = register_schedule(_MOVE + "y_cm_imm_mCM_imm")
+    matrix = register_schedule(_DIRECT)
+    for half in move.itineraries:
+        reads = ports(half, 1)
+        assert all(reads & ports(full, 1) for full in shift.itineraries)
+        # The other bank can still feed a matrix product in this cycle.
+        assert any(reads.isdisjoint(ports(dot, 4)) for dot in matrix.itineraries)
 
 
 def test_accumulator_ports_follow_the_selected_banks() -> None:
