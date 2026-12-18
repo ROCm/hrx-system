@@ -18,6 +18,7 @@ extern "C" {
 enum {
   LOOM_SPIRV_SCHEMA_RESERVED = 0u,
   LOOM_SPIRV_GENERATOR_LOOM = 0u,
+  LOOM_SPIRV_VERSION_1_4 = 0x00010400u,
 };
 
 #ifdef __cplusplus

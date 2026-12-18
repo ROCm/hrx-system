@@ -290,11 +290,8 @@ static bool loom_low_lower_rule_source_memory_address_input_matches(
       loom_module_value_type(match_context->module, source_value_id);
   const loom_scalar_type_t scalar_type = loom_type_element_type(source_type);
   if (loom_scalar_type_is_integer(scalar_type)) {
-    const loom_low_lower_source_memory_integer_conversion_t* conversion =
-        &address_materializer
-             ->integer_conversions[scalar_type - LOOM_SCALAR_TYPE_I1];
-    return conversion->descriptor_ref != LOOM_LOW_LOWER_DESCRIPTOR_REF_NONE &&
-           (conversion->required_features & ~match_context->feature_bits) == 0;
+    return loom_low_lower_rule_address_accepts_integer(
+        address_materializer, scalar_type, match_context->feature_bits);
   }
   if (scalar_type == LOOM_SCALAR_TYPE_INDEX) {
     // A single-carrier target realizes every index in its native carrier.
@@ -310,13 +307,10 @@ static bool loom_low_lower_rule_source_memory_address_input_matches(
             facts, (uint8_t)match_context->bundle->snapshot->index_bitwidth)) {
       return true;
     }
-    const loom_low_lower_source_memory_integer_conversion_t* wide =
-        &address_materializer
-             ->integer_conversions[LOOM_SCALAR_TYPE_I64 - LOOM_SCALAR_TYPE_I1];
-    return loom_target_snapshot_maximum_index_bitwidth(
-               match_context->bundle->snapshot) == 64 &&
-           wide->descriptor_ref != LOOM_LOW_LOWER_DESCRIPTOR_REF_NONE &&
-           (wide->required_features & ~match_context->feature_bits) == 0;
+    return loom_target_snapshot_maximum_index_bitwidth(snapshot) == 64 &&
+           loom_low_lower_rule_address_accepts_integer(
+               address_materializer, LOOM_SCALAR_TYPE_I64,
+               match_context->feature_bits);
   }
   if (address_materializer->coordinate_type ==
       LOOM_LOW_LOWER_SOURCE_MEMORY_ADDRESS_COORDINATE_INDEX) {
@@ -392,10 +386,13 @@ loom_low_lower_rule_source_memory_address_rejection(
     return LOOM_LOW_SOURCE_MEMORY_REJECTION_REASON_ADDRESS_MATERIALIZATION;
   }
 
-  if (address_materializer->base_kind ==
-          LOOM_LOW_LOWER_SOURCE_MEMORY_ADDRESS_BASE_VIEW &&
-      loom_low_source_memory_access_base_view_value_id(access) ==
-          LOOM_VALUE_ID_INVALID) {
+  const loom_value_id_t base = loom_low_lower_rule_source_memory_address_base(
+      address_materializer, access);
+  if (base == LOOM_VALUE_ID_INVALID ||
+      (address_materializer->base_kind ==
+           LOOM_LOW_LOWER_SOURCE_MEMORY_ADDRESS_BASE_BUFFER &&
+       !loom_type_is_buffer(
+           loom_module_value_type(match_context->module, base)))) {
     return LOOM_LOW_SOURCE_MEMORY_REJECTION_REASON_ADDRESS_MATERIALIZATION;
   }
 

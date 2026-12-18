@@ -410,3 +410,49 @@ func.def target(@native) @already_native_sum(%left: index, %right: index) -> (in
   %bounded = index.assume %sum [lt(%sum, 16)] : index
   func.return %bounded : index
 }
+
+// ====
+// RUN: pass combine,combine
+
+test.target<low_core> @mixed {index_bitwidth = 32, offset_bitwidth = 64}
+
+// The unsigned restoration preserves bit 31 for the earlier full-width use.
+func.def target(@mixed) @shared_word(%x: i32) -> (offset, i32) where [range(%x, 0, 2147483647)] {
+  %lo = index.cast %x : i32 to offset
+  %high = index.constant 2147483648 : offset
+  %position = index.add %lo, %high : offset
+  %next = index.add %position, %lo : offset
+  %bits = index.cast %position : offset to i32
+  func.return %next, %bits : offset, i32
+}
+
+// A bound at one consumer does not permit dropping bit 32 at another.
+func.def target(@mixed) @shared_wide(%x: i32) -> (offset, offset, i32) {
+  %lo = index.cast %x : i32 to offset
+  %bias = index.constant 1 : offset
+  %position = index.add %lo, %bias : offset
+  %bounded = index.assume %position [range(%position, 1, 64)] : offset
+  %bits = index.cast %position : offset to i32
+  func.return %position, %bounded, %bits : offset, offset, i32
+}
+
+// ----
+test.target<low_core> @mixed {index_bitwidth = 32, offset_bitwidth = 64}
+
+func.def target(@mixed) @shared_word(%x: i32) -> (offset, i32) where [range(%x, 0, 2147483647)] {
+  %lo = index.cast %x : i32 to offset
+  %17 = scalar.constant -2147483648 : i32
+  %bits = scalar.addi %x, %17 : i32
+  %position = index.cast %bits : i32 to offset
+  %next = index.add %position, %lo : offset
+  func.return %next, %bits : offset, i32
+}
+
+func.def target(@mixed) @shared_wide(%x: i32) -> (offset, offset, i32) {
+  %lo = index.cast %x : i32 to offset
+  %bias = index.constant 1 : offset
+  %position = index.add %lo, %bias : offset
+  %bounded = index.assume %position [range(%position, 1, 64)] : offset
+  %bits = index.cast %position : offset to i32
+  func.return %position, %bounded, %bits : offset, offset, i32
+}

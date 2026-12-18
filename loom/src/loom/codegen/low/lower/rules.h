@@ -570,10 +570,12 @@ typedef enum loom_low_lower_source_memory_address_layout_e {
 } loom_low_lower_source_memory_address_layout_t;
 
 typedef enum loom_low_lower_source_memory_address_base_e {
-  // Complete addresses use the source-memory storage root.
+  // Use the base paired with the canonical displacement, including a view.
   LOOM_LOW_LOWER_SOURCE_MEMORY_ADDRESS_BASE_ROOT = 0,
   // Complete addresses use the planner-owned materialized base view.
   LOOM_LOW_LOWER_SOURCE_MEMORY_ADDRESS_BASE_VIEW = 1,
+  // Same as ROOT, but the base must be a buffer. Views can precede storage.
+  LOOM_LOW_LOWER_SOURCE_MEMORY_ADDRESS_BASE_BUFFER = 2,
 } loom_low_lower_source_memory_address_base_t;
 
 typedef enum loom_low_lower_source_memory_address_coordinate_e {
@@ -702,6 +704,8 @@ typedef struct loom_low_lower_source_memory_address_materializer_t {
   loom_low_lower_descriptor_ref_t const_coordinate_descriptor_ref;
   // Descriptor ref used to add complete address coordinate values.
   loom_low_lower_descriptor_ref_t add_coordinate_descriptor_ref;
+  // Optional unsigned nonwrapping add for a proven final displacement.
+  loom_low_lower_descriptor_ref_t add_coordinate_nuw_descriptor_ref;
   // Descriptor ref used to multiply complete address coordinate values.
   loom_low_lower_descriptor_ref_t mul_coordinate_descriptor_ref;
   // Descriptor ref used to shift complete address coordinate values.

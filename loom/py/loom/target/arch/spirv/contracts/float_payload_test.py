@@ -18,7 +18,15 @@ from loom.target.arch.spirv.contracts.logical_core import (
 from loom.target.arch.spirv.contracts.narrow_payload import narrow_payload_memory_rules
 from loom.target.arch.spirv.descriptors import SPIRV_LOGICAL_CORE_DESCRIPTOR_SET
 from loom.target.arch.spirv.features import feature_bits_value
-from loom.target.contracts import DescriptorRule, GuardKind, ValueProjectKind, ValueRef
+from loom.target.contracts import (
+    DescriptorRule,
+    GuardKind,
+    SourceMemoryAddressBase,
+    SourceMemoryAddressCoordinateType,
+    SourceMemoryOperation,
+    ValueProjectKind,
+    ValueRef,
+)
 
 
 def _payload_rules(source_op, field, *, kind="scalar", lanes=None):
@@ -96,17 +104,29 @@ def test_singleton_constants_and_selection_preserve_native_feature_priority() ->
 
 def test_payload_memory_conversions_follow_the_storage_class() -> None:
     rules = narrow_payload_memory_rules()
-    seen = set()
+    seen = {}
     for rule in rules:
         memory = next(step for step in rule.emit if step.source_memory is not None)
         constraint = memory.source_memory
+        is_load = constraint.operation is SourceMemoryOperation.LOAD
         size = constraint.element_byte_count
-        seen.add((rule.source_op.name, "workgroup" in constraint.memory_spaces, size))
+        key = (rule.source_op.name, "workgroup" in constraint.memory_spaces, size)
+        address = memory.source_memory_address_materializer
+        seen.setdefault(key, []).append(
+            (address.coordinate_type, constraint.dynamic_term_count_minimum)
+        )
+        if address.base is SourceMemoryAddressBase.BUFFER:
+            assert size == 1 and constraint.dynamic_term_count_minimum == 1
+            assert address.coordinate_minimum == 0
+            assert address.coordinate_maximum == 2**31 - 1
+            assert address.address.key == (
+                "spirv.op_in_bounds_access_chain.storage_buffer.u8.address_index"
+            )
         assert constraint.minimum_alignment == size
         if "workgroup" not in constraint.memory_spaces:
             suffix = f"u{size * 8}"
             assert memory.descriptor.key.endswith(f".storage_buffer.{suffix}")
-            if rule.source_op.name == "view.load":
+            if is_load:
                 assert tuple(step.descriptor.key for step in rule.emit[1:]) == (
                     f"spirv.op_u_convert.storage_buffer.{suffix}.u32",
                     "spirv.op_bitcast.u32.i32",
@@ -118,7 +138,7 @@ def test_payload_memory_conversions_follow_the_storage_class() -> None:
                 )
             continue
         assert memory.descriptor.key.endswith(".workgroup.i16")
-        if rule.source_op.name == "view.load":
+        if is_load:
             assert tuple(step.descriptor.key for step in rule.emit[1:]) == (
                 "spirv.op_bitcast.i16.u16",
                 "spirv.op_u_convert.u16.u32",
@@ -126,11 +146,18 @@ def test_payload_memory_conversions_follow_the_storage_class() -> None:
             )
         else:
             assert rule.emit[0].descriptor.key == "spirv.op_s_convert.i32.i16"
-    assert seen == {
+    assert set(seen) == {
         (op, local, size)
         for op in ("view.load", "view.store")
         for local, size in ((False, 1), (False, 2), (True, 2))
-    }
+    } | {("buffer.load.i8.u", False, 1), ("buffer.store.i8", False, 1)}
+    index = SourceMemoryAddressCoordinateType.INDEX
+    offset = SourceMemoryAddressCoordinateType.OFFSET
+    for (_, _, size), coordinates in seen.items():
+        assert coordinates == ([(index, 1)] if size == 1 else []) + [
+            (index, 0),
+            (offset, 0),
+        ]
 
 
 def test_bfloat_widening_preserves_payloads_without_optional_float_controls() -> None:

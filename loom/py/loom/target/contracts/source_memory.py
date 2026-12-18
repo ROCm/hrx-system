@@ -70,12 +70,14 @@ class SourceMemoryAddressBase(Enum):
     """Source-memory value used as the base of a complete target address.
 
     ROOT uses the base paired with canonical byte coordinates, including a
-    materialized view carrier. BASE_VIEW uses the retained view resource.
-    Neither selection changes the plan's storage identity for alias analysis.
+    materialized view carrier. BUFFER requires that base to be a buffer.
+    BASE_VIEW uses the retained view resource. These selections leave the
+    plan's storage identity for alias analysis unchanged.
     """
 
     ROOT = "root"
     BASE_VIEW = "base_view"
+    BUFFER = "buffer"
 
 
 @unique
@@ -161,6 +163,9 @@ class SourceMemoryAddressMaterializer:
     coordinate_unit_byte_count: int = 1
     coordinate_minimum: int = _I64_MIN
     coordinate_maximum: int = _I64_MAX
+    # The accepted coordinate range bounds the sum in the unsigned carrier.
+    # Use this add only with a nonnegative accumulator and positive bias.
+    add_coordinate_nuw: Descriptor | None = None
     shl_coordinate: Descriptor | None = None
     index_to_coordinate: Descriptor | None = None
     integer_conversions: tuple[SourceMemoryIntegerConversion, ...] = ()

@@ -58,3 +58,55 @@ check.scenario @byte_checksum_values {
   }
   check.return
 }
+
+// The same input selects the allocation and supplies both a signed index and
+// an unsigned byte offset. The high input bytes make zero extension observable
+// after the shift, and some sums exceed the byte written by the store.
+func.def @exchange_at_bounded_position(%ordinal: index, %first: buffer, %second: buffer) {
+  %word = index.cast %ordinal : index to i32
+  %split = scalar.constant 4 : i32
+  %choose_first = scalar.cmpi ult, %word, %split : i32
+  %selected = scf.select %choose_first, %first, %second : buffer
+  %index = index.cast %word : i32 to index
+  %cast = index.cast %word : i32 to offset
+  %offset = index.assume %cast [range(%cast, 0, 7)] : offset
+  %bias = index.constant 9 : offset
+  %position = index.add %offset, %bias : offset
+  %byte = buffer.load.i8.u %selected[%index]
+  %shift = scalar.constant 1 : i32
+  %half = scalar.shrui %byte, %shift : i32
+  %addend = scalar.constant 192 : i32
+  %result = scalar.addi %half, %addend : i32
+  buffer.store.i8 %result, %selected[%position]
+  func.return
+}
+
+func.def @exchange_at_bounded_position_oracle(%input_ordinal: index, %first: buffer, %second: buffer) {
+  %ordinal = index.assume %input_ordinal [range(%input_ordinal, 0, 7)] : index
+  %split = index.constant 4 : index
+  %choose_first = index.cmp ult, %ordinal, %split : index
+  %selected = scf.select %choose_first, %first, %second : buffer
+  %origin = index.constant 0 : index
+  %bytes = buffer.view %selected[%origin] : buffer -> view<20xi8>
+  %input = view.load %bytes[%ordinal] : view<20xi8> -> i8
+  %shift = scalar.constant 1 : i8
+  %half = scalar.shrui %input, %shift : i8
+  %addend = scalar.constant -64 : i8
+  %result = scalar.addi %half, %addend : i8
+  %bias = index.constant 9 : index
+  %destination = index.add %ordinal, %bias : index
+  view.store %result, %bytes[%destination] : i8, view<20xi8>
+  func.return
+}
+
+check.scenario @bounded_selected_bytes {
+  check.trial[8](%trial: index, %entropy: check.entropy) {
+    %first = check.generate.iota offset(-128) step(7) : tensor<20xi8>
+    %second = check.generate.iota offset(47) step(3) : tensor<20xi8>
+    check.compare<@exchange_at_bounded_position, @exchange_at_bounded_position_oracle>(%trial, %first, %second) : (index, tensor<20xi8>, tensor<20xi8>) -> () {
+      check.expect.bitwise actual(%first) expected(%first) : tensor<20xi8>
+      check.expect.bitwise actual(%second) expected(%second) : tensor<20xi8>
+    }
+  }
+  check.return
+}

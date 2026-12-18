@@ -436,11 +436,20 @@ static iree_status_t loom_spirv_emit_boolean_constant_packet(
       loom_spirv_packet_row_result_type(row));
 }
 
-// Per-instruction controls preserve special values and destination rounding.
+// Integer range proofs and floating-point controls decorate the result ID.
 // NoContraction and FPFastMathMode are mutually exclusive in SPIR-V.
 static iree_status_t loom_spirv_emit_arithmetic_decoration(
     loom_spirv_emit_state_t* state, const loom_low_descriptor_packet_t* packet,
     const loom_spirv_packet_row_t* row, uint32_t result_id) {
+  if (iree_any_bit_set(row->flags, LOOM_SPIRV_PACKET_FLAG_NO_UNSIGNED_WRAP)) {
+    state->builder->required_spirv_version = iree_max(
+        state->builder->required_spirv_version, LOOM_SPIRV_VERSION_1_4);
+    const uint32_t operands[] = {result_id,
+                                 LOOM_SPIRV_DECORATION_NO_UNSIGNED_WRAP};
+    return loom_spirv_binary_write_instruction(
+        loom_spirv_emit_section(state, LOOM_SPIRV_MODULE_SECTION_ANNOTATION),
+        LOOM_SPIRV_OP_DECORATE, operands, IREE_ARRAYSIZE(operands));
+  }
   if (iree_any_bit_set(row->flags, LOOM_SPIRV_PACKET_FLAG_FP_FAST_MATH_NONE)) {
     const uint32_t operands[] = {result_id,
                                  LOOM_SPIRV_DECORATION_FP_FAST_MATH_MODE,
@@ -832,7 +841,25 @@ static iree_status_t loom_spirv_emit_physical_address_packet(
   uint32_t result_id = 0;
   IREE_RETURN_IF_ERROR(loom_spirv_emit_prepare_packet_result(
       state, packet, result_type_id, result_type, &result_id));
-  if (row->opcode == LOOM_SPIRV_OP_PTR_ACCESS_CHAIN) {
+  if (row->opcode == LOOM_SPIRV_OP_IN_BOUNDS_ACCESS_CHAIN) {
+    // A buffer-relative array index preserves the nonnegative range across
+    // the driver boundary. The base still carries the full device address.
+    uint32_t block_type_id = 0;
+    IREE_RETURN_IF_ERROR(loom_spirv_emit_type_ptr_bda_scalar_array(
+        state->type_context, result_type.scalar_type, &block_type_id));
+    uint32_t block_id = 0;
+    IREE_RETURN_IF_ERROR(loom_spirv_module_emit_unary_result(
+        state->builder, LOOM_SPIRV_OP_BITCAST, block_type_id, operands[0].id,
+        &block_id));
+    uint32_t member_id = 0;
+    IREE_RETURN_IF_ERROR(
+        loom_spirv_emit_i32_constant(state->type_context, 0, &member_id));
+    const uint32_t arguments[] = {result_type_id, result_id, block_id,
+                                  member_id, operands[1].id};
+    IREE_RETURN_IF_ERROR(loom_spirv_binary_write_instruction(
+        loom_spirv_emit_section(state, LOOM_SPIRV_MODULE_SECTION_FUNCTION),
+        row->opcode, arguments, IREE_ARRAYSIZE(arguments)));
+  } else if (row->opcode == LOOM_SPIRV_OP_PTR_ACCESS_CHAIN) {
     uint32_t pointer_id = 0;
     IREE_RETURN_IF_ERROR(loom_spirv_module_emit_unary_result(
         state->builder, LOOM_SPIRV_OP_BITCAST, result_type_id, operands[0].id,
@@ -1885,7 +1912,7 @@ iree_status_t loom_spirv_emit_entry_interfaces(
     loom_spirv_module_builder_t* builder, iree_arena_allocator_t* arena,
     iree_diagnostic_emitter_t emitter, bool* accepted) {
   const bool all_globals =
-      builder->feature_set.minimum_spirv_version >= UINT32_C(0x00010400);
+      builder->feature_set.minimum_spirv_version >= LOOM_SPIRV_VERSION_1_4;
   uint32_t inline_operands[16];
   uint32_t* overflow_operands = NULL;
   iree_host_size_t capacity = 0;

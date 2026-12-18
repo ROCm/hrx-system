@@ -20,6 +20,27 @@ extern "C" {
 typedef struct loom_low_lower_rule_match_context_t
     loom_low_lower_rule_match_context_t;
 
+// Match, demand, and emit the same base. BUFFER constrains the root's type
+// without changing which address the canonical displacement is relative to.
+static inline loom_value_id_t loom_low_lower_rule_source_memory_address_base(
+    const loom_low_lower_source_memory_address_materializer_t* materializer,
+    const loom_low_source_memory_access_plan_t* access) {
+  return materializer->base_kind ==
+                 LOOM_LOW_LOWER_SOURCE_MEMORY_ADDRESS_BASE_VIEW
+             ? loom_low_source_memory_access_base_view_value_id(access)
+             : loom_low_source_memory_access_address_value_id(access);
+}
+
+// Each fixed-width input needs the declared conversion into this coordinate.
+static inline bool loom_low_lower_rule_address_accepts_integer(
+    const loom_low_lower_source_memory_address_materializer_t* materializer,
+    loom_scalar_type_t type, uint64_t features) {
+  const loom_low_lower_source_memory_integer_conversion_t* conversion =
+      &materializer->integer_conversions[type - LOOM_SCALAR_TYPE_I1];
+  return conversion->descriptor_ref != LOOM_LOW_LOWER_DESCRIPTOR_REF_NONE &&
+         (conversion->required_features & ~features) == 0;
+}
+
 // Selects the producer-retained complete byte offset when this recipe accepts
 // it and it replaces a multi-term reconstruction. Single canonical terms keep
 // their native scale/displacement opportunities. Canonical analysis and memory

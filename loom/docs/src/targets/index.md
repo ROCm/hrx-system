@@ -140,7 +140,19 @@ Vulkan execution requires Vulkan 1.3, a compute queue, `timelineSemaphore`,
 buffers by default. On a device without sparse buffers, use
 `--vulkan_sparse_binding=false --vulkan_sparse_residency=false`.
 
-Byte storage lets a kernel load or store one byte and compute in 32 bits.
+`buffer.load.i8.u` zero-extends one byte to `i32`, and `buffer.store.i8`
+writes the low eight bits of an `i32`. Both can use a signed 32-bit byte
+displacement from a full device address. For example, when converting an
+`i32` to an unsigned `offset`, a range of 0 through 2³¹−1 lets Loom use the
+original word as the displacement. For a dynamic position in this range
+relative to a buffer, Loom uses `OpInBoundsAccessChain` into a byte array.
+If the displacement ends in a positive constant step and the position before
+that step is nonnegative, Loom marks the addition `NoUnsignedWrap`. This lets
+the driver fold the step into the memory instruction while preserving carry
+into the high word of the device address. The caller must provide accessible
+storage for each load or store. A possibly negative index uses
+`OpPtrAccessChain` and a larger unsigned displacement requires `shaderInt64`.
+
 Arithmetic on 8-bit or 64-bit integers requires `shaderInt8` or `shaderInt64`,
 respectively. Live device selection uses the enabled arithmetic, subgroup,
 and cooperative matrix features. The offline `spirv:vulkan1.3+bda` profile

@@ -76,12 +76,12 @@ kernel.def @projected_field() {
 }
 
 // ----
-low.kernel.def target<amdgpu.rdna3_5.core> abi_layout({constant_count = 1, direct_arg_count = 1, direct_arg_names = {arg0 = "raw_base"}, direct_arg_offsets = [0], direct_arg_parameter_indices = [0], direct_arg_sizes = [4], parameter_count = 3, resource_count = 2, resource_offsets = [8, 16], resource_parameter_indices = [1, 2], uses_kernarg_segment_ptr = true}) workgroup_size(1, 1, 1) workgroup_count(1, 1, 1) @projected_field(%base: reg<amdgpu.sgpr>) asm {
+low.kernel.def target<amdgpu.rdna3_5.core> abi_layout({constant_count = 1, direct_arg_count = 1, direct_arg_names = {arg0 = "raw_base"}, direct_arg_offsets = [0], direct_arg_parameter_indices = [0], direct_arg_sizes = [4], parameter_count = 3, resource_count = 2, resource_offsets = [8, 16], resource_parameter_indices = [1, 2], uses_kernarg_segment_ptr = true}) workgroup_size(1, 1, 1) workgroup_count(1, 1, 1) @projected_field(%raw_base: reg<amdgpu.sgpr>) asm {
   %record = resource<hal_binding> {index = 0, source_type = hal.buffer} : reg<amdgpu.sgpr x2>
   %captured = resource<hal_binding> {extent = 4, index = 1, source_type = hal.buffer} : reg<amdgpu.sgpr x2>
   %21 = v_mov_b32 0
   %22 = s_mov_b32 4
-  %23 = s_add_u32 %base, %22
+  %23 = s_add_u32 %raw_base, %22
   %24 = s_add_u32_rhs_inline %23, 20
   %32 = slice %record[0] : reg<amdgpu.sgpr x2> -> reg<amdgpu.sgpr>
   %33 = slice %record[1] : reg<amdgpu.sgpr x2> -> reg<amdgpu.sgpr>
@@ -92,7 +92,7 @@ low.kernel.def target<amdgpu.rdna3_5.core> abi_layout({constant_count = 1, direc
   %38 = concat(%36, %24, %37) : (reg<amdgpu.sgpr x2>, reg<amdgpu.sgpr>, reg<amdgpu.sgpr>) -> reg<amdgpu.sgpr x4>
   %27 = v_mov_b32 1
   %28 = concat(%27, %21) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
-  %29 = buffer_atomic_cmpswap_b32_rtn %28, %38, %21, %base {offset = 20}
+  %29 = buffer_atomic_cmpswap_b32_rtn %28, %38, %21, %raw_base {offset = 20}
   %old = slice %29[0] : reg<amdgpu.vgpr x2> -> reg<amdgpu.vgpr>
   global_store_b32_saddr %21, %old, %captured
   return

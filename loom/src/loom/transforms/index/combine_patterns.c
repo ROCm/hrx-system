@@ -8,6 +8,7 @@
 
 #include "loom/ir/module.h"
 #include "loom/ops/index/carrier.h"
+#include "loom/ops/index/cast.h"
 #include "loom/ops/index/ops.h"
 #include "loom/ops/scalar/ops.h"
 #include "loom/rewrite/rewriter.h"
@@ -110,6 +111,34 @@ static iree_status_t loom_index_narrow_offset_arithmetic_pattern(
   return iree_ok_status();
 }
 
+// Restore the address domain at the insertion point chosen by the caller.
+// Wrapping word arithmetic can obscure bounds or divisibility inferred on the
+// original expression. Carry just the refinements that the new cast loses.
+static iree_status_t loom_index_restore_narrowed_address(
+    loom_rewriter_t* rewriter, loom_value_id_t input, loom_value_id_t word,
+    loom_location_id_t location, loom_value_id_t* out_address) {
+  const loom_type_t type = loom_module_value_type(rewriter->module, input);
+  loom_op_t* cast = NULL;
+  IREE_RETURN_IF_ERROR(loom_index_cast_build(
+      &rewriter->builder, word, loom_type_scalar(LOOM_SCALAR_TYPE_I32), type,
+      location, &cast));
+  loom_value_id_t address = loom_index_cast_result(cast);
+  loom_predicate_t predicates[LOOM_VALUE_FACT_INTEGER_REFINEMENT_CAPACITY];
+  const uint16_t count = loom_value_facts_export_integer_refinements(
+      address, loom_rewriter_value_facts(rewriter, address),
+      loom_rewriter_value_facts(rewriter, input), predicates,
+      IREE_ARRAYSIZE(predicates));
+  if (count) {
+    loom_op_t* refined = NULL;
+    IREE_RETURN_IF_ERROR(loom_index_assume_build(&rewriter->builder, &address,
+                                                 1, predicates, count, &type, 1,
+                                                 location, &refined));
+    address = loom_op_const_results(refined)[0];
+  }
+  *out_address = address;
+  return loom_rewriter_copy_value_name(rewriter, input, address);
+}
+
 static iree_status_t loom_index_narrow_payload_arithmetic_pattern(
     const loom_rewrite_pattern_t* pattern, void* context, loom_op_t* op,
     loom_rewriter_t* rewriter, bool* out_changed) {
@@ -127,26 +156,52 @@ static iree_status_t loom_index_narrow_payload_arithmetic_pattern(
     return iree_ok_status();
   }
   loom_op_t* producer = loom_index_combine_defining_op(rewriter, input);
+  if (!producer) {
+    return iree_ok_status();
+  }
+  // If data and addresses share this offset, the word has to recover the
+  // complete unsigned value. A range learned at just one use cannot justify
+  // replacing the producer for all of its other users.
+  const bool shared =
+      !loom_value_has_single_use(loom_module_value(rewriter->module, input));
   loom_scalar_narrowing_plan_t plan;
-  if (!producer ||
-      !loom_scalar_narrowing_select(rewriter, producer, NULL, &plan)) {
+  if (shared) {
+    if (input_type != LOOM_SCALAR_TYPE_OFFSET || !rewriter->fact_table ||
+        loom_index_target_carrier_bitwidth(&rewriter->fact_table->context,
+                                           input_type) <= 32 ||
+        !loom_index_cast_roundtrip_preserves_value(
+            input_type, LOOM_SCALAR_TYPE_I32,
+            loom_rewriter_value_facts(rewriter, input)) ||
+        !loom_scalar_narrowing_select_arithmetic(rewriter, producer, &plan)) {
+      return iree_ok_status();
+    }
+  } else if (!loom_scalar_narrowing_select(rewriter, producer, NULL, &plan)) {
     return iree_ok_status();
   }
 
-  loom_builder_set_before(&rewriter->builder, op);
+  loom_builder_set_before(&rewriter->builder, shared ? producer : op);
   loom_op_t* arithmetic = NULL;
   IREE_RETURN_IF_ERROR(loom_scalar_narrowing_build(
       rewriter, &plan, producer->location, &arithmetic));
   const loom_value_id_t replacement = loom_op_const_results(arithmetic)[0];
   IREE_RETURN_IF_ERROR(
       loom_rewriter_copy_value_name(rewriter, result, replacement));
-  IREE_RETURN_IF_ERROR(loom_rewriter_copy_value_name(
-      rewriter, loom_op_const_results(producer)[0], replacement));
+  if (shared) {
+    loom_value_id_t position = LOOM_VALUE_ID_INVALID;
+    IREE_RETURN_IF_ERROR(loom_index_restore_narrowed_address(
+        rewriter, input, replacement, producer->location, &position));
+    IREE_RETURN_IF_ERROR(loom_rewriter_replace_all_uses_and_erase(
+        rewriter, producer, &position, 1));
+  } else {
+    IREE_RETURN_IF_ERROR(
+        loom_rewriter_copy_value_name(rewriter, input, replacement));
+  }
   IREE_RETURN_IF_ERROR(
       loom_rewriter_replace_all_uses_and_erase(rewriter, op, &replacement, 1));
-  // Retire the owned producer before the worklist visits its new operand
-  // casts. Their producers can then narrow without appearing shared.
-  IREE_RETURN_IF_ERROR(loom_rewriter_erase(rewriter, producer));
+  if (!shared) {
+    // Retire the owned producer before the worklist visits its operand casts.
+    IREE_RETURN_IF_ERROR(loom_rewriter_erase(rewriter, producer));
+  }
   *out_changed = true;
   return iree_ok_status();
 }
@@ -238,38 +293,9 @@ static iree_status_t loom_index_narrow_assumed_arithmetic_pattern(
                                            &arithmetic);
     }
     if (iree_status_is_ok(status)) {
-      loom_op_t* restored = NULL;
-      status = loom_index_cast_build(&rewriter->builder,
-                                     loom_op_const_results(arithmetic)[0],
-                                     loom_type_scalar(LOOM_SCALAR_TYPE_I32),
-                                     index_type, producer->location, &restored);
-      if (iree_status_is_ok(status)) {
-        replacements[i] = loom_index_cast_result(restored);
-        // The demanded value fits signed32, but wrapping arithmetic can lose
-        // facts inferred from its original operands. Retain only those lost
-        // input refinements; the existing assumption still owns its explicit
-        // bounds and relations. Together they preserve the defined observation.
-        loom_predicate_t
-            predicates[LOOM_VALUE_FACT_INTEGER_REFINEMENT_CAPACITY];
-        const uint16_t predicate_count =
-            loom_value_facts_export_integer_refinements(
-                replacements[i],
-                loom_rewriter_value_facts(rewriter, replacements[i]),
-                input_facts, predicates, IREE_ARRAYSIZE(predicates));
-        if (predicate_count) {
-          loom_op_t* refined = NULL;
-          status = loom_index_assume_build(
-              &rewriter->builder, &replacements[i], 1, predicates,
-              predicate_count, &index_type, 1, op->location, &refined);
-          if (iree_status_is_ok(status)) {
-            replacements[i] = loom_op_const_results(refined)[0];
-          }
-        }
-      }
-      if (iree_status_is_ok(status)) {
-        status =
-            loom_rewriter_copy_value_name(rewriter, input, replacements[i]);
-      }
+      status = loom_index_restore_narrowed_address(
+          rewriter, input, loom_op_const_results(arithmetic)[0],
+          producer->location, &replacements[i]);
     }
   }
   if (iree_status_is_ok(status) && replacements) {

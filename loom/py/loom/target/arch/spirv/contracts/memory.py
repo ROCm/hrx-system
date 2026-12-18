@@ -18,6 +18,7 @@ from loom.target.arch.spirv.contracts.descriptor_rule import (
 from loom.target.arch.spirv.scalar_memory import (
     StorageBufferScalar,
     StorageBufferType,
+    storage_buffer_index_opcodes,
 )
 from loom.target.contracts import (
     DescriptorResultType,
@@ -172,12 +173,37 @@ def storage_buffer_address_materializer(
     )
 
 
+def storage_buffer_transfer_addresses(
+    packet: StorageBufferType,
+) -> tuple[SourceMemoryAddressMaterializer, ...]:
+    index = storage_buffer_address_materializer(
+        packet, SourceMemoryAddressCoordinateType.INDEX
+    )
+    offset = storage_buffer_address_materializer(packet)
+    if "in_bounds_access_chain" not in storage_buffer_index_opcodes(packet):
+        return index, offset
+    # A load/store must touch accessible storage. Starting at the buffer,
+    # a nonnegative displacement therefore indexes its runtime array. A
+    # materialized view may start before storage and cannot make that promise.
+    in_bounds = replace(
+        index,
+        base=SourceMemoryAddressBase.BUFFER,
+        coordinate_minimum=0,
+        add_coordinate_nuw=logical_core_descriptor("spirv.op_iadd.nuw.i32"),
+        address=logical_core_descriptor(
+            f"spirv.op_in_bounds_access_chain.storage_buffer.{packet.suffix}.address_index"
+        ),
+    )
+    return in_bounds, index, offset
+
+
 def source_memory_address_feature_guards(
     materializer: SourceMemoryAddressMaterializer,
 ) -> tuple[Guard, ...]:
     descriptors = (
         materializer.const_coordinate,
         materializer.add_coordinate,
+        materializer.add_coordinate_nuw,
         materializer.mul_coordinate,
         materializer.shl_coordinate,
         materializer.index_to_coordinate,
@@ -194,6 +220,8 @@ def source_memory_address_feature_guards(
 def storage_buffer_source_memory(
     operation: SourceMemoryOperation,
     scalar: StorageBufferScalar,
+    *,
+    address: SourceMemoryAddressMaterializer | None = None,
 ) -> SourceMemoryConstraint:
     is_carrier = operation is SourceMemoryOperation.VIEW_CARRIER
     byte_width = 1 if is_carrier else scalar.byte_width
@@ -208,11 +236,13 @@ def storage_buffer_source_memory(
         static_byte_offset_maximum=(2**63) - 1,
         minimum_alignment=byte_width,
         dynamic_term_count=None,
+        # A constant index already communicates its sign to the driver.
+        dynamic_term_count_minimum=(
+            1 if address and address.base is SourceMemoryAddressBase.BUFFER else 0
+        ),
         dynamic_index_source=SourceMemoryDynamicIndexSource.NONE,
         alignment_diagnostic=(
-            None
-            if is_carrier
-            else storage_buffer_alignment_diagnostic(scalar.byte_width)
+            None if byte_width == 1 else storage_buffer_alignment_diagnostic(byte_width)
         ),
     )
 

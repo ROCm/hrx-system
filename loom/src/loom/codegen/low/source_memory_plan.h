@@ -262,20 +262,19 @@ typedef struct loom_low_source_memory_access_plan_t {
   // Physical allocation-base contribution included in static_byte_offset.
   // Subtract this when publishing source-root-relative memory effects.
   int64_t physical_root_byte_offset;
-  // Static byte offset contributed by the source view base.
+  // Static contribution from an analyzed view base or raw byte position.
   int64_t static_view_base_byte_offset;
-  // Source SSA value that materializes the dynamic view-base byte offset, or
-  // invalid when the view base is fully static. The value may also carry the
-  // static contribution recorded below.
+  // SSA value materializing the dynamic byte prefix, or invalid if absent.
+  // The value may also carry the static contribution recorded below.
   loom_value_id_t dynamic_view_base_value_id;
-  // Static byte contribution already present in
-  // |dynamic_view_base_value_id|. Zero when that value is a recovered dynamic
-  // term instead of the authored complete view-base expression.
+  // Numeric value of the same prefix for byte indexing. An exact cast to
+  // offset can leave the original integer live in a narrower register.
+  loom_value_id_t dynamic_view_base_numeric_value_id;
+  // Static byte contribution already in |dynamic_view_base_value_id|.
   int64_t dynamic_view_base_value_static_byte_offset;
-  // Facts for the complete dynamic view-base byte contribution, excluding
-  // |static_view_base_byte_offset|. These combine canonical term facts and
-  // any stronger relational facts retained by view-region analysis.
-  loom_value_facts_t dynamic_view_base_byte_facts;
+  // Sum of all dynamic terms, excluding static_byte_offset. Retains
+  // correlations in the byte prefix and disjoint indexed expressions.
+  loom_value_facts_t dynamic_byte_facts;
   // Minimum power-of-two byte alignment at this access, combining proved
   // address facts and the typed access requirement. Carriers, prefetch hints,
   // and physical-byte operations use only address facts; this never strengthens
@@ -286,14 +285,12 @@ typedef struct loom_low_source_memory_access_plan_t {
   uint16_t dynamic_displacement_mask;
   // Low bits of the static offset and dynamic divisors from view_value_id.
   uint16_t view_displacement_mask;
-  // Dynamic address terms. The first |dynamic_view_base_term_count| entries
-  // belong to the source view base; remaining entries describe indexed access.
+  // Dynamic address terms, starting with the byte prefix.
   loom_low_source_memory_dynamic_term_t
       dynamic_terms[LOOM_LOW_SOURCE_MEMORY_DYNAMIC_TERM_CAPACITY];
   // Number of populated dynamic address terms.
   uint8_t dynamic_term_count;
-  // Number of leading dynamic address terms contributed by the source view
-  // base.
+  // Number of leading terms from an analyzed view base or raw byte position.
   uint8_t dynamic_view_base_term_count;
   // Execution semantics copied from the source memory access and preserved by
   // every physical memory packet selected for that access.
@@ -420,7 +417,7 @@ loom_low_source_memory_access_single_dynamic_term(
 
 // Returns true when the complete dynamic byte offset is already materialized
 // by dynamic_view_base_value_id. This is only exact when all dynamic terms come
-// from the view base and that SSA value contains no extracted static addend.
+// from the byte prefix and that SSA value contains no extracted static addend.
 static inline bool
 loom_low_source_memory_access_dynamic_offset_has_materialized_view_base(
     const loom_low_source_memory_access_plan_t* plan) {

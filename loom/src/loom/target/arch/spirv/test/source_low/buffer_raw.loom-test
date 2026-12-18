@@ -16,9 +16,9 @@ low.func.def target<spirv.logical.core>(@target) abi(shader_entry_point) @raw_by
   %12 = OpLoad.storage_buffer.u8 %11
   %13 = OpUConvert.storage_buffer.u8.u32 %12
   %byte = OpBitcast.u32.i32 %13
-  %15 = OpPtrAccessChain.storage_buffer.u8.byte_offset %target, %target_offset
-  %16 = OpUConvert.storage_buffer.i32.u8 %byte
-  OpStore.storage_buffer.u8 %15, %16
+  %15 = OpUConvert.storage_buffer.i32.u8 %byte
+  %16 = OpPtrAccessChain.storage_buffer.u8.byte_offset %target, %target_offset
+  OpStore.storage_buffer.u8 %16, %15
   return %byte
 }
 
@@ -106,4 +106,173 @@ func.def target(@physical) @workgroup_pointer_is_logical(%words: vector<2xi32>) 
   // ERROR@+1: TARGET/003 {op_name="buffer.from_address"}
   %window = buffer.from_address<workgroup> %words, %bytes : vector<2xi32> -> buffer
   func.return %window : buffer
+}
+
+// ====
+
+// Byte storage and physical pointers, with neither Int8 nor Int64 enabled.
+// An opaque interior origin permits both ends of the signed index range.
+spirv.target<vulkan1_3_glsl450> @storage {contract_feature_bits = 134}
+
+func.def target(@storage) @bounded_raw_positions(%source: buffer, %target: buffer, %word: i32) {
+  %readonly = buffer.assume.memory_space<constant> %source : buffer
+  %last = index.constant 2147483647 : offset
+  %first = index.constant -2147483648 : index
+  %low = buffer.load.i8.u %readonly[%first]
+  %high = buffer.load.i8.u %readonly[%last]
+  %byte = scalar.xori %low, %high : i32
+  %converted = index.cast %word : i32 to offset
+  %bounded = index.assume %converted [range(%converted, 0, 63)] : offset
+  %bias = index.constant 3 : offset
+  %position = index.add %bounded, %bias : offset
+  buffer.store.i8 %byte, %target[%position]
+  func.return
+}
+
+// ----
+low.func.def target<spirv.logical.core>(@storage) abi(shader_entry_point) @bounded_raw_positions(%readonly: reg<spirv.ptr.storage_buffer>, %target: reg<spirv.ptr.storage_buffer>, %word: reg<spirv.id : i32>) asm {
+  %first = OpConstant.i32 -2147483648 : reg<spirv.id : index>
+  %17 = OpPtrAccessChain.storage_buffer.u8.address_index %readonly, %first
+  %18 = OpLoad.storage_buffer.u8 %17
+  %19 = OpUConvert.storage_buffer.u8.u32 %18
+  %low = OpBitcast.u32.i32 %19
+  %21 = OpConstant.i32 2147483647 : reg<spirv.id : index>
+  %22 = OpPtrAccessChain.storage_buffer.u8.address_index %readonly, %21
+  %23 = OpLoad.storage_buffer.u8 %22
+  %24 = OpUConvert.storage_buffer.u8.u32 %23
+  %high = OpBitcast.u32.i32 %24
+  %byte = OpBitwiseXor %low, %high
+  %27 = OpUConvert.storage_buffer.i32.u8 %byte
+  %28 = OpCopyObject.i32 %word : reg<spirv.id>
+  %29 = OpConstant.i32 3 : reg<spirv.id : index>
+  %30 = OpIAdd.nuw %28, %29 : reg<spirv.id>
+  %31 = OpInBoundsAccessChain.storage_buffer.u8.address_index %target, %30
+  OpStore.storage_buffer.u8 %31, %27
+  return
+}
+
+// ====
+
+// The same i32 bits can denote any unsigned 32-bit displacement.
+spirv.target<vulkan1_3_glsl450> @storage {contract_feature_bits = 134}
+
+func.def target(@storage) @unsigned_position_requires_int64(%target: buffer, %word: i32) {
+  %position = index.cast %word : i32 to offset
+  // ERROR@+1: SPIRV/028 {op_name="buffer.store.i8", required_range_hi="2147483647"}
+  buffer.store.i8 %word, %target[%position]
+  func.return
+}
+
+// ====
+
+// With Int64 both the unsigned input and a displacement past 4 GiB are exact.
+spirv.target<vulkan1_3> @target
+
+func.def target(@target) @wide_raw_positions(%source: buffer, %target: buffer, %word: i32) {
+  %position = index.cast %word : i32 to offset
+  %byte = buffer.load.i8.u %source[%position]
+  %above = index.constant 4294967297 : offset
+  buffer.store.i8 %byte, %target[%above]
+  func.return
+}
+
+// ----
+low.func.def target<spirv.logical.core>(@target) abi(shader_entry_point) @wide_raw_positions(%source: reg<spirv.ptr.storage_buffer>, %target: reg<spirv.ptr.storage_buffer>, %word: reg<spirv.id : i32>) asm {
+  %9 = OpBitcast.i32.u32 %word
+  %position = OpUConvert.u32.offset64 %9
+  %11 = OpPtrAccessChain.storage_buffer.u8.byte_offset %source, %position
+  %12 = OpLoad.storage_buffer.u8 %11
+  %13 = OpUConvert.storage_buffer.u8.u32 %12
+  %byte = OpBitcast.u32.i32 %13
+  %15 = OpUConvert.storage_buffer.i32.u8 %byte
+  %16 = OpConstant.offset64 4294967297
+  %17 = OpPtrAccessChain.storage_buffer.u8.byte_offset %target, %16
+  OpStore.storage_buffer.u8 %17, %15
+  return
+}
+
+// ====
+
+// Int8 arithmetic alone grants no access to bytes in storage buffers.
+spirv.target<vulkan1_3_glsl450> @arithmetic {contract_feature_bits = 38}
+
+func.def target(@arithmetic) @missing_byte_storage(%source: buffer) -> (i32) {
+  %origin = index.constant 0 : index
+  // ERROR@+1: TARGET/003 {op_name="buffer.load.i8.u", constraint_key="descriptor_available"}
+  %byte = buffer.load.i8.u %source[%origin]
+  func.return %byte : i32
+}
+
+// ====
+
+spirv.target<vulkan1_3_glsl450> @storage {contract_feature_bits = 134}
+
+func.def target(@storage) @readonly_byte_store(%target: buffer, %word: i32) {
+  %readonly = buffer.assume.memory_space<constant> %target : buffer
+  %origin = index.constant 0 : index
+  // ERROR@+1: TARGET/003 {op_name="buffer.store.i8", constraint_key="memory_space"}
+  buffer.store.i8 %word, %readonly[%origin]
+  func.return
+}
+
+// ====
+
+// Share a scaled index with a non-address user and with both buffer bases.
+spirv.target<vulkan1_3_glsl450> @storage {contract_feature_bits = 134}
+
+func.def target(@storage) @shared_byte_index(%src: buffer, %dst: buffer, %lane: index, %base: index) where [range(%lane, 0, 65535), range(%base, 0, 15)] {
+  %stride = index.constant 7 : index
+  %scaled = index.mul %lane, %stride : index
+  %position = index.add %base, %scaled : index
+  %byte = buffer.load.i8.u %src[%position]
+  %bits = index.cast %position : index to i32
+  %result = scalar.xori %byte, %bits : i32
+  buffer.store.i8 %result, %dst[%position]
+  func.return
+}
+
+// ----
+low.func.def target<spirv.logical.core>(@storage) abi(shader_entry_point) @shared_byte_index(%src: reg<spirv.ptr.storage_buffer>, %dst: reg<spirv.ptr.storage_buffer>, %lane: reg<spirv.id : index>, %base: reg<spirv.id : index>) where [range(%lane, 0, 65535), range(%base, 0, 15)] asm {
+  %stride = OpConstant.i32 7 : reg<spirv.id : index>
+  %position = OpIMulAdd %lane, %stride, %base : reg<spirv.id : index>
+  %17 = OpInBoundsAccessChain.storage_buffer.u8.address_index %src, %position
+  %18 = OpLoad.storage_buffer.u8 %17
+  %19 = OpUConvert.storage_buffer.u8.u32 %18
+  %byte = OpBitcast.u32.i32 %19
+  %bits = OpCopyObject.i32 %position
+  %result = OpBitwiseXor %byte, %bits
+  %23 = OpUConvert.storage_buffer.i32.u8 %result
+  %24 = OpInBoundsAccessChain.storage_buffer.u8.address_index %dst, %position
+  OpStore.storage_buffer.u8 %24, %23
+  return
+}
+
+// ====
+
+// Only the complete displacement determines whether an interior origin
+// can be indexed as an array. The same term can participate in both forms.
+// A negative position plus 16 wraps as an unsigned word. The store is
+// in bounds, but its addition cannot promise NoUnsignedWrap.
+spirv.target<vulkan1_3_glsl450> @storage {contract_feature_bits = 134}
+
+func.def target(@storage) @shifted_byte(%data: buffer, %position: index) where [range(%position, -16, 15)] {
+  %byte = buffer.load.i8.u %data[%position]
+  %bias = index.constant 16 : index
+  %destination = index.add %position, %bias : index
+  buffer.store.i8 %byte, %data[%destination]
+  func.return
+}
+
+// ----
+low.func.def target<spirv.logical.core>(@storage) abi(shader_entry_point) @shifted_byte(%data: reg<spirv.ptr.storage_buffer>, %position: reg<spirv.id : index>) where [range(%position, -16, 15)] asm {
+  %7 = OpPtrAccessChain.storage_buffer.u8.address_index %data, %position
+  %8 = OpLoad.storage_buffer.u8 %7
+  %9 = OpUConvert.storage_buffer.u8.u32 %8
+  %byte = OpBitcast.u32.i32 %9
+  %11 = OpUConvert.storage_buffer.i32.u8 %byte
+  %12 = OpConstant.i32 16 : reg<spirv.id : index>
+  %13 = OpIAdd %position, %12 : reg<spirv.id : index>
+  %14 = OpInBoundsAccessChain.storage_buffer.u8.address_index %data, %13
+  OpStore.storage_buffer.u8 %14, %11
+  return
 }

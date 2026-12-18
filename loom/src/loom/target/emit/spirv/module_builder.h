@@ -76,6 +76,8 @@ typedef struct loom_spirv_module_builder_t {
   loom_spirv_feature_set_t feature_set;
   // Upper bound for allocated result IDs, including the invalid zero ID.
   uint32_t id_bound;
+  // Minimum core version for emitted instructions and decorations.
+  uint32_t required_spirv_version;
   // Ordered logical section writers.
   loom_spirv_binary_writer_t sections[LOOM_SPIRV_MODULE_SECTION_COUNT];
   // Interned result IDs indexed by extended-instruction set ordinal.

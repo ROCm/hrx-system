@@ -459,6 +459,10 @@ def _storage_payload_result_keys() -> set[str]:
         )
     }
     keys.update(
+        f"spirv.op_in_bounds_access_chain.storage_buffer.{suffix}.address_index"
+        for suffix in ("i8", "u8")
+    )
+    keys.update(
         f"spirv.op_load.storage_buffer.{packet.suffix}"
         for packet in (*NATIVE_STORAGE_BUFFER_VECTORS, STORAGE_BUFFER_BYTE_PAIR)
     )
@@ -574,6 +578,7 @@ def test_result_asm_recipes_cover_every_spirv_descriptor_family() -> None:
     expected_recipes.update(extended_math_recipes)
 
     add_carrier_only("spirv.op_copy_object.offset64")
+    add_scalar_recipe("spirv.op_iadd.nuw.i32", "i32")
     add_scalar_recipe("spirv.op_imul_add.i32", "i32")
     for opcode in ("iadd", "isub", "imul"):
         add_carrier_only(f"spirv.op_{opcode}.offset64")
@@ -733,6 +738,11 @@ def test_narrow_payloads_only_need_storage_capabilities_at_the_buffer_edge() -> 
         address = storage | feature_bits_value(("physical_storage_buffer",))
         prefix = f"spirv.op_ptr_access_chain.storage_buffer.{suffix}."
         assert descriptors[prefix + "address_index"].feature_mask_words == (address,)
+        if width == 8:
+            key = (
+                f"spirv.op_in_bounds_access_chain.storage_buffer.{suffix}.address_index"
+            )
+            assert descriptors[key].feature_mask_words == (address,)
         assert descriptors[prefix + "byte_offset"].feature_mask_words == (
             address | feature_bits_value(("int64",)),
         )

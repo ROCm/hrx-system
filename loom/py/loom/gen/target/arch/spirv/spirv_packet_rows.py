@@ -131,6 +131,7 @@ from loom.target.arch.spirv.scalar_memory import (  # noqa: E402
     StorageBufferScalar,
     StorageBufferType,
     StorageBufferVector,
+    storage_buffer_index_opcodes,
     storage_payload_conversions,
 )
 from loom.target.arch.spirv.subgroup import (  # noqa: E402
@@ -273,6 +274,7 @@ class _PacketRow:
     # Fixed instruction literal following the typed value operands.
     trailing_literal: str | None = None
     memory_alignment: int = 0
+    no_unsigned_wrap: bool = False
     no_contraction: bool = False
     contraction_controlled: bool = False
     # Preserve special values and evaluation order with FPFastMathMode None.
@@ -379,6 +381,8 @@ class _PacketRow:
         if self.memory_alignment:
             lines.append(f"            .memory_alignment = {self.memory_alignment},")
         flags = []
+        if self.no_unsigned_wrap:
+            flags.append("LOOM_SPIRV_PACKET_FLAG_NO_UNSIGNED_WRAP")
         if self.no_contraction:
             flags.append("LOOM_SPIRV_PACKET_FLAG_NO_CONTRACTION")
         if self.contraction_controlled:
@@ -690,12 +694,15 @@ def _storage_buffer_rows_for_type(scalar: StorageBufferType) -> tuple[_PacketRow
             result_type=pointer_type,
             operand_types=(pointer_type, _scalar_value(STORAGE_BUFFER_ADDRESS_WORDS.component)),
         ),
-        _PacketRow(
-            f"spirv.op_ptr_access_chain.storage_buffer.{scalar.suffix}.address_index",
-            opcode="LOOM_SPIRV_OP_PTR_ACCESS_CHAIN",
-            form="LOOM_SPIRV_PACKET_FORM_PHYSICAL_ADDRESS",
-            result_type=pointer_type,
-            operand_types=(_storage_buffer_address_value(), _scalar_value(STORAGE_BUFFER_ADDRESS_WORDS.component)),
+        *(
+            _PacketRow(
+                f"spirv.op_{opcode}.storage_buffer.{scalar.suffix}.address_index",
+                opcode=f"LOOM_SPIRV_OP_{opcode.upper()}",
+                form="LOOM_SPIRV_PACKET_FORM_PHYSICAL_ADDRESS",
+                result_type=pointer_type,
+                operand_types=(_storage_buffer_address_value(), _scalar_value(STORAGE_BUFFER_ADDRESS_WORDS.component)),
+            )
+            for opcode in storage_buffer_index_opcodes(scalar)
         ),
         _PacketRow(
             f"spirv.op_ptr_access_chain.storage_buffer.{scalar.suffix}.byte_offset",
@@ -1202,8 +1209,17 @@ def _builtin_scalar_index_rows() -> list[_PacketRow]:
 
 
 def _coordinate_binary_rows() -> list[_PacketRow]:
+    i32 = _value_type("LOOM_SPIRV_VALUE_CLASS_SCALAR", "LOOM_SPIRV_SCALAR_TYPE_S32")
     offset64_value = _offset64_value()
     rows = [
+        _PacketRow(
+            "spirv.op_iadd.nuw.i32",
+            opcode="LOOM_SPIRV_OP_I_ADD",
+            form="LOOM_SPIRV_PACKET_FORM_BINARY_LHS_TYPE",
+            result_type=i32,
+            operand_types=(i32, i32),
+            no_unsigned_wrap=True,
+        ),
         _PacketRow(
             "spirv.op_iadd.offset64",
             opcode="LOOM_SPIRV_OP_I_ADD",

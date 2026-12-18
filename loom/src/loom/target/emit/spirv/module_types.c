@@ -14,7 +14,7 @@ typedef enum loom_spirv_type_key_kind_e {
   LOOM_SPIRV_TYPE_KEY_INT = 2,
   LOOM_SPIRV_TYPE_KEY_FLOAT = 3,
   LOOM_SPIRV_TYPE_KEY_POINTER = 4,
-  LOOM_SPIRV_TYPE_KEY_DESCRIPTOR_STRUCT = 5,
+  LOOM_SPIRV_TYPE_KEY_SINGLE_MEMBER_BLOCK = 5,
   LOOM_SPIRV_TYPE_KEY_FUNCTION = 6,
   LOOM_SPIRV_TYPE_KEY_RUNTIME_ARRAY = 7,
   LOOM_SPIRV_TYPE_KEY_STRUCT = 8,
@@ -196,7 +196,7 @@ static iree_status_t loom_spirv_emit_type_declaration(
               context, LOOM_SPIRV_MODULE_SECTION_DECLARATION),
           LOOM_SPIRV_OP_TYPE_ARRAY, operands, IREE_ARRAYSIZE(operands));
     }
-    case LOOM_SPIRV_TYPE_KEY_DESCRIPTOR_STRUCT: {
+    case LOOM_SPIRV_TYPE_KEY_SINGLE_MEMBER_BLOCK: {
       const uint32_t operands[] = {type_id, key->operands[0]};
       return loom_spirv_binary_write_instruction(
           loom_spirv_type_context_section(
@@ -572,11 +572,11 @@ iree_status_t loom_spirv_emit_type_pointer(loom_spirv_type_context_t* context,
   return iree_ok_status();
 }
 
-static iree_status_t loom_spirv_emit_type_descriptor_struct(
+static iree_status_t loom_spirv_emit_type_single_member_block(
     loom_spirv_type_context_t* context, uint32_t field_type_id,
     uint32_t* out_type_id) {
   const loom_spirv_type_key_t key = {
-      .kind = LOOM_SPIRV_TYPE_KEY_DESCRIPTOR_STRUCT,
+      .kind = LOOM_SPIRV_TYPE_KEY_SINGLE_MEMBER_BLOCK,
       .operand_count = 1,
       .operands = {field_type_id},
   };
@@ -584,26 +584,9 @@ static iree_status_t loom_spirv_emit_type_descriptor_struct(
   IREE_RETURN_IF_ERROR(
       loom_spirv_emit_type_id(context, &key, out_type_id, &emitted));
   if (emitted) {
-    const uint32_t member_decoration_operands[] = {
-        *out_type_id,
-        0,
-        LOOM_SPIRV_DECORATION_OFFSET,
-        0,
-    };
-    IREE_RETURN_IF_ERROR(loom_spirv_binary_write_instruction(
-        loom_spirv_type_context_section(context,
-                                        LOOM_SPIRV_MODULE_SECTION_ANNOTATION),
-        LOOM_SPIRV_OP_MEMBER_DECORATE, member_decoration_operands,
-        IREE_ARRAYSIZE(member_decoration_operands)));
-    const uint32_t block_decoration_operands[] = {
-        *out_type_id,
-        LOOM_SPIRV_DECORATION_BLOCK,
-    };
-    IREE_RETURN_IF_ERROR(loom_spirv_binary_write_instruction(
-        loom_spirv_type_context_section(context,
-                                        LOOM_SPIRV_MODULE_SECTION_ANNOTATION),
-        LOOM_SPIRV_OP_DECORATE, block_decoration_operands,
-        IREE_ARRAYSIZE(block_decoration_operands)));
+    IREE_RETURN_IF_ERROR(
+        loom_spirv_emit_decorate_member_offset(context, *out_type_id, 0, 0));
+    IREE_RETURN_IF_ERROR(loom_spirv_emit_decorate_block(context, *out_type_id));
   }
   return iree_ok_status();
 }
@@ -612,7 +595,7 @@ iree_status_t loom_spirv_emit_type_ptr_storage_buffer_descriptor_struct(
     loom_spirv_type_context_t* context, uint32_t field_type_id,
     uint32_t* out_type_id) {
   uint32_t struct_type_id = 0;
-  IREE_RETURN_IF_ERROR(loom_spirv_emit_type_descriptor_struct(
+  IREE_RETURN_IF_ERROR(loom_spirv_emit_type_single_member_block(
       context, field_type_id, &struct_type_id));
   return loom_spirv_emit_type_pointer(
       context, LOOM_SPIRV_STORAGE_CLASS_STORAGE_BUFFER, struct_type_id,
@@ -728,6 +711,25 @@ iree_status_t loom_spirv_emit_type_ptr_bda_address_table(
   }
   return loom_spirv_emit_type_pointer(
       context, LOOM_SPIRV_STORAGE_CLASS_PHYSICAL_STORAGE_BUFFER, table_type_id,
+      /*pointer_array_stride=*/0, out_type_id);
+}
+
+iree_status_t loom_spirv_emit_type_ptr_bda_scalar_array(
+    loom_spirv_type_context_t* context, loom_spirv_scalar_type_t scalar_type,
+    uint32_t* out_type_id) {
+  uint32_t scalar_type_id = 0;
+  IREE_RETURN_IF_ERROR(
+      loom_spirv_emit_type_scalar(context, scalar_type, &scalar_type_id));
+  uint32_t array_type_id = 0;
+  IREE_RETURN_IF_ERROR(loom_spirv_emit_type_runtime_array(
+      context, scalar_type_id,
+      loom_spirv_scalar_type_descriptor(scalar_type)->bit_width / 8,
+      &array_type_id));
+  uint32_t block_type_id = 0;
+  IREE_RETURN_IF_ERROR(loom_spirv_emit_type_single_member_block(
+      context, array_type_id, &block_type_id));
+  return loom_spirv_emit_type_pointer(
+      context, LOOM_SPIRV_STORAGE_CLASS_PHYSICAL_STORAGE_BUFFER, block_type_id,
       /*pointer_array_stride=*/0, out_type_id);
 }
 

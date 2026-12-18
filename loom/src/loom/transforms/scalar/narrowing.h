@@ -30,7 +30,7 @@ typedef struct loom_scalar_narrowing_operand_t {
   int64_t constant;
 } loom_scalar_narrowing_operand_t;
 
-// Stack-local selection for one owned, unflagged integer arithmetic producer.
+// Stack-local selection for one unflagged integer arithmetic producer.
 // At least one operand narrows without a residual truncation. Values remain
 // borrowed from the module until the caller materializes the selected rewrite.
 typedef struct loom_scalar_narrowing_plan_t {
@@ -39,6 +39,13 @@ typedef struct loom_scalar_narrowing_plan_t {
   // Operand recipes in the original arithmetic order.
   loom_scalar_narrowing_operand_t operands[3];
 } loom_scalar_narrowing_plan_t;
+
+// Selects arithmetic preserving the low 32 bits of |producer|. A caller
+// replacing a shared producer must also establish that these bits recover
+// the entire numeric value at every use.
+bool loom_scalar_narrowing_select_arithmetic(
+    loom_rewriter_t* rewriter, loom_op_t* producer,
+    loom_scalar_narrowing_plan_t* out_plan);
 
 // Selects a profitable low-word replacement for |producer|, whose result is
 // i64 or an address domain whose selected carrier is at least 32 bits.

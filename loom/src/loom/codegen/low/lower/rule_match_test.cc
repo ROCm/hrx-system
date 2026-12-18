@@ -224,6 +224,7 @@ TEST(LowLowerSourceMemoryMatchTest, NativeDisplacementAndUnsignedImmediate) {
         .element_byte_count = 1,
         .vector_lane_count = 1,
         .vector_lane_byte_stride = 1,
+        .dynamic_byte_facts = test_case.facts,
         .dynamic_term_count = 1,
     };
     access.dynamic_terms[0] = {

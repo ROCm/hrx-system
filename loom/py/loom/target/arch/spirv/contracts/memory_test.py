@@ -13,6 +13,7 @@ from loom.target.arch.spirv.contracts.logical_core import (
 from loom.target.contracts import (
     DescriptorRule,
     GuardKind,
+    SourceMemoryAddressBase,
     SourceMemoryAddressCoordinateType,
     SourceMemoryOperation,
     Vector,
@@ -37,9 +38,21 @@ def test_every_native_transfer_has_bounded_and_wide_addressing() -> None:
         assert address is not None
         packet = step.descriptor.key.rsplit(".", 1)[1]
         key = (memory.operation.value, packet)
-        seen.setdefault(key, []).append(address.coordinate_type)
+        seen.setdefault(key, []).append(
+            (address.coordinate_type, memory.dynamic_term_count_minimum)
+        )
         width = memory.element_byte_count * memory.vector_lane_count
-        if address.coordinate_type is SourceMemoryAddressCoordinateType.INDEX:
+        assert (address.add_coordinate_nuw is not None) == (
+            address.base is SourceMemoryAddressBase.BUFFER
+        )
+        if address.base is SourceMemoryAddressBase.BUFFER:
+            assert width == address.coordinate_unit_byte_count == 1
+            assert address.coordinate_minimum == 0
+            assert address.coordinate_maximum == 2**31 - 1
+            assert address.address.key == (
+                "spirv.op_in_bounds_access_chain.storage_buffer.i8.address_index"
+            )
+        elif address.coordinate_type is SourceMemoryAddressCoordinateType.INDEX:
             assert address.coordinate_unit_byte_count == width
             assert -(2**31) <= width * address.coordinate_minimum < -(2**31) + width
             assert 2**31 - width <= width * address.coordinate_maximum < 2**31
@@ -47,11 +60,11 @@ def test_every_native_transfer_has_bounded_and_wide_addressing() -> None:
             assert address.coordinate_unit_byte_count == 1
             assert address.coordinate_minimum == -(2**63)
             assert address.coordinate_maximum == 2**63 - 1
+    index = SourceMemoryAddressCoordinateType.INDEX
+    offset = SourceMemoryAddressCoordinateType.OFFSET
     assert seen == {
-        (op, shape + component): [
-            SourceMemoryAddressCoordinateType.INDEX,
-            SourceMemoryAddressCoordinateType.OFFSET,
-        ]
+        (op, shape + component): ([(index, 1)] if shape + component == "i8" else [])
+        + [(index, 0), (offset, 0)]
         for op in ("load", "store")
         for shape in ("", "v2", "v3", "v4")
         for component in ("i8", "i16", "i32", "i64", "f16", "bf16", "f32", "f64")
