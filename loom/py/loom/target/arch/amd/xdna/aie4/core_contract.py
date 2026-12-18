@@ -54,6 +54,7 @@ from loom.target.arch.amd.xdna.aie4.core_descriptors import (
 from loom.target.arch.amd.xdna.aie4.core_lanes import (
     HALFWORD_UNZIP,
     LaneProgram,
+    integer_product_input,
     lane_rules,
     packed_halves,
 )
@@ -77,6 +78,7 @@ from loom.target.contracts import (
     SourceMemoryByteOffsetMaterializer,
     SourceMemoryDynamicIndexSource,
     SourceMemoryOperation,
+    SourceNode,
     UnsupportedRule,
     ValueAliasRule,
     ValueRef,
@@ -745,13 +747,98 @@ def _word_extrema():
                 )
 
 
-def _scalar_product_ports(fields):
-    # The multiplicands commute. FMA can instead take its seed from R.
+def _product_ports(fields, *, commute):
+    # A scalar can occupy the Y or seed port. A mixed product fixes
+    # its integer input in X and cannot commute the physical ports.
     *seed, lhs, rhs = fields
-    yield rhs, fields, ".r", "srcy"
-    yield lhs, (*seed, rhs, lhs), ".r", "srcy"
+    yield rhs, fields, ".r", ("srcy",)
+    if commute:
+        yield lhs, (*seed, rhs, lhs), ".r", ("srcy",)
     if seed:
-        yield seed[0], fields, ".seed.r", "srca"
+        yield seed[0], fields, ".seed.r", ("srca",)
+    yield None, fields, "", ()
+
+
+def _product_rules(name, packet, fields, guards, setup, control, *, mixed=None):
+    operands = {field: ValueRef.operand(field) for field in fields}
+    if mixed:
+        source, words = mixed
+        operands[fields[-2]] = words
+    for shared, ordered, suffix, copies in _product_ports(fields, commute=not mixed):
+        op = _descriptor(f"v{name}.f32{suffix}")
+        sources = tuple(
+            ValueRef.uniform_element_origin_operand(field)
+            if field == shared
+            else operands[field]
+            for field in ordered
+        )
+        port_guards = (
+            (Guard.uniform_element_origin_type(shared, Scalar("f32")),)
+            if shared
+            else ()
+        )
+        yield DescriptorRule(
+            source_op=packet,
+            descriptor=op,
+            guards=guards + port_guards,
+            source_nodes=(source,) if mixed else (),
+            priority=1 if mixed else 0,
+            emit=(
+                *setup,
+                register_op(
+                    op,
+                    ValueRef.result("result"),
+                    *sources,
+                    control,
+                    copy_operands=copies,
+                ),
+            ),
+        )
+
+
+def _mixed_products(name, packet, fields, guards):
+    # Every byte or halfword is an exact F32. For general words, folding
+    # the conversion into the product would drop a rounding step.
+    *seed, lhs, rhs = fields
+    for sign, cast in (
+        ("signed", vector.vector_sitofp),
+        ("unsigned", vector.vector_uitofp),
+    ):
+        for element in ("i8", "i16"):
+            program = LaneProgram(_descriptor)
+            words, control = integer_product_input(
+                program,
+                ValueRef.operand("input", source_node="cast"),
+                element,
+                sign,
+                32,
+            )
+            for x, y in ((lhs, rhs), (rhs, lhs)):
+                source = SourceNode.exclusive_definition(
+                    "cast",
+                    source_op=cast,
+                    parent_operand=ValueRef.operand(x),
+                    node_result=ValueRef.result("result"),
+                    guards=(
+                        Guard.value_type(
+                            "input",
+                            Vector(
+                                element,
+                                minimum_static_elements=1,
+                                maximum_static_elements=32,
+                            ),
+                        ),
+                    ),
+                )
+                yield from _product_rules(
+                    name,
+                    packet,
+                    (*seed, x, y),
+                    guards,
+                    program.emits,
+                    control,
+                    mixed=(source, words),
+                )
 
 
 def _floating_arithmetic():
@@ -795,32 +882,9 @@ def _floating_arithmetic():
             permission,
         )
         if name in ("mul", "mac"):
-            for shared, ordered, suffix, port in _scalar_product_ports(fields):
-                op = _descriptor(f"v{name}.f32{suffix}")
-                sources = tuple(
-                    ValueRef.uniform_element_origin_operand(field)
-                    if field == shared
-                    else ValueRef.operand(field)
-                    for field in ordered
-                )
-                yield DescriptorRule(
-                    source_op=packet,
-                    descriptor=op,
-                    guards=(
-                        *guards,
-                        Guard.uniform_element_origin_type(shared, Scalar("f32")),
-                    ),
-                    emit=(
-                        setup,
-                        register_op(
-                            op,
-                            ValueRef.result("result"),
-                            *sources,
-                            control,
-                            copy_operands=(port,),
-                        ),
-                    ),
-                )
+            yield from _mixed_products(name, packet, fields, guards)
+            yield from _product_rules(name, packet, fields, guards, (setup,), control)
+            continue
         op = _descriptor(f"v{name}.f32")
         yield DescriptorRule(
             source_op=packet,
