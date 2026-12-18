@@ -1863,6 +1863,16 @@ iree_status_t loom_vector_component_packet_legalize(
   if (plan->demanded_record_count == 0) {
     return iree_ok_status();
   }
+  if (iree_any_bit_set(
+          policy->flags,
+          LOOM_TARGET_VECTOR_PACKET_POLICY_FLAG_OVERLAPPING_WINDOWS)) {
+    IREE_RETURN_IF_ERROR(loom_vector_component_pack_overlapping_windows(
+        plan, loom_vector_component_expansion_op_limit(policy),
+        out_rewritten_op_count));
+    if (*out_rewritten_op_count) {
+      return iree_ok_status();
+    }
+  }
   loom_vector_component_classify_packet_terminal_ownership(plan);
   IREE_RETURN_IF_ERROR(loom_vector_component_classify_candidates(
       plan, LOOM_VECTOR_COMPONENT_CANDIDATE_SCOPE_REJECTED_ROOTS));

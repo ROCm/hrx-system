@@ -79,6 +79,20 @@ iree_status_t loom_vector_packet_preserve_memory_load_components(
     loom_vector_packetization_t* packetization,
     const loom_vector_packet_shape_t* shape, bool* out_rewritten);
 
+// Emits a scalar lane or vector packet at the selected coordinates.
+iree_status_t loom_vector_packet_read(loom_builder_t* builder,
+                                      const loom_vector_packet_memory_t* memory,
+                                      loom_memory_access_flags_t flags,
+                                      loom_type_t type,
+                                      loom_location_id_t location,
+                                      loom_value_id_t* out_value);
+
+// Emits a vector packet at the selected coordinates.
+iree_status_t loom_vector_packet_write(
+    loom_builder_t* builder, const loom_vector_packet_memory_t* memory,
+    loom_memory_access_flags_t flags, loom_value_id_t value,
+    loom_location_id_t location);
+
 iree_status_t loom_vector_packet_staging_load(
     loom_vector_packetization_t* packetization, loom_value_id_t staging_view,
     loom_type_t vector_type, const loom_vector_packet_slice_t* slice,

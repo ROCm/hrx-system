@@ -231,6 +231,7 @@ loom_cc_library(
     name = "component_packet_legalization",
     srcs = [
         "component_packet_legalization.c",
+        "component_packet_overlap.c",
         "component_packet_rewrite.c",
         "component_packet_rewrite.h",
     ],
@@ -246,6 +247,7 @@ loom_cc_library(
         "//loom/src/loom/target:math_policy",
         "//loom/src/loom/util:fact_table",
         "//runtime/src/iree/base",
+        "//runtime/src/iree/base/internal",
         "//runtime/src/iree/base/internal:arena",
     ],
 )

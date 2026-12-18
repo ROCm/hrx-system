@@ -217,6 +217,29 @@ def vector_fma_family_rules(
     )
 
 
+def _byte_doubling_rules(
+    lookup: _DescriptorLookup, widths: tuple[int, ...]
+) -> tuple[DescriptorRule, ...]:
+    # There is no packed byte shift. Adding each byte to itself shifts one
+    # bit without widening, and the discarded high bits cannot reach neighbors.
+    rules = []
+    for carrier in vector_carriers(INTEGER_ELEMENTS[0], widths):
+        source = ValueRef.operand("lhs")
+        program = SimdProgram(lookup, carrier.register_bit_width)
+        program.binary(None, "vpaddb", source, source)
+        rules.append(
+            DescriptorRule(
+                source_op=vector.vector_shli,
+                guards=(
+                    Guard.value_i64_range("rhs", 1, 1),
+                    *carrier.arithmetic_guards(),
+                ),
+                emit=program.emits,
+            )
+        )
+    return tuple(rules)
+
+
 def _immediate_shift_rules(
     descriptor_lookup: _DescriptorLookup,
     descriptor_key_prefix: str,
@@ -366,6 +389,7 @@ def avx2_vector_arithmetic_rules(
 ) -> tuple[ContractCase, ...]:
     return (
         *integer_unary_rules(descriptor_lookup, evex=False),
+        *_byte_doubling_rules(descriptor_lookup, AVX2_CARRIER_VECTOR_BIT_WIDTHS),
         *_immediate_shift_rules(
             descriptor_lookup,
             "x86.avx2",
@@ -412,6 +436,7 @@ def avx512_vector_arithmetic_rules(
 ) -> tuple[ContractCase, ...]:
     return (
         *integer_unary_rules(descriptor_lookup, evex=True),
+        *_byte_doubling_rules(descriptor_lookup, AVX512_VECTOR_BIT_WIDTHS),
         *_immediate_shift_rules(
             descriptor_lookup,
             "x86.avx512",

@@ -146,6 +146,29 @@ typedef struct loom_vector_packet_value_t {
   loom_value_id_t scalar;
 } loom_vector_packet_value_t;
 
+// Borrowed coordinates of a dense transfer. After selection no layout
+// facts or footprint analysis are needed to advance along the final axis.
+typedef struct loom_vector_packet_address_t {
+  // Full-rank coordinates with INT64_MIN for each dynamic axis.
+  const int64_t* static_indices;
+  // SSA indices of the dynamic axes, in axis order.
+  const loom_value_id_t* dynamic_indices;
+  // Typed view being accessed.
+  loom_value_id_t view;
+  // Number of axes in the view.
+  uint16_t rank;
+  // Number of dynamic SSA indices.
+  uint16_t dynamic_count;
+} loom_vector_packet_address_t;
+
+// Information shared by a streamed transfer and an immutable load plan.
+typedef struct loom_vector_packet_memory_t {
+  // View coordinates at the authored transfer.
+  loom_vector_packet_address_t address;
+  // Cache hints forwarded to every generated access.
+  loom_vector_memory_cache_policy_t cache_policy;
+} loom_vector_packet_memory_t;
+
 typedef struct loom_vector_packetized_value_t {
   // Original oversized source value represented by a native packet.
   loom_value_id_t source;
@@ -160,8 +183,13 @@ typedef struct loom_vector_packetized_value_t {
   loom_vector_packet_source_mode_t source_mode;
   // Immutable private view owned by this plan when source_mode is STAGED.
   loom_value_id_t staging_view;
-  // Authored packet tuple retained for snapshot materialization.
-  loom_value_fact_vector_partition_t source_partition;
+  // A load either streams from its authored address or consumes a snapshot.
+  union {
+    // Borrowed transfer for a MEMORY_LOAD source.
+    loom_vector_packet_memory_t memory;
+    // Immutable partition for SNAPSHOT and STAGED sources.
+    loom_value_fact_vector_partition_t source_partition;
+  };
   // Native packet materialized for the current physical loop iteration.
   loom_vector_packet_value_t packet;
 } loom_vector_packetized_value_t;
@@ -352,29 +380,50 @@ bool loom_vector_packet_table_lookup_shape(
 loom_type_t loom_vector_packet_type(loom_type_t vector_type,
                                     uint32_t lane_count);
 
-// Checks the last scalar origin once. Any finer transfer or irregular
-// partition begins at a subset of the same logical lane origins.
-bool loom_vector_packet_memory_can_build_chunk_origins(
-    const loom_target_legalization_context_t* context,
-    const loom_vector_memory_footprint_t* footprint, uint32_t lane_count);
+// Dense transfers have one origin per view axis. INT64_MIN marks an
+// index-typed dynamic operand, already ordered by axis in verified IR.
+// Every partition starts at a subset of these scalar lane origins.
+static inline bool loom_vector_packet_memory_can_build_chunk_origins(
+    const loom_vector_memory_footprint_t* footprint, uint32_t lane_count) {
+  const loom_attribute_t indices = footprint->static_indices;
+  return indices.i64_array[indices.count - 1u] <=
+         INT64_MAX - (int64_t)(lane_count - 1u);
+}
 
-iree_status_t loom_vector_packet_memory_build_chunk_origin(
-    loom_target_legalization_context_t* context,
-    loom_value_slice_t source_dynamic_indices,
-    loom_attribute_t source_static_indices, const loom_op_t* memory_op,
-    uint32_t lane_offset, const loom_value_id_t** out_dynamic_indices,
-    iree_host_size_t* out_dynamic_index_count,
-    const int64_t** out_static_indices,
-    iree_host_size_t* out_static_index_count, bool* out_built);
+static inline loom_vector_packet_address_t loom_vector_packet_address(
+    const loom_vector_memory_footprint_t* footprint) {
+  const loom_vector_packet_address_t address = {
+      .static_indices = footprint->static_indices.i64_array,
+      .dynamic_indices = footprint->dynamic_indices.values,
+      .view = footprint->view,
+      .rank = footprint->static_indices.count,
+      .dynamic_count = footprint->dynamic_indices.count,
+  };
+  return address;
+}
 
-iree_status_t loom_vector_packet_memory_build_dynamic_chunk_origin(
-    loom_target_legalization_context_t* context,
-    const loom_vector_memory_footprint_t* footprint, const loom_op_t* memory_op,
-    loom_value_id_t dynamic_lane_offset,
-    const loom_value_id_t** out_dynamic_indices,
-    iree_host_size_t* out_dynamic_index_count,
-    const int64_t** out_static_indices,
-    iree_host_size_t* out_static_index_count);
+// Retains the part of an admitted dense transfer needed for every packet.
+static inline bool loom_vector_packet_memory_select(
+    const loom_module_t* module, const loom_op_t* op,
+    const loom_vector_memory_footprint_t* footprint, uint32_t lane_count,
+    loom_vector_packet_memory_t* out_memory) {
+  if (!loom_vector_packet_memory_can_build_chunk_origins(footprint,
+                                                         lane_count) ||
+      !loom_vector_memory_cache_policy_from_op(module, op,
+                                               &out_memory->cache_policy)) {
+    return false;
+  }
+  out_memory->address = loom_vector_packet_address(footprint);
+  return true;
+}
+
+// Advances a copy of the selected address by |dynamic_offset|, or by
+// |static_offset| when the dynamic value is absent. Changed arrays belong to
+// the builder arena. Unchanged arrays still borrow their original storage.
+iree_status_t loom_vector_packet_advance_address(
+    loom_builder_t* builder, loom_location_id_t location,
+    uint32_t static_offset, loom_value_id_t dynamic_offset,
+    loom_vector_packet_address_t* address);
 
 const loom_fact_context_t* loom_vector_packet_fact_context(
     const loom_target_legalization_context_t* context);
@@ -411,6 +460,8 @@ bool loom_vector_packet_tuple_is_exclusive(
     loom_vector_packetization_t* packetization, const loom_op_t* store,
     const loom_op_t* sibling_store);
 
+// Later operands may have narrowed the selected width. Each retained
+// snapshot must still supply a whole number of packets at the final width.
 bool loom_vector_packet_can_materialize(
     const loom_vector_packetization_t* packetization,
     const loom_vector_packet_shape_t* shape);

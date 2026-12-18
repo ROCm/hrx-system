@@ -19,18 +19,6 @@
 #include "loom/transforms/vector/packet_plan.h"
 #include "loom/transforms/vector/packet_transfer.h"
 
-static bool loom_vector_packet_footprints_match(
-    const loom_vector_memory_footprint_t* left,
-    const loom_vector_memory_footprint_t* right) {
-  return left->view == right->view &&
-         loom_type_equal(left->vector_type, right->vector_type) &&
-         loom_attribute_equal(&left->static_indices, &right->static_indices) &&
-         left->dynamic_indices.count == right->dynamic_indices.count &&
-         (left->dynamic_indices.count == 0 ||
-          memcmp(left->dynamic_indices.values, right->dynamic_indices.values,
-                 left->dynamic_indices.count * sizeof(loom_value_id_t)) == 0);
-}
-
 static bool loom_vector_packet_views_are_nonconflicting(
     const loom_target_legalization_context_t* context, loom_value_id_t left,
     loom_value_id_t right) {
@@ -73,12 +61,13 @@ static bool loom_vector_packet_views_are_nonconflicting(
 // could still touch the same storage byte.
 static bool loom_vector_packet_transfers_are_disjoint(
     const loom_target_legalization_context_t* context,
-    const loom_vector_memory_footprint_t* left,
-    const loom_vector_memory_footprint_t* right) {
-  if (left->view != right->view) {
+    const loom_vector_memory_footprint_t* left, loom_value_id_t right_view,
+    loom_attribute_t right_indices) {
+  if (left->view != right_view) {
     return loom_vector_packet_views_are_nonconflicting(context, left->view,
-                                                       right->view);
+                                                       right_view);
   }
+  // The same view supplies one layout for both rank-one origins.
   const int64_t zero = 0;
   int64_t left_start, right_start;
   if (left->vector_access.layout_kind != LOOM_VECTOR_MEMORY_LAYOUT_DENSE ||
@@ -86,8 +75,7 @@ static bool loom_vector_packet_transfers_are_disjoint(
       !loom_vector_memory_access_static_lane_element_offset(
           &left->vector_access, left->static_indices, &zero, 1, &left_start) ||
       !loom_vector_memory_access_static_lane_element_offset(
-          &right->vector_access, right->static_indices, &zero, 1,
-          &right_start)) {
+          &left->vector_access, right_indices, &zero, 1, &right_start)) {
     return false;
   }
   // Both intervals span the selected graph's logical lane count.
@@ -97,13 +85,36 @@ static bool loom_vector_packet_transfers_are_disjoint(
          (uint64_t)loom_type_dim_static_size_at(left->vector_type, 0);
 }
 
+// A load and store may also address exactly the same interval: each packet
+// reads the source before overwriting it.
+static bool loom_vector_packet_load_can_interleave(
+    const loom_target_legalization_context_t* context,
+    const loom_vector_packetized_value_t* load,
+    const loom_vector_memory_footprint_t* store) {
+  const loom_vector_packet_address_t* address = &load->memory.address;
+  const loom_op_t* op =
+      loom_value_def_op(loom_module_value(context->module, load->source));
+  const loom_attribute_t indices = loom_vector_load_static_indices(op);
+  if (address->view == store->view &&
+      loom_type_equal(load->source_type, store->vector_type) &&
+      loom_attribute_equal(&indices, &store->static_indices) &&
+      address->dynamic_count == store->dynamic_indices.count &&
+      (address->dynamic_count == 0 ||
+       memcmp(address->dynamic_indices, store->dynamic_indices.values,
+              address->dynamic_count * sizeof(loom_value_id_t)) == 0)) {
+    return true;
+  }
+  return loom_vector_packet_transfers_are_disjoint(context, store,
+                                                   address->view, indices);
+}
+
 static bool loom_vector_packet_store_can_interleave(
     const loom_vector_packetization_t* packetization,
     const loom_vector_memory_footprint_t* first,
     const loom_vector_memory_footprint_t* second) {
   const loom_target_legalization_context_t* context = packetization->context;
-  if (second &&
-      !loom_vector_packet_transfers_are_disjoint(context, first, second)) {
+  if (second && !loom_vector_packet_transfers_are_disjoint(
+                    context, first, second->view, second->static_indices)) {
     return false;
   }
   for (uint32_t i = 0; i < packetization->value_count; ++i) {
@@ -111,18 +122,9 @@ static bool loom_vector_packet_store_can_interleave(
     if (value->source_action != LOOM_VECTOR_PACKET_SOURCE_ACTION_MEMORY_LOAD) {
       continue;
     }
-    const loom_op_t* op =
-        loom_value_def_op(loom_module_value(context->module, value->source));
-    loom_vector_memory_footprint_t load = {0};
-    const bool described = loom_vector_memory_footprint_describe(
-        loom_vector_packet_fact_context(context), context->module, op, &load);
-    IREE_ASSERT_TRUE(described);
-    if (!loom_vector_packet_footprints_match(&load, first) &&
-        !loom_vector_packet_transfers_are_disjoint(context, &load, first)) {
-      return false;
-    }
-    if (second && !loom_vector_packet_footprints_match(&load, second) &&
-        !loom_vector_packet_transfers_are_disjoint(context, &load, second)) {
+    if (!loom_vector_packet_load_can_interleave(context, value, first) ||
+        (second &&
+         !loom_vector_packet_load_can_interleave(context, value, second))) {
       return false;
     }
   }
@@ -208,7 +210,7 @@ iree_status_t loom_vector_packet_store_supports_partition(
                                             &store_lane_count)) {
     return iree_ok_status();
   }
-  if (!loom_vector_packet_memory_can_build_chunk_origins(context, &footprint,
+  if (!loom_vector_packet_memory_can_build_chunk_origins(&footprint,
                                                          store_lane_count)) {
     return iree_ok_status();
   }
@@ -280,7 +282,7 @@ static iree_status_t loom_vector_packet_legalize_partition_store(
                                             &store_lane_count)) {
     return iree_ok_status();
   }
-  if (!loom_vector_packet_memory_can_build_chunk_origins(context, footprint,
+  if (!loom_vector_packet_memory_can_build_chunk_origins(footprint,
                                                          store_lane_count)) {
     return iree_ok_status();
   }
@@ -565,7 +567,7 @@ static iree_status_t loom_vector_packet_try_stream_tuple(
         footprint.kind != LOOM_VECTOR_MEMORY_FOOTPRINT_DENSE ||
         !loom_vector_memory_cache_policy_from_op(context->module, next,
                                                  &second.cache) ||
-        !loom_vector_packet_memory_can_build_chunk_origins(context, &footprint,
+        !loom_vector_packet_memory_can_build_chunk_origins(&footprint,
                                                            shape->lane_count)) {
       return iree_ok_status();
     }
@@ -720,8 +722,8 @@ iree_status_t loom_vector_packet_legalize_store(
     return iree_ok_status();
   }
 
-  if (!loom_vector_packet_memory_can_build_chunk_origins(
-          context, &store_footprint, shape.lane_count)) {
+  if (!loom_vector_packet_memory_can_build_chunk_origins(&store_footprint,
+                                                         shape.lane_count)) {
     return iree_ok_status();
   }
 
