@@ -1,0 +1,157 @@
+// Both consumers traverse two device-sized spans. One computes for longer
+// through a shallower ring. Placing both on row two also tests reading the
+// same size and displacement words in successive groups.
+config.def @second_row = 3 : index
+
+func.def inline @ring(%memory: pool, %capacity: index) -> (channel<tile<16xi32>>) {
+  %origin = index.constant 0 : offset
+  %stride = index.constant 64 : offset
+  %bytes = index.scale %capacity, %stride : index, offset -> offset
+  %storage = buffer.alloca<workgroup> pool(%memory) align(64) %bytes : buffer
+  %slots = buffer.view %storage[%origin] : buffer -> view<[%capacity]x16xi32>
+  %records = channel.bind<fifo> %slots, %capacity : view<[%capacity]x16xi32>, index -> channel<tile<16xi32>>
+  func.return %records : channel<tile<16xi32>>
+}
+
+pipeline.def @consume(%row: index, %rounds: index) run(%inputs: channel<tile<16xi32>>, %output: buffer) {
+  %begin = index.constant 0 : index
+  %unit = index.constant 1 : index
+  %records = index.constant 16 : index
+  %stride = index.constant 64 : offset
+  %memory = pipeline.memory<workgroup>[0, %row] : pool
+  %outputs = func.call @ring(%memory, %unit) : (pool, index) -> (channel<tile<16xi32>>)
+  pipeline.strand workers([0, %row], [1, 1], [1, 1]) {
+    scf.for %i = [%begin to %records step %unit] {
+      %read, %input = channel.acquire %inputs : channel<tile<16xi32>> -> (read<tile<16xi32>>, view<16xi32>)
+      %values = vector.load %input[0] : view<16xi32> -> vector<16xi32>
+      %scaled = scf.for %j = [%begin to %rounds step %unit](%v = %values : vector<16xi32>) -> (vector<16xi32>) {
+        %twice = vector.addi %v, %v : vector<16xi32>
+        scf.yield %twice : vector<16xi32>
+      }
+      channel.release %read : read<tile<16xi32>>
+      %write, %slot = channel.reserve %outputs : channel<tile<16xi32>> -> (write<tile<16xi32>>, view<16xi32>)
+      vector.store %scaled, %slot[0] : vector<16xi32>, view<16xi32>
+      channel.publish %write : write<tile<16xi32>>
+    }
+  }
+  pipeline.strand workers([0, %row], [1, 1], [1, 1]) {
+    scf.for %i = [%begin to %records step %unit] {
+      %offset = index.scale %i, %stride : index, offset -> offset
+      %target = buffer.view %output[%offset] : buffer -> view<16xi32>
+      %read, %slot = channel.acquire %outputs : channel<tile<16xi32>> -> (read<tile<16xi32>>, view<16xi32>)
+      %copy = kernel.async.copy %slot to %target {cache_scope = workgroup, cache_temporal = regular, direction = workgroup_to_global} : view<16xi32> to view<16xi32> -> kernel.async.token
+      %stores = kernel.async.group %copy : kernel.async.token -> kernel.async.group
+      kernel.async.wait %stores {newer_groups = 0} : kernel.async.group
+      channel.release %read : read<tile<16xi32>>
+    }
+  }
+}
+
+pipeline.def<kernel> public retain @gather() run(%plan: buffer, %input: buffer, %first: buffer, %second: buffer) {
+  %a, %b, %c, %d = buffer.assume.noalias %plan, %input, %first, %second : buffer, buffer, buffer, buffer
+  %metadata, %bank, %x, %y = buffer.assume.alignment %a, %b, %c, %d {minimum_alignment = 64} : buffer, buffer, buffer, buffer
+  %origin = index.constant 0 : offset
+  %bytes = index.constant 16 : offset
+  %width = index.constant 4 : offset
+  %begin = index.constant 0 : index
+  %unit = index.constant 1 : index
+  %pair = index.constant 2 : index
+  %record = index.constant 16 : index
+  %row = config.get @second_row : index
+  %column = pipeline.memory<workgroup>[0, 1] : pool
+  %near = pipeline.memory<workgroup>[0, 2] : pool
+  %far = pipeline.memory<workgroup>[0, %row] : pool
+  %storage = buffer.alloca<workgroup> pool(%column) align(64) %bytes : buffer
+  %slot = buffer.view %storage[%origin] : buffer -> view<1x2x2xi32>
+  %addresses = channel.bind<fifo> %slot, %unit : view<1x2x2xi32>, index -> channel<tile<2x2xi32>>
+  %pages = func.call @ring(%column, %unit) : (pool, index) -> (channel<tile<16xi32>>)
+  %left = func.call @ring(%near, %pair) : (pool, index) -> (channel<tile<16xi32>>)
+  %right = func.call @ring(%far, %unit) : (pool, index) -> (channel<tile<16xi32>>)
+  pipeline.strand workers([0, 2], [1, 1], [1, 1]) {
+    %source = buffer.view %metadata[%origin] : buffer -> view<2x2xi32>
+    %write, %descriptor = channel.reserve %addresses : channel<tile<2x2xi32>> -> (write<tile<2x2xi32>>, view<2x2xi32>)
+    %copy = kernel.async.copy %source to %descriptor {cache_scope = workgroup, cache_temporal = regular, direction = global_to_workgroup} : view<2x2xi32> to view<2x2xi32> -> kernel.async.token
+    %load = kernel.async.group %copy : kernel.async.token -> kernel.async.group
+    kernel.async.wait %load {newer_groups = 0} : kernel.async.group
+    channel.publish %write : write<tile<2x2xi32>>
+  }
+  pipeline.strand workers([0, 2], [1, 1], [1, 1]) {
+    %control, %spans = channel.acquire %addresses : channel<tile<2x2xi32>> -> (read<tile<2x2xi32>>, view<2x2xi32>)
+    scf.for %j = [%begin to %pair step %unit] {
+      %byte = view.load %spans[%j, 1] : view<2x2xi32> -> i32
+      %start = scalar.assume %byte [range(%byte, 0, 256), multiple_of(%byte, 64)] : i32
+      %base = index.cast %start : i32 to offset
+      %count = view.load %spans[%j, 0] : view<2x2xi32> -> i32
+      %size = scalar.assume %count [range(%count, 16, 192), multiple_of(%count, 16)] : i32
+      %words = index.cast %size : i32 to index
+      scf.for %i = [%begin to %words step %record] {
+        %relative = index.scale %i, %width : index, offset -> offset
+        %offset = index.add %base, %relative : offset
+        %source = buffer.view %bank[%offset] : buffer -> view<16xi32>
+        %write, %page = channel.reserve %pages : channel<tile<16xi32>> -> (write<tile<16xi32>>, view<16xi32>)
+        %copy = kernel.async.copy %source to %page {cache_scope = workgroup, cache_temporal = regular, direction = global_to_workgroup} : view<16xi32> to view<16xi32> -> kernel.async.token
+        %loads = kernel.async.group %copy : kernel.async.token -> kernel.async.group
+        kernel.async.wait %loads {newer_groups = 0} : kernel.async.group
+        channel.publish %write : write<tile<16xi32>>
+        %read = channel.accept %pages : channel<tile<16xi32>> -> read<tile<16xi32>>
+        %r0, %r1 = channel.fanout %read : read<tile<16xi32>> -> (read<tile<16xi32>>, read<tile<16xi32>>)
+        %w0, %unused0 = channel.reserve %left : channel<tile<16xi32>> -> (write<tile<16xi32>>, view<16xi32>)
+        channel.copy %r0 -> %w0 : read<tile<16xi32>>, write<tile<16xi32>>
+        %w1, %unused1 = channel.reserve %right : channel<tile<16xi32>> -> (write<tile<16xi32>>, view<16xi32>)
+        channel.copy %r1 -> %w1 : read<tile<16xi32>>, write<tile<16xi32>>
+      }
+    }
+    channel.release %control : read<tile<2x2xi32>>
+  }
+  pipeline.compose @consume[%pair, %unit](%left, %x) : [index, index](channel<tile<16xi32>>, buffer)
+  pipeline.compose @consume[%row, %record](%right, %y) : [index, index](channel<tile<16xi32>>, buffer)
+}
+
+func.def @reference(%plan: buffer, %input: buffer, %first: buffer, %second: buffer) {
+  %origin = index.constant 0 : offset
+  %spans = buffer.view %plan[%origin] : buffer -> view<2x2xi32>
+  %bank = buffer.view %input[%origin] : buffer -> view<256xi32>
+  %x = buffer.view %first[%origin] : buffer -> view<256xi32>
+  %y = buffer.view %second[%origin] : buffer -> view<256xi32>
+  %begin = index.constant 0 : index
+  %step = index.constant 1 : index
+  %segments = index.constant 2 : index
+  %bytes = index.constant 4 : index
+  %factor = scalar.constant 65536 : i32
+  %total = scf.for %j = [%begin to %segments step %step](%done = %begin : index) -> (index) {
+    %n = view.load %spans[%j, 0] : view<2x2xi32> -> i32
+    %count = index.cast %n : i32 to index
+    %byte = view.load %spans[%j, 1] : view<2x2xi32> -> i32
+    %offset = index.cast %byte : i32 to index
+    %base = index.div %offset, %bytes : index
+    scf.for %i = [%begin to %count step %step] {
+      %read = index.add %base, %i : index
+      %write = index.add %done, %i : index
+      %from = index.assume %read [range(%read, 0, 255)] : index
+      %to = index.assume %write [range(%write, 0, 255)] : index
+      %value = view.load %bank[%from] : view<256xi32> -> i32
+      %twice = scalar.addi %value, %value : i32
+      %scaled = scalar.muli %value, %factor : i32
+      view.store %twice, %x[%to] : i32, view<256xi32>
+      view.store %scaled, %y[%to] : i32, view<256xi32>
+    }
+    %next = index.add %done, %count : index
+    scf.yield %next : index
+  }
+  func.return
+}
+
+check.scenario @uneven_consumers {
+  check.requires<hal.target.family> {family = "amd.xdna.aie4"}
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %spans = check.generate.iota offset(64) step(64) : tensor<2x2xi32>
+    %input = check.generate.iota offset(1) step(1) : tensor<256xi32>
+    %first = check.generate.fill value(-1) : tensor<256xi32>
+    %second = check.generate.fill value(-1) : tensor<256xi32>
+    check.compare<@gather, @reference>(%spans, %input, %first, %second) : (tensor<2x2xi32>, tensor<256xi32>, tensor<256xi32>, tensor<256xi32>) -> () {
+      check.expect.bitwise actual(%first) expected(%first) : tensor<256xi32>
+      check.expect.bitwise actual(%second) expected(%second) : tensor<256xi32>
+    }
+  }
+  check.return
+}

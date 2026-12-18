@@ -99,6 +99,72 @@ pipeline.def<kernel> public @wide_displacement() run(%binding: buffer) {
 
 // ====
 
+// RUN: with-checks emit source-low @deliver target=amd.xdna.aie4:1x6 output=low
+
+// Even without a record loop, the controller borrows an address until
+// both receivers finish. Their one shared input has no length field.
+func.def inline @word(%memory: pool) -> (channel<tile<1xi32>>) {
+  %origin = index.constant 0 : offset
+  %bytes = index.constant 4 : offset
+  %capacity = index.constant 1 : index
+  %storage = buffer.alloca<workgroup> pool(%memory) align(4) %bytes : buffer
+  %slot = buffer.view %storage[%origin] : buffer -> view<1x1xi32>
+  %channel = channel.bind<fifo> %slot, %capacity : view<1x1xi32>, index -> channel<tile<1xi32>>
+  func.return %channel : channel<tile<1xi32>>
+}
+
+pipeline.def<kernel> public retain @deliver() run(%input: buffer) {
+  %src = buffer.assume.noalias %input : buffer
+  %bank = buffer.assume.alignment %src {minimum_alignment = 4} : buffer
+  %memory = pipeline.memory<workgroup>[0, 1] : pool
+  %a = pipeline.memory<workgroup>[0, 2] : pool
+  %b = pipeline.memory<workgroup>[0, 3] : pool
+  %address = func.call @word(%a) : (pool) -> (channel<tile<1xi32>>)
+  %relay = func.call @word(%memory) : (pool) -> (channel<tile<1xi32>>)
+  %left = func.call @word(%a) : (pool) -> (channel<tile<1xi32>>)
+  %right = func.call @word(%b) : (pool) -> (channel<tile<1xi32>>)
+  pipeline.strand workers([0, 2], [1, 1], [1, 1]) {
+    %write, %slot = channel.reserve %address : channel<tile<1xi32>> -> (write<tile<1xi32>>, view<1xi32>)
+    %byte = scalar.constant 8 : i32
+    view.store %byte, %slot[0] : i32, view<1xi32>
+    channel.publish %write : write<tile<1xi32>>
+  }
+  pipeline.strand workers([0, 2], [1, 1], [1, 1]) {
+    %borrow, %slot = channel.acquire %address : channel<tile<1xi32>> -> (read<tile<1xi32>>, view<1xi32>)
+    %raw = view.load %slot[0] : view<1xi32> -> i32
+    %byte = scalar.assume %raw [range(%raw, 0, 12), multiple_of(%raw, 4)] : i32
+    %offset = index.cast %byte : i32 to offset
+    %word = buffer.view %bank[%offset] : buffer -> view<1xi32>
+    %write, %target = channel.reserve %relay : channel<tile<1xi32>> -> (write<tile<1xi32>>, view<1xi32>)
+    %copy = kernel.async.copy %word to %target {cache_scope = workgroup, cache_temporal = regular, direction = global_to_workgroup} : view<1xi32> to view<1xi32> -> kernel.async.token
+    %load = kernel.async.group %copy : kernel.async.token -> kernel.async.group
+    kernel.async.wait %load {newer_groups = 0} : kernel.async.group
+    channel.publish %write : write<tile<1xi32>>
+    %read, %payload = channel.acquire %relay : channel<tile<1xi32>> -> (read<tile<1xi32>>, view<1xi32>)
+    %x, %y = channel.fanout %read : read<tile<1xi32>> -> (read<tile<1xi32>>, read<tile<1xi32>>)
+    %wa, %pa = channel.reserve %left : channel<tile<1xi32>> -> (write<tile<1xi32>>, view<1xi32>)
+    %wb, %pb = channel.reserve %right : channel<tile<1xi32>> -> (write<tile<1xi32>>, view<1xi32>)
+    channel.copy %x -> %wa : read<tile<1xi32>>, write<tile<1xi32>>
+    channel.copy %y -> %wb : read<tile<1xi32>>, write<tile<1xi32>>
+    channel.release %borrow : read<tile<1xi32>>
+  }
+  pipeline.strand workers([0, 2], [1, 1], [1, 1]) {
+    %read, %slot = channel.acquire %left : channel<tile<1xi32>> -> (read<tile<1xi32>>, view<1xi32>)
+    channel.release %read : read<tile<1xi32>>
+  }
+  pipeline.strand workers([0, 3], [1, 1], [1, 1]) {
+    %read, %slot = channel.acquire %right : channel<tile<1xi32>> -> (read<tile<1xi32>>, view<1xi32>)
+    channel.release %read : read<tile<1xi32>>
+  }
+}
+
+// ----
+
+CHECK: fifo.load.indexed 0, 0, 4, 4 {records = 1, period = 1, binding_stride = 0, capacity = 1, tile_stride = 4, free_lock = 0, value_column = 0, value_row = 2, value_offset = 0, value_maximum = 12}
+CHECK: fifo.receive 0, 0 {capacity = 1, tile_stride = 4, free_lock = 0}
+
+// ====
+
 // RUN: emit source-low @emit_pair target=amd.xdna.aie4:1x6 output=module
 
 // The worker completes two records in reverse order. Egress must take one
