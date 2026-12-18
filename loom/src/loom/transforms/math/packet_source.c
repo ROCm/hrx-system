@@ -36,10 +36,12 @@ static iree_status_t loom_math_require_packet_function(
                                                        : LOOM_SCALAR_TYPE_F32;
   } else if ((context->decision.recipe == LOOM_TARGET_MATH_RECIPE_ERF ||
               context->decision.recipe ==
+                  LOOM_TARGET_MATH_RECIPE_RANGE_REDUCED_HYPERBOLIC ||
+              context->decision.recipe ==
                   LOOM_TARGET_MATH_RECIPE_SCALED_ERFC) &&
              element != LOOM_SCALAR_TYPE_F32) {
-    // Error functions reconstruct small outputs over the full exponent
-    // range. All narrow callers share the shorter interpolation.
+    // These recipes use the full exponent range with a shorter polynomial
+    // for every narrow destination. Only callers round to their own format.
     element = LOOM_SCALAR_TYPE_BF16;
   }
   // Domain zero holds scalar adapters, 1..3 native products and 4..6 split

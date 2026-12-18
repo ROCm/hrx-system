@@ -241,23 +241,6 @@ static iree_status_t loom_math_reduce_negative_square(
   return iree_ok_status();
 }
 
-// The rational denominators have constant term one and positive
-// coefficients. Both the bounded denominator and its inverse are normal.
-static iree_status_t loom_math_erf_ratio(loom_math_evaluation_t* evaluation,
-                                         loom_math_erf_value_t numerator,
-                                         loom_math_erf_value_t denominator,
-                                         loom_math_erf_value_t* out_ratio) {
-  if (loom_math_is_callable_packet(evaluation)) {
-    loom_math_erf_value_t inverse;
-    IREE_RETURN_IF_ERROR(loom_math_packet_reciprocal(
-        evaluation, denominator, LOOM_MATH_PACKET_RECIPROCAL_NORMAL, &inverse));
-    LOOM_BINARY(MULF, numerator, inverse, *out_ratio);
-  } else {
-    LOOM_BINARY(DIVF, numerator, denominator, *out_ratio);
-  }
-  return iree_ok_status();
-}
-
 // Interpolate erfcx(x) = exp(x^2)*erfc(x) by N(x)/D(x) with D(0) = 1.
 // Sample the Chebyshev roots in x/(x+s) on [0, limit/(limit+s)]:
 // (degree N, degree D, s, limit) = (4,5,2,11) or (10,11,3,28).
@@ -305,8 +288,8 @@ static iree_status_t loom_math_erfc_tail(loom_math_evaluation_t* evaluation,
   loom_math_erf_value_t numerator, denominator, remainder;
   LOOM_POLYNOMIAL(Remainder, magnitude, numerator);
   LOOM_POLYNOMIAL(Denominator, magnitude, denominator);
-  IREE_RETURN_IF_ERROR(
-      loom_math_erf_ratio(evaluation, numerator, denominator, &remainder));
+  IREE_RETURN_IF_ERROR(loom_math_evaluation_build_bounded_ratio(
+      evaluation, numerator, denominator, &remainder));
 
   loom_math_erf_value_t exponent, residual, growth, reduced, exponential, one;
   IREE_RETURN_IF_ERROR(loom_math_reduce_negative_square(
@@ -473,7 +456,8 @@ static iree_status_t loom_math_gelu_ratio(loom_math_evaluation_t* evaluation,
     LOOM_POLYNOMIAL(Weighted, magnitude, numerator);
     LOOM_POLYNOMIAL(Divisor, magnitude, denominator);
   }
-  return loom_math_erf_ratio(evaluation, numerator, denominator, out_ratio);
+  return loom_math_evaluation_build_bounded_ratio(evaluation, numerator,
+                                                  denominator, out_ratio);
 }
 
 static iree_status_t loom_math_build_gelu_erf(

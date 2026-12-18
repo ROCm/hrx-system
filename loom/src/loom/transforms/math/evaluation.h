@@ -225,6 +225,14 @@ iree_status_t loom_math_evaluation_build_binary(
     loom_math_evaluation_value_t* lhs, loom_math_evaluation_value_t* rhs,
     loom_math_evaluation_value_t* out_value);
 
+// Divides directly or uses the packet reciprocal and product. Packet
+// recipes keep the denominator and its inverse positive and normal and
+// admit separate rounding of the reciprocal and product.
+iree_status_t loom_math_evaluation_build_bounded_ratio(
+    loom_math_evaluation_t* evaluation, loom_math_evaluation_value_t numerator,
+    loom_math_evaluation_value_t denominator,
+    loom_math_evaluation_value_t* out_value);
+
 // Builds a product and sum permitting target-aware contraction. Recipes using
 // this builder must admit both fused and separately rounded evaluation.
 iree_status_t loom_math_evaluation_build_multiply_add(
@@ -362,8 +370,14 @@ iree_status_t loom_math_evaluation_build_finite_result(
     const loom_math_evaluation_value_t* finite_result,
     loom_math_evaluation_value_t* out_value);
 
-// Tests the IEEE encoding interval [minimum, largest finite]. The lower
-// bound is nonnegative. Negative inputs, including -0, are outside it.
+// Tests the inclusive IEEE encoding interval between nonnegative bounds.
+// Negative inputs, including -0, and unordered inputs are outside it.
+iree_status_t loom_math_evaluation_build_magnitude_interval(
+    loom_math_evaluation_t* evaluation,
+    const loom_math_evaluation_value_t* input, double minimum, double maximum,
+    loom_value_id_t* out_condition);
+
+// Tests the same interval up to the largest finite value.
 iree_status_t loom_math_evaluation_build_finite_interval(
     loom_math_evaluation_t* evaluation,
     const loom_math_evaluation_value_t* input, double minimum,

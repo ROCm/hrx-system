@@ -8,9 +8,10 @@ func.def @observe(%first: error, %second: error) -> (i32) {
 // leaves both inputs available for the reverse join. The final output slot
 // counts completed checks, including those that return a nonempty error.
 func.def nothrow @check_rows(%input: buffer, %output: buffer) {
+  %input_bytes, %output_bytes = buffer.assume.noalias %input, %output : buffer, buffer
   %base = index.constant 0 : offset
-  %masks = buffer.view %input[%base] : buffer -> view<4xi32>
-  %codes = buffer.view %output[%base] : buffer -> view<9xi32>
+  %masks = buffer.view %input_bytes[%base] : buffer -> view<4xi32>
+  %codes = buffer.view %output_bytes[%base] : buffer -> view<9xi32>
   %begin = index.constant 0 : index
   %end = index.constant 4 : index
   %step = index.constant 1 : index

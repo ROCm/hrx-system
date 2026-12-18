@@ -27,12 +27,19 @@ static inline bool loom_math_packet_uses_split_products(
          evaluation->descriptor.product_element_type == LOOM_SCALAR_TYPE_BF16;
 }
 
+// The private body works in F32 even when every caller rounds back to a
+// narrow format. Its source type records the required result precision.
+static inline bool loom_math_is_narrow_packet(
+    const loom_math_evaluation_t* evaluation) {
+  return loom_math_is_callable_packet(evaluation) &&
+         loom_type_element_type(evaluation->source_result_type) !=
+             LOOM_SCALAR_TYPE_F32;
+}
+
 // Packet bodies start without source permissions. Set these flags only where
 // the recipe bounds both the F32 factors and their BF16 approximations.
-enum {
-  LOOM_MATH_PACKET_FINITE =
-      LOOM_TARGET_MATH_FASTMATH_FLAG_NNAN | LOOM_TARGET_MATH_FASTMATH_FLAG_NINF,
-};
+#define LOOM_MATH_PACKET_FINITE \
+  (LOOM_TARGET_MATH_FASTMATH_FLAG_NNAN | LOOM_TARGET_MATH_FASTMATH_FLAG_NINF)
 
 // Compares signed encodings. For magnitudes these keys order subnormals
 // exactly and place NaNs above infinity. Compared to zero they retain -0.
@@ -67,7 +74,7 @@ iree_status_t loom_math_packet_reciprocal(
     loom_math_packet_reciprocal_mode_t mode,
     loom_math_evaluation_value_t* out_result);
 
-// Square root on [0, 1/4]. Nonzero arguments are normal.
+// Square root on [0, 3/2]. Nonzero arguments are normal.
 iree_status_t loom_math_packet_sqrt(loom_math_evaluation_t* evaluation,
                                     loom_math_evaluation_value_t input,
                                     loom_math_evaluation_value_t* out_result);

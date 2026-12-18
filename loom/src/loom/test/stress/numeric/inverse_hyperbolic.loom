@@ -1,14 +1,55 @@
-// Exhaustive encodings use the same observation functions as bounded correctness.
-// Functions are linked from the numeric corpus; its scenarios are not selected.
+// Exhaustive encodings use the same scalar and vector subjects as the corpus.
+// The host evaluates ordinary F64 inverses and rounds once into the source
+// format. Each packet supplies the same independent results to both subjects.
+
+func.def inline @inverse_reference(%x: vector<4xf64>) -> (vector<12xf64>) {
+  %asinh = vector.asinhf %x : vector<4xf64>
+  %acosh = vector.acoshf %x : vector<4xf64>
+  %atanh = vector.atanhf %x : vector<4xf64>
+  %values = vector.concat<0> %asinh, %acosh, %atanh : vector<4xf64>, vector<4xf64>, vector<4xf64> -> vector<12xf64>
+  func.return %values : vector<12xf64>
+}
+
+// Compare finite encodings by distance. Keep infinities and NaNs in their
+// original classes. Rows 0..2 hold vector results and rows 3..5 scalar results.
+func.def inline @store_reference(%packet_count: index, %packet: index, %output: buffer, %values: vector<12xf32>, %bits: vector<12xi32>) {
+  %origin = index.constant 0 : offset
+  %results = buffer.view %output[%origin] : buffer -> view<6x[%packet_count]x4xf32>
+  %ordinal = vector.uitofp %bits : vector<12xi32> to vector<12xf32>
+  %finite = vector.isfinitef %values : vector<12xf32> -> vector<12xi1>
+  %expected = vector.select %finite, %ordinal, %values : vector<12xf32>
+  %rows = vector.bitcast %expected : vector<12xf32> to vector<3x1x4xf32>
+  vector.store %rows, %results[0, %packet, 0] : vector<3x1x4xf32>, view<6x[%packet_count]x4xf32>
+  vector.store %rows, %results[3, %packet, 0] : vector<3x1x4xf32>, view<6x[%packet_count]x4xf32>
+  func.return
+}
 
 func.decl @inverse_f8e4m3_observations(%packet_count: index, %input: buffer, %output: buffer)
+
+func.def @inverse_f8e4m3_reference(%packet_count: index, %input: buffer, %output: buffer) {
+  %origin = index.constant 0 : offset
+  %inputs = buffer.view %input[%origin] : buffer -> view<[%packet_count]x4xf8E4M3>
+  %begin = index.constant 0 : index
+  %step = index.constant 1 : index
+  scf.for %packet = [%begin to %packet_count step %step] {
+    %value = vector.load %inputs[%packet, 0] : view<[%packet_count]x4xf8E4M3> -> vector<4xf8E4M3>
+    %wide = vector.extf %value : vector<4xf8E4M3> to vector<4xf64>
+    %result = func.call @inverse_reference(%wide) : (vector<4xf64>) -> (vector<12xf64>)
+    %rounded = vector.fptrunc %result : vector<12xf64> to vector<12xf8E4M3>
+    %values = vector.extf %rounded : vector<12xf8E4M3> to vector<12xf32>
+    %raw = vector.bitcast %rounded : vector<12xf8E4M3> to vector<12xi8>
+    %bits = vector.extui %raw : vector<12xi8> to vector<12xi32>
+    func.call @store_reference(%packet_count, %packet, %output, %values, %bits) : (index, index, buffer, vector<12xf32>, vector<12xi32>)
+  }
+  func.return
+}
 
 check.scenario @inverse_f8e4m3_all_bits {
   check.trial[1](%trial: index, %entropy: check.entropy) {
     %packet_count = check.literal value(64) : index
     %input = check.generate.iota offset(-128) step(1) : tensor<256xi8>
-    %output = check.generate.fill value(0.0) : tensor<6x256xf32>
-    check.compare<@inverse_f8e4m3_observations>(%packet_count, %input, %output) : (index, tensor<256xi8>, tensor<6x256xf32>) -> () {
+    %output = check.generate.fill value(-7.0) : tensor<6x256xf32>
+    check.compare<@inverse_f8e4m3_observations, @inverse_f8e4m3_reference>(%packet_count, %input, %output) : (index, tensor<256xi8>, tensor<6x256xf32>) -> () {
       check.expect.approximate actual(%output) expected(%output) atol(1.0) rtol(0.0) nan(same) : tensor<6x256xf32>, tensor<6x256xf32>
     }
   }
@@ -17,12 +58,30 @@ check.scenario @inverse_f8e4m3_all_bits {
 
 func.decl @inverse_f8e5m2_observations(%packet_count: index, %input: buffer, %output: buffer)
 
+func.def @inverse_f8e5m2_reference(%packet_count: index, %input: buffer, %output: buffer) {
+  %origin = index.constant 0 : offset
+  %inputs = buffer.view %input[%origin] : buffer -> view<[%packet_count]x4xf8E5M2>
+  %begin = index.constant 0 : index
+  %step = index.constant 1 : index
+  scf.for %packet = [%begin to %packet_count step %step] {
+    %value = vector.load %inputs[%packet, 0] : view<[%packet_count]x4xf8E5M2> -> vector<4xf8E5M2>
+    %wide = vector.extf %value : vector<4xf8E5M2> to vector<4xf64>
+    %result = func.call @inverse_reference(%wide) : (vector<4xf64>) -> (vector<12xf64>)
+    %rounded = vector.fptrunc %result : vector<12xf64> to vector<12xf8E5M2>
+    %values = vector.extf %rounded : vector<12xf8E5M2> to vector<12xf32>
+    %raw = vector.bitcast %rounded : vector<12xf8E5M2> to vector<12xi8>
+    %bits = vector.extui %raw : vector<12xi8> to vector<12xi32>
+    func.call @store_reference(%packet_count, %packet, %output, %values, %bits) : (index, index, buffer, vector<12xf32>, vector<12xi32>)
+  }
+  func.return
+}
+
 check.scenario @inverse_f8e5m2_all_bits {
   check.trial[1](%trial: index, %entropy: check.entropy) {
     %packet_count = check.literal value(64) : index
     %input = check.generate.iota offset(-128) step(1) : tensor<256xi8>
-    %output = check.generate.fill value(0.0) : tensor<6x256xf32>
-    check.compare<@inverse_f8e5m2_observations>(%packet_count, %input, %output) : (index, tensor<256xi8>, tensor<6x256xf32>) -> () {
+    %output = check.generate.fill value(-7.0) : tensor<6x256xf32>
+    check.compare<@inverse_f8e5m2_observations, @inverse_f8e5m2_reference>(%packet_count, %input, %output) : (index, tensor<256xi8>, tensor<6x256xf32>) -> () {
       check.expect.approximate actual(%output) expected(%output) atol(1.0) rtol(0.0) nan(same) : tensor<6x256xf32>, tensor<6x256xf32>
     }
   }
@@ -31,12 +90,30 @@ check.scenario @inverse_f8e5m2_all_bits {
 
 func.decl @inverse_f16_observations(%packet_count: index, %input: buffer, %output: buffer)
 
+func.def @inverse_f16_reference(%packet_count: index, %input: buffer, %output: buffer) {
+  %origin = index.constant 0 : offset
+  %inputs = buffer.view %input[%origin] : buffer -> view<[%packet_count]x4xf16>
+  %begin = index.constant 0 : index
+  %step = index.constant 1 : index
+  scf.for %packet = [%begin to %packet_count step %step] {
+    %value = vector.load %inputs[%packet, 0] : view<[%packet_count]x4xf16> -> vector<4xf16>
+    %wide = vector.extf %value : vector<4xf16> to vector<4xf64>
+    %result = func.call @inverse_reference(%wide) : (vector<4xf64>) -> (vector<12xf64>)
+    %rounded = vector.fptrunc %result : vector<12xf64> to vector<12xf16>
+    %values = vector.extf %rounded : vector<12xf16> to vector<12xf32>
+    %raw = vector.bitcast %rounded : vector<12xf16> to vector<12xi16>
+    %bits = vector.extui %raw : vector<12xi16> to vector<12xi32>
+    func.call @store_reference(%packet_count, %packet, %output, %values, %bits) : (index, index, buffer, vector<12xf32>, vector<12xi32>)
+  }
+  func.return
+}
+
 check.scenario @inverse_f16_all_bits {
   check.trial[1](%trial: index, %entropy: check.entropy) {
     %packet_count = check.literal value(16384) : index
     %input = check.generate.iota offset(-32768) step(1) : tensor<65536xi16>
-    %output = check.generate.fill value(0.0) : tensor<6x65536xf32>
-    check.compare<@inverse_f16_observations>(%packet_count, %input, %output) : (index, tensor<65536xi16>, tensor<6x65536xf32>) -> () {
+    %output = check.generate.fill value(-7.0) : tensor<6x65536xf32>
+    check.compare<@inverse_f16_observations, @inverse_f16_reference>(%packet_count, %input, %output) : (index, tensor<65536xi16>, tensor<6x65536xf32>) -> () {
       check.expect.approximate actual(%output) expected(%output) atol(1.0) rtol(0.0) nan(same) : tensor<6x65536xf32>, tensor<6x65536xf32>
     }
   }
@@ -45,12 +122,30 @@ check.scenario @inverse_f16_all_bits {
 
 func.decl @inverse_bf16_observations(%packet_count: index, %input: buffer, %output: buffer)
 
+func.def @inverse_bf16_reference(%packet_count: index, %input: buffer, %output: buffer) {
+  %origin = index.constant 0 : offset
+  %inputs = buffer.view %input[%origin] : buffer -> view<[%packet_count]x4xbf16>
+  %begin = index.constant 0 : index
+  %step = index.constant 1 : index
+  scf.for %packet = [%begin to %packet_count step %step] {
+    %value = vector.load %inputs[%packet, 0] : view<[%packet_count]x4xbf16> -> vector<4xbf16>
+    %wide = vector.extf %value : vector<4xbf16> to vector<4xf64>
+    %result = func.call @inverse_reference(%wide) : (vector<4xf64>) -> (vector<12xf64>)
+    %rounded = vector.fptrunc %result : vector<12xf64> to vector<12xbf16>
+    %values = vector.extf %rounded : vector<12xbf16> to vector<12xf32>
+    %raw = vector.bitcast %rounded : vector<12xbf16> to vector<12xi16>
+    %bits = vector.extui %raw : vector<12xi16> to vector<12xi32>
+    func.call @store_reference(%packet_count, %packet, %output, %values, %bits) : (index, index, buffer, vector<12xf32>, vector<12xi32>)
+  }
+  func.return
+}
+
 check.scenario @inverse_bf16_all_bits {
   check.trial[1](%trial: index, %entropy: check.entropy) {
     %packet_count = check.literal value(16384) : index
     %input = check.generate.iota offset(-32768) step(1) : tensor<65536xi16>
-    %output = check.generate.fill value(0.0) : tensor<6x65536xf32>
-    check.compare<@inverse_bf16_observations>(%packet_count, %input, %output) : (index, tensor<65536xi16>, tensor<6x65536xf32>) -> () {
+    %output = check.generate.fill value(-7.0) : tensor<6x65536xf32>
+    check.compare<@inverse_bf16_observations, @inverse_bf16_reference>(%packet_count, %input, %output) : (index, tensor<65536xi16>, tensor<6x65536xf32>) -> () {
       check.expect.approximate actual(%output) expected(%output) atol(1.0) rtol(0.0) nan(same) : tensor<6x65536xf32>, tensor<6x65536xf32>
     }
   }

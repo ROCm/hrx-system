@@ -6,6 +6,7 @@
 
 #include "loom/transforms/math/evaluation.h"
 
+#include <float.h>
 #include <math.h>
 
 #include "iree/base/internal/math.h"
@@ -920,6 +921,23 @@ iree_status_t loom_math_evaluation_build_binary(
   return iree_ok_status();
 }
 
+iree_status_t loom_math_evaluation_build_bounded_ratio(
+    loom_math_evaluation_t* evaluation, loom_math_evaluation_value_t numerator,
+    loom_math_evaluation_value_t denominator,
+    loom_math_evaluation_value_t* out_value) {
+  if (!loom_math_is_callable_packet(evaluation)) {
+    return loom_math_evaluation_build_binary(
+        evaluation, LOOM_MATH_EVALUATION_BINARY_DIVF, &numerator, &denominator,
+        out_value);
+  }
+  loom_math_evaluation_value_t inverse;
+  IREE_RETURN_IF_ERROR(loom_math_packet_reciprocal(
+      evaluation, denominator, LOOM_MATH_PACKET_RECIPROCAL_NORMAL, &inverse));
+  return loom_math_evaluation_build_binary(evaluation,
+                                           LOOM_MATH_EVALUATION_BINARY_MULF,
+                                           &numerator, &inverse, out_value);
+}
+
 iree_status_t loom_math_evaluation_build_multiply_add(
     loom_math_evaluation_t* evaluation, loom_math_evaluation_value_t* lhs,
     loom_math_evaluation_value_t* rhs,
@@ -1451,16 +1469,16 @@ iree_status_t loom_math_evaluation_build_finite_result(
   return iree_ok_status();
 }
 
-iree_status_t loom_math_evaluation_build_finite_interval(
+iree_status_t loom_math_evaluation_build_magnitude_interval(
     loom_math_evaluation_t* evaluation,
-    const loom_math_evaluation_value_t* input, double minimum,
+    const loom_math_evaluation_value_t* input, double minimum, double maximum,
     loom_value_id_t* out_condition) {
   const bool wide =
       loom_type_element_type(evaluation->value_type) == LOOM_SCALAR_TYPE_F64;
   const int64_t lower = wide ? (int64_t)iree_math_f64_to_bits(minimum)
                              : iree_math_f32_to_bits((float)minimum);
-  const int64_t upper =
-      wide ? INT64_C(0x7FEFFFFFFFFFFFFF) : INT64_C(0x7F7FFFFF);
+  const int64_t upper = wide ? (int64_t)iree_math_f64_to_bits(maximum)
+                             : iree_math_f32_to_bits((float)maximum);
   loom_builder_t* builder = &evaluation->rewriter->builder;
   const bool is_scalar_condition = loom_type_is_scalar(evaluation->value_type);
   const loom_type_t integer_type =
@@ -1501,6 +1519,16 @@ iree_status_t loom_math_evaluation_build_finite_interval(
   }
   *out_condition = loom_op_results(condition_op)[0];
   return iree_ok_status();
+}
+
+iree_status_t loom_math_evaluation_build_finite_interval(
+    loom_math_evaluation_t* evaluation,
+    const loom_math_evaluation_value_t* input, double minimum,
+    loom_value_id_t* out_condition) {
+  const bool wide =
+      loom_type_element_type(evaluation->value_type) == LOOM_SCALAR_TYPE_F64;
+  return loom_math_evaluation_build_magnitude_interval(
+      evaluation, input, minimum, wide ? DBL_MAX : FLT_MAX, out_condition);
 }
 
 iree_status_t loom_math_evaluation_build_select(
