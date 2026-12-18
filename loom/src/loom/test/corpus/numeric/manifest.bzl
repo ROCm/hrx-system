@@ -133,6 +133,7 @@ NUMERIC_CORPUS = loom_corpus_manifest(
         "vector/packed/dot.loom",
         "vector/packed/narrowing.loom",
         "vector/packed/selection.loom",
+        "vector/packed/unpacking.loom",
         "vector/reductions.loom",
         "vector/refinement.loom",
         "vector/selection.loom",

@@ -265,3 +265,52 @@ kernel.def @volatile_bytes() {
 CHECK: %first = global_load_b128_saddr<volatile> *, *
 CHECK: %second = global_load_b128_saddr<volatile> *, *
 CHECK-NOT: * = s_load_dword*
+
+// ====
+// RUN: emit source-low target=amdgpu:gfx1100 output=low
+
+// Joining scalar load packets preserves their bank. Packed min must
+// broadcast each input word before issuing the byte alignment shifts.
+kernel.def @joined_min() {
+  %unit = index.constant 1 : index
+  kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%unit, %unit, %unit) : index
+} launch(%input: buffer, %output: buffer) {
+  %source, %target = buffer.assume.noalias %input, %output : buffer, buffer
+  %aligned = buffer.assume.alignment %source {minimum_alignment = 16} : buffer
+  %base = index.constant 0 : offset
+  %input_view = buffer.view %aligned[%base] : buffer -> view<16xi8>
+  %output_view = buffer.view %target[%base] : buffer -> view<8xi8>
+  %a = vector.load %input_view[0] : view<16xi8> -> vector<4xi8>
+  %b = vector.load %input_view[12] : view<16xi8> -> vector<4xi8>
+  %joined = vector.concat<0> %a, %b : vector<4xi8>, vector<4xi8> -> vector<8xi8>
+  %limit = vector.splati 7 : vector<8xi8>
+  %result = vector.minsi %joined, %limit : vector<8xi8>
+  vector.store %result, %output_view[0] : vector<8xi8>, view<8xi8>
+  kernel.return
+}
+
+// ----
+low.kernel.def target<amdgpu.rdna3.core> abi_layout({constant_count = 0, direct_arg_count = 0, direct_arg_names = {}, direct_arg_offsets = [], direct_arg_parameter_indices = [], direct_arg_sizes = [], parameter_count = 2, resource_count = 2, resource_offsets = [0, 8], resource_parameter_indices = [0, 1], uses_kernarg_segment_ptr = true}) workgroup_size(1, 1, 1) workgroup_count(1, 1, 1) @joined_min() asm {
+  %input_view = resource<hal_binding> {extent = 16, index = 0, source_type = hal.buffer} : reg<amdgpu.sgpr x2>
+  %output_view = resource<hal_binding> {extent = 8, index = 1, source_type = hal.buffer} : reg<amdgpu.sgpr x2>
+  %16 = s_mov_b32 0
+  %a = s_load_dword %input_view, %16
+  %b = s_load_dword %input_view, %16 {offset = 12}
+  %21 = v_mov_b32 117901063
+  %24 = s_mov_b32 50790661
+  %26 = v_mov_b32_copy %a
+  %27 = v_lshlrev_b32_src0_inline %26, 8
+  %29 = v_lshlrev_b32_src0_inline %21, 8
+  %30 = v_pk_min_i16 %27, %29
+  %32 = v_pk_min_i16 %26, %21
+  %33 = v_perm_b32 %30, %32, %24
+  %35 = v_mov_b32_copy %b
+  %36 = v_lshlrev_b32_src0_inline %35, 8
+  %39 = v_pk_min_i16 %36, %29
+  %41 = v_pk_min_i16 %35, %21
+  %42 = v_perm_b32 %39, %41, %24
+  %result = concat(%33, %42) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
+  %44 = v_mov_b32 0
+  global_store_b64_saddr %44, %result, %output_view
+  return
+}

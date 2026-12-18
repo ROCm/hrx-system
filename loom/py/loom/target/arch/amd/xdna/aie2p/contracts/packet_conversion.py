@@ -14,7 +14,7 @@ from itertools import product
 from loom.dialect.encoding import defs as encoding
 from loom.dialect.vector import defs as vector
 from loom.dsl import EncodingOperandSummaryDef, Op
-from loom.target.arch.amd.xdna.aie.lanes import nibble_unpack_guards
+from loom.target.arch.amd.xdna.aie.lanes import bitstream_guards
 from loom.target.arch.amd.xdna.aie2p.contracts.bfloat_widening import (
     AIE2P_BFLOAT_WIDENING_RULES,
 )
@@ -524,7 +524,7 @@ class IntegerPackInstruction:
 
 @dataclass(frozen=True, slots=True)
 class IntegerPackRuleShape:
-    """Logical lane interval realized by one physical VPACK form."""
+    """Lane-preserving integer truncation realized by a physical VPACK."""
 
     # Physical instruction shape used for the conversion.
     instruction: IntegerPackInstruction
@@ -541,11 +541,6 @@ class IntegerPackRuleShape:
             <= self.instruction.native_lane_count
         ):
             raise ValueError("integer pack logical lane interval is invalid")
-        if self.instruction.bit_width is not None and (
-            self.minimum_lane_count != self.instruction.native_lane_count
-            or self.maximum_lane_count != self.instruction.native_lane_count
-        ):
-            raise ValueError("packed sub-byte results require an exact lane count")
 
     @staticmethod
     def _vector_type(element: str, minimum_lanes: int, maximum_lanes: int) -> Vector:
@@ -571,11 +566,6 @@ class IntegerPackRuleShape:
     def result_type(self) -> Vector:
         """Source-visible result type interval."""
 
-        if self.instruction.bit_width is not None:
-            return Vector(
-                self.instruction.result_element,
-                lanes=self.instruction.result_lanes,
-            )
         return self._vector_type(
             self.instruction.result_element,
             self.minimum_lane_count,
@@ -898,10 +888,8 @@ INTEGER_PACK_INSTRUCTIONS = (
     _I8_TO_I4_X_PACK,
 )
 
-# Standalone truncation can consume every physical lane in the source carrier
-# because VPACK is nontrapping and packed lanes beyond the logical value remain
-# unobservable. Sub-byte bitpack keeps exact shapes: a partial source interval
-# does not map linearly to an unrestricted interval of byte storage lanes.
+# Vector truncation preserves the lane count. Packed streams instead
+# select by the source carrier and may aggregate bits into wider words.
 INTEGER_PACK_RULE_SHAPES = (
     *(
         IntegerPackRuleShape(
@@ -910,6 +898,7 @@ INTEGER_PACK_RULE_SHAPES = (
             instruction.native_lane_count,
         )
         for instruction in INTEGER_PACK_INSTRUCTIONS
+        if instruction.bit_width is None
     ),
     IntegerPackRuleShape(_I16_TO_I8_W_PACK, 1, 31),
     IntegerPackRuleShape(_I16_TO_I8_X_PACK, 33, 63),
@@ -1108,7 +1097,7 @@ def _integer_bitunpack_rule(
     return DescriptorRule(
         source_op=source_op,
         descriptor=unpack,
-        guards=nibble_unpack_guards(8, pair=result_lane_count == 128),
+        guards=bitstream_guards(4, 8, pair=result_lane_count == 128, pack=False),
         emit=(
             *input_emits,
             *integer_unpack_state_emits(),
@@ -3415,38 +3404,36 @@ def _integer_pack_emits(
     )
 
 
+def _bitpack_rule(instruction: IntegerPackInstruction) -> DescriptorRule:
+    field = instruction.output_element_bits
+    lanes = instruction.native_lane_count
+    pack = _descriptor(
+        f"amd.xdna.aie2p.pack.{instruction.physical_width}.trunc.configured"
+    )
+    return DescriptorRule(
+        source_op=vector.vector_bitpack,
+        descriptor=pack,
+        guards=bitstream_guards(
+            field, field * 2, pair=not instruction.pad_result, pack=True
+        ),
+        emit=_integer_pack_emits(instruction, pack, ValueRef.operand("source")),
+        report_key=f"native_bitpack_i{field * 2}x{lanes}_to_i{field}x{lanes}",
+    )
+
+
 def _integer_pack_rule(rule_shape: IntegerPackRuleShape) -> DescriptorRule:
     pack_instruction = rule_shape.instruction
     pack = _descriptor(
         f"amd.xdna.aie2p.pack.{pack_instruction.physical_width}.trunc.configured"
     )
     return DescriptorRule(
-        source_op=pack_instruction.source_op,
+        source_op=vector.vector_trunci,
         descriptor=pack,
         guards=(
-            Guard.value_type(
-                pack_instruction.source_field,
-                rule_shape.input_type,
-            ),
+            Guard.value_type("input", rule_shape.input_type),
             Guard.value_type("result", rule_shape.result_type),
-            *(
-                (
-                    Guard.attr_kind("width", "i64"),
-                    Guard.i64_range(
-                        "width",
-                        pack_instruction.bit_width,
-                        pack_instruction.bit_width,
-                    ),
-                )
-                if pack_instruction.bit_width is not None
-                else ()
-            ),
         ),
-        emit=_integer_pack_emits(
-            pack_instruction,
-            pack,
-            ValueRef.operand(pack_instruction.source_field),
-        ),
+        emit=_integer_pack_emits(pack_instruction, pack, ValueRef.operand("input")),
         report_key=rule_shape.report_key,
     )
 
@@ -3579,6 +3566,7 @@ AIE2P_PACKET_CONVERSION_RULES = (
         for rule_shape in INTEGER_TRUNCATION_RULE_SHAPES
     ),
     *(_integer_pack_rule(rule_shape) for rule_shape in INTEGER_PACK_RULE_SHAPES),
+    *(_bitpack_rule(instruction) for instruction in INTEGER_PACK_INSTRUCTIONS),
     *(
         _float_to_fp8_vector_rule(source_format, fp8_format, rule_shape)
         for source_format in FLOAT_PACKET_FORMATS

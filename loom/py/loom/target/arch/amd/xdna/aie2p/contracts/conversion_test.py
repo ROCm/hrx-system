@@ -29,7 +29,6 @@ from loom.target.arch.amd.xdna.aie2p.contracts.packet_conversion import (
     BYTE_TO_I64_WIDEN_RULE_SHAPES,
     FLOAT8_PACKET_FORMATS,
     FLOAT_PACKET_FORMATS,
-    INTEGER_PACK_INSTRUCTIONS,
     INTEGER_PACK_RULE_SHAPES,
     INTEGER_TRUNCATION_INSTRUCTIONS,
     INTEGER_TRUNCATION_RULE_SHAPES,
@@ -2522,16 +2521,12 @@ def test_native_integer_packing_covers_each_logical_carrier_interval() -> None:
     covered_truncation_lanes = {key: set() for key in expected_truncation_lanes}
     for rule_shape in INTEGER_PACK_RULE_SHAPES:
         instruction = rule_shape.instruction
-        if instruction.bit_width is None:
-            key = (instruction.input_element, instruction.result_element)
-            logical_lane_counts = set(
-                range(
-                    rule_shape.minimum_lane_count,
-                    rule_shape.maximum_lane_count + 1,
-                )
-            )
-            assert covered_truncation_lanes[key].isdisjoint(logical_lane_counts)
-            covered_truncation_lanes[key].update(logical_lane_counts)
+        key = (instruction.input_element, instruction.result_element)
+        logical_lane_counts = set(
+            range(rule_shape.minimum_lane_count, rule_shape.maximum_lane_count + 1)
+        )
+        assert covered_truncation_lanes[key].isdisjoint(logical_lane_counts)
+        covered_truncation_lanes[key].update(logical_lane_counts)
 
         rule = _rule(rule_shape.report_key)
         assert rule.source_op is instruction.source_op
@@ -2560,16 +2555,6 @@ def test_native_integer_packing_covers_each_logical_carrier_interval() -> None:
             instruction.pad_result
         )
     assert covered_truncation_lanes == expected_truncation_lanes
-
-    assert {
-        rule_shape.instruction
-        for rule_shape in INTEGER_PACK_RULE_SHAPES
-        if (
-            rule_shape.minimum_lane_count == rule_shape.instruction.native_lane_count
-            and rule_shape.maximum_lane_count
-            == rule_shape.instruction.native_lane_count
-        )
-    } == set(INTEGER_PACK_INSTRUCTIONS)
 
 
 def test_native_integer_shuffle_truncation_covers_every_remaining_width() -> None:
@@ -2689,10 +2674,6 @@ def test_native_integer_truncation_preserves_low_bits_at_boundaries() -> None:
     }
     for rule_shape in (*INTEGER_PACK_RULE_SHAPES, *INTEGER_TRUNCATION_RULE_SHAPES):
         instruction = rule_shape.instruction
-        if isinstance(instruction, IntegerPackInstruction) and (
-            instruction.bit_width is not None
-        ):
-            continue
         rule = _rule(rule_shape.report_key)
         result_bits = (
             instruction.output_element_bits

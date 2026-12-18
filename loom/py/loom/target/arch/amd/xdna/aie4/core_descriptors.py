@@ -130,6 +130,7 @@ _CONTROL_REGISTERS = {
     "vecsat": _RegisterBank(26, 32, ("crVecSat",)),
     "intmode": _RegisterBank(27, 32, ("crIntMMode",)),
     "unpack": _RegisterBank(28, 32, ("crUnpackSize",)),
+    "pack": _RegisterBank(32, 32, ("crPackSize",)),
 }
 
 _BANKS = {
@@ -344,6 +345,33 @@ def _widening_loads(
                 )
 
 
+# Expansion ratio, bits read, result bank, and native addressing family.
+AIE4_UNPACK_PORTS = (
+    (2, 256, "x", "dmw_ldb_unpack"),
+    (2, 512, "y", "dmx_ldb_unpack"),
+    (4, 256, "y", "dmw_ldb_unpack_4x"),
+    (8, 128, "y", "dmv_ldb_unpack_8x"),
+)
+
+
+def _unpack_loads(
+    suffix: str,
+    addressing: str,
+    address: tuple[Register, ...],
+    updated: tuple[Register, ...] = (),
+) -> Iterator[Operation]:
+    for ratio, bits, bank, form in AIE4_UNPACK_PORTS:
+        controls = (Register("crUnpackSize", "unpack"),) if ratio < 8 else ()
+        for mode, sign in enumerate(("unsigned", "signed")):
+            yield Operation(
+                f"load.unpack.{ratio}x.{sign}.{bank}{suffix}",
+                f"VLDB_UNPACK_{ratio}x_{form}_{addressing}_unpackSign{mode}",
+                (Register("dst", bank), *updated),
+                (*address, *controls),
+                access_bits=bits,
+            )
+
+
 def _transfers(*, register_offset: bool) -> tuple[Operation, ...]:
     suffix = ".dj" if register_offset else ""
     form = "idx" if register_offset else "idx_imm"
@@ -407,6 +435,7 @@ def _transfers(*, register_offset: bool) -> tuple[Operation, ...]:
         ),
         *vectors,
         *_widening_loads(suffix, form, address),
+        *_unpack_loads(suffix, form, address),
         Operation(
             f"load.cm{suffix}",
             f"VLDA_dmy_lda_cm_ld_{form}_mCM_imm",
@@ -445,22 +474,7 @@ def _cursor_transfers() -> Iterator[Operation]:
             (pointer,),
             access_bits=bits,
         )
-    # Unpack transfers read the packed width and define the expanded width.
-    for ratio, bits, bank, form in (
-        (2, 256, "x", "dmw_ldb_unpack"),
-        (2, 512, "y", "dmx_ldb_unpack"),
-        (4, 256, "y", "dmw_ldb_unpack_4x"),
-        (8, 128, "y", "dmv_ldb_unpack_8x"),
-    ):
-        controls = (Register("crUnpackSize", "unpack"),) if ratio < 8 else ()
-        for mode, sign in enumerate(("unsigned", "signed")):
-            yield Operation(
-                f"load.unpack.{ratio}x.{sign}.{bank}.post",
-                f"VLDB_UNPACK_{ratio}x_{form}_pstm_nrm_imm_unpackSign{mode}",
-                (Register("dst", bank), advanced),
-                (pointer, *controls),
-                access_bits=bits,
-            )
+    yield from _unpack_loads(".post", "pstm_nrm_imm", (pointer,), (advanced,))
     for bits, bank, load, store in _SCALAR_TRANSFERS:
         yield Operation(
             f"load.r.{bits}.post",
@@ -901,12 +915,36 @@ _OPERATIONS = (
     *_integer_shifts(),
     *(
         Operation(
+            f"vpack.{dst}.{sign}",
+            f"VPACK_mv_pack_{dst}_packSign{bit}",
+            (Register("dst", "x"),),
+            (
+                Register("src", src),
+                Register("crPackSize", "pack"),
+                Register("crSat", "sat"),
+            ),
+        )
+        for src, dst in (("x", "w"), ("y", "x"))
+        for bit, sign in enumerate(("unsigned", "signed"))
+    ),
+    *(
+        Operation(
             f"vunpack.2x.{sign}{suffix}",
             f"VUNPACK_2x_ldb_or1_mv_unpack_{src}_unpackSign{bit}",
             (Register("dst", dst),),
             (Register("src", "x"), Register("crUnpackSize", "unpack")),
         )
         for src, dst, suffix in (("x", "y", ""), ("w", "x", ".x"))
+        for bit, sign in enumerate(("unsigned", "signed"))
+    ),
+    *(
+        Operation(
+            f"vunpack.{ratio}x.{sign}",
+            f"VUNPACK_{ratio}x_mv_unpack_{ratio}x_unpackSign{bit}",
+            (Register("dst", "y"),),
+            (Register("src", "x"), *controls),
+        )
+        for ratio, controls in ((4, (Register("crUnpackSize", "unpack"),)), (8, ()))
         for bit, sign in enumerate(("unsigned", "signed"))
     ),
     Operation(

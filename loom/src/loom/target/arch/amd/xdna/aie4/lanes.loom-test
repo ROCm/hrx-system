@@ -83,6 +83,29 @@ low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @nibble_view
 
 aie4.target<core> @core
 
+// Unpacking has to observe all the packed words before the overwrite.
+func.def target(@core) @replace_codes(%storage: buffer, %new: vector<8xi32>) -> (vector<128xi8>) {
+  %aligned = buffer.assume.alignment %storage {minimum_alignment = 32} : buffer
+  %origin = index.constant 0 : offset
+  %row = buffer.view %aligned[%origin] : buffer -> view<8xi32>
+  %previous = vector.load %row[0] : view<8xi32> -> vector<8xi32>
+  vector.store %new, %row[0] : vector<8xi32>, view<8xi32>
+  %fields = vector.bitunpacks<2> %previous : vector<8xi32> -> vector<128xi8>
+  func.return %fields : vector<128xi8>
+}
+
+// ----
+low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @replace_codes(%aligned: reg<aie4.p>, %new: reg<aie4.x>) -> (reg<aie4.x x2>) asm {
+  %11 = mov.unpack 0
+  %fields = load.unpack.4x.signed.y %aligned, %11, 0
+  store.x.256 %new, %aligned, 0
+  return %fields
+}
+
+// ====
+
+aie4.target<core> @core
+
 // FTZ only permits flushing a subnormal result. A subnormal F32
 // just below the smallest normal BF16 can round up to that normal.
 func.def target(@core) @narrow(%v: vector<32xf32>) -> (vector<32xbf16>, vector<32xbf16>, vector<32xf16>) {
@@ -681,4 +704,47 @@ func.def @short_packet(%storage: buffer) -> (vector<31xi32>) {
   %7 = vector.load %words[32] : view<128xi32> -> vector<32xi32>
   %window = vector.slice %7[0] : vector<32xi32> -> vector<31xi32>
   func.return %window : vector<31xi32>
+}
+
+// ====
+// RUN: emit source-low output=low
+
+aie4.target<core> @core
+
+// A partial X and a full Y select different field widths. Both truncate
+// even when the packed payload is viewed as words or doublewords.
+func.def target(@core) @pack_fields(%bytes: vector<48xi8>, %halves: vector<64xi16>) -> (vector<6xi32>, vector<8xi64>) {
+  %nibbles = vector.bitpack<4> %bytes : vector<48xi8> -> vector<6xi32>
+  %octets = vector.bitpack<8> %halves : vector<64xi16> -> vector<8xi64>
+  func.return %nibbles, %octets : vector<6xi32>, vector<8xi64>
+}
+
+// ----
+low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @pack_fields(%bytes: reg<aie4.x>, %halves: reg<aie4.x x2>) -> (reg<aie4.x>, reg<aie4.x>) asm {
+  %10 = mov.pack 0
+  %11 = mov.sat 0
+  %nibbles = vpack.w.unsigned %bytes, %10, %11
+  %13 = mov.pack 1
+  %octets = vpack.x.unsigned %halves, %13, %11
+  return %nibbles, %octets
+}
+
+// ====
+// RUN: emit source-low output=low
+
+aie4.target<core> @core
+
+func.def target(@core) @predicate_fields(%mask: vector<64xi1>, %bytes: vector<2xi8>, %words: vector<4xi32>) -> (vector<1xi64>, vector<16xi1>, vector<128xi1>) {
+  %packed = vector.bitpack<1> %mask : vector<64xi1> -> vector<1xi64>
+  %signed = vector.bitunpacks<1> %bytes : vector<2xi8> -> vector<16xi1>
+  %unsigned = vector.bitunpacku<1> %words : vector<4xi32> -> vector<128xi1>
+  func.return %packed, %signed, %unsigned : vector<1xi64>, vector<16xi1>, vector<128xi1>
+}
+
+// ----
+low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @predicate_fields(%mask: reg<aie4.r x2>, %bytes: reg<aie4.x>, %unsigned: reg<aie4.x>) -> (reg<aie4.x>, reg<aie4.rcmp>, reg<aie4.x>) asm {
+  %packed = vbroadcast.64.x %mask
+  %16 = vextract.32 %bytes, 0
+  %signed = copy %16 : reg<aie4.r> -> reg<aie4.rcmp>
+  return %packed, %signed, %unsigned
 }

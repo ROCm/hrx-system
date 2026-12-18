@@ -63,15 +63,17 @@ def table_broadcast_rule(
     )
 
 
-def nibble_unpack_guards(width: int, pair: bool) -> tuple[Guard, ...]:
-    """Selects the X or Y result of unpacking the same stream of nibbles."""
+def bitstream_guards(
+    field: int, width: int, pair: bool, *, pack: bool
+) -> tuple[Guard, ...]:
+    """Select the X or Y carrying the individual integer fields."""
     lanes = 512 // width
-    # The verifier equates the storage bit count to four times the result
+    # The verifier equates the storage bit count to field times the expanded
     # lane count. Storage words can therefore use any ordinary integer width.
     return (
-        Guard.i64_range("width", 4, 4),
+        Guard.i64_range("width", field, field),
         Guard.value_type(
-            "source",
+            "result" if pack else "source",
             Vector(
                 ("i8", "i16", "i32", "i64"),
                 minimum_static_elements=1,
@@ -79,7 +81,7 @@ def nibble_unpack_guards(width: int, pair: bool) -> tuple[Guard, ...]:
             ),
         ),
         Guard.value_type(
-            "result",
+            "source" if pack else "result",
             Vector(
                 f"i{width}",
                 minimum_static_elements=lanes + 1 if pair else 1,

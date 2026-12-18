@@ -1,0 +1,179 @@
+// Signed and unsigned bit planes, in increasing order of field width.
+// Each row of expanded fields occupies 128 bytes.
+func.def @expand_rows(%input: buffer, %output: buffer) {
+  %x, %y = buffer.assume.noalias %input, %output : buffer, buffer
+  %base = index.constant 0 : offset
+  %rows = buffer.view %x[%base] : buffer -> view<8x64xi8>
+  %bytes = buffer.view %y[%base] : buffer -> view<8x128xi8>
+  %halves = buffer.view %y[%base] : buffer -> view<8x64xi16>
+  %a = vector.load %rows[0, 0] : view<8x64xi8> -> vector<16xi8>
+  %b = vector.load %rows[1, 0] : view<8x64xi8> -> vector<16xi8>
+  %u1 = vector.bitunpacku<1> %a : vector<16xi8> -> vector<128xi8>
+  %s1 = vector.bitunpacks<1> %b : vector<16xi8> -> vector<128xi8>
+  vector.store %u1, %bytes[0, 0] : vector<128xi8>, view<8x128xi8>
+  vector.store %s1, %bytes[1, 0] : vector<128xi8>, view<8x128xi8>
+  %c = vector.load %rows[2, 0] : view<8x64xi8> -> vector<32xi8>
+  %d = vector.load %rows[3, 0] : view<8x64xi8> -> vector<32xi8>
+  %u2 = vector.bitunpacku<2> %c : vector<32xi8> -> vector<128xi8>
+  %s2 = vector.bitunpacks<2> %d : vector<32xi8> -> vector<128xi8>
+  vector.store %u2, %bytes[2, 0] : vector<128xi8>, view<8x128xi8>
+  vector.store %s2, %bytes[3, 0] : vector<128xi8>, view<8x128xi8>
+  %e = vector.load %rows[4, 0] : view<8x64xi8> -> vector<64xi8>
+  %f = vector.load %rows[5, 0] : view<8x64xi8> -> vector<64xi8>
+  %u4 = vector.bitunpacku<4> %e : vector<64xi8> -> vector<128xi8>
+  %s4 = vector.bitunpacks<4> %f : vector<64xi8> -> vector<128xi8>
+  vector.store %u4, %bytes[4, 0] : vector<128xi8>, view<8x128xi8>
+  vector.store %s4, %bytes[5, 0] : vector<128xi8>, view<8x128xi8>
+  %g = vector.load %rows[6, 0] : view<8x64xi8> -> vector<64xi8>
+  %h = vector.load %rows[7, 0] : view<8x64xi8> -> vector<64xi8>
+  %u8 = vector.bitunpacku<8> %g : vector<64xi8> -> vector<64xi16>
+  %s8 = vector.bitunpacks<8> %h : vector<64xi8> -> vector<64xi16>
+  vector.store %u8, %halves[6, 0] : vector<64xi16>, view<8x64xi16>
+  vector.store %s8, %halves[7, 0] : vector<64xi16>, view<8x64xi16>
+  func.return
+}
+
+func.def @expand_rows_reference(%input: buffer, %output: buffer) {
+  %base = index.constant 0 : offset
+  %rows = buffer.view %input[%base] : buffer -> view<8x64xi8>
+  %bytes = buffer.view %output[%base] : buffer -> view<8x128xi8>
+  %halves = buffer.view %output[%base] : buffer -> view<8x64xi16>
+  %begin = index.constant 0 : index
+  %step = index.constant 1 : index
+  %subbyte_rows = index.constant 6 : index
+  %lanes = index.constant 128 : index
+  %pairs = index.constant 64 : index
+  %c1 = scalar.constant 1 : i32
+  %c3 = scalar.constant 3 : i32
+  %c7 = scalar.constant 7 : i32
+  scf.for %row = [%begin to %subbyte_rows step %step] {
+    %kind = index.cast %row : index to i32
+    %power = scalar.shrui %kind, %c1 : i32
+    %width = scalar.shli %c1, %power : i32
+    %range = scalar.shli %c1, %width : i32
+    %mask = scalar.subi %range, %c1 : i32
+    %signed = scalar.andi %kind, %c1 : i32
+    %top = scalar.shrui %range, %c1 : i32
+    %bias = scalar.muli %signed, %top : i32
+    scf.for %lane = [%begin to %lanes step %step] {
+      %i = index.cast %lane : index to i32
+      %bit = scalar.muli %i, %width : i32
+      %at = scalar.shrui %bit, %c3 : i32
+      %column = index.cast %at : i32 to index
+      %storage = view.load %rows[%row, %column] : view<8x64xi8> -> i8
+      %word = scalar.extui %storage : i8 to i32
+      %position = scalar.andi %bit, %c7 : i32
+      %shifted = scalar.shrui %word, %position : i32
+      %field = scalar.andi %shifted, %mask : i32
+      %biased = scalar.xori %field, %bias : i32
+      %value = scalar.subi %biased, %bias : i32
+      %byte = scalar.trunci %value : i32 to i8
+      view.store %byte, %bytes[%row, %lane] : i8, view<8x128xi8>
+    }
+  }
+  scf.for %lane = [%begin to %pairs step %step] {
+    %a = view.load %rows[6, %lane] : view<8x64xi8> -> i8
+    %b = view.load %rows[7, %lane] : view<8x64xi8> -> i8
+    %u = scalar.extui %a : i8 to i16
+    %s = scalar.extsi %b : i8 to i16
+    view.store %u, %halves[6, %lane] : i16, view<8x64xi16>
+    view.store %s, %halves[7, %lane] : i16, view<8x64xi16>
+  }
+  func.return
+}
+
+check.scenario @signed_and_unsigned_planes {
+  check.trial[4](%trial: index, %entropy: check.entropy) {
+    %seed = check.entropy.read %entropy[%trial] : check.entropy -> i64
+    %input = check.generate.random.uniform seed(%seed) range(-128 to 127) : tensor<512xi8>
+    %output = check.generate.fill value(77) : tensor<1024xi8>
+    check.compare<@expand_rows, @expand_rows_reference>(%input, %output) : (tensor<512xi8>, tensor<1024xi8>) -> () {
+      check.expect.bitwise actual(%output) expected(%output) : tensor<1024xi8>
+    }
+  }
+  check.return
+}
+
+// Scale the upper nibble lanes and add a bias from the lower halfwords.
+// A set bit in the control stream complements its signed halfword.
+func.def @scaled_pairs(%input: buffer, %output: buffer) {
+  %base = index.constant 0 : offset
+  %bytes = buffer.view %input[%base] : buffer -> view<192xi8>
+  %halves = buffer.view %input[%base] : buffer -> view<96xi16>
+  %result = buffer.view %output[%base] : buffer -> view<32xf32>
+  %packed = vector.load %bytes[0] : view<192xi8> -> vector<32xi8>
+  %bits = vector.load %bytes[32] : view<192xi8> -> vector<8xi8>
+  %raw = vector.load %halves[32] : view<96xi16> -> vector<64xi16>
+  %codes = vector.bitunpacku<4> %packed : vector<32xi8> -> vector<64xi8>
+  %mask = vector.bitunpacks<1> %bits : vector<8xi8> -> vector<64xi16>
+  %adjusted = vector.xori %raw, %mask : vector<64xi16>
+  %upper = vector.slice %codes[32] : vector<64xi8> -> vector<32xi8>
+  %lower = vector.slice %adjusted[0] : vector<64xi16> -> vector<32xi16>
+  %values = vector.uitofp %upper : vector<32xi8> to vector<32xf32>
+  %units = vector.sitofp %lower : vector<32xi16> to vector<32xf32>
+  %scale = vector.splatf -0.875 : vector<32xf32>
+  %unit = vector.splatf 0.125 : vector<32xf32>
+  %bias = vector.mulf<afn> %unit, %units : vector<32xf32>
+  %sum = vector.fmaf<afn> %scale, %values, %bias : vector<32xf32>
+  vector.store %sum, %result[0] : vector<32xf32>, view<32xf32>
+  func.return
+}
+
+func.def @scaled_reference(%input: buffer, %output: buffer) {
+  %base = index.constant 0 : offset
+  %bytes = buffer.view %input[%base] : buffer -> view<192xi8>
+  %halves = buffer.view %input[%base] : buffer -> view<96xi16>
+  %result = buffer.view %output[%base] : buffer -> view<32xf32>
+  %begin = index.constant 0 : index
+  %step = index.constant 1 : index
+  %half = index.constant 32 : index
+  %c1 = scalar.constant 1 : i32
+  %c3 = scalar.constant 3 : i32
+  %c4 = scalar.constant 4 : i32
+  %c7 = scalar.constant 7 : i32
+  %c15 = scalar.constant 15 : i32
+  %scale = scalar.constant -0.875 : f32
+  %unit = scalar.constant 0.125 : f32
+  scf.for %i = [%begin to %half step %step] {
+    %lane = index.cast %i : index to i32
+    %upper_index = index.add %i, %half : index
+    %upper = index.cast %upper_index : index to i32
+    %pair = scalar.shrui %upper, %c1 : i32
+    %pair_index = index.cast %pair : i32 to index
+    %packed = view.load %bytes[%pair_index] : view<192xi8> -> i8
+    %word = scalar.extui %packed : i8 to i32
+    %odd = scalar.andi %lane, %c1 : i32
+    %shift = scalar.muli %odd, %c4 : i32
+    %field = scalar.shrui %word, %shift : i32
+    %code = scalar.andi %field, %c15 : i32
+    %group = scalar.shrui %lane, %c3 : i32
+    %group_index = index.cast %group : i32 to index
+    %flags_at = index.add %half, %group_index : index
+    %flags = view.load %bytes[%flags_at] : view<192xi8> -> i8
+    %all = scalar.extui %flags : i8 to i32
+    %bit = scalar.andi %lane, %c7 : i32
+    %rest = scalar.shrui %all, %bit : i32
+    %flag = scalar.trunci %rest : i32 to i1
+    %mask = scalar.extsi %flag : i1 to i16
+    %raw = view.load %halves[%upper_index] : view<96xi16> -> i16
+    %adjusted = scalar.xori %raw, %mask : i16
+    %a = scalar.uitofp %code : i32 to f32
+    %b = scalar.sitofp %adjusted : i16 to f32
+    %bias = scalar.mulf %b, %unit : f32
+    %value = scalar.fmaf %a, %scale, %bias : f32
+    view.store %value, %result[%i] : f32, view<32xf32>
+  }
+  func.return
+}
+
+check.scenario @scaled_fields {
+  check.trial[4](%trial: index, %entropy: check.entropy) {
+    %seed = check.entropy.read %entropy[%trial] : check.entropy -> i64
+    %input = check.generate.random.uniform seed(%seed) range(-128 to 127) : tensor<192xi8>
+    %output = check.generate.fill value(7.0) : tensor<32xf32>
+    check.compare<@scaled_pairs, @scaled_reference>(%input, %output) : (tensor<192xi8>, tensor<32xf32>) -> () {
+      check.expect.bitwise actual(%output) expected(%output) : tensor<32xf32>
+    }
+  }
+  check.return
+}
