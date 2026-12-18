@@ -308,7 +308,8 @@ pipeline.def<kernel> public @short_input() run(%binding: buffer) {
 // RUN: with-checks emit source-low @add_streams target=amd.xdna.aie4:3x6 output=low
 
 // Two workers per column each take two input streams and one output.
-// The seventh has a free tile but cannot share the first column's shim.
+// Staging two single-pass inputs frees enough senders in the first
+// column for its third worker to run concurrently.
 // Each worker owns three columns of four rows. A gap between row pairs
 // makes the outer stride alone insufficient to prove independence.
 func.def inline @fifo(%memory: pool) -> (channel<tile<1xi32>>) {
@@ -410,7 +411,7 @@ pipeline.def<kernel> public retain @add_streams() run(%lhs: buffer, %rhs: buffer
 }
 
 // ----
-CHECK: program.group 6
+CHECK: program.group 7
 
 // ====
 

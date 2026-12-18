@@ -71,6 +71,8 @@ typedef struct loom_aie4_stream_index_t {
 // A stream connects a core to a caller binding or another local ring.
 enum {
   LOOM_AIE4_STREAM_ORDINARY,
+  // A stable source may be staged to make a shim sender available.
+  LOOM_AIE4_STREAM_STABLE_INPUT,
   LOOM_AIE4_STREAM_RETAIN_INPUT,
   // All distinct windows of a stable input fit before the group starts.
   LOOM_AIE4_STREAM_PRELOAD_INPUT,
@@ -189,9 +191,9 @@ typedef struct loom_aie4_multicast_row_t {
 typedef struct loom_aie4_column_scratch_t {
   // Live extent, including the authored prefix, in bytes.
   uint32_t used;
-  // Number of packed allocations after the prefix.
+  // Number of packed allocations and direct inputs eligible for staging.
   uint32_t count;
-  // Owners in increasing address order.
+  // Owners in placement order. A direct input occupies no bytes.
   loom_aie4_stream_t*
       owners[LOOM_AIE4_COMPUTE_ROWS * LOOM_AIE4_CORE_STREAM_LIMIT];
 } loom_aie4_column_scratch_t;

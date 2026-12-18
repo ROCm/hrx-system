@@ -169,6 +169,11 @@ static uint32_t loom_aie4_place_inputs(loom_aie4_stream_t* streams,
         loom_aie4_reserve_scratch(scratch, stream, (uint32_t)bytes);
       }
     }
+    if (stream->via_offset == UINT32_MAX &&
+        (stream->binding_policy == LOOM_AIE4_STREAM_RETAIN_INPUT ||
+         stream->binding_policy == LOOM_AIE4_STREAM_STABLE_INPUT)) {
+      scratch->owners[scratch->count++] = stream;
+    }
     direct += stream->via_offset == UINT32_MAX || stream->phase->window;
   }
   return direct;
@@ -284,9 +289,9 @@ static bool loom_aie4_pair_outputs(const loom_xdna_dma_facts_t* shim,
   return false;
 }
 
-// Replacing a live relay with its complete set of windows frees one
-// sender. Choose the least additional SRAM per sender so drains and later
-// workers can still fit. Only a group short of senders pays for this search.
+// Each stable direct input or live relay can free one sender. Count only
+// additional SRAM so a relay receives credit for its first panel. Only a
+// group short of senders pays for this search.
 static uint32_t loom_aie4_plan_preloads(
     const loom_xdna_tile_facts_t* memory,
     const loom_aie4_column_scratch_t* scratch, uint32_t shortage,
@@ -295,22 +300,26 @@ static uint32_t loom_aie4_plan_preloads(
   for (uint32_t i = 0; i < scratch->count; ++i) {
     const loom_aie4_stream_t* stream = scratch->owners[i];
     const loom_pipeline_transport_window_t* window = stream->phase->window;
-    if (!window || stream->binding_policy != LOOM_AIE4_STREAM_RETAIN_INPUT) {
+    const bool direct = stream->via_offset == UINT32_MAX;
+    if (!direct &&
+        (!window || stream->binding_policy != LOOM_AIE4_STREAM_RETAIN_INPUT)) {
       continue;
     }
     const uint64_t period =
         stream->phase->byte_stride ? stream->phase->period : 1u;
-    const uint32_t bytes = (uint32_t)period * stream->transfer.length;
-    const uint64_t executions =
-        stream->phase->transfers / period / window->periods;
+    const uint64_t bytes = period * stream->transfer.length;
+    const uint64_t visits = window ? window->periods : 1u;
+    const uint64_t panels = window ? window->count : 1u;
+    const uint64_t additional = direct ? panels : panels - 1;
+    const uint64_t executions = stream->phase->transfers / period / visits;
     loom_aie4_panel_t panel;
-    if (window->count - 1 > (*capacity - scratch->used) / bytes ||
+    if (additional > (*capacity - scratch->used) / bytes ||
         executions > loom_xdna_dma_queued_repetitions(&memory->dma) ||
-        !loom_aie4_plan_panel(memory, bytes / 4, window->periods, window->count,
-                              &panel)) {
+        (window && !loom_aie4_plan_panel(memory, (uint32_t)(bytes / 4), visits,
+                                         panels, &panel))) {
       continue;
     }
-    growth[i] = bytes * (uint32_t)(window->count - 1);
+    growth[i] = (uint32_t)(bytes * additional);
     candidates |= 1u << i;
   }
   // One more core needs at most two senders.
@@ -458,6 +467,7 @@ static bool loom_aie4_join_stream_group(
   }
   uint32_t growth[IREE_ARRAYSIZE(scratch->owners)];
   uint32_t preloads = 0;
+  const uint32_t initial_capacity = capacity;
   if (inputs > shim->channel_counts[0]) {
     preloads = loom_aie4_plan_preloads(
         loom_xdna_array_tile_kind_facts(family, LOOM_XDNA_TILE_KIND_MEMORY),
@@ -474,19 +484,27 @@ static bool loom_aie4_join_stream_group(
       return false;
     }
   }
-  // All placements fit. Extend the selected panels, sliding only scratch
-  // owned by this group. A failed join leaves every earlier offset intact.
+  // All placements fit. Walk backwards so a direct input starts at the
+  // original end of the preceding allocation. The shift at each origin
+  // is the sum of all growth preceding it.
   if (preloads) {
-    uint32_t shift = 0;
-    for (uint32_t i = 0; i < scratch->count; ++i) {
+    uint32_t shift = initial_capacity - capacity;
+    uint32_t end = scratch->used;
+    scratch->used += shift;
+    for (uint32_t i = scratch->count; i-- > 0;) {
       loom_aie4_stream_t* stream = scratch->owners[i];
-      stream->via_offset += shift;
       if (preloads & (1u << i)) {
         stream->binding_policy = LOOM_AIE4_STREAM_PRELOAD_INPUT;
-        shift += growth[i];
+        shift -= growth[i];
+        if (stream->via_offset == UINT32_MAX) {
+          stream->via_offset = end;
+        }
+      }
+      if (stream->via_offset != UINT32_MAX) {
+        end = stream->via_offset;
+        stream->via_offset += shift;
       }
     }
-    scratch->used += shift;
   }
   return true;
 }

@@ -1,9 +1,12 @@
-// Two workers each subtract a repeating panel from a stream. They visit
-// three windows twice, with two passes through the panel at each window.
+// Two workers each subtract a panel from a stream. A short panel visits
+// three windows twice, with two passes at each window. A full panel
+// reads the next worker's entire input once.
 // A third worker gathers its input by byte offset. In one AIE4 column,
 // preloading a panel frees a sender for the short gather. The long gather
 // needs a descriptor pool to itself, even with a sender available.
 config.def @segments = 4 : index
+
+config.def @panel_words = 4 : index
 
 func.def inline @ring(%memory: pool) -> (channel<tile<1xi32>>) {
   %origin = index.constant 0 : offset
@@ -88,7 +91,8 @@ pipeline.def @differences(%worker: index) run(%input: buffer, %output: buffer, %
   %c4 = index.constant 4 : index
   %count = index.constant 48 : index
   %stride = index.constant 192 : index
-  %skip = index.constant 16 : index
+  %panel = config.get @panel_words : index
+  %skip = index.mul %panel, %c4 : index
   %row = index.add %worker, %c2 : index
   %memory = pipeline.memory<workgroup>[0, %row] : pool
   %lhs = func.call @ring(%memory) : (pool) -> (channel<tile<1xi32>>)
@@ -101,7 +105,7 @@ pipeline.def @differences(%worker: index) run(%input: buffer, %output: buffer, %
     pipeline.compose @gather[%left](%input, %lhs, %addresses) : [index](buffer, channel<tile<1xi32>>, channel<tile<16xi32>>)
   } else {
     pipeline.compose @panels[%row, %left, %count](%input, %lhs) : [index, index, index](buffer, channel<tile<1xi32>>)
-    pipeline.compose @panels[%row, %right, %c4](%input, %rhs) : [index, index, index](buffer, channel<tile<1xi32>>)
+    pipeline.compose @panels[%row, %right, %panel](%input, %rhs) : [index, index, index](buffer, channel<tile<1xi32>>)
   }
   pipeline.strand workers([0, %row], [1, 1], [1, 1]) {
     scf.for %i = [%c0 to %count step %c1] {
@@ -167,14 +171,19 @@ func.def @reference(%source: buffer, %destination: buffer, %starts: buffer) {
   %c3 = index.constant 3 : index
   %c4 = index.constant 4 : index
   %c8 = index.constant 8 : index
+  %panel = config.get @panel_words : index
+  %repeat = index.cmp eq, %panel, %c4 : index
   scf.for %worker = [%c0 to %c2 step %c1] {
+    %next = index.add %worker, %c1 : index
     scf.for %w = [%c0 to %c3 step %c1] {
       scf.for %i = [%c0 to %c8 step %c1] {
         %lane = index.rem %i, %c4 : index
         %right = index.add %c4, %lane : index
-        %y = view.load %input[%worker, 0, %w, %right] : view<3x2x3x8xi32> -> i32
+        %repeated = view.load %input[%worker, 0, %w, %right] : view<3x2x3x8xi32> -> i32
         scf.for %pass = [%c0 to %c2 step %c1] {
           %x = view.load %input[%worker, %pass, %w, %i] : view<3x2x3x8xi32> -> i32
+          %adjacent = view.load %input[%next, %pass, %w, %i] : view<3x2x3x8xi32> -> i32
+          %y = scf.select %repeat, %repeated, %adjacent : i32
           %delta = scalar.subi %x, %y : i32
           view.store %delta, %output[%worker, %pass, %w, %i] : i32, view<3x2x3x8xi32>
         }

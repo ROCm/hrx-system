@@ -683,10 +683,11 @@ static iree_status_t loom_aie4_select_stream(
       }
     }
   } else if (transfer.descriptor == AIE4_ARRAY_DESCRIPTOR_REF_ARRAY_DMA_LOAD) {
-    if (copy->cache_policy.cache_temporal ==
-            LOOM_CACHE_TEMPORAL_HIGH_TEMPORAL &&
-        worker->transport.sources_stable) {
-      stream.binding_policy = LOOM_AIE4_STREAM_RETAIN_INPUT;
+    if (worker->transport.sources_stable) {
+      stream.binding_policy =
+          copy->cache_policy.cache_temporal == LOOM_CACHE_TEMPORAL_HIGH_TEMPORAL
+              ? LOOM_AIE4_STREAM_RETAIN_INPUT
+              : LOOM_AIE4_STREAM_STABLE_INPUT;
     }
   } else if (worker->transport.destination_exclusive &&
              transfer.binding_scope != LOOM_VALUE_FACT_ALIAS_SCOPE_ID_NONE) {

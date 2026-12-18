@@ -445,6 +445,12 @@ static bool loom_pipeline_output_band(const loom_module_t* module,
   if (separate && phase->period > 1) {
     // Both the row pitch and the record stride translate the same strip.
     out_band->period = iree_math_gcd_u64(out_band->period, stride);
+  } else if (!separate && out_band->width > strip_limit) {
+    // Interleave proved that this writer's copies fit side by side. Another
+    // writer can occupy the gaps between them. Bound a single copy modulo
+    // the common divisor of both translations to expose those gaps.
+    out_band->width -= (count - 1) * stride;
+    out_band->period = iree_math_gcd_u64(out_band->period, stride);
   }
   return out_band->width <= out_band->period;
 }

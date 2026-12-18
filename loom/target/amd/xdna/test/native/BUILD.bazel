@@ -229,6 +229,7 @@ loom_test(
     workloads = {
         "full_pool_gather": {"config": {"segments": "16"}},
         "short_gather": {},
+        "single_pass": {"config": {"panel_words": "48"}},
     },
 )
 
