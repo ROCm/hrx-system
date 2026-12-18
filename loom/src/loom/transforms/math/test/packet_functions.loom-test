@@ -87,6 +87,41 @@ CHECK-NOT: * @__loom_math_1(*
 
 // ====
 
+// The native tanh has a BF16 result. Only the approximate F32 caller
+// can choose it, even when both calls consume the same input.
+// RUN: with-checks pass materialize-math-functions
+aie2p.target<core> @core
+
+func.def public target(@core) @tanh_precision(%x: vector<16xf32>) -> (vector<16xf32>, vector<16xf32>) {
+  %ordinary = vector.tanhf %x : vector<16xf32>
+  %approximate = vector.tanhf<afn> %x : vector<16xf32>
+  func.return %ordinary, %approximate : vector<16xf32>, vector<16xf32>
+}
+
+// ----
+CHECK: %ordinary = func.call pure @__loom_math_0(%x) : (vector<16xf32>) -> (vector<16xf32>)
+CHECK: %approximate = vector.tanhf<afn> %x : vector<16xf32>
+
+// ====
+
+// A single short inverse polynomial covers the full exponent range
+// of the narrow callers. Only the F32 result needs the longer one.
+// RUN: with-checks pass materialize-math-functions
+aie4.target<core> @core
+
+func.def public target(@core) @inverse_precision(%half: vector<16xf16>, %brain: vector<16xbf16>, %single: vector<16xf32>) -> (vector<16xf16>, vector<16xbf16>, vector<16xf32>) {
+  %half_angle = vector.acoshf %half : vector<16xf16>
+  %brain_angle = vector.acoshf<afn> %brain : vector<16xbf16>
+  %angle = vector.acoshf %single : vector<16xf32>
+  func.return %half_angle, %brain_angle, %angle : vector<16xf16>, vector<16xbf16>, vector<16xf32>
+}
+
+// ----
+CHECK: %angle = func.call pure @__loom_math_1(%single) : (vector<16xf32>) -> (vector<16xf32>)
+CHECK-NOT: * @__loom_math_2(*
+
+// ====
+
 // Empty vectors export no values and require no private body.
 // RUN: pass materialize-math-functions
 aie4.target<core> @core

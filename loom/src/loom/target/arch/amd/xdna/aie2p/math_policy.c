@@ -17,6 +17,8 @@
     "math.recipe.inverse_trigonometry")                                       \
   _(RANGE_REDUCED_EXPONENTIAL, range_reduced_exponential,                     \
     "math.recipe.range_reduced_exponential")                                  \
+  _(RANGE_REDUCED_HYPERBOLIC, range_reduced_hyperbolic,                       \
+    "math.recipe.range_reduced_hyperbolic")                                   \
   _(CUBE_ROOT, cube_root, "math.recipe.cube_root")                            \
   _(ERF, erf, "math.recipe.erf")                                              \
   _(SCALED_ERFC, scaled_erfc, "math.recipe.scaled_erfc")                      \
@@ -84,7 +86,6 @@
   _(SHAPE_STATIC_F32_EXP2, shape_static_f32_exp2,                             \
     "math.shape.aie2p_static_f32_exp2")                                       \
   _(SILU_EXACT, silu_exact, "math.silu.exact")                                \
-  _(TANH_EXACT_F32, tanh_exact_f32, "math.tanh.exact_f32")                    \
   _(TRIG_EXACT_F32, trig_exact_f32, "math.trig.exact_f32")
 
 enum loom_aie2p_math_constraint_e {
@@ -244,7 +245,8 @@ static const loom_target_math_evaluation_t kAie2pMathEvaluations[] = {
   _(EXP, LOOM_SCALAR_TYPE_SET_F32, ALL, RANK_ONE, 1, 16, AFN, UNKNOWN, NONE,   \
     OP_NATIVE_BF16_EXP, SHAPE_F32_EXP, SHAPE_F32_EXP, EXP_EXACT_F32)           \
   _(TANH, LOOM_SCALAR_TYPE_SET_F32, ALL, STATIC_ELEMENTS, 1, 0, AFN, UNKNOWN,  \
-    NONE, OP_NATIVE_BF16_TANH, SHAPE_F32_TANH, SHAPE_F32_TANH, TANH_EXACT_F32) \
+    NONE, OP_NATIVE_BF16_TANH, SHAPE_F32_TANH, SHAPE_F32_TANH, NONE)           \
+  LOOM_AIE2P_MATH_PACKET_RULE(_, REDUCED_HYPERBOLIC, RANGE_REDUCED_HYPERBOLIC) \
   _(DIV_F32, LOOM_SCALAR_TYPE_SET_F32, ALL, ANY, 0, 0, ARCP, UNKNOWN, NONE,    \
     OP_SUPPORTED, ELEMENT_F32, NONE, NONE)                                     \
   _(EXACT_DIV, LOOM_SCALAR_TYPE_SET_F32, ALL, ANY, 0, 0, NONE,                 \
@@ -287,6 +289,11 @@ enum loom_aie2p_math_rule_e {
 #undef LOOM_AIE2P_MATH_RULE_ENUM
       LOOM_AIE2P_MATH_RULE_COUNT_,
 };
+
+// The inverse operations start at the second rule of the tanh span.
+static_assert(LOOM_AIE2P_MATH_RULE_REDUCED_HYPERBOLIC ==
+                  LOOM_AIE2P_MATH_RULE_TANH + 1,
+              "native approximate tanh must precede the shared packet");
 
 static const loom_target_math_policy_rule_t
     kAie2pMathRules[LOOM_AIE2P_MATH_RULE_COUNT_] = {
@@ -336,6 +343,12 @@ static const loom_target_math_policy_rule_span_t
         [LOOM_TARGET_MATH_OP_ACOSF] = LOOM_AIE2P_MATH_SPAN(ANGLE, 1),
         [LOOM_TARGET_MATH_OP_ATANF] = LOOM_AIE2P_MATH_SPAN(ANGLE, 1),
         [LOOM_TARGET_MATH_OP_ATAN2F] = LOOM_AIE2P_MATH_SPAN(ANGLE, 1),
+        [LOOM_TARGET_MATH_OP_ASINHF] =
+            LOOM_AIE2P_MATH_SPAN(REDUCED_HYPERBOLIC, 1),
+        [LOOM_TARGET_MATH_OP_ACOSHF] =
+            LOOM_AIE2P_MATH_SPAN(REDUCED_HYPERBOLIC, 1),
+        [LOOM_TARGET_MATH_OP_ATANHF] =
+            LOOM_AIE2P_MATH_SPAN(REDUCED_HYPERBOLIC, 1),
         [LOOM_TARGET_MATH_OP_SINHF] = LOOM_AIE2P_MATH_SPAN(HYPERBOLIC, 1),
         [LOOM_TARGET_MATH_OP_COSHF] = LOOM_AIE2P_MATH_SPAN(HYPERBOLIC, 1),
         [LOOM_TARGET_MATH_OP_CBRTF] = LOOM_AIE2P_MATH_SPAN(CUBE_ROOT, 1),
@@ -361,7 +374,7 @@ static const loom_target_math_policy_rule_span_t
         [LOOM_TARGET_MATH_OP_SINPIF] = LOOM_AIE2P_MATH_SPAN(SINPI, 1),
         [LOOM_TARGET_MATH_OP_COSPIF] = LOOM_AIE2P_MATH_SPAN(COSPI, 1),
         [LOOM_TARGET_MATH_OP_EXPF] = LOOM_AIE2P_MATH_SPAN(EXP, 1),
-        [LOOM_TARGET_MATH_OP_TANHF] = LOOM_AIE2P_MATH_SPAN(TANH, 1),
+        [LOOM_TARGET_MATH_OP_TANHF] = LOOM_AIE2P_MATH_SPAN(TANH, 2),
         [LOOM_TARGET_MATH_OP_MULF] = LOOM_AIE2P_MATH_SPAN(MUL_F16, 2),
         [LOOM_TARGET_MATH_OP_DIVF] = LOOM_AIE2P_MATH_SPAN(DIV_F32, 3),
         // Round-to-even and truncation have exact scalar binary32 descriptors.

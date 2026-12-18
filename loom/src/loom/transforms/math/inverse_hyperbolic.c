@@ -6,10 +6,12 @@
 
 #include "loom/transforms/math/inverse_hyperbolic.h"
 
+#include <float.h>
 #include <math.h>
 
 #include "loom/transforms/math/exponent.h"
 #include "loom/transforms/math/exponential.h"
+#include "loom/transforms/math/packet_arithmetic.h"
 
 typedef loom_math_evaluation_value_t loom_math_value_t;
 
@@ -292,9 +294,13 @@ iree_status_t loom_math_build_atanh_correction(
   };
   const bool wide =
       loom_type_element_type(evaluation->value_type) == LOOM_SCALAR_TYPE_F64;
+  // On |v| <= 1/3, the omitted terms change atanh(v)/v by < 0.000215.
+  const int count = wide ? IREE_ARRAYSIZE(kBinary64)
+                    : loom_math_is_narrow_packet(evaluation)
+                        ? 2
+                        : IREE_ARRAYSIZE(kBinary32);
   return loom_math_evaluation_build_polynomial(
-      evaluation, square, wide ? kBinary64 : kBinary32,
-      wide ? IREE_ARRAYSIZE(kBinary64) : IREE_ARRAYSIZE(kBinary32), out_value);
+      evaluation, square, wide ? kBinary64 : kBinary32, count, out_value);
 }
 
 #define LOOM_INVERSE_STEP(op, lhs, rhs, result)                     \
@@ -310,11 +316,16 @@ static iree_status_t loom_math_reconstruct_inverse(
     loom_math_value_t correction, loom_math_value_t* out_value) {
   const bool wide =
       loom_type_element_type(evaluation->value_type) == LOOM_SCALAR_TYPE_F64;
+  // Split products add separately. Keep the third center just below 2
+  // so adding a small negative residual retains a result bit there.
+  const bool split = loom_math_packet_uses_split_products(evaluation);
+  const double high_part = split ? 21.0 / 32.0 : loom_math_ln2_high(wide);
+  const double low_part = split ? kLn2 - high_part : loom_math_ln2_low(wide);
   loom_math_value_t high, low;
-  IREE_RETURN_IF_ERROR(loom_math_evaluation_build_constant(
-      evaluation, step * loom_math_ln2_high(wide), &high));
-  IREE_RETURN_IF_ERROR(loom_math_evaluation_build_constant(
-      evaluation, step * loom_math_ln2_low(wide), &low));
+  IREE_RETURN_IF_ERROR(
+      loom_math_evaluation_build_constant(evaluation, step * high_part, &high));
+  IREE_RETURN_IF_ERROR(
+      loom_math_evaluation_build_constant(evaluation, step * low_part, &low));
   LOOM_INVERSE_STEP(MULF, k, low, low);
   IREE_RETURN_IF_ERROR(loom_math_evaluation_build_multiply_add(
       evaluation, &factor, &correction, &low, &low));
@@ -330,38 +341,76 @@ static iree_status_t loom_math_reconstruct_inverse(
 static iree_status_t loom_math_build_reduced_atanh(
     loom_math_evaluation_t* evaluation, bool wide, loom_math_value_t x,
     loom_math_value_t one, loom_math_value_t* out_value) {
+  const bool split = loom_math_packet_uses_split_products(evaluation);
   loom_math_value_t quarter, gap, binade;
   IREE_RETURN_IF_ERROR(
       loom_math_evaluation_build_constant(evaluation, 0.25, &quarter));
   loom_value_id_t reduce;
-  IREE_RETURN_IF_ERROR(loom_math_evaluation_build_ordered_greater(
-      evaluation, &x, &quarter, &reduce));
-  LOOM_INVERSE_STEP(SUBF, one, x, gap);
+  if (loom_math_is_callable_packet(evaluation)) {
+    IREE_RETURN_IF_ERROR(loom_math_packet_compare_encodings(
+        evaluation, LOOM_VECTOR_CMPI_PREDICATE_UGT, x, quarter, &reduce));
+  } else {
+    IREE_RETURN_IF_ERROR(loom_math_evaluation_build_ordered_greater(
+        evaluation, &x, &quarter, &reduce));
+  }
+  if (split) {
+    // Aligning x with 1 can discard the entire gap at nextDown(1).
+    // Both half steps retain the 2^-24 grid immediately below 1.
+    loom_math_value_t half;
+    IREE_RETURN_IF_ERROR(
+        loom_math_evaluation_build_constant(evaluation, 0.5, &half));
+    LOOM_INVERSE_STEP(SUBF, half, x, gap);
+    LOOM_INVERSE_STEP(ADDF, half, gap, gap);
+  } else {
+    LOOM_INVERSE_STEP(SUBF, one, x, gap);
+  }
   IREE_RETURN_IF_ERROR(
       loom_math_evaluation_build_select(evaluation, reduce, &gap, &one, &gap));
   IREE_RETURN_IF_ERROR(loom_math_evaluation_build_masked_encoding(
       evaluation, &gap, -(INT64_C(1) << (wide ? 52 : 23)), &binade));
   // Subtract the biased exponent from one bias to get k, or from
   // twice the bias to get the encoding of p directly.
-  loom_math_value_t field, k, ceiling, p;
+  loom_math_value_t field, k;
   IREE_RETURN_IF_ERROR(loom_math_evaluation_build_subtract_encodings(
       evaluation, &one, &binade, &field));
   IREE_RETURN_IF_ERROR(loom_math_build_exponent_count(evaluation, field, &k));
-  IREE_RETURN_IF_ERROR(loom_math_evaluation_build_constant(
-      evaluation, wide ? 0x1p1023 : 0x1p127, &ceiling));
-  IREE_RETURN_IF_ERROR(loom_math_evaluation_build_subtract_encodings(
-      evaluation, &ceiling, &binade, &p));
-
   loom_math_value_t d, two, numerator, denominator, v;
-  LOOM_INVERSE_STEP(SUBF, one, p, d);
-  IREE_RETURN_IF_ERROR(
-      loom_math_evaluation_build_multiply_add(evaluation, &p, &x, &d, &d));
+  if (split) {
+    // Scale the encodings exactly and form d = (px-p/4) + (1-3p/4).
+    // Neither subtraction aligns the result to p's coarser grid.
+    loom_math_value_t offset, scaled, left, right, three_quarters;
+    IREE_RETURN_IF_ERROR(
+        loom_math_evaluation_build_constant(evaluation, 0.75, &three_quarters));
+    IREE_RETURN_IF_ERROR(loom_math_evaluation_build_subtract_encodings(
+        evaluation, &binade, &one, &offset));
+    IREE_RETURN_IF_ERROR(loom_math_evaluation_build_subtract_encodings(
+        evaluation, &x, &offset, &scaled));
+    IREE_RETURN_IF_ERROR(loom_math_evaluation_build_subtract_encodings(
+        evaluation, &quarter, &offset, &left));
+    IREE_RETURN_IF_ERROR(loom_math_evaluation_build_subtract_encodings(
+        evaluation, &three_quarters, &offset, &right));
+    LOOM_INVERSE_STEP(SUBF, scaled, left, left);
+    LOOM_INVERSE_STEP(SUBF, one, right, right);
+    LOOM_INVERSE_STEP(ADDF, left, right, d);
+    IREE_RETURN_IF_ERROR(
+        loom_math_evaluation_build_select(evaluation, reduce, &d, &x, &d));
+  } else {
+    loom_math_value_t ceiling, p;
+    IREE_RETURN_IF_ERROR(loom_math_evaluation_build_constant(
+        evaluation, wide ? 0x1p1023 : 0x1p127, &ceiling));
+    IREE_RETURN_IF_ERROR(loom_math_evaluation_build_subtract_encodings(
+        evaluation, &ceiling, &binade, &p));
+    LOOM_INVERSE_STEP(SUBF, one, p, d);
+    IREE_RETURN_IF_ERROR(
+        loom_math_evaluation_build_multiply_add(evaluation, &p, &x, &d, &d));
+  }
   IREE_RETURN_IF_ERROR(
       loom_math_evaluation_build_constant(evaluation, 2, &two));
   LOOM_INVERSE_STEP(ADDF, x, d, numerator);
   LOOM_INVERSE_STEP(SUBF, x, d, denominator);
   LOOM_INVERSE_STEP(ADDF, two, denominator, denominator);
-  LOOM_INVERSE_STEP(DIVF, numerator, denominator, v);
+  IREE_RETURN_IF_ERROR(loom_math_evaluation_build_bounded_ratio(
+      evaluation, numerator, denominator, &v));
   loom_math_value_t t, square, correction, cubic;
   LOOM_INVERSE_STEP(ADDF, v, v, t);
   LOOM_INVERSE_STEP(MULF, t, t, square);
@@ -381,16 +430,25 @@ static iree_status_t loom_math_build_reduced_atanh(
 static iree_status_t loom_math_build_centered_inverse(
     loom_math_evaluation_t* evaluation, bool wide, bool acosh,
     loom_math_value_t x, loom_math_value_t one, loom_math_value_t* out_value) {
+  const bool packet = loom_math_is_callable_packet(evaluation);
+  const bool linear_root =
+      acosh && loom_math_packet_uses_split_products(evaluation);
   loom_math_value_t origin, boundary, field, k, a, q;
   IREE_RETURN_IF_ERROR(loom_math_evaluation_build_constant(
       evaluation, acosh ? 0.40625 : 0.3125, &origin));
   // Keep acosh in its first interval past cosh(1/2) ~= 1.1276.
   // Switching at 9/8 loses two neighbors below 1/2 without FMA.
+  const double first_acosh = linear_root ? 1.0 + 17.0 / 128.0 : 1.15625;
   IREE_RETURN_IF_ERROR(loom_math_evaluation_build_constant(
-      evaluation, acosh ? 1.15625 : 0.625, &boundary));
+      evaluation, acosh ? first_acosh : 0.625, &boundary));
   loom_value_id_t reduce;
-  IREE_RETURN_IF_ERROR(loom_math_evaluation_build_ordered_greater_equal(
-      evaluation, &x, &boundary, &reduce));
+  if (packet) {
+    IREE_RETURN_IF_ERROR(loom_math_packet_compare_encodings(
+        evaluation, LOOM_VECTOR_CMPI_PREDICATE_UGE, x, boundary, &reduce));
+  } else {
+    IREE_RETURN_IF_ERROR(loom_math_evaluation_build_ordered_greater_equal(
+        evaluation, &x, &boundary, &reduce));
+  }
   IREE_RETURN_IF_ERROR(loom_math_evaluation_build_select(evaluation, reduce, &x,
                                                          &origin, &field));
   IREE_RETURN_IF_ERROR(loom_math_evaluation_build_subtract_encodings(
@@ -404,24 +462,45 @@ static iree_status_t loom_math_build_centered_inverse(
   // and 23 in the exponent field. This keeps q normal with absolute
   // error at most epsilon squared, even for the last finite binade.
   IREE_RETURN_IF_ERROR(loom_math_evaluation_build_capped_magnitude(
-      evaluation, &field, wide ? 0x1p-971 : 0x1p-104, &q));
-  IREE_RETURN_IF_ERROR(
-      loom_math_evaluation_build_shifted_encoding(evaluation, &q, 1, &q));
-  IREE_RETURN_IF_ERROR(
-      loom_math_evaluation_build_subtract_encodings(evaluation, &one, &q, &q));
+      evaluation, &field, wide ? 0x1p-971 : 0x1p-104, &field));
+  IREE_RETURN_IF_ERROR(loom_math_evaluation_build_shifted_encoding(
+      evaluation, &field, 1, &field));
+  IREE_RETURN_IF_ERROR(loom_math_evaluation_build_subtract_encodings(
+      evaluation, &one, &field, &q));
 
-  loom_math_value_t half, negative_half, s, c, delta, numerator, radicand;
+  loom_math_value_t half, s, c, delta, numerator, radicand;
   IREE_RETURN_IF_ERROR(
       loom_math_evaluation_build_constant(evaluation, 0.5, &half));
-  IREE_RETURN_IF_ERROR(
-      loom_math_evaluation_build_constant(evaluation, -0.5, &negative_half));
-  IREE_RETURN_IF_ERROR(loom_math_evaluation_build_multiply_add(
-      evaluation, &q, &negative_half, &half, &s));
-  IREE_RETURN_IF_ERROR(loom_math_evaluation_build_multiply_add(
-      evaluation, &q, &half, &half, &c));
-  IREE_RETURN_IF_ERROR(loom_math_evaluation_build_binary(
-      evaluation, LOOM_MATH_EVALUATION_BINARY_SUBF, &a, acosh ? &c : &s,
-      &delta));
+  if (loom_math_packet_uses_split_products(evaluation)) {
+    // Reuse the bounded exponent to form q/2 without two split products.
+    loom_math_value_t half_q;
+    IREE_RETURN_IF_ERROR(loom_math_evaluation_build_subtract_encodings(
+        evaluation, &half, &field, &half_q));
+    LOOM_INVERSE_STEP(SUBF, half, half_q, s);
+    LOOM_INVERSE_STEP(ADDF, half, half_q, c);
+  } else {
+    loom_math_value_t negative_half;
+    IREE_RETURN_IF_ERROR(
+        loom_math_evaluation_build_constant(evaluation, -0.5, &negative_half));
+    IREE_RETURN_IF_ERROR(loom_math_evaluation_build_multiply_add(
+        evaluation, &q, &negative_half, &half, &s));
+    IREE_RETURN_IF_ERROR(loom_math_evaluation_build_multiply_add(
+        evaluation, &q, &half, &half, &c));
+  }
+  if (linear_root) {
+    // When a < 1/2 <= c, align both coordinates below 1/2 to
+    // preserve the low bit of a. At k = 0 this still gives x - 1.
+    loom_math_value_t quarter, shifted_center;
+    IREE_RETURN_IF_ERROR(
+        loom_math_evaluation_build_constant(evaluation, 0.25, &quarter));
+    LOOM_INVERSE_STEP(SUBF, a, quarter, delta);
+    LOOM_INVERSE_STEP(SUBF, c, quarter, shifted_center);
+    LOOM_INVERSE_STEP(SUBF, delta, shifted_center, delta);
+  } else {
+    IREE_RETURN_IF_ERROR(loom_math_evaluation_build_binary(
+        evaluation, LOOM_MATH_EVALUATION_BINARY_SUBF, &a, acosh ? &c : &s,
+        &delta));
+  }
   LOOM_INVERSE_STEP(ADDF, delta, delta, numerator);
   if (acosh) {
     IREE_RETURN_IF_ERROR(loom_math_evaluation_build_unary(
@@ -431,7 +510,16 @@ static iree_status_t loom_math_build_centered_inverse(
       evaluation, &a, &a, &q, &radicand));
 
   loom_math_value_t adjustment;
-  if (acosh) {
+  if (linear_root) {
+    // For d = x-1 < 17/128, write d = n*2^-23. Then 15n < 2^24,
+    // so 15d/8 is exact in F32 and its root stays below acosh(x).
+    loom_math_value_t scale, linear;
+    IREE_RETURN_IF_ERROR(
+        loom_math_evaluation_build_constant(evaluation, 15.0 / 8.0, &scale));
+    LOOM_INVERSE_STEP(MULF, delta, scale, linear);
+    IREE_RETURN_IF_ERROR(loom_math_evaluation_build_select(
+        evaluation, reduce, &radicand, &linear, &radicand));
+  } else if (acosh) {
     // Near one, sqrt(x*x-1) can cross a power of two before acosh(x),
     // doubling its rounding error. With d = x-1 and u = d/2 use
     // R = (1-u)*sqrt(x*x-1), below the answer. Form its square around
@@ -458,12 +546,21 @@ static iree_status_t loom_math_build_centered_inverse(
     LOOM_INVERSE_STEP(MULF, a, negative_quarter, adjustment);
   }
   loom_math_value_t root, denominator;
-  IREE_RETURN_IF_ERROR(loom_math_evaluation_build_unary(
-      evaluation, LOOM_MATH_EVALUATION_UNARY_SQRTF, &radicand, &root));
+  if (packet) {
+    // asinh has a < 5/8 and q <= 1. Reduced acosh has a < 13/16
+    // and a > sqrt(q). Only the unreduced endpoint can give zero.
+    IREE_RETURN_IF_ERROR(loom_math_packet_sqrt(evaluation, radicand, &root));
+  } else {
+    IREE_RETURN_IF_ERROR(loom_math_evaluation_build_unary(
+        evaluation, LOOM_MATH_EVALUATION_UNARY_SQRTF, &radicand, &root));
+  }
   IREE_RETURN_IF_ERROR(loom_math_evaluation_build_binary(
       evaluation, LOOM_MATH_EVALUATION_BINARY_ADDF, &root, acosh ? &s : &c,
       &denominator));
-  if (acosh) {
+  if (linear_root) {
+    IREE_RETURN_IF_ERROR(loom_math_evaluation_build_select(
+        evaluation, reduce, &denominator, &one, &denominator));
+  } else if (acosh) {
     loom_math_value_t near_denominator;
     LOOM_INVERSE_STEP(SUBF, one, adjustment, near_denominator);
     IREE_RETURN_IF_ERROR(loom_math_evaluation_build_select(
@@ -471,13 +568,35 @@ static iree_status_t loom_math_build_centered_inverse(
     IREE_RETURN_IF_ERROR(loom_math_evaluation_build_select(
         evaluation, reduce, &denominator, &near_denominator, &denominator));
   }
-  loom_math_value_t t, square, leading, zero, correction;
-  LOOM_INVERSE_STEP(DIVF, numerator, denominator, t);
+  loom_math_value_t t, square, leading, correction;
+  IREE_RETURN_IF_ERROR(loom_math_evaluation_build_bounded_ratio(
+      evaluation, numerator, denominator, &t));
   LOOM_INVERSE_STEP(MULF, t, t, square);
   IREE_RETURN_IF_ERROR(
       loom_math_build_atanh_correction(evaluation, &square, &correction));
   IREE_RETURN_IF_ERROR(loom_math_evaluation_build_select(
       evaluation, reduce, &t, acosh ? &root : &a, &leading));
+  if (linear_root) {
+    // Interpolate acosh(1+d)/sqrt(15d/8) - 1 at the four Chebyshev
+    // roots on [0, 17/128]. The last term contributes < 0.000013.
+    static const double kNearAcosh[] = {
+        0x1.0ca944p-5,
+        -0x1.6085f4p-4,
+        0x1.3c9feep-6,
+        -0x1.59bb5cp-8,
+    };
+    const int count =
+        loom_math_is_narrow_packet(evaluation) ? 3 : IREE_ARRAYSIZE(kNearAcosh);
+    loom_math_value_t near_correction;
+    IREE_RETURN_IF_ERROR(loom_math_evaluation_build_polynomial(
+        evaluation, &delta, kNearAcosh, count, &near_correction));
+    LOOM_INVERSE_STEP(MULF, square, correction, correction);
+    IREE_RETURN_IF_ERROR(loom_math_evaluation_build_select(
+        evaluation, reduce, &correction, &near_correction, &correction));
+    return loom_math_reconstruct_inverse(evaluation, 1, k, leading, leading,
+                                         correction, out_value);
+  }
+  loom_math_value_t zero;
   IREE_RETURN_IF_ERROR(
       loom_math_evaluation_build_constant(evaluation, 0, &zero));
   IREE_RETURN_IF_ERROR(loom_math_evaluation_build_select(
@@ -495,6 +614,7 @@ iree_status_t loom_math_build_reduced_inverse_hyperbolic(
       loom_type_element_type(evaluation->value_type) == LOOM_SCALAR_TYPE_F64;
   const bool acosh = math_op == LOOM_TARGET_MATH_OP_ACOSHF;
   const bool atanh = math_op == LOOM_TARGET_MATH_OP_ATANHF;
+  const bool packet = loom_math_is_callable_packet(evaluation);
   loom_math_value_t x = evaluation->input, one, result;
   if (!acosh) {
     IREE_RETURN_IF_ERROR(loom_math_evaluation_build_unary(
@@ -502,20 +622,41 @@ iree_status_t loom_math_build_reduced_inverse_hyperbolic(
   }
   IREE_RETURN_IF_ERROR(
       loom_math_evaluation_build_constant(evaluation, 1, &one));
+  loom_math_value_t bounded = x;
+  if (packet) {
+    // Range reduction must see a finite, in-domain argument in every
+    // lane. Classify poles, invalid inputs and tiny results from x.
+    if (acosh) {
+      IREE_RETURN_IF_ERROR(loom_math_evaluation_build_clamped_encoding(
+          evaluation, &x, 0x3F800000, 0x7F7FFFFF, &bounded));
+    } else {
+      IREE_RETURN_IF_ERROR(loom_math_evaluation_build_capped_magnitude(
+          evaluation, &x, atanh ? 0x1.fffffep-1 : FLT_MAX, &bounded));
+    }
+    evaluation->fastmath_flags =
+        LOOM_MATH_PACKET_FINITE | LOOM_TARGET_MATH_FASTMATH_FLAG_AFN;
+  }
   if (atanh) {
     IREE_RETURN_IF_ERROR(
-        loom_math_build_reduced_atanh(evaluation, wide, x, one, &result));
+        loom_math_build_reduced_atanh(evaluation, wide, bounded, one, &result));
   } else {
     IREE_RETURN_IF_ERROR(loom_math_build_centered_inverse(
-        evaluation, wide, acosh, x, one, &result));
+        evaluation, wide, acosh, bounded, one, &result));
   }
+  evaluation->fastmath_flags = LOOM_TARGET_MATH_FASTMATH_FLAG_NONE;
   if (atanh || acosh) {
     loom_math_value_t infinity;
     IREE_RETURN_IF_ERROR(
         loom_math_evaluation_build_constant(evaluation, INFINITY, &infinity));
     loom_value_id_t endpoint;
-    IREE_RETURN_IF_ERROR(loom_math_evaluation_build_ordered_equal(
-        evaluation, &x, atanh ? &one : &infinity, &endpoint));
+    if (packet) {
+      IREE_RETURN_IF_ERROR(loom_math_packet_compare_encodings(
+          evaluation, LOOM_VECTOR_CMPI_PREDICATE_EQ, x, atanh ? one : infinity,
+          &endpoint));
+    } else {
+      IREE_RETURN_IF_ERROR(loom_math_evaluation_build_ordered_equal(
+          evaluation, &x, atanh ? &one : &infinity, &endpoint));
+    }
     IREE_RETURN_IF_ERROR(loom_math_evaluation_build_select(
         evaluation, endpoint, &infinity, &result, &result));
   }
@@ -534,8 +675,13 @@ iree_status_t loom_math_build_reduced_inverse_hyperbolic(
     IREE_RETURN_IF_ERROR(
         loom_math_evaluation_build_constant(evaluation, NAN, &nan));
     loom_value_id_t valid;
-    IREE_RETURN_IF_ERROR(loom_math_evaluation_build_ordered_greater_equal(
-        evaluation, acosh ? &x : &one, acosh ? &one : &x, &valid));
+    if (packet) {
+      IREE_RETURN_IF_ERROR(loom_math_evaluation_build_magnitude_interval(
+          evaluation, &x, acosh ? 1.0 : 0.0, acosh ? INFINITY : 1.0, &valid));
+    } else {
+      IREE_RETURN_IF_ERROR(loom_math_evaluation_build_ordered_greater_equal(
+          evaluation, acosh ? &x : &one, acosh ? &one : &x, &valid));
+    }
     IREE_RETURN_IF_ERROR(loom_math_evaluation_build_select(
         evaluation, valid, &result, &nan, &result));
   }
