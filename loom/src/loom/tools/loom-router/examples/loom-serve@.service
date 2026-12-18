@@ -1,0 +1,22 @@
+# Copyright 2026 The IREE Authors
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+
+[Unit]
+Description=loom-serve replica %i
+Before=loom-router.service
+StartLimitIntervalSec=900
+StartLimitBurst=3
+
+[Service]
+Type=exec
+WorkingDirectory=%h/loom/%i
+EnvironmentFile=%h/loom/%i/env
+ExecStart=%h/.local/bin/loom-serve --listen=${LOOM_SERVE_LISTEN} $LOOM_SERVE_ARGS
+Restart=on-failure
+RestartSec=30
+TimeoutStopSec=600
+StandardOutput=append:%h/loom/%i/loom-serve.log
+StandardError=append:%h/loom/%i/loom-serve.log
+
+[Install]
+WantedBy=default.target
