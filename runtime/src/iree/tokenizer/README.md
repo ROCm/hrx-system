@@ -230,8 +230,9 @@ User                    Tokenizer                 Pipeline Stages
   releases the builder's spare capacity. Each index slot stores the ID and
   a hash fingerprint in one 32-bit word. A lookup compares the full spelling
   before returning an ID. Gaps in the ID range need no index slots.
-- **Merge hash table**: BPE merge lookups use an open-addressing hash table
-  with linear probing, keeping probe sequences cache-line-local.
+- **BPE merge index.** Linear probing over 32-bit slots rejects most misses
+  without touching a rule. On a hit, the rule's ordinal indexes the original
+  operands, any explicit rank, and the resolved result ID.
 
 ### Algorithmic Efficiency
 

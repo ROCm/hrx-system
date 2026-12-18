@@ -110,10 +110,14 @@ iree_runtime_cc_test(
 
 iree_runtime_cc_library(
     name = "vocab_merge_hash",
-    srcs = ["vocab_merge_hash.c"],
+    srcs = [
+        "vocab_merge_hash.c",
+        "vocab_storage.h",
+    ],
     hdrs = ["vocab_merge_hash.h"],
     deps = [
         ":vocab",
+        ":vocab_hash",
         "//runtime/src/iree/base",
     ],
 )
