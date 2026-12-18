@@ -358,6 +358,9 @@ TEST(VocabTrieTest, ConstructionStorageAndAllocationFailures) {
   std::vector<iree_tokenizer_token_t> tokens;
   auto table = BuildStringTable(strings, &tokens);
   BuildAllocator allocator;
+  // Geometric growth requests fewer than four 16-byte temporary records
+  // per node. This dense trie also fits one 8-byte lookup slot per node.
+  allocator.remaining_bytes = (4 * 16 + 8) * (table.size() + 1);
   iree_tokenizer_vocab_trie_t* trie = nullptr;
   IREE_ASSERT_OK(iree_tokenizer_vocab_trie_build(tokens.data(), tokens.size(),
                                                  {table.data(), table.size()},
@@ -406,9 +409,9 @@ TEST(VocabTrieTest, InvalidTokenAfterPartialConstruction) {
 }
 
 TEST(VocabTrieTest, ManyTokens) {
-  // Create many tokens to stress test the trie.
+  // Include IDs on either side of the carry into the second packed word.
   std::vector<std::string> strings;
-  for (int i = 0; i < 1000; ++i) {
+  for (int i = 0; i <= 1024; ++i) {
     strings.push_back("token_" + std::to_string(i));
   }
 
@@ -422,28 +425,16 @@ TEST(VocabTrieTest, ManyTokens) {
                                       iree_allocator_system(), &trie));
   ASSERT_NE(trie, nullptr);
 
-  // Verify we can find all tokens.
-  // Note: Some tokens are prefixes of others (e.g., "token_1" is prefix of
-  // "token_10"), so we may find multiple matches. We just verify the exact
-  // token is found as the LAST match (longest match).
-  for (int i = 0; i < 1000; ++i) {
-    std::string expected = "token_" + std::to_string(i);
-    auto matches = TraverseTrie(trie, expected);
-    ASSERT_GE(matches.size(), 1u) << "Failed to find: " << expected;
-    // The last match should be the exact token.
-    EXPECT_EQ(matches.back().first, i) << "Token ID mismatch for: " << expected;
-    EXPECT_EQ(matches.back().second, expected.size())
-        << "Token length mismatch for: " << expected;
+  // A spelling may have multiple proper prefixes. Its last match is exact.
+  for (size_t i = 0; i < strings.size(); ++i) {
+    auto matches = TraverseTrie(trie, strings[i]);
+    ASSERT_FALSE(matches.empty()) << strings[i];
+    EXPECT_EQ(matches.back().first, static_cast<int32_t>(i));
+    EXPECT_EQ(matches.back().second, strings[i].size());
   }
-
-  // Verify non-existent tokens aren't found as exact matches.
-  // "token_1000" will match "token_1" and "token_100" as prefixes.
-  auto matches = TraverseTrie(trie, "token_1000");
-  // Should find token_1 (7 bytes), token_10 (8 bytes), token_100 (9 bytes)
-  // but NOT token_1000 (10 bytes).
-  for (const auto& match : matches) {
-    EXPECT_NE(match.first, 1000) << "Should not find token_1000";
-  }
+  const std::vector<std::pair<int32_t, size_t>> prefixes = {
+      {1, 7}, {10, 8}, {102, 9}};
+  EXPECT_EQ(TraverseTrie(trie, "token_1025"), prefixes);
 
   iree_tokenizer_vocab_trie_free(trie);
 }

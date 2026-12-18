@@ -11,7 +11,7 @@
 //   valid = (CHECK[next_state] == current_state)
 //
 // This is the classic algorithm from Aoe (1989) with modern refinements.
-// Memory usage is 12 bytes per slot (3 x int32_t arrays), including gaps.
+// Base, check, and output share one packed slot when their ranges allow.
 //
 // Insert spellings into a temporary trie with intrusive sorted child lists.
 // Place each group of siblings into free slots in the double array, reusing
@@ -318,39 +318,50 @@ static iree_status_t iree_tokenizer_daac_place_nodes(
   return status;
 }
 
-// Writes only the final layout. A cursor can reach base and output only
-// after matching the parent in check, so gaps need just the invalid parent.
+// Reserve the all-ones parent for the root and gaps, and zero in the
+// packed token field for nonterminals. If either range exceeds its budget,
+// both transition words use all 32 bits and IDs follow in the same slab.
 static iree_status_t iree_tokenizer_daac_freeze(
     const iree_tokenizer_daac_build_node_t* nodes, iree_host_size_t node_count,
     iree_host_size_t array_size, iree_host_size_t max_depth,
-    iree_allocator_t allocator, iree_tokenizer_vocab_trie_t** out_trie) {
+    iree_host_size_t token_count, iree_allocator_t allocator,
+    iree_tokenizer_vocab_trie_t** out_trie) {
+  const uint32_t compact_limit = 1u << IREE_TOKENIZER_TRIE_STATE_BITS;
+  const bool wide = array_size >= compact_limit ||
+                    token_count >= (1u << (2 * IREE_TOKENIZER_TRIE_ID_BITS));
+  const uint32_t state_mask = wide ? UINT32_MAX : compact_limit - 1;
   iree_host_size_t total_size = 0;
-  iree_host_size_t base_offset = 0;
-  iree_host_size_t check_offset = 0;
   iree_host_size_t output_offset = 0;
   IREE_RETURN_IF_ERROR(IREE_STRUCT_LAYOUT(
       sizeof(iree_tokenizer_vocab_trie_t), &total_size,
-      IREE_STRUCT_FIELD(array_size, int32_t, &base_offset),
-      IREE_STRUCT_FIELD(array_size, int32_t, &check_offset),
-      IREE_STRUCT_FIELD(array_size, int32_t, &output_offset)));
+      IREE_STRUCT_FIELD_FAM(array_size, iree_tokenizer_trie_slot_t),
+      IREE_STRUCT_FIELD(wide ? array_size : 0, int32_t, &output_offset)));
 
-  uint8_t* slab = NULL;
+  iree_tokenizer_vocab_trie_t* trie = NULL;
   IREE_RETURN_IF_ERROR(iree_allocator_malloc_uninitialized(
-      allocator, total_size, (void**)&slab));
-  iree_tokenizer_vocab_trie_t* trie = (iree_tokenizer_vocab_trie_t*)slab;
+      allocator, total_size, (void**)&trie));
   trie->allocator = allocator;
   trie->max_depth = max_depth;
   trie->node_count = node_count;
   trie->array_size = array_size;
-  trie->base = (int32_t*)(slab + base_offset);
-  trie->check = (int32_t*)(slab + check_offset);
-  trie->output = (int32_t*)(slab + output_offset);
-  memset(trie->check, 0xFF, array_size * sizeof(*trie->check));
+  trie->state_mask = state_mask;
+  trie->outputs = wide ? (int32_t*)((uint8_t*)trie + output_offset) : NULL;
+  memset(trie->slots, 0xFF, array_size * sizeof(*trie->slots));
   for (iree_host_size_t i = 0; i < node_count; ++i) {
     const iree_tokenizer_daac_build_node_t* node = &nodes[i];
-    trie->base[node->state] = node->base;
-    trie->check[node->state] = node->parent;
-    trie->output[node->state] = node->token_id;
+    iree_tokenizer_trie_slot_t slot = {
+        .base = (uint32_t)node->base,
+        .check = (uint32_t)node->parent & state_mask,
+    };
+    if (wide) {
+      trie->outputs[node->state] = node->token_id;
+    } else {
+      const uint32_t value = (uint32_t)(node->token_id + 1);
+      slot.base |= value << IREE_TOKENIZER_TRIE_STATE_BITS;
+      slot.check |= (value >> IREE_TOKENIZER_TRIE_ID_BITS)
+                    << IREE_TOKENIZER_TRIE_STATE_BITS;
+    }
+    trie->slots[node->state] = slot;
   }
   *out_trie = trie;
   return iree_ok_status();
@@ -377,7 +388,7 @@ iree_status_t iree_tokenizer_vocab_trie_build(
   if (token_count == 0) {
     const iree_tokenizer_daac_build_node_t root = {
         .token_id = -1, .base = 0, .parent = -1, .state = 0};
-    return iree_tokenizer_daac_freeze(&root, 1, 1, 0, allocator, out_trie);
+    return iree_tokenizer_daac_freeze(&root, 1, 1, 0, 0, allocator, out_trie);
   }
   IREE_TRACE_ZONE_BEGIN(z0);
 
@@ -425,7 +436,7 @@ iree_status_t iree_tokenizer_vocab_trie_build(
   if (iree_status_is_ok(status)) {
     status = iree_tokenizer_daac_freeze(builder.nodes, builder.node_count,
                                         builder.array_size, builder.max_depth,
-                                        allocator, out_trie);
+                                        token_count, allocator, out_trie);
   }
   iree_allocator_free(allocator, builder.nodes);
   IREE_TRACE_ZONE_END(z0);

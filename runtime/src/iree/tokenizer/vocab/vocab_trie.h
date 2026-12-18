@@ -14,7 +14,8 @@
 //   next_state = base[current_state] + byte
 //   valid = (check[next_state] == current_state)
 //
-// Each slot (including gaps) uses 12 bytes for base, check, and output.
+// A slot packs the transition, parent, and token in eight bytes. Tries
+// exceeding the packed state or token range use four more bytes per slot.
 //
 // Usage:
 //   iree_tokenizer_vocab_trie_t* trie = NULL;
@@ -46,6 +47,18 @@ extern "C" {
 // Vocab Trie Structure
 //===----------------------------------------------------------------------===//
 
+// The base and parent each occupy the low bits of a word. A common mask
+// covers both packed and full-width transitions without variable shifts.
+// In packed slots the two high fields together store token ID + 1.
+#define IREE_TOKENIZER_TRIE_STATE_BITS 22
+#define IREE_TOKENIZER_TRIE_ID_BITS (32 - IREE_TOKENIZER_TRIE_STATE_BITS)
+typedef struct iree_tokenizer_trie_slot_t {
+  // Transition offset and low token bits.
+  uint32_t base;
+  // Parent and high token bits.
+  uint32_t check;
+} iree_tokenizer_trie_slot_t;
+
 // Double-array trie for vocabulary prefix matching.
 // State transitions are O(1): next = base[state] + byte, valid if
 // check[next] == state.
@@ -56,14 +69,14 @@ typedef struct iree_tokenizer_vocab_trie_t {
   iree_host_size_t max_depth;
   // Number of nodes (states).
   iree_host_size_t node_count;
-  // Size of base/check/output arrays, including unused slots.
+  // Number of slots, including gaps.
   iree_host_size_t array_size;
-  // Nonnegative transition offsets at occupied states.
-  int32_t* base;
-  // Parent of each slot, or -1 for gaps and the root.
-  int32_t* check;
-  // Token ID at each occupied state (-1 = no token).
-  int32_t* output;
+  // Mask for a state field. All ones denotes an absent parent.
+  uint32_t state_mask;
+  // Token IDs by slot for full-width transitions, or NULL for packed slots.
+  int32_t* outputs;
+  // Sibling groups arranged for a direct byte-indexed transition.
+  iree_tokenizer_trie_slot_t slots[];
 } iree_tokenizer_vocab_trie_t;
 
 // Builds an immutable prefix trie from token array and string table.
@@ -152,7 +165,8 @@ static IREE_ATTRIBUTE_ALWAYS_INLINE void iree_tokenizer_trie_cursor_reset(
 // When false is returned, no further tokens can match from this position,
 // and the caller should stop traversing.
 //
-// This is O(1): one array lookup plus one comparison.
+// The base selects a slot in O(1) and the parent distinguishes siblings
+// from other groups sharing the same range.
 static IREE_ATTRIBUTE_ALWAYS_INLINE bool iree_tokenizer_trie_cursor_advance(
     iree_tokenizer_trie_cursor_t* cursor, uint8_t byte) {
   const iree_tokenizer_vocab_trie_t* trie = cursor->trie;
@@ -162,8 +176,9 @@ static IREE_ATTRIBUTE_ALWAYS_INLINE bool iree_tokenizer_trie_cursor_advance(
 
   // Even a probe beyond the final state fits in uint32_t.
   const uint32_t current = cursor->node_index;
-  const uint32_t next = (uint32_t)trie->base[current] + byte;
-  if (next >= trie->array_size || trie->check[next] != (int32_t)current) {
+  const uint32_t next = (trie->slots[current].base & trie->state_mask) + byte;
+  if (next >= trie->array_size ||
+      (trie->slots[next].check & trie->state_mask) != current) {
     return false;
   }
 
@@ -183,7 +198,13 @@ static IREE_ATTRIBUTE_ALWAYS_INLINE int32_t iree_tokenizer_trie_cursor_token_id(
   if (IREE_UNLIKELY(!trie)) {
     return -1;
   }
-  return trie->output[cursor->node_index];
+  if (IREE_UNLIKELY(trie->outputs)) {
+    return trie->outputs[cursor->node_index];
+  }
+  const iree_tokenizer_trie_slot_t slot = trie->slots[cursor->node_index];
+  const uint32_t low = slot.base >> IREE_TOKENIZER_TRIE_STATE_BITS;
+  const uint32_t high = slot.check >> IREE_TOKENIZER_TRIE_STATE_BITS;
+  return (int32_t)((high << IREE_TOKENIZER_TRIE_ID_BITS) | low) - 1;
 }
 
 #ifdef __cplusplus

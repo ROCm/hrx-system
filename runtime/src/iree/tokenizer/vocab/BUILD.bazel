@@ -141,7 +141,6 @@ iree_runtime_cc_library(
     deps = [
         ":token",
         "//runtime/src/iree/base",
-        "//runtime/src/iree/base/internal:arena",
     ],
 )
 
