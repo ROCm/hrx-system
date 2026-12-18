@@ -9,6 +9,7 @@
 
 #include "iree/io/parameter_index.h"
 #include "iree/io/parameter_provider.h"
+#include "iree/vm/process.h"
 #include "loom/runtime/parameter/sources.h"
 #include "loom/runtime/program/preparation.h"
 
@@ -93,6 +94,8 @@ typedef struct loom_runtime_weight_capture_t {
   iree_device_size_t byte_length;
   // Individual input recipes and their output sizes.
   loom_runtime_weight_slices_t slices;
+  // Number of uint32_t result words written by each command application.
+  uint32_t status_count;
 } loom_runtime_weight_capture_t;
 
 // Checks the complete policy result against one reflected tensor. Input
@@ -152,6 +155,16 @@ iree_status_t loom_runtime_weight_inputs_module_create(
 void loom_runtime_weight_inputs_module_begin(iree_vm_module_t* module);
 loom_runtime_weight_capture_t loom_runtime_weight_inputs_module_take(
     iree_vm_module_t* module);
+
+// Runs prepare_weight once and validates the resulting command and reads.
+// The caller owns the returned preparation and all captured slices, including
+// slices already captured when the invocation or validation fails.
+iree_status_t loom_runtime_weight_inputs_invoke(
+    iree_vm_invocation_t* invocation, iree_vm_function_t function,
+    iree_vm_module_t* preparation_module, iree_vm_module_t* inputs_module,
+    iree_string_view_t name, iree_device_size_t length,
+    loom_runtime_preparation_t** out_preparation,
+    loom_runtime_weight_capture_t* out_capture);
 
 #ifdef __cplusplus
 }  // extern "C"

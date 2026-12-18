@@ -191,10 +191,11 @@ TEST_P(WindowedWeightsTest, PrepareSlicesIntoOneSharedTensorAcrossSlabs) {
       CreateRoots(0, 2, roots, {path_.path()}, "sliced_policy.loom"));
   EXPECT_EQ(loom_runtime_weights_parameter_count(plans_[0]), 3u);
   // Four reusable lanes for eight independently prepared slices. Each
-  // holds a padded scalar header followed by 65537 checkpoint words.
+  // holds a padded header and 65537 checkpoint words. Each dispatched
+  // workgroup writes its own result, even when the next slice reuses a lane.
   EXPECT_EQ(
       loom_runtime_weights_activation_workspace(plans_[0]).allocation_size,
-      4 * iree_device_align(64 + 65537 * 4, 64));
+      4 * iree_device_align(64 + 65537 * 4, 64) + 8 * 1025 * 4);
   IREE_ASSERT_OK(Register(0, 0, 1));
   IREE_ASSERT_OK(loom_runtime_residency_acquire_wait(residencies_[0]));
   ASSERT_NO_FATAL_FAILURE(VerifyWindowedStorage(true));
@@ -206,6 +207,30 @@ TEST_P(WindowedWeightsTest, PrepareSlicesIntoOneSharedTensorAcrossSlabs) {
     ASSERT_NO_FATAL_FAILURE(VerifyWindowedStorage(true));
     Run(1, 625318);
   }
+}
+
+TEST_P(WindowedWeightsTest, EarlierSliceCanRejectAfterLaneReuse) {
+  // The last worker of slice 2 sees a missing value. Slice 6 reuses its
+  // input lane successfully and must not overwrite that worker's failure.
+  ASSERT_NO_FATAL_FAILURE(
+      WriteWindowedCheckpoint(path_.path(), -1000 - 2 * 65537 - 65536));
+  IREE_ASSERT_OK(Compile(0, "windowed"));
+  const loom_runtime_weight_root_t roots[] = {Root(0, 0)};
+  IREE_ASSERT_OK(
+      CreateRoots(0, 1, roots, {path_.path()}, "sliced_policy.loom"));
+  IREE_ASSERT_OK(loom_runtime_weights_activate(plans_[0]));
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT,
+                        loom_runtime_weights_await(plans_[0]));
+  iree_hal_buffer_release(buffers_[0][0]);
+  buffers_[0][0] = nullptr;
+  IREE_ASSERT_OK(loom_runtime_weights_await_retirement(plans_[0]));
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_INVALID_ARGUMENT,
+      loom_runtime_weights_query_activation_status(plans_[0]));
+  IREE_ASSERT_OK(loom_runtime_weights_activate(plans_[0]));
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT,
+                        loom_runtime_weights_await(plans_[0]));
+  EXPECT_EQ(loom_runtime_weights_activity(plans_[0]).activations, 1u);
 }
 
 TEST_P(WindowedWeightsTest, DirectSourcesAndHostSnapshotsNeedNoStaging) {

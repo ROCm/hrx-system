@@ -8,6 +8,13 @@ func.decl import("weights") @input_buffer(%data: buffer, %alignment: i64) -> (i6
 
 func.decl import("weights") @output(%length: i64)
 
+func.decl import("weights") @status(%count: i32)
+
+func.def public @report(%count: i32) {
+  func.call @status(%count) : (i32)
+  func.return
+}
+
 func.def public @close_slice(%length: i64) {
   func.call @output(%length) : (i64)
   func.return

@@ -7,6 +7,45 @@
 
 #include <stdlib.h>
 
+iree_status_t loom_runtime_weight_plan_status(
+    const loom_runtime_weight_capture_t* capture,
+    loom_runtime_weight_span_t* tensor, uint32_t* total_count) {
+  const uint32_t limit =
+      (uint32_t)iree_min(UINT32_MAX, SIZE_MAX / sizeof(uint32_t));
+  const iree_host_size_t count = iree_max(1, capture->slices.count);
+  if (capture->status_count > (limit - *total_count) / count) {
+    return iree_make_status(IREE_STATUS_OUT_OF_RANGE,
+                            "weight status table exceeds addressable storage");
+  }
+  tensor->status_first = *total_count;
+  tensor->status_count = capture->status_count;
+  *total_count += (uint32_t)count * capture->status_count;
+  return iree_ok_status();
+}
+
+iree_status_t loom_runtime_weight_check_status(
+    iree_host_size_t span_count, const loom_runtime_weight_span_t* spans,
+    const uint32_t* words) {
+  iree_status_t status = iree_ok_status();
+  for (iree_host_size_t i = 0; i < span_count && iree_status_is_ok(status);
+       ++i) {
+    const loom_runtime_weight_span_t* span = &spans[i];
+    for (uint32_t j = 0; j < span->status_count; ++j) {
+      const uint32_t code = words[span->status_first + j];
+      if (code) {
+        status = iree_make_status(
+            IREE_STATUS_INVALID_ARGUMENT,
+            "weight preparer rejected '%.*s' at storage byte %" PRIu64
+            " (status[%" PRIu32 "] = %" PRIu32 ")",
+            (int)span->parameter.key.size, span->parameter.key.data,
+            (uint64_t)span->parameter.byte_offset, j, code);
+        break;
+      }
+    }
+  }
+  return status;
+}
+
 iree_status_t loom_runtime_weight_expand_slices(
     iree_host_size_t tensor_count, const loom_runtime_weight_span_t* tensors,
     const loom_runtime_weight_slices_t* slices, iree_allocator_t allocator,
@@ -32,6 +71,7 @@ iree_status_t loom_runtime_weight_expand_slices(
       span->parameter.byte_offset = offset;
       span->parameter.byte_length = slice->byte_length;
       span->inputs = slice->inputs;
+      span->status_first += (uint32_t)j * span->status_count;
       offset += slice->byte_length;
     }
   }

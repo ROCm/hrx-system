@@ -57,7 +57,8 @@ class WeightInputsTest : public ::testing::Test {
     IREE_ASSERT_OK(loom_runtime_weight_inputs_module_create(
         inputs_, environment_, allocator_, &module_));
     const iree_string_view_t roots[] = {
-        IREE_SV("capture"), IREE_SV("capture_buffer"), IREE_SV("close_slice")};
+        IREE_SV("capture"), IREE_SV("capture_buffer"), IREE_SV("close_slice"),
+        IREE_SV("report")};
     IREE_ASSERT_OK(loom_runtime_program_allocate(
         target_environment_, environment_, &sources_,
         iree_make_cstring_view(FLAG_input_policy), IREE_ARRAYSIZE(roots), roots,
@@ -181,11 +182,20 @@ class WeightInputsTest : public ::testing::Test {
   }
 
   iree_status_t CloseSlice(int64_t byte_length) {
+    return Declare(IREE_SV("close_slice"),
+                   iree_vm_variant_from_i64(byte_length));
+  }
+
+  iree_status_t Report(int32_t count) {
+    return Declare(IREE_SV("report"), iree_vm_variant_from_i32(count));
+  }
+
+  iree_status_t Declare(iree_string_view_t name, iree_vm_variant_t argument) {
     iree_vm_function_t function = {};
-    IREE_RETURN_IF_ERROR(iree_vm_process_lookup_function(
-        loom_runtime_program_process(program_), IREE_SV("model"),
-        IREE_SV("close_slice"), &function));
-    iree_vm_variant_t arguments[] = {iree_vm_variant_from_i64(byte_length)};
+    IREE_RETURN_IF_ERROR(
+        iree_vm_process_lookup_function(loom_runtime_program_process(program_),
+                                        IREE_SV("model"), name, &function));
+    iree_vm_variant_t arguments[] = {argument};
     return iree_vm_invoke(loom_runtime_program_invocation(program_), function,
                           iree_vm_variant_span_from_array(arguments),
                           iree_vm_variant_span_empty());
@@ -265,6 +275,28 @@ TEST_F(WeightInputsTest, SeparateDomainsCaptureAlignedRangesAndRetainMetadata) {
   EXPECT_EQ(next.byte_length, 2u);
   IREE_ASSERT_OK(loom_runtime_weight_inputs_reserve_staging(inputs_, next));
   EXPECT_EQ(loom_runtime_weight_inputs_staging_length(inputs_), 32u);
+}
+
+TEST_F(WeightInputsTest, StatusRequiresOnePositiveCountAndAStagedCommand) {
+  loom_runtime_weight_inputs_module_begin(module_);
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT, Report(0));
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT, Report(-1));
+  IREE_ASSERT_OK(Report(8));
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT, Report(8));
+  auto capture = loom_runtime_weight_inputs_module_take(module_);
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT,
+                        loom_runtime_weight_capture_validate(
+                            &capture, true, 4, IREE_SV("same"), 4));
+
+  loom_runtime_weight_inputs_module_begin(module_);
+  IREE_ASSERT_OK(Invoke(0, 0, 4, 4));
+  IREE_ASSERT_OK(Report(1));
+  capture = loom_runtime_weight_inputs_module_take(module_);
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT,
+                        loom_runtime_weight_capture_validate(
+                            &capture, false, 4, IREE_SV("same"), 4));
+  IREE_ASSERT_OK(loom_runtime_weight_capture_validate(&capture, true, 4,
+                                                      IREE_SV("same"), 4));
 }
 
 TEST_F(WeightInputsTest, OutputSlicesRequireCompletePreparedTensor) {

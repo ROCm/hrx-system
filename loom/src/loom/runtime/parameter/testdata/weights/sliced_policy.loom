@@ -4,6 +4,8 @@ func.decl import("weights") @input_buffer(%data: buffer, %alignment: i64) -> (i6
 
 func.decl import("weights") @output(%length: i64)
 
+func.decl import("weights") @status(%words: i32)
+
 func.decl import("prepare") @stage(%root: buffer, %tag: i64) -> (i32)
 
 func.def public @prepare_weight(%key: buffer) -> (i64) {
@@ -15,6 +17,8 @@ func.def public @prepare_weight(%key: buffer) -> (i64) {
   %bytes = scf.if %wide -> (i64) {
     %root = buffer.constant utf8("add_slice") : buffer
     %stage = func.call @stage(%root, %c0) : (buffer, i64) -> (i32)
+    %workers = scalar.constant 1025 : i32
+    func.call @status(%workers) : (i32)
     %size = index.constant 4 : offset
     %metadata = buffer.alloca<private> align(4) %size : buffer
     %header = buffer.view %metadata[%origin] : buffer -> view<1xi32>

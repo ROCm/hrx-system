@@ -12,6 +12,7 @@
 #include "iree/io/parameter_index_provider.h"
 #include "iree/vm/buffer.h"
 #include "iree/vm/reflection.h"
+#include "iree/vm/sync.h"
 
 typedef struct loom_runtime_weight_source_t {
   // Retained canonical keys, metadata, and backing storage.
@@ -166,6 +167,13 @@ iree_status_t loom_runtime_weight_capture_validate(
     int64_t policy_length, iree_string_view_t key,
     iree_device_size_t tensor_length) {
   const loom_runtime_weight_input_recipe_t* inputs = &capture->pending;
+  if (capture->status_count &&
+      (!has_command || (!inputs->count && !capture->slices.count))) {
+    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                            "weight status for '%.*s' requires a command "
+                            "with captured inputs",
+                            (int)key.size, key.data);
+  }
   if (capture->slices.count) {
     if (!has_command) {
       return iree_make_status(
@@ -209,6 +217,60 @@ iree_status_t loom_runtime_weight_capture_validate(
         key.data);
   }
   return iree_ok_status();
+}
+
+iree_status_t loom_runtime_weight_inputs_invoke(
+    iree_vm_invocation_t* invocation, iree_vm_function_t function,
+    iree_vm_module_t* preparation_module, iree_vm_module_t* inputs_module,
+    iree_string_view_t name, iree_device_size_t length,
+    loom_runtime_preparation_t** out_preparation,
+    loom_runtime_weight_capture_t* out_capture) {
+  loom_runtime_weight_inputs_module_t* module =
+      (loom_runtime_weight_inputs_module_t*)inputs_module;
+  *out_preparation = NULL;
+  *out_capture = (loom_runtime_weight_capture_t){0};
+  iree_vm_buffer_t* key = NULL;
+  IREE_RETURN_IF_ERROR(iree_vm_buffer_wrap(
+      IREE_VM_BUFFER_ACCESS_FLAG_READ,
+      iree_make_byte_span((void*)name.data, name.size),
+      iree_vm_buffer_release_callback_null(), module->host_allocator, &key));
+  iree_vm_variant_t arguments[] = {
+      iree_vm_buffer_variant_from_ptr_move(&module->types, &key)};
+  iree_vm_variant_t results[1] = {0};
+  loom_runtime_preparation_module_begin(preparation_module, 0, NULL, 0);
+  loom_runtime_weight_inputs_module_begin(inputs_module);
+  iree_status_t status = iree_vm_invoke(
+      invocation, function, iree_vm_variant_span_from_array(arguments),
+      iree_vm_variant_span_from_array(results));
+  loom_runtime_preparation_t* preparation =
+      loom_runtime_preparation_module_take(preparation_module);
+  *out_capture = loom_runtime_weight_inputs_module_take(inputs_module);
+  const iree_host_size_t stage_count =
+      preparation ? loom_runtime_preparation_stage_count(preparation) : 0;
+  int64_t byte_length = 0;
+  if (iree_status_is_ok(status)) {
+    status = iree_vm_i64_from_variant(results[0], &byte_length);
+  }
+  if (iree_status_is_ok(status)) {
+    if (stage_count > 1 ||
+        (stage_count && loom_runtime_preparation_stage(preparation, 0)->kind !=
+                            LOOM_RUNTIME_PREPARATION_STAGE_COMMAND)) {
+      status =
+          iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                           "weight policy must declare at most one command");
+    } else {
+      status = loom_runtime_weight_capture_validate(
+          out_capture, stage_count != 0, byte_length, name, length);
+    }
+  }
+  iree_vm_variant_span_reset(iree_vm_variant_span_from_array(arguments));
+  iree_vm_variant_span_reset(iree_vm_variant_span_from_array(results));
+  if (iree_status_is_ok(status)) {
+    *out_preparation = preparation;
+  } else {
+    loom_runtime_preparation_free(preparation);
+  }
+  return status;
 }
 
 iree_status_t loom_runtime_weight_inputs_reserve_staging(
@@ -460,6 +522,14 @@ static iree_status_t loom_runtime_weight_inputs_module_start(
   } else if (params->function_ordinal == 4) {
     IREE_RETURN_IF_ERROR(loom_runtime_weight_inputs_output(
         module, (int64_t)iree_vm_call_value_argument_load(call, 0)));
+  } else if (params->function_ordinal == 5) {
+    const int32_t count = (int32_t)iree_vm_call_value_argument_load(call, 0);
+    if (count <= 0 || module->capture.status_count) {
+      return iree_make_status(
+          IREE_STATUS_INVALID_ARGUMENT,
+          "weight status requires one positive word count per tensor");
+    }
+    module->capture.status_count = (uint32_t)count;
   } else {
     const iree_io_parameter_index_entry_t* entry = NULL;
     IREE_RETURN_IF_ERROR(
@@ -490,7 +560,7 @@ static iree_status_t loom_runtime_weight_inputs_module_start(
   return iree_ok_status();
 }
 
-static const iree_vm_module_signature_type_t inputs_count_results[] = {
+static const iree_vm_module_signature_type_t inputs_count[] = {
     {IREE_VM_SCALAR_TYPE_I32, 0}};
 static const iree_vm_module_signature_type_t inputs_parameter_arguments[] = {
     {IREE_VM_SCALAR_TYPE_I32, 0},
@@ -509,7 +579,8 @@ static const iree_vm_module_signature_type_t inputs_extent[] = {
 static const iree_vm_module_signature_type_t inputs_buffer_arguments[] = {
     {IREE_VM_MODULE_SIGNATURE_TYPE_KIND_REF, 0}, {IREE_VM_SCALAR_TYPE_I64, 0}};
 static const iree_vm_module_callable_type_declaration_t inputs_callables[] = {
-    {.signature = {.results = {inputs_count_results, 1, 1, 0, 0}}},
+    {.signature = {.results = {inputs_count, 1, 1, 0, 0}}},
+    {.signature = {.arguments = {inputs_count, 1, 1, 0, 0}}},
     {.signature = {.arguments = {inputs_extent, 1, 1, 0, 0}}},
     {.signature = {.arguments = {inputs_buffer_arguments, 2, 1, 1, 0},
                    .results = {inputs_extent, 1, 1, 0, 0}}},
@@ -523,17 +594,20 @@ static const iree_vm_module_export_declaration_t inputs_exports[] = {
      .callable_type_ordinal = 0,
      .function_ordinal = 0},
     {.export_name = IREE_SVL("input"),
-     .callable_type_ordinal = 4,
+     .callable_type_ordinal = 5,
      .function_ordinal = 2},
     {.export_name = IREE_SVL("input_buffer"),
-     .callable_type_ordinal = 2,
+     .callable_type_ordinal = 3,
      .function_ordinal = 3},
     {.export_name = IREE_SVL("output"),
-     .callable_type_ordinal = 1,
+     .callable_type_ordinal = 2,
      .function_ordinal = 4},
     {.export_name = IREE_SVL("parameter"),
-     .callable_type_ordinal = 3,
+     .callable_type_ordinal = 4,
      .function_ordinal = 1},
+    {.export_name = IREE_SVL("status"),
+     .callable_type_ordinal = 1,
+     .function_ordinal = 5},
 };
 
 static void loom_runtime_weight_inputs_module_destroy(iree_vm_module_t* base) {
@@ -597,7 +671,7 @@ iree_status_t loom_runtime_weight_inputs_module_create(
       .counts = {.function_count = IREE_ARRAYSIZE(inputs_exports),
                  .callable_type_count = IREE_ARRAYSIZE(inputs_callables),
                  .export_count = IREE_ARRAYSIZE(inputs_exports),
-                 .callable_fields = {.value_count = 15, .ref_count = 4}},
+                 .callable_fields = {.value_count = 16, .ref_count = 4}},
   };
   iree_status_t status = iree_vm_module_initialize(
       &inputs_module_vtable, &module->descriptor, &module->base);

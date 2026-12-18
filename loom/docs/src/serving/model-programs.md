@@ -197,6 +197,29 @@ prepared from 8 MiB groups requires 8 MiB per lane. All consuming stages see
 one shared parameter at its original placement. Reactivation reuses the
 recorded slices and compiled command.
 
+A preparation command can reject input it cannot transform exactly. For
+example, a compressor may discover that a block needs more entries than
+its dictionary holds. Declare the number of result words once per tensor.
+
+```loom
+func.decl import("weights") @status(%words: i32)
+```
+
+With `weights.status(n)`, each application of the command receives a
+third binding of `n` consecutive 32-bit words. Assign disjoint words to
+independent workers. Write every word, using zero for success, and finish
+all transfers on either outcome. The count must be positive and the
+command must have captured inputs. A command that prepares a whole
+tensor receives the same bindings as one that prepares its slices.
+
+The loader reserves four bytes per word per invocation at the end of
+activation staging. Each invocation has a distinct result range even
+when it reuses an input lane. One asynchronous download joins all
+preparation lanes. A nonzero result fails activation with the tensor
+key, byte offset in storage, word index, and code. Consumers wait for
+the check and the release of staging. Resident execution retains
+neither the result table nor a per-dispatch check.
+
 Both `weights.parameter(source, key, key_offset, key_length)` and `weights.input`
 resolve the named byte range of `key` during the call. A policy can build names
 in reusable scratch storage and pass only the used range. The captured entry
