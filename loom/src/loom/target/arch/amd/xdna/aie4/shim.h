@@ -38,7 +38,7 @@ iree_string_view_t loom_aie4_plan_shim(
 
 // Resolves the displacement fields for an indexed FIFO. For a list each
 // period gets its own descriptor, optionally shortened by a resident count.
-// The binding span includes the largest possible displacement.
+// The binding span covers the displacement and actual length of each segment.
 iree_string_view_t loom_aie4_plan_index(
     const loom_xdna_array_family_t* family, const loom_op_t* op,
     const loom_xdna_dma_facts_t* shim, uint64_t external, uint32_t length,

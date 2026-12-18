@@ -665,6 +665,23 @@ static iree_status_t loom_aie4_select_stream(
         .channel = origin,
         .tile = {(uint16_t)coordinates[0], (uint16_t)coordinates[1]}};
     stream.transfer.binding_span += (uint32_t)indexed->maximum;
+    if (indexed->limit.width) {
+      // A later origin can select a shorter suffix. The movement endpoint
+      // bounds the start of every individual record, including the last.
+      // Its address is binding-relative, while the span starts at the
+      // fixed origin of the entire list.
+      const loom_movement_endpoint_t* endpoint =
+          transfer.descriptor == AIE4_ARRAY_DESCRIPTOR_REF_ARRAY_DMA_LOAD
+              ? &copy->source
+              : &copy->dest;
+      const int64_t last = endpoint->begin_byte_offset.facts.range_hi;
+      if (last >= phase->base_byte_offset) {
+        const uint64_t extent =
+            (uint64_t)(last - phase->base_byte_offset) + transfer.length;
+        stream.transfer.binding_span =
+            iree_min(stream.transfer.binding_span, extent);
+      }
+    }
   } else if (transfer.descriptor == AIE4_ARRAY_DESCRIPTOR_REF_ARRAY_DMA_LOAD) {
     if (copy->cache_policy.cache_temporal ==
             LOOM_CACHE_TEMPORAL_HIGH_TEMPORAL &&
@@ -1745,17 +1762,19 @@ static iree_status_t loom_aie4_emit_stream(loom_builder_t* builder,
     values[count++] = stream->index->tile.row;
     values[count++] =
         stream->index->offset + (uint32_t)traversal->displacement.offset;
-    values[count++] = (uint32_t)traversal->maximum;
     if (traversal->segments > 1 || traversal->limit.width) {
       descriptor = ingress
                        ? AIE4_ARRAY_DESCRIPTOR_REF_ARRAY_FIFO_LOAD_SEGMENTS
                        : AIE4_ARRAY_DESCRIPTOR_REF_ARRAY_FIFO_STORE_SEGMENTS;
+      values[count++] = transfer->binding_span;
       values[count++] = (uint32_t)traversal->displacement.stride;
       if (traversal->limit.width) {
         values[count++] =
             stream->index->offset + (uint32_t)traversal->limit.offset;
         values[count++] = (uint32_t)traversal->limit.stride;
       }
+    } else {
+      values[count++] = (uint32_t)traversal->maximum;
     }
   } else if (stream->partner) {
     descriptor = AIE4_ARRAY_DESCRIPTOR_REF_ARRAY_FIFO_INTERLEAVE;

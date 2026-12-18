@@ -336,7 +336,7 @@ induction variable to the byte origin. For fixed lengths, use a constant
 inner bound and publish only the displacements.
 
 The [segmented stream example](https://github.com/ROCm/hrx-system/blob/main/loom/target/amd/xdna/test/native/segmented_streams.loom)
-gathers four variable-length prefixes, processes them in a two-slot
+gathers twelve variable-length suffixes, processes them in a two-slot
 ring, and scatters the results in reverse order. AIE4 installs one shim
 descriptor per segment and starts the chain once. Two input engines and
 one output engine share each pool of 16 descriptors. AIE2P executes the
@@ -348,6 +348,22 @@ declared maximum. Keep both fields stable through the transfer. The
 compute strand must acquire or publish exactly the sum of the actual
 panel counts. Use the same sizes on both sides. The hardware waits for
 FIFO credits, so a mismatch can stall the program.
+
+A shorter segment can start nearer the end of a buffer. In a 3,072-byte
+buffer, a 256-byte segment at byte 2,816 and a 64-byte segment at byte
+3,008 both end at the buffer boundary. When streaming 64-byte records,
+bound the address of **each record** in the inner loop.
+
+```loom
+%address = index.add %base, %relative : offset
+%offset = index.assume %address [range(%address, 0, 3008)] : offset
+%record = buffer.view %bank[%offset] : buffer -> view<16xi32>
+```
+
+The address range is a promise about every selected segment. AIE4 uses
+the tighter of the bound on individual records and the sum of the
+maximum displacement and maximum segment length. This sets the required
+binding size for both gather and scatter. It adds no device instructions.
 
 ## Return an output slot before the external write completes
 
