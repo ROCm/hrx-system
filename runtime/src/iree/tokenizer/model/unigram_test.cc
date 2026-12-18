@@ -401,18 +401,19 @@ TEST_F(UnigramModelTest, SegmentWithPrefixAndUnreachableEmoji) {
 //===----------------------------------------------------------------------===//
 
 TEST_F(UnigramModelTest, ByteFallbackForUnknown) {
-  // With byte fallback (default), unknown chars become <0xXX> tokens.
   ScopedVocabBuilder builder;
   builder.AddTokenWithScore(0, "a", -1.0f);
-  // Add byte token for 'x' (ASCII 0x78).
   builder.AddTokenWithScore(1, "<0x78>", -5.0f);
   builder.AddTokenWithScore(2, "[UNK]", -10.0f);
+  builder.AddTokenWithScore(3, "<0x78>", -6.0f);
   builder.SetSpecialToken(IREE_TOKENIZER_SPECIAL_TOKEN_UNK, 2);
 
   CreateModel(builder, /*unk_token_id=*/2);
 
-  // "ax" -> "a" + <0x78>
-  TestEncode(model(), "ax", {0, 1}, /*expect_pending_after_encode=*/false);
+  // A repeated Unigram spelling uses its last ID, even at a lower score.
+  // The fallback for 'x' and the literal trie match must agree.
+  TestEncode(model(), "ax<0x78>", {0, 3, 3},
+             /*expect_pending_after_encode=*/false);
 }
 
 TEST_F(UnigramModelTest, ByteFallbackMultibyte) {

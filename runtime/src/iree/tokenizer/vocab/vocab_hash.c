@@ -153,7 +153,8 @@ iree_tokenizer_vocab_hash_t* iree_tokenizer_vocab_hash_initialize(
       (uint32_t)(iree_math_round_up_to_pow2_u64((uint64_t)id_count + 1) - 1);
   memset(hash->slots, 0xFF, slot_bytes);
 
-  // Insert all tokens (skip UNUSED gap slots in sparse vocabs).
+  // Keep early IDs near their home slots. These tend to be the most
+  // frequently queried atoms in a ranked vocabulary.
   for (iree_host_size_t i = 0; i < id_count; ++i) {
     if (iree_any_bit_set(tokens[i].attributes,
                          IREE_TOKENIZER_TOKEN_ATTR_UNUSED)) {
@@ -162,11 +163,21 @@ iree_tokenizer_vocab_hash_t* iree_tokenizer_vocab_hash_initialize(
     uint32_t h = iree_tokenizer_hash(iree_tokenizer_token_string(hash, i));
     iree_host_size_t slot_index = h & hash->slot_mask;
 
-    // Linear probe to find empty slot.
-    while (hash->slots[slot_index] != UINT32_MAX) {
+    // A repeated spelling must find its highest eligible ID first, as in
+    // the prefix trie. Place the new ID ahead of matching fingerprints and
+    // shift those entries forward in their original order. Even distinct
+    // keys remain reachable as no entry moves past an empty slot. Lookup
+    // still compares the full spelling and can skip excluded IDs.
+    uint32_t slot = (h & ~hash->id_mask) | (uint32_t)i;
+    uint32_t previous;
+    while ((previous = hash->slots[slot_index]) != UINT32_MAX) {
+      if (((previous ^ slot) & ~hash->id_mask) == 0) {
+        hash->slots[slot_index] = slot;
+        slot = previous;
+      }
       slot_index = (slot_index + 1) & hash->slot_mask;
     }
-    hash->slots[slot_index] = (h & ~hash->id_mask) | (uint32_t)i;
+    hash->slots[slot_index] = slot;
   }
   IREE_TRACE_ZONE_END(z0);
   return hash;
