@@ -41,15 +41,15 @@ kernel.def target(@physical) @copy_pairs() {
                OpDecorate %_struct_12 Block
                OpMemberDecorate %_struct_12 0 Offset 0
                OpMemberDecorate %_struct_12 0 NonWritable
+               OpDecorate %_ptr_PhysicalStorageBuffer_v2int ArrayStride 8
                OpDecorate %local_invocation_id BuiltIn LocalInvocationId
-               OpDecorate %_ptr_PhysicalStorageBuffer_v2int_0 ArrayStride 8
-               OpDecorate %_struct_40 Block
-               OpMemberDecorate %_struct_40 0 Offset 0
-               OpMemberDecorate %_struct_40 1 Offset 8
-               OpMemberDecorate %_struct_40 2 Offset 16
-               OpMemberDecorate %_struct_40 3 Offset 20
-               OpMemberDecorate %_struct_40 4 Offset 24
-               OpMemberDecorate %_struct_40 5 Offset 28
+               OpDecorate %_struct_38 Block
+               OpMemberDecorate %_struct_38 0 Offset 0
+               OpMemberDecorate %_struct_38 1 Offset 8
+               OpMemberDecorate %_struct_38 2 Offset 16
+               OpMemberDecorate %_struct_38 3 Offset 20
+               OpMemberDecorate %_struct_38 4 Offset 24
+               OpMemberDecorate %_struct_38 5 Offset 28
        %void = OpTypeVoid
           %4 = OpTypeFunction %void
         %int = OpTypeInt 32 1
@@ -67,10 +67,9 @@ kernel.def target(@physical) @copy_pairs() {
      %v3uint = OpTypeVector %uint 3
 %_ptr_Input_v3uint = OpTypePointer Input %v3uint
 %local_invocation_id = OpVariable %_ptr_Input_v3uint Input
-%_ptr_PhysicalStorageBuffer_v2int_0 = OpTypePointer PhysicalStorageBuffer %v2int
- %_struct_40 = OpTypeStruct %v2int %v2int %uint %uint %uint %uint
-%_ptr_PushConstant__struct_40 = OpTypePointer PushConstant %_struct_40
-          %2 = OpVariable %_ptr_PushConstant__struct_40 PushConstant
+ %_struct_38 = OpTypeStruct %v2int %v2int %uint %uint %uint %uint
+%_ptr_PushConstant__struct_38 = OpTypePointer PushConstant %_struct_38
+          %2 = OpVariable %_ptr_PushConstant__struct_38 PushConstant
  %copy_pairs = OpFunction %void None %4
           %5 = OpLabel
          %16 = OpAccessChain %_ptr_PushConstant_v2int %2 %int_0
@@ -80,17 +79,16 @@ kernel.def target(@physical) @copy_pairs() {
          %20 = OpLoad %uint %19 Aligned 4
          %22 = OpAccessChain %_ptr_PhysicalStorageBuffer_v2int %18 %int_0 %20
       %input = OpLoad %v2int %22 Aligned 8
-         %25 = OpIAdd %uint %20 %uint_1
-         %26 = OpAccessChain %_ptr_PhysicalStorageBuffer_v2int %18 %int_0 %25
-     %output = OpLoad %v2int %26 Aligned 8
-         %31 = OpLoad %v3uint %local_invocation_id
-         %32 = OpCompositeExtract %uint %31 0
-       %item = OpBitcast %int %32
-         %36 = OpBitcast %_ptr_PhysicalStorageBuffer_v2int_0 %input
-         %35 = OpPtrAccessChain %_ptr_PhysicalStorageBuffer_v2int_0 %36 %item
-       %pair = OpLoad %v2int %35 Aligned 4
-         %39 = OpBitcast %_ptr_PhysicalStorageBuffer_v2int_0 %output
-         %38 = OpPtrAccessChain %_ptr_PhysicalStorageBuffer_v2int_0 %39 %item
-               OpStore %38 %pair Aligned 4
+         %25 = OpPtrAccessChain %_ptr_PhysicalStorageBuffer_v2int %22 %uint_1
+     %output = OpLoad %v2int %25 Aligned 8
+         %30 = OpLoad %v3uint %local_invocation_id
+         %31 = OpCompositeExtract %uint %30 0
+       %item = OpBitcast %int %31
+         %34 = OpBitcast %_ptr_PhysicalStorageBuffer_v2int %input
+         %33 = OpPtrAccessChain %_ptr_PhysicalStorageBuffer_v2int %34 %item
+       %pair = OpLoad %v2int %33 Aligned 4
+         %37 = OpBitcast %_ptr_PhysicalStorageBuffer_v2int %output
+         %36 = OpPtrAccessChain %_ptr_PhysicalStorageBuffer_v2int %37 %item
+               OpStore %36 %pair Aligned 4
                OpReturn
                OpFunctionEnd

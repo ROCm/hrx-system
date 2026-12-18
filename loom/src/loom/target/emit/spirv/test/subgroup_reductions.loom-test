@@ -45,17 +45,18 @@ kernel.def @subgroup_reductions() {
                OpDecorate %_struct_12 Block
                OpMemberDecorate %_struct_12 0 Offset 0
                OpMemberDecorate %_struct_12 0 NonWritable
+               OpDecorate %_ptr_PhysicalStorageBuffer_v2int ArrayStride 8
                OpDecorate %local_invocation_id BuiltIn LocalInvocationId
                OpDecorate %_ptr_PhysicalStorageBuffer_float ArrayStride 4
-               OpDecorate %44 NoContraction
-               OpDecorate %52 NoContraction
-               OpDecorate %_struct_59 Block
-               OpMemberDecorate %_struct_59 0 Offset 0
-               OpMemberDecorate %_struct_59 1 Offset 8
-               OpMemberDecorate %_struct_59 2 Offset 16
-               OpMemberDecorate %_struct_59 3 Offset 20
-               OpMemberDecorate %_struct_59 4 Offset 24
-               OpMemberDecorate %_struct_59 5 Offset 28
+               OpDecorate %43 NoContraction
+               OpDecorate %51 NoContraction
+               OpDecorate %_struct_58 Block
+               OpMemberDecorate %_struct_58 0 Offset 0
+               OpMemberDecorate %_struct_58 1 Offset 8
+               OpMemberDecorate %_struct_58 2 Offset 16
+               OpMemberDecorate %_struct_58 3 Offset 20
+               OpMemberDecorate %_struct_58 4 Offset 24
+               OpMemberDecorate %_struct_58 5 Offset 28
        %void = OpTypeVoid
           %4 = OpTypeFunction %void
         %int = OpTypeInt 32 1
@@ -79,9 +80,9 @@ kernel.def @subgroup_reductions() {
     %float_0 = OpConstant %float 0
        %bool = OpTypeBool
      %uint_8 = OpConstant %uint 8
- %_struct_59 = OpTypeStruct %v2int %v2int %uint %uint %uint %uint
-%_ptr_PushConstant__struct_59 = OpTypePointer PushConstant %_struct_59
-          %2 = OpVariable %_ptr_PushConstant__struct_59 PushConstant
+ %_struct_58 = OpTypeStruct %v2int %v2int %uint %uint %uint %uint
+%_ptr_PushConstant__struct_58 = OpTypePointer PushConstant %_struct_58
+          %2 = OpVariable %_ptr_PushConstant__struct_58 PushConstant
 %subgroup_reductions = OpFunction %void None %4
           %5 = OpLabel
          %16 = OpAccessChain %_ptr_PushConstant_v2int %2 %int_0
@@ -91,31 +92,30 @@ kernel.def @subgroup_reductions() {
          %20 = OpLoad %uint %19 Aligned 4
          %22 = OpAccessChain %_ptr_PhysicalStorageBuffer_v2int %18 %int_0 %20
       %input = OpLoad %v2int %22 Aligned 8
-         %25 = OpIAdd %uint %20 %uint_1
-         %26 = OpAccessChain %_ptr_PhysicalStorageBuffer_v2int %18 %int_0 %25
-     %output = OpLoad %v2int %26 Aligned 8
-         %31 = OpLoad %v3uint %local_invocation_id
-         %32 = OpCompositeExtract %uint %31 0
-       %lane = OpBitcast %int %32
-         %37 = OpBitcast %_ptr_PhysicalStorageBuffer_float %input
-         %36 = OpPtrAccessChain %_ptr_PhysicalStorageBuffer_float %37 %lane
-      %value = OpLoad %float %36 Aligned 4
+         %25 = OpPtrAccessChain %_ptr_PhysicalStorageBuffer_v2int %22 %uint_1
+     %output = OpLoad %v2int %25 Aligned 8
+         %30 = OpLoad %v3uint %local_invocation_id
+         %31 = OpCompositeExtract %uint %30 0
+       %lane = OpBitcast %int %31
+         %36 = OpBitcast %_ptr_PhysicalStorageBuffer_float %input
+         %35 = OpPtrAccessChain %_ptr_PhysicalStorageBuffer_float %36 %lane
+      %value = OpLoad %float %35 Aligned 4
         %sum = OpGroupNonUniformFAdd %float %uint_3 Reduce %value
-         %43 = OpFOrdLessThan %bool %sum %float_0
-         %44 = OpFSub %float %float_0 %sum
-         %46 = OpBitcast %uint %44
-         %47 = OpBitcast %uint %sum
-         %48 = OpSelect %uint %43 %46 %47
-         %45 = OpBitcast %float %48
-         %49 = OpGroupNonUniformFMul %float %uint_3 ClusteredReduce %45 %uint_8
-         %51 = OpGroupNonUniformLogicalXor %bool %uint_3 ClusteredReduce %43 %uint_8
-         %52 = OpFSub %float %float_0 %49
-         %54 = OpBitcast %uint %52
-         %55 = OpBitcast %uint %49
-         %56 = OpSelect %uint %51 %54 %55
-    %product = OpBitcast %float %56
-         %58 = OpBitcast %_ptr_PhysicalStorageBuffer_float %output
-         %57 = OpPtrAccessChain %_ptr_PhysicalStorageBuffer_float %58 %lane
-               OpStore %57 %product Aligned 4
+         %42 = OpFOrdLessThan %bool %sum %float_0
+         %43 = OpFSub %float %float_0 %sum
+         %45 = OpBitcast %uint %43
+         %46 = OpBitcast %uint %sum
+         %47 = OpSelect %uint %42 %45 %46
+         %44 = OpBitcast %float %47
+         %48 = OpGroupNonUniformFMul %float %uint_3 ClusteredReduce %44 %uint_8
+         %50 = OpGroupNonUniformLogicalXor %bool %uint_3 ClusteredReduce %42 %uint_8
+         %51 = OpFSub %float %float_0 %48
+         %53 = OpBitcast %uint %51
+         %54 = OpBitcast %uint %48
+         %55 = OpSelect %uint %50 %53 %54
+    %product = OpBitcast %float %55
+         %57 = OpBitcast %_ptr_PhysicalStorageBuffer_float %output
+         %56 = OpPtrAccessChain %_ptr_PhysicalStorageBuffer_float %57 %lane
+               OpStore %56 %product Aligned 4
                OpReturn
                OpFunctionEnd

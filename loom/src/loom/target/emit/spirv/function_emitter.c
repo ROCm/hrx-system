@@ -971,9 +971,13 @@ static iree_status_t loom_spirv_emit_address_table_packet(
   IREE_RETURN_IF_ERROR(
       loom_spirv_module_emit_unary_result(state->builder, LOOM_SPIRV_OP_BITCAST,
                                           table_type_id, base.id, &table_id));
+  uint32_t slot_type_id = 0;
+  IREE_RETURN_IF_ERROR(loom_spirv_emit_type_pointer(
+      state->type_context, LOOM_SPIRV_STORAGE_CLASS_PHYSICAL_STORAGE_BUFFER,
+      base.type_id, /*pointer_array_stride=*/0, &slot_type_id));
   uint32_t slot_id = 0;
   IREE_RETURN_IF_ERROR(loom_spirv_module_abi_address_slot(
-      state->type_context, base.type_id, table_id, operands[1].id, &slot_id));
+      state->type_context, slot_type_id, table_id, operands[1].id, &slot_id));
   uint32_t result_id = 0;
   IREE_RETURN_IF_ERROR(loom_spirv_emit_prepare_packet_result(
       state, packet, base.type_id, base.value_type, &result_id));
