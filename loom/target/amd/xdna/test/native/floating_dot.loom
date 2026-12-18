@@ -81,3 +81,74 @@ check.scenario @continue_across_formats {
   }
   check.return
 }
+
+// An 8x8 outer product has a different element in each row and column.
+// Accumulating products across formats exercises both input ports and
+// preserves the correspondence between a live accumulator and its coordinates.
+func.def @outer(%bf: buffer, %fp: buffer, %result: buffer) {
+  %base = index.constant 0 : offset
+  %n = index.constant 8 : index
+  %k = index.constant 1 : index
+  %b = buffer.view %bf[%base] : buffer -> view<16xbf16>
+  %h = buffer.view %fp[%base] : buffer -> view<16xf16>
+  %r = buffer.view %result[%base] : buffer -> view<64xf32>
+  %b0 = vector.load %b[0] : view<16xbf16> -> vector<8xbf16>
+  %b1 = vector.load %b[8] : view<16xbf16> -> vector<8xbf16>
+  %h0 = vector.load %h[0] : view<16xf16> -> vector<8xf16>
+  %h1 = vector.load %h[8] : view<16xf16> -> vector<8xf16>
+  %seed = vector.load %r[0] : view<64xf32> -> vector<64xf32>
+  %x = vector.fragment<lhs> %b0 shape [%n, %k] : vector<8xbf16>
+  %u = vector.fragment<lhs> %h0 shape [%n, %k] : vector<8xf16>
+  %y = vector.fragment<rhs> %b1 shape [%k, %n] : vector<8xbf16>
+  %v = vector.fragment<rhs> %h1 shape [%k, %n] : vector<8xf16>
+  %initial = vector.fragment<init> %seed shape [%n, %n] : vector<64xf32>
+  %bb = vector.mma %x, %y, %initial : vector<8xbf16>, vector<8xbf16>, vector<64xf32>
+  %bh = vector.mma %x, %v, %bb : vector<8xbf16>, vector<8xf16>, vector<64xf32>
+  %hb = vector.mma %u, %y, %bh : vector<8xf16>, vector<8xbf16>, vector<64xf32>
+  %hh = vector.mma %u, %v, %hb : vector<8xf16>, vector<8xf16>, vector<64xf32>
+  vector.store %hh, %r[0] : vector<64xf32>, view<64xf32>
+  func.return
+}
+
+func.def @outer_reference(%bf: buffer, %fp: buffer, %result: buffer) {
+  %base = index.constant 0 : offset
+  %begin = index.constant 0 : index
+  %n = index.constant 8 : index
+  %step = index.constant 1 : index
+  %b = buffer.view %bf[%base] : buffer -> view<2x8xbf16>
+  %h = buffer.view %fp[%base] : buffer -> view<2x8xf16>
+  %r = buffer.view %result[%base] : buffer -> view<8x8xf32>
+  scf.for %i = [%begin to %n step %step] {
+    %b0 = view.load %b[0, %i] : view<2x8xbf16> -> bf16
+    %h0 = view.load %h[0, %i] : view<2x8xf16> -> f16
+    %x = scalar.extf %b0 : bf16 to f32
+    %u = scalar.extf %h0 : f16 to f32
+    %row = scalar.addf %x, %u : f32
+    scf.for %j = [%begin to %n step %step] {
+      %b1 = view.load %b[1, %j] : view<2x8xbf16> -> bf16
+      %h1 = view.load %h[1, %j] : view<2x8xf16> -> f16
+      %y = scalar.extf %b1 : bf16 to f32
+      %v = scalar.extf %h1 : f16 to f32
+      %column = scalar.addf %y, %v : f32
+      %seed = view.load %r[%i, %j] : view<8x8xf32> -> f32
+      %sum = scalar.fmaf %row, %column, %seed : f32
+      view.store %sum, %r[%i, %j] : f32, view<8x8xf32>
+    }
+  }
+  func.return
+}
+
+check.scenario @outer_full_fp16_mantissa {
+  check.requires<hal.target.family> {family = "amd.xdna.aie4"}
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    // The inputs use all ten FP16 fraction bits. Every term and partial
+    // sum still fits in FP32, so the scalar reference can factor the sum.
+    %bf = check.generate.iota offset(-3.0) step(0.125) : tensor<16xbf16>
+    %fp = check.generate.iota offset(1.4951171875) step(-0.0625) : tensor<16xf16>
+    %result = check.generate.iota offset(0.000244140625) step(0.125) : tensor<64xf32>
+    check.compare<@outer, @outer_reference>(%bf, %fp, %result) : (tensor<16xbf16>, tensor<16xf16>, tensor<64xf32>) -> () {
+      check.expect.bitwise actual(%result) expected(%result) : tensor<64xf32>
+    }
+  }
+  check.return
+}

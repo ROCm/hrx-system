@@ -93,6 +93,12 @@ buffer needs no incoming transfer. Partial writes preserve the other bytes.
 The compiler handles alignment in SRAM independently of the caller's buffer
 alignment.
 
+For an outer product, attach eight BF16 values as an 8 × 1 left
+fragment and eight as a 1 × 8 right fragment. Both cores can update a
+row-major 8 × 8 F32 accumulator directly. On AIE4 either factor can
+also be FP16, independently of the other. Two 32-lane multiply-adds
+consume the original 16-bit values and update four rows each.
+
 Both cores accept 8 × 8 byte panels as the left and right operands of
 `vector.mma`. Choose signed or unsigned interpretation independently for
 each panel. The 8 × 8 i32 accumulator can start at zero, take a previous

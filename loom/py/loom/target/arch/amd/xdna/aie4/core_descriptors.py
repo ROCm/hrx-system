@@ -847,7 +847,7 @@ _OPERATIONS = (
             (Register("s1", "x", part),),
             register_transfer=True,
         )
-        for width, _, _, _ in _SCALAR_TRANSFERS
+        for width in (8, 16, 32, 64, 128)
         for suffix, part in (("", None), (".y.low", 0))
         if part is None or width == 32
     ),

@@ -576,7 +576,9 @@ check.scenario @bfloat_lookup_arithmetic_values {
 // Independent dots at three packet widths retain lane order and a runtime
 // accumulator. The wider packets reuse the same inputs, so every lane has a
 // corresponding scalar observation without forcing a particular instruction.
-func.def @bfloat_pair_packets(%lhs_buffer: buffer, %rhs_buffer: buffer, %initial_buffer: buffer, %output_buffer: buffer) {
+func.def @bfloat_pair_packets(%x: buffer, %y: buffer, %seed: buffer, %out: buffer) {
+  // Each packet rereads the same inputs after storing earlier results.
+  %lhs_buffer, %rhs_buffer, %initial_buffer, %output_buffer = buffer.assume.noalias %x, %y, %seed, %out : buffer, buffer, buffer, buffer
   %base = index.constant 0 : offset
   %lhs = buffer.view %lhs_buffer[%base] : buffer -> view<32xbf16>
   %rhs = buffer.view %rhs_buffer[%base] : buffer -> view<32xbf16>
