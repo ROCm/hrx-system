@@ -775,6 +775,7 @@ class EmitDescriptorOp:
             for descriptor in (
                 materializer.const_coordinate,
                 materializer.add_coordinate,
+                materializer.add_coordinate_nuw,
                 materializer.mul_coordinate,
                 materializer.shl_coordinate,
                 materializer.index_to_coordinate,
@@ -1392,6 +1393,10 @@ def _validate_address_materializer(
     )
     for subject, descriptor in (
         ("source-memory address-coordinate add", materializer.add_coordinate),
+        (
+            "source-memory address-coordinate nonwrapping add",
+            materializer.add_coordinate_nuw,
+        ),
         (
             "source-memory address-coordinate multiply",
             materializer.mul_coordinate,

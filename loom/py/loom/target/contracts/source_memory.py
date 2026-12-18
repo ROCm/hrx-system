@@ -163,6 +163,9 @@ class SourceMemoryAddressMaterializer:
     coordinate_unit_byte_count: int = 1
     coordinate_minimum: int = _I64_MIN
     coordinate_maximum: int = _I64_MAX
+    # The accepted coordinate range bounds the sum in the unsigned carrier.
+    # Use this add only with a nonnegative accumulator and positive bias.
+    add_coordinate_nuw: Descriptor | None = None
     shl_coordinate: Descriptor | None = None
     index_to_coordinate: Descriptor | None = None
     integer_conversions: tuple[SourceMemoryIntegerConversion, ...] = ()

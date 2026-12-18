@@ -189,6 +189,7 @@ def storage_buffer_transfer_addresses(
         index,
         base=SourceMemoryAddressBase.BUFFER,
         coordinate_minimum=0,
+        add_coordinate_nuw=logical_core_descriptor("spirv.op_iadd.nuw.i32"),
         address=logical_core_descriptor(
             f"spirv.op_in_bounds_access_chain.storage_buffer.{packet.suffix}.address_index"
         ),
@@ -202,6 +203,7 @@ def source_memory_address_feature_guards(
     descriptors = (
         materializer.const_coordinate,
         materializer.add_coordinate,
+        materializer.add_coordinate_nuw,
         materializer.mul_coordinate,
         materializer.shl_coordinate,
         materializer.index_to_coordinate,

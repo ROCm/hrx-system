@@ -3001,6 +3001,7 @@ def test_source_memory_rows_split_complete_address_materializer() -> None:
     assert ".const_coordinate_descriptor_ref = 0" in materializer_fields
     assert (".const_coordinate_immediate_string_ref = TEST_STRING_I32_VALUE") in materializer_fields
     assert ".add_coordinate_descriptor_ref = 1" in materializer_fields
+    assert ".add_coordinate_nuw_descriptor_ref = 65535" in materializer_fields
     assert ".shl_coordinate_descriptor_ref = 65535" in materializer_fields
     assert ".index_to_coordinate_descriptor_ref = 65535" in materializer_fields
     assert ".address_descriptor_ref = 1" in materializer_fields

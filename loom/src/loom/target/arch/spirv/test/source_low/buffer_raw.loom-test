@@ -145,7 +145,7 @@ low.func.def target<spirv.logical.core>(@storage) abi(shader_entry_point) @bound
   %27 = OpUConvert.storage_buffer.i32.u8 %byte
   %28 = OpCopyObject.i32 %word : reg<spirv.id>
   %29 = OpConstant.i32 3 : reg<spirv.id : index>
-  %30 = OpIAdd %28, %29 : reg<spirv.id>
+  %30 = OpIAdd.nuw %28, %29 : reg<spirv.id>
   %31 = OpInBoundsAccessChain.storage_buffer.u8.address_index %target, %30
   OpStore.storage_buffer.u8 %31, %27
   return
@@ -251,6 +251,8 @@ low.func.def target<spirv.logical.core>(@storage) abi(shader_entry_point) @share
 
 // Only the complete displacement determines whether an interior origin
 // can be indexed as an array. The same term can participate in both forms.
+// A negative position plus 16 wraps as an unsigned word. The store is
+// in bounds, but its addition cannot promise NoUnsignedWrap.
 spirv.target<vulkan1_3_glsl450> @storage {contract_feature_bits = 134}
 
 func.def target(@storage) @shifted_byte(%data: buffer, %position: index) where [range(%position, -16, 15)] {

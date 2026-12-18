@@ -704,6 +704,8 @@ typedef struct loom_low_lower_source_memory_address_materializer_t {
   loom_low_lower_descriptor_ref_t const_coordinate_descriptor_ref;
   // Descriptor ref used to add complete address coordinate values.
   loom_low_lower_descriptor_ref_t add_coordinate_descriptor_ref;
+  // Optional unsigned nonwrapping add for a proven final displacement.
+  loom_low_lower_descriptor_ref_t add_coordinate_nuw_descriptor_ref;
   // Descriptor ref used to multiply complete address coordinate values.
   loom_low_lower_descriptor_ref_t mul_coordinate_descriptor_ref;
   // Descriptor ref used to shift complete address coordinate values.

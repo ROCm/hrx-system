@@ -2293,6 +2293,13 @@ SPIRV_LOGICAL_CORE_DESCRIPTOR_SET = DescriptorSet(
         *(_extended_math_descriptor(row) for row in EXTENDED_MATH_INSTRUCTIONS),
         *_carrier_copy_descriptors(),
         _binary_same_type_descriptor(
+            key="spirv.op_iadd.nuw.i32",
+            mnemonic="OpIAdd.nuw",
+            semantic_tag="spirv.op_iadd.nuw.i32",
+            operands=(_id_result(), _id_operand("lhs"), _id_operand("rhs")),
+            result_value_type=_scalar_result_value_type("i32"),
+        ),
+        _binary_same_type_descriptor(
             key="spirv.op_iadd.storage_buffer.byte_offset",
             mnemonic="OpIAdd.storage_buffer.byte_offset",
             semantic_tag="spirv.op_iadd.storage_buffer.byte_offset",

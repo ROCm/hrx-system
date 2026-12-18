@@ -91,6 +91,8 @@ enum loom_spirv_packet_flag_bits_e {
   LOOM_SPIRV_PACKET_FLAG_FP_FAST_MATH_NONE = 1u << 2,
   // Vulkan applies SignedZeroInfNanPreserve to this arithmetic instruction.
   LOOM_SPIRV_PACKET_FLAG_SPECIAL_VALUE_CONTROLLED = 1u << 3,
+  // The selected integer instruction cannot overflow its unsigned carrier.
+  LOOM_SPIRV_PACKET_FLAG_NO_UNSIGNED_WRAP = 1u << 4,
 };
 typedef uint8_t loom_spirv_packet_flags_t;
 

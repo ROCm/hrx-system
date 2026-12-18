@@ -205,7 +205,8 @@ kernel.def target(@storage) @raw_byte_at_address() {
 // ====
 
 // Each displacement indexes two physical byte arrays without Int64.
-// Preserve the shared product and addend across the four transfers.
+// Share the product and sum. Only the final +2 needs NoUnsignedWrap
+// to fold into both transfers after adding their full device addresses.
 spirv.target<vulkan1_3_glsl450> @storage {contract_feature_bits = 134}
 
 kernel.def target(@storage) export("main") @main() {
@@ -240,7 +241,7 @@ kernel.def target(@storage) export("main") @main() {
                OpExtension "SPV_KHR_physical_storage_buffer"
                OpExtension "SPV_KHR_8bit_storage"
                OpMemoryModel PhysicalStorageBuffer64 GLSL450
-               OpEntryPoint GLCompute %main "main" %global_invocation_id
+               OpEntryPoint GLCompute %main "main" %global_invocation_id %2
                OpExecutionMode %main LocalSize 64 1 1
                OpName %main "main"
                OpName %prefix "prefix"
@@ -267,6 +268,7 @@ kernel.def target(@storage) export("main") @main() {
                OpDecorate %_runtimearr_uchar ArrayStride 1
                OpMemberDecorate %_struct_47 0 Offset 0
                OpDecorate %_struct_47 Block
+               OpDecorate %58 NoUnsignedWrap
                OpDecorate %_arr_uint_uint_1_0 ArrayStride 4
                OpDecorate %_struct_70 Block
                OpMemberDecorate %_struct_70 0 Offset 0

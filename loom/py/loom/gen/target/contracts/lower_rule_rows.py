@@ -552,6 +552,7 @@ def source_memory_address_materializer_row(
         f".const_coordinate_immediate_string_ref = {immediate_string_ref}",
         f".const_coordinate_descriptor_ref = {_descriptor_ref_index(descriptor_refs, row.const_coordinate)}",
         f".add_coordinate_descriptor_ref = {_descriptor_ref_index(descriptor_refs, row.add_coordinate)}",
+        f".add_coordinate_nuw_descriptor_ref = {_descriptor_ref_index(descriptor_refs, row.add_coordinate_nuw)}",
         f".mul_coordinate_descriptor_ref = {_descriptor_ref_index(descriptor_refs, row.mul_coordinate)}",
         f".shl_coordinate_descriptor_ref = {_descriptor_ref_index(descriptor_refs, row.shl_coordinate)}",
         f".index_to_coordinate_descriptor_ref = {_descriptor_ref_index(descriptor_refs, row.index_to_coordinate)}",
@@ -588,6 +589,7 @@ def descriptor_ref_keys(table: CompiledLowerRuleSet, source_contract: ContractFr
                 for descriptor in (
                     materializer.const_coordinate,
                     materializer.add_coordinate,
+                    materializer.add_coordinate_nuw,
                     materializer.mul_coordinate,
                     materializer.shl_coordinate,
                     materializer.index_to_coordinate,

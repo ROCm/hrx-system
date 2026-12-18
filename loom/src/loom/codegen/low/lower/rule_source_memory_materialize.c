@@ -1023,9 +1023,24 @@ loom_low_lower_rule_materialize_source_memory_complete_coordinate(
     if (accumulator == LOOM_VALUE_ID_INVALID) {
       accumulator = static_value;
     } else {
+      // Matching bounded the sum. For a positive residual bias, the
+      // accumulator is nonnegative iff the sum is at least that bias. An
+      // interior position such as -1 + 1 is valid but wraps as unsigned.
+      loom_low_lower_descriptor_ref_t add =
+          materializer->add_coordinate_descriptor_ref;
+      int64_t minimum = 0;
+      if (materializer->add_coordinate_nuw_descriptor_ref !=
+              LOOM_LOW_LOWER_DESCRIPTOR_REF_NONE &&
+          static_byte_offset > 0 &&
+          iree_checked_add_i64(
+              source_memory_access->dynamic_byte_facts.range_lo,
+              source_memory_access->static_byte_offset, &minimum) &&
+          minimum >= static_byte_offset) {
+        add = materializer->add_coordinate_nuw_descriptor_ref;
+      }
       IREE_RETURN_IF_ERROR(loom_low_lower_rule_source_memory_emit_binary_op(
-          context, rule_set, materializer->add_coordinate_descriptor_ref,
-          accumulator, static_value, source_op->location, &accumulator));
+          context, rule_set, add, accumulator, static_value,
+          source_op->location, &accumulator));
     }
   }
 

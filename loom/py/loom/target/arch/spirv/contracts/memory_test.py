@@ -42,6 +42,9 @@ def test_every_native_transfer_has_bounded_and_wide_addressing() -> None:
             (address.coordinate_type, memory.dynamic_term_count_minimum)
         )
         width = memory.element_byte_count * memory.vector_lane_count
+        assert (address.add_coordinate_nuw is not None) == (
+            address.base is SourceMemoryAddressBase.BUFFER
+        )
         if address.base is SourceMemoryAddressBase.BUFFER:
             assert width == address.coordinate_unit_byte_count == 1
             assert address.coordinate_minimum == 0

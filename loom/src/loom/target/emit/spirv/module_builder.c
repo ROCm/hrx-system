@@ -235,6 +235,9 @@ iree_status_t loom_spirv_module_builder_prepare(
   }
   loom_spirv_feature_set_prepare(builder->required_feature_bits,
                                  preferred_model, &builder->feature_set);
+  builder->feature_set.minimum_spirv_version =
+      iree_max(builder->feature_set.minimum_spirv_version,
+               builder->required_spirv_version);
   if (builder->required_memory_model == LOOM_SPIRV_MEMORY_MODEL_GLSL450 &&
       builder->feature_set.memory_model == LOOM_SPIRV_MEMORY_MODEL_VULKAN) {
     return loom_target_artifact_emit_requirement(

@@ -436,11 +436,20 @@ static iree_status_t loom_spirv_emit_boolean_constant_packet(
       loom_spirv_packet_row_result_type(row));
 }
 
-// Per-instruction controls preserve special values and destination rounding.
+// Integer range proofs and floating-point controls decorate the result ID.
 // NoContraction and FPFastMathMode are mutually exclusive in SPIR-V.
 static iree_status_t loom_spirv_emit_arithmetic_decoration(
     loom_spirv_emit_state_t* state, const loom_low_descriptor_packet_t* packet,
     const loom_spirv_packet_row_t* row, uint32_t result_id) {
+  if (iree_any_bit_set(row->flags, LOOM_SPIRV_PACKET_FLAG_NO_UNSIGNED_WRAP)) {
+    state->builder->required_spirv_version = iree_max(
+        state->builder->required_spirv_version, LOOM_SPIRV_VERSION_1_4);
+    const uint32_t operands[] = {result_id,
+                                 LOOM_SPIRV_DECORATION_NO_UNSIGNED_WRAP};
+    return loom_spirv_binary_write_instruction(
+        loom_spirv_emit_section(state, LOOM_SPIRV_MODULE_SECTION_ANNOTATION),
+        LOOM_SPIRV_OP_DECORATE, operands, IREE_ARRAYSIZE(operands));
+  }
   if (iree_any_bit_set(row->flags, LOOM_SPIRV_PACKET_FLAG_FP_FAST_MATH_NONE)) {
     const uint32_t operands[] = {result_id,
                                  LOOM_SPIRV_DECORATION_FP_FAST_MATH_MODE,
@@ -1903,7 +1912,7 @@ iree_status_t loom_spirv_emit_entry_interfaces(
     loom_spirv_module_builder_t* builder, iree_arena_allocator_t* arena,
     iree_diagnostic_emitter_t emitter, bool* accepted) {
   const bool all_globals =
-      builder->feature_set.minimum_spirv_version >= UINT32_C(0x00010400);
+      builder->feature_set.minimum_spirv_version >= LOOM_SPIRV_VERSION_1_4;
   uint32_t inline_operands[16];
   uint32_t* overflow_operands = NULL;
   iree_host_size_t capacity = 0;

@@ -274,6 +274,7 @@ class _PacketRow:
     # Fixed instruction literal following the typed value operands.
     trailing_literal: str | None = None
     memory_alignment: int = 0
+    no_unsigned_wrap: bool = False
     no_contraction: bool = False
     contraction_controlled: bool = False
     # Preserve special values and evaluation order with FPFastMathMode None.
@@ -380,6 +381,8 @@ class _PacketRow:
         if self.memory_alignment:
             lines.append(f"            .memory_alignment = {self.memory_alignment},")
         flags = []
+        if self.no_unsigned_wrap:
+            flags.append("LOOM_SPIRV_PACKET_FLAG_NO_UNSIGNED_WRAP")
         if self.no_contraction:
             flags.append("LOOM_SPIRV_PACKET_FLAG_NO_CONTRACTION")
         if self.contraction_controlled:
@@ -1206,8 +1209,17 @@ def _builtin_scalar_index_rows() -> list[_PacketRow]:
 
 
 def _coordinate_binary_rows() -> list[_PacketRow]:
+    i32 = _value_type("LOOM_SPIRV_VALUE_CLASS_SCALAR", "LOOM_SPIRV_SCALAR_TYPE_S32")
     offset64_value = _offset64_value()
     rows = [
+        _PacketRow(
+            "spirv.op_iadd.nuw.i32",
+            opcode="LOOM_SPIRV_OP_I_ADD",
+            form="LOOM_SPIRV_PACKET_FORM_BINARY_LHS_TYPE",
+            result_type=i32,
+            operand_types=(i32, i32),
+            no_unsigned_wrap=True,
+        ),
         _PacketRow(
             "spirv.op_iadd.offset64",
             opcode="LOOM_SPIRV_OP_I_ADD",

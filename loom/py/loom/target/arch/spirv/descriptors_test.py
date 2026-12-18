@@ -578,6 +578,7 @@ def test_result_asm_recipes_cover_every_spirv_descriptor_family() -> None:
     expected_recipes.update(extended_math_recipes)
 
     add_carrier_only("spirv.op_copy_object.offset64")
+    add_scalar_recipe("spirv.op_iadd.nuw.i32", "i32")
     add_scalar_recipe("spirv.op_imul_add.i32", "i32")
     for opcode in ("iadd", "isub", "imul"):
         add_carrier_only(f"spirv.op_{opcode}.offset64")
