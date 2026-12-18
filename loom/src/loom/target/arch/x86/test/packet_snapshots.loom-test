@@ -120,3 +120,30 @@ func.def target(@target) @staged(%storage: buffer) {
   vector.store %38, %a[129] : vector<8xi32>, view<272xi32>
   func.return
 }
+
+// ====
+// RUN: pass target-legalize{mode=eager},unroll-scf-for,canonicalize,dce
+
+// The loop writes on both sides of a native packet boundary. Exposing the
+// positions before splitting the carried bank eliminates both updates.
+x86.target<avx2> @target
+
+func.def target(@target) @unrolled_bank(%replacement: f32) -> (f32) {
+  %begin = index.constant 3 : index
+  %end = index.constant 5 : index
+  %step = index.constant 1 : index
+  %initial = vector.splatf 0.0 : vector<5xf32>
+  %bank = scf.for %slot = [%begin to %end step %step](%current = %initial : vector<5xf32>) -> (vector<5xf32>) unroll {
+    %next = vector.insert %replacement into %current[%slot] : f32, vector<5xf32>
+    scf.yield %next : vector<5xf32>
+  }
+  %last = vector.extract %bank[3] : vector<5xf32> -> f32
+  func.return %last : f32
+}
+
+// ----
+x86.target<avx2> @target
+
+func.def target(@target) @unrolled_bank(%replacement: f32) -> (f32) {
+  func.return %replacement : f32
+}
