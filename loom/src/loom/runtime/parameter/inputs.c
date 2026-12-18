@@ -126,7 +126,7 @@ iree_device_size_t loom_runtime_weight_inputs_staging_alignment(
 typedef struct loom_runtime_weight_inputs_module_t {
   // Native VM module prefix.
   iree_vm_module_t base;
-  // Allocator owning only this module, not the borrowed input plan.
+  // Allocator for this module and the output slices it transfers.
   iree_allocator_t host_allocator;
   // Descriptor borrowing static callable and export tables.
   iree_vm_module_descriptor_t descriptor;
@@ -136,24 +136,79 @@ typedef struct loom_runtime_weight_inputs_module_t {
   loom_runtime_weight_inputs_t* inputs;
   // Capture is available only during a serialized weight policy invocation.
   bool active;
-  // Current tensor's partial range and aligned staging extent.
-  loom_runtime_weight_input_recipe_t recipe;
+  // Output slices and pending inputs for the current weight policy.
+  loom_runtime_weight_capture_t capture;
+  // Capacity of capture.slices.values until ownership leaves the module.
+  iree_host_size_t slice_capacity;
 } loom_runtime_weight_inputs_module_t;
 
 void loom_runtime_weight_inputs_module_begin(iree_vm_module_t* base) {
   loom_runtime_weight_inputs_module_t* module =
       (loom_runtime_weight_inputs_module_t*)base;
   module->active = true;
-  module->recipe = (loom_runtime_weight_input_recipe_t){
+  module->capture.pending = (loom_runtime_weight_input_recipe_t){
       .first = module->inputs->count, .alignment = 1};
 }
 
-loom_runtime_weight_input_recipe_t loom_runtime_weight_inputs_module_take(
+loom_runtime_weight_capture_t loom_runtime_weight_inputs_module_take(
     iree_vm_module_t* base) {
   loom_runtime_weight_inputs_module_t* module =
       (loom_runtime_weight_inputs_module_t*)base;
+  const loom_runtime_weight_capture_t capture = module->capture;
   module->active = false;
-  return module->recipe;
+  module->capture = (loom_runtime_weight_capture_t){0};
+  module->slice_capacity = 0;
+  return capture;
+}
+
+iree_status_t loom_runtime_weight_capture_validate(
+    const loom_runtime_weight_capture_t* capture, bool has_command,
+    int64_t policy_length, iree_string_view_t key,
+    iree_device_size_t tensor_length) {
+  const loom_runtime_weight_input_recipe_t* inputs = &capture->pending;
+  if (capture->slices.count) {
+    if (!has_command) {
+      return iree_make_status(
+          IREE_STATUS_INVALID_ARGUMENT,
+          "weight output slices for '%.*s' require a preparation command",
+          (int)key.size, key.data);
+    }
+    if (inputs->count) {
+      return iree_make_status(
+          IREE_STATUS_INVALID_ARGUMENT,
+          "weight '%.*s' has inputs after its last output slice", (int)key.size,
+          key.data);
+    }
+    if (capture->byte_length != tensor_length) {
+      return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                              "weight output slices for '%.*s' cover %" PRIu64
+                              " of %" PRIu64 " reflected bytes",
+                              (int)key.size, key.data,
+                              (uint64_t)capture->byte_length,
+                              (uint64_t)tensor_length);
+    }
+  }
+  if (!has_command && !inputs->count) {
+    if (policy_length != 0) {
+      return iree_make_status(
+          IREE_STATUS_INVALID_ARGUMENT,
+          "canonical weight '%.*s' must return zero byte length", (int)key.size,
+          key.data);
+    }
+  } else if (policy_length <= 0 || (uint64_t)policy_length != tensor_length) {
+    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                            "weight policy for '%.*s' requires %" PRId64
+                            " bytes, reflected parameter has %" PRIu64,
+                            (int)key.size, key.data, policy_length,
+                            (uint64_t)tensor_length);
+  } else if (!has_command && (inputs->byte_length != tensor_length ||
+                              inputs->payload_length != tensor_length)) {
+    return iree_make_status(
+        IREE_STATUS_INVALID_ARGUMENT,
+        "direct weight inputs must cover '%.*s' without gaps", (int)key.size,
+        key.data);
+  }
+  return iree_ok_status();
 }
 
 iree_status_t loom_runtime_weight_inputs_reserve_staging(
@@ -208,21 +263,22 @@ static iree_status_t loom_runtime_weight_inputs_reserve(
     loom_runtime_weight_inputs_module_t* module, uint64_t length,
     int64_t alignment, iree_device_size_t* out_target) {
   loom_runtime_weight_inputs_t* inputs = module->inputs;
+  const loom_runtime_weight_input_recipe_t* recipe = &module->capture.pending;
   if (!length) {
     return iree_make_status(IREE_STATUS_OUT_OF_RANGE,
                             "weight input must not be empty");
   }
   if (alignment <= 0 || (alignment & (alignment - 1)) ||
-      module->recipe.byte_length > INT64_MAX - (uint64_t)(alignment - 1)) {
+      recipe->byte_length > INT64_MAX - (uint64_t)(alignment - 1)) {
     return iree_make_status(
         IREE_STATUS_INVALID_ARGUMENT,
         "weight input requires addressable power-of-two alignment");
   }
   const iree_device_size_t target =
-      iree_device_align(module->recipe.byte_length, alignment);
+      iree_device_align(recipe->byte_length, alignment);
   // Leave every captured extent addressable after final lane alignment as well.
   const uint64_t maximum_alignment =
-      iree_max(module->recipe.alignment, (uint64_t)alignment);
+      iree_max(recipe->alignment, (uint64_t)alignment);
   if (length > INT64_MAX - target ||
       target + length > INT64_MAX - (maximum_alignment - 1) ||
       inputs->count == UINT32_MAX) {
@@ -244,6 +300,7 @@ static void loom_runtime_weight_inputs_append(
     const iree_io_parameter_index_entry_t* entry, uint64_t offset,
     uint64_t length, iree_device_size_t target, uint64_t alignment) {
   loom_runtime_weight_inputs_t* inputs = module->inputs;
+  loom_runtime_weight_input_recipe_t* recipe = &module->capture.pending;
   inputs->values[inputs->count++] = (loom_runtime_weight_input_t){
       .entry = entry,
       .span = {.parameter_offset = offset,
@@ -251,10 +308,10 @@ static void loom_runtime_weight_inputs_append(
                .length = length},
       .source = source,
   };
-  ++module->recipe.count;
-  module->recipe.byte_length = target + length;
-  module->recipe.payload_length += length;
-  module->recipe.alignment = iree_max(module->recipe.alignment, alignment);
+  ++recipe->count;
+  recipe->byte_length = target + length;
+  recipe->payload_length += length;
+  recipe->alignment = iree_max(recipe->alignment, alignment);
 }
 
 static iree_status_t loom_runtime_weight_inputs_capture(
@@ -355,6 +412,35 @@ static iree_status_t loom_runtime_weight_inputs_capture_buffer(
   return status;
 }
 
+static iree_status_t loom_runtime_weight_inputs_output(
+    loom_runtime_weight_inputs_module_t* module, int64_t byte_length) {
+  if (!module->capture.pending.count || byte_length <= 0) {
+    return iree_make_status(
+        IREE_STATUS_INVALID_ARGUMENT,
+        "weight output requires captured inputs and a positive byte length");
+  }
+  if ((uint64_t)byte_length > INT64_MAX - module->capture.byte_length) {
+    return iree_make_status(IREE_STATUS_OUT_OF_RANGE,
+                            "weight output exceeds the maximum tensor length");
+  }
+  IREE_RETURN_IF_ERROR(loom_runtime_weight_inputs_reserve_staging(
+      module->inputs, module->capture.pending));
+  loom_runtime_weight_slices_t* slices = &module->capture.slices;
+  if (slices->count == module->slice_capacity) {
+    IREE_RETURN_IF_ERROR(iree_allocator_grow_array(
+        module->host_allocator, slices->count + 1, sizeof(*slices->values),
+        &module->slice_capacity, (void**)&slices->values));
+  }
+  slices->values[slices->count++] = (loom_runtime_weight_slice_t){
+      .byte_length = byte_length,
+      .inputs = module->capture.pending,
+  };
+  module->capture.byte_length += byte_length;
+  module->capture.pending = (loom_runtime_weight_input_recipe_t){
+      .first = module->inputs->count, .alignment = 1};
+  return iree_ok_status();
+}
+
 static iree_status_t loom_runtime_weight_inputs_module_start(
     iree_vm_module_t* base,
     const iree_vm_module_function_start_params_t* params,
@@ -371,6 +457,9 @@ static iree_status_t loom_runtime_weight_inputs_module_start(
   } else if (params->function_ordinal == 3) {
     IREE_RETURN_IF_ERROR(
         loom_runtime_weight_inputs_capture_buffer(module, call));
+  } else if (params->function_ordinal == 4) {
+    IREE_RETURN_IF_ERROR(loom_runtime_weight_inputs_output(
+        module, (int64_t)iree_vm_call_value_argument_load(call, 0)));
   } else {
     const iree_io_parameter_index_entry_t* entry = NULL;
     IREE_RETURN_IF_ERROR(
@@ -415,37 +504,42 @@ static const iree_vm_module_signature_type_t inputs_input_arguments[] = {
     {IREE_VM_SCALAR_TYPE_I64, 0}, {IREE_VM_SCALAR_TYPE_I64, 0},
     {IREE_VM_SCALAR_TYPE_I64, 0}, {IREE_VM_SCALAR_TYPE_I64, 0},
     {IREE_VM_SCALAR_TYPE_I64, 0}};
-static const iree_vm_module_signature_type_t inputs_input_results[] = {
+static const iree_vm_module_signature_type_t inputs_extent[] = {
     {IREE_VM_SCALAR_TYPE_I64, 0}};
 static const iree_vm_module_signature_type_t inputs_buffer_arguments[] = {
     {IREE_VM_MODULE_SIGNATURE_TYPE_KIND_REF, 0}, {IREE_VM_SCALAR_TYPE_I64, 0}};
 static const iree_vm_module_callable_type_declaration_t inputs_callables[] = {
     {.signature = {.results = {inputs_count_results, 1, 1, 0, 0}}},
+    {.signature = {.arguments = {inputs_extent, 1, 1, 0, 0}}},
     {.signature = {.arguments = {inputs_buffer_arguments, 2, 1, 1, 0},
-                   .results = {inputs_input_results, 1, 1, 0, 0}}},
+                   .results = {inputs_extent, 1, 1, 0, 0}}},
     {.signature = {.arguments = {inputs_parameter_arguments, 4, 3, 1, 0},
                    .results = {inputs_parameter_results, 2, 1, 1, 0}}},
     {.signature = {.arguments = {inputs_input_arguments, 7, 6, 1, 0},
-                   .results = {inputs_input_results, 1, 1, 0, 0}}},
+                   .results = {inputs_extent, 1, 1, 0, 0}}},
 };
 static const iree_vm_module_export_declaration_t inputs_exports[] = {
     {.export_name = IREE_SVL("count"),
      .callable_type_ordinal = 0,
      .function_ordinal = 0},
     {.export_name = IREE_SVL("input"),
-     .callable_type_ordinal = 3,
+     .callable_type_ordinal = 4,
      .function_ordinal = 2},
     {.export_name = IREE_SVL("input_buffer"),
-     .callable_type_ordinal = 1,
-     .function_ordinal = 3},
-    {.export_name = IREE_SVL("parameter"),
      .callable_type_ordinal = 2,
+     .function_ordinal = 3},
+    {.export_name = IREE_SVL("output"),
+     .callable_type_ordinal = 1,
+     .function_ordinal = 4},
+    {.export_name = IREE_SVL("parameter"),
+     .callable_type_ordinal = 3,
      .function_ordinal = 1},
 };
 
 static void loom_runtime_weight_inputs_module_destroy(iree_vm_module_t* base) {
   loom_runtime_weight_inputs_module_t* module =
       (loom_runtime_weight_inputs_module_t*)base;
+  iree_allocator_free(module->host_allocator, module->capture.slices.values);
   iree_allocator_free(module->host_allocator, module);
 }
 static void loom_runtime_weight_inputs_query_export(
@@ -500,10 +594,10 @@ iree_status_t loom_runtime_weight_inputs_module_create(
       .name = IREE_SVL("weights"),
       .flags = IREE_VM_MODULE_FLAG_LINKABLE,
       .ref_types = {&module->types.buffer, 1},
-      .counts = {.function_count = 4,
-                 .callable_type_count = 4,
-                 .export_count = 4,
-                 .callable_fields = {.value_count = 14, .ref_count = 4}},
+      .counts = {.function_count = IREE_ARRAYSIZE(inputs_exports),
+                 .callable_type_count = IREE_ARRAYSIZE(inputs_callables),
+                 .export_count = IREE_ARRAYSIZE(inputs_exports),
+                 .callable_fields = {.value_count = 15, .ref_count = 4}},
   };
   iree_status_t status = iree_vm_module_initialize(
       &inputs_module_vtable, &module->descriptor, &module->base);

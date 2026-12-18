@@ -182,6 +182,32 @@ TEST_P(WindowedWeightsTest, CapturedSourcesWaitForEveryDestinationSlab) {
   }
 }
 
+TEST_P(WindowedWeightsTest, PrepareSlicesIntoOneSharedTensorAcrossSlabs) {
+  ASSERT_NO_FATAL_FAILURE(WriteWindowedCheckpoint(path_.path()));
+  IREE_ASSERT_OK(Compile(0, "windowed"));
+  IREE_ASSERT_OK(Compile(1, "windowed"));
+  const loom_runtime_weight_root_t roots[] = {Root(0, 0), Root(1, 0)};
+  IREE_ASSERT_OK(
+      CreateRoots(0, 2, roots, {path_.path()}, "sliced_policy.loom"));
+  EXPECT_EQ(loom_runtime_weights_parameter_count(plans_[0]), 3u);
+  // Four reusable lanes for eight independently prepared slices. Each
+  // holds a padded scalar header followed by 65537 checkpoint words.
+  EXPECT_EQ(
+      loom_runtime_weights_activation_workspace(plans_[0]).allocation_size,
+      4 * iree_device_align(64 + 65537 * 4, 64));
+  IREE_ASSERT_OK(Register(0, 0, 1));
+  IREE_ASSERT_OK(loom_runtime_residency_acquire_wait(residencies_[0]));
+  ASSERT_NO_FATAL_FAILURE(VerifyWindowedStorage(true));
+  Run(1, 625318);
+  loom_runtime_residency_release(residencies_[0]);
+  EXPECT_EQ(loom_runtime_weights_activity(plans_[0]).prepared_bytes, 2097184u);
+  if (GetParam()) {
+    ASSERT_NO_FATAL_FAILURE(Reload());
+    ASSERT_NO_FATAL_FAILURE(VerifyWindowedStorage(true));
+    Run(1, 625318);
+  }
+}
+
 TEST_P(WindowedWeightsTest, DirectSourcesAndHostSnapshotsNeedNoStaging) {
   ASSERT_NO_FATAL_FAILURE(WriteWindowedCheckpoint(path_.path()));
   ASSERT_NO_FATAL_FAILURE(

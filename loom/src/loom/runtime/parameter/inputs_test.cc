@@ -56,8 +56,8 @@ class WeightInputsTest : public ::testing::Test {
         loomc_allocator_from_iree(allocator_), &target_environment_)));
     IREE_ASSERT_OK(loom_runtime_weight_inputs_module_create(
         inputs_, environment_, allocator_, &module_));
-    const iree_string_view_t roots[] = {IREE_SV("capture"),
-                                        IREE_SV("capture_buffer")};
+    const iree_string_view_t roots[] = {
+        IREE_SV("capture"), IREE_SV("capture_buffer"), IREE_SV("close_slice")};
     IREE_ASSERT_OK(loom_runtime_program_allocate(
         target_environment_, environment_, &sources_,
         iree_make_cstring_view(FLAG_input_policy), IREE_ARRAYSIZE(roots), roots,
@@ -180,6 +180,17 @@ class WeightInputsTest : public ::testing::Test {
     return status;
   }
 
+  iree_status_t CloseSlice(int64_t byte_length) {
+    iree_vm_function_t function = {};
+    IREE_RETURN_IF_ERROR(iree_vm_process_lookup_function(
+        loom_runtime_program_process(program_), IREE_SV("model"),
+        IREE_SV("close_slice"), &function));
+    iree_vm_variant_t arguments[] = {iree_vm_variant_from_i64(byte_length)};
+    return iree_vm_invoke(loom_runtime_program_invocation(program_), function,
+                          iree_vm_variant_span_from_array(arguments),
+                          iree_vm_variant_span_empty());
+  }
+
   // Host allocation for the actual VM and file indexes.
   const iree_allocator_t allocator_ = iree_allocator_system();
   // Explicit server-local namespace for checkpoint and source fixtures.
@@ -225,7 +236,7 @@ TEST_F(WeightInputsTest, SeparateDomainsCaptureAlignedRangesAndRetainMetadata) {
   IREE_ASSERT_OK(Invoke(1, 8, 8, 16));
   EXPECT_EQ(offset_, 16);
   EXPECT_NE(metadata_.find("\"dtype\":\"BF16\""), std::string::npos);
-  const auto recipe = loom_runtime_weight_inputs_module_take(module_);
+  const auto recipe = loom_runtime_weight_inputs_module_take(module_).pending;
   ASSERT_EQ(recipe.count, 2u);
   EXPECT_EQ(recipe.byte_length, 24u);
   EXPECT_EQ(recipe.payload_length, 12u);
@@ -248,7 +259,7 @@ TEST_F(WeightInputsTest, SeparateDomainsCaptureAlignedRangesAndRetainMetadata) {
   loom_runtime_weight_inputs_module_begin(module_);
   IREE_ASSERT_OK(Invoke(1, 0, 2, 2));
   EXPECT_EQ(offset_, 0);
-  const auto next = loom_runtime_weight_inputs_module_take(module_);
+  const auto next = loom_runtime_weight_inputs_module_take(module_).pending;
   EXPECT_EQ(next.first, recipe.first + recipe.count);
   EXPECT_EQ(next.count, 1u);
   EXPECT_EQ(next.byte_length, 2u);
@@ -256,17 +267,49 @@ TEST_F(WeightInputsTest, SeparateDomainsCaptureAlignedRangesAndRetainMetadata) {
   EXPECT_EQ(loom_runtime_weight_inputs_staging_length(inputs_), 32u);
 }
 
+TEST_F(WeightInputsTest, OutputSlicesRequireCompletePreparedTensor) {
+  loom_runtime_weight_inputs_module_begin(module_);
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT, CloseSlice(1));
+  IREE_ASSERT_OK(Invoke(0, 0, 8, 4));
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT, CloseSlice(0));
+  IREE_ASSERT_OK(CloseSlice(4));
+  IREE_ASSERT_OK(Invoke(0, 8, 4, 4));
+  EXPECT_EQ(offset_, 0);
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_OUT_OF_RANGE, CloseSlice(INT64_MAX));
+  IREE_ASSERT_OK(CloseSlice(2));
+  auto capture = loom_runtime_weight_inputs_module_take(module_);
+  IREE_EXPECT_OK(loom_runtime_weight_capture_validate(&capture, true, 6,
+                                                      IREE_SV("same"), 6));
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT,
+                        loom_runtime_weight_capture_validate(
+                            &capture, false, 6, IREE_SV("same"), 6));
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT,
+                        loom_runtime_weight_capture_validate(
+                            &capture, true, 8, IREE_SV("same"), 8));
+  iree_allocator_free(allocator_, capture.slices.values);
+
+  loom_runtime_weight_inputs_module_begin(module_);
+  IREE_ASSERT_OK(Invoke(0, 0, 8, 4));
+  IREE_ASSERT_OK(CloseSlice(8));
+  IREE_ASSERT_OK(Invoke(0, 8, 4, 4));
+  capture = loom_runtime_weight_inputs_module_take(module_);
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT,
+                        loom_runtime_weight_capture_validate(
+                            &capture, true, 8, IREE_SV("same"), 8));
+  iree_allocator_free(allocator_, capture.slices.values);
+}
+
 TEST_F(WeightInputsTest, DirectRecipesDoNotEnlargeCommandStaging) {
   loom_runtime_weight_inputs_module_begin(module_);
   IREE_ASSERT_OK(Invoke(0, 0, 16, 4096));
-  const auto direct = loom_runtime_weight_inputs_module_take(module_);
+  const auto direct = loom_runtime_weight_inputs_module_take(module_).pending;
   EXPECT_EQ(direct.byte_length, 16u);
   EXPECT_EQ(direct.payload_length, 16u);
   EXPECT_EQ(direct.alignment, 4096u);
   EXPECT_EQ(loom_runtime_weight_inputs_staging_length(inputs_), 0u);
   loom_runtime_weight_inputs_module_begin(module_);
   IREE_ASSERT_OK(Invoke(1, 0, 2, 2));
-  const auto staged = loom_runtime_weight_inputs_module_take(module_);
+  const auto staged = loom_runtime_weight_inputs_module_take(module_).pending;
   IREE_ASSERT_OK(loom_runtime_weight_inputs_reserve_staging(inputs_, staged));
   EXPECT_EQ(loom_runtime_weight_inputs_staging_length(inputs_), 2u);
   EXPECT_EQ(loom_runtime_weight_inputs_staging_alignment(inputs_), 2u);
@@ -306,7 +349,8 @@ TEST_F(WeightInputsTest, InvalidSourceKeysRangesAndAlignmentsRejectAtCapture) {
     IREE_EXPECT_STATUS_IS(
         test.code, Invoke(test.source, test.offset, test.length, test.alignment,
                           test.key));
-    EXPECT_EQ(loom_runtime_weight_inputs_module_take(module_).count, 0u);
+    EXPECT_EQ(loom_runtime_weight_inputs_module_take(module_).pending.count,
+              0u);
   }
 }
 
@@ -321,7 +365,8 @@ TEST_F(WeightInputsTest, KeyRangesRejectBeforeCapture) {
     loom_runtime_weight_inputs_module_begin(module_);
     IREE_EXPECT_STATUS_IS(IREE_STATUS_OUT_OF_RANGE,
                           InvokeKey(0, key, range[0], range[1], 0, 4, 1));
-    EXPECT_EQ(loom_runtime_weight_inputs_module_take(module_).count, 0u);
+    EXPECT_EQ(loom_runtime_weight_inputs_module_take(module_).pending.count,
+              0u);
   }
   iree_vm_buffer_release(key);
 }
@@ -340,7 +385,7 @@ TEST_F(WeightInputsTest, ReusedKeyStorageDoesNotEscapeLookup) {
   EXPECT_NE(metadata_.find("\"dtype\":\"BF16\""), std::string::npos);
   std::memset(iree_vm_buffer_data(scratch), 0, 16);
   iree_vm_buffer_release(scratch);
-  const auto recipe = loom_runtime_weight_inputs_module_take(module_);
+  const auto recipe = loom_runtime_weight_inputs_module_take(module_).pending;
   ASSERT_EQ(recipe.count, 2u);
   loom_runtime_program_free(program_);
   program_ = nullptr;
@@ -389,7 +434,7 @@ TEST_F(WeightInputsTest, AlignedExtentCannotOverflowTheAddressableRecipe) {
   IREE_ASSERT_OK(Invoke(0, 0, 4, 4));
   IREE_EXPECT_STATUS_IS(IREE_STATUS_OUT_OF_RANGE,
                         Invoke(0, 0, 4, INT64_C(1) << 62));
-  const auto recipe = loom_runtime_weight_inputs_module_take(module_);
+  const auto recipe = loom_runtime_weight_inputs_module_take(module_).pending;
   EXPECT_EQ(recipe.count, 1u);
   EXPECT_EQ(recipe.byte_length, 4u);
 }
@@ -421,7 +466,7 @@ TEST_F(WeightInputsTest, BufferSnapshotsSurviveMutationAndSourceVmTeardown) {
   iree_vm_buffer_release(buffer);
   // The private provider must not become a policy-addressable checkpoint.
   IREE_EXPECT_STATUS_IS(IREE_STATUS_OUT_OF_RANGE, Invoke(2, 0, 4, 4));
-  const auto recipe = loom_runtime_weight_inputs_module_take(module_);
+  const auto recipe = loom_runtime_weight_inputs_module_take(module_).pending;
   ASSERT_EQ(recipe.count, 3u);
   EXPECT_EQ(recipe.byte_length, 36u);
   EXPECT_EQ(recipe.payload_length, 12u);
@@ -475,7 +520,7 @@ TEST_F(WeightInputsTest, InvalidBufferCapturesLeaveTheRecipeUnchanged) {
       iree_make_const_byte_span(bytes, sizeof(bytes)), 1, allocator_, &buffer));
   IREE_EXPECT_STATUS_IS(IREE_STATUS_PERMISSION_DENIED, InvokeBuffer(buffer, 1));
   iree_vm_buffer_release(buffer);
-  EXPECT_EQ(loom_runtime_weight_inputs_module_take(module_).count, 1u);
+  EXPECT_EQ(loom_runtime_weight_inputs_module_take(module_).pending.count, 1u);
   EXPECT_EQ(loom_runtime_weight_inputs_source_count(inputs_), 2u);
 }
 
@@ -497,7 +542,7 @@ TEST_F(WeightInputsTest,
   loom_runtime_weight_inputs_module_begin(module_);
   IREE_ASSERT_OK(Invoke(1, 0, 16, 16));
   EXPECT_NE(metadata_.find("\"dtype\":\"BF16\""), std::string::npos);
-  EXPECT_EQ(loom_runtime_weight_inputs_module_take(module_).count, 1u);
+  EXPECT_EQ(loom_runtime_weight_inputs_module_take(module_).pending.count, 1u);
 }
 
 }  // namespace

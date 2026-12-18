@@ -19,11 +19,19 @@ typedef struct loom_runtime_weight_span_t {
   loom_cmd_program_parameter_t parameter;
   // Unique final storage index, resolved once before any queue work.
   iree_host_size_t storage_index;
-  // Owned cached preparation command, or null for unchanged bytes.
+  // Cached command owned by the reflected tensor, or null for unchanged bytes.
   iree_hal_command_buffer_t* prepare;
   // Captured source ranges; a command consumes them through input staging.
   loom_runtime_weight_input_recipe_t inputs;
 } loom_runtime_weight_span_t;
+
+// Lowers explicit output slices to the same activation spans as whole tensors.
+// Called once after policy capture and preparer compilation. The returned
+// array borrows parameter keys and commands from the reflected tensors.
+iree_status_t loom_runtime_weight_expand_slices(
+    iree_host_size_t tensor_count, const loom_runtime_weight_span_t* tensors,
+    const loom_runtime_weight_slices_t* slices, iree_allocator_t allocator,
+    iree_host_size_t* out_count, loom_runtime_weight_span_t** out_spans);
 
 typedef struct loom_runtime_weight_fragment_t {
   // Borrowed checkpoint identity from the retained parameter plan.

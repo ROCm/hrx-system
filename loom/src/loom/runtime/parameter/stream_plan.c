@@ -7,6 +7,39 @@
 
 #include <stdlib.h>
 
+iree_status_t loom_runtime_weight_expand_slices(
+    iree_host_size_t tensor_count, const loom_runtime_weight_span_t* tensors,
+    const loom_runtime_weight_slices_t* slices, iree_allocator_t allocator,
+    iree_host_size_t* out_count, loom_runtime_weight_span_t** out_spans) {
+  iree_host_size_t count = 0;
+  for (iree_host_size_t i = 0; i < tensor_count; ++i) {
+    count += iree_max(1, slices[i].count);
+  }
+  loom_runtime_weight_span_t* spans = NULL;
+  IREE_RETURN_IF_ERROR(iree_allocator_malloc_array(
+      allocator, count, sizeof(*spans), (void**)&spans));
+  iree_host_size_t cursor = 0;
+  for (iree_host_size_t i = 0; i < tensor_count; ++i) {
+    if (!slices[i].count) {
+      spans[cursor++] = tensors[i];
+      continue;
+    }
+    iree_device_size_t offset = tensors[i].parameter.byte_offset;
+    for (iree_host_size_t j = 0; j < slices[i].count; ++j) {
+      const loom_runtime_weight_slice_t* slice = &slices[i].values[j];
+      loom_runtime_weight_span_t* span = &spans[cursor++];
+      *span = tensors[i];
+      span->parameter.byte_offset = offset;
+      span->parameter.byte_length = slice->byte_length;
+      span->inputs = slice->inputs;
+      offset += slice->byte_length;
+    }
+  }
+  *out_count = count;
+  *out_spans = spans;
+  return iree_ok_status();
+}
+
 static iree_device_size_t loom_runtime_weight_read_window_size(
     const loom_runtime_virtual_buffer_t* reservation) {
   const iree_device_size_t slab_size =

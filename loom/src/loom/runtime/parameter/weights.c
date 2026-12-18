@@ -91,11 +91,15 @@ struct loom_runtime_weights_t {
   loom_runtime_memory_operation_t* deactivation;
   // Owned checkpoint domains, imported-file caches, and captured input ranges.
   loom_runtime_weight_inputs_t* inputs;
-  // Owned placement/preparation records, with keys in the owned key storage.
+  // Reflected tensors own preparation commands and borrow the key storage.
+  loom_runtime_weight_span_t* tensors;
+  // Number of initialized reflected tensors, including partial creation.
+  iree_host_size_t tensor_count;
+  // Activation records. Aliases tensors unless the source declared slices.
   loom_runtime_weight_span_t* spans;
   // Owned parameter key bytes, independent of source/JIT lifetime.
   char* keys;
-  // Number of initialized placement records, including partial creation.
+  // Number of activation records after preparation.
   iree_host_size_t span_count;
   // Number of initialized unique roots, including partial creation.
   iree_host_size_t storage_count;
@@ -178,7 +182,7 @@ static iree_status_t loom_runtime_weight_resolve_root(
       continue;
     }
     const loom_runtime_weight_span_t* existing = loom_runtime_weight_find(
-        weights->span_count, weights->spans, parameter.key);
+        weights->tensor_count, weights->tensors, parameter.key);
     if (!count) {
       shared = existing;
       if (shared) {
@@ -211,7 +215,7 @@ static iree_status_t loom_runtime_weight_resolve_root(
     if (!shared) {
       // Search only earlier roots. Publish this root's spans together once
       // its last tensor agrees on an independent placement.
-      weights->spans[weights->span_count + count] =
+      weights->tensors[weights->tensor_count + count] =
           (loom_runtime_weight_span_t){
               .parameter = parameter,
               .storage_index = weights->storage_count,
@@ -249,7 +253,7 @@ static iree_status_t loom_runtime_weight_resolve_root(
       root.required_byte_length, root.minimum_alignment);
   out_binding->storage_index = storage_index;
   out_binding->range = (iree_hal_buffer_range_t){0, root.required_byte_length};
-  weights->span_count += count;
+  weights->tensor_count += count;
   return iree_ok_status();
 }
 
@@ -293,8 +297,10 @@ typedef struct loom_runtime_weight_preparation_t {
   iree_host_size_t preparer_count;
   // Current native compilation ordinal; equals count at successful completion.
   iree_host_size_t preparer_index;
-  // Owned per-span preparer ordinal; SIZE_MAX preserves canonical file bytes.
-  iree_host_size_t* span_preparers;
+  // Per-tensor preparer ordinal, or SIZE_MAX for direct reads.
+  iree_host_size_t* tensor_preparers;
+  // Per-tensor output recipes, allocated on the first explicit slice.
+  loom_runtime_weight_slices_t* slices;
   // CPU policy outcome, consumed by the initial task destructor.
   iree_status_t status;
   // Terminal ownership transfer, invoked after all job storage is released.
@@ -309,7 +315,7 @@ static iree_status_t loom_runtime_weight_query_preparer(
     iree_vm_module_t* input_library, loom_cmd_program_parameter_t parameter,
     iree_allocator_t host_allocator,
     loom_runtime_preparation_t** out_preparation,
-    loom_runtime_weight_input_recipe_t* out_inputs) {
+    loom_runtime_weight_capture_t* out_capture) {
   *out_preparation = NULL;
   iree_vm_buffer_t* key = NULL;
   IREE_RETURN_IF_ERROR(iree_vm_buffer_wrap(
@@ -327,7 +333,7 @@ static iree_status_t loom_runtime_weight_query_preparer(
                      iree_vm_variant_span_from_array(results));
   loom_runtime_preparation_t* preparation =
       loom_runtime_preparation_module_take(library);
-  *out_inputs = loom_runtime_weight_inputs_module_take(input_library);
+  *out_capture = loom_runtime_weight_inputs_module_take(input_library);
   const iree_host_size_t stage_count =
       preparation ? loom_runtime_preparation_stage_count(preparation) : 0;
   int64_t byte_length = 0;
@@ -341,24 +347,10 @@ static iree_status_t loom_runtime_weight_query_preparer(
       status =
           iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
                            "weight policy must declare at most one command");
-    } else if (!stage_count && !out_inputs->count && byte_length != 0) {
-      status = iree_make_status(
-          IREE_STATUS_INVALID_ARGUMENT,
-          "canonical weight policy must return zero byte length");
-    } else if ((stage_count || out_inputs->count) &&
-               (byte_length <= 0 ||
-                (uint64_t)byte_length != parameter.byte_length)) {
-      status = iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                                "weight policy for '%.*s' requires %" PRId64
-                                " bytes, reflected parameter has %" PRIu64,
-                                (int)parameter.key.size, parameter.key.data,
-                                byte_length, (uint64_t)parameter.byte_length);
-    } else if (!stage_count && out_inputs->count &&
-               (out_inputs->byte_length != parameter.byte_length ||
-                out_inputs->payload_length != parameter.byte_length)) {
-      status = iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                                "direct weight inputs must cover the complete "
-                                "parameter without gaps");
+    } else {
+      status = loom_runtime_weight_capture_validate(
+          out_capture, stage_count != 0, byte_length, parameter.key,
+          parameter.byte_length);
     }
   }
   iree_vm_variant_span_reset(iree_vm_variant_span_from_array(arguments));
@@ -417,37 +409,51 @@ static iree_status_t loom_runtime_weight_prepare_policy(
         IREE_SV("prepare_weight"), &function);
   }
   if (iree_status_is_ok(status)) {
-    status = iree_allocator_malloc_array(host_allocator, weights->span_count,
+    status = iree_allocator_malloc_array(host_allocator, weights->tensor_count,
                                          sizeof(*job->preparers),
                                          (void**)&job->preparers);
   }
   if (iree_status_is_ok(status)) {
-    status = iree_allocator_malloc_array(host_allocator, weights->span_count,
-                                         sizeof(*job->span_preparers),
-                                         (void**)&job->span_preparers);
+    status = iree_allocator_malloc_array(host_allocator, weights->tensor_count,
+                                         sizeof(*job->tensor_preparers),
+                                         (void**)&job->tensor_preparers);
   }
   IREE_TRACE_ZONE_BEGIN_NAMED(z_queries, "loom_serve_weight_query_preparers");
-  IREE_TRACE_ZONE_APPEND_VALUE_I64(z_queries, weights->span_count);
+  IREE_TRACE_ZONE_APPEND_VALUE_I64(z_queries, weights->tensor_count);
   for (iree_host_size_t i = 0;
-       i < weights->span_count && iree_status_is_ok(status); ++i) {
+       i < weights->tensor_count && iree_status_is_ok(status); ++i) {
     loom_runtime_preparation_t* declaration = NULL;
+    loom_runtime_weight_capture_t capture = {0};
     status = loom_runtime_weight_query_preparer(
         program, &types, function, libraries[0], libraries[1],
-        weights->spans[i].parameter, host_allocator, &declaration,
-        &weights->spans[i].inputs);
-    job->span_preparers[i] = SIZE_MAX;
-    if (iree_status_is_ok(status) && !weights->spans[i].inputs.count) {
-      status = loom_runtime_weight_inputs_validate_direct(
-          weights->inputs, weights->spans[i].parameter.key,
-          weights->spans[i].parameter.byte_length);
+        weights->tensors[i].parameter, host_allocator, &declaration, &capture);
+    weights->tensors[i].inputs = capture.pending;
+    job->tensor_preparers[i] = SIZE_MAX;
+    if (capture.slices.count) {
+      if (iree_status_is_ok(status) && !job->slices) {
+        status = iree_allocator_malloc_array(
+            host_allocator, weights->tensor_count, sizeof(*job->slices),
+            (void**)&job->slices);
+      }
+      if (iree_status_is_ok(status)) {
+        job->slices[i] = capture.slices;
+      } else {
+        iree_allocator_free(host_allocator, capture.slices.values);
+      }
     }
-    if (iree_status_is_ok(status) && declaration) {
-      status = loom_runtime_weight_inputs_reserve_staging(
-          weights->inputs, weights->spans[i].inputs);
+    const bool has_inputs = capture.pending.count || capture.slices.count;
+    if (iree_status_is_ok(status) && !has_inputs) {
+      status = loom_runtime_weight_inputs_validate_direct(
+          weights->inputs, weights->tensors[i].parameter.key,
+          weights->tensors[i].parameter.byte_length);
+    }
+    if (iree_status_is_ok(status) && declaration && capture.pending.count) {
+      status = loom_runtime_weight_inputs_reserve_staging(weights->inputs,
+                                                          capture.pending);
     }
     if (iree_status_is_ok(status) && declaration) {
       iree_host_size_t p = 0;
-      const uint32_t binding_count = weights->spans[i].inputs.count ? 2 : 1;
+      const uint32_t binding_count = has_inputs ? 2 : 1;
       while (p < job->preparer_count &&
              (binding_count != job->preparers[p].binding_count ||
               !loom_runtime_preparation_equal(declaration,
@@ -461,7 +467,7 @@ static iree_status_t loom_runtime_weight_prepare_policy(
         preparer->binding_count = binding_count;
         declaration = NULL;
       }
-      job->span_preparers[i] = p;
+      job->tensor_preparers[i] = p;
     }
     loom_runtime_preparation_module_recycle(libraries[0], declaration);
   }
@@ -482,20 +488,31 @@ static void loom_runtime_weight_preparation_finish(
   loom_runtime_weights_t* weights = job->weights;
   const iree_allocator_t host_allocator = weights->host_allocator;
   if (iree_status_is_ok(status)) {
-    for (iree_host_size_t i = 0; i < weights->span_count; ++i) {
-      const iree_host_size_t p = job->span_preparers[i];
+    for (iree_host_size_t i = 0; i < weights->tensor_count; ++i) {
+      const iree_host_size_t p = job->tensor_preparers[i];
       if (p != SIZE_MAX) {
-        weights->spans[i].prepare = job->preparers[p].command;
-        iree_hal_command_buffer_retain(weights->spans[i].prepare);
+        weights->tensors[i].prepare = job->preparers[p].command;
+        iree_hal_command_buffer_retain(weights->tensors[i].prepare);
       }
     }
+  }
+  if (job->slices) {
+    if (iree_status_is_ok(status)) {
+      status = loom_runtime_weight_expand_slices(
+          weights->tensor_count, weights->tensors, job->slices, host_allocator,
+          &weights->span_count, &weights->spans);
+    }
+    for (iree_host_size_t i = 0; i < weights->tensor_count; ++i) {
+      iree_allocator_free(host_allocator, job->slices[i].values);
+    }
+    iree_allocator_free(host_allocator, job->slices);
   }
   for (iree_host_size_t i = 0; i < job->preparer_count; ++i) {
     loom_runtime_preparation_free(job->preparers[i].declaration);
     iree_hal_command_buffer_release(job->preparers[i].command);
   }
   iree_allocator_free(host_allocator, job->preparers);
-  iree_allocator_free(host_allocator, job->span_preparers);
+  iree_allocator_free(host_allocator, job->tensor_preparers);
   const loom_runtime_weights_completion_fn_t completion = job->completion;
   void* user_data = job->user_data;
   loom_runtime_host_t* host = job->host;
@@ -1551,8 +1568,8 @@ iree_status_t loom_runtime_weights_allocate(
     span_capacity += binding->parameter_count;
   }
   iree_status_t status = iree_allocator_malloc_array(
-      host_allocator, span_capacity, sizeof(*weights->spans),
-      (void**)&weights->spans);
+      host_allocator, span_capacity, sizeof(*weights->tensors),
+      (void**)&weights->tensors);
   if (iree_status_is_ok(status) && layout->count > 1) {
     qsort(bindings, layout->count, sizeof(*bindings),
           loom_runtime_weight_compare_roots);
@@ -1579,8 +1596,8 @@ iree_status_t loom_runtime_weights_allocate(
                                    (void**)&weights->keys);
     if (iree_status_is_ok(status)) {
       char* target = weights->keys;
-      for (iree_host_size_t i = 0; i < weights->span_count; ++i) {
-        iree_string_view_t* key = &weights->spans[i].parameter.key;
+      for (iree_host_size_t i = 0; i < weights->tensor_count; ++i) {
+        iree_string_view_t* key = &weights->tensors[i].parameter.key;
         memcpy(target, key->data, key->size);
         key->data = target;
         target += key->size;
@@ -1611,6 +1628,8 @@ iree_status_t loom_runtime_weights_allocate(
     }
   }
   if (iree_status_is_ok(status)) {
+    weights->spans = weights->tensors;
+    weights->span_count = weights->tensor_count;
     if (!pool && weights->storage_count) {
       layout->batch = (loom_runtime_native_batch_t){
           .source = fixed,
@@ -1630,12 +1649,12 @@ iree_status_t loom_runtime_weights_allocate(
 
 iree_host_size_t loom_runtime_weights_parameter_count(
     const loom_runtime_weights_t* weights) {
-  return weights->span_count;
+  return weights->tensor_count;
 }
 
 loom_cmd_program_parameter_t loom_runtime_weights_parameter_at(
     const loom_runtime_weights_t* weights, iree_host_size_t index) {
-  return weights->spans[index].parameter;
+  return weights->tensors[index].parameter;
 }
 
 iree_hal_pool_reservation_request_t loom_runtime_weights_activation_workspace(
@@ -1940,14 +1959,17 @@ iree_status_t loom_runtime_weights_free(loom_runtime_weights_t* weights) {
     for (iree_host_size_t i = 0; i < weights->activation.count; ++i) {
       iree_hal_semaphore_release(weights->activation.semaphores[i]);
     }
-    for (iree_host_size_t i = 0; i < weights->span_count; ++i) {
-      iree_hal_command_buffer_release(weights->spans[i].prepare);
+    for (iree_host_size_t i = 0; i < weights->tensor_count; ++i) {
+      iree_hal_command_buffer_release(weights->tensors[i].prepare);
     }
     loom_runtime_weight_inputs_free(weights->inputs);
     iree_status_ignore(weights->activation_status);
     iree_allocator_free(weights->host_allocator, weights->bindings);
     iree_allocator_free(weights->host_allocator, weights->keys);
-    iree_allocator_free(weights->host_allocator, weights->spans);
+    if (weights->spans != weights->tensors) {
+      iree_allocator_free(weights->host_allocator, weights->spans);
+    }
+    iree_allocator_free(weights->host_allocator, weights->tensors);
     iree_allocator_free(weights->host_allocator, weights);
   }
   return status;
