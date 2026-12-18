@@ -19,11 +19,33 @@ typedef struct loom_runtime_weight_span_t {
   loom_cmd_program_parameter_t parameter;
   // Unique final storage index, resolved once before any queue work.
   iree_host_size_t storage_index;
-  // Owned cached preparation command, or null for unchanged bytes.
+  // Cached command owned by the reflected tensor, or null for unchanged bytes.
   iree_hal_command_buffer_t* prepare;
   // Captured source ranges; a command consumes them through input staging.
   loom_runtime_weight_input_recipe_t inputs;
+  // First word of this tensor or slice in the activation status table.
+  uint32_t status_first;
+  // Consecutive 32-bit status words written by one preparation dispatch.
+  uint32_t status_count;
 } loom_runtime_weight_span_t;
+
+// Reserves a disjoint result range for each application of the command.
+iree_status_t loom_runtime_weight_plan_status(
+    const loom_runtime_weight_capture_t* capture,
+    loom_runtime_weight_span_t* tensor, uint32_t* total_count);
+
+// Consumes the completed table. A nonzero word identifies a rejected slice.
+iree_status_t loom_runtime_weight_check_status(
+    iree_host_size_t span_count, const loom_runtime_weight_span_t* spans,
+    const uint32_t* words);
+
+// Lowers explicit output slices to the same activation spans as whole tensors.
+// Called once after policy capture and preparer compilation. The returned
+// array borrows parameter keys and commands from the reflected tensors.
+iree_status_t loom_runtime_weight_expand_slices(
+    iree_host_size_t tensor_count, const loom_runtime_weight_span_t* tensors,
+    const loom_runtime_weight_slices_t* slices, iree_allocator_t allocator,
+    iree_host_size_t* out_count, loom_runtime_weight_span_t** out_spans);
 
 typedef struct loom_runtime_weight_fragment_t {
   // Borrowed checkpoint identity from the retained parameter plan.

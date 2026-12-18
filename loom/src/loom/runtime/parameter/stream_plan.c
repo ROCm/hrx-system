@@ -7,6 +7,79 @@
 
 #include <stdlib.h>
 
+iree_status_t loom_runtime_weight_plan_status(
+    const loom_runtime_weight_capture_t* capture,
+    loom_runtime_weight_span_t* tensor, uint32_t* total_count) {
+  const uint32_t limit =
+      (uint32_t)iree_min(UINT32_MAX, SIZE_MAX / sizeof(uint32_t));
+  const iree_host_size_t count = iree_max(1, capture->slices.count);
+  if (capture->status_count > (limit - *total_count) / count) {
+    return iree_make_status(IREE_STATUS_OUT_OF_RANGE,
+                            "weight status table exceeds addressable storage");
+  }
+  tensor->status_first = *total_count;
+  tensor->status_count = capture->status_count;
+  *total_count += (uint32_t)count * capture->status_count;
+  return iree_ok_status();
+}
+
+iree_status_t loom_runtime_weight_check_status(
+    iree_host_size_t span_count, const loom_runtime_weight_span_t* spans,
+    const uint32_t* words) {
+  iree_status_t status = iree_ok_status();
+  for (iree_host_size_t i = 0; i < span_count && iree_status_is_ok(status);
+       ++i) {
+    const loom_runtime_weight_span_t* span = &spans[i];
+    for (uint32_t j = 0; j < span->status_count; ++j) {
+      const uint32_t code = words[span->status_first + j];
+      if (code) {
+        status = iree_make_status(
+            IREE_STATUS_INVALID_ARGUMENT,
+            "weight preparer rejected '%.*s' at storage byte %" PRIu64
+            " (status[%" PRIu32 "] = %" PRIu32 ")",
+            (int)span->parameter.key.size, span->parameter.key.data,
+            (uint64_t)span->parameter.byte_offset, j, code);
+        break;
+      }
+    }
+  }
+  return status;
+}
+
+iree_status_t loom_runtime_weight_expand_slices(
+    iree_host_size_t tensor_count, const loom_runtime_weight_span_t* tensors,
+    const loom_runtime_weight_slices_t* slices, iree_allocator_t allocator,
+    iree_host_size_t* out_count, loom_runtime_weight_span_t** out_spans) {
+  iree_host_size_t count = 0;
+  for (iree_host_size_t i = 0; i < tensor_count; ++i) {
+    count += iree_max(1, slices[i].count);
+  }
+  loom_runtime_weight_span_t* spans = NULL;
+  IREE_RETURN_IF_ERROR(iree_allocator_malloc_array(
+      allocator, count, sizeof(*spans), (void**)&spans));
+  iree_host_size_t cursor = 0;
+  for (iree_host_size_t i = 0; i < tensor_count; ++i) {
+    if (!slices[i].count) {
+      spans[cursor++] = tensors[i];
+      continue;
+    }
+    iree_device_size_t offset = tensors[i].parameter.byte_offset;
+    for (iree_host_size_t j = 0; j < slices[i].count; ++j) {
+      const loom_runtime_weight_slice_t* slice = &slices[i].values[j];
+      loom_runtime_weight_span_t* span = &spans[cursor++];
+      *span = tensors[i];
+      span->parameter.byte_offset = offset;
+      span->parameter.byte_length = slice->byte_length;
+      span->inputs = slice->inputs;
+      span->status_first += (uint32_t)j * span->status_count;
+      offset += slice->byte_length;
+    }
+  }
+  *out_count = count;
+  *out_spans = spans;
+  return iree_ok_status();
+}
+
 static iree_device_size_t loom_runtime_weight_read_window_size(
     const loom_runtime_virtual_buffer_t* reservation) {
   const iree_device_size_t slab_size =

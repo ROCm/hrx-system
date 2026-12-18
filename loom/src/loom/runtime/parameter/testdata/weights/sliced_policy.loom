@@ -1,0 +1,50 @@
+func.decl import("weights") @input(%source: i32, %key: buffer, %key_offset: i64, %key_length: i64, %offset: i64, %length: i64, %alignment: i64) -> (i64)
+
+func.decl import("weights") @input_buffer(%data: buffer, %alignment: i64) -> (i64)
+
+func.decl import("weights") @output(%length: i64)
+
+func.decl import("weights") @status(%words: i32)
+
+func.decl import("prepare") @stage(%root: buffer, %tag: i64) -> (i32)
+
+func.def public @prepare_weight(%key: buffer) -> (i64) {
+  %origin = index.constant 0 : offset
+  %letter = buffer.load.i8.u %key[%origin]
+  %w = scalar.constant 119 : i32
+  %wide = scalar.cmpi eq, %letter, %w : i32
+  %c0 = scalar.constant 0 : i64
+  %bytes = scf.if %wide -> (i64) {
+    %root = buffer.constant utf8("add_slice") : buffer
+    %stage = func.call @stage(%root, %c0) : (buffer, i64) -> (i32)
+    %workers = scalar.constant 1025 : i32
+    func.call @status(%workers) : (i32)
+    %size = index.constant 4 : offset
+    %metadata = buffer.alloca<private> align(4) %size : buffer
+    %header = buffer.view %metadata[%origin] : buffer -> view<1xi32>
+    %source = scalar.constant 0 : i32
+    %bias = scalar.constant 100000 : i32
+    %key_length = scalar.constant 4 : i64
+    %length = scalar.constant 262148 : i64
+    %alignment = scalar.constant 64 : i64
+    %begin = index.constant 0 : index
+    %step = index.constant 1 : index
+    %half = index.constant 4 : index
+    %count = index.constant 8 : index
+    scf.for %i = [%begin to %count step %step] {
+      %second = index.cmp uge, %i, %half : index
+      %delta = scf.select %second, %bias, %source : i32
+      view.store %delta, %header[0] : i32, view<1xi32>
+      %ordinal = index.cast %i : index to i64
+      %offset = scalar.muli %ordinal, %length : i64
+      %head = func.call @input_buffer(%metadata, %alignment) : (buffer, i64) -> (i64)
+      %data = func.call @input(%source, %key, %c0, %key_length, %offset, %length, %alignment) : (i32, buffer, i64, i64, i64, i64, i64) -> (i64)
+      func.call @output(%length) : (i64)
+    }
+    %length_all = scalar.constant 2097184 : i64
+    scf.yield %length_all : i64
+  } else {
+    scf.yield %c0 : i64
+  }
+  func.return %bytes : i64
+}

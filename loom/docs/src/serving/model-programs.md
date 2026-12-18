@@ -155,12 +155,11 @@ without inferring filenames.
 Weight policies can combine checkpoint ranges with values computed during
 preparation. The import
 `weights.input(source, key, key_offset, key_length, offset, length, alignment)`
-captures a checkpoint range; `weights.input_buffer(data, alignment)` captures an
-immutable copy of a nonempty readable VM buffer. Both append bytes to the
-current tensor's input recipe and return their aligned offset within it.
-Computed bytes survive policy teardown and are reused if device parameters
-are reactivated; they do not create a file
-or another checkpoint visible through `weights.count` or `weights.parameter`.
+captures a checkpoint range. `weights.input_buffer(data, alignment)` captures
+an immutable copy of a nonempty readable VM buffer. Both append bytes to the
+current input recipe and return their aligned offset within it. Computed bytes
+survive policy teardown and are reused if device parameters are reactivated.
+They stay private to the recipe.
 
 A policy that declares inputs without a preparation command loads those bytes
 directly into the final tensor. Its ranges must cover the complete tensor
@@ -175,6 +174,51 @@ staging buffer, and alignment gaps are allowed. The command receives the final
 tensor followed by staging, and the policy returns the tensor's reflected byte
 length. Without captured inputs, a command transforms the canonical source-zero
 bytes in place. Only commands with captured inputs contribute to staging capacity.
+
+A model can keep an entire expert bank in one parameter and prepare a few
+experts at a time. Declare the preparation command once. For each group,
+capture its gate, up, and down ranges with `weights.input`, then call
+`weights.output(byte_length)` with the packed size of that group.
+
+```loom
+func.decl import("weights") @output(%byte_length: i64)
+```
+
+Each call assigns the next contiguous slice of the final tensor and resets
+the input offset to zero. The command receives that slice as binding zero and
+its staged inputs as binding one. Output sizes can differ. Each slice needs
+at least one input and a positive size. Close every group and return the
+total size, which must equal the reflected tensor size. Slice boundaries
+must satisfy the alignment assumptions in the command.
+
+The loader can run independent slices concurrently. Staging per lane is
+bounded by the largest aligned input recipe. For example, a 16 GiB bank
+prepared from 8 MiB groups requires 8 MiB per lane. All consuming stages see
+one shared parameter at its original placement. Reactivation reuses the
+recorded slices and compiled command.
+
+A preparation command can reject input it cannot transform exactly. For
+example, a compressor may discover that a block needs more entries than
+its dictionary holds. Declare the number of result words once per tensor.
+
+```loom
+func.decl import("weights") @status(%words: i32)
+```
+
+With `weights.status(n)`, each application of the command receives a
+third binding of `n` consecutive 32-bit words. Assign disjoint words to
+independent workers. Write every word, using zero for success, and finish
+all transfers on either outcome. The count must be positive and the
+command must have captured inputs. A command that prepares a whole
+tensor receives the same bindings as one that prepares its slices.
+
+The loader reserves four bytes per word per invocation at the end of
+activation staging. Each invocation has a distinct result range even
+when it reuses an input lane. One asynchronous download joins all
+preparation lanes. A nonzero result fails activation with the tensor
+key, byte offset in storage, word index, and code. Consumers wait for
+the check and the release of staging. Resident execution retains
+neither the result table nor a per-dispatch check.
 
 Both `weights.parameter(source, key, key_offset, key_length)` and `weights.input`
 resolve the named byte range of `key` during the call. A policy can build names

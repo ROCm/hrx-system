@@ -9,6 +9,7 @@
 
 #include "iree/io/parameter_index.h"
 #include "iree/io/parameter_provider.h"
+#include "iree/vm/process.h"
 #include "loom/runtime/parameter/sources.h"
 #include "loom/runtime/program/preparation.h"
 
@@ -54,7 +55,7 @@ typedef struct loom_runtime_weight_input_t {
   uint32_t source;
 } loom_runtime_weight_input_t;
 
-// Captured input extent for one final tensor. A command consumes these bytes
+// Captured input extent for one output range. A command consumes these bytes
 // through staging; without a command they cover the complete tensor directly.
 // Empty recipes use canonical source-zero reads, with optional equal-size
 // in-place preparation.
@@ -70,6 +71,39 @@ typedef struct loom_runtime_weight_input_recipe_t {
   // Maximum input alignment within this recipe.
   iree_device_size_t alignment;
 } loom_runtime_weight_input_recipe_t;
+
+// One application of a tensor's preparation command.
+typedef struct loom_runtime_weight_slice_t {
+  // Bytes produced at the next contiguous output position.
+  iree_device_size_t byte_length;
+  // Reads relative to the beginning of one staging lane.
+  loom_runtime_weight_input_recipe_t inputs;
+} loom_runtime_weight_slice_t;
+
+typedef struct loom_runtime_weight_slices_t {
+  // Number of explicitly closed output slices.
+  iree_host_size_t count;
+  // Owned in declaration order, allocated only for explicit output slices.
+  loom_runtime_weight_slice_t* values;
+} loom_runtime_weight_slices_t;
+
+typedef struct loom_runtime_weight_capture_t {
+  // Entire tensor's inputs for implicit output, empty after explicit output.
+  loom_runtime_weight_input_recipe_t pending;
+  // Total byte length of the explicit slices.
+  iree_device_size_t byte_length;
+  // Individual input recipes and their output sizes.
+  loom_runtime_weight_slices_t slices;
+  // Number of uint32_t result words written by each command application.
+  uint32_t status_count;
+} loom_runtime_weight_capture_t;
+
+// Checks the complete policy result against one reflected tensor. Input
+// ranges and staging offsets have already been checked during capture.
+iree_status_t loom_runtime_weight_capture_validate(
+    const loom_runtime_weight_capture_t* capture, bool has_command,
+    int64_t policy_length, iree_string_view_t key,
+    iree_device_size_t tensor_length);
 
 // Includes a command's captured recipe in reusable staging geometry. Direct
 // recipes need no staging. Rejects unaddressable combined lane alignment.
@@ -95,6 +129,10 @@ iree_device_size_t loom_runtime_weight_inputs_staging_alignment(
 //   input(i32 source, buffer key, i64 key_offset, i64 key_length,
 //         i64 offset, i64 length, i64 alignment) -> i64
 //   input_buffer(buffer data, i64 alignment) -> i64
+//   output(i64 byte_length)
+// Output closes the current recipe and starts the next at staging offset zero.
+// The tensor's preparer runs once per slice with that slice as binding zero.
+// The slices must cover the tensor exactly and consume every declared input.
 // Key ranges are readable byte spans borrowed only during the call. Lookup
 // retains the canonical index entry, so callers can immediately reuse key
 // storage. Invalid source ordinals and key ranges fail before capture.
@@ -112,11 +150,21 @@ iree_status_t loom_runtime_weight_inputs_module_create(
     loom_runtime_weight_inputs_t* inputs, iree_vm_environment_t* environment,
     iree_allocator_t host_allocator, iree_vm_module_t** out_module);
 
-// Serializes one weight policy invocation. take ends capture even after source
-// failure; the whole plan is discarded on failure, not reused or retried.
+// Serializes one weight policy invocation. Take ends capture even on failure
+// and transfers slices.values to the caller, using the module's allocator.
 void loom_runtime_weight_inputs_module_begin(iree_vm_module_t* module);
-loom_runtime_weight_input_recipe_t loom_runtime_weight_inputs_module_take(
+loom_runtime_weight_capture_t loom_runtime_weight_inputs_module_take(
     iree_vm_module_t* module);
+
+// Runs prepare_weight once and validates the resulting command and reads.
+// The caller owns the returned preparation and all captured slices, including
+// slices already captured when the invocation or validation fails.
+iree_status_t loom_runtime_weight_inputs_invoke(
+    iree_vm_invocation_t* invocation, iree_vm_function_t function,
+    iree_vm_module_t* preparation_module, iree_vm_module_t* inputs_module,
+    iree_string_view_t name, iree_device_size_t length,
+    loom_runtime_preparation_t** out_preparation,
+    loom_runtime_weight_capture_t* out_capture);
 
 #ifdef __cplusplus
 }  // extern "C"

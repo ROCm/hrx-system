@@ -1745,6 +1745,7 @@ loom_cc_test(
         "//loom/src/loom/runtime/parameter/testdata/weights:packing.loom",
         "//loom/src/loom/runtime/parameter/testdata/weights:packing_policy.loom",
         "//loom/src/loom/runtime/parameter/testdata/weights:policy.loom",
+        "//loom/src/loom/runtime/parameter/testdata/weights:sliced_policy.loom",
         "//loom/src/loom/runtime/parameter/testdata/weights:stages.loom",
         "//loom/src/loom/runtime/parameter/testdata/weights:streaming_policy.loom",
         "//loom/src/loom/service/testdata/executables:prepare.loom",

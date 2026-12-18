@@ -122,9 +122,12 @@ typedef void (*loom_runtime_weights_completion_fn_t)(void* user_data,
 // support source-owned metadata interpretation and requirements. A preparer has
 // no fixed buffers or global scratch. It binds final storage alone for in-place
 // preparation, or final storage followed by the captured input blob for
-// out-of-place preparation. Each distinct declaration is JITed once; activation
-// prepares each tensor once using bounded staging shared across tensors. The
-// temporary VM policy is released before JIT.
+// out-of-place preparation. weights.output(byte_length) divides one prepared
+// tensor into contiguous slices. Each call closes the preceding input recipe.
+// The same command receives one output slice and its inputs per invocation.
+// Slices preserve tensor placement and sharing. They can run concurrently and
+// reserve staging according to the largest input recipe, independent of total
+// tensor size. Each distinct preparer is JITed once after policy VM teardown.
 //
 // Every explicit input range and implicit source-zero read must fit its indexed
 // checkpoint entry before preparation succeeds. This does not impose an
