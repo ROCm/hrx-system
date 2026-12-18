@@ -189,3 +189,34 @@ node 7 issue-cycle: 6
 node 8 issue-cycle: 7
 node 9 issue-cycle: 7
 node 10 issue-cycle: 8
+
+// ====
+// RUN: emit low-schedule-query @reuse strategy=resource-stall issue=*
+
+aie4.target<core> @core
+
+// Activating the first panel releases ZA for the second panel. The second
+// stage does not consume the activation's SSA result. Issue the activation
+// early enough to overlap its latency with preparation of the next row.
+low.func.def target<amd.xdna.aie4.core>(@core) @reuse(%first: reg<aie4.za>, %source: reg<aie4.p>) -> (reg<aie4.zb>, reg<aie4.i>, reg<aie4.za>) asm {
+  %active = activate.zb %first
+  %value = load.y %source, 0
+  %row = vadd.32.y %value, %value
+  low.schedule.begin interval(1)
+  %start = mov.i 0
+  %mode = mov.intmode 2
+  %end, %second = stage.za %start, %row, %mode
+  low.schedule.end
+  return %active, %end, %second
+}
+
+// ----
+node 0 issue-cycle: 0
+node 1 issue-cycle: 0
+node 2 issue-cycle: 5
+node 3 issue-cycle: 0
+node 4 issue-cycle: 0
+node 5 issue-cycle: 5
+node 6 issue-cycle: 6
+node 7 issue-cycle: 6
+node 8 issue-cycle: 7

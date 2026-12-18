@@ -708,12 +708,14 @@ void loom_low_schedule_pressure_compute_node_priorities(
             dependency->minimum_issue_separation_cycles > 0
                 ? (uint32_t)dependency->minimum_issue_separation_cycles
                 : 0;
-        // A shared input must serve its earliest scheduled consumer. Scope
-        // starts also need to be ready for their first member. None of these
-        // preferences change the release cycle of an instruction.
+        // Register stages can reuse architectural state after a previous
+        // reader releases it. That reader is as urgent as the next write's
+        // SSA inputs: delaying it strands those inputs in registers. Scope
+        // starts likewise inherit the priority of their first member.
         if (stage_priorities && dependency->consumer_node < source_range_end &&
             stage_priorities[dependency->consumer_node] &&
             (dependency->kind == LOOM_LOW_SCHEDULE_DEPENDENCY_SSA ||
+             dependency->kind == LOOM_LOW_SCHEDULE_DEPENDENCY_STATE ||
              loom_low_schedule_begin_isa(node->op))) {
           const uint32_t priority = iree_math_saturating_add_u32(
               stage_priorities[dependency->consumer_node],
