@@ -19,6 +19,7 @@
 #include "iree/testing/gtest.h"
 #include "iree/testing/status_matchers.h"
 #include "iree/tokenizer/regex/internal/parser.h"
+#include "iree/tokenizer/testing/build_allocator.h"
 
 namespace {
 
@@ -64,6 +65,184 @@ class CompiledPattern {
   std::string error_message_;
   iree_host_size_t error_position_ = 0;
 };
+
+// Dense tables have no exact Unicode range directory or variable payload.
+void ExpectSameDenseTable(const iree_tokenizer_regex_dfa_t* lhs,
+                          const iree_tokenizer_regex_dfa_t* rhs) {
+  ASSERT_EQ(lhs->ranges, nullptr);
+  ASSERT_EQ(rhs->ranges, nullptr);
+  ASSERT_EQ(lhs->header->num_states, rhs->header->num_states);
+  ASSERT_EQ(lhs->header->flags, rhs->header->flags);
+  const auto layout = iree_tokenizer_regex_dfa_layout(lhs->header->num_states,
+                                                      lhs->header->flags);
+  EXPECT_EQ(0, std::memcmp(lhs->header, rhs->header, layout.ranges));
+}
+
+//===----------------------------------------------------------------------===//
+// Construction Budgets
+//===----------------------------------------------------------------------===//
+
+TEST(Compile, RejectsExcessiveCopiesBeforeBuildingTheGraph) {
+  struct {
+    // A live expression with an oversized expansion.
+    const char* pattern;
+    // Byte offset of the innermost expression that exceeds the budget.
+    size_t position;
+  } cases[] = {
+      {"x(a{65534}b){65534}", 1},
+      {"x(a{0,65534}b){1,65534}", 1},
+      {"x(a{65534}b){65534,}", 1},
+      {"é((((a{65534}b){65534}c){65534}d){65534}e){65534}", 5},
+      {"a((?!x)|$){65534}((?!y)|$){65534}$", 0},
+  };
+  for (const auto& test : cases) {
+    SCOPED_TRACE(test.pattern);
+    iree::tokenizer::testing::BuildAllocator allocator;
+    allocator.remaining_bytes = 64 * 1024;
+    uint8_t sentinel = 0;
+    uint8_t* data = &sentinel;
+    iree_host_size_t size = 1;
+    iree_tokenizer_regex_compile_error_t error;
+    IREE_EXPECT_STATUS_IS(IREE_STATUS_RESOURCE_EXHAUSTED,
+                          iree_tokenizer_regex_compile(IREE_SV(test.pattern), 0,
+                                                       allocator.allocator(),
+                                                       &data, &size, &error));
+    EXPECT_EQ(data, nullptr);
+    EXPECT_EQ(size, 0u);
+    EXPECT_EQ(allocator.live_count, 0u);
+    EXPECT_EQ(error.position, test.position);
+    EXPECT_EQ(error.length, 1u);
+    ASSERT_NE(error.message, nullptr);
+    EXPECT_NE(std::strstr(error.message, "expanded regex"), nullptr);
+  }
+}
+
+TEST(Compile, RejectsProvablyExcessiveMatchLengthsBeforeExpansion) {
+  // A shortest match or the longest match of a finite language needs a
+  // distinct state for each prefix, including the empty one.
+  for (const char* pattern : {
+           "a{5000}",
+           "é{5000}",
+           "a{1,5000}",
+           "(a{120}b){120,}",
+           "x|(a{120}b){1,120}",
+           "(a|bc){2500}",
+           R"(\w{4999}.)",
+       }) {
+    SCOPED_TRACE(pattern);
+    iree::tokenizer::testing::BuildAllocator allocator;
+    allocator.remaining_bytes = 64 * 1024;
+    iree_tokenizer_regex_dfa_t dfa;
+    uint8_t* data;
+    iree_tokenizer_regex_compile_error_t error;
+    IREE_EXPECT_STATUS_IS(
+        IREE_STATUS_RESOURCE_EXHAUSTED,
+        iree_tokenizer_regex_compile_and_load(
+            IREE_SV(pattern), 0, allocator.allocator(), &dfa, &data, &error));
+    EXPECT_EQ(data, nullptr);
+    EXPECT_EQ(dfa.header, nullptr);
+    EXPECT_EQ(allocator.live_count, 0u);
+    ASSERT_NE(error.message, nullptr);
+    EXPECT_NE(std::strstr(error.message, "DFA states"), nullptr);
+  }
+}
+
+TEST(Compile, StateLimitCountsReachableDfaRows) {
+  // Optional copies require additional intermediate forks. Exact Unicode
+  // symbols count once each irrespective of their UTF-8 length.
+  for (const char* pattern : {"a{1,4999}", "é{4999}"}) {
+    SCOPED_TRACE(pattern);
+    CompiledPattern compiled(pattern);
+    ASSERT_TRUE(compiled.ok()) << compiled.error_message();
+    EXPECT_EQ(compiled.dfa()->header->num_states, 5000);
+  }
+  for (const char* pattern : {"a|b+$a{5200}", R"(a[^\s\S]b{5000}|x)"}) {
+    SCOPED_TRACE(pattern);
+    CompiledPattern compiled(pattern);
+    ASSERT_TRUE(compiled.ok()) << compiled.error_message();
+    EXPECT_EQ(compiled.dfa()->header->num_states, 3);
+  }
+  // A small graph can still generate too many distinct closures.
+  CompiledPattern exponential("[ab]*a[ab]{12}");
+  EXPECT_EQ(exponential.status_code(), IREE_STATUS_RESOURCE_EXHAUSTED);
+}
+
+TEST(Compile, ReductionsPreserveTheCompleteTable) {
+  struct {
+    // Pattern with redundant copies or equivalent single-byte paths.
+    const char* pattern;
+    // Equivalent form with those operations removed.
+    const char* reduced;
+  } cases[] = {
+      {"(?:(?:a{65534}b){65534}){0}x", "x"},
+      {"(^){65534}a($){65534}", "^a$"},
+      {"a((?!z){1024}(?!z)){512}$", "a$"},
+      {"a(?i:(?!z)){60000}|a", "a(?i:(?!z))|a"},
+      {"(a|b|c|d|e|f|g|h){4370}", "[a-h]{4370}"},
+      {"(?i:a|A|b|b){2,4}$", "(?i:[ab]){2,4}$"},
+      {"((a(?!x)|ab)){1}", "a(?!x)|ab"},
+      // The flags of one arm cannot leak into another, and optional
+      // assertions must preserve the path that skips the test.
+      {"(?i:a)|b", "[aAb]"},
+      {"a($){0,2}b", "ab"},
+  };
+  for (const auto& test : cases) {
+    SCOPED_TRACE(test.pattern);
+    CompiledPattern compiled(test.pattern);
+    CompiledPattern reduced(test.reduced);
+    ASSERT_TRUE(compiled.ok()) << compiled.error_message();
+    ASSERT_TRUE(reduced.ok()) << reduced.error_message();
+    ExpectSameDenseTable(compiled.dfa(), reduced.dfa());
+  }
+}
+
+TEST(Compile, NestedTerminalChoicesShareOnePrioritySpace) {
+  std::string arms = "a(?!x)";
+  for (size_t i = 1; i < 127; ++i) {
+    arms += "|a";
+  }
+  std::string pattern = "(" + arms + ")|(" + arms + "|a)";
+  CompiledPattern at_limit(pattern.c_str());
+  ASSERT_TRUE(at_limit.ok()) << at_limit.error_message();
+  EXPECT_EQ(at_limit.dfa()->header->num_branches, 255);
+  pattern += "|a";
+  CompiledPattern over_limit(pattern.c_str());
+  EXPECT_EQ(over_limit.status_code(), IREE_STATUS_RESOURCE_EXHAUSTED);
+}
+
+TEST(Compile, AllocationBudgetIncludesScratchAndPublication) {
+  // The last twelve a/b symbols distinguish 4096 states. Each state also
+  // has 128 isolated Unicode transitions to the initial state. The arena
+  // and final table each fit on their own but coexist during serialization.
+  std::string intervals = "(?:[ab]";
+  for (int group = 0; group < 16; ++group) {
+    intervals += "|[";
+    for (int i = 0; i < 8; ++i) {
+      intervals += "\\u" + std::to_string(1000 + 2 * (group * 8 + i));
+    }
+    intervals += "]";
+  }
+  intervals += ")*a[ab]{11}";
+  // The second pattern spends the budget on the syntax tree alone.
+  for (const std::string& pattern : {intervals, std::string(350000, 'x')}) {
+    SCOPED_TRACE(pattern.size());
+    iree::tokenizer::testing::BuildAllocator allocator;
+    allocator.remaining_bytes = 32 * 1024 * 1024;
+    iree_tokenizer_regex_compile_error_t error;
+    uint8_t* data;
+    iree_host_size_t size;
+    IREE_EXPECT_STATUS_IS(
+        IREE_STATUS_RESOURCE_EXHAUSTED,
+        iree_tokenizer_regex_compile(
+            iree_make_string_view(pattern.data(), pattern.size()), 0,
+            allocator.allocator(), &data, &size, &error));
+    EXPECT_EQ(data, nullptr);
+    EXPECT_EQ(size, 0u);
+    EXPECT_EQ(allocator.live_count, 0u);
+    ASSERT_NE(error.message, nullptr);
+    EXPECT_NE(std::strstr(error.message, "allocation budget"), nullptr);
+  }
+}
 
 //===----------------------------------------------------------------------===//
 // Compilation Error Tests
@@ -500,15 +679,7 @@ TEST(Compile, MaximalLiteralRunProducesIdenticalDfa) {
       EXPECT_EQ(asserted.dfa()->rows[i].lookahead_type,
                 IREE_TOKENIZER_UTIL_REGEX_LOOKAHEAD_NONE);
     }
-    auto size = [](const iree_tokenizer_regex_dfa_t* dfa) {
-      EXPECT_EQ(dfa->ranges, nullptr);
-      return iree_tokenizer_regex_dfa_layout(dfa->header->num_states,
-                                             dfa->header->flags)
-          .ranges;
-    };
-    ASSERT_EQ(size(asserted.dfa()), size(run.dfa()));
-    EXPECT_EQ(0, std::memcmp(asserted.dfa()->header, run.dfa()->header,
-                             size(run.dfa())));
+    ExpectSameDenseTable(asserted.dfa(), run.dfa());
   }
 }
 

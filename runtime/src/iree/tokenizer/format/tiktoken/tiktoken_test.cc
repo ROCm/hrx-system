@@ -360,6 +360,25 @@ TEST_F(TiktokenTest, ReleasesPartialTokenizerOnAllocationFailure) {
       iree_tokenizer_free);
 }
 
+TEST_F(TiktokenTest, OversizedPatternReleasesTheRankedVocabulary) {
+  const std::string data = GenerateMinimalTiktokenData();
+  const iree_tokenizer_tiktoken_config_t config = {
+      .pattern = IREE_SV("(a{65534}b){65534}"),
+      .special_token_count = 0,
+      .special_token_strings = nullptr,
+      .special_token_ids = nullptr,
+  };
+  iree::tokenizer::testing::BuildAllocator allocator;
+  allocator.remaining_bytes = 128 * 1024;
+  iree_tokenizer_t* tokenizer = nullptr;
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_RESOURCE_EXHAUSTED,
+                        iree_tokenizer_from_tiktoken(
+                            iree_make_string_view(data.data(), data.size()),
+                            &config, allocator.allocator(), &tokenizer));
+  EXPECT_EQ(tokenizer, nullptr);
+  EXPECT_EQ(allocator.live_count, 0u);
+}
+
 TEST_F(TiktokenTest, ParseMissingRank) {
   const char* data = "AA\n";
 

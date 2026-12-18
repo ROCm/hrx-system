@@ -25,6 +25,9 @@ struct BuildAllocator {
   size_t live_count = 0;
   // Zero-based request to fail, or the maximum value to allow all requests.
   size_t fail_at = std::numeric_limits<size_t>::max();
+  // Tests can require an upper bound on cumulative requests. An unexpected
+  // request fails the test before it reaches the system allocator.
+  size_t remaining_bytes = std::numeric_limits<size_t>::max();
 
   iree_allocator_t allocator() { return {this, Control}; }
 
@@ -35,8 +38,19 @@ struct BuildAllocator {
     const bool allocates = command == IREE_ALLOCATOR_COMMAND_MALLOC ||
                            command == IREE_ALLOCATOR_COMMAND_CALLOC ||
                            command == IREE_ALLOCATOR_COMMAND_REALLOC;
-    if (allocates && state->allocation_count++ == state->fail_at) {
-      return iree_status_from_code(IREE_STATUS_RESOURCE_EXHAUSTED);
+    size_t byte_length = 0;
+    if (allocates) {
+      byte_length = static_cast<const iree_allocator_alloc_params_t*>(params)
+                        ->byte_length;
+      if (byte_length > state->remaining_bytes) {
+        ADD_FAILURE() << "Requested " << byte_length << " bytes with "
+                      << state->remaining_bytes << " remaining";
+        return iree_status_from_code(IREE_STATUS_RESOURCE_EXHAUSTED);
+      }
+      state->remaining_bytes -= byte_length;
+      if (state->allocation_count++ == state->fail_at) {
+        return iree_status_from_code(IREE_STATUS_RESOURCE_EXHAUSTED);
+      }
     }
     const bool had_allocation = (command == IREE_ALLOCATOR_COMMAND_FREE ||
                                  command == IREE_ALLOCATOR_COMMAND_REALLOC) &&
@@ -49,9 +63,7 @@ struct BuildAllocator {
       if (allocates && *inout_pointer) {
         ++state->live_count;
         if (command == IREE_ALLOCATOR_COMMAND_MALLOC) {
-          const auto* allocation =
-              static_cast<const iree_allocator_alloc_params_t*>(params);
-          std::memset(*inout_pointer, 0xCD, allocation->byte_length);
+          std::memset(*inout_pointer, 0xCD, byte_length);
         }
       }
     }

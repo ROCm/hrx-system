@@ -107,7 +107,8 @@ static uint8_t iree_tokenizer_regex_epsilon_closure(
 
   uint8_t branch = IREE_TOKENIZER_UTIL_REGEX_NO_BRANCH;
   for (uint32_t head = 0; head < tail; ++head) {
-    const iree_tokenizer_regex_nfa_state_t* state = nfa->states[worklist[head]];
+    const iree_tokenizer_regex_nfa_state_t* state =
+        &nfa->states[worklist[head]];
     switch (state->type) {
       case IREE_TOKENIZER_UTIL_REGEX_NFA_EPSILON:
         iree_tokenizer_regex_enqueue(state->data.epsilon.out1, output, worklist,
@@ -528,7 +529,7 @@ static iree_status_t iree_tokenizer_regex_prepare_row(
         const uint32_t id = 64 * i + iree_math_count_trailing_zeros_u64(bits);
         bits &= bits - 1;
         const iree_tokenizer_regex_nfa_state_t* source =
-            subset->nfa->states[id];
+            &subset->nfa->states[id];
         switch (source->type) {
           case IREE_TOKENIZER_UTIL_REGEX_NFA_MATCH_CLASS:
             live_branch = iree_min(live_branch, source->first_branch);

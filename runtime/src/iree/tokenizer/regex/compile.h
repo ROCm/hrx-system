@@ -50,27 +50,17 @@
 //   - Lookbehind: (?<=...), (?<!...) (requires backward scan)
 //   - Negated Unicode: \P{...} (use [^\p{...}] instead)
 //
-// Usage:
-//   uint8_t* dfa_data = NULL;
-//   iree_host_size_t dfa_size = 0;
-//   iree_tokenizer_regex_compile_error_t error = {0};
-//   iree_status_t status = iree_tokenizer_regex_compile(
-//       iree_make_cstring_view("\\s+(?!\\S)|\\s+"),
-//       IREE_TOKENIZER_UTIL_REGEX_COMPILE_FLAG_NONE,
-//       iree_allocator_system(),
-//       &dfa_data, &dfa_size, &error);
-//   if (!iree_status_is_ok(status)) {
-//     // error.position, error.message contain details
-//     iree_status_ignore(status);
-//     return;
-//   }
+// Compile and load a pattern once, then reuse its read-only DFA.
 //
+//   iree_allocator_t allocator = iree_allocator_system();
 //   iree_tokenizer_regex_dfa_t dfa;
-//   iree_tokenizer_regex_dfa_load(
-//       iree_make_const_byte_span(dfa_data, dfa_size), &dfa);
+//   uint8_t* storage = NULL;
+//   IREE_RETURN_IF_ERROR(iree_tokenizer_regex_compile_and_load(
+//       iree_make_cstring_view("\\s+(?!\\S)|\\s+"),
+//       IREE_TOKENIZER_UTIL_REGEX_COMPILE_FLAG_NONE, allocator, &dfa,
+//       &storage, /*out_error=*/NULL));
 //   // Use dfa...
-//
-//   iree_tokenizer_regex_compiled_free(dfa_data, iree_allocator_system());
+//   iree_allocator_free(allocator, storage);
 
 #ifndef IREE_TOKENIZER_UTIL_REGEX_COMPILE_H_
 #define IREE_TOKENIZER_UTIL_REGEX_COMPILE_H_
@@ -118,19 +108,21 @@ typedef struct iree_tokenizer_regex_compile_error_t {
 //
 // |pattern| is a complete UTF-8 pattern. A zero byte denotes U+0000.
 // |flags| controls compilation behavior.
-// |allocator| is used to allocate the output buffer.
+// |allocator| backs both the temporary arena and the output buffer.
 // |out_dfa_data| receives the binary DFA data.
 // |out_dfa_size| receives the size of the binary data.
 // |out_error| receives error details on failure (optional, may be NULL).
 //
-// On success, the caller owns |out_dfa_data| and must free it with
-// iree_tokenizer_regex_compiled_free().
+// Each call allows up to 32 MiB of allocation requests and 5,000 DFA states.
+// The compiler checks repeat expansion before building the intermediate graph
+// and charges actual arena blocks and the final table against the byte budget.
+// These limits apply to compilation, regardless of the length of input text.
 //
-// Returns:
-//   - IREE_STATUS_OK on success.
-//   - IREE_STATUS_INVALID_ARGUMENT for syntax errors (see out_error).
-//   - IREE_STATUS_FAILED_PRECONDITION for unsupported features.
-//   - IREE_STATUS_RESOURCE_EXHAUSTED if DFA state limit exceeded.
+// On success, release |out_dfa_data| with iree_allocator_free and the same
+// |allocator|. On failure the output pointer is NULL and the size is zero.
+// Syntax errors return IREE_STATUS_INVALID_ARGUMENT. Unsupported lookahead
+// can return IREE_STATUS_UNIMPLEMENTED. Exceeding a construction limit
+// returns IREE_STATUS_RESOURCE_EXHAUSTED.
 iree_status_t iree_tokenizer_regex_compile(
     iree_string_view_t pattern, iree_tokenizer_regex_compile_flags_t flags,
     iree_allocator_t allocator, uint8_t** out_dfa_data,
@@ -145,16 +137,15 @@ iree_status_t iree_tokenizer_regex_compile(
 //
 // |pattern| is the regex pattern to compile.
 // |flags| controls compilation behavior.
-// |allocator| is used to allocate the DFA storage.
+// |allocator| backs both the temporary arena and the DFA storage.
 // |out_dfa| receives the loaded DFA handle.
 // |out_dfa_storage| receives the underlying binary data (for cleanup).
 // |out_error| receives error details on failure (optional, may be NULL).
 //
-// On success, the caller owns |out_dfa_storage| and must free it with
-// iree_tokenizer_regex_compiled_free(). The |out_dfa| points into this
-// storage.
-//
-// Returns: Same as iree_tokenizer_regex_compile().
+// On success, |out_dfa| borrows |out_dfa_storage|. Free it with
+// iree_allocator_free and |allocator| after the last use of |out_dfa|.
+// Compilation limits and diagnostics match iree_tokenizer_regex_compile.
+// On failure |out_dfa| is empty and |out_dfa_storage| is NULL.
 iree_status_t iree_tokenizer_regex_compile_and_load(
     iree_string_view_t pattern, iree_tokenizer_regex_compile_flags_t flags,
     iree_allocator_t allocator, iree_tokenizer_regex_dfa_t* out_dfa,
