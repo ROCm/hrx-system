@@ -10,6 +10,8 @@
 #define LOOM_TRANSFORMS_VECTOR_COMPONENT_PACKET_REWRITE_H_
 
 #include "loom/ir/local_value_domain.h"
+#include "loom/ops/vector/construction.h"
+#include "loom/ops/vector/ops.h"
 #include "loom/transforms/vector/component_packet_legalization.h"
 #include "loom/transforms/vector/packet_load.h"
 
@@ -74,13 +76,15 @@ typedef struct loom_vector_component_record_t {
   // True when the result escapes the selected component.
   bool escapes;
   // True when the operation only aliases the row-major shape of its operand.
-  bool shape_alias;
+  uint8_t shape_alias : 1;
   // The exact origin consumed by the authored contract requires packets.
-  bool origin_requires_packets;
+  uint8_t origin_requires_packets : 1;
   // Strongest partition requirement in the union.
   loom_vector_component_partition_t union_partition;
-  // Computation width for a store terminal selected before compaction.
-  uint8_t store_packet_lanes;
+  // Minimum cost of one packet when an input needs a separate selection.
+  uint8_t minimum_packet_op_count;
+  // Transfer width selected by a composed producer before compaction.
+  uint16_t store_packet_bits;
 } loom_vector_component_record_t;
 
 typedef struct loom_vector_component_producer_closure_t {
@@ -189,6 +193,11 @@ static inline loom_type_t loom_vector_component_packet_type(
       LOOM_TYPE_VECTOR, loom_type_element_type(source_type),
       loom_dim_pack_static(lane_count),
       loom_type_rank(source_type) == 1 ? source_type.encoding_id : 0);
+}
+
+// Uniform inputs need only one splat per distinct packet width.
+static inline bool loom_vector_component_is_uniform(const loom_op_t* op) {
+  return op && (loom_vector_literal_splat_isa(op) || loom_vector_splat_isa(op));
 }
 
 static inline uint32_t loom_vector_component_record_for_value(

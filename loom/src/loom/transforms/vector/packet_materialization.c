@@ -22,6 +22,7 @@
 #include "loom/ops/vector/ops.h"
 #include "loom/ops/view/ops.h"
 #include "loom/transforms/vector/packet_load.h"
+#include "loom/transforms/vector/packet_window.h"
 #include "loom/util/fact_vector_partition.h"
 
 iree_status_t loom_vector_packet_build_dynamic_slice(
@@ -149,8 +150,11 @@ static iree_status_t loom_vector_packet_preserve_memory_loads_impl(
   for (uint32_t i = 0; i < packetization->value_count; ++i) {
     loom_vector_packetized_value_t* packetized_value =
         &packetization->values[i];
-    if (packetized_value->source_mode !=
-        LOOM_VECTOR_PACKET_SOURCE_MODE_PRESERVE_LOAD) {
+    if (packetized_value->source_action !=
+            LOOM_VECTOR_PACKET_SOURCE_ACTION_MEMORY_LOAD ||
+        (!exact_components &&
+         packetized_value->source_mode !=
+             LOOM_VECTOR_PACKET_SOURCE_MODE_PRESERVE_LOAD)) {
       continue;
     }
     const loom_value_t* value = loom_module_value(
@@ -296,135 +300,6 @@ static void loom_vector_packet_reset_value(
       .vector = LOOM_VALUE_ID_INVALID,
       .scalar = LOOM_VALUE_ID_INVALID,
   };
-}
-
-// Advances through the retained tuple in lane order. For a multi-level
-// concat tree each piece must occupy an aligned subtree. For example,
-// a four-lane window over 1 + 2 + 1 lanes needs two pairs, never a triple.
-typedef struct loom_vector_packet_window_t {
-  // Next exact scalar or vector component, or regular snapshot packet.
-  const loom_value_fact_vector_partition_component_t* component;
-  // First unconsumed lane within that component.
-  uint32_t offset;
-  // Number of lanes already contributed to the output.
-  uint32_t position;
-  // A single join can use two native fragments even with unequal widths.
-  bool native_pair;
-} loom_vector_packet_window_t;
-
-static uint32_t loom_vector_packet_window_take(
-    loom_vector_packet_window_t* window, uint32_t lane_count) {
-  const uint32_t available =
-      iree_min(window->component->lane_count - window->offset,
-               lane_count - window->position);
-  uint32_t width = available;
-  if (available != lane_count && !window->native_pair) {
-    int exponent = iree_math_floor_log2_u64(available);
-    if (window->position != 0) {
-      exponent = iree_min(exponent,
-                          iree_math_count_trailing_zeros_u32(window->position));
-    }
-    width = 1u << exponent;
-  }
-  window->position += width;
-  window->offset += width;
-  if (window->offset == window->component->lane_count) {
-    ++window->component;
-    window->offset = 0;
-  }
-  return width;
-}
-
-iree_status_t loom_vector_packet_materialize_partition_slice(
-    loom_target_legalization_context_t* context,
-    loom_value_fact_vector_partition_t partition, uint32_t lane_offset,
-    loom_type_t result_type, uint32_t piece_limit, loom_location_id_t location,
-    loom_value_id_t* out_result) {
-  const uint32_t lane_count = loom_type_dim_static_size_at(result_type, 0);
-  loom_vector_packet_window_t window = {0};
-  if (partition.snapshot_lane_count) {
-    window.component = partition.snapshot_components +
-                       lane_offset / partition.snapshot_lane_count;
-    window.offset = lane_offset % partition.snapshot_lane_count;
-  } else {
-    // Only the bounded exact tuple can be irregular. Its components already
-    // account for nested concatenations and shape-only aliases.
-    window.component = partition.components;
-    window.offset = lane_offset;
-    while (window.offset >= window.component->lane_count) {
-      window.offset -= window.component->lane_count;
-      ++window.component;
-    }
-  }
-  // A suffix and prefix need no intermediate carrier. For example, a
-  // target with native triples can slice four lanes as 3 + 1 directly.
-  const uint32_t first = window.component->lane_count - window.offset;
-  if (first < lane_count &&
-      lane_count - first <= window.component[1].lane_count &&
-      first != lane_count - first) {
-    window.native_pair =
-        loom_target_legalization_has_source_vector_carrier(
-            context, loom_vector_packet_type(result_type, first),
-            LOOM_VALUE_ID_INVALID) &&
-        loom_target_legalization_has_source_vector_carrier(
-            context, loom_vector_packet_type(result_type, lane_count - first),
-            LOOM_VALUE_ID_INVALID);
-  }
-  // Even one leaf per lane is within budget for small windows.
-  // Preflight larger ones before emitting any operations.
-  if (lane_count > piece_limit) {
-    loom_vector_packet_window_t probe = window;
-    for (uint32_t i = 0; i < piece_limit && probe.position < lane_count; ++i) {
-      loom_vector_packet_window_take(&probe, lane_count);
-    }
-    if (probe.position != lane_count) {
-      *out_result = LOOM_VALUE_ID_INVALID;
-      return iree_ok_status();
-    }
-  }
-
-  // Each set bit of the position holds one complete subtree of that width.
-  // Fold equal neighbors immediately and join the short suffix right to left.
-  loom_builder_t* builder = &context->rewriter->builder;
-  loom_value_id_t pieces[32];
-  uint32_t depth = 0;
-  while (window.position < lane_count) {
-    const loom_value_fact_vector_partition_component_t component =
-        *window.component;
-    const int64_t offset = window.offset;
-    const uint32_t width = loom_vector_packet_window_take(&window, lane_count);
-    loom_value_id_t value = component.value;
-    if (offset != 0 || width != component.lane_count) {
-      loom_op_t* slice = NULL;
-      IREE_RETURN_IF_ERROR(loom_vector_slice_build(
-          builder, value, NULL, 0, &offset, 1,
-          loom_vector_packet_type(result_type, width), location, &slice));
-      value = loom_vector_slice_result(slice);
-    } else if (width == 1 && loom_type_is_scalar(loom_module_value_type(
-                                 context->module, value))) {
-      loom_op_t* splat = NULL;
-      IREE_RETURN_IF_ERROR(loom_vector_splat_build(
-          builder, value, loom_vector_packet_type(result_type, 1), location,
-          &splat));
-      value = loom_vector_splat_result(splat);
-    }
-    uint32_t joined = width;
-    while (depth &&
-           (window.position == lane_count || (window.position & joined) == 0)) {
-      const loom_value_id_t left = pieces[--depth];
-      joined += loom_type_dim_static_size_at(
-          loom_module_value_type(context->module, left), 0);
-      const loom_value_id_t pair[] = {left, value};
-      loom_op_t* concat = NULL;
-      IREE_RETURN_IF_ERROR(loom_vector_concat_build(
-          builder, 0, pair, 2, loom_vector_packet_type(result_type, joined),
-          location, &concat));
-      value = loom_vector_concat_result(concat);
-    }
-    pieces[depth++] = value;
-  }
-  *out_result = pieces[0];
-  return iree_ok_status();
 }
 
 static iree_status_t loom_vector_packet_materialize_snapshot(
@@ -896,7 +771,8 @@ iree_status_t loom_vector_packet_store(
   IREE_RETURN_IF_ERROR(loom_vector_packet_build_memory_origin(
       context, store_footprint, store_op, slice, &dynamic_indices,
       &dynamic_index_count, &static_indices, &static_index_count));
-  if (loom_vector_packet_is_scalar_lane(packetization->policy,
+  if (packet.vector == LOOM_VALUE_ID_INVALID ||
+      loom_vector_packet_is_scalar_lane(packetization->policy,
                                         store_footprint->vector_type,
                                         slice->lane_count)) {
     loom_value_id_t scalar = LOOM_VALUE_ID_INVALID;
@@ -1122,7 +998,18 @@ static iree_status_t loom_vector_packet_stage_snapshot(
     loom_vector_packetized_value_t* packetized_value, loom_op_t* snapshot_op,
     bool dynamic_windows_only, loom_value_id_t* out_staging_view) {
   loom_builder_t* builder = &packetization->context->rewriter->builder;
-  if (dynamic_windows_only) {
+  const loom_value_fact_vector_partition_t partition =
+      packetized_value->source_partition;
+  // When each input fills a slot, start its lifetime in private storage
+  // at that input's definition. Dynamic windows also admit multiple
+  // consecutive slots per input at their selected transfer width.
+  const loom_value_fact_vector_partition_component_t* input =
+      dynamic_windows_only ||
+              (partition.snapshot_count > 1 &&
+               partition.snapshot_lane_count == shape->chunk_lane_count)
+          ? partition.snapshot_components
+          : NULL;
+  if (input) {
     loom_builder_set_before(builder, snapshot_op->parent_block->first_op);
   } else {
     loom_builder_set_after(builder, snapshot_op);
@@ -1131,6 +1018,7 @@ static iree_status_t loom_vector_packet_stage_snapshot(
   IREE_RETURN_IF_ERROR(loom_vector_packet_build_staging_view(
       packetization, packetized_value->source_type, shape, snapshot_op,
       &staging_view));
+  uint32_t input_offset = 0;
   for (uint32_t chunk_index = 0; chunk_index < shape->chunk_count;
        ++chunk_index) {
     const uint32_t lane_offset = chunk_index * shape->chunk_lane_count;
@@ -1140,20 +1028,20 @@ static iree_status_t loom_vector_packet_stage_snapshot(
         .lane_count =
             iree_min(shape->lane_count - lane_offset, shape->chunk_lane_count),
     };
-    if (dynamic_windows_only) {
-      // The selected chunk divides the regular captured packet width. Store
-      // it as soon as that packet exists instead of extending every packet's
-      // lifetime to the aggregate definition.
-      const loom_value_fact_vector_partition_t partition =
-          packetized_value->source_partition;
-      const uint32_t packet_index = lane_offset / partition.snapshot_lane_count;
+    if (input && lane_offset == input_offset) {
       const loom_value_t* packet_value =
-          loom_module_value(packetization->context->module,
-                            partition.snapshot_components[packet_index].value);
-      if (loom_value_is_block_arg(packet_value)) {
-        loom_builder_set_before(builder, snapshot_op);
+          loom_module_value(packetization->context->module, input->value);
+      input_offset += input->lane_count;
+      ++input;
+      loom_op_t* producer = loom_value_is_block_arg(packet_value)
+                                ? NULL
+                                : loom_value_def_op(packet_value);
+      // Keep the allocation and its stores in one block, including when
+      // the tuple draws on an enclosing region or a predecessor.
+      if (producer && producer->parent_block == snapshot_op->parent_block) {
+        loom_builder_set_after(builder, producer);
       } else {
-        loom_builder_set_after(builder, loom_value_def_op(packet_value));
+        loom_builder_set_before(builder, snapshot_op);
       }
     }
     loom_vector_packet_reset_value(packetized_value);

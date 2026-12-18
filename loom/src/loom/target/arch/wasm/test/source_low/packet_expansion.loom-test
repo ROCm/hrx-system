@@ -120,3 +120,147 @@ func.def @overlapping_store(%storage: buffer) -> (i32) {
   vector.store %37, %words[20] : vector<4xi32>, view<24xi32>
   func.return %previous : i32
 }
+
+// ====
+
+// RUN: with-checks emit source-low target=wasm:simd128 output=low
+
+// The destination can overlap the source. Neither the whole expression nor
+// 33 slice/store pairs fit the static budget. Captured packets let every
+// product use SIMD and share a bounded destination origin, even for the tail.
+func.def @shifted_powers(%storage: buffer, %shift: index) {
+  %position = index.assume %shift [range(%shift, 0, 1)] : index
+  %origin = index.constant 0 : offset
+  %words = buffer.view %storage[%origin] : buffer -> view<130xi32>
+  %x = vector.load %words[0] : view<130xi32> -> vector<129xi32>
+  %square = vector.muli %x, %x : vector<129xi32>
+  %fourth = vector.muli %square, %square : vector<129xi32>
+  %eighth = vector.muli %fourth, %fourth : vector<129xi32>
+  vector.store %eighth, %words[%position] : vector<129xi32>, view<130xi32>
+  func.return
+}
+
+// ----
+CHECK-COUNT-99: * = i32x4.mul *
+CHECK-COUNT-32: v128.store *
+
+// ====
+
+// RUN: pass target=wasm:simd128 target-legalize{mode=eager},canonicalize,dce
+
+// A square fits in 64 packets only if its input already owns those packets.
+// With disjoint views the store can stream the selected inputs in one loop.
+func.def @streamed_squares(%input: buffer, %output: buffer) {
+  %src, %dst = buffer.assume.noalias %input, %output : buffer, buffer
+  %base = index.constant 0 : offset
+  %source = buffer.view %src[%base] : buffer -> view<256xi32>
+  %destination = buffer.view %dst[%base] : buffer -> view<256xi32>
+  %x = vector.load %source[0] : view<256xi32> -> vector<256xi32>
+  %square = vector.muli %x, %x : vector<256xi32>
+  vector.store %square, %destination[0] : vector<256xi32>, view<256xi32>
+  func.return
+}
+
+// ----
+func.def @streamed_squares(%input: buffer, %output: buffer) {
+  %src, %dst = buffer.assume.noalias %input, %output : buffer, buffer
+  %base = index.constant 0 : offset
+  %source = buffer.view %src[%base] : buffer -> view<256xi32>
+  %destination = buffer.view %dst[%base] : buffer -> view<256xi32>
+  %9 = index.constant 0 : index
+  %10 = index.constant 256 : index
+  %11 = index.constant 4 : index
+  scf.for %12 = [%9 to %10 step %11] {
+    %13 = vector.load %source[%12] : view<256xi32> -> vector<4xi32>
+    %14 = vector.muli %13, %13 : vector<4xi32>
+    vector.store %14, %destination[%12] : vector<4xi32>, view<256xi32>
+  }
+  func.return
+}
+
+// ====
+
+// RUN: pass target=wasm:simd128 target-legalize{mode=eager},canonicalize,dce
+
+// The negation fits in 18 native packets. Partitioning it alone would force
+// the strict FMA to expand all 72 lanes outside the loop.
+func.def @streamed_composition(%input: buffer, %output: buffer) {
+  %src, %dst = buffer.assume.noalias %input, %output : buffer, buffer
+  %base = index.constant 0 : offset
+  %source = buffer.view %src[%base] : buffer -> view<72xf32>
+  %destination = buffer.view %dst[%base] : buffer -> view<72xf32>
+  %x = vector.load %source[0] : view<72xf32> -> vector<72xf32>
+  %fused = vector.fmaf %x, %x, %x : vector<72xf32>
+  %neg = vector.negf %fused : vector<72xf32>
+  vector.store %neg, %destination[0] : vector<72xf32>, view<72xf32>
+  func.return
+}
+
+// ----
+func.def @streamed_composition(%input: buffer, %output: buffer) {
+  %src, %dst = buffer.assume.noalias %input, %output : buffer, buffer
+  %base = index.constant 0 : offset
+  %source = buffer.view %src[%base] : buffer -> view<72xf32>
+  %destination = buffer.view %dst[%base] : buffer -> view<72xf32>
+  %10 = index.constant 0 : index
+  %11 = index.constant 72 : index
+  %12 = index.constant 4 : index
+  scf.for %13 = [%10 to %11 step %12] {
+    %14 = vector.load %source[%13] : view<72xf32> -> vector<4xf32>
+    %15 = vector.fmaf %14, %14, %14 : vector<4xf32>
+    %16 = vector.negf %15 : vector<4xf32>
+    vector.store %16, %destination[%13] : vector<4xf32>, view<72xf32>
+  }
+  func.return
+}
+
+// ====
+
+// RUN: pass target=wasm:simd128 target-legalize{mode=eager},canonicalize,dce
+
+// A shifted store cannot stream. Its 33 packets each need a selection from
+// the FMA result. Keep the native negation until that result is available.
+func.def @overlapping_composition(%storage: buffer) {
+  %base = index.constant 0 : offset
+  %words = buffer.view %storage[%base] : buffer -> view<133xf32>
+  %x = vector.load %words[0] : view<133xf32> -> vector<132xf32>
+  %fused = vector.fmaf %x, %x, %x : vector<132xf32>
+  %neg = vector.negf %fused : vector<132xf32>
+  vector.store %neg, %words[1] : vector<132xf32>, view<133xf32>
+  func.return
+}
+
+// ====
+
+// RUN: pass target=wasm:simd128 target-legalize{mode=final},canonicalize,dce
+
+// A predicate and its payload have different transfer widths. Selecting a
+// native payload packet must preserve the corresponding predicate lanes.
+func.def @select_last_packet(%input: buffer, %a: i64, %b: i64) -> (i64, i64) {
+  %origin = index.constant 0 : offset
+  %words = buffer.view %input[%origin] : buffer -> view<76xf32>
+  %x = vector.load %words[0] : view<76xf32> -> vector<76xf32>
+  %ordered = vector.cmpf oeq, %x, %x : vector<76xf32> -> vector<76xi1>
+  %mask = vector.slice %ordered[2] : vector<76xi1> -> vector<72xi1>
+  %left = vector.splat %a : vector<72xi64>
+  %right = vector.splat %b : vector<72xi64>
+  %values = vector.select %mask, %left, %right : vector<72xi64>
+  %first = vector.extract %values[70] : vector<72xi64> -> i64
+  %second = vector.extract %values[71] : vector<72xi64> -> i64
+  func.return %first, %second : i64, i64
+}
+
+// ----
+func.def @select_last_packet(%input: buffer, %a: i64, %b: i64) -> (i64, i64) {
+  %origin = index.constant 0 : offset
+  %words = buffer.view %input[%origin] : buffer -> view<76xf32>
+  %147 = vector.load %words[72] : view<76xf32> -> vector<4xf32>
+  %52 = vector.cmpf oeq, %147, %147 : vector<4xf32> -> vector<4xi1>
+  %55 = vector.splat %a : vector<2xi64>
+  %56 = vector.splat %b : vector<2xi64>
+  %171 = vector.slice %52[0] : vector<4xi1> -> vector<2xi1>
+  %127 = vector.select %171, %55, %56 : vector<2xi64>
+  %first = vector.extract %127[0] : vector<2xi64> -> i64
+  %second = vector.extract %127[1] : vector<2xi64> -> i64
+  func.return %first, %second : i64, i64
+}

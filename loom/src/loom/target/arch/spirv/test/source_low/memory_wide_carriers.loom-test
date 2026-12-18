@@ -21,83 +21,31 @@ low.func.def target<spirv.logical.core> abi(shader_entry_point) @copy_wide_origi
   %source_origin = OpIAdd.i64 %byte_offset, %prefix
   %source_offset = OpBitcast.i64.offset64 %source_origin
   %destination_offset = OpBitcast.i64.offset64 %byte_offset
-  %45 = OpPtrAccessChain.storage_buffer.i32.byte_offset %source, %source_offset
-  %46 = OpLoad.storage_buffer.i32 %45 {alignment_log2 = 6}
-  %47 = OpConstant.offset64 4
-  %48 = OpIAdd.offset64 %source_offset, %47
-  %49 = OpPtrAccessChain.storage_buffer.i32.byte_offset %source, %48
-  %50 = OpLoad.storage_buffer.i32 %49
-  %51 = OpConstant.offset64 8
-  %52 = OpIAdd.offset64 %source_offset, %51
-  %53 = OpPtrAccessChain.storage_buffer.i32.byte_offset %source, %52
-  %54 = OpLoad.storage_buffer.i32 %53 {alignment_log2 = 3}
-  %55 = OpConstant.offset64 12
-  %56 = OpIAdd.offset64 %source_offset, %55
-  %57 = OpPtrAccessChain.storage_buffer.i32.byte_offset %source, %56
-  %58 = OpLoad.storage_buffer.i32 %57
-  %59 = OpConstant.offset64 16
-  %60 = OpIAdd.offset64 %source_offset, %59
-  %61 = OpPtrAccessChain.storage_buffer.i32.byte_offset %source, %60
-  %62 = OpLoad.storage_buffer.i32 %61 {alignment_log2 = 4}
-  %63 = OpConstant.offset64 20
-  %64 = OpIAdd.offset64 %source_offset, %63
-  %65 = OpPtrAccessChain.storage_buffer.i32.byte_offset %source, %64
-  %66 = OpLoad.storage_buffer.i32 %65
-  %67 = OpConstant.offset64 24
-  %68 = OpIAdd.offset64 %source_offset, %67
-  %69 = OpPtrAccessChain.storage_buffer.i32.byte_offset %source, %68
-  %70 = OpLoad.storage_buffer.i32 %69 {alignment_log2 = 3}
-  %71 = OpConstant.offset64 28
-  %72 = OpIAdd.offset64 %source_offset, %71
-  %73 = OpPtrAccessChain.storage_buffer.i32.byte_offset %source, %72
-  %74 = OpLoad.storage_buffer.i32 %73
-  %75 = OpConstant.offset64 32
-  %76 = OpIAdd.offset64 %source_offset, %75
-  %77 = OpPtrAccessChain.storage_buffer.i32.byte_offset %source, %76
-  %78 = OpLoad.storage_buffer.i32 %77 {alignment_log2 = 5}
-  %79 = OpConstant.offset64 36
-  %80 = OpIAdd.offset64 %source_offset, %79
-  %81 = OpPtrAccessChain.storage_buffer.i32.byte_offset %source, %80
-  %82 = OpLoad.storage_buffer.i32 %81
-  %83 = OpConstant.offset64 40
-  %84 = OpIAdd.offset64 %source_offset, %83
-  %85 = OpPtrAccessChain.storage_buffer.i32.byte_offset %source, %84
-  %86 = OpLoad.storage_buffer.i32 %85 {alignment_log2 = 3}
-  %87 = OpConstant.offset64 44
-  %88 = OpIAdd.offset64 %source_offset, %87
-  %89 = OpPtrAccessChain.storage_buffer.i32.byte_offset %source, %88
-  %90 = OpLoad.storage_buffer.i32 %89
-  %91 = OpConstant.offset64 48
-  %92 = OpIAdd.offset64 %source_offset, %91
-  %93 = OpPtrAccessChain.storage_buffer.i32.byte_offset %source, %92
-  %94 = OpLoad.storage_buffer.i32 %93 {alignment_log2 = 4}
-  %95 = OpConstant.offset64 52
-  %96 = OpIAdd.offset64 %source_offset, %95
-  %97 = OpPtrAccessChain.storage_buffer.i32.byte_offset %source, %96
-  %98 = OpLoad.storage_buffer.i32 %97
-  %99 = OpConstant.offset64 56
-  %100 = OpIAdd.offset64 %source_offset, %99
-  %101 = OpPtrAccessChain.storage_buffer.i32.byte_offset %source, %100
-  %102 = OpLoad.storage_buffer.i32 %101 {alignment_log2 = 3}
-  %103 = OpConstant.offset64 60
-  %104 = OpIAdd.offset64 %source_offset, %103
-  %105 = OpPtrAccessChain.storage_buffer.i32.byte_offset %source, %104
-  %106 = OpLoad.storage_buffer.i32 %105
-  %107 = OpCompositeConstruct.v4i32 %46, %50, %54, %58
-  %108 = OpPtrAccessChain.storage_buffer.v4i32.byte_offset %destination, %destination_offset
-  OpStore.storage_buffer.v4i32 %108, %107 {alignment_log2 = 6}
-  %109 = OpCompositeConstruct.v4i32 %62, %66, %70, %74
-  %111 = OpIAdd.offset64 %destination_offset, %59
-  %112 = OpPtrAccessChain.storage_buffer.v4i32.byte_offset %destination, %111
-  OpStore.storage_buffer.v4i32 %112, %109 {alignment_log2 = 4}
-  %113 = OpCompositeConstruct.v4i32 %78, %82, %86, %90
-  %115 = OpIAdd.offset64 %destination_offset, %75
-  %116 = OpPtrAccessChain.storage_buffer.v4i32.byte_offset %destination, %115
-  OpStore.storage_buffer.v4i32 %116, %113 {alignment_log2 = 5}
-  %117 = OpCompositeConstruct.v4i32 %94, %98, %102, %106
-  %119 = OpIAdd.offset64 %destination_offset, %91
-  %120 = OpPtrAccessChain.storage_buffer.v4i32.byte_offset %destination, %119
-  OpStore.storage_buffer.v4i32 %120, %117 {alignment_log2 = 4}
+  %29 = OpPtrAccessChain.storage_buffer.v4i32.byte_offset %source, %source_offset
+  %30 = OpLoad.storage_buffer.v4i32 %29 {alignment_log2 = 6} : reg<spirv.id : vector<4xi32>>
+  %31 = OpConstant.offset64 16
+  %32 = OpIAdd.offset64 %source_offset, %31
+  %33 = OpPtrAccessChain.storage_buffer.v4i32.byte_offset %source, %32
+  %34 = OpLoad.storage_buffer.v4i32 %33 {alignment_log2 = 4} : reg<spirv.id : vector<4xi32>>
+  %35 = OpConstant.offset64 32
+  %36 = OpIAdd.offset64 %source_offset, %35
+  %37 = OpPtrAccessChain.storage_buffer.v4i32.byte_offset %source, %36
+  %38 = OpLoad.storage_buffer.v4i32 %37 {alignment_log2 = 5} : reg<spirv.id : vector<4xi32>>
+  %39 = OpConstant.offset64 48
+  %40 = OpIAdd.offset64 %source_offset, %39
+  %41 = OpPtrAccessChain.storage_buffer.v4i32.byte_offset %source, %40
+  %42 = OpLoad.storage_buffer.v4i32 %41 {alignment_log2 = 4} : reg<spirv.id : vector<4xi32>>
+  %43 = OpPtrAccessChain.storage_buffer.v4i32.byte_offset %destination, %destination_offset
+  OpStore.storage_buffer.v4i32 %43, %30 {alignment_log2 = 6}
+  %45 = OpIAdd.offset64 %destination_offset, %31
+  %46 = OpPtrAccessChain.storage_buffer.v4i32.byte_offset %destination, %45
+  OpStore.storage_buffer.v4i32 %46, %34 {alignment_log2 = 4}
+  %48 = OpIAdd.offset64 %destination_offset, %35
+  %49 = OpPtrAccessChain.storage_buffer.v4i32.byte_offset %destination, %48
+  OpStore.storage_buffer.v4i32 %49, %38 {alignment_log2 = 5}
+  %51 = OpIAdd.offset64 %destination_offset, %39
+  %52 = OpPtrAccessChain.storage_buffer.v4i32.byte_offset %destination, %51
+  OpStore.storage_buffer.v4i32 %52, %42 {alignment_log2 = 4}
   return
 }
 

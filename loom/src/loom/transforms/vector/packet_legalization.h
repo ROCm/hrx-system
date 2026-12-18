@@ -84,6 +84,12 @@ iree_status_t loom_vector_packet_legalize_table_lookup(
     const loom_target_vector_packet_policy_t* policy,
     loom_vector_packet_shape_t shape, bool* out_rewritten);
 
+// Exposes an exclusive fixed window at a deferred load when a consumer
+// cannot stage it or rebuilding the window would exceed the static budget.
+iree_status_t loom_vector_packet_project_deferred_load(
+    loom_target_legalization_context_t* context, loom_op_t* op,
+    bool* out_rewritten);
+
 // Packetizes a dense vector load into target-admitted native widths and
 // concatenates the packets into the original logical vector. Returns false
 // through |out_rewritten| when the access or policy does not admit an exact

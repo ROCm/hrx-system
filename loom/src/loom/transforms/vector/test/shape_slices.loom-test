@@ -1,5 +1,27 @@
 // RUN: pass target=amdgpu:gfx11-generic target-legalize{mode=eager,policy=require-native},canonicalize,dce,target-legalize{mode=complete,policy=require-native},canonicalize,dce
 
+// The complete load exceeds the static transfer budget. Reading only the
+// four selected lanes is legal, including when the window cuts a packet.
+func.def @oversized_snapshot(%input: buffer, %replacement: i32) -> (vector<4xi32>) {
+  %base = index.constant 0 : offset
+  %view = buffer.view %input[%base] : buffer -> view<256xi32>
+  %block = vector.load %view[0] : view<256xi32> -> vector<256xi32>
+  view.store %replacement, %view[42] : i32, view<256xi32>
+  %window = vector.slice %block[41] : vector<256xi32> -> vector<4xi32>
+  func.return %window : vector<4xi32>
+}
+
+// ----
+func.def @oversized_snapshot(%input: buffer, %replacement: i32) -> (vector<4xi32>) {
+  %base = index.constant 0 : offset
+  %view = buffer.view %input[%base] : buffer -> view<256xi32>
+  %window = vector.load %view[41] : view<256xi32> -> vector<4xi32>
+  view.store %replacement, %view[42] : i32, view<256xi32>
+  func.return %window : vector<4xi32>
+}
+
+// ====
+
 // An exclusive load keeps only the selected two row runs.
 func.def @rectangle(%input: buffer, %row: index, %column: index) -> (vector<2x3xi8>) {
   %base = index.constant 0 : offset

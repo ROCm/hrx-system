@@ -90,24 +90,12 @@ kernel.def @packet_shuffle_validity() {
   %base = index.constant 0 : offset
   %item = kernel.workitem.id<x> : index
   %source = buffer.view %input[%base] : buffer -> view<32x7xi32>
-  %47 = index.constant 0 : index
-  %48 = view.load %source[%item, %47] : view<32x7xi32> -> i32
-  %49 = index.constant 1 : index
-  %50 = view.load %source[%item, %49] : view<32x7xi32> -> i32
-  %51 = index.constant 2 : index
-  %52 = view.load %source[%item, %51] : view<32x7xi32> -> i32
-  %53 = index.constant 3 : index
-  %54 = view.load %source[%item, %53] : view<32x7xi32> -> i32
-  %55 = index.constant 4 : index
-  %56 = view.load %source[%item, %55] : view<32x7xi32> -> i32
-  %57 = index.constant 5 : index
-  %58 = view.load %source[%item, %57] : view<32x7xi32> -> i32
-  %59 = index.constant 6 : index
-  %60 = view.load %source[%item, %59] : view<32x7xi32> -> i32
-  %67 = vector.splat %replacement : vector<4xi32>
-  vector.store %67, %source[%item, 0] : vector<4xi32>, view<32x7xi32>
-  %66 = vector.splat %replacement : vector<3xi32>
-  vector.store %66, %source[%item, 4] : vector<3xi32>, view<32x7xi32>
+  %47 = vector.load %source[%item, 0] : view<32x7xi32> -> vector<4xi32>
+  %48 = vector.load %source[%item, 4] : view<32x7xi32> -> vector<3xi32>
+  %53 = vector.splat %replacement : vector<4xi32>
+  vector.store %53, %source[%item, 0] : vector<4xi32>, view<32x7xi32>
+  %52 = vector.splat %replacement : vector<3xi32>
+  vector.store %52, %source[%item, 4] : vector<3xi32>, view<32x7xi32>
   %13 = scalar.constant 0 : i32
   %14 = scalar.constant 1 : i32
   %15 = scalar.constant 32 : i32
@@ -129,12 +117,10 @@ kernel.def @packet_shuffle_validity() {
   %31 = scalar.andi %21, %29 : i1
   %32 = scalar.andi %31, %30 : i1
   %33 = scf.select %32, %27, %24 : i32
-  %64 = scalar.constant 31 : i32
-  %65 = scalar.andi %33, %64 : i32
-  %63 = vector.from_elements %48, %50, %52, %54 : vector<4xi32>
-  %39, %40 = kernel.subgroup.shuffle<index> %63, %65, %15 : vector<4xi32>, i32, i32
-  %62 = vector.from_elements %56, %58, %60 : vector<3xi32>
-  %42, %43 = kernel.subgroup.shuffle<index> %62, %65, %15 : vector<3xi32>, i32, i32
+  %50 = scalar.constant 31 : i32
+  %51 = scalar.andi %33, %50 : i32
+  %39, %40 = kernel.subgroup.shuffle<index> %47, %51, %15 : vector<4xi32>, i32, i32
+  %42, %43 = kernel.subgroup.shuffle<index> %48, %51, %15 : vector<3xi32>, i32, i32
   %result = vector.concat<0> %39, %42 : vector<4xi32>, vector<3xi32> -> vector<7xi32>
   %valid = scalar.andi %32, %40 : i1
   test.use %result, %valid : vector<7xi32>, i1

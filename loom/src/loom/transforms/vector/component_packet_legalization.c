@@ -508,32 +508,56 @@ static bool loom_vector_component_can_forward_alias(
   return partition.snapshot_lane_count != 0;
 }
 
-// An integer FMA expands into many word operations even for narrow inputs.
-// If neither the authored shape nor any projected shape selects native FMA,
-// a sole store can run the entire expression at the working lane width.
-static void loom_vector_component_select_fma_store(
+// A producer with no native width cannot join the component feeding its
+// store. Give the whole expression one chance to stream before splitting the
+// native consumer away from the operation that needs a software recipe.
+static void loom_vector_component_select_computation_store(
     loom_vector_component_plan_t* plan,
     const loom_vector_component_record_t* record) {
-  const loom_target_math_policy_t* math = plan->context->math_policy;
-  if (!math || !math->table || !math->table->integer_fma_packet_lanes ||
-      record->lane_count <= math->table->integer_fma_packet_lanes ||
-      !record->packet_terminal ||
+  if (!record->packet_terminal ||
       record->packet_terminal == LOOM_VECTOR_COMPONENT_SHARED_TERMINAL) {
-    return;
-  }
-  const loom_type_t type = loom_module_value_type(
-      plan->context->module, loom_op_const_results(record->op)[0]);
-  if (!loom_scalar_type_set_contains(math->table->integer_fma_types,
-                                     loom_type_element_type(type))) {
     return;
   }
   const uint32_t index = record->packet_terminal - 1u;
   loom_vector_component_record_t* terminal = &plan->records[index];
   if (terminal->store_value == LOOM_VALUE_ID_INVALID ||
-      terminal->store_packet_lanes) {
+      terminal->store_packet_bits) {
     return;
   }
-  terminal->store_packet_lanes = math->table->integer_fma_packet_lanes;
+  const loom_target_vector_packet_policy_t* policy =
+      plan->context->vector_packet_policy;
+  const loom_type_t payload =
+      loom_module_value_type(plan->context->module, terminal->store_value);
+  const loom_target_math_policy_t* math = plan->context->math_policy;
+  uint32_t lanes;
+  if (loom_vector_fmaf_isa(record->op) && math && math->table &&
+      math->table->integer_fma_packet_lanes &&
+      loom_scalar_type_set_contains(
+          math->table->integer_fma_types,
+          loom_type_element_type(loom_module_value_type(
+              plan->context->module, loom_vector_fmaf_result(record->op))))) {
+    // The integer recipe has its own working width, even at a direct store.
+    lanes = math->table->integer_fma_packet_lanes;
+  } else {
+    // Components with memory roots or indexed private snapshots already
+    // choose a joint width. Otherwise use the ordinary store width when the
+    // producer has a same-type lane program at any projected shape.
+    if (terminal == record ||
+        loom_vector_packet_private_staging_allowed(policy) ||
+        iree_any_bit_set(
+            policy->flags,
+            LOOM_TARGET_VECTOR_PACKET_POLICY_FLAG_MEMORY_ROOT_COMPONENTS) ||
+        !loom_vector_packet_has_indexed_lanes(record->op) ||
+        !loom_vector_packet_maximum_chunk_lane_count(policy, payload, &lanes)) {
+      return;
+    }
+  }
+  if (record->lane_count <= lanes) {
+    return;
+  }
+  terminal->store_packet_bits =
+      (uint16_t)(lanes *
+                 loom_scalar_type_bitwidth(loom_type_element_type(payload)));
   terminal->next_member_index = plan->first_computation_store_index;
   plan->first_computation_store_index = index;
 }
@@ -552,15 +576,10 @@ static iree_status_t loom_vector_component_partition_stores(
     const loom_value_t* value =
         loom_module_value(context->module, terminal->store_value);
     loom_op_t* store = loom_use_user_op(*loom_value_single_use(value));
-    const loom_type_t payload =
-        loom_module_value_type(context->module, terminal->store_value);
-    const uint16_t packet_bits =
-        terminal->store_packet_lanes *
-        loom_scalar_type_bitwidth(loom_type_element_type(payload));
     bool changed;
     IREE_RETURN_IF_ERROR(loom_vector_packet_partition_computation_store(
-        context->rewriter, store, packet_bits, &context->read_motion_barriers,
-        &changed));
+        context->rewriter, store, terminal->store_packet_bits,
+        &context->read_motion_barriers, &changed));
     if (changed) {
       ++*out_rewritten_op_count;
       if (index != LOOM_VECTOR_COMPONENT_INDEX_INVALID) {
@@ -602,9 +621,8 @@ static iree_status_t loom_vector_component_classify_candidates(
     IREE_RETURN_IF_ERROR(loom_vector_packet_component_candidate_bits(
         plan->context, record->op, record->lane_count, &record->candidate_bits,
         &record->producer_closure_candidate_bits));
-    if (!authored_legal && !record->candidate_bits &&
-        loom_vector_fmaf_isa(record->op)) {
-      loom_vector_component_select_fma_store(plan, record);
+    if (!authored_legal && !record->candidate_bits) {
+      loom_vector_component_select_computation_store(plan, record);
     }
   }
   return iree_ok_status();
@@ -1081,6 +1099,14 @@ static loom_vector_component_partition_t loom_vector_component_partition(
 // already joined a producer root when a later sibling considers it. Undemanded
 // legal producers remain external target snapshots consumed through slices.
 static void loom_vector_component_form(loom_vector_component_plan_t* plan) {
+  const loom_target_vector_packet_policy_t* policy =
+      plan->context->vector_packet_policy;
+  const bool prefer_snapshots =
+      !loom_vector_packet_private_staging_allowed(policy) &&
+      plan->context->mode == LOOM_TARGET_LEGALIZATION_MODE_FINAL;
+  const bool owns_memory_roots = iree_any_bit_set(
+      policy->flags,
+      LOOM_TARGET_VECTOR_PACKET_POLICY_FLAG_MEMORY_ROOT_COMPONENTS);
   for (uint32_t record_index = 0; record_index < plan->record_count;
        ++record_index) {
     loom_vector_component_record_t* record = &plan->records[record_index];
@@ -1099,22 +1125,64 @@ static void loom_vector_component_form(loom_vector_component_plan_t* plan) {
     loom_vector_component_partition_t partition =
         loom_vector_component_partition(plan, record_index);
     component_root->union_partition = partition;
+    const bool stores_snapshot =
+        prefer_snapshots &&
+        partition == LOOM_VECTOR_COMPONENT_PREFER_TERMINAL &&
+        plan->records[record->packet_terminal - 1u].store_value !=
+            LOOM_VALUE_ID_INVALID;
+    // Defer for an extra input selection only when a terminal can take over
+    // the same lane program. Mixed signatures such as a select and its mask
+    // need the projected native contracts even across a component cut.
+    const bool price_external_slices =
+        !owns_memory_roots && record->packet_terminal &&
+        loom_vector_packet_has_indexed_lanes(record->op);
+    if (price_external_slices && record->store_packet_bits) {
+      // A lone native consumer also needs to select its composed input.
+      record->minimum_packet_op_count = 2;
+    }
     bool has_producer_root = false;
     bool can_merge = true;
     for (uint16_t i = 0; i < record->op->operand_count; ++i) {
       const uint32_t producer_root_index =
           loom_vector_component_operand_root(plan, record, i);
       if (producer_root_index == LOOM_VECTOR_COMPONENT_INDEX_INVALID ||
-          producer_root_index == component_root_index ||
+          !plan->records[producer_root_index].demanded) {
+        if (!stores_snapshot && !price_external_slices) {
+          continue;
+        }
+        const loom_value_id_t operand = loom_op_const_operands(record->op)[i];
+        if (!loom_type_is_vector(
+                loom_module_value_type(plan->context->module, operand))) {
+          continue;
+        }
+        const loom_value_fact_vector_partition_t input =
+            loom_value_fact_table_query_vector_partition(
+                plan->context->fact_table, operand);
+        if (input.snapshot_count) {
+          // A store can consume this computation in pieces. Keeping the
+          // entire graph for a loop would require staging the snapshot.
+          if (stores_snapshot) {
+            partition =
+                iree_max(partition, LOOM_VECTOR_COMPONENT_PREFER_PACKETS);
+          }
+        } else if (price_external_slices &&
+                   !loom_vector_component_is_uniform(
+                       loom_rewriter_value_defining_op(plan->context->rewriter,
+                                                       operand))) {
+          // Without a memory root plan even a single operator must also
+          // select an input per packet. Leave oversized selections intact
+          // for the store's streaming or load-capture plan.
+          record->minimum_packet_op_count = 2;
+        }
+        continue;
+      }
+      if (producer_root_index == component_root_index ||
           !loom_vector_component_root_is_first_operand(plan, record, i,
                                                        producer_root_index)) {
         continue;
       }
       const loom_vector_component_record_t* producer_root =
           &plan->records[producer_root_index];
-      if (!producer_root->demanded) {
-        continue;
-      }
       has_producer_root = true;
       if (producer_root->blocked ||
           producer_root->union_member_count >
@@ -1127,6 +1195,11 @@ static void loom_vector_component_form(loom_vector_component_plan_t* plan) {
       member_count += producer_root->union_member_count;
       insertion_ordinal =
           iree_max(insertion_ordinal, producer_root->union_last_block_ordinal);
+    }
+    // A budget cut preserves the preference on both sides. The consumer
+    // will receive the packets formed by the preceding component.
+    if (partition == LOOM_VECTOR_COMPONENT_PREFER_PACKETS) {
+      component_root->union_partition = partition;
     }
     if (!has_producer_root || !can_merge || candidate_bits == 0) {
       continue;
@@ -1316,20 +1389,29 @@ static iree_status_t loom_vector_component_select(
     }
   }
 
+  const loom_vector_component_record_t* last =
+      &plan->records[component->last_member_index];
   const uint64_t candidate_bits = loom_vector_component_bounded_candidates(
-      policy, component->lane_count, component->member_count,
+      policy, component->lane_count,
+      iree_max(component->member_count, last->minimum_packet_op_count),
       component->candidate_bits);
   if (!candidate_bits) {
     // A native computation that only exceeded the static expansion budget
     // may still feed a streaming store or a bounded store of the snapshot.
-    const loom_vector_component_record_t* last =
-        &plan->records[component->last_member_index];
     if (component->candidate_bits &&
         last->union_partition == LOOM_VECTOR_COMPONENT_PREFER_TERMINAL &&
         last->store_value != LOOM_VALUE_ID_INVALID &&
         (policy->maximum_indexed_bit_count ||
          !loom_vector_packet_private_staging_allowed(policy))) {
-      component->action = LOOM_VECTOR_COMPONENT_DEFER_TO_STORE;
+      if (!last->store_packet_bits) {
+        component->action = LOOM_VECTOR_COMPONENT_DEFER_TO_STORE;
+      } else if (plan->context->mode == LOOM_TARGET_LEGALIZATION_MODE_EAGER &&
+                 plan->callbacks.deferred_fn) {
+        // The composed store could not stream. Preserve this consumer until
+        // final legalization can see the producer's actual representation.
+        IREE_RETURN_IF_ERROR(
+            plan->callbacks.deferred_fn(plan->callbacks.user_data, last->op));
+      }
     }
     return iree_ok_status();
   }
@@ -1358,38 +1440,6 @@ static iree_status_t loom_vector_component_select(
     }
     component->packet_lane_count = packet_lane_count;
     component->packet_count = packet_count;
-  }
-  return iree_ok_status();
-}
-
-// Select native widths and reserve stable store markers before the first
-// component mutates the authored graph.
-static iree_status_t loom_vector_component_select_partitions(
-    loom_vector_component_plan_t* plan) {
-  loom_target_legalization_context_t* context = plan->context;
-  loom_value_id_t first_store = LOOM_VALUE_ID_INVALID;
-  loom_value_id_t last_store = 0;
-  for (uint32_t i = 0; i < plan->component_count; ++i) {
-    loom_vector_component_t* component = &plan->components[i];
-    IREE_RETURN_IF_ERROR(loom_vector_component_select(plan, component));
-    if (component->action == LOOM_VECTOR_COMPONENT_DEFER_TO_STORE) {
-      const loom_value_id_t value =
-          plan->records[component->last_member_index].store_value;
-      first_store = iree_min(first_store, value);
-      last_store = iree_max(last_store, value);
-    }
-  }
-  // The first rewrite invalidates the contract cache and its local ordinals.
-  // Keep just the span of deferred store operands by stable SSA identity.
-  if (first_store != LOOM_VALUE_ID_INVALID) {
-    const uint32_t bit_count = last_store - first_store + 1u;
-    uint64_t* words = NULL;
-    IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
-        context->arena, iree_bitmap_calculate_words(bit_count), sizeof(*words),
-        (void**)&words));
-    context->first_deferred_store_value = first_store;
-    context->deferred_packet_stores = (iree_bitmap_t){bit_count, words};
-    iree_bitmap_reset_all(context->deferred_packet_stores);
   }
   return iree_ok_status();
 }
@@ -1776,7 +1826,7 @@ iree_status_t loom_vector_component_packet_legalize(
     loom_vector_component_packet_query_cache_t* out_query_cache,
     uint32_t* out_rewritten_op_count) {
   *out_query_cache = loom_vector_component_packet_query_cache_empty();
-  context->deferred_packet_stores = (iree_bitmap_t){0};
+  context->deferred_packet_stores = NULL;
   *out_rewritten_op_count = 0;
   if (context->source_function_has_unsupported_vector_carrier) {
     return iree_ok_status();
@@ -1874,7 +1924,10 @@ iree_status_t loom_vector_component_packet_legalize(
   loom_vector_component_form(plan);
   IREE_RETURN_IF_ERROR(loom_vector_component_compact(plan));
 
-  IREE_RETURN_IF_ERROR(loom_vector_component_select_partitions(plan));
+  for (uint32_t i = 0; i < plan->component_count; ++i) {
+    IREE_RETURN_IF_ERROR(
+        loom_vector_component_select(plan, &plan->components[i]));
+  }
   // Source-query analyses are valid only before mutation of the represented
   // function. Retain all memory decisions across the complete component batch.
   for (uint32_t remaining = plan->component_count; remaining > 0; --remaining) {

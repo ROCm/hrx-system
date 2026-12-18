@@ -9,10 +9,10 @@
 #include <string.h>
 
 #include "loom/ir/module.h"
-#include "loom/ops/vector/construction.h"
 #include "loom/ops/vector/ops.h"
 #include "loom/rewrite/rewriter.h"
 #include "loom/transforms/vector/packet_materialization.h"
+#include "loom/transforms/vector/packet_window.h"
 
 typedef struct loom_vector_component_external_t {
   // Current SSA value captured outside the component.
@@ -59,10 +59,6 @@ static bool loom_vector_component_retained_producer_packet(
   *out_packet = producer_closure->retained_packets[packet_index];
   IREE_ASSERT_NE(*out_packet, LOOM_VALUE_ID_INVALID);
   return true;
-}
-
-static bool loom_vector_component_is_uniform(const loom_op_t* op) {
-  return op && (loom_vector_literal_splat_isa(op) || loom_vector_splat_isa(op));
 }
 
 static iree_status_t loom_vector_component_external_packet(
@@ -142,47 +138,26 @@ static iree_status_t loom_vector_component_external_packet(
     *out_packet = external->packet;
     return loom_builder_finalize_op(builder, splat);
   }
-  if (linear_op != NULL && loom_vector_concat_isa(linear_op) &&
-      loom_vector_concat_axis(linear_op) == 0) {
-    const loom_value_slice_t inputs = loom_vector_concat_inputs(linear_op);
-    uint32_t input_lane_offset = 0;
-    iree_host_size_t first_input = IREE_HOST_SIZE_MAX;
-    iree_host_size_t input_count = 0;
-    const uint32_t lane_end = lane_offset + lane_count;
-    for (iree_host_size_t i = 0; i < inputs.count; ++i) {
-      uint32_t input_lane_count = 0;
-      if (!loom_vector_component_static_lane_count(
-              loom_module_value_type(plan->context->module, inputs.values[i]),
-              &input_lane_count)) {
-        first_input = IREE_HOST_SIZE_MAX;
-        break;
-      }
-      if (input_lane_offset == lane_offset) {
-        first_input = i;
-      }
-      input_lane_offset += input_lane_count;
-      if (first_input != IREE_HOST_SIZE_MAX) {
-        ++input_count;
-        if (input_lane_offset == lane_end) {
-          if (input_count == 1) {
-            external->packet = inputs.values[first_input];
-          } else {
-            loom_op_t* concat_op = NULL;
-            IREE_RETURN_IF_ERROR(loom_vector_concat_build(
-                &plan->context->rewriter->builder, /*axis=*/0,
-                &inputs.values[first_input], input_count, packet_type, location,
-                &concat_op));
-            external->packet = loom_vector_concat_result(concat_op);
-          }
-          *out_packet = external->packet;
-          return iree_ok_status();
-        }
-        if (input_lane_offset > lane_end) {
-          break;
-        }
-      } else if (input_lane_offset > lane_offset) {
-        break;
-      }
+  // Consume whole packets by their producer's logical lane index. A
+  // component cut can group several smaller packets into one native input.
+  const loom_value_fact_vector_partition_t partition =
+      loom_value_fact_table_query_vector_partition(plan->context->fact_table,
+                                                   external->linear_source);
+  const uint32_t width = partition.snapshot_lane_count;
+  if (width && lane_offset % width == 0 &&
+      (lane_count % width == 0 ||
+       lane_offset + lane_count == partition.lane_count)) {
+    if (lane_count <= width) {
+      external->packet =
+          partition.snapshot_components[lane_offset / width].value;
+    } else {
+      IREE_RETURN_IF_ERROR(loom_vector_packet_materialize_partition_slice(
+          plan->context, partition, lane_offset, packet_type,
+          LOOM_VECTOR_PACKET_STATIC_OP_LIMIT, location, &external->packet));
+    }
+    if (external->packet != LOOM_VALUE_ID_INVALID) {
+      *out_packet = external->packet;
+      return iree_ok_status();
     }
   }
   loom_op_t* slice_op = NULL;
@@ -269,9 +244,8 @@ iree_status_t loom_vector_component_materialize(
     // Publish only after reconciling consumers that need a common partition.
     const loom_value_id_t value =
         plan->records[component->last_member_index].store_value;
-    iree_bitmap_set(plan->context->deferred_packet_stores,
-                    value - plan->context->first_deferred_store_value);
-    return iree_ok_status();
+    return loom_target_defer_value(plan->context->arena, value,
+                                   &plan->context->deferred_packet_stores);
   }
   IREE_RETURN_IF_ERROR(loom_vector_component_emit_load_roots(
       plan, component, out_rewritten_op_count));

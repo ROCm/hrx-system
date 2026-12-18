@@ -132,3 +132,26 @@ func.def @literal_windows(%i: index) -> (vector<1x2xi32>, vector<2x1xi32>, vecto
   %dynamic = vector.slice %values[%i] : vector<4xf32> -> vector<2xf32>
   func.return %row, %column, %middle, %dynamic : vector<1x2xi32>, vector<2x1xi32>, vector<2xf32>, vector<2xf32>
 }
+
+// ====
+
+// Full-rank projections compose on both axes. A prefix extract must keep
+// the restricted columns of its source window. Keep the shared window for
+// a second vector consumer, and select the scalar directly.
+func.def @nested_window(%source: vector<6x8xi32>) -> (vector<3xi32>, vector<2x2xi32>, i32) {
+  %outer = vector.slice %source[1, 2] : vector<6x8xi32> -> vector<4x5xi32>
+  %inner = vector.slice %outer[1, 1] : vector<4x5xi32> -> vector<2x3xi32>
+  %row = vector.extract %inner[0] : vector<2x3xi32> -> vector<3xi32>
+  %edge = vector.slice %inner[0, 1] : vector<2x3xi32> -> vector<2x2xi32>
+  %last = vector.extract %inner[1, 2] : vector<2x3xi32> -> i32
+  func.return %row, %edge, %last : vector<3xi32>, vector<2x2xi32>, i32
+}
+
+// ----
+func.def @nested_window(%source: vector<6x8xi32>) -> (vector<3xi32>, vector<2x2xi32>, i32) {
+  %inner = vector.slice %source[2, 3] : vector<6x8xi32> -> vector<2x3xi32>
+  %row = vector.extract %inner[0] : vector<2x3xi32> -> vector<3xi32>
+  %edge = vector.slice %inner[0, 1] : vector<2x3xi32> -> vector<2x2xi32>
+  %last = vector.extract %source[3, 5] : vector<6x8xi32> -> i32
+  func.return %row, %edge, %last : vector<3xi32>, vector<2x2xi32>, i32
+}

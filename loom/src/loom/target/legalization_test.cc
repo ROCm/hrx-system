@@ -8,11 +8,40 @@
 
 #include <cstdint>
 
+#include "iree/base/internal/arena.h"
 #include "iree/testing/gtest.h"
 #include "iree/testing/status_matchers.h"
 
 namespace loom {
 namespace {
+
+TEST(TargetLegalizationTest, SparseDeferralsSurviveGrowth) {
+  iree_arena_block_pool_t pool;
+  iree_arena_block_pool_initialize(4096, iree_allocator_system(), &pool);
+  iree_arena_allocator_t arena;
+  iree_arena_initialize(&pool, &arena);
+  loom_target_legalization_context_t context = {};
+  EXPECT_FALSE(
+      loom_target_legalization_store_has_deferred_packets(&context, 0));
+
+  // Mix adjacent source results with distant rewrite IDs and revisit a mark.
+  constexpr loom_value_id_t ids[] = {255, UINT32_MAX - 1, 256, 0, 255};
+  for (loom_value_id_t id : ids) {
+    IREE_EXPECT_OK(
+        loom_target_defer_value(&arena, id, &context.deferred_packet_stores));
+  }
+  for (loom_value_id_t id : ids) {
+    EXPECT_TRUE(
+        loom_target_legalization_store_has_deferred_packets(&context, id));
+  }
+  EXPECT_FALSE(
+      loom_target_legalization_store_has_deferred_packets(&context, 254));
+  EXPECT_FALSE(
+      loom_target_legalization_store_has_deferred_packets(&context, 512));
+  EXPECT_LE(arena.total_allocation_size, 4096u);
+  iree_arena_deinitialize(&arena);
+  iree_arena_block_pool_deinitialize(&pool);
+}
 
 static bool TargetMatch(const loom_target_legalizer_entry_t* entry,
                         const loom_target_legalization_context_t* context,

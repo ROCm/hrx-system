@@ -24,6 +24,7 @@
 #include "loom/transforms/vector/packet_insert_legalization.h"
 #include "loom/transforms/vector/packet_legalization.h"
 #include "loom/transforms/vector/packet_plan.h"
+#include "loom/transforms/vector/packet_window.h"
 #include "loom/transforms/vector/reduction_legalization.h"
 #include "loom/transforms/vector/shape_legalization.h"
 #include "loom/transforms/vector/table_legalization.h"
@@ -520,6 +521,10 @@ static const loom_target_legalizer_rule_t kAie2pLegalizerRules[] = {
     {
         .root_kind = LOOM_OP_VECTOR_BROADCAST,
         .legalize = loom_aie2p_legalize_static_vector_broadcast,
+    },
+    {
+        .root_kind = LOOM_OP_VECTOR_SLICE,
+        .legalize = loom_vector_legalize_indexed_slice,
     },
     {
         .root_kind = LOOM_OP_VECTOR_SLICE,

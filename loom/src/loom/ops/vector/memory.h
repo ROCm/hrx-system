@@ -235,6 +235,20 @@ bool loom_vector_memory_cache_policy_from_attrs(
     loom_attribute_t cache_scope_attr, loom_attribute_t cache_temporal_attr,
     loom_vector_memory_cache_policy_t* out_policy);
 
+// Returns the sole vector.extract or vector.slice of a nonvolatile vector.load
+// when its result has a fixed nonempty footprint. Returns NULL for shared or
+// otherwise observable reads.
+loom_op_t* loom_vector_memory_load_projection(const loom_module_t* module,
+                                              const loom_op_t* load);
+
+// Replaces |load| and its exclusive |projection| with a read of the selected
+// footprint. Fixed coordinates keep the original observation point. For
+// runtime coordinates the caller must prove read motion to |projection|.
+iree_status_t loom_vector_memory_project_load(loom_rewriter_t* rewriter,
+                                              loom_op_t* load,
+                                              loom_op_t* projection,
+                                              bool* out_rewritten);
+
 // Builds the all-active form of a verified masked vector memory operation at
 // the builder's insertion point. The caller establishes that every lane is
 // active, either by facts or by enclosing control flow. Dense and compact

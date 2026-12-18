@@ -909,8 +909,7 @@ iree_status_t loom_vector_packet_legalize_dynamic_slice(
     return iree_ok_status();
   }
   IREE_RETURN_IF_ERROR(
-      loom_vector_packet_classify_memory_loads(&packetization, op,
-                                               /*allow_streaming=*/true));
+      loom_vector_packet_classify_memory_loads(&packetization, op));
   if (!loom_vector_packet_can_materialize(&packetization, &source_shape)) {
     return iree_ok_status();
   }
@@ -1018,8 +1017,7 @@ iree_status_t loom_vector_packet_legalize_table_lookup(
       &packetization, indices, &shape, &producer_selected));
   if (producer_selected) {
     IREE_RETURN_IF_ERROR(
-        loom_vector_packet_classify_memory_loads(&packetization, op,
-                                                 /*allow_streaming=*/true));
+        loom_vector_packet_classify_memory_loads(&packetization, op));
     if (!loom_vector_packet_can_materialize(&packetization, &shape)) {
       return iree_ok_status();
     }
@@ -1111,6 +1109,45 @@ iree_status_t loom_vector_packet_legalize_table_lookup(
   return iree_ok_status();
 }
 
+static loom_op_t* loom_vector_packet_load_window(
+    loom_target_legalization_context_t* context, loom_op_t* op) {
+  loom_op_t* slice = loom_vector_memory_load_projection(context->module, op);
+  if (!slice || !loom_vector_slice_isa(slice) ||
+      loom_vector_slice_offsets(slice).count != 0 ||
+      loom_vector_slice_static_offsets(slice).count != 1) {
+    return NULL;
+  }
+  return slice;
+}
+
+iree_status_t loom_vector_packet_project_deferred_load(
+    loom_target_legalization_context_t* context, loom_op_t* op,
+    bool* out_rewritten) {
+  *out_rewritten = false;
+  loom_op_t* slice = loom_vector_packet_load_window(context, op);
+  if (!slice) {
+    return iree_ok_status();
+  }
+  // A deferred window can require a read and selection per packet plus
+  // the tuple joining them. Exposing a small input early can turn a
+  // register snapshot into a private copy and loop. Keep that choice with
+  // the consumer while the snapshot fits. Without staging the consumer
+  // needs to see the actual input width to preserve it in registers.
+  const loom_target_vector_packet_policy_t* policy =
+      context->vector_packet_policy;
+  if (loom_vector_packet_private_staging_allowed(policy)) {
+    const loom_type_t type = loom_module_value_type(
+        context->module, loom_vector_slice_result(slice));
+    loom_vector_packet_shape_t shape;
+    if (!loom_vector_packet_shape_from_type(context, policy, type, &shape) ||
+        shape.chunk_count <= (LOOM_VECTOR_PACKET_STATIC_OP_LIMIT - 1u) / 2u) {
+      return iree_ok_status();
+    }
+  }
+  return loom_vector_memory_project_load(context->rewriter, op, slice,
+                                         out_rewritten);
+}
+
 iree_status_t loom_vector_packet_legalize_load(
     loom_target_legalization_context_t* context, loom_op_t* op,
     const loom_target_vector_packet_policy_t* policy,
@@ -1120,6 +1157,40 @@ iree_status_t loom_vector_packet_legalize_load(
   IREE_RETURN_IF_ERROR(loom_vector_packet_load_plan_select(
       context, op, policy, /*maximum_lane_count=*/0, require_native_memory,
       &plan));
+  loom_op_t* slice = loom_vector_packet_load_window(context, op);
+  if (slice) {
+    const uint64_t offset =
+        loom_vector_slice_static_offsets(slice).i64_array[0];
+    const uint64_t length = loom_type_dim_static_size_at(
+        loom_module_value_type(context->module,
+                               loom_vector_slice_result(slice)),
+        0);
+    // A prefix in one complete transfer needs no shift. Trimming it to
+    // an irregular width can turn one read into several smaller reads.
+    if (!plan && !offset && !iree_math_is_power_of_two_i64(length)) {
+      const loom_type_t input =
+          loom_module_value_type(context->module, loom_vector_load_result(op));
+      uint32_t capacity = 0;
+      if (loom_vector_packet_maximum_chunk_lane_count(policy, input,
+                                                      &capacity) &&
+          (uint64_t)loom_type_dim_static_size_at(input, 0) <= capacity) {
+        return iree_ok_status();
+      }
+    }
+    // Keep the last aligned packet intact for a short suffix. A shifted
+    // origin would need to reassemble packets unless the target can index
+    // a group of adjacent registers.
+    const uint32_t width = plan ? plan->lane_counts[0] : 1;
+    const bool project = offset % width ? !policy->maximum_indexed_bit_count
+                                        : length % width == 0;
+    if (project) {
+      IREE_RETURN_IF_ERROR(loom_vector_memory_project_load(
+          context->rewriter, op, slice, out_rewritten));
+      if (*out_rewritten) {
+        return iree_ok_status();
+      }
+    }
+  }
   if (plan == NULL) {
     return iree_ok_status();
   }
@@ -1148,8 +1219,6 @@ static iree_status_t loom_vector_packet_preserve_reduce_loads(
   if (!producer_selected) {
     return iree_ok_status();
   }
-  IREE_RETURN_IF_ERROR(loom_vector_packet_classify_memory_loads(
-      &packetization, reduce_op, /*allow_streaming=*/false));
   if (!loom_vector_packet_can_materialize(&packetization, &shape)) {
     return iree_ok_status();
   }
@@ -1262,8 +1331,7 @@ iree_status_t loom_vector_packet_legalize_reduce(
     return iree_ok_status();
   }
   IREE_RETURN_IF_ERROR(
-      loom_vector_packet_classify_memory_loads(&packetization, op,
-                                               /*allow_streaming=*/true));
+      loom_vector_packet_classify_memory_loads(&packetization, op));
   if (!loom_vector_packet_can_materialize(&packetization, &shape)) {
     return iree_ok_status();
   }

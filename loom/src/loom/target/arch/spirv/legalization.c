@@ -623,15 +623,7 @@ static const loom_target_legalizer_rule_t kSpirvLegalizerRules[] = {
     },
     {
         .root_kind = LOOM_OP_VECTOR_LOAD,
-        .first_operand_element_types =
-            LOOM_SCALAR_TYPE_SET_I8 | LOOM_SCALAR_TYPE_SET_I16 |
-            LOOM_SCALAR_TYPE_SET_F8E4M3 | LOOM_SCALAR_TYPE_SET_F8E5M2 |
-            LOOM_SCALAR_TYPE_SET_F16 | LOOM_SCALAR_TYPE_SET_BF16,
         .legalize = loom_spirv_legalize_vector_load,
-    },
-    {
-        .root_kind = LOOM_OP_VECTOR_LOAD,
-        .legalize = loom_spirv_legalize_vector_to_scalar,
     },
     {
         .root_kind = LOOM_OP_VECTOR_STORE,

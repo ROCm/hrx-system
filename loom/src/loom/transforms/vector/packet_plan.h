@@ -197,6 +197,10 @@ bool loom_vector_packet_maximum_chunk_lane_count(
     const loom_target_vector_packet_policy_t* policy, loom_type_t vector_type,
     uint32_t* out_chunk_lane_count);
 
+// Whether a scalar lane program can reuse any input as its result carrier.
+// Mixed signatures need a contract for the projected operand/result types.
+bool loom_vector_packet_has_indexed_lanes(const loom_op_t* op);
+
 bool loom_vector_packet_shape_from_type(
     const loom_target_legalization_context_t* context,
     const loom_target_vector_packet_policy_t* policy, loom_type_t vector_type,
@@ -341,12 +345,10 @@ bool loom_vector_packet_shared_snapshot_requires_staging(
     loom_vector_packetization_t* packetization,
     const loom_vector_packet_shape_t* shape, const loom_op_t* root_op);
 
-// Classifies selected load leaves at their authored observation point. When
-// |allow_streaming| is true, exclusive ordinary loads may instead replay at
-// the root when indexed motion analysis proves that move safe.
+// Classifies which exclusive ordinary loads can move from their authored
+// observation point to the root using indexed motion analysis.
 iree_status_t loom_vector_packet_classify_memory_loads(
-    loom_vector_packetization_t* packetization, const loom_op_t* root_op,
-    bool allow_streaming);
+    loom_vector_packetization_t* packetization, const loom_op_t* root_op);
 
 // After load classification, proves that a tuple and its consumers can run
 // exactly once per interval without retaining another copy of the computation.

@@ -7,6 +7,63 @@
 #include "loom/target/legalization.h"
 
 #include <stdint.h>
+#include <string.h>
+
+#include "loom/util/ordinal_map.h"
+
+// A source and its rewritten values can be arbitrarily far apart in the
+// module. Project only the touched segments into dense membership bits.
+static_assert(LOOM_VALUE_SEGMENT_SHIFT >= 8,
+              "value segment indices must fit the 24-bit ordinal map");
+struct loom_target_deferred_values_t {
+  // Maps module value segments to the first bit of their local segment.
+  loom_ordinal_map_t segments;
+  // One initialized segment of bits per entry in the projection.
+  iree_bitmap_t members;
+  // Word capacity of the arena allocation backing members.
+  iree_host_size_t word_capacity;
+};
+
+iree_status_t loom_target_defer_value(
+    iree_arena_allocator_t* arena, loom_value_id_t value,
+    loom_target_deferred_values_t** inout_set) {
+  loom_target_deferred_values_t* set = *inout_set;
+  if (!set) {
+    IREE_RETURN_IF_ERROR(
+        iree_arena_allocate(arena, sizeof(*set), (void**)&set));
+    *set = (loom_target_deferred_values_t){0};
+    loom_ordinal_map_initialize(arena, &set->segments);
+    *inout_set = set;
+  }
+  const uint32_t segment = value >> LOOM_VALUE_SEGMENT_SHIFT;
+  uint32_t first_bit = 0;
+  if (!loom_ordinal_map_lookup(&set->segments, 0, segment, &first_bit)) {
+    first_bit = (uint32_t)set->members.bit_count;
+    const iree_host_size_t word_count = first_bit / IREE_BITMAP_BITS_PER_WORD;
+    const iree_host_size_t segment_words =
+        LOOM_VALUE_SEGMENT_CAPACITY / IREE_BITMAP_BITS_PER_WORD;
+    IREE_RETURN_IF_ERROR(iree_arena_grow_array(
+        arena, word_count, word_count + segment_words, sizeof(uint64_t),
+        &set->word_capacity, (void**)&set->members.words));
+    IREE_RETURN_IF_ERROR(
+        loom_ordinal_map_insert(&set->segments, 0, segment, first_bit));
+    memset(set->members.words + word_count, 0,
+           segment_words * sizeof(uint64_t));
+    set->members.bit_count += LOOM_VALUE_SEGMENT_CAPACITY;
+  }
+  iree_bitmap_set(set->members, first_bit + (value & LOOM_VALUE_SEGMENT_MASK));
+  return iree_ok_status();
+}
+
+bool loom_target_deferred_values_contains(
+    const loom_target_deferred_values_t* set, loom_value_id_t value) {
+  uint32_t first_bit = 0;
+  return loom_ordinal_map_lookup(&set->segments, 0,
+                                 value >> LOOM_VALUE_SEGMENT_SHIFT,
+                                 &first_bit) &&
+         iree_bitmap_test(set->members,
+                          first_bit + (value & LOOM_VALUE_SEGMENT_MASK));
+}
 
 static iree_status_t loom_target_legalizer_registry_count_rows(
     const loom_target_legalizer_provider_list_t* provider_lists,

@@ -17,6 +17,7 @@
 #include "loom/transforms/vector/packet_legalization.h"
 #include "loom/transforms/vector/packet_materialization.h"
 #include "loom/transforms/vector/packet_plan.h"
+#include "loom/transforms/vector/packet_transfer.h"
 
 static bool loom_vector_packet_footprints_match(
     const loom_vector_memory_footprint_t* left,
@@ -224,10 +225,11 @@ iree_status_t loom_vector_packet_store_supports_partition(
     }
   }
   const uint32_t tail = store_lane_count % lane_count;
-  // An uneven component may own the store only when its full packets and
-  // tail are all vector transfers. Otherwise the store planner can choose a
-  // wider prefix and handle the remaining scalar lanes at the end.
-  if (tail == 1) {
+  // Leave an eager scalar suffix to the store planner so it can stream a
+  // wider prefix. In final mode a bounded store can use the retained suffix.
+  if (tail == 1 &&
+      (context->mode != LOOM_TARGET_LEGALIZATION_MODE_FINAL ||
+       store_lane_count / lane_count >= LOOM_VECTOR_PACKET_STATIC_OP_LIMIT)) {
     return iree_ok_status();
   }
   const bool allow_narrow_transfers =
@@ -246,23 +248,36 @@ iree_status_t loom_vector_packet_store_supports_partition(
   return iree_ok_status();
 }
 
+// A dynamic last index clones a constant and an add after the first store.
+// One shared subview leaves only the stores to expand per packet.
+static bool loom_vector_packet_store_needs_window(
+    const loom_vector_memory_footprint_t* footprint, uint32_t packet_count,
+    uint32_t extract_count) {
+  const uint32_t origin_op_count = 2u * (packet_count - 1u);
+  return packet_count + extract_count + origin_op_count >
+             LOOM_VECTOR_PACKET_STATIC_OP_LIMIT &&
+         footprint->static_indices.count != 0 &&
+         footprint->static_indices
+                 .i64_array[footprint->static_indices.count - 1u] == INT64_MIN;
+}
+
 // Stores an exact retained partition without rebuilding and re-slicing its
 // logical aggregate. This is both the terminal consumer for mixed native and
 // scalar load tails and the ownership boundary for packetized computations
 // whose logical result already fits a target carrier.
 static iree_status_t loom_vector_packet_legalize_partition_store(
-    loom_target_legalization_context_t* context, loom_op_t* op,
-    const loom_target_vector_packet_policy_t* policy,
+    loom_vector_packetization_t* packetization, loom_op_t* op,
     const loom_vector_memory_footprint_t* footprint,
     loom_vector_memory_cache_policy_t cache_policy,
     loom_value_fact_vector_partition_t partition, bool allow_narrow_transfers,
     bool* out_rewritten) {
+  loom_target_legalization_context_t* context = packetization->context;
+  const loom_target_vector_packet_policy_t* policy = packetization->policy;
   *out_rewritten = false;
   uint32_t store_lane_count = 0;
-  if (partition.count == 0 ||
+  if (partition.count > LOOM_VECTOR_PACKET_STATIC_OP_LIMIT ||
       !loom_vector_packet_static_lane_count(footprint->vector_type,
-                                            &store_lane_count) ||
-      partition.lane_count != store_lane_count) {
+                                            &store_lane_count)) {
     return iree_ok_status();
   }
   // Partition components begin at a subset of scalar lane origins. Proving the
@@ -278,98 +293,79 @@ static iree_status_t loom_vector_packet_legalize_partition_store(
     return iree_ok_status();
   }
 
-  iree_host_size_t operation_count = partition.count;
-  if (footprint->static_indices.count != 0 &&
-      footprint->static_indices
-              .i64_array[footprint->static_indices.count - 1u] == INT64_MIN &&
-      partition.count > 1) {
-    iree_host_size_t origin_operation_count = 0;
-    if (!iree_host_size_checked_mul(partition.count - 1u, 2u,
-                                    &origin_operation_count) ||
-        !iree_host_size_checked_add(operation_count, origin_operation_count,
-                                    &operation_count)) {
-      return iree_ok_status();
-    }
-  }
-  if (operation_count > LOOM_VECTOR_PACKET_STATIC_OP_LIMIT) {
-    return iree_ok_status();
-  }
-
-  const loom_type_t element_type =
-      loom_type_scalar(loom_type_element_type(footprint->vector_type));
-  uint32_t lane_offset = 0;
+  // The exact partition already proves the component types and extents.
+  // Each run of equal vector widths needs only one transfer query.
+  uint32_t supported_width = 0;
+  uint32_t extract_count = 0;
   for (uint32_t i = 0; i < partition.count; ++i) {
     const loom_value_fact_vector_partition_component_t component =
         partition.components[i];
-    const loom_type_t component_type =
-        loom_module_value_type(context->module, component.value);
-    if (loom_type_is_scalar(component_type)) {
-      if (component.lane_count != 1 ||
-          !loom_type_equal(component_type, element_type)) {
-        return iree_ok_status();
+    if (component.lane_count == 1) {
+      if (loom_type_is_scalar(
+              loom_module_value_type(context->module, component.value))) {
+        continue;
       }
-    } else {
-      uint32_t component_lane_count = 0;
-      if (!loom_vector_packet_static_lane_count(component_type,
-                                                &component_lane_count) ||
-          component_lane_count != component.lane_count ||
-          !loom_type_element_type_equals(component_type,
-                                         footprint->vector_type)) {
-        return iree_ok_status();
-      }
-      bool component_supported = false;
-      IREE_RETURN_IF_ERROR(loom_vector_packet_store_lane_count_is_supported(
-          context, op, policy, footprint, store_lane_count,
-          component_lane_count, allow_narrow_transfers, &component_supported));
-      if (!component_supported) {
-        return iree_ok_status();
+      if (!loom_vector_packet_keeps_singleton(policy, footprint->vector_type)) {
+        // A regular run of wider vectors extracts only the final suffix
+        // once. Singleton packets elsewhere clone the extract per store.
+        extract_count += partition.regular_lane_count <= 1;
+        continue;
       }
     }
-    if (lane_offset > store_lane_count ||
-        component.lane_count > store_lane_count - lane_offset) {
+    if (component.lane_count == supported_width) {
+      continue;
+    }
+    bool component_supported = false;
+    const bool partial_tail =
+        component.lane_count < partition.regular_lane_count &&
+        !loom_vector_packet_private_staging_allowed(policy);
+    IREE_RETURN_IF_ERROR(loom_vector_packet_store_lane_count_is_supported(
+        context, op, policy, footprint, store_lane_count, component.lane_count,
+        allow_narrow_transfers || partial_tail, &component_supported));
+    if (!component_supported) {
       return iree_ok_status();
     }
-    lane_offset += component.lane_count;
+    supported_width = component.lane_count;
   }
-  if (lane_offset != store_lane_count) {
+  if (partition.count + extract_count > LOOM_VECTOR_PACKET_STATIC_OP_LIMIT) {
+    return iree_ok_status();
+  }
+  const bool needs_window = loom_vector_packet_store_needs_window(
+      footprint, partition.count, extract_count);
+  if (needs_window &&
+      !loom_vector_transfer_can_project(context, op, store_lane_count)) {
     return iree_ok_status();
   }
 
   loom_rewriter_t* rewriter = context->rewriter;
   loom_builder_set_before(&rewriter->builder, op);
-  lane_offset = 0;
+  int64_t lane_offset = 0;
+  loom_vector_memory_footprint_t window;
+  if (needs_window) {
+    window = *footprint;
+    IREE_RETURN_IF_ERROR(loom_vector_transfer_build_window(
+        &rewriter->builder, op, store_lane_count, &window.view));
+    window.dynamic_indices = (loom_value_slice_t){0};
+    window.static_indices.i64_array = &lane_offset;
+    footprint = &window;
+  }
   for (uint32_t i = 0; i < partition.count; ++i) {
     const loom_value_fact_vector_partition_component_t component =
         partition.components[i];
-    const loom_type_t component_type =
-        loom_module_value_type(context->module, component.value);
-    const loom_value_id_t* dynamic_indices = NULL;
-    iree_host_size_t dynamic_index_count = 0;
-    const int64_t* static_indices = NULL;
-    iree_host_size_t static_index_count = 0;
-    bool origin_built = false;
-    IREE_RETURN_IF_ERROR(loom_vector_packet_memory_build_chunk_origin(
-        context, footprint->dynamic_indices, footprint->static_indices, op,
-        lane_offset, &dynamic_indices, &dynamic_index_count, &static_indices,
-        &static_index_count, &origin_built));
-    IREE_ASSERT_TRUE(origin_built);
-    if (loom_type_is_scalar(component_type)) {
-      loom_op_t* store_op = NULL;
-      IREE_RETURN_IF_ERROR(loom_view_store_build(
-          &rewriter->builder, cache_policy.build_flags,
-          loom_vector_store_memory_flags(op), component.value, footprint->view,
-          dynamic_indices, dynamic_index_count, static_indices,
-          static_index_count, cache_policy.cache_scope,
-          cache_policy.cache_temporal, op->location, &store_op));
-    } else {
-      loom_op_t* store_op = NULL;
-      IREE_RETURN_IF_ERROR(loom_vector_store_build(
-          &rewriter->builder, cache_policy.build_flags,
-          loom_vector_store_memory_flags(op), component.value, footprint->view,
-          dynamic_indices, dynamic_index_count, static_indices,
-          static_index_count, cache_policy.cache_scope,
-          cache_policy.cache_temporal, op->location, &store_op));
-    }
+    const bool scalar =
+        component.lane_count == 1 && loom_type_is_scalar(loom_module_value_type(
+                                         context->module, component.value));
+    const loom_vector_packet_value_t packet = {
+        .scalar = scalar ? component.value : LOOM_VALUE_ID_INVALID,
+        .vector = scalar ? LOOM_VALUE_ID_INVALID : component.value,
+    };
+    const loom_vector_packet_slice_t slice = {
+        .dynamic_lane_offset = LOOM_VALUE_ID_INVALID,
+        .static_lane_offset = needs_window ? 0 : (uint32_t)lane_offset,
+        .lane_count = component.lane_count,
+    };
+    IREE_RETURN_IF_ERROR(loom_vector_packet_store(
+        packetization, footprint, &slice, packet, cache_policy, op));
     lane_offset += component.lane_count;
   }
   IREE_RETURN_IF_ERROR(loom_rewriter_erase(rewriter, op));
@@ -390,28 +386,6 @@ static bool loom_vector_packet_partition_has_vector_packets(
   for (uint32_t i = 0; i < partition.count; ++i) {
     if (loom_type_is_vector(
             loom_module_value_type(module, partition.components[i].value))) {
-      return true;
-    }
-  }
-  return false;
-}
-
-// Returns true when an exact partition exposes vector packets that the regular
-// snapshot view cannot reproduce directly. These partitions are consumed only
-// after the ordinary packet graph has enforced shared-snapshot staging.
-static bool loom_vector_packet_partition_has_distinct_vector_packets(
-    const loom_module_t* module, loom_value_fact_vector_partition_t partition) {
-  if (!loom_vector_packet_partition_has_vector_packets(module, partition)) {
-    return false;
-  }
-  if (partition.count != partition.snapshot_count) {
-    return true;
-  }
-  for (uint32_t i = 0; i < partition.count; ++i) {
-    if (partition.components[i].value !=
-            partition.snapshot_components[i].value ||
-        partition.components[i].lane_count !=
-            partition.snapshot_components[i].lane_count) {
       return true;
     }
   }
@@ -668,6 +642,8 @@ iree_status_t loom_vector_packet_legalize_store(
                                                &store_cache_policy)) {
     return iree_ok_status();
   }
+  loom_vector_packetization_t packetization;
+  loom_vector_packetization_initialize(context, policy, &packetization);
   const loom_value_fact_vector_partition_t source_partition =
       loom_value_fact_table_query_vector_partition(
           context->rewriter->fact_table, store_footprint.value);
@@ -685,7 +661,7 @@ iree_status_t loom_vector_packet_legalize_store(
     // A captured load can be stored in pieces when each piece selects an
     // actual vector transfer. Keep scalar-only copies with the normal fallback.
     return loom_vector_packet_legalize_partition_store(
-        context, op, policy, &store_footprint, store_cache_policy,
+        &packetization, op, &store_footprint, store_cache_policy,
         source_partition, /*allow_narrow_transfers=*/false, out_rewritten);
   }
   loom_vector_packet_shape_t shape = {0};
@@ -708,14 +684,15 @@ iree_status_t loom_vector_packet_legalize_store(
       (scalar_memory_for_compute ||
        loom_vector_packet_keeps_singleton(policy, store_footprint.vector_type));
   if (has_vector_packet_components &&
-      (!requires_packet_shape || allow_narrow_transfers)) {
+      (!requires_packet_shape || allow_narrow_transfers ||
+       !loom_vector_packet_private_staging_allowed(policy))) {
     const loom_value_t* source_value =
         loom_module_value(context->module, store_footprint.value);
     loom_op_t* source_op = loom_value_is_block_arg(source_value)
                                ? NULL
                                : loom_value_def_op(source_value);
     IREE_RETURN_IF_ERROR(loom_vector_packet_legalize_partition_store(
-        context, op, policy, &store_footprint, store_cache_policy,
+        &packetization, op, &store_footprint, store_cache_policy,
         source_partition, allow_narrow_transfers, out_rewritten));
     if (*out_rewritten) {
       if (source_op != NULL) {
@@ -742,8 +719,6 @@ iree_status_t loom_vector_packet_legalize_store(
     return iree_ok_status();
   }
 
-  loom_vector_packetization_t packetization = {0};
-  loom_vector_packetization_initialize(context, policy, &packetization);
   packetization.selection_flags =
       LOOM_VECTOR_PACKET_SELECTION_FLAG_CAPTURE_NON_DECOMPOSABLE |
       LOOM_VECTOR_PACKET_SELECTION_FLAG_CONSUME_ALL_LANES;
@@ -789,24 +764,16 @@ iree_status_t loom_vector_packet_legalize_store(
       (!producer_selected || !packetization.maximum_result_count)) {
     return iree_ok_status();
   }
-  if (producer_selected) {
-    IREE_RETURN_IF_ERROR(
-        loom_vector_packet_classify_memory_loads(&packetization, op,
-                                                 /*allow_streaming=*/true));
-  }
-
   if (producer_selected &&
       !loom_vector_packet_can_materialize(&packetization, &shape)) {
     return iree_ok_status();
   }
   if (!producer_selected) {
-    if (loom_vector_packet_partition_has_distinct_vector_packets(
-            context->module, source_partition) &&
-        source_partition.snapshot_count == 0 &&
+    if (has_vector_packet_components && source_partition.snapshot_count == 0 &&
         loom_vector_packet_value_is_exclusive_to_op(
             context->module, store_footprint.value, op)) {
       IREE_RETURN_IF_ERROR(loom_vector_packet_legalize_partition_store(
-          context, op, policy, &store_footprint, store_cache_policy,
+          &packetization, op, &store_footprint, store_cache_policy,
           source_partition, allow_narrow_transfers, out_rewritten));
       if (*out_rewritten) {
         return iree_ok_status();
@@ -834,6 +801,8 @@ iree_status_t loom_vector_packet_legalize_store(
     return loom_vector_packet_store_captured_value(&packetization, &shape,
                                                    &destination, out_rewritten);
   }
+  IREE_RETURN_IF_ERROR(
+      loom_vector_packet_classify_memory_loads(&packetization, op));
   if (packetization.maximum_result_count > 1) {
     return loom_vector_packet_try_stream_tuple(&packetization, &shape,
                                                &destination, out_rewritten);
@@ -856,11 +825,10 @@ iree_status_t loom_vector_packet_legalize_store(
 
   const bool static_expansion_is_bounded =
       loom_vector_packet_static_expansion_is_bounded(&packetization, &shape);
-  if (static_expansion_is_bounded &&
-      loom_vector_packet_partition_has_distinct_vector_packets(
-          context->module, source_partition)) {
+  if (static_expansion_is_bounded && has_vector_packet_components &&
+      source_partition.components != source_partition.snapshot_components) {
     IREE_RETURN_IF_ERROR(loom_vector_packet_legalize_partition_store(
-        context, op, policy, &store_footprint, store_cache_policy,
+        &packetization, op, &store_footprint, store_cache_policy,
         source_partition, allow_narrow_transfers, out_rewritten));
     if (*out_rewritten) {
       IREE_RETURN_IF_ERROR(
@@ -926,6 +894,21 @@ iree_status_t loom_vector_packet_legalize_store(
     // component planner split its arithmetic and preserve the original reads.
     return loom_vector_packet_store_captured_value(&packetization, &shape,
                                                    &destination, out_rewritten);
+  }
+  // Overlap forbids replay. If the extra slice per store would overflow the
+  // static budget, capture the inputs once at the loads. Final arithmetic
+  // can then pass exact SSA packets all the way to the destination.
+  if (!can_interleave && !bounded_slices &&
+      shape.chunk_count <= LOOM_VECTOR_PACKET_STATIC_OP_LIMIT &&
+      !loom_vector_packet_private_staging_allowed(policy) &&
+      (scalar_memory_for_compute || packetization.maximum_result_count == 0 ||
+       loom_target_legalization_store_has_deferred_packets(
+           context, store_footprint.value)) &&
+      (!loom_vector_packet_store_needs_window(&store_footprint,
+                                              shape.chunk_count, 0) ||
+       loom_vector_transfer_can_project(context, op, shape.lane_count))) {
+    return loom_vector_packet_preserve_memory_load_components(
+        &packetization, &shape, out_rewritten);
   }
   if (has_captured_values || requires_static_slices) {
     return iree_ok_status();

@@ -276,6 +276,7 @@ loom_cc_library(
         "packet_plan.c",
         "packet_store.c",
         "packet_transfer.c",
+        "packet_window.c",
     ],
     hdrs = [
         "packet_insert_legalization.h",
@@ -284,6 +285,7 @@ loom_cc_library(
         "packet_materialization.h",
         "packet_plan.h",
         "packet_transfer.h",
+        "packet_window.h",
     ],
     deps = [
         "//loom/src/loom/analysis:motion",

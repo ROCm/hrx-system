@@ -245,10 +245,7 @@ static bool loom_vector_packet_component_has_carriers(
   return true;
 }
 
-// A scalar lane program can reuse its indexed inputs as accumulators when
-// all operands and results have the same type. Conversions need a contract
-// for the projected types.
-static bool loom_vector_packet_has_indexed_lanes(const loom_op_t* op) {
+bool loom_vector_packet_has_indexed_lanes(const loom_op_t* op) {
   const loom_vector_scalarization_t* lane =
       loom_vector_scalarization_lookup(op->kind);
   return lane && lane->same_type_result_count;
@@ -1976,31 +1973,17 @@ bool loom_vector_packet_shared_snapshot_requires_staging(
 // snapshot. Every replay uses the function's indexed motion barriers instead
 // of rescanning the block for each consumer.
 iree_status_t loom_vector_packet_classify_memory_loads(
-    loom_vector_packetization_t* packetization, const loom_op_t* root_op,
-    bool allow_streaming) {
-  uint32_t remaining_load_count = 0;
-  for (uint32_t i = 0; i < packetization->value_count; ++i) {
-    loom_vector_packetized_value_t* packetized_value =
-        &packetization->values[i];
-    if (packetized_value->source_action ==
-        LOOM_VECTOR_PACKET_SOURCE_ACTION_MEMORY_LOAD) {
-      packetized_value->source_mode =
-          LOOM_VECTOR_PACKET_SOURCE_MODE_PRESERVE_LOAD;
-      ++remaining_load_count;
-    }
-  }
-  if (remaining_load_count == 0 || !allow_streaming) {
-    return iree_ok_status();
-  }
-
+    loom_vector_packetization_t* packetization, const loom_op_t* root_op) {
   const loom_module_t* module = packetization->context->module;
   for (uint32_t i = 0; i < packetization->value_count; ++i) {
     loom_vector_packetized_value_t* packetized_value =
         &packetization->values[i];
-    if (packetized_value->source_mode !=
-        LOOM_VECTOR_PACKET_SOURCE_MODE_PRESERVE_LOAD) {
+    if (packetized_value->source_action !=
+        LOOM_VECTOR_PACKET_SOURCE_ACTION_MEMORY_LOAD) {
       continue;
     }
+    packetized_value->source_mode =
+        LOOM_VECTOR_PACKET_SOURCE_MODE_PRESERVE_LOAD;
     const loom_value_t* value =
         loom_module_value(module, packetized_value->source);
     loom_op_t* load_op = loom_value_def_op(value);

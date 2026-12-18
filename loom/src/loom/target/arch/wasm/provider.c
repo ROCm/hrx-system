@@ -164,8 +164,9 @@ static iree_status_t loom_wasm_legalize_vector_load(
   } else if (payload_bit_count <= 128u) {
     return iree_ok_status();
   } else if (context->mode != LOOM_TARGET_LEGALIZATION_MODE_FINAL) {
+    IREE_RETURN_IF_ERROR(
+        loom_vector_packet_project_deferred_load(context, op, &rewritten));
     out_result->action = LOOM_TARGET_LEGALIZER_ACTION_DEFER;
-    return iree_ok_status();
   } else {
     IREE_RETURN_IF_ERROR(loom_vector_packet_legalize_load(
         context, op, context->vector_packet_policy,

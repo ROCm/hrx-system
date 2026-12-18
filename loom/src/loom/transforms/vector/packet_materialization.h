@@ -56,23 +56,13 @@ bool loom_vector_packet_dynamic_lane_domain(
     loom_value_facts_t offset_facts,
     loom_vector_packet_dynamic_lane_domain_t* out_domain);
 
-// Builds a static rank-one window from a regular snapshot or exact leaves.
-// The caller supplies a nonempty interval within the partition. Returns an
-// invalid value without emitting IR when the window needs more than
-// |piece_limit| pieces in its balanced concat tree.
-iree_status_t loom_vector_packet_materialize_partition_slice(
-    loom_target_legalization_context_t* context,
-    loom_value_fact_vector_partition_t partition, uint32_t lane_offset,
-    loom_type_t result_type, uint32_t piece_limit, loom_location_id_t location,
-    loom_value_id_t* out_result);
-
 iree_status_t loom_vector_packet_preserve_memory_loads(
     loom_vector_packetization_t* packetization,
     const loom_vector_packet_shape_t* shape, bool* out_rewritten);
 
-// Preserves loads for a consumer that can combine exact scalar/vector leaves.
-// Legal memory packets are retained directly; a terminal suffix smaller than
-// every legal packet is published as scalar components.
+// Captures selected loads at their authored positions regardless of whether
+// motion to the consumer is possible. A suffix smaller than every legal
+// memory packet is published as scalar components.
 iree_status_t loom_vector_packet_preserve_memory_load_components(
     loom_vector_packetization_t* packetization,
     const loom_vector_packet_shape_t* shape, bool* out_rewritten);

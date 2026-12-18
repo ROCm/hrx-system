@@ -85,3 +85,24 @@ func.def @index_matrix_store(%output: buffer, %values: vector<2x17xindex>) {
   vector.store %values, %view[0, 0] : vector<2x17xindex>, view<2x17xindex>
   func.return
 }
+
+// ====
+// RUN: pass target=amd.xdna.aie2p:core target-legalize{mode=eager},canonicalize,dce
+
+// Byte vectors have no 2048-bit accumulator carrier. Adjacent shifts
+// share the middle input without forming a three-register operand.
+func.def @byte_window(%a: vector<64xi8>, %b: vector<64xi8>, %c: vector<64xi8>) -> (vector<128xi8>) {
+  %source = vector.concat<0> %a, %b, %c : vector<64xi8>, vector<64xi8>, vector<64xi8> -> vector<192xi8>
+  %window = vector.slice %source[1] : vector<192xi8> -> vector<128xi8>
+  func.return %window : vector<128xi8>
+}
+
+// ----
+func.def @byte_window(%a: vector<64xi8>, %b: vector<64xi8>, %c: vector<64xi8>) -> (vector<128xi8>) {
+  %6 = vector.concat<0> %a, %b : vector<64xi8>, vector<64xi8> -> vector<128xi8>
+  %7 = vector.slice %6[1] : vector<128xi8> -> vector<64xi8>
+  %8 = vector.concat<0> %b, %c : vector<64xi8>, vector<64xi8> -> vector<128xi8>
+  %9 = vector.slice %8[1] : vector<128xi8> -> vector<64xi8>
+  %window = vector.concat<0> %7, %9 : vector<64xi8>, vector<64xi8> -> vector<128xi8>
+  func.return %window : vector<128xi8>
+}
