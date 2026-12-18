@@ -61,19 +61,20 @@ static iree_status_t loom_runtime_program_module_create(
   return status;
 }
 
-iree_status_t loom_runtime_program_compile(
+static iree_status_t loom_runtime_program_compile_optional(
     loomc_target_environment_t* target_environment,
     iree_vm_environment_t* environment, const loom_runtime_sources_t* sources,
     iree_string_view_t source_path, iree_host_size_t root_count,
-    const iree_string_view_t* roots, loom_runtime_compilation_report_t* report,
-    iree_allocator_t host_allocator, iree_vm_module_t** out_module) {
+    const iree_string_view_t* roots, iree_string_view_list_t optional_roots,
+    loom_runtime_compilation_report_t* report, iree_allocator_t host_allocator,
+    iree_vm_module_t** out_module) {
   IREE_TRACE_ZONE_BEGIN(z0);
   IREE_TRACE_ZONE_APPEND_TEXT(z0, source_path.data, source_path.size);
   *out_module = NULL;
   iree_const_byte_span_t image = iree_const_byte_span_empty();
-  iree_status_t status = loom_runtime_jit_compile_vm(
-      target_environment, sources, source_path, root_count, roots, report,
-      host_allocator, &image);
+  iree_status_t status = loom_runtime_jit_compile_vm_optional(
+      target_environment, sources, source_path, root_count, roots,
+      optional_roots, report, host_allocator, &image);
   if (iree_status_is_ok(status)) {
     status = loom_runtime_program_module_create(environment, image,
                                                 host_allocator, out_module);
@@ -82,17 +83,30 @@ iree_status_t loom_runtime_program_compile(
   return status;
 }
 
-static iree_status_t loom_runtime_program_compile_cached(
+iree_status_t loom_runtime_program_compile(
+    loomc_target_environment_t* target_environment,
+    iree_vm_environment_t* environment, const loom_runtime_sources_t* sources,
+    iree_string_view_t source_path, iree_host_size_t root_count,
+    const iree_string_view_t* roots, loom_runtime_compilation_report_t* report,
+    iree_allocator_t host_allocator, iree_vm_module_t** out_module) {
+  return loom_runtime_program_compile_optional(
+      target_environment, environment, sources, source_path, root_count, roots,
+      (iree_string_view_list_t){0}, report, host_allocator, out_module);
+}
+
+static iree_status_t loom_runtime_program_compile_optional_cached(
     loom_runtime_jit_t* jit, iree_vm_environment_t* environment,
     const loom_runtime_sources_t* sources, iree_string_view_t source_path,
     iree_host_size_t root_count, const iree_string_view_t* roots,
-    iree_allocator_t host_allocator, iree_vm_module_t** out_module) {
+    iree_string_view_list_t optional_roots, iree_allocator_t host_allocator,
+    iree_vm_module_t** out_module) {
   IREE_TRACE_ZONE_BEGIN(z0);
   IREE_TRACE_ZONE_APPEND_TEXT(z0, source_path.data, source_path.size);
   *out_module = NULL;
   iree_const_byte_span_t image = iree_const_byte_span_empty();
-  iree_status_t status = loom_runtime_jit_compile_vm_cached(
-      jit, sources, source_path, root_count, roots, host_allocator, &image);
+  iree_status_t status = loom_runtime_jit_compile_vm_optional_cached(
+      jit, sources, source_path, root_count, roots, optional_roots,
+      host_allocator, &image);
   if (iree_status_is_ok(status)) {
     status = loom_runtime_program_module_create(environment, image,
                                                 host_allocator, out_module);
@@ -183,14 +197,26 @@ static iree_status_t loom_runtime_program_compile_service_impl(
     iree_vm_environment_t* environment, const loom_runtime_sources_t* sources,
     iree_string_view_t source_path, iree_host_size_t root_count,
     const iree_string_view_t* roles, iree_string_view_list_t additional_roots,
+    iree_string_view_list_t optional_roles,
     loom_runtime_compilation_report_t* report, iree_allocator_t host_allocator,
     iree_vm_module_t** out_module) {
   *out_module = NULL;
   iree_string_view_t* names = NULL;
+  iree_string_view_t* optional_names = NULL;
   if (sources->card) {
     IREE_RETURN_IF_ERROR(loom_runtime_program_service_names(
         loom_model_card_selection(sources->card), sources->component,
         root_count, roles, host_allocator, &names));
+    if (optional_roles.count) {
+      iree_status_t optional_status = loom_runtime_program_service_names(
+          loom_model_card_selection(sources->card), sources->component,
+          optional_roles.count, optional_roles.values, host_allocator,
+          &optional_names);
+      if (!iree_status_is_ok(optional_status)) {
+        iree_allocator_free(host_allocator, names);
+        return optional_status;
+      }
+    }
   }
   iree_status_t status = iree_ok_status();
   iree_string_view_t* combined_roots = NULL;
@@ -208,16 +234,20 @@ static iree_status_t loom_runtime_program_compile_service_impl(
   if (iree_status_is_ok(status)) {
     const iree_string_view_t* roots =
         combined_roots ? combined_roots : (names ? names : roles);
-    status = jit ? loom_runtime_program_compile_cached(
+    const iree_string_view_list_t resolved_optional = {
+        optional_roles.count,
+        optional_names ? optional_names : optional_roles.values};
+    status = jit ? loom_runtime_program_compile_optional_cached(
                        jit, environment, sources, source_path,
                        root_count + additional_roots.count, roots,
-                       host_allocator, out_module)
-                 : loom_runtime_program_compile(
+                       resolved_optional, host_allocator, out_module)
+                 : loom_runtime_program_compile_optional(
                        target_environment, environment, sources, source_path,
-                       root_count + additional_roots.count, roots, report,
-                       host_allocator, out_module);
+                       root_count + additional_roots.count, roots,
+                       resolved_optional, report, host_allocator, out_module);
   }
   iree_allocator_free(host_allocator, combined_roots);
+  iree_allocator_free(host_allocator, optional_names);
   iree_allocator_free(host_allocator, names);
   return status;
 }
@@ -231,7 +261,22 @@ iree_status_t loom_runtime_program_compile_service(
     iree_vm_module_t** out_module) {
   return loom_runtime_program_compile_service_impl(
       NULL, target_environment, environment, sources, source_path, root_count,
-      roles, additional_roots, report, host_allocator, out_module);
+      roles, additional_roots, (iree_string_view_list_t){0}, report,
+      host_allocator, out_module);
+}
+
+iree_status_t loom_runtime_program_compile_service_optional(
+    loomc_target_environment_t* target_environment,
+    iree_vm_environment_t* environment, const loom_runtime_sources_t* sources,
+    iree_string_view_t source_path, iree_host_size_t root_count,
+    const iree_string_view_t* roles, iree_string_view_list_t additional_roots,
+    iree_string_view_list_t optional_roles,
+    loom_runtime_compilation_report_t* report, iree_allocator_t host_allocator,
+    iree_vm_module_t** out_module) {
+  return loom_runtime_program_compile_service_impl(
+      NULL, target_environment, environment, sources, source_path, root_count,
+      roles, additional_roots, optional_roles, report, host_allocator,
+      out_module);
 }
 
 iree_status_t loom_runtime_program_compile_service_cached(
@@ -242,7 +287,20 @@ iree_status_t loom_runtime_program_compile_service_cached(
     iree_vm_module_t** out_module) {
   return loom_runtime_program_compile_service_impl(
       jit, NULL, environment, sources, source_path, root_count, roles,
-      additional_roots, NULL, host_allocator, out_module);
+      additional_roots, (iree_string_view_list_t){0}, NULL, host_allocator,
+      out_module);
+}
+
+iree_status_t loom_runtime_program_compile_service_optional_cached(
+    loom_runtime_jit_t* jit, iree_vm_environment_t* environment,
+    const loom_runtime_sources_t* sources, iree_string_view_t source_path,
+    iree_host_size_t root_count, const iree_string_view_t* roles,
+    iree_string_view_list_t additional_roots,
+    iree_string_view_list_t optional_roles, iree_allocator_t host_allocator,
+    iree_vm_module_t** out_module) {
+  return loom_runtime_program_compile_service_impl(
+      jit, NULL, environment, sources, source_path, root_count, roles,
+      additional_roots, optional_roles, NULL, host_allocator, out_module);
 }
 
 iree_status_t loom_runtime_program_link_service(

@@ -371,6 +371,14 @@ static iree_status_t loom_serve_text_session_decode_tokens(
     iree_string_builder_t* scratch, loom_serve_text_tool_calls_t* tool_calls,
     loom_serve_text_chat_scratch_t* completion_scratch,
     iree_allocator_t scratch_allocator) {
+  for (iree_host_size_t i = 0; i < count; ++i) {
+    if (tokens[i] < 0) {
+      return iree_make_status(
+          IREE_STATUS_INTERNAL,
+          "row published negative token id %d (empty constrained mask support)",
+          tokens[i]);
+    }
+  }
   if (!session->request.output_count) {
     session->request.first_token_time = iree_time_now();
   }
