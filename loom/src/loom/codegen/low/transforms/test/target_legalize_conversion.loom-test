@@ -20,14 +20,6 @@ func.def target(@test_target) @wide_integer_half(%word: i32) -> (f16, f16) {
   func.return %signed, %unsigned : f16, f16
 }
 
-func.def target(@test_target) @single_rounding_required(%word: i32, %wide: i64) -> (bf16, bf16, bf16, bf16) {
-  %signed_word = scalar.sitofp %word : i32 to bf16
-  %unsigned_word = scalar.uitofp %word : i32 to bf16
-  %signed_wide = scalar.sitofp %wide : i64 to bf16
-  %unsigned_wide = scalar.uitofp %wide : i64 to bf16
-  func.return %signed_word, %unsigned_word, %signed_wide, %unsigned_wide : bf16, bf16, bf16, bf16
-}
-
 func.def target(@test_target) @toward_zero(%half: f16, %bfloat: bf16) -> (i8, i16, i32, i64) {
   %signed_half = scalar.fptosi %half : f16 to i8
   %unsigned_half = scalar.fptoui %half : f16 to i16
@@ -52,6 +44,14 @@ func.def target(@test_target) @narrow_integer_double(%flag: i1, %byte: i8, %word
   %signed_word = scalar.sitofp %word : i16 to f64
   %unsigned_word = scalar.uitofp %word : i16 to f64
   func.return %signed_flag, %unsigned_flag, %signed_byte, %unsigned_byte, %signed_word, %unsigned_word : f64, f64, f64, f64, f64, f64
+}
+
+func.def target(@test_target) @single_rounding_required(%word: i32, %wide: i64) -> (bf16, bf16, bf16, bf16) {
+  %signed_word = scalar.sitofp %word : i32 to bf16
+  %unsigned_word = scalar.uitofp %word : i32 to bf16
+  %signed_wide = scalar.sitofp %wide : i64 to bf16
+  %unsigned_wide = scalar.uitofp %wide : i64 to bf16
+  func.return %signed_word, %unsigned_word, %signed_wide, %unsigned_wide : bf16, bf16, bf16, bf16
 }
 
 // ----
@@ -83,14 +83,6 @@ func.def target(@test_target) @wide_integer_half(%word: i32) -> (f16, f16) {
   %78 = scalar.uitofp %word : i32 to f32
   %unsigned = scalar.fptrunc %78 : f32 to f16
   func.return %signed, %unsigned : f16, f16
-}
-
-func.def target(@test_target) @single_rounding_required(%word: i32, %wide: i64) -> (bf16, bf16, bf16, bf16) {
-  %signed_word = scalar.sitofp %word : i32 to bf16
-  %unsigned_word = scalar.uitofp %word : i32 to bf16
-  %signed_wide = scalar.sitofp %wide : i64 to bf16
-  %unsigned_wide = scalar.uitofp %wide : i64 to bf16
-  func.return %signed_word, %unsigned_word, %signed_wide, %unsigned_wide : bf16, bf16, bf16, bf16
 }
 
 func.def target(@test_target) @toward_zero(%half: f16, %bfloat: bf16) -> (i8, i16, i32, i64) {
@@ -127,6 +119,71 @@ func.def target(@test_target) @narrow_integer_double(%flag: i1, %byte: i8, %word
   %90 = scalar.extui %word : i16 to i32
   %unsigned_word = scalar.uitofp %90 : i32 to f64
   func.return %signed_flag, %unsigned_flag, %signed_byte, %unsigned_byte, %signed_word, %unsigned_word : f64, f64, f64, f64, f64, f64
+}
+
+func.def target(@test_target) @single_rounding_required(%word: i32, %wide: i64) -> (bf16, bf16, bf16, bf16) {
+  %115 = scalar.constant 16777216 : i32
+  %116 = scalar.constant -256 : i32
+  %117 = scalar.constant 256 : i32
+  %129 = scalar.constant 0 : i32
+  %130 = scalar.subi %129, %word : i32
+  %119 = scalar.andi %130, %117 : i32
+  %120 = scalar.andi %word, %116 : i32
+  %121 = scalar.ori %120, %119 : i32
+  %127 = scalar.cmpi sgt, %word, %130 : i32
+  %128 = scf.select %127, %word, %130 : i32
+  %123 = scalar.cmpi slt, %128, %115 : i32
+  %124 = scf.select %123, %word, %121 : i32
+  %125 = scalar.sitofp %124 : i32 to f32
+  %signed_word = scalar.fptrunc %125 : f32 to bf16
+  %102 = scalar.constant 16777216 : i32
+  %103 = scalar.constant -256 : i32
+  %104 = scalar.constant 256 : i32
+  %113 = scalar.constant 0 : i32
+  %114 = scalar.subi %113, %word : i32
+  %106 = scalar.andi %114, %104 : i32
+  %107 = scalar.andi %word, %103 : i32
+  %108 = scalar.ori %107, %106 : i32
+  %109 = scalar.cmpi ult, %word, %102 : i32
+  %110 = scf.select %109, %word, %108 : i32
+  %111 = scalar.uitofp %110 : i32 to f32
+  %unsigned_word = scalar.fptrunc %111 : f32 to bf16
+  %signed_wide = scalar.sitofp %wide : i64 to bf16
+  %unsigned_wide = scalar.uitofp %wide : i64 to bf16
+  func.return %signed_word, %unsigned_word, %signed_wide, %unsigned_wide : bf16, bf16, bf16, bf16
+}
+
+// ====
+
+// A bounded range and known low bits independently prove an exact F32 stage.
+// Neither conversion needs to adjust the input before narrowing to BF16.
+// RUN: pass target-legalize{mode=eager,policy=reference-only},dce
+
+test.target<low_core> @test_target
+
+func.def target(@test_target) @exact_word_to_bfloat(%word: i32) -> (bf16, bf16) {
+  %fraction_mask = scalar.constant 16777215 : i32
+  %alignment_mask = scalar.constant -256 : i32
+  %bounded = scalar.andi %word, %fraction_mask : i32
+  %aligned = scalar.andi %word, %alignment_mask : i32
+  %signed = scalar.sitofp %bounded : i32 to bf16
+  %unsigned = scalar.uitofp %aligned : i32 to bf16
+  func.return %signed, %unsigned : bf16, bf16
+}
+
+// ----
+test.target<low_core> @test_target
+
+func.def target(@test_target) @exact_word_to_bfloat(%word: i32) -> (bf16, bf16) {
+  %fraction_mask = scalar.constant 16777215 : i32
+  %alignment_mask = scalar.constant -256 : i32
+  %bounded = scalar.andi %word, %fraction_mask : i32
+  %aligned = scalar.andi %word, %alignment_mask : i32
+  %11 = scalar.sitofp %bounded : i32 to f32
+  %signed = scalar.fptrunc %11 : f32 to bf16
+  %9 = scalar.uitofp %aligned : i32 to f32
+  %unsigned = scalar.fptrunc %9 : f32 to bf16
+  func.return %signed, %unsigned : bf16, bf16
 }
 
 // ====

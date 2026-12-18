@@ -204,3 +204,27 @@ func.def @scaled_bytes(%input: vector<64xi8>, %factor: i8) -> (vector<64xi8>) {
   %result = vector.addi %input, %11 : vector<64xi8>
   func.return %result : vector<64xi8>
 }
+
+// ====
+
+// Four signed words are cheaper as individual lanes during final
+// legalization. Unsigned words already benefit from the packed F32 stage.
+// RUN: pass target=amd.xdna.aie2p:core target-legalize{mode=eager},dce
+
+func.def @short_bfloat_conversions(%words: vector<4xi32>) -> (vector<4xbf16>, vector<4xbf16>) {
+  %mask = vector.splati -256 : vector<4xi32>
+  %aligned = vector.andi %words, %mask : vector<4xi32>
+  %signed = vector.sitofp %aligned : vector<4xi32> to vector<4xbf16>
+  %unsigned = vector.uitofp %aligned : vector<4xi32> to vector<4xbf16>
+  func.return %signed, %unsigned : vector<4xbf16>, vector<4xbf16>
+}
+
+// ----
+func.def @short_bfloat_conversions(%words: vector<4xi32>) -> (vector<4xbf16>, vector<4xbf16>) {
+  %mask = vector.splati -256 : vector<4xi32>
+  %aligned = vector.andi %words, %mask : vector<4xi32>
+  %signed = vector.sitofp %aligned : vector<4xi32> to vector<4xbf16>
+  %7 = vector.uitofp %aligned : vector<4xi32> to vector<4xf32>
+  %unsigned = vector.fptrunc %7 : vector<4xf32> to vector<4xbf16>
+  func.return %signed, %unsigned : vector<4xbf16>, vector<4xbf16>
+}

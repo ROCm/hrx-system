@@ -259,3 +259,34 @@ low.func.def target<x86.avx2.core> abi(object_function) abi_layout({signature = 
   %result = vinsertps.xmm %12, %15, 16
   return %result
 }
+
+// ====
+
+// The common divisor proves every word is exact in F32. The staged vector
+// needs two AVX2 packets, each without the BF16 rounding adjustment.
+// RUN: pass target=x86:avx2 target-legalize{mode=eager},canonicalize,dce
+
+func.def @aligned_words(%src: view<16xi32>, %dst: view<16xbf16>) {
+  %words = vector.load %src[0] : view<16xi32> -> vector<16xi32>
+  %mask = vector.splati -256 : vector<16xi32>
+  %aligned = vector.andi %words, %mask : vector<16xi32>
+  %result = vector.sitofp %aligned : vector<16xi32> to vector<16xbf16>
+  vector.store %result, %dst[0] : vector<16xbf16>, view<16xbf16>
+  func.return
+}
+
+// ----
+func.def @aligned_words(%src: view<16xi32>, %dst: view<16xbf16>) {
+  %8 = vector.load %src[0] : view<16xi32> -> vector<8xi32>
+  %9 = vector.load %src[8] : view<16xi32> -> vector<8xi32>
+  %11 = vector.splati -256 : vector<8xi32>
+  %12 = vector.andi %8, %11 : vector<8xi32>
+  %13 = vector.sitofp %12 : vector<8xi32> to vector<8xf32>
+  %14 = vector.fptrunc %13 : vector<8xf32> to vector<8xbf16>
+  %15 = vector.andi %9, %11 : vector<8xi32>
+  %16 = vector.sitofp %15 : vector<8xi32> to vector<8xf32>
+  %17 = vector.fptrunc %16 : vector<8xf32> to vector<8xbf16>
+  vector.store %14, %dst[0] : vector<8xbf16>, view<16xbf16>
+  vector.store %17, %dst[8] : vector<8xbf16>, view<16xbf16>
+  func.return
+}

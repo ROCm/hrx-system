@@ -467,6 +467,97 @@ check.scenario @i32_to_float_4_values_2 {
   check.return
 }
 
+// Above 2^24 a binary32 intermediate can round either neighbor of
+// a bfloat16 midpoint onto the tie. Visit each midpoint in the eight
+// affected binades, its predecessor and successor, and their negatives.
+func.def @bfloat_midpoints(%trial: index, %input: buffer) {
+  %base = index.constant 0 : offset
+  %words = buffer.view %input[%base] : buffer -> view<2064xi32>
+  %begin = index.constant 0 : index
+  %midpoint_count = index.constant 1024 : index
+  %step = index.constant 1 : index
+  %tie = scalar.constant 1 : i32
+  %ordinal = index.cast %trial : index to i32
+  %delta = scalar.subi %ordinal, %tie : i32
+  %fraction_bits = scalar.constant 7 : i32
+  %fraction_mask = scalar.constant 127 : i32
+  %first_midpoint = scalar.constant 257 : i32
+  %first_shift = scalar.constant 16 : i32
+  scf.for %i = [%begin to %midpoint_count step %step] {
+    %position = index.cast %i : index to i32
+    %binade = scalar.shrui %position, %fraction_bits : i32
+    %shift = scalar.addi %first_shift, %binade : i32
+    %fraction = scalar.andi %position, %fraction_mask : i32
+    %twice_fraction = scalar.addi %fraction, %fraction : i32
+    %significand = scalar.addi %first_midpoint, %twice_fraction : i32
+    %middle = scalar.shli %significand, %shift : i32
+    %value = scalar.addi %middle, %delta : i32
+    %opposite = scalar.negi %value : i32
+    %mirror = index.add %i, %midpoint_count : index
+    view.store %value, %words[%i] : i32, view<2064xi32>
+    view.store %opposite, %words[%mirror] : i32, view<2064xi32>
+  }
+  %limits = vector.constanti [0, 1, -1, 257, 259, -257, -259, 16777215, 16777216, 16777217, -16777215, -16777216, -16777217, 2147483647, -2147483648, -2147483647] : vector<16xi32>
+  vector.store %limits, %words[2048] : vector<16xi32>, view<2064xi32>
+  func.return
+}
+
+func.def @word_bfloat_reference(%input: buffer, %output: buffer) {
+  %base = index.constant 0 : offset
+  %words = buffer.view %input[%base] : buffer -> view<2064xi32>
+  %bits = buffer.view %output[%base] : buffer -> view<4x2064xi16>
+  %begin = index.constant 0 : index
+  %end = index.constant 2064 : index
+  %step = index.constant 1 : index
+  scf.for %i = [%begin to %end step %step] {
+    %word = view.load %words[%i] : view<2064xi32> -> i32
+    %signed, %unsigned = func.call @bf16_bits(%word, %word) : (i32, i32) -> (i16, i16)
+    view.store %signed, %bits[0, %i] : i16, view<4x2064xi16>
+    view.store %unsigned, %bits[1, %i] : i16, view<4x2064xi16>
+    view.store %signed, %bits[2, %i] : i16, view<4x2064xi16>
+    view.store %unsigned, %bits[3, %i] : i16, view<4x2064xi16>
+  }
+  func.return
+}
+
+func.def @word_to_bfloat(%input: buffer, %output: buffer) {
+  %input_bytes, %output_bytes = buffer.assume.noalias %input, %output : buffer, buffer
+  %base = index.constant 0 : offset
+  %words = buffer.view %input_bytes[%base] : buffer -> view<2064xi32>
+  %results = buffer.view %output_bytes[%base] : buffer -> view<4x2064xbf16>
+  %begin = index.constant 0 : index
+  %end = index.constant 2064 : index
+  %step = index.constant 1 : index
+  %lanes = index.constant 16 : index
+  scf.for %i = [%begin to %end step %step] {
+    %word = view.load %words[%i] : view<2064xi32> -> i32
+    %signed = scalar.sitofp %word : i32 to bf16
+    %unsigned = scalar.uitofp %word : i32 to bf16
+    view.store %signed, %results[0, %i] : bf16, view<4x2064xbf16>
+    view.store %unsigned, %results[1, %i] : bf16, view<4x2064xbf16>
+  }
+  scf.for %i = [%begin to %end step %lanes] {
+    %packet = vector.load %words[%i] : view<2064xi32> -> vector<16xi32>
+    %signed = vector.sitofp %packet : vector<16xi32> to vector<16xbf16>
+    %unsigned = vector.uitofp %packet : vector<16xi32> to vector<16xbf16>
+    vector.store %signed, %results[2, %i] : vector<16xbf16>, view<4x2064xbf16>
+    vector.store %unsigned, %results[3, %i] : vector<16xbf16>, view<4x2064xbf16>
+  }
+  func.return
+}
+
+check.scenario @word_to_bfloat_rounding {
+  check.trial[3](%trial: index, %entropy: check.entropy) {
+    %input = check.generate.fill value(0) : tensor<2064xi32>
+    check.generate<@bfloat_midpoints>(%trial, %input) : (index, tensor<2064xi32>) -> ()
+    %output = check.generate.fill value(42) : tensor<4x2064xi16>
+    check.compare<@word_to_bfloat, @word_bfloat_reference>(%input, %output) : (tensor<2064xi32>, tensor<4x2064xi16>) -> () {
+      check.expect.bitwise actual(%output) expected(%output) : tensor<4x2064xi16>
+    }
+  }
+  check.return
+}
+
 // The first row contains positive inputs. Supply their exact sign mirrors
 // in the second row so both conversions consume runtime operands.
 func.def @mirror_sign(%input: buffer) {
