@@ -197,6 +197,7 @@ loom_corpus_test(
             "numeric/conversion/float8_casts.loom",
             "numeric/conversion/integer_float8.loom",
             "numeric/conversion/narrow_arithmetic.loom",
+            "numeric/conversion/integer_narrowing.loom",
             "numeric/conversion/narrow_integer_float.loom",
             "numeric/conversion/narrow_integer_float64.loom",
             "numeric/conversion/payload_bitcasts.loom",

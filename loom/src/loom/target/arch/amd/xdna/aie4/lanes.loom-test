@@ -586,6 +586,29 @@ low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @narrow_pane
 
 aie4.target<core> @core
 
+func.def target(@core) @project_low_bytes(%a: vector<32xi32>, %b: vector<7xi64>) -> (vector<32xi8>, vector<7xi16>) {
+  %bytes = vector.trunci %a : vector<32xi32> to vector<32xi8>
+  %halves = vector.trunci %b : vector<7xi64> to vector<7xi16>
+  func.return %bytes, %halves : vector<32xi8>, vector<7xi16>
+}
+
+// ----
+low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @project_low_bytes(%a: reg<aie4.x x2>, %b: reg<aie4.x>) -> (reg<aie4.x>, reg<aie4.x>) asm {
+  %10 = slice %a[0] : reg<aie4.x x2> -> reg<aie4.x>
+  %11 = slice %a[1] : reg<aie4.x x2> -> reg<aie4.x>
+  %12 = mov.rv8 26
+  %13 = vshuffle.x %10, %11, %12
+  %14 = mov.rv8 28
+  %bytes = vshuffle.x %13, %13, %14
+  %16 = mov.rv8 40
+  %halves = vshuffle.x %b, %b, %16
+  return %bytes, %halves
+}
+
+// ====
+
+aie4.target<core> @core
+
 func.def target(@core) @signed_unsigned_product_words(%lhs: vector<16xi32>, %rhs: vector<16xi32>) -> (vector<16xi32>, vector<16xi32>) {
   %left = vector.extsi %lhs : vector<16xi32> to vector<16xi64>
   %right = vector.extui %rhs : vector<16xi32> to vector<16xi64>

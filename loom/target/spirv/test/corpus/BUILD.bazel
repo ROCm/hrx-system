@@ -79,6 +79,7 @@ _ADAPTER_ONLY_SCENARIOS = [
     "numeric/conversion/float8_schema_conversion.loom",
     "numeric/conversion/integer_float8.loom",
     "numeric/conversion/narrow_arithmetic.loom",
+    "numeric/conversion/integer_narrowing.loom",
     "numeric/conversion/narrow_integer_float.loom",
     "numeric/conversion/narrow_integer_float64.loom",
     "numeric/conversion/narrow_widening.loom",
