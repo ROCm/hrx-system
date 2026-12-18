@@ -190,25 +190,18 @@ static iree_status_t iree_allocator_inline_arena_alloc(
                             "allocations must be >0 bytes");
   }
 
-  // Check for reallocation of the entire in-use storage as is common in
-  // growable arrays and builders. If this is a realloc of the storage then we
-  // can reset the storage and allocate at the head again.
-  void* existing_ptr = *inout_ptr;
-  if (existing_ptr && command == IREE_ALLOCATOR_COMMAND_REALLOC) {
-    if (existing_ptr == storage->buffer &&
-        storage->head_size == storage->length) {
-      storage->length = 0;
-      storage->head_size = 0;
-    } else {
+  // Only the sole allocation can be resized in place. It begins at zero.
+  // Leave the live extent intact until the new end is known to fit.
+  iree_host_size_t begin = 0;
+  if (command == IREE_ALLOCATOR_COMMAND_REALLOC && *inout_ptr) {
+    if (*inout_ptr != storage->buffer ||
+        storage->head_size != storage->length) {
       return iree_make_status(
           IREE_STATUS_INTERNAL,
           "arena reallocs must cover the entire allocated memory space");
     }
-  }
-
-  iree_host_size_t begin = 0;
-  if (IREE_UNLIKELY(!iree_host_size_checked_align(storage->length,
-                                                  iree_max_align_t, &begin))) {
+  } else if (IREE_UNLIKELY(!iree_host_size_checked_align(
+                 storage->length, iree_max_align_t, &begin))) {
     return iree_make_status(IREE_STATUS_OUT_OF_RANGE,
                             "inline arena alignment overflow");
   }

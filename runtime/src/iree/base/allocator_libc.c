@@ -30,11 +30,12 @@ static iree_status_t iree_allocator_libc_alloc(
                             "allocations must be >0 bytes");
   }
 
-  void* existing_ptr = *inout_ptr;
+  void* existing_ptr =
+      command == IREE_ALLOCATOR_COMMAND_REALLOC ? *inout_ptr : NULL;
 
   IREE_TRACE(iree_zone_id_t z0 = 0);
   IREE_TRACE({
-    if (existing_ptr && command == IREE_ALLOCATOR_COMMAND_REALLOC) {
+    if (existing_ptr) {
       IREE_TRACE_ZONE_BEGIN_NAMED(z0_named, "iree_allocator_libc_realloc");
       z0 = z0_named;
     } else if (command == IREE_ALLOCATOR_COMMAND_CALLOC) {
@@ -47,7 +48,7 @@ static iree_status_t iree_allocator_libc_alloc(
   });
 
   void* new_ptr = NULL;
-  if (existing_ptr && command == IREE_ALLOCATOR_COMMAND_REALLOC) {
+  if (existing_ptr) {
     void* existing_ptr_value = iree_tracing_obscure_ptr(existing_ptr);
     (void)existing_ptr_value;
     IREE_TRACE_REALLOC_BEGIN();

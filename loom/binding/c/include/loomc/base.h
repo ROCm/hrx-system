@@ -408,8 +408,10 @@ typedef struct iree_allocator_alloc_params_t loomc_allocator_alloc_params_t;
 /// @param self Callback-owned allocator state pointer.
 /// @param command Allocation command to perform.
 /// @param params Command-specific parameter structure.
-/// @param inout_ptr Pointer to allocation storage. Allocation commands write
-/// the allocated pointer. Free commands read the pointer to free.
+/// @param inout_ptr Pointer slot. MALLOC and CALLOC write to the slot, which
+/// may hold uninitialized data. Only REALLOC and FREE read the previous
+/// pointer. A failed REALLOC preserves the pointer and its allocation. TRIM
+/// takes a null slot.
 /// @return OK on success or a non-OK status when the allocator cannot satisfy
 /// the command.
 ///

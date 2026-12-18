@@ -232,6 +232,28 @@ static void allocator_adapter(test_arena_t* test) {
   }
 }
 
+// Fresh allocations take output-only slots. Leave them uninitialized so
+// MSan catches allocators that inspect their contents.
+static void fresh_allocation_output_slots(test_arena_t* test) {
+  IREE_ALLOCATOR_INLINE_STORAGE(storage, 128);
+  const iree_allocator_t allocators[] = {
+      iree_allocator_system(),
+      iree_allocator_inline_arena(&storage.header),
+      iree_arena_allocator(&test->arena),
+  };
+  for (iree_host_size_t i = 0; i < IREE_ARRAYSIZE(allocators); ++i) {
+    void* zeroed;
+    require_ok(iree_allocator_malloc(allocators[i], 32, &zeroed));
+    expect_initialized(zeroed, 32, 0);
+    void* raw;
+    require_ok(iree_allocator_malloc_uninitialized(allocators[i], 32, &raw));
+    initialize(raw, 32);
+    expect_initialized(zeroed, 32, 0);
+    iree_allocator_free(allocators[i], raw);
+    iree_allocator_free(allocators[i], zeroed);
+  }
+}
+
 static void transfer(test_arena_t* test) {
   iree_arena_allocator_t target;
   iree_arena_initialize(&test->pool, &target);
@@ -266,6 +288,7 @@ int main(void) {
       aligned_arrays,
       growing_array,
       allocator_adapter,
+      fresh_allocation_output_slots,
       transfer,
   };
   for (iree_host_size_t i = 0; i < IREE_ARRAYSIZE(tests); ++i) {

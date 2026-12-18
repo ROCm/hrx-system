@@ -85,6 +85,55 @@ TEST(AllocatorTrim, PropagatesCustomAllocatorFailure) {
   EXPECT_TRUE(called);
 }
 
+TEST(AllocatorInline, FailedResizePreservesLiveStorage) {
+  IREE_ALLOCATOR_INLINE_STORAGE(storage, 128);
+  iree_allocator_t allocator = iree_allocator_inline_arena(&storage.header);
+  void* live = nullptr;
+  IREE_ASSERT_OK(iree_allocator_malloc_uninitialized(allocator, 64, &live));
+  std::memset(live, 0x5A, 64);
+  void* original = live;
+  EXPECT_THAT(Status(iree_allocator_realloc(allocator, 129, &live)),
+              StatusIs(StatusCode::kResourceExhausted));
+  ASSERT_EQ(live, original);
+
+  // A fresh allocation still starts after the live bytes.
+  void* next = nullptr;
+  IREE_ASSERT_OK(iree_allocator_malloc(allocator, 64, &next));
+  ASSERT_NE(next, live);
+  for (iree_host_size_t i = 0; i < 64; ++i) {
+    EXPECT_EQ(static_cast<uint8_t*>(live)[i], 0x5A);
+  }
+}
+
+TEST(AllocatorInline, ResizesSoleAllocationInPlace) {
+  IREE_ALLOCATOR_INLINE_STORAGE(storage, 128);
+  iree_allocator_t allocator = iree_allocator_inline_arena(&storage.header);
+  void* live = nullptr;
+  IREE_ASSERT_OK(iree_allocator_realloc(allocator, 64, &live));
+  std::memset(live, 0x5A, 64);
+  void* original = live;
+  IREE_ASSERT_OK(iree_allocator_realloc(allocator, 128, &live));
+  ASSERT_EQ(live, original);
+  EXPECT_THAT(Status(iree_allocator_realloc(allocator, 129, &live)),
+              StatusIs(StatusCode::kResourceExhausted));
+  ASSERT_EQ(live, original);
+  IREE_ASSERT_OK(iree_allocator_realloc(allocator, 64, &live));
+  ASSERT_EQ(live, original);
+
+  // Reallocating a null pointer takes the space released by shrinking.
+  void* next = nullptr;
+  IREE_ASSERT_OK(iree_allocator_realloc(allocator, 64, &next));
+  ASSERT_NE(next, live);
+  std::memset(next, 0xA5, 64);
+  EXPECT_THAT(Status(iree_allocator_realloc(allocator, 128, &live)),
+              StatusIs(StatusCode::kInternal));
+  ASSERT_EQ(live, original);
+  for (iree_host_size_t i = 0; i < 64; ++i) {
+    EXPECT_EQ(static_cast<uint8_t*>(live)[i], 0x5A);
+    EXPECT_EQ(static_cast<uint8_t*>(next)[i], 0xA5);
+  }
+}
+
 //===----------------------------------------------------------------------===//
 // Byte span tests
 //===----------------------------------------------------------------------===//
