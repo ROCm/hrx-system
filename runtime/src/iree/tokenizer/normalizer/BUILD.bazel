@@ -353,11 +353,23 @@ iree_runtime_cc_test(
 # Fuzz Targets
 #===------------------------------------------------------------------------===#
 
+iree_runtime_cc_library(
+    name = "normalizer_fuzz_util",
+    testonly = True,
+    hdrs = ["normalizer_fuzz_util.h"],
+    deps = [
+        "//runtime/src/iree/base",
+        "//runtime/src/iree/base/internal:unicode",
+        "//runtime/src/iree/tokenizer:normalizer",
+    ],
+)
+
 iree_runtime_cc_fuzz(
     name = "bert_fuzz",
     srcs = ["bert_fuzz.cc"],
     deps = [
         ":bert",
+        ":normalizer_fuzz_util",
         "//runtime/src/iree/base",
         "//runtime/src/iree/tokenizer:normalizer",
     ],
@@ -368,6 +380,7 @@ iree_runtime_cc_fuzz(
     srcs = ["lowercase_fuzz.cc"],
     deps = [
         ":lowercase",
+        ":normalizer_fuzz_util",
         "//runtime/src/iree/base",
         "//runtime/src/iree/tokenizer:normalizer",
     ],
@@ -386,10 +399,10 @@ iree_runtime_cc_fuzz(
     name = "precompiled_normalize_fuzz",
     srcs = ["precompiled_normalize_fuzz.cc"],
     deps = [
+        ":normalizer_fuzz_util",
         ":precompiled",
         ":precompiled_test_util",
         "//runtime/src/iree/base",
-        "//runtime/src/iree/base/internal:unicode",
     ],
 )
 
@@ -425,6 +438,7 @@ iree_runtime_cc_fuzz(
     name = "strip_accents_fuzz",
     srcs = ["strip_accents_fuzz.cc"],
     deps = [
+        ":normalizer_fuzz_util",
         ":strip_accents",
         "//runtime/src/iree/base",
         "//runtime/src/iree/tokenizer:normalizer",
