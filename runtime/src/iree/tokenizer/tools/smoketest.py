@@ -136,18 +136,21 @@ def download_json(model, asset):
     )
 
 
-def check_asset(path, asset):
-    """Check the actual bytes before loading or installing a pinned file."""
-    if asset is None:
-        return
+def file_digest(path):
     digest = hashlib.sha256()
     with path.open("rb") as source:
         for chunk in iter(lambda: source.read(1 << 20), b""):
             digest.update(chunk)
-    if digest.hexdigest() != asset["sha256"]:
-        raise ValueError(
-            f"{path.name} SHA-256 is {digest.hexdigest()}, expected {asset['sha256']}"
-        )
+    return digest.hexdigest()
+
+
+def check_asset(path, asset):
+    """Check the actual bytes before loading or installing a pinned file."""
+    if asset is None:
+        return
+    actual = file_digest(path)
+    if actual != asset["sha256"]:
+        raise ValueError(f"{path.name} SHA-256 is {actual}, expected {asset['sha256']}")
 
 
 def check_version(package, expected):

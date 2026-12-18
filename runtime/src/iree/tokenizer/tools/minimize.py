@@ -102,6 +102,13 @@ def minimize(args, result, failure):
         raise ValueError("reduction requires a pinned reference")
     version = result["reference"][len(prefix) :]
     smoketest.check_version(package, version)
+    # Each HF file is self-contained. Reduce and replay the exact schema
+    # that failed, even if the other loader passed on the same input.
+    if not ranked and "loader" in failure:
+        upgraded = huggingface_smoketest.upgraded_name(model)
+        if failure["loader"] != upgraded:
+            raise ValueError(f"expected {upgraded} as the second loader")
+        model = upgraded
     pins = smoketest.ModelResult(model)
     asset = pins.asset(result, model, required=True)
     config = {}
