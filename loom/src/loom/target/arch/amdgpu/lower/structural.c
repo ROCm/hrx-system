@@ -565,12 +565,36 @@ iree_status_t loom_amdgpu_lower_vector_bitcast(
   return loom_low_lower_bind_value(context, plan->result, low_input);
 }
 
+// Register views of selected producers already know their bank. Make
+// that choice visible to operand guards before selecting their consumers.
+// An operand whose producer publishes a type at finalization must wait.
+static iree_status_t loom_amdgpu_publish_structural_carrier(
+    loom_low_lower_context_t* context, const loom_op_t* op,
+    const void* plan_data, bool selected) {
+  if (!selected) {
+    return iree_ok_status();
+  }
+  const loom_value_id_t* operands = loom_op_const_operands(op);
+  const uint16_t count =
+      loom_vector_concat_isa(op) || loom_vector_interleave_isa(op)
+          ? op->operand_count
+          : 1;
+  for (uint16_t i = 0; i < count; ++i) {
+    if (!loom_low_lower_value_binding_type_is_planned(context, operands[i])) {
+      return iree_ok_status();
+    }
+  }
+  return loom_amdgpu_finalize_vector_structural_plan(
+      context, op, loom_low_lower_plan_make(op->kind, plan_data));
+}
+
 iree_status_t loom_amdgpu_select_vector_concat_plan(
     loom_low_lower_context_t* context, const loom_op_t* source_op,
     loom_amdgpu_vector_concat_plan_t* out_plan, bool* out_selected) {
   *out_selected = loom_amdgpu_vector_concat_plan_from_op(
       loom_low_lower_context_module(context), source_op, out_plan);
-  return iree_ok_status();
+  return loom_amdgpu_publish_structural_carrier(context, source_op, out_plan,
+                                                *out_selected);
 }
 
 iree_status_t loom_amdgpu_lower_vector_concat(
@@ -659,7 +683,8 @@ iree_status_t loom_amdgpu_select_vector_deinterleave_plan(
   *out_selected = loom_amdgpu_vector_deinterleave_plan_from_op(
       loom_low_lower_context_module(context),
       loom_low_lower_context_descriptor_set(context), source_op, out_plan);
-  return iree_ok_status();
+  return loom_amdgpu_publish_structural_carrier(context, source_op, out_plan,
+                                                *out_selected);
 }
 
 static iree_status_t loom_amdgpu_lower_vector_even_odd(
@@ -767,7 +792,8 @@ iree_status_t loom_amdgpu_select_vector_interleave_plan(
   *out_selected = loom_amdgpu_vector_interleave_plan_from_op(
       loom_low_lower_context_module(context),
       loom_low_lower_context_descriptor_set(context), source_op, out_plan);
-  return iree_ok_status();
+  return loom_amdgpu_publish_structural_carrier(context, source_op, out_plan,
+                                                *out_selected);
 }
 
 iree_status_t loom_amdgpu_lower_vector_interleave(
@@ -783,7 +809,8 @@ iree_status_t loom_amdgpu_select_vector_shuffle_plan(
   *out_selected = loom_amdgpu_vector_shuffle_plan_from_op(
       loom_low_lower_context_module(context),
       loom_low_lower_context_descriptor_set(context), source_op, out_plan);
-  return iree_ok_status();
+  return loom_amdgpu_publish_structural_carrier(context, source_op, out_plan,
+                                                *out_selected);
 }
 
 static bool loom_amdgpu_vector_shuffle_is_source_alias(
@@ -924,7 +951,8 @@ iree_status_t loom_amdgpu_select_vector_transpose_plan(
     loom_amdgpu_vector_register_map_plan_t* out_plan, bool* out_selected) {
   *out_selected = loom_amdgpu_vector_transpose_plan_from_op(
       loom_low_lower_context_module(context), source_op, out_plan);
-  return iree_ok_status();
+  return loom_amdgpu_publish_structural_carrier(context, source_op, out_plan,
+                                                *out_selected);
 }
 
 iree_status_t loom_amdgpu_select_vector_slice_plan(
@@ -932,7 +960,8 @@ iree_status_t loom_amdgpu_select_vector_slice_plan(
     loom_amdgpu_vector_slice_plan_t* out_plan, bool* out_selected) {
   *out_selected = loom_amdgpu_vector_slice_plan_from_op(
       loom_low_lower_context_module(context), source_op, out_plan);
-  return iree_ok_status();
+  return loom_amdgpu_publish_structural_carrier(context, source_op, out_plan,
+                                                *out_selected);
 }
 
 static bool loom_amdgpu_vector_slice_is_source_alias(
@@ -1043,6 +1072,12 @@ iree_status_t loom_amdgpu_lower_vector_slice(
 iree_status_t loom_amdgpu_finalize_vector_structural_plan(
     loom_low_lower_context_t* context, const loom_op_t* source_op,
     loom_low_lower_plan_t selected_plan) {
+  // A permutation publishes all its results together. Once selected, its
+  // carrier is the contract used by downstream register-class guards.
+  if (loom_low_lower_value_binding_type_is_planned(
+          context, loom_op_const_results(source_op)[0])) {
+    return iree_ok_status();
+  }
   const uint64_t descriptor_set_id =
       loom_low_lower_context_descriptor_set(context)->stable_id;
   loom_value_id_t result = LOOM_VALUE_ID_INVALID;
