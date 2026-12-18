@@ -21,6 +21,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include <initializer_list>
+
 #include "iree/base/api.h"
 #include "iree/tokenizer/format/huggingface/added_tokens_json.h"
 #include "iree/tokenizer/format/huggingface/model_json.h"
@@ -34,22 +36,26 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
   iree_tokenizer_huggingface_added_tokens_t added_tokens;
   memset(&added_tokens, 0, sizeof(added_tokens));
 
-  // Try parsing with default flags and tuning.
-  iree_tokenizer_model_t* model = NULL;
-  iree_tokenizer_vocab_t* vocab = NULL;
-  iree_status_t status = iree_tokenizer_huggingface_parse_model(
-      model_json, &added_tokens,
-      IREE_TOKENIZER_HUGGINGFACE_PRE_TOKENIZER_FLAG_NONE,
-      iree_allocator_system(), &model, &vocab);
+  // A standalone section has no version tag. Exercise both readers with
+  // the same unmodified JSON.
+  for (auto version :
+       {IREE_TOKENIZER_HUGGINGFACE_V1, IREE_TOKENIZER_HUGGINGFACE_V2}) {
+    const iree_tokenizer_huggingface_reader_t reader = {
+        iree_allocator_system(), version, {}};
+    iree_tokenizer_model_t* model = NULL;
+    iree_tokenizer_vocab_t* vocab = NULL;
+    iree_status_t status = iree_tokenizer_huggingface_parse_model(
+        model_json, &added_tokens,
+        IREE_TOKENIZER_HUGGINGFACE_PRE_TOKENIZER_FLAG_NONE, &reader, &model,
+        &vocab);
 
-  if (iree_status_is_ok(status)) {
-    // Successfully parsed - clean up.
-    iree_tokenizer_model_free(model);
-    iree_tokenizer_vocab_free(vocab);
+    if (iree_status_is_ok(status)) {
+      // Successfully parsed - clean up.
+      iree_tokenizer_model_free(model);
+      iree_tokenizer_vocab_free(vocab);
+    }
+
+    iree_status_ignore(status);
   }
-
-  // Always ignore status - most fuzzed inputs will fail parsing.
-  iree_status_ignore(status);
-
   return 0;
 }

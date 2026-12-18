@@ -77,22 +77,15 @@ iree_runtime_cc_library(
 )
 
 iree_runtime_cc_library(
-    name = "punctuation_class",
-    srcs = ["punctuation_class.c"],
-    hdrs = ["punctuation_class.h"],
-    visibility = ["//visibility:private"],
-    deps = ["//runtime/src/iree/base/internal:unicode"],
-)
-
-iree_runtime_cc_library(
-    name = "bert",
-    srcs = ["bert.c"],
-    hdrs = ["bert.h"],
+    name = "character",
+    srcs = ["character.c"],
+    hdrs = ["character.h"],
     deps = [
-        ":punctuation_class",
+        ":delimiter",
         "//runtime/src/iree/base",
         "//runtime/src/iree/base/internal:unicode",
         "//runtime/src/iree/tokenizer:segmenter",
+        "//runtime/src/iree/tokenizer/regex:exec",
     ],
 )
 
@@ -100,7 +93,7 @@ iree_runtime_cc_test(
     name = "bert_test",
     srcs = ["bert_test.cc"],
     deps = [
-        ":bert",
+        ":character",
         ":segmenter_test_util",
         "//runtime/src/iree/base",
         "//runtime/src/iree/testing:gtest",
@@ -108,21 +101,11 @@ iree_runtime_cc_test(
     ],
 )
 
-iree_runtime_cc_library(
-    name = "digits",
-    srcs = ["digits.c"],
-    hdrs = ["digits.h"],
-    deps = [
-        "//runtime/src/iree/base",
-        "//runtime/src/iree/tokenizer:segmenter",
-    ],
-)
-
 iree_runtime_cc_test(
     name = "digits_test",
     srcs = ["digits_test.cc"],
     deps = [
-        ":digits",
+        ":character",
         ":segmenter_test_util",
         "//runtime/src/iree/base",
         "//runtime/src/iree/testing:gtest",
@@ -153,25 +136,11 @@ iree_runtime_cc_test(
     ],
 )
 
-iree_runtime_cc_library(
-    name = "punctuation",
-    srcs = ["punctuation.c"],
-    hdrs = ["punctuation.h"],
-    deps = [
-        ":delimiter",
-        ":punctuation_class",
-        "//runtime/src/iree/base",
-        "//runtime/src/iree/base/internal:unicode",
-        "//runtime/src/iree/tokenizer:segmenter",
-        "//runtime/src/iree/tokenizer/regex:exec",
-    ],
-)
-
 iree_runtime_cc_test(
     name = "punctuation_test",
     srcs = ["punctuation_test.cc"],
     deps = [
-        ":punctuation",
+        ":character",
         ":segmenter_test_util",
         "//runtime/src/iree/base",
         "//runtime/src/iree/testing:gtest",
@@ -193,8 +162,8 @@ iree_runtime_cc_test(
     name = "sequence_test",
     srcs = ["sequence_test.cc"],
     deps = [
+        ":character",
         ":metaspace",
-        ":punctuation",
         ":segmenter_test_util",
         ":sequence",
         ":split",
@@ -237,7 +206,9 @@ iree_runtime_cc_library(
     srcs = ["whitespace.c"],
     hdrs = ["whitespace.h"],
     deps = [
+        ":delimiter",
         "//runtime/src/iree/base",
+        "//runtime/src/iree/base/internal:unicode",
         "//runtime/src/iree/tokenizer:segmenter",
     ],
 )
@@ -260,9 +231,12 @@ iree_runtime_cc_test(
 
 iree_runtime_cc_fuzz(
     name = "bert_fuzz",
-    srcs = ["bert_fuzz.cc"],
+    srcs = [
+        "bert_fuzz.cc",
+        "delimiter_fuzz.h",
+    ],
     deps = [
-        ":bert",
+        ":character",
         "//runtime/src/iree/base",
         "//runtime/src/iree/tokenizer:segmenter",
     ],
@@ -270,9 +244,12 @@ iree_runtime_cc_fuzz(
 
 iree_runtime_cc_fuzz(
     name = "digits_fuzz",
-    srcs = ["digits_fuzz.cc"],
+    srcs = [
+        "delimiter_fuzz.h",
+        "digits_fuzz.cc",
+    ],
     deps = [
-        ":digits",
+        ":character",
         "//runtime/src/iree/base",
         "//runtime/src/iree/tokenizer:segmenter",
     ],
@@ -295,7 +272,7 @@ iree_runtime_cc_fuzz(
         "punctuation_fuzz.cc",
     ],
     deps = [
-        ":punctuation",
+        ":character",
         "//runtime/src/iree/base",
         "//runtime/src/iree/tokenizer:segmenter",
     ],
@@ -317,7 +294,10 @@ iree_runtime_cc_fuzz(
 
 iree_runtime_cc_fuzz(
     name = "whitespace_fuzz",
-    srcs = ["whitespace_fuzz.cc"],
+    srcs = [
+        "delimiter_fuzz.h",
+        "whitespace_fuzz.cc",
+    ],
     deps = [
         ":whitespace",
         "//runtime/src/iree/base",

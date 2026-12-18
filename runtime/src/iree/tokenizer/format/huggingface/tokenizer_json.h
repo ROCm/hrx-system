@@ -34,10 +34,11 @@ extern "C" {
 //===----------------------------------------------------------------------===//
 
 // Creates a tokenizer from Hugging Face tokenizer.json. The version field
-// may be omitted or set to "1.0".
+// accepts "1.0" (also the default when omitted) and "2.0".
 //
 // This function auto-detects the tokenizer type by examining model.type in the
-// JSON. If model.type is absent, it infers the type from the model structure:
+// JSON. Schema 2.0 requires an explicit model type. In 1.0, an absent
+// model.type is inferred from the model structure:
 // - Presence of "merges" array -> BPE
 // - Presence of "continuing_subword_prefix" -> WordPiece
 // - Presence of "unk_id" -> Unigram

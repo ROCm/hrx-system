@@ -8,8 +8,8 @@
 // inside UTF-8 punctuation and between a delimiter and its preceding gap.
 
 #include "iree/base/api.h"
+#include "iree/tokenizer/segmenter/character.h"
 #include "iree/tokenizer/segmenter/delimiter_fuzz.h"
-#include "iree/tokenizer/segmenter/punctuation.h"
 
 extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
   if (size < 2 || size > 16 * 1024) {
@@ -19,6 +19,8 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
       data[0] % (IREE_TOKENIZER_UTIL_REGEX_SPLIT_CONTIGUOUS + 1));
   iree_tokenizer_segmenter_t* segmenter = nullptr;
   IREE_CHECK_OK(iree_tokenizer_segmenter_punctuation_allocate(
+      (data[0] & 0x80) ? IREE_TOKENIZER_PUNCTUATION_16
+                       : IREE_TOKENIZER_PUNCTUATION_8,
       behavior, iree_allocator_system(), &segmenter));
   const auto input =
       iree_make_string_view(reinterpret_cast<const char*>(data + 2), size - 2);

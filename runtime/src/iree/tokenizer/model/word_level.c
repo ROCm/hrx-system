@@ -170,7 +170,7 @@ iree_status_t iree_tokenizer_word_level_model_allocate(
   IREE_ASSERT_ARGUMENT(vocab);
   IREE_ASSERT_ARGUMENT(out_model);
   *out_model = NULL;
-  int32_t unknown = iree_tokenizer_vocab_special_ids(vocab).unk;
+  int32_t unknown = iree_tokenizer_vocab_model_unknown_id(vocab);
   if (unknown < 0 ||
       iree_any_bit_set(iree_tokenizer_vocab_token_attrs(vocab, unknown),
                        IREE_TOKENIZER_TOKEN_ATTR_ADDED_ONLY |

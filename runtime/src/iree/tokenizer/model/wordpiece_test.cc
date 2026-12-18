@@ -66,18 +66,20 @@ TEST_F(WordPieceModelTest, CreateAndDestroy) {
   EXPECT_NE(model(), nullptr);
 }
 
-TEST_F(WordPieceModelTest, StateSizeIsReasonable) {
+TEST_F(WordPieceModelTest, UnlimitedWordsCommitOnlyAfterMatchingEntireWord) {
   ScopedVocabBuilder builder;
   builder.AddToken(0, "a");
-  builder.AddToken(1, "[UNK]");
-  builder.SetSpecialToken(IREE_TOKENIZER_SPECIAL_TOKEN_UNK, 1);
+  builder.AddToken(1, "##a");
+  builder.AddToken(2, "[UNK]");
+  builder.SetSpecialToken(IREE_TOKENIZER_SPECIAL_TOKEN_UNK, 2);
+  CreateModel(builder, IREE_SV("##"), IREE_HOST_SIZE_MAX);
 
-  CreateModel(builder);
-
-  iree_host_size_t state_size = iree_tokenizer_model_state_size(model());
-  EXPECT_GT(state_size, 0u);
-  // State = struct (~32 bytes) + pending buffer (100 entries * ~24 bytes).
-  EXPECT_LE(state_size, 4096u);
+  std::string word(101, 'a');
+  std::vector<iree_tokenizer_token_id_t> expected(word.size(), 1);
+  expected[0] = 0;
+  TestLimitedOutputCapacity(model(), word, {{0, word.size()}}, expected);
+  word += 'x';
+  TestLimitedOutputCapacity(model(), word, {{0, word.size()}}, {2});
 }
 
 TEST_F(WordPieceModelTest, RequiresUnkToken) {
@@ -201,6 +203,20 @@ TEST_F(WordPieceModelTest, MaxInputCharsPerWord) {
   // "aaa" is exactly 3 chars -> should tokenize normally.
   TestEncode(model(), "aaa", {0, 1, 1},
              /*expect_pending_after_encode=*/false);
+}
+
+TEST_F(WordPieceModelTest, VocabularyBoundAndSupplementalSpelling) {
+  ScopedVocabBuilder builder;
+  builder.AddToken(0, "é");
+  builder.AddToken(1, "##é");
+  builder.AddToken(2, "[UNK]");
+  builder.AddToken(3, "éé", IREE_TOKENIZER_TOKEN_ATTR_ADDED_ONLY);
+  builder.SetSpecialToken(IREE_TOKENIZER_SPECIAL_TOKEN_UNK, 2);
+  CreateModel(builder);
+
+  // The longest spelling is five bytes, in the middle of the third é.
+  // The two-character spelling belongs only to the added-token matcher.
+  TestLimitedOutputCapacity(model(), "ééé", {{0, 6}}, {0, 1, 1});
 }
 
 TEST_F(WordPieceModelTest, GreedyLongestMatch) {

@@ -8,6 +8,8 @@
 #define IREE_TOKENIZER_FORMAT_HUGGINGFACE_PATTERN_JSON_H_
 
 #include "iree/base/api.h"
+#include "iree/tokenizer/format/huggingface/reader.h"
+#include "iree/tokenizer/regex/flags.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -19,12 +21,14 @@ typedef struct iree_tokenizer_huggingface_pattern_t {
   iree_string_view_t escaped;
   // True for the Regex alternative and false for the literal String.
   bool is_regex;
+  // Native compile policy selected by the explicit 2.0 syntax tag.
+  iree_tokenizer_regex_compile_flags_t flags;
 } iree_tokenizer_huggingface_pattern_t;
 
 // Reads the required pattern member and validates its single alternative.
 // The consumer unescapes it into storage sized for the selected operation.
 iree_status_t iree_tokenizer_huggingface_lookup_pattern(
-    iree_string_view_t component,
+    iree_tokenizer_huggingface_version_t version, iree_string_view_t component,
     iree_tokenizer_huggingface_pattern_t* out_pattern);
 
 #ifdef __cplusplus

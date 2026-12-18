@@ -254,6 +254,15 @@ TEST(Compile, EmptyPatternFails) {
   EXPECT_EQ(pat.status_code(), IREE_STATUS_INVALID_ARGUMENT);
 }
 
+TEST(Compile, StrictPatternsCannotApproximateClassesOrQuantifiers) {
+  for (const char* pattern :
+       {R"(\w+)", R"([\D])", R"([\p{Lu}])", "x+?", "x{2}+"}) {
+    SCOPED_TRACE(pattern);
+    CompiledPattern pat(pattern, IREE_TOKENIZER_UTIL_REGEX_COMPILE_FLAG_STRICT);
+    EXPECT_EQ(pat.status_code(), IREE_STATUS_INVALID_ARGUMENT);
+  }
+}
+
 TEST(Compile, AllocationFailureHasDiagnosticAndNoStorage) {
   IREE_ALLOCATOR_INLINE_STORAGE(storage, 64);
   iree_tokenizer_regex_dfa_t dfa;
@@ -1180,8 +1189,9 @@ TEST(Parse, UnconditionalEmptyTermsReduceToOneEmptyExpression) {
         "(?:()|(?:a{0}b{0})*)?", "((a{0}b{0}){65534}c{0}){65534}"}) {
     SCOPED_TRACE(pattern);
     iree_tokenizer_regex_ast_node_t* ast = nullptr;
-    IREE_EXPECT_OK(iree_tokenizer_regex_parse(IREE_SV(pattern), false, &arena,
-                                              &ast, nullptr));
+    IREE_EXPECT_OK(iree_tokenizer_regex_parse(
+        IREE_SV(pattern), IREE_TOKENIZER_UTIL_REGEX_COMPILE_FLAG_NONE, &arena,
+        &ast, nullptr));
     EXPECT_NE(ast, nullptr);
     if (ast) {
       EXPECT_EQ(ast->type, IREE_TOKENIZER_UTIL_REGEX_AST_EMPTY);
@@ -1194,8 +1204,9 @@ TEST(Parse, UnconditionalEmptyTermsReduceToOneEmptyExpression) {
 TEST(Parse, NullArenaReturnsError) {
   iree_tokenizer_regex_ast_node_t* ast = nullptr;
   iree_tokenizer_regex_parse_error_t error = {};
-  iree_status_t status =
-      iree_tokenizer_regex_parse(IREE_SV("abc"), false, nullptr, &ast, &error);
+  iree_status_t status = iree_tokenizer_regex_parse(
+      IREE_SV("abc"), IREE_TOKENIZER_UTIL_REGEX_COMPILE_FLAG_NONE, nullptr,
+      &ast, &error);
   IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT, status);
   EXPECT_EQ(ast, nullptr);
 }
@@ -1206,8 +1217,9 @@ TEST(Parse, NullOutAstReturnsError) {
   iree_arena_allocator_t arena;
   iree_arena_initialize(&block_pool, &arena);
   iree_tokenizer_regex_parse_error_t error = {};
-  iree_status_t status = iree_tokenizer_regex_parse(IREE_SV("abc"), false,
-                                                    &arena, nullptr, &error);
+  iree_status_t status = iree_tokenizer_regex_parse(
+      IREE_SV("abc"), IREE_TOKENIZER_UTIL_REGEX_COMPILE_FLAG_NONE, &arena,
+      nullptr, &error);
   IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT, status);
   iree_arena_deinitialize(&arena);
   iree_arena_block_pool_deinitialize(&block_pool);

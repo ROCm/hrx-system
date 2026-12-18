@@ -38,8 +38,8 @@ struct iree_tokenizer_t {
   // Vocabulary (owned). Must be freed AFTER model since model references it.
   iree_tokenizer_vocab_t* vocab;
 
-  // For encode: segment batching between segmenter and model.
-  iree_host_size_t segment_batch_size;
+  // Whitespace policy applied after added tokens have been extracted.
+  iree_tokenizer_piece_normalizer_t piece_normalizer;
   // For decode: token string batching between vocab lookup and decoder.
   iree_host_size_t string_batch_size;
 

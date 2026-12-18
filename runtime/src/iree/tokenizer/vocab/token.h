@@ -27,7 +27,7 @@ extern "C" {
 enum iree_tokenizer_token_attr_bits_e {
   IREE_TOKENIZER_TOKEN_ATTR_NONE = 0u,
   IREE_TOKENIZER_TOKEN_ATTR_UNKNOWN = 1u << 0,  // [UNK] token
-  IREE_TOKENIZER_TOKEN_ATTR_CONTROL = 1u << 1,  // Control token (not in text)
+  IREE_TOKENIZER_TOKEN_ATTR_CONTROL = 1u << 1,  // Control metadata
   IREE_TOKENIZER_TOKEN_ATTR_BYTE = 1u << 2,     // Single byte fallback <0xNN>
   IREE_TOKENIZER_TOKEN_ATTR_SPECIAL = 1u << 3,  // Special token (BOS/EOS/etc)
   IREE_TOKENIZER_TOKEN_ATTR_UNUSED = 1u << 4,   // Placeholder/unused slot

@@ -44,6 +44,8 @@ struct iree_tokenizer_vocab_t {
 
   // Special token IDs.
   iree_tokenizer_special_ids_t special_ids;
+  // Encoding fallback, independent of the declared unknown-token role.
+  int32_t model_unknown_id;
 
   // BPE merge rules (owned, NULL for non-BPE vocabs).
   iree_tokenizer_merge_t* merges;

@@ -14,9 +14,9 @@
 // flat precomputed representation (iree_tokenizer_postprocessor_t). No
 // type-specific dispatch occurs at runtime.
 //
-// Supported post-processor types:
-//   - TemplateProcessing: Flexible piece-array templates with special_tokens
-//   map
+// Schema 2.0 uses TemplateProcessing with inline sequence and token IDs.
+// Schema 1.0 supports these forms:
+//   - TemplateProcessing: Named special tokens resolved through a map
 //   - BertProcessing: [CLS] $A [SEP] / [CLS] $A [SEP] $B [SEP]
 //   - RobertaProcessing: Like BERT but double-sep infix, all type_ids=0
 //   - ByteLevel: No special tokens, offset trimming only
@@ -26,6 +26,7 @@
 #define IREE_TOKENIZER_FORMAT_HUGGINGFACE_POSTPROCESSOR_JSON_H_
 
 #include "iree/base/api.h"
+#include "iree/tokenizer/format/huggingface/reader.h"
 #include "iree/tokenizer/postprocessor.h"
 
 #ifdef __cplusplus
@@ -42,8 +43,8 @@ extern "C" {
 // compiled down to the flat prefix/infix/suffix template representation at
 // parse time.
 //
-// For TemplateProcessing: walks single/pair piece arrays, resolves SpecialToken
-// names via the special_tokens map to get numeric IDs, and extracts type_ids.
+// For TemplateProcessing: walks single/pair piece arrays, reads inline IDs or
+// resolves names via the legacy special_tokens map, and extracts type_ids.
 // Multi-token special tokens are supported (ids array with multiple entries).
 //
 // Single templates must include A. Nonempty pair templates must include A then
@@ -67,6 +68,7 @@ extern "C" {
 //   - IREE_STATUS_OUT_OF_RANGE for an overflowing JSON integer
 //   - IREE_STATUS_UNIMPLEMENTED for unsupported processor types or orders
 iree_status_t iree_tokenizer_huggingface_parse_postprocessor(
+    iree_tokenizer_huggingface_version_t version,
     iree_string_view_t postprocessor_value,
     iree_tokenizer_postprocessor_t* out_postprocessor);
 

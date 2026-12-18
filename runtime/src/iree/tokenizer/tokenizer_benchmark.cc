@@ -209,7 +209,7 @@ static iree_tokenizer_t* BuildBenchmarkTokenizer(size_t vocab_size) {
   // Create whitespace segmenter.
   iree_tokenizer_segmenter_t* segmenter = nullptr;
   IREE_CHECK_OK(iree_tokenizer_segmenter_whitespace_allocate(
-      iree_allocator_system(), &segmenter));
+      /*split_words=*/false, iree_allocator_system(), &segmenter));
 
   // Build tokenizer.
   iree_tokenizer_builder_t builder;
@@ -298,7 +298,7 @@ static iree_tokenizer_t* BuildBenchmarkTokenizerWithDecoder(size_t vocab_size) {
   // Create whitespace segmenter.
   iree_tokenizer_segmenter_t* segmenter = nullptr;
   IREE_CHECK_OK(iree_tokenizer_segmenter_whitespace_allocate(
-      iree_allocator_system(), &segmenter));
+      /*split_words=*/false, iree_allocator_system(), &segmenter));
 
   // Create ByteLevel decoder (hybrid pre-decode with byte accumulator).
   iree_tokenizer_decoder_t* decoder = nullptr;

@@ -19,13 +19,15 @@
 //     "special": true
 //   }
 //
-// All seven fields are required. Matching and whitespace flags govern
-// segmentation. The special flag also controls filtering during decode.
+// Schema 2.0 also requires a boolean control attribute. Matching and
+// whitespace flags govern segmentation. Only special controls filtering
+// during decode.
 
 #ifndef IREE_TOKENIZER_FORMAT_HUGGINGFACE_ADDED_TOKENS_JSON_H_
 #define IREE_TOKENIZER_FORMAT_HUGGINGFACE_ADDED_TOKENS_JSON_H_
 
 #include "iree/base/api.h"
+#include "iree/tokenizer/format/huggingface/reader.h"
 #include "iree/tokenizer/types.h"
 
 #ifdef __cplusplus
@@ -49,6 +51,8 @@ enum iree_tokenizer_huggingface_added_token_flag_bits_e {
   IREE_TOKENIZER_HUGGINGFACE_ADDED_TOKEN_FLAG_NORMALIZED = 1u << 3,
   // Mark as special token (skipped during decode).
   IREE_TOKENIZER_HUGGINGFACE_ADDED_TOKEN_FLAG_SPECIAL = 1u << 4,
+  // Control-token metadata is independent of special-token filtering.
+  IREE_TOKENIZER_HUGGINGFACE_ADDED_TOKEN_FLAG_CONTROL = 1u << 5,
 };
 typedef uint32_t iree_tokenizer_huggingface_added_token_flags_t;
 
@@ -127,7 +131,8 @@ static inline iree_string_view_t iree_tokenizer_huggingface_added_token_content(
 // |out_tokens| and releases it with
 // iree_tokenizer_huggingface_added_tokens_free.
 iree_status_t iree_tokenizer_huggingface_parse_added_tokens(
-    iree_string_view_t added_tokens_array, iree_allocator_t allocator,
+    iree_string_view_t added_tokens_array,
+    const iree_tokenizer_huggingface_reader_t* reader,
     iree_tokenizer_huggingface_added_tokens_t* out_tokens);
 
 #ifdef __cplusplus

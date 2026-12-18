@@ -4,11 +4,10 @@
 // See https://llvm.org/LICENSE.txt for license information.
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
-#include "iree/tokenizer/segmenter/digits.h"
-
 #include "iree/base/api.h"
 #include "iree/testing/gtest.h"
 #include "iree/testing/status_matchers.h"
+#include "iree/tokenizer/segmenter/character.h"
 #include "iree/tokenizer/segmenter/segmenter_test_util.h"
 
 namespace iree::tokenizer {
@@ -26,7 +25,8 @@ class DigitsIndividualTest : public ::testing::Test {
   void SetUp() override {
     iree_tokenizer_segmenter_t* raw_segmenter = nullptr;
     IREE_ASSERT_OK(iree_tokenizer_segmenter_digits_allocate(
-        /*individual_digits=*/true, iree_allocator_system(), &raw_segmenter));
+        IREE_TOKENIZER_NUMBER_17, /*individual_digits=*/true,
+        iree_allocator_system(), &raw_segmenter));
     segmenter_ = ScopedSegmenter(raw_segmenter);
   }
 
@@ -45,7 +45,8 @@ class DigitsGroupedTest : public ::testing::Test {
   void SetUp() override {
     iree_tokenizer_segmenter_t* raw_segmenter = nullptr;
     IREE_ASSERT_OK(iree_tokenizer_segmenter_digits_allocate(
-        /*individual_digits=*/false, iree_allocator_system(), &raw_segmenter));
+        IREE_TOKENIZER_NUMBER_17, /*individual_digits=*/false,
+        iree_allocator_system(), &raw_segmenter));
     segmenter_ = ScopedSegmenter(raw_segmenter);
   }
 
@@ -248,11 +249,11 @@ TEST_F(DigitsGroupedTest, WithSpaces) {
 }
 
 //===----------------------------------------------------------------------===//
-// Unicode (digits segmenter only handles ASCII 0-9)
+// Unicode numbers
 //===----------------------------------------------------------------------===//
 
 TEST_F(DigitsIndividualTest, UnicodeText) {
-  // Unicode text without ASCII digits passes through as single segment.
+  // Accented letters and spaces remain in one segment.
   testing::TestWithAllChunkSizes(segmenter(),
                                  iree_make_cstring_view("café résumé"),
                                  /*expected_segments=*/{"café résumé"},
@@ -260,9 +261,8 @@ TEST_F(DigitsIndividualTest, UnicodeText) {
 }
 
 TEST_F(DigitsIndividualTest, UnicodeWithDigits) {
-  // "café123" -> ["café", "1", "2", "3"]
-  testing::TestWithAllChunkSizes(segmenter(), iree_make_cstring_view("café123"),
-                                 /*expected_segments=*/{"café", "1", "2", "3"},
+  testing::TestWithAllChunkSizes(segmenter(), iree_make_cstring_view("café1٢③"),
+                                 /*expected_segments=*/{"café", "1", "٢", "③"},
                                  /*expect_pending_after_process=*/false);
 }
 

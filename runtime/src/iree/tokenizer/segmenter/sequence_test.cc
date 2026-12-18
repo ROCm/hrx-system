@@ -12,8 +12,8 @@
 #include "iree/testing/gtest.h"
 #include "iree/testing/status_matchers.h"
 #include "iree/tokenizer/regex/compile.h"
+#include "iree/tokenizer/segmenter/character.h"
 #include "iree/tokenizer/segmenter/metaspace.h"
-#include "iree/tokenizer/segmenter/punctuation.h"
 #include "iree/tokenizer/segmenter/segmenter_test_util.h"
 #include "iree/tokenizer/segmenter/split.h"
 #include "iree/tokenizer/segmenter/whitespace.h"
@@ -67,7 +67,7 @@ class SequenceSegmenterTest : public ::testing::Test {
   ScopedSegmenter CreateWhitespace() {
     iree_tokenizer_segmenter_t* raw = nullptr;
     iree_status_t status = iree_tokenizer_segmenter_whitespace_allocate(
-        iree_allocator_system(), &raw);
+        /*split_words=*/false, iree_allocator_system(), &raw);
     IREE_CHECK_OK(status);
     return ScopedSegmenter(raw);
   }
@@ -81,7 +81,7 @@ class SequenceSegmenterTest : public ::testing::Test {
           IREE_TOKENIZER_UTIL_REGEX_SPLIT_CONTIGUOUS) {
     iree_tokenizer_segmenter_t* raw = nullptr;
     iree_status_t status = iree_tokenizer_segmenter_punctuation_allocate(
-        behavior, iree_allocator_system(), &raw);
+        IREE_TOKENIZER_PUNCTUATION_8, behavior, iree_allocator_system(), &raw);
     IREE_CHECK_OK(status);
     return ScopedSegmenter(raw);
   }

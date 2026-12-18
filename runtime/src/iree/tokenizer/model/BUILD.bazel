@@ -179,6 +179,7 @@ iree_runtime_cc_library(
     hdrs = ["wordpiece.h"],
     deps = [
         "//runtime/src/iree/base",
+        "//runtime/src/iree/base/internal:unicode",
         "//runtime/src/iree/tokenizer:model",
         "//runtime/src/iree/tokenizer:types",
         "//runtime/src/iree/tokenizer/vocab",

@@ -26,10 +26,7 @@ using ::iree::testing::status::StatusIs;
 
 class ModelJsonTest : public ::testing::Test {
  protected:
-  void SetUp() override {
-    allocator_ = iree_allocator_system();
-    memset(&added_tokens_, 0, sizeof(added_tokens_));
-  }
+  void SetUp() override { memset(&added_tokens_, 0, sizeof(added_tokens_)); }
 
   void TearDown() override {
     if (model_) {
@@ -43,7 +40,8 @@ class ModelJsonTest : public ::testing::Test {
     iree_tokenizer_huggingface_added_tokens_free(&added_tokens_);
   }
 
-  iree_allocator_t allocator_;
+  const iree_tokenizer_huggingface_reader_t reader_ = {
+      iree_allocator_system(), IREE_TOKENIZER_HUGGINGFACE_V1, {}};
   iree_tokenizer_huggingface_added_tokens_t added_tokens_;
   iree_tokenizer_model_t* model_ = nullptr;
   iree_tokenizer_vocab_t* vocab_ = nullptr;
@@ -70,6 +68,27 @@ TEST_F(ModelJsonTest, EstimateVocabCapacityLargeFile) {
 // BPE Model Parsing Tests
 //===----------------------------------------------------------------------===//
 
+TEST_F(ModelJsonTest, Schema2RequiresExplicitModelOptionsAndMergePairs) {
+  auto reader = reader_;
+  reader.version = IREE_TOKENIZER_HUGGINGFACE_V2;
+  for (
+      const char* model : {
+          R"({"type":"BPE","vocab":{"a":0},"merges":[]})",
+          R"({"type":"BPE","byte_level":false,"vocab":{"a":0,"aa":1},"merges":["a a"]})",
+          R"({"type":"WordPiece","vocab":{"?":0},"unk_token":"?","continuing_subword_prefix":"##"})",
+      }) {
+    SCOPED_TRACE(model);
+    IREE_EXPECT_STATUS_IS(
+        IREE_STATUS_INVALID_ARGUMENT,
+        iree_tokenizer_huggingface_parse_model(
+            iree_make_cstring_view(model), &added_tokens_,
+            IREE_TOKENIZER_HUGGINGFACE_PRE_TOKENIZER_FLAG_NONE, &reader,
+            &model_, &vocab_));
+    ASSERT_EQ(model_, nullptr);
+    ASSERT_EQ(vocab_, nullptr);
+  }
+}
+
 TEST_F(ModelJsonTest, MinimalBPEModel) {
   // Minimal valid BPE model with vocab only.
   const char* json = R"({
@@ -80,7 +99,7 @@ TEST_F(ModelJsonTest, MinimalBPEModel) {
 
   IREE_ASSERT_OK(iree_tokenizer_huggingface_parse_bpe_model(
       iree_make_cstring_view(json), &added_tokens_,
-      IREE_TOKENIZER_BPE_FLAG_NONE, allocator_, &model_, &vocab_));
+      IREE_TOKENIZER_BPE_FLAG_NONE, &reader_, &model_, &vocab_));
 
   ASSERT_NE(model_, nullptr);
   ASSERT_NE(vocab_, nullptr);
@@ -122,7 +141,7 @@ TEST_F(ModelJsonTest, LongSpellingsSurviveScratchReuseAcrossModelFormats) {
             "\",-1]]}"}) {
     IREE_ASSERT_OK(iree_tokenizer_huggingface_parse_model(
         iree_make_string_view(json.data(), json.size()), &added_tokens_,
-        IREE_TOKENIZER_HUGGINGFACE_PRE_TOKENIZER_FLAG_NONE, allocator_, &model_,
+        IREE_TOKENIZER_HUGGINGFACE_PRE_TOKENIZER_FLAG_NONE, &reader_, &model_,
         &vocab_));
     EXPECT_EQ(iree_tokenizer_vocab_lookup(
                   vocab_, iree_make_string_view(left.data(), left.size())),
@@ -206,10 +225,12 @@ TEST_F(ModelJsonTest,
       for (size_t fail_at = 0;; ++fail_at) {
         SCOPED_TRACE(fail_at);
         AllocationState state{.fail_at = fail_at, .failure = failure};
+        auto reader = reader_;
+        reader.allocator = iree_allocator_t{&state, allocate};
         iree_status_t status = iree_tokenizer_huggingface_parse_model(
             iree_make_string_view(json.data(), json.size()), &added_tokens_,
-            IREE_TOKENIZER_HUGGINGFACE_PRE_TOKENIZER_FLAG_NONE,
-            iree_allocator_t{&state, allocate}, &model_, &vocab_);
+            IREE_TOKENIZER_HUGGINGFACE_PRE_TOKENIZER_FLAG_NONE, &reader,
+            &model_, &vocab_);
         iree_tokenizer_model_free(model_);
         model_ = nullptr;
         iree_tokenizer_vocab_free(vocab_);
@@ -235,7 +256,7 @@ TEST_F(ModelJsonTest, BPEModelWithMergesStringFormat) {
 
   IREE_ASSERT_OK(iree_tokenizer_huggingface_parse_bpe_model(
       iree_make_cstring_view(json), &added_tokens_,
-      IREE_TOKENIZER_BPE_FLAG_NONE, allocator_, &model_, &vocab_));
+      IREE_TOKENIZER_BPE_FLAG_NONE, &reader_, &model_, &vocab_));
 
   ASSERT_NE(model_, nullptr);
   ASSERT_NE(vocab_, nullptr);
@@ -252,7 +273,7 @@ TEST_F(ModelJsonTest, BPEModelWithMergesTupleFormat) {
 
   IREE_ASSERT_OK(iree_tokenizer_huggingface_parse_bpe_model(
       iree_make_cstring_view(json), &added_tokens_,
-      IREE_TOKENIZER_BPE_FLAG_NONE, allocator_, &model_, &vocab_));
+      IREE_TOKENIZER_BPE_FLAG_NONE, &reader_, &model_, &vocab_));
 
   ASSERT_NE(model_, nullptr);
   ASSERT_NE(vocab_, nullptr);
@@ -291,7 +312,7 @@ TEST_F(ModelJsonTest, RejectMalformedMergeDeclarations) {
         IREE_STATUS_INVALID_ARGUMENT,
         iree_tokenizer_huggingface_parse_model(
             iree_make_cstring_view(json.c_str()), &added_tokens_,
-            IREE_TOKENIZER_HUGGINGFACE_PRE_TOKENIZER_FLAG_NONE, allocator_,
+            IREE_TOKENIZER_HUGGINGFACE_PRE_TOKENIZER_FLAG_NONE, &reader_,
             &model_, &vocab_));
     ASSERT_EQ(model_, nullptr);
     ASSERT_EQ(vocab_, nullptr);
@@ -308,7 +329,7 @@ TEST_F(ModelJsonTest, RejectOverflowingMergeRanks) {
         IREE_STATUS_OUT_OF_RANGE,
         iree_tokenizer_huggingface_parse_model(
             iree_make_cstring_view(json.c_str()), &added_tokens_,
-            IREE_TOKENIZER_HUGGINGFACE_PRE_TOKENIZER_FLAG_NONE, allocator_,
+            IREE_TOKENIZER_HUGGINGFACE_PRE_TOKENIZER_FLAG_NONE, &reader_,
             &model_, &vocab_));
     ASSERT_EQ(model_, nullptr);
     ASSERT_EQ(vocab_, nullptr);
@@ -324,7 +345,7 @@ TEST_F(ModelJsonTest, ExplicitRanksRequireModelTypeAndNumericIds) {
         IREE_STATUS_INVALID_ARGUMENT,
         iree_tokenizer_huggingface_parse_bpe_model(
             iree_make_cstring_view(json), &added_tokens_,
-            IREE_TOKENIZER_BPE_FLAG_NONE, allocator_, &model_, &vocab_));
+            IREE_TOKENIZER_BPE_FLAG_NONE, &reader_, &model_, &vocab_));
     ASSERT_EQ(model_, nullptr);
     ASSERT_EQ(vocab_, nullptr);
   }
@@ -340,7 +361,7 @@ TEST_F(ModelJsonTest, BPEModelWithMultipleMerges) {
 
   IREE_ASSERT_OK(iree_tokenizer_huggingface_parse_bpe_model(
       iree_make_cstring_view(json), &added_tokens_,
-      IREE_TOKENIZER_BPE_FLAG_NONE, allocator_, &model_, &vocab_));
+      IREE_TOKENIZER_BPE_FLAG_NONE, &reader_, &model_, &vocab_));
 
   ASSERT_NE(model_, nullptr);
   ASSERT_NE(vocab_, nullptr);
@@ -360,7 +381,7 @@ TEST_F(ModelJsonTest, BPEModelWithFlags) {
 
   IREE_ASSERT_OK(iree_tokenizer_huggingface_parse_bpe_model(
       iree_make_cstring_view(json), &added_tokens_,
-      IREE_TOKENIZER_BPE_FLAG_NONE, allocator_, &model_, &vocab_));
+      IREE_TOKENIZER_BPE_FLAG_NONE, &reader_, &model_, &vocab_));
 
   ASSERT_NE(model_, nullptr);
   ASSERT_NE(vocab_, nullptr);
@@ -378,7 +399,7 @@ TEST_F(ModelJsonTest, BPEModelContinuingSubwordPrefixRejected) {
 
   iree_status_t status = iree_tokenizer_huggingface_parse_bpe_model(
       iree_make_cstring_view(json), &added_tokens_,
-      IREE_TOKENIZER_BPE_FLAG_NONE, allocator_, &model_, &vocab_);
+      IREE_TOKENIZER_BPE_FLAG_NONE, &reader_, &model_, &vocab_);
   IREE_EXPECT_STATUS_IS(IREE_STATUS_UNIMPLEMENTED, status);
 }
 
@@ -394,7 +415,7 @@ TEST_F(ModelJsonTest, BPEModelEndOfWordSuffixAccepted) {
 
   IREE_ASSERT_OK(iree_tokenizer_huggingface_parse_bpe_model(
       iree_make_cstring_view(json), &added_tokens_,
-      IREE_TOKENIZER_BPE_FLAG_NONE, allocator_, &model_, &vocab_));
+      IREE_TOKENIZER_BPE_FLAG_NONE, &reader_, &model_, &vocab_));
   ASSERT_NE(model_, nullptr);
   ASSERT_NE(vocab_, nullptr);
 }
@@ -411,7 +432,7 @@ TEST_F(ModelJsonTest, BPEModelNullAffixesAllowed) {
 
   IREE_ASSERT_OK(iree_tokenizer_huggingface_parse_bpe_model(
       iree_make_cstring_view(json), &added_tokens_,
-      IREE_TOKENIZER_BPE_FLAG_NONE, allocator_, &model_, &vocab_));
+      IREE_TOKENIZER_BPE_FLAG_NONE, &reader_, &model_, &vocab_));
   ASSERT_NE(model_, nullptr);
   ASSERT_NE(vocab_, nullptr);
 }
@@ -427,7 +448,7 @@ TEST_F(ModelJsonTest, BPEModelWithDropoutIgnored) {
 
   IREE_ASSERT_OK(iree_tokenizer_huggingface_parse_bpe_model(
       iree_make_cstring_view(json), &added_tokens_,
-      IREE_TOKENIZER_BPE_FLAG_NONE, allocator_, &model_, &vocab_));
+      IREE_TOKENIZER_BPE_FLAG_NONE, &reader_, &model_, &vocab_));
 
   ASSERT_NE(model_, nullptr);
   ASSERT_NE(vocab_, nullptr);
@@ -444,7 +465,7 @@ TEST_F(ModelJsonTest, BPEModelWithNullDropout) {
 
   IREE_ASSERT_OK(iree_tokenizer_huggingface_parse_bpe_model(
       iree_make_cstring_view(json), &added_tokens_,
-      IREE_TOKENIZER_BPE_FLAG_NONE, allocator_, &model_, &vocab_));
+      IREE_TOKENIZER_BPE_FLAG_NONE, &reader_, &model_, &vocab_));
 
   ASSERT_NE(model_, nullptr);
   ASSERT_NE(vocab_, nullptr);
@@ -461,7 +482,7 @@ TEST_F(ModelJsonTest, BPEModelWithUnkToken) {
 
   IREE_ASSERT_OK(iree_tokenizer_huggingface_parse_bpe_model(
       iree_make_cstring_view(json), &added_tokens_,
-      IREE_TOKENIZER_BPE_FLAG_NONE, allocator_, &model_, &vocab_));
+      IREE_TOKENIZER_BPE_FLAG_NONE, &reader_, &model_, &vocab_));
   ASSERT_NE(model_, nullptr);
   ASSERT_NE(vocab_, nullptr);
 
@@ -480,7 +501,7 @@ TEST_F(ModelJsonTest, BPEModelWithNullUnkToken) {
 
   IREE_ASSERT_OK(iree_tokenizer_huggingface_parse_bpe_model(
       iree_make_cstring_view(json), &added_tokens_,
-      IREE_TOKENIZER_BPE_FLAG_NONE, allocator_, &model_, &vocab_));
+      IREE_TOKENIZER_BPE_FLAG_NONE, &reader_, &model_, &vocab_));
   ASSERT_NE(model_, nullptr);
   ASSERT_NE(vocab_, nullptr);
 
@@ -499,7 +520,7 @@ TEST_F(ModelJsonTest, BPEModelUnkTokenNotInVocabError) {
 
   iree_status_t status = iree_tokenizer_huggingface_parse_bpe_model(
       iree_make_cstring_view(json), &added_tokens_,
-      IREE_TOKENIZER_BPE_FLAG_NONE, allocator_, &model_, &vocab_);
+      IREE_TOKENIZER_BPE_FLAG_NONE, &reader_, &model_, &vocab_);
   IREE_EXPECT_STATUS_IS(IREE_STATUS_NOT_FOUND, status);
 }
 
@@ -530,7 +551,7 @@ TEST_F(ModelJsonTest, ExhaustiveByteLevelModelNeedsNoUnknown) {
       -1, R"(,"continuing_subword_prefix":"","end_of_word_suffix":null)");
   IREE_ASSERT_OK(iree_tokenizer_huggingface_parse_bpe_model(
       iree_make_cstring_view(json.c_str()), &added_tokens_,
-      IREE_TOKENIZER_BPE_FLAG_BYTE_LEVEL_INPUT, allocator_, &model_, &vocab_));
+      IREE_TOKENIZER_BPE_FLAG_BYTE_LEVEL_INPUT, &reader_, &model_, &vocab_));
   EXPECT_EQ(iree_tokenizer_vocab_special_ids(vocab_).unk, -1);
   EXPECT_EQ(iree_tokenizer_vocab_lookup(vocab_, IREE_SVL("[UNK]")), -1);
   EXPECT_EQ(iree_tokenizer_vocab_token_count(vocab_), 256u);
@@ -542,7 +563,7 @@ TEST_F(ModelJsonTest, EveryByteLevelSymbolMustBelongToTheModel) {
   IREE_ASSERT_OK(iree_tokenizer_huggingface_parse_added_tokens(
       IREE_SV(R"([{"id":256,"content":"a","special":true,
         "normalized":false,"single_word":false,"lstrip":false,"rstrip":false}])"),
-      allocator_, &added_tokens_));
+      &reader_, &added_tokens_));
   for (int byte = 0; byte < 256; ++byte) {
     SCOPED_TRACE(byte);
     const std::string json = ByteLevelBpe(byte, R"(,"byte_fallback":true)");
@@ -551,7 +572,7 @@ TEST_F(ModelJsonTest, EveryByteLevelSymbolMustBelongToTheModel) {
                               iree_make_cstring_view(json.c_str()),
                               byte == 'a' ? &added_tokens_ : nullptr,
                               IREE_TOKENIZER_BPE_FLAG_BYTE_LEVEL_INPUT,
-                              allocator_, &model_, &vocab_));
+                              &reader_, &model_, &vocab_));
     ASSERT_EQ(model_, nullptr);
     ASSERT_EQ(vocab_, nullptr);
   }
@@ -563,7 +584,7 @@ TEST_F(ModelJsonTest, ByteLevelProofRequiresUndecoratedByteInput) {
       IREE_STATUS_NOT_FOUND,
       iree_tokenizer_huggingface_parse_bpe_model(
           iree_make_cstring_view(json.c_str()), nullptr,
-          IREE_TOKENIZER_BPE_FLAG_NONE, allocator_, &model_, &vocab_));
+          IREE_TOKENIZER_BPE_FLAG_NONE, &reader_, &model_, &vocab_));
   for (const char* fields :
        {R"(,"end_of_word_suffix":"</w>")", R"(,"end_of_word_suffix":"null")"}) {
     json = ByteLevelBpe(-1, fields);
@@ -571,7 +592,7 @@ TEST_F(ModelJsonTest, ByteLevelProofRequiresUndecoratedByteInput) {
                           iree_tokenizer_huggingface_parse_bpe_model(
                               iree_make_cstring_view(json.c_str()), nullptr,
                               IREE_TOKENIZER_BPE_FLAG_BYTE_LEVEL_INPUT,
-                              allocator_, &model_, &vocab_));
+                              &reader_, &model_, &vocab_));
     ASSERT_EQ(model_, nullptr);
     ASSERT_EQ(vocab_, nullptr);
   }
@@ -581,7 +602,7 @@ TEST_F(ModelJsonTest, UnknownStringMustIdentifyABaseEntry) {
   IREE_ASSERT_OK(iree_tokenizer_huggingface_parse_added_tokens(
       IREE_SV(R"([{"id":1,"content":"[UNK]","special":true,
         "normalized":false,"single_word":false,"lstrip":false,"rstrip":false}])"),
-      allocator_, &added_tokens_));
+      &reader_, &added_tokens_));
   for (const char* token : {"[UNK]", "null", ""}) {
     SCOPED_TRACE(token);
     std::string json =
@@ -592,7 +613,7 @@ TEST_F(ModelJsonTest, UnknownStringMustIdentifyABaseEntry) {
         IREE_STATUS_NOT_FOUND,
         iree_tokenizer_huggingface_parse_bpe_model(
             iree_make_cstring_view(json.c_str()), &added_tokens_,
-            IREE_TOKENIZER_BPE_FLAG_BYTE_LEVEL_INPUT, allocator_, &model_,
+            IREE_TOKENIZER_BPE_FLAG_BYTE_LEVEL_INPUT, &reader_, &model_,
             &vocab_));
     ASSERT_EQ(model_, nullptr);
     ASSERT_EQ(vocab_, nullptr);
@@ -619,7 +640,7 @@ TEST_F(ModelJsonTest, RejectAmbiguousOrMistypedBpeFields) {
                           iree_tokenizer_huggingface_parse_bpe_model(
                               iree_make_cstring_view(json.c_str()), nullptr,
                               IREE_TOKENIZER_BPE_FLAG_BYTE_LEVEL_INPUT,
-                              allocator_, &model_, &vocab_));
+                              &reader_, &model_, &vocab_));
     ASSERT_EQ(model_, nullptr);
     ASSERT_EQ(vocab_, nullptr);
   }
@@ -635,7 +656,7 @@ TEST_F(ModelJsonTest, BPEModelWithEscapedTokens) {
 
   IREE_ASSERT_OK(iree_tokenizer_huggingface_parse_bpe_model(
       iree_make_cstring_view(json), &added_tokens_,
-      IREE_TOKENIZER_BPE_FLAG_NONE, allocator_, &model_, &vocab_));
+      IREE_TOKENIZER_BPE_FLAG_NONE, &reader_, &model_, &vocab_));
 
   ASSERT_NE(model_, nullptr);
   ASSERT_NE(vocab_, nullptr);
@@ -665,7 +686,7 @@ TEST_F(ModelJsonTest, MinimalWordPieceModel) {
   })";
 
   IREE_ASSERT_OK(iree_tokenizer_huggingface_parse_wordpiece_model(
-      iree_make_cstring_view(json), &added_tokens_, allocator_, &model_,
+      iree_make_cstring_view(json), &added_tokens_, &reader_, &model_,
       &vocab_));
 
   ASSERT_NE(model_, nullptr);
@@ -688,7 +709,7 @@ TEST_F(ModelJsonTest, WordPieceModelWithAllFields) {
   })";
 
   IREE_ASSERT_OK(iree_tokenizer_huggingface_parse_wordpiece_model(
-      iree_make_cstring_view(json), &added_tokens_, allocator_, &model_,
+      iree_make_cstring_view(json), &added_tokens_, &reader_, &model_,
       &vocab_));
 
   ASSERT_NE(model_, nullptr);
@@ -713,7 +734,7 @@ TEST_F(ModelJsonTest, WordPieceRequiresUnambiguousTypedFields) {
     IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT,
                           iree_tokenizer_huggingface_parse_wordpiece_model(
                               iree_make_cstring_view(json.c_str()),
-                              &added_tokens_, allocator_, &model_, &vocab_));
+                              &added_tokens_, &reader_, &model_, &vocab_));
     ASSERT_EQ(model_, nullptr);
     ASSERT_EQ(vocab_, nullptr);
   }
@@ -724,7 +745,7 @@ TEST_F(ModelJsonTest, WordPieceLiteralNullNamesTheUnknownToken) {
       IREE_SV(
           R"({"unk_token":"null","vocab":{"[UNK]":0,"null":1},)"
           R"("max_input_chars_per_word":null,"continuing_subword_prefix":null})"),
-      &added_tokens_, allocator_, &model_, &vocab_));
+      &added_tokens_, &reader_, &model_, &vocab_));
   EXPECT_EQ(iree_tokenizer_vocab_special_ids(vocab_).unk, 1);
 }
 
@@ -736,7 +757,7 @@ TEST_F(ModelJsonTest, WordPieceModelDefaultUnkToken) {
   })";
 
   IREE_ASSERT_OK(iree_tokenizer_huggingface_parse_wordpiece_model(
-      iree_make_cstring_view(json), &added_tokens_, allocator_, &model_,
+      iree_make_cstring_view(json), &added_tokens_, &reader_, &model_,
       &vocab_));
 
   ASSERT_NE(model_, nullptr);
@@ -752,7 +773,7 @@ TEST_F(ModelJsonTest, WordPieceModelDefaultPrefix) {
   })";
 
   IREE_ASSERT_OK(iree_tokenizer_huggingface_parse_wordpiece_model(
-      iree_make_cstring_view(json), &added_tokens_, allocator_, &model_,
+      iree_make_cstring_view(json), &added_tokens_, &reader_, &model_,
       &vocab_));
 
   ASSERT_NE(model_, nullptr);
@@ -767,7 +788,7 @@ TEST_F(ModelJsonTest, WordPieceModelDefaultMaxChars) {
   })";
 
   IREE_ASSERT_OK(iree_tokenizer_huggingface_parse_wordpiece_model(
-      iree_make_cstring_view(json), &added_tokens_, allocator_, &model_,
+      iree_make_cstring_view(json), &added_tokens_, &reader_, &model_,
       &vocab_));
 
   ASSERT_NE(model_, nullptr);
@@ -783,8 +804,7 @@ TEST_F(ModelJsonTest, WordPieceModelUnkTokenNotInVocab) {
   })";
 
   iree_status_t status = iree_tokenizer_huggingface_parse_wordpiece_model(
-      iree_make_cstring_view(json), &added_tokens_, allocator_, &model_,
-      &vocab_);
+      iree_make_cstring_view(json), &added_tokens_, &reader_, &model_, &vocab_);
   IREE_EXPECT_STATUS_IS(IREE_STATUS_NOT_FOUND, status);
 }
 
@@ -797,8 +817,7 @@ TEST_F(ModelJsonTest, WordPieceModelInvalidMaxChars) {
   })";
 
   iree_status_t status = iree_tokenizer_huggingface_parse_wordpiece_model(
-      iree_make_cstring_view(json), &added_tokens_, allocator_, &model_,
-      &vocab_);
+      iree_make_cstring_view(json), &added_tokens_, &reader_, &model_, &vocab_);
   IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT, status);
 }
 
@@ -811,8 +830,7 @@ TEST_F(ModelJsonTest, WordPieceModelUnknownFieldError) {
   })";
 
   iree_status_t status = iree_tokenizer_huggingface_parse_wordpiece_model(
-      iree_make_cstring_view(json), &added_tokens_, allocator_, &model_,
-      &vocab_);
+      iree_make_cstring_view(json), &added_tokens_, &reader_, &model_, &vocab_);
   IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT, status);
 }
 
@@ -824,8 +842,7 @@ TEST_F(ModelJsonTest, WordPieceModelMissingVocab) {
   })";
 
   iree_status_t status = iree_tokenizer_huggingface_parse_wordpiece_model(
-      iree_make_cstring_view(json), &added_tokens_, allocator_, &model_,
-      &vocab_);
+      iree_make_cstring_view(json), &added_tokens_, &reader_, &model_, &vocab_);
   IREE_EXPECT_STATUS_IS(IREE_STATUS_NOT_FOUND, status);
 }
 
@@ -837,7 +854,7 @@ TEST_F(ModelJsonTest, WordPieceModelWithEscapedTokens) {
   })";
 
   IREE_ASSERT_OK(iree_tokenizer_huggingface_parse_wordpiece_model(
-      iree_make_cstring_view(json), &added_tokens_, allocator_, &model_,
+      iree_make_cstring_view(json), &added_tokens_, &reader_, &model_,
       &vocab_));
 
   ASSERT_NE(model_, nullptr);
@@ -854,8 +871,7 @@ TEST_F(ModelJsonTest, WordPieceModelNullUnkTokenError) {
   })";
 
   iree_status_t status = iree_tokenizer_huggingface_parse_wordpiece_model(
-      iree_make_cstring_view(json), &added_tokens_, allocator_, &model_,
-      &vocab_);
+      iree_make_cstring_view(json), &added_tokens_, &reader_, &model_, &vocab_);
   IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT, status);
 }
 
@@ -873,7 +889,7 @@ TEST_F(ModelJsonTest, MissingVocab) {
       IREE_STATUS_NOT_FOUND,
       iree_tokenizer_huggingface_parse_bpe_model(
           iree_make_cstring_view(json), &added_tokens_,
-          IREE_TOKENIZER_BPE_FLAG_NONE, allocator_, &model_, &vocab_));
+          IREE_TOKENIZER_BPE_FLAG_NONE, &reader_, &model_, &vocab_));
 }
 
 TEST_F(ModelJsonTest, MissingMerges) {
@@ -886,7 +902,7 @@ TEST_F(ModelJsonTest, MissingMerges) {
       IREE_STATUS_NOT_FOUND,
       iree_tokenizer_huggingface_parse_bpe_model(
           iree_make_cstring_view(json), &added_tokens_,
-          IREE_TOKENIZER_BPE_FLAG_NONE, allocator_, &model_, &vocab_));
+          IREE_TOKENIZER_BPE_FLAG_NONE, &reader_, &model_, &vocab_));
 }
 
 TEST_F(ModelJsonTest, InvalidMergeReferencesUnknownToken) {
@@ -901,7 +917,7 @@ TEST_F(ModelJsonTest, InvalidMergeReferencesUnknownToken) {
       IREE_STATUS_NOT_FOUND,
       iree_tokenizer_huggingface_parse_bpe_model(
           iree_make_cstring_view(json), &added_tokens_,
-          IREE_TOKENIZER_BPE_FLAG_NONE, allocator_, &model_, &vocab_));
+          IREE_TOKENIZER_BPE_FLAG_NONE, &reader_, &model_, &vocab_));
 }
 
 TEST_F(ModelJsonTest, UnknownFieldError) {
@@ -917,7 +933,7 @@ TEST_F(ModelJsonTest, UnknownFieldError) {
       IREE_STATUS_INVALID_ARGUMENT,
       iree_tokenizer_huggingface_parse_bpe_model(
           iree_make_cstring_view(json), &added_tokens_,
-          IREE_TOKENIZER_BPE_FLAG_NONE, allocator_, &model_, &vocab_));
+          IREE_TOKENIZER_BPE_FLAG_NONE, &reader_, &model_, &vocab_));
 }
 
 //===----------------------------------------------------------------------===//
@@ -934,7 +950,7 @@ TEST_F(ModelJsonTest, AutoDetectBPE) {
 
   IREE_ASSERT_OK(iree_tokenizer_huggingface_parse_model(
       iree_make_cstring_view(model_json), &added_tokens_,
-      IREE_TOKENIZER_HUGGINGFACE_PRE_TOKENIZER_FLAG_NONE, allocator_, &model_,
+      IREE_TOKENIZER_HUGGINGFACE_PRE_TOKENIZER_FLAG_NONE, &reader_, &model_,
       &vocab_));
 
   ASSERT_NE(model_, nullptr);
@@ -953,7 +969,7 @@ TEST_F(ModelJsonTest, AutoDetectWordPiece) {
 
   IREE_ASSERT_OK(iree_tokenizer_huggingface_parse_model(
       iree_make_cstring_view(model_json), &added_tokens_,
-      IREE_TOKENIZER_HUGGINGFACE_PRE_TOKENIZER_FLAG_NONE, allocator_, &model_,
+      IREE_TOKENIZER_HUGGINGFACE_PRE_TOKENIZER_FLAG_NONE, &reader_, &model_,
       &vocab_));
 
   ASSERT_NE(model_, nullptr);
@@ -966,7 +982,7 @@ TEST_F(ModelJsonTest, WordLevelWaitsForWholeSegmentsAndOutputCredit) {
   // present, committing that prefix before its segment ends would be wrong.
   IREE_ASSERT_OK(iree_tokenizer_huggingface_parse_model(
       IREE_SV(R"({"vocab":{"ab":2,"a":1,"?":0},"unk_token":"?"})"), nullptr,
-      IREE_TOKENIZER_HUGGINGFACE_PRE_TOKENIZER_FLAG_NONE, allocator_, &model_,
+      IREE_TOKENIZER_HUGGINGFACE_PRE_TOKENIZER_FLAG_NONE, &reader_, &model_,
       &vocab_));
   EXPECT_TRUE(iree_string_view_equal(model_->type_name, IREE_SV("WordLevel")));
   std::vector<uint8_t> storage(iree_tokenizer_model_state_size(model_));
@@ -1023,7 +1039,7 @@ TEST_F(ModelJsonTest, WordLevelRequiresAnUnknownSpellingInTheBaseModel) {
         IREE_STATUS_INVALID_ARGUMENT,
         iree_tokenizer_huggingface_parse_model(
             iree_make_cstring_view(json), nullptr,
-            IREE_TOKENIZER_HUGGINGFACE_PRE_TOKENIZER_FLAG_NONE, allocator_,
+            IREE_TOKENIZER_HUGGINGFACE_PRE_TOKENIZER_FLAG_NONE, &reader_,
             &model_, &vocab_));
     EXPECT_EQ(model_, nullptr);
     EXPECT_EQ(vocab_, nullptr);
@@ -1031,13 +1047,13 @@ TEST_F(ModelJsonTest, WordLevelRequiresAnUnknownSpellingInTheBaseModel) {
   IREE_ASSERT_OK(iree_tokenizer_huggingface_parse_added_tokens(
       IREE_SV(R"([{"id":1,"content":"?","special":true,
         "normalized":false,"single_word":false,"lstrip":false,"rstrip":false}])"),
-      allocator_, &added_tokens_));
+      &reader_, &added_tokens_));
   IREE_EXPECT_STATUS_IS(
       IREE_STATUS_NOT_FOUND,
       iree_tokenizer_huggingface_parse_model(
           IREE_SV(R"({"type":"WordLevel","vocab":{"a":0},"unk_token":"?"})"),
           &added_tokens_, IREE_TOKENIZER_HUGGINGFACE_PRE_TOKENIZER_FLAG_NONE,
-          allocator_, &model_, &vocab_));
+          &reader_, &model_, &vocab_));
   EXPECT_EQ(model_, nullptr);
   EXPECT_EQ(vocab_, nullptr);
 }
@@ -1050,7 +1066,7 @@ TEST_F(ModelJsonTest, WordLevelUnknownIsARequiredString) {
                              ":0},\"unk_token\":" + name + "}";
     IREE_ASSERT_OK(iree_tokenizer_huggingface_parse_model(
         iree_make_string_view(json.data(), json.size()), nullptr,
-        IREE_TOKENIZER_HUGGINGFACE_PRE_TOKENIZER_FLAG_NONE, allocator_, &model_,
+        IREE_TOKENIZER_HUGGINGFACE_PRE_TOKENIZER_FLAG_NONE, &reader_, &model_,
         &vocab_));
     EXPECT_EQ(iree_tokenizer_vocab_special_ids(vocab_).unk, 0);
     iree_tokenizer_model_free(model_);
@@ -1070,7 +1086,7 @@ TEST_F(ModelJsonTest, AutoDetectUnigram) {
 
   IREE_ASSERT_OK(iree_tokenizer_huggingface_parse_model(
       iree_make_cstring_view(model_json), &added_tokens_,
-      IREE_TOKENIZER_HUGGINGFACE_PRE_TOKENIZER_FLAG_NONE, allocator_, &model_,
+      IREE_TOKENIZER_HUGGINGFACE_PRE_TOKENIZER_FLAG_NONE, &reader_, &model_,
       &vocab_));
   EXPECT_NE(model_, nullptr);
   EXPECT_NE(vocab_, nullptr);
@@ -1087,7 +1103,7 @@ TEST_F(ModelJsonTest, UnigramPreservesFiniteScoreBits) {
   })";
   IREE_ASSERT_OK(iree_tokenizer_huggingface_parse_model(
       iree_make_cstring_view(json), &added_tokens_,
-      IREE_TOKENIZER_HUGGINGFACE_PRE_TOKENIZER_FLAG_NONE, allocator_, &model_,
+      IREE_TOKENIZER_HUGGINGFACE_PRE_TOKENIZER_FLAG_NONE, &reader_, &model_,
       &vocab_));
   const double scores[] = {0.0,
                            -0.0,
@@ -1119,7 +1135,7 @@ TEST_F(ModelJsonTest, UnigramRequiresStringAndFiniteNumberPairs) {
         IREE_STATUS_INVALID_ARGUMENT,
         iree_tokenizer_huggingface_parse_model(
             iree_make_string_view(json.data(), json.size()), &added_tokens_,
-            IREE_TOKENIZER_HUGGINGFACE_PRE_TOKENIZER_FLAG_NONE, allocator_,
+            IREE_TOKENIZER_HUGGINGFACE_PRE_TOKENIZER_FLAG_NONE, &reader_,
             &model_, &vocab_));
     ASSERT_EQ(model_, nullptr);
     ASSERT_EQ(vocab_, nullptr);
@@ -1139,7 +1155,7 @@ TEST_F(ModelJsonTest, UnigramRequiresTypedUniqueFields) {
         IREE_STATUS_INVALID_ARGUMENT,
         iree_tokenizer_huggingface_parse_model(
             iree_make_cstring_view(json), nullptr,
-            IREE_TOKENIZER_HUGGINGFACE_PRE_TOKENIZER_FLAG_NONE, allocator_,
+            IREE_TOKENIZER_HUGGINGFACE_PRE_TOKENIZER_FLAG_NONE, &reader_,
             &model_, &vocab_));
     ASSERT_EQ(model_, nullptr);
     ASSERT_EQ(vocab_, nullptr);
@@ -1147,7 +1163,7 @@ TEST_F(ModelJsonTest, UnigramRequiresTypedUniqueFields) {
   // Infer the model type from unk_id. The -1 sentinel disables unknowns.
   IREE_ASSERT_OK(iree_tokenizer_huggingface_parse_model(
       IREE_SV(R"({"vocab":[["a",0]],"unk_id":-1,"byte_fallback":null})"),
-      nullptr, IREE_TOKENIZER_HUGGINGFACE_PRE_TOKENIZER_FLAG_NONE, allocator_,
+      nullptr, IREE_TOKENIZER_HUGGINGFACE_PRE_TOKENIZER_FLAG_NONE, &reader_,
       &model_, &vocab_));
   EXPECT_EQ(iree_tokenizer_vocab_special_ids(vocab_).unk, -1);
 }
@@ -1156,7 +1172,7 @@ TEST_F(ModelJsonTest, UnigramUnknownIdMustNameAnOriginalToken) {
   IREE_ASSERT_OK(iree_tokenizer_huggingface_parse_added_tokens(
       IREE_SV(R"([{"id":2,"content":"?","special":true,
         "normalized":false,"single_word":false,"lstrip":false,"rstrip":false}])"),
-      allocator_, &added_tokens_));
+      &reader_, &added_tokens_));
   // Only ID 0 belongs to the model. ID 1 is a hole and ID 2 is added-only.
   for (const char* id : {"1", "2", "-2", "2147483648"}) {
     SCOPED_TRACE(id);
@@ -1167,7 +1183,7 @@ TEST_F(ModelJsonTest, UnigramUnknownIdMustNameAnOriginalToken) {
         IREE_STATUS_OUT_OF_RANGE,
         iree_tokenizer_huggingface_parse_model(
             iree_make_string_view(json.data(), json.size()), &added_tokens_,
-            IREE_TOKENIZER_HUGGINGFACE_PRE_TOKENIZER_FLAG_NONE, allocator_,
+            IREE_TOKENIZER_HUGGINGFACE_PRE_TOKENIZER_FLAG_NONE, &reader_,
             &model_, &vocab_));
     ASSERT_EQ(model_, nullptr);
     ASSERT_EQ(vocab_, nullptr);
@@ -1183,7 +1199,7 @@ TEST_F(ModelJsonTest, AutoDetectUnknownType) {
                         iree_tokenizer_huggingface_parse_model(
                             iree_make_cstring_view(model_json), &added_tokens_,
                             IREE_TOKENIZER_HUGGINGFACE_PRE_TOKENIZER_FLAG_NONE,
-                            allocator_, &model_, &vocab_));
+                            &reader_, &model_, &vocab_));
 }
 
 //===----------------------------------------------------------------------===//
@@ -1201,7 +1217,7 @@ TEST_F(ModelJsonTest, BPEWithByteLevelFlag) {
 
   IREE_ASSERT_OK(iree_tokenizer_huggingface_parse_model(
       iree_make_cstring_view(model_json), &added_tokens_,
-      IREE_TOKENIZER_HUGGINGFACE_PRE_TOKENIZER_FLAG_BYTE_LEVEL, allocator_,
+      IREE_TOKENIZER_HUGGINGFACE_PRE_TOKENIZER_FLAG_BYTE_LEVEL, &reader_,
       &model_, &vocab_));
 
   ASSERT_NE(model_, nullptr);
@@ -1218,7 +1234,7 @@ TEST_F(ModelJsonTest, BPEWithoutByteLevelFlag) {
 
   IREE_ASSERT_OK(iree_tokenizer_huggingface_parse_model(
       iree_make_cstring_view(model_json), &added_tokens_,
-      IREE_TOKENIZER_HUGGINGFACE_PRE_TOKENIZER_FLAG_NONE, allocator_, &model_,
+      IREE_TOKENIZER_HUGGINGFACE_PRE_TOKENIZER_FLAG_NONE, &reader_, &model_,
       &vocab_));
 
   ASSERT_NE(model_, nullptr);

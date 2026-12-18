@@ -93,12 +93,17 @@ input size and the runner.
  │ Normalizer chain             │                 │
  │ (NFC, lowercase, strip, ...) │                 │
  └──────────────┬───────────────┘                 │
+                ├── normalized added token ───────┤
+                v                                 │
+ ┌──────────────────────────────┐                 │
+ │ Piece normalization          │                 │
+ │ (prefix, space markers)      │                 │
+ └──────────────┬───────────────┘                 │
                 v                                 │
  ┌──────────────────────────────┐                 │
  │ Transform buffer             │                 │
  │ (ring of normalized bytes)   │                 │
  └──────────────┬───────────────┘                 │
-                ├── normalized added token ───────┤
                 v                                 │
  ┌──────────────────────────────┐                 │
  │ Segmenter                    │                 │
@@ -125,6 +130,15 @@ The pipeline is **pull-based**. Output buffer capacity drives processing.
 On `feed()`, the encoder drains pending segments before pulling more bytes
 through the pipeline. Both kinds of added tokens bypass the model. Earlier
 text drains first so each matched ID keeps its place in the sequence.
+
+Raw matches delimit independent invocations of the declared normalizer.
+Both kinds of matches delimit ordinary pieces. For example, a normalized
+added token `two words` can match before Metaspace rewrites its space.
+Metaspace can prefix every piece, just the piece opening the sequence, or
+none. Feed boundaries and output capacity never restart that decision.
+Only a tokenizer with piece normalization needs a separate window for
+unmodified normalized bytes. Otherwise matching and segmentation share
+the transform ring.
 
 For a Hugging Face ByteLevel pre-tokenizer, the segmenter handles the
 optional regex split. The BPE model maps bytes within each segment to the
@@ -313,9 +327,20 @@ whitespace, digits, punctuation, regex split, sequences of the above.
 All five HuggingFace split behaviors (Removed, Isolated, MergedWithPrevious,
 MergedWithNext, Contiguous) are supported.
 
-`BertPreTokenizer` and `Punctuation` both split on ASCII punctuation
-(including symbols such as `+`) and Unicode 8.0 category P. A regex
-split on `\p{P}` uses the runtime's general Unicode categories.
+`BertPreTokenizer` and `Punctuation` include ASCII symbols such as `+`
+in addition to Unicode punctuation. For `1.0` files both use Unicode 8.
+For `2.0`, BERT and the isolated and removed punctuation modes use Unicode
+16. The other three punctuation modes keep the older assignments, as in
+Hugging Face `tokenizers==1.0.0`. A regex split on `\p{P}` uses the
+runtime's general Unicode categories.
+
+`Digits` covers decimal digits, letter numbers, and other numbers. It uses
+Unicode 17 for `1.0` files and Unicode 18 for `2.0` files. For example,
+`٣Ⅳ²` forms one numeric run or three segments with `individual_digits`.
+
+`WhitespaceSplit` drops Unicode whitespace and keeps each remaining run.
+`Whitespace` also splits between Unicode 16 word characters and symbols,
+so `a_!?` becomes `a_` and `!?`.
 
 ### Decoders
 
@@ -343,11 +368,24 @@ HuggingFace-compatible template pair support and type ID assignment.
 ### Format Loaders
 
 The **[Hugging Face loader](format/huggingface/tokenizer_json.h)** accepts
-version `1.0` or an omitted version. The file supplies normalizer and
-pre-tokenizer configurations, a BPE, WordLevel, WordPiece, or Unigram model,
-decoders, added tokens, and post-processor templates. A single `tokenizer.json` is
-self-contained — it carries the vocabulary, merge list, regex patterns, special
-tokens, and all pipeline configuration.
+[`tokenizer.json` versions `1.0` and `2.0`](https://huggingface.co/docs/tokenizers/v1.0.0/en/guides/tokenizer-json).
+An omitted version means `1.0`. Both formats build the same native pipeline
+directly from the file. The caller controls padding and truncation. The
+loader leaves the file's batch defaults unapplied.
+
+For example, a legacy ByteLevel pre-tokenizer can express three operations.
+In `2.0` these are a `PrefixSpace` piece normalizer, a `Split` with the
+GPT-2 regex, and `byte_level: true` on the BPE model. Metaspace has a
+piece normalizer and an optional split before its replacement character.
+Templates can inline lists of token IDs. WordPiece's
+`max_input_chars_per_word: null` removes the word length limit without
+reserving a per-character array in each stream.
+
+`role_to_token` resolves `bos_token`, `eos_token`, `pad_token`,
+`sep_token`, `cls_token`, `mask_token`, and `unk_token` by spelling.
+The model separately selects the ID it emits for unknown input. An added
+token's `special` flag controls visibility when skipping special tokens.
+The loader preserves `control` independently.
 
 Both ordinary and special added tokens can be literals. The loader indexes
 each spelling before or after normalization as requested. Each index covers
@@ -430,6 +468,12 @@ the finished table together. Exceeding either limit fails the import with
 architecture and exceed it on another. These limits apply at load time
 and do not restrict the number of characters a pattern like `a+` can match.
 
+Version `2.0` patterns identify their syntax with `fancy_regex` or `oniguruma`.
+Both use the supported DFA subset, including absolute anchors `\A` and
+`\z`. The loader rejects constructs such as Oniguruma line anchors
+(`^` and `$`), Unicode `\w` and `\d`, and lazy or possessive repetition.
+Case-insensitive groups fold ASCII letters.
+
 ## Directory Layout
 
 ```
@@ -457,7 +501,7 @@ tokenizer/
     sequence.c, passthrough.c
 
   segmenter/             Pre-tokenization (word boundaries)
-    bert.c, whitespace.c, metaspace.c, digits.c, punctuation.c,
+    character.c (BERT, digits, punctuation), whitespace.c, metaspace.c,
     split.c, sequence.c, passthrough.c
 
   decoder/               Token-to-text transforms
@@ -817,6 +861,31 @@ reports IREE's transformed positions directly and uses `null` for an
 unwritten slot. Length-changing normalization and added tokens can therefore
 fail a source-span comparison even when every ID matches. Offline runs with
 `--offsets` require a saved span for every token.
+
+### Comparing Hugging Face file versions
+
+The opt-in `--upgrade` check loads each pinned file with Hugging Face
+`tokenizers==1.0.0`, saves its official `2.0` conversion, and runs both
+files through IREE against the same reference. It checks IDs, requested
+type IDs, and text. This reference does not expose source spans, so the
+check omits saved offsets and leaves the corpus unchanged.
+Both comparisons use the newer reference's Unicode assignments. A difference
+confined to the original file can be checked against the older reference
+by running the same inputs without `--upgrade`.
+
+```sh
+tools=runtime/src/iree/tokenizer/tools
+uv run --no-project --with tokenizers==1.0.0 python "$tools/huggingface_smoketest.py" \
+  --pinned --upgrade --decode-outputs --iree-tokenize="$tokenize" \
+  --save-tokenizers=/tmp/tokenizer-pairs --json-output=/tmp/pairs.json
+```
+
+Add `--tokenizer-cache=DIR` to read originals from a separate directory,
+or `--fuzz` to generate inputs. The report pins both files. Converted
+files have an `@2.0` suffix. To reduce a mismatch with the same reference,
+run `uv run --no-project --with tokenizers==1.0.0 python "$tools/minimize.py"`
+with the arguments below and `--tokenizer-cache=/tmp/tokenizer-pairs`.
+Offline replay needs only the file that failed.
 
 ### Generated inputs
 

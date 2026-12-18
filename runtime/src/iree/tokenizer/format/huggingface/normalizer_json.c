@@ -203,9 +203,13 @@ static iree_status_t iree_tokenizer_parse_precompiled_normalizer(
 
 // Context for parsing sequence normalizer children.
 typedef struct iree_tokenizer_normalizer_sequence_parse_context_t {
-  iree_allocator_t allocator;
+  // Schema and allocator shared by every child in the sequence.
+  const iree_tokenizer_huggingface_reader_t* reader;
+  // Owned children in source order, with NULL for no-op components.
   iree_tokenizer_normalizer_t** children;
+  // Number of pointer slots allocated from the JSON array length.
   iree_host_size_t child_count;
+  // Number of initialized slots to release on failure.
   iree_host_size_t parsed_count;
 } iree_tokenizer_normalizer_sequence_parse_context_t;
 
@@ -220,7 +224,7 @@ static iree_status_t iree_tokenizer_parse_normalizer_sequence_child_visitor(
                             context->child_count);
   }
   iree_status_t status = iree_tokenizer_huggingface_parse_normalizer(
-      value, context->allocator, &context->children[index]);
+      value, context->reader, &context->children[index]);
   if (iree_status_is_ok(status)) {
     ++context->parsed_count;
   } else {
@@ -243,8 +247,10 @@ static iree_status_t iree_tokenizer_parse_normalizer_sequence_child_visitor(
 //
 // NULL children (from no-op normalizers) are filtered out.
 static iree_status_t iree_tokenizer_parse_sequence_normalizer(
-    iree_string_view_t normalizer_value, iree_allocator_t allocator,
+    iree_string_view_t normalizer_value,
+    const iree_tokenizer_huggingface_reader_t* reader,
     iree_tokenizer_normalizer_t** out_normalizer) {
+  iree_allocator_t allocator = reader->allocator;
   *out_normalizer = NULL;
   iree_status_t status = iree_ok_status();
 
@@ -282,7 +288,7 @@ static iree_status_t iree_tokenizer_parse_sequence_normalizer(
 
   // Parse each child normalizer using enumeration.
   iree_tokenizer_normalizer_sequence_parse_context_t context = {
-      .allocator = allocator,
+      .reader = reader,
       .children = children,
       .child_count = json_child_count,
       .parsed_count = 0,
@@ -475,8 +481,10 @@ static iree_status_t iree_tokenizer_parse_bert_normalizer(
 //     "content": "..."
 //   }
 static iree_status_t iree_tokenizer_parse_replace_normalizer(
-    iree_string_view_t normalizer_value, iree_allocator_t allocator,
+    iree_string_view_t normalizer_value,
+    const iree_tokenizer_huggingface_reader_t* reader,
     iree_tokenizer_normalizer_t** out_normalizer) {
+  iree_allocator_t allocator = reader->allocator;
   *out_normalizer = NULL;
   // Validate allowed keys.
   static const iree_string_view_t kAllowedKeys[] = {
@@ -488,8 +496,8 @@ static iree_status_t iree_tokenizer_parse_replace_normalizer(
       normalizer_value, kAllowedKeys, IREE_ARRAYSIZE(kAllowedKeys)));
 
   iree_tokenizer_huggingface_pattern_t source;
-  IREE_RETURN_IF_ERROR(
-      iree_tokenizer_huggingface_lookup_pattern(normalizer_value, &source));
+  IREE_RETURN_IF_ERROR(iree_tokenizer_huggingface_lookup_pattern(
+      reader->version, normalizer_value, &source));
   char pattern_buffer[iree_max(IREE_TOKENIZER_REPLACE_MAX_PATTERN,
                                IREE_TOKENIZER_REPLACE_MAX_REGEX_PATTERN)];
   iree_host_size_t pattern_capacity =
@@ -516,7 +524,7 @@ static iree_status_t iree_tokenizer_parse_replace_normalizer(
 
   if (source.is_regex) {
     return iree_tokenizer_normalizer_regex_replace_allocate(
-        pattern, content, allocator, out_normalizer);
+        pattern, content, source.flags, allocator, out_normalizer);
   }
   return iree_tokenizer_normalizer_replace_allocate(pattern, content, allocator,
                                                     out_normalizer);
@@ -527,8 +535,10 @@ static iree_status_t iree_tokenizer_parse_replace_normalizer(
 //===----------------------------------------------------------------------===//
 
 iree_status_t iree_tokenizer_huggingface_parse_normalizer(
-    iree_string_view_t normalizer_value, iree_allocator_t allocator,
+    iree_string_view_t normalizer_value,
+    const iree_tokenizer_huggingface_reader_t* reader,
     iree_tokenizer_normalizer_t** out_normalizer) {
+  iree_allocator_t allocator = reader->allocator;
   IREE_ASSERT_ARGUMENT(out_normalizer);
   *out_normalizer = NULL;
 
@@ -544,7 +554,7 @@ iree_status_t iree_tokenizer_huggingface_parse_normalizer(
 
   // Dispatch based on type.
   if (iree_string_view_equal(type_value, IREE_SV("Sequence"))) {
-    return iree_tokenizer_parse_sequence_normalizer(normalizer_value, allocator,
+    return iree_tokenizer_parse_sequence_normalizer(normalizer_value, reader,
                                                     out_normalizer);
   } else if (iree_string_view_equal(type_value, IREE_SV("Lowercase"))) {
     return iree_tokenizer_normalizer_lowercase_allocate(allocator,
@@ -571,7 +581,7 @@ iree_status_t iree_tokenizer_huggingface_parse_normalizer(
     return iree_tokenizer_parse_precompiled_normalizer(
         normalizer_value, allocator, out_normalizer);
   } else if (iree_string_view_equal(type_value, IREE_SV("Replace"))) {
-    return iree_tokenizer_parse_replace_normalizer(normalizer_value, allocator,
+    return iree_tokenizer_parse_replace_normalizer(normalizer_value, reader,
                                                    out_normalizer);
   }
 

@@ -67,7 +67,8 @@ static const iree_tokenizer_normalizer_vtable_t
 
 iree_status_t iree_tokenizer_normalizer_regex_replace_allocate(
     iree_string_view_t pattern, iree_string_view_t content,
-    iree_allocator_t allocator, iree_tokenizer_normalizer_t** out_normalizer) {
+    iree_tokenizer_regex_compile_flags_t flags, iree_allocator_t allocator,
+    iree_tokenizer_normalizer_t** out_normalizer) {
   IREE_TRACE_ZONE_BEGIN(z0);
   IREE_ASSERT_ARGUMENT(out_normalizer);
   *out_normalizer = NULL;
@@ -101,8 +102,7 @@ iree_status_t iree_tokenizer_normalizer_regex_replace_allocate(
 
   iree_tokenizer_regex_compile_error_t compile_error;
   iree_status_t status = iree_tokenizer_regex_compile_and_load(
-      pattern, IREE_TOKENIZER_UTIL_REGEX_COMPILE_FLAG_NONE, allocator, &dfa,
-      &dfa_data, &compile_error);
+      pattern, flags, allocator, &dfa, &dfa_data, &compile_error);
   if (!iree_status_is_ok(status)) {
     status =
         iree_status_annotate_f(status, "regex compile error at %zu: %s",

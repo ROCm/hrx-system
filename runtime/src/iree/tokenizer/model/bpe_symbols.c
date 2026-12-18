@@ -100,7 +100,7 @@ iree_status_t iree_tokenizer_bpe_encode_symbols(
   bool byte_level =
       iree_any_bit_set(model->flags, IREE_TOKENIZER_BPE_FLAG_BYTE_LEVEL_INPUT);
   bool previous_unknown = false;
-  int32_t unknown = iree_tokenizer_vocab_special_ids(model->vocab).unk;
+  int32_t unknown = iree_tokenizer_vocab_model_unknown_id(model->vocab);
   for (iree_host_size_t position = 0; position < segment.size;) {
     char spelling[IREE_UNICODE_UTF8_MAX_BYTE_LENGTH +
                   sizeof(model->end_of_word_suffix)];

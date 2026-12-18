@@ -85,7 +85,8 @@ iree_status_t iree_tokenizer_vocab_builder_add_token_with_id(
 // Sets a special token ID.
 //
 // Can be called even after the token set is sealed. Multiple calls for the
-// same type overwrite the previous value. This sets the role of the ID.
+// same type overwrite the previous value. UNK also configures the model
+// fallback for vocabularies consumed by BPE, WordPiece, and WordLevel.
 // To skip the token during decode, also give it the SPECIAL attribute before
 // sealing the token set.
 //
@@ -145,6 +146,13 @@ int32_t iree_tokenizer_vocab_builder_lookup(
 // entry preserve its membership in the model.
 int32_t iree_tokenizer_vocab_builder_lookup_model_token(
     const iree_tokenizer_vocab_builder_t* builder, iree_string_view_t text);
+
+// Binds a declared role to a spelling in the sealed vocabulary. This
+// metadata controls neither the model's unknown fallback nor token
+// attributes. In particular, a role alone never causes decode filtering.
+iree_status_t iree_tokenizer_vocab_builder_bind_role(
+    iree_tokenizer_vocab_builder_t* builder,
+    iree_tokenizer_special_token_t role, iree_string_view_t spelling);
 
 // Adds a BPE merge rule with its insertion index as its rank (0 first).
 // The result is the vocabulary token whose spelling is the concatenation of

@@ -17,8 +17,10 @@ namespace {
 
 // Inputs to these helpers are JSON string contents, with escapes preserved.
 std::string TokenizerJson(const std::string& normalizer,
-                          const std::string& content) {
-  return R"({"version":"1.0","normalizer":)" + normalizer +
+                          const std::string& content,
+                          const std::string& pre_tokenizer = "null") {
+  return R"({"version":"1.0","pre_tokenizer":)" + pre_tokenizer +
+         R"(,"normalizer":)" + normalizer +
          R"(,"added_tokens":[
            {"id":10,"content":"[RAW]","single_word":false,
             "lstrip":false,"rstrip":false,"normalized":false,"special":true},
@@ -47,13 +49,16 @@ void ExpectEncoding(iree_tokenizer_t* tokenizer, const std::string& input,
 
 void ExpectStreamingEncoding(iree_tokenizer_t* tokenizer,
                              const std::string& input,
-                             const std::vector<int32_t>& expected) {
+                             const std::vector<int32_t>& expected,
+                             size_t transform_size = 0) {
   iree_host_size_t state_size = 0;
   IREE_ASSERT_OK(
       iree_tokenizer_encode_state_calculate_size(tokenizer, &state_size));
   std::vector<uint8_t> state_storage(state_size);
   std::vector<uint8_t> transform_storage(
-      iree_tokenizer_transform_buffer_recommended_size(input.size()));
+      transform_size
+          ? transform_size
+          : iree_tokenizer_transform_buffer_recommended_size(input.size()));
   for (size_t split = 0; split <= input.size(); ++split) {
     SCOPED_TRACE(split);
     iree_tokenizer_encode_state_t* state = nullptr;
@@ -101,6 +106,122 @@ void ExpectStreamingEncoding(iree_tokenizer_t* tokenizer,
     EXPECT_EQ(actual, expected);
     iree_tokenizer_encode_state_deinitialize(state);
   }
+}
+
+TEST(TokenizerAddedTokensTest, RolesAndControlAreIndependentOfModelFallback) {
+  // Version can follow the sections it governs. Even escaped role spellings
+  // must resolve before the file storage goes away.
+  std::string json = R"({
+    "model":{"type":"BPE","byte_level":true,"unk_token":"?",
+             "vocab":{"?":0,"a":1,"Ġ":2,"Ġa":3},"merges":[["Ġ","a"]]},
+    "piece_normalizer":{"type":"PrefixSpace"},
+    "added_tokens":[{"id":4,"content":"<c>","special":false,"control":true,
+                     "single_word":false,"normalized":false,"lstrip":false,"rstrip":false}],
+    "role_to_token":{"unk_token":"<c>","eos_token":"\u003cc>","bos_token":"a"},
+    "decoder":{"type":"ByteLevel"},"version":"2.0"
+  })";
+  iree_tokenizer_t* tokenizer = nullptr;
+  IREE_ASSERT_OK(iree_tokenizer_from_huggingface_json(
+      iree_make_cstring_view(json.c_str()), iree_allocator_system(),
+      &tokenizer));
+  json.assign(json.size(), '#');
+  const auto* vocab = iree_tokenizer_vocab(tokenizer);
+  const auto roles = iree_tokenizer_vocab_special_ids(vocab);
+  EXPECT_EQ(roles.unk, 4);
+  EXPECT_EQ(roles.eos, 4);
+  EXPECT_EQ(roles.bos, 1);
+  EXPECT_TRUE(iree_any_bit_set(iree_tokenizer_vocab_token_attrs(vocab, 4),
+                               IREE_TOKENIZER_TOKEN_ATTR_CONTROL));
+  const std::vector<int32_t> expected{3, 4, 2, 0};
+  ExpectStreamingEncoding(tokenizer, "a<c>z", expected);
+  char output[8];
+  iree_host_size_t length = 0;
+  IREE_EXPECT_OK(iree_tokenizer_decode(
+      tokenizer, {expected.size(), expected.data()},
+      IREE_TOKENIZER_DECODE_FLAG_SKIP_SPECIAL_TOKENS,
+      iree_make_mutable_string_view(output, sizeof(output)),
+      iree_allocator_system(), &length));
+  EXPECT_EQ(std::string(output, length), " a<c> ?");
+  iree_tokenizer_free(tokenizer);
+}
+
+TEST(TokenizerAddedTokensTest, FirstPieceAndUnicodeWhitespaceInSchema2) {
+  const iree_string_view_t json = IREE_SV(R"({
+    "version":"2.0",
+    "piece_normalizer":{"type":"Metaspace","replacement":"_",
+                        "prepend":"first","whitespace_match":"any_unicode"},
+    "pre_tokenizer":{"type":"Split","pattern":{"String":"_"},
+                     "behavior":"MergedWithNext"},
+    "model":{"type":"WordLevel","unk_token":"?",
+             "vocab":{"?":0,"_a":1,"_b":2,"b":3}},
+    "added_tokens":[{"id":4,"content":"#","special":true,"control":false,
+                     "single_word":false,"normalized":false,"lstrip":false,"rstrip":false}]
+  })");
+  iree_tokenizer_t* tokenizer = nullptr;
+  IREE_ASSERT_OK(iree_tokenizer_from_huggingface_json(
+      json, iree_allocator_system(), &tokenizer));
+  ExpectStreamingEncoding(tokenizer, "a\u3000b#b", {1, 2, 4, 3});
+  ExpectStreamingEncoding(tokenizer, "#b", {4, 3});
+  iree_tokenizer_free(tokenizer);
+}
+
+TEST(TokenizerAddedTokensTest, PiecePrefixesFollowBothMatchingPasses) {
+  // Lowercasing makes "B B" match. Replacing its space first would hide
+  // the match. Both extracted IDs delimit pieces, even at position zero.
+  for (const std::string scheme : {"always", "first", "never"}) {
+    SCOPED_TRACE(scheme);
+    std::string json = TokenizerJson(
+        R"({"type":"Lowercase"})", "b b",
+        R"({"type":"Metaspace","replacement":"é","prepend_scheme":")" + scheme +
+            R"("})");
+    iree_tokenizer_t* tokenizer = nullptr;
+    IREE_ASSERT_OK(iree_tokenizer_from_huggingface_json(
+        iree_make_cstring_view(json.c_str()), iree_allocator_system(),
+        &tokenizer));
+    const std::vector<int32_t> expected =
+        scheme == "always"  ? std::vector<int32_t>{6, 1, 10, 6, 2, 11, 6, 3}
+        : scheme == "first" ? std::vector<int32_t>{6, 1, 10, 2, 11, 3}
+                            : std::vector<int32_t>{1, 10, 2, 11, 3};
+    ExpectStreamingEncoding(tokenizer, "a[RAW]bB Bc", expected, 8);
+    ExpectStreamingEncoding(tokenizer, "B B[RAW]éa", {11, 10, 6, 1});
+    ExpectStreamingEncoding(tokenizer, "[RAW]a",
+                            scheme == "always" ? std::vector<int32_t>{10, 6, 1}
+                                               : std::vector<int32_t>{10, 1});
+    iree_tokenizer_free(tokenizer);
+  }
+}
+
+TEST(TokenizerAddedTokensTest, UnicodeWordMarkersAcrossLongWhitespace) {
+  std::string json =
+      TokenizerJson("null", "b b", R"({"type":"Sequence","pretokenizers":[
+        {"type":"WhitespaceSplit"},{"type":"Metaspace","replacement":"_"}]})");
+  iree_tokenizer_t* tokenizer = nullptr;
+  IREE_ASSERT_OK(iree_tokenizer_from_huggingface_json(
+      iree_make_cstring_view(json.c_str()), iree_allocator_system(),
+      &tokenizer));
+  const std::string spaces(1024, ' ');
+  ExpectEncoding(tokenizer, "[RAW]a" + spaces + "_cb b" + spaces,
+                 {10, 4, 1, 4, 3, 11});
+  ExpectEncoding(tokenizer, spaces.substr(1) + "b b", {11});
+  ExpectStreamingEncoding(tokenizer, "\t a\u2003_b\t\nc  ", {4, 1, 4, 2, 4, 3});
+  iree_tokenizer_free(tokenizer);
+}
+
+TEST(TokenizerAddedTokensTest, WhitespaceSplitRetainsUnmarkedWordBoundaries) {
+  // An unmarked word still has its own segment. In particular, b and c
+  // cannot merge across whitespace when only the first word gets a marker.
+  constexpr char kJson[] = R"({
+    "pre_tokenizer":{"type":"Sequence","pretokenizers":[
+      {"type":"WhitespaceSplit"},
+      {"type":"Metaspace","replacement":"_","prepend_scheme":"first"}]},
+    "model":{"type":"BPE","vocab":{"_":0,"a":1,"b":2,"c":3,"bc":4},
+             "merges":[["b","c"]]}})";
+  iree_tokenizer_t* tokenizer = nullptr;
+  IREE_ASSERT_OK(iree_tokenizer_from_huggingface_json(
+      iree_make_cstring_view(kJson), iree_allocator_system(), &tokenizer));
+  ExpectStreamingEncoding(tokenizer, "a\tb c", {0, 1, 2, 3});
+  ExpectStreamingEncoding(tokenizer, "\u2003abc", {1, 4});
+  iree_tokenizer_free(tokenizer);
 }
 
 TEST(TokenizerAddedTokensTest, RankedBpeResolvesTiesInEachSegment) {

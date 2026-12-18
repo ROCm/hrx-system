@@ -22,7 +22,9 @@
 #define IREE_TOKENIZER_FORMAT_HUGGINGFACE_SEGMENTER_JSON_H_
 
 #include "iree/base/api.h"
+#include "iree/tokenizer/format/huggingface/reader.h"
 #include "iree/tokenizer/format/huggingface/types.h"
+#include "iree/tokenizer/piece.h"
 #include "iree/tokenizer/segmenter.h"
 
 #ifdef __cplusplus
@@ -37,9 +39,8 @@ extern "C" {
 typedef struct iree_tokenizer_huggingface_pre_tokenizer_info_t {
   // Properties accumulated across all components of the pre-tokenizer.
   iree_tokenizer_huggingface_pre_tokenizer_flags_t flags;
-  // Unicode scalar selected by a Metaspace component when METASPACE_REPLACE
-  // is set. Zero can be an explicitly configured marker.
-  uint32_t metaspace_replacement;
+  // Legacy ByteLevel and Metaspace also configure piece normalization.
+  iree_tokenizer_piece_normalizer_t piece_normalizer;
 } iree_tokenizer_huggingface_pre_tokenizer_info_t;
 
 // Parses a pre_tokenizer from its JSON value (the object containing "type").
@@ -63,7 +64,8 @@ typedef struct iree_tokenizer_huggingface_pre_tokenizer_info_t {
 //   - IREE_STATUS_INVALID_ARGUMENT for malformed JSON or invalid regex
 //   - IREE_STATUS_UNIMPLEMENTED for unsupported pre_tokenizer types
 iree_status_t iree_tokenizer_huggingface_parse_segmenter(
-    iree_string_view_t pre_tokenizer_value, iree_allocator_t allocator,
+    iree_string_view_t pre_tokenizer_value,
+    const iree_tokenizer_huggingface_reader_t* reader,
     iree_tokenizer_segmenter_t** out_segmenter,
     iree_tokenizer_huggingface_pre_tokenizer_info_t* out_info);
 

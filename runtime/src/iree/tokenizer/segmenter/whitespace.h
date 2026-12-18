@@ -6,21 +6,14 @@
 
 // Whitespace segmenter for pre-tokenization.
 //
-// Splits normalized text on whitespace boundaries. Each non-whitespace run
-// becomes a segment. Whitespace between segments is consumed but not emitted
-// as segments.
+// WhitespaceSplit drops Unicode whitespace and emits non-whitespace runs.
+// Whitespace additionally separates runs of word characters and symbols.
+// For example, "a_!? b" becomes ["a_!?", "b"] under WhitespaceSplit and
+// ["a_", "!?", "b"] under Whitespace.
 //
-// Example: "hello world" -> segments ["hello", "world"]
-//
-// This is the simplest pre-tokenizer, suitable for BPE models that handle
-// word boundaries during merging. For more sophisticated splitting
-// (punctuation, special characters), use other segmenter implementations.
-//
-// Streaming Behavior:
-// - Scans input byte-by-byte for whitespace
-// - Emits segments as soon as whitespace boundary is found
-// - Buffers segment start position for partial processing
-// - finalize() emits final segment if input didn't end with whitespace
+// The caller retains an incomplete segment until a boundary or finalize.
+// The scanner remembers the end of the complete scalars already examined,
+// so a long word arriving in small chunks is scanned only once.
 
 #ifndef IREE_TOKENIZER_SEGMENTER_WHITESPACE_H_
 #define IREE_TOKENIZER_SEGMENTER_WHITESPACE_H_
@@ -32,10 +25,11 @@
 extern "C" {
 #endif
 
-// Allocates a whitespace segmenter that splits on whitespace boundaries.
-// Non-whitespace runs become segments; whitespace is consumed between them.
+// Allocates a Unicode whitespace segmenter. Set |split_words| to cut at
+// word/symbol transitions as well.
 iree_status_t iree_tokenizer_segmenter_whitespace_allocate(
-    iree_allocator_t allocator, iree_tokenizer_segmenter_t** out_segmenter);
+    bool split_words, iree_allocator_t allocator,
+    iree_tokenizer_segmenter_t** out_segmenter);
 
 #ifdef __cplusplus
 }  // extern "C"

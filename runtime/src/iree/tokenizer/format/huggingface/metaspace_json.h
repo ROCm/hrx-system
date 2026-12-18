@@ -8,6 +8,8 @@
 #define IREE_TOKENIZER_FORMAT_HUGGINGFACE_METASPACE_JSON_H_
 
 #include "iree/base/api.h"
+#include "iree/tokenizer/format/huggingface/reader.h"
+#include "iree/tokenizer/piece.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -17,15 +19,20 @@ extern "C" {
 typedef struct iree_tokenizer_huggingface_metaspace_t {
   // Unicode scalar substituted for a space during encoding.
   uint32_t replacement;
-  // Whether the scheme requests a leading marker.
-  bool prepend;
+  // Which ordinary pieces request a leading marker.
+  iree_tokenizer_prepend_scheme_t prepend;
   // Whether to split encoded text at marker boundaries.
   bool split;
 } iree_tokenizer_huggingface_metaspace_t;
 
+// Parses the independent schema 2.0 piece normalizer.
+iree_status_t iree_tokenizer_huggingface_parse_piece_normalizer(
+    iree_string_view_t component,
+    iree_tokenizer_piece_normalizer_t* out_options);
+
 // Parses a Metaspace component in either role, including legacy prefix options.
 iree_status_t iree_tokenizer_huggingface_parse_metaspace(
-    iree_string_view_t component,
+    iree_tokenizer_huggingface_version_t version, iree_string_view_t component,
     iree_tokenizer_huggingface_metaspace_t* out_options);
 
 #ifdef __cplusplus

@@ -4,11 +4,10 @@
 // See https://llvm.org/LICENSE.txt for license information.
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
-#include "iree/tokenizer/segmenter/punctuation.h"
-
 #include "iree/base/api.h"
 #include "iree/testing/gtest.h"
 #include "iree/testing/status_matchers.h"
+#include "iree/tokenizer/segmenter/character.h"
 #include "iree/tokenizer/segmenter/segmenter_test_util.h"
 
 namespace iree::tokenizer {
@@ -25,7 +24,8 @@ class PunctuationSegmenterTest : public ::testing::Test {
   void SetUpWithBehavior(iree_tokenizer_regex_split_behavior_t behavior) {
     iree_tokenizer_segmenter_t* raw_segmenter = nullptr;
     IREE_ASSERT_OK(iree_tokenizer_segmenter_punctuation_allocate(
-        behavior, iree_allocator_system(), &raw_segmenter));
+        IREE_TOKENIZER_PUNCTUATION_8, behavior, iree_allocator_system(),
+        &raw_segmenter));
     segmenter_ = ScopedSegmenter(raw_segmenter);
   }
 
@@ -101,11 +101,11 @@ TEST_F(PunctuationIsolatedTest, HF_BasicSentence) {
 }
 
 TEST_F(PunctuationIsolatedTest, HF_NoWhitespaceRemoval) {
-  // Whitespace is NOT removed (unlike BertPreTokenizer).
+  // Spaces remain in the open segment, which drains during finalize.
   testing::TestWithAllChunkSizesUtf8(segmenter(),
                                      iree_make_cstring_view("hello world"),
                                      /*expected_segments=*/{"hello world"},
-                                     /*expect_pending_after_process=*/false);
+                                     /*expect_pending_after_process=*/true);
 }
 
 TEST_F(PunctuationIsolatedTest, HF_DotSeparated) {
@@ -113,7 +113,7 @@ TEST_F(PunctuationIsolatedTest, HF_DotSeparated) {
                                      iree_make_cstring_view("a.b.c"),
                                      /*expected_segments=*/
                                      {"a", ".", "b", ".", "c"},
-                                     /*expect_pending_after_process=*/false);
+                                     /*expect_pending_after_process=*/true);
 }
 
 TEST_F(PunctuationIsolatedTest, HF_LeadingPunctuation) {
@@ -133,7 +133,7 @@ TEST_F(PunctuationIsolatedTest, HF_NoPunctuation) {
   testing::TestWithAllChunkSizesUtf8(
       segmenter(), iree_make_cstring_view("no punctuation here"),
       /*expected_segments=*/{"no punctuation here"},
-      /*expect_pending_after_process=*/false);
+      /*expect_pending_after_process=*/true);
 }
 
 TEST_F(PunctuationIsolatedTest, HF_ConsecutiveDots) {
@@ -141,7 +141,7 @@ TEST_F(PunctuationIsolatedTest, HF_ConsecutiveDots) {
                                      iree_make_cstring_view("a...b"),
                                      /*expected_segments=*/
                                      {"a", ".", ".", ".", "b"},
-                                     /*expect_pending_after_process=*/false);
+                                     /*expect_pending_after_process=*/true);
 }
 
 TEST_F(PunctuationIsolatedTest, HF_SinglePunctuation) {
@@ -154,7 +154,7 @@ TEST_F(PunctuationIsolatedTest, HF_SingleWord) {
   testing::TestWithAllChunkSizesUtf8(segmenter(),
                                      iree_make_cstring_view("test"),
                                      /*expected_segments=*/{"test"},
-                                     /*expect_pending_after_process=*/false);
+                                     /*expect_pending_after_process=*/true);
 }
 
 TEST_F(PunctuationIsolatedTest, HF_FullwidthParens) {
@@ -172,7 +172,7 @@ TEST_F(PunctuationIsolatedTest, HF_EmDash) {
       iree_make_cstring_view("test\xe2\x80\x94"
                              "dash"),
       /*expected_segments=*/{"test", "\xe2\x80\x94", "dash"},
-      /*expect_pending_after_process=*/false);
+      /*expect_pending_after_process=*/true);
 }
 
 TEST_F(PunctuationIsolatedTest, HF_MiddleDot) {
@@ -180,14 +180,14 @@ TEST_F(PunctuationIsolatedTest, HF_MiddleDot) {
   testing::TestWithAllChunkSizesUtf8(
       segmenter(), iree_make_cstring_view("x\xc2\xb7y"),
       /*expected_segments=*/{"x", "\xc2\xb7", "y"},
-      /*expect_pending_after_process=*/false);
+      /*expect_pending_after_process=*/true);
 }
 
 TEST_F(PunctuationIsolatedTest, IsolatesReclassifiedPunctuation) {
   // A symbol and a nonspacing mark today, both punctuation in Unicode 8.
   testing::TestWithAllChunkSizesUtf8(
       segmenter(), iree_make_cstring_view("a\u166D\U000111C9b"),
-      {"a", "\u166D", "\U000111C9", "b"}, false);
+      {"a", "\u166D", "\U000111C9", "b"}, true);
 }
 
 TEST_F(PunctuationIsolatedTest, HF_AccentedNotSplit) {
@@ -195,7 +195,7 @@ TEST_F(PunctuationIsolatedTest, HF_AccentedNotSplit) {
   testing::TestWithAllChunkSizesUtf8(
       segmenter(), iree_make_cstring_view("caf\xc3\xa9 r\xc3\xa9sum\xc3\xa9"),
       /*expected_segments=*/{"caf\xc3\xa9 r\xc3\xa9sum\xc3\xa9"},
-      /*expect_pending_after_process=*/false);
+      /*expect_pending_after_process=*/true);
 }
 
 TEST_F(PunctuationIsolatedTest, HF_CJKNotSplit) {
@@ -206,7 +206,7 @@ TEST_F(PunctuationIsolatedTest, HF_CJKNotSplit) {
           "\xe3\x81\x93\xe3\x82\x93\xe3\x81\xab\xe3\x81\xa1\xe3\x81\xaf"),
       /*expected_segments=*/
       {"\xe3\x81\x93\xe3\x82\x93\xe3\x81\xab\xe3\x81\xa1\xe3\x81\xaf"},
-      /*expect_pending_after_process=*/false);
+      /*expect_pending_after_process=*/true);
 }
 
 TEST_F(PunctuationIsolatedTest, HF_NonBreakingSpaceNotSplit) {
@@ -217,7 +217,7 @@ TEST_F(PunctuationIsolatedTest, HF_NonBreakingSpaceNotSplit) {
                                      /*expected_segments=*/
                                      {"a\xc2\xa0"
                                       "b"},
-                                     /*expect_pending_after_process=*/false);
+                                     /*expect_pending_after_process=*/true);
 }
 
 TEST_F(PunctuationIsolatedTest, LimitedOutputCapacity) {
@@ -256,14 +256,14 @@ TEST_F(PunctuationRemovedTest, HF_NoWhitespaceRemoval) {
   testing::TestWithAllChunkSizesUtf8(segmenter(),
                                      iree_make_cstring_view("hello world"),
                                      /*expected_segments=*/{"hello world"},
-                                     /*expect_pending_after_process=*/false);
+                                     /*expect_pending_after_process=*/true);
 }
 
 TEST_F(PunctuationRemovedTest, HF_DotSeparated) {
   testing::TestWithAllChunkSizesUtf8(segmenter(),
                                      iree_make_cstring_view("a.b.c"),
                                      /*expected_segments=*/{"a", "b", "c"},
-                                     /*expect_pending_after_process=*/false);
+                                     /*expect_pending_after_process=*/true);
 }
 
 TEST_F(PunctuationRemovedTest, HF_LeadingPunctuation) {
@@ -283,14 +283,14 @@ TEST_F(PunctuationRemovedTest, HF_NoPunctuation) {
   testing::TestWithAllChunkSizesUtf8(
       segmenter(), iree_make_cstring_view("no punctuation here"),
       /*expected_segments=*/{"no punctuation here"},
-      /*expect_pending_after_process=*/false);
+      /*expect_pending_after_process=*/true);
 }
 
 TEST_F(PunctuationRemovedTest, HF_ConsecutiveDots) {
   testing::TestWithAllChunkSizesUtf8(segmenter(),
                                      iree_make_cstring_view("a...b"),
                                      /*expected_segments=*/{"a", "b"},
-                                     /*expect_pending_after_process=*/false);
+                                     /*expect_pending_after_process=*/true);
 }
 
 TEST_F(PunctuationRemovedTest, HF_SinglePunctuation) {
@@ -324,14 +324,14 @@ TEST_F(PunctuationMergedWithPreviousTest, HF_NoWhitespaceRemoval) {
   testing::TestWithAllChunkSizesUtf8(segmenter(),
                                      iree_make_cstring_view("hello world"),
                                      /*expected_segments=*/{"hello world"},
-                                     /*expect_pending_after_process=*/false);
+                                     /*expect_pending_after_process=*/true);
 }
 
 TEST_F(PunctuationMergedWithPreviousTest, HF_DotSeparated) {
   testing::TestWithAllChunkSizesUtf8(segmenter(),
                                      iree_make_cstring_view("a.b.c"),
                                      /*expected_segments=*/{"a.", "b.", "c"},
-                                     /*expect_pending_after_process=*/false);
+                                     /*expect_pending_after_process=*/true);
 }
 
 TEST_F(PunctuationMergedWithPreviousTest, HF_LeadingPunctuation) {
@@ -352,7 +352,7 @@ TEST_F(PunctuationMergedWithPreviousTest, HF_ConsecutiveDots) {
                                      iree_make_cstring_view("a...b"),
                                      /*expected_segments=*/
                                      {"a.", ".", ".", "b"},
-                                     /*expect_pending_after_process=*/false);
+                                     /*expect_pending_after_process=*/true);
 }
 
 //===----------------------------------------------------------------------===//
@@ -380,7 +380,7 @@ TEST_F(PunctuationMergedWithNextTest, HF_NoWhitespaceRemoval) {
   testing::TestWithAllChunkSizesUtf8(segmenter(),
                                      iree_make_cstring_view("hello world"),
                                      /*expected_segments=*/{"hello world"},
-                                     /*expect_pending_after_process=*/false);
+                                     /*expect_pending_after_process=*/true);
 }
 
 TEST_F(PunctuationMergedWithNextTest, HF_DotSeparated) {
@@ -437,7 +437,7 @@ TEST_F(PunctuationContiguousTest, HF_NoWhitespaceRemoval) {
   testing::TestWithAllChunkSizesUtf8(segmenter(),
                                      iree_make_cstring_view("hello world"),
                                      /*expected_segments=*/{"hello world"},
-                                     /*expect_pending_after_process=*/false);
+                                     /*expect_pending_after_process=*/true);
 }
 
 TEST_F(PunctuationContiguousTest, HF_DotSeparated) {
@@ -669,55 +669,35 @@ TEST_F(PunctuationMergedWithNextTest, StreamingOffsets_CrossChunkPending) {
   EXPECT_EQ(abs_end, 5u);
 }
 
-// Contiguous: verify pending flush and trailing gap offsets in finalize.
-// HuggingFace expected output for "a..b": ["a", "..", "b"]
-TEST_F(PunctuationContiguousTest,
-       StreamingOffsets_PendingFlushWithTrailingGap) {
+// The first non-delimiter closes the pending run. Only the unfinished
+// trailing text remains in the caller's window.
+TEST_F(PunctuationContiguousTest, GapReleasesPendingRun) {
   testing::ScopedSegmenterState state(segmenter());
-
-  iree_tokenizer_segment_t segments[8];
+  iree_tokenizer_segment_t segment;
+  auto output = iree_tokenizer_make_segment_output(&segment, 1);
   iree_host_size_t consumed = 0;
-  iree_host_size_t segment_count = 0;
-
-  // Process "a..b" (4 bytes).
-  // pos=0: 'a' not punct.
-  // pos=1: '.' punct. Contiguous: no pending, emit gap [0,1)="a". pending=[1,2)
-  // pos=2: '.' punct. pending_end=2==match_start=2. Extend to [1,3).
-  // pos=3: 'b' not punct.
-  // consumed=1 (only "a" emitted), leaving "..b" for finalize.
+  iree_host_size_t count = 0;
   IREE_ASSERT_OK(iree_tokenizer_segmenter_state_process(
-      state.get(), iree_make_cstring_view("a..b"),
-      iree_tokenizer_make_segment_output(segments, 8), &consumed,
-      &segment_count));
-  EXPECT_EQ(consumed, 1u);
-  ASSERT_EQ(segment_count, 1u);
-  EXPECT_EQ(segments[0].start, 0u);
-  EXPECT_EQ(segments[0].end, 1u);
+      state.get(), IREE_SV("a.."), output, &consumed, &count));
+  ASSERT_EQ(consumed, 1u);
+  ASSERT_EQ(count, 1u);
+  EXPECT_EQ(segment.start, 0u);
+  EXPECT_EQ(segment.end, 1u);
 
-  // Finalize with "..b" as remaining. chunk_base=1, pending=[1,3), input_end=4.
-  // Contiguous flush: emit pending [1,3)=".." as [0,2), then trailing gap "b"
-  // as [2,3).
-  iree_host_size_t finalize_count = 0;
+  IREE_ASSERT_OK(iree_tokenizer_segmenter_state_process(
+      state.get(), IREE_SV("..b"), output, &consumed, &count));
+  ASSERT_EQ(consumed, 2u);
+  ASSERT_EQ(count, 1u);
+  EXPECT_EQ(segment.start, 0u);
+  EXPECT_EQ(segment.end, 2u);
+  EXPECT_TRUE(iree_tokenizer_segmenter_state_has_pending(state.get()));
+
   IREE_ASSERT_OK(iree_tokenizer_segmenter_state_finalize(
-      state.get(), iree_make_cstring_view("..b"),
-      iree_tokenizer_make_segment_output(segments, 8), &finalize_count));
-  ASSERT_EQ(finalize_count, 2u);
-
-  size_t position = 1;
-  // Pending ".." at absolute [1,3), relative [0,2).
-  EXPECT_EQ(segments[0].start, 0u);
-  EXPECT_EQ(segments[0].end, 2u);
-  size_t abs_start0 = position + segments[0].start;
-  size_t abs_end0 = position + segments[0].end;
-  EXPECT_EQ(abs_start0, 1u);
-  EXPECT_EQ(abs_end0, 3u);
-  // Trailing gap "b" at absolute [3,4), relative [2,3).
-  EXPECT_EQ(segments[1].start, 2u);
-  EXPECT_EQ(segments[1].end, 3u);
-  size_t abs_start1 = position + segments[1].start;
-  size_t abs_end1 = position + segments[1].end;
-  EXPECT_EQ(abs_start1, 3u);
-  EXPECT_EQ(abs_end1, 4u);
+      state.get(), IREE_SV("b"), output, &count));
+  ASSERT_EQ(count, 1u);
+  EXPECT_EQ(segment.start, 0u);
+  EXPECT_EQ(segment.end, 1u);
+  EXPECT_FALSE(iree_tokenizer_segmenter_state_has_pending(state.get()));
 }
 
 // Isolated: verify overflow recovery produces correct offsets on re-entry.

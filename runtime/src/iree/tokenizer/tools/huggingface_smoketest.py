@@ -24,6 +24,12 @@ and replay the T5 cases from this directory.
   python3 huggingface_smoketest.py --iree-tokenize="$tool" \
     --model=google-t5/t5-small --mode=ci --tokenizer-cache=/tmp/tokenizers
 
+To compare a pinned file and its official 2.0 conversion, select the
+reference release that writes 2.0. This release does not report offsets.
+
+  uv run --no-project --with tokenizers==1.0.0 python huggingface_smoketest.py \
+    --iree-tokenize="$tool" --pinned --upgrade --decode-outputs
+
 Add --fuzz to a dev run to generate text, pairs and decode IDs.
 Use --pinned --json-output=PATH to save failures for minimize.py.
 --fuzz-add-failures appends unfiltered mismatches to a working copy.
@@ -42,6 +48,12 @@ from pathlib import Path
 
 import fuzz_cases
 import smoketest
+
+UPGRADE_REFERENCE = "1.0.0"
+
+
+def upgraded_name(model):
+    return f"{model}@2.0"
 
 
 def tokenizer_file(model, asset, directory):
@@ -71,11 +83,15 @@ def tokenizer_file(model, asset, directory):
         return path
 
 
-def load_reference(path):
+def load_reference(path, upgraded=None):
     """Preserve the file's pipeline, including its added tokens and template."""
     from tokenizers import Tokenizer
 
     tokenizer = Tokenizer.from_file(str(path))
+    if upgraded is not None:
+        tokenizer.save(str(upgraded), pretty=False)
+    if hasattr(tokenizer, "compile"):
+        return tokenizer.compile()
     # The native API processes complete, independent inputs.
     tokenizer.no_padding()
     tokenizer.no_truncation()
@@ -102,17 +118,29 @@ def byte_offsets(entry, text):
 
 
 def reference_outputs(reference, options, inputs):
+    # Version 1 exposes an immutable compiled tokenizer and per-call policies.
+    compiled = not hasattr(reference, "decode_batch")
     if options.decode_special is not None:
-        return [
-            {"text": text}
-            for text in reference.decode_batch(
-                inputs, skip_special_tokens=not options.decode_special
-            )
-        ]
+        skip = not options.decode_special
+        texts = (
+            (reference.decode(ids, skip_special_tokens=skip) for ids in inputs)
+            if compiled
+            else reference.decode_batch(inputs, skip_special_tokens=skip)
+        )
+        return [{"text": text} for text in texts]
     # HF can suppress special spellings only. IREE also suppresses ordinary
     # added tokens. Report differences under that policy without changing IDs.
-    reference.encode_special_tokens = not options.match_special
-    entries = reference.encode_batch(inputs, add_special_tokens=options.special)
+    if compiled:
+        entries = reference.encode_batch(
+            inputs,
+            add_special_tokens=options.special,
+            encode_special_tokens=not options.match_special,
+            padding=None,
+            truncation=None,
+        )
+    else:
+        reference.encode_special_tokens = not options.match_special
+        entries = reference.encode_batch(inputs, add_special_tokens=options.special)
     if len(entries) != len(inputs):
         raise ValueError(
             f"reference returned {len(entries)} encodings for {len(inputs)} inputs"
@@ -166,23 +194,46 @@ def check_model(args, corpus, result):
         if args.save_tokenizers:
             args.save_tokenizers.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(path, smoketest.cached_json(args.save_tokenizers, name))
-        reference = load_reference(path) if args.mode == "dev" else None
-        if args.fuzz:
-            added = {
-                token.content: i
-                for i, token in reference.get_added_tokens_decoder().items()
+        loaders = {"": path}
+        if args.upgrade:
+            result.required *= 2
+            key = upgraded_name(name)
+            upgraded = smoketest.cached_json(
+                args.save_tokenizers or Path(directory), key
+            )
+            reference = load_reference(path, upgraded)
+            result.assets[key] = {
+                "revision": asset["revision"],
+                "source_sha256": asset["sha256"],
+                "sha256": smoketest.file_digest(upgraded),
             }
+            loaders[key + "/"] = upgraded
+        else:
+            reference = load_reference(path) if args.mode == "dev" else None
+        if args.fuzz:
+            if args.upgrade:
+                added = reference.added_tokens
+                pair = reference.encode(("", ""), padding=None, truncation=None)
+                pair_specials = len(pair.ids)
+            else:
+                added = reference.get_added_tokens_decoder()
+                pair_specials = reference.num_special_tokens_to_add(True)
             tests = fuzz_cases.generate(
                 args,
-                added,
+                {token.content: i for i, token in added.items()},
                 lambda: reference.get_vocab().items(),
-                pair_specials=reference.num_special_tokens_to_add(True),
+                pair_specials=pair_specials,
             )
         else:
             tests = config["tests"]
+            if args.upgrade:
+                tests = [
+                    {k: v for k, v in test.items() if k != "golden_offsets"}
+                    for test in tests
+                ]
 
         smoketest.check_cases(
-            args, result, tests, {"": path}, partial(reference_outputs, reference)
+            args, result, tests, loaders, partial(reference_outputs, reference)
         )
         if args.fuzz_add_failures and result.failures:
             save_failures(config["tests"], result.failures)
@@ -198,6 +249,12 @@ def main(argv=None):
     )
     parser.add_argument(
         "--save-tokenizers", type=Path, help="Save files as owner_model.json for replay"
+    )
+    parser.add_argument(
+        "--upgrade",
+        action="store_true",
+        help=f"Compare --pinned original and 2.0 files to tokenizers=={UPGRADE_REFERENCE} "
+        "(IDs, type IDs and text only)",
     )
     parser.add_argument(
         "--fuzz-add-failures",
@@ -218,11 +275,27 @@ def main(argv=None):
         )
     if args.limit < 0:
         parser.error("--limit must be nonnegative")
-    if args.save_tokenizers and args.tokenizer_cache:
+    if (
+        args.save_tokenizers
+        and args.tokenizer_cache
+        and (
+            not args.upgrade
+            or args.save_tokenizers.resolve() == args.tokenizer_cache.resolve()
+        )
+    ):
         parser.error(
-            "select a tokenizer cache to read or a directory to save downloads"
+            "--save-tokenizers with --tokenizer-cache requires --upgrade and a separate directory"
         )
     corpus = smoketest.load_corpus(parser, args)
+    if args.upgrade:
+        if args.mode != "dev" or not args.pinned:
+            parser.error("--upgrade requires --mode=dev and --pinned")
+        if args.offsets or args.update_goldens or args.fuzz_add_failures:
+            parser.error("--upgrade cannot compare offsets or write to the corpus")
+        corpus["references"]["tokenizers"] = UPGRADE_REFERENCE
+        print(
+            "Comparing both schemas on IDs, type IDs and text. Source offsets are excluded."
+        )
     models = [
         name
         for name in (corpus.get("assets", {}) if args.pinned else corpus["models"])

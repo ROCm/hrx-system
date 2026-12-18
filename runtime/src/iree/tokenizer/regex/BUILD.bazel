@@ -57,6 +57,14 @@ iree_runtime_cc_benchmark(
 # Regex Compiler (Public API)
 #===------------------------------------------------------------------------===#
 
+iree_runtime_cc_library(
+    name = "flags",
+    hdrs = ["flags.h"],
+    deps = [
+        "//runtime/src/iree/base",
+    ],
+)
+
 # Full compiler for transforming regex patterns to DFA binary format.
 # Includes lexer, parser, NFA/DFA construction, and serialization.
 iree_runtime_cc_library(
@@ -65,6 +73,7 @@ iree_runtime_cc_library(
     hdrs = ["compile.h"],
     deps = [
         ":exec",
+        ":flags",
         "//runtime/src/iree/base",
         "//runtime/src/iree/base/internal:arena",
         "//runtime/src/iree/tokenizer/regex/internal:ast",

@@ -279,6 +279,7 @@ iree_runtime_cc_library(
         "//runtime/src/iree/tokenizer:normalizer",
         "//runtime/src/iree/tokenizer/regex:compile",
         "//runtime/src/iree/tokenizer/regex:exec",
+        "//runtime/src/iree/tokenizer/regex:flags",
     ],
 )
 

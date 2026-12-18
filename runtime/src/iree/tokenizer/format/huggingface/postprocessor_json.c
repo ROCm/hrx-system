@@ -229,7 +229,8 @@ typedef enum {
 typedef struct iree_template_compile_context_t {
   // Destination for special tokens and sequence type IDs.
   iree_tokenizer_postprocessor_template_t* template_out;
-  // Entries used to expand each SpecialToken name into one or more IDs.
+  // In 1.0 each SpecialToken name refers to this required map. Absent
+  // in 2.0, where templates contain the IDs directly.
   iree_string_view_t special_tokens_value;
   // Phase receiving the next special token.
   iree_template_phase_t phase;
@@ -268,32 +269,7 @@ static iree_status_t iree_tokenizer_template_append_id(
   return iree_ok_status();
 }
 
-static iree_status_t iree_tokenizer_template_emit_special_token(
-    iree_template_compile_context_t* context, iree_string_view_t name) {
-  iree_string_view_t entry = iree_string_view_empty();
-  IREE_RETURN_IF_ERROR(iree_tokenizer_require_postprocessor_field(
-      context->special_tokens_value, name, IREE_JSON_VALUE_TYPE_OBJECT,
-      &entry));
-  iree_string_view_t ids = iree_string_view_empty();
-  IREE_RETURN_IF_ERROR(iree_tokenizer_require_postprocessor_field(
-      entry, IREE_SV("ids"), IREE_JSON_VALUE_TYPE_ARRAY, &ids));
-
-  const uint32_t start =
-      iree_tokenizer_postprocessor_template_total_count(context->template_out);
-  IREE_RETURN_IF_ERROR(
-      iree_status_annotate(iree_json_enumerate_array_typed(
-                               ids, iree_tokenizer_template_append_id, context),
-                           name));
-  if (iree_tokenizer_postprocessor_template_total_count(
-          context->template_out) == start) {
-    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                            "special token '%.*s' has empty ids array",
-                            (int)name.size, name.data);
-  }
-  return iree_ok_status();
-}
-
-// Each piece is an externally tagged Sequence or SpecialToken object.
+// In 1.0 each piece is an externally tagged Sequence or SpecialToken.
 typedef struct iree_template_piece_t {
   // Object containing the string id and integer type_id.
   iree_string_view_t value;
@@ -326,31 +302,75 @@ static iree_status_t iree_tokenizer_template_piece_visitor(
                             "expected template piece object at index %zu",
                             index);
   }
-  iree_template_piece_t piece = {0};
-  IREE_RETURN_IF_ERROR(iree_json_enumerate_object_typed(
-      value, iree_tokenizer_template_visit_tag, &piece));
-  if (!piece.value.data) {
-    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                            "empty template piece at index %zu", index);
-  }
-
+  // Both spellings lower into one ordered prefix / A / infix / B / suffix
+  // template. Only the legacy format needs a name lookup.
   iree_string_view_t id = iree_string_view_empty();
+  iree_string_view_t ids = iree_string_view_empty();
   iree_string_view_t type_id_value = iree_string_view_empty();
-  IREE_RETURN_IF_ERROR(iree_tokenizer_require_postprocessor_field(
-      piece.value, IREE_SV("id"), IREE_JSON_VALUE_TYPE_STRING, &id));
-  IREE_RETURN_IF_ERROR(iree_tokenizer_require_postprocessor_field(
-      piece.value, IREE_SV("type_id"), IREE_JSON_VALUE_TYPE_NUMBER,
-      &type_id_value));
+  if (context->special_tokens_value.data) {
+    iree_template_piece_t piece = {0};
+    IREE_RETURN_IF_ERROR(iree_json_enumerate_object_typed(
+        value, iree_tokenizer_template_visit_tag, &piece));
+    if (!piece.value.data) {
+      return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                              "empty template piece at index %zu", index);
+    }
+    IREE_RETURN_IF_ERROR(iree_tokenizer_require_postprocessor_field(
+        piece.value, IREE_SV("id"), IREE_JSON_VALUE_TYPE_STRING, &id));
+    IREE_RETURN_IF_ERROR(iree_tokenizer_require_postprocessor_field(
+        piece.value, IREE_SV("type_id"), IREE_JSON_VALUE_TYPE_NUMBER,
+        &type_id_value));
+    if (!piece.is_sequence) {
+      iree_string_view_t entry;
+      IREE_RETURN_IF_ERROR(iree_tokenizer_require_postprocessor_field(
+          context->special_tokens_value, id, IREE_JSON_VALUE_TYPE_OBJECT,
+          &entry));
+      IREE_RETURN_IF_ERROR(iree_tokenizer_require_postprocessor_field(
+          entry, IREE_SV("ids"), IREE_JSON_VALUE_TYPE_ARRAY, &ids));
+    }
+  } else {
+    enum { SEQUENCE, IDS, TYPE_ID };
+    static const iree_tokenizer_huggingface_field_t kFields[] = {
+        [SEQUENCE] = {IREE_SVL("seq"), IREE_JSON_VALUE_TYPE_STRING, false},
+        [IDS] = {IREE_SVL("ids"), IREE_JSON_VALUE_TYPE_ARRAY, false},
+        [TYPE_ID] = {IREE_SVL("type_id"), IREE_JSON_VALUE_TYPE_NUMBER, false},
+    };
+    iree_string_view_t fields[IREE_ARRAYSIZE(kFields)];
+    IREE_RETURN_IF_ERROR(iree_tokenizer_huggingface_read_object(
+        value, kFields, IREE_ARRAYSIZE(kFields), fields));
+    id = fields[SEQUENCE];
+    ids = fields[IDS];
+    type_id_value = fields[TYPE_ID];
+    if ((id.data != NULL) == (ids.data != NULL)) {
+      return iree_make_status(
+          IREE_STATUS_INVALID_ARGUMENT,
+          "expected either seq or ids in template piece %zu", index);
+    }
+  }
   uint64_t type_id = 0;
-  IREE_RETURN_IF_ERROR(iree_json_parse_uint64(type_id_value, &type_id));
+  if (type_id_value.data) {
+    IREE_RETURN_IF_ERROR(iree_json_parse_uint64(type_id_value, &type_id));
+  }
   if (type_id > UINT8_MAX) {
     return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
                             "type ID %" PRIu64 " outside [0, %u]", type_id,
                             (unsigned)UINT8_MAX);
   }
   context->type_id = (uint8_t)type_id;
-  if (!piece.is_sequence) {
-    return iree_tokenizer_template_emit_special_token(context, id);
+  if (ids.data) {
+    uint32_t start = iree_tokenizer_postprocessor_template_total_count(
+        context->template_out);
+    IREE_RETURN_IF_ERROR(iree_json_enumerate_array_typed(
+                             ids, iree_tokenizer_template_append_id, context),
+                         "in template piece %zu", index);
+    if (context->special_tokens_value.data &&
+        start == iree_tokenizer_postprocessor_template_total_count(
+                     context->template_out)) {
+      return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                              "special token '%.*s' has empty ids array",
+                              (int)id.size, id.data);
+    }
+    return iree_ok_status();
   }
 
   if (iree_string_view_equal(id, IREE_SV("A"))) {
@@ -391,8 +411,10 @@ static iree_status_t iree_tokenizer_compile_template_pieces(
   };
   IREE_RETURN_IF_ERROR(iree_json_enumerate_array_typed(
       pieces, iree_tokenizer_template_piece_visitor, &context));
-  // An explicitly empty pair is the runtime's pass-through pair template.
-  if (is_pair && context.phase == IREE_TEMPLATE_PHASE_PREFIX &&
+  // In 1.0, an explicitly empty pair is the runtime's pass-through pair
+  // template.
+  if (special_tokens.data && is_pair &&
+      context.phase == IREE_TEMPLATE_PHASE_PREFIX &&
       !out_template->prefix_count) {
     return iree_ok_status();
   }
@@ -404,46 +426,48 @@ static iree_status_t iree_tokenizer_compile_template_pieces(
   return iree_ok_status();
 }
 
-// JSON: {"type":"TemplateProcessing",
-//        "single":[...pieces...],
-//        "pair":[...pieces...],
-//        "special_tokens":{...map...}}
 static iree_status_t iree_tokenizer_parse_template_postprocessor(
-    iree_string_view_t json,
+    iree_tokenizer_huggingface_version_t version, iree_string_view_t json,
     iree_tokenizer_postprocessor_t* out_postprocessor) {
-  static const iree_string_view_t kAllowedKeys[] = {
-      IREE_SVL("type"),
-      IREE_SVL("single"),
-      IREE_SVL("pair"),
-      IREE_SVL("special_tokens"),
+  enum { TYPE, SINGLE, PAIR, SPECIAL_TOKENS };
+  static const iree_tokenizer_huggingface_field_t kFields[] = {
+      [TYPE] = {IREE_SVL("type"), IREE_JSON_VALUE_TYPE_STRING, false},
+      [SINGLE] = {IREE_SVL("single"), IREE_JSON_VALUE_TYPE_ARRAY, false},
+      [PAIR] = {IREE_SVL("pair"), IREE_JSON_VALUE_TYPE_ARRAY, false},
+      [SPECIAL_TOKENS] = {IREE_SVL("special_tokens"),
+                          IREE_JSON_VALUE_TYPE_OBJECT, false},
   };
-  IREE_RETURN_IF_ERROR(iree_json_validate_object_keys(
-      json, kAllowedKeys, IREE_ARRAYSIZE(kAllowedKeys)));
-
-  // All three fields are required for TemplateProcessing.
-  iree_string_view_t single_value = iree_string_view_empty();
-  iree_string_view_t pair_value = iree_string_view_empty();
-  iree_string_view_t special_tokens_value = iree_string_view_empty();
-  IREE_RETURN_IF_ERROR(iree_tokenizer_require_postprocessor_field(
-      json, IREE_SV("single"), IREE_JSON_VALUE_TYPE_ARRAY, &single_value));
-  IREE_RETURN_IF_ERROR(iree_tokenizer_require_postprocessor_field(
-      json, IREE_SV("pair"), IREE_JSON_VALUE_TYPE_ARRAY, &pair_value));
-  IREE_RETURN_IF_ERROR(iree_tokenizer_require_postprocessor_field(
-      json, IREE_SV("special_tokens"), IREE_JSON_VALUE_TYPE_OBJECT,
-      &special_tokens_value));
+  iree_string_view_t fields[IREE_ARRAYSIZE(kFields)];
+  IREE_RETURN_IF_ERROR(iree_tokenizer_huggingface_read_object(
+      json, kFields, IREE_ARRAYSIZE(kFields), fields));
+  if (!fields[SINGLE].data || !fields[PAIR].data) {
+    return iree_make_status(IREE_STATUS_NOT_FOUND,
+                            "expected single and pair templates");
+  }
+  if (version == IREE_TOKENIZER_HUGGINGFACE_V1 &&
+      !fields[SPECIAL_TOKENS].data) {
+    return iree_make_status(IREE_STATUS_NOT_FOUND,
+                            "missing special_tokens map");
+  }
+  if (version == IREE_TOKENIZER_HUGGINGFACE_V2 && fields[SPECIAL_TOKENS].data) {
+    return iree_make_status(
+        IREE_STATUS_INVALID_ARGUMENT,
+        "2.0 templates use inline ids instead of a special_tokens map");
+  }
 
   // Compile single template.
   iree_tokenizer_postprocessor_template_t single_template = {0};
-  IREE_RETURN_IF_ERROR(iree_status_annotate(
-      iree_tokenizer_compile_template_pieces(single_value, special_tokens_value,
-                                             /*is_pair=*/false,
-                                             &single_template),
-      IREE_SV("in TemplateProcessing single template")));
+  IREE_RETURN_IF_ERROR(
+      iree_status_annotate(iree_tokenizer_compile_template_pieces(
+                               fields[SINGLE], fields[SPECIAL_TOKENS],
+                               /*is_pair=*/false, &single_template),
+                           IREE_SV("in TemplateProcessing single template")));
 
   // Compile pair template.
   iree_tokenizer_postprocessor_template_t pair_template = {0};
   IREE_RETURN_IF_ERROR(iree_status_annotate(
-      iree_tokenizer_compile_template_pieces(pair_value, special_tokens_value,
+      iree_tokenizer_compile_template_pieces(fields[PAIR],
+                                             fields[SPECIAL_TOKENS],
                                              /*is_pair=*/true, &pair_template),
       IREE_SV("in TemplateProcessing pair template")));
 
@@ -469,9 +493,10 @@ static iree_status_t iree_tokenizer_sequence_processor_visitor(
                             "expected processor object at index %zu", index);
   }
   iree_tokenizer_postprocessor_t child;
-  IREE_RETURN_IF_ERROR(iree_status_annotate_f(
-      iree_tokenizer_huggingface_parse_postprocessor(value, &child),
-      "in Sequence processor at index %zu", index));
+  IREE_RETURN_IF_ERROR(
+      iree_status_annotate_f(iree_tokenizer_huggingface_parse_postprocessor(
+                                 IREE_TOKENIZER_HUGGINGFACE_V1, value, &child),
+                             "in Sequence processor at index %zu", index));
   // All HuggingFace processors with a token template define a pair.
   if (child.has_pair) {
     if (result->has_pair) {
@@ -512,6 +537,7 @@ static iree_status_t iree_tokenizer_parse_sequence_postprocessor(
 //===----------------------------------------------------------------------===//
 
 iree_status_t iree_tokenizer_huggingface_parse_postprocessor(
+    iree_tokenizer_huggingface_version_t version,
     iree_string_view_t postprocessor_value,
     iree_tokenizer_postprocessor_t* out_postprocessor) {
   IREE_ASSERT_ARGUMENT(out_postprocessor);
@@ -529,6 +555,12 @@ iree_status_t iree_tokenizer_huggingface_parse_postprocessor(
       postprocessor_value, IREE_SV("type"), IREE_JSON_VALUE_TYPE_STRING,
       &type_str));
 
+  if (version == IREE_TOKENIZER_HUGGINGFACE_V2 &&
+      !iree_string_view_equal(type_str, IREE_SV("TemplateProcessing"))) {
+    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                            "2.0 requires a TemplateProcessing post_processor");
+  }
+
   iree_status_t status;
   if (iree_string_view_equal(type_str, IREE_SV("BertProcessing"))) {
     status = iree_tokenizer_parse_bert_postprocessor(
@@ -540,8 +572,8 @@ iree_status_t iree_tokenizer_huggingface_parse_postprocessor(
     status = iree_tokenizer_parse_byte_level_postprocessor(postprocessor_value,
                                                            out_postprocessor);
   } else if (iree_string_view_equal(type_str, IREE_SV("TemplateProcessing"))) {
-    status = iree_tokenizer_parse_template_postprocessor(postprocessor_value,
-                                                         out_postprocessor);
+    status = iree_tokenizer_parse_template_postprocessor(
+        version, postprocessor_value, out_postprocessor);
   } else if (iree_string_view_equal(type_str, IREE_SV("Sequence"))) {
     status = iree_tokenizer_parse_sequence_postprocessor(postprocessor_value,
                                                          out_postprocessor);

@@ -26,6 +26,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include <initializer_list>
+
 #include "iree/base/api.h"
 #include "iree/tokenizer/format/huggingface/normalizer_json.h"
 #include "iree/tokenizer/normalizer.h"
@@ -109,22 +111,27 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
   iree_string_view_t normalizer_json =
       iree_make_string_view(reinterpret_cast<const char*>(data), size);
 
-  // Try parsing the JSON as a normalizer.
-  iree_tokenizer_normalizer_t* normalizer = NULL;
-  iree_status_t status = iree_tokenizer_huggingface_parse_normalizer(
-      normalizer_json, iree_allocator_system(), &normalizer);
+  // A standalone section has no version tag. Exercise both readers with
+  // the same unmodified JSON.
+  for (auto version :
+       {IREE_TOKENIZER_HUGGINGFACE_V1, IREE_TOKENIZER_HUGGINGFACE_V2}) {
+    const iree_tokenizer_huggingface_reader_t reader = {
+        iree_allocator_system(), version, {}};
+    iree_tokenizer_normalizer_t* normalizer = NULL;
+    iree_status_t status = iree_tokenizer_huggingface_parse_normalizer(
+        normalizer_json, &reader, &normalizer);
 
-  if (iree_status_is_ok(status) && normalizer != NULL) {
-    // Successfully parsed - exercise the normalizer with test inputs.
-    exercise_normalizer(normalizer);
+    if (iree_status_is_ok(status) && normalizer != NULL) {
+      // Successfully parsed - exercise the normalizer with test inputs.
+      exercise_normalizer(normalizer);
+    }
+
+    iree_status_ignore(status);
+
+    // Free unconditionally - IREE free functions are null-safe.
+    // This catches implementation bugs where errors don't clean up partial
+    // state.
+    iree_tokenizer_normalizer_free(normalizer);
   }
-
-  // Always ignore status - most fuzzed inputs will fail parsing.
-  iree_status_ignore(status);
-
-  // Free unconditionally - IREE free functions are null-safe.
-  // This catches implementation bugs where errors don't clean up partial state.
-  iree_tokenizer_normalizer_free(normalizer);
-
   return 0;
 }

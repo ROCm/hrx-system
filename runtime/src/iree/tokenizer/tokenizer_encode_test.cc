@@ -24,9 +24,7 @@
 #include "iree/tokenizer/normalizer/strip.h"
 #include "iree/tokenizer/normalizer/strip_accents.h"
 #include "iree/tokenizer/regex/compile.h"
-#include "iree/tokenizer/segmenter/bert.h"
 #include "iree/tokenizer/segmenter/metaspace.h"
-#include "iree/tokenizer/segmenter/punctuation.h"
 #include "iree/tokenizer/segmenter/sequence.h"
 #include "iree/tokenizer/segmenter/split.h"
 #include "iree/tokenizer/segmenter/whitespace.h"
@@ -4082,7 +4080,8 @@ TEST_F(TokenizerDebertaTest, LeadingWhitespaceWithMetaspaceUnigram) {
   // RegexReplace: collapse multiple whitespace and normalize control chars.
   iree_tokenizer_normalizer_t* regex_replace = nullptr;
   IREE_ASSERT_OK(iree_tokenizer_normalizer_regex_replace_allocate(
-      IREE_SV("\\s{2,}|[\\n\\r\\t]"), IREE_SV(" "), iree_allocator_system(),
+      IREE_SV("\\s{2,}|[\\n\\r\\t]"), IREE_SV(" "),
+      IREE_TOKENIZER_UTIL_REGEX_COMPILE_FLAG_NONE, iree_allocator_system(),
       &regex_replace));
 
   // NFC: Unicode normalization.
@@ -5839,7 +5838,8 @@ TEST_F(TokenizerAlbertTest, MultipleWhitespaceWithMetaspaceUnigram) {
   iree_tokenizer_normalizer_t* regex_replace = nullptr;
   IREE_ASSERT_OK(iree_tokenizer_normalizer_regex_replace_allocate(
       IREE_SV("\\s+"), iree_make_string_view(kMetaspace, 3),
-      iree_allocator_system(), &regex_replace));
+      IREE_TOKENIZER_UTIL_REGEX_COMPILE_FLAG_NONE, iree_allocator_system(),
+      &regex_replace));
 
   // Prepend: add leading ▁ (skip if already starts with ▁).
   iree_tokenizer_normalizer_t* prepend = nullptr;
@@ -5857,7 +5857,7 @@ TEST_F(TokenizerAlbertTest, MultipleWhitespaceWithMetaspaceUnigram) {
   // Build ALBERT-style segmenter: Sequence[WhitespaceSplit, Metaspace].
   iree_tokenizer_segmenter_t* whitespace = nullptr;
   IREE_ASSERT_OK(iree_tokenizer_segmenter_whitespace_allocate(
-      iree_allocator_system(), &whitespace));
+      /*split_words=*/false, iree_allocator_system(), &whitespace));
 
   iree_tokenizer_segmenter_t* metaspace = nullptr;
   IREE_ASSERT_OK(iree_tokenizer_segmenter_metaspace_allocate(
@@ -5923,7 +5923,8 @@ TEST_F(TokenizerAlbertTest, SmallBufferRingWrap) {
   iree_tokenizer_normalizer_t* regex_replace = nullptr;
   IREE_ASSERT_OK(iree_tokenizer_normalizer_regex_replace_allocate(
       IREE_SV("\\s+"), iree_make_string_view(kMetaspace, 3),
-      iree_allocator_system(), &regex_replace));
+      IREE_TOKENIZER_UTIL_REGEX_COMPILE_FLAG_NONE, iree_allocator_system(),
+      &regex_replace));
 
   iree_tokenizer_normalizer_t* prepend = nullptr;
   IREE_ASSERT_OK(iree_tokenizer_normalizer_prepend_allocate(
@@ -5939,7 +5940,7 @@ TEST_F(TokenizerAlbertTest, SmallBufferRingWrap) {
   // Sequence[WhitespaceSplit, Metaspace] segmenter.
   iree_tokenizer_segmenter_t* whitespace = nullptr;
   IREE_ASSERT_OK(iree_tokenizer_segmenter_whitespace_allocate(
-      iree_allocator_system(), &whitespace));
+      /*split_words=*/false, iree_allocator_system(), &whitespace));
 
   iree_tokenizer_segmenter_t* metaspace = nullptr;
   IREE_ASSERT_OK(iree_tokenizer_segmenter_metaspace_allocate(

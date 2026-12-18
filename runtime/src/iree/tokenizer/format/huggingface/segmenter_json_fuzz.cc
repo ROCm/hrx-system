@@ -25,6 +25,8 @@
 #include <stdint.h>
 #include <string.h>
 
+#include <initializer_list>
+
 #include "iree/base/api.h"
 #include "iree/tokenizer/format/huggingface/segmenter_json.h"
 #include "iree/tokenizer/segmenter.h"
@@ -154,22 +156,26 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
   iree_string_view_t segmenter_json =
       iree_make_string_view(reinterpret_cast<const char*>(data), size);
 
-  // Try parsing the JSON as a segmenter.
-  iree_tokenizer_segmenter_t* segmenter = NULL;
-  iree_tokenizer_huggingface_pre_tokenizer_info_t info = {};
-  iree_status_t status = iree_tokenizer_huggingface_parse_segmenter(
-      segmenter_json, iree_allocator_system(), &segmenter, &info);
+  // A standalone section has no version tag. Exercise both readers with
+  // the same unmodified JSON.
+  for (auto version :
+       {IREE_TOKENIZER_HUGGINGFACE_V1, IREE_TOKENIZER_HUGGINGFACE_V2}) {
+    const iree_tokenizer_huggingface_reader_t reader = {
+        iree_allocator_system(), version, {}};
+    iree_tokenizer_segmenter_t* segmenter = NULL;
+    iree_tokenizer_huggingface_pre_tokenizer_info_t info = {};
+    iree_status_t status = iree_tokenizer_huggingface_parse_segmenter(
+        segmenter_json, &reader, &segmenter, &info);
 
-  if (iree_status_is_ok(status) && segmenter != NULL) {
-    // Successfully parsed - exercise the segmenter.
-    exercise_segmenter(segmenter);
+    if (iree_status_is_ok(status) && segmenter != NULL) {
+      // Successfully parsed - exercise the segmenter.
+      exercise_segmenter(segmenter);
+    }
+
+    iree_status_ignore(status);
+
+    // Free unconditionally - null-safe.
+    iree_tokenizer_segmenter_free(segmenter);
   }
-
-  // Always ignore status.
-  iree_status_ignore(status);
-
-  // Free unconditionally - null-safe.
-  iree_tokenizer_segmenter_free(segmenter);
-
   return 0;
 }
