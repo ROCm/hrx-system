@@ -116,6 +116,18 @@ _VM_REFERENCE_COMPATIBLE_WITH = loom_config_compatible_with([
 ]
 
 loom_test(
+    name = "indexed_multicast_execution_test",
+    srcs = ["indexed_multicast.loom"],
+    benchmark_smoke = False,
+    execution_profiles = [XDNA_PORTABLE_HARDWARE_PROFILE],
+    target_compatible_with = loom_config_compatible_with(["//loom/config/emit:aie4_elf"]),
+    workloads = {
+        "concurrent": {},
+        "successive": {"config": {"second_row": "2"}},
+    },
+)
+
+loom_test(
     name = "matrix_columns_execution_test",
     srcs = ["matrix_columns.loom"],
     benchmark_smoke = False,

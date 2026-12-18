@@ -390,8 +390,8 @@ static bool loom_aie4_repeated_transport(const loom_pipeline_worker_t* worker) {
 static iree_status_t loom_aie4_stream_endpoint(
     loom_aie4_pipeline_t* pipeline,
     const loom_pipeline_resource_channel_t* fifo, loom_aie4_channel_t* channel,
-    const loom_aie4_stream_t* stream, iree_host_size_t activation,
-    bool forwarded, bool* out_valid) {
+    loom_aie4_stream_t* stream, iree_host_size_t activation, bool forwarded,
+    bool* out_valid) {
   *out_valid = false;
   if (channel->stream) {
     return loom_xdna_worker_reject(
@@ -420,10 +420,7 @@ static iree_status_t loom_aie4_stream_endpoint(
         pipeline->pass, fifo->binding,
         IREE_SV("a dense record at each forwarding destination"));
   }
-  IREE_RETURN_IF_ERROR(iree_arena_allocate(pipeline->pass->arena,
-                                           sizeof(*channel->stream),
-                                           (void**)&channel->stream));
-  *channel->stream = *stream;
+  channel->stream = stream;
   channel->activation = activation;
   channel->stream->storage = &channel->storage;
   channel->stream->capacity = (uint8_t)fifo->capacity;
@@ -446,7 +443,10 @@ static iree_status_t loom_aie4_select_link(
     iree_host_size_t activation, bool* out_valid) {
   const iree_host_size_t receiver = loom_pipeline_invocations_channel_index(
       invocations, cohort->destinations[0].channel);
-  loom_aie4_stream_t stream = {
+  loom_aie4_stream_t* pair;
+  IREE_RETURN_IF_ERROR(iree_arena_allocate_array(pipeline->pass->arena, 2,
+                                                 sizeof(*pair), (void**)&pair));
+  pair[0] = (loom_aie4_stream_t){
       .transfer = {.descriptor = AIE4_ARRAY_DESCRIPTOR_REF_ARRAY_DMA_STORE,
                    .location = cohort->admission->op->location,
                    .ordinal = UINT64_MAX,
@@ -454,23 +454,20 @@ static iree_status_t loom_aie4_select_link(
       .link_records = cohort->admissions,
       .binding_policy = LOOM_AIE4_STREAM_CORE_LINK,
       .peer = UINT8_MAX};
+  pair[1] = pair[0];
+  pair[1].transfer.descriptor = AIE4_ARRAY_DESCRIPTOR_REF_ARRAY_DMA_LOAD;
+  pair[0].partner = &pair[1];
+  pair[1].partner = &pair[0];
   loom_aie4_channel_t* output = &pipeline->channels[sender];
   IREE_RETURN_IF_ERROR(
       loom_aie4_stream_endpoint(pipeline, invocations->channels[sender].source,
-                                output, &stream, activation, true, out_valid));
+                                output, &pair[0], activation, true, out_valid));
   if (!*out_valid) {
     return iree_ok_status();
   }
-  stream.transfer.descriptor = AIE4_ARRAY_DESCRIPTOR_REF_ARRAY_DMA_LOAD;
-  loom_aie4_channel_t* input = &pipeline->channels[receiver];
-  IREE_RETURN_IF_ERROR(loom_aie4_stream_endpoint(
-      pipeline, invocations->channels[receiver].source, input, &stream,
-      activation, true, out_valid));
-  if (*out_valid) {
-    output->stream->partner = input->stream;
-    input->stream->partner = output->stream;
-  }
-  return iree_ok_status();
+  return loom_aie4_stream_endpoint(
+      pipeline, invocations->channels[receiver].source,
+      &pipeline->channels[receiver], &pair[1], activation, true, out_valid);
 }
 
 // Concurrent allocations are disjoint. Cores cannot capture a memory
@@ -487,18 +484,22 @@ static iree_status_t loom_aie4_select_distributors(
     const loom_pipeline_transport_t* transport = &worker->transport;
     pipeline->workers[i] =
         (loom_aie4_progress_t){.multicast_source = UINT8_MAX};
-    if (!transport->cohort_count) {
+    const loom_pipeline_indexed_transport_t* indexed = transport->indexed;
+    if (!transport->cohort_count && !(indexed && indexed->destination_count)) {
       continue;
     }
     const loom_pipeline_transport_batch_t* batch = transport->batches;
-    if (worker->channel_repeat || transport->batch_count != 1 ||
-        batch->replays != 1) {
+    if (worker->channel_repeat ||
+        (!indexed && (transport->batch_count != 1 || batch->replays != 1))) {
       return loom_xdna_worker_reject(
           pipeline->pass, worker->source->declaration,
           IREE_SV("one ordered pass through the same FIFO destinations"));
     }
-    const iree_host_size_t index = loom_pipeline_invocations_channel_index(
-        invocations, batch->records->admission->channel);
+    const loom_channel_identity_t* origin =
+        indexed ? indexed->phase.admission->channel
+                : batch->records->admission->channel;
+    const iree_host_size_t index =
+        loom_pipeline_invocations_channel_index(invocations, origin);
     const loom_pipeline_invocation_channel_t* fifo =
         &invocations->channels[index];
     loom_aie4_channel_t* channel = &pipeline->channels[index];
@@ -506,7 +507,8 @@ static iree_status_t loom_aie4_select_distributors(
         pipeline->inventory.memories[channel->storage.pool].coordinates;
     const loom_xdna_tile_coordinate_t tile = {(uint16_t)coordinates[0],
                                               (uint16_t)coordinates[1]};
-    if (loom_xdna_array_tile_facts(pipeline->family, tile)->kind ==
+    if (batch &&
+        loom_xdna_array_tile_facts(pipeline->family, tile)->kind ==
             LOOM_XDNA_TILE_KIND_COMPUTE &&
         batch->record_count == 1 && batch->records->destination_count == 1) {
       bool valid = false;
@@ -537,7 +539,7 @@ static iree_status_t loom_aie4_select_distributors(
             LOOM_XDNA_TILE_KIND_MEMORY ||
         !fifo->source->geometry->record_dense ||
         !fifo->source->geometry->slots_disjoint ||
-        batch->record_count > fifo->source->capacity) {
+        (batch && batch->record_count > fifo->source->capacity)) {
       return loom_xdna_worker_reject(
           pipeline->pass, fifo->source->binding,
           IREE_SV("a private memory-tile FIFO with one distributor and "
@@ -596,15 +598,24 @@ static iree_status_t loom_aie4_select_stream(
         IREE_SV(
             "a forwarded input and its distributor in the same ordered child"));
   }
-  if (batch &&
-      (channel->writer || !worker->transport.input ||
-       !worker->transport.sources_stable || phase->record_byte_offset ||
-       copy->transferred_byte_count != channel->storage.length ||
-       phase->transfers % batch->record_count ||
-       batch->records->admissions != phase->transfers / batch->record_count)) {
-    return loom_xdna_worker_reject(
-        pipeline->pass, copy->op,
-        IREE_SV("one stable input supplying every complete forwarded record"));
+  const bool forwarded = channel->reader != NULL;
+  if (forwarded) {
+    // Separate distributors need matching fixed counts. An indexed
+    // distributor copies each record in the producing iteration itself.
+    const bool matched =
+        batch ? worker->transport.input &&
+                    phase->transfers % batch->record_count == 0 &&
+                    phase->transfers / batch->record_count ==
+                        batch->records->admissions
+              : channel->reader == worker;
+    if (!matched || channel->writer || !worker->transport.sources_stable ||
+        phase->record_byte_offset ||
+        copy->transferred_byte_count != channel->storage.length) {
+      return loom_xdna_worker_reject(
+          pipeline->pass, copy->op,
+          IREE_SV(
+              "one stable input supplying every complete forwarded record"));
+    }
   }
   loom_aie4_action_t transfer;
   IREE_RETURN_IF_ERROR(loom_aie4_project_copy(
@@ -693,25 +704,30 @@ static iree_status_t loom_aie4_select_stream(
              transfer.binding_scope != LOOM_VALUE_FACT_ALIAS_SCOPE_ID_NONE) {
     stream.binding_policy = LOOM_AIE4_STREAM_EXCLUSIVE_OUTPUT;
   }
-  if (!batch) {
-    IREE_RETURN_IF_ERROR(loom_aie4_stream_endpoint(
-        pipeline, invocations->channels[index].source, channel, &stream,
-        activation, false, out_valid));
-    if (indexed && *out_valid) {
-      pipeline->workers[worker - source->workers].streams = channel->stream;
-    }
-    return iree_ok_status();
+  iree_host_size_t count = 1;
+  if (forwarded) {
+    count =
+        batch ? batch->records->destination_count : indexed->destination_count;
+    channel->writer = worker;
+    --pipeline->unmatched_streams;
   }
-  channel->writer = worker;
-  --pipeline->unmatched_streams;
-  for (iree_host_size_t i = 0;
-       *out_valid && i < batch->records->destination_count; ++i) {
-    const iree_host_size_t destination =
-        loom_pipeline_invocations_channel_index(
-            invocations, batch->records->destinations[i].channel);
+  loom_aie4_stream_t* endpoints;
+  IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
+      pipeline->pass->arena, count, sizeof(*endpoints), (void**)&endpoints));
+  if (indexed) {
+    pipeline->workers[worker - source->workers].streams = endpoints;
+  }
+  for (iree_host_size_t i = 0; *out_valid && i < count; ++i) {
+    iree_host_size_t destination = index;
+    if (forwarded) {
+      destination = loom_pipeline_invocations_channel_index(
+          invocations, batch ? batch->records->destinations[i].channel
+                             : indexed->destinations[i]);
+    }
+    endpoints[i] = stream;
     IREE_RETURN_IF_ERROR(loom_aie4_stream_endpoint(
         pipeline, invocations->channels[destination].source,
-        &pipeline->channels[destination], &stream, activation, true,
+        &pipeline->channels[destination], &endpoints[i], activation, forwarded,
         out_valid));
   }
   return iree_ok_status();
@@ -737,7 +753,7 @@ static iree_status_t loom_aie4_select_strand(
         IREE_SV("one admitted tile per AIE4 strand"));
   }
   const bool core = !cursor->streamed && !worker->transport.steps;
-  if (!worker->transport.cohort_count &&
+  if (!worker->transport.cohort_count && !worker->transport.indexed &&
       worker->completion.requirement !=
           LOOM_CHANNEL_COMPLETION_REQUIREMENT_NONE) {
     return loom_xdna_worker_reject(
@@ -962,15 +978,15 @@ static void loom_aie4_schedule_core(loom_aie4_pipeline_t* pipeline,
 
 // Acquire in the transfer sweep, after any publishing core group has
 // completed. Only a subsequent sweep can return this credit, so another
-// producer cannot reuse the word before the consuming group has drained.
+// producer cannot reuse the word before all consuming groups have drained.
 static void loom_aie4_schedule_index(loom_aie4_pipeline_t* pipeline,
                                      const loom_pipeline_realization_t* source,
                                      const loom_pipeline_worker_t* worker,
                                      loom_aie4_progress_t* cursor) {
   loom_aie4_stream_index_t* index = cursor->streams->index;
   loom_aie4_channel_t* channel = &pipeline->channels[index->channel];
-  loom_aie4_progress_t* owner =
-      &pipeline->workers[cursor->streams->owner - source->workers];
+  const iree_host_size_t count =
+      iree_max(1, index->traversal->destination_count);
   if (!cursor->next) {
     uint64_t position;
     if (loom_aie4_acquire(channel, worker, &position)) {
@@ -979,10 +995,23 @@ static void loom_aie4_schedule_index(loom_aie4_pipeline_t* pipeline,
       index->offset =
           (uint32_t)(channel->storage.offset +
                      (position % capacity) * channel->storage.stride);
-      --owner->pending_indices;
+      for (iree_host_size_t i = 0; i < count; ++i) {
+        --pipeline->workers[cursor->streams[i].owner - source->workers]
+              .pending_indices;
+      }
       ++cursor->next;
     }
-  } else if (owner->next == owner->count) {
+  } else {
+    while (cursor->within_block < count) {
+      const loom_aie4_stream_t* endpoint =
+          &cursor->streams[cursor->within_block];
+      const loom_aie4_progress_t* owner =
+          &pipeline->workers[endpoint->owner - source->workers];
+      if (owner->next != owner->count) {
+        return;
+      }
+      ++cursor->within_block;
+    }
     ++channel->released;
     ++cursor->next;
   }

@@ -122,7 +122,7 @@ typedef struct loom_aie4_progress_t {
   iree_host_size_t next;
   // Steps including the run of a core worker.
   iree_host_size_t count;
-  // Completed admissions and credit sites within the current core block.
+  // Completed sites within the core block, or consumers of an index.
   iree_host_size_t within_block;
   // Invocation channel by action ordinal, retained through worker cloning.
   iree_host_size_t* channels;
@@ -142,7 +142,7 @@ typedef struct loom_aie4_progress_t {
   uint8_t multicast_source;
   // Number of this core's streams still waiting for an address record.
   uint8_t pending_indices;
-  // Streams of a core, or the one stream awaiting this strand's index.
+  // Linked streams of a core or contiguous endpoints borrowing this index.
   loom_aie4_stream_t* streams;
   // Captured local buffers and views resolved in the same aperture.
   loom_xdna_worker_storage_t captures;

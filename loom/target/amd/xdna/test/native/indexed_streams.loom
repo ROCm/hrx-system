@@ -176,20 +176,21 @@ check.scenario @device_selected {
 
 // Snapshot one device-selected row before streaming results over the
 // same storage. The worker keeps reading that row after DMA overwrites it.
-pipeline.def<kernel> public retain @expand_row() run(%address: buffer, %table: buffer) {
+pipeline.def @expand(%row: index) run(%address: buffer, %table: buffer) {
   %offsets, %data = buffer.assume.alignment %address, %table {minimum_alignment = 64} : buffer, buffer
   %memory = pipeline.memory<workgroup>[0, 3] : pool
+  %control = pipeline.memory<workgroup>[0, %row] : pool
   %origin = index.constant 0 : offset
   %stride = index.constant 64 : offset
-  %bytes = index.constant 192 : offset
-  %tail = index.constant 128 : offset
+  %bytes = index.constant 128 : offset
   %begin = index.constant 0 : index
   %unit = index.constant 1 : index
   %rows = index.constant 8 : index
   %storage = buffer.alloca<workgroup> pool(%memory) align(64) %bytes : buffer
   %a = buffer.view %storage[%origin] : buffer -> view<1x16xi32>
   %b = buffer.view %storage[%stride] : buffer -> view<1x16xi32>
-  %c = buffer.view %storage[%tail] : buffer -> view<1x1xi32>
+  %plan = buffer.alloca<workgroup> pool(%control) align(64) %stride : buffer
+  %c = buffer.view %plan[%origin] : buffer -> view<1x1xi32>
   %input = channel.bind<fifo> %a, %unit : view<1x16xi32>, index -> channel<tile<16xi32>>
   %output = channel.bind<fifo> %b, %unit : view<1x16xi32>, index -> channel<tile<16xi32>>
   %index = channel.bind<fifo> %c, %unit : view<1x1xi32>, index -> channel<tile<1xi32>>
@@ -231,6 +232,18 @@ pipeline.def<kernel> public retain @expand_row() run(%address: buffer, %table: b
   }
 }
 
+pipeline.def<kernel> public retain @expand_row() run(%address: buffer, %table: buffer) {
+  %core = index.constant 3 : index
+  pipeline.compose @expand[%core](%address, %table) : [index](buffer, buffer)
+}
+
+// The controller addresses the memory tile's data window separately
+// from its register window, even for a word at byte offset zero.
+pipeline.def<kernel> public retain @expand_from_column() run(%address: buffer, %table: buffer) {
+  %column_memory = index.constant 1 : index
+  pipeline.compose @expand[%column_memory](%address, %table) : [index](buffer, buffer)
+}
+
 func.def @expand_reference(%address: buffer, %table: buffer) {
   %origin = index.constant 0 : offset
   %address_row = buffer.view %address[%origin] : buffer -> view<1xi32>
@@ -254,6 +267,18 @@ check.scenario @in_place {
     %address = check.generate.fill value(64) : tensor<1xi32>
     %table = check.generate.iota offset(1) step(1) : tensor<128xi32>
     check.compare<@expand_row, @expand_reference>(%address, %table) : (tensor<1xi32>, tensor<128xi32>) -> () {
+      check.expect.bitwise actual(%table) expected(%table) : tensor<128xi32>
+    }
+  }
+  check.return
+}
+
+check.scenario @column_address {
+  check.requires<hal.target.family> {family = "amd.xdna.aie4"}
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %address = check.generate.fill value(448) : tensor<1xi32>
+    %table = check.generate.iota offset(1) step(1) : tensor<128xi32>
+    check.compare<@expand_from_column, @expand_reference>(%address, %table) : (tensor<1xi32>, tensor<128xi32>) -> () {
       check.expect.bitwise actual(%table) expected(%table) : tensor<128xi32>
     }
   }

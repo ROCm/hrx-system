@@ -365,6 +365,24 @@ the tighter of the bound on individual records and the sum of the
 maximum displacement and maximum segment length. This sets the required
 binding size for both gather and scatter. It adds no device instructions.
 
+### Share a selected input across cores
+
+Several attention heads can read the same history while applying different
+masks. On AIE4, give the transfer strand a private FIFO in a memory tile
+and each consumer an input FIFO on its own core. Hold the address record
+through the loop. In the same iteration that publishes a complete panel,
+accept it, split the read with `channel.fanout`, and `channel.copy` each
+result to a reservation on a consumer's FIFO. The address and optional
+length can reside in either compute-tile or memory-tile SRAM.
+
+The [indexed multicast example](https://github.com/ROCm/hrx-system/blob/main/loom/target/amd/xdna/test/native/indexed_multicast.loom)
+feeds two cores through rings of different depths. They share one DMA
+sender. A full ring can stall both cores, so each must consume every
+panel, including panels it masks out. Placing both consumers on one core
+instead runs two successive groups, each with its own read. The source
+must stay unchanged across all groups. The controller holds the address
+record until the last group finishes.
+
 ## Return an output slot before the external write completes
 
 The tile can reuse a slot as soon as DMA has read its last byte. The

@@ -1075,22 +1075,82 @@ static iree_status_t loom_pipeline_transport_limit(
   return iree_ok_status();
 }
 
+// An indexed input may forward the record it just published. The actions
+// following publication in this block all execute once per transfer, even
+// when the number of transfers comes from device memory. Channel membership
+// identifies the original admission through any nested fanouts.
+static iree_status_t loom_pipeline_indexed_destinations(
+    const loom_module_t* module, iree_arena_allocator_t* arena,
+    const loom_channel_plan_t* plan,
+    const loom_pipeline_transport_step_t* steps, iree_host_size_t count,
+    loom_pipeline_indexed_transport_t* indexed) {
+  const loom_channel_plan_action_t* publish = indexed->phase.completion;
+  if (publish->kind != LOOM_CHANNEL_PLAN_ACTION_KIND_PUBLISH ||
+      steps[0].kind != LOOM_PIPELINE_TRANSPORT_STEP_CHANNEL ||
+      steps[0].op->parent_block != publish->op->parent_block ||
+      steps[0].source.channel->channel != publish->channel ||
+      !(loom_channel_accept_isa(steps[0].op) ||
+        (loom_channel_acquire_isa(steps[0].op) &&
+         !loom_module_value_has_uses(
+             module, loom_channel_acquire_view(steps[0].op))))) {
+    return iree_ok_status();
+  }
+  const loom_value_id_t read = loom_op_const_results(steps[0].op)[0];
+  const loom_channel_identity_t** destinations;
+  IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
+      arena, count, sizeof(*destinations), (void**)&destinations));
+  iree_host_size_t destination_count = 0;
+  for (iree_host_size_t i = 1; i < count; ++i) {
+    const loom_op_t* op = steps[i].op;
+    if (steps[i].kind != LOOM_PIPELINE_TRANSPORT_STEP_CHANNEL ||
+        op->parent_block != publish->op->parent_block) {
+      return iree_ok_status();
+    }
+    const loom_channel_plan_action_t* action = steps[i].source.channel;
+    if (action->kind == LOOM_CHANNEL_PLAN_ACTION_KIND_COPY) {
+      if (loom_channel_plan_admission(plan, loom_channel_copy_source(op)) !=
+          read) {
+        return iree_ok_status();
+      }
+      destinations[destination_count++] = action->destination_channel;
+    } else if (action->kind == LOOM_CHANNEL_PLAN_ACTION_KIND_RESERVE) {
+      if (loom_module_value_has_uses(module, loom_channel_reserve_view(op))) {
+        return iree_ok_status();
+      }
+    } else if (action->kind != LOOM_CHANNEL_PLAN_ACTION_KIND_FANOUT ||
+               loom_channel_plan_admission(
+                   plan, loom_channel_fanout_read(op)) != read) {
+      return iree_ok_status();
+    }
+  }
+  indexed->destinations = destinations;
+  indexed->destination_count = destination_count;
+  return iree_ok_status();
+}
+
 // The controlling acquisition spans every record loop. An outer counted
 // loop can advance through displacements and optional lengths.
 static iree_status_t loom_pipeline_indexed_transport(
-    iree_arena_allocator_t* arena,
+    const loom_module_t* module, iree_arena_allocator_t* arena,
     const loom_value_fact_cfg_region_t* structure,
     const loom_kernel_async_stream_t* const* block_streams,
-    const loom_pipeline_transport_step_t* steps, const loom_op_t* load,
-    const loom_op_t* second, loom_pipeline_worker_t* worker) {
+    const loom_pipeline_transport_step_t* steps, iree_host_size_t count,
+    const loom_op_t* load, const loom_op_t* second,
+    loom_pipeline_worker_t* worker) {
+  const loom_pipeline_transport_step_t* release = &steps[count - 1];
+  // The finite credit summary stops at copy and fanout. In that case
+  // prove completion within the producing iteration before retaining it.
+  const bool forwards = count > 6;
   if (steps[0].scope != LOOM_CFG_LOOP_NEST_NONE ||
-      steps[5].scope != LOOM_CFG_LOOP_NEST_NONE ||
-      !loom_channel_release_isa(steps[5].op) ||
+      release->scope != LOOM_CFG_LOOP_NEST_NONE ||
+      !loom_channel_release_isa(release->op) ||
       loom_channel_plan_admission(&worker->channels,
-                                  loom_channel_release_read(steps[5].op)) !=
+                                  loom_channel_release_read(release->op)) !=
           loom_channel_acquire_read(steps[0].op) ||
-      worker->completion.requirement !=
-          LOOM_CHANNEL_COMPLETION_REQUIREMENT_NONE) {
+      (worker->completion.requirement !=
+           LOOM_CHANNEL_COMPLETION_REQUIREMENT_NONE &&
+       !(forwards && worker->completion.requirement ==
+                         LOOM_CHANNEL_COMPLETION_REQUIREMENT_ACTION))) {
     return iree_ok_status();
   }
   const uint16_t block = load->parent_block->region_index;
@@ -1152,6 +1212,13 @@ static iree_status_t loom_pipeline_indexed_transport(
   if (segments > 1 && steps[2].scope == scope && !indexed.phase.byte_stride) {
     indexed.phase.period = 1;
   }
+  if (forwards) {
+    IREE_RETURN_IF_ERROR(loom_pipeline_indexed_destinations(
+        module, arena, &worker->channels, steps + 5, count - 6, &indexed));
+    if (!indexed.destination_count) {
+      return iree_ok_status();
+    }
+  }
   loom_pipeline_indexed_transport_t* retained;
   IREE_RETURN_IF_ERROR(
       iree_arena_allocate(arena, sizeof(*retained), (void**)&retained));
@@ -1167,7 +1234,7 @@ static iree_status_t loom_pipeline_worker_transport(
   const loom_cfg_graph_t* graph = worker->graph;
   const bool bounded =
       worker->execution_counts.path == LOOM_CFG_EXECUTION_PATH_VARIABLE_TRIPS &&
-      worker->asynchronous.streams && worker->channels.action_count == 4;
+      worker->asynchronous.streams && worker->channels.action_count >= 4;
   if ((!worker->asynchronous.streams && !worker->channels.action_count) ||
       (graph->has_cycles && !worker->block_execution_counts &&
        !worker->channel_repeat && !bounded)) {
@@ -1270,11 +1337,20 @@ static iree_status_t loom_pipeline_worker_transport(
     }
   }
   if (load) {
-    if (count != 6) {
+    if (count < 6) {
       return iree_ok_status();
     }
-    return loom_pipeline_indexed_transport(arena, structure, block_streams,
-                                           steps, load, second, worker);
+    IREE_RETURN_IF_ERROR(
+        loom_pipeline_indexed_transport(module, arena, structure, block_streams,
+                                        steps, count, load, second, worker));
+    if (worker->transport.indexed &&
+        worker->transport.indexed->destination_count) {
+      // Forwarding can split into several physical groups. Retain the
+      // external read for the same stability proof as ordinary inputs.
+      worker->transport.streams = streams;
+      worker->transport.stream_count = stream_count;
+    }
+    return iree_ok_status();
   }
   if (bounded && !worker->channel_repeat) {
     return iree_ok_status();

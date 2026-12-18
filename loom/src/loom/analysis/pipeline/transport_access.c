@@ -351,7 +351,7 @@ static loom_memory_space_mask_t loom_pipeline_transport_access_demand(
       }
       continue;
     }
-    if (!worker->graph->has_cycles) {
+    if (!worker->graph->has_cycles && !worker->transport.indexed) {
       const loom_pipeline_transport_phase_t* phase =
           loom_pipeline_transport_single_phase(&worker->transport);
       if (phase) {
@@ -767,7 +767,7 @@ iree_status_t loom_pipeline_prove_transport_access(
         worker->transport.destination_exclusive = false;
       }
     } else if (worker->transport.stream_count &&
-               (worker->graph->has_cycles ||
+               (worker->graph->has_cycles || worker->transport.indexed ||
                 (forwards_inputs &&
                  loom_pipeline_transport_single_phase(&worker->transport)))) {
       loom_local_value_domain_restore(&worker->value_domain);

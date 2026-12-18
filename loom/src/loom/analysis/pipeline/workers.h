@@ -229,6 +229,11 @@ typedef struct loom_pipeline_indexed_transport_t {
   int64_t minimum;
   // Inclusive upper bound on the displacement in the address expression.
   int64_t maximum;
+  // Independent consumers of each complete input record when this worker
+  // immediately copies the published record to other FIFOs.
+  const loom_channel_identity_t* const* destinations;
+  // Number of copies per record. Zero leaves the transfer on its own FIFO.
+  iree_host_size_t destination_count;
 } loom_pipeline_indexed_transport_t;
 
 // One source lifetime feeding independently published records in ordered
@@ -248,8 +253,8 @@ typedef struct loom_pipeline_transport_input_t {
 } loom_pipeline_transport_input_t;
 
 typedef struct loom_pipeline_transport_t {
-  // Alternative to instruction execution for a worker whose only extra
-  // effect is a load of the external base displacement. Excludes steps.
+  // One traversal controlled by a borrowed displacement and optional
+  // length, including any distribution of each record. Excludes steps.
   const loom_pipeline_indexed_transport_t* indexed;
   // All observable sites in structural execution order. Counts in this plan
   // describe one iteration when the worker has a captured channel repeat,
