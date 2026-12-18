@@ -75,7 +75,7 @@ typedef struct loom_bytecode_body_reader_t {
   // Shared module, attribute, and representation materialization state.
   loom_bytecode_body_policy_materializer_t* materializer;
   // Symbol owning every application materialized under this root.
-  loom_op_t* owner;
+  loom_symbol_id_t owner;
   // Root-region-local SSA value namespace and type-binding state.
   loom_bytecode_body_policy_value_scope_t values;
   // True while decoding the entry block owning the predefined values.
@@ -978,7 +978,9 @@ bool LOOM_BYTECODE_BODY_MATERIALIZE_REGION(
       &cursor);
   loom_bytecode_body_reader_t body_reader = {
       .materializer = materializer,
-      .owner = parent_op,
+      .owner = loom_op_defining_symbol_id(
+          builder->module, parent_op,
+          loom_op_vtable(builder->module, parent_op)),
       .low_descriptor_set = low_descriptor_set,
   };
   loom_bytecode_body_policy_initialize_value_scope(

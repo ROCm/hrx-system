@@ -276,13 +276,8 @@ static iree_status_t loom_parser_bind_call_effects(
         !loom_callable_effects_need_binding(use->user_op)) {
       continue;
     }
-    const loom_symbol_id_t owner = use->source_symbol_id;
     IREE_RETURN_IF_ERROR(loom_callable_bindings_record(
-        &bindings,
-        owner != LOOM_SYMBOL_ID_INVALID
-            ? parser->module->symbols.entries[owner].defining_op
-            : NULL,
-        (loom_op_t*)use->user_op));
+        &bindings, use->source_symbol_id, (loom_op_t*)use->user_op));
   }
   return loom_callable_bindings_finish(&bindings, parser->module);
 }
