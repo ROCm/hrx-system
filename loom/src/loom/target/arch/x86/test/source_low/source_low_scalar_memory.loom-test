@@ -42,3 +42,28 @@ low.func.def target<x86.scalar.core>(@target) abi(object_function) @scalar_i32_d
   mov.store.indexed.gpr32 %incremented, %output, %bounded_i {disp32 = 0, scale = 4}
   return
 }
+
+// ====
+
+// The first access folds to a displacement. The second folds one coordinate
+// and keeps the other as a scaled register.
+x86.target<scalar> @target
+
+func.def target(@target) @folded_coordinates(%input: buffer, %output: buffer, %column: index) {
+  %origin = index.constant 0 : offset
+  %row = index.constant 2 : index
+  %source_slot = index.constant 9 : index
+  %destination_column = index.assume %column [range(%column, 0, 3)] : index
+  %input_view = buffer.view %input[%origin] : buffer -> view<20xi32>
+  %output_view = buffer.view %output[%origin] : buffer -> view<5x4xi32>
+  %value = view.load %input_view[%source_slot] : view<20xi32> -> i32
+  view.store %value, %output_view[%row, %destination_column] : i32, view<5x4xi32>
+  func.return
+}
+
+// ----
+low.func.def target<x86.scalar.core>(@target) abi(object_function) @folded_coordinates(%input: reg<x86.gpr64>, %output: reg<x86.gpr64>, %destination_column: reg<x86.gpr64>) asm {
+  %value = mov.load.gpr32 %input {disp32 = 36}
+  mov.store.indexed.gpr32 %value, %output, %destination_column {disp32 = 32, scale = 4}
+  return
+}
