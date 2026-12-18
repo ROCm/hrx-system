@@ -25,18 +25,14 @@ typedef struct loom_vector_packet_load_plan_t {
   loom_op_t* source_op;
   // Optional authored contract result retained by a reporting caller.
   const loom_target_contract_query_result_t* authored_query_result;
-  // View read by the source load.
-  loom_value_id_t view;
-  // First transfer in a split terminal packet, or zero for a flat partition.
-  uint32_t split_tail_start;
   // Original vector type reconstructed from the selected packets.
   loom_type_t vector_type;
-  // Borrowed scalar SSA address operands, unchanged through emission.
-  loom_value_slice_t dynamic_indices;
-  // Borrowed immutable logical origin indices.
-  loom_attribute_t static_indices;
+  // View and coordinates retained through selection and emission.
+  loom_vector_packet_address_t address;
   // Authored cache policy forwarded to the generated reads.
   loom_vector_memory_cache_policy_t cache_policy;
+  // First transfer in a split terminal packet, or zero for a flat partition.
+  uint32_t split_tail_start;
   // Number of vector packets, including a possible scalar-built suffix.
   uint32_t component_count;
   // Number of scalar loads in the terminal suffix, or zero.

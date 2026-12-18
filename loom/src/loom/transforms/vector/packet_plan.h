@@ -352,29 +352,50 @@ bool loom_vector_packet_table_lookup_shape(
 loom_type_t loom_vector_packet_type(loom_type_t vector_type,
                                     uint32_t lane_count);
 
-// Checks the last scalar origin once. Any finer transfer or irregular
-// partition begins at a subset of the same logical lane origins.
-bool loom_vector_packet_memory_can_build_chunk_origins(
-    const loom_target_legalization_context_t* context,
-    const loom_vector_memory_footprint_t* footprint, uint32_t lane_count);
+// Dense transfers have one origin per view axis. INT64_MIN marks an
+// index-typed dynamic operand, already ordered by axis in verified IR.
+// Every partition starts at a subset of these scalar lane origins.
+static inline bool loom_vector_packet_memory_can_build_chunk_origins(
+    const loom_vector_memory_footprint_t* footprint, uint32_t lane_count) {
+  const loom_attribute_t indices = footprint->static_indices;
+  return indices.i64_array[indices.count - 1u] <=
+         INT64_MAX - (int64_t)(lane_count - 1u);
+}
 
-iree_status_t loom_vector_packet_memory_build_chunk_origin(
-    loom_target_legalization_context_t* context,
-    loom_value_slice_t source_dynamic_indices,
-    loom_attribute_t source_static_indices, const loom_op_t* memory_op,
-    uint32_t lane_offset, const loom_value_id_t** out_dynamic_indices,
-    iree_host_size_t* out_dynamic_index_count,
-    const int64_t** out_static_indices,
-    iree_host_size_t* out_static_index_count, bool* out_built);
+// Borrowed coordinates of a dense transfer. After selection no layout
+// facts or footprint analysis are needed to advance along the final axis.
+typedef struct loom_vector_packet_address_t {
+  // Full-rank coordinates with INT64_MIN for each dynamic axis.
+  const int64_t* static_indices;
+  // SSA indices of the dynamic axes, in axis order.
+  const loom_value_id_t* dynamic_indices;
+  // Typed view being accessed.
+  loom_value_id_t view;
+  // Number of axes in the view.
+  uint16_t rank;
+  // Number of dynamic SSA indices.
+  uint16_t dynamic_count;
+} loom_vector_packet_address_t;
 
-iree_status_t loom_vector_packet_memory_build_dynamic_chunk_origin(
-    loom_target_legalization_context_t* context,
-    const loom_vector_memory_footprint_t* footprint, const loom_op_t* memory_op,
-    loom_value_id_t dynamic_lane_offset,
-    const loom_value_id_t** out_dynamic_indices,
-    iree_host_size_t* out_dynamic_index_count,
-    const int64_t** out_static_indices,
-    iree_host_size_t* out_static_index_count);
+static inline loom_vector_packet_address_t loom_vector_packet_address(
+    const loom_vector_memory_footprint_t* footprint) {
+  const loom_vector_packet_address_t address = {
+      .static_indices = footprint->static_indices.i64_array,
+      .dynamic_indices = footprint->dynamic_indices.values,
+      .view = footprint->view,
+      .rank = footprint->static_indices.count,
+      .dynamic_count = footprint->dynamic_indices.count,
+  };
+  return address;
+}
+
+// Advances a copy of the selected address by |dynamic_offset|, or by
+// |static_offset| when the dynamic value is absent. Changed arrays belong to
+// the builder arena. Unchanged arrays still borrow their original storage.
+iree_status_t loom_vector_packet_advance_address(
+    loom_builder_t* builder, loom_location_id_t location,
+    uint32_t static_offset, loom_value_id_t dynamic_offset,
+    loom_vector_packet_address_t* address);
 
 const loom_fact_context_t* loom_vector_packet_fact_context(
     const loom_target_legalization_context_t* context);

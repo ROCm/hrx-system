@@ -117,29 +117,6 @@ static bool loom_vector_packet_dynamic_element_operation_count(
                                     out_operation_count);
 }
 
-static iree_status_t loom_vector_packet_build_memory_origin(
-    loom_target_legalization_context_t* context,
-    const loom_vector_memory_footprint_t* footprint, const loom_op_t* source_op,
-    const loom_vector_packet_slice_t* slice,
-    const loom_value_id_t** out_dynamic_indices,
-    iree_host_size_t* out_dynamic_index_count,
-    const int64_t** out_static_indices,
-    iree_host_size_t* out_static_index_count) {
-  if (slice->dynamic_lane_offset != LOOM_VALUE_ID_INVALID) {
-    return loom_vector_packet_memory_build_dynamic_chunk_origin(
-        context, footprint, source_op, slice->dynamic_lane_offset,
-        out_dynamic_indices, out_dynamic_index_count, out_static_indices,
-        out_static_index_count);
-  }
-  bool origin_built = false;
-  IREE_RETURN_IF_ERROR(loom_vector_packet_memory_build_chunk_origin(
-      context, footprint->dynamic_indices, footprint->static_indices, source_op,
-      slice->static_lane_offset, out_dynamic_indices, out_dynamic_index_count,
-      out_static_indices, out_static_index_count, &origin_built));
-  IREE_ASSERT_TRUE(origin_built);
-  return iree_ok_status();
-}
-
 static iree_status_t loom_vector_packet_preserve_memory_loads_impl(
     loom_vector_packetization_t* packetization,
     const loom_vector_packet_shape_t* shape,
@@ -353,13 +330,10 @@ static iree_status_t loom_vector_packet_materialize_memory_load(
   IREE_ASSERT_TRUE(cache_policy_described);
   (void)cache_policy_described;
 
-  const loom_value_id_t* dynamic_indices = NULL;
-  iree_host_size_t dynamic_index_count = 0;
-  const int64_t* static_indices = NULL;
-  iree_host_size_t static_index_count = 0;
-  IREE_RETURN_IF_ERROR(loom_vector_packet_build_memory_origin(
-      context, &footprint, op, slice, &dynamic_indices, &dynamic_index_count,
-      &static_indices, &static_index_count));
+  loom_vector_packet_address_t address = loom_vector_packet_address(&footprint);
+  IREE_RETURN_IF_ERROR(loom_vector_packet_advance_address(
+      &context->rewriter->builder, op->location, slice->static_lane_offset,
+      slice->dynamic_lane_offset, &address));
   const loom_type_t packet_type =
       loom_vector_packet_type(packetized_value->source_type, slice->lane_count);
   if (loom_vector_packet_is_scalar_lane(packetization->policy, packet_type,
@@ -369,10 +343,10 @@ static iree_status_t loom_vector_packet_materialize_memory_load(
     loom_op_t* scalar_load_op = NULL;
     IREE_RETURN_IF_ERROR(loom_view_load_build(
         &context->rewriter->builder, cache_policy.build_flags,
-        loom_vector_load_memory_flags(op), footprint.view, dynamic_indices,
-        dynamic_index_count, static_indices, static_index_count,
-        cache_policy.cache_scope, cache_policy.cache_temporal, scalar_type,
-        op->location, &scalar_load_op));
+        loom_vector_load_memory_flags(op), address.view,
+        address.dynamic_indices, address.dynamic_count, address.static_indices,
+        address.rank, cache_policy.cache_scope, cache_policy.cache_temporal,
+        scalar_type, op->location, &scalar_load_op));
     loom_op_t* splat_op = NULL;
     IREE_RETURN_IF_ERROR(loom_vector_splat_build(
         &context->rewriter->builder, loom_view_load_result(scalar_load_op),
@@ -384,8 +358,8 @@ static iree_status_t loom_vector_packet_materialize_memory_load(
   loom_op_t* packet_op = NULL;
   IREE_RETURN_IF_ERROR(loom_vector_load_build(
       &context->rewriter->builder, cache_policy.build_flags,
-      loom_vector_load_memory_flags(op), footprint.view, dynamic_indices,
-      dynamic_index_count, static_indices, static_index_count,
+      loom_vector_load_memory_flags(op), address.view, address.dynamic_indices,
+      address.dynamic_count, address.static_indices, address.rank,
       cache_policy.cache_scope, cache_policy.cache_temporal, packet_type,
       op->location, &packet_op));
   packetized_value->packet.vector = loom_vector_load_result(packet_op);
@@ -765,13 +739,11 @@ iree_status_t loom_vector_packet_store(
     const loom_vector_packet_slice_t* slice, loom_vector_packet_value_t packet,
     loom_vector_memory_cache_policy_t store_cache_policy, loom_op_t* store_op) {
   loom_target_legalization_context_t* context = packetization->context;
-  const loom_value_id_t* dynamic_indices = NULL;
-  iree_host_size_t dynamic_index_count = 0;
-  const int64_t* static_indices = NULL;
-  iree_host_size_t static_index_count = 0;
-  IREE_RETURN_IF_ERROR(loom_vector_packet_build_memory_origin(
-      context, store_footprint, store_op, slice, &dynamic_indices,
-      &dynamic_index_count, &static_indices, &static_index_count));
+  loom_vector_packet_address_t address =
+      loom_vector_packet_address(store_footprint);
+  IREE_RETURN_IF_ERROR(loom_vector_packet_advance_address(
+      &context->rewriter->builder, store_op->location,
+      slice->static_lane_offset, slice->dynamic_lane_offset, &address));
   if (packet.vector == LOOM_VALUE_ID_INVALID ||
       loom_vector_packet_is_scalar_lane(packetization->policy,
                                         store_footprint->vector_type,
@@ -782,18 +754,18 @@ iree_status_t loom_vector_packet_store(
     loom_op_t* scalar_store_op = NULL;
     return loom_view_store_build(
         &context->rewriter->builder, store_cache_policy.build_flags,
-        loom_vector_store_memory_flags(store_op), scalar, store_footprint->view,
-        dynamic_indices, dynamic_index_count, static_indices,
-        static_index_count, store_cache_policy.cache_scope,
+        loom_vector_store_memory_flags(store_op), scalar, address.view,
+        address.dynamic_indices, address.dynamic_count, address.static_indices,
+        address.rank, store_cache_policy.cache_scope,
         store_cache_policy.cache_temporal, store_op->location,
         &scalar_store_op);
   }
   loom_op_t* packet_store_op = NULL;
   IREE_RETURN_IF_ERROR(loom_vector_store_build(
       &context->rewriter->builder, store_cache_policy.build_flags,
-      loom_vector_store_memory_flags(store_op), packet.vector,
-      store_footprint->view, dynamic_indices, dynamic_index_count,
-      static_indices, static_index_count, store_cache_policy.cache_scope,
+      loom_vector_store_memory_flags(store_op), packet.vector, address.view,
+      address.dynamic_indices, address.dynamic_count, address.static_indices,
+      address.rank, store_cache_policy.cache_scope,
       store_cache_policy.cache_temporal, store_op->location, &packet_store_op));
   return iree_ok_status();
 }

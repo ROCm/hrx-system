@@ -441,3 +441,28 @@ func.def @streamed_product(%data: view<254xi32>) {
   vector.store %15, %data[252] : vector<2xi32>, view<254xi32>
   func.return
 }
+
+// ====
+// RUN: pass target=x86:avx2 target-legalize{mode=eager,policy=require-native},canonicalize,dce
+
+// Only the trailing coordinate changes between the two packets. The
+// input and output have different mixes of static and dynamic axes.
+func.def @packet_origins(%input: view<3x4x24xi32>, %output: view<3x4x24xi32>, %row: index, %column: index) {
+  %values = vector.load %input[%row, 1, %column] : view<3x4x24xi32> -> vector<16xi32>
+  %square = vector.muli %values, %values : vector<16xi32>
+  vector.store %square, %output[%row, 2, 3] : vector<16xi32>, view<3x4x24xi32>
+  func.return
+}
+
+// ----
+func.def @packet_origins(%input: view<3x4x24xi32>, %output: view<3x4x24xi32>, %row: index, %column: index) {
+  %6 = vector.load %input[%row, 1, %column] : view<3x4x24xi32> -> vector<8xi32>
+  %7 = index.constant 8 : index
+  %8 = index.add %column, %7 : index
+  %9 = vector.load %input[%row, 1, %8] : view<3x4x24xi32> -> vector<8xi32>
+  %11 = vector.muli %6, %6 : vector<8xi32>
+  %12 = vector.muli %9, %9 : vector<8xi32>
+  vector.store %11, %output[%row, 2, 3] : vector<8xi32>, view<3x4x24xi32>
+  vector.store %12, %output[%row, 2, 11] : vector<8xi32>, view<3x4x24xi32>
+  func.return
+}

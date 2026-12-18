@@ -208,7 +208,7 @@ iree_status_t loom_vector_packet_store_supports_partition(
                                             &store_lane_count)) {
     return iree_ok_status();
   }
-  if (!loom_vector_packet_memory_can_build_chunk_origins(context, &footprint,
+  if (!loom_vector_packet_memory_can_build_chunk_origins(&footprint,
                                                          store_lane_count)) {
     return iree_ok_status();
   }
@@ -280,7 +280,7 @@ static iree_status_t loom_vector_packet_legalize_partition_store(
                                             &store_lane_count)) {
     return iree_ok_status();
   }
-  if (!loom_vector_packet_memory_can_build_chunk_origins(context, footprint,
+  if (!loom_vector_packet_memory_can_build_chunk_origins(footprint,
                                                          store_lane_count)) {
     return iree_ok_status();
   }
@@ -565,7 +565,7 @@ static iree_status_t loom_vector_packet_try_stream_tuple(
         footprint.kind != LOOM_VECTOR_MEMORY_FOOTPRINT_DENSE ||
         !loom_vector_memory_cache_policy_from_op(context->module, next,
                                                  &second.cache) ||
-        !loom_vector_packet_memory_can_build_chunk_origins(context, &footprint,
+        !loom_vector_packet_memory_can_build_chunk_origins(&footprint,
                                                            shape->lane_count)) {
       return iree_ok_status();
     }
@@ -720,8 +720,8 @@ iree_status_t loom_vector_packet_legalize_store(
     return iree_ok_status();
   }
 
-  if (!loom_vector_packet_memory_can_build_chunk_origins(
-          context, &store_footprint, shape.lane_count)) {
+  if (!loom_vector_packet_memory_can_build_chunk_origins(&store_footprint,
+                                                         shape.lane_count)) {
     return iree_ok_status();
   }
 
