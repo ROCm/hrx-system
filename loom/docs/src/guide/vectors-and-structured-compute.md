@@ -238,6 +238,11 @@ as left-hand, right-hand, initial-accumulator, or result fragments. Logical M,
 N, and K dimensions remain ordinary SSA values and may be specialized from
 configuration and target facts. Encoded fragments may also carry a schema,
 scale, table, or sparse metadata in the keyed `using` dictionary.
+When computing the rows of a matrix, `interval = %cycles : index`
+in that dictionary guides the scheduling of partial register writes.
+It leaves the representation and arithmetic unchanged. See
+[tuning loop schedules](../workflows/tune-loop-schedules.md) for how
+to combine the interval with read-ahead.
 
 Strided views also express broadcasts into fragments. A layout with strides
 `[0, 1]` repeats per-column values across rows, `[1, 0]` repeats per-row values

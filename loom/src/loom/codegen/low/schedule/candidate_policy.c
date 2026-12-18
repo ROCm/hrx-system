@@ -1035,7 +1035,19 @@ void loom_low_schedule_candidate_policy_select(
     (void)loom_low_schedule_ready_frontier_copy_best(
         &ready_policy->frontier, LOOM_LOW_SCHEDULE_READY_VIEW_SOURCE,
         /*capacity=*/1, &out_selection->chosen_node);
-  } else if (state->node_transfer_keys) {
+  } else if (state->node_stage_priorities) {
+    // Prefer a ready producer with an explicit interval, then fall through
+    // to transfer and pressure scoring once that stream has drained.
+    uint32_t head;
+    (void)loom_low_schedule_ready_frontier_copy_best(
+        &ready_policy->frontier, LOOM_LOW_SCHEDULE_READY_VIEW_SOURCE,
+        /*capacity=*/1, &head);
+    if (state->node_stage_priorities[head] != 0) {
+      out_selection->chosen_node = head;
+    }
+  }
+  if (out_selection->chosen_node == LOOM_LOW_SCHEDULE_NODE_NONE &&
+      state->node_transfer_keys) {
     uint32_t first;
     (void)loom_low_schedule_ready_frontier_copy_best(
         &ready_policy->frontier, LOOM_LOW_SCHEDULE_READY_VIEW_SCHEDULE,

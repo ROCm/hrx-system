@@ -155,3 +155,37 @@ low.func.def target<amd.xdna.aie4.core>(@core) @stage_pair(%held: reg<aie4.x x10
 // ----
 spills: 0
 materialized traffic: stores=0 reloads=0
+
+// ====
+// RUN: emit low-schedule-query @overlap strategy=resource-stall issue=*
+
+aie4.target<core> @core
+
+// Start the second row's load first to cover two dependent additions.
+// The partial writes can then issue on consecutive cycles in row order.
+low.func.def target<amd.xdna.aie4.core>(@core) @overlap(%source: reg<aie4.p>) -> (reg<aie4.i>, reg<aie4.za>) asm {
+  %a = load.y %source, 0
+  %b = load.y %source, 128
+  %double = vadd.32.y %b, %b
+  %triple = vadd.32.y %double, %b
+  low.schedule.begin interval(1)
+  %start = mov.i 0
+  %mode = mov.intmode 2
+  %next, %prefix = stage.za %start, %a, %mode
+  %end, %panel = stage.za %next, %triple, %mode
+  low.schedule.end
+  return %end, %panel
+}
+
+// ----
+node 0 issue-cycle: 1
+node 1 issue-cycle: 0
+node 2 issue-cycle: 5
+node 3 issue-cycle: 6
+node 4 issue-cycle: 1
+node 5 issue-cycle: 1
+node 6 issue-cycle: 6
+node 7 issue-cycle: 6
+node 8 issue-cycle: 7
+node 9 issue-cycle: 7
+node 10 issue-cycle: 8

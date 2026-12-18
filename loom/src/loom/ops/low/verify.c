@@ -1610,6 +1610,15 @@ iree_status_t loom_low_schedule_control_verify(
     const loom_module_t* module, const loom_op_t* op,
     iree_diagnostic_emitter_t emitter) {
   if (op->parent_op != NULL && loom_low_executable_def_isa(op->parent_op)) {
+    if (loom_low_schedule_begin_isa(op)) {
+      const int64_t interval = loom_low_schedule_begin_interval(op);
+      if (interval < 0 || interval > UINT32_MAX) {
+        return loom_low_emit_attr_value_error(
+            op, loom_low_schedule_begin_interval_diagnostic_ref(),
+            IREE_SV("interval"), interval, IREE_SV("u32 issue cycles"),
+            emitter);
+      }
+    }
     return iree_ok_status();
   }
   return loom_low_emit_block_placement_error(

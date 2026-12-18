@@ -19,11 +19,13 @@
 #include "loom/codegen/low/lower/rule_source_memory.h"
 #include "loom/codegen/low/lower/rule_source_memory_plan.h"
 #include "loom/codegen/low/lower/rule_value.h"
+#include "loom/error/error_catalog.h"
 #include "loom/ir/context.h"
 #include "loom/ir/float_facts.h"
 #include "loom/ir/module.h"
 #include "loom/ops/cfg/ops.h"
 #include "loom/ops/low/ops.h"
+#include "loom/ops/vector/fragment.h"
 #include "loom/target/registers.h"
 
 typedef struct loom_low_lower_rule_source_t {
@@ -1675,6 +1677,47 @@ static iree_status_t loom_low_lower_rule_plan_alias_types(
   return iree_ok_status();
 }
 
+// The primary descriptor identifies a fragment lowered as partial register
+// writes. Aliases, loads, and other native representations need no scope.
+static iree_status_t loom_low_lower_rule_plan_fragment_interval(
+    loom_low_lower_context_t* context, const loom_low_lower_rule_t* rule,
+    loom_low_lower_selected_plan_t* selected_plan,
+    loom_low_lower_resolved_emit_t* resolved_emits,
+    loom_value_id_t interval_id) {
+  const uint16_t primary = loom_low_lower_rule_primary_emit_ordinal(rule);
+  if (primary == LOOM_LOW_LOWER_RULE_PRIMARY_EMIT_NONE) {
+    return iree_ok_status();
+  }
+  const uint32_t ordinal = loom_low_descriptor_set_descriptor_ordinal(
+      context->descriptor_set, resolved_emits[primary].descriptor.descriptor);
+  const loom_low_descriptor_view_t* descriptor =
+      loom_low_descriptor_set_descriptor_view_at(context->descriptor_set,
+                                                 ordinal);
+  if (!iree_any_bit_set(descriptor->instruction_class_flags,
+                        LOOM_LOW_INSTRUCTION_CLASS_FLAG_REGISTER_STAGE)) {
+    return iree_ok_status();
+  }
+  const loom_value_facts_t facts = loom_value_fact_table_lookup(
+      loom_low_lower_context_fact_table(context), interval_id);
+  int64_t interval = 0;
+  if (!loom_value_facts_as_exact_i64(facts, &interval) || interval < 0 ||
+      interval > UINT32_MAX) {
+    const loom_diagnostic_param_t params[] = {
+        loom_param_string(IREE_SV("operand")),
+        loom_param_string(IREE_SV("interval")),
+        loom_param_string(IREE_SV("fragment.interval.static_u32_cycles")),
+    };
+    return loom_low_lower_emit_target_context_error(
+        context, selected_plan->source_op, LOOM_ERR_TARGET_003, params,
+        IREE_ARRAYSIZE(params));
+  }
+  if (interval) {
+    selected_plan->flags |= LOOM_LOW_LOWER_SELECTED_PLAN_FRAGMENT_INTERVAL;
+    *(uint32_t*)(resolved_emits + rule->emit_count) = (uint32_t)interval;
+  }
+  return iree_ok_status();
+}
+
 iree_status_t loom_low_lower_rule_plan_finalize(
     loom_low_lower_context_t* context,
     loom_low_lower_rule_source_memory_plan_builder_t* source_memory_builder,
@@ -1709,8 +1752,13 @@ iree_status_t loom_low_lower_rule_plan_finalize(
   // u32 words per row. Even with feedback and alignment each row occupies
   // less than 2 KiB, so every byte offset fits in the retained 28 bits.
   // Payload alignment permits the next row to carry named attributes.
+  const loom_value_id_t interval_id =
+      !elided && loom_vector_fragment_isa(source_op)
+          ? loom_vector_fragment_interval(context->module, source_op)
+          : LOOM_VALUE_ID_INVALID;
   const uint32_t rows_size = (uint32_t)iree_host_align(
-      rule->emit_count * sizeof(loom_low_lower_resolved_emit_t),
+      rule->emit_count * sizeof(loom_low_lower_resolved_emit_t) +
+          (interval_id != LOOM_VALUE_ID_INVALID ? sizeof(uint32_t) : 0),
       iree_alignof(loom_named_attr_t));
   uint32_t allocation_size = rows_size;
   for (uint16_t i = 0; i < rule->emit_count; ++i) {
@@ -1889,5 +1937,9 @@ iree_status_t loom_low_lower_rule_plan_finalize(
     data += data_size;
   }
   selected_plan->data.rule.resolved_emits = resolved_emits;
+  if (interval_id != LOOM_VALUE_ID_INVALID) {
+    return loom_low_lower_rule_plan_fragment_interval(
+        context, rule, selected_plan, resolved_emits, interval_id);
+  }
   return iree_ok_status();
 }

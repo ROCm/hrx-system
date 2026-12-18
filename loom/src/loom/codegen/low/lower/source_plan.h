@@ -73,6 +73,8 @@ enum loom_low_lower_selected_plan_flag_bits_e {
   LOOM_LOW_LOWER_SELECTED_PLAN_RULE_VOLATILE = (uint8_t)1u << 3,
   // The rule's memory packets implement the requested locality preference.
   LOOM_LOW_LOWER_SELECTED_PLAN_RULE_CACHE_POLICY = (uint8_t)1u << 4,
+  // A nonzero issue interval follows the resolved emit array as a u32.
+  LOOM_LOW_LOWER_SELECTED_PLAN_FRAGMENT_INTERVAL = (uint8_t)1u << 5,
 };
 typedef uint8_t loom_low_lower_selected_plan_flags_t;
 

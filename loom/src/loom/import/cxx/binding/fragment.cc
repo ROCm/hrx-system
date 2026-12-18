@@ -70,7 +70,7 @@ std::vector<loom_string_id_t> require_named_operands(
                        "fragment named operands must be a flat record");
   }
   const size_t maximum =
-      LOOM_ENCODING_AUXILIARY_KEY_COUNT_ + static_cast<size_t>(permits_schema);
+      LOOM_ENCODING_AUXILIARY_KEY_COUNT_ + (permits_schema ? 2 : 0);
   if (record->members.size() > maximum) {
     diagnostics.reject(unit, owner, "too many fragment named operands");
   }
@@ -80,7 +80,11 @@ std::vector<loom_string_id_t> require_named_operands(
   bool has_auxiliary = false;
   for (const auto& member : record->members) {
     auto name = cxx::to_string(member.source->name());
-    if (name == "schema") {
+    if (permits_schema && name == "interval") {
+      if (!types.is_index(member.type(), owner)) {
+        diagnostics.reject(unit, owner, "fragment interval must be an index");
+      }
+    } else if (name == "schema") {
       const auto& partition = types.partition(member.type(), owner);
       if (!permits_schema || partition.kind != ValueKind::Encoding ||
           static_cast<const EncodingPartition&>(partition).role !=
@@ -341,7 +345,7 @@ std::optional<Value> FragmentIntrinsic::call(
   const loom_value_id_t rows = shape_values[shape_.rank - 2];
   const loom_value_id_t columns = shape_values[shape_.rank - 1];
 
-  std::array<loom_named_value_t, LOOM_ENCODING_AUXILIARY_KEY_COUNT_ + 1>
+  std::array<loom_named_value_t, LOOM_ENCODING_AUXILIARY_KEY_COUNT_ + 2>
       named_operands;
   auto bind_named = [&](Value record) {
     auto components = record.components();

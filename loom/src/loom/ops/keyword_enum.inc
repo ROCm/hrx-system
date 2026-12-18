@@ -103,3 +103,4 @@
   LOOM_KW_PEERS = 94,  // "peers"
   LOOM_KW_CATCH = 95,  // "catch"
   LOOM_KW_FINALLY = 96,  // "finally"
+  LOOM_KW_INTERVAL = 97,  // "interval"

@@ -185,6 +185,21 @@ static uint64_t loom_low_schedule_ready_storage_key(
                              : 1u + (uint64_t)(UINT16_MAX - relation_count);
 }
 
+// Bank assembly follows the last producer in Low. Eager partial writes
+// release their registers early. A requested interval further ranks their
+// producers ahead of unrelated work. Equal keys retain source order.
+static uint32_t loom_low_schedule_ready_source_key(
+    const loom_low_schedule_build_state_t* state, uint32_t node_index) {
+  const bool staged =
+      iree_any_bit_set(state->nodes[node_index].flags,
+                       LOOM_LOW_SCHEDULE_NODE_FLAG_REGISTER_STAGE);
+  if (state->node_stage_priorities == NULL) {
+    return staged ? 0 : node_index;
+  }
+  const uint32_t priority = state->node_stage_priorities[node_index];
+  return UINT32_MAX - (priority ? priority : staged);
+}
+
 loom_low_schedule_ready_keys_t loom_low_schedule_pressure_ready_keys(
     const loom_low_schedule_build_state_t* state,
     loom_low_schedule_pressure_state_t* pressure_state, uint32_t node_index) {
@@ -192,15 +207,8 @@ loom_low_schedule_ready_keys_t loom_low_schedule_pressure_ready_keys(
   return (loom_low_schedule_ready_keys_t){
       .values =
           {
-              // Bank assembly follows the last payload producer in Low.
-              // Deferring its first write until then could keep an entire
-              // bank live in ordinary registers. Nominate ready partial
-              // writes and their setup, preserving all graph dependencies.
               [LOOM_LOW_SCHEDULE_READY_VIEW_SOURCE] =
-                  iree_any_bit_set(node->flags,
-                                   LOOM_LOW_SCHEDULE_NODE_FLAG_REGISTER_STAGE)
-                      ? 0
-                      : node_index,
+                  loom_low_schedule_ready_source_key(state, node_index),
               [LOOM_LOW_SCHEDULE_READY_VIEW_PRESSURE] =
                   loom_low_schedule_pressure_ready_key(state, pressure_state,
                                                        node_index),
@@ -573,10 +581,15 @@ void loom_low_schedule_pressure_compute_node_priorities(
                        LOOM_LOW_SCHEDULE_FLAG_RETAIN_SOURCE_REGISTER_FIT);
   uint32_t source_range_start = (uint32_t)node_count;
   uint32_t source_range_end = (uint32_t)node_count;
+  uint32_t* stage_priorities = state->node_stage_priorities;
+  uint32_t next_stage_priority = 0;
   for (iree_host_size_t i = node_count; i > 0; --i) {
     const uint32_t node_index = (uint32_t)(i - 1);
     if (node_index < source_range_start) {
       source_range_end = node_index + 1;
+      // Rank backwards from the last timed transfer in this freely
+      // reorderable range. Zero and one are ordinary source priorities.
+      next_stage_priority = 2;
       source_range_start =
           loom_low_schedule_source_range_start(state, node_index);
       if (state->node_transfer_keys) {
@@ -587,6 +600,12 @@ void loom_low_schedule_pressure_compute_node_priorities(
     loom_low_schedule_node_t* node = &state->nodes[node_index];
     const loom_low_schedule_block_t* block_record =
         &state->blocks[node->block_index];
+    if (stage_priorities && stage_priorities[node_index]) {
+      const uint32_t interval = stage_priorities[node_index];
+      stage_priorities[node_index] = next_stage_priority;
+      next_stage_priority =
+          iree_math_saturating_add_u32(next_stage_priority, interval);
+    }
     if (node_index == block_record->node_start + block_record->node_count - 1) {
       loom_low_schedule_storage_lifetimes_set_forwarded_values(
           state, node->block_index, true);
@@ -685,11 +704,24 @@ void loom_low_schedule_pressure_compute_node_priorities(
         }
         has_effect_consumer |=
             dependency->kind == LOOM_LOW_SCHEDULE_DEPENDENCY_EFFECT;
+        const uint32_t issue_separation_cycles =
+            dependency->minimum_issue_separation_cycles > 0
+                ? (uint32_t)dependency->minimum_issue_separation_cycles
+                : 0;
+        // A shared input must serve its earliest scheduled consumer. Scope
+        // starts also need to be ready for their first member. None of these
+        // preferences change the release cycle of an instruction.
+        if (stage_priorities && dependency->consumer_node < source_range_end &&
+            stage_priorities[dependency->consumer_node] &&
+            (dependency->kind == LOOM_LOW_SCHEDULE_DEPENDENCY_SSA ||
+             loom_low_schedule_begin_isa(node->op))) {
+          const uint32_t priority = iree_math_saturating_add_u32(
+              stage_priorities[dependency->consumer_node],
+              issue_separation_cycles);
+          stage_priorities[node_index] =
+              iree_max(stage_priorities[node_index], priority);
+        }
         if (state->node_critical_path_cycles != NULL) {
-          const uint32_t issue_separation_cycles =
-              dependency->minimum_issue_separation_cycles > 0
-                  ? (uint32_t)dependency->minimum_issue_separation_cycles
-                  : 0;
           const uint32_t dependency_path_cycles = iree_math_saturating_add_u32(
               issue_separation_cycles,
               state->node_critical_path_cycles[dependency->consumer_node]);

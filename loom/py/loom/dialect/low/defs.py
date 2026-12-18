@@ -32,6 +32,7 @@ from loom.assembly import (
     BindingList,
     BlockArgs,
     BlockRef,
+    Clause,
     Flags,
     FormatElement,
     FuncArgs,
@@ -2055,12 +2056,18 @@ low_schedule_begin = Op(
         "at control-flow joins and balance at function exits. Controls appear "
         "directly in Low executable body blocks; scopes may span CFG edges. "
         "Inlining expands schedule(phased) helpers into explicit begin/end "
-        "controls so each invocation retains its own phases."
+        "controls so each invocation retains its own phases. An optional "
+        "interval sets the preferred issue spacing, in target cycles, "
+        "between partial register writes in this scope. It prioritizes "
+        "ready producers without introducing delays or dependencies."
     ),
+    attrs=[AttrDef("interval", ATTR_TYPE_I64, optional=True)],
     verify="loom_low_schedule_control_verify",
     traits=[HINT],
-    format=[],
-    examples=["low.schedule.begin"],
+    format=[
+        OptionalGroup([Clause("interval", Attr("interval"))], anchor="interval"),
+    ],
+    examples=["low.schedule.begin", "low.schedule.begin interval(4)"],
 )
 
 low_schedule_phase = Op(

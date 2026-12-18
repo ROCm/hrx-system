@@ -353,6 +353,9 @@ typedef struct loom_low_schedule_build_state_t {
   loom_low_schedule_resource_demand_t resource_demand;
   // Earliest issue cycle allowed by each node's latency-bearing dependencies.
   uint32_t* node_ready_issue_cycles;
+  // Null unless a scope sets a partial register write interval. Initially
+  // the interval per write, then reverse issue priority per producer.
+  uint32_t* node_stage_priorities;
   // Incremental completion-wait costs for resource-stall candidate scoring.
   uint16_t* node_completion_cost_cycles;
   // Completion latency opened by counter-tracked memory-effect producers.

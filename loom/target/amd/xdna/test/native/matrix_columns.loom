@@ -62,7 +62,7 @@ kernel.def @rows() {
         scf.yield %next : vector<32x128xi8>
       }
       %flat = vector.bitcast %data : vector<32x128xi8> to vector<4096xi8>
-      %decoded = vector.fragment<rhs> %flat shape [%k, %n] using {schema = %b_schema : encoding<schema>} : vector<4096xi8>
+      %decoded = vector.fragment<rhs> %flat shape [%k, %n] using {interval = %unit : index, schema = %b_schema : encoding<schema>} : vector<4096xi8>
       scf.yield %decoded : vector<4096xi8>
     }
     // Byte signedness can change between rows without loading the panel again.

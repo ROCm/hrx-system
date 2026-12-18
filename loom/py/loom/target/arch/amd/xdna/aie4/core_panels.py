@@ -100,7 +100,7 @@ def _panel_rules(descriptor, address_pointer, mode, element, k):
                 descriptor=stage,
                 operands={
                     "dst": index,
-                    "src": ValueRef.operand("inputs", element=part),
+                    "src": ValueRef.operand("inputs", element=part, source_node="rows"),
                     "crIntMMode": control,
                 },
                 results=results,
@@ -109,48 +109,62 @@ def _panel_rules(descriptor, address_pointer, mode, element, k):
             )
         )
         pointer, index = advanced, results["dst_out"]
-    activate = EmitDescriptorOp(
-        descriptor=descriptor(
-            "activate.zb.i4" if k == 2 * _COLUMN_BYTES else "activate.zb"
-        ),
-        results={"zb": ValueRef.result("result", source_node="fragment")},
-        operands={"za": results["za"]},
-        result_types={"zb": DescriptorResultType()},
-        form=DescriptorEmitForm.OP,
+
+    def activation(result):
+        return EmitDescriptorOp(
+            descriptor=descriptor(
+                "activate.zb.i4" if k == 2 * _COLUMN_BYTES else "activate.zb"
+            ),
+            results={"zb": result},
+            operands={"za": results["za"]},
+            result_types={"zb": DescriptorResultType()},
+            form=DescriptorEmitForm.OP,
+        )
+
+    guards = (
+        Guard.enum_attr_equals("role", "rhs"),
+        Guard.value_i64_range("rows", k, k),
+        Guard.value_i64_range("columns", _COLUMNS, _COLUMNS),
+        Guard.value_storage_operand_schema("result", _schema(element, k)),
     )
+    # Consume the interpretation at the read, even when a later store
+    # overwrites the SRAM payload before the first use of the fragment.
     fragment = SourceNode.exclusive_user(
         "fragment",
         source_op=vector.vector_fragment,
         parent_result=ValueRef.result("result"),
         node_operand=ValueRef.operand("data"),
-        guards=(
-            Guard.enum_attr_equals("role", "rhs"),
-            Guard.value_i64_range("rows", k, k),
-            Guard.value_i64_range("columns", _COLUMNS, _COLUMNS),
-            Guard.value_storage_operand_schema("result", _schema(element, k)),
-        ),
+        guards=guards,
     )
-    # Consume the interpretation at the read, even when a later store
-    # overwrites the SRAM payload before the first use of the fragment.
     yield DescriptorRule(
         source_op=vector.vector_load,
         descriptor=load,
         source_nodes=(fragment,),
         guards=access_guards(memory, payload),
-        emit=(*loads, activate),
+        emit=(*loads, activation(ValueRef.result("result", source_node="fragment"))),
     )
+    # Register inputs remain ordinary SSA values until the fragment stages
+    # and activates them. Preserve the fragment's own scheduling policy.
     line = Vector(carrier, lanes=_PART_BYTES // element_bytes)
-    yield DescriptorRule(
+    rows = SourceNode.exclusive_definition(
+        "rows",
         source_op=vector.vector_concat,
-        descriptor=stage,
-        source_nodes=(fragment,),
+        parent_operand=ValueRef.operand("data"),
+        node_result=ValueRef.result("result"),
         guards=(
             Guard.i64_range("axis", 0, 0),
             Guard.operand_segment_count("inputs", count),
             Guard.value_type("result", payload),
             *(Guard.value_type("inputs", line, element=i) for i in range(count)),
         ),
-        emit=(*writes, activate),
+    )
+    yield DescriptorRule(
+        source_op=vector.vector_fragment,
+        descriptor=stage,
+        source_nodes=(rows,),
+        guards=guards,
+        emit=(*writes, activation(ValueRef.result("result"))),
+        priority=1,
     )
     # A Low producer can return an already activated bank. Attach
     # its first interpretation without moving it through SRAM. The

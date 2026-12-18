@@ -1112,12 +1112,28 @@ static iree_status_t loom_low_lower_emit_selected_plan(
         loom_low_lower_selected_plan_rule(&selected_plan);
     IREE_ASSERT(rule_set != NULL);
     IREE_ASSERT(rule != NULL);
+    const bool scoped = iree_any_bit_set(
+        selected_plan.flags, LOOM_LOW_LOWER_SELECTED_PLAN_FRAGMENT_INTERVAL);
+    if (scoped) {
+      const uint32_t interval =
+          *(const uint32_t*)(selected_plan.data.rule.resolved_emits +
+                             rule->emit_count);
+      loom_op_t* begin_op = NULL;
+      IREE_RETURN_IF_ERROR(loom_low_schedule_begin_build(
+          &context->builder, LOOM_LOW_SCHEDULE_BEGIN_BUILD_FLAG_HAS_INTERVAL,
+          interval, emission_op->location, &begin_op));
+    }
     IREE_RETURN_IF_ERROR(loom_low_lower_rule_set_emit_rule(
         context, rule_set, selected_plan.source_op, rule,
         selected_plan.data.rule.resolved_emits,
         loom_low_lower_selected_plan_source_memory(&selected_plan),
         loom_low_lower_selected_plan_source_nodes(&selected_plan),
         selected_plan.selection.rule.source_node_count));
+    if (scoped) {
+      loom_op_t* end_op = NULL;
+      IREE_RETURN_IF_ERROR(loom_low_schedule_end_build(
+          &context->builder, emission_op->location, &end_op));
+    }
   } else if (selected_plan.kind ==
              LOOM_LOW_LOWER_SELECTED_PLAN_DESCRIPTOR_MATRIX) {
     const loom_low_lower_plan_t target_plan =
