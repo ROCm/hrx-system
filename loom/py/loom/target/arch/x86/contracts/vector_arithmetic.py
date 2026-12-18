@@ -11,6 +11,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 
 from loom.dialect.vector import defs as vector
+from loom.target.arch.x86.contracts.integer_product import composed_product_rules
 from loom.target.arch.x86.contracts.integer_shift import avx2_composed_shift_rules
 from loom.target.arch.x86.contracts.integer_unary import integer_unary_rules
 from loom.target.arch.x86.contracts.rule_builders import (
@@ -427,6 +428,7 @@ def avx2_vector_arithmetic_rules(
             float_families=AVX2_FLOAT_BINARY_FAMILIES,
         ),
         *_avx2_qword_extrema_rules(descriptor_lookup),
+        *composed_product_rules(descriptor_lookup, evex=False),
         *avx2_composed_shift_rules(descriptor_lookup),
         *_bitwise_vector_family_rules(
             descriptor_lookup,
@@ -462,6 +464,7 @@ def avx512_vector_arithmetic_rules(
             AVX2_CARRIER_VECTOR_BIT_WIDTHS,
         ),
         *_xmm_count_shift_rules(descriptor_lookup, evex=True),
+        *composed_product_rules(descriptor_lookup, evex=True),
         *direct_vector_family_rules(
             descriptor_lookup,
             descriptor_key_prefix="x86.avx512",

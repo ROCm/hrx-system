@@ -1,7 +1,5 @@
-// Boundary-sized execution witnesses for fixed-width integer arithmetic. Each
-// vector crosses one packet boundary and ends in a maximal partial packet;
-// trailing storage lanes guard partial accesses while scalar loops provide
-// independent semantic oracles.
+// Partial vectors exercise fixed-width arithmetic at packet boundaries.
+// Trailing storage lanes guard the outputs of partial byte stores.
 
 func.def @vector_i8_arithmetic(%lhs_input: buffer, %rhs_input: buffer, %output: buffer) {
   %base = index.constant 0 : offset
@@ -188,6 +186,34 @@ check.scenario @vector_i64_arithmetic_values {
     %output = check.generate.fill value(-81985529216486896) : tensor<24xi64>
     check.compare<@vector_i64_arithmetic, @vector_i64_arithmetic_oracle>(%lhs, %rhs, %output) : (tensor<3xi64>, tensor<3xi64>, tensor<24xi64>) -> () {
       check.expect.bitwise actual(%output) expected(%output) : tensor<24xi64>
+    }
+  }
+  check.return
+}
+
+// Byte products wrap independently. The 64-bit results include carries
+// across bit 31 and overwrite lanes of both original inputs.
+func.def @wrapping_products(%storage: buffer) {
+  %base = index.constant 0 : offset
+  %bytes = buffer.view %storage[%base] : buffer -> view<576xi8>
+  %words = buffer.view %storage[%base] : buffer -> view<72xi64>
+  %left_bytes = vector.load %bytes[0] : view<576xi8> -> vector<64xi8>
+  %right_bytes = vector.load %bytes[64] : view<576xi8> -> vector<64xi8>
+  %byte_products = vector.muli %left_bytes, %right_bytes : vector<64xi8>
+  vector.store %byte_products, %bytes[512] : vector<64xi8>, view<576xi8>
+  %left_words = vector.load %words[0] : view<72xi64> -> vector<32xi64>
+  %right_words = vector.load %words[32] : view<72xi64> -> vector<32xi64>
+  %word_products = vector.muli %left_words, %right_words : vector<32xi64>
+  vector.store %word_products, %words[1] : vector<32xi64>, view<72xi64>
+  func.return
+}
+
+check.scenario @wrapping_product_values {
+  check.trial[4](%trial: index, %entropy: check.entropy) {
+    %seed = check.entropy.read %entropy[%trial] : check.entropy -> i64
+    %storage = check.generate.random.uniform seed(%seed) range(-9223372036854775808 to 9223372036854775807) : tensor<72xi64>
+    check.compare<@wrapping_products>(%storage) : (tensor<72xi64>) -> () {
+      check.expect.bitwise actual(%storage) expected(%storage) : tensor<72xi64>
     }
   }
   check.return
