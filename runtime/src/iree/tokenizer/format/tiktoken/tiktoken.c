@@ -10,7 +10,8 @@
 #include <string.h>
 
 #include "iree/base/internal/base64.h"
-#include "iree/tokenizer/byte_level_tables.h"
+#include "iree/base/internal/unicode.h"
+#include "iree/tokenizer/byte_level_alphabet.h"
 #include "iree/tokenizer/decoder/byte_level.h"
 #include "iree/tokenizer/model/bpe.h"
 #include "iree/tokenizer/regex/compile.h"
@@ -19,9 +20,8 @@
 #include "iree/tokenizer/vocab/vocab.h"
 #include "iree/tokenizer/vocab/vocab_builder.h"
 
-// Maximum raw bytes in a single token. Observed maximum is ~60 bytes in
-// standard encodings. Used consistently by the parser, vocab construction,
-// and merge reconstruction to enforce the same size constraint.
+// One raw byte gives one ByteLevel character and one initial BPE part.
+// Base64 decoding enforces this bound before a spelling enters the model.
 #define IREE_TOKENIZER_TIKTOKEN_MAX_PARTS 256
 
 //===----------------------------------------------------------------------===//
@@ -207,61 +207,6 @@ const iree_tokenizer_tiktoken_config_t* iree_tokenizer_tiktoken_config_by_name(
 // Tiktoken File Parsing
 //===----------------------------------------------------------------------===//
 
-// Parsed entry from a tiktoken line.
-typedef struct iree_tokenizer_tiktoken_entry_t {
-  uint32_t byte_offset;  // Offset into decoded bytes buffer.
-  uint16_t byte_length;  // Length of decoded token bytes.
-} iree_tokenizer_tiktoken_entry_t;
-
-// Parsed tiktoken file: array of entries + contiguous decoded byte storage.
-typedef struct iree_tokenizer_tiktoken_parsed_t {
-  iree_tokenizer_tiktoken_entry_t* entries;
-  iree_host_size_t entry_count;
-  uint8_t* bytes;
-  iree_host_size_t bytes_size;
-  iree_host_size_t bytes_capacity;
-  iree_host_size_t entry_capacity;
-  iree_allocator_t allocator;
-} iree_tokenizer_tiktoken_parsed_t;
-
-static void iree_tokenizer_tiktoken_parsed_free(
-    iree_tokenizer_tiktoken_parsed_t* parsed) {
-  if (!parsed) {
-    return;
-  }
-  iree_allocator_free(parsed->allocator, parsed->entries);
-  iree_allocator_free(parsed->allocator, parsed->bytes);
-  parsed->entries = NULL;
-  parsed->bytes = NULL;
-  parsed->entry_count = 0;
-  parsed->bytes_size = 0;
-}
-
-// Ensures capacity for |minimum_entry_count| entries and |additional_bytes| in
-// the byte buffer.
-static iree_status_t iree_tokenizer_tiktoken_parsed_ensure_capacity(
-    iree_tokenizer_tiktoken_parsed_t* parsed,
-    iree_host_size_t minimum_entry_count, iree_host_size_t additional_bytes) {
-  iree_host_size_t needed_bytes = 0;
-  if (!iree_host_size_checked_add(parsed->bytes_size, additional_bytes,
-                                  &needed_bytes)) {
-    return iree_make_status(IREE_STATUS_OUT_OF_RANGE,
-                            "tiktoken decoded byte storage overflows");
-  }
-  if (minimum_entry_count > parsed->entry_capacity) {
-    IREE_RETURN_IF_ERROR(iree_allocator_grow_array(
-        parsed->allocator, iree_max(1024, minimum_entry_count),
-        sizeof(*parsed->entries), &parsed->entry_capacity,
-        (void**)&parsed->entries));
-  }
-  if (needed_bytes > parsed->bytes_capacity) {
-    IREE_RETURN_IF_ERROR(iree_allocator_grow_array(
-        parsed->allocator, iree_max(4096, needed_bytes),
-        /*element_size=*/1, &parsed->bytes_capacity, (void**)&parsed->bytes));
-  }
-  return iree_ok_status();
-}
-
 static bool iree_tokenizer_tiktoken_config_has_special_id(
     const iree_tokenizer_tiktoken_config_t* config, uint32_t token_id) {
   for (iree_host_size_t i = 0; i < config->special_token_count; ++i) {
@@ -273,40 +218,16 @@ static bool iree_tokenizer_tiktoken_config_has_special_id(
   return false;
 }
 
-// Parses a uint32 from a decimal string view.
-static bool iree_tokenizer_tiktoken_parse_uint32(iree_string_view_t string,
-                                                 uint32_t* out_value) {
-  if (string.size == 0) {
-    return false;
-  }
-  uint64_t value = 0;
-  for (iree_host_size_t i = 0; i < string.size; ++i) {
-    char ch = string.data[i];
-    if (ch < '0' || ch > '9') {
-      return false;
-    }
-    value = value * 10 + (uint64_t)(ch - '0');
-    if (value > UINT32_MAX) {
-      return false;
-    }
-  }
-  *out_value = (uint32_t)value;
-  return true;
-}
-
-// Parses a .tiktoken file into entries and decoded bytes.
-//
-// Format: one line per token, "<base64-encoded-bytes> <rank>\n".
-// Ranks must be monotonically increasing starting from 0. Gaps are permitted
-// only at token IDs reserved by |config| and are represented by zero-length
-// placeholder entries until the configured special token is installed.
+// Each line supplies "<base64-encoded bytes> <rank>". Add the ByteLevel
+// spelling under that ID and keep only the permutation of ranks 0-255.
+// Once sealed, the vocabulary itself supplies the text for reconstruction.
 static iree_status_t iree_tokenizer_tiktoken_parse_file(
     iree_string_view_t data, const iree_tokenizer_tiktoken_config_t* config,
-    iree_allocator_t allocator, iree_tokenizer_tiktoken_parsed_t* out_parsed) {
+    iree_allocator_t allocator, uint16_t byte_to_rank[256],
+    uint32_t* out_rank_count, iree_tokenizer_vocab_builder_t** out_builder) {
+  *out_rank_count = 0;
+  *out_builder = NULL;
   IREE_TRACE_ZONE_BEGIN(z0);
-
-  memset(out_parsed, 0, sizeof(*out_parsed));
-  out_parsed->allocator = allocator;
 
   if (iree_string_view_is_empty(data)) {
     IREE_TRACE_ZONE_END(z0);
@@ -314,11 +235,11 @@ static iree_status_t iree_tokenizer_tiktoken_parse_file(
                             "empty tiktoken input");
   }
 
-  // Stack buffer for base64 decoding of individual tokens. Uses the same
-  // constant as vocab construction and merge reconstruction so the size
-  // constraint is enforced consistently.
   uint8_t decode_buffer[IREE_TOKENIZER_TIKTOKEN_MAX_PARTS];
-
+  char spelling[2 * IREE_TOKENIZER_TIKTOKEN_MAX_PARTS];
+  memset(byte_to_rank, 0xFF, 256 * sizeof(*byte_to_rank));
+  uint32_t next_rank = 0;
+  iree_tokenizer_vocab_builder_t* builder = NULL;
   iree_host_size_t line_number = 0;
   iree_string_view_t remaining = data;
   iree_status_t status = iree_ok_status();
@@ -357,14 +278,14 @@ static iree_status_t iree_tokenizer_tiktoken_parse_file(
 
     // Parse rank.
     uint32_t rank = 0;
-    if (!iree_tokenizer_tiktoken_parse_uint32(rank_part, &rank)) {
+    if (!iree_string_view_atoi_uint32_base(rank_part, 10, &rank)) {
       status = iree_make_status(
           IREE_STATUS_INVALID_ARGUMENT, "line %" PRIhsz ": invalid rank '%.*s'",
-          line_number, (int)rank_part.size, rank_part.data);
+          line_number, (int)iree_min(rank_part.size, 64), rank_part.data);
       break;
     }
 
-    // Validate the token ID domain before using the rank as an array extent.
+    // Ranks must fit in the token ID domain.
     if (rank > (uint32_t)INT32_MAX) {
       status = iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
                                 "line %" PRIhsz ": rank %" PRIu32
@@ -376,17 +297,22 @@ static iree_status_t iree_tokenizer_tiktoken_parse_file(
     // Ranks must increase from the current dense extent. Missing ranks are
     // valid only when the configuration explicitly reserves every ID for a
     // special token (for example p50k_base's <|endoftext|> rank).
-    if (rank < (uint32_t)out_parsed->entry_count) {
+    if (rank < next_rank) {
       status = iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
                                 "line %" PRIhsz ": rank %" PRIu32
                                 " is out of order (expected >= %" PRIu32 ")",
-                                line_number, rank,
-                                (uint32_t)out_parsed->entry_count);
+                                line_number, rank, next_rank);
       break;
     }
-    if (rank > (uint32_t)out_parsed->entry_count) {
-      const iree_host_size_t gap_count =
-          (iree_host_size_t)rank - out_parsed->entry_count;
+    if (rank > next_rank) {
+      if (next_rank < 256) {
+        status = iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                                  "line %" PRIhsz
+                                  ": missing single-byte rank %" PRIu32,
+                                  line_number, next_rank);
+        break;
+      }
+      const iree_host_size_t gap_count = (iree_host_size_t)rank - next_rank;
       if (gap_count > config->special_token_count) {
         status = iree_make_status(
             IREE_STATUS_INVALID_ARGUMENT,
@@ -395,8 +321,7 @@ static iree_status_t iree_tokenizer_tiktoken_parse_file(
             line_number, gap_count, config->special_token_count);
         break;
       }
-      for (uint32_t gap_rank = (uint32_t)out_parsed->entry_count;
-           gap_rank < rank; ++gap_rank) {
+      for (uint32_t gap_rank = next_rank; gap_rank < rank; ++gap_rank) {
         if (!iree_tokenizer_tiktoken_config_has_special_id(config, gap_rank)) {
           status =
               iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
@@ -411,9 +336,6 @@ static iree_status_t iree_tokenizer_tiktoken_parse_file(
       }
     }
 
-    // Base64 decode into a stack buffer. The decode function validates buffer
-    // capacity internally, so tokens exceeding sizeof(decode_buffer) bytes
-    // will fail with an appropriate error.
     iree_host_size_t decoded_length = 0;
     status = iree_base64_decode(
         base64_part, iree_make_byte_span(decode_buffer, sizeof(decode_buffer)),
@@ -423,316 +345,164 @@ static iree_status_t iree_tokenizer_tiktoken_parse_file(
       break;
     }
 
-    if (decoded_length == 0) {
+    if (rank < 256) {
+      // The first 256 ranks are a permutation. In cl100k_base, for
+      // example, rank 0 stands for '!' and a space has rank 220.
+      if (decoded_length != 1) {
+        status = iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                                  "rank %" PRIu32
+                                  " must encode one byte, got %" PRIhsz,
+                                  rank, decoded_length);
+        break;
+      }
+      const uint8_t byte = decode_buffer[0];
+      if (byte_to_rank[byte] != UINT16_MAX) {
+        status = iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                                  "byte 0x%02X mapped by both rank %" PRIu16
+                                  " and rank %" PRIu32,
+                                  byte, byte_to_rank[byte], rank);
+        break;
+      }
+      byte_to_rank[byte] = (uint16_t)rank;
+    } else if (decoded_length < 2) {
       status = iree_make_status(
           IREE_STATUS_INVALID_ARGUMENT,
-          "line %" PRIhsz ": base64 decodes to empty token", line_number);
+          "merge rank %" PRIu32 " must encode at least two bytes", rank);
       break;
     }
 
-    if (decoded_length > UINT32_MAX - out_parsed->bytes_size) {
-      status = iree_make_status(IREE_STATUS_OUT_OF_RANGE,
-                                "tiktoken decoded byte storage exceeds 4 GiB");
-      break;
+    // Reserve only after validating the first entry. Standard rank files
+    // average about 16 bytes per record. This hint grows with actual file
+    // size and never with an untrusted rank. The builder can grow as needed.
+    if (!builder) {
+      const iree_host_size_t capacity_hint = iree_max(256, data.size / 16);
+      status = iree_tokenizer_vocab_builder_allocate(capacity_hint, allocator,
+                                                     &builder);
+      if (!iree_status_is_ok(status)) {
+        break;
+      }
     }
-
-    // Reserve once after the complete line has been validated. Any gap is
-    // bounded by configured special-token records rather than by the numeric
-    // rank alone.
-    const iree_host_size_t next_entry_count = (iree_host_size_t)rank + 1;
-    status = iree_tokenizer_tiktoken_parsed_ensure_capacity(
-        out_parsed, next_entry_count, decoded_length);
-    if (!iree_status_is_ok(status)) {
-      break;
+    iree_host_size_t length = 0;
+    for (iree_host_size_t i = 0; i < decoded_length; ++i) {
+      length += iree_tokenizer_byte_level_encode_byte(decode_buffer[i],
+                                                      spelling + length);
     }
-    const iree_host_size_t gap_count =
-        (iree_host_size_t)rank - out_parsed->entry_count;
-    if (gap_count > 0) {
-      memset(out_parsed->entries + out_parsed->entry_count, 0,
-             gap_count * sizeof(*out_parsed->entries));
-      out_parsed->entry_count = rank;
-    }
-
-    iree_tokenizer_tiktoken_entry_t* entry =
-        &out_parsed->entries[out_parsed->entry_count];
-    entry->byte_offset = (uint32_t)out_parsed->bytes_size;
-    entry->byte_length = (uint16_t)decoded_length;
-
-    memcpy(out_parsed->bytes + out_parsed->bytes_size, decode_buffer,
-           decoded_length);
-    out_parsed->bytes_size += decoded_length;
-    ++out_parsed->entry_count;
+    status = iree_tokenizer_vocab_builder_add_token_with_id(
+        builder, (int32_t)rank, iree_make_string_view(spelling, length), 0.0,
+        IREE_TOKENIZER_TOKEN_ATTR_NONE);
+    next_rank = rank + 1;
   }
 
-  if (!iree_status_is_ok(status)) {
-    iree_tokenizer_tiktoken_parsed_free(out_parsed);
-  } else if (out_parsed->entry_count == 0) {
-    iree_tokenizer_tiktoken_parsed_free(out_parsed);
-    status = iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                              "tiktoken file contains no valid entries");
+  if (iree_status_is_ok(status) && next_rank < 256) {
+    status = iree_make_status(
+        IREE_STATUS_INVALID_ARGUMENT,
+        "tiktoken file has %" PRIu32 " of 256 single-byte ranks", next_rank);
   }
-
-  IREE_TRACE_ZONE_APPEND_VALUE_I64(z0, (int64_t)out_parsed->entry_count);
+  if (iree_status_is_ok(status)) {
+    *out_rank_count = next_rank;
+    *out_builder = builder;
+  } else {
+    iree_tokenizer_vocab_builder_free(builder);
+  }
+  IREE_TRACE_ZONE_APPEND_VALUE_I64(z0, (int64_t)next_rank);
   IREE_TRACE_ZONE_END(z0);
   return status;
-}
-
-//===----------------------------------------------------------------------===//
-// ByteLevel Encoding Helper
-//===----------------------------------------------------------------------===//
-
-// ByteLevel-encodes raw bytes into a UTF-8 string buffer.
-// Returns the number of UTF-8 bytes written.
-// |buffer| must have at least |raw_length * 2| bytes available.
-static iree_host_size_t iree_tokenizer_tiktoken_byte_level_encode(
-    const uint8_t* raw_bytes, iree_host_size_t raw_length, char* buffer) {
-  iree_host_size_t position = 0;
-  for (iree_host_size_t i = 0; i < raw_length; ++i) {
-    const iree_tokenizer_byte_level_utf8_t* utf8 =
-        &iree_tokenizer_byte_level_utf8[raw_bytes[i]];
-    buffer[position] = (char)utf8->bytes[0];
-    if (utf8->length == 2) {
-      buffer[position + 1] = (char)utf8->bytes[1];
-    }
-    position += utf8->length;
-  }
-  return position;
 }
 
 //===----------------------------------------------------------------------===//
 // BPE Merge Reconstruction
 //===----------------------------------------------------------------------===//
 
-// Reconstructs BPE merge pairs from tiktoken rank ordering.
-//
-// For each multi-byte token (rank >= 256), simulates BPE encoding on its raw
-// bytes using only merges with rank lower than the current token's rank. When
-// exactly 2 parts remain, those form the merge pair.
-//
-// This exploits a property of BPE training: every merge at rank R was learned
-// by combining two existing tokens whose ranks are both < R. Stopping before
-// rank R recovers the pair without an explicit merge list.
+// Live parts partition one immutable vocabulary spelling. The first starts
+// at byte zero and each later one starts at the previous part's end.
+typedef struct iree_tokenizer_tiktoken_part_t {
+  // Model rank of this part.
+  uint32_t rank;
+  // Exclusive UTF-8 byte offset in the full spelling.
+  uint32_t end;
+  // Rank of this part joined with its right neighbor. UINT32_MAX means
+  // absent. Zero means unexamined as all multi-byte ranks are >= 256.
+  uint32_t pair_rank;
+} iree_tokenizer_tiktoken_part_t;
 
-// Builds a lookup table mapping each byte value to its tiktoken rank.
-// In real tiktoken files the mapping is NOT identity: cl100k_base has rank 0
-// for byte 0x21 ('!'), not 0x00. This table inverts the first 256 entries
-// (each of which decodes to a single byte) to get byte_value → rank.
-static iree_status_t iree_tokenizer_tiktoken_build_byte_to_rank(
-    const iree_tokenizer_tiktoken_parsed_t* parsed,
-    uint32_t byte_to_rank[256]) {
-  if (parsed->entry_count < 256) {
-    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                            "tiktoken file has %" PRIhsz
-                            " entries, need at least 256 single-byte tokens",
-                            parsed->entry_count);
-  }
-
-  // Initialize to sentinel value to detect unmapped bytes.
-  memset(byte_to_rank, 0xFF, 256 * sizeof(uint32_t));
-
-  for (uint32_t rank = 0; rank < 256; ++rank) {
-    const iree_tokenizer_tiktoken_entry_t* entry = &parsed->entries[rank];
-    if (entry->byte_length != 1) {
-      return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                              "rank %" PRIu32 " decodes to %" PRIu16
-                              " bytes (expected 1 for single-byte token)",
-                              rank, entry->byte_length);
-    }
-    uint8_t byte_value = parsed->bytes[entry->byte_offset];
-    if (byte_to_rank[byte_value] != UINT32_MAX) {
-      return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                              "byte 0x%02X mapped by both rank %" PRIu32
-                              " and rank %" PRIu32,
-                              byte_value, byte_to_rank[byte_value], rank);
-    }
-    byte_to_rank[byte_value] = rank;
-  }
-
-  // Verify all 256 byte values are covered.
-  for (uint32_t byte_value = 0; byte_value < 256; ++byte_value) {
-    if (byte_to_rank[byte_value] == UINT32_MAX) {
-      return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                              "byte 0x%02X has no corresponding rank in "
-                              "the first 256 tiktoken entries",
-                              byte_value);
-    }
-  }
-
-  return iree_ok_status();
-}
-
+// BPE training creates rank R by joining two lower-ranked parts. Replay
+// those earlier merges on R's spelling until just the original pair remains.
+// ByteLevel maps each input byte independently, so joining parts is a slice
+// of the spelling already in the vocabulary.
 static iree_status_t iree_tokenizer_tiktoken_reconstruct_merges(
-    const iree_tokenizer_tiktoken_parsed_t* parsed,
-    const uint32_t byte_to_rank[256], iree_tokenizer_vocab_builder_t* builder) {
+    uint32_t rank_count, const uint16_t byte_to_rank[256],
+    iree_tokenizer_vocab_builder_t* builder) {
   IREE_TRACE_ZONE_BEGIN(z0);
-
-  uint32_t parts[IREE_TOKENIZER_TIKTOKEN_MAX_PARTS];
-  uint32_t part_byte_offsets[IREE_TOKENIZER_TIKTOKEN_MAX_PARTS];
-  uint32_t part_byte_lengths[IREE_TOKENIZER_TIKTOKEN_MAX_PARTS];
-
-  // Buffer for ByteLevel-encoding concatenated parts during vocab lookup.
-  // Two adjacent parts can be at most IREE_TOKENIZER_TIKTOKEN_MAX_PARTS bytes
-  // raw total, and each raw byte becomes at most 2 UTF-8 bytes.
-  char utf8_buffer[IREE_TOKENIZER_TIKTOKEN_MAX_PARTS * 2];
-
-  iree_status_t status = iree_ok_status();
+  iree_tokenizer_tiktoken_part_t parts[IREE_TOKENIZER_TIKTOKEN_MAX_PARTS];
   iree_host_size_t merge_count = 0;
-
-  for (iree_host_size_t rank = 256;
-       rank < parsed->entry_count && iree_status_is_ok(status); ++rank) {
-    const iree_tokenizer_tiktoken_entry_t* entry = &parsed->entries[rank];
-    // Skip placeholder entries at gap positions (reserved for special tokens).
-    if (entry->byte_length == 0) {
-      continue;
-    }
-    const uint8_t* raw_bytes = parsed->bytes + entry->byte_offset;
-    iree_host_size_t raw_length = entry->byte_length;
-
-    if (raw_length > IREE_TOKENIZER_TIKTOKEN_MAX_PARTS) {
-      status =
-          iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                           "token at rank %" PRIhsz " has %" PRIhsz
-                           " bytes, exceeding maximum (%d)",
-                           rank, raw_length, IREE_TOKENIZER_TIKTOKEN_MAX_PARTS);
-      break;
+  iree_status_t status = iree_ok_status();
+  for (uint32_t rank = 256; rank < rank_count && iree_status_is_ok(status);
+       ++rank) {
+    iree_string_view_t spelling =
+        iree_tokenizer_vocab_builder_model_token_text(builder, (int32_t)rank);
+    if (iree_string_view_is_empty(spelling)) {
+      continue;  // Reserved special.
     }
 
-    // Initialize: each raw byte maps to its corresponding single-byte rank.
-    iree_host_size_t part_count = raw_length;
-    for (iree_host_size_t i = 0; i < raw_length; ++i) {
-      parts[i] = byte_to_rank[raw_bytes[i]];
-      part_byte_offsets[i] = entry->byte_offset + (uint32_t)i;
-      part_byte_lengths[i] = 1;
+    // The parser produced each character from one byte and established the
+    // 2..MAX_PARTS bound. Special-only spellings never enter this loop.
+    iree_host_size_t part_count = 0;
+    iree_host_size_t end = 0;
+    while (end < spelling.size) {
+      const uint32_t codepoint = iree_unicode_utf8_decode(spelling, &end);
+      const int32_t byte = iree_tokenizer_byte_level_decode_byte(codepoint);
+      parts[part_count++] = (iree_tokenizer_tiktoken_part_t){
+          .rank = byte_to_rank[byte], .end = (uint32_t)end};
     }
 
-    // Iteratively apply the lowest-rank merge until exactly 2 parts remain.
     while (part_count > 2) {
-      uint32_t best_merge_rank = (uint32_t)rank;
-      iree_host_size_t best_merge_index = SIZE_MAX;
-
+      // A strictly smaller rank wins. Scanning left to right breaks ties
+      // between repeated occurrences of the same pair.
+      uint32_t best_rank = rank;
+      iree_host_size_t best = SIZE_MAX;
+      uint32_t start = 0;
       for (iree_host_size_t i = 0; i + 1 < part_count; ++i) {
-        // ByteLevel-encode the concatenation of adjacent parts and look up
-        // the resulting token in the vocabulary to find its rank.
-        const uint8_t* left_bytes = parsed->bytes + part_byte_offsets[i];
-        const uint8_t* right_bytes = parsed->bytes + part_byte_offsets[i + 1];
-        iree_host_size_t left_length = part_byte_lengths[i];
-        iree_host_size_t right_length = part_byte_lengths[i + 1];
-
-        iree_host_size_t utf8_length = 0;
-        for (iree_host_size_t j = 0; j < left_length; ++j) {
-          const iree_tokenizer_byte_level_utf8_t* utf8 =
-              &iree_tokenizer_byte_level_utf8[left_bytes[j]];
-          utf8_buffer[utf8_length] = (char)utf8->bytes[0];
-          if (utf8->length == 2) {
-            utf8_buffer[utf8_length + 1] = (char)utf8->bytes[1];
-          }
-          utf8_length += utf8->length;
+        if (!parts[i].pair_rank) {
+          iree_string_view_t pair = iree_make_string_view(
+              spelling.data + start, parts[i + 1].end - start);
+          parts[i].pair_rank =
+              (uint32_t)iree_tokenizer_vocab_builder_lookup_model_token(builder,
+                                                                        pair);
         }
-        for (iree_host_size_t j = 0; j < right_length; ++j) {
-          const iree_tokenizer_byte_level_utf8_t* utf8 =
-              &iree_tokenizer_byte_level_utf8[right_bytes[j]];
-          utf8_buffer[utf8_length] = (char)utf8->bytes[0];
-          if (utf8->length == 2) {
-            utf8_buffer[utf8_length + 1] = (char)utf8->bytes[1];
-          }
-          utf8_length += utf8->length;
+        if (parts[i].pair_rank < best_rank) {
+          best_rank = parts[i].pair_rank;
+          best = i;
         }
-
-        int32_t concat_id = iree_tokenizer_vocab_builder_lookup(
-            builder, iree_make_string_view(utf8_buffer, utf8_length));
-        if (concat_id >= 0 && (uint32_t)concat_id < best_merge_rank) {
-          best_merge_rank = (uint32_t)concat_id;
-          best_merge_index = i;
-        }
+        start = parts[i].end;
       }
-
-      if (best_merge_index == SIZE_MAX) {
-        status = iree_make_status(
-            IREE_STATUS_INTERNAL,
-            "BPE merge reconstruction failed for token at rank %" PRIhsz
-            ": no valid merge found with %" PRIhsz " parts remaining",
-            rank, part_count);
+      if (best == SIZE_MAX) {
+        status = iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                                  "no earlier merge for rank %" PRIu32
+                                  " with %" PRIhsz " parts remaining",
+                                  rank, part_count);
         break;
       }
 
-      // Apply the merge: combine adjacent parts.
-      parts[best_merge_index] = best_merge_rank;
-      part_byte_lengths[best_merge_index] +=
-          part_byte_lengths[best_merge_index + 1];
-
-      // Shift remaining parts down.
-      for (iree_host_size_t i = best_merge_index + 1; i + 1 < part_count; ++i) {
-        parts[i] = parts[i + 1];
-        part_byte_offsets[i] = part_byte_offsets[i + 1];
-        part_byte_lengths[i] = part_byte_lengths[i + 1];
-      }
+      // Keep the right endpoint of the joined pair. Only the two pairs
+      // touching the new part can have a different spelling or rank.
       --part_count;
+      memmove(&parts[best], &parts[best + 1],
+              (part_count - best) * sizeof(*parts));
+      parts[best].rank = best_rank;
+      parts[best].pair_rank = 0;
+      if (best > 0) {
+        parts[best - 1].pair_rank = 0;
+      }
     }
-
-    if (!iree_status_is_ok(status)) {
-      break;
+    if (iree_status_is_ok(status)) {
+      status = iree_tokenizer_vocab_builder_add_merge(builder, parts[0].rank,
+                                                      parts[1].rank);
+      merge_count += iree_status_is_ok(status);
     }
-
-    if (part_count != 2) {
-      status = iree_make_status(IREE_STATUS_INTERNAL,
-                                "BPE merge reconstruction for rank %" PRIhsz
-                                " ended with %" PRIhsz " parts (expected 2)",
-                                rank, part_count);
-      break;
-    }
-
-    status =
-        iree_tokenizer_vocab_builder_add_merge(builder, parts[0], parts[1]);
-    ++merge_count;
   }
-
   (void)merge_count;
   IREE_TRACE_ZONE_APPEND_VALUE_I64(z0, (int64_t)merge_count);
   IREE_TRACE_ZONE_END(z0);
-  return status;
-}
-
-//===----------------------------------------------------------------------===//
-// Vocab Construction
-//===----------------------------------------------------------------------===//
-
-// Adds all BPE tokens from parsed tiktoken data to a vocab builder.
-// Each raw byte sequence is ByteLevel-encoded to UTF-8 for the vocabulary.
-// Placeholder entries (byte_length == 0) from rank gaps are skipped — those
-// slots are reserved for special tokens inserted separately.
-static iree_status_t iree_tokenizer_tiktoken_add_tokens(
-    const iree_tokenizer_tiktoken_parsed_t* parsed,
-    iree_tokenizer_vocab_builder_t* builder) {
-  // UTF-8 buffer for ByteLevel encoding.
-  char utf8_buffer[IREE_TOKENIZER_TIKTOKEN_MAX_PARTS * 2];
-
-  iree_status_t status = iree_ok_status();
-  for (iree_host_size_t i = 0;
-       i < parsed->entry_count && iree_status_is_ok(status); ++i) {
-    const iree_tokenizer_tiktoken_entry_t* entry = &parsed->entries[i];
-    // Skip placeholder entries at gap positions (reserved for special tokens).
-    if (entry->byte_length == 0) {
-      continue;
-    }
-    if (entry->byte_length > IREE_TOKENIZER_TIKTOKEN_MAX_PARTS) {
-      status = iree_make_status(IREE_STATUS_OUT_OF_RANGE,
-                                "token at rank %" PRIhsz " has %" PRIu16
-                                " bytes, exceeding maximum of %d",
-                                i, entry->byte_length,
-                                IREE_TOKENIZER_TIKTOKEN_MAX_PARTS);
-      break;
-    }
-    const uint8_t* raw_bytes = parsed->bytes + entry->byte_offset;
-
-    iree_host_size_t utf8_length = iree_tokenizer_tiktoken_byte_level_encode(
-        raw_bytes, entry->byte_length, utf8_buffer);
-
-    // Use explicit IDs so token ID == rank index, even when gaps exist.
-    status = iree_tokenizer_vocab_builder_add_token_with_id(
-        builder, (int32_t)i, iree_make_string_view(utf8_buffer, utf8_length),
-        0.0f, IREE_TOKENIZER_TOKEN_ATTR_NONE);
-  }
-
   return status;
 }
 
@@ -766,38 +536,27 @@ iree_status_t iree_tokenizer_parse_tiktoken(
         config->special_token_count);
   }
 
-  // Phase 1: Parse the tiktoken file into entries + raw bytes.
-  iree_tokenizer_tiktoken_parsed_t parsed = {0};
-  status = iree_tokenizer_tiktoken_parse_file(data, config, allocator, &parsed);
-
-  // Build byte-to-rank mapping from the first 256 entries. In real tiktoken
-  // files, rank 0 is byte 0x21 ('!'), not 0x00 — the mapping is not identity.
-  uint32_t byte_to_rank[256];
-  if (iree_status_is_ok(status)) {
-    status = iree_tokenizer_tiktoken_build_byte_to_rank(&parsed, byte_to_rank);
-  }
-
-  // Phase 2: Populate the vocabulary token set once.
+  uint16_t byte_to_rank[256];
+  uint32_t rank_count = 0;
   iree_tokenizer_vocab_builder_t* vocab_builder = NULL;
-  if (iree_status_is_ok(status)) {
-    status = iree_tokenizer_vocab_builder_allocate(parsed.entry_count,
-                                                   allocator, &vocab_builder);
-  }
-  if (iree_status_is_ok(status)) {
-    status = iree_tokenizer_tiktoken_add_tokens(&parsed, vocab_builder);
-  }
+  status = iree_tokenizer_tiktoken_parse_file(
+      data, config, allocator, byte_to_rank, &rank_count, &vocab_builder);
 
-  // Add special tokens to the vocabulary. Special tokens have IDs above the
-  // BPE vocab range (e.g., cl100k_base BPE range is 0-100255, special tokens
-  // start at 100257). ensure_token inserts them with the SPECIAL attribute.
-  if (iree_status_is_ok(status)) {
-    for (iree_host_size_t i = 0;
-         i < config->special_token_count && iree_status_is_ok(status); ++i) {
-      status = iree_tokenizer_vocab_builder_ensure_token(
-          vocab_builder, config->special_token_ids[i],
-          config->special_token_strings[i], 0.0f,
-          IREE_TOKENIZER_TOKEN_ATTR_SPECIAL);
+  // A reserved ID decodes to the configured UTF-8 literal, even if the
+  // spelling looks like ByteLevel text. An overlay on an existing rank
+  // leaves its original spelling and ByteLevel interpretation intact.
+  for (iree_host_size_t i = 0;
+       i < config->special_token_count && iree_status_is_ok(status); ++i) {
+    iree_string_view_t spelling = config->special_token_strings[i];
+    if (!iree_unicode_utf8_validate(spelling)) {
+      status = iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                                "special token %" PRIhsz " is not UTF-8", i);
+      break;
     }
+    status = iree_tokenizer_vocab_builder_ensure_token(
+        vocab_builder, config->special_token_ids[i], spelling, 0.0,
+        IREE_TOKENIZER_TOKEN_ATTR_SPECIAL |
+            IREE_TOKENIZER_TOKEN_ATTR_PREDECODED);
   }
 
   // Seal once so merge reconstruction and the final vocabulary share one
@@ -806,10 +565,10 @@ iree_status_t iree_tokenizer_parse_tiktoken(
     status = iree_tokenizer_vocab_builder_seal_tokens(vocab_builder);
   }
 
-  // Phase 3: Reconstruct merge rules against the sealed token set.
+  // Reconstruct merge rules against the sealed token set.
   if (iree_status_is_ok(status)) {
-    status = iree_tokenizer_tiktoken_reconstruct_merges(&parsed, byte_to_rank,
-                                                        vocab_builder);
+    status = iree_tokenizer_tiktoken_reconstruct_merges(
+        rank_count, byte_to_rank, vocab_builder);
   }
 
   // Build final vocab.
@@ -824,7 +583,7 @@ iree_status_t iree_tokenizer_parse_tiktoken(
     iree_tokenizer_builder_set_vocab(builder, vocab);
   }
 
-  // Phase 4: Create BPE model from vocab.
+  // Create BPE model from vocab.
   // BYTE_LEVEL_INPUT: input bytes are ByteLevel-encoded before lookup.
   // ENABLE_WORD_CACHE: cache BPE results per word for performance.
   iree_tokenizer_model_t* model = NULL;
@@ -839,7 +598,7 @@ iree_status_t iree_tokenizer_parse_tiktoken(
     iree_tokenizer_builder_set_model(builder, model);
   }
 
-  // Phase 5: Compile regex pattern and create segmenter.
+  // Compile regex pattern and create segmenter.
   iree_tokenizer_segmenter_t* segmenter = NULL;
   if (iree_status_is_ok(status)) {
     iree_tokenizer_regex_dfa_t dfa;
@@ -867,7 +626,7 @@ iree_status_t iree_tokenizer_parse_tiktoken(
     iree_tokenizer_builder_set_segmenter(builder, segmenter);
   }
 
-  // Phase 6: Create ByteLevel decoder.
+  // Create ByteLevel decoder.
   iree_tokenizer_decoder_t* decoder = NULL;
   if (iree_status_is_ok(status)) {
     status = iree_tokenizer_decoder_byte_level_allocate(allocator, &decoder);
@@ -876,7 +635,7 @@ iree_status_t iree_tokenizer_parse_tiktoken(
     iree_tokenizer_builder_set_decoder(builder, decoder);
   }
 
-  // Phase 7: Build special tokens collection for pre-normalization matching.
+  // Build special tokens collection for pre-normalization matching.
   if (iree_status_is_ok(status) && config->special_token_count > 0) {
     iree_tokenizer_special_tokens_builder_t special_builder;
     iree_tokenizer_special_tokens_builder_initialize(allocator,
@@ -904,7 +663,6 @@ iree_status_t iree_tokenizer_parse_tiktoken(
   }
 
   // Cleanup.
-  iree_tokenizer_tiktoken_parsed_free(&parsed);
   if (!iree_status_is_ok(status)) {
     iree_tokenizer_vocab_builder_free(vocab_builder);
     // vocab, model, segmenter, decoder are cleaned up by builder deinitialize.

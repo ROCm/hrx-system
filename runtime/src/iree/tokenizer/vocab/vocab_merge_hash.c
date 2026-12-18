@@ -72,18 +72,14 @@ iree_status_t iree_tokenizer_vocab_merge_hash_build(
 
   // Validate the model's rules before publishing the immutable table. A found
   // entry must always contain a valid result ID for the encoding hot path.
-  const iree_tokenizer_token_t* tokens = iree_tokenizer_vocab_tokens(vocab);
   for (iree_host_size_t i = 0; i < merge_count && iree_status_is_ok(status);
        ++i) {
     iree_tokenizer_merge_t merge = hash->rules[i];
     iree_string_view_t left_text =
-        iree_tokenizer_vocab_token_text(vocab, merge.left_id);
+        iree_tokenizer_vocab_model_token_text(vocab, merge.left_id);
     iree_string_view_t right_text =
-        iree_tokenizer_vocab_token_text(vocab, merge.right_id);
-    if (left_text.size == 0 || right_text.size == 0 ||
-        iree_any_bit_set(tokens[merge.left_id].attributes |
-                             tokens[merge.right_id].attributes,
-                         IREE_TOKENIZER_TOKEN_ATTR_ADDED_ONLY)) {
+        iree_tokenizer_vocab_model_token_text(vocab, merge.right_id);
+    if (left_text.size == 0 || right_text.size == 0) {
       status = iree_make_status(
           IREE_STATUS_INVALID_ARGUMENT,
           "BPE merge %" PRIhsz
@@ -97,12 +93,10 @@ iree_status_t iree_tokenizer_vocab_merge_hash_build(
       iree_host_size_t concat_length = left_text.size + right_text.size;
       memcpy(concat_buffer, left_text.data, left_text.size);
       memcpy(concat_buffer + left_text.size, right_text.data, right_text.size);
-      result_id = iree_tokenizer_vocab_lookup(
+      result_id = iree_tokenizer_vocab_lookup_model_token(
           vocab, iree_make_string_view(concat_buffer, concat_length));
     }
-    if (result_id < 0 ||
-        iree_any_bit_set(tokens[result_id].attributes,
-                         IREE_TOKENIZER_TOKEN_ATTR_ADDED_ONLY)) {
+    if (result_id < 0) {
       status =
           iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
                            "BPE merge %" PRIhsz " result for tokens (%" PRIu32

@@ -26,7 +26,7 @@
 #include <string.h>
 
 #include "iree/base/internal/unicode.h"
-#include "iree/tokenizer/byte_level_tables.h"
+#include "iree/tokenizer/byte_level_alphabet.h"
 
 #define IREE_TOKENIZER_DAAC_CHILD_CACHE_CAPACITY 512
 static_assert((IREE_TOKENIZER_DAAC_CHILD_CACHE_CAPACITY &
@@ -412,12 +412,13 @@ iree_status_t iree_tokenizer_vocab_trie_build(
   iree_status_t status =
       iree_tokenizer_daac_builder_allocate_node(&builder, &root_index);
 
-  // Insert all non-UNUSED tokens into temporary trie.
+  // Only model spellings can match a prefix of the transformed input.
   for (iree_host_size_t i = 0; i < token_count && iree_status_is_ok(status);
        ++i) {
     const iree_tokenizer_token_t* token = &tokens[i];
-    // Skip UNUSED tokens (gap tokens, reserved slots).
-    if (iree_any_bit_set(token->attributes, IREE_TOKENIZER_TOKEN_ATTR_UNUSED)) {
+    if (iree_any_bit_set(token->attributes,
+                         IREE_TOKENIZER_TOKEN_ATTR_UNUSED |
+                             IREE_TOKENIZER_TOKEN_ATTR_ADDED_ONLY)) {
       continue;
     }
     // Validate string bounds before access.

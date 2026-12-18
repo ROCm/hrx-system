@@ -68,10 +68,18 @@ iree_status_t iree_tokenizer_vocab_hash_build(
 // Frees a hash table built by iree_tokenizer_vocab_hash_build.
 void iree_tokenizer_vocab_hash_free(iree_tokenizer_vocab_hash_t* hash);
 
-// Looks up a string in the hash table.
-// Returns the token ID if found, or -1 if not found.
-int32_t iree_tokenizer_vocab_hash_lookup(
-    const iree_tokenizer_vocab_hash_t* hash, iree_string_view_t text);
+// Returns the first ID with this spelling and none of |excluded_attrs|,
+// or -1 if absent. An excluded ID can share its spelling with a later ID.
+int32_t iree_tokenizer_vocab_hash_lookup_excluding(
+    const iree_tokenizer_vocab_hash_t* hash, iree_string_view_t text,
+    iree_tokenizer_token_attr_t excluded_attrs);
+
+// Looks up a spelling across all occupied IDs.
+static inline int32_t iree_tokenizer_vocab_hash_lookup(
+    const iree_tokenizer_vocab_hash_t* hash, iree_string_view_t text) {
+  return iree_tokenizer_vocab_hash_lookup_excluding(
+      hash, text, IREE_TOKENIZER_TOKEN_ATTR_NONE);
+}
 
 #ifdef __cplusplus
 }  // extern "C"

@@ -10,7 +10,7 @@
 #include <math.h>
 
 #include "iree/base/internal/json.h"
-#include "iree/tokenizer/byte_level_tables.h"
+#include "iree/tokenizer/byte_level_alphabet.h"
 #include "iree/tokenizer/model/bpe.h"
 #include "iree/tokenizer/model/unigram.h"
 #include "iree/tokenizer/model/word_level.h"
@@ -277,12 +277,12 @@ static iree_status_t iree_tokenizer_parse_word_vocab(
     }
     if (iree_status_is_ok(status)) {
       iree_tokenizer_token_id_t id =
-          iree_tokenizer_vocab_builder_lookup(builder, spelling);
+          iree_tokenizer_vocab_builder_lookup_model_token(builder, spelling);
       if (id == IREE_TOKENIZER_TOKEN_ID_INVALID) {
-        status =
-            iree_make_status(IREE_STATUS_NOT_FOUND,
-                             "%s unk_token '%.*s' not found in vocabulary",
-                             model_name, (int)spelling.size, spelling.data);
+        status = iree_make_status(
+            IREE_STATUS_NOT_FOUND,
+            "%s unk_token '%.*s' not found in model vocabulary", model_name,
+            (int)spelling.size, spelling.data);
       } else {
         status = iree_tokenizer_vocab_builder_set_special_token(
             builder, IREE_TOKENIZER_SPECIAL_TOKEN_UNK, id);
@@ -361,7 +361,8 @@ static iree_status_t iree_tokenizer_parse_merge(
                                                   context->scratch, &text);
     }
     if (iree_status_is_ok(status)) {
-      int32_t id = iree_tokenizer_vocab_builder_lookup(context->builder, text);
+      int32_t id = iree_tokenizer_vocab_builder_lookup_model_token(
+          context->builder, text);
       if (id < 0) {
         status = iree_make_status(
             IREE_STATUS_NOT_FOUND, "unknown %s token '%.*s'",
@@ -609,10 +610,10 @@ static iree_status_t iree_tokenizer_bpe_resolve_unknown(
   }
   iree_status_t status = iree_ok_status();
   for (unsigned i = 0; i < 256 && iree_status_is_ok(status); ++i) {
-    const iree_tokenizer_byte_level_utf8_t byte =
-        iree_tokenizer_byte_level_utf8[i];
-    iree_string_view_t symbol =
-        iree_make_string_view((const char*)byte.bytes, byte.length);
+    char spelling_bytes[2];
+    uint8_t length =
+        iree_tokenizer_byte_level_encode_byte((uint8_t)i, spelling_bytes);
+    iree_string_view_t symbol = iree_make_string_view(spelling_bytes, length);
     if (iree_tokenizer_vocab_builder_lookup_model_token(builder, symbol) < 0) {
       status = iree_make_status(IREE_STATUS_NOT_FOUND,
                                 "model vocabulary lacks unk_token '%.*s' and "

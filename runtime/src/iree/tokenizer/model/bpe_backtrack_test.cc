@@ -813,31 +813,19 @@ TEST_F(BpeBacktrackTest, ByteLevelSuffixBlocking) {
 }
 
 TEST_F(BpeBacktrackTest, ByteLevelHighBytes) {
-  // Test high bytes (0x80-0xFF) which map to U+0100-0x017F range.
-  // Byte 0x80 → U+0100 (Ā), 0x81 → U+0101 (ā), etc.
+  // Shifted C1 and soft hyphen bytes meet an identity-mapped Latin-1 byte.
+  // All three spellings occupy two UTF-8 bytes. The lower-ranked right pair
+  // forces the encoder to shorten the matched left pair by one raw byte.
   ScopedVocabBuilder builder;
-
-  // Add tokens for some high-byte mappings
-  // Note: 0x80 maps to codepoint 0x80 + 0x80 = 0x100 (Ā)
-  // But actually the ByteLevel mapping is different - let me check...
-  // From the code: bytes 0x80-0xFF map to codepoints that produce 2-byte UTF-8.
-  // The exact mapping is in byte_level_tables.h
-
-  // For simplicity, let's just verify that high bytes don't crash.
-  builder.AddToken(0, "a");
-
+  builder.AddToken(0, "Ģ");  // 0x80
+  builder.AddToken(1, "Ń");  // 0xAD
+  builder.AddToken(2, "ÿ");  // 0xFF
+  builder.AddToken(3, "Ńÿ");
+  builder.AddToken(4, "ĢŃ");
+  builder.AddMerge(1, 2);
+  builder.AddMerge(0, 1);
   CreateModel(builder, IREE_TOKENIZER_BPE_FLAG_BYTE_LEVEL_INPUT);
-
-  // Input with high byte (0x80) - should fall back to byte token
-  std::string input;
-  input += 'a';
-  input += static_cast<char>(0x80);
-  input += 'a';
-
-  // The 0x80 byte should trigger byte fallback (no matching token)
-  // This tests that ByteLevel mode handles unknown high bytes gracefully.
-  auto tokens = EncodeAndFinalize(model(), input, false);
-  EXPECT_GE(tokens.size(), 2u);  // At least 'a' and 'a', plus byte fallback
+  TestEncode(model(), "\x80\xAD\xFF", {0, 3}, false);
 }
 
 //===----------------------------------------------------------------------===//

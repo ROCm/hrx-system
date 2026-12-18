@@ -5,7 +5,7 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
 #include "iree/base/internal/math.h"
-#include "iree/tokenizer/byte_level_tables.h"
+#include "iree/tokenizer/byte_level_alphabet.h"
 #include "iree/tokenizer/model/bpe_state.h"
 
 // Reverses the independent canonical histories at the boundary. At equal
@@ -74,7 +74,7 @@ static iree_tokenizer_bpe_prefix_t iree_tokenizer_bpe_next_prefix(
                        IREE_TOKENIZER_BPE_FLAG_BYTE_LEVEL_INPUT)) {
     length = 0;
     for (iree_host_size_t encoded = 0; encoded < text.size; ++length) {
-      encoded += iree_tokenizer_byte_level_utf8[data[length]].length;
+      encoded += iree_tokenizer_byte_level_width(data[length]);
     }
   }
   return (iree_tokenizer_bpe_prefix_t){(int32_t)prefix, length};

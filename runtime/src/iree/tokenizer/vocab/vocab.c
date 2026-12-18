@@ -22,19 +22,50 @@ int32_t iree_tokenizer_vocab_lookup(const iree_tokenizer_vocab_t* vocab,
   return iree_tokenizer_vocab_hash_lookup(vocab->hash, text);
 }
 
-iree_string_view_t iree_tokenizer_vocab_token_text(
-    const iree_tokenizer_vocab_t* vocab, int32_t token_id) {
+int32_t iree_tokenizer_vocab_lookup_model_token(
+    const iree_tokenizer_vocab_t* vocab, iree_string_view_t text) {
+  return iree_tokenizer_vocab_hash_lookup_excluding(
+      vocab ? vocab->hash : NULL, text, IREE_TOKENIZER_TOKEN_ATTR_ADDED_ONLY);
+}
+
+void iree_tokenizer_vocab_resolve_byte_fallback(
+    const iree_tokenizer_vocab_t* vocab, int32_t out_ids[256]) {
+  static const char digits[] = "0123456789ABCDEF";
+  char spelling[] = "<0x00>";
+  for (unsigned byte = 0; byte < 256; ++byte) {
+    spelling[3] = digits[byte >> 4];
+    spelling[4] = digits[byte & 15];
+    out_ids[byte] = iree_tokenizer_vocab_lookup_model_token(
+        vocab, iree_make_string_view(spelling, sizeof(spelling) - 1));
+  }
+}
+
+static iree_string_view_t iree_tokenizer_vocab_text_excluding(
+    const iree_tokenizer_vocab_t* vocab, int32_t token_id,
+    iree_tokenizer_token_attr_t excluded_attrs) {
   if (!vocab || token_id < 0 || token_id > vocab->max_token_id) {
     return iree_string_view_empty();
   }
   const iree_tokenizer_token_t* token = &vocab->tokens[token_id];
-  // Return empty for gap slots (sparse vocab with missing IDs).
-  if (iree_any_bit_set(token->attributes, IREE_TOKENIZER_TOKEN_ATTR_UNUSED)) {
+  if (iree_any_bit_set(token->attributes, excluded_attrs)) {
     return iree_string_view_empty();
   }
   return iree_make_string_view(
       (const char*)vocab->string_data + token->string_offset,
       token->string_length);
+}
+
+iree_string_view_t iree_tokenizer_vocab_token_text(
+    const iree_tokenizer_vocab_t* vocab, int32_t token_id) {
+  return iree_tokenizer_vocab_text_excluding(vocab, token_id,
+                                             IREE_TOKENIZER_TOKEN_ATTR_UNUSED);
+}
+
+iree_string_view_t iree_tokenizer_vocab_model_token_text(
+    const iree_tokenizer_vocab_t* vocab, int32_t token_id) {
+  return iree_tokenizer_vocab_text_excluding(
+      vocab, token_id,
+      IREE_TOKENIZER_TOKEN_ATTR_UNUSED | IREE_TOKENIZER_TOKEN_ATTR_ADDED_ONLY);
 }
 
 double iree_tokenizer_vocab_token_score(const iree_tokenizer_vocab_t* vocab,

@@ -107,16 +107,13 @@ static iree_tokenizer_token_id_t iree_tokenizer_wordpiece_find_longest_match(
 
   iree_tokenizer_token_id_t id = IREE_TOKENIZER_TOKEN_ID_INVALID;
   while (end > start_byte) {
-    id = iree_tokenizer_vocab_lookup(
+    id = iree_tokenizer_vocab_lookup_model_token(
         model->vocab,
         iree_make_string_view(candidate, prefix_length + (end - start_byte)));
-    if (id >= 0 &&
-        !iree_any_bit_set(iree_tokenizer_vocab_token_attrs(model->vocab, id),
-                          IREE_TOKENIZER_TOKEN_ATTR_ADDED_ONLY)) {
+    if (id >= 0) {
       *out_end_byte = end;
       break;
     }
-    id = IREE_TOKENIZER_TOKEN_ID_INVALID;
     end = iree_tokenizer_wordpiece_prev_char(data, end);
   }
   return id;

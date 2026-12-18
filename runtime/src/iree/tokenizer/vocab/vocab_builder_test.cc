@@ -410,6 +410,10 @@ TEST(VocabBuilderTest, SealedTokensProvideFinalLookupIndex) {
   EXPECT_EQ(iree_tokenizer_vocab_builder_lookup_model_token(builder,
                                                             IREE_SVL("gamma")),
             2);
+  EXPECT_TRUE(iree_string_view_is_empty(
+      iree_tokenizer_vocab_builder_model_token_text(builder, 1)));
+  const auto gamma = iree_tokenizer_vocab_builder_model_token_text(builder, 2);
+  EXPECT_TRUE(iree_string_view_equal(gamma, IREE_SVL("gamma")));
   EXPECT_EQ(iree_tokenizer_vocab_builder_lookup(builder, IREE_SVL("alpha")), 0);
   EXPECT_EQ(iree_tokenizer_vocab_builder_lookup(builder, IREE_SVL("gamma")), 2);
   EXPECT_EQ(iree_tokenizer_vocab_builder_lookup(builder, IREE_SVL("missing")),
@@ -430,6 +434,7 @@ TEST(VocabBuilderTest, SealedTokensProvideFinalLookupIndex) {
   EXPECT_EQ(iree_tokenizer_vocab_capacity(vocab), 3u);
   EXPECT_EQ(iree_tokenizer_vocab_lookup(vocab, IREE_SVL("alpha")), 0);
   EXPECT_EQ(iree_tokenizer_vocab_lookup(vocab, IREE_SVL("gamma")), 2);
+  EXPECT_EQ(iree_tokenizer_vocab_token_text(vocab, 2).data, gamma.data);
   EXPECT_EQ(iree_tokenizer_vocab_merge_count(vocab), 1u);
   EXPECT_EQ(iree_tokenizer_vocab_merge_ranks(vocab), nullptr);
   EXPECT_EQ(iree_tokenizer_vocab_special_ids(vocab).unk, 0);
@@ -999,8 +1004,20 @@ TEST(VocabBuilderTest, EnsureTokenInsertsNewToken) {
       builder, 5, IREE_SVL("<special>"), 0.0f,
       IREE_TOKENIZER_TOKEN_ATTR_SPECIAL));
 
+  // Metadata can name this ID, but the model cannot emit it as a fallback.
   iree_tokenizer_vocab_t* vocab = nullptr;
+  IREE_ASSERT_OK(iree_tokenizer_vocab_builder_set_special_token(
+      builder, IREE_TOKENIZER_SPECIAL_TOKEN_UNK, 5));
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT,
+                        iree_tokenizer_vocab_builder_build(builder, &vocab));
+  EXPECT_EQ(vocab, nullptr);
+  IREE_ASSERT_OK(iree_tokenizer_vocab_builder_set_special_token(
+      builder, IREE_TOKENIZER_SPECIAL_TOKEN_UNK, -1));
+  IREE_ASSERT_OK(iree_tokenizer_vocab_builder_bind_role(
+      builder, IREE_TOKENIZER_SPECIAL_TOKEN_UNK, IREE_SVL("<special>")));
   IREE_ASSERT_OK(iree_tokenizer_vocab_builder_build(builder, &vocab));
+  EXPECT_EQ(iree_tokenizer_vocab_special_ids(vocab).unk, 5);
+  EXPECT_EQ(iree_tokenizer_vocab_model_unknown_id(vocab), -1);
 
   // Token should exist at ID 5 (sparse vocab with gap at 0-4).
   EXPECT_EQ(iree_tokenizer_vocab_capacity(vocab), 6u);     // Array size: 0-5
@@ -1028,10 +1045,11 @@ TEST(VocabBuilderTest, EnsureTokenUpdatesExistingToken) {
   IREE_ASSERT_OK(iree_tokenizer_vocab_builder_add_token_with_id(
       builder, 3, IREE_SVL("hello"), 0.0f, IREE_TOKENIZER_TOKEN_ATTR_NONE));
 
-  // ensure_token with same ID should just add attributes.
+  // The original spelling also retains its interpretation.
   IREE_ASSERT_OK(iree_tokenizer_vocab_builder_ensure_token(
       builder, 3, IREE_SVL("ignored"), 0.0f,
-      IREE_TOKENIZER_TOKEN_ATTR_SPECIAL));
+      IREE_TOKENIZER_TOKEN_ATTR_SPECIAL |
+          IREE_TOKENIZER_TOKEN_ATTR_PREDECODED));
 
   iree_tokenizer_vocab_t* vocab = nullptr;
   IREE_ASSERT_OK(iree_tokenizer_vocab_builder_build(builder, &vocab));
@@ -1039,10 +1057,8 @@ TEST(VocabBuilderTest, EnsureTokenUpdatesExistingToken) {
   // Token should have original text but new attributes.
   iree_string_view_t text = iree_tokenizer_vocab_token_text(vocab, 3);
   EXPECT_TRUE(iree_string_view_equal(text, IREE_SVL("hello")));
-  EXPECT_TRUE(iree_tokenizer_vocab_token_attrs(vocab, 3) &
-              IREE_TOKENIZER_TOKEN_ATTR_SPECIAL);
-  EXPECT_FALSE(iree_tokenizer_vocab_token_attrs(vocab, 3) &
-               IREE_TOKENIZER_TOKEN_ATTR_ADDED_ONLY);
+  EXPECT_EQ(iree_tokenizer_vocab_token_attrs(vocab, 3),
+            IREE_TOKENIZER_TOKEN_ATTR_SPECIAL);
 
   iree_tokenizer_vocab_free(vocab);
 }

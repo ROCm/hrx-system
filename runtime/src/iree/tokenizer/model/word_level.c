@@ -6,7 +6,7 @@
 
 #include "iree/tokenizer/model/word_level.h"
 
-#include "iree/tokenizer/byte_level_tables.h"
+#include "iree/tokenizer/byte_level_alphabet.h"
 
 // WordLevel has no subword search. Incomplete segments remain with the caller,
 // and the model needs no selection state or output queue.
@@ -55,25 +55,16 @@ static iree_tokenizer_token_id_t iree_tokenizer_word_level_lookup(
     char* mapped = (char*)(state + 1);
     iree_host_size_t length = 0;
     for (iree_host_size_t i = 0; i < spelling.size; ++i) {
-      const iree_tokenizer_byte_level_utf8_t byte =
-          iree_tokenizer_byte_level_utf8[(uint8_t)spelling.data[i]];
-      if (byte.length > model->max_length - length) {
+      uint8_t byte = (uint8_t)spelling.data[i];
+      if (iree_tokenizer_byte_level_width(byte) > model->max_length - length) {
         return model->unknown;
       }
-      mapped[length++] = (char)byte.bytes[0];
-      if (byte.length == 2) {
-        mapped[length++] = (char)byte.bytes[1];
-      }
+      length += iree_tokenizer_byte_level_encode_byte(byte, mapped + length);
     }
     spelling = iree_make_string_view(mapped, length);
   }
-  int32_t id = iree_tokenizer_vocab_lookup(model->vocab, spelling);
-  if (id < 0 ||
-      iree_any_bit_set(iree_tokenizer_vocab_token_attrs(model->vocab, id),
-                       IREE_TOKENIZER_TOKEN_ATTR_ADDED_ONLY)) {
-    return model->unknown;
-  }
-  return id;
+  int32_t id = iree_tokenizer_vocab_lookup_model_token(model->vocab, spelling);
+  return id >= 0 ? id : model->unknown;
 }
 
 static iree_status_t iree_tokenizer_word_level_state_encode(
@@ -171,10 +162,7 @@ iree_status_t iree_tokenizer_word_level_model_allocate(
   IREE_ASSERT_ARGUMENT(out_model);
   *out_model = NULL;
   int32_t unknown = iree_tokenizer_vocab_model_unknown_id(vocab);
-  if (unknown < 0 ||
-      iree_any_bit_set(iree_tokenizer_vocab_token_attrs(vocab, unknown),
-                       IREE_TOKENIZER_TOKEN_ATTR_ADDED_ONLY |
-                           IREE_TOKENIZER_TOKEN_ATTR_UNUSED)) {
+  if (unknown < 0) {
     return iree_make_status(
         IREE_STATUS_NOT_FOUND,
         "WordLevel unk_token must be in the model vocabulary");

@@ -24,17 +24,6 @@ static void iree_tokenizer_bpe_model_destroy(
 // BPE Model Allocation
 //===----------------------------------------------------------------------===//
 
-// Byte fallback spellings are model-owned constants; look them up once.
-static void iree_tokenizer_bpe_build_byte_fallback(
-    iree_tokenizer_bpe_model_t* model) {
-  for (int byte_value = 0; byte_value < 256; ++byte_value) {
-    char spelling[8];
-    iree_snprintf(spelling, sizeof(spelling), "<0x%02X>", byte_value);
-    model->byte_fallback_token[byte_value] = iree_tokenizer_vocab_lookup(
-        model->vocab, iree_make_cstring_view(spelling));
-  }
-}
-
 iree_status_t iree_tokenizer_bpe_model_allocate(
     const iree_tokenizer_vocab_t* vocab, iree_tokenizer_bpe_flags_t flags,
     iree_allocator_t allocator, iree_tokenizer_model_t** out_model) {
@@ -50,7 +39,10 @@ iree_status_t iree_tokenizer_bpe_model_allocate(
   model->allocator = allocator;
   model->vocab = vocab;
   model->flags = flags;
-  iree_tokenizer_bpe_build_byte_fallback(model);
+  if (!iree_any_bit_set(flags, IREE_TOKENIZER_BPE_FLAG_NO_BYTE_FALLBACK)) {
+    iree_tokenizer_vocab_resolve_byte_fallback(vocab,
+                                               model->byte_fallback_token);
+  }
 
   const iree_host_size_t capacity = iree_tokenizer_vocab_capacity(vocab);
   const iree_host_size_t max_length =

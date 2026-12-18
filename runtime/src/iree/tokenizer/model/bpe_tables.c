@@ -6,7 +6,7 @@
 
 #include <string.h>
 
-#include "iree/tokenizer/byte_level_tables.h"
+#include "iree/tokenizer/byte_level_alphabet.h"
 #include "iree/tokenizer/model/bpe_state.h"
 
 // Records the actual final merge, not the first dictionary rule producing the
@@ -63,7 +63,7 @@ static void iree_tokenizer_bpe_build_token_history(
     iree_host_size_t length = iree_tokenizer_bpe_character_length(
         (const uint8_t*)text.data + position, text.size - position);
     iree_host_size_t end = position + length;
-    int32_t token = iree_tokenizer_vocab_lookup(
+    int32_t token = iree_tokenizer_vocab_lookup_model_token(
         model->vocab,
         iree_make_string_view(text.data + position, end - position));
     if (token < 0) {
@@ -156,7 +156,7 @@ iree_status_t iree_tokenizer_bpe_build_backtrack_tables(
       continue;
     }
     iree_tokenizer_bpe_build_token_history(
-        model, iree_tokenizer_vocab_token_text(model->vocab, (int32_t)i),
+        model, iree_tokenizer_vocab_model_token_text(model->vocab, (int32_t)i),
         history);
   }
   iree_allocator_free(model->allocator, history);
@@ -168,7 +168,7 @@ iree_status_t iree_tokenizer_bpe_build_backtrack_tables(
   for (iree_host_size_t i = 0; i < capacity; ++i) {
     uint32_t longest_prefix = UINT32_MAX;
     iree_string_view_t text =
-        iree_tokenizer_vocab_token_text(model->vocab, (int32_t)i);
+        iree_tokenizer_vocab_model_token_text(model->vocab, (int32_t)i);
     iree_tokenizer_trie_cursor_t cursor;
     iree_tokenizer_trie_cursor_reset(&cursor, model->trie);
     iree_host_size_t character_end = 0;

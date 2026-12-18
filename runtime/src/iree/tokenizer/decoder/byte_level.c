@@ -9,7 +9,7 @@
 #include <string.h>
 
 #include "iree/base/internal/unicode.h"
-#include "iree/tokenizer/byte_level_tables.h"
+#include "iree/tokenizer/byte_level_alphabet.h"
 #include "iree/tokenizer/decoder/utf8.h"
 
 //===----------------------------------------------------------------------===//
@@ -102,11 +102,6 @@ static void iree_tokenizer_decoder_byte_level_state_deinitialize(
 //===----------------------------------------------------------------------===//
 // Mapping GPT-2 characters to UTF-8
 //===----------------------------------------------------------------------===//
-
-// These scalars contribute the same single byte in both interpretations.
-static inline bool iree_tokenizer_byte_level_is_ascii_identity(uint8_t byte) {
-  return byte >= 0x21 && byte <= 0x7E;
-}
 
 // Classify the as-yet unexamined bytes. A non-alphabet scalar resolves
 // the spelling immediately, even when the undecided suffix is exactly

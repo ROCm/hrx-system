@@ -79,7 +79,8 @@ typedef struct iree_tokenizer_vocab_trie_t {
   iree_tokenizer_trie_slot_t slots[];
 } iree_tokenizer_vocab_trie_t;
 
-// Builds an immutable prefix trie from token array and string table.
+// Builds an immutable prefix trie for the original model vocabulary.
+// Unused and added-only entries contribute no prefixes or terminal IDs.
 //
 // The trie owns its lookup arrays and does not retain |tokens| or
 // |string_table|. Both inputs need only remain valid for the duration of this

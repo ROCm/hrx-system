@@ -87,6 +87,7 @@ iree_status_t iree_tokenizer_vocab_builder_add_token_with_id(
 // Can be called even after the token set is sealed. Multiple calls for the
 // same type overwrite the previous value. UNK also configures the model
 // fallback for vocabularies consumed by BPE, WordPiece, and WordLevel.
+// It must name a model token. Use bind_role for a metadata-only UNK.
 // To skip the token during decode, also give it the SPECIAL attribute before
 // sealing the token set.
 //
@@ -110,9 +111,10 @@ iree_status_t iree_tokenizer_vocab_builder_add_token_attrs(
     iree_tokenizer_vocab_builder_t* builder, int32_t token_id,
     iree_tokenizer_token_attr_t attrs);
 
-// Overlays an added token on the model vocabulary. An existing ID keeps its
-// original spelling and score and gains |attrs|. A new ID is inserted with
-// |attrs| and IREE_TOKENIZER_TOKEN_ATTR_ADDED_ONLY.
+// Overlays an added token on the model vocabulary. An existing ID keeps
+// its spelling, score, and the flags describing that spelling (ADDED_ONLY
+// and PREDECODED). Other attributes accumulate. A new ID is inserted
+// with |attrs| and ADDED_ONLY.
 //
 // Use this when merging tokens from multiple sources where some tokens may
 // already exist in the vocabulary (e.g., special tokens that may or may not
@@ -147,6 +149,12 @@ int32_t iree_tokenizer_vocab_builder_lookup(
 // entry preserve its membership in the model.
 int32_t iree_tokenizer_vocab_builder_lookup_model_token(
     const iree_tokenizer_vocab_builder_t* builder, iree_string_view_t text);
+
+// Borrows an original model spelling by ID from a sealed builder. Absent,
+// unused, and added-only IDs return an empty view. The spelling remains
+// valid until the builder is freed or, after build(), the vocabulary is freed.
+iree_string_view_t iree_tokenizer_vocab_builder_model_token_text(
+    const iree_tokenizer_vocab_builder_t* builder, int32_t token_id);
 
 // Binds a declared role to a spelling in the sealed vocabulary. This
 // metadata controls neither the model's unknown fallback nor token

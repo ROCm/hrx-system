@@ -105,7 +105,7 @@ iree_runtime_cc_library(
         ":utf8",
         "//runtime/src/iree/base",
         "//runtime/src/iree/base/internal:unicode",
-        "//runtime/src/iree/tokenizer:byte_level_tables",
+        "//runtime/src/iree/tokenizer:byte_level_alphabet",
         "//runtime/src/iree/tokenizer:decoder",
         "//runtime/src/iree/tokenizer:normalizer",
     ],
