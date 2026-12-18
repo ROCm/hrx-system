@@ -275,16 +275,19 @@ TEST_F(LowAllocationTargetConstraintsTest, OperandLimitMustNarrowTheBudget) {
 }
 
 TEST_F(LowAllocationTargetConstraintsTest,
-       PrefixPackingRequiresUniformPressureOnAnIndependentBank) {
+       PrefixPackingRequiresUniformPressureOnOneLinearBank) {
   const auto& descriptors = *target_.descriptor_set;
   const auto& linear =
       descriptors.reg_classes[RegisterClassId(IREE_SV("test.phys"))];
   const loom_low_reg_class_t classes[] = {
-      linear, linear,
+      linear,
+      linear,
       descriptors
           .reg_classes[RegisterClassId(IREE_SV("test.pressure.alias32"))],
       descriptors.reg_classes[RegisterClassId(IREE_SV("test.explicit32"))],
-      descriptors.reg_classes[RegisterClassId(IREE_SV("test.i32"))]};
+      descriptors.reg_classes[RegisterClassId(IREE_SV("test.i32"))],
+      descriptors
+          .reg_classes[RegisterClassId(IREE_SV("test.pressure.alias64"))]};
   const loom_low_descriptor_set_t banks = {
       .reg_classes = classes,
       .reg_class_count = IREE_ARRAYSIZE(classes),
@@ -314,7 +317,10 @@ TEST_F(LowAllocationTargetConstraintsTest,
   }
   auto virtual_class = capacity(4, 2);
   virtual_class.location_kind = LOOM_LOW_ALLOCATION_LOCATION_TARGET_ID;
-  for (auto other : {capacity(2, 2), capacity(3, 2), virtual_class}) {
+  EXPECT_EQ(common(capacity(2, 2), capacity(5, 2)), 2);
+  EXPECT_EQ(common(capacity(2, 2), capacity(5, 1)), 0);
+  EXPECT_EQ(common(capacity(2, 2), narrow), 0);
+  for (auto other : {capacity(3, 2), virtual_class}) {
     EXPECT_EQ(common(other, other), 0);
   }
 }

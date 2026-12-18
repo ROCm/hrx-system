@@ -199,10 +199,10 @@ typedef struct loom_low_allocation_interval_assignment_result_t {
   iree_host_size_t remark_count;
   // Number of assignments whose location kind is SPILL_SLOT.
   iree_host_size_t spill_count;
-  // Width of the largest victim with predicted memory traffic in the class
+  // Width of the largest victim with predicted memory traffic in the bank
   // that exhausted its operand prefix. Zero if there is no such victim.
   uint32_t prefix_memory_spill_units;
-  // The prefix class has victims and all can be reconstructed without memory.
+  // The prefix bank has victims and all can be reconstructed without memory.
   bool prefix_spills_reconstructible;
   // True when assignment stopped after reaching the comparison-only spill
   // traffic limit. All assignment state is partial and must be discarded.

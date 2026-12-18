@@ -17,7 +17,8 @@
 static iree_status_t loom_vector_packet_exact_memory_load_plan(
     loom_target_legalization_context_t* context, const loom_op_t* load_op,
     const loom_target_vector_packet_policy_t* policy, loom_type_t vector_type,
-    const loom_vector_packet_shape_t* shape, uint32_t* lane_counts,
+    const loom_vector_packet_shape_t* shape,
+    loom_vector_packet_load_partition_t partition, uint32_t* lane_counts,
     uint32_t* out_component_count, uint32_t* out_scalar_lane_count,
     uint32_t* out_split_tail_start) {
   *out_component_count = 0;
@@ -29,7 +30,10 @@ static iree_status_t loom_vector_packet_exact_memory_load_plan(
   uint32_t remaining_lane_count = shape->lane_count;
   while (remaining_lane_count != 0) {
     uint32_t packet_lane_count =
-        iree_min(remaining_lane_count, shape->chunk_lane_count);
+        partition == LOOM_VECTOR_PACKET_LOAD_COMPONENT
+            ? loom_vector_component_packet_width(policy, remaining_lane_count,
+                                                 shape->chunk_lane_count)
+            : iree_min(remaining_lane_count, shape->chunk_lane_count);
     IREE_RETURN_IF_ERROR(loom_vector_packet_memory_chunk_lane_count_select(
         context, load_op, policy, vector_type, packet_lane_count,
         &packet_lane_count));
@@ -87,7 +91,8 @@ iree_status_t loom_vector_packet_load_plan_allocate(
     loom_target_legalization_context_t* context, loom_op_t* source_op,
     const loom_target_vector_packet_policy_t* policy,
     const loom_vector_memory_footprint_t* footprint,
-    const loom_vector_packet_shape_t* shape, bool exact_components,
+    const loom_vector_packet_shape_t* shape,
+    loom_vector_packet_load_partition_t partition,
     loom_vector_memory_cache_policy_t cache_policy,
     loom_vector_packet_load_plan_t** out_plan) {
   *out_plan = NULL;
@@ -95,10 +100,10 @@ iree_status_t loom_vector_packet_load_plan_allocate(
   uint32_t component_count = shape->chunk_count;
   uint32_t scalar_lane_count = 0;
   uint32_t split_tail_start = 0;
-  if (exact_components) {
+  if (partition != LOOM_VECTOR_PACKET_LOAD_REGULAR) {
     IREE_RETURN_IF_ERROR(loom_vector_packet_exact_memory_load_plan(
-        context, source_op, policy, footprint->vector_type, shape, lane_counts,
-        &component_count, &scalar_lane_count, &split_tail_start));
+        context, source_op, policy, footprint->vector_type, shape, partition,
+        lane_counts, &component_count, &scalar_lane_count, &split_tail_start));
     if (component_count == 0) {
       return iree_ok_status();
     }
@@ -142,7 +147,7 @@ iree_status_t loom_vector_packet_load_plan_allocate(
       .scalar_values =
           (loom_value_id_t*)((uint8_t*)plan + scalar_values_offset),
   };
-  if (exact_components) {
+  if (partition != LOOM_VECTOR_PACKET_LOAD_REGULAR) {
     memcpy(retained_lane_counts, lane_counts,
            component_count * sizeof(*lane_counts));
   } else {
@@ -202,14 +207,15 @@ iree_status_t loom_vector_packet_load_plan_select(
       !loom_vector_memory_cache_policy_from_op(context->module, op,
                                                &cache_policy) ||
       !loom_vector_packet_memory_can_build_chunk_origins(context, &footprint,
-                                                         &shape)) {
+                                                         shape.lane_count)) {
     return iree_ok_status();
   }
 
-  IREE_RETURN_IF_ERROR(loom_vector_packet_load_plan_allocate(
-      context, op, policy, &footprint, &shape, /*exact_components=*/true,
-      cache_policy, out_plan));
-  return iree_ok_status();
+  return loom_vector_packet_load_plan_allocate(
+      context, op, policy, &footprint, &shape,
+      maximum_lane_count ? LOOM_VECTOR_PACKET_LOAD_COMPONENT
+                         : LOOM_VECTOR_PACKET_LOAD_MEMORY,
+      cache_policy, out_plan);
 }
 
 static iree_status_t loom_vector_packet_load_build_origin(

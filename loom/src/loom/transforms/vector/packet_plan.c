@@ -207,6 +207,23 @@ static iree_status_t loom_vector_packet_component_query(
       context, op, projection, out_result);
 }
 
+bool loom_vector_component_tail_has_carriers(
+    const loom_target_legalization_context_t* context, loom_type_t type,
+    uint32_t lane_count, uint32_t width) {
+  uint32_t remaining = lane_count % width;
+  while (remaining) {
+    const uint32_t count = loom_vector_component_packet_width(
+        context->vector_packet_policy, remaining, width);
+    if (!loom_target_legalization_has_source_vector_carrier(
+            context, loom_vector_packet_type(type, count),
+            LOOM_VALUE_ID_INVALID)) {
+      return false;
+    }
+    remaining -= count;
+  }
+  return true;
+}
+
 static bool loom_vector_packet_component_has_carriers(
     const loom_target_legalization_context_t* context, const loom_op_t* op,
     uint32_t packet_lane_count) {
@@ -277,10 +294,20 @@ iree_status_t loom_vector_packet_component_candidate_bits(
   *out_producer_closure_candidate_bits = 0;
   const loom_target_vector_packet_policy_t* policy =
       context->vector_packet_policy;
-  for (uint8_t i = 0; i < policy->native_lane_count_count; ++i) {
+  const bool split_tail = loom_vector_component_splits_tail(policy);
+  uint32_t suffix_lanes = 0;
+  loom_target_contract_projection_flags_t suffix_flags = 0;
+  for (uint8_t i = policy->native_lane_count_count; i > 0;) {
+    --i;
     const uint32_t packet_lane_count = policy->native_lane_counts[i];
     if (packet_lane_count == 0 || packet_lane_count >= source_lane_count) {
       continue;
+    }
+    const uint32_t tail_lane_count = source_lane_count % packet_lane_count;
+    // Going from small to large powers of two, every larger candidate
+    // needs the same suffix. A missing piece rules them all out.
+    if (split_tail && tail_lane_count > 1 && tail_lane_count != suffix_lanes) {
+      break;
     }
     loom_target_contract_query_result_t packet_result =
         loom_target_contract_query_result_empty();
@@ -291,26 +318,33 @@ iree_status_t loom_vector_packet_component_candidate_bits(
                                                    packet_lane_count)) {
       continue;
     }
-    loom_target_contract_projection_flags_t projection_flags =
-        packet_result.projection_flags;
-    const uint32_t tail_lane_count = source_lane_count % packet_lane_count;
-    if (tail_lane_count != 0) {
+    if (tail_lane_count != 0 && tail_lane_count != suffix_lanes) {
       loom_target_contract_query_result_t tail_result =
           loom_target_contract_query_result_empty();
       IREE_RETURN_IF_ERROR(loom_vector_packet_component_query(
           context, op, source_lane_count, tail_lane_count, &tail_result));
-      if (tail_result.outcome == LOOM_TARGET_CONTRACT_QUERY_LEGAL) {
-        projection_flags |= tail_result.projection_flags;
-      } else if (tail_result.outcome !=
-                     LOOM_TARGET_CONTRACT_QUERY_UNSUPPORTED ||
-                 !loom_vector_packet_can_index_tail(context, op,
-                                                    tail_lane_count)) {
+      if (tail_result.outcome != LOOM_TARGET_CONTRACT_QUERY_LEGAL &&
+          (tail_result.outcome != LOOM_TARGET_CONTRACT_QUERY_UNSUPPORTED ||
+           !loom_vector_packet_can_index_tail(context, op, tail_lane_count))) {
         continue;
       }
       if (!loom_vector_packet_component_has_carriers(context, op,
                                                      tail_lane_count)) {
         continue;
       }
+      suffix_lanes = tail_lane_count;
+      suffix_flags = tail_result.outcome == LOOM_TARGET_CONTRACT_QUERY_LEGAL
+                         ? tail_result.projection_flags
+                         : 0;
+    }
+    loom_target_contract_projection_flags_t projection_flags =
+        packet_result.projection_flags;
+    if (tail_lane_count) {
+      projection_flags |= suffix_flags;
+    }
+    if (split_tail && (source_lane_count & packet_lane_count)) {
+      suffix_lanes = packet_lane_count + tail_lane_count;
+      suffix_flags = projection_flags;
     }
     *out_candidate_bits |= (uint64_t)1u << i;
     if (iree_any_bit_set(
@@ -444,7 +478,9 @@ iree_status_t loom_vector_packet_load_candidate_bits(
           &footprint) ||
       footprint.kind != LOOM_VECTOR_MEMORY_FOOTPRINT_DENSE ||
       !loom_type_equal(footprint.vector_type, vector_type) ||
-      !loom_vector_packet_static_lane_count(vector_type, &source_lane_count)) {
+      !loom_vector_packet_static_lane_count(vector_type, &source_lane_count) ||
+      !loom_vector_packet_memory_can_build_chunk_origins(context, &footprint,
+                                                         source_lane_count)) {
     return iree_ok_status();
   }
   // A legal one-lane projection covers the full authored extent. Memory
@@ -462,14 +498,10 @@ iree_status_t loom_vector_packet_load_candidate_bits(
     if (packet_lane_count == 0 || packet_lane_count >= source_lane_count) {
       continue;
     }
-    const loom_vector_packet_shape_t shape = {
-        .lane_count = source_lane_count,
-        .chunk_lane_count = packet_lane_count,
-        .chunk_count = (source_lane_count - 1u) / packet_lane_count + 1u,
-    };
     if (has_singleton_transfer) {
-      if (!loom_vector_packet_shape_has_source_carriers(context, vector_type,
-                                                        &shape)) {
+      if (!loom_target_legalization_has_source_vector_carrier(
+              context, loom_vector_packet_type(vector_type, packet_lane_count),
+              LOOM_VALUE_ID_INVALID)) {
         continue;
       }
     } else {
@@ -480,18 +512,9 @@ iree_status_t loom_vector_packet_load_candidate_bits(
       if (selected_lane_count != packet_lane_count) {
         continue;
       }
-      // Full packets dominate the computation width. The exact load plan
-      // joins a shorter packet from narrower reads in its own carrier.
-      const uint32_t tail_lane_count = source_lane_count % packet_lane_count;
-      if (tail_lane_count != 0 &&
-          !loom_target_legalization_has_source_vector_carrier(
-              context, loom_vector_packet_type(vector_type, tail_lane_count),
-              LOOM_VALUE_ID_INVALID)) {
-        continue;
-      }
     }
-    if (!loom_vector_packet_memory_can_build_chunk_origins(context, &footprint,
-                                                           &shape)) {
+    if (!loom_vector_component_tail_has_carriers(
+            context, vector_type, source_lane_count, packet_lane_count)) {
       continue;
     }
     *out_candidate_bits |= (uint64_t)1u << i;
@@ -1150,23 +1173,20 @@ static bool loom_vector_packet_memory_find_dynamic_axis_index(
 
 bool loom_vector_packet_memory_can_build_chunk_origins(
     const loom_target_legalization_context_t* context,
-    const loom_vector_memory_footprint_t* footprint,
-    const loom_vector_packet_shape_t* shape) {
-  if (shape->chunk_count <= 1) {
+    const loom_vector_memory_footprint_t* footprint, uint32_t lane_count) {
+  if (lane_count <= 1u) {
     return true;
   }
   if (footprint->static_indices.count == 0) {
     return false;
   }
 
-  const uint32_t max_lane_offset =
-      (shape->chunk_count - 1u) * shape->chunk_lane_count;
   const iree_host_size_t last_axis = footprint->static_indices.count - 1u;
   const int64_t last_static_index =
       footprint->static_indices.i64_array[last_axis];
   if (last_static_index != INT64_MIN) {
     int64_t last_chunk_static_index = 0;
-    return iree_checked_add_i64(last_static_index, (int64_t)max_lane_offset,
+    return iree_checked_add_i64(last_static_index, (int64_t)lane_count - 1,
                                 &last_chunk_static_index);
   }
 
@@ -2027,7 +2047,7 @@ static bool loom_vector_packet_can_materialize_memory_load(
   return loom_vector_memory_cache_policy_from_op(context->module, op,
                                                  &cache_policy) &&
          loom_vector_packet_memory_can_build_chunk_origins(context, &footprint,
-                                                           shape);
+                                                           shape->lane_count);
 }
 
 bool loom_vector_packet_can_materialize(

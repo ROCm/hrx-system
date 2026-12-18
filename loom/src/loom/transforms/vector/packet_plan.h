@@ -8,6 +8,7 @@
 #define LOOM_TRANSFORMS_VECTOR_PACKET_PLAN_H_
 
 #include "iree/base/api.h"
+#include "iree/base/internal/math.h"
 #include "loom/ir/scalar_type.h"
 #include "loom/ops/vector/memory.h"
 #include "loom/target/legalization.h"
@@ -212,6 +213,42 @@ bool loom_vector_packet_shape_has_source_carriers(
     const loom_target_legalization_context_t* context, loom_type_t vector_type,
     const loom_vector_packet_shape_t* shape);
 
+// A static component has full packets followed by one exact suffix or one
+// smaller packet for each set bit in that suffix.
+static inline bool loom_vector_component_splits_tail(
+    const loom_target_vector_packet_policy_t* policy) {
+  return iree_any_bit_set(
+      policy->flags,
+      LOOM_TARGET_VECTOR_PACKET_POLICY_FLAG_POWER_OF_TWO_COMPONENTS);
+}
+
+// Charges every piece of the suffix against the static expansion budget.
+static inline uint32_t loom_vector_component_packet_count(
+    const loom_target_vector_packet_policy_t* policy, uint32_t lane_count,
+    uint32_t width) {
+  const uint32_t tail = lane_count % width;
+  return lane_count / width + (loom_vector_component_splits_tail(policy)
+                                   ? (uint32_t)iree_math_count_ones_u32(tail)
+                                   : (uint32_t)(tail != 0));
+}
+
+// Selects the next packet from a nonempty component or load snapshot.
+static inline uint32_t loom_vector_component_packet_width(
+    const loom_target_vector_packet_policy_t* policy, uint32_t remaining,
+    uint32_t width) {
+  if (remaining >= width) {
+    return width;
+  }
+  return loom_vector_component_splits_tail(policy)
+             ? UINT32_C(1) << iree_math_floor_log2_u64(remaining)
+             : remaining;
+}
+
+// Returns whether the exact pieces of a component suffix all have carriers.
+bool loom_vector_component_tail_has_carriers(
+    const loom_target_legalization_context_t* context, loom_type_t type,
+    uint32_t lane_count, uint32_t width);
+
 // Returns target-native lane candidates for an operation whose vector operands
 // and results share a logical lane count. Scalar operands remain unchanged.
 // Complete packets require native contracts. Bounded indexed lane programs
@@ -303,10 +340,11 @@ bool loom_vector_packet_table_lookup_shape(
 loom_type_t loom_vector_packet_type(loom_type_t vector_type,
                                     uint32_t lane_count);
 
+// Checks the last scalar origin once. Any finer transfer or irregular
+// partition begins at a subset of the same logical lane origins.
 bool loom_vector_packet_memory_can_build_chunk_origins(
     const loom_target_legalization_context_t* context,
-    const loom_vector_memory_footprint_t* footprint,
-    const loom_vector_packet_shape_t* shape);
+    const loom_vector_memory_footprint_t* footprint, uint32_t lane_count);
 
 iree_status_t loom_vector_packet_memory_build_chunk_origin(
     loom_target_legalization_context_t* context,

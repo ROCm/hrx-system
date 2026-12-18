@@ -650,8 +650,10 @@ static iree_status_t loom_low_allocation_interval_assignment_record_spill(
         traffic->reload_bytes - traffic->store_bytes);
   }
   if (analysis->exhausted_prefix.unit_count &&
-      assignment->descriptor_reg_class_id ==
-          analysis->exhausted_prefix.descriptor_reg_class_id) {
+      loom_low_allocation_storage_reg_classes_share(
+          state->context->target->descriptor_set,
+          assignment->descriptor_reg_class_id,
+          analysis->exhausted_prefix.descriptor_reg_class_id)) {
     if (cost != 0) {
       state->result.prefix_memory_spill_units = iree_max(
           state->result.prefix_memory_spill_units, assignment->unit_count);

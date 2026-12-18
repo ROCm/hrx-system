@@ -153,11 +153,13 @@ TEST_F(LowAllocationActiveCapacityTest, ReservesConnectedResultsEarly) {
 }
 
 TEST_F(LowAllocationActiveCapacityTest, CountsConcurrentAddressableUnits) {
-  // A pair reserves storage through point 4. The last scalar acquires
-  // storage before its definition and overlaps the pair by one point.
+  // A pair reserves storage through point 4. The last scalar uses an alias
+  // of the same bank and overlaps the pair one point before its definition.
+  classes_[0].alias_set_id = 1;
+  classes_[3] = classes_[0];
   const loom_liveness_interval_t intervals[] = {
       Interval(0, 3, 2), Interval(1, 7, 1), Interval(1, 7, 1),
-      Interval(1, 7, 1, 1), Interval(5, 7, 1)};
+      Interval(1, 7, 1, 1), Interval(5, 7, 1, 3)};
   uint32_t indices[] = {0, 1, 2, 3, 4};
   const loom_liveness_analysis_t liveness = {
       .intervals = intervals,
@@ -199,12 +201,12 @@ TEST_F(LowAllocationActiveCapacityTest, CountsConcurrentAddressableUnits) {
   auto expect = [&](uint16_t limit, uint16_t expected) {
     uint16_t units = 0;
     IREE_ASSERT_OK(loom_low_allocation_active_capacity_prefix_units(
-        &capacity, &liveness, &unit_liveness, &placement, /*reg_class_id=*/0,
-        limit, &scratch, &units));
+        &capacity, &descriptor_set, &liveness, &unit_liveness, &placement,
+        /*reg_class_id=*/0, limit, &scratch, &units));
     EXPECT_EQ(units, expected);
     EXPECT_EQ(scratch.used_allocation_size, 0u);
   };
-  // The other class and unrestricted scalar never contribute. Subsets nest.
+  // The other bank and unrestricted scalar never contribute. Subsets nest.
   expect(2, 1);
   expect(4, 3);
   expect(8, 4);
@@ -216,6 +218,8 @@ TEST_F(LowAllocationActiveCapacityTest, CountsConcurrentAddressableUnits) {
   std::swap(indices[0], indices[1]);
   std::swap(values[0], values[1]);
   expect(4, 2);
+  operands[1].addressable_unit_count = 8;
+  expect(8, 0);  // Every interval in this bank is already restricted.
   iree_arena_deinitialize(&scratch);
 }
 

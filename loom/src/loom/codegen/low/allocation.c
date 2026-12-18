@@ -25,6 +25,7 @@
 #include "loom/codegen/low/allocation/placement.h"
 #include "loom/codegen/low/allocation/search.h"
 #include "loom/codegen/low/allocation/spill_plan.h"
+#include "loom/codegen/low/allocation/storage.h"
 #include "loom/codegen/low/allocation/storage_lease.h"
 #include "loom/codegen/low/allocation/target_constraints.h"
 #include "loom/codegen/low/allocation/unit_liveness_builder.h"
@@ -216,29 +217,28 @@ static bool loom_low_allocation_can_improve_traffic(
 }
 
 // Reuse the ordinary capacity query throughout the retry without changing
-// the caller's budgets or the constraints on any other class.
-static iree_status_t loom_low_allocation_prepare_prefix_packing(
+// the caller's budgets or the constraints on any other bank.
+static iree_status_t loom_low_allocation_prepare_prefix_budget(
     const loom_low_allocation_build_state_t* state,
-    const uint32_t* retained_extents,
+    const uint32_t* retained_extents, uint16_t prefix_units,
     loom_low_allocation_target_constraints_t* constraints,
-    iree_arena_allocator_t* arena, uint16_t* out_prefix_units,
+    iree_arena_allocator_t* arena,
     loom_low_allocation_prefix_budget_t* out_budget) {
   const loom_low_allocation_spill_analysis_t* analysis = &state->spill_analysis;
   const uint16_t reg_class_id =
       analysis->exhausted_prefix.descriptor_reg_class_id;
-  IREE_RETURN_IF_ERROR(loom_low_allocation_active_capacity_prefix_units(
-      &state->interval_plan.active_capacity, &state->liveness,
-      &state->unit_liveness, &state->placement, reg_class_id,
-      analysis->exhausted_prefix.unit_count, arena, out_prefix_units));
-
-  // The pressured bank is independent, so at most one budget matches.
+  const loom_low_descriptor_set_t* descriptor_set =
+      state->target.descriptor_set;
+  // The caller can name any linear alias in the bank's single budget.
   const uint32_t physical_units =
-      state->target.descriptor_set->reg_classes[reg_class_id].allocatable_count;
+      descriptor_set->reg_classes[reg_class_id].allocatable_count;
   uint32_t max_units = physical_units ? physical_units : UINT32_MAX;
   const iree_host_size_t budget_count = constraints->budget_count;
   iree_host_size_t index = budget_count;
   for (iree_host_size_t i = 0; i < budget_count; ++i) {
-    if (constraints->budgets[i].descriptor_reg_class_id == reg_class_id) {
+    if (loom_low_allocation_storage_reg_classes_share(
+            descriptor_set, constraints->budgets[i].descriptor_reg_class_id,
+            reg_class_id)) {
       index = i;
       max_units = iree_min(max_units, constraints->budgets[i].max_units);
       break;
@@ -248,8 +248,7 @@ static iree_status_t loom_low_allocation_prepare_prefix_packing(
       state->options->residency, reg_class_id, max_units, retained_extents,
       state->interval_assignment.prefix_memory_spill_units,
       analysis->prefix_class_peak_live_units,
-      iree_math_saturating_add_u32(analysis->first_fit_extent,
-                                   *out_prefix_units));
+      iree_math_saturating_add_u32(analysis->first_fit_extent, prefix_units));
   if (out_budget->max_units >= max_units) {
     return iree_ok_status();
   }
@@ -292,11 +291,20 @@ static iree_status_t loom_low_allocation_try_alternative_assignment(
   uint16_t prefix_units = 0;
   loom_low_allocation_prefix_budget_t prefix_budget = {0};
   if (pack_prefix) {
-    IREE_RETURN_IF_ERROR(loom_low_allocation_prepare_prefix_packing(
-        state, retained_extents, &scratch_target_constraints, decision_arena,
-        &prefix_units, &prefix_budget));
-    if (prefix_budget.max_units <=
-        state->spill_analysis.exhausted_prefix.unit_count) {
+    const loom_low_allocation_register_prefix_t prefix =
+        state->spill_analysis.exhausted_prefix;
+    IREE_RETURN_IF_ERROR(loom_low_allocation_active_capacity_prefix_units(
+        &state->interval_plan.active_capacity, state->target.descriptor_set,
+        &state->liveness, &state->unit_liveness, &state->placement,
+        prefix.descriptor_reg_class_id, prefix.unit_count, decision_arena,
+        &prefix_units));
+    if (!prefix_units) {
+      return iree_ok_status();
+    }
+    IREE_RETURN_IF_ERROR(loom_low_allocation_prepare_prefix_budget(
+        state, retained_extents, prefix_units, &scratch_target_constraints,
+        decision_arena, &prefix_budget));
+    if (prefix_budget.max_units <= prefix.unit_count) {
       return iree_ok_status();
     }
   }
@@ -1195,8 +1203,8 @@ static iree_status_t loom_low_allocate_function_impl(
         &decision_arena);
   }
   // When every first-fit miss exhausted the same address range, try moving
-  // flexible intervals. Reconstructing victims in that class can shrink its
-  // footprint. Victims in other classes cannot free those low registers.
+  // flexible intervals. Only victims in the shared bank can free those low
+  // registers by reconstruction.
   if (compare_placements && iree_status_is_ok(status) &&
       state.spill_analysis.exhausted_prefix.unit_count != 0 &&
       loom_low_allocation_needs_repair(&state) &&

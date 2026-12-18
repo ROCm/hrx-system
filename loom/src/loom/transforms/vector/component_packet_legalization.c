@@ -52,8 +52,8 @@ static uint64_t loom_vector_component_bounded_candidates(
     if ((candidate_bits & candidate_bit) == 0) {
       continue;
     }
-    const uint32_t packet_count =
-        (lane_count - 1u) / policy->native_lane_counts[i] + 1u;
+    const uint32_t packet_count = loom_vector_component_packet_count(
+        policy, lane_count, policy->native_lane_counts[i]);
     if (packet_count > packet_count_limit) {
       candidate_bits &= ~candidate_bit;
     }
@@ -138,9 +138,11 @@ static uint64_t loom_vector_component_alias_candidates(
     if (width == 0 || width >= lane_count) {
       continue;
     }
-    const loom_vector_packet_shape_t shape = {.lane_count = lane_count,
-                                              .chunk_lane_count = width};
-    if (loom_vector_packet_shape_has_source_carriers(context, type, &shape)) {
+    if (loom_target_legalization_has_source_vector_carrier(
+            context, loom_vector_packet_type(type, width),
+            LOOM_VALUE_ID_INVALID) &&
+        loom_vector_component_tail_has_carriers(context, type, lane_count,
+                                                width)) {
       candidates |= (uint64_t)1u << i;
     }
   }
@@ -1426,8 +1428,8 @@ static iree_status_t loom_vector_component_select(
       continue;
     }
     const uint32_t packet_lane_count = policy->native_lane_counts[i];
-    const uint32_t packet_count =
-        (component->lane_count - 1u) / packet_lane_count + 1u;
+    const uint32_t packet_count = loom_vector_component_packet_count(
+        policy, component->lane_count, packet_lane_count);
     const bool candidate_has_tail =
         component->lane_count % packet_lane_count != 0;
     const bool selected_has_tail =
@@ -1512,8 +1514,8 @@ static iree_status_t loom_vector_component_query_packetized_store_roots(
           loom_vector_component_result_requires_packet_retention(
               plan, member_index)) {
         IREE_RETURN_IF_ERROR(loom_vector_packet_store_supports_partition(
-            plan->context, user_op, plan->context->vector_packet_policy,
-            component->packet_lane_count, out_supported));
+            plan->context, user_op, component->packet_lane_count,
+            component->packet_count, out_supported));
         if (!*out_supported) {
           return iree_ok_status();
         }
@@ -1584,6 +1586,19 @@ static iree_status_t loom_vector_component_prepare_packetized_load_roots(
     bool* out_ready) {
   *out_ready = true;
   loom_vector_packet_load_plan_t** next_plan = &component->load_plans;
+  // An irregular partition has no single stride into its packets. Before
+  // committing the consumer to straight-line code, budget each retained
+  // input alongside the computation. Larger graphs can still form a loop
+  // at the store or materialize required snapshots in final legalization.
+  uint32_t remaining_load_count = UINT32_MAX;
+  if (plan->context->mode == LOOM_TARGET_LEGALIZATION_MODE_EAGER &&
+      (uint64_t)(component->packet_count - 1u) * component->packet_lane_count >=
+          component->lane_count) {
+    const uint32_t operation_limit = loom_vector_component_expansion_op_limit(
+        plan->context->vector_packet_policy);
+    remaining_load_count =
+        operation_limit / component->packet_count - component->member_count;
+  }
   uint32_t member_index = component->first_member_index;
   while (member_index != LOOM_VECTOR_COMPONENT_INDEX_INVALID) {
     const loom_vector_component_record_t* record = &plan->records[member_index];
@@ -1604,6 +1619,13 @@ static iree_status_t loom_vector_component_prepare_packetized_load_roots(
           plan->retained_loads != NULL &&
           plan->retained_loads[operand_ordinal].first_consumer_record_index !=
               0;
+      if (retained_load) {
+        if (remaining_load_count == 0) {
+          *out_ready = false;
+          return iree_ok_status();
+        }
+        --remaining_load_count;
+      }
       if (!retained_load &&
           loom_target_legalization_has_source_vector_carrier(
               plan->context,

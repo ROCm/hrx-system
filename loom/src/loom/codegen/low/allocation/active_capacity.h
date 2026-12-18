@@ -45,16 +45,18 @@ iree_status_t loom_low_allocation_active_capacity_calculate(
     loom_low_allocation_active_capacity_t* out_capacity);
 
 // Measures concurrent demand for the first |addressable_unit_count| registers
-// of a linear class. Each interval confined to that prefix contributes its
+// of a linear bank. Each interval confined to that prefix contributes its
 // full width from acquisition through its storage end. Overlapping SSA views
 // can share storage, so this is a placement preference capped at the prefix
-// size. It never reduces an interval's legal locations.
+// size. The preference is zero if no interval in the bank can address the
+// registers beyond the prefix.
 //
 // |placement| supplies the operand constraints that established the prefix.
 // |capacity| was calculated for these same tables. The temporary calendar
 // borrows the tail of |scratch_arena| and is released before returning.
 iree_status_t loom_low_allocation_active_capacity_prefix_units(
     const loom_low_allocation_active_capacity_t* capacity,
+    const loom_low_descriptor_set_t* descriptor_set,
     const loom_liveness_analysis_t* liveness,
     const loom_low_allocation_unit_liveness_t* unit_liveness,
     const loom_low_placement_table_t* placement,

@@ -27,24 +27,29 @@ func.def target(@target) @wide_words(%base: i32, %step: i32, %output: view<16xi3
 
 x86.target<avx2> @target
 
-func.def target(@target) @word_tail(%base: i32, %output: view<10xi32>) {
+// Each shorter packet starts at the accumulated lane offset.
+func.def target(@target) @word_tail(%base: i32, %output: view<14xi32>) {
   %step = scalar.constant 1 : i32
-  %values = vector.iota %base step %step : vector<10xi32>
-  vector.store %values, %output[0] : vector<10xi32>, view<10xi32>
+  %values = vector.iota %base step %step : vector<14xi32>
+  vector.store %values, %output[0] : vector<14xi32>, view<14xi32>
   func.return
 }
 
 // ----
 x86.target<avx2> @target
 
-func.def target(@target) @word_tail(%base: i32, %output: view<10xi32>) {
+func.def target(@target) @word_tail(%base: i32, %output: view<14xi32>) {
   %step = scalar.constant 1 : i32
   %4 = vector.iota %base step %step : vector<8xi32>
-  %10 = scalar.constant 8 : i32
-  %7 = scalar.addi %base, %10 : i32
-  %8 = vector.iota %7 step %step : vector<2xi32>
-  vector.store %4, %output[0] : vector<8xi32>, view<10xi32>
-  vector.store %8, %output[8] : vector<2xi32>, view<10xi32>
+  %15 = scalar.constant 8 : i32
+  %7 = scalar.addi %base, %15 : i32
+  %8 = vector.iota %7 step %step : vector<4xi32>
+  %14 = scalar.constant 12 : i32
+  %11 = scalar.addi %base, %14 : i32
+  %12 = vector.iota %11 step %step : vector<2xi32>
+  vector.store %4, %output[0] : vector<8xi32>, view<14xi32>
+  vector.store %8, %output[8] : vector<4xi32>, view<14xi32>
+  vector.store %12, %output[12] : vector<2xi32>, view<14xi32>
   func.return
 }
 

@@ -133,9 +133,10 @@ typedef struct loom_low_allocation_class_capacity_t {
   bool is_operand_limited;
 } loom_low_allocation_class_capacity_t;
 
-// Prefix of one linearly addressed register class accessible to an operand.
+// Prefix of one linearly addressed register bank accessible to an operand.
 typedef struct loom_low_allocation_register_prefix_t {
-  // Class owning the prefix, or LOOM_LOW_REG_CLASS_NONE for mixed pressure.
+  // First class to exhaust the prefix, or LOOM_LOW_REG_CLASS_NONE for
+  // incompatible misses. Linear aliases address the same units.
   uint16_t descriptor_reg_class_id;
   // Exclusive address limit. Zero denotes an absent prefix.
   uint16_t unit_count;
@@ -373,7 +374,7 @@ iree_status_t loom_low_allocation_target_constraints_interval_capacity(
 
 // Records the address limit of the interval that ran out of locations.
 // A zero-initialized prefix stays nonempty only while all misses are confined
-// to the same proper prefix of an independent, linearly addressed bank.
+// to the same proper prefix of a linearly addressed bank.
 void loom_low_allocation_register_prefix_record_miss(
     const loom_low_descriptor_set_t* descriptor_set,
     const loom_low_allocation_class_capacity_t* capacity,
