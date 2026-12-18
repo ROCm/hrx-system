@@ -146,7 +146,7 @@ low.func.def target<spirv.logical.core>(@storage) abi(shader_entry_point) @bound
   %28 = OpCopyObject.i32 %word : reg<spirv.id>
   %29 = OpConstant.i32 3 : reg<spirv.id : index>
   %30 = OpIAdd %28, %29 : reg<spirv.id>
-  %31 = OpPtrAccessChain.storage_buffer.u8.address_index %target, %30
+  %31 = OpInBoundsAccessChain.storage_buffer.u8.address_index %target, %30
   OpStore.storage_buffer.u8 %31, %27
   return
 }
@@ -235,14 +235,42 @@ func.def target(@storage) @shared_byte_index(%src: buffer, %dst: buffer, %lane: 
 low.func.def target<spirv.logical.core>(@storage) abi(shader_entry_point) @shared_byte_index(%src: reg<spirv.ptr.storage_buffer>, %dst: reg<spirv.ptr.storage_buffer>, %lane: reg<spirv.id : index>, %base: reg<spirv.id : index>) where [range(%lane, 0, 65535), range(%base, 0, 15)] asm {
   %stride = OpConstant.i32 7 : reg<spirv.id : index>
   %position = OpIMulAdd %lane, %stride, %base : reg<spirv.id : index>
-  %17 = OpPtrAccessChain.storage_buffer.u8.address_index %src, %position
+  %17 = OpInBoundsAccessChain.storage_buffer.u8.address_index %src, %position
   %18 = OpLoad.storage_buffer.u8 %17
   %19 = OpUConvert.storage_buffer.u8.u32 %18
   %byte = OpBitcast.u32.i32 %19
   %bits = OpCopyObject.i32 %position
   %result = OpBitwiseXor %byte, %bits
   %23 = OpUConvert.storage_buffer.i32.u8 %result
-  %24 = OpPtrAccessChain.storage_buffer.u8.address_index %dst, %position
+  %24 = OpInBoundsAccessChain.storage_buffer.u8.address_index %dst, %position
   OpStore.storage_buffer.u8 %24, %23
+  return
+}
+
+// ====
+
+// Only the complete displacement determines whether an interior origin
+// can be indexed as an array. The same term can participate in both forms.
+spirv.target<vulkan1_3_glsl450> @storage {contract_feature_bits = 134}
+
+func.def target(@storage) @shifted_byte(%data: buffer, %position: index) where [range(%position, -16, 15)] {
+  %byte = buffer.load.i8.u %data[%position]
+  %bias = index.constant 16 : index
+  %destination = index.add %position, %bias : index
+  buffer.store.i8 %byte, %data[%destination]
+  func.return
+}
+
+// ----
+low.func.def target<spirv.logical.core>(@storage) abi(shader_entry_point) @shifted_byte(%data: reg<spirv.ptr.storage_buffer>, %position: reg<spirv.id : index>) where [range(%position, -16, 15)] asm {
+  %7 = OpPtrAccessChain.storage_buffer.u8.address_index %data, %position
+  %8 = OpLoad.storage_buffer.u8 %7
+  %9 = OpUConvert.storage_buffer.u8.u32 %8
+  %byte = OpBitcast.u32.i32 %9
+  %11 = OpUConvert.storage_buffer.i32.u8 %byte
+  %12 = OpConstant.i32 16 : reg<spirv.id : index>
+  %13 = OpIAdd %position, %12 : reg<spirv.id : index>
+  %14 = OpInBoundsAccessChain.storage_buffer.u8.address_index %data, %13
+  OpStore.storage_buffer.u8 %14, %11
   return
 }

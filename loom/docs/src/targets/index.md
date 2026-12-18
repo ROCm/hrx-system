@@ -144,8 +144,11 @@ buffers by default. On a device without sparse buffers, use
 writes the low eight bits of an `i32`. Both can use a signed 32-bit byte
 displacement from a full device address. For example, when converting an
 `i32` to an unsigned `offset`, a range of 0 through 2³¹−1 lets Loom use the
-original word as the displacement. A larger unsigned displacement requires
-`shaderInt64`.
+original word as the displacement. For a dynamic position in this range
+relative to a buffer, Loom uses `OpInBoundsAccessChain` into a byte array.
+This preserves the nonnegative range for the driver. The caller must provide
+accessible storage for each load or store. A possibly negative index uses
+`OpPtrAccessChain` and a larger unsigned displacement requires `shaderInt64`.
 
 Arithmetic on 8-bit or 64-bit integers requires `shaderInt8` or `shaderInt64`,
 respectively. Live device selection uses the enabled arithmetic, subgroup,

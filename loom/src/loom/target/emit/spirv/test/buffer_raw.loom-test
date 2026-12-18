@@ -143,15 +143,18 @@ kernel.def target(@storage) @raw_byte_at_address() {
                OpModuleProcessed "iree.vulkan.bda.v1[raw_byte_at_address].bindings=0"
                OpModuleProcessed "iree.vulkan.bda.parameters.v1[raw_byte_at_address]=c0,4;c4,4;c8,4"
                OpDecorate %_ptr_PhysicalStorageBuffer_uchar ArrayStride 1
+               OpDecorate %_runtimearr_uchar ArrayStride 1
+               OpMemberDecorate %_struct_32 0 Offset 0
+               OpDecorate %_struct_32 Block
                OpDecorate %_arr_uint_uint_3 ArrayStride 4
-               OpDecorate %_struct_39 Block
-               OpMemberDecorate %_struct_39 0 Offset 0
-               OpMemberDecorate %_struct_39 1 Offset 8
-               OpMemberDecorate %_struct_39 2 Offset 16
-               OpMemberDecorate %_struct_39 3 Offset 20
-               OpMemberDecorate %_struct_39 4 Offset 24
-               OpMemberDecorate %_struct_39 5 Offset 28
-               OpMemberDecorate %_struct_39 6 Offset 32
+               OpDecorate %_struct_42 Block
+               OpMemberDecorate %_struct_42 0 Offset 0
+               OpMemberDecorate %_struct_42 1 Offset 8
+               OpMemberDecorate %_struct_42 2 Offset 16
+               OpMemberDecorate %_struct_42 3 Offset 20
+               OpMemberDecorate %_struct_42 4 Offset 24
+               OpMemberDecorate %_struct_42 5 Offset 28
+               OpMemberDecorate %_struct_42 6 Offset 32
        %void = OpTypeVoid
           %4 = OpTypeFunction %void
         %int = OpTypeInt 32 1
@@ -165,11 +168,14 @@ kernel.def target(@storage) @raw_byte_at_address() {
     %int_2_0 = OpConstant %int 2
       %uchar = OpTypeInt 8 0
 %_ptr_PhysicalStorageBuffer_uchar = OpTypePointer PhysicalStorageBuffer %uchar
+%_runtimearr_uchar = OpTypeRuntimeArray %uchar
+ %_struct_32 = OpTypeStruct %_runtimearr_uchar
+%_ptr_PhysicalStorageBuffer__struct_32 = OpTypePointer PhysicalStorageBuffer %_struct_32
      %uint_3 = OpConstant %uint 3
 %_arr_uint_uint_3 = OpTypeArray %uint %uint_3
- %_struct_39 = OpTypeStruct %v2int %v2int %uint %uint %uint %uint %_arr_uint_uint_3
-%_ptr_PushConstant__struct_39 = OpTypePointer PushConstant %_struct_39
-          %2 = OpVariable %_ptr_PushConstant__struct_39 PushConstant
+ %_struct_42 = OpTypeStruct %v2int %v2int %uint %uint %uint %uint %_arr_uint_uint_3
+%_ptr_PushConstant__struct_42 = OpTypePointer PushConstant %_struct_42
+          %2 = OpVariable %_ptr_PushConstant__struct_42 PushConstant
 %raw_byte_at_address = OpFunction %void None %4
           %5 = OpLabel
          %11 = OpAccessChain %_ptr_PushConstant_uint %2 %int_6 %int_0
@@ -185,13 +191,163 @@ kernel.def target(@storage) @raw_byte_at_address() {
      %window = OpCopyObject %v2int %address
        %bits = OpShiftLeftLogical %int %input %int_2_0
          %27 = OpCopyObject %int %bits
-         %31 = OpBitcast %_ptr_PhysicalStorageBuffer_uchar %window
-         %30 = OpPtrAccessChain %_ptr_PhysicalStorageBuffer_uchar %31 %27
-         %32 = OpLoad %uchar %30 Aligned 1
-         %33 = OpUConvert %uint %32
-       %byte = OpBitcast %int %33
+         %34 = OpBitcast %_ptr_PhysicalStorageBuffer__struct_32 %window
+         %30 = OpInBoundsAccessChain %_ptr_PhysicalStorageBuffer_uchar %34 %int_0 %27
+         %35 = OpLoad %uchar %30 Aligned 1
+         %36 = OpUConvert %uint %35
+       %byte = OpBitcast %int %36
     %updated = OpBitwiseXor %int %byte %bits
-         %36 = OpUConvert %uchar %updated
-               OpStore %30 %36 Aligned 1
+         %39 = OpUConvert %uchar %updated
+               OpStore %30 %39 Aligned 1
+               OpReturn
+               OpFunctionEnd
+
+// ====
+
+// Each displacement indexes two physical byte arrays without Int64.
+// Preserve the shared product and addend across the four transfers.
+spirv.target<vulkan1_3_glsl450> @storage {contract_feature_bits = 134}
+
+kernel.def target(@storage) export("main") @main() {
+  %unit = index.constant 1 : index
+  %width = index.constant 64 : index
+  %groups = index.constant 1024 : index
+  kernel.launch.config workgroups(%groups, %unit, %unit) workgroup_size(%width, %unit, %unit) : index
+} launch(%src: buffer, %dst: buffer, %base: i32) {
+  %id = kernel.workitem.dispatch.id<x> : index
+  %lane = index.assume %id [range(%id, 0, 65535)] : index
+  %unit_payload = scalar.constant 1 : i32
+  %prefix = scalar.assume %base [range(%base, 0, 15)] : i32
+  %origin = index.cast %prefix : i32 to offset
+  %stride = index.constant 7 : offset
+  %bytes = index.scale %lane, %stride : index, offset -> offset
+  %pos = index.add %origin, %bytes : offset
+  %x = buffer.load.i8.u %src[%pos]
+  %y = scalar.addi %x, %unit_payload : i32
+  buffer.store.i8 %y, %dst[%pos]
+  %extra = index.constant 2 : offset
+  %next = index.add %pos, %extra : offset
+  %xb = buffer.load.i8.u %src[%next]
+  %yb = scalar.addi %xb, %unit_payload : i32
+  buffer.store.i8 %yb, %dst[%next]
+  kernel.return
+}
+
+// ----
+               OpCapability Shader
+               OpCapability PhysicalStorageBufferAddresses
+               OpCapability StorageBuffer8BitAccess
+               OpExtension "SPV_KHR_physical_storage_buffer"
+               OpExtension "SPV_KHR_8bit_storage"
+               OpMemoryModel PhysicalStorageBuffer64 GLSL450
+               OpEntryPoint GLCompute %main "main" %global_invocation_id
+               OpExecutionMode %main LocalSize 64 1 1
+               OpName %main "main"
+               OpName %prefix "prefix"
+               OpName %src "src"
+               OpName %dst "dst"
+               OpName %global_invocation_id "global_invocation_id"
+               OpName %lane "lane"
+               OpName %unit_payload "unit_payload"
+               OpName %x "x"
+               OpName %y "y"
+               OpName %xb "xb"
+               OpName %yb "yb"
+               OpModuleProcessed "iree.vulkan.bda.v1[main].root=0,32"
+               OpModuleProcessed "iree.vulkan.bda.v1[main].constant_offset=32"
+               OpModuleProcessed "iree.vulkan.bda.v1[main].constant_length=4"
+               OpModuleProcessed "iree.vulkan.bda.v1[main].bindings=2"
+               OpModuleProcessed "iree.vulkan.bda.parameters.v1[main]=b0;b1;c0,4"
+               OpDecorate %_runtimearr_v2int ArrayStride 8
+               OpDecorate %_struct_17 Block
+               OpMemberDecorate %_struct_17 0 Offset 0
+               OpMemberDecorate %_struct_17 0 NonWritable
+               OpDecorate %global_invocation_id BuiltIn GlobalInvocationId
+               OpDecorate %_ptr_PhysicalStorageBuffer_uchar ArrayStride 1
+               OpDecorate %_runtimearr_uchar ArrayStride 1
+               OpMemberDecorate %_struct_47 0 Offset 0
+               OpDecorate %_struct_47 Block
+               OpDecorate %_arr_uint_uint_1_0 ArrayStride 4
+               OpDecorate %_struct_70 Block
+               OpMemberDecorate %_struct_70 0 Offset 0
+               OpMemberDecorate %_struct_70 1 Offset 8
+               OpMemberDecorate %_struct_70 2 Offset 16
+               OpMemberDecorate %_struct_70 3 Offset 20
+               OpMemberDecorate %_struct_70 4 Offset 24
+               OpMemberDecorate %_struct_70 5 Offset 28
+               OpMemberDecorate %_struct_70 6 Offset 32
+       %void = OpTypeVoid
+          %4 = OpTypeFunction %void
+        %int = OpTypeInt 32 1
+       %uint = OpTypeInt 32 0
+%_ptr_PushConstant_uint = OpTypePointer PushConstant %uint
+      %int_6 = OpConstant %int 6
+      %int_0 = OpConstant %int 0
+      %v2int = OpTypeVector %int 2
+%_ptr_PushConstant_v2int = OpTypePointer PushConstant %v2int
+%_runtimearr_v2int = OpTypeRuntimeArray %v2int
+ %_struct_17 = OpTypeStruct %_runtimearr_v2int
+%_ptr_PhysicalStorageBuffer__struct_17 = OpTypePointer PhysicalStorageBuffer %_struct_17
+      %int_2 = OpConstant %int 2
+%_ptr_PhysicalStorageBuffer_v2int = OpTypePointer PhysicalStorageBuffer %v2int
+     %uint_1 = OpConstant %uint 1
+     %v3uint = OpTypeVector %uint 3
+%_ptr_Input_v3uint = OpTypePointer Input %v3uint
+%global_invocation_id = OpVariable %_ptr_Input_v3uint Input
+%unit_payload = OpConstant %int 1
+      %int_7 = OpConstant %int 7
+      %uchar = OpTypeInt 8 0
+%_ptr_PhysicalStorageBuffer_uchar = OpTypePointer PhysicalStorageBuffer %uchar
+%_runtimearr_uchar = OpTypeRuntimeArray %uchar
+ %_struct_47 = OpTypeStruct %_runtimearr_uchar
+%_ptr_PhysicalStorageBuffer__struct_47 = OpTypePointer PhysicalStorageBuffer %_struct_47
+    %int_2_0 = OpConstant %int 2
+   %uint_1_0 = OpConstant %uint 1
+%_arr_uint_uint_1_0 = OpTypeArray %uint %uint_1_0
+ %_struct_70 = OpTypeStruct %v2int %v2int %uint %uint %uint %uint %_arr_uint_uint_1_0
+%_ptr_PushConstant__struct_70 = OpTypePointer PushConstant %_struct_70
+          %2 = OpVariable %_ptr_PushConstant__struct_70 PushConstant
+       %main = OpFunction %void None %4
+          %5 = OpLabel
+         %11 = OpAccessChain %_ptr_PushConstant_uint %2 %int_6 %int_0
+         %12 = OpLoad %uint %11 Aligned 4
+     %prefix = OpBitcast %int %12
+         %20 = OpAccessChain %_ptr_PushConstant_v2int %2 %int_0
+         %21 = OpLoad %v2int %20 Aligned 8
+         %22 = OpBitcast %_ptr_PhysicalStorageBuffer__struct_17 %21
+         %23 = OpAccessChain %_ptr_PushConstant_uint %2 %int_2
+         %24 = OpLoad %uint %23 Aligned 4
+         %26 = OpAccessChain %_ptr_PhysicalStorageBuffer_v2int %22 %int_0 %24
+        %src = OpLoad %v2int %26 Aligned 8
+         %29 = OpIAdd %uint %24 %uint_1
+         %30 = OpAccessChain %_ptr_PhysicalStorageBuffer_v2int %22 %int_0 %29
+        %dst = OpLoad %v2int %30 Aligned 8
+         %35 = OpLoad %v3uint %global_invocation_id
+         %36 = OpCompositeExtract %uint %35 0
+       %lane = OpBitcast %int %36
+         %39 = OpCopyObject %int %prefix
+         %41 = OpIMul %int %lane %int_7
+         %42 = OpIAdd %int %39 %41
+         %49 = OpBitcast %_ptr_PhysicalStorageBuffer__struct_47 %src
+         %45 = OpInBoundsAccessChain %_ptr_PhysicalStorageBuffer_uchar %49 %int_0 %42
+         %50 = OpLoad %uchar %45 Aligned 1
+         %51 = OpUConvert %uint %50
+          %x = OpBitcast %int %51
+          %y = OpIAdd %int %x %unit_payload
+         %54 = OpUConvert %uchar %y
+         %56 = OpBitcast %_ptr_PhysicalStorageBuffer__struct_47 %dst
+         %55 = OpInBoundsAccessChain %_ptr_PhysicalStorageBuffer_uchar %56 %int_0 %42
+               OpStore %55 %54 Aligned 1
+         %58 = OpIAdd %int %42 %int_2_0
+         %60 = OpBitcast %_ptr_PhysicalStorageBuffer__struct_47 %src
+         %59 = OpInBoundsAccessChain %_ptr_PhysicalStorageBuffer_uchar %60 %int_0 %58
+         %61 = OpLoad %uchar %59 Aligned 1
+         %62 = OpUConvert %uint %61
+         %xb = OpBitcast %int %62
+         %yb = OpIAdd %int %xb %unit_payload
+         %65 = OpUConvert %uchar %yb
+         %67 = OpBitcast %_ptr_PhysicalStorageBuffer__struct_47 %dst
+         %66 = OpInBoundsAccessChain %_ptr_PhysicalStorageBuffer_uchar %67 %int_0 %58
+               OpStore %66 %65 Aligned 1
                OpReturn
                OpFunctionEnd

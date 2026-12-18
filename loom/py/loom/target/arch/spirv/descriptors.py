@@ -134,6 +134,7 @@ from loom.target.arch.spirv.scalar_memory import (
     STORAGE_BUFFER_TRANSFERS,
     StorageBufferScalar,
     StorageBufferVector,
+    storage_buffer_index_opcodes,
     storage_payload_conversions,
 )
 from loom.target.arch.spirv.subgroup import (
@@ -1410,12 +1411,16 @@ def _storage_buffer_descriptors() -> tuple[Descriptor, ...]:
         )
         # An element_index advances an already typed pointer. An
         # address_index starts at the untyped address of a buffer root.
-        for base in ("element_index", "address_index"):
-            key = f"spirv.op_ptr_access_chain.storage_buffer.{scalar.suffix}.{base}"
+        for opcode, base in (
+            ("ptr_access_chain", "element_index"),
+            *((op, "address_index") for op in storage_buffer_index_opcodes(scalar)),
+        ):
+            suffix = f"storage_buffer.{scalar.suffix}.{base}"
+            key = f"spirv.op_{opcode}.{suffix}"
             descriptors.append(
                 _binary_same_type_descriptor(
                     key=key,
-                    mnemonic=f"OpPtrAccessChain.storage_buffer.{scalar.suffix}.{base}",
+                    mnemonic=f"Op{opcode.title().replace('_', '')}.{suffix}",
                     semantic_tag=key,
                     operands=(
                         _ptr_storage_buffer_result("dst"),

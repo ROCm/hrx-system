@@ -43,11 +43,11 @@ func.def @copy_pair(%input: buffer, %output: buffer, %offset: i64) {
 // ----
 low.func.def target<spirv.logical.core> abi(shader_entry_point) @copy_pair(%aligned: reg<spirv.ptr.storage_buffer>, %result: reg<spirv.ptr.storage_buffer>, %record: reg<spirv.id : i64>) asm {
   %15 = OpSConvert.i64.i32 %record : reg<spirv.id>
-  %16 = OpPtrAccessChain.storage_buffer.i8.address_index %aligned, %15
+  %16 = OpInBoundsAccessChain.storage_buffer.i8.address_index %aligned, %15
   %first = OpLoad.storage_buffer.i8 %16 {alignment_log2 = 1}
   %19 = OpConstant.i32 1 : reg<spirv.id : index>
   %20 = OpIAdd %15, %19 : reg<spirv.id>
-  %21 = OpPtrAccessChain.storage_buffer.i8.address_index %aligned, %20
+  %21 = OpInBoundsAccessChain.storage_buffer.i8.address_index %aligned, %20
   %second = OpLoad.storage_buffer.i8 %21
   %23 = OpConstant.i32 0 : reg<spirv.id : index>
   %24 = OpPtrAccessChain.storage_buffer.i8.address_index %result, %23

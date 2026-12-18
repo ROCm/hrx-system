@@ -386,10 +386,13 @@ loom_low_lower_rule_source_memory_address_rejection(
     return LOOM_LOW_SOURCE_MEMORY_REJECTION_REASON_ADDRESS_MATERIALIZATION;
   }
 
-  if (address_materializer->base_kind ==
-          LOOM_LOW_LOWER_SOURCE_MEMORY_ADDRESS_BASE_VIEW &&
-      loom_low_source_memory_access_base_view_value_id(access) ==
-          LOOM_VALUE_ID_INVALID) {
+  const loom_value_id_t base = loom_low_lower_rule_source_memory_address_base(
+      address_materializer, access);
+  if (base == LOOM_VALUE_ID_INVALID ||
+      (address_materializer->base_kind ==
+           LOOM_LOW_LOWER_SOURCE_MEMORY_ADDRESS_BASE_BUFFER &&
+       !loom_type_is_buffer(
+           loom_module_value_type(match_context->module, base)))) {
     return LOOM_LOW_SOURCE_MEMORY_REJECTION_REASON_ADDRESS_MATERIALIZATION;
   }
 

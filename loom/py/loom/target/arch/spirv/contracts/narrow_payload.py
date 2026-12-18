@@ -19,8 +19,8 @@ from loom.target.arch.spirv.contracts.descriptor_rule import (
 from loom.target.arch.spirv.contracts.memory import (
     TRANSFER_COORDINATES,
     source_memory_address_feature_guards,
-    storage_buffer_address_materializer,
     storage_buffer_source_memory,
+    storage_buffer_transfer_addresses,
     storage_payload_load_emits,
     storage_payload_store_emit,
     workgroup_address_materializer,
@@ -103,8 +103,7 @@ def narrow_payload_memory_rules() -> tuple[DescriptorRule, ...]:
                 types,
                 "storage_buffer",
                 scalar,
-                storage_buffer_address_materializer(scalar, coordinate_type),
-                storage_buffer_source_memory,
+                address,
                 (),
                 storage_payload_load_emits(scalar, bits, result),
                 (storage_payload_store_emit(scalar, value, bits),),
@@ -113,7 +112,7 @@ def narrow_payload_memory_rules() -> tuple[DescriptorRule, ...]:
                 (("i16", *HALF_FLOAT_TYPES), STORAGE_BUFFER_HALFWORD),
                 (("i8", *BYTE_FLOAT_TYPES), STORAGE_BUFFER_BYTE),
             )
-            for coordinate_type in TRANSFER_COORDINATES
+            for address in storage_buffer_transfer_addresses(scalar)
         ),
         *(
             (
@@ -121,7 +120,6 @@ def narrow_payload_memory_rules() -> tuple[DescriptorRule, ...]:
                 "workgroup",
                 workgroup_scalar,
                 workgroup_address_materializer(workgroup_scalar, coordinate_type),
-                workgroup_source_memory,
                 (workgroup_carrier_guard(workgroup_scalar.suffix),),
                 i16_to_word_emits(bits, result),
                 word_to_i16_emits(value, bits),
@@ -135,7 +133,6 @@ def narrow_payload_memory_rules() -> tuple[DescriptorRule, ...]:
         space,
         scalar,
         address_materializer,
-        source_memory,
         carrier_guards,
         unpack,
         pack,
@@ -145,7 +142,13 @@ def narrow_payload_memory_rules() -> tuple[DescriptorRule, ...]:
             descriptor = logical_core_descriptor(
                 f"spirv.op_{operation.value}.{space}.{scalar.suffix}"
             )
-            footprint = source_memory(operation, scalar)
+            footprint = (
+                storage_buffer_source_memory(
+                    operation, scalar, address=address_materializer
+                )
+                if space == "storage_buffer"
+                else workgroup_source_memory(operation, scalar)
+            )
             operands = {"ptr": ValueRef.source_memory_address()}
             if not is_load:
                 operands["value"] = bits

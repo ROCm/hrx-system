@@ -127,6 +127,10 @@ iree_status_t loom_spirv_emit_type_address(loom_spirv_type_context_t* context,
 iree_status_t loom_spirv_emit_type_ptr_bda_address_table(
     loom_spirv_type_context_t* context, uint32_t address_type_id,
     uint32_t* out_type_id);
+// Physical pointer to a block containing a dense runtime array at byte zero.
+iree_status_t loom_spirv_emit_type_ptr_bda_scalar_array(
+    loom_spirv_type_context_t* context, loom_spirv_scalar_type_t scalar_type,
+    uint32_t* out_type_id);
 iree_status_t loom_spirv_emit_type_ptr_physical_storage_buffer_scalar(
     loom_spirv_type_context_t* context, loom_spirv_scalar_type_t scalar_type,
     uint32_t* out_type_id);

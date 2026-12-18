@@ -81,3 +81,24 @@ low.func.def target<spirv.logical.core> abi(shader_entry_point) @nested_dynamic_
   %result = OpLoad.storage_buffer.i32 %25
   return %result
 }
+
+// ====
+
+// A transported view can begin before the allocation. Even a positive
+// in-range view index cannot justify an in-bounds buffer-relative chain.
+func.def @displaced_byte_view(%input: view<32xi8>, %position: index) -> (i32) where [range(%position, 16, 31)] {
+  %byte = view.load %input[%position] : view<32xi8> -> i8
+  %word = scalar.extui %byte : i8 to i32
+  func.return %word : i32
+}
+
+// ----
+low.func.def target<spirv.logical.core> abi(shader_entry_point) @displaced_byte_view(%input: reg<spirv.ptr.storage_buffer>, %position: reg<spirv.id : index>) -> (reg<spirv.id : i32>) where [range(%position, 16, 31)] asm {
+  %8 = OpPtrAccessChain.storage_buffer.u8.address_index %input, %position
+  %9 = OpLoad.storage_buffer.u8 %8
+  %10 = OpUConvert.storage_buffer.u8.u32 %9
+  %byte = OpBitcast.u32.i32 %10
+  %12 = OpConstant.i32 255
+  %word = OpBitwiseAnd %byte, %12
+  return %word
+}

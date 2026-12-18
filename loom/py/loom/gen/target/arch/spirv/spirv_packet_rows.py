@@ -131,6 +131,7 @@ from loom.target.arch.spirv.scalar_memory import (  # noqa: E402
     StorageBufferScalar,
     StorageBufferType,
     StorageBufferVector,
+    storage_buffer_index_opcodes,
     storage_payload_conversions,
 )
 from loom.target.arch.spirv.subgroup import (  # noqa: E402
@@ -690,12 +691,15 @@ def _storage_buffer_rows_for_type(scalar: StorageBufferType) -> tuple[_PacketRow
             result_type=pointer_type,
             operand_types=(pointer_type, _scalar_value(STORAGE_BUFFER_ADDRESS_WORDS.component)),
         ),
-        _PacketRow(
-            f"spirv.op_ptr_access_chain.storage_buffer.{scalar.suffix}.address_index",
-            opcode="LOOM_SPIRV_OP_PTR_ACCESS_CHAIN",
-            form="LOOM_SPIRV_PACKET_FORM_PHYSICAL_ADDRESS",
-            result_type=pointer_type,
-            operand_types=(_storage_buffer_address_value(), _scalar_value(STORAGE_BUFFER_ADDRESS_WORDS.component)),
+        *(
+            _PacketRow(
+                f"spirv.op_{opcode}.storage_buffer.{scalar.suffix}.address_index",
+                opcode=f"LOOM_SPIRV_OP_{opcode.upper()}",
+                form="LOOM_SPIRV_PACKET_FORM_PHYSICAL_ADDRESS",
+                result_type=pointer_type,
+                operand_types=(_storage_buffer_address_value(), _scalar_value(STORAGE_BUFFER_ADDRESS_WORDS.component)),
+            )
+            for opcode in storage_buffer_index_opcodes(scalar)
         ),
         _PacketRow(
             f"spirv.op_ptr_access_chain.storage_buffer.{scalar.suffix}.byte_offset",

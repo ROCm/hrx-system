@@ -21,6 +21,7 @@ from loom.target.arch.spirv.features import feature_bits_value
 from loom.target.contracts import (
     DescriptorRule,
     GuardKind,
+    SourceMemoryAddressBase,
     SourceMemoryAddressCoordinateType,
     SourceMemoryOperation,
     ValueProjectKind,
@@ -110,9 +111,17 @@ def test_payload_memory_conversions_follow_the_storage_class() -> None:
         is_load = constraint.operation is SourceMemoryOperation.LOAD
         size = constraint.element_byte_count
         key = (rule.source_op.name, "workgroup" in constraint.memory_spaces, size)
+        address = memory.source_memory_address_materializer
         seen.setdefault(key, []).append(
-            memory.source_memory_address_materializer.coordinate_type
+            (address.coordinate_type, constraint.dynamic_term_count_minimum)
         )
+        if address.base is SourceMemoryAddressBase.BUFFER:
+            assert size == 1 and constraint.dynamic_term_count_minimum == 1
+            assert address.coordinate_minimum == 0
+            assert address.coordinate_maximum == 2**31 - 1
+            assert address.address.key == (
+                "spirv.op_in_bounds_access_chain.storage_buffer.u8.address_index"
+            )
         assert constraint.minimum_alignment == size
         if "workgroup" not in constraint.memory_spaces:
             suffix = f"u{size * 8}"
@@ -142,10 +151,12 @@ def test_payload_memory_conversions_follow_the_storage_class() -> None:
         for op in ("view.load", "view.store")
         for local, size in ((False, 1), (False, 2), (True, 2))
     } | {("buffer.load.i8.u", False, 1), ("buffer.store.i8", False, 1)}
-    for coordinates in seen.values():
-        assert coordinates == [
-            SourceMemoryAddressCoordinateType.INDEX,
-            SourceMemoryAddressCoordinateType.OFFSET,
+    index = SourceMemoryAddressCoordinateType.INDEX
+    offset = SourceMemoryAddressCoordinateType.OFFSET
+    for (_, _, size), coordinates in seen.items():
+        assert coordinates == ([(index, 1)] if size == 1 else []) + [
+            (index, 0),
+            (offset, 0),
         ]
 
 

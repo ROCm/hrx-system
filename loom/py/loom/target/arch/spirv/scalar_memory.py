@@ -266,6 +266,13 @@ STORAGE_BUFFER_TRANSFERS = (
 StorageBufferType = StorageBufferScalar | StorageBufferVector
 
 
+def storage_buffer_index_opcodes(packet: StorageBufferType) -> tuple[str, ...]:
+    """Root-relative address forms in selection order."""
+    if packet.byte_width == 1:
+        return ("in_bounds_access_chain", "ptr_access_chain")
+    return ("ptr_access_chain",)
+
+
 def storage_payload_conversions() -> tuple[
     tuple[StorageBufferScalar, StorageBufferScalar], ...
 ]:

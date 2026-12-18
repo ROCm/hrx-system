@@ -1042,44 +1042,20 @@ iree_status_t loom_low_lower_rule_materialize_source_memory_address(
   const loom_low_lower_source_memory_address_materializer_t* materializer =
       loom_low_lower_rule_set_source_memory_address_materializer(rule_set,
                                                                  source_memory);
-  loom_value_id_t base = LOOM_VALUE_ID_INVALID;
   const loom_value_id_t source_base =
-      materializer->base_kind == LOOM_LOW_LOWER_SOURCE_MEMORY_ADDRESS_BASE_VIEW
-          ? loom_low_source_memory_access_base_view_value_id(
-                source_memory_access)
-          : loom_low_source_memory_access_address_value_id(
-                source_memory_access);
-  base = loom_low_lower_lookup_value(context, source_base);
+      loom_low_lower_rule_source_memory_address_base(materializer,
+                                                     source_memory_access);
+  const loom_value_id_t base =
+      loom_low_lower_lookup_value(context, source_base);
   loom_value_id_t coordinate = LOOM_VALUE_ID_INVALID;
   IREE_RETURN_IF_ERROR(
       loom_low_lower_rule_materialize_source_memory_complete_coordinate(
           context, rule_set, source_op, materializer, coordinate_type,
           source_memory_access, &coordinate));
 
-  loom_low_lower_resolved_descriptor_t descriptor = {0};
-  IREE_RETURN_IF_ERROR(
-      loom_low_lower_rule_source_memory_resolve_materializer_descriptor(
-          context, rule_set, materializer->address_descriptor_ref,
-          &descriptor));
   loom_value_id_t operands[2] = {base, coordinate};
-  loom_tied_result_t tied_result = {0};
-  iree_host_size_t tied_result_count = 0;
-  IREE_RETURN_IF_ERROR(
-      loom_low_lower_rule_source_memory_materializer_tied_results(
-          context, &descriptor, /*consumable_operand_mask=*/0,
-          IREE_ARRAYSIZE(operands), operands, source_op->location, &tied_result,
-          &tied_result_count));
-  loom_type_t result_type = loom_type_none();
-  IREE_RETURN_IF_ERROR(loom_low_lower_rule_descriptor_result_type(
-      context, descriptor.descriptor, 0, &result_type));
-  loom_op_t* address_op = NULL;
-  IREE_RETURN_IF_ERROR(loom_low_lower_emit_resolved_descriptor_op(
-      context, &descriptor, operands, IREE_ARRAYSIZE(operands),
-      loom_named_attr_slice_empty(), &result_type, 1,
-      tied_result_count ? &tied_result : NULL, tied_result_count,
-      source_op->location, &address_op));
-  const loom_value_slice_t results = loom_low_op_results(address_op);
-  IREE_ASSERT_EQ(results.count, 1u);
-  *out_value_id = results.values[0];
-  return iree_ok_status();
+  return loom_low_lower_rule_source_memory_emit_op(
+      context, rule_set, materializer->address_descriptor_ref, operands,
+      IREE_ARRAYSIZE(operands), /*consumable_operand_mask=*/0, loom_type_none(),
+      loom_named_attr_slice_empty(), source_op->location, out_value_id);
 }

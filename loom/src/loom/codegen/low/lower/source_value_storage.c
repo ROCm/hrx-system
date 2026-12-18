@@ -382,11 +382,8 @@ static void loom_low_lower_mark_source_memory_access_storage_demands(
   uint8_t first_canonical_term = 0;
   if (address_materializer != NULL) {
     const loom_value_id_t base_value_id =
-        address_materializer->base_kind ==
-                LOOM_LOW_LOWER_SOURCE_MEMORY_ADDRESS_BASE_VIEW
-            ? loom_low_source_memory_access_base_view_value_id(access)
-            : loom_low_source_memory_access_address_value_id(access);
-    IREE_ASSERT_NE(base_value_id, LOOM_VALUE_ID_INVALID);
+        loom_low_lower_rule_source_memory_address_base(address_materializer,
+                                                       access);
     loom_low_lower_mark_value_storage_required(context, base_value_id);
     if (address_materializer->coordinate_unit_byte_count == 1 &&
         address_materializer->coordinate_type ==

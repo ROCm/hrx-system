@@ -89,6 +89,7 @@ from loom.target.arch.spirv.contracts.memory import (
 from loom.target.arch.spirv.contracts.memory import (
     TRANSFER_COORDINATES,
     storage_buffer_alignment_diagnostic,
+    storage_buffer_transfer_addresses,
 )
 from loom.target.arch.spirv.contracts.memory import (
     WORKGROUP_MEMORY_SPACES as _WORKGROUP_MEMORY_SPACES,
@@ -915,15 +916,14 @@ def _storage_transfer_rules(packet: StorageBufferType) -> tuple[DescriptorRule, 
         scalar.byte_width, min(4, 1 << (packet.byte_width - 1).bit_length())
     )
     rules = []
-    for coordinate in TRANSFER_COORDINATES:
-        address = _storage_buffer_address_materializer(packet, coordinate)
+    for address in storage_buffer_transfer_addresses(packet):
         for operation in (SourceMemoryOperation.LOAD, SourceMemoryOperation.STORE):
             is_load = operation is SourceMemoryOperation.LOAD
             transfer = _descriptor(
                 f"spirv.op_{operation.value}.storage_buffer.{packet.suffix}"
             )
             footprint = replace(
-                _storage_buffer_source_memory(operation, scalar),
+                _storage_buffer_source_memory(operation, scalar, address=address),
                 vector_lane_count=lanes,
                 minimum_alignment=alignment,
                 alignment_diagnostic=storage_buffer_alignment_diagnostic(alignment),

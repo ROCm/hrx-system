@@ -832,7 +832,25 @@ static iree_status_t loom_spirv_emit_physical_address_packet(
   uint32_t result_id = 0;
   IREE_RETURN_IF_ERROR(loom_spirv_emit_prepare_packet_result(
       state, packet, result_type_id, result_type, &result_id));
-  if (row->opcode == LOOM_SPIRV_OP_PTR_ACCESS_CHAIN) {
+  if (row->opcode == LOOM_SPIRV_OP_IN_BOUNDS_ACCESS_CHAIN) {
+    // A buffer-relative array index preserves the nonnegative range across
+    // the driver boundary. The base still carries the full device address.
+    uint32_t block_type_id = 0;
+    IREE_RETURN_IF_ERROR(loom_spirv_emit_type_ptr_bda_scalar_array(
+        state->type_context, result_type.scalar_type, &block_type_id));
+    uint32_t block_id = 0;
+    IREE_RETURN_IF_ERROR(loom_spirv_module_emit_unary_result(
+        state->builder, LOOM_SPIRV_OP_BITCAST, block_type_id, operands[0].id,
+        &block_id));
+    uint32_t member_id = 0;
+    IREE_RETURN_IF_ERROR(
+        loom_spirv_emit_i32_constant(state->type_context, 0, &member_id));
+    const uint32_t arguments[] = {result_type_id, result_id, block_id,
+                                  member_id, operands[1].id};
+    IREE_RETURN_IF_ERROR(loom_spirv_binary_write_instruction(
+        loom_spirv_emit_section(state, LOOM_SPIRV_MODULE_SECTION_FUNCTION),
+        row->opcode, arguments, IREE_ARRAYSIZE(arguments)));
+  } else if (row->opcode == LOOM_SPIRV_OP_PTR_ACCESS_CHAIN) {
     uint32_t pointer_id = 0;
     IREE_RETURN_IF_ERROR(loom_spirv_module_emit_unary_result(
         state->builder, LOOM_SPIRV_OP_BITCAST, result_type_id, operands[0].id,
