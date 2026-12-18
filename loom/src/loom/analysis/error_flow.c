@@ -28,6 +28,8 @@ typedef struct loom_error_function_t {
   loom_error_caller_t* callers;
   // Next newly raising function to visit, or UINT16_MAX.
   uint16_t next;
+  // Terminating return of this callable, also used in nested exit regions.
+  loom_op_kind_t return_kind;
 } loom_error_function_t;
 
 typedef struct loom_error_discovery_t {
@@ -78,14 +80,27 @@ static void loom_error_propagate(loom_error_discovery_t* discovery,
 
 static iree_status_t loom_error_admit(void* user_data, uint16_t node_index,
                                       loom_func_like_t function) {
-  (void)function;
   loom_error_discovery_t* discovery = user_data;
   IREE_RETURN_IF_ERROR(iree_arena_grow_array(
       discovery->arena, node_index, node_index + 1,
       sizeof(*discovery->flow->functions), &discovery->capacity,
       (void**)&discovery->flow->functions));
-  discovery->flow->functions[node_index] = (loom_error_function_t){0};
+  const loom_region_descriptor_t* body = loom_func_like_body_region_descriptor(
+      discovery->flow->graph.module, function);
+  discovery->flow->functions[node_index] = (loom_error_function_t){
+      .return_kind = body ? body->terminator : LOOM_OP_KIND_UNKNOWN,
+  };
   return iree_ok_status();
+}
+
+// The verifier prohibits function returns anywhere in a finally.
+static void loom_error_record_return(loom_error_clause_t* clause) {
+  loom_error_scope_t* scope = clause->scope;
+  if (clause == &scope->body) {
+    scope->body_returns = true;
+  } else {
+    scope->handler_returns = true;
+  }
 }
 
 static iree_status_t loom_error_collect(void* user_data, uint16_t node_index,
@@ -128,6 +143,8 @@ static iree_status_t loom_error_collect(void* user_data, uint16_t node_index,
     };
     flow->scopes = scope;
     discovery->clause = &scope->body;
+  } else if (clause && op->kind == flow->functions[node_index].return_kind) {
+    loom_error_record_return(clause);
   } else if (loom_call_like_isa(call)) {
     const loom_symbol_id_t callee = loom_call_like_callee(call).symbol_id;
     const loom_call_graph_node_t* node =
@@ -178,6 +195,15 @@ iree_status_t loom_error_flow_build(const loom_module_t* module,
     for (loom_error_caller_t* site = function->callers; site;
          site = site->next) {
       loom_error_propagate(&discovery, site->caller, site->clause, site->call);
+    }
+  }
+  // Reachability of a nested catch is only known at the fixed point. Its
+  // returns, like those of the body, owe cleanup in all enclosing scopes.
+  for (loom_error_scope_t* scope = out_flow->scopes; scope;
+       scope = scope->previous) {
+    if (scope->enclosing && (scope->body_returns ||
+                             (scope->body.witness && scope->handler_returns))) {
+      loom_error_record_return(scope->enclosing);
     }
   }
   return iree_ok_status();

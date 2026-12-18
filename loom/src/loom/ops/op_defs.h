@@ -1768,6 +1768,7 @@ loom_attribute_t loom_memory_access_atomic_scope(loom_memory_access_t access);
 
 // Defines a function that reads an optional region by index.
 #define LOOM_DEFINE_OPTIONAL_REGION(func_name, index)                        \
+  enum { func_name##_REGION_INDEX = (index) };                               \
   static inline loom_region_t* func_name(const loom_op_t* op) {              \
     return (index) < op->region_count ? loom_op_regions(op)[(index)] : NULL; \
   }

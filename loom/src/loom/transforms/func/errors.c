@@ -4,17 +4,142 @@
 // See https://llvm.org/LICENSE.txt for license information.
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
-#include "loom/transforms/func/error_codes.h"
+#include "loom/transforms/func/errors.h"
 
+#include "loom/analysis/error_flow.h"
 #include "loom/error/error_catalog.h"
 #include "loom/error/parameter.h"
 #include "loom/ir/context.h"
 #include "loom/ir/module.h"
 #include "loom/ops/error/ops.h"
+#include "loom/ops/mutation.h"
+#include "loom/ops/ref/ops.h"
 #include "loom/ops/scalar/ops.h"
 #include "loom/ops/scf/ops.h"
 #include "loom/rewrite/rewriter.h"
 #include "loom/util/walk.h"
+
+static const loom_pass_info_t loom_simplify_errors_info = {
+    .name = IREE_SVL("simplify-errors"),
+    .description = IREE_SVL("Remove redundant handlers and sequence cleanup."),
+    .kind = LOOM_PASS_MODULE,
+};
+
+const loom_pass_info_t* loom_simplify_errors_pass_info(void) {
+  return &loom_simplify_errors_info;
+}
+
+static bool loom_error_handler_forwards(loom_region_t* handler) {
+  const loom_block_t* block = loom_region_entry_block(handler);
+  return block->first_op == block->last_op &&
+         loom_scf_throw_isa(block->last_op) &&
+         loom_scf_throw_cause(block->last_op) == loom_block_arg_id(block, 0);
+}
+
+// Yield transfers an owner, but the source and result of a borrowed handle
+// have independent lifetimes. If either carries an explicit retirement or
+// storage identity, keep those names distinct before executing cleanup.
+static iree_status_t loom_error_preserve_borrows(loom_rewriter_t* rewriter,
+                                                 const loom_op_t* scope,
+                                                 loom_op_t* yield) {
+  loom_module_t* module = rewriter->module;
+  for (uint16_t i = 0; i < scope->result_count; ++i) {
+    const loom_value_id_t source_id = loom_op_const_operands(yield)[i];
+    const loom_type_t type = loom_module_value_type(module, source_id);
+    if (!loom_type_is_reference(type) ||
+        loom_type_reference_ownership(type) !=
+            LOOM_REFERENCE_OWNERSHIP_BORROWED) {
+      continue;
+    }
+    const loom_value_t* source = loom_module_value(module, source_id);
+    const loom_value_t* result =
+        loom_module_value(module, loom_op_const_results(scope)[i]);
+    if (loom_value_has_single_use(source) || loom_value_has_no_uses(result) ||
+        (!loom_value_ownership_use_count(source) &&
+         !loom_value_ownership_use_count(result))) {
+      continue;
+    }
+    loom_builder_set_before(&rewriter->builder, yield);
+    loom_op_t* duplicate = NULL;
+    IREE_RETURN_IF_ERROR(loom_ref_duplicate_build(&rewriter->builder,
+                                                  &source_id, 1, &type, 1,
+                                                  yield->location, &duplicate));
+    IREE_RETURN_IF_ERROR(loom_rewriter_set_operand(
+        rewriter, yield, i, loom_op_const_results(duplicate)[0]));
+  }
+  return iree_ok_status();
+}
+
+static iree_status_t loom_simplify_error_scope(
+    loom_rewriter_t* rewriter, const loom_error_scope_t* scope) {
+  loom_op_t* op = scope->op;
+  loom_region_t* handler = loom_scf_try_handler(op);
+  loom_region_t* cleanup = loom_scf_try_cleanup(op);
+  loom_op_t* body_end = loom_region_entry_block(loom_scf_try_body(op))->last_op;
+  loom_op_t* cleanup_end =
+      cleanup ? loom_region_entry_block(cleanup)->last_op : NULL;
+  const bool needs_handler =
+      handler && scope->body.witness && !loom_error_handler_forwards(handler);
+  const bool needs_cleanup =
+      cleanup_end && (cleanup_end->prev_op || !loom_scf_yield_isa(cleanup_end));
+
+  // A nonempty finally can follow the body only if every nonterminal path
+  // reaches its yield. An early return would skip cleanup, and a pending
+  // raise must survive any second raise from cleanup.
+  const bool can_sequence =
+      !needs_cleanup || (!scope->body.witness && !scope->body_returns &&
+                         loom_scf_yield_isa(cleanup_end));
+  if (!needs_handler && can_sequence && loom_scf_yield_isa(body_end)) {
+    IREE_RETURN_IF_ERROR(loom_error_preserve_borrows(rewriter, op, body_end));
+    IREE_RETURN_IF_ERROR(
+        loom_rewriter_move_block_prefix_before(rewriter, body_end, op));
+    if (needs_cleanup) {
+      IREE_RETURN_IF_ERROR(
+          loom_rewriter_move_block_prefix_before(rewriter, cleanup_end, op));
+    }
+    return loom_rewriter_replace_all_uses_and_erase(
+        rewriter, op, loom_op_const_operands(body_end), op->result_count);
+  }
+
+  // A surviving try must keep at least one clause. SSA visibility makes
+  // each removed region closed with respect to arguments and result uses.
+  if (handler && cleanup) {
+    if (!needs_handler) {
+      loom_op_erase_closed_region(rewriter->module, op,
+                                  loom_scf_try_handler_REGION_INDEX);
+      rewriter->flags |= LOOM_REWRITER_FLAG_CHANGED;
+    } else if (!needs_cleanup) {
+      loom_op_erase_closed_region(rewriter->module, op,
+                                  loom_scf_try_cleanup_REGION_INDEX);
+      rewriter->flags |= LOOM_REWRITER_FLAG_CHANGED;
+    }
+  }
+  return iree_ok_status();
+}
+
+iree_status_t loom_simplify_errors_run(loom_pass_t* pass,
+                                       loom_module_t* module) {
+  if (!module->may_have_ordered_regions) {
+    return iree_ok_status();
+  }
+  loom_error_flow_t flow;
+  IREE_RETURN_IF_ERROR(
+      loom_error_flow_build(module, NULL, 0, pass->arena, &flow));
+  loom_rewriter_t rewriter;
+  loom_rewriter_initialize(&rewriter, module, pass->arena);
+  // Each rewrite preserves escaping raises and reachable returns. Visit
+  // children first so parent facts stay valid even when a whole clause dies.
+  iree_status_t status = iree_ok_status();
+  for (loom_error_scope_t* scope = flow.scopes;
+       scope && iree_status_is_ok(status); scope = scope->previous) {
+    status = loom_simplify_error_scope(&rewriter, scope);
+  }
+  if (rewriter.flags & LOOM_REWRITER_FLAG_CHANGED) {
+    loom_pass_mark_changed(pass);
+  }
+  loom_rewriter_deinitialize(&rewriter);
+  return status;
+}
 
 static const loom_pass_info_t loom_lower_error_codes_info = {
     .name = IREE_SVL("lower-error-codes"),
@@ -149,6 +274,7 @@ iree_status_t loom_lower_error_codes_run(loom_pass_t* pass,
   if (!has_error && !module->may_have_ordered_regions) {
     return iree_ok_status();
   }
+  IREE_RETURN_IF_ERROR(loom_simplify_errors_run(pass, module));
   IREE_RETURN_IF_ERROR(loom_require_normal_exits(pass, module, module->body));
   if (!has_error || loom_pass_has_error_diagnostics(pass)) {
     return iree_ok_status();

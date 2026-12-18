@@ -4,8 +4,8 @@
 // See https://llvm.org/LICENSE.txt for license information.
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
-#ifndef LOOM_TRANSFORMS_FUNC_ERROR_CODES_H_
-#define LOOM_TRANSFORMS_FUNC_ERROR_CODES_H_
+#ifndef LOOM_TRANSFORMS_FUNC_ERRORS_H_
+#define LOOM_TRANSFORMS_FUNC_ERRORS_H_
 
 #include "loom/ir/ir.h"
 #include "loom/pass/types.h"
@@ -13,6 +13,12 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
+
+// Removes unreachable and forwarding catches. Sequences a finally after the
+// body when neither a raise nor an early return can bypass it.
+const loom_pass_info_t* loom_simplify_errors_pass_info(void);
+iree_status_t loom_simplify_errors_run(loom_pass_t* pass,
+                                       loom_module_t* module);
 
 // Diagnoses the first surviving scope or throw before a lowering that only
 // admits normal control flow. Leaves the input intact on failure.
@@ -31,4 +37,4 @@ iree_status_t loom_lower_error_codes_run(loom_pass_t* pass,
 }  // extern "C"
 #endif
 
-#endif  // LOOM_TRANSFORMS_FUNC_ERROR_CODES_H_
+#endif  // LOOM_TRANSFORMS_FUNC_ERRORS_H_

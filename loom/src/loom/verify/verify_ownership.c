@@ -10,6 +10,7 @@
 
 #include "loom/analysis/ownership.h"
 #include "loom/error/error_catalog.h"
+#include "loom/ops/scf/ops.h"
 #include "loom/verify/verify_consumption.h"
 #include "loom/verify/verify_diagnostics.h"
 
@@ -456,6 +457,7 @@ iree_status_t loom_verify_callable_ownership(loom_verify_state_t* state,
   } else if (iree_any_bit_set(op->traits, LOOM_TRAIT_TERMINATOR) &&
              ((state->region_scope.exception_callable &&
                op->kind == state->region_scope.return_kind) ||
+              (loom_scf_yield_isa(op) && loom_scf_try_isa(op->parent_op)) ||
               loom_func_like_op_is_body_exit(
                   state->module,
                   loom_func_like_const_cast(state->module, op->parent_op),

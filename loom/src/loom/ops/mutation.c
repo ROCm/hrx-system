@@ -340,21 +340,26 @@ IREE_ATTRIBUTE_NOINLINE static void loom_op_drop_signature_type_uses(
   }
 }
 
+static void loom_op_erase_subtree(loom_module_t* module, loom_op_t* op);
+
+static void loom_region_erase_contents(loom_module_t* module,
+                                       loom_region_t* region) {
+  loom_block_t* block = NULL;
+  loom_region_for_each_block(region, block) {
+    while (block->first_op) {
+      loom_op_erase_subtree(module, block->first_op);
+    }
+    loom_block_drop_arg_type_uses(module, block);
+  }
+}
+
 // Erases a subtree whose enclosing removal has established result-use closure.
 // Sibling operations may still use its results until that removal completes.
 static void loom_op_erase_subtree(loom_module_t* module, loom_op_t* op) {
   loom_region_t** regions = loom_op_regions(op);
   for (uint8_t i = 0; i < op->region_count; ++i) {
-    loom_region_t* region = regions[i];
-    if (!region) {
-      continue;
-    }
-    loom_block_t* block = NULL;
-    loom_region_for_each_block(region, block) {
-      while (block->first_op) {
-        loom_op_erase_subtree(module, block->first_op);
-      }
-      loom_block_drop_arg_type_uses(module, block);
+    if (regions[i]) {
+      loom_region_erase_contents(module, regions[i]);
     }
   }
 
@@ -396,6 +401,12 @@ void loom_op_erase_closed_set(loom_module_t* module, loom_op_t* const* ops,
   for (iree_host_size_t i = 0; i < count; ++i) {
     loom_op_erase_subtree(module, ops[i]);
   }
+}
+
+void loom_op_erase_closed_region(loom_module_t* module, loom_op_t* op,
+                                 uint8_t region_index) {
+  loom_region_erase_contents(module, loom_op_regions(op)[region_index]);
+  loom_op_set_region(op, region_index, NULL);
 }
 
 //===----------------------------------------------------------------------===//

@@ -27,7 +27,7 @@
 #include "loom/rewrite/remap.h"
 #include "loom/rewrite/rewriter.h"
 #include "loom/target/function_version.h"
-#include "loom/transforms/func/error_codes.h"
+#include "loom/transforms/func/errors.h"
 #include "loom/util/predicate_facts.h"
 #include "loom/util/walk.h"
 

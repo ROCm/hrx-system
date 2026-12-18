@@ -32,6 +32,10 @@ typedef struct loom_error_scope_t {
   loom_error_clause_t* enclosing;
   // Preorder nesting depth of the try operation.
   uint16_t depth;
+  // A return can leave the function from the body, bypassing its yield.
+  bool body_returns;
+  // A return can leave the function if the catch is entered.
+  bool handler_returns;
   // Incoming raises visible to this scope's catch.
   loom_error_clause_t body;
   // Raises from handling a cause, routed outside this catch.

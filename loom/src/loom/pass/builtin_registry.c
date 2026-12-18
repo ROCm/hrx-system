@@ -38,7 +38,7 @@
 #include "loom/transforms/cleanup/pass_requirements.h"
 #include "loom/transforms/cleanup/strip_hints.h"
 #include "loom/transforms/encoding/layout_transport.h"
-#include "loom/transforms/func/error_codes.h"
+#include "loom/transforms/func/errors.h"
 #include "loom/transforms/func/locations.h"
 #include "loom/transforms/kernel/kernel_resources.h"
 #include "loom/transforms/kernel/kernel_synchronization_legality.h"
@@ -696,6 +696,11 @@ static const loom_pass_descriptor_t kBuiltinPassDescriptors[] = {
         .create = loom_template_selection_create,
         .option_schema = kTemplateSelectionOptionSchema,
         .option_schema_count = IREE_ARRAYSIZE(kTemplateSelectionOptionSchema),
+    },
+    {
+        .key = IREE_SVL("simplify-errors"),
+        .info = loom_simplify_errors_pass_info,
+        .module_run = loom_simplify_errors_run,
     },
     {
         .key = IREE_SVL("sink-single-use-reads"),

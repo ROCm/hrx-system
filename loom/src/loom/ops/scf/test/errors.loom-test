@@ -153,6 +153,66 @@ func.def @release_before_catch(%frame: ref<@Frame>, %cause: error) {
 
 type.decl import("media", "frame") @Frame
 
+func.def @release_pending_result(%frame: ref<@Frame>) -> (ref<@Frame>) {
+  %result = scf.try -> (ref<@Frame>) {
+    scf.yield %frame : ref<@Frame>
+  } finally {
+    // ERROR@+1: DOMINANCE/002 {value_name="frame", consuming_op="scf.yield"}
+    ref.release %frame : ref<@Frame>
+  }
+  func.return %result : ref<@Frame>
+}
+
+// ====
+
+// RUN: verify
+
+type.decl import("media", "frame") @Frame
+
+func.decl import("request") @check()
+
+// Only one of these two yields can transfer the frame.
+func.def @keep_frame(%frame: ref<@Frame>) -> (ref<@Frame>) {
+  %result = scf.try -> (ref<@Frame>) {
+    func.call @check() : ()
+    scf.yield %frame : ref<@Frame>
+  } catch(%cause: error) {
+    test.use %cause : error
+    scf.yield %frame : ref<@Frame>
+  }
+  func.return %result : ref<@Frame>
+}
+
+// ====
+
+// RUN: verify
+
+type.decl import("media", "frame") @Frame
+func.decl import("request") @check()
+
+// The observation in the handler must not hide a later one in finally.
+func.def @observe_after_yield(%frame: ref<@Frame>, %trace: i1) -> (ref<@Frame>) {
+  %result = scf.try -> (ref<@Frame>) {
+    func.call @check() : ()
+    scf.yield %frame : ref<@Frame>
+  } catch(%cause: error) {
+    test.use %frame : ref<@Frame>
+    scf.throw %cause : error
+  } finally {
+    scf.if %trace {
+      // ERROR@+1: DOMINANCE/002 {value_name="frame", consuming_op="scf.yield"}
+      test.use %frame : ref<@Frame>
+    }
+  }
+  func.return %result : ref<@Frame>
+}
+
+// ====
+
+// RUN: verify
+
+type.decl import("media", "frame") @Frame
+
 func.def @release_before_cleanup(%frame: ref<@Frame>, %done: i1) {
   scf.try {
     func.exit %done : i1 {

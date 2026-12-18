@@ -49,8 +49,15 @@ func.def noinline @record(%primary: error, %secondary: error) -> (error) {
   func.return %joined : error
 }
 
-func.def public target(@vm) @inspect(%first: error, %second: error) -> (i32) {
-  %cause = func.call @record(%first, %second) : (error, error) -> (error)
+// The visible callee cannot raise. Neither the catch nor the inspection
+// should introduce VM instructions or local storage.
+func.def public nothrow target(@vm) @inspect(%first: error, %second: error) -> (i32) {
+  %cause = scf.try -> (error) {
+    %result = func.call @record(%first, %second) : (error, error) -> (error)
+    scf.yield %result : error
+  } catch(%caught: error) {
+    scf.yield %caught : error
+  }
   %code = error.code %cause : error -> i32
   func.return %code : i32
 }
@@ -102,3 +109,38 @@ func.def public target(@vm) @reject(%reason: error) {
   // ERROR@+1: LOWERING/076 {op_name="scf.throw", phase_name="lower-error-codes"}
   scf.throw %reason : error
 }
+
+// ====
+
+// RUN: emit vm-object-lifetime
+
+type.decl import("lifetime", "object") @Object
+
+func.decl import("lifetime", "create") @create(%id: i32) -> (ref<@Object>, ptr<@Object>)
+
+func.decl import("lifetime", "observe") @observe()
+
+// The alias delivered to the caller must remain live after finally retires
+// the original pointer and the last explicit owner.
+func.def public @run() {
+  %id = scalar.constant 9 : i32
+  %owner, %pointer = func.call @create(%id) : (i32) -> (ref<@Object>, ptr<@Object>)
+  %saved = scf.try -> (ptr<@Object>) {
+    scf.yield %pointer : ptr<@Object>
+  } finally {
+    ref.release %owner : ref<@Object>
+    ref.release %pointer : ptr<@Object>
+  }
+  func.call @observe() : ()
+  ref.release %saved : ptr<@Object>
+  func.call @observe() : ()
+  func.return
+}
+
+// ----
+create 9
+live 1
+destroy 9
+live 0
+OK 0
+retired 0

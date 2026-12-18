@@ -76,6 +76,11 @@ iree_status_t loom_op_erase(loom_module_t* module, loom_op_t* op);
 void loom_op_erase_closed_set(loom_module_t* module, loom_op_t* const* ops,
                               iree_host_size_t count);
 
+// Erases a present optional region with no uses outside the region. Keeps
+// the empty slot so sibling regions and trailing storage retain their indices.
+void loom_op_erase_closed_region(loom_module_t* module, loom_op_t* op,
+                                 uint8_t region_index);
+
 // Removes a closed set of non-entry blocks from |region| and compacts the
 // region block table in place.
 //

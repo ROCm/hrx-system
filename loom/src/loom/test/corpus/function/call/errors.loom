@@ -5,11 +5,12 @@ func.def @observe(%first: error, %second: error) -> (i32) {
 }
 
 // The two validation bits vary independently. Inspecting the forward join
-// leaves both inputs available for the reverse join.
-func.def @check_rows(%input: buffer, %output: buffer) {
+// leaves both inputs available for the reverse join. The final output slot
+// counts completed checks, including those that return a nonempty error.
+func.def nothrow @check_rows(%input: buffer, %output: buffer) {
   %base = index.constant 0 : offset
   %masks = buffer.view %input[%base] : buffer -> view<4xi32>
-  %codes = buffer.view %output[%base] : buffer -> view<8xi32>
+  %codes = buffer.view %output[%base] : buffer -> view<9xi32>
   %begin = index.constant 0 : index
   %end = index.constant 4 : index
   %step = index.constant 1 : index
@@ -19,6 +20,7 @@ func.def @check_rows(%input: buffer, %output: buffer) {
   %none = error.none : error
   %invalid = error.constant<invalid_argument> "invalid row count" : error
   %outside = error.constant<out_of_range> "row outside input" : error
+  view.store %clear, %codes[8] : i32, view<9xi32>
   scf.for %i = [%begin to %end step %step] {
     %mask = view.load %masks[%i] : view<4xi32> -> i32
     %shape = scalar.andi %mask, %shape_bit : i32
@@ -27,38 +29,50 @@ func.def @check_rows(%input: buffer, %output: buffer) {
     %bad_row = scalar.cmpi ne, %row, %clear : i32
     %first = scf.select %bad_shape, %invalid, %none : error
     %second = scf.select %bad_row, %outside, %none : error
-    %forward = func.call @observe(%first, %second) : (error, error) -> (i32)
-    %reverse = func.call @observe(%second, %first) : (error, error) -> (i32)
+    %forward, %reverse = scf.try -> (i32, i32) {
+      %left = func.call @observe(%first, %second) : (error, error) -> (i32)
+      %right = func.call @observe(%second, %first) : (error, error) -> (i32)
+      scf.yield %left, %right : i32, i32
+    } catch(%cause: error) {
+      %code = error.code %cause : error -> i32
+      scf.yield %code, %code : i32, i32
+    } finally {
+      %count = view.load %codes[8] : view<9xi32> -> i32
+      %next = scalar.addi %count, %shape_bit : i32
+      view.store %next, %codes[8] : i32, view<9xi32>
+    }
     %j = index.add %i, %end : index
-    view.store %forward, %codes[%i] : i32, view<8xi32>
-    view.store %reverse, %codes[%j] : i32, view<8xi32>
+    view.store %forward, %codes[%i] : i32, view<9xi32>
+    view.store %reverse, %codes[%j] : i32, view<9xi32>
   }
   func.return
 }
 
 func.def @expected_codes(%input: buffer, %output: buffer) {
   %base = index.constant 0 : offset
-  %codes = buffer.view %output[%base] : buffer -> view<8xi32>
+  %codes = buffer.view %output[%base] : buffer -> view<9xi32>
   %ok = scalar.constant 0 : i32
   %invalid = scalar.constant 3 : i32
   %outside = scalar.constant 11 : i32
-  view.store %ok, %codes[0] : i32, view<8xi32>
-  view.store %invalid, %codes[1] : i32, view<8xi32>
-  view.store %outside, %codes[2] : i32, view<8xi32>
-  view.store %invalid, %codes[3] : i32, view<8xi32>
-  view.store %ok, %codes[4] : i32, view<8xi32>
-  view.store %invalid, %codes[5] : i32, view<8xi32>
-  view.store %outside, %codes[6] : i32, view<8xi32>
-  view.store %outside, %codes[7] : i32, view<8xi32>
+  %checks = scalar.constant 4 : i32
+  view.store %ok, %codes[0] : i32, view<9xi32>
+  view.store %invalid, %codes[1] : i32, view<9xi32>
+  view.store %outside, %codes[2] : i32, view<9xi32>
+  view.store %invalid, %codes[3] : i32, view<9xi32>
+  view.store %ok, %codes[4] : i32, view<9xi32>
+  view.store %invalid, %codes[5] : i32, view<9xi32>
+  view.store %outside, %codes[6] : i32, view<9xi32>
+  view.store %outside, %codes[7] : i32, view<9xi32>
+  view.store %checks, %codes[8] : i32, view<9xi32>
   func.return
 }
 
 check.scenario @ordered_errors {
   check.trial[1](%trial: index, %entropy: check.entropy) {
     %input = check.generate.iota offset(0) step(1) : tensor<4xi32>
-    %output = check.generate.fill value(-1) : tensor<8xi32>
-    check.compare<@check_rows, @expected_codes>(%input, %output) : (tensor<4xi32>, tensor<8xi32>) -> () {
-      check.expect.bitwise actual(%output) expected(%output) : tensor<8xi32>
+    %output = check.generate.fill value(-1) : tensor<9xi32>
+    check.compare<@check_rows, @expected_codes>(%input, %output) : (tensor<4xi32>, tensor<9xi32>) -> () {
+      check.expect.bitwise actual(%output) expected(%output) : tensor<9xi32>
     }
   }
   check.return
