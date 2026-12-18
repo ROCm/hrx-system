@@ -2610,8 +2610,7 @@ TEST(Regex, GPT2Pattern_ConsecutiveNewlinesBeforeWord_Streaming) {
   // Feed entire input as single chunk (simulating tokenizer behavior).
   const char* text = "\n\nAll:";
   IREE_EXPECT_OK(iree_tokenizer_regex_exec_feed(
-      pat.dfa(), &state, iree_make_cstring_view(text), 0, /*stride=*/NULL,
-      callback, &matches));
+      pat.dfa(), &state, iree_make_cstring_view(text), 0, callback, &matches));
 
   IREE_EXPECT_OK(iree_tokenizer_regex_exec_finalize(
       pat.dfa(), &state, strlen(text), iree_string_view_empty(), callback,
@@ -2745,8 +2744,7 @@ TEST(GPT2, RubyAnnotationBrackets_Streaming) {
 
     iree_string_view_t chunk = {text + offset, chunk_size};
     IREE_EXPECT_OK(iree_tokenizer_regex_exec_feed(
-        pat.dfa(), &state, chunk, offset, /*stride=*/NULL, callback,
-        &streaming_matches));
+        pat.dfa(), &state, chunk, offset, callback, &streaming_matches));
     offset += chunk_size;
   }
 
@@ -2835,9 +2833,9 @@ TEST(GPT2, CJKTextWithPunctuation_Streaming) {
   iree_tokenizer_regex_exec_state_t state;
   iree_tokenizer_regex_exec_initialize(&state, pat.dfa());
 
-  IREE_EXPECT_OK(iree_tokenizer_regex_exec_feed(
-      pat.dfa(), &state, iree_make_cstring_view(text), 0, /*stride=*/NULL,
-      callback, &streaming_matches));
+  IREE_EXPECT_OK(iree_tokenizer_regex_exec_feed(pat.dfa(), &state,
+                                                iree_make_cstring_view(text), 0,
+                                                callback, &streaming_matches));
 
   IREE_EXPECT_OK(iree_tokenizer_regex_exec_finalize(
       pat.dfa(), &state, text_len, iree_string_view_empty(), callback,
@@ -2901,9 +2899,8 @@ TEST(GPT2, CJKTextWithPunctuation_SmallChunks) {
 
     iree_string_view_t chunk = {text + offset, chunk_size};
 
-    IREE_EXPECT_OK(iree_tokenizer_regex_exec_feed(pat.dfa(), &state, chunk,
-                                                  offset, /*stride=*/NULL,
-                                                  callback, &chunked_matches))
+    IREE_EXPECT_OK(iree_tokenizer_regex_exec_feed(
+        pat.dfa(), &state, chunk, offset, callback, &chunked_matches))
         << "Feed failed at offset " << offset;
 
     offset += chunk_size;
@@ -2981,9 +2978,8 @@ TEST(GPT2, CJKLetterRunWithoutPunctuation) {
     ASSERT_GT(chunk_size, 0u);
 
     iree_string_view_t chunk = {text.data() + offset, chunk_size};
-    IREE_EXPECT_OK(iree_tokenizer_regex_exec_feed(pat.dfa(), &state, chunk,
-                                                  offset, /*stride=*/NULL,
-                                                  callback, &streaming_matches))
+    IREE_EXPECT_OK(iree_tokenizer_regex_exec_feed(
+        pat.dfa(), &state, chunk, offset, callback, &streaming_matches))
         << "Feed failed at offset " << offset;
 
     // No intermediate matches expected - entire text is one \p{L}+ run.

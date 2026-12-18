@@ -313,7 +313,7 @@ BENCHMARK_DEFINE_F(StreamingBenchmark, ChunkSize)(benchmark::State& state) {
       IREE_CHECK_OK(iree_tokenizer_regex_exec_feed(
           &dfa, &exec_state,
           iree_make_string_view(text_1m_.data() + offset, length), offset,
-          /*stride=*/NULL, CountCallback, &count));
+          CountCallback, &count));
     }
     IREE_CHECK_OK(iree_tokenizer_regex_exec_finalize(
         &dfa, &exec_state, text_1m_.size(), iree_string_view_empty(),

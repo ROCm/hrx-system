@@ -65,8 +65,8 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
   const uint16_t control = (uint16_t)(data[0] | (data[1] << 8));
   data += 2;
   size -= 2;
-  // Preserve the corpus's pattern/input split and vary compilation and
-  // acceleration independently in the high bits.
+  // Preserve the corpus's pattern/input split. The high bits select case
+  // folding and the chunk schedule.
   const size_t pattern_size = iree_max(1u, control % (size / 2 + 1));
   const auto pattern =
       iree_make_string_view(reinterpret_cast<const char*>(data), pattern_size);
@@ -115,24 +115,26 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
     iree_abort();
   }
 
-  iree_tokenizer_regex_stride_t* stride = NULL;
-  if (control & 0x4000) {
-    IREE_CHECK_OK(iree_tokenizer_regex_stride_allocate(
-        &dfa, iree_allocator_system(), &stride));
-  }
   iree_tokenizer_regex_exec_state_t state;
   iree_tokenizer_regex_exec_initialize(&state, &dfa);
   size_t offset = 0;
   while (iree_status_is_ok(status) && offset < input.size) {
-    size_t chunk_size = iree_min(4 + offset % 13, input.size - offset);
-    if (chunk_size < input.size - offset) {
-      chunk_size -= iree_unicode_utf8_incomplete_tail_length(
-          input.data + offset, chunk_size);
+    size_t end = offset;
+    if (control & 0x4000) {
+      // Feeding one scalar at a time forces the executor to preserve each
+      // endpoint that the full-input scan may have skipped.
+      (void)iree_unicode_utf8_decode(input, &end);
+    } else {
+      end += iree_min(4 + offset % 13, input.size - offset);
+      if (end < input.size) {
+        end -= iree_unicode_utf8_incomplete_tail_length(input.data + offset,
+                                                        end - offset);
+      }
     }
     status = iree_tokenizer_regex_exec_feed(
-        &dfa, &state, iree_make_string_view(input.data + offset, chunk_size),
-        offset, stride, CompareMatch, &matches);
-    offset += chunk_size;
+        &dfa, &state, iree_make_string_view(input.data + offset, end - offset),
+        offset, CompareMatch, &matches);
+    offset = end;
   }
   if (iree_status_is_ok(status)) {
     status = iree_tokenizer_regex_exec_finalize(&dfa, &state, input.size,
@@ -149,7 +151,6 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
       iree_abort();
     }
   }
-  iree_tokenizer_regex_stride_free(stride, iree_allocator_system());
   iree_allocator_free(iree_allocator_system(), dfa_data);
   return 0;
 }

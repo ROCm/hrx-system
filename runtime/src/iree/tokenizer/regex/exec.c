@@ -68,35 +68,35 @@ uint8_t iree_tokenizer_regex_range_categories(uint32_t first, uint32_t last) {
 }
 
 //===----------------------------------------------------------------------===//
-// Lookahead Checking
+// Shorthand Character Classes
 //===----------------------------------------------------------------------===//
 
-// Checks if a codepoint matches the specified shorthand class.
-static inline bool iree_tokenizer_regex_shorthand_matches(
-    iree_tokenizer_regex_shorthand_t shorthand, uint32_t codepoint) {
-  switch (shorthand) {
-    case IREE_TOKENIZER_UTIL_REGEX_SHORTHAND_s:
-      return iree_unicode_is_whitespace(codepoint);
-    case IREE_TOKENIZER_UTIL_REGEX_SHORTHAND_S:
-      return !iree_unicode_is_whitespace(codepoint);
-    case IREE_TOKENIZER_UTIL_REGEX_SHORTHAND_d:
-      // \d matches ASCII digits only (common regex behavior).
-      return codepoint >= '0' && codepoint <= '9';
-    case IREE_TOKENIZER_UTIL_REGEX_SHORTHAND_D:
-      return !(codepoint >= '0' && codepoint <= '9');
-    case IREE_TOKENIZER_UTIL_REGEX_SHORTHAND_w:
-      // \w matches [a-zA-Z0-9_].
-      return (codepoint >= 'a' && codepoint <= 'z') ||
-             (codepoint >= 'A' && codepoint <= 'Z') ||
-             (codepoint >= '0' && codepoint <= '9') || codepoint == '_';
-    case IREE_TOKENIZER_UTIL_REGEX_SHORTHAND_W:
-      return !((codepoint >= 'a' && codepoint <= 'z') ||
-               (codepoint >= 'A' && codepoint <= 'Z') ||
-               (codepoint >= '0' && codepoint <= '9') || codepoint == '_');
-    default:
-      return false;
-  }
+// The alphabet fits in two ASCII words and a category mask. Each range
+// below is contained within a single word.
+#define IREE_REGEX_COLUMN(c) (UINT64_C(1) << ((c) % 64))
+#define IREE_REGEX_COLUMNS(first, last) \
+  ((IREE_REGEX_COLUMN(last) << 1) - IREE_REGEX_COLUMN(first))
+
+uint64_t iree_tokenizer_regex_shorthand_mask(
+    iree_tokenizer_regex_shorthand_t shorthand, uint8_t word) {
+  static const uint64_t masks[][3] = {
+      // \s includes all separators and U+0085 NEXT LINE.
+      {IREE_REGEX_COLUMNS('\t', '\r') | IREE_REGEX_COLUMN(' '), 0,
+       IREE_REGEX_COLUMN(IREE_TOKENIZER_UTIL_REGEX_PSEUDO_SEPARATOR) |
+           IREE_REGEX_COLUMN(IREE_TOKENIZER_UTIL_REGEX_PSEUDO_NEL)},
+      // \d and \w are ASCII classes.
+      {IREE_REGEX_COLUMNS('0', '9'), 0, 0},
+      {IREE_REGEX_COLUMNS('0', '9'),
+       IREE_REGEX_COLUMNS('A', 'Z') | IREE_REGEX_COLUMN('_') |
+           IREE_REGEX_COLUMNS('a', 'z'),
+       0},
+  };
+  const uint64_t mask = masks[shorthand / 2][word];
+  return (shorthand & 1) ? ~mask : mask;
 }
+
+#undef IREE_REGEX_COLUMNS
+#undef IREE_REGEX_COLUMN
 
 //===----------------------------------------------------------------------===//
 // DFA Loading
@@ -401,131 +401,6 @@ iree_status_t iree_tokenizer_regex_dfa_validate(
 }
 
 //===----------------------------------------------------------------------===//
-// Stride (DFA execution acceleration)
-//===----------------------------------------------------------------------===//
-
-iree_status_t iree_tokenizer_regex_stride_allocate(
-    const iree_tokenizer_regex_dfa_t* dfa, iree_allocator_t allocator,
-    iree_tokenizer_regex_stride_t** out_stride) {
-  IREE_TRACE_ZONE_BEGIN(z0);
-  *out_stride = NULL;
-
-  uint16_t num_states = dfa->header->num_states;
-  iree_host_size_t boring_bitmap_size = (num_states + 7) / 8;
-
-  // Compute slab layout.
-  iree_host_size_t total_size = 0;
-  iree_host_size_t boring_bitmap_offset = 0;
-  iree_host_size_t self_loop_category_offset = 0;
-  IREE_RETURN_AND_END_ZONE_IF_ERROR(
-      z0,
-      IREE_STRUCT_LAYOUT(
-          sizeof(iree_tokenizer_regex_stride_t), &total_size,
-          IREE_STRUCT_FIELD(boring_bitmap_size, uint8_t, &boring_bitmap_offset),
-          IREE_STRUCT_FIELD(num_states, uint8_t, &self_loop_category_offset)));
-
-  iree_tokenizer_regex_stride_t* stride = NULL;
-  IREE_RETURN_AND_END_ZONE_IF_ERROR(
-      z0, iree_allocator_malloc(allocator, total_size, (void**)&stride));
-  memset(stride, 0, total_size);
-
-  stride->num_states = num_states;
-  stride->boring_bitmap_offset = boring_bitmap_offset;
-  stride->self_loop_category_offset = self_loop_category_offset;
-
-  // Step 1: Compute byte equivalence classes for ASCII bytes.
-  // Two bytes are equivalent if they produce the same transition in EVERY
-  // state. Compare each unassigned column with the next representative.
-  uint8_t category_assignment[128];
-  memset(category_assignment, 0xFF, sizeof(category_assignment));
-  uint8_t next_category = 0;
-
-  for (uint8_t byte_a = 0; byte_a < 128; ++byte_a) {
-    if (category_assignment[byte_a] != 0xFF) {
-      continue;  // Already assigned.
-    }
-    category_assignment[byte_a] = next_category;
-
-    // Compare byte_a's column against all unassigned bytes.
-    for (uint8_t byte_b = byte_a + 1; byte_b < 128; ++byte_b) {
-      if (category_assignment[byte_b] != 0xFF) {
-        continue;
-      }
-
-      // Check if byte_a and byte_b have identical transitions in all states.
-      bool equivalent = true;
-      for (uint16_t s = 0; s < num_states; ++s) {
-        if (dfa->rows[s].transitions[byte_a] !=
-            dfa->rows[s].transitions[byte_b]) {
-          equivalent = false;
-          break;
-        }
-      }
-      if (equivalent) {
-        category_assignment[byte_b] = next_category;
-      }
-    }
-    ++next_category;
-  }
-
-  memcpy(stride->category_table, category_assignment,
-         sizeof(stride->category_table));
-  stride->category_count = next_category;
-
-  // A skipped transition must neither accept nor make an earlier match
-  // committable. Keeping the highest-priority branch live rules out both
-  // a priority change and an early commit.
-  uint8_t* boring_bitmap =
-      (uint8_t*)((uintptr_t)stride + stride->boring_bitmap_offset);
-  for (uint16_t s = 0; s < num_states; ++s) {
-    if (!iree_tokenizer_regex_dfa_is_accepting(dfa, s) &&
-        dfa->rows[s].live_branch == 0) {
-      boring_bitmap[s / 8] |= (uint8_t)(1 << (s % 8));
-    }
-  }
-
-  // Step 3: Compute self-loop categories.
-  // For each boring state, check if it has a self-loop on exactly one category.
-  // self_loop_category[S] = C means ALL bytes in category C transition S→S.
-  // 0xFF means no usable self-loop.
-  uint8_t* self_loop_category =
-      (uint8_t*)((uintptr_t)stride + stride->self_loop_category_offset);
-  for (uint16_t s = 0; s < num_states; ++s) {
-    if (!iree_tokenizer_regex_stride_is_boring(stride, s)) {
-      self_loop_category[s] = 0xFF;
-      continue;
-    }
-
-    // Category assignment established equality of the entire column.
-    // A single self-loop in that category proves that all its bytes loop.
-    uint8_t loop_category = UINT8_MAX;
-    for (int byte = 0; byte < 128; ++byte) {
-      if (dfa->rows[s].transitions[byte] != s) {
-        continue;
-      }
-      const uint8_t category = stride->category_table[byte];
-      if (loop_category != UINT8_MAX && loop_category != category) {
-        loop_category = UINT8_MAX;
-        break;
-      }
-      loop_category = category;
-    }
-    self_loop_category[s] = loop_category;
-  }
-
-  *out_stride = stride;
-  IREE_TRACE_ZONE_END(z0);
-  return iree_ok_status();
-}
-
-void iree_tokenizer_regex_stride_free(iree_tokenizer_regex_stride_t* stride,
-                                      iree_allocator_t allocator) {
-  IREE_TRACE_ZONE_BEGIN(z0);
-  iree_allocator_free(allocator, stride);
-  IREE_TRACE_ZONE_END(z0);
-}
-
-//===----------------------------------------------------------------------===//
 // Streaming Executor
 //===----------------------------------------------------------------------===//
 
@@ -541,31 +416,78 @@ static inline void iree_tokenizer_regex_accept(
   }
 }
 
-// Entry to a row records its unconditional acceptance. The next decoded
-// scalar resolves its predicate, even across a chunk or replay boundary.
-// End of input resolves it in finalize. Neither case needs a second decode.
-static inline void iree_tokenizer_regex_check_lookahead(
-    const iree_tokenizer_regex_dfa_row_t* row,
-    iree_tokenizer_regex_cursor_t* state, uint32_t codepoint,
-    iree_host_size_t position) {
+// Resolve the row using the same column as its outgoing transition.
+// Literal predicates only match ASCII. The shorthand sets are shared with
+// the compiler, including category columns for separators and NEXT LINE.
+static inline uint8_t iree_tokenizer_regex_accepting_branch(
+    const iree_tokenizer_regex_dfa_row_t* row, uint8_t column) {
   if (row->lookahead_type == IREE_TOKENIZER_UTIL_REGEX_LOOKAHEAD_NONE) {
-    return;
+    return row->fallback_branch;
   }
   bool rejected;
   if (row->lookahead_type ==
       IREE_TOKENIZER_UTIL_REGEX_LOOKAHEAD_NEG_SHORTHAND) {
-    rejected = iree_tokenizer_regex_shorthand_matches(
-        (iree_tokenizer_regex_shorthand_t)row->lookahead_data, codepoint);
+    uint64_t mask = iree_tokenizer_regex_shorthand_mask(
+        (iree_tokenizer_regex_shorthand_t)row->lookahead_data, column / 64);
+    rejected = (mask >> (column % 64)) & 1;
   } else {
     if (row->lookahead_type ==
         IREE_TOKENIZER_UTIL_REGEX_LOOKAHEAD_NEG_FOLDED_CHAR) {
-      codepoint |= 0x20;
+      column |= 0x20;
     }
-    rejected = codepoint == row->lookahead_data;
+    rejected = column == row->lookahead_data;
   }
-  if (!rejected) {
-    iree_tokenizer_regex_accept(state, row->accept_branch, position);
+  return rejected ? row->fallback_branch : row->accept_branch;
+}
+
+// Consume ASCII transitions while the current endpoint can be skipped.
+// Exact Unicode intervals cannot override an ASCII column.
+static inline iree_host_size_t iree_tokenizer_regex_advance_ascii(
+    const iree_tokenizer_regex_dfa_t* dfa, iree_tokenizer_regex_cursor_t* state,
+    uint16_t current, iree_string_view_t chunk, iree_host_size_t base_offset,
+    iree_host_size_t position) {
+  const iree_tokenizer_regex_dfa_row_t* row = &dfa->rows[current];
+  while (position < chunk.size) {
+    uint8_t byte = (uint8_t)chunk.data[position];
+    if (byte >= 0x80) {
+      break;
+    }
+    uint16_t target = row->transitions[byte];
+    if (target == IREE_TOKENIZER_UTIL_REGEX_NO_TRANSITION) {
+      break;
+    }
+    if (target != current) {
+      const iree_tokenizer_regex_dfa_row_t* next = &dfa->rows[target];
+      // The destination's unconditional choice must supersede even a
+      // successful lookahead here. A prior winner must not force a commit.
+      if (row->accept_branch < next->fallback_branch ||
+          state->best_branch < next->live_branch) {
+        break;
+      }
+      current = target;
+      row = next;
+      ++position;
+    } else if (row->lookahead_type ==
+               IREE_TOKENIZER_UTIL_REGEX_LOOKAHEAD_NONE) {
+      // The last greedy endpoint wins for any sequence of these bytes.
+      do {
+        ++position;
+      } while (position < chunk.size && (uint8_t)chunk.data[position] < 0x80 &&
+               row->transitions[(uint8_t)chunk.data[position]] == current);
+    } else {
+      // Equal bytes give the same lookahead decision. Keep the endpoint
+      // just before the last one. For \s+(?!\S) the last space can
+      // belong to the following word.
+      do {
+        ++position;
+      } while (position < chunk.size && (uint8_t)chunk.data[position] == byte);
+      iree_tokenizer_regex_accept(
+          state, iree_tokenizer_regex_accepting_branch(row, byte),
+          base_offset + position - 1);
+    }
   }
+  state->dfa_state = current;
+  return position;
 }
 
 static inline iree_status_t iree_tokenizer_regex_emit_match(
@@ -610,7 +532,6 @@ static iree_status_t iree_tokenizer_regex_scan(
     const iree_tokenizer_regex_dfa_t* dfa, iree_tokenizer_regex_cursor_t* state,
     iree_string_view_t chunk, iree_host_size_t base_offset,
     iree_host_size_t position, iree_string_view_t previous,
-    const iree_tokenizer_regex_stride_t* stride,
     iree_tokenizer_regex_match_callback_fn_t callback, void* user_data) {
   // A consumer can restart the executor partway through the input. Only
   // absolute byte zero may enter the initial state's anchored branches.
@@ -647,57 +568,18 @@ static iree_status_t iree_tokenizer_regex_scan(
     uint32_t codepoint = first_byte;
     uint8_t column = first_byte;
     if (IREE_LIKELY(first_byte < 0x80)) {
-      // Exact intervals cannot override ASCII. Share the direct lookup with
-      // the stride path, even in a state with Unicode intervals.
       ++position;
-      iree_tokenizer_regex_check_lookahead(row, state, first_byte, abs_pos);
       next_state = row->transitions[first_byte];
-
-      // Once a match has started, the stride can skip any transitions
-      // requiring neither acceptance nor an early commit.
-      if (stride && state->phase == IREE_TOKENIZER_UTIL_REGEX_MATCHING &&
-          next_state != IREE_TOKENIZER_UTIL_REGEX_NO_TRANSITION &&
-          iree_tokenizer_regex_stride_is_boring(stride, next_state)) {
-        uint8_t byte = first_byte;
-        while (true) {
-          state->dfa_state = next_state;
-          const uint8_t category = stride->category_table[byte];
-          if (iree_tokenizer_regex_stride_self_loop_category(
-                  stride, next_state) == category) {
-            while (position < chunk.size) {
-              const uint8_t next_byte = (uint8_t)chunk.data[position];
-              if (next_byte >= 0x80 ||
-                  stride->category_table[next_byte] != category) {
-                break;
-              }
-              ++position;
-            }
-          }
-          if (position == chunk.size) {
-            break;
-          }
-          byte = (uint8_t)chunk.data[position];
-          if (byte >= 0x80) {
-            break;
-          }
-          next_state = dfa->rows[state->dfa_state].transitions[byte];
-          if (next_state == IREE_TOKENIZER_UTIL_REGEX_NO_TRANSITION ||
-              !iree_tokenizer_regex_stride_is_boring(stride, next_state)) {
-            break;
-          }
-          ++position;
-        }
-        continue;
-      }
     } else {
       codepoint = iree_unicode_utf8_decode(chunk, &position);
-      iree_tokenizer_regex_check_lookahead(row, state, codepoint, abs_pos);
       column =
           iree_tokenizer_regex_non_ascii_byte(codepoint, position - char_start);
       next_state = iree_tokenizer_regex_dfa_step(dfa, state->dfa_state,
                                                  codepoint, column);
     }
 
+    iree_tokenizer_regex_accept(
+        state, iree_tokenizer_regex_accepting_branch(row, column), abs_pos);
     // Once the winner and every earlier branch have died, commit before
     // advancing the matcher. No acceptance in the next row can supersede it.
     if (state->best_branch != IREE_TOKENIZER_UTIL_REGEX_NO_BRANCH &&
@@ -749,21 +631,14 @@ static iree_status_t iree_tokenizer_regex_scan(
       state->match_start = abs_pos;
       state->phase = IREE_TOKENIZER_UTIL_REGEX_MATCHING;
     }
-    const iree_tokenizer_regex_dfa_row_t* next = &dfa->rows[next_state];
-    // Repeating a state cannot change branch priority. Without lookahead
-    // only the last greedy endpoint in this run can matter.
-    if (next_state == state->dfa_state &&
-        next->lookahead_type == IREE_TOKENIZER_UTIL_REGEX_LOOKAHEAD_NONE) {
-      while (position < chunk.size) {
-        const uint8_t byte = (uint8_t)chunk.data[position];
-        if (byte >= 0x80 || next->transitions[byte] != next_state) {
-          break;
-        }
-        ++position;
-      }
-    }
-    state->dfa_state = next_state;
-    iree_tokenizer_regex_accept(state, next->fallback_branch,
+    position = iree_tokenizer_regex_advance_ascii(dfa, state, next_state, chunk,
+                                                  base_offset, position);
+  }
+  // A caller can force a split at a chunk boundary. Publish the current
+  // unconditional choice until another scalar or EOF resolves the row.
+  if (state->phase == IREE_TOKENIZER_UTIL_REGEX_MATCHING) {
+    iree_tokenizer_regex_accept(state,
+                                dfa->rows[state->dfa_state].fallback_branch,
                                 base_offset + position);
   }
   return iree_ok_status();
@@ -810,7 +685,7 @@ static iree_status_t iree_tokenizer_regex_finish(
     // executor's own rewind buffer.
     IREE_RETURN_IF_ERROR(iree_tokenizer_regex_scan(
         dfa, state, available_tail, tail_start, resume_position - tail_start,
-        iree_string_view_empty(), /*stride=*/NULL, callback, user_data));
+        iree_string_view_empty(), callback, user_data));
   }
   return iree_ok_status();
 }
@@ -819,7 +694,6 @@ iree_status_t iree_tokenizer_regex_cursor_advance(
     const iree_tokenizer_regex_dfa_t* dfa,
     iree_tokenizer_regex_cursor_t* cursor, iree_string_view_t input,
     iree_host_size_t base_offset, iree_host_size_t scanned_prefix, bool final,
-    const iree_tokenizer_regex_stride_t* stride,
     iree_tokenizer_regex_match_callback_fn_t callback, void* user_data) {
   if (cursor->phase == IREE_TOKENIZER_UTIL_REGEX_EMITTING) {
     // The previous call chose this endpoint. End of input must not promote
@@ -831,7 +705,7 @@ iree_status_t iree_tokenizer_regex_cursor_advance(
   if (scanned_prefix < input.size) {
     IREE_RETURN_IF_ERROR(iree_tokenizer_regex_scan(
         dfa, cursor, input, base_offset, scanned_prefix,
-        iree_string_view_empty(), stride, callback, user_data));
+        iree_string_view_empty(), callback, user_data));
   }
   if (final) {
     IREE_RETURN_IF_ERROR(iree_tokenizer_regex_finish(
@@ -881,7 +755,7 @@ static void iree_tokenizer_regex_update_rewind_buffer(
 iree_status_t iree_tokenizer_regex_exec_feed(
     const iree_tokenizer_regex_dfa_t* dfa,
     iree_tokenizer_regex_exec_state_t* state, iree_string_view_t chunk,
-    iree_host_size_t base_offset, const iree_tokenizer_regex_stride_t* stride,
+    iree_host_size_t base_offset,
     iree_tokenizer_regex_match_callback_fn_t callback, void* user_data) {
   if (state->rewind_buffer_length &&
       state->rewind_buffer_start + state->rewind_buffer_length != base_offset) {
@@ -892,7 +766,7 @@ iree_status_t iree_tokenizer_regex_exec_feed(
       (const char*)state->rewind_buffer, state->rewind_buffer_length);
   IREE_RETURN_IF_ERROR(iree_tokenizer_regex_scan(dfa, &state->cursor, chunk,
                                                  base_offset, 0, previous,
-                                                 stride, callback, user_data));
+                                                 callback, user_data));
   iree_tokenizer_regex_update_rewind_buffer(state, chunk, base_offset);
   return iree_ok_status();
 }
@@ -929,8 +803,8 @@ iree_status_t iree_tokenizer_regex_exec(
   iree_tokenizer_regex_cursor_t cursor;
   iree_tokenizer_regex_cursor_reset(&cursor, dfa, 0);
   return iree_tokenizer_regex_cursor_advance(dfa, &cursor, text, 0, 0,
-                                             /*final=*/true, /*stride=*/NULL,
-                                             callback, user_data);
+                                             /*final=*/true, callback,
+                                             user_data);
 }
 
 // Callback for counting matches.
