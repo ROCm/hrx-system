@@ -417,6 +417,7 @@ static void loom_serve_text_prepare_ready(loom_serve_text_service_t* service,
     // ordinary decode avoids writing speculative KV beyond allocated capacity.
     const iree_host_size_t width = service->scheduling.draft_depth + 1;
     const bool verify =
+        !loom_serve_text_chat_is_constrained(&session->request.chat) &&
         service->scheduling.draft_depth &&
         session->request.chat.max_tokens - session->request.output_count > 1 &&
         service->scheduling.context_capacity -
@@ -485,25 +486,51 @@ static iree_status_t loom_serve_text_try_submit_epoch(
 }
 
 static bool loom_serve_text_prepare_epoch_rows(
-    const loom_serve_text_service_t* service, iree_host_size_t count,
+    loom_serve_text_service_t* service, iree_host_size_t count,
     const loom_serve_packed_span_t* scheduled,
-    loom_serve_text_epoch_row_t* rows) {
+    loom_serve_text_epoch_row_t* rows, bool* out_failed_row) {
+  *out_failed_row = false;
   bool has_prefill = false;
   for (iree_host_size_t i = 0; i < count; ++i) {
     const iree_host_size_t row = scheduled[i].row_index;
-    const loom_serve_text_session_t* session = service->sessions[row];
+    loom_serve_text_session_t* session = service->sessions[row];
     const bool prefill =
         session->request.phase == LOOM_SERVE_TEXT_REQUEST_PREFILL;
     has_prefill |= prefill;
     const int32_t* tokens =
         iree_vm_buffer_const_data(session->request.input.storage);
+    const iree_host_size_t remaining_input =
+        prefill ? session->request.input.count - session->request.input.offset
+                : 0;
+    const bool constrained =
+        loom_serve_text_chat_is_constrained(&session->request.chat);
+    const iree_host_size_t max_first_tokens =
+        service->scheduling.chunk_size
+            ? iree_min(service->scheduling.chunk_size,
+                       service->scheduling.token_capacity)
+            : service->scheduling.token_capacity;
+    const bool needs_mask =
+        constrained &&
+        service->scheduling.model_mode == LOOM_SERVE_TEXT_MODE_GENERATE &&
+        (!prefill || remaining_input <= max_first_tokens);
+    const uint32_t* token_mask = NULL;
+    if (needs_mask) {
+      iree_status_t mask_status = loom_serve_text_chat_compute_token_mask(
+          &session->request.chat, iree_string_builder_view(&session->response),
+          &token_mask);
+      if (!iree_status_is_ok(mask_status)) {
+        loom_serve_text_session_fail(session, mask_status);
+        loom_serve_text_row_release_reservation(session->row);
+        service->pool.trim.pending = true;
+        *out_failed_row = true;
+        return false;
+      }
+    }
     rows[i] = (loom_serve_text_epoch_row_t){
         .input_tokens = prefill ? tokens + session->request.input.origin +
                                       session->request.input.offset
                                 : NULL,
-        .input_count = prefill ? session->request.input.count -
-                                     session->request.input.offset
-                               : 0,
+        .input_count = remaining_input,
         .input_offset =
             session->request.input.origin + session->request.input.offset,
         .media = prefill ? loom_serve_text_media_request_input(
@@ -513,6 +540,8 @@ static bool loom_serve_text_prepare_epoch_rows(
             session->request.chat.max_tokens - session->request.output_count,
         .position = loom_serve_text_row_position(session->row),
         .token = prefill ? 0 : loom_serve_text_row_token(session->row),
+        .constrained = constrained,
+        .token_mask = token_mask,
     };
   }
   return has_prefill;
@@ -1357,30 +1386,36 @@ static iree_status_t loom_serve_text_advance_work(
         service->scheduling.span_capacity, service->cursor, spans);
     if (first.span_count) {
       loom_serve_text_epoch_row_t* rows = service->epoch.planning.rows;
+      bool failed_row = false;
       const bool publication_prefill = loom_serve_text_prepare_epoch_rows(
-          service, first.span_count, spans, rows);
-      const loom_serve_text_publication_admission_t publication =
-          loom_serve_text_epoch_admit(&service->scheduling, rows,
-                                      service->row_count, &first, spans,
-                                      &service->epoch);
-      const loom_serve_text_scheduling_quantum_demand_t demand = {
-          .contended = ready_prefill && ready_generation && publication_prefill,
-          .minimum_token_count = publication.minimum_token_count,
-          .maximum_token_count = publication.maximum_token_count,
-          .device_epoch_count = publication.device_epoch_count,
-      };
-      const loom_serve_text_scheduling_quantum_selection_t selection =
-          loom_serve_text_scheduling_quantum_select(
-              &service->scheduling_quantum.policy, &demand);
-      bool submitted = false;
-      status = loom_serve_text_submit_epoch(
-          service, &publication, selection.token_limit, excluded, &submitted);
-      if (iree_status_is_ok(status) && submitted) {
-        service->scheduling_quantum.publication =
-            (loom_serve_text_scheduling_quantum_publication_t){demand,
-                                                               selection};
+          service, first.span_count, spans, rows, &failed_row);
+      if (failed_row) {
+        *out_progress = true;
+      } else {
+        const loom_serve_text_publication_admission_t publication =
+            loom_serve_text_epoch_admit(&service->scheduling, rows,
+                                        service->row_count, &first, spans,
+                                        &service->epoch);
+        const loom_serve_text_scheduling_quantum_demand_t demand = {
+            .contended =
+                ready_prefill && ready_generation && publication_prefill,
+            .minimum_token_count = publication.minimum_token_count,
+            .maximum_token_count = publication.maximum_token_count,
+            .device_epoch_count = publication.device_epoch_count,
+        };
+        const loom_serve_text_scheduling_quantum_selection_t selection =
+            loom_serve_text_scheduling_quantum_select(
+                &service->scheduling_quantum.policy, &demand);
+        bool submitted = false;
+        status = loom_serve_text_submit_epoch(
+            service, &publication, selection.token_limit, excluded, &submitted);
+        if (iree_status_is_ok(status) && submitted) {
+          service->scheduling_quantum.publication =
+              (loom_serve_text_scheduling_quantum_publication_t){demand,
+                                                                 selection};
+        }
+        *out_progress |= submitted;
       }
-      *out_progress |= submitted;
     } else if (yield_preparation) {
       // With no ready device work, rejection never stalls the remaining FIFO.
       *out_progress |= loom_serve_text_begin_preparation(service);

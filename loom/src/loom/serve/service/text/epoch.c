@@ -77,9 +77,12 @@ static void loom_serve_text_epoch_filter_separate(
 
 // Builds first-packet readiness in compact cohort order. Reduced planning
 // leaves one known token for the continuation whenever minimum admission did
-// not already complete the prompt. This fixes continuation phase and minimum
-// class without turning the entire prompt tail into an indivisible floor.
+// not already complete the prompt (or chunk_size + 1 tokens for constrained
+// prefills so continuation never selects for a constrained row). This fixes
+// continuation phase and minimum class without turning the entire prompt tail
+// into an indivisible floor.
 static void loom_serve_text_epoch_prepare_first_ready(
+    const loom_serve_text_epoch_options_t* options,
     const loom_serve_text_epoch_row_t* rows, iree_host_size_t count,
     const loom_serve_packed_span_t* first, bool retain_continuation,
     loom_serve_ready_span_t* ready) {
@@ -88,8 +91,12 @@ static void loom_serve_text_epoch_prepare_first_ready(
     iree_host_size_t available = rows[i].input_count;
     if (!available) {
       available = minimum;
-    } else if (retain_continuation && available > minimum) {
-      --available;
+    } else if (retain_continuation) {
+      const iree_host_size_t reserved =
+          rows[i].constrained ? options->chunk_size + 1 : 1;
+      if (available > minimum && available - minimum >= reserved) {
+        available -= reserved;
+      }
     }
     ready[i] = (loom_serve_ready_span_t){available, minimum};
   }
@@ -147,8 +154,10 @@ static bool loom_serve_text_epoch_prepare_continuation_ready(
     const iree_host_size_t remaining_input =
         row->input_count ? row->input_count - span->token_count : 0;
     if (remaining_input) {
-      ready[i] = (loom_serve_ready_span_t){remaining_input, 1};
-    } else {
+      if (!row->constrained || remaining_input > options->chunk_size) {
+        ready[i] = (loom_serve_ready_span_t){remaining_input, 1};
+      }
+    } else if (!row->constrained) {
       const bool proposes = !row->input_count && row->output_count &&
                             options->draft_depth && span->token_count == width;
       const iree_host_size_t minimum_consumed =
@@ -177,6 +186,7 @@ static void loom_serve_text_epoch_prepare_first(
   const iree_host_size_t count = plan->span_count;
   epoch->count = count;
   epoch->cursor = 0;
+  epoch->invalid_unmasked_constraint = false;
   epoch->start.serial = 0;
   epoch->start.time = 0;
   memset(epoch->results, 0, count * sizeof(*epoch->results));
@@ -210,6 +220,9 @@ static void loom_serve_text_epoch_prepare_first(
             (uint32_t)iree_min(output_capacity, input->output_count);
       }
     }
+    if (input->constrained && select && !input->token_mask) {
+      epoch->invalid_unmasked_constraint = true;
+    }
     spans[i] = (loom_serve_text_span_t){
         .row_index = row,
         .token_count = scheduled[i].token_count,
@@ -218,6 +231,7 @@ static void loom_serve_text_epoch_prepare_first(
                  (output_limits[i] ? LOOM_SERVICE_TEXT_SPAN_FLAG_PROPOSE : 0),
         .input_offset = prefill ? input->input_offset : 0,
         .media = prefill ? input->media : NULL,
+        .token_mask = select ? input->token_mask : NULL,
     };
   }
   epoch->input_count = plan->token_count;
@@ -248,6 +262,9 @@ static iree_host_size_t loom_serve_text_epoch_prepare_continuation(
     const bool speculative = ready[first].minimum_count > 1;
     const bool select =
         speculative || scheduled[i].token_count == ready[first].token_count;
+    if (rows[first].constrained && (speculative || select)) {
+      epoch->invalid_unmasked_constraint = true;
+    }
     next_spans[i] = (loom_serve_text_span_t){
         .row_index = row,
         .token_count = scheduled[i].token_count,
@@ -260,6 +277,7 @@ static iree_host_size_t loom_serve_text_epoch_prepare_continuation(
             speculative ? 0
                         : rows[first].input_offset + spans[first].token_count,
         .media = speculative ? NULL : rows[first].media,
+        .token_mask = NULL,
     };
     const iree_host_size_t credit =
         output_limits[first] ? output_limits[first] : prefill_credit;
@@ -321,7 +339,7 @@ loom_serve_text_publication_admission_t loom_serve_text_epoch_admit(
 
   loom_serve_ready_span_t* ready = epoch->planning.ready;
   loom_serve_packed_span_t* next = epoch->planning.continuation;
-  loom_serve_text_epoch_prepare_first_ready(rows, count, first_minima,
+  loom_serve_text_epoch_prepare_first_ready(options, rows, count, first_minima,
                                             /*retain_continuation=*/false,
                                             ready);
   memcpy(next, first_minima, count * sizeof(*next));
@@ -357,8 +375,9 @@ loom_serve_text_publication_admission_t loom_serve_text_epoch_admit(
       .wide_next_row = wide_next_row,
   };
 
-  loom_serve_text_epoch_prepare_first_ready(
-      rows, count, first_minima, options->continuation_epochs == 2, ready);
+  loom_serve_text_epoch_prepare_first_ready(options, rows, count, first_minima,
+                                            options->continuation_epochs == 2,
+                                            ready);
   memcpy(next, first_minima, count * sizeof(*next));
   const loom_serve_packing_plan_t reduced_endpoint =
       loom_serve_text_epoch_expand_first(
@@ -404,7 +423,7 @@ iree_host_size_t loom_serve_text_epoch_prepare_publication(
   loom_serve_packed_span_t* next = epoch->planning.continuation;
   loom_serve_ready_span_t* ready = epoch->planning.ready;
   loom_serve_text_epoch_prepare_first_ready(
-      rows, count, first, options->continuation_epochs == 2, ready);
+      options, rows, count, first, options->continuation_epochs == 2, ready);
   iree_host_size_t remaining = token_limit - admission->minimum_token_count;
   const iree_host_size_t first_capacity =
       options->token_capacity - admission->first.minimum_token_count;
@@ -469,6 +488,11 @@ iree_status_t loom_serve_text_epoch_try_submit(
     loom_runtime_residency_admission_t* out_admission,
     loom_serve_text_capture_snapshot_t** out_snapshot,
     loom_runtime_execution_frontier_t* out_frontier) {
+  if (epoch->invalid_unmasked_constraint) {
+    return iree_make_status(
+        IREE_STATUS_INTERNAL,
+        "constrained selecting epoch span is missing its token mask");
+  }
   if (mode == LOOM_SERVICE_TEXT_SCHEDULE_PACKED) {
     if (out_snapshot) {
       return loom_serve_text_model_try_submit_snapshot(
@@ -483,7 +507,7 @@ iree_status_t loom_serve_text_epoch_try_submit(
         out_frontier);
   }
   const loom_serve_text_span_t* span = &epoch->spans[epoch->cursor];
-  if (span->media) {
+  if (span->media || span->token_mask) {
     return loom_serve_text_model_try_submit_epoch(
         model, 1, span, NULL, NULL, out_admission, NULL, out_frontier);
   }
@@ -522,7 +546,7 @@ iree_status_t loom_serve_text_epoch_complete(
     return loom_serve_text_model_complete_epoch(model, epoch->results);
   }
   const loom_serve_text_span_t* span = &epoch->spans[epoch->cursor];
-  if (span->media) {
+  if (span->media || span->token_mask) {
     IREE_RETURN_IF_ERROR(loom_serve_text_model_complete_epoch(
         model, &epoch->results[epoch->cursor]));
     ++epoch->cursor;
