@@ -120,3 +120,40 @@ func.def inline @operator_call_value(%this_base: i32) -> (i32) {
   %17 = scalar.addi %this_base, %16 : i32
   func.return %17 : i32
 }
+
+// ====
+// RUN: roundtrip
+#include <loomcxx/command.h>
+
+namespace loomt = loom::type;
+template <bool Variable>
+using Batch = loomt::view<loomt::shape<Variable ? loomt::dynamic : 8, 64>, float>;
+
+template <bool Variable>
+LOOM_COMMAND_PROGRAM void stage(unsigned layer, [[loom::launch]] Batch<Variable> data);
+
+template <bool Variable>
+LOOM_COMMAND_PROGRAM void stage(unsigned layer, Batch<Variable> data) {
+  (void)layer;
+  (void)data;
+}
+
+LOOM_COMMAND_PROGRAM void program(unsigned layer, [[loom::launch]] Batch<false> first, Batch<true> second) {
+  loom::command::launch<stage<false>>(layer, first);
+  loom::command::launch<stage<true>>(layer, second);
+}
+
+// ----
+command.def public @program(%layer: i32, %second_dim0: index) launch(%first: view<8x64xf32>, %second: view<[%second_dim0]x64xf32>) {
+  command.launch @stage_0[%layer](%first) : [i32](view<8x64xf32>)
+  command.launch @stage_1[%layer, %second_dim0](%second) : [i32, index](view<[%second_dim0]x64xf32>)
+  command.return
+}
+
+command.def @stage_0(%layer: i32) launch(%data: view<8x64xf32>) {
+  command.return
+}
+
+command.def @stage_1(%layer: i32, %data_dim0: index) launch(%data: view<[%data_dim0]x64xf32>) {
+  command.return
+}

@@ -13,7 +13,8 @@
 // Declares a reusable command program. Parameters before [[loom::launch]] are
 // specialization values; the marked parameter and every following parameter
 // are launch bindings. Omitting the marker declares a specialization-only
-// program.
+// program. A function template has one launch boundary across instantiations.
+// Name the specialization explicitly in loom::command::launch<Program<N>>.
 #define LOOM_COMMAND_PROGRAM [[loom::command_program]]
 
 namespace loom::command {
