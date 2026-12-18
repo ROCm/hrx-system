@@ -175,6 +175,7 @@ loom_cc_library(
         "//loom/src/loom/runtime/program:stage_set",
         "//loom/src/loom/runtime/program:stage_table",
         "//loom/src/loom/runtime/program:variant_pool",
+        "//loom/src/loom/runtime/storage:load",
         "//loom/src/loom/runtime/storage:memory",
         "//loom/src/loom/service:execution_reconfiguration",
         "//loom/src/loom/service:specialization",

@@ -21,17 +21,16 @@ extern "C" {
 // exclusive source preparation of individual plans on the shared cold worker.
 typedef struct loom_runtime_parameter_bank_t loom_runtime_parameter_bank_t;
 
-// Allocates roots from a checked command layout without loading checkpoint
-// payloads or compiling preparation policy. Parameter-free programs, including
-// NULL, return a NULL bank without allocating storage.
-// Device and pool outlive the bank and every borrowing residency. Reflection is
-// borrowed only during this call. On failure a non-NULL output remains
-// caller-owned: fixed backing may already have been accepted and requires
-// normal retirement.
+// Resolves all roots from a checked command layout and adds fixed bindings
+// to |batches| for joint admission before recording. Parameter-free programs,
+// including NULL, return a NULL bank. Reflection is borrowed only during this
+// call. Device and pool outlive the bank and every borrowing residency.
+// A partial bank remains caller-owned through normal retirement.
 iree_status_t loom_runtime_parameter_bank_allocate(
     loom_runtime_device_t* device, loom_runtime_pool_t* pool,
-    const loom_cmd_program_t* program, iree_allocator_t host_allocator,
-    loom_runtime_parameter_bank_t** out_bank);
+    const loom_cmd_program_t* program,
+    const loom_runtime_native_batch_t** batches,
+    iree_allocator_t host_allocator, loom_runtime_parameter_bank_t** out_bank);
 
 // Allocates only the selected domain of a checked program. The resulting bank
 // has one domain at index zero, independent of its original binding ordinal.
@@ -44,8 +43,9 @@ iree_status_t loom_runtime_parameter_bank_allocate(
 iree_status_t loom_runtime_parameter_bank_allocate_domain(
     loom_runtime_device_t* device, loom_runtime_pool_t* pool,
     const loom_cmd_program_t* program, uint32_t domain,
-    loom_runtime_memory_arena_t* arena, iree_allocator_t host_allocator,
-    loom_runtime_parameter_bank_t** out_bank);
+    loom_runtime_memory_arena_t* arena,
+    const loom_runtime_native_batch_t** batches,
+    iree_allocator_t host_allocator, loom_runtime_parameter_bank_t** out_bank);
 
 // Domain count and borrowed plans in allocation order.
 // A NULL bank has zero domains.
@@ -55,8 +55,8 @@ iree_host_size_t loom_runtime_parameter_bank_count(
 loom_runtime_weights_t* loom_runtime_parameter_bank_weights(
     const loom_runtime_parameter_bank_t* bank, iree_host_size_t index);
 
-// Borrowed immutable bindings, valid until retirement begins. Recordings retain
-// the views independently and must be released before bank retirement can join.
+// Borrowed immutable bindings, valid from storage publication until retirement.
+// Recordings retain the views and must retire before bank retirement can join.
 // A NULL bank has no bindings.
 iree_hal_buffer_t* const* loom_runtime_parameter_bank_buffers(
     const loom_runtime_parameter_bank_t* bank);
@@ -85,11 +85,11 @@ iree_status_t loom_runtime_parameter_bindings_check_layout(
     iree_host_size_t count, const loom_runtime_parameter_binding_t* bindings,
     const loom_cmd_program_t* program, iree_allocator_t host_allocator);
 
-// Cache-key comparison for a single-domain bank and one checked command root.
-// Same checkpoint contents may need distinct packed placement; incompatible
-// layout is a cache miss, not an invalid source declaration.
+// Matches a single-domain cache entry to a checked command root. The cache
+// retains the original packed |byte_length| for its budget. Using that same
+// length permits matching another binding before publishing a buffer.
 bool loom_runtime_parameter_bank_matches_domain(
-    const loom_runtime_parameter_bank_t* bank,
+    const loom_runtime_parameter_bank_t* bank, uint64_t byte_length,
     const loom_cmd_program_t* program, uint32_t domain);
 
 // Checks a new source program against the bank's retained placement facts.

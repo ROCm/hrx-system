@@ -27,6 +27,17 @@ loom_cc_library(
 )
 
 loom_cc_library(
+    name = "storage",
+    testonly = True,
+    hdrs = ["storage.h"],
+    visibility = ["//visibility:public"],
+    deps = [
+        "//loom/src/loom/runtime/execution:workspace",
+        "//loom/src/loom/runtime/storage:load",
+    ],
+)
+
+loom_cc_library(
     name = "worker_gate",
     testonly = True,
     hdrs = ["worker_gate.h"],

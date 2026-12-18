@@ -172,9 +172,8 @@ class ExecutablesTest : public loom_runtime::testing::WeightsTest {
         nullptr, &sources_, source_count, paths, host_allocator_,
         &parameter_sources_));
     IREE_RETURN_IF_ERROR(Compile(0, root_name));
-    IREE_RETURN_IF_ERROR(loom_runtime_parameter_bank_allocate(
-        device_owner_, storage_owner_,
-        loom_runtime_jit_stage_program(compiled_[0]), host_allocator_, &bank_));
+    IREE_RETURN_IF_ERROR(
+        AllocateBank(loom_runtime_jit_stage_program(compiled_[0]), &bank_));
     const auto* declaration = loom_runtime_preparation_stage(preparation_, 0);
     iree_status_t status = iree_ok_status();
     for (size_t i = 0;
@@ -649,7 +648,7 @@ TEST_P(ExecutablesTest, ParameterByteBudgetRetiresRecordingsAndBank) {
 
 TEST_P(ExecutablesTest, RetainedCheckpointsDoNotAddIndependentPeaks) {
   if (!GetParam()) {
-    GTEST_SKIP() << "Fixed storage has no physical-pool accounting";
+    GTEST_SKIP() << "Only elastic pools track peak residency";
   }
   IREE_ASSERT_OK(Create(4, 16 * 1024 * 1024, 4, 1024 * 1024, true));
   iree::testing::TempFilePath first("loom_first", ".safetensors");
@@ -710,19 +709,47 @@ TEST_P(ExecutablesTest, SourceOnlyIndexFailurePreservesCodeAndColdWeights) {
 }
 
 TEST_P(ExecutablesTest, AdmissionRejectsCompleteSetBeforeAnyActivation) {
-  if (!GetParam()) {
-    GTEST_SKIP() << "Fixed storage has no physical-pool budget";
-  }
   IREE_ASSERT_OK(Create());
   iree::testing::TempFilePath checkpoint("loom_request", ".safetensors");
   WriteCheckpoint(checkpoint.path(), 200);
   selected_checkpoint_ = checkpoint.path();
-  IREE_ASSERT_STATUS_IS(IREE_STATUS_RESOURCE_EXHAUSTED,
-                        Select("raw", false, 1));
+  iree::testing::TempFilePath right("loom_right", ".safetensors");
+  const auto* fixed = loom_runtime_pool_fixed_source(storage_owner_);
+  const uint64_t base =
+      fixed ? iree_hal_memory_budget_charged(fixed->budget) : 0;
+  if (!fixed) {
+    // The base already fills the elastic working set.
+    IREE_ASSERT_STATUS_IS(IREE_STATUS_RESOURCE_EXHAUSTED,
+                          Select("raw", false, 1));
+  } else {
+    // Two misses have the base pair's layout. Each fits by itself, but the
+    // new pair is one byte short. Neither may be purchased or cached as ready.
+    WriteCheckpoint(right.path(), 300);
+    selected_right_ = right.path();
+    auto* budget = fixed->budget;
+    const auto before = loom_runtime_pool_statistics(storage_owner_).storage;
+    ASSERT_GT(base, 0u);
+    iree_hal_memory_credit_t held;
+    ASSERT_TRUE(iree_hal_memory_budget_try_reserve(
+        budget, iree_hal_memory_budget_limit(budget) - 2 * base + 1, &held));
+    iree_status_t status = Select("domains", false);
+    iree_hal_memory_credit_return(&held);
+    IREE_ASSERT_STATUS_IS(IREE_STATUS_RESOURCE_EXHAUSTED, status);
+    EXPECT_EQ(
+        loom_runtime_pool_statistics(storage_owner_).storage.reserve_count,
+        before.reserve_count);
+    EXPECT_EQ(iree_hal_memory_budget_charged(budget), base);
+  }
   EXPECT_EQ(
       loom_service_executables_parameters(executables_).activity.activations,
       0u);
   loom_service_executables_release(executables_);
+  if (fixed) {
+    IREE_ASSERT_OK(Select("domains", false));
+    EXPECT_EQ(iree_hal_memory_budget_charged(fixed->budget), 2 * base);
+    ASSERT_NO_FATAL_FAILURE(Execute(890));
+    selected_right_.clear();
+  }
   selected_checkpoint_.clear();
   IREE_ASSERT_OK(Select("domains", false));
   ASSERT_NO_FATAL_FAILURE(Execute(290));

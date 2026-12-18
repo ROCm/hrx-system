@@ -236,12 +236,17 @@ that pool share its backing, admission allowance, and reclamation policy. Pool
 sharing does not insert copies or make unsupported memory coherency implicit.
 
 Several pools may list the same device. For example, separate `interactive` and
-`background` pools can have different limits and idle timeouts. Their names
-express policy ownership, not physical-memory equivalence or execution priority.
-Limits are independent: the server does not infer an aggregate RAM cap from
-hardware identity. The operator sizes their combined allowances to fit the
-machine. Conversely, a discrete GPU pool does not budget another GPU's VRAM or
-host RAM. No extra per-device pools are created behind this configuration.
+`background` pools can have different elastic budgets and idle timeouts.
+At model registration, Loom also checks the physical storage and native
+allocation limits that the HAL reports as shared within the device group.
+For example, both pools and a model's declared host buffers may all draw
+from the same GPU-accessible portion of RAM. Loom adds their native costs
+against one limit. Separate VRAM has its own capacity. Pool names and
+device ordinals alone do not establish sharing or execution priority.
+
+This check uses the group's tracked charges, including pending allocations
+and backing still being returned. It leaves other pools' storage in place.
+Other processes, workspace, and later cache growth can still consume memory.
 
 Device URI query parameters request immutable runtime services. `feedback`
 provisions device-to-host diagnostics used by authored kernel assertions and
@@ -298,8 +303,11 @@ Elastic backing supports shared physical-memory budgets and reclamation of idle,
 unpinned parameters on task and AMDGPU. It requires virtual reservations,
 mapping-source allocations, and bind/unbind operations from the selected device.
 Task uses host virtual memory where available; Vulkan requires suitable
-sparse-memory capabilities. Fixed backing eagerly retains storage and does not
-support parameter deactivation or a serving physical-memory budget.
+sparse-memory capabilities. Fixed backing reserves the required model
+buffers together under the reported native limits. Checkpoint data can
+still load on first use. Fixed pools retain the backing until its owners
+retire and support neither parameter deactivation nor a `memory_bytes`
+budget.
 
 Elastic command workspace preserves its virtual ranges across model changes and
 physical trim. Logical queue allocations reuse those ranges; physical backing

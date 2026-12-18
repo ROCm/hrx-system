@@ -234,6 +234,7 @@ loom_cc_library(
         "//loom/src/loom/runtime/program:preparation",
         "//loom/src/loom/runtime/program:sources",
         "//loom/src/loom/runtime/storage:memory",
+        "//loom/src/loom/runtime/storage:native_batch",
         "//runtime/src/iree/async",
         "//runtime/src/iree/base",
         "//runtime/src/iree/base/threading",

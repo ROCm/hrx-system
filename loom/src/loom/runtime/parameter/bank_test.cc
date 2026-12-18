@@ -50,9 +50,8 @@ class ParameterBankTest : public WeightsTest {
 TEST_P(ParameterBankTest, RecordingsRetainPreparedRootsAfterBankRetirement) {
   WriteCheckpoint(adapter_path_.path(), 100);
   IREE_ASSERT_OK(Compile(0, "domains"));
-  IREE_ASSERT_OK(loom_runtime_parameter_bank_allocate(
-      device_owner_, storage_owner_,
-      loom_runtime_jit_stage_program(compiled_[0]), host_allocator_, &bank_));
+  IREE_ASSERT_OK(
+      AllocateBank(loom_runtime_jit_stage_program(compiled_[0]), &bank_));
   ASSERT_EQ(loom_runtime_parameter_bank_count(bank_), 2u);
   IREE_ASSERT_OK(Prepare(0, path_.path().c_str()));
   IREE_ASSERT_OK(Prepare(1, adapter_path_.path().c_str()));
@@ -83,9 +82,8 @@ TEST_P(ParameterBankTest, RecordingsRetainPreparedRootsAfterBankRetirement) {
 
 TEST_P(ParameterBankTest, FailedDomainPreparationRetiresAllOwnedRoots) {
   IREE_ASSERT_OK(Compile(0, "domains"));
-  IREE_ASSERT_OK(loom_runtime_parameter_bank_allocate(
-      device_owner_, storage_owner_,
-      loom_runtime_jit_stage_program(compiled_[0]), host_allocator_, &bank_));
+  IREE_ASSERT_OK(
+      AllocateBank(loom_runtime_jit_stage_program(compiled_[0]), &bank_));
   IREE_ASSERT_OK(Prepare(0, path_.path().c_str()));
   IREE_ASSERT_STATUS_IS(IREE_STATUS_NOT_FOUND,
                         Prepare(1, adapter_path_.path().c_str()));
@@ -104,8 +102,7 @@ TEST_P(ParameterBankTest, ChecksRetainedLayoutAfterCompilerProductRetires) {
   WriteCheckpoint(adapter_path_.path(), 100);
   IREE_ASSERT_OK(Compile(0, "domains"));
   const auto* original = loom_runtime_jit_stage_program(compiled_[0]);
-  IREE_ASSERT_OK(loom_runtime_parameter_bank_allocate(
-      device_owner_, storage_owner_, original, host_allocator_, &bank_));
+  IREE_ASSERT_OK(AllocateBank(original, &bank_));
   EXPECT_EQ(loom_cmd_program_parameter_at(original, 0).fixed_buffer_index, 0u);
   IREE_ASSERT_OK(Prepare(0, path_.path().c_str()));
   IREE_ASSERT_OK(Prepare(1, adapter_path_.path().c_str()));
@@ -131,9 +128,8 @@ TEST_P(ParameterBankTest, ChecksRetainedLayoutAfterCompilerProductRetires) {
 
 TEST_P(ParameterBankTest, RejectsDifferentParameterKeysAndExtents) {
   IREE_ASSERT_OK(Compile(0, "target"));
-  IREE_ASSERT_OK(loom_runtime_parameter_bank_allocate(
-      device_owner_, storage_owner_,
-      loom_runtime_jit_stage_program(compiled_[0]), host_allocator_, &bank_));
+  IREE_ASSERT_OK(
+      AllocateBank(loom_runtime_jit_stage_program(compiled_[0]), &bank_));
   IREE_ASSERT_OK(Compile(1, "partial"));
   IREE_ASSERT_STATUS_IS(
       IREE_STATUS_INVALID_ARGUMENT,
@@ -149,9 +145,8 @@ TEST_P(ParameterBankTest, RejectsDifferentParameterKeysAndExtents) {
 TEST_P(ParameterBankTest, SelectedDomainReusesBaseAtChangedBindingOrdinal) {
   WriteCheckpoint(adapter_path_.path(), 100);
   IREE_ASSERT_OK(Compile(0, "raw"));
-  IREE_ASSERT_OK(loom_runtime_parameter_bank_allocate(
-      device_owner_, storage_owner_,
-      loom_runtime_jit_stage_program(compiled_[0]), host_allocator_, &bank_));
+  IREE_ASSERT_OK(
+      AllocateBank(loom_runtime_jit_stage_program(compiled_[0]), &bank_));
   IREE_ASSERT_OK(Prepare(0, path_.path().c_str()));
   auto* base = loom_runtime_parameter_bank_buffers(bank_)[0];
   auto* base_group = loom_runtime_parameter_bank_group(bank_);
@@ -172,10 +167,15 @@ TEST_P(ParameterBankTest, SelectedDomainReusesBaseAtChangedBindingOrdinal) {
   const auto before = loom_runtime_pool_statistics(storage_owner_);
 
   IREE_ASSERT_OK(Compile(1, "domains"));
-  IREE_ASSERT_OK(loom_runtime_parameter_bank_allocate_domain(
-      device_owner_, storage_owner_,
-      loom_runtime_jit_stage_program(compiled_[1]), 1, nullptr, host_allocator_,
-      &adapter_bank_));
+  IREE_ASSERT_OK(LoadStorage(
+      loom_runtime_pool_workspace(storage_owner_),
+      [&](loom_runtime_storage_load_t* load) {
+        IREE_RETURN_IF_ERROR(loom_runtime_parameter_bank_allocate_domain(
+            device_owner_, storage_owner_,
+            loom_runtime_jit_stage_program(compiled_[1]), 1, nullptr,
+            &load->bindings, host_allocator_, &adapter_bank_));
+        return AcquireFixed(load);
+      }));
   ASSERT_EQ(loom_runtime_parameter_bank_count(adapter_bank_), 1u);
   const auto after = loom_runtime_pool_statistics(storage_owner_);
   EXPECT_EQ(after.retained.reserved_bytes - before.retained.reserved_bytes,
@@ -217,9 +217,8 @@ TEST_P(ParameterBankTest, SelectedDomainReusesBaseAtChangedBindingOrdinal) {
 
 TEST_P(ParameterBankTest, RejectsChangedDomainCount) {
   IREE_ASSERT_OK(Compile(0, "domains"));
-  IREE_ASSERT_OK(loom_runtime_parameter_bank_allocate(
-      device_owner_, storage_owner_,
-      loom_runtime_jit_stage_program(compiled_[0]), host_allocator_, &bank_));
+  IREE_ASSERT_OK(
+      AllocateBank(loom_runtime_jit_stage_program(compiled_[0]), &bank_));
   IREE_ASSERT_OK(Compile(1, "raw"));
   IREE_ASSERT_STATUS_IS(
       IREE_STATUS_INVALID_ARGUMENT,
@@ -233,9 +232,8 @@ TEST_P(ParameterBankTest, RejectsChangedDomainCount) {
 
 TEST_P(ParameterBankTest, ChecksMoreDomainsThanInlineCursorStorage) {
   IREE_ASSERT_OK(Compile(0, "many_domains"));
-  IREE_ASSERT_OK(loom_runtime_parameter_bank_allocate(
-      device_owner_, storage_owner_,
-      loom_runtime_jit_stage_program(compiled_[0]), host_allocator_, &bank_));
+  IREE_ASSERT_OK(
+      AllocateBank(loom_runtime_jit_stage_program(compiled_[0]), &bank_));
   ASSERT_EQ(loom_runtime_parameter_bank_count(bank_), 9u);
   loom_runtime_jit_stage_free(compiled_[0]);
   compiled_[0] = nullptr;
@@ -246,8 +244,7 @@ TEST_P(ParameterBankTest, ChecksMoreDomainsThanInlineCursorStorage) {
 
 TEST_P(ParameterBankTest, ParameterFreeBankNeedsNoNativeBacking) {
   const auto before = loom_runtime_pool_statistics(storage_owner_);
-  IREE_ASSERT_OK(loom_runtime_parameter_bank_allocate(
-      device_owner_, storage_owner_, nullptr, host_allocator_, &bank_));
+  IREE_ASSERT_OK(AllocateBank(nullptr, &bank_));
   EXPECT_EQ(bank_, nullptr);
   EXPECT_EQ(loom_runtime_parameter_bank_count(bank_), 0u);
   EXPECT_EQ(loom_runtime_parameter_bank_buffers(bank_), nullptr);

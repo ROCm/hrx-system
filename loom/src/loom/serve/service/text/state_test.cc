@@ -16,6 +16,7 @@
 #include "loom/runtime/execution/execution.h"
 #include "loom/runtime/testing/application.h"
 #include "loom/runtime/testing/device.h"
+#include "loom/runtime/testing/storage.h"
 
 namespace {
 
@@ -130,11 +131,11 @@ class TextStateTest : public ::testing::TestWithParam<uint32_t> {
   iree_status_t Allocate() {
     IREE_RETURN_IF_ERROR(loom_serve_text_storage_initialize(
         &types, results, 2, 17, 32, host_allocator, &state.storage));
-    loom_runtime_storage_load_t load = {};
-    IREE_RETURN_IF_ERROR(loom_serve_text_state_allocate(
-        &state, device, storage_owner, execution, nullptr, &load));
-    IREE_RETURN_IF_ERROR(loom_runtime_test_storage_await(
-        loom_runtime_pool_workspace(storage_owner), load.placement));
+    IREE_RETURN_IF_ERROR(loom_runtime::testing::LoadStorage(
+        loom_runtime_pool_workspace(storage_owner), [&](auto* load) {
+          return loom_serve_text_state_allocate(&state, device, storage_owner,
+                                                execution, nullptr, load);
+        }));
     return loom_serve_text_state_bind(&state);
   }
 
@@ -792,23 +793,25 @@ TEST_P(TextStateTest, CarryFollowsSourceStride) {
 
 TEST_P(TextStateTest, PermanentRootsConsumeTheSharedPhysicalBudget) {
   auto* memory = loom_runtime_pool_memory(storage_owner);
-  if (!memory) {
-    GTEST_SKIP() << "Fixed backing has no shared physical admission ledger";
-  }
+  const auto* fixed = loom_runtime_pool_fixed_source(storage_owner);
+  const auto charged = [&]() {
+    return fixed ? iree_hal_memory_budget_charged(fixed->budget)
+                 : loom_runtime_memory_pool_live_bytes(memory);
+  };
   IREE_ASSERT_OK(loom_runtime_test_pool_trim_and_drain(storage_owner, 0));
-  const uint64_t before = loom_runtime_memory_pool_live_bytes(memory);
-  ASSERT_EQ(before, 0u);
+  ASSERT_EQ(charged(), 0u);
   uint64_t permanent_bytes = 0;
   for (size_t i = 0; i < LOOM_SERVE_TEXT_STORAGE_ALLOCATION_COUNT; ++i) {
-    // A page plane may also follow the carry in a shared source root.
-    if (i != 1 && i != 9 && !(i == 6 && (GetParam() & 16))) {
+    // Fixed storage backs the entire cache, including the optional plane
+    // following the carry. Elastic storage can leave unused pages unmapped.
+    const bool cache = i == 1 || i == 9 || (i == 6 && (GetParam() & 16));
+    if (fixed || !cache) {
       permanent_bytes += iree_unaligned_load_le_u64(bytes[0].data + i * 24);
     }
   }
   IREE_ASSERT_OK(Allocate());
   IREE_ASSERT_OK(loom_runtime_execution_drain(execution));
-  EXPECT_GE(loom_runtime_memory_pool_live_bytes(memory),
-            before + permanent_bytes);
+  EXPECT_GE(charged(), permanent_bytes);
 }
 
 TEST_P(TextStateTest, CarryRequiresPackedEpochs) {

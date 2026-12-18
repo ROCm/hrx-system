@@ -206,6 +206,43 @@ TEST_P(SourceStorageTest, HostRefusalPrecedesDevicePurchaseAndPreservesPeer) {
   EXPECT_EQ(loom_serve_text_row_token(row), oracle.Predict());
 }
 
+TEST_P(SourceStorageTest, FixedRefusalDoesNotBuyWeightsOrProtocolRoots) {
+  const loom_runtime_pool_options_t options = {};
+  const std::string name =
+      "fixed" + std::to_string(loom_runtime_device_group_pool_count(group_));
+  IREE_ASSERT_OK(loom_runtime_device_group_create_pool(
+      group_, {iree_make_cstring_view(name.c_str()), 1}, &options,
+      &storage_owner_));
+  const auto* fixed = loom_runtime_pool_fixed_source(storage_owner_);
+  ASSERT_NE(fixed, nullptr);
+  const auto* blocked = fixed;
+  if (GetParam()) {
+    IREE_ASSERT_OK(loom_runtime_device_host_storage(device_, &blocked));
+  }
+  const auto before = loom_runtime_pool_statistics(storage_owner_).storage;
+  const uint64_t previous = iree_hal_memory_budget_charged(blocked->budget);
+  iree_hal_memory_credit_t held;
+  ASSERT_TRUE(iree_hal_memory_budget_try_reserve(
+      blocked->budget, iree_hal_memory_budget_limit(blocked->budget) - previous,
+      &held));
+  Prepare(false, 128, IREE_STATUS_RESOURCE_EXHAUSTED);
+  iree_hal_memory_credit_return(&held);
+  ASSERT_FALSE(HasFatalFailure());
+  ASSERT_NO_FATAL_FAILURE(ReleaseRefusedModel(0));
+  EXPECT_EQ(loom_runtime_pool_statistics(storage_owner_).storage.reserve_count,
+            before.reserve_count);
+  EXPECT_EQ(iree_hal_memory_budget_charged(fixed->budget), 0u);
+
+  ASSERT_NO_FATAL_FAILURE(Prepare(false));
+  EXPECT_GT(iree_hal_memory_budget_charged(fixed->budget), 0u);
+  const int32_t token = Oracle::Id('a');
+  auto* row = loom_serve_text_model_row(model_, 0);
+  IREE_ASSERT_OK(loom_serve_text_row_prefill(row, 1, &token));
+  Oracle oracle;
+  oracle.Consume("a");
+  EXPECT_EQ(loom_serve_text_row_token(row), oracle.Predict());
+}
+
 TEST_P(SourceStorageTest, OutputUsesStableRootsAcrossRequestsAndRowGrowth) {
   ASSERT_NO_FATAL_FAILURE(Prepare(false));
   ASSERT_EQ(model_->state.declared_storage.count, 2u);

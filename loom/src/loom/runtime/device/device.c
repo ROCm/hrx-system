@@ -438,10 +438,7 @@ iree_status_t loom_runtime_device_group_create_pool(
   }
   group->pool_bindings[group->pool_count] = binding;
   group->pools[group->pool_count++] = pool;
-  loom_runtime_memory_pool_t* memory = loom_runtime_pool_memory(pool);
-  if (memory) {
-    loom_runtime_memory_pool_register_source(memory, &group->allocations);
-  }
+  loom_runtime_pool_register_source(pool, &group->allocations);
   *out_pool = pool;
   return iree_ok_status();
 }
@@ -570,8 +567,7 @@ iree_status_t loom_runtime_device_host_storage(
   }
   iree_hal_pool_release(pool);
   if (iree_status_is_ok(status)) {
-    source->next = group->allocations.sources;
-    group->allocations.sources = source;
+    loom_runtime_allocation_group_add(&group->allocations, source);
     *out_source = source;
   }
   return status;

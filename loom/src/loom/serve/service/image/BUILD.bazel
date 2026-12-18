@@ -188,6 +188,7 @@ loom_cc_library(
         "//loom/src/loom/runtime/program:tokenizer_cache",
         "//loom/src/loom/runtime/program:tokenizer_load",
         "//loom/src/loom/runtime/program:variant_pool",
+        "//loom/src/loom/runtime/storage:load",
         "//loom/src/loom/service:executables",
         "//loom/src/loom/service:prepared_request",
         "//loom/src/loom/util:stream",

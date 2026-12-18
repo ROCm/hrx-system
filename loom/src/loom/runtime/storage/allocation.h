@@ -36,6 +36,14 @@ typedef struct loom_runtime_allocation_group_t {
   const loom_runtime_allocation_source_t* sources;
 } loom_runtime_allocation_group_t;
 
+// Links a newly constructed source for the lifetime of the group.
+static inline void loom_runtime_allocation_group_add(
+    loom_runtime_allocation_group_t* group,
+    loom_runtime_allocation_source_t* source) {
+  source->next = group->sources;
+  group->sources = source;
+}
+
 // Smallest reported physical capacity or additional allocation limit.
 // UINT64_MAX means no finite bound. An additional limit may be zero.
 uint64_t loom_runtime_allocation_limit(
@@ -52,8 +60,7 @@ iree_status_t loom_runtime_allocation_source_initialize(
 void loom_runtime_allocation_source_deinitialize(
     loom_runtime_allocation_source_t* source);
 
-// Independent of the named pool's operator budget. Ownership of a private
-// credit transfers to HAL on acceptance of the corresponding fresh batch.
+// Ownership of a private credit transfers to HAL on acceptance of this batch.
 typedef struct loom_runtime_allocation_request_t {
   // Borrowed native source selected for the batch.
   const loom_runtime_allocation_source_t* source;
@@ -63,15 +70,25 @@ typedef struct loom_runtime_allocation_request_t {
   iree_hal_memory_credit_t credit;
 } loom_runtime_allocation_request_t;
 
+// Batches that must fit alongside a permanent placement. Several independent
+// batches can charge the same source.
+typedef struct loom_runtime_allocation_requests_t {
+  // Number of independently submitted native batches.
+  iree_host_size_t count;
+  // Borrowed quotes and initially empty credit slots.
+  loom_runtime_allocation_request_t* values;
+} loom_runtime_allocation_requests_t;
+
 // Decides on the serialized owner after |placed_bytes| have been charged to
 // |device| and before submitting any acquisition. Checks each affected native
-// resource once and funds |host| only when the entire placement fits.
+// resource once and funds |fresh| only when the entire placement fits.
 // |activation_bytes| is a lower bound on the additional device cost of
-// activating cold weights. It consumes no credit. Either source can be absent.
+// activating cold weights. It consumes no credit. A fully fixed registration
+// passes NULL for |device| and lists all of its purchases in |fresh|.
 iree_status_t loom_runtime_allocation_admit(
     const loom_runtime_allocation_source_t* sources,
     const loom_runtime_allocation_source_t* device, uint64_t placed_bytes,
-    uint64_t activation_bytes, loom_runtime_allocation_request_t* host);
+    uint64_t activation_bytes, loom_runtime_allocation_requests_t fresh);
 
 #ifdef __cplusplus
 }  // extern "C"

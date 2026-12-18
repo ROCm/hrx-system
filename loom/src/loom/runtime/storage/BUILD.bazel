@@ -31,6 +31,17 @@ loom_cc_library(
 )
 
 loom_cc_library(
+    name = "load",
+    srcs = ["load.c"],
+    hdrs = ["load.h"],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":native_batch",
+        ":virtual_pool",
+    ],
+)
+
+loom_cc_library(
     name = "native_batch",
     srcs = ["native_batch.c"],
     hdrs = ["native_batch.h"],
@@ -171,7 +182,9 @@ loom_cc_library(
     hdrs = ["rows.h"],
     visibility = ["//visibility:public"],
     deps = [
+        ":load",
         ":memory",
+        ":native_batch",
         "//loom/src/loom/runtime/device",
         "//loom/src/loom/runtime/execution",
         "//loom/src/loom/runtime/execution:retirement",
@@ -263,6 +276,7 @@ loom_cc_library(
     hdrs = ["memory_test_fixture.h"],
     visibility = ["//visibility:public"],
     deps = [
+        ":load",
         ":memory",
         ":native_batch",
         ":virtual_pool",
@@ -271,7 +285,6 @@ loom_cc_library(
         "//loom/src/loom/runtime/execution:queues",
         "//loom/src/loom/runtime/execution:workspace",
         "//loom/src/loom/runtime/parameter:residency",
-        "//loom/src/loom/runtime/program:storage",
         "//loom/src/loom/runtime/testing:device",
         "//loom/src/loom/runtime/testing:native_allocator",
         "//runtime/src/iree/async",
@@ -293,6 +306,7 @@ loom_cc_test(
         "//runtime/config/hal:driver_task",
     ]),
     deps = [
+        ":load",
         ":memory",
         ":native_batch",
         "//loom/src/loom/runtime/device",

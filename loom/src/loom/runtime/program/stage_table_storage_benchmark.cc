@@ -187,8 +187,8 @@ int main(int argc, char** argv) {
     return 2;
   }
   loom_runtime_parameter_bank_t* bank = nullptr;
-  IREE_CHECK_OK(loom_runtime_parameter_bank_allocate(device, storage_owner,
-                                                     program, system, &bank));
+  IREE_CHECK_OK(loom_runtime_parameter_bank_allocate(
+      device, storage_owner, program, nullptr, system, &bank));
   const auto baseline = allocations.snapshot(true);
   std::printf(
       "{\"stage_bytes\":%zu,\"parameters\":%u,\"baseline_bytes\":%zu}\n",

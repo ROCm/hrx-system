@@ -34,6 +34,7 @@ typedef struct loom_runtime_weight_root_t {
 // and optional physical pool outlive this object. The plan owns its resolved
 // parameter keys and preparations independently of the compiler.
 typedef struct loom_runtime_weights_t loom_runtime_weights_t;
+typedef struct loom_runtime_native_batch_t loom_runtime_native_batch_t;
 
 // Resolves final weight roots on the serialized pool owner, without waiting,
 // indexing files, or compiling source. The first shared_root_count roots have
@@ -50,17 +51,19 @@ typedef struct loom_runtime_weights_t loom_runtime_weights_t;
 // roots in separate calls, then records with both populated slots. The same
 // tensor name in distinct checkpoint domains does not imply shared storage.
 //
-// With pool, roots have stable virtual addresses and start without physical
-// backing. geometry is the device's qualified weight replacement geometry.
-// A NULL pool selects explicitly fixed storage (including device ASAN use);
-// deactivation is unavailable in that mode. Fixed roots use one queued
-// allocation batch. Source preparation joins its readiness before consumer
-// commands can be recorded, and activation imports it before file reads.
-// Successful source preparation is required before activation, and activation
-// before any consumer executes.
-// storage_pool supplies fixed roots, is qualified for dispatch and transfer,
-// and outlives the plan and every resolved root. workspace supplies bounded
-// transient staging for out-of-place preparation and outlives the plan.
+// An elastic |pool| publishes stable virtual addresses immediately, using
+// |geometry| for replacement. Physical backing stays lazy. Both |fixed| and
+// |batches| may be NULL.
+//
+// Without |pool|, the plan prepends its unique roots to |batches| for joint
+// acquisition on |fixed|. Slots remain empty until publication. The source
+// supports dispatch and transfer and outlives all roots. Fixed storage stays
+// backed until retirement.
+//
+// Reflection is borrowed only during this call. Output slots and plans stay
+// live until acquisition finishes. Source preparation needs no backing. Both
+// must succeed before activation or command recording. Activation precedes
+// execution. |workspace| supplies bounded staging and outlives the plan.
 // An optional arena supplies independently owned ranges within one shared
 // address interval instead of separate reservations. It belongs to pool and
 // outlives the plan and every resolved root. Layout and source preparation are
@@ -74,7 +77,8 @@ typedef struct loom_runtime_weights_t loom_runtime_weights_t;
 // destroying this plan.
 iree_status_t loom_runtime_weights_allocate(
     iree_hal_device_t* device, iree_hal_queue_t* transfer,
-    iree_hal_queue_t* dispatch, iree_hal_pool_t* storage_pool,
+    iree_hal_queue_t* dispatch, const loom_runtime_allocation_source_t* fixed,
+    const loom_runtime_native_batch_t** batches,
     loom_runtime_memory_pool_t* pool, loom_runtime_memory_geometry_t geometry,
     loom_runtime_memory_arena_t* arena, loom_runtime_workspace_t* workspace,
     iree_host_size_t shared_root_count, iree_host_size_t root_count,
@@ -86,10 +90,8 @@ iree_status_t loom_runtime_weights_allocate(
 loom_runtime_memory_demand_t loom_runtime_weights_missing_demand(
     const loom_runtime_weights_t* weights);
 
-// Receives terminal source preparation and fixed-root allocation status.
-// All preparation tasks/compiler accesses have retired before this callback,
-// which runs on the completing task or allocation publication path.
-// Successful completion permits reusable command recording with the roots.
+// Receives terminal source preparation status after all preparer and compiler
+// accesses retire. Jointly acquired roots have a separate publication point.
 // Pool mutation and activation return to the serialized model owner.
 typedef void (*loom_runtime_weights_completion_fn_t)(void* user_data,
                                                      iree_status_t status);
@@ -181,20 +183,17 @@ uint64_t loom_runtime_weights_staging_bytes(
 bool loom_runtime_weights_query_activation_workspace(
     loom_runtime_weights_t* weights, uint64_t* out_bytes);
 
-// Commits storage and streams directly into final roots through four read
-// lanes. Four preparation lanes join each tensor's reads and captured inputs.
-// An already active plan does not reload or prepare again. Success means
-// producer acceptance, not completion or consumer ordering. Native backing
-// runs on the shared cold-memory executor and gates file loading with each
-// slab's readiness. Reusable tasks on the host preparation pool admit bounded
-// read/preparation windows, replenished by earlier completion while later work
-// remains queued. Final readiness is published before those producers start;
-// their ownership retires independently of readiness failure.
-// Neither native preparation nor device completion blocks the submitting
-// owner. The caller pins backing until every
-// consuming domain retires. A failed load is terminal: later consumers receive
-// its error without replaying accepted I/O, whose ownership remains protected
-// through plan destruction.
+// Streams directly into published roots through four read lanes. Four
+// preparation lanes join each tensor's reads and captured inputs. An active
+// plan does not reload or prepare again. Success means the producers have
+// been accepted. Elastic backing runs on the shared cold-memory executor.
+// Each slab gates its own file reads. Reusable host tasks replenish bounded
+// submission windows as earlier work completes. The plan publishes the final
+// readiness dependency before starting these producers.
+//
+// The caller imports readiness and pins backing through the last consuming
+// domain's retirement. A failed load is terminal. Later consumers receive
+// its error without replaying accepted I/O, which retires before destruction.
 iree_status_t loom_runtime_weights_activate(loom_runtime_weights_t* weights);
 
 // Retrieves the first available failure from submitting or streaming these

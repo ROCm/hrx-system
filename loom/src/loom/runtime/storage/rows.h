@@ -12,6 +12,7 @@
 #include "loom/runtime/execution/execution.h"
 #include "loom/runtime/execution/retirement.h"
 #include "loom/runtime/parameter/residency.h"
+#include "loom/runtime/storage/load.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -63,15 +64,16 @@ void loom_runtime_rows_initialize(iree_allocator_t host_allocator,
 // Geometry is validated by the source-loading boundary. Input and stream
 // strides are positive alignment multiples; row_count * stride fits the device
 // address domain.
-// Elastic backing reserves addresses only; fixed backing allocates all rows.
-// The execution device and explicitly selected pool outlive state. On failure,
-// state owns partial construction and remains safe to retire and deinitialize.
+// Elastic rows reserve addresses only. Fixed rows and the load's checkpoint
+// bindings acquire together. Join the load before borrowing or retiring these
+// roots. The device and pool outlive state, including the normal retirement
+// of partial construction on failure.
 iree_status_t loom_runtime_rows_allocate(
     loom_runtime_rows_t* state, loom_runtime_device_t* device,
     loom_runtime_pool_t* pool, loom_runtime_execution_t* execution,
     iree_host_size_t row_count, iree_device_size_t input_stride,
     iree_device_size_t stream_stride, iree_device_size_t conditioning_length,
-    iree_device_size_t alignment);
+    iree_device_size_t alignment, loom_runtime_storage_load_t* load);
 
 // Borrows a tracked whole-arena root until state retirement. The index names
 // one of the state buffers above; row offsets remain source-owned facts.

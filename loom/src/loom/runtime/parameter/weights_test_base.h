@@ -25,12 +25,14 @@
 #include "loom/runtime/device/device.h"
 #include "loom/runtime/execution/execution.h"
 #include "loom/runtime/parameter/activation.h"
+#include "loom/runtime/parameter/bank.h"
 #include "loom/runtime/parameter/residency.h"
 #include "loom/runtime/parameter/sources.h"
 #include "loom/runtime/parameter/weights.h"
 #include "loom/runtime/testing/compiler.h"
 #include "loom/runtime/testing/device.h"
 #include "loom/runtime/testing/native_allocator.h"
+#include "loom/runtime/testing/storage.h"
 
 namespace loom_runtime::testing {
 
@@ -45,11 +47,14 @@ loom_runtime_device_t* WeightDevice();
 // Caller-owned program inputs and outputs, outside parameter residency policy.
 iree_hal_pool_t* WeightConsumerPool();
 
-// Allocates a case-owned pool with the device's dispatch/transfer access and
-// sanitizer policy. The fixture retires all consumers before freeing the pool.
-iree_status_t AllocateWeightPool(loom_runtime_device_t* device, bool elastic,
-                                 uint64_t slab_size, uint64_t memory_limit,
-                                 loom_runtime_pool_t** out_pool);
+// Fixed purchases share the real device group's allocation limits.
+loom_runtime_pool_t* FixedWeightPool();
+
+// Elastic cases select their slab geometry and own the constrained pool.
+iree_status_t AllocateElasticWeightPool(loom_runtime_device_t* device,
+                                        uint64_t slab_size,
+                                        uint64_t memory_limit,
+                                        loom_runtime_pool_t** out_pool);
 
 // Models the loader's owner turn: submit private policy/JIT preparation
 // and return so that the same sole worker can execute the accepted work.
@@ -310,10 +315,26 @@ class WeightsTest : public ::testing::TestWithParam<bool> {
   virtual void SetUpPool() { AllocatePool(2 * SlabSize()); }
 
   void AllocatePool(uint64_t memory_limit) {
+    if (!GetParam()) {
+      storage_owner_ = FixedWeightPool();
+      return;
+    }
     IREE_ASSERT_OK(loom_runtime_pool_free(storage_owner_));
     storage_owner_ = nullptr;
-    IREE_ASSERT_OK(AllocateWeightPool(device_owner_, GetParam(), SlabSize(),
-                                      memory_limit, &storage_owner_));
+    IREE_ASSERT_OK(AllocateElasticWeightPool(device_owner_, SlabSize(),
+                                             memory_limit, &storage_owner_));
+  }
+
+  iree_status_t AllocateBank(const loom_cmd_program_t* program,
+                             loom_runtime_parameter_bank_t** out_bank) {
+    return LoadStorage(
+        loom_runtime_pool_workspace(storage_owner_),
+        [&](loom_runtime_storage_load_t* load) {
+          IREE_RETURN_IF_ERROR(loom_runtime_parameter_bank_allocate(
+              device_owner_, storage_owner_, program, &load->bindings,
+              host_allocator_, out_bank));
+          return AcquireFixed(load);
+        });
   }
 
   void WriteCheckpoint(const std::string& path, int32_t offset,
@@ -457,7 +478,9 @@ class WeightsTest : public ::testing::TestWithParam<bool> {
     EXPECT_FALSE(loom_runtime_pool_is_in_use(storage_owner_));
     EXPECT_EQ(memory.retained.committed_bytes, 0u);
     EXPECT_EQ(memory.workspace.bytes_committed, 0u);
-    IREE_CHECK_OK(loom_runtime_pool_free(storage_owner_));
+    if (GetParam()) {
+      IREE_CHECK_OK(loom_runtime_pool_free(storage_owner_));
+    }
     storage_owner_ = nullptr;
     if (path_.Exists()) {
       EXPECT_TRUE(path_.Remove());
@@ -540,19 +563,37 @@ class WeightsTest : public ::testing::TestWithParam<bool> {
     return {program, root, &buffers_[stage_index][root.fixed_buffer_index]};
   }
 
+  iree_status_t BindRoots(loom_runtime_storage_load_t* load,
+                          iree_host_size_t shared_count,
+                          iree_host_size_t root_count,
+                          const loom_runtime_weight_root_t* roots) {
+    return loom_runtime_weights_allocate(
+        device_, transfer_, dispatch_,
+        loom_runtime_pool_fixed_source(storage_owner_), &load->bindings, pool_,
+        loom_runtime_pool_weight_geometry(storage_owner_), arena_,
+        loom_runtime_pool_workspace(storage_owner_), shared_count, root_count,
+        roots, host_allocator_, &plans_[plan_count_++]);
+  }
+
+  iree_status_t AcquireFixed(loom_runtime_storage_load_t* load) {
+    return loom_runtime_storage_load_acquire_fixed(
+        load, loom_runtime_device_allocation_group(device_owner_),
+        host_allocator_);
+  }
+
   iree_status_t CreateSourceRoots(
       iree_host_size_t shared_count, iree_host_size_t root_count,
       const loom_runtime_weight_root_t* roots,
       std::initializer_list<std::initializer_list<std::string>> sources,
       const char* policy_name) {
-    auto** plan = &plans_[plan_count_++];
-    IREE_RETURN_IF_ERROR(loom_runtime_weights_allocate(
-        device_, transfer_, dispatch_,
-        loom_runtime_pool_storage(storage_owner_), pool_,
-        loom_runtime_pool_weight_geometry(storage_owner_), arena_,
-        loom_runtime_pool_workspace(storage_owner_), shared_count, root_count,
-        roots, host_allocator_, plan));
-    return PrepareSources(*plan, sources, policy_name);
+    return LoadStorage(loom_runtime_pool_workspace(storage_owner_),
+                       [&](loom_runtime_storage_load_t* load) {
+                         IREE_RETURN_IF_ERROR(
+                             BindRoots(load, shared_count, root_count, roots));
+                         IREE_RETURN_IF_ERROR(PrepareSources(
+                             plans_[plan_count_ - 1], sources, policy_name));
+                         return AcquireFixed(load);
+                       });
   }
 
   iree_status_t PrepareSources(

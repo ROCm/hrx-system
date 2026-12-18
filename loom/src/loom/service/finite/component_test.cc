@@ -581,9 +581,12 @@ TEST_F(FiniteComponentTest, RepeatedDemandSharesOneUnactivatedPreparation) {
 
 TEST_F(FiniteComponentTest, PreparationFailureIsRetainedWithoutRetrying) {
   ASSERT_TRUE(std::filesystem::remove(directory_ + "/weights.safetensors"));
+  const auto before = loom_runtime_pool_statistics(storage_owner_).storage;
   loom_service_finite_model_t* model = nullptr;
   IREE_EXPECT_STATUS_IS(IREE_STATUS_NOT_FOUND, Prepare(component_, &model));
   EXPECT_EQ(model, nullptr);
+  EXPECT_EQ(loom_runtime_pool_statistics(storage_owner_).storage.reserve_count,
+            before.reserve_count);
   EXPECT_FALSE(loom_service_finite_component_is_pending(component_));
   EXPECT_EQ(loom_service_finite_component_phase(component_),
             LOOM_SERVICE_FINITE_COMPONENT_FAILED);
@@ -597,6 +600,36 @@ TEST_F(FiniteComponentTest, PreparationFailureIsRetainedWithoutRetrying) {
   EXPECT_FALSE(loom_service_finite_component_advance(component_, false));
   EXPECT_EQ(loom_service_finite_component_preparation_duration_ns(component_),
             failed);
+}
+
+TEST_F(FiniteComponentTest, FixedAdmissionFundsBindingsWithoutActivatingThem) {
+  const std::string name =
+      "fixed" + std::to_string(loom_runtime_device_group_pool_count(group_));
+  const loom_runtime_pool_options_t options = {};
+  loom_runtime_pool_t* pool = nullptr;
+  IREE_ASSERT_OK(loom_runtime_device_group_create_pool(
+      group_, {iree_make_cstring_view(name.c_str()), 1}, &options, &pool));
+  auto* budget = loom_runtime_pool_fixed_source(pool)->budget;
+  iree_hal_memory_credit_t held;
+  ASSERT_TRUE(iree_hal_memory_budget_try_reserve(
+      budget, iree_hal_memory_budget_limit(budget), &held));
+  loom_service_finite_model_t* model = nullptr;
+  iree_status_t status = loom_service_finite_model_allocate(
+      device_, pool, &options_, host_allocator_, &model);
+  iree_hal_memory_credit_return(&held);
+  IREE_ASSERT_STATUS_IS(IREE_STATUS_RESOURCE_EXHAUSTED, status);
+  EXPECT_EQ(model, nullptr);
+  EXPECT_EQ(loom_runtime_pool_statistics(pool).storage.reserve_count, 0u);
+  EXPECT_FALSE(loom_runtime_pool_is_in_use(pool));
+
+  IREE_ASSERT_OK(loom_service_finite_model_allocate(device_, pool, &options_,
+                                                    host_allocator_, &model));
+  EXPECT_GT(iree_hal_memory_budget_charged(budget), 0u);
+  const auto activity = loom_runtime_residency_activity(
+      loom_service_finite_model_residency(model));
+  EXPECT_EQ(activity.read_bytes, 0u);
+  EXPECT_EQ(activity.activations, 0u);
+  IREE_EXPECT_OK(loom_service_finite_model_free(model));
 }
 
 TEST_F(FiniteComponentTest, RemovalJoinsAcceptedPreparation) {

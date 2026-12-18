@@ -44,14 +44,16 @@ class WeightDeviceEnvironment : public ::testing::Environment {
 
     // Observe the native allocation worker once. Pool policy and memory budgets
     // vary per case, but neither changes the physical device or its workers.
-    IREE_ASSERT_OK(AllocateWeightPool(device(), false, 0, 0, &consumer_pool_));
+    const loom_runtime_pool_options_t fixed = {};
+    IREE_ASSERT_OK(loom_runtime_device_group_create_pool(
+        group_, {IREE_SV("bindings"), 1}, &fixed, &consumer_pool_));
+    IREE_ASSERT_OK(loom_runtime_device_group_create_pool(
+        group_, {IREE_SV("weights"), 1}, &fixed, &fixed_pool_));
     IREE_ASSERT_OK(allocator_.Observe(device(), consumer_pool_));
   }
 
   void TearDown() override {
-    // Every fixture retires its own pools first. Final release must join native
-    // cleanup before the allocator wrapper can leave scope.
-    IREE_CHECK_OK(loom_runtime_pool_free(consumer_pool_));
+    // Every fixture drains both named pools before the allocator can retire.
     IREE_CHECK_OK(loom_runtime_device_group_free(group_));
     group_ = nullptr;
     allocator_.AwaitReleased();
@@ -65,6 +67,8 @@ class WeightDeviceEnvironment : public ::testing::Environment {
     return loom_runtime_pool_storage(consumer_pool_);
   }
 
+  loom_runtime_pool_t* fixed_pool() { return fixed_pool_; }
+
  private:
   // Native allocator dependency outliving every device-owned allocation.
   NativeAllocator allocator_;
@@ -72,6 +76,8 @@ class WeightDeviceEnvironment : public ::testing::Environment {
   loom_runtime_device_group_t* group_ = nullptr;
   // Caller-owned bindings outlive parameter residency and have separate policy.
   loom_runtime_pool_t* consumer_pool_ = nullptr;
+  // Group-owned fixed checkpoint policy used by all fixed cases.
+  loom_runtime_pool_t* fixed_pool_ = nullptr;
 };
 
 auto* const weight_device_environment = static_cast<WeightDeviceEnvironment*>(
@@ -87,9 +93,14 @@ iree_hal_pool_t* WeightConsumerPool() {
   return weight_device_environment->consumer_pool();
 }
 
-iree_status_t AllocateWeightPool(loom_runtime_device_t* device, bool elastic,
-                                 uint64_t slab_size, uint64_t memory_limit,
-                                 loom_runtime_pool_t** out_pool) {
+loom_runtime_pool_t* FixedWeightPool() {
+  return weight_device_environment->fixed_pool();
+}
+
+iree_status_t AllocateElasticWeightPool(loom_runtime_device_t* device,
+                                        uint64_t slab_size,
+                                        uint64_t memory_limit,
+                                        loom_runtime_pool_t** out_pool) {
   const auto* dispatch =
       iree_hal_queue_family(loom_runtime_device_dispatch_queue(device));
   auto* transfer_queue = loom_runtime_device_transfer_queue(device);
@@ -110,10 +121,10 @@ iree_status_t AllocateWeightPool(loom_runtime_device_t* device, bool elastic,
   const auto* sanitizer = iree_hal_device_spec_sanitizer(
       iree_hal_device_spec(loom_runtime_device_handle(device)));
   const loom_runtime_pool_options_t options = {
-      .elastic = elastic,
+      .elastic = true,
       .weight_slab_size = slab_size,
       .state_slab_size = slab_size,
-      .memory_limit = elastic ? memory_limit : 0,
+      .memory_limit = memory_limit,
       .asan = iree_any_bit_set(sanitizer->flags,
                                IREE_HAL_DEVICE_SANITIZER_FLAG_ASAN)
                   ? sanitizer->asan.pool_options
@@ -261,33 +272,32 @@ TEST_P(WeightsTest, CanonicalWeightsNeedNoPreparationOrLeadingSharedGroup) {
   Run(0, 90);
 }
 
-TEST_P(WeightsTest, PreparationPublishesOnlyRecordableRootAddresses) {
+TEST_P(WeightsTest, PreparationAndStorageMustBothSucceedBeforeRecording) {
   IREE_ASSERT_OK(Compile(0, "raw"));
   const auto root = Root(0, 0);
-  auto allocate = [&] {
-    return loom_runtime_weights_allocate(
-        device_, transfer_, dispatch_,
-        loom_runtime_pool_storage(storage_owner_), pool_,
-        loom_runtime_pool_weight_geometry(storage_owner_), nullptr,
-        loom_runtime_pool_workspace(storage_owner_), 0, 1, &root,
-        host_allocator_, &plans_[plan_count_++]);
-  };
-  if (!pool_) {
-    // Allocation is accepted while its native dependency is held. Its later
-    // failure belongs to preparation completion, before consumer recording.
-    auto& allocator =
-        loom_runtime::testing::NativeAllocator::ForDevice(device_owner_);
-    allocator.FailNextAllocation(IREE_ALLOCATOR_COMMAND_CALLOC,
-                                 /*native_only=*/true);
-    loom_runtime::testing::ScopedNativeHold hold(device_owner_);
-    IREE_ASSERT_OK(allocate());
-    hold.WaitEntered();
-  } else {
-    IREE_ASSERT_OK(allocate());
-  }
-  auto status = Prepare(plans_[0], {path_.path()});
+  iree_status_t status =
+      LoadStorage(loom_runtime_pool_workspace(storage_owner_),
+                  [&](loom_runtime_storage_load_t* load) {
+                    IREE_RETURN_IF_ERROR(BindRoots(load, 0, 1, &root));
+                    IREE_RETURN_IF_ERROR(Prepare(plans_[0], {path_.path()}));
+                    if (pool_) {
+                      return iree_ok_status();
+                    }
+                    EXPECT_EQ(buffers_[0][0], nullptr);
+                    auto& allocator = NativeAllocator::ForDevice(device_owner_);
+                    allocator.FailNextAllocation(IREE_ALLOCATOR_COMMAND_CALLOC,
+                                                 /*native_only=*/true);
+                    ScopedNativeHold hold(device_owner_);
+                    IREE_RETURN_IF_ERROR(AcquireFixed(load));
+                    hold.WaitEntered();
+                    EXPECT_TRUE(loom_runtime_storage_load_is_pending(load));
+                    EXPECT_EQ(buffers_[0][0], nullptr);
+                    return iree_ok_status();
+                  });
   if (!pool_) {
     IREE_ASSERT_STATUS_IS(IREE_STATUS_RESOURCE_EXHAUSTED, status);
+    EXPECT_EQ(buffers_[0][0], nullptr);
+    EXPECT_EQ(loom_runtime_weights_activity(plans_[0]).activations, 0u);
     // Failed backing belongs to this plan; the shared compiler and execution
     // queues remain usable by another parameter owner.
     IREE_ASSERT_OK(Compile(1, "target"));
@@ -477,32 +487,30 @@ TEST_P(WeightsTest, CheckpointIndexFailureLeavesTheSharedCompilerUsable) {
   Run(1, 70);
 }
 
-TEST_P(WeightsTest, InitialBackingRetirementMatchesAcceptedWork) {
+TEST_P(WeightsTest, CancellationJoinsInitialBackingBeforeRetirement) {
   IREE_ASSERT_OK(Compile(0, "target"));
   const auto root = Root(0, 0);
-  auto allocate_and_release_view = [&] {
-    IREE_ASSERT_OK(loom_runtime_weights_allocate(
-        device_, transfer_, dispatch_,
-        loom_runtime_pool_storage(storage_owner_), pool_,
-        loom_runtime_pool_weight_geometry(storage_owner_), nullptr,
-        loom_runtime_pool_workspace(storage_owner_), 0, 1, &root,
-        host_allocator_, &plans_[0]));
-    iree_hal_buffer_release(buffers_[0][0]);
-    buffers_[0][0] = nullptr;
-  };
-  if (!pool_) {
-    loom_runtime::testing::ScopedNativeHold hold(device_owner_);
-    ASSERT_NO_FATAL_FAILURE(allocate_and_release_view());
-    hold.WaitEntered();
-    // No caller view remains, but accepted initial allocation still owns the
-    // plan's pool and readiness state. Preparation failure must keep it alive.
-    EXPECT_FALSE(loom_runtime_weights_is_retired(plans_[0]));
-  } else {
-    // Elastic binding only reserves address space; it has no accepted native
-    // backing operation until activation.
-    ASSERT_NO_FATAL_FAILURE(allocate_and_release_view());
-    EXPECT_TRUE(loom_runtime_weights_is_retired(plans_[0]));
-  }
+  iree_status_t status = LoadStorage(
+      loom_runtime_pool_workspace(storage_owner_),
+      [&](loom_runtime_storage_load_t* load) {
+        IREE_RETURN_IF_ERROR(BindRoots(load, 0, 1, &root));
+        if (pool_) {
+          // The elastic reservation already owns the view without a purchase.
+          iree_hal_buffer_release(buffers_[0][0]);
+          buffers_[0][0] = nullptr;
+          EXPECT_TRUE(loom_runtime_weights_is_retired(plans_[0]));
+          return iree_status_from_code(IREE_STATUS_CANCELLED);
+        }
+        ScopedNativeHold hold(device_owner_);
+        IREE_RETURN_IF_ERROR(AcquireFixed(load));
+        hold.WaitEntered();
+        iree_status_t cancelled = iree_status_from_code(IREE_STATUS_CANCELLED);
+        EXPECT_FALSE(loom_runtime_storage_load_advance(load, &cancelled));
+        EXPECT_EQ(buffers_[0][0], nullptr);
+        return cancelled;
+      });
+  IREE_ASSERT_STATUS_IS(IREE_STATUS_CANCELLED, status);
+  EXPECT_EQ(buffers_[0][0], nullptr);
   IREE_ASSERT_OK(loom_runtime_weights_await_retirement(plans_[0]));
   EXPECT_TRUE(loom_runtime_weights_is_retired(plans_[0]));
 }
@@ -1923,9 +1931,9 @@ TEST_P(RejectedPreparationWeightsTest,
   const auto root = Root(0, 0, 0);
   IREE_ASSERT_OK(loom_runtime_weights_allocate(
       device_, transfer_, &rejected_dispatch_,
-      loom_runtime_pool_storage(storage_owner_), pool_, geometry, arena_,
-      loom_runtime_pool_workspace(storage_owner_), 0, 1, &root, host_allocator_,
-      &plans_[0]));
+      loom_runtime_pool_fixed_source(storage_owner_), nullptr, pool_, geometry,
+      arena_, loom_runtime_pool_workspace(storage_owner_), 0, 1, &root,
+      host_allocator_, &plans_[0]));
   IREE_ASSERT_OK(Prepare(plans_[0], {path_.path()}));
   const auto original = iree_hal_buffer_virtual_view(buffers_[0][0]);
   IREE_ASSERT_OK(loom_runtime_weights_activate(plans_[0]));
