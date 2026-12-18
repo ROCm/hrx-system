@@ -137,9 +137,9 @@ def _control(descriptor, name, value):
     return constant(descriptor(f"mov.{name}"), ValueRef.temporary(name), value)
 
 
-def _narrowings(descriptor, element, source, result):
+def _narrowings(descriptor, element, source, result, suffix):
     rnd = _control(descriptor, "rnd", 12)  # Convergent even.
-    conv = descriptor(f"vfptrunc.{element}")
+    conv = descriptor(f"vfptrunc.{element}{suffix}")
 
     def floating(dst):
         return (
@@ -165,7 +165,7 @@ def _narrowings(descriptor, element, source, result):
     # VCONV flushes F32 subnormals before rounding. BF16 shares its
     # exponent with F32, so a convergent integer right shift by 16
     # rounds every finite input exactly, including across exponent edges.
-    srs = descriptor("vsrs.2x")
+    srs = descriptor(f"vsrs.2x{suffix}")
     shift = ValueRef.temporary("shift")
 
     def rounded(dst):
@@ -197,25 +197,25 @@ def _narrowings(descriptor, element, source, result):
             rnd,
             *floating(fp),
             *rounded(bits),
-            register_op(descriptor("vbor.x"), result, fp, bits),
+            register_op(descriptor("vbor.y" if suffix else "vbor.x"), result, fp, bits),
         ),
     )
 
 
 def _casts(descriptor, element):
-    for packet in (False, True):
-        single = Scalar("f32")
-        half = Scalar(element)
-        if packet:
-            single = Vector(
-                "f32", minimum_static_elements=1, maximum_static_elements=32
-            )
-            half = Vector(
-                element, minimum_static_elements=1, maximum_static_elements=32
-            )
+    # A complete 64-lane F32 row lives in DM. Converting the pair directly
+    # frees the vector read port used by table gathers in the next row.
+    for first, last, suffix in ((0, 0, ""), (1, 32, ""), (64, 64, ".dm")):
+        packet = first != 0
+        single, half = (
+            Vector(kind, minimum_static_elements=first, maximum_static_elements=last)
+            if packet
+            else Scalar(kind)
+            for kind in ("f32", element)
+        )
         source = ValueRef.operand("input")
         guards = (Guard.value_type("input", half), Guard.value_type("result", single))
-        op = descriptor(f"vextf.{element}")
+        op = descriptor(f"vextf.{element}{suffix}")
         if packet:
             emit = (register_op(op, _RESULT, source),)
         elif element == "bf16":
@@ -252,7 +252,9 @@ def _casts(descriptor, element):
             before = (register_op(descriptor("vbroadcast.32.y"), packed, source),)
             after = (extract_immediate(descriptor("vextract.16"), result, 0),)
             source = packed
-        for op, conditions, emit in _narrowings(descriptor, element, source, result):
+        for op, conditions, emit in _narrowings(
+            descriptor, element, source, result, suffix
+        ):
             yield DescriptorRule(
                 source_op=vector.vector_fptrunc if packet else scalar.scalar_fptrunc,
                 descriptor=op,
