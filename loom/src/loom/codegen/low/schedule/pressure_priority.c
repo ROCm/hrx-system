@@ -570,6 +570,48 @@ static void loom_low_schedule_index_transfers(
   }
 }
 
+// A register slice has no operand timing event of its own. Rank its writer
+// against the most urgent reader, carrying that event through unary storage
+// setup such as a copy to a constrained register class. Physical issue still
+// checks the assigned ports.
+static void loom_low_schedule_rank_stage_input(
+    loom_low_schedule_build_state_t* state,
+    const loom_low_schedule_dependency_t* dependency, uint32_t distance) {
+  const uint32_t producer = dependency->producer_node;
+  const uint32_t consumer = dependency->consumer_node;
+  // Only register writes seed the reverse sweep. A storage node acquires
+  // its rank and event together below, before visiting any of its inputs.
+  // Borrow the order array until scheduling begins.
+  uint32_t* read_events = state->scheduled_node_indices;
+  uint16_t read_event = dependency->consumer_event_id;
+  const loom_low_schedule_node_t* use = &state->nodes[consumer];
+  if (dependency->kind == LOOM_LOW_SCHEDULE_DEPENDENCY_SSA &&
+      iree_any_bit_set(use->flags, LOOM_LOW_SCHEDULE_NODE_FLAG_STORAGE_SETUP) &&
+      use->operand_count == 1) {
+    read_event = (uint16_t)read_events[consumer];
+    if (loom_low_slice_isa(use->op)) {
+      const loom_low_event_separation_t* timing =
+          loom_low_schedule_model_lookup_event_separation(
+              state->target.schedule_model, dependency->producer_event_id,
+              read_event);
+      if (timing && timing->minimum_issue_separation_cycles > 0) {
+        distance = iree_max(distance,
+                            (uint32_t)timing->minimum_issue_separation_cycles);
+      }
+    }
+  }
+  uint32_t* priorities = state->node_stage_priorities;
+  const uint32_t priority =
+      iree_math_saturating_add_u32(priorities[consumer], distance);
+  if (priority > priorities[producer]) {
+    priorities[producer] = priority;
+    if (iree_any_bit_set(state->nodes[producer].flags,
+                         LOOM_LOW_SCHEDULE_NODE_FLAG_STORAGE_SETUP)) {
+      read_events[producer] = read_event;
+    }
+  }
+}
+
 void loom_low_schedule_pressure_compute_node_priorities(
     loom_low_schedule_build_state_t* state, iree_host_size_t node_count,
     const loom_low_schedule_dependency_detail_index_t* dependency_details,
@@ -717,11 +759,8 @@ void loom_low_schedule_pressure_compute_node_priorities(
             (dependency->kind == LOOM_LOW_SCHEDULE_DEPENDENCY_SSA ||
              dependency->kind == LOOM_LOW_SCHEDULE_DEPENDENCY_STATE ||
              loom_low_schedule_begin_isa(node->op))) {
-          const uint32_t priority = iree_math_saturating_add_u32(
-              stage_priorities[dependency->consumer_node],
-              issue_separation_cycles);
-          stage_priorities[node_index] =
-              iree_max(stage_priorities[node_index], priority);
+          loom_low_schedule_rank_stage_input(state, dependency,
+                                             issue_separation_cycles);
         }
         if (state->node_critical_path_cycles != NULL) {
           const uint32_t dependency_path_cycles = iree_math_saturating_add_u32(

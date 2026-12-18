@@ -191,6 +191,32 @@ node 9 issue-cycle: 7
 node 10 issue-cycle: 8
 
 // ====
+// RUN: emit low-schedule-query @columns strategy=resource-stall issue=0,1
+
+aie4.target<core> @core
+
+// Both loads feed one timed write. The coefficients need another instruction
+// before masking. Their register slice must preserve the conversion's read
+// latency so the coefficients win the first load slot.
+low.func.def target<amd.xdna.aie4.core>(@core) @columns(%source: reg<aie4.p>) -> (reg<aie4.i>, reg<aie4.za>) asm {
+  %mask = load.y %source, 0
+  %coefficients = load.y %source, 128
+  %half = slice %coefficients[1] : reg<aie4.x x2> -> reg<aie4.x>
+  %wide = vextf.bf16 %half
+  %masked = vband.y %wide, %mask
+  low.schedule.begin interval(1)
+  %start = mov.i 0
+  %mode = mov.intmode 2
+  %end, %panel = stage.za %start, %masked, %mode
+  low.schedule.end
+  return %end, %panel
+}
+
+// ----
+node 0 issue-cycle: 1
+node 1 issue-cycle: 0
+
+// ====
 // RUN: emit low-schedule-query @reuse strategy=resource-stall issue=*
 
 aie4.target<core> @core
