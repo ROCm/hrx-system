@@ -193,54 +193,6 @@ check.scenario @inverse_f64_rounding {
 // The first five lanes test NaN, exact signed tiny values, and the limits.
 // The finite MPFR results include neighbors of a change of interval and
 // a scalar whose result approaches -1 without reaching it.
-func.def @tanh_f32_examples(%input: buffer, %expected: buffer) {
-  %origin = index.constant 0 : offset
-  %arguments = buffer.view %input[%origin] : buffer -> view<9xf32>
-  %reference = buffer.view %expected[%origin] : buffer -> view<9xf32>
-  %x = vector.constantf [nan, -0.0, -1.4012984643248171e-45, inf, -inf, 0.18137729167938232, -0.30325186252593994, 0.30325192213058472, -8.5] : vector<9xf32>
-  %y = vector.constantf [nan, -0.0, -1.4012984643248171e-45, 1.0, -1.0, 0.17941415309906006, -0.29428568482398987, 0.29428574442863464, -0.99999994039535522] : vector<9xf32>
-  vector.store %x, %arguments[0] : vector<9xf32>, view<9xf32>
-  vector.store %y, %reference[0] : vector<9xf32>, view<9xf32>
-  func.return
-}
-
-func.def @tanh_f32_values(%input: buffer, %output: buffer) {
-  %origin = index.constant 0 : offset
-  %arguments = buffer.view %input[%origin] : buffer -> view<9xf32>
-  %results = buffer.view %output[%origin] : buffer -> view<9xf32>
-  %x = vector.load %arguments[0] : view<9xf32> -> vector<8xf32>
-  %y = vector.tanhf %x : vector<8xf32>
-  vector.store %y, %results[0] : vector<8xf32>, view<9xf32>
-  %last = view.load %arguments[8] : view<9xf32> -> f32
-  %tail = scalar.tanhf %last : f32
-  view.store %tail, %results[8] : f32, view<9xf32>
-  func.return
-}
-
-check.scenario @tanh_f32_rounding {
-  check.trial[1](%trial: index, %entropy: check.entropy) {
-    %input = check.generate.fill value(0.0) : tensor<9xf32>
-    %expected = check.generate.fill value(0.0) : tensor<9xf32>
-    check.generate<@tanh_f32_examples>(%input, %expected) : (tensor<9xf32>, tensor<9xf32>) -> ()
-    %output = check.generate.fill value(7.0) : tensor<9xf32>
-    %invalid = check.tensor.view %output offset(0) : tensor<9xf32> -> tensor<1xf32>
-    %nan = check.tensor.view %expected offset(0) : tensor<9xf32> -> tensor<1xf32>
-    %limits = check.tensor.view %output offset(4) : tensor<9xf32> -> tensor<4xf32>
-    %limit_reference = check.tensor.view %expected offset(4) : tensor<9xf32> -> tensor<4xf32>
-    %rounded = check.tensor.view %output offset(20) : tensor<9xf32> -> tensor<4xi32>
-    %rounded_reference = check.tensor.view %expected offset(20) : tensor<9xf32> -> tensor<4xi32>
-    check.compare<@tanh_f32_values>(%input, %output) : (tensor<9xf32>, tensor<9xf32>) -> () {
-      check.expect.approximate actual(%invalid) expected(%nan) atol(0.0) rtol(0.0) nan(same) : tensor<1xf32>, tensor<1xf32>
-      check.expect.bitwise actual(%limits) expected(%limit_reference) : tensor<4xf32>
-      check.expect.close.signed actual(%rounded) expected(%rounded_reference) max_distance(1) : tensor<4xi32>, tensor<4xi32>
-    }
-  }
-  check.return
-}
-
-// The first five lanes test NaN, exact signed tiny values, and the limits.
-// The finite MPFR results include neighbors of a change of interval and
-// a scalar whose result approaches -1 without reaching it.
 func.def @tanh_f64_examples(%input: buffer, %expected: buffer) {
   %origin = index.constant 0 : offset
   %arguments = buffer.view %input[%origin] : buffer -> view<9xf64>

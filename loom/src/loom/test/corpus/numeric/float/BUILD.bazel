@@ -17,7 +17,7 @@ loom_corpus_sources(
     manifest = NUMERIC_CORPUS,
 )
 
-# Stress scenarios link these same subjects without selecting corpus scenarios.
+# The exhaustive inverse tests link the same packet functions and bounded cases.
 loom_library(
     name = "inverse_hyperbolic_narrow",
     srcs = ["inverse_hyperbolic_narrow.loom"],
