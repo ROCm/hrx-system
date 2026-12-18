@@ -410,6 +410,10 @@ TEST(VocabBuilderTest, SealedTokensProvideFinalLookupIndex) {
   EXPECT_EQ(iree_tokenizer_vocab_builder_lookup_model_token(builder,
                                                             IREE_SVL("gamma")),
             2);
+  EXPECT_TRUE(iree_string_view_is_empty(
+      iree_tokenizer_vocab_builder_model_token_text(builder, 1)));
+  const auto gamma = iree_tokenizer_vocab_builder_model_token_text(builder, 2);
+  EXPECT_TRUE(iree_string_view_equal(gamma, IREE_SVL("gamma")));
   EXPECT_EQ(iree_tokenizer_vocab_builder_lookup(builder, IREE_SVL("alpha")), 0);
   EXPECT_EQ(iree_tokenizer_vocab_builder_lookup(builder, IREE_SVL("gamma")), 2);
   EXPECT_EQ(iree_tokenizer_vocab_builder_lookup(builder, IREE_SVL("missing")),
@@ -430,6 +434,7 @@ TEST(VocabBuilderTest, SealedTokensProvideFinalLookupIndex) {
   EXPECT_EQ(iree_tokenizer_vocab_capacity(vocab), 3u);
   EXPECT_EQ(iree_tokenizer_vocab_lookup(vocab, IREE_SVL("alpha")), 0);
   EXPECT_EQ(iree_tokenizer_vocab_lookup(vocab, IREE_SVL("gamma")), 2);
+  EXPECT_EQ(iree_tokenizer_vocab_token_text(vocab, 2).data, gamma.data);
   EXPECT_EQ(iree_tokenizer_vocab_merge_count(vocab), 1u);
   EXPECT_EQ(iree_tokenizer_vocab_merge_ranks(vocab), nullptr);
   EXPECT_EQ(iree_tokenizer_vocab_special_ids(vocab).unk, 0);

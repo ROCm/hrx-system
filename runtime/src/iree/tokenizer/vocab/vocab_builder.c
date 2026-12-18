@@ -705,6 +705,16 @@ int32_t iree_tokenizer_vocab_builder_lookup_model_token(
   return id;
 }
 
+iree_string_view_t iree_tokenizer_vocab_builder_model_token_text(
+    const iree_tokenizer_vocab_builder_t* builder, int32_t token_id) {
+  const iree_tokenizer_vocab_t* vocab = builder->sealed_vocab;
+  if (iree_any_bit_set(iree_tokenizer_vocab_token_attrs(vocab, token_id),
+                       IREE_TOKENIZER_TOKEN_ATTR_ADDED_ONLY)) {
+    return iree_string_view_empty();
+  }
+  return iree_tokenizer_vocab_token_text(vocab, token_id);
+}
+
 iree_status_t iree_tokenizer_vocab_builder_bind_role(
     iree_tokenizer_vocab_builder_t* builder,
     iree_tokenizer_special_token_t role, iree_string_view_t spelling) {

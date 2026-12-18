@@ -148,6 +148,12 @@ int32_t iree_tokenizer_vocab_builder_lookup(
 int32_t iree_tokenizer_vocab_builder_lookup_model_token(
     const iree_tokenizer_vocab_builder_t* builder, iree_string_view_t text);
 
+// Borrows an original model spelling by ID from a sealed builder. Absent,
+// unused, and added-only IDs return an empty view. The spelling remains
+// valid until the builder is freed or, after build(), the vocabulary is freed.
+iree_string_view_t iree_tokenizer_vocab_builder_model_token_text(
+    const iree_tokenizer_vocab_builder_t* builder, int32_t token_id);
+
 // Binds a declared role to a spelling in the sealed vocabulary. This
 // metadata controls neither the model's unknown fallback nor token
 // attributes. In particular, a role alone never causes decode filtering.
