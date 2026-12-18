@@ -13,7 +13,6 @@ from loom.target.arch.x86.contracts.rule_builders import (
     DescriptorLookup,
     SimdProgram,
     VectorCarrier,
-    value_type_guards,
     vector_carriers,
 )
 from loom.target.arch.x86.vector_families import (
@@ -35,7 +34,7 @@ def _signed_qwords(
     # Complementing the negative lanes turns their sign fill into zero fill.
     # At a distance of 63 the sign mask itself is the result.
     source = ValueRef.operand("lhs")
-    types = value_type_guards(("lhs", "rhs", "result"), carrier.value_type)
+    types = carrier.arithmetic_guards()
     program = SimdProgram(lookup, carrier.register_bit_width)
     program.binary(None, "vpcmpgtq", program.zero(), source)
     yield DescriptorRule(
@@ -114,7 +113,7 @@ def _varying_words(
         )
         yield DescriptorRule(
             source_op=op,
-            guards=value_type_guards(("lhs", "rhs", "result"), carrier.value_type),
+            guards=carrier.arithmetic_guards(),
             emit=program.emits,
         )
 

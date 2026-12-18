@@ -41,11 +41,9 @@ low.func.def public target<x86.avx2.core> abi(object_function) abi_layout({signa
   low.br ^_bb3(%second_storage: reg<x86.gpr64>, %second_origin: reg<x86.gpr64>)
 ^_bb3(%selected_root: reg<x86.gpr64>, %selected_offset: reg<x86.gpr64>):
   %values = vmovdqu32.load.indexed.xmm %selected_root, %selected_offset {disp32 = 0, scale = 1}
-  %45 = mov.imm64 64
-  vmovdqu32.store.indexed.xmm %values, %output_storage, %45 {disp32 = 0, scale = 1}
+  vmovdqu32.store.xmm %values, %output_storage {disp32 = 64}
   %values_1 = vmovdqu32.load.indexed.xmm %selected_root, %selected_offset {disp32 = 16, scale = 1}
-  %47 = mov.imm64 80
-  vmovdqu32.store.indexed.xmm %values_1, %output_storage, %47 {disp32 = 0, scale = 1}
+  vmovdqu32.store.xmm %values_1, %output_storage {disp32 = 80}
   return
 }
 

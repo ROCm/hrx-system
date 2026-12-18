@@ -18,7 +18,7 @@ from loom.target.arch.x86.vector_families import (
 )
 from loom.target.contracts import (
     DescriptorRule,
-    EmitDescriptorOp,
+    Guard,
     GuardKind,
     Scalar,
     ValueRef,
@@ -35,86 +35,36 @@ def _value_type_guard(rule: DescriptorRule, field: str):
     )
 
 
-def test_avx2_iotas_cover_every_integer_element_and_width() -> None:
-    rules = tuple(
-        case
-        for case in X86_AVX2_CONTRACT_FRAGMENT.cases
-        if isinstance(case, DescriptorRule) and case.source_op is vector.vector_iota
-    )
-    actual = {
-        (
-            _value_type_guard(rule, "base"),
-            _value_type_guard(rule, "result"),
-            rule.priority,
-        )
-        for rule in rules
-    }
-    expected = {
-        (
-            Scalar(element.name),
-            Vector(
-                element.name,
-                lanes=vector_bit_width // element.bit_width,
-            ),
-            priority,
-        )
-        for element in INTEGER_ELEMENTS
-        for vector_bit_width in AVX2_CARRIER_VECTOR_BIT_WIDTHS
-        for priority in (0, 1)
-        if vector_bit_width >= element.bit_width
-        if vector_bit_width != element.bit_width or priority == 0
-    }
-    assert actual == expected
-    assert len(rules) == len(expected)
-    assert all(
-        any(
-            guard.kind == GuardKind.VALUE_I64_RANGE
-            and guard.field == "step"
-            and guard.minimum == 1
-            and guard.maximum == 1
-            for guard in rule.guards
-        )
-        for rule in rules
-        if rule.priority == 1
-    )
-
-
-def test_avx512_iotas_cover_every_zmm_integer_element() -> None:
-    rules = tuple(
-        case
-        for case in X86_AVX512_CONTRACT_FRAGMENT.cases
-        if isinstance(case, DescriptorRule) and case.source_op is vector.vector_iota
-    )
-    actual = {
-        (
-            _value_type_guard(rule, "base"),
-            _value_type_guard(rule, "result"),
-            rule.priority,
-        )
-        for rule in rules
-    }
-    expected = {
-        (
-            Scalar(element.name),
-            Vector(element.name, lanes=512 // element.bit_width),
-            priority,
-        )
-        for element in INTEGER_ELEMENTS
-        for priority in (0, 1)
-    }
-    assert actual == expected
-    assert len(rules) == len(expected)
-    assert all(
-        any(
-            guard.kind == GuardKind.VALUE_I64_RANGE
-            and guard.field == "step"
-            and guard.minimum == 1
-            and guard.maximum == 1
-            for guard in rule.guards
-        )
-        for rule in rules
-        if rule.priority == 1
-    )
+def test_iotas_cover_each_payload_with_a_scalar_or_packed_rule() -> None:
+    for fragment, widths in (
+        (X86_AVX2_CONTRACT_FRAGMENT, AVX2_CARRIER_VECTOR_BIT_WIDTHS),
+        (X86_AVX512_CONTRACT_FRAGMENT, (512,)),
+    ):
+        expected = {
+            (element.name, width // element.bit_width, priority)
+            for element in INTEGER_ELEMENTS
+            for width in widths
+            if width >= element.bit_width
+            for priority in ((0,) if width == element.bit_width else (0, 1))
+        }
+        for rule in fragment.cases:
+            if (
+                not isinstance(rule, DescriptorRule)
+                or rule.source_op is not vector.vector_iota
+            ):
+                continue
+            packet = _value_type_guard(rule, "result")
+            (element,) = packet.elements
+            expected.remove((element, packet.lanes, rule.priority))
+            assert _value_type_guard(rule, "base") == Scalar(element)
+            assert _value_type_guard(rule, "step") == Scalar(element)
+            uses_step = any(
+                ValueRef.operand("step") in emit.operands.values() for emit in rule.emit
+            )
+            assert uses_step == (packet.lanes > 1 and rule.priority == 0)
+            if rule.priority:
+                assert Guard.value_i64_range("step", 1, 1) in rule.guards
+        assert not expected
 
 
 def test_concat_covers_equal_packets_in_every_storage_family() -> None:
@@ -165,17 +115,6 @@ def test_concat_covers_equal_packets_in_every_storage_family() -> None:
                 "high": ValueRef.operand("inputs", element=1),
             }
             assert rule.emit[0].immediates == {}
-
-
-def test_iota_construction_keeps_shared_halves_in_pure_descriptor_operations() -> None:
-    for fragment in (X86_AVX2_CONTRACT_FRAGMENT, X86_AVX512_CONTRACT_FRAGMENT):
-        for rule in fragment.cases:
-            if (
-                not isinstance(rule, DescriptorRule)
-                or rule.source_op is not vector.vector_iota
-            ):
-                continue
-            assert all(isinstance(emit, EmitDescriptorOp) for emit in rule.emit)
 
 
 def test_half_descriptors_preserve_read_footprints_and_native_register_domains() -> (

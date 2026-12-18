@@ -1779,6 +1779,13 @@ VPMULLW = _instruction(
     _encoding(_EVEX, _MAP_1, 1, 0, 0xD5, (512,)),
     _encoding(_VEX, _MAP_1, 1, 0, 0xD5, (128, 256)),
 )
+VPMULUDQ = _instruction(
+    "vpmuludq",
+    _NDS,
+    _OPERANDS_16,
+    _IMMEDIATES_0,
+    _encoding(_VEX, _MAP_1, 1, 0, 0xF4, (128, 256)),
+)
 VPOR = _instruction(
     "vpor",
     _NDS,

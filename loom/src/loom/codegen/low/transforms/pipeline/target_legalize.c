@@ -24,6 +24,7 @@
 #include "loom/ops/low/ops.h"
 #include "loom/ops/op_defs.h"
 #include "loom/ops/scalar/ops.h"
+#include "loom/ops/scf/ops.h"
 #include "loom/pass/pipeline.h"
 #include "loom/pass/registry.h"
 #include "loom/pass/value_facts.h"
@@ -383,7 +384,10 @@ static bool loom_low_target_legalize_is_deferred_component_op(
                                               loom_op_const_results(op)[0]);
 }
 
-static bool loom_low_target_legalize_op_has_shaped_vector_access(
+// Preserve shaped banks for boundary projection and loop-carried slots for
+// unrolling. Splitting a carried vector early turns its slot into a runtime
+// mask even when each expanded iteration will address a constant lane.
+static bool loom_low_target_legalize_should_defer_vector_access(
     const loom_module_t* module, const loom_op_t* op) {
   loom_value_id_t bank = LOOM_VALUE_ID_INVALID;
   if (loom_vector_extract_isa(op)) {
@@ -393,7 +397,19 @@ static bool loom_low_target_legalize_op_has_shaped_vector_access(
   } else {
     return false;
   }
-  return loom_type_rank(loom_module_value_type(module, bank)) > 1;
+  const loom_value_t* value = loom_module_value(module, bank);
+  if (loom_type_rank(value->type) > 1) {
+    return true;
+  }
+  // Check the bank's definition. A fresh load inside the loop can still
+  // require eager packetization to keep its snapshot in native registers.
+  const loom_op_t* owner =
+      loom_value_is_block_arg(value)
+          ? loom_value_def_block(value)->parent_region->parent_op
+          : loom_value_def_op(value);
+  return owner && loom_scf_for_isa(owner) &&
+         (loom_scf_for_has_unroll_policy(owner) ||
+          loom_scf_for_unroll_factor_is_present(owner));
 }
 
 static iree_status_t loom_low_target_legalize_defer_component_op(
@@ -1378,13 +1394,10 @@ static iree_status_t loom_low_target_legalize_rewrite_op(
   if (!has_legalizer) {
     return iree_ok_status();
   }
-  // Unrolling exposes static bank slots before boundary projection. Preserve
-  // multidimensional access structure until complete legalization; flattening
-  // it here hides independent recurrence values. Also retain consumers the
-  // packet planner deferred until their input representation is available.
+  // Keep logical slots and consumers of deferred packets until their input
+  // representation is available.
   if (state->legalization_context.mode == LOOM_TARGET_LEGALIZATION_MODE_EAGER &&
-      (loom_low_target_legalize_op_has_shaped_vector_access(state->module,
-                                                            op) ||
+      (loom_low_target_legalize_should_defer_vector_access(state->module, op) ||
        loom_low_target_legalize_is_deferred_component_op(state, op))) {
     if (is_report_source) {
       IREE_RETURN_IF_ERROR(loom_low_target_legalize_retain_report_decision(

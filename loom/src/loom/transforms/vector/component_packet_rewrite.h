@@ -94,12 +94,16 @@ typedef struct loom_vector_component_producer_closure_t {
   uint32_t retained_producer_offset;
   // Packet results retained for consumers in later closure components.
   loom_value_id_t* retained_packets;
+  // Earliest claimed read in the local domain's definition order.
+  loom_value_ordinal_t first_load_ordinal;
+  // Distinct input loads first claimed by this record.
+  uint16_t retained_load_count;
   // True when the operation belongs to this packet-local producer closure.
-  bool demanded;
+  uint8_t demanded : 1;
   // True when whole-vector provenance requires the complete producer chain.
-  bool provenance_demanded;
+  uint8_t provenance_demanded : 1;
   // True when any component cannot materialize the shared partition.
-  bool selection_rejected;
+  uint8_t selection_rejected : 1;
 } loom_vector_component_producer_closure_t;
 
 typedef uint8_t loom_vector_component_action_t;

@@ -23,6 +23,7 @@ loom_check_test_suite(
         "integer_unary_facts.loom-test",
         "low_avx512_bf16.loom-test",
         "low_bmi2_variable_shift.loom-test",
+        "packet_snapshots.loom-test",
         "target_feature_diagnostics.loom-test",
         "target_features.loom-test",
     ],

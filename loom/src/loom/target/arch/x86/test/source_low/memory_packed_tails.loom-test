@@ -66,48 +66,30 @@ func.def @copy_byte_tail_7(%input: buffer, %output: buffer) {
 
 // ----
 low.func.def target<x86.avx2.core> abi(object_function) @copy_byte_tail_7(%input: reg<x86.gpr64>, %output: reg<x86.gpr64>) asm {
-  %31 = movzx.load.u16.gpr32 %input {disp32 = 1}
-  %32 = vmovd.xmm.gpr32 %31
-  %33 = movzx.load.u16.gpr32 %input {disp32 = 3}
-  %34 = vmovd.xmm.gpr32 %33
+  %34 = vmovss.load.xmm %input {disp32 = 1}
   %35 = movzx.load.u16.gpr32 %input {disp32 = 5}
   %36 = vmovd.xmm.gpr32 %35
   %37 = movzx.load.u8.gpr32 %input {disp32 = 7}
-  %38 = vmovd.gpr32.xmm %32
-  mov.store.u16.gpr32 %38, %output {disp32 = 1}
-  %39 = vmovd.gpr32.xmm %34
-  mov.store.u16.gpr32 %39, %output {disp32 = 3}
-  %40 = vmovd.gpr32.xmm %36
-  mov.store.u16.gpr32 %40, %output {disp32 = 5}
+  vmovss.store.xmm %34, %output {disp32 = 1}
+  %38 = vmovd.gpr32.xmm %36
+  mov.store.u16.gpr32 %38, %output {disp32 = 5}
   mov.store.u8.gpr32 %37, %output {disp32 = 7}
-  %41 = movzx.load.u16.gpr32 %input {disp32 = 8}
-  %42 = vmovd.xmm.gpr32 %41
-  %43 = movzx.load.u16.gpr32 %input {disp32 = 10}
-  %44 = vmovd.xmm.gpr32 %43
-  %45 = movzx.load.u16.gpr32 %input {disp32 = 12}
+  %39 = vmovss.load.xmm %input {disp32 = 8}
+  %40 = movzx.load.u16.gpr32 %input {disp32 = 12}
+  %41 = vmovd.xmm.gpr32 %40
+  %42 = movzx.load.u8.gpr32 %input {disp32 = 14}
+  vmovss.store.xmm %39, %output {disp32 = 8}
+  %43 = vmovd.gpr32.xmm %41
+  mov.store.u16.gpr32 %43, %output {disp32 = 12}
+  mov.store.u8.gpr32 %42, %output {disp32 = 14}
+  %44 = vmovss.load.xmm %input {disp32 = 15}
+  %45 = movzx.load.u16.gpr32 %input {disp32 = 19}
   %46 = vmovd.xmm.gpr32 %45
-  %47 = movzx.load.u8.gpr32 %input {disp32 = 14}
-  %48 = vmovd.gpr32.xmm %42
-  mov.store.u16.gpr32 %48, %output {disp32 = 8}
-  %49 = vmovd.gpr32.xmm %44
-  mov.store.u16.gpr32 %49, %output {disp32 = 10}
-  %50 = vmovd.gpr32.xmm %46
-  mov.store.u16.gpr32 %50, %output {disp32 = 12}
-  mov.store.u8.gpr32 %47, %output {disp32 = 14}
-  %51 = movzx.load.u16.gpr32 %input {disp32 = 15}
-  %52 = vmovd.xmm.gpr32 %51
-  %53 = movzx.load.u16.gpr32 %input {disp32 = 17}
-  %54 = vmovd.xmm.gpr32 %53
-  %55 = movzx.load.u16.gpr32 %input {disp32 = 19}
-  %56 = vmovd.xmm.gpr32 %55
-  %57 = movzx.load.u8.gpr32 %input {disp32 = 21}
-  %58 = vmovd.gpr32.xmm %52
-  mov.store.u16.gpr32 %58, %output {disp32 = 15}
-  %59 = vmovd.gpr32.xmm %54
-  mov.store.u16.gpr32 %59, %output {disp32 = 17}
-  %60 = vmovd.gpr32.xmm %56
-  mov.store.u16.gpr32 %60, %output {disp32 = 19}
-  mov.store.u8.gpr32 %57, %output {disp32 = 21}
+  %47 = movzx.load.u8.gpr32 %input {disp32 = 21}
+  vmovss.store.xmm %44, %output {disp32 = 15}
+  %48 = vmovd.gpr32.xmm %46
+  mov.store.u16.gpr32 %48, %output {disp32 = 19}
+  mov.store.u8.gpr32 %47, %output {disp32 = 21}
   return
 }
 
@@ -144,26 +126,20 @@ func.def @copy_byte_tail_63(%input: buffer, %output: buffer) {
 
 // ----
 low.func.def target<x86.avx2.core> abi(object_function) @copy_byte_tail_63(%input: reg<x86.gpr64>, %output: reg<x86.gpr64>) asm {
-  %22 = vmovdqu32.load.ymm %input {disp32 = 1}
-  %23 = vmovdqu32.load.xmm %input {disp32 = 33}
-  %24 = vmovsd.load.xmm %input {disp32 = 49}
-  %25 = movzx.load.u16.gpr32 %input {disp32 = 57}
-  %26 = vmovd.xmm.gpr32 %25
-  %27 = movzx.load.u16.gpr32 %input {disp32 = 59}
+  %23 = vmovdqu32.load.ymm %input {disp32 = 1}
+  %24 = vmovdqu32.load.xmm %input {disp32 = 33}
+  %25 = vmovsd.load.xmm %input {disp32 = 49}
+  %26 = vmovss.load.xmm %input {disp32 = 57}
+  %27 = movzx.load.u16.gpr32 %input {disp32 = 61}
   %28 = vmovd.xmm.gpr32 %27
-  %29 = movzx.load.u16.gpr32 %input {disp32 = 61}
-  %30 = vmovd.xmm.gpr32 %29
-  %31 = movzx.load.u8.gpr32 %input {disp32 = 63}
-  vmovdqu32.store.ymm %22, %output {disp32 = 1}
-  vmovdqu32.store.xmm %23, %output {disp32 = 33}
-  vmovsd.store.xmm %24, %output {disp32 = 49}
-  %32 = vmovd.gpr32.xmm %26
-  mov.store.u16.gpr32 %32, %output {disp32 = 57}
-  %33 = vmovd.gpr32.xmm %28
-  mov.store.u16.gpr32 %33, %output {disp32 = 59}
-  %34 = vmovd.gpr32.xmm %30
-  mov.store.u16.gpr32 %34, %output {disp32 = 61}
-  mov.store.u8.gpr32 %31, %output {disp32 = 63}
+  %29 = movzx.load.u8.gpr32 %input {disp32 = 63}
+  vmovdqu32.store.ymm %23, %output {disp32 = 1}
+  vmovdqu32.store.xmm %24, %output {disp32 = 33}
+  vmovsd.store.xmm %25, %output {disp32 = 49}
+  vmovss.store.xmm %26, %output {disp32 = 57}
+  %30 = vmovd.gpr32.xmm %28
+  mov.store.u16.gpr32 %30, %output {disp32 = 61}
+  mov.store.u8.gpr32 %29, %output {disp32 = 63}
   return
 }
 

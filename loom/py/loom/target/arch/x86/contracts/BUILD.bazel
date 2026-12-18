@@ -34,6 +34,7 @@ iree_py_library(
         "integer_bits.py",
         "integer_division.py",
         "integer_float.py",
+        "integer_product.py",
         "integer_reduction.py",
         "integer_rotation.py",
         "integer_shift.py",

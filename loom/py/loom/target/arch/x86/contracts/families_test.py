@@ -1073,17 +1073,43 @@ def _integer_packet(bits: int, width: int):
     return Vector(f"i{bits}", lanes=width // bits)
 
 
-def test_integer_extrema_cover_each_native_or_composed_carrier() -> None:
-    def packet_rule(fragment, operation, packet):
-        (rule,) = (
-            case
-            for case in fragment.cases
-            if isinstance(case, DescriptorRule)
-            and case.source_op is operation
-            and _value_type_guard(case, "result") == packet
-        )
-        return rule
+def _packet_rule(fragment, operation, packet):
+    (rule,) = (
+        case
+        for case in fragment.cases
+        if isinstance(case, DescriptorRule)
+        and case.source_op is operation
+        and _value_type_guard(case, "result") == packet
+    )
+    return rule
 
+
+def test_packed_products_preserve_native_instruction_priority() -> None:
+    for width in (128, 256, 512):
+        fragment = (
+            X86_AVX512_CONTRACT_FRAGMENT if width == 512 else X86_AVX2_CONTRACT_FRAGMENT
+        )
+        for bits in (8, 16, 32, 64):
+            packet = _integer_packet(bits, width)
+            if width == 128 and bits == 8:
+                packet = Vector("i8", minimum_lanes=2, maximum_lanes=16)
+            if width == 128 and bits == 64:
+                packet = Vector("i64", lanes=2)
+            rule = _packet_rule(fragment, vector.vector_muli, packet)
+            if bits == 64 and width < 512:
+                native = _packet_rule(
+                    X86_AVX512_CONTRACT_FRAGMENT,
+                    vector.vector_muli,
+                    _integer_packet(bits, width),
+                )
+                assert native.priority > rule.priority
+                assert Guard.descriptor_available(native.descriptor) in native.guards
+                rule = native
+            if bits != 8:
+                assert len(rule.emit) == 1
+
+
+def test_integer_extrema_cover_each_native_or_composed_carrier() -> None:
     for operation, mnemonic, unsigned in (
         (vector.vector_minsi, "vpmins", False),
         (vector.vector_maxsi, "vpmaxs", False),
@@ -1098,14 +1124,14 @@ def test_integer_extrema_cover_each_native_or_composed_carrier() -> None:
                     if width == 512
                     else X86_AVX2_CONTRACT_FRAGMENT
                 )
-                rule = packet_rule(fragment, operation, packet)
+                rule = _packet_rule(fragment, operation, packet)
                 if bits == 64 and width < 512:
                     assert [emit.descriptor.mnemonic for emit in rule.emit] == [
                         "vpcmpgtq",
                         *(("vpxor", "vpxor") if unsigned else ()),
                         "vblendvpd",
                     ]
-                    native = packet_rule(
+                    native = _packet_rule(
                         X86_AVX512_CONTRACT_FRAGMENT, operation, packet
                     )
                     assert native.priority > rule.priority
@@ -1217,7 +1243,7 @@ def test_avx2_composes_missing_shifts_for_both_carriers() -> None:
             Guard.value_i64_range("rhs", 63, 63),
             Guard.value_exact_i64("rhs"),
             Guard.uniform_element_origin_type("rhs", Scalar("i64")),
-            Guard.value_type("lhs", _integer_packet(64, width)),
+            Guard.value_type("result", _integer_packet(64, width)),
         ]
 
 

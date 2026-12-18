@@ -3640,7 +3640,7 @@ iree_status_t loom_vector_splatf_facts(
     const loom_value_facts_t* operand_facts,
     loom_value_facts_t* result_facts);
 
-// LOOM_OP_VECTOR_CONSTANTI: Materialize a non-empty all-static fixed-width integer vector from ordered literal lanes. Values use logical row-major lane order, and their count must match the result shape. Uniform literals canonicalize to vector.splati; target legalization expands remaining literals through the shared scalar construction path.
+// LOOM_OP_VECTOR_CONSTANTI: Materialize a non-empty all-static fixed-width integer vector from ordered literal lanes. Values use logical row-major lane order, and their count must match the result shape. Uniform literals canonicalize to vector.splati.
 // %v = vector.constanti [1, -2, 3, 4] : vector<2x2xi16>
 LOOM_DEFINE_ISA(loom_vector_constanti_isa, LOOM_OP_VECTOR_CONSTANTI)
 LOOM_DEFINE_RESULT(loom_vector_constanti_result, 0)
@@ -3662,7 +3662,7 @@ iree_status_t loom_vector_constanti_verify(
     const loom_module_t* module, const loom_op_t* op,
     iree_diagnostic_emitter_t emitter);
 
-// LOOM_OP_VECTOR_CONSTANTF: Materialize a non-empty all-static floating-point vector from ordered binary64 literal lanes. Values use logical row-major lane order, and their count must match the result shape. The result element type determines each lane's target floating-point format. Uniform literals canonicalize to vector.splatf; target legalization expands remaining literals through the shared scalar construction path.
+// LOOM_OP_VECTOR_CONSTANTF: Materialize a non-empty all-static floating-point vector from ordered binary64 literal lanes. Values use logical row-major lane order, and their count must match the result shape. The result element type determines each lane's target floating-point format. Uniform literals canonicalize to vector.splatf.
 // %v = vector.constantf [1.0, -2.0, 3.5, 4.0] : vector<2x2xf16>
 LOOM_DEFINE_ISA(loom_vector_constantf_isa, LOOM_OP_VECTOR_CONSTANTF)
 LOOM_DEFINE_RESULT(loom_vector_constantf_result, 0)

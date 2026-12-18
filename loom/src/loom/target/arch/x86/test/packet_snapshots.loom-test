@@ -1,0 +1,149 @@
+// RUN: pass target-legalize{mode=eager},canonicalize,dce
+
+x86.target<avx2> @target
+
+// The two snapshots fill the sixteen registers. Compute each result while
+// its inputs are live and finish all reads before the overlapping store.
+func.def target(@target) @resident(%storage: buffer) {
+  %base = index.constant 0 : offset
+  %a = buffer.view %storage[%base] : buffer -> view<128xi32>
+  %lhs = vector.load %a[0] : view<128xi32> -> vector<64xi32>
+  %rhs = vector.load %a[64] : view<128xi32> -> vector<64xi32>
+  %result = vector.muli %lhs, %rhs : vector<64xi32>
+  vector.store %result, %a[1] : vector<64xi32>, view<128xi32>
+  func.return
+}
+
+// ----
+x86.target<avx2> @target
+
+func.def target(@target) @resident(%storage: buffer) {
+  %base = index.constant 0 : offset
+  %a = buffer.view %storage[%base] : buffer -> view<128xi32>
+  %6 = vector.load %a[0] : view<128xi32> -> vector<8xi32>
+  %7 = vector.load %a[64] : view<128xi32> -> vector<8xi32>
+  %8 = vector.muli %6, %7 : vector<8xi32>
+  %9 = vector.load %a[8] : view<128xi32> -> vector<8xi32>
+  %10 = vector.load %a[72] : view<128xi32> -> vector<8xi32>
+  %11 = vector.muli %9, %10 : vector<8xi32>
+  %12 = vector.load %a[16] : view<128xi32> -> vector<8xi32>
+  %13 = vector.load %a[80] : view<128xi32> -> vector<8xi32>
+  %14 = vector.muli %12, %13 : vector<8xi32>
+  %15 = vector.load %a[24] : view<128xi32> -> vector<8xi32>
+  %16 = vector.load %a[88] : view<128xi32> -> vector<8xi32>
+  %17 = vector.muli %15, %16 : vector<8xi32>
+  %18 = vector.load %a[32] : view<128xi32> -> vector<8xi32>
+  %19 = vector.load %a[96] : view<128xi32> -> vector<8xi32>
+  %20 = vector.muli %18, %19 : vector<8xi32>
+  %21 = vector.load %a[40] : view<128xi32> -> vector<8xi32>
+  %22 = vector.load %a[104] : view<128xi32> -> vector<8xi32>
+  %23 = vector.muli %21, %22 : vector<8xi32>
+  %24 = vector.load %a[48] : view<128xi32> -> vector<8xi32>
+  %25 = vector.load %a[112] : view<128xi32> -> vector<8xi32>
+  %26 = vector.muli %24, %25 : vector<8xi32>
+  %27 = vector.load %a[56] : view<128xi32> -> vector<8xi32>
+  %28 = vector.load %a[120] : view<128xi32> -> vector<8xi32>
+  %29 = vector.muli %27, %28 : vector<8xi32>
+  vector.store %8, %a[1] : vector<8xi32>, view<128xi32>
+  vector.store %11, %a[9] : vector<8xi32>, view<128xi32>
+  vector.store %14, %a[17] : vector<8xi32>, view<128xi32>
+  vector.store %17, %a[25] : vector<8xi32>, view<128xi32>
+  vector.store %20, %a[33] : vector<8xi32>, view<128xi32>
+  vector.store %23, %a[41] : vector<8xi32>, view<128xi32>
+  vector.store %26, %a[49] : vector<8xi32>, view<128xi32>
+  vector.store %29, %a[57] : vector<8xi32>, view<128xi32>
+  func.return
+}
+
+// ====
+
+x86.target<avx2> @target
+
+// Seventeen results no longer fit. Capture pairs and the last packet into
+// private memory, then copy the same intervals to the destination.
+func.def target(@target) @staged(%storage: buffer) {
+  %base = index.constant 0 : offset
+  %a = buffer.view %storage[%base] : buffer -> view<272xi32>
+  %lhs = vector.load %a[0] : view<272xi32> -> vector<136xi32>
+  %rhs = vector.load %a[136] : view<272xi32> -> vector<136xi32>
+  %result = vector.muli %lhs, %rhs : vector<136xi32>
+  vector.store %result, %a[1] : vector<136xi32>, view<272xi32>
+  func.return
+}
+
+// ----
+x86.target<avx2> @target
+
+func.def target(@target) @staged(%storage: buffer) {
+  %base = index.constant 0 : offset
+  %a = buffer.view %storage[%base] : buffer -> view<272xi32>
+  %6 = index.constant 544 : offset
+  %7 = buffer.alloca<private> align(32) %6 : buffer
+  %8 = index.constant 0 : offset
+  %9 = buffer.view %7[%8] : buffer -> view<136xi32>
+  %10 = index.constant 0 : index
+  %11 = index.constant 128 : index
+  %12 = index.constant 16 : index
+  scf.for %13 = [%10 to %11 step %12] {
+    %14 = vector.load %a[%13] : view<272xi32> -> vector<8xi32>
+    %15 = index.constant 136 : index
+    %16 = index.add %15, %13 : index
+    %17 = vector.load %a[%16] : view<272xi32> -> vector<8xi32>
+    %18 = vector.muli %14, %17 : vector<8xi32>
+    vector.store %18, %9[%13] : vector<8xi32>, view<136xi32>
+    %19 = index.constant 8 : index
+    %20 = index.add %13, %19 : index
+    %21 = vector.load %a[%20] : view<272xi32> -> vector<8xi32>
+    %39 = index.constant 144 : index
+    %40 = index.add %13, %39 : index
+    %24 = vector.load %a[%40] : view<272xi32> -> vector<8xi32>
+    %25 = vector.muli %21, %24 : vector<8xi32>
+    vector.store %25, %9[%20] : vector<8xi32>, view<136xi32>
+  }
+  %26 = vector.load %a[128] : view<272xi32> -> vector<8xi32>
+  %27 = vector.load %a[264] : view<272xi32> -> vector<8xi32>
+  %28 = vector.muli %26, %27 : vector<8xi32>
+  vector.store %28, %9[128] : vector<8xi32>, view<136xi32>
+  scf.for %29 = [%10 to %11 step %12] {
+    %30 = vector.load %9[%29] : view<136xi32> -> vector<8xi32>
+    %31 = index.constant 1 : index
+    %32 = index.add %31, %29 : index
+    vector.store %30, %a[%32] : vector<8xi32>, view<272xi32>
+    %33 = index.constant 8 : index
+    %34 = index.add %29, %33 : index
+    %35 = vector.load %9[%34] : view<136xi32> -> vector<8xi32>
+    %41 = index.constant 9 : index
+    %42 = index.add %29, %41 : index
+    vector.store %35, %a[%42] : vector<8xi32>, view<272xi32>
+  }
+  %38 = vector.load %9[128] : view<136xi32> -> vector<8xi32>
+  vector.store %38, %a[129] : vector<8xi32>, view<272xi32>
+  func.return
+}
+
+// ====
+// RUN: pass target-legalize{mode=eager},unroll-scf-for,canonicalize,dce
+
+// The loop writes on both sides of a native packet boundary. Exposing the
+// positions before splitting the carried bank eliminates both updates.
+x86.target<avx2> @target
+
+func.def target(@target) @unrolled_bank(%replacement: f32) -> (f32) {
+  %begin = index.constant 3 : index
+  %end = index.constant 5 : index
+  %step = index.constant 1 : index
+  %initial = vector.splatf 0.0 : vector<5xf32>
+  %bank = scf.for %slot = [%begin to %end step %step](%current = %initial : vector<5xf32>) -> (vector<5xf32>) unroll {
+    %next = vector.insert %replacement into %current[%slot] : f32, vector<5xf32>
+    scf.yield %next : vector<5xf32>
+  }
+  %last = vector.extract %bank[3] : vector<5xf32> -> f32
+  func.return %last : f32
+}
+
+// ----
+x86.target<avx2> @target
+
+func.def target(@target) @unrolled_bank(%replacement: f32) -> (f32) {
+  func.return %replacement : f32
+}

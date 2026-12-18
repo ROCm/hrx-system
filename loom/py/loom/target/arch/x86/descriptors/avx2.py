@@ -899,6 +899,16 @@ _X86_AVX2_VECTOR_DESCRIPTORS = (
     *(
         _vector_binary_descriptor(
             vector_bit_width=vector_bit_width,
+            mnemonic="vpmuludq",
+            semantic_tag=f"integer.mul.wide.even.u32x{vector_bit_width // 32}",
+            schedule_class=_VECTOR_INTEGER_SCHEDULE_CLASSES[vector_bit_width],
+            instruction=native.VPMULUDQ,
+        )
+        for vector_bit_width in AVX2_VECTOR_BIT_WIDTHS
+    ),
+    *(
+        _vector_binary_descriptor(
+            vector_bit_width=vector_bit_width,
             mnemonic="vpmaddwd",
             semantic_tag=f"integer.dot.s16x{vector_bit_width // 16}",
             schedule_class=_VECTOR_INTEGER_SCHEDULE_CLASSES[vector_bit_width],

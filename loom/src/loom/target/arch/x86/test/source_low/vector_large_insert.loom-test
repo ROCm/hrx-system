@@ -47,8 +47,8 @@ low.func.def target<x86.avx2.core>(@target) abi(object_function) abi_layout({sig
 
 // ====
 
-// An irregular numeric vector keeps its 256-bit and 64-bit packets while the
-// final three lanes remain scalar components.
+// Exact 16-, 4-, 2-, and 1-lane transfers cover the irregular word vector.
+// The packed comparisons share one bounded position.
 x86.target<avx2> @target
 
 func.def public target(@target) @i16x23_insert_dynamic(%input: buffer, %output: buffer, %value: i16, %position: index) {
@@ -63,71 +63,37 @@ func.def public target(@target) @i16x23_insert_dynamic(%input: buffer, %output: 
 
 // ----
 low.func.def public target<x86.avx2.core>(@target) abi(object_function) abi_layout({signature = (buffer, buffer, i16, index) -> ()}) @i16x23_insert_dynamic(%input: reg<x86.gpr64>, %output: reg<x86.gpr64>, %value: reg<x86.gpr32>, %position: reg<x86.gpr64>) asm {
-  %75 = movzx.load.u16.gpr32 %input {disp32 = 40}
-  %76 = movzx.load.u16.gpr32 %input {disp32 = 42}
-  %77 = movzx.load.u16.gpr32 %input {disp32 = 44}
-  %78 = mov.trunc.gpr32.gpr64 %position
-  %79 = movsx.i16.gpr32 %78
-  %80 = copy %79 : reg<x86.gpr32> -> reg<x86.gpr32>
-  %81 = neg.gpr32 %80
-  %82 = mov.imm64 506097522914230528
-  %83 = vmovq.xmm.gpr64 %82
-  %84 = mov.imm64 1084818905618843912
-  %85 = vmovq.xmm.gpr64 %84
-  %86 = vpunpcklqdq.xmm %83, %85
-  %87 = vpmovzxbw.ymm %86
-  %88 = vmovd.xmm.gpr32 %81
-  %89 = vpbroadcastw.ymm %88
-  %90 = vpaddw.ymm %89, %87
-  %91 = vxorps.zero.ymm
-  %92 = vpcmpeqw.ymm %90, %91
-  %93 = cmp.imm.gpr64 %position, 16, "ult"
-  %94 = mov.imm32 0
-  %95 = sub.gpr32 %94, %93
-  %96 = vmovd.xmm.gpr32 %95
-  %97 = vpbroadcastw.ymm %96
-  %98 = vpand.ymm %92, %97
-  %99 = vmovd.xmm.gpr32 %value
-  %100 = vpbroadcastw.ymm %99
-  %101 = vmovdqu32.load.ymm %input {disp32 = 0}
-  %102 = vpblendvb.ymm %101, %100, %98
-  %103 = movzx.u16.gpr32 %78
-  %104 = copy %103 : reg<x86.gpr32> -> reg<x86.gpr32>
-  %105 = add.imm.gpr32 %104 {imm32 = -16}
-  %106 = movsx.i16.gpr32 %105
-  %107 = copy %106 : reg<x86.gpr32> -> reg<x86.gpr32>
-  %108 = neg.gpr32 %107
-  %109 = mov.imm32 50462976
-  %110 = vmovd.xmm.gpr32 %109
-  %111 = vpmovzxbw.xmm %110
-  %112 = vmovd.xmm.gpr32 %108
-  %113 = vpbroadcastw.xmm %112
-  %114 = vpaddw.xmm %113, %111
-  %115 = vxorps.zero.xmm
-  %116 = vpcmpeqw.xmm %114, %115
-  %117 = cmp.imm.gpr64 %position, 20, "ult"
-  %118 = cmp.imm.gpr64 %position, 16, "uge"
-  %119 = copy %118 : reg<x86.gpr32> -> reg<x86.gpr32>
-  %120 = and.gpr32 %119, %117
-  %121 = mov.imm32 0
-  %122 = sub.gpr32 %121, %120
-  %123 = vmovd.xmm.gpr32 %122
-  %124 = vpbroadcastw.xmm %123
-  %125 = vpand.xmm %116, %124
-  %127 = vpbroadcastw.xmm %99
-  %128 = vmovsd.load.xmm %input {disp32 = 32}
-  %129 = vpblendvb.xmm %128, %127, %125
-  %130 = copy %75 : reg<x86.gpr32> -> reg<x86.gpr32>
-  %131 = cmp.select.imm.gpr64.gpr32 %position, %value, %130, 20, "eq"
-  %132 = copy %76 : reg<x86.gpr32> -> reg<x86.gpr32>
-  %133 = cmp.select.imm.gpr64.gpr32 %position, %value, %132, 21, "eq"
-  %134 = copy %77 : reg<x86.gpr32> -> reg<x86.gpr32>
-  %135 = cmp.select.imm.gpr64.gpr32 %position, %value, %134, 22, "eq"
-  vmovdqu32.store.ymm %102, %output {disp32 = 0}
-  vmovsd.store.xmm %129, %output {disp32 = 32}
-  mov.store.u16.gpr32 %131, %output {disp32 = 40}
-  mov.store.u16.gpr32 %133, %output {disp32 = 42}
-  mov.store.u16.gpr32 %135, %output {disp32 = 44}
+  %44 = movzx.load.u16.gpr32 %input {disp32 = 44}
+  %45 = mov.imm64 32768
+  %46 = copy %45 : reg<x86.gpr64> -> reg<x86.gpr64>
+  %47 = cmp.select.imm.gpr64.gpr64 %position, %position, %46, 32768, "ult"
+  %48 = mov.trunc.gpr32.gpr64 %47
+  %49 = vmovd.xmm.gpr32 %48
+  %50 = vpbroadcastw.ymm %49
+  %51 = vmovd.xmm.gpr32 %value
+  %52 = vpbroadcastw.ymm %51
+  %53 = avx2.vmovdqu.rodata.ymm @__low_rodata_e14e7fdf
+  %54 = vpcmpeqw.ymm %50, %53
+  %55 = vmovdqu32.load.ymm %input {disp32 = 0}
+  %56 = vpblendvb.ymm %55, %52, %54
+  %58 = vpbroadcastw.xmm %49
+  %60 = vpbroadcastw.xmm %51
+  %61 = mov.imm64 5348101868027920
+  %62 = vmovq.xmm.gpr64 %61
+  %63 = vpcmpeqw.xmm %58, %62
+  %64 = vmovsd.load.xmm %input {disp32 = 32}
+  %65 = vpblendvb.xmm %64, %60, %63
+  %70 = mov.imm32 1376276
+  %71 = vmovd.xmm.gpr32 %70
+  %72 = vpcmpeqw.xmm %58, %71
+  %73 = vmovss.load.xmm %input {disp32 = 40}
+  %74 = vpblendvb.xmm %73, %60, %72
+  %75 = copy %44 : reg<x86.gpr32> -> reg<x86.gpr32>
+  %76 = cmp.select.imm.gpr64.gpr32 %position, %value, %75, 22, "eq"
+  vmovdqu32.store.ymm %56, %output {disp32 = 0}
+  vmovsd.store.xmm %65, %output {disp32 = 32}
+  vmovss.store.xmm %74, %output {disp32 = 40}
+  mov.store.u16.gpr32 %76, %output {disp32 = 44}
   return
 }
 
@@ -160,28 +126,53 @@ func.def public target(@target) @short_dynamic_insert(%output: buffer, %value: f
 // ----
 low.func.def public target<x86.avx2.core>(@target) abi(object_function) abi_layout({signature = (buffer, f8E4M3, index) -> ()}) @short_dynamic_insert(%output: reg<x86.gpr64>, %value: reg<x86.gpr32>, %position: reg<x86.gpr64>) asm {
   %values = vxorps.zero.xmm
-  %27 = mov.trunc.gpr32.gpr64 %position
-  %28 = movsx.i16.gpr32 %27
-  %29 = copy %28 : reg<x86.gpr32> -> reg<x86.gpr32>
-  %30 = neg.gpr32 %29
-  %31 = mov.imm32 50462976
-  %32 = vmovd.xmm.gpr32 %31
-  %33 = vpmovzxbw.xmm %32
-  %34 = vmovd.xmm.gpr32 %30
-  %35 = vpbroadcastw.xmm %34
-  %36 = vpaddw.xmm %35, %33
-  %38 = vpcmpeqw.xmm %36, %values
-  %39 = cmp.imm.gpr64 %position, 4, "ult"
-  %40 = mov.imm32 0
-  %41 = sub.gpr32 %40, %39
-  %42 = vmovd.xmm.gpr32 %41
-  %43 = vpbroadcastw.xmm %42
-  %44 = vpand.xmm %38, %43
-  %45 = vmovd.xmm.gpr32 %value
-  %46 = vpbroadcastb.xmm %45
-  %47 = avx2.vmovdqu.rodata.xmm @__low_rodata_6497a0a7
-  %48 = vpshufb.xmm %44, %47
-  %result = vpblendvb.xmm %values, %46, %48
+  %20 = mov.imm64 128
+  %21 = copy %20 : reg<x86.gpr64> -> reg<x86.gpr64>
+  %22 = cmp.select.imm.gpr64.gpr64 %position, %position, %21, 128, "ult"
+  %23 = mov.trunc.gpr32.gpr64 %22
+  %24 = vmovd.xmm.gpr32 %23
+  %25 = vpbroadcastb.xmm %24
+  %26 = vmovd.xmm.gpr32 %value
+  %27 = vpbroadcastb.xmm %26
+  %28 = mov.imm32 50462976
+  %29 = vmovd.xmm.gpr32 %28
+  %30 = vpcmpeqb.xmm %25, %29
+  %result = vpblendvb.xmm %values, %27, %30
   vmovss.store.xmm %result, %output {disp32 = 0}
   return
+}
+
+// ====
+
+// Positions 0 and 256 have identical low eight bits. Keep only the distant
+// lanes so the subtraction, unsigned bound, and packed selection are visible.
+x86.target<avx2> @target
+
+func.def target(@target) @distant_byte_insert(%input: buffer, %value: i8, %position: index) -> (vector<8xi8>) {
+  %origin = index.constant 0 : offset
+  %source = buffer.view %input[%origin] : buffer -> view<264xi8>
+  %values = vector.load %source[0] : view<264xi8> -> vector<264xi8>
+  %result = vector.insert %value into %values[%position] : i8, vector<264xi8>
+  %tail = vector.slice %result[256] : vector<264xi8> -> vector<8xi8>
+  func.return %tail : vector<8xi8>
+}
+
+// ----
+low.func.def target<x86.avx2.core>(@target) abi(object_function) abi_layout({signature = (buffer, i8, index) -> (vector<8xi8>)}) @distant_byte_insert(%input: reg<x86.gpr64>, %value: reg<x86.gpr32>, %position: reg<x86.gpr64>) -> (reg<x86.xmm>) asm {
+  %83 = copy %position : reg<x86.gpr64> -> reg<x86.gpr64>
+  %84 = add.imm.gpr64 %83 {imm32 = -256}
+  %85 = mov.imm64 128
+  %86 = copy %85 : reg<x86.gpr64> -> reg<x86.gpr64>
+  %87 = cmp.select.imm.gpr64.gpr64 %84, %84, %86, 128, "ult"
+  %88 = mov.trunc.gpr32.gpr64 %87
+  %89 = vmovd.xmm.gpr32 %88
+  %90 = vpbroadcastb.xmm %89
+  %91 = vmovd.xmm.gpr32 %value
+  %92 = vpbroadcastb.xmm %91
+  %93 = mov.imm64 506097522914230528
+  %94 = vmovq.xmm.gpr64 %93
+  %95 = vpcmpeqb.xmm %90, %94
+  %96 = vmovsd.load.xmm %input {disp32 = 256}
+  %97 = vpblendvb.xmm %96, %92, %95
+  return %97
 }

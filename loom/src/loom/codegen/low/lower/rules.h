@@ -263,7 +263,8 @@ enum loom_low_lower_attr_copy_kind_e {
   // Copy one i64_array element as an i64 attribute into the emitted low packet.
   LOOM_LOW_LOWER_ATTR_COPY_I64_ARRAY_ELEMENT = 1,
   // Packs contiguous i64_array elements into an i64 attribute, with the first
-  // source element occupying the least-significant bitfield.
+  // source element occupying the least-significant bitfield. The final
+  // element supplies the sign of the resulting immediate.
   LOOM_LOW_LOWER_ATTR_COPY_I64_ARRAY_PACK_ELEMENTS = 2,
   // Emits literal_i64 as an i64 attribute into the emitted low packet.
   LOOM_LOW_LOWER_ATTR_COPY_I64_LITERAL = 3,

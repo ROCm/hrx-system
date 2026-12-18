@@ -70,6 +70,14 @@ func.def target(@target) @construct_dense_live_lanes(%v0: i32, %v1: i32, %v2: i3
   func.return %result : vector<8xi32>
 }
 
+// A negative low lane cannot change its neighbor. The high lane supplies
+// the sign of the packed immediate in both scalar register widths.
+func.def target(@target) @packed_signed_lanes() -> (vector<4xi8>, vector<4xi16>) {
+  %bytes = vector.constanti [-1, 2, 127, -128] : vector<4xi8>
+  %words = vector.constanti [-32768, 1, -2, -32767] : vector<4xi16>
+  func.return %bytes, %words : vector<4xi8>, vector<4xi16>
+}
+
 // ----
 x86.target<avx512> @target
 
@@ -154,6 +162,14 @@ low.func.def target<x86.avx512.core>(@target) abi(object_function) abi_layout({s
   %75 = vinsertf128.ymm.xmm %74, %69, 0
   %result = vinsertf128.ymm.xmm %75, %73, 1
   return %result
+}
+
+low.func.def target<x86.avx512.core>(@target) abi(object_function) abi_layout({signature = () -> (vector<4xi8>, vector<4xi16>)}) @packed_signed_lanes() -> (reg<x86.xmm>, reg<x86.xmm>) asm {
+  %79 = mov.imm32 -2139159809
+  %bytes = vmovd.xmm.gpr32 %79
+  %81 = mov.imm64 -9222809095491190784
+  %words = vmovq.xmm.gpr64 %81
+  return %bytes, %words
 }
 
 global.rodata.def @__low_rodata_c4c062ff = align(16) bytes("01fe01fe01fe01fe01fe01fe01fe01fe")

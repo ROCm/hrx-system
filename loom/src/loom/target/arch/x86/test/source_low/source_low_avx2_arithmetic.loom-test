@@ -5,7 +5,8 @@ x86.target<avx2> @target
 func.def target(@target) @integer_xmm_families(%i8_lhs: vector<16xi8>, %i8_rhs: vector<16xi8>, %i16_lhs: vector<8xi16>, %i16_rhs: vector<8xi16>, %i32_lhs: vector<4xi32>, %i32_rhs: vector<4xi32>, %i64_lhs: vector<2xi64>, %i64_rhs: vector<2xi64>) -> (vector<16xi8>, vector<8xi16>, vector<4xi32>, vector<2xi64>) {
   %i8_add = vector.addi %i8_lhs, %i8_rhs : vector<16xi8>
   %i8_sub = vector.subi %i8_add, %i8_rhs : vector<16xi8>
-  %i8_min = vector.minsi %i8_sub, %i8_rhs : vector<16xi8>
+  %i8_mul = vector.muli %i8_sub, %i8_rhs : vector<16xi8>
+  %i8_min = vector.minsi %i8_mul, %i8_rhs : vector<16xi8>
   %i8_max = vector.maxsi %i8_min, %i8_lhs : vector<16xi8>
   %i8_umin = vector.minui %i8_max, %i8_rhs : vector<16xi8>
   %i8_umax = vector.maxui %i8_umin, %i8_lhs : vector<16xi8>
@@ -34,7 +35,8 @@ func.def target(@target) @integer_xmm_families(%i8_lhs: vector<16xi8>, %i8_rhs: 
 
   %i64_add = vector.addi %i64_lhs, %i64_rhs : vector<2xi64>
   %i64_sub = vector.subi %i64_add, %i64_rhs : vector<2xi64>
-  %i64_shl = vector.shli %i64_sub, %i64_rhs : vector<2xi64>
+  %i64_mul = vector.muli %i64_sub, %i64_rhs : vector<2xi64>
+  %i64_shl = vector.shli %i64_mul, %i64_rhs : vector<2xi64>
   %i64_result = vector.shrui %i64_shl, %i64_rhs : vector<2xi64>
   func.return %i8_result, %i16_result, %i32_result, %i64_result : vector<16xi8>, vector<8xi16>, vector<4xi32>, vector<2xi64>
 }
@@ -43,7 +45,15 @@ func.def target(@target) @integer_xmm_families(%i8_lhs: vector<16xi8>, %i8_rhs: 
 low.func.def target<x86.avx2.core>(@target) abi(object_function) abi_layout({signature = (vector<16xi8>, vector<16xi8>, vector<8xi16>, vector<8xi16>, vector<4xi32>, vector<4xi32>, vector<2xi64>, vector<2xi64>) -> (vector<16xi8>, vector<8xi16>, vector<4xi32>, vector<2xi64>)}) @integer_xmm_families(%i8_lhs: reg<x86.xmm>, %i8_rhs: reg<x86.xmm>, %i16_lhs: reg<x86.xmm>, %i16_rhs: reg<x86.xmm>, %i32_lhs: reg<x86.xmm>, %i32_rhs: reg<x86.xmm>, %i64_lhs: reg<x86.xmm>, %i64_rhs: reg<x86.xmm>) -> (reg<x86.xmm>, reg<x86.xmm>, reg<x86.xmm>, reg<x86.xmm>) asm {
   %i8_add = vpaddb.xmm %i8_lhs, %i8_rhs
   %i8_sub = vpsubb.xmm %i8_add, %i8_rhs
-  %i8_min = vpminsb.xmm %i8_sub, %i8_rhs
+  %58 = vpsrlw.xmm %i8_sub, 8
+  %59 = vpsrlw.xmm %i8_rhs, 8
+  %60 = vpmullw.xmm %58, %59
+  %61 = vpmullw.xmm %i8_sub, %i8_rhs
+  %62 = vpsllw.xmm %61, 8
+  %63 = vpsrlw.xmm %62, 8
+  %64 = vpsllw.xmm %60, 8
+  %i8_mul = vpor.xmm %63, %64
+  %i8_min = vpminsb.xmm %i8_mul, %i8_rhs
   %i8_max = vpmaxsb.xmm %i8_min, %i8_lhs
   %i8_umin = vpminub.xmm %i8_max, %i8_rhs
   %i8_umax = vpmaxub.xmm %i8_umin, %i8_lhs
@@ -69,7 +79,15 @@ low.func.def target<x86.avx2.core>(@target) abi(object_function) abi_layout({sig
   %i32_result = vpsrlvd.xmm %i32_shrs, %i32_rhs
   %i64_add = vpaddq.xmm %i64_lhs, %i64_rhs
   %i64_sub = vpsubq.xmm %i64_add, %i64_rhs
-  %i64_shl = vpsllvq.xmm %i64_sub, %i64_rhs
+  %92 = vpsrlq.xmm %i64_sub, 32
+  %93 = vpmuludq.xmm %92, %i64_rhs
+  %94 = vpsrlq.xmm %i64_rhs, 32
+  %95 = vpmuludq.xmm %i64_sub, %i64_rhs
+  %96 = vpmuludq.xmm %i64_sub, %94
+  %97 = vpaddq.xmm %93, %96
+  %98 = vpsllq.xmm %97, 32
+  %i64_mul = vpaddq.xmm %95, %98
+  %i64_shl = vpsllvq.xmm %i64_mul, %i64_rhs
   %i64_result = vpsrlvq.xmm %i64_shl, %i64_rhs
   return %i8_result, %i16_result, %i32_result, %i64_result
 }

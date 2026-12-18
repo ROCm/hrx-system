@@ -342,14 +342,12 @@ def _memory_rule(
         descriptor=descriptor,
         source_nodes=source_nodes,
         guards=(
+            # Only this form reads an authored coordinate. The others use
+            # the access plan, where exact coordinates have already folded.
             *(
-                ()
-                if addressing is _MemoryAddressing.MATERIALIZE_BYTE_OFFSET
-                else (
-                    Guard.operand_segment_count(
-                        "indices", 1 if addressing.is_dynamic else 0
-                    ),
-                )
+                (Guard.operand_segment_count("indices", 1),)
+                if addressing is _MemoryAddressing.PRESERVE_SOURCE_INDEX
+                else ()
             ),
             (
                 Guard.value_type(type_field, value_type)
