@@ -683,7 +683,6 @@ func_exit = Op(
     # Exiting changes subsequent execution without creating a resource or
     # accessing memory. The region contributes its payload effects separately.
     traits=[OBSERVABLE_EFFECT],
-    verify="loom_func_exit_verify",
     format=[
         Ref("condition"),
         COLON,

@@ -113,3 +113,48 @@ func.def public @read_entry(%count: index, %found: i1, %entry: buffer, %empty: b
   %next = scalar.addi %length, %c1 : i64
   func.return %data, %next : buffer, i64
 }
+
+// ====
+
+// Both clauses return from the function. Pruning the forwarded request index
+// must edit both returns and leave the differing decisions alone.
+func.def noinline @decide(%reject: i1, %request: index) -> (index, i32) {
+  scf.try {
+    scf.if %reject {
+      %cause = error.constant<invalid_argument> "rejected" : error
+      scf.throw %cause : error
+    }
+    %accepted = scalar.constant 42 : i32
+    func.return %request, %accepted : index, i32
+  } catch(%error: error) {
+    %rejected = scalar.constant 17 : i32
+    func.return %request, %rejected : index, i32
+  }
+  func.unreachable
+}
+
+func.def public @choose(%reject: i1, %request: index) -> (index, i32) {
+  %id, %decision = func.call @decide(%reject, %request) : (i1, index) -> (index, i32)
+  func.return %id, %decision : index, i32
+}
+
+// ----
+func.def noinline @decide(%reject: i1) -> (i32) {
+  scf.try {
+    scf.if %reject {
+      %cause = error.constant<invalid_argument> "rejected" : error
+      scf.throw %cause : error
+    }
+    %accepted = scalar.constant 42 : i32
+    func.return %accepted : i32
+  } catch(%error: error) {
+    %rejected = scalar.constant 17 : i32
+    func.return %rejected : i32
+  }
+  func.unreachable
+}
+
+func.def public @choose(%reject: i1, %request: index) -> (index, i32) {
+  %decision = func.call @decide(%reject) : (i1) -> (i32)
+  func.return %request, %decision : index, i32
+}

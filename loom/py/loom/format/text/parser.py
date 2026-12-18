@@ -563,18 +563,6 @@ def _parse_static_encoding_from_tokens(
     return instance
 
 
-def _implicit_terminator_name(op_decl: Op) -> str | None:
-    """Returns the implicit terminator op name for regions owned by op_decl."""
-    traits = [trait for trait in op_decl.traits if trait.name == "ImplicitTerminator"]
-    if not traits:
-        return None
-    if len(traits) != 1 or len(traits[0].args) != 1:
-        raise ValueError(
-            f"Op '{op_decl.name}' has malformed ImplicitTerminator trait: {traits!r}"
-        )
-    return traits[0].args[0]
-
-
 # ============================================================================
 # Name scope
 # ============================================================================
@@ -4158,7 +4146,7 @@ class Parser:
 
     def _implicit_terminator_decl(self, op_decl: Op) -> Op | None:
         """Returns the validated implicit terminator declaration for op_decl."""
-        terminator_name = _implicit_terminator_name(op_decl)
+        terminator_name = op_decl.implicit_terminator
         if terminator_name is None:
             return None
 

@@ -485,6 +485,19 @@ TEST_F(VerifyTest, RegionOwnerMustMatchContainingOperation) {
   ExpectU32Param(*entry, 1, 0);
 }
 
+TEST_F(VerifyTest, RegionSlotMustMatchContainingOperation) {
+  EnterTestFunc(nullptr, 0, nullptr);
+  TerminateFunc();
+  loom_op_t* function_op = loom_module_block(module_)->first_op;
+  loom_test_func_body(function_op)->parent_index = 1;
+
+  DiagnosticCapture capture;
+  EXPECT_EQ(VerifyStructured(&capture).error_count, 1u);
+  EXPECT_NE(FindDiagnostic(capture, loom_error_def_lookup(
+                                        LOOM_ERROR_DOMAIN_STRUCTURE, 67)),
+            nullptr);
+}
+
 TEST_F(VerifyTest, ScopedEnumsRequireExplicitAttributeDescriptors) {
   loom_type_t i32_type = loom_type_scalar(LOOM_SCALAR_TYPE_I32);
   EnterTestFunc(nullptr, 0, nullptr);

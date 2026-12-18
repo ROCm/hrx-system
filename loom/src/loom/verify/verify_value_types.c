@@ -30,6 +30,25 @@ static bool loom_verify_bounded_type_equal_after_remap(
              : loom_type_equal(expected, actual);
 }
 
+static void loom_verify_emit_exit_mismatch(
+    loom_verify_state_t* state, const loom_op_t* exit_op,
+    const loom_error_def_t* error, const loom_diagnostic_param_t* params,
+    iree_host_size_t param_count) {
+  const loom_diagnostic_related_op_t definition = {
+      .label = IREE_SV("contract defined here"),
+      .op = state->region_scope.callable,
+  };
+  const loom_diagnostic_emission_t emission = {
+      .op = exit_op,
+      .error = error,
+      .params = params,
+      .param_count = param_count,
+      .related_ops = &definition,
+      .related_op_count = 1,
+  };
+  loom_verify_emit_diagnostic(state, &emission);
+}
+
 IREE_ATTRIBUTE_NOINLINE IREE_ATTRIBUTE_COLD static void
 loom_verify_func_like_emit_exit_count_mismatch(loom_verify_state_t* state,
                                                const loom_op_t* exit_op,
@@ -38,8 +57,8 @@ loom_verify_func_like_emit_exit_count_mismatch(loom_verify_state_t* state,
       loom_param_u32(exit_op->operand_count),
       loom_param_u32(expected_count),
   };
-  loom_verify_emit_structured(state, exit_op, LOOM_ERR_STRUCTURE_008, params,
-                              IREE_ARRAYSIZE(params));
+  loom_verify_emit_exit_mismatch(state, exit_op, LOOM_ERR_STRUCTURE_008, params,
+                                 IREE_ARRAYSIZE(params));
 }
 
 IREE_ATTRIBUTE_NOINLINE IREE_ATTRIBUTE_COLD static void
@@ -49,8 +68,8 @@ loom_verify_func_like_emit_exit_type_mismatch(loom_verify_state_t* state,
                                               loom_type_t expected) {
   loom_diagnostic_param_t params[] = {loom_param_type(actual),
                                       loom_param_type(expected)};
-  loom_verify_emit_structured(state, exit_op, LOOM_ERR_TYPE_009, params,
-                              IREE_ARRAYSIZE(params));
+  loom_verify_emit_exit_mismatch(state, exit_op, LOOM_ERR_TYPE_009, params,
+                                 IREE_ARRAYSIZE(params));
 }
 
 // Recursive containers can revisit shared canonical children through many
@@ -87,8 +106,8 @@ loom_verify_func_like_exit_types_with_lookup(
 }
 
 iree_status_t loom_verify_func_like_exit(loom_verify_state_t* state,
-                                         const loom_op_t* func_op,
                                          const loom_op_t* exit_op) {
+  const loom_op_t* func_op = state->region_scope.callable;
   if (exit_op->operand_count != func_op->result_count) {
     loom_verify_func_like_emit_exit_count_mismatch(state, exit_op,
                                                    func_op->result_count);

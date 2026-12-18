@@ -756,6 +756,7 @@ scf_try = Op(
             single_block=True,
             terminator="scf.yield",
             allows_throw=True,
+            allows_return=True,
             execution=RegionExecution.ORDERED,
         ),
         RegionDef(
@@ -766,6 +767,7 @@ scf_try = Op(
             implicit_args=(("cause", "error"),),
             terminator="scf.yield",
             allows_throw=True,
+            allows_return=True,
             execution=RegionExecution.ORDERED,
         ),
         RegionDef(

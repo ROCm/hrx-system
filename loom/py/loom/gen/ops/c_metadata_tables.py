@@ -28,6 +28,7 @@ from loom.dsl import (
     Op,
     OperandOwnershipEffect,
     ParameterizedAttrDef,
+    RegionExecution,
     ResultOwnershipEffect,
     TargetLikeInterface,
     TypeConstraint,
@@ -1099,6 +1100,8 @@ def generate_tables_c(
                     region_flags.append("LOOM_REGION_OPTIONAL")
                 if region_def.allows_throw:
                     region_flags.append("LOOM_REGION_ALLOWS_THROW")
+                if region_def.allows_return or region_def.execution is RegionExecution.EXIT:
+                    region_flags.append("LOOM_REGION_ALLOWS_RETURN")
                 if region_def.arg_source in func_args_fields:
                     region_flags.append("LOOM_REGION_PROJECT_FUNC_ARGS")
                 if region_index in parent_declared_args:

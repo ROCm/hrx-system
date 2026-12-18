@@ -197,7 +197,8 @@ def test_region_execution_metadata(execution: RegionExecution | None, independen
     )
     expected = execution if execution is not None else RegionExecution.ONCE
     source = generate_tables_c("test", 0, [op])
-    assert f"{{LOOM_OP_KIND_UNKNOWN, LOOM_OP_KIND_UNKNOWN, 0, {expected.c_name}, {int(independent_target)}}}" in source
+    flags = "LOOM_REGION_ALLOWS_RETURN" if expected is RegionExecution.EXIT else "0"
+    assert f"{{LOOM_OP_KIND_UNKNOWN, LOOM_OP_KIND_UNKNOWN, {flags}, {expected.c_name}, {int(independent_target)}}}" in source
 
 
 def test_capturing_multiple_regions_requires_declared_control_flow() -> None:

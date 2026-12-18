@@ -85,23 +85,29 @@ typedef struct loom_verify_type_summary_t {
 
 // State inherited while recursively verifying one region tree.
 typedef struct loom_verify_region_scope_t {
-  // Region currently being verified.
-  const loom_region_t* current;
+  // Enclosing callable body. Configuration regions have their own contracts.
+  const loom_op_t* callable;
 
-  // Nearest callable reachable through regions that admit nonlocal exits.
-  const loom_op_t* exception_callable;
-
-  // Region index retained by the ownership verification analysis.
+  // Region in the ownership analysis, or UINT32_MAX outside all regions.
   uint32_t index;
 
-  // Return terminator of the enclosing callable body.
+  // Declared return kind of the lexical callable.
   loom_op_kind_t return_kind;
 
+  // This region can transfer a return tuple to the callable.
+  uint8_t allows_return : 1;
+
+  // Every region back to the callable admits deliberate raises.
+  uint8_t allows_raise : 1;
+
+  // Template expansion only accepts a direct body return.
+  uint8_t in_template : 1;
+
   // A finally clause may raise but cannot replace the pending return.
-  bool in_finally;
+  uint8_t in_finally : 1;
 
   // True when observable effects must be explicit command effects.
-  bool command_effects_only;
+  uint8_t command_effects_only : 1;
 } loom_verify_region_scope_t;
 
 typedef struct loom_verify_state_t {

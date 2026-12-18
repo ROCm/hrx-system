@@ -507,6 +507,8 @@ enum loom_region_flag_bits_e {
   LOOM_REGION_PARENT_DECLARED_ARGS = 1u << 7,
   // An explicit throw may replace a normal exit without supplying its tuple.
   LOOM_REGION_ALLOWS_THROW = 1u << 8,
+  // The enclosing callable's return terminator can exit this nested region.
+  LOOM_REGION_ALLOWS_RETURN = 1u << 9,
 };
 typedef uint16_t loom_region_flags_t;
 
@@ -1108,17 +1110,16 @@ loom_region_t* loom_func_like_body(loom_func_like_t func);
 const loom_region_descriptor_t* loom_func_like_body_region_descriptor(
     const loom_module_t* module, loom_func_like_t func);
 
-// Within one callable, returns true for its body and for regions declared to
-// exit that callable when taken. Each such region returns the callable's
-// result tuple. Other nested regions return results to their owning operation.
+// Within a callable, identifies regions where its return kind transfers the
+// callable result tuple. Some of these regions may instead yield a local tuple
+// or raise. The actual terminator kind selects the destination.
 bool loom_func_like_is_return_region(const loom_module_t* module,
                                      const loom_region_t* body,
                                      const loom_region_t* region);
 
 // Returns true when |op| is the declared terminator kind in a block directly
 // owned by |func|'s body. A callable exit's complete operand list is the
-// function result tuple. A same-kind terminator in a nested region is not a
-// callable exit.
+// function result tuple. This excludes every nested exit.
 bool loom_func_like_op_is_body_exit(const loom_module_t* module,
                                     loom_func_like_t func, const loom_op_t* op);
 

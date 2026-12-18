@@ -588,7 +588,8 @@ bool loom_func_like_is_return_region(const loom_module_t* module,
   }
   const loom_region_descriptor_t* descriptor =
       loom_region_descriptor(module, region);
-  return descriptor && descriptor->execution == LOOM_REGION_EXECUTION_EXIT;
+  return descriptor &&
+         iree_any_bit_set(descriptor->flags, LOOM_REGION_ALLOWS_RETURN);
 }
 
 bool loom_func_like_op_is_body_exit(const loom_module_t* module,

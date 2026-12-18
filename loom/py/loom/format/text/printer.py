@@ -1138,18 +1138,6 @@ def _is_symbol_define(op_decl: Op) -> bool:
     return any(t.name == "SymbolDefine" for t in op_decl.traits)
 
 
-def _implicit_terminator_name(op_decl: Op) -> str | None:
-    """Returns the implicit terminator op name for regions owned by op_decl."""
-    traits = [trait for trait in op_decl.traits if trait.name == "ImplicitTerminator"]
-    if not traits:
-        return None
-    if len(traits) != 1 or len(traits[0].args) != 1:
-        raise ValueError(
-            f"Op '{op_decl.name}' has malformed ImplicitTerminator trait: {traits!r}"
-        )
-    return traits[0].args[0]
-
-
 # ============================================================================
 # Printer
 # ============================================================================
@@ -2057,7 +2045,7 @@ class Printer:
 
                 case RegionFmt(field=name, syntax=syntax):
                     region = fields.region(name)
-                    implicit_terminator_name = _implicit_terminator_name(op_decl)
+                    implicit_terminator_name = op_decl.implicit_terminator
                     entry_args_declared_by_parent = (
                         name in self._layout(op_decl).entry_args_declared_by_parent
                     )
@@ -2642,7 +2630,7 @@ class Printer:
                 f"{len(case_regions)} regions for {len(key_values)} keys."
             )
 
-        implicit_terminator_name = _implicit_terminator_name(op_decl)
+        implicit_terminator_name = op_decl.implicit_terminator
         for key, region in zip(key_values, case_regions, strict=True):
             self._emit(f"case {key} {{")
             self._indent += 1

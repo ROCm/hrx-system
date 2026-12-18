@@ -94,8 +94,8 @@ test.func @nested_yield(%condition: i1, %value: index) -> (index) {
 
 // ====
 
-// Only the FuncLike body region owns callable exits. A projected configuration
-// region may use the same terminator kind for its own independent contract.
+// A projected configuration has its own contract even when it uses the same
+// terminator kind as the callable body.
 test.split_func @projected_region(%value: i32) {
   test.yield %value : i32
 } launch {
@@ -106,3 +106,51 @@ test.split_func @projected_region(%value: i32) {
 
 // Bodyless function-like declarations have no callable exits to verify.
 func.decl @external() -> (i32)
+
+// ====
+
+// The exit inherits the nearest callable's terminator, even when that same
+// kind also yields the enclosing operation's local tuple.
+test.func @inherited_kind(%done: i1, %value: i32) -> (i32) {
+  test.optional_region %done {
+    func.exit %done : i1 {
+      test.yield %value : i32
+    }
+    test.yield
+  }
+  test.yield %value : i32
+}
+
+// ====
+
+// Catch may return the function's dependent tuple despite the try having
+// no local results. Each identity is bound to the corresponding operand.
+func.def @catch_wrong_size(%n: index, %m: index, %v: view<[%n]xi32>) -> (%size: index, view<[%size]xi32>) {
+  scf.try {
+  } catch(%cause: error) {
+    // ERROR@+1: TYPE/009
+    func.return %m, %v : index, view<[%n]xi32>
+  }
+  func.return %n, %v : index, view<[%n]xi32>
+}
+
+// ====
+
+func.def @conditional_callback(%done: i1, %width: index, %callback: (vector<[%width]xf32>) -> ()) -> (%size: index, (vector<[%size]xf32>) -> ()) {
+  func.exit %done : i1 {
+    func.return %width, %callback : index, (vector<[%width]xf32>) -> ()
+  }
+  func.unreachable
+}
+
+// ====
+
+// An explicit throw is legal in nested protected work. The exit itself
+// must finish with the callable's return.
+func.def @exit_requires_return(%done: i1, %cause: error) {
+  // ERROR@+1: STRUCTURE/018 {expected_terminator="func.return", actual_terminator="scf.throw"}
+  func.exit %done : i1 {
+    scf.throw %cause : error
+  }
+  func.return
+}

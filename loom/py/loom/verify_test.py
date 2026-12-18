@@ -524,13 +524,47 @@ test.func @f(%value: i64) -> (i32) {
     assert _diagnostic_text_contains(diagnostics, "callable exit type mismatch")
 
 
-def test_python_verifier_checks_only_direct_body_exits() -> None:
+@pytest.mark.parametrize(
+    ("exit_op", "expected"),
+    [
+        ("func.return %value : i32", []),
+        ("func.return", ["ERR_STRUCTURE_008"]),
+        ("func.return %done : i1", ["ERR_TYPE_009"]),
+        ("func.unreachable", ["ERR_STRUCTURE_018"]),
+        ("scf.throw %cause : error", ["ERR_STRUCTURE_018"]),
+    ],
+)
+def test_verifier_inherits_conditional_exit_contract(exit_op, expected) -> None:
+    parser = Parser()
+    ops = (*ALL_FUNC_OPS, *ALL_SCF_OPS)
+    parser.register_ops(ops)
+    parser.register_types(ALL_BUILTIN_TYPES)
+    module = parser.parse(
+        f"""
+func.def @choose(%done: i1, %value: i32) -> (i32) {{
+  scf.try {{
+  }} catch(%cause: error) {{
+    func.exit %done : i1 {{
+      {exit_op}
+    }}
+  }}
+  func.return %value : i32
+}}
+"""
+    )
+    diagnostics = verify_module(module, ops=ops)
+    assert [d.error_id for d in diagnostics.diagnostics] == expected
+
+
+def test_python_verifier_distinguishes_local_and_callable_yields() -> None:
     parser = _test_parser()
     module = parser.parse(
         """
 test.func @nested(%condition: i1, %value: index) -> (index) {
   test.optional_region %condition {
     test.yield
+  }
+  test.optional_region %condition {
   }
   test.yield %value : index
 }
