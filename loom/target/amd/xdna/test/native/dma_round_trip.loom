@@ -1,4 +1,5 @@
-// Stage a caller slice through one SRAM FIFO without executing a core program.
+// Stage a caller slice through one SRAM FIFO. Both directions split the
+// record between 32-bit words, at different positions.
 pipeline.def<kernel> public retain @round_trip() run(%input_arg: buffer, %output_arg: buffer) {
   %input, %output = buffer.assume.alignment %input_arg, %output_arg {minimum_alignment = 64} : buffer, buffer
   %memory = pipeline.memory<workgroup>[0, 3] : pool
@@ -13,13 +14,23 @@ pipeline.def<kernel> public retain @round_trip() run(%input_arg: buffer, %output
     %source = buffer.view %input[%start] : buffer -> view<64xi32>
     %destination = buffer.view %output[%origin] : buffer -> view<64xi32>
     %writer, %slot = channel.reserve %records : channel<tile<64xi32>> -> (write<tile<64xi32>>, view<64xi32>)
-    %get = kernel.async.copy %source to %slot {cache_scope = workgroup, cache_temporal = regular, direction = global_to_workgroup} : view<64xi32> to view<64xi32> -> kernel.async.token
-    %ingress = kernel.async.group %get : kernel.async.token -> kernel.async.group
+    %head = view.subview %source[0] : view<64xi32> -> view<3xi32>
+    %tail = view.subview %source[3] : view<64xi32> -> view<61xi32>
+    %first = view.subview %slot[0] : view<64xi32> -> view<3xi32>
+    %rest = view.subview %slot[3] : view<64xi32> -> view<61xi32>
+    %get_head = kernel.async.copy %head to %first {cache_scope = workgroup, cache_temporal = regular, direction = global_to_workgroup} : view<3xi32> to view<3xi32> -> kernel.async.token
+    %get_tail = kernel.async.copy %tail to %rest {cache_scope = workgroup, cache_temporal = regular, direction = global_to_workgroup} : view<61xi32> to view<61xi32> -> kernel.async.token
+    %ingress = kernel.async.group %get_head, %get_tail : kernel.async.token, kernel.async.token -> kernel.async.group
     kernel.async.wait %ingress {newer_groups = 0} : kernel.async.group
     channel.publish %writer : write<tile<64xi32>>
     %reader, %ready = channel.acquire %records : channel<tile<64xi32>> -> (read<tile<64xi32>>, view<64xi32>)
-    %put = kernel.async.copy %ready to %destination {cache_scope = workgroup, cache_temporal = regular, direction = workgroup_to_global} : view<64xi32> to view<64xi32> -> kernel.async.token
-    %egress = kernel.async.group %put : kernel.async.token -> kernel.async.group
+    %prefix = view.subview %ready[0] : view<64xi32> -> view<63xi32>
+    %last = view.subview %ready[63] : view<64xi32> -> view<1xi32>
+    %body = view.subview %destination[0] : view<64xi32> -> view<63xi32>
+    %end = view.subview %destination[63] : view<64xi32> -> view<1xi32>
+    %put_prefix = kernel.async.copy %prefix to %body {cache_scope = workgroup, cache_temporal = regular, direction = workgroup_to_global} : view<63xi32> to view<63xi32> -> kernel.async.token
+    %put_last = kernel.async.copy %last to %end {cache_scope = workgroup, cache_temporal = regular, direction = workgroup_to_global} : view<1xi32> to view<1xi32> -> kernel.async.token
+    %egress = kernel.async.group %put_prefix, %put_last : kernel.async.token, kernel.async.token -> kernel.async.group
     kernel.async.wait %egress {newer_groups = 0} : kernel.async.group
     channel.release %reader : read<tile<64xi32>>
   }

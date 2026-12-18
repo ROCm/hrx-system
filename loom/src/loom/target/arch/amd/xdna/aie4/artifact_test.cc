@@ -182,11 +182,12 @@ void ReadDmaWindows(iree_hal_amd_xdna_image_t* image,
     const Queue* queue;  // Owns the descriptor bank.
     uint32_t address;    // First descriptor in the chain.
     uint32_t tasks;      // Queue entries posted before any completion wait.
+    uint32_t count;      // Total iterations of the descriptor chain.
     bool reset;          // Channel stopped after its last transfer.
   };
   std::map<uint32_t, Pending> active;
   struct Descriptor {
-    uint32_t link;            // Chained descriptor selector on SRAM engines.
+    uint32_t link;  // Chained descriptor selector in this engine's pool.
     uint32_t external_words;  // Words per shim execution, zero on SRAM engines.
   };
   std::map<uint32_t, Descriptor> descriptors;
@@ -223,10 +224,8 @@ void ReadDmaWindows(iree_hal_amd_xdna_image_t* image,
             EXPECT_TRUE(active.empty());
           } else {
             const auto* payload = base + descriptor + prefix;
-            const uint32_t link =
-                words == 6 || words == 11
-                    ? iree_unaligned_load_le_u32(payload + 4 * (words - 1))
-                    : 0;
+            const uint32_t link = iree_unaligned_load_le_u32(
+                payload + 4 * (words == 9 ? 5 : words - 1));
             const uint32_t external_words =
                 words == 9 ? iree_unaligned_load_le_u32(payload + 8) : 0;
             EXPECT_TRUE(
@@ -277,16 +276,15 @@ void ReadDmaWindows(iree_hal_amd_xdna_image_t* image,
           installs = 0;
           EXPECT_EQ(window.endpoints, active.size());
           EXPECT_EQ(window.workers, 0u);
-          const auto [pending, inserted] =
-              active.emplace(queue.status, Pending{&queue, address, 0, false});
+          const auto [pending, inserted] = active.emplace(
+              queue.status, Pending{&queue, address, 0, 0, false});
           EXPECT_EQ(pending->second.address, address);
           EXPECT_LE(++pending->second.tasks, 16u);
           const uint32_t count = 1u + iree_unaligned_load_le_u16(base + i + 10);
           EXPECT_LE(count, 4096u);
           window.executions += count;
           window.endpoints += inserted;
-          window.external_words +=
-              uint64_t{count} * descriptors.at(address).external_words;
+          pending->second.count += count;
         } else if (auto channel = queues.find(reg + 4);
                    channel != queues.end()) {
           if (value == 0) {
@@ -328,6 +326,8 @@ void ReadDmaWindows(iree_hal_amd_xdna_image_t* image,
             const auto descriptor = descriptors.find(next);
             ASSERT_NE(descriptor, descriptors.end());
             const uint32_t link = descriptor->second.link;
+            windows->back().external_words +=
+                uint64_t{pending.count} * descriptor->second.external_words;
             descriptors.erase(descriptor);
             if (!(link & (1u << 26))) {
               EXPECT_FALSE(pending.reset);
@@ -389,7 +389,7 @@ TEST_F(ControllerTest, JoinsIndependentTransfersBeforeReusingDescriptors) {
       const auto tile =
           std::to_string(column) + ", " + std::to_string(row) + ", ";
       source += "  dma.load 0, 0, " + tile + "0, 64\n";
-      source += "  dma.load 0, 64, " + tile + "64, 64\n";
+      source += "  dma.load 0, 64, " + tile + "192, 64\n";
       source += "  dma.store 1, " +
                 std::to_string(64 * (2 * column + row - 4)) + ", " + tile +
                 "128, 64\n";
@@ -399,7 +399,7 @@ TEST_F(ControllerTest, JoinsIndependentTransfersBeforeReusingDescriptors) {
   source += "  dma.load 7, 0, 0, 1, 0, 0\n";
   for (uint16_t column = 0; column < 3; ++column) {
     const auto prefix = "  dma.load 0, 0, " + std::to_string(column) + ", ";
-    source += prefix + "2, 0, 64\n" + prefix + "2, 64, 64\n";
+    source += prefix + "2, 0, 64\n" + prefix + "2, 128, 64\n";
     for (uint16_t row = 3; row <= 5; ++row) {
       source += prefix + std::to_string(row) + ", 0, 131072\n";
     }
@@ -430,6 +430,55 @@ TEST_F(ControllerTest, JoinsIndependentTransfersBeforeReusingDescriptors) {
   }
   // Both endpoints drain for each transfer and again for each tail.
   EXPECT_EQ(drains, (18u + 16u + 9u) * 2);
+}
+
+// Fill one shim pool with alternating dense and strided sources. The
+// next source and a concurrent store must share the other pool. Even
+// with both pools free, a full core exceeds one local descriptor.
+TEST_F(ControllerTest, ChainsLocalRangesWithinBothDescriptorLimits) {
+  std::string source = std::string(kTarget) + "@join() asm {\n  dma.group 18\n";
+  for (int i = 0; i < 17; ++i) {
+    const bool strided = (i % 2) != 0;
+    const uint64_t offset = (uint64_t{strided} << 32) + i * 64;
+    source +=
+        "  dma.load " + std::to_string(i % 2) + ", " + std::to_string(offset) +
+        ", 0, 2, " + std::to_string(i * 8) +
+        (strided ? ", 8 {word_d0_wrap = 1, word_d1_step = 3}\n" : ", 8\n");
+  }
+  source += R"(  dma.store 2, 0, 0, 2, 136, 4
+  dma.group 2
+  dma.load 3, 0, 0, 2, 0, 131068
+  dma.load 3, 0, 0, 2, 131068, 4
+  return
+}
+)";
+  ModulePtr module;
+  IREE_ASSERT_OK(ParseModule(iree_make_cstring_view(source.c_str()), &module));
+  bool emitted = false;
+  IREE_ASSERT_OK(
+      Compile(module.get(), {}, nullptr, iree_allocator_system(), &emitted));
+  ASSERT_TRUE(emitted);
+  const auto target = iree_hal_amd_xdna_image_target_aie4(3, 6);
+  IREE_ASSERT_OK(iree_hal_amd_xdna_image_allocate(
+      artifact_.contents, &target, iree_allocator_system(), &image_));
+  const auto* tables = iree_hal_amd_xdna_image_tables(image_);
+  EXPECT_EQ(tables->bindings[0].minimum_byte_length, 16u * 64 + 8);
+  EXPECT_EQ(tables->bindings[1].minimum_byte_length,
+            (UINT64_C(1) << 32) + 15 * 64 + 16);
+  const auto& entry = tables->entries[0];
+  ASSERT_EQ(entry.dynamic_relocation_count, 20u);
+  for (int i = 0; i < 17; ++i) {
+    const auto& field = tables->relocations[entry.first_dynamic_relocation + i];
+    EXPECT_EQ(field.source_ordinal, i % 2);
+    EXPECT_EQ(field.addend, (int64_t{i % 2} << 32) + i * 64);
+  }
+  std::vector<DmaWindow> windows;
+  ASSERT_NO_FATAL_FAILURE(ReadDmaWindows(image_, &windows));
+  ASSERT_EQ(windows.size(), 2u);
+  EXPECT_EQ(windows[0].endpoints, 6u);
+  EXPECT_EQ(windows[0].external_words, 35u);
+  EXPECT_EQ(windows[1].endpoints, 4u);
+  EXPECT_EQ(windows[1].external_words, 32768u);
 }
 
 // Each pair consumes 4096 records across columns through unequal rings.
