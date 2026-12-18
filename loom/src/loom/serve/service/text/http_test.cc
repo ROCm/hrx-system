@@ -6,6 +6,9 @@
 
 #include "loom/serve/service/text/http.h"
 
+#include <sys/socket.h>
+#include <unistd.h>
+
 #include <string>
 
 #include "iree/async/util/proactor_pool.h"
@@ -354,5 +357,66 @@ INSTANTIATE_TEST_SUITE_P(
         RejectionCase{IREE_STATUS_CANCELLED, "HTTP/1.1 503 "},
         RejectionCase{IREE_STATUS_INTERNAL, "HTTP/1.1 500 "},
         RejectionCase{IREE_STATUS_DATA_LOSS, "HTTP/1.1 500 "}));
+
+TEST_F(TextHttpFixture, StreamingConsumerDetectsClosedPeerDuringSilentPrefill) {
+  ASSERT_NO_FATAL_FAILURE(AllocateConsumer());
+  response_.flags = LOOM_SERVE_TEXT_CHAT_FLAG_STREAM;
+  loom_serve_text_http_consumer_set_keepalive_intervals(consumer_, 0, 0);
+  IREE_ASSERT_OK(consumer_.vtable->begin(consumer_.self, &response_));
+  ASSERT_NO_FATAL_FAILURE(Publish());
+  ASSERT_EQ(close(client_.release()), 0);
+  auto* notification = loom_serve_http_server_notification(server_);
+  while (consumer_.vtable->is_open(consumer_.self)) {
+    bool ready = false;
+    bool progress = false;
+    auto status = consumer_.vtable->publish(consumer_.self, &ready, &progress);
+    if (!iree_status_is_ok(status)) {
+      iree_status_free(status);
+      break;
+    }
+    const auto token = iree_notification_prepare_wait(notification);
+    if (!consumer_.vtable->is_open(consumer_.self)) {
+      iree_notification_cancel_wait(notification);
+      break;
+    }
+    iree_notification_commit_wait(notification, token, IREE_DURATION_ZERO,
+                                  iree_time_now() + 10 * 1000000LL);
+  }
+  EXPECT_FALSE(consumer_.vtable->is_open(consumer_.self));
+}
+
+TEST_F(TextHttpFixture, StreamingConsumerEmitsKeepaliveAndSurvivesHalfClose) {
+  ASSERT_NO_FATAL_FAILURE(AllocateConsumer());
+  response_.flags = LOOM_SERVE_TEXT_CHAT_FLAG_STREAM;
+  loom_serve_text_http_consumer_set_keepalive_intervals(consumer_, 0, 0);
+  IREE_ASSERT_OK(consumer_.vtable->begin(consumer_.self, &response_));
+  ASSERT_NO_FATAL_FAILURE(Publish());
+  ASSERT_EQ(shutdown(client_.get(), SHUT_WR), 0);
+  ASSERT_NO_FATAL_FAILURE(Publish());
+  EXPECT_TRUE(consumer_.vtable->is_open(consumer_.self));
+  IREE_ASSERT_OK(consumer_.vtable->complete(consumer_.self, &response_,
+                                            &content_, &reasoning_, &calls_,
+                                            IREE_SV("stop"), &scratch_));
+  ASSERT_NO_FATAL_FAILURE(Publish());
+  const auto response = Finish();
+  EXPECT_NE(response.find(": keepalive\n\n"), std::string::npos) << response;
+  EXPECT_NE(response.find("data: [DONE]\n\n"), std::string::npos) << response;
+}
+
+TEST_F(TextHttpFixture, NonStreamingConsumerDoesNotEmitKeepalive) {
+  ASSERT_NO_FATAL_FAILURE(AllocateConsumer());
+  response_.flags = 0;
+  loom_serve_text_http_consumer_set_keepalive_intervals(consumer_, 0, 0);
+  IREE_ASSERT_OK(consumer_.vtable->begin(consumer_.self, &response_));
+  ASSERT_NO_FATAL_FAILURE(Publish());
+  ASSERT_NO_FATAL_FAILURE(Publish());
+  IREE_ASSERT_OK(consumer_.vtable->complete(consumer_.self, &response_,
+                                            &content_, &reasoning_, &calls_,
+                                            IREE_SV("stop"), &scratch_));
+  ASSERT_NO_FATAL_FAILURE(Publish());
+  const auto response = Finish();
+  EXPECT_EQ(response.find(": keepalive\n\n"), std::string::npos) << response;
+  EXPECT_EQ(response.find("HTTP/1.1 200 OK\r\n"), 0u) << response;
+}
 
 }  // namespace

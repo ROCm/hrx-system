@@ -179,6 +179,12 @@ void loom_serve_http_connection_upgrade(
 bool loom_serve_http_connection_failed(
     loom_serve_http_connection_t* connection);
 
+// True once peer EOF (TCP FIN) has been observed on this connection. EOF may be
+// either a half-close or a closed client; streaming protocols probe liveness to
+// distinguish them without breaking legitimate HTTP/1.1 half-closes.
+bool loom_serve_http_connection_receive_eof(
+    loom_serve_http_connection_t* connection);
+
 // True when a send slot is available. Completions post the server notification;
 // a slow client therefore pauses only the application row using that peer.
 bool loom_serve_http_connection_can_send(

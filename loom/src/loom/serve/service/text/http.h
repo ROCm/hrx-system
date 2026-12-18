@@ -24,6 +24,12 @@ iree_status_t loom_serve_text_http_consumer_allocate(
     bool sequence, iree_allocator_t host_allocator,
     loom_serve_text_consumer_t* out_consumer);
 
+// Overrides the SSE keepalive and post-EOF liveness probe intervals on an HTTP
+// consumer (negative disables). Intended for deterministic transport tests.
+void loom_serve_text_http_consumer_set_keepalive_intervals(
+    loom_serve_text_consumer_t consumer, iree_duration_t idle_interval_ns,
+    iree_duration_t eof_probe_interval_ns);
+
 // Ends a rejected protocol receipt, consumes failure and relinquishes its
 // connection claim. Independent scratch permits rejection during CPU output.
 iree_status_t loom_serve_text_http_reject(

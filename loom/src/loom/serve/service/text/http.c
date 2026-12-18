@@ -89,6 +89,9 @@ iree_status_t loom_serve_text_http_reject(
       telemetry, connection, receipt, code, reason, failure, host_allocator);
 }
 
+#define LOOM_SERVE_TEXT_HTTP_KEEPALIVE_INTERVAL_NS (5 * 1000000000LL)
+#define LOOM_SERVE_TEXT_HTTP_EOF_PROBE_INTERVAL_NS (500 * 1000000LL)
+
 typedef struct loom_serve_text_http_consumer_t {
   // Allocator owning this receipt and its staged encoded packet.
   iree_allocator_t host_allocator;
@@ -100,6 +103,14 @@ typedef struct loom_serve_text_http_consumer_t {
   loom_serve_text_receipt_t receipt;
   // CPU-written stage, published only after its finite borrower retires.
   iree_string_builder_t packet;
+  // True while an SSE response is open and may emit keepalive comments.
+  bool streaming;
+  // Monotonic timestamp of the most recent transport send.
+  iree_time_t last_send_ns;
+  // SSE keepalive interval while peer is open (negative disables).
+  iree_duration_t keepalive_interval_ns;
+  // Faster SSE probe interval after peer EOF (negative disables).
+  iree_duration_t eof_probe_interval_ns;
 } loom_serve_text_http_consumer_t;
 
 static bool loom_serve_text_http_open(void* self) {
@@ -118,6 +129,7 @@ static iree_status_t loom_serve_text_http_begin(
   loom_serve_text_http_consumer_t* consumer = self;
   IREE_RETURN_IF_ERROR(iree_string_builder_reserve(&consumer->packet, 16384));
   if (iree_any_bit_set(response->flags, LOOM_SERVE_TEXT_CHAT_FLAG_STREAM)) {
+    consumer->streaming = true;
     IREE_RETURN_IF_ERROR(iree_string_builder_append_cstring(
         &consumer->packet,
         "HTTP/1.1 200 OK\r\nContent-Type: "
@@ -153,6 +165,7 @@ static iree_status_t loom_serve_text_http_complete(
     loom_serve_text_tool_calls_t* calls, iree_string_view_t finish_reason,
     iree_string_builder_t* scratch) {
   loom_serve_text_http_consumer_t* consumer = self;
+  consumer->streaming = false;
   if (iree_any_bit_set(response->flags, LOOM_SERVE_TEXT_CHAT_FLAG_STREAM)) {
     if (calls->count) {
       iree_string_builder_reset(scratch);
@@ -189,6 +202,7 @@ static iree_status_t loom_serve_text_http_complete(
 static iree_status_t loom_serve_text_http_fail(
     void* self, loom_serve_text_chat_flags_t flags, iree_status_t failure) {
   loom_serve_text_http_consumer_t* consumer = self;
+  consumer->streaming = false;
   iree_string_builder_reset(&consumer->packet);
   const bool streaming =
       iree_any_bit_set(flags, LOOM_SERVE_TEXT_CHAT_FLAG_STREAM);
@@ -214,6 +228,7 @@ static iree_status_t loom_serve_text_http_fail(
 static iree_status_t loom_serve_text_http_begin_sequence(
     void* self, iree_string_view_t handle, iree_host_size_t position) {
   loom_serve_text_http_consumer_t* consumer = self;
+  consumer->streaming = true;
   IREE_RETURN_IF_ERROR(iree_string_builder_reserve(&consumer->packet, 16384));
   return iree_string_builder_append_format(
       &consumer->packet,
@@ -228,6 +243,9 @@ static iree_status_t loom_serve_text_http_append_sequence(
     iree_host_size_t count, const int32_t* tokens, iree_const_byte_span_t bytes,
     bool final) {
   loom_serve_text_http_consumer_t* consumer = self;
+  if (final) {
+    consumer->streaming = false;
+  }
   return loom_serve_text_sequence_chunk(handle, position, count, tokens, bytes,
                                         final, &consumer->packet);
 }
@@ -245,7 +263,21 @@ static iree_status_t loom_serve_text_http_publish(void* self, bool* out_ready,
     IREE_RETURN_IF_ERROR(
         loom_serve_http_connection_send(consumer->connection, packet));
     iree_string_builder_reset(&consumer->packet);
+    consumer->last_send_ns = iree_time_now();
     *out_progress = true;
+  } else if (consumer->streaming &&
+             loom_serve_http_connection_can_send(consumer->connection)) {
+    const iree_duration_t interval =
+        loom_serve_http_connection_receive_eof(consumer->connection)
+            ? consumer->eof_probe_interval_ns
+            : consumer->keepalive_interval_ns;
+    const iree_time_t now = iree_time_now();
+    if (interval >= 0 && now - consumer->last_send_ns >= interval) {
+      IREE_RETURN_IF_ERROR(loom_serve_http_connection_send(
+          consumer->connection, IREE_SV(": keepalive\n\n")));
+      consumer->last_send_ns = now;
+      *out_progress = true;
+    }
   }
   *out_ready = true;
   return iree_ok_status();
@@ -337,6 +369,10 @@ iree_status_t loom_serve_text_http_consumer_allocate(
   consumer->connection = connection;
   consumer->telemetry = telemetry;
   consumer->receipt = receipt;
+  consumer->streaming = false;
+  consumer->last_send_ns = 0;
+  consumer->keepalive_interval_ns = LOOM_SERVE_TEXT_HTTP_KEEPALIVE_INTERVAL_NS;
+  consumer->eof_probe_interval_ns = LOOM_SERVE_TEXT_HTTP_EOF_PROBE_INTERVAL_NS;
   iree_string_builder_initialize(host_allocator, &consumer->packet);
   *out_consumer = (loom_serve_text_consumer_t){
       .self = consumer,
@@ -344,4 +380,12 @@ iree_status_t loom_serve_text_http_consumer_allocate(
                          : &loom_serve_text_http_vtable,
   };
   return iree_ok_status();
+}
+
+void loom_serve_text_http_consumer_set_keepalive_intervals(
+    loom_serve_text_consumer_t consumer, iree_duration_t idle_interval_ns,
+    iree_duration_t eof_probe_interval_ns) {
+  loom_serve_text_http_consumer_t* http = consumer.self;
+  http->keepalive_interval_ns = idle_interval_ns;
+  http->eof_probe_interval_ns = eof_probe_interval_ns;
 }

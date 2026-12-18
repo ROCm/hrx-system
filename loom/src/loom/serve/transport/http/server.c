@@ -21,6 +21,7 @@ typedef enum loom_serve_http_connection_flag_bits_e {
   HTTP_CONNECTION_DEACTIVATING = 1u << 4,
   HTTP_CONNECTION_DRAINED = 1u << 5,
   HTTP_CONNECTION_INITIALIZING = 1u << 6,
+  HTTP_CONNECTION_RECEIVE_EOF = 1u << 7,
 } loom_serve_http_connection_flag_bits_t;
 typedef uint32_t loom_serve_http_connection_flags_t;
 
@@ -127,8 +128,9 @@ static iree_status_t loom_serve_http_connection_receive(
   loom_serve_http_connection_t* connection = user_data;
   const loom_serve_http_request_t* request = NULL;
   bool send_continue = false;
+  const bool eof = data.length == 0;
   iree_slim_mutex_lock(&connection->receive_mutex);
-  connection->receive_eof |= data.length == 0;
+  connection->receive_eof |= eof;
   const bool upgraded = connection->protocol.receive != NULL;
   iree_status_t status;
   if (upgraded) {
@@ -150,11 +152,14 @@ static iree_status_t loom_serve_http_connection_receive(
     return loom_serve_http_connection_send(
         connection, IREE_SV("HTTP/1.1 100 Continue\r\n\r\n"));
   }
-  if (request || upgraded) {
+  if (request || upgraded || eof) {
     iree_slim_mutex_lock(&connection->server->mutex);
     if (request) {
       connection->request = request;
       connection->flags |= HTTP_CONNECTION_REQUEST_READY;
+    }
+    if (eof) {
+      connection->flags |= HTTP_CONNECTION_RECEIVE_EOF;
     }
     loom_serve_http_notify_locked(connection->server);
     iree_slim_mutex_unlock(&connection->server->mutex);
@@ -513,6 +518,15 @@ bool loom_serve_http_connection_failed(
   const bool failed = !iree_status_is_ok(connection->failure);
   iree_slim_mutex_unlock(&connection->server->mutex);
   return failed;
+}
+
+bool loom_serve_http_connection_receive_eof(
+    loom_serve_http_connection_t* connection) {
+  iree_slim_mutex_lock(&connection->server->mutex);
+  const bool eof =
+      iree_any_bit_set(connection->flags, HTTP_CONNECTION_RECEIVE_EOF);
+  iree_slim_mutex_unlock(&connection->server->mutex);
+  return eof;
 }
 
 loom_serve_http_origin_policy_t loom_serve_http_connection_origin_policy(
