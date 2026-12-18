@@ -7,6 +7,17 @@ read-ahead, and `unroll(%factor)` groups iterations. Both values can come from
 the caller of a reusable motif, or from arithmetic on specialized arguments and
 target properties. Each instantiation can choose its own schedule.
 
+An XDNA strand can pass these values as ordinary `index` arguments to a
+named worker. Supply them to the pipeline as specialization operands or
+derive them from a config. For example, the
+[serial stream example](https://github.com/ROCm/hrx-system/blob/main/loom/target/amd/xdna/test/native/serial_streams.loom)
+invokes one child pipeline four times. Its first invocation passes one
+and the others pass two. Loom binds the argument before expanding the
+worker's loops. The three equal bindings share that preparation even
+though their inputs and outputs differ. A JIT can select new values
+when compiling a variant. Data first available at launch or read from
+a channel cannot select the schedule of an already compiled loop.
+
 This walkthrough starts with a reusable vector row sum, then uses a config-driven
 experiment harness to compare schedules without editing the source. Global
 schedule configuration is convenient for these sweeps; a production motif

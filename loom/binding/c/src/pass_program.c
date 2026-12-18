@@ -56,6 +56,9 @@ struct loomc_pass_program_t {
   // Compiled immutable pass instruction program.
   loom_pass_program_t program;
 
+  // Function program shared by named workers that bind scalar inputs.
+  loom_pass_program_t worker_program;
+
   // Compiler-defined stage reported by pass-boundary traces.
   loomc_pass_program_trace_stage_t trace_stage;
 
@@ -365,6 +368,16 @@ static loomc_status_t loomc_pass_program_build_target_pipeline(
       state->compile_options.environment, &pipeline_op);
   if (iree_status_is_ok(status)) {
     *out_pipeline_op = pipeline_op;
+    loom_op_t* worker = NULL;
+    status = loom_target_pipeline_build_worker_program(
+        pass_program->pipeline_module, pipeline_options,
+        loomc_target_environment_loom_target_environment(target_environment),
+        &worker);
+    if (iree_status_is_ok(status) && worker) {
+      status = loom_pass_program_compile_pipeline(
+          pass_program->pipeline_module, worker, &state->compile_options,
+          &pass_program->block_pool, &pass_program->worker_program);
+    }
   }
   return loomc_status_from_iree(status);
 }
@@ -730,6 +743,7 @@ void loomc_pass_program_release(loomc_pass_program_t* pass_program) {
   if (pass_program->program_initialized) {
     loom_pass_program_deinitialize(&pass_program->program);
   }
+  loom_pass_program_deinitialize(&pass_program->worker_program);
   loom_module_free(pass_program->pipeline_module);
   iree_arena_block_pool_deinitialize(&pass_program->block_pool);
   loomc_context_release(pass_program->context);
@@ -744,6 +758,13 @@ loomc_context_t* loomc_pass_program_context(
 const loom_pass_program_t* loomc_pass_program_loom_pass_program(
     const loomc_pass_program_t* pass_program) {
   return pass_program ? &pass_program->program : NULL;
+}
+
+const loom_pass_program_t* loomc_pass_program_worker_preparation(
+    const loomc_pass_program_t* pass_program) {
+  return pass_program->worker_program.pipeline_op
+             ? &pass_program->worker_program
+             : NULL;
 }
 
 iree_string_view_t loomc_pass_program_trace_stage(

@@ -857,6 +857,30 @@ static iree_status_t loom_target_pipeline_build_worker_body(
   return loom_target_pipeline_build_cleanup(builder);
 }
 
+static bool loom_target_pipeline_prepares_workers(
+    const loom_target_environment_t* environment) {
+  const loom_target_provider_set_t* providers = environment->provider_set;
+  for (iree_host_size_t i = 0; i < providers->provider_count; ++i) {
+    if (providers->providers[i]->requires_worker_preparation) {
+      return true;
+    }
+  }
+  return false;
+}
+
+iree_status_t loom_target_pipeline_build_worker_program(
+    loom_module_t* module, const loom_target_pipeline_options_t* options,
+    const loom_target_environment_t* environment, loom_op_t** out_pipeline) {
+  *out_pipeline = NULL;
+  if (!loom_target_pipeline_prepares_workers(environment)) {
+    return iree_ok_status();
+  }
+  loom_target_pipeline_build_context_t context = {.options = options};
+  return loom_pass_ir_build_pipeline(
+      module, IREE_SV("__loomc_worker_pipeline"), LOOM_PASS_ANCHOR_FUNC,
+      loom_target_pipeline_build_worker_body, &context, out_pipeline);
+}
+
 typedef struct loom_target_worker_preparation_t {
   // Authored lexical region or independently named strand definition.
   iree_string_view_t form;
@@ -880,13 +904,7 @@ static iree_status_t loom_target_pipeline_build_worker_preparation(
 static iree_status_t loom_target_pipeline_build_prepare_workers(
     loom_builder_t* builder, loom_target_pipeline_build_context_t* context,
     iree_string_view_t form) {
-  const loom_target_provider_set_t* providers =
-      context->target_environment->provider_set;
-  bool required = false;
-  for (iree_host_size_t i = 0; i < providers->provider_count; ++i) {
-    required |= providers->providers[i]->requires_worker_preparation;
-  }
-  if (!required) {
+  if (!loom_target_pipeline_prepares_workers(context->target_environment)) {
     return iree_ok_status();
   }
   loom_target_worker_preparation_t preparation = {form, context};

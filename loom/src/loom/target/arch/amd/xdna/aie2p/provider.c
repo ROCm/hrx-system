@@ -7,6 +7,7 @@
 #include "loom/target/arch/amd/xdna/aie2p/provider.h"
 
 #include "loom/ir/module.h"
+#include "loom/ops/pipeline/ops.h"
 #include "loom/pass/builder.h"
 #include "loom/target/arch/amd/xdna/aie2p/call_abi.h"
 #include "loom/target/arch/amd/xdna/aie2p/descriptors/configuration_descriptors.h"
@@ -117,6 +118,17 @@ static loom_target_call_policy_t loom_aie2p_select_call_policy(
       !loom_func_like_is_module_internal(callee) ||
       !loom_func_like_body(callee)) {
     return LOOM_TARGET_CALL_POLICY_REQUIRE_INLINE;
+  }
+  // A call naming the whole worker is the entry being placed on the tile.
+  // It never crosses the core call ABI with its channel arguments.
+  if (kind == LOOM_CALL_LIKE_KIND_SEMANTIC && call.op &&
+      loom_pipeline_strand_isa(call.op->parent_op)) {
+    const loom_region_t* body = loom_pipeline_strand_body(call.op->parent_op);
+    if (body->block_count == 1 &&
+        loom_region_const_entry_block(body)->first_op == call.op &&
+        loom_pipeline_end_isa(call.op->next_op)) {
+      return LOOM_TARGET_CALL_POLICY_DIRECT;
+    }
   }
   // Configuration calls must expand before physical materialization. Semantic
   // array-strand helpers can retain calls until worker outlining selects the

@@ -327,6 +327,7 @@ loom_cc_library(
         ":target_facts",
         ":target_profile",
         "//loom/src/loom/ir",
+        "//loom/src/loom/ops/pipeline:op_defs",
         "//loom/src/loom/pass:builder",
         "//loom/src/loom/target:provider",
         "//loom/src/loom/target/arch/amd/xdna/aie2p/descriptors:configuration",

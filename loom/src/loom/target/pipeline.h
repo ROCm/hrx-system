@@ -30,6 +30,12 @@ typedef iree_status_t (*loom_target_pipeline_build_fn_t)(
     const loom_target_environment_t* target_environment,
     loom_pass_environment_t pass_environment, loom_op_t** out_pipeline_op);
 
+// Builds function-root preparation shared by all bound named worker variants.
+// Returns NULL in |out_pipeline| if no provider needs worker preparation.
+iree_status_t loom_target_pipeline_build_worker_program(
+    loom_module_t* module, const loom_target_pipeline_options_t* options,
+    const loom_target_environment_t* environment, loom_op_t** out_pipeline);
+
 // Builds a module-root pipeline that lowers source/kernel IR to target-low IR.
 //
 // The produced pipeline stops before target ABI/resource materialization and

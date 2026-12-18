@@ -13,10 +13,12 @@ pipeline.def @init() run(%state: channel<tile<1xi32>>, %x: buffer) {
   }
 }
 
-func.def @accumulate(%state: channel<tile<1xi32>>, %inputs: channel<tile<5120xi32>>, %outputs: channel<tile<5120xi32>>) {
+func.def @accumulate(%factor: index, %state: channel<tile<1xi32>>, %inputs: channel<tile<5120xi32>>, %outputs: channel<tile<5120xi32>>) {
   %read, %before = channel.acquire %state : channel<tile<1xi32>> -> (read<tile<1xi32>>, view<1xi32>)
-  %offset = view.load %before[0] : view<1xi32> -> i32
+  %previous = view.load %before[0] : view<1xi32> -> i32
   channel.release %read : read<tile<1xi32>>
+  %multiplier = index.cast %factor : index to i32
+  %offset = scalar.muli %previous, %multiplier : i32
   %seed = vector.splat %offset : vector<16xi32>
   %begin = index.constant 0 : index
   %c1 = index.constant 1 : index
@@ -26,22 +28,30 @@ func.def @accumulate(%state: channel<tile<1xi32>>, %inputs: channel<tile<5120xi3
   scf.for %i = [%begin to %records step %c1] {
     %reader, %input = channel.acquire %inputs : channel<tile<5120xi32>> -> (read<tile<5120xi32>>, view<5120xi32>)
     %writer, %output = channel.reserve %outputs : channel<tile<5120xi32>> -> (write<tile<5120xi32>>, view<5120xi32>)
-    scf.for %j = [%begin to %end step %width] {
-      %x = vector.load %input[%j] : view<5120xi32> -> vector<16xi32>
-      %sum = vector.addi %x, %seed : vector<16xi32>
-      vector.store %sum, %output[%j] : vector<16xi32>, view<5120xi32>
+    %stride = index.constant 64 : index
+    %steps = index.constant 4 : index
+    %empty = vector.splati 0 : vector<4x16xi32>
+    scf.for %j = [%begin to %end step %stride] unroll(%factor) {
+      %group = scf.for %k = [%begin to %steps step %c1](%rows = %empty : vector<4x16xi32>) -> (vector<4x16xi32>) pipeline(%factor) unroll {
+        %at = index.madd %k, %width, %j : index
+        %x = vector.load %input[%at] : view<5120xi32> -> vector<16xi32>
+        %sum = vector.addi %x, %seed : vector<16xi32>
+        %combined = vector.insert %sum into %rows[%k] : vector<16xi32>, vector<4x16xi32>
+        scf.yield %combined : vector<4x16xi32>
+      }
+      %flat = vector.bitcast %group : vector<4x16xi32> to vector<64xi32>
+      vector.store %flat, %output[%j] : vector<64xi32>, view<5120xi32>
     }
     channel.publish %writer : write<tile<5120xi32>>
     channel.release %reader : read<tile<5120xi32>>
   }
-  %next = scalar.addi %offset, %offset : i32
   %write, %after = channel.reserve %state : channel<tile<1xi32>> -> (write<tile<1xi32>>, view<1xi32>)
-  view.store %next, %after[0] : i32, view<1xi32>
+  view.store %offset, %after[0] : i32, view<1xi32>
   channel.publish %write : write<tile<1xi32>>
   func.return
 }
 
-pipeline.def @apply() run(%state: channel<tile<1xi32>>, %input: buffer, %output: buffer) {
+pipeline.def @apply(%scale: index) run(%state: channel<tile<1xi32>>, %input: buffer, %output: buffer) {
   %memory = pipeline.memory<workgroup>[0, 2] : pool
   %origin = index.constant 0 : offset
   %bytes = index.constant 20480 : offset
@@ -68,7 +78,7 @@ pipeline.def @apply() run(%state: channel<tile<1xi32>>, %input: buffer, %output:
     }
   }
   pipeline.strand workers([0, 2], [1, 1], [1, 1]) {
-    func.call @accumulate(%state, %inputs, %outputs) : (channel<tile<1xi32>>, channel<tile<5120xi32>>, channel<tile<5120xi32>>)
+    func.call @accumulate(%scale, %state, %inputs, %outputs) : (index, channel<tile<1xi32>>, channel<tile<5120xi32>>, channel<tile<5120xi32>>)
   }
   // AIE2P uses a neighboring core to retire the external writes.
   pipeline.strand workers([0, 3], [1, 1], [1, 1]) {
@@ -95,14 +105,18 @@ pipeline.def<kernel> public retain @advance() run(%source: buffer, %scratch: buf
   %storage = buffer.alloca<workgroup> pool(%memory) align(4) %bytes : buffer
   %ring = buffer.view %storage[%origin] : buffer -> view<2x1xi32>
   %state = channel.bind<fifo> %ring, %slots : view<2x1xi32>, index -> channel<tile<1xi32>>
+  // The initial application uses the seed unchanged. Three applications of
+  // the same child double it. Each factor also selects a loop schedule.
+  %single = index.constant 1 : index
+  %twice = index.constant 2 : index
   pipeline.serial {
     pipeline.compose @init(%state, %x) : (channel<tile<1xi32>>, buffer)
-    pipeline.compose @apply(%state, %x, %temporary) : (channel<tile<1xi32>>, buffer, buffer)
+    pipeline.compose @apply[%single](%state, %x, %temporary) : [index](channel<tile<1xi32>>, buffer, buffer)
     pipeline.serial {
-      pipeline.compose @apply(%state, %temporary, %y) : (channel<tile<1xi32>>, buffer, buffer)
-      pipeline.compose @apply(%state, %y, %temporary) : (channel<tile<1xi32>>, buffer, buffer)
+      pipeline.compose @apply[%twice](%state, %temporary, %y) : [index](channel<tile<1xi32>>, buffer, buffer)
+      pipeline.compose @apply[%twice](%state, %y, %temporary) : [index](channel<tile<1xi32>>, buffer, buffer)
     }
-    pipeline.compose @apply(%state, %temporary, %y) : (channel<tile<1xi32>>, buffer, buffer)
+    pipeline.compose @apply[%twice](%state, %temporary, %y) : [index](channel<tile<1xi32>>, buffer, buffer)
   }
 }
 

@@ -19,6 +19,7 @@
 #include "loom/ops/channel/ops.h"
 #include "loom/ops/func/ops.h"
 #include "loom/ops/special_values.h"
+#include "loom/pass/interpreter.h"
 #include "loom/pass/report.h"
 #include "loom/pass/value_facts.h"
 #include "loom/rewrite/callable.h"
@@ -280,13 +281,6 @@ static iree_status_t loom_pipeline_realization_clone_workers(
   loom_function_version_owner_t* owner =
       loom_target_pass_capability_function_version_owner(capability);
   realization->version_owner = owner;
-  IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
-      pass->arena, realization->invocations.worker_count,
-      sizeof(*realization->worker_versions),
-      (void**)&realization->worker_versions));
-  memset(realization->worker_versions, 0,
-         realization->invocations.worker_count *
-             sizeof(*realization->worker_versions));
   if (versions->target_context_capacity >=
       LOOM_TARGET_CONTEXT_ORDINAL_INVALID) {
     return iree_make_status(
@@ -309,6 +303,9 @@ static iree_status_t loom_pipeline_realization_clone_workers(
   }
   uint32_t next_name = 0;
   for (iree_host_size_t i = 0; i < realization->invocations.worker_count; ++i) {
+    const loom_target_function_version_t* source_version =
+        realization->worker_versions[i];
+    realization->worker_versions[i] = NULL;
     if (!callback->has_worker_body(callback->user_data, i)) {
       realization->instances[i] = (loom_pipeline_worker_materialization_t){0};
       // Name ordinals follow source workers, including descriptor-only roles.
@@ -316,9 +313,6 @@ static iree_status_t loom_pipeline_realization_clone_workers(
       continue;
     }
     loom_pipeline_worker_t* worker = &realization->workers[i];
-    const loom_target_function_version_t* source_version =
-        loom_target_function_version_snapshot_at(
-            versions, loom_func_call_callee(worker->source->call).symbol_id);
     loom_string_id_t name = LOOM_STRING_ID_INVALID;
     do {
       char text[48];
@@ -424,7 +418,7 @@ static const loom_target_facts_t* loom_pipeline_realization_child_target(
   return version ? version->function_target_facts : NULL;
 }
 
-// Key for the constants substituted before analyzing a multi-block worker.
+// Constants shared by occurrences of one worker before physical selection.
 // Channel identities and physical storage still belong to each occurrence.
 typedef struct loom_pipeline_worker_key_t {
   // Original calls and their invocation-local operand facts.
@@ -468,11 +462,45 @@ static bool loom_pipeline_worker_key_equal(const void* context,
   return true;
 }
 
-// Occurrence facts can make whole branches unreachable in a shared worker
-// definition. Establish that program before channel, movement, and physical
-// planning: assumptions inside a dead branch need not hold for this caller.
+// Schedule an invocation's worker in isolation. The outer pass still owns
+// the construction facts needed by subsequent workers.
+static iree_status_t loom_pipeline_schedule_worker(
+    loom_pass_t* pass, loom_module_t* module, loom_func_like_t function,
+    const loom_target_function_version_t* source,
+    loom_target_function_version_t** out_version) {
+  const loom_target_pass_state_t* state = loom_target_pass_capability_state(
+      loom_target_pass_capability_from_pass(pass));
+  loom_target_function_version_t* version = NULL;
+  IREE_RETURN_IF_ERROR(
+      iree_arena_allocate(pass->arena, sizeof(*version), (void**)&version));
+  *version = *source;
+  version->base.function = function;
+  version->representation_flags &=
+      ~LOOM_TARGET_FUNCTION_REPRESENTATION_FLAG_BOUND_WORKER;
+  version->loop_pipelines = (loom_source_loop_pipeline_list_t){0};
+  loom_function_version_t* handle = &version->base;
+  const loom_function_version_list_t versions = {.values = &handle, .count = 1};
+  const loom_pass_interpreter_options_t options = {
+      .block_pool = pass->arena->block_pool,
+      .diagnostic_emitter = pass->diagnostic_emitter,
+      .environment = *pass->environment,
+      .function_versions = &versions,
+      .report = pass->report,
+      .trace = state->worker_trace,
+  };
+  loom_pass_run_result_t result;
+  IREE_RETURN_IF_ERROR(loom_pass_interpreter_run_function(
+      state->worker_preparation, module, function, &options, &result));
+  *out_version = version;
+  return iree_ok_status();
+}
+
+// A bound scalar can select a schedule or make a branch unreachable. Share
+// the prepared definition before analyzing its channels and DMA, which still
+// depend on each occurrence's own storage and placement.
 static iree_status_t loom_pipeline_realization_prepare_workers(
-    loom_rewriter_t* rewriter, const loom_pipeline_realization_t* realization,
+    loom_pass_t* pass, loom_rewriter_t* rewriter,
+    loom_pipeline_realization_t* realization,
     const loom_target_function_version_snapshot_t* versions,
     loom_func_like_t** out_functions, bool** out_prepared) {
   loom_module_t* module = rewriter->module;
@@ -486,6 +514,10 @@ static iree_status_t loom_pipeline_realization_prepare_workers(
       (void**)&prepared));
   memset(prepared, 0,
          realization->invocations.worker_count * sizeof(*prepared));
+  IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
+      pass->arena, realization->invocations.worker_count,
+      sizeof(*realization->worker_versions),
+      (void**)&realization->worker_versions));
   loom_intern_table_t specializations;
   IREE_RETURN_IF_ERROR(
       loom_intern_table_initialize(rewriter->arena, 0, &specializations));
@@ -506,14 +538,19 @@ static iree_status_t loom_pipeline_realization_prepare_workers(
     functions[i] = loom_func_like_cast(
         module, module->symbols.entries[source.symbol_id].defining_op);
     loom_region_t* body = loom_func_like_body(functions[i]);
-    // Only a multi-block body can need branch pruning before physical
-    // selection. Straight-line captures are materialized in the selected
-    // consuming body.
-    if (body->block_count == 1) {
+    loom_target_function_version_t* version = loom_target_function_version_cast(
+        loom_target_function_version_snapshot_handle_at(versions,
+                                                        source.symbol_id));
+    realization->worker_versions[i] = version;
+    const bool schedule =
+        version &&
+        iree_any_bit_set(version->representation_flags,
+                         LOOM_TARGET_FUNCTION_REPRESENTATION_FLAG_BOUND_WORKER);
+    if (!schedule && body->block_count == 1) {
       continue;
     }
     loom_block_t* entry = loom_region_entry_block(body);
-    bool specialized = false;
+    bool specialized = schedule;
     uint32_t hash = loom_structural_hash_mix_u32(
         loom_structural_hash_initialize(), source.symbol_id);
     for (uint16_t j = 0; j < entry->arg_count; ++j) {
@@ -543,6 +580,8 @@ static iree_status_t loom_pipeline_realization_prepare_workers(
     if (probe.index != UINT32_MAX) {
       // Only the occurrence that created the definition owns its erasure.
       functions[i] = functions[probe.index];
+      realization->worker_versions[i] =
+          realization->worker_versions[probe.index];
       continue;
     }
     status = loom_intern_table_reserve_insert(rewriter->arena, &specializations,
@@ -600,10 +639,15 @@ static iree_status_t loom_pipeline_realization_prepare_workers(
                                                        constant, NULL);
       }
     }
-    if (iree_status_is_ok(status)) {
+    if (iree_status_is_ok(status) && schedule) {
+      status =
+          loom_pipeline_schedule_worker(pass, module, functions[i], version,
+                                        &realization->worker_versions[i]);
+      if (pass->error_diagnostic_count) {
+        break;
+      }
+    } else if (iree_status_is_ok(status)) {
       bool changed = false;
-      const loom_target_function_version_t* version =
-          loom_target_function_version_snapshot_at(versions, source.symbol_id);
       status = loom_cfg_simplify_function(
           rewriter->module, functions[i],
           version ? version->function_target_facts : NULL, rewriter->arena,
@@ -663,37 +707,13 @@ iree_status_t loom_pipeline_realize(
   if (!valid) {
     return iree_ok_status();
   }
-  loom_rewriter_t rewriter;
-  loom_rewriter_initialize(&rewriter, module, pass->arena);
-  loom_func_like_t* functions = NULL;
-  bool* prepared = NULL;
-  iree_status_t status = loom_pipeline_realization_prepare_workers(
-      &rewriter, &realization, &versions, &functions, &prepared);
-  if (iree_status_is_ok(status)) {
-    status = loom_pipeline_invocations_analyze_workers(
-        module, &realization.invocations, functions, pass->diagnostic_emitter,
-        pass->arena, &realization.workers, &valid);
-  }
-  if (iree_status_is_ok(status) && valid) {
-    status = loom_pipeline_realize_invocations(
-        pass, module, &realization.invocations, realization.workers, &versions,
-        callback);
-  }
-  for (iree_host_size_t i = 0;
-       iree_status_is_ok(status) && i < realization.invocations.worker_count;
-       ++i) {
-    if (prepared[i]) {
-      status = loom_rewriter_erase(&rewriter, functions[i].op);
-    }
-  }
-  loom_rewriter_deinitialize(&rewriter);
-  return status;
+  return loom_pipeline_realize_invocations(
+      pass, module, &realization.invocations, &versions, callback);
 }
 
 iree_status_t loom_pipeline_realize_invocations(
     loom_pass_t* pass, loom_module_t* module,
     const loom_pipeline_invocations_t* invocations,
-    loom_pipeline_worker_t* workers,
     const loom_target_function_version_snapshot_t* versions,
     const loom_pipeline_realization_callback_t* callback) {
   const loom_pipeline_invocation_t* root = invocations->entries[0];
@@ -702,13 +722,22 @@ iree_status_t loom_pipeline_realize_invocations(
       .facts = root->facts,
       .resources = *root->resources,
       .invocations = *invocations,
-      .workers = workers,
   };
   loom_rewriter_t rewriter;
   loom_rewriter_initialize(&rewriter, module, pass->arena);
-  iree_status_t status =
-      loom_pipeline_realization_report(pass, module, &realization);
-  bool valid = true;
+  loom_func_like_t* functions = NULL;
+  bool* prepared = NULL;
+  iree_status_t status = loom_pipeline_realization_prepare_workers(
+      pass, &rewriter, &realization, versions, &functions, &prepared);
+  bool valid = !pass->error_diagnostic_count;
+  if (iree_status_is_ok(status) && valid) {
+    status = loom_pipeline_invocations_analyze_workers(
+        module, &realization.invocations, functions, pass->diagnostic_emitter,
+        pass->arena, &realization.workers, &valid);
+  }
+  if (iree_status_is_ok(status) && valid) {
+    status = loom_pipeline_realization_report(pass, module, &realization);
+  }
   if (iree_status_is_ok(status) && valid) {
     status =
         callback->select(callback->user_data, module, &realization, &valid);
@@ -809,6 +838,13 @@ iree_status_t loom_pipeline_realize_invocations(
       status = callback->entry(callback->user_data, &rewriter, &realization);
     }
     loom_function_version_owner_prune_erased(realization.version_owner);
+  }
+  for (iree_host_size_t i = 0;
+       iree_status_is_ok(status) && i < realization.invocations.worker_count;
+       ++i) {
+    if (prepared[i]) {
+      status = loom_rewriter_erase(&rewriter, functions[i].op);
+    }
   }
   loom_pass_value_fact_owner_invalidate(pass->value_facts);
   loom_pass_mark_changed(pass);

@@ -92,6 +92,7 @@ loom_cc_library(
         "//loom/src/loom/ops:special_values",
         "//loom/src/loom/ops/channel",
         "//loom/src/loom/ops/func",
+        "//loom/src/loom/pass:interpreter",
         "//loom/src/loom/pass:report",
         "//loom/src/loom/pass:types",
         "//loom/src/loom/pass:value_facts",

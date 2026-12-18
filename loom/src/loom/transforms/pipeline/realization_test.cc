@@ -97,10 +97,6 @@ class PipelineRealizationTest : public ::testing::Test {
         module_, source_version_.base.function, &facts_, &resources_, nullptr,
         0, {}, {}, &arena_, &invocations_, &valid));
     ASSERT_TRUE(valid);
-    IREE_ASSERT_OK(loom_pipeline_invocations_analyze_workers(
-        module_, &invocations_, nullptr, {}, &arena_, &source_workers_,
-        &valid));
-    ASSERT_TRUE(valid);
     loom_function_version_owner_initialize(&arena_, &versions_);
     IREE_ASSERT_OK(
         loom_function_version_owner_append(&versions_, &source_version_.base));
@@ -185,7 +181,8 @@ class PipelineRealizationTest : public ::testing::Test {
     auto* self = static_cast<PipelineRealizationTest*>(data);
     EXPECT_EQ(self->emitted_, 0u);
     EXPECT_EQ(realization->instances, nullptr);
-    EXPECT_EQ(realization->workers, self->source_workers_);
+    EXPECT_EQ(realization->worker_versions[0], &self->worker_version_);
+    EXPECT_EQ(realization->worker_versions[1], &self->worker_version_);
     ++self->selected_;
     *valid = true;
     return iree_ok_status();
@@ -269,8 +266,7 @@ class PipelineRealizationTest : public ::testing::Test {
         .user_data = this,
     };
     IREE_ASSERT_OK(loom_pipeline_realize_invocations(
-        &pass_, module_, &invocations_, source_workers_, &snapshot_,
-        &callback));
+        &pass_, module_, &invocations_, &snapshot_, &callback));
     EXPECT_EQ(selected_, 1u);
     EXPECT_EQ(emitted_, size_t(has_body_[0]) + size_t(has_body_[1]));
     EXPECT_EQ(programmed_, 1u);
@@ -302,8 +298,6 @@ class PipelineRealizationTest : public ::testing::Test {
   loom_pipeline_resources_t resources_;
   // Retained analysis owner with closed source proofs.
   loom_pipeline_invocations_t invocations_;
-  // Two source occurrences sharing one immutable worker function.
-  loom_pipeline_worker_t* source_workers_ = nullptr;
   // Stable source entry identity.
   loom_target_function_version_t source_version_ = {};
   // Stable source worker identity.
