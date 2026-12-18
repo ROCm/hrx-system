@@ -133,8 +133,13 @@ iree_string_view_t loom_aie4_plan_index(
     return IREE_SV("an offset word on an admitted SRAM tile");
   }
   const loom_xdna_tile_coordinate_t coord = {(uint16_t)column, (uint16_t)row};
-  const uint32_t limit =
-      loom_xdna_array_tile_facts(family, coord)->memory.local_capacity;
+  const loom_xdna_tile_memory_facts_t* memory =
+      &loom_xdna_array_tile_facts(family, coord)->memory;
+  // Controller reads address the data window in the tile's configuration
+  // aperture. The memory tile has a nonzero prefix before its first byte.
+  const uint32_t base = loom_xdna_array_tile_address(
+      family, coord, memory->data_configuration_offset);
+  const uint32_t limit = memory->local_capacity;
   const uint64_t count = segmented ? records / period : 1;
   *index = (loom_aie4_shim_index_t){0};
   if (segmented) {
@@ -168,7 +173,7 @@ iree_string_view_t loom_aie4_plan_index(
           words + (count - 1) * index->words_stride >= limit) {
         return IREE_SV("aligned length words in tile SRAM");
       }
-      index->words_address = loom_xdna_array_tile_address(family, coord, words);
+      index->words_address = base + words;
     } else if (attributes.count != fields - 2) {
       return IREE_SV("words_offset and words_stride together");
     }
@@ -186,6 +191,6 @@ iree_string_view_t loom_aie4_plan_index(
       task->span > shim->address_maximum - external) {
     return IREE_SV("aligned displacement words and a bounded shim traversal");
   }
-  index->offset_address = loom_xdna_array_tile_address(family, coord, offset);
+  index->offset_address = base + offset;
   return iree_string_view_empty();
 }
