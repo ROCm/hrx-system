@@ -127,6 +127,7 @@ static uint64_t loom_low_allocation_active_capacity_peak(
 
 iree_status_t loom_low_allocation_active_capacity_prefix_units(
     const loom_low_allocation_active_capacity_t* capacity,
+    const loom_low_descriptor_set_t* descriptor_set,
     const loom_liveness_analysis_t* liveness,
     const loom_low_allocation_unit_liveness_t* unit_liveness,
     const loom_low_placement_table_t* placement,
@@ -139,13 +140,18 @@ iree_status_t loom_low_allocation_active_capacity_prefix_units(
   IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
       scratch_arena, point_count, sizeof(*deltas), (void**)&deltas));
   memset(deltas, 0, point_count * sizeof(*deltas));
+  const uint32_t storage_key =
+      loom_low_reg_class_storage_key(descriptor_set, descriptor_reg_class_id);
+  bool has_flexible_interval = false;
   for (loom_value_ordinal_t ordinal = 0; ordinal < liveness->value_count;
        ++ordinal) {
     const loom_liveness_interval_t* interval =
         loom_liveness_interval_for_value_ordinal(liveness, ordinal);
     if (!interval ||
         !loom_low_allocation_live_range_interval_is_allocatable(interval) ||
-        interval->value_class.register_class_id != descriptor_reg_class_id) {
+        loom_low_reg_class_storage_key(
+            descriptor_set, interval->value_class.register_class_id) !=
+            storage_key) {
       continue;
     }
     const uint16_t limit =
@@ -153,6 +159,7 @@ iree_status_t loom_low_allocation_active_capacity_prefix_units(
             ->operand_constraints_by_interval[interval - liveness->intervals]
             .addressable_unit_count;
     if (limit == 0 || limit > addressable_unit_count) {
+      has_flexible_interval = true;
       continue;
     }
     const uint32_t start =
@@ -163,7 +170,9 @@ iree_status_t loom_low_allocation_active_capacity_prefix_units(
     deltas[end] -= interval->unit_count;
   }
   const uint64_t peak =
-      loom_low_allocation_active_capacity_peak(deltas, point_count);
+      has_flexible_interval
+          ? loom_low_allocation_active_capacity_peak(deltas, point_count)
+          : 0;
   iree_arena_checkpoint_restore(&checkpoint);
   *out_units = (uint16_t)iree_min(peak, addressable_unit_count);
   return iree_ok_status();

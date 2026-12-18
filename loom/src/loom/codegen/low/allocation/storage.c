@@ -789,24 +789,9 @@ bool loom_low_allocation_storage_reg_classes_share(
     const loom_low_descriptor_set_t* descriptor_set, uint16_t lhs_reg_class_id,
     uint16_t rhs_reg_class_id) {
   IREE_ASSERT_ARGUMENT(descriptor_set);
-  if (lhs_reg_class_id == rhs_reg_class_id) {
-    return true;
-  }
-  if (lhs_reg_class_id >= descriptor_set->reg_class_count ||
-      rhs_reg_class_id >= descriptor_set->reg_class_count) {
-    return false;
-  }
-  const bool lhs_is_explicit =
-      loom_low_reg_class_uses_explicit_physical_registers(
-          &descriptor_set->reg_classes[lhs_reg_class_id]);
-  const bool rhs_is_explicit =
-      loom_low_reg_class_uses_explicit_physical_registers(
-          &descriptor_set->reg_classes[rhs_reg_class_id]);
-  if (lhs_is_explicit || rhs_is_explicit) {
-    return lhs_is_explicit && rhs_is_explicit;
-  }
-  return loom_low_reg_class_storage_key(descriptor_set, lhs_reg_class_id) ==
-         loom_low_reg_class_storage_key(descriptor_set, rhs_reg_class_id);
+  return lhs_reg_class_id == rhs_reg_class_id ||
+         loom_low_reg_class_storage_key(descriptor_set, lhs_reg_class_id) ==
+             loom_low_reg_class_storage_key(descriptor_set, rhs_reg_class_id);
 }
 
 bool loom_low_allocation_storage_assignment_classes_share(

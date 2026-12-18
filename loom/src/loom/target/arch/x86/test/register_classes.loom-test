@@ -16,6 +16,29 @@ low.func.decl target<x86.avx_vnni.core> @avx_vnni_absent_zmm(%input: reg<x86.zmm
 
 // ====
 
+// The two VEX products require low ordinals while 30 ZMM registers remain
+// live. XMM and YMM compete for the same low half of the ZMM bank.
+// RUN: emit low-allocation-query @mixed_width_products values=%wide,%y,%x,%y_square,%x_square spill-count
+x86.target<avx512> @target
+
+low.func.def target<x86.avx512.core>(@target) @mixed_width_products(%wide: reg<x86.zmm x30>, %base: reg<x86.gpr64>) -> (reg<x86.zmm x30>, reg<x86.ymm>, reg<x86.xmm>) asm {
+  %y = vmovdqu32.load.ymm %base {disp32 = 0}
+  %y_square = vpmulld.ymm %y, %y
+  %x = vmovdqu32.load.xmm %base {disp32 = 32}
+  %x_square = vpmulld.xmm %x, %x
+  return %wide, %y_square, %x_square
+}
+
+// ----
+spills: 0
+value %wide: x86.zmm -> physical_register[2:30]
+value %y: x86.ymm -> physical_register[0:1]
+value %x: x86.xmm -> physical_register[1:1]
+value %y_square: x86.ymm -> physical_register[0:1]
+value %x_square: x86.xmm -> physical_register[1:1]
+
+// ====
+
 // Eight masks cross the block boundary together. K is unspillable, so this
 // succeeds only when the complete abstract register set remains allocatable.
 // RUN: emit low-allocation-json @x86_avx512_eight_live_k_values output=none

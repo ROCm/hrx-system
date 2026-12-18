@@ -22,6 +22,7 @@
 #include "loom/codegen/low/allocation/preference.h"
 #include "loom/codegen/low/allocation/scalar_packing.h"
 #include "loom/codegen/low/allocation/spill_plan.h"
+#include "loom/codegen/low/allocation/storage.h"
 #include "loom/codegen/low/allocation/storage_lease.h"
 #include "loom/codegen/low/allocation/target_constraints.h"
 #include "loom/codegen/low/allocation/unit_liveness.h"
@@ -100,10 +101,11 @@ typedef struct loom_low_allocation_search_context_t {
 static inline uint32_t loom_low_allocation_search_preferred_minimum(
     const loom_low_allocation_search_context_t* context,
     const loom_low_allocation_class_capacity_t* capacity) {
-  if (IREE_UNLIKELY(context->prefix_units &&
-                    capacity->descriptor_reg_class_id ==
-                        context->packed_prefix.descriptor_reg_class_id &&
-                    capacity->max_units > context->packed_prefix.unit_count)) {
+  if (IREE_UNLIKELY(context->prefix_units) &&
+      capacity->max_units > context->packed_prefix.unit_count &&
+      loom_low_allocation_storage_reg_classes_share(
+          context->descriptor_set, capacity->descriptor_reg_class_id,
+          context->packed_prefix.descriptor_reg_class_id)) {
     return context->prefix_units;
   }
   return 0;

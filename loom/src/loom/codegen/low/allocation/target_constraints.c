@@ -575,16 +575,19 @@ void loom_low_allocation_register_prefix_record_miss(
   if (!capacity->is_operand_limited ||
       capacity->location_kind !=
           LOOM_LOW_ALLOCATION_LOCATION_PHYSICAL_REGISTER ||
-      reg_class->alias_set_id ||
       loom_low_reg_class_uses_explicit_physical_registers(reg_class) ||
-      (prefix->unit_count && (prefix->descriptor_reg_class_id != class_id ||
-                              prefix->unit_count != capacity->max_units))) {
+      (prefix->unit_count &&
+       (prefix->unit_count != capacity->max_units ||
+        !loom_low_allocation_storage_reg_classes_share(
+            descriptor_set, prefix->descriptor_reg_class_id, class_id)))) {
     *prefix = (loom_low_allocation_register_prefix_t){
         .descriptor_reg_class_id = LOOM_LOW_REG_CLASS_NONE};
     return;
   }
-  prefix->descriptor_reg_class_id = class_id;
-  prefix->unit_count = (uint16_t)capacity->max_units;
+  if (!prefix->unit_count) {
+    prefix->descriptor_reg_class_id = class_id;
+    prefix->unit_count = (uint16_t)capacity->max_units;
+  }
 }
 
 static iree_status_t loom_low_allocation_target_constraints_resolve_budgets(
