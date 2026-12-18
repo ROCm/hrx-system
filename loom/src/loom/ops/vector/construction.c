@@ -1904,6 +1904,67 @@ iree_status_t loom_vector_normalize_coordinates(loom_op_t* op,
   return loom_vector_apply_coordinates(op, rewriter, coordinates);
 }
 
+// Flattening a complete table of row inserts needs one concat operand per
+// row. Order the operands by destination, leaving the producers (including
+// memory reads) where they ran. Older writes to a row have no effect.
+static iree_status_t loom_vector_flatten_rows(
+    loom_op_t* op, loom_rewriter_t* rewriter, const loom_op_t* insert,
+    loom_type_t input_type, loom_type_t result_type, bool* out_changed) {
+  const uint8_t rank = loom_type_rank(input_type);
+  if (rank < 2 || !loom_type_is_all_static(input_type) ||
+      loom_vector_insert_indices(insert).count != 0 ||
+      loom_vector_insert_static_indices(insert).count != rank - 1) {
+    return iree_ok_status();
+  }
+  const int64_t width = loom_type_dim_static_size_at(input_type, rank - 1);
+  if (width == 0) {
+    return iree_ok_status();
+  }
+  const int64_t rows = loom_type_dim_static_size_at(result_type, 0) / width;
+  if (rows <= 0 || rows > UINT16_MAX) {
+    return iree_ok_status();
+  }
+  loom_value_id_t* parts = NULL;
+  IREE_RETURN_IF_ERROR(loom_value_fact_table_value_id_scratch(
+      rewriter->fact_table, (iree_host_size_t)rows, &parts));
+  for (int64_t i = 0; i < rows; ++i) {
+    parts[i] = LOOM_VALUE_ID_INVALID;
+  }
+  int64_t remaining = rows;
+  while (remaining != 0) {
+    if (!insert || !loom_vector_insert_isa(insert)) {
+      return iree_ok_status();
+    }
+    const loom_attribute_t indices = loom_vector_insert_static_indices(insert);
+    if (indices.count != rank - 1 ||
+        !loom_vector_static_indices_are_proven_in_bounds(input_type, indices)) {
+      return iree_ok_status();
+    }
+    int64_t row = 0;
+    for (uint8_t axis = 0; axis < indices.count; ++axis) {
+      row = row * loom_type_dim_static_size_at(input_type, axis) +
+            indices.i64_array[axis];
+    }
+    if (parts[row] == LOOM_VALUE_ID_INVALID) {
+      parts[row] = loom_vector_insert_value(insert);
+      --remaining;
+    }
+    insert = loom_rewriter_value_defining_op(rewriter,
+                                             loom_vector_insert_dest(insert));
+  }
+
+  loom_builder_set_before(&rewriter->builder, op);
+  const loom_value_id_t checkpoint = loom_rewriter_value_checkpoint(rewriter);
+  loom_op_t* replacement = NULL;
+  IREE_RETURN_IF_ERROR(loom_vector_concat_build(
+      &rewriter->builder, /*axis=*/0, parts, (uint16_t)rows, result_type,
+      op->location, &replacement));
+  IREE_RETURN_IF_ERROR(loom_vector_replace_single_result_with_new_op(
+      op, rewriter, replacement, checkpoint));
+  *out_changed = true;
+  return iree_ok_status();
+}
+
 static iree_status_t loom_vector_flatten_constructor(loom_op_t* op,
                                                      loom_rewriter_t* rewriter,
                                                      bool* out_changed) {
@@ -1924,6 +1985,10 @@ static iree_status_t loom_vector_flatten_constructor(loom_op_t* op,
     return iree_ok_status();
   }
   loom_op_t* producer = loom_rewriter_value_defining_op(rewriter, input);
+  if (producer && loom_vector_insert_isa(producer)) {
+    return loom_vector_flatten_rows(op, rewriter, producer, input_type,
+                                    result_type, out_changed);
+  }
   if (!producer || !loom_vector_from_elements_isa(producer)) {
     return iree_ok_status();
   }

@@ -173,6 +173,10 @@ static iree_status_t loom_low_schedule_resolve_descriptor(
   node->schedule_class_id = descriptor_view->schedule_class_id;
   node->schedule_class = loom_low_schedule_model_schedule_class(
       state->target.schedule_model, descriptor_view);
+  if (iree_any_bit_set(descriptor_view->instruction_class_flags,
+                       LOOM_LOW_INSTRUCTION_CLASS_FLAG_REGISTER_STAGE)) {
+    node->flags |= LOOM_LOW_SCHEDULE_NODE_FLAG_REGISTER_STAGE;
+  }
   if (op->operand_count != 0 &&
       iree_any_bit_set(descriptor_view->instruction_class_flags,
                        LOOM_LOW_INSTRUCTION_CLASS_FLAG_REGISTER_MOVE) &&
@@ -1717,6 +1721,12 @@ iree_status_t loom_low_schedule_build_dependencies(
             state->nodes[producer_node].block_index == node->block_index) {
           state->nodes[node_index].flags |=
               LOOM_LOW_SCHEDULE_NODE_FLAG_LOCAL_SSA_INPUT;
+          if (iree_any_bit_set(node->flags,
+                               LOOM_LOW_SCHEDULE_NODE_FLAG_REGISTER_STAGE) &&
+              loom_low_const_isa(state->nodes[producer_node].op)) {
+            state->nodes[producer_node].flags |=
+                LOOM_LOW_SCHEDULE_NODE_FLAG_REGISTER_STAGE;
+          }
           const uint16_t descriptor_operand_index =
               descriptor != NULL ? descriptor_operand_indices[operand_index]
                                  : LOOM_LOW_ID_NONE;

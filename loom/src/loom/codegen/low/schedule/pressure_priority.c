@@ -192,7 +192,15 @@ loom_low_schedule_ready_keys_t loom_low_schedule_pressure_ready_keys(
   return (loom_low_schedule_ready_keys_t){
       .values =
           {
-              [LOOM_LOW_SCHEDULE_READY_VIEW_SOURCE] = node_index,
+              // Bank assembly follows the last payload producer in Low.
+              // Deferring its first write until then could keep an entire
+              // bank live in ordinary registers. Nominate ready partial
+              // writes and their setup, preserving all graph dependencies.
+              [LOOM_LOW_SCHEDULE_READY_VIEW_SOURCE] =
+                  iree_any_bit_set(node->flags,
+                                   LOOM_LOW_SCHEDULE_NODE_FLAG_REGISTER_STAGE)
+                      ? 0
+                      : node_index,
               [LOOM_LOW_SCHEDULE_READY_VIEW_PRESSURE] =
                   loom_low_schedule_pressure_ready_key(state, pressure_state,
                                                        node_index),

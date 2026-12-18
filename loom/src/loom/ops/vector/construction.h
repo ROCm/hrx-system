@@ -23,6 +23,29 @@ static inline bool loom_vector_literal_splat_isa(const loom_op_t* op) {
   return loom_vector_splati_isa(op) || loom_vector_splatf_isa(op);
 }
 
+// Preserving the original pieces lets a target fill a matrix operand
+// incrementally. All other users require an ordinary vector payload.
+static inline bool loom_vector_concat_constructs_rhs(
+    const loom_module_t* module, const loom_op_t* op) {
+  if (op->operand_count <= 2) {
+    return false;
+  }
+  const loom_value_id_t payload = loom_vector_concat_result(op);
+  const loom_use_t* use =
+      loom_value_single_use(loom_module_value(module, payload));
+  const loom_op_t* user = use ? loom_use_user_op(*use) : NULL;
+  return user && loom_vector_fragment_isa(user) &&
+         loom_vector_fragment_data(user) == payload &&
+         loom_vector_fragment_role(user) == LOOM_VECTOR_ROLE_RHS;
+}
+
+// Normalizes empty and singleton partitions, then pairs adjacent inputs
+// when their extents are static. This includes matrix operands preserved
+// during canonicalization for targets with direct incremental writes.
+iree_status_t loom_vector_balance_concat(loom_op_t* op,
+                                         loom_rewriter_t* rewriter,
+                                         bool* out_changed);
+
 // Plain vector payloads can be reinterpreted in row-major lane order.
 // Address elements have target-dependent widths and cannot be operands of
 // scalar.bitcast.

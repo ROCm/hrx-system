@@ -124,3 +124,34 @@ low.func.def target<amd.xdna.aie4.core>(@core) @mutate(%held: reg<aie4.dj x7>, %
 // ----
 spills: 0
 materialized traffic: stores=1 reloads=1
+
+// ====
+
+// Three Y registers remain. Completing the first bank write before
+// forming the second line frees the scratch pair needed for the bias.
+// RUN: emit low-allocation-query @stage_pair strategy=resource-stall spill-free=compare-traffic spill-count
+
+aie4.target<core> @core
+
+low.func.def target<amd.xdna.aie4.core>(@core) @stage_pair(%held: reg<aie4.x x10>, %source: reg<aie4.p>) -> (reg<aie4.x x10>, reg<aie4.i>, reg<aie4.za>) asm {
+  %left = load.y %source, 0
+  %right = load.y %source, 384
+  %first = vadd.32.y %left, %right
+  %x = load.y %source, 128
+  %y = load.y %source, 256
+  %delta = vsub.32.y %x, %y
+  %mask = vband.y %x, %y
+  %bias = vadd.32.y %x, %mask
+  %scaled = vadd.32.y %x, %x
+  %masked = vband.y %delta, %scaled
+  %second = vadd.32.y %bias, %masked
+  %start = mov.i 0
+  %mode = mov.intmode 2
+  %next, %prefix = stage.za %start, %first, %mode
+  %end, %panel = stage.za %next, %second, %mode
+  return %held, %end, %panel
+}
+
+// ----
+spills: 0
+materialized traffic: stores=0 reloads=0

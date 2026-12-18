@@ -17,6 +17,19 @@ Compilation and report inspection need no GPU. Execution examples use an AMDGPU
 device compatible with `gfx11-generic`; use one compatible target consistently
 when adapting the commands to another device.
 
+For a matrix whose rows are computed as they are loaded, see the
+[AIE4 weight-bank example](../targets/xdna.md#compute-a-panel-while-filling-the-weight-bank).
+It uses the same depth control with full unrolling. A row stays a vector
+when it is inserted into a larger table and the completed table is
+flattened. The target can then consume those vectors incrementally.
+
+In Loom C++, a reusable helper takes a `loom::type::index depth` argument
+and applies `[[loom::unroll, loom::pipeline(depth)]]` to its counted loop.
+To sweep one imported module, declare the caller's config with
+`[[loom::config("read_ahead")]] extern const loom::type::index read_ahead;`
+and supply `--config=read_ahead=2` at compilation. Initializing the C++
+constant in that translation unit fixes its value during import.
+
 ## Choose the control that describes the experiment
 
 | Intent | Loop policy |

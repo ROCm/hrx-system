@@ -586,6 +586,14 @@ static bool loom_scf_region_branch_tail_ops_match(
             loom_module_value_type(rewriter->module, candidate_operands[i]))) {
       return false;
     }
+    // An encoded alias supplies the storage interpretation needed to lower
+    // its payload, e.g. a matrix bank assembled differently on each path.
+    // Join the interpreted values when the payload producers differ.
+    if (loom_type_is_encoding(reference_type) &&
+        loom_traits_are_value_alias(reference_tail->traits) &&
+        reference_operands[0] != candidate_operands[0]) {
+      return false;
+    }
     // Selecting between distinct storage roots erases the single-root facts
     // needed by later memory lowering. Selecting an aggregate/root or
     // coordinate on an access path similarly hides the branch-local relation

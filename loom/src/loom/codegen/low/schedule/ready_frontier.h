@@ -23,7 +23,7 @@ extern "C" {
 #define LOOM_LOW_SCHEDULE_READY_COPY_CAPACITY 24u
 
 typedef enum loom_low_schedule_ready_view_e {
-  // Stable source-order fallback.
+  // Stable source-order fallback, with eager register staging under pressure.
   LOOM_LOW_SCHEDULE_READY_VIEW_SOURCE = 0,
   // Candidate-local register-pressure relief.
   LOOM_LOW_SCHEDULE_READY_VIEW_PRESSURE = 1,

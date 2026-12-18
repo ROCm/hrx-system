@@ -57,8 +57,22 @@ iree_status_t loom_vector_variadic_concat_to_binary_rewrite_op(
     return iree_ok_status();
   }
 
-  IREE_RETURN_IF_ERROR(loom_vector_concat_canonicalize(op, rewriter));
-  *out_rewritten = true;
+  return loom_vector_balance_concat(op, rewriter, out_rewritten);
+}
+
+// Give the target first choice of an incremental or native variadic
+// construction. When it needs pairs, retain the ordinary balanced tree.
+static iree_status_t loom_vector_legalize_rhs_concat(
+    const loom_target_legalizer_entry_t* entry,
+    loom_target_legalization_context_t* context, loom_op_t* op,
+    loom_target_legalizer_result_t* out_result) {
+  bool rewritten = false;
+  if (loom_vector_concat_constructs_rhs(context->module, op)) {
+    IREE_RETURN_IF_ERROR(
+        loom_vector_balance_concat(op, context->rewriter, &rewritten));
+  }
+  out_result->action = rewritten ? LOOM_TARGET_LEGALIZER_ACTION_REWRITTEN
+                                 : LOOM_TARGET_LEGALIZER_ACTION_NO_COMMENT;
   return iree_ok_status();
 }
 
@@ -1620,6 +1634,10 @@ static iree_status_t loom_vector_legalize_workgroup_reduce(
 }
 
 static const loom_target_legalizer_rule_t kVectorLegalizerRules[] = {
+    {
+        .root_kind = LOOM_OP_VECTOR_CONCAT,
+        .legalize = loom_vector_legalize_rhs_concat,
+    },
     {
         .root_kind = LOOM_OP_VECTOR_IOTA,
         .legalize = loom_vector_legalize_descriptor,

@@ -41,8 +41,30 @@ kernel.def @rows() {
   %initial = vector.load %results[0, 0] : view<2x64xi32> -> vector<64xi32>
   %init = vector.fragment<init> %initial shape [%unit, %n] : vector<64xi32>
   %first, %second = scf.for %step = [%begin to %steps step %unit](%wrap = %uniform : vector<64xi32>, %clamp = %init : vector<64xi32>) -> (vector<64xi32>, vector<64xi32>) {
-    %packed = vector.load %panels[%step, 0] : view<3x4096xi8> -> vector<4096xi8>
-    %b = vector.fragment<rhs> %packed shape [%k, %n] using {schema = %b_schema : encoding<schema>} : vector<4096xi8>
+    // The first matrix is prepacked. Decode offsets in subsequent matrices:
+    // each stored byte or nibble has its sign bit flipped.
+    %first_panel = index.cmp eq, %step, %begin : index
+    %b = scf.if %first_panel -> (vector<4096xi8>) {
+      %packed = vector.load %panels[%step, 0] : view<3x4096xi8> -> vector<4096xi8>
+      %direct = vector.fragment<rhs> %packed shape [%k, %n] using {schema = %b_schema : encoding<schema>} : vector<4096xi8>
+      scf.yield %direct : vector<4096xi8>
+    } else {
+      %parts = buffer.view %weights[%origin] : buffer -> view<3x32x128xi8>
+      %count = index.constant 32 : index
+      %empty = vector.splati 0 : vector<32x128xi8>
+      %byte = vector.splati -128 : vector<128xi8>
+      %both = vector.splati -120 : vector<128xi8>
+      %mask = scf.select %nibbles, %both, %byte : vector<128xi8>
+      %data = scf.for %i = [%begin to %count step %unit](%bank = %empty : vector<32x128xi8>) -> (vector<32x128xi8>) unroll {
+        %codes = vector.load %parts[%step, %i, 0] : view<3x32x128xi8> -> vector<128xi8>
+        %line = vector.xori %codes, %mask : vector<128xi8>
+        %next = vector.insert %line into %bank[%i] : vector<128xi8>, vector<32x128xi8>
+        scf.yield %next : vector<32x128xi8>
+      }
+      %flat = vector.bitcast %data : vector<32x128xi8> to vector<4096xi8>
+      %decoded = vector.fragment<rhs> %flat shape [%k, %n] using {schema = %b_schema : encoding<schema>} : vector<4096xi8>
+      scf.yield %decoded : vector<4096xi8>
+    }
     // Byte signedness can change between rows without loading the panel again.
     %other = vector.fragment<rhs> %b shape [%k, %n] using {schema = %opposite : encoding<schema>} : vector<4096xi8>
     %right = scf.select %nibbles, %b, %other : vector<4096xi8>
@@ -120,7 +142,13 @@ func.def @reference(%rows: buffer, %weights: buffer, %output: buffer, %scales: b
         %wide = scalar.extsi %acc : i32 to i64
         %sum = scf.for %j = [%begin to %n step %unit](%total = %wide : i64) -> (i64) {
           %input = view.load %inputs[%step, %row, %j] : view<3x2x64xi8> -> i8
-          %weight = view.load %panels[%step, %col, %j] : view<3x64x64xi8> -> i8
+          %code = view.load %panels[%step, %col, %j] : view<3x64x64xi8> -> i8
+          %byte = scalar.constant -128 : i8
+          %both = scalar.constant -120 : i8
+          %mask = scf.select %nibbles, %both, %byte : i8
+          %decoded = scalar.xori %code, %mask : i8
+          %direct = index.cmp eq, %step, %begin : index
+          %weight = scf.select %direct, %code, %decoded : i8
           %a0, %a1 = func.call @decode(%input, %second, %nibbles) : (i8, i1, i1) -> (i64, i64)
           %b0, %b1 = func.call @decode(%weight, %weight_unsigned, %nibbles) : (i8, i1, i1) -> (i64, i64)
           %lower = scalar.fmai %a0, %b0, %total : i64

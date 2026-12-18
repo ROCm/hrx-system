@@ -42,13 +42,16 @@ def _schema(element, k):
     )
 
 
-def _panel_load(descriptor, address_pointer, mode, element, k, payload, element_bytes):
-    stage = descriptor("load.za")
+def _panel_rules(descriptor, address_pointer, mode, element, k):
+    load = descriptor("load.za")
+    stage = descriptor("stage.za")
+    carrier, element_bytes = ("bf16", 2) if element == "bf16" else ("i8", 1)
     lanes = _PANEL_BYTES // element_bytes
+    payload = Vector(carrier, lanes=lanes)
     memory = replace(
         indexed_memory(
             SourceMemoryOperation.LOAD,
-            stage,
+            load,
             element_byte_count=element_bytes,
             vector_lane_count=lanes,
         ),
@@ -62,61 +65,108 @@ def _panel_load(descriptor, address_pointer, mode, element, k, payload, element_
     pointer = ValueRef.temporary("pointer")
     index = ValueRef.temporary("index")
     control = ValueRef.temporary("mode")
-    emits = [
-        *address_pointer(memory, ValueRef.source_memory_byte_offset(), pointer),
+    setup = (
         constant(descriptor("mov.i"), index, 0),
         constant(descriptor("mov.intmode"), control, mode),
+    )
+    loads = [
+        *address_pointer(memory, ValueRef.source_memory_byte_offset(), pointer),
+        *setup,
     ]
-    # Each load increments both the SRAM pointer and the staging index.
-    # Their def-use chains order the partial writes up to activation.
-    for part in range(_PANEL_BYTES // _PART_BYTES):
-        updated = {
-            field: ValueRef.temporary(f"{field}_{part}")
-            for field in ("dst_out", "ptr_out", "za")
+    writes = list(setup)
+    # Both instructions advance the bank cursor. Only the memory form
+    # advances an SRAM pointer. Activation consumes the last partial write.
+    count = _PANEL_BYTES // _PART_BYTES
+    for part in range(count):
+        results = {
+            field: ValueRef.temporary(f"{field}_{part}") for field in ("dst_out", "za")
         }
-        emits.append(
+        advanced = ValueRef.temporary(f"ptr_out_{part}")
+        loads.append(
             EmitDescriptorOp(
-                descriptor=stage,
+                descriptor=load,
                 operands={"dst": index, "ptr": pointer, "crIntMMode": control},
-                results=updated,
-                result_types={field: DescriptorResultType() for field in updated},
+                results={**results, "ptr_out": advanced},
+                result_types={
+                    field: DescriptorResultType() for field in (*results, "ptr_out")
+                },
                 immediates={"imm": _PART_BYTES},
                 source_memory=memory,
                 form=DescriptorEmitForm.OP,
             )
         )
-        pointer, index = updated["ptr_out"], updated["dst_out"]
-    activate = descriptor("activate.zb.i4" if k == 2 * _COLUMN_BYTES else "activate.zb")
-    emits.append(
-        EmitDescriptorOp(
-            descriptor=activate,
-            results={"zb": ValueRef.result("result", source_node="fragment")},
-            operands={"za": updated["za"]},
-            result_types={"zb": DescriptorResultType()},
-            form=DescriptorEmitForm.OP,
+        writes.append(
+            EmitDescriptorOp(
+                descriptor=stage,
+                operands={
+                    "dst": index,
+                    "src": ValueRef.operand("inputs", element=part),
+                    "crIntMMode": control,
+                },
+                results=results,
+                result_types={field: DescriptorResultType() for field in results},
+                form=DescriptorEmitForm.OP,
+            )
         )
+        pointer, index = advanced, results["dst_out"]
+    activate = EmitDescriptorOp(
+        descriptor=descriptor(
+            "activate.zb.i4" if k == 2 * _COLUMN_BYTES else "activate.zb"
+        ),
+        results={"zb": ValueRef.result("result", source_node="fragment")},
+        operands={"za": results["za"]},
+        result_types={"zb": DescriptorResultType()},
+        form=DescriptorEmitForm.OP,
+    )
+    fragment = SourceNode.exclusive_user(
+        "fragment",
+        source_op=vector.vector_fragment,
+        parent_result=ValueRef.result("result"),
+        node_operand=ValueRef.operand("data"),
+        guards=(
+            Guard.enum_attr_equals("role", "rhs"),
+            Guard.value_i64_range("rows", k, k),
+            Guard.value_i64_range("columns", _COLUMNS, _COLUMNS),
+            Guard.value_storage_operand_schema("result", _schema(element, k)),
+        ),
     )
     # Consume the interpretation at the read, even when a later store
     # overwrites the SRAM payload before the first use of the fragment.
-    return DescriptorRule(
+    yield DescriptorRule(
         source_op=vector.vector_load,
-        descriptor=stage,
-        source_nodes=(
-            SourceNode.exclusive_user(
-                "fragment",
-                source_op=vector.vector_fragment,
-                parent_result=ValueRef.result("result"),
-                node_operand=ValueRef.operand("data"),
-                guards=(
-                    Guard.enum_attr_equals("role", "rhs"),
-                    Guard.value_i64_range("rows", k, k),
-                    Guard.value_i64_range("columns", _COLUMNS, _COLUMNS),
-                    Guard.value_storage_operand_schema("result", _schema(element, k)),
-                ),
-            ),
-        ),
+        descriptor=load,
+        source_nodes=(fragment,),
         guards=access_guards(memory, payload),
-        emit=emits,
+        emit=(*loads, activate),
+    )
+    line = Vector(carrier, lanes=_PART_BYTES // element_bytes)
+    yield DescriptorRule(
+        source_op=vector.vector_concat,
+        descriptor=stage,
+        source_nodes=(fragment,),
+        guards=(
+            Guard.i64_range("axis", 0, 0),
+            Guard.operand_segment_count("inputs", count),
+            Guard.value_type("result", payload),
+            *(Guard.value_type("inputs", line, element=i) for i in range(count)),
+        ),
+        emit=(*writes, activate),
+    )
+    # A Low producer can return an already activated bank. Attach
+    # its first interpretation without moving it through SRAM. The
+    # producer must stage and activate in the mode of this schema.
+    yield ValueAliasRule(
+        source_op=vector.vector_fragment,
+        source=ValueRef.operand("data"),
+        result=ValueRef.result("result"),
+        guards=(
+            Guard.enum_attr_equals("role", "rhs"),
+            Guard.value_i64_range("rows", k, k),
+            Guard.value_i64_range("columns", _COLUMNS, _COLUMNS),
+            Guard.value_type("data", payload),
+            Guard.value_storage_operand_schema("result", _schema(element, k)),
+            Guard.value_no_storage_schema("data"),
+        ),
     )
 
 
@@ -130,27 +180,7 @@ def panel_rules(descriptor, address_pointer):
         (3, "i8", _COLUMN_BYTES),
         (2, "bf16", _COLUMN_BYTES // 2),
     ):
-        carrier, element_bytes = ("bf16", 2) if element == "bf16" else ("i8", 1)
-        payload = Vector(carrier, lanes=_PANEL_BYTES // element_bytes)
-        yield _panel_load(
-            descriptor, address_pointer, mode, element, k, payload, element_bytes
-        )
-        # A Low producer can return an already activated bank. Attach
-        # its first interpretation without moving it through SRAM. The
-        # producer must stage and activate in the mode of this schema.
-        yield ValueAliasRule(
-            source_op=vector.vector_fragment,
-            source=ValueRef.operand("data"),
-            result=ValueRef.result("result"),
-            guards=(
-                Guard.enum_attr_equals("role", "rhs"),
-                Guard.value_i64_range("rows", k, k),
-                Guard.value_i64_range("columns", _COLUMNS, _COLUMNS),
-                Guard.value_type("data", payload),
-                Guard.value_storage_operand_schema("result", _schema(element, k)),
-                Guard.value_no_storage_schema("data"),
-            ),
-        )
+        yield from _panel_rules(descriptor, address_pointer, mode, element, k)
 
     # Byte signedness changes only the multiply control. Four-bit sign
     # planes belong to the loaded state, so changing them requires a new load.

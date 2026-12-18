@@ -226,6 +226,8 @@ class Operation:
     stream_read: bool = False
     # The immediate is resolved against the linked worker's immutable data.
     read_only_address: bool = False
+    # Native work class when register and memory effects alone are ambiguous.
+    instruction_class: d.InstructionClass | None = None
 
 
 def _locks() -> Iterator[Operation]:
@@ -1017,6 +1019,7 @@ _OPERATIONS = (
         "VMOV_alu_mv_mv_mv_y_to_zz_idx_mI_idx_pm_E2",
         (Register("dst_out", "i"), Register("za", "za")),
         (Register("dst", "i"), Register("src", "y"), Register("crIntMMode", "intmode")),
+        instruction_class=d.InstructionClass.REGISTER_STAGE,
     ),
     Operation(
         "load.za",
@@ -1114,10 +1117,19 @@ _OPERATIONS = (
         for kind, form in _MMAC.items()
         for op in (
             Operation(
-                f"mmul.{kind}", form, _PRODUCT, _FACTORS, (("acc_src", "acc_dst"),)
+                f"mmul.{kind}",
+                form,
+                _PRODUCT,
+                _FACTORS,
+                (("acc_src", "acc_dst"),),
+                instruction_class=d.InstructionClass.MATRIX,
             ),
             Operation(
-                f"mmac.{kind}", form, _PRODUCT, (Register("acc_src", "dm"), *_FACTORS)
+                f"mmac.{kind}",
+                form,
+                _PRODUCT,
+                (Register("acc_src", "dm"), *_FACTORS),
+                instruction_class=d.InstructionClass.MATRIX,
             ),
         )
     ),
@@ -1550,8 +1562,8 @@ def _descriptors():
             instruction_classes = (d.InstructionClass.BRANCH,)
         elif op.lock:
             instruction_classes = (d.InstructionClass.SCALAR_ALU,)
-        elif op.form in _MMAC.values():
-            instruction_classes = (d.InstructionClass.MATRIX,)
+        elif op.instruction_class is not None:
+            instruction_classes = (op.instruction_class,)
         else:
             instruction_classes = () if op.access_bits else (d.InstructionClass.OTHER,)
         flags = ()
