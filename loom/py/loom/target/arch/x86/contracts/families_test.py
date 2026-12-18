@@ -1096,8 +1096,6 @@ def test_packed_products_preserve_native_instruction_priority() -> None:
             if width == 128 and bits == 64:
                 packet = Vector("i64", lanes=2)
             rule = _packet_rule(fragment, vector.vector_muli, packet)
-            assert _value_type_guard(rule, "lhs") == packet
-            assert _value_type_guard(rule, "rhs") == packet
             if bits == 64 and width < 512:
                 native = _packet_rule(
                     X86_AVX512_CONTRACT_FRAGMENT,
@@ -1245,7 +1243,7 @@ def test_avx2_composes_missing_shifts_for_both_carriers() -> None:
             Guard.value_i64_range("rhs", 63, 63),
             Guard.value_exact_i64("rhs"),
             Guard.uniform_element_origin_type("rhs", Scalar("i64")),
-            Guard.value_type("lhs", _integer_packet(64, width)),
+            Guard.value_type("result", _integer_packet(64, width)),
         ]
 
 

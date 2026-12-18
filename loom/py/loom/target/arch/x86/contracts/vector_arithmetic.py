@@ -24,9 +24,6 @@ from loom.target.arch.x86.contracts.rule_builders import (
 from loom.target.arch.x86.contracts.rule_builders import (
     full_vector_type as _full_vector_type,
 )
-from loom.target.arch.x86.contracts.rule_builders import (
-    value_type_guards as _typed_guards,
-)
 from loom.target.arch.x86.vector_families import (
     AVX2_BITWISE_FAMILIES,
     AVX2_CARRIER_VECTOR_BIT_WIDTHS,
@@ -128,25 +125,7 @@ def direct_vector_family_rules(
                     DescriptorRule(
                         source_op=source_ops[family.source_operation],
                         descriptor=descriptor,
-                        guards=(
-                            *(
-                                (Guard.descriptor_available(descriptor),)
-                                if descriptor.feature_mask_words
-                                else ()
-                            ),
-                            *_typed_guards(
-                                ("lhs", "rhs", "result"), carrier.value_type
-                            ),
-                            Guard.low_value_register_class(
-                                "lhs", carrier.register_class
-                            ),
-                            Guard.low_value_register_class(
-                                "rhs", carrier.register_class
-                            ),
-                            Guard.low_value_register_class(
-                                "result", carrier.register_class
-                            ),
-                        ),
+                        guards=carrier.arithmetic_guards(descriptor),
                         emit=(
                             _op_emit(
                                 descriptor=descriptor,
@@ -189,9 +168,7 @@ def _bitwise_vector_family_rules(
                     source_op=_BITWISE_SOURCE_OPS[source_operation],
                     descriptor=descriptor,
                     guards=(
-                        *_typed_guards(("lhs", "rhs", "result"), value_type),
-                        Guard.low_value_register_class("lhs", register_class),
-                        Guard.low_value_register_class("rhs", register_class),
+                        Guard.value_type("result", value_type),
                         Guard.low_value_register_class("result", register_class),
                     ),
                     emit=(
@@ -260,15 +237,7 @@ def _immediate_shift_rules(
                     priority=2,
                     guards=(
                         Guard.value_exact_i64("rhs"),
-                        *(
-                            (Guard.descriptor_available(descriptor),)
-                            if descriptor.feature_mask_words
-                            else ()
-                        ),
-                        *_typed_guards(
-                            ("lhs", "rhs", "result"),
-                            carrier.value_type,
-                        ),
+                        *carrier.arithmetic_guards(descriptor),
                         Guard.value_i64_range("rhs", 0, family.element.bit_width - 1),
                     ),
                     emit=(
@@ -332,15 +301,7 @@ def _xmm_count_shift_rules(
                         Guard.uniform_element_origin_type(
                             "rhs", Scalar(family.element.name)
                         ),
-                        *(
-                            (Guard.descriptor_available(descriptor),)
-                            if descriptor.feature_mask_words
-                            else ()
-                        ),
-                        *_typed_guards(
-                            ("lhs", "rhs", "result"),
-                            carrier.value_type,
-                        ),
+                        *carrier.arithmetic_guards(descriptor),
                     ),
                     emit=(
                         *normalization,
@@ -393,7 +354,7 @@ def _avx2_qword_extrema_rules(
             rules.append(
                 DescriptorRule(
                     source_op=source_op,
-                    guards=_typed_guards(("lhs", "rhs", "result"), carrier.value_type),
+                    guards=carrier.arithmetic_guards(),
                     emit=program.emits,
                 )
             )
@@ -471,6 +432,9 @@ def avx512_vector_arithmetic_rules(
             vector_bit_widths=AVX512_VECTOR_BIT_WIDTHS,
             integer_families=AVX512_INTEGER_BINARY_FAMILIES,
             float_families=AVX512_FLOAT_BINARY_FAMILIES,
+            # Try full-width native operations before narrow compositions.
+            # More specific immediate forms still take precedence.
+            priority=1,
         ),
         *direct_vector_family_rules(
             descriptor_lookup,

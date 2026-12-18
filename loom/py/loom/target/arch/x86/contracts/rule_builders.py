@@ -51,6 +51,19 @@ class VectorCarrier:
     register_class: str
     value_type: TypePattern
 
+    def arithmetic_guards(
+        self, descriptor: Descriptor | None = None
+    ) -> tuple[Guard, ...]:
+        """Match a numeric payload shared by the inputs and result via SameType."""
+        guards = [Guard.value_type("result", self.value_type)]
+        # An exact numeric vector type fixes its register class. A lane range
+        # can also include widths with no carrier, such as three bytes.
+        if self.value_type.minimum_lanes is not None:
+            guards.append(Guard.low_value_register_class("result", self.register_class))
+        if descriptor is not None and descriptor.feature_mask_words:
+            guards.append(Guard.descriptor_available(descriptor))
+        return tuple(guards)
+
 
 def emit_descriptor_op(
     *,
