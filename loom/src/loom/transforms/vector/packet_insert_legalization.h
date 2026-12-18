@@ -14,8 +14,12 @@
 extern "C" {
 #endif
 
+// Planning visits the components of one dynamic insert in lane order,
+// starting at offset zero. If the expansion fits, construction visits the
+// same components in the same order. Both walks can share work across adjacent
+// components and charge for it only where it is first materialized.
 typedef struct loom_vector_packet_insert_materializer_t {
-  // Opaque state passed to the materializer callbacks.
+  // Caller-owned state scoped to one insertion.
   void* user_data;
   // Returns the maximum number of IR operations emitted when dynamically
   // inserting into |result_type| at the given logical lane offset. Zero means

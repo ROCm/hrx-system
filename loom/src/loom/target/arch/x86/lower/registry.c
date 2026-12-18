@@ -778,7 +778,7 @@ static bool loom_x86_avx512_source_vector_carrier_supported(
                                                         &register_class);
 }
 
-static const uint16_t kX86Avx2VectorPacketBitCounts[] = {256u, 128u, 64u};
+static const uint16_t kX86Avx2VectorPacketBitCounts[] = {256u, 128u, 64u, 32u};
 static const uint16_t kX86Avx2VectorPacketLaneCounts[] = {32u, 16u, 8u, 4u, 2u};
 static const loom_target_vector_packet_lane_limit_t
     kX86Avx2VectorPacketStructuralLaneLimits[] = {
@@ -819,7 +819,7 @@ static const loom_target_bitstream_policy_t kX86Avx2BitstreamPolicy = {
 };
 
 static const uint16_t kX86Avx512VectorPacketBitCounts[] = {512u, 256u, 128u,
-                                                           64u};
+                                                           64u, 32u};
 static const uint16_t kX86Avx512VectorPacketLaneCounts[] = {64u, 32u, 16u,
                                                             8u,  4u,  2u};
 static const loom_target_vector_packet_lane_limit_t

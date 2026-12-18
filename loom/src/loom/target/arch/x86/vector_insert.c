@@ -16,124 +16,95 @@
 #include "loom/ops/vector/ops.h"
 #include "loom/transforms/vector/packet_insert_legalization.h"
 
-// Selects the smallest native integer carrier that covers |lane_count| lanes
-// with the same physical lane width as |result_type|. Predicate payloads use
-// byte ordinals so their compare has a native packed representation.
-static bool loom_x86_dynamic_insert_ordinal_type(
-    const loom_target_vector_packet_policy_t* policy, loom_type_t result_type,
-    uint32_t lane_count, loom_type_t* out_ordinal_type) {
-  *out_ordinal_type = (loom_type_t){0};
-  const loom_scalar_type_t result_element = loom_type_element_type(result_type);
-  const int32_t result_element_bit_count =
-      result_element == LOOM_SCALAR_TYPE_INDEX ? policy->index_bit_count
-      : result_element == LOOM_SCALAR_TYPE_OFFSET
-          ? policy->offset_bit_count
-          : loom_scalar_type_bitwidth(result_element);
-  const uint32_t result_bit_count =
-      result_element_bit_count > 0
-          ? lane_count * (uint32_t)result_element_bit_count
-          : 0;
-
-  uint32_t selected_bit_count = UINT32_MAX;
-  int32_t element_bit_count = 0;
-  if (result_element != LOOM_SCALAR_TYPE_I1) {
-    for (uint8_t i = 0; i < policy->native_bit_count_count; ++i) {
-      if (policy->native_bit_counts[i] == result_bit_count) {
-        selected_bit_count = result_bit_count;
-        element_bit_count = result_element_bit_count;
-        break;
-      }
-    }
-  }
-  static const uint8_t kOrdinalElementBitCounts[] = {8u, 16u, 32u, 64u};
-  if (element_bit_count == 0) {
-    for (iree_host_size_t i = 0; i < IREE_ARRAYSIZE(kOrdinalElementBitCounts);
-         ++i) {
-      const uint32_t candidate_element_bit_count = kOrdinalElementBitCounts[i];
-      const uint32_t candidate_bit_count =
-          lane_count * candidate_element_bit_count;
-      for (uint8_t j = 0; j < policy->native_bit_count_count; ++j) {
-        if (policy->native_bit_counts[j] == candidate_bit_count &&
-            candidate_bit_count < selected_bit_count) {
-          selected_bit_count = candidate_bit_count;
-          element_bit_count = (int32_t)candidate_element_bit_count;
-        }
-      }
-    }
-  }
-  if (element_bit_count == 0) {
-    return false;
-  }
-
-  loom_scalar_type_t ordinal_element = LOOM_SCALAR_TYPE_NONE;
-  switch (element_bit_count) {
+// The packet owner has already established a physical register carrier.
+// Use an equal-width integer compare so the mask can blend the payload
+// directly, including a subregister. Predicates use byte comparisons.
+static loom_scalar_type_t loom_x86_insert_ordinal_type(loom_type_t type) {
+  switch (loom_scalar_type_bitwidth(loom_type_element_type(type))) {
+    case 1:
     case 8:
-      ordinal_element = LOOM_SCALAR_TYPE_I8;
-      break;
+      return LOOM_SCALAR_TYPE_I8;
     case 16:
-      ordinal_element = LOOM_SCALAR_TYPE_I16;
-      break;
+      return LOOM_SCALAR_TYPE_I16;
     case 32:
-      ordinal_element = LOOM_SCALAR_TYPE_I32;
-      break;
-    case 64:
-      ordinal_element = LOOM_SCALAR_TYPE_I64;
-      break;
+      return LOOM_SCALAR_TYPE_I32;
     default:
-      return false;
+      return LOOM_SCALAR_TYPE_I64;
   }
-
-  *out_ordinal_type =
-      loom_type_shaped_1d(LOOM_TYPE_VECTOR, ordinal_element,
-                          loom_dim_pack_static(lane_count), /*encoding_id=*/0);
-  return true;
 }
 
-static bool loom_x86_dynamic_insert_position_requires_guard(
-    const loom_target_legalization_context_t* context,
-    loom_type_t ordinal_type) {
-  return loom_scalar_type_bitwidth(loom_type_element_type(ordinal_type)) <
-         context->vector_packet_policy->index_bit_count;
+// One insertion has a single payload and position. An irregular tail can
+// change the broadcast width without changing the position's ordinal window.
+typedef struct loom_x86_insert_broadcasts_t {
+  // Packet width in lanes, or zero before the first packet.
+  uint32_t lane_count;
+  // Absolute lane represented by comparison ordinal zero.
+  uint32_t origin;
+  // Bounded scalar position relative to origin.
+  loom_value_id_t distance;
+  // Broadcast of distance to lane_count lanes.
+  loom_value_id_t positions;
+  // Broadcast of the replacement payload.
+  loom_value_id_t values;
+} loom_x86_insert_broadcasts_t;
+
+enum {
+  LOOM_X86_INSERT_REBASE = 1u << 0,
+  LOOM_X86_INSERT_RESIZE = 1u << 1,
+};
+
+// Reserve the sign bit for positions outside the window. A packet that
+// straddles a boundary starts a window at its first lane.
+static uint8_t loom_x86_insert_advance(loom_x86_insert_broadcasts_t* broadcasts,
+                                       uint32_t lane_offset,
+                                       uint32_t lane_count, int32_t bits) {
+  const uint64_t window = UINT64_C(1) << (bits - 1);
+  const uint32_t local = (uint32_t)(lane_offset & (window - 1));
+  const uint32_t origin =
+      local + lane_count <= window ? lane_offset - local : lane_offset;
+  uint8_t changes = 0;
+  if (!broadcasts->lane_count || broadcasts->origin != origin) {
+    changes |= LOOM_X86_INSERT_REBASE;
+    broadcasts->origin = origin;
+  }
+  if (broadcasts->lane_count != lane_count) {
+    changes |= LOOM_X86_INSERT_RESIZE;
+    broadcasts->lane_count = lane_count;
+  }
+  return changes;
 }
 
-// Reports the exact operation count used by shared component planning. Native
-// vectors use an ordinal mask; predicate payloads require two additional
-// bitwise operations.
 static uint8_t loom_x86_dynamic_insert_operation_count(
     void* user_data, const loom_target_legalization_context_t* context,
     loom_type_t result_type, uint32_t lane_offset) {
-  (void)user_data;
+  (void)context;
   if (loom_type_is_scalar(result_type)) {
     return 3u;
   }
-  const int64_t lane_count_i64 =
-      loom_type_rank(result_type) == 1 && loom_type_is_all_static(result_type)
-          ? loom_type_dim_static_size_at(result_type, 0)
-          : 0;
-  const uint32_t lane_count = lane_count_i64 > 0 && lane_count_i64 <= UINT32_MAX
-                                  ? (uint32_t)lane_count_i64
-                                  : 0;
-  loom_type_t ordinal_type = {0};
-  if (lane_count == 0 || !loom_x86_dynamic_insert_ordinal_type(
-                             context->vector_packet_policy, result_type,
-                             lane_count, &ordinal_type)) {
-    return 0;
-  }
+  const uint32_t lane_count =
+      (uint32_t)loom_type_dim_static_size_at(result_type, 0);
   if (lane_count == 1) {
     return 5u;
   }
-  const int32_t ordinal_element_bit_count =
-      loom_scalar_type_bitwidth(loom_type_element_type(ordinal_type));
-  const uint8_t ordinal_mask_operation_count =
-      8u + (ordinal_element_bit_count < 32 ? 1u : 0u) +
-      (loom_type_element_type(result_type) == LOOM_SCALAR_TYPE_I1 ? 2u : 0u);
-  const uint8_t local_position_operation_count = lane_offset == 0 ? 0u : 2u;
-  const uint8_t range_guard_operation_count =
-      loom_x86_dynamic_insert_position_requires_guard(context, ordinal_type)
-          ? (lane_offset == 0 ? 4u : 7u)
-          : 0u;
-  return ordinal_mask_operation_count + local_position_operation_count +
-         range_guard_operation_count;
+  // Each packet needs ordinals, a comparison and a select. Charge for
+  // forming the two broadcasts only where construction will emit them.
+  loom_x86_insert_broadcasts_t* broadcasts = user_data;
+  const int32_t bits =
+      loom_scalar_type_bitwidth(loom_x86_insert_ordinal_type(result_type));
+  uint8_t count =
+      loom_type_element_type(result_type) == LOOM_SCALAR_TYPE_I1 ? 5u : 3u;
+  const uint8_t changes =
+      loom_x86_insert_advance(broadcasts, lane_offset, lane_count, bits);
+  if (changes & LOOM_X86_INSERT_REBASE) {
+    count += 1u + (bits < 64 ? 3u : 0u) + (broadcasts->origin ? 2u : 0u);
+  }
+  if (changes) {
+    ++count;
+  }
+  if (changes & LOOM_X86_INSERT_RESIZE) {
+    ++count;
+  }
+  return count;
 }
 
 static iree_status_t loom_x86_materialize_dynamic_scalar_insert(
@@ -160,48 +131,72 @@ static iree_status_t loom_x86_materialize_dynamic_scalar_insert(
   return iree_ok_status();
 }
 
-// Clears a narrowed ordinal comparison when the original signed index is
-// outside this component. Unsigned bounds reject negative indices and prevent
-// values separated by the narrow integer period from aliasing a valid lane.
-static iree_status_t loom_x86_materialize_dynamic_insert_range_guard(
+// Saturate the full unsigned distance before narrowing. Underflow and distant
+// lanes map to an ordinal with the sign bit set.
+static iree_status_t loom_x86_materialize_insert_distance(
     loom_target_legalization_context_t* context, loom_value_id_t position,
-    uint32_t lane_offset, uint32_t lane_count, loom_type_t condition_type,
-    loom_value_id_t condition, loom_location_id_t location,
-    loom_value_id_t* out_condition) {
+    uint32_t origin, loom_scalar_type_t element, loom_location_id_t location,
+    loom_value_id_t* out_distance) {
   loom_builder_t* builder = &context->rewriter->builder;
-  const loom_type_t index_type =
-      loom_module_value_type(context->module, position);
-  loom_op_t* upper_op = NULL;
-  IREE_RETURN_IF_ERROR(loom_index_constant_build(
-      builder, loom_attr_i64((int64_t)lane_offset + lane_count), index_type,
-      location, &upper_op));
-  loom_op_t* below_upper_op = NULL;
-  IREE_RETURN_IF_ERROR(loom_index_cmp_build(
-      builder, LOOM_INDEX_CMP_PREDICATE_ULT, position,
-      loom_index_constant_result(upper_op), location, &below_upper_op));
-  loom_value_id_t in_range = loom_index_cmp_result(below_upper_op);
-  if (lane_offset != 0) {
-    loom_op_t* lower_op = NULL;
-    IREE_RETURN_IF_ERROR(loom_index_constant_build(
-        builder, loom_attr_i64(lane_offset), index_type, location, &lower_op));
-    loom_op_t* at_or_above_lower_op = NULL;
-    IREE_RETURN_IF_ERROR(loom_index_cmp_build(
-        builder, LOOM_INDEX_CMP_PREDICATE_UGE, position,
-        loom_index_constant_result(lower_op), location, &at_or_above_lower_op));
-    loom_op_t* in_range_op = NULL;
-    IREE_RETURN_IF_ERROR(loom_scalar_andi_build(
-        builder, loom_index_cmp_result(at_or_above_lower_op), in_range,
-        loom_type_scalar(LOOM_SCALAR_TYPE_I1), location, &in_range_op));
-    in_range = loom_scalar_andi_result(in_range_op);
+  const int32_t bits = loom_scalar_type_bitwidth(element);
+  const loom_type_t position_type = loom_type_scalar(LOOM_SCALAR_TYPE_I64);
+  loom_op_t* cast_op = NULL;
+  IREE_RETURN_IF_ERROR(loom_index_cast_build(
+      builder, position, loom_module_value_type(context->module, position),
+      position_type, location, &cast_op));
+  loom_value_id_t distance = loom_index_cast_result(cast_op);
+  if (origin != 0) {
+    loom_op_t* origin_op = NULL;
+    IREE_RETURN_IF_ERROR(loom_scalar_constant_build(
+        builder, loom_attr_i64(origin), position_type, location, &origin_op));
+    loom_op_t* relative_op = NULL;
+    IREE_RETURN_IF_ERROR(
+        loom_scalar_subi_build(builder, /*instance_flags=*/0, distance,
+                               loom_scalar_constant_result(origin_op),
+                               position_type, location, &relative_op));
+    distance = loom_scalar_subi_result(relative_op);
   }
-  loom_op_t* range_mask_op = NULL;
-  IREE_RETURN_IF_ERROR(loom_vector_splat_build(
-      builder, in_range, condition_type, location, &range_mask_op));
-  loom_op_t* guarded_condition_op = NULL;
-  IREE_RETURN_IF_ERROR(loom_vector_andi_build(
-      builder, condition, loom_vector_splat_result(range_mask_op),
-      condition_type, location, &guarded_condition_op));
-  *out_condition = loom_vector_andi_result(guarded_condition_op);
+  if (bits < 64) {
+    loom_op_t* limit_op = NULL;
+    IREE_RETURN_IF_ERROR(loom_scalar_constant_build(
+        builder, loom_attr_i64(INT64_C(1) << (bits - 1)), position_type,
+        location, &limit_op));
+    loom_op_t* bounded_op = NULL;
+    IREE_RETURN_IF_ERROR(loom_scalar_minui_build(
+        builder, distance, loom_scalar_constant_result(limit_op), position_type,
+        location, &bounded_op));
+    loom_op_t* truncate_op = NULL;
+    IREE_RETURN_IF_ERROR(loom_scalar_trunci_build(
+        builder, loom_scalar_minui_result(bounded_op), position_type,
+        loom_type_scalar(element), location, &truncate_op));
+    distance = loom_scalar_trunci_result(truncate_op);
+  }
+  *out_distance = distance;
+  return iree_ok_status();
+}
+
+static iree_status_t loom_x86_materialize_insert_mask(
+    loom_builder_t* builder, loom_type_t ordinal_type, uint32_t lane_offset,
+    loom_location_id_t location, const loom_x86_insert_broadcasts_t* broadcasts,
+    loom_value_id_t* out_condition) {
+  const uint32_t lane_count = broadcasts->lane_count;
+  // A native packet contains at most 64 byte lanes in a ZMM register.
+  int64_t ordinals[64];
+  for (uint32_t i = 0; i < lane_count; ++i) {
+    ordinals[i] = lane_offset - broadcasts->origin + i;
+  }
+  loom_op_t* lanes_op = NULL;
+  IREE_RETURN_IF_ERROR(loom_vector_constanti_build(
+      builder, ordinals, lane_count, ordinal_type, location, &lanes_op));
+  const loom_type_t condition_type =
+      loom_type_shaped_1d(LOOM_TYPE_VECTOR, LOOM_SCALAR_TYPE_I1,
+                          loom_dim_pack_static(lane_count), 0);
+  loom_op_t* condition_op = NULL;
+  IREE_RETURN_IF_ERROR(loom_vector_cmpi_build(
+      builder, LOOM_VECTOR_CMPI_PREDICATE_EQ, broadcasts->positions,
+      loom_vector_constanti_result(lanes_op), ordinal_type, condition_type,
+      location, &condition_op));
+  *out_condition = loom_vector_cmpi_result(condition_op);
   return iree_ok_status();
 }
 
@@ -214,7 +209,12 @@ static iree_status_t loom_x86_materialize_dynamic_insert_component(
     loom_value_id_t value, loom_value_id_t dest, loom_value_id_t position,
     uint32_t lane_offset, loom_type_t result_type, loom_location_id_t location,
     loom_value_id_t* out_result) {
-  (void)user_data;
+  loom_x86_insert_broadcasts_t* broadcasts = user_data;
+  // Planning and construction visit the same ordered partition. Start
+  // construction with no broadcasts, including after a scalar prefix.
+  if (lane_offset == 0) {
+    broadcasts->lane_count = 0;
+  }
   if (loom_type_is_scalar(result_type)) {
     return loom_x86_materialize_dynamic_scalar_insert(
         context, value, dest, position, lane_offset, result_type, location,
@@ -223,18 +223,8 @@ static iree_status_t loom_x86_materialize_dynamic_insert_component(
 
   const uint32_t lane_count =
       (uint32_t)loom_type_dim_static_size_at(result_type, 0);
-  loom_rewriter_t* rewriter = context->rewriter;
-  loom_builder_t* builder = &rewriter->builder;
+  loom_builder_t* builder = &context->rewriter->builder;
   if (lane_count == 1) {
-    const loom_type_t index_type =
-        loom_module_value_type(context->module, position);
-    loom_op_t* lane_op = NULL;
-    IREE_RETURN_IF_ERROR(loom_index_constant_build(
-        builder, loom_attr_i64(lane_offset), index_type, location, &lane_op));
-    loom_op_t* condition_op = NULL;
-    IREE_RETURN_IF_ERROR(loom_index_cmp_build(
-        builder, LOOM_INDEX_CMP_PREDICATE_EQ, position,
-        loom_index_constant_result(lane_op), location, &condition_op));
     const int64_t zero_index = 0;
     const loom_type_t element_type =
         loom_type_scalar(loom_type_element_type(result_type));
@@ -242,93 +232,46 @@ static iree_status_t loom_x86_materialize_dynamic_insert_component(
     IREE_RETURN_IF_ERROR(loom_vector_extract_build(
         builder, dest, /*indices=*/NULL, /*indices_count=*/0, &zero_index,
         /*static_indices_count=*/1, element_type, location, &previous_op));
-    loom_op_t* selected_op = NULL;
-    IREE_RETURN_IF_ERROR(
-        loom_scf_select_build(builder, loom_index_cmp_result(condition_op),
-                              value, loom_vector_extract_result(previous_op),
-                              element_type, location, &selected_op));
+    loom_value_id_t selected = LOOM_VALUE_ID_INVALID;
+    IREE_RETURN_IF_ERROR(loom_x86_materialize_dynamic_scalar_insert(
+        context, value, loom_vector_extract_result(previous_op), position,
+        lane_offset, element_type, location, &selected));
     loom_op_t* result_op = NULL;
-    IREE_RETURN_IF_ERROR(
-        loom_vector_splat_build(builder, loom_scf_select_result(selected_op),
-                                result_type, location, &result_op));
+    IREE_RETURN_IF_ERROR(loom_vector_splat_build(builder, selected, result_type,
+                                                 location, &result_op));
     *out_result = loom_vector_splat_result(result_op);
     return iree_ok_status();
   }
 
-  loom_type_t ordinal_type = {0};
-  const bool ordinal_type_selected = loom_x86_dynamic_insert_ordinal_type(
-      context->vector_packet_policy, result_type, lane_count, &ordinal_type);
-  IREE_ASSERT_TRUE(ordinal_type_selected);
-  const loom_type_t ordinal_element_type =
-      loom_type_scalar(loom_type_element_type(ordinal_type));
-  const loom_type_t condition_type = loom_type_shaped_1d(
-      LOOM_TYPE_VECTOR, LOOM_SCALAR_TYPE_I1, loom_dim_pack_static(lane_count),
-      /*encoding_id=*/0);
-
-  const int32_t ordinal_element_bit_count =
-      loom_scalar_type_bitwidth(loom_type_element_type(ordinal_type));
-  const loom_type_t position_cast_type =
-      loom_type_scalar(ordinal_element_bit_count == 64 ? LOOM_SCALAR_TYPE_I64
-                                                       : LOOM_SCALAR_TYPE_I32);
-  loom_op_t* position_op = NULL;
-  IREE_RETURN_IF_ERROR(loom_index_cast_build(
-      builder, position, loom_module_value_type(context->module, position),
-      position_cast_type, location, &position_op));
-  loom_value_id_t ordinal_position = loom_index_cast_result(position_op);
-  if (!loom_type_equal(position_cast_type, ordinal_element_type)) {
-    loom_op_t* truncate_op = NULL;
-    IREE_RETURN_IF_ERROR(
-        loom_scalar_trunci_build(builder, ordinal_position, position_cast_type,
-                                 ordinal_element_type, location, &truncate_op));
-    ordinal_position = loom_scalar_trunci_result(truncate_op);
+  const loom_scalar_type_t element = loom_x86_insert_ordinal_type(result_type);
+  const loom_type_t ordinal_type = loom_type_shaped_1d(
+      LOOM_TYPE_VECTOR, element, loom_dim_pack_static(lane_count), 0);
+  const uint8_t changes = loom_x86_insert_advance(
+      broadcasts, lane_offset, lane_count, loom_scalar_type_bitwidth(element));
+  if (changes & LOOM_X86_INSERT_REBASE) {
+    IREE_RETURN_IF_ERROR(loom_x86_materialize_insert_distance(
+        context, position, broadcasts->origin, element, location,
+        &broadcasts->distance));
   }
-  if (lane_offset != 0) {
-    loom_op_t* offset_op = NULL;
-    IREE_RETURN_IF_ERROR(
-        loom_scalar_constant_build(builder, loom_attr_i64(lane_offset),
-                                   ordinal_element_type, location, &offset_op));
-    loom_op_t* local_position_op = NULL;
-    IREE_RETURN_IF_ERROR(loom_scalar_subi_build(
-        builder, /*instance_flags=*/0, ordinal_position,
-        loom_scalar_constant_result(offset_op), ordinal_element_type, location,
-        &local_position_op));
-    ordinal_position = loom_scalar_subi_result(local_position_op);
+  if (changes) {
+    loom_op_t* positions_op = NULL;
+    IREE_RETURN_IF_ERROR(loom_vector_splat_build(
+        builder, broadcasts->distance, ordinal_type, location, &positions_op));
+    broadcasts->positions = loom_vector_splat_result(positions_op);
   }
-
-  loom_op_t* one_op = NULL;
-  IREE_RETURN_IF_ERROR(loom_scalar_constant_build(
-      builder, loom_attr_i64(1), ordinal_element_type, location, &one_op));
-  loom_op_t* relative_base_op = NULL;
-  IREE_RETURN_IF_ERROR(loom_scalar_negi_build(builder, ordinal_position,
-                                              ordinal_element_type, location,
-                                              &relative_base_op));
-  loom_op_t* ordinals_op = NULL;
-  IREE_RETURN_IF_ERROR(
-      loom_vector_iota_build(builder, loom_scalar_negi_result(relative_base_op),
-                             loom_scalar_constant_result(one_op), ordinal_type,
-                             location, &ordinals_op));
-  loom_op_t* zeros_op = NULL;
-  IREE_RETURN_IF_ERROR(
-      loom_vector_splati_build(builder, 0, ordinal_type, location, &zeros_op));
-  loom_op_t* condition_op = NULL;
-  IREE_RETURN_IF_ERROR(loom_vector_cmpi_build(
-      builder, LOOM_VECTOR_CMPI_PREDICATE_EQ,
-      loom_vector_iota_result(ordinals_op), loom_vector_splati_result(zeros_op),
-      ordinal_type, condition_type, location, &condition_op));
-  loom_value_id_t condition = loom_vector_cmpi_result(condition_op);
-  if (loom_x86_dynamic_insert_position_requires_guard(context, ordinal_type)) {
-    IREE_RETURN_IF_ERROR(loom_x86_materialize_dynamic_insert_range_guard(
-        context, position, lane_offset, lane_count, condition_type, condition,
-        location, &condition));
+  if (changes & LOOM_X86_INSERT_RESIZE) {
+    loom_op_t* values_op = NULL;
+    IREE_RETURN_IF_ERROR(loom_vector_splat_build(builder, value, result_type,
+                                                 location, &values_op));
+    broadcasts->values = loom_vector_splat_result(values_op);
   }
-  loom_op_t* values_op = NULL;
-  IREE_RETURN_IF_ERROR(loom_vector_splat_build(builder, value, result_type,
-                                               location, &values_op));
+  loom_value_id_t condition = LOOM_VALUE_ID_INVALID;
+  IREE_RETURN_IF_ERROR(loom_x86_materialize_insert_mask(
+      builder, ordinal_type, lane_offset, location, broadcasts, &condition));
   if (loom_type_element_type(result_type) == LOOM_SCALAR_TYPE_I1) {
     loom_op_t* delta_op = NULL;
     IREE_RETURN_IF_ERROR(loom_vector_xori_build(
-        builder, dest, loom_vector_splat_result(values_op), result_type,
-        location, &delta_op));
+        builder, dest, broadcasts->values, result_type, location, &delta_op));
     loom_op_t* masked_delta_op = NULL;
     IREE_RETURN_IF_ERROR(loom_vector_andi_build(
         builder, loom_vector_xori_result(delta_op), condition, result_type,
@@ -340,43 +283,37 @@ static iree_status_t loom_x86_materialize_dynamic_insert_component(
     *out_result = loom_vector_xori_result(result_op);
   } else {
     loom_op_t* select_op = NULL;
-    IREE_RETURN_IF_ERROR(loom_vector_select_build(
-        builder, condition, loom_vector_splat_result(values_op), dest,
-        result_type, location, &select_op));
+    IREE_RETURN_IF_ERROR(
+        loom_vector_select_build(builder, condition, broadcasts->values, dest,
+                                 result_type, location, &select_op));
     *out_result = loom_vector_select_result(select_op);
   }
   return iree_ok_status();
 }
 
-static const loom_vector_packet_insert_materializer_t
-    kX86DynamicInsertMaterializer = {
-        .operation_count = loom_x86_dynamic_insert_operation_count,
-        .materialize_dynamic = loom_x86_materialize_dynamic_insert_component,
-};
-
-static iree_status_t loom_x86_legalize_dynamic_vector_insert(
+iree_status_t loom_x86_vector_insert_legalize(
     loom_target_legalization_context_t* context, loom_op_t* op,
     bool* out_rewritten) {
-  *out_rewritten = false;
-  const loom_value_slice_t indices = loom_vector_insert_indices(op);
-  const loom_attribute_t static_indices = loom_vector_insert_static_indices(op);
-  const loom_value_id_t value = loom_vector_insert_value(op);
-  const loom_type_t value_type = loom_module_value_type(context->module, value);
+  loom_x86_insert_broadcasts_t broadcasts = {0};
+  const loom_vector_packet_insert_materializer_t materializer = {
+      .user_data = &broadcasts,
+      .operation_count = loom_x86_dynamic_insert_operation_count,
+      .materialize_dynamic = loom_x86_materialize_dynamic_insert_component,
+  };
+  IREE_RETURN_IF_ERROR(loom_vector_packet_legalize_insert(
+      context, op, context->vector_packet_policy, &materializer,
+      out_rewritten));
+  if (*out_rewritten || loom_vector_insert_indices(op).count == 0) {
+    return iree_ok_status();
+  }
+
+  // A whole x86 carrier has static rank one. A verified dynamic insert
+  // into such a carrier has exactly one position and one scalar value.
+  const loom_value_id_t result = loom_vector_insert_result(op);
   const loom_type_t result_type =
-      loom_module_value_type(context->module, loom_vector_insert_result(op));
-  loom_type_t ordinal_type = {0};
-  const uint32_t lane_count =
-      loom_type_rank(result_type) == 1 && loom_type_is_all_static(result_type)
-          ? (uint32_t)loom_type_dim_static_size_at(result_type, 0)
-          : 0;
-  if (indices.count != 1 || static_indices.kind != LOOM_ATTR_I64_ARRAY ||
-      static_indices.count != 1 || static_indices.i64_array[0] != INT64_MIN ||
-      !loom_type_is_scalar(value_type) || lane_count == 0 ||
-      !loom_target_legalization_has_source_vector_carrier(
-          context, result_type, loom_vector_insert_result(op)) ||
-      !loom_x86_dynamic_insert_ordinal_type(context->vector_packet_policy,
-                                            result_type, lane_count,
-                                            &ordinal_type)) {
+      loom_module_value_type(context->module, result);
+  if (!loom_target_legalization_has_source_vector_carrier(context, result_type,
+                                                          result)) {
     return iree_ok_status();
   }
 
@@ -386,26 +323,13 @@ static iree_status_t loom_x86_legalize_dynamic_vector_insert(
       loom_rewriter_value_checkpoint(rewriter);
   loom_value_id_t replacement = LOOM_VALUE_ID_INVALID;
   IREE_RETURN_IF_ERROR(loom_x86_materialize_dynamic_insert_component(
-      /*user_data=*/NULL, context, value, loom_vector_insert_dest(op),
-      indices.values[0], /*lane_offset=*/0, result_type, op->location,
-      &replacement));
+      &broadcasts, context, loom_vector_insert_value(op),
+      loom_vector_insert_dest(op), loom_vector_insert_indices(op).values[0],
+      /*lane_offset=*/0, result_type, op->location, &replacement));
   IREE_RETURN_IF_ERROR(loom_rewriter_preserve_result_names_on_new_values(
       rewriter, op, &replacement, 1, value_checkpoint));
   IREE_RETURN_IF_ERROR(
       loom_rewriter_replace_all_uses_and_erase(rewriter, op, &replacement, 1));
   *out_rewritten = true;
-  return iree_ok_status();
-}
-
-iree_status_t loom_x86_vector_insert_legalize(
-    loom_target_legalization_context_t* context, loom_op_t* op,
-    bool* out_rewritten) {
-  IREE_RETURN_IF_ERROR(loom_vector_packet_legalize_insert(
-      context, op, context->vector_packet_policy,
-      &kX86DynamicInsertMaterializer, out_rewritten));
-  if (!*out_rewritten && loom_vector_insert_indices(op).count != 0) {
-    IREE_RETURN_IF_ERROR(
-        loom_x86_legalize_dynamic_vector_insert(context, op, out_rewritten));
-  }
   return iree_ok_status();
 }
