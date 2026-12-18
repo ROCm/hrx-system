@@ -32,6 +32,8 @@ typedef struct amdf_xdna_kernel_queue_t {
   amdf_atomic_uint32_t publishing;
   // Nonzero while one observer consumes completed command results.
   amdf_atomic_uint32_t retiring;
+  // Mask of the most recently accepted batch. Owned by the publisher.
+  uint32_t controller_mask;
   // Greatest publicly accepted queue-local point.
   amdf_atomic_uint64_t submitted;
   // Greatest accepted point whose native completion and result were checked.
@@ -247,10 +249,15 @@ amdf_status_t AMDF_CALL amdf_xdna_kernel_queue_create(
     const amdf_xdna_kernel_queue_instruction_requirements_t* requirements =
         create_info->next;
     required_features = requirements->features;
-    if ((required_features & ~AMDF_XDNA_INSTRUCTION_FEATURE_LOAD_PDI) != 0 ||
-        (required_features != 0 &&
-         !(amdf_xdna_device_get_profile(device)->execution_capabilities &
-           AMDF_XDNA_EXECUTION_CAPABILITY_ELF_INSTRUCTIONS))) {
+    const amdf_xdna_device_profile_t* profile =
+        amdf_xdna_device_get_profile(device);
+    amdf_xdna_instruction_features_t available =
+        profile->info->instruction.features;
+    if (profile->execution_capabilities &
+        AMDF_XDNA_EXECUTION_CAPABILITY_ELF_INSTRUCTIONS) {
+      available |= AMDF_XDNA_INSTRUCTION_FEATURE_LOAD_PDI;
+    }
+    if ((required_features & ~available) != 0) {
       return amdf_make_api_status(AMDF_STATUS_CODE_UNSUPPORTED);
     }
   }
@@ -341,20 +348,30 @@ amdf_status_t AMDF_CALL amdf_xdna_kernel_queue_create(
 static amdf_status_t amdf_xdna_kernel_queue_validate_command(
     const amdf_xdna_kernel_queue_t* queue,
     const amdf_xdna_device_info_t* device_info,
-    const amdf_xdna_kernel_command_t* command,
+    const amdf_xdna_kernel_command_t* command, uint32_t controller_count,
     amdf_xdna_umd_kernel_command_t* out_command) {
   amdf_memory_t* memory = command->memory;
-  if (memory == NULL || command->reserved != 0 ||
+  if (memory == NULL ||
       memory->scope != amdf_xdna_context_get_memory_scope(queue->context)) {
     return amdf_make_api_status(AMDF_STATUS_CODE_INVALID_ARGUMENT);
   }
   if (command->access_ordinal >= memory->info.access_count ||
       command->byte_length == 0 ||
       command->byte_length > device_info->instruction.maximum_byte_length ||
-      command->byte_length % device_info->instruction.byte_length_granularity !=
-          0 ||
       command->byte_offset > memory->info.byte_length ||
       command->byte_length > memory->info.byte_length - command->byte_offset) {
+    return amdf_make_api_status(AMDF_STATUS_CODE_OUT_OF_RANGE);
+  }
+  uint32_t length = (uint32_t)command->byte_length;
+  if (controller_count) {
+    const uint32_t stride = length / controller_count;
+    if (length % controller_count ||
+        stride % device_info->instruction.address_alignment) {
+      return amdf_make_api_status(AMDF_STATUS_CODE_OUT_OF_RANGE);
+    }
+    length = stride;
+  }
+  if (length % device_info->instruction.byte_length_granularity) {
     return amdf_make_api_status(AMDF_STATUS_CODE_OUT_OF_RANGE);
   }
   const amdf_memory_access_state_t* access =
@@ -375,7 +392,36 @@ static amdf_status_t amdf_xdna_kernel_queue_validate_command(
   }
 
   out_command->instruction_address = instruction_address;
-  out_command->instruction_byte_length = (uint32_t)command->byte_length;
+  out_command->instruction_byte_length = length;
+  out_command->controller_mask = (uint16_t)command->controller_mask;
+  out_command->controller_count = (uint16_t)controller_count;
+  return AMDF_STATUS_OK;
+}
+
+// The group is fixed across an ordered submission. The activated provider
+// guarantees that every admitted controller fits the native indirect packet.
+static amdf_status_t amdf_xdna_kernel_queue_validate_controllers(
+    const amdf_xdna_kernel_queue_t* queue,
+    const amdf_xdna_device_info_t* device_info, uint32_t mask,
+    uint32_t* out_count) {
+  if (!(device_info->instruction.features &
+        AMDF_XDNA_INSTRUCTION_FEATURE_CONTROLLER_GROUPS)) {
+    return amdf_make_api_status(AMDF_STATUS_CODE_UNSUPPORTED);
+  }
+  const uint32_t limit =
+      amdf_xdna_context_get_info(queue->context)->logical_column_count *
+      AMDF_XDNA_CONTROLLER_V1_COUNT_PER_COLUMN;
+  if ((mask >> limit) != 0) {
+    return amdf_make_api_status(AMDF_STATUS_CODE_OUT_OF_RANGE);
+  }
+  uint32_t count = 0;
+  for (uint32_t bits = mask; bits; bits &= bits - 1) {
+    ++count;
+  }
+  if (count < 2) {
+    return amdf_make_api_status(AMDF_STATUS_CODE_INVALID_ARGUMENT);
+  }
+  *out_count = count;
   return AMDF_STATUS_OK;
 }
 
@@ -413,9 +459,19 @@ amdf_status_t AMDF_CALL amdf_xdna_kernel_queue_submit(
   }
   amdf_xdna_umd_kernel_command_t
       commands[AMDF_XDNA_UMD_KERNEL_QUEUE_MAXIMUM_COMMAND_COUNT];
+  const uint32_t mask = submission_info->commands[0].controller_mask;
+  uint32_t controller_count = 0;
+  if (mask) {
+    status = amdf_xdna_kernel_queue_validate_controllers(
+        queue, device_info, mask, &controller_count);
+  }
   for (uint32_t i = 0; i < command_count && amdf_status_is_ok(status); ++i) {
-    status = amdf_xdna_kernel_queue_validate_command(
-        queue, device_info, &submission_info->commands[i], &commands[i]);
+    const amdf_xdna_kernel_command_t* command = &submission_info->commands[i];
+    status =
+        command->controller_mask == mask
+            ? amdf_xdna_kernel_queue_validate_command(
+                  queue, device_info, command, controller_count, &commands[i])
+            : amdf_make_api_status(AMDF_STATUS_CODE_INVALID_ARGUMENT);
   }
   if (!amdf_status_is_ok(status)) {
     return status;
@@ -429,8 +485,13 @@ amdf_status_t AMDF_CALL amdf_xdna_kernel_queue_submit(
   const uint64_t last_submitted =
       amdf_atomic_uint64_load_acquire(&queue->submitted);
   uint64_t retired = amdf_atomic_uint64_load_acquire(&queue->retired);
-  if (last_submitted - retired >=
-          base_queue->info.maximum_pending_submission_count ||
+  // Outstanding controller commands share one set of participants. Use the
+  // checked retirement frontier to admit a change only on an empty queue.
+  const uint32_t pending_limit =
+      mask == queue->controller_mask
+          ? base_queue->info.maximum_pending_submission_count
+          : 1;
+  if (last_submitted - retired >= pending_limit ||
       !amdf_xdna_umd_kernel_queue_has_capacity(queue->umd, command_count)) {
     status = amdf_xdna_umd_kernel_queue_refresh_progress(queue->umd);
     retired = amdf_xdna_kernel_queue_refresh_retirement(queue);
@@ -438,8 +499,7 @@ amdf_status_t AMDF_CALL amdf_xdna_kernel_queue_submit(
       status = amdf_xdna_umd_kernel_queue_query_terminal_status(queue->umd);
     }
     if (amdf_status_is_ok(status) &&
-        (last_submitted - retired >=
-             base_queue->info.maximum_pending_submission_count ||
+        (last_submitted - retired >= pending_limit ||
          !amdf_xdna_umd_kernel_queue_has_capacity(queue->umd, command_count))) {
       status = amdf_make_api_status(AMDF_STATUS_CODE_BUSY);
     }
@@ -455,6 +515,7 @@ amdf_status_t AMDF_CALL amdf_xdna_kernel_queue_submit(
                                                commands, &native_submission);
     if (amdf_status_is_ok(status)) {
       const uint64_t submission = last_submitted + 1;
+      queue->controller_mask = mask;
       amdf_atomic_uint64_store_release(&queue->native_submissions[slot],
                                        native_submission);
       amdf_atomic_uint64_store_release(&queue->submitted, submission);

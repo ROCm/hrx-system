@@ -65,6 +65,31 @@ TEST(ImageTest, RequiresCompatibleControllerPagesAndAddressFields) {
                         Admit(transaction.Build()));
 }
 
+TEST(ImageTest, RequiresConcurrentControllersAndWholeProgramSlots) {
+  auto target = iree_hal_amd_xdna_image_target_aie4(2, 6);
+  auto fixture = ImageFixture::ColumnPrograms();
+  IREE_EXPECT_STATUS_IS(StatusCode::kFailedPrecondition,
+                        Admit(fixture.Build(), target));
+  target.supports_controller_groups = true;
+  IREE_ASSERT_OK(Admit(fixture.Build(), target));
+
+  // A complete single page is not two complete half-page programs.
+  fixture.invocations[0].byte_length = IREE_XDNA_ELF_CONTROLLER_PAGE_SIZE;
+  IREE_EXPECT_STATUS_IS(StatusCode::kInvalidArgument,
+                        Admit(fixture.Build(), target));
+  fixture.allocations[0].flags = 0;
+  IREE_ASSERT_OK(Admit(fixture.Build(), target));
+  fixture.allocations[1].flags |= IREE_XDNA_ELF_ALLOCATION_FLAG_COLUMN_PROGRAMS;
+  IREE_EXPECT_STATUS_IS(StatusCode::kInvalidArgument,
+                        Admit(fixture.Build(), target));
+
+  auto transaction = ImageFixture();
+  transaction.allocations[0].flags =
+      IREE_XDNA_ELF_ALLOCATION_FLAG_COLUMN_PROGRAMS;
+  IREE_EXPECT_STATUS_IS(StatusCode::kInvalidArgument,
+                        Admit(transaction.Build()));
+}
+
 TEST(ImageTest, RetainsSourceAndIndexedRequirements) {
   const ImageFixture fixture;
   auto source = MakeOwnedByteSequence(fixture.Build());

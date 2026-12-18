@@ -41,6 +41,10 @@ iree_status_t iree_hal_amd_xdna_executable_lookup(
 iree_host_size_t iree_hal_amd_xdna_function_binding_count(
     const iree_hal_amd_xdna_function_t* function);
 
+// Immutable native controller set shared by every invocation of the function.
+uint32_t iree_hal_amd_xdna_function_controller_mask(
+    const iree_hal_amd_xdna_function_t* function);
+
 // Queries whether an in-range binding ordinal names a resource.
 bool iree_hal_amd_xdna_function_uses_binding(
     const iree_hal_amd_xdna_function_t* function, uint32_t ordinal);

@@ -672,6 +672,11 @@ iree_host_size_t iree_hal_amd_xdna_function_binding_count(
   return function->record.binding_count;
 }
 
+uint32_t iree_hal_amd_xdna_function_controller_mask(
+    const iree_hal_amd_xdna_function_t* function) {
+  return function->prototype->command.controller_mask;
+}
+
 bool iree_hal_amd_xdna_function_uses_binding(
     const iree_hal_amd_xdna_function_t* function, uint32_t ordinal) {
   return iree_hal_amd_xdna_image_tables_binding(

@@ -37,6 +37,9 @@ struct ImageFixture {
   // dynamic shim descriptor. All unused page bytes are zero-filled by load.
   static ImageFixture Controller();
 
+  // One parallel invocation with independently addressed column programs.
+  static ImageFixture ColumnPrograms();
+
   // Encodes the current rows and exact source ranges into an ELF image.
   std::vector<uint8_t> Build() const;
   // Complete metadata with counts derived from the vectors during Build.

@@ -121,6 +121,18 @@ ImageFixture ImageFixture::Controller() {
   return fixture;
 }
 
+ImageFixture ImageFixture::ColumnPrograms() {
+  ImageFixture fixture = Controller();
+  fixture.header.column_count = 2;
+  fixture.allocations[0].flags = IREE_XDNA_ELF_ALLOCATION_FLAG_COLUMN_PROGRAMS;
+  fixture.entries[0].invocation_count = 1;
+  fixture.invocations.resize(1);
+  fixture.invocations[0].next_invocation = 0;
+  fixture.invocations[0].byte_length = 2 * IREE_XDNA_ELF_CONTROLLER_PAGE_SIZE;
+  fixture.relocations[1].byte_offset += IREE_XDNA_ELF_CONTROLLER_PAGE_SIZE;
+  return fixture;
+}
+
 std::vector<uint8_t> ImageFixture::Build() const {
   auto encoded_header = header;
   encoded_header.allocation_count = allocations.size();

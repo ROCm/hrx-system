@@ -124,6 +124,9 @@ static iree_status_t iree_hal_amd_xdna_context_select_image_target(
              format.format == AMDF_XDNA_BINARY_FORMAT_CONTROLLER &&
              format.version == AMDF_XDNA_CONTROLLER_FORMAT_VERSION_1) {
     context->target = iree_hal_amd_xdna_image_target_aie4(column_count, rows);
+    context->target.supports_controller_groups =
+        (device->instruction.features &
+         AMDF_XDNA_INSTRUCTION_FEATURE_CONTROLLER_GROUPS) != 0;
   } else {
     return iree_make_status(
         IREE_STATUS_INCOMPATIBLE,

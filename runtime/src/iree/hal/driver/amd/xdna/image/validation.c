@@ -73,16 +73,19 @@ static bool iree_hal_amd_xdna_image_relocation_intersects(
 
 static iree_status_t iree_hal_amd_xdna_image_validate_allocations(
     const iree_hal_amd_xdna_image_tables_t* tables,
-    const iree_hal_amd_xdna_image_directory_t* directory) {
+    const iree_hal_amd_xdna_image_directory_t* directory,
+    const iree_hal_amd_xdna_image_target_t* target) {
   const iree_host_size_t header_count =
       iree_hal_amd_xdna_image_directory_program_header_count(directory);
   uint32_t next_load = 1;
   for (uint32_t i = 0; i < tables->header.allocation_count; ++i) {
     const iree_xdna_elf_allocation_record_t allocation =
         iree_hal_amd_xdna_image_tables_allocation(tables, i);
+    const uint32_t access =
+        allocation.flags & ~IREE_XDNA_ELF_ALLOCATION_FLAG_COLUMN_PROGRAMS;
     if ((allocation.domain != IREE_XDNA_ELF_ALLOCATION_DOMAIN_COMMAND &&
          allocation.domain != IREE_XDNA_ELF_ALLOCATION_DOMAIN_DMA) ||
-        allocation.flags > IREE_XDNA_ELF_ALLOCATION_FLAG_DEVICE_WRITE ||
+        access > IREE_XDNA_ELF_ALLOCATION_FLAG_DEVICE_WRITE ||
         allocation.byte_length == 0 ||
         allocation.byte_length > IREE_HOST_SIZE_MAX ||
         !iree_is_power_of_two_uint64(allocation.alignment) ||
@@ -91,6 +94,20 @@ static iree_status_t iree_hal_amd_xdna_image_validate_allocations(
                                             header_count)) {
       return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
                               "invalid XDNA allocation %u", i);
+    }
+    if (allocation.flags & IREE_XDNA_ELF_ALLOCATION_FLAG_COLUMN_PROGRAMS) {
+      if (allocation.domain != IREE_XDNA_ELF_ALLOCATION_DOMAIN_COMMAND ||
+          tables->header.native_encoding != IREE_XDNA_ELF_NATIVE_CONTROLLER_1 ||
+          tables->header.column_count < 2 || tables->header.column_count > 16) {
+        return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                                "invalid XDNA column programs in allocation %u",
+                                i);
+      }
+      if (!target->supports_controller_groups) {
+        return iree_make_status(
+            IREE_STATUS_FAILED_PRECONDITION,
+            "XDNA image requires concurrent controller programs");
+      }
     }
     uint64_t previous_end = 0;
     for (uint32_t j = 0; j < allocation.load_count; ++j) {
@@ -348,6 +365,18 @@ static iree_status_t iree_hal_amd_xdna_image_validate_entry(
     const iree_xdna_elf_allocation_record_t allocation =
         iree_hal_amd_xdna_image_entry_allocation(tables, entry,
                                                  invocation.allocation_use);
+    if (allocation.flags & IREE_XDNA_ELF_ALLOCATION_FLAG_COLUMN_PROGRAMS) {
+      const uint32_t columns = tables->header.column_count;
+      const uint32_t stride = invocation.byte_length / columns;
+      if (invocation.byte_length % columns ||
+          stride % target->instruction_granularity ||
+          stride % target->instruction_alignment) {
+        return iree_make_status(
+            IREE_STATUS_INVALID_ARGUMENT,
+            "XDNA invocation %u requires a complete program slot per column",
+            i);
+      }
+    }
     if (allocation.domain != IREE_XDNA_ELF_ALLOCATION_DOMAIN_COMMAND ||
         allocation.alignment < target->instruction_alignment ||
         !iree_hal_amd_xdna_image_range_fits(invocation.byte_offset,
@@ -389,7 +418,7 @@ iree_status_t iree_hal_amd_xdna_image_validate(
                             "XDNA image has no executable storage or entries");
   }
   IREE_RETURN_IF_ERROR(
-      iree_hal_amd_xdna_image_validate_allocations(tables, directory));
+      iree_hal_amd_xdna_image_validate_allocations(tables, directory, target));
   uint32_t next_use = 0;
   uint32_t next_binding = 0;
   uint32_t next_relocation = 0;
