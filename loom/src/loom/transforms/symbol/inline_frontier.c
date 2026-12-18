@@ -143,10 +143,7 @@ static bool loom_inline_frontier_can_require(
       entry->effective_policy == LOOM_INLINE_POLICY_NOINLINE) {
     return false;
   }
-  if (((state->options.defer_callable_exits &&
-        loom_call_like_kind(entry->call) == LOOM_CALL_LIKE_KIND_SEMANTIC) ||
-       loom_call_like_kind(entry->call) == LOOM_CALL_LIKE_KIND_LOW_INTERNAL) &&
-      state->symbols[entry->target_symbol_id].body_has_callable_exit) {
+  if (state->symbols[entry->target_symbol_id].body_has_callable_exit) {
     return false;
   }
   return loom_inline_preflight_entry(state, entry) == LOOM_INLINE_BLOCKER_NONE;

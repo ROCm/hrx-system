@@ -73,7 +73,7 @@ from loom.dsl import (
     TypeConstraint,
     TypeDef,
 )
-from loom.fields import FieldKind, FieldLayout, compute_layout
+from loom.fields import FieldKind, FieldLayout, compute_layout, set_region
 from loom.format.text.blocks import BlockScope
 from loom.format.text.tokenizer import (
     ParseError,
@@ -3342,7 +3342,9 @@ class Parser:
                         pre_arg_ids=pre_arg_ids,
                     )
                     parsed.implicit_values = {}
-                    parsed.regions.append(region)
+                    set_region(
+                        parsed.regions, self._layout(op_decl).fields[name].index, region
+                    )
 
                 case IndexList(dynamic=dynamic_field, static=static_field):
                     self._parse_index_list(parsed, op_decl, dynamic_field, static_field)
@@ -4795,9 +4797,7 @@ class Parser:
         )
         tok.expect(TokenKind.RBRACE)
 
-        while len(parsed.regions) <= default_desc.index:
-            parsed.regions.append(Region(blocks=[]))
-        parsed.regions[default_desc.index] = default_region
+        set_region(parsed.regions, default_desc.index, default_region)
         while len(parsed.regions) < case_desc.index:
             parsed.regions.append(Region(blocks=[]))
         parsed.regions.extend(case_regions)

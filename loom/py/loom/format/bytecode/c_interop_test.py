@@ -995,7 +995,7 @@ def _test_managed_type_interop(
 def _test_error_interop(loom_format: Path, fixture: Path) -> None:
     parser = Parser()
     printer = Printer()
-    for operations in (ALL_CFG_OPS, ALL_ERROR_OPS, ALL_FUNC_OPS):
+    for operations in (ALL_CFG_OPS, ALL_ERROR_OPS, ALL_FUNC_OPS, ALL_SCF_OPS):
         parser.register_ops(operations)
         printer.register_ops(operations)
     parser.register_types(ALL_BUILTIN_TYPES)
@@ -1013,6 +1013,7 @@ def _test_error_interop(loom_format: Path, fixture: Path) -> None:
             _roundtrip_through_c(loom_format, source),
             _roundtrip_through_c(loom_format, module),
         ):
+            verify_module(candidate).raise_if_errors()
             assert printer.print_module(candidate) == canonical
             origins = [
                 candidate.locations.get(op.location_id)

@@ -108,3 +108,21 @@ class ScfBuilder(DialectBuilder):
         *,
         location_id: int | None = ...,
     ) -> None: ...
+    def try_(
+        self,
+        *,
+        results: list[Type | TiedResultSpec],
+        body: Region | None = ...,
+        handler: Region | None = ...,
+        cleanup: Region | None = ...,
+        name: str | None = ...,
+        names: Sequence[str] | None = ...,
+        result_names: Sequence[str] | None = ...,
+        location_id: int | None = ...,
+    ) -> list[ValueRef]: ...
+    def throw(
+        self,
+        *,
+        cause: ValueRef,
+        location_id: int | None = ...,
+    ) -> None: ...

@@ -126,7 +126,8 @@ static bool loom_scf_for_yields_loop_carried_args(loom_op_t* op) {
 
 static iree_status_t loom_scf_for_inline_single_trip(
     loom_op_t* op, loom_rewriter_t* rewriter) {
-  if (!loom_scf_for_has_single_trip_count(op, rewriter)) {
+  if (!loom_scf_for_has_single_trip_count(op, rewriter) ||
+      !loom_scf_region_terminator(loom_scf_for_body(op))) {
     return iree_ok_status();
   }
 

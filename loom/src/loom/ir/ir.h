@@ -2944,6 +2944,10 @@ typedef struct loom_module_t {
 
   // Number of live target-Low internal call operations in the module.
   uint32_t low_internal_call_op_count;
+
+  // Set on construction of ordered sibling regions. Erasure may leave this
+  // set. An unset bit lets scope analyses skip the module.
+  bool may_have_ordered_regions;
 } loom_module_t;
 
 // Returns true when the module contains any live poison materializer.

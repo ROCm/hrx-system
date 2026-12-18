@@ -6,6 +6,9 @@
 
 #include "loom/transforms/func/error_codes.h"
 
+#include "loom/error/error_catalog.h"
+#include "loom/error/parameter.h"
+#include "loom/ir/context.h"
 #include "loom/ir/module.h"
 #include "loom/ops/error/ops.h"
 #include "loom/ops/scalar/ops.h"
@@ -21,6 +24,55 @@ static const loom_pass_info_t loom_lower_error_codes_info = {
 
 const loom_pass_info_t* loom_lower_error_codes_pass_info(void) {
   return &loom_lower_error_codes_info;
+}
+
+static iree_status_t loom_find_exceptional_exit(
+    void* user_data, loom_op_t* op, const loom_walk_context_t* context,
+    loom_walk_result_t* out_result) {
+  if (loom_scf_try_isa(op) || loom_scf_throw_isa(op)) {
+    *(const loom_op_t**)user_data = op;
+    *out_result = LOOM_WALK_ABORT;
+  } else {
+    *out_result = loom_op_regions_have_observable_effects(op)
+                      ? LOOM_WALK_CONTINUE
+                      : LOOM_WALK_SKIP;
+  }
+  return iree_ok_status();
+}
+
+static bool loom_module_contains_error_type(const loom_module_t* module) {
+  return loom_module_lookup_topological_type_id(module, loom_type_error(), NULL,
+                                                0) != LOOM_TYPE_ID_INVALID;
+}
+
+iree_status_t loom_require_normal_exits(loom_pass_t* pass,
+                                        loom_module_t* module,
+                                        loom_region_t* region) {
+  // A throw consumes an error. A try/finally may contain no error value.
+  if (!loom_region_has_observable_effects(region) ||
+      (!module->may_have_ordered_regions &&
+       !loom_module_contains_error_type(module))) {
+    return iree_ok_status();
+  }
+  const loom_op_t* exit = NULL;
+  loom_walk_result_t walk_result;
+  IREE_RETURN_IF_ERROR(loom_walk_region(
+      module, region, LOOM_WALK_PRE_ORDER,
+      (loom_walk_callback_t){loom_find_exceptional_exit, &exit}, &walk_result));
+  if (!exit) {
+    return iree_ok_status();
+  }
+  loom_diagnostic_param_t params[] = {
+      loom_param_string(loom_op_name(module, exit)),
+      loom_param_string(pass->info->name),
+  };
+  loom_diagnostic_emission_t emission = {
+      .op = exit,
+      .error = LOOM_ERR_LOWERING_076,
+      .params = params,
+      .param_count = IREE_ARRAYSIZE(params),
+  };
+  return iree_diagnostic_emit(pass->diagnostic_emitter, &emission);
 }
 
 static iree_status_t loom_lower_error_code_types(loom_rewriter_t* rewriter,
@@ -93,8 +145,12 @@ static iree_status_t loom_lower_error_code_op(
 iree_status_t loom_lower_error_codes_run(loom_pass_t* pass,
                                          loom_module_t* module) {
   // The interner also contains the types of bodyless signature arguments.
-  if (loom_module_lookup_topological_type_id(module, loom_type_error(), NULL,
-                                             0) == LOOM_TYPE_ID_INVALID) {
+  const bool has_error = loom_module_contains_error_type(module);
+  if (!has_error && !module->may_have_ordered_regions) {
+    return iree_ok_status();
+  }
+  IREE_RETURN_IF_ERROR(loom_require_normal_exits(pass, module, module->body));
+  if (!has_error || loom_pass_has_error_diagnostics(pass)) {
     return iree_ok_status();
   }
   loom_rewriter_t rewriter;

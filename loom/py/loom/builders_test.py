@@ -452,6 +452,25 @@ def test_region_helper_creates_block_arguments() -> None:
     assert value.is_block_arg
 
 
+def test_finally_without_catch_keeps_its_ordinal() -> None:
+    module, builder = loom.module_builder()
+    function = builder.region()
+    builder.func.def_(callee="main", args=[], results=[], body=function)
+    body, cleanup = builder.region(), builder.region()
+    for clause in (body, cleanup):
+        with builder.insertion_block(clause.blocks[0]):
+            builder.scf.yield_()
+    with builder.insertion_block(function.blocks[0]):
+        builder.scf.try_(results=[], body=body, cleanup=cleanup)
+        builder.func.return_()
+
+    printer = Printer()
+    printer.register_ops(loom.default_ops())
+    assert printer.print_module(module) == (
+        "func.def @main() {\n  scf.try {\n  } finally {\n  }\n  func.return\n}\n"
+    )
+
+
 def test_dynamic_builder_concatenates_projected_block_argument_groups() -> None:
     block, builder = _builder()
 

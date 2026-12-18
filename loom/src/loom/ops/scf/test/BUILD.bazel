@@ -27,6 +27,7 @@ loom_check_test_suite(
         "condition_induction.loom-test",
         "convergence_facts.loom-test",
         "dependent_types.loom-test",
+        "errors.loom-test",
         "facts.loom-test",
         "forwarding_equivalence.loom-test",
         "forwarding_facts.loom-test",

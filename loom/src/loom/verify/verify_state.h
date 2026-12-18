@@ -88,8 +88,17 @@ typedef struct loom_verify_region_scope_t {
   // Region currently being verified.
   const loom_region_t* current;
 
+  // Nearest callable reachable through regions that admit nonlocal exits.
+  const loom_op_t* exception_callable;
+
   // Region index retained by the ownership verification analysis.
   uint32_t index;
+
+  // Return terminator of the enclosing callable body.
+  loom_op_kind_t return_kind;
+
+  // A finally clause may raise but cannot replace the pending return.
+  bool in_finally;
 
   // True when observable effects must be explicit command effects.
   bool command_effects_only;

@@ -7,11 +7,18 @@
 #ifndef LOOM_TRANSFORMS_FUNC_ERROR_CODES_H_
 #define LOOM_TRANSFORMS_FUNC_ERROR_CODES_H_
 
+#include "loom/ir/ir.h"
 #include "loom/pass/types.h"
 
 #ifdef __cplusplus
 extern "C" {
 #endif
+
+// Diagnoses the first surviving scope or throw before a lowering that only
+// admits normal control flow. Leaves the input intact on failure.
+iree_status_t loom_require_normal_exits(loom_pass_t* pass,
+                                        loom_module_t* module,
+                                        loom_region_t* region);
 
 // Selects i32 as the representation of error values throughout an executable
 // module. Zero is empty. Messages and diagnostic origins have no runtime

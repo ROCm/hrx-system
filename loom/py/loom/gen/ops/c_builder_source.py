@@ -681,20 +681,11 @@ def _generate_builder_implementation(
     if optional_auto_regions:
         optional_auto_regions.sort(key=lambda param: param["region_index"])
         lines.append(f"  uint8_t region_count = {layout.required_region_count};")
-        previous_optional_flag = ""
         for param in optional_auto_regions:
             optional_flag = c_builder_model.build_flag_bit_name(prefix, param)
-            if previous_optional_flag:
-                lines.append(f"  if (iree_any_bit_set(build_flags, {optional_flag}) &&")
-                lines.append(f"      !iree_any_bit_set(build_flags, {previous_optional_flag})) {{")
-                lines.append("    return iree_make_status(")
-                lines.append("        IREE_STATUS_INVALID_ARGUMENT,")
-                lines.append(f'        "{op.name} optional region {param["name"]} requires preceding optional region");')
-                lines.append("  }")
             lines.append(f"  if (iree_any_bit_set(build_flags, {optional_flag})) {{")
             lines.append(f"    region_count = {param['region_index'] + 1};")
             lines.append("  }")
-            previous_optional_flag = optional_flag
         region_count_expr = "region_count"
     attr_count = len(c_queries.non_flags_attrs(op))
 
@@ -825,6 +816,8 @@ def _generate_builder_implementation(
     lines.extend(f"  loom_op_successors(*out_op)[{param['index']}] = {_c_parameter_name(param['name'])};" for param in params if param["kind"] == "successor")
 
     def implicit_block_arg_type_expr(arg_type_kw: str) -> str:
+        if arg_type_kw == "error":
+            return "loom_type_error()"
         scalar_type = c_builder_model.IMPLICIT_ARG_TYPE_MAP.get(arg_type_kw)
         if scalar_type is not None:
             return f"loom_type_scalar({scalar_type})"
@@ -842,15 +835,11 @@ def _generate_builder_implementation(
         raise ValueError(f"Unknown implicit arg type: {arg_type_kw}")
 
     def emit_define_implicit_block_arg(indent: str, arg_type_kw: str) -> None:
-        scalar_type = c_builder_model.IMPLICIT_ARG_TYPE_MAP.get(arg_type_kw)
         lines.append(f"{indent}{{")
         lines.append(f"{indent}  loom_value_id_t _arg_id = LOOM_VALUE_ID_INVALID;")
         lines.append(f"{indent}  IREE_RETURN_IF_ERROR(loom_builder_define_block_arg(")
         lines.append(f"{indent}      builder, _block,")
-        if scalar_type is not None:
-            lines.append(f"{indent}      loom_type_scalar({scalar_type}), &_arg_id));")
-        else:
-            lines.append(f"{indent}      {implicit_block_arg_type_expr(arg_type_kw)}, &_arg_id));")
+        lines.append(f"{indent}      {implicit_block_arg_type_expr(arg_type_kw)}, &_arg_id));")
         lines.append(f"{indent}}}")
 
     def emit_auto_region(slot_expr: str, name: str, implicit_args: tuple[tuple[str, str], ...]) -> None:

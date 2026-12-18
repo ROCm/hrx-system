@@ -226,7 +226,7 @@ typedef struct loom_symbol_reference_table_t {
   // their target environment. Explicit nested execution targets are excluded.
   // NULL when there are no such operations; storage belongs to the table arena.
   const uint64_t* contextual_symbols;
-  // Dense membership of symbols directly owning func.exit operations. Calls
+  // Dense membership of symbols directly owning structured returns. Calls
   // do not propagate membership: each bit describes only the symbol body
   // visited by this structural analysis. NULL when no callable exits exist.
   const uint64_t* callable_exit_symbols;

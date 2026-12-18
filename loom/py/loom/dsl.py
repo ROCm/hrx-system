@@ -1141,6 +1141,7 @@ class RegionExecution(Enum):
     ONCE = "LOOM_REGION_EXECUTION_ONCE"
     REPEATED = "LOOM_REGION_EXECUTION_REPEATED"
     EXIT = "LOOM_REGION_EXECUTION_EXIT"
+    ORDERED = "LOOM_REGION_EXECUTION_ORDERED"
 
     @property
     def c_name(self) -> str:
@@ -1183,8 +1184,11 @@ class RegionDef:
     execution: Dynamic execution relative to the owning operation. ONCE allows
         zero or one execution before continuing after the owner; REPEATED
         allows recurrence without reentering the owner; EXIT never continues
-        after the owner. LoopLike supplies REPEATED for its regions and does
+        after the owner. ORDERED permits any subset of sibling regions to
+        execute once in declaration order. LoopLike supplies REPEATED and does
         not permit an override. Other regions default to ONCE.
+    allows_throw: A deliberate raise may terminate a block instead of its
+        declared normal exit. Such a block supplies no yielded values.
     execution_target: Optional target-symbol attribute selecting an independent
         execution environment for this region. An absent attribute inherits the
         enclosing target environment; an explicit unresolved target remains
@@ -1205,6 +1209,7 @@ class RegionDef:
     command_effects_only: bool = False
     execution: RegionExecution | None = None
     execution_target: str | None = None
+    allows_throw: bool = False
 
 
 # ============================================================================

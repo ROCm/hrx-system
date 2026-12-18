@@ -861,6 +861,17 @@ static bool loom_bytecode_body_reader_read_region(
         &body_reader->values, block_count_offset,
         IREE_SV("region_block_count_exceeds_field_width"));
   }
+  // A skipped nested slot has no region allocation or summary entry. The
+  // structural verifier checks whether the parent permits an absent region.
+  if (depth && block_count == 0) {
+    if (source_flags) {
+      return loom_bytecode_value_scope_emit_invalid(
+          &body_reader->values, source_flags_offset,
+          IREE_SV("absent_region_has_source_flags"));
+    }
+    *out_region = NULL;
+    return true;
+  }
   LOOM_BYTECODE_RETURN_IF_REJECTED(loom_bytecode_reader_validate_count_bytes(
       body_reader->values.decoder, cursor, IREE_SV("region_blocks"),
       block_count,

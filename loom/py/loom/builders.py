@@ -37,7 +37,7 @@ from loom.dsl import (
     Op,
     TypeDef,
 )
-from loom.fields import compute_layout
+from loom.fields import compute_layout, set_region
 from loom.ir import (
     Block,
     EnumArrayAttr,
@@ -189,6 +189,7 @@ class OpCallable:
     def __init__(self, ir_builder: IRBuilder, signature: BuilderSignature) -> None:
         self._ir = ir_builder
         self._signature = signature
+        self._layout = compute_layout(signature.op)
 
     @property
     def op_name(self) -> str:
@@ -312,7 +313,9 @@ class OpCallable:
                             self._ir, op.name, param.name, region, entry_args
                         )
                     if region is not None:
-                        regions.append(region)
+                        set_region(
+                            regions, self._layout.fields[param.name].index, region
+                        )
                 case BuilderParamKind.REGION_TABLE_DEFAULT:
                     regions.append(cast(Region, value))
                 case BuilderParamKind.REGION_TABLE_CASES:
@@ -367,7 +370,7 @@ class OpCallable:
             field = param.operand_field or param.name
             params_by_field.setdefault(field, []).append(param)
         operand_segment_counts: list[int] = []
-        layout = compute_layout(op)
+        layout = self._layout
         if layout.segmented_operands:
             for operand in op.operands:
                 operand_params = params_by_field.get(operand.name, [])

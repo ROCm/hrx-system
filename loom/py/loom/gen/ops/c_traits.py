@@ -55,12 +55,17 @@ def region_execution(op: Op, region: RegionDef) -> str:
         if region.execution is not None:
             raise ValueError(f"Op '{op.name}' region '{region.name}': LoopLike owns region execution")
         return RegionExecution.REPEATED.c_name
-    if (len(op.regions) > 1 or region.variadic) and not op.has_trait("IsolatedFromAbove") and not any(isinstance(interface, RegionBranchInterface) for interface in op.interfaces):
+    branch = any(isinstance(interface, RegionBranchInterface) for interface in op.interfaces)
+    if region.execution is RegionExecution.ORDERED:
+        if branch or not all(sibling.execution is RegionExecution.ORDERED for sibling in op.regions):
+            raise ValueError(f"Op '{op.name}': ordered execution requires all siblings in declaration order")
+        return region.execution.c_name
+    if (len(op.regions) > 1 or region.variadic) and not op.has_trait("IsolatedFromAbove") and not branch:
         raise ValueError(f"Op '{op.name}': capturing multiple regions requires a control-flow interface")
     execution = region.execution if region.execution is not None else RegionExecution.ONCE
     if not isinstance(execution, RegionExecution):
         raise ValueError(f"Op '{op.name}' region '{region.name}': invalid region execution {execution!r}")
-    if execution is RegionExecution.REPEATED and any(isinstance(interface, RegionBranchInterface) for interface in op.interfaces):
+    if execution is RegionExecution.REPEATED and branch:
         raise ValueError(f"Op '{op.name}' region '{region.name}': RegionBranch alternatives cannot repeat")
     return execution.c_name
 

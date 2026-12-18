@@ -8,6 +8,7 @@
 
 #include "loom/error/error_catalog.h"
 #include "loom/ir/module_record.h"
+#include "loom/ops/scf/ops.h"
 #include "loom/util/cfg_dominance.h"
 #include "loom/util/cfg_graph.h"
 #include "loom/verify/verify_argument_access.h"
@@ -304,6 +305,25 @@ static iree_status_t loom_verify_region(
       &region_index));
   state->region_scope.current = region;
   state->region_scope.index = region_index;
+  if (callable_op) {
+    state->region_scope.exception_callable = callable_op;
+    // Like func.exit, a scoped return requires a runtime callable. Template
+    // expansion substitutes a yield tuple without a return destination.
+    state->region_scope.return_kind =
+        contract->vtable->symbol_kind == LOOM_SYMBOL_TEMPLATE_DEF
+            ? LOOM_OP_KIND_UNKNOWN
+            : contract->descriptor->terminator;
+    state->region_scope.in_finally = false;
+  }
+  if (!contract ||
+      (!iree_any_bit_set(contract->descriptor->flags,
+                         LOOM_REGION_ALLOWS_THROW) &&
+       contract->descriptor->execution != LOOM_REGION_EXECUTION_EXIT)) {
+    state->region_scope.exception_callable = NULL;
+  } else if (loom_scf_try_isa(contract->op) &&
+             loom_scf_try_cleanup(contract->op) == region) {
+    state->region_scope.in_finally = true;
+  }
   if (contract && iree_any_bit_set(contract->descriptor->flags,
                                    LOOM_REGION_COMMAND_EFFECTS_ONLY)) {
     state->region_scope.command_effects_only = true;
@@ -399,13 +419,18 @@ static iree_status_t loom_verify_region(
       }
       status = loom_verify_op(state, current, vtable);
     }
+    const bool scope_return =
+        contract && loom_scf_try_isa(contract->op) && terminator_op &&
+        state->region_scope.exception_callable &&
+        terminator_op->kind == state->region_scope.return_kind;
     if (contract && iree_status_is_ok(status) &&
         !loom_verify_at_error_limit(state)) {
-      // Every block requires a terminator. Only an actual branch in a
-      // CFG-capable region may continue without using its declared exit kind.
+      // Nonlocal exits terminate the path without yielding the region's
+      // result tuple. Keep them separate from the normal terminator matcher.
       if (!terminator_op) {
         status = loom_verify_emit_missing_terminator(state, contract);
-      } else if (!loom_region_descriptor_matches_terminator(
+      } else if (!scope_return && !loom_scf_throw_isa(terminator_op) &&
+                 !loom_region_descriptor_matches_terminator(
                      contract->descriptor, terminator_op->kind) &&
                  terminator_op->kind != callable_unreachable &&
                  (terminator_op->successor_count == 0 ||
@@ -415,12 +440,15 @@ static iree_status_t loom_verify_region(
             loom_verify_emit_wrong_terminator(state, contract, terminator_op);
       }
     }
-    if (callable_op && iree_status_is_ok(status) &&
-        !loom_verify_at_error_limit(state) &&
-        state->result->error_count == block_initial_error_count &&
-        terminator_op &&
-        terminator_op->kind == contract->descriptor->terminator) {
-      status = loom_verify_func_like_exit(state, callable_op, terminator_op);
+    if ((scope_return ||
+         (callable_op && terminator_op &&
+          terminator_op->kind == contract->descriptor->terminator)) &&
+        iree_status_is_ok(status) && !loom_verify_at_error_limit(state) &&
+        state->result->error_count == block_initial_error_count) {
+      status = loom_verify_func_like_exit(
+          state,
+          scope_return ? state->region_scope.exception_callable : callable_op,
+          terminator_op);
       if (iree_status_is_ok(status)) {
         status = loom_verify_pending_diagnostic_status(state);
       }
@@ -471,6 +499,24 @@ loom_verify_op(loom_verify_state_t* state, const loom_op_t* op,
   }
 
   loom_verify_op_placement(state, op, vtable);
+  if ((loom_scf_try_isa(op) || loom_scf_throw_isa(op)) &&
+      !state->region_scope.exception_callable) {
+    loom_diagnostic_param_t params[] = {
+        loom_param_string(loom_op_vtable_name(vtable)),
+        loom_param_string(
+            IREE_SV("requires a callable body that permits raises")),
+    };
+    loom_verify_emit_structured(state, op, LOOM_ERR_STRUCTURE_072, params,
+                                IREE_ARRAYSIZE(params));
+  } else if (state->region_scope.in_finally &&
+             op->kind == state->region_scope.return_kind) {
+    loom_diagnostic_param_t params[] = {
+        loom_param_string(loom_op_vtable_name(vtable)),
+        loom_param_string(IREE_SV("cannot exit a finally clause")),
+    };
+    loom_verify_emit_structured(state, op, LOOM_ERR_STRUCTURE_072, params,
+                                IREE_ARRAYSIZE(params));
+  }
   IREE_RETURN_IF_ERROR(loom_verify_pending_diagnostic_status(state));
 
   const bool has_signature_scope = loom_verify_has_func_signature_scope(vtable);
@@ -615,7 +661,8 @@ loom_verify_op(loom_verify_state_t* state, const loom_op_t* op,
   // so that a result cannot appear to dominate its own defining op.
   if (has_signature_scope) {
     loom_verify_pop_scope(state);
-  } else if (!loom_op_vtable_has_signature_only_results(vtable)) {
+  } else if (!loom_op_vtable_has_signature_only_results(vtable) &&
+             !loom_scf_try_isa(op)) {
     for (uint16_t i = 0; i < op->result_count; ++i) {
       IREE_RETURN_IF_ERROR(
           loom_verify_define_value(state, loom_op_const_results(op)[i]));
@@ -653,6 +700,13 @@ loom_verify_op(loom_verify_state_t* state, const loom_op_t* op,
         state->result->error_count == initial_error_count) {
       loom_verify_loop_entry_types(state, op, vtable->loop_like);
       IREE_RETURN_IF_ERROR(loom_verify_pending_diagnostic_status(state));
+    }
+    // Results become visible only after all protected work and cleanup.
+    if (loom_scf_try_isa(op)) {
+      for (uint16_t i = 0; i < op->result_count; ++i) {
+        IREE_RETURN_IF_ERROR(
+            loom_verify_define_value(state, loom_op_const_results(op)[i]));
+      }
     }
   }
 

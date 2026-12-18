@@ -509,7 +509,7 @@ func_def = Op(
         retain="retain",
     ),
     results=[Result("results", ANY, variadic=True)],
-    regions=[RegionDef("body", doc="Function body.", terminator="func.return")],
+    regions=[RegionDef("body", doc="Function body.", terminator="func.return", allows_throw=True)],
     interfaces=[FuncLikeInterface(**_FUNC_LIKE_CONTRACT, body="body", unreachable="func.unreachable")],
     verify="loom_func_def_verify",
     format=[

@@ -91,3 +91,14 @@ vm.module core(0.0) {
   }
 
 }
+
+// ====
+
+// RUN: emit vm-dis
+
+vm.target<core> @vm
+
+func.def public target(@vm) @reject(%reason: error) {
+  // ERROR@+1: LOWERING/076 {op_name="scf.throw", phase_name="lower-error-codes"}
+  scf.throw %reason : error
+}

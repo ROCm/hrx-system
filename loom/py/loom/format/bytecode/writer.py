@@ -1283,6 +1283,8 @@ class BytecodeWriter:
                 value_count += len(op.results)
                 op_count += 1
                 for nested_region in op.regions:
+                    if not nested_region.blocks:
+                        continue
                     nested_counts = self._count_region_tree(nested_region)
                     value_count += nested_counts[0]
                     region_count += nested_counts[1]

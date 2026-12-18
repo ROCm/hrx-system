@@ -1949,6 +1949,8 @@ class BytecodeReader:
                 value_count += len(op.results)
                 op_count += 1
                 for nested_region in op.regions:
+                    if not nested_region.blocks:
+                        continue
                     nested_counts = self._count_region_tree(nested_region)
                     value_count += nested_counts[0]
                     region_count += nested_counts[1]
@@ -1988,6 +1990,8 @@ class BytecodeReader:
                 f"region has unsupported source flag bits: {source_flags:#x}"
             )
         block_count, offset = decode_varint(data, offset)
+        if not block_count and source_flags:
+            raise BytecodeError("absent region cannot carry source flags")
         blocks = [Block() for _ in range(block_count)]
         for block_index, block in enumerate(blocks):
             offset = self._read_block(

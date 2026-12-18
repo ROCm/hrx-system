@@ -898,6 +898,9 @@ iree_status_t loom_builder_finalize_op(loom_builder_t* builder, loom_op_t* op) {
     loom_module_link_symbol_defining_op(builder->module, op, vtable);
   }
   loom_module_record_op_summaries(builder->module, op);
+  if (op->region_count > 1 && loom_op_vtable_has_ordered_regions(vtable)) {
+    builder->module->may_have_ordered_regions = true;
+  }
   // Notify the rewriter (or other listener) that the op's direct fields are
   // fully wired. Callers may populate nested regions after their parent
   // builder returns.

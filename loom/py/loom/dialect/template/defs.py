@@ -236,6 +236,7 @@ template_def = Op(
             "body",
             doc="Template implementation body.",
             terminator="template.return",
+            allows_throw=True,
         )
     ],
     interfaces=[

@@ -108,6 +108,8 @@ KEYWORD_MAP: dict[str, str] = {
     "max_distance": "LOOM_KW_MAX_DISTANCE",
     "subnormal": "LOOM_KW_SUBNORMAL",
     "peers": "LOOM_KW_PEERS",
+    "catch": "LOOM_KW_CATCH",
+    "finally": "LOOM_KW_FINALLY",
 }
 
 # Maps Region(..., syntax=...) names to C parser/printer selector IDs. The
