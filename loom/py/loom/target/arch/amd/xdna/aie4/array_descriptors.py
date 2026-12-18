@@ -133,6 +133,15 @@ _WORD_DIMENSIONS = tuple(
 )
 _WINDOW = ("window_count", "window_periods", "window_stride")
 _TRAVERSAL = _WINDOW + _WORD_DIMENSIONS
+_WORD_COUNT = ("words_offset", "words_stride")
+
+# Both an SRAM offset of zero and reusing one length word (zero stride)
+# are meaningful. Use an unaligned value for absence so printing a
+# counted transfer preserves both fields.
+_DEFAULTS = {
+    **dict.fromkeys(("storage_bytes", *_TRAVERSAL), 0),
+    **dict.fromkeys(_WORD_COUNT, 2**32 - 1),
+}
 
 
 def _operation(
@@ -156,10 +165,8 @@ def _operation(
                 field,
                 ImmediateKind.UNSIGNED,
                 bit_width=64,
-                flags=(ImmediateFlag.DEFAULT_VALUE,)
-                if field in ("storage_bytes", "words_offset", "words_stride")
-                or field in _TRAVERSAL
-                else (),
+                flags=(ImmediateFlag.DEFAULT_VALUE,) if field in _DEFAULTS else (),
+                default_value=_DEFAULTS.get(field, 0),
                 unsigned_max=(1 << _FIELD_BITS.get(field, 32)) - 1,
             )
             for field in fields + attributes
@@ -192,8 +199,7 @@ _SEGMENTS = (
     *_DISPLACEMENT,
     "value_extent",
     "value_stride",
-    "words_offset",
-    "words_stride",
+    *_WORD_COUNT,
 )
 
 AIE4_ARRAY_DESCRIPTOR_SET = DescriptorSet(
