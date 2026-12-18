@@ -89,9 +89,8 @@ low.kernel.def target<spirv.logical.core> abi_layout({signature = (buffer, buffe
   %71 = OpShiftLeftLogical %item, %70 : reg<spirv.id : index>
   %72 = OpPtrAccessChain.storage_buffer.i64.address_index %output, %71
   OpStore.storage_buffer.i64 %72, %byte_result
-  %74 = OpIAdd %71, %70 : reg<spirv.id : index>
-  %75 = OpPtrAccessChain.storage_buffer.i64.address_index %output, %74
-  OpStore.storage_buffer.i64 %75, %wide_minimum
+  %74 = OpPtrAccessChain.storage_buffer.i64.element_index %72, %70
+  OpStore.storage_buffer.i64 %74, %wide_minimum
   return
 }
 

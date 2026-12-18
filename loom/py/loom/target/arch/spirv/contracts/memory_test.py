@@ -42,6 +42,16 @@ def test_every_native_transfer_has_bounded_and_wide_addressing() -> None:
             (address.coordinate_type, memory.dynamic_term_count_minimum)
         )
         width = memory.element_byte_count * memory.vector_lane_count
+        if (
+            width > 1
+            and address.coordinate_type is SourceMemoryAddressCoordinateType.INDEX
+        ):
+            assert address.advance_address is not None
+            assert address.advance_address.key == (
+                f"spirv.op_ptr_access_chain.storage_buffer.{packet}.element_index"
+            )
+        else:
+            assert address.advance_address is None
         assert (address.add_coordinate_nuw is not None) == (
             address.base is SourceMemoryAddressBase.BUFFER
         )

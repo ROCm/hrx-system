@@ -44,19 +44,23 @@ struct loom_low_lower_rule_offset_entry_t {
   const loom_low_lower_rule_set_t* rule_set;
   // Source observation's canonical dynamic term-set identity.
   iree_host_size_t identity;
-  // Exact static byte contribution included in the returned physical value.
-  int64_t static_bias;
+  // Embedded byte bias for a register, or storage root for a typed address.
+  int64_t base_key;
   // Function-owned binding selected by coordinate_type.
   union {
     // Byte register with a planned definition and optional recurrence.
     loom_low_lower_rule_byte_offset_binding_t* binding;
-    // Address coordinate published at the first emitted use.
-    loom_low_lower_rule_coordinate_binding_t* coordinate;
+    // Materialized address shared by uses of the same storage root.
+    loom_low_lower_rule_address_binding_t* address;
   };
   // Next colliding physical recipe in the bucket.
   loom_low_lower_rule_offset_entry_t* next;
-  // Actual source position of the current defining emit.
-  uint64_t block_ordinal;
+  union {
+    // Actual source position of the emit defining a byte register.
+    uint64_t block_ordinal;
+    // Arithmetic shared by address uses, including across storage roots.
+    loom_low_lower_rule_coordinate_binding_t* coordinate;
+  };
   // Mapped address coordinate carrier, or INVALID for a byte register.
   loom_type_id_t coordinate_type;
   // Row ordinal within the defining selected rule.
@@ -1190,7 +1194,7 @@ static iree_status_t loom_low_lower_rule_intern_offset(
     loom_low_lower_rule_source_memory_plan_builder_t* builder,
     const loom_low_lower_rule_set_t* rule_set, const loom_op_t* emission_op,
     iree_host_size_t identity, uint8_t materializer_ordinal,
-    loom_type_id_t coordinate_type, int64_t static_bias,
+    loom_type_id_t coordinate_type, int64_t base_key,
     loom_low_lower_rule_offset_entry_t** out_entry) {
   const loom_block_t* block = emission_op->parent_block;
   uint32_t hash = loom_structural_hash_initialize();
@@ -1199,7 +1203,7 @@ static iree_status_t loom_low_lower_rule_intern_offset(
   hash = loom_structural_hash_mix_u64(hash, (uintptr_t)rule_set);
   hash = loom_structural_hash_mix_u32(hash, materializer_ordinal);
   hash = loom_structural_hash_mix_u32(hash, coordinate_type);
-  hash = loom_structural_hash_mix_u64(hash, (uint64_t)static_bias);
+  hash = loom_structural_hash_mix_u64(hash, (uint64_t)base_key);
   hash = loom_structural_hash_finalize(hash);
   loom_low_lower_rule_offset_entry_t* entry =
       builder->bucket_count
@@ -1209,7 +1213,7 @@ static iree_status_t loom_low_lower_rule_intern_offset(
     if (entry->hash == hash && entry->identity == identity &&
         entry->block == block && entry->rule_set == rule_set &&
         entry->materializer_ordinal == materializer_ordinal &&
-        entry->static_bias == static_bias &&
+        entry->base_key == base_key &&
         entry->coordinate_type == coordinate_type) {
       break;
     }
@@ -1226,7 +1230,7 @@ static iree_status_t loom_low_lower_rule_intern_offset(
         .rule_set = rule_set,
         .materializer_ordinal = materializer_ordinal,
         .identity = identity,
-        .static_bias = static_bias,
+        .base_key = base_key,
         .coordinate_type = coordinate_type,
         .next = builder->buckets[bucket],
         .hash = hash,
@@ -1262,20 +1266,57 @@ iree_status_t loom_low_lower_rule_source_memory_plan_offset(
       loom_low_lower_selected_plan_emission_op(selected_plan);
   loom_low_lower_rule_offset_entry_t* entry = NULL;
   if (ref->kind == LOOM_LOW_LOWER_VALUE_REF_SOURCE_MEMORY_ADDRESS) {
-    // The base and the residual bias belong to each use.
+    const uint8_t ordinal = source_memory->address_materializer_ordinal;
+    const loom_type_id_t type =
+        loom_low_lower_resolved_emit_address_coordinate_type_id(resolved_emit);
+    const loom_low_lower_source_memory_address_materializer_t* materializer =
+        loom_low_lower_rule_set_source_memory_address_materializer(
+            rule_set, source_memory);
+    loom_low_lower_descriptor_ref_t advance =
+        materializer->advance_address_descriptor_ref;
+    const loom_value_id_t base =
+        advance != LOOM_LOW_LOWER_DESCRIPTOR_REF_NONE
+            ? loom_low_lower_rule_source_memory_address_base(materializer,
+                                                             access)
+            : LOOM_VALUE_ID_INVALID;
     IREE_RETURN_IF_ERROR(loom_low_lower_rule_intern_offset(
-        builder, rule_set, emission_op, identity,
-        source_memory->address_materializer_ordinal,
-        loom_low_lower_resolved_emit_address_coordinate_type_id(resolved_emit),
-        /*static_bias=*/0, &entry));
-    if (entry->coordinate == NULL) {
+        builder, rule_set, emission_op, identity, ordinal, type, base, &entry));
+    if (entry->address == NULL) {
+      // The first use of each root links to the same dynamic sum. Recipes
+      // sharing only integer arithmetic need just the root-independent key.
+      loom_low_lower_rule_offset_entry_t* shared = entry;
+      if (base != LOOM_VALUE_ID_INVALID) {
+        IREE_RETURN_IF_ERROR(loom_low_lower_rule_intern_offset(
+            builder, rule_set, emission_op, identity, ordinal, type,
+            LOOM_VALUE_ID_INVALID, &shared));
+        // A transported view can begin before accessible storage.
+        if (!loom_type_is_buffer(
+                loom_module_value_type(context->module, base))) {
+          advance = LOOM_LOW_LOWER_DESCRIPTOR_REF_NONE;
+        }
+      }
+      if (shared->coordinate == NULL) {
+        IREE_RETURN_IF_ERROR(loom_low_lower_allocate_plan_data(
+            context, sizeof(*shared->coordinate), (void**)&shared->coordinate));
+        *shared->coordinate = (loom_low_lower_rule_coordinate_binding_t){
+            .minimum_bias = access->static_byte_offset,
+            .minimum_coordinate = LOOM_VALUE_ID_INVALID,
+            .dynamic_value = LOOM_VALUE_ID_INVALID,
+        };
+      }
       IREE_RETURN_IF_ERROR(loom_low_lower_allocate_plan_data(
-          context, sizeof(*entry->coordinate), (void**)&entry->coordinate));
-      *entry->coordinate = (loom_low_lower_rule_coordinate_binding_t){
-          .dynamic_value = LOOM_VALUE_ID_INVALID,
+          context, sizeof(*entry->address), (void**)&entry->address));
+      *entry->address = (loom_low_lower_rule_address_binding_t){
+          .coordinate = shared->coordinate,
+          .address = LOOM_VALUE_ID_INVALID,
+          .advance_descriptor_ref = advance,
       };
     }
-    *out_binding = entry->coordinate;
+    loom_low_lower_rule_coordinate_binding_t* coordinate =
+        entry->address->coordinate;
+    coordinate->minimum_bias =
+        iree_min(coordinate->minimum_bias, access->static_byte_offset);
+    *out_binding = entry->address;
     return iree_ok_status();
   }
 

@@ -2790,7 +2790,7 @@ def test_complete_address_rejects_invalid_coordinate_policy() -> None:
 
     _expect_value_error(
         lambda: replace(materializer, coordinate_unit_byte_count=0),
-        "coordinate unit byte count must fit in a positive u32",
+        "coordinate unit byte count must fit in a positive u16",
     )
     _expect_value_error(
         lambda: replace(
@@ -2808,6 +2808,17 @@ def test_complete_address_rejects_invalid_coordinate_policy() -> None:
         lambda: replace(
             materializer,
             coordinate_type=SourceMemoryAddressCoordinateType.INDEX,
+            coordinate_unit_byte_count=4,
+            coordinate_minimum=0,
+            coordinate_maximum=2**61,
+            index_to_coordinate=None,
+        ),
+        "address byte range must fit in i64",
+    )
+    _expect_value_error(
+        lambda: replace(
+            materializer,
+            coordinate_type=SourceMemoryAddressCoordinateType.INDEX,
         ),
         "index-coordinate source-memory addresses use the mapped index carrier",
     )
@@ -2817,6 +2828,22 @@ def test_complete_address_rejects_invalid_coordinate_policy() -> None:
             index_to_coordinate=None,
         ),
         "offset-coordinate source-memory addresses need an index conversion",
+    )
+
+
+def test_address_advance_requires_nonwrapping_range_and_matching_features() -> None:
+    materializer = _i32_source_memory_address_materializer()
+    _expect_value_error(
+        lambda: replace(materializer, advance_address=materializer.address),
+        "address advance requires a bounded range containing zero",
+    )
+    _expect_value_error(
+        lambda: replace(
+            materializer,
+            coordinate_minimum=0,
+            advance_address=replace(materializer.address, feature_mask_words=(1,)),
+        ),
+        "address advance must share the address features",
     )
 
 

@@ -44,7 +44,7 @@ low.func.def target<spirv.logical.core> abi(shader_entry_point) @shared_loop_ori
 // ====
 
 // Both accesses have the same dynamic byte sum but distinct static offsets.
-// Both pointer strides apply to the shared index in element units.
+// The second transfer advances the first pointer in element units.
 func.def @shared_static_suffix(%input: buffer, %row: index, %column: index) -> (i32) {
   %bounded_row = index.assume %row [range(%row, 0, 7)] : index
   %bounded_column = index.assume %column [range(%column, 0, 7)] : index
@@ -67,9 +67,8 @@ low.func.def target<spirv.logical.core> abi(shader_entry_point) @shared_static_s
   %21 = OpPtrAccessChain.storage_buffer.i32.address_index %input, %origin
   %first = OpLoad.storage_buffer.i32 %21
   %23 = OpConstant.i32 8 : reg<spirv.id : index>
-  %24 = OpIAdd %origin, %23 : reg<spirv.id : index>
-  %25 = OpPtrAccessChain.storage_buffer.i32.address_index %input, %24
-  %second = OpLoad.storage_buffer.i32 %25
+  %24 = OpPtrAccessChain.storage_buffer.i32.element_index %21, %23
+  %second = OpLoad.storage_buffer.i32 %24
   %sum = OpIAdd %first, %second
   return %sum
 }
@@ -109,13 +108,13 @@ low.func.def target<spirv.logical.core> abi(shader_entry_point) @sibling_origins
     OpStore.storage_buffer.i32<volatile> %25, %left
     low.scf.yield %left : reg<spirv.id : i32>
   } else {
-    %28 = OpConstant.i32 4 : reg<spirv.id : index>
-    %29 = OpShiftLeftLogical %bounded_row, %28 : reg<spirv.id : index>
-    %30 = OpIAdd %29, %bounded_column : reg<spirv.id : index>
-    %31 = OpConstant.i32 8 : reg<spirv.id : index>
-    %32 = OpIAdd %30, %31 : reg<spirv.id : index>
-    %33 = OpPtrAccessChain.storage_buffer.i32.address_index %input, %32
-    %right = OpLoad.storage_buffer.i32<volatile> %33
+    %27 = OpConstant.i32 4 : reg<spirv.id : index>
+    %28 = OpShiftLeftLogical %bounded_row, %27 : reg<spirv.id : index>
+    %29 = OpIAdd %28, %bounded_column : reg<spirv.id : index>
+    %30 = OpConstant.i32 8 : reg<spirv.id : index>
+    %31 = OpIAdd %29, %30 : reg<spirv.id : index>
+    %32 = OpPtrAccessChain.storage_buffer.i32.address_index %input, %31
+    %right = OpLoad.storage_buffer.i32<volatile> %32
     low.scf.yield %right : reg<spirv.id : i32>
   }
   return %result
@@ -167,10 +166,9 @@ low.func.def target<spirv.logical.core> abi(shader_entry_point) @nested_scoped_o
       OpStore.storage_buffer.i32<volatile> %36, %value
     }
   }
-  %39 = OpConstant.i32 8 : reg<spirv.id : index>
-  %40 = OpIAdd %origin, %39 : reg<spirv.id : index>
-  %41 = OpPtrAccessChain.storage_buffer.i32.address_index %input, %40
-  %last = OpLoad.storage_buffer.i32<volatile> %41
+  %38 = OpConstant.i32 8 : reg<spirv.id : index>
+  %39 = OpPtrAccessChain.storage_buffer.i32.element_index %27, %38
+  %last = OpLoad.storage_buffer.i32<volatile> %39
   %result = OpIAdd %first, %last
   return %result
 }

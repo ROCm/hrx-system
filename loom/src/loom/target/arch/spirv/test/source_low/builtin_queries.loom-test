@@ -56,29 +56,23 @@ low.kernel.def target<spirv.logical.core> abi_layout({signature = (buffer) -> ()
   %57 = OpPtrAccessChain.storage_buffer.i32.address_index %aligned, %56
   OpStore.storage_buffer.i32 %57, %groups_x_word
   %58 = OpConstant.i32 1 : reg<spirv.id : index>
-  %59 = OpIAdd %56, %58 : reg<spirv.id : index>
-  %60 = OpPtrAccessChain.storage_buffer.i32.address_index %aligned, %59
-  OpStore.storage_buffer.i32 %60, %groups_y_word
-  %61 = OpConstant.i32 2 : reg<spirv.id : index>
-  %62 = OpIAdd %56, %61 : reg<spirv.id : index>
-  %63 = OpPtrAccessChain.storage_buffer.i32.address_index %aligned, %62
-  OpStore.storage_buffer.i32 %63, %groups_z_word
-  %64 = OpConstant.i32 3 : reg<spirv.id : index>
-  %65 = OpIAdd %56, %64 : reg<spirv.id : index>
-  %66 = OpPtrAccessChain.storage_buffer.i32.address_index %aligned, %65
-  OpStore.storage_buffer.i32 %66, %subgroup_word
-  %67 = OpConstant.i32 4 : reg<spirv.id : index>
-  %68 = OpIAdd %56, %67 : reg<spirv.id : index>
-  %69 = OpPtrAccessChain.storage_buffer.i32.address_index %aligned, %68
-  OpStore.storage_buffer.i32 %69, %subgroup_count_word
-  %70 = OpConstant.i32 5 : reg<spirv.id : index>
-  %71 = OpIAdd %56, %70 : reg<spirv.id : index>
-  %72 = OpPtrAccessChain.storage_buffer.i32.address_index %aligned, %71
-  OpStore.storage_buffer.i32 %72, %width_word
-  %73 = OpConstant.i32 6 : reg<spirv.id : index>
-  %74 = OpIAdd %56, %73 : reg<spirv.id : index>
-  %75 = OpPtrAccessChain.storage_buffer.i32.address_index %aligned, %74
-  OpStore.storage_buffer.i32 %75, %lane_word
+  %59 = OpPtrAccessChain.storage_buffer.i32.element_index %57, %58
+  OpStore.storage_buffer.i32 %59, %groups_y_word
+  %60 = OpConstant.i32 2 : reg<spirv.id : index>
+  %61 = OpPtrAccessChain.storage_buffer.i32.element_index %57, %60
+  OpStore.storage_buffer.i32 %61, %groups_z_word
+  %62 = OpConstant.i32 3 : reg<spirv.id : index>
+  %63 = OpPtrAccessChain.storage_buffer.i32.element_index %57, %62
+  OpStore.storage_buffer.i32 %63, %subgroup_word
+  %64 = OpConstant.i32 4 : reg<spirv.id : index>
+  %65 = OpPtrAccessChain.storage_buffer.i32.element_index %57, %64
+  OpStore.storage_buffer.i32 %65, %subgroup_count_word
+  %66 = OpConstant.i32 5 : reg<spirv.id : index>
+  %67 = OpPtrAccessChain.storage_buffer.i32.element_index %57, %66
+  OpStore.storage_buffer.i32 %67, %width_word
+  %68 = OpConstant.i32 6 : reg<spirv.id : index>
+  %69 = OpPtrAccessChain.storage_buffer.i32.element_index %57, %68
+  OpStore.storage_buffer.i32 %69, %lane_word
   return
 }
 
@@ -122,12 +116,10 @@ low.kernel.def target<spirv.logical.core> abi_layout({signature = (buffer) -> ()
   %29 = OpPtrAccessChain.storage_buffer.i32.address_index %output, %28
   OpStore.storage_buffer.i32 %29, %lane_word
   %30 = OpConstant.i32 1 : reg<spirv.id : index>
-  %31 = OpIAdd %28, %30 : reg<spirv.id : index>
-  %32 = OpPtrAccessChain.storage_buffer.i32.address_index %output, %31
-  OpStore.storage_buffer.i32 %32, %subgroup_word
-  %33 = OpConstant.i32 2 : reg<spirv.id : index>
-  %34 = OpIAdd %28, %33 : reg<spirv.id : index>
-  %35 = OpPtrAccessChain.storage_buffer.i32.address_index %output, %34
-  OpStore.storage_buffer.i32 %35, %count_word
+  %31 = OpPtrAccessChain.storage_buffer.i32.element_index %29, %30
+  OpStore.storage_buffer.i32 %31, %subgroup_word
+  %32 = OpConstant.i32 2 : reg<spirv.id : index>
+  %33 = OpPtrAccessChain.storage_buffer.i32.element_index %29, %32
+  OpStore.storage_buffer.i32 %33, %count_word
   return
 }

@@ -232,6 +232,8 @@ iree_status_t loom_low_lower_rule_source_memory_emit_resolved_op(
 // Low values shared within one block by address operands with the same
 // canonical dynamic byte sum, arithmetic recipe and coordinate carrier.
 typedef struct loom_low_lower_rule_coordinate_binding_t {
+  // Smallest static byte contribution among the planned uses.
+  int64_t minimum_bias;
   // Bias already present in the mapped prefix, in bytes.
   int64_t prefix_bias;
   // Source SSA prefix, or INVALID for reconstruction from canonical terms.
@@ -240,23 +242,35 @@ typedef struct loom_low_lower_rule_coordinate_binding_t {
   loom_value_id_t dynamic_value;
   // Signed distance in coordinate units, or zero before the first step.
   int64_t displacement;
-  // Low SSA value for the most recent nonzero displacement.
+  // Shifted integer coordinate, or constant step for a typed pointer.
   loom_value_id_t displaced_value;
-  // Exact add descriptor for this step, including any no-wrap promise.
+  // Coordinate at the smallest displacement, shared across typed pointers.
+  loom_value_id_t minimum_coordinate;
+  // Exact add descriptor including any no-wrap promise, or NONE for a step.
   loom_low_lower_descriptor_ref_t add_descriptor_ref;
 } loom_low_lower_rule_coordinate_binding_t;
+
+typedef struct loom_low_lower_rule_address_binding_t {
+  // Arithmetic shared across storage roots in this block.
+  loom_low_lower_rule_coordinate_binding_t* coordinate;
+  // Pointer at the minimum displacement for this root, or INVALID.
+  loom_value_id_t address;
+  // Advance from a buffer-relative address, or NONE for arithmetic alone.
+  loom_low_lower_descriptor_ref_t advance_descriptor_ref;
+} loom_low_lower_rule_address_binding_t;
 
 // Materializes the complete target address using its planned semantic
 // coordinate carrier. Descriptor register widths alone do not encode typed
 // coordinates. When present, |binding| shares arithmetic with other uses of
-// this recipe. The pointer and memory effects always belong to the access.
+// this recipe. Pointer reuse also requires the same storage root. Memory
+// effects and the range proof always belong to the access.
 iree_status_t loom_low_lower_rule_materialize_source_memory_address(
     loom_low_lower_context_t* context,
     const loom_low_lower_rule_set_t* rule_set, const loom_op_t* source_op,
     const loom_low_lower_source_memory_t* source_memory,
     const loom_low_source_memory_access_plan_t* source_memory_access,
-    loom_low_lower_rule_coordinate_binding_t* binding,
-    loom_type_t coordinate_type, loom_value_id_t* out_value_id);
+    loom_low_lower_rule_address_binding_t* binding, loom_type_t coordinate_type,
+    loom_value_id_t* out_value_id);
 
 // Materializes a selected view-axis stride in element units, using the same
 // integer carrier and conversions as its source-memory address recipe.

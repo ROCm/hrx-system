@@ -28,7 +28,8 @@ typedef struct loom_low_lower_rule_source_memory_recurrence_t
 typedef struct loom_low_lower_rule_source_memory_plan_builder_t {
   // Scratch arena lasting through finalization of all selected rules.
   iree_arena_allocator_t* arena;
-  // Physical recipes indexed by logical identity, carrier, bias, and block.
+  // Physical recipes indexed by logical sum, carrier, register bias or
+  // pointer root, and block.
   loom_low_lower_rule_offset_entry_t** buckets;
   // Power-of-two bucket count, or zero before the first shared offset.
   iree_host_size_t bucket_count;
@@ -81,7 +82,7 @@ iree_status_t loom_low_lower_rule_source_memory_plan_offer_recurrences(
 
 // Binds the selected arithmetic within the actual source emission block.
 // Byte registers track their first and last uses for recurrence placement.
-// Complete addresses share only the arithmetic independent of their base.
+// Address operands share arithmetic across roots and pointers within a root.
 iree_status_t loom_low_lower_rule_source_memory_plan_offset(
     loom_low_lower_context_t* context,
     loom_low_lower_rule_source_memory_plan_builder_t* builder,
