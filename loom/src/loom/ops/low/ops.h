@@ -915,11 +915,18 @@ iree_status_t loom_low_assume_facts(
     const loom_value_facts_t* operand_facts,
     loom_value_facts_t* result_facts);
 
-// LOOM_OP_LOW_SCHEDULE_BEGIN: Begins an independently interleavable native scheduling scope. low.schedule.phase orders all surviving instructions in the current phase before the next phase of this scope, without waiting for their completion. Nested scopes belong to their parent's current phase. Each cloned begin creates a distinct scope. Scope nesting must agree at control-flow joins and balance at function exits. Controls appear directly in Low executable body blocks; scopes may span CFG edges. Inlining expands schedule(phased) helpers into explicit begin/end controls so each invocation retains its own phases.
+// LOOM_OP_LOW_SCHEDULE_BEGIN: Begins an independently interleavable native scheduling scope. low.schedule.phase orders all surviving instructions in the current phase before the next phase of this scope, without waiting for their completion. Nested scopes belong to their parent's current phase. Each cloned begin creates a distinct scope. Scope nesting must agree at control-flow joins and balance at function exits. Controls appear directly in Low executable body blocks; scopes may span CFG edges. Inlining expands schedule(phased) helpers into explicit begin/end controls so each invocation retains its own phases. An optional interval sets the preferred issue spacing, in target cycles, between partial register writes in this scope. It prioritizes ready producers without introducing delays or dependencies.
 // low.schedule.begin
 LOOM_DEFINE_ISA(loom_low_schedule_begin_isa, LOOM_OP_LOW_SCHEDULE_BEGIN)
+LOOM_DEFINE_ATTR_I64(loom_low_schedule_begin_interval, 0)
+enum loom_low_schedule_begin_build_flag_bits_e {
+  LOOM_LOW_SCHEDULE_BEGIN_BUILD_FLAG_HAS_INTERVAL = 1u << 0,
+};
+typedef uint32_t loom_low_schedule_begin_build_flags_t;
 iree_status_t loom_low_schedule_begin_build(
     loom_builder_t* builder,
+    loom_low_schedule_begin_build_flags_t build_flags,
+    loom_optional int64_t interval,
     loom_location_id_t location,
     loom_op_t** out_op);
 iree_status_t loom_low_schedule_control_verify(

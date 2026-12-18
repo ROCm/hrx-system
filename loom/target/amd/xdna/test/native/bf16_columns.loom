@@ -1,5 +1,7 @@
 config.def @read_ahead = 2 : index
 
+config.def @write_interval = 4 : index
+
 // The first panel is already packed. The second is stored as corrections to
 // the first. Form its rows while filling the inactive weight bank.
 func.def inline @corrected(%weights: buffer, %ahead: index) -> (vector<2048xbf16>) {
@@ -42,7 +44,8 @@ func.def inline @extend(%step: index, %weights: buffer, %input: buffer, %first: 
     %direct = vector.load %panels[0, 0] : view<2x2048xbf16> -> vector<2048xbf16>
     scf.yield %direct : vector<2048xbf16>
   }
-  %panel = vector.fragment<rhs> %data shape [%k, %n] using {schema = %schema : encoding<schema>} : vector<2048xbf16>
+  %interval = config.get @write_interval : index
+  %panel = vector.fragment<rhs> %data shape [%k, %n] using {interval = %interval : index, schema = %schema : encoding<schema>} : vector<2048xbf16>
   %x = vector.load %rows[%step, 0, 0] : view<2x2x32xbf16> -> vector<32xbf16>
   %y = vector.load %rows[%step, 1, 0] : view<2x2x32xbf16> -> vector<32xbf16>
   %lhs0 = vector.fragment<lhs> %x shape [%m, %k] : vector<32xbf16>

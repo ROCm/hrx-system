@@ -1414,7 +1414,9 @@ vector_fragment = Op(
         "data value and shape SSA values. Encoded fragments carry schema and "
         "scale/table/sparse metadata values in the keyed using dictionary so "
         "bulk runtime data remains ordinary SSA while lowering can consume a "
-        "compact resolved fragment fact."
+        "compact resolved fragment fact. The optional index parameter "
+        "`interval` guides the spacing of partial register writes in target "
+        "issue cycles. It does not change the fragment's shape or encoding."
     ),
     operands=[
         Operand("data", VECTOR, doc="Physical vector lanes or packed registers."),
@@ -1430,7 +1432,7 @@ vector_fragment = Op(
             "params",
             ANY,
             variadic=True,
-            doc="Optional schema, scale, table, metadata, or online state operands.",
+            doc="Optional schema, scale, table, metadata, online state, or issue interval operands.",
         ),
     ],
     results=[Result("result", VECTOR, doc="The same physical vector value with fragment facts.")],

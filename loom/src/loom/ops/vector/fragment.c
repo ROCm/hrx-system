@@ -15,6 +15,10 @@
 static const uint64_t loom_vector_fragment_schema_key_id =
     UINT64_C(0x758d17ff764667b6);
 
+// Stable key ID for the optional native schedule on the defining operation.
+static const uint64_t loom_vector_fragment_interval_key_id =
+    UINT64_C(0x2ebb18f16a62e878);
+
 loom_vector_fragment_role_flags_t loom_vector_fragment_role_flag(
     loom_vector_role_t role) {
   if (role >= LOOM_VECTOR_ROLE_COUNT_) {
@@ -196,6 +200,7 @@ bool loom_vector_fragment_parameter_view_resolve(
   memset(out_view, 0, sizeof(*out_view));
   out_view->schema_value_id = LOOM_VALUE_ID_INVALID;
   out_view->schema_parameter_ordinal = UINT16_MAX;
+  out_view->interval_value_id = LOOM_VALUE_ID_INVALID;
   loom_encoding_auxiliary_view_initialize(&out_view->auxiliary);
   if (out_unknown_key) {
     *out_unknown_key = iree_string_view_empty();
@@ -224,6 +229,11 @@ bool loom_vector_fragment_parameter_view_resolve(
       continue;
     }
 
+    if (stable_id == loom_vector_fragment_interval_key_id) {
+      out_view->interval_value_id = parameter_values.values[ordinal];
+      continue;
+    }
+
     loom_encoding_auxiliary_key_t auxiliary_key = 0;
     if (!loom_encoding_auxiliary_key_lookup_stable_id(stable_id,
                                                       &auxiliary_key)) {
@@ -238,4 +248,26 @@ bool loom_vector_fragment_parameter_view_resolve(
         loom_encoding_auxiliary_key_flag(auxiliary_key);
   }
   return true;
+}
+
+loom_value_id_t loom_vector_fragment_interval(const loom_module_t* module,
+                                              const loom_op_t* op) {
+  const loom_named_attr_slice_t names = loom_vector_fragment_param_names(op);
+  iree_host_size_t begin = 0;
+  iree_host_size_t end = names.count;
+  while (begin < end) {
+    const iree_host_size_t mid = begin + (end - begin) / 2;
+    const loom_named_attr_t* entry = &names.entries[mid];
+    const iree_string_view_t name =
+        loom_string_table_get(&module->strings, entry->name_id);
+    const int comparison = iree_string_view_compare(name, IREE_SV("interval"));
+    if (comparison < 0) {
+      begin = mid + 1;
+    } else if (comparison > 0) {
+      end = mid;
+    } else {
+      return loom_vector_fragment_params(op).values[entry->value.i64];
+    }
+  }
+  return LOOM_VALUE_ID_INVALID;
 }

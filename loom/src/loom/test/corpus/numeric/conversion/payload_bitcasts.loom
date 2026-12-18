@@ -322,3 +322,77 @@ check.scenario @overlapping_payloads {
   }
   check.return
 }
+
+// Intersect matches with an existing eligibility mask. Starting with F32
+// storage and returning integer words exercises both representations without
+// interpreting the payload as a number. The lowest bit names the first lane.
+func.def inline @predicate_words(%start: index, %words: index, %values: buffer, %masks: buffer, %output: buffer) {
+  %base = index.constant 0 : offset
+  %source = buffer.view %values[%base] : buffer -> view<7x32xi8>
+  %eligible = buffer.view %masks[%base] : buffer -> view<7xf32>
+  %destination = buffer.view %output[%base] : buffer -> view<7xi32>
+  %input = vector.load %source[%start, 0] : view<7x32xi8> -> vector<[%words]x32xi8>
+  %c0 = vector.splati 0 : vector<[%words]x32xi8>
+  %equal = vector.cmpi eq, %input, %c0 : vector<[%words]x32xi8> -> vector<[%words]x32xi1>
+  %bits = vector.load %eligible[%start] : view<7xf32> -> vector<[%words]xf32>
+  %mask = vector.bitcast %bits : vector<[%words]xf32> to vector<[%words]x32xi1>
+  %matches = vector.andi %equal, %mask : vector<[%words]x32xi1>
+  %result = vector.bitcast %matches : vector<[%words]x32xi1> to vector<[%words]xi32>
+  vector.store %result, %destination[%start] : vector<[%words]xi32>, view<7xi32>
+  func.return
+}
+
+func.def @match_bits(%input: buffer, %eligible: buffer, %output: buffer) {
+  %values, %masks, %result = buffer.assume.noalias %input, %eligible, %output : buffer, buffer, buffer
+  %c0 = index.constant 0 : index
+  %c1 = index.constant 1 : index
+  %c2 = index.constant 2 : index
+  %c4 = index.constant 4 : index
+  %c6 = index.constant 6 : index
+  func.call @predicate_words(%c0, %c4, %values, %masks, %result) : (index, index, buffer, buffer, buffer)
+  func.call @predicate_words(%c4, %c2, %values, %masks, %result) : (index, index, buffer, buffer, buffer)
+  func.call @predicate_words(%c6, %c1, %values, %masks, %result) : (index, index, buffer, buffer, buffer)
+  func.return
+}
+
+func.def @match_bits_reference(%input: buffer, %eligible: buffer, %output: buffer) {
+  %base = index.constant 0 : offset
+  %source = buffer.view %input[%base] : buffer -> view<224xi8>
+  %masks = buffer.view %eligible[%base] : buffer -> view<7xi32>
+  %destination = buffer.view %output[%base] : buffer -> view<7xi32>
+  %begin = index.constant 0 : index
+  %step = index.constant 1 : index
+  %count = index.constant 7 : index
+  %width = index.constant 32 : index
+  %c0 = scalar.constant 0 : i8
+  %empty = scalar.constant 0 : i32
+  scf.for %word = [%begin to %count step %step] {
+    %bits = scf.for %bit = [%begin to %width step %step](%current = %empty : i32) -> (i32) {
+      %lane = index.madd %word, %width, %bit : index
+      %value = view.load %source[%lane] : view<224xi8> -> i8
+      %match = scalar.cmpi eq, %value, %c0 : i8
+      %flag = scalar.extui %match : i1 to i32
+      %position = index.cast %bit : index to i32
+      %field = scalar.shli %flag, %position : i32
+      %next = scalar.ori %current, %field : i32
+      scf.yield %next : i32
+    }
+    %mask = view.load %masks[%word] : view<7xi32> -> i32
+    %result = scalar.andi %bits, %mask : i32
+    view.store %result, %destination[%word] : i32, view<7xi32>
+  }
+  func.return
+}
+
+check.scenario @packed_predicate_payloads {
+  check.trial[4](%trial: index, %entropy: check.entropy) {
+    %seed = check.entropy.read %entropy[%trial] : check.entropy -> i64
+    %values = check.generate.random.uniform seed(%seed) range(-1 to 1) : tensor<224xi8>
+    %masks = check.generate.random.uniform seed(%seed) range(-2147483648 to 2147483647) : tensor<7xi32>
+    %result = check.generate.fill value(42) : tensor<7xi32>
+    check.compare<@match_bits, @match_bits_reference>(%values, %masks, %result) : (tensor<224xi8>, tensor<7xi32>, tensor<7xi32>) -> () {
+      check.expect.bitwise actual(%result) expected(%result) : tensor<7xi32>
+    }
+  }
+  check.return
+}

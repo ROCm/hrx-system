@@ -32,6 +32,17 @@ _RIGHT = ValueRef.operand("inputs", element=1)
 _RESULT = ValueRef.result("result")
 
 
+def bitcast_transfer(
+    source: TypePattern, result: TypePattern, *emits: ContractEmit
+) -> DescriptorRule:
+    """Transfer the same bits between distinct physical carriers."""
+    return DescriptorRule(
+        source_op=vector.vector_bitcast,
+        guards=(Guard.value_type("input", source), Guard.value_type("result", result)),
+        emit=emits,
+    )
+
+
 def bitcast_alias(
     source: TypePattern, result: TypePattern | None = None, *, bank: str | None = None
 ) -> ValueAliasRule:

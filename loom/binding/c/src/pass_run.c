@@ -88,6 +88,8 @@ static loomc_status_t loomc_pass_program_execute_into_result(
           loomc_context_cleanup_pattern_registry(context),
           function_version_owner, launch_config_capability,
           options->compile_report, &codegen_environment_storage);
+  codegen_environment_storage.target_state.worker_preparation =
+      loomc_pass_program_worker_preparation(pass_program);
   loom_target_pass_predicate_provider_storage_t predicate_storage = {0};
   loom_pass_predicate_provider_t predicate_provider = {0};
   if (target_pass_environment != NULL) {
@@ -104,6 +106,7 @@ static loomc_status_t loomc_pass_program_execute_into_result(
         target_pass_environment, &function_version_owner->list,
         loomc_workspace_block_pool(workspace), &pass_trace_state);
     pass_trace = &pass_trace_state.trace;
+    codegen_environment_storage.target_state.worker_trace = pass_trace;
   }
   const loom_pass_interpreter_options_t interpreter_options = {
       .block_pool = loomc_workspace_block_pool(workspace),

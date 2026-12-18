@@ -8,6 +8,7 @@
 
 #include "loom/codegen/low/function.h"
 #include "loom/codegen/low/schedule/graph.h"
+#include "loom/codegen/low/schedule/pressure.h"
 
 typedef struct loom_low_schedule_phase_frontier_t {
   // Block in which this frontier was initialized, or UINT32_MAX.
@@ -77,6 +78,30 @@ static iree_status_t loom_low_schedule_phase_join(
   return status;
 }
 
+// The innermost explicit scope owns the interval. Allocate the reverse
+// sweep's scratch only if a scope actually contains a timed register write.
+static iree_status_t loom_low_schedule_record_stage_interval(
+    loom_low_schedule_build_state_t* state, uint32_t active_scope,
+    uint32_t node_count, uint32_t node_index) {
+  if (active_scope == 0 || active_scope == state->scopes.function_scope) {
+    return iree_ok_status();
+  }
+  const loom_op_t* begin = state->scopes.controls[active_scope - 1].op;
+  const uint32_t interval = (uint32_t)loom_low_schedule_begin_interval(begin);
+  if (!interval) {
+    return iree_ok_status();
+  }
+  if (!state->node_stage_priorities) {
+    IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
+        state->scratch_arena, node_count, sizeof(*state->node_stage_priorities),
+        (void**)&state->node_stage_priorities));
+    memset(state->node_stage_priorities, 0,
+           node_count * sizeof(*state->node_stage_priorities));
+  }
+  state->node_stage_priorities[node_index] = interval;
+  return iree_ok_status();
+}
+
 iree_status_t loom_low_schedule_build_scope_dependencies(
     loom_low_schedule_build_state_t* state) {
   IREE_RETURN_IF_ERROR(loom_low_schedule_scope_builder_finish(
@@ -105,6 +130,8 @@ iree_status_t loom_low_schedule_build_scope_dependencies(
       iree_arena_allocate_array(state->scratch_arena, node_count,
                                 sizeof(*next_members), (void**)&next_members));
 
+  const bool rank_stages =
+      loom_low_schedule_strategy_uses_pressure(state->options->strategy);
   uint32_t control_index = 0;
   iree_status_t status = iree_ok_status();
   for (uint16_t block_index = 0;
@@ -124,6 +151,18 @@ iree_status_t loom_low_schedule_build_scope_dependencies(
         continue;
       }
       if (control == NULL) {
+        // Constant staging setup inherits priority from the writes it feeds.
+        const loom_low_schedule_node_t* node = &state->nodes[node_index];
+        if (rank_stages &&
+            iree_any_bit_set(node->flags,
+                             LOOM_LOW_SCHEDULE_NODE_FLAG_REGISTER_STAGE) &&
+            !loom_low_const_isa(node->op)) {
+          status = loom_low_schedule_record_stage_interval(
+              state, active_scope, node_count, node_index);
+          if (!iree_status_is_ok(status)) {
+            break;
+          }
+        }
         status = loom_low_schedule_phase_add_member(state, frontiers,
                                                     next_members, active_scope,
                                                     block_index, node_index);

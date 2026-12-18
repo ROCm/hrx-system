@@ -7,8 +7,13 @@
 """AMD XDNA AIE2P vector structural selection rules."""
 
 from loom.dialect.vector import defs as vector
-from loom.target.arch.amd.xdna.aie.lanes import pair_extracts
-from loom.target.arch.amd.xdna.aie.vector_views import bitcast_alias, register_slice
+from loom.target.arch.amd.xdna.aie.arithmetic import register_op
+from loom.target.arch.amd.xdna.aie.lanes import extract_immediate, pair_extracts
+from loom.target.arch.amd.xdna.aie.vector_views import (
+    bitcast_alias,
+    bitcast_transfer,
+    register_slice,
+)
 from loom.target.arch.amd.xdna.aie2p.contracts.accumulator_structural import (
     _ACCUMULATOR_BITCAST_TYPE_GROUPS,
     _ACCUMULATOR_CONCAT_RULES,
@@ -110,6 +115,41 @@ def _wide_vector_bitcast_alias_rules() -> tuple[ValueAliasRule, ...]:
         bitcast_alias(source_type, result_type, bank="aie2p.vec256")
         for source_type in _WIDE_VECTOR_BITCAST_TYPES
         for result_type in _WIDE_VECTOR_BITCAST_TYPES
+    )
+
+
+def _predicate_bitcast_transfers():
+    """Transfer one or two packed eL units through the low 128 bits of X."""
+    source = ValueRef.operand("input")
+    result = ValueRef.result("result")
+    payload = Vector(
+        tuple(t for group, _, _ in BITCAST_VECTOR_CARRIER_SPECS for t in group),
+        minimum_static_elements=1,
+        maximum_static_elements=16,
+    )
+    single = Vector("i1", minimum_static_elements=1, maximum_static_elements=64)
+    pair = Vector("i1", minimum_static_elements=65, maximum_static_elements=128)
+    extract = _descriptor("amd.xdna.aie2p.extract.predicate64.immediate")
+    broadcast = _descriptor("amd.xdna.aie2p.splat.predicate64")
+    insert = _descriptor("amd.xdna.aie2p.insert.predicate64.zero")
+    low, high = ValueRef.temporary("low"), ValueRef.temporary("high")
+    upper = ValueRef.temporary("upper")
+    yield bitcast_transfer(payload, single, extract_immediate(extract, source, 0))
+    yield bitcast_transfer(
+        payload,
+        pair,
+        extract_immediate(extract, source, 0, result=low),
+        extract_immediate(extract, source, 1, result=high),
+        EmitRegisterConcat(sources=(low, high), result=result),
+    )
+    yield bitcast_transfer(single, payload, register_op(broadcast, result, source))
+    yield bitcast_transfer(
+        pair,
+        payload,
+        EmitRegisterSlice(source, low, unit_count=1),
+        EmitRegisterSlice(source, high, unit_offset=1, unit_count=1),
+        register_op(broadcast, upper, high),
+        register_op(insert, result, upper, low),
     )
 
 
@@ -274,5 +314,6 @@ AIE2P_STRUCTURAL_RULES = (
     *_accumulator_bitcast_alias_rules(),
     *_wide_vector_bitcast_alias_rules(),
     _predicate_bitcast_alias_rule(),
+    *_predicate_bitcast_transfers(),
     *_index_shape_bitcast_alias_rules(),
 )

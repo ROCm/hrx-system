@@ -1953,3 +1953,12 @@ func.def @constantf_empty() {
   %value = vector.constantf [] : vector<0xf32>
   func.return
 }
+
+// ====
+
+func.def @fragment_interval_type(%data: vector<4xf32>, %delay: i32) {
+  %extent = index.constant 2 : index
+  // ERROR@+1: TYPE/003 "interval"
+  %panel = vector.fragment<rhs> %data shape [%extent, %extent] using {interval = %delay : i32} : vector<4xf32>
+  func.return
+}

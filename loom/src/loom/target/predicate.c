@@ -174,7 +174,8 @@ static iree_status_t loom_target_pass_predicate_resolve_facts(
 
 // A construction prepares its lexical bodies while they can still use
 // capture facts. After outlining, only independently named workers remain
-// to be prepared. Ordinary helpers keep their source loops for legalization.
+// to be prepared. Workers with scalar inputs wait for occurrence binding.
+// Ordinary helpers keep their source loops for legalization.
 static bool loom_target_pass_match_worker_preparation(
     const loom_pass_predicate_evaluate_context_t* context,
     iree_string_view_t expected) {
@@ -194,7 +195,8 @@ static bool loom_target_pass_match_worker_preparation(
              LOOM_TARGET_FUNCTION_REPRESENTATION_FLAG_WORKER_CALLEE) &&
          !iree_any_bit_set(
              version->representation_flags,
-             LOOM_TARGET_FUNCTION_REPRESENTATION_FLAG_OUTLINED_WORKER);
+             LOOM_TARGET_FUNCTION_REPRESENTATION_FLAG_OUTLINED_WORKER |
+                 LOOM_TARGET_FUNCTION_REPRESENTATION_FLAG_BOUND_WORKER);
 }
 
 static bool loom_target_pass_predicate_match_attr(

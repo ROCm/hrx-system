@@ -42,3 +42,40 @@ Float16x16 fragment_origins(loom::type::view<loom::type::shape<16, 16>, const st
   loom::vector::fragment::store<loom::vector::fragment::role::result, loom::memory_access::may_alias>(mixed, output, loom::type::indices{row, loom::type::index{8}}, loom::vector::fragment::shape{loom::index::cast(static_cast<long long>(m)), loom::index::cast(static_cast<long long>(n))});
   return fixed;
 }
+
+// ====
+// RUN: emit cxx roundtrip
+// REQUIRES: loom-export-cxx
+#include <loomcxx/fragment.h>
+
+namespace fragment = loom::vector::fragment;
+using Half16 = _Float16 __attribute__((ext_vector_type(16)));
+
+struct Schedule {
+  loom::type::index interval;
+};
+
+Half16 panel(Half16 data, loom::type::index k, loom::type::index n, loom::type::index cycles) {
+  return fragment::attach<fragment::role::rhs>(
+      data, fragment::shape{k, n}, Schedule{cycles});
+}
+
+// ----
+#include <loomcxx/fragment.h>
+
+#include <stdfloat>
+
+using Float16x16 = std::float16_t __attribute__((ext_vector_type(16)));
+
+struct FragmentParameters {
+  loom::type::index interval;
+};
+
+[[loom::symbol("panel")]]
+Float16x16 panel(Float16x16 data, loom::type::index k, loom::type::index n, loom::type::index cycles);
+
+[[loom::symbol("panel")]]
+Float16x16 panel(Float16x16 data, loom::type::index k, loom::type::index n, loom::type::index cycles) {
+  Float16x16 v5 = loom::vector::fragment::attach<loom::vector::fragment::role::rhs>(data, loom::vector::fragment::shape{k, n}, FragmentParameters{cycles});
+  return v5;
+}

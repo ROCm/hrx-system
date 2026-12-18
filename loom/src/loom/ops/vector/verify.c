@@ -2033,6 +2033,15 @@ iree_status_t loom_vector_fragment_verify(const loom_module_t* module,
                                                   unknown_key);
   }
 
+  if (parameters.interval_value_id != LOOM_VALUE_ID_INVALID) {
+    const loom_type_t type =
+        loom_module_value_type(module, parameters.interval_value_id);
+    if (!loom_type_is_scalar(type) ||
+        loom_type_element_type(type) != LOOM_SCALAR_TYPE_INDEX) {
+      return loom_vector_emit_operand_constraint(
+          emitter, op, IREE_SV("interval"), type, IREE_SV("index"));
+    }
+  }
   if (!parameters.has_schema && parameters.auxiliary.present_keys != 0) {
     return loom_vector_emit_missing_auxiliary_key(module, emitter, op,
                                                   IREE_SV("schema"));

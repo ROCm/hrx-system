@@ -41,6 +41,12 @@ typedef struct loom_target_pass_state_t {
   // transforms may expose required edges to those callables, so CFG pipelines
   // run one completion plan before boundary projection.
   bool source_inline_completion_pending;
+
+  // Borrowed function program for named workers once scalar captures bind.
+  const struct loom_pass_program_t* worker_preparation;
+
+  // Trace of the target program that also receives worker pass boundaries.
+  struct loom_pass_trace_t* worker_trace;
 } loom_target_pass_state_t;
 
 typedef struct loom_target_pass_capability_t {

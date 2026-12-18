@@ -55,8 +55,8 @@ typedef struct loom_pipeline_realization_t {
   loom_pipeline_worker_materialization_t* instances;
   // Compilation owner receiving workers and their generated helper versions.
   loom_function_version_owner_t* version_owner;
-  // Exact execution contexts retained at cloning, in the same worker order.
-  // NULL for workers whose selected mechanics require no instruction body.
+  // One version slot per worker. Selection borrows the source policy. Cloning
+  // replaces it with the emitted version or NULL for descriptor-only workers.
   loom_target_function_version_t** worker_versions;
   // Fresh context ordinal reserved for a changed entry execution contract.
   loom_target_context_ordinal_t entry_target_context;
@@ -112,18 +112,14 @@ iree_status_t loom_pipeline_realization_register_helper(
     iree_diagnostic_emitter_t diagnostic_emitter,
     loom_target_function_version_t** out_version);
 
-// Consumes an already analyzed occurrence within its enclosing execution.
-// The caller has closed source-stability proofs over all concurrent children.
-// Source definitions stay immutable during selection, worker emission, and
-// program construction; entry emission owns replacing the admitted execution
-// boundary. No resource, channel, movement, or source-stability analysis is
-// repeated here.
-// versions is the source snapshot already used to bind this occurrence's
-// execution environment; generated definitions are registered with its owner.
+// Realizes an occurrence whose construction and child bindings are complete.
+// Workers sharing a definition and exact scalar captures share preparation;
+// channel and movement proofs belong to individual occurrences. Selection sees
+// immutable sources. Emission consumes independent projections of those proofs.
+// The version snapshot is the one used to bind the invocation environment.
 iree_status_t loom_pipeline_realize_invocations(
     loom_pass_t* pass, loom_module_t* module,
     const loom_pipeline_invocations_t* invocations,
-    loom_pipeline_worker_t* workers,
     const loom_target_function_version_snapshot_t* versions,
     const loom_pipeline_realization_callback_t* callback);
 

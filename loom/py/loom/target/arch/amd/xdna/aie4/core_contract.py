@@ -804,14 +804,27 @@ def _mixed_products(name, packet, fields, guards):
         ("signed", vector.vector_sitofp),
         ("unsigned", vector.vector_uitofp),
     ):
-        for element in ("i8", "i16"):
+        for element, first, last in (
+            ("i8", 1, 32),
+            ("i16", 1, 32),
+            ("i32", 1, 16),
+            ("i32", 17, 32),
+        ):
+            exact = ()
+            if element == "i32":
+                bound = 1 << 24
+                exact = (
+                    Guard.value_i64_range(
+                        "input", -bound if sign == "signed" else 0, bound
+                    ),
+                )
             program = LaneProgram(_descriptor)
             words, control = integer_product_input(
                 program,
                 ValueRef.operand("input", source_node="cast"),
                 element,
                 sign,
-                32,
+                last,
             )
             for x, y in ((lhs, rhs), (rhs, lhs)):
                 source = SourceNode.exclusive_definition(
@@ -824,10 +837,11 @@ def _mixed_products(name, packet, fields, guards):
                             "input",
                             Vector(
                                 element,
-                                minimum_static_elements=1,
-                                maximum_static_elements=32,
+                                minimum_static_elements=first,
+                                maximum_static_elements=last,
                             ),
                         ),
+                        *exact,
                     ),
                 )
                 yield from _product_rules(
@@ -897,6 +911,57 @@ def _floating_arithmetic():
         )
 
 
+def _product16_control(lhs: str, rhs: str) -> int:
+    # Signed X and Y, floating accumulator, 16x16 products. Each factor
+    # independently selects BF16 over FP16.
+    formats = ((lhs == "bf16") << 5) | ((rhs == "bf16") << 6)
+    return (3 << 8) | formats | (1 << 3) | (1 << 1)
+
+
+def _outer_product(lhs: str, rhs: str) -> DescriptorRule:
+    # The dense 8, 8, 64 lane counts determine K = 1. Repeat each input
+    # across an X register. Two halves of a transpose turn the repeated LHS
+    # into rows of identical factors. The RHS already has column order.
+    program = LaneProgram(_descriptor)
+    for field in ("lhs", "rhs"):
+        program.emits.append(
+            EmitDescriptorOp(
+                descriptor=_descriptor("vextbcst.128"),
+                operands={"s1": ValueRef.operand(field)},
+                immediates={"idx": 0},
+                results={"dst": ValueRef.temporary(field)},
+                result_types={"dst": DescriptorResultType()},
+            )
+        )
+    mode = program.literal("mode", "mov.rv8", _product16_control(lhs, rhs))
+    halves = []
+    # AIE4 T16_8x8_lo/hi each produce four rows in an X register.
+    for half, transpose in (("low", 54), ("high", 55)):
+        control = program.literal(f"transpose_{half}", "mov.rv8", transpose)
+        repeated = ValueRef.temporary("lhs")
+        rows = program.op(f"rows_{half}", "vshuffle.x", repeated, repeated, control)
+        # Even a positive-zero seed contributes to the sign of a zero result.
+        seed = program.op(f"init_{half}", f"vmov.dm.{half}", ValueRef.operand("init"))
+        result = program.op(
+            f"result_{half}", "vmac.f", seed, rows, ValueRef.temporary("rhs"), mode
+        )
+        halves.append(program.op(half, "vmov.y", result))
+    return DescriptorRule(
+        source_op=vector.vector_mma,
+        descriptor=_descriptor("vmac.f"),
+        guards=(
+            Guard.value_type("lhs", Vector(lhs, lanes=8)),
+            Guard.value_type("rhs", Vector(rhs, lanes=8)),
+            Guard.value_type("init", Vector("f32", lanes=64)),
+            *(Guard.value_no_storage_schema(f) for f in ("lhs", "rhs", "init")),
+        ),
+        emit=(
+            *program.emits,
+            EmitRegisterConcat(sources=tuple(halves), result=ValueRef.result("result")),
+        ),
+    )
+
+
 def _dot2f(element: str, *, wide: bool, zero: bool) -> DescriptorRule:
     # T16_32x2_lo/hi gather the even and odd halfwords of two X registers.
     # A single X supplies both ports when only the low 16 sums are live.
@@ -905,10 +970,7 @@ def _dot2f(element: str, *, wide: bool, zero: bool) -> DescriptorRule:
     move = _descriptor("mov.rv8")
     accumulate = _descriptor("vmac.f")
     control = ValueRef.temporary("accumulate_control")
-    # Signed X and Y, floating accumulator, 16x16 products. Bits 5 and 6
-    # independently select BF16 over FP16 for the two factors.
-    formats = (3 << 5) if element == "bf16" else 0
-    mode = (3 << 8) | formats | (1 << 3) | (1 << 1)
+    mode = _product16_control(element, element)
     even, odd = dot_terms(
         move,
         _descriptor("vshuffle.x"),
@@ -1042,6 +1104,11 @@ AIE4_CORE_CONTRACT_FRAGMENT = ContractFragment(
                     ),
                 ),
             ),
+        ),
+        *(
+            _outer_product(lhs, rhs)
+            for lhs in ("bf16", "f16")
+            for rhs in ("bf16", "f16")
         ),
         DescriptorMatrixRule(source_op=vector.vector_mma, source="vector_mma"),
         *(

@@ -110,7 +110,8 @@ iree_status_t loom_low_function_materialize_schedule(
   if (schedule == LOOM_LOW_SCHEDULE_PHASED) {
     loom_builder_set_before(builder, entry_first_op);
     IREE_RETURN_IF_ERROR(loom_low_schedule_begin_build(
-        builder, entry_first_op->location, &control_op));
+        builder, /*build_flags=*/0, /*interval=*/0, entry_first_op->location,
+        &control_op));
     for (uint16_t block_index = 0; block_index < block_count; ++block_index) {
       loom_op_t* terminator = blocks[block_index]->last_op;
       if (!loom_low_return_isa(terminator)) {

@@ -31,7 +31,7 @@ kernel.def @matrix_panel_reuse() {
   %a0 = vector.fragment<lhs> %left0 shape [%extent, %extent] : vector<64xi8>
   %a1 = vector.fragment<lhs> %left1 shape [%extent, %extent] using {schema = %unsigned : encoding<schema>} : vector<64xi8>
   %b0 = vector.fragment<rhs> %right0 shape [%extent, %extent] : vector<64xi8>
-  %b1 = vector.fragment<rhs> %right1 shape [%extent, %extent] using {schema = %unsigned : encoding<schema>} : vector<64xi8>
+  %b1 = vector.fragment<rhs> %right1 shape [%extent, %extent] using {interval = %unit : index, schema = %unsigned : encoding<schema>} : vector<64xi8>
   %b0_unsigned = vector.fragment<rhs> %right0 shape [%extent, %extent] using {schema = %unsigned : encoding<schema>} : vector<64xi8>
   %initial = vector.splati 0 : vector<64xi32>
   %init = vector.fragment<init> %initial shape [%extent, %extent] : vector<64xi32>

@@ -36,7 +36,7 @@ low.func.def target<test.low.core>(@target) @roundtrip_scopes(%value: reg<test.i
 test.target<low_core> @target
 
 low.func.def target<test.low.core>(@target) @bytecode_scopes() asm {
-  low.schedule.begin
+  low.schedule.begin interval(4294967295)
   low.schedule.phase
   low.schedule.end
   return
@@ -224,5 +224,17 @@ test.target<low_core> @target
 low.func.def schedule(phased) target<test.low.core>(@target) @unclosed_nested_scope() asm {
   low.schedule.begin
   // ERROR@+1: STRUCTURE/054 {reason_key="unclosed-scope"}
+  return
+}
+
+// ====
+// RUN: verify
+
+test.target<low_core> @target
+
+low.func.def target<test.low.core>(@target) @invalid_interval() asm {
+  // ERROR@+1: STRUCTURE/014 "u32 issue cycles"
+  low.schedule.begin interval(-1)
+  low.schedule.end
   return
 }

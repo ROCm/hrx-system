@@ -110,6 +110,7 @@ KEYWORD_MAP: dict[str, str] = {
     "peers": "LOOM_KW_PEERS",
     "catch": "LOOM_KW_CATCH",
     "finally": "LOOM_KW_FINALLY",
+    "interval": "LOOM_KW_INTERVAL",
 }
 
 # Maps Region(..., syntax=...) names to C parser/printer selector IDs. The

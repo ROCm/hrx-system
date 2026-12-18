@@ -103,3 +103,4 @@
     [LOOM_KW_PEERS] = (const uint8_t*)"\x05" "peers",
     [LOOM_KW_CATCH] = (const uint8_t*)"\x05" "catch",
     [LOOM_KW_FINALLY] = (const uint8_t*)"\x07" "finally",
+    [LOOM_KW_INTERVAL] = (const uint8_t*)"\x08" "interval",

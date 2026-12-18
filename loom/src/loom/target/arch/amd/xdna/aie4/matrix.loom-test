@@ -542,3 +542,37 @@ low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @floating_co
   store.dm.high %sum1, %b, 384
   return
 }
+
+// ====
+// RUN: emit source-low output=none
+
+aie4.target<core> @core
+
+// A value only available at tile execution arrives too late to schedule the loads.
+func.def target(@core) @dynamic_interval(%input: buffer, %output: buffer, %interval: index) {
+  %a, %b = buffer.assume.alignment %input, %output {minimum_alignment = 128} : buffer, buffer
+  %origin = index.constant 0 : offset
+  %begin = index.constant 0 : index
+  %m = index.constant 1 : index
+  %k = index.constant 32 : index
+  %n = index.constant 64 : index
+  %schema = encoding.define #encoding.bf16<payload_elements=2048, payload_packing=target_fragment, payload_registers=1024> : encoding<schema>
+  %rows = buffer.view %a[%origin] : buffer -> view<32x64xbf16>
+  %result = buffer.view %b[%origin] : buffer -> view<64xf32>
+  %empty = vector.splatf 0.0 : vector<32x64xbf16>
+  %table = scf.for %i = [%begin to %k step %m](%bank = %empty : vector<32x64xbf16>) -> (vector<32x64xbf16>) unroll {
+    %row = vector.load %rows[%i, 0] : view<32x64xbf16> -> vector<64xbf16>
+    %next = vector.insert %row into %bank[%i] : vector<64xbf16>, vector<32x64xbf16>
+    scf.yield %next : vector<32x64xbf16>
+  }
+  %flat = vector.bitcast %table : vector<32x64xbf16> to vector<2048xbf16>
+  // ERROR@+1: TARGET/003 {constraint_key="fragment.interval.static_u32_cycles"}
+  %rhs = vector.fragment<rhs> %flat shape [%k, %n] using {interval = %interval : index, schema = %schema : encoding<schema>} : vector<2048xbf16>
+  %input_row = vector.load %rows[0, 0] : view<32x64xbf16> -> vector<32xbf16>
+  %lhs = vector.fragment<lhs> %input_row shape [%m, %k] : vector<32xbf16>
+  %seed = vector.splatf 0.0 : vector<64xf32>
+  %initial = vector.fragment<init> %seed shape [%m, %n] : vector<64xf32>
+  %sum = vector.mma %lhs, %rhs, %initial : vector<32xbf16>, vector<2048xbf16>, vector<64xf32>
+  vector.store %sum, %result[0] : vector<64xf32>, view<64xf32>
+  func.return
+}

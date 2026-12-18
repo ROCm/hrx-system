@@ -367,6 +367,7 @@ class LowBuilder(DialectBuilder):
     def begin(
         self,
         *,
+        interval: int | None = ...,
         location_id: int | None = ...,
     ) -> None: ...
     def phase(

@@ -27,6 +27,7 @@ from loom.target.arch.amd.xdna.aie.vector_views import (
     PairPrefix,
     VectorViews,
     bitcast_alias,
+    bitcast_transfer,
     concat_guards,
     register_slice,
     static_slice_guards,
@@ -1194,8 +1195,72 @@ def _accumulator_views(descriptor):
     )
 
 
+def _predicate_bitcasts(descriptor, elements):
+    """Transfer the verified payload once, in the native mask's lane order."""
+    source = ValueRef.operand("input")
+    ordinary = Vector(
+        tuple(element for element in elements if element != "f32"),
+        minimum_static_elements=1,
+        maximum_static_elements=16,
+    )
+    floating = Vector("f32", minimum_static_elements=1, maximum_static_elements=4)
+
+    # Rcmp carries the first 32 predicate bits. Bits 33 through 64 need
+    # two R units. Ordinary payloads start at the low word of X or Y.
+    for width in (32, 64):
+        mask = Vector(
+            "i1", minimum_static_elements=width - 31, maximum_static_elements=width
+        )
+        for payload, bank in ((ordinary, "x"), (floating, "y")):
+            word = ValueRef.temporary("word")
+            broadcast = descriptor(f"vbroadcast.{width}.{bank}")
+            if width == 32:
+                yield bitcast_transfer(
+                    mask,
+                    payload,
+                    EmitRegisterCopy(source, word, result_type=Scalar("i32")),
+                    register_op(broadcast, _RESULT, word),
+                )
+            else:
+                yield bitcast_transfer(
+                    mask, payload, register_op(broadcast, _RESULT, source)
+                )
+
+            prefix = []
+            low = source
+            if bank == "y":
+                low = ValueRef.temporary("low")
+                prefix.append(EmitRegisterSlice(source, low, unit_count=1))
+            extract = descriptor(f"vextract.{width}")
+            if width == 32:
+                yield bitcast_transfer(
+                    payload,
+                    mask,
+                    *prefix,
+                    extract_immediate(extract, low, 0, result=word),
+                    EmitRegisterCopy(word, _RESULT),
+                )
+            else:
+                yield bitcast_transfer(
+                    payload, mask, *prefix, extract_immediate(extract, low, 0)
+                )
+
+    # Longer masks already live in X. Its low bits are also the low bits
+    # of the wider arithmetic view used for F32.
+    packed = Vector("i1", minimum_static_elements=65, maximum_static_elements=128)
+    yield bitcast_alias(packed, ordinary)
+    yield bitcast_alias(ordinary, packed)
+    yield bitcast_transfer(
+        packed, floating, register_op(descriptor("vmov.y.low"), _RESULT, source)
+    )
+    yield bitcast_transfer(
+        floating, packed, EmitRegisterSlice(source, _RESULT, unit_offset=0)
+    )
+
+
 def _packed_bitcasts(descriptor, payloads):
     elements = tuple(element for _, group in payloads for element in group)
+    yield from _predicate_bitcasts(descriptor, elements)
     destination = Vector(
         elements, minimum_static_elements=1, maximum_static_elements=128
     )

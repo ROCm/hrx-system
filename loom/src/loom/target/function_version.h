@@ -41,6 +41,8 @@ typedef enum loom_target_function_representation_flag_bits_e {
   LOOM_TARGET_FUNCTION_REPRESENTATION_FLAG_WORKER_CALLEE = 1u << 1,
   // The outliner extracted this body from a lexical worker region.
   LOOM_TARGET_FUNCTION_REPRESENTATION_FLAG_OUTLINED_WORKER = 1u << 2,
+  // The named worker's scalar arguments bind before scheduling its loops.
+  LOOM_TARGET_FUNCTION_REPRESENTATION_FLAG_BOUND_WORKER = 1u << 3,
 } loom_target_function_representation_flag_bits_t;
 typedef uint8_t loom_target_function_representation_flags_t;
 

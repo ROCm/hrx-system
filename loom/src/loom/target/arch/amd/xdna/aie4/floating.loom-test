@@ -35,6 +35,40 @@ low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @chain(%x: r
 
 aie4.target<core> @core
 
+// Keep both halves of the accumulator in row order across formats.
+func.def target(@core) @outer(%x: vector<8xf16>, %y: vector<8xbf16>, %initial: vector<64xf32>) -> (vector<64xf32>) {
+  %n = index.constant 8 : index
+  %k = index.constant 1 : index
+  %lhs = vector.fragment<lhs> %x shape [%n, %k] : vector<8xf16>
+  %rhs = vector.fragment<rhs> %y shape [%k, %n] : vector<8xbf16>
+  %seed = vector.fragment<init> %initial shape [%n, %n] : vector<64xf32>
+  %product = vector.mma %lhs, %rhs, %seed : vector<8xf16>, vector<8xbf16>, vector<64xf32>
+  func.return %product : vector<64xf32>
+}
+
+// ----
+low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @outer(%lhs: reg<aie4.x>, %rhs: reg<aie4.x>, %seed: reg<aie4.cm x2>) -> (reg<aie4.cm x2>) asm {
+  %14 = vextbcst.128 %lhs, 0
+  %15 = vextbcst.128 %rhs, 0
+  %16 = mov.rv8 842
+  %17 = mov.rv8 54
+  %18 = vshuffle.x %14, %14, %17
+  %19 = vmov.dm.low %seed
+  %20 = vmac.f %19, %18, %15, %16
+  %21 = vmov.y %20
+  %22 = mov.rv8 55
+  %23 = vshuffle.x %14, %14, %22
+  %24 = vmov.dm.high %seed
+  %25 = vmac.f %24, %23, %15, %16
+  %26 = vmov.y %25
+  %product = concat(%21, %26) : (reg<aie4.cm>, reg<aie4.cm>) -> reg<aie4.cm x2>
+  return %product
+}
+
+// ====
+
+aie4.target<core> @core
+
 // Only the low lanes are live. A proven positive zero needs no seed.
 func.def target(@core) @zero_seed(%x: vector<32xbf16>, %w: vector<32xbf16>) -> (vector<16xf32>) {
   %initial = vector.splatf 0.0 : vector<16xf32>
@@ -288,6 +322,35 @@ low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @unsigned_wo
   %7 = mov.rs8.long 1065353216
   %wide = vmul.f32.r %5, %7, %6
   return %wide
+}
+
+// ====
+// RUN: emit source-low output=low
+
+aie4.target<core> @core
+
+// All values of this centered word field fit exactly in F32.
+func.def target(@core) @scaled_field(%x: vector<32xi32>, %units: vector<32xf32>) -> (vector<32xf32>) {
+  %mask = vector.splati 63 : vector<32xi32>
+  %bias = vector.splati 32 : vector<32xi32>
+  %field = vector.andi %x, %mask : vector<32xi32>
+  %centered = vector.subi %field, %bias : vector<32xi32>
+  %wide = vector.sitofp %centered : vector<32xi32> to vector<32xf32>
+  %product = vector.mulf<afn> %wide, %units : vector<32xf32>
+  func.return %product : vector<32xf32>
+}
+
+// ----
+low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @scaled_field(%x: reg<aie4.x x2>, %units: reg<aie4.x x2>) -> (reg<aie4.x x2>) asm {
+  %12 = mov.r.long 63
+  %mask = vbroadcast.32.y %12
+  %14 = mov.r.long 32
+  %bias = vbroadcast.32.y %14
+  %field = vband.y %x, %mask
+  %centered = vsub.32.y %field, %bias
+  %18 = mov.rv8 796
+  %product = vmul.f32 %centered, %units, %18
+  return %product
 }
 
 // ====

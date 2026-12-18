@@ -93,6 +93,12 @@ buffer needs no incoming transfer. Partial writes preserve the other bytes.
 The compiler handles alignment in SRAM independently of the caller's buffer
 alignment.
 
+For an outer product, attach eight BF16 values as an 8 × 1 left
+fragment and eight as a 1 × 8 right fragment. Both cores can update a
+row-major 8 × 8 F32 accumulator directly. On AIE4 either factor can
+also be FP16, independently of the other. Two 32-lane multiply-adds
+consume the original 16-bit values and update four rows each.
+
 Both cores accept 8 × 8 byte panels as the left and right operands of
 `vector.mma`. Choose signed or unsigned interpretation independently for
 each panel. The 8 × 8 i32 accumulator can start at zero, take a previous
@@ -200,7 +206,7 @@ the shape of the whole panel.
   scf.yield %next : vector<32x64xbf16>
 }
 %data = vector.bitcast %rows : vector<32x64xbf16> to vector<2048xbf16>
-%weights = vector.fragment<rhs> %data shape [%k, %n] using {schema = %schema : encoding<schema>} : vector<2048xbf16>
+%weights = vector.fragment<rhs> %data shape [%k, %n] using {interval = %cycles : index, schema = %schema : encoding<schema>} : vector<2048xbf16>
 ```
 
 Fill all the rows and give the flat payload one RHS consumer. A
@@ -214,27 +220,38 @@ inside each branch and yield the fragment. The
 [integer projection](https://github.com/ROCm/hrx-system/blob/main/loom/target/amd/xdna/test/native/matrix_columns.loom)
 uses this form.
 
-The caller passes `%ahead` as an index. It must be known when the
-worker is compiled. Depth one is the serial control. Larger depths
-let the worker fetch later inputs from SRAM while decoding the current
-pair of columns. The pipeline that brings pages from DRAM has its own
-buffering and synchronization. When the input and output buffers are
-disjoint, declare that with `buffer.assume.noalias` so the compiler
-can stage the input before the loop.
+Two independent index values guide this worker. `pipeline(%ahead)`
+counts loop iterations. It exposes future reads from SRAM while the
+worker decodes earlier rows. `interval = %cycles` counts target issue
+cycles per partial write to ZA. The scheduler works backward from those
+writes through the instruction latencies. A long lookup for the next row
+can start before a short calculation for the current row. The writes stay
+in column order. The interval adds no instructions, waits, or buffers.
+
+Both values can come from the caller or a config. They must be known when
+the worker is compiled. Depth one disables loop read-ahead. An absent or
+zero interval leaves producer ordering to the target. A prepacked panel
+loaded directly from SRAM has no register writes to space. The pipeline
+that brings pages from DRAM has its own buffering and synchronization.
+When input and output are disjoint, declare that with
+`buffer.assume.noalias` so the compiler can stage the input before the loop.
 
 ```sh
-loom-test bf16_columns.loom --device=xdna --config=read_ahead=2
+loom-test bf16_columns.loom --device=xdna --config=read_ahead=2 --config=write_interval=4
 loom-compile bf16_columns.loom --root=@project --target=amd.xdna.aie4:1x6 \
-  --config=read_ahead=2 --output=projection.xdna \
+  --config=read_ahead=2 --config=write_interval=4 --output=projection.xdna \
   --compile-report=text-summary --compile-report-output=projection.txt
 ```
 
-Compare worker time and `spill_traffic_lowerings` across depths.
-Extra rows in flight compete for the registers used by the decoder and
-accumulators. The final `spills` count can be zero even after allocation
-has inserted stores and reloads. See
-[tuning loop schedules](../workflows/tune-loop-schedules.md) for how to
-pass a depth per instantiation.
+Start with depths one and two. At each depth compare intervals of zero,
+two, four, and eight cycles. A smaller positive interval favors more
+overlap, increasing competition for the registers used by the decoder
+and accumulators. Compare elapsed time, the issued packets between
+consecutive writes, and `spill_traffic_lowerings`. The final `spills`
+count can be zero after allocation has inserted stores and reloads.
+Measure with the intended number of live accumulators. See
+[tuning loop schedules](../workflows/tune-loop-schedules.md) to give
+different projections independent schedules in the same program.
 
 ### Scaling integer results
 
@@ -261,6 +278,13 @@ requires.
 
 Here `<afn>` permits the multiplies to flush subnormals. Both conversions
 still round to nearest, ties to even.
+
+For a packed coefficient, keep the mask and bias in integer arithmetic
+before converting to F32. If every lane is provably between −2²⁴ and
+2²⁴ inclusive, an AIE4 multiply or fused multiply-add can consume the
+integer factor directly. For example, `(field & 63) - 32` fits even
+when `field` is a full signed word. The separate rounding step remains
+for an unrestricted word.
 
 ### Normalizing a row on AIE4
 

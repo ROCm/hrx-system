@@ -559,16 +559,18 @@ static iree_status_t loom_amdgpu_legalize_vector_bitcast(
     loom_target_legalization_context_t* context, loom_op_t* op,
     loom_target_legalizer_result_t* out_result) {
   (void)entry;
-  *out_result = (loom_target_legalizer_result_t){
-      .action = LOOM_TARGET_LEGALIZER_ACTION_NO_COMMENT,
-  };
   bool rewritten = false;
   if (!loom_target_legalization_op_has_source_vector_carriers(context, op)) {
     IREE_RETURN_IF_ERROR(loom_vector_packet_legalize_bitcast(
         context, op, context->vector_packet_policy, &rewritten));
   }
-  out_result->action = rewritten ? LOOM_TARGET_LEGALIZER_ACTION_REWRITTEN
-                                 : LOOM_TARGET_LEGALIZER_ACTION_DEFER;
+  // Each predicate occupies a wave mask, even when the numeric payload
+  // occupies a single VGPR. Let generic legalization pack or unpack the bits
+  // when the target cannot implement the bitcast as a register alias.
+  *out_result = (loom_target_legalizer_result_t){
+      .action = rewritten ? LOOM_TARGET_LEGALIZER_ACTION_REWRITTEN
+                          : LOOM_TARGET_LEGALIZER_ACTION_NO_COMMENT,
+  };
   return iree_ok_status();
 }
 

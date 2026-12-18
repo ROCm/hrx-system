@@ -1501,8 +1501,33 @@ static void loom_target_callgraph_retarget_calls(
   }
 }
 
+// Lexical regions are scheduled before outlining, with captures in scope.
+// A named worker's scalar arguments can depend on the particular invocation
+// of a retained child pipeline.
+static bool loom_target_callgraph_worker_needs_binding(
+    const loom_module_t* module,
+    const loom_target_function_version_t* version) {
+  if (!version->resolved_target.provider->requires_worker_preparation ||
+      iree_any_bit_set(
+          version->representation_flags,
+          LOOM_TARGET_FUNCTION_REPRESENTATION_FLAG_OUTLINED_WORKER)) {
+    return false;
+  }
+  uint16_t count = 0;
+  const loom_value_id_t* arguments =
+      loom_func_like_arg_ids(version->base.function, &count);
+  for (uint16_t i = 0; i < count; ++i) {
+    if (loom_type_is_scalar(loom_module_value_type(module, arguments[i])) &&
+        loom_module_value_has_uses(module, arguments[i])) {
+      return true;
+    }
+  }
+  return false;
+}
+
 static iree_status_t loom_target_callgraph_publish_versions(
-    loom_target_callgraph_state_t* state) {
+    loom_target_callgraph_state_t* state,
+    const loom_target_pass_state_t* target_state) {
   for (loom_target_callgraph_row_id_t row_id = 0; row_id < state->row_count;
        ++row_id) {
     const loom_target_callgraph_row_t* row = &state->rows[row_id];
@@ -1513,12 +1538,17 @@ static iree_status_t loom_target_callgraph_publish_versions(
     }
     // Outlining and inlining can change the entry role of an existing
     // version without changing its inherited target or symbol.
+    version->representation_flags &=
+        ~(LOOM_TARGET_FUNCTION_REPRESENTATION_FLAG_WORKER_CALLEE |
+          LOOM_TARGET_FUNCTION_REPRESENTATION_FLAG_BOUND_WORKER);
     if (row->worker_callee) {
       version->representation_flags |=
           LOOM_TARGET_FUNCTION_REPRESENTATION_FLAG_WORKER_CALLEE;
-    } else {
-      version->representation_flags &=
-          ~LOOM_TARGET_FUNCTION_REPRESENTATION_FLAG_WORKER_CALLEE;
+      if (target_state && target_state->worker_preparation &&
+          loom_target_callgraph_worker_needs_binding(state->module, version)) {
+        version->representation_flags |=
+            LOOM_TARGET_FUNCTION_REPRESENTATION_FLAG_BOUND_WORKER;
+      }
     }
     if (row->existing_version) {
       continue;
@@ -1598,5 +1628,6 @@ iree_status_t loom_target_callgraph_specialization_run(loom_pass_t* pass,
 
   IREE_RETURN_IF_ERROR(loom_target_callgraph_materialize_clones(&state));
   loom_target_callgraph_retarget_calls(&state);
-  return loom_target_callgraph_publish_versions(&state);
+  return loom_target_callgraph_publish_versions(
+      &state, loom_target_pass_capability_state(capability));
 }

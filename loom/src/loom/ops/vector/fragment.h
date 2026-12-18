@@ -110,6 +110,9 @@ typedef struct loom_vector_fragment_parameter_view_t {
   // Ordinal of the schema operand within parameter_values.
   uint16_t schema_parameter_ordinal;
 
+  // Native issue interval, or LOOM_VALUE_ID_INVALID when absent.
+  loom_value_id_t interval_value_id;
+
   // Auxiliary SSA values keyed by vector auxiliary enum bits.
   loom_encoding_auxiliary_view_t auxiliary;
 } loom_vector_fragment_parameter_view_t;
@@ -192,9 +195,15 @@ bool loom_vector_fragment_fact_query_source_storage_schema(
     const loom_module_t* module, loom_vector_fragment_fact_t fact,
     loom_value_fact_storage_schema_t* out_schema);
 
-// Resolves vector.fragment using-dictionary metadata into schema and dense
-// auxiliary slots. Returns false and stores the unknown key spelling in
-// |out_unknown_key| when a key is neither schema nor vector auxiliary data.
+// Returns the optional issue interval by its canonical operand-dictionary
+// ordinal, or LOOM_VALUE_ID_INVALID. The hint belongs to the defining op.
+// Values carrying the same matrix interpretation can join across schedules.
+loom_value_id_t loom_vector_fragment_interval(const loom_module_t* module,
+                                              const loom_op_t* op);
+
+// Resolves the matrix interpretation in a vector.fragment using dictionary
+// into schema and dense auxiliary slots. Returns false and stores any unknown
+// key spelling in |out_unknown_key|.
 bool loom_vector_fragment_parameter_view_resolve(
     const loom_module_t* module, loom_value_slice_t parameter_values,
     loom_named_attr_slice_t parameter_names,

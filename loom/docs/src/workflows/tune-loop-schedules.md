@@ -7,6 +7,17 @@ read-ahead, and `unroll(%factor)` groups iterations. Both values can come from
 the caller of a reusable motif, or from arithmetic on specialized arguments and
 target properties. Each instantiation can choose its own schedule.
 
+An XDNA strand can pass these values as ordinary `index` arguments to a
+named worker. Supply them to the pipeline as specialization operands or
+derive them from a config. For example, the
+[serial stream example](https://github.com/ROCm/hrx-system/blob/main/loom/target/amd/xdna/test/native/serial_streams.loom)
+invokes one child pipeline four times. Its first invocation passes one
+and the others pass two. Loom binds the argument before expanding the
+worker's loops. The three equal bindings share that preparation even
+though their inputs and outputs differ. A JIT can select new values
+when compiling a variant. Data first available at launch or read from
+a channel cannot select the schedule of an already compiled loop.
+
 This walkthrough starts with a reusable vector row sum, then uses a config-driven
 experiment harness to compare schedules without editing the source. Global
 schedule configuration is convenient for these sweeps; a production motif
@@ -22,6 +33,10 @@ For a matrix whose rows are computed as they are loaded, see the
 It uses the same depth control with full unrolling. A row stays a vector
 when it is inserted into a larger table and the completed table is
 flattened. The target can then consume those vectors incrementally.
+The fragment can also request an issue interval between partial writes.
+For example, a loop iteration might unpack **two** rows. A depth of
+two overlaps two iterations, while an interval of four asks the native
+scheduler to prioritize producers for **one** row every four cycles.
 
 In Loom C++, a reusable helper takes a `loom::type::index depth` argument
 and applies `[[loom::unroll, loom::pipeline(depth)]]` to its counted loop.
@@ -29,6 +44,26 @@ To sweep one imported module, declare the caller's config with
 `[[loom::config("read_ahead")]] extern const loom::type::index read_ahead;`
 and supply `--config=read_ahead=2` at compilation. Initializing the C++
 constant in that translation unit fixes its value during import.
+
+Pass the interval to the same helper as another index. Include it in
+the parameter record when attaching the matrix interpretation.
+
+```cpp
+struct PanelParameters {
+  Schema schema;
+  loom::type::index interval;
+};
+
+return fragment::attach<fragment::role::rhs>(
+    data, fragment::shape{k, n}, PanelParameters{schema, cycles});
+```
+
+Here `Schema` is the payload schema type and `fragment` names
+`loom::vector::fragment`. The hint belongs to this construction of the
+matrix. Consumers can share the result with no schedule in their interface.
+If the native representation uses partial register writes, the interval
+must specialize to an integer in `[0, 2³² - 1]`. Zero selects the ordinary
+schedule. Other representations require no spacing.
 
 ## Choose the control that describes the experiment
 

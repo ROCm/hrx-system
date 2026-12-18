@@ -40,7 +40,9 @@ struct batched_shape {
 
 // Attaches a logical role and shape to an ordinary physical vector. Parameters
 // is a flat record whose field names identify explicit values such as schema,
-// scale, codebook, or sparsity.
+// scale, codebook, or sparsity. An optional loom::type::index field named
+// interval supplies the preferred issue cycles between partial register
+// writes. Zero leaves scheduling to the target.
 template <role Role, class Vector, class Shape>
 [[loom::op("vector.fragment")]] Vector attach(Vector data, Shape logical_shape);
 
