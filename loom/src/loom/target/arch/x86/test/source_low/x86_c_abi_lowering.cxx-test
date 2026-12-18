@@ -195,9 +195,9 @@ Int8 construct_mixed(int live) {
 
 // ----
 low.func.def public target<x86.avx2.core> abi(object_function) abi_layout({signature = (i32) -> (vector<8xi32>)}) @construct_mixed(%live: reg<x86.gpr32>) -> (reg<x86.ymm>) asm {
-  %15 = avx2.vmovdqu.rodata.ymm @__low_rodata_d8227f88
-  %16 = vextractf128.xmm %15, 0
-  %17 = vpinsrd.xmm %16, %live, 3
-  %18 = vinsertf128.ymm.xmm %15, %17, 0
-  return %18
+  %6 = avx2.vmovdqu.rodata.ymm @__low_rodata_d8227f88
+  %7 = vextractf128.xmm %6, 0
+  %8 = vpinsrd.xmm %7, %live, 3
+  %9 = vinsertf128.ymm.xmm %6, %8, 0
+  return %9
 }

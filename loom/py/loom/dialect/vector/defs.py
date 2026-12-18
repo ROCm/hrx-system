@@ -543,8 +543,7 @@ vector_constanti = Op(
         "Materialize a non-empty all-static fixed-width integer vector from "
         "ordered literal lanes. Values use logical row-major lane order, and "
         "their count must match the result shape. Uniform literals "
-        "canonicalize to vector.splati; target legalization expands remaining "
-        "literals through the shared scalar construction path."
+        "canonicalize to vector.splati."
     ),
     results=[Result("result", VECTOR)],
     attrs=[AttrDef("values", ATTR_TYPE_I64_ARRAY, doc="Ordered integer lanes.")],
@@ -570,9 +569,7 @@ vector_constantf = Op(
         "ordered binary64 literal lanes. Values use logical row-major lane "
         "order, and their count must match the result shape. The result "
         "element type determines each lane's target floating-point format. "
-        "Uniform literals canonicalize to vector.splatf; target legalization "
-        "expands remaining literals through the shared scalar construction "
-        "path."
+        "Uniform literals canonicalize to vector.splatf."
     ),
     results=[Result("result", VECTOR)],
     attrs=[AttrDef("values", ATTR_TYPE_F64_ARRAY, doc="Ordered binary64 lanes.")],

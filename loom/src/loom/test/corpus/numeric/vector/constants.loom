@@ -43,12 +43,14 @@ func.def @vector_constants_narrow(%output: buffer) {
   %word_origin = index.constant 48 : offset
   %half_origin = index.constant 64 : offset
   %bfloat_origin = index.constant 80 : offset
+  %packed_origin = index.constant 96 : offset
   %byte_view = buffer.view %output[%byte_origin] : buffer -> view<16xi8>
   %e4_view = buffer.view %output[%e4_origin] : buffer -> view<16xf8E4M3>
   %e5_view = buffer.view %output[%e5_origin] : buffer -> view<16xf8E5M2>
   %word_view = buffer.view %output[%word_origin] : buffer -> view<8xi16>
   %half_view = buffer.view %output[%half_origin] : buffer -> view<8xf16>
   %bfloat_view = buffer.view %output[%bfloat_origin] : buffer -> view<8xbf16>
+  %packed_view = buffer.view %output[%packed_origin] : buffer -> view<16xi8>
   %bytes = vector.splati -91 : vector<16xi8>
   %e4 = vector.splatf -2.0 : vector<16xf8E4M3>
   %e5 = vector.splatf -0.0 : vector<16xf8E5M2>
@@ -61,14 +63,20 @@ func.def @vector_constants_narrow(%output: buffer) {
   vector.store %words, %word_view[0] : vector<8xi16>, view<8xi16>
   vector.store %half, %half_view[0] : vector<8xf16>, view<8xf16>
   vector.store %bfloat, %bfloat_view[0] : vector<8xbf16>, view<8xbf16>
+  // Each negative lane contributes only its own bits. Leave a gap between
+  // the literals to expose writes beyond the first four bytes.
+  %four = vector.constanti [-1, 2, 127, -128] : vector<4xi8>
+  %eight = vector.constanti [-128, -1, 0, 1, 63, -2, -3, 127] : vector<8xi8>
+  vector.store %four, %packed_view[0] : vector<4xi8>, view<16xi8>
+  vector.store %eight, %packed_view[8] : vector<8xi8>, view<16xi8>
   func.return
 }
 
 check.scenario @narrow_vector_constant_bits {
   check.trial[1](%trial: index, %entropy: check.entropy) {
-    %output = check.generate.fill value(91) : tensor<96xi8>
-    check.compare<@vector_constants_narrow>(%output) : (tensor<96xi8>) -> () {
-      check.expect.bitwise actual(%output) expected(%output) : tensor<96xi8>
+    %output = check.generate.fill value(91) : tensor<112xi8>
+    check.compare<@vector_constants_narrow>(%output) : (tensor<112xi8>) -> () {
+      check.expect.bitwise actual(%output) expected(%output) : tensor<112xi8>
     }
   }
   check.return

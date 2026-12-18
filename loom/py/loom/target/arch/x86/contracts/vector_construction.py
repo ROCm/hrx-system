@@ -45,6 +45,7 @@ from loom.target.arch.x86.vector_families import (
     VectorElement,
 )
 from loom.target.contracts import (
+    AttrProject,
     ContractCase,
     DescriptorEmitForm,
     DescriptorRule,
@@ -299,49 +300,94 @@ def _vector_splat_rules(
     return tuple(rules)
 
 
+def _packed_integer_literal_rules(
+    descriptor_lookup: _DescriptorLookup,
+) -> Iterable[DescriptorRule]:
+    """Moves a subregister literal through one immediate and one low XMM lane."""
+    for element in INTEGER_ELEMENTS:
+        for width in AVX2_CARRIER_VECTOR_BIT_WIDTHS:
+            if not element.bit_width < width < 128:
+                continue
+            move_bits = max(32, width)
+            packed = ValueRef.temporary("packed")
+            yield DescriptorRule(
+                source_op=vector.vector_constanti,
+                guards=(Guard.value_type("result", _full_vector_type(element, width)),),
+                emit=(
+                    EmitDescriptorOp(
+                        descriptor=descriptor_lookup(
+                            f"x86.scalar.movimm.gpr{move_bits}"
+                        ),
+                        results={"dst": packed},
+                        result_types={"dst": Scalar(f"i{move_bits}")},
+                        immediates={
+                            f"imm{move_bits}": AttrProject.i64_array_pack_elements(
+                                "values",
+                                element=0,
+                                count=element.lane_count(width),
+                                bit_width=element.bit_width,
+                            ),
+                        },
+                        form=DescriptorEmitForm.CONST,
+                    ),
+                    _op_emit(
+                        descriptor=_low_lane_move(move_bits, descriptor_lookup),
+                        operands={"input": packed},
+                        results={"dst": ValueRef.result("result")},
+                    ),
+                ),
+            )
+
+
 def _exact_lane_vector_rules(
     descriptor_lookup: _DescriptorLookup,
     *,
     load_descriptor_prefix: str,
     vector_bit_widths: tuple[int, ...],
     priority: int = 0,
-) -> tuple[DescriptorRule, ...]:
-    rules: list[DescriptorRule] = []
+) -> Iterable[DescriptorRule]:
+    """Load full packets from literal attributes or proven operand bits."""
     for family in X86_VECTOR_STORAGE_FAMILIES:
-        for vector_bit_width in vector_bit_widths:
-            lane_count = vector_bit_width // family.element_bit_width
+        bits = family.element_bit_width
+        for width in vector_bit_widths:
+            lanes = width // bits
             descriptor = descriptor_lookup(
-                f"{load_descriptor_prefix}.{_REGISTER_SUFFIXES[vector_bit_width]}"
+                f"{load_descriptor_prefix}.{_REGISTER_SUFFIXES[width]}"
             )
-            rules.append(
-                DescriptorRule(
-                    source_op=vector.vector_from_elements,
-                    priority=priority,
-                    descriptor=descriptor,
-                    guards=(
-                        Guard.operand_segment_count("elements", lane_count),
-                        Guard.operand_segment_exact_bits(
-                            "elements", bit_width=family.element_bit_width
-                        ),
+            for source, guards, data in (
+                (
+                    vector.vector_constanti,
+                    (Guard.value_type("result", Vector(f"i{bits}", lanes=lanes)),),
+                    AttrProject.i64_array_read_only_elements("values", bit_width=bits),
+                ),
+                (
+                    vector.vector_from_elements,
+                    (
+                        Guard.operand_segment_count("elements", lanes),
+                        Guard.operand_segment_exact_bits("elements", bit_width=bits),
                         Guard.value_type(
-                            "result", Vector(family.element_names, lanes=lane_count)
+                            "result", Vector(family.element_names, lanes=lanes)
                         ),
                     ),
+                    OperandSegmentProject.exact_bits_read_only(
+                        "elements", bit_width=bits
+                    ),
+                ),
+            ):
+                yield DescriptorRule(
+                    source_op=source,
+                    priority=priority,
+                    descriptor=descriptor,
+                    guards=guards,
                     emit=(
                         EmitDescriptorOp(
                             descriptor=descriptor,
                             results={"dst": ValueRef.result("result")},
-                            immediates={
-                                "data": OperandSegmentProject.exact_bits_read_only(
-                                    "elements", bit_width=family.element_bit_width
-                                )
-                            },
+                            immediates={"data": data},
                             form=DescriptorEmitForm.OP,
                         ),
                     ),
                 )
-            )
-    return tuple(rules)
 
 
 def _vector_bitcast_alias_rules(
@@ -612,6 +658,7 @@ def avx2_vector_construction_rules(
             float_vector_bit_widths=AVX2_CARRIER_VECTOR_BIT_WIDTHS,
             broadcast_source=_IntegerBroadcastSource.XMM_LOW_LANE,
         ),
+        *_packed_integer_literal_rules(descriptor_lookup),
         *_exact_lane_vector_rules(
             descriptor_lookup,
             load_descriptor_prefix="x86.avx2.vmovdqu.rodata",
