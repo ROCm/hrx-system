@@ -26,6 +26,10 @@ struct loom_runtime_tokenizer_t {
   iree_allocator_t host_allocator;
   // Owned thread-safe tokenizer shared by independent encode/decode states.
   iree_tokenizer_t* value;
+  // Serializes lazy mask cache construction across concurrent admissions.
+  iree_slim_mutex_t mask_mutex;
+  // Lazily built immutable mask cache shared across all borrowers.
+  loom_runtime_vocab_mask_cache_t* vocab_mask_cache;
 };
 
 struct loom_runtime_tokenizer_cache_t {
@@ -70,6 +74,8 @@ static iree_status_t loom_runtime_tokenizer_create(
   iree_atomic_ref_count_init(&tokenizer->ref_count);
   tokenizer->host_allocator = host_allocator;
   tokenizer->value = value;
+  iree_slim_mutex_initialize(&tokenizer->mask_mutex);
+  tokenizer->vocab_mask_cache = NULL;
   *out_tokenizer = tokenizer;
   return iree_ok_status();
 }
@@ -87,6 +93,8 @@ void loom_runtime_tokenizer_release(loom_runtime_tokenizer_t* tokenizer) {
   if (iree_atomic_ref_count_dec(&tokenizer->ref_count) != 1) {
     return;
   }
+  iree_slim_mutex_deinitialize(&tokenizer->mask_mutex);
+  loom_runtime_vocab_mask_cache_free(tokenizer->vocab_mask_cache);
   iree_tokenizer_free(tokenizer->value);
   iree_allocator_free(tokenizer->host_allocator, tokenizer);
 }
@@ -94,6 +102,39 @@ void loom_runtime_tokenizer_release(loom_runtime_tokenizer_t* tokenizer) {
 const iree_tokenizer_t* loom_runtime_tokenizer_value(
     const loom_runtime_tokenizer_t* tokenizer) {
   return tokenizer ? tokenizer->value : NULL;
+}
+
+const loom_runtime_vocab_mask_cache_t* loom_runtime_tokenizer_vocab_mask_cache(
+    loom_runtime_tokenizer_t* tokenizer) {
+  if (!tokenizer) {
+    return NULL;
+  }
+  iree_slim_mutex_lock(&tokenizer->mask_mutex);
+  const loom_runtime_vocab_mask_cache_t* cache = tokenizer->vocab_mask_cache;
+  iree_slim_mutex_unlock(&tokenizer->mask_mutex);
+  return cache;
+}
+
+iree_status_t loom_runtime_tokenizer_acquire_vocab_mask_cache(
+    loom_runtime_tokenizer_t* tokenizer,
+    const loom_runtime_vocab_mask_cache_t** out_cache) {
+  if (!tokenizer || !out_cache) {
+    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                            "tokenizer and out_cache must be non-null");
+  }
+  *out_cache = NULL;
+  iree_slim_mutex_lock(&tokenizer->mask_mutex);
+  iree_status_t status = iree_ok_status();
+  if (!tokenizer->vocab_mask_cache) {
+    status = loom_runtime_vocab_mask_cache_create(tokenizer->value,
+                                                  tokenizer->host_allocator,
+                                                  &tokenizer->vocab_mask_cache);
+  }
+  if (iree_status_is_ok(status)) {
+    *out_cache = tokenizer->vocab_mask_cache;
+  }
+  iree_slim_mutex_unlock(&tokenizer->mask_mutex);
+  return status;
 }
 
 iree_status_t loom_runtime_tokenizer_cache_allocate(

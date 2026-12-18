@@ -23,6 +23,10 @@ typedef struct loom_serve_text_epoch_grant_t {
   uint32_t known_limit;
   // Shared output credit for the owner, bounded by the native result capacity.
   uint32_t output_limit;
+  // True when the submitted span supplied a non-null token mask.
+  bool masked;
+  // Staged slot in TEXT_HOST_MASKS when |masked| is true, or -1.
+  int32_t mask_slot;
 } loom_serve_text_epoch_grant_t;
 
 // Source-visible little-endian u32 request and publication record layouts.
