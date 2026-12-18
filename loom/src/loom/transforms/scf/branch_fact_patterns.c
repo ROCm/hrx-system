@@ -16,6 +16,7 @@
 #include "loom/ir/type_refs.h"
 #include "loom/ops/index/ops.h"
 #include "loom/ops/scalar/ops.h"
+#include "loom/ops/scf/canonicalize.h"
 #include "loom/ops/scf/ops.h"
 #include "loom/rewrite/rewriter.h"
 #include "loom/transforms/cleanup/patterns.h"
@@ -1218,7 +1219,8 @@ static iree_status_t loom_scf_prepare_branch(
   *out_action = NULL;
   const uint8_t selected =
       loom_value_fact_table_lookup_branch_selection(rewriter->fact_table, op);
-  if (selected != LOOM_REGION_INDEX_NONE) {
+  if (selected != LOOM_REGION_INDEX_NONE &&
+      loom_scf_can_inline_arm(op, selected)) {
     IREE_RETURN_IF_ERROR(
         iree_arena_allocate(arena, sizeof(**out_action), (void**)out_action));
     (*out_action)->selected_region = selected;

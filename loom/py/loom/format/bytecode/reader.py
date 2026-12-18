@@ -63,6 +63,7 @@ from loom.ir import (
     ATTR_AGGREGATE_MAX_NESTING_DEPTH,
     BUFFER_TYPE,
     ENCODING_TYPE,
+    ERROR_TYPE,
     LOCATION_FLAG_SYNTHETIC,
     NONE_TYPE,
     PREDICATE_KINDS,
@@ -915,6 +916,8 @@ class BytecodeReader:
                 )
             case TypeKind.POOL:
                 ir_type = PoolType()
+            case TypeKind.ERROR:
+                ir_type = ERROR_TYPE
             case TypeKind.GROUP:
                 rank, offset = self._read_type_field(data, offset, values)
                 if rank == 0 or rank > 15:
@@ -1946,6 +1949,8 @@ class BytecodeReader:
                 value_count += len(op.results)
                 op_count += 1
                 for nested_region in op.regions:
+                    if not nested_region.blocks:
+                        continue
                     nested_counts = self._count_region_tree(nested_region)
                     value_count += nested_counts[0]
                     region_count += nested_counts[1]
@@ -1985,6 +1990,8 @@ class BytecodeReader:
                 f"region has unsupported source flag bits: {source_flags:#x}"
             )
         block_count, offset = decode_varint(data, offset)
+        if not block_count and source_flags:
+            raise BytecodeError("absent region cannot carry source flags")
         blocks = [Block() for _ in range(block_count)]
         for block_index, block in enumerate(blocks):
             offset = self._read_block(

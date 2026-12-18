@@ -1,0 +1,377 @@
+// RUN: verify
+
+func.def @missing_clause() {
+  // ERROR@+1: STRUCTURE/072 "requires a catch or finally clause"
+  scf.try {
+  }
+  func.return
+}
+
+// ====
+
+// RUN: verify
+
+func.def @invalid_binding() {
+  // ERROR@+1: STRUCTURE/072 "catch must bind exactly one error"
+  scf.try {
+  } catch(%wrong: i32) {
+  }
+  func.return
+}
+
+// ====
+
+// RUN: verify
+
+func.def @cleanup_value(%cause: error) {
+  // ERROR@+1: STRUCTURE/072 "finally takes no arguments and yields no values"
+  scf.try {
+  } finally {
+    scf.yield %cause : error
+  }
+  func.return
+}
+
+// ====
+
+// RUN: verify
+
+func.def @hidden_return(%done: i1) {
+  scf.try {
+  } finally {
+    func.exit %done : i1 {
+      // ERROR@+1: STRUCTURE/072 "cannot exit a finally clause"
+      func.return
+    }
+  }
+  func.return
+}
+
+// ====
+
+// RUN: verify
+
+func.def @empty_throw() {
+  %none = error.none : error
+  // ERROR@+1: STRUCTURE/072 "requires a nonempty error"
+  scf.throw %none : error
+}
+
+// ====
+
+// RUN: verify
+
+func.def @wrong_cause(%code: i32) {
+  // ERROR@+1: TYPE/003
+  scf.throw %code : i32
+}
+
+// ====
+
+// RUN: verify
+
+func.def @missing_type(%cause: error) {
+  // ERROR@+2: PARSE/003
+  scf.throw %cause
+}
+
+// ====
+
+// RUN: verify
+
+func.def @wrong_return(%value: i32) -> (i32) {
+  scf.try {
+    // ERROR@+1: STRUCTURE/008
+    func.return
+  } catch(%cause: error) {
+  }
+  func.return %value : i32
+}
+
+// ====
+
+// RUN: verify
+
+func.def @missing_yield(%value: i32) -> (i32) {
+  // ERROR@+1: STRUCTURE/008
+  %result = scf.try -> (i32) {
+    scf.yield %value : i32
+  } catch(%cause: error) {
+  }
+  func.return %result : i32
+}
+
+// ====
+
+// RUN: verify
+
+func.def @outside_scope() {
+  scf.try {
+    %problem = error.constant<not_found> : error
+    scf.throw %problem : error
+  } catch(%cause: error) {
+    // ERROR@+1: PARSE/001 "undefined SSA value '%problem'"
+    test.use %problem : error
+  }
+  func.return
+}
+
+// ====
+
+// RUN: verify
+
+func.def @outside_handler() {
+  scf.try {
+  } catch(%cause: error) {
+  } finally {
+    // ERROR@+1: PARSE/001 "undefined SSA value '%cause'"
+    test.use %cause : error
+  }
+  func.return
+}
+
+// ====
+
+// RUN: verify
+
+type.decl import("media", "frame") @Frame
+
+func.def @release_before_catch(%frame: ref<@Frame>, %cause: error) {
+  scf.try {
+    ref.release %frame : ref<@Frame>
+    scf.throw %cause : error
+  } catch(%caught: error) {
+    // ERROR@+1: DOMINANCE/002 {value_name="frame", consuming_op="ref.release"}
+    ref.release %frame : ref<@Frame>
+  }
+  func.return
+}
+
+// ====
+
+// RUN: verify
+
+type.decl import("media", "frame") @Frame
+
+func.def @release_pending_result(%frame: ref<@Frame>) -> (ref<@Frame>) {
+  %result = scf.try -> (ref<@Frame>) {
+    scf.yield %frame : ref<@Frame>
+  } finally {
+    // ERROR@+1: DOMINANCE/002 {value_name="frame", consuming_op="scf.yield"}
+    ref.release %frame : ref<@Frame>
+  }
+  func.return %result : ref<@Frame>
+}
+
+// ====
+
+// RUN: verify
+
+type.decl import("media", "frame") @Frame
+
+func.decl import("request") @check()
+
+// Only one of these two yields can transfer the frame.
+func.def @keep_frame(%frame: ref<@Frame>) -> (ref<@Frame>) {
+  %result = scf.try -> (ref<@Frame>) {
+    func.call @check() : ()
+    scf.yield %frame : ref<@Frame>
+  } catch(%cause: error) {
+    test.use %cause : error
+    scf.yield %frame : ref<@Frame>
+  }
+  func.return %result : ref<@Frame>
+}
+
+// ====
+
+// RUN: verify
+
+type.decl import("media", "frame") @Frame
+func.decl import("request") @check()
+
+// The observation in the handler must not hide a later one in finally.
+func.def @observe_after_yield(%frame: ref<@Frame>, %trace: i1) -> (ref<@Frame>) {
+  %result = scf.try -> (ref<@Frame>) {
+    func.call @check() : ()
+    scf.yield %frame : ref<@Frame>
+  } catch(%cause: error) {
+    test.use %frame : ref<@Frame>
+    scf.throw %cause : error
+  } finally {
+    scf.if %trace {
+      // ERROR@+1: DOMINANCE/002 {value_name="frame", consuming_op="scf.yield"}
+      test.use %frame : ref<@Frame>
+    }
+  }
+  func.return %result : ref<@Frame>
+}
+
+// ====
+
+// RUN: verify
+
+type.decl import("media", "frame") @Frame
+
+func.def @release_before_cleanup(%frame: ref<@Frame>, %done: i1) {
+  scf.try {
+    func.exit %done : i1 {
+      ref.release %frame : ref<@Frame>
+      func.return
+    }
+  } finally {
+    // ERROR@+1: DOMINANCE/002 {value_name="frame", consuming_op="ref.release"}
+    ref.release %frame : ref<@Frame>
+  }
+  func.return
+}
+
+// ====
+
+// RUN: verify
+
+type.decl import("media", "frame") @Frame
+
+func.def @release_in_cleanup(%frame: ref<@Frame>, %cause: error) {
+  scf.try {
+    test.use %frame : ref<@Frame>
+    scf.throw %cause : error
+  } catch(%caught: error) {
+    test.use %frame : ref<@Frame>
+  } finally {
+    ref.release %frame : ref<@Frame>
+  }
+  func.return
+}
+
+// ====
+
+// RUN: pass canonicalize,cse,dce
+
+func.def @throw_or_return(%condition: i1, %cause: error) -> (error) {
+  %result = scf.if %condition -> (error) {
+    scf.throw %cause : error
+  } else {
+    scf.yield %cause : error
+  }
+  func.return %result : error
+}
+
+func.def @first_iteration(%begin: index, %end: index, %step: index, %cause: error) -> (error) {
+  %result = scf.for %iv = [%begin to %end step %step](%current = %cause : error) -> (error) {
+    scf.throw %current : error
+  }
+  func.return %result : error
+}
+
+func.def @no_normal_tuple(%variant: index, %cause: error, %number: i32) -> (i32, error) {
+  %result, %reason = scf.switch %variant -> (i32, error) {
+    case 0 {
+      scf.throw %cause : error
+    }
+    default {
+      scf.yield %number, %cause : i32, error
+    }
+  }
+  func.return %result, %reason : i32, error
+}
+
+func.def @selected_throw(%cause: error) -> (error) {
+  %always = scalar.constant 1 : i1
+  %result = scf.if %always -> (error) {
+    scf.throw %cause : error
+  } else {
+    scf.yield %cause : error
+  }
+  func.return %result : error
+}
+
+func.def @no_backedge(%condition: i1, %cause: error, %number: i32) -> (i32) {
+  %result = scf.while(%initial = %number : i32) -> (i32) {
+    scf.condition %condition, %initial : i1, i32
+  } do(%current: i32) {
+    scf.throw %cause : error
+  }
+  func.return %result : i32
+}
+
+// ====
+
+// RUN: pass inline-callables,canonicalize,cse,dce
+
+func.def inline @choose(%cause: error, %fallback: error) -> (error) {
+  scf.try {
+    func.return %cause : error
+  } finally {
+    test.use %fallback : error
+  }
+  func.return %fallback : error
+}
+
+func.def public @inspect(%cause: error, %fallback: error) -> (i32) {
+  %chosen = func.call @choose(%cause, %fallback) : (error, error) -> (error)
+  %code = error.code %chosen : error -> i32
+  func.return %code : i32
+}
+
+// ====
+
+// RUN: pass inline-callables,canonicalize,cse,dce
+
+func.def inline @checked(%cause: error) {
+  scf.try {
+    scf.throw %cause : error
+  } finally {
+    test.use %cause : error
+  }
+  func.return
+}
+
+func.def public @check_twice(%cause: error) {
+  func.call @checked(%cause) : (error)
+  func.call @checked(%cause) : (error)
+  func.return
+}
+
+// ----
+func.def public @check_twice(%cause: error) {
+  scf.try {
+    scf.throw %cause : error
+  } finally {
+    test.use %cause : error
+  }
+  scf.try {
+    scf.throw %cause : error
+  } finally {
+    test.use %cause : error
+  }
+  func.return
+}
+
+// ====
+
+// RUN: pass lower-error-codes
+
+func.decl import("request") @prepare()
+
+func.def @requires_cleanup() {
+  // ERROR@+1: LOWERING/076 {op_name="scf.try", phase_name="lower-error-codes"}
+  scf.try {
+    func.call @prepare() : ()
+  } finally {
+    func.call @prepare() : ()
+  }
+  func.return
+}
+
+// ====
+
+// RUN: pass scf-to-cfg
+
+func.def @requires_unwind(%condition: i1, %reason: error) {
+  scf.if %condition {
+    // ERROR@+1: LOWERING/076 {op_name="scf.throw", phase_name="scf-to-cfg"}
+    scf.throw %reason : error
+  }
+  func.return
+}

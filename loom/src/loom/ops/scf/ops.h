@@ -28,7 +28,9 @@ enum {
   LOOM_OP_SCF_CONDITION = LOOM_OP_KIND(LOOM_DIALECT_SCF, 6),
   LOOM_OP_SCF_WHILE = LOOM_OP_KIND(LOOM_DIALECT_SCF, 7),
   LOOM_OP_SCF_SCHEDULE_FENCE = LOOM_OP_KIND(LOOM_DIALECT_SCF, 8),
-  LOOM_OP_SCF_COUNT_ = 9,
+  LOOM_OP_SCF_TRY = LOOM_OP_KIND(LOOM_DIALECT_SCF, 9),
+  LOOM_OP_SCF_THROW = LOOM_OP_KIND(LOOM_DIALECT_SCF, 10),
+  LOOM_OP_SCF_COUNT_ = 11,
 };
 
 // Local scf.for unroll policy.
@@ -274,6 +276,52 @@ iree_status_t loom_scf_schedule_fence_build(
     loom_builder_t* builder,
     loom_location_id_t location,
     loom_op_t** out_op);
+
+// LOOM_OP_SCF_TRY: Run the body with a catch, a finally, or both. A deliberate raise from the body enters the catch with one nonempty error. Normal completion of either arm yields the result tuple. Finally runs once before those results, an early return, or an escaping raise take effect. A raise in finally joins a pending raise in that order. A terminal failure bypasses all guest handlers and cleanup.
+// %problem = scf.try -> (error) {
+//   func.call @prepare(%request) : (i64)
+//   %ok = error.none : error
+//   scf.yield %ok : error
+// } catch(%cause: error) {
+//   scf.yield %cause : error
+// } finally {
+//   func.call @end_prepare(%request) : (i64)
+// }
+LOOM_DEFINE_ISA(loom_scf_try_isa, LOOM_OP_SCF_TRY)
+LOOM_DEFINE_VARIADIC_RESULTS(loom_scf_try_results, 0)
+LOOM_DEFINE_REGION(loom_scf_try_body, 0)
+LOOM_DEFINE_OPTIONAL_REGION(loom_scf_try_handler, 1)
+LOOM_DEFINE_OPTIONAL_REGION(loom_scf_try_cleanup, 2)
+enum loom_scf_try_build_flag_bits_e {
+  LOOM_SCF_TRY_BUILD_FLAG_HAS_HANDLER = 1u << 0,
+  LOOM_SCF_TRY_BUILD_FLAG_HAS_CLEANUP = 1u << 1,
+};
+typedef uint32_t loom_scf_try_build_flags_t;
+iree_status_t loom_scf_try_build(
+    loom_builder_t* builder,
+    loom_scf_try_build_flags_t build_flags,
+    const loom_type_t* result_types,
+    iree_host_size_t result_count,
+    const loom_tied_result_t* tied_results,
+    iree_host_size_t tied_result_count,
+    loom_location_id_t location,
+    loom_op_t** out_op);
+iree_status_t loom_scf_try_verify(
+    const loom_module_t* module, const loom_op_t* op,
+    iree_diagnostic_emitter_t emitter);
+
+// LOOM_OP_SCF_THROW: Raise the supplied nonempty error. Rethrow by naming the caught value. This exit yields no normal values.
+// scf.throw %cause : error
+LOOM_DEFINE_ISA(loom_scf_throw_isa, LOOM_OP_SCF_THROW)
+LOOM_DEFINE_OPERAND(loom_scf_throw_cause, 0)
+iree_status_t loom_scf_throw_build(
+    loom_builder_t* builder,
+    loom_value_id_t cause,
+    loom_location_id_t location,
+    loom_op_t** out_op);
+iree_status_t loom_scf_throw_verify(
+    const loom_module_t* module, const loom_op_t* op,
+    iree_diagnostic_emitter_t emitter);
 
 // Returns the vtable array for the scf dialect.
 const loom_op_vtable_t* const* loom_scf_dialect_vtables(

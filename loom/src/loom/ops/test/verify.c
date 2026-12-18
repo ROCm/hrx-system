@@ -247,6 +247,7 @@ static bool loom_test_signature_type_matches(
     case LOOM_TYPE_SCALAR:
     case LOOM_TYPE_ENCODING:
     case LOOM_TYPE_BUFFER:
+    case LOOM_TYPE_ERROR:
     case LOOM_TYPE_STORAGE:
     case LOOM_TYPE_COUNT_:
       return true;

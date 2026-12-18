@@ -698,6 +698,7 @@ typedef enum loom_dialect_id_e {
   LOOM_DIALECT_TYPE = 0x25,
   LOOM_DIALECT_REF = 0x26,
   LOOM_DIALECT_AIE4 = 0x27,
+  LOOM_DIALECT_ERROR = 0x28,
   LOOM_DIALECT_RESERVED = 0xFF,
 } loom_dialect_id_t;
 #define LOOM_OP_KIND_UNKNOWN ((loom_op_kind_t)0)
@@ -709,7 +710,7 @@ typedef enum loom_dialect_id_e {
 
 // Maximum number of built-in dialects. Dialect IDs must be less than
 // this value. Matches the size of the dialect vtable registry array.
-#define LOOM_DIALECT_BUILTIN_COUNT_ (LOOM_DIALECT_AIE4 + 1)
+#define LOOM_DIALECT_BUILTIN_COUNT_ (LOOM_DIALECT_ERROR + 1)
 
 // Extracts the dialect ID (high byte) from an op kind.
 static inline uint8_t loom_op_dialect_id(loom_op_kind_t kind) {
@@ -1343,6 +1344,9 @@ typedef struct loom_func_like_vtable_t {
   // Index of the optional callable effect-contract enum attr.
   // LOOM_ATTR_INDEX_NONE if absent.
   uint8_t effect_contract_attr_index;
+
+  // Optional nothrow promise. LOOM_ATTR_INDEX_NONE for other callables.
+  uint8_t raise_contract_attr_index;
 
   // Index of optional boundary flags in [arguments | results] order, or
   // LOOM_ATTR_INDEX_NONE. Each byte stores one loom_signature_flags_t in
@@ -2943,6 +2947,10 @@ typedef struct loom_module_t {
 
   // Number of live target-Low internal call operations in the module.
   uint32_t low_internal_call_op_count;
+
+  // Set on construction of ordered sibling regions. Erasure may leave this
+  // set. An unset bit lets scope analyses skip the module.
+  bool may_have_ordered_regions;
 } loom_module_t;
 
 // Returns true when the module contains any live poison materializer.

@@ -18,11 +18,12 @@ from loom.dsl import (
     InlinePolicy,
     LoopLikeInterface,
     Op,
+    RegionExecution,
     SymbolReferenceRole,
     TypeConstraint,
     type_constraint_name,
 )
-from loom.error.structure import ERR_STRUCTURE_007, ERR_STRUCTURE_008
+from loom.error.structure import ERR_STRUCTURE_007, ERR_STRUCTURE_008, ERR_STRUCTURE_072
 from loom.error.type import (
     ERR_TYPE_001,
     ERR_TYPE_009,
@@ -38,6 +39,7 @@ from loom.ir import (
     DynamicEncoding,
     EncodingRole,
     EncodingType,
+    ErrorType,
     GroupType,
     Module,
     Operation,
@@ -128,10 +130,15 @@ class ModuleVerifier:
     _symbols_by_name: dict[str, Symbol] = field(default_factory=dict, init=False)
     # Per-invocation validity for completed nodes in the type/attribute DAG.
     _binding_validity: dict[int, bool] = field(default_factory=dict, init=False)
+    # Callable and return kind visible through regions that permit raises.
+    _error_scope: tuple[Operation, str] | None = field(default=None, init=False)
+    _in_finally: bool = field(default=False, init=False)
+    _empty_errors: set[int] = field(default_factory=set, init=False)
 
     def verify(self) -> None:
         """Verify the module and append diagnostics for every detected error."""
         self._binding_validity.clear()
+        self._empty_errors.clear()
         self._verify_symbol_table()
         self._verify_top_level_operation_ownership()
         for operation_index, operation in enumerate(self.module.body.ops):
@@ -277,6 +284,10 @@ class ModuleVerifier:
             and len(self.diagnostics.diagnostics) == initial_diagnostic_count
         ):
             self._verify_func_like_exits(op_decl, operation, op_path)
+            if operation.name == "error.none":
+                self._empty_errors.add(operation.results[0])
+            elif operation.name in ("scf.try", "scf.throw"):
+                self._verify_error_scope(operation, op_path)
         if (
             values_ok
             and shape_ok
@@ -308,25 +319,65 @@ class ModuleVerifier:
                 f"{path}.regions[{body_region_index}].blocks[{block_index}]"
                 f".ops[{len(block.ops) - 1}] {exit_op.name}"
             )
-            if len(exit_op.operands) != len(operation.results):
-                self.diagnostics.error(
-                    "callable exit result count mismatch",
-                    source=exit_path,
-                    details=(
-                        f"exit has {len(exit_op.operands)} operands, expected "
-                        f"{len(operation.results)}",
-                    ),
-                    error_def=ERR_STRUCTURE_008,
-                )
-                continue
-            self._verify_remapped_type_tuple(
-                operation.results,
-                exit_op.operands,
-                path=exit_path,
-                relation="callable exit",
-                summary="callable exit type mismatch",
-                error_def=ERR_TYPE_009,
+            self._verify_callable_exit(operation, exit_op, exit_path)
+
+    def _verify_callable_exit(
+        self, operation: Operation, exit_op: Operation, path: str
+    ) -> None:
+        if len(exit_op.operands) != len(operation.results):
+            self.diagnostics.error(
+                "callable exit result count mismatch",
+                source=path,
+                details=(
+                    f"exit has {len(exit_op.operands)} operands, expected "
+                    f"{len(operation.results)}",
+                ),
+                error_def=ERR_STRUCTURE_008,
             )
+            return
+        self._verify_remapped_type_tuple(
+            operation.results,
+            exit_op.operands,
+            path=path,
+            relation="callable exit",
+            summary="callable exit type mismatch",
+            error_def=ERR_TYPE_009,
+        )
+
+    def _verify_error_scope(self, operation: Operation, path: str) -> None:
+        def invalid(message: str) -> None:
+            self.diagnostics.error(message, source=path, error_def=ERR_STRUCTURE_072)
+
+        if self._error_scope is None:
+            invalid(f"{operation.name} requires a callable body that permits raises")
+            return
+        if operation.name == "scf.throw":
+            if operation.operands[0] in self._empty_errors:
+                invalid("scf.throw requires a nonempty error")
+            return
+        clauses = operation.regions
+        if not any(region.blocks for region in clauses[1:]):
+            invalid("scf.try requires a catch or finally clause")
+        if clauses[0].blocks[0].arg_ids:
+            invalid("scf.try body takes no arguments")
+        if len(clauses) > 1 and clauses[1].blocks:
+            args = clauses[1].blocks[0].arg_ids
+            if len(args) != 1 or not isinstance(
+                self.module.values[args[0]].type, ErrorType
+            ):
+                invalid("scf.try catch must bind exactly one error")
+        if len(clauses) > 2 and clauses[2].blocks:
+            cleanup = clauses[2].blocks[0]
+            if cleanup.arg_ids or (
+                cleanup.ops[-1].name == "scf.yield" and cleanup.ops[-1].operands
+            ):
+                invalid("scf.try finally takes no arguments and yields no values")
+        function, return_kind = self._error_scope
+        for index, region in enumerate(clauses[:2]):
+            if region.blocks and region.blocks[0].ops[-1].name == return_kind:
+                self._verify_callable_exit(
+                    function, region.blocks[0].ops[-1], f"{path}.regions[{index}]"
+                )
 
     def _verify_loop_type_scheme(
         self,
@@ -430,14 +481,14 @@ class ModuleVerifier:
 
         body = resolved.region(loop_like.body)
         assert body is not None and body.blocks and body.blocks[0].ops
-        yielded_ids = body.blocks[0].ops[-1].operands
+        body_exit = body.blocks[0].ops[-1]
         yield_scheme_ids = result_ids
         if condition_loop:
             assert loop_like.condition_region is not None
             yield_scheme_ids = entry_ids_by_region[loop_like.condition_region]
-        if not self._verify_remapped_type_tuple(
+        if body_exit.name != "scf.throw" and not self._verify_remapped_type_tuple(
             yield_scheme_ids,
-            yielded_ids,
+            body_exit.operands,
             path=path,
             relation="yielded loop-carried state",
             error_def=ERR_TYPE_009,
@@ -449,6 +500,8 @@ class ModuleVerifier:
         assert loop_like.condition_region is not None
         condition = resolved.region(loop_like.condition_region)
         assert condition is not None and condition.blocks and condition.blocks[0].ops
+        if condition.blocks[0].ops[-1].name == "scf.throw":
+            return
         forwarded_ids = condition.blocks[0].ops[-1].operands[1:]
         body_entry_ids = entry_ids_by_region[loop_like.body]
         self._verify_remapped_type_tuple(
@@ -1142,6 +1195,13 @@ class ModuleVerifier:
             if region_decl is None and layout is not None and layout.variadic_region:
                 region_decl = op_decl.regions[-1]
             if (
+                not region.blocks
+                and region_decl is not None
+                and region_decl.optional
+                and not region.source_flags
+            ):
+                continue
+            if (
                 region_decl is not None
                 and region_decl.single_block
                 and len(region.blocks) != 1
@@ -1151,6 +1211,17 @@ class ModuleVerifier:
                     source=region_path,
                     details=(f"expected 1, found {len(region.blocks)}",),
                 )
+            saved_scope, saved_finally = self._error_scope, self._in_finally
+            if region_decl is None or (
+                not region_decl.allows_throw
+                and region_decl.execution != RegionExecution.EXIT
+            ):
+                self._error_scope = None
+            elif region_index == function_body_index and region_decl.terminator:
+                self._error_scope = (operation, region_decl.terminator)
+                self._in_finally = False
+            elif operation.name == "scf.try" and region_decl.name == "cleanup":
+                self._in_finally = True
             region_blocks = {id(block) for block in region.blocks}
             for block_index, block in enumerate(region.blocks):
                 self._verify_block(
@@ -1173,6 +1244,7 @@ class ModuleVerifier:
                     else False,
                     parent_stack=parent_stack,
                 )
+            self._error_scope, self._in_finally = saved_scope, saved_finally
 
     def _verify_block(
         self,
@@ -1212,6 +1284,16 @@ class ModuleVerifier:
                     source=op_path,
                 )
             self._verify_operation(operation, op_path, parent_stack=parent_stack)
+            if (
+                self._in_finally
+                and self._error_scope
+                and operation.name == self._error_scope[1]
+            ):
+                self.diagnostics.error(
+                    f"{operation.name} cannot exit a finally clause",
+                    source=op_path,
+                    error_def=ERR_STRUCTURE_072,
+                )
         if region_terminator is None:
             return
         if not block.ops:
@@ -1223,7 +1305,14 @@ class ModuleVerifier:
             return
         terminator = block.ops[-1]
         terminator_decl = self.registry.op(terminator.name)
-        if terminator.name in (region_terminator, region_unreachable):
+        if terminator.name in (region_terminator, region_unreachable, "scf.throw"):
+            return
+        if (
+            parent_stack[-1].name == "scf.try"
+            and self._error_scope
+            and self._error_scope[1] != "template.return"
+            and terminator.name == self._error_scope[1]
+        ):
             return
         if terminator_decl is not None and terminator_decl.is_terminator:
             # A CFG branch continues within the region; the declared terminator
@@ -1368,6 +1457,7 @@ _TYPE_CONSTRAINT_CLASSES = {
     TypeConstraint.REGISTER: RegisterType,
     TypeConstraint.STORAGE: StorageType,
     TypeConstraint.MANAGED_REFERENCE: ReferenceType,
+    TypeConstraint.ERROR: ErrorType,
     TypeConstraint.ANY_ENCODING: EncodingType,
 }
 

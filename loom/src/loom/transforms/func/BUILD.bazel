@@ -13,6 +13,26 @@ package(
 )
 
 loom_cc_library(
+    name = "errors",
+    srcs = ["errors.c"],
+    hdrs = ["errors.h"],
+    deps = [
+        "//loom/src/loom/analysis:error_flow",
+        "//loom/src/loom/error:error_defs",
+        "//loom/src/loom/error:parameter",
+        "//loom/src/loom/ir",
+        "//loom/src/loom/ops:mutation",
+        "//loom/src/loom/ops/error:op_defs",
+        "//loom/src/loom/ops/ref:builders",
+        "//loom/src/loom/ops/scalar:builders",
+        "//loom/src/loom/ops/scf:builders",
+        "//loom/src/loom/pass:types",
+        "//loom/src/loom/rewrite:rewriter",
+        "//loom/src/loom/util:walk",
+    ],
+)
+
+loom_cc_library(
     name = "locations",
     srcs = ["locations.c"],
     hdrs = ["locations.h"],

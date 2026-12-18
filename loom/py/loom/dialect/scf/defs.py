@@ -15,6 +15,8 @@ Core ops:
   scf.select  — Scalar-condition whole-value selection.
   scf.condition — Boolean forwarding terminator for scf.while before regions.
   scf.switch  — Multi-way index branch with explicit case regions.
+  scf.try     — Protect a body with a catch, a finally, or both.
+  scf.throw   — Raise a nonempty error instead of yielding or returning.
   scf.yield   — Variadic terminator for scf value-forwarding regions.
 
 Every scf op region still contains a concrete terminator in memory. Text forms
@@ -28,6 +30,7 @@ from loom.assembly import (
     COLON,
     COMMA,
     EQUALS,
+    GLUE,
     LBRACKET,
     RBRACKET,
     Attr,
@@ -52,9 +55,11 @@ from loom.dsl import (
     ATTR_TYPE_ENUM,
     ATTR_TYPE_I64_ARRAY,
     DISTRIBUTION_TRANSFER,
+    ERROR,
     HINT,
     I1,
     INDEX,
+    OBSERVABLE_EFFECT,
     PURE,
     SAFE_TO_SPECULATE,
     TERMINATOR,
@@ -74,6 +79,7 @@ from loom.dsl import (
     OpPhase,
     RegionBranchInterface,
     RegionDef,
+    RegionExecution,
     Result,
     SameType,
     YieldCountMatches,
@@ -396,6 +402,7 @@ scf_for = Op(
             doc="Loop body. Carried entry arguments instantiate the result type scheme with body-local identities. Terminated by scf.yield.",
             single_block=True,
             terminator="scf.yield",
+            allows_throw=True,
             implicit_args=(("iv", "type_of:lower_bound"),),
             arg_source="iter_args",
         ),
@@ -528,12 +535,14 @@ scf_while = Op(
             doc=("Runs before each condition check. Its arguments are initialized by iter_args and updated by scf.yield. Terminated by scf.condition."),
             single_block=True,
             terminator="scf.condition",
+            allows_throw=True,
         ),
         RegionDef(
             "after",
             doc=("Runs when the condition is true. Its arguments are the values forwarded by scf.condition. Terminated by scf.yield, whose values update the before-region arguments."),
             single_block=True,
             terminator="scf.yield",
+            allows_throw=True,
             arg_source="results",
         ),
     ],
@@ -602,6 +611,7 @@ scf_if = Op(
             doc="Executed when condition is true. Terminated by scf.yield.",
             single_block=True,
             terminator="scf.yield",
+            allows_throw=True,
         ),
         RegionDef(
             "else_region",
@@ -609,6 +619,7 @@ scf_if = Op(
             single_block=True,
             optional=True,
             terminator="scf.yield",
+            allows_throw=True,
         ),
     ],
     interfaces=[
@@ -679,6 +690,7 @@ scf_switch = Op(
             doc="Executed when no explicit case key matches. Terminated by scf.yield.",
             single_block=True,
             terminator="scf.yield",
+            allows_throw=True,
         ),
         RegionDef(
             "case_regions",
@@ -686,6 +698,7 @@ scf_switch = Op(
             single_block=True,
             variadic=True,
             terminator="scf.yield",
+            allows_throw=True,
         ),
     ],
     interfaces=[
@@ -721,6 +734,89 @@ scf_schedule_fence = Op(
 )
 
 # ============================================================================
+# Scoped error handling
+# ============================================================================
+
+scf_try = Op(
+    "scf.try",
+    group=scf_ops,
+    doc=(
+        "Run the body with a catch, a finally, or both. A deliberate raise "
+        "from the body enters the catch with one nonempty error. Normal "
+        "completion of either arm yields the result tuple. Finally runs "
+        "once before those results, an early return, or an escaping raise "
+        "take effect. A raise in finally joins a pending raise in that order. "
+        "A terminal failure bypasses all guest handlers and cleanup."
+    ),
+    results=[Result("results", ANY, variadic=True)],
+    regions=[
+        RegionDef(
+            "body",
+            doc="Protected work.",
+            single_block=True,
+            terminator="scf.yield",
+            allows_throw=True,
+            execution=RegionExecution.ORDERED,
+        ),
+        RegionDef(
+            "handler",
+            doc="Binds one error. A throw here propagates outward through cleanup.",
+            single_block=True,
+            optional=True,
+            implicit_args=(("cause", "error"),),
+            terminator="scf.yield",
+            allows_throw=True,
+            execution=RegionExecution.ORDERED,
+        ),
+        RegionDef(
+            "cleanup",
+            doc="Has no arguments or results and cannot return from the function.",
+            single_block=True,
+            optional=True,
+            terminator="scf.yield",
+            allows_throw=True,
+            execution=RegionExecution.ORDERED,
+        ),
+    ],
+    constraints=[
+        YieldCountMatches("body", "results"),
+        YieldTypesMatch("body", "results"),
+        YieldCountMatches("handler", "results"),
+        YieldTypesMatch("handler", "results"),
+    ],
+    traits=[ImplicitTerminator("scf.yield"), OBSERVABLE_EFFECT],
+    verify="loom_scf_try_verify",
+    format=[
+        OptionalGroup([ARROW, ResultTypeList("results")], anchor="results"),
+        Region("body"),
+        OptionalGroup([kw("catch"), GLUE, BlockArgs("handler"), Region("handler")], anchor="handler"),
+        OptionalGroup([kw("finally"), Region("cleanup")], anchor="cleanup"),
+    ],
+    examples=[
+        """%problem = scf.try -> (error) {
+  func.call @prepare(%request) : (i64)
+  %ok = error.none : error
+  scf.yield %ok : error
+} catch(%cause: error) {
+  scf.yield %cause : error
+} finally {
+  func.call @end_prepare(%request) : (i64)
+}""",
+    ],
+)
+
+scf_throw = Op(
+    "scf.throw",
+    group=scf_ops,
+    doc="Raise the supplied nonempty error. Rethrow by naming the caught value. This exit yields no normal values.",
+    operands=[Operand("cause", ERROR)],
+    traits=[TERMINATOR, OBSERVABLE_EFFECT],
+    verify="loom_scf_throw_verify",
+    format=[Ref("cause"), COLON, TypeOf("cause")],
+    examples=["scf.throw %cause : error"],
+)
+
+# ============================================================================
 # All ops
 # ============================================================================
 
@@ -734,4 +830,6 @@ ALL_SCF_OPS: tuple[Op, ...] = (
     scf_condition,
     scf_while,
     scf_schedule_fence,
+    scf_try,
+    scf_throw,
 )

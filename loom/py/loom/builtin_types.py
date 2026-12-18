@@ -6,10 +6,9 @@
 
 """Built-in loom type declarations.
 
-These TypeDefs define the textual format for the core loom types.
-Scalar types (f32, i32, index) are keywords, not TypeDefs. Core named types
-such as encoding, tile<...>, tensor<...>, vector<...>, view<...>, buffer and pool,
-plus dotted dialect types such as hal.buffer and test.ref<...>, are TypeDefs.
+Scalar types such as f32, i32 and index have keyword spellings. TypeDefs
+describe the textual formats of named types such as tile, tensor, vector,
+view, encoding, buffer, pool and error.
 
 Dialect-specific types are declared in their respective dialect files
 (e.g., dialect/hal/ and dialect/kernel/) using the same TypeDef pattern.
@@ -60,6 +59,8 @@ __all__ = [
     "view_type",
     # Buffer type.
     "buffer_type",
+    # Portable error value.
+    "error_type",
     # Pool type.
     "pool_type",
     # Communication domain type.
@@ -226,6 +227,20 @@ buffer_type = TypeDef(
 )
 
 # ============================================================================
+# error — portable diagnostic value
+# ============================================================================
+
+error_type = TypeDef(
+    name="error",
+    doc=(
+        "Immutable error value with a portable integer code and optional "
+        "diagnostics. The empty value has code zero. Passing or returning "
+        "an error as ordinary data does not raise it."
+    ),
+    ir_kind="error",
+)
+
+# ============================================================================
 # pool — opaque allocation resource
 # ============================================================================
 
@@ -380,6 +395,7 @@ ALL_BUILTIN_TYPES: tuple[TypeDef, ...] = (
     vector_type,
     view_type,
     buffer_type,
+    error_type,
     pool_type,
     group_type,
     channel_type,

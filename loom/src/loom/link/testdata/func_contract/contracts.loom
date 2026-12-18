@@ -4,6 +4,16 @@ func.decl @selected(%value: i32) -> (i32)
 
 func.decl @selected_empty(%value: i32) -> (i32)
 
+func.decl nothrow @promised(%value: i32) -> (i32)
+
+func.def nothrow @nothrow_impl(%value: i32) -> (i32) {
+  func.return %value : i32
+}
+
+func.def @ordinary_impl(%value: i32) -> (i32) {
+  func.return %value : i32
+}
+
 func.decl pure cold inline @field_mismatch(%value: i32) -> (i32)
 
 func.decl pure hot inline @requires_mismatch(%value: i32) -> (i32) requires [#target.subgroup.size<64>]

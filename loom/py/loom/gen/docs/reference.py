@@ -83,6 +83,7 @@ DIALECT_REFERENCE_SPECS = (
     DialectReferenceSpec("func", "program"),
     DialectReferenceSpec("type", "program"),
     DialectReferenceSpec("ref", "program"),
+    DialectReferenceSpec("error", "program"),
     DialectReferenceSpec("template", "program"),
     DialectReferenceSpec("encoding", "program"),
     DialectReferenceSpec("pool", "program"),

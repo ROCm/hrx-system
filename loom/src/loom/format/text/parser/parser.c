@@ -26,6 +26,7 @@
 #include "loom/format/text/parser/types.h"
 #include "loom/ir/context.h"
 #include "loom/ir/module.h"
+#include "loom/ops/callable_effects.h"
 #include "loom/ops/op_defs.h"
 
 //===----------------------------------------------------------------------===//
@@ -259,6 +260,31 @@ static iree_status_t loom_parser_verify_symbols_resolved(
 
 static bool loom_parser_type_is_known(loom_type_t type) {
   return type.header != 0;
+}
+
+// Text symbols are finalized after their nested operations. The reference
+// table retains the owner and application even for a forward declaration.
+static iree_status_t loom_parser_bind_call_effects(
+    loom_parser_t* parser, const loom_symbol_reference_table_t* references) {
+  loom_callable_bindings_t bindings = {.arena = &parser->parser_arena};
+  for (iree_host_size_t i = 0; i < references->occurrence_count; ++i) {
+    const loom_symbol_reference_occurrence_t* use =
+        loom_symbol_reference_table_occurrence(
+            references, (loom_symbol_reference_occurrence_id_t)i);
+    if ((use->kind != LOOM_SYMBOL_REFERENCE_OCCURRENCE_CALL &&
+         use->kind != LOOM_SYMBOL_REFERENCE_OCCURRENCE_SYMBOL_ATTR) ||
+        !loom_callable_effects_need_binding(use->user_op)) {
+      continue;
+    }
+    const loom_symbol_id_t owner = use->source_symbol_id;
+    IREE_RETURN_IF_ERROR(loom_callable_bindings_record(
+        &bindings,
+        owner != LOOM_SYMBOL_ID_INVALID
+            ? parser->module->symbols.entries[owner].defining_op
+            : NULL,
+        (loom_op_t*)use->user_op));
+  }
+  return loom_callable_bindings_finish(&bindings, parser->module);
 }
 
 static bool loom_parser_resolve_operand_segment_value(
@@ -543,6 +569,8 @@ static iree_status_t loom_finalize_op(
     IREE_RETURN_IF_ERROR(loom_builder_finalize_op(&parser->builder, op));
   } else if (iree_any_bit_set(vtable->traits, LOOM_TRAIT_SYMBOL_DEFINE)) {
     loom_module_link_symbol_defining_op(parser->module, op, vtable);
+  } else if (loom_callable_effects_need_binding(op)) {
+    parser->bind_call_effects = true;
   }
 
   *out_op = op;
@@ -1259,16 +1287,19 @@ static iree_status_t loom_text_parse_impl(
   // references intentionally preserve unresolved provider anchors.
   if (iree_status_is_ok(status) && parser.error_count == 0) {
     loom_symbol_reference_table_t transient_symbol_references = {0};
+    loom_symbol_reference_table_t* references =
+        out_symbol_references ? out_symbol_references
+                              : &transient_symbol_references;
     status = loom_parser_verify_symbols_resolved(
         &parser,
         symbol_reference_arena ? symbol_reference_arena : &parser.parser_arena,
-        out_symbol_references ? out_symbol_references
-                              : &transient_symbol_references);
-  }
-
-  // Build use-def chains in one pass.
-  if (iree_status_is_ok(status) && parser.error_count == 0) {
-    status = loom_module_compute_uses(module);
+        references);
+    if (iree_status_is_ok(status) && parser.error_count == 0) {
+      status = loom_module_compute_uses(module);
+      if (iree_status_is_ok(status) && parser.bind_call_effects) {
+        status = loom_parser_bind_call_effects(&parser, references);
+      }
+    }
   }
 
   // Cleanup.

@@ -47,8 +47,8 @@ from loom.assembly import (
     TypesOf,
 )
 from loom.assembly import Region as RegionFmt
-from loom.builder_model import fixed_result_type_constraints
-from loom.dsl import ATTR_TYPE_FLAGS, AttrDef, FuncLikeInterface, Op, RegionDef, TiedResult, TypeConstraint
+from loom.builder_model import FIXED_RESULT_TYPES, fixed_result_type_constraints
+from loom.dsl import ATTR_TYPE_FLAGS, AttrDef, FuncLikeInterface, Op, RegionDef, TiedResult
 from loom.fields import FieldKind, FieldLayout, compute_layout
 from loom.gen.ops import c_queries
 from loom.gen.ops.c_enum_attrs import SharedEnumMap
@@ -202,15 +202,6 @@ IMPLICIT_ARG_TYPE_MAP: dict[str, str] = {
     "f64": "LOOM_SCALAR_TYPE_F64",
 }
 
-_FIXED_RESULT_TYPE_CONSTRAINTS = frozenset(
-    {
-        TypeConstraint.I1,
-        TypeConstraint.I32,
-        TypeConstraint.INDEX,
-        TypeConstraint.OFFSET,
-    }
-)
-
 _BUILD_FLAG_OPTIONAL_ATTR_TYPES = frozenset(
     {
         "i64",
@@ -309,14 +300,14 @@ def fixed_result_types_fit_single_builder_type(op: Op) -> bool:
     Fixed non-variadic ResultTypeList builders expose a compact C signature
     with one caller-provided result_type when at most one result type is not
     statically known from the op declaration. Remaining results must be
-    concrete scalar constraints that the generated builder can synthesize.
+    concrete types that the generated builder can synthesize.
     """
     layout = compute_layout(op)
     if layout.variadic_result or layout.fixed_result_count <= 1:
         return True
     dynamic_result_count = 0
     for result in op.results:
-        if result.type_constraint in _FIXED_RESULT_TYPE_CONSTRAINTS:
+        if result.type_constraint in FIXED_RESULT_TYPES:
             continue
         dynamic_result_count += 1
     return dynamic_result_count <= 1
@@ -358,6 +349,7 @@ def extract_c_params(op: Op, shared_enums: SharedEnumMap) -> list[dict[str, Any]
                 "c_type": c_type,
                 "attr_type": attr_def.attr_type,
                 "optional": attr_def.optional,
+                "builder_flag": attr_def.enum_def.cases[0] if attr_def.builder_flag and attr_def.enum_def else None,
                 "attr_index": c_queries.resolve_attr_index(op, name, "builder"),
             }
         )
@@ -824,7 +816,11 @@ def build_flag_params(params: list[dict[str, object]]) -> list[dict[str, object]
     flagged_params = [param for param in params if optional_param_uses_build_flag(param)]
     existing_params: list[dict[str, object]] = []
     aggregate_params: list[dict[str, object]] = []
+    keyword_params: list[dict[str, object]] = []
     for param in flagged_params:
+        if param.get("builder_flag"):
+            keyword_params.append(param)
+            continue
         is_aggregate = param["kind"] == "predicate_list" or (param["kind"] == "attr" and param.get("attr_type") in _TRAILING_BUILD_FLAG_OPTIONAL_ATTR_TYPES)
         # Newly flag-controlled aggregates trail fields with established public
         # bit ordinals so enabling explicit presence does not renumber them.
@@ -832,7 +828,7 @@ def build_flag_params(params: list[dict[str, object]]) -> list[dict[str, object]
             aggregate_params.append(param)
         else:
             existing_params.append(param)
-    return existing_params + aggregate_params
+    return existing_params + aggregate_params + keyword_params
 
 
 def build_flags_type_name(prefix: str) -> str:
@@ -854,6 +850,8 @@ def build_flag_bit_literal(flag_count: int) -> str:
 
 
 def build_flag_bit_name(prefix: str, param: dict[str, object]) -> str:
+    if keyword := param.get("builder_flag"):
+        return f"{prefix.upper()}_BUILD_FLAG_{keyword.keyword.upper()}"
     return f"{prefix.upper()}_BUILD_FLAG_HAS_{str(param['name']).upper()}"
 
 
@@ -866,6 +864,8 @@ def build_c_param_list(op: Op, params: list[dict[str, object]], layout: FieldLay
     if build_flag_params(params):
         c_params.append(f"{build_flags_type_name(prefix)} build_flags")
     for param in params:
+        if param.get("builder_flag"):
+            continue
         opt = "loom_optional " if param.get("optional") else ""
         consume = "loom_may_consume " if param.get("may_consume") else ""
         name = c_parameter_name(param["name"])

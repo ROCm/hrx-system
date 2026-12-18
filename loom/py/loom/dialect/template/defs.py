@@ -33,7 +33,7 @@ from loom.assembly import (
     TypesOf,
     kw,
 )
-from loom.dialect.func.defs import ArgumentAccess, CallingConv, EffectContract, Temperature
+from loom.dialect.func.defs import ArgumentAccess, CallingConv, EffectContract, RaiseContract, Temperature
 from loom.dialect.symbol import Retain, Visibility
 from loom.dialect.target.defs import TARGET_REQUIREMENTS_FORMAT, target_requirements_attr
 from loom.dsl import (
@@ -86,8 +86,8 @@ _MODIFIER_FORMAT = [
     OptionalGroup([Attr("retain")], anchor="retain"),
     OptionalGroup([Attr("cc")], anchor="cc"),
     OptionalGroup([Attr("effect_contract")], anchor="effect_contract"),
-    OptionalGroup([Attr("temperature")], anchor="temperature"),
 ]
+_TEMPERATURE = OptionalGroup([Attr("temperature")], anchor="temperature")
 
 _APPLICABILITY_ATTRS = [
     AttrDef(
@@ -144,7 +144,12 @@ _FUNC_LIKE_COMMON: dict[str, Any] = dict(
 template_decl = Op(
     "template.decl",
     group=template_ops,
-    doc=("Abstract compile-time callable-family declaration. The declaration owns the stable signature and coarse applicability contract."),
+    doc=(
+        "Abstract compile-time callable-family declaration. The declaration "
+        "owns the stable signature and coarse applicability contract. A "
+        "nothrow promise applies to every implementation, so callers can "
+        "rely on it before specialization."
+    ),
     traits=[SYMBOL_DEFINE],
     operands=[Operand("args", ANY, variadic=True)],
     attrs=[
@@ -152,6 +157,7 @@ template_decl = Op(
         *_MODIFIER_ATTRS,
         *_APPLICABILITY_ATTRS,
         _RETAIN_ATTR,
+        AttrDef("raise_contract", "enum", enum_def=RaiseContract, optional=True, builder_flag=True),
     ],
     symbol_def=SymbolDefinition(
         field="family",
@@ -167,12 +173,15 @@ template_decl = Op(
         FuncLikeInterface(
             callee="family",
             **_FUNC_LIKE_COMMON,
+            raise_contract="raise_contract",
             args="args",
         )
     ],
     verify="loom_template_decl_verify",
     format=[
         *_MODIFIER_FORMAT,
+        OptionalGroup([Attr("raise_contract")], anchor="raise_contract"),
+        _TEMPERATURE,
         *_TARGET_FORMAT,
         *TARGET_REQUIREMENTS_FORMAT,
         *_signature_format("family"),
@@ -203,6 +212,7 @@ _PROVIDER_ATTRS = [
 _PROVIDER_FORMAT = [
     TemplateParam("family"),
     *_MODIFIER_FORMAT,
+    _TEMPERATURE,
     *_TARGET_FORMAT,
     *TARGET_REQUIREMENTS_FORMAT,
     OptionalGroup(
@@ -236,6 +246,7 @@ template_def = Op(
             "body",
             doc="Template implementation body.",
             terminator="template.return",
+            allows_throw=True,
         )
     ],
     interfaces=[

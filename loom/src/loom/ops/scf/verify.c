@@ -8,9 +8,11 @@
 #include "loom/error/error_catalog.h"
 #include "loom/error/parameter.h"
 #include "loom/ir/attribute.h"
+#include "loom/ir/context.h"
 #include "loom/ir/module.h"
 #include "loom/ir/type_refs.h"
 #include "loom/ir/types.h"
+#include "loom/ops/error/ops.h"
 #include "loom/ops/scf/ops.h"
 
 static iree_status_t loom_scf_emit(iree_diagnostic_emitter_t emitter,
@@ -25,6 +27,64 @@ static iree_status_t loom_scf_emit(iree_diagnostic_emitter_t emitter,
       .param_count = param_count,
   };
   return iree_diagnostic_emit(emitter, &emission);
+}
+
+static iree_status_t loom_scf_emit_invalid_scope(
+    const loom_module_t* module, const loom_op_t* op,
+    iree_diagnostic_emitter_t emitter, iree_string_view_t requirement) {
+  const loom_diagnostic_param_t params[] = {
+      loom_param_string(loom_op_name(module, op)),
+      loom_param_string(requirement),
+  };
+  return loom_scf_emit(emitter, op, LOOM_ERR_STRUCTURE_072, params,
+                       IREE_ARRAYSIZE(params));
+}
+
+iree_status_t loom_scf_try_verify(const loom_module_t* module,
+                                  const loom_op_t* op,
+                                  iree_diagnostic_emitter_t emitter) {
+  const loom_region_t* handler = loom_scf_try_handler(op);
+  const loom_region_t* cleanup = loom_scf_try_cleanup(op);
+  if (!handler && !cleanup) {
+    return loom_scf_emit_invalid_scope(
+        module, op, emitter, IREE_SV("requires a catch or finally clause"));
+  }
+  if (loom_region_entry_block(loom_scf_try_body(op))->arg_count) {
+    return loom_scf_emit_invalid_scope(module, op, emitter,
+                                       IREE_SV("body takes no arguments"));
+  }
+  if (handler) {
+    const loom_block_t* binding = loom_region_const_entry_block(handler);
+    if (binding->arg_count != 1 ||
+        !loom_type_is_error(
+            loom_module_value_type(module, loom_block_arg_id(binding, 0)))) {
+      return loom_scf_emit_invalid_scope(
+          module, op, emitter, IREE_SV("catch must bind exactly one error"));
+    }
+  }
+  if (cleanup) {
+    const loom_block_t* block = loom_region_const_entry_block(cleanup);
+    if (block->arg_count ||
+        (loom_scf_yield_isa(block->last_op) && block->last_op->operand_count)) {
+      return loom_scf_emit_invalid_scope(
+          module, op, emitter,
+          IREE_SV("finally takes no arguments and yields no values"));
+    }
+  }
+  return iree_ok_status();
+}
+
+iree_status_t loom_scf_throw_verify(const loom_module_t* module,
+                                    const loom_op_t* op,
+                                    iree_diagnostic_emitter_t emitter) {
+  const loom_value_t* cause =
+      loom_module_value(module, loom_scf_throw_cause(op));
+  if (!loom_value_is_block_arg(cause) &&
+      loom_error_none_isa(loom_value_def_op(cause))) {
+    return loom_scf_emit_invalid_scope(module, op, emitter,
+                                       IREE_SV("requires a nonempty error"));
+  }
+  return iree_ok_status();
 }
 
 static uint32_t loom_scf_saturating_u32(iree_host_size_t value) {

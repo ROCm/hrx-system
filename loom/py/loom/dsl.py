@@ -90,6 +90,7 @@ __all__ = [
     "POOL",
     "GROUP",
     "MANAGED_REFERENCE",
+    "ERROR",
     "REGISTER",
     "STORAGE",
     "I1",
@@ -362,6 +363,7 @@ class TypeConstraint(Enum):
       ENCODING_STORAGE → EncodingType with role=storage
       ENCODING_TRANSFORM → EncodingType with role=transform
       POOL     → PoolType
+      ERROR    → ErrorType
       GROUP    → GroupType
       REGISTER → RegisterType
       STORAGE  → StorageType
@@ -413,6 +415,7 @@ class TypeConstraint(Enum):
     POOL = "pool"
     GROUP = "group"
     MANAGED_REFERENCE = "managed_reference"
+    ERROR = "error"
     REGISTER = "register"
     STORAGE = "storage"
     I1 = "i1"
@@ -457,6 +460,7 @@ ENCODING_TRANSFORM = TypeConstraint.ENCODING_TRANSFORM
 POOL = TypeConstraint.POOL
 GROUP = TypeConstraint.GROUP
 MANAGED_REFERENCE = TypeConstraint.MANAGED_REFERENCE
+ERROR = TypeConstraint.ERROR
 REGISTER = TypeConstraint.REGISTER
 STORAGE = TypeConstraint.STORAGE
 I1 = TypeConstraint.I1
@@ -975,6 +979,8 @@ class AttrDef:
     enum_def: For enum and enum-array attrs, the EnumDef describing valid
         values. Required for both kinds.
     optional: If True, this attribute may be absent.
+    builder_flag: A closed, optional single-keyword enum is supplied to C
+        builders by its presence bit alone.
     elide_default: If True, inline AttrDict text printing omits this
         zero/false scalar attribute when its value equals default, and parsing
         restores the default when the attribute is omitted from that inline
@@ -1009,8 +1015,20 @@ class AttrDef:
     bare_identifier: bool = False
     executable_predicates: bool = False
     elide_empty: bool = False
+    builder_flag: bool = False
 
     def __post_init__(self) -> None:
+        if self.builder_flag and not (
+            self.optional
+            and self.attr_type == ATTR_TYPE_ENUM
+            and not self.open_enum
+            and self.enum_def
+            and len(self.enum_def.cases) == 1
+        ):
+            raise ValueError(
+                f"AttrDef '{self.name}': builder_flag requires "
+                "an optional single-keyword enum"
+            )
         if self.attr_type not in _VALID_ATTR_TYPES:
             raise ValueError(
                 f"AttrDef '{self.name}': invalid attr_type "
@@ -1137,6 +1155,7 @@ class RegionExecution(Enum):
     ONCE = "LOOM_REGION_EXECUTION_ONCE"
     REPEATED = "LOOM_REGION_EXECUTION_REPEATED"
     EXIT = "LOOM_REGION_EXECUTION_EXIT"
+    ORDERED = "LOOM_REGION_EXECUTION_ORDERED"
 
     @property
     def c_name(self) -> str:
@@ -1179,8 +1198,11 @@ class RegionDef:
     execution: Dynamic execution relative to the owning operation. ONCE allows
         zero or one execution before continuing after the owner; REPEATED
         allows recurrence without reentering the owner; EXIT never continues
-        after the owner. LoopLike supplies REPEATED for its regions and does
+        after the owner. ORDERED permits any subset of sibling regions to
+        execute once in declaration order. LoopLike supplies REPEATED and does
         not permit an override. Other regions default to ONCE.
+    allows_throw: A deliberate raise may terminate a block instead of its
+        declared normal exit. Such a block supplies no yielded values.
     execution_target: Optional target-symbol attribute selecting an independent
         execution environment for this region. An absent attribute inherits the
         enclosing target environment; an explicit unresolved target remains
@@ -1201,6 +1223,7 @@ class RegionDef:
     command_effects_only: bool = False
     execution: RegionExecution | None = None
     execution_target: str | None = None
+    allows_throw: bool = False
 
 
 # ============================================================================
@@ -5987,6 +6010,8 @@ class FuncLikeInterface(NamedTuple):
     cc: str | None = None
     # Callable effect-contract enum attr. None if not applicable.
     effect_contract: str | None = None
+    # Optional promise that no deliberate raise escapes this function.
+    raise_contract: str | None = None
     # Compact boundary flags in argument-then-result order. Zero entries carry
     # no additional contract; the access enum describes the low subfield.
     signature_flags: str | None = None

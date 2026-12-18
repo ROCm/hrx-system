@@ -1,0 +1,96 @@
+// RUN: verify
+func.def @not_empty() -> (i32) {
+  // ERROR@+1: TYPE/004
+  %none = error.none : i32
+  func.return %none : i32
+}
+
+// ====
+
+// RUN: verify
+func.def @not_an_error() -> (buffer) {
+  // ERROR@+1: TYPE/004
+  %cause = error.constant<invalid_argument> : buffer
+  func.return %cause : buffer
+}
+
+// ====
+
+// RUN: verify
+func.def @not_a_cause(%number: i32) -> (i32) {
+  // ERROR@+1: TYPE/003
+  %code = error.code %number : i32 -> i32
+  func.return %code : i32
+}
+
+// ====
+
+// RUN: verify
+func.def @invalid_code_type(%cause: error) -> (i64) {
+  // ERROR@+1: TYPE/004
+  %code = error.code %cause : error -> i64
+  func.return %code : i64
+}
+
+// ====
+
+// RUN: verify
+func.def @invalid_second(%first: error, %number: i32) -> (error) {
+  // ERROR@+1: TYPE/003
+  %both = error.join %first, %number : error
+  func.return %both : error
+}
+
+// ====
+
+// RUN: verify
+func.def @invalid_first(%number: i32, %second: error) -> (error) {
+  // ERROR@+1: TYPE/003
+  %both = error.join %number, %second : error
+  func.return %both : error
+}
+
+// ====
+
+// RUN: verify
+func.def @invalid_result(%first: error, %second: error) -> (i32) {
+  // ERROR@+1: TYPE/004
+  %code = error.join %first, %second : i32
+  func.return %code : i32
+}
+
+// ====
+
+// RUN: verify
+func.def @empty_literal() {
+  // ERROR@+1: PARSE/017
+  %cause = error.constant<ok> : error
+  func.return
+}
+
+// ====
+
+// RUN: verify
+func.def @suspension() {
+  // ERROR@+1: PARSE/017
+  %cause = error.constant<deferred> : error
+  func.return
+}
+
+// ====
+
+// RUN: verify
+func.def @unknown_code() {
+  // ERROR@+1: PARSE/017
+  %cause = error.constant<missing> : error
+  func.return
+}
+
+// ====
+
+// RUN: verify
+func.def @numeric_code() {
+  // ERROR@+1: PARSE/003
+  %cause = error.constant<3> : error
+  func.return
+}

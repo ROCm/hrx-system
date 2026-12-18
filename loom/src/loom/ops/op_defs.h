@@ -482,7 +482,7 @@ typedef uint8_t loom_result_flags_t;
 enum loom_region_flag_bits_e {
   // Region must contain exactly one block.
   LOOM_REGION_SINGLE_BLOCK = 1u << 0,
-  // Region may be absent when it is part of a trailing optional suffix.
+  // Region may be absent, including before a present optional sibling.
   LOOM_REGION_OPTIONAL = 1u << 1,
   // Region entry block arguments are projected from the op's FuncArgs
   // signature. Projected values have matching names and types, with type
@@ -505,8 +505,10 @@ enum loom_region_flag_bits_e {
   // The parent format declares the entry block arguments before this region.
   // Generated from signature/region syntax so printers need no format scan.
   LOOM_REGION_PARENT_DECLARED_ARGS = 1u << 7,
+  // An explicit throw may replace a normal exit without supplying its tuple.
+  LOOM_REGION_ALLOWS_THROW = 1u << 8,
 };
-typedef uint8_t loom_region_flags_t;
+typedef uint16_t loom_region_flags_t;
 
 // Per-operand metadata in the op vtable.
 typedef struct loom_operand_descriptor_t {
@@ -749,6 +751,8 @@ enum loom_region_execution_e {
   // Executing the region never continues after its owning op. For example,
   // the body of a conditional kernel exit returns from the kernel instead.
   LOOM_REGION_EXECUTION_EXIT = 2,
+  // Each entered sibling executes once, in region declaration order.
+  LOOM_REGION_EXECUTION_ORDERED = 3,
 };
 typedef uint8_t loom_region_execution_t;
 
@@ -777,6 +781,14 @@ typedef struct loom_region_descriptor_t {
 
 static_assert(sizeof(loom_region_descriptor_t) == 8,
               "loom_region_descriptor_t must be 8 bytes");
+
+// Ordered execution is declared on all siblings of a capturing operation.
+static inline bool loom_op_vtable_has_ordered_regions(
+    const loom_op_vtable_t* vtable) {
+  return vtable && vtable->region_descriptors &&
+         vtable->region_descriptors[0].execution ==
+             LOOM_REGION_EXECUTION_ORDERED;
+}
 
 // Matches a materialized terminator against a region's declared kinds. Whether
 // authored or synthesized, an implicit terminator obeys the same yield tuple
@@ -1128,6 +1140,11 @@ bool loom_func_like_region_projects_args(const loom_module_t* module,
 // Returns the callable effect contract, or zero when unspecified.
 loom_callable_effect_contract_t loom_func_like_effect_contract(
     loom_func_like_t func);
+
+// Returns the author of the nothrow promise that binds |func|, or NULL.
+// Template implementations inherit the promise from their family.
+const loom_op_t* loom_func_like_nothrow_promise(const loom_module_t* module,
+                                                loom_func_like_t func);
 
 // Sets the callable effect contract on a function-like operation.
 //
@@ -1751,6 +1768,7 @@ loom_attribute_t loom_memory_access_atomic_scope(loom_memory_access_t access);
 
 // Defines a function that reads an optional region by index.
 #define LOOM_DEFINE_OPTIONAL_REGION(func_name, index)                        \
+  enum { func_name##_REGION_INDEX = (index) };                               \
   static inline loom_region_t* func_name(const loom_op_t* op) {              \
     return (index) < op->region_count ? loom_op_regions(op)[(index)] : NULL; \
   }

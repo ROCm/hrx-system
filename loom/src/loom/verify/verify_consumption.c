@@ -10,6 +10,7 @@
 
 #include "loom/analysis/value_relation.h"
 #include "loom/error/error_catalog.h"
+#include "loom/ops/scf/ops.h"
 #include "loom/util/adaptive_sort.h"
 #include "loom/util/segmented_storage.h"
 #include "loom/verify/verify_diagnostics.h"
@@ -43,6 +44,8 @@ typedef struct loom_verify_consumption_region_t {
   uint16_t first_block;
   // Declared recurrence and continuation at the owning operation.
   loom_region_execution_t execution;
+  // An exit here can still enter an enclosing handler or cleanup.
+  bool inside_ordered_regions;
 } loom_verify_consumption_region_t;
 
 typedef struct loom_verify_consumption_event_t {
@@ -71,6 +74,8 @@ typedef struct loom_verify_consumption_block_t {
   uint16_t next_block;
   // True once union reachability has queued this block for the active owner.
   bool queued;
+  // The retained observation is in the catch of its anchoring operation.
+  bool observed_in_catch;
 } loom_verify_consumption_block_t;
 
 static_assert(sizeof(loom_verify_storage_identity_t) == 8,
@@ -210,6 +215,11 @@ iree_status_t loom_verify_consumption_record_region(
           .parent = parent_index,
           .block_base = consumption->block_count,
           .execution = execution,
+          .inside_ordered_regions =
+              execution == LOOM_REGION_EXECUTION_ORDERED ||
+              (parent_index != UINT32_MAX &&
+               loom_verify_consumption_region(consumption, parent_index)
+                   ->inside_ordered_regions),
       };
   ++consumption->region_count;
   consumption->block_count += region->block_count;
@@ -381,7 +391,7 @@ static loom_verify_consumption_block_t* loom_verify_consumption_block(
 
 static void loom_verify_consumption_observe(
     loom_verify_consumption_block_t* block, const loom_op_t* anchor,
-    loom_use_t use) {
+    loom_use_t use, bool in_catch) {
   if (!block->observation_anchor) {
     block->entry_observation = use;
   }
@@ -400,6 +410,7 @@ static void loom_verify_consumption_observe(
                  block->observation_anchor->block_ordinal)) {
     block->observation = use;
     block->observation_anchor = anchor;
+    block->observed_in_catch = in_catch;
   }
 }
 
@@ -577,11 +588,34 @@ static iree_status_t loom_verify_consumption_check_region(
       loom_verify_consumption_region(consumption, region->parent);
   loom_verify_consumption_block_t* parent_block = loom_verify_consumption_block(
       consumption, parent, region->owner->parent_block->region_index, owner);
-  if (loom_use_user_op(observation)) {
-    loom_verify_consumption_observe(parent_block, region->owner, observation);
+  // Active regions are processed in reverse preorder. An observation already
+  // anchored at this operation therefore belongs to a later sibling. Branch
+  // alternatives may share a capture, but ordered clauses can execute in
+  // sequence. A body that transfers an owner on its final yield or return
+  // skips the catch. Finally still observes the transfer and, when both
+  // clauses observe the owner, wins the equal-anchor tie in reverse order.
+  if (region->execution == LOOM_REGION_EXECUTION_ORDERED &&
+      loom_use_user_op(escaping_consumption) &&
+      parent_block->observation_anchor == region->owner &&
+      loom_use_user_op(parent_block->observation) != region->owner &&
+      !(parent_block->observed_in_catch &&
+        loom_use_user_op(escaping_consumption) ==
+            loom_region_const_entry_block(region->region)->last_op)) {
+    loom_verify_consumption_emit(state, parent_block->observation,
+                                 escaping_consumption);
+    return iree_ok_status();
   }
+  if (loom_use_user_op(observation)) {
+    loom_verify_consumption_observe(
+        parent_block, region->owner, observation,
+        loom_scf_try_isa(region->owner) &&
+            region->region == loom_scf_try_handler(region->owner));
+  }
+  // Work on a conditional return path can raise before returning. Keep a
+  // consumed capture live in the check until all enclosing clauses finish.
   if (loom_use_user_op(escaping_consumption) &&
-      region->execution != LOOM_REGION_EXECUTION_EXIT) {
+      (region->execution != LOOM_REGION_EXECUTION_EXIT ||
+       region->inside_ordered_regions)) {
     loom_verify_consumption_seed(parent_block, region->owner,
                                  escaping_consumption);
   }
@@ -656,7 +690,7 @@ static iree_status_t loom_verify_consumption_check_owner(
       loom_verify_consumption_observe(
           loom_verify_consumption_block(consumption, region,
                                         op->parent_block->region_index, owner),
-          op, *use);
+          op, *use, /*in_catch=*/false);
     }
     const loom_verify_storage_identity_t* identity =
         loom_verify_storage_identity(consumption, member - 1);

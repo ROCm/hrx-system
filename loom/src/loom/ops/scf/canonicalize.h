@@ -26,6 +26,15 @@ iree_status_t loom_scf_select_build_value(loom_op_t* op,
 // has not reached a shape that canonicalization can rewrite.
 loom_op_t* loom_scf_region_terminator(loom_region_t* region);
 
+// A selected arm can replace its branch with a normal yield tuple. An
+// omitted else of a resultless if is equivalent to an empty yield.
+static inline bool loom_scf_can_inline_arm(const loom_op_t* op,
+                                           uint8_t selected) {
+  loom_region_t* region =
+      selected < op->region_count ? loom_op_regions(op)[selected] : NULL;
+  return !region || loom_scf_region_terminator(region) != NULL;
+}
+
 // Marks the reachable lookup rows in table order, including the default.
 // Returns the number of reachable explicit keys and sets |out_first_row| to
 // the first possible payload row.

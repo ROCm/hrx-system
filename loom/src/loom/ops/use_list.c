@@ -450,6 +450,10 @@ static iree_status_t loom_region_compute_uses(loom_module_t* module,
       op->parent_op = parent_op;
       op->parent_block = block;
       loom_module_record_op_summaries(module, op);
+      if (op->region_count > 1 &&
+          loom_op_vtable_has_ordered_regions(loom_op_vtable(module, op))) {
+        module->may_have_ordered_regions = true;
+      }
       IREE_RETURN_IF_ERROR(loom_module_refresh_op_attribute_uses(module, op));
       IREE_RETURN_IF_ERROR(loom_op_record_operand_uses(module, op));
       // Set def pointers on result values.
@@ -484,6 +488,7 @@ iree_status_t loom_module_compute_uses(loom_module_t* module) {
   loom_region_reset_summaries(module->body);
   module->poison_op_count = 0;
   module->source_call_op_count = 0;
+  module->may_have_ordered_regions = false;
   module->low_internal_call_op_count = 0;
   // Clear all use data and live definition data on every value. Definition
   // pointers to erased operations retain immutable producer semantics.

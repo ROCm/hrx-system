@@ -791,6 +791,18 @@ ERR_LOWERING_075 = ErrorDef(
 )
 
 
+ERR_LOWERING_076 = ErrorDef(
+    domain=ErrorDomain.LOWERING,
+    code=76,
+    severity=Severity.ERROR,
+    summary="Exceptional control flow requires a lowering that supports raises.",
+    message="{phase_name} cannot lower exceptional control flow in {op_name}",
+    params=(
+        ErrorParam("op_name", ParamKind.STRING),
+        ErrorParam("phase_name", ParamKind.STRING),
+    ),
+)
+
 ALL_LOWERING_ERRORS: tuple[ErrorDef, ...] = (
     ERR_LOWERING_022,
     ERR_LOWERING_023,
@@ -835,4 +847,5 @@ ALL_LOWERING_ERRORS: tuple[ErrorDef, ...] = (
     ERR_LOWERING_073,
     ERR_LOWERING_074,
     ERR_LOWERING_075,
+    ERR_LOWERING_076,
 )

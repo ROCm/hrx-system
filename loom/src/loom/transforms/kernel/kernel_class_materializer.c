@@ -619,7 +619,6 @@ static iree_status_t loom_kernel_class_compose(
       .live_symbols = liveness.live_symbols,
       .demanded_families = references.template_demands.family_bits,
       .template_eligibility = {loom_kernel_class_call_is_selected, calls},
-      .defer_callable_exits = true,
   };
   loom_inline_callables_plan_t* plan = NULL;
   IREE_RETURN_IF_ERROR(loom_inline_callables_plan_allocate(&environment, module,

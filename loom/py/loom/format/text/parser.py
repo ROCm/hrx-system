@@ -73,7 +73,7 @@ from loom.dsl import (
     TypeConstraint,
     TypeDef,
 )
-from loom.fields import FieldKind, FieldLayout, compute_layout
+from loom.fields import FieldKind, FieldLayout, compute_layout, set_region
 from loom.format.text.blocks import BlockScope
 from loom.format.text.tokenizer import (
     ParseError,
@@ -90,6 +90,7 @@ from loom.ir import (
     ENCODING_STORAGE_TYPE,
     ENCODING_TRANSFORM_TYPE,
     ENCODING_TYPE,
+    ERROR_TYPE,
     I1,
     I32,
     INDEX,
@@ -248,6 +249,8 @@ def _concrete_type_for_constraint(constraint: TypeConstraint) -> Type | None:
             return OFFSET
         case TypeConstraint.BUFFER:
             return BUFFER_TYPE
+        case TypeConstraint.ERROR:
+            return ERROR_TYPE
         case TypeConstraint.ANY_ENCODING:
             return ENCODING_TYPE
         case TypeConstraint.ENCODING_LAYOUT:
@@ -1387,6 +1390,8 @@ def parse_type_from_tokens(
                 return BUFFER_TYPE
             if type_def.ir_kind == "pool" and type_def.is_opaque:
                 return PoolType()
+            if type_def.ir_kind == "error" and type_def.is_opaque:
+                return ERROR_TYPE
             if type_def.is_opaque:
                 return DialectType(type_def.name)
             if type_def.omits_empty_parameter_list and not tokenizer.at(
@@ -3337,7 +3342,9 @@ class Parser:
                         pre_arg_ids=pre_arg_ids,
                     )
                     parsed.implicit_values = {}
-                    parsed.regions.append(region)
+                    set_region(
+                        parsed.regions, self._layout(op_decl).fields[name].index, region
+                    )
 
                 case IndexList(dynamic=dynamic_field, static=static_field):
                     self._parse_index_list(parsed, op_decl, dynamic_field, static_field)
@@ -3567,6 +3574,11 @@ class Parser:
                 if op_decl is not None:
                     attr_def = op_decl.attr(attr_name)
                     if attr_def is not None:
+                        if (
+                            attr_def.attr_type == "string"
+                            and not attr_def.bare_identifier
+                        ):
+                            return tok.at(TokenKind.STRING)
                         if attr_def.attr_type == "enum_array":
                             return tok.at(TokenKind.LBRACKET)
                         # Adjacent optional enum groups must only consume a
@@ -4785,9 +4797,7 @@ class Parser:
         )
         tok.expect(TokenKind.RBRACE)
 
-        while len(parsed.regions) <= default_desc.index:
-            parsed.regions.append(Region(blocks=[]))
-        parsed.regions[default_desc.index] = default_region
+        set_region(parsed.regions, default_desc.index, default_region)
         while len(parsed.regions) < case_desc.index:
             parsed.regions.append(Region(blocks=[]))
         parsed.regions.extend(case_regions)

@@ -101,3 +101,5 @@
   LOOM_KW_MAX_DISTANCE = 92,  // "max_distance"
   LOOM_KW_SUBNORMAL = 93,  // "subnormal"
   LOOM_KW_PEERS = 94,  // "peers"
+  LOOM_KW_CATCH = 95,  // "catch"
+  LOOM_KW_FINALLY = 96,  // "finally"

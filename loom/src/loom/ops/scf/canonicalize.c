@@ -830,7 +830,8 @@ static iree_status_t loom_scf_switch_selectify_yield_only(
   const loom_value_id_t* results = loom_op_const_results(op);
   for (uint8_t i = 0; i < op->region_count; ++i) {
     const loom_block_t* block = loom_region_entry_block(loom_op_regions(op)[i]);
-    if (block->first_op != block->last_op) {
+    if (block->first_op != block->last_op ||
+        !loom_scf_yield_isa(block->last_op)) {
       return iree_ok_status();
     }
     // A region can yield a dependent tuple whose types match only after
@@ -882,12 +883,23 @@ static iree_status_t loom_scf_switch_selectify_yield_only(
       rewriter, op, replacements.values, replacements.count);
 }
 
+// Substituting the exit operands for the branch results requires a normal
+// yield. A selected throw must still terminate execution of this path.
+static iree_status_t loom_scf_fold_selected_arm(loom_op_t* op,
+                                                loom_rewriter_t* rewriter,
+                                                uint8_t selected) {
+  if (!loom_scf_can_inline_arm(op, selected)) {
+    return iree_ok_status();
+  }
+  return loom_rewriter_inline_region_before(rewriter, op, selected, op);
+}
+
 iree_status_t loom_scf_switch_canonicalize(loom_op_t* op,
                                            loom_rewriter_t* rewriter) {
   const uint8_t selected =
       loom_value_fact_table_lookup_branch_selection(rewriter->fact_table, op);
   if (selected != LOOM_REGION_INDEX_NONE) {
-    return loom_rewriter_inline_region_before(rewriter, op, selected, op);
+    return loom_scf_fold_selected_arm(op, rewriter, selected);
   }
   IREE_RETURN_IF_ERROR(loom_scf_region_branch_factor_common_tail(op, rewriter));
   if (iree_any_bit_set(op->flags, LOOM_OP_FLAG_DEAD)) {
@@ -1476,7 +1488,8 @@ static iree_status_t loom_scf_if_normalize_empty_then(
   }
   loom_block_t* then_block =
       loom_region_entry_block(loom_scf_if_then_region(op));
-  if (then_block->first_op != then_block->last_op) {
+  if (then_block->first_op != then_block->last_op ||
+      !loom_scf_yield_isa(then_block->last_op)) {
     return iree_ok_status();
   }
   if (!loom_context_resolve_op(rewriter->module->context,
@@ -1484,7 +1497,10 @@ static iree_status_t loom_scf_if_normalize_empty_then(
     return iree_ok_status();
   }
   loom_region_t* else_region = loom_scf_if_else_region(op);
-  loom_op_t* else_yield = loom_region_entry_block(else_region)->last_op;
+  loom_op_t* else_yield = loom_scf_region_terminator(else_region);
+  if (!else_yield) {
+    return iree_ok_status();
+  }
   loom_builder_set_before(&rewriter->builder, op);
   loom_type_t boolean_type = loom_type_scalar(LOOM_SCALAR_TYPE_I1);
   loom_value_id_t true_value = LOOM_VALUE_ID_INVALID;
@@ -1515,7 +1531,7 @@ iree_status_t loom_scf_if_canonicalize(loom_op_t* op,
   const uint8_t selected =
       loom_value_fact_table_lookup_branch_selection(rewriter->fact_table, op);
   if (selected != LOOM_REGION_INDEX_NONE) {
-    return loom_rewriter_inline_region_before(rewriter, op, selected, op);
+    return loom_scf_fold_selected_arm(op, rewriter, selected);
   }
   bool erased = false;
   IREE_RETURN_IF_ERROR(

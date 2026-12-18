@@ -29,6 +29,7 @@ loom_corpus_test(
     ],
     profile_sources = {
         _PORTABLE_PROFILE.name: [
+            "function/call/errors.loom",
             "function/rodata.loom",
             "numeric/conversion/float8_casts.loom",
             "numeric/conversion/float8_dequantization.loom",

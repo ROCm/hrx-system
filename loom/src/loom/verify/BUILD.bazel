@@ -37,6 +37,7 @@ loom_cc_library(
         "verify_value_types.h",
     ],
     deps = [
+        "//loom/src/loom/analysis:error_flow",
         "//loom/src/loom/analysis:ownership",
         "//loom/src/loom/analysis:storage_access",
         "//loom/src/loom/analysis:value_relation",
@@ -52,6 +53,7 @@ loom_cc_library(
         "//loom/src/loom/ops:reference_type",
         "//loom/src/loom/ops:special_values",
         "//loom/src/loom/ops/func:op_defs",
+        "//loom/src/loom/ops/scf:op_defs",
         "//loom/src/loom/target:registers",
         "//loom/src/loom/util:adaptive_sort",
         "//loom/src/loom/util:cfg_dominance",

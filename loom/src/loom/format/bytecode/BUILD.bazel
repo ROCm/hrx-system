@@ -15,6 +15,7 @@ package(
 
 exports_files(
     [
+        "errors.loom-test",
         "managed_types.loom-test",
         "scoped_type_interop.loom-test",
     ],
@@ -26,6 +27,7 @@ loom_check_test_suite(
     srcs = [
         "callable_effect_contracts.loom-test",
         "catalog_order.loom-test",
+        "errors.loom-test",
         "managed_types.loom-test",
         "scoped_type_interop.loom-test",
         "source_presentation.loom-test",

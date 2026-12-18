@@ -1264,6 +1264,11 @@ static iree_status_t loom_value_fact_table_compute_region_branch_results(
     for (uint8_t region_index = first; region_index < end; ++region_index) {
       const loom_op_t* terminator =
           loom_region_entry_block(loom_op_regions(op)[region_index])->last_op;
+      // Nonlocal exits contribute no value to the normal continuation.
+      if (loom_traits_have_observable_effects(terminator->traits) &&
+          !loom_region_branch_region_terminator(module, branch, region_index)) {
+        continue;
+      }
       const loom_value_id_t yielded_value =
           loom_op_const_operands(terminator)[result_index];
       const loom_value_facts_t yielded_facts =

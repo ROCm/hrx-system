@@ -84,6 +84,20 @@ TEST(TypeConstraintTest, ExactI32) {
       loom_type_scalar(LOOM_SCALAR_TYPE_I64), LOOM_TYPE_CONSTRAINT_I32));
 }
 
+TEST(TypeConstraintTest, ErrorIsIndependentOfItsTargetRepresentation) {
+  const loom_type_t error = loom_type_error();
+  EXPECT_TRUE(
+      loom_type_satisfies_constraint(error, LOOM_TYPE_CONSTRAINT_ERROR));
+  EXPECT_FALSE(loom_type_satisfies_constraint(error, LOOM_TYPE_CONSTRAINT_I32));
+  EXPECT_FALSE(loom_type_satisfies_constraint(
+      error, LOOM_TYPE_CONSTRAINT_MANAGED_REFERENCE));
+  EXPECT_FALSE(loom_type_satisfies_constraint(
+      loom_type_scalar(LOOM_SCALAR_TYPE_I32), LOOM_TYPE_CONSTRAINT_ERROR));
+  EXPECT_FALSE(loom_type_satisfies_constraint(
+      loom_type_reference(LOOM_REFERENCE_OWNERSHIP_OWNED, 1, 2, 3),
+      LOOM_TYPE_CONSTRAINT_ERROR));
+}
+
 TEST(TypeConstraintTest, Group) {
   const loom_type_t group =
       loom_type_group_2d(loom_dim_pack_static(2), loom_dim_pack_static(4));

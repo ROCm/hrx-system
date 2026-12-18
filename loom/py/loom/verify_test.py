@@ -10,6 +10,7 @@ import loom.ir as ir
 from loom.builtin_types import ALL_BUILTIN_TYPES
 from loom.diagnostics import DiagnosticEngine
 from loom.dialect.func import ALL_FUNC_OPS
+from loom.dialect.scf import ALL_SCF_OPS
 from loom.dialect.template import ALL_TEMPLATE_OPS
 from loom.dialect.test import ALL_TEST_OPS
 from loom.dsl import (
@@ -87,6 +88,39 @@ def test_managed_reference_constraint_preserves_modes(ownership) -> None:
         assert not type_satisfies_constraint(
             value_type, TypeConstraint.MANAGED_REFERENCE
         )
+
+
+def test_error_type_is_independent_of_its_target_representation() -> None:
+    assert type_satisfies_constraint(ir.ERROR_TYPE, TypeConstraint.ERROR)
+    assert not type_satisfies_constraint(ir.ERROR_TYPE, TypeConstraint.I32)
+    assert not type_satisfies_constraint(
+        ir.ERROR_TYPE, TypeConstraint.MANAGED_REFERENCE
+    )
+    assert not type_satisfies_constraint(ir.I32, TypeConstraint.ERROR)
+    handle = ir.ReferenceType(
+        ir.ReferenceOwnership.OWNED, "example", "status", ir.SymbolName("Status")
+    )
+    assert not type_satisfies_constraint(handle, TypeConstraint.ERROR)
+
+
+@pytest.mark.parametrize(
+    ("clause", "message"),
+    [
+        ("", "requires a catch or finally clause"),
+        ("catch(%cause: i32) {\n}", "must bind exactly one error"),
+        ("finally {\nfunc.return\n}", "cannot exit a finally clause"),
+    ],
+)
+def test_error_scope_rejects_invalid_clause(clause: str, message: str) -> None:
+    parser = Parser()
+    ops = (*ALL_FUNC_OPS, *ALL_SCF_OPS)
+    parser.register_ops(ops)
+    parser.register_types(ALL_BUILTIN_TYPES)
+    module = parser.parse(
+        "func.def @check() {\nscf.try {\n} " + clause + "\nfunc.return\n}"
+    )
+    diagnostics = verify_module(module, ops=ops)
+    assert _diagnostic_text_contains(diagnostics, message)
 
 
 def test_type_constraints_match_byte_patterns() -> None:

@@ -69,6 +69,26 @@ class ScfBuilderTest : public ::testing::TestWithParam<LoopKind> {
   loom_builder_t builder_ = {};
 };
 
+TEST_F(ScfBuilderTest, CreatesOnlyRequestedClauses) {
+  const unsigned handler = LOOM_SCF_TRY_BUILD_FLAG_HAS_HANDLER;
+  const unsigned cleanup = LOOM_SCF_TRY_BUILD_FLAG_HAS_CLEANUP;
+  for (auto flags : {handler, cleanup, handler | cleanup}) {
+    loom_op_t* scope = nullptr;
+    IREE_ASSERT_OK(loom_scf_try_build(&builder_, flags, nullptr, 0, nullptr, 0,
+                                      LOOM_LOCATION_UNKNOWN, &scope));
+    EXPECT_NE(loom_scf_try_body(scope), nullptr);
+    EXPECT_EQ(loom_scf_try_cleanup(scope) != nullptr, (flags & cleanup) != 0);
+    auto* caught = loom_scf_try_handler(scope);
+    ASSERT_EQ(caught != nullptr, (flags & handler) != 0);
+    if (caught) {
+      const auto* entry = loom_region_entry_block(caught);
+      ASSERT_EQ(entry->arg_count, 1);
+      EXPECT_TRUE(loom_type_is_error(
+          loom_module_value_type(module_, loom_block_arg_id(entry, 0))));
+    }
+  }
+}
+
 TEST_P(ScfBuilderTest, ProjectsReservedResultSchemeToEachEntry) {
   const auto index_type = loom_type_scalar(LOOM_SCALAR_TYPE_INDEX);
   const auto layout_type =

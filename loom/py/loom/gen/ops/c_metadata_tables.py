@@ -1097,6 +1097,8 @@ def generate_tables_c(
                     region_flags.append("LOOM_REGION_SINGLE_BLOCK")
                 if region_def.optional:
                     region_flags.append("LOOM_REGION_OPTIONAL")
+                if region_def.allows_throw:
+                    region_flags.append("LOOM_REGION_ALLOWS_THROW")
                 if region_def.arg_source in func_args_fields:
                     region_flags.append("LOOM_REGION_PROJECT_FUNC_ARGS")
                 if region_index in parent_declared_args:

@@ -16,6 +16,7 @@
 #include "loom/format/low_repr.h"
 #include "loom/ir/context.h"
 #include "loom/ir/module.h"
+#include "loom/ops/callable_effects.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -51,6 +52,8 @@ typedef uint32_t loom_bytecode_region_materialization_flags_t;
 
 // State required to materialize validated symbol IR root regions.
 typedef struct loom_bytecode_body_materializer_t {
+  // Provisional call effects to resolve after the last symbol is bound.
+  loom_callable_bindings_t bindings;
   // Shared module and attribute materialization state.
   loom_bytecode_attribute_materializer_t attributes;
   // Block source for root-region-local scratch arenas.

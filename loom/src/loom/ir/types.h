@@ -285,6 +285,7 @@ enum loom_type_kind_e {
   LOOM_TYPE_PARAMETERIZED = 14,  // Generic descriptor-backed type.
   LOOM_TYPE_GROUP = 15,          // group<[%M]x4> (communication participants)
   LOOM_TYPE_REFERENCE = 16,      // ref<@Type> or ptr<@Type> (managed handle)
+  LOOM_TYPE_ERROR = 17,          // error (portable diagnostic value)
   LOOM_TYPE_COUNT_,
 };
 
@@ -750,6 +751,10 @@ static inline bool loom_type_is_reference(loom_type_t type) {
   return loom_type_kind(type) == LOOM_TYPE_REFERENCE;
 }
 
+static inline bool loom_type_is_error(loom_type_t type) {
+  return loom_type_kind(type) == LOOM_TYPE_ERROR;
+}
+
 static inline loom_reference_ownership_t loom_type_reference_ownership(
     loom_type_t type) {
   return loom_type_payload(type);
@@ -940,6 +945,16 @@ static inline loom_type_t loom_type_buffer(void) {
   loom_type_t type = {0};
   type.header = loom_type_make_raw_header(
       LOOM_TYPE_BUFFER, 0, 0,
+      LOOM_TYPE_FLAG_INLINE_DIMS | LOOM_TYPE_FLAG_ALL_STATIC);
+  return type;
+}
+
+// Creates the logical type of an immutable error value. The empty value has
+// code zero. The target selects storage for the code and any diagnostics.
+static inline loom_type_t loom_type_error(void) {
+  loom_type_t type = {0};
+  type.header = loom_type_make_raw_header(
+      LOOM_TYPE_ERROR, 0, 0,
       LOOM_TYPE_FLAG_INLINE_DIMS | LOOM_TYPE_FLAG_ALL_STATIC);
   return type;
 }

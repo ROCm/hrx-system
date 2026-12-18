@@ -1,0 +1,74 @@
+// RUN: format bytecode
+
+func.decl import("request") @observe(%cause: error)
+
+func.def @forward(%cause: error) -> (error) {
+  cfg.br ^observed(%cause: error)
+^observed(%problem: error):
+  func.call @observe(%problem) : (error)
+  func.return %problem : error
+}
+
+// ====
+
+// RUN: format bytecode
+
+func.def @describe(%prior: error) -> (i32, error, error) {
+  %cause = error.constant<invalid_argument> "invalid row count" : error
+  %problem = error.join %prior, %cause : error
+  %code = error.code %problem : error -> i32
+  %none = error.none : error
+  func.return %code, %problem, %none : i32, error, error
+}
+
+func.def @literals() -> (error, error, error) {
+  %absent = error.constant<incompatible> : error
+  %empty = error.constant<incompatible> "" : error
+  %repeat = error.constant<incompatible> : error
+  func.return %absent, %empty, %repeat : error, error, error
+}
+
+// ====
+
+// RUN: format bytecode
+
+func.decl import("request") @check(%request: i64)
+
+func.decl import("request") nothrow @finish(%request: i64)
+
+func.def nothrow @check_request(%request: i64) -> (error) {
+  %problem = scf.try -> (error) {
+    func.call @check(%request) : (i64)
+    %none = error.none : error
+    scf.yield %none : error
+  } catch(%cause: error) {
+    scf.yield %cause : error
+  } finally {
+    func.call @finish(%request) : (i64)
+  }
+  func.return %problem : error
+}
+
+func.def @rethrow(%request: i64) {
+  scf.try {
+    scf.try {
+      func.call @check(%request) : (i64)
+    } catch(%cause: error) {
+      scf.throw %cause : error
+    }
+  } finally {
+    func.call @finish(%request) : (i64)
+  }
+  func.return
+}
+
+func.def @early(%problem: error, %number: i32) -> (i32) {
+  %result = scf.try -> (i32) {
+    scf.throw %problem : error
+  } catch(%cause: error) {
+    func.return %number : i32
+  } finally {
+    scf.throw %problem : error
+  }
+  func.return %result : i32
+}

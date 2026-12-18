@@ -101,3 +101,5 @@
     [LOOM_KW_MAX_DISTANCE] = (const uint8_t*)"\x0c" "max_distance",
     [LOOM_KW_SUBNORMAL] = (const uint8_t*)"\x09" "subnormal",
     [LOOM_KW_PEERS] = (const uint8_t*)"\x05" "peers",
+    [LOOM_KW_CATCH] = (const uint8_t*)"\x05" "catch",
+    [LOOM_KW_FINALLY] = (const uint8_t*)"\x07" "finally",

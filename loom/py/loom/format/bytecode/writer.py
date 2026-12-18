@@ -47,6 +47,7 @@ from loom.ir import (
     EncodingInstance,
     EncodingType,
     EnumArrayAttr,
+    ErrorType,
     FileLocation,
     FloatArrayAttr,
     FunctionType,
@@ -97,6 +98,7 @@ _IR_TYPE_CLASSES = (
     ParameterizedType,
     ReferenceType,
     EncodingType,
+    ErrorType,
     PoolType,
     GroupType,
     NoneType,
@@ -190,6 +192,7 @@ BYTECODE_TYPE_KIND_BY_IR_KIND: dict[TypeKind, int] = {
     TypeKind.PARAMETERIZED: 14,
     TypeKind.GROUP: 15,
     TypeKind.REFERENCE: 16,
+    TypeKind.ERROR: 17,
 }
 
 BYTECODE_IR_KIND_BY_TYPE_KIND: dict[int, TypeKind] = {
@@ -1141,6 +1144,8 @@ class BytecodeWriter:
                 buf.write_u8(role.value)
             case PoolType():
                 buf.write_u8(BYTECODE_TYPE_KIND_BY_IR_KIND[TypeKind.POOL])
+            case ErrorType():
+                buf.write_u8(BYTECODE_TYPE_KIND_BY_IR_KIND[TypeKind.ERROR])
             case GroupType(dims=dims):
                 buf.write_u8(BYTECODE_TYPE_KIND_BY_IR_KIND[TypeKind.GROUP])
                 buf.write_u8(len(dims))
@@ -1278,6 +1283,8 @@ class BytecodeWriter:
                 value_count += len(op.results)
                 op_count += 1
                 for nested_region in op.regions:
+                    if not nested_region.blocks:
+                        continue
                     nested_counts = self._count_region_tree(nested_region)
                     value_count += nested_counts[0]
                     region_count += nested_counts[1]

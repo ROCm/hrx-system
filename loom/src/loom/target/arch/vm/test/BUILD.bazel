@@ -43,6 +43,7 @@ loom_check_test_suite(
         "call_overflow.loom-test",
         "calls.loom-test",
         "emission.loom-test",
+        "errors.loom-test",
         "imports.loom-test",
         "incoming_spans.loom-test",
         "inferred_spans.loom-test",

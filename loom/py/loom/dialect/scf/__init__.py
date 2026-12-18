@@ -22,6 +22,8 @@ from loom.dialect.scf.defs import (
     scf_ops,
     scf_select,
     scf_switch,
+    scf_throw,
+    scf_try,
     scf_while,
     scf_yield,
 )
@@ -34,6 +36,8 @@ __all__ = [
     "scf_lookup",
     "scf_select",
     "scf_switch",
+    "scf_throw",
+    "scf_try",
     "scf_while",
     "scf_yield",
     "ALL_SCF_OPS",

@@ -33,6 +33,7 @@ _ADAPTER_ONLY_SCENARIOS = [
     "function/buffer/calls.loom",
     "function/call/calls.loom",
     "function/call/direct.loom",
+    "function/call/errors.loom",
     "function/call/overflow.loom",
     "function/call/spill.loom",
     "function/rodata.loom",

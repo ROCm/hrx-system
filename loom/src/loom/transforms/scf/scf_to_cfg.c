@@ -27,6 +27,7 @@
 #include "loom/rewrite/remap.h"
 #include "loom/rewrite/rewriter.h"
 #include "loom/target/function_version.h"
+#include "loom/transforms/func/errors.h"
 #include "loom/util/predicate_facts.h"
 #include "loom/util/walk.h"
 
@@ -1762,6 +1763,11 @@ static iree_status_t loom_scf_to_cfg_lower_frontier(
 iree_status_t loom_scf_to_cfg_run(loom_pass_t* pass, loom_module_t* module,
                                   loom_func_like_t function) {
   if (!loom_func_like_body(function)) {
+    return iree_ok_status();
+  }
+  IREE_RETURN_IF_ERROR(
+      loom_require_normal_exits(pass, module, loom_func_like_body(function)));
+  if (loom_pass_has_error_diagnostics(pass)) {
     return iree_ok_status();
   }
 

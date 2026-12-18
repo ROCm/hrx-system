@@ -48,6 +48,8 @@ uint8_t loom_bytecode_type_kind_byte(loom_type_kind_t kind) {
       return LOOM_BYTECODE_TYPE_GROUP;
     case LOOM_TYPE_REFERENCE:
       return LOOM_BYTECODE_TYPE_REFERENCE;
+    case LOOM_TYPE_ERROR:
+      return LOOM_BYTECODE_TYPE_ERROR;
     default:
       IREE_ASSERT_UNREACHABLE("verified native type kind");
       IREE_BUILTIN_UNREACHABLE();

@@ -22,6 +22,7 @@ iree_py_library(
         "//loom/py/loom/dialect/command",
         "//loom/py/loom/dialect/config",
         "//loom/py/loom/dialect/encoding",
+        "//loom/py/loom/dialect/error",
         "//loom/py/loom/dialect/func",
         "//loom/py/loom/dialect/globals",
         "//loom/py/loom/dialect/group",

@@ -1345,6 +1345,10 @@ static iree_status_t loom_parse_registered_type(loom_parser_t* parser,
       loom_tokenizer_next(&parser->tokenizer);
       *out_type = loom_type_buffer();
       return iree_ok_status();
+    case LOOM_TYPE_ERROR:
+      loom_tokenizer_next(&parser->tokenizer);
+      *out_type = loom_type_error();
+      return iree_ok_status();
     case LOOM_TYPE_DIALECT:
       loom_tokenizer_next(&parser->tokenizer);
       return loom_parse_dialect_type(parser, token, mode, out_type);

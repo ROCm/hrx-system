@@ -14,6 +14,7 @@ from loom.dialect.channel.builders import ChannelBuilder
 from loom.dialect.check.builders import CheckBuilder
 from loom.dialect.command.builders import CommandBuilder
 from loom.dialect.encoding.builders import EncodingBuilder
+from loom.dialect.error.builders import ErrorBuilder
 from loom.dialect.func.builders import FuncBuilder
 from loom.dialect.globals.builders import GlobalBuilder
 from loom.dialect.group.builders import GroupBuilder
@@ -68,6 +69,8 @@ class LoomBuilder:
     def command(self) -> CommandBuilder: ...
     @property
     def encoding(self) -> EncodingBuilder: ...
+    @property
+    def error(self) -> ErrorBuilder: ...
     @property
     def func(self) -> FuncBuilder: ...
     @property

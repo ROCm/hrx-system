@@ -88,8 +88,17 @@ typedef struct loom_verify_region_scope_t {
   // Region currently being verified.
   const loom_region_t* current;
 
+  // Nearest callable reachable through regions that admit nonlocal exits.
+  const loom_op_t* exception_callable;
+
   // Region index retained by the ownership verification analysis.
   uint32_t index;
+
+  // Return terminator of the enclosing callable body.
+  loom_op_kind_t return_kind;
+
+  // A finally clause may raise but cannot replace the pending return.
+  bool in_finally;
 
   // True when observable effects must be explicit command effects.
   bool command_effects_only;
@@ -141,6 +150,16 @@ typedef struct loom_verify_state_t {
 
   // Functions awaiting access-bound checks after structural verification.
   struct loom_verify_argument_access_t* argument_access;
+
+  // Roots of the deferred escape proof. Unannotated programs allocate none.
+  struct {
+    // Definitions with explicit promises, in verification order.
+    loom_symbol_id_t* roots;
+    // Number of promised definitions.
+    iree_host_size_t count;
+    // Allocated root slots.
+    iree_host_size_t capacity;
+  } nothrow;
 
   // Active definitions filtered by the innermost isolation boundary.
   struct {

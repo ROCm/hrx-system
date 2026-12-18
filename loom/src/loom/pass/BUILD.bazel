@@ -353,6 +353,7 @@ loom_cc_library(
         "//loom/src/loom/transforms/cleanup:pass_requirements",
         "//loom/src/loom/transforms/cleanup:strip_hints",
         "//loom/src/loom/transforms/encoding:layout_transport",
+        "//loom/src/loom/transforms/func:errors",
         "//loom/src/loom/transforms/func:locations",
         "//loom/src/loom/transforms/kernel:kernel_resources",
         "//loom/src/loom/transforms/kernel:kernel_synchronization_legality",

@@ -683,6 +683,8 @@ static iree_status_t loom_text_print_type_impl(
       return loom_output_stream_write_cstring(stream, "buffer");
     case LOOM_TYPE_POOL:
       return loom_output_stream_write_cstring(stream, "pool");
+    case LOOM_TYPE_ERROR:
+      return loom_output_stream_write_cstring(stream, "error");
     case LOOM_TYPE_GROUP: {
       IREE_RETURN_IF_ERROR(
           loom_print_compact_shape_prefix(stream, loom_type_kind(type)));

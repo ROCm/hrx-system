@@ -11,6 +11,7 @@
 #include "loom/analysis/condition_edge_projection.h"
 #include "loom/analysis/loop_domain.h"
 #include "loom/analysis/scc.h"
+#include "loom/ir/context.h"
 #include "loom/ir/module.h"
 #include "loom/ops/op_defs.h"
 #include "loom/util/fact_induction.h"
@@ -1192,6 +1193,22 @@ iree_status_t loom_value_fact_table_compute_loop_like_summary(
   loom_loop_like_t loop = loom_loop_like_cast(module, op);
   if (!loom_loop_like_isa(loop)) {
     return iree_ok_status();
+  }
+  // A nonlocal exit carries no loop tuple. Analyze the child operations
+  // without constructing recurrence equations for a missing backedge.
+  for (uint8_t i = 0; i < op->region_count; ++i) {
+    const loom_op_t* exit =
+        loom_value_fact_region_terminator(loom_op_regions(op)[i]);
+    if (exit && loom_traits_have_observable_effects(exit->traits) &&
+        !loom_region_descriptor_matches_terminator(
+            loom_op_vtable_region_descriptor(loom_op_vtable(module, op), i),
+            exit->kind)) {
+      for (uint8_t j = 0; j < op->region_count; ++j) {
+        IREE_RETURN_IF_ERROR(loom_value_fact_table_compute_region_tree(
+            table, module, loom_op_regions(op)[j], op));
+      }
+      return iree_ok_status();
+    }
   }
   if (loom_loop_like_condition_region(loop) ||
       loom_loop_like_has_counted_range(loop)) {

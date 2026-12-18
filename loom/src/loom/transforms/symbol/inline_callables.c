@@ -95,7 +95,7 @@ typedef enum loom_inline_stage_e {
 typedef struct loom_inline_callables_pass_state_t {
   // Additional policy applied after authored inline/noinline resolution.
   loom_inline_policy_source_t policy_source;
-  // Whether callable exits may retain required boundaries for completion.
+  // Whether to schedule or resume completion after lowering callable exits.
   loom_inline_stage_t stage;
   // Materialization budgets for otherwise optional direct calls.
   loom_inline_profitability_options_t profitability;
@@ -624,15 +624,14 @@ static void loom_inline_resolve_entry_policy(
     return;
   }
 
+  // An early return still names the callee. Cloning it before it becomes
+  // an ordinary CFG edge would return from the caller instead.
+  const bool preserves_callable_exit =
+      entry->target_symbol_id < state->module->symbols.count &&
+      state->symbols[entry->target_symbol_id].body_has_callable_exit;
   if (callee_inline || call_inline || target_requires_inline) {
     entry->effective_policy = LOOM_INLINE_POLICY_INLINE;
-    const bool preserves_callable_exit =
-        (state->options.defer_callable_exits &&
-         call_kind == LOOM_CALL_LIKE_KIND_SEMANTIC) ||
-        call_kind == LOOM_CALL_LIKE_KIND_LOW_INTERNAL;
-    if (preserves_callable_exit &&
-        entry->target_symbol_id < state->module->symbols.count &&
-        state->symbols[entry->target_symbol_id].body_has_callable_exit) {
+    if (preserves_callable_exit) {
       entry->action = LOOM_INLINE_PLAN_ACTION_KEEP;
       ++state->statistics.deferred_edges;
       return;
@@ -647,10 +646,6 @@ static void loom_inline_resolve_entry_policy(
       state->options.profitability.budget != 0 ||
       (loom_inline_temperature_is_hot(entry->effective_temperature) &&
        state->options.profitability.hot_budget != 0);
-  const bool preserves_callable_exit =
-      (state->options.defer_callable_exits &&
-       call_kind == LOOM_CALL_LIKE_KIND_SEMANTIC) ||
-      call_kind == LOOM_CALL_LIKE_KIND_LOW_INTERNAL;
   // Pipeline entries preserve independent placement opportunities after
   // required target expansion. Their compiler-owned lifetime binding is a
   // retention preference, not an authored noinline promise about the ABI.
@@ -671,9 +666,7 @@ static void loom_inline_resolve_entry_policy(
       loom_func_like_isa(state->symbols[entry->source_symbol_id].function) &&
       (call_kind == LOOM_CALL_LIKE_KIND_SEMANTIC ||
        call_kind == LOOM_CALL_LIKE_KIND_LOW_INTERNAL) &&
-      !(preserves_callable_exit &&
-        entry->target_symbol_id < state->module->symbols.count &&
-        state->symbols[entry->target_symbol_id].body_has_callable_exit)) {
+      !preserves_callable_exit) {
     entry->action = LOOM_INLINE_PLAN_ACTION_CANDIDATE;
     ++state->candidate_count;
     return;
@@ -827,13 +820,9 @@ static void loom_inline_require_native_expansion(
     --state->statistics.kept_edges;
   }
   entry->effective_policy = LOOM_INLINE_POLICY_INLINE;
-  const loom_call_like_kind_t kind = loom_call_like_kind(entry->call);
   const loom_inline_symbol_info_t* target =
       &state->symbols[entry->target_symbol_id];
-  if (((state->options.defer_callable_exits &&
-        kind == LOOM_CALL_LIKE_KIND_SEMANTIC) ||
-       kind == LOOM_CALL_LIKE_KIND_LOW_INTERNAL) &&
-      target->body_has_callable_exit) {
+  if (target->body_has_callable_exit) {
     entry->action = LOOM_INLINE_PLAN_ACTION_KEEP;
     ++state->statistics.deferred_edges;
   } else if (target->body_is_contextual &&
@@ -1771,7 +1760,6 @@ iree_status_t loom_inline_callables_run(loom_pass_t* pass,
       .demanded_families = references.template_demands.family_bits,
       .target_policy =
           options->policy_source == LOOM_INLINE_POLICY_SOURCE_TARGET,
-      .defer_callable_exits = options->stage == LOOM_INLINE_STAGE_PREPARE,
       .profitability = options->profitability,
   };
   const loom_inline_callables_environment_t environment =

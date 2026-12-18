@@ -605,7 +605,8 @@ class ResolvedFields:
                 f"Region field '{name}' index {desc.index} is absent "
                 f"on op '{self._op.name}'."
             )
-        return self._op.regions[desc.index]
+        region = self._op.regions[desc.index]
+        return None if desc.optional and not region.blocks else region
 
     def regions(self, name: str) -> list[Region]:
         """Get regions for a variadic region field."""
@@ -614,14 +615,8 @@ class ResolvedFields:
             raise TypeError(f"Field '{name}' is {desc.kind.name}, not a region.")
         if desc.variadic:
             return self._op.regions[desc.index :]
-        if desc.index >= len(self._op.regions):
-            if desc.optional:
-                return []
-            raise IndexError(
-                f"Region field '{name}' index {desc.index} is absent "
-                f"on op '{self._op.name}'."
-            )
-        return [self._op.regions[desc.index]]
+        region = self.region(name)
+        return [region] if region is not None else []
 
     # --- Tied results ---
 
@@ -717,6 +712,16 @@ class ResolvedFields:
                 len(self._op.regions[desc.index].blocks) > 0
             )
         return False
+
+
+def set_region(regions: list[Region], index: int, region: Region) -> None:
+    """Place a region at its declared ordinal. Zero blocks denote a gap."""
+    while len(regions) < index:
+        regions.append(Region())
+    if index == len(regions):
+        regions.append(region)
+    else:
+        regions[index] = region
 
 
 def resolve_fields(

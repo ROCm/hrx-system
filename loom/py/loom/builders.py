@@ -16,6 +16,7 @@ from typing import Any, cast
 
 from loom.builder import IRBuilder, TiedResultSpec, ValueRef
 from loom.builder_model import (
+    FIXED_RESULT_TYPES,
     BuilderParam,
     BuilderParamKind,
     BuilderSignature,
@@ -34,15 +35,10 @@ from loom.dsl import (
     ATTR_TYPE_SYMBOL_SET,
     AttrDef,
     Op,
-    TypeConstraint,
     TypeDef,
 )
-from loom.fields import compute_layout
+from loom.fields import compute_layout, set_region
 from loom.ir import (
-    I1,
-    I32,
-    INDEX,
-    OFFSET,
     Block,
     EnumArrayAttr,
     FloatArrayAttr,
@@ -67,13 +63,6 @@ __all__ = [
 
 
 _STATIC_INDEX_SENTINEL = -(2**63)
-
-_FIXED_RESULT_TYPES: dict[TypeConstraint, Type] = {
-    TypeConstraint.I1: I1,
-    TypeConstraint.I32: I32,
-    TypeConstraint.INDEX: INDEX,
-    TypeConstraint.OFFSET: OFFSET,
-}
 
 
 @dataclass(frozen=True, slots=True)
@@ -200,6 +189,7 @@ class OpCallable:
     def __init__(self, ir_builder: IRBuilder, signature: BuilderSignature) -> None:
         self._ir = ir_builder
         self._signature = signature
+        self._layout = compute_layout(signature.op)
 
     @property
     def op_name(self) -> str:
@@ -323,7 +313,9 @@ class OpCallable:
                             self._ir, op.name, param.name, region, entry_args
                         )
                     if region is not None:
-                        regions.append(region)
+                        set_region(
+                            regions, self._layout.fields[param.name].index, region
+                        )
                 case BuilderParamKind.REGION_TABLE_DEFAULT:
                     regions.append(cast(Region, value))
                 case BuilderParamKind.REGION_TABLE_CASES:
@@ -343,7 +335,7 @@ class OpCallable:
             fixed_constraints = fixed_result_type_constraints(op)
             if fixed_constraints is not None:
                 results = [
-                    _FIXED_RESULT_TYPES[constraint] for constraint in fixed_constraints
+                    FIXED_RESULT_TYPES[constraint] for constraint in fixed_constraints
                 ]
         result_names = _normalize_result_names(
             op,
@@ -378,7 +370,7 @@ class OpCallable:
             field = param.operand_field or param.name
             params_by_field.setdefault(field, []).append(param)
         operand_segment_counts: list[int] = []
-        layout = compute_layout(op)
+        layout = self._layout
         if layout.segmented_operands:
             for operand in op.operands:
                 operand_params = params_by_field.get(operand.name, [])
@@ -854,6 +846,7 @@ def default_ops() -> tuple[Op, ...]:
     from loom.dialect.check import ALL_CHECK_OPS
     from loom.dialect.command import ALL_COMMAND_OPS
     from loom.dialect.encoding import ALL_ENCODING_OPS
+    from loom.dialect.error import ALL_ERROR_OPS
     from loom.dialect.func import ALL_FUNC_OPS
     from loom.dialect.globals import ALL_GLOBAL_OPS
     from loom.dialect.group import ALL_GROUP_OPS
@@ -882,6 +875,7 @@ def default_ops() -> tuple[Op, ...]:
         *ALL_CHECK_OPS,
         *ALL_COMMAND_OPS,
         *ALL_ENCODING_OPS,
+        *ALL_ERROR_OPS,
         *ALL_FUNC_OPS,
         *ALL_GLOBAL_OPS,
         *ALL_GROUP_OPS,

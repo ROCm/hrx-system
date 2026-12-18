@@ -355,6 +355,7 @@ kernel_def = Op(
             "body",
             doc="Kernel body.",
             terminator="kernel.return",
+            allows_throw=True,
             buffer_arg_memory_space="global",
             arg_uniform_scope="cluster",
         ),

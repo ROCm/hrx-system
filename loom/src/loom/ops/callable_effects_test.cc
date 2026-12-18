@@ -317,12 +317,38 @@ TEST_F(CallableEffectsTest, ReadonlyPropagationRetainsReadEffects) {
   EXPECT_EQ(loom_func_call_effect_contract(call_op),
             LOOM_CALLABLE_EFFECT_CONTRACT_READONLY);
   EXPECT_EQ(loom_func_call_effective_traits(module_, call_op),
-            LOOM_TRAIT_CALLABLE_BOUNDARY | LOOM_TRAIT_READS_MEMORY);
+            LOOM_TRAIT_CALLABLE_BOUNDARY | LOOM_TRAIT_READS_MEMORY |
+                LOOM_TRAIT_OBSERVABLE_EFFECT);
   EXPECT_TRUE(loom_region_has_read_effects(loom_func_like_body(caller)));
   EXPECT_FALSE(loom_region_has_write_effects(loom_func_like_body(caller)));
   EXPECT_TRUE(loom_callable_effects_may_access_memory(caller));
   EXPECT_EQ(loom_callable_effects_written_memory_spaces(caller), 0);
   EXPECT_FALSE(loom_callable_effects_may_create_resources(caller));
+}
+
+TEST_F(CallableEffectsTest, RetargetingRefreshesRaiseEffects) {
+  loom_func_like_t visible = {};
+  BuildDefinition(IREE_SV("visible"), &visible);
+  AppendReturn(visible);
+  loom_func_like_t opaque = {};
+  BuildDeclaration(IREE_SV("opaque"), LOOM_CALLABLE_EFFECT_CONTRACT_PURE,
+                   &opaque);
+  loom_func_like_t caller = {};
+  BuildDefinition(IREE_SV("caller"), &caller);
+  loom_op_t* op = nullptr;
+  AppendCall(caller, visible, &op);
+  AppendReturn(caller);
+
+  const loom_call_like_t call = loom_call_like_cast(module_, op);
+  loom_call_like_set_effect_contract(module_, call,
+                                     LOOM_CALLABLE_EFFECT_CONTRACT_PURE);
+  const loom_region_t* body = loom_func_like_body(caller);
+  EXPECT_FALSE(loom_region_has_observable_effects(body));
+  loom_call_like_set_callee(module_, call, loom_func_like_callee(opaque));
+  EXPECT_TRUE(loom_region_has_observable_effects(body));
+  EXPECT_FALSE(loom_region_has_write_effects(body));
+  loom_call_like_set_callee(module_, call, loom_func_like_callee(visible));
+  EXPECT_FALSE(loom_region_has_observable_effects(body));
 }
 
 }  // namespace

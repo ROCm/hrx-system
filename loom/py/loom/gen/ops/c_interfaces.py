@@ -184,6 +184,7 @@ INTERFACES: tuple[InterfaceSpec, ...] = (
             InterfaceFieldSpec("visibility", "visibility_attr_index", "attr"),
             InterfaceFieldSpec("cc", "cc_attr_index", "attr"),
             InterfaceFieldSpec("effect_contract", "effect_contract_attr_index", "attr"),
+            InterfaceFieldSpec("raise_contract", "raise_contract_attr_index", "attr"),
             InterfaceFieldSpec(
                 "signature_flags",
                 "signature_flags_attr_index",

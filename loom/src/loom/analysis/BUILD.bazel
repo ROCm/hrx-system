@@ -13,6 +13,18 @@ package(
 )
 
 loom_cc_library(
+    name = "error_flow",
+    srcs = ["error_flow.c"],
+    hdrs = ["error_flow.h"],
+    deps = [
+        "//loom/src/loom/ops:callable_effects",
+        "//loom/src/loom/ops:op_defs",
+        "//loom/src/loom/ops/scf:op_defs",
+        "//loom/src/loom/util:call_graph",
+    ],
+)
+
+loom_cc_library(
     name = "callable_effect_inference",
     srcs = ["callable_effect_inference.c"],
     hdrs = ["callable_effect_inference.h"],
