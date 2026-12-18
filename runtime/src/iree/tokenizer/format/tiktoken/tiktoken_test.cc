@@ -331,23 +331,30 @@ TEST_F(TiktokenTest, ConstructWithRankGap) {
 }
 
 TEST_F(TiktokenTest, ReservedSpecialIsNotAMergeOperand) {
-  // The literal special "Ġa" shares its spelling with the mapped bytes
-  // of " a". Only "ab" is a ranked pair in " ab".
-  const std::string data = ByteRanks() + "YWI= 257\nIGFi 258\n";
-  const iree_string_view_t special = IREE_SVL("Ġa");
-  const int32_t id = 256;
-  const iree_tokenizer_tiktoken_config_t config = {
-      .pattern = IREE_SVL(kTestPattern),
-      .special_token_count = 1,
-      .special_token_strings = &special,
-      .special_token_ids = &id,
+  auto check = [&](const char* merges, int32_t id,
+                   const std::vector<int32_t>& expected) {
+    SCOPED_TRACE(merges);
+    const std::string data = ByteRanks() + merges;
+    const iree_string_view_t special = IREE_SVL("Ġa");
+    const iree_tokenizer_tiktoken_config_t config = {
+        .pattern = IREE_SVL(kTestPattern),
+        .special_token_count = 1,
+        .special_token_strings = &special,
+        .special_token_ids = &id,
+    };
+    iree_tokenizer_t* tokenizer = nullptr;
+    IREE_ASSERT_OK(iree_tokenizer_from_tiktoken(
+        iree_make_string_view(data.data(), data.size()), &config, allocator_,
+        &tokenizer));
+    ExpectEncoding(tokenizer, " a abĠa", expected);
+    iree_tokenizer_free(tokenizer);
   };
-  iree_tokenizer_t* tokenizer = nullptr;
-  IREE_ASSERT_OK(iree_tokenizer_from_tiktoken(
-      iree_make_string_view(data.data(), data.size()), &config, allocator_,
-      &tokenizer));
-  ExpectEncoding(tokenizer, " abĠa", {258, 256});
-  iree_tokenizer_free(tokenizer);
+  // The literal special "Ġa" shares its spelling with the mapped " a".
+  // First only "ab" is ranked. Then " a" has its own rank, on either
+  // side of the reserved ID. " ab" must use the available model pair.
+  check("YWI= 257\nIGFi 258\n", 256, {' ', 'a', 258, 256});
+  check("IGE= 257\nIGFi 258\n", 256, {257, 258, 256});
+  check("IGE= 256\nIGFi 257\n", 258, {256, 257, 258});
 }
 
 TEST_F(TiktokenTest, RejectsRankGapNotReservedByConfig) {

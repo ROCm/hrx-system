@@ -427,7 +427,7 @@ static void iree_tokenizer_unigram_close_unknown(
     iree_tokenizer_unigram_state_t* state) {
   const iree_tokenizer_unigram_model_t* model =
       iree_tokenizer_unigram_model(state);
-  state->unknown_token = iree_tokenizer_vocab_lookup(
+  state->unknown_token = iree_tokenizer_vocab_lookup_model_token(
       model->vocab, iree_make_string_view((const char*)state->unknown_bytes,
                                           state->unknown_length));
   if (state->unknown_token == IREE_TOKENIZER_TOKEN_ID_INVALID) {
@@ -767,11 +767,8 @@ iree_status_t iree_tokenizer_unigram_model_allocate(
   model->frontier_offset = frontier_offset;
   model->suffix_offset = suffix_offset;
   model->unknown_offset = unknown_offset;
-  for (int byte = 0; byte < 256; ++byte) {
-    char spelling[7];
-    iree_snprintf(spelling, sizeof(spelling), "<0x%02X>", byte);
-    model->byte_to_token[byte] =
-        iree_tokenizer_vocab_lookup(vocab, iree_make_string_view(spelling, 6));
+  if (!iree_any_bit_set(flags, IREE_TOKENIZER_UNIGRAM_FLAG_NO_BYTE_FALLBACK)) {
+    iree_tokenizer_vocab_resolve_byte_fallback(vocab, model->byte_to_token);
   }
   status = iree_tokenizer_vocab_trie_build(tokens, token_count, strings,
                                            /*byte_level=*/false, allocator,

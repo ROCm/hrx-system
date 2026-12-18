@@ -1004,8 +1004,20 @@ TEST(VocabBuilderTest, EnsureTokenInsertsNewToken) {
       builder, 5, IREE_SVL("<special>"), 0.0f,
       IREE_TOKENIZER_TOKEN_ATTR_SPECIAL));
 
+  // Metadata can name this ID, but the model cannot emit it as a fallback.
   iree_tokenizer_vocab_t* vocab = nullptr;
+  IREE_ASSERT_OK(iree_tokenizer_vocab_builder_set_special_token(
+      builder, IREE_TOKENIZER_SPECIAL_TOKEN_UNK, 5));
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT,
+                        iree_tokenizer_vocab_builder_build(builder, &vocab));
+  EXPECT_EQ(vocab, nullptr);
+  IREE_ASSERT_OK(iree_tokenizer_vocab_builder_set_special_token(
+      builder, IREE_TOKENIZER_SPECIAL_TOKEN_UNK, -1));
+  IREE_ASSERT_OK(iree_tokenizer_vocab_builder_bind_role(
+      builder, IREE_TOKENIZER_SPECIAL_TOKEN_UNK, IREE_SVL("<special>")));
   IREE_ASSERT_OK(iree_tokenizer_vocab_builder_build(builder, &vocab));
+  EXPECT_EQ(iree_tokenizer_vocab_special_ids(vocab).unk, 5);
+  EXPECT_EQ(iree_tokenizer_vocab_model_unknown_id(vocab), -1);
 
   // Token should exist at ID 5 (sparse vocab with gap at 0-4).
   EXPECT_EQ(iree_tokenizer_vocab_capacity(vocab), 6u);     // Array size: 0-5

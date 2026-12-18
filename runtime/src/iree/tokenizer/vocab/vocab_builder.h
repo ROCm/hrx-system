@@ -87,6 +87,7 @@ iree_status_t iree_tokenizer_vocab_builder_add_token_with_id(
 // Can be called even after the token set is sealed. Multiple calls for the
 // same type overwrite the previous value. UNK also configures the model
 // fallback for vocabularies consumed by BPE, WordPiece, and WordLevel.
+// It must name a model token. Use bind_role for a metadata-only UNK.
 // To skip the token during decode, also give it the SPECIAL attribute before
 // sealing the token set.
 //

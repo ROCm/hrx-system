@@ -41,10 +41,26 @@ typedef struct iree_tokenizer_vocab_t iree_tokenizer_vocab_t;
 int32_t iree_tokenizer_vocab_lookup(const iree_tokenizer_vocab_t* vocab,
                                     iree_string_view_t text);
 
+// Looks up a spelling in the original model vocabulary. Supplemental
+// entries can share a spelling with a model token. Only the latter can
+// participate in model encoding. Returns -1 if no model entry matches.
+int32_t iree_tokenizer_vocab_lookup_model_token(
+    const iree_tokenizer_vocab_t* vocab, iree_string_view_t text);
+
+// Resolves the model's <0x00> through <0xFF> byte fallback spellings.
+// Missing entries are -1. Each encoder checks that a whole sequence of
+// bytes has fallback IDs before emitting any of them.
+void iree_tokenizer_vocab_resolve_byte_fallback(
+    const iree_tokenizer_vocab_t* vocab, int32_t out_ids[256]);
+
 // Returns the spelling of a token, including a non-NULL view for a token
 // with an empty spelling. A missing ID (gap or out of range) returns NULL
 // data and zero length.
 iree_string_view_t iree_tokenizer_vocab_token_text(
+    const iree_tokenizer_vocab_t* vocab, int32_t token_id);
+
+// Like token_text, with supplemental IDs treated as missing.
+iree_string_view_t iree_tokenizer_vocab_model_token_text(
     const iree_tokenizer_vocab_t* vocab, int32_t token_id);
 
 // Returns the score for a token ID (Unigram log probability, 0.0 for unscored).

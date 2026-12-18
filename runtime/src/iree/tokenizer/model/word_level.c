@@ -63,13 +63,8 @@ static iree_tokenizer_token_id_t iree_tokenizer_word_level_lookup(
     }
     spelling = iree_make_string_view(mapped, length);
   }
-  int32_t id = iree_tokenizer_vocab_lookup(model->vocab, spelling);
-  if (id < 0 ||
-      iree_any_bit_set(iree_tokenizer_vocab_token_attrs(model->vocab, id),
-                       IREE_TOKENIZER_TOKEN_ATTR_ADDED_ONLY)) {
-    return model->unknown;
-  }
-  return id;
+  int32_t id = iree_tokenizer_vocab_lookup_model_token(model->vocab, spelling);
+  return id >= 0 ? id : model->unknown;
 }
 
 static iree_status_t iree_tokenizer_word_level_state_encode(
@@ -167,10 +162,7 @@ iree_status_t iree_tokenizer_word_level_model_allocate(
   IREE_ASSERT_ARGUMENT(out_model);
   *out_model = NULL;
   int32_t unknown = iree_tokenizer_vocab_model_unknown_id(vocab);
-  if (unknown < 0 ||
-      iree_any_bit_set(iree_tokenizer_vocab_token_attrs(vocab, unknown),
-                       IREE_TOKENIZER_TOKEN_ATTR_ADDED_ONLY |
-                           IREE_TOKENIZER_TOKEN_ATTR_UNUSED)) {
+  if (unknown < 0) {
     return iree_make_status(
         IREE_STATUS_NOT_FOUND,
         "WordLevel unk_token must be in the model vocabulary");

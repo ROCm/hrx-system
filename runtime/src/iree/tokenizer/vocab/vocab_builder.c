@@ -276,9 +276,9 @@ static iree_status_t iree_tokenizer_vocab_builder_set_special_id(
 static iree_status_t iree_tokenizer_vocab_builder_validate_special_ids(
     const iree_tokenizer_special_ids_t* ids,
     const iree_tokenizer_vocab_t* vocab) {
-  const int32_t id_array[] = {ids->bos, ids->eos, ids->unk, ids->pad,
+  const int32_t id_array[] = {ids->unk, ids->bos, ids->eos, ids->pad,
                               ids->sep, ids->cls, ids->mask};
-  static const char* const names[] = {"bos", "eos", "unk", "pad",
+  static const char* const names[] = {"unk", "bos", "eos", "pad",
                                       "sep", "cls", "mask"};
   (void)names;
   iree_status_t status = iree_ok_status();
@@ -297,6 +297,11 @@ static iree_status_t iree_tokenizer_vocab_builder_validate_special_ids(
       status =
           iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
                            "special token %s ID %d is unused", names[i], id);
+    } else if (i == IREE_TOKENIZER_SPECIAL_TOKEN_UNK &&
+               iree_any_bit_set(vocab->tokens[id].attributes,
+                                IREE_TOKENIZER_TOKEN_ATTR_ADDED_ONLY)) {
+      status = iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                                "unknown ID %d is absent from the model", id);
     }
   }
   return status;
@@ -692,27 +697,17 @@ int32_t iree_tokenizer_vocab_builder_lookup(
     const iree_tokenizer_vocab_builder_t* builder, iree_string_view_t text) {
   IREE_ASSERT_ARGUMENT(builder);
   IREE_ASSERT(builder->sealed_vocab);
-  return iree_tokenizer_vocab_hash_lookup(builder->sealed_vocab->hash, text);
+  return iree_tokenizer_vocab_lookup(builder->sealed_vocab, text);
 }
 
 int32_t iree_tokenizer_vocab_builder_lookup_model_token(
     const iree_tokenizer_vocab_builder_t* builder, iree_string_view_t text) {
-  int32_t id = iree_tokenizer_vocab_builder_lookup(builder, text);
-  if (id < 0 || iree_any_bit_set(builder->sealed_vocab->tokens[id].attributes,
-                                 IREE_TOKENIZER_TOKEN_ATTR_ADDED_ONLY)) {
-    return -1;
-  }
-  return id;
+  return iree_tokenizer_vocab_lookup_model_token(builder->sealed_vocab, text);
 }
 
 iree_string_view_t iree_tokenizer_vocab_builder_model_token_text(
     const iree_tokenizer_vocab_builder_t* builder, int32_t token_id) {
-  const iree_tokenizer_vocab_t* vocab = builder->sealed_vocab;
-  if (iree_any_bit_set(iree_tokenizer_vocab_token_attrs(vocab, token_id),
-                       IREE_TOKENIZER_TOKEN_ATTR_ADDED_ONLY)) {
-    return iree_string_view_empty();
-  }
-  return iree_tokenizer_vocab_token_text(vocab, token_id);
+  return iree_tokenizer_vocab_model_token_text(builder->sealed_vocab, token_id);
 }
 
 iree_status_t iree_tokenizer_vocab_builder_bind_role(

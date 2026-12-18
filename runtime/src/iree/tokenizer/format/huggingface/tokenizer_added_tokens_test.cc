@@ -272,6 +272,33 @@ TEST(TokenizerAddedTokensTest, WordLevelLooksUpWholeBaseSpellings) {
   iree_tokenizer_free(tokenizer);
 }
 
+TEST(TokenizerAddedTokensTest, OnlyRawMatchesCanProduceRawOnlyIds) {
+  const std::string prefix = R"({"normalizer":{"type":"Lowercase"},
+    "pre_tokenizer":{"type":"WhitespaceSplit"},"added_tokens":[
+      {"id":1,"content":"a","special":true,"normalized":false,
+       "single_word":false,"lstrip":false,"rstrip":false},
+      {"id":2,"content":"<0x62>","special":true,"normalized":false,
+       "single_word":false,"lstrip":false,"rstrip":false}],"model":)";
+  for (
+      const char* model : {
+          R"({"type":"BPE","unk_token":"?","vocab":{"?":0},"merges":[],"byte_fallback":true})",
+          R"({"type":"Unigram","unk_id":0,"vocab":[["?",0]],"byte_fallback":true})",
+          R"({"type":"WordPiece","unk_token":"?","vocab":{"?":0}})",
+          R"({"type":"WordLevel","unk_token":"?","vocab":{"?":0}})",
+      }) {
+    SCOPED_TRACE(model);
+    const std::string json = prefix + model + "}";
+    iree_tokenizer_t* tokenizer = nullptr;
+    IREE_ASSERT_OK(iree_tokenizer_from_huggingface_json(
+        iree_make_cstring_view(json.c_str()), iree_allocator_system(),
+        &tokenizer));
+    // A normalized "A" and a byte fallback for "b" both miss the raw
+    // matcher. The two literal spellings still select their special IDs.
+    ExpectEncoding(tokenizer, "A a b <0x62>", {0, 1, 0, 2});
+    iree_tokenizer_free(tokenizer);
+  }
+}
+
 TEST(TokenizerAddedTokensTest, WordLevelBetweenRawAndNormalizedLiterals) {
   static constexpr char kModel[] = R"({
     "model":{"type":"WordLevel","vocab":{"?":0,"水":1,"x":2,"xx":3," ":4},

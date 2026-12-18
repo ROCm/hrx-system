@@ -242,8 +242,9 @@ void iree_tokenizer_vocab_hash_free(iree_tokenizer_vocab_hash_t* hash) {
 // Lookup
 //===----------------------------------------------------------------------===//
 
-int32_t iree_tokenizer_vocab_hash_lookup(
-    const iree_tokenizer_vocab_hash_t* hash, iree_string_view_t text) {
+int32_t iree_tokenizer_vocab_hash_lookup_excluding(
+    const iree_tokenizer_vocab_hash_t* hash, iree_string_view_t text,
+    iree_tokenizer_token_attr_t excluded_attrs) {
   if (!hash) {
     return -1;
   }
@@ -257,7 +258,8 @@ int32_t iree_tokenizer_vocab_hash_lookup(
   while ((slot = hash->slots[slot_index]) != UINT32_MAX) {
     if (((slot ^ h) & ~hash->id_mask) == 0) {
       uint32_t id = slot & hash->id_mask;
-      if (iree_string_view_equal(iree_tokenizer_token_string(hash, id), text)) {
+      if (!iree_any_bit_set(hash->tokens[id].attributes, excluded_attrs) &&
+          iree_string_view_equal(iree_tokenizer_token_string(hash, id), text)) {
         return (int32_t)id;
       }
     }

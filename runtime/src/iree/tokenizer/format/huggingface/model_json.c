@@ -277,12 +277,12 @@ static iree_status_t iree_tokenizer_parse_word_vocab(
     }
     if (iree_status_is_ok(status)) {
       iree_tokenizer_token_id_t id =
-          iree_tokenizer_vocab_builder_lookup(builder, spelling);
+          iree_tokenizer_vocab_builder_lookup_model_token(builder, spelling);
       if (id == IREE_TOKENIZER_TOKEN_ID_INVALID) {
-        status =
-            iree_make_status(IREE_STATUS_NOT_FOUND,
-                             "%s unk_token '%.*s' not found in vocabulary",
-                             model_name, (int)spelling.size, spelling.data);
+        status = iree_make_status(
+            IREE_STATUS_NOT_FOUND,
+            "%s unk_token '%.*s' not found in model vocabulary", model_name,
+            (int)spelling.size, spelling.data);
       } else {
         status = iree_tokenizer_vocab_builder_set_special_token(
             builder, IREE_TOKENIZER_SPECIAL_TOKEN_UNK, id);
@@ -361,7 +361,8 @@ static iree_status_t iree_tokenizer_parse_merge(
                                                   context->scratch, &text);
     }
     if (iree_status_is_ok(status)) {
-      int32_t id = iree_tokenizer_vocab_builder_lookup(context->builder, text);
+      int32_t id = iree_tokenizer_vocab_builder_lookup_model_token(
+          context->builder, text);
       if (id < 0) {
         status = iree_make_status(
             IREE_STATUS_NOT_FOUND, "unknown %s token '%.*s'",

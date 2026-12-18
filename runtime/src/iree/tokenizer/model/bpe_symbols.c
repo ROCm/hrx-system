@@ -122,7 +122,7 @@ iree_status_t iree_tokenizer_bpe_encode_symbols(
              model->end_of_word_suffix_length);
       spelling_length += model->end_of_word_suffix_length;
     }
-    int32_t token = iree_tokenizer_vocab_lookup(
+    int32_t token = iree_tokenizer_vocab_lookup_model_token(
         model->vocab, iree_make_string_view(spelling, spelling_length));
     if (token >= 0) {
       iree_tokenizer_bpe_symbols_append(symbols, &count, token,
