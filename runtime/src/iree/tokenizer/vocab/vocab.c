@@ -16,7 +16,7 @@
 
 int32_t iree_tokenizer_vocab_lookup(const iree_tokenizer_vocab_t* vocab,
                                     iree_string_view_t text) {
-  if (!vocab || !vocab->hash) {
+  if (!vocab) {
     return -1;
   }
   return iree_tokenizer_vocab_hash_lookup(vocab->hash, text);
@@ -126,13 +126,9 @@ void iree_tokenizer_vocab_free(iree_tokenizer_vocab_t* vocab) {
   IREE_TRACE_ZONE_BEGIN(z0);
   iree_allocator_t allocator = vocab->allocator;
 
-  // Free owned data.
-  iree_allocator_free(allocator, vocab->token_slab);
-  iree_allocator_free(allocator, vocab->string_data);
+  // Merge columns outlive token sealing and are owned separately.
   iree_allocator_free(allocator, vocab->merges);
   iree_allocator_free(allocator, vocab->merge_ranks);
-
-  // Free vocab struct (hash is embedded and freed with it).
   iree_allocator_free(allocator, vocab);
   IREE_TRACE_ZONE_END(z0);
 }

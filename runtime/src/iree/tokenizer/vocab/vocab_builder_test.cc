@@ -11,8 +11,11 @@
 
 #include "iree/testing/gtest.h"
 #include "iree/testing/status_matchers.h"
+#include "iree/tokenizer/testing/build_allocator.h"
 
 namespace {
+
+using iree::tokenizer::testing::BuildAllocator;
 
 TEST(VocabBuilderTest, EmptyVocab) {
   iree_tokenizer_vocab_builder_t* builder = nullptr;
@@ -214,35 +217,20 @@ TEST(VocabBuilderTest, ExplicitRanksPreserveEarlierAndLaterOrderedRules) {
   iree_tokenizer_vocab_free(vocab);
 }
 
-// Fails the nth allocation after arming the counter, leaving frees enabled.
-static iree_allocator_t FailNthAllocation(int& counter) {
-  return {&counter,
-          [](void* self, iree_allocator_command_t command, const void* params,
-             void** inout_ptr) -> iree_status_t {
-            int& remaining = *static_cast<int*>(self);
-            if (command != IREE_ALLOCATOR_COMMAND_FREE && remaining > 0 &&
-                --remaining == 0) {
-              return iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED);
-            }
-            auto system = iree_allocator_system();
-            return system.ctl(system.self, command, params, inout_ptr);
-          }};
-}
-
 TEST(VocabBuilderTest, FailedRankedAppendPreservesRuleCount) {
-  for (int fail_at : {1, 2}) {
+  for (int fail_at : {0, 1}) {
     SCOPED_TRACE(fail_at);
-    int remaining = 0;
+    BuildAllocator allocator;
     iree_tokenizer_vocab_builder_t* builder = nullptr;
     IREE_ASSERT_OK(iree_tokenizer_vocab_builder_allocate(
-        0, FailNthAllocation(remaining), &builder));
+        0, allocator.allocator(), &builder));
     for (const char* text : {"x", "xx"}) {
       IREE_ASSERT_OK(iree_tokenizer_vocab_builder_add_token(
           builder, iree_make_cstring_view(text), 0.0,
           IREE_TOKENIZER_TOKEN_ATTR_NONE));
     }
     // Fail either the pair or rank allocation, then retry with a new rank.
-    remaining = fail_at;
+    allocator.fail_at = allocator.allocation_count + fail_at;
     IREE_EXPECT_STATUS_IS(
         IREE_STATUS_RESOURCE_EXHAUSTED,
         iree_tokenizer_vocab_builder_add_merge_with_rank(builder, 0, 0, 4));
@@ -258,12 +246,12 @@ TEST(VocabBuilderTest, FailedRankedAppendPreservesRuleCount) {
 }
 
 TEST(VocabBuilderTest, FailedFirstExplicitIdLeavesEmptyVocabulary) {
-  int remaining = 0;
+  BuildAllocator allocator;
   iree_tokenizer_vocab_builder_t* builder = nullptr;
-  IREE_ASSERT_OK(iree_tokenizer_vocab_builder_allocate(
-      1, FailNthAllocation(remaining), &builder));
+  IREE_ASSERT_OK(iree_tokenizer_vocab_builder_allocate(1, allocator.allocator(),
+                                                       &builder));
   // The first nonsequential ID needs an index even with space for the token.
-  remaining = 1;
+  allocator.fail_at = allocator.allocation_count;
   IREE_EXPECT_STATUS_IS(
       IREE_STATUS_RESOURCE_EXHAUSTED,
       iree_tokenizer_vocab_builder_add_token_with_id(
@@ -275,70 +263,73 @@ TEST(VocabBuilderTest, FailedFirstExplicitIdLeavesEmptyVocabulary) {
 }
 
 TEST(VocabBuilderTest, FailedSealLeavesSparseIdsMutable) {
-  for (int fail_at : {1, 2}) {
-    SCOPED_TRACE(fail_at);
-    int remaining = 0;
-    iree_allocator_t allocator = FailNthAllocation(remaining);
-    iree_tokenizer_vocab_builder_t* builder = nullptr;
-    IREE_ASSERT_OK(
-        iree_tokenizer_vocab_builder_allocate(0, allocator, &builder));
-    IREE_ASSERT_OK(iree_tokenizer_vocab_builder_add_token_with_id(
-        builder, 17, IREE_SV("original"), -1, IREE_TOKENIZER_TOKEN_ATTR_NONE));
-    remaining = fail_at;
-    iree_tokenizer_vocab_t* vocab = nullptr;
-    IREE_EXPECT_STATUS_IS(IREE_STATUS_RESOURCE_EXHAUSTED,
-                          iree_tokenizer_vocab_builder_build(builder, &vocab));
-    EXPECT_EQ(vocab, nullptr);
-    IREE_ASSERT_OK(iree_tokenizer_vocab_builder_add_token_attrs(
-        builder, 17, IREE_TOKENIZER_TOKEN_ATTR_SPECIAL));
-    IREE_ASSERT_OK(iree_tokenizer_vocab_builder_build(builder, &vocab));
-    EXPECT_EQ(iree_tokenizer_vocab_lookup(vocab, IREE_SV("original")), 17);
-    EXPECT_EQ(iree_tokenizer_vocab_token_score(vocab, 17), -1);
-    EXPECT_EQ(iree_tokenizer_vocab_token_attrs(vocab, 17),
-              IREE_TOKENIZER_TOKEN_ATTR_SPECIAL);
-    iree_tokenizer_vocab_free(vocab);
-  }
+  BuildAllocator allocator;
+  iree_tokenizer_vocab_builder_t* builder = nullptr;
+  IREE_ASSERT_OK(iree_tokenizer_vocab_builder_allocate(
+      256, allocator.allocator(), &builder));
+  IREE_ASSERT_OK(iree_tokenizer_vocab_builder_add_token_with_id(
+      builder, 1023, IREE_SV("original"), -1, IREE_TOKENIZER_TOKEN_ATTR_NONE));
+  allocator.fail_at = allocator.allocation_count;
+  iree_tokenizer_vocab_t* vocab = nullptr;
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_RESOURCE_EXHAUSTED,
+                        iree_tokenizer_vocab_builder_build(builder, &vocab));
+  EXPECT_EQ(vocab, nullptr);
+  IREE_ASSERT_OK(iree_tokenizer_vocab_builder_add_token_attrs(
+      builder, 1023, IREE_TOKENIZER_TOKEN_ATTR_SPECIAL));
+
+  // Only ID-indexed records and scores need space for the gaps. The header,
+  // one spelling, and its index fit in the remaining 512 bytes.
+  allocator.remaining_bytes =
+      1024 * (sizeof(iree_tokenizer_token_t) + sizeof(double)) + 512;
+  IREE_ASSERT_OK(iree_tokenizer_vocab_builder_build(builder, &vocab));
+  EXPECT_EQ(allocator.live_count, 1u);
+  EXPECT_EQ(iree_tokenizer_vocab_lookup(vocab, IREE_SV("original")), 1023);
+  EXPECT_EQ(iree_tokenizer_vocab_token_score(vocab, 1023), -1);
+  EXPECT_EQ(iree_tokenizer_vocab_token_attrs(vocab, 1023),
+            IREE_TOKENIZER_TOKEN_ATTR_SPECIAL);
+  iree_tokenizer_vocab_free(vocab);
+  EXPECT_EQ(allocator.live_count, 0u);
 }
 
 TEST(VocabBuilderTest, CorrectSpecialIdAfterBuildSealsTokens) {
+  BuildAllocator allocator;
   iree_tokenizer_vocab_builder_t* builder = nullptr;
-  IREE_ASSERT_OK(iree_tokenizer_vocab_builder_allocate(
-      5, iree_allocator_system(), &builder));
+  IREE_ASSERT_OK(iree_tokenizer_vocab_builder_allocate(0, allocator.allocator(),
+                                                       &builder));
 
-  // Add tokens: 0=[UNK], 1=[BOS], 2=[EOS], 3=hello, 4=world
   IREE_ASSERT_OK(iree_tokenizer_vocab_builder_add_token(
       builder, IREE_SVL("[UNK]"), 0.0f, IREE_TOKENIZER_TOKEN_ATTR_SPECIAL));
-  IREE_ASSERT_OK(iree_tokenizer_vocab_builder_add_token(
-      builder, IREE_SVL("[BOS]"), 0.0f, IREE_TOKENIZER_TOKEN_ATTR_SPECIAL));
+  IREE_ASSERT_OK(iree_tokenizer_vocab_builder_add_token_with_id(
+      builder, 3, IREE_SVL("[BOS]"), 0.0f, IREE_TOKENIZER_TOKEN_ATTR_SPECIAL));
   IREE_ASSERT_OK(iree_tokenizer_vocab_builder_add_token(
       builder, IREE_SVL("[EOS]"), 0.0f, IREE_TOKENIZER_TOKEN_ATTR_SPECIAL));
-  IREE_ASSERT_OK(iree_tokenizer_vocab_builder_add_token(
-      builder, IREE_SVL("hello"), 1.0f, IREE_TOKENIZER_TOKEN_ATTR_NONE));
-  IREE_ASSERT_OK(iree_tokenizer_vocab_builder_add_token(
-      builder, IREE_SVL("world"), 2.0f, IREE_TOKENIZER_TOKEN_ATTR_NONE));
-
   IREE_ASSERT_OK(iree_tokenizer_vocab_builder_set_special_token(
       builder, IREE_TOKENIZER_SPECIAL_TOKEN_UNK, 0));
-  IREE_ASSERT_OK(iree_tokenizer_vocab_builder_set_special_token(
-      builder, IREE_TOKENIZER_SPECIAL_TOKEN_BOS, 5));
   IREE_ASSERT_OK(iree_tokenizer_vocab_builder_set_special_token(
       builder, IREE_TOKENIZER_SPECIAL_TOKEN_EOS, 2));
 
   iree_tokenizer_vocab_t* vocab = nullptr;
-  IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT,
-                        iree_tokenizer_vocab_builder_build(builder, &vocab));
-  EXPECT_EQ(vocab, nullptr);
+  // Neither an out-of-range ID nor a gap names a token. Both failures
+  // preserve the sealed index so correcting the role needs no allocation.
+  for (int32_t id : {4, 1}) {
+    IREE_ASSERT_OK(iree_tokenizer_vocab_builder_set_special_token(
+        builder, IREE_TOKENIZER_SPECIAL_TOKEN_BOS, id));
+    IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT,
+                          iree_tokenizer_vocab_builder_build(builder, &vocab));
+    EXPECT_EQ(vocab, nullptr);
+    allocator.remaining_bytes = 0;
+  }
   IREE_EXPECT_STATUS_IS(
       IREE_STATUS_FAILED_PRECONDITION,
-      iree_tokenizer_vocab_builder_add_token(builder, IREE_SVL("sixth"), 0,
+      iree_tokenizer_vocab_builder_add_token(builder, IREE_SVL("extra"), 0,
                                              IREE_TOKENIZER_TOKEN_ATTR_NONE));
   IREE_ASSERT_OK(iree_tokenizer_vocab_builder_set_special_token(
-      builder, IREE_TOKENIZER_SPECIAL_TOKEN_BOS, 1));
+      builder, IREE_TOKENIZER_SPECIAL_TOKEN_BOS, 3));
   IREE_ASSERT_OK(iree_tokenizer_vocab_builder_build(builder, &vocab));
 
   iree_tokenizer_special_ids_t ids = iree_tokenizer_vocab_special_ids(vocab);
   EXPECT_EQ(ids.unk, 0);
-  EXPECT_EQ(ids.bos, 1);
+  EXPECT_EQ(ids.bos, 3);
   EXPECT_EQ(ids.eos, 2);
   EXPECT_EQ(ids.pad, -1);  // Not set.
 
@@ -348,22 +339,20 @@ TEST(VocabBuilderTest, CorrectSpecialIdAfterBuildSealsTokens) {
 TEST(VocabBuilderTest, EmptyStringToken) {
   iree_tokenizer_vocab_builder_t* builder = nullptr;
   IREE_ASSERT_OK(iree_tokenizer_vocab_builder_allocate(
-      2, iree_allocator_system(), &builder));
+      0, iree_allocator_system(), &builder));
 
-  // Empty string token.
+  // Even with no spelling bytes, the occupied ID must have a non-null view.
   IREE_ASSERT_OK(iree_tokenizer_vocab_builder_add_token(
       builder, IREE_SVL(""), 0.0f, IREE_TOKENIZER_TOKEN_ATTR_NONE));
-  IREE_ASSERT_OK(iree_tokenizer_vocab_builder_add_token(
-      builder, IREE_SVL("nonempty"), 1.0f, IREE_TOKENIZER_TOKEN_ATTR_NONE));
 
   iree_tokenizer_vocab_t* vocab = nullptr;
   IREE_ASSERT_OK(iree_tokenizer_vocab_builder_build(builder, &vocab));
 
   EXPECT_EQ(iree_tokenizer_vocab_lookup(vocab, IREE_SVL("")), 0);
-  EXPECT_EQ(iree_tokenizer_vocab_lookup(vocab, IREE_SVL("nonempty")), 1);
-
   iree_string_view_t text = iree_tokenizer_vocab_token_text(vocab, 0);
+  EXPECT_NE(text.data, nullptr);
   EXPECT_EQ(text.size, 0u);
+  EXPECT_EQ(iree_tokenizer_vocab_token_text(vocab, 1).data, nullptr);
 
   iree_tokenizer_vocab_free(vocab);
 }
