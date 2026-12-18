@@ -1223,6 +1223,40 @@ TEST(ModuleTest, LooksUpFunctionNamesWithOrWithoutSigil) {
   EXPECT_EQ(by_symbol_name.kind, LOOMC_MODULE_FUNCTION_KIND_KERNEL);
 }
 
+TEST(ModuleTest, ClonePreservesForwardCallEffectsInCommandPreparation) {
+  auto context = CreateContext();
+  auto workspace = CreateWorkspace();
+  auto source = CreateTextSource("views.loom", R"(
+command.def public @submit() launch(%storage: buffer) {
+  %view = func.call pure @window(%storage) : (buffer) -> (view<8xi32>)
+  command.return
+}
+
+func.def pure @window(%storage: buffer) -> (view<8xi32>) {
+  %start = func.call pure @origin() : () -> (offset)
+  %view = buffer.view %storage[%start] : buffer -> view<8xi32>
+  func.return %view : view<8xi32>
+}
+
+func.def pure @origin() -> (offset) {
+  %zero = index.constant 0 : offset
+  func.return %zero : offset
+}
+)");
+  auto module =
+      DeserializeTextModule(context.get(), workspace.get(), source.get());
+  loomc_module_t* raw_clone = nullptr;
+  LOOMC_ASSERT_OK(loomc_module_clone(module.get(), workspace.get(),
+                                     loomc_allocator_system(), &raw_clone));
+  ModulePtr clone(raw_clone);
+  module.reset();
+  loomc_result_t* result = nullptr;
+  LOOMC_ASSERT_OK(loomc_module_verify(clone.get(), nullptr,
+                                      loomc_allocator_system(), &result));
+  ResultPtr result_owner(result);
+  ExpectSucceededResult(result);
+}
+
 TEST(ModuleTest, ClonePreservesContextSourceRetention) {
   for (loomc_source_retention_t source_retention : {
            LOOMC_SOURCE_RETENTION_EXACT,

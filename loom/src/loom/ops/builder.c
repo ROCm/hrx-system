@@ -858,7 +858,8 @@ void loom_module_link_symbol_defining_op(loom_module_t* module, loom_op_t* op,
   }
 }
 
-iree_status_t loom_builder_finalize_op(loom_builder_t* builder, loom_op_t* op) {
+static iree_status_t loom_builder_install_op_uses(loom_builder_t* builder,
+                                                  loom_op_t* op) {
   // Verify reserved values were fully consumed.
   if (builder->reserved_value_count > 0) {
     if (builder->reserved_value_next != builder->reserved_value_count) {
@@ -888,12 +889,15 @@ iree_status_t loom_builder_finalize_op(loom_builder_t* builder, loom_op_t* op) {
   }
   // Result type uses are installed when values are defined or their types
   // change. Finalization only assigns the operation definition site.
-  IREE_RETURN_IF_ERROR(
-      loom_module_refresh_op_attribute_uses(builder->module, op));
+  return loom_module_refresh_op_attribute_uses(builder->module, op);
+}
+
+// Publish only after the direct effects and call classification are final.
+static iree_status_t loom_builder_publish_op(loom_builder_t* builder,
+                                             loom_op_t* op) {
   // Wire the symbol table entry for symbol-defining ops so that
   // loom_func_like_cast can find the defining op without a scan.
   const loom_op_vtable_t* vtable = loom_op_vtable(builder->module, op);
-  loom_op_refresh_effective_traits(builder->module, op);
   if (vtable && iree_any_bit_set(vtable->traits, LOOM_TRAIT_SYMBOL_DEFINE)) {
     loom_module_link_symbol_defining_op(builder->module, op, vtable);
   }
@@ -909,4 +913,20 @@ iree_status_t loom_builder_finalize_op(loom_builder_t* builder, loom_op_t* op) {
         builder->on_op_finalized.fn(builder->on_op_finalized.user_data, op));
   }
   return iree_ok_status();
+}
+
+iree_status_t loom_builder_finalize_op(loom_builder_t* builder, loom_op_t* op) {
+  IREE_RETURN_IF_ERROR(loom_builder_install_op_uses(builder, op));
+  loom_op_refresh_effective_traits(builder->module, op);
+  return loom_builder_publish_op(builder, op);
+}
+
+iree_status_t loom_builder_finalize_exact_clone(loom_builder_t* builder,
+                                                loom_op_t* op,
+                                                const loom_op_t* source_op) {
+  IREE_RETURN_IF_ERROR(loom_builder_install_op_uses(builder, op));
+  op->traits = source_op->traits;
+  op->flags |= source_op->flags &
+               (LOOM_OP_FLAG_SOURCE_CALL | LOOM_OP_FLAG_LOW_INTERNAL_CALL);
+  return loom_builder_publish_op(builder, op);
 }

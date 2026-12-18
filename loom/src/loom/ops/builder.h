@@ -385,6 +385,13 @@ iree_status_t loom_builder_allocate_segmented_op_with_successors(
 //   return loom_builder_finalize_op(builder, *out_op);
 iree_status_t loom_builder_finalize_op(loom_builder_t* builder, loom_op_t* op);
 
+// Finalizes one operation of an exact whole-module copy. All operands and
+// symbol definitions retain their meaning. Copy the bound effects even when
+// the corresponding destination callee has yet to be constructed.
+iree_status_t loom_builder_finalize_exact_clone(loom_builder_t* builder,
+                                                loom_op_t* op,
+                                                const loom_op_t* source_op);
+
 #ifdef __cplusplus
 }
 #endif

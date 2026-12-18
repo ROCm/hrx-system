@@ -164,6 +164,8 @@ typedef struct loom_ir_remap_t {
   iree_host_size_t value_map_entry_capacity;
   // Allows same-module unmapped SSA refs to keep their original ID.
   bool allow_unmapped_values;
+  // True only while copying a complete module with identical symbol bindings.
+  bool exact_module_clone;
   // Optional callback for symbol reference remapping.
   loom_ir_remap_symbol_callback_t remap_symbol;
   // Invokes |remap_symbol| for same-module symbol refs.
