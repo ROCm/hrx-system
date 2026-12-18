@@ -466,3 +466,127 @@ func.def @packet_origins(%input: view<3x4x24xi32>, %output: view<3x4x24xi32>, %r
   vector.store %12, %output[%row, 2, 11] {cache_scope = system, cache_temporal = writeback} : vector<8xi32>, view<3x4x24xi32>
   func.return
 }
+
+// ====
+// RUN: pass target=x86:avx512 target-legalize{mode=eager,policy=require-native},canonicalize,dce
+
+// The load can alias either store. Two 32-byte windows share byte 31,
+// preserving the entire input before the first write and leaving bytes
+// 63 and 127 untouched. Carry and borrow must use the same lane map.
+func.def @blend(%data: view<128xi8>, %origin: index, %salt: i8) {
+  %offset = index.assume %origin [range(%origin, 0, 65)] : index
+  %v = vector.load<type_disjoint> %data[%offset] {cache_scope = device, cache_temporal = high_temporal} : view<128xi8> -> vector<63xi8>
+  %k = vector.splat %salt : vector<63xi8>
+  %lo, %carry = vector.addcarryui %v, %k : vector<63xi8> -> vector<63xi1>
+  %a = vector.select %carry, %v, %lo : vector<63xi8>
+  %high, %borrow = vector.subborrowui %v, %k : vector<63xi8> -> vector<63xi1>
+  %b = vector.select %borrow, %k, %high : vector<63xi8>
+  %x = vector.xori %a, %b : vector<63xi8>
+  %sum, %overflow = vector.addcarryui %x, %k : vector<63xi8> -> vector<63xi1>
+  %y = vector.select %overflow, %b, %sum : vector<63xi8>
+  %diff, %underflow = vector.subborrowui %a, %x : vector<63xi8> -> vector<63xi1>
+  %z = vector.select %underflow, %y, %diff : vector<63xi8>
+  vector.store %a, %data[0] : vector<63xi8>, view<128xi8>
+  vector.store<type_disjoint> %z, %data[64] {cache_scope = system, cache_temporal = writeback} : vector<63xi8>, view<128xi8>
+  func.return
+}
+
+// ----
+func.def @blend(%data: view<128xi8>, %origin: index, %salt: i8) {
+  %offset = index.assume %origin [range(%origin, 0, 65)] : index
+  %19 = vector.load<type_disjoint> %data[%offset] {cache_scope = device, cache_temporal = high_temporal} : view<128xi8> -> vector<32xi8>
+  %20 = index.constant 31 : index
+  %21 = index.add %offset, %20 : index
+  %22 = vector.load<type_disjoint> %data[%21] {cache_scope = device, cache_temporal = high_temporal} : view<128xi8> -> vector<32xi8>
+  %v = vector.concat<0> %19, %22 : vector<32xi8>, vector<32xi8> -> vector<64xi8>
+  %k = vector.splat %salt : vector<64xi8>
+  %lo, %carry = vector.addcarryui %v, %k : vector<64xi8> -> vector<64xi1>
+  %a = vector.select %carry, %v, %lo : vector<64xi8>
+  %24 = vector.slice %a[0] : vector<64xi8> -> vector<32xi8>
+  vector.store %24, %data[0] : vector<32xi8>, view<128xi8>
+  %25 = vector.slice %a[32] : vector<64xi8> -> vector<32xi8>
+  vector.store %25, %data[31] : vector<32xi8>, view<128xi8>
+  %high, %borrow = vector.subborrowui %v, %k : vector<64xi8> -> vector<64xi1>
+  %b = vector.select %borrow, %k, %high : vector<64xi8>
+  %x = vector.xori %a, %b : vector<64xi8>
+  %sum, %overflow = vector.addcarryui %x, %k : vector<64xi8> -> vector<64xi1>
+  %y = vector.select %overflow, %b, %sum : vector<64xi8>
+  %diff, %underflow = vector.subborrowui %a, %x : vector<64xi8> -> vector<64xi1>
+  %z = vector.select %underflow, %y, %diff : vector<64xi8>
+  %26 = vector.slice %z[0] : vector<64xi8> -> vector<32xi8>
+  vector.store<type_disjoint> %26, %data[64] {cache_scope = system, cache_temporal = writeback} : vector<32xi8>, view<128xi8>
+  %27 = vector.slice %z[32] : vector<64xi8> -> vector<32xi8>
+  vector.store<type_disjoint> %27, %data[95] {cache_scope = system, cache_temporal = writeback} : vector<32xi8>, view<128xi8>
+  func.return
+}
+
+// ====
+// RUN: pass target=x86:avx512 target-legalize{mode=eager,policy=require-native},canonicalize,dce
+
+// The four additions form two pairs. Thirteen results in five exact
+// pieces exceed the expansion budget, but packing only saves 52 copies.
+// Keep the 31 word lanes and compute the second pair after the first store.
+func.def @partial_word_sums(%data: view<64xi16>, %word: i16) {
+  %x = vector.load %data[0] : view<64xi16> -> vector<31xi16>
+  %y = vector.splat %word : vector<31xi16>
+  %z = vector.xori %x, %y : vector<31xi16>
+  %a, %ca = vector.addcarryui %x, %z : vector<31xi16> -> vector<31xi1>
+  %b, %cb = vector.addcarryui %y, %a : vector<31xi16> -> vector<31xi1>
+  %c, %cc = vector.addcarryui %y, %z : vector<31xi16> -> vector<31xi1>
+  %d, %cd = vector.addcarryui %x, %c : vector<31xi16> -> vector<31xi1>
+  %ab = vector.ori %ca, %cb : vector<31xi1>
+  %cds = vector.ori %cc, %cd : vector<31xi1>
+  %left = vector.select %ab, %a, %b : vector<31xi16>
+  %right = vector.select %cds, %c, %d : vector<31xi16>
+  vector.store %left, %data[0] : vector<31xi16>, view<64xi16>
+  vector.store %right, %data[32] : vector<31xi16>, view<64xi16>
+  func.return
+}
+
+// ----
+func.def @partial_word_sums(%data: view<64xi16>, %word: i16) {
+  %17 = vector.load %data[0] : view<64xi16> -> vector<16xi16>
+  %18 = vector.load %data[16] : view<64xi16> -> vector<8xi16>
+  %19 = vector.load %data[24] : view<64xi16> -> vector<4xi16>
+  %20 = vector.load %data[28] : view<64xi16> -> vector<2xi16>
+  %21 = view.load %data[30] : view<64xi16> -> i16
+  %28 = vector.splat %21 : vector<1xi16>
+  %25 = vector.concat<0> %18, %19 : vector<8xi16>, vector<4xi16> -> vector<12xi16>
+  %26 = vector.concat<0> %20, %28 : vector<2xi16>, vector<1xi16> -> vector<3xi16>
+  %27 = vector.concat<0> %25, %26 : vector<12xi16>, vector<3xi16> -> vector<15xi16>
+  %x = vector.concat<0> %17, %27 : vector<16xi16>, vector<15xi16> -> vector<31xi16>
+  %y = vector.splat %word : vector<31xi16>
+  %z = vector.xori %x, %y : vector<31xi16>
+  %a, %ca = vector.addcarryui %x, %z : vector<31xi16> -> vector<31xi1>
+  %b, %cb = vector.addcarryui %y, %a : vector<31xi16> -> vector<31xi1>
+  %ab = vector.ori %ca, %cb : vector<31xi1>
+  %left = vector.select %ab, %a, %b : vector<31xi16>
+  vector.store %left, %data[0] : vector<31xi16>, view<64xi16>
+  %c, %cc = vector.addcarryui %y, %z : vector<31xi16> -> vector<31xi1>
+  %d, %cd = vector.addcarryui %x, %c : vector<31xi16> -> vector<31xi1>
+  %cds = vector.ori %cc, %cd : vector<31xi1>
+  %right = vector.select %cds, %c, %d : vector<31xi16>
+  vector.store %right, %data[32] : vector<31xi16>, view<64xi16>
+  func.return
+}
+
+// ====
+// RUN: pass target=x86:avx512 target-legalize{mode=eager,policy=require-native}
+
+// A volatile store must write each byte exactly once, even if its two
+// overlapping copies would produce the same value.
+func.def @volatile_output(%data: view<128xi8>, %byte: i8, %salt: i8) {
+  %v = vector.splat %byte : vector<63xi8>
+  %k = vector.splat %salt : vector<63xi8>
+  %lo, %carry = vector.addcarryui %v, %k : vector<63xi8> -> vector<63xi1>
+  %a = vector.select %carry, %v, %lo : vector<63xi8>
+  %high, %borrow = vector.subborrowui %v, %k : vector<63xi8> -> vector<63xi1>
+  %b = vector.select %borrow, %k, %high : vector<63xi8>
+  %x = vector.xori %a, %b : vector<63xi8>
+  %sum, %overflow = vector.addcarryui %x, %k : vector<63xi8> -> vector<63xi1>
+  %y = vector.select %overflow, %b, %sum : vector<63xi8>
+  %diff, %underflow = vector.subborrowui %a, %x : vector<63xi8> -> vector<63xi1>
+  %z = vector.select %underflow, %y, %diff : vector<63xi8>
+  vector.store<volatile> %z, %data[0] : vector<63xi8>, view<128xi8>
+  func.return
+}

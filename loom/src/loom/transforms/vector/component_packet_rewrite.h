@@ -227,6 +227,13 @@ static inline bool loom_vector_component_producer_closure_demanded(
          plan->producer_closures[record_index].demanded;
 }
 
+// Places closed partial expressions at their first consumers and uses
+// overlapping windows when doing so eliminates more than |expansion_limit|
+// arithmetic copies. A rewrite invalidates this iteration's plan.
+iree_status_t loom_vector_component_pack_overlapping_windows(
+    const loom_vector_component_plan_t* plan, uint32_t expansion_limit,
+    uint32_t* out_rewritten_op_count);
+
 // Selects placement for the admitted packet computations and materializes
 // them in dominance order. All memory and provenance decisions must be final
 // before replacements invalidate the authored graph and its target queries.

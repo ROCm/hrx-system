@@ -168,6 +168,9 @@ typedef enum loom_target_vector_packet_policy_flag_bits_e {
   // Native lane counts are descending powers of two. Static components can
   // cover a partial packet with smaller admitted powers of two.
   LOOM_TARGET_VECTOR_PACKET_POLICY_FLAG_POWER_OF_TWO_COMPONENTS = 1u << 9,
+  // A native packet can join and split two half-width dense, unaligned
+  // windows. A closed pointwise expression may duplicate the common lanes.
+  LOOM_TARGET_VECTOR_PACKET_POLICY_FLAG_OVERLAPPING_WINDOWS = 1u << 10,
 } loom_target_vector_packet_policy_flag_bits_t;
 typedef uint16_t loom_target_vector_packet_policy_flags_t;
 
