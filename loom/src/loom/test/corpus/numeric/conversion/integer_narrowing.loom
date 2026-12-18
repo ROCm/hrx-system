@@ -1,0 +1,85 @@
+// Narrow the same 192-byte input as halfwords, words, and doublewords.
+// Each view includes both full groups and a shorter final group of lanes.
+func.def @narrow(%input: buffer, %output: buffer) {
+  %base = index.constant 0 : offset
+  %source = buffer.assume.alignment %input {minimum_alignment = 64} : buffer
+  %h = buffer.view %source[%base] : buffer -> view<96xi16>
+  %w = buffer.view %source[%base] : buffer -> view<48xi32>
+  %d = buffer.view %source[%base] : buffer -> view<24xi64>
+  %short = vector.load %h[0] : view<96xi16> -> vector<96xi16>
+  %regular = vector.load %w[0] : view<48xi32> -> vector<48xi32>
+  %wide = vector.load %d[0] : view<24xi64> -> vector<24xi64>
+  %h8 = vector.trunci %short : vector<96xi16> to vector<96xi8>
+  %w8 = vector.trunci %regular : vector<48xi32> to vector<48xi8>
+  %w16 = vector.trunci %regular : vector<48xi32> to vector<48xi16>
+  %d8 = vector.trunci %wide : vector<24xi64> to vector<24xi8>
+  %d16 = vector.trunci %wide : vector<24xi64> to vector<24xi16>
+  %d32 = vector.trunci %wide : vector<24xi64> to vector<24xi32>
+  %half_origin = index.constant 96 : offset
+  %byte_origin = index.constant 240 : offset
+  %b = buffer.view %output[%byte_origin] : buffer -> view<168xi8>
+  %s = buffer.view %output[%half_origin] : buffer -> view<72xi16>
+  %r = buffer.view %output[%base] : buffer -> view<24xi32>
+  vector.store %h8, %b[0] : vector<96xi8>, view<168xi8>
+  vector.store %w8, %b[96] : vector<48xi8>, view<168xi8>
+  vector.store %d8, %b[144] : vector<24xi8>, view<168xi8>
+  vector.store %w16, %s[0] : vector<48xi16>, view<72xi16>
+  vector.store %d16, %s[48] : vector<24xi16>, view<72xi16>
+  vector.store %d32, %r[0] : vector<24xi32>, view<24xi32>
+  func.return
+}
+
+func.def @low_bits(%input: buffer, %output: buffer) {
+  %base = index.constant 0 : offset
+  %h = buffer.view %input[%base] : buffer -> view<96xi16>
+  %w = buffer.view %input[%base] : buffer -> view<48xi32>
+  %d = buffer.view %input[%base] : buffer -> view<24xi64>
+  %half_origin = index.constant 96 : offset
+  %byte_origin = index.constant 240 : offset
+  %b = buffer.view %output[%byte_origin] : buffer -> view<168xi8>
+  %s = buffer.view %output[%half_origin] : buffer -> view<72xi16>
+  %r = buffer.view %output[%base] : buffer -> view<24xi32>
+  %begin = index.constant 0 : index
+  %step = index.constant 1 : index
+  %nh = index.constant 96 : index
+  %nw = index.constant 48 : index
+  %nd = index.constant 24 : index
+  %hw = index.add %nh, %nw : index
+  scf.for %i = [%begin to %nh step %step] {
+    %half = view.load %h[%i] : view<96xi16> -> i16
+    %h8 = scalar.trunci %half : i16 to i8
+    view.store %h8, %b[%i] : i8, view<168xi8>
+  }
+  scf.for %j = [%begin to %nw step %step] {
+    %word = view.load %w[%j] : view<48xi32> -> i32
+    %w8 = scalar.trunci %word : i32 to i8
+    %w16 = scalar.trunci %word : i32 to i16
+    %wb = index.add %nh, %j : index
+    view.store %w8, %b[%wb] : i8, view<168xi8>
+    view.store %w16, %s[%j] : i16, view<72xi16>
+  }
+  scf.for %k = [%begin to %nd step %step] {
+    %wide = view.load %d[%k] : view<24xi64> -> i64
+    %d8 = scalar.trunci %wide : i64 to i8
+    %d16 = scalar.trunci %wide : i64 to i16
+    %d32 = scalar.trunci %wide : i64 to i32
+    %db = index.add %hw, %k : index
+    %dh = index.add %nw, %k : index
+    view.store %d8, %b[%db] : i8, view<168xi8>
+    view.store %d16, %s[%dh] : i16, view<72xi16>
+    view.store %d32, %r[%k] : i32, view<24xi32>
+  }
+  func.return
+}
+
+check.scenario @packed_low_bits {
+  check.trial[8](%trial: index, %entropy: check.entropy) {
+    %seed = check.entropy.read %entropy[%trial] : check.entropy -> i64
+    %input = check.generate.random.uniform seed(%seed) range(-9223372036854775808 to 9223372036854775807) : tensor<24xi64>
+    %result = check.generate.fill value(91) : tensor<408xi8>
+    check.compare<@narrow, @low_bits>(%input, %result) : (tensor<24xi64>, tensor<408xi8>) -> () {
+      check.expect.bitwise actual(%result) expected(%result) : tensor<408xi8>
+    }
+  }
+  check.return
+}

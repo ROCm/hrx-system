@@ -148,24 +148,38 @@ def test_static_predicate_views_cover_every_live_window() -> None:
         assert joins[size] == (1 << size) - 2, size
 
 
+def _conversion_shapes(operation) -> set[tuple[str, str, int]]:
+    coverage = set()
+    for rule in AIE4_CORE_CONTRACT_FRAGMENT.cases:
+        if rule.source_op is not operation or rule.source_nodes:
+            continue
+        shapes = {guard.field: guard.type_pattern for guard in rule.guards}
+        (source,) = shapes["input"].elements
+        (result,) = shapes["result"].elements
+        first, last = shapes["input"].count_range
+        assert (first, last) == shapes["result"].count_range
+        for count in range(first, last + 1):
+            shape = (source, result, count)
+            assert shape not in coverage
+            coverage.add(shape)
+    return coverage
+
+
+def test_truncation_covers_each_packet_prefix_once() -> None:
+    assert _conversion_shapes(vector.vector_trunci) == {
+        (f"i{source}", f"i{result}", count)
+        for source in (16, 32, 64)
+        for result in (8, 16, 32)
+        if result < source
+        for count in range(1, 1024 // source + 1)
+    }
+
+
 def test_float_to_integer_ports_cover_each_packet_once() -> None:
     for operation in (vector.vector_fptosi, vector.vector_fptoui):
-        coverage = set()
-        for rule in AIE4_CORE_CONTRACT_FRAGMENT.cases:
-            if rule.source_op is not operation:
-                continue
-            shapes = {guard.field: guard.type_pattern for guard in rule.guards}
-            (source,) = shapes["input"].elements
-            (result,) = shapes["result"].elements
-            first, last = shapes["input"].count_range
-            assert (first, last) == shapes["result"].count_range
-            for count in range(first, last + 1):
-                shape = (source, result, count)
-                assert shape not in coverage
-                coverage.add(shape)
         # Native inputs span 1024 bits. The ordinary conversion legalizer
         # widens a halfword float to F32 for word-sized results.
-        assert coverage == {
+        assert _conversion_shapes(operation) == {
             (source, f"i{width}", count)
             for source, bits in (("f32", 32), ("bf16", 16), ("f16", 16))
             for width in (8, 16, 32)

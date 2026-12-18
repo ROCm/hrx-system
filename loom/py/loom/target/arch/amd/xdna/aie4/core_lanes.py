@@ -55,6 +55,17 @@ _RESULT = ValueRef.result("result")
 
 # T16_32x2_lo/hi collect the even and odd halfwords of two X registers.
 HALFWORD_UNZIP = (26, 27)
+# Low transposes select the first element of each pair or quartet.
+# AIE4 has no four-way or eight-way byte transpose. Collect the low
+# halfwords first, then their low bytes.
+_NARROW_MODES = {
+    (16, 8): (28,),  # T8_64x2_lo
+    (32, 16): (HALFWORD_UNZIP[0],),
+    (32, 8): (HALFWORD_UNZIP[0], 28),
+    (64, 32): (24,),  # T32_16x2_lo
+    (64, 16): (40,),  # T16_16x4_lo
+    (64, 8): (40, 28),
+}
 
 # Signed X and the 16x16 B-mode select 32 word additions.
 _WORD_ADD_MODE = (1 << 9) | (1 << 3)
@@ -316,8 +327,32 @@ def _word_products(descriptor):
         program.op(_RESULT, "vshuffle.x", *parts, mode)
         return program.emits
 
-    yield from word_pairs.packed_word_rules(
-        multiply, project, minimum_wrapping_lanes=4, project_low=True
+    yield from word_pairs.packed_word_rules(multiply, project, minimum_wrapping_lanes=4)
+
+
+def _integer_narrowing(descriptor, source_bits, result_bits, pair):
+    """Collects low parts in lane order, independent of rounding and saturation."""
+    modes = _NARROW_MODES[source_bits, result_bits]
+    program = LaneProgram(descriptor)
+    ports = packed_halves("input", pair, program.emits)
+    for i, mode in enumerate(modes):
+        control = program.literal(f"transpose{i}", "mov.rv8", mode)
+        dst = _RESULT if i == len(modes) - 1 else "halves"
+        value = program.op(dst, "vshuffle.x", *ports, control)
+        ports = (value, value)
+    lanes = 512 // source_bits
+    shape = dict(
+        minimum_static_elements=lanes + 1 if pair else 1,
+        maximum_static_elements=2 * lanes if pair else lanes,
+    )
+    return DescriptorRule(
+        source_op=vector.vector_trunci,
+        descriptor=descriptor("vshuffle.x"),
+        guards=(
+            Guard.value_type("input", Vector(f"i{source_bits}", **shape)),
+            Guard.value_type("result", Vector(f"i{result_bits}", **shape)),
+        ),
+        emit=tuple(program.emits),
     )
 
 
@@ -1370,6 +1405,8 @@ def lane_rules(descriptor, payloads):
     yield from _packed_bitcasts(descriptor, payloads)
     yield from _nibble_unpacks(descriptor)
     for source_bits, result_bits in combinations((8, 16, 32, 64), 2):
+        for pair in (False, True):
+            yield _integer_narrowing(descriptor, result_bits, source_bits, pair)
         for signed, pair in product((False, True), repeat=2):
             yield _integer_extension(descriptor, source_bits, result_bits, signed, pair)
     yield from _word_products(descriptor)
