@@ -715,6 +715,56 @@ iree_status_t iree_tokenizer_decode_state_finalize(
     iree_tokenizer_decode_state_t* state,
     iree_mutable_string_view_t text_output, iree_host_size_t* out_text_length);
 
+//===----------------------------------------------------------------------===//
+// Vocabulary Table Inspection
+//===----------------------------------------------------------------------===//
+
+// Read-only view of pre-decoded vocabulary byte tables owned by a tokenizer.
+// Valid for the lifetime of the queried iree_tokenizer_t.
+typedef struct iree_tokenizer_vocab_table_view_t {
+  // True when every token has an exact stateless or byte-accumulated
+  // pre-decoded representation (no decode_transform post-normalizer, no
+  // raw-byte tokens lacking raw_bitmap, and no conflicting position-sensitive
+  // ByteLevel raw path).
+  bool exact_predecoded;
+  // True when position-0 decoding differs from ordinary decoding
+  // (e.g., Metaspace or WordPiece).
+  bool position_sensitive;
+  // True when ByteFallback or partial ByteLevel tokens use raw byte entries.
+  bool needs_byte_accumulator;
+  // Vocabulary slot count; offsets has vocab_capacity + 1 entries.
+  iree_host_size_t vocab_capacity;
+  // Vocabulary handle for attribute queries (NULL when tokenizer is NULL).
+  const iree_tokenizer_vocab_t* vocab;
+  // Ordinary (position > 0) decoded offsets of length vocab_capacity + 1.
+  const uint32_t* offsets;
+  // Flat byte storage indexed by offsets[id]..offsets[id + 1].
+  const uint8_t* data;
+  // Compact raw-byte token bitmap for ByteLevel partial UTF-8 and ByteFallback
+  // tokens (matching iree_tokenizer_pre_decoded_t): token |id| is raw iff
+  // (uint32_t)id - raw_first_id < raw_id_span and bit (id - raw_first_id) is
+  // set in raw_bitmap. NULL / 0 when no raw-byte tokens exist.
+  uint32_t raw_first_id;
+  uint32_t raw_id_span;
+  const uint8_t* raw_bitmap;
+} iree_tokenizer_vocab_table_view_t;
+
+// Populates |out_view| with pre-decoded vocabulary byte metadata for
+// |tokenizer|. Sets exact_predecoded to false when pre-decoded tables are
+// absent, decode_transform alters joined decoder output, raw-byte tokens lack
+// raw_bitmap, or position-sensitive first_tokens coexists with ByteLevel raw
+// byte accumulation.
+void iree_tokenizer_query_vocab_table(
+    const iree_tokenizer_t* tokenizer,
+    iree_tokenizer_vocab_table_view_t* out_view);
+
+// Returns the position-0 decoded byte slice for |token_id|, or its ordinary
+// byte slice if |tokenizer| is not position-sensitive or |token_id| is a
+// ByteFallback raw byte token. Returns an empty view when |token_id| is out of
+// range, UNUSED, or exact_predecoded is false.
+iree_string_view_t iree_tokenizer_vocab_table_first_token_text(
+    const iree_tokenizer_t* tokenizer, int32_t token_id);
+
 #ifdef __cplusplus
 }  // extern "C"
 #endif

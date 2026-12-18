@@ -14,8 +14,12 @@
 #include "iree/base/internal/arena.h"
 #include "iree/testing/gtest.h"
 #include "iree/testing/status_matchers.h"
+#include "iree/tokenizer/decoder/byte_level.h"
+#include "iree/tokenizer/tokenizer.h"
+#include "iree/tokenizer/tokenizer_test_util.h"
 #include "iree/vm/test_allocator.h"
 #include "loom/runtime/program/package.h"
+#include "loom/runtime/program/vocab_mask_cache.h"
 #include "loom/serve/service/text/chat.h"
 #include "loom/serve/service/text/chat_policy_data.h"
 #include "loom/serve/service/text/completion.h"
@@ -1207,6 +1211,215 @@ TEST_F(SourceChatPolicyTest, RetainedHistoryRequiresExactOrderedMedia) {
   loom_serve_text_chat_deinitialize(&different_image);
   loom_serve_text_chat_deinitialize(&matching);
   loom_serve_text_chat_deinitialize(&first);
+}
+
+TEST_F(SourceChatPolicyTest, ResponseFormatJsonObjectGatesAndRejectionRules) {
+  const auto* base_policy = loom_serve_test_text_policy_chat(policy_owner_);
+  // Without deployment constrained support: "text"/null succeed, "json_object"
+  // and "json_schema" fail closed with INVALID_ARGUMENT (HTTP 400).
+  loom_serve_text_request_failure_t failure = {};
+  for (
+      const char* valid : {
+          R"({"model":"fixture-text","messages":[{"role":"user","content":"a"}]})",
+          R"({"model":"fixture-text","messages":[{"role":"user","content":"a"}],"response_format":null})",
+          R"({"model":"fixture-text","messages":[{"role":"user","content":"a"}],"response_format":{"type":"text"}})",
+      }) {
+    loom_serve_text_chat_t chat = {};
+    IREE_ASSERT_OK(loom_serve_text_chat_initialize(
+        base_policy, base_policy->name, Body(valid).get(), 1, 0, 16, host_allocator_, &chat, &failure));
+    EXPECT_EQ(chat.grammar, nullptr);
+    loom_serve_text_chat_deinitialize(&chat);
+  }
+  {
+    const std::string body =
+        R"({"model":"fixture-text","messages":[{"role":"user","content":"a"}],"response_format":{"type":"json_object"}})";
+    loom_serve_text_chat_t chat = {};
+    IREE_EXPECT_STATUS_IS(
+        IREE_STATUS_INVALID_ARGUMENT,
+        loom_serve_text_chat_initialize(base_policy, base_policy->name,
+                                        Body(body).get(), 1, 0, 16, host_allocator_, &chat, &failure));
+  }
+
+  // Build an exact pre-decoded ByteLevel tokenizer cache for policy gating.
+  iree::tokenizer::testing::ScopedVocabBuilder vb;
+  vb.AddToken(0, "{");
+  vb.AddToken(1, "}");
+  vb.AddToken(2, "a");
+  vb.AddToken(3, "#", IREE_TOKENIZER_TOKEN_ATTR_SPECIAL);
+  auto vocab = vb.Build();
+  iree::tokenizer::testing::ScopedBuilder tb;
+  iree_tokenizer_builder_set_segmenter(
+      tb.get(), iree::tokenizer::testing::CreateWhitespaceSegmenter());
+  iree_tokenizer_builder_set_model(
+      tb.get(),
+      iree::tokenizer::testing::CreateBPEModelIgnoreMerges(vocab.get()));
+  iree_tokenizer_builder_set_vocab(tb.get(), vocab.release());
+  iree_tokenizer_decoder_t* dec = nullptr;
+  IREE_ASSERT_OK(
+      iree_tokenizer_decoder_byte_level_allocate(host_allocator_, &dec));
+  iree_tokenizer_builder_set_decoder(tb.get(), dec);
+  iree::tokenizer::testing::TokenizerPtr tokenizer(
+      iree::tokenizer::testing::BuildTokenizer(tb.get()));
+  loom_runtime_vocab_mask_cache_t* mask_cache = nullptr;
+  IREE_ASSERT_OK(loom_runtime_vocab_mask_cache_create(
+      tokenizer.get(), host_allocator_, &mask_cache));
+
+  loom_serve_text_chat_policy_t policy = *base_policy;
+  policy.constrained.supported = true;
+  policy.constrained.vocab_cache = mask_cache;
+  policy.constrained.model_vocab_size = 4;
+  policy.constrained.eos_token = 3;
+
+  // Accepted constrained combinations: json_object, stop:null, stop:[], and
+  // tools with tool_choice:"none".
+  for (
+      const char* valid : {
+          R"({"model":"fixture-text","messages":[{"role":"user","content":"a"}],"response_format":{"type":"json_object"}})",
+          R"({"model":"fixture-text","messages":[{"role":"user","content":"a"}],"response_format":{"type":"json_object"},"stop":null})",
+          R"({"model":"fixture-text","messages":[{"role":"user","content":"a"}],"response_format":{"type":"json_object"},"stop":[]})",
+          R"({"model":"fixture-text","messages":[{"role":"user","content":"a"}],"response_format":{"type":"json_object"},"stop":""})",
+          R"({"model":"fixture-text","messages":[{"role":"user","content":"a"}],"response_format":{"type":"json_object"},"tools":[{"type":"function","function":{"name":"f"}}],"tool_choice":"none"})",
+      }) {
+    SCOPED_TRACE(valid);
+    loom_serve_text_chat_t chat = {};
+    IREE_ASSERT_OK(loom_serve_text_chat_initialize(
+        &policy, policy.name, Body(valid).get(), 2, 0, 16, host_allocator_, &chat, &failure));
+    EXPECT_NE(chat.grammar, nullptr);
+    loom_serve_text_chat_deinitialize(&chat);
+  }
+
+  // Rejected combinations: non-empty stop, active tools, json_schema in S1,
+  // unknown response_format type, json_schema with json_object.
+  for (
+      const char* invalid : {
+          R"({"model":"fixture-text","messages":[{"role":"user","content":"a"}],"response_format":{"type":"json_schema","json_schema":{"name":"s","schema":{"type":"object"}}}})",
+          R"({"model":"fixture-text","messages":[{"role":"user","content":"a"}],"response_format":{"type":"xml"}})",
+          R"({"model":"fixture-text","messages":[{"role":"user","content":"a"}],"response_format":{"type":"json_object","json_schema":{"name":"x"}}})",
+          R"({"model":"fixture-text","messages":[{"role":"user","content":"a"}],"response_format":{"type":"json_object"},"stop":"}"})",
+          R"({"model":"fixture-text","messages":[{"role":"user","content":"a"}],"response_format":{"type":"json_object"},"stop":["}"]})",
+          R"({"model":"fixture-text","messages":[{"role":"user","content":"a"}],"response_format":{"type":"json_object"},"tools":[{"type":"function","function":{"name":"f"}}]})",
+          R"({"model":"fixture-text","messages":[{"role":"user","content":"a"}],"response_format":{"type":"json_object"},"tools":[{"type":"function","function":{"name":"f"}}],"tool_choice":"auto"})",
+      }) {
+    SCOPED_TRACE(invalid);
+    loom_serve_text_chat_t chat = {};
+    IREE_EXPECT_STATUS_IS(
+        IREE_STATUS_INVALID_ARGUMENT,
+        loom_serve_text_chat_initialize(&policy, policy.name,
+                                        Body(invalid).get(), 3, 0, 16, host_allocator_, &chat, &failure));
+  }
+
+  // Thinking gate: model declaring chat_reasoning() == SUPPORTED without
+  // chat_constrained_state rejects json_object when thinking is enabled, and
+  // allows it when enable_thinking:false or reasoning_effort:"none".
+  policy.reasoning.support = LOOM_SERVE_REASONING_SUPPORTED;
+  policy.reasoning.efforts = (1u << LOOM_SERVE_REASONING_EFFORT_NONE) |
+                             (1u << LOOM_SERVE_REASONING_EFFORT_HIGH);
+  policy.reasoning.default_effort = LOOM_SERVE_REASONING_EFFORT_HIGH;
+  {
+    // Omitted thinking controls fall back to default_effort (HIGH -> rejected).
+    const std::string omitted_thinking =
+        R"({"model":"fixture-text","messages":[{"role":"user","content":"a"}],"response_format":{"type":"json_object"}})";
+    loom_serve_text_chat_t chat = {};
+    IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT,
+                          loom_serve_text_chat_initialize(
+                              &policy, policy.name,
+                              Body(omitted_thinking).get(), 4, 0, 16, host_allocator_, &chat, &failure));
+  }
+  {
+    const std::string disabled_thinking =
+        R"({"model":"fixture-text","messages":[{"role":"user","content":"a"}],"response_format":{"type":"json_object"},"enable_thinking":false})";
+    loom_serve_text_chat_t chat = {};
+    IREE_ASSERT_OK(loom_serve_text_chat_initialize(
+        &policy, policy.name, Body(disabled_thinking).get(), 5, 0, 16, host_allocator_, &chat, &failure));
+    EXPECT_NE(chat.grammar, nullptr);
+    loom_serve_text_chat_deinitialize(&chat);
+  }
+  {
+    const loom_runtime_sources_t portable_sources = {
+        .control = IREE_SV("portable_chat.loom"),
+        .package = package_,
+    };
+    loom_runtime_compilation_report_t report = {};
+    loom_serve_test_text_policy_t* portable_owner = nullptr;
+    IREE_ASSERT_OK(loom_serve_test_text_policy_allocate(
+        &portable_sources, IREE_SV("tokenizer.json"), IREE_SV("{}"), &report,
+        host_allocator_, &portable_owner));
+    loom_serve_text_chat_policy_t portable_policy =
+        *loom_serve_test_text_policy_chat(portable_owner);
+    portable_policy.constrained = policy.constrained;
+    portable_policy.reasoning = policy.reasoning;
+
+    const std::string kwargs_disabled =
+        R"({"model":"portable-chat","messages":[{"role":"user","content":"a"}],"response_format":{"type":"json_object"},"chat_template_kwargs":{"enable_thinking":false}})";
+    loom_serve_text_chat_t chat = {};
+    IREE_ASSERT_OK(loom_serve_text_chat_initialize(
+        &portable_policy, portable_policy.name,
+        Body(kwargs_disabled).get(), 6, 0, 16, host_allocator_, &chat, &failure));
+    EXPECT_NE(chat.grammar, nullptr);
+    loom_serve_text_chat_deinitialize(&chat);
+
+    const std::string kwargs_enabled =
+        R"({"model":"portable-chat","messages":[{"role":"user","content":"a"}],"response_format":{"type":"json_object"},"chat_template_kwargs":{"enable_thinking":true}})";
+    loom_serve_text_chat_t bad_chat = {};
+    iree_status_t bad_status = loom_serve_text_chat_initialize(
+        &portable_policy, portable_policy.name,
+        Body(kwargs_enabled).get(), 7, 0, 16, host_allocator_, &bad_chat, &failure);
+    EXPECT_EQ(iree_status_code(bad_status), IREE_STATUS_INVALID_ARGUMENT);
+    const iree_string_view_t bad_msg = iree_status_message(bad_status);
+    EXPECT_NE(std::string(bad_msg.data, bad_msg.size).find("disable thinking"),
+              std::string::npos);
+    iree_status_ignore(bad_status);
+
+    // Unconstrained requests ignore constrained-only fields like duplicate
+    // stop or non-object chat_template_kwargs while constrained rejects them.
+    const std::string unconstrained_weird =
+        R"({"model":"portable-chat","messages":[{"role":"user","content":"a"}],"chat_template_kwargs":123,"stop":"a","stop":"b"})";
+    loom_serve_text_chat_t unc_chat = {};
+    IREE_ASSERT_OK(loom_serve_text_chat_initialize(
+        &portable_policy, portable_policy.name,
+        Body(unconstrained_weird).get(),
+        8, 0, 16, host_allocator_, &unc_chat, &failure));
+    EXPECT_EQ(unc_chat.grammar, nullptr);
+    loom_serve_text_chat_deinitialize(&unc_chat);
+
+    const std::string constrained_bad_kwargs =
+        R"({"model":"portable-chat","messages":[{"role":"user","content":"a"}],"response_format":{"type":"json_object"},"chat_template_kwargs":123})";
+    loom_serve_text_chat_t bad_kwargs_chat = {};
+    IREE_EXPECT_STATUS_IS(
+        IREE_STATUS_INVALID_ARGUMENT,
+        loom_serve_text_chat_initialize(
+            &portable_policy, portable_policy.name,
+            Body(constrained_bad_kwargs).get(),
+            9, 0, 16, host_allocator_, &bad_kwargs_chat, &failure));
+
+    // Empty-response probe agrees on shipped text policies: CONTENT when
+    // thinking is inactive, and REASONING probe rejects even without
+    // chat_reasoning() metadata when output_next enters reasoning mode.
+    const loom_serve_text_chat_policy_t* shipped_policies[] = {
+        base_policy, &portable_policy};
+    for (const loom_serve_text_chat_policy_t* shipped_policy :
+         shipped_policies) {
+      loom_serve_text_chat_t probe_chat = {};
+      const std::string text_req =
+          "{\"model\":\"" +
+          std::string(shipped_policy->name.data, shipped_policy->name.size) +
+          R"(","messages":[{"role":"user","content":"a"}]})";
+      IREE_ASSERT_OK(loom_serve_text_chat_initialize(
+          shipped_policy, shipped_policy->name,
+          Body(text_req).get(), 10, 0, 16, host_allocator_, &probe_chat,
+          &failure));
+      loom_serve_text_chat_output_t probe_out = {};
+      IREE_ASSERT_OK(loom_serve_text_chat_output_next(
+          &probe_chat, iree_string_view_empty(),
+          LOOM_SERVE_TEXT_CHAT_OUTPUT_STREAMING, host_allocator_, &probe_out));
+      EXPECT_EQ(probe_out.kind, LOOM_SERVE_TEXT_CHAT_OUTPUT_CONTENT);
+      loom_serve_text_chat_deinitialize(&probe_chat);
+    }
+
+    loom_serve_test_text_policy_free(portable_owner);
+  }
+
+  loom_runtime_vocab_mask_cache_free(mask_cache);
 }
 
 }  // namespace

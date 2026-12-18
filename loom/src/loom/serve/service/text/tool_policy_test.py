@@ -450,7 +450,7 @@ func.def public @parse_tools(%schemas: buffer, %response: buffer, %controls: buf
             "model_options": ["custom"],
             "chat_template_kwargs": {"custom_option": True},
             "parallel_tool_calls": False,
-            "response_format": {"type": "json_object"},
+            "response_format": {"type": "text"},
             "stop": ["done"],
             "user": "client",
             "n": 1,
