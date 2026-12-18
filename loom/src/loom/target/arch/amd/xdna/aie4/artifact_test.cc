@@ -1649,7 +1649,7 @@ low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @tile() asm 
 TEST_F(ControllerTest, BindsEverySegmentAtTheSameWideOrigin) {
   const std::string source = std::string(kTarget) + R"(@segments() asm {
   program.run @tile, 0, 2
-  fifo.load.segments 0, 4294967296, 0, 16 {binding_stride = 16, capacity = 16, free_lock = 0, period = 2, records = 16, tile_stride = 16, value_column = 1, value_row = 3, value_offset = 8, value_maximum = 4294967292, value_stride = 8}
+  fifo.load.segments 0, 4294967296, 0, 16 {binding_stride = 16, capacity = 16, free_lock = 0, period = 2, records = 16, tile_stride = 16, value_column = 1, value_row = 3, value_offset = 8, value_extent = 4294967324, value_stride = 8}
   return
 }
 aie4.target<core> @core
@@ -1722,12 +1722,13 @@ TEST_F(ControllerTest, RejectsUnrepresentableOrConflictingFifos) {
   };
   const std::string pair = "program.group 2\n" + run;
   const std::string next = "program.run @tile, 0, 3\n";
-  const std::string segments =
-      run +
-      "fifo.load.segments 0, 0, 0, 16 {capacity = 2, free_lock = 0, "
-      "period = 2, tile_stride = 16, binding_stride = 16, "
-      "value_column = 1, value_row = 2, value_maximum = 1024, "
-      "value_stride = 8, ";
+  const auto segments = [&run](uint64_t extent = 1056) {
+    return run +
+           "fifo.load.segments 0, 0, 0, 16 {capacity = 2, free_lock = 0, "
+           "period = 2, tile_stride = 16, binding_stride = 16, "
+           "value_column = 1, value_row = 2, value_extent = " +
+           std::to_string(extent) + ", value_stride = 8, ";
+  };
   const std::string receive =
       "fifo.receive 0, 0 {capacity = 1, free_lock = 0, tile_stride = 16}\n";
   const std::string link =
@@ -1774,13 +1775,18 @@ TEST_F(ControllerTest, RejectsUnrepresentableOrConflictingFifos) {
            run + indexed(2, 2),           // Split word.
            run + indexed(2, 128 * 1024),  // Outside compute SRAM.
            run + indexed(2, 0, (UINT64_C(1) << 57) - 32),
-           segments + "records = 34, value_offset = 0}\n",
-           segments + "records = 8, value_offset = 131048}\n",
-           segments + "records = 8, value_offset = 0, words_stride = 8}\n",
-           segments + "records = 8, value_offset = 0, words_offset = 4, "
-                      "words_stride = 2}\n",
-           segments + "records = 8, value_offset = 0, words_offset = 131052, "
-                      "words_stride = 8}\n",
+           // A fixed segment occupies two records. A counted segment
+           // transfers at least one, even for its shortest legal count.
+           segments(16) + "records = 8, value_offset = 0}\n",
+           segments(12) + "records = 8, value_offset = 0, words_offset = 4, "
+                          "words_stride = 8}\n",
+           segments() + "records = 34, value_offset = 0}\n",
+           segments() + "records = 8, value_offset = 131048}\n",
+           segments() + "records = 8, value_offset = 0, words_stride = 8}\n",
+           segments() + "records = 8, value_offset = 0, words_offset = 4, "
+                        "words_stride = 2}\n",
+           segments() + "records = 8, value_offset = 0, words_offset = 131052, "
+                        "words_stride = 8}\n",
            window + "window_stride = 64, word_d0_wrap = 2, word_d1_step = 8}\n",
            window + "window_count = 3, window_periods = 2}\n",
            window +

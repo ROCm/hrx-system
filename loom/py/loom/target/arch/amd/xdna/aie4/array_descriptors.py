@@ -50,7 +50,9 @@ contiguous segments. Each starts at its own displacement, advancing
 value_stride bytes between displacement fields. Optional words_offset and
 words_stride select the count of 32-bit words in each segment on the same
 tile. Every count must describe one to period whole records. The core must
-consume or produce their sum. All fields remain immutable through the run.
+consume or produce their sum. value_extent bounds the displacement plus
+the actual byte length of every segment, relative to binding_offset. All
+fields remain immutable through the run.
 
 fifo.replay gathers one binding period into column SRAM at via_offset,
 disjoint from other live storage. A fixed period is loaded before the
@@ -108,6 +110,7 @@ _KEY = "amd.xdna.aie4.array"
 _FIELD_BITS = {
     "binding_offset": 57,
     "records": 64,
+    "value_extent": 57,
     "via_part": 1,
     "window_count": 64,
     "window_periods": 64,
@@ -177,10 +180,15 @@ _DISPLACEMENT = (
     "value_column",
     "value_row",
     "value_offset",
-    "value_maximum",
 )
-_INDEXED = (*_DISPLACEMENT, *_TRAVERSAL)
-_SEGMENTS = (*_DISPLACEMENT, "value_stride", "words_offset", "words_stride")
+_INDEXED = (*_DISPLACEMENT, "value_maximum", *_TRAVERSAL)
+_SEGMENTS = (
+    *_DISPLACEMENT,
+    "value_extent",
+    "value_stride",
+    "words_offset",
+    "words_stride",
+)
 
 AIE4_ARRAY_DESCRIPTOR_SET = DescriptorSet(
     key=_KEY,

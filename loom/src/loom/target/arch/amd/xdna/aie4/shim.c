@@ -128,7 +128,6 @@ iree_string_view_t loom_aie4_plan_index(
   const uint32_t column = VALUE(column);
   const uint32_t row = VALUE(row);
   const uint32_t offset = VALUE(offset);
-  const uint32_t maximum = VALUE(maximum);
 #undef VALUE
   if (column >= family->column_count || !row || row >= family->row_count) {
     return IREE_SV("an offset word on an admitted SRAM tile");
@@ -146,7 +145,11 @@ iree_string_view_t loom_aie4_plan_index(
         external > shim->address_maximum - span) {
       return IREE_SV("contiguous segments in one shim descriptor pool");
     }
-    *task = (loom_aie4_shim_task_t){.span = span, .records_per_issue = period};
+    *task = (loom_aie4_shim_task_t){
+        .span = (uint64_t)loom_aie4_array_array_fifo_load_segments_value_extent(
+                    attributes)
+                    .i64,
+        .records_per_issue = period};
     index->segments = (uint8_t)count;
     index->offset_stride =
         (uint32_t)loom_aie4_array_array_fifo_load_segments_value_stride(
@@ -169,13 +172,20 @@ iree_string_view_t loom_aie4_plan_index(
     } else if (attributes.count != fields - 2) {
       return IREE_SV("words_offset and words_stride together");
     }
+    if (task->span < (index->words_address ? length : span)) {
+      return IREE_SV("a binding extent admitting one complete segment");
+    }
+  } else {
+    task->span +=
+        (uint32_t)loom_aie4_array_array_fifo_load_indexed_value_maximum(
+            attributes)
+            .i64;
   }
   if (((offset | index->offset_stride) & 3u) ||
       offset + (count - 1) * index->offset_stride >= limit ||
-      maximum > shim->address_maximum - external - task->span) {
+      task->span > shim->address_maximum - external) {
     return IREE_SV("aligned displacement words and a bounded shim traversal");
   }
   index->offset_address = loom_xdna_array_tile_address(family, coord, offset);
-  task->span += maximum;
   return iree_string_view_empty();
 }
