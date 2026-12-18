@@ -99,7 +99,8 @@ Modifiers sit on the definition or declaration whose behavior they constrain:
 | --- | --- |
 | `public` | The symbol is visible outside the module. Absence means private. |
 | `pure` | The function is deterministic and has no memory effects. |
-| `readonly` | The function may read memory deterministically but cannot write, order memory, allocate unique identities, converge, or produce independently observable effects. |
+| `readonly` | The function may read memory deterministically but cannot write, order memory, allocate unique identities, converge, or have other observable payload effects. |
+| `nothrow` | No deliberate raise can escape the function. It can return an error value, handle a raise, suspend, or fail terminally. |
 | `host` / `device` | The calling convention and intended execution domain. |
 | `inline` | The current IR stage must remove the callable boundary. |
 | `noinline` | The current IR stage preserves the callable boundary. |
@@ -152,6 +153,15 @@ pure or read-only callable, and retains its read effect so memory-aware passes
 cannot move it across an interfering write. An omitted effect modifier is
 conservative until canonicalization or another whole-module analysis proves a
 stronger contract.
+
+`nothrow` is independent of `pure` and `readonly`. An opaque callee with no
+`nothrow` promise can raise even when its result is unused. A declaration and
+the definition that satisfies it must agree on the promise. On a
+[`template.decl`](../reference/dialects/template/ops/decl.md), the promise
+applies to every implementation of the family. Verification reports
+`STRUCTURE/073` at a call or throw that can break the promise, with a note
+at the declaration or definition. Inference leaves authored signatures
+unchanged.
 
 ## Invoke an authored Low fragment
 
@@ -481,6 +491,88 @@ which alternatives can reach each consumer.
 A resultless `scf.if` can omit the textual `scf.yield`; the parser still
 materializes its terminator in memory. This keeps the in-memory region contract
 uniform without cluttering the common source form.
+
+## Return a validation error
+
+A function can return an immutable [`error`](../reference/types/error.md)
+and let its caller decide how to handle it. Here a row check adds to any
+earlier failure and returns both the code and the combined error.
+
+```loom
+func.def public nothrow @check_rows(%rows: i32, %prior: error) -> (i32, error) {
+  %zero = scalar.constant 0 : i32
+  %valid = scalar.cmpi sgt, %rows, %zero : i32
+  %current = scf.if %valid -> (error) {
+    %ok = error.none : error
+    scf.yield %ok : error
+  } else {
+    %invalid = error.constant<invalid_argument> "expected at least one row" : error
+    scf.yield %invalid : error
+  }
+  %cause = error.join %prior, %current : error
+  %code = error.code %cause : error -> i32
+  func.return %code, %cause : i32, error
+}
+```
+
+With an empty `%prior`, a positive row count gives code 0 and an invalid count
+gives code 3. An earlier failure keeps its code.
+[`error.join`](../reference/dialects/error/ops/join.md) preserves operand
+order and treats an empty error as the identity.
+[`error.code`](../reference/dialects/error/ops/code.md) leaves the error
+available for other uses. None of these operations raises.
+
+Save the example as `rows.loom` and inspect its executable representation.
+
+```sh
+loom-opt rows.loom --pass=lower-error-codes
+```
+
+The current target pipelines represent an error as its primary `i32` code.
+Both results in this example become the same integer. Literal messages,
+source locations, and secondary diagnostics are absent from that representation.
+
+## Handle a deliberate raise
+
+[`scf.try`](../reference/dialects/scf/ops/try.md) protects a body with a
+catch, a finally, or both. The following source can be verified and saved as
+`.loombc`. It needs a live handler, which current executable targets reject.
+
+```loom
+func.decl import("request") @prepare(%id: i64)
+
+func.decl import("trace") nothrow @end_prepare(%id: i64)
+
+func.def nothrow @handle(%id: i64) -> (error) {
+  %problem = scf.try -> (error) {
+    func.call @prepare(%id) : (i64)
+    %ok = error.none : error
+    scf.yield %ok : error
+  } catch(%cause: error) {
+    scf.yield %cause : error
+  } finally {
+    func.call @end_prepare(%id) : (i64)
+  }
+  func.return %problem : error
+}
+```
+
+Normal completion of the body or catch yields the same result types. A
+deliberate raise enters the catch with one nonempty `error`. To propagate it
+to the caller, remove `nothrow` from `@handle` and replace the catch's yield
+with [`scf.throw %cause : error`](../reference/dialects/scf/ops/throw.md).
+
+The finally clause takes no arguments and cannot return from the function.
+It runs once before the result, an early return, or an escaping raise takes
+effect. If it raises while another raise is pending, the pending cause stays
+first in the join. Terminal failure bypasses both catch and finally. Each
+clause can use values defined before the try. An owner transferred to the
+result is no longer available for release in finally.
+
+`loom-opt --pass=simplify-errors` removes unreachable or forwarding catches
+and sequences cleanup after a body when no raise or early return can bypass
+it. Code-only lowering includes this simplification and reports `LOWERING/076`
+at any remaining scope or throw.
 
 ## Counted loops carry state explicitly
 
