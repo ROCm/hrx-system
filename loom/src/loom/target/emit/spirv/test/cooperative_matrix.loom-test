@@ -69,17 +69,18 @@ low.kernel.def target<spirv.logical.core> workgroup_size(32, 1, 1) @spirv_raw_bd
                OpDecorate %_struct_23 Block
                OpMemberDecorate %_struct_23 0 Offset 0
                OpMemberDecorate %_struct_23 0 NonWritable
+               OpDecorate %_ptr_PhysicalStorageBuffer_v2int ArrayStride 8
                OpDecorate %_ptr_PhysicalStorageBuffer_half ArrayStride 2
                OpDecorate %_ptr_PhysicalStorageBuffer_float ArrayStride 4
                OpDecorate %_arr_uint_uint_2_0 ArrayStride 4
-               OpDecorate %_struct_78 Block
-               OpMemberDecorate %_struct_78 0 Offset 0
-               OpMemberDecorate %_struct_78 1 Offset 8
-               OpMemberDecorate %_struct_78 2 Offset 16
-               OpMemberDecorate %_struct_78 3 Offset 20
-               OpMemberDecorate %_struct_78 4 Offset 24
-               OpMemberDecorate %_struct_78 5 Offset 28
-               OpMemberDecorate %_struct_78 6 Offset 32
+               OpDecorate %_struct_75 Block
+               OpMemberDecorate %_struct_75 0 Offset 0
+               OpMemberDecorate %_struct_75 1 Offset 8
+               OpMemberDecorate %_struct_75 2 Offset 16
+               OpMemberDecorate %_struct_75 3 Offset 20
+               OpMemberDecorate %_struct_75 4 Offset 24
+               OpMemberDecorate %_struct_75 5 Offset 28
+               OpMemberDecorate %_struct_75 6 Offset 32
        %void = OpTypeVoid
           %4 = OpTypeFunction %void
       %ulong = OpTypeInt 64 0
@@ -108,15 +109,15 @@ low.kernel.def target<spirv.logical.core> workgroup_size(32, 1, 1) @spirv_raw_bd
 %output_stride_offset = OpConstant %ulong 16
     %uint_16 = OpConstant %uint 16
      %uint_0 = OpConstant %uint 0
-         %68 = OpTypeCooperativeMatrixKHR %half %uint_3 %uint_16 %uint_16 %uint_0
-         %70 = OpTypeCooperativeMatrixKHR %half %uint_3 %uint_16 %uint_16 %uint_1
-         %72 = OpTypeCooperativeMatrixKHR %float %uint_3 %uint_16 %uint_16 %uint_2
+         %65 = OpTypeCooperativeMatrixKHR %half %uint_3 %uint_16 %uint_16 %uint_0
+         %67 = OpTypeCooperativeMatrixKHR %half %uint_3 %uint_16 %uint_16 %uint_1
+         %69 = OpTypeCooperativeMatrixKHR %float %uint_3 %uint_16 %uint_16 %uint_2
  %uint_24648 = OpConstant %uint 24648
    %uint_2_0 = OpConstant %uint 2
 %_arr_uint_uint_2_0 = OpTypeArray %uint %uint_2_0
- %_struct_78 = OpTypeStruct %v2int %v2int %uint %uint %uint %uint %_arr_uint_uint_2_0
-%_ptr_PushConstant__struct_78 = OpTypePointer PushConstant %_struct_78
-          %2 = OpVariable %_ptr_PushConstant__struct_78 PushConstant
+ %_struct_75 = OpTypeStruct %v2int %v2int %uint %uint %uint %uint %_arr_uint_uint_2_0
+%_ptr_PushConstant__struct_75 = OpTypePointer PushConstant %_struct_75
+          %2 = OpVariable %_ptr_PushConstant__struct_75 PushConstant
 %spirv_raw_bda_cooperative_matrix_f16 = OpFunction %void None %4
           %5 = OpLabel
          %12 = OpAccessChain %_ptr_PushConstant_uint %2 %int_6 %int_0
@@ -132,33 +133,30 @@ low.kernel.def target<spirv.logical.core> workgroup_size(32, 1, 1) @spirv_raw_bd
          %30 = OpLoad %uint %29 Aligned 4
          %32 = OpAccessChain %_ptr_PhysicalStorageBuffer_v2int %28 %int_0 %30
  %lhs_buffer = OpLoad %v2int %32 Aligned 8
-         %35 = OpIAdd %uint %30 %uint_1
-         %36 = OpAccessChain %_ptr_PhysicalStorageBuffer_v2int %28 %int_0 %35
- %rhs_buffer = OpLoad %v2int %36 Aligned 8
-         %39 = OpIAdd %uint %30 %uint_2
-         %40 = OpAccessChain %_ptr_PhysicalStorageBuffer_v2int %28 %int_0 %39
-%init_buffer = OpLoad %v2int %40 Aligned 8
-         %43 = OpIAdd %uint %30 %uint_3
-         %44 = OpAccessChain %_ptr_PhysicalStorageBuffer_v2int %28 %int_0 %43
- %out_buffer = OpLoad %v2int %44 Aligned 8
-         %49 = OpBitcast %ulong %lhs_buffer
+         %35 = OpPtrAccessChain %_ptr_PhysicalStorageBuffer_v2int %32 %uint_1
+ %rhs_buffer = OpLoad %v2int %35 Aligned 8
+         %38 = OpPtrAccessChain %_ptr_PhysicalStorageBuffer_v2int %32 %uint_2
+%init_buffer = OpLoad %v2int %38 Aligned 8
+         %41 = OpPtrAccessChain %_ptr_PhysicalStorageBuffer_v2int %32 %uint_3
+ %out_buffer = OpLoad %v2int %41 Aligned 8
+         %46 = OpBitcast %ulong %lhs_buffer
+         %47 = OpIAdd %ulong %46 %byte_offset
+   %lhs_view = OpConvertUToPtr %_ptr_PhysicalStorageBuffer_half %47
+         %49 = OpBitcast %ulong %rhs_buffer
          %50 = OpIAdd %ulong %49 %byte_offset
-   %lhs_view = OpConvertUToPtr %_ptr_PhysicalStorageBuffer_half %50
-         %52 = OpBitcast %ulong %rhs_buffer
-         %53 = OpIAdd %ulong %52 %byte_offset
-   %rhs_view = OpConvertUToPtr %_ptr_PhysicalStorageBuffer_half %53
-         %57 = OpBitcast %ulong %init_buffer
+   %rhs_view = OpConvertUToPtr %_ptr_PhysicalStorageBuffer_half %50
+         %54 = OpBitcast %ulong %init_buffer
+         %55 = OpIAdd %ulong %54 %byte_offset
+  %init_view = OpConvertUToPtr %_ptr_PhysicalStorageBuffer_float %55
+         %57 = OpBitcast %ulong %out_buffer
          %58 = OpIAdd %ulong %57 %byte_offset
-  %init_view = OpConvertUToPtr %_ptr_PhysicalStorageBuffer_float %58
-         %60 = OpBitcast %ulong %out_buffer
-         %61 = OpIAdd %ulong %60 %byte_offset
-   %out_view = OpConvertUToPtr %_ptr_PhysicalStorageBuffer_float %61
+   %out_view = OpConvertUToPtr %_ptr_PhysicalStorageBuffer_float %58
 %input_stride = OpUConvert %uint %input_stride_offset
 %output_stride = OpUConvert %uint %output_stride_offset
-        %lhs = OpCooperativeMatrixLoadKHR %68 %lhs_view %uint_0 %input_stride Aligned|Nontemporal|NonPrivatePointer 16
-        %rhs = OpCooperativeMatrixLoadKHR %70 %rhs_view %uint_0 %output_stride Aligned|NonPrivatePointer 16
-       %init = OpCooperativeMatrixLoadKHR %72 %init_view %uint_0 %output_stride Aligned|NonPrivatePointer 16
-     %result = OpCooperativeMatrixMulAddKHR %72 %lhs %rhs %init
+        %lhs = OpCooperativeMatrixLoadKHR %65 %lhs_view %uint_0 %input_stride Aligned|Nontemporal|NonPrivatePointer 16
+        %rhs = OpCooperativeMatrixLoadKHR %67 %rhs_view %uint_0 %output_stride Aligned|NonPrivatePointer 16
+       %init = OpCooperativeMatrixLoadKHR %69 %init_view %uint_0 %output_stride Aligned|NonPrivatePointer 16
+     %result = OpCooperativeMatrixMulAddKHR %69 %lhs %rhs %init
                OpControlBarrier %uint_3 %uint_2 %uint_24648
                OpCooperativeMatrixStoreKHR %lhs_view %lhs %uint_0 %input_stride Aligned|NonPrivatePointer 16
                OpCooperativeMatrixStoreKHR %rhs_view %rhs %uint_1 %output_stride Aligned|NonPrivatePointer 16
@@ -234,17 +232,18 @@ low.kernel.def target<spirv.logical.core> workgroup_size(32, 1, 1) @spirv_raw_bd
                OpDecorate %_struct_23 Block
                OpMemberDecorate %_struct_23 0 Offset 0
                OpMemberDecorate %_struct_23 0 NonWritable
+               OpDecorate %_ptr_PhysicalStorageBuffer_v2int ArrayStride 8
                OpDecorate %_ptr_PhysicalStorageBuffer_char ArrayStride 1
                OpDecorate %_ptr_PhysicalStorageBuffer_int ArrayStride 4
                OpDecorate %_arr_uint_uint_2_0 ArrayStride 4
-               OpDecorate %_struct_77 Block
-               OpMemberDecorate %_struct_77 0 Offset 0
-               OpMemberDecorate %_struct_77 1 Offset 8
-               OpMemberDecorate %_struct_77 2 Offset 16
-               OpMemberDecorate %_struct_77 3 Offset 20
-               OpMemberDecorate %_struct_77 4 Offset 24
-               OpMemberDecorate %_struct_77 5 Offset 28
-               OpMemberDecorate %_struct_77 6 Offset 32
+               OpDecorate %_struct_74 Block
+               OpMemberDecorate %_struct_74 0 Offset 0
+               OpMemberDecorate %_struct_74 1 Offset 8
+               OpMemberDecorate %_struct_74 2 Offset 16
+               OpMemberDecorate %_struct_74 3 Offset 20
+               OpMemberDecorate %_struct_74 4 Offset 24
+               OpMemberDecorate %_struct_74 5 Offset 28
+               OpMemberDecorate %_struct_74 6 Offset 32
        %void = OpTypeVoid
           %4 = OpTypeFunction %void
       %ulong = OpTypeInt 64 0
@@ -273,14 +272,14 @@ low.kernel.def target<spirv.logical.core> workgroup_size(32, 1, 1) @spirv_raw_bd
     %uint_16 = OpConstant %uint 16
     %uint_32 = OpConstant %uint 32
      %uint_0 = OpConstant %uint 0
-         %68 = OpTypeCooperativeMatrixKHR %char %uint_3 %uint_16 %uint_32 %uint_0
-         %70 = OpTypeCooperativeMatrixKHR %char %uint_3 %uint_32 %uint_16 %uint_1
-         %72 = OpTypeCooperativeMatrixKHR %int %uint_3 %uint_16 %uint_16 %uint_2
+         %65 = OpTypeCooperativeMatrixKHR %char %uint_3 %uint_16 %uint_32 %uint_0
+         %67 = OpTypeCooperativeMatrixKHR %char %uint_3 %uint_32 %uint_16 %uint_1
+         %69 = OpTypeCooperativeMatrixKHR %int %uint_3 %uint_16 %uint_16 %uint_2
    %uint_2_0 = OpConstant %uint 2
 %_arr_uint_uint_2_0 = OpTypeArray %uint %uint_2_0
- %_struct_77 = OpTypeStruct %v2int %v2int %uint %uint %uint %uint %_arr_uint_uint_2_0
-%_ptr_PushConstant__struct_77 = OpTypePointer PushConstant %_struct_77
-          %2 = OpVariable %_ptr_PushConstant__struct_77 PushConstant
+ %_struct_74 = OpTypeStruct %v2int %v2int %uint %uint %uint %uint %_arr_uint_uint_2_0
+%_ptr_PushConstant__struct_74 = OpTypePointer PushConstant %_struct_74
+          %2 = OpVariable %_ptr_PushConstant__struct_74 PushConstant
 %spirv_raw_bda_cooperative_matrix_s8_signed_saturating = OpFunction %void None %4
           %5 = OpLabel
          %12 = OpAccessChain %_ptr_PushConstant_uint %2 %int_6 %int_0
@@ -296,33 +295,30 @@ low.kernel.def target<spirv.logical.core> workgroup_size(32, 1, 1) @spirv_raw_bd
          %30 = OpLoad %uint %29 Aligned 4
          %32 = OpAccessChain %_ptr_PhysicalStorageBuffer_v2int %28 %int_0 %30
  %lhs_buffer = OpLoad %v2int %32 Aligned 8
-         %35 = OpIAdd %uint %30 %uint_1
-         %36 = OpAccessChain %_ptr_PhysicalStorageBuffer_v2int %28 %int_0 %35
- %rhs_buffer = OpLoad %v2int %36 Aligned 8
-         %39 = OpIAdd %uint %30 %uint_2
-         %40 = OpAccessChain %_ptr_PhysicalStorageBuffer_v2int %28 %int_0 %39
-%init_buffer = OpLoad %v2int %40 Aligned 8
-         %43 = OpIAdd %uint %30 %uint_3
-         %44 = OpAccessChain %_ptr_PhysicalStorageBuffer_v2int %28 %int_0 %43
- %out_buffer = OpLoad %v2int %44 Aligned 8
-         %49 = OpBitcast %ulong %lhs_buffer
+         %35 = OpPtrAccessChain %_ptr_PhysicalStorageBuffer_v2int %32 %uint_1
+ %rhs_buffer = OpLoad %v2int %35 Aligned 8
+         %38 = OpPtrAccessChain %_ptr_PhysicalStorageBuffer_v2int %32 %uint_2
+%init_buffer = OpLoad %v2int %38 Aligned 8
+         %41 = OpPtrAccessChain %_ptr_PhysicalStorageBuffer_v2int %32 %uint_3
+ %out_buffer = OpLoad %v2int %41 Aligned 8
+         %46 = OpBitcast %ulong %lhs_buffer
+         %47 = OpIAdd %ulong %46 %byte_offset
+   %lhs_view = OpConvertUToPtr %_ptr_PhysicalStorageBuffer_char %47
+         %49 = OpBitcast %ulong %rhs_buffer
          %50 = OpIAdd %ulong %49 %byte_offset
-   %lhs_view = OpConvertUToPtr %_ptr_PhysicalStorageBuffer_char %50
-         %52 = OpBitcast %ulong %rhs_buffer
-         %53 = OpIAdd %ulong %52 %byte_offset
-   %rhs_view = OpConvertUToPtr %_ptr_PhysicalStorageBuffer_char %53
-         %56 = OpBitcast %ulong %init_buffer
+   %rhs_view = OpConvertUToPtr %_ptr_PhysicalStorageBuffer_char %50
+         %53 = OpBitcast %ulong %init_buffer
+         %54 = OpIAdd %ulong %53 %byte_offset
+  %init_view = OpConvertUToPtr %_ptr_PhysicalStorageBuffer_int %54
+         %56 = OpBitcast %ulong %out_buffer
          %57 = OpIAdd %ulong %56 %byte_offset
-  %init_view = OpConvertUToPtr %_ptr_PhysicalStorageBuffer_int %57
-         %59 = OpBitcast %ulong %out_buffer
-         %60 = OpIAdd %ulong %59 %byte_offset
-   %out_view = OpConvertUToPtr %_ptr_PhysicalStorageBuffer_int %60
+   %out_view = OpConvertUToPtr %_ptr_PhysicalStorageBuffer_int %57
 %input_stride = OpUConvert %uint %input_stride_offset
 %output_stride = OpUConvert %uint %output_stride_offset
-        %lhs = OpCooperativeMatrixLoadKHR %68 %lhs_view %uint_0 %input_stride Aligned 16
-        %rhs = OpCooperativeMatrixLoadKHR %70 %rhs_view %uint_0 %output_stride Aligned 16
-       %init = OpCooperativeMatrixLoadKHR %72 %init_view %uint_0 %output_stride Aligned 16
-     %result = OpCooperativeMatrixMulAddKHR %72 %lhs %rhs %init MatrixASignedComponentsKHR|MatrixBSignedComponentsKHR|MatrixCSignedComponentsKHR|MatrixResultSignedComponentsKHR|SaturatingAccumulationKHR
+        %lhs = OpCooperativeMatrixLoadKHR %65 %lhs_view %uint_0 %input_stride Aligned 16
+        %rhs = OpCooperativeMatrixLoadKHR %67 %rhs_view %uint_0 %output_stride Aligned 16
+       %init = OpCooperativeMatrixLoadKHR %69 %init_view %uint_0 %output_stride Aligned 16
+     %result = OpCooperativeMatrixMulAddKHR %69 %lhs %rhs %init MatrixASignedComponentsKHR|MatrixBSignedComponentsKHR|MatrixCSignedComponentsKHR|MatrixResultSignedComponentsKHR|SaturatingAccumulationKHR
                OpCooperativeMatrixStoreKHR %out_view %result %uint_0 %output_stride Aligned 16
                OpReturn
                OpFunctionEnd
@@ -395,17 +391,18 @@ low.kernel.def target<spirv.logical.core> workgroup_size(32, 1, 1) @spirv_raw_bd
                OpDecorate %_struct_23 Block
                OpMemberDecorate %_struct_23 0 Offset 0
                OpMemberDecorate %_struct_23 0 NonWritable
+               OpDecorate %_ptr_PhysicalStorageBuffer_v2int ArrayStride 8
                OpDecorate %_ptr_PhysicalStorageBuffer_uchar ArrayStride 1
                OpDecorate %_ptr_PhysicalStorageBuffer_uint ArrayStride 4
                OpDecorate %_arr_uint_uint_2_0 ArrayStride 4
-               OpDecorate %_struct_77 Block
-               OpMemberDecorate %_struct_77 0 Offset 0
-               OpMemberDecorate %_struct_77 1 Offset 8
-               OpMemberDecorate %_struct_77 2 Offset 16
-               OpMemberDecorate %_struct_77 3 Offset 20
-               OpMemberDecorate %_struct_77 4 Offset 24
-               OpMemberDecorate %_struct_77 5 Offset 28
-               OpMemberDecorate %_struct_77 6 Offset 32
+               OpDecorate %_struct_74 Block
+               OpMemberDecorate %_struct_74 0 Offset 0
+               OpMemberDecorate %_struct_74 1 Offset 8
+               OpMemberDecorate %_struct_74 2 Offset 16
+               OpMemberDecorate %_struct_74 3 Offset 20
+               OpMemberDecorate %_struct_74 4 Offset 24
+               OpMemberDecorate %_struct_74 5 Offset 28
+               OpMemberDecorate %_struct_74 6 Offset 32
        %void = OpTypeVoid
           %4 = OpTypeFunction %void
       %ulong = OpTypeInt 64 0
@@ -434,14 +431,14 @@ low.kernel.def target<spirv.logical.core> workgroup_size(32, 1, 1) @spirv_raw_bd
     %uint_16 = OpConstant %uint 16
     %uint_32 = OpConstant %uint 32
      %uint_0 = OpConstant %uint 0
-         %68 = OpTypeCooperativeMatrixKHR %uchar %uint_3 %uint_16 %uint_32 %uint_0
-         %70 = OpTypeCooperativeMatrixKHR %uchar %uint_3 %uint_32 %uint_16 %uint_1
-         %72 = OpTypeCooperativeMatrixKHR %uint %uint_3 %uint_16 %uint_16 %uint_2
+         %65 = OpTypeCooperativeMatrixKHR %uchar %uint_3 %uint_16 %uint_32 %uint_0
+         %67 = OpTypeCooperativeMatrixKHR %uchar %uint_3 %uint_32 %uint_16 %uint_1
+         %69 = OpTypeCooperativeMatrixKHR %uint %uint_3 %uint_16 %uint_16 %uint_2
    %uint_2_0 = OpConstant %uint 2
 %_arr_uint_uint_2_0 = OpTypeArray %uint %uint_2_0
- %_struct_77 = OpTypeStruct %v2int %v2int %uint %uint %uint %uint %_arr_uint_uint_2_0
-%_ptr_PushConstant__struct_77 = OpTypePointer PushConstant %_struct_77
-          %2 = OpVariable %_ptr_PushConstant__struct_77 PushConstant
+ %_struct_74 = OpTypeStruct %v2int %v2int %uint %uint %uint %uint %_arr_uint_uint_2_0
+%_ptr_PushConstant__struct_74 = OpTypePointer PushConstant %_struct_74
+          %2 = OpVariable %_ptr_PushConstant__struct_74 PushConstant
 %spirv_raw_bda_cooperative_matrix_u8 = OpFunction %void None %4
           %5 = OpLabel
          %12 = OpAccessChain %_ptr_PushConstant_uint %2 %int_6 %int_0
@@ -457,33 +454,30 @@ low.kernel.def target<spirv.logical.core> workgroup_size(32, 1, 1) @spirv_raw_bd
          %30 = OpLoad %uint %29 Aligned 4
          %32 = OpAccessChain %_ptr_PhysicalStorageBuffer_v2int %28 %int_0 %30
  %lhs_buffer = OpLoad %v2int %32 Aligned 8
-         %35 = OpIAdd %uint %30 %uint_1
-         %36 = OpAccessChain %_ptr_PhysicalStorageBuffer_v2int %28 %int_0 %35
- %rhs_buffer = OpLoad %v2int %36 Aligned 8
-         %39 = OpIAdd %uint %30 %uint_2
-         %40 = OpAccessChain %_ptr_PhysicalStorageBuffer_v2int %28 %int_0 %39
-%init_buffer = OpLoad %v2int %40 Aligned 8
-         %43 = OpIAdd %uint %30 %uint_3
-         %44 = OpAccessChain %_ptr_PhysicalStorageBuffer_v2int %28 %int_0 %43
- %out_buffer = OpLoad %v2int %44 Aligned 8
-         %49 = OpBitcast %ulong %lhs_buffer
+         %35 = OpPtrAccessChain %_ptr_PhysicalStorageBuffer_v2int %32 %uint_1
+ %rhs_buffer = OpLoad %v2int %35 Aligned 8
+         %38 = OpPtrAccessChain %_ptr_PhysicalStorageBuffer_v2int %32 %uint_2
+%init_buffer = OpLoad %v2int %38 Aligned 8
+         %41 = OpPtrAccessChain %_ptr_PhysicalStorageBuffer_v2int %32 %uint_3
+ %out_buffer = OpLoad %v2int %41 Aligned 8
+         %46 = OpBitcast %ulong %lhs_buffer
+         %47 = OpIAdd %ulong %46 %byte_offset
+   %lhs_view = OpConvertUToPtr %_ptr_PhysicalStorageBuffer_uchar %47
+         %49 = OpBitcast %ulong %rhs_buffer
          %50 = OpIAdd %ulong %49 %byte_offset
-   %lhs_view = OpConvertUToPtr %_ptr_PhysicalStorageBuffer_uchar %50
-         %52 = OpBitcast %ulong %rhs_buffer
-         %53 = OpIAdd %ulong %52 %byte_offset
-   %rhs_view = OpConvertUToPtr %_ptr_PhysicalStorageBuffer_uchar %53
-         %56 = OpBitcast %ulong %init_buffer
+   %rhs_view = OpConvertUToPtr %_ptr_PhysicalStorageBuffer_uchar %50
+         %53 = OpBitcast %ulong %init_buffer
+         %54 = OpIAdd %ulong %53 %byte_offset
+  %init_view = OpConvertUToPtr %_ptr_PhysicalStorageBuffer_uint %54
+         %56 = OpBitcast %ulong %out_buffer
          %57 = OpIAdd %ulong %56 %byte_offset
-  %init_view = OpConvertUToPtr %_ptr_PhysicalStorageBuffer_uint %57
-         %59 = OpBitcast %ulong %out_buffer
-         %60 = OpIAdd %ulong %59 %byte_offset
-   %out_view = OpConvertUToPtr %_ptr_PhysicalStorageBuffer_uint %60
+   %out_view = OpConvertUToPtr %_ptr_PhysicalStorageBuffer_uint %57
 %input_stride = OpUConvert %uint %input_stride_offset
 %output_stride = OpUConvert %uint %output_stride_offset
-        %lhs = OpCooperativeMatrixLoadKHR %68 %lhs_view %uint_0 %input_stride Aligned 16
-        %rhs = OpCooperativeMatrixLoadKHR %70 %rhs_view %uint_0 %output_stride Aligned 16
-       %init = OpCooperativeMatrixLoadKHR %72 %init_view %uint_0 %output_stride Aligned 16
-     %result = OpCooperativeMatrixMulAddKHR %72 %lhs %rhs %init
+        %lhs = OpCooperativeMatrixLoadKHR %65 %lhs_view %uint_0 %input_stride Aligned 16
+        %rhs = OpCooperativeMatrixLoadKHR %67 %rhs_view %uint_0 %output_stride Aligned 16
+       %init = OpCooperativeMatrixLoadKHR %69 %init_view %uint_0 %output_stride Aligned 16
+     %result = OpCooperativeMatrixMulAddKHR %69 %lhs %rhs %init
                OpCooperativeMatrixStoreKHR %out_view %result %uint_0 %output_stride Aligned 16
                OpReturn
                OpFunctionEnd
@@ -558,17 +552,18 @@ low.kernel.def target<spirv.logical.core> workgroup_size(32, 1, 1) @spirv_raw_bd
                OpDecorate %_struct_23 Block
                OpMemberDecorate %_struct_23 0 Offset 0
                OpMemberDecorate %_struct_23 0 NonWritable
+               OpDecorate %_ptr_PhysicalStorageBuffer_v2int ArrayStride 8
                OpDecorate %_ptr_PhysicalStorageBuffer_bfloat16 ArrayStride 2
                OpDecorate %_ptr_PhysicalStorageBuffer_float ArrayStride 4
                OpDecorate %_arr_uint_uint_2_0 ArrayStride 4
-               OpDecorate %_struct_77 Block
-               OpMemberDecorate %_struct_77 0 Offset 0
-               OpMemberDecorate %_struct_77 1 Offset 8
-               OpMemberDecorate %_struct_77 2 Offset 16
-               OpMemberDecorate %_struct_77 3 Offset 20
-               OpMemberDecorate %_struct_77 4 Offset 24
-               OpMemberDecorate %_struct_77 5 Offset 28
-               OpMemberDecorate %_struct_77 6 Offset 32
+               OpDecorate %_struct_74 Block
+               OpMemberDecorate %_struct_74 0 Offset 0
+               OpMemberDecorate %_struct_74 1 Offset 8
+               OpMemberDecorate %_struct_74 2 Offset 16
+               OpMemberDecorate %_struct_74 3 Offset 20
+               OpMemberDecorate %_struct_74 4 Offset 24
+               OpMemberDecorate %_struct_74 5 Offset 28
+               OpMemberDecorate %_struct_74 6 Offset 32
        %void = OpTypeVoid
           %4 = OpTypeFunction %void
       %ulong = OpTypeInt 64 0
@@ -597,14 +592,14 @@ low.kernel.def target<spirv.logical.core> workgroup_size(32, 1, 1) @spirv_raw_bd
 %output_stride_offset = OpConstant %ulong 16
     %uint_16 = OpConstant %uint 16
      %uint_0 = OpConstant %uint 0
-         %68 = OpTypeCooperativeMatrixKHR %bfloat16 %uint_3 %uint_16 %uint_16 %uint_0
-         %70 = OpTypeCooperativeMatrixKHR %bfloat16 %uint_3 %uint_16 %uint_16 %uint_1
-         %72 = OpTypeCooperativeMatrixKHR %float %uint_3 %uint_16 %uint_16 %uint_2
+         %65 = OpTypeCooperativeMatrixKHR %bfloat16 %uint_3 %uint_16 %uint_16 %uint_0
+         %67 = OpTypeCooperativeMatrixKHR %bfloat16 %uint_3 %uint_16 %uint_16 %uint_1
+         %69 = OpTypeCooperativeMatrixKHR %float %uint_3 %uint_16 %uint_16 %uint_2
    %uint_2_0 = OpConstant %uint 2
 %_arr_uint_uint_2_0 = OpTypeArray %uint %uint_2_0
- %_struct_77 = OpTypeStruct %v2int %v2int %uint %uint %uint %uint %_arr_uint_uint_2_0
-%_ptr_PushConstant__struct_77 = OpTypePointer PushConstant %_struct_77
-          %2 = OpVariable %_ptr_PushConstant__struct_77 PushConstant
+ %_struct_74 = OpTypeStruct %v2int %v2int %uint %uint %uint %uint %_arr_uint_uint_2_0
+%_ptr_PushConstant__struct_74 = OpTypePointer PushConstant %_struct_74
+          %2 = OpVariable %_ptr_PushConstant__struct_74 PushConstant
 %spirv_raw_bda_cooperative_matrix_bf16 = OpFunction %void None %4
           %5 = OpLabel
          %12 = OpAccessChain %_ptr_PushConstant_uint %2 %int_6 %int_0
@@ -620,33 +615,30 @@ low.kernel.def target<spirv.logical.core> workgroup_size(32, 1, 1) @spirv_raw_bd
          %30 = OpLoad %uint %29 Aligned 4
          %32 = OpAccessChain %_ptr_PhysicalStorageBuffer_v2int %28 %int_0 %30
  %lhs_buffer = OpLoad %v2int %32 Aligned 8
-         %35 = OpIAdd %uint %30 %uint_1
-         %36 = OpAccessChain %_ptr_PhysicalStorageBuffer_v2int %28 %int_0 %35
- %rhs_buffer = OpLoad %v2int %36 Aligned 8
-         %39 = OpIAdd %uint %30 %uint_2
-         %40 = OpAccessChain %_ptr_PhysicalStorageBuffer_v2int %28 %int_0 %39
-%init_buffer = OpLoad %v2int %40 Aligned 8
-         %43 = OpIAdd %uint %30 %uint_3
-         %44 = OpAccessChain %_ptr_PhysicalStorageBuffer_v2int %28 %int_0 %43
- %out_buffer = OpLoad %v2int %44 Aligned 8
-         %49 = OpBitcast %ulong %lhs_buffer
+         %35 = OpPtrAccessChain %_ptr_PhysicalStorageBuffer_v2int %32 %uint_1
+ %rhs_buffer = OpLoad %v2int %35 Aligned 8
+         %38 = OpPtrAccessChain %_ptr_PhysicalStorageBuffer_v2int %32 %uint_2
+%init_buffer = OpLoad %v2int %38 Aligned 8
+         %41 = OpPtrAccessChain %_ptr_PhysicalStorageBuffer_v2int %32 %uint_3
+ %out_buffer = OpLoad %v2int %41 Aligned 8
+         %46 = OpBitcast %ulong %lhs_buffer
+         %47 = OpIAdd %ulong %46 %byte_offset
+   %lhs_view = OpConvertUToPtr %_ptr_PhysicalStorageBuffer_bfloat16 %47
+         %49 = OpBitcast %ulong %rhs_buffer
          %50 = OpIAdd %ulong %49 %byte_offset
-   %lhs_view = OpConvertUToPtr %_ptr_PhysicalStorageBuffer_bfloat16 %50
-         %52 = OpBitcast %ulong %rhs_buffer
-         %53 = OpIAdd %ulong %52 %byte_offset
-   %rhs_view = OpConvertUToPtr %_ptr_PhysicalStorageBuffer_bfloat16 %53
-         %57 = OpBitcast %ulong %init_buffer
+   %rhs_view = OpConvertUToPtr %_ptr_PhysicalStorageBuffer_bfloat16 %50
+         %54 = OpBitcast %ulong %init_buffer
+         %55 = OpIAdd %ulong %54 %byte_offset
+  %init_view = OpConvertUToPtr %_ptr_PhysicalStorageBuffer_float %55
+         %57 = OpBitcast %ulong %out_buffer
          %58 = OpIAdd %ulong %57 %byte_offset
-  %init_view = OpConvertUToPtr %_ptr_PhysicalStorageBuffer_float %58
-         %60 = OpBitcast %ulong %out_buffer
-         %61 = OpIAdd %ulong %60 %byte_offset
-   %out_view = OpConvertUToPtr %_ptr_PhysicalStorageBuffer_float %61
+   %out_view = OpConvertUToPtr %_ptr_PhysicalStorageBuffer_float %58
 %input_stride = OpUConvert %uint %input_stride_offset
 %output_stride = OpUConvert %uint %output_stride_offset
-        %lhs = OpCooperativeMatrixLoadKHR %68 %lhs_view %uint_0 %input_stride Aligned 16
-        %rhs = OpCooperativeMatrixLoadKHR %70 %rhs_view %uint_0 %output_stride Aligned 16
-       %init = OpCooperativeMatrixLoadKHR %72 %init_view %uint_0 %output_stride Aligned 16
-     %result = OpCooperativeMatrixMulAddKHR %72 %lhs %rhs %init
+        %lhs = OpCooperativeMatrixLoadKHR %65 %lhs_view %uint_0 %input_stride Aligned 16
+        %rhs = OpCooperativeMatrixLoadKHR %67 %rhs_view %uint_0 %output_stride Aligned 16
+       %init = OpCooperativeMatrixLoadKHR %69 %init_view %uint_0 %output_stride Aligned 16
+     %result = OpCooperativeMatrixMulAddKHR %69 %lhs %rhs %init
                OpCooperativeMatrixStoreKHR %out_view %result %uint_0 %output_stride Aligned 16
                OpReturn
                OpFunctionEnd

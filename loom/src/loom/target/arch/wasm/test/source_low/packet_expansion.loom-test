@@ -264,3 +264,62 @@ func.def @select_last_packet(%input: buffer, %a: i64, %b: i64) -> (i64, i64) {
   %second = vector.extract %127[1] : vector<2xi64> -> i64
   func.return %first, %second : i64, i64
 }
+
+// ====
+
+// At 24 packets only two stages fit in a static component. After the
+// observable sum, nine stages span several cuts and exceed the eight-op
+// scheduling limit. The square is shared within each round.
+func.def @shared_square(%storage: buffer) -> (i32, i32) {
+  %base = index.constant 0 : offset
+  %words = buffer.view %storage[%base] : buffer -> view<96xi32>
+  %x = vector.load %words[0] : view<96xi32> -> vector<96xi32>
+  %sum = vector.addi %x, %x : vector<96xi32>
+  %head = vector.extract %sum[0] : vector<96xi32> -> i32
+  view.store %head, %words[95] : i32, view<96xi32>
+  %square = vector.muli %sum, %sum : vector<96xi32>
+  %mixed = vector.xori %square, %sum : vector<96xi32>
+  %a = vector.addi %mixed, %square : vector<96xi32>
+  %aa = vector.muli %a, %a : vector<96xi32>
+  %mix_a = vector.xori %aa, %a : vector<96xi32>
+  %b = vector.addi %mix_a, %aa : vector<96xi32>
+  %bb = vector.muli %b, %b : vector<96xi32>
+  %mix_b = vector.xori %bb, %b : vector<96xi32>
+  %result = vector.addi %mix_b, %bb : vector<96xi32>
+  %first = vector.extract %result[0] : vector<96xi32> -> i32
+  %last = vector.extract %result[95] : vector<96xi32> -> i32
+  func.return %first, %last : i32, i32
+}
+
+// ----
+func.def @shared_square(%storage: buffer) -> (i32, i32) {
+  %base = index.constant 0 : offset
+  %words = buffer.view %storage[%base] : buffer -> view<96xi32>
+  %286 = vector.load %words[0] : view<96xi32> -> vector<4xi32>
+  %309 = vector.load %words[92] : view<96xi32> -> vector<4xi32>
+  %20 = vector.addi %286, %286 : vector<4xi32>
+  %66 = vector.addi %309, %309 : vector<4xi32>
+  %head = vector.extract %20[0] : vector<4xi32> -> i32
+  view.store %head, %words[95] : i32, view<96xi32>
+  %68 = vector.muli %20, %20 : vector<4xi32>
+  %91 = vector.muli %66, %66 : vector<4xi32>
+  %93 = vector.xori %68, %20 : vector<4xi32>
+  %94 = vector.addi %93, %68 : vector<4xi32>
+  %95 = vector.muli %94, %94 : vector<4xi32>
+  %96 = vector.xori %95, %94 : vector<4xi32>
+  %97 = vector.addi %96, %95 : vector<4xi32>
+  %98 = vector.muli %97, %97 : vector<4xi32>
+  %99 = vector.xori %98, %97 : vector<4xi32>
+  %100 = vector.addi %99, %98 : vector<4xi32>
+  %277 = vector.xori %91, %66 : vector<4xi32>
+  %278 = vector.addi %277, %91 : vector<4xi32>
+  %279 = vector.muli %278, %278 : vector<4xi32>
+  %280 = vector.xori %279, %278 : vector<4xi32>
+  %281 = vector.addi %280, %279 : vector<4xi32>
+  %282 = vector.muli %281, %281 : vector<4xi32>
+  %283 = vector.xori %282, %281 : vector<4xi32>
+  %284 = vector.addi %283, %282 : vector<4xi32>
+  %first = vector.extract %100[0] : vector<4xi32> -> i32
+  %last = vector.extract %284[3] : vector<4xi32> -> i32
+  func.return %first, %last : i32, i32
+}

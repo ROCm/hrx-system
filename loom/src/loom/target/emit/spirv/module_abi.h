@@ -54,10 +54,12 @@ typedef struct loom_spirv_module_abi_slot_t {
 typedef struct loom_spirv_module_bda_root_t {
   // Module-scope PushConstant root variable ID.
   uint32_t variable_id;
-  // Function-local PhysicalStorageBuffer pointer to the binding table.
-  uint32_t binding_table_pointer_id;
-  // Function-local uint32_t binding-base value loaded from the root.
-  uint32_t binding_base_id;
+  // Two-word device address loaded from each binding.
+  uint32_t address_type_id;
+  // PhysicalStorageBuffer pointer type for an address slot.
+  uint32_t binding_slot_type_id;
+  // Function-local pointer to the first binding visible to this dispatch.
+  uint32_t first_binding_slot_id;
 } loom_spirv_module_bda_root_t;
 
 typedef struct loom_spirv_module_shared_bda_root_t {
@@ -71,6 +73,12 @@ typedef struct loom_spirv_module_shared_bda_root_t {
 typedef struct loom_spirv_module_abi_plan_t {
   // ABI materialization algorithm selected for this function.
   loom_spirv_module_abi_plan_kind_t kind;
+  // Number of HAL binding-table entries required by raw-BDA resources.
+  uint16_t bda_binding_count;
+  // Number of 32-bit HAL inline constants consumed by direct scalar arguments.
+  uint16_t bda_constant_word_count;
+  // Hidden raw-BDA PushConstant root state.
+  loom_spirv_module_bda_root_t bda_root;
   // Materialization slots for low function entry block arguments.
   loom_spirv_module_abi_slot_t* args;
   // Number of entries in args.
@@ -79,12 +87,6 @@ typedef struct loom_spirv_module_abi_plan_t {
   loom_spirv_module_abi_slot_t* results;
   // Number of entries in results.
   iree_host_size_t result_count;
-  // Number of HAL binding-table entries required by raw-BDA resources.
-  uint16_t bda_binding_count;
-  // Number of 32-bit HAL inline constants consumed by direct scalar arguments.
-  uint16_t bda_constant_word_count;
-  // Hidden raw-BDA PushConstant root state.
-  loom_spirv_module_bda_root_t bda_root;
 } loom_spirv_module_abi_plan_t;
 
 typedef struct loom_spirv_module_abi_context_t {
@@ -124,10 +126,10 @@ iree_status_t loom_spirv_module_abi_materialize_entry_args(
 iree_status_t loom_spirv_module_abi_load_bda_reserved_zero(
     loom_spirv_type_context_t* types, uint32_t root_id, uint32_t* out_word_id);
 
-// Addresses entry |index_id| of the read-only published address table.
+// Addresses a read-only table entry as a |slot_type_id| pointer.
 iree_status_t loom_spirv_module_abi_address_slot(
-    loom_spirv_type_context_t* types, uint32_t address_type_id,
-    uint32_t table_id, uint32_t index_id, uint32_t* out_slot_id);
+    loom_spirv_type_context_t* types, uint32_t slot_type_id, uint32_t table_id,
+    uint32_t index_id, uint32_t* out_slot_id);
 
 // Materializes a low.resource operation from the raw-BDA binding table.
 iree_status_t loom_spirv_module_abi_materialize_resource(

@@ -692,14 +692,14 @@ static_assert(sizeof(loom_low_lower_source_memory_byte_offset_materializer_t) ==
               "source-memory byte-offset materializer must be 144 bytes");
 
 typedef struct loom_low_lower_source_memory_address_materializer_t {
-  // Minimum accepted complete address coordinate.
-  int64_t coordinate_minimum;
-  // Maximum accepted complete address coordinate.
-  int64_t coordinate_maximum;
-  // Number of bytes represented by one materialized address coordinate unit.
-  uint32_t coordinate_unit_byte_count;
+  // First permitted displacement in bytes, including the pointee stride.
+  int64_t minimum_byte_offset;
+  // Last permitted displacement in bytes, including the pointee stride.
+  int64_t maximum_byte_offset;
   // Rule-set string reference for the coordinate constant immediate field.
   loom_string_ref_t const_coordinate_immediate_string_ref;
+  // Number of bytes represented by one materialized address coordinate unit.
+  uint16_t coordinate_unit_byte_count;
   // Descriptor ref used to materialize a complete address coordinate constant.
   loom_low_lower_descriptor_ref_t const_coordinate_descriptor_ref;
   // Descriptor ref used to add complete address coordinate values.
@@ -714,6 +714,8 @@ typedef struct loom_low_lower_source_memory_address_materializer_t {
   loom_low_lower_descriptor_ref_t index_to_coordinate_descriptor_ref;
   // Descriptor ref used to materialize the final target address.
   loom_low_lower_descriptor_ref_t address_descriptor_ref;
+  // Optional advance of a materialized address in the same coordinate units.
+  loom_low_lower_descriptor_ref_t advance_address_descriptor_ref;
   // Source-memory value used as the complete-address base.
   uint8_t base_kind;
   // Semantic source type carried by materialized address coordinates.

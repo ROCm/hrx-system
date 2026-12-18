@@ -346,14 +346,6 @@ static bool loom_low_lower_rule_source_memory_address_input_matches(
   return scalar_type == LOOM_SCALAR_TYPE_OFFSET;
 }
 
-static bool loom_low_lower_rule_source_memory_address_facts_fit_byte_range(
-    loom_value_facts_t facts, int64_t minimum_byte_offset,
-    int64_t maximum_byte_offset) {
-  return !loom_value_facts_is_float(facts) &&
-         facts.range_lo >= minimum_byte_offset &&
-         facts.range_hi <= maximum_byte_offset;
-}
-
 static bool loom_low_lower_rule_emit_materializes_source_memory_address(
     const loom_low_lower_rule_set_t* rule_set,
     const loom_low_lower_emit_t* emit) {
@@ -392,23 +384,24 @@ loom_low_lower_rule_source_memory_address_rejection(
 
   const int64_t coordinate_unit_byte_count =
       address_materializer->coordinate_unit_byte_count;
-  int64_t minimum_byte_offset = 0;
-  int64_t maximum_byte_offset = 0;
-  if (coordinate_unit_byte_count <= 0 ||
-      !iree_checked_mul_i64(address_materializer->coordinate_minimum,
-                            coordinate_unit_byte_count, &minimum_byte_offset) ||
-      !iree_checked_mul_i64(address_materializer->coordinate_maximum,
-                            coordinate_unit_byte_count, &maximum_byte_offset) ||
-      access->static_byte_offset % coordinate_unit_byte_count != 0) {
+  if (access->static_byte_offset % coordinate_unit_byte_count != 0) {
     return LOOM_LOW_SOURCE_MEMORY_REJECTION_REASON_ADDRESS_MATERIALIZATION;
   }
 
-  const loom_value_facts_t complete_byte_facts =
-      loom_low_source_memory_dynamic_offset_facts(access,
-                                                  access->static_byte_offset);
-  if (!loom_low_lower_rule_source_memory_address_facts_fit_byte_range(
-          complete_byte_facts, minimum_byte_offset, maximum_byte_offset)) {
-    return LOOM_LOW_SOURCE_MEMORY_REJECTION_REASON_ADDRESS_MATERIALIZATION;
+  // An unrestricted address carrier admits modular arithmetic. A bounded
+  // recipe needs only the translated interval, with neither endpoint wrapping.
+  if (address_materializer->minimum_byte_offset != INT64_MIN ||
+      address_materializer->maximum_byte_offset != INT64_MAX) {
+    int64_t minimum = 0;
+    int64_t maximum = 0;
+    if (!iree_checked_add_i64(access->dynamic_byte_facts.range_lo,
+                              access->static_byte_offset, &minimum) ||
+        !iree_checked_add_i64(access->dynamic_byte_facts.range_hi,
+                              access->static_byte_offset, &maximum) ||
+        minimum < address_materializer->minimum_byte_offset ||
+        maximum > address_materializer->maximum_byte_offset) {
+      return LOOM_LOW_SOURCE_MEMORY_REJECTION_REASON_ADDRESS_MATERIALIZATION;
+    }
   }
 
   const loom_value_id_t base = loom_low_lower_rule_source_memory_address_base(

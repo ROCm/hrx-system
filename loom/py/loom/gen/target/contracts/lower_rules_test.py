@@ -2996,8 +2996,8 @@ def test_source_memory_rows_split_complete_address_materializer() -> None:
     assert (".base_kind = LOOM_LOW_LOWER_SOURCE_MEMORY_ADDRESS_BASE_VIEW") in materializer_fields
     assert (".coordinate_type = LOOM_LOW_LOWER_SOURCE_MEMORY_ADDRESS_COORDINATE_INDEX") in materializer_fields
     assert ".coordinate_unit_byte_count = 4" in materializer_fields
-    assert ".coordinate_minimum = INT64_C(0)" in materializer_fields
-    assert ".coordinate_maximum = INT64_C(2147483647)" in materializer_fields
+    assert ".minimum_byte_offset = INT64_C(0)" in materializer_fields
+    assert ".maximum_byte_offset = INT64_C(8589934588)" in materializer_fields
     assert ".const_coordinate_descriptor_ref = 0" in materializer_fields
     assert (".const_coordinate_immediate_string_ref = TEST_STRING_I32_VALUE") in materializer_fields
     assert ".add_coordinate_descriptor_ref = 1" in materializer_fields

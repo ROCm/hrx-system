@@ -144,6 +144,11 @@ def storage_buffer_address_materializer(
             -(2**31 // stride),
             (2**31 - 1) // stride,
             _storage_buffer_address_diagnostic(),
+            advance_address=(
+                f"spirv.op_ptr_access_chain.storage_buffer.{scalar.suffix}.element_index"
+                if stride > 1
+                else None
+            ),
         )
     # Native-width byte arithmetic preserves the complete coordinate even
     # when conservative range analysis cannot bound a loop-carried base.
@@ -318,6 +323,8 @@ def _element_address_materializer(
     minimum: int,
     maximum: int,
     diagnostic: GuardDiagnostic,
+    *,
+    advance_address: str | None = None,
 ) -> SourceMemoryAddressMaterializer:
     return SourceMemoryAddressMaterializer(
         const_coordinate=logical_core_descriptor("spirv.op_constant.i32"),
@@ -335,6 +342,9 @@ def _element_address_materializer(
             )
         ),
         address=logical_core_descriptor(address),
+        advance_address=(
+            logical_core_descriptor(advance_address) if advance_address else None
+        ),
         base=base,
         coordinate_type=SourceMemoryAddressCoordinateType.INDEX,
         coordinate_unit_byte_count=stride,

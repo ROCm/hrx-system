@@ -206,6 +206,9 @@ typedef struct loom_target_vector_packet_policy_t {
   uint8_t native_lane_count_count;
   // Number of entries in |structural_lane_limits|.
   uint8_t structural_lane_limit_count;
+  // Maximum operations per packet when scheduling independently admitted
+  // components together. Zero keeps their original insertion points.
+  uint8_t maximum_joined_packet_op_count;
 } loom_target_vector_packet_policy_t;
 
 // Returns true when a static vector exceeds either the policy's aggregate bit

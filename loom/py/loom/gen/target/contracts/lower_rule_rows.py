@@ -546,8 +546,8 @@ def source_memory_address_materializer_row(
 ) -> list[str]:
     return [
         _source_memory_integer_conversion_rows(descriptor_refs, row.integer_conversions, conversion_immediate_string_refs),
-        f".coordinate_minimum = {_c_i64_literal(row.coordinate_minimum)}",
-        f".coordinate_maximum = {_c_i64_literal(row.coordinate_maximum)}",
+        f".minimum_byte_offset = {_c_i64_literal(row.minimum_byte_offset)}",
+        f".maximum_byte_offset = {_c_i64_literal(row.maximum_byte_offset)}",
         f".coordinate_unit_byte_count = {row.coordinate_unit_byte_count}",
         f".const_coordinate_immediate_string_ref = {immediate_string_ref}",
         f".const_coordinate_descriptor_ref = {_descriptor_ref_index(descriptor_refs, row.const_coordinate)}",
@@ -557,6 +557,7 @@ def source_memory_address_materializer_row(
         f".shl_coordinate_descriptor_ref = {_descriptor_ref_index(descriptor_refs, row.shl_coordinate)}",
         f".index_to_coordinate_descriptor_ref = {_descriptor_ref_index(descriptor_refs, row.index_to_coordinate)}",
         f".address_descriptor_ref = {_descriptor_ref_index(descriptor_refs, row.address)}",
+        f".advance_address_descriptor_ref = {_descriptor_ref_index(descriptor_refs, row.advance_address)}",
         f".base_kind = {lower_rule_spelling.SOURCE_MEMORY_ADDRESS_BASE_C_NAMES[row.base]}",
         f".coordinate_type = {lower_rule_spelling.SOURCE_MEMORY_ADDRESS_COORDINATE_TYPE_C_NAMES[row.coordinate_type]}",
     ]
@@ -594,6 +595,7 @@ def descriptor_ref_keys(table: CompiledLowerRuleSet, source_contract: ContractFr
                     materializer.shl_coordinate,
                     materializer.index_to_coordinate,
                     materializer.address,
+                    materializer.advance_address,
                     *(conversion.descriptor for conversion in materializer.integer_conversions),
                 )
                 if descriptor is not None

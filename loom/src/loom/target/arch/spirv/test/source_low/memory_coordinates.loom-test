@@ -181,3 +181,105 @@ low.func.def target<spirv.logical.core>(@storage) abi(shader_entry_point) @biase
   OpStore.storage_buffer.u8 %26, %23
   return
 }
+
+// ====
+
+// Both origins share a signed row and a large common bias. The upper
+// packet is used first. The step is one 16-byte packet on each distinct
+// pointer, even on this target without 64-bit integer arithmetic.
+spirv.target<vulkan1_3_glsl450> @storage {contract_feature_bits = 6}
+
+func.def target(@storage) @descending_packets(%source: buffer, %target: buffer, %row: index) where [range(%row, -4096, 7)] {
+  %start = index.constant 0 : offset
+  %read = buffer.view %source[%start] : buffer -> view<16420xi32>
+  %write = buffer.view %target[%start] : buffer -> view<16420xi32>
+  %width = index.constant 4 : index
+  %origin = index.mul %row, %width : index
+  %bias = index.constant 16384 : index
+  %lower = index.add %origin, %bias : index
+  %upper = index.add %lower, %width : index
+  %last = vector.load %read[%upper] : view<16420xi32> -> vector<4xi32>
+  vector.store %last, %write[%upper] : vector<4xi32>, view<16420xi32>
+  %first = vector.load %read[%lower] : view<16420xi32> -> vector<4xi32>
+  vector.store %first, %write[%lower] : vector<4xi32>, view<16420xi32>
+  func.return
+}
+
+// ----
+spirv.target<vulkan1_3_glsl450> @storage {contract_feature_bits = 6}
+
+low.func.def target<spirv.logical.core>(@storage) abi(shader_entry_point) @descending_packets(%source: reg<spirv.ptr.storage_buffer>, %target: reg<spirv.ptr.storage_buffer>, %row: reg<spirv.id : index>) where [range(%row, -4096, 7)] asm {
+  %16 = OpConstant.i32 4096 : reg<spirv.id : index>
+  %17 = OpIAdd %row, %16 : reg<spirv.id : index>
+  %18 = OpPtrAccessChain.storage_buffer.v4i32.address_index %source, %17
+  %19 = OpConstant.i32 1 : reg<spirv.id : index>
+  %20 = OpPtrAccessChain.storage_buffer.v4i32.element_index %18, %19
+  %last = OpLoad.storage_buffer.v4i32 %20 : reg<spirv.id : vector<4xi32>>
+  %22 = OpPtrAccessChain.storage_buffer.v4i32.address_index %target, %17
+  %23 = OpPtrAccessChain.storage_buffer.v4i32.element_index %22, %19
+  OpStore.storage_buffer.v4i32 %23, %last
+  %first = OpLoad.storage_buffer.v4i32 %18 : reg<spirv.id : vector<4xi32>>
+  OpStore.storage_buffer.v4i32 %22, %first
+  return
+}
+
+// ====
+
+// The destination's final byte position fits in [0, 2^31 - 4]. The
+// reference at the source's smaller bias could precede the destination.
+spirv.target<vulkan1_3_glsl450> @storage {contract_feature_bits = 6}
+
+func.def target(@storage) @signed_origin(%interior: buffer, %destination: buffer, %word: index) where [range(%word, -1, 536870910)] {
+  %start = index.constant 0 : offset
+  %stride = index.constant 4 : index
+  %offset = index.mul %word, %stride : index
+  %read = buffer.view %interior[%offset] : buffer -> view<1xi32>
+  %write = buffer.view %destination[%start] : buffer -> view<536870912xi32>
+  %value = view.load %read[0] : view<1xi32> -> i32
+  %advance = index.constant 1 : index
+  %position = index.add %word, %advance : index
+  view.store %value, %write[%position] : i32, view<536870912xi32>
+  func.return
+}
+
+// ----
+spirv.target<vulkan1_3_glsl450> @storage {contract_feature_bits = 6}
+
+low.func.def target<spirv.logical.core>(@storage) abi(shader_entry_point) @signed_origin(%interior: reg<spirv.ptr.storage_buffer>, %destination: reg<spirv.ptr.storage_buffer>, %word: reg<spirv.id : index>) where [range(%word, -1, 536870910)] asm {
+  %14 = OpPtrAccessChain.storage_buffer.i32.address_index %interior, %word
+  %value = OpLoad.storage_buffer.i32 %14
+  %16 = OpConstant.i32 1 : reg<spirv.id : index>
+  %17 = OpIAdd %word, %16 : reg<spirv.id : index>
+  %18 = OpPtrAccessChain.storage_buffer.i32.address_index %destination, %17
+  OpStore.storage_buffer.i32 %18, %value
+  return
+}
+
+// ====
+
+// A transported view can begin before the allocation. Only the final
+// element is known accessible, even though all indices are nonnegative.
+spirv.target<vulkan1_3_glsl450> @storage {contract_feature_bits = 6}
+
+func.def target(@storage) @displaced_view(%input: view<32xi32>, %output: buffer, %index: index) where [range(%index, 0, 15)] {
+  %start = index.constant 0 : offset
+  %write = buffer.view %output[%start] : buffer -> view<16xi32>
+  %bias = index.constant 16 : index
+  %position = index.add %index, %bias : index
+  %value = view.load %input[%position] : view<32xi32> -> i32
+  view.store %value, %write[%index] : i32, view<16xi32>
+  func.return
+}
+
+// ----
+spirv.target<vulkan1_3_glsl450> @storage {contract_feature_bits = 6}
+
+low.func.def target<spirv.logical.core>(@storage) abi(shader_entry_point) @displaced_view(%input: reg<spirv.ptr.storage_buffer>, %output: reg<spirv.ptr.storage_buffer>, %index: reg<spirv.id : index>) where [range(%index, 0, 15)] asm {
+  %11 = OpConstant.i32 16 : reg<spirv.id : index>
+  %12 = OpIAdd %index, %11 : reg<spirv.id : index>
+  %13 = OpPtrAccessChain.storage_buffer.i32.address_index %input, %12
+  %value = OpLoad.storage_buffer.i32 %13
+  %15 = OpPtrAccessChain.storage_buffer.i32.address_index %output, %index
+  OpStore.storage_buffer.i32 %15, %value
+  return
+}

@@ -63,19 +63,20 @@ kernel.def target(@target) @vector_float_rounding_snapshot() {
                OpDecorate %_struct_17 Block
                OpMemberDecorate %_struct_17 0 Offset 0
                OpMemberDecorate %_struct_17 0 NonWritable
+               OpDecorate %_ptr_PhysicalStorageBuffer_v2int ArrayStride 8
                OpDecorate %_ptr_PhysicalStorageBuffer_v4float ArrayStride 16
                OpDecorate %_ptr_PhysicalStorageBuffer_float ArrayStride 4
                OpDecorate %product NoContraction
                OpDecorate %next NoContraction
                OpDecorate %_arr_uint_uint_1_0 ArrayStride 4
-               OpDecorate %_struct_73 Block
-               OpMemberDecorate %_struct_73 0 Offset 0
-               OpMemberDecorate %_struct_73 1 Offset 8
-               OpMemberDecorate %_struct_73 2 Offset 16
-               OpMemberDecorate %_struct_73 3 Offset 20
-               OpMemberDecorate %_struct_73 4 Offset 24
-               OpMemberDecorate %_struct_73 5 Offset 28
-               OpMemberDecorate %_struct_73 6 Offset 32
+               OpDecorate %_struct_71 Block
+               OpMemberDecorate %_struct_71 0 Offset 0
+               OpMemberDecorate %_struct_71 1 Offset 8
+               OpMemberDecorate %_struct_71 2 Offset 16
+               OpMemberDecorate %_struct_71 3 Offset 20
+               OpMemberDecorate %_struct_71 4 Offset 24
+               OpMemberDecorate %_struct_71 5 Offset 28
+               OpMemberDecorate %_struct_71 6 Offset 32
        %void = OpTypeVoid
           %4 = OpTypeFunction %void
         %int = OpTypeInt 32 1
@@ -102,9 +103,9 @@ kernel.def target(@target) @vector_float_rounding_snapshot() {
        %bool = OpTypeBool
    %uint_1_0 = OpConstant %uint 1
 %_arr_uint_uint_1_0 = OpTypeArray %uint %uint_1_0
- %_struct_73 = OpTypeStruct %v2int %v2int %uint %uint %uint %uint %_arr_uint_uint_1_0
-%_ptr_PushConstant__struct_73 = OpTypePointer PushConstant %_struct_73
-          %2 = OpVariable %_ptr_PushConstant__struct_73 PushConstant
+ %_struct_71 = OpTypeStruct %v2int %v2int %uint %uint %uint %uint %_arr_uint_uint_1_0
+%_ptr_PushConstant__struct_71 = OpTypePointer PushConstant %_struct_71
+          %2 = OpVariable %_ptr_PushConstant__struct_71 PushConstant
 %vector_float_rounding_snapshot = OpFunction %void None %4
           %5 = OpLabel
          %11 = OpAccessChain %_ptr_PushConstant_uint %2 %int_6 %int_0
@@ -117,47 +118,45 @@ kernel.def target(@target) @vector_float_rounding_snapshot() {
          %24 = OpLoad %uint %23 Aligned 4
          %26 = OpAccessChain %_ptr_PhysicalStorageBuffer_v2int %22 %int_0 %24
 %input_aligned = OpLoad %v2int %26 Aligned 8
-         %29 = OpIAdd %uint %24 %uint_1
-         %30 = OpAccessChain %_ptr_PhysicalStorageBuffer_v2int %22 %int_0 %29
-%bias_aligned = OpLoad %v2int %30 Aligned 8
-         %33 = OpIAdd %uint %24 %uint_2
-         %34 = OpAccessChain %_ptr_PhysicalStorageBuffer_v2int %22 %int_0 %33
-%output_aligned = OpLoad %v2int %34 Aligned 8
-         %42 = OpBitcast %_ptr_PhysicalStorageBuffer_v4float %input_aligned
-         %41 = OpPtrAccessChain %_ptr_PhysicalStorageBuffer_v4float %42 %begin
-     %loaded = OpLoad %v4float %41 Aligned 4
-         %45 = OpBitcast %_ptr_PhysicalStorageBuffer_v4float %bias_aligned
-         %44 = OpPtrAccessChain %_ptr_PhysicalStorageBuffer_v4float %45 %begin
-    %initial = OpLoad %v4float %44 Aligned 4
-         %50 = OpBitcast %_ptr_PhysicalStorageBuffer_float %input_aligned
-         %49 = OpPtrAccessChain %_ptr_PhysicalStorageBuffer_float %50 %begin
-               OpStore %49 %replacement Aligned 4
+         %29 = OpPtrAccessChain %_ptr_PhysicalStorageBuffer_v2int %26 %uint_1
+%bias_aligned = OpLoad %v2int %29 Aligned 8
+         %32 = OpPtrAccessChain %_ptr_PhysicalStorageBuffer_v2int %26 %uint_2
+%output_aligned = OpLoad %v2int %32 Aligned 8
+         %40 = OpBitcast %_ptr_PhysicalStorageBuffer_v4float %input_aligned
+         %39 = OpPtrAccessChain %_ptr_PhysicalStorageBuffer_v4float %40 %begin
+     %loaded = OpLoad %v4float %39 Aligned 4
+         %43 = OpBitcast %_ptr_PhysicalStorageBuffer_v4float %bias_aligned
+         %42 = OpPtrAccessChain %_ptr_PhysicalStorageBuffer_v4float %43 %begin
+    %initial = OpLoad %v4float %42 Aligned 4
+         %48 = OpBitcast %_ptr_PhysicalStorageBuffer_float %input_aligned
+         %47 = OpPtrAccessChain %_ptr_PhysicalStorageBuffer_float %48 %begin
+               OpStore %47 %replacement Aligned 4
     %product = OpFMul %v4float %loaded %loaded
-         %53 = OpSLessThan %bool %begin %count
-         %54 = OpISub %int %count %begin
-         %55 = OpULessThan %bool %step %54
-         %56 = OpISub %int %count %step
-         %57 = OpSelect %int %55 %56 %begin
-               OpSelectionMerge %62 None
-               OpBranchConditional %53 %58 %62
-         %58 = OpLabel
-  %iteration = OpPhi %int %begin %5 %63 %61
-%accumulator = OpPhi %v4float %initial %5 %next %61
-               OpLoopMerge %60 %61 None
+         %51 = OpSLessThan %bool %begin %count
+         %52 = OpISub %int %count %begin
+         %53 = OpULessThan %bool %step %52
+         %54 = OpISub %int %count %step
+         %55 = OpSelect %int %53 %54 %begin
+               OpSelectionMerge %60 None
+               OpBranchConditional %51 %56 %60
+         %56 = OpLabel
+  %iteration = OpPhi %int %begin %5 %61 %59
+%accumulator = OpPhi %v4float %initial %5 %next %59
+               OpLoopMerge %58 %59 None
+               OpBranch %57
+         %57 = OpLabel
+       %next = OpFAdd %v4float %product %accumulator
                OpBranch %59
          %59 = OpLabel
-       %next = OpFAdd %v4float %product %accumulator
-               OpBranch %61
-         %61 = OpLabel
-         %64 = OpSLessThan %bool %iteration %57
-         %63 = OpIAdd %int %iteration %step
-               OpBranchConditional %64 %58 %60
+         %62 = OpSLessThan %bool %iteration %55
+         %61 = OpIAdd %int %iteration %step
+               OpBranchConditional %62 %56 %58
+         %58 = OpLabel
+               OpBranch %60
          %60 = OpLabel
-               OpBranch %62
-         %62 = OpLabel
-      %total = OpPhi %v4float %initial %5 %next %60
-         %70 = OpBitcast %_ptr_PhysicalStorageBuffer_v4float %output_aligned
-         %69 = OpPtrAccessChain %_ptr_PhysicalStorageBuffer_v4float %70 %begin
-               OpStore %69 %total Aligned 4
+      %total = OpPhi %v4float %initial %5 %next %58
+         %68 = OpBitcast %_ptr_PhysicalStorageBuffer_v4float %output_aligned
+         %67 = OpPtrAccessChain %_ptr_PhysicalStorageBuffer_v4float %68 %begin
+               OpStore %67 %total Aligned 4
                OpReturn
                OpFunctionEnd

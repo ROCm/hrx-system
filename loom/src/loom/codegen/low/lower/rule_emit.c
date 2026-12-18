@@ -193,9 +193,9 @@ static iree_status_t loom_low_lower_rule_low_value(
       IREE_ASSERT(source_memory != NULL);
       IREE_ASSERT(source_memory_access != NULL);
       IREE_ASSERT_EQ(value_ref->materializer_index, 0);
-      loom_low_lower_rule_coordinate_binding_t* binding =
+      loom_low_lower_rule_address_binding_t* binding =
           (resolved_emit->materializer_mask & (UINT64_C(1) << operand_ordinal))
-              ? (loom_low_lower_rule_coordinate_binding_t*)
+              ? (loom_low_lower_rule_address_binding_t*)
                     loom_low_lower_resolved_emit_materializer(resolved_emit,
                                                               operand_ordinal)
               : NULL;

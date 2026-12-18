@@ -20,6 +20,7 @@ from loom.target.low_descriptors import Descriptor, OperandRole
 _I64_MIN = -(2**63)
 _I64_MAX = 2**63 - 1
 _U32_MAX = 2**32 - 1
+_U16_MAX = 2**16 - 1
 _U8_MAX = 2**8 - 1
 
 
@@ -166,11 +167,22 @@ class SourceMemoryAddressMaterializer:
     # The accepted coordinate range bounds the sum in the unsigned carrier.
     # Use this add only with a nonnegative accumulator and positive bias.
     add_coordinate_nuw: Descriptor | None = None
+    # Advances an already materialized address by a nonnegative distance
+    # in coordinate units. Requires the same features as address.
+    advance_address: Descriptor | None = None
     shl_coordinate: Descriptor | None = None
     index_to_coordinate: Descriptor | None = None
     integer_conversions: tuple[SourceMemoryIntegerConversion, ...] = ()
     const_coordinate_immediate: str = "value"
     diagnostic: GuardDiagnostic | None = None
+
+    @property
+    def minimum_byte_offset(self) -> int:
+        return self.coordinate_minimum * self.coordinate_unit_byte_count
+
+    @property
+    def maximum_byte_offset(self) -> int:
+        return self.coordinate_maximum * self.coordinate_unit_byte_count
 
     def __post_init__(self) -> None:
         if not isinstance(self.base, SourceMemoryAddressBase):
@@ -185,22 +197,33 @@ class SourceMemoryAddressMaterializer:
                 "source-memory address coordinate type must be a "
                 "SourceMemoryAddressCoordinateType"
             )
-        if not 0 < self.coordinate_unit_byte_count <= _U32_MAX:
+        if not 0 < self.coordinate_unit_byte_count <= _U16_MAX:
             raise ValueError(
                 "source-memory address coordinate unit byte count must fit in a "
-                "positive u32"
+                "positive u16"
             )
-        if not _I64_MIN <= self.coordinate_minimum <= _I64_MAX:
-            raise ValueError("source-memory address minimum coordinate must fit in i64")
-        if not _I64_MIN <= self.coordinate_maximum <= _I64_MAX:
-            raise ValueError("source-memory address maximum coordinate must fit in i64")
-        if self.coordinate_minimum > self.coordinate_maximum:
-            raise ValueError("source-memory address coordinate range is empty")
         if (
             self.coordinate_type == SourceMemoryAddressCoordinateType.OFFSET
             and self.coordinate_unit_byte_count != 1
         ):
             raise ValueError("offset-coordinate source-memory addresses use byte units")
+        minimum = self.minimum_byte_offset
+        maximum = self.maximum_byte_offset
+        if minimum > maximum:
+            raise ValueError("source-memory address coordinate range is empty")
+        if minimum < _I64_MIN or maximum > _I64_MAX:
+            raise ValueError("source-memory address byte range must fit in i64")
+        advance = self.advance_address
+        if advance is not None:
+            # An unrestricted carrier admits a wrapping sum. A pointer step
+            # needs a bounded sum and must accept every distance down to zero.
+            bounded = (minimum, maximum) != (_I64_MIN, _I64_MAX)
+            if not bounded or not minimum <= 0 <= maximum:
+                raise ValueError(
+                    "address advance requires a bounded range containing zero"
+                )
+            if advance.feature_mask_words != self.address.feature_mask_words:
+                raise ValueError("address advance must share the address features")
         if (
             self.coordinate_type == SourceMemoryAddressCoordinateType.INDEX
             and self.index_to_coordinate is not None
