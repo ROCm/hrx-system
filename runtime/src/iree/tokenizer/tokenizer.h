@@ -8,6 +8,7 @@
 #define IREE_TOKENIZER_TOKENIZER_H_
 
 #include "iree/base/api.h"
+#include "iree/tokenizer/piece.h"
 #include "iree/tokenizer/postprocessor.h"
 #include "iree/tokenizer/special_tokens.h"
 #include "iree/tokenizer/types.h"
@@ -231,6 +232,8 @@ typedef struct iree_tokenizer_builder_t {
   // Larger values amortize vtable overhead but use more state storage.
   // Initialized to IREE_TOKENIZER_DEFAULT_STRING_BATCH_SIZE.
   iree_host_size_t string_batch_size;
+  // Optional whitespace policy for ordinary pieces between added tokens.
+  iree_tokenizer_piece_normalizer_t piece_normalizer;
 } iree_tokenizer_builder_t;
 
 // Initializes a builder (stack-allocated by caller).

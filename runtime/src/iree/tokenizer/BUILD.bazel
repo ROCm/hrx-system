@@ -50,6 +50,12 @@ iree_runtime_cc_library(
 )
 
 iree_runtime_cc_library(
+    name = "piece",
+    hdrs = ["piece.h"],
+    deps = ["//runtime/src/iree/base"],
+)
+
+iree_runtime_cc_library(
     name = "postprocessor",
     srcs = ["postprocessor.c"],
     hdrs = ["postprocessor.h"],
@@ -117,6 +123,8 @@ iree_runtime_cc_library(
     name = "tokenizer",
     srcs = [
         "decode.c",
+        "piece_state.c",
+        "piece_state.h",
         "tokenizer.c",
         "tokenizer_instance.h",
     ],
@@ -126,6 +134,7 @@ iree_runtime_cc_library(
         ":decoder",
         ":model",
         ":normalizer",
+        ":piece",
         ":postprocessor",
         ":segmenter",
         ":special_tokens",

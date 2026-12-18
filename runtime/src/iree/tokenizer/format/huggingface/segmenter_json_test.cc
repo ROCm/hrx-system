@@ -23,14 +23,14 @@ class SegmenterJsonTest : public ::testing::Test {
 //===----------------------------------------------------------------------===//
 
 TEST_F(SegmenterJsonTest, NullPreTokenizer) {
-  info_.flags = IREE_TOKENIZER_HUGGINGFACE_PRE_TOKENIZER_FLAG_METASPACE_REPLACE;
-  info_.metaspace_replacement = '#';
+  info_.flags = IREE_TOKENIZER_HUGGINGFACE_PRE_TOKENIZER_FLAG_BYTE_LEVEL;
+  info_.piece_normalizer.replacement = '#';
   iree_tokenizer_segmenter_t* segmenter = nullptr;
   IREE_ASSERT_OK(iree_tokenizer_huggingface_parse_segmenter(
       IREE_SV("null"), allocator_, &segmenter, &info_));
   EXPECT_EQ(segmenter, nullptr);
   EXPECT_EQ(info_.flags, IREE_TOKENIZER_HUGGINGFACE_PRE_TOKENIZER_FLAG_NONE);
-  EXPECT_EQ(info_.metaspace_replacement, 0u);
+  EXPECT_EQ(info_.piece_normalizer.replacement, 0u);
 }
 
 //===----------------------------------------------------------------------===//
@@ -133,66 +133,29 @@ TEST_F(SegmenterJsonTest, MetaspaceMissingReplacementError) {
           IREE_SV(R"({"type":"Metaspace"})"), allocator_, &segmenter, &info_));
 }
 
-TEST_F(SegmenterJsonTest, MetaspaceWithReplacement) {
-  iree_tokenizer_segmenter_t* segmenter = nullptr;
-  IREE_ASSERT_OK(iree_tokenizer_huggingface_parse_segmenter(
-      IREE_SV(R"({"type":"Metaspace","replacement":"\u2581"})"), allocator_,
-      &segmenter, &info_));
-  EXPECT_NE(segmenter, nullptr);
-  iree_tokenizer_segmenter_free(segmenter);
-}
-
-TEST_F(SegmenterJsonTest, MetaspaceSplitFalse) {
-  iree_tokenizer_segmenter_t* segmenter = nullptr;
-  IREE_ASSERT_OK(iree_tokenizer_huggingface_parse_segmenter(
-      IREE_SV(R"({"type":"Metaspace","replacement":"\u2581","split":false})"),
-      allocator_, &segmenter, &info_));
-  EXPECT_NE(segmenter, nullptr);
-  iree_tokenizer_segmenter_free(segmenter);
-}
-
-TEST_F(SegmenterJsonTest, MetaspaceSplitTrue) {
-  iree_tokenizer_segmenter_t* segmenter = nullptr;
-  IREE_ASSERT_OK(iree_tokenizer_huggingface_parse_segmenter(
-      IREE_SV(R"({"type":"Metaspace","replacement":"\u2581","split":true})"),
-      allocator_, &segmenter, &info_));
-  EXPECT_NE(segmenter, nullptr);
-  iree_tokenizer_segmenter_free(segmenter);
-}
-
 TEST_F(SegmenterJsonTest, MetaspaceFullConfig) {
-  // All fields (Mistral-style config). prepend_scheme="first" sets PREPEND,
-  // and all Metaspace configs set REPLACE.
   iree_tokenizer_segmenter_t* segmenter = nullptr;
   IREE_ASSERT_OK(iree_tokenizer_huggingface_parse_segmenter(
       IREE_SV(R"({"type":"Metaspace","replacement":"\u2581",)"
               R"("prepend_scheme":"first","split":false})"),
       allocator_, &segmenter, &info_));
-  EXPECT_NE(segmenter, nullptr);
-  EXPECT_TRUE(iree_any_bit_set(
-      info_.flags,
-      IREE_TOKENIZER_HUGGINGFACE_PRE_TOKENIZER_FLAG_METASPACE_PREPEND));
-  EXPECT_TRUE(iree_any_bit_set(
-      info_.flags,
-      IREE_TOKENIZER_HUGGINGFACE_PRE_TOKENIZER_FLAG_METASPACE_REPLACE));
+  EXPECT_EQ(segmenter, nullptr);
+  EXPECT_EQ(info_.piece_normalizer.prepend, IREE_TOKENIZER_PREPEND_FIRST);
+  EXPECT_EQ(info_.piece_normalizer.whitespace,
+            IREE_TOKENIZER_WHITESPACE_ONLY_SPACE);
   iree_tokenizer_segmenter_free(segmenter);
 }
 
 TEST_F(SegmenterJsonTest, MetaspacePrependNever) {
-  // prepend_scheme="never" does not set the prepend flag, but REPLACE is
-  // always set for any Metaspace pre_tokenizer.
   iree_tokenizer_segmenter_t* segmenter = nullptr;
   IREE_ASSERT_OK(iree_tokenizer_huggingface_parse_segmenter(
       IREE_SV(R"({"type":"Metaspace","replacement":"\u2581",)"
               R"("prepend_scheme":"never","split":true})"),
       allocator_, &segmenter, &info_));
   EXPECT_NE(segmenter, nullptr);
-  EXPECT_FALSE(iree_any_bit_set(
-      info_.flags,
-      IREE_TOKENIZER_HUGGINGFACE_PRE_TOKENIZER_FLAG_METASPACE_PREPEND));
-  EXPECT_TRUE(iree_any_bit_set(
-      info_.flags,
-      IREE_TOKENIZER_HUGGINGFACE_PRE_TOKENIZER_FLAG_METASPACE_REPLACE));
+  EXPECT_EQ(info_.piece_normalizer.prepend, IREE_TOKENIZER_PREPEND_NEVER);
+  EXPECT_EQ(info_.piece_normalizer.whitespace,
+            IREE_TOKENIZER_WHITESPACE_ONLY_SPACE);
   iree_tokenizer_segmenter_free(segmenter);
 }
 
@@ -219,9 +182,7 @@ TEST_F(SegmenterJsonTest, ByteLevelDefault) {
   EXPECT_NE(segmenter, nullptr);
   EXPECT_TRUE(iree_any_bit_set(
       info_.flags, IREE_TOKENIZER_HUGGINGFACE_PRE_TOKENIZER_FLAG_BYTE_LEVEL));
-  EXPECT_FALSE(iree_any_bit_set(
-      info_.flags,
-      IREE_TOKENIZER_HUGGINGFACE_PRE_TOKENIZER_FLAG_ADD_PREFIX_SPACE));
+  EXPECT_EQ(info_.piece_normalizer.whitespace, IREE_TOKENIZER_WHITESPACE_NONE);
   iree_tokenizer_segmenter_free(segmenter);
 }
 
@@ -236,7 +197,6 @@ TEST_F(SegmenterJsonTest, ByteLevelUseRegexFalse) {
 }
 
 TEST_F(SegmenterJsonTest, ByteLevelAddPrefixSpace) {
-  // add_prefix_space=true sets the ADD_PREFIX_SPACE flag.
   iree_tokenizer_segmenter_t* segmenter = nullptr;
   IREE_ASSERT_OK(iree_tokenizer_huggingface_parse_segmenter(
       IREE_SV(R"({"type":"ByteLevel","add_prefix_space":true,)"
@@ -245,14 +205,12 @@ TEST_F(SegmenterJsonTest, ByteLevelAddPrefixSpace) {
   EXPECT_NE(segmenter, nullptr);
   EXPECT_TRUE(iree_any_bit_set(
       info_.flags, IREE_TOKENIZER_HUGGINGFACE_PRE_TOKENIZER_FLAG_BYTE_LEVEL));
-  EXPECT_TRUE(iree_any_bit_set(
-      info_.flags,
-      IREE_TOKENIZER_HUGGINGFACE_PRE_TOKENIZER_FLAG_ADD_PREFIX_SPACE));
+  EXPECT_EQ(info_.piece_normalizer.prepend, IREE_TOKENIZER_PREPEND_ALWAYS);
+  EXPECT_EQ(info_.piece_normalizer.replacement, uint32_t{' '});
   iree_tokenizer_segmenter_free(segmenter);
 }
 
 TEST_F(SegmenterJsonTest, ByteLevelFullConfig) {
-  // All fields (GPT-2 style). add_prefix_space=false does not set that flag.
   iree_tokenizer_segmenter_t* segmenter = nullptr;
   IREE_ASSERT_OK(iree_tokenizer_huggingface_parse_segmenter(
       IREE_SV(R"({"type":"ByteLevel","add_prefix_space":false,)"
@@ -261,9 +219,7 @@ TEST_F(SegmenterJsonTest, ByteLevelFullConfig) {
   EXPECT_NE(segmenter, nullptr);
   EXPECT_TRUE(iree_any_bit_set(
       info_.flags, IREE_TOKENIZER_HUGGINGFACE_PRE_TOKENIZER_FLAG_BYTE_LEVEL));
-  EXPECT_FALSE(iree_any_bit_set(
-      info_.flags,
-      IREE_TOKENIZER_HUGGINGFACE_PRE_TOKENIZER_FLAG_ADD_PREFIX_SPACE));
+  EXPECT_EQ(info_.piece_normalizer.whitespace, IREE_TOKENIZER_WHITESPACE_NONE);
   iree_tokenizer_segmenter_free(segmenter);
 }
 
@@ -720,27 +676,20 @@ TEST_F(SegmenterJsonTest, LegacyFalseWithNeverPreservesMarker) {
       IREE_SV(R"({"type":"Metaspace","replacement":"\u0061",)"
               R"("add_prefix_space":false,"prepend_scheme":"never"})"),
       allocator_, &segmenter, &info_));
-  EXPECT_EQ(info_.metaspace_replacement, uint32_t{'a'});
-  EXPECT_FALSE(iree_any_bit_set(
-      info_.flags,
-      IREE_TOKENIZER_HUGGINGFACE_PRE_TOKENIZER_FLAG_METASPACE_PREPEND));
+  EXPECT_EQ(info_.piece_normalizer.replacement, uint32_t{'a'});
+  EXPECT_EQ(info_.piece_normalizer.prepend, IREE_TOKENIZER_PREPEND_NEVER);
   iree_tokenizer_segmenter_free(segmenter);
 }
 
 TEST_F(SegmenterJsonTest, MetaspacePrependDefault) {
-  // Default prepend_scheme is "always", which sets the METASPACE_PREPEND flag.
-  // METASPACE_REPLACE is always set for any Metaspace pre_tokenizer.
   iree_tokenizer_segmenter_t* segmenter = nullptr;
   IREE_ASSERT_OK(iree_tokenizer_huggingface_parse_segmenter(
       IREE_SV(R"({"type":"Metaspace","replacement":"\u2581","split":true})"),
       allocator_, &segmenter, &info_));
   EXPECT_NE(segmenter, nullptr);
-  EXPECT_TRUE(iree_any_bit_set(
-      info_.flags,
-      IREE_TOKENIZER_HUGGINGFACE_PRE_TOKENIZER_FLAG_METASPACE_PREPEND));
-  EXPECT_TRUE(iree_any_bit_set(
-      info_.flags,
-      IREE_TOKENIZER_HUGGINGFACE_PRE_TOKENIZER_FLAG_METASPACE_REPLACE));
+  EXPECT_EQ(info_.piece_normalizer.prepend, IREE_TOKENIZER_PREPEND_ALWAYS);
+  EXPECT_EQ(info_.piece_normalizer.whitespace,
+            IREE_TOKENIZER_WHITESPACE_ONLY_SPACE);
   iree_tokenizer_segmenter_free(segmenter);
 }
 

@@ -93,12 +93,17 @@ input size and the runner.
  │ Normalizer chain             │                 │
  │ (NFC, lowercase, strip, ...) │                 │
  └──────────────┬───────────────┘                 │
+                ├── normalized added token ───────┤
+                v                                 │
+ ┌──────────────────────────────┐                 │
+ │ Piece normalization          │                 │
+ │ (prefix, space markers)      │                 │
+ └──────────────┬───────────────┘                 │
                 v                                 │
  ┌──────────────────────────────┐                 │
  │ Transform buffer             │                 │
  │ (ring of normalized bytes)   │                 │
  └──────────────┬───────────────┘                 │
-                ├── normalized added token ───────┤
                 v                                 │
  ┌──────────────────────────────┐                 │
  │ Segmenter                    │                 │
@@ -125,6 +130,15 @@ The pipeline is **pull-based**. Output buffer capacity drives processing.
 On `feed()`, the encoder drains pending segments before pulling more bytes
 through the pipeline. Both kinds of added tokens bypass the model. Earlier
 text drains first so each matched ID keeps its place in the sequence.
+
+Raw matches delimit independent invocations of the declared normalizer.
+Both kinds of matches delimit ordinary pieces. For example, a normalized
+added token `two words` can match before Metaspace rewrites its space.
+Metaspace can prefix every piece, just the piece opening the sequence, or
+none. Feed boundaries and output capacity never restart that decision.
+Only a tokenizer with piece normalization needs a separate window for
+unmodified normalized bytes. Otherwise matching and segmentation share
+the transform ring.
 
 For a Hugging Face ByteLevel pre-tokenizer, the segmenter handles the
 optional regex split. The BPE model maps bytes within each segment to the

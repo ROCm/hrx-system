@@ -9,7 +9,6 @@
 #include <string.h>
 
 #include "iree/base/internal/json.h"
-#include "iree/base/internal/unicode.h"
 #include "iree/tokenizer/format/huggingface/added_tokens_json.h"
 #include "iree/tokenizer/format/huggingface/decoder_json.h"
 #include "iree/tokenizer/format/huggingface/model_json.h"
@@ -17,12 +16,7 @@
 #include "iree/tokenizer/format/huggingface/postprocessor_json.h"
 #include "iree/tokenizer/format/huggingface/segmenter_json.h"
 #include "iree/tokenizer/normalizer.h"
-#include "iree/tokenizer/normalizer/prepend.h"
-#include "iree/tokenizer/normalizer/regex_replace.h"
-#include "iree/tokenizer/normalizer/replace.h"
-#include "iree/tokenizer/normalizer/sequence.h"
 #include "iree/tokenizer/normalizer/span.h"
-#include "iree/tokenizer/normalizer/strip.h"
 #include "iree/tokenizer/special_tokens.h"
 
 //===----------------------------------------------------------------------===//
@@ -331,8 +325,7 @@ iree_status_t iree_tokenizer_parse_huggingface_json(
   }
 
   // Raw added tokens delimit independent invocations of the declared
-  // normalizer. Preserve that lifetime before composing pre-tokenizer
-  // transforms, whose prefix policy can span the entire original input.
+  // normalizer. Normalized added tokens delimit pieces within each span.
   if (iree_status_is_ok(status) && normalizer) {
     iree_tokenizer_normalizer_t* span = NULL;
     status =
@@ -355,132 +348,8 @@ iree_status_t iree_tokenizer_parse_huggingface_json(
     iree_tokenizer_builder_set_segmenter(builder, segmenter);
   }
 
-  // Materialize the marker once for the synthesized normalizers. They copy
-  // the bytes and honor the byte length even for a literal U+0000.
-  char marker_bytes[4];
-  iree_string_view_t marker = iree_string_view_empty();
-
-  // WhitespaceSplit drops trailing whitespace before Metaspace runs.
-  // Strip it here so replacement does not produce extra trailing tokens.
-  if (iree_status_is_ok(status) &&
-      iree_all_bits_set(
-          pre_tokenizer.flags,
-          IREE_TOKENIZER_HUGGINGFACE_PRE_TOKENIZER_FLAG_HAS_WHITESPACE_SPLIT |
-              IREE_TOKENIZER_HUGGINGFACE_PRE_TOKENIZER_FLAG_METASPACE_REPLACE)) {
-    iree_tokenizer_normalizer_t* strip_normalizer = NULL;
-    status = iree_tokenizer_normalizer_strip_allocate(
-        /*strip_left=*/false, /*strip_right=*/true, allocator,
-        &strip_normalizer);
-    if (iree_status_is_ok(status)) {
-      if (normalizer) {
-        iree_tokenizer_normalizer_t* children[2] = {normalizer,
-                                                    strip_normalizer};
-        iree_tokenizer_normalizer_t* sequence = NULL;
-        status = iree_tokenizer_normalizer_sequence_allocate(
-            children, 2, allocator, &sequence);
-        if (iree_status_is_ok(status)) {
-          normalizer = sequence;
-        } else {
-          iree_tokenizer_normalizer_free(strip_normalizer);
-        }
-      } else {
-        normalizer = strip_normalizer;
-      }
-    }
-  }
-
-  // Metaspace replaces each ASCII space. With WhitespaceSplit, each run of
-  // Unicode whitespace between words becomes a single boundary instead.
-  if (iree_status_is_ok(status) &&
-      iree_any_bit_set(
-          pre_tokenizer.flags,
-          IREE_TOKENIZER_HUGGINGFACE_PRE_TOKENIZER_FLAG_METASPACE_REPLACE)) {
-    int length = iree_unicode_utf8_encode(pre_tokenizer.metaspace_replacement,
-                                          marker_bytes);
-    marker = iree_make_string_view(marker_bytes, (iree_host_size_t)length);
-    iree_tokenizer_normalizer_t* replace_normalizer = NULL;
-    if (iree_any_bit_set(
-            pre_tokenizer.flags,
-            IREE_TOKENIZER_HUGGINGFACE_PRE_TOKENIZER_FLAG_HAS_WHITESPACE_SPLIT)) {
-      status = iree_tokenizer_normalizer_regex_replace_allocate(
-          IREE_SV("\\s+"), marker, allocator, &replace_normalizer);
-    } else {
-      status = iree_tokenizer_normalizer_replace_allocate(
-          IREE_SV(" "), marker, allocator, &replace_normalizer);
-    }
-    if (iree_status_is_ok(status)) {
-      if (normalizer) {
-        iree_tokenizer_normalizer_t* children[2] = {normalizer,
-                                                    replace_normalizer};
-        iree_tokenizer_normalizer_t* sequence = NULL;
-        status = iree_tokenizer_normalizer_sequence_allocate(
-            children, 2, allocator, &sequence);
-        if (iree_status_is_ok(status)) {
-          normalizer = sequence;
-        } else {
-          iree_tokenizer_normalizer_free(replace_normalizer);
-        }
-      } else {
-        normalizer = replace_normalizer;
-      }
-    }
-  }
-
-  // Prepend the same marker unless replacement already produced it.
-  if (iree_status_is_ok(status) &&
-      iree_any_bit_set(
-          pre_tokenizer.flags,
-          IREE_TOKENIZER_HUGGINGFACE_PRE_TOKENIZER_FLAG_METASPACE_PREPEND)) {
-    iree_tokenizer_normalizer_t* prepend_normalizer = NULL;
-    status = iree_tokenizer_normalizer_prepend_allocate(
-        marker,
-        /*skip_if_prefix_matches=*/true, allocator, &prepend_normalizer);
-    if (iree_status_is_ok(status)) {
-      if (normalizer) {
-        iree_tokenizer_normalizer_t* children[2] = {normalizer,
-                                                    prepend_normalizer};
-        iree_tokenizer_normalizer_t* sequence = NULL;
-        status = iree_tokenizer_normalizer_sequence_allocate(
-            children, 2, allocator, &sequence);
-        if (iree_status_is_ok(status)) {
-          normalizer = sequence;
-        } else {
-          iree_tokenizer_normalizer_free(prepend_normalizer);
-        }
-      } else {
-        normalizer = prepend_normalizer;
-      }
-    }
-  }
-
-  // Synthesize a prepend normalizer when the ByteLevel pre_tokenizer has
-  // add_prefix_space=true. The prepend emits a space before the first byte of
-  // input, ensuring the first token gets a leading space marker in GPT-2/Llama
-  // style vocabularies.
-  if (iree_status_is_ok(status) &&
-      iree_any_bit_set(
-          pre_tokenizer.flags,
-          IREE_TOKENIZER_HUGGINGFACE_PRE_TOKENIZER_FLAG_ADD_PREFIX_SPACE)) {
-    iree_tokenizer_normalizer_t* prepend_normalizer = NULL;
-    status = iree_tokenizer_normalizer_prepend_allocate(
-        IREE_SV(" "), /*skip_if_prefix_matches=*/true, allocator,
-        &prepend_normalizer);
-    if (iree_status_is_ok(status)) {
-      if (normalizer) {
-        iree_tokenizer_normalizer_t* children[2] = {normalizer,
-                                                    prepend_normalizer};
-        iree_tokenizer_normalizer_t* sequence = NULL;
-        status = iree_tokenizer_normalizer_sequence_allocate(
-            children, 2, allocator, &sequence);
-        if (iree_status_is_ok(status)) {
-          normalizer = sequence;
-        } else {
-          iree_tokenizer_normalizer_free(prepend_normalizer);
-        }
-      } else {
-        normalizer = prepend_normalizer;
-      }
-    }
+  if (iree_status_is_ok(status)) {
+    builder->piece_normalizer = pre_tokenizer.piece_normalizer;
   }
 
   if (iree_status_is_ok(status) && normalizer) {

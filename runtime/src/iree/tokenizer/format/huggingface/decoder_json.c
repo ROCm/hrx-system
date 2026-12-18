@@ -92,8 +92,9 @@ static iree_status_t iree_tokenizer_parse_metaspace_decoder(
       iree_tokenizer_huggingface_parse_metaspace(value, &options));
   return iree_tokenizer_decoder_metaspace_allocate(
       options.replacement,
-      options.prepend ? IREE_TOKENIZER_DECODER_METASPACE_PREPEND_ALWAYS
-                      : IREE_TOKENIZER_DECODER_METASPACE_PREPEND_NEVER,
+      options.prepend != IREE_TOKENIZER_PREPEND_NEVER
+          ? IREE_TOKENIZER_DECODER_METASPACE_PREPEND_ALWAYS
+          : IREE_TOKENIZER_DECODER_METASPACE_PREPEND_NEVER,
       allocator, out_decoder);
 }
 
@@ -436,8 +437,10 @@ static iree_status_t iree_tokenizer_parse_text_decoder(
     // marker in that joined text.
     return iree_tokenizer_normalizer_replace_allocate(
         iree_make_string_view(encoded, (iree_host_size_t)length),
-        options.prepend ? iree_string_view_empty() : IREE_SV(" "), allocator,
-        out_transform);
+        options.prepend != IREE_TOKENIZER_PREPEND_NEVER
+            ? iree_string_view_empty()
+            : IREE_SV(" "),
+        allocator, out_transform);
   }
   if (iree_string_view_equal(type, IREE_SV("WordPiece"))) {
     char prefix[IREE_TOKENIZER_WORDPIECE_MAX_PREFIX_LENGTH];

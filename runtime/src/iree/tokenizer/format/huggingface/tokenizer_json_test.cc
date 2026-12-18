@@ -712,23 +712,6 @@ TEST_F(TokenizerJsonTest, PreTokenizerSuccess) {
   iree_tokenizer_builder_deinitialize(&builder);
 }
 
-TEST_F(TokenizerJsonTest, MetaspaceSynthesizesNormalizer) {
-  // A Metaspace pre_tokenizer synthesizes both replace (space→▁) and prepend
-  // (▁ prefix) normalizers. Verify parsing succeeds and the normalizer is set.
-  iree_string_view_t json = IREE_SV(R"({
-    "model": {"type": "BPE", "vocab": {"a": 0}, "merges": []},
-    "pre_tokenizer": {"type": "Metaspace", "replacement": "\u2581"}
-  })");
-  iree_tokenizer_builder_t builder;
-  iree_tokenizer_builder_initialize(allocator_, &builder);
-
-  IREE_ASSERT_OK(iree_tokenizer_parse_huggingface_json(json, &builder));
-  EXPECT_NE(builder.segmenter, nullptr);
-  EXPECT_NE(builder.normalizer, nullptr);
-
-  iree_tokenizer_builder_deinitialize(&builder);
-}
-
 TEST_F(TokenizerJsonTest, MetaspaceMarkerDrivesNormalizationAndSplitting) {
   enum Mode { kSplit, kUnsplit, kWhitespaceSplit };
   for (const std::string marker :

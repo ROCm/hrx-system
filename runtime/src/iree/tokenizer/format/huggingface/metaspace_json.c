@@ -37,11 +37,12 @@ iree_status_t iree_tokenizer_huggingface_parse_metaspace(
   } else {
     scheme = iree_make_string_view(storage, length);
   }
-  if (iree_string_view_equal(scheme, IREE_SV("always")) ||
-      iree_string_view_equal(scheme, IREE_SV("first"))) {
-    options.prepend = true;
+  if (iree_string_view_equal(scheme, IREE_SV("always"))) {
+    options.prepend = IREE_TOKENIZER_PREPEND_ALWAYS;
+  } else if (iree_string_view_equal(scheme, IREE_SV("first"))) {
+    options.prepend = IREE_TOKENIZER_PREPEND_FIRST;
   } else if (iree_string_view_equal(scheme, IREE_SV("never"))) {
-    options.prepend = false;
+    options.prepend = IREE_TOKENIZER_PREPEND_NEVER;
   } else {
     return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
                             "invalid Metaspace prepend_scheme");
@@ -51,7 +52,7 @@ iree_status_t iree_tokenizer_huggingface_parse_metaspace(
   IREE_RETURN_IF_ERROR(
       iree_json_try_lookup_bool(component, IREE_SV("add_prefix_space"),
                                 /*default_value=*/true, &add_prefix_space));
-  if (!add_prefix_space && options.prepend) {
+  if (!add_prefix_space && options.prepend != IREE_TOKENIZER_PREPEND_NEVER) {
     return iree_make_status(
         IREE_STATUS_INVALID_ARGUMENT,
         "Metaspace add_prefix_space=false requires prepend_scheme=never");

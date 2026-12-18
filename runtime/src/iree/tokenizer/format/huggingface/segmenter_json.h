@@ -23,6 +23,7 @@
 
 #include "iree/base/api.h"
 #include "iree/tokenizer/format/huggingface/types.h"
+#include "iree/tokenizer/piece.h"
 #include "iree/tokenizer/segmenter.h"
 
 #ifdef __cplusplus
@@ -37,9 +38,8 @@ extern "C" {
 typedef struct iree_tokenizer_huggingface_pre_tokenizer_info_t {
   // Properties accumulated across all components of the pre-tokenizer.
   iree_tokenizer_huggingface_pre_tokenizer_flags_t flags;
-  // Unicode scalar selected by a Metaspace component when METASPACE_REPLACE
-  // is set. Zero can be an explicitly configured marker.
-  uint32_t metaspace_replacement;
+  // Legacy ByteLevel and Metaspace also configure piece normalization.
+  iree_tokenizer_piece_normalizer_t piece_normalizer;
 } iree_tokenizer_huggingface_pre_tokenizer_info_t;
 
 // Parses a pre_tokenizer from its JSON value (the object containing "type").

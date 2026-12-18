@@ -96,6 +96,7 @@ iree_runtime_cc_library(
     deps = [
         "//runtime/src/iree/base",
         "//runtime/src/iree/base/internal:json",
+        "//runtime/src/iree/tokenizer:piece",
     ],
 )
 
@@ -228,6 +229,7 @@ iree_runtime_cc_library(
         ":types",
         "//runtime/src/iree/base",
         "//runtime/src/iree/base/internal:json",
+        "//runtime/src/iree/tokenizer:piece",
         "//runtime/src/iree/tokenizer:segmenter",
         "//runtime/src/iree/tokenizer/regex:compile",
         "//runtime/src/iree/tokenizer/segmenter:bert",
@@ -264,16 +266,10 @@ iree_runtime_cc_library(
         ":segmenter_json",
         "//runtime/src/iree/base",
         "//runtime/src/iree/base/internal:json",
-        "//runtime/src/iree/base/internal:unicode",
         "//runtime/src/iree/tokenizer",
         "//runtime/src/iree/tokenizer:normalizer",
         "//runtime/src/iree/tokenizer:special_tokens",
-        "//runtime/src/iree/tokenizer/normalizer:prepend",
-        "//runtime/src/iree/tokenizer/normalizer:regex_replace",
-        "//runtime/src/iree/tokenizer/normalizer:replace",
-        "//runtime/src/iree/tokenizer/normalizer:sequence",
         "//runtime/src/iree/tokenizer/normalizer:span",
-        "//runtime/src/iree/tokenizer/normalizer:strip",
     ],
 )
 
