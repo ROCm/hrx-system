@@ -38,7 +38,7 @@ static const loom_xdna_deployment_t* loom_aie4_entry_deployment(
 
 // Each entry owns one mutable command allocation and one self-repeating
 // invocation. Each load contributes the useful bytes of one page. The ELF
-// zero-filled tail extends that load to the controller's page boundary.
+// zero-filled tail covers page alignment and any unused controller slot space.
 static iree_status_t loom_aie4_write_elf(
     const loom_target_emit_request_t* request,
     const loom_xdna_sources_t* sources, const loom_aie4_program_t* programs,
@@ -78,10 +78,14 @@ static iree_status_t loom_aie4_write_elf(
   for (uint32_t i = 0; i < header->entry_count; ++i) {
     const loom_xdna_entry_t* source = &sources->entries[i];
     const loom_aie4_program_t* program = &programs[i];
-    const uint32_t byte_length =
-        program->page_count * IREE_XDNA_ELF_CONTROLLER_PAGE_SIZE;
+    const uint32_t stride =
+        program->stride_pages * IREE_XDNA_ELF_CONTROLLER_PAGE_SIZE;
+    const uint32_t byte_length = stride * program->controller_count;
     const iree_xdna_elf_allocation_record_t allocation = {
         .domain = IREE_XDNA_ELF_ALLOCATION_DOMAIN_COMMAND,
+        .flags = program->controller_count > 1
+                     ? IREE_XDNA_ELF_ALLOCATION_FLAG_COLUMN_PROGRAMS
+                     : 0,
         .byte_length = byte_length,
         .alignment = IREE_XDNA_ELF_CONTROLLER_PAGE_SIZE,
         .first_load = load,
@@ -118,30 +122,39 @@ static iree_status_t loom_aie4_write_elf(
           metadata + directory.binding_offset +
               binding * IREE_XDNA_ELF_BINDING_RECORD_SIZE);
     }
-    for (uint32_t j = 0; j < program->relocation_count; ++j, ++relocation) {
-      iree_xdna_elf_encode_relocation(
-          &program->relocations[j],
-          metadata + directory.relocation_offset +
-              relocation * IREE_XDNA_ELF_RELOCATION_RECORD_SIZE);
-    }
-    for (const loom_aie4_page_t* page = program->pages; page;
-         page = page->next, ++load) {
-      sections[load] = (loom_native_elf_section_t){
-          .name = IREE_SV(".xdna.command"),
-          .type = LOOM_NATIVE_ELF_SECTION_TYPE_PROGBITS,
-          .alignment = 16,
-          .contents = iree_make_const_byte_span(page->payload.data,
-                                                page->payload.data_length)};
-      segments[load] = (loom_native_elf_segment_t){
-          .type = IREE_XDNA_ELF_PROGRAM_TYPE_LOAD,
-          .flags = IREE_XDNA_ELF_PROGRAM_FLAG_READ,
-          .memory_size = IREE_XDNA_ELF_CONTROLLER_PAGE_SIZE,
-          .first_section = load,
-          .section_count = 1,
-          .virtual_address = (load - allocation.first_load) *
-                             IREE_XDNA_ELF_CONTROLLER_PAGE_SIZE,
-          .physical_address = i,
-          .alignment = 1};
+    for (uint32_t c = 0; c < program->controller_count; ++c) {
+      const loom_aie4_controller_program_t* controller =
+          &program->controllers[c];
+      const uint32_t base = c * stride;
+      for (uint32_t j = 0; j < controller->relocation_count;
+           ++j, ++relocation) {
+        iree_xdna_elf_relocation_record_t patch = controller->relocations[j];
+        patch.byte_offset += base;
+        iree_xdna_elf_encode_relocation(
+            &patch, metadata + directory.relocation_offset +
+                        relocation * IREE_XDNA_ELF_RELOCATION_RECORD_SIZE);
+      }
+      uint32_t offset = 0;
+      for (const loom_aie4_page_t* page = controller->pages; page;
+           page = page->next, ++load) {
+        sections[load] = (loom_native_elf_section_t){
+            .name = IREE_SV(".xdna.command"),
+            .type = LOOM_NATIVE_ELF_SECTION_TYPE_PROGBITS,
+            .alignment = 16,
+            .contents = iree_make_const_byte_span(page->payload.data,
+                                                  page->payload.data_length)};
+        segments[load] = (loom_native_elf_segment_t){
+            .type = IREE_XDNA_ELF_PROGRAM_TYPE_LOAD,
+            .flags = IREE_XDNA_ELF_PROGRAM_FLAG_READ,
+            .memory_size = page->next ? IREE_XDNA_ELF_CONTROLLER_PAGE_SIZE
+                                      : stride - offset,
+            .first_section = load,
+            .section_count = 1,
+            .virtual_address = base + offset,
+            .physical_address = i,
+            .alignment = 1};
+        offset += IREE_XDNA_ELF_CONTROLLER_PAGE_SIZE;
+      }
     }
   }
   const loom_native_elf32le_file_t file = {
@@ -211,7 +224,8 @@ static iree_status_t loom_aie4_compile_entries(
     }
     bool valid = false;
     IREE_RETURN_IF_ERROR(loom_aie4_build_controller(
-        request, family, &workers, entry, &programs[i], &valid));
+        request, family, deployment->column_programs ? family->column_count : 1,
+        &workers, entry, &programs[i], &valid));
     if (!valid) {
       return iree_ok_status();
     }

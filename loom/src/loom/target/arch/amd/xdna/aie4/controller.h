@@ -22,28 +22,42 @@ typedef struct loom_aie4_page_t {
   iree_byte_span_t payload;
 } loom_aie4_page_t;
 
-typedef struct loom_aie4_program_t {
-  // Ordered controller pages for one invocation.
+// One controller's independent chain, starting at page zero.
+typedef struct loom_aie4_controller_program_t {
+  // Ordered pages; only the final page has no successor.
   loom_aie4_page_t* pages;
-  // Number of 8192-byte pages occupied in command memory.
+  // Number of useful 8192-byte pages.
   uint32_t page_count;
+  // Native address fields relative to this controller's first page.
+  iree_xdna_elf_relocation_record_t* relocations;
+  // Number of dynamic fields, in ascending byte-offset order.
+  uint32_t relocation_count;
+} loom_aie4_controller_program_t;
+
+typedef struct loom_aie4_program_t {
+  // Primary-only or one independent controller program per column.
+  loom_aie4_controller_program_t* controllers;
+  // Number of controller programs in this invocation.
+  uint32_t controller_count;
+  // Largest program length in pages, defining the command-memory stride.
+  uint32_t stride_pages;
+  // Total useful pages, each contributing one ELF load.
+  uint32_t page_count;
+  // Number of dynamic fields across the ordered programs.
+  uint32_t relocation_count;
   // Invocation arguments in source order, including unused slots.
   iree_xdna_elf_binding_record_t* bindings;
   // Dense argument cardinality.
   uint32_t binding_count;
-  // Native address fields within the command allocation.
-  iree_xdna_elf_relocation_record_t* relocations;
-  // Number of dynamic fields, in ascending byte-offset order.
-  uint32_t relocation_count;
 } loom_aie4_program_t;
 
 // Emits a finite program for one retained entry. All result storage belongs
 // to the request arena. A semantic rejection leaves |out_valid| false.
 iree_status_t loom_aie4_build_controller(
     const loom_target_emit_request_t* request,
-    const loom_xdna_array_family_t* family, loom_aie4_workers_t* workers,
-    const loom_xdna_entry_t* entry, loom_aie4_program_t* program,
-    bool* out_valid);
+    const loom_xdna_array_family_t* family, uint32_t controller_count,
+    loom_aie4_workers_t* workers, const loom_xdna_entry_t* entry,
+    loom_aie4_program_t* program, bool* out_valid);
 
 #ifdef __cplusplus
 }  // extern "C"

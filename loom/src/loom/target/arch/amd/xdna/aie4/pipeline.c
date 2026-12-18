@@ -1778,6 +1778,8 @@ static iree_status_t loom_aie4_emit_stream(loom_builder_t* builder,
     }
   } else if (stream->partner) {
     descriptor = AIE4_ARRAY_DESCRIPTOR_REF_ARRAY_FIFO_INTERLEAVE;
+  } else if (stream->binding_policy == LOOM_AIE4_STREAM_PRELOAD_INPUT) {
+    descriptor = AIE4_ARRAY_DESCRIPTOR_REF_ARRAY_FIFO_PRELOAD;
   } else if (ingress) {
     descriptor = indirect ? AIE4_ARRAY_DESCRIPTOR_REF_ARRAY_FIFO_REPLAY
                           : AIE4_ARRAY_DESCRIPTOR_REF_ARRAY_FIFO_LOAD;

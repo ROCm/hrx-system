@@ -65,6 +65,25 @@ For AIE4, the controller target always specifies the partition size.
 | Two columns | `amd.xdna.aie4:2x6` | `xdna://0?columns=2` |
 | Three columns | `amd.xdna.aie4:3x6` | `xdna://0?columns=3` |
 
+These targets use a single controller to configure the partition. On
+devices that support concurrent controllers, the JIT prefers one controller
+per column for wider partitions. To select that layout offline, append
+`+column-programs` to the two- or three-column target.
+
+```sh
+loom-compile matrix_partition.loom --target=amd.xdna.aie4:2x6+column-programs --output=products.xdna
+```
+
+Each controller installs its local workers and DMA descriptors in parallel.
+The controllers synchronize on the array before starting a shared circuit
+and before reusing its resources. An idle column still participates. The
+entire partition has one set of bindings and one completion point.
+
+The HAL rejects a parallel image when the device lacks the capability.
+Use the same layout across successive dispatches to keep the queue full.
+Switching layouts on a live queue requires the earlier commands to retire
+before the new controller set can start.
+
 ## Integer values and addresses
 
 Both cores can interpret the same byte as a signed position or an
@@ -790,6 +809,25 @@ sender finishes the last read before the next strip can overwrite
 those bytes. The core keeps its program, its FIFO position, and its
 routes across all 11 strips. Any multicast receivers share the same
 reads.
+
+Shorter windows can also free up shim senders for other workers.
+For example, four workers in one AIE4 column each stream weights
+and reuse three 128 KiB activation windows. Keeping both inputs
+live would require eight shim senders. With `high_temporal` on
+the stable activations, Loom gathers all twelve windows into
+1.5 MiB of column SRAM before the workers start. The four senders
+can then stream weights concurrently. Each `fifo.preload` walks its
+own packed windows in order and starts over on the next traversal.
+
+Loom preloads the smallest sets of windows that free enough senders
+and fit alongside the other live allocations. Each set can contain
+up to 256 windows, with all visits to one window representable in
+one memory DMA descriptor execution. Two shim senders and one
+receiver share 16 descriptors. When preloading to fit another
+worker, Loom budgets for the two longest input chains and the
+longest output chain sharing that pool. If the windows or chains
+do not fit, the workers run in smaller groups with the same FIFO
+operations and worker code.
 
 The output can advance at a different rate. For example, for a
 64-column panel in a row-major BF16 matrix, the byte offset is

@@ -7,7 +7,7 @@
 #include "loom/target/arch/amd/xdna/aie4/controller_page.h"
 
 iree_status_t loom_aie4_seal(loom_aie4_page_builder_t* builder) {
-  loom_aie4_program_t* program = builder->program;
+  loom_aie4_controller_program_t* program = builder->program;
   if (program->page_count >= IREE_XDNA_ELF_MAX_PROGRAM_HEADER_COUNT - 1) {
     return iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
                             "controller page count exceeds XDNA load table");

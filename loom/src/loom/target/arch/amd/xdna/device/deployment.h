@@ -14,12 +14,14 @@
 // Canonical immutable row. Placement is relative to the context, so the
 // first physical column chosen by the driver is not part of the identity.
 typedef struct loom_xdna_deployment_t {
-  // Full target key, including :<columns>x<rows> for an exact placement.
+  // Full target key, including exact placement and any protocol features.
   iree_string_view_t key;
   // Device identity required by transaction images, NULL for controllers.
   const struct loom_xdna_device_profile_t* device;
   // Exact partition, or NULL to infer an offline placement on |device|.
   const struct loom_xdna_array_family_t* partition;
+  // Run one concurrent controller program per partition column.
+  bool column_programs;
 } loom_xdna_deployment_t;
 
 typedef struct loom_xdna_target_profile_t {

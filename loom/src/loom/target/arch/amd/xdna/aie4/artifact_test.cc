@@ -111,6 +111,63 @@ low.func.def retain target<amd.xdna.aie4.array>(@device) abi(array_program) abi_
   }
 }
 
+// Put all but one transfer on the last column. Its chain crosses a page
+// boundary while the middle column only participates in barriers.
+TEST_F(ControllerTest, LoadsUnequalColumnProgramsAtOneStride) {
+  std::string source = R"(
+aie4.target<array> @device {device_profile = "amd.xdna.aie4:3x6+column-programs"}
+low.func.def retain target<amd.xdna.aie4.array>(@device) abi(array_program) @stream() asm {
+  dma.load 1, 0, 0, 1, 128, 64
+)";
+  for (int i = 0; i < 64; ++i) {
+    source += "  dma.load 0, " + std::to_string(64 * i) + ", 2, 5, 128, 64\n";
+  }
+  source += "  return\n}\n";
+  ModulePtr module;
+  IREE_ASSERT_OK(ParseModule(iree_make_cstring_view(source.c_str()), &module));
+  bool emitted = false;
+  IREE_ASSERT_OK(Compile(module.get(), {}, &compile_report_,
+                         iree_allocator_system(), &emitted));
+  ASSERT_TRUE(emitted);
+  auto target = iree_hal_amd_xdna_image_target_aie4(3, 6);
+  target.supports_controller_groups = true;
+  IREE_ASSERT_OK(iree_hal_amd_xdna_image_allocate(
+      artifact_.contents, &target, iree_allocator_system(), &image_));
+  const auto* tables = iree_hal_amd_xdna_image_tables(image_);
+  const auto& allocation = tables->allocations[0];
+  ASSERT_NE(allocation.flags & IREE_XDNA_ELF_ALLOCATION_FLAG_COLUMN_PROGRAMS,
+            0u);
+  const size_t stride = allocation.byte_length / 3;
+  constexpr uint32_t page = IREE_XDNA_ELF_CONTROLLER_PAGE_SIZE;
+  ASSERT_GT(stride, page);
+  std::vector<uint8_t> bytes(allocation.byte_length, 0xa5);
+  IREE_ASSERT_OK(
+      iree_hal_amd_xdna_image_load_allocation(image_, 0, bytes.data()));
+  for (size_t column = 0; column < 3; ++column) {
+    const uint8_t* slot = bytes.data() + column * stride;
+    EXPECT_EQ(iree_unaligned_load_le_u16(slot + 2), 0u);
+    EXPECT_NE(iree_unaligned_load_le_u16(slot + 8), 0u);
+    if (column < 2) {
+      EXPECT_EQ(iree_unaligned_load_le_u16(slot + 10), 0u);
+      EXPECT_TRUE(std::all_of(slot + page, slot + stride,
+                              [](uint8_t value) { return value == 0; }));
+    } else {
+      EXPECT_EQ(iree_unaligned_load_le_u16(slot + 10),
+                iree_unaligned_load_le_u16(slot + page + 8));
+      EXPECT_EQ(iree_unaligned_load_le_u16(slot + page + 2), 1u);
+    }
+  }
+  ASSERT_EQ(tables->header.relocation_count, 65u);
+  for (uint32_t i = 0; i < tables->header.relocation_count; ++i) {
+    const auto& field = tables->relocations[i];
+    EXPECT_EQ(field.byte_offset / stride, i ? 2u : 0u);
+    EXPECT_EQ(field.source_ordinal, i ? 0u : 1u);
+    ASSERT_LE(field.byte_offset + 12, bytes.size());
+    EXPECT_EQ(iree_unaligned_load_le_u32(bytes.data() + field.byte_offset + 8),
+              16u);
+  }
+}
+
 // An issue window starts with its first queued DMA and ends with the
 // last endpoint drain. Only preposting can cross a page boundary.
 struct DmaWindow {
@@ -1769,6 +1826,13 @@ TEST_F(ControllerTest, RejectsUnrepresentableOrConflictingFifos) {
            "via_offset = " +
            std::to_string(offset) + "}\n";
   };
+  const auto preload = [](uint32_t windows) {
+    return "fifo.preload 0, 0, 0, 16 {capacity = 1, free_lock = 0, "
+           "period = 1, binding_stride = 0, tile_stride = 16, via_offset = 0, "
+           "window_stride = 32, window_periods = 2, window_count = " +
+           std::to_string(windows) +
+           ", records = " + std::to_string(windows * 2) + "}\n";
+  };
   const std::string pair = "program.group 2\n" + run;
   const std::string next = "program.run @tile, 0, 3\n";
   const auto segments = [&run](uint64_t extent = 1056) {
@@ -1846,6 +1910,8 @@ TEST_F(ControllerTest, RejectsUnrepresentableOrConflictingFifos) {
                std::to_string((UINT64_C(1) << 56) - 32) + "}\n",
            run + replay(2),                     // Misaligned staging address.
            run + replay(3 * 1024 * 1024 - 60),  // Last word outside SRAM.
+           run + preload(257),  // Exceeds the column DMA's iteration wrap.
+           pair + preload(3) + next + drain(44),  // Last word of window three.
            pair + replay(0) + next + replay(60),
            run + drain(3 * 1024 * 1024 - 124),
            pair + replay(0) + next + drain(60),

@@ -80,10 +80,14 @@ class XdnaNativeSession {
     pool_ = nullptr;
     queue_ = iree_hal_device_queue(device_, 0, 0);
     ASSERT_NE(queue_, nullptr);
-    const auto* targets =
-        iree_hal_device_spec_executables(iree_hal_device_spec(device_));
-    ASSERT_EQ(targets->target_count, 1u);
-    target_ = &targets->targets[0];
+    const iree_hal_executable_target_selection_t selection = {
+        .family = IREE_SV("xdna"),
+    };
+    const auto result = iree_hal_device_spec_select_executable_target(
+        iree_hal_device_spec(device_), &selection);
+    ASSERT_EQ(result.outcome,
+              IREE_HAL_EXECUTABLE_TARGET_SELECTION_OUTCOME_SELECTED);
+    target_ = result.target;
   }
 
   void Close() {

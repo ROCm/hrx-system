@@ -15,7 +15,8 @@ extern "C" {
 
 // Controller-v1 partitions indexed by width minus one. The profile keys and
 // immutable data-circuit, DMA, and aperture descriptions cover the same set.
-#define LOOM_AIE4_PARTITIONS(X) X(1), X(2), X(3)
+#define LOOM_AIE4_WIDE_PARTITIONS(X) X(2), X(3)
+#define LOOM_AIE4_PARTITIONS(X) X(1), LOOM_AIE4_WIDE_PARTITIONS(X)
 extern const loom_xdna_array_family_t loom_aie4_partitions[];
 
 // Addressable banks of a compute tile's local data memory.
@@ -138,6 +139,27 @@ bool loom_aie4_shim_traversal(const loom_xdna_dma_facts_t* shim, uint32_t words,
                               uint64_t visits, uint64_t windows,
                               uint64_t window_step,
                               loom_aie4_shim_task_t* task);
+
+// Address walk of a memory tile sender reusing a packed input panel.
+typedef struct loom_aie4_panel_t {
+  // Words sent in each descriptor execution, including repeated visits.
+  uint32_t read_words;
+  // Contiguous words before wrapping, or zero for a linear read.
+  uint16_t columns;
+  // Contiguous rows before returning to the origin, or zero for one row.
+  uint16_t rows;
+  // Words advanced per execution, or zero for a panel refilled in place.
+  uint32_t step;
+  // Last packed window before returning to the first one.
+  uint8_t last_window;
+} loom_aie4_panel_t;
+
+// Returns the number of executions per panel or zero if unrepresentable.
+// A live relay has one panel in SRAM and returns one credit per execution.
+// Preloaded panels must advance exactly once after all visits to each.
+uint8_t loom_aie4_plan_panel(const loom_xdna_tile_facts_t* memory,
+                             uint32_t words, uint64_t visits, uint64_t windows,
+                             loom_aie4_panel_t* out_panel);
 
 loom_aie4_dma_engine_t loom_aie4_dma_engine(loom_xdna_tile_kind_t kind,
                                             loom_xdna_dma_direction_t direction,
