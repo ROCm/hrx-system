@@ -188,8 +188,9 @@ static iree_status_t loom_aie4_disable_masters(loom_aie4_array_builder_t* job,
 // Between drained groups the controller is the sole writer of switch
 // configuration. Each flowing slave must reach exactly the requested masters:
 // even one extra, idle receiver can backpressure the whole multicast.
-static iree_status_t loom_aie4_establish_routes(
-    loom_aie4_array_builder_t* job) {
+static iree_status_t loom_aie4_establish_routes(loom_aie4_array_builder_t* job,
+                                                bool* out_crosses_columns) {
+  *out_crosses_columns = false;
   const loom_xdna_array_family_t* family = job->routes.family;
   const uint32_t edges = (uint32_t)job->routes.route_count;
   uint64_t traversed = 0;
@@ -200,6 +201,9 @@ static iree_status_t loom_aie4_establish_routes(
     const iree_host_size_t tile =
         loom_xdna_array_physical_tile_index(family, edge->coordinate);
     loom_aie4_switch_t* ports = &job->switches[tile];
+    *out_crosses_columns |=
+        edge->destination_port == LOOM_XDNA_STREAM_PORT_EAST ||
+        edge->destination_port == LOOM_XDNA_STREAM_PORT_WEST;
     traversed |= UINT64_C(1) << tile;
     if (!ports->masters) {
       ports->controller =
@@ -415,14 +419,21 @@ static iree_status_t loom_aie4_transfer_window(
       return loom_aie4_reject(
           request, first, IREE_SV("a legal circuit between the shim and SRAM"));
     }
-    IREE_RETURN_IF_ERROR(loom_aie4_establish_routes(job));
-    IREE_RETURN_IF_ERROR(loom_aie4_synchronize(job));
+    bool crosses_columns = false;
+    IREE_RETURN_IF_ERROR(loom_aie4_establish_routes(job, &crosses_columns));
+    if (crosses_columns) {
+      IREE_RETURN_IF_ERROR(loom_aie4_synchronize(job));
+    }
     for (; active; active &= active - 1) {
       const uint32_t i = iree_math_count_trailing_zeros_u32(active);
       IREE_RETURN_IF_ERROR(
           loom_aie4_issue_transfers(&job->controllers[i], &batches[i], window));
     }
-    IREE_RETURN_IF_ERROR(loom_aie4_synchronize(job));
+    // Local routes are drained by their issuing controller. Independent
+    // waves only need to rendezvous at a shared route or the window's end.
+    if (crosses_columns || !pending) {
+      IREE_RETURN_IF_ERROR(loom_aie4_synchronize(job));
+    }
   }
   *out_valid = true;
   return iree_ok_status();
@@ -1140,6 +1151,7 @@ static iree_status_t loom_aie4_run_workers(
   loom_aie4_pending_program_t pending[LOOM_AIE4_COLUMN_LIMIT] = {{0}};
   IREE_RETURN_IF_ERROR(loom_aie4_install_workers(
       job, count, placements, fifos.segmented ? pending : NULL));
+  bool crosses_columns = false;
   if (fifos.count) {
     if (fifos.column_masks[0]) {
       bool valid = false;
@@ -1188,8 +1200,8 @@ static iree_status_t loom_aie4_run_workers(
           job, relay->transfer.endpoints[0].tile.column);
       loom_aie4_add_relay(&plans[owner], f, fifo);
     }
-    IREE_RETURN_IF_ERROR(loom_aie4_establish_routes(job));
-    if (fifos.relays) {
+    IREE_RETURN_IF_ERROR(loom_aie4_establish_routes(job, &crosses_columns));
+    if (crosses_columns && fifos.relays) {
       // An early relay may start moving data while core BDs are installed.
       IREE_RETURN_IF_ERROR(loom_aie4_synchronize(job));
     }
@@ -1197,16 +1209,21 @@ static iree_status_t loom_aie4_run_workers(
       IREE_RETURN_IF_ERROR(loom_aie4_prepare_fifos(&job->controllers[c], &fifos,
                                                    &plans[c], &pending[c]));
     }
-    // Shared and cross-column circuits must be fully configured before any
-    // sender can introduce data into the stream network.
-    IREE_RETURN_IF_ERROR(loom_aie4_synchronize(job));
+    // A sender can only start once every controller on its route has
+    // installed the switch selections and receivers.
+    if (crosses_columns) {
+      IREE_RETURN_IF_ERROR(loom_aie4_synchronize(job));
+    }
   } else {
     IREE_RETURN_IF_ERROR(loom_aie4_close_circuits(job));
   }
+  // Keep launch, DONE and teardown together. A group starts only after
+  // installation and joins before any resources can be reused. On local
+  // circuits every consumer is already DONE when its sender is reset.
+  const uint32_t barriers =
+      job->participants ? 1 + (count > 1) + crosses_columns : 0;
   for (uint32_t c = 0; c < controllers; ++c) {
-    // Keep the launch, DONE rendezvous and teardown on the same page.
-    const uint32_t bytes =
-        core_bytes[c] + (job->participants ? 3 * AIE4_REMOTE_BARRIER_BYTES : 0);
+    const uint32_t bytes = core_bytes[c] + barriers * AIE4_REMOTE_BARRIER_BYTES;
     if (fifos.count) {
       IREE_RETURN_IF_ERROR(loom_aie4_start_fifos(&job->controllers[c], &fifos,
                                                  &plans[c], bytes));
@@ -1215,7 +1232,9 @@ static iree_status_t loom_aie4_run_workers(
           loom_aie4_reserve(&job->controllers[c].page, bytes, 0));
     }
   }
-  IREE_RETURN_IF_ERROR(loom_aie4_synchronize(job));
+  if (count > 1) {
+    IREE_RETURN_IF_ERROR(loom_aie4_synchronize(job));
+  }
   for (uint32_t i = 0; i < count; ++i) {
     loom_aie4_masked(&job->controllers[placements[i].controller].page,
                      AIE4_MASK_WRITE32, placements[i].base + AIE4_CORE_CONTROL,
@@ -1226,8 +1245,10 @@ static iree_status_t loom_aie4_run_workers(
                      AIE4_MASK_POLL32, placements[i].base + AIE4_CORE_STATUS,
                      AIE4_CORE_DONE, AIE4_CORE_DONE);
   }
-  // Every consumer must have finished before resetting a shared sender.
-  IREE_RETURN_IF_ERROR(loom_aie4_synchronize(job));
+  // Remote consumers must also finish before the sender can be reset.
+  if (crosses_columns) {
+    IREE_RETURN_IF_ERROR(loom_aie4_synchronize(job));
+  }
   if (fifos.count) {
     for (uint32_t c = 0; c < controllers; ++c) {
       loom_aie4_finish_fifos(&job->controllers[c], &fifos, &plans[c]);
