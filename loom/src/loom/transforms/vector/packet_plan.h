@@ -38,6 +38,16 @@ static inline bool loom_vector_packet_private_staging_allowed(
       policy->flags, LOOM_TARGET_VECTOR_PACKET_POLICY_FLAG_NO_PRIVATE_STAGING);
 }
 
+// A single snapshot can feed every occurrence of a repeated operand.
+// Multiple snapshots that already fill the bank leave no scratch registers
+// for the computation. Prefer capturing the output of each packet instead.
+static inline bool loom_vector_packet_inputs_fill_registers(
+    const loom_target_vector_packet_policy_t* policy, uint32_t packet_count,
+    uint32_t load_count) {
+  return policy->packet_register_count && load_count > 1u &&
+         (uint64_t)packet_count * load_count >= policy->packet_register_count;
+}
+
 typedef struct loom_vector_packet_shape_t {
   // Number of logical lanes in every vector carried by the producer graph.
   uint32_t lane_count;
@@ -177,6 +187,8 @@ typedef struct loom_vector_packetization_t {
   uint32_t value_count;
   // Number of allocated value entries.
   uint32_t value_capacity;
+  // Distinct ordinary loads that can move to the consumer.
+  uint32_t streamed_load_count;
   // Zero for transfers alone, one for independent computations, and the
   // largest number of jointly produced results for a streamed tuple.
   uint16_t maximum_result_count;
@@ -344,6 +356,11 @@ iree_status_t loom_vector_packet_select_value_shape(
 bool loom_vector_packet_shared_snapshot_requires_staging(
     loom_vector_packetization_t* packetization,
     const loom_vector_packet_shape_t* shape, const loom_op_t* root_op);
+
+// Consults the legalization batch's shared index of read-motion barriers.
+iree_status_t loom_vector_packet_read_can_cross(
+    loom_target_legalization_context_t* context, const loom_op_t* read,
+    const loom_op_t* consumer, bool* out_can_cross);
 
 // Classifies which exclusive ordinary loads can move from their authored
 // observation point to the root using indexed motion analysis.

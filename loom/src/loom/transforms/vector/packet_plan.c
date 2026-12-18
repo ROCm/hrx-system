@@ -1967,6 +1967,17 @@ bool loom_vector_packet_shared_snapshot_requires_staging(
   return false;
 }
 
+iree_status_t loom_vector_packet_read_can_cross(
+    loom_target_legalization_context_t* context, const loom_op_t* read,
+    const loom_op_t* consumer, bool* out_can_cross) {
+  if (context->read_motion_barriers == NULL) {
+    IREE_RETURN_IF_ERROR(loom_motion_read_barrier_table_allocate(
+        context->module, context->arena, &context->read_motion_barriers));
+  }
+  return loom_motion_read_barrier_table_can_cross(
+      context->read_motion_barriers, read, consumer, out_can_cross);
+}
+
 // Classifies load leaves that may be streamed at the root instead of captured
 // at their authored position. A shared producer graph may replay a load whose
 // value has no use outside that graph; other shared loads retain one authored
@@ -1975,6 +1986,7 @@ bool loom_vector_packet_shared_snapshot_requires_staging(
 iree_status_t loom_vector_packet_classify_memory_loads(
     loom_vector_packetization_t* packetization, const loom_op_t* root_op) {
   const loom_module_t* module = packetization->context->module;
+  packetization->streamed_load_count = 0;
   for (uint32_t i = 0; i < packetization->value_count; ++i) {
     loom_vector_packetized_value_t* packetized_value =
         &packetization->values[i];
@@ -1994,17 +2006,12 @@ iree_status_t loom_vector_packet_classify_memory_loads(
                                                root_op)) {
       continue;
     }
-    if (packetization->context->read_motion_barriers == NULL) {
-      IREE_RETURN_IF_ERROR(loom_motion_read_barrier_table_allocate(
-          module, packetization->context->arena,
-          &packetization->context->read_motion_barriers));
-    }
     bool can_cross = false;
-    IREE_RETURN_IF_ERROR(loom_motion_read_barrier_table_can_cross(
-        packetization->context->read_motion_barriers, load_op, root_op,
-        &can_cross));
+    IREE_RETURN_IF_ERROR(loom_vector_packet_read_can_cross(
+        packetization->context, load_op, root_op, &can_cross));
     if (can_cross) {
       packetized_value->source_mode = LOOM_VECTOR_PACKET_SOURCE_MODE_STREAMED;
+      ++packetization->streamed_load_count;
     }
   }
   return iree_ok_status();

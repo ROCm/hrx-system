@@ -24,6 +24,18 @@ typedef struct loom_vector_packet_slice_t {
   uint32_t lane_count;
 } loom_vector_packet_slice_t;
 
+// Select one packet of a regular partition, including a short last packet.
+static inline loom_vector_packet_slice_t loom_vector_packet_static_slice(
+    const loom_vector_packet_shape_t* shape, uint32_t chunk_index) {
+  const uint32_t lane_offset = chunk_index * shape->chunk_lane_count;
+  return (loom_vector_packet_slice_t){
+      .dynamic_lane_offset = LOOM_VALUE_ID_INVALID,
+      .static_lane_offset = lane_offset,
+      .lane_count =
+          iree_min(shape->lane_count - lane_offset, shape->chunk_lane_count),
+  };
+}
+
 // Select one native packet from a window starting at a dynamic origin.
 // The first packet uses the origin directly and only the last can be short.
 iree_status_t loom_vector_packet_build_dynamic_slice(
@@ -99,17 +111,14 @@ bool loom_vector_packet_static_expansion_is_bounded(
     const loom_vector_packetization_t* packetization,
     const loom_vector_packet_shape_t* shape);
 
-iree_status_t loom_vector_packet_static_interleaved_store(
-    loom_vector_packetization_t* packetization,
-    const loom_vector_memory_footprint_t* store_footprint,
-    const loom_vector_packet_shape_t* shape,
-    loom_vector_memory_cache_policy_t store_cache_policy, loom_op_t* store_op);
-
+// Emits a bounded store. Interleaving requires that each write preserves
+// every read in the remaining packets.
 iree_status_t loom_vector_packet_static_store(
     loom_vector_packetization_t* packetization,
     const loom_vector_memory_footprint_t* store_footprint,
     const loom_vector_packet_shape_t* shape,
-    loom_vector_memory_cache_policy_t store_cache_policy, loom_op_t* store_op);
+    loom_vector_memory_cache_policy_t store_cache_policy, loom_op_t* store_op,
+    bool interleave);
 
 iree_status_t loom_vector_packet_build_staging_view(
     loom_vector_packetization_t* packetization, loom_type_t vector_type,
@@ -135,12 +144,6 @@ iree_status_t loom_vector_packet_stage_snapshots(
 iree_status_t loom_vector_packet_canonicalize_snapshots(
     loom_vector_packetization_t* packetization,
     const loom_vector_packet_shape_t* shape, bool dynamic_windows_only);
-
-iree_status_t loom_vector_packet_staged_store(
-    loom_vector_packetization_t* packetization,
-    const loom_vector_memory_footprint_t* store_footprint,
-    const loom_vector_packet_shape_t* shape,
-    loom_vector_memory_cache_policy_t store_cache_policy, loom_op_t* store_op);
 
 bool loom_vector_packet_has_snapshots(
     const loom_vector_packetization_t* packetization);

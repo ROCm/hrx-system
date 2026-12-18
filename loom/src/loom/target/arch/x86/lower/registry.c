@@ -801,6 +801,7 @@ static const loom_target_vector_packet_policy_t kX86Avx2VectorPacketPolicy = {
              LOOM_TARGET_VECTOR_PACKET_POLICY_FLAG_MEMORY_ROOT_COMPONENTS |
              LOOM_TARGET_VECTOR_PACKET_POLICY_FLAG_BOUNDARY_PROJECTION,
     .structural_lane_limits = kX86Avx2VectorPacketStructuralLaneLimits,
+    .packet_register_count = 16u,
     .maximum_unpacketized_bit_count = 256u,
     .native_bit_count_count = IREE_ARRAYSIZE(kX86Avx2VectorPacketBitCounts),
     .native_lane_count_count = IREE_ARRAYSIZE(kX86Avx2VectorPacketLaneCounts),
@@ -842,6 +843,7 @@ static const loom_target_vector_packet_policy_t kX86Avx512VectorPacketPolicy = {
              LOOM_TARGET_VECTOR_PACKET_POLICY_FLAG_MEMORY_ROOT_COMPONENTS |
              LOOM_TARGET_VECTOR_PACKET_POLICY_FLAG_BOUNDARY_PROJECTION,
     .structural_lane_limits = kX86Avx512VectorPacketStructuralLaneLimits,
+    .packet_register_count = 32u,
     .maximum_unpacketized_bit_count = 512u,
     .native_bit_count_count = IREE_ARRAYSIZE(kX86Avx512VectorPacketBitCounts),
     .native_lane_count_count = IREE_ARRAYSIZE(kX86Avx512VectorPacketLaneCounts),

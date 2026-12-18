@@ -696,26 +696,29 @@ static loom_op_t* loom_vector_component_operand_load(
   return op && loom_vector_load_isa(op) ? op : NULL;
 }
 
-static loom_op_t* loom_vector_component_retained_load_for_operand(
-    const loom_vector_component_plan_t* plan,
-    const loom_vector_component_record_t* consumer, uint16_t operand_index,
-    loom_value_ordinal_t* out_ordinal) {
-  *out_ordinal = LOOM_VALUE_ORDINAL_INVALID;
+static loom_value_ordinal_t loom_vector_component_retained_load_ordinal(
+    const loom_vector_component_plan_t* plan, loom_value_id_t operand) {
   if (!iree_any_bit_set(
           plan->context->vector_packet_policy->flags,
           LOOM_TARGET_VECTOR_PACKET_POLICY_FLAG_MEMORY_ROOT_COMPONENTS)) {
-    return NULL;
+    return LOOM_VALUE_ORDINAL_INVALID;
   }
-  const loom_value_id_t operand =
-      loom_op_const_operands(consumer->op)[operand_index];
   loom_op_t* load = loom_vector_component_operand_load(plan, operand);
-  if (!load ||
-      !loom_vector_component_load_is_component_owned(plan, load, operand)) {
-    return NULL;
+  if (!load) {
+    return LOOM_VALUE_ORDINAL_INVALID;
   }
-  *out_ordinal =
-      loom_local_value_domain_try_ordinal(plan->context->value_domain, operand);
-  return *out_ordinal == LOOM_VALUE_ORDINAL_INVALID ? NULL : load;
+  const loom_value_ordinal_t ordinal =
+      loom_local_value_domain_ordinal(plan->context->value_domain, operand);
+  if (ordinal >= plan->context->value_domain->definition_count) {
+    return LOOM_VALUE_ORDINAL_INVALID;
+  }
+  if (plan->retained_loads &&
+      plan->retained_loads[ordinal].first_consumer_record_index) {
+    return ordinal;
+  }
+  return loom_vector_component_load_is_component_owned(plan, load, operand)
+             ? ordinal
+             : LOOM_VALUE_ORDINAL_INVALID;
 }
 
 static bool loom_vector_component_requires_producer_closure(
@@ -734,30 +737,27 @@ static bool loom_vector_component_requires_producer_closure(
 // instead of establishing a complete packet-local origin.
 static iree_status_t loom_vector_component_mark_producer_closures(
     loom_vector_component_plan_t* plan) {
-  bool has_producer_closure = false;
-  bool has_retained_load = false;
-  for (uint32_t record_index = 0; record_index < plan->record_count;
+  bool needed = false;
+  for (uint32_t record_index = 0; !needed && record_index < plan->record_count;
        ++record_index) {
     const loom_vector_component_record_t* record = &plan->records[record_index];
     if (!record->demanded || record->blocked) {
       continue;
     }
-    has_producer_closure |=
-        loom_vector_component_requires_producer_closure(record);
-    has_producer_closure |=
-        loom_vector_component_result_requires_packet_retention(plan,
-                                                               record_index);
-    for (uint16_t i = 0; i < record->op->operand_count; ++i) {
+    needed = loom_vector_component_requires_producer_closure(record) ||
+             loom_vector_component_result_requires_packet_retention(
+                 plan, record_index);
+    for (uint16_t i = 0; !needed && i < record->op->operand_count; ++i) {
       const uint32_t producer_index =
           loom_vector_component_direct_producer_record(plan, record, i);
-      has_producer_closure |= loom_vector_component_has_retained_packet_edge(
-          plan, record_index, producer_index);
-      loom_value_ordinal_t load_ordinal = LOOM_VALUE_ORDINAL_INVALID;
-      has_retained_load |= loom_vector_component_retained_load_for_operand(
-                               plan, record, i, &load_ordinal) != NULL;
+      needed = loom_vector_component_has_retained_packet_edge(
+                   plan, record_index, producer_index) ||
+               loom_vector_component_retained_load_ordinal(
+                   plan, loom_op_const_operands(record->op)[i]) !=
+                   LOOM_VALUE_ORDINAL_INVALID;
     }
   }
-  if (!has_producer_closure && !has_retained_load) {
+  if (!needed) {
     return iree_ok_status();
   }
   IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
@@ -772,6 +772,7 @@ static iree_status_t loom_vector_component_mark_producer_closures(
     plan->producer_closures[record_index] =
         (loom_vector_component_producer_closure_t){
             .parent_index = record_index,
+            .first_load_ordinal = LOOM_VALUE_ORDINAL_INVALID,
             .demanded = provenance_demanded,
             .provenance_demanded = provenance_demanded,
         };
@@ -863,39 +864,44 @@ static iree_status_t loom_vector_component_expand_retained_packet_closures(
   while (worklist_index < worklist_count) {
     const uint32_t record_index = worklist[worklist_index++];
     loom_vector_component_record_t* record = &plan->records[record_index];
+    loom_vector_component_producer_closure_t* closure =
+        &plan->producer_closures[record_index];
     for (uint16_t i = 0; i < record->op->operand_count; ++i) {
       const uint32_t producer_index =
           loom_vector_component_direct_producer_record(plan, record, i);
       if (loom_vector_component_has_retained_packet_edge(plan, record_index,
                                                          producer_index)) {
-        plan->producer_closures[record_index].demanded = true;
+        closure->demanded = true;
         loom_vector_component_enqueue_retained_record(
             plan, producer_index, worklist, &worklist_count);
       }
 
-      loom_value_ordinal_t load_ordinal = LOOM_VALUE_ORDINAL_INVALID;
-      loom_op_t* load_op = loom_vector_component_retained_load_for_operand(
-          plan, record, i, &load_ordinal);
-      if (load_op == NULL) {
+      const loom_value_id_t operand = loom_op_const_operands(record->op)[i];
+      const loom_value_ordinal_t load_ordinal =
+          loom_vector_component_retained_load_ordinal(plan, operand);
+      if (load_ordinal == LOOM_VALUE_ORDINAL_INVALID) {
         continue;
       }
       IREE_RETURN_IF_ERROR(
           loom_vector_component_prepare_retained_load_tables(plan));
       loom_vector_component_retained_load_t* retained_load =
           &plan->retained_loads[load_ordinal];
-      if (retained_load->first_consumer_record_index == 0) {
-        retained_load->first_consumer_record_index = record_index + 1u;
-        const loom_type_t load_type = loom_module_value_type(
-            plan->context->module, loom_op_const_results(load_op)[0]);
-        IREE_RETURN_IF_ERROR(loom_vector_packet_load_candidate_bits(
-            plan->context, load_op, plan->context->vector_packet_policy,
-            load_type, &retained_load->candidate_bits));
+      closure->demanded = true;
+      if (retained_load->first_consumer_record_index) {
+        // The first encounter already enqueued every consumer.
+        continue;
       }
-      plan->producer_closures[record_index].demanded = true;
-
-      const loom_value_id_t load_result = loom_op_const_results(load_op)[0];
+      retained_load->first_consumer_record_index = record_index + 1u;
+      ++closure->retained_load_count;
+      closure->first_load_ordinal =
+          iree_min(closure->first_load_ordinal, load_ordinal);
       const loom_value_t* load_value =
-          loom_module_value(plan->context->module, load_result);
+          loom_module_value(plan->context->module, operand);
+      IREE_RETURN_IF_ERROR(loom_vector_packet_load_candidate_bits(
+          plan->context, loom_value_def_op(load_value),
+          plan->context->vector_packet_policy,
+          loom_module_value_type(plan->context->module, operand),
+          &retained_load->candidate_bits));
       const loom_use_t* use = NULL;
       loom_value_for_each_use(load_value, use) {
         const loom_op_t* user_op = loom_use_user_op(*use);
@@ -994,15 +1000,16 @@ static void loom_vector_component_constrain_producer_closures(
         continue;
       }
       for (uint16_t i = 0; i < record->op->operand_count; ++i) {
-        loom_value_ordinal_t load_ordinal = LOOM_VALUE_ORDINAL_INVALID;
-        if (loom_vector_component_retained_load_for_operand(
-                plan, record, i, &load_ordinal) == NULL ||
-            plan->retained_loads[load_ordinal].first_consumer_record_index ==
-                0) {
+        const loom_value_ordinal_t ordinal = loom_local_value_domain_ordinal(
+            plan->context->value_domain, loom_op_const_operands(record->op)[i]);
+        if (ordinal >= plan->context->value_domain->definition_count) {
           continue;
         }
         const loom_vector_component_retained_load_t retained_load =
-            plan->retained_loads[load_ordinal];
+            plan->retained_loads[ordinal];
+        if (!retained_load.first_consumer_record_index) {
+          continue;
+        }
         record->candidate_bits &= retained_load.candidate_bits;
         const uint32_t first_consumer_index =
             retained_load.first_consumer_record_index - 1u;
@@ -1326,22 +1333,30 @@ static iree_status_t loom_vector_component_select(
       plan->context->policy == LOOM_TARGET_LEGALIZATION_POLICY_REFERENCE_ONLY) {
     return iree_ok_status();
   }
+  const loom_target_vector_packet_policy_t* policy =
+      plan->context->vector_packet_policy;
   bool needs_legalization = false;
+  uint32_t retained_load_count = 0;
+  loom_value_ordinal_t first_load_ordinal = LOOM_VALUE_ORDINAL_INVALID;
   uint32_t member_index = component->first_member_index;
   while (member_index != LOOM_VECTOR_COMPONENT_INDEX_INVALID) {
     const loom_vector_component_record_t* record = &plan->records[member_index];
-    needs_legalization |=
-        record->authored_query_result.outcome !=
-            LOOM_TARGET_CONTRACT_QUERY_LEGAL ||
-        loom_vector_component_producer_closure_demanded(plan, member_index);
+    const loom_vector_component_producer_closure_t* closure =
+        plan->producer_closures ? &plan->producer_closures[member_index] : NULL;
+    needs_legalization |= record->authored_query_result.outcome !=
+                              LOOM_TARGET_CONTRACT_QUERY_LEGAL ||
+                          (closure && closure->demanded);
+    if (closure) {
+      retained_load_count += closure->retained_load_count;
+      first_load_ordinal =
+          iree_min(first_load_ordinal, closure->first_load_ordinal);
+    }
     member_index = record->next_member_index;
   }
   if (!needs_legalization) {
     return iree_ok_status();
   }
 
-  const loom_target_vector_packet_policy_t* policy =
-      plan->context->vector_packet_policy;
   if (iree_any_bit_set(
           policy->flags,
           LOOM_TARGET_VECTOR_PACKET_POLICY_FLAG_DYNAMIC_WINDOW_REPLAY)) {
@@ -1446,6 +1461,26 @@ static iree_status_t loom_vector_component_select(
     }
     component->packet_lane_count = packet_lane_count;
     component->packet_count = packet_count;
+  }
+  // A sole store can capture results instead of several sets of inputs.
+  // If a barrier separates the first read from that store, the inputs
+  // still need snapshots. Keep their computation at its authored anchor.
+  if (plan->context->mode == LOOM_TARGET_LEGALIZATION_MODE_EAGER &&
+      last->store_value != LOOM_VALUE_ID_INVALID &&
+      loom_vector_packet_inputs_fill_registers(policy, component->packet_count,
+                                               retained_load_count)) {
+    const loom_op_t* first_load = loom_value_def_op(loom_module_value(
+        plan->context->module,
+        plan->context->value_domain->value_ids[first_load_ordinal]));
+    const loom_op_t* store = loom_use_user_op(*loom_value_single_use(
+        loom_module_value(plan->context->module, last->store_value)));
+    bool can_move = false;
+    IREE_RETURN_IF_ERROR(loom_vector_packet_read_can_cross(
+        plan->context, first_load, store, &can_move));
+    if (can_move) {
+      component->packet_lane_count = 0;
+      component->packet_count = 0;
+    }
   }
   return iree_ok_status();
 }
@@ -1596,6 +1631,10 @@ static iree_status_t loom_vector_component_prepare_packetized_load_roots(
       }
       const loom_value_ordinal_t operand_ordinal =
           loom_local_value_domain_ordinal(plan->context->value_domain, operand);
+      if (operand_ordinal >= plan->context->value_domain->definition_count) {
+        // A captured load belongs to its enclosing region's plan.
+        continue;
+      }
       if (plan->retained_loads != NULL &&
           plan->retained_loads[operand_ordinal].planned) {
         continue;
