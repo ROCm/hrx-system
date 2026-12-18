@@ -14,7 +14,6 @@
 
 #include "iree/base/api.h"
 #include "iree/base/internal/unicode.h"
-#include "iree/tokenizer/byte_level_tables.h"
 #include "iree/tokenizer/model/bpe.h"
 #include "iree/tokenizer/model/bpe_heap.h"
 #include "iree/tokenizer/vocab/vocab_merge_hash.h"
@@ -460,7 +459,7 @@ static inline void iree_tokenizer_bpe_bitfield_clear(
 }
 
 //===----------------------------------------------------------------------===//
-// Shared Trie Helpers
+// Initial Symbols
 //===----------------------------------------------------------------------===//
 
 // Character models start with complete UTF-8 codepoints. Invalid bytes remain
@@ -473,71 +472,6 @@ static inline iree_host_size_t iree_tokenizer_bpe_character_length(
              : 1;
 }
 
-// Finds the longest token matching raw input bytes starting at data[0..size].
-// For ByteLevel mode, each raw byte is converted to its ByteLevel UTF-8 form
-// (1-2 bytes) before feeding to the trie cursor.
-// Returns the matched token_id and the count of raw bytes consumed.
-static IREE_ATTRIBUTE_ALWAYS_INLINE void
-iree_tokenizer_bpe_backtrack_longest_match(
-    const iree_tokenizer_bpe_model_t* model, const uint8_t* data,
-    iree_host_size_t size, int32_t* out_token_id,
-    iree_host_size_t* out_raw_length) {
-  *out_token_id = -1;
-  *out_raw_length = 0;
-
-  iree_tokenizer_trie_cursor_t cursor;
-  iree_tokenizer_trie_cursor_reset(&cursor, model->trie);
-
-  const bool byte_level =
-      iree_all_bits_set(model->flags, IREE_TOKENIZER_BPE_FLAG_BYTE_LEVEL_INPUT);
-
-  for (iree_host_size_t raw_consumed = 0; raw_consumed < size;) {
-    uint8_t byte = data[raw_consumed];
-    if (!byte_level) {
-      iree_host_size_t length = iree_tokenizer_bpe_character_length(
-          data + raw_consumed, size - raw_consumed);
-      for (iree_host_size_t i = 0; i < length; ++i) {
-        if (!iree_tokenizer_trie_cursor_advance(&cursor,
-                                                data[raw_consumed + i])) {
-          return;
-        }
-      }
-      raw_consumed += length;
-    } else if (byte >= 0x21 && byte <= 0x7E) {
-      // The ByteLevel mapping is identity for printable ASCII.
-      if (!iree_tokenizer_trie_cursor_advance(&cursor, byte)) {
-        break;
-      }
-      ++raw_consumed;
-    } else {
-      // Non-printable or high byte: use pre-computed UTF-8 from lookup table.
-      // All non-identity ByteLevel mappings produce 2-byte UTF-8.
-      const iree_tokenizer_byte_level_utf8_t* utf8 =
-          &iree_tokenizer_byte_level_utf8[byte];
-      if (!iree_tokenizer_trie_cursor_advance(&cursor, utf8->bytes[0])) {
-        break;
-      }
-      if (utf8->length == 2 &&
-          !iree_tokenizer_trie_cursor_advance(&cursor, utf8->bytes[1])) {
-        break;
-      }
-      ++raw_consumed;
-    }
-
-    // Only initial-symbol boundaries can end a canonical token. Reachability
-    // excludes dictionary spellings that BPE cannot actually construct.
-    int32_t token_id = iree_tokenizer_trie_cursor_token_id(&cursor);
-    if (token_id >= 0) {
-      if (iree_any_bit_set(
-              model->backtrack_tables.token_reachable[(uint32_t)token_id / 64],
-              1ull << ((uint32_t)token_id % 64))) {
-        *out_token_id = token_id;
-        *out_raw_length = raw_consumed;
-      }
-    }
-  }
-}
-
 //===----------------------------------------------------------------------===//
 // Table Construction (bpe_tables.c)
 //===----------------------------------------------------------------------===//
@@ -547,27 +481,43 @@ iree_tokenizer_bpe_backtrack_longest_match(
 iree_status_t iree_tokenizer_bpe_build_backtrack_tables(
     iree_tokenizer_bpe_model_t* model);
 
-// Checks if a token is reachable from its input bytes via BPE merge ordering.
-// Uses the precomputed token_reachable bitmap from model load.
-bool iree_tokenizer_bpe_is_first_token_reachable(
-    const iree_tokenizer_bpe_model_t* model, uint32_t token);
+// Tests whether the spelling merges to this token from the initial symbols.
+static inline bool iree_tokenizer_bpe_is_token_reachable(
+    const iree_tokenizer_bpe_model_t* model, uint32_t token) {
+  return iree_any_bit_set(model->backtrack_tables.token_reachable[token / 64],
+                          1ull << (token % 64));
+}
 
 //===----------------------------------------------------------------------===//
 // Backtracking Algorithm (bpe_backtrack.c)
 //===----------------------------------------------------------------------===//
 
-// Runs the O(n) backtracking BPE encode algorithm on a segment.
-// Populates the backtrack_stack with the resulting token sequence.
+typedef struct iree_tokenizer_bpe_prefix_t {
+  // Matched vocabulary ID, or -1 if no prefix matches.
+  int32_t token_id;
+  // Number of input bytes matched, bounded by the vocabulary spelling length.
+  uint32_t length;
+} iree_tokenizer_bpe_prefix_t;
+
+// Finds the longest reachable prefix ending on an initial-symbol boundary.
+// Only an exact whole-segment match may bypass merge ordering.
+iree_tokenizer_bpe_prefix_t iree_tokenizer_bpe_match_prefix(
+    const iree_tokenizer_bpe_model_t* model, const uint8_t* data,
+    iree_host_size_t size, bool ignore_merges);
+
+// Starts with the prefix found by the whole-segment lookup and populates
+// the backtrack stack if the input can be covered by reachable tokens.
 bool iree_tokenizer_bpe_backtrack_encode(
     const iree_tokenizer_bpe_model_t* model, iree_tokenizer_bpe_state_t* state,
-    const uint8_t* segment_data, iree_host_size_t segment_size);
+    const uint8_t* segment_data, iree_host_size_t segment_size,
+    iree_tokenizer_bpe_prefix_t candidate);
 
 iree_status_t iree_tokenizer_bpe_encode_symbols(
     const iree_tokenizer_bpe_model_t* model, iree_tokenizer_bpe_state_t* state,
     iree_string_view_t segment);
 
 //===----------------------------------------------------------------------===//
-// Word Cache and Trie Lookup (bpe_cache.c)
+// Word Cache (bpe_cache.c)
 //===----------------------------------------------------------------------===//
 
 // Attempts to serve a segment from the word cache.
@@ -582,11 +532,6 @@ void iree_tokenizer_bpe_cache_populate(
     iree_string_view_t segment,
     const iree_tokenizer_bpe_backtrack_entry_t* stack,
     iree_host_size_t token_count);
-
-// Finds the longest token with ByteLevel transformation applied.
-void iree_tokenizer_bpe_trie_longest_match_byte_level(
-    const iree_tokenizer_bpe_model_t* model, iree_string_view_t segment,
-    int32_t* out_token_id, iree_host_size_t* out_length);
 
 //===----------------------------------------------------------------------===//
 // Encoding State Machine (bpe_encode.c)

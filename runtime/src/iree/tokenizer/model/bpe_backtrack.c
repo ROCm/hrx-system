@@ -5,6 +5,7 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
 #include "iree/base/internal/math.h"
+#include "iree/tokenizer/byte_level_tables.h"
 #include "iree/tokenizer/model/bpe_state.h"
 
 // Reverses the independent canonical histories at the boundary. At equal
@@ -57,25 +58,82 @@ static bool iree_tokenizer_bpe_cached_pair(
   return valid;
 }
 
-static iree_host_size_t iree_tokenizer_bpe_token_raw_length(
-    const iree_tokenizer_bpe_model_t* model, uint32_t token,
+// A proper prefix link skips unreachable spellings. Its length is measured
+// in vocabulary bytes, which may expand raw bytes under ByteLevel.
+static iree_tokenizer_bpe_prefix_t iree_tokenizer_bpe_next_prefix(
+    const iree_tokenizer_bpe_model_t* model, int32_t token,
     const uint8_t* data) {
+  uint32_t prefix = model->backtrack_tables.next_prefix_match[token];
+  if (prefix == UINT32_MAX) {
+    return (iree_tokenizer_bpe_prefix_t){-1, 0};
+  }
   iree_string_view_t text =
-      iree_tokenizer_vocab_token_text(model->vocab, (int32_t)token);
-  if (!iree_any_bit_set(model->flags,
-                        IREE_TOKENIZER_BPE_FLAG_BYTE_LEVEL_INPUT)) {
-    return text.size;
+      iree_tokenizer_vocab_token_text(model->vocab, (int32_t)prefix);
+  uint32_t length = (uint32_t)text.size;
+  if (iree_any_bit_set(model->flags,
+                       IREE_TOKENIZER_BPE_FLAG_BYTE_LEVEL_INPUT)) {
+    length = 0;
+    for (iree_host_size_t encoded = 0; encoded < text.size; ++length) {
+      encoded += iree_tokenizer_byte_level_utf8[data[length]].length;
+    }
   }
-  iree_host_size_t length = 0;
-  for (iree_host_size_t encoded = 0; encoded < text.size; ++length) {
-    encoded += iree_tokenizer_byte_level_utf8[data[length]].length;
+  return (iree_tokenizer_bpe_prefix_t){(int32_t)prefix, length};
+}
+
+iree_tokenizer_bpe_prefix_t iree_tokenizer_bpe_match_prefix(
+    const iree_tokenizer_bpe_model_t* model, const uint8_t* data,
+    iree_host_size_t size, bool ignore_merges) {
+  const bool byte_level =
+      iree_any_bit_set(model->flags, IREE_TOKENIZER_BPE_FLAG_BYTE_LEVEL_INPUT);
+  iree_tokenizer_trie_cursor_t cursor;
+  iree_tokenizer_trie_cursor_reset(&cursor, model->trie);
+  iree_tokenizer_bpe_prefix_t match = {-1, 0};
+  iree_host_size_t character_end = 0;
+  for (iree_host_size_t i = 0; i < size; ++i) {
+    const uint8_t byte = data[i];
+    if (byte_level && (byte < 0x21 || byte > 0x7E)) {
+      // Outside printable ASCII the byte alphabet maps to two UTF-8 bytes.
+      const iree_tokenizer_byte_level_utf8_t* utf8 =
+          &iree_tokenizer_byte_level_utf8[byte];
+      if (!iree_tokenizer_trie_cursor_advance(&cursor, utf8->bytes[0]) ||
+          !iree_tokenizer_trie_cursor_advance(&cursor, utf8->bytes[1])) {
+        break;
+      }
+    } else {
+      if (!iree_tokenizer_trie_cursor_advance(&cursor, byte)) {
+        break;
+      }
+      // In a character model a valid codepoint is one initial symbol.
+      // Its component bytes cannot match dictionary entries independently.
+      if (byte >= 0x80) {
+        if (i >= character_end) {
+          character_end =
+              i + iree_tokenizer_bpe_character_length(data + i, size - i);
+        }
+        if (i + 1 < character_end) {
+          continue;
+        }
+      }
+    }
+    int32_t token = iree_tokenizer_trie_cursor_token_id(&cursor);
+    if (token >= 0) {
+      match = (iree_tokenizer_bpe_prefix_t){token, (uint32_t)(i + 1)};
+    }
   }
-  return length;
+
+  // Only a whole segment can bypass merge ordering. A dictionary word that
+  // BPE cannot construct still points to its longest reachable prefix.
+  if (match.token_id >= 0 && !(ignore_merges && match.length == size) &&
+      !iree_tokenizer_bpe_is_token_reachable(model, (uint32_t)match.token_id)) {
+    match = iree_tokenizer_bpe_next_prefix(model, match.token_id, data);
+  }
+  return match;
 }
 
 bool iree_tokenizer_bpe_backtrack_encode(
     const iree_tokenizer_bpe_model_t* model, iree_tokenizer_bpe_state_t* state,
-    const uint8_t* segment_data, iree_host_size_t segment_size) {
+    const uint8_t* segment_data, iree_host_size_t segment_size,
+    iree_tokenizer_bpe_prefix_t candidate) {
   iree_tokenizer_bpe_backtrack_entry_t* stack =
       iree_tokenizer_bpe_state_backtrack_stack(state, model);
   uint64_t* bitfield =
@@ -89,34 +147,27 @@ bool iree_tokenizer_bpe_backtrack_encode(
 
   iree_host_size_t count = 0;
   iree_host_size_t position = 0;
-  int32_t candidate = -1;
-  iree_host_size_t length = 0;
-  iree_tokenizer_bpe_backtrack_longest_match(model, segment_data, segment_size,
-                                             &candidate, &length);
   while (position < segment_size) {
-    if (candidate < 0) {
+    if (candidate.token_id < 0) {
       return false;
     }
     bool accepted = false;
-    while (candidate >= 0) {
-      iree_host_size_t end = position + length;
+    while (candidate.token_id >= 0) {
+      iree_host_size_t end = position + candidate.length;
       bool pair_matches =
-          count == 0 || iree_tokenizer_bpe_cached_pair(
-                            model, state, stack[count - 1].token_id, candidate);
+          count == 0 ||
+          iree_tokenizer_bpe_cached_pair(
+              model, state, stack[count - 1].token_id, candidate.token_id);
       if (pair_matches && iree_tokenizer_bpe_bitfield_is_set(bitfield, end)) {
         iree_tokenizer_bpe_backtrack_entry_set(
-            &stack[count++], candidate, (uint32_t)position, (uint32_t)end);
+            &stack[count++], candidate.token_id, (uint32_t)position,
+            (uint32_t)end);
         position = end;
         accepted = true;
         break;
       }
-      uint32_t prefix =
-          model->backtrack_tables.next_prefix_match[(uint32_t)candidate];
-      candidate = prefix == UINT32_MAX ? -1 : (int32_t)prefix;
-      if (candidate >= 0) {
-        length = iree_tokenizer_bpe_token_raw_length(model, candidate,
-                                                     segment_data + position);
-      }
+      candidate = iree_tokenizer_bpe_next_prefix(model, candidate.token_id,
+                                                 segment_data + position);
     }
     if (!accepted) {
       iree_tokenizer_bpe_bitfield_clear(bitfield, &state->backtrack.dirty_mask,
@@ -124,17 +175,16 @@ bool iree_tokenizer_bpe_backtrack_encode(
       if (count) {
         --count;
         position = iree_tokenizer_bpe_backtrack_entry_start_byte(&stack[count]);
-        candidate = stack[count].token_id;
-        length = iree_tokenizer_bpe_token_raw_length(model, candidate,
-                                                     segment_data + position);
+        candidate.token_id = stack[count].token_id;
+        candidate.length = stack[count].end_byte - stack[count].start_byte;
         continue;
       }
       return false;
     }
     if (position < segment_size) {
-      iree_tokenizer_bpe_backtrack_longest_match(model, segment_data + position,
-                                                 segment_size - position,
-                                                 &candidate, &length);
+      candidate = iree_tokenizer_bpe_match_prefix(
+          model, segment_data + position, segment_size - position,
+          /*ignore_merges=*/false);
     }
   }
   state->backtrack.stack_count = count;

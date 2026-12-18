@@ -4,6 +4,7 @@
 // See https://llvm.org/LICENSE.txt for license information.
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
+#include "iree/tokenizer/byte_level_tables.h"
 #include "iree/tokenizer/model/bpe_state.h"
 
 // Each merge removes a live symbol and queues at most two candidates. Starting

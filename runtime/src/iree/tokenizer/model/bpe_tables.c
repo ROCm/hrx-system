@@ -8,12 +8,6 @@
 
 #include "iree/tokenizer/model/bpe_state.h"
 
-bool iree_tokenizer_bpe_is_first_token_reachable(
-    const iree_tokenizer_bpe_model_t* model, uint32_t token) {
-  return iree_any_bit_set(model->backtrack_tables.token_reachable[token / 64],
-                          1ull << (token % 64));
-}
-
 // Records the actual final merge, not the first dictionary rule producing the
 // spelling. A surviving token boundary cannot have been crossed by a merge, so
 // the canonical history of each operand is independent of its surroundings.
@@ -157,7 +151,7 @@ iree_status_t iree_tokenizer_bpe_build_backtrack_tables(
             model->allocator, max_length, sizeof(*history), (void**)&history));
   }
   for (iree_host_size_t i = 0; i < capacity; ++i) {
-    if (iree_tokenizer_bpe_is_first_token_reachable(model, (uint32_t)i)) {
+    if (iree_tokenizer_bpe_is_token_reachable(model, (uint32_t)i)) {
       continue;
     }
     iree_tokenizer_bpe_build_token_history(
@@ -186,8 +180,8 @@ iree_status_t iree_tokenizer_bpe_build_backtrack_tables(
         continue;
       }
       int32_t prefix = iree_tokenizer_trie_cursor_token_id(&cursor);
-      if (prefix >= 0 && iree_tokenizer_bpe_is_first_token_reachable(
-                             model, (uint32_t)prefix)) {
+      if (prefix >= 0 &&
+          iree_tokenizer_bpe_is_token_reachable(model, (uint32_t)prefix)) {
         longest_prefix = (uint32_t)prefix;
       }
     }
