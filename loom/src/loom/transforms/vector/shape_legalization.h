@@ -40,6 +40,8 @@ iree_status_t loom_vector_static_shape_project_lanes(
 // vector components when the selected range fits one component. Spanning
 // slices use native fragments or equal aligned pieces of those retained
 // components and a balanced concat tree, subject to the same operation bound.
+// Final legalization also balances rejected joins into supported power-of-two
+// widths after consumers have had a chance to use the individual pieces.
 iree_status_t loom_vector_static_shape_rewrite_op(
     loom_target_legalization_context_t* context, loom_op_t* op,
     bool* out_rewritten);

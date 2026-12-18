@@ -656,44 +656,71 @@ static uint64_t loom_vector_static_shape_slice_source_offset(
   return source_offset;
 }
 
-// Project a rejected window onto captured packets. Each piece costs at
-// most one slice or splat and one join with a neighboring piece.
-static iree_status_t loom_vector_static_shape_partition_slice_rewrite(
+// Project a rejected window or whole join onto captured packets. Each piece
+// costs at most one slice or splat and one join with a neighboring piece.
+static iree_status_t loom_vector_static_shape_partition_rewrite(
     loom_target_legalization_context_t* context, loom_op_t* op,
-    bool* out_rewritten) {
-  const loom_value_id_t source = loom_vector_slice_source(op);
-  const loom_type_t result_type =
-      loom_module_value_type(context->module, loom_vector_slice_result(op));
-  uint64_t result_count = 0;
-  if (loom_vector_slice_offsets(op).count != 0 ||
-      loom_type_rank(result_type) != 1 || result_type.encoding_id != 0 ||
-      !loom_type_static_element_count(result_type, &result_count) ||
-      result_count == 0) {
-    return iree_ok_status();
-  }
+    loom_type_t result_type, bool* out_rewritten) {
   // An unanswered contract can still have native structural lowering. Only
-  // decompose an explicitly rejected window; native packed alignment can be
-  // substantially cheaper than rebuilding individual lane fragments.
+  // rebuild explicitly rejected operations.
   if (context->contract_query_result == NULL ||
       context->contract_query_result->outcome !=
-          LOOM_TARGET_CONTRACT_QUERY_UNSUPPORTED) {
+          LOOM_TARGET_CONTRACT_QUERY_UNSUPPORTED ||
+      loom_type_rank(result_type) != 1 || result_type.encoding_id != 0 ||
+      loom_type_dim_is_dynamic_at(result_type, 0) ||
+      loom_type_dim_static_size_at(result_type, 0) == 0) {
     return iree_ok_status();
   }
   loom_rewriter_t* rewriter = context->rewriter;
-  loom_op_t* window = loom_rewriter_value_defining_op(rewriter, source);
-  if (window && loom_vector_slice_isa(window) &&
-      loom_vector_slice_offsets(window).count == 0) {
-    return loom_vector_project_from_slice(op, rewriter, window, result_type,
-                                          out_rewritten);
+  uint32_t offset = 0;
+  loom_value_fact_vector_partition_t partition;
+  if (loom_vector_slice_isa(op)) {
+    if (loom_vector_slice_offsets(op).count != 0) {
+      return iree_ok_status();
+    }
+    const loom_value_id_t source = loom_vector_slice_source(op);
+    loom_op_t* window = loom_rewriter_value_defining_op(rewriter, source);
+    if (window && loom_vector_slice_isa(window) &&
+        loom_vector_slice_offsets(window).count == 0) {
+      return loom_vector_project_from_slice(op, rewriter, window, result_type,
+                                            out_rewritten);
+    }
+    partition = loom_value_fact_table_query_vector_partition(
+        context->fact_table, source);
+    // Dense scalar tuples project directly through their constructors.
+    if (!partition.snapshot_count && partition.count == partition.lane_count) {
+      return iree_ok_status();
+    }
+    offset = loom_vector_slice_static_offsets(op).i64_array[0];
+  } else {
+    const loom_value_id_t result = loom_vector_concat_result(op);
+    const loom_value_slice_t inputs = loom_vector_concat_inputs(op);
+    const int64_t width = loom_type_dim_static_size_at(result_type, 0);
+    if (!iree_is_power_of_two_uint64(width) ||
+        loom_type_element_type(result_type) == LOOM_SCALAR_TYPE_I1 ||
+        !loom_target_legalization_has_source_vector_carrier(
+            context, result_type, result)) {
+      return iree_ok_status();
+    }
+    // A balanced root is already in the form the materializer would produce.
+    if (inputs.count == 2 &&
+        loom_type_dim(loom_module_value_type(context->module, inputs.values[0]),
+                      0) == loom_dim_pack_static(width / 2)) {
+      return iree_ok_status();
+    }
+    partition = loom_value_fact_table_query_vector_partition(
+        context->fact_table, result);
+    // Reassociation needs at least three leaves. An oversized operand may
+    // first need its producer to split it into supported packets.
+    if (partition.count <= 2) {
+      return iree_ok_status();
+    }
+    // Use the exact components. The regular snapshot may preserve the
+    // rejected grouping, e.g. (4 + 2) + 2 instead of 4 + (2 + 2).
+    partition.snapshot_components = NULL;
+    partition.snapshot_count = 0;
+    partition.snapshot_lane_count = 0;
   }
-  const loom_value_fact_vector_partition_t partition =
-      loom_value_fact_table_query_vector_partition(context->fact_table, source);
-  // A dense tuple of individual lanes projects directly through its
-  // constructor without building a tree of singleton vectors.
-  if (!partition.snapshot_count && partition.count == partition.lane_count) {
-    return iree_ok_status();
-  }
-  const uint64_t offset = loom_vector_slice_static_offsets(op).i64_array[0];
   loom_builder_set_before(&rewriter->builder, op);
   const loom_value_id_t checkpoint = loom_rewriter_value_checkpoint(rewriter);
   loom_value_id_t replacement = LOOM_VALUE_ID_INVALID;
@@ -725,8 +752,8 @@ static iree_status_t loom_vector_static_shape_slice_rewrite(
   uint64_t source_count = 0;
   uint64_t result_count = 0;
   if (rank == 1) {
-    return loom_vector_static_shape_partition_slice_rewrite(context, op,
-                                                            out_rewritten);
+    return loom_vector_static_shape_partition_rewrite(context, op, result_type,
+                                                      out_rewritten);
   }
   if (rank <= 1 ||
       !loom_type_static_element_count(source_type, &source_count) ||
@@ -1209,9 +1236,17 @@ static iree_status_t loom_vector_static_shape_concat_rewrite(
   const loom_value_slice_t inputs = loom_vector_concat_inputs(op);
   const loom_type_t result_type =
       loom_module_value_type(context->module, loom_vector_concat_result(op));
+  if (loom_type_rank(result_type) == 1) {
+    // Transfers and packet consumers can use the original pieces directly.
+    // Assemble a register only when the whole value survives to final mode.
+    if (context->mode != LOOM_TARGET_LEGALIZATION_MODE_FINAL) {
+      return iree_ok_status();
+    }
+    return loom_vector_static_shape_partition_rewrite(context, op, result_type,
+                                                      out_rewritten);
+  }
   uint64_t result_count = 0;
-  if (loom_vector_concat_axis(op) != 0 || loom_type_rank(result_type) <= 1 ||
-      inputs.count == 0 ||
+  if (loom_vector_concat_axis(op) != 0 || inputs.count == 0 ||
       inputs.count + 2u > LOOM_VECTOR_STATIC_SHAPE_OP_LIMIT ||
       !loom_type_static_element_count(result_type, &result_count) ||
       result_count == 0 || result_count > LOOM_DIM_MAX_STATIC_SIZE) {
