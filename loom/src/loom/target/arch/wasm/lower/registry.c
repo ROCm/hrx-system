@@ -326,6 +326,8 @@ static const loom_target_vector_packet_policy_t kWasmVectorPacketPolicy = {
     .native_lane_count_count = IREE_ARRAYSIZE(kWasmVectorPacketLaneCounts),
     .structural_lane_limit_count =
         IREE_ARRAYSIZE(kWasmVectorPacketStructuralLaneLimits),
+    // Keep independent SIMD packets close enough to overlap long products.
+    .maximum_joined_packet_op_count = 8u,
 };
 
 static const loom_target_bitstream_policy_t kWasmBitstreamPolicy = {

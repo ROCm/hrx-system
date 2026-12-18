@@ -48,11 +48,11 @@ typedef struct loom_vector_component_record_t {
   loom_value_id_t store_value;
   // Latest block ordinal owned by this union-find root.
   uint64_t union_last_block_ordinal;
-  // Compact component ordinal assigned after classification.
+  // Compact component ordinal, remapped to the emission owner after selection.
   uint32_t component_index;
   // Next member of the early store batch, then of the compact component.
   uint32_t next_member_index;
-  // Previous component member in dominance order.
+  // Previous component member in producer-before-consumer order.
   uint32_t previous_member_index;
   // Packet result produced while materializing one chunk.
   loom_value_id_t packet;
@@ -90,14 +90,10 @@ typedef struct loom_vector_component_record_t {
 typedef struct loom_vector_component_producer_closure_t {
   // Union-find parent record for the packet-local producer closure.
   uint32_t parent_index;
-  // Offset of retained cross-component producer indices, or invalid.
+  // First per-operand producer index for a materialized closure member.
   uint32_t retained_producer_offset;
   // Packet results retained for consumers in later closure components.
   loom_value_id_t* retained_packets;
-  // Logical lane width of each retained packet.
-  uint32_t retained_packet_lane_count;
-  // Number of entries in |retained_packets|.
-  uint32_t retained_packet_count;
   // True when the operation belongs to this packet-local producer closure.
   bool demanded;
   // True when whole-vector provenance requires the complete producer chain.
@@ -116,11 +112,11 @@ enum loom_vector_component_action_e {
 typedef struct loom_vector_component_t {
   // Unique source loads selected before mutation, in emission order.
   loom_vector_packet_load_plan_t* load_plans;
-  // First member in dominance order.
+  // First member in producer-before-consumer order.
   uint32_t first_member_index;
-  // Last member in dominance order.
+  // Final member and insertion point for the component's arithmetic.
   uint32_t last_member_index;
-  // Number of member operations.
+  // Number of arithmetic members, zero after moving them to their consumer.
   uint32_t member_count;
   // Logical lane count shared by all members.
   uint32_t lane_count;
@@ -174,19 +170,6 @@ struct loom_vector_component_plan_t {
   uint32_t first_computation_store_index;
 };
 
-static inline bool loom_vector_component_static_lane_count(
-    loom_type_t type, uint32_t* out_lane_count) {
-  *out_lane_count = 0;
-  uint64_t lane_count = 0;
-  if (!loom_type_is_vector(type) || !loom_type_is_all_static(type) ||
-      !loom_type_static_element_count(type, &lane_count) || lane_count < 1 ||
-      lane_count > UINT32_MAX) {
-    return false;
-  }
-  *out_lane_count = (uint32_t)lane_count;
-  return true;
-}
-
 static inline loom_type_t loom_vector_component_packet_type(
     loom_type_t source_type, uint32_t lane_count) {
   return loom_type_shaped_1d(
@@ -229,8 +212,7 @@ static inline uint32_t loom_vector_component_direct_producer_record(
   }
   const loom_vector_component_record_t* producer =
       &plan->records[producer_index];
-  return producer->op->parent_block == record->op->parent_block &&
-                 producer->lane_count == record->lane_count
+  return producer->op->parent_block == record->op->parent_block
              ? producer_index
              : LOOM_VECTOR_COMPONENT_INDEX_INVALID;
 }
@@ -241,20 +223,11 @@ static inline bool loom_vector_component_producer_closure_demanded(
          plan->producer_closures[record_index].demanded;
 }
 
-static inline bool loom_vector_component_record_is_internal_operand(
-    const loom_vector_component_plan_t* plan,
-    const loom_vector_component_t* component, uint32_t producer_record_index) {
-  return producer_record_index != LOOM_VECTOR_COMPONENT_INDEX_INVALID &&
-         plan->records[producer_record_index].component_index ==
-             plan->records[component->first_member_index].component_index;
-}
-
-// Applies a component in dominance order. All memory queries and producer
-// closure decisions for the function must be complete before the first call.
-// Replacements may invalidate the authored graph and its target queries.
-iree_status_t loom_vector_component_materialize(
-    loom_vector_component_plan_t* plan, loom_vector_component_t* component,
-    uint32_t* out_rewritten_op_count);
+// Selects placement for the admitted packet computations and materializes
+// them in dominance order. All memory and provenance decisions must be final
+// before replacements invalidate the authored graph and its target queries.
+iree_status_t loom_vector_component_rewrite(loom_vector_component_plan_t* plan,
+                                            uint32_t* out_rewritten_op_count);
 
 #ifdef __cplusplus
 }  // extern "C"
