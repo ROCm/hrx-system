@@ -1034,6 +1034,7 @@ static void loom_low_source_memory_set_byte_position(
     const loom_value_fact_table_t* fact_table, loom_value_id_t value_id,
     loom_value_facts_t facts, loom_low_source_memory_access_plan_t* plan) {
   plan->dynamic_view_base_value_id = value_id;
+  plan->dynamic_view_base_numeric_value_id = value_id;
   plan->dynamic_view_base_byte_facts = facts;
   plan->dynamic_view_base_term_count = 1;
   plan->dynamic_term_count = 1;
@@ -1049,8 +1050,9 @@ static void loom_low_source_memory_set_byte_position(
 
 // A target can use the expanded terms or reuse the materialized position.
 static void loom_low_source_memory_retain_byte_position(
-    const loom_module_t* module, const loom_symbolic_expr_t* position,
-    loom_value_id_t position_value_id, loom_value_id_t dynamic_value_id,
+    const loom_symbolic_expr_context_t* expression_context,
+    const loom_symbolic_expr_t* position, loom_value_id_t position_value_id,
+    loom_value_id_t dynamic_value_id,
     loom_low_source_memory_access_plan_t* plan) {
   plan->static_view_base_byte_offset = position->constant;
   plan->dynamic_view_base_term_count = plan->dynamic_term_count;
@@ -1076,6 +1078,7 @@ static void loom_low_source_memory_retain_byte_position(
   if (position_value_id != LOOM_VALUE_ID_INVALID) {
     // A constant-free prefix in the same coordinate type preserves any
     // conversion required by the target's offset carrier.
+    const loom_module_t* module = expression_context->module;
     if (position->constant != 0 && dynamic_value_id != LOOM_VALUE_ID_INVALID &&
         loom_type_equal(loom_module_value_type(module, dynamic_value_id),
                         loom_module_value_type(module, position_value_id))) {
@@ -1087,6 +1090,16 @@ static void loom_low_source_memory_retain_byte_position(
   } else if (plan->dynamic_term_count == 1 &&
              plan->dynamic_terms[0].byte_stride == 1) {
     plan->dynamic_view_base_value_id = plan->dynamic_terms[0].index;
+  }
+  const loom_value_id_t prefix = plan->dynamic_view_base_value_id;
+  plan->dynamic_view_base_numeric_value_id = prefix;
+  if (prefix != LOOM_VALUE_ID_INVALID &&
+      loom_type_equal(
+          loom_module_value_type(expression_context->module, prefix),
+          loom_type_scalar(LOOM_SCALAR_TYPE_OFFSET))) {
+    plan->dynamic_view_base_numeric_value_id =
+        loom_value_fact_table_query_numeric_identity(
+            expression_context->fact_table, prefix);
   }
 }
 
@@ -1157,9 +1170,8 @@ static bool loom_low_source_memory_access_add_view_region_byte_offset(
           expression_context, position_value_id, &summary)) {
     dynamic_value_id = summary.materialized_dynamic_value_id;
   }
-  loom_low_source_memory_retain_byte_position(expression_context->module, begin,
-                                              position_value_id,
-                                              dynamic_value_id, plan);
+  loom_low_source_memory_retain_byte_position(
+      expression_context, begin, position_value_id, dynamic_value_id, plan);
   return true;
 }
 
@@ -1283,6 +1295,7 @@ static bool loom_low_source_memory_access_plan_from_components(
   out_plan->alias_scope_id = LOOM_VALUE_FACT_ALIAS_SCOPE_ID_NONE;
   out_plan->restrict_access = (loom_value_fact_restrict_access_t){0};
   out_plan->dynamic_view_base_value_id = LOOM_VALUE_ID_INVALID;
+  out_plan->dynamic_view_base_numeric_value_id = LOOM_VALUE_ID_INVALID;
   out_plan->dynamic_view_base_byte_facts = loom_value_facts_unknown();
   out_plan->minimum_alignment = 1;
   out_plan->cache_policy = cache_policy;
@@ -1759,6 +1772,7 @@ static bool loom_low_source_memory_access_plan_build_byte_offset_impl(
       .vector_lane_byte_stride = 1,
       .vector_offset_kind = LOOM_LOW_SOURCE_MEMORY_VECTOR_OFFSET_NONE,
       .dynamic_view_base_value_id = LOOM_VALUE_ID_INVALID,
+      .dynamic_view_base_numeric_value_id = LOOM_VALUE_ID_INVALID,
       .dynamic_view_base_byte_facts = loom_value_facts_unknown(),
       .minimum_alignment = 1,
       .cache_policy = cache_policy,
@@ -1793,8 +1807,8 @@ static bool loom_low_source_memory_access_plan_build_byte_offset_impl(
       return false;
     }
     loom_low_source_memory_retain_byte_position(
-        module, &summary.expression, byte_offset_value_id,
-        summary.materialized_dynamic_value_id, out_plan);
+        view_regions->expression_context, &summary.expression,
+        byte_offset_value_id, summary.materialized_dynamic_value_id, out_plan);
   } else {
     // Incoming block arguments already have a carrier. Keep the complete
     // position here too when its terms or bias cannot fit the address plan.

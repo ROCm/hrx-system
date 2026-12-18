@@ -20,6 +20,16 @@ extern "C" {
 typedef struct loom_low_lower_rule_match_context_t
     loom_low_lower_rule_match_context_t;
 
+// Each fixed-width input needs the declared conversion into this coordinate.
+static inline bool loom_low_lower_rule_address_accepts_integer(
+    const loom_low_lower_source_memory_address_materializer_t* materializer,
+    loom_scalar_type_t type, uint64_t features) {
+  const loom_low_lower_source_memory_integer_conversion_t* conversion =
+      &materializer->integer_conversions[type - LOOM_SCALAR_TYPE_I1];
+  return conversion->descriptor_ref != LOOM_LOW_LOWER_DESCRIPTOR_REF_NONE &&
+         (conversion->required_features & ~features) == 0;
+}
+
 // Selects the producer-retained complete byte offset when this recipe accepts
 // it and it replaces a multi-term reconstruction. Single canonical terms keep
 // their native scale/displacement opportunities. Canonical analysis and memory

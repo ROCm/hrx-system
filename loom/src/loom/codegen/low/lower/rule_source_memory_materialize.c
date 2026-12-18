@@ -904,6 +904,48 @@ iree_status_t loom_low_lower_rule_materialize_source_memory_element_stride(
   return iree_ok_status();
 }
 
+// A byte position may also be live as data. Prefer its existing word over
+// expanding the same arithmetic again. Numeric identity includes an exact
+// cast of that word to offset. This does not demand storage for an otherwise
+// unused source position or change the range proof at the access.
+static loom_value_id_t loom_low_lower_rule_source_memory_byte_prefix(
+    const loom_low_lower_context_t* context,
+    const loom_low_lower_source_memory_address_materializer_t* materializer,
+    const loom_low_source_memory_access_plan_t* access,
+    loom_type_t coordinate_type) {
+  const loom_value_id_t prefix = access->dynamic_view_base_value_id;
+  if (materializer->coordinate_unit_byte_count != 1 ||
+      access->dynamic_view_base_term_count == 0 ||
+      prefix == LOOM_VALUE_ID_INVALID) {
+    return LOOM_VALUE_ID_INVALID;
+  }
+  if (materializer->coordinate_type ==
+      LOOM_LOW_LOWER_SOURCE_MEMORY_ADDRESS_COORDINATE_OFFSET) {
+    return prefix;
+  }
+  const loom_value_id_t value = access->dynamic_view_base_numeric_value_id;
+  if (!loom_low_lower_source_value_has_low_mapping(context, value)) {
+    return LOOM_VALUE_ID_INVALID;
+  }
+  const loom_scalar_type_t scalar =
+      loom_type_element_type(loom_module_value_type(context->module, value));
+  if (scalar == LOOM_SCALAR_TYPE_INDEX &&
+      loom_type_equal(loom_low_lower_value_binding_type(context, value),
+                      coordinate_type)) {
+    return value;
+  }
+  // A fixed-width word can use the target's declared numeric conversion.
+  // Its features need not have been required by the individual terms.
+  if (loom_scalar_type_is_integer(scalar) &&
+      loom_low_lower_rule_address_accepts_integer(
+          materializer, scalar,
+          loom_low_lower_context_bundle(context)
+              ->config->contract_feature_bits)) {
+    return value;
+  }
+  return LOOM_VALUE_ID_INVALID;
+}
+
 static iree_status_t
 loom_low_lower_rule_materialize_source_memory_complete_coordinate(
     loom_low_lower_context_t* context,
@@ -915,16 +957,12 @@ loom_low_lower_rule_materialize_source_memory_complete_coordinate(
   loom_value_id_t accumulator = LOOM_VALUE_ID_INVALID;
   uint8_t first_canonical_term = 0;
   int64_t static_byte_offset = source_memory_access->static_byte_offset;
-  if (materializer->coordinate_unit_byte_count == 1 &&
-      materializer->coordinate_type ==
-          LOOM_LOW_LOWER_SOURCE_MEMORY_ADDRESS_COORDINATE_OFFSET &&
-      source_memory_access->dynamic_view_base_term_count != 0 &&
-      source_memory_access->dynamic_view_base_value_id !=
-          LOOM_VALUE_ID_INVALID) {
+  const loom_value_id_t prefix = loom_low_lower_rule_source_memory_byte_prefix(
+      context, materializer, source_memory_access, coordinate_type);
+  if (prefix != LOOM_VALUE_ID_INVALID) {
     IREE_RETURN_IF_ERROR(
         loom_low_lower_rule_materialize_source_memory_address_coordinate_value(
-            context, rule_set, source_op, materializer,
-            source_memory_access->dynamic_view_base_value_id, &accumulator));
+            context, rule_set, source_op, materializer, prefix, &accumulator));
     first_canonical_term = source_memory_access->dynamic_view_base_term_count;
     const bool subtracted_view_base = iree_checked_sub_i64(
         static_byte_offset,

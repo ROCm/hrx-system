@@ -267,6 +267,9 @@ typedef struct loom_low_source_memory_access_plan_t {
   // SSA value materializing the dynamic byte prefix, or invalid if absent.
   // The value may also carry the static contribution recorded below.
   loom_value_id_t dynamic_view_base_value_id;
+  // Numeric value of the same prefix for byte indexing. An exact cast to
+  // offset can leave the original integer live in a narrower register.
+  loom_value_id_t dynamic_view_base_numeric_value_id;
   // Static byte contribution already in |dynamic_view_base_value_id|.
   int64_t dynamic_view_base_value_static_byte_offset;
   // Facts for the entire prefix excluding |static_view_base_byte_offset|.

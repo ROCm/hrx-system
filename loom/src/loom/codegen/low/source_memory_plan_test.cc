@@ -598,6 +598,7 @@ TEST_F(SourceMemoryPlanTest, UnsignedBytePositionProofBelongsToOneAccess) {
   EXPECT_EQ(plan.dynamic_view_base_value_id, bounded);
   ASSERT_TRUE(BuildPlan(&facts, store, &plan, &diagnostic));
   ASSERT_EQ(plan.dynamic_term_count, 1u);
+  EXPECT_EQ(plan.dynamic_view_base_numeric_value_id, position);
   EXPECT_EQ(plan.dynamic_terms[0].index, position);
   EXPECT_EQ(plan.dynamic_terms[0].byte_facts.range_hi, UINT32_MAX);
 }

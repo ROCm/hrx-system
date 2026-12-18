@@ -214,3 +214,35 @@ func.def target(@storage) @readonly_byte_store(%target: buffer, %word: i32) {
   buffer.store.i8 %word, %readonly[%origin]
   func.return
 }
+
+// ====
+
+// Share a scaled index with a non-address user and with both buffer bases.
+spirv.target<vulkan1_3_glsl450> @storage {contract_feature_bits = 134}
+
+func.def target(@storage) @shared_byte_index(%src: buffer, %dst: buffer, %lane: index, %base: index) where [range(%lane, 0, 65535), range(%base, 0, 15)] {
+  %stride = index.constant 7 : index
+  %scaled = index.mul %lane, %stride : index
+  %position = index.add %base, %scaled : index
+  %byte = buffer.load.i8.u %src[%position]
+  %bits = index.cast %position : index to i32
+  %result = scalar.xori %byte, %bits : i32
+  buffer.store.i8 %result, %dst[%position]
+  func.return
+}
+
+// ----
+low.func.def target<spirv.logical.core>(@storage) abi(shader_entry_point) @shared_byte_index(%src: reg<spirv.ptr.storage_buffer>, %dst: reg<spirv.ptr.storage_buffer>, %lane: reg<spirv.id : index>, %base: reg<spirv.id : index>) where [range(%lane, 0, 65535), range(%base, 0, 15)] asm {
+  %stride = OpConstant.i32 7 : reg<spirv.id : index>
+  %position = OpIMulAdd %lane, %stride, %base : reg<spirv.id : index>
+  %17 = OpPtrAccessChain.storage_buffer.u8.address_index %src, %position
+  %18 = OpLoad.storage_buffer.u8 %17
+  %19 = OpUConvert.storage_buffer.u8.u32 %18
+  %byte = OpBitcast.u32.i32 %19
+  %bits = OpCopyObject.i32 %position
+  %result = OpBitwiseXor %byte, %bits
+  %23 = OpUConvert.storage_buffer.i32.u8 %result
+  %24 = OpPtrAccessChain.storage_buffer.u8.address_index %dst, %position
+  OpStore.storage_buffer.u8 %24, %23
+  return
+}

@@ -97,8 +97,8 @@ func.def target(@target) @raw_byte_roundtrip(%source: buffer, %source_offset: of
 
 // ====
 
-// Keep both words of the physical address even when the displacement and
-// payload use 32-bit arithmetic. Only the load and store use byte storage.
+// A split physical pointer still carries both words. Share the scaled byte
+// position with the payload and the pointer with the store.
 spirv.target<vulkan1_3_glsl450> @storage {contract_feature_bits = 134}
 
 kernel.def target(@storage) @raw_byte_at_address() {
@@ -113,7 +113,8 @@ kernel.def target(@storage) @raw_byte_at_address() {
   %stride = index.constant 4 : offset
   %position = index.scale %index, %stride : index, offset -> offset
   %byte = buffer.load.i8.u %window[%position]
-  %updated = scalar.addi %byte, %ordinal : i32
+  %bits = index.cast %position : offset to i32
+  %updated = scalar.xori %byte, %bits : i32
   buffer.store.i8 %updated, %window[%position]
   kernel.return
 }
@@ -133,6 +134,7 @@ kernel.def target(@storage) @raw_byte_at_address() {
                OpName %input "input"
                OpName %address "address"
                OpName %window "window"
+               OpName %bits "bits"
                OpName %byte "byte"
                OpName %updated "updated"
                OpModuleProcessed "iree.vulkan.bda.v1[raw_byte_at_address].root=0,32"
@@ -181,14 +183,14 @@ kernel.def target(@storage) @raw_byte_at_address() {
       %input = OpBitcast %int %20
     %address = OpCompositeConstruct %v2int %lo %hi
      %window = OpCopyObject %v2int %address
-         %25 = OpCopyObject %int %input
-         %27 = OpShiftLeftLogical %int %25 %int_2_0
+       %bits = OpShiftLeftLogical %int %input %int_2_0
+         %27 = OpCopyObject %int %bits
          %31 = OpBitcast %_ptr_PhysicalStorageBuffer_uchar %window
          %30 = OpPtrAccessChain %_ptr_PhysicalStorageBuffer_uchar %31 %27
          %32 = OpLoad %uchar %30 Aligned 1
          %33 = OpUConvert %uint %32
        %byte = OpBitcast %int %33
-    %updated = OpIAdd %int %byte %input
+    %updated = OpBitwiseXor %int %byte %bits
          %36 = OpUConvert %uchar %updated
                OpStore %30 %36 Aligned 1
                OpReturn

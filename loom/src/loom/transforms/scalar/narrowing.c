@@ -95,10 +95,9 @@ static bool loom_scalar_narrowing_has_only_attribute_owner(
   return !loom_attribute_users_next(&iterator).op;
 }
 
-bool loom_scalar_narrowing_select(loom_rewriter_t* rewriter,
-                                  loom_op_t* producer,
-                                  loom_op_t* attribute_owner,
-                                  loom_scalar_narrowing_plan_t* out_plan) {
+bool loom_scalar_narrowing_select_arithmetic(
+    loom_rewriter_t* rewriter, loom_op_t* producer,
+    loom_scalar_narrowing_plan_t* out_plan) {
   if (producer->instance_flags) {
     return false;
   }
@@ -155,11 +154,6 @@ bool loom_scalar_narrowing_select(loom_rewriter_t* rewriter,
                                           input_type) < 32)) {
     return false;
   }
-  const loom_value_t* value = loom_module_value(rewriter->module, input);
-  if (!loom_value_has_single_use(value) ||
-      loom_module_value_has_type_uses(rewriter->module, input)) {
-    return false;
-  }
   loom_scalar_narrowing_plan_t plan = {
       .kind = kind,
       .operands =
@@ -174,16 +168,29 @@ bool loom_scalar_narrowing_select(loom_rewriter_t* rewriter,
     plan.operands[2] = loom_scalar_narrowing_select_operand(
         rewriter, loom_op_const_operands(producer)[2]);
   }
-  if ((plan.operands[0].kind == LOOM_SCALAR_NARROWING_OPERAND_TRUNCATE &&
-       plan.operands[1].kind == LOOM_SCALAR_NARROWING_OPERAND_TRUNCATE &&
-       (kind != LOOM_OP_INDEX_MADD ||
-        plan.operands[2].kind == LOOM_SCALAR_NARROWING_OPERAND_TRUNCATE)) ||
-      !loom_scalar_narrowing_has_only_attribute_owner(rewriter, input,
-                                                      attribute_owner)) {
+  if (plan.operands[0].kind == LOOM_SCALAR_NARROWING_OPERAND_TRUNCATE &&
+      plan.operands[1].kind == LOOM_SCALAR_NARROWING_OPERAND_TRUNCATE &&
+      (kind != LOOM_OP_INDEX_MADD ||
+       plan.operands[2].kind == LOOM_SCALAR_NARROWING_OPERAND_TRUNCATE)) {
     return false;
   }
   *out_plan = plan;
   return true;
+}
+
+bool loom_scalar_narrowing_select(loom_rewriter_t* rewriter,
+                                  loom_op_t* producer,
+                                  loom_op_t* attribute_owner,
+                                  loom_scalar_narrowing_plan_t* out_plan) {
+  if (!loom_scalar_narrowing_select_arithmetic(rewriter, producer, out_plan)) {
+    return false;
+  }
+  const loom_value_id_t input = loom_op_const_results(producer)[0];
+  return loom_value_has_single_use(
+             loom_module_value(rewriter->module, input)) &&
+         !loom_module_value_has_type_uses(rewriter->module, input) &&
+         loom_scalar_narrowing_has_only_attribute_owner(rewriter, input,
+                                                        attribute_owner);
 }
 
 static iree_status_t loom_scalar_narrowing_build_operand(
