@@ -65,12 +65,25 @@ TEST(VocabTrieTest, EmptyVocab) {
   ASSERT_NE(trie, nullptr);
 
   EXPECT_EQ(iree_tokenizer_vocab_trie_max_depth(trie), 0u);
-  EXPECT_GE(iree_tokenizer_vocab_trie_node_count(trie), 1u);  // At least root.
+  EXPECT_EQ(iree_tokenizer_vocab_trie_node_count(trie), 1u);
+  iree_tokenizer_trie_cursor_t cursor;
+  iree_tokenizer_trie_cursor_reset(&cursor, trie);
+  EXPECT_EQ(iree_tokenizer_trie_cursor_token_id(&cursor), -1);
+  EXPECT_FALSE(iree_tokenizer_trie_cursor_advance(&cursor, 0));
+  EXPECT_FALSE(iree_tokenizer_trie_cursor_advance(&cursor, 'h'));
+  iree_tokenizer_vocab_trie_free(trie);
+}
 
-  // Traversal should find nothing.
-  auto matches = TraverseTrie(trie, "hello");
-  EXPECT_TRUE(matches.empty());
-
+TEST(VocabTrieTest, EmptySpellingMatchesOnlyAtRoot) {
+  iree_tokenizer_token_t token = {};
+  iree_tokenizer_vocab_trie_t* trie = nullptr;
+  IREE_ASSERT_OK(iree_tokenizer_vocab_trie_build(
+      &token, 1, iree_const_byte_span_empty(), iree_allocator_system(), &trie));
+  iree_tokenizer_trie_cursor_t cursor;
+  iree_tokenizer_trie_cursor_reset(&cursor, trie);
+  EXPECT_EQ(iree_tokenizer_trie_cursor_token_id(&cursor), 0);
+  EXPECT_FALSE(iree_tokenizer_trie_cursor_advance(&cursor, 0));
+  EXPECT_EQ(iree_tokenizer_trie_cursor_depth(&cursor), 0u);
   iree_tokenizer_vocab_trie_free(trie);
 }
 
@@ -312,6 +325,28 @@ TEST(VocabTrieTest, FullByteAlphabet) {
   EXPECT_EQ(allocator.live_count, 0u);
 }
 
+TEST(VocabTrieTest, DistantSiblingsSurvivePlacementWindowWraparound) {
+  // The first byte of each branch is 0 or 255. Descendants on the
+  // zero branch must skip slots already occupied by their distant siblings.
+  const std::string path(513, '\0');
+  std::vector<std::string> strings = {path, std::string(1, '\xff'),
+                                      path.substr(0, 257) + '\xff'};
+  std::vector<iree_tokenizer_token_t> tokens;
+  auto table = BuildStringTable(strings, &tokens);
+  iree_tokenizer_vocab_trie_t* trie = nullptr;
+  IREE_ASSERT_OK(iree_tokenizer_vocab_trie_build(
+      tokens.data(), tokens.size(), {table.data(), table.size()},
+      iree_allocator_system(), &trie));
+  for (size_t i = 0; i < strings.size(); ++i) {
+    auto matches = TraverseTrie(trie, strings[i]);
+    ASSERT_EQ(matches.size(), 1u);
+    EXPECT_EQ(matches[0].first, static_cast<int32_t>(i));
+    EXPECT_EQ(matches[0].second, strings[i].size());
+  }
+  EXPECT_TRUE(TraverseTrie(trie, path.substr(0, 256) + '\xff').empty());
+  iree_tokenizer_vocab_trie_free(trie);
+}
+
 TEST(VocabTrieTest, ConstructionStorageAndAllocationFailures) {
   // Independent long suffixes repeatedly grow the temporary node array, while
   // the root exercises the complete byte alphabet.
@@ -339,7 +374,7 @@ TEST(VocabTrieTest, ConstructionStorageAndAllocationFailures) {
   EXPECT_EQ(allocator.live_count, 0u);
 
   // Every possible backing allocation failure must release all prior storage,
-  // including partially grown node and construction arrays.
+  // including the temporary nodes if allocation of the final slab fails.
   for (size_t fail_at = 0; fail_at < allocator.allocation_count; ++fail_at) {
     SCOPED_TRACE(fail_at);
     BuildAllocator failing_allocator;

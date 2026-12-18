@@ -4,21 +4,17 @@
 // See https://llvm.org/LICENSE.txt for license information.
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
-// Prefix trie for O(N²) vocabulary matching in Unigram tokenization.
+// Prefix trie for incremental vocabulary matching in BPE and Unigram.
 //
-// This trie enables efficient Viterbi tokenization by allowing incremental
-// prefix matching. Instead of O(N²) hash lookups (each O(L) for hashing),
-// a single O(L) traversal from each starting position finds ALL matching
-// vocabulary tokens.
+// A single traversal of L bytes from a starting position finds all matching
+// prefixes in O(L) time. Hashing each prefix separately takes O(L²).
 //
 // The trie is built from a token array and string table without retaining
-// either input. It uses a Double-Array Aho-Corasick (DAAC) representation for
-// O(1) state transitions via:
+// either input. A double array provides O(1) state transitions via:
 //   next_state = base[current_state] + byte
 //   valid = (check[next_state] == current_state)
 //
-// Memory usage is approximately 12 bytes per state (base + check + output).
-// For a 50K vocabulary, this typically results in ~200K states and ~2.4MB.
+// Each slot (including gaps) uses 12 bytes for base, check, and output.
 //
 // Usage:
 //   iree_tokenizer_vocab_trie_t* trie = NULL;
@@ -28,7 +24,8 @@
 //   // Traverse from each position to find all matching tokens
 //   iree_tokenizer_trie_cursor_t cursor;
 //   iree_tokenizer_trie_cursor_reset(&cursor, trie);
-//   while (iree_tokenizer_trie_cursor_advance(&cursor, input[i])) {
+//   for (size_t i = 0; i < input_length; ++i) {
+//     if (!iree_tokenizer_trie_cursor_advance(&cursor, input[i])) break;
 //     int32_t token_id = iree_tokenizer_trie_cursor_token_id(&cursor);
 //     if (token_id >= 0) { /* found a matching token */ }
 //   }
@@ -49,7 +46,7 @@ extern "C" {
 // Vocab Trie Structure
 //===----------------------------------------------------------------------===//
 
-// Double-Array Aho-Corasick trie for vocabulary prefix matching.
+// Double-array trie for vocabulary prefix matching.
 // State transitions are O(1): next = base[state] + byte, valid if
 // check[next] == state.
 typedef struct iree_tokenizer_vocab_trie_t {
@@ -61,11 +58,11 @@ typedef struct iree_tokenizer_vocab_trie_t {
   iree_host_size_t node_count;
   // Size of base/check/output arrays, including unused slots.
   iree_host_size_t array_size;
-  // Transition base offsets.
+  // Nonnegative transition offsets at occupied states.
   int32_t* base;
-  // Parent state for validation (-1 = unused).
+  // Parent of each slot, or -1 for gaps and the root.
   int32_t* check;
-  // Token ID at state (-1 = no token).
+  // Token ID at each occupied state (-1 = no token).
   int32_t* output;
 } iree_tokenizer_vocab_trie_t;
 
@@ -163,22 +160,14 @@ static IREE_ATTRIBUTE_ALWAYS_INLINE bool iree_tokenizer_trie_cursor_advance(
     return false;
   }
 
-  int32_t current = (int32_t)cursor->node_index;
-  int32_t base = trie->base[current];
-
-  // Validate base before arithmetic.
-  if (base < 0 || base > INT32_MAX - 255) {
-    return false;
-  }
-  int32_t next_signed = base + (int32_t)byte;
-  iree_host_size_t next = (iree_host_size_t)next_signed;
-
-  // Bounds check and parent validation.
-  if (next >= trie->array_size || trie->check[next] != current) {
+  // Even a probe beyond the final state fits in uint32_t.
+  const uint32_t current = cursor->node_index;
+  const uint32_t next = (uint32_t)trie->base[current] + byte;
+  if (next >= trie->array_size || trie->check[next] != (int32_t)current) {
     return false;
   }
 
-  cursor->node_index = (uint32_t)next;
+  cursor->node_index = next;
   ++cursor->depth;
   return true;
 }
