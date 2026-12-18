@@ -31,9 +31,7 @@ iree_status_t loom_serve_text_control_initialize(
       span_capacity ? 2ull * token_capacity * sizeof(int32_t) : 0;
   const bool has_epochs = span_capacity != 0;
   span_capacity = iree_max(span_capacity, 1u);
-  const bool packed =
-      state->cache.capacity ||
-      iree_any_bit_set(state->flags, LOOM_SERVE_TEXT_STATE_FLAG_DRAFT);
+  const bool packed = source->packed_rows;
   if (packed &&
       source->prefill_capacity > input_length / (2 * sizeof(int32_t))) {
     return iree_make_status(
@@ -253,6 +251,9 @@ iree_status_t loom_serve_text_control_initialize(
   IREE_RETURN_IF_ERROR(loom_runtime_program_bind_service(
       control->program, IREE_ARRAYSIZE(bindings), bindings));
   if (generates) {
+    if (packed) {
+      return iree_ok_status();
+    }
     const loom_runtime_program_binding_t step = {
         IREE_SVL("step"),
         {step_arguments, IREE_ARRAYSIZE(step_arguments)},

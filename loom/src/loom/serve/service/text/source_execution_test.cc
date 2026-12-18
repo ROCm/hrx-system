@@ -429,10 +429,13 @@ TEST_F(RegisteredSourceTextServiceTest,
         iree::testing::MakeTempFilePath("text_parameter_domains");
     ASSERT_TRUE(std::filesystem::create_directory(package));
     for (const char* file : {"advance.loom", "storage.loom", "sequence.loom",
-                             "control.loom", "model.json", "tokenizer.json"}) {
+                             "model.json", "tokenizer.json"}) {
       ASSERT_TRUE(std::filesystem::copy_file(directory_ + "/" + file,
                                              package + "/" + file));
     }
+    // This pooled model serves even individual rows through its epoch.
+    EditNativeProvider(directory_ + "/control.loom", package + "/control.loom",
+                       "func.def public @step(", "func.def @unused_step(");
     // Text reads through staging and a preparation kernel. Media binds the
     // same checkpoint directly. Both must be ready before the pooled epoch.
     EditNativeProvider(directory_ + "/prepare.loom", package + "/prepare.loom",
@@ -481,6 +484,9 @@ TEST_F(RegisteredSourceTextServiceTest,
       IREE_ASSERT_OK(loom_serve_text_row_prefill(row, 1, &token));
       Oracle reference;
       reference.Consume("a");
+      EXPECT_EQ(loom_serve_text_row_token(row), reference.Predict());
+      reference.Consume(reference.Predict());
+      IREE_ASSERT_OK(loom_serve_text_row_decode(row));
       EXPECT_EQ(loom_serve_text_row_token(row), reference.Predict());
       const auto activity = loom_serve_text_model_parameter_activity(model_);
       EXPECT_EQ(activity.activations, 2u);

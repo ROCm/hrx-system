@@ -106,8 +106,8 @@ static iree_status_t loom_serve_text_prepare(
   }
   // Pooled and draft-backed rows submit through the source epoch even for
   // one request. Their command stages may each own a distinct weight layout.
-  const int32_t minimum_shared_stages =
-      (options->pool_capacity || options->draft_depth) ? 0 : 1;
+  source->packed_rows = options->pool_capacity || options->draft_depth;
+  const int32_t minimum_shared_stages = source->packed_rows ? 0 : 1;
   if (iree_status_is_ok(status) &&
       (prefill_capacity < 1 || prefill_capacity > INT32_MAX ||
        shared_stage_count < minimum_shared_stages ||
@@ -565,12 +565,14 @@ iree_status_t loom_serve_text_source_compile_control(
       IREE_SVL("capture_epoch"),  IREE_SVL("request_defaults"),
       IREE_SVL("prepare_request")};
   const bool encodes = options->mode == LOOM_SERVE_TEXT_MODE_ENCODE;
+  // Pooled and draft-backed providers need no isolated step definition.
+  const iree_host_size_t first_generation_root = source->packed_rows ? 1 : 0;
   return loom_runtime_program_compile_service_cached(
       jit, source->environment, &options->sources, options->sources.control,
       encodes ? IREE_ARRAYSIZE(encoding_roots)
-              : IREE_ARRAYSIZE(generation_roots),
-      encodes ? encoding_roots : generation_roots, (iree_string_view_list_t){0},
-      source->host_allocator, &source->module);
+              : IREE_ARRAYSIZE(generation_roots) - first_generation_root,
+      encodes ? encoding_roots : generation_roots + first_generation_root,
+      (iree_string_view_list_t){0}, source->host_allocator, &source->module);
 }
 
 void loom_serve_text_source_deinitialize(loom_serve_text_source_t* source) {

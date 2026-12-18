@@ -31,6 +31,8 @@ typedef struct loom_runtime_jit_t loom_runtime_jit_t;
 typedef struct loom_serve_text_source_t {
   // Service contract selected before control and stage compilation.
   loom_serve_text_mode_t mode;
+  // Individual rows submit and complete packed epochs when pooled or drafted.
+  bool packed_rows;
   // Allocation policy for source-owned metadata and bytecode.
   iree_allocator_t host_allocator;
   // Construction registry for canonical VM/HAL reference descriptors.

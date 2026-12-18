@@ -49,7 +49,7 @@ typedef struct loom_serve_text_control_t {
   loom_runtime_program_t* program;
   // Input capability retained by the process for isolated request policy.
   iree_vm_module_t* input_module;
-  // Source-owned isolated input/decode invocation.
+  // Isolated input/decode invocation, bound only for direct generation rows.
   iree_vm_function_t step;
   // Source-owned packed execution sequence.
   iree_vm_function_t epoch_step;
