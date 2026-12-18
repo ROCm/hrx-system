@@ -104,12 +104,15 @@ enum amdf_xdna_scheduling_mode_bits_e {
   AMDF_XDNA_SCHEDULING_MODE_TIME_SLICED = 1u << 2,
 };
 
-/// Optional operations available within a native XDNA instruction stream.
+/// Optional operations supported by the native XDNA instruction transport.
 typedef uint32_t amdf_xdna_instruction_features_t;
 enum amdf_xdna_instruction_feature_bits_e {
   /// A LOAD_PDI transaction can load a configuration image from an instruction
   /// allocation's firmware address. The caller owns the image and its lifetime.
   AMDF_XDNA_INSTRUCTION_FEATURE_LOAD_PDI = 1u << 0,
+  /// One command can execute a group of controller programs concurrently.
+  /// The submission point covers every participating controller.
+  AMDF_XDNA_INSTRUCTION_FEATURE_CONTROLLER_GROUPS = 1u << 1,
 };
 
 /// Binding physical placement contracts supported by the native provider.
@@ -132,7 +135,7 @@ enum amdf_xdna_binary_format_e {
   AMDF_XDNA_BINARY_FORMAT_UNKNOWN = 0,
   /// A device-generation-specific AIE transaction stream.
   AMDF_XDNA_BINARY_FORMAT_TRANSACTION = 2,
-  /// An AIE program for the primary controller, starting at its first page.
+  /// Paged AIE controller programs, each starting at its own first page.
   AMDF_XDNA_BINARY_FORMAT_CONTROLLER = 3,
 };
 
@@ -142,6 +145,10 @@ enum amdf_xdna_binary_format_e {
 /// AIE4 controller code in 8192-byte pages. The caller supplies the page
 /// headers, jobs, descriptors and data, including any relocated addresses.
 #define AMDF_XDNA_CONTROLLER_FORMAT_VERSION_1 1u
+
+/// Controller V1 numbers the two controllers in each logical column
+/// consecutively from zero. The first in each pair is the column primary.
+#define AMDF_XDNA_CONTROLLER_V1_COUNT_PER_COLUMN 2u
 
 /// First XDNA kernel-published instruction-range format.
 #define AMDF_XDNA_QUEUE_FORMAT_VERSION_1 1u
@@ -369,17 +376,25 @@ typedef struct amdf_xdna_kernel_command_t {
   amdf_memory_t* memory;
   /// Consumer granting EXECUTE access and a firmware address.
   uint32_t access_ordinal;
-  /// Reserved for compatible growth and must be zero.
-  uint32_t reserved;
+  /// Zero executes one program on the default controller or interpreter.
+  /// A nonzero mask requires CONTROLLER_GROUPS and selects two or more
+  /// context-relative controller indices. The range contains one equal-size
+  /// slot per selected bit in increasing index order. Each slot is a complete
+  /// program with its own page numbering and satisfies the instruction
+  /// alignment and length granularity. The caller orders communication
+  /// between programs with target-native synchronization.
+  uint32_t controller_mask;
   /// Offset of opaque target-native instructions. The resulting firmware
   /// address satisfies the endpoint's instruction.address_alignment.
   uint64_t byte_offset;
-  /// Nonzero instruction length satisfying the endpoint's instruction limits.
+  /// Nonzero total length, including any padding in the controller slots.
   uint64_t byte_length;
 } amdf_xdna_kernel_command_t;
 
 /// One bounded, ordered kernel-mediated XDNA submission. Commands execute in
-/// descriptor order; the returned submission point covers the entire array.
+/// descriptor order with the same controller mask. The returned submission
+/// point covers the entire array. Changing masks while an earlier submission
+/// is outstanding returns BUSY. Keeping the mask fixed permits pipelining.
 typedef struct amdf_xdna_kernel_queue_submission_info_t {
   /// Must be `AMDF_STRUCTURE_TYPE_XDNA_KERNEL_QUEUE_SUBMISSION_INFO`.
   amdf_structure_type_t type;

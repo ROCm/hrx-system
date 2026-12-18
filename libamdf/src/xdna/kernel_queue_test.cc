@@ -964,6 +964,78 @@ TEST_F(XdnaKernelQueueTest, UsesProfileLimitsAndAbsoluteInstructionAddress) {
   ASSERT_NO_FATAL_FAILURE(Submit());
 }
 
+TEST_F(XdnaKernelQueueTest, ValidatesControllerSlotsBeforePublication) {
+  command.controller_mask = 0x5;
+  uint64_t point = UINT64_MAX;
+  EXPECT_EQ(amdf_status_code(SubmitCommand(&point)),
+            AMDF_STATUS_CODE_UNSUPPORTED);
+  context.info.logical_column_count = 2;
+  device.info.instruction.features =
+      AMDF_XDNA_INSTRUCTION_FEATURE_CONTROLLER_GROUPS;
+  device.info.instruction.address_alignment = 8;
+  command.byte_length = 16;
+  command.controller_mask = 0x11;
+  EXPECT_EQ(amdf_status_code(SubmitCommand(&point)),
+            AMDF_STATUS_CODE_OUT_OF_RANGE);
+  command.controller_mask = 0x4;
+  EXPECT_EQ(amdf_status_code(SubmitCommand(&point)),
+            AMDF_STATUS_CODE_INVALID_ARGUMENT);
+  command.controller_mask = 0x7;
+  EXPECT_EQ(amdf_status_code(SubmitCommand(&point)),
+            AMDF_STATUS_CODE_OUT_OF_RANGE);
+  command.controller_mask = 0x5;
+  command.byte_length = 24;
+  EXPECT_EQ(amdf_status_code(SubmitCommand(&point)),
+            AMDF_STATUS_CODE_OUT_OF_RANGE);
+  command.byte_length = 16;
+  amdf_xdna_kernel_command_t commands[] = {command, command};
+  commands[1].controller_mask = 0;
+  amdf_xdna_kernel_queue_submission_info_t submit = {
+      .type = AMDF_STRUCTURE_TYPE_XDNA_KERNEL_QUEUE_SUBMISSION_INFO,
+      .structure_size = sizeof(submit),
+      .command_count = 2,
+      .commands = commands,
+  };
+  EXPECT_EQ(
+      amdf_status_code(amdf_xdna_kernel_queue_submit(queue, &submit, &point)),
+      AMDF_STATUS_CODE_INVALID_ARGUMENT);
+  EXPECT_EQ(point, UINT64_MAX);
+  EXPECT_EQ(context.native.queue.submitted, 0u);
+}
+
+TEST_F(XdnaKernelQueueTest, ControllerSetChangesRequireCheckedRetirement) {
+  context.info.logical_column_count = 2;
+  device.info.instruction.features =
+      AMDF_XDNA_INSTRUCTION_FEATURE_CONTROLLER_GROUPS;
+  command.controller_mask = 0x5;
+  command.byte_length = 64;
+  uint64_t point = 0;
+  ASSERT_EQ(SubmitCommand(&point), AMDF_STATUS_OK);
+  ASSERT_EQ(SubmitCommand(&point), AMDF_STATUS_OK);
+  EXPECT_EQ(context.native.queue.refresh_count, 0u);
+  EXPECT_EQ(context.native.queue.pending_commands[0].instruction_byte_length,
+            32u);
+
+  // Equal controller counts still select different hardware participants.
+  command.controller_mask = 0x3;
+  context.native.queue.available_progress = point - 1;
+  uint64_t next = UINT64_MAX;
+  EXPECT_EQ(amdf_status_code(SubmitCommand(&next)), AMDF_STATUS_CODE_BUSY);
+  EXPECT_EQ(next, UINT64_MAX);
+  EXPECT_EQ(context.native.queue.submitted, point);
+  context.native.queue.available_progress = point;
+  ASSERT_EQ(SubmitCommand(&next), AMDF_STATUS_OK);
+  EXPECT_EQ(next, point + 1);
+  command.controller_mask = 0;
+  EXPECT_EQ(amdf_status_code(SubmitCommand(&point)), AMDF_STATUS_CODE_BUSY);
+  context.native.queue.available_progress = next;
+  ASSERT_EQ(SubmitCommand(&point), AMDF_STATUS_OK);
+  EXPECT_EQ(point, next + 1);
+  EXPECT_EQ(context.native.queue.pending_commands[0].instruction_byte_length,
+            64u);
+  EXPECT_EQ(context.native.queue.wait_count, 0u);
+}
+
 TEST_F(XdnaKernelQueueTest, NativeRejectionPreservesSlotAndOutput) {
   context.native.queue.submission_status =
       amdf_make_api_status(AMDF_STATUS_CODE_RESOURCE_EXHAUSTED);

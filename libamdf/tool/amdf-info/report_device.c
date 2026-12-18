@@ -34,6 +34,7 @@ static const amdf_info_name_t amdf_info_xdna_scheduling[] = {
 
 static const amdf_info_name_t amdf_info_xdna_instruction_features[] = {
     {AMDF_XDNA_INSTRUCTION_FEATURE_LOAD_PDI, "load_pdi"},
+    {AMDF_XDNA_INSTRUCTION_FEATURE_CONTROLLER_GROUPS, "controller_groups"},
     {0, NULL},
 };
 

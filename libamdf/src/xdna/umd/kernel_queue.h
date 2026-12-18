@@ -27,8 +27,12 @@ typedef struct amdf_xdna_umd_kernel_queue_t amdf_xdna_umd_kernel_queue_t;
 typedef struct amdf_xdna_umd_kernel_command_t {
   // Firmware address in the queue's scheduling context.
   uint64_t instruction_address;
-  // Validated instruction extent, in bytes.
+  // Byte extent of one controller program or the complete transaction.
   uint32_t instruction_byte_length;
+  // Selected native controllers, or zero for the default transport.
+  uint16_t controller_mask;
+  // Number of concurrently issued slots in a controller group.
+  uint16_t controller_count;
 } amdf_xdna_umd_kernel_command_t;
 
 // Resolves a nonzero pending window against the live context's native limit.

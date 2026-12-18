@@ -120,11 +120,21 @@ amdf_status_t amdf_xdna_umd_device_create(
   if (amdf_status_is_ok(status)) {
     status = amdf_linux_xdna_device_query_tiles(device, &result.tiles);
   }
+  // The indirect ERT_START_DPU transport has six controller-indexed
+  // entries per hardware slot (HSA_MAX_LEVEL1_INDIRECT_ENTRIES).
+  if (amdf_status_is_ok(status) &&
+      (profile->execution_capabilities &
+       AMDF_XDNA_EXECUTION_CAPABILITY_CONTROLLER) != 0 &&
+      result.tiles.column_count <=
+          6u / AMDF_XDNA_CONTROLLER_V1_COUNT_PER_COLUMN) {
+    result.instruction_features |=
+        AMDF_XDNA_INSTRUCTION_FEATURE_CONTROLLER_GROUPS;
+  }
   if (amdf_status_is_ok(status) &&
       (profile->execution_capabilities &
        AMDF_XDNA_EXECUTION_CAPABILITY_ELF_INSTRUCTIONS) != 0) {
     status = amdf_linux_xdna_device_prepare_execution(device);
-    result.instruction_features = AMDF_XDNA_INSTRUCTION_FEATURE_LOAD_PDI;
+    result.instruction_features |= AMDF_XDNA_INSTRUCTION_FEATURE_LOAD_PDI;
   }
   if (amdf_status_is_ok(status)) {
     result.id.words[0] = (uintptr_t)device;

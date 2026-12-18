@@ -112,7 +112,7 @@ void XdnaExecution::Prepare(const amdf_api_t* api,
   command = {
       .memory = instructions.memory,
       .access_ordinal = 0,
-      .reserved = 0,
+      .controller_mask = 0,
       .byte_offset = byte_offset,
       .byte_length = commands.size(),
   };

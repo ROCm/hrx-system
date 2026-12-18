@@ -178,14 +178,35 @@ identities only. Their device creation returns `UNSUPPORTED` before activation.
 ### Linux AIE4 controller programs
 
 `device_query_info` reports `AMDF_XDNA_BINARY_FORMAT_CONTROLLER`, version 1.
-The caller prepares one or more complete 8 KiB pages for the primary
-controller in context-private executable memory. Each command starts at the
-first page of its program. The queue supplies the firmware address of that
-range. For addresses embedded in DMA descriptors, the caller queries
-`AMDF_MEMORY_ADDRESS_XDNA_DMA` on the payload memory or obtains the DMA
-projection of a reservation. A single allocation can hold many independently
-addressable programs. Execution needs no transaction interpreter, PDI, or
-argument BO list.
+The caller prepares one or more complete 8 KiB pages in context-private
+executable memory. A command with a zero `controller_mask` runs that program
+on the primary controller. For addresses embedded in DMA descriptors, the
+caller queries `AMDF_MEMORY_ADDRESS_XDNA_DMA` on the payload memory or
+obtains the DMA projection of a reservation. A single allocation can hold
+many independently addressable programs. Execution needs no transaction
+interpreter, PDI, or argument BO list.
+
+With `AMDF_XDNA_INSTRUCTION_FEATURE_CONTROLLER_GROUPS`, one command can
+start several independently paged programs together. For example, in a
+three-column context, the primary controllers are numbered 0, 2, and 4.
+
+```c
+amdf_xdna_kernel_command_t command = {
+    .memory = instructions,
+    .access_ordinal = firmware_access,
+    .controller_mask = (1u << 0) | (1u << 2) | (1u << 4),
+    .byte_offset = start,
+    .byte_length = 3 * slot_bytes,
+};
+```
+
+The three programs start at `start`, `start + slot_bytes`, and
+`start + 2 * slot_bytes`. Each starts at page zero and ends its own page
+chain. Round the longest program to a whole page and use that size for each
+slot. The programs can configure independent columns concurrently and use
+native remote barriers before reusing shared routes or buffers. libamdf
+places their addresses in one preallocated packet. One completion covers
+all three programs.
 
 Controller and shim descriptors encode the same external DMA address in
 different word orders. The [AIE4 transfer example](../../docs/reference/amd/xdna/dma.md#aie4-fabric-transfers)
@@ -202,7 +223,10 @@ during context creation. A smaller logical placement can use the same
 full-array backing.
 
 Each command uses one native ring slot. An ordered array runs consecutive
-programs on the same controller and retires at one point. A 32-slot ring
+commands with the same controller mask and retires at one point. Keeping the
+same mask across submissions allows the queue to stay full. Changing the mask
+requires all earlier commands to retire. If they are still pending, submission
+returns `BUSY` and accepts nothing. A 32-slot ring
 admits up to 32 pending single commands or one 32-command array. Query both
 limits on the queue. The driver addresses each command by a separate BO
 handle. Queue creation prepares the command BOs and one extra BO for the

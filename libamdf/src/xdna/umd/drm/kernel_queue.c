@@ -392,19 +392,34 @@ static uint32_t amdf_linux_xdna_kernel_queue_next_packet(
   return index + 1 == queue->packet_count ? 0 : index + 1;
 }
 
-// Single-controller ERT_START_DPU with one CU mask, no trace destination
-// and one firmware-addressed program. Firmware overwrites the entire header
-// with the result, so restore it even when reusing the same program.
+// ERT_START_DPU has one CU mask and six words per firmware-addressed
+// program. The first descriptor's chained count selects the kernel's
+// indirect transport. All descriptors share one hardware slot and result.
 static void amdf_linux_xdna_controller_packet_build(
     const amdf_xdna_umd_kernel_command_t* command, uint32_t* words) {
-  words[0] = (3u << 28) | (18u << 23) | (7u << 12) | 1u;
+  uint32_t remaining = command->controller_count;
+  uint32_t mask = command->controller_mask;
+  if (!mask) {
+    remaining = 1;
+    mask = 1;
+  }
+  words[0] = (3u << 28) | (18u << 23) | ((1u + 6u * remaining) << 12) | 1u;
   words[1] = 1;
-  words[2] = 0;
-  words[3] = 0;
-  words[4] = (uint32_t)command->instruction_address;
-  words[5] = (uint32_t)(command->instruction_address >> 32);
-  words[6] = command->instruction_byte_length;
-  words[7] = 0;
+  uint64_t address = command->instruction_address;
+  uint32_t* descriptor = words + 2;
+  for (uint32_t index = 0; mask; mask >>= 1, ++index) {
+    if (!(mask & 1u)) {
+      continue;
+    }
+    descriptor[0] = 0;
+    descriptor[1] = 0;
+    descriptor[2] = (uint32_t)address;
+    descriptor[3] = (uint32_t)(address >> 32);
+    descriptor[4] = command->instruction_byte_length;
+    descriptor[5] = (--remaining << 16) | index;
+    descriptor += 6;
+    address += command->instruction_byte_length;
+  }
 }
 
 amdf_status_t amdf_xdna_umd_kernel_queue_submit(

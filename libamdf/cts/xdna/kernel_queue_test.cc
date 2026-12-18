@@ -738,6 +738,79 @@ TEST_F(XdnaKernelQueueTest, PipelinesCommandsAtDefaultCapacity) {
   RunPipelinedCommands(0);
 }
 
+TEST_F(XdnaKernelQueueTest, RetiresAllControllersBeforeTheNextCommand) {
+  if (!(device_info_.instruction.features &
+        AMDF_XDNA_INSTRUCTION_FEATURE_CONTROLLER_GROUPS)) {
+    GTEST_SKIP() << "requires concurrent controller programs";
+  }
+  constexpr uint32_t kSlotBytes = kControllerWriteWords * sizeof(uint32_t);
+  uint64_t address = 0;
+  ASSERT_NO_FATAL_FAILURE(CreateDmaOutput(4 * kControllerWriteWords, &address));
+  const auto single = MakeControllerWrite(address + 3 * kSlotBytes, 4);
+  std::vector<uint8_t> groups;
+  // Two controllers in the first column. Between successive commands
+  // ownership of the middle output changes from controller 1 to 0.
+  for (uint32_t i = 0; i < 4; ++i) {
+    const auto page =
+        MakeControllerWrite(address + (i / 2 + i % 2) * kSlotBytes, i);
+    groups.insert(groups.end(), page.begin(), page.end());
+  }
+  ASSERT_NO_FATAL_FAILURE(CreateInstructions(single, groups));
+  ASSERT_NO_FATAL_FAILURE(CreateQueue(4));
+  amdf_kernel_queue_info_t info = {
+      .type = AMDF_STRUCTURE_TYPE_KERNEL_QUEUE_INFO,
+      .structure_size = sizeof(info),
+  };
+  ASSERT_EQ(api_->kernel_queue_query_info(queue_, &info), AMDF_STATUS_OK);
+  const amdf_xdna_kernel_command_t group = {
+      .memory = memory_,
+      .controller_mask = 0x3,
+      .byte_offset = instruction_stride_,
+      .byte_length = groups.size() / 2,
+  };
+  amdf_xdna_kernel_command_t commands[] = {group, group};
+  commands[1].byte_offset += group.byte_length;
+  amdf_xdna_kernel_queue_submission_info_t submit = {
+      .type = AMDF_STRUCTURE_TYPE_XDNA_KERNEL_QUEUE_SUBMISSION_INFO,
+      .structure_size = sizeof(submit),
+      .command_count = std::min(info.maximum_command_count, 2u),
+      .commands = commands,
+  };
+  ASSERT_NE(submit.command_count, 0u);
+  uint64_t point = 0;
+  for (uint32_t i = 0; i < 2; i += submit.command_count) {
+    submit.commands = &commands[i];
+    ASSERT_EQ(xdna_api_->kernel_queue_submit(queue_, &submit, &point),
+              AMDF_STATUS_OK);
+    ASSERT_EQ(
+        api_->kernel_queue_wait(queue_, point, amdf::cts::kWaitTimeoutNs, 0),
+        AMDF_STATUS_OK);
+  }
+  // The same queue and allocation can return to the default controller.
+  const amdf_xdna_kernel_command_t direct = {
+      .memory = memory_,
+      .byte_length = single.size(),
+  };
+  submit.command_count = 1;
+  submit.commands = &direct;
+  ASSERT_EQ(xdna_api_->kernel_queue_submit(queue_, &submit, &point),
+            AMDF_STATUS_OK);
+  ASSERT_EQ(
+      api_->kernel_queue_wait(queue_, point, amdf::cts::kWaitTimeoutNs, 0),
+      AMDF_STATUS_OK);
+  ASSERT_EQ(api_->host_mapping_cache_control(
+                output_.mapping, AMDF_HOST_CACHE_OPERATION_INVALIDATE, 0,
+                4 * kSlotBytes),
+            AMDF_STATUS_OK);
+  const auto* words = static_cast<const uint32_t*>(output_.host.pointer);
+  constexpr uint32_t kTags[] = {0, 2, 3, 4};
+  for (uint32_t i = 0; i < 4 * kControllerWriteWords; ++i) {
+    EXPECT_EQ(words[i], ControllerPayloadWord(kTags[i / kControllerWriteWords],
+                                              i % kControllerWriteWords))
+        << "word " << i;
+  }
+}
+
 TEST_F(XdnaKernelQueueTest, CollectsControllerSamplesAcrossSubmissions) {
   if (!UsesController()) {
     GTEST_SKIP() << "requires controller pages";
