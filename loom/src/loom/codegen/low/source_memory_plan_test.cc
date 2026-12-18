@@ -1214,9 +1214,9 @@ TEST_F(SourceMemoryPlanTest, DynamicDenseLoadFactorsScaledViewBase) {
   EXPECT_EQ(plan.dynamic_terms[0].index, element);
   EXPECT_EQ(plan.dynamic_terms[0].byte_stride, 4);
   EXPECT_EQ(plan.dynamic_terms[0].byte_shift, 2u);
-  EXPECT_EQ(plan.dynamic_view_base_byte_facts.range_lo, 0);
-  EXPECT_EQ(plan.dynamic_view_base_byte_facts.range_hi, 4092);
-  EXPECT_EQ(plan.dynamic_view_base_byte_facts.known_divisor, 4);
+  EXPECT_EQ(plan.dynamic_byte_facts.range_lo, 0);
+  EXPECT_EQ(plan.dynamic_byte_facts.range_hi, 4092);
+  EXPECT_EQ(plan.dynamic_byte_facts.known_divisor, 4);
 }
 
 TEST_F(SourceMemoryPlanTest, RootBoundsPromiseConstrainsDynamicViewBase) {
@@ -1260,9 +1260,9 @@ TEST_F(SourceMemoryPlanTest, RootBoundsPromiseConstrainsDynamicViewBase) {
   ASSERT_TRUE(BuildPlan(&facts, load_op, &plan, &diagnostic));
   ASSERT_EQ(plan.dynamic_term_count, 1u);
   EXPECT_EQ(plan.dynamic_view_base_term_count, 1u);
-  EXPECT_EQ(plan.dynamic_view_base_byte_facts.range_lo, 0);
-  EXPECT_EQ(plan.dynamic_view_base_byte_facts.range_hi, 60);
-  EXPECT_EQ(plan.dynamic_view_base_byte_facts.known_divisor, 4);
+  EXPECT_EQ(plan.dynamic_byte_facts.range_lo, 0);
+  EXPECT_EQ(plan.dynamic_byte_facts.range_hi, 60);
+  EXPECT_EQ(plan.dynamic_byte_facts.known_divisor, 4);
   EXPECT_TRUE(loom_low_source_memory_dynamic_offset_fits_unsigned_bit_count(
       &plan, plan.static_byte_offset, 32));
   EXPECT_EQ(plan.access_flags, 0u);
@@ -1571,8 +1571,8 @@ TEST_F(SourceMemoryPlanTest,
     EXPECT_FALSE(loom_low_source_memory_dynamic_term_fits_unsigned_bit_count(
         &plan.dynamic_terms[1], 13));
     EXPECT_EQ(plan.dynamic_realization_count, 0u);
-    EXPECT_EQ(plan.dynamic_view_base_byte_facts.range_lo, 0);
-    EXPECT_EQ(plan.dynamic_view_base_byte_facts.range_hi, 4092);
+    EXPECT_EQ(plan.dynamic_byte_facts.range_lo, 0);
+    EXPECT_EQ(plan.dynamic_byte_facts.range_hi, 4092);
     const loom_value_facts_t offset_facts =
         loom_low_source_memory_dynamic_offset_facts(&plan,
                                                     plan.static_byte_offset);
@@ -1837,6 +1837,7 @@ TEST(SourceMemoryPlan, DynamicPacketOffsetsPreserveDivisibility) {
   };
   plan.dynamic_terms[0].byte_stride = 16;
   plan.dynamic_terms[0].byte_facts = loom_value_facts_make(16, 64, 16);
+  plan.dynamic_byte_facts = plan.dynamic_terms[0].byte_facts;
 
   const loom_value_facts_t offset =
       loom_low_source_memory_dynamic_offset_facts(&plan, 0);

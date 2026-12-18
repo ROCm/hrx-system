@@ -1016,6 +1016,14 @@ TEST_F(SourceMemoryPlanTest,
   EXPECT_EQ(plan.dynamic_realizations[0].term.byte_facts.range_lo, 0);
   EXPECT_EQ(plan.dynamic_realizations[0].term.byte_facts.range_hi, 380);
   EXPECT_EQ(plan.dynamic_realizations[0].term_mask, 0b11);
+  EXPECT_EQ(plan.dynamic_byte_facts.range_lo, 0);
+  EXPECT_EQ(plan.dynamic_byte_facts.range_hi, 380);
+  ASSERT_TRUE(
+      loom_low_source_memory_access_plan_include_root_byte_offset(&plan, 16));
+  const auto placed = loom_low_source_memory_dynamic_offset_facts(
+      &plan, plan.static_byte_offset);
+  EXPECT_EQ(placed.range_lo, 1040);
+  EXPECT_EQ(placed.range_hi, 1420);
   EXPECT_TRUE(loom_value_facts_is_lane_varying(
       loom_value_fact_table_lookup(&facts, plan.dynamic_terms[1].index)));
 }

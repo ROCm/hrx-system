@@ -155,8 +155,25 @@ static void loom_low_source_memory_access_finalize(
     dynamic_offsets |= (uint32_t)loom_value_fact_byte_offset_multiple(
         plan->materialized_base_region->base_begin_byte_offset.facts);
   }
+  // The byte prefix already contributed its aggregate range. Use disjoint
+  // indexed expressions wherever they capture correlations among the terms.
+  uint16_t covered_terms =
+      (uint16_t)((1u << plan->dynamic_view_base_term_count) - 1u);
+  for (uint8_t i = 0; i < plan->dynamic_realization_count; ++i) {
+    const loom_low_source_memory_dynamic_realization_t* realization =
+        &plan->dynamic_realizations[i];
+    IREE_ASSERT_EQ(covered_terms & realization->term_mask, 0u);
+    covered_terms |= realization->term_mask;
+    loom_value_facts_addi(&plan->dynamic_byte_facts,
+                          &realization->term.byte_facts,
+                          &plan->dynamic_byte_facts);
+  }
   for (uint8_t i = 0; i < plan->dynamic_term_count; ++i) {
     const loom_value_facts_t facts = plan->dynamic_terms[i].byte_facts;
+    if (!(covered_terms & (1u << i))) {
+      loom_value_facts_addi(&plan->dynamic_byte_facts, &facts,
+                            &plan->dynamic_byte_facts);
+    }
     uniform_scope =
         iree_min(uniform_scope, loom_value_facts_uniform_scope(facts));
     const uint32_t multiple =
@@ -681,35 +698,13 @@ static void loom_low_source_memory_access_refine_projection_term_byte_facts(
 loom_value_facts_t loom_low_source_memory_dynamic_offset_facts(
     const loom_low_source_memory_access_plan_t* plan,
     int64_t static_byte_offset) {
+  if (static_byte_offset == 0) {
+    return plan->dynamic_byte_facts;
+  }
   loom_value_facts_t offset_facts =
       loom_value_facts_exact_i64(static_byte_offset);
-  uint8_t term_ordinal = 0;
-  if (plan->dynamic_view_base_term_count != 0 &&
-      !loom_value_facts_is_unknown(plan->dynamic_view_base_byte_facts)) {
-    loom_value_facts_addi(&offset_facts, &plan->dynamic_view_base_byte_facts,
-                          &offset_facts);
-    term_ordinal = plan->dynamic_view_base_term_count;
-  }
-  const uint16_t prefix_mask =
-      term_ordinal == 0 ? 0 : (uint16_t)((1u << term_ordinal) - 1u);
-  uint16_t realization_mask = 0;
-  for (uint8_t i = 0; i < plan->dynamic_realization_count; ++i) {
-    const loom_low_source_memory_dynamic_realization_t* realization =
-        &plan->dynamic_realizations[i];
-    IREE_ASSERT_EQ(realization->term_mask & prefix_mask, 0u);
-    IREE_ASSERT_EQ(realization_mask & realization->term_mask, 0u);
-    realization_mask |= realization->term_mask;
-    loom_value_facts_addi(&offset_facts, &realization->term.byte_facts,
-                          &offset_facts);
-  }
-  while (term_ordinal < plan->dynamic_term_count) {
-    if (!(realization_mask & (1u << term_ordinal))) {
-      loom_value_facts_addi(&offset_facts,
-                            &plan->dynamic_terms[term_ordinal].byte_facts,
-                            &offset_facts);
-    }
-    ++term_ordinal;
-  }
+  loom_value_facts_addi(&plan->dynamic_byte_facts, &offset_facts,
+                        &offset_facts);
   return offset_facts;
 }
 
@@ -1018,11 +1013,10 @@ static bool loom_low_source_memory_access_add_byte_terms(
       return false;
     }
     if (plan->dynamic_term_count == 1) {
-      plan->dynamic_view_base_byte_facts = term.byte_facts;
+      plan->dynamic_byte_facts = term.byte_facts;
     } else {
-      loom_value_facts_addi(&plan->dynamic_view_base_byte_facts,
-                            &term.byte_facts,
-                            &plan->dynamic_view_base_byte_facts);
+      loom_value_facts_addi(&plan->dynamic_byte_facts, &term.byte_facts,
+                            &plan->dynamic_byte_facts);
     }
   }
   return true;
@@ -1035,7 +1029,7 @@ static void loom_low_source_memory_set_byte_position(
     loom_value_facts_t facts, loom_low_source_memory_access_plan_t* plan) {
   plan->dynamic_view_base_value_id = value_id;
   plan->dynamic_view_base_numeric_value_id = value_id;
-  plan->dynamic_view_base_byte_facts = facts;
+  plan->dynamic_byte_facts = facts;
   plan->dynamic_view_base_term_count = 1;
   plan->dynamic_term_count = 1;
   loom_low_source_memory_dynamic_term_t* term = &plan->dynamic_terms[0];
@@ -1069,10 +1063,10 @@ static void loom_low_source_memory_retain_byte_position(
     loom_value_facts_subi(&dynamic, &bias, &dynamic);
     const loom_value_facts_t refined =
         loom_low_source_memory_access_intersect_index_facts(
-            plan->dynamic_view_base_byte_facts, dynamic);
-    if (loom_low_source_memory_facts_are_stronger(
-            refined, plan->dynamic_view_base_byte_facts)) {
-      plan->dynamic_view_base_byte_facts = refined;
+            plan->dynamic_byte_facts, dynamic);
+    if (loom_low_source_memory_facts_are_stronger(refined,
+                                                  plan->dynamic_byte_facts)) {
+      plan->dynamic_byte_facts = refined;
     }
   }
   if (position_value_id != LOOM_VALUE_ID_INVALID) {
@@ -1296,7 +1290,7 @@ static bool loom_low_source_memory_access_plan_from_components(
   out_plan->restrict_access = (loom_value_fact_restrict_access_t){0};
   out_plan->dynamic_view_base_value_id = LOOM_VALUE_ID_INVALID;
   out_plan->dynamic_view_base_numeric_value_id = LOOM_VALUE_ID_INVALID;
-  out_plan->dynamic_view_base_byte_facts = loom_value_facts_unknown();
+  out_plan->dynamic_byte_facts = loom_value_facts_exact_i64(0);
   out_plan->minimum_alignment = 1;
   out_plan->cache_policy = cache_policy;
   const loom_module_t* module = view_regions->expression_context->module;
@@ -1773,7 +1767,7 @@ static bool loom_low_source_memory_access_plan_build_byte_offset_impl(
       .vector_offset_kind = LOOM_LOW_SOURCE_MEMORY_VECTOR_OFFSET_NONE,
       .dynamic_view_base_value_id = LOOM_VALUE_ID_INVALID,
       .dynamic_view_base_numeric_value_id = LOOM_VALUE_ID_INVALID,
-      .dynamic_view_base_byte_facts = loom_value_facts_unknown(),
+      .dynamic_byte_facts = loom_value_facts_exact_i64(0),
       .minimum_alignment = 1,
       .cache_policy = cache_policy,
   };
@@ -1848,9 +1842,9 @@ static void loom_low_source_memory_access_refine_root_bounds(
       iree_checked_sub_i64(0, plan->static_byte_offset, &lower_bound) &&
       iree_checked_sub_i64(extent.range_hi - 1, plan->static_byte_offset,
                            &upper_bound)) {
-    plan->dynamic_view_base_byte_facts =
+    plan->dynamic_byte_facts =
         loom_low_source_memory_access_intersect_index_facts(
-            plan->dynamic_view_base_byte_facts,
+            plan->dynamic_byte_facts,
             loom_value_facts_make(lower_bound, upper_bound, 1));
   }
 }

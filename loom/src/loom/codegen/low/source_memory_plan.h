@@ -272,9 +272,9 @@ typedef struct loom_low_source_memory_access_plan_t {
   loom_value_id_t dynamic_view_base_numeric_value_id;
   // Static byte contribution already in |dynamic_view_base_value_id|.
   int64_t dynamic_view_base_value_static_byte_offset;
-  // Facts for the entire prefix excluding |static_view_base_byte_offset|.
-  // These retain correlations between the individual terms.
-  loom_value_facts_t dynamic_view_base_byte_facts;
+  // Sum of all dynamic terms, excluding static_byte_offset. Retains
+  // correlations in the byte prefix and disjoint indexed expressions.
+  loom_value_facts_t dynamic_byte_facts;
   // Minimum power-of-two byte alignment at this access, combining proved
   // address facts and the typed access requirement. Carriers, prefetch hints,
   // and physical-byte operations use only address facts; this never strengthens
