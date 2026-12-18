@@ -6,7 +6,7 @@
 
 #include "iree/tokenizer/model/word_level.h"
 
-#include "iree/tokenizer/byte_level_tables.h"
+#include "iree/tokenizer/byte_level_alphabet.h"
 
 // WordLevel has no subword search. Incomplete segments remain with the caller,
 // and the model needs no selection state or output queue.
@@ -55,15 +55,11 @@ static iree_tokenizer_token_id_t iree_tokenizer_word_level_lookup(
     char* mapped = (char*)(state + 1);
     iree_host_size_t length = 0;
     for (iree_host_size_t i = 0; i < spelling.size; ++i) {
-      const iree_tokenizer_byte_level_utf8_t byte =
-          iree_tokenizer_byte_level_utf8[(uint8_t)spelling.data[i]];
-      if (byte.length > model->max_length - length) {
+      uint8_t byte = (uint8_t)spelling.data[i];
+      if (iree_tokenizer_byte_level_width(byte) > model->max_length - length) {
         return model->unknown;
       }
-      mapped[length++] = (char)byte.bytes[0];
-      if (byte.length == 2) {
-        mapped[length++] = (char)byte.bytes[1];
-      }
+      length += iree_tokenizer_byte_level_encode_byte(byte, mapped + length);
     }
     spelling = iree_make_string_view(mapped, length);
   }

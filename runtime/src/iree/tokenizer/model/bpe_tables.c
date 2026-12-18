@@ -6,7 +6,7 @@
 
 #include <string.h>
 
-#include "iree/tokenizer/byte_level_tables.h"
+#include "iree/tokenizer/byte_level_alphabet.h"
 #include "iree/tokenizer/model/bpe_state.h"
 
 // Records the actual final merge, not the first dictionary rule producing the

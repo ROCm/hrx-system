@@ -10,7 +10,7 @@
 #include <string.h>
 
 #include "iree/base/internal/base64.h"
-#include "iree/tokenizer/byte_level_tables.h"
+#include "iree/tokenizer/byte_level_alphabet.h"
 #include "iree/tokenizer/decoder/byte_level.h"
 #include "iree/tokenizer/model/bpe.h"
 #include "iree/tokenizer/regex/compile.h"
@@ -488,13 +488,8 @@ static iree_host_size_t iree_tokenizer_tiktoken_byte_level_encode(
     const uint8_t* raw_bytes, iree_host_size_t raw_length, char* buffer) {
   iree_host_size_t position = 0;
   for (iree_host_size_t i = 0; i < raw_length; ++i) {
-    const iree_tokenizer_byte_level_utf8_t* utf8 =
-        &iree_tokenizer_byte_level_utf8[raw_bytes[i]];
-    buffer[position] = (char)utf8->bytes[0];
-    if (utf8->length == 2) {
-      buffer[position + 1] = (char)utf8->bytes[1];
-    }
-    position += utf8->length;
+    position +=
+        iree_tokenizer_byte_level_encode_byte(raw_bytes[i], buffer + position);
   }
   return position;
 }
@@ -614,29 +609,10 @@ static iree_status_t iree_tokenizer_tiktoken_reconstruct_merges(
         // ByteLevel-encode the concatenation of adjacent parts and look up
         // the resulting token in the vocabulary to find its rank.
         const uint8_t* left_bytes = parsed->bytes + part_byte_offsets[i];
-        const uint8_t* right_bytes = parsed->bytes + part_byte_offsets[i + 1];
-        iree_host_size_t left_length = part_byte_lengths[i];
-        iree_host_size_t right_length = part_byte_lengths[i + 1];
-
-        iree_host_size_t utf8_length = 0;
-        for (iree_host_size_t j = 0; j < left_length; ++j) {
-          const iree_tokenizer_byte_level_utf8_t* utf8 =
-              &iree_tokenizer_byte_level_utf8[left_bytes[j]];
-          utf8_buffer[utf8_length] = (char)utf8->bytes[0];
-          if (utf8->length == 2) {
-            utf8_buffer[utf8_length + 1] = (char)utf8->bytes[1];
-          }
-          utf8_length += utf8->length;
-        }
-        for (iree_host_size_t j = 0; j < right_length; ++j) {
-          const iree_tokenizer_byte_level_utf8_t* utf8 =
-              &iree_tokenizer_byte_level_utf8[right_bytes[j]];
-          utf8_buffer[utf8_length] = (char)utf8->bytes[0];
-          if (utf8->length == 2) {
-            utf8_buffer[utf8_length + 1] = (char)utf8->bytes[1];
-          }
-          utf8_length += utf8->length;
-        }
+        iree_host_size_t utf8_length =
+            iree_tokenizer_tiktoken_byte_level_encode(
+                left_bytes, part_byte_lengths[i] + part_byte_lengths[i + 1],
+                utf8_buffer);
 
         int32_t concat_id = iree_tokenizer_vocab_builder_lookup(
             builder, iree_make_string_view(utf8_buffer, utf8_length));

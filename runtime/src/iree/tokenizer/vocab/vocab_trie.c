@@ -26,7 +26,7 @@
 #include <string.h>
 
 #include "iree/base/internal/unicode.h"
-#include "iree/tokenizer/byte_level_tables.h"
+#include "iree/tokenizer/byte_level_alphabet.h"
 
 #define IREE_TOKENIZER_DAAC_CHILD_CACHE_CAPACITY 512
 static_assert((IREE_TOKENIZER_DAAC_CHILD_CACHE_CAPACITY &

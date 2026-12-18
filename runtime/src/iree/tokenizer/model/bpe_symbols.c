@@ -4,7 +4,7 @@
 // See https://llvm.org/LICENSE.txt for license information.
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
-#include "iree/tokenizer/byte_level_tables.h"
+#include "iree/tokenizer/byte_level_alphabet.h"
 #include "iree/tokenizer/model/bpe_state.h"
 
 // Each merge removes a live symbol and queues at most two candidates. Starting
@@ -109,9 +109,7 @@ iree_status_t iree_tokenizer_bpe_encode_symbols(
     iree_host_size_t input_length = 1;
     iree_host_size_t spelling_length = 0;
     if (byte_level) {
-      spelling_length = iree_tokenizer_byte_level_utf8[first].length;
-      memcpy(spelling, iree_tokenizer_byte_level_utf8[first].bytes,
-             spelling_length);
+      spelling_length = iree_tokenizer_byte_level_encode_byte(first, spelling);
     } else {
       input_length = iree_tokenizer_bpe_character_length(
           (const uint8_t*)segment.data + position, segment.size - position);

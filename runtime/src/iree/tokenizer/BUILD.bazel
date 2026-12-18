@@ -16,8 +16,8 @@ package(
 )
 
 iree_runtime_cc_library(
-    name = "byte_level_tables",
-    hdrs = ["byte_level_tables.h"],
+    name = "byte_level_alphabet",
+    hdrs = ["byte_level_alphabet.h"],
 )
 
 iree_runtime_cc_library(

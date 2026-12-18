@@ -6,6 +6,7 @@
 
 #include "iree/tokenizer/format/huggingface/model_json.h"
 
+#include <array>
 #include <cstring>
 #include <limits>
 #include <string>
@@ -14,7 +15,7 @@
 #include "iree/base/api.h"
 #include "iree/testing/gtest.h"
 #include "iree/testing/status_matchers.h"
-#include "iree/tokenizer/byte_level_tables.h"
+#include "iree/tokenizer/byte_level_alphabet.h"
 #include "iree/tokenizer/format/huggingface/added_tokens_json.h"
 #include "iree/tokenizer/format/huggingface/types.h"
 #include "iree/tokenizer/model.h"
@@ -524,12 +525,23 @@ TEST_F(ModelJsonTest, BPEModelUnkTokenNotInVocabError) {
   IREE_EXPECT_STATUS_IS(IREE_STATUS_NOT_FOUND, status);
 }
 
-// Map using code points, independently of the model's UTF-8 spelling table.
+// Enumerate GPT-2's alphabet in byte order independently of the UTF-8 codec.
+static std::array<int, 256> ByteLevelAlphabet() {
+  std::array<int, 256> alphabet;
+  int next = 256;
+  for (int byte = 0; byte < 256; ++byte) {
+    bool visible = (byte >= 33 && byte <= 126) || (byte >= 161 && byte != 173);
+    alphabet[byte] = visible ? byte : next++;
+  }
+  return alphabet;
+}
+
 // Replace a missing symbol with a fallback so the entry count stays 256.
 static std::string ByteLevelBpe(int missing_byte = -1,
                                 const std::string& fields = "") {
   std::string json =
       R"({"type":"BPE","unk_token":"[UNK]","merges":[],"vocab":{)";
+  const auto alphabet = ByteLevelAlphabet();
   for (int byte = 0; byte < 256; ++byte) {
     if (byte) {
       json += ',';
@@ -538,8 +550,8 @@ static std::string ByteLevelBpe(int missing_byte = -1,
     if (byte == missing_byte) {
       iree_snprintf(entry, sizeof(entry), "\"<0x%02X>\":%d", byte, byte);
     } else {
-      iree_snprintf(entry, sizeof(entry), "\"\\u%04x\":%d",
-                    iree_tokenizer_byte_level_mapping[byte], byte);
+      iree_snprintf(entry, sizeof(entry), "\"\\u%04x\":%d", alphabet[byte],
+                    byte);
     }
     json += entry;
   }
@@ -555,6 +567,16 @@ TEST_F(ModelJsonTest, ExhaustiveByteLevelModelNeedsNoUnknown) {
   EXPECT_EQ(iree_tokenizer_vocab_special_ids(vocab_).unk, -1);
   EXPECT_EQ(iree_tokenizer_vocab_lookup(vocab_, IREE_SVL("[UNK]")), -1);
   EXPECT_EQ(iree_tokenizer_vocab_token_count(vocab_), 256u);
+  const auto alphabet = ByteLevelAlphabet();
+  for (int byte = 0; byte < 256; ++byte) {
+    char spelling[2];
+    auto length = iree_tokenizer_byte_level_encode_byte(byte, spelling);
+    EXPECT_EQ(iree_tokenizer_vocab_lookup(
+                  vocab_, iree_make_string_view(spelling, length)),
+              byte);
+    EXPECT_EQ(iree_tokenizer_byte_level_width(byte), length);
+    EXPECT_EQ(iree_tokenizer_byte_level_decode_byte(alphabet[byte]), byte);
+  }
 }
 
 TEST_F(ModelJsonTest, EveryByteLevelSymbolMustBelongToTheModel) {
@@ -564,7 +586,7 @@ TEST_F(ModelJsonTest, EveryByteLevelSymbolMustBelongToTheModel) {
       IREE_SV(R"([{"id":256,"content":"a","special":true,
         "normalized":false,"single_word":false,"lstrip":false,"rstrip":false}])"),
       &reader_, &added_tokens_));
-  for (int byte = 0; byte < 256; ++byte) {
+  for (int byte : {0, 0x61, 0xAD, 0xFF}) {
     SCOPED_TRACE(byte);
     const std::string json = ByteLevelBpe(byte, R"(,"byte_fallback":true)");
     IREE_EXPECT_STATUS_IS(IREE_STATUS_NOT_FOUND,

@@ -10,7 +10,7 @@
 #include <math.h>
 
 #include "iree/base/internal/json.h"
-#include "iree/tokenizer/byte_level_tables.h"
+#include "iree/tokenizer/byte_level_alphabet.h"
 #include "iree/tokenizer/model/bpe.h"
 #include "iree/tokenizer/model/unigram.h"
 #include "iree/tokenizer/model/word_level.h"
@@ -609,10 +609,10 @@ static iree_status_t iree_tokenizer_bpe_resolve_unknown(
   }
   iree_status_t status = iree_ok_status();
   for (unsigned i = 0; i < 256 && iree_status_is_ok(status); ++i) {
-    const iree_tokenizer_byte_level_utf8_t byte =
-        iree_tokenizer_byte_level_utf8[i];
-    iree_string_view_t symbol =
-        iree_make_string_view((const char*)byte.bytes, byte.length);
+    char spelling_bytes[2];
+    uint8_t length =
+        iree_tokenizer_byte_level_encode_byte((uint8_t)i, spelling_bytes);
+    iree_string_view_t symbol = iree_make_string_view(spelling_bytes, length);
     if (iree_tokenizer_vocab_builder_lookup_model_token(builder, symbol) < 0) {
       status = iree_make_status(IREE_STATUS_NOT_FOUND,
                                 "model vocabulary lacks unk_token '%.*s' and "
