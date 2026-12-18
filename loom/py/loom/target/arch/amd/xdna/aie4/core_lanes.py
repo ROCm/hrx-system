@@ -692,31 +692,37 @@ def _float8_widening(descriptor, element, dest, *, may_be_nan):
     )
 
 
-def _integer_to_float(descriptor, element, sign, first, last):
-    """Rounds signed or unsigned integers once with mixed multiplication."""
-    program = LaneProgram(descriptor)
-    emits, literal = program.emits, program.literal
-    words = ValueRef.operand("input")
+def integer_product_input(program, words, element, sign, last):
+    """Maps integer X to unshifted words and selects mixed integer/F32 mode."""
     if element != "i32":
-        ups = literal("ups", "mov.ups", 0)
-        shift = literal("shift", "mov.s", 0)
-        sat = literal("sat", "mov.sat", 0)
+        ups = program.literal("ups", "mov.ups", 0)
+        shift = program.literal("shift", "mov.s", 0)
+        sat = program.literal("sat", "mov.sat", 0)
         factor = 4 if element == "i8" else 2
         words = program.op("words", f"vups.{factor}x.{sign}", words, shift, ups, sat)
     elif last <= 16:
         # VMUL reads a Y pair. Only the first X holds observable lanes.
         pair = ValueRef.temporary("pair")
-        emits.append(
+        program.emits.append(
             EmitRegisterConcat(sources=(words, words), result=pair, unit_count=2)
         )
         words = pair
 
     # AMODE_I_FP and BMODE_32x32 interpret X as an integer and Y as F32.
-    # Multiplication by one preserves the rounding boundary of the conversion.
     mode = ((sign == "signed") << 9) | (1 << 8) | (3 << 3) | (2 << 1)
-    control = literal("mode", "mov.rv8", mode)
-    one = literal("one", "mov.rs8.long", 0x3F800000)
-    emits.append(register_op(descriptor("vmul.f32.r"), _RESULT, words, one, control))
+    return words, program.literal("mode", "mov.rv8", mode)
+
+
+def _integer_to_float(descriptor, element, sign, first, last):
+    """Rounds signed or unsigned integers once with mixed multiplication."""
+    program = LaneProgram(descriptor)
+    words, control = integer_product_input(
+        program, ValueRef.operand("input"), element, sign, last
+    )
+    # Multiplication by one preserves the rounding boundary of the conversion.
+    one = program.literal("one", "mov.rs8.long", 0x3F800000)
+    program.op(_RESULT, "vmul.f32.r", words, one, control)
+    emits = program.emits
     return DescriptorRule(
         source_op=vector.vector_sitofp if sign == "signed" else vector.vector_uitofp,
         descriptor=emits[-1].descriptor,

@@ -190,6 +190,8 @@ static const loom_target_math_policy_rule_t kRules[] = {
 };
 static const loom_target_math_policy_table_t kMathTable = {
     .operation_spans = kSpans,
+    .fma_forms = &kRules[LOOM_AIE4_MATH_RULE_F32_ARITHMETIC].match,
+    .fma_form_count = 1,
     .integer_fma_types =
         LOOM_SCALAR_TYPE_SET_FLOAT_LE16 | LOOM_SCALAR_TYPE_SET_F32,
     .integer_fma_packet_lanes = 32,

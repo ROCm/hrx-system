@@ -295,6 +295,47 @@ low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @unsigned_wo
 
 aie4.target<core> @core
 
+// Commute the multiplicands into the integer X and floating scalar Y
+// ports, leaving the separate F32 seed in its vector registers.
+func.def target(@core) @scaled_halfwords(%x: vector<32xi16>, %scale: f32, %seed: vector<32xf32>) -> (vector<32xf32>) {
+  %wide = vector.uitofp %x : vector<32xi16> to vector<32xf32>
+  %s = vector.splat %scale : vector<32xf32>
+  %out = vector.fmaf<afn> %s, %wide, %seed : vector<32xf32>
+  func.return %out : vector<32xf32>
+}
+
+// ----
+low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @scaled_halfwords(%x: reg<aie4.x>, %scale: reg<aie4.r>, %seed: reg<aie4.x x2>) -> (reg<aie4.x x2>) asm {
+  %11 = mov.ups 0
+  %12 = mov.s 0
+  %13 = mov.sat 0
+  %14 = vups.2x.unsigned %x, %12, %11, %13
+  %15 = mov.rv8 284
+  %16 = copy %scale : reg<aie4.r> -> reg<aie4.rs8>
+  %out = vmac.f32.r %seed, %14, %16, %15
+  return %out
+}
+
+// ====
+// RUN: pass target=amd.xdna.aie4:core canonicalize
+
+func.def @contract_scale_bias(%x: vector<32xf32>, %y: vector<32xf32>, %bias: vector<32xf32>) -> (vector<32xf32>) {
+  %product = vector.mulf<contract|afn> %x, %y : vector<32xf32>
+  %sum = vector.addf<contract|afn> %product, %bias : vector<32xf32>
+  func.return %sum : vector<32xf32>
+}
+
+// ----
+func.def @contract_scale_bias(%x: vector<32xf32>, %y: vector<32xf32>, %bias: vector<32xf32>) -> (vector<32xf32>) {
+  %sum = vector.fmaf<contract|afn> %x, %y, %bias : vector<32xf32>
+  func.return %sum : vector<32xf32>
+}
+
+// ====
+// RUN: emit source-low output=low
+
+aie4.target<core> @core
+
 func.def target(@core) @widen_bytes(%x: vector<2x12xi8>) -> (vector<2x12xf32>) {
   %wide = vector.sitofp %x : vector<2x12xi8> to vector<2x12xf32>
   func.return %wide : vector<2x12xf32>
