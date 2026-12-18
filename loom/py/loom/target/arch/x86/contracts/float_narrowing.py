@@ -75,6 +75,7 @@ def _packed_f32_to_bf16_rule(
     carrier: VectorCarrier,
     *,
     evex: bool,
+    preserve_nan: bool,
 ) -> DescriptorRule:
     suffix = carrier.descriptor_suffix
     feature = "avx512" if evex else "avx2"
@@ -90,13 +91,16 @@ def _packed_f32_to_bf16_rule(
         else f"x86.avx2.vmovdqu.rodata.{suffix}"
     )
     emits = []
-    for name, value in (
-        ("one", 1),
-        ("rounding_bias", 0x7FFF),
-        ("nonsign_mask", 0x7FFFFFFF),
-        ("infinity_bits", 0x7F800000),
-        ("quiet_nan_bit", 0x0040),
-    ):
+    literals = [("one", 1), ("rounding_bias", 0x7FFF)]
+    if preserve_nan:
+        literals.extend(
+            [
+                ("nonsign_mask", 0x7FFFFFFF),
+                ("infinity_bits", 0x7F800000),
+                ("quiet_nan_bit", 0x0040),
+            ]
+        )
+    for name, value in literals:
         emits.append(
             emit_descriptor_op(
                 descriptor=descriptor_lookup(load_key),
@@ -146,30 +150,31 @@ def _packed_f32_to_bf16_rule(
         f"{arithmetic_prefix}.vpaddd.{suffix}",
         {"lhs": input_bits, "rhs": bias},
     )
-    finite = operation("finite", shift_key, {"source": rounded}, {"shift": 16})
-    magnitude = operation(
-        "magnitude",
-        f"{arithmetic_prefix}.{bitwise_and}.{suffix}",
-        {"lhs": input_bits, "rhs": ValueRef.temporary("nonsign_mask")},
-    )
-    # Clearing the sign makes a signed comparison valid. NaNs retain their
-    # sign and high payload bits, with the destination quiet bit set.
-    is_nan = operation(
-        "is_nan",
-        f"{prefix}.{'vpcmpd' if evex else 'vpcmpgtd'}.{suffix}",
-        {"lhs": magnitude, "rhs": ValueRef.temporary("infinity_bits")},
-        {"predicate": 6} if evex else None,
-    )
-    nan = operation(
-        "nan",
-        f"{arithmetic_prefix}.{bitwise_or}.{suffix}",
-        {"lhs": upper, "rhs": ValueRef.temporary("quiet_nan_bit")},
-    )
-    selected = operation(
-        "selected",
-        f"{prefix}.{'vpblendmd' if evex else 'vpblendvb'}.{suffix}",
-        {"mask": is_nan, "true_value": nan, "false_value": finite},
-    )
+    selected = operation("finite", shift_key, {"source": rounded}, {"shift": 16})
+    if preserve_nan:
+        # Clearing the sign makes a signed comparison valid. NaNs retain
+        # their sign and high payload bits, with the quiet bit set.
+        magnitude = operation(
+            "magnitude",
+            f"{arithmetic_prefix}.{bitwise_and}.{suffix}",
+            {"lhs": input_bits, "rhs": ValueRef.temporary("nonsign_mask")},
+        )
+        is_nan = operation(
+            "is_nan",
+            f"{prefix}.{'vpcmpd' if evex else 'vpcmpgtd'}.{suffix}",
+            {"lhs": magnitude, "rhs": ValueRef.temporary("infinity_bits")},
+            {"predicate": 6} if evex else None,
+        )
+        nan = operation(
+            "nan",
+            f"{arithmetic_prefix}.{bitwise_or}.{suffix}",
+            {"lhs": upper, "rhs": ValueRef.temporary("quiet_nan_bit")},
+        )
+        selected = operation(
+            "selected",
+            f"{prefix}.{'vpblendmd' if evex else 'vpblendvb'}.{suffix}",
+            {"mask": is_nan, "true_value": nan, "false_value": selected},
+        )
     if evex:
         result_suffix = "ymm" if suffix == "zmm" else "xmm"
         narrowing = descriptor_lookup(f"{prefix}.vpmovdw.{result_suffix}.{suffix}")
@@ -207,6 +212,7 @@ def _packed_f32_to_bf16_rule(
                 "result", replace(carrier.value_type, element=None, elements=("bf16",))
             ),
             Guard.value_static_element_count_eq("input", "result"),
+            *((Guard.value_not_nan("input"),) if not preserve_nan else ()),
         ),
         emit=tuple(emits),
         priority=int(evex),
@@ -223,8 +229,11 @@ def packed_bfloat_narrowing_rules(
         AVX512_CARRIER_VECTOR_BIT_WIDTHS if evex else AVX2_CARRIER_VECTOR_BIT_WIDTHS
     )
     return tuple(
-        _packed_f32_to_bf16_rule(descriptor_lookup, carrier, evex=evex)
+        _packed_f32_to_bf16_rule(
+            descriptor_lookup, carrier, evex=evex, preserve_nan=preserve_nan
+        )
         for carrier in vector_carriers(FLOAT_ELEMENTS[0], widths)
+        for preserve_nan in (False, True)
     )
 
 

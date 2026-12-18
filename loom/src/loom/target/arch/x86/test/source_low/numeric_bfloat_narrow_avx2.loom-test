@@ -28,6 +28,30 @@ low.func.def target<x86.avx2.core> abi(object_function) abi_layout({signature = 
 
 // ====
 
+// These two lanes still need rounding, but neither can produce a NaN.
+func.def @narrow_subwords(%input: vector<2xi16>) -> (vector<2xbf16>) {
+  %result = vector.sitofp %input : vector<2xi16> to vector<2xbf16>
+  func.return %result : vector<2xbf16>
+}
+
+// ----
+low.func.def target<x86.avx2.core> abi(object_function) abi_layout({signature = (vector<2xi16>) -> (vector<2xbf16>)}) @narrow_subwords(%input: reg<x86.xmm>) -> (reg<x86.xmm>) asm {
+  %9 = vpmovsxwd.xmm %input
+  %10 = vcvtdq2ps.xmm.xmm %9
+  %11 = avx2.vmovdqu.rodata.xmm @__low_rodata_584ef5ef
+  %12 = avx2.vmovdqu.rodata.xmm @__low_rodata_476c7367
+  %13 = vpsrld.xmm %10, 16
+  %14 = vpand.xmm %13, %11
+  %15 = vpaddd.xmm %14, %12
+  %16 = vpaddd.xmm %10, %15
+  %17 = vpsrld.xmm %16, 16
+  %18 = avx2.vmovdqu.rodata.xmm @__low_rodata_aa06e16f
+  %result = vpshufb.xmm %17, %18
+  return %result
+}
+
+// ====
+
 func.def @narrow_ymm(%input: vector<8xf32>) -> (vector<8xbf16>) {
   %result = vector.fptrunc %input : vector<8xf32> to vector<8xbf16>
   func.return %result : vector<8xbf16>

@@ -164,7 +164,7 @@ def test_exact_bfloat_value_rule_separates_rounding_from_nan_handling(
     ("descriptor_set", "evex"),
     [(X86_AVX2_DESCRIPTOR_SET, False), (X86_AVX512_CORE_DESCRIPTOR_SET, True)],
 )
-def test_exact_packed_bfloat_rules_cover_each_carrier_once(
+def test_packed_bfloat_rules_pair_each_carrier_with_guarded_nan_elision(
     descriptor_set: DescriptorSet, evex: bool
 ) -> None:
     rules = packed_bfloat_narrowing_rules(
@@ -176,8 +176,12 @@ def test_exact_packed_bfloat_rules_cover_each_carrier_once(
     ]
     if evex:
         expected_inputs.append(Vector("f32", lanes=16))
-    assert len(rules) == len(expected_inputs)
-    for rule, input_type in zip(rules, expected_inputs, strict=True):
+    expected = [
+        (input_type, preserve_nan)
+        for input_type in expected_inputs
+        for preserve_nan in (False, True)
+    ]
+    for rule, (input_type, preserve_nan) in zip(rules, expected, strict=True):
         assert rule.source_op is vector.vector_fptrunc
         types = {
             guard.field: guard.type_pattern
@@ -196,6 +200,16 @@ def test_exact_packed_bfloat_rules_cover_each_carrier_once(
         assert not any(
             guard.kind is GuardKind.VALUE_NOT_SUBNORMAL_OR_INSTANCE_FLAGS_HAS_ALL
             for guard in rule.guards
+        )
+        assert (
+            any(
+                guard.kind is GuardKind.VALUE_NOT_NAN and guard.field == "input"
+                for guard in rule.guards
+            )
+            != preserve_nan
+        )
+        assert (
+            any("vpblend" in emit.descriptor.key for emit in rule.emit) == preserve_nan
         )
         assert all("gpr" not in emit.descriptor.key for emit in rule.emit)
         assert rule.emit[-1].results == {"dst": ValueRef.result("result")}
