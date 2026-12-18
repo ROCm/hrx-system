@@ -165,6 +165,9 @@ typedef enum loom_target_vector_packet_policy_flag_bits_e {
   // Keep statically lowerable bitcast stores in one scheduling region so the
   // target can overlap independent memory operations across packets.
   LOOM_TARGET_VECTOR_PACKET_POLICY_FLAG_STATIC_BITCAST_STORES = 1u << 8,
+  // Native lane counts are descending powers of two. Static components can
+  // cover a partial packet with smaller admitted powers of two.
+  LOOM_TARGET_VECTOR_PACKET_POLICY_FLAG_POWER_OF_TWO_COMPONENTS = 1u << 9,
 } loom_target_vector_packet_policy_flag_bits_t;
 typedef uint16_t loom_target_vector_packet_policy_flags_t;
 

@@ -187,8 +187,9 @@ static iree_status_t loom_vector_packet_store_lane_count_is_supported(
 
 iree_status_t loom_vector_packet_store_supports_partition(
     loom_target_legalization_context_t* context, const loom_op_t* op,
-    const loom_target_vector_packet_policy_t* policy, uint32_t lane_count,
-    bool* out_supported) {
+    uint32_t lane_count, uint32_t packet_count, bool* out_supported) {
+  const loom_target_vector_packet_policy_t* policy =
+      context->vector_packet_policy;
   *out_supported = false;
   loom_vector_memory_footprint_t footprint = {0};
   if (!loom_vector_memory_footprint_describe(
@@ -207,13 +208,8 @@ iree_status_t loom_vector_packet_store_supports_partition(
                                             &store_lane_count)) {
     return iree_ok_status();
   }
-  const loom_vector_packet_shape_t scalar_origin_shape = {
-      .lane_count = store_lane_count,
-      .chunk_lane_count = 1u,
-      .chunk_count = store_lane_count,
-  };
-  if (!loom_vector_packet_memory_can_build_chunk_origins(
-          context, &footprint, &scalar_origin_shape)) {
+  if (!loom_vector_packet_memory_can_build_chunk_origins(context, &footprint,
+                                                         store_lane_count)) {
     return iree_ok_status();
   }
   if (loom_vector_packet_keeps_singleton(policy, footprint.vector_type)) {
@@ -224,12 +220,13 @@ iree_status_t loom_vector_packet_store_supports_partition(
       return iree_ok_status();
     }
   }
-  const uint32_t tail = store_lane_count % lane_count;
+  uint32_t tail = store_lane_count % lane_count;
   // Leave an eager scalar suffix to the store planner so it can stream a
   // wider prefix. In final mode a bounded store can use the retained suffix.
-  if (tail == 1 &&
-      (context->mode != LOOM_TARGET_LEGALIZATION_MODE_FINAL ||
-       store_lane_count / lane_count >= LOOM_VECTOR_PACKET_STATIC_OP_LIMIT)) {
+  const bool has_singleton =
+      loom_vector_component_splits_tail(policy) ? (tail & 1u) != 0 : tail == 1u;
+  if (has_singleton && (context->mode != LOOM_TARGET_LEGALIZATION_MODE_FINAL ||
+                        packet_count > LOOM_VECTOR_PACKET_STATIC_OP_LIMIT)) {
     return iree_ok_status();
   }
   const bool allow_narrow_transfers =
@@ -240,10 +237,13 @@ iree_status_t loom_vector_packet_store_supports_partition(
   IREE_RETURN_IF_ERROR(loom_vector_packet_store_lane_count_is_supported(
       context, op, policy, &footprint, store_lane_count, lane_count,
       allow_narrow_transfers, out_supported));
-  if (*out_supported && tail != 0) {
-    return loom_vector_packet_store_lane_count_is_supported(
-        context, op, policy, &footprint, store_lane_count, tail,
-        /*allow_narrow_transfers=*/false, out_supported);
+  while (*out_supported && tail != 0) {
+    const uint32_t width =
+        loom_vector_component_packet_width(policy, tail, lane_count);
+    IREE_RETURN_IF_ERROR(loom_vector_packet_store_lane_count_is_supported(
+        context, op, policy, &footprint, store_lane_count, width,
+        /*allow_narrow_transfers=*/false, out_supported));
+    tail -= width;
   }
   return iree_ok_status();
 }
@@ -280,16 +280,8 @@ static iree_status_t loom_vector_packet_legalize_partition_store(
                                             &store_lane_count)) {
     return iree_ok_status();
   }
-  // Partition components begin at a subset of scalar lane origins. Proving the
-  // final scalar origin representable proves every component origin without
-  // assuming that the partition has a regular packet width.
-  const loom_vector_packet_shape_t scalar_origin_shape = {
-      .lane_count = store_lane_count,
-      .chunk_lane_count = 1u,
-      .chunk_count = store_lane_count,
-  };
-  if (!loom_vector_packet_memory_can_build_chunk_origins(
-          context, footprint, &scalar_origin_shape)) {
+  if (!loom_vector_packet_memory_can_build_chunk_origins(context, footprint,
+                                                         store_lane_count)) {
     return iree_ok_status();
   }
 
@@ -555,7 +547,7 @@ static iree_status_t loom_vector_packet_try_stream_tuple(
         !loom_vector_memory_cache_policy_from_op(context->module, next,
                                                  &second.cache) ||
         !loom_vector_packet_memory_can_build_chunk_origins(context, &footprint,
-                                                           shape)) {
+                                                           shape->lane_count)) {
       return iree_ok_status();
     }
     loom_vector_packet_memory_support_t support;
@@ -715,7 +707,7 @@ iree_status_t loom_vector_packet_legalize_store(
   }
 
   if (!loom_vector_packet_memory_can_build_chunk_origins(
-          context, &store_footprint, &shape)) {
+          context, &store_footprint, shape.lane_count)) {
     return iree_ok_status();
   }
 

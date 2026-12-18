@@ -799,6 +799,7 @@ static const loom_target_vector_packet_policy_t kX86Avx2VectorPacketPolicy = {
     .flags = LOOM_TARGET_VECTOR_PACKET_POLICY_FLAG_DYNAMIC_WINDOW_REPLAY |
              LOOM_TARGET_VECTOR_PACKET_POLICY_FLAG_DYNAMIC_SNAPSHOT_SELECTION |
              LOOM_TARGET_VECTOR_PACKET_POLICY_FLAG_MEMORY_ROOT_COMPONENTS |
+             LOOM_TARGET_VECTOR_PACKET_POLICY_FLAG_POWER_OF_TWO_COMPONENTS |
              LOOM_TARGET_VECTOR_PACKET_POLICY_FLAG_BOUNDARY_PROJECTION,
     .structural_lane_limits = kX86Avx2VectorPacketStructuralLaneLimits,
     .maximum_unpacketized_bit_count = 256u,
@@ -840,6 +841,7 @@ static const loom_target_vector_packet_policy_t kX86Avx512VectorPacketPolicy = {
     .flags = LOOM_TARGET_VECTOR_PACKET_POLICY_FLAG_DYNAMIC_WINDOW_REPLAY |
              LOOM_TARGET_VECTOR_PACKET_POLICY_FLAG_DYNAMIC_SNAPSHOT_SELECTION |
              LOOM_TARGET_VECTOR_PACKET_POLICY_FLAG_MEMORY_ROOT_COMPONENTS |
+             LOOM_TARGET_VECTOR_PACKET_POLICY_FLAG_POWER_OF_TWO_COMPONENTS |
              LOOM_TARGET_VECTOR_PACKET_POLICY_FLAG_BOUNDARY_PROJECTION,
     .structural_lane_limits = kX86Avx512VectorPacketStructuralLaneLimits,
     .maximum_unpacketized_bit_count = 512u,

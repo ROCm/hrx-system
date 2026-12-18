@@ -142,8 +142,8 @@ static iree_status_t loom_vector_packet_build_memory_origin(
 
 static iree_status_t loom_vector_packet_preserve_memory_loads_impl(
     loom_vector_packetization_t* packetization,
-    const loom_vector_packet_shape_t* shape, bool exact_components,
-    bool* out_preserved) {
+    const loom_vector_packet_shape_t* shape,
+    loom_vector_packet_load_partition_t partition, bool* out_preserved) {
   *out_preserved = false;
   loom_vector_packet_load_plan_t* first_plan = NULL;
   loom_vector_packet_load_plan_t** next_plan = &first_plan;
@@ -152,7 +152,7 @@ static iree_status_t loom_vector_packet_preserve_memory_loads_impl(
         &packetization->values[i];
     if (packetized_value->source_action !=
             LOOM_VECTOR_PACKET_SOURCE_ACTION_MEMORY_LOAD ||
-        (!exact_components &&
+        (partition == LOOM_VECTOR_PACKET_LOAD_REGULAR &&
          packetized_value->source_mode !=
              LOOM_VECTOR_PACKET_SOURCE_MODE_PRESERVE_LOAD)) {
       continue;
@@ -165,7 +165,8 @@ static iree_status_t loom_vector_packet_preserve_memory_loads_impl(
     // rewrite progress forever; retain the existing SSA value as the regular
     // partition instead. Consumers can then take static slices without
     // replaying the read across motion barriers.
-    if (!exact_components && shape->chunk_count == 1u) {
+    if (partition == LOOM_VECTOR_PACKET_LOAD_REGULAR &&
+        shape->chunk_count == 1u) {
       loom_value_fact_vector_partition_component_t* component = NULL;
       IREE_RETURN_IF_ERROR(iree_arena_allocate(packetization->context->arena,
                                                sizeof(*component),
@@ -186,7 +187,7 @@ static iree_status_t loom_vector_packet_preserve_memory_loads_impl(
       };
       continue;
     }
-    if (exact_components) {
+    if (partition != LOOM_VECTOR_PACKET_LOAD_REGULAR) {
       loom_target_contract_query_result_t query_result =
           loom_target_contract_query_result_empty();
       IREE_RETURN_IF_ERROR(loom_target_legalization_query_contract(
@@ -212,7 +213,7 @@ static iree_status_t loom_vector_packet_preserve_memory_loads_impl(
     loom_vector_packet_load_plan_t* plan = NULL;
     IREE_RETURN_IF_ERROR(loom_vector_packet_load_plan_allocate(
         packetization->context, load_op, packetization->policy, &footprint,
-        shape, exact_components, cache_policy, &plan));
+        shape, partition, cache_policy, &plan));
     if (plan != NULL) {
       *next_plan = plan;
       next_plan = &plan->next;
@@ -234,14 +235,14 @@ iree_status_t loom_vector_packet_preserve_memory_loads(
     loom_vector_packetization_t* packetization,
     const loom_vector_packet_shape_t* shape, bool* out_preserved) {
   return loom_vector_packet_preserve_memory_loads_impl(
-      packetization, shape, /*exact_components=*/false, out_preserved);
+      packetization, shape, LOOM_VECTOR_PACKET_LOAD_REGULAR, out_preserved);
 }
 
 iree_status_t loom_vector_packet_preserve_memory_load_components(
     loom_vector_packetization_t* packetization,
     const loom_vector_packet_shape_t* shape, bool* out_preserved) {
   return loom_vector_packet_preserve_memory_loads_impl(
-      packetization, shape, /*exact_components=*/true, out_preserved);
+      packetization, shape, LOOM_VECTOR_PACKET_LOAD_MEMORY, out_preserved);
 }
 
 iree_status_t loom_vector_packet_staging_load(

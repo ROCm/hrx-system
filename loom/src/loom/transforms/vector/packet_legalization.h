@@ -100,12 +100,11 @@ iree_status_t loom_vector_packet_legalize_load(
     const loom_target_vector_packet_policy_t* policy,
     bool require_native_memory, bool* out_rewritten);
 
-// Returns whether a dense vector store can consume packets of |lane_count|
-// and the final shorter packet directly from the producer.
+// Returns whether a dense vector store can consume the component's full
+// packets of |lane_count| and any smaller packets directly from the producer.
 iree_status_t loom_vector_packet_store_supports_partition(
     loom_target_legalization_context_t* context, const loom_op_t* op,
-    const loom_target_vector_packet_policy_t* policy, uint32_t lane_count,
-    bool* out_supported);
+    uint32_t lane_count, uint32_t packet_count, bool* out_supported);
 
 // Packetizes a dense vector store into target-admitted native widths. Exact
 // partitions retained from an oversized producer graph are stored directly

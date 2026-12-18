@@ -60,14 +60,23 @@ iree_status_t loom_vector_packet_load_plan_select(
     uint32_t maximum_lane_count, bool require_native_memory,
     loom_vector_packet_load_plan_t** out_plan);
 
-// Retains regular geometric widths or selects exact memory widths within
-// |shape|. Both forms use the target's representation for single lanes.
+typedef enum loom_vector_packet_load_partition_e {
+  // Keep the regular widths in the supplied shape.
+  LOOM_VECTOR_PACKET_LOAD_REGULAR,
+  // Split the shape into preferred memory transfers and residual scalar reads.
+  LOOM_VECTOR_PACKET_LOAD_MEMORY,
+  // Select transfers within each admitted arithmetic packet, including tails.
+  LOOM_VECTOR_PACKET_LOAD_COMPONENT,
+} loom_vector_packet_load_partition_t;
+
+// Plans transfers within |shape| using the target's singleton representation.
 // Exact expansions beyond the static packet bound return a NULL plan.
 iree_status_t loom_vector_packet_load_plan_allocate(
     loom_target_legalization_context_t* context, loom_op_t* source_op,
     const loom_target_vector_packet_policy_t* policy,
     const loom_vector_memory_footprint_t* footprint,
-    const loom_vector_packet_shape_t* shape, bool exact_components,
+    const loom_vector_packet_shape_t* shape,
+    loom_vector_packet_load_partition_t partition,
     loom_vector_memory_cache_policy_t cache_policy,
     loom_vector_packet_load_plan_t** out_plan);
 

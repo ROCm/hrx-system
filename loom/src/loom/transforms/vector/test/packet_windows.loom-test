@@ -357,3 +357,87 @@ func.def @toggle_fraction_bit(%input: buffer, %output: buffer) {
   view.store %27, %destination[8] : f32, view<9xf32>
   func.return
 }
+
+// ====
+// RUN: pass target=x86:avx512 target-legalize{mode=eager,policy=require-native},canonicalize,dce
+
+// The views can overlap. Capture all 28 lanes and keep a ZMM product
+// even though the last twelve lanes need both a YMM and an XMM.
+func.def @mixed_product(%input: view<28xi32>, %output: view<28xi32>) {
+  %values = vector.load %input[0] : view<28xi32> -> vector<28xi32>
+  %square = vector.muli %values, %values : vector<28xi32>
+  vector.store %square, %output[0] : vector<28xi32>, view<28xi32>
+  func.return
+}
+
+// ----
+func.def @mixed_product(%input: view<28xi32>, %output: view<28xi32>) {
+  %4 = vector.load %input[0] : view<28xi32> -> vector<16xi32>
+  %5 = vector.load %input[16] : view<28xi32> -> vector<8xi32>
+  %6 = vector.load %input[24] : view<28xi32> -> vector<4xi32>
+  %9 = vector.muli %4, %4 : vector<16xi32>
+  %11 = vector.muli %5, %5 : vector<8xi32>
+  %13 = vector.muli %6, %6 : vector<4xi32>
+  vector.store %9, %output[0] : vector<16xi32>, view<28xi32>
+  vector.store %11, %output[16] : vector<8xi32>, view<28xi32>
+  vector.store %13, %output[24] : vector<4xi32>, view<28xi32>
+  func.return
+}
+
+// ====
+// RUN: pass target=x86:avx2 target-legalize{mode=complete,policy=require-native},canonicalize,dce
+
+// The pair before a final scalar lane fits a single subregister read.
+func.def @halfword_tail(%input: view<19xi16>, %output: view<19xi16>) {
+  %values = vector.load %input[0] : view<19xi16> -> vector<19xi16>
+  %square = vector.muli %values, %values : vector<19xi16>
+  vector.store %square, %output[0] : vector<19xi16>, view<19xi16>
+  func.return
+}
+
+// ----
+func.def @halfword_tail(%input: view<19xi16>, %output: view<19xi16>) {
+  %4 = vector.load %input[0] : view<19xi16> -> vector<16xi16>
+  %5 = vector.load %input[16] : view<19xi16> -> vector<2xi16>
+  %6 = view.load %input[18] : view<19xi16> -> i16
+  %19 = vector.splat %6 : vector<1xi16>
+  %10 = vector.muli %4, %4 : vector<16xi16>
+  %12 = vector.muli %5, %5 : vector<2xi16>
+  %14 = vector.muli %19, %19 : vector<1xi16>
+  vector.store %10, %output[0] : vector<16xi16>, view<19xi16>
+  vector.store %12, %output[16] : vector<2xi16>, view<19xi16>
+  %18 = vector.extract %14[0] : vector<1xi16> -> i16
+  view.store %18, %output[18] : i16, view<19xi16>
+  func.return
+}
+
+// ====
+// RUN: pass target=x86:avx2 target-legalize{mode=eager,policy=require-native},canonicalize,dce
+
+// 31 full packets plus 4 and 2 lanes need 33 reads and 33 products.
+// This in-place store can stream the prefix within the static budget.
+func.def @streamed_product(%data: view<254xi32>) {
+  %values = vector.load %data[0] : view<254xi32> -> vector<254xi32>
+  %square = vector.muli %values, %values : vector<254xi32>
+  vector.store %square, %data[0] : vector<254xi32>, view<254xi32>
+  func.return
+}
+
+// ----
+func.def @streamed_product(%data: view<254xi32>) {
+  %3 = index.constant 0 : index
+  %4 = index.constant 248 : index
+  %5 = index.constant 8 : index
+  scf.for %6 = [%3 to %4 step %5] {
+    %7 = vector.load %data[%6] : view<254xi32> -> vector<8xi32>
+    %8 = vector.muli %7, %7 : vector<8xi32>
+    vector.store %8, %data[%6] : vector<8xi32>, view<254xi32>
+  }
+  %11 = vector.load %data[248] : view<254xi32> -> vector<4xi32>
+  %12 = vector.load %data[252] : view<254xi32> -> vector<2xi32>
+  %14 = vector.muli %11, %11 : vector<4xi32>
+  vector.store %14, %data[248] : vector<4xi32>, view<254xi32>
+  %15 = vector.muli %12, %12 : vector<2xi32>
+  vector.store %15, %data[252] : vector<2xi32>, view<254xi32>
+  func.return
+}

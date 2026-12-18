@@ -254,7 +254,7 @@ static iree_status_t loom_vector_component_external_packet(
                                    : loom_value_def_op(linear_value);
   if (loom_vector_component_is_uniform(linear_op)) {
     // One uniform packet dominates every subsequent packet of its shape.
-    // Only an incomplete terminal packet needs a distinct result type.
+    // Each smaller suffix width gets its own result type.
     loom_builder_t* builder = &plan->context->rewriter->builder;
     loom_op_t* splat = NULL;
     IREE_RETURN_IF_ERROR(loom_vector_packet_allocate_op(builder, linear_op,
@@ -405,10 +405,11 @@ static iree_status_t loom_vector_component_materialize(
   const loom_value_id_t value_checkpoint =
       loom_rewriter_value_checkpoint(rewriter);
 
+  uint32_t lane_offset = 0;
   for (uint32_t packet_index = 0; packet_index < component->packet_count;
        ++packet_index) {
-    const uint32_t lane_offset = packet_index * component->packet_lane_count;
-    const uint32_t packet_lane_count = iree_min(
+    const uint32_t packet_lane_count = loom_vector_component_packet_width(
+        plan->context->vector_packet_policy,
         component->lane_count - lane_offset, component->packet_lane_count);
     iree_host_size_t escape_index = 0;
     member_index = component->first_member_index;
@@ -479,6 +480,7 @@ static iree_status_t loom_vector_component_materialize(
           rewriter->created_op_count - created_op_count_before;
       member_index = record->next_member_index;
     }
+    lane_offset += packet_lane_count;
   }
 
   iree_host_size_t escape_index = 0;

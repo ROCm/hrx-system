@@ -91,7 +91,8 @@ static iree_status_t loom_vector_legalize_iota_packets(
         candidate <= packet_lane_count) {
       continue;
     }
-    const uint64_t packet_count = (lane_count - 1) / candidate + 1;
+    const uint64_t packet_count = loom_vector_component_packet_count(
+        policy, (uint32_t)lane_count, candidate);
     if (packet_count * 4 - 2 + ranked <= operation_limit) {
       packet_lane_count = candidate;
     }
@@ -114,7 +115,8 @@ static iree_status_t loom_vector_legalize_iota_packets(
     return iree_ok_status();
   }
 
-  const uint32_t packet_count = (lane_count - 1) / packet_lane_count + 1;
+  const uint32_t packet_count = loom_vector_component_packet_count(
+      policy, (uint32_t)lane_count, packet_lane_count);
   loom_value_id_t* packets = NULL;
   IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
       context->arena, packet_count, sizeof(*packets), (void**)&packets));
@@ -128,9 +130,10 @@ static iree_status_t loom_vector_legalize_iota_packets(
   const loom_type_t flat_type = loom_type_shaped_1d(
       LOOM_TYPE_VECTOR, loom_type_element_type(type),
       loom_dim_pack_static(lane_count), ranked ? 0 : type.encoding_id);
+  uint32_t offset = 0;
   for (uint32_t i = 0; i < packet_count; ++i) {
-    const uint32_t offset = i * packet_lane_count;
-    const uint32_t count = iree_min(packet_lane_count, lane_count - offset);
+    const uint32_t count = loom_vector_component_packet_width(
+        policy, (uint32_t)lane_count - offset, packet_lane_count);
     loom_value_id_t packet_base = base;
     if (offset != 0) {
       IREE_RETURN_IF_ERROR(loom_vector_coordinate_packet_base(
@@ -142,6 +145,7 @@ static iree_status_t loom_vector_legalize_iota_packets(
         builder, packet_base, step, loom_vector_packet_type(flat_type, count),
         op->location, &packet));
     packets[i] = loom_vector_iota_result(packet);
+    offset += count;
   }
   loom_value_id_t replacement = packets[0];
   if (packet_count > 1) {
