@@ -11,15 +11,17 @@
 #include "iree/tokenizer/regex/compile.h"
 #include "iree/tokenizer/regex/exec.h"
 
-// Normalizer struct. Content data follows immediately after this struct.
 typedef struct iree_tokenizer_normalizer_regex_replace_t {
+  // Normalizer vtable and required state size.
   iree_tokenizer_normalizer_t base;
+  // Owns the normalizer and the compiled tables.
   iree_allocator_t allocator;
+  // Borrows the tables in dfa_data.
   iree_tokenizer_regex_dfa_t dfa;
-  iree_tokenizer_regex_stride_t* stride;
+  // Compiled regex storage.
   uint8_t* dfa_data;
+  // Number of replacement bytes stored immediately after this struct.
   uint8_t content_length;
-  // Trailing data: [content_data]
 } iree_tokenizer_normalizer_regex_replace_t;
 
 // Matching continues the streaming state until output credit is exhausted.
@@ -97,7 +99,6 @@ iree_status_t iree_tokenizer_normalizer_regex_replace_allocate(
   // Compile regex pattern (first allocation — status chaining from here).
   iree_tokenizer_regex_dfa_t dfa = {0};
   uint8_t* dfa_data = NULL;
-  iree_tokenizer_regex_stride_t* stride = NULL;
   iree_tokenizer_normalizer_regex_replace_t* normalizer = NULL;
 
   iree_tokenizer_regex_compile_error_t compile_error;
@@ -110,10 +111,6 @@ iree_status_t iree_tokenizer_normalizer_regex_replace_allocate(
   }
 
   if (iree_status_is_ok(status)) {
-    status = iree_tokenizer_regex_stride_allocate(&dfa, allocator, &stride);
-  }
-
-  if (iree_status_is_ok(status)) {
     status = iree_allocator_malloc(allocator, total_size, (void**)&normalizer);
   }
 
@@ -123,7 +120,6 @@ iree_status_t iree_tokenizer_normalizer_regex_replace_allocate(
         sizeof(iree_tokenizer_normalizer_regex_replace_state_t));
     normalizer->allocator = allocator;
     normalizer->dfa = dfa;
-    normalizer->stride = stride;
     normalizer->dfa_data = dfa_data;
     normalizer->content_length = (uint8_t)content.size;
     if (content.size > 0) {
@@ -131,7 +127,6 @@ iree_status_t iree_tokenizer_normalizer_regex_replace_allocate(
     }
     *out_normalizer = &normalizer->base;
   } else {
-    iree_tokenizer_regex_stride_free(stride, allocator);
     iree_allocator_free(allocator, dfa_data);
   }
 
@@ -150,12 +145,7 @@ static void iree_tokenizer_normalizer_regex_replace_destroy(
   iree_tokenizer_normalizer_regex_replace_t* self =
       (iree_tokenizer_normalizer_regex_replace_t*)normalizer;
   iree_allocator_t allocator = self->allocator;
-  if (self->stride) {
-    iree_tokenizer_regex_stride_free(self->stride, allocator);
-  }
-  if (self->dfa_data) {
-    iree_allocator_free(allocator, self->dfa_data);
-  }
+  iree_allocator_free(allocator, self->dfa_data);
   iree_allocator_free(allocator, self);
   IREE_TRACE_ZONE_END(z0);
 }
@@ -388,15 +378,14 @@ static iree_status_t iree_tokenizer_normalizer_regex_replace_state_process(
           iree_make_string_view(
               preceding_input.data + (state->output_position - prefix_start),
               chunk_base - state->output_position),
-          state->output_position, normalizer->stride,
-          iree_tokenizer_regex_replace_match_callback, &context);
+          state->output_position, iree_tokenizer_regex_replace_match_callback,
+          &context);
     }
   }
   if (iree_status_is_ok(feed_status)) {
     feed_status = iree_tokenizer_regex_exec_feed(
         &normalizer->dfa, &state->regex_state, input, chunk_base,
-        normalizer->stride, iree_tokenizer_regex_replace_match_callback,
-        &context);
+        iree_tokenizer_regex_replace_match_callback, &context);
   }
   if (!iree_status_is_ok(feed_status) &&
       !iree_status_is_resource_exhausted(feed_status)) {
@@ -514,8 +503,8 @@ static iree_status_t iree_tokenizer_normalizer_regex_replace_state_finalize(
           iree_make_string_view(
               (const char*)state->regex_state.rewind_buffer + offset,
               state->bytes_processed - state->output_position),
-          state->output_position, normalizer->stride,
-          iree_tokenizer_regex_replace_match_callback, &context);
+          state->output_position, iree_tokenizer_regex_replace_match_callback,
+          &context);
     }
     if (iree_status_is_ok(finalize_status) &&
         state->output_position < state->bytes_processed) {

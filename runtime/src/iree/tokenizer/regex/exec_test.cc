@@ -7,6 +7,9 @@
 #include "iree/tokenizer/regex/exec.h"
 
 #include <cstring>
+#include <initializer_list>
+#include <string>
+#include <utility>
 #include <vector>
 
 #include "iree/testing/gtest.h"
@@ -202,6 +205,7 @@ std::vector<uint8_t> BuildAOrAbcOrBDfa() {
 //===----------------------------------------------------------------------===//
 
 struct MatchCollector {
+  // Ordered byte ranges with exclusive upper bounds.
   std::vector<std::pair<size_t, size_t>> matches;
 
   static iree_status_t Callback(void* user_data,
@@ -587,7 +591,7 @@ TEST(DfaStreaming, ChunkedInput) {
   const char* chunk1 = "hello ";
   IREE_EXPECT_OK(iree_tokenizer_regex_exec_feed(
       &dfa, &state, iree_make_string_view(chunk1, strlen(chunk1)), 0,
-      /*stride=*/NULL, MatchCollector::Callback, &collector));
+      MatchCollector::Callback, &collector));
 
   // "hello" should be emitted after processing the space.
   ASSERT_EQ(collector.matches.size(), 1);
@@ -597,7 +601,7 @@ TEST(DfaStreaming, ChunkedInput) {
   const char* chunk2 = "world";
   IREE_EXPECT_OK(iree_tokenizer_regex_exec_feed(
       &dfa, &state, iree_make_string_view(chunk2, strlen(chunk2)),
-      strlen(chunk1), /*stride=*/NULL, MatchCollector::Callback, &collector));
+      strlen(chunk1), MatchCollector::Callback, &collector));
 
   // "world" hasn't been emitted yet (no terminator seen).
   EXPECT_EQ(collector.matches.size(), 1);
@@ -624,18 +628,18 @@ TEST(DfaStreaming, MatchAcrossChunks) {
   iree_tokenizer_regex_exec_initialize(&state, &dfa);
 
   IREE_EXPECT_OK(iree_tokenizer_regex_exec_feed(
-      &dfa, &state, iree_make_string_view("a", 1), 0, /*stride=*/NULL,
-      MatchCollector::Callback, &collector));
+      &dfa, &state, iree_make_string_view("a", 1), 0, MatchCollector::Callback,
+      &collector));
   EXPECT_EQ(collector.matches.size(), 0);
 
   IREE_EXPECT_OK(iree_tokenizer_regex_exec_feed(
-      &dfa, &state, iree_make_string_view("b", 1), 1, /*stride=*/NULL,
-      MatchCollector::Callback, &collector));
+      &dfa, &state, iree_make_string_view("b", 1), 1, MatchCollector::Callback,
+      &collector));
   EXPECT_EQ(collector.matches.size(), 0);
 
   IREE_EXPECT_OK(iree_tokenizer_regex_exec_feed(
-      &dfa, &state, iree_make_string_view("c", 1), 2, /*stride=*/NULL,
-      MatchCollector::Callback, &collector));
+      &dfa, &state, iree_make_string_view("c", 1), 2, MatchCollector::Callback,
+      &collector));
   // Still no match emitted - we're in accepting state but waiting for more.
   EXPECT_EQ(collector.matches.size(), 0);
 
@@ -720,13 +724,13 @@ TEST(Streaming, LookaheadAcrossChunk_Reject) {
 
   // Feed "a".
   IREE_EXPECT_OK(iree_tokenizer_regex_exec_feed(
-      &dfa, &state, iree_make_string_view("a", 1), 0, /*stride=*/NULL,
-      MatchCollector::Callback, &collector));
+      &dfa, &state, iree_make_string_view("a", 1), 0, MatchCollector::Callback,
+      &collector));
 
   // Feed "b".
   IREE_EXPECT_OK(iree_tokenizer_regex_exec_feed(
-      &dfa, &state, iree_make_string_view("b", 1), 1, /*stride=*/NULL,
-      MatchCollector::Callback, &collector));
+      &dfa, &state, iree_make_string_view("b", 1), 1, MatchCollector::Callback,
+      &collector));
 
   // Finalize.
   IREE_EXPECT_OK(iree_tokenizer_regex_exec_finalize(
@@ -752,13 +756,13 @@ TEST(Streaming, LookaheadAcrossChunk_Accept) {
 
   // Feed "a".
   IREE_EXPECT_OK(iree_tokenizer_regex_exec_feed(
-      &dfa, &state, iree_make_string_view("a", 1), 0, /*stride=*/NULL,
-      MatchCollector::Callback, &collector));
+      &dfa, &state, iree_make_string_view("a", 1), 0, MatchCollector::Callback,
+      &collector));
 
   // Feed "c".
   IREE_EXPECT_OK(iree_tokenizer_regex_exec_feed(
-      &dfa, &state, iree_make_string_view("c", 1), 1, /*stride=*/NULL,
-      MatchCollector::Callback, &collector));
+      &dfa, &state, iree_make_string_view("c", 1), 1, MatchCollector::Callback,
+      &collector));
 
   // Finalize.
   IREE_EXPECT_OK(iree_tokenizer_regex_exec_finalize(
@@ -786,8 +790,8 @@ TEST(Streaming, LookaheadAtRealEOS) {
 
   // Feed "a".
   IREE_EXPECT_OK(iree_tokenizer_regex_exec_feed(
-      &dfa, &state, iree_make_string_view("a", 1), 0, /*stride=*/NULL,
-      MatchCollector::Callback, &collector));
+      &dfa, &state, iree_make_string_view("a", 1), 0, MatchCollector::Callback,
+      &collector));
 
   // Finalize (no more input).
   IREE_EXPECT_OK(iree_tokenizer_regex_exec_finalize(
@@ -800,219 +804,105 @@ TEST(Streaming, LookaheadAtRealEOS) {
   EXPECT_EQ(collector.matches[0].second, 1);
 }
 
-// Build a DFA for GPT-2 style pattern: \s+(?!\S) - whitespace NOT followed by
-// non-whitespace. States: 0 (start) --\s--> 1 (accept with neg lookahead
-// for \S)
-//                1 --\s--> 1 (self-loop)
-std::vector<uint8_t> BuildWhitespaceNotFollowedByNonWhitespaceDfa() {
+// \s+(?!\S) with an optional unconditional |\s+ alternative. Both
+// branches consume the same bytes and share the accepting self-loop.
+std::vector<uint8_t> BuildWhitespaceDfa(bool fallback) {
   TestDfaBuilder builder;
   builder.SetNumStates(2);
   builder.SetStartState(0);
-  // \s matches space, tab, newline, etc.
-  builder.AddTransition(0, ' ', 1);
-  builder.AddTransition(0, '\t', 1);
-  builder.AddTransition(0, '\n', 1);
-  builder.AddTransition(0, '\r', 1);
-  builder.AddTransition(1, ' ', 1);
-  builder.AddTransition(1, '\t', 1);
-  builder.AddTransition(1, '\n', 1);
-  builder.AddTransition(1, '\r', 1);
+  for (uint8_t byte : {' ', '\t', '\n', '\r'}) {
+    builder.AddTransition(0, byte, 1);
+    builder.AddTransition(1, byte, 1);
+  }
   builder.SetAccepting(1);
   builder.SetLookaheadNegShorthand(1, IREE_TOKENIZER_UTIL_REGEX_SHORTHAND_S);
+  if (fallback) {
+    builder.SetFallback(1);
+  }
   return builder.Build();
 }
 
-TEST(Streaming, WhitespaceNegLookahead_Reject) {
-  // Pattern: \s+(?!\S)
-  // Input: "  x" split as "  " + "x"
-  //
-  // DFA semantics: At each accepting state, we check if the next character
-  // satisfies the lookahead. With leftmost-longest matching:
-  // - First space: lookahead checks next char (second space). Space is not
-  //   non-whitespace, so lookahead passes. Record accept at position 1.
-  // - Second space: lookahead checks next char (x). x IS non-whitespace,
-  //   so lookahead fails. Don't update accept.
-  // - When 'x' comes, no transition - emit match for first space.
-  //
-  // Expected: match " " at [0,1) - the first space is followed by whitespace.
-  auto data = BuildWhitespaceNotFollowedByNonWhitespaceDfa();
+// Check absolute spans using the caller-retained input, the indicated
+// transient chunks, and fixed chunk sizes down to a single byte.
+void CheckAsciiMatches(const std::vector<uint8_t>& data,
+                       std::initializer_list<const char*> chunks,
+                       const std::vector<std::pair<size_t, size_t>>& expected) {
   iree_tokenizer_regex_dfa_t dfa;
   IREE_ASSERT_OK(iree_tokenizer_regex_dfa_load(
       iree_make_const_byte_span(data.data(), data.size()), &dfa));
+  std::string input;
+  for (const char* chunk : chunks) {
+    input += chunk;
+  }
+  SCOPED_TRACE(::testing::PrintToString(input));
 
   MatchCollector collector;
-  iree_tokenizer_regex_exec_state_t state;
-  iree_tokenizer_regex_exec_initialize(&state, &dfa);
-
-  // Feed "  " (two spaces).
-  IREE_EXPECT_OK(iree_tokenizer_regex_exec_feed(
-      &dfa, &state, iree_make_string_view("  ", 2), 0, /*stride=*/NULL,
+  IREE_ASSERT_OK(iree_tokenizer_regex_exec(
+      &dfa, iree_make_string_view(input.data(), input.size()),
       MatchCollector::Callback, &collector));
+  EXPECT_EQ(collector.matches, expected);
 
-  // Feed "x".
-  IREE_EXPECT_OK(iree_tokenizer_regex_exec_feed(
-      &dfa, &state, iree_make_string_view("x", 1), 2, /*stride=*/NULL,
-      MatchCollector::Callback, &collector));
-
-  // Finalize.
-  IREE_EXPECT_OK(iree_tokenizer_regex_exec_finalize(
-      &dfa, &state, 3, iree_string_view_empty(), MatchCollector::Callback,
-      &collector));
-
-  // DFA matches the first space (followed by whitespace, not non-whitespace).
-  ASSERT_EQ(collector.matches.size(), 1);
-  EXPECT_EQ(collector.matches[0].first, 0);
-  EXPECT_EQ(collector.matches[0].second, 1);
+  for (size_t width = 0; width <= input.size(); ++width) {
+    SCOPED_TRACE(width);
+    collector.matches.clear();
+    iree_tokenizer_regex_exec_state_t state;
+    iree_tokenizer_regex_exec_initialize(&state, &dfa);
+    auto chunk = chunks.begin();
+    for (size_t offset = 0; offset < input.size();) {
+      size_t length =
+          width ? iree_min(width, input.size() - offset) : strlen(*chunk++);
+      IREE_ASSERT_OK(iree_tokenizer_regex_exec_feed(
+          &dfa, &state, iree_make_string_view(input.data() + offset, length),
+          offset, MatchCollector::Callback, &collector));
+      offset += length;
+    }
+    IREE_ASSERT_OK(iree_tokenizer_regex_exec_finalize(
+        &dfa, &state, input.size(), iree_string_view_empty(),
+        MatchCollector::Callback, &collector));
+    EXPECT_EQ(collector.matches, expected);
+  }
 }
 
-TEST(Streaming, WhitespaceNegLookahead_AtEOS) {
-  // Pattern: \s+(?!\S)
-  // Input: "  " (two spaces at end)
-  // Expected: match "  " at [0,2) - EOS means no non-whitespace follows.
-  auto data = BuildWhitespaceNotFollowedByNonWhitespaceDfa();
-  iree_tokenizer_regex_dfa_t dfa;
-  IREE_ASSERT_OK(iree_tokenizer_regex_dfa_load(
-      iree_make_const_byte_span(data.data(), data.size()), &dfa));
-
-  MatchCollector collector;
-  iree_tokenizer_regex_exec_state_t state;
-  iree_tokenizer_regex_exec_initialize(&state, &dfa);
-
-  // Feed "  ".
-  IREE_EXPECT_OK(iree_tokenizer_regex_exec_feed(
-      &dfa, &state, iree_make_string_view("  ", 2), 0, /*stride=*/NULL,
-      MatchCollector::Callback, &collector));
-
-  // Finalize.
-  IREE_EXPECT_OK(iree_tokenizer_regex_exec_finalize(
-      &dfa, &state, 2, iree_string_view_empty(), MatchCollector::Callback,
-      &collector));
-
-  // Should match "  " - at EOS, negative lookahead for \S passes.
-  ASSERT_EQ(collector.matches.size(), 1);
-  EXPECT_EQ(collector.matches[0].first, 0);
-  EXPECT_EQ(collector.matches[0].second, 2);
+TEST(Streaming, WhitespaceLookaheadChoosesLastPassingEndpoint) {
+  auto data = BuildWhitespaceDfa(/*fallback=*/false);
+  // In "   x" the lookahead passes before the last space and fails
+  // before 'x'. The third space cannot start another match.
+  CheckAsciiMatches(data, {" ", "x"}, {});
+  CheckAsciiMatches(data, {"  ", "x"}, {{0, 1}});
+  CheckAsciiMatches(data, {" ", "  x"}, {{0, 2}});
+  CheckAsciiMatches(data, {"     x"}, {{0, 4}});
+  // At EOF the negative lookahead passes for the whole trailing run.
+  CheckAsciiMatches(data, {"  "}, {{0, 2}});
+  CheckAsciiMatches(data, {"a  b  "}, {{1, 2}, {4, 6}});
 }
 
-TEST(Streaming, WhitespaceNegLookahead_ImmediateEval) {
-  // Pattern: \s+(?!\S)
-  // Input: "  x" (all in one chunk)
-  // Expected: match " " at [0,1) - first space passes lookahead (followed by
-  // space), second space fails lookahead (followed by x).
-  //
-  // Tests that lookahead is evaluated at each accepting state, not just the
-  // final one. Immediate lookahead when next char is available within the
-  // same chunk.
-  auto data = BuildWhitespaceNotFollowedByNonWhitespaceDfa();
-  iree_tokenizer_regex_dfa_t dfa;
-  IREE_ASSERT_OK(iree_tokenizer_regex_dfa_load(
-      iree_make_const_byte_span(data.data(), data.size()), &dfa));
-
-  MatchCollector collector;
-  iree_string_view_t text = IREE_SVL("  x");
-  IREE_EXPECT_OK(iree_tokenizer_regex_exec(&dfa, text, MatchCollector::Callback,
-                                           &collector));
-
-  // First space only - second space's lookahead failed.
-  ASSERT_EQ(collector.matches.size(), 1);
-  EXPECT_EQ(collector.matches[0].first, 0);
-  EXPECT_EQ(collector.matches[0].second, 1);
+TEST(Streaming, WhitespaceFallbackReplaysLastByteBeforeText) {
+  auto data = BuildWhitespaceDfa(/*fallback=*/true);
+  // The preferred branch consumes all but the last space before 'x'.
+  // Replay must reach that space even if it belongs to an earlier chunk.
+  // On this second match only the fallback accepts.
+  CheckAsciiMatches(data, {" ", "x"}, {{0, 1}});
+  CheckAsciiMatches(data, {"  x"}, {{0, 1}, {1, 2}});
+  CheckAsciiMatches(data, {"  ", " x"}, {{0, 2}, {2, 3}});
+  CheckAsciiMatches(data, {"\t\n", "x"}, {{0, 1}, {1, 2}});
+  CheckAsciiMatches(data, {"\n", "\nA"}, {{0, 1}, {1, 2}});
+  CheckAsciiMatches(data, {"\n\n\nA"}, {{0, 2}, {2, 3}});
+  CheckAsciiMatches(data, {"a  b"}, {{1, 2}, {2, 3}});
 }
 
-TEST(Streaming, WhitespaceNegLookahead_AllFail) {
-  // Pattern: \s+(?!\S)
-  // Input: " x" (single space followed by non-whitespace)
-  // Expected: no matches - the only space is followed by non-whitespace.
-  auto data = BuildWhitespaceNotFollowedByNonWhitespaceDfa();
-  iree_tokenizer_regex_dfa_t dfa;
-  IREE_ASSERT_OK(iree_tokenizer_regex_dfa_load(
-      iree_make_const_byte_span(data.data(), data.size()), &dfa));
-
-  MatchCollector collector;
-  iree_string_view_t text = IREE_SVL(" x");
-  IREE_EXPECT_OK(iree_tokenizer_regex_exec(&dfa, text, MatchCollector::Callback,
-                                           &collector));
-
-  ASSERT_EQ(collector.matches.size(), 0);
-}
-
-TEST(Streaming, WhitespaceNegLookahead_MultipleSections) {
-  // Pattern: \s+(?!\S)
-  // Input: "a  b  " (multiple whitespace sections, different outcomes)
-  // Expected:
-  //   - "  " at [1,2) - first space of section 1 passes, second fails
-  //   - "  " at [4,6) - at EOS, both spaces pass
-  auto data = BuildWhitespaceNotFollowedByNonWhitespaceDfa();
-  iree_tokenizer_regex_dfa_t dfa;
-  IREE_ASSERT_OK(iree_tokenizer_regex_dfa_load(
-      iree_make_const_byte_span(data.data(), data.size()), &dfa));
-
-  MatchCollector collector;
-  iree_string_view_t text = IREE_SVL("a  b  ");
-  IREE_EXPECT_OK(iree_tokenizer_regex_exec(&dfa, text, MatchCollector::Callback,
-                                           &collector));
-
-  ASSERT_EQ(collector.matches.size(), 2);
-  EXPECT_EQ(collector.matches[0].first, 1);
-  EXPECT_EQ(collector.matches[0].second, 2);  // First space only
-  EXPECT_EQ(collector.matches[1].first, 4);
-  EXPECT_EQ(collector.matches[1].second, 6);  // Both trailing spaces
-}
-
-TEST(Streaming, WhitespaceNegLookahead_ManySpacesBeforeNonWS) {
-  // Pattern: \s+(?!\S)
-  // Input: "     x" (5 spaces then x)
-  // Expected: match "    " at [0,4) - first 4 spaces pass, 5th fails.
-  auto data = BuildWhitespaceNotFollowedByNonWhitespaceDfa();
-  iree_tokenizer_regex_dfa_t dfa;
-  IREE_ASSERT_OK(iree_tokenizer_regex_dfa_load(
-      iree_make_const_byte_span(data.data(), data.size()), &dfa));
-
-  MatchCollector collector;
-  iree_string_view_t text = IREE_SVL("     x");
-  IREE_EXPECT_OK(iree_tokenizer_regex_exec(&dfa, text, MatchCollector::Callback,
-                                           &collector));
-
-  ASSERT_EQ(collector.matches.size(), 1);
-  EXPECT_EQ(collector.matches[0].first, 0);
-  EXPECT_EQ(collector.matches[0].second, 4);  // First 4 spaces
-}
-
-TEST(Streaming, WhitespaceNegLookahead_ChunkBoundaryVariants) {
-  // Pattern: \s+(?!\S)
-  // Input: "   x" split as " " + "  x" (1 + 3)
-  // Test chunk boundary handling with immediate lookahead evaluation.
-  auto data = BuildWhitespaceNotFollowedByNonWhitespaceDfa();
-  iree_tokenizer_regex_dfa_t dfa;
-  IREE_ASSERT_OK(iree_tokenizer_regex_dfa_load(
-      iree_make_const_byte_span(data.data(), data.size()), &dfa));
-
-  MatchCollector collector;
-  iree_tokenizer_regex_exec_state_t state;
-  iree_tokenizer_regex_exec_initialize(&state, &dfa);
-
-  // First chunk: single space at boundary (can't evaluate lookahead).
-  IREE_EXPECT_OK(iree_tokenizer_regex_exec_feed(
-      &dfa, &state, iree_make_string_view(" ", 1), 0, /*stride=*/NULL,
-      MatchCollector::Callback, &collector));
-
-  // Second chunk: "  x"
-  // When this arrives:
-  // - Pending lookahead from chunk 1 is resolved: next is ' ' (passes)
-  // - Then we process two more spaces and x.
-  IREE_EXPECT_OK(iree_tokenizer_regex_exec_feed(
-      &dfa, &state, iree_make_string_view("  x", 3), 1,
-      /*stride=*/NULL, MatchCollector::Callback, &collector));
-
-  IREE_EXPECT_OK(iree_tokenizer_regex_exec_finalize(
-      &dfa, &state, 4, iree_string_view_empty(), MatchCollector::Callback,
-      &collector));
-
-  // The first two spaces pass lookahead, third space fails.
-  // So we get match at [0, 2).
-  ASSERT_EQ(collector.matches.size(), 1);
-  EXPECT_EQ(collector.matches[0].first, 0);
-  EXPECT_EQ(collector.matches[0].second, 2);
+TEST(Streaming, WhitespaceFallbackExpiresAtNextMatch) {
+  auto data = BuildWhitespaceDfa(/*fallback=*/true);
+  // Consecutive failed lookaheads must use their own fallback endpoints.
+  CheckAsciiMatches(data, {" ", "x ", "y"}, {{0, 1}, {2, 3}});
+  CheckAsciiMatches(data, {"a ", " b", "  ", "c"},
+                    {{1, 2}, {2, 3}, {4, 5}, {5, 6}});
+  // At EOF the preferred branch extends even after a fallback and rewind.
+  CheckAsciiMatches(data, {" ", " "}, {{0, 2}});
+  CheckAsciiMatches(data, {"A  "}, {{1, 3}});
+  CheckAsciiMatches(data, {"A\n\n"}, {{1, 3}});
+  CheckAsciiMatches(data, {"  x  "}, {{0, 1}, {1, 2}, {3, 5}});
+  CheckAsciiMatches(data, {"  ", "xy  "}, {{0, 1}, {1, 2}, {4, 6}});
+  CheckAsciiMatches(data, {"a  b  "}, {{1, 2}, {2, 3}, {4, 6}});
 }
 
 //===----------------------------------------------------------------------===//
@@ -1195,13 +1085,13 @@ TEST(Streaming, AcceptThenFailAcrossChunk) {
   const uint8_t chunk1[] = {'a'};
   IREE_EXPECT_OK(iree_tokenizer_regex_exec_feed(
       &dfa, &state, iree_make_string_view((const char*)chunk1, sizeof(chunk1)),
-      0, /*stride=*/NULL, MatchCollector::Callback, &collector));
+      0, MatchCollector::Callback, &collector));
 
   // Chunk 2: "c" (fails transition from state 1)
   const uint8_t chunk2[] = {'c'};
   IREE_EXPECT_OK(iree_tokenizer_regex_exec_feed(
       &dfa, &state, iree_make_string_view((const char*)chunk2, sizeof(chunk2)),
-      sizeof(chunk1), /*stride=*/NULL, MatchCollector::Callback, &collector));
+      sizeof(chunk1), MatchCollector::Callback, &collector));
 
   IREE_EXPECT_OK(iree_tokenizer_regex_exec_finalize(
       &dfa, &state, sizeof(chunk1) + sizeof(chunk2), iree_string_view_empty(),
@@ -1299,17 +1189,17 @@ TEST(Streaming, EmptyChunk) {
   const uint8_t chunk1[] = {'a', 'b'};
   IREE_EXPECT_OK(iree_tokenizer_regex_exec_feed(
       &dfa, &state, iree_make_string_view((const char*)chunk1, sizeof(chunk1)),
-      0, /*stride=*/NULL, MatchCollector::Callback, &collector));
+      0, MatchCollector::Callback, &collector));
 
   // Empty chunk (pass nullptr with 0 length)
   IREE_EXPECT_OK(iree_tokenizer_regex_exec_feed(
       &dfa, &state, iree_make_string_view((const char*)chunk1, 0),
-      sizeof(chunk1), /*stride=*/NULL, MatchCollector::Callback, &collector));
+      sizeof(chunk1), MatchCollector::Callback, &collector));
 
   const uint8_t chunk2[] = {'c', 'd'};
   IREE_EXPECT_OK(iree_tokenizer_regex_exec_feed(
       &dfa, &state, iree_make_string_view((const char*)chunk2, sizeof(chunk2)),
-      sizeof(chunk1), /*stride=*/NULL, MatchCollector::Callback, &collector));
+      sizeof(chunk1), MatchCollector::Callback, &collector));
 
   IREE_EXPECT_OK(iree_tokenizer_regex_exec_finalize(
       &dfa, &state, sizeof(chunk1) + sizeof(chunk2), iree_string_view_empty(),
@@ -1345,14 +1235,14 @@ TEST(Streaming, MultipleLookaheadDefers) {
   const uint8_t a[] = {'a'};
   IREE_EXPECT_OK(iree_tokenizer_regex_exec_feed(
       &dfa, &state, iree_make_string_view((const char*)a, 1), 0,
-      /*stride=*/NULL, MatchCollector::Callback, &collector));
+      MatchCollector::Callback, &collector));
   EXPECT_EQ(collector.matches.size(), 0);  // Not emitted yet
 
   // Feed 'c' - lookahead passes (c != b), should emit match
   const uint8_t c[] = {'c'};
   IREE_EXPECT_OK(iree_tokenizer_regex_exec_feed(
       &dfa, &state, iree_make_string_view((const char*)c, 1), 1,
-      /*stride=*/NULL, MatchCollector::Callback, &collector));
+      MatchCollector::Callback, &collector));
 
   // Finalize
   IREE_EXPECT_OK(iree_tokenizer_regex_exec_finalize(
@@ -1387,7 +1277,7 @@ TEST(Utf8Validation, InvalidContinuationByte) {
 
   IREE_EXPECT_OK(iree_tokenizer_regex_exec_feed(
       &dfa, &state, iree_make_string_view((const char*)input, sizeof(input)), 0,
-      /*stride=*/NULL, MatchCollector::Callback, &collector));
+      MatchCollector::Callback, &collector));
   IREE_EXPECT_OK(iree_tokenizer_regex_exec_finalize(
       &dfa, &state, sizeof(input), iree_string_view_empty(),
       MatchCollector::Callback, &collector));
@@ -1417,7 +1307,7 @@ TEST(Utf8Validation, OverlongTwoByte) {
 
   IREE_EXPECT_OK(iree_tokenizer_regex_exec_feed(
       &dfa, &state, iree_make_string_view((const char*)input, sizeof(input)), 0,
-      /*stride=*/NULL, MatchCollector::Callback, &collector));
+      MatchCollector::Callback, &collector));
   IREE_EXPECT_OK(iree_tokenizer_regex_exec_finalize(
       &dfa, &state, sizeof(input), iree_string_view_empty(),
       MatchCollector::Callback, &collector));
@@ -1445,7 +1335,7 @@ TEST(Utf8Validation, OverlongThreeByte) {
 
   IREE_EXPECT_OK(iree_tokenizer_regex_exec_feed(
       &dfa, &state, iree_make_string_view((const char*)input, sizeof(input)), 0,
-      /*stride=*/NULL, MatchCollector::Callback, &collector));
+      MatchCollector::Callback, &collector));
   IREE_EXPECT_OK(iree_tokenizer_regex_exec_finalize(
       &dfa, &state, sizeof(input), iree_string_view_empty(),
       MatchCollector::Callback, &collector));
@@ -1474,7 +1364,7 @@ TEST(Utf8Validation, SurrogateCodepoint) {
 
   IREE_EXPECT_OK(iree_tokenizer_regex_exec_feed(
       &dfa, &state, iree_make_string_view((const char*)input, sizeof(input)), 0,
-      /*stride=*/NULL, MatchCollector::Callback, &collector));
+      MatchCollector::Callback, &collector));
   IREE_EXPECT_OK(iree_tokenizer_regex_exec_finalize(
       &dfa, &state, sizeof(input), iree_string_view_empty(),
       MatchCollector::Callback, &collector));
@@ -1501,7 +1391,7 @@ TEST(Utf8Validation, InvalidLeadingByte) {
 
   IREE_EXPECT_OK(iree_tokenizer_regex_exec_feed(
       &dfa, &state, iree_make_string_view((const char*)input, sizeof(input)), 0,
-      /*stride=*/NULL, MatchCollector::Callback, &collector));
+      MatchCollector::Callback, &collector));
   IREE_EXPECT_OK(iree_tokenizer_regex_exec_finalize(
       &dfa, &state, sizeof(input), iree_string_view_empty(),
       MatchCollector::Callback, &collector));
@@ -1513,7 +1403,7 @@ TEST(Utf8Validation, InvalidLeadingByte) {
 }
 
 // Continuation byte without leading byte (0x80-0xBF alone).
-TEST(Utf8Validation, StrayContiunationByte) {
+TEST(Utf8Validation, StrayContinuationByte) {
   auto data = BuildLowerAlphaUnicodeDfa();
   iree_tokenizer_regex_dfa_t dfa;
   IREE_ASSERT_OK(iree_tokenizer_regex_dfa_load(
@@ -1528,7 +1418,7 @@ TEST(Utf8Validation, StrayContiunationByte) {
 
   IREE_EXPECT_OK(iree_tokenizer_regex_exec_feed(
       &dfa, &state, iree_make_string_view((const char*)input, sizeof(input)), 0,
-      /*stride=*/NULL, MatchCollector::Callback, &collector));
+      MatchCollector::Callback, &collector));
   IREE_EXPECT_OK(iree_tokenizer_regex_exec_finalize(
       &dfa, &state, sizeof(input), iree_string_view_empty(),
       MatchCollector::Callback, &collector));
@@ -1603,13 +1493,13 @@ TEST(CrossChunkBacktrack, AabPatternCrossChunk) {
   const uint8_t chunk1[] = {'a', 'a'};
   IREE_EXPECT_OK(iree_tokenizer_regex_exec_feed(
       &dfa, &state, iree_make_string_view((const char*)chunk1, sizeof(chunk1)),
-      0, /*stride=*/NULL, MatchCollector::Callback, &collector));
+      0, MatchCollector::Callback, &collector));
 
   // Chunk 2: "ab"
   const uint8_t chunk2[] = {'a', 'b'};
   IREE_EXPECT_OK(iree_tokenizer_regex_exec_feed(
       &dfa, &state, iree_make_string_view((const char*)chunk2, sizeof(chunk2)),
-      sizeof(chunk1), /*stride=*/NULL, MatchCollector::Callback, &collector));
+      sizeof(chunk1), MatchCollector::Callback, &collector));
 
   IREE_EXPECT_OK(iree_tokenizer_regex_exec_finalize(
       &dfa, &state, sizeof(chunk1) + sizeof(chunk2), iree_string_view_empty(),
@@ -1655,13 +1545,13 @@ TEST(CrossChunkBacktrack, AbaPatternCrossChunk) {
   const uint8_t chunk1[] = {'a', 'b'};
   IREE_EXPECT_OK(iree_tokenizer_regex_exec_feed(
       &dfa, &state, iree_make_string_view((const char*)chunk1, sizeof(chunk1)),
-      0, /*stride=*/NULL, MatchCollector::Callback, &collector));
+      0, MatchCollector::Callback, &collector));
 
   // Chunk 2: "aba"
   const uint8_t chunk2[] = {'a', 'b', 'a'};
   IREE_EXPECT_OK(iree_tokenizer_regex_exec_feed(
       &dfa, &state, iree_make_string_view((const char*)chunk2, sizeof(chunk2)),
-      sizeof(chunk1), /*stride=*/NULL, MatchCollector::Callback, &collector));
+      sizeof(chunk1), MatchCollector::Callback, &collector));
 
   IREE_EXPECT_OK(iree_tokenizer_regex_exec_finalize(
       &dfa, &state, sizeof(chunk1) + sizeof(chunk2), iree_string_view_empty(),
@@ -1696,7 +1586,7 @@ TEST(CrossChunkBacktrack, SingleByteChunks) {
   for (size_t i = 0; i < sizeof(bytes); ++i) {
     IREE_EXPECT_OK(iree_tokenizer_regex_exec_feed(
         &dfa, &state, iree_make_string_view((const char*)&bytes[i], 1), offset,
-        /*stride=*/NULL, MatchCollector::Callback, &collector));
+        MatchCollector::Callback, &collector));
     offset += 1;
   }
 
@@ -1727,13 +1617,13 @@ TEST(CrossChunkBacktrack, BacktrackMultipleTimes) {
   const uint8_t chunk1[] = {'a', 'a', 'a'};
   IREE_EXPECT_OK(iree_tokenizer_regex_exec_feed(
       &dfa, &state, iree_make_string_view((const char*)chunk1, sizeof(chunk1)),
-      0, /*stride=*/NULL, MatchCollector::Callback, &collector));
+      0, MatchCollector::Callback, &collector));
 
   // Chunk 2: "ab"
   const uint8_t chunk2[] = {'a', 'b'};
   IREE_EXPECT_OK(iree_tokenizer_regex_exec_feed(
       &dfa, &state, iree_make_string_view((const char*)chunk2, sizeof(chunk2)),
-      sizeof(chunk1), /*stride=*/NULL, MatchCollector::Callback, &collector));
+      sizeof(chunk1), MatchCollector::Callback, &collector));
 
   IREE_EXPECT_OK(iree_tokenizer_regex_exec_finalize(
       &dfa, &state, sizeof(chunk1) + sizeof(chunk2), iree_string_view_empty(),
@@ -1769,604 +1659,14 @@ std::vector<uint8_t> BuildOnePlusAWithFallbackDfa() {
   return builder.Build();
 }
 
-// Build a DFA that matches \s+(?!\S)|\s+ (whitespace with negative lookahead
-// and fallback branch).
-//
-// This pattern is used in GPT-2/Llama tokenizers. The semantics are:
-// - Match one or more whitespace characters
-// - If followed by whitespace (or EOS), lookahead passes -> use lookahead match
-// - If followed by non-whitespace, lookahead fails -> use fallback match
-//
-// The difference from BuildWhitespaceNotFollowedByNonWhitespaceDfa is that
-// this version ALWAYS matches (via fallback), while that one rejects when
-// followed by non-whitespace.
-//
-// States: 0 (start) --\s--> 1 (accept with neg lookahead for \S + fallback)
-//         1 --\s--> 1 (self-loop)
-std::vector<uint8_t> BuildWhitespaceWithFallbackDfa() {
-  TestDfaBuilder builder;
-  builder.SetNumStates(2);
-  builder.SetStartState(0);
-  // \s matches space, tab, newline, carriage return.
-  builder.AddTransition(0, ' ', 1);
-  builder.AddTransition(0, '\t', 1);
-  builder.AddTransition(0, '\n', 1);
-  builder.AddTransition(0, '\r', 1);
-  builder.AddTransition(1, ' ', 1);
-  builder.AddTransition(1, '\t', 1);
-  builder.AddTransition(1, '\n', 1);
-  builder.AddTransition(1, '\r', 1);
-  builder.SetAccepting(1);
-  // (?!\S) with fallback to |\s+.
-  builder.SetLookaheadNegShorthand(1, IREE_TOKENIZER_UTIL_REGEX_SHORTHAND_S);
-  builder.SetFallback(1);
-  return builder.Build();
-}
-
-TEST(BacktrackStateReset, WithinChunkBacktrackClearsFallback) {
-  // Pattern: a+(?!X)|a+ - matches one or more 'a' not followed by 'X', OR just
-  // a+ (fallback).
-  //
-  // Input: "aXab"
-  //
-  // This exercises the within-chunk backtrack path. At position 0, we match 'a'
-  // and reach the accepting state with fallback. At position 1, we see 'X'
-  // which causes lookahead to FAIL ((?!X) rejects 'X'). We then emit using
-  // fallback at [0,1) and reset.
-  //
-  // After reset, we try from position 1 ('X'), which doesn't match. Then
-  // position 2 ('a') starts a new match. Position 3 ('b') causes NO_TRANSITION
-  // but lookahead PASSES ('b' != 'X'), so we emit [2,3).
-  //
-  // The bug would cause stale fallback state from the first match to interfere
-  // with the second match. This test verifies the fix works correctly.
+TEST(BacktrackStateReset, LiteralLookaheadWithFallback) {
   auto data = BuildOnePlusAWithFallbackDfa();
-  iree_tokenizer_regex_dfa_t dfa;
-  IREE_ASSERT_OK(iree_tokenizer_regex_dfa_load(
-      iree_make_const_byte_span(data.data(), data.size()), &dfa));
-
-  MatchCollector collector;
-  IREE_EXPECT_OK(iree_tokenizer_regex_exec(&dfa, iree_make_cstring_view("aXab"),
-                                           MatchCollector::Callback,
-                                           &collector));
-
-  // Should have two matches: [0,1) and [2,3).
-  ASSERT_EQ(collector.matches.size(), 2);
-  EXPECT_EQ(collector.matches[0].first, 0);
-  EXPECT_EQ(collector.matches[0].second, 1);
-  EXPECT_EQ(collector.matches[1].first, 2);
-  EXPECT_EQ(collector.matches[1].second, 3);
-}
-
-TEST(BacktrackStateReset, SingleChunkAaXa) {
-  // Pattern: a+(?!X)|a+ on input "aaXa" (single chunk).
-  //
-  // This is the single-chunk reference for StreamingBacktrackWithFallback.
-  // Expected matches:
-  // - [0,1): Position 0 'a' followed by 'a' (not 'X') → lookahead passes
-  // - [1,2): Position 1 'a' followed by 'X' → lookahead fails, use fallback
-  // - [3,4): Position 3 'a' at EOS → lookahead passes
-  auto data = BuildOnePlusAWithFallbackDfa();
-  iree_tokenizer_regex_dfa_t dfa;
-  IREE_ASSERT_OK(iree_tokenizer_regex_dfa_load(
-      iree_make_const_byte_span(data.data(), data.size()), &dfa));
-
-  MatchCollector collector;
-  IREE_EXPECT_OK(iree_tokenizer_regex_exec(&dfa, iree_make_cstring_view("aaXa"),
-                                           MatchCollector::Callback,
-                                           &collector));
-
-  // Should have three matches.
-  ASSERT_EQ(collector.matches.size(), 3);
-  EXPECT_EQ(collector.matches[0].first, 0);
-  EXPECT_EQ(collector.matches[0].second, 1);
-  EXPECT_EQ(collector.matches[1].first, 1);
-  EXPECT_EQ(collector.matches[1].second, 2);
-  EXPECT_EQ(collector.matches[2].first, 3);
-  EXPECT_EQ(collector.matches[2].second, 4);
-}
-
-TEST(BacktrackStateReset, BacktrackAfterFailedLookahead) {
-  // Pattern: a+(?!X)|a+
-  //
-  // Input: "aXaXab"
-  //
-  // Multiple matches where lookahead fails multiple times:
-  // - [0,1): 'a' at 0, lookahead fails at 'X', use fallback
-  // - [2,3): 'a' at 2, lookahead fails at 'X', use fallback
-  // - [4,5): 'a' at 4, lookahead passes at 'b', use lookahead accept
-  //
-  // This verifies fallback state doesn't leak across multiple backtracks.
-  auto data = BuildOnePlusAWithFallbackDfa();
-  iree_tokenizer_regex_dfa_t dfa;
-  IREE_ASSERT_OK(iree_tokenizer_regex_dfa_load(
-      iree_make_const_byte_span(data.data(), data.size()), &dfa));
-
-  MatchCollector collector;
-  IREE_EXPECT_OK(
-      iree_tokenizer_regex_exec(&dfa, iree_make_cstring_view("aXaXab"),
-                                MatchCollector::Callback, &collector));
-
-  // Should have three matches.
-  ASSERT_EQ(collector.matches.size(), 3);
-  EXPECT_EQ(collector.matches[0].first, 0);
-  EXPECT_EQ(collector.matches[0].second, 1);
-  EXPECT_EQ(collector.matches[1].first, 2);
-  EXPECT_EQ(collector.matches[1].second, 3);
-  EXPECT_EQ(collector.matches[2].first, 4);
-  EXPECT_EQ(collector.matches[2].second, 5);
-}
-
-TEST(BacktrackStateReset, StreamingBacktrackWithFallback) {
-  // Pattern: a+(?!X)|a+ on input "aa" + "Xa" (split across chunks).
-  //
-  // This is the streaming version of SingleChunkAaXa - both must produce
-  // the same 3 matches. The split tests cross-chunk resume handling.
-  //
-  // Processing:
-  // - Position 0: 'a' matches, lookahead checks 'a' at 1 (not 'X') → PASS [0,1)
-  // - Position 1: 'a' matches, lookahead needs position 2 → DEFER
-  // - Chunk 2: Pending lookahead checks 'X' at 2 → FAIL, emit [0,1)
-  // - Resume from position 1 via rewind buffer (cross-chunk resume)
-  // - Position 1: 'a' matches, lookahead checks 'X' at 2 → FAIL via fallback
-  // - Position 2: 'X' → NO_TRANSITION, emit [1,2) via fallback
-  // - Position 2: 'X' doesn't match from start
-  // - Position 3: 'a' matches, EOS lookahead passes → emit [3,4)
-  auto data = BuildOnePlusAWithFallbackDfa();
-  iree_tokenizer_regex_dfa_t dfa;
-  IREE_ASSERT_OK(iree_tokenizer_regex_dfa_load(
-      iree_make_const_byte_span(data.data(), data.size()), &dfa));
-
-  MatchCollector collector;
-  iree_tokenizer_regex_exec_state_t state;
-  iree_tokenizer_regex_exec_initialize(&state, &dfa);
-
-  // Chunk 1: "aa".
-  IREE_EXPECT_OK(iree_tokenizer_regex_exec_feed(
-      &dfa, &state, iree_make_string_view("aa", 2), 0, /*stride=*/NULL,
-      MatchCollector::Callback, &collector));
-
-  // Chunk 2: "Xa".
-  IREE_EXPECT_OK(iree_tokenizer_regex_exec_feed(
-      &dfa, &state, iree_make_string_view("Xa", 2), 2, /*stride=*/NULL,
-      MatchCollector::Callback, &collector));
-
-  IREE_EXPECT_OK(iree_tokenizer_regex_exec_finalize(
-      &dfa, &state, 4, iree_string_view_empty(), MatchCollector::Callback,
-      &collector));
-
-  // Should have three matches (same as SingleChunkAaXa):
-  // - [0,1): Position 0 'a' where lookahead passed
-  // - [1,2): Position 1 'a' where lookahead failed, use fallback
-  // - [3,4): Position 3 'a' where EOS lookahead passes
-  ASSERT_EQ(collector.matches.size(), 3);
-  EXPECT_EQ(collector.matches[0].first, 0);
-  EXPECT_EQ(collector.matches[0].second, 1);
-  EXPECT_EQ(collector.matches[1].first, 1);
-  EXPECT_EQ(collector.matches[1].second, 2);
-  EXPECT_EQ(collector.matches[2].first, 3);
-  EXPECT_EQ(collector.matches[2].second, 4);
-}
-
-//===----------------------------------------------------------------------===//
-// Shorthand Fallback Streaming Tests
-//===----------------------------------------------------------------------===//
-
-// These tests verify streaming behavior for patterns with shorthand-class
-// negative lookahead AND fallback branches, like \s+(?!\S)|\s+.
-//
-// This is distinct from the character-based fallback tests above (a+(?!X)|a+)
-// because shorthand classes (\S, \s, \d, etc.) have different evaluation
-// semantics than single-character lookahead.
-//
-// The pattern \s+(?!\S)|\s+ is used in GPT-2/Llama tokenizers. The key behavior
-// (as verified in regex_test.cc LookaheadFallback_* tests) is:
-// - At each accepting position, evaluate lookahead against next char
-// - If lookahead PASSES (next is not \S), update last_accept
-// - If lookahead FAILS (next is \S), record fallback but don't update
-// last_accept
-// - When match ends (NO_TRANSITION), emit using last_accept if it exists
-// - Then restart from end of emitted match, potentially emitting more via
-// fallback
-//
-// Example: "  x" produces TWO matches [0,1) and [1,2), not one match [0,2).
-// This is because the pattern prefers positions where lookahead passes.
-
-TEST(ShorthandFallbackStreaming, ChunkBoundaryMidWhitespaceRun) {
-  // Pattern: \s+(?!\S)|\s+
-  // Input: "   x" split as "  " + " x" (chunk boundary mid-whitespace)
-  //
-  // Key insight: When deferred lookahead FAILS, we emit using the previous
-  // last_accept, not the deferred position. This matches regex_test.cc
-  // behavior.
-  //
-  // Processing:
-  // - Chunk 1 "  ":
-  //   - Position 0: ' ' matches, lookahead at 1 (' ' not \S) -> PASS,
-  //   last_accept=1
-  //   - Position 1: ' ' matches, lookahead needs pos 2 -> DEFER
-  // - Chunk 2 " x":
-  //   - Resolve deferred: pos 2 is ' ' (not \S) -> PASS, last_accept=2
-  //   - Position 2: ' ' matches, lookahead at 3 ('x' is \S) -> FAIL
-  //   - Position 3: 'x' NO_TRANSITION -> emit [0,2) using last_accept
-  //   - Restart at position 2
-  //   - Position 2: ' ' matches, lookahead at 3 ('x') -> FAIL
-  //   - Position 3: NO_TRANSITION -> emit [2,3) via fallback
-  //
-  // Expected: [0,2) and [2,3) - matches regex_test.cc LookaheadFallback
-  // behavior
-  auto data = BuildWhitespaceWithFallbackDfa();
-  iree_tokenizer_regex_dfa_t dfa;
-  IREE_ASSERT_OK(iree_tokenizer_regex_dfa_load(
-      iree_make_const_byte_span(data.data(), data.size()), &dfa));
-
-  MatchCollector collector;
-  iree_tokenizer_regex_exec_state_t state;
-  iree_tokenizer_regex_exec_initialize(&state, &dfa);
-
-  // Chunk 1: two spaces.
-  IREE_EXPECT_OK(iree_tokenizer_regex_exec_feed(
-      &dfa, &state, iree_make_string_view("  ", 2), 0, /*stride=*/NULL,
-      MatchCollector::Callback, &collector));
-
-  // Chunk 2: space then 'x'.
-  IREE_EXPECT_OK(iree_tokenizer_regex_exec_feed(
-      &dfa, &state, iree_make_string_view(" x", 2), 2, /*stride=*/NULL,
-      MatchCollector::Callback, &collector));
-
-  IREE_EXPECT_OK(iree_tokenizer_regex_exec_finalize(
-      &dfa, &state, 4, iree_string_view_empty(), MatchCollector::Callback,
-      &collector));
-
-  // Two matches: lookahead-passed match, then fallback for final space.
-  ASSERT_EQ(collector.matches.size(), 2);
-  EXPECT_EQ(collector.matches[0].first, 0);
-  EXPECT_EQ(collector.matches[0].second, 2);
-  EXPECT_EQ(collector.matches[1].first, 2);
-  EXPECT_EQ(collector.matches[1].second, 3);
-}
-
-TEST(ShorthandFallbackStreaming, LookaheadDeferredThenFails) {
-  // Pattern: \s+(?!\S)|\s+
-  // Input: " " + "x" (single space, lookahead deferred, then fails)
-  //
-  // This tests the critical path where:
-  // 1. Lookahead is deferred at chunk boundary (can't see next char)
-  // 2. Next chunk reveals non-whitespace, causing lookahead to fail
-  // 3. Fallback must be used correctly
-  //
-  // Processing:
-  // - Chunk 1 " ": space matches, lookahead needs pos 1 -> DEFER
-  // - Chunk 2 "x": pending lookahead checks 'x' (\S) -> FAIL
-  //   Use fallback to emit [0,1)
-  //
-  // Expected: [0,1)
-  auto data = BuildWhitespaceWithFallbackDfa();
-  iree_tokenizer_regex_dfa_t dfa;
-  IREE_ASSERT_OK(iree_tokenizer_regex_dfa_load(
-      iree_make_const_byte_span(data.data(), data.size()), &dfa));
-
-  MatchCollector collector;
-  iree_tokenizer_regex_exec_state_t state;
-  iree_tokenizer_regex_exec_initialize(&state, &dfa);
-
-  // Chunk 1: single space at chunk boundary.
-  IREE_EXPECT_OK(iree_tokenizer_regex_exec_feed(
-      &dfa, &state, iree_make_string_view(" ", 1), 0, /*stride=*/NULL,
-      MatchCollector::Callback, &collector));
-
-  // Chunk 2: 'x' causes deferred lookahead to fail.
-  IREE_EXPECT_OK(iree_tokenizer_regex_exec_feed(
-      &dfa, &state, iree_make_string_view("x", 1), 1, /*stride=*/NULL,
-      MatchCollector::Callback, &collector));
-
-  IREE_EXPECT_OK(iree_tokenizer_regex_exec_finalize(
-      &dfa, &state, 2, iree_string_view_empty(), MatchCollector::Callback,
-      &collector));
-
-  // Single space matches via fallback.
-  ASSERT_EQ(collector.matches.size(), 1);
-  EXPECT_EQ(collector.matches[0].first, 0);
-  EXPECT_EQ(collector.matches[0].second, 1);
-}
-
-TEST(ShorthandFallbackStreaming, LookaheadDeferredThenPasses) {
-  // Pattern: \s+(?!\S)|\s+
-  // Input: " " + " " (lookahead deferred, then passes)
-  //
-  // Contrast with above: here deferred lookahead PASSES.
-  //
-  // Processing:
-  // - Chunk 1 " ": space matches, lookahead needs pos 1 -> DEFER
-  // - Chunk 2 " ": pending lookahead checks ' ' (\s, not \S) -> PASS
-  //   Update last_accept = 1, continue matching
-  // - Position 1: ' ' matches, lookahead needs pos 2 -> DEFER to finalize
-  // - Finalize: EOS means lookahead passes -> emit [0,2)
-  //
-  // Expected: [0,2)
-  auto data = BuildWhitespaceWithFallbackDfa();
-  iree_tokenizer_regex_dfa_t dfa;
-  IREE_ASSERT_OK(iree_tokenizer_regex_dfa_load(
-      iree_make_const_byte_span(data.data(), data.size()), &dfa));
-
-  MatchCollector collector;
-  iree_tokenizer_regex_exec_state_t state;
-  iree_tokenizer_regex_exec_initialize(&state, &dfa);
-
-  // Chunk 1: single space.
-  IREE_EXPECT_OK(iree_tokenizer_regex_exec_feed(
-      &dfa, &state, iree_make_string_view(" ", 1), 0, /*stride=*/NULL,
-      MatchCollector::Callback, &collector));
-
-  // Chunk 2: another space.
-  IREE_EXPECT_OK(iree_tokenizer_regex_exec_feed(
-      &dfa, &state, iree_make_string_view(" ", 1), 1, /*stride=*/NULL,
-      MatchCollector::Callback, &collector));
-
-  IREE_EXPECT_OK(iree_tokenizer_regex_exec_finalize(
-      &dfa, &state, 2, iree_string_view_empty(), MatchCollector::Callback,
-      &collector));
-
-  // Both spaces match (lookahead passed).
-  ASSERT_EQ(collector.matches.size(), 1);
-  EXPECT_EQ(collector.matches[0].first, 0);
-  EXPECT_EQ(collector.matches[0].second, 2);
-}
-
-TEST(ShorthandFallbackStreaming, BacktrackAcrossChunksWithFallback) {
-  // Pattern: \s+(?!\S)|\s+ on input "  xy  ".
-  //
-  // After emitting [0,1), the rewind buffer allows restart at position 1.
-  // Streaming must produce same results as single-chunk processing.
-  //
-  // Processing:
-  // - Chunk 1 "  ":
-  //   - Pos 0: ' ', lookahead at 1 (' ' not \S) -> PASS, last_accept=1
-  //   - Pos 1: ' ', lookahead needs pos 2 -> DEFER
-  // - Chunk 2 "xy  ":
-  //   - Resolve deferred: 'x' at pos 2 IS \S -> FAIL
-  //   - Emit [0,1) using last_accept
-  //   - Resume at pos 1 via rewind buffer
-  //   - Pos 1: ' ', lookahead at 2 ('x' IS \S) -> FAIL, emit [1,2) via fallback
-  //   - Pos 2,3: 'xy' don't match
-  //   - Pos 4,5: ' ' matches, last at EOS
-  // - Finalize: EOS -> PASS, emit [4,6)
-  auto data = BuildWhitespaceWithFallbackDfa();
-  iree_tokenizer_regex_dfa_t dfa;
-  IREE_ASSERT_OK(iree_tokenizer_regex_dfa_load(
-      iree_make_const_byte_span(data.data(), data.size()), &dfa));
-
-  MatchCollector collector;
-  iree_tokenizer_regex_exec_state_t state;
-  iree_tokenizer_regex_exec_initialize(&state, &dfa);
-
-  // Chunk 1: two spaces.
-  IREE_EXPECT_OK(iree_tokenizer_regex_exec_feed(
-      &dfa, &state, iree_make_string_view("  ", 2), 0, /*stride=*/NULL,
-      MatchCollector::Callback, &collector));
-
-  // Chunk 2: "xy  " - non-whitespace then whitespace.
-  IREE_EXPECT_OK(iree_tokenizer_regex_exec_feed(
-      &dfa, &state, iree_make_string_view("xy  ", 4), 2,
-      /*stride=*/NULL, MatchCollector::Callback, &collector));
-
-  IREE_EXPECT_OK(iree_tokenizer_regex_exec_finalize(
-      &dfa, &state, 6, iree_string_view_empty(), MatchCollector::Callback,
-      &collector));
-
-  // Three matches (same as single-chunk "  xy  "):
-  ASSERT_EQ(collector.matches.size(), 3);
-  EXPECT_EQ(collector.matches[0].first, 0);
-  EXPECT_EQ(collector.matches[0].second, 1);  // Lookahead passed at pos 0.
-  EXPECT_EQ(collector.matches[1].first, 1);
-  EXPECT_EQ(collector.matches[1].second, 2);  // Fallback at pos 1.
-  EXPECT_EQ(collector.matches[2].first, 4);
-  EXPECT_EQ(collector.matches[2].second, 6);  // Trailing spaces at EOS.
-}
-
-TEST(ShorthandFallbackStreaming, MultipleSectionsAcrossManyChunks) {
-  // Pattern: \s+(?!\S)|\s+ on input "a  b  c".
-  //
-  // Streaming must produce same results as single-chunk processing.
-  // The rewind buffer allows restart at any position in a previous chunk.
-  auto data = BuildWhitespaceWithFallbackDfa();
-  iree_tokenizer_regex_dfa_t dfa;
-  IREE_ASSERT_OK(iree_tokenizer_regex_dfa_load(
-      iree_make_const_byte_span(data.data(), data.size()), &dfa));
-
-  MatchCollector collector;
-  iree_tokenizer_regex_exec_state_t state;
-  iree_tokenizer_regex_exec_initialize(&state, &dfa);
-
-  // Feed chunks one at a time.
-  IREE_EXPECT_OK(iree_tokenizer_regex_exec_feed(
-      &dfa, &state, iree_make_string_view("a ", 2), 0, /*stride=*/NULL,
-      MatchCollector::Callback, &collector));
-
-  IREE_EXPECT_OK(iree_tokenizer_regex_exec_feed(
-      &dfa, &state, iree_make_string_view(" b", 2), 2, /*stride=*/NULL,
-      MatchCollector::Callback, &collector));
-
-  IREE_EXPECT_OK(iree_tokenizer_regex_exec_feed(
-      &dfa, &state, iree_make_string_view("  ", 2), 4, /*stride=*/NULL,
-      MatchCollector::Callback, &collector));
-
-  IREE_EXPECT_OK(iree_tokenizer_regex_exec_feed(
-      &dfa, &state, iree_make_string_view("c", 1), 6, /*stride=*/NULL,
-      MatchCollector::Callback, &collector));
-
-  IREE_EXPECT_OK(iree_tokenizer_regex_exec_finalize(
-      &dfa, &state, 7, iree_string_view_empty(), MatchCollector::Callback,
-      &collector));
-
-  // Four matches (same as single-chunk "a  b  c"):
-  // - [1,2): first space after 'a' (lookahead passed: next is ' ')
-  // - [2,3): second space (fallback: next is 'b')
-  // - [4,5): first space of "  " section (lookahead passed: next is ' ')
-  // - [5,6): second space (fallback: next is 'c')
-  ASSERT_EQ(collector.matches.size(), 4);
-  EXPECT_EQ(collector.matches[0].first, 1);
-  EXPECT_EQ(collector.matches[0].second, 2);
-  EXPECT_EQ(collector.matches[1].first, 2);
-  EXPECT_EQ(collector.matches[1].second, 3);
-  EXPECT_EQ(collector.matches[2].first, 4);
-  EXPECT_EQ(collector.matches[2].second, 5);
-  EXPECT_EQ(collector.matches[3].first, 5);
-  EXPECT_EQ(collector.matches[3].second, 6);
-}
-
-TEST(ShorthandFallbackStreaming, SingleByteChunksStressTest) {
-  // Pattern: \s+(?!\S)|\s+ on input "  x  " fed byte-by-byte.
-  //
-  // Streaming must produce same results as single-chunk processing.
-  // The rewind buffer preserves bytes for cross-chunk resume.
-  auto data = BuildWhitespaceWithFallbackDfa();
-  iree_tokenizer_regex_dfa_t dfa;
-  IREE_ASSERT_OK(iree_tokenizer_regex_dfa_load(
-      iree_make_const_byte_span(data.data(), data.size()), &dfa));
-
-  MatchCollector collector;
-  iree_tokenizer_regex_exec_state_t state;
-  iree_tokenizer_regex_exec_initialize(&state, &dfa);
-
-  const char* input = "  x  ";
-  for (size_t i = 0; i < 5; ++i) {
-    IREE_EXPECT_OK(iree_tokenizer_regex_exec_feed(
-        &dfa, &state, iree_make_string_view(&input[i], 1), i,
-        /*stride=*/NULL, MatchCollector::Callback, &collector));
-  }
-
-  IREE_EXPECT_OK(iree_tokenizer_regex_exec_finalize(
-      &dfa, &state, 5, iree_string_view_empty(), MatchCollector::Callback,
-      &collector));
-
-  // Three matches (same as single-chunk "  x  "):
-  // - [0,1): first space (lookahead passed: next is ' ')
-  // - [1,2): second space (fallback: next is 'x')
-  // - [3,5): trailing spaces at EOS
-  ASSERT_EQ(collector.matches.size(), 3);
-  EXPECT_EQ(collector.matches[0].first, 0);
-  EXPECT_EQ(collector.matches[0].second, 1);
-  EXPECT_EQ(collector.matches[1].first, 1);
-  EXPECT_EQ(collector.matches[1].second, 2);
-  EXPECT_EQ(collector.matches[2].first, 3);
-  EXPECT_EQ(collector.matches[2].second, 5);
-}
-
-TEST(ShorthandFallbackStreaming, FallbackStateNotLeakedOnBacktrack) {
-  // Pattern: \s+(?!\S)|\s+
-  // Input: " x y"
-  //
-  // This specifically tests that fallback state from a failed match doesn't
-  // leak into subsequent match attempts.
-  //
-  // Processing:
-  // - Pos 0: ' ' matches, lookahead at pos 1 ('x') -> FAIL
-  //   Emit [0,1) via fallback, reset state for next match
-  // - Pos 1: 'x' doesn't match, skip
-  // - Pos 2: ' ' matches, lookahead at pos 3 ('y') -> FAIL
-  //   Emit [2,3) via fallback
-  //
-  // If fallback state leaked, the second match might incorrectly use stale
-  // fallback position from the first match.
-  //
-  // Expected: [0,1), [2,3)
-  auto data = BuildWhitespaceWithFallbackDfa();
-  iree_tokenizer_regex_dfa_t dfa;
-  IREE_ASSERT_OK(iree_tokenizer_regex_dfa_load(
-      iree_make_const_byte_span(data.data(), data.size()), &dfa));
-
-  MatchCollector collector;
-  IREE_EXPECT_OK(iree_tokenizer_regex_exec(&dfa, iree_make_cstring_view(" x y"),
-                                           MatchCollector::Callback,
-                                           &collector));
-
-  ASSERT_EQ(collector.matches.size(), 2);
-  EXPECT_EQ(collector.matches[0].first, 0);
-  EXPECT_EQ(collector.matches[0].second, 1);
-  EXPECT_EQ(collector.matches[1].first, 2);
-  EXPECT_EQ(collector.matches[1].second, 3);
-}
-
-TEST(ShorthandFallbackStreaming, StreamingFallbackStateNotLeaked) {
-  // Pattern: \s+(?!\S)|\s+
-  // Input: " " + "x " + "y" (streaming version of above)
-  //
-  // Same scenario as FallbackStateNotLeakedOnBacktrack but with chunk
-  // boundaries at interesting positions.
-  //
-  // Expected: [0,1), [2,3)
-  auto data = BuildWhitespaceWithFallbackDfa();
-  iree_tokenizer_regex_dfa_t dfa;
-  IREE_ASSERT_OK(iree_tokenizer_regex_dfa_load(
-      iree_make_const_byte_span(data.data(), data.size()), &dfa));
-
-  MatchCollector collector;
-  iree_tokenizer_regex_exec_state_t state;
-  iree_tokenizer_regex_exec_initialize(&state, &dfa);
-
-  // Chunk 1: space with deferred lookahead.
-  IREE_EXPECT_OK(iree_tokenizer_regex_exec_feed(
-      &dfa, &state, iree_make_string_view(" ", 1), 0, /*stride=*/NULL,
-      MatchCollector::Callback, &collector));
-
-  // Chunk 2: 'x' fails lookahead, then ' ' starts new match.
-  IREE_EXPECT_OK(iree_tokenizer_regex_exec_feed(
-      &dfa, &state, iree_make_string_view("x ", 2), 1, /*stride=*/NULL,
-      MatchCollector::Callback, &collector));
-
-  // Chunk 3: 'y' fails lookahead for second match.
-  IREE_EXPECT_OK(iree_tokenizer_regex_exec_feed(
-      &dfa, &state, iree_make_string_view("y", 1), 3, /*stride=*/NULL,
-      MatchCollector::Callback, &collector));
-
-  IREE_EXPECT_OK(iree_tokenizer_regex_exec_finalize(
-      &dfa, &state, 4, iree_string_view_empty(), MatchCollector::Callback,
-      &collector));
-
-  ASSERT_EQ(collector.matches.size(), 2);
-  EXPECT_EQ(collector.matches[0].first, 0);
-  EXPECT_EQ(collector.matches[0].second, 1);
-  EXPECT_EQ(collector.matches[1].first, 2);
-  EXPECT_EQ(collector.matches[1].second, 3);
-}
-
-TEST(ShorthandFallbackStreaming, TabAndNewlineHandling) {
-  // Pattern: \s+(?!\S)|\s+ on input "\t\nx".
-  //
-  // Verify that shorthand \s correctly matches tab/newline, not just space.
-  // Streaming must produce same results as single-chunk processing.
-  auto data = BuildWhitespaceWithFallbackDfa();
-  iree_tokenizer_regex_dfa_t dfa;
-  IREE_ASSERT_OK(iree_tokenizer_regex_dfa_load(
-      iree_make_const_byte_span(data.data(), data.size()), &dfa));
-
-  MatchCollector collector;
-  iree_tokenizer_regex_exec_state_t state;
-  iree_tokenizer_regex_exec_initialize(&state, &dfa);
-
-  // Chunk 1: tab + newline.
-  IREE_EXPECT_OK(iree_tokenizer_regex_exec_feed(
-      &dfa, &state, iree_make_string_view("\t\n", 2), 0,
-      /*stride=*/NULL, MatchCollector::Callback, &collector));
-
-  // Chunk 2: 'x'.
-  IREE_EXPECT_OK(iree_tokenizer_regex_exec_feed(
-      &dfa, &state, iree_make_string_view("x", 1), 2, /*stride=*/NULL,
-      MatchCollector::Callback, &collector));
-
-  IREE_EXPECT_OK(iree_tokenizer_regex_exec_finalize(
-      &dfa, &state, 3, iree_string_view_empty(), MatchCollector::Callback,
-      &collector));
-
-  // Two matches (same as single-chunk "\t\nx"):
-  // - [0,1): tab (lookahead passed: next is '\n', not \S)
-  // - [1,2): newline (fallback: next is 'x', which IS \S)
-  ASSERT_EQ(collector.matches.size(), 2);
-  EXPECT_EQ(collector.matches[0].first, 0);
-  EXPECT_EQ(collector.matches[0].second, 1);
-  EXPECT_EQ(collector.matches[1].first, 1);
-  EXPECT_EQ(collector.matches[1].second, 2);
+  // 'X' rejects the second 'a' after the chunk boundary. The preferred
+  // branch matches the first 'a', then replay finds the second 'a' via
+  // fallback. At EOF the preferred branch wins again.
+  CheckAsciiMatches(data, {"aa", "Xa"}, {{0, 1}, {1, 2}, {3, 4}});
+  CheckAsciiMatches(data, {"aXab"}, {{0, 1}, {2, 3}});
+  CheckAsciiMatches(data, {"aXaXab"}, {{0, 1}, {2, 3}, {4, 5}});
 }
 
 //===----------------------------------------------------------------------===//
@@ -2375,9 +1675,9 @@ TEST(ShorthandFallbackStreaming, TabAndNewlineHandling) {
 
 // Build a DFA that matches "^Hello" - "Hello" only at start of input.
 // States: 0 (start at pos 0) --H-e-l-l-o--> 5 (accept)
-//         1 (dead state for pos > 0, no transitions)
+//         6 (dead state for pos > 0, no transitions)
 //
-// The key is start_state=0 but unanchored_start_state=1 (dead state).
+// The key is start_state=0 but unanchored_start_state=6 (dead state).
 // This ensures ^ anchor semantics: only matches at position 0.
 std::vector<uint8_t> BuildStartAnchoredHelloDfa() {
   TestDfaBuilder builder;
@@ -2417,7 +1717,7 @@ TEST(AnchorState, StartAnchorResetsInMatch) {
   const char* text = "Hello World";
   IREE_EXPECT_OK(iree_tokenizer_regex_exec_feed(
       &dfa, &state, iree_make_string_view(text, strlen(text)), 0,
-      /*stride=*/NULL, MatchCollector::Callback, &collector));
+      MatchCollector::Callback, &collector));
 
   // Critical assertion: After processing, pending must be false.
   // The match at [0,5) was emitted; there's no ongoing partial match.
@@ -2452,8 +1752,8 @@ TEST(AnchorState, StartAnchorStreamingResetsInMatch) {
 
   // Chunk 1: "He" - partial match, pending should be true.
   IREE_EXPECT_OK(iree_tokenizer_regex_exec_feed(
-      &dfa, &state, iree_make_string_view("He", 2), 0, /*stride=*/NULL,
-      MatchCollector::Callback, &collector));
+      &dfa, &state, iree_make_string_view("He", 2), 0, MatchCollector::Callback,
+      &collector));
   EXPECT_TRUE(iree_tokenizer_regex_exec_has_pending(&state))
       << "Should be mid-match after 'He'";
   EXPECT_EQ(collector.matches.size(), 0) << "No match emitted yet";
@@ -2461,7 +1761,7 @@ TEST(AnchorState, StartAnchorStreamingResetsInMatch) {
   // Chunk 2: "llo World" - completes match, pending should become false.
   IREE_EXPECT_OK(iree_tokenizer_regex_exec_feed(
       &dfa, &state, iree_make_string_view("llo World", 9), 2,
-      /*stride=*/NULL, MatchCollector::Callback, &collector));
+      MatchCollector::Callback, &collector));
 
   // Critical: After match completes, pending must be false.
   EXPECT_FALSE(iree_tokenizer_regex_exec_has_pending(&state))
@@ -2472,395 +1772,6 @@ TEST(AnchorState, StartAnchorStreamingResetsInMatch) {
   ASSERT_EQ(collector.matches.size(), 1);
   EXPECT_EQ(collector.matches[0].first, 0);
   EXPECT_EQ(collector.matches[0].second, 5);  // "Hello"
-}
-
-//===----------------------------------------------------------------------===//
-// Consecutive Newline Tests
-//===----------------------------------------------------------------------===//
-
-// These tests verify that consecutive newlines are matched SEPARATELY when
-// followed by non-whitespace, as required by patterns like \s+(?!\S)|\s+.
-//
-// Pattern: \s+(?!\S)|\s+
-// Input: "\n\nA" (two newlines followed by 'A')
-//
-// Expected behavior:
-// - First '\n': lookahead checks next char ('\n'), which is NOT \S -> PASS
-//   Record accept at position 1, continue matching
-// - Second '\n': lookahead checks next char ('A'), which IS \S -> FAIL
-//   Don't update last_accept, but record fallback at position 2
-// - 'A': NO_TRANSITION from whitespace state
-//   Emit match at last_accept (position 1, NOT 2)
-// - Resume at position 1, match second '\n'
-// - 'A': NO_TRANSITION, emit fallback match at position 2
-//
-// Result: Two separate matches [0,1) and [1,2), NOT one combined [0,2)
-
-TEST(ConsecutiveNewlines, TwoNewlinesBeforeText) {
-  // Pattern: \s+(?!\S)|\s+
-  // Input: "\n\nA"
-  //
-  // First '\n' passes lookahead (followed by whitespace).
-  // Second '\n' fails lookahead (followed by 'A'), uses fallback.
-  // Result: two separate matches.
-  auto data = BuildWhitespaceWithFallbackDfa();
-  iree_tokenizer_regex_dfa_t dfa;
-  IREE_ASSERT_OK(iree_tokenizer_regex_dfa_load(
-      iree_make_const_byte_span(data.data(), data.size()), &dfa));
-
-  MatchCollector collector;
-  IREE_EXPECT_OK(
-      iree_tokenizer_regex_exec(&dfa, iree_make_cstring_view("\n\nA"),
-                                MatchCollector::Callback, &collector));
-
-  // Should have TWO matches: [0,1) and [1,2)
-  // NOT one combined match [0,2)
-  ASSERT_EQ(collector.matches.size(), 2)
-      << "Consecutive newlines before text should produce separate matches";
-  EXPECT_EQ(collector.matches[0].first, 0);
-  EXPECT_EQ(collector.matches[0].second, 1);  // First '\n'
-  EXPECT_EQ(collector.matches[1].first, 1);
-  EXPECT_EQ(collector.matches[1].second, 2);  // Second '\n'
-}
-
-TEST(ConsecutiveNewlines, TwoNewlinesAtEndOfInput) {
-  // Pattern: \s+(?!\S)|\s+
-  // Input: "A\n\n"
-  //
-  // At EOS, negative lookahead (?!\S) passes (no character = not \S).
-  // So both newlines should be combined into one match.
-  auto data = BuildWhitespaceWithFallbackDfa();
-  iree_tokenizer_regex_dfa_t dfa;
-  IREE_ASSERT_OK(iree_tokenizer_regex_dfa_load(
-      iree_make_const_byte_span(data.data(), data.size()), &dfa));
-
-  MatchCollector collector;
-  IREE_EXPECT_OK(
-      iree_tokenizer_regex_exec(&dfa, iree_make_cstring_view("A\n\n"),
-                                MatchCollector::Callback, &collector));
-
-  // Should have ONE match for both newlines: [1,3)
-  // (At EOS, lookahead passes for all positions)
-  ASSERT_EQ(collector.matches.size(), 1);
-  EXPECT_EQ(collector.matches[0].first, 1);
-  EXPECT_EQ(collector.matches[0].second, 3);  // Both '\n\n'
-}
-
-TEST(ConsecutiveNewlines, ThreeNewlinesBeforeText) {
-  // Pattern: \s+(?!\S)|\s+
-  // Input: "\n\n\nA"
-  //
-  // Expected:
-  // - First two '\n': lookahead passes (followed by whitespace)
-  // - Third '\n': lookahead fails (followed by 'A')
-  // Result: Match [0,2) for first two, then [2,3) for third
-  auto data = BuildWhitespaceWithFallbackDfa();
-  iree_tokenizer_regex_dfa_t dfa;
-  IREE_ASSERT_OK(iree_tokenizer_regex_dfa_load(
-      iree_make_const_byte_span(data.data(), data.size()), &dfa));
-
-  MatchCollector collector;
-  IREE_EXPECT_OK(
-      iree_tokenizer_regex_exec(&dfa, iree_make_cstring_view("\n\n\nA"),
-                                MatchCollector::Callback, &collector));
-
-  // Should have TWO matches: [0,2) and [2,3)
-  ASSERT_EQ(collector.matches.size(), 2);
-  EXPECT_EQ(collector.matches[0].first, 0);
-  EXPECT_EQ(collector.matches[0].second, 2);  // First two '\n\n'
-  EXPECT_EQ(collector.matches[1].first, 2);
-  EXPECT_EQ(collector.matches[1].second, 3);  // Third '\n'
-}
-
-TEST(ConsecutiveNewlines, StreamingTwoNewlinesBeforeText) {
-  // Pattern: \s+(?!\S)|\s+
-  // Input: "\n" + "\nA" (split across chunks)
-  //
-  // This tests the streaming case where the lookahead decision is deferred.
-  auto data = BuildWhitespaceWithFallbackDfa();
-  iree_tokenizer_regex_dfa_t dfa;
-  IREE_ASSERT_OK(iree_tokenizer_regex_dfa_load(
-      iree_make_const_byte_span(data.data(), data.size()), &dfa));
-
-  MatchCollector collector;
-  iree_tokenizer_regex_exec_state_t state;
-  iree_tokenizer_regex_exec_initialize(&state, &dfa);
-
-  // Chunk 1: first '\n' - lookahead deferred (at chunk boundary).
-  IREE_EXPECT_OK(iree_tokenizer_regex_exec_feed(
-      &dfa, &state, iree_make_string_view("\n", 1), 0, /*stride=*/NULL,
-      MatchCollector::Callback, &collector));
-
-  // Chunk 2: second '\n' followed by 'A'.
-  // Deferred lookahead resolves: next char is '\n' (passes).
-  // Second '\n' fails lookahead (followed by 'A').
-  IREE_EXPECT_OK(iree_tokenizer_regex_exec_feed(
-      &dfa, &state, iree_make_string_view("\nA", 2), 1,
-      /*stride=*/NULL, MatchCollector::Callback, &collector));
-
-  IREE_EXPECT_OK(iree_tokenizer_regex_exec_finalize(
-      &dfa, &state, 3, iree_string_view_empty(), MatchCollector::Callback,
-      &collector));
-
-  // Should have TWO matches: [0,1) and [1,2)
-  ASSERT_EQ(collector.matches.size(), 2)
-      << "Streaming consecutive newlines should produce separate matches";
-  EXPECT_EQ(collector.matches[0].first, 0);
-  EXPECT_EQ(collector.matches[0].second, 1);  // First '\n'
-  EXPECT_EQ(collector.matches[1].first, 1);
-  EXPECT_EQ(collector.matches[1].second, 2);  // Second '\n'
-}
-
-//===----------------------------------------------------------------------===//
-// Byte-by-Byte Streaming Tests
-//===----------------------------------------------------------------------===//
-
-// These tests verify that the regex executor produces correct results when
-// processing input one byte at a time. This is the most challenging case for
-// streaming because every character boundary is also a chunk boundary.
-
-TEST(StreamingByteByByte, TwoNewlinesBeforeText) {
-  // Pattern: \s+(?!\S)|\s+
-  // Input: "\n\nA" fed byte-by-byte
-  auto data = BuildWhitespaceWithFallbackDfa();
-  iree_tokenizer_regex_dfa_t dfa;
-  IREE_ASSERT_OK(iree_tokenizer_regex_dfa_load(
-      iree_make_const_byte_span(data.data(), data.size()), &dfa));
-
-  MatchCollector collector;
-  iree_tokenizer_regex_exec_state_t state;
-  iree_tokenizer_regex_exec_initialize(&state, &dfa);
-
-  // Feed each byte separately.
-  const char* input = "\n\nA";
-  for (size_t i = 0; i < 3; ++i) {
-    IREE_EXPECT_OK(iree_tokenizer_regex_exec_feed(
-        &dfa, &state, iree_make_string_view(&input[i], 1), i,
-        /*stride=*/NULL, MatchCollector::Callback, &collector))
-        << "Failed at byte " << i;
-  }
-
-  IREE_EXPECT_OK(iree_tokenizer_regex_exec_finalize(
-      &dfa, &state, 3, iree_string_view_empty(), MatchCollector::Callback,
-      &collector));
-
-  // Should have TWO matches: [0,1) and [1,2)
-  ASSERT_EQ(collector.matches.size(), 2)
-      << "Byte-by-byte: consecutive newlines should produce separate matches";
-  EXPECT_EQ(collector.matches[0].first, 0);
-  EXPECT_EQ(collector.matches[0].second, 1);
-  EXPECT_EQ(collector.matches[1].first, 1);
-  EXPECT_EQ(collector.matches[1].second, 2);
-}
-
-TEST(StreamingByteByByte, ThreeNewlinesBeforeText) {
-  // Pattern: \s+(?!\S)|\s+
-  // Input: "\n\n\nA" fed byte-by-byte
-  auto data = BuildWhitespaceWithFallbackDfa();
-  iree_tokenizer_regex_dfa_t dfa;
-  IREE_ASSERT_OK(iree_tokenizer_regex_dfa_load(
-      iree_make_const_byte_span(data.data(), data.size()), &dfa));
-
-  MatchCollector collector;
-  iree_tokenizer_regex_exec_state_t state;
-  iree_tokenizer_regex_exec_initialize(&state, &dfa);
-
-  // Feed each byte separately.
-  const char* input = "\n\n\nA";
-  for (size_t i = 0; i < 4; ++i) {
-    IREE_EXPECT_OK(iree_tokenizer_regex_exec_feed(
-        &dfa, &state, iree_make_string_view(&input[i], 1), i,
-        /*stride=*/NULL, MatchCollector::Callback, &collector))
-        << "Failed at byte " << i;
-  }
-
-  IREE_EXPECT_OK(iree_tokenizer_regex_exec_finalize(
-      &dfa, &state, 4, iree_string_view_empty(), MatchCollector::Callback,
-      &collector));
-
-  // Should have TWO matches: [0,2) and [2,3)
-  // First two newlines pass lookahead, third fails.
-  ASSERT_EQ(collector.matches.size(), 2)
-      << "Byte-by-byte: three newlines should produce two matches";
-  EXPECT_EQ(collector.matches[0].first, 0);
-  EXPECT_EQ(collector.matches[0].second, 2);  // First two '\n\n'
-  EXPECT_EQ(collector.matches[1].first, 2);
-  EXPECT_EQ(collector.matches[1].second, 3);  // Third '\n'
-}
-
-TEST(StreamingByteByByte, TwoSpacesBeforeText) {
-  // Pattern: \s+(?!\S)|\s+
-  // Input: "  x" fed byte-by-byte
-  auto data = BuildWhitespaceWithFallbackDfa();
-  iree_tokenizer_regex_dfa_t dfa;
-  IREE_ASSERT_OK(iree_tokenizer_regex_dfa_load(
-      iree_make_const_byte_span(data.data(), data.size()), &dfa));
-
-  MatchCollector collector;
-  iree_tokenizer_regex_exec_state_t state;
-  iree_tokenizer_regex_exec_initialize(&state, &dfa);
-
-  const char* input = "  x";
-  for (size_t i = 0; i < 3; ++i) {
-    IREE_EXPECT_OK(iree_tokenizer_regex_exec_feed(
-        &dfa, &state, iree_make_string_view(&input[i], 1), i,
-        /*stride=*/NULL, MatchCollector::Callback, &collector))
-        << "Failed at byte " << i;
-  }
-
-  IREE_EXPECT_OK(iree_tokenizer_regex_exec_finalize(
-      &dfa, &state, 3, iree_string_view_empty(), MatchCollector::Callback,
-      &collector));
-
-  // Should have TWO matches: [0,1) and [1,2)
-  ASSERT_EQ(collector.matches.size(), 2)
-      << "Byte-by-byte: two spaces before text should produce separate matches";
-  EXPECT_EQ(collector.matches[0].first, 0);
-  EXPECT_EQ(collector.matches[0].second, 1);
-  EXPECT_EQ(collector.matches[1].first, 1);
-  EXPECT_EQ(collector.matches[1].second, 2);
-}
-
-TEST(StreamingByteByByte, TrailingWhitespace) {
-  // Pattern: \s+(?!\S)|\s+
-  // Input: "A  " fed byte-by-byte
-  // At EOS, lookahead passes for all whitespace.
-  auto data = BuildWhitespaceWithFallbackDfa();
-  iree_tokenizer_regex_dfa_t dfa;
-  IREE_ASSERT_OK(iree_tokenizer_regex_dfa_load(
-      iree_make_const_byte_span(data.data(), data.size()), &dfa));
-
-  MatchCollector collector;
-  iree_tokenizer_regex_exec_state_t state;
-  iree_tokenizer_regex_exec_initialize(&state, &dfa);
-
-  const char* input = "A  ";
-  for (size_t i = 0; i < 3; ++i) {
-    IREE_EXPECT_OK(iree_tokenizer_regex_exec_feed(
-        &dfa, &state, iree_make_string_view(&input[i], 1), i,
-        /*stride=*/NULL, MatchCollector::Callback, &collector))
-        << "Failed at byte " << i;
-  }
-
-  IREE_EXPECT_OK(iree_tokenizer_regex_exec_finalize(
-      &dfa, &state, 3, iree_string_view_empty(), MatchCollector::Callback,
-      &collector));
-
-  // Should have ONE match: [1,3) - both trailing spaces combined.
-  ASSERT_EQ(collector.matches.size(), 1);
-  EXPECT_EQ(collector.matches[0].first, 1);
-  EXPECT_EQ(collector.matches[0].second, 3);
-}
-
-TEST(StreamingByteByByte, MixedWhitespaceAndText) {
-  // Pattern: \s+(?!\S)|\s+
-  // Input: "a  b" fed byte-by-byte
-  auto data = BuildWhitespaceWithFallbackDfa();
-  iree_tokenizer_regex_dfa_t dfa;
-  IREE_ASSERT_OK(iree_tokenizer_regex_dfa_load(
-      iree_make_const_byte_span(data.data(), data.size()), &dfa));
-
-  MatchCollector collector;
-  iree_tokenizer_regex_exec_state_t state;
-  iree_tokenizer_regex_exec_initialize(&state, &dfa);
-
-  const char* input = "a  b";
-  for (size_t i = 0; i < 4; ++i) {
-    IREE_EXPECT_OK(iree_tokenizer_regex_exec_feed(
-        &dfa, &state, iree_make_string_view(&input[i], 1), i,
-        /*stride=*/NULL, MatchCollector::Callback, &collector))
-        << "Failed at byte " << i;
-  }
-
-  IREE_EXPECT_OK(iree_tokenizer_regex_exec_finalize(
-      &dfa, &state, 4, iree_string_view_empty(), MatchCollector::Callback,
-      &collector));
-
-  // Should have TWO matches: [1,2) and [2,3)
-  // First space passes lookahead (next is space), second fails (next is 'b').
-  ASSERT_EQ(collector.matches.size(), 2);
-  EXPECT_EQ(collector.matches[0].first, 1);
-  EXPECT_EQ(collector.matches[0].second, 2);
-  EXPECT_EQ(collector.matches[1].first, 2);
-  EXPECT_EQ(collector.matches[1].second, 3);
-}
-
-//===----------------------------------------------------------------------===//
-// Streaming with Various Chunk Sizes
-//===----------------------------------------------------------------------===//
-
-// Helper to test a pattern with various chunk sizes.
-void TestWithChunkSizes(
-    const iree_tokenizer_regex_dfa_t* dfa, const char* input,
-    const std::vector<std::pair<size_t, size_t>>& expected_matches,
-    const std::vector<size_t>& chunk_sizes) {
-  size_t input_len = strlen(input);
-
-  for (size_t chunk_size : chunk_sizes) {
-    MatchCollector collector;
-    iree_tokenizer_regex_exec_state_t state;
-    iree_tokenizer_regex_exec_initialize(&state, dfa);
-
-    size_t offset = 0;
-    while (offset < input_len) {
-      size_t remaining = input_len - offset;
-      size_t this_chunk = (chunk_size < remaining) ? chunk_size : remaining;
-      IREE_ASSERT_OK(iree_tokenizer_regex_exec_feed(
-          dfa, &state, iree_make_string_view(input + offset, this_chunk),
-          offset, /*stride=*/NULL, MatchCollector::Callback, &collector))
-          << "Failed at offset " << offset << " with chunk_size " << chunk_size;
-      offset += this_chunk;
-    }
-
-    IREE_ASSERT_OK(iree_tokenizer_regex_exec_finalize(
-        dfa, &state, input_len, iree_string_view_empty(),
-        MatchCollector::Callback, &collector))
-        << "Finalize failed with chunk_size " << chunk_size;
-
-    ASSERT_EQ(collector.matches.size(), expected_matches.size())
-        << "Wrong match count with chunk_size " << chunk_size;
-    for (size_t i = 0; i < expected_matches.size(); ++i) {
-      EXPECT_EQ(collector.matches[i].first, expected_matches[i].first)
-          << "Match " << i << " start mismatch with chunk_size " << chunk_size;
-      EXPECT_EQ(collector.matches[i].second, expected_matches[i].second)
-          << "Match " << i << " end mismatch with chunk_size " << chunk_size;
-    }
-  }
-}
-
-TEST(StreamingChunkSizes, TwoNewlinesBeforeText) {
-  auto data = BuildWhitespaceWithFallbackDfa();
-  iree_tokenizer_regex_dfa_t dfa;
-  IREE_ASSERT_OK(iree_tokenizer_regex_dfa_load(
-      iree_make_const_byte_span(data.data(), data.size()), &dfa));
-
-  // Expected: [0,1) and [1,2)
-  std::vector<std::pair<size_t, size_t>> expected = {{0, 1}, {1, 2}};
-  TestWithChunkSizes(&dfa, "\n\nA", expected, {1, 2, 3, 4, 5, 10, 100});
-}
-
-TEST(StreamingChunkSizes, ThreeNewlinesBeforeText) {
-  auto data = BuildWhitespaceWithFallbackDfa();
-  iree_tokenizer_regex_dfa_t dfa;
-  IREE_ASSERT_OK(iree_tokenizer_regex_dfa_load(
-      iree_make_const_byte_span(data.data(), data.size()), &dfa));
-
-  // Expected: [0,2) and [2,3)
-  std::vector<std::pair<size_t, size_t>> expected = {{0, 2}, {2, 3}};
-  TestWithChunkSizes(&dfa, "\n\n\nA", expected, {1, 2, 3, 4, 5, 10, 100});
-}
-
-TEST(StreamingChunkSizes, MixedContent) {
-  auto data = BuildWhitespaceWithFallbackDfa();
-  iree_tokenizer_regex_dfa_t dfa;
-  IREE_ASSERT_OK(iree_tokenizer_regex_dfa_load(
-      iree_make_const_byte_span(data.data(), data.size()), &dfa));
-
-  // "a  b  " -> matches at [1,2), [2,3), [4,6)
-  // First space passes (next is space), second fails (next is 'b').
-  // Trailing spaces all pass (at EOS).
-  std::vector<std::pair<size_t, size_t>> expected = {{1, 2}, {2, 3}, {4, 6}};
-  TestWithChunkSizes(&dfa, "a  b  ", expected, {1, 2, 3, 4, 5, 6, 10});
 }
 
 }  // namespace

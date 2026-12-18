@@ -10,29 +10,163 @@
 
 #include "iree/tokenizer/model/bpe_state.h"
 
+//===----------------------------------------------------------------------===//
+// Complete-word cache
+//===----------------------------------------------------------------------===//
+
+// The transform span often contains several words. A single unaligned load
+// can cover a short word even when it ends mid-span. Mask subsequent bytes
+// and copy only the word itself at the end of the buffer.
+static inline uint64_t iree_tokenizer_bpe_word_prefix(
+    const uint8_t* data, iree_host_size_t length, iree_host_size_t readable) {
+  if (readable < sizeof(uint64_t)) {
+    uint64_t prefix = 0;
+    memcpy(&prefix, data, length);
+    return iree_unaligned_convert_native_le_u64(prefix);
+  }
+  uint64_t prefix = iree_unaligned_load_le_u64(data);
+  if (length < sizeof(prefix)) {
+    prefix &= UINT64_MAX >> ((sizeof(prefix) - length) * 8);
+  }
+  return prefix;
+}
+
+// Sample both ends for placement. Words sharing these bytes still have to
+// match the complete stored spelling before they can supply token IDs.
+static inline iree_tokenizer_bpe_word_entry_t* iree_tokenizer_bpe_word_slot(
+    iree_tokenizer_bpe_word_cache_t* cache, uint64_t prefix,
+    const uint8_t* data, iree_host_size_t length) {
+  const uint64_t multiplier = UINT64_C(0x9E3779B97F4A7C15);
+  uint64_t hash = (prefix + length) * multiplier;
+  if (length > sizeof(prefix)) {
+    hash ^= iree_unaligned_load_le_u64(data + length - sizeof(prefix));
+    hash *= multiplier;
+  }
+  return &cache->entries[hash >> (64 - IREE_TOKENIZER_BPE_WORD_INDEX_BITS)];
+}
+
+// The caller has at least one output slot and does not need byte offsets.
+// A hit consumes the entire segment so no pending state can refer to a slot.
+static inline bool iree_tokenizer_bpe_word_emit(
+    const iree_tokenizer_bpe_word_cache_t* cache,
+    const iree_tokenizer_bpe_word_entry_t* entry, uint64_t prefix,
+    const uint8_t* data, iree_host_size_t length,
+    iree_tokenizer_token_output_t* output) {
+  if (entry->prefix != prefix || entry->length != length) {
+    return false;
+  }
+  if (length <= sizeof(prefix) && entry->count == 1) {
+    *output->token_ids++ = (int32_t)entry->value;
+    --output->capacity;
+    return true;
+  }
+
+  // A record expires as soon as the ring overwrites its first byte.
+  const uint32_t position = entry->value;
+  if (cache->end - position > sizeof(cache->data) ||
+      entry->count > output->capacity) {
+    return false;
+  }
+  const uint8_t* record = &cache->data[position % sizeof(cache->data)];
+  const iree_host_size_t token_bytes =
+      entry->count * sizeof(*output->token_ids);
+  if (length > sizeof(prefix) &&
+      memcmp(record + token_bytes, data + sizeof(prefix),
+             length - sizeof(prefix)) != 0) {
+    return false;
+  }
+  memcpy(output->token_ids, record, token_bytes);
+  output->token_ids += entry->count;
+  output->capacity -= entry->count;
+  return true;
+}
+
+// Save the published IDs regardless of which merge algorithm produced them.
+// Long records must fit contiguously, so skip the unused end of the ring.
+static inline void iree_tokenizer_bpe_word_store(
+    iree_tokenizer_bpe_word_cache_t* cache,
+    iree_tokenizer_bpe_word_entry_t* entry, uint64_t prefix,
+    const uint8_t* data, iree_host_size_t length,
+    const iree_tokenizer_token_id_t* ids, iree_host_size_t count) {
+  uint32_t value;
+  if (length <= sizeof(prefix) && count == 1) {
+    value = (uint32_t)ids[0];
+  } else {
+    const iree_host_size_t tail_length =
+        length > sizeof(prefix) ? length - sizeof(prefix) : 0;
+    if (count > (sizeof(cache->data) - tail_length) / sizeof(*ids)) {
+      return;
+    }
+    const iree_host_size_t token_bytes = count * sizeof(*ids);
+    const uint32_t record_length = (uint32_t)(token_bytes + tail_length);
+
+    // Logical positions must never wrap and make an expired record appear
+    // live again. A skip plus a write can consume at most two ring lengths.
+    if (IREE_UNLIKELY(cache->end > UINT32_MAX - 2 * sizeof(cache->data))) {
+      iree_tokenizer_bpe_word_cache_clear(cache);
+    }
+    uint32_t offset = cache->end % sizeof(cache->data);
+    if (offset + record_length > sizeof(cache->data)) {
+      cache->end += (uint32_t)sizeof(cache->data) - offset;
+      offset = 0;
+    }
+    value = cache->end;
+    cache->end += record_length;
+    uint8_t* record = &cache->data[offset];
+    memcpy(record, ids, token_bytes);
+    if (tail_length) {
+      memcpy(record + token_bytes, data + sizeof(prefix), tail_length);
+    }
+  }
+  entry->prefix = prefix;
+  entry->length = (uint16_t)length;
+  entry->count = (uint16_t)count;
+  entry->value = value;
+}
+
+//===----------------------------------------------------------------------===//
+// BPE state encode
+//===----------------------------------------------------------------------===//
+
+// Emits one ID and its logical byte range when the caller has output credit.
+static inline void iree_tokenizer_bpe_emit(
+    iree_tokenizer_token_output_t* output, iree_tokenizer_token_id_t token,
+    iree_host_size_t base, uint32_t start, uint32_t end) {
+  *output->token_ids++ = token;
+  if (output->token_offsets) {
+    output->token_offsets->start = base + start;
+    output->token_offsets->end = base + end;
+    ++output->token_offsets;
+  }
+  --output->capacity;
+}
+
+// The computed sequence and its origin survive both input compaction and
+// changes in the caller's output buffers. Returns true once fully drained.
 static bool iree_tokenizer_bpe_emit_results(
     iree_tokenizer_bpe_state_t* state, const iree_tokenizer_bpe_model_t* model,
-    iree_tokenizer_bpe_output_cursor_t* cursor) {
+    iree_tokenizer_token_output_t* output) {
   if (state->phase == IREE_TOKENIZER_BPE_PHASE_BACKTRACK_EMIT) {
-    iree_tokenizer_bpe_backtrack_entry_t* stack =
+    const iree_tokenizer_bpe_backtrack_entry_t* stack =
         iree_tokenizer_bpe_state_backtrack_stack(state, model);
     while (state->backtrack.emit_index < state->backtrack.stack_count) {
-      iree_tokenizer_bpe_backtrack_entry_t entry =
-          stack[state->backtrack.emit_index];
-      if (!iree_tokenizer_bpe_emit(cursor, entry.token_id, entry.start_byte,
-                                   entry.end_byte)) {
+      if (!output->capacity) {
         return false;
       }
-      ++state->backtrack.emit_index;
+      const iree_tokenizer_bpe_backtrack_entry_t entry =
+          stack[state->backtrack.emit_index++];
+      iree_tokenizer_bpe_emit(output, entry.token_id, state->segment_offset,
+                              entry.start_byte, entry.end_byte);
     }
   } else if (state->phase == IREE_TOKENIZER_BPE_PHASE_SYMBOL_EMIT) {
     while (state->symbol_emit_index != UINT32_MAX) {
-      iree_tokenizer_bpe_symbol_t* symbol =
-          &state->symbols[state->symbol_emit_index];
-      if (!iree_tokenizer_bpe_emit(cursor, symbol->token_id, symbol->start_byte,
-                                   symbol->end_byte)) {
+      if (!output->capacity) {
         return false;
       }
+      const iree_tokenizer_bpe_symbol_t* symbol =
+          &state->symbols[state->symbol_emit_index];
+      iree_tokenizer_bpe_emit(output, symbol->token_id, state->segment_offset,
+                              symbol->start_byte, symbol->end_byte);
       state->symbol_emit_index = symbol->next;
     }
   }
@@ -40,100 +174,28 @@ static bool iree_tokenizer_bpe_emit_results(
   return true;
 }
 
-static iree_status_t iree_tokenizer_bpe_encode_segment(
-    const iree_tokenizer_bpe_model_t* model, iree_tokenizer_bpe_state_t* state,
-    iree_string_view_t segment, iree_host_size_t max_tokens,
-    iree_host_size_t segment_base_offset, bool is_partial,
-    iree_tokenizer_token_id_t* out_tokens, iree_tokenizer_offset_t* out_offsets,
-    iree_host_size_t* out_token_count, bool* out_segment_complete) {
-  *out_token_count = 0;
-  *out_segment_complete = false;
-  if (is_partial) {
-    return iree_ok_status();
-  }
-  iree_tokenizer_bpe_output_cursor_t cursor =
-      iree_tokenizer_bpe_output_cursor_make(out_tokens, out_offsets,
-                                            segment_base_offset, max_tokens);
-  if (state->phase == IREE_TOKENIZER_BPE_PHASE_SEGMENT_START) {
-    state->segment.base_offset = segment_base_offset;
-    if (!segment.size) {
-      *out_segment_complete = true;
-      return iree_ok_status();
-    }
-    const bool ignore_merges =
-        iree_any_bit_set(model->flags, IREE_TOKENIZER_BPE_FLAG_IGNORE_MERGES);
-    iree_tokenizer_bpe_prefix_t prefix = {-1, 0};
-    if (!model->end_of_word_suffix_length || ignore_merges) {
-      prefix = iree_tokenizer_bpe_match_prefix(
-          model, (const uint8_t*)segment.data, segment.size, ignore_merges);
-      if (prefix.length == segment.size) {
-        // The caller only enters with output credit.
-        iree_tokenizer_bpe_emit(&cursor, prefix.token_id, 0, prefix.length);
-        *out_token_count = 1;
-        *out_segment_complete = true;
-        return iree_ok_status();
-      }
-    }
-    if (segment.size <= model->max_backtrack_segment_bytes &&
-        !model->end_of_word_suffix_length && prefix.token_id >= 0 &&
-        iree_tokenizer_bpe_backtrack_encode(
-            model, state, (const uint8_t*)segment.data, segment.size, prefix)) {
-      iree_tokenizer_bpe_cache_populate(
-          model, state, segment,
-          iree_tokenizer_bpe_state_backtrack_stack(state, model),
-          state->backtrack.stack_count);
-      state->phase = IREE_TOKENIZER_BPE_PHASE_BACKTRACK_EMIT;
-    } else {
-      IREE_RETURN_IF_ERROR(
-          iree_tokenizer_bpe_encode_symbols(model, state, segment));
-      state->phase = IREE_TOKENIZER_BPE_PHASE_SYMBOL_EMIT;
-    }
-  }
-  *out_segment_complete =
-      iree_tokenizer_bpe_emit_results(state, model, &cursor);
-  *out_token_count =
-      iree_tokenizer_bpe_output_cursor_count(&cursor, out_tokens);
-  return iree_ok_status();
-}
-
-//===----------------------------------------------------------------------===//
-// BPE State Encode
-//===----------------------------------------------------------------------===//
-
 iree_status_t iree_tokenizer_bpe_state_encode(
-    iree_tokenizer_model_state_t* state,
+    iree_tokenizer_model_state_t* base_state,
     iree_const_byte_span_t transform_buffer,
     iree_tokenizer_segment_list_t segments,
     iree_tokenizer_token_output_t output,
     iree_host_size_t* out_segments_consumed,
     iree_host_size_t* out_token_count) {
-  iree_tokenizer_bpe_state_t* bpe_state = (iree_tokenizer_bpe_state_t*)state;
+  iree_tokenizer_bpe_state_t* state = (iree_tokenizer_bpe_state_t*)base_state;
   const iree_tokenizer_bpe_model_t* model =
-      (const iree_tokenizer_bpe_model_t*)state->model;
+      (const iree_tokenizer_bpe_model_t*)base_state->model;
+  const bool ignore_merges =
+      iree_any_bit_set(model->flags, IREE_TOKENIZER_BPE_FLAG_IGNORE_MERGES);
+  const bool has_suffix = model->end_of_word_suffix_length != 0;
+  iree_tokenizer_bpe_word_cache_t* cache =
+      output.token_offsets ? NULL
+                           : iree_tokenizer_bpe_state_word_cache(state, model);
 
-  *out_segments_consumed = 0;
-  *out_token_count = 0;
-
-  iree_host_size_t total_tokens_written = 0;
-  iree_host_size_t remaining_capacity = output.capacity;
-  iree_tokenizer_token_id_t* current_token_output = output.token_ids;
-  iree_tokenizer_offset_t* current_offset_output = output.token_offsets;
+  const iree_host_size_t capacity = output.capacity;
+  iree_host_size_t consumed = 0;
   iree_status_t status = iree_ok_status();
-
-  // Process segments from the start of the provided list.
-  // The caller is responsible for slicing the segment list when resuming
-  // after a partial return - we always start from index 0.
-  // Computed tokens and the output cursor are retained across calls.
-  for (iree_host_size_t i = 0; i < segments.count && iree_status_is_ok(status);
-       ++i) {
-    // Early exit when output buffer is full - no point processing more
-    // segments.
-    if (remaining_capacity == 0) {
-      break;
-    }
-
-    const iree_tokenizer_segment_t* segment = &segments.values[i];
-
+  for (; consumed < segments.count && output.capacity; ++consumed) {
+    const iree_tokenizer_segment_t* segment = &segments.values[consumed];
     if (segment->start < segments.buffer_offset ||
         segment->start > segment->end ||
         segment->end - segments.buffer_offset > transform_buffer.data_length) {
@@ -145,64 +207,74 @@ iree_status_t iree_tokenizer_bpe_state_encode(
                            transform_buffer.data_length);
       break;
     }
+    // The caller resubmits a segment until we consume it. Never commit a
+    // partial spelling or restart a merge whose output was interrupted.
+    if (segments.last_is_partial && consumed == segments.count - 1) {
+      break;
+    }
+    if (state->phase != IREE_TOKENIZER_BPE_PHASE_SEGMENT_START) {
+      if (!iree_tokenizer_bpe_emit_results(state, model, &output)) {
+        break;
+      }
+      continue;
+    }
 
-    iree_string_view_t segment_text =
-        iree_make_string_view((const char*)transform_buffer.data +
-                                  (segment->start - segments.buffer_offset),
-                              segment->end - segment->start);
+    const iree_host_size_t length = segment->end - segment->start;
+    if (!length) {
+      continue;
+    }
+    const iree_host_size_t offset = segment->start - segments.buffer_offset;
+    const uint8_t* data = transform_buffer.data + offset;
 
-    bool is_partial = segments.last_is_partial && (i == segments.count - 1);
-
-    // Inline cache fast-path: check the word cache before entering the BPE
-    // state machine. On hit (60-68% of segments for English text), this
-    // skips the bpe_encode_segment function call, phase dispatch, cursor
-    // construction, and all fast-path/backtrack setup.
-    //
-    // Guards: state machine must be ready for a new segment, the segment
-    // must be complete (not partial), and no offset tracking (cache doesn't
-    // store per-token byte positions).
-    if (!is_partial &&
-        bpe_state->phase == IREE_TOKENIZER_BPE_PHASE_SEGMENT_START &&
-        !current_offset_output && segment_text.size > 0) {
-      iree_tokenizer_bpe_output_cursor_t cache_cursor =
-          iree_tokenizer_bpe_output_cursor_make(
-              current_token_output, NULL, segment->start, remaining_capacity);
-      if (iree_tokenizer_bpe_cache_lookup(model, bpe_state, segment_text,
-                                          &cache_cursor)) {
-        iree_host_size_t count = iree_tokenizer_bpe_output_cursor_count(
-            &cache_cursor, current_token_output);
-        total_tokens_written += count;
-        remaining_capacity -= count;
-        current_token_output += count;
-        (*out_segments_consumed)++;
+    uint64_t key = 0;
+    iree_tokenizer_bpe_word_entry_t* entry = NULL;
+    if (cache && length <= sizeof(key) + sizeof(cache->data)) {
+      key = iree_tokenizer_bpe_word_prefix(
+          data, length, transform_buffer.data_length - offset);
+      entry = iree_tokenizer_bpe_word_slot(cache, key, data, length);
+      if (iree_tokenizer_bpe_word_emit(cache, entry, key, data, length,
+                                       &output)) {
         continue;
       }
     }
 
-    iree_host_size_t tokens_for_segment = 0;
-    bool segment_complete = false;
-    status = iree_tokenizer_bpe_encode_segment(
-        model, bpe_state, segment_text, remaining_capacity, segment->start,
-        is_partial, current_token_output, current_offset_output,
-        &tokens_for_segment, &segment_complete);
-
-    total_tokens_written += tokens_for_segment;
-    remaining_capacity -= tokens_for_segment;
-    current_token_output += tokens_for_segment;
-    if (current_offset_output) {
-      current_offset_output += tokens_for_segment;
+    const iree_tokenizer_token_id_t* ids = output.token_ids;
+    iree_tokenizer_bpe_prefix_t prefix = {-1, 0};
+    if (!has_suffix || ignore_merges) {
+      prefix =
+          iree_tokenizer_bpe_match_prefix(model, data, length, ignore_merges);
+    }
+    if (prefix.length == length) {
+      iree_tokenizer_bpe_emit(&output, prefix.token_id, segment->start, 0,
+                              prefix.length);
+    } else {
+      if (length <= model->max_backtrack_segment_bytes && !has_suffix &&
+          prefix.token_id >= 0 &&
+          iree_tokenizer_bpe_backtrack_encode(model, state, data, length,
+                                              prefix)) {
+        state->phase = IREE_TOKENIZER_BPE_PHASE_BACKTRACK_EMIT;
+      } else {
+        status = iree_tokenizer_bpe_encode_symbols(
+            model, state, iree_make_string_view((const char*)data, length));
+        if (!iree_status_is_ok(status)) {
+          break;
+        }
+        state->phase = IREE_TOKENIZER_BPE_PHASE_SYMBOL_EMIT;
+      }
+      state->segment_offset = segment->start;
+      if (!iree_tokenizer_bpe_emit_results(state, model, &output)) {
+        break;
+      }
     }
 
-    if (segment_complete) {
-      (*out_segments_consumed)++;
-    } else {
-      // Output full mid-segment - stop processing.
-      // State preserves position for next call.
-      break;
+    // Only complete results in this output span can seed the cache.
+    if (entry) {
+      iree_tokenizer_bpe_word_store(cache, entry, key, data, length, ids,
+                                    (iree_host_size_t)(output.token_ids - ids));
     }
   }
-
-  *out_token_count = total_tokens_written;
+  *out_segments_consumed = consumed;
+  *out_token_count = capacity - output.capacity;
   return status;
 }
 
@@ -212,13 +284,9 @@ iree_status_t iree_tokenizer_bpe_state_finalize(
   iree_tokenizer_bpe_state_t* bpe_state = (iree_tokenizer_bpe_state_t*)state;
   const iree_tokenizer_bpe_model_t* model =
       (const iree_tokenizer_bpe_model_t*)state->model;
-  iree_tokenizer_bpe_output_cursor_t cursor =
-      iree_tokenizer_bpe_output_cursor_make(
-          output.token_ids, output.token_offsets,
-          bpe_state->segment.base_offset, output.capacity);
-  iree_tokenizer_bpe_emit_results(bpe_state, model, &cursor);
-  *out_token_count =
-      iree_tokenizer_bpe_output_cursor_count(&cursor, output.token_ids);
+  const iree_host_size_t capacity = output.capacity;
+  iree_tokenizer_bpe_emit_results(bpe_state, model, &output);
+  *out_token_count = capacity - output.capacity;
   return iree_ok_status();
 }
 

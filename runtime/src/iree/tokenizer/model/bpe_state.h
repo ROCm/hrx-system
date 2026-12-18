@@ -59,30 +59,16 @@ static inline uint32_t iree_tokenizer_bpe_effective_rank(
   return iree_max(split.left_boundary_rank, split.right_boundary_rank);
 }
 
-// Complete-segment token workspace shared by boundary validation and explicit
-// atom merging. Both offsets fit in 16 bits because complete segments routed
-// here are bounded by max_backtrack_segment_bytes (at most 4095).
+// Backtracking covers a segment with contiguous reachable tokens. Both
+// offsets fit in 16 bits because max_backtrack_segment_bytes is at most 4095.
 typedef struct iree_tokenizer_bpe_backtrack_entry_t {
   // Vocabulary token ID.
   int32_t token_id;
   // Inclusive offset in the original segment.
   uint16_t start_byte;
-  // Exclusive offset; explicit because unknown omission can leave gaps.
+  // Exclusive offset in the original segment.
   uint16_t end_byte;
 } iree_tokenizer_bpe_backtrack_entry_t;
-
-static inline uint32_t iree_tokenizer_bpe_backtrack_entry_start_byte(
-    const iree_tokenizer_bpe_backtrack_entry_t* entry) {
-  return entry->start_byte;
-}
-
-static inline void iree_tokenizer_bpe_backtrack_entry_set(
-    iree_tokenizer_bpe_backtrack_entry_t* entry, int32_t token_id,
-    uint32_t start_byte, uint32_t end_byte) {
-  entry->token_id = token_id;
-  entry->start_byte = (uint16_t)start_byte;
-  entry->end_byte = (uint16_t)end_byte;
-}
 
 //===----------------------------------------------------------------------===//
 // Backtrack Tables (Model-Side)
@@ -166,30 +152,14 @@ typedef struct iree_tokenizer_bpe_model_t {
   // Byte offset of boundary-search bits from the state base.
   iree_host_size_t backtrack_bitfield_offset;
 
-  // Word cache capacity (power of 2, or 0 if disabled).
-  // Caching exploits Zipf's law: frequent words dominate token positions.
-  // Only useful with sufficient vocabulary diversity (>= 256 tokens).
-  iree_host_size_t cache_capacity;
-  // Hash mask, cache_capacity - 1, or zero when disabled.
-  iree_host_size_t cache_capacity_mask;
-  // Byte offset of word cache entries from the state base.
-  iree_host_size_t cache_offset;
+  // Byte offset of the word cache in each state, or zero if disabled.
+  iree_host_size_t word_cache_offset;
 
   // Number of cached canonical boundary validity results.
   iree_host_size_t pair_cache_capacity;
   // Byte offset of pair cache entries from the state base.
   iree_host_size_t pair_cache_offset;
 } iree_tokenizer_bpe_model_t;
-
-//===----------------------------------------------------------------------===//
-// Segment Context (State-Side)
-//===----------------------------------------------------------------------===//
-
-// Input origin retained while computed tokens wait for output credit.
-typedef struct iree_tokenizer_bpe_segment_context_t {
-  // Logical transformed-input offset of the segment.
-  iree_host_size_t base_offset;
-} iree_tokenizer_bpe_segment_context_t;
 
 //===----------------------------------------------------------------------===//
 // BPE State Structure
@@ -214,10 +184,10 @@ typedef struct iree_tokenizer_bpe_state_t {
   // Current encoding phase (see iree_tokenizer_bpe_phase_t).
   iree_tokenizer_bpe_phase_t phase;
 
-  // Origin used when finalizing computed output.
-  iree_tokenizer_bpe_segment_context_t segment;
+  // Transformed input origin of the tokens held under output backpressure.
+  iree_host_size_t segment_offset;
 
-  // Backtracking state (used in BACKTRACK/BACKTRACK_EMIT phases).
+  // Boundary search progress and any computed tokens awaiting output.
   iree_tokenizer_bpe_backtrack_state_t backtrack;
 
   // Reusable overflow storage owned by workspace_allocator; NULL before growth.
@@ -232,7 +202,7 @@ typedef struct iree_tokenizer_bpe_state_t {
   // Trailing buffers (accessed via model offsets):
   // - iree_tokenizer_bpe_backtrack_entry_t backtrack_stack[stack_capacity]
   // - uint64_t backtrack_bitfield[bitfield_capacity]
-  // - iree_tokenizer_bpe_cache_entry_t cache_entries[cache_capacity]
+  // - iree_tokenizer_bpe_word_cache_t (optional)
   // - iree_tokenizer_bpe_pair_cache_entry_t pair_cache[pair_cache_capacity]
 } iree_tokenizer_bpe_state_t;
 
@@ -276,79 +246,36 @@ static inline uint32_t iree_tokenizer_bpe_pair_cache_index(
 // Whole-Word Cache
 //===----------------------------------------------------------------------===//
 
-// Direct-mapped cache for repeated segment tokenization results.
-// Segments that produce the same byte sequence will hash to the same slot
-// and return cached token IDs, skipping all trie/backtracking work.
-//
-// Capacity is a power of 2 for fast modulo via bitmask. 512 entries provides
-// 60-68% hit rate on English prose and code (whitespace-segmented words follow
-// Zipf's law — a small set of frequent words dominates token positions).
+// Single-ID words of up to eight input bytes fit entirely in the index.
+// Other spellings and ID lists share a ring. Its capacity bounds both the
+// input length and the token count in a resident entry to 16 bits.
+#define IREE_TOKENIZER_BPE_WORD_INDEX_BITS 10
 
-#define IREE_TOKENIZER_BPE_CACHE_CAPACITY 512
+typedef struct iree_tokenizer_bpe_word_entry_t {
+  // First eight input bytes, padded with zeros for shorter words.
+  uint64_t prefix;
+  // Byte length of the complete segment, or zero for an empty slot.
+  uint16_t length;
+  // Number of output IDs, possibly zero after omitting unknown symbols.
+  uint16_t count;
+  // Single ID for an inline word, otherwise a logical byte position in data.
+  uint32_t value;
+} iree_tokenizer_bpe_word_entry_t;
 
-// Minimum vocabulary size for caching to be worthwhile. Below this threshold,
-// there aren't enough distinct token sequences for the direct-mapped cache to
-// achieve meaningful hit rates — the vocabulary simply can't produce the
-// variety of multi-token word tokenizations that caching accelerates.
-#define IREE_TOKENIZER_BPE_CACHE_MIN_VOCAB_SIZE 256
+typedef struct iree_tokenizer_bpe_word_cache_t {
+  // Direct-mapped slots. A hit always compares the entire spelling.
+  iree_tokenizer_bpe_word_entry_t
+      entries[1 << IREE_TOKENIZER_BPE_WORD_INDEX_BITS];
+  // Contiguous records of token IDs followed by input bytes beyond the prefix.
+  uint8_t data[8 * 1024];
+  // Exclusive logical end of the bytes written to the ring.
+  uint32_t end;
+} iree_tokenizer_bpe_word_cache_t;
 
-// Maximum segment byte length that can be cached. Segments longer than this
-// bypass the cache (they're rare enough not to affect overall hit rate).
-// 32 bytes covers identifiers and words up to the 99.9th percentile of
-// English prose and code (mean ~5 bytes, long identifiers ~20-30 bytes).
-#define IREE_TOKENIZER_BPE_CACHE_MAX_KEY_BYTES 32
-
-// Maximum token count per cached segment. Segments producing more tokens than
-// this are not cached (rare for natural language — most words produce 1-5
-// tokens, long/rare words up to ~10).
-#define IREE_TOKENIZER_BPE_CACHE_MAX_TOKENS 10
-
-typedef struct iree_tokenizer_bpe_cache_entry_t {
-  // Hash of segment bytes (0 = empty slot).
-  uint32_t key_hash;
-  // Byte length of the cached segment.
-  uint16_t key_length;
-  // Number of tokens produced for this segment.
-  uint16_t token_count;
-  // Exact input bytes used to disambiguate hash collisions.
-  uint8_t key[IREE_TOKENIZER_BPE_CACHE_MAX_KEY_BYTES];
-  // Cached output IDs, valid through token_count.
-  iree_tokenizer_token_id_t tokens[IREE_TOKENIZER_BPE_CACHE_MAX_TOKENS];
-} iree_tokenizer_bpe_cache_entry_t;
-// Size: 4 + 2 + 2 + 32 + 40 = 80 bytes per entry (1.25 cache lines).
-// Total: 512 * 80 = 40KB.
-
-// Word-at-a-time hash with Murmur3 finalizer for cache keys.
-// Processes 8 bytes per iteration (1 load + 1 XOR + 1 multiply), finishing
-// with the Murmur3 64-bit finalizer for thorough bit mixing. For a typical
-// 8-byte word this is ~7 ALU ops total vs FNV-1a's 16 per-byte ops.
-// Returns non-zero (0 is the empty-slot sentinel).
-static inline uint32_t iree_tokenizer_bpe_cache_hash(const uint8_t* data,
-                                                     iree_host_size_t length) {
-  uint64_t accumulator = length;
-  iree_host_size_t offset = 0;
-  // Process 8-byte chunks.
-  while (offset + 8 <= length) {
-    uint64_t word;
-    memcpy(&word, data + offset, 8);
-    accumulator ^= word;
-    accumulator *= 0x9E3779B97F4A7C15ULL;
-    offset += 8;
-  }
-  // Handle remaining 1-7 bytes.
-  if (offset < length) {
-    uint64_t tail = 0;
-    memcpy(&tail, data + offset, length - offset);
-    accumulator ^= tail;
-  }
-  // Murmur3 64-bit finalizer.
-  accumulator ^= accumulator >> 33;
-  accumulator *= 0xff51afd7ed558ccdULL;
-  accumulator ^= accumulator >> 33;
-  accumulator *= 0xc4ceb9fe1a85ec53ULL;
-  accumulator ^= accumulator >> 33;
-  uint32_t result = (uint32_t)accumulator;
-  return result ? result : 1;
+static inline void iree_tokenizer_bpe_word_cache_clear(
+    iree_tokenizer_bpe_word_cache_t* cache) {
+  memset(cache->entries, 0, sizeof(cache->entries));
+  cache->end = 0;
 }
 
 //===----------------------------------------------------------------------===//
@@ -369,11 +296,13 @@ static inline uint64_t* iree_tokenizer_bpe_state_backtrack_bitfield(
   return (uint64_t*)((uint8_t*)state + model->backtrack_bitfield_offset);
 }
 
-static inline iree_tokenizer_bpe_cache_entry_t* iree_tokenizer_bpe_state_cache(
-    iree_tokenizer_bpe_state_t* state,
-    const iree_tokenizer_bpe_model_t* model) {
-  return (iree_tokenizer_bpe_cache_entry_t*)((uint8_t*)state +
-                                             model->cache_offset);
+static inline iree_tokenizer_bpe_word_cache_t*
+iree_tokenizer_bpe_state_word_cache(iree_tokenizer_bpe_state_t* state,
+                                    const iree_tokenizer_bpe_model_t* model) {
+  return model->word_cache_offset
+             ? (iree_tokenizer_bpe_word_cache_t*)((uint8_t*)state +
+                                                  model->word_cache_offset)
+             : NULL;
 }
 
 static inline iree_tokenizer_bpe_pair_cache_entry_t*
@@ -381,61 +310,6 @@ iree_tokenizer_bpe_state_pair_cache(iree_tokenizer_bpe_state_t* state,
                                     const iree_tokenizer_bpe_model_t* model) {
   return (iree_tokenizer_bpe_pair_cache_entry_t*)((uint8_t*)state +
                                                   model->pair_cache_offset);
-}
-
-//===----------------------------------------------------------------------===//
-// Output Cursor
-//===----------------------------------------------------------------------===//
-
-// Tracks position and remaining capacity in the output buffer.
-// When offset_ptr is non-NULL, byte ranges are written for each emitted token.
-typedef struct iree_tokenizer_bpe_output_cursor_t {
-  iree_tokenizer_token_id_t* ptr;  // Next write position.
-  // Next offset write position (or NULL).
-  iree_tokenizer_offset_t* offset_ptr;
-  // Added to per-token byte positions.
-  iree_host_size_t segment_base_offset;
-  iree_host_size_t remaining;  // Slots available.
-} iree_tokenizer_bpe_output_cursor_t;
-
-// Creates an output cursor for a segment at |segment_base_offset| within the
-// transform buffer. Pass NULL for |offsets| to skip offset tracking.
-static inline iree_tokenizer_bpe_output_cursor_t
-iree_tokenizer_bpe_output_cursor_make(iree_tokenizer_token_id_t* base,
-                                      iree_tokenizer_offset_t* offsets,
-                                      iree_host_size_t segment_base_offset,
-                                      iree_host_size_t capacity) {
-  iree_tokenizer_bpe_output_cursor_t cursor = {base, offsets,
-                                               segment_base_offset, capacity};
-  return cursor;
-}
-
-// Returns the number of tokens written so far.
-static inline iree_host_size_t iree_tokenizer_bpe_output_cursor_count(
-    const iree_tokenizer_bpe_output_cursor_t* cursor,
-    const iree_tokenizer_token_id_t* base) {
-  return (iree_host_size_t)(cursor->ptr - base);
-}
-
-// Emits a token to the output buffer with its byte range within the segment.
-// The offset written is {segment_base_offset + start_byte,
-//                        segment_base_offset + end_byte}.
-// Returns false if buffer is full.
-static inline bool iree_tokenizer_bpe_emit(
-    iree_tokenizer_bpe_output_cursor_t* cursor,
-    iree_tokenizer_token_id_t token_id, uint32_t start_byte,
-    uint32_t end_byte) {
-  if (cursor->remaining == 0) {
-    return false;
-  }
-  *cursor->ptr++ = token_id;
-  if (cursor->offset_ptr) {
-    cursor->offset_ptr->start = cursor->segment_base_offset + start_byte;
-    cursor->offset_ptr->end = cursor->segment_base_offset + end_byte;
-    cursor->offset_ptr++;
-  }
-  --cursor->remaining;
-  return true;
 }
 
 //===----------------------------------------------------------------------===//
@@ -530,23 +404,6 @@ bool iree_tokenizer_bpe_backtrack_encode(
 iree_status_t iree_tokenizer_bpe_encode_symbols(
     const iree_tokenizer_bpe_model_t* model, iree_tokenizer_bpe_state_t* state,
     iree_string_view_t segment);
-
-//===----------------------------------------------------------------------===//
-// Word Cache (bpe_cache.c)
-//===----------------------------------------------------------------------===//
-
-// Attempts to serve a segment from the word cache.
-// Returns true if cache hit and all tokens emitted.
-bool iree_tokenizer_bpe_cache_lookup(
-    const iree_tokenizer_bpe_model_t* model, iree_tokenizer_bpe_state_t* state,
-    iree_string_view_t segment, iree_tokenizer_bpe_output_cursor_t* cursor);
-
-// Populates a word cache entry from the backtrack stack after encoding.
-void iree_tokenizer_bpe_cache_populate(
-    const iree_tokenizer_bpe_model_t* model, iree_tokenizer_bpe_state_t* state,
-    iree_string_view_t segment,
-    const iree_tokenizer_bpe_backtrack_entry_t* stack,
-    iree_host_size_t token_count);
 
 //===----------------------------------------------------------------------===//
 // Encoding State Machine (bpe_encode.c)

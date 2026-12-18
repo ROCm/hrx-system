@@ -41,6 +41,10 @@ class BpeBacktrackTest : public ::testing::Test {
   void CreateModel(
       ScopedVocabBuilder& builder,
       iree_tokenizer_bpe_flags_t flags = IREE_TOKENIZER_BPE_FLAG_NONE) {
+    // The word cache is disabled for vocabularies with fewer than 256 IDs.
+    if (flags & IREE_TOKENIZER_BPE_FLAG_ENABLE_WORD_CACHE) {
+      builder.AddToken(255, "?");
+    }
     vocab_ = ScopedVocab(builder.Build());
     iree_tokenizer_model_t* raw_model = nullptr;
     IREE_ASSERT_OK(iree_tokenizer_bpe_model_allocate(

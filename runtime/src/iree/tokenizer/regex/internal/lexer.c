@@ -418,53 +418,15 @@ static void iree_tokenizer_regex_lexer_parse_escape(
 // Character Class Handling
 //===----------------------------------------------------------------------===//
 
-// Compile a shorthand in isolation before taking its union with the class.
-// In particular, a complement applies only to this member of the class.
-// Non-ASCII codepoints use the pseudo-byte alphabet instead of the bitmap.
+// Union one complete set at a time. A complement applies only to its
+// shorthand, leaving the other members of the class intact.
 void iree_tokenizer_regex_class_add_shorthand(
     iree_tokenizer_regex_char_class_t* members,
     iree_tokenizer_regex_shorthand_t shorthand) {
-  iree_tokenizer_regex_char_class_t member = {0};
-  bool complement = false;
-  switch (shorthand) {
-    case IREE_TOKENIZER_UTIL_REGEX_SHORTHAND_d:
-    case IREE_TOKENIZER_UTIL_REGEX_SHORTHAND_D:
-      complement = shorthand == IREE_TOKENIZER_UTIL_REGEX_SHORTHAND_D;
-      for (int c = '0'; c <= '9'; ++c) {
-        iree_tokenizer_regex_class_add_ascii(&member, (uint8_t)c);
-      }
-      break;
-    case IREE_TOKENIZER_UTIL_REGEX_SHORTHAND_w:
-    case IREE_TOKENIZER_UTIL_REGEX_SHORTHAND_W:
-      complement = shorthand == IREE_TOKENIZER_UTIL_REGEX_SHORTHAND_W;
-      for (int c = 'a'; c <= 'z'; ++c) {
-        iree_tokenizer_regex_class_add_ascii(&member, (uint8_t)c);
-      }
-      for (int c = 'A'; c <= 'Z'; ++c) {
-        iree_tokenizer_regex_class_add_ascii(&member, (uint8_t)c);
-      }
-      for (int c = '0'; c <= '9'; ++c) {
-        iree_tokenizer_regex_class_add_ascii(&member, (uint8_t)c);
-      }
-      iree_tokenizer_regex_class_add_ascii(&member, '_');
-      break;
-    case IREE_TOKENIZER_UTIL_REGEX_SHORTHAND_s:
-    case IREE_TOKENIZER_UTIL_REGEX_SHORTHAND_S:
-      complement = shorthand == IREE_TOKENIZER_UTIL_REGEX_SHORTHAND_S;
-      iree_tokenizer_regex_class_add_ascii(&member, ' ');
-      for (int c = '\t'; c <= '\r'; ++c) {
-        iree_tokenizer_regex_class_add_ascii(&member, (uint8_t)c);
-      }
-      member.pseudo_mask =
-          IREE_UNICODE_CATEGORY_SEPARATOR |
-          (1u << (IREE_TOKENIZER_UTIL_REGEX_PSEUDO_NEL - 0x80));
-      break;
-  }
-  for (iree_host_size_t i = 0; i < IREE_ARRAYSIZE(member.ascii); ++i) {
-    members->ascii[i] |= complement ? ~member.ascii[i] : member.ascii[i];
-  }
+  members->ascii[0] |= iree_tokenizer_regex_shorthand_mask(shorthand, 0);
+  members->ascii[1] |= iree_tokenizer_regex_shorthand_mask(shorthand, 1);
   members->pseudo_mask |=
-      complement ? (uint8_t)~member.pseudo_mask : member.pseudo_mask;
+      (uint8_t)iree_tokenizer_regex_shorthand_mask(shorthand, 2);
 }
 
 // Read one range endpoint. Punctuation in a class can also be escaped

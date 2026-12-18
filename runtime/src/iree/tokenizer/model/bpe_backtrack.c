@@ -142,9 +142,11 @@ bool iree_tokenizer_bpe_backtrack_encode(
           iree_tokenizer_bpe_cached_pair(
               model, state, stack[count - 1].token_id, candidate.token_id);
       if (pair_matches && iree_tokenizer_bpe_bitfield_is_set(bitfield, end)) {
-        iree_tokenizer_bpe_backtrack_entry_set(
-            &stack[count++], candidate.token_id, (uint32_t)position,
-            (uint32_t)end);
+        stack[count++] = (iree_tokenizer_bpe_backtrack_entry_t){
+            .token_id = candidate.token_id,
+            .start_byte = (uint16_t)position,
+            .end_byte = (uint16_t)end,
+        };
         position = end;
         accepted = true;
         break;
@@ -157,7 +159,7 @@ bool iree_tokenizer_bpe_backtrack_encode(
                                         position);
       if (count) {
         --count;
-        position = iree_tokenizer_bpe_backtrack_entry_start_byte(&stack[count]);
+        position = stack[count].start_byte;
         candidate.token_id = stack[count].token_id;
         candidate.length = stack[count].end_byte - stack[count].start_byte;
         continue;

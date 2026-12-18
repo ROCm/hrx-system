@@ -69,18 +69,11 @@ iree_status_t iree_tokenizer_bpe_model_allocate(
   model->backtrack_bitfield_capacity =
       iree_host_size_ceil_div(model->max_backtrack_segment_bytes + 1, 64);
 
-  // Word cache: only allocate when the caller has signaled that the
-  // pre-tokenizer produces word-level segments (ENABLE_WORD_CACHE flag).
-  // Long unsplit inputs exceed its key size. The cache exploits Zipf's law
-  // which only applies with sufficient vocabulary diversity (>= 256 tokens).
-  if (iree_any_bit_set(flags, IREE_TOKENIZER_BPE_FLAG_ENABLE_WORD_CACHE) &&
-      capacity >= IREE_TOKENIZER_BPE_CACHE_MIN_VOCAB_SIZE) {
-    model->cache_capacity = IREE_TOKENIZER_BPE_CACHE_CAPACITY;
-  } else {
-    model->cache_capacity = 0;
-  }
-  model->cache_capacity_mask =
-      model->cache_capacity > 0 ? model->cache_capacity - 1 : 0;
+  // Reserve the word cache only for models that split the input into
+  // reusable segments and have at least a byte alphabet's worth of IDs.
+  const bool has_word_cache =
+      iree_any_bit_set(flags, IREE_TOKENIZER_BPE_FLAG_ENABLE_WORD_CACHE) &&
+      capacity >= 256;
 
   // Pair validation cache: always enabled for the backtracking path.
   // Memoizes exact boundary validity for both accepted and rejected pairs.
@@ -100,8 +93,8 @@ iree_status_t iree_tokenizer_bpe_model_allocate(
                         &model->backtrack_stack_offset),
       IREE_STRUCT_FIELD(model->backtrack_bitfield_capacity, uint64_t,
                         &model->backtrack_bitfield_offset),
-      IREE_STRUCT_FIELD(model->cache_capacity, iree_tokenizer_bpe_cache_entry_t,
-                        &model->cache_offset),
+      IREE_STRUCT_FIELD(has_word_cache, iree_tokenizer_bpe_word_cache_t,
+                        has_word_cache ? &model->word_cache_offset : NULL),
       IREE_STRUCT_FIELD(model->pair_cache_capacity,
                         iree_tokenizer_bpe_pair_cache_entry_t,
                         &model->pair_cache_offset));
@@ -202,10 +195,10 @@ static void iree_tokenizer_bpe_state_initialize(
           ? UINT64_MAX
           : ((uint64_t)1 << model->backtrack_bitfield_capacity) - 1;
 
-  // Zero the word cache so key_hash == 0 correctly marks empty slots.
-  if (model->cache_capacity > 0) {
-    memset(iree_tokenizer_bpe_state_cache(state, model), 0,
-           model->cache_capacity * sizeof(iree_tokenizer_bpe_cache_entry_t));
+  iree_tokenizer_bpe_word_cache_t* cache =
+      iree_tokenizer_bpe_state_word_cache(state, model);
+  if (cache) {
+    iree_tokenizer_bpe_word_cache_clear(cache);
   }
 
   // Initialize pair validation cache: set all entries to empty (0xFF bytes).

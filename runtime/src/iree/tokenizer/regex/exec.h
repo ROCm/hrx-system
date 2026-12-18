@@ -230,7 +230,8 @@ enum iree_tokenizer_regex_lookahead_type_e {
 };
 typedef uint8_t iree_tokenizer_regex_lookahead_type_t;
 
-// Shorthand class identifiers for LOOKAHEAD_NEG_SHORTHAND.
+// Shorthand class identifiers for LOOKAHEAD_NEG_SHORTHAND. Each positive
+// class and its complement differ only in the low bit.
 typedef enum iree_tokenizer_regex_shorthand_e {
   IREE_TOKENIZER_UTIL_REGEX_SHORTHAND_s = 0,  // \s - whitespace
   IREE_TOKENIZER_UTIL_REGEX_SHORTHAND_S = 1,  // \S - non-whitespace
@@ -239,6 +240,12 @@ typedef enum iree_tokenizer_regex_shorthand_e {
   IREE_TOKENIZER_UTIL_REGEX_SHORTHAND_w = 4,  // \w - word character
   IREE_TOKENIZER_UTIL_REGEX_SHORTHAND_W = 5,  // \W - non-word character
 } iree_tokenizer_regex_shorthand_t;
+
+// Membership mask for 64 consecutive DFA columns of a shorthand class.
+// Words 0 and 1 cover ASCII. The low eight bits of word 2 cover the
+// pseudo-bytes. Both consuming edges and lookahead use these sets.
+uint64_t iree_tokenizer_regex_shorthand_mask(
+    iree_tokenizer_regex_shorthand_t shorthand, uint8_t word);
 
 // Lower branch indices have priority. The sentinel sorts after every branch.
 #define IREE_TOKENIZER_UTIL_REGEX_NO_BRANCH UINT8_MAX
@@ -370,11 +377,12 @@ static inline bool iree_tokenizer_regex_cursor_has_pending(
 //   iree_tokenizer_regex_exec_state_t state;
 //   iree_tokenizer_regex_exec_initialize(&state, &dfa);
 //   while (more_chunks) {
-//     iree_tokenizer_regex_exec_feed(&dfa, &state, chunk, offset, stride, cb,
-//     ud); offset += chunk.data_length;
+//     IREE_RETURN_IF_ERROR(iree_tokenizer_regex_exec_feed(
+//         &dfa, &state, chunk, offset, callback, user_data));
+//     offset += chunk.size;
 //   }
-//   iree_tokenizer_regex_exec_finalize(&dfa, &state, total_length,
-//                                     iree_string_view_empty(), cb, ud);
+//   IREE_RETURN_IF_ERROR(iree_tokenizer_regex_exec_finalize(
+//       &dfa, &state, offset, iree_string_view_empty(), callback, user_data));
 //
 // Cross-Chunk Backtracking:
 //   The executor implements leftmost-longest matching, which requires trying
@@ -411,76 +419,6 @@ static inline bool iree_tokenizer_regex_exec_has_pending(
     const iree_tokenizer_regex_exec_state_t* state) {
   return iree_tokenizer_regex_cursor_has_pending(&state->cursor);
 }
-
-//===----------------------------------------------------------------------===//
-// Stride (DFA execution acceleration)
-//===----------------------------------------------------------------------===//
-
-// Precomputed stride data, derived from the DFA transition table at load time.
-// Enables the regex executor to take larger strides through ASCII input by
-// skipping per-byte bookkeeping for boring states and scanning entire runs
-// for self-loop states.
-//
-// A state is "boring" when it cannot accept and the highest-priority
-// branch remains live. Entering it cannot commit a match.
-//
-// Single slab allocation using IREE_STRUCT_LAYOUT:
-//   [iree_tokenizer_regex_stride_t header]
-//   [boring_bitmap: ceil(num_states/8) bytes]
-//   [self_loop_category: num_states bytes]
-typedef struct iree_tokenizer_regex_stride_t {
-  // Byte equivalence classes for ASCII (0x00-0x7F only).
-  // Bytes with identical transition columns across ALL states get the same
-  // category. Max 128 categories (one per ASCII byte in worst case, but
-  // typically 8-15 for tokenizer patterns).
-  uint8_t category_table[128];
-  uint8_t category_count;  // Number of distinct categories.
-  uint16_t num_states;
-
-  // Offsets into trailing slab (from start of this struct).
-  iree_host_size_t boring_bitmap_offset;       // -> uint8_t[ceil(num_states/8)]
-  iree_host_size_t self_loop_category_offset;  // -> uint8_t[num_states]
-} iree_tokenizer_regex_stride_t;
-
-// Returns the boring bitmap from a stride struct.
-static inline const uint8_t* iree_tokenizer_regex_stride_boring_bitmap(
-    const iree_tokenizer_regex_stride_t* stride) {
-  return (const uint8_t*)((uintptr_t)stride + stride->boring_bitmap_offset);
-}
-
-// Returns true if the given state is "boring" (safe for stride fast path).
-static inline bool iree_tokenizer_regex_stride_is_boring(
-    const iree_tokenizer_regex_stride_t* stride, uint16_t state) {
-  const uint8_t* bitmap = iree_tokenizer_regex_stride_boring_bitmap(stride);
-  return (bitmap[state / 8] & (1 << (state % 8))) != 0;
-}
-
-// Returns the self-loop category for a state, or 0xFF if no self-loop.
-// A self-loop category C means: for all ASCII bytes in category C,
-// the dense transition returns to the same state.
-static inline uint8_t iree_tokenizer_regex_stride_self_loop_category(
-    const iree_tokenizer_regex_stride_t* stride, uint16_t state) {
-  const uint8_t* table =
-      (const uint8_t*)((uintptr_t)stride + stride->self_loop_category_offset);
-  return table[state];
-}
-
-// Allocates and computes stride acceleration data for a loaded DFA.
-//
-// Analyzes the DFA transition table to compute byte equivalence classes,
-// boring state bitmap, and self-loop categories. The resulting stride is
-// passed to exec_feed() to accelerate ASCII-heavy execution.
-//
-// |dfa| is the loaded DFA (must remain valid for the lifetime of the stride).
-// |allocator| is used for the single slab allocation.
-// |out_stride| receives the allocated stride (caller must free).
-iree_status_t iree_tokenizer_regex_stride_allocate(
-    const iree_tokenizer_regex_dfa_t* dfa, iree_allocator_t allocator,
-    iree_tokenizer_regex_stride_t** out_stride);
-
-// Frees stride resources.
-void iree_tokenizer_regex_stride_free(iree_tokenizer_regex_stride_t* stride,
-                                      iree_allocator_t allocator);
 
 //===----------------------------------------------------------------------===//
 // Split Behavior (for pre-tokenization)
@@ -640,7 +578,6 @@ iree_status_t iree_tokenizer_regex_cursor_advance(
     const iree_tokenizer_regex_dfa_t* dfa,
     iree_tokenizer_regex_cursor_t* cursor, iree_string_view_t input,
     iree_host_size_t base_offset, iree_host_size_t scanned_prefix, bool final,
-    const iree_tokenizer_regex_stride_t* stride,
     iree_tokenizer_regex_match_callback_fn_t callback, void* user_data);
 
 // Initializes execution state for a new matching session.
@@ -667,7 +604,6 @@ void iree_tokenizer_regex_exec_initialize(
 // |chunk| is UTF-8 text to process. Multi-byte sequences must not be split
 //         across chunks (callers handle UTF-8 boundary buffering).
 // |base_offset| is the byte offset of this chunk in the overall stream.
-// |stride| is optional precomputed acceleration data (NULL to disable).
 // |callback| is invoked for each complete match found (may be NULL).
 // |user_data| is passed to the callback.
 //
@@ -676,7 +612,7 @@ void iree_tokenizer_regex_exec_initialize(
 iree_status_t iree_tokenizer_regex_exec_feed(
     const iree_tokenizer_regex_dfa_t* dfa,
     iree_tokenizer_regex_exec_state_t* state, iree_string_view_t chunk,
-    iree_host_size_t base_offset, const iree_tokenizer_regex_stride_t* stride,
+    iree_host_size_t base_offset,
     iree_tokenizer_regex_match_callback_fn_t callback, void* user_data);
 
 // Finalizes execution, flushing any pending match at end of input.

@@ -30,8 +30,6 @@ typedef struct iree_tokenizer_segmenter_split_t {
     struct {
       // Borrows the compiled tables in dfa_data.
       iree_tokenizer_regex_dfa_t dfa;
-      // Accelerator for ASCII runs.
-      iree_tokenizer_regex_stride_t* stride;
       // Owned compiled tables.
       uint8_t* dfa_data;
     } regex;
@@ -150,8 +148,7 @@ static iree_status_t iree_tokenizer_split_scan(
   const iree_host_size_t prefix = delivery->scan_end - delivery->input_base;
   iree_status_t status = iree_tokenizer_regex_cursor_advance(
       &segmenter->regex.dfa, &state->regex, input, delivery->input_base, prefix,
-      final, segmenter->regex.stride, iree_tokenizer_split_match_callback,
-      emitter);
+      final, iree_tokenizer_split_match_callback, emitter);
   if (iree_status_is_resource_exhausted(status)) {
     iree_status_ignore(status);
     delivery->suspended = true;
@@ -192,26 +189,18 @@ iree_status_t iree_tokenizer_segmenter_split_allocate(
       z0,
       iree_allocator_malloc(allocator, sizeof(*segmenter), (void**)&segmenter));
 
-  // Borrow the DFA until the segmenter can take ownership of its storage.
-  iree_status_t status = iree_tokenizer_regex_stride_allocate(
-      &dfa, allocator, &segmenter->regex.stride);
-
-  if (iree_status_is_ok(status)) {
-    iree_tokenizer_segmenter_initialize(
-        &segmenter->base, &iree_tokenizer_segmenter_split_vtable,
-        sizeof(iree_tokenizer_segmenter_split_state_t));
-    segmenter->allocator = allocator;
-    segmenter->behavior = behavior;
-    segmenter->invert = invert;
-    segmenter->is_literal = false;
-    segmenter->regex.dfa = dfa;
-    segmenter->regex.dfa_data = dfa_data;
-    *out_segmenter = &segmenter->base;
-  } else {
-    iree_allocator_free(allocator, segmenter);
-  }
+  iree_tokenizer_segmenter_initialize(
+      &segmenter->base, &iree_tokenizer_segmenter_split_vtable,
+      sizeof(iree_tokenizer_segmenter_split_state_t));
+  segmenter->allocator = allocator;
+  segmenter->behavior = behavior;
+  segmenter->invert = invert;
+  segmenter->is_literal = false;
+  segmenter->regex.dfa = dfa;
+  segmenter->regex.dfa_data = dfa_data;
+  *out_segmenter = &segmenter->base;
   IREE_TRACE_ZONE_END(z0);
-  return status;
+  return iree_ok_status();
 }
 
 iree_status_t iree_tokenizer_segmenter_split_literal_allocate(
@@ -275,7 +264,6 @@ static void iree_tokenizer_segmenter_split_destroy(
       (iree_tokenizer_segmenter_split_t*)segmenter;
   iree_allocator_t allocator = self->allocator;
   if (!self->is_literal) {
-    iree_tokenizer_regex_stride_free(self->regex.stride, allocator);
     iree_allocator_free(allocator, self->regex.dfa_data);
   }
   iree_allocator_free(allocator, self);
