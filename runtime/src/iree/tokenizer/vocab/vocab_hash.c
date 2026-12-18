@@ -27,7 +27,6 @@
 
 // CRC32C hash using SSE4.2 hardware instructions.
 // Processes 8 bytes at a time for maximum throughput.
-// Returns non-zero hash (0 is reserved for empty slots).
 #if defined(IREE_COMPILER_MSVC)
 static inline uint32_t iree_tokenizer_hash(iree_string_view_t text) {
 #else
@@ -66,20 +65,19 @@ __attribute__((target("sse4.2"))) static inline uint32_t iree_tokenizer_hash(
     length--;
   }
 
-  return crc ? crc : 1;  // Ensure non-zero.
+  return crc;
 }
 
 #else  // !IREE_TOKENIZER_HAS_CRC32C
 
 // FNV-1a fallback hash function for platforms without CRC32C.
-// Returns non-zero hash (0 is reserved for empty slots).
 static inline uint32_t iree_tokenizer_hash(iree_string_view_t text) {
   uint32_t hash = 2166136261u;  // FNV offset basis.
   for (iree_host_size_t i = 0; i < text.size; ++i) {
     hash ^= (uint8_t)text.data[i];
     hash *= 16777619u;  // FNV prime.
   }
-  return hash ? hash : 1;  // Ensure non-zero.
+  return hash;
 }
 
 #endif  // IREE_TOKENIZER_HAS_CRC32C
@@ -88,69 +86,30 @@ static inline uint32_t iree_tokenizer_hash(iree_string_view_t text) {
 // Internal Types
 //===----------------------------------------------------------------------===//
 
-// Hash slot: stores hash and token ID for linear probing.
-typedef struct iree_tokenizer_vocab_hash_slot_t {
-  uint32_t hash;  // 0 = empty slot.
-  // Token ID (index into token array).
-  int32_t token_id;
-} iree_tokenizer_vocab_hash_slot_t;
-
 struct iree_tokenizer_vocab_hash_t {
+  // Owns standalone tables. Embedded indices borrow their storage.
   iree_allocator_t allocator;
-  const iree_tokenizer_token_t* tokens;      // Reference to token array.
-  iree_host_size_t token_count;              // Number of tokens in array.
-  iree_const_byte_span_t string_table;       // Reference to string data.
-  iree_host_size_t slot_count;               // Power of 2.
-  iree_host_size_t slot_mask;                // slot_count - 1.
-  iree_tokenizer_vocab_hash_slot_t slots[];  // Flexible array member.
+  // Borrowed ID-indexed token records.
+  const iree_tokenizer_token_t* tokens;
+  // Borrowed spelling bytes referenced by the records.
+  const char* string_data;
+  // Power-of-two slot count minus one, sized by the number of occupied IDs.
+  iree_host_size_t slot_mask;
+  // Low bits sufficient for every ID and one reserved value, including gaps.
+  uint32_t id_mask;
+  // High hash bits and low ID bits. UINT32_MAX is always an empty slot.
+  uint32_t slots[];
 };
 
-//===----------------------------------------------------------------------===//
-// Internal Helpers
-//===----------------------------------------------------------------------===//
-
-// Calculates the slot count for a hash table with the given parameters.
-// Returns 0 if the calculation would overflow.
-static iree_host_size_t iree_tokenizer_vocab_hash_slot_count(
-    iree_host_size_t token_count, uint8_t load_percent) {
-  // Clamp load_percent to valid range.
-  // Maximum 90% to guarantee at least 10% empty slots for linear probing.
-  if (load_percent == 0) {
-    load_percent = 1;
-  }
-  if (load_percent > 90) {
-    load_percent = 90;
-  }
-
-  // slot_count = ceil(token_count * 100 / load_percent), rounded to power of 2.
-  // Use 64-bit arithmetic to prevent overflow for large vocabs.
-  uint64_t min_slots_64 =
-      ((uint64_t)token_count * 100 + load_percent - 1) / load_percent;
-  if (min_slots_64 > (uint64_t)IREE_HOST_SIZE_MAX / 2) {
-    return 0;  // Overflow.
-  }
-  iree_host_size_t slot_count =
-      (iree_host_size_t)iree_math_round_up_to_pow2_u64(min_slots_64);
-  return slot_count < 4 ? 4 : slot_count;
-}
-
-// Gets the string view for a token from the string table.
-// Returns empty string view if token's offset/length exceeds string table
-// bounds.
 static inline iree_string_view_t iree_tokenizer_token_string(
-    const iree_tokenizer_token_t* token, iree_const_byte_span_t string_table) {
-  // Use subtraction-based bounds check to prevent overflow bypass.
-  if (token->string_offset > string_table.data_length ||
-      token->string_length > string_table.data_length - token->string_offset) {
-    return iree_string_view_empty();
-  }
-  return iree_make_string_view(
-      (const char*)string_table.data + token->string_offset,
-      token->string_length);
+    const iree_tokenizer_vocab_hash_t* hash, iree_host_size_t id) {
+  const iree_tokenizer_token_t* token = &hash->tokens[id];
+  return iree_make_string_view(hash->string_data + token->string_offset,
+                               token->string_length);
 }
 
 //===----------------------------------------------------------------------===//
-// Storage Size / Initialize / Deinitialize
+// Embedded Storage
 //===----------------------------------------------------------------------===//
 
 iree_status_t iree_tokenizer_vocab_hash_storage_size(
@@ -158,71 +117,59 @@ iree_status_t iree_tokenizer_vocab_hash_storage_size(
     iree_host_size_t* out_size) {
   IREE_ASSERT_ARGUMENT(out_size);
   *out_size = 0;
-  iree_host_size_t slot_count =
-      iree_tokenizer_vocab_hash_slot_count(token_count, load_percent);
-  if (slot_count == 0) {
+  if (token_count > (uint32_t)INT32_MAX + 1u) {
     return iree_make_status(IREE_STATUS_OUT_OF_RANGE,
-                            "hash table slot count overflow");
+                            "token count exceeds the ID range");
   }
-  if (!iree_host_size_checked_mul_add(
-          sizeof(iree_tokenizer_vocab_hash_t), slot_count,
-          sizeof(iree_tokenizer_vocab_hash_slot_t), out_size)) {
+  // Leave at least 10% of the slots empty to terminate every probe chain.
+  load_percent = iree_min(90, iree_max(1, load_percent));
+  uint64_t min_slots =
+      ((uint64_t)token_count * 100 + load_percent - 1) / load_percent;
+  uint64_t slot_count = iree_math_round_up_to_pow2_u64(iree_max(4u, min_slots));
+  if (slot_count > IREE_HOST_SIZE_MAX / sizeof(uint32_t) ||
+      !iree_host_size_checked_mul_add(sizeof(iree_tokenizer_vocab_hash_t),
+                                      (iree_host_size_t)slot_count,
+                                      sizeof(uint32_t), out_size)) {
     return iree_make_status(IREE_STATUS_OUT_OF_RANGE,
                             "hash table storage size overflow");
   }
   return iree_ok_status();
 }
 
-void iree_tokenizer_vocab_hash_initialize(
-    const iree_tokenizer_token_t* tokens, iree_host_size_t token_count,
-    iree_const_byte_span_t string_table, uint8_t load_percent,
-    iree_tokenizer_vocab_hash_t* out_hash) {
+iree_tokenizer_vocab_hash_t* iree_tokenizer_vocab_hash_initialize(
+    const iree_tokenizer_token_t* tokens, iree_host_size_t id_count,
+    iree_const_byte_span_t string_table, iree_byte_span_t storage) {
   IREE_TRACE_ZONE_BEGIN(z0);
-  IREE_ASSERT_ARGUMENT(out_hash);
-
-  iree_host_size_t slot_count =
-      iree_tokenizer_vocab_hash_slot_count(token_count, load_percent);
-  iree_host_size_t slot_mask = slot_count - 1;
-
-  // Initialize header. Null allocator indicates embedded storage.
-  out_hash->allocator = iree_allocator_null();
-  out_hash->tokens = tokens;
-  out_hash->token_count = token_count;
-  out_hash->string_table = string_table;
-  out_hash->slot_count = slot_count;
-  out_hash->slot_mask = slot_mask;
-
-  // Zero all slots (hash=0 means empty).
-  memset(out_hash->slots, 0,
-         slot_count * sizeof(iree_tokenizer_vocab_hash_slot_t));
+  iree_tokenizer_vocab_hash_t* hash =
+      (iree_tokenizer_vocab_hash_t*)storage.data;
+  hash->allocator = iree_allocator_null();
+  hash->tokens = tokens;
+  hash->string_data = string_table.data ? (const char*)string_table.data : "";
+  iree_host_size_t slot_bytes = storage.data_length - sizeof(*hash);
+  hash->slot_mask = slot_bytes / sizeof(uint32_t) - 1;
+  // Include id_count itself so that all-ones low bits can never name a
+  // token, even when a dense vocabulary has exactly a power of two IDs.
+  hash->id_mask =
+      (uint32_t)(iree_math_round_up_to_pow2_u64((uint64_t)id_count + 1) - 1);
+  memset(hash->slots, 0xFF, slot_bytes);
 
   // Insert all tokens (skip UNUSED gap slots in sparse vocabs).
-  for (iree_host_size_t i = 0; i < token_count; ++i) {
+  for (iree_host_size_t i = 0; i < id_count; ++i) {
     if (iree_any_bit_set(tokens[i].attributes,
                          IREE_TOKENIZER_TOKEN_ATTR_UNUSED)) {
       continue;
     }
-    iree_string_view_t token_string =
-        iree_tokenizer_token_string(&tokens[i], string_table);
-    uint32_t h = iree_tokenizer_hash(token_string);
-    iree_host_size_t slot_index = h & slot_mask;
+    uint32_t h = iree_tokenizer_hash(iree_tokenizer_token_string(hash, i));
+    iree_host_size_t slot_index = h & hash->slot_mask;
 
     // Linear probe to find empty slot.
-    while (out_hash->slots[slot_index].hash != 0) {
-      slot_index = (slot_index + 1) & slot_mask;
+    while (hash->slots[slot_index] != UINT32_MAX) {
+      slot_index = (slot_index + 1) & hash->slot_mask;
     }
-
-    out_hash->slots[slot_index].hash = h;
-    out_hash->slots[slot_index].token_id = (int32_t)i;
+    hash->slots[slot_index] = (h & ~hash->id_mask) | (uint32_t)i;
   }
   IREE_TRACE_ZONE_END(z0);
-}
-
-void iree_tokenizer_vocab_hash_deinitialize(iree_tokenizer_vocab_hash_t* hash) {
-  IREE_TRACE_ZONE_BEGIN(z0);
-  IREE_ASSERT_ARGUMENT(hash);
-  (void)hash;
-  IREE_TRACE_ZONE_END(z0);
+  return hash;
 }
 
 //===----------------------------------------------------------------------===//
@@ -230,29 +177,51 @@ void iree_tokenizer_vocab_hash_deinitialize(iree_tokenizer_vocab_hash_t* hash) {
 //===----------------------------------------------------------------------===//
 
 iree_status_t iree_tokenizer_vocab_hash_build(
-    const iree_tokenizer_token_t* tokens, iree_host_size_t token_count,
+    const iree_tokenizer_token_t* tokens, iree_host_size_t id_count,
     iree_const_byte_span_t string_table, uint8_t load_percent,
     iree_allocator_t allocator, iree_tokenizer_vocab_hash_t** out_hash) {
   IREE_ASSERT_ARGUMENT(out_hash);
   *out_hash = NULL;
   IREE_TRACE_ZONE_BEGIN(z0);
 
-  // Calculate storage size.
+  if (id_count > (uint32_t)INT32_MAX + 1u) {
+    IREE_RETURN_AND_END_ZONE(
+        z0, iree_make_status(IREE_STATUS_OUT_OF_RANGE,
+                             "token count exceeds the ID range"));
+  }
+
+  // Standalone tables borrow caller-supplied records. Check their spelling
+  // ranges once and count only occupied slots, as the vocabulary builder does.
+  iree_host_size_t token_count = 0;
+  iree_status_t status = iree_ok_status();
+  for (iree_host_size_t i = 0; i < id_count; ++i) {
+    const iree_tokenizer_token_t* token = &tokens[i];
+    if (iree_any_bit_set(token->attributes, IREE_TOKENIZER_TOKEN_ATTR_UNUSED)) {
+      continue;
+    }
+    if (token->string_offset > string_table.data_length ||
+        token->string_length >
+            string_table.data_length - token->string_offset) {
+      status =
+          iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                           "token %" PRIhsz " exceeds the string table", i);
+      break;
+    }
+    ++token_count;
+  }
+  IREE_RETURN_AND_END_ZONE_IF_ERROR(z0, status);
+
   iree_host_size_t storage_size = 0;
   IREE_RETURN_AND_END_ZONE_IF_ERROR(
       z0, iree_tokenizer_vocab_hash_storage_size(token_count, load_percent,
                                                  &storage_size));
 
-  // Allocate hash table.
-  iree_tokenizer_vocab_hash_t* hash = NULL;
-  IREE_RETURN_AND_END_ZONE_IF_ERROR(
-      z0, iree_allocator_malloc(allocator, storage_size, (void**)&hash));
-
-  // Initialize hash table.
-  iree_tokenizer_vocab_hash_initialize(tokens, token_count, string_table,
-                                       load_percent, hash);
-
-  // Set allocator for standalone allocation (initialize sets null).
+  void* storage = NULL;
+  IREE_RETURN_AND_END_ZONE_IF_ERROR(z0, iree_allocator_malloc_uninitialized(
+                                            allocator, storage_size, &storage));
+  iree_tokenizer_vocab_hash_t* hash = iree_tokenizer_vocab_hash_initialize(
+      tokens, id_count, string_table,
+      iree_make_byte_span(storage, storage_size));
   hash->allocator = allocator;
 
   *out_hash = hash;
@@ -265,9 +234,7 @@ void iree_tokenizer_vocab_hash_free(iree_tokenizer_vocab_hash_t* hash) {
     return;
   }
   IREE_TRACE_ZONE_BEGIN(z0);
-  iree_allocator_t allocator = hash->allocator;
-  iree_tokenizer_vocab_hash_deinitialize(hash);
-  iree_allocator_free(allocator, hash);
+  iree_allocator_free(hash->allocator, hash);
   IREE_TRACE_ZONE_END(z0);
 }
 
@@ -277,33 +244,24 @@ void iree_tokenizer_vocab_hash_free(iree_tokenizer_vocab_hash_t* hash) {
 
 int32_t iree_tokenizer_vocab_hash_lookup(
     const iree_tokenizer_vocab_hash_t* hash, iree_string_view_t text) {
-  if (!hash || !hash->tokens) {
+  if (!hash) {
     return -1;
   }
 
   uint32_t h = iree_tokenizer_hash(text);
   iree_host_size_t slot_index = h & hash->slot_mask;
 
-  // Linear probe until we find matching hash or empty slot.
-  // Probe limit guards against infinite loops on corrupted hash tables.
-  iree_host_size_t probes = 0;
-  while (hash->slots[slot_index].hash != 0 && probes < hash->slot_count) {
-    if (hash->slots[slot_index].hash == h) {
-      // Hash matches, verify string.
-      int32_t token_id = hash->slots[slot_index].token_id;
-      // Bounds check: token_id must be valid index into token array.
-      if (token_id < 0 || (iree_host_size_t)token_id >= hash->token_count) {
-        return -1;
-      }
-      iree_string_view_t token_string = iree_tokenizer_token_string(
-          &hash->tokens[token_id], hash->string_table);
-      if (token_string.size == text.size &&
-          iree_string_view_equal(token_string, text)) {
-        return token_id;
+  // Reject hash mismatches without fetching a token. The full spelling
+  // decides equality, even when the ID range leaves very few hash bits.
+  uint32_t slot;
+  while ((slot = hash->slots[slot_index]) != UINT32_MAX) {
+    if (((slot ^ h) & ~hash->id_mask) == 0) {
+      uint32_t id = slot & hash->id_mask;
+      if (iree_string_view_equal(iree_tokenizer_token_string(hash, id), text)) {
+        return (int32_t)id;
       }
     }
     slot_index = (slot_index + 1) & hash->slot_mask;
-    ++probes;
   }
 
   return -1;  // Not found.

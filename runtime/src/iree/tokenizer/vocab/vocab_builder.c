@@ -638,9 +638,10 @@ iree_status_t iree_tokenizer_vocab_builder_seal_tokens(
   // hash.
   iree_host_size_t hash_storage_size = 0;
   IREE_RETURN_AND_END_ZONE_IF_ERROR(
-      z0, iree_tokenizer_vocab_hash_storage_size(
-              array_size, IREE_TOKENIZER_VOCAB_HASH_DEFAULT_LOAD_PERCENT,
-              &hash_storage_size));
+      z0,
+      iree_tokenizer_vocab_hash_storage_size(
+          builder->token_count, IREE_TOKENIZER_VOCAB_HASH_DEFAULT_LOAD_PERCENT,
+          &hash_storage_size));
   iree_host_size_t total_size = 0;
   iree_host_size_t hash_offset = 0;
   IREE_RETURN_AND_END_ZONE_IF_ERROR(
@@ -662,15 +663,12 @@ iree_status_t iree_tokenizer_vocab_builder_seal_tokens(
     return status;
   }
   builder->sealed_vocab = (iree_tokenizer_vocab_t*)slab;
-  builder->lookup_hash =
-      (iree_tokenizer_vocab_hash_t*)((uint8_t*)slab + hash_offset);
   builder->sealed_max_token_id = max_token_id;
 
-  iree_const_byte_span_t string_span = {builder->string_data,
-                                        builder->string_size};
-  iree_tokenizer_vocab_hash_initialize(
-      builder->tokens, array_size, string_span,
-      IREE_TOKENIZER_VOCAB_HASH_DEFAULT_LOAD_PERCENT, builder->lookup_hash);
+  builder->lookup_hash = iree_tokenizer_vocab_hash_initialize(
+      builder->tokens, array_size,
+      iree_make_const_byte_span(builder->string_data, builder->string_size),
+      iree_make_byte_span((uint8_t*)slab + hash_offset, hash_storage_size));
 
   IREE_TRACE_ZONE_END(z0);
   return iree_ok_status();

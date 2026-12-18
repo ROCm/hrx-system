@@ -108,6 +108,50 @@ TEST(VocabHashTest, EmptyStringToken) {
   iree_tokenizer_vocab_hash_free(hash);
 }
 
+TEST(VocabHashTest, SparseIdsWithCollidingFingerprints) {
+  // With eight slots and 64 IDs, the first pair shares both the initial
+  // slot and the CRC32C fingerprint. The second pair does so with FNV-1a.
+  std::vector<iree_tokenizer_token_t> tokens;
+  auto table =
+      BuildStringTable({"paygrade", "cementer", "uplink", "calvin"}, &tokens);
+  iree_tokenizer_token_t gap = {
+      .string_offset = 0,
+      .string_length = 0,
+      .attributes = IREE_TOKENIZER_TOKEN_ATTR_UNUSED,
+  };
+  tokens.resize(63, gap);
+  // CRC32C of the empty spelling is all ones. The last ID in a power-of-two
+  // range must still be distinguishable from an empty slot.
+  tokens.emplace_back();
+
+  iree_tokenizer_vocab_hash_t* hash = nullptr;
+  IREE_ASSERT_OK(iree_tokenizer_vocab_hash_build(
+      tokens.data(), tokens.size(), {table.data(), table.size()},
+      IREE_TOKENIZER_VOCAB_HASH_DEFAULT_LOAD_PERCENT, iree_allocator_system(),
+      &hash));
+  EXPECT_EQ(iree_tokenizer_vocab_hash_lookup(hash, IREE_SV("paygrade")), 0);
+  EXPECT_EQ(iree_tokenizer_vocab_hash_lookup(hash, IREE_SV("cementer")), 1);
+  EXPECT_EQ(iree_tokenizer_vocab_hash_lookup(hash, IREE_SV("uplink")), 2);
+  EXPECT_EQ(iree_tokenizer_vocab_hash_lookup(hash, IREE_SV("calvin")), 3);
+  EXPECT_EQ(iree_tokenizer_vocab_hash_lookup(hash, IREE_SV("")), 63);
+  iree_tokenizer_vocab_hash_free(hash);
+}
+
+TEST(VocabHashTest, RejectsInvalidSpellingRange) {
+  iree_tokenizer_token_t token = {
+      .string_offset = UINT32_MAX,
+      .string_length = 1,
+      .attributes = IREE_TOKENIZER_TOKEN_ATTR_NONE,
+  };
+  iree_tokenizer_vocab_hash_t* hash = nullptr;
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT,
+                        iree_tokenizer_vocab_hash_build(
+                            &token, 1, iree_const_byte_span_empty(),
+                            IREE_TOKENIZER_VOCAB_HASH_DEFAULT_LOAD_PERCENT,
+                            iree_allocator_system(), &hash));
+  EXPECT_EQ(hash, nullptr);
+}
+
 TEST(VocabHashTest, LongStringToken) {
   std::string long_string(1000, 'x');
   std::vector<iree_tokenizer_token_t> tokens;
