@@ -40,16 +40,54 @@ vm.module core(0.0) {
 
 // ====
 
-// RUN: emit source-low output=low
+// RUN: emit vm-dis
 
 vm.target<core> @vm
 
-// A live error crosses the function boundary and requires a target carrier.
-// ERROR@+1: TARGET/031
-func.def public target(@vm) @inspect(%cause: error) -> (i32) {
-  // ERROR@+1: TARGET/031
+func.def noinline @record(%primary: error, %secondary: error) -> (error) {
+  %joined = error.join %primary, %secondary : error
+  func.return %joined : error
+}
+
+func.def public target(@vm) @inspect(%first: error, %second: error) -> (i32) {
+  %cause = func.call @record(%first, %second) : (error, error) -> (error)
   %code = error.code %cause : error -> i32
   func.return %code : i32
 }
 
 // ----
+vm.module core(0.0) {
+  section strings alignment(8) {
+    string @string0 = "inspect"
+  }
+
+  section signatures alignment(8) {
+    signature @signature0 (i32, i32) -> (i32)
+  }
+
+  section callable_types alignment(8) {
+    callable @callable0 flags([]) depth(0) : @signature0
+  }
+
+  section exports alignment(8) {
+    export @export0 name(@string0) : @callable0 = @function1
+  }
+
+  section functions alignment(8) {
+    func @function0 : @callable0 flags([]) frame(local_bytes = 0, value_registers = 3, ref_registers = 0, function_registers = 0, local_refs = 0, local_functions = 0, call_values = 0) {
+    ^bb0:
+      control.block
+      %v2 = constant.zero
+      %v2 = integer.compare.i32 %v0, %v2 {predicate = ne}
+      %v0 = value.select %v2, %v0, %v1
+      control.return
+    }
+    func @function1 : @callable0 flags([has_call]) frame(local_bytes = 0, value_registers = 2, ref_registers = 0, function_registers = 0, local_refs = 0, local_functions = 0, call_values = 0) {
+    ^bb0:
+      control.block
+      control.call @function0 {direct_ref_move_mask = 0x0000}
+      control.return
+    }
+  }
+
+}

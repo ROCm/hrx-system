@@ -38,6 +38,7 @@
 #include "loom/transforms/cleanup/pass_requirements.h"
 #include "loom/transforms/cleanup/strip_hints.h"
 #include "loom/transforms/encoding/layout_transport.h"
+#include "loom/transforms/func/error_codes.h"
 #include "loom/transforms/func/locations.h"
 #include "loom/transforms/kernel/kernel_resources.h"
 #include "loom/transforms/kernel/kernel_synchronization_legality.h"
@@ -580,6 +581,11 @@ static const loom_pass_descriptor_t kBuiltinPassDescriptors[] = {
             IREE_ARRAYSIZE(kLowSelectOperandFormsOptionSchema),
         .requirement_defs = kLowDescriptorRegistryRequirements,
         .requirement_count = IREE_ARRAYSIZE(kLowDescriptorRegistryRequirements),
+    },
+    {
+        .key = IREE_SVL("lower-error-codes"),
+        .info = loom_lower_error_codes_pass_info,
+        .module_run = loom_lower_error_codes_run,
     },
     {
         .key = IREE_SVL("materialize-buffer-constants"),

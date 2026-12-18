@@ -1,0 +1,112 @@
+// Copyright 2026 The IREE Authors
+//
+// Licensed under the Apache License v2.0 with LLVM Exceptions.
+// See https://llvm.org/LICENSE.txt for license information.
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+
+#include "loom/transforms/func/error_codes.h"
+
+#include "loom/ir/module.h"
+#include "loom/ops/error/ops.h"
+#include "loom/ops/scalar/ops.h"
+#include "loom/ops/scf/ops.h"
+#include "loom/rewrite/rewriter.h"
+#include "loom/util/walk.h"
+
+static const loom_pass_info_t loom_lower_error_codes_info = {
+    .name = IREE_SVL("lower-error-codes"),
+    .description = IREE_SVL("Represent portable errors as i32 codes."),
+    .kind = LOOM_PASS_MODULE,
+};
+
+const loom_pass_info_t* loom_lower_error_codes_pass_info(void) {
+  return &loom_lower_error_codes_info;
+}
+
+static iree_status_t loom_lower_error_code_types(loom_rewriter_t* rewriter,
+                                                 const loom_value_id_t* values,
+                                                 uint16_t count) {
+  for (uint16_t i = 0; i < count; ++i) {
+    if (values[i] != LOOM_VALUE_ID_INVALID &&
+        loom_type_is_error(
+            loom_module_value_type(rewriter->module, values[i]))) {
+      IREE_RETURN_IF_ERROR(loom_rewriter_set_value_type(
+          rewriter, values[i], loom_type_scalar(LOOM_SCALAR_TYPE_I32)));
+    }
+  }
+  return iree_ok_status();
+}
+
+static iree_status_t loom_lower_error_code_op(
+    void* user_data, loom_op_t* op, const loom_walk_context_t* context,
+    loom_walk_result_t* out_result) {
+  *out_result = LOOM_WALK_CONTINUE;
+  loom_rewriter_t* rewriter = user_data;
+  // Declarations own their arguments as operands. An operand can also
+  // precede its definition in physical CFG block order. Convert on first
+  // contact so every replacement is already well typed.
+  if (op == context->block->first_op) {
+    IREE_RETURN_IF_ERROR(loom_lower_error_code_types(
+        rewriter, context->block->arg_ids, context->block->arg_count));
+  }
+  IREE_RETURN_IF_ERROR(loom_lower_error_code_types(
+      rewriter, loom_op_const_operands(op), op->operand_count));
+  IREE_RETURN_IF_ERROR(loom_lower_error_code_types(
+      rewriter, loom_op_const_results(op), op->result_count));
+
+  if (loom_error_code_isa(op)) {
+    const loom_value_id_t cause = loom_error_code_cause(op);
+    return loom_rewriter_replace_all_uses_and_erase(rewriter, op, &cause, 1);
+  }
+  if (!loom_error_none_isa(op) && !loom_error_constant_isa(op) &&
+      !loom_error_join_isa(op)) {
+    return iree_ok_status();
+  }
+
+  loom_builder_set_before(&rewriter->builder, op);
+  const loom_value_id_t checkpoint = loom_rewriter_value_checkpoint(rewriter);
+  const loom_type_t type = loom_type_scalar(LOOM_SCALAR_TYPE_I32);
+  const int32_t code =
+      loom_error_constant_isa(op) ? loom_error_constant_code(op) : 0;
+  loom_op_t* literal = NULL;
+  IREE_RETURN_IF_ERROR(loom_scalar_constant_build(
+      &rewriter->builder, loom_attr_i64(code), type, op->location, &literal));
+  loom_value_id_t result = loom_scalar_constant_result(literal);
+  if (loom_error_join_isa(op)) {
+    const loom_value_id_t first = loom_error_join_first(op);
+    const loom_value_id_t second = loom_error_join_second(op);
+    loom_op_t* nonempty = NULL;
+    IREE_RETURN_IF_ERROR(loom_scalar_cmpi_build(
+        &rewriter->builder, LOOM_SCALAR_CMPI_PREDICATE_NE, first, result,
+        op->location, &nonempty));
+    loom_op_t* selected = NULL;
+    IREE_RETURN_IF_ERROR(loom_scf_select_build(
+        &rewriter->builder, loom_scalar_cmpi_result(nonempty), first, second,
+        type, op->location, &selected));
+    result = loom_scf_select_result(selected);
+  }
+  IREE_RETURN_IF_ERROR(loom_rewriter_preserve_result_names_on_new_values(
+      rewriter, op, &result, 1, checkpoint));
+  return loom_rewriter_replace_all_uses_and_erase(rewriter, op, &result, 1);
+}
+
+iree_status_t loom_lower_error_codes_run(loom_pass_t* pass,
+                                         loom_module_t* module) {
+  // The interner also contains the types of bodyless signature arguments.
+  if (loom_module_lookup_topological_type_id(module, loom_type_error(), NULL,
+                                             0) == LOOM_TYPE_ID_INVALID) {
+    return iree_ok_status();
+  }
+  loom_rewriter_t rewriter;
+  loom_rewriter_initialize(&rewriter, module, pass->arena);
+  loom_walk_result_t walk_result;
+  iree_status_t status = loom_walk_region(
+      module, module->body, LOOM_WALK_PRE_ORDER,
+      (loom_walk_callback_t){loom_lower_error_code_op, &rewriter},
+      &walk_result);
+  if (rewriter.flags & LOOM_REWRITER_FLAG_CHANGED) {
+    loom_pass_mark_changed(pass);
+  }
+  loom_rewriter_deinitialize(&rewriter);
+  return status;
+}

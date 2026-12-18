@@ -35,6 +35,7 @@ loom_corpus_test(
             "control/loop/vector_recurrence.loom",
             "function/call/calls.loom",
             "function/call/direct.loom",
+            "function/call/errors.loom",
             "function/rodata.loom",
             "memory/address/address.loom",
             "memory/address/logical_shift_loop.loom",

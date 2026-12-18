@@ -1,0 +1,27 @@
+// Copyright 2026 The IREE Authors
+//
+// Licensed under the Apache License v2.0 with LLVM Exceptions.
+// See https://llvm.org/LICENSE.txt for license information.
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+
+#ifndef LOOM_TRANSFORMS_FUNC_ERROR_CODES_H_
+#define LOOM_TRANSFORMS_FUNC_ERROR_CODES_H_
+
+#include "loom/pass/types.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+// Selects i32 as the representation of error values throughout an executable
+// module. Zero is empty. Messages and diagnostic origins have no runtime
+// representation under this policy.
+const loom_pass_info_t* loom_lower_error_codes_pass_info(void);
+iree_status_t loom_lower_error_codes_run(loom_pass_t* pass,
+                                         loom_module_t* module);
+
+#ifdef __cplusplus
+}  // extern "C"
+#endif
+
+#endif  // LOOM_TRANSFORMS_FUNC_ERROR_CODES_H_

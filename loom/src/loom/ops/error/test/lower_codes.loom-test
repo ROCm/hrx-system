@@ -1,0 +1,47 @@
+// RUN: pass lower-error-codes
+
+func.decl import("request") @prepare(%previous: error) -> (error)
+
+func.def @record(%previous: error) -> (i32, error) {
+  %next = func.call @prepare(%previous) : (error) -> (error)
+  %joined = error.join %previous, %next : error
+  cfg.br ^observe(%joined: error)
+^observe(%cause: error):
+  %code = error.code %cause : error -> i32
+  func.return %code, %cause : i32, error
+}
+
+func.def @validate(%valid: i1) -> (error) {
+  %cause = scf.if %valid -> (error) {
+    %empty = error.none : error
+    scf.yield %empty : error
+  } else {
+    %rejected = error.constant<invalid_argument> "invalid row count" : error
+    scf.yield %rejected : error
+  }
+  func.return %cause : error
+}
+
+// ----
+func.decl import("request") @prepare(%previous: i32) -> (i32)
+
+func.def @record(%previous: i32) -> (i32, i32) {
+  %next = func.call @prepare(%previous) : (i32) -> (i32)
+  %14 = scalar.constant 0 : i32
+  %15 = scalar.cmpi ne, %previous, %14 : i32
+  %joined = scf.select %15, %previous, %next : i32
+  cfg.br ^observe(%joined: i32)
+^observe(%cause: i32):
+  func.return %cause, %cause : i32, i32
+}
+
+func.def @validate(%valid: i1) -> (i32) {
+  %cause = scf.if %valid -> (i32) {
+    %empty = scalar.constant 0 : i32
+    scf.yield %empty : i32
+  } else {
+    %rejected = scalar.constant 3 : i32
+    scf.yield %rejected : i32
+  }
+  func.return %cause : i32
+}

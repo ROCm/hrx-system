@@ -17,6 +17,7 @@ FUNCTION_CORPUS = loom_corpus_manifest(
         "buffer/calls.loom",
         "call/calls.loom",
         "call/direct.loom",
+        "call/errors.loom",
         "call/overflow.loom",
         "call/spill.loom",
         "rodata.loom",
