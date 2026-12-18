@@ -473,7 +473,7 @@ uint8_t loom_aie4_plan_panel(const loom_xdna_tile_facts_t* memory,
                              loom_aie4_panel_t* out_panel) {
   // An advancing iterator sends every visit in a single execution.
   // A relay can split visits across credits before releasing the panel.
-  if (windows > (1u << memory->dma.iteration_bits)) {
+  if (windows > (UINT64_C(1) << memory->dma.iteration_bits)) {
     return 0;
   }
   *out_panel = (loom_aie4_panel_t){.step = windows > 1 ? words : 0,

@@ -1112,8 +1112,8 @@ static iree_status_t loom_aie4_run_workers(
     *command = op;
     op = op->next_op;
   }
-  loom_aie4_fifo_plan_t plans[LOOM_AIE4_COLUMN_LIMIT] = {{0}};
-  loom_aie4_pending_program_t pending[LOOM_AIE4_COLUMN_LIMIT] = {{0}};
+  loom_aie4_fifo_plan_t plans[LOOM_AIE4_COLUMN_LIMIT] = {0};
+  loom_aie4_pending_program_t pending[LOOM_AIE4_COLUMN_LIMIT] = {0};
   IREE_RETURN_IF_ERROR(loom_aie4_install_workers(
       job, count, placements, fifos.segmented ? pending : NULL));
   bool crosses_columns = false;
