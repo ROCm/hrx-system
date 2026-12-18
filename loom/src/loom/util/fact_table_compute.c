@@ -249,26 +249,6 @@ static void loom_value_fact_table_apply_operand_distribution(
   }
 }
 
-static const loom_region_descriptor_t*
-loom_value_fact_table_seeded_region_descriptor(const loom_module_t* module,
-                                               const loom_block_t* block,
-                                               const loom_op_t* parent_op) {
-  const loom_region_t* region = block->parent_region;
-  if (!parent_op || !region) {
-    return NULL;
-  }
-
-  const loom_op_vtable_t* vtable = loom_op_vtable(module, parent_op);
-  loom_region_t* const* regions = loom_op_regions(parent_op);
-  for (uint8_t i = 0; i < parent_op->region_count; ++i) {
-    if (regions[i] != region) {
-      continue;
-    }
-    return loom_op_vtable_region_descriptor(vtable, i);
-  }
-  return NULL;
-}
-
 static iree_status_t loom_value_fact_table_apply_func_predicates(
     loom_value_fact_table_t* table, const loom_module_t* module,
     const loom_block_t* block, loom_op_t* parent_op) {
@@ -312,20 +292,18 @@ static iree_status_t loom_value_fact_table_apply_func_predicates(
 // CFG payloads and loop-carried arguments come from their equation owners.
 static iree_status_t loom_value_fact_table_seed_entry_inputs(
     loom_value_fact_table_t* table, const loom_module_t* module,
-    const loom_block_t* block, loom_op_t* parent_op) {
-  const loom_func_like_t function = loom_func_like_cast(module, parent_op);
+    const loom_block_t* block, loom_op_t* parent_op,
+    const loom_region_descriptor_t* region_descriptor) {
   if (block != loom_region_const_entry_block(block->parent_region) ||
       loom_loop_like_isa(loom_loop_like_cast(module, parent_op))) {
     return iree_ok_status();
   }
   const loom_value_id_t* projected_arguments = NULL;
   uint16_t projected_count = 0;
-  for (uint8_t i = 0; i < loom_func_like_region_count(function); ++i) {
-    if (loom_func_like_region(function, i) == block->parent_region &&
-        loom_func_like_region_projects_args(module, function, i)) {
-      projected_arguments = loom_func_like_arg_ids(function, &projected_count);
-      break;
-    }
+  if (region_descriptor && iree_any_bit_set(region_descriptor->flags,
+                                            LOOM_REGION_PROJECT_FUNC_ARGS)) {
+    projected_arguments = loom_func_like_arg_ids(
+        loom_func_like_cast(module, parent_op), &projected_count);
   }
   iree_status_t status = iree_ok_status();
   for (uint16_t i = 0; i < block->arg_count && iree_status_is_ok(status); ++i) {
@@ -351,8 +329,15 @@ static iree_status_t loom_value_fact_table_seed_entry_inputs(
 static iree_status_t loom_value_fact_table_seed_block_args(
     loom_value_fact_table_t* table, const loom_module_t* module,
     const loom_block_t* block, loom_op_t* parent_op) {
-  IREE_RETURN_IF_ERROR(
-      loom_value_fact_table_seed_entry_inputs(table, module, block, parent_op));
+  if (!block->arg_count) {
+    return iree_ok_status();
+  }
+  const loom_region_descriptor_t* region_descriptor =
+      parent_op == loom_region_parent_op(block->parent_region)
+          ? loom_region_descriptor(module, block->parent_region)
+          : NULL;
+  IREE_RETURN_IF_ERROR(loom_value_fact_table_seed_entry_inputs(
+      table, module, block, parent_op, region_descriptor));
   // Declared preconditions establish parameter facts before native defaults.
   // In particular, an explicit wide range remains a wide carrier contract.
   IREE_RETURN_IF_ERROR(loom_value_fact_table_apply_func_predicates(
@@ -368,8 +353,6 @@ static iree_status_t loom_value_fact_table_seed_block_args(
       origin.kind == LOOM_VALUE_FACT_REFERENCE_ORIGIN_ENTRY
           ? loom_value_fact_table_block_target_facts(table, block)
           : NULL;
-  const loom_region_descriptor_t* region_descriptor =
-      loom_value_fact_table_seeded_region_descriptor(module, block, parent_op);
   const loom_value_fact_memory_space_t buffer_memory_space =
       region_descriptor && iree_any_bit_set(region_descriptor->flags,
                                             LOOM_REGION_GLOBAL_BUFFER_ARGS)
@@ -432,14 +415,10 @@ iree_status_t loom_value_fact_table_refresh_entry_args(
     const loom_block_t* block, loom_op_t* parent_op) {
   const loom_value_fact_reference_origin_t saved_origin =
       table->context.reference_origin;
-  if (parent_op == table->context.function.op) {
-    const loom_func_like_t function = table->context.function;
-    for (uint8_t i = 0; i < loom_func_like_region_count(function); ++i) {
-      if (loom_func_like_region(function, i) == block->parent_region) {
-        table->context.reference_origin.region_index = i;
-        break;
-      }
-    }
+  if (parent_op && parent_op == table->context.function.op &&
+      parent_op == loom_region_parent_op(block->parent_region)) {
+    table->context.reference_origin.region_index =
+        block->parent_region->parent_index;
   }
   iree_status_t status =
       loom_value_fact_table_seed_block_args(table, module, block, parent_op);
@@ -1794,18 +1773,14 @@ iree_status_t loom_value_fact_table_compute_region(
   }
   table->context.function = function;
   table->context.reference_origin = (loom_value_fact_reference_origin_t){0};
-  if (loom_func_like_isa(function) && parent_op == function.op) {
-    for (uint8_t i = 0; i < loom_func_like_region_count(function); ++i) {
-      if (loom_func_like_region(function, i) == region) {
-        table->context.reference_origin = (loom_value_fact_reference_origin_t){
-            .function_symbol_id = loom_func_like_callee(function).symbol_id,
-            .entry_value_id = LOOM_VALUE_ID_INVALID,
-            .region_index = i,
-            .kind = LOOM_VALUE_FACT_REFERENCE_ORIGIN_ENTRY,
-        };
-        break;
-      }
-    }
+  if (loom_func_like_isa(function) && parent_op == function.op &&
+      parent_op == loom_region_parent_op(region)) {
+    table->context.reference_origin = (loom_value_fact_reference_origin_t){
+        .function_symbol_id = loom_func_like_callee(function).symbol_id,
+        .entry_value_id = LOOM_VALUE_ID_INVALID,
+        .region_index = region->parent_index,
+        .kind = LOOM_VALUE_FACT_REFERENCE_ORIGIN_ENTRY,
+    };
   }
   return loom_value_fact_table_compute_region_tree(table, module, region,
                                                    parent_op);

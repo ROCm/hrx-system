@@ -850,6 +850,11 @@ loom_op_semantics_t loom_dialect_semantics_lookup(
 const loom_region_descriptor_t* loom_op_vtable_region_descriptor(
     const loom_op_vtable_t* vtable, uint8_t region_index);
 
+// Returns the owning op's static contract for |region|, or NULL for the module
+// body and detached regions.
+const loom_region_descriptor_t* loom_region_descriptor(
+    const loom_module_t* module, const loom_region_t* region);
+
 // Returns the module-local symbol ID defined by |op| using its already-resolved
 // |vtable| metadata. Returns LOOM_SYMBOL_ID_INVALID for non-symbol ops,
 // cross-module refs, or refs outside the module symbol table.

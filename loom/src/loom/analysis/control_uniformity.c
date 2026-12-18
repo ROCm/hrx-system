@@ -8,6 +8,7 @@
 
 #include <string.h>
 
+#include "loom/ir/ancestry.h"
 #include "loom/ops/cfg/ops.h"
 #include "loom/ops/op_defs.h"
 #include "loom/util/cfg_dominance.h"
@@ -385,27 +386,6 @@ bool loom_control_uniformity_prove_execution(
   return true;
 }
 
-static uint16_t loom_control_uniformity_branch_region_containing_operation(
-    const loom_control_uniformity_info_t* info, loom_region_branch_t branch,
-    const loom_op_t* operation) {
-  const loom_op_t* child = operation;
-  while (child && child->parent_op != branch.op) {
-    child = child->parent_op;
-  }
-  if (!child || !child->parent_block) {
-    return UINT16_MAX;
-  }
-  const loom_region_t* child_region = child->parent_block->parent_region;
-  for (uint16_t region_index = 0; region_index < branch.op->region_count;
-       ++region_index) {
-    if (loom_region_branch_region(info->module, branch,
-                                  (uint8_t)region_index) == child_region) {
-      return region_index;
-    }
-  }
-  return UINT16_MAX;
-}
-
 // Returns true when |operation| itself or an enclosing control scope may
 // execute repeatedly. A RegionBranch decision inside such a scope may choose
 // different alternatives on different iterations and cannot establish global
@@ -456,18 +436,16 @@ static bool loom_control_uniformity_prove_region_branch_exclusion(
 
     bool all_contained = true;
     for (iree_host_size_t i = 0; i < lhs_op_count && all_contained; ++i) {
-      const uint16_t lhs_region =
-          loom_control_uniformity_branch_region_containing_operation(
-              info, branch, lhs_ops[i]);
-      if (lhs_region == UINT16_MAX) {
+      const uint8_t lhs_region =
+          loom_op_region_index_for_block(branch.op, lhs_ops[i]->parent_block);
+      if (lhs_region == LOOM_REGION_INDEX_NONE) {
         all_contained = false;
         break;
       }
       for (iree_host_size_t j = 0; j < rhs_op_count; ++j) {
-        const uint16_t rhs_region =
-            loom_control_uniformity_branch_region_containing_operation(
-                info, branch, rhs_ops[j]);
-        if (rhs_region == UINT16_MAX || rhs_region == lhs_region) {
+        const uint8_t rhs_region =
+            loom_op_region_index_for_block(branch.op, rhs_ops[j]->parent_block);
+        if (rhs_region == LOOM_REGION_INDEX_NONE || rhs_region == lhs_region) {
           all_contained = false;
           break;
         }

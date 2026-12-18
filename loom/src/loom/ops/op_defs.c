@@ -62,6 +62,14 @@ const loom_region_descriptor_t* loom_op_vtable_region_descriptor(
   return NULL;
 }
 
+const loom_region_descriptor_t* loom_region_descriptor(
+    const loom_module_t* module, const loom_region_t* region) {
+  const loom_op_t* parent = loom_region_parent_op(region);
+  return parent ? loom_op_vtable_region_descriptor(
+                      loom_op_vtable(module, parent), region->parent_index)
+                : NULL;
+}
+
 loom_symbol_id_t loom_op_defining_symbol_id(const loom_module_t* module,
                                             const loom_op_t* op,
                                             const loom_op_vtable_t* vtable) {
@@ -578,20 +586,9 @@ bool loom_func_like_is_return_region(const loom_module_t* module,
   if (region == body) {
     return true;
   }
-  const loom_op_t* parent = loom_region_parent_op(region);
-  if (!parent) {
-    return false;
-  }
-  loom_region_t* const* regions = loom_op_regions(parent);
-  for (uint8_t i = 0; i < parent->region_count; ++i) {
-    if (regions[i] != region) {
-      continue;
-    }
-    const loom_region_descriptor_t* descriptor =
-        loom_op_vtable_region_descriptor(loom_op_vtable(module, parent), i);
-    return descriptor && descriptor->execution == LOOM_REGION_EXECUTION_EXIT;
-  }
-  return false;
+  const loom_region_descriptor_t* descriptor =
+      loom_region_descriptor(module, region);
+  return descriptor && descriptor->execution == LOOM_REGION_EXECUTION_EXIT;
 }
 
 bool loom_func_like_op_is_body_exit(const loom_module_t* module,

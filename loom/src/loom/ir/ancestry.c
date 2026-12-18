@@ -21,6 +21,23 @@ bool loom_op_is_ancestor_of(const loom_op_t* ancestor_op, const loom_op_t* op) {
   return false;
 }
 
+uint8_t loom_op_region_index_for_block(const loom_op_t* ancestor_op,
+                                       const loom_block_t* block) {
+  const loom_region_t* region = block ? block->parent_region : NULL;
+  const loom_op_t* parent = loom_region_parent_op(region);
+  if (!ancestor_op || !parent) {
+    return LOOM_REGION_INDEX_NONE;
+  }
+  if (parent == ancestor_op) {
+    return region->parent_index;
+  }
+  while (parent && parent->parent_op != ancestor_op) {
+    parent = parent->parent_op;
+  }
+  return parent ? parent->parent_block->parent_region->parent_index
+                : LOOM_REGION_INDEX_NONE;
+}
+
 bool loom_op_contains_block(const loom_op_t* ancestor_op,
                             const loom_block_t* block) {
   if (!ancestor_op || !block ||

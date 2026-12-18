@@ -99,6 +99,8 @@ TEST_F(AncestryTest, FindsNestedOperationsBlocksAndValues) {
   EXPECT_TRUE(loom_op_contains_block(region_op, region_block));
   EXPECT_TRUE(loom_op_contains_block(function_op, region_block));
   EXPECT_FALSE(loom_op_contains_block(region_op, function_block));
+  EXPECT_EQ(loom_op_region_index_for_block(region_op, function_block),
+            LOOM_REGION_INDEX_NONE);
   EXPECT_TRUE(loom_op_subtree_defines_value(module_, region_op, constant));
   EXPECT_TRUE(
       loom_op_subtree_defines_value(module_, region_op, region_argument));
@@ -106,6 +108,9 @@ TEST_F(AncestryTest, FindsNestedOperationsBlocksAndValues) {
 
   loom_block_unlink_op(module_, constant_op);
   ASSERT_EQ(region_block->first_op, nullptr);
+  EXPECT_EQ(loom_op_region_index_for_block(region_op, region_block), 0);
+  EXPECT_EQ(loom_op_region_index_for_block(function_op, region_block),
+            loom_func_like_body_region_index(function));
   EXPECT_TRUE(loom_op_contains_block(region_op, region_block));
   EXPECT_TRUE(loom_op_contains_block(function_op, region_block));
   EXPECT_TRUE(

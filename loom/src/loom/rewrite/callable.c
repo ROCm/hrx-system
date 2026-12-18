@@ -270,26 +270,13 @@ bool loom_callable_call_site_allows_cfg_splice(const loom_module_t* module,
   }
   const loom_block_t* caller_block = call_op->parent_block;
   const loom_region_t* caller_region = caller_block->parent_region;
-  uint16_t caller_block_index = 0;
-  if (!caller_region || !loom_region_try_block_index(
-                            caller_region, caller_block, &caller_block_index)) {
+  if (!loom_region_try_block_index(caller_region, caller_block, NULL)) {
     return false;
   }
-
-  const loom_op_t* parent_op = call_op->parent_op;
-  const loom_op_vtable_t* parent_vtable = loom_op_vtable(module, parent_op);
-  loom_region_t* const* parent_regions = loom_op_regions(parent_op);
-  for (uint8_t region_index = 0; region_index < parent_op->region_count;
-       ++region_index) {
-    if (parent_regions[region_index] != caller_region) {
-      continue;
-    }
-    const loom_region_descriptor_t* descriptor =
-        loom_op_vtable_region_descriptor(parent_vtable, region_index);
-    return descriptor != NULL &&
-           !iree_any_bit_set(descriptor->flags, LOOM_REGION_SINGLE_BLOCK);
-  }
-  return false;
+  const loom_region_descriptor_t* descriptor =
+      loom_region_descriptor(module, caller_region);
+  return descriptor &&
+         !iree_any_bit_set(descriptor->flags, LOOM_REGION_SINGLE_BLOCK);
 }
 
 typedef struct loom_callable_cfg_body_t {

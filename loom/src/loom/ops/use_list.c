@@ -428,11 +428,13 @@ static void loom_region_reset_summaries(loom_region_t* region) {
 // each op.
 static iree_status_t loom_region_compute_uses(loom_module_t* module,
                                               loom_region_t* region,
-                                              loom_op_t* parent_op) {
+                                              loom_op_t* parent_op,
+                                              uint8_t parent_index) {
   if (!region) {
     return iree_ok_status();
   }
   region->parent_op = parent_op;
+  region->parent_index = parent_index;
   loom_block_t* block = NULL;
   loom_region_for_each_block(region, block) {
     block->parent_region = region;
@@ -476,7 +478,7 @@ static iree_status_t loom_region_compute_uses(loom_module_t* module,
       // Recurse into nested regions.
       for (uint8_t r = 0; r < op->region_count; ++r) {
         loom_region_t* nested = loom_op_regions(op)[r];
-        IREE_RETURN_IF_ERROR(loom_region_compute_uses(module, nested, op));
+        IREE_RETURN_IF_ERROR(loom_region_compute_uses(module, nested, op, r));
       }
     }
   }
@@ -510,6 +512,6 @@ iree_status_t loom_module_compute_uses(loom_module_t* module) {
            LOOM_VALUE_INLINE_USE_COUNT * sizeof(loom_use_t));
   }
   // Walk all ops and re-add uses, def pointers, and parent pointers.
-  IREE_RETURN_IF_ERROR(loom_region_compute_uses(module, module->body, NULL));
+  IREE_RETURN_IF_ERROR(loom_region_compute_uses(module, module->body, NULL, 0));
   return loom_module_recompute_type_uses(module);
 }

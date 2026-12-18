@@ -1088,6 +1088,24 @@ TEST_F(BuilderTest, BranchBuilder) {
   EXPECT_EQ(else_region->block_count, 1);
   EXPECT_EQ(loom_region_entry_arg_count(then_region), 0);
   EXPECT_EQ(loom_region_entry_arg_count(else_region), 0);
+  EXPECT_EQ(then_region->parent_index, 0);
+  EXPECT_EQ(else_region->parent_index, 1);
+
+  loom_op_set_region(op, 1, nullptr);
+  EXPECT_EQ(loom_region_descriptor(module_, else_region), nullptr);
+  loom_op_set_region(op, 0, else_region);
+  loom_op_set_region(op, 1, then_region);
+  EXPECT_EQ(else_region->parent_index, 0);
+  EXPECT_EQ(then_region->parent_index, 1);
+
+  // Rebuilding from the region table restores both parts of the owner link.
+  then_region->parent_op = nullptr;
+  then_region->parent_index = 0;
+  IREE_ASSERT_OK(loom_module_compute_uses(module_));
+  EXPECT_EQ(then_region->parent_op, op);
+  EXPECT_EQ(then_region->parent_index, 1);
+  EXPECT_EQ(loom_region_descriptor(module_, then_region),
+            loom_op_vtable_region_descriptor(loom_op_vtable(module_, op), 1));
 }
 
 TEST_F(BuilderTest, SliceBuilder) {

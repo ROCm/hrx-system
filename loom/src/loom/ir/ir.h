@@ -2223,7 +2223,7 @@ enum loom_region_instance_flag_bits_e {
   // predecessor edges (dominator tree construction).
   LOOM_REGION_INSTANCE_FLAG_CFG = 1u << 0,
 };
-typedef uint16_t loom_region_instance_flags_t;
+typedef uint8_t loom_region_instance_flags_t;
 
 // Source presentation recorded for a region. These flags do not affect
 // program semantics or structural analyses. Values are serialized directly
@@ -2254,6 +2254,8 @@ typedef struct loom_region_t {
   uint16_t block_capacity;
   // Per-region structural flags.
   loom_region_instance_flags_t flags;
+  // Slot in parent_op's region table while attached.
+  uint8_t parent_index;
   // Non-semantic source presentation retained across exact round trips.
   loom_region_source_flags_t source_flags;
   // Transitive count of read-like effects in all live ops nested in this
@@ -2331,10 +2333,12 @@ static inline void loom_op_set_region(loom_op_t* op, uint8_t region_index,
   IREE_ASSERT(region == NULL || region->parent_op == NULL);
   if (previous_region) {
     previous_region->parent_op = NULL;
+    previous_region->parent_index = 0;
   }
   regions[region_index] = region;
   if (region) {
     region->parent_op = op;
+    region->parent_index = region_index;
   }
 }
 

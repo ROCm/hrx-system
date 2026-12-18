@@ -233,12 +233,7 @@ static bool loom_boundary_projection_loop_defines_endpoint(
     return loom_value_def_op(value) == loop->loop.op;
   }
   const loom_block_t* block = loom_value_def_block(value);
-  for (uint8_t i = 0; i < loop->loop.op->region_count; ++i) {
-    if (block->parent_region == loom_op_regions(loop->loop.op)[i]) {
-      return true;
-    }
-  }
-  return false;
+  return loom_region_parent_op(block->parent_region) == loop->loop.op;
 }
 
 static bool loom_boundary_projection_loop_endpoint_is_type_provider(

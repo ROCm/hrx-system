@@ -33,8 +33,6 @@ typedef struct loom_kernel_launch_config_contract_analysis_t {
   loom_region_t* config_region;
   // Function-like view of kernel_op.
   loom_func_like_t function;
-  // Root-region ordinal of config_region in function.
-  uint8_t config_region_index;
   // Caller-owned transient storage.
   iree_arena_allocator_t* arena;
   // Facts computed once for config_region and its nested regions.
@@ -186,7 +184,7 @@ static bool loom_kernel_launch_config_contract_read_origin_is_workload(
   return origin.kind == LOOM_VALUE_FACT_REFERENCE_ORIGIN_ENTRY &&
          origin.function_symbol_id ==
              loom_func_like_callee(analysis->function).symbol_id &&
-         origin.region_index == analysis->config_region_index;
+         origin.region_index == analysis->config_region->parent_index;
 }
 
 static void loom_kernel_launch_config_contract_check_sizes(
@@ -267,18 +265,9 @@ iree_status_t loom_kernel_launch_config_contract_analyze(
       .kernel_op = kernel_op,
       .config_region = loom_kernel_def_config(kernel_op),
       .function = loom_func_like_const_cast(module, kernel_op),
-      .config_region_index = LOOM_REGION_INDEX_NONE,
       .arena = scratch_arena,
       .contract = out_contract,
   };
-  for (uint8_t i = 0; i < loom_func_like_region_count(analysis.function); ++i) {
-    if (loom_func_like_region(analysis.function, i) == analysis.config_region) {
-      analysis.config_region_index = i;
-      break;
-    }
-  }
-  IREE_ASSERT_NE(analysis.config_region_index, LOOM_REGION_INDEX_NONE);
-
   loom_kernel_launch_config_callable_cache_initialize(module, scratch_arena,
                                                       &analysis.callables);
   IREE_RETURN_IF_ERROR(loom_kernel_launch_config_dependence_initialize(
