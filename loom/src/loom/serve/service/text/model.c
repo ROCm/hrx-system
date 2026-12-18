@@ -2012,8 +2012,7 @@ iree_status_t loom_serve_text_row_try_submit_prefill(
                             "prefill exceeds stage, context or reservation");
   }
   const iree_time_t start_time = iree_time_now();
-  if (iree_any_bit_set(model->state.flags, LOOM_SERVE_TEXT_STATE_FLAG_DRAFT) ||
-      model->state.cache.capacity) {
+  if (model->source.packed_rows) {
     const loom_serve_text_span_t span = {
         row->state->index,
         count,
@@ -2111,9 +2110,7 @@ iree_status_t loom_serve_text_row_try_submit_decode(
                             "decode exceeds request completion reservation");
   }
   const iree_time_t start_time = iree_time_now();
-  if (iree_any_bit_set(row->model->state.flags,
-                       LOOM_SERVE_TEXT_STATE_FLAG_DRAFT) ||
-      row->model->state.cache.capacity) {
+  if (row->model->source.packed_rows) {
     const int32_t token = row->transfer.token;
     const loom_serve_text_span_t span = {
         row->state->index,
@@ -2188,8 +2185,7 @@ iree_status_t loom_serve_text_row_submit_decode(
 
 iree_status_t loom_serve_text_row_complete_step(loom_serve_text_row_t* row) {
   loom_serve_text_model_t* model = row->model;
-  if (iree_any_bit_set(model->state.flags, LOOM_SERVE_TEXT_STATE_FLAG_DRAFT) ||
-      model->state.cache.capacity) {
+  if (model->source.packed_rows) {
     IREE_RETURN_IF_ERROR(loom_serve_text_model_complete_epoch(model, NULL));
   } else {
     row->state->position += row->step.token_count;
