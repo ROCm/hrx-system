@@ -75,9 +75,14 @@ typedef struct iree_tokenizer_regex_ast_node_t {
 
     // AST_CONCAT, AST_ALTERNATION: list of children.
     struct {
+      // Source-ordered expressions owned by the compiler arena.
       struct iree_tokenizer_regex_ast_node_t** children;
+      // Number of live children.
       iree_host_size_t child_count;
+      // Allocated slots in children during parsing.
       iree_host_size_t child_capacity;
+      // Set during planning for choices that need distinct accept states.
+      bool ordered;
     } compound;
 
     // AST_QUANTIFIER: child + bounds.

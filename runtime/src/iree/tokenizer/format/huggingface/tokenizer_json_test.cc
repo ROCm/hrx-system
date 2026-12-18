@@ -135,6 +135,29 @@ TEST_F(TokenizerJsonTest, ReleasesPartialPipelineOnAllocationFailure) {
       iree_tokenizer_free);
 }
 
+TEST_F(TokenizerJsonTest, RejectsOversizedSplitAndReplaceBeforeExpansion) {
+  for (const char* field : {
+           R"("pre_tokenizer":{"type":"Split","behavior":"Removed",
+               "invert":false,"pattern":{"Regex":"(a{65534}b){65534}"}})",
+           R"("normalizer":{"type":"Replace","content":"x",
+               "pattern":{"Regex":"(a{65534}b){65534}"}})",
+       }) {
+    SCOPED_TRACE(field);
+    const std::string json =
+        std::string(R"({"model":{"type":"BPE","vocab":{"a":0},"merges":[]},)") +
+        field + "}";
+    iree::tokenizer::testing::BuildAllocator allocator;
+    allocator.remaining_bytes = 128 * 1024;
+    iree_tokenizer_t* tokenizer = nullptr;
+    IREE_EXPECT_STATUS_IS(IREE_STATUS_RESOURCE_EXHAUSTED,
+                          iree_tokenizer_from_huggingface_json(
+                              iree_make_string_view(json.data(), json.size()),
+                              allocator.allocator(), &tokenizer));
+    EXPECT_EQ(tokenizer, nullptr);
+    EXPECT_EQ(allocator.live_count, 0u);
+  }
+}
+
 TEST_F(TokenizerJsonTest, MissingModelError) {
   // No model field.
   iree_string_view_t json = IREE_SV(R"({"version": "1.0"})");

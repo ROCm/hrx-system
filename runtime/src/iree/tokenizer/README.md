@@ -418,9 +418,17 @@ caller where to highlight those tokens in the source.
 
 ### Regex Engine
 
-The self-contained regex compiler builds the DFA used by split and replace.
-Loading compiles the pattern once. Streaming execution has no external
-regex library dependency.
+The regex compiler serves Hugging Face Split and Replace as well as custom
+tiktoken patterns. It builds a deterministic finite automaton (DFA) once
+during loading. Streaming execution has no external regex library dependency.
+
+Each pattern has a 5,000-state DFA limit and a 32 MiB compilation budget.
+The compiler checks how large nested repeats would become before expanding
+them. It also counts allocation requests for temporary arena blocks and
+the finished table together. Exceeding either limit fails the import with
+`RESOURCE_EXHAUSTED`. A valid pattern near the byte limit can fit on one
+architecture and exceed it on another. These limits apply at load time
+and do not restrict the number of characters a pattern like `a+` can match.
 
 ## Directory Layout
 

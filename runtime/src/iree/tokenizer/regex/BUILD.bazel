@@ -67,7 +67,9 @@ iree_runtime_cc_library(
         ":exec",
         "//runtime/src/iree/base",
         "//runtime/src/iree/base/internal:arena",
+        "//runtime/src/iree/tokenizer/regex/internal:ast",
         "//runtime/src/iree/tokenizer/regex/internal:dfa",
+        "//runtime/src/iree/tokenizer/regex/internal:lexer",
         "//runtime/src/iree/tokenizer/regex/internal:nfa",
         "//runtime/src/iree/tokenizer/regex/internal:parser",
     ],
@@ -83,6 +85,7 @@ iree_runtime_cc_test(
         "//runtime/src/iree/testing:gtest",
         "//runtime/src/iree/testing:gtest_main",
         "//runtime/src/iree/tokenizer/regex/internal:parser",
+        "//runtime/src/iree/tokenizer/testing:test_util",
     ],
 )
 
