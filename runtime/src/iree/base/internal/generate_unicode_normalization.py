@@ -55,10 +55,13 @@ def generate(directory):
     # Composition inverts single steps, even when decomposition takes several.
     # Algorithmic Hangul pairs have a vowel or trailing Jamo on the right.
     pairs = []
+    ascii_composes = [0, 0]
     backwards = set(range(0x1161, 0x1176)) | set(range(0x11A8, 0x11C3))
     for scalar in mappings.keys() - compatibility - excluded:
         first, second = mappings[scalar]
         assert first not in classes
+        if first < 128:
+            ascii_composes[first >> 6] |= 1 << (first & 63)
         backwards.add(second)
         pairs.append((first << 42) | (second << 21) | scalar)
     assert len({pair >> 21 for pair in pairs}) == len(pairs)
@@ -160,6 +163,7 @@ def generate(directory):
         ("offsets", offsets, 16),
         ("alternatives", alternatives, 16),
         ("symbols", symbols, 32),
+        ("ascii_composes", ascii_composes, 64),
         ("pairs", sorted(pairs), 64),
     ):
         lines.extend(["", f"static const uint{width}_t iree_unicode_{name}[] = {{"])

@@ -321,19 +321,27 @@ iree_status_t iree_unicode_normalize(
           break;
         }
 
-        // Each ASCII scalar closes its predecessor. Only the last can
-        // compose with a mark arriving in the next input or output grant.
+        // ASCII scalars never compose backwards. Deliver the whole run
+        // unless its last byte can compose forwards (even '=' can become
+        // '≠') or we need another output grant to write it.
         if (!offset && symbol < 0x80) {
-          iree_host_size_t limit =
-              iree_min(input.size - next, output.size - written);
-          iree_host_size_t count =
-              iree_unicode_ascii_prefix_length(input.data + next, limit);
+          iree_host_size_t capacity = output.size - written;
+          iree_host_size_t count = iree_unicode_ascii_prefix_length(
+              input.data + next, iree_min(input.size - next, capacity));
+          next += count;
+          uint32_t last = (uint8_t)input.data[next - 1];
+          if (count == capacity ||
+              (compose &&
+               ((iree_unicode_ascii_composes[last >> 6] >> (last & 63)) & 1))) {
+            state->starter = last + 1;
+          } else {
+            ++count;
+          }
           memcpy(output.data + written, input.data + position, count);
           written += count;
-          next += count;
-          symbol = (uint8_t)input.data[next - 1];
+        } else {
+          state->starter = (symbol & IREE_UNICODE_SCALAR_MASK) + 1;
         }
-        state->starter = (symbol & IREE_UNICODE_SCALAR_MASK) + 1;
       }
     }
     position = next;

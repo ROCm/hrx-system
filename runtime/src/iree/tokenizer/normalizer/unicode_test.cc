@@ -17,11 +17,10 @@ namespace iree::tokenizer {
 namespace {
 
 void ExpectStream(iree_tokenizer_normalizer_t* normalizer,
-                  const std::string& input, const std::string& expected) {
+                  const std::string& input, const std::string& expected,
+                  bool pending = true) {
   testing::ScopedNormalizer owner(normalizer);
-  testing::TestWithAllChunkSizes(
-      normalizer, input, expected,
-      /*expect_pending_after_process=*/!input.empty());
+  testing::TestWithAllChunkSizes(normalizer, input, expected, pending);
   testing::TestLimitedOutputCapacity(normalizer, input, expected);
 }
 
@@ -42,13 +41,22 @@ TEST(UnicodeNormalizerTest, AllFormsWithShortReadsAndWrites) {
 
 TEST(UnicodeNormalizerTest, BoundariesBetweenAsciiAndMultibyteScalars) {
   const std::string ascii = std::string(64, 'a') + '\0' + "quick brown fox";
-  ExpectStream(iree_tokenizer_normalizer_nfc(), "", "");
+  ExpectStream(iree_tokenizer_normalizer_nfc(), "", "", /*pending=*/false);
   ExpectStream(iree_tokenizer_normalizer_nfc(),
                "\u1100\u1161\u11A8中\U0002F9BA" + ascii + "e\u0301👍🏽",
                "각中蛢" + ascii + "é👍🏽");
   // Malformed UTF-8 consumes exactly one byte per replacement.
   ExpectStream(iree_tokenizer_normalizer_nfd(), "\xC0\x80\xF6@A",
-               "\uFFFD\uFFFD\uFFFD@A");
+               "\uFFFD\uFFFD\uFFFD@A", /*pending=*/false);
+}
+
+TEST(UnicodeNormalizerTest, OnlyComposableAsciiNeedsLookahead) {
+  // The overlay can arrive in the next chunk. The final punctuation is
+  // already stable and reaches the caller without a finalize step.
+  ExpectStream(iree_tokenizer_normalizer_nfc(), "=\u0338?", "≠?",
+               /*pending=*/false);
+  ExpectStream(iree_tokenizer_normalizer_nfkc(), "<\u0338=", "≮=");
+  ExpectStream(iree_tokenizer_normalizer_nfkd(), "=", "=", /*pending=*/false);
 }
 
 TEST(UnicodeNormalizerTest, AcceptedExpansionOutlivesInput) {
