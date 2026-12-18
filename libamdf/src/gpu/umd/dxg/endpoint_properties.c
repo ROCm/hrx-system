@@ -81,8 +81,10 @@ bool amdf_gpu_dxg_endpoint_properties_translate(
             .cache_transition_kinds = AMDF_CACHE_TRANSITION_KINDS_GLOBAL,
             .atomic_capabilities = amdf_gpu_pm4_atomic_capabilities(),
             .kernel_queue_capabilities =
-                AMDF_KERNEL_QUEUE_CAPABILITY_VIRTUAL_MEMORY |
-                AMDF_KERNEL_QUEUE_CAPABILITY_DEVICE_LOSS_NOTIFICATION,
+                AMDF_KERNEL_QUEUE_CAPABILITY_DEVICE_LOSS_NOTIFICATION |
+                (provider_properties->supports_pm4_hardware_queue
+                     ? AMDF_KERNEL_QUEUE_CAPABILITY_VIRTUAL_MEMORY
+                     : 0),
         };
   }
   if (provider_properties->supports_sdma_kernel_queue != 0) {

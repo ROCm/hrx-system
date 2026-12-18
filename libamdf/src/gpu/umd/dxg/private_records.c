@@ -425,7 +425,7 @@ void amdf_dxg_private_initialize_queue_profiles(
   memset(out_sdma_profile, 0, sizeof(*out_sdma_profile));
   amdf_dxg_private_try_make_queue_profile(
       info, AMDF_DXG_PRIVATE_SCHEDULER_ID_COMPUTE0,
-      /*require_hardware_scheduling=*/true, out_pm4_profile);
+      /*require_hardware_scheduling=*/false, out_pm4_profile);
 
   for (uint32_t i = 0; i < AMDF_DXG_PRIVATE_SCHEDULER_ID_COUNT; ++i) {
     const amdf_dxg_private_scheduler_id_t scheduler_id = info->scheduler_ids[i];

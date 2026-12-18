@@ -109,8 +109,10 @@ typedef struct amdf_dxg_provider_gpu_properties_t {
   uint32_t xcc_count;
   // Total number of active shader engines across every XCC.
   uint32_t shader_engine_count;
-  // Nonzero when a native PM4 hardware queue can be constructed.
+  // Nonzero when a native PM4 command queue can be constructed.
   uint32_t supports_pm4_kernel_queue;
+  // Nonzero when PM4 mapping waits can use a hardware queue handle.
+  uint32_t supports_pm4_hardware_queue;
   // Nonzero when a native SDMA command queue can be constructed.
   uint32_t supports_sdma_kernel_queue;
   // Nonzero for a discrete adapter, zero for an integrated processor.
