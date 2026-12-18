@@ -784,9 +784,9 @@ padding. A fixed input address takes one record of SRAM.
 
 The controller joins the preloads before starting the workers. The core
 still acquires and releases each record through its local FIFO. Scratch
-becomes available to the next group at the join. If the sequence is
-read only once, stability is unknown, or the period does not fit, the
-worker receives the stream directly from the shim with `fifo.load`.
+becomes available to the next group at the join. If stability is
+unknown or the period does not fit, the worker receives the stream
+directly from the shim with `fifo.load`.
 
 ### Keep a worker running as the input changes
 
@@ -819,15 +819,21 @@ the stable activations, Loom gathers all twelve windows into
 can then stream weights concurrently. Each `fifo.preload` walks its
 own packed windows in order and starts over on the next traversal.
 
-Loom preloads the smallest sets of windows that free enough senders
-and fit alongside the other live allocations. Each set can contain
-up to 256 windows, with all visits to one window representable in
-one memory DMA descriptor execution. Two shim senders and one
-receiver share 16 descriptors. When preloading to fit another
-worker, Loom budgets for the two longest input chains and the
-longest output chain sharing that pool. If the windows or chains
-do not fit, the workers run in smaller groups with the same FIFO
-operations and worker code.
+Even inputs read only once can free senders. For example, four workers
+in one column can each consume a small vector and a long stream of
+weights. If the vector sources remain stable, Loom can preload the
+four vectors and dedicate the four senders to weights. This placement
+requires no cache hint.
+
+When a group needs more senders, Loom chooses the inputs that cost
+the least additional SRAM, counting any first window already reserved
+for replay. Each preloaded input can contain up to 256 windows, with
+all visits to one window representable in one memory DMA descriptor
+execution. Two shim senders and one receiver share 16 descriptors.
+When preloading to fit another worker, Loom budgets for the two
+longest input chains and the longest output chain sharing that pool.
+If the windows or chains do not fit, the workers run in smaller
+groups with the same FIFO operations and worker code.
 
 The output can advance at a different rate. For example, for a
 64-column panel in a row-major BF16 matrix, the byte offset is
