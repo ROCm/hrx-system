@@ -125,8 +125,8 @@ low.func.def target<spirv.logical.core> abi(shader_entry_point) @scalar_mixed_ra
   %30 = OpIAdd.offset64 %base_aligned, %29
   %31 = OpPtrAccessChain.storage_buffer.i32.byte_offset %input_aligned, %30
   %loaded = OpLoad.storage_buffer.i32 %31
-  %37 = OpPtrAccessChain.storage_buffer.i32.byte_offset %output_aligned, %30
-  OpStore.storage_buffer.i32 %37, %loaded
+  %33 = OpPtrAccessChain.storage_buffer.i32.byte_offset %output_aligned, %30
+  OpStore.storage_buffer.i32 %33, %loaded
   return %loaded
 }
 
@@ -152,8 +152,8 @@ low.func.def target<spirv.logical.core> abi(shader_entry_point) @scalar_dynamic_
   %22 = OpIAdd %21, %column_bounded : reg<spirv.id : index>
   %23 = OpPtrAccessChain.storage_buffer.i32.address_index %input_aligned, %22
   %loaded = OpLoad.storage_buffer.i32 %23
-  %27 = OpPtrAccessChain.storage_buffer.i32.address_index %output_aligned, %22
-  OpStore.storage_buffer.i32 %27, %loaded
+  %25 = OpPtrAccessChain.storage_buffer.i32.address_index %output_aligned, %22
+  OpStore.storage_buffer.i32 %25, %loaded
   return %loaded
 }
 
@@ -184,8 +184,8 @@ low.func.def target<spirv.logical.core> abi(shader_entry_point) @scalar_subview_
   %26 = OpIAdd.offset64 %24, %22
   %27 = OpPtrAccessChain.storage_buffer.i32.byte_offset %input_aligned, %26
   %loaded = OpLoad.storage_buffer.i32 %27
-  %35 = OpPtrAccessChain.storage_buffer.i32.byte_offset %output_aligned, %26
-  OpStore.storage_buffer.i32 %35, %loaded
+  %29 = OpPtrAccessChain.storage_buffer.i32.byte_offset %output_aligned, %26
+  OpStore.storage_buffer.i32 %29, %loaded
   return %loaded
 }
 

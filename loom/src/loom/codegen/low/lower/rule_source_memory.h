@@ -229,14 +229,33 @@ iree_status_t loom_low_lower_rule_source_memory_emit_resolved_op(
     loom_named_attr_slice_t attributes, loom_location_id_t location,
     loom_value_id_t* out_value_id);
 
+// Low values shared within one block by address operands with the same
+// canonical dynamic byte sum, arithmetic recipe and coordinate carrier.
+typedef struct loom_low_lower_rule_coordinate_binding_t {
+  // Bias already present in the mapped prefix, in bytes.
+  int64_t prefix_bias;
+  // Source SSA prefix, or INVALID for reconstruction from canonical terms.
+  loom_value_id_t prefix;
+  // Materialized dynamic coordinate including the prefix bias.
+  loom_value_id_t dynamic_value;
+  // Signed distance in coordinate units, or zero before the first step.
+  int64_t displacement;
+  // Low SSA value for the most recent nonzero displacement.
+  loom_value_id_t displaced_value;
+  // Exact add descriptor for this step, including any no-wrap promise.
+  loom_low_lower_descriptor_ref_t add_descriptor_ref;
+} loom_low_lower_rule_coordinate_binding_t;
+
 // Materializes the complete target address using its planned semantic
 // coordinate carrier. Descriptor register widths alone do not encode typed
-// coordinates.
+// coordinates. When present, |binding| shares arithmetic with other uses of
+// this recipe. The pointer and memory effects always belong to the access.
 iree_status_t loom_low_lower_rule_materialize_source_memory_address(
     loom_low_lower_context_t* context,
     const loom_low_lower_rule_set_t* rule_set, const loom_op_t* source_op,
     const loom_low_lower_source_memory_t* source_memory,
     const loom_low_source_memory_access_plan_t* source_memory_access,
+    loom_low_lower_rule_coordinate_binding_t* binding,
     loom_type_t coordinate_type, loom_value_id_t* out_value_id);
 
 // Materializes a selected view-axis stride in element units, using the same

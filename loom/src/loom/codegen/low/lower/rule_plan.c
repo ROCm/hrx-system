@@ -1110,7 +1110,8 @@ typedef struct loom_low_lower_rule_operand_masks_t {
 
 static loom_low_lower_rule_operand_masks_t loom_low_lower_rule_operand_masks(
     const loom_low_lower_rule_set_t* rule_set,
-    const loom_low_lower_emit_t* emit) {
+    const loom_low_lower_emit_t* emit,
+    const loom_low_lower_selected_source_memory_t* memory) {
   loom_low_lower_rule_operand_masks_t masks = {0};
   for (uint16_t i = 0; i < emit->operand_ref_count; ++i) {
     const loom_low_lower_value_ref_t* ref =
@@ -1121,6 +1122,8 @@ static loom_low_lower_rule_operand_masks_t loom_low_lower_rule_operand_masks(
     if (ref->kind ==
             LOOM_LOW_LOWER_VALUE_REF_SOURCE_MEMORY_DYNAMIC_BYTE_OFFSET ||
         ref->kind == LOOM_LOW_LOWER_VALUE_REF_SOURCE_MEMORY_BYTE_OFFSET ||
+        (ref->kind == LOOM_LOW_LOWER_VALUE_REF_SOURCE_MEMORY_ADDRESS &&
+         memory->dynamic_byte_offset_identity != 0) ||
         (ref->materializer_index &&
          loom_low_lower_rule_value_materializer(rule_set, ref)->prepare)) {
       masks.materializers |= (uint16_t)(1u << i);
@@ -1718,7 +1721,8 @@ iree_status_t loom_low_lower_rule_plan_finalize(
         rule_set, (uint16_t)(rule->action.emit_start + i));
     if (!elided) {
       allocation_size += loom_low_lower_rule_emit_data_size(
-          rule_set, emit, loom_low_lower_rule_operand_masks(rule_set, emit));
+          rule_set, emit,
+          loom_low_lower_rule_operand_masks(rule_set, emit, source_memory));
     }
   }
   loom_low_lower_resolved_emit_t* resolved_emits = NULL;
@@ -1770,7 +1774,7 @@ iree_status_t loom_low_lower_rule_plan_finalize(
       }
     }
     const loom_low_lower_rule_operand_masks_t operand_masks =
-        loom_low_lower_rule_operand_masks(rule_set, emit);
+        loom_low_lower_rule_operand_masks(rule_set, emit, source_memory);
     resolved->source_value_mask = operand_masks.source_values;
     resolved->materializer_mask = operand_masks.materializers;
     const uint32_t data_size =
@@ -1823,6 +1827,25 @@ iree_status_t loom_low_lower_rule_plan_finalize(
           loom_low_lower_rule_plan_source_value(context, rule_set, &source,
                                                 ref_index);
     }
+    const loom_low_lower_source_memory_address_materializer_t*
+        address_materializer =
+            loom_low_lower_rule_emit_address_materializer(rule_set, emit);
+    if (address_materializer) {
+      const loom_scalar_type_t coordinate_type =
+          address_materializer->coordinate_type ==
+                  LOOM_LOW_LOWER_SOURCE_MEMORY_ADDRESS_COORDINATE_INDEX
+              ? LOOM_SCALAR_TYPE_INDEX
+              : LOOM_SCALAR_TYPE_OFFSET;
+      loom_type_t low_type = loom_type_none();
+      IREE_RETURN_IF_ERROR(loom_low_lower_map_type(
+          context, source_op, loom_type_scalar(coordinate_type), &low_type));
+      if (context->result->error_count != 0) {
+        return iree_ok_status();
+      }
+      IREE_RETURN_IF_ERROR(loom_module_intern_type_id(
+          context->module, low_type,
+          (loom_type_id_t*)(source_values + source_value_index)));
+    }
     uint16_t materializer_index = 0;
     remaining_mask = resolved->materializer_mask;
     while (remaining_mask != 0) {
@@ -1833,8 +1856,9 @@ iree_status_t loom_low_lower_rule_plan_finalize(
           &rule_set->value_refs[emit->operand_ref_start + ordinal];
       if (ref->kind ==
               LOOM_LOW_LOWER_VALUE_REF_SOURCE_MEMORY_DYNAMIC_BYTE_OFFSET ||
+          ref->kind == LOOM_LOW_LOWER_VALUE_REF_SOURCE_MEMORY_ADDRESS ||
           ref->kind == LOOM_LOW_LOWER_VALUE_REF_SOURCE_MEMORY_BYTE_OFFSET) {
-        IREE_RETURN_IF_ERROR(loom_low_lower_rule_source_memory_plan_byte_offset(
+        IREE_RETURN_IF_ERROR(loom_low_lower_rule_source_memory_plan_offset(
             context, source_memory_builder, selected_plan, resolved, i, ordinal,
             &materializations[materializer_index++]));
       } else {
@@ -1861,24 +1885,6 @@ iree_status_t loom_low_lower_rule_plan_finalize(
         // than a vector collector. Retain its complete sequence extent here.
         lanes->lane_count = sequence_lane_count;
       }
-    }
-    const loom_low_lower_source_memory_address_materializer_t* materializer =
-        loom_low_lower_rule_emit_address_materializer(rule_set, emit);
-    if (materializer) {
-      const loom_scalar_type_t coordinate_type =
-          materializer->coordinate_type ==
-                  LOOM_LOW_LOWER_SOURCE_MEMORY_ADDRESS_COORDINATE_INDEX
-              ? LOOM_SCALAR_TYPE_INDEX
-              : LOOM_SCALAR_TYPE_OFFSET;
-      loom_type_t low_type = loom_type_none();
-      IREE_RETURN_IF_ERROR(loom_low_lower_map_type(
-          context, source_op, loom_type_scalar(coordinate_type), &low_type));
-      if (context->result->error_count != 0) {
-        return iree_ok_status();
-      }
-      IREE_RETURN_IF_ERROR(loom_module_intern_type_id(
-          context->module, low_type,
-          (loom_type_id_t*)(source_values + source_value_index)));
     }
     if (emit->kind == LOOM_LOW_LOWER_EMIT_DESCRIPTOR_LOOP_FEEDBACK) {
       IREE_RETURN_IF_ERROR(loom_low_lower_rule_prepare_feedback(

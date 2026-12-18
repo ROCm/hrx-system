@@ -50,9 +50,8 @@ low.func.def target<spirv.logical.core> abi(shader_entry_point) @workgroup_dynam
   %22 = OpAccessChain.workgroup.i32.element_index %scratch_view, %21
   OpStore.workgroup.i32 %22, %value
   OpControlBarrier.workgroup.workgroup.acq_rel
-  %23 = OpIAdd %base_element_bounded, %element_bounded : reg<spirv.id : index>
-  %24 = OpAccessChain.workgroup.i32.element_index %scratch_view, %23
-  %loaded = OpLoad.workgroup.i32 %24
+  %23 = OpAccessChain.workgroup.i32.element_index %scratch_view, %21
+  %loaded = OpLoad.workgroup.i32 %23
   return %loaded
 }
 
@@ -81,10 +80,8 @@ low.func.def target<spirv.logical.core> abi(shader_entry_point) @workgroup_dynam
   %22 = OpAccessChain.workgroup.i32.element_index %scratch_view, %21
   OpStore.workgroup.i32 %22, %value
   OpControlBarrier.workgroup.workgroup.acq_rel
-  %23 = OpIMul %row_bounded, %column_count_bounded : reg<spirv.id : index>
-  %24 = OpIAdd %23, %column_bounded : reg<spirv.id : index>
-  %25 = OpAccessChain.workgroup.i32.element_index %scratch_view, %24
-  %loaded = OpLoad.workgroup.i32 %25
+  %23 = OpAccessChain.workgroup.i32.element_index %scratch_view, %21
+  %loaded = OpLoad.workgroup.i32 %23
   return %loaded
 }
 
@@ -113,10 +110,8 @@ low.func.def target<spirv.logical.core> abi(shader_entry_point) @workgroup_subvi
   %18 = OpAccessChain.workgroup.i32.element_index %scratch_view, %17
   OpStore.workgroup.i32 %18, %value
   OpControlBarrier.workgroup.workgroup.acq_rel
-  %19 = OpConstant.i32 3 : reg<spirv.id : index>
-  %20 = OpIAdd %element_bounded, %19 : reg<spirv.id : index>
-  %21 = OpAccessChain.workgroup.i32.element_index %scratch_view, %20
-  %loaded = OpLoad.workgroup.i32 %21
+  %19 = OpAccessChain.workgroup.i32.element_index %scratch_view, %17
+  %loaded = OpLoad.workgroup.i32 %19
   return %loaded
 }
 

@@ -354,8 +354,8 @@ low.kernel.def target<spirv.logical.core>(@hal_target) abi_layout({signature = (
   %33 = OpIAdd %32, %global_z : reg<spirv.id : index>
   %34 = OpPtrAccessChain.storage_buffer.i32.address_index %input_aligned, %33
   %loaded = OpLoad.storage_buffer.i32 %34
-  %39 = OpPtrAccessChain.storage_buffer.i32.address_index %output_aligned, %33
-  OpStore.storage_buffer.i32 %39, %loaded
+  %36 = OpPtrAccessChain.storage_buffer.i32.address_index %output_aligned, %33
+  OpStore.storage_buffer.i32 %36, %loaded
   return
 }
 
