@@ -42,11 +42,13 @@ from loom.target.arch.amd.xdna.aie.memory import (
     view_carrier_constraint,
     view_carrier_zero_rule,
 )
+from loom.target.arch.amd.xdna.aie.vector_views import static_slice_guards
 from loom.target.arch.amd.xdna.aie.word_casts import WordCasts, WordToFloat
 from loom.target.arch.amd.xdna.aie.word_division import WordDivider, WordPairDivider
 from loom.target.arch.amd.xdna.aie4.core_descriptors import (
     AIE4_ADDRESS_INDEX_BITS,
     AIE4_CORE_DESCRIPTOR_SET,
+    AIE4_UNPACK_PORTS,
     AIE4_VECTOR_TRANSFER_BYTES,
     AIE4_X_BYTES,
     vector_transfer_view,
@@ -57,6 +59,7 @@ from loom.target.arch.amd.xdna.aie4.core_lanes import (
     integer_product_input,
     lane_rules,
     packed_halves,
+    unpack_destination,
 )
 from loom.target.arch.amd.xdna.aie4.core_logic import logic_rules
 from loom.target.arch.amd.xdna.aie4.core_panels import panel_rules
@@ -317,6 +320,66 @@ def _row_store(descriptor, memory, payload):
     )
 
 
+def _unpack_loads(width, suffix, memory, guards, modifiers):
+    # The memory operation remains at the original read, even when a loop
+    # pipeline moves it ahead of the only consumer of the packed bits.
+    setup, displacement = modifiers[0] if modifiers else ((), static_displacement(0))
+    for ratio, bits, bank, _ in AIE4_UNPACK_PORTS:
+        if bits != 8 * width:
+            continue
+        for sign, unpack in (
+            ("unsigned", vector.vector_bitunpacku),
+            ("signed", vector.vector_bitunpacks),
+        ):
+            encoding, result, finish = unpack_destination(
+                _descriptor,
+                ratio,
+                sign,
+                ValueRef.result("result", source_node="unpack"),
+            )
+            descriptor = _descriptor(f"load.unpack.{ratio}x.{encoding}.{bank}{suffix}")
+            access = indexed_access(
+                descriptor,
+                memory,
+                result,
+                displacement,
+                result_type=DescriptorResultType() if finish else None,
+            )
+            mode = ValueRef.temporary("mode")
+            if ratio < 8:
+                access = replace(
+                    access, operands={**access.operands, "crUnpackSize": mode}
+                )
+            for output in (8, 16) if ratio == 2 else (8,):
+                field = output // ratio
+                state = (
+                    (constant(_descriptor("mov.unpack"), mode, int(output == 16)),)
+                    if ratio < 8
+                    else ()
+                )
+                yield DescriptorRule(
+                    source_op=vector.vector_load,
+                    descriptor=descriptor,
+                    source_nodes=(
+                        SourceNode.exclusive_user(
+                            "unpack",
+                            source_op=unpack,
+                            parent_result=ValueRef.result("result"),
+                            node_operand=ValueRef.operand("source"),
+                            guards=(
+                                Guard.i64_range("width", field, field),
+                                Guard.value_type(
+                                    "result", Vector(f"i{output}", lanes=bits // field)
+                                ),
+                            ),
+                        ),
+                    ),
+                    guards=guards,
+                    emit=(*setup, *state, access, *finish),
+                    priority=1,
+                )
+
+
 def _transfer_rules(
     operation: SourceMemoryOperation,
     elements: tuple[str, ...],
@@ -397,6 +460,8 @@ def _transfer_rules(
             vector.vector_fragment_load if load else vector.vector_fragment_store
         )
         guards += matrix_fragment_guards(elements[0])
+    elif load and f"i{8 * element_bytes}" in elements:
+        yield from _unpack_loads(width, suffix, memory, guards, modifiers)
     store_views = (
         (descriptor, _descriptor("store.dm.high" + suffix)) if split_store else ()
     )
@@ -759,13 +824,16 @@ def _product_ports(fields, *, commute):
     yield None, fields, "", ()
 
 
-def _product_rules(name, packet, fields, guards, setup, control, *, mixed=None):
+def _product_rules(
+    name, packet, fields, guards, setup, control, *, nodes=(), words=None, bank=""
+):
     operands = {field: ValueRef.operand(field) for field in fields}
-    if mixed:
-        source, words = mixed
+    if words is not None:
         operands[fields[-2]] = words
-    for shared, ordered, suffix, copies in _product_ports(fields, commute=not mixed):
-        op = _descriptor(f"v{name}.f32{suffix}")
+    for shared, ordered, suffix, copies in _product_ports(
+        fields, commute=words is None
+    ):
+        op = _descriptor(f"v{name}.f32{bank}{suffix}")
         sources = tuple(
             ValueRef.uniform_element_origin_operand(field)
             if field == shared
@@ -781,8 +849,8 @@ def _product_rules(name, packet, fields, guards, setup, control, *, mixed=None):
             source_op=packet,
             descriptor=op,
             guards=guards + port_guards,
-            source_nodes=(source,) if mixed else (),
-            priority=1 if mixed else 0,
+            source_nodes=nodes,
+            priority=len(nodes),
             emit=(
                 *setup,
                 register_op(
@@ -794,6 +862,41 @@ def _product_rules(name, packet, fields, guards, setup, control, *, mixed=None):
                 ),
             ),
         )
+
+
+def _product_inputs(element, sign, last):
+    program = LaneProgram(_descriptor)
+    words, control = integer_product_input(
+        program, ValueRef.operand("input", source_node="cast"), element, sign, last
+    )
+    yield (), program.emits, control, words, ""
+
+    if element == "i32":
+        return
+    # Widen 64 bytes or halfwords into two CM units. Each product can
+    # address its unit directly. When both halves have the same sign the
+    # widening operations are identical and Low CSE shares the DM result.
+    wide = LaneProgram(_descriptor)
+    both, control = integer_product_input(
+        wide, ValueRef.operand("source", source_node="slice"), element, sign, 64
+    )
+    for half in (0, 1):
+        part = SourceNode.exclusive_definition(
+            "slice",
+            source_op=vector.vector_slice,
+            parent="cast",
+            parent_operand=ValueRef.operand("input"),
+            node_result=ValueRef.result("result"),
+            guards=static_slice_guards(
+                Vector(element, lanes=64),
+                Vector(element, lanes=32),
+                32 * half,
+                32 * half,
+            ),
+        )
+        selected = ValueRef.temporary("selected")
+        select = EmitRegisterSlice(both, selected, unit_offset=half, unit_count=1)
+        yield (part,), (*wide.emits, select), control, selected, ".cm"
 
 
 def _mixed_products(name, packet, fields, guards):
@@ -818,14 +921,7 @@ def _mixed_products(name, packet, fields, guards):
                         "input", -bound if sign == "signed" else 0, bound
                     ),
                 )
-            program = LaneProgram(_descriptor)
-            words, control = integer_product_input(
-                program,
-                ValueRef.operand("input", source_node="cast"),
-                element,
-                sign,
-                last,
-            )
+            inputs = tuple(_product_inputs(element, sign, last))
             for x, y in ((lhs, rhs), (rhs, lhs)):
                 source = SourceNode.exclusive_definition(
                     "cast",
@@ -844,15 +940,18 @@ def _mixed_products(name, packet, fields, guards):
                         *exact,
                     ),
                 )
-                yield from _product_rules(
-                    name,
-                    packet,
-                    (*seed, x, y),
-                    guards,
-                    program.emits,
-                    control,
-                    mixed=(source, words),
-                )
+                for parts, setup, control, words, bank in inputs:
+                    yield from _product_rules(
+                        name,
+                        packet,
+                        (*seed, x, y),
+                        guards,
+                        setup,
+                        control,
+                        nodes=(source, *parts),
+                        words=words,
+                        bank=bank,
+                    )
 
 
 def _floating_arithmetic():

@@ -16,8 +16,8 @@ from loom.target.arch.amd.xdna.aie.arithmetic import constant, register_op
 from loom.target.arch.amd.xdna.aie.lanes import (
     PairLaneInsert,
     WordMaskInsert,
+    bitunpack_guards,
     extract_immediate,
-    nibble_unpack_guards,
     pair_extracts,
     table_broadcast_rule,
     view_extracts,
@@ -450,41 +450,62 @@ def _packed_integer_dot(descriptor, bits, lhs_signed, rhs_signed, *, narrow):
     )
 
 
-def _nibble_unpacks(descriptor):
-    # VUNPACK.4x and .8x consume sub-nibble fields. With four-bit
-    # input, widen to bytes first and then extend the low X as needed.
+def unpack_destination(descriptor, ratio, sign, result):
+    # Signed 8x uses the bipolar alphabet {-1, +1}. Two's complement
+    # one-bit lanes need {0, -1}, the negated unsigned expansion.
+    if ratio != 8 or sign != "signed":
+        return sign, result, ()
+    bits = ValueRef.temporary("bits")
+    program = LaneProgram(descriptor)
+    zero = program.splat("zero", 0, 8, "y")
+    program.op(result, "vsub.8.y", zero, bits)
+    return "unsigned", bits, tuple(program.emits)
+
+
+def _bitunpacks(descriptor):
+    # Subbyte fields first expand to bytes. The low X then supplies
+    # any further widening, with the same signedness at each step.
     for source_op, sign in (
         (vector.vector_bitunpacku, "unsigned"),
         (vector.vector_bitunpacks, "signed"),
     ):
-        unpack = f"vunpack.2x.{sign}"
-        for width, pair in product((8, 16, 32), (False, True)):
+        for field, width, pair in product((1, 2, 4, 8), (8, 16, 32), (False, True)):
+            if width == field:
+                continue
             program = LaneProgram(descriptor)
             result = _RESULT if pair else ValueRef.temporary("wide")
-            mode = program.literal("bytes_mode", "mov.unpack", 0)
-            packed = program.op(
-                result if width == 8 else "bytes",
-                unpack,
-                ValueRef.operand("source"),
-                mode,
-            )
-            if width != 8:
-                low = ValueRef.temporary("low")
-                program.emits.append(EmitRegisterSlice(packed, low, unit_count=1))
-                if width == 16:
-                    mode = program.literal("halfwords_mode", "mov.unpack", 1)
-                    program.op(result, unpack, low, mode)
-                else:
-                    mode = program.literal("words_mode", "mov.ups", 0)
-                    shift = program.literal("shift", "mov.s", 0)
-                    sat = program.literal("sat", "mov.sat", 0)
-                    program.op(result, f"vups.4x.{sign}", low, shift, mode, sat)
+            source = ValueRef.operand("source")
+            if field < 8:
+                controls = (
+                    ()
+                    if field == 1
+                    else (program.literal("bytes_mode", "mov.unpack", 0),)
+                )
+                packed = result if width == 8 else ValueRef.temporary("bytes")
+                ratio = 8 // field
+                mode, expanded, finish = unpack_destination(
+                    descriptor, ratio, sign, packed
+                )
+                program.op(expanded, f"vunpack.{ratio}x.{mode}", source, *controls)
+                program.emits.extend(finish)
+                if width != 8:
+                    source = ValueRef.temporary("low")
+                    program.emits.append(
+                        EmitRegisterSlice(packed, source, unit_count=1)
+                    )
+            if width == 16:
+                mode = program.literal("halfwords_mode", "mov.unpack", 1)
+                program.op(result, f"vunpack.2x.{sign}", source, mode)
+            elif width == 32:
+                mode = program.literal("words_mode", "mov.ups", 0)
+                shift = program.literal("shift", "mov.s", 0)
+                sat = program.literal("sat", "mov.sat", 0)
+                program.op(result, f"vups.4x.{sign}", source, shift, mode, sat)
             if not pair:
                 program.emits.append(EmitRegisterSlice(result, _RESULT))
             yield DescriptorRule(
                 source_op=source_op,
-                descriptor=descriptor(unpack),
-                guards=nibble_unpack_guards(width, pair),
+                guards=bitunpack_guards(field, width, pair),
                 emit=tuple(program.emits),
             )
 
@@ -759,7 +780,10 @@ def integer_product_input(program, words, element, sign, last):
         shift = program.literal("shift", "mov.s", 0)
         sat = program.literal("sat", "mov.sat", 0)
         factor = 4 if element == "i8" else 2
-        words = program.op("words", f"vups.{factor}x.{sign}", words, shift, ups, sat)
+        suffix = ".dm" if last == 64 else ""
+        words = program.op(
+            "words", f"vups.{factor}x.{sign}{suffix}", words, shift, ups, sat
+        )
     elif last <= 16:
         # VMUL reads a Y pair. Only the first X holds observable lanes.
         pair = ValueRef.temporary("pair")
@@ -1368,7 +1392,7 @@ def lane_rules(descriptor, payloads):
         PairPrefix(descriptor("vmov.y.low"), descriptor("vshift.y.low")),
     )
     yield from _packed_bitcasts(descriptor, payloads)
-    yield from _nibble_unpacks(descriptor)
+    yield from _bitunpacks(descriptor)
     for source_bits, result_bits in combinations((8, 16, 32, 64), 2):
         for signed, pair in product((False, True), repeat=2):
             yield _integer_extension(descriptor, source_bits, result_bits, signed, pair)

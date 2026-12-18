@@ -166,6 +166,7 @@ _ADAPTER_ONLY_SCENARIOS = [
     "numeric/vector/packed/dot.loom",
     "numeric/vector/packed/narrowing.loom",
     "numeric/vector/packed/selection.loom",
+    "numeric/vector/packed/unpacking.loom",
     "numeric/vector/reductions.loom",
     "numeric/vector/refinement.loom",
     "numeric/vector/selection.loom",

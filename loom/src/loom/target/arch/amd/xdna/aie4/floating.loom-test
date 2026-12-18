@@ -380,6 +380,48 @@ low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @scaled_half
 }
 
 // ====
+// RUN: emit source-low output=low
+
+aie4.target<core> @core
+
+// Load all 64 codes at once. The independent scales and the addend
+// must see the correct half of the shared integer expansion.
+func.def target(@core) @scale_pair(%source: buffer, %gain: f32, %factor: vector<32xf32>, %bias: f32) -> (vector<32xf32>, vector<32xf32>) {
+  %aligned = buffer.assume.alignment %source {minimum_alignment = 32} : buffer
+  %origin = index.constant 0 : offset
+  %row = buffer.view %aligned[%origin] : buffer -> view<64xi8>
+  %packed = vector.load %row[32] : view<64xi8> -> vector<32xi8>
+  %codes = vector.bitunpacku<4> %packed : vector<32xi8> -> vector<64xi8>
+  %lo = vector.slice %codes[0] : vector<64xi8> -> vector<32xi8>
+  %hi = vector.slice %codes[32] : vector<64xi8> -> vector<32xi8>
+  %x = vector.uitofp %lo : vector<32xi8> to vector<32xf32>
+  %y = vector.uitofp %hi : vector<32xi8> to vector<32xf32>
+  %a = vector.splat %gain : vector<32xf32>
+  %b = vector.splat %bias : vector<32xf32>
+  %left = vector.mulf<afn> %x, %a : vector<32xf32>
+  %right = vector.fmaf<afn> %factor, %y, %b : vector<32xf32>
+  func.return %left, %right : vector<32xf32>, vector<32xf32>
+}
+
+// ----
+low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @scale_pair(%aligned: reg<aie4.p>, %gain: reg<aie4.r>, %factor: reg<aie4.x x2>, %bias: reg<aie4.r>) -> (reg<aie4.x x2>, reg<aie4.x x2>) asm {
+  %25 = mov.unpack 0
+  %codes = load.unpack.2x.unsigned.x %aligned, %25, 32
+  %27 = mov.ups 0
+  %28 = mov.s 0
+  %29 = mov.sat 0
+  %30 = vups.4x.unsigned.dm %codes, %28, %27, %29
+  %31 = mov.rv8 284
+  %32 = slice %30[0] : reg<aie4.cm x2> -> reg<aie4.cm>
+  %33 = copy %gain : reg<aie4.r> -> reg<aie4.rs8>
+  %left = vmul.f32.cm.r %32, %33, %31
+  %40 = slice %30[1] : reg<aie4.cm x2> -> reg<aie4.cm>
+  %41 = copy %bias : reg<aie4.r> -> reg<aie4.rs8>
+  %right = vmac.f32.cm.seed.r %41, %40, %factor, %31
+  return %left, %right
+}
+
+// ====
 // RUN: pass target=amd.xdna.aie4:core canonicalize
 
 func.def @contract_scale_bias(%x: vector<32xf32>, %y: vector<32xf32>, %bias: vector<32xf32>) -> (vector<32xf32>) {

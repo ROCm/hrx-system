@@ -113,15 +113,20 @@ def test_cursor_updates_preserve_memory_direction_and_tie_the_pointer() -> None:
             assert op.operands[tie.rhs_operand_index].field_name == "ptr"
 
 
-def test_unpack_cursors_charge_the_packed_read_and_advance_in_place() -> None:
+def test_unpack_loads_charge_the_packed_read_in_each_address_mode() -> None:
     descriptors = {op.mnemonic: op for op in AIE4_CORE_DESCRIPTOR_SET.descriptors}
     for ratio, bank in ((2, "x"), (2, "y"), (4, "y"), (8, "y")):
         for sign in ("unsigned", "signed"):
-            op = descriptors[f"load.unpack.{ratio}x.{sign}.{bank}.post"]
-            (effect,) = op.effects
-            assert effect.kind is d.EffectKind.READ
-            assert effect.width_bits * ratio == 512 * op.operands[0].unit_count
-            assert d.Constraint(d.ConstraintKind.DESTRUCTIVE, 1, 2) in op.constraints
+            for suffix in ("", ".dj", ".post"):
+                op = descriptors[f"load.unpack.{ratio}x.{sign}.{bank}{suffix}"]
+                (effect,) = op.effects
+                assert effect.kind is d.EffectKind.READ
+                assert effect.width_bits * ratio == 512 * op.operands[0].unit_count
+                if suffix == ".post":
+                    assert (
+                        d.Constraint(d.ConstraintKind.DESTRUCTIVE, 1, 2)
+                        in op.constraints
+                    )
 
 
 def test_widening_loads_charge_the_source_width_in_each_address_mode() -> None:

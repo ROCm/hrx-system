@@ -83,6 +83,29 @@ low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @nibble_view
 
 aie4.target<core> @core
 
+// Unpacking has to observe all the packed words before the overwrite.
+func.def target(@core) @replace_codes(%storage: buffer, %new: vector<8xi32>) -> (vector<128xi8>) {
+  %aligned = buffer.assume.alignment %storage {minimum_alignment = 32} : buffer
+  %origin = index.constant 0 : offset
+  %row = buffer.view %aligned[%origin] : buffer -> view<8xi32>
+  %previous = vector.load %row[0] : view<8xi32> -> vector<8xi32>
+  vector.store %new, %row[0] : vector<8xi32>, view<8xi32>
+  %fields = vector.bitunpacks<2> %previous : vector<8xi32> -> vector<128xi8>
+  func.return %fields : vector<128xi8>
+}
+
+// ----
+low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @replace_codes(%aligned: reg<aie4.p>, %new: reg<aie4.x>) -> (reg<aie4.x x2>) asm {
+  %11 = mov.unpack 0
+  %fields = load.unpack.4x.signed.y %aligned, %11, 0
+  store.x.256 %new, %aligned, 0
+  return %fields
+}
+
+// ====
+
+aie4.target<core> @core
+
 // FTZ only permits flushing a subnormal result. A subnormal F32
 // just below the smallest normal BF16 can round up to that normal.
 func.def target(@core) @narrow(%v: vector<32xf32>) -> (vector<32xbf16>, vector<32xbf16>, vector<32xf16>) {

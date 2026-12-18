@@ -286,6 +286,45 @@ integer factor directly. For example, `(field & 63) - 32` fits even
 when `field` is a full signed word. The separate rounding step remains
 for an unrestricted word.
 
+### Decoding two scaled columns
+
+Store the four-bit codes for two 32-term columns in one 32-byte row,
+low nibble first. Align the row to 32 bytes. The two columns can have
+different scales and biases.
+
+```loom
+%packed = vector.load %rows[%i, 0] : view<32x32xi8> -> vector<32xi8>
+%codes = vector.bitunpacku<4> %packed : vector<32xi8> -> vector<64xi8>
+%lo = vector.slice %codes[0] : vector<64xi8> -> vector<32xi8>
+%hi = vector.slice %codes[32] : vector<64xi8> -> vector<32xi8>
+%x = vector.uitofp %lo : vector<32xi8> to vector<32xf32>
+%y = vector.uitofp %hi : vector<32xi8> to vector<32xf32>
+%left = vector.fmaf<afn> %x, %left_scale, %left_bias : vector<32xf32>
+%right = vector.fmaf<afn> %y, %right_scale, %right_bias : vector<32xf32>
+```
+
+On AIE4 one load expands the nibbles to bytes. One widening puts the
+two columns in adjacent accumulator registers. Each fused multiply-add
+reads its own half. Concatenate the results and round to BF16 to
+[fill the matrix bank](#compute-a-panel-while-filling-the-weight-bank).
+`pipeline(%ahead)` can issue the packed read several rows early.
+
+For a fused read, give the loaded vector one unpack consumer, use
+contiguous fields, and align the read to its packed byte count.
+
+| Field bits | Packed bytes per read | Expanded lane type |
+| ---: | ---: | --- |
+| 1 | 16 | `i8` |
+| 2 | 32 | `i8` |
+| 4 | 32 or 64 | `i8` |
+| 8 | 32 or 64 | `i16` |
+
+`vector.bitunpacks` sign-extends each field. In particular, a one-bit
+field expands to 0 or −1. The hardware’s signed 8× expansion produces
+−1 or +1, so Loom negates the unsigned expansion in this case. When
+other consumers need the packed bits, the worker keeps the original
+read and unpacks in registers.
+
 ### Normalizing a row on AIE4
 
 Compute the sum of squares for 32 F32 values, add a stabilizing term, and

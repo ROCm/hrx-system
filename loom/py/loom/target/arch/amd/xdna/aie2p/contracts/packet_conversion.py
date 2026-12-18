@@ -14,7 +14,7 @@ from itertools import product
 from loom.dialect.encoding import defs as encoding
 from loom.dialect.vector import defs as vector
 from loom.dsl import EncodingOperandSummaryDef, Op
-from loom.target.arch.amd.xdna.aie.lanes import nibble_unpack_guards
+from loom.target.arch.amd.xdna.aie.lanes import bitunpack_guards
 from loom.target.arch.amd.xdna.aie2p.contracts.bfloat_widening import (
     AIE2P_BFLOAT_WIDENING_RULES,
 )
@@ -1108,7 +1108,7 @@ def _integer_bitunpack_rule(
     return DescriptorRule(
         source_op=source_op,
         descriptor=unpack,
-        guards=nibble_unpack_guards(8, pair=result_lane_count == 128),
+        guards=bitunpack_guards(4, 8, pair=result_lane_count == 128),
         emit=(
             *input_emits,
             *integer_unpack_state_emits(),
