@@ -37,11 +37,43 @@ check.scenario @halfword_truncation_values {
   check.return
 }
 
+// Each part packs its low byte into wider storage words. Neither part
+// fills the native input carrier, and their boundary splits a vector store.
+func.def @pack_halfwords(%input: buffer, %output: buffer) {
+  %base = index.constant 0 : offset
+  %x, %y = buffer.assume.noalias %input, %output : buffer, buffer
+  %inputs = buffer.view %x[%base] : buffer -> view<64xi16>
+  %outputs = buffer.view %y[%base] : buffer -> view<64xi8>
+  %first = vector.load %inputs[0] : view<64xi16> -> vector<24xi16>
+  %second = vector.load %inputs[24] : view<64xi16> -> vector<40xi16>
+  %a = vector.bitpack<8> %first : vector<24xi16> -> vector<3xi64>
+  %b = vector.bitpack<8> %second : vector<40xi16> -> vector<10xi32>
+  %lo = vector.bitcast %a : vector<3xi64> to vector<24xi8>
+  %hi = vector.bitcast %b : vector<10xi32> to vector<40xi8>
+  vector.store %lo, %outputs[0] : vector<24xi8>, view<64xi8>
+  vector.store %hi, %outputs[24] : vector<40xi8>, view<64xi8>
+  func.return
+}
+
+check.scenario @packed_halfword_values {
+  check.trial[2](%trial: index, %entropy: check.entropy) {
+    %seed = check.entropy.read %entropy[%trial] : check.entropy -> i64
+    %input = check.generate.random.uniform seed(%seed) range(-32768 to 32767) : tensor<64xi16>
+    %storage = check.generate.fill value(-91) : tensor<96xi8>
+    %output = check.tensor.view %storage offset(16) : tensor<96xi8> -> tensor<64xi8>
+    check.compare<@pack_halfwords, @truncate_halfwords_oracle>(%input, %output) : (tensor<64xi16>, tensor<64xi8>) -> () {
+      check.expect.bitwise actual(%storage) expected(%storage) : tensor<96xi8>
+    }
+  }
+  check.return
+}
+
 func.def @pack_nibbles(%input: buffer, %output: buffer) {
   %base = index.constant 0 : offset
-  %aligned = buffer.assume.alignment %input {minimum_alignment = 16} : buffer
+  %x, %y = buffer.assume.noalias %input, %output : buffer, buffer
+  %aligned = buffer.assume.alignment %x {minimum_alignment = 16} : buffer
   %inputs = buffer.view %aligned[%base] : buffer -> view<128xi8>
-  %outputs = buffer.view %output[%base] : buffer -> view<96xi8>
+  %outputs = buffer.view %y[%base] : buffer -> view<96xi8>
   %bytes64 = vector.load %inputs[0] : view<128xi8> -> vector<64xi8>
   %packed32 = vector.bitpack<4> %bytes64 : vector<64xi8> -> vector<32xi8>
   vector.store %packed32, %outputs[0] : vector<32xi8>, view<96xi8>
@@ -211,7 +243,8 @@ check.scenario @odd_width_bitstream_values {
 }
 
 func.def @saturating_nibble_pack64(%input: buffer, %output: buffer) {
-  %source, %destination = buffer.assume.alignment %input, %output {minimum_alignment = 64} : buffer, buffer
+  %x, %y = buffer.assume.noalias %input, %output : buffer, buffer
+  %source, %destination = buffer.assume.alignment %x, %y {minimum_alignment = 64} : buffer, buffer
   %origin = index.constant 0 : offset
   %input_view = buffer.view %source[%origin] : buffer -> view<256xi8>
   %output_view = buffer.view %destination[%origin] : buffer -> view<384xi8>
@@ -252,7 +285,8 @@ func.def @saturating_nibble_pack64(%input: buffer, %output: buffer) {
 }
 
 func.def @saturating_nibble_pack128(%input: buffer, %output: buffer) {
-  %source, %destination = buffer.assume.alignment %input, %output {minimum_alignment = 64} : buffer, buffer
+  %x, %y = buffer.assume.noalias %input, %output : buffer, buffer
+  %source, %destination = buffer.assume.alignment %x, %y {minimum_alignment = 64} : buffer, buffer
   %origin = index.constant 0 : offset
   %input_view = buffer.view %source[%origin] : buffer -> view<256xi8>
   %output_view = buffer.view %destination[%origin] : buffer -> view<384xi8>
@@ -380,8 +414,9 @@ func.def @publish_converted_bytes(%input: buffer, %output: buffer) {
   %source = buffer.view %input[%base] : buffer -> view<32xf32>
   %destination = buffer.view %output[%base] : buffer -> view<9xi32>
   %values = vector.load %source[0] : view<32xf32> -> vector<32xf32>
-  %divisor = vector.splatf 4.0 : vector<32xf32>
-  %scaled = vector.divf %values, %divisor : vector<32xf32>
+  // Subnormals round to integer zero here. The scalar oracle divides by four.
+  %scale = vector.splatf 0.25 : vector<32xf32>
+  %scaled = vector.mulf<afn> %values, %scale : vector<32xf32>
   %bytes = vector.fptosi %scaled : vector<32xf32> to vector<32xi8>
   %words = vector.bitcast %bytes : vector<32xi8> to vector<8xi32>
   vector.store %words, %destination[0] : vector<8xi32>, view<9xi32>

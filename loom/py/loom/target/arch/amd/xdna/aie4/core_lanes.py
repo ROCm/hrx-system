@@ -16,7 +16,7 @@ from loom.target.arch.amd.xdna.aie.arithmetic import constant, register_op
 from loom.target.arch.amd.xdna.aie.lanes import (
     PairLaneInsert,
     WordMaskInsert,
-    bitunpack_guards,
+    bitstream_guards,
     extract_immediate,
     pair_extracts,
     table_broadcast_rule,
@@ -44,6 +44,7 @@ from loom.target.contracts import (
     EmitRegisterSlice,
     Guard,
     Scalar,
+    ValueAliasRule,
     ValueProject,
     ValueRef,
     ValueTypeProject,
@@ -462,6 +463,22 @@ def unpack_destination(descriptor, ratio, sign, result):
     return "unsigned", bits, tuple(program.emits)
 
 
+def _bitpacks(descriptor):
+    for field, pair in product((4, 8), (False, True)):
+        program = LaneProgram(descriptor)
+        mode = program.literal("pack_size", "mov.pack", int(field == 8))
+        sat = program.literal("sat", "mov.sat", 0)
+        bank = "x" if pair else "w"
+        program.op(
+            _RESULT, f"vpack.{bank}.unsigned", ValueRef.operand("source"), mode, sat
+        )
+        yield DescriptorRule(
+            source_op=vector.vector_bitpack,
+            guards=bitstream_guards(field, field * 2, pair, pack=True),
+            emit=tuple(program.emits),
+        )
+
+
 def _bitunpacks(descriptor):
     # Subbyte fields first expand to bytes. The low X then supplies
     # any further widening, with the same signedness at each step.
@@ -505,7 +522,7 @@ def _bitunpacks(descriptor):
                 program.emits.append(EmitRegisterSlice(result, _RESULT))
             yield DescriptorRule(
                 source_op=source_op,
-                guards=bitunpack_guards(field, width, pair),
+                guards=bitstream_guards(field, width, pair, pack=False),
                 emit=tuple(program.emits),
             )
 
@@ -1278,72 +1295,95 @@ def _accumulator_views(descriptor):
     )
 
 
-def _predicate_bitcasts(descriptor, elements):
-    """Transfer the verified payload once, in the native mask's lane order."""
-    source = ValueRef.operand("input")
+def _predicate_transfer(descriptor, source, width, bank, *, pack):
+    """Move the ordered predicate payload between Rcmp/Rpair and X/Y."""
+    word = ValueRef.temporary("word")
+    if pack:
+        broadcast = descriptor(f"vbroadcast.{width}.{bank}")
+        if width == 32:
+            return (
+                EmitRegisterCopy(source, word, result_type=Scalar("i32")),
+                register_op(broadcast, _RESULT, word),
+            )
+        return (register_op(broadcast, _RESULT, source),)
+
+    prefix = ()
+    if bank == "y":
+        low = ValueRef.temporary("low")
+        prefix = (EmitRegisterSlice(source, low, unit_count=1),)
+        source = low
+    extract = descriptor(f"vextract.{width}")
+    if width == 32:
+        return (
+            *prefix,
+            extract_immediate(extract, source, 0, result=word),
+            EmitRegisterCopy(word, _RESULT),
+        )
+    return (*prefix, extract_immediate(extract, source, 0))
+
+
+def _predicate_views(descriptor, elements):
+    """One-bit fields and bitcasts share the mask's native bit order."""
     ordinary = Vector(
         tuple(element for element in elements if element != "f32"),
         minimum_static_elements=1,
         maximum_static_elements=16,
     )
     floating = Vector("f32", minimum_static_elements=1, maximum_static_elements=4)
-
-    # Rcmp carries the first 32 predicate bits. Bits 33 through 64 need
-    # two R units. Ordinary payloads start at the low word of X or Y.
-    for width in (32, 64):
+    source = ValueRef.operand("input")
+    for width, first in ((32, 1), (64, 33), (128, 65)):
         mask = Vector(
-            "i1", minimum_static_elements=width - 31, maximum_static_elements=width
+            "i1", minimum_static_elements=first, maximum_static_elements=width
         )
-        for payload, bank in ((ordinary, "x"), (floating, "y")):
-            word = ValueRef.temporary("word")
-            broadcast = descriptor(f"vbroadcast.{width}.{bank}")
-            if width == 32:
-                yield bitcast_transfer(
-                    mask,
-                    payload,
-                    EmitRegisterCopy(source, word, result_type=Scalar("i32")),
-                    register_op(broadcast, _RESULT, word),
+        # Rcmp carries the first 32 predicate bits. Bits 33 through 64 need
+        # two R units. Longer masks already reside in the low bits of X.
+        if width == 128:
+            yield bitcast_alias(mask, ordinary)
+            yield bitcast_alias(ordinary, mask)
+            yield bitcast_transfer(
+                mask, floating, register_op(descriptor("vmov.y.low"), _RESULT, source)
+            )
+            yield bitcast_transfer(
+                floating, mask, EmitRegisterSlice(source, _RESULT, unit_offset=0)
+            )
+        else:
+            for payload, bank in ((ordinary, "x"), (floating, "y")):
+                for pack in (True, False):
+                    src, dst = (mask, payload) if pack else (payload, mask)
+                    yield bitcast_transfer(
+                        src,
+                        dst,
+                        *_predicate_transfer(
+                            descriptor, source, width, bank, pack=pack
+                        ),
+                    )
+
+        # With i1 lanes the verifier already requires one bit per field.
+        # Signed and unsigned unpacking therefore need no extension.
+        for op in (
+            vector.vector_bitpack,
+            vector.vector_bitunpacku,
+            vector.vector_bitunpacks,
+        ):
+            pack = op is vector.vector_bitpack
+            src, dst = (mask, ordinary) if pack else (ordinary, mask)
+            guards = (Guard.value_type("source", src), Guard.value_type("result", dst))
+            bits = ValueRef.operand("source")
+            if width == 128:
+                yield ValueAliasRule(
+                    source_op=op, source=bits, result=_RESULT, guards=guards
                 )
             else:
-                yield bitcast_transfer(
-                    mask, payload, register_op(broadcast, _RESULT, source)
+                yield DescriptorRule(
+                    source_op=op,
+                    guards=guards,
+                    emit=_predicate_transfer(descriptor, bits, width, "x", pack=pack),
                 )
-
-            prefix = []
-            low = source
-            if bank == "y":
-                low = ValueRef.temporary("low")
-                prefix.append(EmitRegisterSlice(source, low, unit_count=1))
-            extract = descriptor(f"vextract.{width}")
-            if width == 32:
-                yield bitcast_transfer(
-                    payload,
-                    mask,
-                    *prefix,
-                    extract_immediate(extract, low, 0, result=word),
-                    EmitRegisterCopy(word, _RESULT),
-                )
-            else:
-                yield bitcast_transfer(
-                    payload, mask, *prefix, extract_immediate(extract, low, 0)
-                )
-
-    # Longer masks already live in X. Its low bits are also the low bits
-    # of the wider arithmetic view used for F32.
-    packed = Vector("i1", minimum_static_elements=65, maximum_static_elements=128)
-    yield bitcast_alias(packed, ordinary)
-    yield bitcast_alias(ordinary, packed)
-    yield bitcast_transfer(
-        packed, floating, register_op(descriptor("vmov.y.low"), _RESULT, source)
-    )
-    yield bitcast_transfer(
-        floating, packed, EmitRegisterSlice(source, _RESULT, unit_offset=0)
-    )
 
 
 def _packed_bitcasts(descriptor, payloads):
     elements = tuple(element for _, group in payloads for element in group)
-    yield from _predicate_bitcasts(descriptor, elements)
+    yield from _predicate_views(descriptor, elements)
     destination = Vector(
         elements, minimum_static_elements=1, maximum_static_elements=128
     )
@@ -1392,6 +1432,7 @@ def lane_rules(descriptor, payloads):
         PairPrefix(descriptor("vmov.y.low"), descriptor("vshift.y.low")),
     )
     yield from _packed_bitcasts(descriptor, payloads)
+    yield from _bitpacks(descriptor)
     yield from _bitunpacks(descriptor)
     for source_bits, result_bits in combinations((8, 16, 32, 64), 2):
         for signed, pair in product((False, True), repeat=2):

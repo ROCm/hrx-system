@@ -705,3 +705,46 @@ func.def @short_packet(%storage: buffer) -> (vector<31xi32>) {
   %window = vector.slice %7[0] : vector<32xi32> -> vector<31xi32>
   func.return %window : vector<31xi32>
 }
+
+// ====
+// RUN: emit source-low output=low
+
+aie4.target<core> @core
+
+// A partial X and a full Y select different field widths. Both truncate
+// even when the packed payload is viewed as words or doublewords.
+func.def target(@core) @pack_fields(%bytes: vector<48xi8>, %halves: vector<64xi16>) -> (vector<6xi32>, vector<8xi64>) {
+  %nibbles = vector.bitpack<4> %bytes : vector<48xi8> -> vector<6xi32>
+  %octets = vector.bitpack<8> %halves : vector<64xi16> -> vector<8xi64>
+  func.return %nibbles, %octets : vector<6xi32>, vector<8xi64>
+}
+
+// ----
+low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @pack_fields(%bytes: reg<aie4.x>, %halves: reg<aie4.x x2>) -> (reg<aie4.x>, reg<aie4.x>) asm {
+  %10 = mov.pack 0
+  %11 = mov.sat 0
+  %nibbles = vpack.w.unsigned %bytes, %10, %11
+  %13 = mov.pack 1
+  %octets = vpack.x.unsigned %halves, %13, %11
+  return %nibbles, %octets
+}
+
+// ====
+// RUN: emit source-low output=low
+
+aie4.target<core> @core
+
+func.def target(@core) @predicate_fields(%mask: vector<64xi1>, %bytes: vector<2xi8>, %words: vector<4xi32>) -> (vector<1xi64>, vector<16xi1>, vector<128xi1>) {
+  %packed = vector.bitpack<1> %mask : vector<64xi1> -> vector<1xi64>
+  %signed = vector.bitunpacks<1> %bytes : vector<2xi8> -> vector<16xi1>
+  %unsigned = vector.bitunpacku<1> %words : vector<4xi32> -> vector<128xi1>
+  func.return %packed, %signed, %unsigned : vector<1xi64>, vector<16xi1>, vector<128xi1>
+}
+
+// ----
+low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @predicate_fields(%mask: reg<aie4.r x2>, %bytes: reg<aie4.x>, %unsigned: reg<aie4.x>) -> (reg<aie4.x>, reg<aie4.rcmp>, reg<aie4.x>) asm {
+  %packed = vbroadcast.64.x %mask
+  %16 = vextract.32 %bytes, 0
+  %signed = copy %16 : reg<aie4.r> -> reg<aie4.rcmp>
+  return %packed, %signed, %unsigned
+}

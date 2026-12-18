@@ -130,6 +130,7 @@ _CONTROL_REGISTERS = {
     "vecsat": _RegisterBank(26, 32, ("crVecSat",)),
     "intmode": _RegisterBank(27, 32, ("crIntMMode",)),
     "unpack": _RegisterBank(28, 32, ("crUnpackSize",)),
+    "pack": _RegisterBank(32, 32, ("crPackSize",)),
 }
 
 _BANKS = {
@@ -912,6 +913,20 @@ _OPERATIONS = (
         (Register("s0", "r"), Register("s2", "s2")),
     ),
     *_integer_shifts(),
+    *(
+        Operation(
+            f"vpack.{dst}.{sign}",
+            f"VPACK_mv_pack_{dst}_packSign{bit}",
+            (Register("dst", "x"),),
+            (
+                Register("src", src),
+                Register("crPackSize", "pack"),
+                Register("crSat", "sat"),
+            ),
+        )
+        for src, dst in (("x", "w"), ("y", "x"))
+        for bit, sign in enumerate(("unsigned", "signed"))
+    ),
     *(
         Operation(
             f"vunpack.2x.{sign}{suffix}",
