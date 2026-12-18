@@ -25,23 +25,22 @@ low.func.def target<amd.xdna.aie2p.core> abi(object_function) @ranked_exchange(%
   %51 = mov.short 19
   %52 = copy %column : reg<aie2p.er> -> reg<aie2p.er>
   %53 = mac %52, %row, %51
-  %54 = mov.i32 2
-  %55 = lshl %53, %54
-  %56 = add.nc %55, %base
-  %57 = mov.address-index %56
-  %first = lda.i32.index.volatile<volatile> %input, %57
-  %59 = mov.address-to-scalar %input
-  %60 = add.pointer %59, %56
-  %61 = lda.volatile<volatile> %60, 0
-  %64 = lda.volatile<volatile> %60, 4
-  %67 = lda.volatile<volatile> %60, 8
-  %70 = lda.volatile<volatile> %60, 12
-  st.volatile<volatile> %61, %60, 0
-  st.volatile<volatile> %64, %60, 4
-  st.volatile<volatile> %67, %60, 8
-  st.volatile<volatile> %70, %60, 12
-  %79 = add.address-index.immediate %56, 16
-  st.i32.index.volatile<volatile> %replacement, %output, %79
+  %54 = mov.address-to-scalar %input
+  %55 = mov.i32 2
+  %56 = lshl %53, %55
+  %57 = add.nc %56, %base
+  %58 = add.pointer %54, %57
+  %first = lda.volatile<volatile> %58, 0
+  %62 = lda.volatile<volatile> %58, 0
+  %65 = lda.volatile<volatile> %58, 4
+  %68 = lda.volatile<volatile> %58, 8
+  %71 = lda.volatile<volatile> %58, 12
+  st.volatile<volatile> %62, %58, 0
+  st.volatile<volatile> %65, %58, 4
+  st.volatile<volatile> %68, %58, 8
+  st.volatile<volatile> %71, %58, 12
+  %80 = add.address-index.immediate %57, 16
+  st.i32.index.volatile<volatile> %replacement, %output, %80
   return %first
 }
 

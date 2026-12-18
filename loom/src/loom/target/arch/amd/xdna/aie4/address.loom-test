@@ -2,6 +2,45 @@
 
 aie4.target<core> @core
 
+// Alternating between two fields must preserve both groups of immediate
+// displacements. The row is dynamic. Load order remains authored.
+func.def target(@core) @interleaved(%storage: buffer, %ordinal: index) -> (i32, i32, i32, i32, i32, i32) {
+  %row = index.assume %ordinal [range(%ordinal, 0, 3)] : index
+  %base = index.constant 0 : offset
+  %pairs = buffer.view %storage[%base] : buffer -> view<4x1024xi32>
+  %a = view.load %pairs[%row, 0] : view<4x1024xi32> -> i32
+  %b = view.load %pairs[%row, 512] : view<4x1024xi32> -> i32
+  %c = view.load %pairs[%row, 1] : view<4x1024xi32> -> i32
+  %d = view.load %pairs[%row, 513] : view<4x1024xi32> -> i32
+  %e = view.load %pairs[%row, 2] : view<4x1024xi32> -> i32
+  %f = view.load %pairs[%row, 514] : view<4x1024xi32> -> i32
+  func.return %a, %b, %c, %d, %e, %f : i32, i32, i32, i32, i32, i32
+}
+
+// ----
+low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @interleaved(%storage: reg<aie4.p>, %row: reg<aie4.r>) -> (reg<aie4.r>, reg<aie4.r>, reg<aie4.r>, reg<aie4.r>, reg<aie4.r>, reg<aie4.r>) asm {
+  %44 = mov.r.p %storage
+  %45 = mov.r.long 12
+  %46 = lshl.r %row, %45
+  %47 = add.p %44, %46
+  %a = load.r.32 %47, 0
+  %50 = mov.r.long 2080
+  %51 = mov.r.long 4096
+  %52 = copy %50 : reg<aie4.r> -> reg<aie4.r>
+  %53 = mac.r %52, %row, %51
+  %54 = add.p %44, %53
+  %b = load.r.32 %54, -32
+  %c = load.r.32 %47, 4
+  %d = load.r.32 %54, -28
+  %e = load.r.32 %47, 8
+  %f = load.r.32 %54, -24
+  return %a, %b, %c, %d, %e, %f
+}
+
+// ====
+
+aie4.target<core> @core
+
 // A dynamic row displaces both halves of the DM. The store also has
 // a nonzero static origin relative to the same tile address.
 func.def target(@core) @slide(%input: buffer, %ordinal: index) {
