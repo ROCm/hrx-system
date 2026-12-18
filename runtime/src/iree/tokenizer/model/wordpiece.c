@@ -14,124 +14,54 @@
 //   4. If any position has no match, the ENTIRE word becomes [UNK]
 //   5. Otherwise, emit all matched sub-tokens
 //
-// PRE-COMPUTATION:
-// Because a failure at any position invalidates all prior sub-tokens for that
-// word, we pre-compute all sub-tokens into a trailing buffer before emitting.
-// This avoids partial emission followed by retraction.
-//
-// COMPLEXITY:
-// - Time: O(n * L) per word, where n = word length, L = max token length
-//   (each position tries at most L substrings)
-// - Memory: O(max_input_chars_per_word) for the pending token buffer
+// Output is provisional until the whole word matches. If the caller runs
+// out of room, verify the remaining suffix and commit the prefix. The next
+// call resumes at the first unwritten subword of that same segment. Only
+// that suffix needs a second lookup, even with one output slot per call.
+// Workspace is bounded by the longest vocabulary spelling.
 
 #include "iree/tokenizer/model/wordpiece.h"
 
 #include <string.h>
 
-//===----------------------------------------------------------------------===//
-// Constants
-//===----------------------------------------------------------------------===//
-
-// Maximum buffer size for vocabulary lookup candidates (prefix + substring).
-// BERT vocabs rarely have tokens longer than 30 bytes; this accommodates
-// max_token_length + prefix_length generously.
-#define IREE_TOKENIZER_WORDPIECE_MAX_LOOKUP_BYTES 512
+#include "iree/base/internal/unicode.h"
 
 //===----------------------------------------------------------------------===//
-// Pending Token Entry
-//===----------------------------------------------------------------------===//
-
-// Pre-computed sub-token for deferred emission.
-typedef struct iree_tokenizer_wordpiece_pending_token_t {
-  iree_tokenizer_token_id_t token_id;
-  // Byte offsets relative to the transform buffer.
-  iree_host_size_t start_byte;
-  iree_host_size_t end_byte;
-} iree_tokenizer_wordpiece_pending_token_t;
-
-//===----------------------------------------------------------------------===//
-// WordPiece Model Structure
+// WordPiece Model and State
 //===----------------------------------------------------------------------===//
 
 typedef struct iree_tokenizer_wordpiece_model_t {
+  // Model interface and stream storage size.
   iree_tokenizer_model_t base;
+  // Owns the model and its continuation prefix.
   iree_allocator_t allocator;
-  const iree_tokenizer_vocab_t* vocab;  // NOT owned.
-
-  // UNK token ID resolved from vocabulary special tokens.
+  // Borrowed for the lifetime of the model.
+  const iree_tokenizer_vocab_t* vocab;
+  // The single ID emitted for an unmatched or overlong word.
   iree_tokenizer_token_id_t unk_token_id;
-
-  // Prefix prepended to non-initial subwords (e.g., "##").
-  char continuing_subword_prefix[16];
-  iree_host_size_t continuing_subword_prefix_length;
-
-  // Maximum Unicode characters per word before falling back to [UNK].
+  // Character limit, or IREE_HOST_SIZE_MAX for unlimited words.
   iree_host_size_t max_input_chars_per_word;
-
-  // Offset into state slab for the pending tokens buffer.
-  iree_host_size_t pending_tokens_offset;
+  // Longest candidate spelling in bytes, including any prefix.
+  iree_host_size_t max_token_length;
+  // Number of prefix bytes prepended to a continuation.
+  iree_host_size_t prefix_length;
+  // Owned spelling copied into each state's lookup buffer at initialization.
+  char prefix[];
 } iree_tokenizer_wordpiece_model_t;
 
-//===----------------------------------------------------------------------===//
-// WordPiece State Structure
-//===----------------------------------------------------------------------===//
-
 typedef struct iree_tokenizer_wordpiece_state_t {
+  // Borrows the immutable model.
   iree_tokenizer_model_state_t base;
-
-  // Pre-computed tokens for the current segment.
-  iree_host_size_t pending_count;
-  iree_host_size_t pending_emit_index;
-
-  // Trailing buffer (accessed via model->pending_tokens_offset):
-  //   iree_tokenizer_wordpiece_pending_token_t
-  //       pending_tokens[max_input_chars_per_word]
+  // First unwritten byte relative to a fully verified, unconsumed word.
+  // Zero starts a new word.
+  iree_host_size_t next_byte;
+  // Continuation prefix followed by the candidate substring.
+  char lookup[];
 } iree_tokenizer_wordpiece_state_t;
 
 //===----------------------------------------------------------------------===//
-// Helpers
+// Word Matching
 //===----------------------------------------------------------------------===//
-
-// Access the trailing pending tokens buffer.
-static inline iree_tokenizer_wordpiece_pending_token_t*
-iree_tokenizer_wordpiece_state_pending_tokens(
-    iree_tokenizer_wordpiece_state_t* state,
-    const iree_tokenizer_wordpiece_model_t* model) {
-  return (
-      iree_tokenizer_wordpiece_pending_token_t*)((uint8_t*)state +
-                                                 model->pending_tokens_offset);
-}
-
-// Returns the byte length of a UTF-8 sequence starting at |byte|.
-// Returns 1 for invalid lead bytes (treats as single-byte character).
-static inline iree_host_size_t iree_tokenizer_wordpiece_utf8_char_length(
-    uint8_t byte) {
-  if (byte < 0x80) {
-    return 1;
-  }
-  if ((byte & 0xE0) == 0xC0) {
-    return 2;
-  }
-  if ((byte & 0xF0) == 0xE0) {
-    return 3;
-  }
-  if ((byte & 0xF8) == 0xF0) {
-    return 4;
-  }
-  return 1;  // Invalid lead byte, treat as single byte.
-}
-
-// Counts Unicode characters in a byte range.
-static iree_host_size_t iree_tokenizer_wordpiece_count_chars(
-    const uint8_t* data, iree_host_size_t length) {
-  iree_host_size_t count = 0;
-  iree_host_size_t position = 0;
-  while (position < length) {
-    position += iree_tokenizer_wordpiece_utf8_char_length(data[position]);
-    ++count;
-  }
-  return count;
-}
 
 // Backs up one UTF-8 character from |position| in |data|.
 // Returns the byte offset of the previous character's start.
@@ -153,97 +83,43 @@ static iree_host_size_t iree_tokenizer_wordpiece_prev_char(
 // Returns the token ID and sets |out_end_byte| to the end of the match.
 // Returns IREE_TOKENIZER_TOKEN_ID_INVALID if no match found.
 static iree_tokenizer_token_id_t iree_tokenizer_wordpiece_find_longest_match(
-    const iree_tokenizer_wordpiece_model_t* model, const uint8_t* data,
-    iree_host_size_t segment_length, iree_host_size_t start_byte,
-    iree_host_size_t* out_end_byte) {
-  char lookup_buffer[IREE_TOKENIZER_WORDPIECE_MAX_LOOKUP_BYTES];
-  const iree_host_size_t prefix_length =
-      (start_byte > 0) ? model->continuing_subword_prefix_length : 0;
-
-  // Copy prefix into lookup buffer for non-initial positions.
-  if (prefix_length > 0) {
-    memcpy(lookup_buffer, model->continuing_subword_prefix, prefix_length);
+    const iree_tokenizer_wordpiece_model_t* model, char* lookup,
+    const uint8_t* data, iree_host_size_t segment_length,
+    iree_host_size_t start_byte, iree_host_size_t* out_end_byte) {
+  const iree_host_size_t prefix_length = start_byte ? model->prefix_length : 0;
+  if (prefix_length >= model->max_token_length) {
+    return IREE_TOKENIZER_TOKEN_ID_INVALID;
   }
 
-  // Try decreasing lengths from end of segment down to start_byte + 1 char.
-  iree_host_size_t end = segment_length;
-  while (end > start_byte) {
-    iree_host_size_t substring_length = end - start_byte;
-    iree_host_size_t total_length = prefix_length + substring_length;
-
-    // Skip if candidate exceeds lookup buffer.
-    if (total_length <= sizeof(lookup_buffer)) {
-      memcpy(lookup_buffer + prefix_length, data + start_byte,
-             substring_length);
-      iree_tokenizer_token_id_t token_id = iree_tokenizer_vocab_lookup(
-          model->vocab, iree_make_string_view(lookup_buffer, total_length));
-      if (token_id != IREE_TOKENIZER_TOKEN_ID_INVALID) {
-        *out_end_byte = end;
-        return token_id;
-      }
-    }
-
-    // Shorten by one character from the right.
+  // Bound the search even for an arbitrarily long word. If the bound falls
+  // inside a UTF-8 scalar, start at the preceding character boundary.
+  iree_host_size_t end =
+      start_byte + iree_min(segment_length - start_byte,
+                            model->max_token_length - prefix_length);
+  if (end < segment_length && (data[end] & 0xC0) == 0x80) {
     end = iree_tokenizer_wordpiece_prev_char(data, end);
   }
-
-  return IREE_TOKENIZER_TOKEN_ID_INVALID;
-}
-
-// Pre-computes all sub-tokens for a single segment into the pending buffer.
-// Returns the number of tokens written to pending, or 0 if the word is "bad"
-// (in which case the caller should emit [UNK]).
-static iree_host_size_t iree_tokenizer_wordpiece_tokenize_segment(
-    const iree_tokenizer_wordpiece_model_t* model,
-    iree_tokenizer_wordpiece_state_t* state, const uint8_t* segment_data,
-    iree_host_size_t segment_length, iree_host_size_t segment_base_offset) {
-  iree_tokenizer_wordpiece_pending_token_t* pending_tokens =
-      iree_tokenizer_wordpiece_state_pending_tokens(state, model);
-
-  // Empty segments produce no tokens.
-  if (segment_length == 0) {
-    return 0;
+  const char* candidate = (const char*)data + start_byte;
+  if (prefix_length && end > start_byte) {
+    memcpy(lookup + prefix_length, candidate, end - start_byte);
+    candidate = lookup;
   }
 
-  // Check character count limit.
-  iree_host_size_t char_count =
-      iree_tokenizer_wordpiece_count_chars(segment_data, segment_length);
-  if (char_count > model->max_input_chars_per_word) {
-    // Word too long — will be replaced with [UNK] by caller.
-    return 0;
-  }
-
-  // Greedy longest-match from left to right.
-  iree_host_size_t token_count = 0;
-  iree_host_size_t position = 0;
-  while (position < segment_length) {
-    iree_host_size_t end_byte = 0;
-    iree_tokenizer_token_id_t token_id =
-        iree_tokenizer_wordpiece_find_longest_match(
-            model, segment_data, segment_length, position, &end_byte);
-
-    if (token_id == IREE_TOKENIZER_TOKEN_ID_INVALID) {
-      // No match found at this position — entire word is bad.
-      return 0;
+  iree_tokenizer_token_id_t id = IREE_TOKENIZER_TOKEN_ID_INVALID;
+  while (end > start_byte) {
+    id = iree_tokenizer_vocab_lookup(
+        model->vocab,
+        iree_make_string_view(candidate, prefix_length + (end - start_byte)));
+    if (id >= 0 &&
+        !iree_any_bit_set(iree_tokenizer_vocab_token_attrs(model->vocab, id),
+                          IREE_TOKENIZER_TOKEN_ATTR_ADDED_ONLY)) {
+      *out_end_byte = end;
+      break;
     }
-
-    // Ensure we don't overflow the pending tokens buffer. With malformed UTF-8,
-    // the character count may underestimate tokens (e.g., 0xF1 bytes count as
-    // 4-byte sequences but vocab may have single-byte tokens). Treat as bad.
-    if (token_count >= model->max_input_chars_per_word) {
-      return 0;
-    }
-
-    // Store the pre-computed token.
-    pending_tokens[token_count].token_id = token_id;
-    pending_tokens[token_count].start_byte = segment_base_offset + position;
-    pending_tokens[token_count].end_byte = segment_base_offset + end_byte;
-    ++token_count;
-
-    position = end_byte;
+    id = IREE_TOKENIZER_TOKEN_ID_INVALID;
+    end = iree_tokenizer_wordpiece_prev_char(data, end);
   }
-
-  return token_count;
+  return id;
 }
 
 //===----------------------------------------------------------------------===//
@@ -272,23 +148,6 @@ iree_status_t iree_tokenizer_wordpiece_model_allocate(
         iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
                          "non-empty continuing_subword_prefix requires data"));
   }
-  if (continuing_subword_prefix.size >
-      sizeof(
-          ((iree_tokenizer_wordpiece_model_t*)0)->continuing_subword_prefix)) {
-    IREE_RETURN_AND_END_ZONE(
-        z0, iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                             "continuing_subword_prefix too long (%" PRIhsz
-                             " bytes, max %zu)",
-                             continuing_subword_prefix.size,
-                             sizeof(((iree_tokenizer_wordpiece_model_t*)0)
-                                        ->continuing_subword_prefix)));
-  }
-  if (max_input_chars_per_word == 0) {
-    IREE_RETURN_AND_END_ZONE(
-        z0, iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                             "max_input_chars_per_word must be > 0"));
-  }
-
   // Resolve UNK token from vocabulary.
   iree_tokenizer_special_ids_t special_ids =
       iree_tokenizer_vocab_special_ids(vocab);
@@ -300,33 +159,37 @@ iree_status_t iree_tokenizer_wordpiece_model_allocate(
                              "vocabulary (none found via special_ids)"));
   }
 
-  // Compute state size with trailing pending tokens buffer.
-  iree_host_size_t state_size = 0;
-  iree_host_size_t pending_tokens_offset = 0;
+  iree_host_size_t max_token_length =
+      iree_tokenizer_vocab_max_token_length(vocab);
+  // An empty prefix needs no copy. A prefix at least as long as every
+  // spelling rules out all continuations and needs no copy either.
+  iree_host_size_t prefix_storage =
+      continuing_subword_prefix.size < max_token_length
+          ? continuing_subword_prefix.size
+          : 0;
+  iree_host_size_t model_size = 0, state_size = 0;
   IREE_RETURN_AND_END_ZONE_IF_ERROR(
-      z0, IREE_STRUCT_LAYOUT(
-              sizeof(iree_tokenizer_wordpiece_state_t), &state_size,
-              IREE_STRUCT_FIELD(max_input_chars_per_word,
-                                iree_tokenizer_wordpiece_pending_token_t,
-                                &pending_tokens_offset)));
+      z0,
+      IREE_STRUCT_LAYOUT(sizeof(iree_tokenizer_wordpiece_model_t), &model_size,
+                         IREE_STRUCT_FIELD_FAM(prefix_storage, char)));
+  IREE_RETURN_AND_END_ZONE_IF_ERROR(
+      z0,
+      IREE_STRUCT_LAYOUT(
+          sizeof(iree_tokenizer_wordpiece_state_t), &state_size,
+          IREE_STRUCT_FIELD_FAM(prefix_storage ? max_token_length : 0, char)));
 
   iree_tokenizer_wordpiece_model_t* model = NULL;
   IREE_RETURN_AND_END_ZONE_IF_ERROR(
-      z0, iree_allocator_malloc(allocator, sizeof(*model), (void**)&model));
-
-  memset(model, 0, sizeof(*model));
+      z0, iree_allocator_malloc(allocator, model_size, (void**)&model));
   model->allocator = allocator;
   model->vocab = vocab;
   model->unk_token_id = unk_token_id;
   model->max_input_chars_per_word = max_input_chars_per_word;
-  model->pending_tokens_offset = pending_tokens_offset;
-
-  if (continuing_subword_prefix.size > 0) {
-    memcpy(model->continuing_subword_prefix, continuing_subword_prefix.data,
-           continuing_subword_prefix.size);
+  model->max_token_length = max_token_length;
+  model->prefix_length = continuing_subword_prefix.size;
+  if (prefix_storage) {
+    memcpy(model->prefix, continuing_subword_prefix.data, prefix_storage);
   }
-  model->continuing_subword_prefix_length = continuing_subword_prefix.size;
-
   iree_tokenizer_model_initialize(&model->base,
                                   &iree_tokenizer_wordpiece_model_vtable,
                                   state_size, IREE_SV("WordPiece"));
@@ -351,34 +214,26 @@ static void iree_tokenizer_wordpiece_model_destroy(
 
 static void iree_tokenizer_wordpiece_state_reset(
     iree_tokenizer_model_state_t* base_state) {
-  const iree_tokenizer_model_t* base_model = base_state->model;
-  iree_tokenizer_wordpiece_state_t* state =
-      (iree_tokenizer_wordpiece_state_t*)base_state;
-  IREE_TRACE_ZONE_BEGIN(z0);
-  memset(state, 0, sizeof(*state));
-  state->base.model = base_model;
-  state->pending_count = 0;
-  state->pending_emit_index = 0;
-  IREE_TRACE_ZONE_END(z0);
+  ((iree_tokenizer_wordpiece_state_t*)base_state)->next_byte = 0;
 }
 
 static void iree_tokenizer_wordpiece_state_initialize(
     const iree_tokenizer_model_t* base_model, void* storage,
     iree_allocator_t workspace_allocator,
     iree_tokenizer_model_state_t** out_state) {
-  (void)workspace_allocator;
-  iree_tokenizer_model_state_t* state = (iree_tokenizer_model_state_t*)storage;
-  state->model = base_model;
-  iree_tokenizer_wordpiece_state_reset(state);
-  *out_state = state;
+  const iree_tokenizer_wordpiece_model_t* model =
+      (const iree_tokenizer_wordpiece_model_t*)base_model;
+  iree_tokenizer_wordpiece_state_t* state = storage;
+  state->base.model = base_model;
+  state->next_byte = 0;
+  if (model->prefix_length && model->prefix_length < model->max_token_length) {
+    memcpy(state->lookup, model->prefix, model->prefix_length);
+  }
+  *out_state = &state->base;
 }
 
 static void iree_tokenizer_wordpiece_state_deinitialize(
-    iree_tokenizer_model_state_t* state) {
-  IREE_TRACE_ZONE_BEGIN(z0);
-  (void)state;
-  IREE_TRACE_ZONE_END(z0);
-}
+    iree_tokenizer_model_state_t* state) {}
 
 static iree_status_t iree_tokenizer_wordpiece_state_encode(
     iree_tokenizer_model_state_t* base_state,
@@ -392,176 +247,97 @@ static iree_status_t iree_tokenizer_wordpiece_state_encode(
   const iree_tokenizer_wordpiece_model_t* model =
       (const iree_tokenizer_wordpiece_model_t*)base_state->model;
 
-  iree_host_size_t segments_consumed = 0;
-  iree_host_size_t token_count = 0;
-  iree_host_size_t segment_index = 0;
-
-  // Determine how many segments to process (skip last if partial).
-  iree_host_size_t processable_count = segments.count;
-  if (segments.last_is_partial && processable_count > 0) {
-    --processable_count;
+  *out_segments_consumed = 0;
+  *out_token_count = 0;
+  iree_host_size_t segment_count = segments.count;
+  if (segments.last_is_partial && segment_count) {
+    --segment_count;
   }
-
-  // Resume emitting any pending tokens from a previous call that filled output.
-  // The segment that produced these tokens is always segment 0 of the current
-  // list (the caller did not advance past it since segments_consumed was 0).
-  while (state->pending_emit_index < state->pending_count) {
-    if (token_count >= output.capacity) {
-      *out_segments_consumed = segments_consumed;
-      *out_token_count = token_count;
-      return iree_ok_status();
-    }
-    iree_tokenizer_wordpiece_pending_token_t* pending =
-        iree_tokenizer_wordpiece_state_pending_tokens(state, model);
-    iree_tokenizer_wordpiece_pending_token_t* token =
-        &pending[state->pending_emit_index];
-    output.token_ids[token_count] = token->token_id;
-    if (output.token_offsets) {
-      output.token_offsets[token_count].start = token->start_byte;
-      output.token_offsets[token_count].end = token->end_byte;
-    }
-    ++token_count;
-    ++state->pending_emit_index;
-  }
-
-  // If we just finished emitting pending tokens, advance past segment 0.
-  if (state->pending_emit_index > 0 &&
-      state->pending_emit_index >= state->pending_count) {
-    ++segments_consumed;
-    ++segment_index;
-    state->pending_count = 0;
-    state->pending_emit_index = 0;
-  }
-
-  // Process remaining segments.
-  while (segment_index < processable_count) {
-    if (token_count >= output.capacity) {
-      *out_segments_consumed = segments_consumed;
-      *out_token_count = token_count;
-      return iree_ok_status();
-    }
-
-    const iree_tokenizer_segment_t* segment = &segments.values[segment_index];
-
-    // Validate segment bounds.
+  iree_host_size_t index = 0, count = 0;
+  iree_status_t status = iree_ok_status();
+  while (index < segment_count && count < output.capacity) {
+    const iree_tokenizer_segment_t* segment = &segments.values[index];
     if (segment->start < segments.buffer_offset ||
         segment->start > segment->end ||
         segment->end - segments.buffer_offset > transform_buffer.data_length) {
-      return iree_make_status(
-          IREE_STATUS_INVALID_ARGUMENT,
-          "segment bounds out of range: [%" PRIhsz ", %" PRIhsz
-          ") in buffer at %" PRIhsz " of %" PRIhsz " bytes",
-          segment->start, segment->end, segments.buffer_offset,
-          transform_buffer.data_length);
+      status =
+          iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                           "segment bounds out of range: [%" PRIhsz ", %" PRIhsz
+                           ") in buffer at %" PRIhsz " of %" PRIhsz " bytes",
+                           segment->start, segment->end, segments.buffer_offset,
+                           transform_buffer.data_length);
+      break;
     }
-
-    const uint8_t* segment_data =
+    if (segment->start == segment->end) {
+      ++index;
+      continue;
+    }
+    const uint8_t* data =
         transform_buffer.data + (segment->start - segments.buffer_offset);
-    iree_host_size_t segment_length = segment->end - segment->start;
+    iree_host_size_t length = segment->end - segment->start;
+    iree_host_size_t position = state->next_byte;
+    bool verified = position != 0;
+    bool matched =
+        verified || length <= model->max_input_chars_per_word ||
+        iree_unicode_utf8_codepoint_count(iree_make_string_view(
+            (const char*)data, length)) <= model->max_input_chars_per_word;
 
-    // Pre-compute all sub-tokens for this segment.
-    iree_host_size_t subtokens = iree_tokenizer_wordpiece_tokenize_segment(
-        model, state, segment_data, segment_length, segment->start);
+    // No output is visible until we return the count. Verify past the end
+    // of the caller's buffer on the first pass only. A late miss replaces
+    // this word's entire provisional output with one unknown token.
+    iree_host_size_t word_start = count;
+    while (matched && position < length &&
+           (!verified || count < output.capacity)) {
+      iree_host_size_t end = 0;
+      iree_tokenizer_token_id_t id =
+          iree_tokenizer_wordpiece_find_longest_match(
+              model, state->lookup, data, length, position, &end);
+      if (id == IREE_TOKENIZER_TOKEN_ID_INVALID) {
+        matched = false;
+        break;
+      }
+      if (count < output.capacity) {
+        output.token_ids[count] = id;
+        if (output.token_offsets) {
+          output.token_offsets[count].start = segment->start + position;
+          output.token_offsets[count].end = segment->start + end;
+        }
+        ++count;
+        state->next_byte = end;
+      }
+      position = end;
+    }
 
-    if (subtokens == 0 && segment_length > 0) {
-      // Word is "bad" or too long — emit [UNK].
-      output.token_ids[token_count] = model->unk_token_id;
+    if (!matched) {
+      output.token_ids[word_start] = model->unk_token_id;
       if (output.token_offsets) {
-        output.token_offsets[token_count].start = segment->start;
-        output.token_offsets[token_count].end = segment->end;
+        output.token_offsets[word_start].start = segment->start;
+        output.token_offsets[word_start].end = segment->end;
       }
-      ++token_count;
-      ++segments_consumed;
-      ++segment_index;
-      continue;
+      count = word_start + 1;
+    } else if (state->next_byte < length) {
+      break;  // The caller retains and resubmits the same complete segment.
     }
-
-    if (subtokens == 0) {
-      // Empty segment — skip.
-      ++segments_consumed;
-      ++segment_index;
-      continue;
-    }
-
-    // Set up pending tokens for emission.
-    state->pending_count = subtokens;
-    state->pending_emit_index = 0;
-
-    // Emit as many as output capacity allows.
-    iree_tokenizer_wordpiece_pending_token_t* pending =
-        iree_tokenizer_wordpiece_state_pending_tokens(state, model);
-    while (state->pending_emit_index < state->pending_count) {
-      if (token_count >= output.capacity) {
-        *out_segments_consumed = segments_consumed;
-        *out_token_count = token_count;
-        return iree_ok_status();
-      }
-      iree_tokenizer_wordpiece_pending_token_t* token =
-          &pending[state->pending_emit_index];
-      output.token_ids[token_count] = token->token_id;
-      if (output.token_offsets) {
-        output.token_offsets[token_count].start = token->start_byte;
-        output.token_offsets[token_count].end = token->end_byte;
-      }
-      ++token_count;
-      ++state->pending_emit_index;
-    }
-
-    // Fully emitted this segment.
-    state->pending_count = 0;
-    state->pending_emit_index = 0;
-    ++segments_consumed;
-    ++segment_index;
+    state->next_byte = 0;
+    ++index;
   }
 
-  *out_segments_consumed = segments_consumed;
-  *out_token_count = token_count;
-  return iree_ok_status();
+  *out_segments_consumed = index;
+  *out_token_count = count;
+  return status;
 }
 
 static iree_status_t iree_tokenizer_wordpiece_state_finalize(
-    iree_tokenizer_model_state_t* base_state,
-    iree_tokenizer_token_output_t output, iree_host_size_t* out_token_count) {
-  // WordPiece processes segments completely in state_encode.
-  // Finalize only needs to emit remaining pending tokens (if output filled
-  // mid-segment during the last encode call).
-  iree_tokenizer_wordpiece_state_t* state =
-      (iree_tokenizer_wordpiece_state_t*)base_state;
-  const iree_tokenizer_wordpiece_model_t* model =
-      (const iree_tokenizer_wordpiece_model_t*)base_state->model;
-
-  iree_host_size_t token_count = 0;
-  while (state->pending_emit_index < state->pending_count) {
-    if (token_count >= output.capacity) {
-      break;
-    }
-    iree_tokenizer_wordpiece_pending_token_t* pending =
-        iree_tokenizer_wordpiece_state_pending_tokens(state, model);
-    iree_tokenizer_wordpiece_pending_token_t* token =
-        &pending[state->pending_emit_index];
-    output.token_ids[token_count] = token->token_id;
-    if (output.token_offsets) {
-      output.token_offsets[token_count].start = token->start_byte;
-      output.token_offsets[token_count].end = token->end_byte;
-    }
-    ++token_count;
-    ++state->pending_emit_index;
-  }
-
-  if (state->pending_emit_index >= state->pending_count) {
-    state->pending_count = 0;
-    state->pending_emit_index = 0;
-  }
-
-  *out_token_count = token_count;
+    iree_tokenizer_model_state_t* state, iree_tokenizer_token_output_t output,
+    iree_host_size_t* out_token_count) {
+  *out_token_count = 0;
   return iree_ok_status();
 }
 
 static bool iree_tokenizer_wordpiece_state_has_pending(
-    const iree_tokenizer_model_state_t* base_state) {
-  const iree_tokenizer_wordpiece_state_t* state =
-      (const iree_tokenizer_wordpiece_state_t*)base_state;
-  return state->pending_emit_index < state->pending_count;
+    const iree_tokenizer_model_state_t* state) {
+  // All output is committed before its segment is consumed.
+  return false;
 }
 
 static iree_host_size_t iree_tokenizer_wordpiece_state_reclaim(

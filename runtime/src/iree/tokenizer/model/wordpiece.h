@@ -47,18 +47,18 @@ typedef uint32_t iree_tokenizer_wordpiece_flags_t;
 //   "##able" in vocab -> emit "##able"
 //   Result: ["un", "##aff", "##able"]
 //
-// Pre-computation semantics: Because any sub-token failure causes the entire
-// word to become [UNK], WordPiece pre-computes all sub-tokens for a segment
-// before emitting any. This ensures correctness when the output buffer fills
-// mid-word — we never partially commit a word that would later fail.
+// A whole word must match before its first ID is committed. The caller
+// resubmits any unconsumed segment after output fills, allowing the model
+// to retain a byte cursor instead of a buffer of pending IDs.
 //
 // |vocab| is the vocabulary containing tokens and the UNK special token ID.
 //   The model stores a reference but does not take ownership — the caller
 //   must ensure vocab outlives the model.
 // |continuing_subword_prefix| is the prefix prepended to non-initial subwords
-//   (typically "##"). Maximum length is 16 bytes.
+//   (typically "##").
 // |max_input_chars_per_word| is the maximum number of Unicode characters
-//   per word. Words exceeding this limit are replaced with [UNK].
+//   per word. IREE_HOST_SIZE_MAX removes the limit. Zero makes every
+//   nonempty word unknown. Storage is independent of this value.
 // |flags| controls tokenization behavior.
 // |allocator| is used for model allocation.
 // |out_model| receives the allocated model on success.
