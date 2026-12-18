@@ -45,7 +45,6 @@ iree_runtime_cc_library(
     srcs = [
         "bpe.c",
         "bpe_backtrack.c",
-        "bpe_cache.c",
         "bpe_encode.c",
         "bpe_symbols.c",
         "bpe_tables.c",

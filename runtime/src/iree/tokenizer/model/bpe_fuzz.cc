@@ -6,66 +6,102 @@
 
 // Fuzz target for BPE model encoding with adversarial inputs.
 //
-// Tests the BPE model against:
-// - Varied merge patterns (deep chains, wide fanout, cycles)
-// - Pathological merge sequences (overlapping, conflicting priorities)
-// - Tokens at chunk boundaries (partial segment processing)
-// - Invalid and edge-case token IDs in merge rules
-// - Very long tokens and very short segments
-// - All BPE flag combinations
-//
-// The fuzzer builds a BPE model from fuzzed vocab/merge data, then encodes
-// fuzzed input text through it. This tests both model construction and the
-// encode path with adversarial configurations.
+// Builds dense and sparse vocabularies with overlapping merges, including
+// explicit rank ties. Compares token IDs across cache reuse, partial words,
+// and interrupted output for both whole and segmented input.
 //
 // See https://iree.dev/developers/debugging/fuzzing/ for build and run info.
 
 #include <stddef.h>
 #include <stdint.h>
 
-#include <cstring>
+#include <vector>
 
 #include "iree/base/api.h"
 #include "iree/tokenizer/model/bpe.h"
 #include "iree/tokenizer/vocab/vocab.h"
 #include "iree/tokenizer/vocab/vocab_builder.h"
 
-// Maximum limits to prevent OOM during fuzzing.
-static constexpr iree_host_size_t kMaxTokens = 256;
-static constexpr iree_host_size_t kMaxMerges = 512;
+// Bound the vocabulary spelling and input workspace per trial.
 static constexpr iree_host_size_t kMaxTokenLength = 64;
 static constexpr iree_host_size_t kMaxInputLength = 4096;
+static constexpr char kSuffix[] = "</w>";
 
-// Parses a single byte as token length, reading up to |max_length| bytes.
-// Returns bytes consumed (1 + actual_length).
-static iree_host_size_t parse_token(const uint8_t* data, iree_host_size_t size,
-                                    iree_host_size_t max_length,
-                                    iree_string_view_t* out_token) {
-  if (size == 0) {
-    *out_token = iree_string_view_empty();
-    return 0;
+// Compare a complete encode and its replay with a one-ID stream. Offsets
+// require the underlying merge results, so the stream bypasses the word cache.
+static void CheckEncoding(iree_tokenizer_model_state_t* state,
+                          iree_const_byte_span_t input,
+                          iree_tokenizer_segment_list_t segments) {
+  // ByteLevel fallback may emit two IDs per byte plus the suffix of each
+  // word. Keep one extra slot to consume any trailing omitted unknowns.
+  const size_t capacity =
+      input.data_length * 2 + segments.count * (sizeof(kSuffix) - 1) + 1;
+  std::vector<int32_t> ids(capacity);
+  std::vector<int32_t> replay(capacity);
+  size_t consumed = 0, count = 0;
+  auto encode = [&](std::vector<int32_t>& result) {
+    iree_tokenizer_model_state_reset(state);
+    IREE_CHECK_OK(iree_tokenizer_model_state_encode(
+        state, input, segments,
+        iree_tokenizer_make_token_output(result.data(), nullptr, nullptr,
+                                         capacity),
+        &consumed, &count));
+    if (consumed != segments.count || count > capacity ||
+        iree_tokenizer_model_state_has_pending(state)) {
+      iree_abort();
+    }
+    result.resize(count);
+  };
+  encode(ids);
+  encode(replay);
+  if (ids != replay) {
+    iree_abort();
   }
-  iree_host_size_t length = data[0];
-  if (length > max_length) {
-    length = max_length;
-  }
-  if (length > size - 1) {
-    length = size - 1;
-  }
-  *out_token =
-      iree_make_string_view(reinterpret_cast<const char*>(data + 1), length);
-  return 1 + length;
-}
 
-// Parses a 16-bit little-endian value. Returns 2 if successful, 0 if not
-// enough data.
-static iree_host_size_t parse_u16(const uint8_t* data, iree_host_size_t size,
-                                  uint16_t* out_value) {
-  if (size < 2) {
-    return 0;
+  // Even with cached results available the model must defer a partial
+  // spelling. Supply the whole first segment again once the boundary is known.
+  iree_tokenizer_model_state_reset(state);
+  auto partial = segments.values[0];
+  partial.end -= (partial.end - partial.start) / 2;
+  auto first = iree_tokenizer_make_segment_list(&partial, 1);
+  first.last_is_partial = true;
+  int32_t id;
+  auto output = iree_tokenizer_make_token_output(&id, nullptr, nullptr, 1);
+  IREE_CHECK_OK(iree_tokenizer_model_state_encode(state, input, first, output,
+                                                  &consumed, &count));
+  if (count || consumed || iree_tokenizer_model_state_reclaim(state)) {
+    iree_abort();
   }
-  *out_value = (uint16_t)data[0] | ((uint16_t)data[1] << 8);
-  return 2;
+
+  // Resume with bounded credit. Finish the last interrupted segment using
+  // just retained state, without supplying the input again.
+  iree_tokenizer_offset_t offset;
+  output.token_offsets = &offset;
+  size_t written = 0;
+  while (segments.count) {
+    if (segments.count == 1 && iree_tokenizer_model_state_has_pending(state)) {
+      IREE_CHECK_OK(iree_tokenizer_model_state_finalize(state, output, &count));
+      consumed = !iree_tokenizer_model_state_has_pending(state);
+    } else {
+      IREE_CHECK_OK(iree_tokenizer_model_state_encode(
+          state, input, segments, output, &consumed, &count));
+    }
+    if ((!consumed && !count) || consumed > segments.count || count > 1) {
+      iree_abort();
+    }
+    if (count) {
+      if (written >= ids.size() || id != ids[written] ||
+          offset.start > offset.end || offset.end > input.data_length) {
+        iree_abort();
+      }
+      ++written;
+    }
+    segments.values += consumed;
+    segments.count -= consumed;
+  }
+  if (written != ids.size() || iree_tokenizer_model_state_has_pending(state)) {
+    iree_abort();
+  }
 }
 
 extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
@@ -81,35 +117,22 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
   // Phase 1: Parse fuzz input structure
   //===--------------------------------------------------------------------===//
 
-  // Byte 0: BPE flags and merge priority mode.
+  // A one-byte count cannot enable the word cache with dense IDs. Author
+  // sparse IDs for the cached variant without requiring hundreds of spellings.
   bool explicit_ranks = (data[pos] & 0x20) != 0;
+  bool omit_unknown = (data[pos] & 0x40) != 0;
+  bool has_suffix = (data[pos] & 0x80) != 0;
   iree_tokenizer_bpe_flags_t flags = data[pos++] & 0x1F;
-
-  // Byte 1: Token count.
+  const int32_t first_id =
+      (flags & IREE_TOKENIZER_BPE_FLAG_ENABLE_WORD_CACHE) ? 255 : 0;
   iree_host_size_t token_count = data[pos++];
-  if (token_count > kMaxTokens) {
-    token_count = kMaxTokens;
-  }
-  if (token_count == 0) {
-    return 0;  // Need at least one token.
-  }
-
-  // Byte 2: Merge count.
   iree_host_size_t merge_count = data[pos++];
-  if (merge_count > kMaxMerges) {
-    merge_count = kMaxMerges;
-  }
-
-  // Bytes 3-4: Input text length.
-  uint16_t input_length = 0;
-  iree_host_size_t consumed = parse_u16(data + pos, size - pos, &input_length);
-  if (consumed == 0) {
+  if (!token_count) {
     return 0;
   }
-  pos += consumed;
-  if (input_length > kMaxInputLength) {
-    input_length = kMaxInputLength;
-  }
+  iree_host_size_t input_length = iree_unaligned_load_le_u16(data + pos);
+  pos += 2;
+  input_length = iree_min(input_length, kMaxInputLength);
 
   //===--------------------------------------------------------------------===//
   // Phase 2: Build vocabulary from fuzzed tokens
@@ -126,21 +149,18 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
   // Parse and add tokens.
   iree_host_size_t tokens_added = 0;
   for (iree_host_size_t i = 0; i < token_count && pos < size; ++i) {
-    iree_string_view_t token_text;
-    consumed =
-        parse_token(data + pos, size - pos, kMaxTokenLength, &token_text);
-    if (consumed == 0) {
-      break;
-    }
-    pos += consumed;
-
-    // Empty tokens are invalid, skip them.
-    if (token_text.size == 0) {
+    iree_host_size_t length = data[pos++];
+    length = iree_min(length, iree_min(kMaxTokenLength, size - pos));
+    if (!length) {
       continue;
     }
+    auto token_text = iree_make_string_view(
+        reinterpret_cast<const char*>(data + pos), length);
+    pos += length;
 
-    status = iree_tokenizer_vocab_builder_add_token(
-        builder, token_text, 0.0f, IREE_TOKENIZER_TOKEN_ATTR_NONE);
+    status = iree_tokenizer_vocab_builder_add_token_with_id(
+        builder, first_id + static_cast<int32_t>(tokens_added), token_text,
+        0.0f, IREE_TOKENIZER_TOKEN_ATTR_NONE);
     if (iree_status_is_ok(status)) {
       ++tokens_added;
     } else {
@@ -157,19 +177,17 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
   // Parse and add merge rules.
   // Each merge is 4 bytes: left_id (2) + right_id (2).
   for (iree_host_size_t i = 0; i < merge_count && pos + 4 <= size; ++i) {
-    uint16_t left_id = 0, right_id = 0;
-    consumed = parse_u16(data + pos, size - pos, &left_id);
-    pos += consumed;
-    consumed = parse_u16(data + pos, size - pos, &right_id);
-    pos += consumed;
+    uint32_t left_id = iree_unaligned_load_le_u16(data + pos);
+    uint32_t right_id = iree_unaligned_load_le_u16(data + pos + 2);
+    pos += 4;
 
     // In the ranked variant, use the high bits for frequent score ties.
     uint32_t rank = left_id >> 14;
     if (explicit_ranks) {
       left_id &= 0x3FFF;
     }
-    left_id = left_id % tokens_added;
-    right_id = right_id % tokens_added;
+    left_id = first_id + left_id % tokens_added;
+    right_id = first_id + right_id % tokens_added;
 
     status = explicit_ranks ? iree_tokenizer_vocab_builder_add_merge_with_rank(
                                   builder, left_id, right_id, rank)
@@ -178,10 +196,10 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
     iree_status_ignore(status);
   }
 
-  // Set UNK token if we have tokens.
-  status = iree_tokenizer_vocab_builder_set_special_token(
-      builder, IREE_TOKENIZER_SPECIAL_TOKEN_UNK, 0);
-  iree_status_ignore(status);
+  if (!omit_unknown) {
+    IREE_CHECK_OK(iree_tokenizer_vocab_builder_set_special_token(
+        builder, IREE_TOKENIZER_SPECIAL_TOKEN_UNK, first_id));
+  }
 
   // Build the vocabulary.
   iree_tokenizer_vocab_t* vocab = NULL;
@@ -204,17 +222,17 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
     iree_status_ignore(status);
     return 0;
   }
+  if (has_suffix) {
+    IREE_CHECK_OK(iree_tokenizer_bpe_model_set_end_of_word_suffix(
+        model, iree_make_cstring_view(kSuffix)));
+  }
 
   //===--------------------------------------------------------------------===//
   // Phase 4: Encode fuzzed input text
   //===--------------------------------------------------------------------===//
 
-  // Get remaining bytes as input text (up to input_length).
-  iree_host_size_t available_input = size - pos;
-  if (available_input > input_length) {
-    available_input = input_length;
-  }
-  const char* input_data = reinterpret_cast<const char*>(data + pos);
+  iree_const_byte_span_t input =
+      iree_make_const_byte_span(data + pos, iree_min(size - pos, input_length));
 
   // Allocate state storage.
   iree_host_size_t state_size = iree_tokenizer_model_state_size(model);
@@ -232,164 +250,22 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
   iree_tokenizer_model_state_initialize(model, state_storage,
                                         iree_allocator_system(), &state);
 
-  // Output buffer.
-  iree_tokenizer_token_id_t tokens[512];
-  iree_tokenizer_token_output_t output =
-      iree_tokenizer_make_token_output(tokens, NULL, NULL, 512);
+  if (input.data_length) {
+    iree_tokenizer_segment_t whole = {0, input.data_length};
+    CheckEncoding(state, input, iree_tokenizer_make_segment_list(&whole, 1));
 
-  //===--------------------------------------------------------------------===//
-  // Test 1: Single segment encoding
-  //===--------------------------------------------------------------------===//
-
-  if (available_input > 0) {
-    iree_tokenizer_segment_t segment = {0, (uint32_t)available_input};
-    iree_tokenizer_segment_list_t segments =
-        iree_tokenizer_make_segment_list(&segment, 1);
-    iree_const_byte_span_t transform_buffer = iree_make_const_byte_span(
-        reinterpret_cast<const uint8_t*>(input_data), available_input);
-
-    iree_host_size_t segments_consumed = 0;
-    iree_host_size_t token_count = 0;
-    status = iree_tokenizer_model_state_encode(
-        state, transform_buffer, segments, output, &segments_consumed,
-        &token_count);
-    iree_status_ignore(status);
-
-    // Finalize.
-    iree_host_size_t final_count = 0;
-    status = iree_tokenizer_model_state_finalize(state, output, &final_count);
-    iree_status_ignore(status);
-  }
-
-  //===--------------------------------------------------------------------===//
-  // Test 2: Multiple small segments (chunk boundary stress)
-  //===--------------------------------------------------------------------===//
-
-  // Reinitialize state.
-  iree_tokenizer_model_state_reset(state);
-  if (available_input >= 4) {
-    // Create segments of varying sizes: 1, 2, 1, 2, ...
-    iree_tokenizer_segment_t segments_array[64];
-    iree_host_size_t segment_count = 0;
-    iree_host_size_t offset = 0;
-
-    while (offset < available_input && segment_count < 64) {
-      iree_host_size_t seg_size = (segment_count % 2 == 0) ? 1 : 2;
-      if (offset + seg_size > available_input) {
-        seg_size = available_input - offset;
-      }
-      segments_array[segment_count].start = (uint32_t)offset;
-      segments_array[segment_count].end = (uint32_t)(offset + seg_size);
-      offset += seg_size;
-      ++segment_count;
+    // Exercise densely packed words, including short reads at the end of
+    // the transform span. Use the same model state for both segmentations.
+    iree_tokenizer_segment_t words[64];
+    size_t start = 0, count = 0;
+    while (start < input.data_length && count < IREE_ARRAYSIZE(words)) {
+      size_t end =
+          iree_min(input.data_length, start + 1 + (input.data[start] % 16));
+      words[count++] = {start, end};
+      start = end;
     }
-
-    iree_tokenizer_segment_list_t segments =
-        iree_tokenizer_make_segment_list(segments_array, segment_count);
-    iree_const_byte_span_t transform_buffer = iree_make_const_byte_span(
-        reinterpret_cast<const uint8_t*>(input_data), available_input);
-
-    iree_host_size_t segments_consumed = 0;
-    iree_host_size_t token_count = 0;
-    status = iree_tokenizer_model_state_encode(
-        state, transform_buffer, segments, output, &segments_consumed,
-        &token_count);
-    iree_status_ignore(status);
-
-    iree_host_size_t final_count = 0;
-    status = iree_tokenizer_model_state_finalize(state, output, &final_count);
-    iree_status_ignore(status);
-  }
-
-  //===--------------------------------------------------------------------===//
-  // Test 3: Partial segment processing (streaming simulation)
-  //===--------------------------------------------------------------------===//
-
-  iree_tokenizer_model_state_reset(state);
-  if (available_input >= 8) {
-    // Simulate partial segment: first half, then second half.
-    iree_const_byte_span_t transform_buffer = iree_make_const_byte_span(
-        reinterpret_cast<const uint8_t*>(input_data), available_input);
-
-    // First half as partial segment.
-    iree_host_size_t half = available_input / 2;
-    iree_tokenizer_segment_t seg1 = {0, (uint32_t)half};
-    iree_tokenizer_segment_list_t segments1 = {1, &seg1, true};  // Partial.
-
-    iree_host_size_t segments_consumed = 0;
-    iree_host_size_t token_count = 0;
-    status = iree_tokenizer_model_state_encode(
-        state, transform_buffer, segments1, output, &segments_consumed,
-        &token_count);
-    iree_status_ignore(status);
-
-    // Reclaim what we can.
-    (void)iree_tokenizer_model_state_reclaim(state);
-
-    // Second half (complete).
-    iree_tokenizer_segment_t seg2 = {(uint32_t)half, (uint32_t)available_input};
-    iree_tokenizer_segment_list_t segments2 = {1, &seg2, false};
-
-    status = iree_tokenizer_model_state_encode(
-        state, transform_buffer, segments2, output, &segments_consumed,
-        &token_count);
-    iree_status_ignore(status);
-
-    iree_host_size_t final_count = 0;
-    status = iree_tokenizer_model_state_finalize(state, output, &final_count);
-    iree_status_ignore(status);
-  }
-
-  //===--------------------------------------------------------------------===//
-  // Test 4: Limited output capacity (stress output buffering)
-  //===--------------------------------------------------------------------===//
-
-  iree_tokenizer_model_state_reset(state);
-  if (available_input > 0) {
-    // Output buffer of size 1 to force multiple encode calls.
-    iree_tokenizer_token_id_t single_token[1];
-    iree_tokenizer_token_output_t small_output =
-        iree_tokenizer_make_token_output(single_token, NULL, NULL, 1);
-
-    iree_tokenizer_segment_t segment = {0, (uint32_t)available_input};
-    iree_tokenizer_segment_list_t segments =
-        iree_tokenizer_make_segment_list(&segment, 1);
-    iree_const_byte_span_t transform_buffer = iree_make_const_byte_span(
-        reinterpret_cast<const uint8_t*>(input_data), available_input);
-
-    // Keep encoding until done or hit iteration limit.
-    iree_host_size_t total_segments_consumed = 0;
-    for (int iter = 0; iter < 1000 && total_segments_consumed < 1; ++iter) {
-      iree_host_size_t segments_consumed = 0;
-      iree_host_size_t token_count = 0;
-      status = iree_tokenizer_model_state_encode(
-          state, transform_buffer, segments, small_output, &segments_consumed,
-          &token_count);
-      if (!iree_status_is_ok(status)) {
-        iree_status_ignore(status);
-        break;
-      }
-      total_segments_consumed += segments_consumed;
-      if (segments_consumed == 0 && token_count == 0) {
-        // No progress.
-        break;
-      }
-    }
-
-    // Finalize with small output.
-    for (int iter = 0;
-         iter < 100 && iree_tokenizer_model_state_has_pending(state); ++iter) {
-      iree_host_size_t final_count = 0;
-      status = iree_tokenizer_model_state_finalize(state, small_output,
-                                                   &final_count);
-      if (!iree_status_is_ok(status)) {
-        iree_status_ignore(status);
-        break;
-      }
-      if (final_count == 0) {
-        break;
-      }
-    }
+    CheckEncoding(state, iree_make_const_byte_span(input.data, start),
+                  iree_tokenizer_make_segment_list(words, count));
   }
 
   //===--------------------------------------------------------------------===//

@@ -190,22 +190,5 @@ iree_status_t iree_tokenizer_bpe_encode_symbols(
     iree_tokenizer_bpe_symbols_queue(model, symbols, left, &heap);
   }
   state->symbol_emit_index = count ? 0 : UINT32_MAX;
-
-  if (segment.size <= IREE_TOKENIZER_BPE_CACHE_MAX_KEY_BYTES) {
-    iree_tokenizer_bpe_backtrack_entry_t
-        entries[IREE_TOKENIZER_BPE_CACHE_MAX_TOKENS];
-    uint32_t index = state->symbol_emit_index;
-    iree_host_size_t cached_count = 0;
-    while (index != UINT32_MAX && cached_count < IREE_ARRAYSIZE(entries)) {
-      iree_tokenizer_bpe_backtrack_entry_set(
-          &entries[cached_count++], symbols[index].token_id,
-          symbols[index].start_byte, symbols[index].end_byte);
-      index = symbols[index].next;
-    }
-    if (index == UINT32_MAX) {
-      iree_tokenizer_bpe_cache_populate(model, state, segment, entries,
-                                        cached_count);
-    }
-  }
   return iree_ok_status();
 }

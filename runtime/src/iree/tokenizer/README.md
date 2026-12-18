@@ -238,10 +238,14 @@ User                    Tokenizer                 Pipeline Stages
 
 ### Algorithmic Efficiency
 
-- **BPE**: Canonical merge histories compiled once at model construction
-  validate adjacent token boundaries during complete-word backtracking.
-  Repeated words use a bounded cache. Explicit initial-symbol merging uses a
-  rank-ordered heap with stable symbol indices and O(n log n) work per segment.
+- **BPE** compiles canonical merge histories at model construction and uses
+  them to validate token boundaries during complete-word backtracking.
+  With word caching enabled, each encoder retains recent spellings and
+  their complete token IDs across resets in about 24 KiB of fixed storage.
+  Short single-token words fit in the index. Longer records share a ring.
+  Oversized records and requests for byte offsets bypass the cache.
+  Explicit initial-symbol merging uses a rank-ordered heap with stable
+  symbol indices and O(n log n) work per segment.
   Its workspace borrows fixed state storage for small segments and grows within
   the limits of its position indices and allocator for larger ones. BPE waits
   for complete segments because merge-priority chains can affect the first

@@ -31,11 +31,8 @@ typedef enum iree_tokenizer_huggingface_pre_tokenizer_flag_bits_e {
   // Signals that the vocabulary uses GPT-2 byte-to-unicode encoding and the
   // model must apply byte-level input transformation during encoding.
   IREE_TOKENIZER_HUGGINGFACE_PRE_TOKENIZER_FLAG_BYTE_LEVEL = 1u << 0,
-  // The pre_tokenizer produces word-level segments (splits input into multiple
-  // bounded-size pieces). This enables the BPE word cache optimization, which
-  // memoizes tokenization results for repeated segments. Set when the
-  // pre_tokenizer uses a splitting strategy: ByteLevel with use_regex=true,
-  // Split (always splits), or Metaspace with split=true.
+  // The pre-tokenizer splits input into independently encoded words.
+  // This enables BPE word caching without implying a bound on word length.
   IREE_TOKENIZER_HUGGINGFACE_PRE_TOKENIZER_FLAG_WORD_LEVEL_SPLIT = 1u << 4,
   // The ByteLevel component has trim_offsets=true.
   // When offset tracking is enabled, token offsets should be trimmed to exclude
