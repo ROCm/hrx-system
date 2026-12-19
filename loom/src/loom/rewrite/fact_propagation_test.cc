@@ -209,8 +209,9 @@ TEST_F(FactPropagationTest, UserVisitOrderIsIndependentOfFactPublication) {
   EXPECT_EQ(loom_rewriter_pop(&rewriter), producer);
   EXPECT_EQ(loom_rewriter_pop(&rewriter), nullptr);
 
-  // Revisit the producer twice while its user is pending. The user's facts
-  // must reflect each publication, even though it needs only one rewrite.
+  // An already-pending producer must still forward its replacement. Both
+  // publications update the user's facts before its single rewrite visit.
+  IREE_ASSERT_OK(loom_rewriter_add_fact_user_to_worklist(&rewriter, producer));
   for (loom_op_t* replacement : {nine, second}) {
     rewriter.flags = 0;
     IREE_ASSERT_OK(loom_rewriter_replace_all_uses_with(
