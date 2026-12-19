@@ -138,6 +138,13 @@ struct loom_rewriter_t {
   // these after fact publication and before the next pattern invocation.
   loom_rewriter_flags_t flags;
 
+  // Central policy for optional SSA display names created during rewrites.
+  loom_rewriter_name_policy_flags_t name_policy;
+
+  // Dialect whose newly built operations wait for the ordinary worklist to
+  // drain. LOOM_DIALECT_UNKNOWN keeps all first visits on the ordinary stack.
+  uint8_t batched_creation_dialect;
+
   // Number of operations finalized by the builder during this rewrite run.
   uint64_t created_op_count;
 
@@ -158,14 +165,14 @@ struct loom_rewriter_t {
     const loom_op_t* source;
   } operation_creation;
 
-  // Central policy for optional SSA display names created during rewrites.
-  loom_rewriter_name_policy_flags_t name_policy;
-
-  // Active chunk in the LIFO worklist, or NULL when scheduling is disabled.
-  // Entries are deduplicated through LOOM_OP_FLAG_ON_WORKLIST.
+  // Ordinary LIFO work, or NULL when scheduling is disabled. All three
+  // stacks share one membership bit, LOOM_OP_FLAG_ON_WORKLIST.
   loom_rewriter_worklist_chunk_t* worklist_chunk;
 
-  // Lazy second stack for transitive users, sharing the same membership bit.
+  // Lazy stack of first visits that precede batched transitive users.
+  loom_rewriter_worklist_chunk_t* creation_chunk;
+
+  // Lazy stack of transitive users waiting for direct work and new producers.
   loom_rewriter_worklist_chunk_t* revisit_chunk;
 
   // Borrowed per-value analysis facts. Populated when a pass calls
@@ -392,13 +399,14 @@ iree_status_t loom_rewriter_add_to_worklist(loom_rewriter_t* rewriter,
                                             loom_op_t* op);
 
 // Schedules a user according to the change that reached it. A pending op
-// keeps its position on either stack and sees all intervening edits.
+// keeps its original position and sees all intervening edits.
 iree_status_t loom_rewriter_revisit_user(
     loom_rewriter_t* rewriter, loom_op_t* op,
     loom_rewriter_user_change_flags_t flags);
 
-// Pops the next op from the worklist. Returns NULL when empty.
-// Clears LOOM_OP_FLAG_ON_WORKLIST on the returned op.
+// Pops an ordinary visit, a batched creation, or a batched transitive user,
+// in that order of priority. Clears membership and skips erased operations.
+// Returns NULL when all work is drained.
 loom_op_t* loom_rewriter_pop(loom_rewriter_t* rewriter);
 
 //===----------------------------------------------------------------------===//

@@ -35,9 +35,9 @@ typedef enum loom_amdgpu_scalar_conversion_op_group_e {
 loom_amdgpu_scalar_conversion_op_group_t loom_amdgpu_scalar_conversion_op_group(
     loom_op_kind_t op_kind);
 
-// Queries callback-owned scalar conversion capability and retains the exact
-// semantic plan for source lowering. Generated descriptor-owned conversions
-// remain unhandled so their source contracts keep precedence.
+// Queries scalar conversion capability from local facts and descriptors.
+// Retains the semantic plan when the caller supplies a value domain and
+// target state. Descriptor-owned conversions keep precedence.
 iree_status_t loom_amdgpu_query_scalar_conversion_contract(
     void* user_data,
     const loom_target_contract_query_environment_t* environment,

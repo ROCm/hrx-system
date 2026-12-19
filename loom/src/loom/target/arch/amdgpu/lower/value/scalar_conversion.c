@@ -813,13 +813,15 @@ loom_amdgpu_scalar_conversion_query_state_lookup(
 
 static iree_status_t loom_amdgpu_scalar_conversion_retain_query_plan(
     const loom_target_contract_query_environment_t* environment,
-    loom_amdgpu_scalar_conversion_query_state_t* state,
     const loom_op_t* source_op,
     const loom_amdgpu_scalar_conversion_plan_t* plan) {
+  loom_amdgpu_scalar_conversion_query_state_t* state = NULL;
+  IREE_RETURN_IF_ERROR(loom_target_contract_query_get_or_allocate_target_state(
+      environment, &loom_amdgpu_scalar_conversion_query_state_key,
+      sizeof(*state), (void**)&state));
   if (state == NULL) {
     return iree_ok_status();
   }
-  IREE_ASSERT(environment->value_domain != NULL);
   const loom_local_value_domain_t* value_domain = environment->value_domain;
   if (state->template_indices_by_value_ordinal == NULL) {
     IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
@@ -832,6 +834,15 @@ static iree_status_t loom_amdgpu_scalar_conversion_retain_query_plan(
     state->template_index_count = value_domain->value_count;
   }
   IREE_ASSERT_EQ(state->template_index_count, value_domain->value_count);
+
+  const loom_value_id_t result = loom_op_const_results(source_op)[0];
+  const loom_value_ordinal_t result_ordinal =
+      loom_local_value_domain_ordinal(value_domain, result);
+  uint16_t* retained_index =
+      &state->template_indices_by_value_ordinal[result_ordinal];
+  if (*retained_index != 0) {
+    return iree_ok_status();
+  }
 
   const loom_amdgpu_scalar_conversion_plan_template_t plan_template =
       loom_amdgpu_scalar_conversion_plan_template(plan);
@@ -857,15 +868,7 @@ static iree_status_t loom_amdgpu_scalar_conversion_retain_query_plan(
     ++state->template_count;
   }
 
-  const loom_value_id_t result = loom_op_const_results(source_op)[0];
-  const loom_value_ordinal_t result_ordinal =
-      loom_local_value_domain_try_ordinal(value_domain, result);
-  IREE_ASSERT_NE(result_ordinal, LOOM_VALUE_ORDINAL_INVALID);
-  uint16_t* retained_template_index_plus_one =
-      &state->template_indices_by_value_ordinal[result_ordinal];
-  IREE_ASSERT(*retained_template_index_plus_one == 0 ||
-              *retained_template_index_plus_one == template_index + 1u);
-  *retained_template_index_plus_one = template_index + 1u;
+  *retained_index = template_index + 1u;
   return iree_ok_status();
 }
 
@@ -905,25 +908,13 @@ iree_status_t loom_amdgpu_query_scalar_conversion_contract(
     return iree_ok_status();
   }
 
-  loom_target_contract_query_environment_t analyzed_environment = *environment;
-  IREE_RETURN_IF_ERROR(loom_target_contract_query_resolve_function_analysis(
-      &analyzed_environment));
-  environment = &analyzed_environment;
-  loom_amdgpu_scalar_conversion_query_state_t* state = NULL;
-  if (environment->value_domain != NULL &&
-      environment->target_state_allocator.fn != NULL) {
-    IREE_RETURN_IF_ERROR(
-        loom_target_contract_query_get_or_allocate_target_state(
-            environment, &loom_amdgpu_scalar_conversion_query_state_key,
-            sizeof(*state), (void**)&state));
-    if (loom_amdgpu_scalar_conversion_query_state_lookup(
-            state, environment->value_domain, source_op) != NULL) {
-      out_result->outcome = LOOM_TARGET_CONTRACT_QUERY_LEGAL;
-      return iree_ok_status();
-    }
+  // Source lowering supplies the domain that indexes its retained plans.
+  // A rewrite probe needs only the decision above. Acquiring a domain here
+  // would also analyze every view again after each edit.
+  if (environment->value_domain != NULL) {
+    IREE_RETURN_IF_ERROR(loom_amdgpu_scalar_conversion_retain_query_plan(
+        environment, source_op, &plan));
   }
-  IREE_RETURN_IF_ERROR(loom_amdgpu_scalar_conversion_retain_query_plan(
-      environment, state, source_op, &plan));
   out_result->outcome = LOOM_TARGET_CONTRACT_QUERY_LEGAL;
   return iree_ok_status();
 }

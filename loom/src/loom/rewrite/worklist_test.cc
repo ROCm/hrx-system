@@ -112,9 +112,26 @@ TEST_F(RewriterWorklistTest, ChunksPreserveLifoOrderAcrossReuse) {
   EXPECT_EQ(statistics.oversized_allocation_count, 0u);
 }
 
+TEST_F(RewriterWorklistTest, BatchedCreationsKeepPriorityUntilPopOrErasure) {
+  rewriter_.batched_creation_dialect = LOOM_DIALECT_TEST;
+  loom_op_t* original = BuildOperations(1).front();
+  EXPECT_EQ(loom_rewriter_pop(&rewriter_), nullptr);
+
+  IREE_ASSERT_OK(loom_rewriter_enable_worklist(&rewriter_));
+  IREE_ASSERT_OK(loom_rewriter_add_to_worklist(&rewriter_, original));
+  const auto created = BuildOperations(2);
+  IREE_ASSERT_OK(loom_rewriter_add_to_worklist(&rewriter_, created[0]));
+  IREE_ASSERT_OK(loom_rewriter_erase(&rewriter_, created[1]));
+  EXPECT_EQ(loom_rewriter_pop(&rewriter_), original);
+  EXPECT_EQ(loom_rewriter_pop(&rewriter_), created[0]);
+  EXPECT_EQ(loom_rewriter_pop(&rewriter_), nullptr);
+}
+
 TEST_F(RewriterWorklistTest, DeinitializeClearsPendingMembershipAcrossChunks) {
   const std::vector<loom_op_t*> operations = BuildOperations(1025);
   IREE_ASSERT_OK(loom_rewriter_enable_worklist(&rewriter_));
+  rewriter_.batched_creation_dialect = LOOM_DIALECT_TEST;
+  const std::vector<loom_op_t*> creations = BuildOperations(1025);
   rewriter_.flags = LOOM_REWRITER_FLAG_BATCH_TRANSITIVE_USERS;
   for (iree_host_size_t i = 0; i < operations.size(); ++i) {
     IREE_ASSERT_OK(loom_rewriter_revisit_user(
@@ -127,6 +144,9 @@ TEST_F(RewriterWorklistTest, DeinitializeClearsPendingMembershipAcrossChunks) {
   loom_rewriter_deinitialize(&rewriter_);
   for (loom_op_t* operation : operations) {
     EXPECT_FALSE(iree_any_bit_set(operation->flags, LOOM_OP_FLAG_ON_WORKLIST));
+  }
+  for (loom_op_t* creation : creations) {
+    EXPECT_FALSE(iree_any_bit_set(creation->flags, LOOM_OP_FLAG_ON_WORKLIST));
   }
   loom_rewriter_initialize(&rewriter_, module_, &worklist_arena_);
 }
