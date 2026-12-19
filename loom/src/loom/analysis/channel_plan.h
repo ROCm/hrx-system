@@ -110,10 +110,14 @@ typedef struct loom_channel_plan_rejection_t {
 typedef struct loom_channel_plan_t {
   // Borrowed domain retained by the owner through materialization.
   const loom_local_value_domain_t* value_domain;
-  // Direct protocol instance by value ordinal; NULL for unrelated values.
-  // Equal entries mean membership only: records and consuming obligations
-  // remain distinct SSA values with their original lifetime requirements.
+  // Structural membership class by value ordinal, or INVALID for unrelated
+  // values. A class requires one protocol across all forwarding paths.
+  const loom_value_ordinal_t* memberships;
+  // Protocol instances by membership class. Independent classes may name
+  // the same protocol in one invocation and different ones in the next.
   const loom_channel_identity_t* const* channels;
+  // Number of classes in channels.
+  loom_value_ordinal_t channel_count;
   // Common admission result ordinal forwarded to each owned access ordinal.
   // INVALID means that the origin is external, opaque, or path dependent.
   // A repeated admission creates different records: equality identifies its
@@ -160,6 +164,17 @@ iree_status_t loom_channel_plan_build(
     iree_arena_allocator_t* arena, loom_channel_plan_t* out_plan,
     loom_channel_plan_rejection_t* out_rejection);
 
+// Projects a successful plan onto another call of the same immutable body
+// with the same callable summaries. The caller restores |source|'s ordinal
+// domain and supplies the same bound formals. Structural membership and
+// record admissions are shared. Binding a class to conflicting incoming
+// identities rejects the call. Local binds create fresh identities.
+iree_status_t loom_channel_plan_rebind(
+    const loom_channel_plan_t* source,
+    const loom_channel_plan_binding_t* bindings, iree_host_size_t binding_count,
+    iree_arena_allocator_t* arena, loom_channel_plan_t* out_plan,
+    loom_channel_plan_rejection_t* out_rejection);
+
 // Summarizes an already analyzed callable without walking its body again.
 // Build the formal plan with each incoming channel/read/write bound to its own
 // fresh formal identity carrying that argument's source ID. All returned
@@ -175,8 +190,11 @@ iree_status_t loom_channel_plan_summarize(
 // Direct membership query for an original channel/read/write value.
 static inline const loom_channel_identity_t* loom_channel_plan_channel(
     const loom_channel_plan_t* plan, loom_value_id_t value_id) {
-  return plan
-      ->channels[loom_local_value_domain_ordinal(plan->value_domain, value_id)];
+  const loom_value_ordinal_t membership =
+      plan->memberships[loom_local_value_domain_ordinal(plan->value_domain,
+                                                        value_id)];
+  return membership == LOOM_VALUE_ORDINAL_INVALID ? NULL
+                                                  : plan->channels[membership];
 }
 
 // Source admission shared by every forwarding path to this original access.

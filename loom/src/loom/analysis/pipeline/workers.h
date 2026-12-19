@@ -406,9 +406,9 @@ typedef struct loom_pipeline_worker_t {
   // formal argument. NULL when every capture uses facts or runtime bindings.
   // Producers remain immutable through the consuming worker rewrite.
   const loom_op_t* const* literal_captures;
-  // Retained ordinal domain. Released after construction; restore before
-  // querying ordinal-indexed plans or starting their consuming rewrite.
-  loom_local_value_domain_t value_domain;
+  // Ordinal domain shared by workers with the same solution. Restore it
+  // before querying plans and release it before inspecting another worker.
+  loom_local_value_domain_t* value_domain;
   // Communication membership and actions established in this occurrence.
   loom_channel_plan_t channels;
   // Shared runtime multiplicity of all channel sites, or NULL for fixed
@@ -417,8 +417,9 @@ typedef struct loom_pipeline_worker_t {
   // FIFO credit deltas and borrowed-payload record correspondence, or the
   // record-aware realization requirement.
   loom_channel_completion_t completion;
-  // Borrowed asynchronous movement and its admitted group completion edges.
-  loom_kernel_synchronization_legality_result_t asynchronous;
+  // Shared movement and completion edges. Transport planning may intern
+  // additional element projections in the movement's expression context.
+  loom_kernel_synchronization_legality_result_t* asynchronous;
   // Complete communication-only execution when no residual effects or control
   // require a processor. Physical owners consume this instead of walking IR.
   loom_pipeline_transport_t transport;
@@ -429,9 +430,9 @@ typedef struct loom_pipeline_worker_t {
   // execution_counts qualifies which sites have an exact dynamic frequency.
   // NULL when cyclic control has no bounded loop structure.
   const uint16_t* block_order;
-  // Exact invocation execution counts per CFG block, or NULL when conditional
-  // control or unknown recurrence prevents a complete count proof.
-  const uint64_t* block_execution_counts;
+  // Per-block bounds for channel completion, even when part of the CFG is
+  // unbounded. NULL when the body has no channel actions.
+  const uint64_t* block_execution_bounds;
   // Retained block multiplicity, including exact reconverged blocks when a
   // conditional path prevents the complete single-path proof above.
   loom_cfg_execution_counts_t execution_counts;
@@ -441,12 +442,22 @@ typedef struct loom_pipeline_worker_t {
   const uint64_t* loop_trip_bounds;
 } loom_pipeline_worker_t;
 
+// Exact invocations per block when all paths and loop trips are fixed.
+static inline const uint64_t* loom_pipeline_worker_exact_counts(
+    const loom_pipeline_worker_t* worker) {
+  return worker->execution_counts.path == LOOM_CFG_EXECUTION_PATH_FIXED
+             ? worker->execution_counts.values
+             : NULL;
+}
+
 // Analysis of one pipeline and its child constructions. The sources and fact
 // resolvers are immutable throughout analysis. The arena retains the selected
 // workers and their solutions through the consuming rewrite.
 typedef struct loom_pipeline_worker_scope_t {
   // Owns the shared source access graphs and borrows the module and arena.
   loom_storage_access_scope_t storage_access;
+  // Immutable channel-aware helper summaries, indexed by symbol, or NULL.
+  const loom_channel_plan_callable_t* const* callables;
   // One plan per occurrence, indexed by the pipeline's worker ordinal.
   loom_pipeline_worker_t* workers;
   // Maps each distinct set of inference inputs to its first worker ordinal.
@@ -456,16 +467,17 @@ typedef struct loom_pipeline_worker_scope_t {
 // Reserves all worker occurrences. Each range is built exactly once.
 iree_status_t loom_pipeline_worker_scope_initialize(
     loom_module_t* module, iree_arena_allocator_t* arena,
-    iree_host_size_t worker_count, loom_pipeline_worker_scope_t* out_scope);
+    iree_host_size_t worker_count,
+    const loom_channel_plan_callable_t* const* callables,
+    loom_pipeline_worker_scope_t* out_scope);
 
 // Binds every outlined strand in one construction occurrence. The construction
 // facts and local resources are already computed. incoming is indexed in
 // ascending value_id order. Incoming channels retain
 // their originating construction instead of being reconstructed from addresses
-// or payload types. callables supplies visible channel-aware helper summaries
-// when such calls survive source inlining; ordinary calls need no summary.
+// or payload types. The scope supplies visible channel-aware helper summaries.
 // Each worker has its own communication plan. Workers with the same inference
-// inputs borrow one fact table, even across child constructions. Target
+// inputs share body facts, forwarding classes, and movement proofs. Target
 // selection consumes these results without rewalking source.
 // functions optionally supplies an independent callable instance per strand;
 // NULL analyzes the original definitions. Instances preserve the source call
@@ -482,7 +494,6 @@ iree_status_t loom_pipeline_workers_build(
     const loom_value_fact_table_t* construction_facts,
     const loom_pipeline_channel_binding_t* incoming,
     iree_host_size_t incoming_count, const loom_func_like_t* functions,
-    const loom_channel_plan_callable_t* const* callables,
     iree_diagnostic_emitter_t diagnostic_emitter, bool* out_valid);
 
 #ifdef __cplusplus

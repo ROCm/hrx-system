@@ -162,12 +162,18 @@ TEST_F(ChannelPlanTest, SharedStorageDoesNotMergeChannelBindings) {
   EXPECT_EQ(second_identity->value_id, loom_channel_bind_result(second));
   EXPECT_NE(first_identity, second_identity);
 
-  loom_local_value_domain_release(&domain_);
-  const auto repeated = Analyze(function, {});
+  loom_channel_plan_t repeated;
+  loom_channel_plan_rejection_t rejection;
+  IREE_ASSERT_OK(loom_channel_plan_rebind(&plan, nullptr, 0, &arena_, &repeated,
+                                          &rejection));
+  ASSERT_EQ(rejection.kind, LOOM_CHANNEL_PLAN_REJECTION_NONE);
   const auto* repeated_identity =
       loom_channel_plan_channel(&repeated, loom_channel_bind_result(first));
   EXPECT_EQ(repeated_identity->value_id, first_identity->value_id);
   EXPECT_NE(repeated_identity, first_identity);
+  EXPECT_EQ(repeated.actions[0].channel, repeated_identity);
+  EXPECT_NE(repeated.actions[1].channel, repeated_identity);
+  EXPECT_NE(repeated.actions[1].channel, second_identity);
 }
 
 TEST_F(ChannelPlanTest, CallableSummaryTracksNewReadsFromFormalChannels) {
@@ -286,10 +292,10 @@ TEST_F(ChannelPlanTest, RetainedAdmissionSurvivesFanoutAndLoopArguments) {
 
 TEST_F(ChannelPlanTest, ChannelEqualityDoesNotEstablishAnAdmissionAtAJoin) {
   loom_op_t* function =
-      Function("join", {channel_type_, loom_type_scalar(LOOM_SCALAR_TYPE_I1)});
+      Function("join", {channel_type_, channel_type_, channel_type_,
+                        loom_type_scalar(LOOM_SCALAR_TYPE_I1)});
   loom_region_t* region = loom_func_def_body(function);
   const auto* arguments = loom_region_entry_block(region)->arg_ids;
-  const loom_value_id_t channel = arguments[0];
   loom_block_t* branches[2];
   loom_block_t* join;
   IREE_ASSERT_OK(loom_region_append_block(module_, region, &branches[0]));
@@ -299,13 +305,13 @@ TEST_F(ChannelPlanTest, ChannelEqualityDoesNotEstablishAnAdmissionAtAJoin) {
   IREE_ASSERT_OK(
       loom_builder_define_block_arg(&builder_, join, read_type_, &selected));
   loom_op_t* op;
-  IREE_ASSERT_OK(loom_cfg_cond_br_build(&builder_, arguments[1], branches[0],
+  IREE_ASSERT_OK(loom_cfg_cond_br_build(&builder_, arguments[3], branches[0],
                                         branches[1], LOOM_LOCATION_UNKNOWN,
                                         &op));
-  for (loom_block_t* branch : branches) {
-    loom_builder_set_block(&builder_, branch);
+  for (size_t i = 0; i < IREE_ARRAYSIZE(branches); ++i) {
+    loom_builder_set_block(&builder_, branches[i]);
     loom_op_t* admission;
-    IREE_ASSERT_OK(loom_channel_accept_build(&builder_, 0, 0, channel,
+    IREE_ASSERT_OK(loom_channel_accept_build(&builder_, 0, 0, arguments[i],
                                              read_type_, LOOM_LOCATION_UNKNOWN,
                                              &admission));
     const loom_value_id_t read = loom_channel_accept_read(admission);
@@ -317,11 +323,38 @@ TEST_F(ChannelPlanTest, ChannelEqualityDoesNotEstablishAnAdmissionAtAJoin) {
                                             LOOM_LOCATION_UNKNOWN, &op));
   IREE_ASSERT_OK(loom_func_return_build(&builder_, nullptr, 0,
                                         LOOM_LOCATION_UNKNOWN, &op));
-  const loom_channel_identity_t identity = {channel};
-  const auto plan = Analyze(function, {{channel, &identity}});
+  const loom_channel_identity_t identity = {arguments[0]};
+  const auto plan = Analyze(function, {{arguments[0], &identity},
+                                       {arguments[1], &identity},
+                                       {arguments[2], &identity}});
   EXPECT_EQ(loom_channel_plan_channel(&plan, selected), &identity);
   EXPECT_EQ(loom_channel_plan_admission(&plan, selected),
             LOOM_VALUE_ID_INVALID);
+
+  // Only the first two formals must agree. The third may now point to a
+  // different FIFO even though the first call supplied one for all three.
+  const loom_channel_identity_t other = {arguments[2]};
+  loom_channel_plan_binding_t bindings[] = {{arguments[0], &other},
+                                            {arguments[1], &other},
+                                            {arguments[2], &identity}};
+  loom_channel_plan_t rebound;
+  loom_channel_plan_rejection_t rejection;
+  IREE_ASSERT_OK(loom_channel_plan_rebind(&plan, bindings,
+                                          IREE_ARRAYSIZE(bindings), &arena_,
+                                          &rebound, &rejection));
+  ASSERT_EQ(rejection.kind, LOOM_CHANNEL_PLAN_REJECTION_NONE);
+  EXPECT_EQ(loom_channel_plan_channel(&rebound, selected), &other);
+  EXPECT_EQ(loom_channel_plan_channel(&rebound, arguments[2]), &identity);
+  EXPECT_EQ(loom_channel_plan_admission(&rebound, selected),
+            LOOM_VALUE_ID_INVALID);
+  EXPECT_EQ(loom_channel_plan_channel(&plan, selected), &identity);
+
+  bindings[1].channel = &identity;
+  IREE_ASSERT_OK(loom_channel_plan_rebind(&plan, bindings,
+                                          IREE_ARRAYSIZE(bindings), &arena_,
+                                          &rebound, &rejection));
+  EXPECT_EQ(rejection.kind, LOOM_CHANNEL_PLAN_REJECTION_DYNAMIC_CHANNEL);
+  EXPECT_EQ(rejection.value_id, arguments[1]);
 }
 
 TEST_F(ChannelPlanTest, AdmissionRelationUsesTheConsumingValueDomain) {

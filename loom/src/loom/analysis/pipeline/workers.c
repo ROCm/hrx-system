@@ -41,8 +41,8 @@ static iree_status_t loom_pipeline_workers_reject(
 // loop multiplies the whole body at invocation time.
 static uint64_t loom_pipeline_transport_block_visits(
     const loom_pipeline_worker_t* worker, uint16_t block) {
-  return worker->block_execution_counts ? worker->block_execution_counts[block]
-                                        : 1;
+  const uint64_t* counts = loom_pipeline_worker_exact_counts(worker);
+  return counts ? counts[block] : 1;
 }
 
 // Retains complete channel-copy ownership without assigning a physical
@@ -606,7 +606,7 @@ static bool loom_pipeline_transport_axis(const loom_pipeline_worker_t* worker,
   if (term->value_id != induction) {
     loom_symbolic_expr_summary_t summary;
     if (!loom_symbolic_expr_context_try_lookup_summary(
-            worker->asynchronous.movement.view_regions.expression_context,
+            worker->asynchronous->movement.view_regions.expression_context,
             term->value_id, &summary) ||
         !summary.projection || summary.projection->value_id != induction) {
       return false;
@@ -805,7 +805,7 @@ static iree_status_t loom_pipeline_transport_address(
     return iree_ok_status();
   }
   const loom_module_t* module =
-      worker->asynchronous.movement.view_regions.expression_context->module;
+      worker->asynchronous->movement.view_regions.expression_context->module;
   const loom_block_t* entry =
       loom_region_entry_block(loom_func_like_body(worker->function));
   const loom_symbolic_term_t* terms[2] = {NULL, NULL};
@@ -920,7 +920,7 @@ static iree_status_t loom_pipeline_transport_phase(
   }
   const uint64_t* counts = indexed && indexed->limit.width
                                ? worker->execution_counts.values
-                               : worker->block_execution_counts;
+                               : loom_pipeline_worker_exact_counts(worker);
   const uint64_t executions = counts ? counts[block] : 1;
   const uint64_t admissions = input ? input->admissions : 1;
   if (!executions || executions % admissions) {
@@ -949,11 +949,12 @@ static iree_status_t loom_pipeline_transport_phase(
                                         .transfers = executions / admissions,
                                         .scope = body[1].scope};
   const loom_view_region_t *source, *destination;
-  loom_view_region_table_try_lookup(&worker->asynchronous.movement.view_regions,
-                                    transfer->request.source.value_id, &source);
-  loom_view_region_table_try_lookup(&worker->asynchronous.movement.view_regions,
-                                    transfer->request.dest.value_id,
-                                    &destination);
+  loom_view_region_table_try_lookup(
+      &worker->asynchronous->movement.view_regions,
+      transfer->request.source.value_id, &source);
+  loom_view_region_table_try_lookup(
+      &worker->asynchronous->movement.view_regions,
+      transfer->request.dest.value_id, &destination);
   const loom_view_region_t* record = ingress ? destination : source;
   const loom_view_region_t* enclosing = ingress ? source : destination;
   const loom_value_id_t payload = ingress
@@ -1069,7 +1070,7 @@ static iree_status_t loom_pipeline_transport_field(
   loom_view_region_t element;
   bool derived;
   IREE_RETURN_IF_ERROR(loom_view_region_table_derive_element_region(
-      &worker->asynchronous.movement.view_regions, loom_view_load_view(load),
+      &worker->asynchronous->movement.view_regions, loom_view_load_view(load),
       loom_view_load_static_indices(load), loom_view_load_indices(load),
       &element, &derived));
   if (!derived || element.base_view_value_id != record) {
@@ -1121,7 +1122,7 @@ static iree_status_t loom_pipeline_transport_limit(
   loom_value_facts_t facts =
       loom_value_fact_table_lookup(worker->facts, induction->bound.value);
   loom_symbolic_expr_context_t* context =
-      worker->asynchronous.movement.view_regions.expression_context;
+      worker->asynchronous->movement.view_regions.expression_context;
   loom_symbolic_expr_t limit;
   IREE_RETURN_IF_ERROR(
       loom_symbolic_expr_from_value(context, induction->bound.value, &limit));
@@ -1311,9 +1312,9 @@ static iree_status_t loom_pipeline_worker_transport(
   const loom_cfg_graph_t* graph = worker->graph;
   const bool bounded =
       worker->execution_counts.path == LOOM_CFG_EXECUTION_PATH_VARIABLE_TRIPS &&
-      worker->asynchronous.streams && worker->channels.action_count >= 4;
-  if ((!worker->asynchronous.streams && !worker->channels.action_count) ||
-      (graph->has_cycles && !worker->block_execution_counts &&
+      worker->asynchronous->streams && worker->channels.action_count >= 4;
+  if ((!worker->asynchronous->streams && !worker->channels.action_count) ||
+      (graph->has_cycles && !loom_pipeline_worker_exact_counts(worker) &&
        !worker->channel_repeat && !bounded)) {
     return iree_ok_status();
   }
@@ -1333,7 +1334,7 @@ static iree_status_t loom_pipeline_worker_transport(
                                                  (void**)&block_streams));
   memset(block_streams, 0, graph->block_count * sizeof(*block_streams));
   iree_host_size_t capacity = worker->channels.action_count;
-  for (const loom_kernel_async_stream_t* stream = worker->asynchronous.streams;
+  for (const loom_kernel_async_stream_t* stream = worker->asynchronous->streams;
        stream; stream = stream->next) {
     if (worker->channel_repeat &&
         (stream->block->region_index ==
@@ -1390,7 +1391,7 @@ static iree_status_t loom_pipeline_worker_transport(
             .kind = LOOM_PIPELINE_TRANSPORT_STEP_WAIT,
             .scope = scope};
         ++wait;
-      } else if (loom_view_load_isa(op) && worker->asynchronous.streams &&
+      } else if (loom_view_load_isa(op) && worker->asynchronous->streams &&
                  !second && count == 1 &&
                  loom_channel_acquire_isa(steps[0].op) &&
                  !loom_channel_acquire_mode(steps[0].op) &&
@@ -1596,7 +1597,7 @@ static iree_status_t loom_pipeline_worker_channel_repeat(
 static iree_status_t loom_pipeline_worker_execution_counts(
     loom_module_t* module, iree_arena_allocator_t* arena,
     const loom_value_fact_cfg_region_t* structure,
-    loom_pipeline_worker_t* worker, const uint64_t** out_execution_bounds) {
+    loom_pipeline_worker_t* worker) {
   const uint64_t* trip_bounds = NULL;
   const bool* variable_trips = NULL;
   IREE_RETURN_IF_ERROR(loom_value_fact_induction_trip_bounds(
@@ -1608,15 +1609,12 @@ static iree_status_t loom_pipeline_worker_execution_counts(
   IREE_RETURN_IF_ERROR(loom_cfg_execution_counts_calculate(
       &structure->loops, trip_bounds, variable_trips,
       &structure->control_structure, arena, counts, &worker->execution_counts));
-  *out_execution_bounds = counts;
+  worker->block_execution_bounds = counts;
   if (worker->execution_counts.values) {
     worker->loop_trip_bounds = trip_bounds;
   }
-  if (worker->execution_counts.path == LOOM_CFG_EXECUTION_PATH_FIXED) {
-    worker->block_execution_counts = counts;
-  } else if (worker->execution_counts.path ==
-                 LOOM_CFG_EXECUTION_PATH_VARIABLE_TRIPS &&
-             structure->loops.loop_count == 1) {
+  if (worker->execution_counts.path == LOOM_CFG_EXECUTION_PATH_VARIABLE_TRIPS &&
+      structure->loops.loop_count == 1) {
     return loom_pipeline_worker_channel_repeat(module, arena, structure,
                                                worker);
   }
@@ -1625,15 +1623,29 @@ static iree_status_t loom_pipeline_worker_execution_counts(
 
 iree_status_t loom_pipeline_worker_scope_initialize(
     loom_module_t* module, iree_arena_allocator_t* arena,
-    iree_host_size_t worker_count, loom_pipeline_worker_scope_t* out_scope) {
+    iree_host_size_t worker_count,
+    const loom_channel_plan_callable_t* const* callables,
+    loom_pipeline_worker_scope_t* out_scope) {
   loom_storage_access_scope_initialize(module, arena,
                                        &out_scope->storage_access);
+  out_scope->callables = callables;
   IREE_RETURN_IF_ERROR(
       loom_intern_table_initialize(arena, 0, &out_scope->solutions));
   return iree_arena_allocate_array(arena, worker_count,
                                    sizeof(*out_scope->workers),
                                    (void**)&out_scope->workers);
 }
+
+// One allocation keeps the movement analysis, its fact context, and the
+// domain used to address its expressions stable through physical selection.
+typedef struct loom_pipeline_worker_solution_t {
+  // Typed inputs and derived facts for the prepared body.
+  loom_value_fact_table_t facts;
+  // Ordinal correspondence restored by every consumer of this solution.
+  loom_local_value_domain_t value_domain;
+  // Synchronization and storage obligations in body coordinates.
+  loom_kernel_synchronization_legality_result_t asynchronous;
+} loom_pipeline_worker_solution_t;
 
 typedef struct loom_pipeline_worker_inputs_t {
   // Construction scope and previously solved workers.
@@ -1711,13 +1723,76 @@ static bool loom_pipeline_worker_inputs_equal(const void* context,
   return true;
 }
 
+// Requires the solution's ordinal domain. Control and transfer proofs are
+// local to the body. FIFO completion and transport plans name this call's
+// channel identities and the actual argument supplying its repeat count.
+static iree_status_t loom_pipeline_worker_plan(
+    loom_pipeline_worker_scope_t* scope, loom_pipeline_worker_t* worker,
+    const loom_pipeline_worker_t* prior,
+    const loom_value_fact_cfg_region_t* structure,
+    iree_diagnostic_emitter_t diagnostic_emitter) {
+  loom_module_t* module = scope->storage_access.module;
+  iree_arena_allocator_t* arena = scope->storage_access.arena;
+  worker->graph = &structure->graph;
+  if (prior) {
+    worker->block_order = prior->block_order;
+    worker->block_execution_bounds = prior->block_execution_bounds;
+    worker->execution_counts = prior->execution_counts;
+    worker->loop_trip_bounds = prior->loop_trip_bounds;
+    if (prior->channel_repeat) {
+      loom_pipeline_channel_repeat_t* repeat;
+      IREE_RETURN_IF_ERROR(
+          iree_arena_allocate(arena, sizeof(*repeat), (void**)&repeat));
+      *repeat = *prior->channel_repeat;
+      repeat->count = loom_func_call_operands(worker->source->call)
+                          .values[repeat->argument];
+      worker->channel_repeat = repeat;
+    }
+  } else {
+    if (worker->channels.action_count) {
+      IREE_RETURN_IF_ERROR(loom_pipeline_worker_execution_counts(
+          module, arena, structure, worker));
+    }
+    const loom_kernel_synchronization_legality_options_t options = {
+        .storage_access = &scope->storage_access,
+        .value_domain = worker->value_domain,
+        .fact_table = worker->facts,
+        .emitter = diagnostic_emitter,
+        .phase_name = IREE_SV("pipeline-worker"),
+    };
+    IREE_RETURN_IF_ERROR(loom_kernel_synchronization_legality_analyze_function(
+        module, worker->function, &options, arena, worker->asynchronous));
+    if (worker->asynchronous->error_count) {
+      return iree_ok_status();
+    }
+    if (!worker->graph->has_cycles) {
+      worker->block_order = worker->graph->reverse_postorder.values;
+    } else if (worker->execution_counts.values) {
+      uint16_t* order = NULL;
+      IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
+          arena, worker->graph->reverse_postorder.count, sizeof(*order),
+          (void**)&order));
+      IREE_RETURN_IF_ERROR(
+          loom_cfg_loop_nest_order_blocks(&structure->loops, arena, order));
+      worker->block_order = order;
+    }
+  }
+  const loom_view_region_table_t* view_regions =
+      worker->asynchronous->streams
+          ? &worker->asynchronous->movement.view_regions
+          : NULL;
+  IREE_RETURN_IF_ERROR(loom_channel_completion_analyze(
+      &worker->channels, worker->graph, view_regions,
+      worker->block_execution_bounds, arena, &worker->completion));
+  return loom_pipeline_worker_transport(module, arena, structure, worker);
+}
+
 static iree_status_t loom_pipeline_worker_build(
     loom_pipeline_worker_scope_t* scope, iree_host_size_t ordinal,
     const loom_pipeline_resources_t* resources,
     const loom_value_fact_table_t* construction_facts,
     const loom_pipeline_channel_binding_t* incoming,
     iree_host_size_t incoming_count,
-    const loom_channel_plan_callable_t* const* callables,
     iree_diagnostic_emitter_t diagnostic_emitter, bool* out_valid) {
   *out_valid = false;
   loom_module_t* module = scope->storage_access.module;
@@ -1744,10 +1819,13 @@ static iree_status_t loom_pipeline_worker_build(
   const uint32_t hash = loom_pipeline_worker_inputs_hash(&inputs);
   loom_intern_probe_t probe = loom_intern_table_probe(
       &scope->solutions, hash, loom_pipeline_worker_inputs_equal, &inputs);
-  loom_value_fact_table_t* facts = NULL;
-  if (probe.index == UINT32_MAX) {
+  const loom_pipeline_worker_t* prior =
+      probe.index != UINT32_MAX ? &scope->workers[probe.index] : NULL;
+  loom_pipeline_worker_solution_t* solution = NULL;
+  if (!prior) {
     IREE_RETURN_IF_ERROR(
-        iree_arena_allocate(arena, sizeof(*facts), (void**)&facts));
+        iree_arena_allocate(arena, sizeof(*solution), (void**)&solution));
+    loom_value_fact_table_t* facts = &solution->facts;
     IREE_RETURN_IF_ERROR(loom_value_fact_table_initialize(facts, arena, 0));
     facts->context.resolve_type_domain =
         construction_facts->context.resolve_type_domain;
@@ -1759,8 +1837,9 @@ static iree_status_t loom_pipeline_worker_build(
   bool arguments_valid = false;
   IREE_RETURN_IF_ERROR(loom_pipeline_arguments_bind(
       module, worker->source->call, worker->function, resources,
-      construction_facts, incoming, incoming_count, facts, diagnostic_emitter,
-      arena, &arguments, &arguments_valid));
+      construction_facts, incoming, incoming_count,
+      solution ? &solution->facts : NULL, diagnostic_emitter, arena, &arguments,
+      &arguments_valid));
   if (!arguments_valid) {
     return iree_ok_status();
   }
@@ -1777,81 +1856,38 @@ static iree_status_t loom_pipeline_worker_build(
         .channel = &worker->bindings[i].channel->identity};
   }
   const loom_value_fact_cfg_region_t* structure = NULL;
-  if (facts) {
+  loom_channel_plan_rejection_t rejection;
+  iree_status_t status;
+  if (prior) {
+    worker->facts = prior->facts;
+    worker->asynchronous = prior->asynchronous;
+    worker->value_domain = prior->value_domain;
+    structure = loom_value_fact_table_lookup_cfg_region(worker->facts, body);
+    loom_local_value_domain_restore(worker->value_domain);
+    status = loom_channel_plan_rebind(&prior->channels, channel_bindings,
+                                      worker->binding_count, arena,
+                                      &worker->channels, &rejection);
+  } else {
+    loom_value_fact_table_t* facts = &solution->facts;
     IREE_RETURN_IF_ERROR(
         loom_value_fact_table_compute(facts, module, worker->function));
     IREE_RETURN_IF_ERROR(loom_value_fact_table_get_or_build_cfg_region(
         facts, module, body, &structure));
     worker->facts = facts;
-    IREE_RETURN_IF_ERROR(loom_intern_table_reserve_insert(
-        arena, &scope->solutions, hash, 1, &probe.slot));
-    loom_intern_table_insert(&scope->solutions, probe.slot, hash,
-                             (uint32_t)ordinal);
-  } else {
-    worker->facts = scope->workers[probe.index].facts;
-    structure = loom_value_fact_table_lookup_cfg_region(worker->facts, body);
-  }
-  worker->graph = &structure->graph;
-  IREE_RETURN_IF_ERROR(loom_local_value_domain_acquire_for_region(
-      module, body, arena, &worker->value_domain));
-  loom_channel_plan_rejection_t rejection;
-  const uint64_t* execution_bounds = NULL;
-  iree_status_t status = loom_channel_plan_build(
-      &worker->value_domain, channel_bindings, worker->binding_count, callables,
-      arena, &worker->channels, &rejection);
-  if (iree_status_is_ok(status) &&
-      rejection.kind == LOOM_CHANNEL_PLAN_REJECTION_NONE) {
-    if (worker->channels.action_count) {
-      status = loom_pipeline_worker_execution_counts(module, arena, structure,
-                                                     worker, &execution_bounds);
-    }
+    worker->asynchronous = &solution->asynchronous;
+    worker->value_domain = &solution->value_domain;
+    IREE_RETURN_IF_ERROR(loom_local_value_domain_acquire_for_region(
+        module, body, arena, worker->value_domain));
+    status = loom_channel_plan_build(worker->value_domain, channel_bindings,
+                                     worker->binding_count, scope->callables,
+                                     arena, &worker->channels, &rejection);
   }
   if (iree_status_is_ok(status) &&
       rejection.kind == LOOM_CHANNEL_PLAN_REJECTION_NONE) {
-    const loom_kernel_synchronization_legality_options_t options = {
-        .storage_access = &scope->storage_access,
-        .value_domain = &worker->value_domain,
-        .fact_table = worker->facts,
-        .emitter = diagnostic_emitter,
-        .phase_name = IREE_SV("pipeline-worker"),
-    };
-    status = loom_kernel_synchronization_legality_analyze_function(
-        module, worker->function, &options, arena, &worker->asynchronous);
+    status = loom_pipeline_worker_plan(scope, worker, prior, structure,
+                                       diagnostic_emitter);
   }
-  if (iree_status_is_ok(status) &&
-      rejection.kind == LOOM_CHANNEL_PLAN_REJECTION_NONE &&
-      worker->asynchronous.error_count == 0) {
-    const loom_view_region_table_t* view_regions =
-        worker->asynchronous.streams
-            ? &worker->asynchronous.movement.view_regions
-            : NULL;
-    status = loom_channel_completion_analyze(&worker->channels, worker->graph,
-                                             view_regions, execution_bounds,
-                                             arena, &worker->completion);
-  }
-  if (iree_status_is_ok(status) &&
-      rejection.kind == LOOM_CHANNEL_PLAN_REJECTION_NONE &&
-      worker->asynchronous.error_count == 0) {
-    if (!worker->graph->has_cycles) {
-      worker->block_order = worker->graph->reverse_postorder.values;
-    } else if (worker->execution_counts.values) {
-      uint16_t* order = NULL;
-      status = iree_arena_allocate_array(arena,
-                                         worker->graph->reverse_postorder.count,
-                                         sizeof(*order), (void**)&order);
-      if (iree_status_is_ok(status)) {
-        status =
-            loom_cfg_loop_nest_order_blocks(&structure->loops, arena, order);
-        worker->block_order = order;
-      }
-    }
-  }
-  if (iree_status_is_ok(status) &&
-      rejection.kind == LOOM_CHANNEL_PLAN_REJECTION_NONE &&
-      worker->asynchronous.error_count == 0) {
-    status = loom_pipeline_worker_transport(module, arena, structure, worker);
-  }
-  loom_local_value_domain_release(&worker->value_domain);
+  loom_local_value_domain_release(worker->value_domain);
   if (!iree_status_is_ok(status)) {
     return status;
   }
@@ -1861,7 +1897,16 @@ static iree_status_t loom_pipeline_worker_build(
         IREE_SV("statically bound channels and visible channel-aware calls"),
         diagnostic_emitter);
   }
-  *out_valid = worker->asynchronous.error_count == 0;
+  if (worker->asynchronous->error_count) {
+    return iree_ok_status();
+  }
+  if (solution) {
+    IREE_RETURN_IF_ERROR(loom_intern_table_reserve_insert(
+        arena, &scope->solutions, hash, 1, &probe.slot));
+    loom_intern_table_insert(&scope->solutions, probe.slot, hash,
+                             (uint32_t)ordinal);
+  }
+  *out_valid = true;
   return iree_ok_status();
 }
 
@@ -1871,7 +1916,6 @@ iree_status_t loom_pipeline_workers_build(
     const loom_value_fact_table_t* construction_facts,
     const loom_pipeline_channel_binding_t* incoming,
     iree_host_size_t incoming_count, const loom_func_like_t* functions,
-    const loom_channel_plan_callable_t* const* callables,
     iree_diagnostic_emitter_t diagnostic_emitter, bool* out_valid) {
   *out_valid = false;
   loom_module_t* module = scope->storage_access.module;
@@ -1889,7 +1933,7 @@ iree_status_t loom_pipeline_workers_build(
     bool valid = false;
     IREE_RETURN_IF_ERROR(loom_pipeline_worker_build(
         scope, first_worker + i, resources, construction_facts, incoming,
-        incoming_count, callables, diagnostic_emitter, &valid));
+        incoming_count, diagnostic_emitter, &valid));
     if (!valid) {
       return iree_ok_status();
     }

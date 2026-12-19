@@ -69,7 +69,7 @@ iree_status_t loom_pipeline_worker_materialization_clone(
     loom_pipeline_worker_materialization_t* out_instance) {
   *out_instance = (loom_pipeline_worker_materialization_t){0};
   iree_host_size_t count = 0;
-  for (const loom_kernel_async_stream_t* stream = source->asynchronous.streams;
+  for (const loom_kernel_async_stream_t* stream = source->asynchronous->streams;
        stream; stream = stream->next) {
     count += stream->transfer_count + stream->group_count + stream->wait_count;
   }
@@ -77,7 +77,7 @@ iree_status_t loom_pipeline_worker_materialization_clone(
       rewriter->arena, count, sizeof(*out_instance->operations),
       (void**)&out_instance->operations));
   loom_pipeline_worker_clone_state_t state = {
-      .stream = source->asynchronous.streams, .instance = out_instance};
+      .stream = source->asynchronous->streams, .instance = out_instance};
   const loom_ir_clone_observer_t observer = {
       .fn = count ? loom_pipeline_worker_clone_op : NULL, .user_data = &state};
   IREE_RETURN_IF_ERROR(loom_channel_materialization_clone(

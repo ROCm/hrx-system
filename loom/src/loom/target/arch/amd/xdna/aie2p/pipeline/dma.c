@@ -327,7 +327,7 @@ iree_status_t loom_aie2p_native_emit_transfers(
   }
   // Remove tokens in dependency order after every admitted completion has
   // been emitted.
-  for (const loom_kernel_async_stream_t* stream = source->asynchronous.streams;
+  for (const loom_kernel_async_stream_t* stream = source->asynchronous->streams;
        stream; stream = stream->next) {
     for (iree_host_size_t i = 0; i < stream->wait_count; ++i) {
       IREE_RETURN_IF_ERROR(loom_rewriter_erase(

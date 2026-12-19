@@ -387,9 +387,9 @@ static bool loom_pipeline_worker_sources_stable(
           &stream->transfers[k].request.source;
       if (source->kind != LOOM_MOVEMENT_ENDPOINT_VIEW ||
           source->alias_scope_id == LOOM_VALUE_FACT_ALIAS_SCOPE_ID_NONE ||
-          loom_local_value_domain_ordinal(&worker->value_domain,
+          loom_local_value_domain_ordinal(worker->value_domain,
                                           source->root_value_id) <
-              worker->value_domain.definition_count) {
+              worker->value_domain->definition_count) {
         return false;
       }
       if (loom_pipeline_has_modifier(modifiers, source->root_value_id,
@@ -649,15 +649,15 @@ iree_status_t loom_pipeline_prove_transport_access(
   iree_host_size_t capacity = 0;
   for (iree_host_size_t i = 0; i < worker_count; ++i) {
     loom_pipeline_worker_t* worker = &workers[i];
-    loom_local_value_domain_restore(&worker->value_domain);
+    loom_local_value_domain_restore(worker->value_domain);
     const loom_movement_endpoint_t* dest = loom_pipeline_scoped_output(worker);
     worker->transport.destination_exclusive =
-        dest && loom_local_value_domain_ordinal(&worker->value_domain,
+        dest && loom_local_value_domain_ordinal(worker->value_domain,
                                                 dest->root_value_id) >=
-                    worker->value_domain.definition_count;
+                    worker->value_domain->definition_count;
     iree_status_t status = loom_storage_access_require_function(
-        storage_access, worker->function, &worker->value_domain, &accesses[i]);
-    loom_local_value_domain_release(&worker->value_domain);
+        storage_access, worker->function, worker->value_domain, &accesses[i]);
+    loom_local_value_domain_release(worker->value_domain);
     IREE_RETURN_IF_ERROR(status);
     if (dest) {
       outputs.spaces |= 1u << dest->memory_space;
@@ -792,10 +792,10 @@ iree_status_t loom_pipeline_prove_transport_access(
                (worker->graph->has_cycles || worker->transport.indexed ||
                 (forwards_inputs &&
                  loom_pipeline_transport_single_phase(&worker->transport)))) {
-      loom_local_value_domain_restore(&worker->value_domain);
+      loom_local_value_domain_restore(worker->value_domain);
       worker->transport.sources_stable = loom_pipeline_worker_sources_stable(
           worker, &modifiers, loom_pipeline_worker_ancestry(invocations, i));
-      loom_local_value_domain_release(&worker->value_domain);
+      loom_local_value_domain_release(worker->value_domain);
     }
   }
   return iree_ok_status();
