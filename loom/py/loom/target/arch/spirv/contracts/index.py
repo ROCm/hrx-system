@@ -14,6 +14,7 @@ from loom.dialect.index import defs as index
 from loom.dialect.scf import defs as scf
 from loom.dsl import Op
 from loom.error.spirv import ERR_SPIRV_026, ERR_SPIRV_027
+from loom.target.arch.spirv.contracts.extrema import integer_extremum_rule
 from loom.target.arch.spirv.contracts.integer_bits import bit_count_rule, rotation_rule
 from loom.target.arch.spirv.contracts.predicate import integer_to_boolean_rule
 from loom.target.arch.spirv.descriptors import SPIRV_LOGICAL_CORE_DESCRIPTOR_SET
@@ -812,43 +813,6 @@ def _index_unsigned_binary_rule(
     )
 
 
-def _index_minmax_rule(
-    source_op: Op,
-    compare_descriptor_key: str,
-    width: int = 32,
-) -> DescriptorRule:
-    compare = _descriptor(compare_descriptor_key)
-    select = _descriptor(f"spirv.op_select.i{width}")
-    return DescriptorRule(
-        source_op=source_op,
-        descriptor=select,
-        guards=(
-            *_typed_guards(("lhs", "rhs", "result"), _INDEX),
-            *_feature_guards(select),
-        ),
-        emit=(
-            _emit(
-                compare,
-                operands={
-                    "lhs": ValueRef.operand("lhs"),
-                    "rhs": ValueRef.operand("rhs"),
-                },
-                results={"dst": ValueRef.temporary("condition")},
-                result_types={"dst": _I1},
-            ),
-            _emit(
-                select,
-                operands={
-                    "condition": ValueRef.temporary("condition"),
-                    "true_value": ValueRef.operand("lhs"),
-                    "false_value": ValueRef.operand("rhs"),
-                },
-                results={"dst": ValueRef.result("result")},
-            ),
-        ),
-    )
-
-
 def _index_shift_rule(
     source_op: Op, descriptor_key: str, width: int = 32
 ) -> DescriptorRule:
@@ -1022,8 +986,8 @@ SPIRV_INDEX_NUMERIC_RULES: tuple[DescriptorRule, ...] = (
     _index_scale_rule(),
     _index_unsigned_binary_rule(index.index_div, "spirv.op_udiv.u32"),
     _index_unsigned_binary_rule(index.index_rem, "spirv.op_umod.u32"),
-    _index_minmax_rule(index.index_min, "spirv.op_s_less_than.i32"),
-    _index_minmax_rule(index.index_max, "spirv.op_s_greater_than.i32"),
+    integer_extremum_rule(index.index_min, _INDEX, 32, "less"),
+    integer_extremum_rule(index.index_max, _INDEX, 32, "greater"),
     _index_madd_rule(),
     _binary_numeric_rule(index.index_andi, _INDEX, "spirv.op_bitwise_and.i32"),
     _binary_numeric_rule(index.index_ori, _INDEX, "spirv.op_bitwise_or.i32"),
@@ -1204,8 +1168,8 @@ _WIDE_INDEX_NUMERIC_RULES = (
     _index_scale_rule(64),
     _index_unsigned_binary_rule(index.index_div, "spirv.op_udiv.u64", 64),
     _index_unsigned_binary_rule(index.index_rem, "spirv.op_umod.u64", 64),
-    _index_minmax_rule(index.index_min, "spirv.op_s_less_than.i64", 64),
-    _index_minmax_rule(index.index_max, "spirv.op_s_greater_than.i64", 64),
+    integer_extremum_rule(index.index_min, _INDEX, 64, "less"),
+    integer_extremum_rule(index.index_max, _INDEX, 64, "greater"),
     _index_madd_rule(64),
     _index_shift_rule(index.index_shli, "spirv.op_shift_left_logical.i64", 64),
     _index_shift_rule(index.index_shrsi, "spirv.op_shift_right_arithmetic.i64", 64),

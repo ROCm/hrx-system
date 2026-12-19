@@ -4,14 +4,17 @@
 # See https://llvm.org/LICENSE.txt for license information.
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
-"""SPIR-V low-bit truncation from integer and address carriers to Boolean."""
+"""Boolean extensions and low-bit truncation on SPIR-V scalar carriers."""
 
+from loom.dialect.scalar import conversion as scalar
 from loom.dsl import Op
 from loom.target.arch.spirv.contracts.descriptor_rule import (
+    IntegerRecipe,
     descriptor_feature_guards,
     emit_descriptor_op,
     logical_core_descriptor,
 )
+from loom.target.arch.spirv.scalar_alu import INTEGER_SCALAR_ALU_TYPE_PAIRS
 from loom.target.contracts import (
     DescriptorEmitForm,
     DescriptorResultType,
@@ -85,3 +88,28 @@ def integer_to_boolean_rule(source_op: Op, source_type: str) -> DescriptorRule:
             ),
         ),
     )
+
+
+def boolean_to_integer_rules() -> tuple[DescriptorRule, ...]:
+    """Extends a scalar true value to an all-ones mask or to one."""
+    # A scalar choice needs no source select. Vector extensions participate
+    # in packet planning: advertising them as native here would let a wide
+    # expression materialize every mask before its stores, extending live ranges.
+    rules = []
+    for integer in INTEGER_SCALAR_ALU_TYPE_PAIRS:
+        for op, true_value in ((scalar.scalar_extsi, -1), (scalar.scalar_extui, 1)):
+            recipe = IntegerRecipe(integer.bit_width, 1)
+            recipe.select(
+                ValueRef.operand("input"),
+                recipe.constant(true_value),
+                recipe.constant(0),
+                result=ValueRef.result("result"),
+            )
+            rules.append(
+                recipe.rule(
+                    op,
+                    Guard.value_type("input", Scalar("i1")),
+                    Guard.value_type("result", Scalar(integer.source_type)),
+                )
+            )
+    return tuple(rules)

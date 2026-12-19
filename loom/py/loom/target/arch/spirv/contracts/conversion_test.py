@@ -8,6 +8,7 @@ from loom.target.arch.spirv.contracts.float_width import float_width_widen_rules
 from loom.target.arch.spirv.contracts.logical_core import (
     SPIRV_LOGICAL_CORE_CONTRACT_FRAGMENT,
 )
+from loom.target.arch.spirv.contracts.predicate import boolean_to_integer_rules
 from loom.target.arch.spirv.descriptors import SPIRV_LOGICAL_CORE_DESCRIPTOR_SET
 from loom.target.arch.spirv.features import feature_bits_value
 from loom.target.arch.spirv.ordinary_vector_conversion import (
@@ -96,6 +97,37 @@ def test_numeric_source_rules_cover_native_shapes_and_scalar_singletons() -> Non
         )
         expected_availability = (descriptor_key,) if row.feature_bits else ()
         assert availability == expected_availability
+
+
+def test_scalar_predicate_widening_needs_only_the_result_integer_width() -> None:
+    expected = {
+        (op, f"i{width}") for op in ("extsi", "extui") for width in (8, 16, 32, 64)
+    }
+    for rule in boolean_to_integer_rules():
+        rule.validate(SPIRV_LOGICAL_CORE_DESCRIPTOR_SET)
+        patterns = {
+            guard.field: guard.type_pattern
+            for guard in rule.guards
+            if guard.kind is GuardKind.VALUE_TYPE
+        }
+        source, result = patterns["input"], patterns["result"]
+        dialect, op = rule.source_op.name.split(".")
+        assert source.element == "i1"
+        assert source.kind == result.kind == dialect == "scalar"
+        expected.remove((op, result.element))
+        literals = [value for step in rule.emit for value in step.immediates.values()]
+        assert literals == [-1 if op == "extsi" else 1, 0]
+        required = {
+            tuple(guard.descriptor.feature_mask_words)
+            for guard in rule.guards
+            if guard.kind is GuardKind.DESCRIPTOR_AVAILABLE
+        }
+        assert required == (
+            {(feature_bits_value((f"int{result.element[1:]}",)),)}
+            if result.element != "i32"
+            else set()
+        )
+    assert not expected
 
 
 def test_ieee_widening_covers_all_shapes_without_integer_width_features() -> None:

@@ -11,7 +11,7 @@ from loom.dialect.vector import defs as vector
 from loom.dsl import Op
 from loom.target.arch.spirv.contracts.descriptor_rule import (
     IntegerRecipe,
-    descriptor_feature_guards,
+    native_integer_patterns,
 )
 from loom.target.contracts import (
     AttrProject,
@@ -125,14 +125,10 @@ def bit_field_extract_rules() -> tuple[DescriptorRule, ...]:
                 result=ValueRef.result("result"),
             )
             rules.append(
-                DescriptorRule(
-                    source_op=source,
-                    descriptor=recipe.emits[-1].descriptor,
-                    guards=(
-                        Guard.value_type("source", pattern),
-                        Guard.value_type("result", pattern),
-                    ),
-                    emit=recipe.emits,
+                recipe.rule(
+                    source,
+                    Guard.value_type("source", pattern),
+                    Guard.value_type("result", pattern),
                 )
             )
     return tuple(rules)
@@ -170,15 +166,10 @@ def bit_count_rule(
                 {"input": count},
                 result=ValueRef.result("result"),
             )
-    return DescriptorRule(
-        source_op=source_op,
-        descriptor=recipe.emits[-1].descriptor,
-        guards=(
-            Guard.value_type("input", pattern),
-            Guard.value_type("result", pattern),
-            *descriptor_feature_guards(*(step.descriptor for step in recipe.emits)),
-        ),
-        emit=tuple(recipe.emits),
+    return recipe.rule(
+        source_op,
+        Guard.value_type("input", pattern),
+        Guard.value_type("result", pattern),
         report_key="integer_bit_count" if len(recipe.emits) > 1 else "",
     )
 
@@ -210,35 +201,24 @@ def _boolean_count_rule(
         {"lhs": ValueRef.operand("input"), "rhs": true},
         result=ValueRef.result("result"),
     )
-    return DescriptorRule(
-        source_op=source_op,
-        descriptor=recipe.emits[-1].descriptor,
-        guards=guards,
-        emit=tuple(recipe.emits),
-    )
+    return recipe.rule(source_op, *guards)
 
 
 def bit_count_rules() -> tuple[ContractCase, ...]:
     rules: list[ContractCase] = []
-    for width in (1, 8, 16, 32, 64):
-        for source_lanes in (0, 1, 2, 3, 4):
-            lanes = max(1, source_lanes)
-            pattern = (
-                Scalar(f"i{width}")
-                if source_lanes == 0
-                else Vector(f"i{width}", lanes=lanes)
+    for width, pattern in native_integer_patterns():
+        lanes = pattern.lanes or 1
+        for scalar_op, vector_op in (
+            (scalar.scalar_ctlzi, vector.vector_ctlzi),
+            (scalar.scalar_cttzi, vector.vector_cttzi),
+            (scalar.scalar_ctpopi, vector.vector_ctpopi),
+        ):
+            op = vector_op if pattern.lanes else scalar_op
+            rules.append(
+                _boolean_count_rule(op, pattern, lanes)
+                if width == 1
+                else bit_count_rule(op, pattern, width, lanes)
             )
-            for operation in ("ctlzi", "cttzi", "ctpopi"):
-                source_op = (
-                    getattr(scalar, f"scalar_{operation}")
-                    if source_lanes == 0
-                    else getattr(vector, f"vector_{operation}")
-                )
-                rules.append(
-                    _boolean_count_rule(source_op, pattern, lanes)
-                    if width == 1
-                    else bit_count_rule(source_op, pattern, width, lanes)
-                )
     return tuple(rules)
 
 
@@ -276,33 +256,20 @@ def rotation_rule(
         {"lhs": left, "rhs": right},
         result=ValueRef.result("result"),
     )
-    return DescriptorRule(
-        source_op=source_op,
-        descriptor=recipe.emits[-1].descriptor,
-        guards=(
-            *guards,
-            *descriptor_feature_guards(*(step.descriptor for step in recipe.emits)),
-        ),
-        emit=tuple(recipe.emits),
-        report_key="integer_rotation",
-    )
+    return recipe.rule(source_op, *guards, report_key="integer_rotation")
 
 
 def rotation_rules() -> tuple[ContractCase, ...]:
-    rules: list[ContractCase] = []
-    for width in (1, 8, 16, 32, 64):
-        for source_lanes in (0, 1, 2, 3, 4):
-            lanes = max(1, source_lanes)
-            pattern = (
-                Scalar(f"i{width}")
-                if source_lanes == 0
-                else Vector(f"i{width}", lanes=lanes)
-            )
-            for operation in ("rotli", "rotri"):
-                source_op = (
-                    getattr(scalar, f"scalar_{operation}")
-                    if source_lanes == 0
-                    else getattr(vector, f"vector_{operation}")
-                )
-                rules.append(rotation_rule(source_op, pattern, width, lanes))
-    return tuple(rules)
+    return tuple(
+        rotation_rule(
+            vector_op if pattern.lanes else scalar_op,
+            pattern,
+            width,
+            pattern.lanes or 1,
+        )
+        for width, pattern in native_integer_patterns()
+        for scalar_op, vector_op in (
+            (scalar.scalar_rotli, vector.vector_rotli),
+            (scalar.scalar_rotri, vector.vector_rotri),
+        )
+    )

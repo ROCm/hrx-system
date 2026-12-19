@@ -33,29 +33,29 @@ low.kernel.def target<spirv.logical.core> abi_layout({signature = (buffer, i32, 
   %output = resource<hal_binding> {index = 0, source_type = hal.buffer} : reg<spirv.ptr.storage_buffer>
   %second = storage {byte_alignment = 16, byte_length = 32} : low.storage<workgroup>
   %position = OpCopyObject.i32 %bounded : reg<spirv.id : index>
-  %30 = OpBitcast.i32.u32 %other_bounded
-  %other = OpUConvert.u32.offset64 %30
+  %24 = OpBitcast.i32.u32 %other_bounded
+  %other = OpUConvert.u32.offset64 %24
   %first_view = storage_address %second : low.storage<workgroup> -> reg<spirv.ptr.workgroup.array.i32>
-  %34 = OpConstant.i32 0 : reg<spirv.id : index>
-  %35 = OpAccessChain.workgroup.i32.element_index %first_view, %34
-  OpStore.workgroup.i32<volatile> %35, %bounded
-  %36 = OpConstant.i32 4 : reg<spirv.id : index>
-  %37 = OpAccessChain.workgroup.i32.element_index %first_view, %36
-  OpStore.workgroup.i32<volatile> %37, %bounded
-  %38 = OpSConvert.i32.offset64 %position
-  %39 = OpConstant.offset64 16
-  %40 = OpIAdd.offset64 %other, %39
-  %equal = OpIEqual.offset64 %38, %40
-  %different = OpINotEqual.offset64 %38, %40
-  %46 = OpConstant.i32 1
-  %47 = OpConstant.i32 0
-  %equal_word = OpSelect %equal, %46, %47
-  %different_word = OpSelect %different, %46, %47
-  %51 = OpPtrAccessChain.storage_buffer.i32.address_index %output, %34
-  OpStore.storage_buffer.i32 %51, %equal_word
-  %52 = OpConstant.i32 1 : reg<spirv.id : index>
-  %53 = OpPtrAccessChain.storage_buffer.i32.address_index %output, %52
-  OpStore.storage_buffer.i32 %53, %different_word
+  %28 = OpConstant.i32 0 : reg<spirv.id : index>
+  %29 = OpAccessChain.workgroup.i32.element_index %first_view, %28
+  OpStore.workgroup.i32<volatile> %29, %bounded
+  %30 = OpConstant.i32 4 : reg<spirv.id : index>
+  %31 = OpAccessChain.workgroup.i32.element_index %first_view, %30
+  OpStore.workgroup.i32<volatile> %31, %bounded
+  %32 = OpSConvert.i32.offset64 %position
+  %33 = OpConstant.offset64 16
+  %34 = OpIAdd.offset64 %other, %33
+  %equal = OpIEqual.offset64 %32, %34
+  %different = OpINotEqual.offset64 %32, %34
+  %40 = OpConstant.i32 1
+  %41 = OpConstant.i32 0
+  %equal_word = OpSelect %equal, %40, %41
+  %different_word = OpSelect %different, %40, %41
+  %47 = OpPtrAccessChain.storage_buffer.i32.address_index %output, %28
+  OpStore.storage_buffer.i32 %47, %equal_word
+  %48 = OpConstant.i32 1 : reg<spirv.id : index>
+  %49 = OpPtrAccessChain.storage_buffer.i32.address_index %output, %48
+  OpStore.storage_buffer.i32 %49, %different_word
   return
 }
 
@@ -76,15 +76,15 @@ low.func.def target<spirv.logical.core> abi(hal_kernel) @physical_positions(%pos
   %left = resource<hal_binding> {index = 0, source_type = hal.buffer} : reg<spirv.ptr.storage_buffer>
   %right = resource<hal_binding> {index = 1, source_type = hal.buffer} : reg<spirv.ptr.storage_buffer>
   %output = resource<hal_binding> {index = 2, source_type = hal.buffer} : reg<spirv.ptr.storage_buffer>
-  %17 = OpSConvert.i32.offset64 %position
-  %18 = OpIAdd.storage_buffer.byte_offset %left, %17
-  %19 = OpIAdd.storage_buffer.byte_offset %right, %offset
-  %same = OpIEqual.storage_buffer %18, %19
-  %21 = OpConstant.i32 1
-  %22 = OpConstant.i32 0
-  %word = OpSelect %same, %21, %22
-  %24 = OpConstant.i32 0 : reg<spirv.id : index>
-  %25 = OpPtrAccessChain.storage_buffer.i32.address_index %output, %24
-  OpStore.storage_buffer.i32 %25, %word
+  %14 = OpSConvert.i32.offset64 %position
+  %15 = OpIAdd.storage_buffer.byte_offset %left, %14
+  %16 = OpIAdd.storage_buffer.byte_offset %right, %offset
+  %same = OpIEqual.storage_buffer %15, %16
+  %18 = OpConstant.i32 1
+  %19 = OpConstant.i32 0
+  %word = OpSelect %same, %18, %19
+  %21 = OpConstant.i32 0 : reg<spirv.id : index>
+  %22 = OpPtrAccessChain.storage_buffer.i32.address_index %output, %21
+  OpStore.storage_buffer.i32 %22, %word
   return
 }

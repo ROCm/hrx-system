@@ -4,10 +4,13 @@
 # See https://llvm.org/LICENSE.txt for license information.
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
-from loom.target.arch.spirv.contracts.extrema import extrema_rules
+from loom.target.arch.spirv.contracts.extrema import (
+    float_extrema_rules,
+    integer_extrema_rules,
+)
 from loom.target.arch.spirv.descriptors import SPIRV_LOGICAL_CORE_DESCRIPTOR_SET
 from loom.target.arch.spirv.features import feature_bits_value
-from loom.target.contracts import GuardKind
+from loom.target.contracts import GuardKind, Scalar, ValueRef, Vector
 
 
 def _pattern(rule):
@@ -37,9 +40,63 @@ def _permissions(rule):
     }
 
 
+def test_integer_extrema_keep_order_and_select_the_original_carriers() -> None:
+    rules = integer_extrema_rules()
+    matrix = {(rule.source_op.name, _pattern(rule)): rule for rule in rules}
+    assert len(matrix) == len(rules)
+    for width in (8, 16, 32, 64):
+        for lanes in (0, 1, 2, 3, 4):
+            element = f"i{width}"
+            pattern = Vector(element, lanes=lanes) if lanes else Scalar(element)
+            dialect = "vector" if lanes else "scalar"
+            prefix = f"v{lanes}" if lanes > 1 else ""
+            carrier = f"{prefix}{element}"
+            for operation, comparison in (
+                ("minsi", "s_less_than"),
+                ("maxsi", "s_greater_than"),
+                ("minui", "u_less_than"),
+                ("maxui", "u_greater_than"),
+            ):
+                rule = matrix.pop((f"{dialect}.{operation}", pattern))
+                rule.validate(SPIRV_LOGICAL_CORE_DESCRIPTOR_SET)
+                *views, compare, select = rule.emit
+                inputs = {name: ValueRef.operand(name) for name in ("lhs", "rhs")}
+                ordered = carrier
+                if operation in ("minui", "maxui"):
+                    ordered = f"{prefix}u{width}"
+                    for name, view in zip(inputs, views, strict=True):
+                        assert (
+                            view.descriptor.key
+                            == f"spirv.op_bitcast.{carrier}.{ordered}"
+                        )
+                        assert view.operands == {"input": inputs[name]}
+                        assert compare.operands[name] == view.results["dst"]
+                else:
+                    assert not views
+                    assert compare.operands == inputs
+                assert compare.descriptor.key == f"spirv.op_{comparison}.{ordered}"
+                assert select.descriptor.key == f"spirv.op_select.{carrier}"
+                assert select.operands == {
+                    "condition": compare.results["dst"],
+                    "true_value": inputs["lhs"],
+                    "false_value": inputs["rhs"],
+                }
+                assert select.results == {"dst": ValueRef.result("result")}
+                assert {
+                    guard.descriptor.key
+                    for guard in rule.guards
+                    if guard.kind is GuardKind.DESCRIPTOR_AVAILABLE
+                } == {
+                    emit.descriptor.key
+                    for emit in rule.emit
+                    if emit.descriptor.feature_mask_words
+                }
+    assert not matrix
+
+
 def test_extrema_covers_all_formats_modes_and_native_shapes() -> None:
     actual = set()
-    for rule in extrema_rules():
+    for rule in float_extrema_rules():
         rule.validate(SPIRV_LOGICAL_CORE_DESCRIPTOR_SET)
         pattern = _pattern(rule)
         actual.add(
@@ -65,7 +122,7 @@ def test_extrema_covers_all_formats_modes_and_native_shapes() -> None:
 
 
 def test_portable_extrema_never_depend_on_floating_arithmetic_or_controls() -> None:
-    for rule in extrema_rules():
+    for rule in float_extrema_rules():
         if not rule.report_key:
             continue
         assert rule.report_key == "integer_float_extrema"
@@ -103,7 +160,7 @@ def test_portable_extrema_never_depend_on_floating_arithmetic_or_controls() -> N
 
 
 def test_extrema_carriers_do_not_infer_int16_from_native_half_support() -> None:
-    rules = extrema_rules()
+    rules = float_extrema_rules()
     for element, optional_features, expected_suffix in (
         ("f16", ("float16",), "f16"),
         ("f16", ("float16", "int16"), "f16"),
@@ -143,7 +200,7 @@ def test_extrema_carriers_do_not_infer_int16_from_native_half_support() -> None:
 def test_ordered_clamp_retains_short_core_comparisons_with_required_controls() -> None:
     rules = [
         rule
-        for rule in extrema_rules()
+        for rule in float_extrema_rules()
         if not rule.report_key and not _permissions(rule)
     ]
     assert len(rules) == 3 * 5
@@ -167,7 +224,7 @@ def test_ordered_clamp_retains_short_core_comparisons_with_required_controls() -
 
 
 def test_native_extrema_require_precise_permissions_and_preserve_denormals() -> None:
-    native = [rule for rule in extrema_rules() if _permissions(rule)]
+    native = [rule for rule in float_extrema_rules() if _permissions(rule)]
     assert len(native) == 3 * 5 * 7
     for rule in native:
         assert _permissions(rule) == {"nnan", "ninf", "nsz"}

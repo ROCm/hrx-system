@@ -4,16 +4,18 @@
 # See https://llvm.org/LICENSE.txt for license information.
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
-"""Floating extrema using integer ordering, independent of float controls."""
+"""Integer and floating-point extrema for scalar and native vector packets."""
 
 from dataclasses import dataclass
 
 from loom.dialect.scalar import arithmetic as scalar
 from loom.dialect.vector import defs as vector
+from loom.dsl import Op
 from loom.target.arch.spirv.contracts.descriptor_rule import (
     IntegerRecipe,
     descriptor_feature_guards,
     logical_core_descriptor,
+    native_integer_patterns,
 )
 from loom.target.arch.spirv.extended_math import EXTREMA_MATH_OPERATIONS
 from loom.target.contracts import (
@@ -22,9 +24,63 @@ from loom.target.contracts import (
     EmitDescriptorOp,
     Guard,
     Scalar,
+    TypePattern,
     ValueRef,
     Vector,
 )
+
+
+def integer_extremum_rule(
+    op: Op, pattern: TypePattern, width: int, comparison: str, *, unsigned: bool = False
+) -> DescriptorRule:
+    """Keeps the extremum intact until selection of the target packets."""
+    recipe = IntegerRecipe(width, pattern.lanes or 1)
+    lhs = ValueRef.operand("lhs")
+    rhs = ValueRef.operand("rhs")
+    suffix = recipe.integer_suffix
+    inputs = {"lhs": lhs, "rhs": rhs}
+    if unsigned:
+        # Only the comparison uses unsigned views. Selection forwards the
+        # original signless IDs without converting the result back.
+        suffix = f"u{width}" if recipe.lanes == 1 else f"v{recipe.lanes}u{width}"
+        inputs = {
+            name: recipe.emit(
+                f"bitcast.{recipe.integer_suffix}.{suffix}",
+                {"input": value},
+                result=ValueRef.temporary(f"unsigned_{name}"),
+            )
+            for name, value in inputs.items()
+        }
+    order = "u" if unsigned else "s"
+    condition = recipe.emit(
+        f"{order}_{comparison}_than.{suffix}",
+        inputs,
+        result=ValueRef.temporary("condition"),
+    )
+    recipe.select(condition, lhs, rhs, result=ValueRef.result("result"))
+    return recipe.rule(
+        op, *(Guard.value_type(field, pattern) for field in ("lhs", "rhs", "result"))
+    )
+
+
+def integer_extrema_rules() -> tuple[DescriptorRule, ...]:
+    return tuple(
+        integer_extremum_rule(
+            vector_op if pattern.lanes else scalar_op,
+            pattern,
+            width,
+            comparison,
+            unsigned=unsigned,
+        )
+        for width, pattern in native_integer_patterns()
+        if width > 1  # Boolean extrema use logical operations.
+        for scalar_op, vector_op, comparison, unsigned in (
+            (scalar.scalar_minsi, vector.vector_minsi, "less", False),
+            (scalar.scalar_maxsi, vector.vector_maxsi, "greater", False),
+            (scalar.scalar_minui, vector.vector_minui, "less", True),
+            (scalar.scalar_maxui, vector.vector_maxui, "greater", True),
+        )
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -147,18 +203,13 @@ def _native_ordered_clamp_rule(element: str, source_lanes: int) -> DescriptorRul
     )
     # The private preserve variants demand DenormPreserve and
     # SignedZeroInfNanPreserve. Ordinary cmpf retains native target semantics.
-    return DescriptorRule(
-        source_op=scalar.scalar_clampf if source_lanes == 0 else vector.vector_clampf,
-        descriptor=recipe.emits[-1].descriptor,
-        guards=(
-            *(
-                Guard.value_type(name, pattern)
-                for name in ("value", "lower", "upper", "result")
-            ),
-            Guard.enum_attr_equals("mode", "ordered"),
-            *descriptor_feature_guards(*(step.descriptor for step in recipe.emits)),
+    return recipe.rule(
+        scalar.scalar_clampf if source_lanes == 0 else vector.vector_clampf,
+        *(
+            Guard.value_type(name, pattern)
+            for name in ("value", "lower", "upper", "result")
         ),
-        emit=tuple(recipe.emits),
+        Guard.enum_attr_equals("mode", "ordered"),
     )
 
 
@@ -244,7 +295,7 @@ def _native_extrema_rules() -> tuple[DescriptorRule, ...]:
     return tuple(rules)
 
 
-def extrema_rules() -> tuple[DescriptorRule, ...]:
+def float_extrema_rules() -> tuple[DescriptorRule, ...]:
     """Returns valid native fast paths before portable integer recipes."""
     rules = list(_native_extrema_rules())
     for encoding in _ENCODINGS:
@@ -306,24 +357,17 @@ def extrema_rules() -> tuple[DescriptorRule, ...]:
                         result, encoding.source_type, encoding.bit_width
                     )
                 rules.append(
-                    DescriptorRule(
-                        source_op=scalar_op if source_lanes == 0 else vector_op,
-                        descriptor=recipe.emits[-1].descriptor,
-                        guards=(
-                            *(
-                                Guard.value_type(name, pattern)
-                                for name in (*operands, "result")
-                            ),
-                            *(
-                                (Guard.enum_attr_equals("mode", mode),)
-                                if operation == "clampf"
-                                else ()
-                            ),
-                            *descriptor_feature_guards(
-                                *(step.descriptor for step in recipe.emits)
-                            ),
+                    recipe.rule(
+                        scalar_op if source_lanes == 0 else vector_op,
+                        *(
+                            Guard.value_type(name, pattern)
+                            for name in (*operands, "result")
                         ),
-                        emit=tuple(recipe.emits),
+                        *(
+                            (Guard.enum_attr_equals("mode", mode),)
+                            if operation == "clampf"
+                            else ()
+                        ),
                         report_key="integer_float_extrema",
                     )
                 )
