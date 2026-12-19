@@ -413,12 +413,14 @@ static void loom_serve_text_prepare_ready(loom_serve_text_service_t* service,
     *out_ready = (loom_serve_ready_span_t){
         session->request.input.count - session->request.input.offset, 1};
   } else {
+    // An ignored EOS is known input and cannot anchor a speculative span.
     // A final single output cannot amortize drafting. Near the context limit,
     // ordinary decode avoids writing speculative KV beyond allocated capacity.
     const iree_host_size_t width = service->scheduling.draft_depth + 1;
     const bool verify =
         service->scheduling.draft_depth &&
         session->request.chat.max_tokens - session->request.output_count > 1 &&
+        !loom_serve_text_row_is_eos(session->row) &&
         service->scheduling.context_capacity -
                 loom_serve_text_row_position(session->row) >=
             width;

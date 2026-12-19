@@ -5,6 +5,7 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
 #include <string>
+#include <utility>
 
 #include "loom/serve/service/text/service_test_fixture.h"
 
@@ -115,35 +116,57 @@ TEST_F(SourceTextServiceTest, GenerationRequiresAnInputAfterModelFraming) {
   EXPECT_EQ(Content(framed), Oracle::Complete("#", 2));
 }
 
-TEST_F(SourceTextServiceTest, IgnoreEosIsBoundedAndRequestLocal) {
+class SingleRowCompletionTest
+    : public SourceTextServiceTest,
+      public ::testing::WithParamInterface<std::pair<size_t, size_t>> {
+ protected:
+  loom_serve_text_options_t ModelOptions() const override {
+    auto options = SourceTextServiceTest::ModelOptions();
+    options.row_count = options.span_capacity = 1;
+    options.draft_depth = GetParam().first;
+    return options;
+  }
+
+  loom_serve_text_service_options_t ServiceOptions() const override {
+    auto options = SourceTextServiceTest::ServiceOptions();
+    options.row_count = options.max_sessions = 1;
+    options.continuation_epochs = GetParam().second;
+    return options;
+  }
+};
+
+TEST_P(SingleRowCompletionTest, IgnoreEosIsBoundedAndRequestLocal) {
   Start();
+  // Prefill selects EOS immediately. The next EOS is output 12, leaving
+  // enough budget for another speculative step after either prediction.
   const std::string prompt(11, 'a');
-  const auto ordinary =
-      Read(Send(CompletionRequest(prompt, 4), "", "/v1/completions"));
-  EXPECT_TRUE(CompletionContent(ordinary, true).empty());
-  EXPECT_EQ(ordinary.find(R"("finish_reason":null)"), std::string::npos)
-      << ordinary;
-  EXPECT_NE(ordinary.find(R"("finish_reason":"stop")"), std::string::npos)
-      << ordinary;
-  EXPECT_NE(ordinary.find(R"("completion_tokens":1)"), std::string::npos)
-      << ordinary;
-
-  const auto ignored = Read(
-      Send(CompletionRequest(prompt, 4, true, true), "", "/v1/completions"));
-  EXPECT_EQ(CompletionContent(ignored, true), CompleteIgnoringEos(prompt, 4));
-  EXPECT_NE(ignored.find(R"("finish_reason":"length")"), std::string::npos)
-      << ignored;
-  EXPECT_NE(ignored.find(R"("completion_tokens":4)"), std::string::npos)
-      << ignored;
-  EXPECT_EQ(ignored.find('#'), std::string::npos) << ignored;
-
-  const auto after =
-      Read(Send(CompletionRequest(prompt, 4), "", "/v1/completions"));
-  EXPECT_TRUE(CompletionContent(after, true).empty());
-  EXPECT_NE(after.find(R"("finish_reason":"stop")"), std::string::npos)
-      << after;
-  EXPECT_NE(after.find(R"("completion_tokens":1)"), std::string::npos) << after;
+  for (bool ignore_eos : {false, true, false}) {
+    const auto response =
+        Read(Send(CompletionRequest(prompt, 14, /*stream=*/true, ignore_eos),
+                  "", "/v1/completions"));
+    SCOPED_TRACE(response);
+    const auto content = CompletionContent(response, true);
+    if (ignore_eos) {
+      ASSERT_EQ(content, CompleteIgnoringEos(prompt, 14));
+      EXPECT_NE(response.find(R"("finish_reason":"length")"),
+                std::string::npos);
+      EXPECT_NE(response.find(R"("completion_tokens":14,)"), std::string::npos);
+      // draft_n appears only when proposals ran. All must follow the first EOS.
+      EXPECT_EQ(response.find(R"("draft_n":)") != std::string::npos,
+                GetParam().first != 0);
+    } else {
+      EXPECT_TRUE(content.empty());
+      EXPECT_EQ(response.find(R"("finish_reason":null)"), std::string::npos);
+      EXPECT_NE(response.find(R"("finish_reason":"stop")"), std::string::npos);
+      EXPECT_NE(response.find(R"("completion_tokens":1,)"), std::string::npos);
+    }
+  }
 }
+
+constexpr std::pair<size_t, size_t> kDraftDepthAndEpochs[] = {
+    {0, 1}, {1, 1}, {1, 2}, {2, 1}, {2, 2}};
+INSTANTIATE_TEST_SUITE_P(DraftDepthAndEpochs, SingleRowCompletionTest,
+                         ::testing::ValuesIn(kDraftDepthAndEpochs));
 
 TEST_F(SourceTextServiceTest, RawCompletionsRejectStatefulHeaders) {
   Start();
