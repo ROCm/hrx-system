@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <numeric>
+#include <vector>
 
 #include "iree/testing/gtest.h"
 #include "loom/analysis/loop_domain_test_util.h"
@@ -17,6 +18,61 @@
 
 namespace loom {
 namespace {
+
+void CheckDenseInterval(loom_counted_range_t range, int64_t coefficient,
+                        int64_t width) {
+  constexpr int64_t kBase = 7;
+  std::vector<int64_t> offsets;
+  for (int64_t i = 0; i < range.trip_count; ++i) {
+    int64_t origin = kBase + coefficient * (range.first + i * range.step);
+    for (int64_t lane = 0; lane < width; ++lane) {
+      offsets.push_back(origin + lane);
+    }
+  }
+  std::sort(offsets.begin(), offsets.end());
+  const auto gap =
+      std::adjacent_find(offsets.begin(), offsets.end(),
+                         [](int64_t a, int64_t b) { return b != a + 1; });
+  int64_t begin, length;
+  ASSERT_EQ(loom_counted_range_dense_interval(&range, kBase, coefficient, width,
+                                              &begin, &length),
+            gap == offsets.end())
+      << "first=" << range.first << " step=" << range.step
+      << " trips=" << range.trip_count << " coefficient=" << coefficient
+      << " width=" << width;
+  if (gap == offsets.end()) {
+    EXPECT_EQ(begin, offsets.front());
+    EXPECT_EQ(length, static_cast<int64_t>(offsets.size()));
+  }
+}
+
+TEST(LoopDomainTest, DenseIntervalMatchesEnumeratedOffsets) {
+  for (int64_t first : {-3, 0, 4}) {
+    for (int64_t step : {1, 2, 3}) {
+      for (int64_t count : {1, 2, 5}) {
+        for (int64_t coefficient = -4; coefficient <= 4; ++coefficient) {
+          for (int64_t width : {1, 2, 4, 6, 8}) {
+            CheckDenseInterval({first, step, count}, coefficient, width);
+          }
+        }
+      }
+    }
+  }
+}
+
+TEST(LoopDomainTest, DenseIntervalCannotWrap) {
+  int64_t begin, length;
+  const loom_counted_range_t stepped = {0, 2, 2};
+  EXPECT_FALSE(loom_counted_range_dense_interval(&stepped, 0, INT64_MAX, 2,
+                                                 &begin, &length));
+  const loom_counted_range_t pair = {1, 1, 2};
+  EXPECT_FALSE(loom_counted_range_dense_interval(&pair, INT64_MAX, 1, 1, &begin,
+                                                 &length));
+  EXPECT_FALSE(loom_counted_range_dense_interval(&pair, INT64_MIN + 1, -1, 1,
+                                                 &begin, &length));
+  EXPECT_FALSE(loom_counted_range_dense_interval(&pair, 0, INT64_MAX, INT64_MAX,
+                                                 &begin, &length));
+}
 
 TEST(LoopDomainTest, RangeFactsProveNonemptyDomain) {
   const auto lower = loom_value_facts_make(0, 4, 1);

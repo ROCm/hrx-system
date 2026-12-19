@@ -6,7 +6,29 @@
 
 #include "loom/analysis/loop_domain.h"
 
+#include "iree/base/checked_math.h"
 #include "loom/ir/facts.h"
+
+bool loom_counted_range_dense_interval(const loom_counted_range_t* range,
+                                       int64_t base, int64_t coefficient,
+                                       int64_t width, int64_t* out_begin,
+                                       int64_t* out_length) {
+  int64_t stride = 0;
+  if (range->trip_count > 1 &&
+      (!iree_checked_mul_i64(coefficient, range->step, &stride) ||
+       (stride != width && stride != -width))) {
+    return false;
+  }
+  int64_t begin, length;
+  if (!iree_checked_mul_add_i64(base, coefficient, range->first, &begin) ||
+      !iree_checked_mul_i64(width, range->trip_count, &length) ||
+      (stride < 0 && !iree_checked_add_i64(begin, width - length, &begin))) {
+    return false;
+  }
+  *out_begin = begin;
+  *out_length = length;
+  return true;
+}
 
 static bool loom_loop_domain_has_positive_step(loom_value_facts_t lower_bound,
                                                loom_value_facts_t upper_bound,

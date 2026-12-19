@@ -29,6 +29,25 @@ typedef struct loom_loop_domain_t {
   loom_value_id_t step;
 } loom_loop_domain_t;
 
+// Exact nonempty counted range. The final increment need not be representable.
+typedef struct loom_counted_range_t {
+  // Initial induction value, inclusive.
+  int64_t first;
+  // Positive difference between consecutive induction values.
+  int64_t step;
+  // Positive number of iterations.
+  int64_t trip_count;
+} loom_counted_range_t;
+
+// Maps each induction value i to |width| consecutive units beginning at
+// base + coefficient*i, where width is positive. Succeeds when they cover
+// one interval exactly once, in either direction. The result is its lowest
+// offset and length. The caller owns bounds relative to the underlying storage.
+bool loom_counted_range_dense_interval(const loom_counted_range_t* range,
+                                       int64_t base, int64_t coefficient,
+                                       int64_t width, int64_t* out_begin,
+                                       int64_t* out_length);
+
 // Returns true when every value admitted by the domain facts produces zero
 // iterations. The proof requires a positive integer step and lower_bound >=
 // upper_bound for the complete fact ranges.
