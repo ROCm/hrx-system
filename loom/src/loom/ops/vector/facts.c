@@ -1229,17 +1229,36 @@ iree_status_t loom_vector_decode_facts(loom_fact_context_t* context,
                                                &summary)) {
     return loom_vector_make_unknown_facts(result_facts);
   }
-  // Storage facts describe the payload. Even finite FP4 can yield NaN
-  // from its scale, and scaling can cause overflow or gradual underflow.
-  // Preserve the facts when the only auxiliary is a uniform unit scale.
+  // Storage facts describe the payload. A scale can introduce NaNs, overflow
+  // and gradual underflow. Only a unit scale preserves the payload facts.
   if (loom_vector_decode_auxiliary(op).count != 0) {
     const loom_value_fact_encoded_operand_schema_t* schema =
         &summary.storage_schema.encoded_operand;
+    if (op->operand_count != 3 || schema->scale_operand_count != 1 ||
+        schema->affine_policy != LOOM_VALUE_FACT_AFFINE_POLICY_SCALE_ONLY ||
+        schema->secondary_scale_format != LOOM_VALUE_FACT_NUMERIC_FORMAT_NONE ||
+        schema->codebook_policy != LOOM_VALUE_FACT_CODEBOOK_POLICY_NONE) {
+      return loom_vector_make_unknown_facts(result_facts);
+    }
+    // E2M1 times E4M3FN needs at most six significant bits. Its nonzero
+    // finite magnitudes range from 2^-10 through 2688. The scale can be
+    // NaN. The same numeric envelope describes every lane.
+    const loom_scalar_type_set_t exact_types =
+        LOOM_SCALAR_TYPE_SET_16BIT_FLOAT | LOOM_SCALAR_TYPE_SET_F32 |
+        LOOM_SCALAR_TYPE_SET_F64;
+    if (schema->element_format == LOOM_VALUE_FACT_NUMERIC_FORMAT_F4_E2M1 &&
+        schema->scale_format == LOOM_VALUE_FACT_NUMERIC_FORMAT_F8_E4M3FN &&
+        loom_scalar_type_set_contains(
+            exact_types, loom_vector_result_element_type(module, op))) {
+      result_facts[0] = loom_value_facts_unknown();
+      result_facts[0].flags = LOOM_VALUE_FACT_FLOAT | LOOM_VALUE_FACT_NOT_INF |
+                              LOOM_VALUE_FACT_NOT_SUBNORMAL;
+      loom_value_facts_set_exact_float_types(&result_facts[0], exact_types);
+      return iree_ok_status();
+    }
     loom_value_facts_t factor;
     double value;
-    if (op->operand_count != 3 ||
-        schema->affine_policy != LOOM_VALUE_FACT_AFFINE_POLICY_SCALE_ONLY ||
-        schema->scale_format != LOOM_VALUE_FACT_NUMERIC_FORMAT_F32 ||
+    if (schema->scale_format != LOOM_VALUE_FACT_NUMERIC_FORMAT_F32 ||
         !loom_vector_facts_query_uniform_element(context, operand_facts[2],
                                                  &factor) ||
         !loom_vector_facts_query_exact_float(LOOM_SCALAR_TYPE_F32, factor,

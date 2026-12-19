@@ -754,3 +754,31 @@ func.def target(@target) @ieee_fp8_tail(%input: vector<1xf8E4M3>) -> (vector<1xf
 
 // ----
 CHECK: COMPILE-REPORT: source_low[*] * source_op=vector.decode selection=plan plan_key=amdgpu.vector_16bit_float_conversion.strategy.fp8_software_packed_f16_decode *
+
+// ====
+
+// Every NVFP4 product fits F16. Callers can request BF16 or F32 directly
+// and still use the pair lookup on targets without native OCP FP8 widening.
+// RUN: with-checks compile-report target-legalize{mode=final},source-to-low,low-dce
+
+amdgpu.target<gfx1100> @target
+
+func.def target(@target) @nvfp4_bf16(%words: vector<2xi32>, %scale: vector<1xi32>) -> (vector<16xbf16>) {
+  %schema = encoding.define #encoding.f4e2m1<affine=scale_only, payload_elements=16, payload_packing=little_endian_nibbles, payload_registers=2, scale_format=f8e4m3fn, scale_group_elements=16, scale_operands=1, scale_topology=block_1d> : encoding<schema>
+  %values = vector.decode %words using %schema {scale = %scale : vector<1xi32>} : vector<2xi32>, encoding<schema> -> vector<16xbf16>
+  func.return %values : vector<16xbf16>
+}
+
+// The packed decode fits in registers. The widened store needs two pieces.
+func.def target(@target) @nvfp4_f32(%words: vector<8xi32>, %scales: vector<1xi32>, %destination: buffer) {
+  %schema = encoding.define #encoding.f4e2m1<affine=scale_only, payload_elements=64, payload_packing=little_endian_nibbles, payload_registers=8, scale_format=f8e4m3fn, scale_group_elements=16, scale_operands=1, scale_topology=block_1d> : encoding<schema>
+  %values = vector.decode %words using %schema {scale = %scales : vector<1xi32>} : vector<8xi32>, encoding<schema> -> vector<64xf32>
+  %base = index.constant 0 : offset
+  %output = buffer.view %destination[%base] : buffer -> view<64xf32>
+  vector.store %values, %output[0] : vector<64xf32>, view<64xf32>
+  func.return
+}
+
+// ----
+CHECK: COMPILE-REPORT: source_low[*] function=nvfp4_bf16 source_op=vector.fptrunc selection=plan plan_key=amdgpu.vector_16bit_float_conversion.strategy.f32_to_packed_bf16_exact_permute *
+CHECK: COMPILE-REPORT: source_low[*] function=nvfp4_f32 source_op=vector.decode selection=plan plan_key=amdgpu.vector_16bit_float_conversion.strategy.fp4_e2m1_e4m3fn_scale16_packed_f16_lookup *

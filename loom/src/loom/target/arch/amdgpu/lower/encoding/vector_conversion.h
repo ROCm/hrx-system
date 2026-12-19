@@ -38,9 +38,10 @@ iree_status_t loom_amdgpu_lower_vector_16bit_float_conversion(
 iree_string_view_t loom_amdgpu_vector_16bit_float_conversion_plan_key(
     const loom_amdgpu_vector_16bit_float_conversion_plan_t* plan);
 
-// Returns true when source-low can consume the encoded payload and scales
-// directly, without materializing a portable conversion in High.
-bool loom_amdgpu_vector_decode_can_lower(
+// Returns the result element type of the selected source-low recipe, or
+// NONE to use the shared vector legalizer. A different result type requires
+// a lossless cast from that carrier during target legalization.
+loom_scalar_type_t loom_amdgpu_vector_decode_carrier(
     const loom_module_t* module, const loom_value_fact_table_t* fact_table,
     const loom_low_descriptor_set_t* descriptor_set,
     const loom_op_t* source_op);
