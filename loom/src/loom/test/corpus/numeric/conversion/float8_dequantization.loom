@@ -494,14 +494,13 @@ func.def @e8m0_mxfp4_wide_bf16(%input_buffer: buffer, %output_buffer: buffer) {
   func.return
 }
 
-// Decodes a signed E2M1 nibble and rounds the scaled value to BF16.
-func.def inline @decode_e8m0_scaled_e2m1(%nibble: i32, %scale: f32) -> (bf16) {
+// Apply the scale in F32 so each reference rounds to its destination once.
+func.def inline @decode_e8m0_scaled_e2m1(%nibble: i32, %scale: f32) -> (f32) {
   %values = vector.constantf [0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0, -0.0, -0.5, -1.0, -1.5, -2.0, -3.0, -4.0, -6.0] : vector<16xf32>
   %position = index.cast %nibble : i32 to index
   %unscaled = vector.extract %values[%position] : vector<16xf32> -> f32
   %scaled = scalar.mulf %unscaled, %scale : f32
-  %result = scalar.fptrunc %scaled : f32 to bf16
-  func.return %result : bf16
+  func.return %scaled : f32
 }
 
 func.def inline @decode_e8m0_mxfp4_bf16(%input_buffer: buffer, %output_buffer: buffer, %extent: index) {
@@ -533,7 +532,8 @@ func.def inline @decode_e8m0_mxfp4_bf16(%input_buffer: buffer, %output_buffer: b
     %payload_word = view.load %payload_view[%payload_word_position] : view<8xi32> -> i32
     %shifted_payload = scalar.shrui %payload_word, %payload_bit_position : i32
     %nibble = scalar.andi %shifted_payload, %nibble_mask : i32
-    %value = func.call @decode_e8m0_scaled_e2m1(%nibble, %scale) : (i32, f32) -> (bf16)
+    %scaled = func.call @decode_e8m0_scaled_e2m1(%nibble, %scale) : (i32, f32) -> (f32)
+    %value = scalar.fptrunc %scaled : f32 to bf16
     view.store %value, %output_view[%position] : bf16, view<64xbf16>
   }
   func.return
@@ -784,9 +784,9 @@ func.def @mx_narrow_domain(%fp8_buffer: buffer, %fp4_buffer: buffer, %scale_buff
   %bytes = buffer.view %fp8[%base] : buffer -> view<32xf8E4M3>
   %words = buffer.view %fp4[%base] : buffer -> view<4xi32>
   %scales = buffer.view %scale[%base] : buffer -> view<256xi8>
-  %rows = buffer.view %output[%base] : buffer -> view<256x2x32xbf16>
-  %half_start = index.constant 32768 : offset
-  %halves = buffer.view %output[%half_start] : buffer -> view<256x32xf16>
+  %rows = buffer.view %output[%base] : buffer -> view<256x48xbf16>
+  %half_start = index.constant 24576 : offset
+  %halves = buffer.view %output[%half_start] : buffer -> view<256x48xf16>
   %e5 = encoding.define #encoding.f8e5m2<affine=scale_only, payload_elements=32, scale_format=e8m0, scale_group_elements=1, scale_operands=1, scale_topology=column> : encoding<schema>
   %e4 = encoding.define #encoding.f8e4m3fn<affine=scale_only, payload_elements=32, scale_format=e8m0, scale_group_elements=32, scale_operands=1, scale_topology=block_1d> : encoding<schema>
   %e2 = encoding.define #encoding.f4e2m1<affine=scale_only, payload_elements=32, payload_packing=little_endian_nibbles, payload_registers=4, scale_format=e8m0, scale_group_elements=32, scale_operands=1, scale_topology=block_1d, zero_scale_fallback=true> : encoding<schema>
@@ -803,18 +803,26 @@ func.def @mx_narrow_domain(%fp8_buffer: buffer, %fp4_buffer: buffer, %scale_buff
     %values8 = vector.decode %coefficients using %e4 {scale = %factor : vector<1xi32>} : vector<32xf8E4M3>, encoding<schema> -> vector<32xbf16>
     %nan8 = vector.isnanf %values8 : vector<32xbf16> -> vector<32xi1>
     %result8 = vector.select %nan8, %sentinel, %values8 : vector<32xbf16>
-    vector.store %result8, %rows[%row, 0, 0] : vector<32xbf16>, view<256x2x32xbf16>
-    %values4 = vector.decode %nibbles using %e2 {scale = %factor : vector<1xi32>} : vector<4xi32>, encoding<schema> -> vector<32xbf16>
-    %nan4 = vector.isnanf %values4 : vector<32xbf16> -> vector<32xi1>
-    %result4 = vector.select %nan4, %sentinel, %values4 : vector<32xbf16>
-    vector.store %result4, %rows[%row, 1, 0] : vector<32xbf16>, view<256x2x32xbf16>
+    vector.store %result8, %rows[%row, 0] : vector<32xbf16>, view<256x48xbf16>
     // Rotate the scale by lane. Each column still visits all 256 codes.
     %columns = vector.iota %byte step %column_step : vector<32xi8>
     %packed = vector.bitcast %columns : vector<32xi8> to vector<8xi32>
     %half = vector.decode %ieee using %e5 {scale = %packed : vector<8xi32>} : vector<32xf8E5M2>, encoding<schema> -> vector<32xf16>
     %half_nan = vector.isnanf %half : vector<32xf16> -> vector<32xi1>
     %half_result = vector.select %half_nan, %half_sentinel, %half : vector<32xf16>
-    vector.store %half_result, %halves[%row, 0] : vector<32xf16>, view<256x32xf16>
+    vector.store %half_result, %halves[%row, 0] : vector<32xf16>, view<256x48xf16>
+    // Each packet contains all sixteen nibbles twice. Save one
+    // copy of each in BF16 and the other in F16 after the FP8 lanes.
+    %values4 = vector.decode %nibbles using %e2 {scale = %factor : vector<1xi32>} : vector<4xi32>, encoding<schema> -> vector<32xbf16>
+    %nan4 = vector.isnanf %values4 : vector<32xbf16> -> vector<32xi1>
+    %result4 = vector.select %nan4, %sentinel, %values4 : vector<32xbf16>
+    %low = vector.slice %result4[0] : vector<32xbf16> -> vector<16xbf16>
+    vector.store %low, %rows[%row, 32] : vector<16xbf16>, view<256x48xbf16>
+    %half4 = vector.decode %nibbles using %e2 {scale = %factor : vector<1xi32>} : vector<4xi32>, encoding<schema> -> vector<32xf16>
+    %half_nan4 = vector.isnanf %half4 : vector<32xf16> -> vector<32xi1>
+    %half_result4 = vector.select %half_nan4, %half_sentinel, %half4 : vector<32xf16>
+    %high = vector.slice %half_result4[16] : vector<32xf16> -> vector<16xf16>
+    vector.store %high, %halves[%row, 32] : vector<16xf16>, view<256x48xf16>
   }
   func.return
 }
@@ -828,10 +836,10 @@ func.def @mx_narrow_domain_oracle(%fp8_buffer: buffer, %fp4_buffer: buffer, %sca
   %code_count = index.constant 16 : index
   %bytes = buffer.view %fp8_buffer[%base] : buffer -> view<32xf8E4M3>
   %scales = buffer.view %scale_buffer[%base] : buffer -> view<256xi8>
-  %rows = buffer.view %output_buffer[%base] : buffer -> view<256x2x32xbf16>
+  %rows = buffer.view %output_buffer[%base] : buffer -> view<256x48xbf16>
   %sentinel = scalar.constant -17.0 : bf16
-  %half_start = index.constant 32768 : offset
-  %halves = buffer.view %output_buffer[%half_start] : buffer -> view<256x32xf16>
+  %half_start = index.constant 24576 : offset
+  %halves = buffer.view %output_buffer[%half_start] : buffer -> view<256x48xf16>
   %half_sentinel = scalar.constant -17.0 : f16
   %byte_mask = scalar.constant 255 : i32
   scf.for %row = [%begin to %count step %step] {
@@ -845,13 +853,7 @@ func.def @mx_narrow_domain_oracle(%fp8_buffer: buffer, %fp4_buffer: buffer, %sca
       %value8 = scalar.fptrunc %product : f32 to bf16
       %nan8 = scalar.isnanf %value8 : bf16
       %result8 = scf.select %nan8, %sentinel, %value8 : bf16
-      view.store %result8, %rows[%row, 0, %lane] : bf16, view<256x2x32xbf16>
-      %position = index.rem %lane, %code_count : index
-      %nibble = index.cast %position : index to i32
-      %value4 = func.call @decode_e8m0_scaled_e2m1(%nibble, %factor) : (i32, f32) -> (bf16)
-      %nan4 = scalar.isnanf %value4 : bf16
-      %result4 = scf.select %nan4, %sentinel, %value4 : bf16
-      view.store %result4, %rows[%row, 1, %lane] : bf16, view<256x2x32xbf16>
+      view.store %result8, %rows[%row, %lane] : bf16, view<256x48xbf16>
       %e5 = scalar.bitcast %e4 : f8E4M3 to f8E5M2
       %ieee = scalar.extf %e5 : f8E5M2 to f32
       %column = index.cast %lane : index to i32
@@ -862,7 +864,19 @@ func.def @mx_narrow_domain_oracle(%fp8_buffer: buffer, %fp4_buffer: buffer, %sca
       %half = scalar.fptrunc %half_product : f32 to f16
       %half_nan = scalar.isnanf %half : f16
       %half_result = scf.select %half_nan, %half_sentinel, %half : f16
-      view.store %half_result, %halves[%row, %lane] : f16, view<256x32xf16>
+      view.store %half_result, %halves[%row, %lane] : f16, view<256x48xf16>
+    }
+    scf.for %code = [%begin to %code_count step %step] {
+      %nibble = index.cast %code : index to i32
+      %position = index.add %lanes, %code : index
+      %product4 = func.call @decode_e8m0_scaled_e2m1(%nibble, %factor) : (i32, f32) -> (f32)
+      %nan = scalar.isnanf %product4 : f32
+      %value = scalar.fptrunc %product4 : f32 to bf16
+      %result = scf.select %nan, %sentinel, %value : bf16
+      view.store %result, %rows[%row, %position] : bf16, view<256x48xbf16>
+      %half4 = scalar.fptrunc %product4 : f32 to f16
+      %half_result4 = scf.select %nan, %half_sentinel, %half4 : f16
+      view.store %half_result4, %halves[%row, %position] : f16, view<256x48xf16>
     }
   }
   func.return

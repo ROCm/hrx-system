@@ -362,38 +362,6 @@ static iree_status_t loom_mx_expand_fp6(loom_builder_t* builder,
   return iree_ok_status();
 }
 
-// Position a signed E2M1 nibble in a BF16 halfword. For normal
-// values the bias adjustment is 126 exponent units. Magnitude 1
-// (the lone subnormal, 0.5) needs half a unit less. Magnitude 0
-// retains just the sign. No floating-point classification is needed.
-static iree_status_t loom_mx_e2m1_bf16_bits(loom_builder_t* builder,
-                                            loom_location_id_t location,
-                                            loom_value_id_t codes,
-                                            uint32_t count,
-                                            loom_value_id_t* out_value) {
-  const loom_type_t i16 = loom_mx_type(LOOM_SCALAR_TYPE_I16, count);
-  const loom_type_t i8 = loom_mx_type(LOOM_SCALAR_TYPE_I8, count);
-  const loom_type_t mask = loom_mx_type(LOOM_SCALAR_TYPE_I1, count);
-  LOOM_MX_VALUE(signed_codes, vector_extsi, codes, i8, i16);
-  LOOM_MX_VALUE(shift, vector_splati, 6, i16);
-  LOOM_MX_VALUE(aligned, vector_shli, 0, signed_codes, shift, i16);
-  LOOM_MX_VALUE(field, vector_splati, INT16_MIN + (7 << 6), i16);
-  LOOM_MX_VALUE(bits, vector_andi, aligned, field, i16);
-  LOOM_MX_VALUE(magnitude_mask, vector_splati, 7 << 6, i16);
-  LOOM_MX_VALUE(magnitude, vector_andi, bits, magnitude_mask, i16);
-  LOOM_MX_VALUE(unit, vector_splati, 1 << 7, i16);
-  LOOM_MX_VALUE(adjustment, vector_minui, magnitude, unit, i16);
-  LOOM_MX_VALUE(bias, vector_splati, 125 << 7, i16);
-  LOOM_MX_VALUE(base, vector_addi, 0, bits, bias, i16);
-  LOOM_MX_VALUE(normal, vector_addi, 0, base, adjustment, i16);
-  LOOM_MX_VALUE(zero, vector_splati, 0, i16);
-  LOOM_MX_VALUE(is_zero, vector_cmpi, LOOM_VECTOR_CMPI_PREDICATE_EQ, magnitude,
-                zero, i16, mask);
-  LOOM_MX_VALUE(result, vector_select, is_zero, bits, normal, i16);
-  *out_value = result;
-  return iree_ok_status();
-}
-
 // Leave zeros in the unused exponent bits of each field. The FP8 carrier
 // represents x * 2^-bias exactly, including both zeros and all subnormal
 // fractions. Only E2M1 needs an extra (zero) significand bit.
@@ -417,16 +385,6 @@ static iree_status_t loom_mx_payload(loom_builder_t* builder,
       loom_mx_unpack(builder, location, codes, packed, count, &codes));
   const loom_type_t bytes = loom_mx_type(LOOM_SCALAR_TYPE_I8, count);
   if (field_bits == 4) {
-    if (!packed->bias) {
-      // E2M1 can be positioned directly in an unbiased BF16 halfword.
-      loom_value_id_t raw;
-      IREE_RETURN_IF_ERROR(
-          loom_mx_e2m1_bf16_bits(builder, location, codes, count, &raw));
-      LOOM_MX_VALUE(value, vector_bitcast, raw,
-                    loom_mx_type(LOOM_SCALAR_TYPE_I16, count), widened_type);
-      *out_value = value;
-      return iree_ok_status();
-    }
     LOOM_MX_VALUE(doubled, vector_addi, 0, codes, codes, bytes);
     LOOM_MX_VALUE(mask, vector_splati, (int8_t)0x8E, bytes);
     LOOM_MX_VALUE(bits, vector_andi, doubled, mask, bytes);
@@ -480,31 +438,17 @@ static iree_status_t loom_mx_select_magnitude(
   return iree_ok_status();
 }
 
-// Form F16 bits from an exponent lifted in BF16 halfwords. The
-// coefficient has at most four significant bits, so only subnormals
-// need rounding. The lift of 2^(127 - payload_bias) applies to both
-// the coefficient and the 0.5 whose F32 ULP equals 2^-24.
-static iree_status_t loom_mx_f16_magnitude(loom_builder_t* builder,
-                                           loom_location_id_t location,
-                                           loom_value_id_t magnitude,
-                                           loom_value_id_t lifted,
-                                           uint8_t payload_bias, uint32_t count,
-                                           loom_value_id_t* out_value) {
+// Convert a clipped magnitude with seven fraction bits to F16.
+// Removing the bias and moving the fraction up three bits suffices
+// for normal values. For subnormals, the ULP of 0.5 in F32 is
+// 2^-24. Lift that power by the same bias as the magnitude.
+static iree_status_t loom_mx_round_f16(loom_builder_t* builder,
+                                       loom_location_id_t location,
+                                       loom_value_id_t adjusted, uint32_t bias,
+                                       uint32_t count,
+                                       loom_value_id_t* out_value) {
   const loom_type_t bf16 = loom_mx_type(LOOM_SCALAR_TYPE_BF16, count);
   const loom_type_t integer = loom_mx_type(LOOM_SCALAR_TYPE_I16, count);
-  const uint32_t bias = 127u + 127u - 15u - payload_bias;
-  const uint32_t overflow = bias + 31u;
-  LOOM_MX_VALUE(limit, vector_splati, (int16_t)(overflow << 7), integer);
-  LOOM_MX_VALUE(clipped, vector_minui, lifted, limit, integer);
-  // Align the BF16 special exponent with the F16 overflow binade.
-  // This maps infinity and quiet NaNs, and leaves zero far below
-  // half the smallest F16 subnormal.
-  LOOM_MX_VALUE(offset, vector_splati, (overflow - 255u) << 7, integer);
-  LOOM_MX_VALUE(special, vector_addi, 0, magnitude, offset, integer);
-  loom_value_id_t adjusted;
-  IREE_RETURN_IF_ERROR(loom_mx_select_magnitude(builder, location, magnitude,
-                                                clipped, special, 0x7F80, count,
-                                                &adjusted));
   LOOM_MX_VALUE(origin, vector_splati, bias << 7, integer);
   LOOM_MX_VALUE(debiased, vector_subi, 0, adjusted, origin, integer);
   LOOM_MX_VALUE(zero, vector_splati, 0, integer);
@@ -529,6 +473,31 @@ static iree_status_t loom_mx_f16_magnitude(loom_builder_t* builder,
   LOOM_MX_VALUE(result, vector_maxsi, normal, units, integer);
   *out_value = result;
   return iree_ok_status();
+}
+
+// The general coefficient may include either infinity or NaN. Align
+// those encodings with the clipped finite products before rounding.
+static iree_status_t loom_mx_f16_magnitude(loom_builder_t* builder,
+                                           loom_location_id_t location,
+                                           loom_value_id_t magnitude,
+                                           loom_value_id_t lifted,
+                                           uint8_t payload_bias, uint32_t count,
+                                           loom_value_id_t* out_value) {
+  const loom_type_t integer = loom_mx_type(LOOM_SCALAR_TYPE_I16, count);
+  const uint32_t bias = 127u + 127u - 15u - payload_bias;
+  const uint32_t overflow = bias + 31u;
+  LOOM_MX_VALUE(limit, vector_splati, (int16_t)(overflow << 7), integer);
+  LOOM_MX_VALUE(clipped, vector_minui, lifted, limit, integer);
+  // Align the BF16 special exponent with the F16 overflow binade.
+  // This maps infinity and quiet NaNs, and leaves zero far below
+  // half the smallest F16 subnormal.
+  LOOM_MX_VALUE(offset, vector_splati, (overflow - 255u) << 7, integer);
+  LOOM_MX_VALUE(special, vector_addi, 0, magnitude, offset, integer);
+  loom_value_id_t adjusted;
+  IREE_RETURN_IF_ERROR(loom_mx_select_magnitude(builder, location, magnitude,
+                                                clipped, special, 0x7F80, count,
+                                                &adjusted));
+  return loom_mx_round_f16(builder, location, adjusted, bias, count, out_value);
 }
 
 // Scale in the payload's IEEE exponent field. BF16 and F32 both have
@@ -624,6 +593,80 @@ static iree_status_t loom_mx_apply_exponent(
   return iree_ok_status();
 }
 
+// Position the eight E2M1 magnitudes directly in the consumer's
+// halfword. Without an E8M0 exponent, emit BF16 coefficients for
+// a widening multiply. Code 1 (0.5) needs half a unit less bias
+// than the normal codes. Code 0 retains just the sign.
+static iree_status_t loom_mx_e2m1_halfword(
+    loom_builder_t* builder, loom_location_id_t location, loom_value_id_t codes,
+    loom_value_id_t exponent, loom_scalar_type_t element, uint32_t count,
+    loom_value_id_t* out_value) {
+  const loom_type_t i16 = loom_mx_type(LOOM_SCALAR_TYPE_I16, count);
+  const loom_type_t i8 = loom_mx_type(LOOM_SCALAR_TYPE_I8, count);
+  const loom_type_t mask = loom_mx_type(LOOM_SCALAR_TYPE_I1, count);
+  LOOM_MX_VALUE(signed_codes, vector_extsi, codes, i8, i16);
+  LOOM_MX_VALUE(shift, vector_splati, 6, i16);
+  LOOM_MX_VALUE(aligned, vector_shli, 0, signed_codes, shift, i16);
+  LOOM_MX_VALUE(magnitude_mask, vector_splati, 7 << 6, i16);
+  LOOM_MX_VALUE(magnitude, vector_andi, aligned, magnitude_mask, i16);
+  LOOM_MX_VALUE(unit, vector_splati, 1 << 7, i16);
+  LOOM_MX_VALUE(adjustment, vector_minui, magnitude, unit, i16);
+  LOOM_MX_VALUE(zero, vector_splati, 0, i16);
+  LOOM_MX_VALUE(is_zero, vector_cmpi, LOOM_VECTOR_CMPI_PREDICATE_EQ, magnitude,
+                zero, i16, mask);
+  if (exponent == LOOM_VALUE_ID_INVALID) {
+    LOOM_MX_VALUE(field, vector_splati, INT16_MIN + (7 << 6), i16);
+    LOOM_MX_VALUE(bits, vector_andi, aligned, field, i16);
+    LOOM_MX_VALUE(bias, vector_splati, 125 << 7, i16);
+    LOOM_MX_VALUE(base, vector_addi, 0, bits, bias, i16);
+    LOOM_MX_VALUE(normal, vector_addi, 0, base, adjustment, i16);
+    LOOM_MX_VALUE(result, vector_select, is_zero, bits, normal, i16);
+    *out_value = result;
+    return iree_ok_status();
+  }
+
+  // E8M0 already includes the BF16 bias. Remove two exponent
+  // units to account for the E2M1 bias and adjustment above.
+  // F16 needs another 127 - 15 units before moving the fraction.
+  const bool is_f16 = element == LOOM_SCALAR_TYPE_F16;
+  const uint32_t bias = is_f16 ? 2u + 127u - 15u : 2u;
+  const uint32_t overflow = bias + (is_f16 ? 31u : 255u);
+  LOOM_MX_VALUE(sign_mask, vector_splati, INT16_MIN, i16);
+  LOOM_MX_VALUE(sign, vector_andi, signed_codes, sign_mask, i16);
+  LOOM_MX_VALUE(coefficient, vector_addi, 0, magnitude, adjustment, i16);
+  LOOM_MX_VALUE(lifted, vector_addi, 0, coefficient, exponent, i16);
+  LOOM_MX_VALUE(limit, vector_splati, (int16_t)(overflow << 7), i16);
+  LOOM_MX_VALUE(clipped, vector_minui, lifted, limit, i16);
+  loom_value_id_t nonzero;
+  if (is_f16) {
+    IREE_RETURN_IF_ERROR(
+        loom_mx_round_f16(builder, location, clipped, bias, count, &nonzero));
+  } else {
+    LOOM_MX_VALUE(origin, vector_splati, bias << 7, i16);
+    LOOM_MX_VALUE(normal, vector_subi, 0, clipped, origin, i16);
+
+    // At scale byte 0, codes 1..3 give 32, 64 and 96 subnormal units.
+    // At byte 1 only code 1 is subnormal (64 units). For every normal
+    // product the exponent calculation above is at least this bound.
+    LOOM_MX_VALUE(subnormal_shift, vector_splati, 1, i16);
+    LOOM_MX_VALUE(at_minimum, vector_shrui, magnitude, subnormal_shift, i16);
+    LOOM_MX_VALUE(step, vector_splati, 32, i16);
+    LOOM_MX_VALUE(increment, vector_minui, exponent, step, i16);
+    LOOM_MX_VALUE(tiny, vector_addi, 0, at_minimum, increment, i16);
+    LOOM_MX_VALUE(scaled, vector_maxsi, normal, tiny, i16);
+    nonzero = scaled;
+  }
+  LOOM_MX_VALUE(absolute, vector_select, is_zero, zero, nonzero, i16);
+  LOOM_MX_VALUE(number, vector_ori, absolute, sign, i16);
+  LOOM_MX_VALUE(reserved, vector_splati, 0x7F80, i16);
+  LOOM_MX_VALUE(invalid, vector_cmpi, LOOM_VECTOR_CMPI_PREDICATE_EQ, exponent,
+                reserved, i16, mask);
+  LOOM_MX_VALUE(quiet_nan, vector_splati, is_f16 ? 0x7E00 : 0x7FC0, i16);
+  LOOM_MX_VALUE(result, vector_select, invalid, quiet_nan, number, i16);
+  *out_value = result;
+  return iree_ok_status();
+}
+
 // E2M1 times E4M3FN needs at most six significant bits. Every finite
 // nonzero product is normal in BF16. Keep both BF16 origins visible
 // to native widening multiplication. Exclude NaNs from that operation
@@ -639,7 +682,8 @@ static iree_status_t loom_mx_bf16_product(loom_builder_t* builder,
   const loom_type_t mask = loom_mx_type(LOOM_SCALAR_TYPE_I1, count);
   loom_value_id_t payload_bits;
   IREE_RETURN_IF_ERROR(
-      loom_mx_e2m1_bf16_bits(builder, location, codes, count, &payload_bits));
+      loom_mx_e2m1_halfword(builder, location, codes, LOOM_VALUE_ID_INVALID,
+                            LOOM_SCALAR_TYPE_BF16, count, &payload_bits));
   LOOM_MX_VALUE(payload, vector_bitcast, payload_bits, i16, bf16);
   LOOM_MX_VALUE(scale_bits, vector_bitcast, scale, bf16, i16);
   LOOM_MX_VALUE(magnitude_mask, vector_splati, INT16_MAX, i16);
@@ -944,22 +988,39 @@ static iree_status_t loom_mx_decode_packet(
     loom_value_id_t* out_value) {
   const loom_type_t f32 = loom_mx_type(LOOM_SCALAR_TYPE_F32, count);
   loom_value_id_t value;
+  const bool direct_mxfp4 = scales->kind == LOOM_MX_SCALE_BF16_EXPONENT &&
+                            packed->format->storage_bit_count == 4;
   if (scales->kind == LOOM_MX_SCALE_BYTE ||
-      scales->kind == LOOM_MX_SCALE_BF16) {
+      scales->kind == LOOM_MX_SCALE_BF16 || direct_mxfp4) {
     IREE_RETURN_IF_ERROR(
         loom_mx_unpack(builder, location, codes, packed, count, &codes));
     if (scales->kind == LOOM_MX_SCALE_BYTE) {
       return loom_mx_nvfp4_fixed_product(builder, location, codes, scale, count,
                                          element, out_value);
     }
-    IREE_RETURN_IF_ERROR(
-        loom_mx_bf16_product(builder, location, codes, scale, count, &value));
-    if (element == LOOM_SCALAR_TYPE_BF16) {
+    // Every finite F32 result is exact in BF16. MXFP4 to F16 can
+    // apply the exponent directly in that format's rounding range.
+    const loom_scalar_type_t narrow =
+        direct_mxfp4 && element == LOOM_SCALAR_TYPE_F16 ? LOOM_SCALAR_TYPE_F16
+                                                        : LOOM_SCALAR_TYPE_BF16;
+    if (direct_mxfp4) {
+      loom_value_id_t bits;
+      IREE_RETURN_IF_ERROR(loom_mx_e2m1_halfword(builder, location, codes,
+                                                 scale, narrow, count, &bits));
+      LOOM_MX_VALUE(decoded, vector_bitcast, bits,
+                    loom_mx_type(LOOM_SCALAR_TYPE_I16, count),
+                    loom_mx_type(narrow, count));
+      value = decoded;
+    } else {
+      IREE_RETURN_IF_ERROR(
+          loom_mx_bf16_product(builder, location, codes, scale, count, &value));
+    }
+    if (element == narrow) {
       *out_value = value;
       return iree_ok_status();
     }
-    LOOM_MX_VALUE(wide, vector_extf, 0, value,
-                  loom_mx_type(LOOM_SCALAR_TYPE_BF16, count), f32);
+    LOOM_MX_VALUE(wide, vector_extf, 0, value, loom_mx_type(narrow, count),
+                  f32);
     value = wide;
   } else {
     const loom_type_t type = scales->kind == LOOM_MX_SCALE_BF16_EXPONENT
@@ -1062,9 +1123,6 @@ iree_status_t loom_vector_legalize_block_scaled_decode(
         (result_element != LOOM_SCALAR_TYPE_F32 ||
          packed.format->storage_bit_count < 8)) {
       scales.kind = LOOM_MX_SCALE_BF16_EXPONENT;
-      if (packed.format->storage_bit_count == 4) {
-        packed.bias = 0;
-      }
     } else if (product != LOOM_TARGET_MATH_SCALE_PRODUCT_F32 ||
                (policy && policy->may_flush_subnormals)) {
       scales.kind = LOOM_MX_SCALE_EXPONENT;
