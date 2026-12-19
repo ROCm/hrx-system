@@ -755,3 +755,105 @@ check.scenario @mxfp6_groups_values {
   }
   check.return
 }
+
+// Visit all 256 scales with every E4M3FN and E2M1 payload. Each trial
+// covers 32 E4M3FN codes. A finite scaled coefficient has at most four
+// significant bits, so -17 marks NaNs while preserving both zero signs.
+func.def @mx_bf16_codes(%trial: index, %payload: buffer) {
+  %base = index.constant 0 : offset
+  %codes = buffer.view %payload[%base] : buffer -> view<32xi8>
+  %begin = index.constant 0 : index
+  %step = index.constant 1 : index
+  %lanes = index.constant 32 : index
+  %start = index.mul %trial, %lanes : index
+  scf.for %lane = [%begin to %lanes step %step] {
+    %position = index.add %start, %lane : index
+    %ordinal = index.cast %position : index to i32
+    %bits = scalar.trunci %ordinal : i32 to i8
+    view.store %bits, %codes[%lane] : i8, view<32xi8>
+  }
+  func.return
+}
+
+func.def @mx_bf16_domain(%fp8_buffer: buffer, %fp4_buffer: buffer, %scale_buffer: buffer, %output_buffer: buffer) {
+  %fp8, %fp4, %scale, %output = buffer.assume.noalias %fp8_buffer, %fp4_buffer, %scale_buffer, %output_buffer : buffer, buffer, buffer, buffer
+  %base = index.constant 0 : offset
+  %begin = index.constant 0 : index
+  %step = index.constant 1 : index
+  %count = index.constant 256 : index
+  %bytes = buffer.view %fp8[%base] : buffer -> view<32xf8E4M3>
+  %words = buffer.view %fp4[%base] : buffer -> view<4xi32>
+  %scales = buffer.view %scale[%base] : buffer -> view<256xi8>
+  %rows = buffer.view %output[%base] : buffer -> view<256x2x32xbf16>
+  %e4 = encoding.define #encoding.f8e4m3fn<affine=scale_only, payload_elements=32, scale_format=e8m0, scale_group_elements=32, scale_operands=1, scale_topology=block_1d> : encoding<schema>
+  %e2 = encoding.define #encoding.f4e2m1<affine=scale_only, payload_elements=32, payload_packing=little_endian_nibbles, payload_registers=4, scale_format=e8m0, scale_group_elements=32, scale_operands=1, scale_topology=block_1d, zero_scale_fallback=true> : encoding<schema>
+  %coefficients = vector.load %bytes[0] : view<32xf8E4M3> -> vector<32xf8E4M3>
+  %nibbles = vector.load %words[0] : view<4xi32> -> vector<4xi32>
+  %sentinel = vector.splatf -17.0 : vector<32xbf16>
+  scf.for %row = [%begin to %count step %step] {
+    %byte = view.load %scales[%row] : view<256xi8> -> i8
+    %scale_word = scalar.extui %byte : i8 to i32
+    %factor = vector.splat %scale_word : vector<1xi32>
+    %values8 = vector.decode %coefficients using %e4 {scale = %factor : vector<1xi32>} : vector<32xf8E4M3>, encoding<schema> -> vector<32xbf16>
+    %nan8 = vector.isnanf %values8 : vector<32xbf16> -> vector<32xi1>
+    %result8 = vector.select %nan8, %sentinel, %values8 : vector<32xbf16>
+    vector.store %result8, %rows[%row, 0, 0] : vector<32xbf16>, view<256x2x32xbf16>
+    %values4 = vector.decode %nibbles using %e2 {scale = %factor : vector<1xi32>} : vector<4xi32>, encoding<schema> -> vector<32xbf16>
+    %nan4 = vector.isnanf %values4 : vector<32xbf16> -> vector<32xi1>
+    %result4 = vector.select %nan4, %sentinel, %values4 : vector<32xbf16>
+    vector.store %result4, %rows[%row, 1, 0] : vector<32xbf16>, view<256x2x32xbf16>
+  }
+  func.return
+}
+
+func.def @mx_bf16_domain_oracle(%fp8_buffer: buffer, %fp4_buffer: buffer, %scale_buffer: buffer, %output_buffer: buffer) {
+  %base = index.constant 0 : offset
+  %begin = index.constant 0 : index
+  %step = index.constant 1 : index
+  %count = index.constant 256 : index
+  %lanes = index.constant 32 : index
+  %code_count = index.constant 16 : index
+  %bytes = buffer.view %fp8_buffer[%base] : buffer -> view<32xf8E4M3>
+  %scales = buffer.view %scale_buffer[%base] : buffer -> view<256xi8>
+  %rows = buffer.view %output_buffer[%base] : buffer -> view<256x2x32xbf16>
+  %sentinel = scalar.constant -17.0 : bf16
+  scf.for %row = [%begin to %count step %step] {
+    %byte = view.load %scales[%row] : view<256xi8> -> i8
+    %exponent = scalar.extui %byte : i8 to i32
+    %factor = func.call @decode_e8m0_scale(%exponent) : (i32) -> (f32)
+    scf.for %lane = [%begin to %lanes step %step] {
+      %e4 = view.load %bytes[%lane] : view<32xf8E4M3> -> f8E4M3
+      %wide = scalar.extf %e4 : f8E4M3 to f32
+      %product = scalar.mulf %wide, %factor : f32
+      %value8 = scalar.fptrunc %product : f32 to bf16
+      %nan8 = scalar.isnanf %value8 : bf16
+      %result8 = scf.select %nan8, %sentinel, %value8 : bf16
+      view.store %result8, %rows[%row, 0, %lane] : bf16, view<256x2x32xbf16>
+      %position = index.rem %lane, %code_count : index
+      %nibble = index.cast %position : index to i32
+      %value4 = func.call @decode_e8m0_scaled_e2m1(%nibble, %factor) : (i32, f32) -> (bf16)
+      %nan4 = scalar.isnanf %value4 : bf16
+      %result4 = scf.select %nan4, %sentinel, %value4 : bf16
+      view.store %result4, %rows[%row, 1, %lane] : bf16, view<256x2x32xbf16>
+    }
+  }
+  func.return
+}
+
+check.scenario @mx_bf16_domain_values {
+  check.trial[8](%trial: index, %entropy: check.entropy) {
+    %bytes = check.generate.fill value(0) : tensor<32xi8>
+    check.generate<@mx_bf16_codes>(%trial, %bytes) : (index, tensor<32xi8>) -> ()
+    // In little-endian nibble order 0x76543210, 0xFEDCBA98.
+    %words = check.generate.iota offset(1985229328) step(-2004318072) period(2) : tensor<4xi32>
+    %scales = check.generate.iota offset(-128) step(1) : tensor<256xi8>
+    %output = check.generate.fill value(-1) : tensor<16384xi16>
+    check.compare<@mx_bf16_domain, @mx_bf16_domain_oracle>(%bytes, %words, %scales, %output) : (tensor<32xi8>, tensor<4xi32>, tensor<256xi8>, tensor<16384xi16>) -> () {
+      check.expect.bitwise actual(%bytes) expected(%bytes) : tensor<32xi8>
+      check.expect.bitwise actual(%words) expected(%words) : tensor<4xi32>
+      check.expect.bitwise actual(%scales) expected(%scales) : tensor<256xi8>
+      check.expect.bitwise actual(%output) expected(%output) : tensor<16384xi16>
+    }
+  }
+  check.return
+}
