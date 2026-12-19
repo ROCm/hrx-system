@@ -59,10 +59,9 @@
 //
 // cancel_timepoint returns true if the timepoint was removed from the
 // pending index before dispatch, guaranteeing the callback will not fire.
-// If it returns false, the callback has been or is being invoked. Callers
-// with stack-allocated state must wait for callback completion using their
-// own synchronization before destroying the state (see multi_wait for an
-// example using a per-timepoint completion flag).
+// If it returns false, dispatch owns the timepoint and the callback may
+// not have started yet. Callers with stack-allocated state must synchronize
+// with the callback's last access before destroying that state.
 //
 // Callbacks SHOULD be fast to keep the signal path responsive. Long-running
 // work should be deferred to a worker thread (via the task executor) or
@@ -106,13 +105,14 @@ typedef struct iree_async_semaphore_t iree_async_semaphore_t;
 //===----------------------------------------------------------------------===//
 
 // Callback invoked when a timepoint is triggered.
-// Fires when the semaphore reaches the target value, is failed, or the
-// timepoint is cancelled.
+// Fires when the semaphore reaches the target value, fails, or is destroyed
+// with the timepoint pending. Successful explicit cancellation suppresses
+// the callback.
 //
 // |status| is OK if the value was reached, or the failure/cancellation status.
 //   Ownership of the status is transferred to the callback.
-// |timepoint| is the triggered timepoint. The callback owns the storage after
-//   this call and may reuse or release it.
+// |timepoint| is the triggered timepoint. The callback takes ownership of
+//   the storage on entry and may reuse or release it.
 //
 // This callback is invoked WITHOUT the semaphore's internal lock held.
 // See the file header for constraints on what callbacks may do.
@@ -128,12 +128,9 @@ typedef void (*iree_async_semaphore_timepoint_fn_t)(
 //   1. Caller allocates timepoint storage (stack, heap, or embedded in struct)
 //   2. Caller sets callback and user_data
 //   3. Successful acquire_timepoint() transfers storage to the semaphore
-//   4. Callback fires (semaphore releases ownership) OR caller calls
-//      cancel_timepoint() (semaphore releases ownership)
-//   5. Caller may reuse or free the storage
-//
-// After the callback fires (or after cancel_timepoint returns true,
-// guaranteeing the callback will not fire), the caller owns the storage.
+//   4. The callback takes ownership on entry, or the caller recovers
+//      ownership when cancel_timepoint() returns true
+//   5. The new owner may reuse or free the storage
 typedef struct iree_async_semaphore_timepoint_t {
   // Next callback in a detached dispatch batch; NULL while pending.
   struct iree_async_semaphore_timepoint_t* next;
@@ -518,9 +515,9 @@ IREE_API_EXPORT iree_status_t iree_async_semaphore_acquire_timepoint(
     iree_async_semaphore_timepoint_t* timepoint);
 
 // Cancels a pending timepoint. Returns true if the timepoint was removed — the
-// callback will not fire. Returns false if the callback was already dispatched
-// (it may still be executing or may have completed). Callers that need to wait
-// for an in-flight callback to finish must use their own synchronization.
+// callback will not fire. If dispatch already detached the timepoint this
+// returns false, even if the callback has not started. The caller must provide
+// any required synchronization with the callback.
 // The caller must join acquire_timepoint and keep the timepoint storage live
 // through this call independently of any callback that could reclaim it.
 IREE_API_EXPORT bool iree_async_semaphore_cancel_timepoint(
@@ -714,9 +711,10 @@ IREE_API_EXPORT void iree_async_semaphore_dispatch_timepoints_failed(
 // (regardless of mode). The complete diagnostic and attached payloads remain
 // valid after the caller releases the semaphores.
 //
-// Handles all timepoint management internally: no event pools, wait sets, or
-// per-semaphore ceremony needed. For small counts (<=8 semaphores), uses
-// stack allocation for timepoint storage.
+// Ready waits and active waits on one timeline observe host publication
+// directly. When registration is needed, up to 8 timepoints fit on the
+// stack. The timeout bounds the wait for a result. Before returning, even
+// on timeout, the caller also joins any callbacks still using its storage.
 //
 // Thread-safe. May be called from any thread with any mix of semaphore types
 // (software, HAL-backed, GPU-backed). HAL semaphores are compatible via
