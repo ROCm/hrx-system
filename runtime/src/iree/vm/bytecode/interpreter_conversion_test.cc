@@ -98,14 +98,6 @@ static bool IsF32NaN(uint32_t bits) {
   return (bits & UINT32_C(0x7FFFFFFF)) > UINT32_C(0x7F800000);
 }
 
-static bool IsF8E4M3NaN(uint8_t bits) {
-  return (bits & UINT8_C(0x7F)) == UINT8_C(0x7F);
-}
-
-static bool IsF8E5M2NaN(uint8_t bits) {
-  return (bits & UINT8_C(0x7F)) > UINT8_C(0x7C);
-}
-
 static bool IsF16NaN(uint16_t bits) {
   return (bits & UINT16_C(0x7FFF)) > UINT16_C(0x7C00);
 }
@@ -138,33 +130,31 @@ TEST(VMBytecodeInterpreterConversionTest,
             iree_vm_bytecode_execute_conversion_float_extend,
             IREE_VM_BYTECODE_FLOAT_EXTEND_F8E4M3_TO_F32, bits);
     const uint32_t expected_e4 = iree_math_f8e4m3fn_to_f32_bits(bits);
-    EXPECT_TRUE(actual_e4 == expected_e4 ||
-                (IsF32NaN(actual_e4) && IsF32NaN(expected_e4)));
+    EXPECT_EQ(actual_e4, expected_e4) << bits;
 
     const uint32_t actual_e5 =
         ExecuteConversion<iree_vm_bytecode_conversion_float_extend_t>(
             iree_vm_bytecode_execute_conversion_float_extend,
             IREE_VM_BYTECODE_FLOAT_EXTEND_F8E5M2_TO_F32, bits);
     const uint32_t expected_e5 = iree_math_f8e5m2_to_f32_bits(bits);
-    EXPECT_TRUE(actual_e5 == expected_e5 ||
-                (IsF32NaN(actual_e5) && IsF32NaN(expected_e5)));
+    EXPECT_EQ(actual_e5, expected_e5) << bits;
   }
   for (uint32_t bits = 0; bits < 65536; ++bits) {
+    // Widening a 16-bit input preserves its sign for a later FP8 store.
+    const uint32_t sign = (bits & 0x8000u) << 16;
     const uint32_t actual_f16 =
         ExecuteConversion<iree_vm_bytecode_conversion_float_extend_t>(
             iree_vm_bytecode_execute_conversion_float_extend,
             IREE_VM_BYTECODE_FLOAT_EXTEND_F16_TO_F32, bits);
     const uint32_t expected_f16 = iree_math_f16_to_f32_bits(bits);
-    EXPECT_TRUE(actual_f16 == expected_f16 ||
-                (IsF32NaN(actual_f16) && IsF32NaN(expected_f16)));
+    EXPECT_EQ(actual_f16, expected_f16 | sign) << bits;
 
     const uint32_t actual_bf16 =
         ExecuteConversion<iree_vm_bytecode_conversion_float_extend_t>(
             iree_vm_bytecode_execute_conversion_float_extend,
             IREE_VM_BYTECODE_FLOAT_EXTEND_BF16_TO_F32, bits);
     const uint32_t expected_bf16 = iree_math_bf16_to_f32_bits(bits);
-    EXPECT_TRUE(actual_bf16 == expected_bf16 ||
-                (IsF32NaN(actual_bf16) && IsF32NaN(expected_bf16)));
+    EXPECT_EQ(actual_bf16, expected_bf16 | sign) << bits;
   }
 }
 
@@ -214,18 +204,14 @@ TEST(VMBytecodeInterpreterConversionTest,
             iree_vm_bytecode_execute_conversion_float_truncate,
             IREE_VM_BYTECODE_FLOAT_TRUNCATE_F32_TO_F8E4M3, source_bits);
     const uint8_t expected_e4 = iree_math_f32_to_f8e4m3fn(source);
-    EXPECT_TRUE(source_is_nan ? IsF8E4M3NaN(actual_e4)
-                              : actual_e4 == expected_e4)
-        << source_bits;
+    EXPECT_EQ(actual_e4, expected_e4) << source_bits;
 
     const uint8_t actual_e5 =
         ExecuteConversion<iree_vm_bytecode_conversion_float_truncate_t>(
             iree_vm_bytecode_execute_conversion_float_truncate,
             IREE_VM_BYTECODE_FLOAT_TRUNCATE_F32_TO_F8E5M2, source_bits);
     const uint8_t expected_e5 = iree_math_f32_to_f8e5m2(source);
-    EXPECT_TRUE(source_is_nan ? IsF8E5M2NaN(actual_e5)
-                              : actual_e5 == expected_e5)
-        << source_bits;
+    EXPECT_EQ(actual_e5, expected_e5) << source_bits;
 
     const uint16_t actual_f16 =
         ExecuteConversion<iree_vm_bytecode_conversion_float_truncate_t>(

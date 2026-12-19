@@ -69,9 +69,11 @@ def _decode(bits: int, binary_format: _BinaryFormat) -> _BinaryValue:
     if exponent == exponent_mask:
         if binary_format.finite_nan:
             if mantissa == mantissa_mask:
-                return _BinaryValue("nan", sign)
+                return _BinaryValue("nan", 0)
         else:
-            return _BinaryValue("infinity" if mantissa == 0 else "nan", sign)
+            if not mantissa:
+                return _BinaryValue("infinity", sign)
+            return _BinaryValue("nan", 0 if binary_format.bit_count == 8 else sign)
     if exponent == 0:
         magnitude = Fraction(mantissa) * _pow2(
             1 - binary_format.exponent_bias - binary_format.mantissa_bit_count
@@ -92,10 +94,14 @@ def _encode(value: _BinaryValue, binary_format: _BinaryFormat) -> int:
     if value.kind == "nan":
         quiet_mantissa = (
             mantissa_mask
-            if binary_format.finite_nan
+            if binary_format.bit_count == 8
             else 1 << (binary_format.mantissa_bit_count - 1)
         )
-        return (exponent_mask << binary_format.mantissa_bit_count) | quiet_mantissa
+        return (
+            sign_bits
+            | (exponent_mask << binary_format.mantissa_bit_count)
+            | quiet_mantissa
+        )
     if value.kind == "infinity":
         if binary_format.finite_nan:
             return (

@@ -1,0 +1,33 @@
+// RUN: pass target-legalize{mode=eager},dce
+
+// Byte-compatible schemas keep the complete shape for packet selection.
+test.target<low_core> @target
+
+func.def target(@target) @cast(%input: vector<2x3xf16>, %payload: vector<2x3xf8E5M2>) -> (vector<2x3xf8E4M3>, vector<2x3xbf16>) {
+  %e4m3fn = encoding.define #encoding.f8e4m3fn<payload_elements=6, rounding=nearest_even> : encoding<schema>
+  %e5m2 = encoding.define #encoding.f8e5m2<payload_elements=6> : encoding<schema>
+  %encoded = vector.encode %input using %e4m3fn : vector<2x3xf16>, encoding<schema> -> vector<2x3xf8E4M3>
+  %decoded = vector.decode %payload using %e5m2 : vector<2x3xf8E5M2>, encoding<schema> -> vector<2x3xbf16>
+  func.return %encoded, %decoded : vector<2x3xf8E4M3>, vector<2x3xbf16>
+}
+
+// ----
+test.target<low_core> @target
+
+func.def target(@target) @cast(%input: vector<2x3xf16>, %payload: vector<2x3xf8E5M2>) -> (vector<2x3xf8E4M3>, vector<2x3xbf16>) {
+  %encoded = vector.fptrunc %input : vector<2x3xf16> to vector<2x3xf8E4M3>
+  %decoded = vector.extf %payload : vector<2x3xf8E5M2> to vector<2x3xbf16>
+  func.return %encoded, %decoded : vector<2x3xf8E4M3>, vector<2x3xbf16>
+}
+
+// ====
+
+// A storage policy that requires a different rounding decision cannot use
+// an ordinary cast even if its format has a matching scalar carrier.
+test.target<low_core> @target
+
+func.def target(@target) @directed_rounding(%input: vector<4xf32>) -> (vector<4xf8E5M2>) {
+  %schema = encoding.define #encoding.f8e5m2<payload_elements=4, rounding=toward_zero> : encoding<schema>
+  %encoded = vector.encode %input using %schema : vector<4xf32>, encoding<schema> -> vector<4xf8E5M2>
+  func.return %encoded : vector<4xf8E5M2>
+}

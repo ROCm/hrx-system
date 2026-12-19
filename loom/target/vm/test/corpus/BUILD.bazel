@@ -145,7 +145,6 @@ loom_corpus_build(
         "//loom/target/vm:all": [
             "memory/atomic/float64.loom",
             "memory/view/offset_recurrence.loom",
-            "numeric/conversion/float8_schema_conversion.loom",
             "numeric/matrix/nvfp4.loom",
         ],
     },
@@ -158,7 +157,6 @@ loom_corpus_build(
             "memory/buffer/positions.loom:@shared_position_observations": "TARGET/003",
             "memory/buffer/positions.loom:@storage_domain_observations": "TARGET/003",
             "memory/view/offset_recurrence.loom:@window_recurrence_observations": "SUBRANGE/026",
-            "numeric/conversion/float8_schema_conversion.loom:@float8_schema_conversion": "TARGET/031",
             "numeric/matrix/nvfp4.loom:@nvfp4_matrix": "TARGET/031",
         },
     },
@@ -195,6 +193,7 @@ loom_corpus_test(
             "memory/view/offset_recurrence.loom",
             "memory/view/scalar_exchange.loom",
             "numeric/conversion/float8_casts.loom",
+            "numeric/conversion/float8_schema_conversion.loom",
             "numeric/conversion/integer_float8.loom",
             "numeric/conversion/narrow_arithmetic.loom",
             "numeric/conversion/integer_narrowing.loom",

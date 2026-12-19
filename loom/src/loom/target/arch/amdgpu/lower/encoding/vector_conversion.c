@@ -386,9 +386,10 @@ static bool loom_amdgpu_select_vector_encode_fp8_plan(
   }
   const loom_value_fact_encoded_operand_schema_t schema =
       summary.storage_schema.encoded_operand;
-  const loom_value_fact_rounding_policy_flags_t unsupported_policies =
-      schema.rounding_policy & ~LOOM_VALUE_FACT_ROUNDING_POLICY_FINITE_ONLY;
-  if (unsupported_policies != LOOM_VALUE_FACT_ROUNDING_POLICY_NONE ||
+  const loom_value_fact_rounding_policy_flags_t supported_policies =
+      LOOM_VALUE_FACT_ROUNDING_POLICY_NEAREST_EVEN |
+      LOOM_VALUE_FACT_ROUNDING_POLICY_FINITE_ONLY;
+  if (iree_any_bit_set(schema.rounding_policy, ~supported_policies) ||
       !loom_amdgpu_fp8_encoded_operand_schema_matches(
           schema, result_element_type, result_lane_count,
           LOOM_AMDGPU_FP8_ENCODED_OPERAND_SCHEMA_KIND_UNSCALED)) {

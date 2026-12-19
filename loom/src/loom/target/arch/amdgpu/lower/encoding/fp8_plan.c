@@ -60,15 +60,15 @@ static void loom_amdgpu_mark_fp8_native_f32_pair_decode_plan_flag(
     const loom_low_descriptor_set_t* descriptor_set,
     loom_value_fact_numeric_format_flags_t descriptor_source_format,
     loom_amdgpu_fp8_decode_plan_t* plan) {
-  loom_amdgpu_fp8_native_descriptor_refs_t native_refs = {0};
-  if (descriptor_set == NULL ||
-      !loom_amdgpu_fp8_native_descriptor_refs(
-          descriptor_source_format, LOOM_SCALAR_TYPE_F32, &native_refs) ||
-      native_refs.pair == LOOM_AMDGPU_DESCRIPTOR_REF_NONE ||
-      !loom_amdgpu_descriptor_set_has_ref(descriptor_set, native_refs.pair)) {
+  if (!descriptor_set) {
     return;
   }
-  plan->flags |= LOOM_AMDGPU_FP8_DECODE_PLAN_FLAG_HAS_NATIVE_F32_PAIR;
+  const loom_amdgpu_fp8_native_descriptor_refs_t* refs =
+      loom_amdgpu_fp8_native_descriptor_refs(descriptor_source_format,
+                                             LOOM_SCALAR_TYPE_F32);
+  if (refs && loom_amdgpu_descriptor_set_has_ref(descriptor_set, refs->pair)) {
+    plan->flags |= LOOM_AMDGPU_FP8_DECODE_PLAN_FLAG_HAS_NATIVE_F32_PAIR;
+  }
 }
 
 static void loom_amdgpu_mark_fp8_decode_plan_descriptor_flag(
