@@ -13,18 +13,6 @@
 
 static bool iree_hal_amd_gpu_sdma_prepare(void* user_data, uint64_t position);
 
-// Only errors originating in this operation are new driver events.
-static void iree_hal_amd_gpu_sdma_report_failure(
-    iree_hal_amd_gpu_sdma_operation_t* operation, iree_status_t status) {
-  if (iree_hal_amd_gpu_retirement_record_failure(&operation->failure_status,
-                                                 status)) {
-    iree_hal_amd_gpu_context_report_status(
-        operation->queue->context, operation->queue->base.queue_family->device,
-        (iree_status_t)iree_atomic_load(&operation->failure_status,
-                                        iree_memory_order_acquire));
-  }
-}
-
 static void iree_hal_amd_gpu_sdma_end_publication(
     iree_hal_amd_gpu_sdma_operation_t* operation) {
   iree_hal_amd_gpu_sdma_queue_t* queue = operation->queue;
@@ -34,16 +22,17 @@ static void iree_hal_amd_gpu_sdma_end_publication(
 
 void iree_hal_amd_gpu_sdma_execution_abandon(
     iree_hal_amd_gpu_sdma_operation_t* operation, iree_status_t status) {
-  iree_hal_amd_gpu_sdma_report_failure(operation, status);
+  iree_hal_amd_gpu_sdma_queue_t* queue = operation->queue;
+  iree_status_t queue_status = iree_hal_amd_gpu_sdma_check_failure(queue);
+  const bool queue_failed = !iree_status_is_ok(queue_status);
+  iree_hal_amd_gpu_retirement_report_failure(
+      queue->context, queue->base.queue_family->device,
+      &operation->failure_status, queue_status, status);
   // An asynchronous preparation error is not proof that captured inputs have
   // retired. Re-enter admission in failure mode to join those inputs using the
   // wait storage reserved at capture. Accepted spans already own that join;
   // a device-wide failure instead belongs to the parent's stop protocol.
-  if (!operation->accepted && operation->wait_count &&
-      !iree_atomic_load(&operation->queue->failure_code,
-                        iree_memory_order_acquire) &&
-      amdf_status_is_ok(iree_hal_amd_gpu_sdma_native_queue_query_status(
-          operation->queue->native))) {
+  if (!operation->accepted && operation->wait_count && !queue_failed) {
     operation->admitted = false;
     for (iree_host_size_t i = 0; i < operation->wait_count; ++i) {
       iree_hal_amd_gpu_signal_release(operation->waits[i].signal);
@@ -263,6 +252,14 @@ static bool iree_hal_amd_gpu_sdma_ready(
   if (!ready) {
     return false;
   }
+  // Issued copies still join all producers. Invalidate their results before
+  // publishing a staged download or signaling public completion.
+  const iree_status_code_t code =
+      iree_hal_amd_gpu_feedback_failure(operation->queue->options.feedback);
+  if (code != IREE_STATUS_OK) {
+    iree_hal_amd_gpu_retirement_record_failure(&operation->failure_status,
+                                               iree_status_from_code(code));
+  }
   if (span->download.length && !iree_atomic_load(&operation->failure_status,
                                                  iree_memory_order_relaxed)) {
     if (out_copy) {
@@ -283,7 +280,9 @@ static void iree_hal_amd_gpu_sdma_retired(
   iree_status_t status =
       IREE_HAL_AMD_STATUS_FROM_AMDF(native_status, "SDMA execution");
   if (!iree_status_is_ok(status)) {
-    iree_hal_amd_gpu_sdma_report_failure(operation, status);
+    // The native owner already diagnosed this fault before notifying spans.
+    iree_hal_amd_gpu_retirement_record_failure(&operation->failure_status,
+                                               status);
     const iree_status_t failure = (iree_status_t)iree_atomic_load(
         &operation->failure_status, iree_memory_order_acquire);
     int32_t expected = 0;

@@ -14,6 +14,7 @@
 #include "iree/async/event.h"
 #include "iree/hal/cts/util/test_base.h"
 #include "iree/hal/driver/amd/fabric/memory_backend_test_base.h"
+#include "iree/hal/driver/amd/gpu/feedback.h"
 #include "iree/hal/driver/amd/gpu/queue/aql/signal.h"
 #include "iree/hal/driver/amd/gpu/queue/pm4/backing.h"
 #include "iree/hal/driver/amd/gpu/queue/sdma/command_buffer.h"
@@ -276,6 +277,7 @@ class QueueTest : public MemoryBackendTest,
         .publication = &publication_,
         .allocations = &allocations_,
         .file_staging = files_,
+        .feedback = &feedback_,
         .staging_capacity = 256,
         .capture_block_size = 4096,
         .capture_block_count = 4,
@@ -512,6 +514,8 @@ class QueueTest : public MemoryBackendTest,
   iree_hal_amd_gpu_file_staging_t* files_ = nullptr;
   // Shared transient allocation service, progressed independently of SDMA.
   iree_hal_amd_gpu_allocation_context_t allocations_ = {};
+  // Device-owned logical failure shared with compute and transfer queues.
+  iree_hal_amd_gpu_feedback_t feedback_ = {};
   // Immutable construction facts retained for recorder creation.
   iree_hal_amd_gpu_sdma_queue_options_t options_ = {};
   // Public execution owner under test.
@@ -1015,27 +1019,93 @@ TEST_P(QueueTest, TimestampAndHostCallFollowNativeRetirement) {
   EXPECT_EQ(timestamp, UINT64_C(0x7135ac020000));
 }
 
-TEST_P(QueueTest, DeviceFailureCancelsUnsubmittedDependencyWaits) {
+TEST_P(QueueTest, ParentCanReclaimIdleQueueOutsideItsCompletionTable) {
+  // Construction and source removal can both overlap the terminal sweep.
+  // No operations have an outstanding native retirement on this queue.
+  lifecycle().close(queue_);
+  lifecycle().notify_failure(queue_);
+  amdf_status_t status = AMDF_STATUS_OK;
+  ASSERT_TRUE(lifecycle().try_inactivate(queue_, &status));
+  ASSERT_EQ(status, AMDF_STATUS_OK);
+  EXPECT_TRUE(lifecycle().retire_failed(queue_, IREE_STATUS_DATA_LOSS));
+  EXPECT_EQ(diagnostics_, 0u);
+}
+
+TEST_P(QueueTest, NativeFailureReachesUnsubmittedDependencyWaits) {
   auto input = Semaphore();
   auto completed = Semaphore();
-  iree_hal_semaphore_t* waits = input;
+  auto cancelled = Semaphore();
+  auto joined = Semaphore();
+  iree_hal_semaphore_fail(cancelled,
+                          iree_make_status(IREE_STATUS_CANCELLED, "producer"));
+  iree_hal_semaphore_t* waits[] = {cancelled, input};
   iree_hal_semaphore_t* signals = completed;
-  uint64_t one = 1;
-  IREE_ASSERT_OK(iree_hal_queue_barrier(queue_, Point(&waits, &one),
-                                        Point(&signals, &one), nullptr, 0));
+  uint64_t values[] = {1, 1};
+  IREE_ASSERT_OK(iree_hal_queue_barrier(queue_, Point(&waits[1], values),
+                                        Point(&signals, values), nullptr, 0));
+  // A genuine producer cancellation must survive even when the device
+  // subsequently fails while joining the other input.
+  signals = joined;
+  IREE_ASSERT_OK(iree_hal_queue_barrier(queue_, {2, waits, values},
+                                        Point(&signals, values), nullptr, 0));
   Publish();
   EXPECT_TRUE(commands_.empty());
+  ExpectValue(joined, 0);
+  // The completion owner delivers the native error to every source before
+  // closing admission and interrupting unresolved host waits.
+  Poll(amdf_make_api_status(AMDF_STATUS_CODE_DEVICE_LOST));
   lifecycle().notify_failure(queue_);
   Publish();
   amdf_status_t status = AMDF_STATUS_OK;
   ASSERT_TRUE(lifecycle().try_inactivate(queue_, &status));
   ASSERT_EQ(status, AMDF_STATUS_OK);
-  ASSERT_TRUE(lifecycle().retire_failed(queue_, IREE_STATUS_ABORTED));
+  ASSERT_TRUE(lifecycle().retire_failed(queue_, IREE_STATUS_DATA_LOSS));
   EXPECT_TRUE(lifecycle().is_idle(queue_));
   uint64_t value = 0;
-  IREE_EXPECT_STATUS_IS(IREE_STATUS_CANCELLED,
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_DATA_LOSS,
                         iree_hal_semaphore_query(completed, &value));
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_CANCELLED,
+                        iree_hal_semaphore_query(joined, &value));
+  EXPECT_EQ(diagnostics_, 1u);
   ExpectValue(input, 0);
+}
+
+TEST_P(QueueTest, ShaderFailurePreservesNativeRetirementAndSkipsDownload) {
+  auto gate = Semaphore();
+  auto blocked = Semaphore();
+  auto download = Semaphore();
+  iree_hal_semaphore_t* input = gate;
+  iree_hal_semaphore_t* pending = blocked;
+  iree_hal_semaphore_t* output = download;
+  uint64_t one = 1;
+  bytes_[0] = 42;
+  uint8_t result = 0;
+  IREE_ASSERT_OK(iree_hal_queue_download_linear(
+      queue_, {}, Point(&output, &one), buffer_, 0, &result, 1, nullptr));
+  IREE_ASSERT_OK(iree_hal_queue_barrier(queue_, Point(&input, &one),
+                                        Point(&pending, &one), nullptr, 0));
+  Publish();
+  ASSERT_FALSE(commands_.empty());
+
+  // Shader diagnostics can fail a device while the copy engine is healthy.
+  // No native completion or stop has been observed yet.
+  iree_hal_amd_gpu_feedback_fail(&feedback_, IREE_STATUS_RESOURCE_EXHAUSTED);
+  lifecycle().notify_failure(queue_);
+  Publish();
+  uint64_t value = 0;
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_RESOURCE_EXHAUSTED,
+                        iree_hal_semaphore_query(blocked, &value));
+  ExpectValue(gate, 0);
+  ExpectValue(download, 0);
+  EXPECT_EQ(diagnostics_, 0u);
+
+  ASSERT_NO_FATAL_FAILURE(ExecuteAccepted());
+  Poll();
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_RESOURCE_EXHAUSTED,
+                        iree_hal_semaphore_query(download, &value));
+  EXPECT_EQ(result, 0);
+  EXPECT_TRUE(lifecycle().is_idle(queue_));
+  EXPECT_EQ(diagnostics_, 0u);
 }
 
 INSTANTIATE_TEST_SUITE_P(CacheVisibilityAndSignalLayout, QueueTest,

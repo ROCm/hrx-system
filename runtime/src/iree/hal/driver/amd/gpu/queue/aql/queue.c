@@ -63,19 +63,11 @@ typedef struct iree_hal_amd_gpu_aql_frontier_request_t {
 
 static const iree_hal_queue_vtable_t iree_hal_amd_gpu_aql_queue_vtable;
 
-iree_status_code_t iree_hal_amd_gpu_aql_queue_feedback_failure(
-    const iree_hal_amd_gpu_aql_queue_t* queue) {
-  return queue->options.feedback ? (iree_status_code_t)iree_atomic_load(
-                                       &queue->options.feedback->failure_code,
-                                       iree_memory_order_acquire)
-                                 : IREE_STATUS_OK;
-}
-
 static void iree_hal_amd_gpu_aql_wake_terminal(
     iree_hal_amd_gpu_aql_queue_t* queue) {
   if (iree_atomic_load(&queue->closed, iree_memory_order_acquire) ||
       iree_atomic_load(&queue->failure, iree_memory_order_acquire) ||
-      iree_hal_amd_gpu_aql_queue_feedback_failure(queue)) {
+      iree_hal_amd_gpu_feedback_failure(queue->options.feedback)) {
     if (iree_hal_amd_gpu_context_wake_failure(queue->context)) {
       return;
     }
@@ -96,7 +88,7 @@ static iree_status_t iree_hal_amd_gpu_aql_check_failure(
   return iree_status_from_code(
       native_failure != IREE_STATUS_OK
           ? native_failure
-          : iree_hal_amd_gpu_aql_queue_feedback_failure(queue));
+          : iree_hal_amd_gpu_feedback_failure(queue->options.feedback));
 }
 
 static iree_status_t iree_hal_amd_gpu_aql_check_acceptance(

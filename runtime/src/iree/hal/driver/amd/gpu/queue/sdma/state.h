@@ -83,8 +83,6 @@ struct iree_hal_amd_gpu_sdma_queue_t {
   iree_atomic_int64_t operation_count;
   // Public acceptance is closed; internal accepted continuations still run.
   iree_atomic_int32_t closed;
-  // Device-wide failure cancels unpublished work without claiming retirement.
-  iree_atomic_int32_t failure_code;
   // Native coordinate advanced only after payload and callback retirement.
   iree_atomic_int64_t completed_epoch;
   // Cold-assigned canonical frontier namespace, borrowed from device

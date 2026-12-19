@@ -230,11 +230,6 @@ struct iree_hal_amd_gpu_aql_queue_t {
   iree_hal_amd_gpu_byte_storage_pool_t values;
 };
 
-// Reads the optional shader-feedback terminal outcome without consuming
-// reports.
-iree_status_code_t iree_hal_amd_gpu_aql_queue_feedback_failure(
-    const iree_hal_amd_gpu_aql_queue_t* queue);
-
 // Resumes capacity-parked captures through one coalesced publication entry.
 void iree_hal_amd_gpu_aql_queue_capacity_available(
     iree_hal_amd_gpu_aql_queue_t* queue);

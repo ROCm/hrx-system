@@ -43,8 +43,12 @@ void iree_hal_amd_gpu_sdma_host_end(iree_hal_queue_t* base) {
 
 iree_status_t iree_hal_amd_gpu_sdma_check_failure(
     iree_hal_amd_gpu_sdma_queue_t* queue) {
-  return iree_status_from_code((iree_status_code_t)iree_atomic_load(
-      &queue->failure_code, iree_memory_order_acquire));
+  const amdf_status_t native_status =
+      iree_hal_amd_gpu_sdma_native_queue_query_status(queue->native);
+  return iree_status_from_code(
+      amdf_status_is_ok(native_status)
+          ? iree_hal_amd_gpu_feedback_failure(queue->options.feedback)
+          : iree_hal_amd_status_code_from_amdf(native_status));
 }
 
 iree_status_t iree_hal_amd_gpu_sdma_check_acceptance(
@@ -609,13 +613,10 @@ static void iree_hal_amd_gpu_sdma_queue_close(iree_hal_queue_t* base) {
 
 static void iree_hal_amd_gpu_sdma_queue_notify_failure(iree_hal_queue_t* base) {
   iree_hal_amd_gpu_sdma_queue_t* queue = (void*)base;
-  int32_t expected = 0;
-  iree_atomic_compare_exchange_strong(
-      &queue->failure_code, &expected, IREE_STATUS_ABORTED,
-      iree_memory_order_release, iree_memory_order_relaxed);
+  // A native fault already reached the transfer engine in the terminal
+  // completion round. A shader failure leaves that engine healthy and issued
+  // copies must keep retiring. Both causes interrupt unresolved host waits.
   iree_hal_host_wait_set_cancel(&queue->waits);
-  iree_hal_amd_gpu_sdma_native_queue_fail(
-      queue->native, amdf_make_api_status(AMDF_STATUS_CODE_DEVICE_LOST));
 }
 
 static bool iree_hal_amd_gpu_sdma_queue_is_host_idle(iree_hal_queue_t* base) {
