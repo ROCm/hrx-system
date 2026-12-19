@@ -9,6 +9,7 @@
 #include <string.h>
 
 #include "iree/base/internal/math.h"
+#include "loom/analysis/loop_domain.h"
 #include "loom/analysis/symbolic_congruence.h"
 #include "loom/analysis/symbolic_expr_proof.h"
 #include "loom/ir/attribute.h"
@@ -21,6 +22,7 @@
 #include "loom/ops/kernel/ops.h"
 #include "loom/ops/view/ops.h"
 #include "loom/util/fact_cfg.h"
+#include "loom/util/fact_loop.h"
 
 //===----------------------------------------------------------------------===//
 // Storage
@@ -38,6 +40,8 @@ enum {
   LOOM_VIEW_STORAGE_READS_ENTRY_CONTENTS = 1u << 5,
   // A recursive producer walk is constructing this view's region.
   LOOM_VIEW_STORAGE_VISITING = 1u << 6,
+  // First argument of an unconditionally entered counted loop body.
+  LOOM_VIEW_STORAGE_COUNTED_ENTRY = 1u << 7,
 };
 
 static loom_value_id_t loom_view_region_source_value(
@@ -1227,6 +1231,46 @@ bool loom_view_region_table_root_has_opaque_uses(
                           LOOM_VIEW_STORAGE_OPAQUE_USE);
 }
 
+bool loom_view_region_table_block_must_execute(
+    const loom_view_region_table_t* table, const loom_block_t* block) {
+  if (block == loom_region_const_entry_block(table->value_domain->region)) {
+    return true;
+  }
+  if (!block->arg_count) {
+    return false;
+  }
+  const loom_value_ordinal_t ordinal = loom_local_value_domain_ordinal(
+      table->value_domain, loom_block_arg_id(block, 0));
+  return iree_any_bit_set(table->storage_flags_by_value_ordinal[ordinal],
+                          LOOM_VIEW_STORAGE_COUNTED_ENTRY);
+}
+
+// Propagate the enclosing guarantee before visiting children. A store can
+// then query its own block without walking from the store back to the root.
+static void loom_view_region_record_counted_entry(
+    loom_view_region_table_t* table, loom_loop_like_t loop) {
+  if (!loom_loop_like_has_counted_range(loop) ||
+      !loom_view_region_table_block_must_execute(table,
+                                                 loop.op->parent_block)) {
+    return;
+  }
+  const loom_symbolic_expr_context_t* context = table->expression_context;
+  const loom_value_fact_table_t* facts = context->fact_table;
+  const loom_loop_domain_t* domain =
+      loom_value_fact_table_lookup_counted_loop_domain(facts, context->module,
+                                                       loom_loop_like_iv(loop));
+  if (domain && loom_loop_domain_proven_nonempty(
+                    loom_value_fact_table_lookup(facts, domain->lower_bound),
+                    loom_value_fact_table_lookup(facts, domain->upper_bound),
+                    loom_value_fact_table_lookup(facts, domain->step))) {
+    const loom_value_ordinal_t ordinal = loom_local_value_domain_ordinal(
+        table->value_domain,
+        loom_region_entry_arg_id(loom_loop_like_body(loop), 0));
+    table->storage_flags_by_value_ordinal[ordinal] |=
+        LOOM_VIEW_STORAGE_COUNTED_ENTRY;
+  }
+}
+
 static void loom_view_region_mark_opaque_buffer(
     loom_view_region_table_t* table, loom_value_id_t buffer_value_id) {
   loom_value_fact_buffer_reference_t reference = {
@@ -1483,6 +1527,11 @@ static iree_status_t loom_view_region_table_analyze_op_memory(
     loom_view_prior_write_state_t* prior_writes) {
   if (table->relocation && phase == LOOM_VIEW_REGION_ANALYZE_MEMORY) {
     IREE_RETURN_IF_ERROR(loom_view_region_analyze_relocation(table, op));
+    if (vtable && vtable->loop_like) {
+      loom_view_region_record_counted_entry(
+          table, (loom_loop_like_t){.op = (loom_op_t*)op,
+                                    .vtable = vtable->loop_like});
+    }
   }
   if (!vtable) {
     table->interference_memory_spaces = UINT8_MAX;

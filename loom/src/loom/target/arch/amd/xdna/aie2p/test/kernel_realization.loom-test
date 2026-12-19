@@ -99,6 +99,37 @@ CHECK-COUNT-1: *direction = workgroup_to_global*
 
 // RUN: with-checks pass target=amd.xdna.aie2p:amd.xdna.strix.17f0_10 aie2p-realize-kernel
 
+// Store one column of packets across all rows before filling the next
+// column in reverse order. Neither induction alone covers the panel.
+kernel.def @nested_packets() {
+  %unit = index.constant 1 : index
+  kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%unit, %unit, %unit) : index
+} launch(%output: buffer) {
+  %base = index.constant 0 : offset
+  %panel = buffer.view %output[%base] : buffer -> view<8x3x4xi32>
+  %begin = index.constant 0 : index
+  %step = index.constant 1 : index
+  %columns = index.constant 3 : index
+  %last = index.constant 2 : index
+  %rows = index.constant 8 : index
+  %values = vector.constanti [10, 20, 30, 40] : vector<4xi32>
+  scf.for %column = [%begin to %columns step %step] {
+    %reverse = index.sub %last, %column : index
+    scf.for %row = [%begin to %rows step %step] {
+      vector.store %values, %panel[%row, %reverse, 0] : vector<4xi32>, view<8x3x4xi32>
+    }
+  }
+  kernel.return
+}
+
+// ----
+CHECK-NOT: *direction = global_to_workgroup*
+CHECK-COUNT-1: *direction = workgroup_to_global*
+
+// ====
+
+// RUN: with-checks pass target=amd.xdna.aie2p:amd.xdna.strix.17f0_10 aie2p-realize-kernel
+
 // Expand a table backward in place and publish a second copy. Both
 // records are fully written. Only the local record supplies input.
 kernel.def @expand_and_copy() {
@@ -222,6 +253,9 @@ kernel.def @skippable_stores() {
   %limit = scf.select %enabled, %end, %begin : index
   scf.for %i = [%begin to %limit step %step] {
     view.store %value, %view[%i] : i32, view<8xi32>
+    scf.for %lane = [%begin to %end step %step] {
+      view.store %value, %view[%lane] : i32, view<8xi32>
+    }
   }
   scf.for %i = [%begin to %begin step %step] {
     %packet = vector.splati 42 : vector<8xi32>

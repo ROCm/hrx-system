@@ -24,7 +24,6 @@
 #include "loom/ops/kernel/launch_config.h"
 #include "loom/ops/kernel/ops.h"
 #include "loom/ops/pipeline/ops.h"
-#include "loom/ops/scf/ops.h"
 #include "loom/ops/type_builders.h"
 #include "loom/ops/vector/ops.h"
 #include "loom/ops/view/ops.h"
@@ -378,49 +377,109 @@ static iree_status_t loom_xdna_kernel_select_realization_mode(
   return iree_ok_status();
 }
 
-// The storage uses are in source order. One retained domain suffices for
-// every direct store in the current top-level loop, across all its bindings.
-typedef struct loom_xdna_kernel_overwrite_loop_t {
-  // Most recent top-level counted loop with a candidate store.
-  const loom_op_t* op;
-  // Induction value, or INVALID when the loop has no fixed nonempty range.
+typedef struct loom_xdna_kernel_store_axis_t {
+  // Counted induction contributing to the address.
   loom_value_id_t induction;
-  // Sequence executed when induction is valid.
+  // Sum over all address terms naming this induction.
+  int64_t coefficient;
+  // Exact, independent sequence executed by the induction.
   loom_counted_range_t range;
-} loom_xdna_kernel_overwrite_loop_t;
+} loom_xdna_kernel_store_axis_t;
+
+// Consecutive stores commonly use the same axes. Reuse their fixed ranges
+// while collecting a new set of coefficients for each store.
+typedef struct loom_xdna_kernel_store_domain_t {
+  // Number of initialized range entries.
+  uint8_t cached_count;
+  // Number of coefficients accumulated for the current store.
+  uint8_t count;
+  // Distinct inductions in canonical address-term order.
+  loom_xdna_kernel_store_axis_t
+      axes[LOOM_LOW_SOURCE_MEMORY_DYNAMIC_TERM_CAPACITY];
+} loom_xdna_kernel_store_domain_t;
+
+static bool loom_xdna_kernel_add_store_axis(
+    const loom_symbolic_expr_context_t* context,
+    loom_xdna_kernel_store_domain_t* domain, loom_value_id_t induction,
+    int64_t coefficient) {
+  for (uint8_t i = 0; i < domain->count; ++i) {
+    loom_xdna_kernel_store_axis_t* axis = &domain->axes[i];
+    if (axis->induction == induction) {
+      return iree_checked_add_i64(axis->coefficient, coefficient,
+                                  &axis->coefficient);
+    }
+  }
+  if (domain->count == IREE_ARRAYSIZE(domain->axes)) {
+    return false;
+  }
+  loom_xdna_kernel_store_axis_t* axis = &domain->axes[domain->count];
+  if (domain->count == domain->cached_count || axis->induction != induction) {
+    if (!loom_value_fact_table_query_counted_range(
+            context->fact_table, context->module, induction, &axis->range)) {
+      return false;
+    }
+    axis->induction = induction;
+    domain->cached_count = iree_max(domain->cached_count, domain->count + 1);
+  }
+  axis->coefficient = coefficient;
+  ++domain->count;
+  return true;
+}
 
 // A signed scale or displacement may be cheaper as part of a materialized
 // index than as an addressing mode. Use the retained symbolic expression
 // for coverage without changing the offset chosen for code generation.
 static bool loom_xdna_kernel_loop_store_interval(
-    const loom_xdna_kernel_overwrite_loop_t* loop,
+    loom_xdna_kernel_store_domain_t* domain,
     const loom_symbolic_expr_context_t* context,
     const loom_low_source_memory_access_plan_t* store, int64_t width,
     int64_t* out_begin, int64_t* out_length) {
-  const loom_low_source_memory_dynamic_term_t* term =
-      loom_low_source_memory_access_single_dynamic_term(store);
-  if (!term || term->stride_value_count) {
-    return false;
-  }
   int64_t base = store->static_byte_offset;
-  int64_t coefficient = term->byte_stride;
-  if (term->index != loop->induction) {
+  domain->count = 0;
+  for (uint8_t i = 0; i < store->dynamic_term_count; ++i) {
+    const loom_low_source_memory_dynamic_term_t* term =
+        &store->dynamic_terms[i];
+    if (term->stride_value_count) {
+      return false;
+    }
+    if (loom_value_is_block_arg(
+            loom_module_value(context->module, term->index))) {
+      if (!loom_xdna_kernel_add_store_axis(context, domain, term->index,
+                                           term->byte_stride)) {
+        return false;
+      }
+      continue;
+    }
     loom_symbolic_expr_summary_t summary;
     if (!loom_symbolic_expr_context_try_lookup_summary(context, term->index,
                                                        &summary) ||
         !loom_symbolic_expr_is_linear(&summary.expression) ||
-        summary.expression.term_count != 1 ||
-        summary.expression.terms[0].value_id != loop->induction ||
-        !iree_checked_mul_add_i64(base, coefficient,
-                                  summary.expression.constant, &base) ||
-        !iree_checked_mul_i64(coefficient,
-                              summary.expression.terms[0].coefficient,
-                              &coefficient)) {
+        !iree_checked_mul_add_i64(base, term->byte_stride,
+                                  summary.expression.constant, &base)) {
+      return false;
+    }
+    for (iree_host_size_t j = 0; j < summary.expression.term_count; ++j) {
+      const loom_symbolic_term_t* position = &summary.expression.terms[j];
+      int64_t coefficient;
+      if (!iree_checked_mul_i64(term->byte_stride, position->coefficient,
+                                &coefficient) ||
+          !loom_xdna_kernel_add_store_axis(context, domain, position->value_id,
+                                           coefficient)) {
+        return false;
+      }
+    }
+  }
+  loom_counted_axis_t axes[LOOM_LOW_SOURCE_MEMORY_DYNAMIC_TERM_CAPACITY];
+  for (uint8_t i = 0; i < domain->count; ++i) {
+    const loom_xdna_kernel_store_axis_t* source = &domain->axes[i];
+    if (!loom_counted_range_project(&source->range, source->coefficient, &base,
+                                    &axes[i])) {
       return false;
     }
   }
-  return loom_counted_range_dense_interval(&loop->range, base, coefficient,
-                                           width, out_begin, out_length);
+  *out_begin = base;
+  return loom_counted_axes_cover_interval(axes, domain->count, width,
+                                          out_length);
 }
 
 // Extend one prefix with an unconditional store or a dense sequence of them.
@@ -428,34 +487,16 @@ static bool loom_xdna_kernel_loop_store_interval(
 // old contents of the entire record, including the bytes that survive.
 static void loom_xdna_kernel_record_overwrite(
     loom_xdna_kernel_binding_plan_t* binding,
-    const loom_view_region_table_t* regions, const loom_block_t* entry,
-    loom_xdna_kernel_overwrite_loop_t* loop, loom_memory_access_t access) {
-  if (loom_memory_access_mask(access) != LOOM_VALUE_ID_INVALID) {
+    const loom_view_region_table_t* regions,
+    loom_xdna_kernel_store_domain_t* domain, loom_memory_access_t access) {
+  if (loom_memory_access_mask(access) != LOOM_VALUE_ID_INVALID ||
+      !loom_view_region_table_block_must_execute(regions,
+                                                 access.op->parent_block)) {
     return;
   }
   const loom_op_t* op = access.op;
   const loom_symbolic_expr_context_t* context = regions->expression_context;
   const loom_value_fact_table_t* facts = context->fact_table;
-  const bool in_loop = op->parent_block != entry;
-  if (in_loop) {
-    // A counted store inside a conditional, or a conditional store inside
-    // a counted loop, need not execute even when every bound is exact.
-    if (op->parent_op->parent_block != entry ||
-        !loom_scf_for_isa(op->parent_op)) {
-      return;
-    }
-    if (loop->op != op->parent_op) {
-      loop->op = op->parent_op;
-      loop->induction = loom_block_arg_id(op->parent_block, 0);
-      if (!loom_value_fact_table_query_counted_range(
-              facts, context->module, loop->induction, &loop->range)) {
-        loop->induction = LOOM_VALUE_ID_INVALID;
-      }
-    }
-    if (loop->induction == LOOM_VALUE_ID_INVALID) {
-      return;
-    }
-  }
   const bool fragment = loom_vector_fragment_store_isa(op);
   loom_low_source_memory_axis_byte_stride_t strides[LOOM_TYPE_MAX_RANK];
   loom_low_source_memory_access_plan_t store;
@@ -492,9 +533,8 @@ static void loom_xdna_kernel_record_overwrite(
     return;
   }
   if (store.dynamic_term_count &&
-      (!in_loop ||
-       !loom_xdna_kernel_loop_store_interval(loop, context, &store, byte_length,
-                                             &begin, &byte_length))) {
+      !loom_xdna_kernel_loop_store_interval(
+          domain, context, &store, byte_length, &begin, &byte_length)) {
     return;
   }
   if (begin >= 0 && begin <= binding->initialized_length &&
@@ -663,7 +703,8 @@ static iree_status_t loom_xdna_kernel_plan_bindings(
         pass, plan->function.op,
         IREE_SV("fully described external memory effects"));
   }
-  loom_xdna_kernel_overwrite_loop_t overwrite_loop = {0};
+  loom_xdna_kernel_store_domain_t store_domain;
+  store_domain.cached_count = 0;
   for (const loom_storage_access_use_t* use =
            storage_access && !plan->rejected ? storage_access->uses : NULL;
        use && iree_status_is_ok(status); use = use->next_in_function) {
@@ -744,9 +785,8 @@ static iree_status_t loom_xdna_kernel_plan_bindings(
       if (kind == LOOM_MEMORY_ACCESS_OPERATION_STORE &&
           binding->access == LOOM_VIEW_ACCESS_WRITE &&
           binding->initialized_length != binding->byte_length) {
-        loom_xdna_kernel_record_overwrite(binding, &regions,
-                                          loom_region_entry_block(body),
-                                          &overwrite_loop, memory_access);
+        loom_xdna_kernel_record_overwrite(binding, &regions, &store_domain,
+                                          memory_access);
       }
     }
     if (access) {

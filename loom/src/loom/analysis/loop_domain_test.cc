@@ -74,6 +74,52 @@ TEST(LoopDomainTest, DenseIntervalCannotWrap) {
                                                  &begin, &length));
 }
 
+TEST(LoopDomainTest, IndependentAxesMatchEnumeratedUnion) {
+  const loom_counted_range_t outer = {-1, 2, 3};
+  const loom_counted_range_t inner = {4, 1, 4};
+  for (int64_t row = -8; row <= 8; ++row) {
+    for (int64_t column = -12; column <= 12; ++column) {
+      for (int64_t width : {1, 2, 4}) {
+        std::vector<int64_t> addresses;
+        for (int64_t i : {-1, 1, 3}) {
+          for (int64_t j : {4, 5, 6, 7}) {
+            for (int64_t lane = 0; lane < width; ++lane) {
+              addresses.push_back(row * i + column * j + lane);
+            }
+          }
+        }
+        std::sort(addresses.begin(), addresses.end());
+        addresses.erase(std::unique(addresses.begin(), addresses.end()),
+                        addresses.end());
+        const int64_t span = addresses.back() - addresses.front() + 1;
+        const bool dense = span == static_cast<int64_t>(addresses.size());
+        int64_t begin = 0;
+        loom_counted_axis_t axes[2];
+        ASSERT_TRUE(loom_counted_range_project(&outer, row, &begin, &axes[0]));
+        ASSERT_TRUE(
+            loom_counted_range_project(&inner, column, &begin, &axes[1]));
+        EXPECT_EQ(begin, addresses.front());
+        int64_t length;
+        ASSERT_EQ(loom_counted_axes_cover_interval(axes, 2, width, &length),
+                  dense);
+        if (dense) {
+          EXPECT_EQ(length, span);
+        }
+      }
+    }
+  }
+}
+
+TEST(LoopDomainTest, IndependentAxisProductCannotWrap) {
+  const loom_counted_range_t pair = {0, 1, 2};
+  int64_t begin = 0;
+  loom_counted_axis_t axis;
+  EXPECT_FALSE(loom_counted_range_project(&pair, INT64_MIN, &begin, &axis));
+  loom_counted_axis_t axes[] = {{1, INT64_MAX}, {1, 2}};
+  int64_t length;
+  EXPECT_FALSE(loom_counted_axes_cover_interval(axes, 2, 1, &length));
+}
+
 TEST(LoopDomainTest, RangeFactsProveNonemptyDomain) {
   const auto lower = loom_value_facts_make(0, 4, 1);
   const auto upper = loom_value_facts_make(8, 16, 1);

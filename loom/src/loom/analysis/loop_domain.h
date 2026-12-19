@@ -39,6 +39,28 @@ typedef struct loom_counted_range_t {
   int64_t trip_count;
 } loom_counted_range_t;
 
+// Projection of one executed induction onto a linear address. The
+// displacement of the lowest-addressed iteration is folded into the base.
+typedef struct loom_counted_axis_t {
+  // Nonnegative distance in address units between successive offsets.
+  int64_t stride;
+  // Number of offsets, including the first.
+  int64_t count;
+} loom_counted_axis_t;
+
+// Projects coefficient*i in either direction. A singleton contributes only
+// to |inout_base| and does not need a representable terminal increment.
+bool loom_counted_range_project(const loom_counted_range_t* range,
+                                int64_t coefficient, int64_t* inout_base,
+                                loom_counted_axis_t* out_axis);
+
+// Starting with |width| consecutive units, computes the size of their union
+// over all combinations of independent axes. Reorders caller scratch by
+// physical stride. Overlap is allowed, gaps and overflow are not.
+bool loom_counted_axes_cover_interval(loom_counted_axis_t* axes,
+                                      iree_host_size_t axis_count,
+                                      int64_t width, int64_t* out_length);
+
 // Maps each induction value i to |width| consecutive units beginning at
 // base + coefficient*i, where width is positive. Succeeds when they cover
 // one interval exactly once, in either direction. The result is its lowest
