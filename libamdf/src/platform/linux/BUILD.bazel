@@ -222,6 +222,7 @@ amdf_cc_test(
     name = "host_memory_test",
     srcs = ["host_memory_test.cc"],
     linkopts = [
+        "-Wl,--wrap=madvise",
         "-Wl,--wrap=mmap",
         "-Wl,--wrap=munmap",
         "-Wl,--wrap=close",
