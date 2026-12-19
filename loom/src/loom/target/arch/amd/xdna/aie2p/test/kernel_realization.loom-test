@@ -378,6 +378,94 @@ CHECK-COUNT-2: *direction = global_to_workgroup*
 
 // RUN: with-checks pass target=amd.xdna.aie2p:amd.xdna.strix.17f0_10 aie2p-realize-kernel
 
+// Even an output inside the input panel cannot change any iteration's read.
+// The later loop completely overwrites the output before publication.
+kernel.def @reduce_then_broadcast() {
+  %unit = index.constant 1 : index
+  kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%unit, %unit, %unit) : index
+} launch(%input: buffer, %output: buffer) {
+  %base = index.constant 0 : offset
+  %source = buffer.view %input[%base] : buffer -> view<4x8xi32>
+  %result = buffer.view %output[%base] : buffer -> view<4xi32>
+  %begin = index.constant 0 : index
+  %step = index.constant 1 : index
+  %rows = index.constant 4 : index
+  %columns = index.constant 8 : index
+  %seed = scalar.constant 0 : i32
+  %sum = scf.for %row = [%begin to %rows step %step](%total = %seed : i32) -> (i32) {
+    %next = scf.for %column = [%begin to %columns step %step](%partial = %total : i32) -> (i32) {
+      %value = view.load %source[%row, %column] : view<4x8xi32> -> i32
+      %added = scalar.addi %partial, %value : i32
+      scf.yield %added : i32
+    }
+    scf.yield %next : i32
+  }
+  scf.for %row = [%begin to %rows step %step] {
+    view.store %sum, %result[%row] : i32, view<4xi32>
+  }
+  kernel.return
+}
+
+// ----
+CHECK-COUNT-1: *direction = global_to_workgroup*
+CHECK-COUNT-1: *direction = workgroup_to_global*
+
+// ====
+
+// RUN: with-checks pass target=amd.xdna.aie2p:amd.xdna.strix.17f0_10 aie2p-realize-kernel
+
+// With a one-word shift the second source load can see the conditional
+// store. Both writes must reach external memory in source order.
+kernel.def @observe_conditional_store() {
+  %unit = index.constant 1 : index
+  kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%unit, %unit, %unit) : index
+} launch(%input: buffer, %output: buffer) {
+  %base = index.constant 0 : offset
+  %source = buffer.view %input[%base] : buffer -> view<2xi32>
+  %target = buffer.view %output[%base] : buffer -> view<2xi32>
+  %value = view.load %source[0] : view<2xi32> -> i32
+  %disabled = scalar.constant 0 : i32
+  %enabled = scalar.cmpi ne, %value, %disabled : i32
+  scf.if %enabled {
+    view.store %value, %target[0] : i32, view<2xi32>
+  }
+  %observed = view.load %source[1] : view<2xi32> -> i32
+  view.store %observed, %target[1] : i32, view<2xi32>
+  kernel.return
+}
+
+// ----
+CHECK-COUNT-2: *direction = workgroup_to_global*
+
+// ====
+
+// RUN: with-checks pass target=amd.xdna.aie2p:amd.xdna.strix.17f0_10 aie2p-realize-kernel
+
+// Repeated volatile stores remain distinct even after the last input load.
+kernel.def @publish_volatile() {
+  %unit = index.constant 1 : index
+  kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%unit, %unit, %unit) : index
+} launch(%input: buffer, %output: buffer) {
+  %base = index.constant 0 : offset
+  %source = buffer.view %input[%base] : buffer -> view<1xi32>
+  %target = buffer.view %output[%base] : buffer -> view<1xi32>
+  %value = view.load %source[0] : view<1xi32> -> i32
+  %begin = index.constant 0 : index
+  %count = index.constant 4 : index
+  %step = index.constant 1 : index
+  scf.for %i = [%begin to %count step %step] {
+    view.store<volatile> %value, %target[0] : i32, view<1xi32>
+  }
+  kernel.return
+}
+
+// ----
+CHECK-COUNT-2: *channel.acquire<mutable>*
+
+// ====
+
+// RUN: with-checks pass target=amd.xdna.aie2p:amd.xdna.strix.17f0_10 aie2p-realize-kernel
+
 // Shifted bindings could make one iteration observe the previous store.
 // Even a full overwrite must refresh both records on the coherent path.
 kernel.def @copy_may_alias() {
