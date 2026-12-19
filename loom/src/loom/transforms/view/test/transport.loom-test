@@ -537,19 +537,18 @@ func.def @recover_view(%input: buffer, %accept: i1) -> (i32) {
 func.def @recover_view(%input: buffer, %accept: i1) -> (i32) {
   %start = index.constant 0 : offset
   %next = index.constant 4 : offset
-  %item = scf.try -> (view<1xi32>) {
+  %item_offset = scf.try -> (offset) {
     %accepted_offset = scf.if %accept -> (offset) {
       scf.yield %start : offset
     } else {
       %bad = error.constant<not_found> : error
       scf.throw %bad : error
     }
-    %accepted = buffer.view %input[%accepted_offset] : buffer -> view<1xi32>
-    scf.yield %accepted : view<1xi32>
+    scf.yield %accepted_offset : offset
   } catch(%bad: error) {
-    %second = buffer.view %input[%next] : buffer -> view<1xi32>
-    scf.yield %second : view<1xi32>
+    scf.yield %next : offset
   }
+  %item = buffer.view %input[%item_offset] : buffer -> view<1xi32>
   %value = view.load %item[0] : view<1xi32> -> i32
   func.return %value : i32
 }

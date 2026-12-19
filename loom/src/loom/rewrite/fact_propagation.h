@@ -87,18 +87,14 @@ iree_status_t loom_rewriter_relocate_fact_block(loom_rewriter_t* rewriter,
                                                 loom_block_t* source,
                                                 loom_block_t* target);
 
-// Returns whether inference owns a loop or region-branch summary.
-bool loom_rewriter_op_summarizes_nested_regions(const loom_op_vtable_t* vtable);
-
 // Transfers retained pending-summary ownership after an operation moves.
 // Called by subtree recording before recording the moved descendants.
 iree_status_t loom_rewriter_refresh_fact_summary_parent(
     loom_rewriter_t* rewriter, loom_op_t* op);
 
-// Returns whether every summarized region has its required terminator.
+// Returns whether each present region of a summary has a completed exit.
 bool loom_rewriter_nested_region_summary_is_ready(
-    const loom_rewriter_t* rewriter, loom_op_t* op,
-    const loom_op_vtable_t* vtable);
+    const loom_op_t* op, const loom_op_vtable_t* vtable);
 
 // Recomputes direct result facts and records semantic fact changes. The
 // caller owns scheduling users and enclosing summaries.

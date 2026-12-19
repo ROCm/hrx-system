@@ -904,11 +904,24 @@ static inline loom_op_t* loom_region_normal_terminator(
                                       loom_region_const_entry_block(region));
 }
 
+// A region shell under construction has no exit yet. Either a local or
+// nonlocal terminator completes a single-block region.
+static inline bool loom_single_block_region_is_terminated(
+    const loom_region_t* region) {
+  if (!region || region->block_count != 1) {
+    return false;
+  }
+  const loom_op_t* exit = loom_region_const_entry_block(region)->last_op;
+  return exit && iree_any_bit_set(exit->traits, LOOM_TRAIT_TERMINATOR);
+}
+
 // Returns the local result producer in the given slot of a verified owner.
 static inline loom_op_t* loom_op_region_result_yield(
     const loom_op_vtable_t* vtable, const loom_op_t* op, uint8_t region_index) {
+  // Slots beyond the fixed prefix share the last, variadic descriptor.
   const loom_region_descriptor_t* descriptor =
-      loom_op_vtable_region_descriptor(vtable, region_index);
+      &vtable->region_descriptors[iree_min(region_index,
+                                           vtable->region_count - 1)];
   if (!iree_any_bit_set(descriptor->flags, LOOM_REGION_YIELDS_RESULTS)) {
     return NULL;
   }

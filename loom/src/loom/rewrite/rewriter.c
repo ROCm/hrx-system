@@ -178,7 +178,7 @@ static iree_status_t loom_rewriter_on_op_finalized(void* user_data,
       return loom_value_fact_table_compute_op_summary(
           rewriter->fact_table, rewriter->module, op, NULL);
     }
-    if (!loom_rewriter_nested_region_summary_is_ready(rewriter, op, vtable)) {
+    if (!loom_rewriter_nested_region_summary_is_ready(op, vtable)) {
       return iree_ok_status();
     }
   }

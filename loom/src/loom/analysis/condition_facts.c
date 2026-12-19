@@ -954,8 +954,15 @@ static iree_status_t loom_condition_query_selection(
           loom_region_branch_region_truth(branch, i);
       const loom_op_t* yield =
           loom_region_branch_region_terminator(module, branch, i);
-      // Rewriters may expose a region shell before publishing its yield.
-      if (truth == LOOM_REGION_BRANCH_TRUTH_UNKNOWN || !yield) {
+      if (!yield) {
+        // Taking a nonlocal exit cannot produce the queried result. A
+        // partially built arm might still receive a yield from the rewriter.
+        if (loom_single_block_region_is_terminated(loom_op_regions(op)[i])) {
+          continue;
+        }
+        return iree_ok_status();
+      }
+      if (truth == LOOM_REGION_BRANCH_TRUTH_UNKNOWN) {
         return iree_ok_status();
       }
       const bool selected_truth = truth == LOOM_REGION_BRANCH_TRUTH_TRUE;
