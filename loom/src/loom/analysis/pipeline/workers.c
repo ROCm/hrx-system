@@ -739,6 +739,57 @@ static bool loom_pipeline_transport_recurrence(
   return true;
 }
 
+// A selected limit can cover the same prefix of every row. The exact
+// enclosing induction advances the origin independently of that limit,
+// even when the longest prefix fills a whole row.
+static bool loom_pipeline_transport_prefix(
+    const loom_pipeline_worker_t* worker,
+    const loom_value_fact_cfg_region_t* structure, uint16_t selection,
+    const loom_symbolic_term_t* const* terms, uint32_t count,
+    loom_pipeline_transport_phase_t* phase,
+    loom_pipeline_transport_window_t* window) {
+  const uint16_t prefix = phase->scope;
+  const uint16_t rows = structure->loops.loops[prefix].parent_loop_index;
+  if (structure->loops.loop_count !=
+      1u + (selection != LOOM_CFG_LOOP_NEST_NONE) + (rows != selection)) {
+    return false;
+  }
+  if (rows == selection) {
+    // A wrap derived from the variable induction itself need not reach
+    // the last window. Only an exact outer loop visits every row.
+    return !count ||
+           (loom_pipeline_transport_recurrence(worker, structure, prefix, terms,
+                                               count, phase, window) &&
+            !window->count);
+  }
+  if (count != 2 || rows == LOOM_CFG_LOOP_NEST_NONE ||
+      structure->loops.loops[rows].parent_loop_index != selection ||
+      !loom_cfg_execution_count_is_exact(
+          &worker->execution_counts,
+          structure->loops.loops[rows].header_index)) {
+    return false;
+  }
+  const loom_value_id_t induction = structure->inductions[rows].value;
+  const uint32_t outer = terms[0]->value_id == induction ? 0 : 1;
+  loom_pipeline_transport_phase_t row = {
+      .transfers = worker->loop_trip_bounds[rows],
+      .base_byte_offset = phase->base_byte_offset};
+  if (terms[outer]->value_id != induction ||
+      !loom_pipeline_transport_recurrence(worker, structure, rows,
+                                          &terms[outer], 1, &row, window)) {
+    return false;
+  }
+  phase->base_byte_offset = row.base_byte_offset;
+  if (!loom_pipeline_transport_recurrence(
+          worker, structure, prefix, &terms[1 - outer], 1, phase, window) ||
+      window->count || phase->period != worker->loop_trip_bounds[prefix]) {
+    return false;
+  }
+  *window = (loom_pipeline_transport_window_t){
+      .periods = 1, .count = row.period, .byte_stride = row.byte_stride};
+  return true;
+}
+
 // Separates the finite recurrence from scalar captures that remain fixed for
 // the entire invocation. Capture ordinals survive worker cloning and pruning.
 static iree_status_t loom_pipeline_transport_address(
@@ -788,9 +839,16 @@ static iree_status_t loom_pipeline_transport_address(
   phase->base_byte_offset = offset->constant;
   phase->period = phase->transfers;
   loom_pipeline_transport_window_t window = {0};
-  if (count &&
-      !loom_pipeline_transport_recurrence(worker, structure, phase->scope,
-                                          terms, count, phase, &window)) {
+  if (indexed && indexed->limit.width) {
+    const uint16_t selection = loom_cfg_loop_nest_innermost(
+        &structure->loops, indexed->load->parent_block->region_index);
+    if (!loom_pipeline_transport_prefix(worker, structure, selection, terms,
+                                        count, phase, &window)) {
+      return iree_ok_status();
+    }
+  } else if (count && !loom_pipeline_transport_recurrence(
+                          worker, structure, phase->scope, terms, count, phase,
+                          &window)) {
     return iree_ok_status();
   }
   if (window.count) {
@@ -1039,8 +1097,8 @@ static iree_status_t loom_pipeline_transport_field(
 // Exact divisibility is needed to translate the exclusive limit directly.
 static iree_status_t loom_pipeline_transport_limit(
     loom_pipeline_worker_t* worker,
-    const loom_value_fact_induction_t* induction, uint64_t* out_step,
-    loom_value_id_t* out_source) {
+    const loom_value_fact_induction_t* induction,
+    loom_pipeline_indexed_transport_t* indexed, loom_value_id_t* out_source) {
   int64_t start, step;
   if (induction->update != LOOM_VALUE_FACT_INDUCTION_UPDATE_ADDITIVE ||
       induction->flags ||
@@ -1058,20 +1116,39 @@ static iree_status_t loom_pipeline_transport_limit(
       step <= 0) {
     return iree_ok_status();
   }
-  const loom_value_facts_t facts =
+  loom_value_facts_t facts =
       loom_value_fact_table_lookup(&worker->facts, induction->bound.value);
+  loom_symbolic_expr_context_t* context =
+      worker->asynchronous.movement.view_regions.expression_context;
+  loom_symbolic_expr_t limit;
+  IREE_RETURN_IF_ERROR(
+      loom_symbolic_expr_from_value(context, induction->bound.value, &limit));
+  if (!loom_symbolic_expr_is_linear(&limit) || limit.constant ||
+      limit.term_count != 1 || limit.terms[0].coefficient != 1) {
+    return iree_ok_status();
+  }
+  loom_value_id_t source = limit.terms[0].value_id;
+  loom_symbolic_expr_summary_t summary;
+  if (loom_symbolic_expr_context_try_lookup_summary(context, source,
+                                                    &summary) &&
+      summary.projection) {
+    // Dividing a total length into equal rows changes the unit of the
+    // bound. Prove divisibility on the original count, before truncation.
+    const loom_symbolic_projection_t* projection = summary.projection;
+    if (projection->scale != 1 || projection->offset || projection->modulus ||
+        !iree_checked_mul_i64(step, projection->divisor, &step)) {
+      return iree_ok_status();
+    }
+    source = projection->value_id;
+    facts = loom_value_fact_table_lookup(&worker->facts,
+                                         projection->relation_value_id);
+  }
   if (facts.range_lo < step || facts.known_divisor % step) {
     return iree_ok_status();
   }
-  loom_symbolic_expr_t limit;
-  IREE_RETURN_IF_ERROR(loom_symbolic_expr_from_value(
-      worker->asynchronous.movement.view_regions.expression_context,
-      induction->bound.value, &limit));
-  if (loom_symbolic_expr_is_linear(&limit) && !limit.constant &&
-      limit.term_count == 1 && limit.terms[0].coefficient == 1) {
-    *out_step = (uint64_t)step;
-    *out_source = limit.terms[0].value_id;
-  }
+  indexed->step = (uint64_t)step;
+  indexed->limit_multiple = (uint64_t)facts.known_divisor;
+  *out_source = source;
   return iree_ok_status();
 }
 
@@ -1173,14 +1250,12 @@ static iree_status_t loom_pipeline_indexed_transport(
     if (second->parent_block != load->parent_block ||
         inner == LOOM_CFG_LOOP_NEST_NONE || inner == scope ||
         worker->execution_counts.path !=
-            LOOM_CFG_EXECUTION_PATH_VARIABLE_TRIPS ||
-        structure->loops.loop_count !=
-            (scope == LOOM_CFG_LOOP_NEST_NONE ? 1 : 2)) {
+            LOOM_CFG_EXECUTION_PATH_VARIABLE_TRIPS) {
       return iree_ok_status();
     }
     loom_value_id_t source = LOOM_VALUE_ID_INVALID;
     IREE_RETURN_IF_ERROR(loom_pipeline_transport_limit(
-        worker, &structure->inductions[inner], &indexed.step, &source));
+        worker, &structure->inductions[inner], &indexed, &source));
     if (source == loom_view_load_result(load)) {
       const loom_op_t* first = load;
       load = second;
@@ -1350,7 +1425,7 @@ static iree_status_t loom_pipeline_worker_transport(
         // Repeated reads and forwarding can share one stable source.
         worker->transport.streams = streams;
         worker->transport.stream_count = stream_count;
-      } else if (indexed->segments == 1 && !indexed->phase.window) {
+      } else if (indexed->segments == 1) {
         // A single displacement translates the complete output. Distinct
         // segments can overlap even when each is internally disjoint.
         worker->transport.output = &indexed->phase;

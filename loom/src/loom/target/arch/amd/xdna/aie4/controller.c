@@ -791,8 +791,8 @@ static iree_status_t loom_aie4_prepare_fifo(
                                         : segmented ? LOOM_AIE4_INDEX_SEGMENTS
                                                     : LOOM_AIE4_INDEX_ORIGIN;
     const iree_string_view_t reason = loom_aie4_plan_index(
-        family, op, shim, external, length, period, binding_stride, records,
-        kind, &fifo->transfer.shim, &fifo->index);
+        request->module, family, op, shim, external, length, period,
+        binding_stride, records, kind, &fifo->transfer.shim, &fifo->index);
     if (!iree_string_view_is_empty(reason)) {
       return loom_aie4_reject(request, op, reason);
     }

@@ -35,6 +35,7 @@ static LOOM_INLINE auto slots(loom::type::pool pool) {
       buffer::view<Depth, Size>(data, {}), Index{Depth});
 }
 
+template <unsigned Rows>
 [[loom::pipeline]]
 static void select(Index row, [[loom::launch]] Records<1> choice,
                    Records<2> reads, Records<2> writes, Records<1> length) {
@@ -45,11 +46,11 @@ static void select(Index row, [[loom::launch]] Records<1> choice,
     auto a = channel::reserve(reads);
     auto b = channel::reserve(writes);
     auto count = channel::reserve(length);
-    view::store(8 * n, a.payload, 0);
+    view::store(8 * Rows * n, a.payload, 0);
     view::store(32 * n, a.payload, 1);
-    view::store(8 * n, b.payload, 0);
+    view::store(8 * Rows * n, b.payload, 0);
     view::store(32 * (4 - n), b.payload, 1);
-    view::store(n, count.payload, 0);
+    view::store(Rows * n, count.payload, 0);
     channel::publish(a.write);
     channel::publish(b.write);
     channel::publish(count.write);
@@ -57,7 +58,7 @@ static void select(Index row, [[loom::launch]] Records<1> choice,
   }
 }
 
-template <bool Read, bool Reuse = false>
+template <unsigned Rows, bool Read, bool Reuse = false>
 [[loom::pipeline]]
 static void transfer(Index row, Index origin, [[loom::launch]] Buffer data,
                      Records<2> address, Records<8> tiles) {
@@ -67,28 +68,32 @@ static void transfer(Index row, Index origin, [[loom::launch]] Buffer data,
     for (unsigned p = 0; p < (Read ? passes : 1); ++p) {
       auto words = view::load(selected.payload, 0);
       auto offset = view::load(selected.payload, 1);
-      loom::assume(loom::predicate::range(words, 8, 32) &&
-                   loom::predicate::multiple_of(words, 8));
+      loom::assume(loom::predicate::range(words, 8 * Rows, 32 * Rows) &&
+                   loom::predicate::multiple_of(words, 8 * Rows));
       loom::assume(loom::predicate::range(offset, 0, 128) &&
                    loom::predicate::multiple_of(offset, 32));
-      for (unsigned i = 0; i < words; i += 8) {
-        auto byte = loom::offset::cast(offset) + loom::offset::cast(4 * i);
-        loom::assume(loom::predicate::range(byte, 0, 224));
-        auto block =
-            buffer::view<8>(data, loom::offset::cast(origin) + byte, {});
-        if constexpr (Read) {
-          auto slot = channel::reserve(tiles);
-          auto copy =
-              dma::copy<load, scope,
-                        Reuse ? loom::cache::temporal::high_temporal : regular>(
-                  block, slot.payload);
-          dma::wait<0>(dma::group(copy));
-          channel::publish(slot.write);
-        } else {
-          auto slot = channel::acquire(tiles);
-          auto copy = dma::copy<store, scope, regular>(slot.payload, block);
-          dma::wait<0>(dma::group(copy));
-          channel::release(slot.read);
+      // Four workers own adjacent 256-byte slices of each 1 KiB row.
+      for (unsigned r = 0; r < Rows; ++r) {
+        for (unsigned i = 0; i < words / Rows; i += 8) {
+          auto byte =
+              loom::offset::cast(offset) + loom::offset::cast(1024 * r + 4 * i);
+          loom::assume(
+              loom::predicate::range(byte, 0, 1024 * (Rows - 1) + 224));
+          auto block =
+              buffer::view<8>(data, loom::offset::cast(origin) + byte, {});
+          if constexpr (Read) {
+            auto slot = channel::reserve(tiles);
+            auto copy = dma::copy<load, scope,
+                                  Reuse ? loom::cache::temporal::high_temporal
+                                        : regular>(block, slot.payload);
+            dma::wait<0>(dma::group(copy));
+            channel::publish(slot.write);
+          } else {
+            auto slot = channel::acquire(tiles);
+            auto copy = dma::copy<store, scope, regular>(slot.payload, block);
+            dma::wait<0>(dma::group(copy));
+            channel::release(slot.read);
+          }
         }
       }
     }
@@ -96,11 +101,12 @@ static void transfer(Index row, Index origin, [[loom::launch]] Buffer data,
   }
 }
 
+template <unsigned Rows>
 static void repeat(Records<1> length, Records<8> input, Records<8> output) {
   auto count = channel::acquire(length);
   unsigned n = view::load(count.payload, 0);
   channel::release(count.read);
-  loom::assume(loom::predicate::range(n, 1, 4));
+  loom::assume(loom::predicate::range(n, Rows, 4 * Rows));
   unsigned sum = 0;
   unsigned visits = passes * n;
   for (unsigned i = 0; i < visits; ++i) {
@@ -117,7 +123,7 @@ static void repeat(Records<1> length, Records<8> input, Records<8> output) {
   }
 }
 
-template <bool Dense>
+template <unsigned Rows, bool Dense>
 [[loom::pipeline]]
 static void stream(Index row, Index origin, [[loom::launch]] Buffer input,
                    Buffer output, Records<2> reads, Records<2> writes,
@@ -127,16 +133,17 @@ static void stream(Index row, Index origin, [[loom::launch]] Buffer input,
   auto x = slots<8, 2>(pool);
   auto y = slots<8, 2>(pool);
   auto spacing = Index{Dense ? 0 : 1};
-  pipeline::compose<transfer<true, Dense>>(row - spacing, origin, input, reads,
-                                           x);
+  pipeline::compose<transfer<Rows, true, Dense>>(row - spacing, origin, input,
+                                                 reads, x);
   [[loom::strand(Indices{Index{0}, row}, Indices{Index{1}, Index{1}},
                  Indices{Index{1}, Index{1}})]] {
-    repeat(length, x, y);
+    repeat<Rows>(length, x, y);
   }
-  pipeline::compose<transfer<false>>(row + spacing, origin, output, writes, y);
+  pipeline::compose<transfer<Rows, false>>(row + spacing, origin, output,
+                                           writes, y);
 }
 
-template <bool Dense>
+template <unsigned Rows, bool Dense>
 [[loom::pipeline]]
 static void worker(Index lane, Index row, [[loom::launch]] Buffer sizes,
                    Buffer input, Buffer output) {
@@ -156,59 +163,68 @@ static void worker(Index lane, Index row, [[loom::launch]] Buffer sizes,
     channel::publish(slot.write);
   }
   [[loom::serial]] {
-    pipeline::compose<select>(row, choice, reads, writes, length);
-    pipeline::compose<stream<Dense>>(row, lane * Index{256}, input, output,
-                                     reads, writes, length);
+    pipeline::compose<select<Rows>>(row, choice, reads, writes, length);
+    pipeline::compose<stream<Rows, Dense>>(row, lane * Index{256}, input,
+                                           output, reads, writes, length);
   }
 }
 
 // With controller-selected DMA, four compute workers share one column.
+template <unsigned Rows>
 [[loom::pipeline("kernel")]]
 void replay([[loom::launch]] Buffer sizes, Buffer input, Buffer output) {
   auto n = buffer::assume::alignment<64>(buffer::assume::noalias(sizes));
   auto x = buffer::assume::alignment<64>(buffer::assume::noalias(input));
   auto y = buffer::assume::alignment<64>(buffer::assume::noalias(output));
   [[loom::unroll]] for (Index i{0}; i < Index{4}; i = i + Index{1}) {
-    pipeline::compose<worker<true>>(i, i + Index{2}, n, x, y);
+    pipeline::compose<worker<Rows, true>>(i, i + Index{2}, n, x, y);
   }
 }
 
 // Leave the two neighbors free to run transfer loops. With a regular cache
 // policy the AIE4 shim repeats one descriptor without staging the input.
+template <unsigned Rows>
 [[loom::pipeline("kernel")]]
 void neighbors([[loom::launch]] Buffer sizes, Buffer input, Buffer output) {
   auto n = buffer::assume::alignment<64>(buffer::assume::noalias(sizes));
   auto x = buffer::assume::alignment<64>(buffer::assume::noalias(input));
   auto y = buffer::assume::alignment<64>(buffer::assume::noalias(output));
-  pipeline::compose<worker<false>>(Index{0}, Index{3}, n, x, y);
+  pipeline::compose<worker<Rows, false>>(Index{0}, Index{3}, n, x, y);
 }
 
+template <unsigned Rows>
 void prepare(Buffer sizes, Buffer input) {
   auto n = buffer::view<4>(sizes, {});
-  auto x = buffer::view<256>(input, {});
+  auto x = buffer::view<256 * Rows>(input, {});
   for (unsigned i = 0; i < 4; ++i) {
     view::store(1 + (2 + i) % 4, n, i);
   }
-  for (unsigned i = 0; i < 256; ++i) {
+  for (unsigned i = 0; i < 256 * Rows; ++i) {
     view::store(i, x, i);
   }
 }
 
-template <int Workers>
+template <unsigned Workers, unsigned Rows>
 void reference(Buffer sizes, Buffer input, Buffer output) {
   auto n = buffer::view<4>(sizes, {});
-  auto x = buffer::view<256>(input, {});
-  auto y = buffer::view<256>(output, {});
+  auto x = buffer::view<256 * Rows>(input, {});
+  auto y = buffer::view<256 * Rows>(output, {});
   for (unsigned i = 0; i < Workers; ++i) {
     auto count = view::load(n, i);
     loom::assume(loom::predicate::range(count, 1, 4));
     unsigned sum = 0;
-    for (unsigned j = 0; j < count; ++j) {
-      auto factor = (1 + j) * passes + count * (passes - 1) * passes / 2;
-      sum += factor * view::load(x, 64 * i + 8 * (count + j));
+    for (unsigned r = 0; r < Rows; ++r) {
+      for (unsigned j = 0; j < count; ++j) {
+        auto factor = (1 + r * count + j) * passes +
+                      Rows * count * (passes - 1) * passes / 2;
+        sum += factor * view::load(x, 256 * r + 64 * i + 8 * (count + j));
+      }
     }
-    for (unsigned j = 0; j < 8 * count; ++j) {
-      view::store(sum + j, y, 64 * i + 8 * (4 - count) + j);
+    for (unsigned r = 0; r < Rows; ++r) {
+      for (unsigned j = 0; j < 8 * count; ++j) {
+        view::store(sum + 8 * r * count + j, y,
+                    256 * r + 64 * i + 8 * (4 - count) + j);
+      }
     }
   }
 }
@@ -219,9 +235,21 @@ LOOM_CHECK_SCENARIO(independent_selections) {
     const auto n = check::fill<4, unsigned>(0);
     const auto x = check::fill<256, unsigned>(0);
     const auto y = check::fill<256, unsigned>(~0u);
-    check::generate<prepare>(n, x);
-    check::compare<replay, reference<4>>(n, x, y,
-                                         [&] { check::expect_bitwise(y, y); });
+    check::generate<prepare<1>>(n, x);
+    check::compare<replay<1>, reference<4, 1>>(
+        n, x, y, [&] { check::expect_bitwise(y, y); });
+  });
+}
+
+LOOM_CHECK_SCENARIO(independent_pitched_selections) {
+  check::require("hal.target.family", "family", "amd.xdna.aie4");
+  check::trial<1>([](check::ordinal, check::entropy) {
+    const auto n = check::fill<4, unsigned>(0);
+    const auto x = check::fill<512 * 256, unsigned>(0);
+    const auto y = check::fill<512 * 256, unsigned>(~0u);
+    check::generate<prepare<512>>(n, x);
+    check::compare<replay<512>, reference<4, 512>>(
+        n, x, y, [&] { check::expect_bitwise(y, y); });
   });
 }
 
@@ -230,8 +258,19 @@ LOOM_CHECK_SCENARIO(neighbor_transfers) {
     const auto n = check::fill<4, unsigned>(0);
     const auto x = check::fill<256, unsigned>(0);
     const auto y = check::fill<256, unsigned>(~0u);
-    check::generate<prepare>(n, x);
-    check::compare<neighbors, reference<1>>(
+    check::generate<prepare<1>>(n, x);
+    check::compare<neighbors<1>, reference<1, 1>>(
+        n, x, y, [&] { check::expect_bitwise(y, y); });
+  });
+}
+
+LOOM_CHECK_SCENARIO(pitched_neighbor_transfers) {
+  check::trial<1>([](check::ordinal, check::entropy) {
+    const auto n = check::fill<4, unsigned>(0);
+    const auto x = check::fill<512 * 256, unsigned>(0);
+    const auto y = check::fill<512 * 256, unsigned>(~0u);
+    check::generate<prepare<512>>(n, x);
+    check::compare<neighbors<512>, reference<1, 512>>(
         n, x, y, [&] { check::expect_bitwise(y, y); });
   });
 }

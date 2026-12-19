@@ -178,8 +178,8 @@ typedef struct loom_pipeline_transport_phase_t {
   // Number of completed transfers within each enclosing lifetime, or the
   // upper bound when an indexed transport retains a loaded limit.
   uint64_t transfers;
-  // Inner period in records. Zero denotes an affine prefix with a captured
-  // length and no address wrap. A fixed period divides the executed count.
+  // Inner period in records, or the maximum period for a loaded limit.
+  // Zero denotes an affine prefix with a captured length and no address wrap.
   uint64_t period;
   // First byte relative to the enclosing record or storage root.
   int64_t base_byte_offset;
@@ -223,6 +223,8 @@ typedef struct loom_pipeline_indexed_transport_t {
   loom_pipeline_transport_field_t limit;
   // Units in the loaded bound consumed by one FIFO record.
   uint64_t step;
+  // Proven divisor of the loaded bound. May exceed the induction step.
+  uint64_t limit_multiple;
   // Exact number of displacement fields visited by the worker.
   uint64_t segments;
   // Inclusive lower bound on the displacement in the address expression.

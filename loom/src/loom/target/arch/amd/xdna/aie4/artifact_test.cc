@@ -1835,13 +1835,17 @@ TEST_F(ControllerTest, RejectsUnrepresentableOrConflictingFifos) {
   };
   const std::string pair = "program.group 2\n" + run;
   const std::string next = "program.run @tile, 0, 3\n";
-  const auto segments = [&run](uint64_t extent = 1056) {
+  const auto segments = [&run](uint64_t extent = 1056, uint32_t period = 2) {
     return run +
            "fifo.load.segments 0, 0, 0, 16 {capacity = 2, free_lock = 0, "
-           "period = 2, tile_stride = 16, binding_stride = 16, "
+           "period = " +
+           std::to_string(period) +
+           ", tile_stride = 16, binding_stride = 16, "
            "value_column = 1, value_row = 2, value_extent = " +
            std::to_string(extent) + ", value_stride = 8, ";
   };
+  const std::string lengths =
+      "records = 4096, value_offset = 0, words_offset = 4, words_stride = 8, ";
   const std::string selected =
       " 1, 0, 0, 16 {capacity = 1, free_lock = 0, records = 8, period = 4, "
       "tile_stride = 16, binding_stride = 16, value_column = 0, value_row = 3, "
@@ -1907,6 +1911,15 @@ TEST_F(ControllerTest, RejectsUnrepresentableOrConflictingFifos) {
                         "words_stride = 2}\n",
            segments() + "records = 8, value_offset = 0, words_offset = 131052, "
                         "words_stride = 8}\n",
+           // Incomplete selectors, a partial row, and a four-byte shortfall
+           // even at the smallest live count (4096 words in 16 rows).
+           segments() + "records = 8, value_offset = 0, window_count = 2, "
+                        "window_stride = 64}\n",
+           segments(65536, 2048) + lengths + "window_count = 16}\n",
+           segments(65536, 2048) + lengths +
+               "window_count = 3, window_stride = 4096}\n",
+           segments(15 * 4096 + 1020, 2048) + lengths +
+               "window_count = 16, window_stride = 4096}\n",
            window + "window_stride = 64, word_d0_wrap = 2, word_d1_step = 8}\n",
            window + "window_count = 3, window_periods = 2}\n",
            window +
