@@ -40,8 +40,11 @@ class FileModuleTest : public CtsTestBase<> {
         iree_make_byte_span(invocation_storage_.data(),
                             invocation_storage_.size()),
         &invocation_));
+    iree_vm_error_t* raised = nullptr;
     IREE_ASSERT_OK(iree_vm_process_create(program_, invocation_, {},
-                                          iree_allocator_system(), &process_));
+                                          iree_allocator_system(), &process_,
+                                          &raised));
+    EXPECT_EQ(raised, nullptr);
   }
 
   void DropModule() {
@@ -120,9 +123,11 @@ class FileModuleTest : public CtsTestBase<> {
     IREE_RETURN_IF_ERROR(iree_vm_process_lookup_function(
         process_, IREE_SV("experimental.hal.file"), name, &function));
     iree_vm_variant_t result = {};
+    iree_vm_error_t* raised = nullptr;
     iree_status_t status = iree_vm_invoke(
         invocation_, function, iree_vm_variant_span_from_array(arguments),
-        {&result, 1});
+        {&result, 1}, &raised);
+    EXPECT_EQ(raised, nullptr);
     if (iree_status_is_ok(status)) {
       status = iree_hal_fence_ptr_from_variant_move(&types_, &result,
                                                     out_completion);

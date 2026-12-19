@@ -120,9 +120,8 @@ TEST_F(CxxProviderTest, ExplicitAndInferredProvidersExecuteThroughVm) {
     iree_vm_function_t function = {};
     IREE_ASSERT_OK(loom_runtime_program_lookup(program, roots[i], &function));
     iree_vm_variant_t result = {};
-    IREE_ASSERT_OK(iree_vm_invoke(loom_runtime_program_invocation(program),
-                                  function, iree_vm_variant_span_empty(),
-                                  {&result, 1}));
+    IREE_ASSERT_OK(loom_runtime_program_invoke(
+        program, function, iree_vm_variant_span_empty(), {&result, 1}));
     int32_t value = 0;
     IREE_ASSERT_OK(iree_vm_i32_from_variant(result, &value));
     EXPECT_EQ(value, i == 0 ? 42 : 7);

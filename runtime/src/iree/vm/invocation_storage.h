@@ -115,7 +115,8 @@ void iree_vm_invocation_unwind_to(iree_vm_invocation_t* invocation,
 // Validates public span storage without changing invocation or caller bytes.
 iree_status_t iree_vm_invocation_validate_boundary(
     const iree_vm_invocation_t* invocation, iree_vm_variant_span_t arguments,
-    iree_vm_variant_span_t results, iree_byte_span_t outcome_storage);
+    iree_vm_variant_span_t results, iree_byte_span_t outcome_storage,
+    iree_vm_error_t** out_raise);
 
 // Releases all valid carriers in a well-formed public argument span.
 void iree_vm_invocation_consume_arguments(iree_vm_variant_span_t arguments);
@@ -147,10 +148,21 @@ iree_status_t iree_vm_invocation_drive_start(
 iree_status_t iree_vm_invocation_drive_resume(
     iree_vm_invocation_t* invocation, iree_vm_execution_outcome_t* out_outcome);
 
-// Atomically closes an uncancelled operation. NONE means completion won;
-// otherwise the returned cancellation reason won.
-iree_vm_cancel_reason_t iree_vm_invocation_claim_completion(
+// Reconstitutes the durable packet for a resumed call or initializer.
+iree_vm_call_packet_t iree_vm_invocation_root_packet(
     iree_vm_invocation_t* invocation);
+
+// Validates staged results before publication. Returns the nonempty designated
+// cause's slot through |out_raised_ref| or NULL for ordinary completion.
+iree_status_t iree_vm_invocation_validate_root_results(
+    iree_vm_invocation_t* invocation, const iree_vm_call_packet_t* packet,
+    iree_vm_ref_t** out_raised_ref);
+
+// Atomically claims completion and moves the validated cause to the host.
+// Cancellation leaves every staged owner in place for abort.
+iree_status_t iree_vm_invocation_claim_completion(
+    iree_vm_invocation_t* invocation, iree_vm_ref_t* raised_ref,
+    iree_vm_error_t** out_raise);
 
 // Releases root ownership and returns an already closed operation to idle.
 void iree_vm_invocation_finish(iree_vm_invocation_t* invocation);

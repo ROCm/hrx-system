@@ -79,9 +79,11 @@ void InvokeAddLike(iree_vm_invocation_t* invocation,
   };
   std::array<iree_vm_variant_t, 1> results = {iree_vm_variant_empty()};
   iree_vm_execution_outcome_t outcome = IREE_VM_EXECUTION_OUTCOME_SUSPENDED;
-  IREE_CHECK_OK(
-      iree_vm_invocation_start(invocation, function, MakeVariantSpan(arguments),
-                               MakeVariantSpan(results), {}, &outcome));
+  iree_vm_error_t* raised = nullptr;
+  IREE_CHECK_OK(iree_vm_invocation_start(
+      invocation, function, MakeVariantSpan(arguments),
+      MakeVariantSpan(results), {}, &outcome, &raised));
+  IREE_VM_FUZZ_CHECK(raised == nullptr);
   IREE_VM_FUZZ_CHECK(outcome == IREE_VM_EXECUTION_OUTCOME_COMPLETED);
   IREE_VM_FUZZ_CHECK(iree_vm_variant_is_empty(arguments[0]));
   IREE_VM_FUZZ_CHECK(iree_vm_variant_is_empty(arguments[1]));
@@ -99,19 +101,23 @@ void InvokeYieldingI32(iree_vm_invocation_t* invocation,
   };
   std::array<iree_vm_variant_t, 1> second_results = first_results;
   iree_vm_execution_outcome_t outcome = IREE_VM_EXECUTION_OUTCOME_COMPLETED;
-  IREE_CHECK_OK(
-      iree_vm_invocation_start(invocation, function, MakeVariantSpan(arguments),
-                               MakeVariantSpan(first_results), {}, &outcome));
+  iree_vm_error_t* raised = nullptr;
+  IREE_CHECK_OK(iree_vm_invocation_start(
+      invocation, function, MakeVariantSpan(arguments),
+      MakeVariantSpan(first_results), {}, &outcome, &raised));
+  IREE_VM_FUZZ_CHECK(raised == nullptr);
   IREE_VM_FUZZ_CHECK(outcome == IREE_VM_EXECUTION_OUTCOME_SUSPENDED);
   IREE_VM_FUZZ_CHECK(iree_vm_variant_is_empty(arguments[0]));
   IREE_CHECK_OK(iree_vm_invocation_resume(
-      invocation, MakeVariantSpan(first_results), &outcome));
+      invocation, MakeVariantSpan(first_results), &outcome, &raised));
+  IREE_VM_FUZZ_CHECK(raised == nullptr);
   IREE_VM_FUZZ_CHECK(outcome == IREE_VM_EXECUTION_OUTCOME_SUSPENDED);
   iree_vm_variant_span_t terminal_results =
       change_result_storage ? MakeVariantSpan(second_results)
                             : MakeVariantSpan(first_results);
-  IREE_CHECK_OK(
-      iree_vm_invocation_resume(invocation, terminal_results, &outcome));
+  IREE_CHECK_OK(iree_vm_invocation_resume(invocation, terminal_results,
+                                          &outcome, &raised));
+  IREE_VM_FUZZ_CHECK(raised == nullptr);
   IREE_VM_FUZZ_CHECK(outcome == IREE_VM_EXECUTION_OUTCOME_COMPLETED);
   IREE_VM_FUZZ_CHECK(static_cast<uint32_t>(ReadI32(terminal_results.data[0])) ==
                      value + 1);
@@ -126,9 +132,11 @@ void InvokeFunctionRoundTrip(iree_vm_invocation_t* invocation,
       iree_vm_variant_empty(),
   };
   iree_vm_execution_outcome_t outcome = IREE_VM_EXECUTION_OUTCOME_SUSPENDED;
+  iree_vm_error_t* raised = nullptr;
   IREE_CHECK_OK(iree_vm_invocation_start(
       invocation, return_function, iree_vm_variant_span_empty(),
-      MakeVariantSpan(function_results), {}, &outcome));
+      MakeVariantSpan(function_results), {}, &outcome, &raised));
+  IREE_VM_FUZZ_CHECK(raised == nullptr);
   iree_vm_function_ref_t function_ref = iree_vm_function_ref_null();
   IREE_CHECK_OK(
       iree_vm_function_ref_from_variant(function_results[0], &function_ref));
@@ -144,7 +152,8 @@ void InvokeFunctionRoundTrip(iree_vm_invocation_t* invocation,
   std::array<iree_vm_variant_t, 1> results = {iree_vm_variant_empty()};
   IREE_CHECK_OK(iree_vm_invocation_start(
       invocation, call_function, MakeVariantSpan(arguments),
-      MakeVariantSpan(results), {}, &outcome));
+      MakeVariantSpan(results), {}, &outcome, &raised));
+  IREE_VM_FUZZ_CHECK(raised == nullptr);
   IREE_VM_FUZZ_CHECK(static_cast<uint32_t>(ReadI32(results[0])) == lhs + rhs);
   InvokeAddLike(invocation, rebound_function, lhs, rhs);
 }
@@ -161,13 +170,16 @@ void InvokeRefRoundTrip(iree_vm_invocation_t* invocation,
   };
   std::array<iree_vm_variant_t, 1> results = {iree_vm_variant_empty()};
   iree_vm_execution_outcome_t outcome = IREE_VM_EXECUTION_OUTCOME_SUSPENDED;
-  IREE_CHECK_OK(
-      iree_vm_invocation_start(invocation, function, MakeVariantSpan(arguments),
-                               MakeVariantSpan(results), {}, &outcome));
+  iree_vm_error_t* raised = nullptr;
+  IREE_CHECK_OK(iree_vm_invocation_start(
+      invocation, function, MakeVariantSpan(arguments),
+      MakeVariantSpan(results), {}, &outcome, &raised));
+  IREE_VM_FUZZ_CHECK(raised == nullptr);
   if (may_yield) {
     IREE_VM_FUZZ_CHECK(outcome == IREE_VM_EXECUTION_OUTCOME_SUSPENDED);
     IREE_CHECK_OK(iree_vm_invocation_resume(
-        invocation, MakeVariantSpan(results), &outcome));
+        invocation, MakeVariantSpan(results), &outcome, &raised));
+    IREE_VM_FUZZ_CHECK(raised == nullptr);
   }
   IREE_VM_FUZZ_CHECK(outcome == IREE_VM_EXECUTION_OUTCOME_COMPLETED);
   IREE_VM_FUZZ_CHECK(iree_vm_variant_ref_isa(
@@ -192,16 +204,19 @@ void InvokeCancelledRef(iree_vm_invocation_t* invocation,
   };
   const iree_vm_variant_t original_result = results[0];
   iree_vm_execution_outcome_t outcome = IREE_VM_EXECUTION_OUTCOME_COMPLETED;
-  IREE_CHECK_OK(
-      iree_vm_invocation_start(invocation, function, MakeVariantSpan(arguments),
-                               MakeVariantSpan(results), {}, &outcome));
+  iree_vm_error_t* raised = nullptr;
+  IREE_CHECK_OK(iree_vm_invocation_start(
+      invocation, function, MakeVariantSpan(arguments),
+      MakeVariantSpan(results), {}, &outcome, &raised));
+  IREE_VM_FUZZ_CHECK(raised == nullptr);
   IREE_VM_FUZZ_CHECK(outcome == IREE_VM_EXECUTION_OUTCOME_SUSPENDED);
   IREE_VM_FUZZ_CHECK(iree_vm_invocation_request_cancel(invocation, reason));
-  iree_status_t status =
-      iree_vm_invocation_resume(invocation, MakeVariantSpan(results), &outcome);
+  iree_status_t status = iree_vm_invocation_resume(
+      invocation, MakeVariantSpan(results), &outcome, &raised);
   CheckStatusCode(status, reason == IREE_VM_CANCEL_REASON_DEADLINE_EXCEEDED
                               ? IREE_STATUS_DEADLINE_EXCEEDED
                               : IREE_STATUS_CANCELLED);
+  IREE_VM_FUZZ_CHECK(raised == nullptr);
   IREE_VM_FUZZ_CHECK(outcome == IREE_VM_EXECUTION_OUTCOME_SUSPENDED);
   IREE_VM_FUZZ_CHECK(results[0].payload == original_result.payload);
   IREE_VM_FUZZ_CHECK(results[0].metadata == original_result.metadata);
@@ -226,9 +241,11 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
       iree_make_byte_span(invocation_storage.data(), invocation_storage.size()),
       &invocation));
   iree_vm_process_create_outcome_t process_outcome = {};
+  iree_vm_error_t* raised = nullptr;
   IREE_CHECK_OK(iree_vm_process_create_start(
       program, invocation, iree_vm_variant_span_empty(), {},
-      iree_allocator_system(), &process_outcome));
+      iree_allocator_system(), &process_outcome, &raised));
+  IREE_VM_FUZZ_CHECK(raised == nullptr);
   IREE_VM_FUZZ_CHECK(process_outcome.execution_outcome ==
                      IREE_VM_EXECUTION_OUTCOME_COMPLETED);
   iree_vm_process_t* process = process_outcome.process;

@@ -48,9 +48,13 @@ iree_status_t InitializeBenchmarkContext(BenchmarkContext* context) {
         kInvocationStorageSize, iree_allocator_system(), &context->invocation);
   }
   if (iree_status_is_ok(status)) {
-    status = iree_vm_process_create(context->program, context->invocation,
-                                    iree_vm_variant_span_empty(),
-                                    iree_allocator_system(), &context->process);
+    iree_vm_error_t* raised = nullptr;
+    status = iree_vm_process_create(
+        context->program, context->invocation, iree_vm_variant_span_empty(),
+        iree_allocator_system(), &context->process, &raised);
+    if (iree_status_is_ok(status) && raised) {
+      status = iree_vm_error_consume_status(raised);
+    }
   }
   if (iree_status_is_ok(status)) {
     status = iree_vm_process_lookup_function(
@@ -71,8 +75,11 @@ iree_status_t InvokeLaunchConfig(iree_vm_invocation_t* invocation,
       iree_vm_variant_from_i32((int32_t)row_count),
       iree_vm_variant_from_bf16_bits(0x4000),
   };
-  return iree_vm_invoke(invocation, function,
-                        iree_vm_variant_span_from_array(arguments), results);
+  iree_vm_error_t* raised = nullptr;
+  IREE_RETURN_IF_ERROR(iree_vm_invoke(
+      invocation, function, iree_vm_variant_span_from_array(arguments), results,
+      &raised));
+  return raised ? iree_vm_error_consume_status(raised) : iree_ok_status();
 }
 
 IREE_ATTRIBUTE_NOINLINE iree_status_t

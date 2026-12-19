@@ -1457,9 +1457,9 @@ static iree_status_t loom_serve_speech_generator_prepare_work(
       iree_vm_buffer_variant_from_ptr_borrowed(&model->control.vm_types,
                                                invocation->state)};
   iree_vm_variant_t results[3] = {0};
-  iree_status_t status = iree_vm_invoke(
-      loom_runtime_program_invocation(model->control.program),
-      model->control.prepare_work, iree_vm_variant_span_from_array(arguments),
+  iree_status_t status = loom_runtime_program_invoke(
+      model->control.program, model->control.prepare_work,
+      iree_vm_variant_span_from_array(arguments),
       iree_vm_variant_span_from_array(results));
   iree_vm_buffer_t* work = NULL;
   int64_t units = 0;
@@ -1551,11 +1551,10 @@ static iree_status_t loom_serve_speech_generator_prepare_batch(
       iree_vm_buffer_variant_from_ptr_move(&model->control.vm_types, &packed)};
   iree_vm_variant_t results[2] = {0};
   if (iree_status_is_ok(status)) {
-    status =
-        iree_vm_invoke(loom_runtime_program_invocation(model->control.program),
-                       model->control.prepare_batch,
-                       iree_vm_variant_span_from_array(arguments),
-                       iree_vm_variant_span_from_array(results));
+    status = loom_runtime_program_invoke(
+        model->control.program, model->control.prepare_batch,
+        iree_vm_variant_span_from_array(arguments),
+        iree_vm_variant_span_from_array(results));
   }
   if (iree_status_is_ok(status)) {
     status = iree_vm_buffer_ptr_from_variant_move(
@@ -1632,9 +1631,9 @@ static iree_status_t loom_serve_speech_generator_submit(
             loom_runtime_rows_buffer(&model->state, LOOM_RUNTIME_ROWS_STREAM)),
         iree_hal_buffer_variant_from_ptr_borrowed(&model->control.hal_types,
                                                   model->batch.buffers[1])};
-    status = iree_vm_invoke(
-        loom_runtime_program_invocation(model->control.program),
-        model->control.generate, iree_vm_variant_span_from_array(arguments),
+    status = loom_runtime_program_invoke(
+        model->control.program, model->control.generate,
+        iree_vm_variant_span_from_array(arguments),
         iree_vm_variant_span_empty());
     iree_vm_variant_span_reset(iree_vm_variant_span_from_array(arguments));
   }
@@ -1682,9 +1681,9 @@ static iree_status_t loom_serve_speech_generator_collect(
       iree_vm_buffer_variant_from_ptr_borrowed(&model->control.vm_types,
                                                model->control.feedback)};
   iree_vm_variant_t results[4] = {0};
-  iree_status_t status = iree_vm_invoke(
-      loom_runtime_program_invocation(model->control.program),
-      model->control.complete, iree_vm_variant_span_from_array(arguments),
+  iree_status_t status = loom_runtime_program_invoke(
+      model->control.program, model->control.complete,
+      iree_vm_variant_span_from_array(arguments),
       iree_vm_variant_span_from_array(results));
   int64_t values[3] = {0};
   for (iree_host_size_t i = 0;

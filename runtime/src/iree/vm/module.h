@@ -53,6 +53,9 @@ enum iree_vm_module_signature_type_kind_e {
   // Borrowed managed handle to the module-local type named by |type_ordinal|.
   // Transport may carry an owner that protects the borrow across a handoff.
   IREE_VM_MODULE_SIGNATURE_TYPE_KIND_PTR = 0x0101,
+  // Sole nullable, owning vm.error result for a deliberate raise. Its position
+  // is part of the signature. REF to the same type is ordinary program data.
+  IREE_VM_MODULE_SIGNATURE_TYPE_KIND_RAISED = 0x0102,
   // Module-local callable type named by |type_ordinal|.
   IREE_VM_MODULE_SIGNATURE_TYPE_KIND_FUNCTION = 0x0200,
   // Modifier for a contiguous borrowed range of the scalar, ref, or ptr kind.
@@ -92,8 +95,8 @@ static inline iree_vm_span_access_t iree_vm_module_signature_span_access(
 // of callable identity, independently of the physical carrier's ownership tag.
 static inline bool iree_vm_module_signature_type_kind_is_ref(
     iree_vm_module_signature_type_kind_t kind) {
-  return kind == IREE_VM_MODULE_SIGNATURE_TYPE_KIND_REF ||
-         kind == IREE_VM_MODULE_SIGNATURE_TYPE_KIND_PTR;
+  return kind >= IREE_VM_MODULE_SIGNATURE_TYPE_KIND_REF &&
+         kind <= IREE_VM_MODULE_SIGNATURE_TYPE_KIND_RAISED;
 }
 
 // Includes references nested in spans, independently of the transport bank.
@@ -104,7 +107,7 @@ static inline bool iree_vm_module_signature_type_kind_has_ref_type(
 }
 
 typedef struct iree_vm_module_signature_type_t {
-  // Scalar ID, REF, PTR, FUNCTION, or SPAN combined with its element kind.
+  // Scalar ID, REF, PTR, RAISED, FUNCTION, or SPAN with its element kind.
   iree_vm_module_signature_type_kind_t kind;
   // Module-local ref/callable ordinal, or zero for a scalar.
   uint16_t type_ordinal;

@@ -446,8 +446,11 @@ struct Execution {
         &program));
     IREE_RETURN_IF_ERROR(iree_vm_invocation_initialize(
         iree_make_byte_span(storage.data(), storage.size()), &invocation));
-    return iree_vm_process_create(
-        program, invocation, iree_vm_variant_span_empty(), allocator, &process);
+    iree_vm_error_t* raised = nullptr;
+    IREE_RETURN_IF_ERROR(iree_vm_process_create(program, invocation,
+                                                iree_vm_variant_span_empty(),
+                                                allocator, &process, &raised));
+    return raised ? iree_vm_error_consume_status(raised) : iree_ok_status();
   }
 };
 
@@ -476,11 +479,15 @@ iree_status_t Execute(iree_const_byte_span_t contents, bool borrowed_argument,
     iree_vm_ref_t owner =
         borrowed_argument ? CreateObject(&trace, 1) : iree_vm_ref_null();
     iree_vm_variant_t arguments[] = {iree_vm_variant_from_ref_borrowed(owner)};
+    iree_vm_error_t* raised = nullptr;
     iree_status_t status = iree_vm_invoke(
         execution.invocation, function,
         borrowed_argument ? iree_vm_variant_span_from_array(arguments)
                           : iree_vm_variant_span_empty(),
-        iree_vm_variant_span_empty());
+        iree_vm_variant_span_empty(), &raised);
+    if (iree_status_is_ok(status) && raised) {
+      status = iree_vm_error_consume_status(raised);
+    }
     trace.events.push_back(
         {iree_status_code_string(iree_status_code(status)), trace.live_count});
     iree_status_ignore(status);

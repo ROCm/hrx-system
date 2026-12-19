@@ -239,9 +239,13 @@ iree_status_t loom_runtime_weight_inputs_invoke(
   iree_vm_variant_t results[1] = {0};
   loom_runtime_preparation_module_begin(preparation_module, 0, NULL, 0);
   loom_runtime_weight_inputs_module_begin(inputs_module);
+  iree_vm_error_t* raised = NULL;
   iree_status_t status = iree_vm_invoke(
       invocation, function, iree_vm_variant_span_from_array(arguments),
-      iree_vm_variant_span_from_array(results));
+      iree_vm_variant_span_from_array(results), &raised);
+  if (iree_status_is_ok(status) && raised) {
+    status = iree_vm_error_consume_status(raised);
+  }
   loom_runtime_preparation_t* preparation =
       loom_runtime_preparation_module_take(preparation_module);
   *out_capture = loom_runtime_weight_inputs_module_take(inputs_module);

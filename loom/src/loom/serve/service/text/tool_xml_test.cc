@@ -68,10 +68,9 @@ class ToolXmlTest : public ::testing::Test {
         iree_vm_variant_from_i64(truncated),
     };
     iree_vm_variant_t result = iree_vm_variant_empty();
-    auto status =
-        iree_vm_invoke(loom_runtime_program_invocation(program_), parse_,
-                       iree_vm_variant_span_from_array(arguments),
-                       iree_vm_variant_span_from_ptr(&result, 1));
+    auto status = loom_runtime_program_invoke(
+        program_, parse_, iree_vm_variant_span_from_array(arguments),
+        iree_vm_variant_span_from_ptr(&result, 1));
     if (iree_status_is_ok(status)) {
       iree_vm_buffer_t* buffer = nullptr;
       status =

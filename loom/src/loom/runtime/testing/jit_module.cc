@@ -62,9 +62,13 @@ iree_status_t JitModuleTest::PrepareVm() {
       iree_make_byte_span(invocation_storage_.data(),
                           invocation_storage_.size()),
       &invocation_));
-  IREE_RETURN_IF_ERROR(iree_vm_process_create(program_, invocation_,
-                                              iree_vm_variant_span_empty(),
-                                              host_allocator_, &process_));
+  iree_vm_error_t* raised = nullptr;
+  IREE_RETURN_IF_ERROR(iree_vm_process_create(
+      program_, invocation_, iree_vm_variant_span_empty(), host_allocator_,
+      &process_, &raised));
+  if (raised) {
+    return iree_vm_error_consume_status(raised);
+  }
   return iree_vm_process_lookup_function(process_, IREE_SV("model"),
                                          IREE_SV("step"), &step_);
 }

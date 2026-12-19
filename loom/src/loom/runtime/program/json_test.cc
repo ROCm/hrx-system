@@ -35,8 +35,10 @@ class JsonTest : public ::testing::Test {
         iree_vm_program_create({module_, {}}, host_allocator_, &program_));
     IREE_ASSERT_OK(iree_vm_invocation_initialize(
         iree_make_byte_span(storage_, sizeof(storage_)), &invocation_));
+    iree_vm_error_t* raised = nullptr;
     IREE_ASSERT_OK(iree_vm_process_create(program_, invocation_, {},
-                                          host_allocator_, &process_));
+                                          host_allocator_, &process_, &raised));
+    EXPECT_EQ(raised, nullptr);
   }
   void TearDown() override {
     ResetCall();
@@ -65,8 +67,11 @@ class JsonTest : public ::testing::Test {
     iree_vm_function_t function = {};
     IREE_RETURN_IF_ERROR(iree_vm_process_lookup_function(
         process_, IREE_SV("json"), name, &function));
-    return iree_vm_invoke(invocation_, function, {arguments_, argument_count},
-                          {results_, result_count});
+    iree_vm_error_t* raised = nullptr;
+    IREE_RETURN_IF_ERROR(iree_vm_invoke(invocation_, function,
+                                        {arguments_, argument_count},
+                                        {results_, result_count}, &raised));
+    return raised ? iree_vm_error_consume_status(raised) : iree_ok_status();
   }
   iree_status_t Members(std::string_view document) {
     ResetCall();

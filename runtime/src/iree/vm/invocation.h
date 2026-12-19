@@ -7,6 +7,7 @@
 #ifndef IREE_VM_INVOCATION_H_
 #define IREE_VM_INVOCATION_H_
 
+#include "iree/vm/error.h"
 #include "iree/vm/execution.h"
 #include "iree/vm/variant.h"
 
@@ -45,37 +46,32 @@ IREE_API_EXPORT iree_status_t iree_vm_invocation_allocate(
 // invocation is ignored.
 IREE_API_EXPORT void iree_vm_invocation_free(iree_vm_invocation_t* invocation);
 
-// Starts one asynchronously driven function call. Argument and result counts
-// must exactly match |function|. Their spans must be well-formed and disjoint
-// from each other, |out_outcome|, and the invocation storage. Failure of that
-// structural boundary check consumes nothing and touches no caller storage.
+// Starts one asynchronously driven function call. |results| holds all ordinary
+// results in signature order. The designated raise has its own required
+// receiver |out_raise|. All spans, outputs and invocation storage must be
+// disjoint. Structural rejection consumes nothing and touches no storage.
 // After it succeeds, every return consumes all argument carriers. A function
 // declared as possibly yielding rejects borrowed ref arguments before module
 // entry; an actual unexpected yield fails rather than suspending with the
 // borrow.
 //
-// Result storage must contain no live owners on entry. OK+SUSPENDED leaves it
-// untouched and publishes SUSPENDED. OK+COMPLETED initializes every result,
-// transfers its owners to the caller, and publishes COMPLETED. Non-OK leaves
-// results and |out_outcome| untouched. Rejection before a new operation begins
-// preserves the prior invocation state; failure after one begins unwinds its
-// owners and returns the invocation to idle. Unwind does not roll back process
-// state or define whether the process remains meaningful after program failure.
+// Output storage must contain no live owners on entry. OK+COMPLETED either
+// publishes every ordinary result and a null raise, or transfers one error and
+// leaves |results| untouched. OK+SUSPENDED writes only |out_outcome|. Non-OK
+// leaves all outputs untouched. A terminal failure unwinds active owners and
+// returns the invocation to idle. Process state is not rolled back.
 IREE_API_EXPORT iree_status_t iree_vm_invocation_start(
     iree_vm_invocation_t* invocation, iree_vm_function_t function,
     iree_vm_variant_span_t arguments, iree_vm_variant_span_t results,
     iree_vm_invocation_wake_callback_t wake_callback,
-    iree_vm_execution_outcome_t* out_outcome);
+    iree_vm_execution_outcome_t* out_outcome, iree_vm_error_t** out_raise);
 
-// Resumes or spuriously polls one suspended function call. |results| must have
-// the exact count and may use different backing storage on every drive. It
-// contains no live owners and is touched only by OK+COMPLETED. OK+SUSPENDED
-// updates only |out_outcome|. Terminal failure leaves both outputs untouched
-// and unwinds the operation to idle. Invalid input fails before state mutation
-// or module entry and leaves the operation suspended.
+// Resumes or polls a suspended call with the same publication rules as start.
+// All output addresses can change between drives. Invalid input leaves the
+// operation suspended and enters no module.
 IREE_API_EXPORT iree_status_t iree_vm_invocation_resume(
     iree_vm_invocation_t* invocation, iree_vm_variant_span_t results,
-    iree_vm_execution_outcome_t* out_outcome);
+    iree_vm_execution_outcome_t* out_outcome, iree_vm_error_t** out_raise);
 
 // Atomically records the first valid cancellation reason for an active
 // operation and invokes its level-triggered wake callback when nonnull.

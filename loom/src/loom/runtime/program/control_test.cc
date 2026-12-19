@@ -285,9 +285,13 @@ class ControlTest
         iree_make_byte_span(invocation_storage_.data(),
                             invocation_storage_.size()),
         &invocation_));
-    IREE_RETURN_IF_ERROR(iree_vm_process_create(program_, invocation_,
-                                                iree_vm_variant_span_empty(),
-                                                host_allocator_, &process_));
+    iree_vm_error_t* raised = nullptr;
+    IREE_RETURN_IF_ERROR(iree_vm_process_create(
+        program_, invocation_, iree_vm_variant_span_empty(), host_allocator_,
+        &process_, &raised));
+    if (raised) {
+      return iree_vm_error_consume_status(raised);
+    }
     return iree_vm_process_lookup_function(process_, IREE_SV("model"),
                                            IREE_SV("step"), &step_);
   }
@@ -296,9 +300,11 @@ class ControlTest
                                iree_vm_variant_span_t arguments,
                                uint64_t* out_value) {
     iree_vm_variant_t results[1] = {};
+    iree_vm_error_t* raised = nullptr;
     iree_status_t status =
         iree_vm_invoke(invocation_, function, arguments,
-                       iree_vm_variant_span_from_array(results));
+                       iree_vm_variant_span_from_array(results), &raised);
+    EXPECT_EQ(raised, nullptr);
     iree_vm_variant_span_reset(arguments);
     int64_t value = 0;
     if (iree_status_is_ok(status)) {
@@ -805,9 +811,11 @@ TEST_P(ControlTest, SourceTimestampsFollowWorkAndPublishIndependentBanks) {
   IREE_ASSERT_OK(iree_vm_process_lookup_function(process_, IREE_SV("model"),
                                                  IREE_SV("clock"), &query));
   iree_vm_variant_t facts[2] = {};
-  IREE_ASSERT_OK(iree_vm_invoke(invocation_, query,
-                                iree_vm_variant_span_empty(),
-                                iree_vm_variant_span_from_array(facts)));
+  iree_vm_error_t* raised = nullptr;
+  IREE_ASSERT_OK(
+      iree_vm_invoke(invocation_, query, iree_vm_variant_span_empty(),
+                     iree_vm_variant_span_from_array(facts), &raised));
+  EXPECT_EQ(raised, nullptr);
   int64_t frequency = 0;
   int32_t width = 0;
   IREE_ASSERT_OK(iree_vm_i64_from_variant(facts[0], &frequency));
@@ -947,9 +955,11 @@ TEST_P(ControlTest, SourceFencesExcludeLaterWorkAndJoinExternalDependencies) {
     }
   }
   iree_vm_variant_t result = {};
-  auto status = iree_vm_invoke(invocation_, function,
-                               iree_vm_variant_span_from_array(arguments),
-                               iree_vm_variant_span_from_ptr(&result, 1));
+  iree_vm_error_t* raised = nullptr;
+  auto status = iree_vm_invoke(
+      invocation_, function, iree_vm_variant_span_from_array(arguments),
+      iree_vm_variant_span_from_ptr(&result, 1), &raised);
+  EXPECT_EQ(raised, nullptr);
   iree_vm_variant_span_reset(iree_vm_variant_span_from_array(arguments));
   if (iree_status_is_ok(status)) {
     status = iree_hal_fence_ptr_from_variant_move(&types_, &result, &produced_);
@@ -982,11 +992,13 @@ TEST_P(ControlTest, FutureWorkFenceIsRejectedWithoutAdvancingTheTimeline) {
   for (int64_t value : {int64_t{1}, int64_t{-1}}) {
     auto argument = iree_vm_variant_from_i64(value);
     iree_vm_variant_t result = {};
+    iree_vm_error_t* raised = nullptr;
     IREE_EXPECT_STATUS_IS(
         IREE_STATUS_OUT_OF_RANGE,
         iree_vm_invoke(invocation_, function,
                        iree_vm_variant_span_from_ptr(&argument, 1),
-                       iree_vm_variant_span_from_ptr(&result, 1)));
+                       iree_vm_variant_span_from_ptr(&result, 1), &raised));
+    EXPECT_EQ(raised, nullptr);
     iree_vm_variant_reset(&result);
     EXPECT_EQ(loom_runtime_execution_frontier(execution_).values[0], 0u);
   }
@@ -1009,9 +1021,11 @@ TEST_P(ControlTest, FailedExternalReadinessPreservesConsumerState) {
                                                  IREE_SV("join"), &join));
   auto argument =
       iree_hal_fence_variant_from_ptr_borrowed(&types_, dependency_);
+  iree_vm_error_t* raised = nullptr;
   auto status = iree_vm_invoke(invocation_, join,
                                iree_vm_variant_span_from_ptr(&argument, 1),
-                               iree_vm_variant_span_empty());
+                               iree_vm_variant_span_empty(), &raised);
+  EXPECT_EQ(raised, nullptr);
   iree_vm_variant_reset(&argument);
   IREE_ASSERT_OK(status);
   IREE_ASSERT_OK(Invoke(1, buffers_[0], &completion));

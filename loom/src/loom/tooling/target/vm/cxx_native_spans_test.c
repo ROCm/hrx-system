@@ -119,9 +119,13 @@ static iree_status_t sample_run(iree_vm_invocation_t* invocation,
   iree_vm_variant_t arguments[] = {iree_vm_variant_from_i32(count),
                                    iree_vm_variant_from_i64(base)};
   iree_vm_variant_t result = iree_vm_variant_empty();
+  iree_vm_error_t* raised = NULL;
   IREE_RETURN_IF_ERROR(iree_vm_invoke(
       invocation, function, iree_vm_variant_span_from_array(arguments),
-      (iree_vm_variant_span_t){&result, 1}));
+      (iree_vm_variant_span_t){&result, 1}, &raised));
+  if (raised) {
+    return iree_vm_error_consume_status(raised);
+  }
   int64_t actual = 0;
   iree_status_t status = iree_vm_i64_from_variant(result, &actual);
   iree_vm_variant_reset(&result);
@@ -174,9 +178,13 @@ static iree_status_t sample_test(void) {
   }
   iree_vm_process_t* process = NULL;
   if (iree_status_is_ok(status)) {
+    iree_vm_error_t* raised = NULL;
     status = iree_vm_process_create(program, invocation,
                                     iree_vm_variant_span_empty(),
-                                    iree_allocator_system(), &process);
+                                    iree_allocator_system(), &process, &raised);
+    if (iree_status_is_ok(status) && raised) {
+      status = iree_vm_error_consume_status(raised);
+    }
   }
   iree_vm_function_t function;
   if (iree_status_is_ok(status)) {

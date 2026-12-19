@@ -72,6 +72,8 @@ enum iree_vm_signature_type_kind_e {
   IREE_VM_SIGNATURE_TYPE_KIND_FUNCTION = 3u,
   // Borrowed managed handle with a canonical iree_vm_ref_type_t payload.
   IREE_VM_SIGNATURE_TYPE_KIND_PTR = 4u,
+  // Designated owning vm.error result. Its payload is the core ref descriptor.
+  IREE_VM_SIGNATURE_TYPE_KIND_RAISED = 5u,
 };
 typedef uint32_t iree_vm_signature_type_kind_t;
 
@@ -79,7 +81,8 @@ typedef uint32_t iree_vm_signature_type_kind_t;
 static inline bool iree_vm_signature_type_kind_is_ref(
     iree_vm_signature_type_kind_t kind) {
   return kind == IREE_VM_SIGNATURE_TYPE_KIND_REF ||
-         kind == IREE_VM_SIGNATURE_TYPE_KIND_PTR;
+         kind == IREE_VM_SIGNATURE_TYPE_KIND_PTR ||
+         kind == IREE_VM_SIGNATURE_TYPE_KIND_RAISED;
 }
 
 // Resolved public reflection type.

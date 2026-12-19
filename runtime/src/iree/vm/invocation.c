@@ -143,8 +143,12 @@ static bool iree_vm_invocation_ranges_overlap(uintptr_t lhs_begin,
 
 iree_status_t iree_vm_invocation_validate_boundary(
     const iree_vm_invocation_t* invocation, iree_vm_variant_span_t arguments,
-    iree_vm_variant_span_t results, iree_byte_span_t outcome_storage) {
-  if (IREE_UNLIKELY(!invocation || (arguments.count && !arguments.data) ||
+    iree_vm_variant_span_t results, iree_byte_span_t outcome_storage,
+    iree_vm_error_t** out_raise) {
+  if (IREE_UNLIKELY(!invocation || !out_raise ||
+                    !iree_host_ptr_has_alignment(
+                        out_raise, iree_alignof(iree_vm_error_t*)) ||
+                    (arguments.count && !arguments.data) ||
                     (results.count && !results.data) || !outcome_storage.data ||
                     !outcome_storage.data_length)) {
     return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
@@ -163,7 +167,9 @@ iree_status_t iree_vm_invocation_validate_boundary(
   const uintptr_t argument_begin = (uintptr_t)arguments.data;
   const uintptr_t result_begin = (uintptr_t)results.data;
   const uintptr_t outcome_begin = (uintptr_t)outcome_storage.data;
+  const uintptr_t raise_begin = (uintptr_t)out_raise;
   if (IREE_UNLIKELY(argument_size > UINTPTR_MAX - argument_begin ||
+                    sizeof(*out_raise) > UINTPTR_MAX - raise_begin ||
                     result_size > UINTPTR_MAX - result_begin ||
                     outcome_storage.data_length >
                         UINTPTR_MAX - outcome_begin)) {
@@ -173,6 +179,7 @@ iree_status_t iree_vm_invocation_validate_boundary(
   const uintptr_t argument_end = argument_begin + argument_size;
   const uintptr_t result_end = result_begin + result_size;
   const uintptr_t outcome_end = outcome_begin + outcome_storage.data_length;
+  const uintptr_t raise_end = raise_begin + sizeof(*out_raise);
   const uintptr_t invocation_begin = (uintptr_t)invocation->storage_begin;
   const uintptr_t invocation_end = (uintptr_t)invocation->storage_end;
 
@@ -184,16 +191,26 @@ iree_status_t iree_vm_invocation_validate_boundary(
        iree_vm_invocation_ranges_overlap(argument_begin, argument_end,
                                          invocation_begin, invocation_end) ||
        iree_vm_invocation_ranges_overlap(argument_begin, argument_end,
+                                         raise_begin, raise_end) ||
+       iree_vm_invocation_ranges_overlap(argument_begin, argument_end,
                                          outcome_begin, outcome_end));
   const bool result_overlaps =
       result_size &&
       (iree_vm_invocation_ranges_overlap(result_begin, result_end,
                                          invocation_begin, invocation_end) ||
+       iree_vm_invocation_ranges_overlap(result_begin, result_end, raise_begin,
+                                         raise_end) ||
        iree_vm_invocation_ranges_overlap(result_begin, result_end,
                                          outcome_begin, outcome_end));
   const bool outcome_overlaps = iree_vm_invocation_ranges_overlap(
       outcome_begin, outcome_end, invocation_begin, invocation_end);
-  if (IREE_UNLIKELY(argument_overlaps || result_overlaps || outcome_overlaps)) {
+  const bool raise_overlaps =
+      iree_vm_invocation_ranges_overlap(raise_begin, raise_end,
+                                        invocation_begin, invocation_end) ||
+      iree_vm_invocation_ranges_overlap(raise_begin, raise_end, outcome_begin,
+                                        outcome_end);
+  if (IREE_UNLIKELY(argument_overlaps || result_overlaps || outcome_overlaps ||
+                    raise_overlaps)) {
     return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
                             "invocation boundary storage overlaps");
   }
@@ -255,9 +272,7 @@ static iree_status_t iree_vm_invocation_validate_arguments(
     const iree_vm_program_callable_abi_t* callable_abi,
     iree_vm_variant_span_t arguments,
     bool* out_has_external_borrowed_arguments) {
-  if (IREE_UNLIKELY(
-          arguments.count !=
-          iree_vm_program_callable_abi_argument_count(callable_abi))) {
+  if (IREE_UNLIKELY(arguments.count != callable_abi->argument_count)) {
     return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
                             "invocation argument count mismatch");
   }
@@ -339,8 +354,7 @@ iree_status_t iree_vm_invocation_preflight_root(
     return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
                             "invocation is already active");
   }
-  if (results.count !=
-      iree_vm_program_callable_abi_result_count(callable_abi)) {
+  if (results.count != callable_abi->result_count) {
     iree_vm_invocation_consume_arguments(arguments);
     return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
                             "invocation result count mismatch");
@@ -403,7 +417,7 @@ static iree_vm_call_packet_t iree_vm_invocation_make_root_packet(
   return packet;
 }
 
-static iree_vm_call_packet_t iree_vm_invocation_root_packet(
+iree_vm_call_packet_t iree_vm_invocation_root_packet(
     iree_vm_invocation_t* invocation) {
   return iree_vm_invocation_make_root_packet(
       iree_vm_invocation_stack_base(invocation), invocation->root_callable_abi);
@@ -768,12 +782,13 @@ iree_status_t iree_vm_invocation_drive_resume(
 // Root Completion And Cancellation
 //===----------------------------------------------------------------------===//
 
-static iree_status_t iree_vm_invocation_validate_root_results(
-    iree_vm_invocation_t* invocation, const iree_vm_call_packet_t* packet) {
+iree_status_t iree_vm_invocation_validate_root_results(
+    iree_vm_invocation_t* invocation, const iree_vm_call_packet_t* packet,
+    iree_vm_ref_t** out_raised_ref) {
   const iree_vm_program_callable_abi_t* callable_abi =
       invocation->root_callable_abi;
   const iree_vm_program_t* program = invocation->process->program;
-  const iree_vm_ref_t* ref_results = packet->ref_results.direct;
+  iree_vm_ref_t* ref_results = packet->ref_results.direct;
   for (uint16_t i = 0; i < callable_abi->result_counts.ref_count; ++i) {
     const iree_vm_ref_t ref = ref_results[i];
     if ((!ref.object && ref.type_and_state != 0) ||
@@ -796,22 +811,30 @@ static iree_status_t iree_vm_invocation_validate_root_results(
           "module returned an incompatible function result");
     }
   }
+  const uint16_t ordinal = callable_abi->raised_ref_ordinal;
+  *out_raised_ref = ordinal != UINT16_MAX && ref_results[ordinal].object
+                        ? &ref_results[ordinal]
+                        : NULL;
   return iree_ok_status();
 }
 
-iree_vm_cancel_reason_t iree_vm_invocation_claim_completion(
-    iree_vm_invocation_t* invocation) {
+iree_status_t iree_vm_invocation_claim_completion(
+    iree_vm_invocation_t* invocation, iree_vm_ref_t* raised_ref,
+    iree_vm_error_t** out_raise) {
   int32_t expected = IREE_VM_CANCEL_REASON_NONE;
   if (iree_atomic_compare_exchange_strong(&invocation->cancel_reason, &expected,
                                           IREE_VM_INVOCATION_CANCEL_REASON_IDLE,
                                           iree_memory_order_acq_rel,
                                           iree_memory_order_acquire)) {
-    return IREE_VM_CANCEL_REASON_NONE;
+    *out_raise = raised_ref
+                     ? (iree_vm_error_t*)iree_vm_ref_move(raised_ref).object
+                     : NULL;
+    return iree_ok_status();
   }
   iree_atomic_store(&invocation->cancel_reason,
                     IREE_VM_INVOCATION_CANCEL_REASON_IDLE,
                     iree_memory_order_release);
-  return (iree_vm_cancel_reason_t)expected;
+  return iree_vm_invocation_cancel_status((iree_vm_cancel_reason_t)expected);
 }
 
 static void iree_vm_invocation_publish_root_results(
@@ -831,6 +854,9 @@ static void iree_vm_invocation_publish_root_results(
   }
   iree_vm_ref_t* ref_results = packet->ref_results.direct;
   for (uint16_t i = 0; i < callable_abi->result_counts.ref_count; ++i) {
+    if (i == callable_abi->raised_ref_ordinal) {
+      continue;
+    }
     *iree_vm_invocation_variant_slot(
         results.data, callable_abi->ref_results[i].variant_offset) =
         iree_vm_variant_from_ref_move(&ref_results[i]);
@@ -907,18 +933,19 @@ IREE_API_EXPORT bool iree_vm_invocation_request_cancel(
 
 static iree_status_t iree_vm_invocation_complete_call(
     iree_vm_invocation_t* invocation, const iree_vm_call_packet_t* root_packet,
-    iree_vm_variant_span_t results, iree_vm_execution_outcome_t* out_outcome) {
-  iree_status_t status =
-      iree_vm_invocation_validate_root_results(invocation, root_packet);
+    iree_vm_variant_span_t results, iree_vm_execution_outcome_t* out_outcome,
+    iree_vm_error_t** out_raise) {
+  iree_vm_ref_t* raised_ref = NULL;
+  iree_status_t status = iree_vm_invocation_validate_root_results(
+      invocation, root_packet, &raised_ref);
   if (iree_status_is_ok(status)) {
-    const iree_vm_cancel_reason_t cancel_reason =
-        iree_vm_invocation_claim_completion(invocation);
-    if (cancel_reason != IREE_VM_CANCEL_REASON_NONE) {
-      status = iree_vm_invocation_cancel_status(cancel_reason);
-    }
+    status =
+        iree_vm_invocation_claim_completion(invocation, raised_ref, out_raise);
   }
   if (iree_status_is_ok(status)) {
-    iree_vm_invocation_publish_root_results(invocation, root_packet, results);
+    if (!raised_ref) {
+      iree_vm_invocation_publish_root_results(invocation, root_packet, results);
+    }
     iree_vm_invocation_finish(invocation);
     *out_outcome = IREE_VM_EXECUTION_OUTCOME_COMPLETED;
   } else {
@@ -931,10 +958,10 @@ IREE_API_EXPORT iree_status_t iree_vm_invocation_start(
     iree_vm_invocation_t* invocation, iree_vm_function_t function,
     iree_vm_variant_span_t arguments, iree_vm_variant_span_t results,
     iree_vm_invocation_wake_callback_t wake_callback,
-    iree_vm_execution_outcome_t* out_outcome) {
+    iree_vm_execution_outcome_t* out_outcome, iree_vm_error_t** out_raise) {
   IREE_RETURN_IF_ERROR(iree_vm_invocation_validate_boundary(
       invocation, arguments, results,
-      iree_make_byte_span(out_outcome, sizeof(*out_outcome))));
+      iree_make_byte_span(out_outcome, sizeof(*out_outcome)), out_raise));
   if (iree_vm_function_is_null(function)) {
     iree_vm_invocation_consume_arguments(arguments);
     return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
@@ -970,24 +997,23 @@ IREE_API_EXPORT iree_status_t iree_vm_invocation_start(
     return iree_ok_status();
   }
   return iree_vm_invocation_complete_call(invocation, &root_packet, results,
-                                          out_outcome);
+                                          out_outcome, out_raise);
 }
 
 IREE_API_EXPORT iree_status_t iree_vm_invocation_resume(
     iree_vm_invocation_t* invocation, iree_vm_variant_span_t results,
-    iree_vm_execution_outcome_t* out_outcome) {
+    iree_vm_execution_outcome_t* out_outcome, iree_vm_error_t** out_raise) {
   if (!invocation || !out_outcome ||
       invocation->state != IREE_VM_INVOCATION_STATE_SUSPENDED ||
       invocation->operation != IREE_VM_INVOCATION_OPERATION_CALL ||
-      results.count != iree_vm_program_callable_abi_result_count(
-                           invocation->root_callable_abi) ||
+      results.count != invocation->root_callable_abi->result_count ||
       (results.count && !results.data)) {
     return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
                             "invalid invocation resume boundary");
   }
   IREE_RETURN_IF_ERROR(iree_vm_invocation_validate_boundary(
       invocation, iree_vm_variant_span_empty(), results,
-      iree_make_byte_span(out_outcome, sizeof(*out_outcome))));
+      iree_make_byte_span(out_outcome, sizeof(*out_outcome)), out_raise));
 
   iree_vm_execution_outcome_t outcome = UINT32_MAX;
   iree_status_t status = iree_vm_invocation_drive_resume(invocation, &outcome);
@@ -1002,5 +1028,5 @@ IREE_API_EXPORT iree_status_t iree_vm_invocation_resume(
   const iree_vm_call_packet_t root_packet =
       iree_vm_invocation_root_packet(invocation);
   return iree_vm_invocation_complete_call(invocation, &root_packet, results,
-                                          out_outcome);
+                                          out_outcome, out_raise);
 }

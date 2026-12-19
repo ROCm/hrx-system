@@ -344,9 +344,11 @@ TEST_F(VMProcessTest, AttachesAndSealsSortedModulesInOneSlab) {
   CreateProgram(&middle_, {&zeta_, &alpha_});
 
   iree_vm_process_create_outcome_t outcome = {};
+  iree_vm_error_t* raised = nullptr;
   IREE_ASSERT_OK(iree_vm_process_create_start(
       program_, invocation_, iree_vm_variant_span_empty(), {},
-      allocator_.allocator(), &outcome));
+      allocator_.allocator(), &outcome, &raised));
+  EXPECT_EQ(raised, nullptr);
   ASSERT_EQ(outcome.execution_outcome, IREE_VM_EXECUTION_OUTCOME_COMPLETED);
   ASSERT_NE(outcome.process, nullptr);
   EXPECT_EQ(allocator_.allocation_count(), 1u);
@@ -381,10 +383,12 @@ TEST_F(VMProcessTest, DetachesOnlyCompletedAttachesAfterAttachFailure) {
       IREE_VM_EXECUTION_OUTCOME_SUSPENDED,
       reinterpret_cast<iree_vm_process_t*>(uintptr_t{1}),
   };
+  iree_vm_error_t* raised = nullptr;
   IREE_EXPECT_STATUS_IS(IREE_STATUS_ABORTED,
                         iree_vm_process_create_start(
                             program_, invocation_, iree_vm_variant_span_empty(),
-                            {}, allocator_.allocator(), &outcome));
+                            {}, allocator_.allocator(), &outcome, &raised));
+  EXPECT_EQ(raised, nullptr);
   EXPECT_EQ(outcome.execution_outcome, IREE_VM_EXECUTION_OUTCOME_SUSPENDED);
   EXPECT_EQ(outcome.process,
             reinterpret_cast<iree_vm_process_t*>(uintptr_t{1}));
@@ -403,10 +407,12 @@ TEST_F(VMProcessTest, ReverseDetachesAllModulesAfterSealFailure) {
   CreateProgram(&zeta_, {&middle_, &alpha_});
 
   iree_vm_process_create_outcome_t outcome = {};
+  iree_vm_error_t* raised = nullptr;
   IREE_EXPECT_STATUS_IS(IREE_STATUS_ABORTED,
                         iree_vm_process_create_start(
                             program_, invocation_, iree_vm_variant_span_empty(),
-                            {}, allocator_.allocator(), &outcome));
+                            {}, allocator_.allocator(), &outcome, &raised));
+  EXPECT_EQ(raised, nullptr);
   EXPECT_EQ(allocator_.allocation_count(), 1u);
   EXPECT_EQ(allocator_.free_count(), 1u);
   ExpectEvents(
@@ -427,10 +433,12 @@ TEST_F(VMProcessTest, PublishesOnlyAfterYieldingInitializerCompletes) {
   };
   int wake_count = 0;
   iree_vm_process_create_outcome_t outcome = {};
+  iree_vm_error_t* raised = nullptr;
   IREE_ASSERT_OK(iree_vm_process_create_start(
       program_, invocation_,
       iree_vm_variant_span_from_ptr(arguments.data(), arguments.size()),
-      {CountWake, &wake_count}, allocator_.allocator(), &outcome));
+      {CountWake, &wake_count}, allocator_.allocator(), &outcome, &raised));
+  EXPECT_EQ(raised, nullptr);
   EXPECT_TRUE(iree_vm_variant_is_empty(arguments[0]));
   EXPECT_EQ(outcome.execution_outcome, IREE_VM_EXECUTION_OUTCOME_SUSPENDED);
   EXPECT_EQ(outcome.process, nullptr);
@@ -439,7 +447,8 @@ TEST_F(VMProcessTest, PublishesOnlyAfterYieldingInitializerCompletes) {
   ExpectEvents(log_, {MakeEvent(1, EventKind::kAttach),
                       MakeEvent(1, EventKind::kStart)});
 
-  IREE_ASSERT_OK(iree_vm_process_create_resume(invocation_, &outcome));
+  IREE_ASSERT_OK(iree_vm_process_create_resume(invocation_, &outcome, &raised));
+  EXPECT_EQ(raised, nullptr);
   ASSERT_EQ(outcome.execution_outcome, IREE_VM_EXECUTION_OUTCOME_COMPLETED);
   ASSERT_NE(outcome.process, nullptr);
   EXPECT_EQ(alpha_.sealed_value, 42u);
@@ -463,10 +472,12 @@ TEST_F(VMProcessTest, SynchronousCreatePreservesAnEarlyInitializerWake) {
       iree_vm_variant_from_i32(42),
   };
   iree_vm_process_t* process = nullptr;
+  iree_vm_error_t* raised = nullptr;
   IREE_ASSERT_OK(iree_vm_process_create(
       program_, invocation_,
       iree_vm_variant_span_from_ptr(arguments.data(), arguments.size()),
-      allocator_.allocator(), &process));
+      allocator_.allocator(), &process, &raised));
+  EXPECT_EQ(raised, nullptr);
 
   ASSERT_NE(process, nullptr);
   EXPECT_TRUE(iree_vm_variant_is_empty(arguments[0]));
@@ -493,18 +504,22 @@ TEST_F(VMProcessTest, CancellationDiscardsUnpublishedInitializedProcess) {
   };
   int wake_count = 0;
   iree_vm_process_create_outcome_t outcome = {};
+  iree_vm_error_t* raised = nullptr;
   IREE_ASSERT_OK(iree_vm_process_create_start(
       program_, invocation_,
       iree_vm_variant_span_from_ptr(arguments.data(), arguments.size()),
-      {CountWake, &wake_count}, allocator_.allocator(), &outcome));
+      {CountWake, &wake_count}, allocator_.allocator(), &outcome, &raised));
+  EXPECT_EQ(raised, nullptr);
   ASSERT_EQ(outcome.execution_outcome, IREE_VM_EXECUTION_OUTCOME_SUSPENDED);
   ASSERT_TRUE(iree_vm_invocation_request_cancel(
       invocation_, IREE_VM_CANCEL_REASON_DEADLINE_EXCEEDED));
   EXPECT_EQ(wake_count, 2);
 
   outcome.process = reinterpret_cast<iree_vm_process_t*>(uintptr_t{1});
-  IREE_EXPECT_STATUS_IS(IREE_STATUS_DEADLINE_EXCEEDED,
-                        iree_vm_process_create_resume(invocation_, &outcome));
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_DEADLINE_EXCEEDED,
+      iree_vm_process_create_resume(invocation_, &outcome, &raised));
+  EXPECT_EQ(raised, nullptr);
   EXPECT_EQ(outcome.execution_outcome, IREE_VM_EXECUTION_OUTCOME_SUSPENDED);
   EXPECT_EQ(outcome.process,
             reinterpret_cast<iree_vm_process_t*>(uintptr_t{1}));

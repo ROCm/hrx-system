@@ -254,9 +254,8 @@ class ContinuingSource {
                       count, work, result),
                   iree_vm_buffer_variant_from_ptr_borrowed(
                       &source->vm_types_, source->packet_buffer_)};
-              iree_status_t status = iree_vm_invoke(
-                  loom_runtime_program_invocation(source->program_),
-                  source->functions_[source->collection],
+              iree_status_t status = loom_runtime_program_invoke(
+                  source->program_, source->functions_[source->collection],
                   iree_vm_variant_span_from_array(arguments),
                   iree_vm_variant_span_empty());
               status =
@@ -301,10 +300,9 @@ class ContinuingSource {
         iree_vm_buffer_variant_from_ptr_borrowed(&vm_types_, input),
         iree_vm_variant_from_i32(slot)};
     iree_vm_variant_t results[3] = {};
-    iree_status_t status =
-        iree_vm_invoke(loom_runtime_program_invocation(program_), functions_[0],
-                       iree_vm_variant_span_from_array(arguments),
-                       iree_vm_variant_span_from_array(results));
+    iree_status_t status = loom_runtime_program_invoke(
+        program_, functions_[0], iree_vm_variant_span_from_array(arguments),
+        iree_vm_variant_span_from_array(results));
     Request* request = nullptr;
     int64_t units = 0, tag = 0;
     if (iree_status_is_ok(status)) {
@@ -353,9 +351,9 @@ class ContinuingSource {
                                         count, work, nullptr),
         iree_vm_buffer_variant_from_ptr_borrowed(&vm_types_, packet_buffer_)};
     iree_vm_variant_t plan = {};
-    iree_status_t status =
-        iree_vm_invoke(loom_runtime_program_invocation(program_), functions_[1],
-                       iree_vm_variant_span_from_array(arguments), {&plan, 1});
+    iree_status_t status = loom_runtime_program_invoke(
+        program_, functions_[1], iree_vm_variant_span_from_array(arguments),
+        {&plan, 1});
     status = loom_service_finite_batch_end(batch_module_, status);
     iree_vm_buffer_t* buffer = nullptr;
     if (iree_status_is_ok(status)) {

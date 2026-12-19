@@ -1030,9 +1030,9 @@ static iree_status_t loom_serve_image_prepare_batch(
   loom_runtime_preparation_module_begin(
       model->control.preparation, model->stages.count, model->preparation,
       LOOM_RUNTIME_PREPARATION_FLAG_PARAMETERS);
-  iree_status_t status = iree_vm_invoke(
-      loom_runtime_program_invocation(model->control.program),
-      model->control.prepare_batch, iree_vm_variant_span_from_array(arguments),
+  iree_status_t status = loom_runtime_program_invoke(
+      model->control.program, model->control.prepare_batch,
+      iree_vm_variant_span_from_array(arguments),
       iree_vm_variant_span_from_array(results));
   if (iree_status_is_invalid_argument(status)) {
     *out_rejection = status;
@@ -1097,9 +1097,9 @@ static iree_status_t loom_serve_image_model_submit_stage(
                                                 model->invocation.workspace),
   };
   iree_vm_variant_t result = {0};
-  iree_status_t status = iree_vm_invoke(
-      loom_runtime_program_invocation(model->control.program),
-      model->control.generate, iree_vm_variant_span_from_array(arguments),
+  iree_status_t status = loom_runtime_program_invoke(
+      model->control.program, model->control.generate,
+      iree_vm_variant_span_from_array(arguments),
       (iree_vm_variant_span_t){&result, 1});
   if (iree_status_is_ok(status)) {
     status = iree_vm_i32_from_variant(result, &model->invocation.cursor);
@@ -1228,9 +1228,8 @@ static iree_status_t loom_serve_image_bind_parameters(
       iree_vm_buffer_variant_from_ptr_borrowed(&model->control.vm_types,
                                                model->invocation.payload),
       iree_vm_buffer_variant_from_ptr_move(&model->control.vm_types, &buffer)};
-  iree_status_t status = iree_vm_invoke(
-      loom_runtime_program_invocation(model->control.program),
-      model->control.bind_parameters,
+  iree_status_t status = loom_runtime_program_invoke(
+      model->control.program, model->control.bind_parameters,
       iree_vm_variant_span_from_array(arguments), iree_vm_variant_span_empty());
   iree_vm_variant_span_reset(iree_vm_variant_span_from_array(arguments));
   return status;

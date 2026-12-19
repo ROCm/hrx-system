@@ -15,6 +15,7 @@
 
 #include "iree/testing/gtest.h"
 #include "iree/testing/status_matchers.h"
+#include "iree/vm/environment.h"
 #include "iree/vm/invocation_test_module.h"
 #include "iree/vm/process.h"
 #include "iree/vm/program.h"
@@ -71,9 +72,11 @@ class VMInvocationTest : public ::testing::Test {
                             invocation_storage_.size()),
         &invocation_));
     iree_vm_process_create_outcome_t outcome = {};
+    iree_vm_error_t* raised = nullptr;
     IREE_ASSERT_OK(iree_vm_process_create_start(
         program_, invocation_, iree_vm_variant_span_empty(), {},
-        iree_allocator_system(), &outcome));
+        iree_allocator_system(), &outcome, &raised));
+    EXPECT_EQ(raised, nullptr);
     ASSERT_EQ(outcome.execution_outcome, IREE_VM_EXECUTION_OUTCOME_COMPLETED);
     ASSERT_NE(outcome.process, nullptr);
     process_ = outcome.process;
@@ -108,6 +111,98 @@ class VMInvocationTest : public ::testing::Test {
       std::array<uint8_t, kInvocationStorageSize> invocation_storage_ = {};
   iree_vm_invocation_t* invocation_ = nullptr;
 };
+
+TEST_F(VMInvocationTest, PublishesAnOrdinaryOrRaisedErrorOnlyOnCompletion) {
+  iree_vm_environment_t* environment = nullptr;
+  IREE_ASSERT_OK(
+      iree_vm_environment_allocate(iree_allocator_system(), &environment));
+  iree_vm_ref_types_t types;
+  IREE_ASSERT_OK(iree_vm_ref_types_resolve(
+      iree_vm_environment_lookup_ref_type_table(environment, IREE_SV("vm")),
+      &types));
+  iree_vm_environment_free(environment);
+  iree_vm_error_t* cause = nullptr;
+  IREE_ASSERT_OK(iree_vm_error_from_status_move(
+      iree_make_status(IREE_STATUS_INVALID_ARGUMENT, "invalid request"),
+      iree_allocator_system(), &cause));
+
+  enum Path { kOrdinary, kRaised, kMissing, kCancelled };
+  const auto function = LookupFunction(IREE_SV("require_async"));
+  const auto sentinel = iree_vm_variant_from_i32(123);
+  for (Path path : {kOrdinary, kRaised, kMissing, kCancelled}) {
+    iree_vm_variant_t arguments[] = {
+        iree_vm_variant_from_i32(path == kOrdinary),
+        iree_vm_error_variant_from_ptr_retained(
+            &types, path == kMissing ? nullptr : cause)};
+    iree_vm_variant_t untouched = sentinel;
+    iree_vm_error_t* ignored = cause;  // A borrowed canary, never an owner.
+    iree_vm_execution_outcome_t outcome = UINT32_MAX;
+    IREE_ASSERT_OK(iree_vm_invocation_start(
+        invocation_, function, iree_vm_variant_span_from_array(arguments),
+        {&untouched, 1}, {}, &outcome, &ignored));
+    EXPECT_EQ(outcome, IREE_VM_EXECUTION_OUTCOME_SUSPENDED);
+    IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT,
+                          iree_vm_invocation_resume(
+                              invocation_, {&untouched, 1}, &outcome, nullptr));
+    IREE_ASSERT_OK(iree_vm_invocation_resume(invocation_, {&untouched, 1},
+                                             &outcome, &ignored));
+    EXPECT_EQ(outcome, IREE_VM_EXECUTION_OUTCOME_SUSPENDED);
+    if (path == kCancelled) {
+      EXPECT_TRUE(iree_vm_invocation_request_cancel(
+          invocation_, IREE_VM_CANCEL_REASON_CANCELLED));
+    }
+
+    iree_vm_variant_t result = sentinel;
+    iree_vm_error_t* raised = nullptr;
+    iree_status_t status =
+        iree_vm_invocation_resume(invocation_, {&result, 1}, &outcome, &raised);
+    EXPECT_EQ(ignored, cause);
+    ExpectVariantEqual(untouched, sentinel);
+    if (path == kMissing || path == kCancelled) {
+      IREE_EXPECT_STATUS_IS(path == kMissing ? IREE_STATUS_INVALID_ARGUMENT
+                                             : IREE_STATUS_CANCELLED,
+                            status);
+      EXPECT_EQ(outcome, IREE_VM_EXECUTION_OUTCOME_SUSPENDED);
+    } else {
+      IREE_ASSERT_OK(status);
+      EXPECT_EQ(outcome, IREE_VM_EXECUTION_OUTCOME_COMPLETED);
+    }
+    EXPECT_EQ(raised, path == kRaised ? cause : nullptr);
+    if (path == kOrdinary) {
+      iree_vm_error_t* ordinary = nullptr;
+      IREE_ASSERT_OK(
+          iree_vm_error_ptr_from_variant_borrowed(&types, result, &ordinary));
+      EXPECT_EQ(ordinary, cause);
+    } else {
+      ExpectVariantEqual(result, sentinel);
+    }
+    iree_vm_variant_reset(&result);
+    iree_vm_error_release(raised);
+  }
+  iree_vm_error_release(cause);
+  EXPECT_EQ(counters_.cleanup_count, 4);
+}
+
+TEST_F(VMInvocationTest, RejectsOverlappingRaiseBeforeConsumingArguments) {
+  iree_vm_variant_t arguments[] = {iree_vm_variant_from_i32(3),
+                                   iree_vm_variant_from_i32(4)};
+  iree_vm_variant_t result = iree_vm_variant_from_i32(7);
+  alignas(iree_vm_error_t*) iree_vm_execution_outcome_t outcome = UINT32_MAX;
+  for (void* storage :
+       {static_cast<void*>(arguments), static_cast<void*>(&result),
+        static_cast<void*>(&outcome), static_cast<void*>(invocation_)}) {
+    IREE_EXPECT_STATUS_IS(
+        IREE_STATUS_INVALID_ARGUMENT,
+        iree_vm_invocation_start(invocation_, LookupFunction(IREE_SV("add")),
+                                 iree_vm_variant_span_from_array(arguments),
+                                 {&result, 1}, {}, &outcome,
+                                 static_cast<iree_vm_error_t**>(storage)));
+    ExpectI32(arguments[0], 3);
+    ExpectI32(result, 7);
+    EXPECT_EQ(outcome, UINT32_MAX);
+  }
+  EXPECT_EQ(counters_.start_count, 0);
+}
 
 TEST(VMInvocationStorageTest, SupportsPlacementAndAllocatedStorage) {
   std::array<uint8_t, 1> insufficient_storage = {};
@@ -146,9 +241,11 @@ TEST_F(VMInvocationTest, ImmediateCallConsumesArgumentsAndPublishesResults) {
       iree_vm_variant_from_i64(INT64_C(0x12345678)),
   };
   iree_vm_execution_outcome_t outcome = IREE_VM_EXECUTION_OUTCOME_SUSPENDED;
+  iree_vm_error_t* raised = nullptr;
   IREE_ASSERT_OK(iree_vm_invocation_start(
       invocation_, function, MakeVariantSpan(arguments),
-      MakeVariantSpan(results), {}, &outcome));
+      MakeVariantSpan(results), {}, &outcome, &raised));
+  EXPECT_EQ(raised, nullptr);
 
   EXPECT_EQ(outcome, IREE_VM_EXECUTION_OUTCOME_COMPLETED);
   EXPECT_TRUE(iree_vm_variant_is_empty(arguments[0]));
@@ -200,12 +297,14 @@ TEST_F(VMInvocationTest, RejectsSemanticInputsAfterConsumingArguments) {
     SCOPED_TRACE(test_case.name);
     std::array<iree_vm_variant_t, 1> results = {untouched_result};
     iree_vm_execution_outcome_t outcome = IREE_VM_EXECUTION_OUTCOME_SUSPENDED;
+    iree_vm_error_t* raised = nullptr;
     IREE_EXPECT_STATUS_IS(
         IREE_STATUS_INVALID_ARGUMENT,
         iree_vm_invocation_start(
             invocation_, test_case.function,
             {test_case.arguments.data(), test_case.argument_count},
-            {results.data(), test_case.result_count}, {}, &outcome));
+            {results.data(), test_case.result_count}, {}, &outcome, &raised));
+    EXPECT_EQ(raised, nullptr);
     for (iree_host_size_t i = 0; i < test_case.argument_count; ++i) {
       EXPECT_TRUE(iree_vm_variant_is_empty(test_case.arguments[i]));
     }
@@ -229,10 +328,12 @@ TEST_F(VMInvocationTest, RejectsOverlappingBoundaryWithoutTouchingStorage) {
   const iree_vm_variant_t original_result = results[0];
   auto* outcome =
       reinterpret_cast<iree_vm_execution_outcome_t*>(arguments.data());
+  iree_vm_error_t* raised = nullptr;
   IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT,
                         iree_vm_invocation_start(
                             invocation_, function, MakeVariantSpan(arguments),
-                            MakeVariantSpan(results), {}, outcome));
+                            MakeVariantSpan(results), {}, outcome, &raised));
+  EXPECT_EQ(raised, nullptr);
 
   ExpectVariantEqual(arguments[0], original_arguments[0]);
   ExpectVariantEqual(arguments[1], original_arguments[1]);
@@ -252,9 +353,11 @@ TEST_F(VMInvocationTest, DrivesLocalImportAndIndirectCallsIteratively) {
         iree_vm_variant_empty(),
     };
     iree_vm_execution_outcome_t outcome = IREE_VM_EXECUTION_OUTCOME_SUSPENDED;
+    iree_vm_error_t* raised = nullptr;
     IREE_ASSERT_OK(iree_vm_invocation_start(
         invocation_, function, MakeVariantSpan(arguments),
-        MakeVariantSpan(results), {}, &outcome));
+        MakeVariantSpan(results), {}, &outcome, &raised));
+    EXPECT_EQ(raised, nullptr);
     EXPECT_EQ(outcome, IREE_VM_EXECUTION_OUTCOME_COMPLETED);
     ExpectI32(results[0], 42);
   }
@@ -264,9 +367,11 @@ TEST_F(VMInvocationTest, DrivesLocalImportAndIndirectCallsIteratively) {
       iree_vm_variant_empty(),
   };
   iree_vm_execution_outcome_t outcome = IREE_VM_EXECUTION_OUTCOME_SUSPENDED;
+  iree_vm_error_t* raised = nullptr;
   IREE_ASSERT_OK(iree_vm_invocation_start(
       invocation_, return_function, iree_vm_variant_span_empty(),
-      MakeVariantSpan(function_results), {}, &outcome));
+      MakeVariantSpan(function_results), {}, &outcome, &raised));
+  EXPECT_EQ(raised, nullptr);
   ASSERT_EQ(outcome, IREE_VM_EXECUTION_OUTCOME_COMPLETED);
   ASSERT_TRUE(iree_vm_variant_is_function_ref(function_results[0]));
 
@@ -280,7 +385,8 @@ TEST_F(VMInvocationTest, DrivesLocalImportAndIndirectCallsIteratively) {
   outcome = IREE_VM_EXECUTION_OUTCOME_SUSPENDED;
   IREE_ASSERT_OK(iree_vm_invocation_start(
       invocation_, call_function, MakeVariantSpan(arguments),
-      MakeVariantSpan(results), {}, &outcome));
+      MakeVariantSpan(results), {}, &outcome, &raised));
+  EXPECT_EQ(raised, nullptr);
   EXPECT_EQ(outcome, IREE_VM_EXECUTION_OUTCOME_COMPLETED);
   ExpectI32(results[0], 42);
   EXPECT_EQ(counters_.start_count, 7);
@@ -299,11 +405,13 @@ TEST_F(VMInvocationTest, PreservesOptionalImportSemantics) {
   };
   const iree_vm_variant_t original_result = results[0];
   iree_vm_execution_outcome_t outcome = IREE_VM_EXECUTION_OUTCOME_SUSPENDED;
-  IREE_EXPECT_STATUS_IS(
-      IREE_STATUS_NOT_FOUND,
-      iree_vm_invocation_start(invocation_, call_function,
-                               MakeVariantSpan(arguments),
-                               MakeVariantSpan(results), {}, &outcome));
+  iree_vm_error_t* raised = nullptr;
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_NOT_FOUND,
+                        iree_vm_invocation_start(invocation_, call_function,
+                                                 MakeVariantSpan(arguments),
+                                                 MakeVariantSpan(results), {},
+                                                 &outcome, &raised));
+  EXPECT_EQ(raised, nullptr);
   EXPECT_TRUE(iree_vm_variant_is_empty(arguments[0]));
   EXPECT_TRUE(iree_vm_variant_is_empty(arguments[1]));
   ExpectVariantEqual(results[0], original_result);
@@ -315,7 +423,8 @@ TEST_F(VMInvocationTest, PreservesOptionalImportSemantics) {
   results[0] = iree_vm_variant_empty();
   IREE_ASSERT_OK(iree_vm_invocation_start(
       invocation_, return_function, iree_vm_variant_span_empty(),
-      MakeVariantSpan(results), {}, &outcome));
+      MakeVariantSpan(results), {}, &outcome, &raised));
+  EXPECT_EQ(raised, nullptr);
   EXPECT_EQ(outcome, IREE_VM_EXECUTION_OUTCOME_COMPLETED);
   EXPECT_TRUE(iree_vm_variant_is_function_ref(results[0]));
   EXPECT_TRUE(iree_vm_variant_is_null(results[0]));
@@ -332,9 +441,12 @@ TEST_F(VMInvocationTest, ResumesTransactionallyAndReusesStorage) {
   const iree_vm_variant_t original_result = results[0];
   int wake_count = 0;
   iree_vm_execution_outcome_t outcome = IREE_VM_EXECUTION_OUTCOME_COMPLETED;
+  iree_vm_error_t* raised = nullptr;
   IREE_ASSERT_OK(iree_vm_invocation_start(
       invocation_, function, MakeVariantSpan(arguments),
-      MakeVariantSpan(results), MakeWakeCallback(&wake_count), &outcome));
+      MakeVariantSpan(results), MakeWakeCallback(&wake_count), &outcome,
+      &raised));
+  EXPECT_EQ(raised, nullptr);
   EXPECT_EQ(outcome, IREE_VM_EXECUTION_OUTCOME_SUSPENDED);
   EXPECT_TRUE(iree_vm_variant_is_empty(arguments[0]));
   ExpectVariantEqual(results[0], original_result);
@@ -344,7 +456,8 @@ TEST_F(VMInvocationTest, ResumesTransactionallyAndReusesStorage) {
   IREE_EXPECT_STATUS_IS(
       IREE_STATUS_INVALID_ARGUMENT,
       iree_vm_invocation_resume(invocation_, iree_vm_variant_span_empty(),
-                                &outcome));
+                                &outcome, &raised));
+  EXPECT_EQ(raised, nullptr);
   EXPECT_EQ(outcome, IREE_VM_EXECUTION_OUTCOME_COMPLETED);
   EXPECT_EQ(counters_.resume_count, 0);
 
@@ -353,17 +466,20 @@ TEST_F(VMInvocationTest, ResumesTransactionallyAndReusesStorage) {
   IREE_EXPECT_STATUS_IS(
       IREE_STATUS_INVALID_ARGUMENT,
       iree_vm_invocation_resume(invocation_, MakeVariantSpan(results),
-                                overlapping_outcome));
+                                overlapping_outcome, &raised));
+  EXPECT_EQ(raised, nullptr);
   ExpectVariantEqual(results[0], original_result);
   EXPECT_EQ(counters_.resume_count, 0);
 
-  IREE_ASSERT_OK(iree_vm_invocation_resume(invocation_,
-                                           MakeVariantSpan(results), &outcome));
+  IREE_ASSERT_OK(iree_vm_invocation_resume(
+      invocation_, MakeVariantSpan(results), &outcome, &raised));
+  EXPECT_EQ(raised, nullptr);
   EXPECT_EQ(outcome, IREE_VM_EXECUTION_OUTCOME_SUSPENDED);
   ExpectVariantEqual(results[0], original_result);
   EXPECT_EQ(wake_count, 2);
-  IREE_ASSERT_OK(iree_vm_invocation_resume(invocation_,
-                                           MakeVariantSpan(results), &outcome));
+  IREE_ASSERT_OK(iree_vm_invocation_resume(
+      invocation_, MakeVariantSpan(results), &outcome, &raised));
+  EXPECT_EQ(raised, nullptr);
   EXPECT_EQ(outcome, IREE_VM_EXECUTION_OUTCOME_COMPLETED);
   ExpectI32(results[0], 42);
   EXPECT_EQ(counters_.resume_count, 2);
@@ -376,7 +492,8 @@ TEST_F(VMInvocationTest, ResumesTransactionallyAndReusesStorage) {
   };
   IREE_ASSERT_OK(iree_vm_invocation_start(
       invocation_, function, MakeVariantSpan(reuse_arguments),
-      MakeVariantSpan(results), {}, &outcome));
+      MakeVariantSpan(results), {}, &outcome, &raised));
+  EXPECT_EQ(raised, nullptr);
   ExpectI32(results[0], 42);
 }
 
@@ -395,10 +512,12 @@ TEST_F(VMInvocationTest, CancellationWinsTerminalCompletion) {
   const iree_vm_variant_t original_result = results[0];
   int wake_count = 0;
   iree_vm_execution_outcome_t outcome = IREE_VM_EXECUTION_OUTCOME_COMPLETED;
+  iree_vm_error_t* raised = nullptr;
   IREE_ASSERT_OK(iree_vm_invocation_start(
       invocation_, LookupFunction(IREE_SV("yield_ref")),
       MakeVariantSpan(arguments), MakeVariantSpan(results),
-      MakeWakeCallback(&wake_count), &outcome));
+      MakeWakeCallback(&wake_count), &outcome, &raised));
+  EXPECT_EQ(raised, nullptr);
   ASSERT_EQ(outcome, IREE_VM_EXECUTION_OUTCOME_SUSPENDED);
   EXPECT_EQ(wake_count, 1);
   EXPECT_FALSE(iree_vm_invocation_request_cancel(invocation_,
@@ -410,9 +529,11 @@ TEST_F(VMInvocationTest, CancellationWinsTerminalCompletion) {
   EXPECT_EQ(wake_count, 2);
 
   outcome = IREE_VM_EXECUTION_OUTCOME_SUSPENDED;
-  IREE_EXPECT_STATUS_IS(IREE_STATUS_CANCELLED,
-                        iree_vm_invocation_resume(
-                            invocation_, MakeVariantSpan(results), &outcome));
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_CANCELLED,
+      iree_vm_invocation_resume(invocation_, MakeVariantSpan(results), &outcome,
+                                &raised));
+  EXPECT_EQ(raised, nullptr);
   EXPECT_EQ(outcome, IREE_VM_EXECUTION_OUTCOME_SUSPENDED);
   ExpectVariantEqual(results[0], original_result);
   EXPECT_EQ(counters_.cleanup_count, 1);
@@ -429,10 +550,12 @@ TEST_F(VMInvocationTest, CancellationRemainsStickyAcrossRepeatedSuspension) {
   const iree_vm_variant_t original_result = results[0];
   std::atomic<int> wake_count{0};
   iree_vm_execution_outcome_t outcome = IREE_VM_EXECUTION_OUTCOME_COMPLETED;
+  iree_vm_error_t* raised = nullptr;
   IREE_ASSERT_OK(iree_vm_invocation_start(
       invocation_, LookupFunction(IREE_SV("yield_twice")),
       MakeVariantSpan(arguments), MakeVariantSpan(results),
-      {CountAtomicWake, &wake_count}, &outcome));
+      {CountAtomicWake, &wake_count}, &outcome, &raised));
+  EXPECT_EQ(raised, nullptr);
   ASSERT_EQ(outcome, IREE_VM_EXECUTION_OUTCOME_SUSPENDED);
   EXPECT_EQ(wake_count.load(std::memory_order_relaxed), 1);
 
@@ -445,16 +568,19 @@ TEST_F(VMInvocationTest, CancellationRemainsStickyAcrossRepeatedSuspension) {
   EXPECT_TRUE(cancellation_accepted);
   EXPECT_EQ(wake_count.load(std::memory_order_relaxed), 2);
 
-  IREE_ASSERT_OK(iree_vm_invocation_resume(invocation_,
-                                           MakeVariantSpan(results), &outcome));
+  IREE_ASSERT_OK(iree_vm_invocation_resume(
+      invocation_, MakeVariantSpan(results), &outcome, &raised));
+  EXPECT_EQ(raised, nullptr);
   EXPECT_EQ(outcome, IREE_VM_EXECUTION_OUTCOME_SUSPENDED);
   EXPECT_EQ(wake_count.load(std::memory_order_relaxed), 3);
   ExpectVariantEqual(results[0], original_result);
 
   outcome = IREE_VM_EXECUTION_OUTCOME_SUSPENDED;
-  IREE_EXPECT_STATUS_IS(IREE_STATUS_DEADLINE_EXCEEDED,
-                        iree_vm_invocation_resume(
-                            invocation_, MakeVariantSpan(results), &outcome));
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_DEADLINE_EXCEEDED,
+      iree_vm_invocation_resume(invocation_, MakeVariantSpan(results), &outcome,
+                                &raised));
+  EXPECT_EQ(raised, nullptr);
   EXPECT_EQ(outcome, IREE_VM_EXECUTION_OUTCOME_SUSPENDED);
   ExpectVariantEqual(results[0], original_result);
   EXPECT_EQ(counters_.cleanup_count, 1);
@@ -474,9 +600,11 @@ TEST_F(VMInvocationTest, TransfersOwnedAndBorrowedRefs) {
   };
   std::array<iree_vm_variant_t, 1> results = {iree_vm_variant_empty()};
   iree_vm_execution_outcome_t outcome = IREE_VM_EXECUTION_OUTCOME_SUSPENDED;
+  iree_vm_error_t* raised = nullptr;
   IREE_ASSERT_OK(iree_vm_invocation_start(
       invocation_, function, MakeVariantSpan(arguments),
-      MakeVariantSpan(results), {}, &outcome));
+      MakeVariantSpan(results), {}, &outcome, &raised));
+  EXPECT_EQ(raised, nullptr);
   EXPECT_TRUE(iree_vm_variant_ref_isa(results[0],
                                       iree_vm_invocation_test_object_type()));
   EXPECT_EQ(owned_destroy_count, 0);
@@ -491,7 +619,8 @@ TEST_F(VMInvocationTest, TransfersOwnedAndBorrowedRefs) {
       &borrowed_object, iree_vm_invocation_test_object_type());
   IREE_ASSERT_OK(iree_vm_invocation_start(
       invocation_, function, MakeVariantSpan(arguments),
-      MakeVariantSpan(results), {}, &outcome));
+      MakeVariantSpan(results), {}, &outcome, &raised));
+  EXPECT_EQ(raised, nullptr);
   EXPECT_TRUE(iree_vm_variant_ref_isa(results[0],
                                       iree_vm_invocation_test_object_type()));
   iree_vm_variant_reset(&results[0]);
@@ -515,11 +644,13 @@ TEST_F(VMInvocationTest, RejectsBorrowedRefsAcrossDeclaredOrActualYield) {
   };
   const iree_vm_variant_t original_result = results[0];
   iree_vm_execution_outcome_t outcome = IREE_VM_EXECUTION_OUTCOME_COMPLETED;
-  IREE_EXPECT_STATUS_IS(
-      IREE_STATUS_INVALID_ARGUMENT,
-      iree_vm_invocation_start(
-          invocation_, LookupFunction(IREE_SV("yield_ref")),
-          MakeVariantSpan(arguments), MakeVariantSpan(results), {}, &outcome));
+  iree_vm_error_t* raised = nullptr;
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT,
+                        iree_vm_invocation_start(
+                            invocation_, LookupFunction(IREE_SV("yield_ref")),
+                            MakeVariantSpan(arguments),
+                            MakeVariantSpan(results), {}, &outcome, &raised));
+  EXPECT_EQ(raised, nullptr);
   EXPECT_TRUE(iree_vm_variant_is_empty(arguments[0]));
   EXPECT_EQ(counters_.start_count, 0);
   iree_vm_ref_object_release(&first_object,
@@ -535,7 +666,9 @@ TEST_F(VMInvocationTest, RejectsBorrowedRefsAcrossDeclaredOrActualYield) {
       IREE_STATUS_FAILED_PRECONDITION,
       iree_vm_invocation_start(
           invocation_, LookupFunction(IREE_SV("bad_yield_ref")),
-          MakeVariantSpan(arguments), MakeVariantSpan(results), {}, &outcome));
+          MakeVariantSpan(arguments), MakeVariantSpan(results), {}, &outcome,
+          &raised));
+  EXPECT_EQ(raised, nullptr);
   EXPECT_TRUE(iree_vm_variant_is_empty(arguments[0]));
   ExpectVariantEqual(results[0], original_result);
   EXPECT_EQ(counters_.start_count, 1);
@@ -567,9 +700,12 @@ TEST_F(VMInvocationTest, KeepsBorrowScopeThroughChildrenWithoutRefArguments) {
       };
       const auto before = counters_;
       iree_vm_execution_outcome_t outcome = IREE_VM_EXECUTION_OUTCOME_COMPLETED;
+      iree_vm_error_t* raised = nullptr;
       iree_status_t status = iree_vm_invocation_start(
           invocation_, LookupFunction(IREE_SV("borrowed_call")),
-          MakeVariantSpan(arguments), MakeVariantSpan(results), {}, &outcome);
+          MakeVariantSpan(arguments), MakeVariantSpan(results), {}, &outcome,
+          &raised);
+      EXPECT_EQ(raised, nullptr);
       EXPECT_EQ(
           counters_.unforwarded_borrow_count - before.unforwarded_borrow_count,
           1);
@@ -593,7 +729,8 @@ TEST_F(VMInvocationTest, KeepsBorrowScopeThroughChildrenWithoutRefArguments) {
         IREE_EXPECT_STATUS_IS(
             IREE_STATUS_INVALID_ARGUMENT,
             iree_vm_invocation_resume(invocation_, MakeVariantSpan(results),
-                                      &outcome));
+                                      &outcome, &raised));
+        EXPECT_EQ(raised, nullptr);
         ExpectI32(results[0], 123);
       }
       for (const auto argument : arguments) {
@@ -612,13 +749,16 @@ TEST_F(VMInvocationTest, KeepsBorrowScopeThroughChildrenWithoutRefArguments) {
       IREE_ASSERT_OK(iree_vm_invocation_start(
           invocation_, LookupFunction(IREE_SV("yield_twice")),
           MakeVariantSpan(next_arguments), MakeVariantSpan(results), {},
-          &outcome));
+          &outcome, &raised));
+      EXPECT_EQ(raised, nullptr);
       ASSERT_EQ(outcome, IREE_VM_EXECUTION_OUTCOME_SUSPENDED);
       IREE_ASSERT_OK(iree_vm_invocation_resume(
-          invocation_, MakeVariantSpan(results), &outcome));
+          invocation_, MakeVariantSpan(results), &outcome, &raised));
+      EXPECT_EQ(raised, nullptr);
       ASSERT_EQ(outcome, IREE_VM_EXECUTION_OUTCOME_SUSPENDED);
       IREE_ASSERT_OK(iree_vm_invocation_resume(
-          invocation_, MakeVariantSpan(results), &outcome));
+          invocation_, MakeVariantSpan(results), &outcome, &raised));
+      EXPECT_EQ(raised, nullptr);
       EXPECT_EQ(outcome, IREE_VM_EXECUTION_OUTCOME_COMPLETED);
       ExpectI32(results[0], 42);
     }
@@ -637,11 +777,14 @@ TEST_F(VMInvocationTest, RejectsBorrowedRootBeforeEnteringYieldingCallTree) {
   };
   std::array<iree_vm_variant_t, 1> results = {iree_vm_variant_from_i32(123)};
   iree_vm_execution_outcome_t outcome = IREE_VM_EXECUTION_OUTCOME_COMPLETED;
+  iree_vm_error_t* raised = nullptr;
   IREE_EXPECT_STATUS_IS(
       IREE_STATUS_INVALID_ARGUMENT,
       iree_vm_invocation_start(
           invocation_, LookupFunction(IREE_SV("yielding_call")),
-          MakeVariantSpan(arguments), MakeVariantSpan(results), {}, &outcome));
+          MakeVariantSpan(arguments), MakeVariantSpan(results), {}, &outcome,
+          &raised));
+  EXPECT_EQ(raised, nullptr);
   EXPECT_EQ(counters_.start_count, 0);
   EXPECT_EQ(counters_.cleanup_count, 0);
   for (const auto argument : arguments) {
@@ -669,19 +812,24 @@ TEST_F(VMInvocationTest, AllowsOwnedRootThroughYieldingChildrenWithoutRefs) {
     std::array<iree_vm_variant_t, 1> results = {iree_vm_variant_from_i32(123)};
     const auto before = counters_;
     iree_vm_execution_outcome_t outcome = IREE_VM_EXECUTION_OUTCOME_COMPLETED;
+    iree_vm_error_t* raised = nullptr;
     IREE_ASSERT_OK(iree_vm_invocation_start(
         invocation_, LookupFunction(IREE_SV("yielding_call")),
-        MakeVariantSpan(arguments), MakeVariantSpan(results), {}, &outcome));
+        MakeVariantSpan(arguments), MakeVariantSpan(results), {}, &outcome,
+        &raised));
+    EXPECT_EQ(raised, nullptr);
     ASSERT_EQ(outcome, IREE_VM_EXECUTION_OUTCOME_SUSPENDED);
     EXPECT_EQ(destroy_count, 0);
     ExpectI32(results[0], 123);
     IREE_ASSERT_OK(iree_vm_invocation_resume(
-        invocation_, MakeVariantSpan(results), &outcome));
+        invocation_, MakeVariantSpan(results), &outcome, &raised));
+    EXPECT_EQ(raised, nullptr);
     ASSERT_EQ(outcome, IREE_VM_EXECUTION_OUTCOME_SUSPENDED);
     EXPECT_EQ(destroy_count, 0);
     ExpectI32(results[0], 123);
     IREE_ASSERT_OK(iree_vm_invocation_resume(
-        invocation_, MakeVariantSpan(results), &outcome));
+        invocation_, MakeVariantSpan(results), &outcome, &raised));
+    EXPECT_EQ(raised, nullptr);
     EXPECT_EQ(outcome, IREE_VM_EXECUTION_OUTCOME_COMPLETED);
     ExpectI32(results[0], route + 1);
     EXPECT_EQ(destroy_count, 1);
@@ -707,11 +855,14 @@ TEST_F(VMInvocationTest, DiscardsInvalidProviderResultsAndFailures) {
   };
   const iree_vm_variant_t original_result = results[0];
   iree_vm_execution_outcome_t outcome = IREE_VM_EXECUTION_OUTCOME_SUSPENDED;
+  iree_vm_error_t* raised = nullptr;
   IREE_EXPECT_STATUS_IS(
       IREE_STATUS_INTERNAL,
       iree_vm_invocation_start(
           invocation_, LookupFunction(IREE_SV("bad_ref_result")),
-          MakeVariantSpan(arguments), MakeVariantSpan(results), {}, &outcome));
+          MakeVariantSpan(arguments), MakeVariantSpan(results), {}, &outcome,
+          &raised));
+  EXPECT_EQ(raised, nullptr);
   ExpectVariantEqual(results[0], original_result);
   EXPECT_EQ(destroy_count, 1);
 
@@ -719,11 +870,12 @@ TEST_F(VMInvocationTest, DiscardsInvalidProviderResultsAndFailures) {
       iree_vm_variant_from_i32(1),
       iree_vm_variant_from_i32(2),
   };
-  IREE_EXPECT_STATUS_IS(
-      IREE_STATUS_ABORTED,
-      iree_vm_invocation_start(invocation_, LookupFunction(IREE_SV("fail")),
-                               MakeVariantSpan(fail_arguments),
-                               MakeVariantSpan(results), {}, &outcome));
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_ABORTED,
+                        iree_vm_invocation_start(
+                            invocation_, LookupFunction(IREE_SV("fail")),
+                            MakeVariantSpan(fail_arguments),
+                            MakeVariantSpan(results), {}, &outcome, &raised));
+  EXPECT_EQ(raised, nullptr);
   EXPECT_TRUE(iree_vm_variant_is_empty(fail_arguments[0]));
   EXPECT_TRUE(iree_vm_variant_is_empty(fail_arguments[1]));
   ExpectVariantEqual(results[0], original_result);
@@ -739,11 +891,13 @@ TEST_F(VMInvocationTest, ReportsFixedFrameStorageExhaustion) {
   };
   const iree_vm_variant_t original_result = results[0];
   iree_vm_execution_outcome_t outcome = IREE_VM_EXECUTION_OUTCOME_SUSPENDED;
-  IREE_EXPECT_STATUS_IS(
-      IREE_STATUS_RESOURCE_EXHAUSTED,
-      iree_vm_invocation_start(invocation_, LookupFunction(IREE_SV("exhaust")),
-                               MakeVariantSpan(arguments),
-                               MakeVariantSpan(results), {}, &outcome));
+  iree_vm_error_t* raised = nullptr;
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_RESOURCE_EXHAUSTED,
+                        iree_vm_invocation_start(
+                            invocation_, LookupFunction(IREE_SV("exhaust")),
+                            MakeVariantSpan(arguments),
+                            MakeVariantSpan(results), {}, &outcome, &raised));
+  EXPECT_EQ(raised, nullptr);
   EXPECT_TRUE(iree_vm_variant_is_empty(arguments[0]));
   EXPECT_TRUE(iree_vm_variant_is_empty(arguments[1]));
   ExpectVariantEqual(results[0], original_result);
@@ -765,9 +919,12 @@ TEST_F(VMInvocationTest, ScopesCanonicalFloatingPointStateToProviderCalls) {
   };
   std::array<iree_vm_variant_t, 1> results = {iree_vm_variant_empty()};
   iree_vm_execution_outcome_t outcome = IREE_VM_EXECUTION_OUTCOME_SUSPENDED;
+  iree_vm_error_t* raised = nullptr;
   IREE_ASSERT_OK(iree_vm_invocation_start(
       invocation_, LookupFunction(IREE_SV("multiply_f32")),
-      MakeVariantSpan(arguments), MakeVariantSpan(results), {}, &outcome));
+      MakeVariantSpan(arguments), MakeVariantSpan(results), {}, &outcome,
+      &raised));
+  EXPECT_EQ(raised, nullptr);
   EXPECT_EQ(std::fegetround(), FE_UPWARD);
 
   float result = 0.0f;

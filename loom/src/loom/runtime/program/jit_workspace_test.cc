@@ -94,9 +94,11 @@ TEST_P(JitWorkspaceTest, UnequalPrivateWorkspacesPreservePoolPolicyAndOutput) {
         iree_vm_variant_from_i32(stage),
         iree_hal_buffer_variant_from_ptr_borrowed(&types_, buffer_)};
     iree_vm_variant_t results[1] = {};
-    auto status = iree_vm_invoke(invocation_, selected_step,
-                                 iree_vm_variant_span_from_array(arguments),
-                                 iree_vm_variant_span_from_array(results));
+    iree_vm_error_t* raised = nullptr;
+    auto status = iree_vm_invoke(
+        invocation_, selected_step, iree_vm_variant_span_from_array(arguments),
+        iree_vm_variant_span_from_array(results), &raised);
+    EXPECT_EQ(raised, nullptr);
     iree_vm_variant_span_reset(iree_vm_variant_span_from_array(arguments));
     iree_vm_variant_span_reset(iree_vm_variant_span_from_array(results));
     IREE_ASSERT_OK(status);
@@ -274,9 +276,11 @@ TEST_P(JitWorkspaceTest, IndependentModelCompletesWhileSharedWorkspaceGrows) {
       iree_vm_variant_from_i32(1),
       iree_hal_buffer_variant_from_ptr_borrowed(&types_, buffer_)};
   iree_vm_variant_t results[1] = {};
-  auto status = iree_vm_invoke(invocation_, selected_step,
-                               iree_vm_variant_span_from_array(arguments),
-                               iree_vm_variant_span_from_array(results));
+  iree_vm_error_t* raised = nullptr;
+  auto status = iree_vm_invoke(
+      invocation_, selected_step, iree_vm_variant_span_from_array(arguments),
+      iree_vm_variant_span_from_array(results), &raised);
+  EXPECT_EQ(raised, nullptr);
   iree_vm_variant_span_reset(iree_vm_variant_span_from_array(arguments));
   iree_vm_variant_span_reset(iree_vm_variant_span_from_array(results));
   IREE_ASSERT_OK(status);
@@ -393,9 +397,11 @@ TEST_P(JitWorkspaceTest, RetiredModelDoesNotJoinRawQueueAllocationCaptures) {
       iree_vm_variant_from_i32(1),
       iree_hal_buffer_variant_from_ptr_borrowed(&types_, buffer_)};
   iree_vm_variant_t results[1] = {};
+  iree_vm_error_t* raised = nullptr;
   status = iree_vm_invoke(invocation_, selected_step,
                           iree_vm_variant_span_from_array(arguments),
-                          iree_vm_variant_span_from_array(results));
+                          iree_vm_variant_span_from_array(results), &raised);
+  EXPECT_EQ(raised, nullptr);
   iree_vm_variant_span_reset(iree_vm_variant_span_from_array(arguments));
   iree_vm_variant_span_reset(iree_vm_variant_span_from_array(results));
   IREE_ASSERT_OK(status);

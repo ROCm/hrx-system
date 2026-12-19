@@ -49,9 +49,11 @@ class ReferenceSignatureTest : public ::testing::Test {
         iree_make_byte_span(invocation_storage_.data(),
                             invocation_storage_.size()),
         &invocation_));
-    IREE_ASSERT_OK(iree_vm_process_create(program_, invocation_,
-                                          iree_vm_variant_span_empty(),
-                                          iree_allocator_system(), &process_));
+    iree_vm_error_t* raised = nullptr;
+    IREE_ASSERT_OK(iree_vm_process_create(
+        program_, invocation_, iree_vm_variant_span_empty(),
+        iree_allocator_system(), &process_, &raised));
+    EXPECT_EQ(raised, nullptr);
   }
 
   void TearDown() override {
@@ -156,9 +158,11 @@ TEST_F(ReferenceSignatureTest, ProtectsBorrowedResultsAfterHostOwnerRelease) {
         iree_vm_buffer_variant_from_ptr_borrowed(&types_, buffer.get()),
     };
     iree_vm_variant_t results[1] = {};
-    IREE_ASSERT_OK(iree_vm_invoke(invocation_, Lookup(name),
-                                  iree_vm_variant_span_from_array(arguments),
-                                  iree_vm_variant_span_from_array(results)));
+    iree_vm_error_t* raised = nullptr;
+    IREE_ASSERT_OK(iree_vm_invoke(
+        invocation_, Lookup(name), iree_vm_variant_span_from_array(arguments),
+        iree_vm_variant_span_from_array(results), &raised));
+    EXPECT_EQ(raised, nullptr);
     EXPECT_TRUE(iree_vm_variant_is_empty(arguments[0]));
     buffer.reset();
     ExpectLiveBuffer(results[0]);
@@ -174,9 +178,12 @@ TEST_F(ReferenceSignatureTest, TransfersProtectionThroughBorrowedParameter) {
       iree_vm_buffer_variant_from_ptr_move(&types_, &buffer),
   };
   iree_vm_variant_t results[1] = {};
+  iree_vm_error_t* raised = nullptr;
   IREE_ASSERT_OK(iree_vm_invoke(invocation_, Lookup(IREE_SV("local")),
                                 iree_vm_variant_span_from_array(arguments),
-                                iree_vm_variant_span_from_array(results)));
+                                iree_vm_variant_span_from_array(results),
+                                &raised));
+  EXPECT_EQ(raised, nullptr);
   EXPECT_EQ(buffer, nullptr);
   ExpectLiveBuffer(results[0]);
   iree_vm_variant_reset(&results[0]);
@@ -187,9 +194,11 @@ TEST_F(ReferenceSignatureTest, AcceptsNullInEitherDeclaredMode) {
   for (const auto name : {IREE_SV("owned"), IREE_SV("borrow")}) {
     iree_vm_variant_t arguments[] = {iree_vm_variant_null()};
     iree_vm_variant_t results[1] = {};
-    IREE_ASSERT_OK(iree_vm_invoke(invocation_, Lookup(name),
-                                  iree_vm_variant_span_from_array(arguments),
-                                  iree_vm_variant_span_from_array(results)));
+    iree_vm_error_t* raised = nullptr;
+    IREE_ASSERT_OK(iree_vm_invoke(
+        invocation_, Lookup(name), iree_vm_variant_span_from_array(arguments),
+        iree_vm_variant_span_from_array(results), &raised));
+    EXPECT_EQ(raised, nullptr);
     EXPECT_TRUE(iree_vm_variant_is_null(results[0]));
     iree_vm_variant_reset(&results[0]);
   }
@@ -207,10 +216,12 @@ TEST_F(ReferenceSignatureTest, IndirectCallsRequireExactDeclaredMode) {
         iree_vm_variant_null(),
     };
     iree_vm_variant_t results[1] = {};
+    iree_vm_error_t* raised = nullptr;
     iree_status_t status =
         iree_vm_invoke(invocation_, Lookup(IREE_SV("indirect")),
                        iree_vm_variant_span_from_array(arguments),
-                       iree_vm_variant_span_from_array(results));
+                       iree_vm_variant_span_from_array(results), &raised);
+    EXPECT_EQ(raised, nullptr);
     if (iree_string_view_equal(name, IREE_SV("borrow"))) {
       IREE_EXPECT_OK(status);
       EXPECT_TRUE(iree_vm_variant_is_null(results[0]));
@@ -235,10 +246,13 @@ TEST_F(ReferenceSignatureTest, KeepsProtectionAcrossSuspensionAndCancellation) {
     const iree_vm_invocation_wake_callback_t wake_callback = {
         [](void* user_data) { ++*static_cast<int*>(user_data); }, &wake_count};
     iree_vm_execution_outcome_t outcome = IREE_VM_EXECUTION_OUTCOME_COMPLETED;
-    IREE_ASSERT_OK(iree_vm_invocation_start(
-        invocation_, Lookup(IREE_SV("yield")),
-        iree_vm_variant_span_from_array(arguments),
-        iree_vm_variant_span_from_array(results), wake_callback, &outcome));
+    iree_vm_error_t* raised = nullptr;
+    IREE_ASSERT_OK(
+        iree_vm_invocation_start(invocation_, Lookup(IREE_SV("yield")),
+                                 iree_vm_variant_span_from_array(arguments),
+                                 iree_vm_variant_span_from_array(results),
+                                 wake_callback, &outcome, &raised));
+    EXPECT_EQ(raised, nullptr);
     ASSERT_EQ(outcome, IREE_VM_EXECUTION_OUTCOME_SUSPENDED);
     EXPECT_EQ(wake_count, 1);
     EXPECT_EQ(release_count_, 0);
@@ -248,12 +262,16 @@ TEST_F(ReferenceSignatureTest, KeepsProtectionAcrossSuspensionAndCancellation) {
           invocation_, IREE_VM_CANCEL_REASON_CANCELLED));
       IREE_EXPECT_STATUS_IS(
           IREE_STATUS_CANCELLED,
-          iree_vm_invocation_resume(
-              invocation_, iree_vm_variant_span_from_array(results), &outcome));
+          iree_vm_invocation_resume(invocation_,
+                                    iree_vm_variant_span_from_array(results),
+                                    &outcome, &raised));
+      EXPECT_EQ(raised, nullptr);
       EXPECT_TRUE(iree_vm_variant_is_empty(results[0]));
     } else {
       IREE_ASSERT_OK(iree_vm_invocation_resume(
-          invocation_, iree_vm_variant_span_from_array(results), &outcome));
+          invocation_, iree_vm_variant_span_from_array(results), &outcome,
+          &raised));
+      EXPECT_EQ(raised, nullptr);
       EXPECT_EQ(outcome, IREE_VM_EXECUTION_OUTCOME_COMPLETED);
       ExpectLiveBuffer(results[0]);
     }
@@ -269,12 +287,14 @@ TEST_F(ReferenceSignatureTest, RejectsUnprotectedExternalBorrowAcrossYield) {
   };
   iree_vm_variant_t results[] = {iree_vm_variant_empty()};
   iree_vm_execution_outcome_t outcome = IREE_VM_EXECUTION_OUTCOME_COMPLETED;
+  iree_vm_error_t* raised = nullptr;
   IREE_EXPECT_STATUS_IS(
       IREE_STATUS_INVALID_ARGUMENT,
       iree_vm_invocation_start(invocation_, Lookup(IREE_SV("yield")),
                                iree_vm_variant_span_from_array(arguments),
                                iree_vm_variant_span_from_array(results), {},
-                               &outcome));
+                               &outcome, &raised));
+  EXPECT_EQ(raised, nullptr);
   EXPECT_TRUE(iree_vm_variant_is_empty(arguments[0]));
   EXPECT_TRUE(iree_vm_variant_is_empty(results[0]));
   EXPECT_EQ(release_count_, 0);
@@ -289,11 +309,13 @@ TEST_F(ReferenceSignatureTest, FailureReleasesBorrowedParameterProtection) {
       iree_vm_buffer_variant_from_ptr_move(&types_, &buffer),
   };
   iree_vm_variant_t results[] = {iree_vm_variant_empty()};
+  iree_vm_error_t* raised = nullptr;
   IREE_EXPECT_STATUS_IS(
       IREE_STATUS_CANCELLED,
       iree_vm_invoke(invocation_, Lookup(IREE_SV("fail")),
                      iree_vm_variant_span_from_array(arguments),
-                     iree_vm_variant_span_from_array(results)));
+                     iree_vm_variant_span_from_array(results), &raised));
+  EXPECT_EQ(raised, nullptr);
   EXPECT_TRUE(iree_vm_variant_is_empty(results[0]));
   EXPECT_EQ(release_count_, 1);
 }

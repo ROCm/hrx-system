@@ -285,9 +285,9 @@ iree_status_t loom_serve_text_control_initialize(
   iree_vm_variant_t argument = iree_vm_buffer_variant_from_ptr_borrowed(
       &source->vm_types, source->options);
   iree_vm_variant_t result = {0};
-  status = iree_vm_invoke(loom_runtime_program_invocation(control->program),
-                          defaults, iree_vm_variant_span_from_ptr(&argument, 1),
-                          iree_vm_variant_span_from_ptr(&result, 1));
+  status = loom_runtime_program_invoke(
+      control->program, defaults, iree_vm_variant_span_from_ptr(&argument, 1),
+      iree_vm_variant_span_from_ptr(&result, 1));
   if (iree_status_is_ok(status)) {
     status = iree_vm_buffer_ptr_from_variant_move(&source->vm_types, &result,
                                                   &control->defaults);
@@ -364,8 +364,8 @@ iree_status_t loom_serve_text_control_capture(
   arguments[argument_count++] = iree_vm_buffer_variant_from_ptr_borrowed(
       &source->vm_types, control->host.buffers[TEXT_HOST_PLAN]);
   iree_vm_variant_t result = {0};
-  iree_status_t status = iree_vm_invoke(
-      loom_runtime_program_invocation(control->program), control->capture_epoch,
+  iree_status_t status = loom_runtime_program_invoke(
+      control->program, control->capture_epoch,
       iree_vm_variant_span_from_ptr(arguments, argument_count),
       iree_vm_variant_span_from_ptr(&result, 1));
   iree_vm_buffer_t* plan = NULL;

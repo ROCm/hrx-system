@@ -254,9 +254,8 @@ TEST_F(ProgramTest, ComponentAbiSurvivesCompileLinkLookupAndBinding) {
     const auto result_type = Scalar(IREE_VM_SCALAR_TYPE_I32);
     IREE_ASSERT_OK(Bind(role, {}, {&result_type, 1}));
     iree_vm_variant_t result = {};
-    IREE_ASSERT_OK(iree_vm_invoke(loom_runtime_program_invocation(program_),
-                                  function_, iree_vm_variant_span_empty(),
-                                  {&result, 1}));
+    IREE_ASSERT_OK(loom_runtime_program_invoke(
+        program_, function_, iree_vm_variant_span_empty(), {&result, 1}));
     int32_t value = 0;
     IREE_ASSERT_OK(iree_vm_i32_from_variant(result, &value));
     EXPECT_EQ(value, 7);
@@ -337,9 +336,9 @@ func.def public pure @text_chat_image_limits_v2() -> (i64, i64, i64, i64, i64) {
     };
     IREE_ASSERT_OK(loom_runtime_program_bind_service(program, 1, &binding));
     iree_vm_variant_t results[5] = {};
-    IREE_ASSERT_OK(iree_vm_invoke(loom_runtime_program_invocation(program),
-                                  function, iree_vm_variant_span_empty(),
-                                  {results, IREE_ARRAYSIZE(results)}));
+    IREE_ASSERT_OK(loom_runtime_program_invoke(
+        program, function, iree_vm_variant_span_empty(),
+        {results, IREE_ARRAYSIZE(results)}));
     for (size_t i = 0; i < IREE_ARRAYSIZE(results); ++i) {
       int64_t value = 0;
       IREE_ASSERT_OK(iree_vm_i64_from_variant(results[i], &value));
@@ -476,8 +475,7 @@ TEST(ProgramBindingTest, PreservesDeclaredReferenceMode) {
 TEST_F(ProgramTest, BindingDoesNotInvokeSourceAndRemainsCallable) {
   IREE_ASSERT_OK(Bind(IREE_SV("empty"), {}, {}));
   ExpectInvalidContract(
-      iree_vm_invoke(loom_runtime_program_invocation(program_), function_, {},
-                     {}),
+      loom_runtime_program_invoke(program_, function_, {}, {}),
       "binding must not execute");
   const iree_vm_function_t saved = function_;
   IREE_EXPECT_STATUS_IS(IREE_STATUS_NOT_FOUND,
@@ -492,8 +490,8 @@ TEST_F(ProgramTest, StringCodepointImportsUseSharedRuntimeCapability) {
   IREE_ASSERT_OK(Bind(IREE_SV("uppercase"), {types, 1}, {types, 4}));
   iree_vm_variant_t argument = iree_vm_variant_from_i32(0x0390);
   iree_vm_variant_t results[4] = {};
-  IREE_ASSERT_OK(iree_vm_invoke(loom_runtime_program_invocation(program_),
-                                function_, {&argument, 1}, {results, 4}));
+  IREE_ASSERT_OK(loom_runtime_program_invoke(program_, function_,
+                                             {&argument, 1}, {results, 4}));
   const int32_t expected[] = {3, 0x0399, 0x0308, 0x0301};
   for (size_t i = 0; i < IREE_ARRAYSIZE(expected); ++i) {
     int32_t actual = 0;

@@ -58,8 +58,7 @@ class ProgramObjectTest : public ::testing::Test {
     iree_vm_function_t function = {};
     IREE_RETURN_IF_ERROR(
         loom_runtime_program_lookup(program_, name, &function));
-    return iree_vm_invoke(loom_runtime_program_invocation(program_), function,
-                          arguments, results);
+    return loom_runtime_program_invoke(program_, function, arguments, results);
   }
 
   static iree_vm_variant_t CreateObject(

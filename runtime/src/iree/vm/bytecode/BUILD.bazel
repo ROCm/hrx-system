@@ -89,6 +89,16 @@ iree_runtime_cc_library(
 )
 
 iree_c_embed_data(
+    name = "error_testdata",
+    testonly = True,
+    srcs = ["//runtime/src/iree/vm/bytecode/testdata:errors.vmasm"],
+    c_file_output = "error_testdata.c",
+    flatten = True,
+    h_file_output = "error_testdata.h",
+    identifier = "iree_vm_bytecode_error_testdata",
+)
+
+iree_c_embed_data(
     name = "execution_testdata",
     testonly = True,
     srcs = ["//runtime/src/iree/vm/bytecode/testdata:core_execution.vmasm"],
@@ -239,6 +249,7 @@ iree_runtime_cc_test(
     deps = [
         ":assembler",
         ":disassembler",
+        ":error_testdata",
         ":execution_testdata",
         ":launch_config_testdata",
         ":reference_signature_testdata",
@@ -336,6 +347,20 @@ iree_runtime_cc_benchmark(
         "//runtime/src/iree/testing:benchmark",
         "//runtime/src/iree/testing:benchmark_main",
         "//runtime/src/iree/vm",
+    ],
+)
+
+iree_runtime_cc_test(
+    name = "error_test",
+    srcs = ["error_test.cc"],
+    deps = [
+        ":error_testdata",
+        ":module",
+        ":module_fixture",
+        "//runtime/src/iree/testing:gtest",
+        "//runtime/src/iree/testing:gtest_main",
+        "//runtime/src/iree/vm",
+        "//runtime/src/iree/vm:test_support",
     ],
 )
 

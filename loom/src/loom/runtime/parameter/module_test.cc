@@ -156,10 +156,9 @@ class ParameterModuleTest : public loom_runtime::testing::ParameterTest {
         iree_vm_variant_from_i64(1),
         iree_hal_buffer_variant_from_ptr_borrowed(&types_, targets_[domain])};
     iree_vm_variant_t result = {};
-    auto status =
-        iree_vm_invoke(loom_runtime_program_invocation(program_), gather_,
-                       iree_vm_variant_span_from_array(arguments),
-                       iree_vm_variant_span_from_ptr(&result, 1));
+    auto status = loom_runtime_program_invoke(
+        program_, gather_, iree_vm_variant_span_from_array(arguments),
+        iree_vm_variant_span_from_ptr(&result, 1));
     iree_vm_variant_span_reset(iree_vm_variant_span_from_array(arguments));
     iree_hal_fence_t* ready = nullptr;
     if (iree_status_is_ok(status)) {
@@ -194,10 +193,9 @@ class ParameterModuleTest : public loom_runtime::testing::ParameterTest {
         iree_vm_variant_from_i32(source),
         iree_vm_buffer_variant_from_ptr_move(&vm_types_, &key_buffer)};
     iree_vm_variant_t results[3] = {};
-    auto status =
-        iree_vm_invoke(loom_runtime_program_invocation(program_), function,
-                       iree_vm_variant_span_from_array(arguments),
-                       iree_vm_variant_span_from_array(results));
+    auto status = loom_runtime_program_invoke(
+        program_, function, iree_vm_variant_span_from_array(arguments),
+        iree_vm_variant_span_from_array(results));
     iree_vm_variant_span_reset(iree_vm_variant_span_from_array(arguments));
     int64_t offset = 0;
     int64_t length = 0;
@@ -349,10 +347,9 @@ TEST_P(ParameterModuleTest, RejectsInvalidSourcesAndCountsBeforeSubmission) {
         iree_vm_variant_from_i64(count),
         iree_hal_buffer_variant_from_ptr_borrowed(&types_, targets_[0])};
     iree_vm_variant_t result = {};
-    auto status =
-        iree_vm_invoke(loom_runtime_program_invocation(program_), gather_,
-                       iree_vm_variant_span_from_array(arguments),
-                       iree_vm_variant_span_from_ptr(&result, 1));
+    auto status = loom_runtime_program_invoke(
+        program_, gather_, iree_vm_variant_span_from_array(arguments),
+        iree_vm_variant_span_from_ptr(&result, 1));
     iree_vm_variant_span_reset(iree_vm_variant_span_from_array(arguments));
     if (iree_status_is_ok(status)) {
       iree_hal_fence_t* ready = nullptr;

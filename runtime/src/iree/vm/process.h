@@ -49,7 +49,7 @@ IREE_API_EXPORT iree_status_t iree_vm_process_lookup_function(
 typedef struct iree_vm_process_create_outcome_t {
   // COMPLETED or SUSPENDED on an OK driving return.
   iree_vm_execution_outcome_t execution_outcome;
-  // Owned process on COMPLETED and null on SUSPENDED.
+  // Owned process on normal completion. Null on suspension or a raise.
   iree_vm_process_t* process;
 } iree_vm_process_create_outcome_t;
 
@@ -58,22 +58,24 @@ typedef struct iree_vm_process_create_outcome_t {
 // none exists. Structural boundary failure consumes nothing. After that check,
 // every return consumes all arguments. OK+SUSPENDED publishes a null process
 // and leaves the unpublished process owned only by |invocation|. OK+COMPLETED
-// publishes the sole process owner. Terminal non-OK leaves |out_outcome|
-// untouched, releases the unpublished process, and returns the invocation idle.
+// publishes either the process and a null raise, or the initializer's error
+// through |out_raise| with no process. Suspension leaves |out_raise| untouched.
+// Terminal non-OK leaves both outputs untouched. A terminal failure or raise
+// releases the unpublished process and returns the invocation to idle.
 IREE_API_EXPORT iree_status_t iree_vm_process_create_start(
     iree_vm_program_t* program, iree_vm_invocation_t* invocation,
     iree_vm_variant_span_t arguments,
     iree_vm_invocation_wake_callback_t wake_callback,
     iree_allocator_t host_allocator,
-    iree_vm_process_create_outcome_t* out_outcome);
+    iree_vm_process_create_outcome_t* out_outcome, iree_vm_error_t** out_raise);
 
 // Resumes suspended process construction. Boundary rejection leaves the output,
 // unpublished process, and invocation unchanged and enters no module. Terminal
 // failure leaves the output untouched, unwinds state, and returns the
 // invocation idle. Successful outcomes follow |iree_vm_process_create_start|.
-IREE_API_EXPORT iree_status_t
-iree_vm_process_create_resume(iree_vm_invocation_t* invocation,
-                              iree_vm_process_create_outcome_t* out_outcome);
+IREE_API_EXPORT iree_status_t iree_vm_process_create_resume(
+    iree_vm_invocation_t* invocation,
+    iree_vm_process_create_outcome_t* out_outcome, iree_vm_error_t** out_raise);
 
 #ifdef __cplusplus
 }  // extern "C"

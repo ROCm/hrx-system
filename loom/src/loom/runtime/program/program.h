@@ -160,6 +160,14 @@ iree_status_t loom_runtime_program_bind_service(
     loom_runtime_program_t* program, iree_host_size_t binding_count,
     const loom_runtime_program_binding_t* bindings);
 
+// Runs a model entry using the program's serialized invocation. Consumes an
+// uncaught raise as the returned C status at this host boundary. A service
+// that handles raises separately can invoke through the borrowed VM below.
+iree_status_t loom_runtime_program_invoke(loom_runtime_program_t* program,
+                                          iree_vm_function_t function,
+                                          iree_vm_variant_span_t arguments,
+                                          iree_vm_variant_span_t results);
+
 // Borrowed process and invocation for ordinary VM lookup/invoke APIs. Calls
 // using this invocation are serialized by its owner; sessions are plain data.
 iree_vm_process_t* loom_runtime_program_process(

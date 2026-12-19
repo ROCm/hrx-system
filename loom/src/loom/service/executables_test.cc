@@ -122,9 +122,8 @@ class ExecutablesTest : public loom_runtime::testing::WeightsTest {
             &function);
       }
       if (iree_status_is_ok(status)) {
-        status =
-            iree_vm_invoke(loom_runtime_program_invocation(program), function,
-                           iree_vm_variant_span_from_array(arguments), {});
+        status = loom_runtime_program_invoke(
+            program, function, iree_vm_variant_span_from_array(arguments), {});
       }
       *out_preparation = loom_runtime_preparation_module_take(capture);
       if (!iree_status_is_ok(status)) {
@@ -304,10 +303,9 @@ class ExecutablesTest : public loom_runtime::testing::WeightsTest {
         iree_vm_variant_from_i32(stage),
         iree_hal_buffer_variant_from_ptr_borrowed(&hal_types_, output_buffer_)};
     iree_vm_variant_t results[1] = {};
-    auto status =
-        iree_vm_invoke(loom_runtime_program_invocation(control_), submit_,
-                       iree_vm_variant_span_from_array(arguments),
-                       iree_vm_variant_span_from_array(results));
+    auto status = loom_runtime_program_invoke(
+        control_, submit_, iree_vm_variant_span_from_array(arguments),
+        iree_vm_variant_span_from_array(results));
     iree_vm_variant_span_reset(iree_vm_variant_span_from_array(arguments));
     iree_vm_variant_span_reset(iree_vm_variant_span_from_array(results));
     IREE_ASSERT_OK(status);
@@ -1024,10 +1022,9 @@ class ArenaExecutablesTest : public ExecutablesTest {
         iree_hal_buffer_variant_from_ptr_borrowed(&hal_types_, workspace_),
         iree_hal_buffer_variant_from_ptr_borrowed(&hal_types_, output_buffer_)};
     iree_vm_variant_t results[1] = {};
-    auto status = iree_vm_invoke(loom_runtime_program_invocation(control_),
-                                 submit_indexed_,
-                                 iree_vm_variant_span_from_array(arguments),
-                                 iree_vm_variant_span_from_array(results));
+    auto status = loom_runtime_program_invoke(
+        control_, submit_indexed_, iree_vm_variant_span_from_array(arguments),
+        iree_vm_variant_span_from_array(results));
     iree_vm_variant_span_reset(iree_vm_variant_span_from_array(arguments));
     iree_vm_variant_span_reset(iree_vm_variant_span_from_array(results));
     IREE_ASSERT_OK(status);

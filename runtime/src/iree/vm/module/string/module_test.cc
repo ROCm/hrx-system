@@ -27,8 +27,11 @@ class StringModuleTest : public ::testing::Test {
     IREE_ASSERT_OK(status);
     IREE_ASSERT_OK(iree_vm_invocation_initialize(
         iree_make_byte_span(storage_, sizeof(storage_)), &invocation_));
+    iree_vm_error_t* raised = nullptr;
     IREE_ASSERT_OK(iree_vm_process_create(program_, invocation_, {},
-                                          iree_allocator_system(), &process_));
+                                          iree_allocator_system(), &process_,
+                                          &raised));
+    EXPECT_EQ(raised, nullptr);
   }
 
   void TearDown() override {
@@ -48,8 +51,10 @@ class StringModuleTest : public ::testing::Test {
     iree_vm_variant_t argument =
         iree_vm_variant_from_i32(static_cast<int32_t>(codepoint));
     std::array<iree_vm_variant_t, 4> results = {};
+    iree_vm_error_t* raised = nullptr;
     IREE_ASSERT_OK(iree_vm_invoke(invocation_, function, {&argument, 1},
-                                  {results.data(), expected.size()}));
+                                  {results.data(), expected.size()}, &raised));
+    EXPECT_EQ(raised, nullptr);
     size_t index = 0;
     for (uint32_t value : expected) {
       int32_t actual = 0;

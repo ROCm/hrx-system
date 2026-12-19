@@ -1103,9 +1103,8 @@ static iree_status_t loom_serve_text_invoke(loom_serve_text_model_t* model,
     loom_runtime_storage_module_set_access(model->control.storage_module,
                                            LOOM_RUNTIME_STORAGE_ACCESS_SUBMIT);
   }
-  iree_status_t status =
-      iree_vm_invoke(loom_runtime_program_invocation(model->control.program),
-                     function, arguments, results);
+  iree_status_t status = loom_runtime_program_invoke(
+      model->control.program, function, arguments, results);
   if (model->control.storage_module) {
     loom_runtime_storage_module_set_access(model->control.storage_module,
                                            LOOM_RUNTIME_STORAGE_ACCESS_NONE);
