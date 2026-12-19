@@ -667,3 +667,36 @@ low.func.def target<test.low.core>(@device) @merge_identity_destinations(%choose
   %left_sum = test.add.i32 %left_value, %value
   return %left_sum
 }
+
+// ====
+
+// RUN: with-locations pass cfg-simplify,test.acquire-value-facts{expect=reuse}
+
+// Contextual literals with identical operands carry different diagnostics.
+// The unreachable diagnostic can disappear with its path.
+func.def @diagnose(%condition: i1) -> (error) {
+  %never = scalar.constant 0 : i1 loc("dispatch.loom":2:3)
+  cfg.cond_br %never, ^dead, ^test loc("dispatch.loom":3:3)
+^test:
+  cfg.cond_br %condition, ^first, ^second loc("dispatch.loom":4:3)
+^first:
+  %a = error.constant<aborted> "refused" : error loc("first.loom":5:3)
+  func.return %a : error loc("first.loom":6:3)
+^second:
+  %b = error.constant<aborted> "refused" : error loc("second.loom":6:3)
+  func.return %b : error loc("second.loom":7:3)
+^dead:
+  %c = error.constant<aborted> "refused" : error loc("dead.loom":7:3)
+  func.return %c : error loc("dead.loom":8:3)
+} loc("dispatch.loom":1:1)
+
+// ----
+func.def @diagnose(%condition: i1) -> (error) {
+  cfg.cond_br %condition, ^first, ^second loc("dispatch.loom":4:3)
+^first:
+  %a = error.constant<aborted> "refused" : error loc("first.loom":5:3)
+  func.return %a : error loc("first.loom":6:3)
+^second:
+  %b = error.constant<aborted> "refused" : error loc("second.loom":6:3)
+  func.return %b : error loc("second.loom":7:3)
+} loc("dispatch.loom":1:1)
