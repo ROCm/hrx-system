@@ -3944,305 +3944,141 @@ TEST_F(ByteLevelBPEEncodeTest, StreamingByteLevel) {
 // P4: Post-Normalization Special Token Tests
 //===----------------------------------------------------------------------===//
 
-class PostNormSpecialTokenTest : public ::testing::Test {};
+class PostNormSpecialTokenTest : public ::testing::Test {
+ protected:
+  void SetUp() override {
+    const auto allocator = iree_allocator_system();
+    ScopedVocabBuilder vocab_builder;
+    vocab_builder.AddToken(0, "a");
+    vocab_builder.AddToken(1, "b");
+    vocab_builder.AddToken(2, "<R>");
+    vocab_builder.AddToken(3, "<m>");
+    vocab_builder.AddToken(4, "AB");
+    ScopedVocab vocab = vocab_builder.Build();
+    ScopedBuilder builder;
+    iree_tokenizer_normalizer_t* lowercase = nullptr;
+    IREE_ASSERT_OK(
+        iree_tokenizer_normalizer_lowercase_allocate(allocator, &lowercase));
+    iree_tokenizer_builder_set_normalizer(builder.get(), lowercase);
+    iree_tokenizer_builder_set_segmenter(builder.get(),
+                                         CreateWhitespaceSegmenter());
+    iree_tokenizer_builder_set_model(builder.get(),
+                                     CreateBPEModel(vocab.get()));
+    iree_tokenizer_builder_set_vocab(builder.get(), vocab.release());
 
-TEST_F(PostNormSpecialTokenTest, MatchAfterLowercase) {
-  // Post-norm special tokens match against normalized text. With a lowercase
-  // normalizer, a post-norm token "[mask]" will match "[MASK]" in the input
-  // because it becomes "[mask]" after normalization.
-  ScopedVocabBuilder vocab_builder(256);
-  for (int i = 0; i < 128; ++i) {
-    char byte_token[2] = {static_cast<char>(i), '\0'};
-    vocab_builder.AddToken(i, byte_token);
+    iree_tokenizer_special_tokens_builder_t added;
+    iree_tokenizer_special_tokens_t tokens;
+    iree_tokenizer_special_tokens_builder_initialize(allocator, &added);
+    IREE_ASSERT_OK(iree_tokenizer_special_tokens_builder_add(
+        &added, IREE_SV("<R>"), 2, IREE_TOKENIZER_SPECIAL_TOKEN_FLAG_NONE));
+    IREE_ASSERT_OK(iree_tokenizer_special_tokens_builder_build(
+        &added, allocator, &tokens));
+    iree_tokenizer_special_tokens_builder_deinitialize(&added);
+    iree_tokenizer_builder_set_special_tokens(builder.get(), &tokens);
+
+    iree_tokenizer_special_tokens_builder_initialize(allocator, &added);
+    IREE_ASSERT_OK(iree_tokenizer_special_tokens_builder_add(
+        &added, IREE_SV("<m>"), 3, IREE_TOKENIZER_SPECIAL_TOKEN_FLAG_NONE));
+    IREE_ASSERT_OK(iree_tokenizer_special_tokens_builder_add(
+        &added, IREE_SV("AB"), 4, IREE_TOKENIZER_SPECIAL_TOKEN_FLAG_NONE));
+    IREE_ASSERT_OK(iree_tokenizer_special_tokens_builder_build(
+        &added, allocator, &tokens));
+    iree_tokenizer_special_tokens_builder_deinitialize(&added);
+    iree_tokenizer_builder_set_special_tokens_post_norm(builder.get(), &tokens);
+    IREE_ASSERT_OK_AND_ASSIGN(tokenizer_,
+                              testing::BuildTokenizerOr(builder.get()));
   }
-  vocab_builder.AddToken(50256, "[mask]");
-  ScopedVocab vocab = vocab_builder.Build();
 
-  // Build post-norm special tokens with lowercase "[mask]".
-  iree_tokenizer_special_tokens_builder_t st_builder;
-  iree_tokenizer_special_tokens_builder_initialize(iree_allocator_system(),
-                                                   &st_builder);
-  IREE_ASSERT_OK(iree_tokenizer_special_tokens_builder_add(
-      &st_builder, IREE_SV("[mask]"), 50256,
-      IREE_TOKENIZER_SPECIAL_TOKEN_FLAG_NONE));
-  iree_tokenizer_special_tokens_t post_norm_special_tokens;
-  IREE_ASSERT_OK(iree_tokenizer_special_tokens_builder_build(
-      &st_builder, iree_allocator_system(), &post_norm_special_tokens));
-  iree_tokenizer_special_tokens_builder_deinitialize(&st_builder);
+  // Raw and normalized token tables separated by lowercase normalization.
+  testing::TokenizerPtr tokenizer_;
+};
 
-  // Lowercase normalizer.
-  iree_tokenizer_normalizer_t* normalizer = nullptr;
-  IREE_ASSERT_OK(iree_tokenizer_normalizer_lowercase_allocate(
-      iree_allocator_system(), &normalizer));
-
-  ScopedBuilder builder;
-  iree_tokenizer_builder_set_normalizer(builder.get(), normalizer);
-  iree_tokenizer_builder_set_segmenter(builder.get(),
-                                       CreateWhitespaceSegmenter());
-  iree_tokenizer_builder_set_model(
-      builder.get(), CreateBPEModel(vocab.get(), IREE_TOKENIZER_BPE_FLAG_NONE));
-  iree_tokenizer_builder_set_special_tokens_post_norm(
-      builder.get(), &post_norm_special_tokens);
-  iree_tokenizer_builder_set_vocab(builder.get(), vocab.release());
-
-  iree_tokenizer_t* tokenizer = BuildTokenizer(builder.get());
-  ASSERT_NE(tokenizer, nullptr);
-
-  // "hello [MASK] world" -> lowercase -> "hello [mask] world"
-  // Post-norm matches "[mask]" -> special token ID 50256.
-  auto tokens = Encode(tokenizer, "hello [MASK] world");
-  // Expect: tokens for "hello", then 50256, then tokens for "world".
-  EXPECT_FALSE(tokens.empty());
-  bool found_mask = false;
-  for (auto t : tokens) {
-    if (t == 50256) {
-      found_mask = true;
-    }
-  }
-  EXPECT_TRUE(found_mask) << "Post-norm special token [mask] should match "
-                             "after lowercase normalization of [MASK]";
-
-  iree_tokenizer_special_tokens_deinitialize(&post_norm_special_tokens);
-  iree_tokenizer_free(tokenizer);
+TEST_F(PostNormSpecialTokenTest, RawAndNormalizedMatchesPreserveOrder) {
+  // <R> matches before lowercasing. After lowercasing, <M> matches <m>,
+  // while AB can only produce the two ordinary letters.
+  const char* text = "<R> AB <M> a <M> b";
+  const std::vector<int32_t> expected = {2, 0, 1, 3, 0, 3, 1};
+  EXPECT_EQ(Encode(tokenizer_.get(), text), expected);
+  IREE_ASSERT_OK_AND_ASSIGN(
+      auto streamed,
+      EncodeStreaming(tokenizer_.get(), iree_make_cstring_view(text),
+                      /*buffer_size=*/8, /*chunk_size=*/2,
+                      /*output_capacity=*/1));
+  EXPECT_EQ(streamed, expected);
 }
 
-TEST_F(PostNormSpecialTokenTest, RawCaseDoesNotMatch) {
-  // Post-norm token "[MASK]" (uppercase) will NOT match input "[MASK]" if
-  // a lowercase normalizer transforms it to "[mask]" first.
-  ScopedVocabBuilder vocab_builder(256);
-  for (int i = 0; i < 128; ++i) {
-    char byte_token[2] = {static_cast<char>(i), '\0'};
-    vocab_builder.AddToken(i, byte_token);
-  }
-  vocab_builder.AddToken(50256, "[MASK]");
-  ScopedVocab vocab = vocab_builder.Build();
-
-  // Post-norm special token with UPPERCASE "[MASK]".
-  iree_tokenizer_special_tokens_builder_t st_builder;
-  iree_tokenizer_special_tokens_builder_initialize(iree_allocator_system(),
-                                                   &st_builder);
-  IREE_ASSERT_OK(iree_tokenizer_special_tokens_builder_add(
-      &st_builder, IREE_SV("[MASK]"), 50256,
-      IREE_TOKENIZER_SPECIAL_TOKEN_FLAG_NONE));
-  iree_tokenizer_special_tokens_t post_norm_special_tokens;
-  IREE_ASSERT_OK(iree_tokenizer_special_tokens_builder_build(
-      &st_builder, iree_allocator_system(), &post_norm_special_tokens));
-  iree_tokenizer_special_tokens_builder_deinitialize(&st_builder);
-
-  // Lowercase normalizer transforms "[MASK]" -> "[mask]" before comparison.
-  iree_tokenizer_normalizer_t* normalizer = nullptr;
-  IREE_ASSERT_OK(iree_tokenizer_normalizer_lowercase_allocate(
-      iree_allocator_system(), &normalizer));
-
-  ScopedBuilder builder;
-  iree_tokenizer_builder_set_normalizer(builder.get(), normalizer);
-  iree_tokenizer_builder_set_segmenter(builder.get(),
-                                       CreateWhitespaceSegmenter());
-  iree_tokenizer_builder_set_model(
-      builder.get(), CreateBPEModel(vocab.get(), IREE_TOKENIZER_BPE_FLAG_NONE));
-  iree_tokenizer_builder_set_special_tokens_post_norm(
-      builder.get(), &post_norm_special_tokens);
-  iree_tokenizer_builder_set_vocab(builder.get(), vocab.release());
-
-  iree_tokenizer_t* tokenizer = BuildTokenizer(builder.get());
-  ASSERT_NE(tokenizer, nullptr);
-
-  // "[MASK]" normalizes to "[mask]" but post-norm pattern is "[MASK]" ->
-  // no match.
-  auto tokens = Encode(tokenizer, "[MASK]");
-  bool found_special = false;
-  for (auto t : tokens) {
-    if (t == 50256) {
-      found_special = true;
-    }
-  }
-  EXPECT_FALSE(found_special) << "Uppercase post-norm pattern should NOT match "
-                                 "after lowercase normalization";
-
-  iree_tokenizer_special_tokens_deinitialize(&post_norm_special_tokens);
-  iree_tokenizer_free(tokenizer);
-}
-
-TEST_F(PostNormSpecialTokenTest, MixedPreAndPostNorm) {
-  // Pre-norm special token "<bos>" matches raw text, post-norm "[mask]"
-  // matches normalized text. Both in same tokenizer.
-  ScopedVocabBuilder vocab_builder(256);
-  for (int i = 0; i < 128; ++i) {
-    char byte_token[2] = {static_cast<char>(i), '\0'};
-    vocab_builder.AddToken(i, byte_token);
-  }
-  vocab_builder.AddToken(50256, "<bos>");
-  vocab_builder.AddToken(50257, "[mask]");
-  ScopedVocab vocab = vocab_builder.Build();
-
-  // Pre-norm special token: "<bos>".
-  iree_tokenizer_special_tokens_builder_t pre_builder;
-  iree_tokenizer_special_tokens_builder_initialize(iree_allocator_system(),
-                                                   &pre_builder);
-  IREE_ASSERT_OK(iree_tokenizer_special_tokens_builder_add(
-      &pre_builder, IREE_SV("<bos>"), 50256,
-      IREE_TOKENIZER_SPECIAL_TOKEN_FLAG_NONE));
-  iree_tokenizer_special_tokens_t pre_norm_tokens;
-  IREE_ASSERT_OK(iree_tokenizer_special_tokens_builder_build(
-      &pre_builder, iree_allocator_system(), &pre_norm_tokens));
-  iree_tokenizer_special_tokens_builder_deinitialize(&pre_builder);
-
-  // Post-norm special token: "[mask]".
-  iree_tokenizer_special_tokens_builder_t post_builder;
-  iree_tokenizer_special_tokens_builder_initialize(iree_allocator_system(),
-                                                   &post_builder);
-  IREE_ASSERT_OK(iree_tokenizer_special_tokens_builder_add(
-      &post_builder, IREE_SV("[mask]"), 50257,
-      IREE_TOKENIZER_SPECIAL_TOKEN_FLAG_NONE));
-  iree_tokenizer_special_tokens_t post_norm_tokens;
-  IREE_ASSERT_OK(iree_tokenizer_special_tokens_builder_build(
-      &post_builder, iree_allocator_system(), &post_norm_tokens));
-  iree_tokenizer_special_tokens_builder_deinitialize(&post_builder);
-
-  // Lowercase normalizer.
-  iree_tokenizer_normalizer_t* normalizer = nullptr;
-  IREE_ASSERT_OK(iree_tokenizer_normalizer_lowercase_allocate(
-      iree_allocator_system(), &normalizer));
-
-  ScopedBuilder builder;
-  iree_tokenizer_builder_set_normalizer(builder.get(), normalizer);
-  iree_tokenizer_builder_set_segmenter(builder.get(),
-                                       CreateWhitespaceSegmenter());
-  iree_tokenizer_builder_set_model(
-      builder.get(), CreateBPEModel(vocab.get(), IREE_TOKENIZER_BPE_FLAG_NONE));
-  iree_tokenizer_builder_set_special_tokens(builder.get(), &pre_norm_tokens);
-  iree_tokenizer_builder_set_special_tokens_post_norm(builder.get(),
-                                                      &post_norm_tokens);
-  iree_tokenizer_builder_set_vocab(builder.get(), vocab.release());
-
-  iree_tokenizer_t* tokenizer = BuildTokenizer(builder.get());
-  ASSERT_NE(tokenizer, nullptr);
-
-  // "<bos> hello [MASK]"
-  // Pre-norm matches "<bos>" (raw text) -> 50256.
-  // Lowercase normalizes remaining: "hello [mask]".
-  // Post-norm matches "[mask]" -> 50257.
-  auto tokens = Encode(tokenizer, "<bos> hello [MASK]");
-  bool found_bos = false, found_mask = false;
-  for (auto t : tokens) {
-    if (t == 50256) {
-      found_bos = true;
-    }
-    if (t == 50257) {
-      found_mask = true;
-    }
-  }
-  EXPECT_TRUE(found_bos) << "Pre-norm <bos> should match raw text";
-  EXPECT_TRUE(found_mask)
-      << "Post-norm [mask] should match after lowercase normalization";
-
-  iree_tokenizer_special_tokens_deinitialize(&pre_norm_tokens);
-  iree_tokenizer_special_tokens_deinitialize(&post_norm_tokens);
-  iree_tokenizer_free(tokenizer);
-}
-
-TEST_F(PostNormSpecialTokenTest, StreamingPostNorm) {
-  // Streaming encode with post-norm special tokens must match one-shot.
-  ScopedVocabBuilder vocab_builder(256);
-  for (int i = 0; i < 128; ++i) {
-    char byte_token[2] = {static_cast<char>(i), '\0'};
-    vocab_builder.AddToken(i, byte_token);
-  }
-  vocab_builder.AddToken(50256, "[mask]");
-  ScopedVocab vocab = vocab_builder.Build();
-
-  iree_tokenizer_special_tokens_builder_t st_builder;
-  iree_tokenizer_special_tokens_builder_initialize(iree_allocator_system(),
-                                                   &st_builder);
-  IREE_ASSERT_OK(iree_tokenizer_special_tokens_builder_add(
-      &st_builder, IREE_SV("[mask]"), 50256,
-      IREE_TOKENIZER_SPECIAL_TOKEN_FLAG_NONE));
-  iree_tokenizer_special_tokens_t post_norm_tokens;
-  IREE_ASSERT_OK(iree_tokenizer_special_tokens_builder_build(
-      &st_builder, iree_allocator_system(), &post_norm_tokens));
-  iree_tokenizer_special_tokens_builder_deinitialize(&st_builder);
-
-  iree_tokenizer_normalizer_t* normalizer = nullptr;
-  IREE_ASSERT_OK(iree_tokenizer_normalizer_lowercase_allocate(
-      iree_allocator_system(), &normalizer));
-
-  ScopedBuilder builder;
-  iree_tokenizer_builder_set_normalizer(builder.get(), normalizer);
-  iree_tokenizer_builder_set_segmenter(builder.get(),
-                                       CreateWhitespaceSegmenter());
-  iree_tokenizer_builder_set_model(
-      builder.get(), CreateBPEModel(vocab.get(), IREE_TOKENIZER_BPE_FLAG_NONE));
-  iree_tokenizer_builder_set_special_tokens_post_norm(builder.get(),
-                                                      &post_norm_tokens);
-  iree_tokenizer_builder_set_vocab(builder.get(), vocab.release());
-
-  iree_tokenizer_t* tokenizer = BuildTokenizer(builder.get());
-  ASSERT_NE(tokenizer, nullptr);
-
-  const char* text = "hello [MASK] world test [MASK] end";
-
-  // One-shot encode.
-  auto oneshot = Encode(tokenizer, text);
-
-  // Streaming encode.
-  iree_host_size_t state_size = 0;
-  IREE_ASSERT_OK(
-      iree_tokenizer_encode_state_calculate_size(tokenizer, &state_size));
-  std::vector<uint8_t> streaming_state_storage(state_size);
-  std::vector<uint8_t> streaming_transform_buffer(1024);
-
-  iree_tokenizer_encode_state_t* state = nullptr;
-  IREE_ASSERT_OK(iree_tokenizer_encode_state_initialize(
-      tokenizer,
-      iree_make_byte_span(streaming_state_storage.data(),
-                          streaming_state_storage.size()),
-      iree_make_byte_span(streaming_transform_buffer.data(),
-                          streaming_transform_buffer.size()),
-      iree_tokenizer_offset_run_list_empty(),
-      IREE_TOKENIZER_ENCODE_FLAG_AT_INPUT_START, iree_allocator_system(),
-      &state));
-
-  std::vector<iree_tokenizer_token_id_t> streaming_tokens(256);
-  iree_host_size_t total_tokens = 0;
-
-  // Feed in small chunks (3 bytes at a time).
-  size_t text_length = strlen(text);
-  size_t offset = 0;
-  while (offset < text_length) {
-    size_t chunk_size = std::min(static_cast<size_t>(3), text_length - offset);
-    iree_string_view_t chunk = iree_make_string_view(text + offset, chunk_size);
-    iree_host_size_t bytes_consumed = 0;
-    iree_host_size_t token_count = 0;
+TEST_F(PostNormSpecialTokenTest, LastOutputSlotStopsTheNextInputPull) {
+  IREE_ASSERT_OK_AND_ASSIGN(auto storage, testing::EncodeStateStorage::Allocate(
+                                              tokenizer_.get(), 32, 0,
+                                              IREE_TOKENIZER_ENCODE_FLAG_NONE));
+  iree_string_view_t input = IREE_SV("<R><M>");
+  for (int32_t expected : {2, 3}) {
+    int32_t token = -1;
+    iree_host_size_t consumed = 0, count = 0;
     IREE_ASSERT_OK(iree_tokenizer_encode_state_feed(
-        state, chunk,
-        iree_tokenizer_make_token_output(
-            streaming_tokens.data() + total_tokens, NULL, NULL,
-            streaming_tokens.size() - total_tokens),
-        &bytes_consumed, &token_count));
-    offset += bytes_consumed;
-    total_tokens += token_count;
-    if (bytes_consumed == 0) {
-      break;
-    }
+        storage.state(), input,
+        iree_tokenizer_make_token_output(&token, nullptr, nullptr, 1),
+        &consumed, &count));
+    ASSERT_EQ(consumed, 3u);
+    EXPECT_EQ(count, 1u);
+    EXPECT_EQ(token, expected);
+    input = iree_string_view_remove_prefix(input, consumed);
   }
+}
 
-  iree_host_size_t finalize_count = 0;
-  IREE_ASSERT_OK(iree_tokenizer_encode_state_finalize(
-      state,
-      iree_tokenizer_make_token_output(streaming_tokens.data() + total_tokens,
-                                       NULL, NULL,
-                                       streaming_tokens.size() - total_tokens),
-      &finalize_count));
-  total_tokens += finalize_count;
+TEST_F(PostNormSpecialTokenTest, TruncatedCharacterAtEndOfNormalizationSpan) {
+  // Neither EOF nor a raw token can complete the preceding UTF-8 lead.
+  for (const char* text : {"\xDF", "\xDF<R>"}) {
+    int32_t token = -1;
+    iree_host_size_t count = 0;
+    IREE_EXPECT_STATUS_IS(
+        IREE_STATUS_INVALID_ARGUMENT,
+        iree_tokenizer_encode(
+            tokenizer_.get(), iree_make_cstring_view(text),
+            IREE_TOKENIZER_ENCODE_FLAG_NONE,
+            iree_tokenizer_make_token_output(&token, nullptr, nullptr, 1),
+            iree_allocator_system(), &count));
+  }
+}
 
-  streaming_tokens.resize(total_tokens);
+TEST_F(PostNormSpecialTokenTest, DiscardedTextNeedsNoOutputSlot) {
+  int32_t token = -1;
+  auto output = iree_tokenizer_make_token_output(&token, nullptr, nullptr, 1);
+  iree_host_size_t count = 0;
+  IREE_ASSERT_OK(iree_tokenizer_encode(tokenizer_.get(), IREE_SV("<M> "),
+                                       IREE_TOKENIZER_ENCODE_FLAG_NONE, output,
+                                       iree_allocator_system(), &count));
+  EXPECT_EQ(count, 1u);
+  EXPECT_EQ(token, 3);
 
-  EXPECT_EQ(oneshot, streaming_tokens)
-      << "Streaming post-norm special tokens must match one-shot encode";
-
-  iree_tokenizer_encode_state_deinitialize(state);
-  iree_tokenizer_special_tokens_deinitialize(&post_norm_tokens);
-  iree_tokenizer_free(tokenizer);
+  // Sequence A fills the destination. Only an emitting sequence B overflows.
+  iree_host_size_t size = 0;
+  IREE_ASSERT_OK(
+      iree_tokenizer_encode_state_calculate_size(tokenizer_.get(), &size));
+  std::vector<uint8_t> state_storage(size);
+  uint8_t transform[8];
+  iree_tokenizer_encode_batch_item_t item = {
+      .text = IREE_SV("<R>"),
+      .flags = IREE_TOKENIZER_ENCODE_BATCH_ITEM_FLAG_HAS_TEXT_PAIR,
+      .output = output,
+  };
+  auto encode_pair = [&](iree_string_view_t second) {
+    item.text_pair = second;
+    return iree_tokenizer_encode_batch(
+        tokenizer_.get(), &item, 1, IREE_TOKENIZER_ENCODE_FLAG_NONE,
+        iree_make_byte_span(state_storage.data(), size),
+        iree_make_byte_span(transform, sizeof(transform)),
+        iree_tokenizer_offset_run_list_empty(), iree_allocator_system());
+  };
+  // BPE has no unknown ID. Even a word larger than the initial window
+  // disappears when none of its letters occur in the vocabulary.
+  IREE_EXPECT_OK(encode_pair(IREE_SV(" missing")));
+  EXPECT_EQ(item.out_token_count, 1u);
+  EXPECT_EQ(token, 2);
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_RESOURCE_EXHAUSTED,
+                        encode_pair(IREE_SV("<M>")));
+  EXPECT_EQ(item.out_token_count, 1u);
+  EXPECT_EQ(token, 2);
 }
 
 //===----------------------------------------------------------------------===//
@@ -5353,118 +5189,54 @@ TEST_F(TokenizerOffsetTest, SingleSplitSegmenterOffsets) {
 // output buffer is too small, rather than silently truncating.
 //===----------------------------------------------------------------------===//
 
-class TokenizerEncodeOverflowTest : public ::testing::Test {};
-
-// Batch encode with output capacity too small for the input text.
-// "abcde" produces 5 tokens with single-char BPE, but buffer only holds 2.
-TEST_F(TokenizerEncodeOverflowTest, BatchEncodeOutputBufferTooSmall) {
-  ScopedVocabBuilder vocab_builder;
-  for (int i = 0; i < 26; ++i) {
-    char token_str[2] = {(char)('a' + i), '\0'};
-    vocab_builder.AddToken(i, token_str);
-  }
-  ScopedVocab vocab = vocab_builder.Build();
-
-  ScopedBuilder builder;
-  iree_tokenizer_builder_set_segmenter(builder.get(),
-                                       CreateWhitespaceSegmenter());
-  iree_tokenizer_builder_set_model(builder.get(),
-                                   CreateBPEModelIgnoreMerges(vocab.get()));
-  iree_tokenizer_builder_set_vocab(builder.get(), vocab.release());
-  iree_tokenizer_t* tokenizer = BuildTokenizer(builder.get());
+TEST(TokenizerEncodeOverflowTest, ExtraModelIdDuringFeedOrAtEndOfInput) {
+  testing::TokenizerPtr tokenizer(BuildTokenizerWithPostprocessor({}, 2));
   ASSERT_NE(tokenizer, nullptr);
-
-  // Output buffer capacity = 2, but "abcde" needs 5 tokens.
-  std::vector<iree_tokenizer_token_id_t> token_ids(2);
-  iree_host_size_t token_count = 0;
-  iree_status_t status =
-      iree_tokenizer_encode(tokenizer, iree_make_cstring_view("abcde"),
-                            IREE_TOKENIZER_ENCODE_FLAG_NONE,
-                            iree_tokenizer_make_token_output(
-                                token_ids.data(), NULL, NULL, token_ids.size()),
-                            iree_allocator_system(), &token_count);
-  IREE_EXPECT_STATUS_IS(IREE_STATUS_RESOURCE_EXHAUSTED, status);
-
-  iree_tokenizer_free(tokenizer);
+  // Whitespace ends both words during feed. Without whitespace the
+  // segmenter holds a single word until finalization.
+  for (const char* text : {"a b ", "ab"}) {
+    SCOPED_TRACE(text);
+    int32_t token = -1;
+    iree_host_size_t count = 0;
+    IREE_EXPECT_STATUS_IS(
+        IREE_STATUS_RESOURCE_EXHAUSTED,
+        iree_tokenizer_encode(
+            tokenizer.get(), iree_make_cstring_view(text),
+            IREE_TOKENIZER_ENCODE_FLAG_NONE,
+            iree_tokenizer_make_token_output(&token, nullptr, nullptr, 1),
+            iree_allocator_system(), &count));
+    EXPECT_EQ(token, 0);
+    EXPECT_EQ(count, 0u);
+  }
 }
 
-// Batch encode with ADD_SPECIAL_TOKENS where buffer fits the text tokens
-// but not the prefix/suffix special tokens.
-// "ab" → BPE [0, 1], with BOS(100)+EOS(200) → needs 4 slots, buffer has 2.
-TEST_F(TokenizerEncodeOverflowTest,
-       BatchEncodeOutputBufferTooSmallForSpecialTokens) {
+TEST(TokenizerEncodeOverflowTest, PrefixAndSuffixNeedTheirOwnSlots) {
   iree_tokenizer_postprocessor_t postprocessor = {};
   postprocessor.single.prefix_count = 1;
   postprocessor.single.suffix_count = 1;
-  postprocessor.single.token_ids[0] = 100;  // BOS prefix
-  postprocessor.single.token_ids[1] = 200;  // EOS suffix
-
-  iree_tokenizer_t* tokenizer = BuildTokenizerWithPostprocessor(postprocessor);
+  postprocessor.single.token_ids[0] = 100;
+  postprocessor.single.token_ids[1] = 200;
+  testing::TokenizerPtr tokenizer(
+      BuildTokenizerWithPostprocessor(postprocessor));
   ASSERT_NE(tokenizer, nullptr);
-
-  // Buffer capacity = 2 (enough for "ab" model tokens, but not BOS+EOS).
-  std::vector<iree_tokenizer_token_id_t> token_ids(2);
-  iree_host_size_t token_count = 0;
-  iree_status_t status =
-      iree_tokenizer_encode(tokenizer, iree_make_cstring_view("ab"),
-                            IREE_TOKENIZER_ENCODE_FLAG_ADD_SPECIAL_TOKENS,
-                            iree_tokenizer_make_token_output(
-                                token_ids.data(), NULL, NULL, token_ids.size()),
-                            iree_allocator_system(), &token_count);
-  IREE_EXPECT_STATUS_IS(IREE_STATUS_RESOURCE_EXHAUSTED, status);
-
-  iree_tokenizer_free(tokenizer);
-}
-
-// Regression: feed() must return RESOURCE_EXHAUSTED (not INTERNAL) when its
-// caller-provided output capacity is exhausted with input still pending.
-//
-// Coverage gap this fills: BatchEncodeOutputBufferTooSmall ("abcde" → 2-token
-// buffer) drains all 5 bytes in ONE feed() call (small enough that the pump
-// consumes the whole segment in one pass); the outer loop then exits because
-// text.size == 0 and the exhaustion fires from finalize(), not feed(). To
-// reach feed()'s no-progress check the input must be long enough that the
-// outer loop iterates multiple times — bytes still pending after the caller's
-// output capacity is reached. 1000 chars × 100-token buffer guarantees that.
-TEST_F(TokenizerEncodeOverflowTest, BatchEncodeReportsExhaustedOnFullOutput) {
-  ScopedVocabBuilder vocab_builder;
-  for (int i = 0; i < 26; ++i) {
-    char token_str[2] = {(char)('a' + i), '\0'};
-    vocab_builder.AddToken(i, token_str);
+  for (size_t capacity : {0, 1, 2}) {
+    SCOPED_TRACE(capacity);
+    int32_t tokens[3] = {-1, -1, -1};
+    iree_host_size_t count = 0;
+    IREE_EXPECT_STATUS_IS(
+        IREE_STATUS_RESOURCE_EXHAUSTED,
+        iree_tokenizer_encode(tokenizer.get(), IREE_SV("a"),
+                              IREE_TOKENIZER_ENCODE_FLAG_ADD_SPECIAL_TOKENS,
+                              iree_tokenizer_make_token_output(
+                                  tokens, nullptr, nullptr, capacity),
+                              iree_allocator_system(), &count));
+    EXPECT_EQ(tokens[capacity], -1);
+    EXPECT_EQ(count, 0u);
   }
-  ScopedVocab vocab = vocab_builder.Build();
-
-  ScopedBuilder builder;
-  iree_tokenizer_builder_set_segmenter(builder.get(),
-                                       CreateWhitespaceSegmenter());
-  iree_tokenizer_builder_set_model(builder.get(),
-                                   CreateBPEModelIgnoreMerges(vocab.get()));
-  iree_tokenizer_builder_set_vocab(builder.get(), vocab.release());
-  iree_tokenizer_t* tokenizer = BuildTokenizer(builder.get());
-  ASSERT_NE(tokenizer, nullptr);
-
-  // Long input (each char is a separate token after whitespace segmentation).
-  std::string input(1000, 'a');
-  // Output capacity smaller than required token count - mid-stream the
-  // outer encode() loop will give feed() a sub_output with capacity == 0
-  // and the deadlock check would previously fire as INTERNAL.
-  std::vector<iree_tokenizer_token_id_t> token_ids(100);
-  iree_host_size_t token_count = 0;
-  iree_status_t status = iree_tokenizer_encode(
-      tokenizer,
-      iree_make_string_view(input.data(),
-                            static_cast<iree_host_size_t>(input.size())),
-      IREE_TOKENIZER_ENCODE_FLAG_NONE,
-      iree_tokenizer_make_token_output(token_ids.data(), NULL, NULL,
-                                       token_ids.size()),
-      iree_allocator_system(), &token_count);
-  IREE_EXPECT_STATUS_IS(IREE_STATUS_RESOURCE_EXHAUSTED, status);
-
-  iree_tokenizer_free(tokenizer);
 }
 
 // Completion retains its suffix until the caller supplies output credit.
-TEST_F(TokenizerEncodeOverflowTest, FinalizeRetainsSuffixWithoutOutputCredit) {
+TEST(TokenizerEncodeOverflowTest, FinalizeRetainsSuffixWithoutOutputCredit) {
   iree_tokenizer_postprocessor_t postprocessor = {};
   postprocessor.single.prefix_count = 1;
   postprocessor.single.suffix_count = 1;

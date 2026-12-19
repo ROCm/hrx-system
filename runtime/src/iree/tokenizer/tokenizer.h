@@ -600,13 +600,14 @@ bool iree_tokenizer_encode_state_has_pending(
 //
 // Pull-based model: Output buffer capacity drives processing. The encoder
 // pulls data through the pipeline (normalizer → segmenter → model) to
-// fill the output buffer. Processing stops when output is full or input
-// is exhausted.
+// fill the output buffer. After writing the last available token it stops
+// pulling more input. It may already have consumed lookahead to determine
+// that token. A feed with zero capacity can stage input for a later pull.
 //
 // Returns:
 // - |out_bytes_consumed|: Bytes consumed from |chunk|. May be less than
-//   chunk.size if internal buffers (transform_buffer) fill up. Caller should
-//   retry with remaining bytes: chunk.data + *out_bytes_consumed.
+//   chunk.size due to output capacity or an incomplete character. Retain
+//   the remaining bytes starting at chunk.data + *out_bytes_consumed.
 // - |out_token_count|: Tokens written to |output|.
 //
 // The function always makes progress if possible: it will consume input

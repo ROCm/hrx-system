@@ -9,12 +9,15 @@
 // iree_tokenizer_encode_batch reuses state storage via encode_state_reset.
 // Alternating single sequences and pairs exercises both template selection
 // and the reset between items, where pending text or type IDs could leak.
-// The first two bytes select 1-16 items, template insertion and type ID
-// output. Each item's first byte determines whether and where to split it.
+// The first two bytes select 1-16 items, template insertion, type ID output,
+// and an item to replay with exactly enough output space. Each item's first
+// byte determines whether and where to split it.
 // See testing/fuzzing_util.h for model selection and optional offsets.
 
 #include <stddef.h>
 #include <stdint.h>
+#include <stdio.h>
+#include <string.h>
 
 #include "iree/base/api.h"
 #include "iree/tokenizer/testing/fuzzing_util.h"
@@ -138,19 +141,40 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
       .values = offset_runs,
   };
 
-  status = iree_tokenizer_encode_batch(
-      g_tokenizer, items, item_count, flags,
-      iree_make_byte_span(reinterpret_cast<uint8_t*>(state_storage_buf),
-                          state_size),
-      iree_make_byte_span(reinterpret_cast<uint8_t*>(transform_buffer),
-                          buffer_size),
-      iree_tokenizer_fuzz_track_offsets()
-          ? offset_run_list
-          : iree_tokenizer_offset_run_list_empty(),
-      iree_allocator_system());
-  // RESOURCE_EXHAUSTED is expected when output buffers are too small.
-  iree_status_ignore(status);
-
+  auto encode = [&](iree_tokenizer_encode_batch_item_t* batch, size_t count) {
+    return iree_tokenizer_encode_batch(
+        g_tokenizer, batch, count, flags,
+        iree_make_byte_span(state_storage_buf, state_size),
+        iree_make_byte_span(transform_buffer, buffer_size),
+        iree_tokenizer_fuzz_track_offsets()
+            ? offset_run_list
+            : iree_tokenizer_offset_run_list_empty(),
+        iree_allocator_system());
+  };
+  status = encode(items, item_count);
+  if (iree_status_is_invalid_argument(status) ||
+      iree_status_is_not_found(status) ||
+      iree_status_is_resource_exhausted(status)) {
+    // Input bytes and pair flags are arbitrary. A model may lack a pair
+    // template or unknown token, and the output arrays have a fixed bound.
+    iree_status_free(status);
+  } else {
+    IREE_CHECK_OK(status);
+    // Dropped text and empty pair sequences can fit even with no slots left.
+    // Replay just one item so the extra storage is independent of batch size.
+    const auto& item = items[(batch_control >> 2) % item_count];
+    iree_tokenizer_token_id_t ids[kMaxTokensPerItem];
+    auto exact = item;
+    exact.output.capacity = item.out_token_count;
+    exact.output.token_ids = ids;
+    IREE_CHECK_OK(encode(&exact, 1));
+    if (exact.out_token_count != item.out_token_count ||
+        memcmp(ids, item.output.token_ids,
+               item.out_token_count * sizeof(*ids))) {
+      fprintf(stderr, "batch and exact-fit IDs differ\n");
+      iree_abort();
+    }
+  }
   //===--------------------------------------------------------------------===//
   // Cleanup
   //===--------------------------------------------------------------------===//
