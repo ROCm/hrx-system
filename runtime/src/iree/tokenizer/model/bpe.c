@@ -11,6 +11,7 @@
 
 #include <string.h>
 
+#include "iree/base/internal/math.h"
 #include "iree/tokenizer/model/bpe_heap.h"
 #include "iree/tokenizer/model/bpe_state.h"
 #include "iree/tokenizer/vocab/vocab_merge_hash.h"
@@ -67,9 +68,12 @@ iree_status_t iree_tokenizer_bpe_model_allocate(
       iree_any_bit_set(flags, IREE_TOKENIZER_BPE_FLAG_ENABLE_WORD_CACHE) &&
       capacity >= 256;
 
-  // Pair validation cache: always enabled for the backtracking path.
-  // Memoizes exact boundary validity for both accepted and rejected pairs.
-  model->pair_cache_capacity = IREE_TOKENIZER_BPE_PAIR_CACHE_CAPACITY_DEFAULT;
+  // Include gaps in the ID range. Reserving at least one ID bit keeps both
+  // the ID and the spare bit counts in [1, 31], even with one token.
+  const uint32_t max_id = (uint32_t)iree_max(capacity, 2) - 1;
+  model->id_bit_count =
+      (uint8_t)(32 - iree_math_count_leading_zeros_u32(max_id));
+
   // Compute state size and offsets with overflow-checked math.
   // Memory layout:
   //   [state struct]
@@ -87,9 +91,9 @@ iree_status_t iree_tokenizer_bpe_model_allocate(
                         &model->backtrack_bitfield_offset),
       IREE_STRUCT_FIELD(has_word_cache, iree_tokenizer_bpe_word_cache_t,
                         has_word_cache ? &model->word_cache_offset : NULL),
-      IREE_STRUCT_FIELD(model->pair_cache_capacity,
-                        iree_tokenizer_bpe_pair_cache_entry_t,
-                        &model->pair_cache_offset));
+      IREE_STRUCT_FIELD_ALIGNED(
+          iree_tokenizer_bpe_pair_cache_size(model->id_bit_count), uint8_t,
+          iree_alignof(uint64_t), &model->pair_cache_offset));
 
   if (iree_status_is_ok(status)) {
     iree_tokenizer_model_initialize(&model->base,
@@ -193,15 +197,9 @@ static void iree_tokenizer_bpe_state_initialize(
     iree_tokenizer_bpe_word_cache_clear(cache);
   }
 
-  // Initialize pair validation cache: set all entries to empty (0xFF bytes).
-  // token1 = 0xFFFFFFFF can never match a real token ID (bounded by
-  // vocab_capacity), so all entries start as cache misses regardless of the
-  // token2 validity bit.
-  if (model->pair_cache_capacity > 0) {
-    memset(iree_tokenizer_bpe_state_pair_cache(state, model), 0xFF,
-           model->pair_cache_capacity *
-               sizeof(iree_tokenizer_bpe_pair_cache_entry_t));
-  }
+  // Empty for both slot widths. Resets retain these model-specific decisions.
+  memset(iree_tokenizer_bpe_state_pair_cache(state, model), 0xFF,
+         iree_tokenizer_bpe_pair_cache_size(model->id_bit_count));
 
   *out_state = &state->base;
   IREE_TRACE_ZONE_END(z0);

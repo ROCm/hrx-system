@@ -46,8 +46,9 @@ typedef struct iree_tokenizer_bpe_split_entry_t {
     // For an atom, possible preceding atoms inside vocabulary spellings.
     uint32_t predecessors;
   };
-  // Right operand of the canonical token's final merge.
-  uint32_t right_id;
+  // Low bits hold the right operand of this token's canonical merge. High
+  // bits summarize rules with this token on the left, even for atoms.
+  uint32_t right_and_partners;
   // One-based priority barrier before the left boundary reaches this token.
   uint32_t left_boundary_rank;
   // One-based priority barrier before the right boundary reaches this token.
@@ -57,6 +58,15 @@ typedef struct iree_tokenizer_bpe_split_entry_t {
 // Collisions conservatively keep the two atoms in the same segment.
 static inline uint32_t iree_tokenizer_bpe_predecessor_bit(int32_t token) {
   return UINT32_C(1) << ((uint32_t)token % 32);
+}
+
+// A rule (left, right) sets one bit on left. Scale the low five bits of
+// the right ID into [0, 32 - id_bit_count) without a variable division.
+// Counting from the high bit keeps all buckets above the operand ID.
+static inline uint32_t iree_tokenizer_bpe_partner_bit(uint32_t right,
+                                                      uint32_t id_bit_count) {
+  const uint32_t bucket = (right % 32) * (32 - id_bit_count) / 32;
+  return UINT32_C(0x80000000) >> bucket;
 }
 
 // Both boundaries include the final merge rank. One also includes the
@@ -120,6 +130,10 @@ typedef struct iree_tokenizer_bpe_model_t {
   // one per input byte, when there is no end-of-word suffix.
   bool isolated_byte_fallback;
 
+  // Bits required for a vocabulary ID (1..31). Sizes both the immutable
+  // merge partner sets and the per-encoder boundary cache entries.
+  uint8_t id_bit_count;
+
   // End-of-word suffix (e.g., "</w>" for CLIP).
   // Empty if not used. Appended to each segment before tokenization.
   char end_of_word_suffix[16];
@@ -149,8 +163,6 @@ typedef struct iree_tokenizer_bpe_model_t {
   // Byte offset of the word cache in each state, or zero if disabled.
   iree_host_size_t word_cache_offset;
 
-  // Number of cached canonical boundary validity results.
-  iree_host_size_t pair_cache_capacity;
   // Byte offset of pair cache entries from the state base.
   iree_host_size_t pair_cache_offset;
 } iree_tokenizer_bpe_model_t;
@@ -200,43 +212,47 @@ typedef struct iree_tokenizer_bpe_state_t {
   // - iree_tokenizer_bpe_backtrack_entry_t backtrack_stack[stack_capacity]
   // - uint64_t backtrack_bitfield[bitfield_capacity]
   // - iree_tokenizer_bpe_word_cache_t (optional)
-  // - iree_tokenizer_bpe_pair_cache_entry_t pair_cache[pair_cache_capacity]
+  // - uint32_t or uint64_t pair_cache[IREE_TOKENIZER_BPE_PAIR_COUNT]
 } iree_tokenizer_bpe_state_t;
 
 //===----------------------------------------------------------------------===//
 // Pair Validation Cache
 //===----------------------------------------------------------------------===//
 
-// Direct-mapped cache of exact canonical boundary validity.
-// Default capacity for the pair validation cache. Must be a power of 2.
-// 4096 entries × 8 bytes = 32 KB, which fits in L1 cache on most CPUs.
-// Larger caches (16K+) spill into L2 and regress ASCII/Code throughput;
-// smaller caches (256) have too many collisions for CJK pair sets.
-// Embedded systems with tight memory budgets can reduce this to 256.
+// Each direct-mapped slot holds (key << 1) | boundary_valid. The high bit
+// stays clear so all ones denotes an empty slot at either width. Keeping 4096
+// slots limits collisions on multilingual text while using 16 KiB for IDs
+// through 21 bits and 32 KiB for the full nonnegative int32_t range.
+#define IREE_TOKENIZER_BPE_PAIR_INDEX_BITS 12
+#define IREE_TOKENIZER_BPE_PAIR_COUNT (1u << IREE_TOKENIZER_BPE_PAIR_INDEX_BITS)
+#define IREE_TOKENIZER_BPE_COMPACT_ID_BITS \
+  ((30 + IREE_TOKENIZER_BPE_PAIR_INDEX_BITS) / 2)
 
-#define IREE_TOKENIZER_BPE_PAIR_CACHE_CAPACITY_DEFAULT 4096
+static inline uint32_t iree_tokenizer_bpe_pair_cache_size(
+    uint32_t id_bit_count) {
+  return IREE_TOKENIZER_BPE_PAIR_COUNT *
+         (id_bit_count <= IREE_TOKENIZER_BPE_COMPACT_ID_BITS
+              ? sizeof(uint32_t)
+              : sizeof(uint64_t));
+}
 
-typedef struct iree_tokenizer_bpe_pair_cache_entry_t {
-  // Left token ID, or UINT32_MAX for an empty entry.
-  uint32_t token1;
-  // Right token ID with validity in bit 31 (IDs are below 2^31).
-  uint32_t token2;
-} iree_tokenizer_bpe_pair_cache_entry_t;
+static inline uint32_t iree_tokenizer_bpe_pair_cache_index(uint32_t left,
+                                                           uint32_t right) {
+  return ((left * 0x9E3779B9u) ^ right) & (IREE_TOKENIZER_BPE_PAIR_COUNT - 1);
+}
 
-// Bit flag stored in token2 to indicate a valid (TRUE) pair cache result.
-// When this bit is clear, the cached result is FALSE (invalid pair).
-#define IREE_TOKENIZER_BPE_PAIR_CACHE_VALID_BIT (1u << 31)
-
-// Mask to extract the actual token ID from the token2 field.
-#define IREE_TOKENIZER_BPE_PAIR_CACHE_TOKEN_MASK \
-  (~IREE_TOKENIZER_BPE_PAIR_CACHE_VALID_BIT)
-
-// Computes the pair cache index for a (token1, token2) pair.
-// Uses a Fibonacci-hashing-style multiplicative hash for good dispersion.
-// |capacity_mask| must be (capacity - 1) where capacity is a power of 2.
-static inline uint32_t iree_tokenizer_bpe_pair_cache_index(
-    uint32_t token1, uint32_t token2, uint32_t capacity_mask) {
-  return ((token1 * 0x9E3779B9u) ^ token2) & capacity_mask;
+// The slot index is low12(hash(left)) XOR low12(right). For the same slot
+// and left ID the low 12 right bits must match. The 30 key bits can therefore
+// compare two 21-bit IDs exactly by storing all of left and the rest of right.
+static inline uint64_t iree_tokenizer_bpe_pair_cache_key(uint32_t left,
+                                                         uint32_t right,
+                                                         bool compact) {
+  if (IREE_LIKELY(compact)) {
+    return (left << (IREE_TOKENIZER_BPE_COMPACT_ID_BITS -
+                     IREE_TOKENIZER_BPE_PAIR_INDEX_BITS)) |
+           (right >> IREE_TOKENIZER_BPE_PAIR_INDEX_BITS);
+  }
+  return ((uint64_t)left << 31) | right;
 }
 
 //===----------------------------------------------------------------------===//
@@ -302,11 +318,10 @@ iree_tokenizer_bpe_state_word_cache(iree_tokenizer_bpe_state_t* state,
              : NULL;
 }
 
-static inline iree_tokenizer_bpe_pair_cache_entry_t*
-iree_tokenizer_bpe_state_pair_cache(iree_tokenizer_bpe_state_t* state,
-                                    const iree_tokenizer_bpe_model_t* model) {
-  return (iree_tokenizer_bpe_pair_cache_entry_t*)((uint8_t*)state +
-                                                  model->pair_cache_offset);
+static inline void* iree_tokenizer_bpe_state_pair_cache(
+    iree_tokenizer_bpe_state_t* state,
+    const iree_tokenizer_bpe_model_t* model) {
+  return (uint8_t*)state + model->pair_cache_offset;
 }
 
 //===----------------------------------------------------------------------===//
