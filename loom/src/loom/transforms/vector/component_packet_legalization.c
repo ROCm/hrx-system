@@ -1678,10 +1678,11 @@ static iree_status_t loom_vector_component_prepare_packetized_load_roots(
       const uint32_t maximum_lane_count =
           retained_load ? component->packet_lane_count : 0;
 
-      loom_vector_packet_load_plan_t* load_plan = NULL;
+      loom_vector_packet_load_selection_t selection;
       IREE_RETURN_IF_ERROR(loom_vector_packet_load_plan_select(
           plan->context, operand_op, plan->context->vector_packet_policy,
-          maximum_lane_count, /*require_native_memory=*/false, &load_plan));
+          maximum_lane_count, /*require_native_memory=*/false, &selection));
+      loom_vector_packet_load_plan_t* load_plan = selection.plan;
       if (load_plan == NULL) {
         *out_ready = false;
         return iree_ok_status();

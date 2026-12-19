@@ -43,16 +43,24 @@ typedef struct loom_vector_packet_load_plan_t {
   loom_value_id_t* scalar_values;
 } loom_vector_packet_load_plan_t;
 
-// Selects a load expansion no wider than |maximum_lane_count|; zero retains the
-// ordinary target-selected width. With |require_native_memory|, the load
-// must have a target transfer for its full packets. A NULL plan keeps the
-// original load with the caller.
+typedef struct loom_vector_packet_load_selection_t {
+  // Dense rank-one source with representable packet origins and cache hints.
+  // The address view is invalid when the source cannot be partitioned.
+  loom_vector_packet_memory_t memory;
+  // Complete expansion, or NULL if there is no bounded plan.
+  loom_vector_packet_load_plan_t* plan;
+} loom_vector_packet_load_selection_t;
+
+// Selects a load expansion no wider than |maximum_lane_count|. Zero retains
+// the ordinary target-selected width. With |require_native_memory|, the load
+// must have a target transfer for its full packets. An admitted address
+// remains available even when the complete snapshot exceeds the budget.
 // All target and fact queries finish before this returns. No IR is changed.
 iree_status_t loom_vector_packet_load_plan_select(
     loom_target_legalization_context_t* context, loom_op_t* source_op,
     const loom_target_vector_packet_policy_t* policy,
     uint32_t maximum_lane_count, bool require_native_memory,
-    loom_vector_packet_load_plan_t** out_plan);
+    loom_vector_packet_load_selection_t* out_selection);
 
 typedef enum loom_vector_packet_load_partition_e {
   // Keep the regular widths in the supplied shape.

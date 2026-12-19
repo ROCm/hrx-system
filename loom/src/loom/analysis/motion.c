@@ -102,6 +102,9 @@ typedef struct loom_motion_read_barrier_entry_t {
   // Barrier-delimited segment containing the operation, or UINT32_MAX when a
   // generated operation cannot be reconciled with retained source segments.
   uint32_t segment;
+  // Earliest segment separated from this store only by ordinary stores to
+  // the same view. Equal to |segment| for every other operation.
+  uint32_t first_destination_write;
 } loom_motion_read_barrier_entry_t;
 
 #define LOOM_MOTION_READ_BARRIER_ENTRY_SEGMENT_CAPACITY 128u
@@ -194,23 +197,14 @@ loom_motion_read_barrier_table_lookup(
 }
 
 static iree_status_t loom_motion_read_barrier_table_append(
-    loom_motion_read_barrier_table_t* table, const loom_op_t* op,
-    uint32_t segment) {
+    loom_motion_read_barrier_table_t* table, uint32_t hash,
+    iree_host_size_t slot, loom_motion_read_barrier_entry_t entry) {
   if (table->entry_count == UINT32_MAX) {
     return iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
                             "read barrier table exceeds uint32 entries");
   }
-  const uint32_t hash = loom_motion_read_barrier_op_hash(op);
-  const loom_motion_read_barrier_probe_context_t probe_context = {
-      .table = table,
-      .op = op,
-  };
-  loom_intern_probe_t probe = loom_intern_table_probe(
-      &table->index, hash, loom_motion_read_barrier_probe_equal,
-      &probe_context);
-  IREE_ASSERT_EQ(probe.index, UINT32_MAX);
   IREE_RETURN_IF_ERROR(loom_intern_table_reserve_insert(
-      table->arena, &table->index, hash, /*insertion_count=*/1, &probe.slot));
+      table->arena, &table->index, hash, /*insertion_count=*/1, &slot));
 
   const uint32_t entry_index = table->entry_count;
   if ((entry_index & LOOM_MOTION_READ_BARRIER_ENTRY_SEGMENT_MASK) == 0) {
@@ -218,87 +212,100 @@ static iree_status_t loom_motion_read_barrier_table_append(
     IREE_RETURN_IF_ERROR(loom_segmented_storage_append(
         &table->entries, table->arena, &entry_segment));
   }
-  *loom_motion_read_barrier_table_entry_at(table, entry_index) =
-      (loom_motion_read_barrier_entry_t){
-          .op = op,
-          .segment = segment,
-      };
-  loom_intern_table_insert(&table->index, probe.slot, hash, entry_index);
+  *loom_motion_read_barrier_table_entry_at(table, entry_index) = entry;
+  loom_intern_table_insert(&table->index, slot, hash, entry_index);
   ++table->entry_count;
   return iree_ok_status();
 }
 
-// Adds the maximal live unindexed run containing |op|. Existing entries on
-// both sides anchor the run's segment. A conflicting generated barrier marks
-// the run invalid instead of weakening the source ordering proof. An entirely
-// unindexed block is one maximal run, so each queried block and each later gap
-// is traversed once across the table lifetime.
+// An independent destination discharges only the write itself. Volatile
+// observations, atomics, and nested or ordered effects still stop a read.
+static loom_value_id_t loom_motion_ordinary_store_view(
+    const loom_module_t* module, const loom_op_t* op) {
+  const loom_memory_access_t access = loom_memory_access_cast(module, op);
+  if (op->region_count != 0 || !loom_memory_access_isa(access) ||
+      loom_memory_access_operation_kind(access) !=
+          LOOM_MEMORY_ACCESS_OPERATION_STORE ||
+      loom_traits_order_reads(loom_op_effective_traits(module, op) &
+                              ~LOOM_TRAIT_WRITES_MEMORY)) {
+    return LOOM_VALUE_ID_INVALID;
+  }
+  return loom_memory_access_view(access);
+}
+
+// Indexes the live gap containing |op|. The initial block supplies its count
+// directly. A later gap starts at its left anchor and must meet its right
+// anchor in the same segment. Store runs never extend across these gaps.
 static iree_status_t loom_motion_read_barrier_table_index_run(
     loom_motion_read_barrier_table_t* table, const loom_op_t* op) {
-  if (loom_motion_read_barrier_table_lookup(table, op) != NULL) {
-    return iree_ok_status();
-  }
-
   const loom_op_t* first_op = op;
-  while (first_op->prev_op != NULL && loom_motion_read_barrier_table_lookup(
-                                          table, first_op->prev_op) == NULL) {
-    first_op = first_op->prev_op;
-  }
-  const loom_motion_read_barrier_entry_t* previous_entry =
-      first_op->prev_op != NULL
-          ? loom_motion_read_barrier_table_lookup(table, first_op->prev_op)
-          : NULL;
-  bool segments_match =
-      previous_entry == NULL || previous_entry->segment != UINT32_MAX;
-  uint64_t ending_segment = previous_entry ? previous_entry->segment : 0;
-  if (segments_match && previous_entry != NULL &&
-      !loom_motion_read_can_cross_op(table->module, first_op->prev_op)) {
-    ++ending_segment;
-  }
-
-  iree_host_size_t run_entry_count = 0;
-  const loom_op_t* after_op = first_op;
-  while (after_op != NULL &&
-         loom_motion_read_barrier_table_lookup(table, after_op) == NULL) {
-    if (segments_match &&
-        !loom_motion_read_can_cross_op(table->module, after_op)) {
-      ++ending_segment;
-    }
-    ++run_entry_count;
-    after_op = after_op->next_op;
-  }
-  const loom_motion_read_barrier_entry_t* after_entry =
-      after_op != NULL ? loom_motion_read_barrier_table_lookup(table, after_op)
-                       : NULL;
-  if (after_entry != NULL && (after_entry->segment == UINT32_MAX ||
-                              ending_segment != after_entry->segment)) {
-    segments_match = false;
-  }
-
-  // The first query discovers an entire unindexed block before publishing any
-  // entries. Size that initial index once instead of geometrically rehashing
-  // the same known run while appending it.
+  uint32_t segment = 0;
   if (table->index.capacity == 0) {
+    first_op = op->parent_block->first_op;
     const iree_host_size_t capacity = loom_intern_table_capacity_for_entries(
-        iree_max(run_entry_count, (iree_host_size_t)3));
+        iree_max(op->parent_block->op_count, 3u));
     IREE_RETURN_IF_ERROR(loom_intern_table_grow(
         table->arena, capacity, /*vacant_seam=*/0, &table->index));
+  } else {
+    while (first_op->prev_op != NULL) {
+      const loom_motion_read_barrier_entry_t* previous =
+          loom_motion_read_barrier_table_lookup(table, first_op->prev_op);
+      if (previous) {
+        segment = previous->segment;
+        if (segment != UINT32_MAX &&
+            !loom_motion_read_can_cross_op(table->module, previous->op)) {
+          ++segment;
+        }
+        break;
+      }
+      first_op = first_op->prev_op;
+    }
   }
 
-  uint64_t segment = previous_entry ? previous_entry->segment : 0;
-  if (segments_match && previous_entry != NULL &&
-      !loom_motion_read_can_cross_op(table->module, first_op->prev_op)) {
-    ++segment;
-  }
-  for (const loom_op_t* current_op = first_op; current_op != after_op;
-       current_op = current_op->next_op) {
-    IREE_ASSERT(!segments_match || segment < UINT32_MAX);
-    IREE_RETURN_IF_ERROR(loom_motion_read_barrier_table_append(
-        table, current_op, segments_match ? (uint32_t)segment : UINT32_MAX));
-    if (segments_match &&
-        !loom_motion_read_can_cross_op(table->module, current_op)) {
+  const uint32_t first_entry = table->entry_count;
+  loom_value_id_t destination = LOOM_VALUE_ID_INVALID;
+  uint32_t first_write = segment;
+  for (const loom_op_t* current = first_op; current;
+       current = current->next_op) {
+    const uint32_t hash = loom_motion_read_barrier_op_hash(current);
+    const loom_motion_read_barrier_probe_context_t probe_context = {
+        .table = table, .op = current};
+    const loom_intern_probe_t probe = loom_intern_table_probe(
+        &table->index, hash, loom_motion_read_barrier_probe_equal,
+        &probe_context);
+    if (probe.index != UINT32_MAX) {
+      const loom_motion_read_barrier_entry_t* next =
+          loom_motion_read_barrier_table_const_entry_at(table, probe.index);
+      if (segment != next->segment) {
+        // A replacement may introduce several barriers for one source
+        // effect. None of its positions can stand for a source segment.
+        for (uint32_t i = first_entry; i < table->entry_count; ++i) {
+          loom_motion_read_barrier_table_entry_at(table, i)->segment =
+              UINT32_MAX;
+        }
+      }
+      break;
+    }
+
+    loom_motion_read_barrier_entry_t entry = {
+        .op = current,
+        .segment = segment,
+        .first_destination_write = segment,
+    };
+    if (segment != UINT32_MAX &&
+        !loom_motion_read_can_cross_op(table->module, current)) {
+      const loom_value_id_t view =
+          loom_motion_ordinary_store_view(table->module, current);
+      if (view != LOOM_VALUE_ID_INVALID && view == destination) {
+        entry.first_destination_write = first_write;
+      } else {
+        first_write = segment;
+        destination = view;
+      }
       ++segment;
     }
+    IREE_RETURN_IF_ERROR(
+        loom_motion_read_barrier_table_append(table, hash, probe.slot, entry));
   }
   return iree_ok_status();
 }
@@ -323,27 +330,53 @@ iree_status_t loom_motion_read_barrier_table_allocate(
   return iree_ok_status();
 }
 
-iree_status_t loom_motion_read_barrier_table_can_cross(
+static iree_status_t loom_motion_read_barrier_table_get(
+    loom_motion_read_barrier_table_t* table, const loom_op_t* op,
+    const loom_motion_read_barrier_entry_t** out_entry) {
+  *out_entry = loom_motion_read_barrier_table_lookup(table, op);
+  if (*out_entry == NULL) {
+    IREE_RETURN_IF_ERROR(loom_motion_read_barrier_table_index_run(table, op));
+    *out_entry = loom_motion_read_barrier_table_lookup(table, op);
+  }
+  return iree_ok_status();
+}
+
+iree_status_t loom_motion_read_barrier_table_query(
     loom_motion_read_barrier_table_t* table, const loom_op_t* read_op,
-    const loom_op_t* before_op, bool* out_can_cross) {
-  *out_can_cross = false;
+    const loom_op_t* before_op, loom_motion_read_interval_t* out_interval) {
+  *out_interval = LOOM_MOTION_READ_INTERVAL_BLOCKED;
   if (table == NULL || read_op == NULL || before_op == NULL ||
       read_op->parent_block == NULL ||
       read_op->parent_block != before_op->parent_block ||
       read_op == before_op) {
     return iree_ok_status();
   }
+  const loom_motion_read_barrier_entry_t* read_entry;
+  const loom_motion_read_barrier_entry_t* before_entry;
   IREE_RETURN_IF_ERROR(
-      loom_motion_read_barrier_table_index_run(table, read_op));
+      loom_motion_read_barrier_table_get(table, read_op, &read_entry));
   IREE_RETURN_IF_ERROR(
-      loom_motion_read_barrier_table_index_run(table, before_op));
-  const loom_motion_read_barrier_entry_t* read_entry =
-      loom_motion_read_barrier_table_lookup(table, read_op);
-  const loom_motion_read_barrier_entry_t* before_entry =
-      loom_motion_read_barrier_table_lookup(table, before_op);
-  *out_can_cross = read_entry != NULL && before_entry != NULL &&
-                   read_entry->segment != UINT32_MAX &&
-                   read_entry->segment == before_entry->segment;
+      loom_motion_read_barrier_table_get(table, before_op, &before_entry));
+  if (before_entry->segment == UINT32_MAX) {
+    return iree_ok_status();
+  }
+  if (read_entry->segment == before_entry->segment) {
+    *out_interval = LOOM_MOTION_READ_INTERVAL_CLEAR;
+  } else if (read_entry->segment < before_entry->segment &&
+             read_entry->segment >= before_entry->first_destination_write) {
+    *out_interval = LOOM_MOTION_READ_INTERVAL_DESTINATION_WRITES;
+  }
+  return iree_ok_status();
+}
+
+iree_status_t loom_motion_read_barrier_table_can_cross(
+    loom_motion_read_barrier_table_t* table, const loom_op_t* read_op,
+    const loom_op_t* before_op, bool* out_can_cross) {
+  *out_can_cross = false;
+  loom_motion_read_interval_t interval;
+  IREE_RETURN_IF_ERROR(loom_motion_read_barrier_table_query(
+      table, read_op, before_op, &interval));
+  *out_can_cross = interval == LOOM_MOTION_READ_INTERVAL_CLEAR;
   return iree_ok_status();
 }
 

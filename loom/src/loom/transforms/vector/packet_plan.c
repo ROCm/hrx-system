@@ -9,6 +9,7 @@
 #include <string.h>
 
 #include "loom/analysis/motion.h"
+#include "loom/analysis/view_regions.h"
 #include "loom/ir/context.h"
 #include "loom/ir/module.h"
 #include "loom/ir/scalar_type.h"
@@ -1834,15 +1835,62 @@ bool loom_vector_packet_shared_snapshot_requires_staging(
   return false;
 }
 
-iree_status_t loom_vector_packet_read_can_cross(
+bool loom_vector_packet_views_are_nonconflicting(
+    const loom_target_legalization_context_t* context, loom_value_id_t left,
+    loom_value_id_t right) {
+  loom_value_fact_view_reference_t left_reference = {0};
+  loom_value_fact_view_reference_t right_reference = {0};
+  if (!loom_value_facts_query_view_reference(
+          &context->fact_table->context,
+          loom_value_fact_table_lookup(context->fact_table, left),
+          &left_reference) ||
+      !loom_value_facts_query_view_reference(
+          &context->fact_table->context,
+          loom_value_fact_table_lookup(context->fact_table, right),
+          &right_reference)) {
+    return false;
+  }
+  if (loom_value_fact_reference_origins_are_disjoint(left_reference.origin,
+                                                     right_reference.origin)) {
+    return true;
+  }
+  if (loom_value_fact_restrict_accesses_are_independent(
+          left_reference.restrict_access, right_reference.restrict_access)) {
+    return true;
+  }
+  if (left_reference.root_value_id == LOOM_VALUE_ID_INVALID ||
+      right_reference.root_value_id == LOOM_VALUE_ID_INVALID ||
+      left_reference.root_value_id == right_reference.root_value_id) {
+    return false;
+  }
+  return loom_view_memory_spaces_are_disjoint(left_reference.memory_space,
+                                              right_reference.memory_space) ||
+         (left_reference.alias_scope_id !=
+              LOOM_VALUE_FACT_ALIAS_SCOPE_ID_NONE &&
+          right_reference.alias_scope_id !=
+              LOOM_VALUE_FACT_ALIAS_SCOPE_ID_NONE &&
+          left_reference.alias_scope_id != right_reference.alias_scope_id);
+}
+
+static iree_status_t loom_vector_packet_read_interval(
     loom_target_legalization_context_t* context, const loom_op_t* read,
-    const loom_op_t* consumer, bool* out_can_cross) {
+    const loom_op_t* consumer, loom_motion_read_interval_t* out_interval) {
   if (context->read_motion_barriers == NULL) {
     IREE_RETURN_IF_ERROR(loom_motion_read_barrier_table_allocate(
         context->module, context->arena, &context->read_motion_barriers));
   }
-  return loom_motion_read_barrier_table_can_cross(
-      context->read_motion_barriers, read, consumer, out_can_cross);
+  return loom_motion_read_barrier_table_query(context->read_motion_barriers,
+                                              read, consumer, out_interval);
+}
+
+iree_status_t loom_vector_packet_read_can_cross(
+    loom_target_legalization_context_t* context, const loom_op_t* read,
+    const loom_op_t* consumer, bool* out_can_cross) {
+  loom_motion_read_interval_t interval;
+  IREE_RETURN_IF_ERROR(
+      loom_vector_packet_read_interval(context, read, consumer, &interval));
+  *out_can_cross = interval == LOOM_MOTION_READ_INTERVAL_CLEAR;
+  return iree_ok_status();
 }
 
 // Classifies load leaves that may be streamed at the root instead of captured
@@ -1873,10 +1921,17 @@ iree_status_t loom_vector_packet_classify_memory_loads(
                                                root_op)) {
       continue;
     }
-    bool can_cross = false;
-    IREE_RETURN_IF_ERROR(loom_vector_packet_read_can_cross(
-        packetization->context, load_op, root_op, &can_cross));
-    if (can_cross) {
+    loom_motion_read_interval_t interval;
+    IREE_RETURN_IF_ERROR(loom_vector_packet_read_interval(
+        packetization->context, load_op, root_op, &interval));
+    // When the only intervening effects are stores to the root's view,
+    // each streamed input must be independent of *all* those writes.
+    // Matching just the final packet's address cannot establish that.
+    if (interval == LOOM_MOTION_READ_INTERVAL_CLEAR ||
+        (interval == LOOM_MOTION_READ_INTERVAL_DESTINATION_WRITES &&
+         loom_vector_packet_views_are_nonconflicting(
+             packetization->context, packetized_value->memory.address.view,
+             loom_vector_store_view(root_op)))) {
       packetized_value->source_mode = LOOM_VECTOR_PACKET_SOURCE_MODE_STREAMED;
       ++packetization->streamed_load_count;
     }

@@ -191,17 +191,31 @@ iree_status_t loom_motion_plan_loop_entry(
 // block. Later-created operations are indexed once as contiguous runs when
 // their surrounding captured segments agree; conflicting runs conservatively
 // fail queries. Rewrites may retain the table while replacing operations in
-// place, but must not move captured operations across observable effect
-// boundaries.
+// place, preserving the storage accessed by each effect and the order of
+// captured operations relative to observable effects.
 iree_status_t loom_motion_read_barrier_table_allocate(
     const loom_module_t* module, iree_arena_allocator_t* arena,
     loom_motion_read_barrier_table_t** out_table);
 
-// Returns whether an ordinary read at |read_op| can move immediately before
-// |before_op| without crossing an ordering barrier. Both operations must be in
-// the same block. Sinking checks operations strictly between the endpoints;
-// hoisting also crosses |before_op| itself. Callers separately classify the
-// read and prove that its inputs are available at the destination.
+typedef enum loom_motion_read_interval_e {
+  // Positions are incomparable or an ordering effect must be preserved.
+  LOOM_MOTION_READ_INTERVAL_BLOCKED,
+  // Both positions are in the same ordinary-read segment.
+  LOOM_MOTION_READ_INTERVAL_CLEAR,
+  // Sinking crosses only ordinary stores to the destination store's view.
+  LOOM_MOTION_READ_INTERVAL_DESTINATION_WRITES,
+} loom_motion_read_interval_t;
+
+// Classifies motion from |read_op| to immediately before |before_op|.
+// Sinking excludes the destination's effect. Hoisting crosses it.
+// DESTINATION_WRITES requires independence from the *whole* addressed view:
+// earlier stores may write different coordinates. The caller also establishes
+// that the read is ordinary and its input definitions are available.
+iree_status_t loom_motion_read_barrier_table_query(
+    loom_motion_read_barrier_table_t* table, const loom_op_t* read_op,
+    const loom_op_t* before_op, loom_motion_read_interval_t* out_interval);
+
+// Alias-independent motion requires a CLEAR interval.
 iree_status_t loom_motion_read_barrier_table_can_cross(
     loom_motion_read_barrier_table_t* table, const loom_op_t* read_op,
     const loom_op_t* before_op, bool* out_can_cross);

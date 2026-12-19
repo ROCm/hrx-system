@@ -7,7 +7,6 @@
 #include <string.h>
 
 #include "iree/base/internal/math.h"
-#include "loom/analysis/view_regions.h"
 #include "loom/ops/index/ops.h"
 #include "loom/ops/scf/ops.h"
 #include "loom/ops/vector/memory.h"
@@ -18,43 +17,6 @@
 #include "loom/transforms/vector/packet_materialization.h"
 #include "loom/transforms/vector/packet_plan.h"
 #include "loom/transforms/vector/packet_transfer.h"
-
-static bool loom_vector_packet_views_are_nonconflicting(
-    const loom_target_legalization_context_t* context, loom_value_id_t left,
-    loom_value_id_t right) {
-  loom_value_fact_view_reference_t left_reference = {0};
-  loom_value_fact_view_reference_t right_reference = {0};
-  if (!loom_value_facts_query_view_reference(
-          &context->fact_table->context,
-          loom_value_fact_table_lookup(context->fact_table, left),
-          &left_reference) ||
-      !loom_value_facts_query_view_reference(
-          &context->fact_table->context,
-          loom_value_fact_table_lookup(context->fact_table, right),
-          &right_reference)) {
-    return false;
-  }
-  if (loom_value_fact_reference_origins_are_disjoint(left_reference.origin,
-                                                     right_reference.origin)) {
-    return true;
-  }
-  if (loom_value_fact_restrict_accesses_are_independent(
-          left_reference.restrict_access, right_reference.restrict_access)) {
-    return true;
-  }
-  if (left_reference.root_value_id == LOOM_VALUE_ID_INVALID ||
-      right_reference.root_value_id == LOOM_VALUE_ID_INVALID ||
-      left_reference.root_value_id == right_reference.root_value_id) {
-    return false;
-  }
-  return loom_view_memory_spaces_are_disjoint(left_reference.memory_space,
-                                              right_reference.memory_space) ||
-         (left_reference.alias_scope_id !=
-              LOOM_VALUE_FACT_ALIAS_SCOPE_ID_NONE &&
-          right_reference.alias_scope_id !=
-              LOOM_VALUE_FACT_ALIAS_SCOPE_ID_NONE &&
-          left_reference.alias_scope_id != right_reference.alias_scope_id);
-}
 
 // Contiguous rank-one accesses to the same dense view can have disjoint
 // physical intervals even though they share an allocation. Sub-byte fields
