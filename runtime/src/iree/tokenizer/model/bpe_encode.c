@@ -249,7 +249,6 @@ iree_status_t iree_tokenizer_bpe_state_encode(
                               prefix.length);
     } else {
       if (length <= model->max_backtrack_segment_bytes && !has_suffix &&
-          prefix.token_id >= 0 &&
           iree_tokenizer_bpe_backtrack_encode(model, state, data, length,
                                               prefix)) {
         state->phase = IREE_TOKENIZER_BPE_PHASE_BACKTRACK_EMIT;

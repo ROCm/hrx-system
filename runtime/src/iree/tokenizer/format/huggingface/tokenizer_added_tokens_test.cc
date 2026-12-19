@@ -47,10 +47,10 @@ void ExpectEncoding(iree_tokenizer_t* tokenizer, const std::string& input,
   EXPECT_EQ(actual, expected);
 }
 
-void ExpectStreamingEncoding(iree_tokenizer_t* tokenizer,
-                             const std::string& input,
-                             const std::vector<int32_t>& expected,
-                             size_t transform_size = 0) {
+void ExpectStreamingEncoding(
+    iree_tokenizer_t* tokenizer, const std::string& input,
+    const std::vector<int32_t>& expected, size_t transform_size = 0,
+    iree_allocator_t allocator = iree_allocator_system()) {
   iree_host_size_t state_size = 0;
   IREE_ASSERT_OK(
       iree_tokenizer_encode_state_calculate_size(tokenizer, &state_size));
@@ -67,7 +67,7 @@ void ExpectStreamingEncoding(iree_tokenizer_t* tokenizer,
         iree_make_byte_span(state_storage.data(), state_storage.size()),
         iree_make_byte_span(transform_storage.data(), transform_storage.size()),
         iree_tokenizer_offset_run_list_empty(), IREE_TOKENIZER_ENCODE_FLAG_NONE,
-        iree_allocator_system(), &state));
+        allocator, &state));
     std::vector<int32_t> actual;
     size_t position = 0;
     size_t capacity = 0;
@@ -222,6 +222,24 @@ TEST(TokenizerAddedTokensTest, WhitespaceSplitRetainsUnmarkedWordBoundaries) {
       iree_make_cstring_view(kJson), iree_allocator_system(), &tokenizer));
   ExpectStreamingEncoding(tokenizer, "a\tb c", {0, 1, 2, 3});
   ExpectStreamingEncoding(tokenizer, "\u2003abc", {1, 4});
+  iree_tokenizer_free(tokenizer);
+}
+
+TEST(TokenizerAddedTokensTest, RingPressurePreservesMergesAndLeftStripping) {
+  constexpr char kJson[] = R"({
+    "normalizer":{"type":"Lowercase"},
+    "added_tokens":[{"id":4,"content":"<m>","normalized":true,"lstrip":true,
+                     "single_word":false,"rstrip":false,"special":true}],
+    "model":{"type":"BPE","vocab":{"a":0,"b":1,"ab":2," ":3},
+             "merges":[["a","b"]]}})";
+  iree_tokenizer_t* tokenizer = nullptr;
+  IREE_ASSERT_OK(iree_tokenizer_from_huggingface_json(
+      iree_make_cstring_view(kJson), iree_allocator_system(), &tokenizer));
+  // An eight-byte ring must make room. Omitting '?' exposes another merge.
+  ExpectStreamingEncoding(tokenizer, "bababa?babab", {1, 2, 2, 2, 2, 2}, 16,
+                          iree_allocator_null());
+  // Neither an open run of spaces nor a partial spelling commits the spaces.
+  ExpectStreamingEncoding(tokenizer, "ab       <M>ab", {2, 4, 2}, 16);
   iree_tokenizer_free(tokenizer);
 }
 

@@ -554,9 +554,80 @@ TEST_F(BpeBacktrackTest, ByteFallbackUnknown) {
   TestEncode(model(), input, {0, 1, 2}, false);  // [a, <0xFF>, <0xFE>]
 }
 
+static void AddByteFallback(ScopedVocabBuilder& builder) {
+  for (unsigned byte = 0; byte < 256; ++byte) {
+    char spelling[7];
+    iree_snprintf(spelling, sizeof(spelling), "<0x%02X>", byte);
+    builder.AddToken(static_cast<int32_t>(byte), spelling);
+  }
+}
+
+TEST_F(BpeBacktrackTest, IsolatedByteFallbackNeedsNoSymbolHeap) {
+  ScopedVocabBuilder builder;
+  AddByteFallback(builder);
+  builder.AddToken(256, "a");
+  builder.AddToken(257, "aa");
+  builder.AddMerge(256, 256);
+  CreateModel(builder);
+
+  // The explicit priority queue would exceed the caller's fixed storage.
+  // Interrupt between the two bytes of the missing character.
+  testing::ScopedModelState state(model(), iree_allocator_null());
+  const std::string input = "é" + std::string(512, 'a');
+  iree_tokenizer_segment_t segment = {0, input.size()};
+  int32_t id;
+  iree_tokenizer_offset_t offset;
+  auto output = iree_tokenizer_make_token_output(&id, &offset, nullptr, 1);
+  size_t consumed = 0, written = 0;
+  IREE_ASSERT_OK(iree_tokenizer_model_state_encode(
+      state.get(), iree_make_const_byte_span(input.data(), input.size()),
+      iree_tokenizer_make_segment_list(&segment, 1), output, &consumed,
+      &written));
+  EXPECT_EQ(consumed, 0u);
+  ASSERT_EQ(written, 1u);
+  EXPECT_EQ(id, 0xC3);
+  EXPECT_EQ(offset.start, 0u);
+  EXPECT_EQ(offset.end, 1u);
+  for (size_t i = 1; i < input.size(); i = offset.end) {
+    IREE_ASSERT_OK(
+        iree_tokenizer_model_state_finalize(state.get(), output, &written));
+    ASSERT_EQ(written, 1u);
+    EXPECT_EQ(id, i == 1 ? 0xA9 : 257);
+    EXPECT_EQ(offset.start, i);
+    ASSERT_EQ(offset.end, i == 1 ? 2 : i + 2);
+  }
+  EXPECT_FALSE(iree_tokenizer_model_state_has_pending(state.get()));
+}
+
+TEST_F(BpeBacktrackTest, ByteFallbackCanParticipateInMerges) {
+  ScopedVocabBuilder builder;
+  AddByteFallback(builder);
+  builder.AddToken(256, "<0xC3><0xA9>");
+  builder.AddMerge(0xC3, 0xA9);
+  CreateModel(builder);
+  TestEncode(model(), "é", {256}, false);
+}
+
+TEST_F(BpeBacktrackTest, UnknownSubstitutionCanJoinLiteralNeighbors) {
+  ScopedVocabBuilder builder;
+  builder.AddToken(0, "[unk]");
+  builder.AddToken(1, "a");
+  builder.AddToken(2, "b");
+  builder.AddToken(3, "[unk]a");
+  builder.AddToken(4, "[unk]ab");
+  builder.SetSpecialToken(IREE_TOKENIZER_SPECIAL_TOKEN_UNK, 0);
+  builder.AddMerge(0, 1);
+  builder.AddMerge(3, 2);
+  CreateModel(builder);
+
+  // There is no literal path to "[unk]ab" and no merge of "a" with "b".
+  // Nevertheless, the substitution for "x" brings all three together.
+  EXPECT_EQ(iree_tokenizer_model_find_split(model(), IREE_SV("xab"), false),
+            0u);
+  TestEncode(model(), "xab", {4}, false);
+}
+
 TEST_F(BpeBacktrackTest, DeepMergeChain) {
-  // Test that deep merge chains don't overflow the validation stack.
-  // The validation stack has capacity 64, so this tests within bounds.
   ScopedVocabBuilder builder;
 
   // Add single-char tokens for each letter.

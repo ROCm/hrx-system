@@ -142,6 +142,10 @@ struct iree_tokenizer_model_vtable_t {
   iree_status_t (*get_token_string)(const iree_tokenizer_model_t* model,
                                     iree_tokenizer_token_id_t token_id,
                                     iree_string_view_t* out_string);
+  // Optional interior boundary for an independently encodable prefix.
+  // Returns zero if the model needs the whole span or prefers to keep it.
+  iree_host_size_t (*find_split)(const iree_tokenizer_model_t* model,
+                                 iree_string_view_t input, bool complete);
 };
 
 //===----------------------------------------------------------------------===//
@@ -244,6 +248,19 @@ static inline bool iree_tokenizer_model_state_has_pending(
 static inline iree_host_size_t iree_tokenizer_model_state_reclaim(
     iree_tokenizer_model_state_t* state) {
   return state->model->vtable->state_reclaim(state);
+}
+
+// Finds a byte offset strictly inside |input|, or zero to keep it intact.
+// Encoding the two sides as separate complete segments preserves all IDs and
+// logical offsets. If !|complete|, this must hold for every continuation.
+// The caller supplies only committed input, excluding bytes a pending match
+// could remove. This query neither consumes input nor retains any state.
+static inline iree_host_size_t iree_tokenizer_model_find_split(
+    const iree_tokenizer_model_t* model, iree_string_view_t input,
+    bool complete) {
+  return model->vtable->find_split
+             ? model->vtable->find_split(model, input, complete)
+             : 0;
 }
 
 // Looks up the string representation of a token ID. The returned string is

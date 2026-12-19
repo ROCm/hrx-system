@@ -36,14 +36,14 @@ extern "C" {
 // Constructed via iree_tokenizer_vocab_builder_build().
 typedef struct iree_tokenizer_vocab_t iree_tokenizer_vocab_t;
 
-// Looks up a string in the vocabulary.
-// Returns the token ID if found, or -1 if not found.
+// Returns the highest ID with this spelling, or -1 if absent.
 int32_t iree_tokenizer_vocab_lookup(const iree_tokenizer_vocab_t* vocab,
                                     iree_string_view_t text);
 
 // Looks up a spelling in the original model vocabulary. Supplemental
 // entries can share a spelling with a model token. Only the latter can
-// participate in model encoding. Returns -1 if no model entry matches.
+// participate in model encoding. Returns the highest matching model ID,
+// or -1 if absent.
 int32_t iree_tokenizer_vocab_lookup_model_token(
     const iree_tokenizer_vocab_t* vocab, iree_string_view_t text);
 

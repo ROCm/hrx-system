@@ -1613,11 +1613,15 @@ static iree_status_t iree_tokenizer_encode_state_pump(
           state->segmenter_state, normalized_text, segment_output,
           &bytes_consumed, &segments_produced));
     } else if (span_complete) {
-      // Without a pre-tokenizer the entire unmatched span is one segment.
-      // Producer output chunks do not establish segmentation boundaries.
+      // The whole unmatched span is one segment unless the model can prove
+      // that processing a shorter prefix gives exactly the same output.
+      bytes_consumed = iree_tokenizer_model_find_split(
+          tokenizer->model, normalized_text, /*complete=*/true);
+      if (!bytes_consumed) {
+        bytes_consumed = normalized_text.size;
+      }
       segment_output.values[0].start = 0;
-      segment_output.values[0].end = normalized_text.size;
-      bytes_consumed = normalized_text.size;
+      segment_output.values[0].end = bytes_consumed;
       segments_produced = 1;
     }
 
@@ -1756,9 +1760,9 @@ static iree_status_t iree_tokenizer_encode_state_pump(
     *out_made_progress |= bytes_consumed > 0 || bytes_written > 0;
   }
 
-  // Input segmentation, not storage capacity, establishes model boundaries.
-  // If more input is blocked by retained bytes, grow the ring and retry the
-  // same producer state. Output backpressure never triggers growth.
+  // Consult the model about open spans only under ring pressure. If no
+  // independent prefix exists, grow and retry the same producer state.
+  // Output backpressure never triggers a search or growth.
   bool ring_blocked =
       piece ? piece_blocked
             : chunk->size > 0 ||
@@ -1766,7 +1770,27 @@ static iree_status_t iree_tokenizer_encode_state_pump(
   if (!*out_made_progress && output->capacity > *total_tokens && ring_blocked &&
       iree_tokenizer_ring_used(state) > 0 &&
       state->segment_count <= state->segments_consumed) {
-    IREE_RETURN_IF_ERROR(iree_tokenizer_ring_grow(state));
+    iree_host_size_t split = 0;
+    if (!state->segmenter_state && tokenizer->model->vtable->find_split) {
+      // A future normalized token can still claim trailing whitespace.
+      // With piece normalization matching already preceded the ring write.
+      if (!piece && tokenizer->special_tokens_post_norm.has_lstrip &&
+          !iree_any_bit_set(
+              state->flags,
+              IREE_TOKENIZER_ENCODE_FLAG_NO_SPECIAL_TOKEN_MATCHING)) {
+        normalized_text.size = iree_tokenizer_whitespace_start(
+            normalized_text, normalized_text.size);
+      }
+      split = iree_tokenizer_model_find_split(tokenizer->model, normalized_text,
+                                              /*complete=*/false);
+    }
+    if (split) {
+      state->segments[0] = (iree_tokenizer_segment_t){0, split};
+      iree_tokenizer_encode_state_queue_segments(state, 1);
+      state->segmenter_view_start += split;
+    } else {
+      IREE_RETURN_IF_ERROR(iree_tokenizer_ring_grow(state));
+    }
     *out_made_progress = true;
   }
   return iree_ok_status();

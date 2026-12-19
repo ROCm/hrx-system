@@ -120,6 +120,8 @@ TEST(VocabHashTest, SparseIdsWithCollidingFingerprints) {
       .attributes = IREE_TOKENIZER_TOKEN_ATTR_UNUSED,
   };
   tokens.resize(63, gap);
+  tokens[62] = tokens[2];
+  tokens[62].attributes = IREE_TOKENIZER_TOKEN_ATTR_ADDED_ONLY;
   // CRC32C of the empty spelling is all ones. The last ID in a power-of-two
   // range must still be distinguishable from an empty slot.
   tokens.emplace_back();
@@ -131,7 +133,10 @@ TEST(VocabHashTest, SparseIdsWithCollidingFingerprints) {
       &hash));
   EXPECT_EQ(iree_tokenizer_vocab_hash_lookup(hash, IREE_SV("paygrade")), 0);
   EXPECT_EQ(iree_tokenizer_vocab_hash_lookup(hash, IREE_SV("cementer")), 1);
-  EXPECT_EQ(iree_tokenizer_vocab_hash_lookup(hash, IREE_SV("uplink")), 2);
+  EXPECT_EQ(iree_tokenizer_vocab_hash_lookup(hash, IREE_SV("uplink")), 62);
+  EXPECT_EQ(iree_tokenizer_vocab_hash_lookup_excluding(
+                hash, IREE_SV("uplink"), IREE_TOKENIZER_TOKEN_ATTR_ADDED_ONLY),
+            2);
   EXPECT_EQ(iree_tokenizer_vocab_hash_lookup(hash, IREE_SV("calvin")), 3);
   EXPECT_EQ(iree_tokenizer_vocab_hash_lookup(hash, IREE_SV("")), 63);
   iree_tokenizer_vocab_hash_free(hash);
