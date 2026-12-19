@@ -346,3 +346,34 @@ kernel.def @divergent_arithmetic() {
   }
   kernel.return
 }
+
+// ====
+
+// RUN: emit spirv-low control-flow=structured-low target=spirv:vulkan1.3+bda+hal features=COOPERATIVE_MATRIX_KHR
+
+// The first cooperative operation populates the block entry cache. The
+// second shares the same block but no longer executes in every lane.
+kernel.def @partial_arithmetic_after_return() {
+  %unit = index.constant 1 : index
+  %width = target.subgroup.size : index
+  kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%width, %unit, %unit) : index
+} launch(%input: buffer, %output: buffer) {
+  %origin = index.constant 0 : offset
+  %tile = index.constant 16 : index
+  %source = buffer.assume.alignment %input {minimum_alignment = 16} : buffer
+  %destination = buffer.assume.alignment %output {minimum_alignment = 16} : buffer
+  %in = buffer.view %source[%origin] : buffer -> view<16x16xf32>
+  %out = buffer.view %destination[%origin] : buffer -> view<16x16xf32>
+  %a = vector.fragment.load<init> %in[0, 0] shape [%tile, %tile] : view<16x16xf32> -> vector<4xf32>
+  %twice = vector.addf %a, %a : vector<4xf32>
+  %first = index.constant 0 : index
+  %thread = kernel.workitem.id<x> : index
+  %done = index.cmp eq, %thread, %first : index
+  func.exit %done : i1 {
+    kernel.return
+  }
+  // ERROR@+1: TARGET/039 "full_subgroup_participation"
+  %negative = vector.negf %twice : vector<4xf32>
+  vector.fragment.store<result> %negative, %out[0, 0] shape [%tile, %tile] : vector<4xf32>, view<16x16xf32>
+  kernel.return
+}

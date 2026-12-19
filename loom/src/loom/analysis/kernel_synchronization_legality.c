@@ -8,7 +8,9 @@
 
 #include "iree/base/internal/arena.h"
 #include "loom/analysis/control_uniformity.h"
+#include "loom/analysis/loop_domain.h"
 #include "loom/analysis/movement.h"
+#include "loom/analysis/scc.h"
 #include "loom/analysis/storage_access.h"
 #include "loom/error/error_catalog.h"
 #include "loom/error/parameter.h"
@@ -18,6 +20,10 @@
 #include "loom/ops/kernel/launch_config.h"
 #include "loom/ops/kernel/ops.h"
 #include "loom/ops/op_defs.h"
+#include "loom/ops/scf/ops.h"
+#include "loom/util/adaptive_sort.h"
+#include "loom/util/cfg_graph.h"
+#include "loom/util/fact_cfg.h"
 
 //===----------------------------------------------------------------------===//
 // State and helpers
@@ -36,19 +42,34 @@ typedef struct loom_kernel_synchronization_legality_state_t {
   // Call-scoped arena owning all legality analysis storage.
   iree_arena_allocator_t* arena;
 
-  // Result object receiving diagnostic and stream counters.
+  // Diagnostic and stream counters, or NULL for a participation-only walk.
   loom_kernel_synchronization_legality_result_t* result;
 
   // Caller-owned function-local value facts.
-  loom_value_fact_table_t* fact_table;
+  const loom_value_fact_table_t* fact_table;
 
-  // Tail link for admitted streams retained in the result.
+  // Tail link for streams in order of first asynchronous operation.
   loom_kernel_async_stream_t** next_stream;
 
-  // Scope-aware control analysis for cluster collectives.
+  // Scope-aware proof of enclosing control for collectives and exits.
   loom_control_uniformity_info_t control_uniformity;
 
-  // True once fact_table and movement_analysis have been initialized.
+  // Widest required scope. Ordinary code needs no exit proof.
+  loom_value_fact_uniform_scope_t maximum_scope;
+
+  // Optional projection of the first loss of participation in a block.
+  struct {
+    // Scope requested by the consumer, or NONE when no positions are needed.
+    loom_value_fact_uniform_scope_t scope;
+    // Arena-backed block positions, sorted when the walk completes.
+    loom_control_partial_block_t* blocks;
+    // Number of restrictions recorded.
+    iree_host_size_t count;
+    // Capacity of blocks.
+    iree_host_size_t capacity;
+  } partial;
+
+  // True once the movement analysis in result has been populated.
   bool movement_analysis_ready;
 
   // True once a user legality diagnostic was emitted and the walk should stop.
@@ -83,78 +104,33 @@ typedef struct loom_kernel_synchronization_legality_stream_t {
   iree_host_size_t completed_endpoint_count;
 } loom_kernel_synchronization_legality_stream_t;
 
-#define LOOM_KERNEL_SYNCHRONIZATION_LEGALITY_INITIAL_REGION_CAPACITY 16
+// A sequence can require all lanes at a collective, or lose some of them
+// before reaching the next sequence. Keep the strongest collective requirement
+// and the least uniform escape for each destination. A catch can intercept
+// a raise without intercepting a return.
+typedef struct loom_kernel_partial_exit_t {
+  // Operation whose control can select only part of the collective scope.
+  const loom_op_t* controller;
+  // Selector named by the control proof, or LOOM_VALUE_ID_INVALID.
+  loom_value_id_t selector;
+  // Role of the selector in the control proof.
+  uint8_t source;
+  // Smallest affected collective scope, or NONE if participation is uniform.
+  uint8_t scope;
+} loom_kernel_partial_exit_t;
 
-typedef struct loom_kernel_synchronization_legality_region_worklist_t {
-  // Region pointers waiting to be checked.
-  loom_region_t** regions;
-
-  // Index of the next queued region to check.
-  iree_host_size_t next_index;
-
-  // Number of queued region pointers.
-  iree_host_size_t count;
-
-  // Allocated region pointer capacity.
-  iree_host_size_t capacity;
-} loom_kernel_synchronization_legality_region_worklist_t;
-
-static iree_status_t
-loom_kernel_synchronization_legality_region_worklist_initialize(
-    iree_arena_allocator_t* arena,
-    loom_kernel_synchronization_legality_region_worklist_t* worklist) {
-  worklist->next_index = 0;
-  worklist->count = 0;
-  worklist->capacity =
-      LOOM_KERNEL_SYNCHRONIZATION_LEGALITY_INITIAL_REGION_CAPACITY;
-  return iree_arena_allocate_array(arena, worklist->capacity,
-                                   sizeof(loom_region_t*),
-                                   (void**)&worklist->regions);
-}
-
-static iree_status_t loom_kernel_synchronization_legality_region_worklist_push(
-    iree_arena_allocator_t* arena,
-    loom_kernel_synchronization_legality_region_worklist_t* worklist,
-    loom_region_t* region) {
-  if (!region || region->block_count == 0) {
-    return iree_ok_status();
-  }
-  if (worklist->count >= worklist->capacity) {
-    IREE_RETURN_IF_ERROR(iree_arena_grow_array(
-        arena, worklist->count, worklist->count + 1, sizeof(loom_region_t*),
-        &worklist->capacity, (void**)&worklist->regions));
-  }
-  worklist->regions[worklist->count++] = region;
-  return iree_ok_status();
-}
-
-static loom_region_t* loom_kernel_synchronization_legality_region_worklist_pop(
-    loom_kernel_synchronization_legality_region_worklist_t* worklist) {
-  if (worklist->next_index >= worklist->count) {
-    return NULL;
-  }
-  return worklist->regions[worklist->next_index++];
-}
-
-static void loom_kernel_synchronization_legality_add_blocks_checked(
-    loom_kernel_synchronization_legality_state_t* state, uint64_t delta) {
-  state->result->blocks_checked += delta;
-}
-
-static void loom_kernel_synchronization_legality_add_barriers_checked(
-    loom_kernel_synchronization_legality_state_t* state, uint64_t delta) {
-  state->result->barriers_checked += delta;
-}
-
-static void loom_kernel_synchronization_legality_add_groups_checked(
-    loom_kernel_synchronization_legality_state_t* state, uint64_t delta) {
-  state->result->groups_checked += delta;
-}
-
-static void loom_kernel_synchronization_legality_add_waits_checked(
-    loom_kernel_synchronization_legality_state_t* state, uint64_t delta) {
-  state->result->waits_checked += delta;
-}
+typedef struct loom_kernel_participation_t {
+  // A collective requiring the largest uniform scope in the sequence.
+  const loom_op_t* collective;
+  // Uniformity required by that collective, or NONE if no collective occurs.
+  loom_value_fact_uniform_scope_t required;
+  // Some path returns, possibly only for lanes that bypassed a raise.
+  bool may_return;
+  // Callable return that can skip a subsequent collective.
+  loom_kernel_partial_exit_t returns;
+  // Deliberate raise that can skip a collective until the matching catch.
+  loom_kernel_partial_exit_t raises;
+} loom_kernel_participation_t;
 
 static iree_string_view_t loom_kernel_synchronization_legality_op_name(
     const loom_module_t* module, const loom_op_t* op) {
@@ -256,8 +232,7 @@ static iree_status_t loom_kernel_synchronization_legality_fail_memory_space(
       state, op, LOOM_ERR_TYPE_003, params, IREE_ARRAYSIZE(params));
 }
 
-static loom_value_fact_uniform_scope_t
-loom_kernel_synchronization_legality_barrier_uniform_scope(
+static loom_value_fact_uniform_scope_t loom_kernel_collective_uniform_scope(
     const loom_kernel_synchronization_legality_state_t* state,
     const loom_op_t* op) {
   loom_atomic_scope_t scope = LOOM_ATOMIC_SCOPE_COUNT_;
@@ -267,6 +242,9 @@ loom_kernel_synchronization_legality_barrier_uniform_scope(
                      LOOM_VALUE_FACT_MEMORY_SPACE_WORKGROUP
                  ? LOOM_VALUE_FACT_UNIFORM_SCOPE_WORKGROUP
                  : LOOM_VALUE_FACT_UNIFORM_SCOPE_NONE;
+    case LOOM_OP_KERNEL_ASYNC_CLUSTER_GATHER:
+    case LOOM_OP_KERNEL_ASYNC_CLUSTER_GATHER_MASK:
+      return LOOM_VALUE_FACT_UNIFORM_SCOPE_CLUSTER;
     case LOOM_OP_KERNEL_BARRIER:
       scope = loom_kernel_barrier_scope(op);
       break;
@@ -287,21 +265,10 @@ loom_kernel_synchronization_legality_barrier_uniform_scope(
              : LOOM_VALUE_FACT_UNIFORM_SCOPE_WORKGROUP;
 }
 
-static iree_status_t loom_kernel_synchronization_legality_check_barrier_control(
-    loom_kernel_synchronization_legality_state_t* state, const loom_op_t* op) {
-  const loom_value_fact_uniform_scope_t required_scope =
-      loom_kernel_synchronization_legality_barrier_uniform_scope(state, op);
-  if (required_scope == LOOM_VALUE_FACT_UNIFORM_SCOPE_NONE) {
-    return iree_ok_status();
-  }
-
-  loom_kernel_synchronization_legality_add_barriers_checked(state, 1);
-  loom_control_uniformity_failure_t failure = {0};
-  if (loom_control_uniformity_prove_execution(&state->control_uniformity, op,
-                                              required_scope, &failure)) {
-    return iree_ok_status();
-  }
-
+static iree_status_t loom_kernel_synchronization_legality_fail_control(
+    loom_kernel_synchronization_legality_state_t* state, const loom_op_t* op,
+    loom_value_fact_uniform_scope_t required_scope,
+    loom_control_uniformity_failure_t failure) {
   loom_diagnostic_param_t params[] = {
       loom_param_string(
           loom_kernel_synchronization_legality_op_name(state->module, op)),
@@ -316,6 +283,98 @@ static iree_status_t loom_kernel_synchronization_legality_check_barrier_control(
   };
   return loom_kernel_synchronization_legality_emit(
       state, op, LOOM_ERR_STRUCTURE_038, params, IREE_ARRAYSIZE(params));
+}
+
+static loom_kernel_partial_exit_t loom_kernel_partial_exit(
+    const loom_kernel_synchronization_legality_state_t* state,
+    const loom_op_t* op) {
+  // A kernel exit without a body has no return terminator on which to
+  // query the participation of the taken edge.
+  const loom_value_id_t predicate = loom_kernel_exit_isa(op)
+                                        ? loom_kernel_exit_condition(op)
+                                        : LOOM_VALUE_ID_INVALID;
+  loom_value_facts_t predicate_facts = loom_value_facts_unknown();
+  if (predicate != LOOM_VALUE_ID_INVALID) {
+    predicate_facts =
+        loom_value_fact_table_lookup(state->fact_table, predicate);
+    if (loom_value_facts_is_false(predicate_facts)) {
+      return (loom_kernel_partial_exit_t){0};
+    }
+  }
+  // A proof at the widest scope also covers every smaller scope.
+  loom_kernel_partial_exit_t exit = {0};
+  for (loom_value_fact_uniform_scope_t scope = state->maximum_scope;
+       scope > LOOM_VALUE_FACT_UNIFORM_SCOPE_NONE; --scope) {
+    loom_control_uniformity_failure_t failure;
+    if (predicate != LOOM_VALUE_ID_INVALID &&
+        !loom_value_facts_is_uniform_at_scope(predicate_facts, scope)) {
+      exit = (loom_kernel_partial_exit_t){
+          .controller = op,
+          .selector = predicate,
+          .source = LOOM_CONTROL_UNIFORMITY_SOURCE_REGION_SELECTOR,
+          .scope = scope};
+    } else if (!loom_control_uniformity_prove_enclosing(
+                   &state->control_uniformity, op, scope, &failure)) {
+      exit = (loom_kernel_partial_exit_t){.controller = failure.control_op,
+                                          .selector = failure.control_value,
+                                          .source = failure.source,
+                                          .scope = scope};
+    } else {
+      break;
+    }
+  }
+  return exit;
+}
+
+static loom_kernel_partial_exit_t loom_kernel_least_uniform_exit(
+    loom_kernel_partial_exit_t lhs, loom_kernel_partial_exit_t rhs) {
+  return !lhs.scope || (rhs.scope && rhs.scope < lhs.scope) ? rhs : lhs;
+}
+
+static loom_kernel_partial_exit_t loom_kernel_participation_exit(
+    const loom_kernel_participation_t* summary) {
+  return loom_kernel_least_uniform_exit(summary->returns, summary->raises);
+}
+
+// Alternatives contribute their own collectives and exits independently.
+static void loom_kernel_participation_union(
+    loom_kernel_participation_t* summary,
+    const loom_kernel_participation_t* next) {
+  if (next->required > summary->required) {
+    summary->collective = next->collective;
+    summary->required = next->required;
+  }
+  summary->may_return |= next->may_return;
+  summary->returns =
+      loom_kernel_least_uniform_exit(summary->returns, next->returns);
+  summary->raises =
+      loom_kernel_least_uniform_exit(summary->raises, next->raises);
+}
+
+// Sequential execution and loop backedges also require that the prefix
+// has not already removed an arbitrary subset of the collective participants.
+static iree_status_t loom_kernel_check_continuation(
+    loom_kernel_synchronization_legality_state_t* state,
+    loom_kernel_partial_exit_t exit, loom_kernel_participation_t* suffix) {
+  // A handler can rejoin lanes that skipped a later return. The return
+  // inherited the restricted participation even when its own guard was uniform.
+  if (suffix->may_return) {
+    suffix->returns = loom_kernel_least_uniform_exit(suffix->returns, exit);
+  }
+  if (!exit.scope || exit.scope > suffix->required) {
+    return iree_ok_status();
+  }
+  const loom_control_uniformity_failure_t failure = {
+      .control_op = exit.controller,
+      .control_value = exit.selector,
+      .control_facts =
+          exit.selector == LOOM_VALUE_ID_INVALID
+              ? loom_value_facts_unknown()
+              : loom_value_fact_table_lookup(state->fact_table, exit.selector),
+      .source = exit.source,
+  };
+  return loom_kernel_synchronization_legality_fail_control(
+      state, suffix->collective, suffix->required, failure);
 }
 
 // Endpoint placement is checked after composition and specialization, using the
@@ -525,14 +584,6 @@ static iree_status_t loom_kernel_synchronization_legality_check_cluster_request(
         state, producer_op, LOOM_MOVEMENT_REJECTION_CLUSTER_PREDICATE);
   }
 
-  const bool cluster_uniform_execution =
-      loom_control_uniformity_prove_execution(
-          &state->control_uniformity, producer_op,
-          LOOM_VALUE_FACT_UNIFORM_SCOPE_CLUSTER, NULL);
-  if (!cluster_uniform_execution) {
-    return loom_kernel_synchronization_legality_fail_movement_rejection(
-        state, producer_op, LOOM_MOVEMENT_REJECTION_CLUSTER_CONTROL);
-  }
   if (!loom_kernel_synchronization_legality_cluster_expression_agrees(
           state, &cluster_size, &request->source.begin_byte_offset)) {
     return loom_kernel_synchronization_legality_fail_movement_rejection(
@@ -1050,7 +1101,7 @@ static iree_status_t loom_kernel_synchronization_legality_append_group(
     stream->endpoints[i].group_index = group_index;
   }
   stream->committed_endpoint_count = stream->endpoint_count;
-  loom_kernel_synchronization_legality_add_groups_checked(state, 1);
+  ++state->result->groups_checked;
   return iree_ok_status();
 }
 
@@ -1116,88 +1167,41 @@ static iree_status_t loom_kernel_synchronization_legality_check_wait(
 
   loom_kernel_synchronization_legality_complete_through(stream, group_index,
                                                         op);
-  loom_kernel_synchronization_legality_add_waits_checked(state, 1);
+  ++state->result->waits_checked;
   return iree_ok_status();
 }
 
-static iree_status_t
-loom_kernel_synchronization_legality_check_uncompleted_groups(
+// The participation walk also sizes each retained stream. Check the streams
+// in first-use order, so a producer that leaves its block without a wait is
+// diagnosed before a nested wait tries to consume its group.
+static iree_status_t loom_kernel_synchronization_legality_check_stream(
     loom_kernel_synchronization_legality_state_t* state,
-    const loom_kernel_synchronization_legality_stream_t* stream) {
-  if (stream->completed_group_count < stream->count) {
-    return loom_kernel_synchronization_legality_fail(
-        state, stream->groups[stream->completed_group_count].op,
-        LOOM_ERR_LOWERING_032);
-  }
-  return iree_ok_status();
-}
-
-static iree_status_t
-loom_kernel_synchronization_legality_check_uncommitted_transfers(
-    loom_kernel_synchronization_legality_state_t* state,
-    const loom_kernel_synchronization_legality_stream_t* stream) {
-  if (stream->committed_endpoint_count == stream->endpoint_count) {
-    return iree_ok_status();
-  }
-  const loom_kernel_synchronization_legality_endpoint_t* endpoint =
-      &stream->endpoints[stream->committed_endpoint_count];
-  return loom_kernel_synchronization_legality_fail(state, endpoint->request.op,
-                                                   LOOM_ERR_LOWERING_039);
-}
-
-static iree_status_t loom_kernel_synchronization_legality_check_block(
-    loom_kernel_synchronization_legality_state_t* state, loom_block_t* block) {
-  if (block->op_count == 0) {
-    return iree_ok_status();
-  }
-  loom_kernel_synchronization_legality_add_blocks_checked(state, 1);
-
-  iree_host_size_t group_capacity = 0;
-  iree_host_size_t wait_capacity = 0;
-  iree_host_size_t endpoint_capacity = 0;
-  loom_op_t* op = NULL;
-  loom_block_for_each_op(block, op) {
-    IREE_RETURN_IF_ERROR(
-        loom_kernel_synchronization_legality_check_barrier_control(state, op));
-    if (state->failed) {
-      return iree_ok_status();
-    }
-    if (loom_kernel_async_group_isa(op)) {
-      ++group_capacity;
-    } else if (loom_kernel_async_wait_isa(op)) {
-      ++wait_capacity;
-    } else if (loom_movement_op_kind_is_async(op->kind)) {
-      ++endpoint_capacity;
-    }
-  }
-  if (group_capacity == 0 && wait_capacity == 0 && endpoint_capacity == 0) {
-    return iree_ok_status();
-  }
-
+    loom_kernel_async_stream_t* retained) {
   loom_kernel_synchronization_legality_stream_t stream = {0};
-  loom_op_t** waits = NULL;
-  iree_host_size_t wait_count = 0;
-  IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
-      state->arena, wait_capacity, sizeof(*waits), (void**)&waits));
-  if (group_capacity > 0) {
+  if (retained->wait_count) {
     IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
-        state->arena, group_capacity,
-        sizeof(loom_kernel_synchronization_legality_group_t),
+        state->arena, retained->wait_count, sizeof(*retained->waits),
+        (void**)&retained->waits));
+  }
+  if (retained->group_count) {
+    IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
+        state->arena, retained->group_count, sizeof(*stream.groups),
         (void**)&stream.groups));
   }
-  if (endpoint_capacity > 0) {
+  if (retained->transfer_count) {
     IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
-        state->arena, endpoint_capacity,
-        sizeof(loom_kernel_synchronization_legality_endpoint_t),
+        state->arena, retained->transfer_count, sizeof(*stream.endpoints),
         (void**)&stream.endpoints));
   }
-
+  iree_host_size_t wait_index = 0;
+  const loom_block_t* block = retained->block;
+  loom_op_t* op = NULL;
   loom_block_for_each_op(block, op) {
     if (loom_kernel_async_group_isa(op)) {
       IREE_RETURN_IF_ERROR(loom_kernel_synchronization_legality_append_group(
           state, &stream, op));
     } else if (loom_kernel_async_wait_isa(op)) {
-      waits[wait_count++] = op;
+      retained->waits[wait_index++] = op;
       IREE_RETURN_IF_ERROR(
           loom_kernel_synchronization_legality_check_wait(state, &stream, op));
     } else if (loom_movement_op_kind_is_async(op->kind)) {
@@ -1213,77 +1217,430 @@ static iree_status_t loom_kernel_synchronization_legality_check_block(
     }
   }
 
-  IREE_RETURN_IF_ERROR(
-      loom_kernel_synchronization_legality_check_uncommitted_transfers(
-          state, &stream));
-  if (state->failed) {
-    return iree_ok_status();
+  if (stream.committed_endpoint_count < stream.endpoint_count) {
+    return loom_kernel_synchronization_legality_fail(
+        state, stream.endpoints[stream.committed_endpoint_count].request.op,
+        LOOM_ERR_LOWERING_039);
   }
-  IREE_RETURN_IF_ERROR(
-      loom_kernel_synchronization_legality_check_uncompleted_groups(state,
-                                                                    &stream));
-  if (state->failed) {
-    return iree_ok_status();
+  if (stream.completed_group_count < stream.count) {
+    return loom_kernel_synchronization_legality_fail(
+        state, stream.groups[stream.completed_group_count].op,
+        LOOM_ERR_LOWERING_032);
   }
-  loom_kernel_async_stream_t* retained = NULL;
-  IREE_RETURN_IF_ERROR(
-      iree_arena_allocate(state->arena, sizeof(*retained), (void**)&retained));
-  *retained = (loom_kernel_async_stream_t){
-      .block = block,
-      .transfer_count = stream.endpoint_count,
-      .groups = stream.groups,
-      .transfers = stream.endpoints,
-      .group_count = stream.count,
-      .waits = waits,
-      .wait_count = wait_count,
-  };
-  *state->next_stream = retained;
-  state->next_stream = &retained->next;
+  retained->groups = stream.groups;
+  retained->transfers = stream.endpoints;
   return iree_ok_status();
 }
 
-static iree_status_t loom_kernel_synchronization_legality_check_regions(
-    loom_kernel_synchronization_legality_state_t* state,
-    loom_region_t* root_region) {
-  loom_kernel_synchronization_legality_region_worklist_t worklist;
-  IREE_RETURN_IF_ERROR(
-      loom_kernel_synchronization_legality_region_worklist_initialize(
-          state->arena, &worklist));
-  IREE_RETURN_IF_ERROR(
-      loom_kernel_synchronization_legality_region_worklist_push(
-          state->arena, &worklist, root_region));
+//===----------------------------------------------------------------------===//
+// Structured and CFG participation
+//===----------------------------------------------------------------------===//
 
-  loom_region_t* region = NULL;
-  while ((region = loom_kernel_synchronization_legality_region_worklist_pop(
-              &worklist))) {
-    loom_block_t* block = NULL;
-    loom_region_for_each_block(region, block) {
+static iree_status_t loom_kernel_record_partial_block(
+    loom_kernel_synchronization_legality_state_t* state,
+    const loom_block_t* block, const loom_op_t* after) {
+  if (state->partial.count == state->partial.capacity) {
+    IREE_RETURN_IF_ERROR(iree_arena_grow_array(
+        state->arena, state->partial.count, state->partial.count + 1,
+        sizeof(*state->partial.blocks), &state->partial.capacity,
+        (void**)&state->partial.blocks));
+  }
+  state->partial.blocks[state->partial.count++] =
+      (loom_control_partial_block_t){.block = block, .after = after};
+  return iree_ok_status();
+}
+
+static bool loom_kernel_partial_block_precedes(
+    const loom_control_partial_block_t* lhs,
+    const loom_control_partial_block_t* rhs) {
+  if (lhs->block != rhs->block) {
+    return (uintptr_t)lhs->block < (uintptr_t)rhs->block;
+  }
+  // On a backedge the whole block can lose participants, including the
+  // prefix before its own first exit. That entry takes precedence.
+  return !lhs->after && rhs->after;
+}
+
+LOOM_DEFINE_ADAPTIVE_SORT(loom_kernel_sort_partial_blocks,
+                          loom_control_partial_block_t,
+                          loom_kernel_partial_block_precedes)
+
+static iree_status_t loom_kernel_synchronization_legality_check_region(
+    loom_kernel_synchronization_legality_state_t* state, loom_region_t* region,
+    loom_kernel_participation_t* summary);
+
+// A counted loop can skip the body entirely. A condition loop must
+// evaluate the header, but only its true edge enters the body.
+static bool loom_kernel_loop_may_enter_body(
+    const loom_kernel_synchronization_legality_state_t* state,
+    const loom_op_vtable_t* vtable, loom_op_t* op, bool* out_may_repeat) {
+  const loom_loop_like_exits_t exits = loom_loop_like_exits(vtable, op);
+  const loom_loop_like_t loop = {.op = op, .vtable = vtable->loop_like};
+  if (!loom_loop_like_has_counted_range(loop)) {
+    const bool enters =
+        exits.condition &&
+        !loom_value_facts_is_false(loom_value_fact_table_lookup(
+            state->fact_table, loom_op_const_operands(exits.condition)[0]));
+    *out_may_repeat = enters && exits.yield;
+    return enters;
+  }
+  const loom_value_facts_t lower = loom_value_fact_table_lookup(
+      state->fact_table, loom_loop_like_lower_bound(loop));
+  const loom_value_facts_t upper = loom_value_fact_table_lookup(
+      state->fact_table, loom_loop_like_upper_bound(loop));
+  const loom_value_facts_t step = loom_value_fact_table_lookup(
+      state->fact_table, loom_loop_like_step(loop));
+  *out_may_repeat =
+      exits.yield && !loom_loop_domain_proven_at_most_once(lower, upper, step);
+  return !loom_loop_domain_proven_empty(lower, upper, step);
+}
+
+static iree_status_t loom_kernel_check_child_participation(
+    loom_kernel_synchronization_legality_state_t* state, loom_op_t* op,
+    loom_kernel_participation_t* prefix) {
+  loom_kernel_participation_t children = {0};
+  const loom_op_vtable_t* vtable =
+      state->maximum_scope ? loom_op_vtable(state->module, op) : NULL;
+  const uint8_t selected =
+      vtable && vtable->region_branch
+          ? loom_value_fact_table_lookup_branch_selection(state->fact_table, op)
+          : LOOM_REGION_INDEX_NONE;
+  bool may_repeat = false;
+  for (uint8_t i = 0; i < op->region_count; ++i) {
+    loom_region_t* region = loom_op_regions(op)[i];
+    if (!region) {
+      continue;
+    }
+    loom_kernel_participation_t child = {0};
+    IREE_RETURN_IF_ERROR(loom_kernel_synchronization_legality_check_region(
+        state, region, &child));
+    if (state->failed) {
+      return iree_ok_status();
+    }
+    // An unselected arm can still own an async stream, but none of its
+    // exits or collectives governs execution of the continuation.
+    if (!vtable || (selected != LOOM_REGION_INDEX_NONE && selected != i)) {
+      continue;
+    }
+    if (vtable->region_descriptors &&
+        vtable->region_descriptors[0].execution == LOOM_REGION_EXECUTION_EXIT) {
+      loom_value_id_t predicate;
+      if (loom_op_first_operand_with_role(state->module, op,
+                                          LOOM_OPERAND_ROLE_CONTROL_CONDITION,
+                                          &predicate) &&
+          loom_value_facts_is_false(
+              loom_value_fact_table_lookup(state->fact_table, predicate))) {
+        continue;
+      }
+    }
+    // A local handler restores normal participation for protected raises.
+    // Returns skip this handler. All paths still enter finally, so neither
+    // exit by itself reduces participation in this scope's cleanup.
+    if (loom_scf_try_isa(op) && region == loom_scf_try_body(op) &&
+        loom_scf_try_handler(op)) {
+      child.raises = (loom_kernel_partial_exit_t){0};
+    }
+    // A cleanup raise can also supersede a pending return for only some
+    // lanes. An outer handler can recover those lanes, but not the others.
+    if (loom_scf_try_isa(op) && region == loom_scf_try_cleanup(op) &&
+        children.may_return) {
+      children.returns =
+          loom_kernel_least_uniform_exit(children.returns, child.raises);
+    }
+    // A while body follows its condition region on the first iteration too.
+    if (vtable->loop_like && i == vtable->loop_like->body_region_index) {
+      if (!loom_kernel_loop_may_enter_body(state, vtable, op, &may_repeat)) {
+        continue;
+      }
+      const loom_kernel_partial_exit_t header =
+          loom_kernel_participation_exit(&children);
       IREE_RETURN_IF_ERROR(
-          loom_kernel_synchronization_legality_check_block(state, block));
+          loom_kernel_check_continuation(state, header, &child));
       if (state->failed) {
         return iree_ok_status();
       }
+      if (header.scope && header.scope <= state->partial.scope) {
+        IREE_RETURN_IF_ERROR(loom_kernel_record_partial_block(
+            state, loom_region_entry_block(region), NULL));
+      }
     }
-
-    loom_region_for_each_block(region, block) {
-      loom_op_t* op = NULL;
-      loom_block_for_each_op(block, op) {
-        loom_region_t** regions = loom_op_regions(op);
+    loom_kernel_participation_union(&children, &child);
+  }
+  if (children.collective || children.may_return) {
+    IREE_RETURN_IF_ERROR(loom_kernel_check_continuation(
+        state, loom_kernel_participation_exit(prefix), &children));
+    if (state->failed) {
+      return iree_ok_status();
+    }
+  }
+  if (may_repeat) {
+    const loom_kernel_partial_exit_t exit =
+        loom_kernel_participation_exit(&children);
+    if (exit.scope) {
+      IREE_RETURN_IF_ERROR(
+          loom_kernel_check_continuation(state, exit, &children));
+      if (exit.scope <= state->partial.scope) {
         for (uint8_t i = 0; i < op->region_count; ++i) {
-          IREE_RETURN_IF_ERROR(
-              loom_kernel_synchronization_legality_region_worklist_push(
-                  state->arena, &worklist, regions[i]));
+          IREE_RETURN_IF_ERROR(loom_kernel_record_partial_block(
+              state, loom_region_entry_block(loom_op_regions(op)[i]), NULL));
         }
       }
     }
   }
+  loom_kernel_participation_union(prefix, &children);
+  return iree_ok_status();
+}
 
+// A direct callable terminator is already an exit in the CFG. A nested
+// return, a kernel exit without a body, or a throw can also skip a
+// continuation that is still present in its enclosing block.
+static void loom_kernel_record_exit(
+    const loom_kernel_synchronization_legality_state_t* state,
+    const loom_op_t* op, loom_kernel_participation_t* summary) {
+  if ((loom_kernel_exit_isa(op) && !loom_kernel_exit_body(op)) ||
+      (op->parent_op != state->function.op &&
+       loom_func_like_op_is_return(state->module, state->function, op))) {
+    summary->may_return = true;
+    summary->returns =
+        loom_kernel_least_uniform_exit(loom_kernel_partial_exit(state, op),
+                                       loom_kernel_participation_exit(summary));
+  } else if (loom_scf_throw_isa(op)) {
+    summary->raises = loom_kernel_least_uniform_exit(
+        summary->raises, loom_kernel_partial_exit(state, op));
+  }
+}
+
+static iree_status_t loom_kernel_synchronization_legality_check_block(
+    loom_kernel_synchronization_legality_state_t* state, loom_block_t* block,
+    loom_kernel_participation_t* summary) {
+  if (!block->op_count) {
+    return iree_ok_status();
+  }
+  if (state->result) {
+    ++state->result->blocks_checked;
+  }
+  loom_kernel_async_stream_t* stream = NULL;
+  bool capture_position = state->partial.scope != 0;
+  loom_op_t* op = NULL;
+  loom_block_for_each_op(block, op) {
+    const loom_value_fact_uniform_scope_t required_scope =
+        state->result ? loom_kernel_collective_uniform_scope(state, op)
+                      : LOOM_VALUE_FACT_UNIFORM_SCOPE_NONE;
+    if (required_scope) {
+      if (required_scope != LOOM_VALUE_FACT_UNIFORM_SCOPE_CLUSTER) {
+        ++state->result->barriers_checked;
+      }
+      loom_control_uniformity_failure_t failure;
+      if (!loom_control_uniformity_prove_enclosing(
+              &state->control_uniformity, op, required_scope, &failure)) {
+        return loom_kernel_synchronization_legality_fail_control(
+            state, op, required_scope, failure);
+      }
+      loom_kernel_participation_t collective = {.collective = op,
+                                                .required = required_scope};
+      IREE_RETURN_IF_ERROR(loom_kernel_check_continuation(
+          state, loom_kernel_participation_exit(summary), &collective));
+      if (state->failed) {
+        return iree_ok_status();
+      }
+      loom_kernel_participation_union(summary, &collective);
+    }
+    if (state->result &&
+        (loom_kernel_async_group_isa(op) || loom_kernel_async_wait_isa(op) ||
+         loom_movement_op_kind_is_async(op->kind))) {
+      if (!stream) {
+        IREE_RETURN_IF_ERROR(iree_arena_allocate(state->arena, sizeof(*stream),
+                                                 (void**)&stream));
+        *stream = (loom_kernel_async_stream_t){.block = block};
+        *state->next_stream = stream;
+        state->next_stream = &stream->next;
+      }
+      if (loom_kernel_async_group_isa(op)) {
+        ++stream->group_count;
+      } else if (loom_kernel_async_wait_isa(op)) {
+        ++stream->wait_count;
+      } else {
+        ++stream->transfer_count;
+      }
+    } else if (state->maximum_scope) {
+      loom_kernel_record_exit(state, op, summary);
+    }
+    if (op->region_count) {
+      IREE_RETURN_IF_ERROR(
+          loom_kernel_check_child_participation(state, op, summary));
+      if (state->failed) {
+        return iree_ok_status();
+      }
+    }
+    if (capture_position && op->next_op) {
+      const loom_kernel_partial_exit_t exit =
+          loom_kernel_participation_exit(summary);
+      if (exit.scope && exit.scope <= state->partial.scope) {
+        IREE_RETURN_IF_ERROR(
+            loom_kernel_record_partial_block(state, block, op));
+        capture_position = false;
+      }
+    }
+  }
+  return iree_ok_status();
+}
+
+// The fact owner retains strongly connected components in successor-first
+// order. Process them in reverse so each incoming participation limit is
+// final when we check the component. All collectives in a cyclic component
+// can follow any of its exits, including on a subsequent trip.
+static iree_status_t loom_kernel_synchronization_legality_check_region(
+    loom_kernel_synchronization_legality_state_t* state, loom_region_t* region,
+    loom_kernel_participation_t* summary) {
+  if (!state->result && !loom_region_has_observable_effects(region)) {
+    // Conditional exits, throws, and protected scopes are observable. A
+    // region they own can end in a bare return without any such effects.
+    if (region->block_count == 1 && region->blocks[0]->last_op) {
+      loom_kernel_record_exit(state, region->blocks[0]->last_op, summary);
+    }
+    return iree_ok_status();
+  }
+  if (!state->maximum_scope ||
+      !iree_any_bit_set(region->flags, LOOM_REGION_INSTANCE_FLAG_CFG)) {
+    // Streams are local to a block. Without a collective or successor edges,
+    // there is no cross-block participation to propagate.
+    for (uint16_t i = 0; i < region->block_count && !state->failed; ++i) {
+      loom_kernel_participation_t unused = {0};
+      IREE_RETURN_IF_ERROR(loom_kernel_synchronization_legality_check_block(
+          state, region->blocks[i], i == 0 ? summary : &unused));
+    }
+    return iree_ok_status();
+  }
+  const loom_value_fact_cfg_region_t* cfg =
+      loom_value_fact_table_lookup_cfg_region(state->fact_table, region);
+  const loom_cfg_graph_t* graph = &cfg->graph;
+  const loom_scc_list_t components = cfg->control_flow.components;
+  loom_kernel_partial_exit_t* incoming = NULL;
+  const iree_host_size_t count =
+      graph->has_cycles ? components.count : graph->reverse_postorder.count;
+  for (iree_host_size_t c = count; c-- > 0;) {
+    // A DAG needs no stored member lists. Each block in reverse
+    // postorder is a singleton component in the same ordinal space.
+    const iree_host_size_t singleton =
+        graph->reverse_postorder.values[count - 1 - c];
+    const loom_scc_t component =
+        graph->has_cycles ? components.values[c]
+                          : (loom_scc_t){.nodes = &singleton, .node_count = 1};
+    loom_kernel_participation_t local = {0};
+    for (iree_host_size_t i = 0; i < component.node_count; ++i) {
+      loom_kernel_participation_t block = {0};
+      IREE_RETURN_IF_ERROR(loom_kernel_synchronization_legality_check_block(
+          state, region->blocks[component.nodes[i]], &block));
+      if (state->failed) {
+        return iree_ok_status();
+      }
+      loom_kernel_participation_union(&local, &block);
+    }
+    const loom_kernel_partial_exit_t entry =
+        incoming ? incoming[c] : (loom_kernel_partial_exit_t){0};
+    const loom_kernel_partial_exit_t outgoing = loom_kernel_least_uniform_exit(
+        entry, loom_kernel_participation_exit(&local));
+    const loom_kernel_partial_exit_t first =
+        component.is_cycle ? outgoing : entry;
+    IREE_RETURN_IF_ERROR(loom_kernel_check_continuation(state, first, &local));
+    if (state->failed) {
+      return iree_ok_status();
+    }
+    loom_kernel_participation_union(summary, &local);
+    if (!outgoing.scope) {
+      continue;
+    }
+    for (iree_host_size_t i = 0; i < component.node_count; ++i) {
+      if (first.scope && first.scope <= state->partial.scope) {
+        IREE_RETURN_IF_ERROR(loom_kernel_record_partial_block(
+            state, region->blocks[component.nodes[i]], NULL));
+      }
+      const loom_cfg_block_index_span_t successors =
+          loom_cfg_graph_successors(graph, (uint16_t)component.nodes[i]);
+      for (iree_host_size_t j = 0; j < successors.count; ++j) {
+        const uint16_t next = graph->blocks[successors.values[j]].component;
+        if (next == c) {
+          continue;
+        }
+        // Ordinary CFGs need no table. Only a remaining partial structured
+        // exit with a continuation outside its component demands one.
+        if (!incoming) {
+          IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
+              state->arena, count, sizeof(*incoming), (void**)&incoming));
+          memset(incoming, 0, count * sizeof(*incoming));
+        }
+        incoming[next] =
+            loom_kernel_least_uniform_exit(incoming[next], outgoing);
+      }
+    }
+  }
+  // Retain any async streams in disconnected blocks without exporting
+  // unreachable transfers or collectives to the enclosing region.
+  if (state->result && graph->reverse_postorder.count != graph->block_count) {
+    for (uint16_t i = 0; i < region->block_count; ++i) {
+      if (graph->blocks[i].reachable) {
+        continue;
+      }
+      loom_kernel_participation_t unused = {0};
+      IREE_RETURN_IF_ERROR(loom_kernel_synchronization_legality_check_block(
+          state, region->blocks[i], &unused));
+      if (state->failed) {
+        return iree_ok_status();
+      }
+    }
+  }
   return iree_ok_status();
 }
 
 //===----------------------------------------------------------------------===//
-// Entry point
+// Entry points
 //===----------------------------------------------------------------------===//
+
+static iree_status_t loom_kernel_analyze_control(
+    loom_kernel_synchronization_legality_state_t* state,
+    loom_value_fact_uniform_scope_t scope,
+    loom_control_participation_t* out_participation) {
+  loom_region_t* body = loom_func_like_body(state->function);
+  loom_control_uniformity_info_initialize(state->module, state->fact_table,
+                                          state->arena,
+                                          &state->control_uniformity);
+  if (out_participation && loom_region_has_observable_effects(body)) {
+    state->partial.scope = scope;
+    if (state->maximum_scope < scope) {
+      state->maximum_scope = scope;
+    }
+  }
+  if (state->result || state->partial.scope) {
+    loom_kernel_participation_t summary = {0};
+    IREE_RETURN_IF_ERROR(loom_kernel_synchronization_legality_check_region(
+        state, body, &summary));
+  }
+  if (out_participation) {
+    loom_kernel_sort_partial_blocks(state->partial.blocks,
+                                    state->partial.count);
+    *out_participation = (loom_control_participation_t){
+        .enclosing = state->control_uniformity,
+        .scope = scope,
+        .partial_block_count = state->partial.count,
+        .partial_blocks = state->partial.blocks,
+    };
+  }
+  return iree_ok_status();
+}
+
+iree_status_t loom_kernel_analyze_participation(
+    const loom_module_t* module, loom_func_like_t function,
+    const loom_value_fact_table_t* fact_table,
+    loom_value_fact_uniform_scope_t scope, iree_arena_allocator_t* arena,
+    loom_control_participation_t* out_participation) {
+  loom_kernel_synchronization_legality_state_t state = {
+      .module = module,
+      .function = function,
+      .arena = arena,
+      .fact_table = fact_table,
+  };
+  return loom_kernel_analyze_control(&state, scope, out_participation);
+}
 
 iree_status_t loom_kernel_synchronization_legality_analyze_function(
     const loom_module_t* module, loom_func_like_t function,
@@ -1298,16 +1655,41 @@ iree_status_t loom_kernel_synchronization_legality_analyze_function(
   }
   IREE_ASSERT_EQ(options->value_domain->region, body);
 
+  loom_kernel_async_stream_t* streams = NULL;
   loom_kernel_synchronization_legality_state_t state = {
       .module = module,
       .function = function,
       .options = options,
       .arena = arena,
       .result = out_result,
-      .next_stream = &out_result->streams,
+      .next_stream = &streams,
       .fact_table = options->fact_table,
   };
-  loom_control_uniformity_info_initialize(module, options->fact_table, arena,
-                                          &state.control_uniformity);
-  return loom_kernel_synchronization_legality_check_regions(&state, body);
+  // Barriers and collective initialization fence memory. Cluster gathers
+  // write memory and require a clustered launch. A kernel.return itself
+  // is convergent, so convergence alone cannot rule out kernels with only
+  // returns and no synchronization.
+  if (loom_region_has_write_effects(body)) {
+    if (loom_kernel_launch_config_has_workgroup_cluster_size(
+            loom_kernel_def_launch_config_op(function.op))) {
+      state.maximum_scope = LOOM_VALUE_FACT_UNIFORM_SCOPE_CLUSTER;
+    } else if (loom_region_has_convergent_effects(body)) {
+      state.maximum_scope = LOOM_VALUE_FACT_UNIFORM_SCOPE_WORKGROUP;
+    }
+  }
+  IREE_RETURN_IF_ERROR(loom_kernel_analyze_control(
+      &state, LOOM_VALUE_FACT_UNIFORM_SCOPE_SUBGROUP,
+      options->subgroup_participation));
+  for (loom_kernel_async_stream_t* stream = streams; stream && !state.failed;
+       stream = stream->next) {
+    IREE_RETURN_IF_ERROR(
+        loom_kernel_synchronization_legality_check_stream(&state, stream));
+  }
+  if (!state.failed) {
+    out_result->streams = streams;
+    if (options->subgroup_participation) {
+      options->subgroup_participation->workgroup_barriers_uniform = true;
+    }
+  }
+  return iree_ok_status();
 }

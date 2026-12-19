@@ -7,6 +7,7 @@
 #include "loom/analysis/control_uniformity_test_util.h"
 
 #include "loom/analysis/control_uniformity.h"
+#include "loom/analysis/kernel_synchronization_legality.h"
 #include "loom/ops/cfg/ops.h"
 #include "loom/ops/test/ops.h"
 #include "loom/testing/module_ptr.h"
@@ -125,17 +126,17 @@ iree_status_t CheckControlExecution(
       }
     }
   }
-  loom_control_uniformity_info_t info;
-  loom_control_uniformity_info_initialize(module.get(), &facts, analysis_arena,
-                                          &info);
+  loom_control_participation_t workgroup;
+  IREE_RETURN_IF_ERROR(loom_kernel_analyze_participation(
+      module.get(), function, &facts, LOOM_VALUE_FACT_UNIFORM_SCOPE_WORKGROUP,
+      analysis_arena, &workgroup));
   // Check the returned complete predicate against concrete visits,
   // independently of the graph predecessor proof. Choice bit zero takes a true
   // branch.
   for (size_t block = 0; block < count; ++block) {
     loom_condition_assumption_t condition;
-    if (!loom_control_uniformity_prove_single_entry(
-            &info, blocks[block], LOOM_VALUE_FACT_UNIFORM_SCOPE_WORKGROUP,
-            &condition)) {
+    if (!loom_control_participation_prove_single_entry(
+            &workgroup, blocks[block], &condition)) {
       continue;
     }
     size_t controller = 0;
@@ -167,7 +168,7 @@ iree_status_t CheckControlExecution(
       bool proven = false;
       IREE_RETURN_IF_ERROR(
           loom_control_uniformity_prove_mutually_exclusive_execution(
-              &info, 1, &markers[first], 1, &markers[second],
+              &workgroup.enclosing, 1, &markers[first], 1, &markers[second],
               LOOM_VALUE_FACT_UNIFORM_SCOPE_WORKGROUP, &proven));
       if (proven) {
         return iree_make_status(IREE_STATUS_INTERNAL,

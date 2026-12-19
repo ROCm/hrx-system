@@ -383,6 +383,8 @@ iree_status_t loom_low_lower_source_query_environment_initialize(
       .descriptor_set = descriptor_set,
       .schedule_model = context->schedule_model,
       .fact_table = context->fact_table,
+      .subgroup_participation =
+          context->function_analysis.subgroup_participation,
       .storage_access = context->storage_access,
       .value_domain = &context->lowering->value_domain,
       .view_regions = view_regions,
@@ -478,6 +480,8 @@ static iree_status_t loom_low_lower_source_query_contract(
     saved_analysis = context->function_analysis;
     context->function_analysis = (loom_low_lower_function_analysis_t){0};
   }
+  context->function_analysis.subgroup_participation =
+      environment->subgroup_participation;
 
   iree_status_t status = iree_ok_status();
   loom_target_contract_query_environment_t query_environment = *environment;

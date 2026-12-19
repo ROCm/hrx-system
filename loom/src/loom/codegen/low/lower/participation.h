@@ -51,19 +51,18 @@ typedef struct loom_low_lower_participation_condition_t {
   bool assumed_truth;
 } loom_low_lower_participation_condition_t;
 
-// Execution evidence relative to a complete subgroup. This describes entry
-// participation, not execution frequency.
+// Invocations participating in an operation relative to a complete subgroup.
 typedef struct loom_low_lower_participation_t {
-  // Whether entry participation is unknown, complete, or comparison-selected.
+  // Whether participation is unknown, complete, or comparison-selected.
   loom_low_lower_participation_kind_t kind;
   // Arena-owned complete selector when kind is COMPARISON; otherwise NULL.
   const loom_low_lower_participation_condition_t* condition;
 } loom_low_lower_participation_t;
 
-// Returns retained subgroup participation for one source operation. The first
-// query summarizes the root CFG once in the analysis arena; nested structured
-// operations use shared uniformity proofs. Comparison operands are expanded by
-// the shared expression owner, so consumers only read indexed summaries and
+// Returns retained subgroup participation for one source operation. Root
+// blocks share their entry proof up to the first partial exit. Structured
+// operations also depend on enclosing control. Comparison operands are expanded
+// by the shared expression owner, so consumers only read indexed summaries and
 // never walk source producers. The source IR and fact snapshot must remain
 // immutable for this analysis lifetime. Status represents allocation failure;
 // unproven participation is UNKNOWN.

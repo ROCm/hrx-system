@@ -430,6 +430,32 @@ kernel.def target(@target) @decline_subgroup_dependent_loop_bound() {
   kernel.return
 }
 
+// The first subgroup never reaches the uniform loop. Retain the register
+// fragments so the second subgroup can execute without workgroup barriers.
+kernel.def target(@target) @decline_after_subgroup_exit() {
+  %unit_extent = index.constant 1 : index
+  %workgroup_size = index.constant 128 : index
+  kernel.launch.config workgroups(%unit_extent, %unit_extent, %unit_extent) workgroup_size(%workgroup_size, %unit_extent, %unit_extent) : index
+} launch(%lhs_values: vector<16xbf16>, %rhs_values: vector<16xbf16>, %accumulator: vector<8xf32>) {
+  %origin = index.constant 0 : index
+  %step = index.constant 1 : index
+  %subgroup = kernel.subgroup.id : index
+  %first = index.cmp eq, %subgroup, %origin : index
+  func.exit %first : i1 {
+    kernel.return
+  }
+  %size = index.constant 16 : index
+  %lhs = vector.fragment<lhs> %lhs_values shape [%size, %size] : vector<16xbf16>
+  %rhs = vector.fragment<rhs> %rhs_values shape [%size, %size] : vector<16xbf16>
+  %init = vector.fragment<init> %accumulator shape [%size, %size] : vector<8xf32>
+  %result = scf.for %tile = [%origin to %size step %step](%acc = %init : vector<8xf32>) -> (vector<8xf32>) {
+    %next = vector.mma %lhs, %rhs, %acc : vector<16xbf16>, vector<16xbf16>, vector<8xf32>
+    scf.yield %next : vector<8xf32>
+  }
+  test.use %result : vector<8xf32>
+  kernel.return
+}
+
 kernel.def target(@target) @decline_subgroup_dependent_branch() {
   %unit_extent = index.constant 1 : index
   %workgroup_size = index.constant 128 : index
@@ -514,11 +540,60 @@ kernel.def target(@target) @decline_unproven_single_subgroup_control() {
 // ----
 COMPILE-REPORT: summary artifact=none status=OK function=- backend=- bundle=- export=- export_symbol=- config=- lowered=-
 COMPILE-REPORT: source_low selected_ops=0 emitted_ops=0 rows=0 unkeyed_maximum_emitted_ops=0
-COMPILE-REPORT: source_low_transforms rows=4
+COMPILE-REPORT: source_low_transforms rows=5
 COMPILE-REPORT: source_low_transform[0] function=decline_subgroup_dependent_loop_bound source_op=scf.for transform=stage-loop-carried-fragments outcome=declined reason=control_not_workgroup_uniform candidates=1 selected=1 removed_loop_carried=1 removed_payload_registers=8 shape=16x16 inserted_loads=2 inserted_stores=2 barriers=2
-COMPILE-REPORT: source_low_transform[1] function=decline_subgroup_dependent_branch source_op=scf.for transform=stage-loop-carried-fragments outcome=declined reason=control_not_workgroup_uniform candidates=1 selected=1 removed_loop_carried=1 removed_payload_registers=8 shape=16x16 inserted_loads=2 inserted_stores=2 barriers=2
-COMPILE-REPORT: source_low_transform[2] function=decline_lane_dependent_cfg_arm source_op=scf.for transform=stage-loop-carried-fragments outcome=declined reason=control_not_workgroup_uniform candidates=1 selected=1 removed_loop_carried=1 removed_payload_registers=8 shape=16x16 inserted_loads=2 inserted_stores=2 barriers=2
-COMPILE-REPORT: source_low_transform[3] function=decline_unproven_single_subgroup_control source_op=scf.for transform=stage-loop-carried-fragments outcome=declined reason=control_not_workgroup_uniform candidates=1 selected=1 removed_loop_carried=1 removed_payload_registers=8 shape=16x16 inserted_loads=2 inserted_stores=2 barriers=2
+COMPILE-REPORT: source_low_transform[1] function=decline_after_subgroup_exit source_op=scf.for transform=stage-loop-carried-fragments outcome=declined reason=control_not_workgroup_uniform candidates=1 selected=1 removed_loop_carried=1 removed_payload_registers=8 shape=16x16 inserted_loads=2 inserted_stores=2 barriers=2
+COMPILE-REPORT: source_low_transform[2] function=decline_subgroup_dependent_branch source_op=scf.for transform=stage-loop-carried-fragments outcome=declined reason=control_not_workgroup_uniform candidates=1 selected=1 removed_loop_carried=1 removed_payload_registers=8 shape=16x16 inserted_loads=2 inserted_stores=2 barriers=2
+COMPILE-REPORT: source_low_transform[3] function=decline_lane_dependent_cfg_arm source_op=scf.for transform=stage-loop-carried-fragments outcome=declined reason=control_not_workgroup_uniform candidates=1 selected=1 removed_loop_carried=1 removed_payload_registers=8 shape=16x16 inserted_loads=2 inserted_stores=2 barriers=2
+COMPILE-REPORT: source_low_transform[4] function=decline_unproven_single_subgroup_control source_op=scf.for transform=stage-loop-carried-fragments outcome=declined reason=control_not_workgroup_uniform candidates=1 selected=1 removed_loop_carried=1 removed_payload_registers=8 shape=16x16 inserted_loads=2 inserted_stores=2 barriers=2
+
+// ====
+// RUN: compile-report stage-loop-carried-fragments,dce,kernel-synchronization-legality
+
+test.target<low_core> @target {abi = hal_kernel, subgroup_size = 64}
+
+// The outer loop rejoins the subgroups in its handler and can stage its
+// fragment. Staging clones the inner loop, which only the surviving subgroup
+// reaches. The two subgroups could never meet at a barrier there.
+kernel.def target(@target) @stage_outer_but_keep_partial_inner() {
+  %unit = index.constant 1 : index
+  %threads = index.constant 128 : index
+  kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%threads, %unit, %unit) : index
+} launch(%a: vector<16xbf16>, %b: vector<16xbf16>, %c: vector<8xf32>) {
+  %start = index.constant 0 : index
+  %step = index.constant 1 : index
+  %size = index.constant 16 : index
+  %subgroup = kernel.subgroup.id : index
+  %first = index.cmp eq, %subgroup, %start : index
+  %lhs = vector.fragment<lhs> %a shape [%size, %size] : vector<16xbf16>
+  %rhs = vector.fragment<rhs> %b shape [%size, %size] : vector<16xbf16>
+  %init = vector.fragment<init> %c shape [%size, %size] : vector<8xf32>
+  %result = scf.for %i = [%start to %size step %step](%outer = %init : vector<8xf32>) -> (vector<8xf32>) {
+    %next = vector.mma %lhs, %rhs, %outer : vector<16xbf16>, vector<16xbf16>, vector<8xf32>
+    scf.try {
+      scf.if %first {
+        %bad = error.constant<aborted> : error
+        scf.throw %bad : error
+      }
+      %extra = scf.for %j = [%start to %size step %step](%inner = %init : vector<8xf32>) -> (vector<8xf32>) {
+        %sum = vector.mma %lhs, %rhs, %inner : vector<16xbf16>, vector<16xbf16>, vector<8xf32>
+        scf.yield %sum : vector<8xf32>
+      }
+      test.use %extra : vector<8xf32>
+    } catch(%cause: error) {
+    }
+    scf.yield %next : vector<8xf32>
+  }
+  test.use %result : vector<8xf32>
+  kernel.return
+}
+
+// ----
+COMPILE-REPORT: summary artifact=none status=OK function=- backend=- bundle=- export=- export_symbol=- config=- lowered=-
+COMPILE-REPORT: source_low selected_ops=0 emitted_ops=0 rows=0 unkeyed_maximum_emitted_ops=0
+COMPILE-REPORT: source_low_transforms rows=2
+COMPILE-REPORT: source_low_transform[0] function=stage_outer_but_keep_partial_inner source_op=scf.for transform=stage-loop-carried-fragments outcome=selected reason=staged_workgroup_memory candidates=1 selected=1 removed_loop_carried=1 removed_payload_registers=8 shape=16x16 workgroup_bytes=2048 inserted_loads=2 inserted_stores=2 barriers=2
+COMPILE-REPORT: source_low_transform[1] function=stage_outer_but_keep_partial_inner source_op=scf.for transform=stage-loop-carried-fragments outcome=declined reason=control_not_workgroup_uniform candidates=1 selected=1 removed_loop_carried=1 removed_payload_registers=8 shape=16x16 inserted_loads=2 inserted_stores=2 barriers=2
 
 // ====
 // RUN: compile-report stage-loop-carried-fragments,dce

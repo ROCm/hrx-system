@@ -709,3 +709,286 @@ kernel.def @divergent_handler() {
   }
   kernel.return
 }
+
+// ====
+
+// Whole subgroups can leave before a subgroup barrier. The workgroup is split.
+kernel.def @subgroups_return_together() {
+  %c1 = index.constant 1 : index
+  %c64 = index.constant 64 : index
+  kernel.launch.config workgroups(%c1, %c1, %c1) workgroup_size(%c64, %c1, %c1) : index
+} launch() {
+  %c0 = index.constant 0 : index
+  %group = kernel.subgroup.id : index
+  %first = index.cmp eq, %group, %c0 : index
+  kernel.exit %first : i1
+  kernel.barrier<workgroup> scope(subgroup) ordering(acq_rel)
+  // ERROR@+1: STRUCTURE/038 {op_name="kernel.barrier", required_uniform_scope="workgroup", control_kind="region_selector", control_value="first", control_op_name="kernel.exit", control_distribution="subgroup"}
+  kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+  kernel.return
+}
+
+// ====
+
+// Shared literal initialization requires every invocation in the workgroup.
+kernel.def @initialize_shared_storage() {
+  %c1 = index.constant 1 : index
+  %c64 = index.constant 64 : index
+  kernel.launch.config workgroups(%c1, %c1, %c1) workgroup_size(%c64, %c1, %c1) : index
+} launch() {
+  %limit = index.constant 32 : index
+  %lane = kernel.workitem.id<x> : index
+  %active = index.cmp ult, %lane, %limit : index
+  func.exit %active : i1 {
+    kernel.return
+  }
+  %local = buffer.alloca.init<private> align(4) utf8("ok") : buffer
+  // ERROR@+1: STRUCTURE/038 {op_name="buffer.alloca.init", required_uniform_scope="workgroup", control_kind="region_selector", control_value="active", control_op_name="func.exit", control_distribution="lane_predicate"}
+  %shared = buffer.alloca.init<workgroup> align(4) utf8("ready") : buffer
+  kernel.return
+}
+
+// ====
+
+// An earlier uniform arrival cannot make a later divergent wait legal.
+kernel.def @return_before_wait() {
+  %c1 = index.constant 1 : index
+  %c64 = index.constant 64 : index
+  kernel.launch.config workgroups(%c1, %c1, %c1) workgroup_size(%c64, %c1, %c1) : index
+} launch() {
+  %limit = index.constant 32 : index
+  %lane = kernel.workitem.id<x> : index
+  %active = index.cmp ult, %lane, %limit : index
+  %phase = kernel.barrier.arrive<workgroup> scope(workgroup) ordering(acq_rel) -> kernel.barrier.phase
+  func.exit %active : i1 {
+    kernel.return
+  }
+  // ERROR@+1: STRUCTURE/038 {op_name="kernel.barrier.wait", required_uniform_scope="workgroup", control_kind="region_selector", control_value="active", control_op_name="func.exit", control_distribution="lane_predicate"}
+  kernel.barrier.wait %phase : kernel.barrier.phase
+  kernel.return
+}
+
+// ====
+
+// A local return can remove lanes even on a uniform path into a CFG merge.
+kernel.def @partial_return_before_join() {
+  %c1 = index.constant 1 : index
+  %c64 = index.constant 64 : index
+  kernel.launch.config workgroups(%c1, %c1, %c1) workgroup_size(%c64, %c1, %c1) : index
+} launch(%skip: i1) {
+  %limit = index.constant 32 : index
+  %lane = kernel.workitem.id<x> : index
+  %active = index.cmp ult, %lane, %limit : index
+  cfg.cond_br %skip, ^a, ^b
+^a:
+  func.exit %active : i1 {
+    kernel.return
+  }
+  cfg.br ^finish
+^b:
+  cfg.br ^finish
+^finish:
+  // ERROR@+1: STRUCTURE/038 {op_name="kernel.barrier", required_uniform_scope="workgroup", control_kind="region_selector", control_value="active", control_op_name="func.exit", control_distribution="lane_predicate"}
+  kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+  kernel.return
+}
+
+// ====
+
+// Remaining invocations reach the earlier barrier on the next CFG iteration.
+kernel.def @partial_return_on_backedge() {
+  %c1 = index.constant 1 : index
+  %c64 = index.constant 64 : index
+  kernel.launch.config workgroups(%c1, %c1, %c1) workgroup_size(%c64, %c1, %c1) : index
+} launch(%skip: i1) {
+  %limit = index.constant 32 : index
+  %lane = kernel.workitem.id<x> : index
+  %active = index.cmp ult, %lane, %limit : index
+  cfg.br ^repeat
+^repeat:
+  // ERROR@+1: STRUCTURE/038 {op_name="kernel.barrier", required_uniform_scope="workgroup", control_kind="region_selector", control_value="active", control_op_name="func.exit", control_distribution="lane_predicate"}
+  kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+  cfg.br ^test
+^test:
+  func.exit %active : i1 {
+    kernel.return
+  }
+  cfg.cond_br %skip, ^repeat, ^done
+^done:
+  kernel.return
+}
+
+// ====
+
+// A condition region precedes the body even on the first trip.
+kernel.def @partial_return_in_header() {
+  %c1 = index.constant 1 : index
+  %c64 = index.constant 64 : index
+  kernel.launch.config workgroups(%c1, %c1, %c1) workgroup_size(%c64, %c1, %c1) : index
+} launch(%skip: i1) {
+  %limit = index.constant 32 : index
+  %lane = kernel.workitem.id<x> : index
+  %active = index.cmp ult, %lane, %limit : index
+  scf.while {
+    func.exit %active : i1 {
+      kernel.return
+    }
+    scf.condition %skip : i1
+  } do {
+    // ERROR@+1: STRUCTURE/038 {op_name="kernel.barrier", required_uniform_scope="workgroup", control_kind="region_selector", control_value="active", control_op_name="func.exit", control_distribution="lane_predicate"}
+    kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+    scf.yield
+  }
+  kernel.return
+}
+
+// ====
+
+// The barrier precedes the exit in source order but follows it on a backedge.
+kernel.def @partial_return_in_counted_loop() {
+  %c1 = index.constant 1 : index
+  %c64 = index.constant 64 : index
+  kernel.launch.config workgroups(%c1, %c1, %c1) workgroup_size(%c64, %c1, %c1) : index
+} launch() {
+  %limit = index.constant 32 : index
+  %lane = kernel.workitem.id<x> : index
+  %active = index.cmp ult, %lane, %limit : index
+  %begin = index.constant 0 : index
+  %end = index.constant 2 : index
+  %step = index.constant 1 : index
+  scf.for %i = [%begin to %end step %step] {
+    // ERROR@+1: STRUCTURE/038 {op_name="kernel.barrier", required_uniform_scope="workgroup", control_kind="region_selector", control_value="active", control_op_name="func.exit", control_distribution="lane_predicate"}
+    kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+    func.exit %active : i1 {
+      kernel.return
+    }
+  }
+  kernel.return
+}
+
+// ====
+
+// There are no missing lanes from the empty loop or a prior iteration.
+kernel.def @no_reachable_backedge() {
+  %c1 = index.constant 1 : index
+  %c64 = index.constant 64 : index
+  kernel.launch.config workgroups(%c1, %c1, %c1) workgroup_size(%c64, %c1, %c1) : index
+} launch() {
+  %limit = index.constant 32 : index
+  %lane = kernel.workitem.id<x> : index
+  %active = index.cmp ult, %lane, %limit : index
+  %begin = index.constant 0 : index
+  %end = index.constant 1 : index
+  %step = index.constant 1 : index
+  scf.for %unused = [%begin to %begin step %step] {
+    func.exit %active : i1 {
+      kernel.return
+    }
+  }
+  scf.for %i = [%begin to %end step %step] {
+    kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+    func.exit %active : i1 {
+      kernel.return
+    }
+  }
+  kernel.return
+}
+
+// ====
+
+// Only a uniform return can skip the final barrier. The catch rejoins other lanes.
+kernel.def @caught_raise_after_uniform_return() {
+  %c1 = index.constant 1 : index
+  %c64 = index.constant 64 : index
+  kernel.launch.config workgroups(%c1, %c1, %c1) workgroup_size(%c64, %c1, %c1) : index
+} launch(%skip: i1) {
+  %limit = index.constant 32 : index
+  %lane = kernel.workitem.id<x> : index
+  %active = index.cmp ult, %lane, %limit : index
+  scf.try {
+    func.exit %skip : i1 {
+      kernel.return
+    }
+    scf.if %active {
+      %bad = error.constant<aborted> : error
+      scf.throw %bad : error
+    }
+  } catch(%cause: error) {
+  }
+  kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+  kernel.return
+}
+
+// ====
+
+// Only lanes that bypassed the raise returned. The handler rejoins the others.
+kernel.def @return_after_caught_raise() {
+  %c1 = index.constant 1 : index
+  %c64 = index.constant 64 : index
+  kernel.launch.config workgroups(%c1, %c1, %c1) workgroup_size(%c64, %c1, %c1) : index
+} launch() {
+  %limit = index.constant 32 : index
+  %lane = kernel.workitem.id<x> : index
+  %active = index.cmp ult, %lane, %limit : index
+  scf.try {
+    scf.if %active {
+      %bad = error.constant<aborted> : error
+      scf.throw %bad : error
+    }
+    kernel.return
+  } catch(%cause: error) {
+  }
+  // ERROR@+1: STRUCTURE/038 {op_name="kernel.barrier", required_uniform_scope="workgroup", control_kind="region_selector", control_value="active", control_op_name="scf.if", control_distribution="lane_predicate"}
+  kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+  kernel.return
+}
+
+// ====
+
+// All invocations reach finally. Only the fallthrough reaches the second barrier.
+kernel.def @return_through_cleanup() {
+  %c1 = index.constant 1 : index
+  %c64 = index.constant 64 : index
+  kernel.launch.config workgroups(%c1, %c1, %c1) workgroup_size(%c64, %c1, %c1) : index
+} launch() {
+  %limit = index.constant 32 : index
+  %lane = kernel.workitem.id<x> : index
+  %active = index.cmp ult, %lane, %limit : index
+  scf.try {
+    func.exit %active : i1 {
+      kernel.return
+    }
+  } finally {
+    kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+  }
+  // ERROR@+1: STRUCTURE/038 {op_name="kernel.barrier", required_uniform_scope="workgroup", control_kind="region_selector", control_value="active", control_op_name="func.exit", control_distribution="lane_predicate"}
+  kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+  kernel.return
+}
+
+// ====
+
+// The outer catch can resume only the invocations whose cleanup raised.
+kernel.def @cleanup_interrupts_some_returns() {
+  %c1 = index.constant 1 : index
+  %c64 = index.constant 64 : index
+  kernel.launch.config workgroups(%c1, %c1, %c1) workgroup_size(%c64, %c1, %c1) : index
+} launch() {
+  %limit = index.constant 32 : index
+  %lane = kernel.workitem.id<x> : index
+  %active = index.cmp ult, %lane, %limit : index
+  scf.try {
+    scf.try {
+      kernel.return
+    } finally {
+      scf.if %active {
+        %bad = error.constant<aborted> : error
+        scf.throw %bad : error
+      }
+    }
+  } catch(%cause: error) {
+  }
+  // ERROR@+1: STRUCTURE/038 {op_name="kernel.barrier", required_uniform_scope="workgroup", control_kind="region_selector", control_value="active", control_op_name="scf.if", control_distribution="lane_predicate"}
+  kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+  kernel.return
+}

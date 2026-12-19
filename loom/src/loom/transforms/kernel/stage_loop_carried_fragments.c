@@ -11,6 +11,7 @@
 
 #include "iree/base/internal/arena.h"
 #include "loom/analysis/control_uniformity.h"
+#include "loom/analysis/kernel_synchronization_legality.h"
 #include "loom/codegen/low/pipeline/pass_environment.h"
 #include "loom/ir/context.h"
 #include "loom/ir/module.h"
@@ -161,8 +162,8 @@ typedef struct loom_stage_loop_carried_fragments_context_t {
   // Resettable storage for one candidate collection and rewrite attempt.
   iree_arena_allocator_t* scratch_arena;
 
-  // Execution-uniformity analysis sharing the rewriter's value facts.
-  loom_control_uniformity_info_t* control_uniformity;
+  // Workgroup participation required by the barriers inserted at the yield.
+  loom_control_participation_t workgroup;
 } loom_stage_loop_carried_fragments_context_t;
 
 static iree_status_t loom_stage_loop_carried_fragments_fact_scope(
@@ -1010,11 +1011,13 @@ static iree_status_t loom_stage_loop_carried_fragments_try_rewrite(
     return iree_ok_status();
   }
 
-  loom_control_uniformity_failure_t control_failure = {0};
-  const bool control_proven = loom_control_uniformity_prove_execution(
-      context->control_uniformity, yield,
-      LOOM_VALUE_FACT_UNIFORM_SCOPE_WORKGROUP, &control_failure);
-  if (!control_proven) {
+  if (!context->workgroup.scope) {
+    IREE_RETURN_IF_ERROR(loom_kernel_analyze_participation(
+        context->module, context->function, context->rewriter->fact_table,
+        LOOM_VALUE_FACT_UNIFORM_SCOPE_WORKGROUP, context->pass->arena,
+        &context->workgroup));
+  }
+  if (!loom_control_participation_is_full(&context->workgroup, yield)) {
     IREE_RETURN_IF_ERROR(loom_stage_loop_carried_fragments_report(
         context, loom_op_name(context->module, op), op->kind, &staged_fragments,
         IREE_SV("declined"), IREE_SV("control_not_workgroup_uniform"),
@@ -1039,6 +1042,12 @@ static iree_status_t loom_stage_loop_carried_fragments_try_rewrite(
         IREE_SV("declined"), IREE_SV("staging_layout_not_static"),
         /*workgroup_memory_byte_count=*/0));
     return iree_ok_status();
+  }
+  // A local handler can restore full participation at this yield while
+  // leaving an inner loop partial. Cloning that control changes its sites.
+  if (context->workgroup.partial_block_count &&
+      loom_region_has_observable_effects(loom_scf_for_body(op))) {
+    context->workgroup = (loom_control_participation_t){0};
   }
   IREE_RETURN_IF_ERROR(loom_stage_loop_carried_fragments_rewrite(
       context, op, yield, &staged_fragments, &layout));
@@ -1160,9 +1169,6 @@ iree_status_t loom_stage_loop_carried_fragments_run(loom_pass_t* pass,
 
   bool changed = false;
   if (iree_status_is_ok(status)) {
-    loom_control_uniformity_info_t control_uniformity;
-    loom_control_uniformity_info_initialize(module, facts, pass->arena,
-                                            &control_uniformity);
     loom_stage_loop_carried_fragments_context_t context = {
         .pass = pass,
         .statistics = statistics,
@@ -1171,7 +1177,6 @@ iree_status_t loom_stage_loop_carried_fragments_run(loom_pass_t* pass,
         .report = compile_report,
         .rewriter = &rewriter,
         .scratch_arena = &scratch_arena,
-        .control_uniformity = &control_uniformity,
     };
     loom_op_t* op = NULL;
     while (iree_status_is_ok(status) && (op = loom_rewriter_pop(&rewriter))) {

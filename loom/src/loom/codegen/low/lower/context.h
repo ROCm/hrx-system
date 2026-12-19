@@ -47,8 +47,6 @@ typedef struct loom_low_lower_source_graph_placement_t
     loom_low_lower_source_graph_placement_t;
 typedef struct loom_low_lower_control_carriers_t
     loom_low_lower_control_carriers_t;
-typedef struct loom_low_lower_participation_state_t
-    loom_low_lower_participation_state_t;
 typedef struct loom_control_participant_table_t
     loom_control_participant_table_t;
 
@@ -81,8 +79,10 @@ typedef struct loom_low_lower_function_analysis_t {
   struct loom_low_lower_source_graph_node_index_t* memory_records;
   // Source body multiplicities retained independently of optional reports.
   loom_low_lower_execution_counts_t execution_counts;
-  // Source control participation shared by target planning and reports.
-  loom_low_lower_participation_state_t* participation;
+  // Uniform control and partial exits borrowed during source planning.
+  const struct loom_control_participation_t* subgroup_participation;
+  // Lazily retained subgroup participation on entry to each root block.
+  struct loom_low_lower_participation_t* block_participation;
   // Compact block guarantees projected during common condition verification.
   loom_control_participant_table_t* participant_zeros;
   // Shared source allocation provenance, accesses, and instance lifetimes.

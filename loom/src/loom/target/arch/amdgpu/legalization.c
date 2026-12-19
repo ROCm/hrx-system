@@ -119,18 +119,6 @@ static bool loom_amdgpu_subgroup_collective_is_native(
       context, (loom_value_slice_t){.values = &value, .count = 1}, kind);
 }
 
-static bool loom_amdgpu_subgroup_execution_is_uniform(
-    const loom_target_legalization_context_t* context, const loom_op_t* op) {
-  if (context->fact_table == NULL) {
-    return false;
-  }
-  loom_control_uniformity_info_t control_uniformity;
-  loom_control_uniformity_info_initialize(context->module, context->fact_table,
-                                          context->arena, &control_uniformity);
-  return loom_control_uniformity_prove_execution(
-      &control_uniformity, op, LOOM_VALUE_FACT_UNIFORM_SCOPE_SUBGROUP, NULL);
-}
-
 static iree_status_t loom_amdgpu_legalize_subgroup_reduce_reference_lowering(
     const loom_target_legalizer_entry_t* entry,
     loom_target_legalization_context_t* context, loom_op_t* op,
@@ -142,7 +130,7 @@ static iree_status_t loom_amdgpu_legalize_subgroup_reduce_reference_lowering(
       loom_amdgpu_subgroup_reduce_shape_is_native(
           context->module, context->function,
           loom_target_legalization_context_bundle(context), op) &&
-      loom_amdgpu_subgroup_execution_is_uniform(context, op)) {
+      loom_control_participation_is_full(context->subgroup_participation, op)) {
     return iree_ok_status();
   }
   return loom_kernel_target_legalize_subgroup_reduce(entry, context, op,
@@ -160,7 +148,7 @@ static iree_status_t loom_amdgpu_legalize_subgroup_scan_reference_lowering(
       loom_amdgpu_subgroup_scan_shape_is_native(
           context->module, context->function,
           loom_target_legalization_context_bundle(context), op) &&
-      loom_amdgpu_subgroup_execution_is_uniform(context, op)) {
+      loom_control_participation_is_full(context->subgroup_participation, op)) {
     return iree_ok_status();
   }
   return loom_kernel_target_legalize_subgroup_scan(entry, context, op,

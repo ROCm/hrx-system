@@ -114,6 +114,7 @@ loom_cc_library(
     deps = [
         ":source_invocation_facts",
         "//loom/src/loom/analysis:contract",
+        "//loom/src/loom/analysis:kernel_synchronization_legality",
         "//loom/src/loom/codegen/low/lower",
         "//loom/src/loom/codegen/low/lower:source_selection",
         "//loom/src/loom/codegen/low/pipeline:pass_environment",

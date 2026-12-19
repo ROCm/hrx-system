@@ -198,13 +198,12 @@ static iree_status_t loom_control_uniformity_cfg_region(
   return iree_ok_status();
 }
 
-bool loom_control_uniformity_prove_single_entry(
-    const loom_control_uniformity_info_t* info, const loom_block_t* block,
-    loom_value_fact_uniform_scope_t required_scope,
-    loom_condition_assumption_t* out_condition) {
+bool loom_control_participation_prove_single_entry(
+    const loom_control_participation_t* participation,
+    const loom_block_t* block, loom_condition_assumption_t* out_condition) {
   const loom_value_fact_cfg_region_t* region =
-      loom_value_fact_table_lookup_cfg_region(info->fact_table,
-                                              block->parent_region);
+      loom_value_fact_table_lookup_cfg_region(
+          participation->enclosing.fact_table, block->parent_region);
   if (!region || block->region_index == 0) {
     return false;
   }
@@ -219,8 +218,7 @@ bool loom_control_uniformity_prove_single_entry(
   }
   const loom_cfg_edge_info_t* edge = &graph->edges[incoming.values[0]];
   if (!loom_cfg_cond_br_isa(edge->terminator) ||
-      !loom_control_uniformity_prove_execution(info, edge->terminator,
-                                               required_scope, NULL)) {
+      !loom_control_participation_is_full(participation, edge->terminator)) {
     return false;
   }
   *out_condition = (loom_condition_assumption_t){
@@ -319,9 +317,32 @@ void loom_control_uniformity_info_initialize(
   };
 }
 
-bool loom_control_uniformity_prove_execution(
+bool loom_control_participation_follows_exit(
+    const loom_control_participation_t* participation, const loom_op_t* op) {
+  const loom_control_partial_block_t* blocks = participation->partial_blocks;
+  iree_host_size_t first = 0;
+  iree_host_size_t last = participation->partial_block_count;
+  while (first < last) {
+    const iree_host_size_t middle = first + (last - first) / 2;
+    if ((uintptr_t)blocks[middle].block < (uintptr_t)op->parent_block) {
+      first = middle + 1;
+    } else {
+      last = middle;
+    }
+  }
+  if (first == participation->partial_block_count ||
+      blocks[first].block != op->parent_block) {
+    return false;
+  }
+  // Compare live positions. Local insertion can relabel both operations.
+  const loom_op_t* after = blocks[first].after;
+  return !after || op->block_ordinal > after->block_ordinal;
+}
+
+static bool loom_control_uniformity_prove(
     const loom_control_uniformity_info_t* info, const loom_op_t* op,
     loom_value_fact_uniform_scope_t required_scope,
+    const loom_control_participation_t* participation,
     loom_control_uniformity_failure_t* out_failure) {
   IREE_ASSERT_ARGUMENT(info);
   IREE_ASSERT_ARGUMENT(op);
@@ -336,6 +357,10 @@ bool loom_control_uniformity_prove_execution(
   }
   for (const loom_op_t* current_op = op; current_op;
        current_op = current_op->parent_op) {
+    if (participation &&
+        loom_control_participation_follows_exit(participation, current_op)) {
+      return false;
+    }
     if (!loom_control_uniformity_prove_cfg_block(info, current_op->parent_block,
                                                  required_scope, out_failure)) {
       return false;
@@ -411,6 +436,22 @@ bool loom_control_uniformity_prove_execution(
     }
   }
   return true;
+}
+
+bool loom_control_uniformity_prove_enclosing(
+    const loom_control_uniformity_info_t* info, const loom_op_t* op,
+    loom_value_fact_uniform_scope_t required_scope,
+    loom_control_uniformity_failure_t* out_failure) {
+  return loom_control_uniformity_prove(info, op, required_scope, NULL,
+                                       out_failure);
+}
+
+bool loom_control_participation_is_full(
+    const loom_control_participation_t* participation, const loom_op_t* op) {
+  return participation &&
+         loom_control_uniformity_prove(
+             &participation->enclosing, op, participation->scope,
+             participation->partial_block_count ? participation : NULL, NULL);
 }
 
 // Returns true when |operation| itself or an enclosing control scope may

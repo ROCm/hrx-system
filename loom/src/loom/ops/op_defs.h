@@ -508,6 +508,7 @@ enum loom_region_flag_bits_e {
   // An explicit throw may replace a normal exit without supplying its tuple.
   LOOM_REGION_ALLOWS_THROW = 1u << 8,
   // The enclosing callable's return terminator can exit this nested region.
+  // Its owning operation declares LOOM_TRAIT_OBSERVABLE_EFFECT.
   LOOM_REGION_ALLOWS_RETURN = 1u << 9,
   // The declared terminator supplies the complete result tuple of this op.
   LOOM_REGION_YIELDS_RESULTS = 1u << 10,

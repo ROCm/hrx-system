@@ -579,14 +579,8 @@ typedef struct loom_kernel_scan_state_t {
 static bool loom_kernel_scan_has_direct_physical_lanes(
     loom_target_legalization_context_t* context, const loom_op_t* op,
     const loom_kernel_scan_cluster_t* cluster) {
-  if (cluster->stride != 1 || context->fact_table == NULL) {
-    return false;
-  }
-  loom_control_uniformity_info_t control_uniformity;
-  loom_control_uniformity_info_initialize(context->module, context->fact_table,
-                                          context->arena, &control_uniformity);
-  return loom_control_uniformity_prove_execution(
-      &control_uniformity, op, LOOM_VALUE_FACT_UNIFORM_SCOPE_SUBGROUP, NULL);
+  return cluster->stride == 1 && loom_control_participation_is_full(
+                                     context->subgroup_participation, op);
 }
 
 static bool loom_kernel_scan_cluster_from_attributes(

@@ -18,38 +18,27 @@ loom_control_participant_zeros_t loom_low_lower_source_participant_zeros(
                : 0;
 }
 
-struct loom_low_lower_participation_state_t {
-  // Shared control facts borrowed from the immutable source snapshot.
-  loom_control_uniformity_info_t control_uniformity;
-  // Participation indexed by root-region block ordinal.
-  loom_low_lower_participation_t* blocks;
-};
-
 static iree_status_t loom_low_lower_participation_initialize(
-    loom_low_lower_context_t* context,
-    loom_low_lower_participation_state_t* state) {
-  loom_control_uniformity_info_initialize(context->module, context->fact_table,
-                                          &context->analysis_arena,
-                                          &state->control_uniformity);
+    loom_low_lower_context_t* context) {
+  const loom_control_participation_t* subgroup =
+      context->function_analysis.subgroup_participation;
   loom_region_t* body = loom_func_like_body(context->source_function);
-  IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
-      &context->analysis_arena, body->block_count, sizeof(*state->blocks),
-      (void**)&state->blocks));
+  loom_low_lower_participation_t* blocks = NULL;
+  IREE_RETURN_IF_ERROR(
+      iree_arena_allocate_array(&context->analysis_arena, body->block_count,
+                                sizeof(*blocks), (void**)&blocks));
   loom_block_t* block = NULL;
   loom_region_for_each_block(body, block) {
     loom_low_lower_participation_t* participation =
-        &state->blocks[block->region_index];
+        &blocks[block->region_index];
     *participation = (loom_low_lower_participation_t){0};
-    if (loom_control_uniformity_prove_execution(
-            &state->control_uniformity, block->first_op,
-            LOOM_VALUE_FACT_UNIFORM_SCOPE_SUBGROUP, NULL)) {
+    if (loom_control_participation_is_full(subgroup, block->first_op)) {
       participation->kind = LOOM_LOW_LOWER_PARTICIPATION_FULL;
       continue;
     }
     loom_condition_assumption_t condition;
-    if (!loom_control_uniformity_prove_single_entry(
-            &state->control_uniformity, block,
-            LOOM_VALUE_FACT_UNIFORM_SCOPE_SUBGROUP, &condition)) {
+    if (!loom_control_participation_prove_single_entry(subgroup, block,
+                                                       &condition)) {
       continue;
     }
     loom_condition_integer_comparison_t comparison;
@@ -80,32 +69,35 @@ static iree_status_t loom_low_lower_participation_initialize(
     participation->kind = LOOM_LOW_LOWER_PARTICIPATION_COMPARISON;
     participation->condition = retained;
   }
+  context->function_analysis.block_participation = blocks;
   return iree_ok_status();
 }
 
 iree_status_t loom_low_lower_source_subgroup_participation(
     loom_low_lower_context_t* context, const loom_op_t* source_op,
     loom_low_lower_participation_t* out_participation) {
-  loom_low_lower_participation_state_t* state =
-      context->function_analysis.participation;
-  if (!state) {
-    IREE_RETURN_IF_ERROR(iree_arena_allocate(&context->analysis_arena,
-                                             sizeof(*state), (void**)&state));
-    IREE_RETURN_IF_ERROR(
-        loom_low_lower_participation_initialize(context, state));
-    context->function_analysis.participation = state;
+  const loom_control_participation_t* subgroup =
+      context->function_analysis.subgroup_participation;
+  *out_participation = (loom_low_lower_participation_t){0};
+  if (!subgroup) {
+    return iree_ok_status();
   }
-  if (source_op->parent_block->parent_region ==
-      loom_func_like_body(context->source_function)) {
-    *out_participation = state->blocks[source_op->parent_block->region_index];
-  } else {
-    *out_participation = (loom_low_lower_participation_t){
-        .kind = loom_control_uniformity_prove_execution(
-                    &state->control_uniformity, source_op,
-                    LOOM_VALUE_FACT_UNIFORM_SCOPE_SUBGROUP, NULL)
-                    ? LOOM_LOW_LOWER_PARTICIPATION_FULL
-                    : LOOM_LOW_LOWER_PARTICIPATION_UNKNOWN,
-    };
+  const loom_block_t* block = source_op->parent_block;
+  if (block->parent_region != loom_func_like_body(context->source_function)) {
+    if (loom_control_participation_is_full(subgroup, source_op)) {
+      out_participation->kind = LOOM_LOW_LOWER_PARTICIPATION_FULL;
+    }
+    return iree_ok_status();
   }
+  // A prior exit changes even a precisely known entry subset.
+  if (subgroup->partial_block_count &&
+      loom_control_participation_follows_exit(subgroup, source_op)) {
+    return iree_ok_status();
+  }
+  if (!context->function_analysis.block_participation) {
+    IREE_RETURN_IF_ERROR(loom_low_lower_participation_initialize(context));
+  }
+  *out_participation =
+      context->function_analysis.block_participation[block->region_index];
   return iree_ok_status();
 }

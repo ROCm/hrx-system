@@ -1205,7 +1205,8 @@ class RegionDef:
         declared normal exit. Such a block supplies no yielded values.
     allows_return: The enclosing callable's return may replace the local
         terminator. EXIT regions always return to the callable, inheriting
-        its terminator when they leave the kind unspecified.
+        its terminator when they leave the kind unspecified. Both forms
+        require OBSERVABLE_EFFECT on the owning operation.
     yields_results: The normal terminator supplies the owning op's complete
         result tuple. RegionBranchInterface implies this for every arm.
         Ordered clauses declare it separately from their execution order.
@@ -5831,8 +5832,16 @@ def _validate_trait_field_contracts(
     regions: tuple[RegionDef, ...],
     traits: tuple[Trait, ...],
 ) -> None:
-    """Validate trait contracts that depend on declared operand/result shape."""
+    """Validate trait contracts that depend on operands, results, or regions."""
     trait_names = {t.name for t in traits}
+    if "ObservableEffect" not in trait_names and any(
+        region.allows_return or region.execution is RegionExecution.EXIT
+        for region in regions
+    ):
+        raise ValueError(
+            f"Op '{op_name}': a region that can return from its callable "
+            "requires OBSERVABLE_EFFECT on the owning op"
+        )
     if "ValueAlias" in trait_names and (len(operands) < 1 or len(results) != 1):
         raise ValueError(
             f"Op '{op_name}': VALUE_ALIAS requires at least one operand "

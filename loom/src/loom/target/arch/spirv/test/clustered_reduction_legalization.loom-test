@@ -113,7 +113,84 @@ kernel.def @divergent_cluster() {
 }
 
 // ====
+// RUN: pass target=spirv:vulkan1.3+bda+subgroup32+reductions+hal target-legalize{mode=eager}
+
+// The bodyless conditional exit can precede legalization. Even without a
+// nested return or a guard around the sum, the first cluster loses a lane.
+kernel.def @sum_after_kernel_exit() {
+  %unit = index.constant 1 : index
+  %width = index.constant 32 : index
+  kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%width, %unit, %unit) : index
+} launch(%value: f32) {
+  %lane = kernel.workitem.id<x> : index
+  %c0 = index.constant 0 : index
+  %first = index.cmp eq, %lane, %c0 : index
+  kernel.exit %first : i1
+  %sum = kernel.subgroup.reduce<addf> %value {cluster_size = 8} : f32
+  test.use %sum : f32
+  kernel.return
+}
+
+// ====
 // RUN: pass target=spirv:vulkan1.3+bda+subgroup32+reductions+hal target-legalize{mode=eager},canonicalize,dce
+
+// Lane zero keeps the full sum. Every other lane overwrites its output
+// using the surviving inputs. Only the first sum can shuffle physical lanes.
+kernel.def @sum_before_and_after_exit() {
+  %unit = index.constant 1 : index
+  %width = index.constant 32 : index
+  kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%width, %unit, %unit) : index
+} launch(%input: buffer, %output: buffer) {
+  %lane = kernel.workitem.id<x> : index
+  %base = index.constant 0 : offset
+  %source = buffer.view %input[%base] : buffer -> view<32xf32>
+  %target = buffer.view %output[%base] : buffer -> view<32xf32>
+  %value = view.load %source[%lane] : view<32xf32> -> f32
+  %all = kernel.subgroup.reduce<addf> %value {cluster_size = 8} : f32
+  view.store %all, %target[%lane] : f32, view<32xf32>
+  %c0 = index.constant 0 : index
+  %first = index.cmp eq, %lane, %c0 : index
+  func.exit %first : i1 {
+    kernel.return
+  }
+  %surviving = kernel.subgroup.reduce<addf> %value {cluster_size = 8} : f32
+  view.store %surviving, %target[%lane] : f32, view<32xf32>
+  kernel.return
+}
+
+// ----
+kernel.def @sum_before_and_after_exit() {
+  %unit = index.constant 1 : index
+  %width = index.constant 32 : index
+  kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%width, %unit, %unit) : index
+} launch(%input: buffer, %output: buffer) {
+  %lane = kernel.workitem.id<x> : index
+  %base = index.constant 0 : offset
+  %source = buffer.view %input[%base] : buffer -> view<32xf32>
+  %target = buffer.view %output[%base] : buffer -> view<32xf32>
+  %value = view.load %source[%lane] : view<32xf32> -> f32
+  %13 = scalar.constant 32 : i32
+  %14 = scalar.constant 1 : i32
+  %15, %16 = kernel.subgroup.shuffle<xor> %value, %14, %13 : f32, i32, i32
+  %17 = scalar.addf %value, %15 : f32
+  %18 = scalar.constant 3 : i32
+  %19, %20 = kernel.subgroup.shuffle<xor> %17, %18, %13 : f32, i32, i32
+  %21 = scalar.addf %17, %19 : f32
+  %22 = scalar.constant 7 : i32
+  %23, %24 = kernel.subgroup.shuffle<xor> %21, %22, %13 : f32, i32, i32
+  %all = scalar.addf %21, %23 : f32
+  view.store %all, %target[%lane] : f32, view<32xf32>
+  %c0 = index.constant 0 : index
+  %first = index.cmp eq, %lane, %c0 : index
+  func.exit %first : i1 {
+    kernel.return
+  }
+  %surviving = kernel.subgroup.reduce<addf> %value {cluster_size = 8} : f32
+  view.store %surviving, %target[%lane] : f32, view<32xf32>
+  kernel.return
+}
+
+// ====
 
 // Other combining families, preserved arithmetic, and noncontiguous clusters
 // retain their compact native operations.

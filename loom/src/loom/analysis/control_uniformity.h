@@ -74,29 +74,64 @@ void loom_control_uniformity_info_initialize(
     const loom_module_t* module, const loom_value_fact_table_t* fact_table,
     iree_arena_allocator_t* arena, loom_control_uniformity_info_t* out_info);
 
-// Proves that every structured and CFG control value governing |op| is uniform
-// at |required_scope|. CFG execution distributions are direct lookups in the
-// fact scope's maintained control result. Returns false when participation
-// cannot be proven. If |out_failure| is supplied, the fact owner materializes
-// diagnostic witnesses once per changed scope before describing an insufficient
-// controller. This query does not allocate.
-bool loom_control_uniformity_prove_execution(
+// Proves uniformity of enclosing structured control and CFG block entries
+// at |required_scope|. This is the input to the participation analysis.
+// Target decisions that require all lanes use
+// loom_control_participation_is_full. CFG execution distributions are indexed
+// by the fact owner. If |out_failure| is supplied, the owner materializes
+// diagnostic witnesses once per changed scope. This query does not allocate.
+bool loom_control_uniformity_prove_enclosing(
     const loom_control_uniformity_info_t* info, const loom_op_t* op,
     loom_value_fact_uniform_scope_t required_scope,
     loom_control_uniformity_failure_t* out_failure);
 
+// First loss of participants at one scope in a source block.
+typedef struct loom_control_partial_block_t {
+  // Block with a possible partial exit or incoming partial execution.
+  const loom_block_t* block;
+  // Last operation before the loss, or NULL when it occurs on entry.
+  const loom_op_t* after;
+} loom_control_partial_block_t;
+
+// Per-function execution proof at a single participation scope. The kernel
+// synchronization walk can publish this without repeating control analysis.
+// Local arithmetic rewrites preserve the block and control operation sites.
+// A change of control flow requires a fresh proof.
+typedef struct loom_control_participation_t {
+  // Enclosing control, CFG snapshots, and scratch for exclusion queries.
+  loom_control_uniformity_info_t enclosing;
+  // Scope at which participation was analyzed.
+  loom_value_fact_uniform_scope_t scope;
+  // The synchronization check also proved all workgroup barriers uniform.
+  bool workgroup_barriers_uniform;
+  // Number of entries in partial_blocks. Zero for ordinary control flow.
+  iree_host_size_t partial_block_count;
+  // Sorted by block address with entry-wide restrictions first.
+  const loom_control_partial_block_t* partial_blocks;
+} loom_control_participation_t;
+
+// Tests for a loss of participants in |op|'s block. A caller caching root
+// block entry facts must still account for losses later in the block.
+bool loom_control_participation_follows_exit(
+    const loom_control_participation_t* participation, const loom_op_t* op);
+
+// True when enclosing control, CFG entry, and earlier exits all preserve full
+// participation at |op|. A query without participation evidence returns
+// false. No allocation or sibling traversal is required.
+bool loom_control_participation_is_full(
+    const loom_control_participation_t* participation, const loom_op_t* op);
+
 // Proves that every entry into |block| selects one Boolean branch outcome from
-// execution uniform at |required_scope|. The returned condition describes the
-// entire active subset of that entry, including false-edge polarity. It need
-// not itself be uniform or numerically decidable.
+// full participation at the analyzed scope. The returned condition describes
+// the entire active subset of that entry, including false-edge polarity. It
+// need not itself be uniform or numerically decidable.
 //
 // Requires a reachable non-entry block with exactly one incoming CFG edge;
 // backedges and duplicate successors count as entries. The retained graph and
 // execution facts establish the proof without rebuilding or scanning the CFG.
-bool loom_control_uniformity_prove_single_entry(
-    const loom_control_uniformity_info_t* info, const loom_block_t* block,
-    loom_value_fact_uniform_scope_t required_scope,
-    loom_condition_assumption_t* out_condition);
+bool loom_control_participation_prove_single_entry(
+    const loom_control_participation_t* participation,
+    const loom_block_t* block, loom_condition_assumption_t* out_condition);
 
 // Proves that every operation in |lhs_ops| and |rhs_ops| executes on disjoint
 // alternatives of a common RegionBranch or CFG controller whose selector is

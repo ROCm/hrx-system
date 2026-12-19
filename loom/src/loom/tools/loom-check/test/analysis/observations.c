@@ -165,7 +165,8 @@ static iree_status_t loom_check_test_analysis_observe_storage_interference(
       arena, domain.definition_count, sizeof(*roots), (void**)&roots);
   if (iree_status_is_ok(status)) {
     status = loom_storage_interference_analyze_function(
-        module, &facts, &domain, function, &storage_access, arena, &analysis);
+        module, &facts, &domain, function, &storage_access,
+        /*participation=*/NULL, arena, &analysis);
   }
   iree_host_size_t root_count = 0;
   for (loom_value_ordinal_t i = 0;

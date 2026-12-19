@@ -101,3 +101,24 @@ low.func.def target<spirv.logical.core> abi(shader_entry_point) @workgroup_globa
   OpControlBarrier.workgroup.global.acq_rel
   return
 }
+
+// ====
+
+// RUN: emit source-low target=spirv:vulkan1.3+bda+hal output=low control-flow=structured-low
+
+// Returning half the workgroup would strand the others at OpControlBarrier.
+kernel.def @barrier_after_exit() {
+  %c1 = index.constant 1 : index
+  %c64 = index.constant 64 : index
+  kernel.launch.config workgroups(%c1, %c1, %c1) workgroup_size(%c64, %c1, %c1) : index
+} launch() {
+  %limit = index.constant 32 : index
+  %lane = kernel.workitem.id<x> : index
+  %active = index.cmp ult, %lane, %limit : index
+  func.exit %active : i1 {
+    kernel.return
+  }
+  // ERROR@+1: STRUCTURE/038 {op_name="kernel.barrier", required_uniform_scope="workgroup", control_kind="region_selector", control_value="active", control_op_name="func.exit", control_distribution="lane_predicate"}
+  kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+  kernel.return
+}

@@ -171,6 +171,7 @@ loom_cc_library(
     hdrs = ["storage_interference.h"],
     deps = [
         ":control_uniformity",
+        ":kernel_synchronization_legality",
         ":liveness",
         ":liveness_events",
         ":storage_access",
@@ -291,6 +292,7 @@ loom_cc_library(
     hdrs = ["control_uniformity_test_util.h"],
     deps = [
         ":control_uniformity",
+        ":kernel_synchronization_legality",
         "//loom/src/loom/ir",
         "//loom/src/loom/ops/cfg",
         "//loom/src/loom/ops/test",
@@ -320,6 +322,7 @@ loom_cc_test(
     deps = [
         ":control_uniformity",
         ":control_uniformity_test_util",
+        ":kernel_synchronization_legality",
         "//loom/src/loom/format/text:parser",
         "//loom/src/loom/ir",
         "//loom/src/loom/ops/cfg",
@@ -821,7 +824,9 @@ loom_cc_library(
     hdrs = ["kernel_synchronization_legality.h"],
     deps = [
         ":control_uniformity",
+        ":loop_domain",
         ":movement",
+        ":scc",
         ":storage_access",
         "//loom/src/loom/error:emitter",
         "//loom/src/loom/error:error_defs",
@@ -830,6 +835,9 @@ loom_cc_library(
         "//loom/src/loom/ops:op_defs",
         "//loom/src/loom/ops/buffer",
         "//loom/src/loom/ops/kernel",
+        "//loom/src/loom/ops/scf:op_defs",
+        "//loom/src/loom/util:adaptive_sort",
+        "//loom/src/loom/util:cfg_graph",
         "//loom/src/loom/util:fact_table",
         "//runtime/src/iree/base",
         "//runtime/src/iree/base/internal:arena",

@@ -371,6 +371,7 @@ loom_target_legalization_query_contract_with_vector_lane_projection(
       .target_facts = context->target_facts,
       .descriptor_set = context->descriptor_set,
       .fact_table = context->fact_table,
+      .subgroup_participation = context->subgroup_participation,
       .vector_lane_projection = vector_lane_projection,
       .value_domain = context->value_domain,
       .view_regions = context->view_regions,

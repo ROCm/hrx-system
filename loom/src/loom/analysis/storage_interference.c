@@ -9,6 +9,7 @@
 #include <string.h>
 
 #include "loom/analysis/control_uniformity.h"
+#include "loom/analysis/kernel_synchronization_legality.h"
 #include "loom/analysis/liveness.h"
 #include "loom/analysis/liveness_events.h"
 #include "loom/ir/context.h"
@@ -1215,7 +1216,8 @@ static iree_status_t loom_storage_interference_analyze_lifetimes(
 }
 
 static iree_status_t loom_storage_interference_append_workgroup_barrier(
-    loom_storage_interference_t* analysis, const loom_op_t* barrier_op) {
+    loom_storage_interference_t* analysis, const loom_op_t* barrier_op,
+    bool uniform) {
   if (analysis->workgroup_barrier_count >=
       analysis->workgroup_barrier_capacity) {
     IREE_RETURN_IF_ERROR(iree_arena_grow_array(
@@ -1230,9 +1232,7 @@ static iree_status_t loom_storage_interference_append_workgroup_barrier(
   analysis->workgroup_barriers[analysis->workgroup_barrier_count++] =
       (loom_storage_interference_barrier_t){
           .op = barrier_op,
-          .uniform = loom_control_uniformity_prove_execution(
-              &analysis->control_uniformity, barrier_op,
-              LOOM_VALUE_FACT_UNIFORM_SCOPE_WORKGROUP, NULL),
+          .uniform = uniform,
       };
   return iree_ok_status();
 }
@@ -1324,8 +1324,9 @@ static iree_status_t loom_storage_interference_initialize_values(
 iree_status_t loom_storage_interference_analyze_function(
     const loom_module_t* module, const loom_value_fact_table_t* fact_table,
     loom_local_value_domain_t* value_domain, loom_func_like_t function,
-    loom_storage_access_scope_t* access_scope, iree_arena_allocator_t* arena,
-    loom_storage_interference_t** out_analysis) {
+    loom_storage_access_scope_t* access_scope,
+    const loom_control_participation_t* participation,
+    iree_arena_allocator_t* arena, loom_storage_interference_t** out_analysis) {
   IREE_ASSERT_ARGUMENT(module);
   IREE_ASSERT_ARGUMENT(fact_table);
   IREE_ASSERT_ARGUMENT(value_domain);
@@ -1366,10 +1367,22 @@ iree_status_t loom_storage_interference_analyze_function(
         loom_local_value_domain_ordinal(value_domain, reference->value_id);
     analysis->entries[ordinal].reference = reference;
   }
-  for (const loom_storage_access_barrier_t* barrier = access->barriers; barrier;
-       barrier = barrier->next) {
-    IREE_RETURN_IF_ERROR(loom_storage_interference_append_workgroup_barrier(
-        analysis, barrier->operation));
+  if (access->barriers) {
+    const bool checked =
+        participation && participation->workgroup_barriers_uniform;
+    loom_control_participation_t workgroup;
+    if (!checked) {
+      IREE_RETURN_IF_ERROR(loom_kernel_analyze_participation(
+          module, function, fact_table, LOOM_VALUE_FACT_UNIFORM_SCOPE_WORKGROUP,
+          arena, &workgroup));
+    }
+    for (const loom_storage_access_barrier_t* barrier = access->barriers;
+         barrier; barrier = barrier->next) {
+      IREE_RETURN_IF_ERROR(loom_storage_interference_append_workgroup_barrier(
+          analysis, barrier->operation,
+          checked || loom_control_participation_is_full(&workgroup,
+                                                        barrier->operation)));
+    }
   }
   IREE_RETURN_IF_ERROR(
       loom_storage_interference_propagate_memberships(analysis));

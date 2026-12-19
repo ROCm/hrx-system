@@ -520,7 +520,7 @@ kernel_exit = Op(
         ),
     ],
     traits=[
-        UNKNOWN_EFFECTS,
+        OBSERVABLE_EFFECT,
         HasParent("kernel.def"),
         ImplicitTerminator("kernel.return"),
     ],

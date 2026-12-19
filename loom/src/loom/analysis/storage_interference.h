@@ -16,6 +16,8 @@
 #include "loom/ops/op_defs.h"
 #include "loom/util/fact_table.h"
 
+struct loom_control_participation_t;
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -39,12 +41,14 @@ typedef struct loom_storage_interference_t loom_storage_interference_t;
 // access footprints. Calls expose only roots reachable through their reference
 // operands. Channel bindings expose their backing storage until realization
 // makes borrowed accesses and their lifetimes explicit. Unmodeled non-call
-// memory effects remain conservative for every root.
+// memory effects remain conservative for every root. When |participation|
+// carries checked barriers for this snapshot, their proofs are reused.
 iree_status_t loom_storage_interference_analyze_function(
     const loom_module_t* module, const loom_value_fact_table_t* fact_table,
     loom_local_value_domain_t* value_domain, loom_func_like_t function,
-    loom_storage_access_scope_t* access_scope, iree_arena_allocator_t* arena,
-    loom_storage_interference_t** out_analysis);
+    loom_storage_access_scope_t* access_scope,
+    const struct loom_control_participation_t* participation,
+    iree_arena_allocator_t* arena, loom_storage_interference_t** out_analysis);
 
 // Returns true when layout must assign a position to |root_value_id|.
 // A complete root can be omitted if no use accesses its bytes or observes

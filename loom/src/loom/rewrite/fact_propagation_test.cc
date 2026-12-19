@@ -924,7 +924,7 @@ TEST_F(FactPropagationTest, SelectorEditsRefreshNonlocalAndCyclicControlFacts) {
       const loom_op_t* governed =
           selector == entry_selector ? left_more->last_op : increment;
       EXPECT_EQ(
-          loom_control_uniformity_prove_execution(
+          loom_control_uniformity_prove_enclosing(
               &info, governed, LOOM_VALUE_FACT_UNIFORM_SCOPE_CLUSTER, &failure),
           condition == uniform_id);
       if (condition == unknown_id) {
