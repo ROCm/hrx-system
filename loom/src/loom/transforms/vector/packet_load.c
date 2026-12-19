@@ -10,7 +10,9 @@
 
 #include "iree/base/internal/math.h"
 #include "loom/ir/module.h"
+#include "loom/ops/vector/memory.h"
 #include "loom/ops/vector/ops.h"
+#include "loom/transforms/vector/packet_legalization.h"
 #include "loom/transforms/vector/packet_materialization.h"
 #include "loom/util/fact_vector_partition.h"
 
@@ -164,8 +166,9 @@ iree_status_t loom_vector_packet_load_plan_select(
     loom_target_legalization_context_t* context, loom_op_t* op,
     const loom_target_vector_packet_policy_t* policy,
     uint32_t maximum_lane_count, bool require_native_memory,
-    loom_vector_packet_load_plan_t** out_plan) {
-  *out_plan = NULL;
+    loom_vector_packet_load_selection_t* out_selection) {
+  out_selection->memory.address.view = LOOM_VALUE_ID_INVALID;
+  out_selection->plan = NULL;
 
   loom_vector_memory_footprint_t footprint = {0};
   if (!loom_vector_memory_footprint_describe(
@@ -197,32 +200,43 @@ iree_status_t loom_vector_packet_load_plan_select(
   loom_vector_packet_memory_support_t support;
   IREE_RETURN_IF_ERROR(loom_vector_packet_memory_shape_constrain(
       context, op, policy, footprint.vector_type, &shape, &support));
-  loom_vector_packet_memory_t memory;
   if (support == LOOM_VECTOR_PACKET_MEMORY_UNSUPPORTED ||
       (require_native_memory && support != LOOM_VECTOR_PACKET_MEMORY_NATIVE) ||
       !loom_vector_packet_memory_select(context->module, op, &footprint,
-                                        shape.lane_count, &memory)) {
+                                        shape.lane_count,
+                                        &out_selection->memory)) {
     return iree_ok_status();
   }
 
   return loom_vector_packet_load_plan_allocate(
-      context, op, policy, footprint.vector_type, &memory, &shape,
+      context, op, policy, footprint.vector_type, &out_selection->memory,
+      &shape,
       maximum_lane_count ? LOOM_VECTOR_PACKET_LOAD_COMPONENT
                          : LOOM_VECTOR_PACKET_LOAD_MEMORY,
-      out_plan);
+      &out_selection->plan);
+}
+
+// Advances the shared origin for a packet, residual lane, or canonical slice.
+IREE_ATTRIBUTE_NOINLINE static iree_status_t loom_vector_packet_read_window(
+    loom_builder_t* builder, const loom_op_t* load,
+    const loom_vector_packet_memory_t* memory, uint32_t lane_offset,
+    loom_type_t type, loom_value_id_t* out_value) {
+  loom_vector_packet_memory_t window = *memory;
+  IREE_RETURN_IF_ERROR(loom_vector_packet_advance_address(
+      builder, load->location, lane_offset, LOOM_VALUE_ID_INVALID,
+      &window.address));
+  return loom_vector_packet_read(builder, &window,
+                                 loom_vector_load_memory_flags(load), type,
+                                 load->location, out_value);
 }
 
 iree_status_t loom_vector_packet_load_plan_emit(
     loom_target_legalization_context_t* context,
     loom_vector_packet_load_plan_t* plan) {
   loom_op_t* load_op = plan->source_op;
-  const loom_memory_access_flags_t flags =
-      loom_vector_load_memory_flags(load_op);
   loom_rewriter_t* rewriter = context->rewriter;
   loom_builder_t* builder = &rewriter->builder;
   loom_builder_set_before(builder, load_op);
-  const loom_value_id_t value_checkpoint =
-      loom_rewriter_value_checkpoint(rewriter);
   loom_value_id_t* components = plan->components;
   loom_value_id_t* scalar_tail = plan->scalar_values;
   uint32_t component_count = 0;
@@ -233,13 +247,9 @@ iree_status_t loom_vector_packet_load_plan_emit(
       const loom_type_t scalar_type =
           loom_type_scalar(loom_type_element_type(plan->vector_type));
       for (uint32_t i = 0; i < plan->scalar_lane_count; ++i) {
-        loom_vector_packet_memory_t memory = plan->memory;
-        IREE_RETURN_IF_ERROR(loom_vector_packet_advance_address(
-            builder, load_op->location, lane_offset + i, LOOM_VALUE_ID_INVALID,
-            &memory.address));
-        IREE_RETURN_IF_ERROR(
-            loom_vector_packet_read(builder, &memory, flags, scalar_type,
-                                    load_op->location, &scalar_tail[i]));
+        IREE_RETURN_IF_ERROR(loom_vector_packet_read_window(
+            builder, load_op, &plan->memory, lane_offset + i, scalar_type,
+            &scalar_tail[i]));
       }
       const loom_type_t tail_type =
           loom_vector_packet_type(plan->vector_type, plan->scalar_lane_count);
@@ -251,14 +261,10 @@ iree_status_t loom_vector_packet_load_plan_emit(
       break;
     }
 
-    loom_vector_packet_memory_t memory = plan->memory;
-    IREE_RETURN_IF_ERROR(loom_vector_packet_advance_address(
-        builder, load_op->location, lane_offset, LOOM_VALUE_ID_INVALID,
-        &memory.address));
-    IREE_RETURN_IF_ERROR(loom_vector_packet_read(
-        builder, &memory, flags,
+    IREE_RETURN_IF_ERROR(loom_vector_packet_read_window(
+        builder, load_op, &plan->memory, lane_offset,
         loom_vector_packet_type(plan->vector_type, packet_lane_count),
-        load_op->location, &components[component_count]));
+        &components[component_count]));
     ++component_count;
     lane_offset += packet_lane_count;
   }
@@ -287,9 +293,176 @@ iree_status_t loom_vector_packet_load_plan_emit(
         load_op->location, &concat_op));
     replacement = loom_vector_concat_result(concat_op);
   }
-  IREE_RETURN_IF_ERROR(loom_rewriter_preserve_result_names_on_new_values(
-      rewriter, load_op, &replacement, 1, value_checkpoint));
-  IREE_RETURN_IF_ERROR(loom_rewriter_replace_all_uses_and_erase(
-      rewriter, load_op, &replacement, 1));
+  IREE_RETURN_IF_ERROR(loom_rewriter_copy_value_name(
+      rewriter, loom_vector_load_result(load_op), replacement));
+  return loom_rewriter_replace_all_uses_and_erase(rewriter, load_op,
+                                                  &replacement, 1);
+}
+
+static loom_op_t* loom_vector_packet_load_window(
+    loom_target_legalization_context_t* context, loom_op_t* op) {
+  loom_op_t* slice = loom_vector_memory_load_projection(context->module, op);
+  if (!slice || !loom_vector_slice_isa(slice) ||
+      loom_vector_slice_offsets(slice).count != 0 ||
+      loom_vector_slice_static_offsets(slice).count != 1) {
+    return NULL;
+  }
+  return slice;
+}
+
+iree_status_t loom_vector_packet_project_deferred_load(
+    loom_target_legalization_context_t* context, loom_op_t* op,
+    bool* out_rewritten) {
+  *out_rewritten = false;
+  loom_op_t* slice = loom_vector_packet_load_window(context, op);
+  if (!slice) {
+    return iree_ok_status();
+  }
+  // A deferred window can require a read and selection per packet plus
+  // the tuple joining them. Exposing a small input early can turn a
+  // register snapshot into a private copy and loop. Keep that choice with
+  // the consumer while the snapshot fits. Without staging the consumer
+  // needs to see the actual input width to preserve it in registers.
+  const loom_target_vector_packet_policy_t* policy =
+      context->vector_packet_policy;
+  if (loom_vector_packet_private_staging_allowed(policy)) {
+    const loom_type_t type = loom_module_value_type(
+        context->module, loom_vector_slice_result(slice));
+    loom_vector_packet_shape_t shape;
+    if (!loom_vector_packet_shape_from_type(context, policy, type, &shape) ||
+        shape.chunk_count <= (LOOM_VECTOR_PACKET_STATIC_OP_LIMIT - 1u) / 2u) {
+      return iree_ok_status();
+    }
+  }
+  return loom_vector_memory_project_load(context->rewriter, op, slice,
+                                         out_rewritten);
+}
+
+// A shared snapshot need not join packets that its users immediately split
+// apart. Charge every window, including any overlap, against the footprint
+// of the original read. Other consumers still need the whole value.
+static bool loom_vector_packet_load_can_capture_windows(
+    const loom_module_t* module, const loom_op_t* load) {
+  const loom_value_id_t source = loom_vector_load_result(load);
+  const loom_value_t* value = loom_module_value(module, source);
+  if (value->use_count < 2 ||
+      iree_any_bit_set(loom_vector_load_memory_flags(load),
+                       LOOM_MEMORY_ACCESS_FLAG_VOLATILE) ||
+      loom_value_has_attribute_uses(value) ||
+      loom_module_value_has_type_uses(module, source)) {
+    return false;
+  }
+  int64_t remaining = loom_type_dim_static_size_at(value->type, 0);
+  const loom_use_t* use = NULL;
+  loom_value_for_each_use(value, use) {
+    const loom_op_t* slice = loom_use_user_op(*use);
+    if (!loom_vector_slice_isa(slice) ||
+        loom_vector_slice_offsets(slice).count != 0) {
+      return false;
+    }
+    const loom_type_t type =
+        loom_module_value_type(module, loom_vector_slice_result(slice));
+    if (loom_type_dim_is_dynamic_at(type, 0)) {
+      return false;
+    }
+    const int64_t width = loom_type_dim_static_size_at(type, 0);
+    if (!width || width > remaining) {
+      return false;
+    }
+    remaining -= width;
+  }
+  return true;
+}
+
+// Selection proved that the origin can advance through the entire rank-one
+// read. All offsets are fixed, so even windows used after an aliasing write
+// or inside a nested region can be read at the original observation point.
+IREE_ATTRIBUTE_COLD static iree_status_t
+loom_vector_packet_capture_load_windows(
+    loom_rewriter_t* rewriter, loom_op_t* load,
+    const loom_vector_packet_memory_t* memory, bool* out_rewritten) {
+  if (!loom_vector_packet_load_can_capture_windows(rewriter->module, load)) {
+    return iree_ok_status();
+  }
+  loom_builder_t* builder = &rewriter->builder;
+  loom_builder_set_before(builder, load);
+  const loom_value_id_t source = loom_vector_load_result(load);
+  uint32_t count = loom_module_value(rewriter->module, source)->use_count;
+  while (count) {
+    // Erasing a slice removes its use. Consume the tail so that no other
+    // operand needs a new use index.
+    const loom_value_t* value = loom_module_value(rewriter->module, source);
+    loom_op_t* slice = loom_use_user_op(loom_value_uses(value)[--count]);
+    const uint32_t offset =
+        (uint32_t)loom_vector_slice_static_offsets(slice).i64_array[0];
+    const loom_value_id_t result = loom_vector_slice_result(slice);
+    const loom_type_t type = loom_module_value_type(rewriter->module, result);
+    loom_value_id_t replacement;
+    IREE_RETURN_IF_ERROR(loom_vector_packet_read_window(
+        builder, load, memory, offset, type, &replacement));
+    IREE_RETURN_IF_ERROR(
+        loom_rewriter_copy_value_name(rewriter, result, replacement));
+    IREE_RETURN_IF_ERROR(loom_rewriter_replace_all_uses_and_erase(
+        rewriter, slice, &replacement, 1));
+  }
+  IREE_RETURN_IF_ERROR(loom_rewriter_erase(rewriter, load));
+  *out_rewritten = true;
+  return iree_ok_status();
+}
+
+iree_status_t loom_vector_packet_legalize_load(
+    loom_target_legalization_context_t* context, loom_op_t* op,
+    const loom_target_vector_packet_policy_t* policy,
+    bool require_native_memory, bool* out_rewritten) {
+  *out_rewritten = false;
+  loom_vector_packet_load_selection_t selection;
+  IREE_RETURN_IF_ERROR(loom_vector_packet_load_plan_select(
+      context, op, policy, /*maximum_lane_count=*/0, require_native_memory,
+      &selection));
+  loom_vector_packet_load_plan_t* plan = selection.plan;
+  loom_op_t* slice = loom_vector_packet_load_window(context, op);
+  if (slice) {
+    const uint64_t offset =
+        loom_vector_slice_static_offsets(slice).i64_array[0];
+    const uint64_t length = loom_type_dim_static_size_at(
+        loom_module_value_type(context->module,
+                               loom_vector_slice_result(slice)),
+        0);
+    // A prefix in one complete transfer needs no shift. Trimming it to
+    // an irregular width can turn one read into several smaller reads.
+    if (!plan && !offset && !iree_math_is_power_of_two_i64(length)) {
+      const loom_type_t input =
+          loom_module_value_type(context->module, loom_vector_load_result(op));
+      uint32_t capacity = 0;
+      if (loom_vector_packet_maximum_chunk_lane_count(policy, input,
+                                                      &capacity) &&
+          (uint64_t)loom_type_dim_static_size_at(input, 0) <= capacity) {
+        return iree_ok_status();
+      }
+    }
+    // Keep the last aligned packet intact for a short suffix. A shifted
+    // origin would need to reassemble packets unless the target can index
+    // a group of adjacent registers.
+    const uint32_t width = plan ? plan->lane_counts[0] : 1;
+    const bool project = offset % width ? !policy->maximum_indexed_bit_count
+                                        : length % width == 0;
+    if (project) {
+      IREE_RETURN_IF_ERROR(loom_vector_memory_project_load(
+          context->rewriter, op, slice, out_rewritten));
+      if (*out_rewritten) {
+        return iree_ok_status();
+      }
+    }
+  }
+  if (!plan) {
+    if (!require_native_memory &&
+        selection.memory.address.view != LOOM_VALUE_ID_INVALID) {
+      return loom_vector_packet_capture_load_windows(
+          context->rewriter, op, &selection.memory, out_rewritten);
+    }
+    return iree_ok_status();
+  }
+  IREE_RETURN_IF_ERROR(loom_vector_packet_load_plan_emit(context, plan));
+  *out_rewritten = true;
   return iree_ok_status();
 }

@@ -91,10 +91,10 @@ iree_status_t loom_vector_packet_project_deferred_load(
     bool* out_rewritten);
 
 // Packetizes a dense vector load into target-admitted native widths and
-// concatenates the packets into the original logical vector. Returns false
-// through |out_rewritten| when the access or policy does not admit an exact
-// split. Requiring native memory reserves a bare load for a physical transfer;
-// a computation consuming the load can also use the target memory policy.
+// concatenates the packets into the original logical vector. When a full
+// split does not fit, a composed transfer can capture the static windows
+// consumed by its users instead. Requiring native memory reserves a bare
+// load for a physical transfer.
 iree_status_t loom_vector_packet_legalize_load(
     loom_target_legalization_context_t* context, loom_op_t* op,
     const loom_target_vector_packet_policy_t* policy,

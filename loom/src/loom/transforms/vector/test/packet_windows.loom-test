@@ -445,6 +445,40 @@ func.def @streamed_product(%data: view<254xi32>) {
 // ====
 // RUN: pass target=x86:avx2 target-legalize{mode=eager,policy=require-native},canonicalize,dce
 
+// The whole snapshot needs 64 transfers plus a join. Capture both windows
+// from the same row before the store, even though the prefix is selected last.
+func.def @shared_windows(%input: view<3x528xi32>, %row: index, %base: index) -> (vector<8xi32>) {
+  %words = vector.load<type_disjoint> %input[%row, %base] {cache_scope = device, cache_temporal = high_temporal} : view<3x528xi32> -> vector<512xi32>
+  %tail = vector.slice %words[504] : vector<512xi32> -> vector<8xi32>
+  vector.store %tail, %input[%row, %base] : vector<8xi32>, view<3x528xi32>
+  %prefix = vector.slice %words[0] : vector<512xi32> -> vector<8xi32>
+  func.return %prefix : vector<8xi32>
+}
+
+// ----
+func.def @shared_windows(%input: view<3x528xi32>, %row: index, %base: index) -> (vector<8xi32>) {
+  %prefix = vector.load<type_disjoint> %input[%row, %base] {cache_scope = device, cache_temporal = high_temporal} : view<3x528xi32> -> vector<8xi32>
+  %8 = index.constant 504 : index
+  %9 = index.add %base, %8 : index
+  %tail = vector.load<type_disjoint> %input[%row, %9] {cache_scope = device, cache_temporal = high_temporal} : view<3x528xi32> -> vector<8xi32>
+  vector.store %tail, %input[%row, %base] : vector<8xi32>, view<3x528xi32>
+  func.return %prefix : vector<8xi32>
+}
+
+// ====
+// RUN: pass target=x86:avx2 target-legalize{mode=eager,policy=require-native}
+
+// Every lane of a volatile snapshot is observable, including the gap.
+func.def @volatile_windows(%data: view<512xi32>) -> (vector<8xi32>, vector<8xi32>) {
+  %words = vector.load<volatile> %data[0] : view<512xi32> -> vector<512xi32>
+  %prefix = vector.slice %words[0] : vector<512xi32> -> vector<8xi32>
+  %tail = vector.slice %words[504] : vector<512xi32> -> vector<8xi32>
+  func.return %prefix, %tail : vector<8xi32>, vector<8xi32>
+}
+
+// ====
+// RUN: pass target=x86:avx2 target-legalize{mode=eager,policy=require-native},canonicalize,dce
+
 // Only the trailing coordinate changes between the two packets. The
 // input and output have different mixes of static and dynamic axes.
 func.def @packet_origins(%input: view<3x4x24xi32>, %output: view<3x4x24xi32>, %row: index, %column: index) {

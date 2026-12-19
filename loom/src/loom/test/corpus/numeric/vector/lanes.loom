@@ -174,6 +174,46 @@ check.scenario @word_lanes_all_bits {
   check.return
 }
 
+// Reading the prefix at its use would copy the suffix twice. The middle
+// of the snapshot is never selected and must remain intact.
+func.def @exchange_windows(%data: buffer) {
+  %base = index.constant 0 : offset
+  %view = buffer.view %data[%base] : buffer -> view<1024xi32>
+  %words = vector.load %view[0] : view<1024xi32> -> vector<1024xi32>
+  %suffix = vector.slice %words[1008] : vector<1024xi32> -> vector<16xi32>
+  vector.store %suffix, %view[0] : vector<16xi32>, view<1024xi32>
+  %prefix = vector.slice %words[0] : vector<1024xi32> -> vector<16xi32>
+  vector.store %prefix, %view[1008] : vector<16xi32>, view<1024xi32>
+  func.return
+}
+
+func.def @exchange_windows_oracle(%data: buffer) {
+  %base = index.constant 0 : offset
+  %view = buffer.view %data[%base] : buffer -> view<1024xi32>
+  %c0 = index.constant 0 : index
+  %c1 = index.constant 1 : index
+  %width = index.constant 16 : index
+  %suffix = index.constant 1008 : index
+  scf.for %first = [%c0 to %width step %c1] {
+    %last = index.add %first, %suffix : index
+    %left = view.load %view[%first] : view<1024xi32> -> i32
+    %right = view.load %view[%last] : view<1024xi32> -> i32
+    view.store %left, %view[%last] : i32, view<1024xi32>
+    view.store %right, %view[%first] : i32, view<1024xi32>
+  }
+  func.return
+}
+
+check.scenario @exchange_windows_values {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %data = check.generate.iota offset(-512) step(1) : tensor<1024xi32>
+    check.compare<@exchange_windows, @exchange_windows_oracle>(%data) : (tensor<1024xi32>) -> () {
+      check.expect.bitwise actual(%data) expected(%data) : tensor<1024xi32>
+    }
+  }
+  check.return
+}
+
 // Concatenation joins partial register payloads without retaining their padding.
 func.def @partial_concat_values(%input: buffer, %output: buffer) {
   %base = index.constant 0 : offset
