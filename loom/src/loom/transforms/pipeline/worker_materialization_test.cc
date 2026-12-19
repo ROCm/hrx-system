@@ -101,13 +101,14 @@ class WorkerMaterializationTest : public ::testing::Test {
             builder, nullptr, 0, LOOM_LOCATION_UNKNOWN, &terminator));
       }
     }
-    source_.asynchronous.streams = streams_;
+    asynchronous_.streams = streams_;
+    source_.asynchronous = &asynchronous_;
+    source_.value_domain = &domain_;
     IREE_ASSERT_OK(loom_local_value_domain_acquire_for_region(
-        module_, region, &arena_, &source_.value_domain));
+        module_, region, &arena_, &domain_));
     loom_channel_plan_rejection_t rejection;
-    IREE_ASSERT_OK(loom_channel_plan_build(&source_.value_domain, nullptr, 0,
-                                           nullptr, &arena_, &source_.channels,
-                                           &rejection));
+    IREE_ASSERT_OK(loom_channel_plan_build(
+        &domain_, nullptr, 0, nullptr, &arena_, &source_.channels, &rejection));
     ASSERT_EQ(rejection.kind, LOOM_CHANNEL_PLAN_REJECTION_NONE);
     IREE_ASSERT_OK(loom_cfg_graph_build(module_, region, &arena_, &graph_));
     source_.graph = &graph_;
@@ -117,12 +118,12 @@ class WorkerMaterializationTest : public ::testing::Test {
         &rewriter_, &source_, Symbol("first"), &instances_[0]));
     IREE_ASSERT_OK(loom_pipeline_worker_materialization_clone(
         &rewriter_, &source_, Symbol("second"), &instances_[1]));
-    loom_local_value_domain_release(&source_.value_domain);
+    loom_local_value_domain_release(&domain_);
   }
 
   void TearDown() override {
-    if (loom_local_value_domain_is_acquired(&source_.value_domain)) {
-      loom_local_value_domain_release(&source_.value_domain);
+    if (loom_local_value_domain_is_acquired(&domain_)) {
+      loom_local_value_domain_release(&domain_);
     }
     loom_rewriter_deinitialize(&rewriter_);
     loom_module_free(module_);
@@ -180,6 +181,10 @@ class WorkerMaterializationTest : public ::testing::Test {
   loom_rewriter_t rewriter_;
   // Immutable analysis input for the cloning API.
   loom_pipeline_worker_t source_ = {};
+  // Source ordinals shared through materialization.
+  loom_local_value_domain_t domain_ = {};
+  // Body-local movement shared by both clone consumers.
+  loom_kernel_synchronization_legality_result_t asynchronous_ = {};
   // Canonical control-flow graph shared through the source occurrence.
   loom_cfg_graph_t graph_;
   // One retained transfer per straight-line block.

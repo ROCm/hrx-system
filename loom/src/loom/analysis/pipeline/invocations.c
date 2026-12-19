@@ -459,7 +459,7 @@ iree_status_t loom_pipeline_invocations_analyze_workers(
   *out_valid = false;
   loom_pipeline_worker_scope_t scope;
   IREE_RETURN_IF_ERROR(loom_pipeline_worker_scope_initialize(
-      module, arena, invocations->worker_count, &scope));
+      module, arena, invocations->worker_count, NULL, &scope));
   for (iree_host_size_t i = 0; i < invocations->count; ++i) {
     const loom_pipeline_invocation_t* invocation = invocations->entries[i];
     if (!invocation->resources->strand_count) {
@@ -470,7 +470,7 @@ iree_status_t loom_pipeline_invocations_analyze_workers(
         &scope, invocation->first_worker, invocation->resources,
         invocation->facts, invocation->arguments.channels,
         invocation->arguments.channel_count,
-        functions ? functions + invocation->first_worker : NULL, NULL,
+        functions ? functions + invocation->first_worker : NULL,
         diagnostic_emitter, &valid));
     if (!valid) {
       return iree_ok_status();

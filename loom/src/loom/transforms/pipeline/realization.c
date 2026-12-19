@@ -97,7 +97,7 @@ static iree_status_t loom_pipeline_realization_record_copies(
   const loom_pipeline_invocations_t* invocations = &realization->invocations;
   for (iree_host_size_t i = 0; i < invocations->worker_count; ++i) {
     loom_pipeline_worker_t* worker = &realization->workers[i];
-    if (!worker->asynchronous.streams) {
+    if (!worker->asynchronous->streams) {
       continue;
     }
     const loom_pipeline_invocation_t* phase =
@@ -113,10 +113,10 @@ static iree_status_t loom_pipeline_realization_record_copies(
         .phase = loom_pipeline_realization_phase_name(module, phase->function),
         .occurrence = phase->ordinal,
     };
-    loom_local_value_domain_restore(&worker->value_domain);
+    loom_local_value_domain_restore(worker->value_domain);
     iree_status_t status = iree_ok_status();
     for (const loom_kernel_async_stream_t* stream =
-             worker->asynchronous.streams;
+             worker->asynchronous->streams;
          iree_status_is_ok(status) && stream; stream = stream->next) {
       for (iree_host_size_t j = 0;
            iree_status_is_ok(status) && j < stream->transfer_count; ++j) {
@@ -174,7 +174,7 @@ static iree_status_t loom_pipeline_realization_record_copies(
             &report->pipeline_copies, sizeof(row), report->allocator, &row);
       }
     }
-    loom_local_value_domain_release(&worker->value_domain);
+    loom_local_value_domain_release(worker->value_domain);
     IREE_RETURN_IF_ERROR(status);
   }
   return iree_ok_status();
@@ -204,10 +204,10 @@ static iree_status_t loom_pipeline_realization_report(
             transport->cohort_count ? IREE_SV("channel-copy")
             : transport->count      ? IREE_SV("borrowed-movement")
                                     : IREE_SV("unproven")),
-        loom_pass_report_detail_string_field(IREE_SV("execution_counts"),
-                                             worker->block_execution_counts
-                                                 ? IREE_SV("exact")
-                                                 : IREE_SV("unknown")),
+        loom_pass_report_detail_string_field(
+            IREE_SV("execution_counts"),
+            loom_pipeline_worker_exact_counts(worker) ? IREE_SV("exact")
+                                                      : IREE_SV("unknown")),
         loom_pass_report_detail_uint64_field(IREE_SV("batches"),
                                              transport->batch_count),
         loom_pass_report_detail_uint64_field(IREE_SV("streams"),
@@ -326,10 +326,10 @@ static iree_status_t loom_pipeline_realization_clone_workers(
         loom_symbol_map_insert(&names, pass->arena, name, symbol));
     const loom_symbol_ref_t target = {0, symbol};
     loom_builder_set_block(&rewriter->builder, loom_module_block(module));
-    loom_local_value_domain_restore(&worker->value_domain);
+    loom_local_value_domain_restore(worker->value_domain);
     iree_status_t status = loom_pipeline_worker_materialization_clone(
         rewriter, worker, target, &realization->instances[i]);
-    loom_local_value_domain_release(&worker->value_domain);
+    loom_local_value_domain_release(worker->value_domain);
     IREE_RETURN_IF_ERROR(status);
     const loom_func_like_t instance =
         realization->instances[i].channels.function;

@@ -412,9 +412,7 @@ void loom_value_fact_table_clear_scope(loom_value_fact_table_t* table) {
   ++table->observation.generation;
   table->observation.pending = false;
 #endif
-  table->seeds.table = NULL;
-  table->seeds.selected_bits = NULL;
-  table->seeds.word_count = 0;
+  memset(&table->seeds, 0, sizeof(table->seeds));
   table->replaying = false;
   table->has_conditioned_results = false;
   table->has_boolean_branch_regions = false;
@@ -423,26 +421,29 @@ void loom_value_fact_table_clear_scope(loom_value_fact_table_t* table) {
   table->condition_integer_projection_count = 0;
   table->result_type_kind_bits = 0;
   table->replay.generation = 0;
-  loom_value_fact_table_clear_identities(table);
-  loom_value_fact_table_clear_origin_scope(table);
+  table->active_columns = 0;
+  table->exact_lane_origins.count = 0;
+  table->contextual_query_origins.origin_count = 0;
   loom_value_id_t segment_value_id = table->first_touched_segment_id;
   while (segment_value_id != LOOM_VALUE_ID_INVALID) {
     const uint32_t index =
         (segment_value_id >> LOOM_VALUE_FACT_SEGMENT_SHIFT) - table->first_page;
-    loom_value_fact_numeric_segment_t* segment =
-        (loom_value_fact_numeric_segment_t*)loom_value_fact_page_state(
-            table->segments[index]);
-    uint64_t touched_bits = segment->state.touched_bits;
+    const loom_value_fact_page_t page = table->segments[index];
+    loom_value_fact_segment_t* segment = loom_value_fact_page_state(page);
+    uint64_t touched_bits =
+        page & LOOM_VALUE_FACT_PAGE_NUMERIC ? segment->touched_bits : 0;
     while (touched_bits) {
       const uint32_t segment_offset =
           iree_math_count_trailing_zeros_u64(touched_bits);
-      segment->entries[segment_offset] = (loom_value_facts_t){0};
+      ((loom_value_fact_numeric_segment_t*)segment)->entries[segment_offset] =
+          (loom_value_facts_t){0};
       touched_bits &= touched_bits - 1;
     }
-    segment_value_id = segment->state.next_touched_segment_id;
-    segment->state.touched_bits = 0;
-    segment->state.numeric_endpoint_bits = 0;
-    segment->state.next_touched_segment_id = LOOM_VALUE_ID_INVALID;
+    segment_value_id = segment->next_touched_segment_id;
+    segment->touched_bits = 0;
+    segment->numeric_endpoint_bits = 0;
+    segment->active_columns = 0;
+    segment->next_touched_segment_id = LOOM_VALUE_ID_INVALID;
   }
   table->first_touched_segment_id = LOOM_VALUE_ID_INVALID;
   table->touched_count = 0;
@@ -1062,9 +1063,7 @@ bool loom_value_fact_table_may_project_integer_endpoint(
   if (table->has_unindexed_numeric_endpoint) {
     return true;
   }
-  if (loom_value_fact_range_contains(table->identities.range, value_id) &&
-      table->identities.entries[loom_value_fact_range_offset(
-          table->identities.range, value_id)]) {
+  if (loom_value_fact_identity_lookup(table, value_id)) {
     return true;
   }
   loom_value_fact_segment_t* state = loom_value_fact_page_state(
@@ -1081,6 +1080,76 @@ static iree_status_t loom_value_fact_table_grow_page(
   return loom_value_fact_table_back_page(table, page, numeric);
 }
 
+// Link a page exactly once, even when an incoming identity requires a header
+// before any value on the page belongs to the scope. Absolute page IDs
+// survive directory growth and the later addition of numeric storage.
+static void loom_value_fact_table_link_segment(
+    loom_value_fact_table_t* table, loom_value_id_t value_id,
+    loom_value_fact_segment_t* segment) {
+  if (!segment->touched_bits && !segment->active_columns) {
+    segment->next_touched_segment_id = table->first_touched_segment_id;
+    table->first_touched_segment_id =
+        value_id & ~(loom_value_id_t)LOOM_VALUE_FACT_SEGMENT_MASK;
+  }
+}
+
+static void loom_value_fact_table_include(loom_value_fact_table_t* table,
+                                          loom_value_id_t value_id,
+                                          loom_value_fact_segment_t* segment) {
+  const uint64_t bit = UINT64_C(1) << (value_id & LOOM_VALUE_FACT_SEGMENT_MASK);
+  if (!(segment->touched_bits & bit)) {
+    loom_value_fact_table_link_segment(table, value_id, segment);
+    segment->touched_bits |= bit;
+    ++table->touched_count;
+  }
+}
+
+iree_status_t loom_value_fact_table_acquire_column(
+    loom_value_fact_table_t* table, loom_value_id_t value_id,
+    loom_value_fact_column_t column, void** out_entries) {
+  loom_value_fact_page_t page =
+      loom_value_fact_table_find_page(table, value_id);
+  if (!page) {
+    IREE_RETURN_IF_ERROR(
+        loom_value_fact_table_grow_page(table, value_id, false));
+    page = loom_value_fact_table_find_page(table, value_id);
+  }
+  loom_value_fact_segment_t* segment = loom_value_fact_page_state(page);
+  const uint32_t bit = 1u << column;
+  if (!(segment->active_columns & bit)) {
+    static const uint8_t entry_sizes[LOOM_VALUE_FACT_COLUMN_COUNT] = {
+        [LOOM_VALUE_FACT_COLUMN_IDENTITY] = sizeof(loom_value_fact_identity_t*),
+        [LOOM_VALUE_FACT_COLUMN_EXACT_SCALAR] = sizeof(loom_value_id_t),
+        [LOOM_VALUE_FACT_COLUMN_UNIFORM_ELEMENT] =
+            sizeof(loom_value_fact_uniform_element_origin_t),
+        [LOOM_VALUE_FACT_COLUMN_STATIC_LANE] =
+            sizeof(loom_value_fact_static_lane_origin_t),
+        [LOOM_VALUE_FACT_COLUMN_UNIFORM_SCALE] =
+            sizeof(loom_value_fact_uniform_scale_origin_t),
+        [LOOM_VALUE_FACT_COLUMN_CONTEXTUAL_QUERY] = sizeof(uint32_t),
+    };
+    const iree_host_size_t size =
+        LOOM_VALUE_FACT_SEGMENT_CAPACITY * entry_sizes[column];
+    if (!segment->columns[column]) {
+      IREE_RETURN_IF_ERROR(
+          iree_arena_allocate(table->arena, size, &segment->columns[column]));
+    }
+    // A missing token or descriptor index is zero. Each direct origin
+    // is absent when its source ID is LOOM_VALUE_ID_INVALID (all ones).
+    const bool zero = column == LOOM_VALUE_FACT_COLUMN_IDENTITY ||
+                      column == LOOM_VALUE_FACT_COLUMN_CONTEXTUAL_QUERY;
+    memset(segment->columns[column], zero ? 0 : 0xff, size);
+    loom_value_fact_table_link_segment(table, value_id, segment);
+    segment->active_columns |= bit;
+    table->active_columns |= bit;
+  }
+  if (column != LOOM_VALUE_FACT_COLUMN_IDENTITY) {
+    loom_value_fact_table_include(table, value_id, segment);
+  }
+  *out_entries = segment->columns[column];
+  return iree_ok_status();
+}
+
 static iree_status_t loom_value_fact_table_touch_entry(
     loom_value_fact_table_t* table, loom_value_id_t value_id,
     loom_value_facts_t** out_entry) {
@@ -1093,17 +1162,7 @@ static iree_status_t loom_value_fact_table_touch_entry(
                            table->first_page];
   }
   loom_value_fact_segment_t* segment = loom_value_fact_page_state(page);
-  const uint64_t touched_bit = UINT64_C(1)
-                               << (value_id & LOOM_VALUE_FACT_SEGMENT_MASK);
-  if (!(segment->touched_bits & touched_bit)) {
-    if (!segment->touched_bits) {
-      segment->next_touched_segment_id = table->first_touched_segment_id;
-      table->first_touched_segment_id =
-          value_id & ~(loom_value_id_t)LOOM_VALUE_FACT_SEGMENT_MASK;
-    }
-    segment->touched_bits |= touched_bit;
-    ++table->touched_count;
-  }
+  loom_value_fact_table_include(table, value_id, segment);
   *out_entry = &((loom_value_fact_numeric_segment_t*)segment)
                     ->entries[value_id & LOOM_VALUE_FACT_SEGMENT_MASK];
   return iree_ok_status();
@@ -1462,15 +1521,18 @@ iree_status_t loom_value_fact_table_clone_values(
   return iree_ok_status();
 }
 
-iree_status_t loom_value_fact_table_seed_values(
-    loom_value_fact_table_t* target, loom_value_fact_table_view_t source,
-    const loom_module_t* module) {
-  IREE_RETURN_IF_ERROR(
-      loom_value_fact_table_clone_values(target, source, module));
-  iree_host_size_t word_count = 0;
-  for (iree_host_size_t i = 0; i < source.value_count; ++i) {
-    word_count = iree_max(word_count, source.value_ids[i] / 64 + 1);
+static iree_status_t loom_value_fact_table_select_seeds(
+    loom_value_fact_table_t* target, const loom_value_id_t* value_ids,
+    iree_host_size_t count, const loom_value_fact_table_t* source,
+    const loom_value_facts_t* arguments) {
+  uint32_t first_word = count ? value_ids[0] / 64 : 0;
+  uint32_t end_word = 0;
+  for (iree_host_size_t i = 0; i < count; ++i) {
+    const uint32_t word = value_ids[i] / 64;
+    first_word = iree_min(first_word, word);
+    end_word = iree_max(end_word, word + 1);
   }
+  const uint32_t word_count = end_word - first_word;
   uint64_t* selected_bits = NULL;
   IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
       target->transient_arena, word_count, sizeof(*selected_bits),
@@ -1478,16 +1540,38 @@ iree_status_t loom_value_fact_table_seed_values(
   if (word_count != 0) {
     memset(selected_bits, 0, word_count * sizeof(*selected_bits));
   }
-  for (iree_host_size_t i = 0; i < source.value_count; ++i) {
-    const loom_value_id_t value = source.value_ids[i];
-    if (loom_value_fact_table_has_entry(source.table, value)) {
-      selected_bits[value / 64] |= UINT64_C(1) << (value % 64);
+  for (iree_host_size_t i = 0; i < count; ++i) {
+    const loom_value_id_t value = value_ids[i];
+    if (arguments || loom_value_fact_table_has_entry(source, value)) {
+      selected_bits[value / 64 - first_word] |= UINT64_C(1) << (value % 64);
     }
   }
-  target->seeds.table = source.table;
+  target->seeds.table = source;
+  target->seeds.arguments = arguments;
   target->seeds.selected_bits = selected_bits;
+  target->seeds.first_word = first_word;
   target->seeds.word_count = word_count;
   return iree_ok_status();
+}
+
+iree_status_t loom_value_fact_table_seed_values(
+    loom_value_fact_table_t* target, loom_value_fact_table_view_t source,
+    const loom_module_t* module) {
+  IREE_RETURN_IF_ERROR(
+      loom_value_fact_table_clone_values(target, source, module));
+  return loom_value_fact_table_select_seeds(
+      target, source.value_ids, source.value_count, source.table, NULL);
+}
+
+iree_status_t loom_value_fact_table_seed_arguments(
+    loom_value_fact_table_t* table, const loom_value_id_t* formals,
+    const loom_value_facts_t* arguments, uint16_t count) {
+  for (uint16_t i = 0; i < count; ++i) {
+    IREE_RETURN_IF_ERROR(
+        loom_value_fact_table_define(table, formals[i], arguments[i]));
+  }
+  return loom_value_fact_table_select_seeds(table, formals, count, NULL,
+                                            arguments);
 }
 
 static iree_status_t loom_value_fact_table_forward_identity(

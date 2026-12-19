@@ -274,7 +274,7 @@ static iree_status_t loom_aie4_select_copy(
   if (!loom_channel_completion_try_lookup_payload_record(
           &worker->completion, local->value_id, &record) ||
       !loom_view_region_table_try_lookup(
-          &worker->asynchronous.movement.view_regions, local->value_id,
+          &worker->asynchronous->movement.view_regions, local->value_id,
           &view) ||
       !loom_symbolic_expr_is_constant(&view->projection_byte_offset)) {
     return loom_xdna_worker_reject(pipeline->pass, copy->op,
@@ -287,7 +287,7 @@ static iree_status_t loom_aie4_select_copy(
   uint32_t slot = 0;
   if (slots) {
     const loom_value_ordinal_t ordinal =
-        loom_local_value_domain_ordinal(&worker->value_domain, record.value_id);
+        loom_local_value_domain_ordinal(worker->value_domain, record.value_id);
     slot = slots[worker->channels.admissions[ordinal]];
   }
   loom_aie4_action_t* action = &pipeline->actions[pipeline->count];
@@ -375,7 +375,7 @@ static bool loom_aie4_advance_channel(loom_aie4_pipeline_t* pipeline,
         progress->window
             ? site
             : loom_local_value_domain_ordinal(
-                  &worker->value_domain, loom_op_const_results(action->op)[0]);
+                  worker->value_domain, loom_op_const_results(action->op)[0]);
     progress->slots[ordinal] = (uint32_t)(position % capacity);
   }
   return true;
@@ -1242,10 +1242,10 @@ static iree_status_t loom_aie4_select(void* user_data, loom_module_t* module,
     }
     pipeline->workers[i].streamed = true;
     bool valid;
-    loom_local_value_domain_restore(&worker->value_domain);
+    loom_local_value_domain_restore(worker->value_domain);
     iree_status_t status = loom_aie4_select_stream(
         pipeline, module, source, worker, phase, channel, &valid);
-    loom_local_value_domain_release(&worker->value_domain);
+    loom_local_value_domain_release(worker->value_domain);
     IREE_RETURN_IF_ERROR(status);
     if (!valid) {
       return iree_ok_status();
@@ -1293,11 +1293,11 @@ static iree_status_t loom_aie4_select(void* user_data, loom_module_t* module,
         continue;
       }
       loom_pipeline_worker_t* worker = &source->workers[i];
-      loom_local_value_domain_restore(&worker->value_domain);
+      loom_local_value_domain_restore(worker->value_domain);
       bool valid = false;
       iree_status_t status =
           loom_aie4_schedule_transport(pipeline, module, source, i, &valid);
-      loom_local_value_domain_release(&worker->value_domain);
+      loom_local_value_domain_release(worker->value_domain);
       if (!iree_status_is_ok(status) || !valid) {
         return status;
       }
@@ -1657,7 +1657,7 @@ static iree_status_t loom_aie4_worker(
     memset(carriers, 0, plan->value_count * sizeof(*carriers));
   }
   for (loom_value_ordinal_t i = 0; i < plan->value_count; ++i) {
-    if (!plan->channels[i]) {
+    if (plan->memberships[i] == LOOM_VALUE_ORDINAL_INVALID) {
       erased[i] = 0;
       continue;
     }

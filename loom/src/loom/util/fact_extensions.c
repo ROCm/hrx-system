@@ -483,8 +483,10 @@ static iree_status_t loom_value_fact_table_ensure_extension_capacity(
     return iree_ok_status();
   }
 
+  // A transfer worker typically needs just its endpoint references and
+  // layouts. Thousands of independent solutions can be live in one arena.
   iree_host_size_t new_capacity =
-      table->extensions.capacity > 0 ? table->extensions.capacity * 2 : 64;
+      table->extensions.capacity > 0 ? table->extensions.capacity * 2 : 8;
   while (new_capacity < minimum_count) {
     if (new_capacity > SIZE_MAX / 2) {
       return iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
@@ -538,7 +540,7 @@ static iree_status_t loom_value_fact_table_ensure_extension_buckets(
     loom_value_fact_table_t* table, iree_host_size_t minimum_count) {
   iree_host_size_t new_bucket_count = table->extensions.bucket_count;
   if (new_bucket_count == 0) {
-    new_bucket_count = 64;
+    new_bucket_count = 16;
   }
   while (minimum_count > new_bucket_count - new_bucket_count / 4) {
     if (new_bucket_count > SIZE_MAX / 2) {

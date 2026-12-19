@@ -201,7 +201,7 @@ class PipelineRealizationTest : public ::testing::Test {
     const auto* instance = &realization->instances[index].channels;
     EXPECT_TRUE(loom_local_value_domain_is_acquired(&instance->value_domain));
     EXPECT_FALSE(loom_local_value_domain_is_acquired(
-        &realization->workers[index].value_domain));
+        realization->workers[index].value_domain));
     EXPECT_NE(instance->function.op, realization->workers[index].function.op);
     EXPECT_EQ(realization->worker_versions[index]->base.function.op,
               instance->function.op);

@@ -652,7 +652,8 @@ iree_status_t loom_rewriter_try_set_derived_value_name(
 static void loom_rewriter_erase_value_facts(loom_rewriter_t* rewriter,
                                             loom_op_t* op) {
   if (!rewriter->fact_table ||
-      (!rewriter->fact_table->identities.nodes &&
+      (!loom_value_fact_table_has_column(rewriter->fact_table,
+                                         LOOM_VALUE_FACT_COLUMN_IDENTITY) &&
        !rewriter->fact_table->vector_partitions &&
        (!op->region_count || !rewriter->fact_table->regions.cfg_count))) {
     return;

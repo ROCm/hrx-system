@@ -36,7 +36,7 @@ loom_value_set_id_t loom_value_fact_table_select_dependencies_begin(
 
 // Publishes the transitive select-condition summary for each result of |op|.
 // |selector_vtable| supplies selector roles, or is NULL for ordinary ops.
-// Operand summaries, scalar Boolean selector roles, and predicate-list value
+// Operand summaries, nonliteral scalar Boolean selector roles, and predicate
 // references on fact identities contribute to the canonical result set.
 // Loop-carried and CFG block arguments are expression leaves, so numeric
 // feedback does not change these structural summaries during an immutable

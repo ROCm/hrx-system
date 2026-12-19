@@ -1,7 +1,8 @@
 // RUN: emit pipeline-transport @test
 
-// Both workers visit their channel once per iteration. Opposite loop
-// directions and different formal positions bind to the same runtime value.
+// Each pair agrees on a runtime count despite opposite loop directions and
+// different formal positions. Equal bounds do not imply equal counts across
+// calls. The caller supplies disjoint slot ranges in the same buffer.
 func.def @publish(%records: channel<tile<1xi32>>, %count: index) {
   %c0 = index.constant 0 : index
   %step = index.constant 1 : index
@@ -34,17 +35,25 @@ func.def @consume(%count: index, %records: channel<tile<1xi32>>) {
   func.return
 }
 
-pipeline.def public @test() run(%storage: buffer, %length: index) {
+pipeline.def public @test() run(%storage: buffer, %origin: offset, %other_origin: offset, %length: index, %other_length: index) {
   %count = index.assume %length [range(%length, 0, 256), multiple_of(%length, 4)] : index
-  %origin = index.constant 0 : offset
+  %other_count = index.assume %other_length [range(%other_length, 0, 256), multiple_of(%other_length, 4)] : index
   %capacity = index.constant 2 : index
   %slots = buffer.view %storage[%origin] : buffer -> view<2x1xi32>
+  %other_slots = buffer.view %storage[%other_origin] : buffer -> view<2x1xi32>
   %records = channel.bind<fifo> %slots, %capacity : view<2x1xi32>, index -> channel<tile<1xi32>>
+  %other_records = channel.bind<fifo> %other_slots, %capacity : view<2x1xi32>, index -> channel<tile<1xi32>>
   pipeline.strand workers([0], [1], [1]) {
     func.call @publish(%records, %count) : (channel<tile<1xi32>>, index)
   }
   pipeline.strand workers([1], [1], [1]) {
     func.call @consume(%count, %records) : (index, channel<tile<1xi32>>)
+  }
+  pipeline.strand workers([2], [1], [1]) {
+    func.call @publish(%other_records, %other_count) : (channel<tile<1xi32>>, index)
+  }
+  pipeline.strand workers([3], [1], [1]) {
+    func.call @consume(%other_count, %other_records) : (index, channel<tile<1xi32>>)
   }
 }
 
@@ -53,6 +62,10 @@ worker 0: channel_count=%count argument=1 range=[0,256] multiple=4
 worker 0: transport=unproven execution_counts=unknown batches=0 streams=0
 worker 1: channel_count=%count argument=0 range=[0,256] multiple=4
 worker 1: transport=unproven execution_counts=unknown batches=0 streams=0
+worker 2: channel_count=%other_count argument=1 range=[0,256] multiple=4
+worker 2: transport=unproven execution_counts=unknown batches=0 streams=0
+worker 3: channel_count=%other_count argument=0 range=[0,256] multiple=4
+worker 3: transport=unproven execution_counts=unknown batches=0 streams=0
 
 // ====
 

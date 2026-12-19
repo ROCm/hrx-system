@@ -82,13 +82,10 @@ iree_status_t loom_pipeline_arguments_bind(
     *out_valid = true;
     return iree_ok_status();
   }
-  loom_value_fact_table_t* inputs = NULL;
+  loom_value_facts_t* inputs = NULL;
   if (callee_facts) {
-    IREE_RETURN_IF_ERROR(
-        iree_arena_allocate(arena, sizeof(*inputs), (void**)&inputs));
-    IREE_RETURN_IF_ERROR(loom_value_fact_table_initialize(inputs, arena, 0));
-    inputs->context.resolve_type_domain =
-        caller_facts->context.resolve_type_domain;
+    IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
+        arena, formal_count, sizeof(*inputs), (void**)&inputs));
   }
   loom_pipeline_channel_binding_t* channels = NULL;
   loom_pipeline_resource_pool_binding_t* pools = NULL;
@@ -99,11 +96,8 @@ iree_status_t loom_pipeline_arguments_bind(
     const loom_value_facts_t facts =
         loom_value_fact_table_lookup(caller_facts, actuals.values[i]);
     if (inputs) {
-      loom_value_facts_t seed;
       IREE_RETURN_IF_ERROR(loom_value_fact_table_clone_fact_for_type(
-          inputs, caller_facts, module, type, facts, &seed));
-      IREE_RETURN_IF_ERROR(
-          loom_value_fact_table_define(inputs, formals[i], seed));
+          callee_facts, caller_facts, module, type, facts, &inputs[i]));
     }
     if (!loom_value_facts_can_materialize_constant(facts, type) &&
         !loom_type_may_reference_values(type)) {
@@ -168,9 +162,8 @@ iree_status_t loom_pipeline_arguments_bind(
     }
   }
   if (inputs) {
-    IREE_RETURN_IF_ERROR(loom_value_fact_table_seed_values(
-        callee_facts,
-        (loom_value_fact_table_view_t){inputs, formals, formal_count}, module));
+    IREE_RETURN_IF_ERROR(loom_value_fact_table_seed_arguments(
+        callee_facts, formals, inputs, formal_count));
   }
   if (out_arguments->channel_count > 1) {
     qsort(channels, out_arguments->channel_count, sizeof(*channels),

@@ -516,7 +516,7 @@ static uint32_t loom_aie2p_native_ingress_records(
     }
     const loom_view_region_t* local_view;
     loom_view_region_table_try_lookup(
-        &source->asynchronous.movement.view_regions, request->dest.value_id,
+        &source->asynchronous->movement.view_regions, request->dest.value_id,
         &local_view);
     if (local_view->projection_byte_offset.constant != 0) {
       return 1;
@@ -524,8 +524,7 @@ static uint32_t loom_aie2p_native_ingress_records(
     const loom_value_id_t reservation =
         loom_channel_plan_admission(&source->channels, record.value_id);
     if (worker->configuration_records[loom_local_value_domain_ordinal(
-            &source->value_domain, reservation)] !=
-        (uint32_t)copy_byte_offset) {
+            source->value_domain, reservation)] != (uint32_t)copy_byte_offset) {
       return 1;
     }
     const loom_type_t endpoints[] = {request->source.type, request->dest.type};
@@ -633,7 +632,7 @@ static iree_status_t loom_aie2p_native_form_worker_transfers(
       loom_region_entry_block(loom_func_like_body(realization->function));
   const loom_pipeline_worker_t* source = &realization->workers[i];
   loom_aie2p_native_worker_t* worker = &context->workers[i];
-  if (!source->asynchronous.streams) {
+  if (!source->asynchronous->streams) {
     *out_valid = true;
     return iree_ok_status();
   }
@@ -653,7 +652,7 @@ static iree_status_t loom_aie2p_native_form_worker_transfers(
   iree_host_size_t stream_index = 0;
   for (const loom_kernel_async_stream_t* stream =
            configuration ? source->transport.streams[0]
-                         : source->asynchronous.streams;
+                         : source->asynchronous->streams;
        stream;
        stream = configuration ? (++stream_index < source->transport.stream_count
                                      ? source->transport.streams[stream_index]
@@ -688,10 +687,10 @@ static iree_status_t loom_aie2p_native_form_worker_transfers(
       }
       const loom_view_region_t *external_view = NULL, *local_view = NULL;
       loom_view_region_table_try_lookup(
-          &source->asynchronous.movement.view_regions, external->value_id,
+          &source->asynchronous->movement.view_regions, external->value_id,
           &external_view);
       loom_view_region_table_try_lookup(
-          &source->asynchronous.movement.view_regions, local->value_id,
+          &source->asynchronous->movement.view_regions, local->value_id,
           &local_view);
       loom_channel_payload_record_t payload_record = {
           .value_id = LOOM_VALUE_ID_INVALID,
@@ -740,7 +739,7 @@ static iree_status_t loom_aie2p_native_form_worker_transfers(
             &source->channels, payload_record.value_id);
         record_offset =
             worker->configuration_records[loom_local_value_domain_ordinal(
-                &source->value_domain, admission)];
+                source->value_domain, admission)];
         while (source->transport.steps[transport_step].op != request->op) {
           const loom_op_t* op = source->transport.steps[transport_step].op;
           while (completed_groups < stream->group_count &&
@@ -1152,10 +1151,10 @@ iree_status_t loom_aie2p_native_select_transfers(
       continue;
     }
     loom_pipeline_worker_t* source = &realization->workers[i];
-    loom_local_value_domain_restore(&source->value_domain);
+    loom_local_value_domain_restore(source->value_domain);
     status = loom_aie2p_native_form_worker_transfers(context, realization, i,
                                                      &valid);
-    loom_local_value_domain_release(&source->value_domain);
+    loom_local_value_domain_release(source->value_domain);
   }
   IREE_RETURN_IF_ERROR(status);
   if (!valid) {
@@ -1172,7 +1171,7 @@ iree_status_t loom_aie2p_native_select_transfers(
   iree_host_size_t remote_control_count = 0;
   for (iree_host_size_t i = 0; i < realization->invocations.worker_count; ++i) {
     for (const loom_kernel_async_stream_t* stream =
-             realization->workers[i].asynchronous.streams;
+             realization->workers[i].asynchronous->streams;
          stream; stream = stream->next) {
       transfer_count += stream->transfer_count;
     }

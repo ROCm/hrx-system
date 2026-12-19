@@ -273,6 +273,25 @@ static bool loom_channel_plan_collect_membership(
   return true;
 }
 
+static void loom_channel_plan_bind_actions(
+    const loom_channel_plan_t* plan, loom_channel_plan_action_t* actions) {
+  for (iree_host_size_t i = 0; i < plan->action_count; ++i) {
+    loom_channel_plan_action_t* action = &actions[i];
+    if (action->kind == LOOM_CHANNEL_PLAN_ACTION_KIND_CALL) {
+      continue;
+    }
+    loom_op_t* op = action->op;
+    action->channel = loom_channel_plan_channel(
+        plan, action->kind == LOOM_CHANNEL_PLAN_ACTION_KIND_BIND
+                  ? loom_channel_bind_result(op)
+                  : loom_op_operands(op)[0]);
+    action->destination_channel =
+        action->kind == LOOM_CHANNEL_PLAN_ACTION_KIND_COPY
+            ? loom_channel_plan_channel(plan, loom_channel_copy_destination(op))
+            : NULL;
+  }
+}
+
 iree_status_t loom_channel_plan_build(
     const loom_local_value_domain_t* value_domain,
     const loom_channel_plan_binding_t* bindings, iree_host_size_t binding_count,
@@ -387,9 +406,7 @@ iree_status_t loom_channel_plan_build(
 
   block_action_starts[region->block_count] = action_count;
 
-  // Flatten every known identity onto its value before publishing the direct
-  // table. Every representative points to itself, so filling other entries
-  // cannot disturb identities still needed by later values.
+  // Flatten the forwarding forests before assigning the protocol classes.
   for (loom_value_ordinal_t i = 0; i < value_count; ++i) {
     membership.parents[i] = loom_channel_plan_representative(&membership, i);
     membership.admission_parents[i] =
@@ -423,15 +440,26 @@ iree_status_t loom_channel_plan_build(
       membership.admissions[representative] = LOOM_VALUE_ORDINAL_INVALID;
     }
   }
+  // Every representative is the least ordinal in its class. Reuse the
+  // parent array for class numbers and pack the first call's protocols into
+  // the already consumed prefix of channels. Equal protocol pointers alone
+  // never join two classes.
+  loom_value_ordinal_t channel_count = 0;
   for (loom_value_ordinal_t i = 0; i < value_count; ++i) {
     const loom_value_id_t value = value_domain->value_ids[i];
-    const loom_channel_identity_t* channel =
-        membership.channels[membership.parents[i]];
-    membership.channels[i] = channel;
+    const loom_value_ordinal_t root = membership.parents[i];
+    if (root != i) {
+      membership.parents[i] = membership.parents[root];
+    } else if (membership.channels[i]) {
+      membership.parents[i] = channel_count;
+      membership.channels[channel_count++] = membership.channels[i];
+    } else {
+      membership.parents[i] = LOOM_VALUE_ORDINAL_INVALID;
+    }
     const loom_value_ordinal_t admission =
         membership.admissions[membership.admission_parents[i]];
     membership.admissions[i] = admission;
-    if (!channel &&
+    if (membership.parents[i] == LOOM_VALUE_ORDINAL_INVALID &&
         loom_channel_plan_tracks_type(loom_module_value_type(module, value))) {
       *out_rejection = (loom_channel_plan_rejection_t){
           .kind = LOOM_CHANNEL_PLAN_REJECTION_UNBOUND_ACCESS,
@@ -442,7 +470,9 @@ iree_status_t loom_channel_plan_build(
   }
   loom_channel_plan_t plan = {
       .value_domain = value_domain,
+      .memberships = membership.parents,
       .channels = membership.channels,
+      .channel_count = channel_count,
       .admissions = membership.admissions,
       .value_count = value_count,
       .actions = actions,
@@ -451,21 +481,63 @@ iree_status_t loom_channel_plan_build(
       .returns = returns,
       .return_count = return_count,
   };
-  for (iree_host_size_t i = 0; i < action_count; ++i) {
-    if (actions[i].kind == LOOM_CHANNEL_PLAN_ACTION_KIND_CALL) {
-      continue;
-    }
-    loom_op_t* op = actions[i].op;
-    actions[i].channel = loom_channel_plan_channel(
-        &plan, actions[i].kind == LOOM_CHANNEL_PLAN_ACTION_KIND_BIND
-                   ? loom_channel_bind_result(op)
-                   : loom_op_operands(op)[0]);
-    actions[i].destination_channel =
-        actions[i].kind == LOOM_CHANNEL_PLAN_ACTION_KIND_COPY
-            ? loom_channel_plan_channel(&plan,
-                                        loom_channel_copy_destination(op))
-            : NULL;
+  loom_channel_plan_bind_actions(&plan, actions);
+  *out_plan = plan;
+  return iree_ok_status();
+}
+
+iree_status_t loom_channel_plan_rebind(
+    const loom_channel_plan_t* source,
+    const loom_channel_plan_binding_t* bindings, iree_host_size_t binding_count,
+    iree_arena_allocator_t* arena, loom_channel_plan_t* out_plan,
+    loom_channel_plan_rejection_t* out_rejection) {
+  *out_plan = (loom_channel_plan_t){0};
+  *out_rejection = (loom_channel_plan_rejection_t){
+      .value_id = LOOM_VALUE_ID_INVALID,
+  };
+  if (!source->channel_count) {
+    *out_plan = *source;
+    return iree_ok_status();
   }
+  const loom_channel_identity_t** channels = NULL;
+  IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
+      arena, source->channel_count, sizeof(*channels), (void**)&channels));
+  memset(channels, 0, source->channel_count * sizeof(*channels));
+  for (iree_host_size_t i = 0; i < binding_count; ++i) {
+    const loom_channel_plan_binding_t* binding = &bindings[i];
+    const loom_value_ordinal_t slot =
+        source->memberships[loom_local_value_domain_ordinal(
+            source->value_domain, binding->value_id)];
+    if (channels[slot] && channels[slot] != binding->channel) {
+      *out_rejection = (loom_channel_plan_rejection_t){
+          .kind = LOOM_CHANNEL_PLAN_REJECTION_DYNAMIC_CHANNEL,
+          .value_id = binding->value_id,
+      };
+      return iree_ok_status();
+    }
+    channels[slot] = binding->channel;
+  }
+  // The first plan resolved every class. With the same incoming formals,
+  // each remaining class originates at exactly one local channel.bind.
+  for (loom_value_ordinal_t i = 0; i < source->channel_count; ++i) {
+    if (!channels[i]) {
+      loom_channel_identity_t* identity = NULL;
+      IREE_RETURN_IF_ERROR(
+          iree_arena_allocate(arena, sizeof(*identity), (void**)&identity));
+      *identity = *source->channels[i];
+      channels[i] = identity;
+    }
+  }
+  loom_channel_plan_t plan = *source;
+  plan.channels = channels;
+  loom_channel_plan_action_t* actions = NULL;
+  IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
+      arena, source->action_count, sizeof(*actions), (void**)&actions));
+  if (source->action_count) {
+    memcpy(actions, source->actions, source->action_count * sizeof(*actions));
+  }
+  plan.actions = actions;
+  loom_channel_plan_bind_actions(&plan, actions);
   *out_plan = plan;
   return iree_ok_status();
 }

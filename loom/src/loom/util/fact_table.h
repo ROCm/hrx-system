@@ -86,10 +86,25 @@ enum {
   LOOM_VALUE_FACT_MAX_PAGES = (UINT32_MAX >> LOOM_VALUE_FACT_SEGMENT_SHIFT) + 1,
 };
 
+// Independently backed columns of a value-ID page. Each stores 64 entries
+// of its declared type. Scope membership of a column is independent of
+// numeric facts: an identity source can name an otherwise untouched value.
+typedef enum loom_value_fact_column_e {
+  LOOM_VALUE_FACT_COLUMN_IDENTITY,
+  LOOM_VALUE_FACT_COLUMN_EXACT_SCALAR,
+  LOOM_VALUE_FACT_COLUMN_UNIFORM_ELEMENT,
+  LOOM_VALUE_FACT_COLUMN_STATIC_LANE,
+  LOOM_VALUE_FACT_COLUMN_UNIFORM_SCALE,
+  LOOM_VALUE_FACT_COLUMN_CONTEXTUAL_QUERY,
+  LOOM_VALUE_FACT_COLUMN_COUNT,
+} loom_value_fact_column_t;
+
 // Scope membership and replay state for a reserved or published value-ID page.
 typedef struct loom_value_fact_segment_t {
   // One-based absolute number of the next allocated page. Zero ends the list.
   uint32_t next_allocated_page;
+  // Bit per column initialized in this scope. Reset together at retirement.
+  uint32_t active_columns;
   // Scope membership for entries in this segment.
   uint64_t touched_bits;
   // First value ID of the next touched segment, or INVALID at the tail.
@@ -99,6 +114,8 @@ typedef struct loom_value_fact_segment_t {
   uint32_t numeric_endpoint_bits;
   // Transient publication generations while iterative replay is active.
   uint32_t* replay_generations;
+  // Reusable arrays. An inactive column may contain stale scope pointers.
+  void* columns[LOOM_VALUE_FACT_COLUMN_COUNT];
 } loom_value_fact_segment_t;
 
 // Auxiliary publications can own replay state before numeric facts exist.
@@ -278,12 +295,16 @@ struct loom_value_fact_table_t {
   // entry arguments and opaque results consult these on every solve instead
   // of retaining constraints accumulated in their derived rows.
   struct {
-    // Borrowed source whose selected facts outlive this populated scope.
+    // Source for same-ID imports, including their identities and origins.
     const loom_value_fact_table_t* table;
-    // Transient bitmap selecting source entries by module-local value ID.
+    // Alternatively, this scope's typed inputs in entry argument order.
+    const loom_value_facts_t* arguments;
+    // Transient membership bitmap spanning only the selected ID range.
     uint64_t* selected_bits;
+    // Module-local word containing the lowest selected ID.
+    uint32_t first_word;
     // Number of allocated words in selected_bits.
-    iree_host_size_t word_count;
+    uint32_t word_count;
   } seeds;
 
   // The current numeric solve is replaying a completed traversal without IR
@@ -311,17 +332,8 @@ struct loom_value_fact_table_t {
   // Structured region entries with visible projected integer relations.
   uint32_t condition_integer_projection_count;
 
-  // Canonical SSA identities retained while computing value facts. Only
-  // declared identity operations populate this map; numeric equality does not.
-  struct {
-    // Publication tokens indexed relative to range.first_value_id. NULL
-    // leaves the value its own identity.
-    loom_value_fact_identity_t** entries;
-    // Value-ID range covered by the direct entries.
-    loom_value_fact_range_t range;
-    // Scope-owned tokens, released with the transient arena after clearing.
-    loom_value_fact_identity_t* nodes;
-  } identities;
+  // Union of active page columns. Unused families skip the directory lookup.
+  uint32_t active_columns;
 
   // Signed relations carried by scoped SSA aliases, including sparse interior
   // literal exclusions that scalar interval facts cannot represent. All
@@ -375,26 +387,8 @@ struct loom_value_fact_table_t {
     iree_host_size_t bucket_count;
   } extensions;
 
-  // Uniform-element materialization origins keyed by aggregate value ID. An
-  // entry with scalar_value_id == LOOM_VALUE_ID_INVALID has no known origin.
-  struct {
-    // Origin entries indexed relative to range.first_value_id.
-    loom_value_fact_uniform_element_origin_t* entries;
-    // Value-ID range covered by the direct entries.
-    loom_value_fact_range_t range;
-  } uniform_element_origins;
-
-  // Static logical-lane origins keyed by aggregate value ID. An entry with
-  // source_value_id == LOOM_VALUE_ID_INVALID has no known lane origin.
-  struct {
-    // Origin entries indexed relative to range.first_value_id.
-    loom_value_fact_static_lane_origin_t* entries;
-    // Value-ID range covered by the direct entries.
-    loom_value_fact_range_t range;
-  } static_lane_origins;
-
   // Exact logical-lane value origins keyed by aggregate value ID. This is
-  // separate from static_lane_origins because provenance may cross a lossy
+  // separate from static lane origins because provenance may cross a lossy
   // conversion while the nearest exact numeric origin stops at that
   // conversion. Sparse storage makes the cost proportional to known exact
   // origins instead of the highest module-wide value ID.
@@ -407,39 +401,12 @@ struct loom_value_fact_table_t {
     iree_host_size_t capacity;
   } exact_lane_origins;
 
-  // Exact scalar numeric origins keyed by result value ID. Direct entries are
-  // allocated lazily when a function first publishes a preserving conversion.
+  // Contextual query columns hold one-based indexes into these descriptors.
   struct {
-    // Source value IDs indexed relative to range.first_value_id.
-    loom_value_id_t* entries;
-    // Value-ID range covered by the direct entries.
-    loom_value_fact_range_t range;
-  } exact_scalar_origins;
-
-  // Uniform scalar-scale origins keyed by aggregate value ID. An entry with
-  // source_value_id == LOOM_VALUE_ID_INVALID has no known scaled origin.
-  struct {
-    // Origin entries indexed relative to range.first_value_id.
-    loom_value_fact_uniform_scale_origin_t* entries;
-    // Value-ID range covered by the direct entries.
-    loom_value_fact_range_t range;
-  } uniform_scale_origins;
-
-  // Contextual query origins keyed by SSA value ID. Dense entries contain
-  // one-based indexes into the sparse origin array and are allocated only when
-  // a function materializes at least one contextual query.
-  struct {
-    // One-based descriptor indexes relative to range.first_value_id; zero
-    // is absent.
-    uint32_t* entries;
-    // Value-ID range covered by the direct entries.
-    loom_value_fact_range_t range;
-    // SSA value IDs with origins defined in the current populated scope.
-    loom_value_id_t* touched_values;
-    // Number of populated entries in touched_values.
-    iree_host_size_t touched_count;
-    // Allocated touched_values entry count.
-    iree_host_size_t touched_capacity;
+    // SSA anchors in descriptor order for target-condition evaluation.
+    loom_value_id_t* value_ids;
+    // Allocated anchor count, retained independently across failed growth.
+    iree_host_size_t value_capacity;
     // One descriptor per retained value; ANY marks a withdrawn proof.
     loom_value_fact_contextual_query_origin_t* origins;
     // Number of populated sparse origins in the current scope.
@@ -645,6 +612,43 @@ static inline loom_value_fact_page_t loom_value_fact_table_find_page(
   const uint32_t index =
       (value_id >> LOOM_VALUE_FACT_SEGMENT_SHIFT) - table->first_page;
   return index < table->page_count ? table->segments[index] : 0;
+}
+
+// Returns whether the scope has used this family of auxiliary facts.
+static inline bool loom_value_fact_table_has_column(
+    const loom_value_fact_table_t* table, loom_value_fact_column_t column) {
+  return (table->active_columns & (1u << column)) != 0;
+}
+
+// Column storage is stable even when a header-only page gains numeric
+// entries. Access entries only while the column is active in this scope.
+static inline void* loom_value_fact_table_find_column(
+    const loom_value_fact_table_t* table, loom_value_id_t value_id,
+    loom_value_fact_column_t column) {
+  if (!loom_value_fact_table_has_column(table, column)) {
+    return NULL;
+  }
+  const loom_value_fact_segment_t* segment = loom_value_fact_page_state(
+      loom_value_fact_table_find_page(table, value_id));
+  return segment && (segment->active_columns & (1u << column))
+             ? segment->columns[column]
+             : NULL;
+}
+
+// Materializes one column for the value's page. Origin publications retain
+// scope membership. Identity sources leave numeric membership unchanged.
+iree_status_t loom_value_fact_table_acquire_column(
+    loom_value_fact_table_t* table, loom_value_id_t value_id,
+    loom_value_fact_column_t column, void** out_entries);
+
+// Publication token before representative redirection. Only declared
+// identity operations publish tokens. Equal numeric facts are independent.
+static inline loom_value_fact_identity_t* loom_value_fact_identity_lookup(
+    const loom_value_fact_table_t* table, loom_value_id_t value_id) {
+  loom_value_fact_identity_t* const* entries =
+      (loom_value_fact_identity_t* const*)loom_value_fact_table_find_column(
+          table, value_id, LOOM_VALUE_FACT_COLUMN_IDENTITY);
+  return entries ? entries[value_id & LOOM_VALUE_FACT_SEGMENT_MASK] : NULL;
 }
 
 // Returns a stable numeric slot, or NULL when the page has no numeric storage.
@@ -927,13 +931,11 @@ static inline bool loom_value_fact_table_has_result_type_kind(
 static inline loom_value_id_t loom_value_fact_table_query_identity(
     const loom_value_fact_table_t* table, loom_value_id_t value_id) {
   loom_value_fact_table_record_read(table, value_id);
-  if (!table ||
-      !loom_value_fact_range_contains(table->identities.range, value_id)) {
+  if (!table) {
     return value_id;
   }
   loom_value_fact_identity_t* identity =
-      table->identities.entries[loom_value_fact_range_offset(
-          table->identities.range, value_id)];
+      loom_value_fact_identity_lookup(table, value_id);
   if (!identity) {
     return value_id;
   }
@@ -948,13 +950,17 @@ static inline loom_value_id_t loom_value_fact_table_query_identity(
 static inline loom_value_id_t loom_value_fact_table_query_numeric_identity(
     const loom_value_fact_table_t* table, loom_value_id_t value_id) {
   value_id = loom_value_fact_table_query_identity(table, value_id);
-  if (!table || !loom_value_fact_range_contains(
-                    table->exact_scalar_origins.range, value_id)) {
+  if (!table) {
+    return value_id;
+  }
+  const loom_value_id_t* entries =
+      (const loom_value_id_t*)loom_value_fact_table_find_column(
+          table, value_id, LOOM_VALUE_FACT_COLUMN_EXACT_SCALAR);
+  if (!entries) {
     return value_id;
   }
   const loom_value_id_t source =
-      table->exact_scalar_origins.entries[loom_value_fact_range_offset(
-          table->exact_scalar_origins.range, value_id)];
+      entries[value_id & LOOM_VALUE_FACT_SEGMENT_MASK];
   return source == LOOM_VALUE_ID_INVALID
              ? value_id
              : loom_value_fact_table_query_identity(table, source);
@@ -1022,14 +1028,22 @@ iree_status_t loom_value_fact_table_seed_values(
     loom_value_fact_table_t* target, loom_value_fact_table_view_t source,
     const loom_module_t* module);
 
+// Seeds an immutable callee entry with already imported argument facts.
+// |arguments| shares |table|'s extension IDs and remains valid in formal
+// argument order until the scope is cleared. SSA identities and predicates
+// in the caller's namespace do not cross this boundary.
+iree_status_t loom_value_fact_table_seed_arguments(
+    loom_value_fact_table_t* table, const loom_value_id_t* formals,
+    const loom_value_facts_t* arguments, uint16_t count);
+
 // Returns whether an enclosing analysis supplies the value's complete input
 // facts. A supplied full domain is distinct from an unseeded input whose native
 // domain still has to be established by the local entry owner.
 static inline bool loom_value_fact_table_has_seed(
     const loom_value_fact_table_t* table, loom_value_id_t value) {
-  return value / 64 < table->seeds.word_count &&
-         (table->seeds.selected_bits[value / 64] &
-          (UINT64_C(1) << (value % 64))) != 0;
+  const uint32_t word = value / 64 - table->seeds.first_word;
+  return word < table->seeds.word_count && (table->seeds.selected_bits[word] &
+                                            (UINT64_C(1) << (value % 64))) != 0;
 }
 
 // Propagates SSA identities and retained materialization and contextual origins
@@ -1129,7 +1143,7 @@ iree_status_t loom_value_fact_table_define_results(
 // producer-established domains. Offset and fixed-width parameters retain their
 // source domains. Independent entry arguments are rebuilt from immutable
 // imported inputs, declaration projections, and current IR contracts on each
-// solve. External argument facts must be supplied with seed_values; define and
+// solve. Use seed_values or seed_arguments for external inputs. define and
 // clone_values publish derived facts that inference may replace.
 iree_status_t loom_value_fact_table_compute_region(
     loom_value_fact_table_t* table, const loom_module_t* module,

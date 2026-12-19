@@ -401,14 +401,14 @@ TEST_F(PipelineConstructionTest, CapturesKeepProtocolAndStorageSeparate) {
   const size_t child_begin = 2 * resources.strand_count;
   loom_pipeline_worker_scope_t scope;
   IREE_ASSERT_OK(loom_pipeline_worker_scope_initialize(
-      module_, &arena_, child_begin + 2, &scope));
+      module_, &arena_, child_begin + 2, nullptr, &scope));
   const loom_pipeline_resources_t* occurrences[] = {&resources, &repeated};
   for (size_t occurrence = 0; occurrence < 2; ++occurrence) {
     const size_t first = occurrence * resources.strand_count;
     workers[occurrence] = &scope.workers[first];
-    IREE_ASSERT_OK(loom_pipeline_workers_build(
-        &scope, first, occurrences[occurrence], &facts, nullptr, 0, nullptr,
-        nullptr, {}, &valid));
+    IREE_ASSERT_OK(
+        loom_pipeline_workers_build(&scope, first, occurrences[occurrence],
+                                    &facts, nullptr, 0, nullptr, {}, &valid));
     ASSERT_TRUE(valid);
   }
   const auto* worker_arguments =
@@ -417,6 +417,9 @@ TEST_F(PipelineConstructionTest, CapturesKeepProtocolAndStorageSeparate) {
     for (size_t i : {1u, 0u}) {
       auto& selected = workers[occurrence][i];
       EXPECT_EQ(selected.facts, workers[0][0].facts);
+      EXPECT_EQ(selected.value_domain, workers[0][0].value_domain);
+      EXPECT_EQ(selected.channels.memberships,
+                workers[0][0].channels.memberships);
       EXPECT_EQ(selected.function.op, worker);
       EXPECT_EQ(selected.axes, selected.source->axes);
       EXPECT_EQ(selected.rank, selected.source->rank);
@@ -445,8 +448,8 @@ TEST_F(PipelineConstructionTest, CapturesKeepProtocolAndStorageSeparate) {
       EXPECT_EQ(batch.copies[0].executions, 1u);
       EXPECT_EQ(batch.copies[0].scope, LOOM_CFG_LOOP_NEST_NONE);
       ASSERT_NE(selected.graph, nullptr);
-      EXPECT_FALSE(loom_local_value_domain_is_acquired(&selected.value_domain));
-      loom_local_value_domain_restore(&selected.value_domain);
+      EXPECT_FALSE(loom_local_value_domain_is_acquired(selected.value_domain));
+      loom_local_value_domain_restore(selected.value_domain);
       for (size_t argument = 0; argument < 2; ++argument) {
         const auto* channel = loom_pipeline_resources_lookup_channel(
             occurrences[occurrence], channels[argument ? 1 - i : i]);
@@ -471,7 +474,7 @@ TEST_F(PipelineConstructionTest, CapturesKeepProtocolAndStorageSeparate) {
                 &selected.bindings[0].channel->identity);
       EXPECT_EQ(selected.channels.actions[2].destination_channel,
                 &selected.bindings[1].channel->identity);
-      loom_local_value_domain_release(&selected.value_domain);
+      loom_local_value_domain_release(selected.value_domain);
     }
   }
 
@@ -511,7 +514,7 @@ TEST_F(PipelineConstructionTest, CapturesKeepProtocolAndStorageSeparate) {
     const size_t ordinal = child_begin + occurrence;
     IREE_ASSERT_OK(loom_pipeline_workers_build(
         &scope, ordinal, &child_resources, &child_facts, arguments.channels,
-        arguments.channel_count, nullptr, nullptr, {}, &valid));
+        arguments.channel_count, nullptr, {}, &valid));
     ASSERT_TRUE(valid);
     const auto& selected = scope.workers[ordinal];
     EXPECT_EQ(selected.facts, workers[0][0].facts);
@@ -566,7 +569,7 @@ TEST_F(PipelineConstructionTest, CapturesKeepProtocolAndStorageSeparate) {
     const auto* entry =
         loom_region_entry_block(loom_func_like_body(instances[i]));
     EXPECT_NE(entry->arg_ids[0], worker_arguments[0]);
-    loom_local_value_domain_restore(&selected.value_domain);
+    loom_local_value_domain_restore(selected.value_domain);
     EXPECT_EQ(
         loom_channel_plan_channel(&selected.channels, entry->arg_ids[0]),
         &loom_pipeline_resources_lookup_channel(&resources, channels[i % 2])
@@ -576,7 +579,7 @@ TEST_F(PipelineConstructionTest, CapturesKeepProtocolAndStorageSeparate) {
     EXPECT_NE(selected.channels.actions[0].op, accept);
     EXPECT_EQ(selected.transport.cohorts[0].admission,
               &selected.channels.actions[0]);
-    loom_local_value_domain_release(&selected.value_domain);
+    loom_local_value_domain_release(selected.value_domain);
   }
   EXPECT_EQ(loom_channel_accept_channel(accept), worker_arguments[0]);
   loom_pipeline_invocations_t repeated_invocations;

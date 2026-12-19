@@ -126,11 +126,11 @@ class PipelineControlTest : public ::testing::Test {
         continue;
       }
       auto* source = &realization_.workers[i];
-      loom_local_value_domain_restore(&source->value_domain);
+      loom_local_value_domain_restore(source->value_domain);
       IREE_ASSERT_OK(loom_pipeline_worker_materialization_clone(
           &rewriter_, source, Symbol(i ? "second_work" : "first_work"),
           &instances_[i]));
-      loom_local_value_domain_release(&source->value_domain);
+      loom_local_value_domain_release(source->value_domain);
     }
     loom_pipeline_execution_conflict_t conflict;
     IREE_ASSERT_OK(loom_pipeline_execution_build(&realization_.invocations,

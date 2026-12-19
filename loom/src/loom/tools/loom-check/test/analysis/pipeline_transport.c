@@ -180,7 +180,7 @@ static iree_status_t loom_check_test_pipeline_transport_print(
       transport->cohort_count ? "channel-copy"
       : transport->count      ? "borrowed-movement"
                               : "unproven",
-      worker->block_execution_counts ? "exact" : "unknown",
+      loom_pipeline_worker_exact_counts(worker) ? "exact" : "unknown",
       transport->batch_count, transport->stream_count));
   if (transport->batch_count > 1) {
     IREE_RETURN_IF_ERROR(iree_string_builder_append_format(
@@ -273,11 +273,17 @@ static iree_status_t loom_check_test_pipeline_transport_print(
     for (iree_host_size_t i = 0; i < transport->count; ++i) {
       const loom_pipeline_transport_step_t* step = &transport->steps[i];
       const iree_string_view_t name = loom_op_name(module, step->op);
-      const uint64_t executions =
-          worker->block_execution_counts[step->op->parent_block->region_index];
+      // A transport without channel actions has only straight-line steps.
+      const uint16_t block = step->op->parent_block->region_index;
+      const uint64_t executions = worker->block_execution_bounds
+                                      ? worker->block_execution_bounds[block]
+                                      : 1;
+      const bool exact =
+          !worker->block_execution_bounds ||
+          loom_cfg_execution_count_is_exact(&worker->execution_counts, block);
       IREE_RETURN_IF_ERROR(iree_string_builder_append_format(
-          output, "    %.*s: executions=%" PRIu64 " scope=", (int)name.size,
-          name.data, executions));
+          output, "    %.*s: %s=%" PRIu64 " scope=", (int)name.size, name.data,
+          exact ? "executions" : "max_executions", executions));
       if (step->scope == LOOM_CFG_LOOP_NEST_NONE) {
         IREE_RETURN_IF_ERROR(
             iree_string_builder_append_cstring(output, "none\n"));
@@ -444,7 +450,7 @@ static iree_status_t loom_check_test_pipeline_invocation_print(
           worker->transport.sources_stable ? "yes" : "no"));
     }
     for (const loom_kernel_async_stream_t* stream =
-             worker->asynchronous.streams;
+             worker->asynchronous->streams;
          stream; stream = stream->next) {
       for (iree_host_size_t g = 0; g < stream->group_count; ++g) {
         const loom_kernel_async_group_t* group = &stream->groups[g];
@@ -711,9 +717,9 @@ static iree_status_t loom_check_test_pipeline_transport_execute(
   }
   loom_pipeline_worker_scope_t scope;
   IREE_RETURN_IF_ERROR(loom_pipeline_worker_scope_initialize(
-      module, arena, resources.strand_count, &scope));
+      module, arena, resources.strand_count, NULL, &scope));
   IREE_RETURN_IF_ERROR(loom_pipeline_workers_build(
-      &scope, 0, &resources, &facts, NULL, 0, NULL, NULL, emitter, &valid));
+      &scope, 0, &resources, &facts, NULL, 0, NULL, emitter, &valid));
   if (!valid) {
     return iree_ok_status();
   }
