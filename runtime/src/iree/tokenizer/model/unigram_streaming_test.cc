@@ -117,6 +117,19 @@ TEST(UnigramStreamingTest, AmbiguousPathsSurviveInputReclamation) {
   }
 }
 
+TEST(UnigramStreamingTest, LongestPieceWrapsFrontierAcrossSplitScalars) {
+  ScopedVocabBuilder builder;
+  builder.AddTokenWithScore(0, "<unk>", 0.0);
+  builder.AddTokenWithScore(1, "é猫", -1.0);
+  ScopedVocab vocab(builder.Build());
+  iree_tokenizer_model_t* raw_model = nullptr;
+  IREE_ASSERT_OK(iree_tokenizer_unigram_model_allocate(
+      vocab.get(), 0, -11.0, 0, iree_allocator_system(), &raw_model));
+  ScopedModel model(raw_model);
+  ExpectStream(model.get(), "é猫é猫é猫", {1, 1, 1}, {{0, 5}, {5, 10}, {10, 15}},
+               /*input_width=*/1, /*credit=*/1, /*ambiguous=*/false);
+}
+
 TEST(UnigramStreamingTest, UnknownExpansionRetainsWholePieceSpans) {
   for (bool complete_bytes : {false, true}) {
     ScopedVocabBuilder builder;

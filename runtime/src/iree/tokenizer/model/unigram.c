@@ -88,14 +88,15 @@ typedef struct iree_tokenizer_unigram_state_t {
   uint32_t free_head;
   // Last published path node; owns all surviving future paths.
   uint32_t root;
+  // Ring slot for the next scalar. Slots span 0 through the largest
+  // vocabulary spelling length (uint16_t), with room for one UTF-8 scalar.
+  uint16_t frontier_slot;
   // Whether a segment still owns input, paths, or output.
   bool active;
   // Whether the final frontier owner has been retired at the segment boundary.
   bool ended;
   // Next logical input byte not yet processed or copied into suffix storage.
   iree_host_size_t input_position;
-  // Logical position of the next Unicode scalar to process.
-  iree_host_size_t position;
   // First accepted byte not yet reported through state_reclaim.
   iree_host_size_t reclaim_position;
   // Start of retained suffix bytes in the bounded inline suffix allocation.
@@ -159,7 +160,6 @@ static void iree_tokenizer_unigram_state_reset(
   state->active = false;
   state->ended = false;
   state->input_position = 0;
-  state->position = 0;
   state->reclaim_position = 0;
   state->suffix_start = 0;
   state->suffix_length = 0;
@@ -208,13 +208,11 @@ static void iree_tokenizer_unigram_begin(iree_tokenizer_unigram_state_t* state,
       .token_id = IREE_TOKENIZER_TOKEN_ID_INVALID,
       .active = true,
   };
-  iree_tokenizer_unigram_frontier(
-      state)[position %
-             iree_tokenizer_unigram_model(state)->frontier_capacity] = 0;
+  state->frontier_slot = 0;
+  iree_tokenizer_unigram_frontier(state)[0] = 0;
   state->active = true;
   state->ended = false;
   state->input_position = position;
-  state->position = position;
   state->reclaim_position = position;
 }
 
@@ -274,16 +272,25 @@ static void iree_tokenizer_unigram_retire(iree_tokenizer_unigram_state_t* state,
   }
 }
 
+// Each edge spans at most the lookahead, one less than the ring capacity.
+// Only the path nodes need absolute positions.
+static inline iree_host_size_t iree_tokenizer_unigram_next_slot(
+    const iree_tokenizer_unigram_state_t* state, iree_host_size_t length) {
+  iree_host_size_t capacity =
+      iree_tokenizer_unigram_model(state)->frontier_capacity;
+  iree_host_size_t slot = state->frontier_slot + length;
+  return slot < capacity ? slot : slot - capacity;
+}
+
 // Only unprocessed destinations can change predecessor. They have no children
 // yet; updating one cannot invalidate a path already used by another start.
 static iree_status_t iree_tokenizer_unigram_edge(
     iree_tokenizer_unigram_state_t* state, uint32_t parent,
-    iree_host_size_t end, iree_tokenizer_token_id_t token_id, double score,
+    iree_host_size_t length, iree_tokenizer_token_id_t token_id, double score,
     const uint8_t* unknown_bytes, uint8_t unknown_length) {
-  const iree_tokenizer_unigram_model_t* model =
-      iree_tokenizer_unigram_model(state);
-  uint32_t* slot =
-      &iree_tokenizer_unigram_frontier(state)[end % model->frontier_capacity];
+  iree_host_size_t destination =
+      iree_tokenizer_unigram_next_slot(state, length);
+  uint32_t* slot = &iree_tokenizer_unigram_frontier(state)[destination];
   double candidate = state->nodes[parent].score + score;
   uint32_t index = *slot;
   if (index != IREE_TOKENIZER_UNIGRAM_NO_NODE &&
@@ -294,7 +301,7 @@ static iree_status_t iree_tokenizer_unigram_edge(
     return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
                             "Unigram encountered unknown input without an "
                             "unknown token at byte %" PRIhsz,
-                            state->position);
+                            state->nodes[parent].end);
   }
   uint32_t previous = IREE_TOKENIZER_UNIGRAM_NO_NODE;
   if (index == IREE_TOKENIZER_UNIGRAM_NO_NODE) {
@@ -306,7 +313,7 @@ static iree_status_t iree_tokenizer_unigram_edge(
   }
   state->nodes[index] = (iree_tokenizer_unigram_node_t){
       .score = candidate,
-      .end = end,
+      .end = state->nodes[parent].end + length,
       .parent = parent,
       .token_id = token_id,
       .unknown_length = unknown_length,
@@ -330,27 +337,31 @@ static iree_status_t iree_tokenizer_unigram_step(
     iree_string_view_t second, iree_host_size_t* out_width) {
   const iree_tokenizer_unigram_model_t* model =
       iree_tokenizer_unigram_model(state);
-  uint8_t bytes[IREE_UNICODE_UTF8_MAX_BYTE_LENGTH];
-  iree_host_size_t width =
-      iree_unicode_utf8_sequence_length((uint8_t)first.data[0]);
-  iree_host_size_t prefix = iree_min(width, first.size);
-  memcpy(bytes, first.data, prefix);
-  if (width > first.size + second.size) {
-    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                            "Unigram input ends inside UTF-8 at byte %" PRIhsz,
-                            state->position);
-  }
-  if (prefix < width) {
-    memcpy(bytes + prefix, second.data, width - prefix);
-  }
-  if (!iree_unicode_utf8_is_valid_sequence(bytes, width)) {
-    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                            "Unigram input is not UTF-8 at byte %" PRIhsz,
-                            state->position);
-  }
   uint32_t* frontier = iree_tokenizer_unigram_frontier(state);
-  iree_host_size_t slot = state->position % model->frontier_capacity;
+  iree_host_size_t slot = state->frontier_slot;
   uint32_t parent = frontier[slot];
+  const uint8_t* bytes = (const uint8_t*)first.data;
+  uint8_t joined[IREE_UNICODE_UTF8_MAX_BYTE_LENGTH];
+  iree_host_size_t width = 1;
+  if (bytes[0] >= 0x80) {
+    width = iree_unicode_utf8_sequence_length(bytes[0]);
+    if (width > first.size) {
+      if (width - first.size > second.size) {
+        return iree_make_status(
+            IREE_STATUS_INVALID_ARGUMENT,
+            "Unigram input ends inside UTF-8 at byte %" PRIhsz,
+            state->nodes[parent].end);
+      }
+      memcpy(joined, first.data, first.size);
+      memcpy(joined + first.size, second.data, width - first.size);
+      bytes = joined;
+    }
+    if (!iree_unicode_utf8_is_valid_sequence(bytes, width)) {
+      return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                              "Unigram input is not UTF-8 at byte %" PRIhsz,
+                              state->nodes[parent].end);
+    }
+  }
   iree_tokenizer_trie_cursor_t cursor;
   iree_tokenizer_trie_cursor_reset(&cursor, model->trie);
   bool has_scalar = false;
@@ -371,7 +382,7 @@ static iree_status_t iree_tokenizer_unigram_step(
       if (token_id >= 0) {
         iree_host_size_t length = iree_tokenizer_trie_cursor_depth(&cursor);
         status = iree_tokenizer_unigram_edge(
-            state, parent, state->position + length, token_id,
+            state, parent, length, token_id,
             iree_tokenizer_vocab_token_score(model->vocab, token_id), NULL, 0);
         has_scalar |= length == width;
       }
@@ -379,14 +390,15 @@ static iree_status_t iree_tokenizer_unigram_step(
   }
   if (iree_status_is_ok(status) && !has_scalar) {
     status = iree_tokenizer_unigram_edge(
-        state, parent, state->position + width, model->unknown_id,
-        model->unknown_score, bytes, (uint8_t)width);
+        state, parent, width, model->unknown_id, model->unknown_score, bytes,
+        (uint8_t)width);
   }
   if (iree_status_is_ok(status)) {
     frontier[slot] = IREE_TOKENIZER_UNIGRAM_NO_NODE;
     state->nodes[parent].active = false;
     iree_tokenizer_unigram_retire(state, parent);
-    state->position += width;
+    state->frontier_slot =
+        (uint16_t)iree_tokenizer_unigram_next_slot(state, width);
     *out_width = width;
   }
   return status;
@@ -503,22 +515,21 @@ static iree_status_t iree_tokenizer_unigram_publish(
       iree_tokenizer_unigram_close_unknown(state);
       continue;
     }
-    iree_string_view_t piece =
-        node->unknown_length
-            ? iree_make_string_view((const char*)node->unknown_bytes,
-                                    node->unknown_length)
-            : iree_tokenizer_vocab_token_text(model->vocab, node->token_id);
     if (unknown) {
-      status = iree_tokenizer_unigram_append_unknown(state, piece,
-                                                     node->end - piece.size);
+      iree_string_view_t piece =
+          node->unknown_length
+              ? iree_make_string_view((const char*)node->unknown_bytes,
+                                      node->unknown_length)
+              : iree_tokenizer_vocab_token_text(model->vocab, node->token_id);
+      status = iree_tokenizer_unigram_append_unknown(state, piece, root->end);
       if (iree_status_is_ok(status) &&
           iree_any_bit_set(model->flags,
                            IREE_TOKENIZER_UNIGRAM_FLAG_NO_FUSE_UNK)) {
         iree_tokenizer_unigram_close_unknown(state);
       }
     } else {
-      iree_tokenizer_unigram_emit(output, count, node->token_id,
-                                  node->end - piece.size, node->end);
+      iree_tokenizer_unigram_emit(output, count, node->token_id, root->end,
+                                  node->end);
     }
     if (iree_status_is_ok(status)) {
       uint32_t previous = state->root;
@@ -556,8 +567,7 @@ static void iree_tokenizer_unigram_end_input(
   if (state->ended) {
     return;
   }
-  iree_host_size_t slot =
-      state->position % iree_tokenizer_unigram_model(state)->frontier_capacity;
+  iree_host_size_t slot = state->frontier_slot;
   uint32_t terminal = iree_tokenizer_unigram_frontier(state)[slot];
   iree_tokenizer_unigram_frontier(state)[slot] = IREE_TOKENIZER_UNIGRAM_NO_NODE;
   state->nodes[terminal].active = false;
