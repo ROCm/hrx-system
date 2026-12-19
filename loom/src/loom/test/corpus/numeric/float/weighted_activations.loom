@@ -1,7 +1,6 @@
-// Weighted activations must retain a negative tail even when the sigmoid
-// alone underflows, and preserve the signed zero and infinity limits. The VM
-// oracle uses the independent stable host mappings. Inputs cross the runtime
-// function boundary before either scalar or packet evaluation.
+// Weighted activations retain normal results even when sigmoid alone
+// underflows. Check scalar and vector operations against wider arithmetic
+// or independently rounded values, including signed zeros and infinities.
 
 func.def @weighted_inputs(%input: buffer) {
   %origin = index.constant 0 : offset
@@ -35,9 +34,10 @@ func.def @weighted_reference(%input: buffer, %output: buffer) {
 }
 
 func.def @weighted_approximate(%input: buffer, %output: buffer) {
+  %arguments, %destination = buffer.assume.noalias %input, %output : buffer, buffer
   %origin = index.constant 0 : offset
-  %source = buffer.view %input[%origin] : buffer -> view<32xf32>
-  %results = buffer.view %output[%origin] : buffer -> view<6x32xf32>
+  %source = buffer.view %arguments[%origin] : buffer -> view<32xf32>
+  %results = buffer.view %destination[%origin] : buffer -> view<6x32xf32>
   %loaded = vector.load %source[0] : view<32xf32> -> vector<32xf32>
   %silu = vector.siluf<afn> %loaded : vector<32xf32>
   vector.store %silu, %results[0, 0] : vector<32xf32>, view<6x32xf32>
@@ -89,9 +89,10 @@ check.scenario @weighted_approximate_values {
 }
 
 func.def @weighted_ordinary(%input: buffer, %output: buffer) {
+  %arguments, %destination = buffer.assume.noalias %input, %output : buffer, buffer
   %origin = index.constant 0 : offset
-  %source = buffer.view %input[%origin] : buffer -> view<32xf32>
-  %results = buffer.view %output[%origin] : buffer -> view<6x32xf32>
+  %source = buffer.view %arguments[%origin] : buffer -> view<32xf32>
+  %results = buffer.view %destination[%origin] : buffer -> view<6x32xf32>
   %loaded = vector.load %source[0] : view<32xf32> -> vector<32xf32>
   %silu = vector.siluf %loaded : vector<32xf32>
   vector.store %silu, %results[0, 0] : vector<32xf32>, view<6x32xf32>
@@ -144,7 +145,8 @@ check.scenario @weighted_ordinary_values {
   check.return
 }
 
-// Narrow rounding includes the BF16 midpoint below its minimum normal:
+// Each narrow reference evaluates the rounded input with directed MPFR
+// intervals. At the BF16 midpoint the F32 intermediate is exactly x/2:
 // +/-0x1.fep-126 divided by two rounds to a normal BF16 result. Flushing the
 // intermediate F32 subnormal would incorrectly erase that normal result.
 func.def @weighted_narrow_inputs(%input: buffer) {
@@ -156,9 +158,10 @@ func.def @weighted_narrow_inputs(%input: buffer) {
 }
 
 func.def @weighted_f8e4m3(%input: buffer, %output: buffer) {
+  %arguments, %destination = buffer.assume.noalias %input, %output : buffer, buffer
   %origin = index.constant 0 : offset
-  %source = buffer.view %input[%origin] : buffer -> view<16xf32>
-  %results = buffer.view %output[%origin] : buffer -> view<6x16xf8E4M3>
+  %source = buffer.view %arguments[%origin] : buffer -> view<16xf32>
+  %results = buffer.view %destination[%origin] : buffer -> view<6x16xf8E4M3>
   %loaded = vector.load %source[0] : view<16xf32> -> vector<16xf32>
   %lanes = vector.fptrunc %loaded : vector<16xf32> to vector<16xf8E4M3>
   %silu = vector.siluf<afn> %lanes : vector<16xf8E4M3>
@@ -183,12 +186,27 @@ func.def @weighted_f8e4m3(%input: buffer, %output: buffer) {
   func.return
 }
 
+func.def @weighted_f8e4m3_reference(%input: buffer, %output: buffer) {
+  %origin = index.constant 0 : offset
+  %results = buffer.view %output[%origin] : buffer -> view<6x16xf8E4M3>
+  %silu = vector.constantf [-0.0, 0.0, -0.0, 448.0, -0.0, 0.0, -0.0, 0.0, -0.0, -0.001953125, -0.015625, -0.28125, 0.75, 448.0, 448.0, nan] : vector<16xf8E4M3>
+  vector.store %silu, %results[0, 0] : vector<16xf8E4M3>, view<6x16xf8E4M3>
+  vector.store %silu, %results[3, 0] : vector<16xf8E4M3>, view<6x16xf8E4M3>
+  %scaled = vector.constantf [-0.0, 0.0, -0.0, 448.0, -0.0, 0.0, -0.0, 0.0, -0.0, -0.0, -0.0, -0.15625, 0.875, 448.0, 448.0, nan] : vector<16xf8E4M3>
+  vector.store %scaled, %results[1, 0] : vector<16xf8E4M3>, view<6x16xf8E4M3>
+  vector.store %scaled, %results[4, 0] : vector<16xf8E4M3>, view<6x16xf8E4M3>
+  %tanh = vector.constantf [-0.0, 0.0, -0.0, 448.0, -0.0, 0.0, -0.0, 0.0, -0.0, -0.0, -0.0, -0.15625, 0.8125, 448.0, 448.0, nan] : vector<16xf8E4M3>
+  vector.store %tanh, %results[2, 0] : vector<16xf8E4M3>, view<6x16xf8E4M3>
+  vector.store %tanh, %results[5, 0] : vector<16xf8E4M3>, view<6x16xf8E4M3>
+  func.return
+}
+
 check.scenario @weighted_f8e4m3_values {
   check.trial[1](%trial: index, %entropy: check.entropy) {
     %input = check.generate.fill value(0.0) : tensor<16xf32>
     check.generate<@weighted_narrow_inputs>(%input) : (tensor<16xf32>) -> ()
     %output = check.generate.fill value(123.0) : tensor<6x16xf8E4M3>
-    check.compare<@weighted_f8e4m3>(%input, %output) : (tensor<16xf32>, tensor<6x16xf8E4M3>) -> () {
+    check.compare<@weighted_f8e4m3, @weighted_f8e4m3_reference>(%input, %output) : (tensor<16xf32>, tensor<6x16xf8E4M3>) -> () {
       check.expect.approximate actual(%output) expected(%output) atol(0.001953125) rtol(0.125) nan(same) : tensor<6x16xf8E4M3>, tensor<6x16xf8E4M3>
     }
   }
@@ -196,9 +214,10 @@ check.scenario @weighted_f8e4m3_values {
 }
 
 func.def @weighted_f8e5m2(%input: buffer, %output: buffer) {
+  %arguments, %destination = buffer.assume.noalias %input, %output : buffer, buffer
   %origin = index.constant 0 : offset
-  %source = buffer.view %input[%origin] : buffer -> view<16xf32>
-  %results = buffer.view %output[%origin] : buffer -> view<6x16xf8E5M2>
+  %source = buffer.view %arguments[%origin] : buffer -> view<16xf32>
+  %results = buffer.view %destination[%origin] : buffer -> view<6x16xf8E5M2>
   %loaded = vector.load %source[0] : view<16xf32> -> vector<16xf32>
   %lanes = vector.fptrunc %loaded : vector<16xf32> to vector<16xf8E5M2>
   %silu = vector.siluf<afn> %lanes : vector<16xf8E5M2>
@@ -223,12 +242,27 @@ func.def @weighted_f8e5m2(%input: buffer, %output: buffer) {
   func.return
 }
 
+func.def @weighted_f8e5m2_reference(%input: buffer, %output: buffer) {
+  %origin = index.constant 0 : offset
+  %results = buffer.view %output[%origin] : buffer -> view<6x16xf8E5M2>
+  %silu = vector.constantf [-0.0, 0.0, -0.0, inf, -0.0, 0.0, -0.0, 0.0, -0.0, -0.00244140625, -0.015625, -0.25, 0.75, 448.0, inf, nan] : vector<16xf8E5M2>
+  vector.store %silu, %results[0, 0] : vector<16xf8E5M2>, view<6x16xf8E5M2>
+  vector.store %silu, %results[3, 0] : vector<16xf8E5M2>, view<6x16xf8E5M2>
+  %scaled = vector.constantf [-0.0, 0.0, -0.0, inf, -0.0, 0.0, -0.0, 0.0, -0.0, -1.52587890625e-05, -0.000213623046875, -0.15625, 0.875, 448.0, inf, nan] : vector<16xf8E5M2>
+  vector.store %scaled, %results[1, 0] : vector<16xf8E5M2>, view<6x16xf8E5M2>
+  vector.store %scaled, %results[4, 0] : vector<16xf8E5M2>, view<6x16xf8E5M2>
+  %tanh = vector.constantf [-0.0, 0.0, -0.0, inf, -0.0, 0.0, -0.0, 0.0, -0.0, -0.0, -0.0, -0.15625, 0.875, 448.0, inf, nan] : vector<16xf8E5M2>
+  vector.store %tanh, %results[2, 0] : vector<16xf8E5M2>, view<6x16xf8E5M2>
+  vector.store %tanh, %results[5, 0] : vector<16xf8E5M2>, view<6x16xf8E5M2>
+  func.return
+}
+
 check.scenario @weighted_f8e5m2_values {
   check.trial[1](%trial: index, %entropy: check.entropy) {
     %input = check.generate.fill value(0.0) : tensor<16xf32>
     check.generate<@weighted_narrow_inputs>(%input) : (tensor<16xf32>) -> ()
     %output = check.generate.fill value(123.0) : tensor<6x16xf8E5M2>
-    check.compare<@weighted_f8e5m2>(%input, %output) : (tensor<16xf32>, tensor<6x16xf8E5M2>) -> () {
+    check.compare<@weighted_f8e5m2, @weighted_f8e5m2_reference>(%input, %output) : (tensor<16xf32>, tensor<6x16xf8E5M2>) -> () {
       check.expect.approximate actual(%output) expected(%output) atol(1.52587890625e-05) rtol(0.25) nan(same) : tensor<6x16xf8E5M2>, tensor<6x16xf8E5M2>
     }
   }
@@ -236,9 +270,10 @@ check.scenario @weighted_f8e5m2_values {
 }
 
 func.def @weighted_f16(%input: buffer, %output: buffer) {
+  %arguments, %destination = buffer.assume.noalias %input, %output : buffer, buffer
   %origin = index.constant 0 : offset
-  %source = buffer.view %input[%origin] : buffer -> view<16xf32>
-  %results = buffer.view %output[%origin] : buffer -> view<6x16xf16>
+  %source = buffer.view %arguments[%origin] : buffer -> view<16xf32>
+  %results = buffer.view %destination[%origin] : buffer -> view<6x16xf16>
   %loaded = vector.load %source[0] : view<16xf32> -> vector<16xf32>
   %lanes = vector.fptrunc %loaded : vector<16xf32> to vector<16xf16>
   %silu = vector.siluf<afn> %lanes : vector<16xf16>
@@ -263,12 +298,27 @@ func.def @weighted_f16(%input: buffer, %output: buffer) {
   func.return
 }
 
+func.def @weighted_f16_reference(%input: buffer, %output: buffer) {
+  %origin = index.constant 0 : offset
+  %results = buffer.view %output[%origin] : buffer -> view<6x16xf16>
+  %silu = vector.constantf [-0.0, 0.0, -0.0, inf, -0.0, 0.0, -0.0, 5.9604644775390625e-08, -1.7881393432617188e-06, -0.001110076904296875, -0.01483917236328125, -0.26904296875, 0.73095703125, 448.0, 65504.0, nan] : vector<16xf16>
+  vector.store %silu, %results[0, 0] : vector<16xf16>, view<6x16xf16>
+  vector.store %silu, %results[3, 0] : vector<16xf16>, view<6x16xf16>
+  %scaled = vector.constantf [-0.0, 0.0, -0.0, inf, -0.0, 0.0, -0.0, 5.9604644775390625e-08, -0.0, -2.0265579223632812e-06, -0.00022029876708984375, -0.1541748046875, 0.845703125, 448.0, 65504.0, nan] : vector<16xf16>
+  vector.store %scaled, %results[1, 0] : vector<16xf16>, view<6x16xf16>
+  vector.store %scaled, %results[4, 0] : vector<16xf16>, view<6x16xf16>
+  %tanh = vector.constantf [-0.0, 0.0, -0.0, inf, -0.0, 0.0, -0.0, 5.9604644775390625e-08, -0.0, -0.0, -0.0, -0.1588134765625, 0.84130859375, 448.0, 65504.0, nan] : vector<16xf16>
+  vector.store %tanh, %results[2, 0] : vector<16xf16>, view<6x16xf16>
+  vector.store %tanh, %results[5, 0] : vector<16xf16>, view<6x16xf16>
+  func.return
+}
+
 check.scenario @weighted_f16_values {
   check.trial[1](%trial: index, %entropy: check.entropy) {
     %input = check.generate.fill value(0.0) : tensor<16xf32>
     check.generate<@weighted_narrow_inputs>(%input) : (tensor<16xf32>) -> ()
     %output = check.generate.fill value(123.0) : tensor<6x16xf16>
-    check.compare<@weighted_f16>(%input, %output) : (tensor<16xf32>, tensor<6x16xf16>) -> () {
+    check.compare<@weighted_f16, @weighted_f16_reference>(%input, %output) : (tensor<16xf32>, tensor<6x16xf16>) -> () {
       check.expect.approximate actual(%output) expected(%output) atol(5.9604644775390625e-08) rtol(0.0009765625) nan(same) : tensor<6x16xf16>, tensor<6x16xf16>
     }
   }
@@ -276,9 +326,10 @@ check.scenario @weighted_f16_values {
 }
 
 func.def @weighted_bf16(%input: buffer, %output: buffer) {
+  %arguments, %destination = buffer.assume.noalias %input, %output : buffer, buffer
   %origin = index.constant 0 : offset
-  %source = buffer.view %input[%origin] : buffer -> view<16xf32>
-  %results = buffer.view %output[%origin] : buffer -> view<6x16xbf16>
+  %source = buffer.view %arguments[%origin] : buffer -> view<16xf32>
+  %results = buffer.view %destination[%origin] : buffer -> view<6x16xbf16>
   %loaded = vector.load %source[0] : view<16xf32> -> vector<16xf32>
   %lanes = vector.fptrunc %loaded : vector<16xf32> to vector<16xbf16>
   %silu = vector.siluf<afn> %lanes : vector<16xbf16>
@@ -303,12 +354,27 @@ func.def @weighted_bf16(%input: buffer, %output: buffer) {
   func.return
 }
 
+func.def @weighted_bf16_reference(%input: buffer, %output: buffer) {
+  %origin = index.constant 0 : offset
+  %results = buffer.view %output[%origin] : buffer -> view<6x16xbf16>
+  %silu = vector.constantf [-0.0, 0.0, -0.0, inf, -1.1754943508222875e-38, 1.1754943508222875e-38, -2.9802322387695312e-08, 2.9802322387695312e-08, -1.8030405044555664e-06, -0.0011138916015625, -0.01483154296875, -0.26953125, 0.73046875, 448.0, 65536.0, nan] : vector<16xbf16>
+  vector.store %silu, %results[0, 0] : vector<16xbf16>, view<6x16xbf16>
+  vector.store %silu, %results[3, 0] : vector<16xbf16>, view<6x16xbf16>
+  %scaled = vector.constantf [-0.0, 0.0, -0.0, inf, -1.1754943508222875e-38, 1.1754943508222875e-38, -2.9802322387695312e-08, 2.9802322387695312e-08, -2.3874235921539366e-11, -1.9967555999755859e-06, -0.00022029876708984375, -0.154296875, 0.84765625, 448.0, 65536.0, nan] : vector<16xbf16>
+  vector.store %scaled, %results[1, 0] : vector<16xbf16>, view<6x16xbf16>
+  vector.store %scaled, %results[4, 0] : vector<16xbf16>, view<6x16xbf16>
+  %tanh = vector.constantf [-0.0, 0.0, -0.0, inf, -1.1754943508222875e-38, 1.1754943508222875e-38, -2.9802322387695312e-08, 2.9802322387695312e-08, -0.0, -1.33317492982351e-28, -8.4583007264882326e-11, -0.1591796875, 0.83984375, 448.0, 65536.0, nan] : vector<16xbf16>
+  vector.store %tanh, %results[2, 0] : vector<16xbf16>, view<6x16xbf16>
+  vector.store %tanh, %results[5, 0] : vector<16xbf16>, view<6x16xbf16>
+  func.return
+}
+
 check.scenario @weighted_bf16_values {
   check.trial[1](%trial: index, %entropy: check.entropy) {
     %input = check.generate.fill value(0.0) : tensor<16xf32>
     check.generate<@weighted_narrow_inputs>(%input) : (tensor<16xf32>) -> ()
     %output = check.generate.fill value(123.0) : tensor<6x16xbf16>
-    check.compare<@weighted_bf16>(%input, %output) : (tensor<16xf32>, tensor<6x16xbf16>) -> () {
+    check.compare<@weighted_bf16, @weighted_bf16_reference>(%input, %output) : (tensor<16xf32>, tensor<6x16xbf16>) -> () {
       check.expect.approximate actual(%output) expected(%output) atol(0.0) rtol(0.0078125) nan(same) subnormal(flush) : tensor<6x16xbf16>, tensor<6x16xbf16>
     }
   }
@@ -321,15 +387,16 @@ check.scenario @weighted_bf16_values {
 func.def @weighted_scale_inputs(%input: buffer) {
   %origin = index.constant 0 : offset
   %values = buffer.view %input[%origin] : buffer -> view<16xf32>
-  %inputs = vector.constantf [-0.0, 0.0, -inf, inf, -3.4028234663852886e+38, 3.4028234663852886e+38, nan, nan, -256.0, 256.0, -1e+20, 1e+20, -1.0, 1.0, -9.9999999999999995e-21, 9.9999999999999995e-21] : vector<16xf32>
+  %inputs = vector.constantf [-0.0, 0.0, -inf, inf, -3.4028234663852886e+38, 3.4028234663852886e+38, nan, -1.5000000000000001e+38, -256.0, 256.0, -1e+20, 1e+20, -1.0, 1.0, -9.9999999999999995e-21, 9.9999999999999995e-21] : vector<16xf32>
   vector.store %inputs, %values[0] : vector<16xf32>, view<16xf32>
   func.return
 }
 
 func.def @weighted_scales(%input: buffer, %output: buffer) {
+  %arguments, %destination = buffer.assume.noalias %input, %output : buffer, buffer
   %origin = index.constant 0 : offset
-  %source = buffer.view %input[%origin] : buffer -> view<16xf32>
-  %results = buffer.view %output[%origin] : buffer -> view<18x16xf32>
+  %source = buffer.view %arguments[%origin] : buffer -> view<16xf32>
+  %results = buffer.view %destination[%origin] : buffer -> view<18x16xf32>
   %lanes = vector.load %source[0] : view<16xf32> -> vector<16xf32>
 
   %zero = vector.geluf<logistic, afn> %lanes {scale = 0.0} : vector<16xf32>
@@ -377,13 +444,121 @@ func.def @weighted_scales(%input: buffer, %output: buffer) {
   func.return
 }
 
+// The attribute is rounded to F32 at the source boundary. F64 keeps
+// sigmoid(-150) representable before multiplying by the large weight.
+func.def @weighted_scale_reference(%input: buffer, %output: buffer) {
+  %origin = index.constant 0 : offset
+  %inputs = buffer.view %input[%origin] : buffer -> view<16xf32>
+  %results = buffer.view %output[%origin] : buffer -> view<18x16xf32>
+  %lanes = vector.load %inputs[0] : view<16xf32> -> vector<16xf32>
+  %weights = vector.extf %lanes : vector<16xf32> to vector<16xf64>
+  %scales = vector.constantf [0.0, -1.702, 0.5, -0.5, 9.9999999999999994e-37, 1e+36, inf, -inf, nan] : vector<9xf32>
+  %zero_probability = vector.splatf 0.0 : vector<16xf64>
+  %signed_zero = vector.copysignf %zero_probability, %weights : vector<16xf64>
+  %begin = index.constant 0 : index
+  %scale_count = index.constant 9 : index
+  %step = index.constant 1 : index
+  scf.for %row = [%begin to %scale_count step %step] {
+    %scale = vector.extract %scales[%row] : vector<9xf32> -> f32
+    %wide_scale = scalar.extf %scale : f32 to f64
+    %factor = vector.splat %wide_scale : vector<16xf64>
+    %argument = vector.mulf %weights, %factor : vector<16xf64>
+    %probability = vector.logisticf %argument : vector<16xf64>
+    %weighted = vector.mulf %weights, %probability : vector<16xf64>
+    // An infinite weight times a vanishing probability has a signed zero limit.
+    %vanishing = vector.cmpf oeq, %probability, %zero_probability : vector<16xf64> -> vector<16xi1>
+    %value = vector.select %vanishing, %signed_zero, %weighted : vector<16xf64>
+    %rounded = vector.fptrunc %value : vector<16xf64> to vector<16xf32>
+    %scalar_row = index.add %row, %scale_count : index
+    vector.store %rounded, %results[%row, 0] : vector<16xf32>, view<18x16xf32>
+    vector.store %rounded, %results[%scalar_row, 0] : vector<16xf32>, view<18x16xf32>
+  }
+  func.return
+}
+
 check.scenario @weighted_scale_values {
   check.trial[1](%trial: index, %entropy: check.entropy) {
     %input = check.generate.fill value(0.0) : tensor<16xf32>
     check.generate<@weighted_scale_inputs>(%input) : (tensor<16xf32>) -> ()
     %output = check.generate.fill value(123.0) : tensor<18x16xf32>
-    check.compare<@weighted_scales>(%input, %output) : (tensor<16xf32>, tensor<18x16xf32>) -> () {
+    check.compare<@weighted_scales, @weighted_scale_reference>(%input, %output) : (tensor<16xf32>, tensor<18x16xf32>) -> () {
       check.expect.approximate actual(%output) expected(%output) atol(0.0) rtol(2.0000000000000002e-05) nan(same) subnormal(flush) : tensor<18x16xf32>, tensor<18x16xf32>
+    }
+  }
+  check.return
+}
+
+// Exercise four full packets and a final lane. At x = 2 a native
+// piecewise tanh and BF16 products can give 1.78125 instead of 1.76159.
+// Bound the absolute error on this transition grid only. Saturated inputs
+// give exactly the input or zero, with either sign permitted.
+func.def @relaxed_silu(%input: buffer, %output: buffer) {
+  %source, %destination = buffer.assume.noalias %input, %output : buffer, buffer
+  %origin = index.constant 0 : offset
+  %inputs = buffer.view %source[%origin] : buffer -> view<65xf32>
+  %results = buffer.view %destination[%origin] : buffer -> view<65xf32>
+  %lanes = vector.load %inputs[0] : view<65xf32> -> vector<65xf32>
+  %weighted = vector.siluf<nnan|ninf|nsz|afn> %lanes : vector<65xf32>
+  vector.store %weighted, %results[0] : vector<65xf32>, view<65xf32>
+  func.return
+}
+
+func.def @relaxed_silu_reference(%input: buffer, %output: buffer) {
+  %origin = index.constant 0 : offset
+  %inputs = buffer.view %input[%origin] : buffer -> view<65xf32>
+  %results = buffer.view %output[%origin] : buffer -> view<65xf32>
+  %lanes = vector.load %inputs[0] : view<65xf32> -> vector<65xf32>
+  %wide = vector.extf %lanes : vector<65xf32> to vector<65xf64>
+  %probability = vector.logisticf %wide : vector<65xf64>
+  %weighted = vector.mulf %wide, %probability : vector<65xf64>
+  %rounded = vector.fptrunc %weighted : vector<65xf64> to vector<65xf32>
+  vector.store %rounded, %results[0] : vector<65xf32>, view<65xf32>
+  func.return
+}
+
+check.scenario @relaxed_silu_values {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %input = check.generate.iota offset(-2.0) step(0.0625) : tensor<65xf32>
+    %output = check.generate.fill value(-1.0) : tensor<65xf32>
+    check.compare<@relaxed_silu, @relaxed_silu_reference>(%input, %output) : (tensor<65xf32>, tensor<65xf32>) -> () {
+      check.expect.approximate actual(%output) expected(%output) atol(0.02) rtol(0.0) nan(different) : tensor<65xf32>, tensor<65xf32>
+    }
+  }
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %input = check.generate.iota offset(-4096.0) step(128.0) : tensor<65xf32>
+    %output = check.generate.fill value(-1.0) : tensor<65xf32>
+    check.compare<@relaxed_silu, @relaxed_silu_reference>(%input, %output) : (tensor<65xf32>, tensor<65xf32>) -> () {
+      check.expect.approximate actual(%output) expected(%output) atol(0.0) rtol(0.0) nan(different) : tensor<65xf32>, tensor<65xf32>
+    }
+  }
+  check.return
+}
+
+// The last store in each packet would overwrite the next packet's first
+// input. Preserve the full snapshot, including the single trailing lane.
+func.def @relaxed_silu_shift(%state: buffer) {
+  %origin = index.constant 0 : offset
+  %values = buffer.view %state[%origin] : buffer -> view<67xf32>
+  %snapshot = vector.load %values[0] : view<67xf32> -> vector<65xf32>
+  %weighted = vector.siluf<nnan|ninf|nsz|afn> %snapshot : vector<65xf32>
+  vector.store %weighted, %values[1] : vector<65xf32>, view<67xf32>
+  func.return
+}
+
+check.scenario @relaxed_silu_shift_values {
+  // SiLU rounds to the input on this interval. Each integer is exact in BF16.
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %state = check.generate.iota offset(32.0) step(1.0) : tensor<67xf32>
+    %prefix = check.tensor.view %state offset(0) : tensor<67xf32> -> tensor<1xf32>
+    %results = check.tensor.view %state offset(4) : tensor<67xf32> -> tensor<65xf32>
+    %suffix = check.tensor.view %state offset(264) : tensor<67xf32> -> tensor<1xf32>
+    %original = check.generate.iota offset(32.0) step(1.0) : tensor<65xf32>
+    %first = check.generate.fill value(32.0) : tensor<1xf32>
+    %last = check.generate.fill value(98.0) : tensor<1xf32>
+    check.compare<@relaxed_silu_shift>(%state) : (tensor<67xf32>) -> () {
+      check.expect.bitwise actual(%results) expected(%original) : tensor<65xf32>
+      check.expect.bitwise actual(%prefix) expected(%first) : tensor<1xf32>
+      check.expect.bitwise actual(%suffix) expected(%last) : tensor<1xf32>
     }
   }
   check.return

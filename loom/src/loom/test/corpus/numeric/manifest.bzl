@@ -34,6 +34,7 @@ NUMERIC_CORPUS = loom_corpus_manifest(
         "conversion/quantization.loom",
         "conversion/scalar_float.loom",
         "float/activations.loom",
+        "float/activations_f64.loom",
         "float/approximate_extended.loom",
         "float/classification.loom",
         "float/clamp.loom",

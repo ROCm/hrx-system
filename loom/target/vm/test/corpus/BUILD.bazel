@@ -202,6 +202,8 @@ loom_corpus_test(
             "numeric/conversion/narrow_integer_float64.loom",
             "numeric/conversion/payload_bitcasts.loom",
             "numeric/float/activations.loom",
+            "numeric/float/activations_f64.loom",
+            "numeric/float/weighted_activations.loom",
             "numeric/float/cube_root.loom",
             "numeric/float/decomposition.loom",
             "numeric/float/exponent.loom",

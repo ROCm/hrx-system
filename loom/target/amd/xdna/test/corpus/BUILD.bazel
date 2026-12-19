@@ -20,6 +20,7 @@ loom_corpus_test(
     args = ["--execution-progress"],
     catalog = LOOM_CORPUS,
     excludes = {
+        "numeric/float/activations_f64.loom": "AIE2P and AIE4 have no F64 arithmetic.",
         "numeric/vector/integer_widening.loom": "Quarantined after an NPU firmware context timeout during partial-width widening execution.",
         "numeric/vector/interleave.loom": "Quarantined after an NPU firmware context timeout and failed context restart during interleave execution.",
     },
@@ -37,6 +38,7 @@ loom_corpus_test(
             "numeric/conversion/integer_narrowing.loom",
             "numeric/conversion/narrow_integer_float.loom",
             "numeric/conversion/payload_bitcasts.loom",
+            "numeric/float/activations.loom",
             "numeric/float/classification.loom",
             "numeric/float/cube_root.loom",
             "numeric/float/decomposition.loom",
@@ -53,6 +55,7 @@ loom_corpus_test(
             "numeric/float/remainder_wide.loom",
             "numeric/float/rounding.loom",
             "numeric/float/tangent.loom",
+            "numeric/float/weighted_activations.loom",
             "numeric/integer/arithmetic.loom",
             "numeric/integer/division.loom",
             "numeric/integer/index_carriers.loom",

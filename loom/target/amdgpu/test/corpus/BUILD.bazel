@@ -83,6 +83,7 @@ _ADAPTER_ONLY_SCENARIOS = [
     "numeric/conversion/payload_bitcasts.loom",
     "numeric/conversion/scalar_float.loom",
     "numeric/float/activations.loom",
+    "numeric/float/activations_f64.loom",
     "numeric/float/weighted_activations.loom",
     "numeric/float/clamp.loom",
     "numeric/float/classification.loom",

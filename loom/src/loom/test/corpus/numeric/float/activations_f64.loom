@@ -1,0 +1,110 @@
+// At -710 the sigmoid is subnormal and SiLU is normal. For the scaled
+// GELU, x = 2^1023 and scale = -1417 * 2^-1023. Even exp(-1417/2)
+// is subnormal, yet x * exp(-1417) is normal.
+func.def @activation_f64_inputs(%input: buffer) {
+  %origin = index.constant 0 : offset
+  %values = buffer.view %input[%origin] : buffer -> view<12xf64>
+  %lanes = vector.constantf [-0.0, 0.0, -inf, inf, 8.9884656743115795e+307, -710.0, -706.0, -1.0, 0.5, 1.0, 710.0, nan] : vector<12xf64>
+  vector.store %lanes, %values[0] : vector<12xf64>, view<12xf64>
+  func.return
+}
+
+func.def @activation_f64_limits(%input: buffer, %output: buffer) {
+  %source, %destination = buffer.assume.noalias %input, %output : buffer, buffer
+  %origin = index.constant 0 : offset
+  %values = buffer.view %source[%origin] : buffer -> view<12xf64>
+  %results = buffer.view %destination[%origin] : buffer -> view<6x12xf64>
+  %begin = index.constant 0 : index
+  %end = index.constant 12 : index
+  %stride = index.constant 1 : index
+  scf.for %i = [%begin to %end step %stride] {
+    %lane = view.load %values[%i] : view<12xf64> -> f64
+    %sigmoid = scalar.logisticf %lane : f64
+    view.store %sigmoid, %results[0, %i] : f64, view<6x12xf64>
+    %softplus = scalar.softplusf %lane : f64
+    view.store %softplus, %results[1, %i] : f64, view<6x12xf64>
+    %silu = scalar.siluf %lane : f64
+    view.store %silu, %results[2, %i] : f64, view<6x12xf64>
+    %tanh_gelu = scalar.geluf<tanh> %lane : f64
+    view.store %tanh_gelu, %results[3, %i] : f64, view<6x12xf64>
+    %scaled = scalar.geluf<logistic, afn> %lane {scale = -1.5764648287523522e-305} : f64
+    view.store %scaled, %results[4, %i] : f64, view<6x12xf64>
+    %infinite_scale = scalar.geluf<logistic> %lane {scale = inf} : f64
+    view.store %infinite_scale, %results[5, %i] : f64, view<6x12xf64>
+  }
+  func.return
+}
+
+// Real formulas evaluated in extended precision and rounded once to F64.
+func.def @activation_f64_reference(%input: buffer, %output: buffer) {
+  %origin = index.constant 0 : offset
+  %results = buffer.view %output[%origin] : buffer -> view<6x12xf64>
+  %sigmoid = vector.constantf [0.5, 0.5, 0.0, 1.0, 1.0, 4.4762862256751298e-309, 2.443969469407077e-307, 0.2689414213699951, 0.62245933120185459, 0.7310585786300049, 1.0, nan] : vector<12xf64>
+  vector.store %sigmoid, %results[0, 0] : vector<12xf64>, view<6x12xf64>
+  %softplus = vector.constantf [0.69314718055994529, 0.69314718055994529, 0.0, inf, 8.9884656743115795e+307, 4.4762862256751298e-309, 2.443969469407077e-307, 0.31326168751822281, 0.97407698418010669, 1.3132616875182228, 710.0, nan] : vector<12xf64>
+  vector.store %softplus, %results[1, 0] : vector<12xf64>, view<6x12xf64>
+  %silu = vector.constantf [-0.0, 0.0, -0.0, inf, 8.9884656743115795e+307, -3.1781632202293424e-306, -1.7254424454013964e-304, -0.2689414213699951, 0.3112296656009273, 0.7310585786300049, 710.0, nan] : vector<12xf64>
+  vector.store %silu, %results[2, 0] : vector<12xf64>, view<6x12xf64>
+  %tanh_gelu = vector.constantf [-0.0, 0.0, -0.0, inf, 8.9884656743115795e+307, -0.0, -0.0, -0.15880800939172329, 0.34571400982514394, 0.84119199060827665, 710.0, nan] : vector<12xf64>
+  vector.store %tanh_gelu, %results[3, 0] : vector<12xf64>, view<6x12xf64>
+  %scaled = vector.constantf [-0.0, 0.0, -inf, 0.0, 3.6174680773913502e-308, -355.0, -353.0, -0.5, 0.25, 0.5, 355.0, nan] : vector<12xf64>
+  vector.store %scaled, %results[4, 0] : vector<12xf64>, view<6x12xf64>
+  %infinite_scale = vector.constantf [nan, nan, -0.0, inf, 8.9884656743115795e+307, -0.0, -0.0, -0.0, 0.5, 1.0, 710.0, nan] : vector<12xf64>
+  vector.store %infinite_scale, %results[5, 0] : vector<12xf64>, view<6x12xf64>
+  func.return
+}
+
+check.scenario @activation_f64_limit_values {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %input = check.generate.fill value(0.0) : tensor<12xf64>
+    check.generate<@activation_f64_inputs>(%input) : (tensor<12xf64>) -> ()
+    %output = check.generate.fill value(-99.0) : tensor<6x12xf64>
+    %silu_limits = check.tensor.view %output offset(192) : tensor<6x12xf64> -> tensor<4xf64>
+    %tanh_gelu_limits = check.tensor.view %output offset(288) : tensor<6x12xf64> -> tensor<4xf64>
+    %scaled_limits = check.tensor.view %output offset(384) : tensor<6x12xf64> -> tensor<4xf64>
+    check.compare<@activation_f64_limits, @activation_f64_reference>(%input, %output) : (tensor<12xf64>, tensor<6x12xf64>) -> () {
+      check.expect.approximate actual(%output) expected(%output) atol(4.9406564584124654e-324) rtol(8.8817841970012523e-16) nan(same) subnormal(flush) : tensor<6x12xf64>, tensor<6x12xf64>
+      check.expect.bitwise actual(%silu_limits) expected(%silu_limits) : tensor<4xf64>
+      check.expect.bitwise actual(%tanh_gelu_limits) expected(%tanh_gelu_limits) : tensor<4xf64>
+      check.expect.bitwise actual(%scaled_limits) expected(%scaled_limits) : tensor<4xf64>
+    }
+  }
+  check.return
+}
+
+func.def @ordinary_activation_f64_observations(%input: f64, %output: buffer) {
+  %negative = scalar.negf %input : f64
+  %inputs = vector.from_elements %input, %negative : vector<2xf64>
+  %origin = index.constant 0 : offset
+  %results = buffer.view %output[%origin] : buffer -> view<12xf64>
+
+  %logistic = vector.logisticf %inputs : vector<2xf64>
+  %silu = vector.siluf %inputs : vector<2xf64>
+  %softplus = vector.softplusf %inputs : vector<2xf64>
+  %erf = vector.geluf<erf> %inputs : vector<2xf64>
+  %tanh = vector.geluf<tanh> %inputs : vector<2xf64>
+  %scaled = vector.geluf<logistic> %inputs {scale = 1.702} : vector<2xf64>
+  %values = vector.concat<0> %logistic, %silu, %softplus, %erf, %tanh, %scaled : vector<2xf64>, vector<2xf64>, vector<2xf64>, vector<2xf64>, vector<2xf64>, vector<2xf64> -> vector<12xf64>
+  vector.store %values, %results[0] : vector<12xf64>, view<12xf64>
+  func.return
+}
+
+// Directed MPFR references at +/-0.5 rounded to F64.
+func.def @ordinary_activation_f64_oracle(%input: f64, %output: buffer) {
+  %values = vector.constantf [0.62245933120185459, 0.37754066879814546, 0.3112296656009273, -0.18877033439907273, 0.97407698418010669, 0.47407698418010669, 0.34573123063700656, -0.15426876936299344, 0.34571400982514394, -0.15428599017485609, 0.35038843660638014, -0.14961156339361989] : vector<12xf64>
+  %origin = index.constant 0 : offset
+  %results = buffer.view %output[%origin] : buffer -> view<12xf64>
+  vector.store %values, %results[0] : vector<12xf64>, view<12xf64>
+  func.return
+}
+
+check.scenario @ordinary_activation_f64_values {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %input = check.literal value(0.5) : f64
+    %output = check.generate.fill value(-99.0) : tensor<12xf64>
+    check.compare<@ordinary_activation_f64_observations, @ordinary_activation_f64_oracle>(%input, %output) : (f64, tensor<12xf64>) -> () {
+      check.expect.approximate actual(%output) expected(%output) atol(0.0) rtol(4.0000000000000003e-15) nan(different) : tensor<12xf64>, tensor<12xf64>
+    }
+  }
+  check.return
+}
