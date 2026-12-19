@@ -991,3 +991,20 @@ low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @cap(%x: reg
   %value, %20 = vmin.s32.y %x, %18
   return %value
 }
+
+// ====
+
+// RUN: with-checks emit source-low output=low
+
+aie4.target<core> @core
+
+// A full MX group admits one native F32 multiply for ordinary exponents.
+// The portable corpus also exercises the subnormal and special scales.
+func.def target(@core) @mxfp8_group(%payload: vector<32xf8E4M3>, %scale: vector<1xi32>) -> (vector<32xbf16>) {
+  %schema = encoding.define #encoding.f8e4m3fn<affine=scale_only, payload_elements=32, scale_format=e8m0, scale_group_elements=32, scale_operands=1, scale_topology=block_1d> : encoding<schema>
+  %weights = vector.decode %payload using %schema {scale = %scale : vector<1xi32>} : vector<32xf8E4M3>, encoding<schema> -> vector<32xbf16>
+  func.return %weights : vector<32xbf16>
+}
+
+// ----
+CHECK: * = vmul.f32 *

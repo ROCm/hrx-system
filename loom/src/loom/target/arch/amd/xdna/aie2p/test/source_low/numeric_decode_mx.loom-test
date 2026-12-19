@@ -1,21 +1,44 @@
-// RUN: compile-report target=amd.xdna.aie2p:core source-to-low
+// RUN: with-checks emit source-low target=amd.xdna.aie2p:core output=low
 
-// The semantic corpus checks decoded values across runtime inputs. This report
-// pins the native rule selected for each distinct AIE2P packet shape.
-func.def @decode_mx_shapes(%mxfp8_x8_payload: vector<8xf8E4M3>, %mxfp8_x8_scale: vector<1xi32>, %mxfp4_x64_payload: vector<8xi32>, %mxfp4_x64_scale: vector<1xi32>, %mxfp8_x64_payload: vector<64xf8E4M3>, %mxfp8_x64_scale: vector<1xi32>) -> (vector<8xbf16>, vector<64xbf16>, vector<64xbf16>) {
-  %mxfp8_x8_schema = encoding.define #encoding.f8e4m3fn<affine=scale_only, payload_elements=8, scale_format=e8m0, scale_group_elements=8, scale_operands=1, scale_topology=block_1d> : encoding<schema>
-  %mxfp4_x64_schema = encoding.define #encoding.f4e2m1<affine=scale_only, payload_elements=64, payload_packing=little_endian_nibbles, payload_registers=8, scale_format=e8m0, scale_group_elements=32, scale_operands=1, scale_topology=block_1d, zero_scale_fallback=true> : encoding<schema>
-  %mxfp8_x64_schema = encoding.define #encoding.f8e4m3fn<affine=scale_only, payload_elements=64, scale_format=e8m0, scale_group_elements=32, scale_operands=1, scale_topology=block_1d> : encoding<schema>
-  %mxfp8_x8 = vector.decode %mxfp8_x8_payload using %mxfp8_x8_schema {scale = %mxfp8_x8_scale : vector<1xi32>} : vector<8xf8E4M3>, encoding<schema> -> vector<8xbf16>
-  %mxfp4_x64 = vector.decode %mxfp4_x64_payload using %mxfp4_x64_schema {scale = %mxfp4_x64_scale : vector<1xi32>} : vector<8xi32>, encoding<schema> -> vector<64xbf16>
-  %mxfp8_x64 = vector.decode %mxfp8_x64_payload using %mxfp8_x64_schema {scale = %mxfp8_x64_scale : vector<1xi32>} : vector<64xf8E4M3>, encoding<schema> -> vector<64xbf16>
-  func.return %mxfp8_x8, %mxfp4_x64, %mxfp8_x64 : vector<8xbf16>, vector<64xbf16>, vector<64xbf16>
+// An exact BF16 decode can round subnormals for the whole group in a
+// widening MAC. The portable corpus exercises every coefficient and scale.
+func.def @mxfp8_group(%payload: vector<32xf8E4M3>, %scale: vector<1xi32>) -> (vector<32xbf16>) {
+  %schema = encoding.define #encoding.f8e4m3fn<affine=scale_only, payload_elements=32, scale_format=e8m0, scale_group_elements=32, scale_operands=1, scale_topology=block_1d> : encoding<schema>
+  %weights = vector.decode %payload using %schema {scale = %scale : vector<1xi32>} : vector<32xf8E4M3>, encoding<schema> -> vector<32xbf16>
+  func.return %weights : vector<32xbf16>
 }
 
 // ----
-COMPILE-REPORT: summary artifact=none status=OK function=- backend=- bundle=- export=- export_symbol=- config=- lowered=-
-COMPILE-REPORT: source_low selected_ops=3 emitted_ops=647 rows=3 unkeyed_maximum_emitted_ops=0
-COMPILE-REPORT: source_low_target[0] function=decode_mx_shapes source=specialization target=- bundle=aie2p-core config=amd.xdna.aie2p.core
-COMPILE-REPORT: source_low[0] function=decode_mx_shapes source_op=vector.decode selection=rule plan_key=native_mxfp8_e4m3fn_e8m0x8_to_bfloat16x8 descriptor_key=amd.xdna.aie2p.select.i32x16 descriptor_semantic_tag=integer.select.i32x16 emitted_ops=128
-COMPILE-REPORT: source_low[1] function=decode_mx_shapes source_op=vector.decode selection=rule plan_key=native_mxfp4_e2m1_e8m0x64_to_bfloat16x64 descriptor_key=amd.xdna.aie2p.select.i32x16 descriptor_semantic_tag=integer.select.i32x16 emitted_ops=258
-COMPILE-REPORT: source_low[2] function=decode_mx_shapes source_op=vector.decode selection=rule plan_key=native_mxfp8_e4m3fn_e8m0x64_to_bfloat16x64 descriptor_key=amd.xdna.aie2p.select.i32x16 descriptor_semantic_tag=integer.select.i32x16 emitted_ops=261
+CHECK: * = vmac.bf16x32 *
+
+// ====
+
+// RUN: with-checks emit source-low target=amd.xdna.aie2p:core output=low
+
+// The low bits of the widening sum give F16 subnormal units. Even
+// independent column exponents stay in the vector file.
+func.def @mxfp8_columns(%payload: vector<32xf8E5M2>, %scales: vector<8xi32>) -> (vector<32xf16>) {
+  %schema = encoding.define #encoding.f8e5m2<affine=scale_only, payload_elements=32, scale_format=e8m0, scale_group_elements=1, scale_operands=1, scale_topology=column> : encoding<schema>
+  %weights = vector.decode %payload using %schema {scale = %scales : vector<8xi32>} : vector<32xf8E5M2>, encoding<schema> -> vector<32xf16>
+  func.return %weights : vector<32xf16>
+}
+
+// ----
+CHECK: * = vmac.bf16x32 *
+CHECK-NOT: * = vextract.*
+
+// ====
+
+// RUN: with-checks emit source-low target=amd.xdna.aie2p:core output=low
+
+// E2M1 needs only a halfword lower bound to preserve every subnormal.
+// Widening these exact bits to F32 leaves the MAC free for a consumer.
+func.def @mxfp4_group(%payload: vector<4xi32>, %scale: vector<1xi32>) -> (vector<32xf32>) {
+  %schema = encoding.define #encoding.f4e2m1<affine=scale_only, payload_elements=32, payload_packing=little_endian_nibbles, payload_registers=4, scale_format=e8m0, scale_group_elements=32, scale_operands=1, scale_topology=block_1d> : encoding<schema>
+  %weights = vector.decode %payload using %schema {scale = %scale : vector<1xi32>} : vector<4xi32>, encoding<schema> -> vector<32xf32>
+  func.return %weights : vector<32xf32>
+}
+
+// ----
+CHECK: * = vunpack.s4.to.s8*
+CHECK-NOT: * = vmac.bf16*

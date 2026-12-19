@@ -398,7 +398,7 @@ static const loom_target_math_policy_table_t kAie2pMathPolicyTable = {
 static const loom_target_math_policy_t kAie2pMathPolicy = {
     .name = IREE_SVL("aie2p-math"),
     .table = &kAie2pMathPolicyTable,
-    .scale_product = LOOM_TARGET_MATH_SCALE_PRODUCT_PAIRED_BF16,
+    .scale_product = LOOM_TARGET_MATH_SCALE_PRODUCT_WIDEN_BF16,
 };
 
 static const loom_target_math_policy_registry_entry_t

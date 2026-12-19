@@ -24,6 +24,7 @@ from loom.target.contracts import (
     Scalar,
     SourceValueKind,
     TypePattern,
+    ValueAliasRule,
     ValueProject,
     ValueRef,
     Vector,
@@ -68,6 +69,20 @@ def bitstream_guards(
 ) -> tuple[Guard, ...]:
     """Select the X or Y carrying the individual integer fields."""
     lanes = 512 // width
+    return _bitstream_guards(
+        field,
+        Vector(
+            f"i{width}",
+            minimum_static_elements=lanes + 1 if pair else 1,
+            maximum_static_elements=2 * lanes if pair else lanes,
+        ),
+        pack,
+    )
+
+
+def _bitstream_guards(
+    field: int, logical: TypePattern, pack: bool
+) -> tuple[Guard, ...]:
     # The verifier equates the storage bit count to field times the expanded
     # lane count. Storage words can therefore use any ordinary integer width.
     return (
@@ -80,15 +95,103 @@ def bitstream_guards(
                 maximum_static_elements=64,
             ),
         ),
-        Guard.value_type(
-            "source" if pack else "result",
-            Vector(
-                f"i{width}",
-                minimum_static_elements=lanes + 1 if pair else 1,
-                maximum_static_elements=2 * lanes if pair else lanes,
-            ),
-        ),
+        Guard.value_type("source" if pack else "result", logical),
     )
+
+
+def three_byte_fields(
+    *,
+    short: Descriptor,
+    word: Descriptor,
+    shift: Descriptor,
+    select: Descriptor,
+    broadcast: Descriptor,
+    bitwise_and: Descriptor,
+    subtract: Descriptor,
+) -> Iterator[DescriptorRule | ValueAliasRule]:
+    """Move three-byte fields between a packed stream and 32-bit lanes.
+
+    To expand eight triples, displace the upper four by four bytes,
+    the upper two in each half by two, then every odd field by one.
+    Field i moves from byte 3*i to byte 4*i. Packing joins the runs
+    in reverse order. Wrapped bytes never contribute to live fields.
+    """
+    emits: list[EmitDescriptorOp] = []
+
+    def rotate(source: ValueRef, offset: int, name: str) -> ValueRef:
+        if not offset:
+            return source
+        amount = ValueRef.temporary(f"{name}_bytes")
+        result = ValueRef.temporary(name)
+        emits.append(constant(short, amount, offset % 64))
+        emits.append(register_op(shift, result, source, source, amount))
+        return result
+
+    def masked(source: ValueRef, bits: int, name: str, result: ValueRef) -> None:
+        scalar, mask = map(ValueRef.temporary, (f"{name}_bits", name))
+        emits.append(constant(word, scalar, bits))
+        emits.append(register_op(broadcast, mask, scalar))
+        emits.append(register_op(bitwise_and, result, source, mask))
+
+    for lanes in (1, 2, 4, 8, 16):
+        logical = Vector(
+            "i32", minimum_static_elements=lanes // 2 + 1, maximum_static_elements=lanes
+        )
+        steps = tuple(1 << i for i in range(lanes.bit_length() - 1))
+        for op in (
+            vector.vector_bitunpacku,
+            vector.vector_bitunpacks,
+            vector.vector_bitpack,
+        ):
+            pack = op is vector.vector_bitpack
+            guards = _bitstream_guards(24, logical, pack)
+            if pack and lanes == 1:
+                yield ValueAliasRule(
+                    source_op=op, source=_SOURCE, result=_RESULT, guards=guards
+                )
+                continue
+            emits.clear()
+            source = _SOURCE
+            prefix = 0
+            for half in steps if pack else reversed(steps):
+                if pack:
+                    # Join two compact runs of 3*half bytes. Rotate both
+                    # to put their join on a word boundary for VSEL.32.
+                    # Only the first two stages need a leading byte or two.
+                    padding = half % 4
+                    left = prefix - padding
+                    right = left + half
+                    split = (padding + 3 * half) // 4
+                    prefix = padding
+                else:
+                    # Split a run of 6*half bytes in two. Move its upper
+                    # half to word 'half', opening a gap for the next split.
+                    left, right, split = 0, -half, half
+                low = rotate(source, left, f"low_{half}")
+                high = rotate(source, right, f"high_{half}")
+                bits = sum(1 << i for i in range(lanes) if i % (2 * half) >= split)
+                mask = ValueRef.temporary(f"mask_{half}")
+                emits.append(constant(short if lanes <= 8 else word, mask, bits))
+                source = (
+                    _RESULT
+                    if pack and half == lanes // 2 and not prefix
+                    else ValueRef.temporary(f"run_{half}")
+                )
+                emits.append(
+                    register_op(select, source, low, high, mask, copy_operands=("sel",))
+                )
+            if prefix:
+                offset = ValueRef.temporary("offset")
+                emits.append(constant(short, offset, prefix))
+                emits.append(register_op(shift, _RESULT, source, source, offset))
+            elif op is vector.vector_bitunpacku:
+                masked(source, 0xFFFFFF, "field", _RESULT)
+            elif op is vector.vector_bitunpacks:
+                magnitude, sign = map(ValueRef.temporary, ("magnitude", "sign"))
+                masked(source, 0x7FFFFF, "digits", magnitude)
+                masked(source, 0x800000, "high_bit", sign)
+                emits.append(register_op(subtract, _RESULT, magnitude, sign))
+            yield DescriptorRule(source_op=op, guards=guards, emit=tuple(emits))
 
 
 def extract_immediate(

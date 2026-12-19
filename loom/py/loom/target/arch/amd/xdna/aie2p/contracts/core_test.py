@@ -766,22 +766,12 @@ def test_core_contract_closes_scalar_and_vector_families() -> None:
                 expected_keys.append("amd.xdna.aie2p.add.no-carry.i32")
             assert [emit.descriptor.key for emit in rule.emit] == expected_keys
 
-    bitunpack_rules = [
-        rule
+    nibble_unpacks = {
+        rule.descriptor.key: rule
         for rule in rules
         if rule.source_op in (vector.vector_bitunpacku, vector.vector_bitunpacks)
-    ]
-    expected_bitunpack_keys = {
-        (
-            f"amd.xdna.aie2p.unpack.{source_kind}4x{source_lane_count * 2}.to."
-            f"{source_kind}8x{source_lane_count * 2}.configured"
-        )
-        for source_kind in ("u", "s")
-        for source_lane_count in (32, 64)
+        and Guard.i64_range("width", 4, 4) in rule.guards
     }
-    assert {rule.descriptor.key for rule in bitunpack_rules} == (
-        expected_bitunpack_keys
-    )
     for source_op, source_kind in (
         (vector.vector_bitunpacku, "u"),
         (vector.vector_bitunpacks, "s"),
@@ -792,11 +782,7 @@ def test_core_contract_closes_scalar_and_vector_families() -> None:
                 f"amd.xdna.aie2p.unpack.{source_kind}4x{result_lane_count}.to."
                 f"{source_kind}8x{result_lane_count}.configured"
             )
-            rule = next(
-                rule
-                for rule in bitunpack_rules
-                if rule.descriptor.key == descriptor_key
-            )
+            rule = nibble_unpacks[descriptor_key]
             assert rule.source_op is source_op
             emits = list(rule.emit)
             source_field = "source"

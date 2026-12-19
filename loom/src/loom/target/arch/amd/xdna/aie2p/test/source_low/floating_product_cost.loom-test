@@ -16,6 +16,22 @@ CHECK-NOT: * = vmac.bf16*
 
 // RUN: with-checks emit source-low target=amd.xdna.aie2p:core output=low
 
+// Each finite NVFP4 product is exact in BF16. Decode can use a widening
+// multiply without a second MAC for a synthetic zero in every pair.
+func.def @nvfp4_product(%codes: vector<4xi32>, %scales: vector<1xi32>) -> (vector<32xbf16>) {
+  %schema = encoding.define #encoding.f4e2m1<affine=scale_only, payload_elements=32, payload_packing=little_endian_nibbles, payload_registers=4, scale_format=f8e4m3fn, scale_group_elements=16, scale_operands=1, scale_topology=block_1d> : encoding<schema>
+  %weights = vector.decode %codes using %schema {scale = %scales : vector<1xi32>} : vector<4xi32>, encoding<schema> -> vector<32xbf16>
+  func.return %weights : vector<32xbf16>
+}
+
+// ----
+CHECK: * = vmul.bf16x32 *
+CHECK-NOT: * = vmac.bf16*
+
+// ====
+
+// RUN: with-checks emit source-low target=amd.xdna.aie2p:core output=low
+
 // Permissions do not authorize rounding arbitrary F32 inputs to BF16.
 func.def @full_width_factors(%a: vector<16xf32>, %b: vector<16xf32>, %c: vector<16xf32>) -> (vector<16xf32>) {
   %result = vector.fmaf<nnan|ninf|nsz|afn> %a, %b, %c : vector<16xf32>

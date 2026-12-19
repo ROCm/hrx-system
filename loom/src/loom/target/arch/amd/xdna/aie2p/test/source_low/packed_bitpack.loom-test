@@ -303,3 +303,18 @@ kernel.def @uniform_global_i32x4_to_i8x4_bitpack_store() {
   vector.store %packed, %output_view[%index] : vector<4xi8>, view<4xi8>
   kernel.return
 }
+
+// ====
+
+// RUN: with-checks emit source-low target=amd.xdna.aie2p:core output=low
+
+// Expanding the eight quartets of one MXFP6 group must not extract
+// the six packed scalar words.
+func.def @fp6_quartets(%source: vector<6xi32>) -> (vector<8xi32>) {
+  %fields = vector.bitunpacku<24> %source : vector<6xi32> -> vector<8xi32>
+  func.return %fields : vector<8xi32>
+}
+
+// ----
+CHECK: * = vshift *
+CHECK-NOT: * = vextract.*
