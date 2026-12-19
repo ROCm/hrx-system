@@ -103,6 +103,24 @@ TEST_F(RegexBranches, GreedyContinuationThroughNonAcceptingStates) {
   CheckAllBoundaries("\u00a0\n\u2003\n  x", {"\u00a0\n\u2003\n", " ", " "});
 }
 
+TEST_F(RegexBranches, LookaheadOnSpaceCanPreemptAnAdjacentWord) {
+  ASSERT_NO_FATAL_FAILURE(Compile(R"( (?!A)| ?\p{L}+)"));
+  CheckAllBoundaries("one Alpha beta Another",
+                     {"one", " Alpha", " ", "beta", " Another"});
+}
+
+TEST_F(RegexBranches, LastSuccessfulLookaheadPreemptsLongerFallback) {
+  ASSERT_NO_FATAL_FAILURE(Compile(R"([a!]+(?!\w)|[a!]+)"));
+  CheckAllBoundaries("a!a!aaab", {"a!a", "!aaa"});
+  CheckAllBoundaries("a!a!aaa", {"a!a!aaa"});
+}
+
+TEST_F(RegexBranches, GapsBeforeCategoryAndExactStarts) {
+  ASSERT_NO_FATAL_FAILURE(Compile(R"(^a|\p{N}+|[一-丁]+)"));
+  CheckAllBoundaries("a long gap with another a Ωé٢3ø丁一!",
+                     {"a", "٢3", "丁一"});
+}
+
 TEST_F(RegexBranches, CommitsWhenTheWinningBranchDies) {
   // All 64 branches are alive at the start. After 'ab', only the lower
   // priority branch ab+c can continue. Skipping that state would delay the

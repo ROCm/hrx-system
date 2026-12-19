@@ -1773,6 +1773,19 @@ TEST(SplitSegmenterTest, ReplayedMatchesWithLimitedOutput) {
                             {"a", "b", "b", "b", "c"});
 }
 
+TEST(SplitSegmenterTest, ResumeBetweenAdjacentWords) {
+  ScopedSplitSegmenter segmenter(R"( ?\p{L}+|\s+(?!\S)|\s+)",
+                                 IREE_TOKENIZER_UTIL_REGEX_SPLIT_ISOLATED);
+  IREE_ASSERT_OK(segmenter.status());
+  // The first space after X ends a full block. The second space belongs
+  // to the next word, even if delivery or input stops between them.
+  const iree_string_view_t text = IREE_SVL("Alpha be gamma X  Café Tango end");
+  const std::vector<std::string> expected = {
+      "Alpha", " be", " gamma", " X", " ", " Café", " Tango", " end"};
+  TestWithAllChunkSizes(segmenter.get(), text, expected, true);
+  TestLimitedOutputCapacity(segmenter.get(), text, expected);
+}
+
 // End of input promotes the first alternative only for the final match.
 // Each earlier match can require resuming the same callback, even if
 // finalize itself receives all the input and offers a single output slot.
