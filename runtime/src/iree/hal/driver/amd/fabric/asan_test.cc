@@ -49,7 +49,14 @@ struct Native {
     // Stable address and extent supplied by the native API.
     amdf_memory_reservation_access_info_t info;
     // Installed granule mappings, borrowed until checked removal.
-    std::map<uint64_t, Memory*> pages;
+    struct Page {
+      // Mapping source retained by the caller.
+      Memory* memory = nullptr;
+      // Byte offset of the mapped native page in that source.
+      uint64_t offset = 0;
+    };
+    // Native pages issued to this reservation.
+    std::map<uint64_t, Page> pages;
   };
   // Native API dependency, independent of the ASAN implementation.
   amdf_api_t api = {};
@@ -159,18 +166,25 @@ struct Native {
                  offset < update.target_byte_offset + update.byte_length;
                  offset += 4096) {
               auto& installed = reservation->pages[offset];
+              const uint64_t delta = offset - update.target_byte_offset;
               EXPECT_EQ(reinterpret_cast<Memory*>(update.previous_memory),
-                        installed);
+                        installed.memory);
+              if (installed.memory) {
+                EXPECT_EQ(update.previous_source_byte_offset + delta,
+                          installed.offset);
+              }
               if (update.memory) {
-                installed = reinterpret_cast<Memory*>(update.memory);
+                installed = {reinterpret_cast<Memory*>(update.memory),
+                             update.source_byte_offset + delta};
               } else {
                 reservation->pages.erase(offset);
               }
+              if (reservation->owner->fail_update) {
+                return amdf_make_api_status(AMDF_STATUS_CODE_INTERNAL);
+              }
             }
           }
-          return reservation->owner->fail_update
-                     ? amdf_make_api_status(AMDF_STATUS_CODE_INTERNAL)
-                     : AMDF_STATUS_OK;
+          return AMDF_STATUS_OK;
         };
     api.memory_reservation_destroy = [](amdf_memory_reservation_t* handle) {
       auto* reservation = reinterpret_cast<Reservation*>(handle);
@@ -247,7 +261,7 @@ struct Native {
           continue;
         }
         for (const auto& [offset, installed] : reservation->pages) {
-          EXPECT_NE(installed, memory)
+          EXPECT_NE(installed.memory, memory)
               << "backing released before alias removal";
         }
       }
@@ -262,25 +276,27 @@ struct Native {
 
   uint8_t Shadow(uint64_t address) {
     const uint64_t offset = address >> 3;
-    auto* memory = reservations[1]->pages.at(offset & ~UINT64_C(4095));
-    return memory->bytes[offset & 4095];
+    auto page = reservations[1]->pages.at(offset & ~UINT64_C(4095));
+    return page.memory->bytes.at(page.offset + (offset & 4095));
   }
 };
 
 class AsanTest : public ::testing::Test {
  protected:
-  void Initialize(bool premapped = false) {
+  void Initialize(bool premapped = false, uint64_t slab_size = 4096) {
     amdf_memory_scope_t* scopes[] = {
         reinterpret_cast<amdf_memory_scope_t*>(&native_.local_scope),
     };
-    IREE_ASSERT_OK(InitializeScopes(premapped, IREE_ARRAYSIZE(scopes), scopes));
+    IREE_ASSERT_OK(
+        InitializeScopes(premapped, IREE_ARRAYSIZE(scopes), scopes, slab_size));
   }
   iree_status_t InitializeScopes(bool premapped, uint32_t scope_count,
-                                 amdf_memory_scope_t* const* scopes) {
+                                 amdf_memory_scope_t* const* scopes,
+                                 uint64_t slab_size = 4096) {
     iree_hal_amd_fabric_asan_options_t options;
     iree_hal_amd_fabric_asan_options_initialize(&options);
     options.shadow_size = 65536;
-    options.shadow_slab_size = 4096;
+    options.shadow_slab_size = slab_size;
     options.owned_application_size = 32768;
     options.quarantine_size = 8192;
     if (premapped) {
@@ -331,12 +347,14 @@ TEST_F(AsanTest, UnpublishableHostApertureSelectsNextScopeBeforeAllocation) {
   IREE_ASSERT_OK(InitializeScopes(true, IREE_ARRAYSIZE(scopes), scopes));
   EXPECT_EQ(native_.local_scope.allocation_count, 0u);
   EXPECT_EQ(native_.system_scope.allocation_count, 1u);
+  IREE_ASSERT_OK(iree_hal_amd_fabric_asan_acquire_range(&state_, 16, 8));
   IREE_ASSERT_OK(
       iree_hal_amd_fabric_asan_publish_imported_range(&state_, 16, 8));
   EXPECT_EQ(native_.local_scope.allocation_count, 0u);
   EXPECT_EQ(native_.system_scope.allocation_count, 2u);
   EXPECT_EQ(native_.Shadow(16), 0u);
   EXPECT_EQ(native_.Shadow(8 * 4096 + 16), 0xfau);
+  iree_hal_amd_fabric_asan_release_range(&state_, 16, 8);
 }
 
 TEST_F(AsanTest, DoesNotAllocateOutsideRequestedScopes) {
@@ -441,7 +459,8 @@ TEST_P(QuarantineLifetimeTest, ProviderCleanupPrecedesBothBorrowedDevices) {
   iree_hal_slab_t slab = {};
   IREE_ASSERT_OK(iree_hal_slab_provider_acquire_slab_sync(provider, 4096, 4096,
                                                           &slab, nullptr));
-  native_.reservations[0]->pages.begin()->second->released = &backing_released;
+  native_.reservations[0]->pages.begin()->second.memory->released =
+      &backing_released;
   const iree_hal_asan_allocation_layout_t layout = {
       .backing_offset_alignment = 4096,
       .backing_length_alignment = 4096,
@@ -453,6 +472,7 @@ TEST_P(QuarantineLifetimeTest, ProviderCleanupPrecedesBothBorrowedDevices) {
   iree_hal_device_asan_observation_t observation;
   iree_hal_amd_fabric_asan_query_statistics(&state_, &observation);
   EXPECT_EQ(observation.quarantine_size, 4096u);
+  EXPECT_EQ(observation.shadow_committed_size, 4096u);
   EXPECT_FALSE(native_.reservations[0]->pages.empty());
 
   for (auto* device : devices) {
@@ -463,6 +483,9 @@ TEST_P(QuarantineLifetimeTest, ProviderCleanupPrecedesBothBorrowedDevices) {
   iree_hal_slab_provider_release(provider);
   iree_hal_amd_fabric_allocation_queue_drain(queue);
   EXPECT_TRUE(backing_released);
+  iree_hal_amd_fabric_asan_query_statistics(&state_, &observation);
+  EXPECT_EQ(observation.shadow_committed_size, 0u);
+  EXPECT_TRUE(native_.reservations[1]->pages.empty());
   // Either device may be released first once its borrowed backing is gone.
   iree_hal_device_release(devices[GetParam() / 2]);
   iree_hal_device_release(devices[1 - GetParam() / 2]);
@@ -479,7 +502,7 @@ TEST_F(AsanTest, PreciseShadowPreservesRedzonesAndPartialTailAcrossSlabs) {
   Initialize();
   ASSERT_FALSE(HasFatalFailure());
   constexpr uint64_t kAddress = 32768 - 16;
-  IREE_ASSERT_OK(iree_hal_amd_fabric_asan_map_range(&state_, kAddress, 64));
+  IREE_ASSERT_OK(iree_hal_amd_fabric_asan_acquire_range(&state_, kAddress, 64));
   iree_hal_amd_fabric_asan_advise_range(&state_, kAddress, 64, 8, 19);
   const uint8_t expected[] = {0xfa, 0, 0, 3, 0xfa, 0xfa, 0xfa, 0xfa};
   for (size_t i = 0; i < sizeof(expected); ++i) {
@@ -493,6 +516,8 @@ TEST_F(AsanTest, PreciseShadowPreservesRedzonesAndPartialTailAcrossSlabs) {
   iree_hal_amd_fabric_asan_query_statistics(&state_, &observation);
   EXPECT_EQ(observation.shadow_mapped_slab_count, 2u);
   EXPECT_EQ(observation.shadow_committed_size, 8192u);
+  iree_hal_amd_fabric_asan_release_range(&state_, kAddress, 64);
+  EXPECT_EQ(native_.live_memory, 0u);
 }
 
 class AsanGrowthTest : public AsanTest,
@@ -501,14 +526,13 @@ class AsanGrowthTest : public AsanTest,
 TEST_P(AsanGrowthTest, ExistingAdviceAndImportsProgressDuringGrowth) {
   Initialize();
   ASSERT_FALSE(HasFatalFailure());
-  // Fill the initial directory so preparing the next slab also expands it.
   constexpr uint64_t kExistingLength = 8 * 4096 * 8;
   IREE_ASSERT_OK(
-      iree_hal_amd_fabric_asan_map_range(&state_, 0, kExistingLength));
+      iree_hal_amd_fabric_asan_acquire_range(&state_, 0, kExistingLength));
   native_.pause_step = GetParam();
   std::thread grower([&] {
-    IREE_EXPECT_OK(
-        iree_hal_amd_fabric_asan_map_range(&state_, kExistingLength, 4096 * 8));
+    IREE_EXPECT_OK(iree_hal_amd_fabric_asan_acquire_range(
+        &state_, kExistingLength, 4096 * 8));
   });
   native_.entered.acquire();
 
@@ -516,10 +540,12 @@ TEST_P(AsanGrowthTest, ExistingAdviceAndImportsProgressDuringGrowth) {
   EXPECT_EQ(native_.Shadow(64), 0xfau);
   EXPECT_EQ(native_.Shadow(72), 0u);
   EXPECT_EQ(native_.Shadow(88), 3u);
-  // Cached map admission must not wait for the growth owner either.
+  // Borrowing and returning an installed slab need no native edit.
+  IREE_EXPECT_OK(iree_hal_amd_fabric_asan_acquire_range(&state_, 89, 5));
   IREE_EXPECT_OK(
       iree_hal_amd_fabric_asan_publish_imported_range(&state_, 89, 5));
   EXPECT_EQ(native_.Shadow(88), 6u);
+  iree_hal_amd_fabric_asan_release_range(&state_, 89, 5);
   iree_hal_device_asan_observation_t observation;
   iree_hal_amd_fabric_asan_query_statistics(&state_, &observation);
   EXPECT_EQ(observation.shadow_mapped_slab_count, 8u);
@@ -528,6 +554,8 @@ TEST_P(AsanGrowthTest, ExistingAdviceAndImportsProgressDuringGrowth) {
   grower.join();
   EXPECT_EQ(native_.live_memory, 9u);
   EXPECT_EQ(native_.Shadow(kExistingLength), 0xfau);
+  iree_hal_amd_fabric_asan_release_range(&state_, 0, kExistingLength);
+  iree_hal_amd_fabric_asan_release_range(&state_, kExistingLength, 4096 * 8);
 }
 
 INSTANTIATE_TEST_SUITE_P(NativeBoundary, AsanGrowthTest,
@@ -538,13 +566,13 @@ INSTANTIATE_TEST_SUITE_P(NativeBoundary, AsanGrowthTest,
 TEST_F(AsanTest, ConcurrentCommitAndAdvicePreserveSlabOwnership) {
   Initialize();
   ASSERT_FALSE(HasFatalFailure());
-  IREE_ASSERT_OK(iree_hal_amd_fabric_asan_map_range(&state_, 0, 4096 * 8));
+  IREE_ASSERT_OK(iree_hal_amd_fabric_asan_acquire_range(&state_, 0, 4096 * 8));
   std::barrier<> ready(3);
   auto commit = [&] {
     ready.arrive_and_wait();
     for (uint64_t i = 1; i < 16; ++i) {
-      IREE_EXPECT_OK(
-          iree_hal_amd_fabric_asan_map_range(&state_, i * 4096 * 8, 4096 * 8));
+      IREE_EXPECT_OK(iree_hal_amd_fabric_asan_acquire_range(
+          &state_, i * 4096 * 8, 4096 * 8));
     }
   };
   std::thread first(commit);
@@ -562,22 +590,36 @@ TEST_F(AsanTest, ConcurrentCommitAndAdvicePreserveSlabOwnership) {
   EXPECT_EQ(native_.local_scope.allocation_count, 16u);
   EXPECT_EQ(native_.live_memory, 16u);
   EXPECT_EQ(native_.Shadow(88), 3u);
+  // Retire in non-address order. Each worker owns one overlapping reference.
+  for (uint64_t i = 1; i < 16; ++i) {
+    const uint64_t address = ((i * 7) % 16) * 4096 * 8;
+    iree_hal_amd_fabric_asan_release_range(&state_, address, 4096 * 8);
+    EXPECT_EQ(native_.Shadow(address), 0xfau);
+    iree_hal_amd_fabric_asan_release_range(&state_, address, 4096 * 8);
+    EXPECT_EQ(native_.live_memory, 16u - i);
+  }
+  EXPECT_EQ(native_.Shadow(88), 3u);
+  iree_hal_amd_fabric_asan_release_range(&state_, 0, 4096 * 8);
+  EXPECT_EQ(native_.live_memory, 0u);
 }
 
 TEST_F(AsanTest, FailedGrowthPreservesCommittedBackingAndCanRetry) {
   Initialize();
   ASSERT_FALSE(HasFatalFailure());
-  IREE_ASSERT_OK(iree_hal_amd_fabric_asan_map_range(&state_, 0, 4096 * 8));
+  IREE_ASSERT_OK(iree_hal_amd_fabric_asan_acquire_range(&state_, 0, 4096 * 8));
   native_.fail_allocate = true;
   IREE_EXPECT_STATUS_IS(
       IREE_STATUS_RESOURCE_EXHAUSTED,
-      iree_hal_amd_fabric_asan_map_range(&state_, 4096 * 8, 8));
+      iree_hal_amd_fabric_asan_acquire_range(&state_, 0, 4096 * 8 + 8));
   iree_hal_amd_fabric_asan_advise_range(&state_, 64, 64, 8, 19);
   EXPECT_EQ(native_.Shadow(88), 3u);
   EXPECT_EQ(native_.live_memory, 1u);
   native_.fail_allocate = false;
-  IREE_ASSERT_OK(iree_hal_amd_fabric_asan_map_range(&state_, 4096 * 8, 8));
+  IREE_ASSERT_OK(iree_hal_amd_fabric_asan_acquire_range(&state_, 4096 * 8, 8));
   EXPECT_EQ(native_.live_memory, 2u);
+  iree_hal_amd_fabric_asan_release_range(&state_, 0, 4096 * 8);
+  iree_hal_amd_fabric_asan_release_range(&state_, 4096 * 8, 8);
+  EXPECT_EQ(native_.live_memory, 0u);
 }
 
 TEST_F(AsanTest, PartiallyAcceptedMappingRetainsBackingAndNotifiesAfterUnlock) {
@@ -592,10 +634,10 @@ TEST_F(AsanTest, PartiallyAcceptedMappingRetainsBackingAndNotifiesAfterUnlock) {
     iree_hal_amd_fabric_asan_query_statistics(state, &observation);
     EXPECT_EQ(observation.shadow_mapped_slab_count, 1u);
     IREE_EXPECT_STATUS_IS(IREE_STATUS_INTERNAL,
-                          iree_hal_amd_fabric_asan_map_range(state, 0, 8));
+                          iree_hal_amd_fabric_asan_acquire_range(state, 0, 8));
   };
   IREE_EXPECT_STATUS_IS(IREE_STATUS_INTERNAL,
-                        iree_hal_amd_fabric_asan_map_range(&state_, 0, 8));
+                        iree_hal_amd_fabric_asan_acquire_range(&state_, 0, 8));
   EXPECT_EQ(native_.live_memory, 1u);
   EXPECT_EQ(native_.reservations[1]->pages.size(), 1u);
   // Teardown verifies backing is released only after reservation removal.
@@ -604,12 +646,12 @@ TEST_F(AsanTest, PartiallyAcceptedMappingRetainsBackingAndNotifiesAfterUnlock) {
 TEST_F(AsanTest, AdviceFailureStopsConcurrentGrowthAdmission) {
   Initialize();
   ASSERT_FALSE(HasFatalFailure());
-  IREE_ASSERT_OK(iree_hal_amd_fabric_asan_map_range(&state_, 0, 4096 * 8));
+  IREE_ASSERT_OK(iree_hal_amd_fabric_asan_acquire_range(&state_, 0, 4096 * 8));
   native_.pause_step = Native::Step::kMap;
   std::thread grower([&] {
     IREE_EXPECT_STATUS_IS(
         IREE_STATUS_INTERNAL,
-        iree_hal_amd_fabric_asan_map_range(&state_, 4096 * 8, 8));
+        iree_hal_amd_fabric_asan_acquire_range(&state_, 4096 * 8, 8));
   });
   native_.entered.acquire();
   native_.fail_flush = true;
@@ -623,6 +665,8 @@ TEST_F(AsanTest, AdviceFailureStopsConcurrentGrowthAdmission) {
 TEST_F(AsanTest, ImportedBoundariesWidenWithoutShrinkingAnotherLiveImport) {
   Initialize();
   ASSERT_FALSE(HasFatalFailure());
+  IREE_ASSERT_OK(iree_hal_amd_fabric_asan_acquire_range(&state_, 67, 11));
+  IREE_ASSERT_OK(iree_hal_amd_fabric_asan_acquire_range(&state_, 73, 7));
   IREE_ASSERT_OK(
       iree_hal_amd_fabric_asan_publish_imported_range(&state_, 67, 11));
   EXPECT_EQ(native_.Shadow(64), 0u);
@@ -636,7 +680,10 @@ TEST_F(AsanTest, ImportedBoundariesWidenWithoutShrinkingAnotherLiveImport) {
   EXPECT_EQ(native_.Shadow(72), 0u);
   IREE_ASSERT_OK(
       iree_hal_amd_fabric_asan_publish_imported_range(&state_, 74, 1));
+  iree_hal_amd_fabric_asan_release_range(&state_, 67, 11);
   EXPECT_EQ(native_.Shadow(72), 0u);
+  iree_hal_amd_fabric_asan_release_range(&state_, 73, 7);
+  EXPECT_EQ(native_.live_memory, 0u);
 }
 
 TEST_F(AsanTest, SparseImportCommitsOnlyCoveredShadowSlab) {
@@ -646,6 +693,8 @@ TEST_F(AsanTest, SparseImportCommitsOnlyCoveredShadowSlab) {
   // adjacent shadow byte has no backing, rather than a readable poison value.
   constexpr uint64_t kAddress = 8 * 4096;
   constexpr uint64_t kLength = 8 * 4096;
+  IREE_ASSERT_OK(
+      iree_hal_amd_fabric_asan_acquire_range(&state_, kAddress, kLength));
   IREE_ASSERT_OK(iree_hal_amd_fabric_asan_publish_imported_range(
       &state_, kAddress, kLength));
   const auto& pages = native_.reservations[1]->pages;
@@ -655,6 +704,8 @@ TEST_F(AsanTest, SparseImportCommitsOnlyCoveredShadowSlab) {
   EXPECT_EQ(pages.count(8192), 0u);
   EXPECT_EQ(native_.Shadow(kAddress), 0u);
   EXPECT_EQ(native_.Shadow(kAddress + kLength - 1), 0u);
+  iree_hal_amd_fabric_asan_release_range(&state_, kAddress, kLength);
+  EXPECT_TRUE(pages.empty());
 }
 
 TEST_F(AsanTest, PremappedPoisonAliasesAreReplacedOnlyForCommittedSlabs) {
@@ -664,12 +715,37 @@ TEST_F(AsanTest, PremappedPoisonAliasesAreReplacedOnlyForCommittedSlabs) {
   EXPECT_EQ(native_.Shadow(0), 0xfau);
   EXPECT_EQ(native_.Shadow(8 * 65536 - 1), 0xfau);
   constexpr uint64_t kSlabBoundary = 8 * 4096;
+  IREE_ASSERT_OK(
+      iree_hal_amd_fabric_asan_acquire_range(&state_, kSlabBoundary - 8, 16));
   IREE_ASSERT_OK(iree_hal_amd_fabric_asan_publish_imported_range(
       &state_, kSlabBoundary - 8, 16));
   EXPECT_EQ(native_.live_memory, 3u);
   EXPECT_EQ(native_.Shadow(kSlabBoundary - 8), 0u);
   EXPECT_EQ(native_.Shadow(kSlabBoundary), 0u);
   EXPECT_EQ(native_.Shadow(2 * kSlabBoundary), 0xfau);
+  iree_hal_amd_fabric_asan_release_range(&state_, kSlabBoundary - 8, 16);
+  EXPECT_EQ(native_.live_memory, 1u);
+  EXPECT_EQ(native_.Shadow(kSlabBoundary), 0xfau);
+}
+
+TEST_F(AsanTest, PartialRemovalRetainsBothPreciseAndPoisonBacking) {
+  Initialize(true, 16384);
+  ASSERT_FALSE(HasFatalFailure());
+  constexpr uint64_t kPage = 4096 * 8;
+  IREE_ASSERT_OK(
+      iree_hal_amd_fabric_asan_acquire_range(&state_, kPage, 2 * kPage));
+  iree_hal_amd_fabric_asan_advise_range(&state_, kPage, 2 * kPage, 0,
+                                        2 * kPage);
+  native_.fail_update = true;
+  iree_hal_amd_fabric_asan_release_range(&state_, kPage, 2 * kPage);
+  EXPECT_EQ(native_.Shadow(kPage), 0xfau);
+  EXPECT_EQ(native_.Shadow(2 * kPage), 0u);
+  iree_hal_device_asan_observation_t observation;
+  iree_hal_amd_fabric_asan_query_statistics(&state_, &observation);
+  EXPECT_EQ(observation.shadow_committed_size, 16384u + 8192u);
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_INTERNAL,
+      iree_hal_amd_fabric_asan_acquire_range(&state_, kPage, 8));
 }
 
 TEST_F(AsanTest, ApplicationAliasesRespectAlignmentAndCoalesceAfterRelease) {
@@ -740,7 +816,7 @@ TEST_F(AsanTest, QuarantineRetainsFifoUntilPressureAndFinalTeardown) {
 TEST_F(AsanTest, FailedPoisonPublicationLatchesOnceAndStopsAdmission) {
   Initialize();
   ASSERT_FALSE(HasFatalFailure());
-  IREE_ASSERT_OK(iree_hal_amd_fabric_asan_map_range(&state_, 64, 64));
+  IREE_ASSERT_OK(iree_hal_amd_fabric_asan_acquire_range(&state_, 64, 64));
   struct Failure {
     // State remains usable for accounting during the internal notification.
     iree_hal_amd_fabric_asan_t* state;
@@ -760,8 +836,9 @@ TEST_F(AsanTest, FailedPoisonPublicationLatchesOnceAndStopsAdmission) {
   iree_hal_amd_fabric_asan_advise_range(&state_, 64, 64, 0, 8);
   iree_hal_amd_fabric_asan_advise_range(&state_, 64, 64, 0, 0);
   EXPECT_EQ(failure.count, 1u);
-  IREE_EXPECT_STATUS_IS(IREE_STATUS_INTERNAL,
-                        iree_hal_amd_fabric_asan_map_range(&state_, 128, 64));
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_INTERNAL,
+      iree_hal_amd_fabric_asan_acquire_range(&state_, 128, 64));
 }
 
 }  // namespace

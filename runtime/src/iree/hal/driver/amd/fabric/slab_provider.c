@@ -112,6 +112,8 @@ typedef struct iree_hal_amd_fabric_slab_asan_t {
   iree_hal_amd_fabric_asan_application_range_t* application_range;
   // Device execution address used by this namespace's instrumented shaders.
   uint64_t address;
+  // Acquired shadow extent, zero until admission succeeds.
+  uint64_t shadow_length;
   // Imported attachments retain their caller-managed lifetime contract.
   bool imported;
   // Whether a pool has published allocation/release shadow for this slab.
@@ -468,6 +470,8 @@ static bool iree_hal_amd_fabric_slab_handle_free(
       };
       return false;
     }
+    iree_hal_amd_fabric_asan_release_range(provider->options.asan,
+                                           asan->address, asan->shadow_length);
   }
   const bool owns_memory = handle->memory.handle && !handle->imported;
   *out_release_info = iree_hal_amd_fabric_memory_deinitialize(
@@ -506,8 +510,9 @@ static iree_status_t iree_hal_amd_fabric_slab_prepare_asan(
             AMDF_MEMORY_ADDRESS_GPU, &asan->address),
         "ASAN application address"));
   }
-  IREE_RETURN_IF_ERROR(iree_hal_amd_fabric_asan_map_range(
+  IREE_RETURN_IF_ERROR(iree_hal_amd_fabric_asan_acquire_range(
       state, asan->address, handle->memory.info.byte_length));
+  asan->shadow_length = handle->memory.info.byte_length;
   return imported ? iree_hal_amd_fabric_asan_publish_imported_range(
                         state, asan->address, imported_length)
                   : iree_ok_status();

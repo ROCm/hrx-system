@@ -11,12 +11,27 @@
 
 #define IREE_HAL_AMD_ASAN_POISON 0xFAu
 
-struct iree_hal_amd_fabric_asan_shadow_slab_t {
-  // Logical slab index within the complete shadow reservation.
-  uint64_t index;
+// Intrusive AVL index over disjoint shadow intervals. Ordered lookup skips
+// holes without allocating entries for uncommitted addresses.
+struct iree_hal_amd_fabric_asan_interval_t {
+  // First shadow byte relative to the device's shadow reservation.
+  uint64_t begin;
+  // First byte past the interval.
+  uint64_t end;
+  // Subtrees of earlier (0) and later (1) intervals.
+  iree_hal_amd_fabric_asan_interval_t* children[2];
+  // Subtree height, one for a leaf.
+  int height;
+};
+
+typedef struct iree_hal_amd_fabric_asan_shadow_slab_t {
+  // Directory entry for this precise mapping.
+  iree_hal_amd_fabric_asan_interval_t interval;
+  // Live application ranges borrowing this mapping.
+  iree_host_size_t users;
   // Precise physical backing and its persistent CPU write view.
   iree_hal_amd_fabric_memory_t memory;
-};
+} iree_hal_amd_fabric_asan_shadow_slab_t;
 
 void iree_hal_amd_fabric_asan_options_initialize(
     iree_hal_amd_fabric_asan_options_t* out_options) {
@@ -131,24 +146,22 @@ static iree_status_t iree_hal_amd_fabric_asan_prepare_memory(
 }
 
 static iree_status_t iree_hal_amd_fabric_asan_allocate_shadow(
-    iree_hal_amd_fabric_asan_t* state,
+    iree_hal_amd_fabric_asan_t* state, uint64_t length,
     iree_hal_amd_fabric_memory_t* out_memory) {
   IREE_RETURN_IF_ERROR(iree_hal_amd_fabric_memory_allocate(
-      state->api, &state->memory, state->config.shadow_slab_size,
-      state->config.shadow_slab_size, state->event_sink, out_memory, NULL));
-  memset(out_memory->contents.data, IREE_HAL_AMD_ASAN_POISON,
-         state->config.shadow_slab_size);
+      state->api, &state->memory, length, state->shadow_granularity,
+      state->event_sink, out_memory, NULL));
+  memset(out_memory->contents.data, IREE_HAL_AMD_ASAN_POISON, length);
   return IREE_HAL_AMD_STATUS_FROM_AMDF(
-      state->api->host_mapping_cache_control(out_memory->mapping,
-                                             AMDF_HOST_CACHE_OPERATION_FLUSH, 0,
-                                             state->config.shadow_slab_size),
+      state->api->host_mapping_cache_control(
+          out_memory->mapping, AMDF_HOST_CACHE_OPERATION_FLUSH, 0, length),
       "ASAN initial shadow publication");
 }
 
 static iree_status_t iree_hal_amd_fabric_asan_premap_shadow(
     iree_hal_amd_fabric_asan_t* state) {
-  IREE_RETURN_IF_ERROR(
-      iree_hal_amd_fabric_asan_allocate_shadow(state, &state->alias_memory));
+  IREE_RETURN_IF_ERROR(iree_hal_amd_fabric_asan_allocate_shadow(
+      state, state->config.shadow_slab_size, &state->alias_memory));
   // Bounded host descriptors, with one native call for each batch of aliases.
   amdf_memory_mapping_update_t updates[128];
   const uint64_t slab_size = state->config.shadow_slab_size;
@@ -280,6 +293,7 @@ iree_status_t iree_hal_amd_fabric_asan_initialize(
                                                 0, &shadow_info),
       "ASAN shadow address"));
   out_state->config.shadow_base = shadow_info.address;
+  out_state->shadow_granularity = shadow_info.mapping_granularity;
   bool found = false;
   for (uint32_t i = 0; i < shadow_scope_count && !found; ++i) {
     IREE_RETURN_IF_ERROR(iree_hal_amd_fabric_asan_prepare_memory(
@@ -581,87 +595,224 @@ static void iree_hal_amd_fabric_asan_notify_failure(
   }
 }
 
-static iree_hal_amd_fabric_asan_shadow_slab_t*
-iree_hal_amd_fabric_asan_find_slab(iree_hal_amd_fabric_asan_t* state,
-                                   uint64_t index) {
-  for (iree_host_size_t i = 0; i < state->slab_count; ++i) {
-    if (state->slabs[i].index == index) {
-      return &state->slabs[i];
+// First interval that contains |offset| or starts after it.
+static iree_hal_amd_fabric_asan_interval_t* iree_hal_amd_asan_seek(
+    iree_hal_amd_fabric_asan_interval_t* root, uint64_t offset) {
+  iree_hal_amd_fabric_asan_interval_t* next = NULL;
+  while (root) {
+    if (root->end <= offset) {
+      root = root->children[1];
+    } else if (root->begin > offset) {
+      next = root;
+      root = root->children[0];
+    } else {
+      next = root;
+      break;
     }
   }
-  return NULL;
+  return next;
 }
 
-// Growth ownership excludes other directory writers. Published slab records
-// are immutable; readers borrow the directory under shadow_mutex. Allocate and
-// copy before the pointer swap, then release the retired directory outside it.
-static iree_status_t iree_hal_amd_fabric_asan_reserve_slab(
-    iree_hal_amd_fabric_asan_t* state) {
-  if (state->slab_count == state->slab_capacity) {
-    const iree_host_size_t capacity =
-        state->slab_capacity ? state->slab_capacity * 2 : 8;
-    iree_hal_amd_fabric_asan_shadow_slab_t* slabs = NULL;
-    IREE_RETURN_IF_ERROR(iree_allocator_malloc_uninitialized(
-        state->host_allocator, capacity * sizeof(*slabs), (void**)&slabs));
-    iree_hal_amd_fabric_asan_shadow_slab_t* old_slabs = state->slabs;
-    if (state->slab_count) {
-      memcpy(slabs, old_slabs, state->slab_count * sizeof(*slabs));
-    }
-    iree_slim_mutex_lock(&state->shadow_mutex);
-    state->slabs = slabs;
-    state->slab_capacity = capacity;
-    iree_slim_mutex_unlock(&state->shadow_mutex);
-    iree_allocator_free(state->host_allocator, old_slabs);
-  }
-  return iree_ok_status();
+static int iree_hal_amd_asan_height(
+    const iree_hal_amd_fabric_asan_interval_t* root) {
+  return root ? root->height : 0;
 }
 
-// The caller owns growth_mutex and has checked that this slab is missing.
-// Reserve retention metadata before any possibly partial native map acceptance.
-static iree_status_t iree_hal_amd_fabric_asan_commit_slab(
-    iree_hal_amd_fabric_asan_t* state, uint64_t index,
-    amdf_status_t* out_failure) {
-  IREE_RETURN_IF_ERROR(iree_hal_amd_fabric_asan_reserve_slab(state));
-  iree_hal_amd_fabric_asan_shadow_slab_t slab = {.index = index};
-  iree_status_t status =
-      iree_hal_amd_fabric_asan_allocate_shadow(state, &slab.memory);
-  if (iree_status_is_ok(status)) {
-    // Advice on existing backing can fail while this private slab is prepared.
-    status = IREE_HAL_AMD_STATUS_FROM_AMDF(
-        (amdf_status_t)iree_atomic_load(&state->failure,
-                                        iree_memory_order_acquire),
-        "ASAN shadow publication");
+static void iree_hal_amd_asan_update_height(
+    iree_hal_amd_fabric_asan_interval_t* root) {
+  root->height = 1 + iree_max(iree_hal_amd_asan_height(root->children[0]),
+                              iree_hal_amd_asan_height(root->children[1]));
+}
+
+static iree_hal_amd_fabric_asan_interval_t* iree_hal_amd_asan_rotate(
+    iree_hal_amd_fabric_asan_interval_t* root, int side) {
+  iree_hal_amd_fabric_asan_interval_t* pivot = root->children[side];
+  root->children[side] = pivot->children[!side];
+  pivot->children[!side] = root;
+  iree_hal_amd_asan_update_height(root);
+  iree_hal_amd_asan_update_height(pivot);
+  return pivot;
+}
+
+static iree_hal_amd_fabric_asan_interval_t* iree_hal_amd_asan_balance(
+    iree_hal_amd_fabric_asan_interval_t* root) {
+  iree_hal_amd_asan_update_height(root);
+  const int skew = iree_hal_amd_asan_height(root->children[1]) -
+                   iree_hal_amd_asan_height(root->children[0]);
+  if (skew >= -1 && skew <= 1) {
+    return root;
   }
-  if (iree_status_is_ok(status)) {
-    const amdf_memory_mapping_update_t update = {
-        .target_byte_offset = index * state->config.shadow_slab_size,
-        .byte_length = state->config.shadow_slab_size,
-        .memory = slab.memory.handle,
-        .access = state->access.requirements.access,
-        .previous_memory = state->alias_memory.handle,
-    };
-    const amdf_status_t native_status = state->api->memory_reservation_update(
-        state->shadow_reservation, 0, 1, &update);
-    if (iree_hal_amd_fabric_asan_latch_failure(state, native_status)) {
-      *out_failure = native_status;
+  const int side = skew > 0;
+  iree_hal_amd_fabric_asan_interval_t* child = root->children[side];
+  if (iree_hal_amd_asan_height(child->children[!side]) >
+      iree_hal_amd_asan_height(child->children[side])) {
+    root->children[side] = iree_hal_amd_asan_rotate(child, !side);
+  }
+  return iree_hal_amd_asan_rotate(root, side);
+}
+
+static iree_hal_amd_fabric_asan_interval_t* iree_hal_amd_asan_insert(
+    iree_hal_amd_fabric_asan_interval_t* root,
+    iree_hal_amd_fabric_asan_interval_t* interval) {
+  if (!root) {
+    interval->children[0] = interval->children[1] = NULL;
+    interval->height = 1;
+    return interval;
+  }
+  const int side = interval->begin > root->begin;
+  root->children[side] =
+      iree_hal_amd_asan_insert(root->children[side], interval);
+  return iree_hal_amd_asan_balance(root);
+}
+
+static iree_hal_amd_fabric_asan_interval_t* iree_hal_amd_asan_remove(
+    iree_hal_amd_fabric_asan_interval_t* root,
+    iree_hal_amd_fabric_asan_interval_t* interval) {
+  if (root == interval) {
+    if (!root->children[0]) {
+      return root->children[1];
     }
-    // A failed update may partially install backing. Retain this owner until
-    // complete reservation removal proves that it is safe to free.
-    iree_slim_mutex_lock(&state->shadow_mutex);
-    state->slabs[state->slab_count++] = slab;
-    iree_slim_mutex_unlock(&state->shadow_mutex);
-    status = IREE_HAL_AMD_STATUS_FROM_AMDF(
-        (amdf_status_t)iree_atomic_load(&state->failure,
-                                        iree_memory_order_acquire),
-        "ASAN precise shadow mapping");
+    if (!root->children[1]) {
+      return root->children[0];
+    }
+    // Move the successor itself. Backing owners have stable addresses.
+    root = iree_hal_amd_asan_seek(interval->children[1], interval->end);
+    root->children[1] = iree_hal_amd_asan_remove(interval->children[1], root);
+    root->children[0] = interval->children[0];
   } else {
-    iree_hal_amd_fabric_memory_deinitialize(state->api, state->event_sink,
-                                            &slab.memory);
+    const int side = interval->begin > root->begin;
+    root->children[side] =
+        iree_hal_amd_asan_remove(root->children[side], interval);
+  }
+  return iree_hal_amd_asan_balance(root);
+}
+
+static amdf_status_t iree_hal_amd_fabric_asan_failure(
+    iree_hal_amd_fabric_asan_t* state) {
+  return (amdf_status_t)iree_atomic_load(&state->failure,
+                                         iree_memory_order_acquire);
+}
+
+static void iree_hal_amd_fabric_asan_free_slab(
+    iree_hal_amd_fabric_asan_t* state,
+    iree_hal_amd_fabric_asan_shadow_slab_t* slab) {
+  iree_hal_amd_fabric_memory_deinitialize(state->api, state->event_sink,
+                                          &slab->memory);
+  iree_allocator_free(state->host_allocator, slab);
+}
+
+// Growth owns native edits. Any failed edit may have installed a prefix, so
+// retain both backing owners until the reservation is successfully destroyed.
+static amdf_status_t iree_hal_amd_fabric_asan_replace_shadow(
+    iree_hal_amd_fabric_asan_t* state, uint64_t begin, uint64_t end,
+    amdf_memory_t* previous, amdf_memory_t* memory,
+    amdf_status_t* out_failure) {
+  amdf_memory_t* alias = state->alias_memory.handle;
+  const uint64_t alias_offset =
+      alias ? begin % state->config.shadow_slab_size : 0;
+  const amdf_memory_mapping_update_t update = {
+      .target_byte_offset = begin,
+      .byte_length = end - begin,
+      .memory = memory,
+      .access = memory ? state->access.requirements.access : 0,
+      .source_byte_offset = memory == alias ? alias_offset : 0,
+      .previous_memory = previous,
+      .previous_source_byte_offset = previous == alias ? alias_offset : 0,
+  };
+  const amdf_status_t status = state->api->memory_reservation_update(
+      state->shadow_reservation, 0, 1, &update);
+  if (iree_hal_amd_fabric_asan_latch_failure(state, status)) {
+    *out_failure = status;
   }
   return status;
 }
 
-iree_status_t iree_hal_amd_fabric_asan_map_range(
+static iree_status_t iree_hal_amd_fabric_asan_commit_slab(
+    iree_hal_amd_fabric_asan_t* state, uint64_t begin, uint64_t end,
+    amdf_status_t* out_failure) {
+  iree_hal_amd_fabric_asan_shadow_slab_t* slab = NULL;
+  IREE_RETURN_IF_ERROR(iree_allocator_malloc(state->host_allocator,
+                                             sizeof(*slab), (void**)&slab));
+  slab->interval.begin = begin;
+  slab->interval.end = end;
+  iree_status_t status = iree_hal_amd_fabric_asan_allocate_shadow(
+      state, end - begin, &slab->memory);
+  if (iree_status_is_ok(status)) {
+    // Advice on other backing can fail while this slab is private.
+    status = IREE_HAL_AMD_STATUS_FROM_AMDF(
+        iree_hal_amd_fabric_asan_failure(state), "ASAN shadow publication");
+  }
+  if (!iree_status_is_ok(status)) {
+    iree_hal_amd_fabric_asan_free_slab(state, slab);
+    return status;
+  }
+  iree_hal_amd_fabric_asan_replace_shadow(state, begin, end,
+                                          state->alias_memory.handle,
+                                          slab->memory.handle, out_failure);
+  iree_slim_mutex_lock(&state->shadow_mutex);
+  state->slabs = iree_hal_amd_asan_insert(state->slabs, &slab->interval);
+  ++state->slab_count;
+  state->slab_bytes += slab->memory.info.native_allocation_byte_length;
+  iree_slim_mutex_unlock(&state->shadow_mutex);
+  return IREE_HAL_AMD_STATUS_FROM_AMDF(iree_hal_amd_fabric_asan_failure(state),
+                                       "ASAN precise shadow mapping");
+}
+
+// The directory no longer exposes this slab. New users of the same address
+// will wait for growth_mutex while other committed ranges remain available.
+static void iree_hal_amd_fabric_asan_retire_slab(
+    iree_hal_amd_fabric_asan_t* state,
+    iree_hal_amd_fabric_asan_shadow_slab_t* slab, amdf_status_t* out_failure) {
+  const amdf_status_t status = iree_hal_amd_fabric_asan_replace_shadow(
+      state, slab->interval.begin, slab->interval.end, slab->memory.handle,
+      state->alias_memory.handle, out_failure);
+  iree_slim_mutex_lock(&state->shadow_mutex);
+  if (amdf_status_is_ok(status)) {
+    --state->slab_count;
+    state->slab_bytes -= slab->memory.info.native_allocation_byte_length;
+  } else {
+    state->slabs = iree_hal_amd_asan_insert(state->slabs, &slab->interval);
+  }
+  iree_slim_mutex_unlock(&state->shadow_mutex);
+  if (amdf_status_is_ok(status)) {
+    iree_hal_amd_fabric_asan_free_slab(state, slab);
+  }
+}
+
+static void iree_hal_amd_fabric_asan_drop_shadow(
+    iree_hal_amd_fabric_asan_t* state, uint64_t begin, uint64_t end) {
+  amdf_status_t failure = AMDF_STATUS_OK;
+  iree_slim_mutex_lock(&state->shadow_mutex);
+  while (begin < end) {
+    iree_hal_amd_fabric_asan_shadow_slab_t* slab =
+        (iree_hal_amd_fabric_asan_shadow_slab_t*)iree_hal_amd_asan_seek(
+            state->slabs, begin);
+    begin = slab->interval.end;
+    if (slab->users > 1) {
+      --slab->users;
+      continue;
+    }
+    // Keep this last reference while acquiring exclusive native edit rights.
+    iree_slim_mutex_unlock(&state->shadow_mutex);
+    iree_slim_mutex_lock(&state->growth_mutex);
+    iree_slim_mutex_lock(&state->shadow_mutex);
+    if (--slab->users == 0 &&
+        amdf_status_is_ok(iree_hal_amd_fabric_asan_failure(state))) {
+      state->slabs = iree_hal_amd_asan_remove(state->slabs, &slab->interval);
+      iree_slim_mutex_unlock(&state->shadow_mutex);
+      iree_hal_amd_fabric_asan_retire_slab(state, slab, &failure);
+      iree_slim_mutex_lock(&state->shadow_mutex);
+    }
+    iree_slim_mutex_unlock(&state->growth_mutex);
+  }
+  iree_slim_mutex_unlock(&state->shadow_mutex);
+  if (!amdf_status_is_ok(failure)) {
+    iree_hal_amd_fabric_asan_notify_failure(state, failure,
+                                            "ASAN precise shadow removal");
+  }
+}
+
+iree_status_t iree_hal_amd_fabric_asan_acquire_range(
     iree_hal_amd_fabric_asan_t* state, uint64_t address, uint64_t length) {
   if (!length) {
     return iree_ok_status();
@@ -673,40 +824,58 @@ iree_status_t iree_hal_amd_fabric_asan_map_range(
         "application range is outside ASAN shadow coverage");
   }
   const uint32_t shift = state->config.shadow_scale_shift;
-  const uint64_t first = (address >> shift) / state->config.shadow_slab_size;
-  const uint64_t last =
-      ((address + length - 1) >> shift) / state->config.shadow_slab_size;
+  const uint64_t mask = state->shadow_granularity - 1;
+  const uint64_t first = (address >> shift) & ~mask;
+  const uint64_t end = (((address + length - 1) >> shift) | mask) + 1;
+  uint64_t cursor = first;
   amdf_status_t failure = AMDF_STATUS_OK;
   iree_slim_mutex_lock(&state->shadow_mutex);
   iree_status_t status = IREE_HAL_AMD_STATUS_FROM_AMDF(
-      (amdf_status_t)iree_atomic_load(&state->failure,
-                                      iree_memory_order_acquire),
-      "ASAN shadow publication");
-  for (uint64_t i = first; i <= last && iree_status_is_ok(status); ++i) {
-    if (iree_hal_amd_fabric_asan_find_slab(state, i)) {
+      iree_hal_amd_fabric_asan_failure(state), "ASAN shadow publication");
+  while (cursor < end && iree_status_is_ok(status)) {
+    iree_hal_amd_fabric_asan_interval_t* next =
+        iree_hal_amd_asan_seek(state->slabs, cursor);
+    if (next && next->begin <= cursor) {
+      ++((iree_hal_amd_fabric_asan_shadow_slab_t*)next)->users;
+      cursor = next->end;
       continue;
     }
     iree_slim_mutex_unlock(&state->shadow_mutex);
     iree_slim_mutex_lock(&state->growth_mutex);
-    iree_slim_mutex_lock(&state->shadow_mutex);
+    // Only the native editor mutates the index. Recheck after acquisition.
+    next = iree_hal_amd_asan_seek(state->slabs, cursor);
     status = IREE_HAL_AMD_STATUS_FROM_AMDF(
-        (amdf_status_t)iree_atomic_load(&state->failure,
-                                        iree_memory_order_acquire),
-        "ASAN shadow publication");
-    if (iree_status_is_ok(status) &&
-        !iree_hal_amd_fabric_asan_find_slab(state, i)) {
-      iree_slim_mutex_unlock(&state->shadow_mutex);
-      status = iree_hal_amd_fabric_asan_commit_slab(state, i, &failure);
-      iree_slim_mutex_lock(&state->shadow_mutex);
+        iree_hal_amd_fabric_asan_failure(state), "ASAN shadow publication");
+    if (iree_status_is_ok(status) && (!next || cursor < next->begin)) {
+      const uint64_t limit =
+          (cursor | (state->config.shadow_slab_size - 1)) + 1;
+      const uint64_t gap_end =
+          iree_min(limit, next ? iree_min(end, next->begin) : end);
+      status = iree_hal_amd_fabric_asan_commit_slab(state, cursor, gap_end,
+                                                    &failure);
     }
+    iree_slim_mutex_lock(&state->shadow_mutex);
     iree_slim_mutex_unlock(&state->growth_mutex);
   }
   iree_slim_mutex_unlock(&state->shadow_mutex);
+  if (!iree_status_is_ok(status)) {
+    iree_hal_amd_fabric_asan_drop_shadow(state, first, cursor);
+  }
   if (!amdf_status_is_ok(failure)) {
     iree_hal_amd_fabric_asan_notify_failure(state, failure,
                                             "ASAN precise shadow mapping");
   }
   return status;
+}
+
+void iree_hal_amd_fabric_asan_release_range(iree_hal_amd_fabric_asan_t* state,
+                                            uint64_t address, uint64_t length) {
+  if (!length) {
+    return;
+  }
+  const uint32_t shift = state->config.shadow_scale_shift;
+  iree_hal_amd_fabric_asan_drop_shadow(state, address >> shift,
+                                       ((address + length - 1) >> shift) + 1);
 }
 
 // The caller holds shadow_mutex and has committed every intersected slab.
@@ -715,15 +884,14 @@ static amdf_status_t iree_hal_amd_fabric_asan_write_shadow(
     uint8_t value) {
   amdf_status_t status = 0;
   while (length && amdf_status_is_ok(status)) {
-    const uint64_t index = offset / state->config.shadow_slab_size;
-    const uint64_t slab_offset = offset % state->config.shadow_slab_size;
-    const uint64_t count =
-        iree_min(length, state->config.shadow_slab_size - slab_offset);
     iree_hal_amd_fabric_asan_shadow_slab_t* slab =
-        iree_hal_amd_fabric_asan_find_slab(state, index);
+        (iree_hal_amd_fabric_asan_shadow_slab_t*)iree_hal_amd_asan_seek(
+            state->slabs, offset);
     // Pool advice may not allocate or discover missing shadow after handing
     // the backing to its caller. Slab acquisition establishes this invariant.
-    IREE_ASSERT(slab);
+    IREE_ASSERT(slab && slab->interval.begin <= offset);
+    const uint64_t slab_offset = offset - slab->interval.begin;
+    const uint64_t count = iree_min(length, slab->interval.end - offset);
     memset(slab->memory.contents.data + slab_offset, value, count);
     status = state->api->host_mapping_cache_control(
         slab->memory.mapping, AMDF_HOST_CACHE_OPERATION_FLUSH, slab_offset,
@@ -739,22 +907,23 @@ iree_status_t iree_hal_amd_fabric_asan_publish_imported_range(
   if (!length) {
     return iree_ok_status();
   }
-  IREE_RETURN_IF_ERROR(
-      iree_hal_amd_fabric_asan_map_range(state, address, length));
   const uint32_t shift = state->config.shadow_scale_shift;
   const uint64_t end = address + length;
   const uint64_t first_shadow = address >> shift;
   const uint64_t end_shadow = end >> shift;
   const uint8_t tail = (uint8_t)(end & ((UINT64_C(1) << shift) - 1));
   iree_slim_mutex_lock(&state->shadow_mutex);
-  amdf_status_t status = iree_hal_amd_fabric_asan_write_shadow(
-      state, first_shadow, end_shadow - first_shadow, 0);
+  amdf_status_t status = iree_hal_amd_fabric_asan_failure(state);
+  if (amdf_status_is_ok(status)) {
+    status = iree_hal_amd_fabric_asan_write_shadow(
+        state, first_shadow, end_shadow - first_shadow, 0);
+  }
   if (tail && amdf_status_is_ok(status)) {
     iree_hal_amd_fabric_asan_shadow_slab_t* slab =
-        iree_hal_amd_fabric_asan_find_slab(
-            state, end_shadow / state->config.shadow_slab_size);
+        (iree_hal_amd_fabric_asan_shadow_slab_t*)iree_hal_amd_asan_seek(
+            state->slabs, end_shadow);
     const uint8_t value =
-        slab->memory.contents.data[end_shadow % state->config.shadow_slab_size];
+        slab->memory.contents.data[end_shadow - slab->interval.begin];
     // An addressable granule remains fully addressable. A partial granule may
     // grow; poison becomes the imported range's accessible prefix.
     if (value && (value >= (1u << shift) || value < tail)) {
@@ -891,8 +1060,8 @@ void iree_hal_amd_fabric_asan_query_statistics(
   iree_slim_mutex_lock(&state->shadow_mutex);
   out_statistics->shadow_mapped_slab_count = state->slab_count;
   out_statistics->shadow_committed_size =
-      state->slab_count * state->config.shadow_slab_size +
-      state->alias_memory.info.byte_length;
+      state->slab_bytes +
+      state->alias_memory.info.native_allocation_byte_length;
   iree_slim_mutex_unlock(&state->shadow_mutex);
 }
 
@@ -925,13 +1094,14 @@ bool iree_hal_amd_fabric_asan_deinitialize(iree_hal_amd_fabric_asan_t* state) {
       return false;
     }
   }
-  for (iree_host_size_t i = 0; i < state->slab_count; ++i) {
-    iree_hal_amd_fabric_memory_deinitialize(state->api, state->event_sink,
-                                            &state->slabs[i].memory);
+  while (state->slabs) {
+    iree_hal_amd_fabric_asan_shadow_slab_t* slab =
+        (iree_hal_amd_fabric_asan_shadow_slab_t*)state->slabs;
+    state->slabs = iree_hal_amd_asan_remove(state->slabs, &slab->interval);
+    iree_hal_amd_fabric_asan_free_slab(state, slab);
   }
   iree_hal_amd_fabric_memory_deinitialize(state->api, state->event_sink,
                                           &state->alias_memory);
-  iree_allocator_free(state->host_allocator, state->slabs);
   iree_hal_amd_fabric_asan_application_range_free_list(
       state, state->application_free_ranges);
   iree_slim_mutex_deinitialize(&state->quarantine_mutex);
