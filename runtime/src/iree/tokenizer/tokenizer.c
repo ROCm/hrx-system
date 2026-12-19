@@ -75,6 +75,8 @@ struct iree_tokenizer_encode_state_t {
 
   // Flags from initialization.
   iree_tokenizer_encode_flags_t flags;
+  // The queued batch is a single borrowed prefix of an open segment.
+  bool partial_segment;
 
   // Unresolved raw bytes already consumed from the caller. The view always
   // borrows an immutable token spelling, including any suffix left over
@@ -607,6 +609,7 @@ static iree_status_t iree_tokenizer_encode_state_reset_internal(
   state->post_norm_prefix_length = 0;
   state->segment_count = 0;
   state->segments_consumed = 0;
+  state->partial_segment = false;
 
   // Re-initialize pipeline stage states (storage layout unchanged).
   if (state->piece) {
@@ -1314,6 +1317,43 @@ static void iree_tokenizer_consume_raw(iree_tokenizer_encode_state_t* state,
   }
 }
 
+// Relieve transform pressure without inventing a segment boundary. A model
+// can split a passthrough span into independent segments, or take ownership
+// of bytes in an open segment while its selection is still unresolved.
+static iree_host_size_t iree_tokenizer_encode_state_take_prefix(
+    iree_tokenizer_encode_state_t* state, iree_string_view_t text) {
+  const iree_tokenizer_t* tokenizer = state->tokenizer;
+  if (!state->piece && tokenizer->special_tokens_post_norm.has_lstrip &&
+      !iree_any_bit_set(state->flags,
+                        IREE_TOKENIZER_ENCODE_FLAG_NO_SPECIAL_TOKEN_MATCHING)) {
+    // A later normalized token can still remove trailing whitespace. With
+    // piece rewriting, matching already preceded the transform. A segmenter
+    // can lend from the view it scanned only if all those bytes are stable.
+    iree_host_size_t stable = iree_tokenizer_whitespace_start(text, text.size);
+    if (state->segmenter_state && stable < text.size) {
+      return 0;
+    }
+    text.size = stable;
+  }
+  if (!state->segmenter_state) {
+    iree_host_size_t split = iree_tokenizer_model_find_split(
+        tokenizer->model, text, /*complete=*/false);
+    if (split) {
+      return split;
+    }
+  }
+  if (!tokenizer->model->vtable->state_reclaim || text.size <= 1) {
+    return 0;
+  }
+  // Leave at least one byte so the next boundary closes this segment.
+  iree_host_size_t prefix =
+      state->segmenter_state
+          ? iree_tokenizer_segmenter_state_take_prefix(state->segmenter_state)
+          : text.size - 1;
+  state->partial_segment = prefix != 0;
+  return prefix;
+}
+
 // Internal helper: run one iteration of the encode pipeline.
 // Sets |out_made_progress| to true if data moved through the pipeline.
 static iree_status_t iree_tokenizer_encode_state_pump(
@@ -1336,6 +1376,7 @@ static iree_status_t iree_tokenizer_encode_state_pump(
     iree_tokenizer_segment_list_t pending_segments = {
         .count = pending_count,
         .values = pending_base,
+        .last_is_partial = state->partial_segment,
         .buffer_offset = state->buffer_offset,
     };
     iree_tokenizer_token_output_t sub_output =
@@ -1359,6 +1400,18 @@ static iree_status_t iree_tokenizer_encode_state_pump(
         &state->postprocessor, state->tokenizer->vocab, sub_output, 0,
         tokens_written);
 
+    if (IREE_UNLIKELY(state->partial_segment)) {
+      // The model keeps this segment open. Retire the batch once the model
+      // owns all its bytes, or resume the remaining borrow after backpressure.
+      iree_host_size_t reclaimed =
+          iree_tokenizer_model_state_reclaim(state->model_state);
+      pending_base->start += reclaimed;
+      *out_made_progress = reclaimed != 0;
+      if (pending_base->start == pending_base->end) {
+        segments_consumed = 1;
+        state->partial_segment = false;
+      }
+    }
     state->segments_consumed += segments_consumed;
     *total_tokens += tokens_written;
     if (segments_consumed > 0 || tokens_written > 0) {
@@ -1651,8 +1704,8 @@ static iree_status_t iree_tokenizer_encode_state_pump(
     *out_made_progress |= bytes_consumed > 0 || bytes_written > 0;
   }
 
-  // Consult the model about open spans only under buffer pressure. If no
-  // independent prefix exists, grow and retry the same producer state.
+  // Consult the segmenter and model only under buffer pressure. If neither
+  // can release a prefix, grow and retry the same producer state.
   // Output backpressure never triggers a search or growth.
   bool transform_blocked =
       piece ? piece_blocked
@@ -1662,20 +1715,8 @@ static iree_status_t iree_tokenizer_encode_state_pump(
       transform_blocked &&
       state->write_position > state->segmenter_view_start &&
       state->segment_count <= state->segments_consumed) {
-    iree_host_size_t split = 0;
-    if (!state->segmenter_state && tokenizer->model->vtable->find_split) {
-      // A future normalized token can still claim trailing whitespace.
-      // With piece normalization matching already preceded the transform.
-      if (!piece && tokenizer->special_tokens_post_norm.has_lstrip &&
-          !iree_any_bit_set(
-              state->flags,
-              IREE_TOKENIZER_ENCODE_FLAG_NO_SPECIAL_TOKEN_MATCHING)) {
-        normalized_text.size = iree_tokenizer_whitespace_start(
-            normalized_text, normalized_text.size);
-      }
-      split = iree_tokenizer_model_find_split(tokenizer->model, normalized_text,
-                                              /*complete=*/false);
-    }
+    iree_host_size_t split =
+        iree_tokenizer_encode_state_take_prefix(state, normalized_text);
     if (split) {
       state->segments[0] = (iree_tokenizer_segment_t){0, split};
       iree_tokenizer_encode_state_queue_segments(state, 1);

@@ -43,8 +43,8 @@ void ExpectStreamingOffsets(iree_tokenizer_encode_state_t* state,
   std::vector<int32_t> expected_ids;
   std::vector<iree_tokenizer_offset_t> expected_offsets;
   for (int i = 0; i < 16; ++i) {
-    // First reclaim a prefix of the 16-byte window. Then force growth with
-    // an indivisible word beginning at logical byte 30.
+    // First reclaim a prefix of the 16-byte window. Then present one word
+    // wider than the window beginning at logical byte 30.
     int word_length = i == 5 ? 19 : 2;
     for (int j = 0; j < word_length; ++j) {
       expected_ids.push_back(model.ids[j == 0 ? 0 : 1]);
@@ -121,23 +121,12 @@ TEST(TokenizerOffsetsTest, LogicalPositionsSurviveReclamationGrowthAndReset) {
     IREE_ASSERT_OK(iree_tokenizer_from_huggingface_json(
         iree_make_string_view(json.data(), json.size()),
         iree_allocator_system(), &tokenizer));
-    std::unique_ptr<iree_tokenizer_t, decltype(&iree_tokenizer_free)> owner(
-        tokenizer, iree_tokenizer_free);
-    iree_host_size_t state_size = 0;
-    IREE_ASSERT_OK(
-        iree_tokenizer_encode_state_calculate_size(tokenizer, &state_size));
-    std::vector<uint8_t> storage(state_size);
-    uint8_t transform[32];
-    iree_tokenizer_offset_run_t runs[64];
-    iree_tokenizer_encode_state_t* state = nullptr;
+    iree::tokenizer::testing::TokenizerPtr owner(tokenizer);
     auto flags = IREE_TOKENIZER_ENCODE_FLAG_TRACK_OFFSETS;
-    IREE_ASSERT_OK(iree_tokenizer_encode_state_initialize(
-        tokenizer, iree_make_byte_span(storage.data(), storage.size()),
-        iree_make_byte_span(transform, sizeof(transform)),
-        {IREE_ARRAYSIZE(runs), runs}, flags, iree_allocator_system(), &state));
-    std::unique_ptr<iree_tokenizer_encode_state_t,
-                    decltype(&iree_tokenizer_encode_state_deinitialize)>
-        state_owner(state, iree_tokenizer_encode_state_deinitialize);
+    IREE_ASSERT_OK_AND_ASSIGN(
+        auto storage, iree::tokenizer::testing::EncodeStateStorage::Allocate(
+                          tokenizer, 32, 64, flags));
+    auto* state = storage.state();
     for (size_t input_width : {1, 7, 31}) {
       for (size_t output_capacity : {1, 3, 8}) {
         SCOPED_TRACE(input_width);
@@ -189,6 +178,54 @@ TEST(TokenizerOffsetsTest, ModelRetainsOffsetsAcrossBufferRelocation) {
       EXPECT_EQ(consumed, i == 1 ? 1u : 0u);
     }
   }
+}
+
+TEST(TokenizerOffsetsTest, UnigramReclaimsAnOpenWordInCallerStorage) {
+  auto json = IREE_SV(R"({
+    "model":{"type":"Unigram","unk_id":0,"vocab":[["<unk>",0],["éa",-1]]},
+    "pre_tokenizer":{"type":"WhitespaceSplit"},
+    "added_tokens":[{"id":2,"content":"<s>","normalized":true,"special":true,
+                     "single_word":false,"lstrip":false,"rstrip":false}]
+  })");
+  iree_tokenizer_t* tokenizer = nullptr;
+  IREE_ASSERT_OK(iree_tokenizer_from_huggingface_json(
+      json, iree_allocator_system(), &tokenizer));
+  iree::tokenizer::testing::TokenizerPtr owner(tokenizer);
+  auto flags = IREE_TOKENIZER_ENCODE_FLAG_TRACK_OFFSETS;
+  IREE_ASSERT_OK_AND_ASSIGN(
+      auto storage, iree::tokenizer::testing::EncodeStateStorage::Allocate(
+                        tokenizer, 16, 0, flags, iree_allocator_null()));
+  auto input = IREE_SV("éaéaéaéaéaéa<s>éa ");
+  int32_t token = -1;
+  iree_tokenizer_offset_t offset;
+  auto output = iree_tokenizer_make_token_output(&token, &offset, nullptr, 1);
+  size_t consumed = 0, count = 0;
+  // Deliver one piece before seeing the word boundary. Cancel while the
+  // first borrowed prefix (ending inside the third 'é') is still queued.
+  IREE_ASSERT_OK(iree_tokenizer_encode_state_feed(storage.state(), input,
+                                                  output, &consumed, &count));
+  ASSERT_EQ(count, 1u);
+  EXPECT_EQ(token, 1);
+  EXPECT_LT(consumed, 18u);
+  IREE_ASSERT_OK(iree_tokenizer_encode_state_reset(storage.state(), flags));
+  // Replay with one slot at a time. The added token must follow every
+  // preceding piece, and the next word starts at its logical byte offset.
+  for (size_t i = 0; i < 8; ++i) {
+    IREE_ASSERT_OK(iree_tokenizer_encode_state_feed(storage.state(), input,
+                                                    output, &consumed, &count));
+    input = iree_string_view_remove_prefix(input, consumed);
+    ASSERT_EQ(count, 1u);
+    EXPECT_EQ(token, i == 6 ? 2 : 1);
+    if (i != 6) {
+      EXPECT_EQ(offset.start, 3 * i);
+      EXPECT_EQ(offset.end, 3 * i + 3);
+    }
+  }
+  EXPECT_EQ(input.size, 0u);
+  IREE_ASSERT_OK(
+      iree_tokenizer_encode_state_finalize(storage.state(), output, &count));
+  EXPECT_EQ(count, 0u);
+  EXPECT_FALSE(iree_tokenizer_encode_state_has_pending(storage.state()));
 }
 
 TEST(TokenizerOffsetsTest, UnresolvedUnigramPathOutlivesInitialBuffer) {

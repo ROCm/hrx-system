@@ -122,9 +122,13 @@ TEST_F(PrecompiledNormalizerTest, KeysCannotCrossGraphemes) {
 TEST_F(PrecompiledNormalizerTest, FirstPrefixReplacesShortGrapheme) {
   // Plain o + acute has no shorter match. Fullwidth o + acute is
   // five bytes and takes the first result, dropping the accent.
-  CreateNormalizer(
-      MakeCharsmap({{"o\u0301", "ó"}, {"ｏ", "o"}, {"ｏ\u0301", "ó"}}));
-  TestWithAllChunkSizes(normalizer(), "o\u0301 ｏ\u0301", "ó o", true);
+  CreateNormalizer(MakeCharsmap(
+      {{"o\u0301", "ó"}, {"ｏ", "o"}, {"ｏ\u0301", "ó"}, {"\x7F", "!"}}));
+  // The last printable byte of a run may begin the next key.
+  const std::string input = "the radio\u0301 ｏ\u0301 ends here~\x7F";
+  const std::string expected = "the radió o ends here~!";
+  TestWithAllChunkSizes(normalizer(), input, expected, true);
+  TestLimitedOutputCapacity(normalizer(), input, expected);
 }
 
 TEST_F(PrecompiledNormalizerTest, SixBytesForcesScalarLookups) {

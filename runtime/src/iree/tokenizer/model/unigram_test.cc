@@ -592,22 +592,30 @@ TEST_F(UnigramModelTest, OffsetsForByteFallback) {
 
   CreateModel(builder, /*unk_token_id=*/3);
 
-  auto result =
-      EncodeWithOffsetsAndFinalize(model(), "axy",
-                                   /*expect_pending_after_encode=*/false);
-  ASSERT_EQ(result.tokens.size(), 3u);
-  EXPECT_EQ(result.tokens[0], 0);  // "a"
-  EXPECT_EQ(result.tokens[1], 1);  // <0x78>
-  EXPECT_EQ(result.tokens[2], 2);  // <0x79>
-
-  ASSERT_EQ(result.offsets.size(), 3u);
-  EXPECT_EQ(result.offsets[0].start, 0u);
-  EXPECT_EQ(result.offsets[0].end, 1u);
-  EXPECT_EQ(result.offsets[1].start, 1u);
-  // Both byte tokens expand the selected fused unknown spelling "xy".
-  EXPECT_EQ(result.offsets[1].end, 3u);
-  EXPECT_EQ(result.offsets[2].start, 1u);
-  EXPECT_EQ(result.offsets[2].end, 3u);
+  // The fused unknown exceeds the six-byte spelling buffer. The complete
+  // segment supplies every byte and its final span without growing storage.
+  ScopedModelState state(model(), iree_allocator_null());
+  iree_tokenizer_segment_t segment = {100, 109};
+  auto segments = iree_tokenizer_make_segment_list(&segment, 1);
+  segments.buffer_offset = segment.start;
+  int32_t ids[9];
+  iree_tokenizer_offset_t offsets[9];
+  size_t consumed = 0, count = 0;
+  IREE_ASSERT_OK(iree_tokenizer_model_state_encode(
+      state.get(), iree_make_const_byte_span("axyxyxyxy", 9), segments,
+      iree_tokenizer_make_token_output(ids, offsets, nullptr, 9), &consumed,
+      &count));
+  EXPECT_EQ(consumed, 1u);
+  ASSERT_EQ(count, 9u);
+  EXPECT_EQ(ids[0], 0);
+  EXPECT_EQ(offsets[0].start, 100u);
+  EXPECT_EQ(offsets[0].end, 101u);
+  for (size_t i = 1; i < count; ++i) {
+    EXPECT_EQ(ids[i], i % 2 ? 1 : 2);
+    EXPECT_EQ(offsets[i].start, 101u);
+    EXPECT_EQ(offsets[i].end, 109u);
+  }
+  EXPECT_FALSE(iree_tokenizer_model_state_has_pending(state.get()));
 }
 
 //===----------------------------------------------------------------------===//
@@ -746,8 +754,7 @@ TEST_F(UnigramModelTest, PartialSegmentDeferred) {
   EXPECT_EQ(tokens[0], 0);  // "hello"
 }
 
-TEST_F(UnigramModelTest, StreamingMultipleChunks) {
-  // Simulate streaming: first chunk has partial segment, second completes it.
+TEST_F(UnigramModelTest, CompleteAndStreamingSegmentsShareWorkspace) {
   ScopedVocabBuilder builder;
   builder.AddTokenWithScore(0, "hello", -2.0f);
   builder.AddTokenWithScore(1, "world", -2.0f);
@@ -756,47 +763,37 @@ TEST_F(UnigramModelTest, StreamingMultipleChunks) {
 
   CreateModel(builder, /*unk_token_id=*/2);
 
-  ScopedModelState state(model());
-
-  // Chunk 1: "hello" complete, "wor" partial.
-  std::string chunk1 = "hellowor";
-  iree_const_byte_span_t buffer1 = {
-      reinterpret_cast<const uint8_t*>(chunk1.data()), chunk1.size()};
-  iree_tokenizer_segment_t segments1[] = {{0, 5}, {5, 8}};
-  iree_tokenizer_segment_list_t list1 =
-      iree_tokenizer_make_segment_list(segments1, 2);
-  list1.last_is_partial = true;
-
-  iree_tokenizer_token_id_t tokens[8];
-  iree_host_size_t segments_consumed = 0;
-  iree_host_size_t token_count = 0;
-
+  ScopedModelState state(model(), iree_allocator_null());
+  int32_t tokens[6];
+  auto output = iree_tokenizer_make_token_output(tokens, nullptr, nullptr,
+                                                 IREE_ARRAYSIZE(tokens));
+  size_t consumed = 0, count = 0;
+  iree_tokenizer_segment_t first[] = {{0, 5}, {5, 8}};
+  auto segments =
+      iree_tokenizer_make_segment_list(first, IREE_ARRAYSIZE(first));
+  segments.last_is_partial = true;
   IREE_ASSERT_OK(iree_tokenizer_model_state_encode(
-      state.get(), buffer1, list1,
-      iree_tokenizer_make_token_output(tokens, NULL, NULL, 8),
-      &segments_consumed, &token_count));
+      state.get(), iree_make_const_byte_span("hellowor", 8), segments, output,
+      &consumed, &count));
+  EXPECT_EQ(consumed, 1u);
+  ASSERT_EQ(count, 1u);
+  EXPECT_EQ(tokens[0], 0);
 
-  EXPECT_EQ(segments_consumed, 1u);  // Only "hello" consumed.
-  EXPECT_EQ(token_count, 1u);
-  EXPECT_EQ(tokens[0], 0);  // "hello"
-
-  // Chunk 2: "world" complete (caller moved partial data to front).
-  std::string chunk2 = "world";
-  iree_const_byte_span_t buffer2 = {
-      reinterpret_cast<const uint8_t*>(chunk2.data()), chunk2.size()};
-  iree_tokenizer_segment_t segments2[] = {{5, 10}};
-  iree_tokenizer_segment_list_t list2 =
-      iree_tokenizer_make_segment_list(segments2, 1);
-
-  list2.buffer_offset = 5;  // Physical relocation preserves logical positions.
+  // Close the relocated word. "hello" and "!" fit with their output, but
+  // the last "world" must stream. It ties "hello" at the fifth byte and
+  // must not inherit its score or ID after the shorter intervening segment.
+  iree_tokenizer_segment_t rest[] = {{5, 10}, {10, 15}, {15, 16}, {16, 21}};
+  segments = iree_tokenizer_make_segment_list(rest, IREE_ARRAYSIZE(rest));
+  segments.buffer_offset = 5;
   IREE_ASSERT_OK(iree_tokenizer_model_state_encode(
-      state.get(), buffer2, list2,
-      iree_tokenizer_make_token_output(tokens, NULL, NULL, 8),
-      &segments_consumed, &token_count));
-
-  EXPECT_EQ(segments_consumed, 1u);
-  EXPECT_EQ(token_count, 1u);
-  EXPECT_EQ(tokens[0], 1);  // "world"
+      state.get(), iree_make_const_byte_span("worldhello!world", 16), segments,
+      output, &consumed, &count));
+  EXPECT_EQ(consumed, 4u);
+  ASSERT_EQ(count, 4u);
+  EXPECT_EQ(tokens[0], 1);
+  EXPECT_EQ(tokens[1], 0);
+  EXPECT_EQ(tokens[2], 2);
+  EXPECT_EQ(tokens[3], 1);
 }
 
 TEST_F(UnigramModelTest, AllSegmentsPartial) {

@@ -576,6 +576,7 @@ iree_runtime_cc_library(
     ],
     hdrs = ["unicode.h"],
     deps = [
+        ":internal",
         "//runtime/src/iree/base",
     ],
 )

@@ -382,11 +382,15 @@ static iree_status_t iree_tokenizer_precompiled_state_process(
     // case a combining mark follows in this feed or the next.
     if (boundary && normalizer->ascii_passthrough && codepoint >= 0x20 &&
         codepoint < 0x7F) {
-      while (next_position < input.size && *out_written < output.size &&
-             (uint8_t)input.data[next_position] >= 0x20 &&
-             (uint8_t)input.data[next_position] < 0x7F) {
-        output.data[(*out_written)++] = *scalar;
-        scalar = &input.data[next_position++];
+      iree_host_size_t count = iree_unicode_ascii_range_prefix_length(
+          input.data + next_position,
+          iree_min(input.size - next_position, output.size - *out_written),
+          0x20, 0x7E);
+      if (count) {
+        memcpy(output.data + *out_written, scalar, count);
+        *out_written += count;
+        scalar += count;
+        next_position += count;
       }
     }
     memcpy(state->key + state->key_length, scalar, length);

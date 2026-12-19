@@ -40,17 +40,22 @@ typedef uint32_t iree_tokenizer_unigram_flags_t;
 // optimal one.
 //
 // A forward Viterbi pass visits each Unicode start once and preserves F64
-// score order. The active frontier retains each future end's best path. Tokens
-// are published only from the common prefix of all surviving paths. A segment
-// boundary resolves the final path. Unknown transitions compete as complete
-// scalars; their selected spellings are fused before output lookup or byte
-// expansion. Every fallback byte carries the entire selected piece's span.
+// score order. When a complete segment and its output fit, the encoder
+// follows the winning predecessors directly in caller storage. Otherwise a
+// rolling frontier retains each future end's best edge. Tokens are published
+// only from the common prefix of all surviving paths. A segment boundary
+// resolves the final path. Unknown transitions compete as complete scalars.
+// Their selected spellings are fused before output lookup or byte expansion.
+// Every fallback byte carries the entire selected piece's span.
 //
-// Vocabulary width bounds input lookahead and frontier slots, but ambiguous
-// paths and fused unknown spellings can grow with input length. Encoder states
-// retain that workspace through their caller-supplied allocator and reuse its
-// capacity on reset. Allocation failure is explicit; no chunk boundary changes
-// the selected path. Input bytes can be reclaimed before their tokens resolve.
+// Vocabulary width bounds input lookahead and frontier slots. Beyond that
+// width a fused unknown needs only its span if bytes cannot expand. With a
+// complete byte vocabulary and no requested offsets, its IDs can stream.
+// A partial byte vocabulary or a request for the final span can defer byte
+// output until the run ends. That spelling and ambiguous paths may grow with
+// input length. States use the caller's workspace allocator for growth and
+// reuse capacity on reset. Allocation failure is explicit. Input bytes can be
+// reclaimed before their tokens resolve without changing the selected path.
 //
 // |vocab| is the vocabulary containing tokens with scores. The model stores
 //   a reference but does not take ownership — the caller must ensure vocab
