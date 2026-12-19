@@ -41,8 +41,12 @@ typedef struct iree_tokenizer_bpe_symbol_t {
 // Inverse merge entry: for a token formed by a merge, stores its constituents.
 // Character atoms and unreachable entries have zero ranks and no operands.
 typedef struct iree_tokenizer_bpe_split_entry_t {
-  // Left operand of the canonical token's final merge.
-  uint32_t left_id;
+  union {
+    // Left operand of the canonical token's final merge.
+    uint32_t left_id;
+    // For an atom, possible preceding atoms inside vocabulary spellings.
+    uint32_t predecessors;
+  };
   // Right operand of the canonical token's final merge.
   uint32_t right_id;
   // One-based priority barrier before the left boundary reaches this token.
@@ -50,6 +54,11 @@ typedef struct iree_tokenizer_bpe_split_entry_t {
   // One-based priority barrier before the right boundary reaches this token.
   uint32_t right_boundary_rank;
 } iree_tokenizer_bpe_split_entry_t;
+
+// Collisions conservatively keep the two atoms in the same segment.
+static inline uint32_t iree_tokenizer_bpe_predecessor_bit(int32_t token) {
+  return UINT32_C(1) << ((uint32_t)token % 32);
+}
 
 // Both boundaries include the final merge rank. One also includes the
 // larger operand rank, so their maximum covers the entire history even
@@ -397,6 +406,11 @@ typedef struct iree_tokenizer_bpe_prefix_t {
 iree_tokenizer_bpe_prefix_t iree_tokenizer_bpe_match_prefix(
     const iree_tokenizer_bpe_model_t* model, const uint8_t* data,
     iree_host_size_t size, bool ignore_merges);
+
+// Finds an interior boundary that no merge can cross.
+iree_host_size_t iree_tokenizer_bpe_find_split(
+    const iree_tokenizer_model_t* base_model, iree_string_view_t input,
+    bool complete);
 
 // Starts with the prefix found by the whole-segment lookup and populates
 // the backtrack stack if the input can be covered by reachable tokens.

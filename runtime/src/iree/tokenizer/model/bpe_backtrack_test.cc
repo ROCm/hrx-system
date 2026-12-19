@@ -608,6 +608,25 @@ TEST_F(BpeBacktrackTest, ByteFallbackCanParticipateInMerges) {
   TestEncode(model(), "é", {256}, false);
 }
 
+TEST_F(BpeBacktrackTest, UnknownSubstitutionCanJoinLiteralNeighbors) {
+  ScopedVocabBuilder builder;
+  builder.AddToken(0, "[unk]");
+  builder.AddToken(1, "a");
+  builder.AddToken(2, "b");
+  builder.AddToken(3, "[unk]a");
+  builder.AddToken(4, "[unk]ab");
+  builder.SetSpecialToken(IREE_TOKENIZER_SPECIAL_TOKEN_UNK, 0);
+  builder.AddMerge(0, 1);
+  builder.AddMerge(3, 2);
+  CreateModel(builder);
+
+  // There is no literal path to "[unk]ab" and no merge of "a" with "b".
+  // Nevertheless, the substitution for "x" brings all three together.
+  EXPECT_EQ(iree_tokenizer_model_find_split(model(), IREE_SV("xab"), false),
+            0u);
+  TestEncode(model(), "xab", {4}, false);
+}
+
 TEST_F(BpeBacktrackTest, DeepMergeChain) {
   ScopedVocabBuilder builder;
 

@@ -59,6 +59,7 @@ static void iree_tokenizer_bpe_build_token_history(
     iree_tokenizer_bpe_model_t* model, iree_string_view_t text,
     iree_tokenizer_bpe_history_entry_t* entries) {
   iree_host_size_t count = 0;
+  bool all_literal = true;
   for (iree_host_size_t position = 0; position < text.size;) {
     iree_host_size_t length = iree_tokenizer_bpe_character_length(
         (const uint8_t*)text.data + position, text.size - position);
@@ -66,13 +67,23 @@ static void iree_tokenizer_bpe_build_token_history(
     int32_t token = iree_tokenizer_vocab_lookup_model_token(
         model->vocab,
         iree_make_string_view(text.data + position, end - position));
-    if (token < 0) {
-      return;
+    if (token >= 0) {
+      model->backtrack_tables.token_reachable[(uint32_t)token / 64] |=
+          1ull << ((uint32_t)token % 64);
+      if (count && entries[count - 1].token_id >= 0) {
+        model->backtrack_tables.split_table[token].predecessors |=
+            iree_tokenizer_bpe_predecessor_bit(entries[count - 1].token_id);
+      }
+    } else {
+      // Keep collecting literal neighbors. Substitution of an unknown or
+      // fallback ID could produce this spelling even without a literal path.
+      all_literal = false;
     }
-    model->backtrack_tables.token_reachable[(uint32_t)token / 64] |=
-        1ull << ((uint32_t)token % 64);
     entries[count++].token_id = token;
     position = end;
+  }
+  if (!all_literal) {
+    return;
   }
 
   for (iree_host_size_t i = 0; i < count; ++i) {
@@ -163,7 +174,7 @@ iree_status_t iree_tokenizer_bpe_build_backtrack_tables(
       z0, iree_allocator_malloc(model->allocator, slab_size, &slab));
 
   // The unpublished model owns the slab immediately. Zeroed entries have
-  // no merge history. Only actual merges need to write a split.
+  // neither a merge history nor any known predecessors.
   model->backtrack_tables = (iree_tokenizer_bpe_backtrack_tables_t){
       .split_table = (iree_tokenizer_bpe_split_entry_t*)slab,
       .next_prefix_match = (uint32_t*)((uint8_t*)slab + prefix_offset),
@@ -183,6 +194,8 @@ iree_status_t iree_tokenizer_bpe_build_backtrack_tables(
             model->allocator, max_length, sizeof(*history), (void**)&history));
   }
   for (iree_host_size_t i = 0; i < capacity; ++i) {
+    // A reachable spelling was already visited as an atom or as a contiguous
+    // substring of another spelling, including every pair of its atoms.
     if (iree_tokenizer_bpe_is_token_reachable(model, (uint32_t)i)) {
       continue;
     }

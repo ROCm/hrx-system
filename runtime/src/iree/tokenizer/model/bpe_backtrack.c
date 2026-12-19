@@ -113,6 +113,78 @@ iree_tokenizer_bpe_prefix_t iree_tokenizer_bpe_match_prefix(
   return match;
 }
 
+// A complete scalar stays recognizable inside every concatenation. Malformed
+// bytes can instead form a scalar with other bytes. Decline those boundaries
+// in character mode. ByteLevel spells each input byte as a complete scalar.
+static iree_host_size_t iree_tokenizer_bpe_boundary_atom_length(
+    const uint8_t* data, iree_host_size_t size, bool byte_level) {
+  if (byte_level || data[0] < 0x80) {
+    return 1;
+  }
+  iree_host_size_t length = iree_tokenizer_bpe_character_length(data, size);
+  return length == 1 ? 0 : length;
+}
+
+iree_host_size_t iree_tokenizer_bpe_find_split(
+    const iree_tokenizer_model_t* base_model, iree_string_view_t input,
+    bool complete) {
+  const iree_tokenizer_bpe_model_t* model =
+      (const iree_tokenizer_bpe_model_t*)base_model;
+  const iree_host_size_t limit = model->max_backtrack_segment_bytes;
+  // A new segment would get its own suffix or whole-word override.
+  if (model->end_of_word_suffix_length ||
+      iree_any_bit_set(model->flags, IREE_TOKENIZER_BPE_FLAG_IGNORE_MERGES) ||
+      input.size < 2 || (complete && input.size <= limit)) {
+    return 0;
+  }
+  const bool byte_level =
+      iree_any_bit_set(model->flags, IREE_TOKENIZER_BPE_FLAG_BYTE_LEVEL_INPUT);
+  const uint8_t* data = (const uint8_t*)input.data;
+
+  // Find the longest prefix that fits the stack. If none does, find the
+  // shortest larger one so only that region needs the explicit queue.
+  iree_host_size_t pivot = iree_min(limit, input.size - 1);
+  if (!byte_level) {
+    pivot -= iree_unicode_utf8_incomplete_tail_length(input.data, pivot);
+  }
+  for (iree_host_size_t i = 0; i < input.size - 1; ++i) {
+    iree_host_size_t start = i < pivot ? pivot - 1 - i : i;
+    iree_host_size_t left_size = iree_tokenizer_bpe_boundary_atom_length(
+        data + start, input.size - start, byte_level);
+    iree_host_size_t split = start + left_size;
+    if (!left_size || split == input.size) {
+      continue;
+    }
+    iree_host_size_t right_size = iree_tokenizer_bpe_boundary_atom_length(
+        data + split, input.size - split, byte_level);
+    if (!right_size) {
+      continue;
+    }
+
+    int32_t left =
+        iree_tokenizer_bpe_match_prefix(model, data + start, left_size, true)
+            .token_id;
+    int32_t right =
+        iree_tokenizer_bpe_match_prefix(model, data + split, right_size, true)
+            .token_id;
+    if (left < 0 || right < 0) {
+      // A missing atom might disappear, fuse with an unknown, or merge
+      // under another spelling. Only isolated byte IDs guarantee a break.
+      if (model->isolated_byte_fallback) {
+        return split;
+      }
+      continue;
+    }
+    // The first merge crossing this edge would have to produce a vocabulary
+    // spelling containing both adjacent atoms, regardless of merge priority.
+    if (!(model->backtrack_tables.split_table[right].predecessors &
+          iree_tokenizer_bpe_predecessor_bit(left))) {
+      return split;
+    }
+  }
+  return 0;
+}
+
 bool iree_tokenizer_bpe_backtrack_encode(
     const iree_tokenizer_bpe_model_t* model, iree_tokenizer_bpe_state_t* state,
     const uint8_t* segment_data, iree_host_size_t segment_size,
