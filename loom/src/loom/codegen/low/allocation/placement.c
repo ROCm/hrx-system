@@ -1059,18 +1059,21 @@ static iree_status_t loom_low_placement_collect_op_relations(
     const loom_low_operand_t* operand =
         loom_low_descriptor_operand(state->descriptor_set, descriptor, i);
     if (iree_any_bit_set(operand->flags, LOOM_LOW_OPERAND_FLAG_STATE_WRITE) &&
-        !iree_any_bit_set(operand->flags,
-                          LOOM_LOW_OPERAND_FLAG_NARROWS_EXECUTION_MASK) &&
-        state->tied_storage_origins_by_value_ordinal &&
         state->liveness->block_count > 1) {
       const uint16_t reg_class =
           state->descriptor_set->reg_class_alts[operand->reg_class_alt_start]
               .reg_class_id;
       if (iree_any_bit_set(state->descriptor_set->reg_classes[reg_class].flags,
                            LOOM_LOW_REG_CLASS_FLAG_EXECUTION_MASK)) {
-        IREE_RETURN_IF_ERROR(loom_low_branch_mask_record_replacement(
-            state->loop_nest->graph, op, state->scratch_arena,
-            &state->branch_masks));
+        state->storage.flags |=
+            LOOM_LOW_PLACEMENT_STORAGE_FLAG_WRITES_EXECUTION_MASK;
+        if (state->tied_storage_origins_by_value_ordinal &&
+            !iree_any_bit_set(operand->flags,
+                              LOOM_LOW_OPERAND_FLAG_NARROWS_EXECUTION_MASK)) {
+          IREE_RETURN_IF_ERROR(loom_low_branch_mask_record_replacement(
+              state->loop_nest->graph, op, state->scratch_arena,
+              &state->branch_masks));
+        }
       }
     }
     if (operand->source_value_index == LOOM_LOW_ID_NONE) {

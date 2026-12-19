@@ -1373,6 +1373,8 @@ static iree_status_t loom_low_allocate_function_impl(
         .placement = state.placement,
         .fixed_values = state.target_constraints.fixed_values,
         .fixed_value_count = state.target_constraints.fixed_value_count,
+        .fixed_value_indices_by_ordinal =
+            state.target_constraints.fixed_value_indices_by_ordinal,
         .allocation_mode =
             loom_low_function_allocation(model->context.function_op),
         .error_count = state.target_constraints.error_count,

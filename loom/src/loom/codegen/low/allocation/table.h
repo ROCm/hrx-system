@@ -346,6 +346,8 @@ typedef struct loom_low_allocation_table_t {
   const loom_low_allocation_resolved_fixed_value_t* fixed_values;
   // Number of records in |fixed_values|.
   iree_host_size_t fixed_value_count;
+  // One-based fixed-value index by liveness ordinal. Absent without bindings.
+  const uint32_t* fixed_value_indices_by_ordinal;
   // Allocation mode requested on the low function, or 0 for the default.
   uint8_t allocation_mode;
   // Number of error diagnostics emitted while attempting allocation.

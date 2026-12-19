@@ -833,3 +833,244 @@ low.func.def target<amdgpu.cdna3.core>(@target) @reverse_before_mask(%address: r
   ds_write_b64 v2, v[0:1] offset:0
   ds_write_b64 v2, v[4:5] offset:8
   s_endpgm
+
+// ====
+
+// The skip path and backedge should transport no VGPRs. The update reads
+// both words of the shared slot in a single scratch transfer.
+// RUN: with-low-asm pass low-materialize-allocation{budgets=amdgpu.vgpr=3}
+
+amdgpu.target<gfx1100> @target
+
+low.func.def schedule(locked) target<amdgpu.rdna3.core>(@target) @guarded_pair(%seed: reg<amdgpu.vgpr x2>, %address: reg<amdgpu.vgpr>, %count: reg<amdgpu.sgpr>, %from: reg<amdgpu.sgpr>) -> (reg<amdgpu.vgpr x2>) asm {
+  %zero = s_mov_b32 0
+  %one = s_mov_b32 1
+  low.br ^loop(%zero: reg<amdgpu.sgpr>, %seed: reg<amdgpu.vgpr x2>)
+^loop(%i: reg<amdgpu.sgpr>, %acc: reg<amdgpu.vgpr x2>):
+  %more = s_cmp_lt_i32 %i, %count
+  low.cond_br %more, ^test, ^exit : reg<amdgpu.scc>
+^test:
+  %early = s_cmp_lt_i32 %i, %from
+  low.cond_br %early, ^skip, ^update : reg<amdgpu.scc>
+^skip:
+  low.br ^join(%acc: reg<amdgpu.vgpr x2>)
+^update:
+  %left = ds_read_b32 %address
+  %right = ds_read_b32 %address {offset = 4}
+  %delta = v_add_f32 %left, %right
+  %a = slice %acc[0] : reg<amdgpu.vgpr x2> -> reg<amdgpu.vgpr>
+  %x = v_add_f32 %a, %delta
+  %b = slice %acc[1] : reg<amdgpu.vgpr x2> -> reg<amdgpu.vgpr>
+  %y = v_add_f32 %b, %delta
+  %both = concat(%x, %y) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
+  low.br ^join(%both: reg<amdgpu.vgpr x2>)
+^join(%row: reg<amdgpu.vgpr x2>):
+  %next = s_add_u32 %i, %one
+  low.br ^loop(%next: reg<amdgpu.sgpr>, %row: reg<amdgpu.vgpr x2>)
+^exit:
+  return %acc
+}
+
+// ----
+amdgpu.target<gfx1100> @target
+
+low.func.def schedule(locked) target<amdgpu.rdna3.core>(@target) @guarded_pair(%seed: reg<amdgpu.vgpr x2>, %address: reg<amdgpu.vgpr>, %count: reg<amdgpu.sgpr>, %from: reg<amdgpu.sgpr>) -> (reg<amdgpu.vgpr x2>) asm {
+  %guarded_pair_spill_storage_0 = storage {byte_alignment = 4, byte_length = 4} : low.storage<scratch>
+  %guarded_pair_spill_storage_1 = storage {byte_alignment = 8, byte_length = 8} : low.storage<scratch>
+  low.spill %address, %guarded_pair_spill_storage_0 : reg<amdgpu.vgpr>, low.storage<scratch>
+  %zero = s_mov_b32 0
+  %one = s_mov_b32 1
+  low.spill %seed, %guarded_pair_spill_storage_1 : reg<amdgpu.vgpr x2>, low.storage<scratch>
+  low.br ^loop(%zero: reg<amdgpu.sgpr>)
+^loop(%i: reg<amdgpu.sgpr>):
+  %more = s_cmp_lt_i32 %i, %count
+  low.cond_br %more, ^test, ^exit : reg<amdgpu.scc>
+^test:
+  %early = s_cmp_lt_i32 %i, %from
+  low.cond_br %early, ^skip, ^update : reg<amdgpu.scc>
+^skip:
+  low.br ^join
+^update:
+  %23 = low.reload %guarded_pair_spill_storage_0 : low.storage<scratch> -> reg<amdgpu.vgpr>
+  %left = ds_read_b32 %23
+  %24 = low.reload %guarded_pair_spill_storage_0 : low.storage<scratch> -> reg<amdgpu.vgpr>
+  %right = ds_read_b32 %24 {offset = 4}
+  %delta = v_add_f32 %left, %right
+  %25 = low.reload %guarded_pair_spill_storage_1 : low.storage<scratch> -> reg<amdgpu.vgpr x2>
+  %a = slice %25[0] : reg<amdgpu.vgpr x2> -> reg<amdgpu.vgpr>
+  %x = v_add_f32 %a, %delta
+  %b = slice %25[1] : reg<amdgpu.vgpr x2> -> reg<amdgpu.vgpr>
+  %y = v_add_f32 %b, %delta
+  %both = concat(%x, %y) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
+  low.spill %both, %guarded_pair_spill_storage_1 : reg<amdgpu.vgpr x2>, low.storage<scratch>
+  low.br ^join
+^join:
+  %next = s_add_u32 %i, %one
+  low.br ^loop(%next: reg<amdgpu.sgpr>)
+^exit:
+  %26 = low.reload %guarded_pair_spill_storage_1 : low.storage<scratch> -> reg<amdgpu.vgpr x2>
+  return %26
+}
+
+// ====
+
+// Four VGPRs fit the two-word payload and its transfer exactly. The scalar
+// counter uses a different bank. Keep the join in registers and reload one
+// word at a time during the update, where the LDS results compete for space.
+// RUN: with-low-asm pass low-materialize-allocation{budgets=amdgpu.vgpr=4}
+
+amdgpu.target<gfx1100> @target
+
+low.func.def schedule(locked) target<amdgpu.rdna3.core>(@target) @fits_transfer(%seed: reg<amdgpu.vgpr x2>, %address: reg<amdgpu.vgpr>, %count: reg<amdgpu.sgpr>, %from: reg<amdgpu.sgpr>) -> (reg<amdgpu.vgpr x2>) asm {
+  %one = s_mov_b32 1
+  low.br ^loop(%count: reg<amdgpu.sgpr>, %seed: reg<amdgpu.vgpr x2>)
+^loop(%i: reg<amdgpu.sgpr>, %acc: reg<amdgpu.vgpr x2>):
+  %more = s_cmp_ge_i32 %i, %one
+  low.cond_br %more, ^test, ^exit : reg<amdgpu.scc>
+^test:
+  %early = s_cmp_lt_i32 %i, %from
+  low.cond_br %early, ^skip, ^update : reg<amdgpu.scc>
+^skip:
+  low.br ^join(%acc: reg<amdgpu.vgpr x2>)
+^update:
+  %left = ds_read_b32 %address
+  %right = ds_read_b32 %address {offset = 4}
+  %third = ds_read_b32 %address {offset = 8}
+  %delta = v_fma_f32 %left, %right, %third
+  %a = slice %acc[0] : reg<amdgpu.vgpr x2> -> reg<amdgpu.vgpr>
+  %x = v_add_f32 %a, %delta
+  %b = slice %acc[1] : reg<amdgpu.vgpr x2> -> reg<amdgpu.vgpr>
+  %y = v_add_f32 %b, %delta
+  %both = concat(%x, %y) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
+  low.br ^join(%both: reg<amdgpu.vgpr x2>)
+^join(%row: reg<amdgpu.vgpr x2>):
+  %next = s_sub_u32 %i, %one
+  low.br ^loop(%next: reg<amdgpu.sgpr>, %row: reg<amdgpu.vgpr x2>)
+^exit:
+  return %acc
+}
+
+// ----
+amdgpu.target<gfx1100> @target
+
+low.func.def schedule(locked) target<amdgpu.rdna3.core>(@target) @fits_transfer(%seed: reg<amdgpu.vgpr x2>, %address: reg<amdgpu.vgpr>, %count: reg<amdgpu.sgpr>, %from: reg<amdgpu.sgpr>) -> (reg<amdgpu.vgpr x2>) asm {
+  %fits_transfer_spill_storage_0 = storage {byte_alignment = 4, byte_length = 4} : low.storage<scratch>
+  %fits_transfer_spill_storage_1 = storage {byte_alignment = 8, byte_length = 8} : low.storage<scratch>
+  low.spill %address, %fits_transfer_spill_storage_0 : reg<amdgpu.vgpr>, low.storage<scratch>
+  %one = s_mov_b32 1
+  low.spill %seed, %fits_transfer_spill_storage_1 : reg<amdgpu.vgpr x2>, low.storage<scratch>
+  low.br ^loop(%count: reg<amdgpu.sgpr>)
+^loop(%i: reg<amdgpu.sgpr>):
+  %more = s_cmp_ge_i32 %i, %one
+  low.cond_br %more, ^test, ^exit : reg<amdgpu.scc>
+^test:
+  %early = s_cmp_lt_i32 %i, %from
+  low.cond_br %early, ^skip, ^update : reg<amdgpu.scc>
+^skip:
+  %23 = low.reload %fits_transfer_spill_storage_1 : low.storage<scratch> -> reg<amdgpu.vgpr x2>
+  low.br ^join(%23: reg<amdgpu.vgpr x2>)
+^update:
+  %24 = low.reload %fits_transfer_spill_storage_0 : low.storage<scratch> -> reg<amdgpu.vgpr>
+  %left = ds_read_b32 %24
+  %25 = low.reload %fits_transfer_spill_storage_0 : low.storage<scratch> -> reg<amdgpu.vgpr>
+  %right = ds_read_b32 %25 {offset = 4}
+  %26 = low.reload %fits_transfer_spill_storage_0 : low.storage<scratch> -> reg<amdgpu.vgpr>
+  %third = ds_read_b32 %26 {offset = 8}
+  %delta = v_fma_f32 %left, %right, %third
+  %27 = low.reload %fits_transfer_spill_storage_1 : low.storage<scratch> -> reg<amdgpu.vgpr>
+  %x = v_add_f32 %27, %delta
+  %28 = low.reload %fits_transfer_spill_storage_1 {offset = 4} : low.storage<scratch> -> reg<amdgpu.vgpr>
+  %y = v_add_f32 %28, %delta
+  %both = concat(%x, %y) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
+  low.br ^join(%both: reg<amdgpu.vgpr x2>)
+^join(%row: reg<amdgpu.vgpr x2>):
+  %next = s_sub_u32 %i, %one
+  low.spill %row, %fits_transfer_spill_storage_1 : reg<amdgpu.vgpr x2>, low.storage<scratch>
+  low.br ^loop(%next: reg<amdgpu.sgpr>)
+^exit:
+  %29 = low.reload %fits_transfer_spill_storage_1 : low.storage<scratch> -> reg<amdgpu.vgpr x2>
+  return %29
+}
+
+// ====
+
+// This load must precede the LDS write. Its spill already preserves the
+// word for the successor, so the branch needs no scratch transfer.
+// RUN: with-low-asm pass low-materialize-allocation{budgets=amdgpu.vgpr=2}
+
+amdgpu.target<gfx1100> @target
+
+low.func.def schedule(locked) target<amdgpu.rdna3.core>(@target) @saved_word(%left: reg<amdgpu.vgpr>, %right: reg<amdgpu.vgpr>) asm {
+  %saved = ds_read_b32 %left
+  ds_write_b32 %left, %right
+  low.br ^use(%saved: reg<amdgpu.vgpr>)
+^use(%previous: reg<amdgpu.vgpr>):
+  %pair = v_add_u32 %left, %right
+  ds_write_b32 %pair, %previous {offset = 4}
+  return
+}
+
+// ----
+amdgpu.target<gfx1100> @target
+
+low.func.def schedule(locked) target<amdgpu.rdna3.core>(@target) @saved_word(%left: reg<amdgpu.vgpr>, %right: reg<amdgpu.vgpr>) asm {
+  %saved_word_spill_storage_0 = storage {byte_alignment = 4, byte_length = 4} : low.storage<scratch>
+  %saved_word_spill_storage_1 = storage {byte_alignment = 4, byte_length = 4} : low.storage<scratch>
+  low.spill %right, %saved_word_spill_storage_0 : reg<amdgpu.vgpr>, low.storage<scratch>
+  %saved = ds_read_b32 %left
+  low.spill %saved, %saved_word_spill_storage_1 : reg<amdgpu.vgpr>, low.storage<scratch>
+  %6 = low.reload %saved_word_spill_storage_0 : low.storage<scratch> -> reg<amdgpu.vgpr>
+  ds_write_b32 %left, %6
+  low.br ^use
+^use:
+  %7 = low.reload %saved_word_spill_storage_0 : low.storage<scratch> -> reg<amdgpu.vgpr>
+  %pair = v_add_u32 %left, %7
+  %9 = low.reload %saved_word_spill_storage_1 : low.storage<scratch> -> reg<amdgpu.vgpr>
+  ds_write_b32 %pair, %9 {offset = 4}
+  return
+}
+
+// ====
+
+// The same load and branch now run with different active lanes. The
+// ordinary edge retains its own masked transfer after EXEC narrows.
+// RUN: with-low-asm pass low-materialize-allocation{budgets=amdgpu.vgpr=2}
+
+amdgpu.target<gfx1100> @target
+
+low.func.def schedule(locked) target<amdgpu.rdna3.core>(@target) @masked_word(%left: reg<amdgpu.vgpr>, %right: reg<amdgpu.vgpr>, %mask: reg<amdgpu.sgpr x2>) asm {
+  %saved = ds_read_b32 %left
+  %outer, %any = s_and_saveexec_b64 %mask
+  ds_write_b32 %left, %right
+  low.br ^use(%saved: reg<amdgpu.vgpr>)
+^use(%previous: reg<amdgpu.vgpr>):
+  %pair = v_add_u32 %left, %right
+  ds_write_b32 %pair, %previous {offset = 4}
+  s_mov_b64_exec %outer
+  return
+}
+
+// ----
+amdgpu.target<gfx1100> @target
+
+low.func.def schedule(locked) target<amdgpu.rdna3.core>(@target) @masked_word(%left: reg<amdgpu.vgpr>, %right: reg<amdgpu.vgpr>, %mask: reg<amdgpu.sgpr x2>) asm {
+  %masked_word_spill_storage_0 = storage {byte_alignment = 4, byte_length = 4} : low.storage<scratch>
+  %masked_word_spill_storage_1 = storage {byte_alignment = 4, byte_length = 4} : low.storage<scratch>
+  %masked_word_spill_storage_2 = storage {byte_alignment = 4, byte_length = 4} : low.storage<scratch>
+  low.spill %right, %masked_word_spill_storage_0 : reg<amdgpu.vgpr>, low.storage<scratch>
+  %saved = ds_read_b32 %left
+  low.spill %saved, %masked_word_spill_storage_1 : reg<amdgpu.vgpr>, low.storage<scratch>
+  %outer, %any = s_and_saveexec_b64 %mask
+  %9 = low.reload %masked_word_spill_storage_0 : low.storage<scratch> -> reg<amdgpu.vgpr>
+  ds_write_b32 %left, %9
+  %13 = low.reload %masked_word_spill_storage_1 : low.storage<scratch> -> reg<amdgpu.vgpr>
+  low.spill %13, %masked_word_spill_storage_2 : reg<amdgpu.vgpr>, low.storage<scratch>
+  low.br ^use
+^use:
+  %10 = low.reload %masked_word_spill_storage_0 : low.storage<scratch> -> reg<amdgpu.vgpr>
+  %pair = v_add_u32 %left, %10
+  %14 = low.reload %masked_word_spill_storage_2 : low.storage<scratch> -> reg<amdgpu.vgpr>
+  ds_write_b32 %pair, %14 {offset = 4}
+  s_mov_b64_exec %outer
+  return
+}

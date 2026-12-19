@@ -1,0 +1,108 @@
+// Four loop carries compete for three registers. y and z can store directly
+// into their loop slots. x must wait until next_z reads the old x.
+// RUN: with-low-asm pass low-materialize-allocation{budgets=test.i32=3}
+
+test.target<low_core> @target
+
+low.func.def schedule(locked) target<test.low.core>(@target) @late_read(%count: reg<test.i32>) -> (reg<test.i32>) asm {
+  %zero = test.const.i32 0
+  low.br ^loop(%count: reg<test.i32>, %zero: reg<test.i32>, %zero: reg<test.i32>, %zero: reg<test.i32>)
+^loop(%i: reg<test.i32>, %x: reg<test.i32>, %y: reg<test.i32>, %z: reg<test.i32>):
+  low.cond_br %i, ^body, ^exit : reg<test.i32>
+^body:
+  %step = test.const.i32 -1
+  %next_i = test.add.i32 %i, %step
+  %next_x = test.add.i32 %x, %i
+  %next_y = test.add.i32 %y, %i
+  %next_z = test.add.i32 %z, %x
+  low.br ^loop(%next_i: reg<test.i32>, %next_x: reg<test.i32>, %next_y: reg<test.i32>, %next_z: reg<test.i32>)
+^exit:
+  %sum = test.add.i32 %x, %y
+  %out = test.add.i32 %sum, %z
+  return %out
+}
+
+// ----
+test.target<low_core> @target
+
+low.func.def schedule(locked) target<test.low.core>(@target) @late_read(%count: reg<test.i32>) -> (reg<test.i32>) asm {
+  %late_read_spill_storage_0 = storage {byte_alignment = 4, byte_length = 4} : low.storage<private>
+  %late_read_spill_storage_1 = storage {byte_alignment = 4, byte_length = 4} : low.storage<private>
+  %late_read_spill_storage_2 = storage {byte_alignment = 4, byte_length = 4} : low.storage<private>
+  %late_read_spill_storage_3 = storage {byte_alignment = 4, byte_length = 4} : low.storage<private>
+  %zero = test.const.i32 0
+  low.spill %zero, %late_read_spill_storage_2 : reg<test.i32>, low.storage<private>
+  low.spill %zero, %late_read_spill_storage_1 : reg<test.i32>, low.storage<private>
+  low.spill %zero, %late_read_spill_storage_0 : reg<test.i32>, low.storage<private>
+  low.br ^loop(%count: reg<test.i32>)
+^loop(%i: reg<test.i32>):
+  low.cond_br %i, ^body, ^exit : reg<test.i32>
+^body:
+  %step = test.const.i32 -1
+  %next_i = test.add.i32 %i, %step
+  low.spill %next_i, %late_read_spill_storage_3 : reg<test.i32>, low.storage<private>
+  %17 = low.reload %late_read_spill_storage_2 : low.storage<private> -> reg<test.i32>
+  %next_x = test.add.i32 %17, %i
+  %18 = low.reload %late_read_spill_storage_1 : low.storage<private> -> reg<test.i32>
+  %next_y = test.add.i32 %18, %i
+  low.spill %next_y, %late_read_spill_storage_1 : reg<test.i32>, low.storage<private>
+  %19 = low.reload %late_read_spill_storage_2 : low.storage<private> -> reg<test.i32>
+  %20 = low.reload %late_read_spill_storage_0 : low.storage<private> -> reg<test.i32>
+  %next_z = test.add.i32 %20, %19
+  low.spill %next_z, %late_read_spill_storage_0 : reg<test.i32>, low.storage<private>
+  low.spill %next_x, %late_read_spill_storage_2 : reg<test.i32>, low.storage<private>
+  %25 = low.reload %late_read_spill_storage_3 : low.storage<private> -> reg<test.i32>
+  low.br ^loop(%25: reg<test.i32>)
+^exit:
+  %21 = low.reload %late_read_spill_storage_2 : low.storage<private> -> reg<test.i32>
+  %22 = low.reload %late_read_spill_storage_1 : low.storage<private> -> reg<test.i32>
+  %sum = test.add.i32 %21, %22
+  %23 = low.reload %late_read_spill_storage_0 : low.storage<private> -> reg<test.i32>
+  %out = test.add.i32 %sum, %23
+  return %out
+}
+
+// ====
+
+// Three one-use copies target a single-register bank. Each spilled
+// parameter can receive its value at the copy without an edge reload.
+// RUN: with-low-asm pass low-materialize-allocation
+
+test.target<low_core> @target
+
+low.func.def schedule(locked) target<test.low.core>(@target) @oversized(%a: reg<test.i32>, %b: reg<test.i32>, %c: reg<test.i32>) -> (reg<test.i32>) asm {
+  %x = copy %a : reg<test.i32> -> reg<test.alias32>
+  %y = copy %b : reg<test.i32> -> reg<test.alias32>
+  %z = copy %c : reg<test.i32> -> reg<test.alias32>
+  low.br ^sum(%x: reg<test.alias32>, %y: reg<test.alias32>, %z: reg<test.alias32>)
+^sum(%first: reg<test.alias32>, %second: reg<test.alias32>, %third: reg<test.alias32>):
+  %l = copy %first : reg<test.alias32> -> reg<test.i32>
+  %m = copy %second : reg<test.alias32> -> reg<test.i32>
+  %r = copy %third : reg<test.alias32> -> reg<test.i32>
+  %left = test.add.i32 %l, %m
+  %result = test.add.i32 %left, %r
+  return %result
+}
+
+// ----
+test.target<low_core> @target
+
+low.func.def schedule(locked) target<test.low.core>(@target) @oversized(%a: reg<test.i32>, %b: reg<test.i32>, %c: reg<test.i32>) -> (reg<test.i32>) asm {
+  %oversized_spill_storage_0 = storage {byte_alignment = 4, byte_length = 4} : low.storage<stack>
+  %oversized_spill_storage_1 = storage {byte_alignment = 4, byte_length = 4} : low.storage<stack>
+  %y_remat = copy %b : reg<test.i32> -> reg<test.alias32>
+  low.spill %y_remat, %oversized_spill_storage_0 : reg<test.alias32>, low.storage<stack>
+  %z_remat = copy %c : reg<test.i32> -> reg<test.alias32>
+  low.spill %z_remat, %oversized_spill_storage_1 : reg<test.alias32>, low.storage<stack>
+  %x_remat = copy %a : reg<test.i32> -> reg<test.alias32>
+  low.br ^sum(%x_remat: reg<test.alias32>)
+^sum(%first: reg<test.alias32>):
+  %l = copy %first : reg<test.alias32> -> reg<test.i32>
+  %19 = low.reload %oversized_spill_storage_0 : low.storage<stack> -> reg<test.alias32>
+  %m = copy %19 : reg<test.alias32> -> reg<test.i32>
+  %20 = low.reload %oversized_spill_storage_1 : low.storage<stack> -> reg<test.alias32>
+  %r = copy %20 : reg<test.alias32> -> reg<test.i32>
+  %left = test.add.i32 %l, %m
+  %result = test.add.i32 %left, %r
+  return %result
+}

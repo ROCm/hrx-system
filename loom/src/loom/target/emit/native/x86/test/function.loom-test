@@ -177,10 +177,9 @@ code: 53 48 83 ec 60 c5 fc 11 04 24 c5 f8 77 e8 00 00 00 00 48 8b d8 c5 fc 10 04
 
 // ====
 
-// The loop argument crosses a call in the header. Its incoming stores occupy
-// both predecessors, keeping its cell separate from backedge-local spills.
-// The backedge source also crosses a call, so the generated incoming store
-// must read its reload rather than the original clobbered register value.
+// Both calls clobber YMM registers. Save %updated directly into %state's
+// cell before the backedge call. The header reloads it after its own call.
+// The backedge-local %temporary needs a separate cell throughout the call.
 // RUN: emit x86-native-bytes @loop_spill_cells
 x86.target<avx512> @target
 
@@ -204,7 +203,7 @@ low.func.def target<x86.avx512.core>(@target) @loop_spill_cells(%input: reg<x86.
 }
 
 // ----
-code: 53 55 48 83 ec 68 48 8b df 8b ee c5 fe 6f 03 c5 fc 11 04 24 48 8b fb c5 f8 77 e8 00 00 00 00 c5 fc 10 04 24 c5 fe 7f 00 85 ed 0f 84 3c 00 00 00 c5 fe 6f 40 20 c5 fc 11 44 24 20 c5 fe 6f 40 40 c5 fc 11 44 24 40 48 8b f8 c5 f8 77 e8 00 00 00 00 c5 fc 10 44 24 20 c5 fe 7f 40 20 c5 fc 10 44 24 40 c5 fc 11 04 24 e9 a8 ff ff ff 48 83 c4 68 5d 5b c5 f8 77 c3
+code: 53 55 48 83 ec 48 48 8b df 8b ee c5 fe 6f 03 c5 fc 11 04 24 48 8b fb c5 f8 77 e8 00 00 00 00 c5 fc 10 04 24 c5 fe 7f 00 85 ed 0f 84 30 00 00 00 c5 fe 6f 40 20 c5 fc 11 44 24 20 c5 fe 6f 40 40 c5 fc 11 04 24 48 8b f8 c5 f8 77 e8 00 00 00 00 c5 fc 10 44 24 20 c5 fe 7f 40 20 e9 b4 ff ff ff 48 83 c4 48 5d 5b c5 f8 77 c3
 
 // ====
 
