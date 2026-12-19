@@ -39,6 +39,7 @@ typedef enum loom_runtime_preparation_function_e {
   LOOM_RUNTIME_PREPARATION_FUNCTION_HOST_STORAGE,
   LOOM_RUNTIME_PREPARATION_FUNCTION_FEEDBACK,
   LOOM_RUNTIME_PREPARATION_FUNCTION_REQUEST_STORAGE,
+  LOOM_RUNTIME_PREPARATION_FUNCTION_HOST_PARAMETER,
   LOOM_RUNTIME_PREPARATION_FUNCTION_COUNT,
 } loom_runtime_preparation_function_t;
 
@@ -421,7 +422,8 @@ static iree_status_t loom_runtime_preparation_resolve_policy(
 static iree_status_t loom_runtime_preparation_bind_parameter(
     loom_runtime_preparation_t* preparation,
     loom_runtime_preparation_stage_storage_t* stage, uint32_t binding,
-    uint32_t input, uint32_t source, iree_string_view_t policy) {
+    uint32_t input, uint32_t source, iree_string_view_t policy,
+    bool host_local) {
   if (!policy.size || input >= INT32_MAX) {
     return iree_make_status(
         IREE_STATUS_INVALID_ARGUMENT,
@@ -442,6 +444,11 @@ static iree_status_t loom_runtime_preparation_bind_parameter(
   }
   if (iree_string_view_is_empty(parameter->policy)) {
     parameter->policy = policy;
+    parameter->host_local = host_local;
+  } else if (parameter->host_local != host_local) {
+    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                            "parameter binding %u mixes host and pool backing",
+                            binding);
   } else if (!iree_string_view_equal(policy, parameter->policy)) {
     return iree_make_status(
         IREE_STATUS_INVALID_ARGUMENT,
@@ -627,7 +634,7 @@ static iree_status_t loom_runtime_preparation_append_source(
 static iree_status_t loom_runtime_preparation_add_parameter(
     loom_runtime_preparation_t* preparation,
     loom_runtime_preparation_stage_storage_t* stage,
-    const iree_vm_call_packet_t* call) {
+    const iree_vm_call_packet_t* call, bool host_local) {
   iree_string_view_t policy = iree_string_view_empty();
   IREE_RETURN_IF_ERROR(
       loom_runtime_preparation_string_argument(call, 0, &policy));
@@ -643,7 +650,7 @@ static iree_status_t loom_runtime_preparation_add_parameter(
       preparation, policy, &policy_path));
   return loom_runtime_preparation_bind_parameter(
       preparation, stage, binding, input, source,
-      iree_make_cstring_view(policy_path));
+      iree_make_cstring_view(policy_path), host_local);
 }
 
 static iree_status_t loom_runtime_preparation_add_source(
@@ -718,7 +725,8 @@ static iree_status_t loom_runtime_preparation_add_scope(
 bool loom_runtime_preparation_parameter_equal(
     const loom_runtime_preparation_parameter_t* lhs,
     const loom_runtime_preparation_parameter_t* rhs) {
-  if (lhs->source_count != rhs->source_count ||
+  if (lhs->host_local != rhs->host_local ||
+      lhs->source_count != rhs->source_count ||
       !iree_string_view_equal(lhs->policy, rhs->policy)) {
     return false;
   }
@@ -833,7 +841,17 @@ static iree_status_t loom_runtime_preparation_module_start(
         IREE_STATUS_INVALID_ARGUMENT,
         "mutable storage registration requires a supported cold capture");
   }
-  if ((function == LOOM_RUNTIME_PREPARATION_FUNCTION_PARAMETER ||
+  const bool host_parameter =
+      function == LOOM_RUNTIME_PREPARATION_FUNCTION_HOST_PARAMETER;
+  if (host_parameter &&
+      !iree_any_bit_set(module->capture.flags,
+                        LOOM_RUNTIME_PREPARATION_FLAG_HOST_PARAMETERS)) {
+    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                            "host parameter bindings are unavailable in this "
+                            "preparation capture");
+  }
+  if ((host_parameter ||
+       function == LOOM_RUNTIME_PREPARATION_FUNCTION_PARAMETER ||
        function == LOOM_RUNTIME_PREPARATION_FUNCTION_SOURCE ||
        function == LOOM_RUNTIME_PREPARATION_FUNCTION_SOURCE_APPEND ||
        function == LOOM_RUNTIME_PREPARATION_FUNCTION_SOURCE_SCOPE ||
@@ -957,8 +975,10 @@ static iree_status_t loom_runtime_preparation_module_start(
     }
     loom_runtime_preparation_stage_storage_t* stage =
         &preparation->stages[index - module->capture.first_stage];
-    if (function == LOOM_RUNTIME_PREPARATION_FUNCTION_PARAMETER) {
-      status = loom_runtime_preparation_add_parameter(preparation, stage, call);
+    if (host_parameter ||
+        function == LOOM_RUNTIME_PREPARATION_FUNCTION_PARAMETER) {
+      status = loom_runtime_preparation_add_parameter(preparation, stage, call,
+                                                      host_parameter);
     } else if (function == LOOM_RUNTIME_PREPARATION_FUNCTION_PARAMETER_BANK) {
       status = loom_runtime_preparation_add_bank(preparation, stage, call);
     } else if (function == LOOM_RUNTIME_PREPARATION_FUNCTION_WORKSPACE_LIMIT) {
@@ -1078,6 +1098,9 @@ static const iree_vm_module_export_declaration_t preparation_exports[] = {
     {.export_name = IREE_SVL("feedback"),
      .callable_type_ordinal = 0,
      .function_ordinal = LOOM_RUNTIME_PREPARATION_FUNCTION_FEEDBACK},
+    {.export_name = IREE_SVL("host_parameter"),
+     .callable_type_ordinal = 10,
+     .function_ordinal = LOOM_RUNTIME_PREPARATION_FUNCTION_HOST_PARAMETER},
     {.export_name = IREE_SVL("host_storage"),
      .callable_type_ordinal = 4,
      .function_ordinal = LOOM_RUNTIME_PREPARATION_FUNCTION_HOST_STORAGE},

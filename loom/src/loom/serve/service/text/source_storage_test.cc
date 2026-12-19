@@ -27,7 +27,7 @@ class SourceStorageTest : public SourceTextServiceTest,
 
   void Prepare(bool reject_after_copy, uint64_t device_bytes = 128,
                iree_status_code_t expected = IREE_STATUS_OK,
-               bool host_storage = GetParam()) {
+               bool host_storage = GetParam(), bool host_parameter = false) {
     const char* source_path = std::getenv("LOOM_SERVE_TEST_STORAGE_SOURCE");
     ASSERT_NE(source_path, nullptr);
     const auto source = std::filesystem::absolute(source_path).string();
@@ -56,6 +56,11 @@ class SourceStorageTest : public SourceTextServiceTest,
     ASSERT_NO_FATAL_FAILURE(EditNativeProvider(directory_ + "/prepare.loom",
                                                fixture_prepare, "@prepare(",
                                                "@fixture_prepare("));
+    if (host_parameter) {
+      ASSERT_NO_FATAL_FAILURE(EditNativeProvider(
+          fixture_prepare, fixture_prepare, "import(\"prepare\") @parameter",
+          "import(\"prepare\", \"host_parameter\") @parameter"));
+    }
     ASSERT_NO_FATAL_FAILURE(EditNativeProvider(
         directory_ + "/control.loom", control,
         "func.decl import(\"runner\") @feedback", "func.decl @feedback"));
@@ -176,26 +181,39 @@ TEST_P(SourceStorageTest, HostRefusalPrecedesDevicePurchaseAndPreservesPeer) {
   oracle.Consume("a");
   EXPECT_EQ(loom_serve_text_row_token(row), oracle.Predict());
 
-  // Another registration can authorize host bytes before submitting them.
-  // Hold that credit without putting any pressure on the actual machine.
+  // The incoming model always declares a host output. When the peer also
+  // has one, leave room for an identical output but no host parameters.
+  // Hold credit without allocating the corresponding payload.
   storage_owner_ = incoming;
   const loom_runtime_allocation_source_t* host = nullptr;
   IREE_ASSERT_OK(loom_runtime_device_host_storage(device_, &host));
   const uint64_t previous = iree_hal_memory_budget_charged(host->budget);
+  const bool host_parameter = GetParam();
+  const uint64_t available = host_parameter ? previous : 0;
+  ASSERT_EQ(previous != 0, host_parameter);
+  iree_hal_pool_stats_t before;
+  iree_hal_pool_query_stats(host->pool, &before);
   iree_hal_memory_credit_t held;
   ASSERT_TRUE(iree_hal_memory_budget_try_reserve(
-      host->budget, iree_hal_memory_budget_limit(host->budget) - previous,
+      host->budget,
+      iree_hal_memory_budget_limit(host->budget) - previous - available,
       &held));
-  Prepare(false, 128, IREE_STATUS_RESOURCE_EXHAUSTED, true);
+  Prepare(false, 128, IREE_STATUS_RESOURCE_EXHAUSTED, true, host_parameter);
   iree_hal_memory_credit_return(&held);
   ASSERT_FALSE(HasFatalFailure());
   ASSERT_NO_FATAL_FAILURE(ReleaseRefusedModel(reserved));
+  iree_hal_pool_stats_t after;
+  iree_hal_pool_query_stats(host->pool, &after);
+  EXPECT_EQ(after.reserve_count, before.reserve_count);
   EXPECT_EQ(iree_hal_memory_budget_charged(host->budget), previous);
   IREE_ASSERT_OK(loom_serve_text_row_decode(row));
   oracle.Consume(oracle.Predict());
   EXPECT_EQ(loom_serve_text_row_token(row), oracle.Predict());
 
-  ASSERT_NO_FATAL_FAILURE(Prepare(false, 128, IREE_STATUS_OK, true));
+  ASSERT_NO_FATAL_FAILURE(
+      Prepare(false, 128, IREE_STATUS_OK, true, host_parameter));
+  EXPECT_EQ(loom_runtime_residency_snapshot(model_->residency).host_bytes,
+            host_parameter ? sizeof(int32_t) : 0u);
   auto* next = loom_serve_text_model_row(model_, 0);
   IREE_ASSERT_OK(loom_serve_text_row_prefill(next, 1, &token));
   Oracle second;

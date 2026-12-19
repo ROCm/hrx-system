@@ -49,6 +49,8 @@ struct loom_runtime_weights_t {
   iree_hal_queue_t* dispatch;
   // Borrowed shared physical budget, or NULL for fixed backing.
   loom_runtime_memory_pool_t* pool;
+  // Requested extents of distinct host roots retained through device eviction.
+  uint64_t host_bytes;
   // Borrowed shared transient backing, separate from retained parameter budget.
   loom_runtime_workspace_t* workspace;
   // Priced four-lane reservation, immutable after source preparation.
@@ -1392,6 +1394,7 @@ static iree_status_t loom_runtime_weight_stream(
     iree_atomic_store(&job->staging_producers, WEIGHT_LANES,
                       iree_memory_order_relaxed);
     ++frontiers[WEIGHT_LANES];
+    weights->activation.staging_live = true;
     // Release waits on the download, independently of whether the prepared
     // input is valid. Consumers must also observe the check on the next lane.
     if (weights->status_count) {
@@ -1525,13 +1528,11 @@ static iree_status_t loom_runtime_weight_publish(
 
 iree_status_t loom_runtime_weights_allocate(
     iree_hal_device_t* device, iree_hal_queue_t* transfer,
-    iree_hal_queue_t* dispatch, const loom_runtime_allocation_source_t* fixed,
+    iree_hal_queue_t* dispatch, loom_runtime_weight_placement_t placement,
     const loom_runtime_native_batch_t** batches,
-    loom_runtime_memory_pool_t* pool, loom_runtime_memory_geometry_t geometry,
-    loom_runtime_memory_arena_t* arena, loom_runtime_workspace_t* workspace,
-    iree_host_size_t shared_root_count, iree_host_size_t root_count,
-    const loom_runtime_weight_root_t* roots, iree_allocator_t host_allocator,
-    loom_runtime_weights_t** out_weights) {
+    loom_runtime_workspace_t* workspace, iree_host_size_t shared_root_count,
+    iree_host_size_t root_count, const loom_runtime_weight_root_t* roots,
+    iree_allocator_t host_allocator, loom_runtime_weights_t** out_weights) {
   *out_weights = NULL;
   const iree_host_size_t capacity =
       root_count - (shared_root_count ? shared_root_count - 1 : 0);
@@ -1543,7 +1544,7 @@ iree_status_t loom_runtime_weights_allocate(
   weights->device = device;
   weights->transfer = transfer;
   weights->dispatch = dispatch;
-  weights->pool = pool;
+  weights->pool = placement.pool;
   weights->workspace = workspace;
   loom_runtime_retirement_initialize(&weights->retirement);
   loom_runtime_retirement_initialize(&weights->activation.retirement);
@@ -1626,18 +1627,19 @@ iree_status_t loom_runtime_weights_allocate(
     }
   }
 
-  if (pool) {
+  if (placement.pool) {
     for (iree_host_size_t i = 0;
          i < weights->storage_count && iree_status_is_ok(status); ++i) {
       loom_runtime_weight_storage_t* storage = &weights->storages[i];
-      status = arena ? loom_runtime_virtual_buffer_allocate_in_arena(
-                           arena, requests[i].allocation_size,
-                           requests[i].min_alignment, &weights->statistics,
-                           &storage->reservation)
-                     : loom_runtime_virtual_buffer_allocate(
-                           pool, geometry, requests[i].allocation_size,
-                           requests[i].min_alignment, &weights->statistics,
-                           &storage->reservation);
+      status = placement.arena
+                   ? loom_runtime_virtual_buffer_allocate_in_arena(
+                         placement.arena, requests[i].allocation_size,
+                         requests[i].min_alignment, &weights->statistics,
+                         &storage->reservation)
+                   : loom_runtime_virtual_buffer_allocate(
+                         placement.pool, placement.geometry,
+                         requests[i].allocation_size, requests[i].min_alignment,
+                         &weights->statistics, &storage->reservation);
       if (iree_status_is_ok(status)) {
         loom_runtime_memory_demand_add(
             &weights->cold_demand,
@@ -1651,9 +1653,14 @@ iree_status_t loom_runtime_weights_allocate(
   if (iree_status_is_ok(status)) {
     weights->spans = weights->tensors;
     weights->span_count = weights->tensor_count;
-    if (!pool && weights->storage_count) {
+    if (!placement.pool && weights->storage_count) {
+      if (placement.host_local) {
+        for (iree_host_size_t i = 0; i < weights->storage_count; ++i) {
+          weights->host_bytes += requests[i].allocation_size;
+        }
+      }
       layout->batch = (loom_runtime_native_batch_t){
-          .source = fixed,
+          .source = placement.fixed,
           .count = weights->storage_count,
           .next = *batches,
           .requests = requests,
@@ -1666,6 +1673,11 @@ iree_status_t loom_runtime_weights_allocate(
   }
   IREE_TRACE_ZONE_END(z0);
   return status;
+}
+
+uint64_t loom_runtime_weights_host_bytes(
+    const loom_runtime_weights_t* weights) {
+  return weights->host_bytes;
 }
 
 iree_host_size_t loom_runtime_weights_parameter_count(
@@ -1690,7 +1702,9 @@ iree_hal_pool_reservation_request_t loom_runtime_weights_activation_workspace(
 
 uint64_t loom_runtime_weights_staging_bytes(
     const loom_runtime_weights_t* weights, bool cold) {
-  return cold || weights->activation.staging_live ? weights->staging_bytes : 0;
+  const bool reload = cold && !(weights->host_bytes && weights->active);
+  return reload || weights->activation.staging_live ? weights->staging_bytes
+                                                    : 0;
 }
 
 bool loom_runtime_weights_query_activation_workspace(
@@ -1732,7 +1746,6 @@ static iree_status_t loom_runtime_weights_activate_storage(
   IREE_TRACE_ZONE_BEGIN(z0);
   IREE_TRACE_ZONE_APPEND_VALUE_I64(z0,
                                    (int64_t)weights->statistics.reserved_bytes);
-  weights->activation.staging_live = weights->staging_bytes != 0;
   iree_status_t status = iree_ok_status();
   if (weights->pool && weights->storage_count) {
     loom_runtime_memory_admission_t admission;
@@ -1814,6 +1827,15 @@ iree_status_t loom_runtime_weights_await(loom_runtime_weights_t* weights) {
 iree_status_t loom_runtime_weights_deactivate(loom_runtime_weights_t* weights,
                                               bool* out_complete) {
   *out_complete = false;
+  if (weights->host_bytes) {
+    // Retire accepted producers but keep the same readiness for every
+    // borrower of the host domain after device weights are reloaded.
+    uint64_t retained_bytes = 0;
+    *out_complete = loom_runtime_weights_collect_backing(weights) &&
+                    !loom_runtime_weights_query_activation_workspace(
+                        weights, &retained_bytes);
+    return iree_ok_status();
+  }
   if (!weights->pool) {
     return iree_make_status(IREE_STATUS_FAILED_PRECONDITION,
                             "fixed parameter backing cannot deactivate");

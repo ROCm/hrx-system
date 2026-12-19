@@ -14,6 +14,8 @@ func.decl import("prepare") @source_scope(%scope: buffer) -> (i32)
 
 func.decl import("prepare") @parameter(%stage: i32, %binding: i32, %input: i32, %source: i32, %policy: buffer)
 
+func.decl import("prepare") @host_parameter(%stage: i32, %binding: i32, %input: i32, %source: i32, %policy: buffer)
+
 func.decl import("prepare") @workspace_limit(%stage: i32, %bytes: i64)
 
 func.decl import("prepare") @memory_forecast(%root: buffer)
@@ -192,6 +194,20 @@ func.def public @direct_parameter() {
   %policy = buffer.constant utf8("weights.loom") : buffer
   %source = func.call @source(%directory, %path) : (buffer, buffer) -> (i32)
   func.call @parameter(%stage, %c0, %c0_source, %source, %policy) : (i32, i32, i32, i32, buffer)
+  func.return
+}
+
+func.def public @host_binding(%binding: i32, %input: i32) {
+  %root = buffer.constant utf8("stage_root") : buffer
+  %tag = scalar.constant 0 : i64
+  %stage = func.call @stage(%root, %tag) : (buffer, i64) -> (i32)
+  %c0 = scalar.constant 0 : i32
+  %directory = buffer.constant utf8("/checkpoints") : buffer
+  %path = buffer.constant utf8("model.safetensors") : buffer
+  %policy = buffer.constant utf8("weights.loom") : buffer
+  %source = func.call @source(%directory, %path) : (buffer, buffer) -> (i32)
+  func.call @parameter(%stage, %c0, %c0, %source, %policy) : (i32, i32, i32, i32, buffer)
+  func.call @host_parameter(%stage, %binding, %input, %source, %policy) : (i32, i32, i32, i32, buffer)
   func.return
 }
 

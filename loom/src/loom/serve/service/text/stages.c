@@ -6,6 +6,7 @@
 
 #include "loom/serve/service/text/stages.h"
 
+#include "loom/runtime/parameter/bank.h"
 #include "loom/serve/service/text/state.h"
 #include "loomc/iree.h"
 
@@ -204,15 +205,10 @@ iree_status_t loom_serve_text_stages_bind(
           };
         }
       }
-      status = loom_runtime_weights_allocate(
-          loom_runtime_device_handle(device),
-          loom_runtime_device_transfer_queue(device),
-          loom_runtime_device_dispatch_queue(device),
-          loom_runtime_pool_fixed_source(pool), batches,
-          loom_runtime_pool_memory(pool),
-          loom_runtime_pool_weight_geometry(pool), NULL,
-          loom_runtime_pool_workspace(pool), domain == 0 ? shared_count : 0,
-          count, roots, host_allocator, &parameters->plans[domain]);
+      status = loom_runtime_parameter_allocate_roots(
+          device, pool, parameters->sources[domain]->host_local, NULL, batches,
+          domain == 0 ? shared_count : 0, count, roots, host_allocator,
+          &parameters->plans[domain]);
     }
   }
   iree_allocator_free(host_allocator, domains);

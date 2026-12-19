@@ -303,6 +303,7 @@ class PreparationCaptureTest : public PreparationTest {
                                         IREE_SV("no_stages"),
                                         IREE_SV("large_catalog"),
                                         IREE_SV("shared_source"),
+                                        IREE_SV("host_binding"),
                                         IREE_SV("scoped_source"),
                                         IREE_SV("cold_source"),
                                         IREE_SV("bind_source"),
@@ -1168,6 +1169,35 @@ TEST_F(PreparationCaptureTest, OneSourceServesMultipleBindingsAndStages) {
       EXPECT_EQ(parameter.sources[0].count, files.count);
     }
   }
+}
+
+TEST_F(PreparationCaptureTest, PlacementSeparatesDomainsOfOneCheckpoint) {
+  constexpr auto flags = LOOM_RUNTIME_PREPARATION_FLAG_PARAMETERS |
+                         LOOM_RUNTIME_PREPARATION_FLAG_HOST_PARAMETERS;
+  auto capture = [&](loom_runtime_preparation_flags_t mode, int32_t binding,
+                     int32_t input) {
+    loom_runtime_preparation_module_begin(module, 0, nullptr, mode);
+    iree_vm_variant_t arguments[] = {iree_vm_variant_from_i32(binding),
+                                     iree_vm_variant_from_i32(input)};
+    auto status = Invoke(IREE_SV("host_binding"), {arguments, 2});
+    preparation = loom_runtime_preparation_module_take(module);
+    return status;
+  };
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_INVALID_ARGUMENT,
+      capture(LOOM_RUNTIME_PREPARATION_FLAG_PARAMETERS, 1, 0));
+  loom_runtime_preparation_module_recycle(module, preparation);
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT, capture(flags, 0, 1));
+  loom_runtime_preparation_module_recycle(module, preparation);
+  IREE_ASSERT_OK(capture(flags, 1, 0));
+  const auto* stage = loom_runtime_preparation_stage(preparation, 0);
+  ASSERT_EQ(stage->parameter_count, 2u);
+  const auto& device = stage->parameters[0];
+  const auto& host = stage->parameters[1];
+  EXPECT_EQ(device.sources[0].values, host.sources[0].values);
+  EXPECT_FALSE(device.host_local);
+  EXPECT_TRUE(host.host_local);
+  EXPECT_FALSE(loom_runtime_preparation_parameter_equal(&device, &host));
 }
 
 TEST_F(PreparationCaptureTest, ColdOnlySourcesAffectChoiceButNotCodeIdentity) {

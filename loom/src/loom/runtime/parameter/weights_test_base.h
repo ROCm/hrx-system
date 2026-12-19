@@ -558,14 +558,21 @@ class WeightsTest : public ::testing::TestWithParam<bool> {
     return {program, root, &buffers_[stage_index][root.fixed_buffer_index]};
   }
 
+  loom_runtime_weight_placement_t DevicePlacement() {
+    return {
+        .fixed = loom_runtime_pool_fixed_source(storage_owner_),
+        .pool = pool_,
+        .geometry = loom_runtime_pool_weight_geometry(storage_owner_),
+        .arena = arena_,
+    };
+  }
+
   iree_status_t BindRoots(loom_runtime_storage_load_t* load,
                           iree_host_size_t shared_count,
                           iree_host_size_t root_count,
                           const loom_runtime_weight_root_t* roots) {
     return loom_runtime_weights_allocate(
-        device_, transfer_, dispatch_,
-        loom_runtime_pool_fixed_source(storage_owner_), &load->bindings, pool_,
-        loom_runtime_pool_weight_geometry(storage_owner_), arena_,
+        device_, transfer_, dispatch_, DevicePlacement(), &load->bindings,
         loom_runtime_pool_workspace(storage_owner_), shared_count, root_count,
         roots, host_allocator_, &plans_[plan_count_++]);
   }
