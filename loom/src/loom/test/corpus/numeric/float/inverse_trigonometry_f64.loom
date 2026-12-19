@@ -1,0 +1,112 @@
+// F64 radian angles from opposite quadrants, rounded from MPFR.
+func.def @angle_pair_f64(%input: buffer, %expected: buffer) {
+  %origin = index.constant 0 : offset
+  %coordinates = buffer.view %input[%origin] : buffer -> view<4xf64>
+  %reference = buffer.view %expected[%origin] : buffer -> view<8xf64>
+  %positions = vector.constantf [0.5, -0.5, -0.75, 0.75] : vector<4xf64>
+  %values = vector.constantf [0.52359877559829893, -0.52359877559829893, 1.0471975511965979, 2.0943951023931957, 0.46364760900080609, -0.46364760900080609, 2.5535900500422257, -0.5880026035475675] : vector<8xf64>
+  vector.store %positions, %coordinates[0] : vector<4xf64>, view<4xf64>
+  vector.store %values, %reference[0] : vector<8xf64>, view<8xf64>
+  func.return
+}
+
+func.def @angles_f64(%input: buffer, %output: buffer) {
+  %source, %destination = buffer.assume.noalias %input, %output : buffer, buffer
+  %origin = index.constant 0 : offset
+  %coordinates = buffer.view %source[%origin] : buffer -> view<2x2xf64>
+  %angles = buffer.view %destination[%origin] : buffer -> view<8xf64>
+  %y = vector.load %coordinates[0, 0] : view<2x2xf64> -> vector<2xf64>
+  %x = vector.load %coordinates[1, 0] : view<2x2xf64> -> vector<2xf64>
+  %asin = vector.asinf %y : vector<2xf64>
+  %acos = vector.acosf %y : vector<2xf64>
+  %atan = vector.atanf %y : vector<2xf64>
+  %atan2 = vector.atan2f %y, %x : vector<2xf64>
+  %values = vector.concat<0> %asin, %acos, %atan, %atan2 : vector<2xf64>, vector<2xf64>, vector<2xf64>, vector<2xf64> -> vector<8xf64>
+  vector.store %values, %angles[0] : vector<8xf64>, view<8xf64>
+  func.return
+}
+
+check.scenario @ordinary_angles_f64 {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %coordinates = check.generate.fill value(0.0) : tensor<4xf64>
+    %reference = check.generate.fill value(0.0) : tensor<8xf64>
+    check.generate<@angle_pair_f64>(%coordinates, %reference) : (tensor<4xf64>, tensor<8xf64>) -> ()
+    %angles = check.generate.fill value(-1.0) : tensor<8xf64>
+    check.compare<@angles_f64>(%coordinates, %angles) : (tensor<4xf64>, tensor<8xf64>) -> () {
+      check.expect.approximate actual(%angles) expected(%reference) atol(0.0) rtol(2.2999999999999999e-16) nan(different) : tensor<8xf64>, tensor<8xf64>
+    }
+  }
+  check.return
+}
+
+// The first eight points cover all signed origins, tiny angles on the
+// positive real axis, and both endpoints of asin and acos. Check every
+// result there bitwise. The remaining points exercise a normal angle from
+// two subnormal coordinates, neighbors of 1 and 1/2, infinite diagonals,
+// NaN in either coordinate, and denominators with subnormal reciprocals.
+func.def @angle_coordinates_f64(%input: buffer) {
+  %origin = index.constant 0 : offset
+  %coordinates = buffer.view %input[%origin] : buffer -> view<2x24xf64>
+  %imaginary = vector.constantf [0.0, -0.0, 0.0, -0.0, 4.9406564584124654e-324, -4.9406564584124654e-324, 1.0, -1.0, 4.9406564584124654e-324, -9.8813129168249309e-324, 0.99999999999999989, -0.99999999999999989, 1.0000000000000002, -1.0000000000000002, 0.49999999999999994, 0.50000000000000011, inf, -inf, inf, -inf, nan, 0.25, 1.6e+308, -7.9999999999999999e+307] : vector<24xf64>
+  %real = vector.constantf [0.0, 0.0, -0.0, -0.0, 1.0, 1.0, 0.0, -0.0, 9.8813129168249309e-324, 4.9406564584124654e-324, -inf, inf, 0.5, -0.5, 0.5, 0.5, inf, inf, -inf, -inf, 0.0, nan, 7.9999999999999999e+307, 1.6e+308] : vector<24xf64>
+  vector.store %imaginary, %coordinates[0, 0] : vector<24xf64>, view<2x24xf64>
+  vector.store %real, %coordinates[1, 0] : vector<24xf64>, view<2x24xf64>
+  func.return
+}
+
+func.def @scalar_angles_f64(%input: buffer, %output: buffer) {
+  %source, %destination = buffer.assume.noalias %input, %output : buffer, buffer
+  %origin = index.constant 0 : offset
+  %coordinates = buffer.view %source[%origin] : buffer -> view<2x24xf64>
+  %angles = buffer.view %destination[%origin] : buffer -> view<24x4xf64>
+  %begin = index.constant 0 : index
+  %point_count = index.constant 24 : index
+  %step = index.constant 1 : index
+  scf.for %point = [%begin to %point_count step %step] {
+    %y = view.load %coordinates[0, %point] : view<2x24xf64> -> f64
+    %x = view.load %coordinates[1, %point] : view<2x24xf64> -> f64
+    %asin = scalar.asinf<afn> %y : f64
+    %acos = scalar.acosf<afn> %y : f64
+    %atan = scalar.atanf<afn> %y : f64
+    %phase = scalar.atan2f<afn> %y, %x : f64
+    view.store %asin, %angles[%point, 0] : f64, view<24x4xf64>
+    view.store %acos, %angles[%point, 1] : f64, view<24x4xf64>
+    view.store %atan, %angles[%point, 2] : f64, view<24x4xf64>
+    view.store %phase, %angles[%point, 3] : f64, view<24x4xf64>
+  }
+  func.return
+}
+
+// Each group of four angles is asin(y), acos(y), atan(y), atan2(y, x).
+// Both directed MPFR bounds round to the same binary64 value.
+func.def @angle_boundary_reference_f64(%input: buffer, %output: buffer) {
+  %origin = index.constant 0 : offset
+  %angles = buffer.view %output[%origin] : buffer -> view<96xf64>
+  %origins = vector.constantf [0.0, 1.5707963267948966, 0.0, 0.0, -0.0, 1.5707963267948966, -0.0, -0.0, 0.0, 1.5707963267948966, 0.0, 3.1415926535897931, -0.0, 1.5707963267948966, -0.0, -3.1415926535897931] : vector<16xf64>
+  vector.store %origins, %angles[0] : vector<16xf64>, view<96xf64>
+  %axis_limits = vector.constantf [4.9406564584124654e-324, 1.5707963267948966, 4.9406564584124654e-324, 4.9406564584124654e-324, -4.9406564584124654e-324, 1.5707963267948966, -4.9406564584124654e-324, -4.9406564584124654e-324, 1.5707963267948966, 0.0, 0.78539816339744828, 1.5707963267948966, -1.5707963267948966, 3.1415926535897931, -0.78539816339744828, -1.5707963267948966] : vector<16xf64>
+  vector.store %axis_limits, %angles[16] : vector<16xf64>, view<96xf64>
+  %tiny_and_interior = vector.constantf [4.9406564584124654e-324, 1.5707963267948966, 4.9406564584124654e-324, 0.46364760900080609, -9.8813129168249309e-324, 1.5707963267948966, -9.8813129168249309e-324, -1.1071487177940904, 1.5707963118937354, 1.4901161193847656e-08, 0.78539816339744828, 3.1415926535897931, -1.5707963118937354, 3.1415926386886319, -0.78539816339744828, -0.0] : vector<16xf64>
+  vector.store %tiny_and_interior, %angles[32] : vector<16xf64>, view<96xf64>
+  %domain_and_midpoints = vector.constantf [nan, nan, 0.78539816339744839, 1.1071487177940906, nan, nan, -0.78539816339744839, -2.0344439357957027, 0.52359877559829882, 1.0471975511965979, 0.46364760900080609, 0.78539816339744828, 0.52359877559829904, 1.0471975511965976, 0.4636476090008062, 0.78539816339744839] : vector<16xf64>
+  vector.store %domain_and_midpoints, %angles[48] : vector<16xf64>, view<96xf64>
+  %infinite_diagonals = vector.constantf [nan, nan, 1.5707963267948966, 0.78539816339744828, nan, nan, -1.5707963267948966, -0.78539816339744828, nan, nan, 1.5707963267948966, 2.3561944901923448, nan, nan, -1.5707963267948966, -2.3561944901923448] : vector<16xf64>
+  vector.store %infinite_diagonals, %angles[64] : vector<16xf64>, view<96xf64>
+  %unordered_and_large = vector.constantf [nan, nan, nan, nan, 0.25268025514207865, 1.318116071652818, 0.24497866312686414, nan, nan, nan, 1.5707963267948966, 1.1071487177940904, nan, nan, -1.5707963267948966, -0.46364760900080609] : vector<16xf64>
+  vector.store %unordered_and_large, %angles[80] : vector<16xf64>, view<96xf64>
+  func.return
+}
+
+check.scenario @angle_boundaries_f64 {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %input = check.generate.fill value(0.0) : tensor<2x24xf64>
+    check.generate<@angle_coordinates_f64>(%input) : (tensor<2x24xf64>) -> ()
+    %angles = check.generate.fill value(7.0) : tensor<24x4xf64>
+    %limits = check.tensor.view %angles offset(0) : tensor<24x4xf64> -> tensor<8x4xf64>
+    check.compare<@scalar_angles_f64, @angle_boundary_reference_f64>(%input, %angles) : (tensor<2x24xf64>, tensor<24x4xf64>) -> () {
+      check.expect.bitwise actual(%limits) expected(%limits) : tensor<8x4xf64>
+      check.expect.approximate actual(%angles) expected(%angles) atol(0.0) rtol(4.5000000000000002e-16) nan(same) : tensor<24x4xf64>, tensor<24x4xf64>
+    }
+  }
+  check.return
+}

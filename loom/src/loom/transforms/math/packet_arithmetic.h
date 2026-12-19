@@ -99,6 +99,13 @@ iree_status_t loom_math_packet_scale_down(
     loom_math_evaluation_value_t grid,
     loom_math_evaluation_value_t* out_result);
 
+// Multiplies a magnitude by a bounded normal factor and applies 2^-k.
+// The unsigned decrement holds k in the F32 exponent field position.
+iree_status_t loom_math_packet_scale_weight(
+    loom_math_evaluation_t* evaluation, loom_math_evaluation_value_t magnitude,
+    loom_math_evaluation_value_t factor, loom_math_evaluation_value_t decrement,
+    loom_math_evaluation_value_t* out_result);
+
 // Rounds half a magnitude. On the subnormal grid, |round_down| chooses
 // which way to break ties.
 iree_status_t loom_math_packet_half_magnitude(

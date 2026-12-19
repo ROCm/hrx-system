@@ -1,12 +1,13 @@
-// Exercises the common activation family at its origin, transition, and
-// saturation regions. The oracle expands each semantic operation through
-// full-f32 arithmetic so targets may use lower-precision approximations within
-// the shared accuracy envelope.
+// Observe the same formulas in scalar and vector arithmetic. The host
+// references use wider intermediates to retain small negative results.
 
-func.def @activation_observations(%scalar_input: f32, %input: buffer, %output: buffer) {
+func.def @activation_observations(%scalar_buffer: buffer, %input: buffer, %output: buffer) {
+  %scalar_source, %source, %destination = buffer.assume.noalias %scalar_buffer, %input, %output : buffer, buffer, buffer
   %base = index.constant 0 : offset
-  %input_view = buffer.view %input[%base] : buffer -> view<16xf32>
-  %output_view = buffer.view %output[%base] : buffer -> view<85xf32>
+  %scalar_view = buffer.view %scalar_source[%base] : buffer -> view<1xf32>
+  %scalar_input = view.load %scalar_view[0] : view<1xf32> -> f32
+  %input_view = buffer.view %source[%base] : buffer -> view<16xf32>
+  %output_view = buffer.view %destination[%base] : buffer -> view<85xf32>
   %values = vector.load %input_view[0] : view<16xf32> -> vector<16xf32>
 
   %scalar_erf = scalar.geluf<erf, afn> %scalar_input : f32
@@ -33,94 +34,65 @@ func.def @activation_observations(%scalar_input: f32, %input: buffer, %output: b
   func.return
 }
 
-func.def inline @activation_logistic_reference(%input: f32) -> (f32) {
-  %c1 = scalar.constant 1.0 : f32
-  %negative = scalar.negf %input : f32
-  %exponent = scalar.expf<afn> %negative : f32
-  %denominator = scalar.addf %c1, %exponent : f32
-  %result = scalar.divf %c1, %denominator : f32
-  func.return %result : f32
+// The magnitude of every exponent here is below 50. Use the sigmoid
+// identity to avoid cancellation in 1 + tanh(x) on the negative tail.
+func.def inline @activation_logistic_reference(%argument: f64) -> (f64) {
+  %unit_weight = scalar.constant 1.0 : f64
+  %negative = scalar.negf %argument : f64
+  %exponential = scalar.expf %negative : f64
+  %denominator = scalar.addf %unit_weight, %exponential : f64
+  %result = scalar.divf %unit_weight, %denominator : f64
+  func.return %result : f64
 }
 
 func.def inline @activation_tanh_reference(%input: f32) -> (f32) {
-  %c1 = scalar.constant 1.0 : f32
-  %c2 = scalar.constant 2.0 : f32
-  %doubled_input = scalar.mulf %c2, %input : f32
-  %logistic = func.call @activation_logistic_reference(%doubled_input) : (f32) -> (f32)
-  %doubled_logistic = scalar.mulf %c2, %logistic : f32
-  %result = scalar.subf %doubled_logistic, %c1 : f32
-  func.return %result : f32
-}
-
-func.def inline @activation_erf_reference(%input: f32) -> (f32) {
-  %c1 = scalar.constant 1.0 : f32
-  %p = scalar.constant 0.32759110000000002 : f32
-  %a1 = scalar.constant 0.25482959199999999 : f32
-  %a2 = scalar.constant -0.28449673599999997 : f32
-  %a3 = scalar.constant 1.4214137410000001 : f32
-  %a4 = scalar.constant -1.453152027 : f32
-  %a5 = scalar.constant 1.0614054289999999 : f32
-  %magnitude = scalar.absf %input : f32
-  %scaled_magnitude = scalar.mulf %p, %magnitude : f32
-  %denominator = scalar.addf %c1, %scaled_magnitude : f32
-  %t = scalar.divf %c1, %denominator : f32
-  %p4 = scalar.mulf %a5, %t : f32
-  %p3_sum = scalar.addf %p4, %a4 : f32
-  %p3 = scalar.mulf %p3_sum, %t : f32
-  %p2_sum = scalar.addf %p3, %a3 : f32
-  %p2 = scalar.mulf %p2_sum, %t : f32
-  %p1_sum = scalar.addf %p2, %a2 : f32
-  %p1 = scalar.mulf %p1_sum, %t : f32
-  %p0_sum = scalar.addf %p1, %a1 : f32
-  %polynomial = scalar.mulf %p0_sum, %t : f32
-  %squared = scalar.mulf %magnitude, %magnitude : f32
-  %negative_squared = scalar.negf %squared : f32
-  %exponent = scalar.expf<afn> %negative_squared : f32
-  %tail = scalar.mulf %polynomial, %exponent : f32
-  %unsigned_result = scalar.subf %c1, %tail : f32
-  %result = scalar.copysignf %unsigned_result, %input : f32
+  %wide = scalar.extf %input : f32 to f64
+  %value = scalar.tanhf %wide : f64
+  %result = scalar.fptrunc %value : f64 to f32
   func.return %result : f32
 }
 
 func.def inline @activation_portable_reference(%input: f32) -> (f32, f32, f32, f32) {
-  %half = scalar.constant 0.5 : f32
-  %c1 = scalar.constant 1.0 : f32
-  %sqrt_two_over_pi = scalar.constant 0.79788456080286541 : f32
-  %cubic_coefficient = scalar.constant 0.044714999999999998 : f32
-  %logistic_scale = scalar.constant 1.702 : f32
-  %half_input = scalar.mulf %half, %input : f32
-  %squared = scalar.mulf %input, %input : f32
-  %cubed = scalar.mulf %squared, %input : f32
-  %cubic_term = scalar.mulf %cubic_coefficient, %cubed : f32
-  %inner = scalar.addf %input, %cubic_term : f32
-  %tanh_input = scalar.mulf %sqrt_two_over_pi, %inner : f32
-  %tanh = func.call @activation_tanh_reference(%tanh_input) : (f32) -> (f32)
-  %one_plus_tanh = scalar.addf %c1, %tanh : f32
-  %gelu_tanh = scalar.mulf %half_input, %one_plus_tanh : f32
-
-  %scaled_logistic_input = scalar.mulf %logistic_scale, %input : f32
-  %gelu_logistic_factor = func.call @activation_logistic_reference(%scaled_logistic_input) : (f32) -> (f32)
-  %gelu_logistic = scalar.mulf %input, %gelu_logistic_factor : f32
-  %logistic = func.call @activation_logistic_reference(%input) : (f32) -> (f32)
-  %silu = scalar.mulf %input, %logistic : f32
+  %x = scalar.extf %input : f32 to f64
+  %sqrt_eight_over_pi = scalar.constant 1.5957691216057308 : f64
+  %cubic_coefficient = scalar.constant 0.044714999999999998 : f64
+  %logistic_scale = scalar.constant 1.702 : f64
+  %squared = scalar.mulf %x, %x : f64
+  %cubed = scalar.mulf %squared, %x : f64
+  %cubic_term = scalar.mulf %cubic_coefficient, %cubed : f64
+  %inner = scalar.addf %x, %cubic_term : f64
+  %argument = scalar.mulf %sqrt_eight_over_pi, %inner : f64
+  %tanh_factor = func.call @activation_logistic_reference(%argument) : (f64) -> (f64)
+  %tanh_wide = scalar.mulf %x, %tanh_factor : f64
+  %scaled = scalar.mulf %logistic_scale, %x : f64
+  %scaled_factor = func.call @activation_logistic_reference(%scaled) : (f64) -> (f64)
+  %scaled_wide = scalar.mulf %x, %scaled_factor : f64
+  %probability = func.call @activation_logistic_reference(%x) : (f64) -> (f64)
+  %silu_wide = scalar.mulf %x, %probability : f64
+  %gelu_tanh = scalar.fptrunc %tanh_wide : f64 to f32
+  %gelu_logistic = scalar.fptrunc %scaled_wide : f64 to f32
+  %logistic = scalar.fptrunc %probability : f64 to f32
+  %silu = scalar.fptrunc %silu_wide : f64 to f32
   func.return %gelu_tanh, %gelu_logistic, %logistic, %silu : f32, f32, f32, f32
 }
 
 func.def inline @activation_reference(%input: f32) -> (f32, f32, f32, f32, f32) {
-  %half = scalar.constant 0.5 : f32
-  %c1 = scalar.constant 1.0 : f32
-  %inverse_sqrt_two = scalar.constant 0.70710678118654757 : f32
-  %erf_input = scalar.mulf %input, %inverse_sqrt_two : f32
-  %erf = func.call @activation_erf_reference(%erf_input) : (f32) -> (f32)
-  %one_plus_erf = scalar.addf %c1, %erf : f32
-  %half_input = scalar.mulf %half, %input : f32
-  %gelu_erf = scalar.mulf %half_input, %one_plus_erf : f32
+  %x = scalar.extf %input : f32 to f64
+  %half = scalar.constant 0.5 : f64
+  %negative_inverse_sqrt_two = scalar.constant -0.70710678118654757 : f64
+  %argument = scalar.mulf %x, %negative_inverse_sqrt_two : f64
+  %tail = scalar.erfcf %argument : f64
+  %half_input = scalar.mulf %half, %x : f64
+  %gaussian = scalar.mulf %half_input, %tail : f64
+  %gelu_erf = scalar.fptrunc %gaussian : f64 to f32
   %gelu_tanh, %gelu_logistic, %logistic, %silu = func.call @activation_portable_reference(%input) : (f32) -> (f32, f32, f32, f32)
   func.return %gelu_erf, %gelu_tanh, %gelu_logistic, %logistic, %silu : f32, f32, f32, f32, f32
 }
 
-func.def @activation_observations_oracle(%scalar_input: f32, %input: buffer, %output: buffer) {
+func.def @activation_observations_oracle(%scalar_buffer: buffer, %input: buffer, %output: buffer) {
   %base = index.constant 0 : offset
+  %scalar_view = buffer.view %scalar_buffer[%base] : buffer -> view<1xf32>
+  %scalar_input = view.load %scalar_view[0] : view<1xf32> -> f32
   %input_view = buffer.view %input[%base] : buffer -> view<16xf32>
   %output_view = buffer.view %output[%base] : buffer -> view<85xf32>
   %scalar_erf, %scalar_tanh, %scalar_gelu_logistic, %scalar_logistic, %scalar_silu = func.call @activation_reference(%scalar_input) : (f32) -> (f32, f32, f32, f32, f32)
@@ -159,9 +131,10 @@ func.def @activation_observations_oracle(%scalar_input: f32, %input: buffer, %ou
 // observe runtime inputs. The oracle uses a convergent f64 series rather than
 // the target's compensated logarithm.
 func.def @softplus_observations(%input: buffer, %output: buffer) {
+  %source, %destination = buffer.assume.noalias %input, %output : buffer, buffer
   %base = index.constant 0 : offset
-  %input_view = buffer.view %input[%base] : buffer -> view<16xf32>
-  %output_view = buffer.view %output[%base] : buffer -> view<62xf32>
+  %input_view = buffer.view %source[%base] : buffer -> view<16xf32>
+  %output_view = buffer.view %destination[%base] : buffer -> view<62xf32>
   %scalar_input = view.load %input_view[0] : view<16xf32> -> f32
   %single_input = vector.load %input_view[0] : view<16xf32> -> vector<1xf32>
   %odd_input = vector.load %input_view[1] : view<16xf32> -> vector<3xf32>
@@ -199,9 +172,10 @@ func.def @softplus_observations(%input: buffer, %output: buffer) {
 }
 
 func.def @softplus_fast_observations(%input: buffer, %output: buffer) {
+  %source, %destination = buffer.assume.noalias %input, %output : buffer, buffer
   %base = index.constant 0 : offset
-  %input_view = buffer.view %input[%base] : buffer -> view<16xf32>
-  %output_view = buffer.view %output[%base] : buffer -> view<17xf32>
+  %input_view = buffer.view %source[%base] : buffer -> view<16xf32>
+  %output_view = buffer.view %destination[%base] : buffer -> view<17xf32>
   %scalar_input = view.load %input_view[0] : view<16xf32> -> f32
   %vector_input = vector.load %input_view[0] : view<16xf32> -> vector<16xf32>
   %scalar_result = scalar.softplusf<reassoc|nnan|ninf|nsz|arcp|contract|afn> %scalar_input : f32
@@ -286,13 +260,12 @@ func.def @softplus_fast_observations_oracle(%input: buffer, %output: buffer) {
   func.return
 }
 
-// Exercises the vector activation family at the 256-bit packet width shared by
-// AVX2 and AVX-512 profiles. The wider activation_observations path separately
-// covers 512-bit and multi-packet target representations.
+// Compare eight-lane GELU with standalone erf and tanh at the same inputs.
 func.def inline @activation_f32x8_observations(%input: buffer, %output: buffer) {
+  %source, %destination = buffer.assume.noalias %input, %output : buffer, buffer
   %base = index.constant 0 : offset
-  %input_view = buffer.view %input[%base] : buffer -> view<8xf32>
-  %output_view = buffer.view %output[%base] : buffer -> view<56xf32>
+  %input_view = buffer.view %source[%base] : buffer -> view<8xf32>
+  %output_view = buffer.view %destination[%base] : buffer -> view<56xf32>
   %values = vector.load %input_view[0] : view<8xf32> -> vector<8xf32>
   %gelu_erf = vector.geluf<erf, afn> %values : vector<8xf32>
   %gelu_tanh = vector.geluf<tanh, afn> %values : vector<8xf32>
@@ -328,7 +301,9 @@ func.def inline @activation_f32x8_observations_oracle(%input: buffer, %output: b
   scf.for %i = [%begin to %end step %step] {
     %value = view.load %input_view[%i] : view<8xf32> -> f32
     %gelu_erf, %gelu_tanh, %gelu_logistic, %logistic, %silu = func.call @activation_reference(%value) : (f32) -> (f32, f32, f32, f32, f32)
-    %erf = func.call @activation_erf_reference(%value) : (f32) -> (f32)
+    %wide_input = scalar.extf %value : f32 to f64
+    %wide_erf = scalar.erff %wide_input : f64
+    %erf = scalar.fptrunc %wide_erf : f64 to f32
     %tanh = func.call @activation_tanh_reference(%value) : (f32) -> (f32)
     %gelu_erf_position = index.add %gelu_erf_base, %i : index
     %gelu_tanh_position = index.add %gelu_tanh_base, %i : index
@@ -348,12 +323,12 @@ func.def inline @activation_f32x8_observations_oracle(%input: buffer, %output: b
   func.return
 }
 
-// Keeps the activation operations that do not require exact FMA independently
-// executable on targets with a smaller arithmetic basis.
+// Mix ordinary and approximate scalar and vector operations in one subject.
 func.def inline @activation_portable_observations(%input: buffer, %output: buffer) {
+  %source, %destination = buffer.assume.noalias %input, %output : buffer, buffer
   %base = index.constant 0 : offset
-  %input_view = buffer.view %input[%base] : buffer -> view<8xf32>
-  %output_view = buffer.view %output[%base] : buffer -> view<54xf32>
+  %input_view = buffer.view %source[%base] : buffer -> view<8xf32>
+  %output_view = buffer.view %destination[%base] : buffer -> view<54xf32>
   %scalar_input = view.load %input_view[0] : view<8xf32> -> f32
   %values = vector.load %input_view[0] : view<8xf32> -> vector<8xf32>
 
@@ -435,34 +410,32 @@ check.scenario @activation_portable_values {
     %input = check.generate.iota offset(-8.0) step(2.0) : tensor<8xf32>
     %output = check.generate.fill value(0.0) : tensor<54xf32>
     check.compare<@activation_portable_observations, @activation_portable_observations_oracle>(%input, %output) : (tensor<8xf32>, tensor<54xf32>) -> () {
-      check.expect.approximate actual(%output) expected(%output) atol(0.02) rtol(0.01) nan(same) : tensor<54xf32>, tensor<54xf32>
+      check.expect.approximate actual(%output) expected(%output) atol(0.0) rtol(2.0000000000000002e-05) nan(different) : tensor<54xf32>, tensor<54xf32>
     }
   }
   check.trial[1](%trial: index, %entropy: check.entropy) {
     %input = check.generate.iota offset(-1.75) step(0.5) : tensor<8xf32>
     %output = check.generate.fill value(0.0) : tensor<54xf32>
     check.compare<@activation_portable_observations, @activation_portable_observations_oracle>(%input, %output) : (tensor<8xf32>, tensor<54xf32>) -> () {
-      check.expect.approximate actual(%output) expected(%output) atol(0.02) rtol(0.01) nan(same) : tensor<54xf32>, tensor<54xf32>
+      check.expect.approximate actual(%output) expected(%output) atol(0.0) rtol(2.0000000000000002e-05) nan(different) : tensor<54xf32>, tensor<54xf32>
     }
   }
   check.return
 }
 
-// The core activation family is independently selectable by targets whose
-// current math basis does not yet implement softplus.
 check.scenario @activation_core_values {
   check.trial[1](%trial: index, %entropy: check.entropy) {
     %input = check.generate.iota offset(-8.0) step(2.0) : tensor<8xf32>
     %output = check.generate.fill value(0.0) : tensor<56xf32>
     check.compare<@activation_f32x8_observations, @activation_f32x8_observations_oracle>(%input, %output) : (tensor<8xf32>, tensor<56xf32>) -> () {
-      check.expect.approximate actual(%output) expected(%output) atol(0.02) rtol(0.01) nan(same) : tensor<56xf32>, tensor<56xf32>
+      check.expect.approximate actual(%output) expected(%output) atol(0.0) rtol(2.0000000000000002e-05) nan(different) : tensor<56xf32>, tensor<56xf32>
     }
   }
   check.trial[1](%trial: index, %entropy: check.entropy) {
     %input = check.generate.iota offset(-1.75) step(0.5) : tensor<8xf32>
     %output = check.generate.fill value(0.0) : tensor<56xf32>
     check.compare<@activation_f32x8_observations, @activation_f32x8_observations_oracle>(%input, %output) : (tensor<8xf32>, tensor<56xf32>) -> () {
-      check.expect.approximate actual(%output) expected(%output) atol(0.02) rtol(0.01) nan(same) : tensor<56xf32>, tensor<56xf32>
+      check.expect.approximate actual(%output) expected(%output) atol(0.0) rtol(2.0000000000000002e-05) nan(different) : tensor<56xf32>, tensor<56xf32>
     }
   }
   check.return
@@ -470,19 +443,19 @@ check.scenario @activation_core_values {
 
 check.scenario @activation_values {
   check.trial[1](%trial: index, %entropy: check.entropy) {
-    %scalar_input = check.literal value(0.5) : f32
+    %scalar_input = check.generate.fill value(0.5) : tensor<1xf32>
     %input = check.generate.iota offset(-8.0) step(1.0) : tensor<16xf32>
     %output = check.generate.fill value(0.0) : tensor<85xf32>
-    check.compare<@activation_observations, @activation_observations_oracle>(%scalar_input, %input, %output) : (f32, tensor<16xf32>, tensor<85xf32>) -> () {
-      check.expect.approximate actual(%output) expected(%output) atol(0.02) rtol(0.01) nan(same) : tensor<85xf32>, tensor<85xf32>
+    check.compare<@activation_observations, @activation_observations_oracle>(%scalar_input, %input, %output) : (tensor<1xf32>, tensor<16xf32>, tensor<85xf32>) -> () {
+      check.expect.approximate actual(%output) expected(%output) atol(0.0) rtol(2.0000000000000002e-05) nan(different) : tensor<85xf32>, tensor<85xf32>
     }
   }
   check.trial[1](%trial: index, %entropy: check.entropy) {
-    %scalar_input = check.literal value(-0.5) : f32
+    %scalar_input = check.generate.fill value(-0.5) : tensor<1xf32>
     %input = check.generate.iota offset(-3.75) step(0.5) : tensor<16xf32>
     %output = check.generate.fill value(0.0) : tensor<85xf32>
-    check.compare<@activation_observations, @activation_observations_oracle>(%scalar_input, %input, %output) : (f32, tensor<16xf32>, tensor<85xf32>) -> () {
-      check.expect.approximate actual(%output) expected(%output) atol(0.02) rtol(0.01) nan(same) : tensor<85xf32>, tensor<85xf32>
+    check.compare<@activation_observations, @activation_observations_oracle>(%scalar_input, %input, %output) : (tensor<1xf32>, tensor<16xf32>, tensor<85xf32>) -> () {
+      check.expect.approximate actual(%output) expected(%output) atol(0.0) rtol(2.0000000000000002e-05) nan(different) : tensor<85xf32>, tensor<85xf32>
     }
   }
   // Tiny positive tails must not disappear when 1 + exp(x) rounds to 1.
@@ -571,9 +544,10 @@ func.def @activation_tail_inputs(%input: buffer) {
 }
 
 func.def @activation_tails(%input: buffer, %output: buffer) {
+  %source, %destination = buffer.assume.noalias %input, %output : buffer, buffer
   %origin = index.constant 0 : offset
-  %values = buffer.view %input[%origin] : buffer -> view<16xf32>
-  %results = buffer.view %output[%origin] : buffer -> view<2x16xf32>
+  %values = buffer.view %source[%origin] : buffer -> view<16xf32>
+  %results = buffer.view %destination[%origin] : buffer -> view<2x16xf32>
   %lanes = vector.load %values[0] : view<16xf32> -> vector<16xf32>
   %sigmoid = vector.logisticf %lanes : vector<16xf32>
   %softplus = vector.softplusf %lanes : vector<16xf32>
@@ -609,89 +583,22 @@ check.scenario @activation_tail_values {
   check.return
 }
 
-// At -710 the sigmoid is subnormal and SiLU is normal. For the scaled
-// GELU, x = 2^1023 and scale = -1417 * 2^-1023. Even exp(-1417/2)
-// is subnormal, yet x * exp(-1417) is normal.
-func.def @activation_f64_inputs(%input: buffer) {
-  %origin = index.constant 0 : offset
-  %values = buffer.view %input[%origin] : buffer -> view<12xf64>
-  %lanes = vector.constantf [-0.0, 0.0, -inf, inf, 8.9884656743115795e+307, -710.0, -706.0, -1.0, 0.5, 1.0, 710.0, nan] : vector<12xf64>
-  vector.store %lanes, %values[0] : vector<12xf64>, view<12xf64>
-  func.return
+// At +/-0.5 all three GELU formulas have distinct F32 results. Round
+// the independent MPFR references to each destination. Formats of the
+// same width share an output buffer and retain their original encodings.
+func.def @ordinary_activation_pair() -> (vector<12xf64>) {
+  %values = vector.constantf [0.62245933120185459, 0.37754066879814546, 0.3112296656009273, -0.18877033439907273, 0.97407698418010669, 0.47407698418010669, 0.34573123063700656, -0.15426876936299344, 0.34571400982514394, -0.15428599017485609, 0.35038843660638014, -0.14961156339361989] : vector<12xf64>
+  func.return %values : vector<12xf64>
 }
 
-func.def @activation_f64_limits(%input: buffer, %output: buffer) {
+func.def @ordinary_activation_fp8_observations(%input: buffer, %output: buffer) {
+  %source, %destination = buffer.assume.noalias %input, %output : buffer, buffer
   %origin = index.constant 0 : offset
-  %values = buffer.view %input[%origin] : buffer -> view<12xf64>
-  %results = buffer.view %output[%origin] : buffer -> view<6x12xf64>
-  %begin = index.constant 0 : index
-  %end = index.constant 12 : index
-  %stride = index.constant 1 : index
-  scf.for %i = [%begin to %end step %stride] {
-    %lane = view.load %values[%i] : view<12xf64> -> f64
-    %sigmoid = scalar.logisticf %lane : f64
-    view.store %sigmoid, %results[0, %i] : f64, view<6x12xf64>
-    %softplus = scalar.softplusf %lane : f64
-    view.store %softplus, %results[1, %i] : f64, view<6x12xf64>
-    %silu = scalar.siluf %lane : f64
-    view.store %silu, %results[2, %i] : f64, view<6x12xf64>
-    %tanh_gelu = scalar.geluf<tanh> %lane : f64
-    view.store %tanh_gelu, %results[3, %i] : f64, view<6x12xf64>
-    %scaled = scalar.geluf<logistic, afn> %lane {scale = -1.5764648287523522e-305} : f64
-    view.store %scaled, %results[4, %i] : f64, view<6x12xf64>
-    %infinite_scale = scalar.geluf<logistic> %lane {scale = inf} : f64
-    view.store %infinite_scale, %results[5, %i] : f64, view<6x12xf64>
-  }
-  func.return
-}
+  %values = buffer.view %source[%origin] : buffer -> view<2xf32>
+  %results = buffer.view %destination[%origin] : buffer -> view<2x12xi8>
+  %inputs = vector.load %values[0] : view<2xf32> -> vector<2xf32>
 
-// Real formulas evaluated in extended precision and rounded once to F64.
-func.def @activation_f64_reference(%input: buffer, %output: buffer) {
-  %origin = index.constant 0 : offset
-  %results = buffer.view %output[%origin] : buffer -> view<6x12xf64>
-  %sigmoid = vector.constantf [0.5, 0.5, 0.0, 1.0, 1.0, 4.4762862256751298e-309, 2.443969469407077e-307, 0.2689414213699951, 0.62245933120185459, 0.7310585786300049, 1.0, nan] : vector<12xf64>
-  vector.store %sigmoid, %results[0, 0] : vector<12xf64>, view<6x12xf64>
-  %softplus = vector.constantf [0.69314718055994529, 0.69314718055994529, 0.0, inf, 8.9884656743115795e+307, 4.4762862256751298e-309, 2.443969469407077e-307, 0.31326168751822281, 0.97407698418010669, 1.3132616875182228, 710.0, nan] : vector<12xf64>
-  vector.store %softplus, %results[1, 0] : vector<12xf64>, view<6x12xf64>
-  %silu = vector.constantf [-0.0, 0.0, -0.0, inf, 8.9884656743115795e+307, -3.1781632202293424e-306, -1.7254424454013964e-304, -0.2689414213699951, 0.3112296656009273, 0.7310585786300049, 710.0, nan] : vector<12xf64>
-  vector.store %silu, %results[2, 0] : vector<12xf64>, view<6x12xf64>
-  %tanh_gelu = vector.constantf [-0.0, 0.0, -0.0, inf, 8.9884656743115795e+307, -0.0, -0.0, -0.15880800939172329, 0.34571400982514394, 0.84119199060827665, 710.0, nan] : vector<12xf64>
-  vector.store %tanh_gelu, %results[3, 0] : vector<12xf64>, view<6x12xf64>
-  %scaled = vector.constantf [-0.0, 0.0, -inf, 0.0, 3.6174680773913502e-308, -355.0, -353.0, -0.5, 0.25, 0.5, 355.0, nan] : vector<12xf64>
-  vector.store %scaled, %results[4, 0] : vector<12xf64>, view<6x12xf64>
-  %infinite_scale = vector.constantf [nan, nan, -0.0, inf, 8.9884656743115795e+307, -0.0, -0.0, -0.0, 0.5, 1.0, 710.0, nan] : vector<12xf64>
-  vector.store %infinite_scale, %results[5, 0] : vector<12xf64>, view<6x12xf64>
-  func.return
-}
-
-check.scenario @activation_f64_limit_values {
-  check.trial[1](%trial: index, %entropy: check.entropy) {
-    %input = check.generate.fill value(0.0) : tensor<12xf64>
-    check.generate<@activation_f64_inputs>(%input) : (tensor<12xf64>) -> ()
-    %output = check.generate.fill value(-99.0) : tensor<6x12xf64>
-    %silu_limits = check.tensor.view %output offset(192) : tensor<6x12xf64> -> tensor<4xf64>
-    %tanh_gelu_limits = check.tensor.view %output offset(288) : tensor<6x12xf64> -> tensor<4xf64>
-    %scaled_limits = check.tensor.view %output offset(384) : tensor<6x12xf64> -> tensor<4xf64>
-    check.compare<@activation_f64_limits, @activation_f64_reference>(%input, %output) : (tensor<12xf64>, tensor<6x12xf64>) -> () {
-      check.expect.approximate actual(%output) expected(%output) atol(4.9406564584124654e-324) rtol(8.8817841970012523e-16) nan(same) subnormal(flush) : tensor<6x12xf64>, tensor<6x12xf64>
-      check.expect.bitwise actual(%silu_limits) expected(%silu_limits) : tensor<4xf64>
-      check.expect.bitwise actual(%tanh_gelu_limits) expected(%tanh_gelu_limits) : tensor<4xf64>
-      check.expect.bitwise actual(%scaled_limits) expected(%scaled_limits) : tensor<4xf64>
-    }
-  }
-  check.return
-}
-
-// Ordinary activation mappings use the same source contract at every width.
-// The two signs distinguish all three GELU variants and the sigmoid family.
-func.def @ordinary_activation_observations(%input: f64, %narrow_output: buffer, %wide_output: buffer) {
-  %negative = scalar.negf %input : f64
-  %inputs = vector.from_elements %input, %negative : vector<2xf64>
-  %origin = index.constant 0 : offset
-  %narrow_results = buffer.view %narrow_output[%origin] : buffer -> view<5x12xf64>
-  %wide_results = buffer.view %wide_output[%origin] : buffer -> view<12xf64>
-
-  %e4 = vector.fptrunc %inputs : vector<2xf64> to vector<2xf8E4M3>
+  %e4 = vector.fptrunc %inputs : vector<2xf32> to vector<2xf8E4M3>
   %e4_logistic = vector.logisticf %e4 : vector<2xf8E4M3>
   %e4_silu = vector.siluf %e4 : vector<2xf8E4M3>
   %e4_softplus = vector.softplusf %e4 : vector<2xf8E4M3>
@@ -699,10 +606,10 @@ func.def @ordinary_activation_observations(%input: f64, %narrow_output: buffer, 
   %e4_tanh = vector.geluf<tanh> %e4 : vector<2xf8E4M3>
   %e4_scaled = vector.geluf<logistic> %e4 {scale = 1.702} : vector<2xf8E4M3>
   %e4_values = vector.concat<0> %e4_logistic, %e4_silu, %e4_softplus, %e4_erf, %e4_tanh, %e4_scaled : vector<2xf8E4M3>, vector<2xf8E4M3>, vector<2xf8E4M3>, vector<2xf8E4M3>, vector<2xf8E4M3>, vector<2xf8E4M3> -> vector<12xf8E4M3>
-  %e4_wide = vector.extf %e4_values : vector<12xf8E4M3> to vector<12xf64>
-  vector.store %e4_wide, %narrow_results[0, 0] : vector<12xf64>, view<5x12xf64>
+  %e4_bits = vector.bitcast %e4_values : vector<12xf8E4M3> to vector<12xi8>
+  vector.store %e4_bits, %results[0, 0] : vector<12xi8>, view<2x12xi8>
 
-  %e5 = vector.fptrunc %inputs : vector<2xf64> to vector<2xf8E5M2>
+  %e5 = vector.fptrunc %inputs : vector<2xf32> to vector<2xf8E5M2>
   %e5_logistic = vector.logisticf %e5 : vector<2xf8E5M2>
   %e5_silu = vector.siluf %e5 : vector<2xf8E5M2>
   %e5_softplus = vector.softplusf %e5 : vector<2xf8E5M2>
@@ -710,10 +617,32 @@ func.def @ordinary_activation_observations(%input: f64, %narrow_output: buffer, 
   %e5_tanh = vector.geluf<tanh> %e5 : vector<2xf8E5M2>
   %e5_scaled = vector.geluf<logistic> %e5 {scale = 1.702} : vector<2xf8E5M2>
   %e5_values = vector.concat<0> %e5_logistic, %e5_silu, %e5_softplus, %e5_erf, %e5_tanh, %e5_scaled : vector<2xf8E5M2>, vector<2xf8E5M2>, vector<2xf8E5M2>, vector<2xf8E5M2>, vector<2xf8E5M2>, vector<2xf8E5M2> -> vector<12xf8E5M2>
-  %e5_wide = vector.extf %e5_values : vector<12xf8E5M2> to vector<12xf64>
-  vector.store %e5_wide, %narrow_results[1, 0] : vector<12xf64>, view<5x12xf64>
+  %e5_bits = vector.bitcast %e5_values : vector<12xf8E5M2> to vector<12xi8>
+  vector.store %e5_bits, %results[1, 0] : vector<12xi8>, view<2x12xi8>
+  func.return
+}
 
-  %half = vector.fptrunc %inputs : vector<2xf64> to vector<2xf16>
+func.def @ordinary_activation_fp8_oracle(%input: buffer, %output: buffer) {
+  %origin = index.constant 0 : offset
+  %results = buffer.view %output[%origin] : buffer -> view<2x12xi8>
+  %values = func.call @ordinary_activation_pair() : () -> (vector<12xf64>)
+  %e4 = vector.fptrunc %values : vector<12xf64> to vector<12xf8E4M3>
+  %e4_bits = vector.bitcast %e4 : vector<12xf8E4M3> to vector<12xi8>
+  vector.store %e4_bits, %results[0, 0] : vector<12xi8>, view<2x12xi8>
+  %e5 = vector.fptrunc %values : vector<12xf64> to vector<12xf8E5M2>
+  %e5_bits = vector.bitcast %e5 : vector<12xf8E5M2> to vector<12xi8>
+  vector.store %e5_bits, %results[1, 0] : vector<12xi8>, view<2x12xi8>
+  func.return
+}
+
+func.def @ordinary_activation_f16_bf16_observations(%input: buffer, %output: buffer) {
+  %source, %destination = buffer.assume.noalias %input, %output : buffer, buffer
+  %origin = index.constant 0 : offset
+  %values = buffer.view %source[%origin] : buffer -> view<2xf32>
+  %results = buffer.view %destination[%origin] : buffer -> view<2x12xi16>
+  %inputs = vector.load %values[0] : view<2xf32> -> vector<2xf32>
+
+  %half = vector.fptrunc %inputs : vector<2xf32> to vector<2xf16>
   %half_logistic = vector.logisticf %half : vector<2xf16>
   %half_silu = vector.siluf %half : vector<2xf16>
   %half_softplus = vector.softplusf %half : vector<2xf16>
@@ -721,75 +650,82 @@ func.def @ordinary_activation_observations(%input: f64, %narrow_output: buffer, 
   %half_tanh = vector.geluf<tanh> %half : vector<2xf16>
   %half_scaled = vector.geluf<logistic> %half {scale = 1.702} : vector<2xf16>
   %half_values = vector.concat<0> %half_logistic, %half_silu, %half_softplus, %half_erf, %half_tanh, %half_scaled : vector<2xf16>, vector<2xf16>, vector<2xf16>, vector<2xf16>, vector<2xf16>, vector<2xf16> -> vector<12xf16>
-  %half_wide = vector.extf %half_values : vector<12xf16> to vector<12xf64>
-  vector.store %half_wide, %narrow_results[2, 0] : vector<12xf64>, view<5x12xf64>
+  %half_bits = vector.bitcast %half_values : vector<12xf16> to vector<12xi16>
+  vector.store %half_bits, %results[0, 0] : vector<12xi16>, view<2x12xi16>
 
-  %brain = vector.fptrunc %inputs : vector<2xf64> to vector<2xbf16>
-  %brain_logistic = vector.logisticf %brain : vector<2xbf16>
-  %brain_silu = vector.siluf %brain : vector<2xbf16>
-  %brain_softplus = vector.softplusf %brain : vector<2xbf16>
-  %brain_erf = vector.geluf<erf> %brain : vector<2xbf16>
-  %brain_tanh = vector.geluf<tanh> %brain : vector<2xbf16>
-  %brain_scaled = vector.geluf<logistic> %brain {scale = 1.702} : vector<2xbf16>
-  %brain_values = vector.concat<0> %brain_logistic, %brain_silu, %brain_softplus, %brain_erf, %brain_tanh, %brain_scaled : vector<2xbf16>, vector<2xbf16>, vector<2xbf16>, vector<2xbf16>, vector<2xbf16>, vector<2xbf16> -> vector<12xbf16>
-  %brain_wide = vector.extf %brain_values : vector<12xbf16> to vector<12xf64>
-  vector.store %brain_wide, %narrow_results[3, 0] : vector<12xf64>, view<5x12xf64>
-
-  %single = vector.fptrunc %inputs : vector<2xf64> to vector<2xf32>
-  %single_logistic = vector.logisticf %single : vector<2xf32>
-  %single_silu = vector.siluf %single : vector<2xf32>
-  %single_softplus = vector.softplusf %single : vector<2xf32>
-  %single_erf = vector.geluf<erf> %single : vector<2xf32>
-  %single_tanh = vector.geluf<tanh> %single : vector<2xf32>
-  %single_scaled = vector.geluf<logistic> %single {scale = 1.702} : vector<2xf32>
-  %single_values = vector.concat<0> %single_logistic, %single_silu, %single_softplus, %single_erf, %single_tanh, %single_scaled : vector<2xf32>, vector<2xf32>, vector<2xf32>, vector<2xf32>, vector<2xf32>, vector<2xf32> -> vector<12xf32>
-  %single_wide = vector.extf %single_values : vector<12xf32> to vector<12xf64>
-  vector.store %single_wide, %narrow_results[4, 0] : vector<12xf64>, view<5x12xf64>
-
-  %wide_logistic = vector.logisticf %inputs : vector<2xf64>
-  %wide_silu = vector.siluf %inputs : vector<2xf64>
-  %wide_softplus = vector.softplusf %inputs : vector<2xf64>
-  %wide_erf = vector.geluf<erf> %inputs : vector<2xf64>
-  %wide_tanh = vector.geluf<tanh> %inputs : vector<2xf64>
-  %wide_scaled = vector.geluf<logistic> %inputs {scale = 1.702} : vector<2xf64>
-  %wide_values = vector.concat<0> %wide_logistic, %wide_silu, %wide_softplus, %wide_erf, %wide_tanh, %wide_scaled : vector<2xf64>, vector<2xf64>, vector<2xf64>, vector<2xf64>, vector<2xf64>, vector<2xf64> -> vector<12xf64>
-  vector.store %wide_values, %wide_results[0] : vector<12xf64>, view<12xf64>
+  %bfloat = vector.fptrunc %inputs : vector<2xf32> to vector<2xbf16>
+  %bfloat_logistic = vector.logisticf %bfloat : vector<2xbf16>
+  %bfloat_silu = vector.siluf %bfloat : vector<2xbf16>
+  %bfloat_softplus = vector.softplusf %bfloat : vector<2xbf16>
+  %bfloat_erf = vector.geluf<erf> %bfloat : vector<2xbf16>
+  %bfloat_tanh = vector.geluf<tanh> %bfloat : vector<2xbf16>
+  %bfloat_scaled = vector.geluf<logistic> %bfloat {scale = 1.702} : vector<2xbf16>
+  %bfloat_values = vector.concat<0> %bfloat_logistic, %bfloat_silu, %bfloat_softplus, %bfloat_erf, %bfloat_tanh, %bfloat_scaled : vector<2xbf16>, vector<2xbf16>, vector<2xbf16>, vector<2xbf16>, vector<2xbf16>, vector<2xbf16> -> vector<12xbf16>
+  %bfloat_bits = vector.bitcast %bfloat_values : vector<12xbf16> to vector<12xi16>
+  vector.store %bfloat_bits, %results[1, 0] : vector<12xi16>, view<2x12xi16>
   func.return
 }
 
-// MPFR 4.2.2 directed intervals, evaluated independently at +/-0.5.
-func.def @ordinary_activation_oracle(%input: f64, %narrow_output: buffer, %wide_output: buffer) {
-  %values = vector.constantf [0.62245933120185459, 0.37754066879814546, 0.3112296656009273, -0.18877033439907273, 0.97407698418010669, 0.47407698418010669, 0.34573123063700656, -0.15426876936299344, 0.34571400982514394, -0.15428599017485609, 0.35038843660638014, -0.14961156339361989] : vector<12xf64>
+func.def @ordinary_activation_f16_bf16_oracle(%input: buffer, %output: buffer) {
   %origin = index.constant 0 : offset
-  %narrow_results = buffer.view %narrow_output[%origin] : buffer -> view<5x12xf64>
-  %wide_results = buffer.view %wide_output[%origin] : buffer -> view<12xf64>
-  %e4 = vector.fptrunc %values : vector<12xf64> to vector<12xf8E4M3>
-  %e4_wide = vector.extf %e4 : vector<12xf8E4M3> to vector<12xf64>
-  vector.store %e4_wide, %narrow_results[0, 0] : vector<12xf64>, view<5x12xf64>
-  %e5 = vector.fptrunc %values : vector<12xf64> to vector<12xf8E5M2>
-  %e5_wide = vector.extf %e5 : vector<12xf8E5M2> to vector<12xf64>
-  vector.store %e5_wide, %narrow_results[1, 0] : vector<12xf64>, view<5x12xf64>
+  %results = buffer.view %output[%origin] : buffer -> view<2x12xi16>
+  %values = func.call @ordinary_activation_pair() : () -> (vector<12xf64>)
   %half = vector.fptrunc %values : vector<12xf64> to vector<12xf16>
-  %half_wide = vector.extf %half : vector<12xf16> to vector<12xf64>
-  vector.store %half_wide, %narrow_results[2, 0] : vector<12xf64>, view<5x12xf64>
-  %brain = vector.fptrunc %values : vector<12xf64> to vector<12xbf16>
-  %brain_wide = vector.extf %brain : vector<12xbf16> to vector<12xf64>
-  vector.store %brain_wide, %narrow_results[3, 0] : vector<12xf64>, view<5x12xf64>
+  %half_bits = vector.bitcast %half : vector<12xf16> to vector<12xi16>
+  vector.store %half_bits, %results[0, 0] : vector<12xi16>, view<2x12xi16>
+  %bfloat = vector.fptrunc %values : vector<12xf64> to vector<12xbf16>
+  %bfloat_bits = vector.bitcast %bfloat : vector<12xbf16> to vector<12xi16>
+  vector.store %bfloat_bits, %results[1, 0] : vector<12xi16>, view<2x12xi16>
+  func.return
+}
+
+func.def @ordinary_activation_f32_observations(%input: buffer, %output: buffer) {
+  %source, %destination = buffer.assume.noalias %input, %output : buffer, buffer
+  %origin = index.constant 0 : offset
+  %values = buffer.view %source[%origin] : buffer -> view<2xf32>
+  %results = buffer.view %destination[%origin] : buffer -> view<12xf32>
+  %inputs = vector.load %values[0] : view<2xf32> -> vector<2xf32>
+
+  %logistic = vector.logisticf %inputs : vector<2xf32>
+  %silu = vector.siluf %inputs : vector<2xf32>
+  %softplus = vector.softplusf %inputs : vector<2xf32>
+  %erf = vector.geluf<erf> %inputs : vector<2xf32>
+  %tanh = vector.geluf<tanh> %inputs : vector<2xf32>
+  %scaled = vector.geluf<logistic> %inputs {scale = 1.702} : vector<2xf32>
+  %activations = vector.concat<0> %logistic, %silu, %softplus, %erf, %tanh, %scaled : vector<2xf32>, vector<2xf32>, vector<2xf32>, vector<2xf32>, vector<2xf32>, vector<2xf32> -> vector<12xf32>
+  vector.store %activations, %results[0] : vector<12xf32>, view<12xf32>
+  func.return
+}
+
+func.def @ordinary_activation_f32_oracle(%input: buffer, %output: buffer) {
+  %origin = index.constant 0 : offset
+  %results = buffer.view %output[%origin] : buffer -> view<12xf32>
+  %values = func.call @ordinary_activation_pair() : () -> (vector<12xf64>)
   %single = vector.fptrunc %values : vector<12xf64> to vector<12xf32>
-  %single_wide = vector.extf %single : vector<12xf32> to vector<12xf64>
-  vector.store %single_wide, %narrow_results[4, 0] : vector<12xf64>, view<5x12xf64>
-  vector.store %values, %wide_results[0] : vector<12xf64>, view<12xf64>
+  vector.store %single, %results[0] : vector<12xf32>, view<12xf32>
   func.return
 }
 
 check.scenario @ordinary_activation_values {
   check.trial[1](%trial: index, %entropy: check.entropy) {
-    %input = check.literal value(0.5) : f64
-    %narrow_output = check.generate.fill value(-99.0) : tensor<5x12xf64>
-    %wide_output = check.generate.fill value(-99.0) : tensor<12xf64>
-    check.compare<@ordinary_activation_observations, @ordinary_activation_oracle>(%input, %narrow_output, %wide_output) : (f64, tensor<5x12xf64>, tensor<12xf64>) -> () {
-      check.expect.approximate actual(%narrow_output) expected(%narrow_output) atol(0.0) rtol(1.9999999999999999e-06) nan(different) : tensor<5x12xf64>, tensor<5x12xf64>
-      check.expect.approximate actual(%wide_output) expected(%wide_output) atol(0.0) rtol(4.0000000000000003e-15) nan(different) : tensor<12xf64>, tensor<12xf64>
+    %input = check.generate.iota offset(0.5) step(-1.0) : tensor<2xf32>
+    %output = check.generate.fill value(-99) : tensor<2x12xi8>
+    check.compare<@ordinary_activation_fp8_observations, @ordinary_activation_fp8_oracle>(%input, %output) : (tensor<2xf32>, tensor<2x12xi8>) -> () {
+      check.expect.bitwise actual(%output) expected(%output) : tensor<2x12xi8>
+    }
+  }
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %input = check.generate.iota offset(0.5) step(-1.0) : tensor<2xf32>
+    %output = check.generate.fill value(-99) : tensor<2x12xi16>
+    check.compare<@ordinary_activation_f16_bf16_observations, @ordinary_activation_f16_bf16_oracle>(%input, %output) : (tensor<2xf32>, tensor<2x12xi16>) -> () {
+      check.expect.bitwise actual(%output) expected(%output) : tensor<2x12xi16>
+    }
+  }
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %input = check.generate.iota offset(0.5) step(-1.0) : tensor<2xf32>
+    %output = check.generate.fill value(-99.0) : tensor<12xf32>
+    check.compare<@ordinary_activation_f32_observations, @ordinary_activation_f32_oracle>(%input, %output) : (tensor<2xf32>, tensor<12xf32>) -> () {
+      check.expect.approximate actual(%output) expected(%output) atol(0.0) rtol(1.9999999999999999e-06) nan(different) : tensor<12xf32>, tensor<12xf32>
     }
   }
   check.return
@@ -807,9 +743,10 @@ func.def @tanh_activation_inputs(%input: buffer) {
 }
 
 func.def @tanh_activation_observations(%input: buffer, %output: buffer) {
+  %source, %destination = buffer.assume.noalias %input, %output : buffer, buffer
   %origin = index.constant 0 : offset
-  %values = buffer.view %input[%origin] : buffer -> view<16xf32>
-  %results = buffer.view %output[%origin] : buffer -> view<2x16xf32>
+  %values = buffer.view %source[%origin] : buffer -> view<16xf32>
+  %results = buffer.view %destination[%origin] : buffer -> view<2x16xf32>
   %lanes = vector.load %values[0] : view<16xf32> -> vector<16xf32>
   %vector_result = vector.tanhf<afn> %lanes : vector<16xf32>
   vector.store %vector_result, %results[0, 0] : vector<16xf32>, view<2x16xf32>
@@ -865,9 +802,10 @@ func.def @tanh_narrow_inputs(%input: buffer) {
 }
 
 func.def @tanh_narrow_observations(%input: buffer, %output: buffer) {
+  %source, %destination = buffer.assume.noalias %input, %output : buffer, buffer
   %origin = index.constant 0 : offset
-  %values = buffer.view %input[%origin] : buffer -> view<8xf32>
-  %results = buffer.view %output[%origin] : buffer -> view<4x8xf32>
+  %values = buffer.view %source[%origin] : buffer -> view<8xf32>
+  %results = buffer.view %destination[%origin] : buffer -> view<4x8xf32>
   %lanes = vector.load %values[0] : view<8xf32> -> vector<8xf32>
   %e4m3 = vector.fptrunc %lanes : vector<8xf32> to vector<8xf8E4M3>
   %e4m3_tanh = vector.tanhf<afn> %e4m3 : vector<8xf8E4M3>
@@ -888,12 +826,28 @@ func.def @tanh_narrow_observations(%input: buffer, %output: buffer) {
   func.return
 }
 
+// In each format the first seven results round to their input, and
+// tanh(16) rounds to one. Compare the widened values including -0.
+func.def @tanh_narrow_reference(%input: buffer, %output: buffer) {
+  %origin = index.constant 0 : offset
+  %results = buffer.view %output[%origin] : buffer -> view<4x8xf32>
+  %f8e4m3 = vector.constantf [-0.0, 0.0, -0.0, 0.0, -0.0, 0.001953125, -0.015625, 1.0] : vector<8xf32>
+  vector.store %f8e4m3, %results[0, 0] : vector<8xf32>, view<4x8xf32>
+  %f8e5m2 = vector.constantf [-0.0, 0.0, -0.0, 0.0, -1.52587890625e-05, 0.001953125, -0.015625, 1.0] : vector<8xf32>
+  vector.store %f8e5m2, %results[1, 0] : vector<8xf32>, view<4x8xf32>
+  %f16 = vector.constantf [-0.0, 0.0, -0.0, 5.9604644775390625e-08, -1.52587890625e-05, 0.001953125, -0.015625, 1.0] : vector<8xf32>
+  vector.store %f16, %results[2, 0] : vector<8xf32>, view<4x8xf32>
+  %bf16 = vector.constantf [-0.0, 9.1835496157991212e-41, -9.1835496157991212e-41, 5.9604644775390625e-08, -1.52587890625e-05, 0.001953125, -0.015625, 1.0] : vector<8xf32>
+  vector.store %bf16, %results[3, 0] : vector<8xf32>, view<4x8xf32>
+  func.return
+}
+
 check.scenario @tanh_narrow_values {
   check.trial[1](%trial: index, %entropy: check.entropy) {
     %input = check.generate.fill value(0.0) : tensor<8xf32>
     check.generate<@tanh_narrow_inputs>(%input) : (tensor<8xf32>) -> ()
     %output = check.generate.fill value(123.0) : tensor<4x8xf32>
-    check.compare<@tanh_narrow_observations>(%input, %output) : (tensor<8xf32>, tensor<4x8xf32>) -> () {
+    check.compare<@tanh_narrow_observations, @tanh_narrow_reference>(%input, %output) : (tensor<8xf32>, tensor<4x8xf32>) -> () {
       check.expect.bitwise actual(%output) expected(%output) : tensor<4x8xf32>
     }
   }

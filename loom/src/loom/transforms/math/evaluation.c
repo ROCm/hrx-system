@@ -458,13 +458,10 @@ static void loom_math_evaluation_begin(
           recipe_fastmath_flags & LOOM_TARGET_MATH_FASTMATH_FLAG_FAST,
       .location = location,
       .descriptor = descriptor,
-      .lane_ops =
-          loom_type_is_scalar(source_result_type) &&
-                  descriptor.kind !=
-                      LOOM_TARGET_MATH_EVALUATION_GROUPED_PRODUCT &&
-                  descriptor.kind != LOOM_TARGET_MATH_EVALUATION_CALLABLE_PACKET
-              ? &kScalarLaneOps
-              : &kVectorLaneOps,
+      .lane_ops = loom_type_is_scalar(source_result_type) &&
+                          !loom_math_evaluation_has_fixed_width(descriptor.kind)
+                      ? &kScalarLaneOps
+                      : &kVectorLaneOps,
       .rewriter = rewriter,
       .zero_accumulator = LOOM_VALUE_ID_INVALID,
       .zero_product = LOOM_VALUE_ID_INVALID,

@@ -15,13 +15,25 @@ _PORTABLE_PROFILE = xdna_hardware_profile(
     portable = True,
 )
 
+# Only device arithmetic requires F64 support. Wider host references and
+# operations that just transport 64-bit payloads remain eligible.
+_NO_F64_ARITHMETIC = "AIE2P and AIE4 have no F64 arithmetic."
+
 loom_corpus_test(
     name = "execution",
     args = ["--execution-progress"],
     catalog = LOOM_CORPUS,
     excludes = {
+        "numeric/float/activations_f64.loom": _NO_F64_ARITHMETIC,
+        "numeric/float/error_functions_f64.loom": _NO_F64_ARITHMETIC,
+        "numeric/float/hyperbolic_f64.loom": _NO_F64_ARITHMETIC,
+        "numeric/float/hyperbolic_pair_f64.loom": _NO_F64_ARITHMETIC,
+        "numeric/float/inverse_trigonometry_f64.loom": _NO_F64_ARITHMETIC,
+        "numeric/float/scalar_float64.loom": _NO_F64_ARITHMETIC,
+        "numeric/float/trigonometry_f64.loom": _NO_F64_ARITHMETIC,
         "numeric/vector/integer_widening.loom": "Quarantined after an NPU firmware context timeout during partial-width widening execution.",
         "numeric/vector/interleave.loom": "Quarantined after an NPU firmware context timeout and failed context restart during interleave execution.",
+        "numeric/vector/scale_f64.loom": _NO_F64_ARITHMETIC,
     },
     execution_profiles = [
         XDNA_HARDWARE_PROFILE,
@@ -37,6 +49,7 @@ loom_corpus_test(
             "numeric/conversion/integer_narrowing.loom",
             "numeric/conversion/narrow_integer_float.loom",
             "numeric/conversion/payload_bitcasts.loom",
+            "numeric/float/activations.loom",
             "numeric/float/classification.loom",
             "numeric/float/cube_root.loom",
             "numeric/float/decomposition.loom",
@@ -53,6 +66,7 @@ loom_corpus_test(
             "numeric/float/remainder_wide.loom",
             "numeric/float/rounding.loom",
             "numeric/float/tangent.loom",
+            "numeric/float/weighted_activations.loom",
             "numeric/integer/arithmetic.loom",
             "numeric/integer/division.loom",
             "numeric/integer/index_carriers.loom",
@@ -82,7 +96,6 @@ loom_corpus_test(
             "numeric/float/clamp.loom",
             "numeric/float/trigonometry_f32.loom",
             "numeric/float/power_f32.loom",
-            "numeric/float/trigonometry_f64.loom",
             "numeric/integer/bit_count.loom",
             "numeric/integer/wide/shifts.loom",
             "numeric/predicate/selection.loom",
@@ -104,8 +117,6 @@ loom_corpus_test(
             "function/rodata.loom:@rodata_gather_values": "XDNA/051",
             "function/rodata.loom:@rodata_values": "XDNA/051",
             "numeric/conversion/float8_dequantization.loom:@float8_dequantization_values": "XDNA/051",
-            "numeric/float/inverse_trigonometry.loom:@angle_boundaries_f64": "LOWERING/036",
-            "numeric/float/inverse_trigonometry.loom:@ordinary_angles_f64": "LOWERING/036",
             "numeric/integer/division.loom:@dynamic_wide_remainder_values": "XDNA/051",
             "numeric/integer/division.loom:@guarded_narrow_lookup_values": "XDNA/051",
             "numeric/integer/division.loom:@integer_division_i32_values": "XDNA/051",
@@ -122,7 +133,6 @@ loom_corpus_test(
             "numeric/vector/floating.loom:@vector_floating_values": "XDNA/051",
             "numeric/vector/floating.loom:@vector_scale_f16_values": "XDNA/051",
             "numeric/vector/floating.loom:@vector_scale_f32_values": "XDNA/051",
-            "numeric/vector/floating.loom:@vector_scale_f64_values": "XDNA/051",
         },
         XDNA_HARDWARE_PROFILE.name: {
             "control/branch/convergence.loom:@return_convergence_values": "XDNA/051",
@@ -147,8 +157,6 @@ loom_corpus_test(
             "numeric/float/trigonometry_f32.loom:@trigonometry_f32_cardinals": "LOWERING/036",
             "numeric/float/trigonometry_f32.loom:@trigonometry_f32_special": "LOWERING/036",
             "numeric/float/trigonometry_f32.loom:@trigonometry_f32_values": "LOWERING/036",
-            "numeric/float/trigonometry_f64.loom:@radian_pair_f64_values": "LOWERING/036",
-            "numeric/float/trigonometry_f64.loom:@radian_pair_f64_vector_values": "LOWERING/036",
             "numeric/integer/wide/shifts.loom:@integer_shift_directions_values": "XDNA/051",
             "numeric/vector/constants.loom:@vector_coordinate_constant_values": "XDNA/051",
             "numeric/vector/constants.loom:@vector_f64_constant_selection_values": "XDNA/051",

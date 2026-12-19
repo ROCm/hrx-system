@@ -487,6 +487,42 @@ also fit in 16 KiB.
 [Compile report suggestions](../workflows/compile-reports.md#spot-expensive-math-and-scalar-fallback)
 identify expensive software products in successfully compiled workers.
 
+## Activation functions
+
+Both AIE generations support sigmoid (`logisticf`), SiLU, softplus,
+and all three GELU formulas (`erf`, `tanh`, and `logistic`). Use
+scalars or vectors of FP8 (E4M3 or E5M2), F16, BF16, or F32. Write
+the actual lane count, even when it is odd.
+
+```loom
+%weighted = vector.siluf %x : vector<65xf32>
+```
+
+On AIE2P, the native tanh estimate can accelerate sigmoid, SiLU, tanh
+GELU, scaled logistic GELU, and standalone F32 tanh. When the inputs and
+results are finite, the sign of zero is immaterial, and the approximation
+is acceptable, give the operation these four permissions.
+
+```loom
+%weighted = vector.siluf<nnan|ninf|nsz|afn> %x : vector<65xf32>
+```
+
+`<fast>` includes all four and grants additional permissions. With
+`<afn>` alone these operations retain signed zeros and nonfinite limits.
+Gaussian GELU keeps the `erf` formula even with `<fast>`. AIE4
+uses F32 arithmetic for these formulas under either spelling.
+
+The native estimate can round a small negative tail to zero and differs
+from rounding a high-precision result to BF16. For example, at 2 the
+native F32 SiLU gives 1.78125, while the ordinary result is about
+1.76159. Compare both paths on the input range that matters to the
+workload.
+
+A check can use an F64 reference on the host even though neither
+generation implements F64 arithmetic on the device. The
+[weighted activation examples](https://github.com/ROCm/hrx-system/blob/main/loom/src/loom/test/corpus/numeric/float/weighted_activations.loom)
+compare both scalar and vector results this way.
+
 ## Floating-point dot products
 
 Use `vector.dot2f` to accumulate adjacent pairs of BF16 or FP16

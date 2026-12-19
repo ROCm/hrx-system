@@ -5,6 +5,7 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
 #include "loom/ops/func/ops.h"
+#include "loom/transforms/math/activation.h"
 #include "loom/transforms/math/callable.h"
 #include "loom/transforms/math/library/elementwise.h"
 #include "loom/transforms/math/patterns.h"
@@ -22,7 +23,10 @@ static iree_status_t loom_math_require_packet_function(
   // Source formats and floating-point multipliers can share the same body.
   const bool fixed =
       context->decision.recipe == LOOM_TARGET_MATH_RECIPE_FIXED_RADIANS_F32;
-  const loom_target_math_op_t math_op = context->query.math_op;
+  const bool sigmoid = loom_math_is_sigmoid_packet(context->decision.recipe,
+                                                   context->query.math_op);
+  const loom_target_math_op_t math_op =
+      sigmoid ? LOOM_TARGET_MATH_OP_SILUF : context->query.math_op;
   const bool split =
       !fixed && descriptor.product_element_type == LOOM_SCALAR_TYPE_BF16;
   loom_scalar_type_t element =
@@ -35,6 +39,8 @@ static iree_status_t loom_math_require_packet_function(
     element = split && element != LOOM_SCALAR_TYPE_F32 ? LOOM_SCALAR_TYPE_BF16
                                                        : LOOM_SCALAR_TYPE_F32;
   } else if ((context->decision.recipe == LOOM_TARGET_MATH_RECIPE_ERF ||
+              context->decision.recipe ==
+                  LOOM_TARGET_MATH_RECIPE_RANGE_REDUCED_ACTIVATION ||
               context->decision.recipe ==
                   LOOM_TARGET_MATH_RECIPE_RANGE_REDUCED_HYPERBOLIC ||
               context->decision.recipe ==
@@ -62,11 +68,12 @@ static iree_status_t loom_math_require_packet_function(
       loom_type_shaped_1d(LOOM_TYPE_VECTOR, descriptor.accumulator_element_type,
                           descriptor.packet_lane_count, 0);
   loom_region_t* body;
+  const uint16_t arity = sigmoid ? 2 : op->operand_count;
   IREE_RETURN_IF_ERROR(loom_math_begin_private_function(
       rewriter->module, functions, type, LOOM_CALLABLE_EFFECT_CONTRACT_PURE,
-      op->operand_count, op->location, &rewriter->builder, out_symbol, &body));
+      arity, op->location, &rewriter->builder, out_symbol, &body));
   loom_value_id_t inputs[2];
-  for (uint16_t i = 0; i < op->operand_count; ++i) {
+  for (uint16_t i = 0; i < arity; ++i) {
     inputs[i] = loom_region_entry_arg_id(body, i);
   }
   loom_math_evaluation_t evaluation;
@@ -76,6 +83,11 @@ static iree_status_t loom_math_require_packet_function(
   // determines the polynomial and exponent range inside the shared body.
   evaluation.source_result_type =
       loom_math_evaluation_type_with_element(type, element);
+  if (sigmoid) {
+    // The authored op is unary. The caller supplies the second input
+    // so every scale and formula can use the same binary packet.
+    evaluation.secondary_input = loom_math_evaluation_value_from_id(inputs[1]);
+  }
   loom_math_evaluation_value_t value;
   IREE_RETURN_IF_ERROR(loom_math_legalize_build_evaluated_recipe(
       context, op, rewriter, &evaluation, &value));

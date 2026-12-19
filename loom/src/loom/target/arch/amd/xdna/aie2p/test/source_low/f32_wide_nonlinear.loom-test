@@ -30,7 +30,7 @@ low.func.def target<amd.xdna.aie2p.core> abi(object_function) @exponential32(%in
 // ====
 
 func.def @tanh32_bf16(%input: vector<32xf32>) -> (vector<32xbf16>) {
-  %wide = vector.tanhf<afn> %input : vector<32xf32>
+  %wide = vector.tanhf<nnan|ninf|nsz|afn> %input : vector<32xf32>
   %result = vector.fptrunc<daz> %wide : vector<32xf32> to vector<32xbf16>
   func.return %result : vector<32xbf16>
 }
@@ -73,7 +73,7 @@ low.func.def target<amd.xdna.aie2p.core> abi(object_function) @exponential64(%in
 // ====
 
 func.def @tanh64_bf16(%input: vector<64xf32>) -> (vector<64xbf16>) {
-  %wide = vector.tanhf<afn> %input : vector<64xf32>
+  %wide = vector.tanhf<nnan|ninf|nsz|afn> %input : vector<64xf32>
   %result = vector.fptrunc<daz> %wide : vector<64xf32> to vector<64xbf16>
   func.return %result : vector<64xbf16>
 }
@@ -119,7 +119,7 @@ low.func.def target<amd.xdna.aie2p.core> abi(object_function) @partial_exponenti
 
 // Logical rank does not change the four-quarter physical representation.
 func.def @shaped_tanh(%input: vector<3x16xf32>) -> (vector<3x16xf32>) {
-  %result = vector.tanhf<afn> %input : vector<3x16xf32>
+  %result = vector.tanhf<nnan|ninf|nsz|afn> %input : vector<3x16xf32>
   func.return %result : vector<3x16xf32>
 }
 
@@ -145,7 +145,7 @@ low.func.def target<amd.xdna.aie2p.core> abi(object_function) @shaped_tanh(%inpu
 
 // Non-accumulator shapes still use native sixteen-lane packets.
 func.def @shaped_small_tanh(%input: vector<2x16xf32>) -> (vector<2x16xf32>) {
-  %result = vector.tanhf<afn> %input : vector<2x16xf32>
+  %result = vector.tanhf<nnan|ninf|nsz|afn> %input : vector<2x16xf32>
   func.return %result : vector<2x16xf32>
 }
 
@@ -182,7 +182,7 @@ func.def @packetized_tanh(%input_arg: buffer, %output_arg: buffer) {
   %input = buffer.view %input_buffer[%origin] : buffer -> view<80xf32>
   %output = buffer.view %output_buffer[%origin] : buffer -> view<80xf32>
   %values = vector.load %input[0] : view<80xf32> -> vector<80xf32>
-  %result = vector.tanhf<afn> %values : vector<80xf32>
+  %result = vector.tanhf<nnan|ninf|nsz|afn> %values : vector<80xf32>
   vector.store %result, %output[0] : vector<80xf32>, view<80xf32>
   func.return
 }

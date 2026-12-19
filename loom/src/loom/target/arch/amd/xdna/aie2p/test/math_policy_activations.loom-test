@@ -1,6 +1,5 @@
-// Chain the five activation forms so every result stays live through
-// source lowering, including the callable Gaussian and the inline tanh
-// and logistic formulas. Exercise scalar and ranked lanes of each type.
+// Scalar and ranked calls of each type share one sigmoid body across
+// the weighted formulas. Gaussian GELU keeps its own reduction.
 // RUN: emit source-low target=amd.xdna.aie2p:core output=none
 
 func.def @activations_f8e4m3(%x: f8E4M3, %v: vector<2x8xf8E4M3>) -> (f8E4M3, vector<2x8xf8E4M3>) {
@@ -109,29 +108,31 @@ func.def @activation_lowering_basis(%f8e4m3: vector<16xf8E4M3>, %f8e5m2: vector<
 // RUN: pass target=amd.xdna.aie2p:core legalize-math
 
 func.def @gelu_tanh_f64(%input: f64) {
-  // ERROR@+1: LOWERING/036 {op_name="scalar.geluf", phase_name="legalize-math", policy_name="aie2p-math", math_op="geluf.tanh", lane_domain="scalar", element_type="f64", constraint_key="math.element.aie2p_approximate_activation"}
+  // ERROR@+1: LOWERING/036 {op_name="scalar.geluf", phase_name="legalize-math", policy_name="aie2p-math", math_op="geluf.tanh", lane_domain="scalar", element_type="f64", constraint_key="math.element.float_le32"}
   %result = scalar.geluf<tanh, afn> %input : f64
   func.return
 }
 
 // ====
 
-// RUN: pass target=amd.xdna.aie2p:core legalize-math
+// An ordinary activation spans one full packet and a one-lane tail.
+// RUN: emit source-low target=amd.xdna.aie2p:core output=none
 
-func.def @gelu_tanh_packet_overflow(%input: vector<17xf32>) {
-  // ERROR@+1: LOWERING/036 {op_name="vector.geluf", phase_name="legalize-math", policy_name="aie2p-math", math_op="geluf.tanh", lane_domain="vector", element_type="f32", constraint_key="math.shape.aie2p_approximate_activation_packet"}
-  %result = vector.geluf<tanh, afn> %input : vector<17xf32>
-  func.return
+func.def @activation_tail(%input: vector<17xf32>) -> (vector<17xf32>) {
+  %gelu = vector.geluf<tanh> %input : vector<17xf32>
+  %result = vector.softplusf %gelu : vector<17xf32>
+  func.return %result : vector<17xf32>
 }
 
 // ====
 
-// RUN: pass target=amd.xdna.aie2p:core legalize-math
+// Without a streaming store the relaxed formula must partition the SSA
+// value itself, including the last lane of this ranked input.
+// RUN: emit source-low target=amd.xdna.aie2p:core output=none
 
-func.def @gelu_tanh_requires_approximation(%input: vector<16xf32>) {
-  // ERROR@+1: LOWERING/036 {op_name="vector.geluf", phase_name="legalize-math", policy_name="aie2p-math", math_op="geluf.tanh", lane_domain="vector", element_type="f32", constraint_key="math.gelu.tanh.exact"}
-  %result = vector.geluf<tanh> %input : vector<16xf32>
-  func.return
+func.def @relaxed_tail(%input: vector<1x17xf32>) -> (vector<1x17xf32>) {
+  %result = vector.logisticf<reassoc|nnan|ninf|nsz|arcp|contract|afn> %input : vector<1x17xf32>
+  func.return %result : vector<1x17xf32>
 }
 
 // ====

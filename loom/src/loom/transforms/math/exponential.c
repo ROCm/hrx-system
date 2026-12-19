@@ -253,6 +253,31 @@ static iree_status_t loom_math_exponential_residual(
                                                  out_residual, out_residual);
 }
 
+iree_status_t loom_math_packet_reduce_exponential(
+    loom_math_evaluation_t* evaluation, loom_math_exponential_value_t input,
+    loom_math_exponential_value_t* out_grid,
+    loom_math_exponential_value_t* out_residual) {
+  // The F32 spacing doubles at 2^24. Place k=256 there so that every
+  // integer selected for the split reduction is exactly representable in
+  // BF16. Only subnormal weighted results need the last, coarser centers.
+  const bool split = loom_math_packet_uses_split_products(evaluation);
+  loom_math_exponential_value_t slope, origin, k;
+  IREE_RETURN_IF_ERROR(
+      loom_math_evaluation_build_constant(evaluation, kLog2E, &slope));
+  IREE_RETURN_IF_ERROR(loom_math_evaluation_build_constant(
+      evaluation, split ? 0x1p24 - 256 : 0x1.8p23, &origin));
+  IREE_RETURN_IF_ERROR(loom_math_evaluation_build_multiply_add(
+      evaluation, &input, &slope, &origin, out_grid));
+  LOOM_EXP_STEP(SUBF, *out_grid, origin, k);
+  if (split) {
+    IREE_RETURN_IF_ERROR(
+        loom_math_evaluation_build_constant(evaluation, 0x1.8p23, &origin));
+    LOOM_EXP_STEP(ADDF, k, origin, *out_grid);
+  }
+  return loom_math_exponential_residual(evaluation, false, 1.0, input, k,
+                                        out_residual);
+}
+
 // For x <= 0, exp(x) = 2^(k+64) * (2^-64 * exp(x - k*ln(2))).
 // Both factors stay normal even when the product is subnormal. Include
 // the bias and the shift in the rounding grid to get k and its exponent

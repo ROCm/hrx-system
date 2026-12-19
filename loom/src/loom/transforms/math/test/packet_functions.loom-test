@@ -87,20 +87,22 @@ CHECK-NOT: * @__loom_math_1(*
 
 // ====
 
-// The native tanh has a BF16 result. Only the approximate F32 caller
-// can choose it, even when both calls consume the same input.
+// AFN alone preserves exceptional values. The relaxed caller keeps
+// the native BF16 result, even when all three calls use the same input.
 // RUN: with-checks pass materialize-math-functions
 aie2p.target<core> @core
 
-func.def public target(@core) @tanh_precision(%x: vector<16xf32>) -> (vector<16xf32>, vector<16xf32>) {
+func.def public target(@core) @tanh_precision(%x: vector<16xf32>) -> (vector<16xf32>, vector<16xf32>, vector<16xf32>) {
   %ordinary = vector.tanhf %x : vector<16xf32>
   %approximate = vector.tanhf<afn> %x : vector<16xf32>
-  func.return %ordinary, %approximate : vector<16xf32>, vector<16xf32>
+  %relaxed = vector.tanhf<reassoc|nnan|ninf|nsz|arcp|contract|afn> %x : vector<16xf32>
+  func.return %ordinary, %approximate, %relaxed : vector<16xf32>, vector<16xf32>, vector<16xf32>
 }
 
 // ----
 CHECK: %ordinary = func.call pure @__loom_math_0(%x) : (vector<16xf32>) -> (vector<16xf32>)
-CHECK: %approximate = vector.tanhf<afn> %x : vector<16xf32>
+CHECK: %approximate = func.call pure @__loom_math_0(%x) : (vector<16xf32>) -> (vector<16xf32>)
+CHECK: %relaxed = vector.tanhf<*> %x : vector<16xf32>
 
 // ====
 
@@ -262,8 +264,8 @@ CHECK-NOT: * = vector.copysignf<nnan*
 
 // ====
 
-// AFN preserves the requested GELU formula. Both Gaussian callers share
-// a packet and explicit tanh retains its separate inline lowering.
+// Both Gaussian callers share one packet. The tanh formula uses a
+// distinct packet taking the original weight and the cubic argument.
 // RUN: with-checks pass materialize-math-functions
 aie2p.target<core> @core
 
@@ -277,4 +279,47 @@ func.def public target(@core) @gelu_formulas(%x: vector<16xf32>, %y: vector<16xf
 // ----
 CHECK: %ordinary = func.call pure @__loom_math_0(%x) : (vector<16xf32>) -> (vector<16xf32>)
 CHECK: %approximate = func.call pure @__loom_math_0(%y) : (vector<16xf32>) -> (vector<16xf32>)
-CHECK: %tanh = vector.geluf<tanh, afn> %x : vector<16xf32>
+CHECK: %tanh = func.call pure @__loom_math_1(%x, *) : (vector<16xf32>, vector<16xf32>) -> (vector<16xf32>)
+
+// ====
+
+// Each call withholds one permission needed for native BF16 arithmetic.
+// The arguments vary, but the weighted sigmoid body is independent of
+// the scale, formula and caller's permissions.
+// RUN: with-checks pass materialize-math-functions
+aie2p.target<core> @core
+
+func.def public target(@core) @weighted_sigmoid(%input: vector<16xf32>) -> (vector<16xf32>) {
+  %positive = vector.geluf<logistic, nnan|ninf|nsz> %input {scale = 1.702} : vector<16xf32>
+  %negative = vector.geluf<logistic, nnan|ninf|afn> %positive {scale = -1.0} : vector<16xf32>
+  %probability = vector.logisticf<nnan|nsz|afn> %negative : vector<16xf32>
+  %result = vector.siluf<ninf|nsz|afn> %probability : vector<16xf32>
+  func.return %result : vector<16xf32>
+}
+
+// ----
+CHECK: %positive = func.call pure @__loom_math_0(%input, *) *
+CHECK: %negative = func.call pure @__loom_math_0(%positive, *) *
+CHECK: %probability = func.call pure @__loom_math_0(*, %negative) *
+CHECK: %result = func.call pure @__loom_math_0(%probability, %probability) *
+
+// ====
+
+// Partitioning the store makes both the loop and the last lane eligible
+// for inline arithmetic. Neither requires a private numerical function.
+// RUN: with-checks pass legalize-math,materialize-math-functions
+aie2p.target<core> @core
+
+func.def public target(@core) @stream_silu(%values: view<1025xf32>) {
+  %input = vector.load %values[0] : view<1025xf32> -> vector<1025xf32>
+  %result = vector.siluf<nnan|ninf|nsz|afn> %input : vector<1025xf32>
+  vector.store %result, %values[0] : vector<1025xf32>, view<1025xf32>
+  func.return
+}
+
+// ----
+CHECK: *scf.for *
+CHECK: * = vector.tanhf<*> * : vector<16xf32>
+CHECK-NOT: * = *.siluf*
+CHECK-NOT: * = *.logisticf*
+CHECK-NOT: * @__loom_math_*(*

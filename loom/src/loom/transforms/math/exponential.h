@@ -35,6 +35,14 @@ iree_status_t loom_math_exponential_nonpositive(
     loom_math_evaluation_t* evaluation, loom_math_evaluation_value_t argument,
     bool native_exp2, loom_math_evaluation_value_t* out_value);
 
+// Reduces 0 <= x <= 195 to k*ln(2) + r. The low bits of the grid encode
+// the nonnegative k, including the tail where a finite F32 weight times
+// exp(-x) can still be subnormal.
+iree_status_t loom_math_packet_reduce_exponential(
+    loom_math_evaluation_t* evaluation, loom_math_evaluation_value_t input,
+    loom_math_evaluation_value_t* out_grid,
+    loom_math_evaluation_value_t* out_residual);
+
 // Returns exp(r) - 1 - r on the reduced interval |r| <= 0.347.
 iree_status_t loom_math_exponential_correction(
     loom_math_evaluation_t* evaluation, loom_math_evaluation_value_t* residual,
