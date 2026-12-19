@@ -10,8 +10,9 @@
 // that the tokenization algorithm processes independently. Each segmenter type
 // implements the vtable interface for pull-based streaming processing.
 //
-// Segments are byte ranges into the transform buffer, enabling offset tracking
-// from segments back to original input positions.
+// The encoder translates segment ranges to logical byte positions in
+// transformed text. Those positions survive ring wrap and reclamation.
+// Mapping them to the original input also requires the normalization history.
 //
 // Design principles:
 // - Pull-based: caller controls flow via output buffer capacity
@@ -38,13 +39,12 @@ typedef struct iree_tokenizer_segmenter_vtable_t
 // Segment Types
 //===----------------------------------------------------------------------===//
 
-// A segment: byte range in the transform buffer.
-// The transform buffer holds normalized text; segments index into it.
-// This enables offset tracking from tokens back to original input.
+// Half-open range in transformed text. Process and finalize report offsets
+// within the supplied view. Flush uses the start of the entire span.
 typedef struct iree_tokenizer_segment_t {
-  // Start byte in transform buffer.
+  // First byte of the segment.
   iree_host_size_t start;
-  // End byte (exclusive) in transform buffer.
+  // First byte after the segment.
   iree_host_size_t end;
 } iree_tokenizer_segment_t;
 
@@ -86,6 +86,7 @@ struct iree_tokenizer_segmenter_t {
 // Base streaming state structure. All concrete state types embed this at
 // offset 0. The segmenter back-pointer enables vtable dispatch from state.
 struct iree_tokenizer_segmenter_state_t {
+  // Borrowed configuration shared by all streams using this segmenter.
   const iree_tokenizer_segmenter_t* segmenter;
 };
 
@@ -99,7 +100,7 @@ struct iree_tokenizer_segmenter_state_t {
 // - state_process() consumes normalized text, writes segment byte ranges
 // - Caller controls batch size via output segment array capacity
 // - Caller retains bytes needed to resolve incomplete segments
-// - state_finalize() flushes final segment
+// - state_finalize() finishes a span and may need several output batches
 struct iree_tokenizer_segmenter_vtable_t {
   void (*destroy)(iree_tokenizer_segmenter_t* segmenter);
   iree_status_t (*state_initialize)(
