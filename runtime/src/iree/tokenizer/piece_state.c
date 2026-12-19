@@ -83,7 +83,9 @@ iree_host_size_t iree_tokenizer_piece_state_process(
           iree_min(input.size - read, output.size - written);
       const char* space = memchr(input.data + read, ' ', count);
       next = space ? (iree_host_size_t)(space - input.data) : read + count;
-      if (next < input.size) {
+      // Only an output cut before a continuation byte can split a scalar.
+      // A space ends the run even if the preceding bytes are malformed.
+      if (next < input.size && ((uint8_t)input.data[next] & 0xC0) == 0x80) {
         next -= iree_unicode_utf8_incomplete_tail_length(input.data + read,
                                                          next - read);
       }
