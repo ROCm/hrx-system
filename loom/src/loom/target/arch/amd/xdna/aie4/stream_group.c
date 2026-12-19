@@ -33,10 +33,13 @@ iree_string_view_t loom_aie4_attach_stream(loom_aie4_progress_t* cursor,
                                ? stream->link_records
                                : stream->phase->transfers;
   const bool counted = stream->index && stream->index->traversal->limit.width;
-  if (!counted &&
-      (!loom_cfg_execution_count_is_exact(
-           &worker->execution_counts, action->op->parent_block->region_index) ||
-       completion.maximum_admissions != records)) {
+  // Each admission still waits for a live FIFO credit. Match the stream
+  // length against the sum of all sites on a completed core invocation.
+  // Work between records can vary without changing that sum.
+  if (!counted && (loom_cfg_execution_count_on_return(
+                       &worker->execution_counts,
+                       action->op->parent_block->region_index) == UINT64_MAX ||
+                   completion.maximum_admissions != records)) {
     return IREE_SV("the same exact number of DMA records and core admissions");
   }
   // Runtime-sized segments keep their native FIFO credits. The core and

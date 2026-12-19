@@ -12,6 +12,7 @@
 #include "loom/ops/channel/ops.h"
 #include "loom/ops/scalar/ops.h"
 #include "loom/ops/scf/ops.h"
+#include "loom/target/arch/amd/xdna/aie2p/pipeline/channel_state.h"
 #include "loom/target/arch/amd/xdna/aie2p/pipeline/input.h"
 
 static uint64_t loom_aie2p_native_progress_distance(void* user_data,
@@ -96,9 +97,8 @@ iree_status_t loom_aie2p_native_select_progress(
     const loom_aie2p_native_channel_t* channel = &context->channels[i];
     const loom_xdna_dma_facts_t* dma =
         &context->pool_tiles[channel->pool_index]->facts->dma;
-    needs_progress |=
-        channel->cursor.reader.maximum_admissions >
-        (uint32_t)dma->maximum_task_repeat_count * dma->task_queue_depth;
+    needs_progress |= channel->cursor.reader.maximum_admissions >
+                      loom_xdna_dma_queued_repetitions(dma);
   }
   if (!needs_progress && !input_count) {
     *out_valid = true;
@@ -124,7 +124,9 @@ iree_status_t loom_aie2p_native_select_progress(
                     !channel->cursor.writer.shared && reader != UINT32_MAX &&
                     context->workers[reader].execution ==
                         LOOM_AIE2P_NATIVE_EXECUTION_CORE &&
-                    channel->cursor.reader.exact_admissions};
+                    channel->cursor.reader.exact_admissions &&
+                    loom_aie2p_native_cursor_has_bounded_owner(
+                        realization, &channel->cursor.reader)};
   }
   loom_pipeline_progress_site_t* sites;
   uint32_t *inputs, *phases;

@@ -1193,3 +1193,44 @@ low.func.def public retain target<amd.xdna.aie4.array> abi(array_program) abi_la
   fifo.send 2, 0 {capacity = 1, tile_stride = 8, free_lock = 0}
   return
 }
+
+// ====
+
+// RUN: emit source-low @conditional_input target=amd.xdna.aie4:1x6 output=none
+
+// Two records match the upper bound, but a zero first word skips the
+// second acquire. Every site must have an exact count on return.
+pipeline.def<kernel> public @conditional_input() run(%binding: buffer) {
+  %input = buffer.assume.alignment %binding {minimum_alignment = 4} : buffer
+  %memory = pipeline.memory<workgroup>[0, 2] : pool
+  %origin = index.constant 0 : offset
+  %bytes = index.constant 4 : offset
+  %begin = index.constant 0 : index
+  %unit = index.constant 1 : index
+  %sent = index.constant 2 : index
+  %storage = buffer.alloca<workgroup> pool(%memory) align(4) %bytes : buffer
+  %slot = buffer.view %storage[%origin] : buffer -> view<1x1xi32>
+  %records = channel.bind<fifo> %slot, %unit : view<1x1xi32>, index -> channel<tile<1xi32>>
+  pipeline.strand workers([0, 2], [1, 1], [1, 1]) {
+    %read, %record = channel.acquire %records : channel<tile<1xi32>> -> (read<tile<1xi32>>, view<1xi32>)
+    %count = view.load %record[0] : view<1xi32> -> i32
+    channel.release %read : read<tile<1xi32>>
+    %empty = scalar.constant 0 : i32
+    %more = scalar.cmpi ne, %count, %empty : i32
+    scf.if %more {
+      // ERROR@+1: XDNA/051 {requirement="the same exact number of DMA records and core admissions"}
+      %next, %slot = channel.acquire %records : channel<tile<1xi32>> -> (read<tile<1xi32>>, view<1xi32>)
+      channel.release %next : read<tile<1xi32>>
+    }
+  }
+  pipeline.strand workers([0, 3], [1, 1], [1, 1]) {
+    %src = buffer.view %input[%origin] : buffer -> view<1xi32>
+    scf.for %i = [%begin to %sent step %unit] {
+      %w, %dst = channel.reserve %records : channel<tile<1xi32>> -> (write<tile<1xi32>>, view<1xi32>)
+      %copy = kernel.async.copy %src to %dst {cache_scope = workgroup, cache_temporal = regular, direction = global_to_workgroup} : view<1xi32> to view<1xi32> -> kernel.async.token
+      %reads = kernel.async.group %copy : kernel.async.token -> kernel.async.group
+      kernel.async.wait %reads {newer_groups = 0} : kernel.async.group
+      channel.publish %w : write<tile<1xi32>>
+    }
+  }
+}

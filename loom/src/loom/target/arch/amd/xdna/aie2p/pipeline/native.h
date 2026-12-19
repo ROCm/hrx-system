@@ -32,8 +32,8 @@ typedef struct loom_aie2p_native_cursor_t {
   // Last claiming transport batch; each phase owns this cursor at most once.
   // Unused for instruction-executing cursor owners.
   uint32_t transport_batch;
-  // Every admission site has an exact execution count, and the aggregate
-  // bound is unsaturated. Other conditional work does not change this count.
+  // Every admission site has an exact count on worker return and the
+  // aggregate fits in this cursor. A refill also needs a bounded owner.
   bool exact_admissions;
   // Exactly one record is admitted by one structural site of one worker.
   // Its captured loop count therefore describes the whole endpoint.

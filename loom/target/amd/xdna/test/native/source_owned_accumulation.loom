@@ -110,3 +110,108 @@ check.scenario public @source_owned_accumulation_replay {
   }
   check.return
 }
+
+// One instruction engine clears set bits while DMA rotates eight panels
+// through two slots. The data-dependent loop changes the work per word.
+// Each completed worker still consumes eight panels and produces one record.
+pipeline.def<kernel> public retain @panel_counts() run(%input_arg: buffer, %output_arg: buffer) {
+  %input_binding, %output_binding = buffer.assume.noalias %input_arg, %output_arg : buffer, buffer
+  %input, %output = buffer.assume.alignment %input_binding, %output_binding {minimum_alignment = 4} : buffer, buffer
+  %memory = pipeline.memory<workgroup>[0, 3] : pool
+  %origin = index.constant 0 : offset
+  %begin = index.constant 0 : index
+  %step = index.constant 1 : index
+  %panels = index.constant 8 : index
+  %panel_bytes = index.constant 64 : offset
+  %capacity = index.constant 2 : index
+  %ring_bytes = index.constant 128 : offset
+  %ring = buffer.alloca<workgroup> pool(%memory) align(64) %ring_bytes : buffer
+  %slots = buffer.view %ring[%origin] : buffer -> view<2x16xi32>
+  %masks = channel.bind<fifo> %slots, %capacity : view<2x16xi32>, index -> channel<tile<16xi32>>
+  %result_bytes = index.constant 32 : offset
+  %results = buffer.alloca<workgroup> pool(%memory) align(32) %result_bytes : buffer
+  %output_slots = buffer.view %results[%origin] : buffer -> view<1x8xi32>
+  %counts = channel.bind<fifo> %output_slots, %step : view<1x8xi32>, index -> channel<tile<8xi32>>
+  pipeline.strand workers([0, 3], [1, 1], [1, 1]) {
+    scf.for %panel = [%begin to %panels step %step] {
+      %offset = index.scale %panel, %panel_bytes : index, offset -> offset
+      %src = buffer.view %input[%offset] : buffer -> view<16xi32>
+      %write, %dst = channel.reserve %masks : channel<tile<16xi32>> -> (write<tile<16xi32>>, view<16xi32>)
+      %copy = kernel.async.copy %src to %dst {cache_scope = workgroup, cache_temporal = regular, direction = global_to_workgroup} : view<16xi32> to view<16xi32> -> kernel.async.token
+      %group = kernel.async.group %copy : kernel.async.token -> kernel.async.group
+      kernel.async.wait %group {newer_groups = 0} : kernel.async.group
+      channel.publish %write : write<tile<16xi32>>
+    }
+  }
+  pipeline.strand workers([0, 3], [1, 1], [1, 1]) {
+    %words = index.constant 16 : index
+    %empty = scalar.constant 0 : i32
+    %bit_step = scalar.constant 1 : i32
+    %write, %dst = channel.reserve %counts : channel<tile<8xi32>> -> (write<tile<8xi32>>, view<8xi32>)
+    scf.for %panel = [%begin to %panels step %step] {
+      %read, %src = channel.acquire %masks : channel<tile<16xi32>> -> (read<tile<16xi32>>, view<16xi32>)
+      %total = scf.for %word = [%begin to %words step %step](%sum = %empty : i32) -> (i32) {
+        %mask = view.load %src[%word] : view<16xi32> -> i32
+        %rest, %count = scf.while(%remaining = %mask : i32, %subtotal = %sum : i32) -> (i32, i32) {
+          %more = scalar.cmpi ne, %remaining, %empty : i32
+          scf.condition %more, %remaining, %subtotal : i1, i32, i32
+        } do(%bits: i32, %tally: i32) {
+          %below = scalar.subi %bits, %bit_step : i32
+          %next = scalar.andi %bits, %below : i32
+          %updated = scalar.addi %tally, %bit_step : i32
+          scf.yield %next, %updated : i32, i32
+        }
+        scf.yield %count : i32
+      }
+      channel.release %read : read<tile<16xi32>>
+      view.store %total, %dst[%panel] : i32, view<8xi32>
+    }
+    channel.publish %write : write<tile<8xi32>>
+  }
+  pipeline.strand workers([0, 3], [1, 1], [1, 1]) {
+    %dst = buffer.view %output[%origin] : buffer -> view<8xi32>
+    %read, %src = channel.acquire %counts : channel<tile<8xi32>> -> (read<tile<8xi32>>, view<8xi32>)
+    %copy = kernel.async.copy %src to %dst {cache_scope = workgroup, cache_temporal = regular, direction = workgroup_to_global} : view<8xi32> to view<8xi32> -> kernel.async.token
+    %group = kernel.async.group %copy : kernel.async.token -> kernel.async.group
+    kernel.async.wait %group {newer_groups = 0} : kernel.async.group
+    channel.release %read : read<tile<8xi32>>
+  }
+}
+
+func.def @dense_counts(%input: buffer, %output: buffer) {
+  %origin = index.constant 0 : offset
+  %src = buffer.view %input[%origin] : buffer -> view<8x16xi32>
+  %dst = buffer.view %output[%origin] : buffer -> view<8xi32>
+  %begin = index.constant 0 : index
+  %step = index.constant 1 : index
+  %panels = index.constant 8 : index
+  %seed = scalar.constant 0 : i32
+  scf.for %panel = [%begin to %panels step %step] {
+    %masks = vector.load %src[%panel, 0] : view<8x16xi32> -> vector<16xi32>
+    %population = vector.ctpopi %masks : vector<16xi32>
+    %total = vector.reduce<addi> %population, %seed : vector<16xi32>, i32
+    view.store %total, %dst[%panel] : i32, view<8xi32>
+  }
+  func.return
+}
+
+check.scenario public @mask_counts {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %input = check.generate.iota offset(-64) step(1) : tensor<128xi32>
+    %output = check.generate.fill value(-1) : tensor<8xi32>
+    check.compare<@panel_counts, @dense_counts>(%input, %output) : (tensor<128xi32>, tensor<8xi32>) -> () {
+      check.expect.bitwise actual(%input) expected(%input) : tensor<128xi32>
+      check.expect.bitwise actual(%output) expected(%output) : tensor<8xi32>
+    }
+  }
+  check.trial[2](%trial: index, %entropy: check.entropy) {
+    %seed = check.entropy.read %entropy[%trial] : check.entropy -> i64
+    %input = check.generate.random.uniform seed(%seed) range(-2147483648 to 2147483647) : tensor<128xi32>
+    %output = check.generate.fill value(-1) : tensor<8xi32>
+    check.compare<@panel_counts, @dense_counts>(%input, %output) : (tensor<128xi32>, tensor<8xi32>) -> () {
+      check.expect.bitwise actual(%input) expected(%input) : tensor<128xi32>
+      check.expect.bitwise actual(%output) expected(%output) : tensor<8xi32>
+    }
+  }
+  check.return
+}
