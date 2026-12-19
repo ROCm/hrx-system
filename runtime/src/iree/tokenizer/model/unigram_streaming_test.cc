@@ -22,8 +22,9 @@ namespace {
 void ExpectStream(iree_tokenizer_model_t* model, const std::string& text,
                   const std::vector<int32_t>& expected_ids,
                   const std::vector<iree_tokenizer_offset_t>& expected_offsets,
-                  size_t input_width, size_t credit, bool ambiguous) {
-  ScopedModelState owner(model);
+                  size_t input_width, size_t credit, bool ambiguous,
+                  iree_allocator_t workspace = iree_allocator_system()) {
+  ScopedModelState owner(model, workspace);
   auto* state = owner.get();
   const size_t origin = 4096;
   size_t accepted = 0, available = 0;
@@ -188,6 +189,71 @@ TEST(UnigramStreamingTest, UnknownExpansionRetainsWholePieceSpans) {
   }
 }
 
+TEST(UnigramStreamingTest, MissingFallbackNeedsOnlyTheRunSpan) {
+  ScopedVocabBuilder builder;
+  builder.AddToken(0, "<unk>");
+  builder.AddToken(1, "<0x78>");
+  // Two unknown transitions beat this edge. The fused spelling still wins
+  // over byte fallback, even though there is no byte token for 'y'.
+  builder.AddTokenWithScore(2, "xy", -100.0);
+  builder.AddToken(3, "!");
+  ScopedVocab vocab(builder.Build());
+  for (auto flags : {IREE_TOKENIZER_UNIGRAM_FLAG_NONE,
+                     IREE_TOKENIZER_UNIGRAM_FLAG_NO_BYTE_FALLBACK}) {
+    iree_tokenizer_model_t* raw_model = nullptr;
+    IREE_ASSERT_OK(iree_tokenizer_unigram_model_allocate(
+        vocab.get(), 0, -10.0, flags, iree_allocator_system(), &raw_model));
+    ScopedModel model(raw_model);
+    // In the second run, 'y' arrives when the inline spelling is full.
+    ExpectStream(model.get(), "xy!xxxxxxyxxxx", {2, 3, 0},
+                 {{0, 2}, {2, 3}, {3, 14}}, /*input_width=*/2, /*credit=*/1,
+                 /*ambiguous=*/false, iree_allocator_null());
+  }
+}
+
+TEST(UnigramStreamingTest, ByteOutputCanResumeWithWholeRunOffsets) {
+  ScopedVocabBuilder builder;
+  builder.AddToken(0, "<unk>");
+  builder.AddToken(1, "!");
+  for (unsigned byte = 0; byte < 256; ++byte) {
+    char spelling[7];
+    iree_snprintf(spelling, sizeof(spelling), "<0x%02X>", byte);
+    builder.AddToken(2 + byte, spelling);
+  }
+  ScopedVocab vocab(builder.Build());
+  iree_tokenizer_model_t* raw_model = nullptr;
+  IREE_ASSERT_OK(iree_tokenizer_unigram_model_allocate(
+      vocab.get(), 0, -10.0, 0, iree_allocator_system(), &raw_model));
+  ScopedModel model(raw_model);
+  // The literal unknown ID at the tail belongs to the same fused run.
+  const std::string text = "!0123456789ab<unk>";
+  iree_tokenizer_segment_t segment = {0, text.size()};
+  for (bool use_offsets : {false, true}) {
+    ScopedModelState state(model.get(), use_offsets ? iree_allocator_system()
+                                                    : iree_allocator_null());
+    for (size_t i = 0; i < text.size(); ++i) {
+      int32_t token = -1;
+      iree_tokenizer_offset_t offset;
+      // Switch to offsets midway through the second batch of byte IDs.
+      bool record = use_offsets && i >= 8;
+      size_t consumed = 0, count = 0;
+      IREE_ASSERT_OK(iree_tokenizer_model_state_encode(
+          state.get(), iree_make_const_byte_span(text.data(), text.size()),
+          iree_tokenizer_make_segment_list(&segment, 1),
+          iree_tokenizer_make_token_output(&token, record ? &offset : nullptr,
+                                           nullptr, 1),
+          &consumed, &count));
+      ASSERT_EQ(count, 1u);
+      EXPECT_EQ(token, i == 0 ? 1 : 2 + text[i]);
+      if (record) {
+        EXPECT_EQ(offset.start, 1u);
+        EXPECT_EQ(offset.end, text.size());
+      }
+      EXPECT_EQ(consumed, i + 1 == text.size() ? 1u : 0u);
+    }
+  }
+}
+
 struct Workspace {
   // Allocation attempt to reject, or zero when growth is allowed.
   size_t fail_at = 0;
@@ -227,11 +293,12 @@ TEST(UnigramStreamingTest, GrowthFailureResetAndCancellationReleaseWorkspace) {
   builder.AddTokenWithScore(0, "<unk>", 0.0);
   builder.AddTokenWithScore(1, "a", -1.0);
   builder.AddTokenWithScore(2, "aa", -1.5);
+  // A late missing byte could still replace every 'x' with one unknown ID.
+  builder.AddToken(3, "<0x78>");
   ScopedVocab vocab(builder.Build());
   iree_tokenizer_model_t* raw_model = nullptr;
   IREE_ASSERT_OK(iree_tokenizer_unigram_model_allocate(
-      vocab.get(), 0, -11.5, IREE_TOKENIZER_UNIGRAM_FLAG_NO_BYTE_FALLBACK,
-      iree_allocator_system(), &raw_model));
+      vocab.get(), 0, -11.5, 0, iree_allocator_system(), &raw_model));
   ScopedModel model(raw_model);
   for (char character : {'a', 'x'}) {
     for (size_t fail_at : {1, 2, 3}) {
