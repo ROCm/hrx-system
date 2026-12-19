@@ -11,10 +11,10 @@
 #include "iree/base/api.h"
 #include "iree/base/tooling/flags.h"
 #include "loom/config/text_binding.h"
-#include "loom/sanitizer/options.h"
 #include "loom/tooling/cli/help.h"
 #include "loom/tooling/cli/loomc_options.h"
 #include "loom/tooling/cli/loomc_result.h"
+#include "loom/tooling/cli/sanitizer_flags.h"
 #include "loom/tooling/config/input.h"
 #include "loom/tooling/io/file.h"
 #include "loom/tooling/io/source_path.h"
@@ -57,12 +57,6 @@ IREE_FLAG(string, pipeline, "default",
           "to the selected emitter. Use '@symbol' to run a module-local "
           "pass.pipeline or a comma-separated pass list such as "
           "'canonicalize,cse'.");
-IREE_FLAG(string, sanitizer, "none",
-          "Sanitizer checks to insert in the default target pipeline: none, "
-          "all, or a '|'-separated set of access, value, and operation.");
-IREE_FLAG_NAMED(string, sanitizer_reporting, "sanitizer-reporting", "default",
-                "Sanitizer assertion failure reporting mode in the default "
-                "target pipeline: default, trap, or report-only.");
 IREE_FLAG_LIST(
     string, config,
     "Compile-time config binding. Repeat as --config=key=value. Bindings not "
@@ -274,22 +268,6 @@ static iree_status_t loom_compile_parse_manifest_options(
   if (!loom_tooling_output_path_is_stdout(*out_output_path)) {
     out_options->identifier = loomc_string_view_from_iree(*out_output_path);
   }
-  return iree_ok_status();
-}
-
-static iree_status_t loom_compile_parse_sanitizer_options(
-    loomc_sanitizer_options_t* out_options, bool* out_enabled) {
-  loom_sanitizer_options_t internal_options = {0};
-  IREE_RETURN_IF_ERROR(loom_sanitizer_options_parse_checks(
-      iree_make_cstring_view(FLAG_sanitizer), IREE_SV("--sanitizer"),
-      &internal_options));
-  IREE_RETURN_IF_ERROR(loom_sanitizer_reporting_mode_parse(
-      iree_make_cstring_view(FLAG_sanitizer_reporting),
-      IREE_SV("--sanitizer-reporting"), &internal_options.reporting_mode));
-  loom_tooling_cli_make_loomc_sanitizer_options(&internal_options, out_options);
-  *out_enabled =
-      internal_options.checks != 0 ||
-      internal_options.reporting_mode != LOOM_SANITIZER_REPORTING_MODE_DEFAULT;
   return iree_ok_status();
 }
 
@@ -558,10 +536,8 @@ int main(int argc, char** argv) {
 
   loomc_compile_report_options_t report_options = {0};
   loomc_artifact_manifest_options_t manifest_options = {0};
-  loomc_sanitizer_options_t sanitizer_options = {0};
   bool report_enabled = false;
   bool manifest_enabled = false;
-  bool sanitizer_enabled = false;
 
   if (iree_status_is_ok(status)) {
     status =
@@ -572,13 +548,15 @@ int main(int argc, char** argv) {
         allocator, &manifest_options, &manifest_enabled, &manifest_output_path,
         &manifest_output_path_storage);
   }
+  loomc_sanitizer_options_t sanitizer_storage;
+  const loomc_sanitizer_options_t* sanitizer = NULL;
   if (iree_status_is_ok(status)) {
-    status = loom_compile_parse_sanitizer_options(&sanitizer_options,
-                                                  &sanitizer_enabled);
+    status = loom_tooling_cli_loomc_sanitizer_options_from_flags(
+        &sanitizer_storage, &sanitizer);
   }
   const iree_string_view_t pipeline =
       iree_string_view_trim(iree_make_cstring_view(FLAG_pipeline));
-  if (iree_status_is_ok(status) && sanitizer_enabled &&
+  if (iree_status_is_ok(status) && sanitizer &&
       !loom_tooling_cli_pipeline_uses_default(pipeline)) {
     status = iree_make_status(
         IREE_STATUS_INVALID_ARGUMENT,
@@ -725,13 +703,12 @@ int main(int argc, char** argv) {
   if (!loom_tooling_output_path_is_stdout(output_path)) {
     emit_options.identifier = loomc_string_view_from_iree(output_path);
   }
-  pass_trace.options.next = sanitizer_enabled ? &sanitizer_options : NULL;
+  pass_trace.options.next = sanitizer;
   loomc_compile_artifact_options_t compile_options = {
       .type = LOOMC_STRUCTURE_TYPE_COMPILE_ARTIFACT_OPTIONS,
       .structure_size = sizeof(compile_options),
       .next = pass_trace.output.enabled ? (const void*)&pass_trace.options
-              : sanitizer_enabled       ? (const void*)&sanitizer_options
-                                        : NULL,
+                                        : sanitizer,
       .roots = roots,
       .root_count = root_list.count,
       .excluded_roots = excluded_roots,

@@ -242,7 +242,8 @@ iree_status_t iree_hal_amd_gpu_queue_membership_assign_frontier(
     iree_hal_amd_gpu_queue_membership_t* membership,
     iree_async_frontier_tracker_t* tracker, iree_async_axis_t base_axis);
 
-// Cold failure fanout over acquired queues; provisioned queues are separate.
+// Wakes acquired queues that can still own accepted work, including after
+// final public release. The device notifies provisioned queues separately.
 void iree_hal_amd_gpu_queue_membership_notify_failure(
     iree_hal_amd_gpu_queue_membership_t* membership);
 

@@ -135,12 +135,6 @@ amdf_status_t iree_hal_amd_gpu_sdma_native_queue_query_status(
 iree_hal_queue_placement_t iree_hal_amd_gpu_sdma_native_queue_placement(
     const iree_hal_amd_gpu_sdma_native_queue_t* queue);
 
-// Latches a parent execution fault without returning accepted operand
-// ownership. The ordinary parent stop/retirement phases still establish
-// reclamation safety.
-void iree_hal_amd_gpu_sdma_native_queue_fail(
-    iree_hal_amd_gpu_sdma_native_queue_t* queue, amdf_status_t status);
-
 // Publishes one admitted command span without allocation. An idle caller
 // publishes one entry immediately; native capacity parks the span in an ordered
 // cohort outside the ready FIFO. Acceptance and completion callbacks may

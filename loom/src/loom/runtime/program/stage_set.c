@@ -139,7 +139,7 @@ static void loom_runtime_stage_set_execute(loomc_task_t* task,
                                       offsetof(loom_runtime_stage_set_job_t,
                                                task));
   job->status = loom_runtime_device_create_jit(
-      job->device, &job->sources, NULL, &job->stages->compilation, &job->jit);
+      job->device, &job->sources, &job->stages->compilation, &job->jit);
 }
 
 static void loom_runtime_stage_set_release(loomc_task_t* task) {

@@ -809,9 +809,8 @@ static iree_status_t loom_service_finite_load_prepare(
   loom_service_finite_model_t* model = load->model;
   model->specialization_cache = load->options.specialization_cache;
   const iree_allocator_t host_allocator = model->host_allocator;
-  IREE_RETURN_IF_ERROR(
-      loom_runtime_device_create_jit(model->owner, &load->options.sources, NULL,
-                                     &model->compilation, &model->jit));
+  IREE_RETURN_IF_ERROR(loom_runtime_device_create_jit(
+      model->owner, &load->options.sources, &model->compilation, &model->jit));
   IREE_RETURN_IF_ERROR(loom_service_finite_prepare(
       model, &load->options, load->event.wake, load->event.user_data,
       &load->tokenizer_load));

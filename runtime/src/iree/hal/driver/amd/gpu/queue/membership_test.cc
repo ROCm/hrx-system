@@ -113,6 +113,8 @@ class MembershipTest : public ::testing::TestWithParam<uint32_t> {
               const bool idle = queue->idle.load();
               if (!idle) {
                 queue->owner->busy_.release();
+              } else if (queue->owner->observe_idle_) {
+                queue->owner->observe_idle_();
               }
               return idle;
             },
@@ -436,7 +438,9 @@ class MembershipTest : public ::testing::TestWithParam<uint32_t> {
   std::function<void(Queue*)> shutdown_;
   // Native stop dependency, with terminal traversal's lifetime ownership.
   std::function<void(Queue*)> inactivate_;
-  // Admission notification dependency, borrowing a live queue.
+  // A protocol idle observation, before membership claims removal.
+  std::function<void()> observe_idle_;
+  // Failure notification dependency, borrowing a live or draining queue.
   std::function<void(Queue*)> notify_;
   // Native scratch detachment dependency, borrowing a live queue.
   std::function<void(Queue*)> trim_;
@@ -2199,6 +2203,38 @@ TEST_P(MembershipTest, MixedFamiliesShareWorkersGrowthAndTerminalOwnership) {
   EXPECT_EQ(protocol.family.live_queue_count, 0u);
   EXPECT_EQ(shutdowns_.load(), 1u);
   EXPECT_EQ(destroyed_.load(), 2u);
+}
+
+TEST_P(MembershipTest, ShaderFailureInvalidatesDrainingIdleObservation) {
+  iree_hal_queue_params_t params;
+  iree_hal_queue_params_initialize(&params);
+  iree_hal_queue_t* base = nullptr;
+  IREE_ASSERT_OK(iree_hal_amd_gpu_queue_membership_acquire(
+      &membership_, &family_, &params, &base));
+  auto* queue = reinterpret_cast<Queue*>(base);
+  std::binary_semaphore observed{0}, resume{0};
+  bool first_observation = true;
+  observe_idle_ = [&] {
+    if (first_observation) {
+      first_observation = false;
+      observed.release();
+      resume.acquire();
+    }
+  };
+  // AQL can enqueue a capacity wake even after the last public release.
+  notify_ = [](Queue* notified) { notified->idle = false; };
+  iree_hal_queue_release(base);
+  observed.acquire();
+  iree_hal_amd_gpu_queue_membership_notify_failure(&membership_);
+  EXPECT_FALSE(queue->idle.load());
+  resume.release();
+  event_.AwaitIdle();
+  ASSERT_EQ(destroyed_.load(), 0u);
+
+  // Only retiring the wake makes it safe to disable the queue's sources.
+  queue->idle = true;
+  EXPECT_EQ(iree_hal_amd_gpu_context_signal(&context_), AMDF_STATUS_OK);
+  AwaitDestroyed(1);
 }
 
 TEST_P(MembershipTest, ReleaseHandoffWaitsOnlyForOwnLifecycleBorrower) {

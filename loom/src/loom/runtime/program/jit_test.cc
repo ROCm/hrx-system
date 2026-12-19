@@ -14,6 +14,7 @@
 #include "iree/base/tooling/flags.h"
 #include "iree/testing/gtest.h"
 #include "iree/testing/status_matchers.h"
+#include "loom/runtime/program/jit_cache.h"
 #include "loom/runtime/testing/jit.h"
 #if defined(__linux__)
 #include "loom/runtime/testing/stalled_stderr.h"
@@ -525,6 +526,55 @@ TEST_P(JitCacheTest, FailedDirectNativesRetainDiagnosticsWithoutCaching) {
 
 INSTANTIATE_TEST_SUITE_P(SharedWorkers, JitCacheTest, ::testing::Values(1, 4));
 
+TEST_P(JitTest, StageCacheSeparatesChecksAndReportingMode) {
+  const iree_string_view_t providers[] = {IREE_SV("config.loom"),
+                                          IREE_SV("stage.loom")};
+  const loom_runtime_sources_t sources = {
+      .base_directory = iree_make_cstring_view(directory_.c_str()),
+      .count = IREE_ARRAYSIZE(providers),
+      .values = providers,
+  };
+  const loomc_config_options_t config = {
+      nullptr, 0, {}, LOOMC_CONFIG_POLICY_FLAG_REQUIRE_RESOLVED};
+  const loomc_sanitizer_options_t trap = {
+      .type = LOOMC_STRUCTURE_TYPE_SANITIZER_OPTIONS,
+      .structure_size = sizeof(trap),
+      .reporting_mode = LOOMC_SANITIZER_REPORTING_MODE_TRAP,
+  };
+  auto checked = trap;
+  checked.checks = LOOMC_SANITIZER_CHECK_VALUE;
+  const loomc_sanitizer_options_t* policies[] = {nullptr, &trap, &checked,
+                                                 &trap};
+  loom_runtime_jit_cache_t* cache = nullptr;
+  IREE_ASSERT_OK(loom_runtime_jit_cache_allocate(
+      loom_runtime_device_handle(device_owner_),
+      loom_runtime_device_dispatch_queue(device_owner_), host_allocator_,
+      &cache));
+  loom_runtime_jit_stage_t* stages[IREE_ARRAYSIZE(policies)] = {};
+  for (size_t i = 0; i < IREE_ARRAYSIZE(policies); ++i) {
+    SCOPED_TRACE(i);
+    loom_runtime_compilation_report_t report = {};
+    loom_runtime_jit_t* catalog = nullptr;
+    iree_status_t status = loom_runtime_jit_create_cached(
+        cache, loom_runtime_device_host(device_owner_), &sources, policies[i],
+        &report, &catalog);
+    if (iree_status_is_ok(status)) {
+      status = loom_runtime_jit_compile(catalog, IREE_SV("advance_groups"),
+                                        &config, &stages[i]);
+    }
+    IREE_EXPECT_OK(status);
+    loom_runtime_jit_release(catalog);
+  }
+  EXPECT_NE(stages[0], stages[1]);
+  EXPECT_NE(stages[1], stages[2]);
+  EXPECT_NE(stages[0], stages[2]);
+  EXPECT_EQ(stages[1], stages[3]);
+  for (auto* stage : stages) {
+    loom_runtime_jit_stage_free(stage);
+  }
+  loom_runtime_jit_cache_free(cache);
+}
+
 TEST_P(JitTest, DeviceCacheSharesCompleteStagesAcrossModelCatalogs) {
   loom_runtime_jit_release(jit_);
   jit_ = nullptr;
@@ -550,7 +600,7 @@ TEST_P(JitTest, DeviceCacheSharesCompleteStagesAcrossModelCatalogs) {
   };
   loom_runtime_compilation_report_t first_report = {};
   IREE_ASSERT_OK(loom_runtime_device_create_jit(device_owner_, &sources,
-                                                nullptr, &first_report, &jit_));
+                                                &first_report, &jit_));
   loom_runtime_jit_stage_t* first = nullptr;
   IREE_ASSERT_OK(
       loom_runtime_jit_compile(jit_, IREE_SV("advance"), &config, &first));
@@ -567,8 +617,8 @@ TEST_P(JitTest, DeviceCacheSharesCompleteStagesAcrossModelCatalogs) {
   IREE_ASSERT_OK(loom_runtime_pool_trim(storage_owner_, 0));
 
   loom_runtime_compilation_report_t second_report = {};
-  IREE_ASSERT_OK(loom_runtime_device_create_jit(
-      device_owner_, &sources, nullptr, &second_report, &jit_));
+  IREE_ASSERT_OK(loom_runtime_device_create_jit(device_owner_, &sources,
+                                                &second_report, &jit_));
   // A live catalog also protects its generation against device program trim.
   loom_runtime_device_trim_programs(device_owner_);
   loom_runtime_jit_stage_t* second = nullptr;
@@ -604,8 +654,8 @@ TEST_P(JitTest, DeviceCacheSharesCompleteStagesAcrossModelCatalogs) {
 
   // With all catalogs retired, explicit device trim drops cached products.
   loom_runtime_compilation_report_t rebuilt_report = {};
-  IREE_ASSERT_OK(loom_runtime_device_create_jit(
-      device_owner_, &sources, nullptr, &rebuilt_report, &jit_));
+  IREE_ASSERT_OK(loom_runtime_device_create_jit(device_owner_, &sources,
+                                                &rebuilt_report, &jit_));
   loom_runtime_jit_stage_t* rebuilt = nullptr;
   IREE_ASSERT_OK(
       loom_runtime_jit_compile(jit_, IREE_SV("advance"), &config, &rebuilt));

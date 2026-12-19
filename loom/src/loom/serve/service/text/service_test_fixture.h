@@ -148,9 +148,6 @@ class SourceTextServiceTest : public ::testing::Test {
         .context_capacity = 96,
         .pool_capacity = 256,
         .span_capacity = 4,
-        .kernel_sanitizer = {.type = LOOMC_STRUCTURE_TYPE_SANITIZER_OPTIONS,
-                             .structure_size =
-                                 sizeof(loomc_sanitizer_options_t)},
         .weights_path = iree_make_cstring_view(weights_.c_str()),
         .tokenizer_path = IREE_SV("tokenizer.json"),
         .row_count = 4,

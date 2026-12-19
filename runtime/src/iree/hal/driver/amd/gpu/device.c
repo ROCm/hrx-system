@@ -1043,6 +1043,7 @@ static iree_status_t iree_hal_amd_gpu_device_create_transfer_queue(
       .allocations = &device->memory.allocations,
       .mappings = &device->memory.mappings,
       .file_staging = transfer->file_staging,
+      .feedback = device->queue_options.feedback,
       .staging_capacity = 64 * 1024,
       .capture_block_size = device->queue_options.capture_block_size,
       .capture_block_count = device->queue_options.capture_block_count,

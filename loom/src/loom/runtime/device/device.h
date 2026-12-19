@@ -14,6 +14,7 @@
 #include "loom/runtime/storage/allocation.h"
 #include "loom/runtime/storage/memory.h"
 #include "loom/runtime/wake.h"
+#include "loomc/sanitizer.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -50,6 +51,9 @@ typedef struct loom_runtime_device_options_t {
   // before models are prepared; changing a profiling session cannot recover
   // metadata omitted when commands were recorded.
   bool retain_profile_metadata;
+  // Standalone compiler policy for all kernels on this device, copied at
+  // creation. NULL leaves checks and reporting at their compiler defaults.
+  const loomc_sanitizer_options_t* kernel_sanitizer;
 } loom_runtime_device_options_t;
 
 // Creates every requested HAL device from its application-selected driver,
@@ -65,11 +69,12 @@ typedef struct loom_runtime_device_options_t {
 // This establishes runtime ownership, not compiler support or cross-device
 // tensor access. Pass loom_runtime_host_task_driver(host) for task devices so
 // CPU queues share the host executor instead of creating private workers.
-// Devices provision feedback for authored kernel assertions; sanitizer runtime
-// state remains a separate driver policy. Runtime-service allocations are
-// driver overhead outside the serving-memory budget. Retains host through all
-// device and asynchronous service lifetimes. Failure returns no group and
-// releases partial state, including earlier devices.
+// Each device requests the HAL services required by its kernel policy. URI
+// parameters can add services for authored operations without changing that
+// policy. Service allocations are driver overhead outside the serving memory
+// budget. The group retains the host through all device and asynchronous
+// service lifetimes. Failure releases partial state, including earlier devices,
+// and returns no group.
 iree_status_t loom_runtime_device_group_allocate(
     loom_runtime_host_t* host, iree_host_size_t device_count,
     const loom_runtime_device_options_t* options,
@@ -202,12 +207,11 @@ iree_status_t loom_runtime_device_create_execution(
     loom_runtime_device_t* device, loom_runtime_pool_t* pool,
     loom_runtime_execution_t** out_execution);
 
-// Creates a model-local source catalog backed by this device's immutable
-// compilation cache. The model retains the returned catalog and its private
-// report/callback state; the device owns reusable completed products.
+// Creates a model-local source catalog with this device's immutable kernel
+// policy and compilation cache. The model retains its private report/callback
+// state and catalog. The device owns reusable completed products.
 iree_status_t loom_runtime_device_create_jit(
     loom_runtime_device_t* device, const loom_runtime_sources_t* sources,
-    const loomc_sanitizer_options_t* sanitizer,
     loom_runtime_compilation_report_t* report, loom_runtime_jit_t** out_jit);
 
 #ifdef __cplusplus

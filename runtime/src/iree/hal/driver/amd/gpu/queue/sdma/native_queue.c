@@ -161,7 +161,9 @@ amdf_status_t iree_hal_amd_gpu_sdma_native_queue_query_status(
                                          iree_memory_order_acquire);
 }
 
-void iree_hal_amd_gpu_sdma_native_queue_fail(
+// Only native failures stop observation and require parent inactivation
+// before accepted operands can be reclaimed.
+static void iree_hal_amd_gpu_sdma_native_queue_fail(
     iree_hal_amd_gpu_sdma_native_queue_t* queue, amdf_status_t status) {
   int64_t expected = 0;
   const bool first = iree_atomic_compare_exchange_strong(
@@ -714,6 +716,12 @@ bool iree_hal_amd_gpu_sdma_native_queue_retire_failed(
   }
   IREE_ASSERT(queue->inactivated,
               "failed command retirement requires native access cessation");
+  // A queue being installed or removed may have no source in the parent's
+  // terminal sweep. It has no stopped observer or issued work to retire.
+  if (amdf_status_is_ok(
+          iree_hal_amd_gpu_sdma_native_queue_query_status(queue))) {
+    return iree_hal_amd_gpu_sdma_native_queue_is_idle(queue);
+  }
   if (!iree_hal_amd_gpu_publisher_try_acquire(&queue->publisher)) {
     return false;
   }

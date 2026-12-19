@@ -43,8 +43,6 @@ typedef struct loom_serve_text_variant_job_t {
   iree_hal_command_buffer_mode_t command_mode;
   // Native providers and base, borrowed until completion.
   loom_runtime_sources_t sources;
-  // Borrowed compiler options, including extension storage, until completion.
-  const loomc_sanitizer_options_t* sanitizer;
   // Private source catalog, released before completion.
   loom_runtime_jit_t* jit;
   // Initial task outcome, consumed by its final release.
@@ -148,9 +146,8 @@ static void loom_serve_text_variant_compiled(void* user_data,
 static void loom_serve_text_variant_execute(loomc_task_t* task,
                                             loomc_host_size_t worker_ordinal) {
   loom_serve_text_variant_job_t* job = (loom_serve_text_variant_job_t*)task;
-  job->status =
-      loom_runtime_device_create_jit(job->device, &job->sources, job->sanitizer,
-                                     &job->variant->compilation, &job->jit);
+  job->status = loom_runtime_device_create_jit(
+      job->device, &job->sources, &job->variant->compilation, &job->jit);
 }
 
 static void loom_serve_text_variant_release(loomc_task_t* task) {
@@ -178,7 +175,6 @@ iree_status_t loom_serve_text_variant_compile_async(
     const loom_serve_text_stage_t* baseline,
     iree_hal_command_buffer_mode_t command_mode,
     const loom_runtime_sources_t* sources,
-    const loomc_sanitizer_options_t* sanitizer,
     loom_runtime_variant_completion_fn_t completion, void* user_data,
     iree_allocator_t host_allocator) {
   loom_serve_text_variant_t* variant = NULL;
@@ -203,7 +199,6 @@ iree_status_t loom_serve_text_variant_compile_async(
     job->baseline = baseline;
     job->command_mode = command_mode;
     job->sources = *sources;
-    job->sanitizer = sanitizer;
     job->completion = completion;
     job->user_data = user_data;
     loom_runtime_host_preparation_begin(loom_runtime_device_host(device));

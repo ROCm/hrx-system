@@ -327,6 +327,44 @@ TEST_P(CpuDeviceTest, LaterUriFailureReleasesBorrowedWorkers) {
   EXPECT_EQ(loom_runtime_device_group_count(group_), 1u);
 }
 
+TEST_P(CpuDeviceTest, InvalidOrUnsupportedKernelPolicyFailsWithDeviceName) {
+  loomc_sanitizer_options_t policy = {
+      .type = LOOMC_STRUCTURE_TYPE_SANITIZER_OPTIONS,
+      .structure_size = sizeof(policy),
+      .checks = LOOMC_SANITIZER_CHECKS_UBSAN_LIKE,
+  };
+  const loom_runtime_device_options_t options[] = {
+      {
+          .driver = loom_runtime_host_task_driver(host_),
+          .uri = IREE_SV("task"),
+          .name = IREE_SV("first"),
+      },
+      {
+          .driver = loom_runtime_host_task_driver(host_),
+          .uri = IREE_SV("task"),
+          .name = IREE_SV("second"),
+          .kernel_sanitizer = &policy,
+      },
+  };
+  auto create = [&]() -> iree::Status {
+    return loom_runtime_device_group_allocate(host_, IREE_ARRAYSIZE(options),
+                                              options, iree_allocator_system(),
+                                              &group_);
+  };
+  // Task cannot deliver structured device feedback.
+  auto status = create();
+  EXPECT_EQ(status.code(), iree::StatusCode::kUnimplemented);
+  EXPECT_THAT(status.ToString(),
+              ::testing::HasSubstr("'second' with kernel sanitizer policy"));
+  EXPECT_EQ(group_, nullptr);
+  policy.reporting_mode = LOOMC_SANITIZER_REPORTING_MODE_TRAP;
+  policy.next = &policy;
+  EXPECT_EQ(create().code(), iree::StatusCode::kInvalidArgument);
+  EXPECT_EQ(group_, nullptr);
+  policy.next = nullptr;
+  IREE_ASSERT_OK(create());
+}
+
 TEST_P(CpuDeviceTest, PoolIdentityAndMembershipAreIndependentOfDevices) {
   const loom_runtime_device_options_t options = {
       .driver = loom_runtime_host_task_driver(host_),

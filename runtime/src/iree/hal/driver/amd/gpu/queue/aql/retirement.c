@@ -138,7 +138,7 @@ bool iree_hal_amd_gpu_aql_retirement_poll(
     return false;
   }
   const iree_status_code_t feedback_failure =
-      iree_hal_amd_gpu_aql_queue_feedback_failure(queue);
+      iree_hal_amd_gpu_feedback_failure(queue->options.feedback);
   if (feedback_failure != IREE_STATUS_OK &&
       !queue->feedback_failure_delivered) {
     iree_hal_amd_gpu_completion_scope_unlock(scope);
@@ -198,7 +198,7 @@ bool iree_hal_amd_gpu_aql_retirement_poll(
       iree_hal_amd_gpu_completion_scope_lock(scope);
       iree_hal_amd_gpu_feedback_drain(queue->options.feedback);
       if (code == IREE_STATUS_OK) {
-        code = iree_hal_amd_gpu_aql_queue_feedback_failure(queue);
+        code = iree_hal_amd_gpu_feedback_failure(queue->options.feedback);
       }
     }
     if (code == IREE_STATUS_OK) {

@@ -19,10 +19,10 @@
 #include "iree/io/stdio_stream.h"
 #include "loom/config/text_binding.h"
 #include "loom/ops/check/ops.h"
-#include "loom/sanitizer/options.h"
 #include "loom/tooling/cli/help.h"
 #include "loom/tooling/cli/loomc_options.h"
 #include "loom/tooling/cli/loomc_result.h"
+#include "loom/tooling/cli/sanitizer_flags.h"
 #include "loom/tooling/config/input.h"
 #include "loom/tooling/execution/hal/scenario_profile.h"
 #include "loom/tooling/execution/hal/testbench_actual.h"
@@ -79,13 +79,6 @@ IREE_FLAG_LIST_NAMED(
     "JSON/JSONC config object file for kernel and function compilation. "
     "Repeat for multiple files. "
     "Nested object keys are flattened with '.' separators.");
-IREE_FLAG(string, sanitizer, "none",
-          "Sanitizer checks inserted by the target pipeline. Use 'none', "
-          "'access', 'value', 'operation', 'race', 'asan', 'ubsan', 'tsan', "
-          "'all', or a '|' separated list.");
-IREE_FLAG_NAMED(string, sanitizer_reporting, "sanitizer-reporting", "default",
-                "Sanitizer reporting mode used by the target pipeline. Use "
-                "'default', 'trap', or 'report-only'.");
 IREE_FLAG_LIST_NAMED(
     string, xfail, "xfail",
     "Required record failure as '@record=DOMAIN/NNN[,DOMAIN/NNN...]'. "
@@ -1124,8 +1117,6 @@ int loom_test_main(int argc, char** argv,
   loomc_module_interop_view_t module_view = {0};
   const loom_module_t* native_module = NULL;
   const loom_source_table_resolver_t* source_table = NULL;
-  loom_sanitizer_options_t sanitizer_options = {0};
-  loomc_sanitizer_options_t loomc_sanitizer_options = {0};
   loom_run_hal_testbench_context_t hal_context = {0};
   loom_run_hal_testbench_scenario_profile_t hal_scenario_profile = {0};
   loom_test_xfail_list_t xfails = {0};
@@ -1234,29 +1225,19 @@ int loom_test_main(int argc, char** argv,
     status = loom_tooling_cli_make_loomc_config_options(
         &config_set, allocator, &config_bindings, &config_options);
   }
+  loomc_sanitizer_options_t sanitizer_storage;
+  const loomc_sanitizer_options_t* sanitizer = NULL;
   if (iree_status_is_ok(status)) {
-    status = loom_sanitizer_options_parse_checks(
-        iree_make_cstring_view(FLAG_sanitizer), IREE_SV("--sanitizer"),
-        &sanitizer_options);
+    status = loom_tooling_cli_loomc_sanitizer_options_from_flags(
+        &sanitizer_storage, &sanitizer);
   }
-  if (iree_status_is_ok(status)) {
-    status = loom_sanitizer_reporting_mode_parse(
-        iree_make_cstring_view(FLAG_sanitizer_reporting),
-        IREE_SV("--sanitizer-reporting"), &sanitizer_options.reporting_mode);
-  }
-  const bool sanitizer_enabled =
-      loom_sanitizer_options_is_enabled(&sanitizer_options);
   const iree_string_view_t pipeline =
       iree_string_view_trim(iree_make_cstring_view(FLAG_pipeline));
-  if (iree_status_is_ok(status) && sanitizer_enabled &&
+  if (iree_status_is_ok(status) && sanitizer &&
       !loom_tooling_cli_pipeline_uses_default(pipeline)) {
     status = iree_make_status(
         IREE_STATUS_INVALID_ARGUMENT,
         "--sanitizer and --sanitizer-reporting require --pipeline=default");
-  }
-  if (iree_status_is_ok(status) && sanitizer_enabled) {
-    loom_tooling_cli_make_loomc_sanitizer_options(&sanitizer_options,
-                                                  &loomc_sanitizer_options);
   }
 
   if (iree_status_is_ok(status)) {
@@ -1386,9 +1367,8 @@ int loom_test_main(int argc, char** argv,
     }
     if (iree_status_is_ok(status)) {
       status = loom_test_add_runtime_requirements(
-          &hal_context, module,
-          sanitizer_enabled ? &loomc_sanitizer_options : NULL, &module_plan,
-          selected_case_name, &block_pool);
+          &hal_context, module, sanitizer, &module_plan, selected_case_name,
+          &block_pool);
     }
     loom_testbench_case_execution_options_t execution_options = {0};
     loom_testbench_case_execution_options_initialize(&execution_options);
@@ -1617,8 +1597,7 @@ int loom_test_main(int argc, char** argv,
                 .native_module = native_module,
                 .pass_program = pass_program,
                 .requested_target_profile = requested_target_profile,
-                .sanitizer =
-                    sanitizer_enabled ? &loomc_sanitizer_options : NULL,
+                .sanitizer = sanitizer,
                 .result_callback = compile_result_callback,
             };
         loom_run_hal_testbench_scenario_profile_initialize(
@@ -1678,10 +1657,9 @@ int loom_test_main(int argc, char** argv,
         status = loom_test_run_case_samples(
             &compilation, native_module, &module_plan, case_index,
             &execution_options, pass_program, requested_target_profile,
-            sanitizer_enabled ? &loomc_sanitizer_options : NULL,
-            compile_result_callback, &diagnostic_capture, &hal_context,
-            &progress_state, &execution_arena, &samples, &sample_count,
-            &failed_sample_count);
+            sanitizer, compile_result_callback, &diagnostic_capture,
+            &hal_context, &progress_state, &execution_arena, &samples,
+            &sample_count, &failed_sample_count);
       }
       if (!loom_test_xfail_try_accept_compile_failure(
               xfail, &diagnostic_capture, &status) &&

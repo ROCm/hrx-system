@@ -47,6 +47,13 @@ requires; explicit `feedback` also enables general authored diagnostics.
 Unsupported services fail during device creation. Address-sanitized devices
 require fixed backing.
 
+Select kernel checks with `--sanitizer` and their failure behavior with
+`--sanitizer-reporting`. These process options cover all devices and models,
+including later HTTP registrations. A bare URI parameter alone leaves
+compilation unchanged.
+See [Checking kernels](../../../../docs/src/serving/index.md#checking-kernels)
+for an AMD GPU example that fails the device on an invalid access.
+
 `/healthz` and `/readyz` report server availability, independently of model
 preparation. `/v1/status` reports each registration's state and diagnostics;
 `/v1/models` lists prepared deployments and their client capabilities. Empty

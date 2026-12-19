@@ -101,8 +101,11 @@ class GpuAsanReportTest
       released_.acquire();
     }
     iree_hal_pool_release(pool_);
+    iree_hal_queue_release(transfer_);
     iree_hal_semaphore_release(pending_gate_);
-    iree_hal_semaphore_release(pending_done_);
+    for (auto* done : pending_done_) {
+      iree_hal_semaphore_release(done);
+    }
     iree_hal_semaphore_release(done_);
     GpuNativeTest::TearDown();
     EXPECT_EQ(errors_.load(), 0u);
@@ -116,12 +119,8 @@ class GpuAsanReportTest
       const auto* failure =
           reinterpret_cast<const iree_hal_device_driver_failure_event_t*>(
               event->payload.data);
-      // Unpublished work waiting on a dependency is cancelled by device
-      // failure; a capture reaching admission observes the original failure.
-      EXPECT_TRUE(failure->status_code == IREE_STATUS_ABORTED ||
-                  (self.pending_done_ &&
-                   failure->status_code == IREE_STATUS_CANCELLED));
-      self.queue_failures_.fetch_add(1);
+      EXPECT_EQ(failure->status_code, IREE_STATUS_ABORTED);
+      EXPECT_EQ(self.queue_failures_.fetch_add(1), 0u);
       return;
     }
     if (event->type != IREE_HAL_DEVICE_EVENT_TYPE_ASAN_REPORT) {
@@ -194,10 +193,12 @@ class GpuAsanReportTest
   std::binary_semaphore released_{0};
   // Public success or fail-device signal for the current dispatch.
   iree_hal_semaphore_t* done_ = nullptr;
-  // Deliberately unsignaled dependency for a capture on the other queue.
+  // Dedicated transfer queue when the device exposes one.
+  iree_hal_queue_t* transfer_ = nullptr;
+  // Deliberately unsignaled dependency for both sibling queues.
   iree_hal_semaphore_t* pending_gate_ = nullptr;
-  // Public completion that must fail without satisfying pending_gate_.
-  iree_hal_semaphore_t* pending_done_ = nullptr;
+  // Compute and transfer completions that must fail without resolving the gate.
+  std::array<iree_hal_semaphore_t*, 2> pending_done_ = {};
   // Expected address set before publishing the faulting dispatch.
   std::atomic<uint64_t> expected_fault_ = 0;
   // Sanitizer reports consumed before completion becomes observable.
@@ -238,13 +239,32 @@ TEST_P(GpuAsanReportTest, ValidAccessThenRedzoneReportPreservesRetirement) {
   expected_fault_.store(
       iree_hal_buffer_native_binding(buffers_[1], slot_).device_address + 4);
   if (std::get<0>(GetParam())) {
+    // AMD exposes the compute family first, then any dedicated SDMA families.
+    if (const auto* family = iree_hal_device_queue_family(device_, 1)) {
+      iree_hal_queue_params_t params;
+      iree_hal_queue_params_initialize(&params);
+      IREE_ASSERT_OK(iree_hal_queue_acquire(family, &params, &transfer_));
+    }
     CreateSemaphore(&pending_gate_);
-    CreateSemaphore(&pending_done_);
     ASSERT_FALSE(HasFatalFailure());
+    const std::array siblings = {queues_[1], transfer_};
     uint64_t pending_value = 1;
-    IREE_ASSERT_OK(iree_hal_queue_barrier(
-        queues_[1], {1, &pending_gate_, &pending_value},
-        {1, &pending_done_, &pending_value}, nullptr, 0));
+    for (size_t i = 0; i < siblings.size(); ++i) {
+      if (!siblings[i]) {
+        continue;
+      }
+      ASSERT_NO_FATAL_FAILURE(CreateSemaphore(&pending_done_[i]));
+      IREE_ASSERT_OK(iree_hal_queue_barrier(
+          siblings[i], {1, &pending_gate_, &pending_value},
+          {1, &pending_done_[i], &pending_value}, nullptr, 0));
+    }
+    // A released queue still owns its blocked operations. Exercise both
+    // retained and draining generations when the device reports the fault.
+    if (std::get<1>(GetParam())) {
+      ReleaseAcquiredQueues();
+      iree_hal_queue_release(transfer_);
+      transfer_ = nullptr;
+    }
   }
   Submit(buffers_[1], 2);
   ASSERT_FALSE(HasFatalFailure());
@@ -258,11 +278,18 @@ TEST_P(GpuAsanReportTest, ValidAccessThenRedzoneReportPreservesRetirement) {
             std::get<0>(GetParam()) ? StatusCode::kAborted : StatusCode::kOk);
   EXPECT_EQ(reports_.load(), 1u);
   if (std::get<0>(GetParam())) {
-    EXPECT_GE(queue_failures_.load(), 1u);
-    const Status pending_status(
-        iree_hal_semaphore_wait(pending_done_, 1, iree_infinite_timeout(), 0));
-    EXPECT_TRUE(pending_status.code() == StatusCode::kCancelled ||
-                pending_status.code() == StatusCode::kAborted);
+    EXPECT_EQ(queue_failures_.load(), 1u);
+    for (auto* done : pending_done_) {
+      if (!done) {
+        continue;
+      }
+      IREE_EXPECT_STATUS_IS(
+          IREE_STATUS_ABORTED,
+          iree_hal_semaphore_wait(done, 1, iree_infinite_timeout(), 0));
+    }
+    uint64_t value = 0;
+    IREE_EXPECT_OK(iree_hal_semaphore_query(pending_gate_, &value));
+    EXPECT_EQ(value, 0u);
   }
   // The fixture waits for actual capture, native memory, and worker
   // reclamation.

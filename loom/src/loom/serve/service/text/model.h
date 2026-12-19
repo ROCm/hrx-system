@@ -22,7 +22,6 @@
 #include "loom/serve/service/text/media_input.h"
 #include "loom/serve/service/text/warmup.h"
 #include "loom/service/text/schedule.h"
-#include "loomc/sanitizer.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -54,14 +53,12 @@ typedef struct loom_serve_text_variant_t loom_serve_text_variant_t;
 // native inputs independently while the model continues executing.
 //
 // Success accepts work and invokes completion once, possibly before return;
-// rejection owes no callback. The caller retains model, sources, sanitizer and
-// user_data through completion, and joins accepted jobs before model
-// retirement. Independent candidates may compile concurrently on the shared
-// compiler pool. No parameters are allocated, read, prepared or activated by
-// this operation.
+// rejection owes no callback. The caller retains model, sources, and user_data
+// through completion and joins accepted jobs before model retirement.
+// Independent candidates may compile concurrently on the shared compiler pool.
+// No parameters are allocated, read, prepared or activated by this operation.
 iree_status_t loom_serve_text_model_compile_variant_async(
     loom_serve_text_model_t* model, const loom_runtime_sources_t* sources,
-    const loomc_sanitizer_options_t* sanitizer,
     loom_runtime_variant_completion_fn_t completion, void* user_data);
 
 // Selects a ready same-model candidate at a completed model boundary, excluding
@@ -139,9 +136,6 @@ typedef struct loom_serve_text_options_t {
   // prefill_capacity and LOOM_SERVICE_TEXT_MAX_EPOCH_OUTPUTS. Zero disables
   // drafting. Source preparation validates which nonzero depths it supports.
   iree_host_size_t draft_depth;
-  // Device assertion classes/reporting applied to every JIT kernel pipeline.
-  // Initialize structure type and size even when no checks are enabled.
-  loomc_sanitizer_options_t kernel_sanitizer;
   // Parameter file indexed here and streamed on activation.
   iree_string_view_t weights_path;
   // Hugging Face tokenizer.json loaded once during creation.

@@ -64,11 +64,11 @@ iree_status_t loom_serve_device_configuration_initialize_from_flags(
     iree_allocator_t host_allocator,
     loom_serve_device_configuration_t* out_configuration);
 
-// Resolves drivers, opens devices, begins flag-selected HAL profiling, and
-// creates the declared pools. On every return the caller owns any non-NULL
-// outputs, including on partial startup. After model retirement, end profiling
-// and free the group before releasing borrowed sink contexts. The router
-// borrows the idle policies in configuration until it joins.
+// Resolves drivers, opens all devices with the flag-selected kernel policy,
+// begins HAL profiling, and creates the declared pools. The caller owns
+// non-NULL outputs, including on partial startup. After model retirement, end
+// profiling and free the group before releasing borrowed sink contexts. The
+// router borrows the idle policies in configuration until it joins.
 iree_status_t loom_serve_device_group_allocate(
     loom_runtime_host_t* host, iree_hal_driver_registry_t* driver_registry,
     loom_serve_device_configuration_t* configuration,

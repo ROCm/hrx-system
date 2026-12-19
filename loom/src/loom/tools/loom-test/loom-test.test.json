@@ -2,6 +2,21 @@
   "version": 1,
   "cases": [
     {
+      "name": "reporting overrides require the default pipeline even without inserted checks",
+      "run": {
+        "tool": "loom-test",
+        "args": [
+          "{srcdir}/testdata/library_cases.loom",
+          "--pipeline=none",
+          "--sanitizer-reporting=trap"
+        ]
+      },
+      "exit": 1,
+      "stderr": {
+        "contains": ["--sanitizer and --sanitizer-reporting require --pipeline=default"]
+      }
+    },
+    {
       "name": "a rejected pipeline does not publish a test report",
       "run": {
         "tool": "loom-test",

@@ -7,6 +7,7 @@
 #ifndef IREE_HAL_DRIVER_AMD_GPU_QUEUE_SDMA_QUEUE_H_
 #define IREE_HAL_DRIVER_AMD_GPU_QUEUE_SDMA_QUEUE_H_
 
+#include "iree/hal/driver/amd/gpu/feedback.h"
 #include "iree/hal/driver/amd/gpu/queue/allocation.h"
 #include "iree/hal/driver/amd/gpu/queue/file_staging.h"
 #include "iree/hal/driver/amd/gpu/queue/membership.h"
@@ -68,6 +69,8 @@ typedef struct iree_hal_amd_gpu_sdma_queue_options_t {
   iree_hal_amd_gpu_memory_mapping_context_t* mappings;
   // Family-owned file staging and registration owner.
   iree_hal_amd_gpu_file_staging_t* file_staging;
+  // Borrowed shader failure state shared with every compute queue, if enabled.
+  const iree_hal_amd_gpu_feedback_t* feedback;
   // Bounded host transfer window per native span, in bytes, at least 64.
   uint32_t staging_capacity;
   // Reusable CPU capture block size, independent of payload staging.

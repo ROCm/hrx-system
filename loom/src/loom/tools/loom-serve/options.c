@@ -11,6 +11,7 @@
 #include "iree/base/tooling/flags.h"
 #include "iree/io/file_contents.h"
 #include "iree/tooling/device_flags.h"
+#include "loom/tooling/cli/sanitizer_flags.h"
 
 IREE_FLAG(int32_t, workers, 8,
           "Shared CPU workers for compilation, scheduling and media jobs.");
@@ -202,6 +203,10 @@ iree_status_t loom_serve_device_group_allocate(
     iree_hal_profiling_from_flags_t** out_profiling) {
   *out_group = NULL;
   *out_profiling = NULL;
+  loomc_sanitizer_options_t sanitizer_storage;
+  const loomc_sanitizer_options_t* sanitizer = NULL;
+  IREE_RETURN_IF_ERROR(loom_tooling_cli_loomc_sanitizer_options_from_flags(
+      &sanitizer_storage, &sanitizer));
   bool retain_profile_metadata = false;
   IREE_RETURN_IF_ERROR(
       iree_hal_profiling_from_flags_requires_retained_command_buffer_metadata(
@@ -242,6 +247,7 @@ iree_status_t loom_serve_device_group_allocate(
     }
     options[i].driver = drivers[driver_index].handle;
     options[i].retain_profile_metadata = retain_profile_metadata;
+    options[i].kernel_sanitizer = sanitizer;
   }
   if (iree_status_is_ok(status)) {
     status = loom_runtime_device_group_allocate(
@@ -265,6 +271,7 @@ iree_status_t loom_serve_device_group_allocate(
   }
   for (iree_host_size_t i = 0; i < configuration->count; ++i) {
     options[i].driver = NULL;
+    options[i].kernel_sanitizer = NULL;
   }
   return status;
 }

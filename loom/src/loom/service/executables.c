@@ -1886,7 +1886,7 @@ static void loom_service_generation_index(loomc_task_t* task,
   loom_service_generation_t* generation = job->generation;
   loom_runtime_device_t* device = job->executables->options.device;
   job->status = loom_runtime_device_create_jit(
-      device, &job->sources, NULL, generation->report, &generation->jit);
+      device, &job->sources, generation->report, &generation->jit);
 }
 
 static void loom_service_generation_indexed(loomc_task_t* task) {

@@ -101,7 +101,7 @@ void SourceTextServiceTest::CompileWorkspaceVariant(
     std::promise<loom_serve_text_variant_t*> ready;
   } completion;
   IREE_ASSERT_OK(loom_serve_text_model_compile_variant_async(
-      model_, &sources, nullptr,
+      model_, &sources,
       [](void* user_data, iree_status_t status, void* variant,
          const loom_runtime_compilation_report_t*) {
         auto* completion = static_cast<Compilation*>(user_data);

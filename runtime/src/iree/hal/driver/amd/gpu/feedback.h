@@ -139,6 +139,15 @@ typedef struct iree_hal_amd_gpu_feedback_t {
   uint64_t reported_drops;
 } iree_hal_amd_gpu_feedback_t;
 
+// Reads the device's first logical failure without consuming reports or
+// changing native retirement. Devices without shader feedback have no latch.
+static inline iree_status_code_t iree_hal_amd_gpu_feedback_failure(
+    const iree_hal_amd_gpu_feedback_t* feedback) {
+  return feedback ? (iree_status_code_t)iree_atomic_load(
+                        &feedback->failure_code, iree_memory_order_acquire)
+                  : IREE_STATUS_OK;
+}
+
 // Cold device construction on the memory service. Uses the existing feedback
 // ABI and requires qualified native shader-wake operands. On failure, rolls
 // back acquired resources; a failed native removal preserves its backing and

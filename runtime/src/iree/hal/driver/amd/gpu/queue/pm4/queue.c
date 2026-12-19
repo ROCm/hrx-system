@@ -116,21 +116,19 @@ static void iree_hal_amd_gpu_pm4_wake_shutdown(
   }
 }
 
+static iree_status_t iree_hal_amd_gpu_pm4_check_failure(
+    const iree_hal_amd_gpu_pm4_queue_t* queue);
+
 void iree_hal_amd_gpu_pm4_abandon(iree_hal_amd_gpu_pm4_queue_t* queue,
                                   iree_hal_amd_gpu_pm4_submission_t* submission,
                                   iree_status_t status) {
   iree_hal_amd_gpu_profile_operation_record(
       queue->profile, iree_hal_amd_gpu_pm4_submission_profile(submission),
       false, 0);
-  // A failed dependency is already recorded. Only a new local error is a
-  // driver event. Accepted pieces retain the capture until the final join.
-  if (iree_hal_amd_gpu_retirement_record_failure(&submission->failure_status,
-                                                 status)) {
-    iree_hal_amd_gpu_context_report_status(
-        queue->context, queue->base.queue_family->device,
-        (iree_status_t)iree_atomic_load(&submission->failure_status,
-                                        iree_memory_order_acquire));
-  }
+  iree_hal_amd_gpu_retirement_report_failure(
+      queue->context, queue->base.queue_family->device,
+      &submission->failure_status, iree_hal_amd_gpu_pm4_check_failure(queue),
+      status);
   const bool has_host_owner = submission->has_host_owner;
   submission->has_host_owner = false;
   iree_hal_amd_gpu_pm4_submission_release(submission);
@@ -199,18 +197,10 @@ static void iree_hal_amd_gpu_pm4_trim_storage(
   iree_hal_amd_gpu_signal_cache_trim(queue->context, 1, queue->options.signals);
 }
 
-static iree_status_code_t iree_hal_amd_gpu_pm4_feedback_failure(
-    const iree_hal_amd_gpu_pm4_queue_t* queue) {
-  return queue->options.feedback ? (iree_status_code_t)iree_atomic_load(
-                                       &queue->options.feedback->failure_code,
-                                       iree_memory_order_acquire)
-                                 : IREE_STATUS_OK;
-}
-
 static bool iree_hal_amd_gpu_pm4_has_failed(
     const iree_hal_amd_gpu_pm4_queue_t* queue) {
   return iree_atomic_load(&queue->native_failure, iree_memory_order_acquire) ||
-         iree_hal_amd_gpu_pm4_feedback_failure(queue);
+         iree_hal_amd_gpu_feedback_failure(queue->options.feedback);
 }
 
 static iree_status_t iree_hal_amd_gpu_pm4_check_failure(
@@ -219,7 +209,8 @@ static iree_status_t iree_hal_amd_gpu_pm4_check_failure(
       (amdf_status_t)iree_atomic_load(&queue->native_failure,
                                       iree_memory_order_acquire),
       "PM4 native completion"));
-  iree_status_code_t code = iree_hal_amd_gpu_pm4_feedback_failure(queue);
+  iree_status_code_t code =
+      iree_hal_amd_gpu_feedback_failure(queue->options.feedback);
   return code == IREE_STATUS_OK
              ? iree_ok_status()
              : iree_make_status(code, "GPU sanitizer failure");
@@ -1234,7 +1225,7 @@ static bool iree_hal_amd_gpu_pm4_retire(
   const uint64_t published = (uint64_t)iree_atomic_load(
       &queue->producer.count, iree_memory_order_acquire);
   const iree_status_code_t feedback_failure =
-      iree_hal_amd_gpu_pm4_feedback_failure(queue);
+      iree_hal_amd_gpu_feedback_failure(queue->options.feedback);
   if (feedback_failure != IREE_STATUS_OK &&
       !queue->feedback_failure_delivered) {
     iree_hal_amd_gpu_completion_scope_unlock(scope);
@@ -1330,7 +1321,8 @@ static bool iree_hal_amd_gpu_pm4_retire(
       iree_hal_amd_gpu_completion_scope_lock(scope);
       iree_hal_amd_gpu_feedback_drain(queue->options.feedback);
       if (completion_code == IREE_STATUS_OK) {
-        completion_code = iree_hal_amd_gpu_pm4_feedback_failure(queue);
+        completion_code =
+            iree_hal_amd_gpu_feedback_failure(queue->options.feedback);
       }
     }
     iree_hal_amd_gpu_completion_scope_unlock(scope);
