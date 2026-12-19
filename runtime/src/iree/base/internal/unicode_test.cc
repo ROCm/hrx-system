@@ -386,25 +386,32 @@ TEST(UnicodeCategoryTest, NonAsciiWhitespace) {
 }
 
 TEST(UnicodeCategoryTest, NonAsciiCategoryIntervals) {
-  // Compare the run walk with scalar lookup. Vary the boundaries across
-  // scripts, unassigned gaps, supplementary planes, and the surrogate hole.
-  for (uint32_t first = 0x80; first <= IREE_UNICODE_MAX_CODEPOINT;) {
-    const uint32_t last =
-        iree_min(first + first % 251, IREE_UNICODE_MAX_CODEPOINT);
-    uint32_t expected = 0;
-    for (uint32_t c = first; c <= last; ++c) {
-      if (c >= 0xD800 && c <= 0xDFFF) {
-        continue;
-      }
-      expected |=
-          iree_unicode_category(c) & ~IREE_UNICODE_CATEGORY_MARK_NONSPACING;
-    }
-    ASSERT_EQ(iree_unicode_non_ascii_categories(first, last), expected)
-        << first << ".." << last;
-    first = last + 1;
-  }
+  // A clipped word excludes adjacent symbols. A complete word of nonspacing
+  // marks contributes only the major category.
+  EXPECT_EQ(iree_unicode_non_ascii_categories(0xB5, 0xB7),
+            IREE_UNICODE_CATEGORY_LETTER | IREE_UNICODE_CATEGORY_PUNCTUATION);
+  EXPECT_EQ(iree_unicode_non_ascii_categories(0x0300, 0x030F),
+            IREE_UNICODE_CATEGORY_MARK);
+  EXPECT_EQ(iree_unicode_non_ascii_categories(0x0FFF, 0x1000),
+            IREE_UNICODE_CATEGORY_OTHER | IREE_UNICODE_CATEGORY_LETTER);
+  // Check the point lookup's three letter shortcuts against the table.
+  EXPECT_EQ(iree_unicode_non_ascii_categories(0x3041, 0x3096),
+            IREE_UNICODE_CATEGORY_LETTER);
+  EXPECT_EQ(iree_unicode_non_ascii_categories(0x30A1, 0x30FA),
+            IREE_UNICODE_CATEGORY_LETTER);
+  EXPECT_EQ(iree_unicode_non_ascii_categories(0x4E00, 0x9FFF),
+            IREE_UNICODE_CATEGORY_LETTER);
+  // The high planes contain variation selectors among unassigned and
+  // private scalars.
+  EXPECT_EQ(iree_unicode_non_ascii_categories(0x323B0, 0x10FFFF),
+            IREE_UNICODE_CATEGORY_OTHER | IREE_UNICODE_CATEGORY_MARK);
+  // Only non-ASCII scalars contribute, even at partially covered boundaries.
+  EXPECT_EQ(iree_unicode_non_ascii_categories('a', 0x80),
+            IREE_UNICODE_CATEGORY_OTHER);
+  EXPECT_EQ(iree_unicode_non_ascii_categories(0xDA00, 0xDA00), 0);
   EXPECT_EQ(iree_unicode_non_ascii_categories(0xD800, 0xDFFF), 0);
   EXPECT_EQ(iree_unicode_non_ascii_categories(0x80, 0x7F), 0);
+  EXPECT_EQ(iree_unicode_non_ascii_categories(0x110000, UINT32_MAX), 0);
   EXPECT_EQ(iree_unicode_non_ascii_categories(0x80, IREE_UNICODE_MAX_CODEPOINT),
             IREE_UNICODE_CATEGORY_MARK_NONSPACING - 1);
 }
@@ -459,6 +466,8 @@ TEST(UnicodeCategoryTest, MarkNonspacing) {
 
   // Sharada Sign Virama (U+111B6) - Mn.
   EXPECT_TRUE(iree_unicode_is_mark_nonspacing(0x111B6));
+  // U+111C9 became Mn after Unicode 8.0. Regex sees a mark but BERT keeps it.
+  EXPECT_EQ(iree_unicode_category(0x111C9), IREE_UNICODE_CATEGORY_MARK);
 
   // Musical Symbol Combining Stem (U+1D165) - Mc (NOT Mn).
   EXPECT_FALSE(iree_unicode_is_mark_nonspacing(0x1D165));
@@ -589,9 +598,6 @@ TEST(UnicodeCategoryTest, OtherCategory) {
 }
 
 TEST(UnicodeCategoryTest, TableBoundaries) {
-  // Test first and last entries in various Unicode blocks to ensure
-  // binary search handles boundaries correctly.
-
   // Latin Extended-A block (0x0100-0x017F) - all letters.
   EXPECT_TRUE(iree_unicode_is_letter(0x0100));  // First
   EXPECT_TRUE(iree_unicode_is_letter(0x017F));  // Last
@@ -632,15 +638,15 @@ TEST(UnicodeCategoryTest, UnassignedCodepoints) {
   EXPECT_TRUE(iree_unicode_is_other(0x0530));    // Unassigned in Armenian block
   EXPECT_TRUE(iree_unicode_is_other(0xFFFF));    // Noncharacter (still OTHER)
   EXPECT_TRUE(iree_unicode_is_other(0x10FFFF));  // Max codepoint (unassigned)
+  EXPECT_TRUE(iree_unicode_is_other(0xD800));    // Surrogate
+  EXPECT_TRUE(iree_unicode_is_other(UINT32_MAX));
 }
 
 TEST(UnicodeCategoryTest, Latin1SupplementCategories) {
-  // The byte-indexed fast path must agree with the Unicode range table,
-  // including its implicit OTHER category for C1 controls.
-  for (uint32_t cp = 0x80; cp <= 0xFF; ++cp) {
-    EXPECT_EQ(iree_unicode_category_lookup(cp), iree_unicode_category(cp))
-        << "U+" << std::hex << cp;
-  }
+  EXPECT_TRUE(iree_unicode_is_other(0x85));      // NEL
+  EXPECT_TRUE(iree_unicode_is_separator(0xA0));  // No-break space
+  EXPECT_TRUE(iree_unicode_is_symbol(0xD7));     // Multiplication sign
+  EXPECT_TRUE(iree_unicode_is_letter(0xD8));     // Ø
   // U+00B6 PILCROW SIGN (Po) splits words in punctuation pre-tokenizers.
   EXPECT_TRUE(iree_unicode_is_punctuation(0x00B6));
 }

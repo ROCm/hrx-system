@@ -238,7 +238,7 @@ iree_host_size_t iree_unicode_utf8_incomplete_tail_length(
 //===----------------------------------------------------------------------===//
 
 // General category flags.
-// Bits 0-6 encode the major category (first letter of Unicode
+// Bits 0-6 encode the major category (first letter of Unicode 15.1
 // General_Category). Bit 7 records Unicode 8.0 Mn (Nonspacing Mark) for
 // BERT accent stripping, independently of newer major categories.
 typedef enum iree_unicode_category_e {
@@ -256,89 +256,12 @@ typedef enum iree_unicode_category_e {
   IREE_UNICODE_CATEGORY_MARK_NONSPACING = 1 << 7,
 } iree_unicode_category_t;
 
-//===----------------------------------------------------------------------===//
-// Internal Table Structures
-//===----------------------------------------------------------------------===//
+// Returns one major category and the independent nonspacing mark flag.
+// Surrogates, unassigned codepoints, and out-of-range values return Other.
+iree_unicode_category_t iree_unicode_category(uint32_t codepoint);
 
-// Category range entry for binary search lookup.
-typedef struct iree_unicode_category_range_t {
-  uint32_t start;
-  uint32_t end;
-  uint8_t category;
-} iree_unicode_category_range_t;
-
-// Direction-specific case mapping entry (codepoint -> target).
-// Used by the split uppercase_mappings and lowercase_mappings tables.
-// Smaller struct (8 bytes vs 12 bytes) improves cache efficiency.
-typedef struct iree_unicode_case_mapping_simple_t {
-  uint32_t codepoint;
-  uint32_t target;
-} iree_unicode_case_mapping_simple_t;
-
-// Binary search fallback for category lookup (defined in unicode.c).
-iree_unicode_category_t iree_unicode_category_lookup(uint32_t codepoint);
-
-// Direct lookup table for Latin-1 Supplement (U+0080-U+00FF).
-extern const uint8_t iree_unicode_latin1_categories[128];
-
-// Returns the general category of |codepoint|.
-static IREE_ATTRIBUTE_ALWAYS_INLINE iree_unicode_category_t
-iree_unicode_category(uint32_t codepoint) {
-  // Fast path for ASCII.
-  if (codepoint < 0x80) {
-    if (codepoint >= 'A' && codepoint <= 'Z') {
-      return IREE_UNICODE_CATEGORY_LETTER;
-    }
-    if (codepoint >= 'a' && codepoint <= 'z') {
-      return IREE_UNICODE_CATEGORY_LETTER;
-    }
-    if (codepoint >= '0' && codepoint <= '9') {
-      return IREE_UNICODE_CATEGORY_NUMBER;
-    }
-    if (codepoint < 0x20 || codepoint == 0x7F) {
-      return IREE_UNICODE_CATEGORY_OTHER;
-    }
-    if (codepoint == ' ') {
-      return IREE_UNICODE_CATEGORY_SEPARATOR;
-    }
-    if ((codepoint >= '!' && codepoint <= '/') ||
-        (codepoint >= ':' && codepoint <= '@') ||
-        (codepoint >= '[' && codepoint <= '`') ||
-        (codepoint >= '{' && codepoint <= '~')) {
-      if (codepoint == '$' || codepoint == '+' || codepoint == '<' ||
-          codepoint == '=' || codepoint == '>' || codepoint == '^' ||
-          codepoint == '`' || codepoint == '|' || codepoint == '~') {
-        return IREE_UNICODE_CATEGORY_SYMBOL;
-      }
-      return IREE_UNICODE_CATEGORY_PUNCTUATION;
-    }
-  }
-  // Fast path for Latin-1 Supplement (U+0080-U+00FF).
-  if (codepoint <= 0xFF) {
-    return (iree_unicode_category_t)
-        iree_unicode_latin1_categories[codepoint - 0x80];
-  }
-  // Fast path for Latin Extended-A/B and IPA Extensions (U+0100-U+02C1).
-  if (codepoint <= 0x02C1) {
-    return IREE_UNICODE_CATEGORY_LETTER;
-  }
-  // Fast path for CJK Unified Ideographs (U+4E00-U+9FFF).
-  if (codepoint >= 0x4E00 && codepoint <= 0x9FFF) {
-    return IREE_UNICODE_CATEGORY_LETTER;
-  }
-  // Fast path for Hiragana (U+3041-U+3096).
-  if (codepoint >= 0x3041 && codepoint <= 0x3096) {
-    return IREE_UNICODE_CATEGORY_LETTER;
-  }
-  // Fast path for Katakana (U+30A1-U+30FA).
-  if (codepoint >= 0x30A1 && codepoint <= 0x30FA) {
-    return IREE_UNICODE_CATEGORY_LETTER;
-  }
-  return iree_unicode_category_lookup(codepoint);
-}
-
-// Union of the major category bits of all Unicode scalars in the inclusive
-// non-ASCII interval [first, last]. Unassigned scalars belong to Other.
+// Union of the major category bits of all non-ASCII Unicode scalars in
+// the inclusive interval [first, last]. Unassigned scalars belong to Other.
 // Empty intervals, including surrogate-only intervals, have no categories.
 // The independent MARK_NONSPACING flag is excluded.
 iree_unicode_category_t iree_unicode_non_ascii_categories(uint32_t first,
@@ -464,6 +387,14 @@ bool iree_unicode_is_hangul(uint32_t codepoint);
 //===----------------------------------------------------------------------===//
 // Case Mapping
 //===----------------------------------------------------------------------===//
+
+// Eight-byte entry in a direction-specific simple case mapping table.
+typedef struct iree_unicode_case_mapping_simple_t {
+  // Source codepoint, the search key within the table.
+  uint32_t codepoint;
+  // Corresponding uppercase or lowercase codepoint.
+  uint32_t target;
+} iree_unicode_case_mapping_simple_t;
 
 // Returns the number of lowercase codepoints written to |out| (1 or 2).
 // |out| must have space for at least 2 codepoints.

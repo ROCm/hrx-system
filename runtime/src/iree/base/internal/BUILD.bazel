@@ -571,6 +571,7 @@ iree_runtime_cc_library(
     name = "unicode",
     srcs = [
         "unicode.c",
+        "unicode_category_tables.h",
         "unicode_tables.c",
     ],
     hdrs = ["unicode.h"],

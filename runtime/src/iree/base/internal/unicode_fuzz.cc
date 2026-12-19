@@ -24,6 +24,22 @@
     }                          \
   } while (0)
 
+// Check one interval against point lookups, with at most 256 scalars per
+// input. Include boundaries and the hole in the scalar domain.
+static void CheckCategoryInterval(uint32_t key) {
+  const uint32_t first = (key >> 8) % (IREE_UNICODE_MAX_CODEPOINT + 1);
+  const uint32_t last = first + (key & 0xFF);
+  uint32_t expected = 0;
+  for (uint32_t c = first; c <= last; ++c) {
+    if (c >= 0x80 && c <= IREE_UNICODE_MAX_CODEPOINT &&
+        (c < 0xD800 || c > 0xDFFF)) {
+      expected |= iree_unicode_category(c);
+    }
+  }
+  expected &= ~IREE_UNICODE_CATEGORY_MARK_NONSPACING;
+  FUZZ_ASSERT(iree_unicode_non_ascii_categories(first, last) == expected);
+}
+
 extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
   iree_string_view_t input =
       iree_make_string_view(reinterpret_cast<const char*>(data), size);
@@ -79,55 +95,32 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
   //===--------------------------------------------------------------------===//
   // Interpret every 4 bytes as a raw uint32_t codepoint to test the full
   // codepoint space including invalid ranges (>0x10FFFF, surrogates).
-  // This exercises table lookup binary search with boundary values.
   for (size_t i = 0; i + 4 <= size; i += 4) {
     uint32_t codepoint = (static_cast<uint32_t>(data[i]) << 24) |
                          (static_cast<uint32_t>(data[i + 1]) << 16) |
                          (static_cast<uint32_t>(data[i + 2]) << 8) |
                          static_cast<uint32_t>(data[i + 3]);
+    if (i == 0) {
+      CheckCategoryInterval(codepoint);
+    }
 
-    // Test all classification functions on arbitrary codepoint values.
-    iree_unicode_category_t category = iree_unicode_category(codepoint);
-    bool is_letter = iree_unicode_is_letter(codepoint);
-    bool is_mark = iree_unicode_is_mark(codepoint);
-    bool is_number = iree_unicode_is_number(codepoint);
-    bool is_decimal = iree_unicode_is_decimal(codepoint);
-    bool is_digit = iree_unicode_is_digit(codepoint);
-    bool is_punctuation = iree_unicode_is_punctuation(codepoint);
-    bool is_symbol = iree_unicode_is_symbol(codepoint);
-    bool is_separator = iree_unicode_is_separator(codepoint);
-    bool is_other = iree_unicode_is_other(codepoint);
-    (void)iree_unicode_is_whitespace(codepoint);
+    // Exactly one major category applies, even for invalid codepoints.
+    // A historical nonspacing mark also belongs to the major Mark category.
+    const uint32_t category = iree_unicode_category(codepoint);
+    const uint32_t major = category & ~IREE_UNICODE_CATEGORY_MARK_NONSPACING;
+    FUZZ_ASSERT(major != 0 && (major & (major - 1)) == 0);
+    FUZZ_ASSERT(category == major || major == IREE_UNICODE_CATEGORY_MARK);
+    FUZZ_ASSERT(iree_unicode_is_whitespace(codepoint) ==
+                (major == IREE_UNICODE_CATEGORY_SEPARATOR ||
+                 (codepoint >= '\t' && codepoint <= '\r') ||
+                 codepoint == 0x85));
+    const bool digit = iree_unicode_is_digit(codepoint);
+    FUZZ_ASSERT(!iree_unicode_is_decimal(codepoint) || digit);
+    FUZZ_ASSERT(!digit || major == IREE_UNICODE_CATEGORY_NUMBER);
     (void)iree_unicode_is_control(codepoint);
     (void)iree_unicode_is_hiragana(codepoint);
     (void)iree_unicode_is_katakana(codepoint);
     (void)iree_unicode_is_hangul(codepoint);
-
-    // Invariant: category classification consistency.
-    // If is_X returns true, the corresponding category bit must be set.
-    if (is_letter) {
-      FUZZ_ASSERT((category & IREE_UNICODE_CATEGORY_LETTER) != 0);
-    }
-    if (is_mark) {
-      FUZZ_ASSERT((category & IREE_UNICODE_CATEGORY_MARK) != 0);
-    }
-    if (is_number) {
-      FUZZ_ASSERT((category & IREE_UNICODE_CATEGORY_NUMBER) != 0);
-    }
-    FUZZ_ASSERT(!is_decimal || is_digit);
-    FUZZ_ASSERT(!is_digit || is_number);
-    if (is_punctuation) {
-      FUZZ_ASSERT((category & IREE_UNICODE_CATEGORY_PUNCTUATION) != 0);
-    }
-    if (is_symbol) {
-      FUZZ_ASSERT((category & IREE_UNICODE_CATEGORY_SYMBOL) != 0);
-    }
-    if (is_separator) {
-      FUZZ_ASSERT((category & IREE_UNICODE_CATEGORY_SEPARATOR) != 0);
-    }
-    if (is_other) {
-      FUZZ_ASSERT((category & IREE_UNICODE_CATEGORY_OTHER) != 0);
-    }
 
     // Test case mapping.
     uint32_t lower_out[2];
