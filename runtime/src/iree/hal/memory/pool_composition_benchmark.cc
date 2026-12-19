@@ -122,6 +122,15 @@ class PoolComposition {
                                        reservations_.data(), frontier());
   }
 
+  void AllocateRelease(size_t child_index) {
+    iree_hal_buffer_t* buffer = nullptr;
+    IREE_CHECK_OK(
+        iree_hal_pool_allocate_buffer(children_[child_index], requests_.front(),
+                                      iree_infinite_timeout(), &buffer));
+    benchmark::DoNotOptimize(buffer);
+    iree_hal_buffer_release(buffer);
+  }
+
   uint64_t native_slabs() const {
     iree_hal_pool_stats_t stats;
     iree_hal_pool_query_stats(native_, &stats);
@@ -220,5 +229,25 @@ void AddArguments(benchmark::Benchmark* benchmark) {
 BENCHMARK_TEMPLATE(BM_AcquireRelease, PoolKind::kTLSF)->Apply(AddArguments);
 BENCHMARK_TEMPLATE(BM_AcquireRelease, PoolKind::kFixedBlock)
     ->Apply(AddArguments);
+
+// Measures the full synchronous buffer lifetime with storage already attached.
+// Both children can return a ready range without growing or waiting for reuse.
+template <PoolKind kind>
+void BM_AllocateRelease(benchmark::State& state) {
+  PoolComposition pools(kind, /*block_count=*/64, /*batch_size=*/1,
+                        /*anchored=*/true, /*frontier_count=*/0);
+  pools.AllocateRelease(0);
+  pools.AllocateRelease(1);
+  size_t child_index = 0;
+  for (auto _ : state) {
+    pools.AllocateRelease(child_index);
+    child_index ^= 1;
+  }
+  state.SetItemsProcessed(state.iterations());
+  state.counters["native_slabs"] = pools.native_slabs();
+}
+
+BENCHMARK_TEMPLATE(BM_AllocateRelease, PoolKind::kTLSF);
+BENCHMARK_TEMPLATE(BM_AllocateRelease, PoolKind::kFixedBlock);
 
 }  // namespace

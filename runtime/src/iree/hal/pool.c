@@ -13,7 +13,6 @@
 #include "iree/async/notification.h"
 #include "iree/base/threading/mutex.h"
 #include "iree/base/threading/notification.h"
-#include "iree/base/threading/processor.h"
 #include "iree/hal/detail.h"
 #include "iree/hal/pool_wait.h"
 #include "iree/hal/resource.h"
@@ -114,15 +113,113 @@ IREE_API_EXPORT iree_status_t iree_hal_pool_acquire_reservations(
   return status;
 }
 
-typedef struct iree_hal_pool_sync_acquire_t {
-  // Protects the terminal result and the callback's final notification access.
-  iree_slim_mutex_t mutex;
-  // Wakes the caller after accepted native preparation completes.
+// A synchronous call has at most one completion. A direct transition from
+// PENDING to RESOLVED is the callback's last access to caller-owned storage.
+// Once ARMED, the callback must also finish posting the notification before
+// that storage can go out of scope.
+enum iree_hal_pool_sync_wait_phase_e {
+  IREE_HAL_POOL_SYNC_WAIT_PENDING,
+  IREE_HAL_POOL_SYNC_WAIT_ARMED,
+  IREE_HAL_POOL_SYNC_WAIT_RESOLVED,
+};
+
+typedef struct iree_hal_pool_sync_wait_t {
+  // Advances from PENDING to RESOLVED directly or through ARMED.
+  iree_atomic_int32_t phase;
+  // Held across the wake by the producer, joined only after RESOLVED.
+  iree_slim_mutex_t handoff;
+  // Wakes the one synchronous caller. Initialized only when arming.
   iree_notification_t notification;
-  // True after completion publishes status and result.
-  bool complete;
-  // Owned terminal failure, transferred to the synchronous caller.
+  // Owned completion status, published along with any operation outputs.
   iree_status_t status;
+} iree_hal_pool_sync_wait_t;
+
+static void iree_hal_pool_sync_wait_initialize(
+    iree_hal_pool_sync_wait_t* wait) {
+  iree_atomic_store(&wait->phase, IREE_HAL_POOL_SYNC_WAIT_PENDING,
+                    iree_memory_order_relaxed);
+}
+
+static bool iree_hal_pool_sync_wait_is_resolved(void* user_data) {
+  iree_hal_pool_sync_wait_t* wait = user_data;
+  return iree_atomic_load(&wait->phase, iree_memory_order_acquire) ==
+         IREE_HAL_POOL_SYNC_WAIT_RESOLVED;
+}
+
+// Only an armed call needs a wake. Keep the native lock and notification
+// machinery off the inline reservation callback's path.
+static IREE_ATTRIBUTE_NOINLINE void iree_hal_pool_sync_wait_post(
+    iree_hal_pool_sync_wait_t* wait) {
+  // Taking the handoff before publishing RESOLVED guarantees the producer
+  // acquires it first, even if the caller is already observing the result.
+  iree_slim_mutex_lock(&wait->handoff);
+  iree_atomic_store(&wait->phase, IREE_HAL_POOL_SYNC_WAIT_RESOLVED,
+                    iree_memory_order_release);
+  iree_notification_post(&wait->notification, 1);
+  iree_slim_mutex_unlock(&wait->handoff);
+}
+
+static void iree_hal_pool_sync_wait_resolve(void* user_data,
+                                            iree_status_t status) {
+  iree_hal_pool_sync_wait_t* wait = user_data;
+  wait->status = status;
+  int32_t expected = IREE_HAL_POOL_SYNC_WAIT_PENDING;
+  if (!iree_atomic_compare_exchange_strong(
+          &wait->phase, &expected, IREE_HAL_POOL_SYNC_WAIT_RESOLVED,
+          iree_memory_order_acq_rel, iree_memory_order_acquire)) {
+    // The caller published an initialized handoff and notification.
+    iree_hal_pool_sync_wait_post(wait);
+  }
+}
+
+static void iree_hal_pool_sync_wait_disarm(iree_hal_pool_sync_wait_t* wait) {
+  iree_notification_deinitialize(&wait->notification);
+  iree_slim_mutex_deinitialize(&wait->handoff);
+}
+
+// A timeout leaves the wait armed until cancellation or a successful join.
+static bool iree_hal_pool_sync_wait_join_armed(iree_hal_pool_sync_wait_t* wait,
+                                               iree_timeout_t timeout) {
+  // An interrupted native wait cannot end a mandatory join.
+  bool resolved;
+  do {
+    resolved = iree_notification_await(&wait->notification,
+                                       iree_hal_pool_sync_wait_is_resolved,
+                                       wait, timeout);
+  } while (!resolved && iree_timeout_is_infinite(timeout));
+  if (!resolved) {
+    return false;
+  }
+  // The post may still be accessing the notification after waking us.
+  iree_slim_mutex_lock(&wait->handoff);
+  iree_slim_mutex_unlock(&wait->handoff);
+  iree_hal_pool_sync_wait_disarm(wait);
+  return true;
+}
+
+// Called once after successful submission. If the callback wins the race to
+// change PENDING, publishing RESOLVED was its last access to the stack. If
+// this returns false the caller must cancel or join the armed wait.
+static bool iree_hal_pool_sync_wait_join(iree_hal_pool_sync_wait_t* wait,
+                                         iree_timeout_t timeout) {
+  if (IREE_LIKELY(iree_hal_pool_sync_wait_is_resolved(wait))) {
+    return true;
+  }
+  iree_slim_mutex_initialize(&wait->handoff);
+  iree_notification_initialize(&wait->notification);
+  int32_t expected = IREE_HAL_POOL_SYNC_WAIT_PENDING;
+  if (iree_atomic_compare_exchange_strong(
+          &wait->phase, &expected, IREE_HAL_POOL_SYNC_WAIT_ARMED,
+          iree_memory_order_acq_rel, iree_memory_order_acquire)) {
+    return iree_hal_pool_sync_wait_join_armed(wait, timeout);
+  }
+  iree_hal_pool_sync_wait_disarm(wait);
+  return true;
+}
+
+typedef struct iree_hal_pool_sync_acquire_t {
+  // Joins the batch's terminal completion with the synchronous caller.
+  iree_hal_pool_sync_wait_t wait;
   // Whole-batch outcome, meaningful only on success.
   iree_hal_pool_acquire_result_t result;
 } iree_hal_pool_sync_acquire_t;
@@ -131,20 +228,8 @@ static void iree_hal_pool_sync_acquire_complete(
     void* user_data, iree_status_t status,
     iree_hal_pool_acquire_result_t result) {
   iree_hal_pool_sync_acquire_t* call = user_data;
-  iree_slim_mutex_lock(&call->mutex);
-  call->status = status;
   call->result = result;
-  call->complete = true;
-  iree_notification_post(&call->notification, IREE_ALL_WAITERS);
-  iree_slim_mutex_unlock(&call->mutex);
-}
-
-static bool iree_hal_pool_sync_acquire_is_complete(void* user_data) {
-  iree_hal_pool_sync_acquire_t* call = user_data;
-  iree_slim_mutex_lock(&call->mutex);
-  const bool complete = call->complete;
-  iree_slim_mutex_unlock(&call->mutex);
-  return complete;
+  iree_hal_pool_sync_wait_resolve(&call->wait, status);
 }
 
 IREE_API_EXPORT iree_status_t iree_hal_pool_acquire_reservations_sync(
@@ -155,28 +240,20 @@ IREE_API_EXPORT iree_status_t iree_hal_pool_acquire_reservations_sync(
     iree_hal_pool_reservation_t* out_reservations,
     iree_hal_pool_acquire_info_t* out_infos,
     iree_hal_pool_acquire_result_t* out_result) {
-  iree_hal_pool_sync_acquire_t call = {0};
-  iree_slim_mutex_initialize(&call.mutex);
-  iree_notification_initialize(&call.notification);
-  iree_status_t status = iree_hal_pool_acquire_reservations(
+  iree_hal_pool_sync_acquire_t call;
+  iree_hal_pool_sync_wait_initialize(&call.wait);
+  IREE_RETURN_IF_ERROR(iree_hal_pool_acquire_reservations(
       pool, request_count, requests, requester_frontier,
       (iree_hal_pool_acquire_callback_t){
           .fn = iree_hal_pool_sync_acquire_complete,
           .user_data = &call,
       },
-      flags, out_reservations, out_infos);
-  if (iree_status_is_ok(status)) {
-    iree_notification_await(&call.notification,
-                            iree_hal_pool_sync_acquire_is_complete, &call,
-                            iree_infinite_timeout());
-    status = call.status;
-    if (iree_status_is_ok(status)) {
-      *out_result = call.result;
-    }
+      flags, out_reservations, out_infos));
+  iree_hal_pool_sync_wait_join(&call.wait, iree_infinite_timeout());
+  if (iree_status_is_ok(call.wait.status)) {
+    *out_result = call.result;
   }
-  iree_notification_deinitialize(&call.notification);
-  iree_slim_mutex_deinitialize(&call.mutex);
-  return status;
+  return call.wait.status;
 }
 
 IREE_API_EXPORT void iree_hal_pool_release_reservations(
@@ -387,33 +464,6 @@ IREE_API_EXPORT iree_async_notification_t* iree_hal_pool_notification(
   return pool->notification;
 }
 
-// Stack-owned state shared with an asynchronous completion callback.
-typedef struct iree_hal_pool_sync_wait_t {
-  // Wakes the allocating thread when its asynchronous wait resolves or fails.
-  iree_notification_t notification;
-  // Published before notification so the waiter can observe the result.
-  iree_atomic_int32_t resolved;
-  // Published after the callback's final notification access.
-  iree_atomic_int32_t completed;
-  // Callback-owned status transferred to the allocating thread on completion.
-  iree_status_t status;
-} iree_hal_pool_sync_wait_t;
-
-static bool iree_hal_pool_sync_wait_is_resolved(void* user_data) {
-  iree_hal_pool_sync_wait_t* wait = user_data;
-  return iree_atomic_load(&wait->resolved, iree_memory_order_acquire) != 0;
-}
-
-static void iree_hal_pool_sync_wait_resolve(void* user_data,
-                                            iree_status_t status) {
-  iree_hal_pool_sync_wait_t* wait = user_data;
-  wait->status = status;
-  iree_atomic_store(&wait->resolved, 1, iree_memory_order_release);
-  iree_notification_post(&wait->notification, IREE_ALL_WAITERS);
-  // This is the callback's final access to caller-owned storage.
-  iree_atomic_store(&wait->completed, 1, iree_memory_order_release);
-}
-
 // Waits for a reserved range using the allocation's already-normalized
 // deadline. Immediate attempts also check here: the optional native completion
 // probe may be absent, or completion may have arrived after reservation.
@@ -428,33 +478,23 @@ static iree_status_t iree_hal_pool_wait_for_frontier(
                      : iree_status_from_code(IREE_STATUS_DEADLINE_EXCEEDED);
   }
   iree_hal_pool_sync_wait_t wait;
-  iree_notification_initialize(&wait.notification);
-  iree_atomic_store(&wait.resolved, 0, iree_memory_order_relaxed);
-  iree_atomic_store(&wait.completed, 0, iree_memory_order_relaxed);
-  wait.status = iree_ok_status();
+  iree_hal_pool_sync_wait_initialize(&wait);
   iree_async_frontier_waiter_t waiter;
-  iree_status_t status = iree_async_frontier_tracker_wait(
+  IREE_RETURN_IF_ERROR(iree_async_frontier_tracker_wait(
       pool->frontier_tracker, frontier, iree_hal_pool_sync_wait_resolve, &wait,
-      &waiter);
-  if (iree_status_is_ok(status)) {
-    const bool resolved = iree_notification_await(
-        &wait.notification, iree_hal_pool_sync_wait_is_resolved, &wait,
-        timeout);
-    if (!resolved && iree_async_frontier_tracker_cancel_wait(
-                         pool->frontier_tracker, &waiter)) {
-      status = iree_status_from_code(IREE_STATUS_DEADLINE_EXCEEDED);
-    } else {
-      // Dispatch won. Join the callback even if the deadline elapsed: observing
-      // resolved does not prove notification_post has stopped touching storage.
-      // This joins only the dispatched callback, never unfinished device work.
-      while (!iree_atomic_load(&wait.completed, iree_memory_order_acquire)) {
-        iree_processor_yield();
-      }
-      status = wait.status;
+      &waiter));
+  if (!iree_hal_pool_sync_wait_join(&wait, timeout)) {
+    if (iree_async_frontier_tracker_cancel_wait(pool->frontier_tracker,
+                                                &waiter)) {
+      // Unlinking the pending waiter returned ownership without a callback.
+      iree_hal_pool_sync_wait_disarm(&wait);
+      return iree_status_from_code(IREE_STATUS_DEADLINE_EXCEEDED);
     }
+    // Dispatch may have detached the waiter without yet invoking it. Even
+    // after the deadline, its completion owns the result and the stack.
+    iree_hal_pool_sync_wait_join_armed(&wait, iree_infinite_timeout());
   }
-  iree_notification_deinitialize(&wait.notification);
-  return status;
+  return wait.status;
 }
 
 // Joins one asynchronous capacity round. The helper owns timeout cancellation
@@ -462,22 +502,13 @@ static iree_status_t iree_hal_pool_wait_for_frontier(
 static iree_status_t iree_hal_pool_wait_for_capacity(
     iree_hal_pool_wait_t* capacity_wait, iree_timeout_t timeout) {
   iree_hal_pool_sync_wait_t wait;
-  iree_notification_initialize(&wait.notification);
-  iree_atomic_store(&wait.resolved, 0, iree_memory_order_relaxed);
-  iree_atomic_store(&wait.completed, 0, iree_memory_order_relaxed);
-  wait.status = iree_ok_status();
+  iree_hal_pool_sync_wait_initialize(&wait);
   iree_hal_pool_wait_commit(capacity_wait, timeout,
                             (iree_hal_pool_wait_callback_t){
                                 .fn = iree_hal_pool_sync_wait_resolve,
                                 .user_data = &wait,
                             });
-  iree_notification_await(&wait.notification,
-                          iree_hal_pool_sync_wait_is_resolved, &wait,
-                          iree_infinite_timeout());
-  while (!iree_atomic_load(&wait.completed, iree_memory_order_acquire)) {
-    iree_processor_yield();
-  }
-  iree_notification_deinitialize(&wait.notification);
+  iree_hal_pool_sync_wait_join(&wait, iree_infinite_timeout());
   return wait.status;
 }
 
