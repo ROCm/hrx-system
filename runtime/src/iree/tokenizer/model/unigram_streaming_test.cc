@@ -27,58 +27,44 @@ void ExpectStream(iree_tokenizer_model_t* model, const std::string& text,
   ScopedModelState owner(model, workspace);
   auto* state = owner.get();
   const size_t origin = 4096;
-  size_t accepted = 0, available = 0;
+  size_t accepted = 0, available = 0, emitted = 0;
   std::array<int32_t, 3> tokens;
   std::array<iree_tokenizer_offset_t, 3> offsets;
-  std::vector<int32_t> actual_ids;
-  std::vector<iree_tokenizer_offset_t> actual_offsets;
   auto output = iree_tokenizer_make_token_output(tokens.data(), offsets.data(),
                                                  nullptr, credit);
-  auto collect = [&](size_t count) {
-    actual_ids.insert(actual_ids.end(), tokens.begin(), tokens.begin() + count);
-    actual_offsets.insert(actual_offsets.end(), offsets.begin(),
-                          offsets.begin() + count);
-    ASSERT_LE(actual_ids.size(), expected_ids.size());
-    for (size_t i = 0; i < actual_ids.size(); ++i) {
-      EXPECT_EQ(actual_ids[i], expected_ids[i]);
-      EXPECT_EQ(actual_offsets[i].start, origin + expected_offsets[i].start);
-      EXPECT_EQ(actual_offsets[i].end, origin + expected_offsets[i].end);
-    }
-  };
-  while (accepted < text.size()) {
+  size_t consumed = 0;
+  while (!consumed) {
     available = std::min(text.size(), available + input_width);
     std::string borrowed = text.substr(accepted, available - accepted);
     iree_tokenizer_segment_t segment = {origin + accepted, origin + available};
     auto segments = iree_tokenizer_make_segment_list(&segment, 1);
     segments.buffer_offset = segment.start;
-    segments.last_is_partial = true;
-    size_t consumed = 0, count = 0;
+    // Close and drain the segment after the model owns every input byte.
+    segments.last_is_partial = accepted < text.size();
+    auto input =
+        segments.last_is_partial
+            ? iree_make_const_byte_span(borrowed.data(), borrowed.size())
+            : iree_const_byte_span_empty();
+    size_t count = 0;
     IREE_ASSERT_OK(iree_tokenizer_model_state_encode(
-        state, iree_make_const_byte_span(borrowed.data(), borrowed.size()),
-        segments, output, &consumed, &count));
-    EXPECT_EQ(consumed, 0u);
-    if (ambiguous) {
+        state, input, segments, output, &consumed, &count));
+    ASSERT_LE(consumed, segments.last_is_partial ? 0u : 1u);
+    if (ambiguous && segments.last_is_partial) {
       EXPECT_EQ(count, 0u);
     }
-    collect(count);
+    ASSERT_LE(count, credit);
+    ASSERT_LE(count, expected_ids.size() - emitted);
+    for (size_t i = 0; i < count; ++i, ++emitted) {
+      EXPECT_EQ(tokens[i], expected_ids[emitted]);
+      EXPECT_EQ(offsets[i].start, origin + expected_offsets[emitted].start);
+      EXPECT_EQ(offsets[i].end, origin + expected_offsets[emitted].end);
+    }
     size_t reclaimed = iree_tokenizer_model_state_reclaim(state);
     ASSERT_LE(reclaimed, borrowed.size());
-    ASSERT_GT(reclaimed + count, 0u);
+    ASSERT_GT(reclaimed + count + consumed, 0u);
     accepted += reclaimed;
   }
-  size_t consumed = 0;
-  do {
-    iree_tokenizer_segment_t segment = {origin + accepted, origin + accepted};
-    auto segments = iree_tokenizer_make_segment_list(&segment, 1);
-    segments.buffer_offset = segment.start;
-    size_t count = 0;
-    IREE_ASSERT_OK(
-        iree_tokenizer_model_state_encode(state, iree_const_byte_span_empty(),
-                                          segments, output, &consumed, &count));
-    collect(count);
-    ASSERT_GT(consumed + count, 0u);
-  } while (!consumed);
-  EXPECT_EQ(actual_ids, expected_ids);
+  EXPECT_EQ(emitted, expected_ids.size());
   EXPECT_FALSE(iree_tokenizer_model_state_has_pending(state));
 }
 
