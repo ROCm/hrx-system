@@ -257,7 +257,6 @@ static const iree_tokenizer_model_vtable_t iree_tokenizer_bpe_model_vtable = {
     .state_encode = iree_tokenizer_bpe_state_encode,
     .state_finalize = iree_tokenizer_bpe_state_finalize,
     .state_has_pending = iree_tokenizer_bpe_state_has_pending,
-    .state_reclaim = iree_tokenizer_bpe_state_reclaim,
     .get_token_string = iree_tokenizer_bpe_get_token_string,
     .find_split = iree_tokenizer_bpe_find_split,
 };

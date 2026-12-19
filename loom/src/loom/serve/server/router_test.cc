@@ -145,11 +145,6 @@ bool BlockingTokenizerHasPending(
   return false;
 }
 
-iree_host_size_t BlockingTokenizerReclaim(
-    iree_tokenizer_model_state_t* base_state) {
-  return 0;
-}
-
 iree_status_t BlockingTokenizerGetTokenString(
     const iree_tokenizer_model_t* base_model,
     iree_tokenizer_token_id_t token_id, iree_string_view_t* out_string) {
@@ -169,7 +164,6 @@ const iree_tokenizer_model_vtable_t kBlockingTokenizerVtable = {
     .state_encode = BlockingTokenizerEncode,
     .state_finalize = BlockingTokenizerFinalize,
     .state_has_pending = BlockingTokenizerHasPending,
-    .state_reclaim = BlockingTokenizerReclaim,
     .get_token_string = BlockingTokenizerGetTokenString,
 };
 

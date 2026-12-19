@@ -350,13 +350,6 @@ static bool iree_tokenizer_wordpiece_state_has_pending(
   return false;
 }
 
-static iree_host_size_t iree_tokenizer_wordpiece_state_reclaim(
-    iree_tokenizer_model_state_t* state) {
-  // WordPiece processes segments independently; no partial segment state
-  // to reclaim.
-  return 0;
-}
-
 static iree_status_t iree_tokenizer_wordpiece_get_token_string(
     const iree_tokenizer_model_t* base_model,
     iree_tokenizer_token_id_t token_id, iree_string_view_t* out_string) {
@@ -383,6 +376,5 @@ static const iree_tokenizer_model_vtable_t
         .state_encode = iree_tokenizer_wordpiece_state_encode,
         .state_finalize = iree_tokenizer_wordpiece_state_finalize,
         .state_has_pending = iree_tokenizer_wordpiece_state_has_pending,
-        .state_reclaim = iree_tokenizer_wordpiece_state_reclaim,
         .get_token_string = iree_tokenizer_wordpiece_get_token_string,
 };

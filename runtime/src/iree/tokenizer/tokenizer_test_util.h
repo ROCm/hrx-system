@@ -251,8 +251,8 @@ class EncodeStateStorage {
   static iree::StatusOr<EncodeStateStorage> Allocate(
       const iree_tokenizer_t* tokenizer,
       iree_host_size_t transform_buffer_capacity,
-      iree_host_size_t offset_run_capacity,
-      iree_tokenizer_encode_flags_t flags) {
+      iree_host_size_t offset_run_capacity, iree_tokenizer_encode_flags_t flags,
+      iree_allocator_t workspace = iree_allocator_system()) {
     EncodeStateStorage storage;
     // A reused allocation can contain arbitrary bytes at initialization.
     storage.transform_buffer_.resize(transform_buffer_capacity, 0xA5);
@@ -273,7 +273,7 @@ class EncodeStateStorage {
         iree_make_byte_span(storage.storage_.data(), storage.storage_.size()),
         iree_make_byte_span(storage.transform_buffer_.data(),
                             storage.transform_buffer_.size()),
-        offset_runs, flags, iree_allocator_system(), &storage.state_));
+        offset_runs, flags, workspace, &storage.state_));
 
     return storage;
   }

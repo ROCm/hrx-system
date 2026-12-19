@@ -245,13 +245,6 @@ static void iree_tokenizer_segmenter_sequence_state_deinitialize(
 // Ordered span delivery
 //===----------------------------------------------------------------------===//
 
-static inline iree_host_size_t iree_tokenizer_sequence_take_prefix(
-    iree_tokenizer_segmenter_state_t* child) {
-  return child->segmenter->vtable->state_take_prefix
-             ? child->segmenter->vtable->state_take_prefix(child)
-             : 0;
-}
-
 // Run the deepest available child first. Intermediate children produce one
 // parent segment at a time. The last writes directly into the caller's
 // remaining slots. Output exhaustion suspends the walk without replaying
@@ -330,7 +323,7 @@ static iree_status_t iree_tokenizer_segmenter_sequence_run(
       // partial matches and anchors survive.
       if (!produced && !last) {
         const iree_host_size_t prefix =
-            iree_tokenizer_sequence_take_prefix(child);
+            iree_tokenizer_segmenter_state_take_prefix(child);
         if (prefix) {
           span->start += prefix;
           parent = (iree_tokenizer_segment_t){0, prefix};
@@ -446,7 +439,7 @@ static iree_host_size_t iree_tokenizer_segmenter_sequence_state_take_prefix(
   if (state->spans[last].kind != IREE_TOKENIZER_SEGMENTER_SPAN_OPEN) {
     return 0;
   }
-  state->spans[last].start += iree_tokenizer_sequence_take_prefix(
+  state->spans[last].start += iree_tokenizer_segmenter_state_take_prefix(
       iree_tokenizer_segmenter_sequence_get_child_state(state, segmenter,
                                                         last));
   return iree_tokenizer_segmenter_sequence_consume(state);

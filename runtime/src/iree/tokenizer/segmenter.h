@@ -121,12 +121,8 @@ struct iree_tokenizer_segmenter_vtable_t {
                                iree_tokenizer_segment_output_t output,
                                iree_host_size_t* out_segment_count,
                                iree_host_size_t* out_bytes_committed);
-  // Optional operation for Sequence after process neither consumes bytes nor
-  // produces segments despite available output space. Consumes and returns
-  // the length of a prefix known to belong to the next segment. If nonzero,
-  // the next segment must start at the new origin and close that same prefix.
-  // The downstream matcher sees these bytes as a continuation, possibly
-  // ending inside a UTF-8 scalar. Zero means no prefix is available.
+  // Optional operation lending part of the next segment to a downstream
+  // segmenter or model. See iree_tokenizer_segmenter_state_take_prefix.
   iree_host_size_t (*state_take_prefix)(
       iree_tokenizer_segmenter_state_t* state);
 };
@@ -208,6 +204,18 @@ static inline iree_status_t iree_tokenizer_segmenter_state_finalize(
 static inline bool iree_tokenizer_segmenter_state_has_pending(
     const iree_tokenizer_segmenter_state_t* state) {
   return state->segmenter->vtable->state_has_pending(state);
+}
+
+// After process neither consumes bytes nor produces segments despite
+// available output space, consumes a prefix guaranteed to belong to the
+// next segment. It may end inside a UTF-8 scalar. At least one byte stays
+// with the segmenter so the true boundary closes that same segment at the
+// new origin. Returns zero if no prefix can be released.
+static inline iree_host_size_t iree_tokenizer_segmenter_state_take_prefix(
+    iree_tokenizer_segmenter_state_t* state) {
+  return state->segmenter->vtable->state_take_prefix
+             ? state->segmenter->vtable->state_take_prefix(state)
+             : 0;
 }
 
 // Forces a boundary inside an open span, if supported. The segmenter

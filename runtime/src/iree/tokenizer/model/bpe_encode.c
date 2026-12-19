@@ -295,9 +295,3 @@ bool iree_tokenizer_bpe_state_has_pending(
       (const iree_tokenizer_bpe_state_t*)state;
   return bpe_state->phase != IREE_TOKENIZER_BPE_PHASE_SEGMENT_START;
 }
-
-iree_host_size_t iree_tokenizer_bpe_state_reclaim(
-    iree_tokenizer_model_state_t* state) {
-  // Incomplete input stays with the caller until its segment is complete.
-  return 0;
-}

@@ -442,9 +442,6 @@ iree_status_t iree_tokenizer_bpe_state_finalize(
 bool iree_tokenizer_bpe_state_has_pending(
     const iree_tokenizer_model_state_t* state);
 
-iree_host_size_t iree_tokenizer_bpe_state_reclaim(
-    iree_tokenizer_model_state_t* state);
-
 #ifdef __cplusplus
 }  // extern "C"
 #endif
