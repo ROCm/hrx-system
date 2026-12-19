@@ -138,6 +138,42 @@ TEST_P(WeightPackingTest, ActivationWorkingSetIncludesCapturedInputLanes) {
   EXPECT_EQ(loom_runtime_execution_frontier(execution_).values[0], 0u);
 }
 
+TEST_P(WeightPackingTest, InvocationWorkingSetStagesHostWeightsOnlyOnce) {
+  WriteFactors(path_.path(), 0, 8);
+  WriteFactors(adapter_path_.path(), 100, 4);
+  IREE_ASSERT_OK(Compile(0, "packed_target"));
+  const auto root = Root(0, 0);
+  auto** host_plan = &plans_[plan_count_++];
+  auto* workspace = loom_runtime_pool_workspace(storage_owner_);
+  IREE_ASSERT_OK(LoadStorage(workspace, [&](loom_runtime_storage_load_t* load) {
+    IREE_RETURN_IF_ERROR(loom_runtime_parameter_allocate_roots(
+        device_owner_, storage_owner_, /*host_local=*/true, nullptr,
+        &load->bindings, 0, 1, &root, host_allocator_, host_plan));
+    IREE_RETURN_IF_ERROR(
+        PrepareSources(*host_plan, {{path_.path()}, {adapter_path_.path()}},
+                       "packing_policy.loom"));
+    return AcquireFixed(load);
+  }));
+  IREE_ASSERT_OK(Register(0, 0, 1));
+  EXPECT_GT(loom_runtime_weights_staging_bytes(*host_plan, /*cold=*/true), 0u);
+  IREE_ASSERT_OK(loom_runtime_residency_acquire_wait(residencies_[0]));
+  ASSERT_NO_FATAL_FAILURE(CheckPackedOn(execution_));
+  loom_runtime_residency_release(residencies_[0]);
+  if (pool_) {
+    IREE_ASSERT_OK(loom_runtime_residency_await(residencies_[0]));
+    bool complete = false;
+    IREE_ASSERT_OK(
+        loom_runtime_residency_deactivate(residencies_[0], &complete));
+    ASSERT_TRUE(complete);
+    EXPECT_EQ(loom_runtime_weights_staging_bytes(*host_plan, /*cold=*/true),
+              0u);
+  }
+  IREE_ASSERT_OK(loom_runtime_residency_acquire_wait(residencies_[0]));
+  ASSERT_NO_FATAL_FAILURE(CheckPackedOn(execution_));
+  EXPECT_EQ(loom_runtime_weights_activity(*host_plan).activations, 1u);
+  loom_runtime_residency_release(residencies_[0]);
+}
+
 TEST_P(WeightPackingTest,
        InvocationWorkingSetChecksTheConfiguredLimitBeforeLoading) {
   WriteFactors(path_.path(), 0, 8);

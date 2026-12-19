@@ -29,6 +29,33 @@ static uint8_t* loom_runtime_parameter_bank_alignments(
   return (uint8_t*)(loom_runtime_parameter_bank_plans(bank) + bank->count);
 }
 
+iree_status_t loom_runtime_parameter_allocate_roots(
+    loom_runtime_device_t* device, loom_runtime_pool_t* pool, bool host_local,
+    loom_runtime_memory_arena_t* arena,
+    const loom_runtime_native_batch_t** batches,
+    iree_host_size_t shared_root_count, iree_host_size_t root_count,
+    const loom_runtime_weight_root_t* roots, iree_allocator_t host_allocator,
+    loom_runtime_weights_t** out_weights) {
+  *out_weights = NULL;
+  loom_runtime_weight_placement_t placement = {0};
+  if (host_local) {
+    IREE_RETURN_IF_ERROR(
+        loom_runtime_device_host_storage(device, &placement.fixed));
+    placement.host_local = true;
+  } else {
+    placement.fixed = loom_runtime_pool_fixed_source(pool);
+    placement.pool = loom_runtime_pool_memory(pool);
+    placement.geometry = loom_runtime_pool_weight_geometry(pool);
+    placement.arena = arena;
+  }
+  return loom_runtime_weights_allocate(
+      loom_runtime_device_handle(device),
+      loom_runtime_device_transfer_queue(device),
+      loom_runtime_device_dispatch_queue(device), placement, batches,
+      loom_runtime_pool_workspace(pool), shared_root_count, root_count, roots,
+      host_allocator, out_weights);
+}
+
 static iree_status_t loom_runtime_parameter_bank_allocate_range(
     loom_runtime_device_t* device, loom_runtime_pool_t* pool,
     const loom_cmd_program_t* program, uint32_t first, uint32_t count,
@@ -58,14 +85,9 @@ static iree_status_t loom_runtime_parameter_bank_allocate_range(
             iree_max(reflected.minimum_alignment, 1));
     const loom_runtime_weight_root_t root = {program, reflected,
                                              &bank->buffers[i]};
-    status = loom_runtime_weights_allocate(
-        loom_runtime_device_handle(device),
-        loom_runtime_device_transfer_queue(device),
-        loom_runtime_device_dispatch_queue(device),
-        loom_runtime_pool_fixed_source(pool), batches,
-        loom_runtime_pool_memory(pool), loom_runtime_pool_weight_geometry(pool),
-        arena, loom_runtime_pool_workspace(pool), 0, 1, &root, host_allocator,
-        &plans[i]);
+    status = loom_runtime_parameter_allocate_roots(
+        device, pool, /*host_local=*/false, arena, batches, 0, 1, &root,
+        host_allocator, &plans[i]);
   }
   if (iree_status_is_ok(status)) {
     status = loom_runtime_residency_group_allocate(

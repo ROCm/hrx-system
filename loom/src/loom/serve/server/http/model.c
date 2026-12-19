@@ -41,6 +41,10 @@ static iree_status_t loom_serve_http_model_write_residency(
       state.activity.activations, state.activity.deactivations, state.pin_count,
       state.admission.waiting ? "true" : "false", state.admission.count,
       state.admission.duration_ns / 1e9, state.admission.age_ns / 1e9));
+  if (state.host_bytes) {
+    IREE_RETURN_IF_ERROR(iree_string_builder_append_format(
+        output, ",\"host_bytes\":%" PRIu64, state.host_bytes));
+  }
   if (state.elastic) {
     IREE_RETURN_IF_ERROR(iree_string_builder_append_format(
         output,

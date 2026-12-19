@@ -93,6 +93,8 @@ struct loom_runtime_residency_group_t {
   iree_host_size_t weight_count;
   // Staging reservations still charged after the most recent collection.
   iree_host_size_t staging_count;
+  // Total fixed host root bytes shared across the group's borrowers.
+  uint64_t host_bytes;
   // Working-set memberships whose aggregate staging bound includes this group.
   loom_runtime_residency_entry_t* borrowers;
   // Previous pending-list link, or NULL without accepted staging work.
@@ -428,13 +430,16 @@ loom_runtime_residency_snapshot_t loom_runtime_residency_snapshot(
   const uint64_t age_ns =
       waiting ? iree_time_now() - residency->admission.start_time : 0;
   bool active = residency->active;
+  uint64_t host_bytes = 0;
   for (iree_host_size_t i = 0; i < residency->group_count; ++i) {
     const loom_runtime_residency_entry_t* entry = &residency->entries[i];
+    host_bytes += entry->group->host_bytes;
     active &=
         entry->group->active && entry->generation == entry->group->generation;
   }
   return (loom_runtime_residency_snapshot_t){
       .active = active,
+      .host_bytes = host_bytes,
       .elastic = residency->cache->pool != NULL,
       .release_blocked = loom_runtime_residency_release_blocked(residency),
       .pin_count = residency->pin_count,
@@ -572,6 +577,11 @@ iree_status_t loom_runtime_residency_group_deactivate(
   }
   if (iree_status_is_ok(status)) {
     if (complete) {
+      // A retained host plan may have retired its one-time staging while
+      // device releases were pending. It needs no new staging on reload.
+      if (group->host_bytes) {
+        loom_runtime_residency_group_refresh_staging(group);
+      }
       --group->cache->releasing_count;
       group->releasing = false;
     }
@@ -916,6 +926,7 @@ iree_status_t loom_runtime_residency_group_allocate(
   group->weight_count = weight_count;
   for (iree_host_size_t i = 0; i < weight_count; ++i) {
     group->weights[i] = weights[i];
+    group->host_bytes += loom_runtime_weights_host_bytes(weights[i]);
     if (cache->pool) {
       loom_runtime_weights_set_activation_observer(
           weights[i], (loom_runtime_wake_callback_t){
