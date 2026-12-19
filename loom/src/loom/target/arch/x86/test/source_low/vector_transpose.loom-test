@@ -1,0 +1,48 @@
+// RUN: emit source-low output=low
+
+x86.target<avx2> @target
+
+// Four words fit in one register. Select the immediate permutation.
+func.def target(@target) @transpose_words(%words: vector<4xi32>) -> (vector<4xi32>) {
+  %rows = vector.bitcast %words : vector<4xi32> to vector<2x2xi32>
+  %columns = vector.transpose<[1, 0]> %rows : vector<2x2xi32> -> vector<2x2xi32>
+  %result = vector.bitcast %columns : vector<2x2xi32> to vector<4xi32>
+  func.return %result : vector<4xi32>
+}
+
+// ----
+low.func.def target<x86.avx2.core>(@target) abi(object_function) abi_layout({signature = (vector<4xi32>) -> (vector<4xi32>)}) @transpose_words(%words: reg<x86.xmm>) -> (reg<x86.xmm>) asm {
+  %10 = vpshufd.xmm %words, 216
+  return %10
+}
+
+// ====
+
+x86.target<avx2> @target
+
+// One zip exchanges the row bit with the three column bits. The joined
+// input and the transposed value are each twice as wide as one register.
+func.def target(@target) @two_rows(%top: vector<8xi32>, %bottom: vector<8xi32>) -> (vector<8xi32>, vector<8xi32>) {
+  %flat = vector.concat<0> %top, %bottom : vector<8xi32>, vector<8xi32> -> vector<16xi32>
+  %rows = vector.bitcast %flat : vector<16xi32> to vector<2x8xi32>
+  %columns = vector.transpose<[1, 0]> %rows : vector<2x8xi32> -> vector<8x2xi32>
+  %pairs = vector.bitcast %columns : vector<8x2xi32> to vector<16xi32>
+  %low = vector.slice %pairs[0] : vector<16xi32> -> vector<8xi32>
+  %high = vector.slice %pairs[8] : vector<16xi32> -> vector<8xi32>
+  func.return %low, %high : vector<8xi32>, vector<8xi32>
+}
+
+// ----
+low.func.def target<x86.avx2.core>(@target) abi(object_function) abi_layout({signature = (vector<8xi32>, vector<8xi32>) -> (vector<8xi32>, vector<8xi32>)}) @two_rows(%top: reg<x86.ymm>, %bottom: reg<x86.ymm>) -> (reg<x86.ymm>, reg<x86.ymm>) asm {
+  %26 = slice %top[0] : reg<x86.ymm> -> reg<x86.xmm>
+  %27 = slice %bottom[0] : reg<x86.ymm> -> reg<x86.xmm>
+  %28 = vpunpckldq.xmm %26, %27
+  %29 = vpunpckhdq.xmm %26, %27
+  %30 = vinsertf128.concat.ymm %28, %29
+  %31 = vextractf128.xmm %top, 1
+  %32 = vextractf128.xmm %bottom, 1
+  %33 = vpunpckldq.xmm %31, %32
+  %34 = vpunpckhdq.xmm %31, %32
+  %35 = vinsertf128.concat.ymm %33, %34
+  return %30, %35
+}

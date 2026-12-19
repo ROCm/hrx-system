@@ -350,12 +350,17 @@ static iree_status_t loom_vector_component_classify_op(
 }
 
 // A store consumes successive packets. A static scalar extract consumes one
-// known lane in one packet. A single such use names its source record as the
-// terminal. Inheriting the identity in reverse dominance order distinguishes
+// known lane in one packet. On targets that can split and rejoin dense
+// register windows, a transpose or its projected slices can consume packets
+// too. A single such use names its source record as the terminal.
+// Inheriting the identity in reverse dominance order distinguishes
 // repeated operands and reconverging paths from independent consumers. Only
 // a shape alias passes the exact stored value back to its producer.
 static iree_status_t loom_vector_component_prepare_terminals(
     loom_vector_component_plan_t* plan, uint32_t* out_rewritten_op_count) {
+  const bool can_join_windows = iree_any_bit_set(
+      plan->context->vector_packet_policy->flags,
+      LOOM_TARGET_VECTOR_PACKET_POLICY_FLAG_OVERLAPPING_WINDOWS);
   for (uint32_t record_index = plan->record_count; record_index > 0;
        --record_index) {
     loom_vector_component_record_t* record = &plan->records[record_index - 1u];
@@ -384,7 +389,13 @@ static iree_status_t loom_vector_component_prepare_terminals(
       }
       const bool store = loom_vector_store_isa(user_op) &&
                          loom_vector_store_value(user_op) == result;
-      if (store ||
+      const bool window =
+          can_join_windows &&
+          (loom_vector_transpose_isa(user_op) ||
+           (record->result_packet_lanes && loom_vector_slice_isa(user_op) &&
+            loom_vector_slice_offsets(user_op).count == 0 &&
+            loom_type_rank(result_value->type) == 1));
+      if (store || window ||
           (loom_vector_extract_isa(user_op) &&
            loom_vector_extract_indices(user_op).count == 0 &&
            loom_type_is_scalar(loom_module_value_type(

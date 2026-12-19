@@ -139,6 +139,7 @@ loom_check_test_suite(
         "vector_large_insert.loom-test",
         "vector_signed_unary.loom-test",
         "vector_slice.loom-test",
+        "vector_transpose.loom-test",
         "view_carrier.loom-test",
         "view_carriers.loom-test",
         "view_transport.loom-test",
