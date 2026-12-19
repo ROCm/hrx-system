@@ -35,7 +35,7 @@ iree_mutable_string_view_t iree_tokenizer_piece_state_output(
 iree_host_size_t iree_tokenizer_piece_state_process(
     const iree_tokenizer_piece_normalizer_t* normalizer,
     iree_tokenizer_piece_state_t* state, iree_string_view_t input,
-    iree_mutable_string_view_t output, bool has_pending_text,
+    iree_mutable_string_view_t output, bool span_open,
     iree_host_size_t* out_written, bool* out_split) {
   *out_split = false;
   const bool unicode =
@@ -49,7 +49,7 @@ iree_host_size_t iree_tokenizer_piece_state_process(
       // Defer the separator until the next word. Leading and trailing runs
       // can be arbitrarily long without retaining any whitespace.
       if (normalizer->whitespace == IREE_TOKENIZER_WHITESPACE_SPLIT) {
-        if (written || has_pending_text) {
+        if (written || span_open) {
           *out_split = true;
           break;
         }

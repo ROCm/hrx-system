@@ -242,6 +242,23 @@ TEST_F(TokenizerFinalizationTest, NormalizedTokenCompletesPreviousModelSpan) {
   Check(SpanConfig("null"), "ccc[N]ccc", {13, 0, 9, 13, 0});
 }
 
+TEST_F(TokenizerFinalizationTest, AddedTokensRestartAnchorsAfterRemovedText) {
+  Check(
+      Config(
+          "null", "<R>", "[N]", "[]",
+          R"({"type":"Split","pattern":{"Regex":"^c"},"behavior":"Removed","invert":true})"),
+      "?c<R>c?c[N]c?c", {8, 0, 9, 0});
+}
+
+TEST_F(TokenizerFinalizationTest, WordBreakRestartsAnchorsAfterRemovedText) {
+  Check(Config("null", "<R>", "[N]", "[]",
+               R"({"type":"Sequence","pretokenizers":[
+    {"type":"WhitespaceSplit"},
+    {"type":"Metaspace","replacement":"▁","prepend_scheme":"never","split":false},
+    {"type":"Split","pattern":{"Regex":"^c"},"behavior":"Removed","invert":true}]})"),
+        "?c c?c c?c", {0, 0});
+}
+
 TEST_F(TokenizerFinalizationTest, SequenceDrainsEachSpanBeforeItsAddedToken) {
   const std::string config = Config("null", "<R>", "[N]", "[]",
                                     R"({"type":"Sequence","pretokenizers":[
