@@ -77,6 +77,16 @@ typedef uint32_t loom_amdgpu_fp8_decode_plan_capabilities_t;
 loom_amdgpu_fp8_decode_value_flags_t
 loom_amdgpu_fp8_decode_value_flags_from_facts(loom_value_facts_t facts);
 
+typedef enum loom_amdgpu_fp8_scale_kind_e {
+  LOOM_AMDGPU_FP8_SCALE_IDENTITY,
+  LOOM_AMDGPU_FP8_SCALE_EXPONENT,
+  LOOM_AMDGPU_FP8_SCALE_MULTIPLY,
+} loom_amdgpu_fp8_scale_kind_t;
+
+// Classifies a scalar or single-element F32 scale for pair conversion.
+loom_amdgpu_fp8_scale_kind_t loom_amdgpu_fp8_classify_f32_scale(
+    const loom_value_fact_table_t* fact_table, loom_value_id_t scale);
+
 // Returns the source format accepted by native conversion descriptors for an
 // exact FP8 payload and its proven content facts. NONE requires exact software
 // conversion on targets whose native instruction has different semantics.

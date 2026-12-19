@@ -7,6 +7,7 @@
 #include "loom/target/arch/amdgpu/lower/encoding/fp8.h"
 
 #include "loom/ir/attribute.h"
+#include "loom/ir/float_facts.h"
 #include "loom/ir/module.h"
 #include "loom/ops/low/ops.h"
 #include "loom/target/arch/amdgpu/lower/constants.h"
@@ -15,6 +16,7 @@
 #include "loom/target/arch/amdgpu/lower/topology.h"
 #include "loom/target/arch/amdgpu/lower/types.h"
 #include "loom/target/arch/amdgpu/refs/target_refs.h"
+#include "loom/util/fact_table.h"
 
 static_assert((uint32_t)LOOM_AMDGPU_FP8_PACKED_U16_REPAIR_ZERO ==
                   (uint32_t)
@@ -80,6 +82,29 @@ loom_amdgpu_fp8_decode_value_flags_from_facts(loom_value_facts_t facts) {
     flags |= LOOM_AMDGPU_FP8_DECODE_VALUE_FLAG_NON_ZERO;
   }
   return flags;
+}
+
+loom_amdgpu_fp8_scale_kind_t loom_amdgpu_fp8_classify_f32_scale(
+    const loom_value_fact_table_t* fact_table, loom_value_id_t scale) {
+  loom_value_facts_t element;
+  uint64_t bits;
+  if (!fact_table ||
+      !loom_value_facts_query_all_equal_element(
+          &fact_table->context, loom_value_fact_table_lookup(fact_table, scale),
+          &element) ||
+      !loom_value_facts_as_exact_float_bits(LOOM_SCALAR_TYPE_F32, element,
+                                            &bits)) {
+    return LOOM_AMDGPU_FP8_SCALE_MULTIPLY;
+  }
+  if (bits == LOOM_AMDGPU_FP8_F32_IDENTITY_SCALE_BITS) {
+    return LOOM_AMDGPU_FP8_SCALE_IDENTITY;
+  }
+  // V_CVT_SCALEF32_PK reads only the biased exponent of its scale operand.
+  // A positive normal power of two has exactly that representation.
+  const uint64_t exponent_mask = 0x7F800000u;
+  return bits && bits < exponent_mask && !(bits & ~exponent_mask)
+             ? LOOM_AMDGPU_FP8_SCALE_EXPONENT
+             : LOOM_AMDGPU_FP8_SCALE_MULTIPLY;
 }
 
 loom_value_fact_numeric_format_flags_t loom_amdgpu_fp8_descriptor_source_format(

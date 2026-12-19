@@ -8,13 +8,10 @@
 
 #include <stdint.h>
 
-#include "loom/ops/vector/ops.h"
-#include "loom/ops/vector/storage.h"
-#include "loom/target/arch/amdgpu/lower/constants.h"
 #include "loom/target/arch/amdgpu/lower/descriptor_ref.h"
 #include "loom/target/arch/amdgpu/lower/encoding/fp8.h"
-#include "loom/target/arch/amdgpu/lower/types.h"
 #include "loom/target/arch/amdgpu/refs/target_refs.h"
+#include "loom/util/fact_table.h"
 
 typedef struct loom_amdgpu_vector_fp8_decode_value_flag_cache_t {
   // Per-result-lane FP8 decode simplification flags.
@@ -149,30 +146,6 @@ static bool loom_amdgpu_vector_fp8_query_uniform_packed_pair_value_flags(
                            : *out_value_flags & pair_value_flags;
   }
   return true;
-}
-
-static bool loom_amdgpu_vector_fp8_scalef32_is_identity(
-    loom_low_lower_context_t* context,
-    const loom_amdgpu_vector_16bit_float_conversion_plan_t* plan) {
-  if (!loom_amdgpu_vector_fp8_plan_has_f32_scale(plan)) {
-    return false;
-  }
-  const loom_module_t* module = loom_low_lower_context_module(context);
-  const loom_value_fact_table_t* fact_table =
-      loom_low_lower_context_fact_table(context);
-  uint32_t scale_bit_pattern = 0;
-  const loom_type_t scale_type =
-      loom_module_value_type(module, plan->scale_source);
-  if (loom_amdgpu_type_is_f32(scale_type)) {
-    return loom_amdgpu_value_as_f32_bit_pattern(
-               module, fact_table, plan->scale_source, &scale_bit_pattern) &&
-           scale_bit_pattern == LOOM_AMDGPU_FP8_F32_IDENTITY_SCALE_BITS;
-  }
-  return loom_vector_static_rank1_lane_count(scale_type, LOOM_SCALAR_TYPE_F32,
-                                             1) == 1 &&
-         loom_amdgpu_source_lane_as_u32_bits(
-             fact_table, module, plan->scale_source, 0, &scale_bit_pattern) &&
-         scale_bit_pattern == LOOM_AMDGPU_FP8_F32_IDENTITY_SCALE_BITS;
 }
 
 static bool loom_amdgpu_vector_fp8_plan_has_octet_storage(
@@ -510,17 +483,12 @@ static void loom_amdgpu_vector_fp8_select_unscaled_f32_result_actions(
   }
 }
 
-static void loom_amdgpu_vector_fp8_select_f32_result_actions(
+static void loom_amdgpu_vector_fp8_select_scaled_f32_result_actions(
     loom_amdgpu_vector_fp8_selection_state_t* state) {
   loom_low_lower_context_t* context = state->context;
   loom_amdgpu_vector_16bit_float_conversion_plan_t* plan = state->plan;
   const loom_low_descriptor_set_t* descriptor_set =
       loom_low_lower_context_descriptor_set(context);
-  if (!loom_amdgpu_vector_fp8_plan_uses_f32_scale(plan)) {
-    loom_amdgpu_vector_fp8_select_unscaled_f32_result_actions(state);
-    return;
-  }
-
   if (loom_amdgpu_vector_fp8_has_scalef32_descriptor(
           descriptor_set, plan->descriptor_source_format,
           LOOM_SCALAR_TYPE_F32)) {
@@ -914,53 +882,47 @@ void loom_amdgpu_select_vector_fp8_decode_plan(
                  LOOM_AMDGPU_VECTOR_FLOAT_CONVERSION_STRATEGY_STANDARD);
   plan->strategy_kind = LOOM_AMDGPU_VECTOR_FLOAT_CONVERSION_STRATEGY_FP8_DECODE;
   plan->strategy.fp8_decode = (loom_amdgpu_vector_fp8_decode_plan_t){0};
-  if (loom_amdgpu_vector_fp8_scalef32_is_identity(context, plan)) {
-    plan->scale_source = LOOM_VALUE_ID_INVALID;
-    plan->scale_format = LOOM_VALUE_FACT_NUMERIC_FORMAT_NONE;
-    plan->scale_group_element_count = 0;
-    plan->scale_count = 0;
-    plan->scale_register_count = 0;
-  }
-
   loom_amdgpu_vector_fp8_selection_state_t state;
   state.context = context;
   state.plan = plan;
   state.missing_action_count = loom_amdgpu_vector_fp8_decode_action_count(plan);
   state.software_resources_initialized = false;
 
+  loom_amdgpu_fp8_scale_kind_t scale_kind = LOOM_AMDGPU_FP8_SCALE_IDENTITY;
   if (loom_amdgpu_vector_fp8_plan_has_e8m0_scale(plan)) {
-    const bool selected = loom_amdgpu_vector_fp8_select_e8m0_pk8_actions(
-        &state, plan->result_element_type);
-    if (!selected) {
-      plan->scale_materialization_kind =
-          LOOM_AMDGPU_VECTOR_SCALE_MATERIALIZATION_E8M0_F32;
-      if (plan->result_element_type == LOOM_SCALAR_TYPE_F32) {
-        loom_amdgpu_vector_fp8_select_f32_result_actions(&state);
-      } else {
-        loom_amdgpu_vector_fp8_select_scalef32_packed_actions(&state);
-      }
+    if (loom_amdgpu_vector_fp8_select_e8m0_pk8_actions(
+            &state, plan->result_element_type)) {
+      return;
     }
+    plan->scale_materialization_kind =
+        LOOM_AMDGPU_VECTOR_SCALE_MATERIALIZATION_E8M0_F32;
+    scale_kind = LOOM_AMDGPU_FP8_SCALE_EXPONENT;
   } else if (loom_amdgpu_vector_fp8_plan_has_f32_scale(plan)) {
-    if (plan->result_element_type == LOOM_SCALAR_TYPE_F32) {
-      loom_amdgpu_vector_fp8_select_f32_result_actions(&state);
+    scale_kind = loom_amdgpu_fp8_classify_f32_scale(
+        loom_low_lower_context_fact_table(context), plan->scale_source);
+    if (scale_kind == LOOM_AMDGPU_FP8_SCALE_IDENTITY) {
+      plan->scale_source = LOOM_VALUE_ID_INVALID;
+      plan->scale_format = LOOM_VALUE_FACT_NUMERIC_FORMAT_NONE;
+      plan->scale_group_element_count = 0;
+      plan->scale_count = 0;
+      plan->scale_register_count = 0;
+    }
+  }
+
+  if (plan->result_element_type == LOOM_SCALAR_TYPE_F32) {
+    if (scale_kind == LOOM_AMDGPU_FP8_SCALE_EXPONENT) {
+      loom_amdgpu_vector_fp8_select_scaled_f32_result_actions(&state);
     } else {
-      loom_amdgpu_vector_fp8_select_scalef32_packed_actions(&state);
+      loom_amdgpu_vector_fp8_select_unscaled_f32_result_actions(&state);
     }
+  } else if (scale_kind == LOOM_AMDGPU_FP8_SCALE_EXPONENT) {
+    loom_amdgpu_vector_fp8_select_scalef32_packed_actions(&state);
+  } else if (scale_kind == LOOM_AMDGPU_FP8_SCALE_MULTIPLY) {
+    loom_amdgpu_vector_fp8_select_f32_fallback_packed_actions(&state);
+  } else if (plan->result_element_type == LOOM_SCALAR_TYPE_BF16) {
+    loom_amdgpu_vector_fp8_select_unscaled_bf16_actions(&state);
   } else {
-    switch (plan->result_element_type) {
-      case LOOM_SCALAR_TYPE_F32:
-        loom_amdgpu_vector_fp8_select_f32_result_actions(&state);
-        break;
-      case LOOM_SCALAR_TYPE_BF16:
-        loom_amdgpu_vector_fp8_select_unscaled_bf16_actions(&state);
-        break;
-      case LOOM_SCALAR_TYPE_F16:
-        loom_amdgpu_vector_fp8_select_unscaled_f16_actions(&state);
-        break;
-      default:
-        IREE_ASSERT_UNREACHABLE("supported FP8 vector decode result type");
-        IREE_BUILTIN_UNREACHABLE();
-    }
+    loom_amdgpu_vector_fp8_select_unscaled_f16_actions(&state);
   }
   IREE_ASSERT_EQ(state.missing_action_count, 0u);
 }
