@@ -595,12 +595,9 @@ static iree_status_t loom_boundary_projection_plan_function_signature(
   }
   loom_region_t* body = loom_func_like_body(function);
   if (body) {
-    const loom_region_descriptor_t* body_descriptor =
-        loom_func_like_body_region_descriptor(plan->module, function);
     const uint8_t body_region_index =
         loom_func_like_body_region_index(function);
-    if (!body_descriptor ||
-        body_descriptor->terminator == LOOM_OP_KIND_UNKNOWN ||
+    if (function.vtable->return_terminator == LOOM_OP_KIND_UNKNOWN ||
         function.op->region_count != 1 || body_region_index != 0) {
       // Callable signature projection requires the operation itself to be the
       // one-region callable contract that the replacement path rebuilds. Keep
@@ -611,7 +608,6 @@ static iree_status_t loom_boundary_projection_plan_function_signature(
                                                                  out_function);
       return iree_ok_status();
     }
-    out_function->return_kind = body_descriptor->terminator;
   } else {
     if (function.op->region_count != 0 ||
         (function.vtable->args_operand_field_index == LOOM_OPERAND_INDEX_NONE &&
@@ -629,7 +625,6 @@ static iree_status_t loom_boundary_projection_plan_function_signature(
           (uint16_t)(argument_span.values -
                      loom_op_const_operands(function.op));
     }
-    out_function->return_kind = LOOM_OP_KIND_UNKNOWN;
   }
 
   if (out_function->argument_count != 0) {
@@ -951,9 +946,8 @@ static iree_status_t loom_boundary_projection_collect_op(
   loom_boundary_projection_collect_t* collect = user_data;
 
   if (collect->function->result_signature_changes &&
-      collect->function->return_kind != LOOM_OP_KIND_UNKNOWN &&
-      op->kind == collect->function->return_kind &&
-      op->parent_op == collect->function->function.op) {
+      loom_func_like_op_is_return(collect->plan->module,
+                                  collect->function->function, op)) {
     return loom_boundary_projection_add_return(collect->plan, collect->function,
                                                op);
   }

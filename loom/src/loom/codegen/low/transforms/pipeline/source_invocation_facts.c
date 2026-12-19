@@ -79,7 +79,7 @@ struct loom_low_source_invocation_function_t {
   loom_low_source_invocation_call_t* incoming;
   // Native edges retained by the same call-graph traversal.
   loom_low_source_invocation_native_call_t* native_calls;
-  // Body and EXIT-region returns joined into the result summary.
+  // Direct and nested returns joined into the result summary.
   loom_low_source_invocation_return_t* returns;
   // Result summary in function-result coordinates, owned by boundary facts.
   loom_value_facts_t* results;
@@ -260,53 +260,27 @@ static iree_status_t loom_low_source_invocation_collect_call(
   return iree_ok_status();
 }
 
-static iree_status_t loom_low_source_invocation_collect_return(
-    void* user_data, loom_symbol_id_t function_symbol,
-    const loom_op_t* source) {
-  loom_low_source_invocation_worklist_t* work = user_data;
-  loom_low_source_invocation_function_t* function =
-      &work->functions[function_symbol];
-  loom_low_source_invocation_return_t* exit = NULL;
-  IREE_RETURN_IF_ERROR(
-      iree_arena_allocate(work->arena, sizeof(*exit), (void**)&exit));
-  *exit = (loom_low_source_invocation_return_t){.source = source,
-                                                .next = function->returns};
-  function->returns = exit;
-  return iree_ok_status();
-}
-
-static bool loom_low_source_invocation_is_return(
-    const loom_low_source_invocation_worklist_t* work,
-    const loom_low_source_invocation_function_t* function, const loom_op_t* op,
-    const loom_walk_context_t* context) {
-  if (function->source.op->result_count == 0) {
-    return false;
-  }
-  if (loom_block_const_last_op(context->block) != op) {
-    return false;
-  }
-  const loom_region_descriptor_t* descriptor =
-      loom_func_like_body_region_descriptor(work->module, function->source);
-  return descriptor &&
-         loom_region_descriptor_matches_terminator(descriptor, op->kind) &&
-         loom_func_like_is_return_region(work->module,
-                                         loom_func_like_body(function->source),
-                                         context->region);
-}
-
 static iree_status_t loom_low_source_invocation_collect_operation(
     void* user_data, uint16_t node_index, loom_op_t* op, loom_call_like_t call,
     const loom_walk_context_t* context) {
   (void)call;
+  (void)context;
   loom_low_source_invocation_worklist_t* work = user_data;
   const loom_symbol_id_t function_symbol =
       work->facts->call_graph.nodes[node_index].symbol_id;
   loom_low_source_invocation_function_t* function =
       &work->functions[function_symbol];
-  return loom_low_source_invocation_is_return(work, function, op, context)
-             ? loom_low_source_invocation_collect_return(user_data,
-                                                         function_symbol, op)
-             : iree_ok_status();
+  if (!function->source.op->result_count ||
+      !loom_func_like_op_is_return(work->module, function->source, op)) {
+    return iree_ok_status();
+  }
+  loom_low_source_invocation_return_t* exit = NULL;
+  IREE_RETURN_IF_ERROR(
+      iree_arena_allocate(work->arena, sizeof(*exit), (void**)&exit));
+  *exit = (loom_low_source_invocation_return_t){.source = op,
+                                                .next = function->returns};
+  function->returns = exit;
+  return iree_ok_status();
 }
 
 static iree_status_t loom_low_source_invocation_update_boundary(

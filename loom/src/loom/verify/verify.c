@@ -400,8 +400,9 @@ static iree_status_t loom_verify_region(
   scope->index = region_index;
   if (contract && contract->vtable->func_like) {
     scope->callable = callable_op;
-    scope->return_kind =
-        callable_op ? contract->descriptor->terminator : LOOM_OP_KIND_UNKNOWN;
+    scope->return_kind = callable_op
+                             ? contract->vtable->func_like->return_terminator
+                             : LOOM_OP_KIND_UNKNOWN;
     scope->allows_raise = callable_op != NULL;
     scope->in_template =
         contract->vtable->symbol_kind == LOOM_SYMBOL_TEMPLATE_DEF;

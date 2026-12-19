@@ -1038,7 +1038,7 @@ static iree_status_t loom_ownership_lifetime_transfer_return(
 static iree_status_t loom_ownership_lifetime_transfer_op(
     loom_ownership_lifetime_state_t* state,
     loom_ownership_lifetime_state_bits_t bits, const loom_op_t* op) {
-  if (op->kind == state->summary->body_exit_kind &&
+  if (op->kind == state->summary->function.vtable->return_terminator &&
       op->parent_block->parent_region == state->body) {
     return loom_ownership_lifetime_transfer_return(state, bits, op);
   }

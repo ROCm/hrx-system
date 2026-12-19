@@ -638,12 +638,6 @@ static void loom_low_lower_source_query_scope_initialize(
   };
   loom_low_lower_context_scope_diagnostics(&scope->context);
   scope->context.fact_table = options->fact_table;
-  const loom_region_descriptor_t* source_body_descriptor =
-      loom_func_like_body_region_descriptor(module, source_function);
-  if (source_body_descriptor != NULL) {
-    scope->context.lowering->source_callable_exit_kind =
-        source_body_descriptor->terminator;
-  }
   iree_arena_initialize(module->arena.block_pool,
                         &scope->context.analysis_arena);
   loom_storage_access_scope_initialize(module, &scope->context.analysis_arena,

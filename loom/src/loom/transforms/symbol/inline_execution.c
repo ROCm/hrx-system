@@ -222,8 +222,7 @@ static iree_status_t loom_inline_execute_entry(
   IREE_RETURN_IF_ERROR(loom_inline_low_products(state, entry, &clone_observer));
   switch (entry->action) {
     case LOOM_INLINE_PLAN_ACTION_CLONE: {
-      const bool body_is_linear =
-          loom_callable_body_is_linear(state->module, entry->callee);
+      const bool body_is_linear = loom_callable_body_is_linear(entry->callee);
       const loom_callable_build_branch_fn_t build_branch =
           loom_call_like_kind(entry->call) == LOOM_CALL_LIKE_KIND_LOW_INTERNAL
               ? loom_low_br_build
@@ -237,8 +236,7 @@ static iree_status_t loom_inline_execute_entry(
       return iree_ok_status();
     }
     case LOOM_INLINE_PLAN_ACTION_TRANSFER: {
-      const bool body_is_linear =
-          loom_callable_body_is_linear(state->module, entry->callee);
+      const bool body_is_linear = loom_callable_body_is_linear(entry->callee);
       const bool use_linear_move = body_is_linear && transfer_availability;
       loom_function_version_t* version =
           loom_target_function_version_snapshot_handle_at(
@@ -452,7 +450,7 @@ static void loom_inline_enqueue_ready_entry(
     loom_inline_execution_entry_t* execution_entries, uint32_t entry_index,
     loom_inline_ready_entries_t* ready) {
   const loom_inline_plan_entry_t* entry = &state->entries[entry_index];
-  if (loom_callable_body_is_linear(state->module, entry->callee)) {
+  if (loom_callable_body_is_linear(entry->callee)) {
     execution_entries[ready->linear_count++].linear_ready_entry = entry_index;
   } else if (entry->action == LOOM_INLINE_PLAN_ACTION_CLONE) {
     execution_entries[entry_index].next_clone_entry = ready->first_clone;
@@ -733,7 +731,7 @@ iree_status_t loom_inline_execute_plan(loom_inline_callables_plan_t* state) {
     loom_inline_plan_entry_t* entry = &state->entries[entry_index];
     const bool body_is_linear =
         entry->action == LOOM_INLINE_PLAN_ACTION_TRANSFER &&
-        loom_callable_body_is_linear(state->module, entry->callee);
+        loom_callable_body_is_linear(entry->callee);
     if (body_is_linear && !transfer_availability_valid &&
         !cfg_topology_changed) {
       status = loom_availability_analysis_initialize(

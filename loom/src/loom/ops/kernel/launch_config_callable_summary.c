@@ -294,8 +294,7 @@ static iree_status_t loom_kernel_launch_config_callable_classify_op(
   (void)context;
   *out_result = LOOM_WALK_CONTINUE;
   loom_kernel_launch_config_callable_build_t* build = user_data;
-  if (loom_func_like_op_is_body_exit(build->cache->module, build->function,
-                                     op)) {
+  if (loom_func_like_op_is_return(build->cache->module, build->function, op)) {
     IREE_RETURN_IF_ERROR(
         loom_kernel_launch_config_callable_append_exit(build, op));
   }

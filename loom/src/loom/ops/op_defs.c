@@ -580,31 +580,6 @@ const loom_region_descriptor_t* loom_func_like_body_region_descriptor(
                                           body_region_index);
 }
 
-bool loom_func_like_is_return_region(const loom_module_t* module,
-                                     const loom_region_t* body,
-                                     const loom_region_t* region) {
-  if (region == body) {
-    return true;
-  }
-  const loom_region_descriptor_t* descriptor =
-      loom_region_descriptor(module, region);
-  return descriptor &&
-         iree_any_bit_set(descriptor->flags, LOOM_REGION_ALLOWS_RETURN);
-}
-
-bool loom_func_like_op_is_body_exit(const loom_module_t* module,
-                                    loom_func_like_t func,
-                                    const loom_op_t* op) {
-  if (op == NULL || op->parent_block == NULL ||
-      op->parent_block->parent_region != loom_func_like_body(func)) {
-    return false;
-  }
-  const loom_region_descriptor_t* descriptor =
-      loom_func_like_body_region_descriptor(module, func);
-  return descriptor != NULL && descriptor->terminator != LOOM_OP_KIND_UNKNOWN &&
-         op->kind == descriptor->terminator;
-}
-
 uint8_t loom_func_like_body_region_index(loom_func_like_t func) {
   if (!func.vtable) {
     return LOOM_REGION_INDEX_NONE;

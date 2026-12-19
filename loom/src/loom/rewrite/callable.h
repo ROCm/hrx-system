@@ -67,8 +67,7 @@ typedef iree_status_t (*loom_callable_build_branch_fn_t)(
 // Returns true when |callee| has one body block ending in its declared return
 // operation. This is the topology-preserving fast path used by clone and
 // consuming inlining; a one-block body ending in a CFG branch is not linear.
-bool loom_callable_body_is_linear(const loom_module_t* module,
-                                  loom_func_like_t callee);
+bool loom_callable_body_is_linear(loom_func_like_t callee);
 
 // Returns true when |call_op|'s containing region admits a CFG splice.
 //

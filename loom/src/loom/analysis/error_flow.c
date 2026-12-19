@@ -85,10 +85,8 @@ static iree_status_t loom_error_admit(void* user_data, uint16_t node_index,
       discovery->arena, node_index, node_index + 1,
       sizeof(*discovery->flow->functions), &discovery->capacity,
       (void**)&discovery->flow->functions));
-  const loom_region_descriptor_t* body = loom_func_like_body_region_descriptor(
-      discovery->flow->graph.module, function);
   discovery->flow->functions[node_index] = (loom_error_function_t){
-      .return_kind = body ? body->terminator : LOOM_OP_KIND_UNKNOWN,
+      .return_kind = function.vtable->return_terminator,
   };
   return iree_ok_status();
 }
@@ -143,7 +141,8 @@ static iree_status_t loom_error_collect(void* user_data, uint16_t node_index,
     };
     flow->scopes = scope;
     discovery->clause = &scope->body;
-  } else if (clause && op->kind == flow->functions[node_index].return_kind) {
+  } else if (clause && op->kind == flow->functions[node_index].return_kind &&
+             loom_region_allows_return(module, context->region)) {
     loom_error_record_return(clause);
   } else if (loom_call_like_isa(call)) {
     const loom_symbol_id_t callee = loom_call_like_callee(call).symbol_id;

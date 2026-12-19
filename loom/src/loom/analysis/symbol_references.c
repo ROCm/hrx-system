@@ -12,8 +12,6 @@
 #include "loom/ir/context.h"
 #include "loom/ir/module.h"
 #include "loom/ir/structural_hash.h"
-#include "loom/ops/func/ops.h"
-#include "loom/ops/low/ops.h"
 #include "loom/ops/op_defs.h"
 #include "loom/ops/pipeline/ops.h"
 #include "loom/ops/scf/ops.h"
@@ -87,7 +85,7 @@ typedef struct loom_symbol_reference_builder_t {
   uint32_t template_provider_count;
   // Symbols with contextual operations inheriting the symbol's target.
   uint64_t* contextual_symbols;
-  // Symbols directly owning func.exit operations.
+  // Symbols owning nested returns or conditional exits.
   uint64_t* callable_exit_symbols;
 } loom_symbol_reference_builder_t;
 
@@ -593,12 +591,35 @@ static iree_status_t loom_symbol_reference_append_execution_scope(
 static iree_status_t loom_symbol_reference_visit_region(
     loom_symbol_reference_builder_t* builder,
     loom_symbol_reference_source_scope_t source_scope,
-    const loom_region_t* region) {
+    const loom_region_t* region,
+    const loom_region_descriptor_t* region_descriptor) {
+  // A conditional exit may omit its body. An ordered clause only exits the
+  // callable if a block actually returns instead of yielding or raising.
+  loom_op_kind_t return_kind = LOOM_OP_KIND_UNKNOWN;
+  if (region_descriptor &&
+      iree_any_bit_set(region_descriptor->flags, LOOM_REGION_ALLOWS_RETURN) &&
+      source_scope.symbol_id != LOOM_SYMBOL_ID_INVALID) {
+    if (region_descriptor->execution == LOOM_REGION_EXECUTION_EXIT) {
+      IREE_RETURN_IF_ERROR(loom_symbol_reference_builder_set_symbol_bit(
+          builder, source_scope.symbol_id, &builder->callable_exit_symbols));
+    } else if (region) {
+      loom_op_t* owner =
+          builder->module->symbols.entries[source_scope.symbol_id].defining_op;
+      loom_func_like_t function = loom_func_like_cast(builder->module, owner);
+      if (loom_func_like_isa(function)) {
+        return_kind = function.vtable->return_terminator;
+      }
+    }
+  }
   if (!region) {
     return iree_ok_status();
   }
   const loom_block_t* block = NULL;
   loom_region_for_each_block(region, block) {
+    if (return_kind && block->last_op && block->last_op->kind == return_kind) {
+      IREE_RETURN_IF_ERROR(loom_symbol_reference_builder_set_symbol_bit(
+          builder, source_scope.symbol_id, &builder->callable_exit_symbols));
+    }
     IREE_RETURN_IF_ERROR(loom_symbol_reference_visit_block_arg_types(
         builder, source_scope, block));
     loom_symbol_reference_source_scope_t block_source_scope = source_scope;
@@ -627,15 +648,6 @@ static iree_status_t loom_symbol_reference_visit_region(
         IREE_RETURN_IF_ERROR(loom_symbol_reference_builder_set_symbol_bit(
             builder, nested_source_scope.symbol_id,
             &builder->contextual_symbols));
-      }
-      const bool scoped_return =
-          loom_func_return_isa(op) && loom_scf_try_isa(op->parent_op);
-      if ((scoped_return || loom_func_exit_isa(op) ||
-           loom_low_func_exit_isa(op)) &&
-          nested_source_scope.symbol_id != LOOM_SYMBOL_ID_INVALID) {
-        IREE_RETURN_IF_ERROR(loom_symbol_reference_builder_set_symbol_bit(
-            builder, nested_source_scope.symbol_id,
-            &builder->callable_exit_symbols));
       }
       if (loom_template_apply_isa(op)) {
         IREE_RETURN_IF_ERROR(loom_symbol_reference_append_template_demand(
@@ -700,7 +712,7 @@ static iree_status_t loom_symbol_reference_visit_region(
               &child_source_scope.execution_scope));
         }
         IREE_RETURN_IF_ERROR(loom_symbol_reference_visit_region(
-            builder, child_source_scope, regions[i]));
+            builder, child_source_scope, regions[i], descriptor));
       }
     }
   }
@@ -822,8 +834,8 @@ iree_status_t loom_symbol_reference_table_build_observed(
   const loom_symbol_reference_source_scope_t module_scope = {
       .symbol_id = LOOM_SYMBOL_ID_INVALID,
   };
-  iree_status_t status =
-      loom_symbol_reference_visit_region(&builder, module_scope, module->body);
+  iree_status_t status = loom_symbol_reference_visit_region(
+      &builder, module_scope, module->body, NULL);
   if (iree_status_is_ok(status)) {
     status = loom_symbol_reference_visit_module_encodings(&builder);
   }

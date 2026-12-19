@@ -1110,18 +1110,31 @@ loom_region_t* loom_func_like_body(loom_func_like_t func);
 const loom_region_descriptor_t* loom_func_like_body_region_descriptor(
     const loom_module_t* module, loom_func_like_t func);
 
-// Within a callable, identifies regions where its return kind transfers the
-// callable result tuple. Some of these regions may instead yield a local tuple
-// or raise. The actual terminator kind selects the destination.
-bool loom_func_like_is_return_region(const loom_module_t* module,
-                                     const loom_region_t* body,
-                                     const loom_region_t* region);
+// Whether the region can return to an enclosing callable. A protected body
+// may also yield locally or raise. Its terminator kind selects the destination.
+static inline bool loom_region_allows_return(const loom_module_t* module,
+                                             const loom_region_t* region) {
+  const loom_region_descriptor_t* descriptor =
+      loom_region_descriptor(module, region);
+  return descriptor &&
+         iree_any_bit_set(descriptor->flags, LOOM_REGION_ALLOWS_RETURN);
+}
 
-// Returns true when |op| is the declared terminator kind in a block directly
-// owned by |func|'s body. A callable exit's complete operand list is the
-// function result tuple. This excludes every nested exit.
-bool loom_func_like_op_is_body_exit(const loom_module_t* module,
-                                    loom_func_like_t func, const loom_op_t* op);
+// Within |func|, recognizes its result-bearing terminator in the body and in
+// nested regions that admit returns. A configuration or local yield can use
+// the very same kind. Match the kind first so ordinary ops need no lookup.
+static inline bool loom_func_like_op_is_return(const loom_module_t* module,
+                                               loom_func_like_t func,
+                                               const loom_op_t* op) {
+  if (op->kind != func.vtable->return_terminator) {
+    return false;
+  }
+  const loom_region_t* region = op->parent_block->parent_region;
+  if (region->parent_op == func.op) {
+    return region->parent_index == func.vtable->body_region_index;
+  }
+  return loom_region_allows_return(module, region);
+}
 
 // Returns the body region index, or LOOM_REGION_INDEX_NONE for bodyless ops or
 // invalid func-like references.

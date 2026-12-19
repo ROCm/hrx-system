@@ -381,7 +381,7 @@ static iree_status_t loom_kernel_shape_visit(void* user_data, loom_op_t* op,
   }
   const loom_kernel_shape_function_t* function =
       &builder->functions[builder->current_symbol];
-  if (loom_func_like_op_is_body_exit(builder->module, function->function, op)) {
+  if (loom_func_like_op_is_return(builder->module, function->function, op)) {
     for (uint16_t i = 0; i < op->operand_count; ++i) {
       uint32_t operand;
       IREE_RETURN_IF_ERROR(

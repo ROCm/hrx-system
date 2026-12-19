@@ -41,9 +41,7 @@ iree_status_t loom_cfg_converge_returns(
     const loom_value_fact_cfg_region_t* facts, bool* out_changed) {
   *out_changed = false;
   const loom_cfg_graph_t* graph = &facts->graph;
-  const loom_region_descriptor_t* body_descriptor =
-      loom_func_like_body_region_descriptor(rewriter->module, function);
-  const loom_op_kind_t return_kind = body_descriptor->terminator;
+  const loom_op_kind_t return_kind = function.vtable->return_terminator;
   loom_op_t* first_return = NULL;
   iree_host_size_t return_count = 0;
   bool divergent = false;

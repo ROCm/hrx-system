@@ -1648,9 +1648,6 @@ iree_status_t loom_low_lower_plan_function(
           },
       .arena = arena,
   };
-  const loom_region_descriptor_t* source_body_descriptor =
-      loom_func_like_body_region_descriptor(module, source_function);
-  plan->frame.source_callable_exit_kind = source_body_descriptor->terminator;
   loom_low_lower_context_t context = {
       .module = module,
       .source_function = source_function,

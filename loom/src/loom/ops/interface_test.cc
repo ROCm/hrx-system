@@ -225,10 +225,11 @@ TEST_F(InterfaceTest, FuncLikeCastReturnsValidForFunc) {
       loom_func_like_body_region_descriptor(module_, func_like);
   ASSERT_NE(body_descriptor, nullptr);
   EXPECT_EQ(body_descriptor->terminator, LOOM_OP_TEST_YIELD);
+  EXPECT_EQ(func_like.vtable->return_terminator, body_descriptor->terminator);
   EXPECT_EQ(loom_func_like_repr_contract(func_like), LOOM_STRING_ID_INVALID);
 }
 
-TEST_F(InterfaceTest, FuncLikeBodyExitRequiresDirectBodyTerminator) {
+TEST_F(InterfaceTest, LocalYieldDoesNotReturnFromCallable) {
   loom_op_t* nested_region_op = nullptr;
   IREE_ASSERT_OK(loom_test_isolated_region_build(
       &builder_, /*result_types=*/nullptr, /*result_count=*/0,
@@ -247,11 +248,10 @@ TEST_F(InterfaceTest, FuncLikeBodyExitRequiresDirectBodyTerminator) {
                                        /*values_count=*/0,
                                        LOOM_LOCATION_UNKNOWN, &body_yield));
 
+  EXPECT_FALSE(loom_func_like_op_is_return(module_, func_like_, nested_yield));
+  EXPECT_TRUE(loom_func_like_op_is_return(module_, func_like_, body_yield));
   EXPECT_FALSE(
-      loom_func_like_op_is_body_exit(module_, func_like_, nested_yield));
-  EXPECT_TRUE(loom_func_like_op_is_body_exit(module_, func_like_, body_yield));
-  EXPECT_FALSE(
-      loom_func_like_op_is_body_exit(module_, func_like_, nested_region_op));
+      loom_func_like_op_is_return(module_, func_like_, nested_region_op));
 }
 
 TEST_F(InterfaceTest, FuncLikeCastReturnsNullForNonFunc) {

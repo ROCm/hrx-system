@@ -128,8 +128,6 @@ struct loom_boundary_projection_function_t {
   const loom_value_id_t* results;
   // Original result count.
   uint16_t result_count;
-  // Terminator kind returning from the body, or UNKNOWN when bodyless.
-  loom_op_kind_t return_kind;
   // Expanded argument count.
   uint16_t final_argument_count;
   // Expanded result count.

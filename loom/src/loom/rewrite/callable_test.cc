@@ -414,8 +414,8 @@ TEST_F(CallableInlineTest, EmptyBodyIsNotLinear) {
       loom_parameterized_attr_array_empty(), nullptr, 0, LOOM_LOCATION_UNKNOWN,
       &callee_op));
 
-  EXPECT_FALSE(loom_callable_body_is_linear(
-      module_, loom_func_like_cast(module_, callee_op)));
+  EXPECT_FALSE(
+      loom_callable_body_is_linear(loom_func_like_cast(module_, callee_op)));
 }
 
 TEST_F(CallableInlineTest, AppendsLexicallyClosedCfgSplice) {
@@ -425,7 +425,7 @@ TEST_F(CallableInlineTest, AppendsLexicallyClosedCfgSplice) {
   loom_func_like_t callee = loom_func_like_cast(module_, callee_op);
   loom_block_t* callee_block =
       loom_region_entry_block(loom_func_like_body(callee));
-  EXPECT_FALSE(loom_callable_body_is_linear(module_, callee));
+  EXPECT_FALSE(loom_callable_body_is_linear(callee));
 
   loom_op_t* caller_op = nullptr;
   IREE_ASSERT_OK(loom_func_def_build(

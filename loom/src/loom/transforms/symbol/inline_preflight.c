@@ -127,9 +127,7 @@ loom_inline_blocker_t loom_inline_preflight_site(
     return LOOM_INLINE_BLOCKER_RECURSIVE_BODY;
   }
 
-  const loom_region_descriptor_t* body_descriptor =
-      loom_func_like_body_region_descriptor(module, entry->callee);
-  if (!body_descriptor || body_descriptor->terminator == LOOM_OP_KIND_UNKNOWN) {
+  if (entry->callee.vtable->return_terminator == LOOM_OP_KIND_UNKNOWN) {
     return LOOM_INLINE_BLOCKER_CALLEE_BODY_INVALID_TERMINATOR;
   }
 
