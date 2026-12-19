@@ -85,3 +85,21 @@ func.def target(@target) @dynamic_insert(%a: vector<4xf32>, %b: vector<4xf32>, %
   %41 = scf.select %24, %40, %c : vector<2xf32>
   func.return %29, %35, %41, %position : vector<4xf32>, vector<4xf32>, vector<2xf32>, index
 }
+
+// ====
+// RUN: with-checks compile-report target-legalize{mode=eager}
+
+// The three packet adds and their join consume the captured inputs directly.
+// The creation count includes temporary slices even if they later fold away.
+test.target<native_vectors> @target
+
+func.def target(@target) @nested_packets(%a: vector<4xf32>, %b: vector<4xf32>, %c: vector<4xf32>) -> (f32) {
+  %pair = vector.concat<0> %a, %b : vector<4xf32>, vector<4xf32> -> vector<8xf32>
+  %all = vector.concat<0> %pair, %c : vector<8xf32>, vector<4xf32> -> vector<12xf32>
+  %sum = vector.addf %all, %all : vector<12xf32>
+  %lane = vector.extract %sum[5] : vector<12xf32> -> f32
+  func.return %lane : f32
+}
+
+// ----
+CHECK: COMPILE-REPORT: target_legalization[*] * source_op=vector.addf * action=rewritten * created_ops=4 *

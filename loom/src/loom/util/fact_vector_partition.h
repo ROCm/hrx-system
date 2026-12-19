@@ -46,8 +46,8 @@ typedef uint8_t loom_value_fact_vector_partition_flags_t;
 
 // Exact component tuple and regular packet snapshot retained by the
 // fact table. The two views may use different component widths: reductions
-// consume exact leaves while packet materialization consumes the coarsest
-// regular authored tuple available at the producer.
+// consume exact leaves while a snapshot preserves the producer's coarsest
+// regular grouping.
 typedef struct loom_value_fact_vector_partition_t {
   // Scalar and vector components in logical lane order.
   const loom_value_fact_vector_partition_component_t* components;
@@ -83,6 +83,23 @@ static inline bool loom_value_fact_vector_partition_has_uniform_components(
   return partition.count != 0 && partition.regular_lane_count != 0 &&
          partition.lane_count ==
              (uint64_t)partition.count * partition.regular_lane_count;
+}
+
+// Uses the exact vector leaves as the snapshot when one leaf contains the
+// entire slice. A window spanning leaves keeps the producer's wider groups.
+// Both views borrow the original components, including a shorter last packet.
+static inline loom_value_fact_vector_partition_t
+loom_value_fact_vector_partition_for_slice(
+    loom_value_fact_vector_partition_t partition, uint32_t lane_offset,
+    uint32_t lane_count) {
+  const uint32_t width = partition.regular_lane_count;
+  if (width && width < partition.snapshot_lane_count && lane_count <= width &&
+      lane_offset % width <= width - lane_count) {
+    partition.snapshot_components = partition.components;
+    partition.snapshot_count = partition.count;
+    partition.snapshot_lane_count = width;
+  }
+  return partition;
 }
 
 // Returns reusable component scratch with room for |count| entries. The

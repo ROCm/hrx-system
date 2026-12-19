@@ -271,8 +271,10 @@ static iree_status_t loom_vector_component_external_packet(
   // Consume whole packets by their producer's logical lane index. A
   // component cut can group several smaller packets into one native input.
   const loom_value_fact_vector_partition_t partition =
-      loom_value_fact_table_query_vector_partition(plan->context->fact_table,
-                                                   external->linear_source);
+      loom_value_fact_vector_partition_for_slice(
+          loom_value_fact_table_query_vector_partition(
+              plan->context->fact_table, external->linear_source),
+          lane_offset, lane_count);
   const uint32_t width = partition.snapshot_lane_count;
   if (width && lane_offset % width == 0 &&
       (lane_count % width == 0 ||

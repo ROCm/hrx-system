@@ -101,6 +101,8 @@ iree_status_t loom_vector_packet_materialize_partition_slice(
     loom_type_t result_type, uint32_t piece_limit, loom_location_id_t location,
     loom_value_id_t* out_result) {
   const uint32_t lane_count = loom_type_dim_static_size_at(result_type, 0);
+  partition = loom_value_fact_vector_partition_for_slice(partition, lane_offset,
+                                                         lane_count);
   loom_vector_packet_window_t window = {0};
   if (partition.snapshot_lane_count) {
     window.component = partition.snapshot_components +
