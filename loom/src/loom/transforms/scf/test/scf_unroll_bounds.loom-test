@@ -144,10 +144,8 @@ func.def @dynamic_recurrence_nonunit_step(%payload: buffer, %base: offset, %end0
   %end = index.assume %end0 [range(%end0, 0, 17)] : index
   %view = buffer.view %payload[%base] : buffer -> view<17x4xi32>
   %16 = index.constant 6 : index
-  %17 = index.constant 0 : index
-  %19 = index.max %end, %17 : index
   %20 = index.constant 2 : index
-  %21 = index.add %19, %20 : index
+  %21 = index.add %end, %20 : index
   %22 = index.constant 3 : index
   %23 = index.div %21, %22 : index
   %48 = index.constant 1 : index

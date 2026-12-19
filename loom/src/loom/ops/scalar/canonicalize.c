@@ -447,23 +447,6 @@ static bool loom_scalar_match_wrapping_bias(
          loom_scalar_match_commutative_constant(rewriter, op, out_bias);
 }
 
-static bool loom_scalar_signed_integer_extremes(loom_type_t type,
-                                                int64_t* out_minimum,
-                                                int64_t* out_maximum) {
-  int32_t bitwidth = loom_scalar_type_bitwidth(loom_type_element_type(type));
-  if (bitwidth <= 1 || bitwidth > 64) {
-    return false;
-  }
-  if (bitwidth == 64) {
-    *out_minimum = INT64_MIN;
-    *out_maximum = INT64_MAX;
-    return true;
-  }
-  *out_minimum = -(((int64_t)1) << (bitwidth - 1));
-  *out_maximum = (((int64_t)1) << (bitwidth - 1)) - 1;
-  return true;
-}
-
 static bool loom_scalar_unsigned_integer_maximum(loom_type_t type,
                                                  int64_t* out_maximum) {
   int32_t bitwidth = loom_scalar_type_bitwidth(loom_type_element_type(type));
@@ -1196,111 +1179,43 @@ iree_status_t loom_scalar_absi_canonicalize(loom_op_t* op,
   return iree_ok_status();
 }
 
-static iree_status_t loom_scalar_signed_minmax_canonicalize(
-    loom_op_t* op, loom_rewriter_t* rewriter, loom_value_id_t lhs,
-    loom_value_id_t rhs, bool is_minimum) {
-  if (lhs == rhs) {
-    return loom_scalar_replace_single_result_with_value(op, rewriter, lhs);
+static iree_status_t loom_scalar_integer_extremum_canonicalize(
+    loom_op_t* op, loom_rewriter_t* rewriter, loom_combining_kind_t kind) {
+  const loom_type_t type = loom_scalar_single_result_type(rewriter, op);
+  const loom_value_id_t replacement =
+      loom_integer_extremum_forwarded_value(op, rewriter, type, kind);
+  if (replacement != LOOM_VALUE_ID_INVALID) {
+    return loom_scalar_replace_single_result_with_value(op, rewriter,
+                                                        replacement);
   }
-  if (loom_scalar_type_is_i1(loom_scalar_single_result_type(rewriter, op))) {
-    return loom_scalar_canonicalize_i1_arithmetic(
-        op, rewriter,
-        is_minimum ? LOOM_COMBINING_KIND_MINSI : LOOM_COMBINING_KIND_MAXSI);
-  }
-
-  int64_t minimum = 0;
-  int64_t maximum = 0;
-  if (!loom_scalar_signed_integer_extremes(
-          loom_scalar_single_result_type(rewriter, op), &minimum, &maximum)) {
-    return iree_ok_status();
-  }
-
-  int64_t lhs_value = 0;
-  if (loom_scalar_query_exact_i64(rewriter, lhs, &lhs_value)) {
-    if (lhs_value == (is_minimum ? minimum : maximum)) {
-      return loom_scalar_replace_single_result_with_value(op, rewriter, lhs);
-    }
-    if (lhs_value == (is_minimum ? maximum : minimum)) {
-      return loom_scalar_replace_single_result_with_value(op, rewriter, rhs);
-    }
-  }
-  int64_t rhs_value = 0;
-  if (loom_scalar_query_exact_i64(rewriter, rhs, &rhs_value)) {
-    if (rhs_value == (is_minimum ? minimum : maximum)) {
-      return loom_scalar_replace_single_result_with_value(op, rewriter, rhs);
-    }
-    if (rhs_value == (is_minimum ? maximum : minimum)) {
-      return loom_scalar_replace_single_result_with_value(op, rewriter, lhs);
-    }
+  if (loom_scalar_type_is_i1(type)) {
+    return loom_scalar_canonicalize_i1_arithmetic(op, rewriter, kind);
   }
   return iree_ok_status();
 }
 
 iree_status_t loom_scalar_minsi_canonicalize(loom_op_t* op,
                                              loom_rewriter_t* rewriter) {
-  return loom_scalar_signed_minmax_canonicalize(
-      op, rewriter, loom_scalar_minsi_lhs(op), loom_scalar_minsi_rhs(op),
-      /*is_minimum=*/true);
+  return loom_scalar_integer_extremum_canonicalize(op, rewriter,
+                                                   LOOM_COMBINING_KIND_MINSI);
 }
 
 iree_status_t loom_scalar_maxsi_canonicalize(loom_op_t* op,
                                              loom_rewriter_t* rewriter) {
-  return loom_scalar_signed_minmax_canonicalize(
-      op, rewriter, loom_scalar_maxsi_lhs(op), loom_scalar_maxsi_rhs(op),
-      /*is_minimum=*/false);
-}
-
-static iree_status_t loom_scalar_unsigned_minmax_canonicalize(
-    loom_op_t* op, loom_rewriter_t* rewriter, loom_value_id_t lhs,
-    loom_value_id_t rhs, bool is_minimum) {
-  if (lhs == rhs) {
-    return loom_scalar_replace_single_result_with_value(op, rewriter, lhs);
-  }
-
-  const loom_type_t type = loom_scalar_single_result_type(rewriter, op);
-  if (loom_scalar_type_is_i1(type)) {
-    return loom_scalar_canonicalize_i1_arithmetic(
-        op, rewriter,
-        is_minimum ? LOOM_COMBINING_KIND_MINUI : LOOM_COMBINING_KIND_MAXUI);
-  }
-
-  int64_t lhs_value = 0;
-  if (loom_scalar_query_exact_i64(rewriter, lhs, &lhs_value)) {
-    if (lhs_value == 0) {
-      return loom_scalar_replace_single_result_with_value(
-          op, rewriter, is_minimum ? lhs : rhs);
-    }
-    if (loom_scalar_integer_value_is_all_ones(type, lhs_value)) {
-      return loom_scalar_replace_single_result_with_value(
-          op, rewriter, is_minimum ? rhs : lhs);
-    }
-  }
-  int64_t rhs_value = 0;
-  if (loom_scalar_query_exact_i64(rewriter, rhs, &rhs_value)) {
-    if (rhs_value == 0) {
-      return loom_scalar_replace_single_result_with_value(
-          op, rewriter, is_minimum ? rhs : lhs);
-    }
-    if (loom_scalar_integer_value_is_all_ones(type, rhs_value)) {
-      return loom_scalar_replace_single_result_with_value(
-          op, rewriter, is_minimum ? lhs : rhs);
-    }
-  }
-  return iree_ok_status();
+  return loom_scalar_integer_extremum_canonicalize(op, rewriter,
+                                                   LOOM_COMBINING_KIND_MAXSI);
 }
 
 iree_status_t loom_scalar_minui_canonicalize(loom_op_t* op,
                                              loom_rewriter_t* rewriter) {
-  return loom_scalar_unsigned_minmax_canonicalize(
-      op, rewriter, loom_scalar_minui_lhs(op), loom_scalar_minui_rhs(op),
-      /*is_minimum=*/true);
+  return loom_scalar_integer_extremum_canonicalize(op, rewriter,
+                                                   LOOM_COMBINING_KIND_MINUI);
 }
 
 iree_status_t loom_scalar_maxui_canonicalize(loom_op_t* op,
                                              loom_rewriter_t* rewriter) {
-  return loom_scalar_unsigned_minmax_canonicalize(
-      op, rewriter, loom_scalar_maxui_lhs(op), loom_scalar_maxui_rhs(op),
-      /*is_minimum=*/false);
+  return loom_scalar_integer_extremum_canonicalize(op, rewriter,
+                                                   LOOM_COMBINING_KIND_MAXUI);
 }
 
 iree_status_t loom_scalar_fmai_canonicalize(loom_op_t* op,

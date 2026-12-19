@@ -2010,3 +2010,21 @@ func.def @address_cast_roundtrips_that_change_values(%signed: index, %unsigned: 
   %unsigned_word_restored = index.cast %unsigned_word_bits : i32 to offset
   func.return %signed_bit_restored, %signed_byte_restored, %signed_half_restored, %signed_word_restored, %unsigned_bit_restored, %unsigned_byte_restored, %unsigned_half_restored, %unsigned_word_restored : index, index, index, index, offset, offset, offset, offset
 }
+
+// ====
+
+// A tie at the shared endpoint can forward either operand.
+func.def @touching_extrema(%x: index, %y: index) -> (index, index) {
+  %left = index.assume %x [range(%x, 0, 128)] : index
+  %right = index.assume %y [range(%y, 128, 255)] : index
+  %minimum = index.min %right, %left : index
+  %maximum = index.max %left, %right : index
+  func.return %minimum, %maximum : index, index
+}
+
+// ----
+func.def @touching_extrema(%x: index, %y: index) -> (index, index) {
+  %left = index.assume %x [range(%x, 0, 128)] : index
+  %right = index.assume %y [range(%y, 128, 255)] : index
+  func.return %left, %right : index, index
+}

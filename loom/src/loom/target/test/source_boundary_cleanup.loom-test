@@ -101,9 +101,8 @@ test.target<low_core> @target
 
 func.def noinline @decrement(%value: i32) -> (i32) {
   %minimum = scalar.constant 0 : i32
-  %nonnegative = scalar.maxsi %value, %minimum : i32
   %11 = scalar.constant -1 : i32
-  %difference = scalar.addi %nonnegative, %11 : i32
+  %difference = scalar.addi %value, %11 : i32
   %result = scalar.maxsi %difference, %minimum : i32
   func.return %result : i32
 }

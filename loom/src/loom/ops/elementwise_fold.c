@@ -167,6 +167,65 @@ iree_status_t loom_select_combine_integer_extremum(loom_op_t* op,
   return iree_ok_status();
 }
 
+// Uniform and small static vectors already publish a common interval. An
+// iota retains its base and step and needs a bound on the number of lanes.
+static loom_value_facts_t loom_integer_element_facts(
+    const loom_rewriter_t* rewriter, loom_value_id_t value, loom_type_t type) {
+  loom_value_facts_t facts = loom_rewriter_value_facts(rewriter, value);
+  if (loom_type_is_vector(type) &&
+      facts.extension_id != LOOM_VALUE_FACT_EXTENSION_ID_NONE) {
+    loom_value_fact_vector_iota_t iota;
+    int64_t lower = 0;
+    int64_t upper = 0;
+    if (loom_value_facts_query_vector_iota(&rewriter->fact_table->context,
+                                           facts, &iota) &&
+        loom_value_fact_vector_iota_bounds(
+            iota,
+            loom_value_fact_table_maximum_element_count(rewriter->fact_table,
+                                                        type),
+            &lower, &upper)) {
+      return loom_value_facts_make(lower, upper, 1);
+    }
+  }
+  // Even an unknown operand is bounded by its integer carrier.
+  const int32_t width = loom_scalar_type_bitwidth(loom_type_element_type(type));
+  return loom_value_facts_fit_signed_bit_count(facts, width)
+             ? facts
+             : loom_value_facts_wrap_integer(facts, width);
+}
+
+loom_value_id_t loom_integer_extremum_forwarded_value(
+    const loom_op_t* op, const loom_rewriter_t* rewriter, loom_type_t type,
+    loom_combining_kind_t kind) {
+  const loom_value_id_t* operands = loom_op_const_operands(op);
+  if (operands[0] == operands[1]) {
+    return operands[0];
+  }
+  const loom_scalar_type_t element = loom_type_element_type(type);
+  const loom_value_facts_t lhs =
+      loom_integer_element_facts(rewriter, operands[0], type);
+  const loom_value_facts_t rhs =
+      loom_integer_element_facts(rewriter, operands[1], type);
+  const bool unsigned_order =
+      kind == LOOM_COMBINING_KIND_MINUI || kind == LOOM_COMBINING_KIND_MAXUI;
+  const bool minimum =
+      kind == LOOM_COMBINING_KIND_MINSI || kind == LOOM_COMBINING_KIND_MINUI;
+  // Both lhs <= rhs and lhs < rhs select the same minimum on ties. One
+  // predicate can be constant when the other varies at a shared endpoint.
+  const uint8_t inclusive = unsigned_order ? LOOM_SCALAR_CMPI_PREDICATE_ULE
+                                           : LOOM_SCALAR_CMPI_PREDICATE_SLE;
+  const uint8_t strict = unsigned_order ? LOOM_SCALAR_CMPI_PREDICATE_ULT
+                                        : LOOM_SCALAR_CMPI_PREDICATE_SLT;
+  bool lhs_first = false;
+  if (!loom_scalar_cmpi_result_from_facts(element, inclusive, &lhs, &rhs,
+                                          &lhs_first) &&
+      !loom_scalar_cmpi_result_from_facts(element, strict, &lhs, &rhs,
+                                          &lhs_first)) {
+    return LOOM_VALUE_ID_INVALID;
+  }
+  return lhs_first == minimum ? operands[0] : operands[1];
+}
+
 loom_value_id_t loom_select_forwarded_value(const loom_op_t* op,
                                             const loom_rewriter_t* rewriter) {
   const bool vector = loom_vector_select_isa(op);
