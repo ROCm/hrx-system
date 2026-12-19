@@ -400,6 +400,39 @@ class DeferredTLSFPoolTest : public TLSFPoolConcurrencyTest {
   DeferredBackingPool* parent_ = nullptr;
 };
 
+TEST_F(DeferredTLSFPoolTest, SynchronousGrowthJoinsFailureAndRetry) {
+  iree_hal_pool_reservation_t anchor;
+  IREE_ASSERT_OK(Acquire(64, &anchor));
+  parent_->defer = true;
+  std::thread native([&] {
+    parent_->WaitForAcquisition();
+    CheckExistingCapacity(4032);
+    parent_->FailOne();
+    parent_->WaitForAcquisition();
+    parent_->CompleteOne();
+  });
+
+  const auto request = Request(8192);
+  iree_hal_pool_reservation_t reservation = {};
+  iree_hal_pool_acquire_info_t info = {};
+  iree_hal_pool_acquire_result_t result = IREE_HAL_POOL_ACQUIRE_OVER_BUDGET;
+  auto acquire = [&] {
+    return iree_hal_pool_acquire_reservations_sync(
+        pool_, 1, &request, nullptr, IREE_HAL_POOL_RESERVE_FLAG_NONE,
+        &reservation, &info, &result);
+  };
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_RESOURCE_EXHAUSTED, acquire());
+  EXPECT_EQ(result, IREE_HAL_POOL_ACQUIRE_OVER_BUDGET);
+  EXPECT_EQ(reservation.block_handle, 0u);
+  iree_status_t status = acquire();
+  native.join();
+  IREE_ASSERT_OK(status);
+  EXPECT_EQ(result, IREE_HAL_POOL_ACQUIRE_OK_FRESH);
+  CheckReservationContents(8192, reservation);
+  iree_hal_pool_release_reservations(pool_, 1, &reservation, nullptr);
+  iree_hal_pool_release_reservations(pool_, 1, &anchor, nullptr);
+}
+
 TEST_F(DeferredTLSFPoolTest, RetainsPrefixAcrossRegularAndDedicatedGrowth) {
   iree_hal_pool_reservation_t anchor;
   IREE_ASSERT_OK(Acquire(64, &anchor));

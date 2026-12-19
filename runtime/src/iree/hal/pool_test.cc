@@ -294,6 +294,16 @@ TEST_F(PoolFrontierWaitTest, CapacityCompletionAndRejectedCaptureAreDistinct) {
   EXPECT_EQ(completion_count, 1);
   EXPECT_EQ(memcmp(&reservation, &original, sizeof(reservation)), 0);
   EXPECT_EQ(memcmp(&info, &original_info, sizeof(info)), 0);
+
+  iree_hal_pool_acquire_result_t result = IREE_HAL_POOL_ACQUIRE_OVER_BUDGET;
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_INVALID_ARGUMENT,
+      iree_hal_pool_acquire_reservations_sync(
+          pool_, 1, &invalid_request, nullptr, IREE_HAL_POOL_RESERVE_FLAG_NONE,
+          &reservation, &info, &result));
+  EXPECT_EQ(result, IREE_HAL_POOL_ACQUIRE_OVER_BUDGET);
+  EXPECT_EQ(memcmp(&reservation, &original, sizeof(reservation)), 0);
+  EXPECT_EQ(memcmp(&info, &original_info, sizeof(info)), 0);
   iree_hal_pool_release_reservations(pool_, 1, &occupied, nullptr);
 }
 
@@ -356,7 +366,9 @@ TEST_F(PoolFrontierWaitTest, CapacityWakeThenExactCompletion) {
     allocation_status = Allocate(iree_infinite_timeout(), &buffer_);
     finished.store(true, std::memory_order_release);
   });
-  while (Stats().exhausted_count == 0 &&
+  // The first miss sets up capacity observation. Exhaust the observed retry
+  // too so that the caller has to join a capacity completion before reuse.
+  while (Stats().exhausted_count < 2 &&
          !finished.load(std::memory_order_acquire)) {
     std::this_thread::yield();
   }
