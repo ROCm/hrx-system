@@ -84,16 +84,17 @@ iree_status_t loom_vector_packet_legalize_table_lookup(
     const loom_target_vector_packet_policy_t* policy,
     loom_vector_packet_shape_t shape, bool* out_rewritten);
 
-// Exposes an exclusive fixed window at a deferred load when a consumer
-// cannot stage it or rebuilding the window would exceed the static budget.
+// Exposes fixed windows at a deferred load when the complete read or a
+// projection exceeds the static budget. A register-only consumer can also
+// take an exclusive window directly.
 iree_status_t loom_vector_packet_project_deferred_load(
     loom_target_legalization_context_t* context, loom_op_t* op,
     bool* out_rewritten);
 
 // Packetizes a dense vector load into target-admitted native widths and
-// concatenates the packets into the original logical vector. When a full
-// split does not fit, a composed transfer can capture the static windows
-// consumed by its users instead. Requiring native memory reserves a bare
+// concatenates the packets into the original logical vector. A composed
+// transfer can capture its users' windows when the full read or its
+// selections exceed the budget. Requiring native memory reserves a bare
 // load for a physical transfer.
 iree_status_t loom_vector_packet_legalize_load(
     loom_target_legalization_context_t* context, loom_op_t* op,

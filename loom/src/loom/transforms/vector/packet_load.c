@@ -14,6 +14,7 @@
 #include "loom/ops/vector/ops.h"
 #include "loom/transforms/vector/packet_legalization.h"
 #include "loom/transforms/vector/packet_materialization.h"
+#include "loom/transforms/vector/packet_window.h"
 #include "loom/util/fact_vector_partition.h"
 
 static iree_status_t loom_vector_packet_exact_memory_load_plan(
@@ -162,6 +163,19 @@ iree_status_t loom_vector_packet_load_plan_allocate(
   return iree_ok_status();
 }
 
+// Fixed windows are all captured at the original read, even when their
+// consumers sit in different blocks. Volatile reads observe the whole value.
+static uint32_t loom_vector_packet_load_window_minimum_width(
+    const loom_module_t* module, const loom_op_t* load) {
+  if (iree_any_bit_set(loom_vector_load_memory_flags(load),
+                       LOOM_MEMORY_ACCESS_FLAG_VOLATILE)) {
+    return 0;
+  }
+  return loom_vector_packet_shared_window_demand(
+             module, loom_vector_load_result(load), /*consumer_block=*/NULL)
+      .minimum_width;
+}
+
 iree_status_t loom_vector_packet_load_plan_select(
     loom_target_legalization_context_t* context, loom_op_t* op,
     const loom_target_vector_packet_policy_t* policy,
@@ -197,6 +211,7 @@ iree_status_t loom_vector_packet_load_plan_select(
     shape.chunk_lane_count = maximum_lane_count;
     shape.chunk_count = (shape.lane_count - 1u) / shape.chunk_lane_count + 1u;
   }
+  const uint32_t preferred_width = shape.chunk_lane_count;
   loom_vector_packet_memory_support_t support;
   IREE_RETURN_IF_ERROR(loom_vector_packet_memory_shape_constrain(
       context, op, policy, footprint.vector_type, &shape, &support));
@@ -208,12 +223,26 @@ iree_status_t loom_vector_packet_load_plan_select(
     return iree_ok_status();
   }
 
-  return loom_vector_packet_load_plan_allocate(
+  // A producer can fit while rebuilding one of its consumers cannot.
+  // Keep a register-only snapshot intact whenever an exact plan exists.
+  const uint32_t minimum_width =
+      require_native_memory || maximum_lane_count
+          ? 0
+          : loom_vector_packet_load_window_minimum_width(context->module, op);
+  if (minimum_width > preferred_width &&
+      loom_vector_packet_private_staging_allowed(policy)) {
+    return iree_ok_status();
+  }
+  IREE_RETURN_IF_ERROR(loom_vector_packet_load_plan_allocate(
       context, op, policy, footprint.vector_type, &out_selection->memory,
       &shape,
       maximum_lane_count ? LOOM_VECTOR_PACKET_LOAD_COMPONENT
                          : LOOM_VECTOR_PACKET_LOAD_MEMORY,
-      &out_selection->plan);
+      &out_selection->plan));
+  if (!minimum_width) {
+    out_selection->memory.address.view = LOOM_VALUE_ID_INVALID;
+  }
+  return iree_ok_status();
 }
 
 // Advances the shared origin for a packet, residual lane, or canonical slice.
@@ -310,70 +339,6 @@ static loom_op_t* loom_vector_packet_load_window(
   return slice;
 }
 
-iree_status_t loom_vector_packet_project_deferred_load(
-    loom_target_legalization_context_t* context, loom_op_t* op,
-    bool* out_rewritten) {
-  *out_rewritten = false;
-  loom_op_t* slice = loom_vector_packet_load_window(context, op);
-  if (!slice) {
-    return iree_ok_status();
-  }
-  // A deferred window can require a read and selection per packet plus
-  // the tuple joining them. Exposing a small input early can turn a
-  // register snapshot into a private copy and loop. Keep that choice with
-  // the consumer while the snapshot fits. Without staging the consumer
-  // needs to see the actual input width to preserve it in registers.
-  const loom_target_vector_packet_policy_t* policy =
-      context->vector_packet_policy;
-  if (loom_vector_packet_private_staging_allowed(policy)) {
-    const loom_type_t type = loom_module_value_type(
-        context->module, loom_vector_slice_result(slice));
-    loom_vector_packet_shape_t shape;
-    if (!loom_vector_packet_shape_from_type(context, policy, type, &shape) ||
-        shape.chunk_count <= (LOOM_VECTOR_PACKET_STATIC_OP_LIMIT - 1u) / 2u) {
-      return iree_ok_status();
-    }
-  }
-  return loom_vector_memory_project_load(context->rewriter, op, slice,
-                                         out_rewritten);
-}
-
-// A shared snapshot need not join packets that its users immediately split
-// apart. Charge every window, including any overlap, against the footprint
-// of the original read. Other consumers still need the whole value.
-static bool loom_vector_packet_load_can_capture_windows(
-    const loom_module_t* module, const loom_op_t* load) {
-  const loom_value_id_t source = loom_vector_load_result(load);
-  const loom_value_t* value = loom_module_value(module, source);
-  if (value->use_count < 2 ||
-      iree_any_bit_set(loom_vector_load_memory_flags(load),
-                       LOOM_MEMORY_ACCESS_FLAG_VOLATILE) ||
-      loom_value_has_attribute_uses(value) ||
-      loom_module_value_has_type_uses(module, source)) {
-    return false;
-  }
-  int64_t remaining = loom_type_dim_static_size_at(value->type, 0);
-  const loom_use_t* use = NULL;
-  loom_value_for_each_use(value, use) {
-    const loom_op_t* slice = loom_use_user_op(*use);
-    if (!loom_vector_slice_isa(slice) ||
-        loom_vector_slice_offsets(slice).count != 0) {
-      return false;
-    }
-    const loom_type_t type =
-        loom_module_value_type(module, loom_vector_slice_result(slice));
-    if (loom_type_dim_is_dynamic_at(type, 0)) {
-      return false;
-    }
-    const int64_t width = loom_type_dim_static_size_at(type, 0);
-    if (!width || width > remaining) {
-      return false;
-    }
-    remaining -= width;
-  }
-  return true;
-}
-
 // Selection proved that the origin can advance through the entire rank-one
 // read. All offsets are fixed, so even windows used after an aliasing write
 // or inside a nested region can be read at the original observation point.
@@ -381,9 +346,6 @@ IREE_ATTRIBUTE_COLD static iree_status_t
 loom_vector_packet_capture_load_windows(
     loom_rewriter_t* rewriter, loom_op_t* load,
     const loom_vector_packet_memory_t* memory, bool* out_rewritten) {
-  if (!loom_vector_packet_load_can_capture_windows(rewriter->module, load)) {
-    return iree_ok_status();
-  }
   loom_builder_t* builder = &rewriter->builder;
   loom_builder_set_before(builder, load);
   const loom_value_id_t source = loom_vector_load_result(load);
@@ -408,6 +370,58 @@ loom_vector_packet_capture_load_windows(
   IREE_RETURN_IF_ERROR(loom_rewriter_erase(rewriter, load));
   *out_rewritten = true;
   return iree_ok_status();
+}
+
+iree_status_t loom_vector_packet_project_deferred_load(
+    loom_target_legalization_context_t* context, loom_op_t* op,
+    bool* out_rewritten) {
+  *out_rewritten = false;
+  loom_op_t* slice = loom_vector_packet_load_window(context, op);
+  const loom_target_vector_packet_policy_t* policy =
+      context->vector_packet_policy;
+  if (!slice) {
+    const loom_value_t* value =
+        loom_module_value(context->module, loom_vector_load_result(op));
+    loom_vector_packet_shape_t shape;
+    if (!loom_vector_packet_private_staging_allowed(policy) ||
+        value->use_count < 2 ||
+        !loom_vector_slice_isa(loom_use_user_op(loom_value_uses(value)[0])) ||
+        !loom_vector_packet_shape_from_type(context, policy, value->type,
+                                            &shape) ||
+        shape.chunk_count < LOOM_VECTOR_PACKET_STATIC_OP_LIMIT / 2u ||
+        loom_vector_packet_load_window_minimum_width(context->module, op) <=
+            shape.chunk_lane_count) {
+      return iree_ok_status();
+    }
+    loom_vector_memory_footprint_t footprint;
+    loom_vector_packet_memory_t memory;
+    if (!loom_vector_memory_footprint_describe(
+            loom_vector_packet_fact_context(context), context->module, op,
+            &footprint) ||
+        footprint.kind != LOOM_VECTOR_MEMORY_FOOTPRINT_DENSE ||
+        !loom_vector_packet_memory_select(context->module, op, &footprint,
+                                          shape.lane_count, &memory)) {
+      return iree_ok_status();
+    }
+    return loom_vector_packet_capture_load_windows(context->rewriter, op,
+                                                   &memory, out_rewritten);
+  }
+  // A deferred window can require a read and selection per packet plus
+  // the tuple joining them. Exposing a small input early can turn a
+  // register snapshot into a private copy and loop. Keep that choice with
+  // the consumer while the snapshot fits. Without staging the consumer
+  // needs to see the actual input width to preserve it in registers.
+  if (loom_vector_packet_private_staging_allowed(policy)) {
+    const loom_type_t type = loom_module_value_type(
+        context->module, loom_vector_slice_result(slice));
+    loom_vector_packet_shape_t shape;
+    if (!loom_vector_packet_shape_from_type(context, policy, type, &shape) ||
+        shape.chunk_count <= (LOOM_VECTOR_PACKET_STATIC_OP_LIMIT - 1u) / 2u) {
+      return iree_ok_status();
+    }
+  }
+  return loom_vector_memory_project_load(context->rewriter, op, slice,
+                                         out_rewritten);
 }
 
 iree_status_t loom_vector_packet_legalize_load(
@@ -455,8 +469,7 @@ iree_status_t loom_vector_packet_legalize_load(
     }
   }
   if (!plan) {
-    if (!require_native_memory &&
-        selection.memory.address.view != LOOM_VALUE_ID_INVALID) {
+    if (selection.memory.address.view != LOOM_VALUE_ID_INVALID) {
       return loom_vector_packet_capture_load_windows(
           context->rewriter, op, &selection.memory, out_rewritten);
     }

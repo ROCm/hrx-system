@@ -214,6 +214,93 @@ check.scenario @exchange_windows_values {
   check.return
 }
 
+// Both operands name the same snapshot. Its prefix is overwritten before the
+// second slice, so only the arithmetic can move to that slice.
+func.def @exchange_sums(%data: buffer) {
+  %base = index.constant 0 : offset
+  %view = buffer.view %data[%base] : buffer -> view<256xi32>
+  %words = vector.load %view[0] : view<256xi32> -> vector<256xi32>
+  %sum = vector.addi %words, %words : vector<256xi32>
+  %suffix = vector.slice %sum[128] : vector<256xi32> -> vector<128xi32>
+  vector.store %suffix, %view[0] : vector<128xi32>, view<256xi32>
+  %prefix = vector.slice %sum[0] : vector<256xi32> -> vector<128xi32>
+  vector.store %prefix, %view[128] : vector<128xi32>, view<256xi32>
+  func.return
+}
+
+func.def @exchange_sums_oracle(%data: buffer) {
+  %base = index.constant 0 : offset
+  %view = buffer.view %data[%base] : buffer -> view<256xi32>
+  %c0 = index.constant 0 : index
+  %c1 = index.constant 1 : index
+  %half = index.constant 128 : index
+  scf.for %first = [%c0 to %half step %c1] {
+    %last = index.add %first, %half : index
+    %left = view.load %view[%first] : view<256xi32> -> i32
+    %right = view.load %view[%last] : view<256xi32> -> i32
+    %left_sum = scalar.addi %left, %left : i32
+    %right_sum = scalar.addi %right, %right : i32
+    view.store %left_sum, %view[%last] : i32, view<256xi32>
+    view.store %right_sum, %view[%first] : i32, view<256xi32>
+  }
+  func.return
+}
+
+check.scenario @exchange_sums_values {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %data = check.generate.iota offset(-128) step(1) : tensor<256xi32>
+    check.compare<@exchange_sums, @exchange_sums_oracle>(%data) : (tensor<256xi32>) -> () {
+      check.expect.bitwise actual(%data) expected(%data) : tensor<256xi32>
+    }
+  }
+  check.return
+}
+
+// Storing the trailing bytes first overwrites words in the leading window.
+// The incomplete final packet must also preserve the three untouched bytes.
+func.def @compact_windows(%data: buffer) {
+  %base = index.constant 0 : offset
+  %words = buffer.view %data[%base] : buffer -> view<256xi32>
+  %bytes = buffer.view %data[%base] : buffer -> view<256xi8>
+  %input = vector.load %words[0] : view<256xi32> -> vector<253xi32>
+  %packed = vector.trunci %input : vector<253xi32> to vector<253xi8>
+  %mask = vector.splati 3 : vector<253xi8>
+  %result = vector.xori %packed, %mask : vector<253xi8>
+  %suffix = vector.slice %result[126] : vector<253xi8> -> vector<127xi8>
+  vector.store %suffix, %bytes[126] : vector<127xi8>, view<256xi8>
+  %prefix = vector.slice %result[0] : vector<253xi8> -> vector<126xi8>
+  vector.store %prefix, %bytes[0] : vector<126xi8>, view<256xi8>
+  func.return
+}
+
+// Forward scalar stores only touch words the oracle has already read.
+func.def @compact_windows_oracle(%data: buffer) {
+  %base = index.constant 0 : offset
+  %words = buffer.view %data[%base] : buffer -> view<256xi32>
+  %bytes = buffer.view %data[%base] : buffer -> view<256xi8>
+  %c0 = index.constant 0 : index
+  %c1 = index.constant 1 : index
+  %end = index.constant 253 : index
+  %mask = scalar.constant 3 : i8
+  scf.for %i = [%c0 to %end step %c1] {
+    %input = view.load %words[%i] : view<256xi32> -> i32
+    %packed = scalar.trunci %input : i32 to i8
+    %result = scalar.xori %packed, %mask : i8
+    view.store %result, %bytes[%i] : i8, view<256xi8>
+  }
+  func.return
+}
+
+check.scenario @compact_windows_values {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %data = check.generate.iota offset(-977) step(7) : tensor<256xi32>
+    check.compare<@compact_windows, @compact_windows_oracle>(%data) : (tensor<256xi32>) -> () {
+      check.expect.bitwise actual(%data) expected(%data) : tensor<256xi32>
+    }
+  }
+  check.return
+}
+
 // Concatenation joins partial register payloads without retaining their padding.
 func.def @partial_concat_values(%input: buffer, %output: buffer) {
   %base = index.constant 0 : offset

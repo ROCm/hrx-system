@@ -44,17 +44,17 @@ typedef struct loom_vector_packet_load_plan_t {
 } loom_vector_packet_load_plan_t;
 
 typedef struct loom_vector_packet_load_selection_t {
-  // Dense rank-one source with representable packet origins and cache hints.
-  // The address view is invalid when the source cannot be partitioned.
+  // Source reserved for fixed windows when there is no whole-load plan.
+  // An invalid address view then means neither expansion was selected.
   loom_vector_packet_memory_t memory;
-  // Complete expansion, or NULL if there is no bounded plan.
+  // Complete expansion, or NULL if it was not selected.
   loom_vector_packet_load_plan_t* plan;
 } loom_vector_packet_load_selection_t;
 
 // Selects a load expansion no wider than |maximum_lane_count|. Zero retains
 // the ordinary target-selected width. With |require_native_memory|, the load
-// must have a target transfer for its full packets. An admitted address
-// remains available even when the complete snapshot exceeds the budget.
+// must have a target transfer for its full packets. Otherwise the address
+// may be reserved for fixed windows observed at the original read.
 // All target and fact queries finish before this returns. No IR is changed.
 iree_status_t loom_vector_packet_load_plan_select(
     loom_target_legalization_context_t* context, loom_op_t* source_op,

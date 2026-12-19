@@ -94,6 +94,22 @@ iree_status_t loom_aie_legalize_vector_memory(
       can_expand && loom_type_rank(type) == 1 &&
       (uint64_t)loom_type_dim_static_size_at(type, 0) * bits >
           policy->maximum_indexed_bit_count;
+  // A decomposable consumer can stream an exclusive input too wide for a
+  // source carrier. Keep it intact until the consumer selects its packets.
+  if (!store && !shaped && !can_expand &&
+      context->mode == LOOM_TARGET_LEGALIZATION_MODE_EAGER &&
+      loom_vector_packet_private_staging_allowed(policy) &&
+      !iree_any_bit_set(loom_vector_load_memory_flags(op),
+                        LOOM_MEMORY_ACCESS_FLAG_VOLATILE)) {
+    const loom_use_t* use = loom_value_single_use(
+        loom_module_value(context->module, loom_vector_load_result(op)));
+    if (use && iree_any_bit_set(loom_op_effective_traits(
+                                    context->module, loom_use_user_op(*use)),
+                                LOOM_TRAIT_DECOMPOSABLE)) {
+      out_result->action = LOOM_TARGET_LEGALIZER_ACTION_DEFER;
+      return iree_ok_status();
+    }
+  }
   bool rewritten = false;
   if (shaped && can_expand) {
     IREE_RETURN_IF_ERROR(

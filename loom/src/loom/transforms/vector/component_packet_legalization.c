@@ -281,6 +281,65 @@ static bool loom_vector_component_origin_requires_packets(
   return false;
 }
 
+// A narrow result may still require many wide input packets. Retain the
+// limiting width in definition order while the input edges are available.
+IREE_ATTRIBUTE_COLD static void loom_vector_component_classify_window_widths(
+    const loom_vector_component_plan_t* plan,
+    loom_vector_component_record_t* record, const loom_value_t* result) {
+  const loom_module_t* module = plan->context->module;
+  const loom_target_vector_packet_policy_t* policy =
+      plan->context->vector_packet_policy;
+  const loom_op_t* op = record->op;
+  const loom_type_t result_type = result->type;
+  uint32_t result_lanes;
+  if (loom_type_rank(result_type) != 1 || result_type.encoding_id ||
+      op->tied_result_count ||
+      !iree_all_bits_set(
+          loom_op_effective_traits(module, op),
+          LOOM_TRAIT_PURE | LOOM_TRAIT_ELEMENTWISE | LOOM_TRAIT_DECOMPOSABLE) ||
+      !loom_vector_packet_maximum_chunk_lane_count(policy, result_type,
+                                                   &result_lanes)) {
+    return;
+  }
+  uint32_t lanes = result_lanes;
+  bool shared_conversion = false;
+  for (uint16_t i = 0; i < op->operand_count; ++i) {
+    const loom_type_t type =
+        loom_module_value_type(module, loom_op_const_operands(op)[i]);
+    if (!loom_type_is_vector(type)) {
+      continue;
+    }
+    if (loom_type_rank(type) != 1 || type.encoding_id) {
+      return;
+    }
+    const bool same_element =
+        loom_type_element_type(type) == loom_type_element_type(result_type);
+    shared_conversion =
+        !same_element && op->operand_count == 1 && result->use_count > 1;
+    const uint32_t producer =
+        loom_vector_component_direct_producer_record(plan, record, i);
+    if (producer != LOOM_VECTOR_COMPONENT_INDEX_INVALID &&
+        plan->records[producer].window_packet_lanes) {
+      lanes = iree_min(lanes, plan->records[producer].window_packet_lanes);
+    } else if (!same_element) {
+      uint32_t input_lanes;
+      if (!loom_vector_packet_maximum_chunk_lane_count(policy, type,
+                                                       &input_lanes)) {
+        return;
+      }
+      lanes = iree_min(lanes, input_lanes);
+    }
+  }
+  // A read and a selection per packet plus the join fit directly for
+  // every window of a smaller expression.
+  if (record->lane_count >
+      lanes * ((LOOM_VECTOR_PACKET_STATIC_OP_LIMIT - 1u) / 2u)) {
+    record->window_packet_lanes = (uint16_t)lanes;
+    record->result_packet_lanes = (uint16_t)result_lanes;
+    record->shared_conversion = shared_conversion;
+  }
+}
+
 static iree_status_t loom_vector_component_classify_op(
     loom_vector_component_plan_t* plan, loom_op_t* op) {
   uint32_t lane_count = 0;
@@ -327,6 +386,12 @@ static iree_status_t loom_vector_component_classify_op(
                            plan->context, op)));
   if (record->demanded) {
     ++plan->demanded_record_count;
+    if (lane_count >= LOOM_VECTOR_PACKET_STATIC_OP_LIMIT / 2u &&
+        !record->blocked &&
+        loom_vector_packet_private_staging_allowed(
+            plan->context->vector_packet_policy)) {
+      loom_vector_component_classify_window_widths(plan, record, result_value);
+    }
   }
 
   const loom_value_ordinal_t result_ordinal =
@@ -341,8 +406,8 @@ static iree_status_t loom_vector_component_classify_op(
 // terminal. Inheriting the identity in reverse dominance order distinguishes
 // repeated operands and reconverging paths from independent consumers. Only
 // a shape alias passes the exact stored value back to its producer.
-static void loom_vector_component_classify_packet_terminal_ownership(
-    loom_vector_component_plan_t* plan) {
+static iree_status_t loom_vector_component_prepare_terminals(
+    loom_vector_component_plan_t* plan, uint32_t* out_rewritten_op_count) {
   for (uint32_t record_index = plan->record_count; record_index > 0;
        --record_index) {
     loom_vector_component_record_t* record = &plan->records[record_index - 1u];
@@ -352,6 +417,15 @@ static void loom_vector_component_classify_packet_terminal_ownership(
     const loom_value_id_t result = loom_op_const_results(record->op)[0];
     const loom_value_t* result_value =
         loom_module_value(plan->context->module, result);
+    // A projection exposes its producers' windows in the same walk.
+    if (record->window_packet_lanes &&
+        (record->compact_requested || result_value->use_count > 1)) {
+      IREE_RETURN_IF_ERROR(loom_vector_component_plan_windows(
+          plan, record_index - 1u, out_rewritten_op_count));
+    }
+    if (*out_rewritten_op_count) {
+      continue;
+    }
     uint32_t terminal = 0;
     const loom_use_t* use = NULL;
     loom_value_for_each_use(result_value, use) {
@@ -399,6 +473,7 @@ static void loom_vector_component_classify_packet_terminal_ownership(
     }
     record->packet_terminal = terminal;
   }
+  return iree_ok_status();
 }
 
 static uint32_t loom_vector_component_operand_root(
@@ -1153,7 +1228,7 @@ static void loom_vector_component_form(loom_vector_component_plan_t* plan) {
         loom_vector_packet_has_indexed_lanes(record->op);
     if (price_external_slices && record->store_packet_bits) {
       // A lone native consumer also needs to select its composed input.
-      record->minimum_packet_op_count = 2;
+      record->selects_input = true;
     }
     bool has_producer_root = false;
     bool can_merge = true;
@@ -1187,7 +1262,7 @@ static void loom_vector_component_form(loom_vector_component_plan_t* plan) {
           // Without a memory root plan even a single operator must also
           // select an input per packet. Leave oversized selections intact
           // for the store's streaming or load-capture plan.
-          record->minimum_packet_op_count = 2;
+          record->selects_input = true;
         }
         continue;
       }
@@ -1416,7 +1491,7 @@ static iree_status_t loom_vector_component_select(
       &plan->records[component->last_member_index];
   const uint64_t candidate_bits = loom_vector_component_bounded_candidates(
       policy, component->lane_count,
-      iree_max(component->member_count, last->minimum_packet_op_count),
+      iree_max(component->member_count, 1u + last->selects_input),
       component->candidate_bits);
   if (!candidate_bits) {
     // A native computation that only exceeded the static expansion budget
@@ -1874,7 +1949,11 @@ iree_status_t loom_vector_component_packet_legalize(
       return iree_ok_status();
     }
   }
-  loom_vector_component_classify_packet_terminal_ownership(plan);
+  IREE_RETURN_IF_ERROR(
+      loom_vector_component_prepare_terminals(plan, out_rewritten_op_count));
+  if (*out_rewritten_op_count) {
+    return iree_ok_status();
+  }
   IREE_RETURN_IF_ERROR(loom_vector_component_classify_candidates(
       plan, LOOM_VECTOR_COMPONENT_CANDIDATE_SCOPE_REJECTED_ROOTS));
   if (plan->first_computation_store_index !=
