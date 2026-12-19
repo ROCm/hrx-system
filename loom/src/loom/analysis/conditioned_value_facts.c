@@ -626,7 +626,8 @@ static loom_value_id_t loom_conditioned_value_facts_refine_reference(
       }
     }
   }
-  if (!table->exact_scalar_origins.entries) {
+  if (!loom_value_fact_table_has_column(table,
+                                        LOOM_VALUE_FACT_COLUMN_EXACT_SCALAR)) {
     return representative;
   }
   // The producer retains the transitive origin. Every SSA reference observes

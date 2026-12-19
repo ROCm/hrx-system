@@ -8,36 +8,25 @@
 
 #include "loom/util/fact_table.h"
 
-static loom_value_fact_identity_t* loom_value_fact_identity_lookup(
-    const loom_value_fact_table_t* table, loom_value_id_t value_id) {
-  return loom_value_fact_range_contains(table->identities.range, value_id)
-             ? table->identities.entries[loom_value_fact_range_offset(
-                   table->identities.range, value_id)]
-             : NULL;
-}
-
-static iree_status_t loom_value_fact_identity_ensure_capacity(
-    loom_value_fact_table_t* table, loom_value_id_t value_id) {
-  return loom_value_fact_range_grow(
-      table->arena, value_id, sizeof(*table->identities.entries), NULL,
-      &table->identities.range, (void**)&table->identities.entries);
+// Called only after observing a live publication.
+static void loom_value_fact_identity_forget(loom_value_fact_table_t* table,
+                                            loom_value_id_t value_id) {
+  loom_value_fact_identity_t** entries = loom_value_fact_table_find_column(
+      table, value_id, LOOM_VALUE_FACT_COLUMN_IDENTITY);
+  entries[value_id & LOOM_VALUE_FACT_SEGMENT_MASK] = NULL;
 }
 
 static iree_status_t loom_value_fact_identity_allocate(
     loom_value_fact_table_t* table, loom_value_id_t value_id,
     loom_value_fact_identity_t** out_identity) {
-  IREE_RETURN_IF_ERROR(
-      loom_value_fact_identity_ensure_capacity(table, value_id));
+  loom_value_fact_identity_t** entries = NULL;
+  IREE_RETURN_IF_ERROR(loom_value_fact_table_acquire_column(
+      table, value_id, LOOM_VALUE_FACT_COLUMN_IDENTITY, (void**)&entries));
   loom_value_fact_identity_t* identity = NULL;
   IREE_RETURN_IF_ERROR(iree_arena_allocate(
       table->transient_arena, sizeof(*identity), (void**)&identity));
-  *identity = (loom_value_fact_identity_t){
-      .next = table->identities.nodes,
-      .representative = value_id,
-  };
-  table->identities.nodes = identity;
-  table->identities.entries[loom_value_fact_range_offset(
-      table->identities.range, value_id)] = identity;
+  *identity = (loom_value_fact_identity_t){.representative = value_id};
+  entries[value_id & LOOM_VALUE_FACT_SEGMENT_MASK] = identity;
   *out_identity = identity;
   return iree_ok_status();
 }
@@ -78,8 +67,9 @@ iree_status_t loom_value_fact_table_define_identity(
   if (canonical == value_id) {
     return iree_ok_status();
   }
-  IREE_RETURN_IF_ERROR(
-      loom_value_fact_identity_ensure_capacity(table, value_id));
+  loom_value_fact_identity_t** entries = NULL;
+  IREE_RETURN_IF_ERROR(loom_value_fact_table_acquire_column(
+      table, value_id, LOOM_VALUE_FACT_COLUMN_IDENTITY, (void**)&entries));
   loom_value_fact_identity_t* source =
       loom_value_fact_identity_lookup(table, canonical);
   if (!source || loom_value_fact_identity_root(source)->representative ==
@@ -87,9 +77,9 @@ iree_status_t loom_value_fact_table_define_identity(
     IREE_RETURN_IF_ERROR(
         loom_value_fact_identity_allocate(table, canonical, &source));
   }
-  loom_value_fact_identity_t* previous =
-      table->identities.entries[loom_value_fact_range_offset(
-          table->identities.range, value_id)];
+  loom_value_fact_identity_t** slot =
+      &entries[value_id & LOOM_VALUE_FACT_SEGMENT_MASK];
+  loom_value_fact_identity_t* previous = *slot;
   // Compare publication tokens, not their current union roots. Replacement
   // changes the representative immediately, but deferred inference still needs
   // to report that an old publication has followed the replacement source.
@@ -103,8 +93,7 @@ iree_status_t loom_value_fact_table_define_identity(
           root, loom_value_fact_identity_root(source), canonical);
     }
   }
-  table->identities.entries[loom_value_fact_range_offset(
-      table->identities.range, value_id)] = source;
+  *slot = source;
   loom_value_fact_table_publish_change(table, value_id);
   if (inout_changed) {
     *inout_changed = true;
@@ -140,8 +129,7 @@ iree_status_t loom_value_fact_table_replace_identity_value(
   // Replacing uses does not redefine or erase the old SSA value. Existing
   // aliases keep the redirected token; subsequently created aliases of the old
   // value acquire a fresh token describing its still-independent definition.
-  table->identities.entries[loom_value_fact_range_offset(
-      table->identities.range, old_value)] = NULL;
+  loom_value_fact_identity_forget(table, old_value);
   return iree_ok_status();
 }
 
@@ -156,8 +144,7 @@ void loom_value_fact_table_erase_identity_value(loom_value_fact_table_t* table,
   if (root->representative == value_id) {
     root->representative = LOOM_VALUE_ID_INVALID;
   }
-  table->identities.entries[loom_value_fact_range_offset(
-      table->identities.range, value_id)] = NULL;
+  loom_value_fact_identity_forget(table, value_id);
 }
 
 void loom_value_fact_table_undefine_identity(loom_value_fact_table_t* table,
@@ -166,34 +153,7 @@ void loom_value_fact_table_undefine_identity(loom_value_fact_table_t* table,
       loom_value_fact_identity_lookup(table, value_id);
   if (identity &&
       loom_value_fact_identity_root(identity)->representative != value_id) {
-    table->identities.entries[loom_value_fact_range_offset(
-        table->identities.range, value_id)] = NULL;
+    loom_value_fact_identity_forget(table, value_id);
     loom_value_fact_table_publish_change(table, value_id);
   }
-}
-
-void loom_value_fact_table_clear_identities(loom_value_fact_table_t* table) {
-  if (!table->identities.range.capacity) {
-    return;
-  }
-  loom_value_fact_scope_iterator_t iterator;
-  loom_value_fact_table_scope_begin(table, &iterator);
-  for (loom_value_id_t value_id = loom_value_fact_scope_next(&iterator);
-       value_id != LOOM_VALUE_ID_INVALID;
-       value_id = loom_value_fact_scope_next(&iterator)) {
-    if (loom_value_fact_range_contains(table->identities.range, value_id)) {
-      table->identities.entries[loom_value_fact_range_offset(
-          table->identities.range, value_id)] = NULL;
-    }
-  }
-  for (loom_value_fact_identity_t* node = table->identities.nodes; node;
-       node = node->next) {
-    // Sources need not have numeric entries in this scope. Non-root nodes keep
-    // their prior representative IDs, covering detached publications as well.
-    if (node->representative != LOOM_VALUE_ID_INVALID) {
-      table->identities.entries[loom_value_fact_range_offset(
-          table->identities.range, node->representative)] = NULL;
-    }
-  }
-  table->identities.nodes = NULL;
 }

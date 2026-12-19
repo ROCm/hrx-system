@@ -739,7 +739,8 @@ TEST_F(FactTableComputeTest, TracksManagedHandleSelectionUntilScopeClear) {
 }
 
 TEST_F(FactTableComputeTest, IdentityOnlyMutationReportsChangedFacts) {
-  EXPECT_EQ(table_.identities.entries, nullptr);
+  EXPECT_FALSE(loom_value_fact_table_has_column(
+      &table_, LOOM_VALUE_FACT_COLUMN_IDENTITY));
   EXPECT_EQ(loom_value_fact_table_query_identity(&table_, inputs_[0]),
             inputs_[0]);
   EXPECT_EQ(loom_value_fact_table_query_identity(nullptr, inputs_[0]),
@@ -1078,16 +1079,13 @@ TEST_F(FactTableComputeTest, IdentityCloneUndefineAndScopeReuse) {
   EXPECT_TRUE(changed);
   EXPECT_EQ(loom_value_fact_table_query_identity(&table_, result), inputs_[0]);
 
-  const auto* storage = table_.identities.entries;
   loom_value_fact_table_clear_scope(&table_);
-  EXPECT_EQ(table_.identities.entries, storage);
   EXPECT_EQ(loom_value_fact_table_query_identity(&table_, result), result);
   EXPECT_FALSE(loom_value_fact_table_values_equal(&table_, result, inputs_[0]));
   EXPECT_TRUE(loom_value_fact_table_values_equal(&clone, result, inputs_[0]));
   EXPECT_EQ(loom_value_fact_table_query_identity(&clone, result), inputs_[0]);
   IREE_ASSERT_OK(loom_op_set_operand(module_, alias, 0, inputs_[1]));
   IREE_ASSERT_OK(loom_value_fact_table_compute_op(&table_, module_, alias));
-  EXPECT_EQ(table_.identities.entries, storage);
   EXPECT_EQ(loom_value_fact_table_query_identity(&table_, result), inputs_[1]);
   EXPECT_TRUE(loom_value_fact_table_values_equal(&table_, result, inputs_[1]));
   EXPECT_FALSE(loom_value_fact_table_values_equal(&table_, result, inputs_[0]));
@@ -1108,7 +1106,8 @@ TEST_F(FactTableComputeTest, NumericEqualityDoesNotCreateSSAIdentity) {
             loom_value_fact_table_query_identity(&table_, second_result));
   EXPECT_TRUE(
       loom_value_fact_table_values_equal(&table_, first_result, second_result));
-  EXPECT_EQ(table_.identities.entries, nullptr);
+  EXPECT_FALSE(loom_value_fact_table_has_column(
+      &table_, LOOM_VALUE_FACT_COLUMN_IDENTITY));
 }
 
 TEST_F(FactTableComputeTest, DependentResultsPublishOnlyFinalChanges) {

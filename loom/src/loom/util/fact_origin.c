@@ -22,17 +22,6 @@ struct loom_value_fact_exact_lane_origin_entry_t {
 static_assert(sizeof(loom_value_fact_exact_lane_origin_entry_t) == 16,
               "exact lane origin entries must remain compact");
 
-static iree_status_t loom_value_fact_table_ensure_uniform_origin_capacity(
-    loom_value_fact_table_t* table, loom_value_id_t value_id) {
-  const loom_value_fact_uniform_element_origin_t empty_entry =
-      (loom_value_fact_uniform_element_origin_t){LOOM_VALUE_ID_INVALID,
-                                                 LOOM_VALUE_ID_INVALID};
-  return loom_value_fact_range_grow(
-      table->arena, value_id, sizeof(*table->uniform_element_origins.entries),
-      &empty_entry, &table->uniform_element_origins.range,
-      (void**)&table->uniform_element_origins.entries);
-}
-
 static loom_value_fact_static_lane_origin_t
 loom_value_fact_static_lane_origin_invalid(void) {
   return (loom_value_fact_static_lane_origin_t){
@@ -62,53 +51,6 @@ loom_value_fact_uniform_scale_origin_invalid(void) {
   };
 }
 
-static iree_status_t loom_value_fact_table_ensure_static_lane_origin_capacity(
-    loom_value_fact_table_t* table, loom_value_id_t value_id) {
-  const loom_value_fact_static_lane_origin_t empty_entry =
-      loom_value_fact_static_lane_origin_invalid();
-  return loom_value_fact_range_grow(
-      table->arena, value_id, sizeof(*table->static_lane_origins.entries),
-      &empty_entry, &table->static_lane_origins.range,
-      (void**)&table->static_lane_origins.entries);
-}
-
-static iree_status_t loom_value_fact_table_ensure_uniform_scale_origin_capacity(
-    loom_value_fact_table_t* table, loom_value_id_t value_id) {
-  const loom_value_fact_uniform_scale_origin_t empty_entry =
-      loom_value_fact_uniform_scale_origin_invalid();
-  return loom_value_fact_range_grow(
-      table->arena, value_id, sizeof(*table->uniform_scale_origins.entries),
-      &empty_entry, &table->uniform_scale_origins.range,
-      (void**)&table->uniform_scale_origins.entries);
-}
-
-static iree_status_t
-loom_value_fact_table_ensure_contextual_query_origin_capacity(
-    loom_value_fact_table_t* table, loom_value_id_t value_id) {
-  return loom_value_fact_range_grow(
-      table->arena, value_id, sizeof(*table->contextual_query_origins.entries),
-      NULL, &table->contextual_query_origins.range,
-      (void**)&table->contextual_query_origins.entries);
-}
-
-static iree_status_t
-loom_value_fact_table_append_touched_contextual_query_origin(
-    loom_value_fact_table_t* table, loom_value_id_t value_id) {
-  if (table->contextual_query_origins.touched_count >=
-      table->contextual_query_origins.touched_capacity) {
-    IREE_RETURN_IF_ERROR(iree_arena_grow_array(
-        table->arena, table->contextual_query_origins.touched_count,
-        table->contextual_query_origins.touched_count + 1,
-        sizeof(*table->contextual_query_origins.touched_values),
-        &table->contextual_query_origins.touched_capacity,
-        (void**)&table->contextual_query_origins.touched_values));
-  }
-  table->contextual_query_origins
-      .touched_values[table->contextual_query_origins.touched_count++] =
-      value_id;
-  return iree_ok_status();
-}
-
 static bool loom_value_fact_table_lookup_uniform_element_origin(
     const loom_value_fact_table_t* table, loom_value_id_t value_id,
     loom_value_fact_uniform_element_origin_t* out_origin) {
@@ -118,14 +60,14 @@ static bool loom_value_fact_table_lookup_uniform_element_origin(
         .exact_scalar_value_id = LOOM_VALUE_ID_INVALID,
     };
   }
-  if (!loom_value_fact_range_contains(table->uniform_element_origins.range,
-                                      value_id) ||
-      table->uniform_element_origins.entries == NULL) {
+  const loom_value_fact_uniform_element_origin_t* entries =
+      loom_value_fact_table_find_column(table, value_id,
+                                        LOOM_VALUE_FACT_COLUMN_UNIFORM_ELEMENT);
+  if (!entries) {
     return false;
   }
   const loom_value_fact_uniform_element_origin_t origin =
-      table->uniform_element_origins.entries[loom_value_fact_range_offset(
-          table->uniform_element_origins.range, value_id)];
+      entries[value_id & LOOM_VALUE_FACT_SEGMENT_MASK];
   if (origin.scalar_value_id == LOOM_VALUE_ID_INVALID) {
     return false;
   }
@@ -155,16 +97,11 @@ iree_status_t loom_value_fact_table_define_uniform_element_origin(
         table, value_id, LOOM_VALUE_FACT_ORIGIN_UNIFORM_ELEMENT, false);
     return iree_ok_status();
   }
-  if (scalar_value_id != LOOM_VALUE_ID_INVALID) {
-    IREE_RETURN_IF_ERROR(loom_value_fact_table_touch(table, value_id));
-    IREE_RETURN_IF_ERROR(
-        loom_value_fact_table_ensure_uniform_origin_capacity(table, value_id));
-  }
-  if (loom_value_fact_range_contains(table->uniform_element_origins.range,
-                                     value_id)) {
-    table->uniform_element_origins.entries[loom_value_fact_range_offset(
-        table->uniform_element_origins.range, value_id)] = origin;
-  }
+  loom_value_fact_uniform_element_origin_t* entries = NULL;
+  IREE_RETURN_IF_ERROR(loom_value_fact_table_acquire_column(
+      table, value_id, LOOM_VALUE_FACT_COLUMN_UNIFORM_ELEMENT,
+      (void**)&entries));
+  entries[value_id & LOOM_VALUE_FACT_SEGMENT_MASK] = origin;
   loom_value_fact_table_record_origin(
       table, value_id, LOOM_VALUE_FACT_ORIGIN_UNIFORM_ELEMENT, changed);
   return iree_ok_status();
@@ -251,14 +188,14 @@ static bool loom_value_fact_table_lookup_static_lane_origin(
   if (out_origin) {
     *out_origin = loom_value_fact_static_lane_origin_invalid();
   }
-  if (!loom_value_fact_range_contains(table->static_lane_origins.range,
-                                      value_id) ||
-      table->static_lane_origins.entries == NULL) {
+  const loom_value_fact_static_lane_origin_t* entries =
+      loom_value_fact_table_find_column(table, value_id,
+                                        LOOM_VALUE_FACT_COLUMN_STATIC_LANE);
+  if (!entries) {
     return false;
   }
   const loom_value_fact_static_lane_origin_t origin =
-      table->static_lane_origins.entries[loom_value_fact_range_offset(
-          table->static_lane_origins.range, value_id)];
+      entries[value_id & LOOM_VALUE_FACT_SEGMENT_MASK];
   if (origin.source_value_id == LOOM_VALUE_ID_INVALID) {
     return false;
   }
@@ -287,17 +224,10 @@ iree_status_t loom_value_fact_table_define_static_lane_origin(
         table, value_id, LOOM_VALUE_FACT_ORIGIN_STATIC_LANE, false);
     return iree_ok_status();
   }
-  if (origin.source_value_id != LOOM_VALUE_ID_INVALID) {
-    IREE_RETURN_IF_ERROR(loom_value_fact_table_touch(table, value_id));
-    IREE_RETURN_IF_ERROR(
-        loom_value_fact_table_ensure_static_lane_origin_capacity(table,
-                                                                 value_id));
-  }
-  if (loom_value_fact_range_contains(table->static_lane_origins.range,
-                                     value_id)) {
-    table->static_lane_origins.entries[loom_value_fact_range_offset(
-        table->static_lane_origins.range, value_id)] = origin;
-  }
+  loom_value_fact_static_lane_origin_t* entries = NULL;
+  IREE_RETURN_IF_ERROR(loom_value_fact_table_acquire_column(
+      table, value_id, LOOM_VALUE_FACT_COLUMN_STATIC_LANE, (void**)&entries));
+  entries[value_id & LOOM_VALUE_FACT_SEGMENT_MASK] = origin;
   loom_value_fact_table_record_origin(
       table, value_id, LOOM_VALUE_FACT_ORIGIN_STATIC_LANE, changed);
   return iree_ok_status();
@@ -490,13 +420,13 @@ static bool loom_value_fact_table_lookup_exact_scalar_origin(
   if (out_origin) {
     *out_origin = loom_value_fact_exact_scalar_origin_invalid();
   }
-  if (!loom_value_fact_range_contains(table->exact_scalar_origins.range,
-                                      value_id)) {
+  const loom_value_id_t* entries = loom_value_fact_table_find_column(
+      table, value_id, LOOM_VALUE_FACT_COLUMN_EXACT_SCALAR);
+  if (!entries) {
     return false;
   }
   const loom_value_id_t source_value_id =
-      table->exact_scalar_origins.entries[loom_value_fact_range_offset(
-          table->exact_scalar_origins.range, value_id)];
+      entries[value_id & LOOM_VALUE_FACT_SEGMENT_MASK];
   if (source_value_id == LOOM_VALUE_ID_INVALID) {
     return false;
   }
@@ -520,22 +450,15 @@ iree_status_t loom_value_fact_table_define_exact_scalar_origin(
         table, value_id, LOOM_VALUE_FACT_ORIGIN_EXACT_SCALAR, false);
     return iree_ok_status();
   }
+  loom_value_id_t* entries = NULL;
+  IREE_RETURN_IF_ERROR(loom_value_fact_table_acquire_column(
+      table, value_id, LOOM_VALUE_FACT_COLUMN_EXACT_SCALAR, (void**)&entries));
   if (origin.source_value_id != LOOM_VALUE_ID_INVALID) {
-    IREE_RETURN_IF_ERROR(loom_value_fact_table_touch(table, value_id));
-    const loom_value_id_t invalid = LOOM_VALUE_ID_INVALID;
-    IREE_RETURN_IF_ERROR(loom_value_fact_range_grow(
-        table->arena, value_id, sizeof(*table->exact_scalar_origins.entries),
-        &invalid, &table->exact_scalar_origins.range,
-        (void**)&table->exact_scalar_origins.entries));
     loom_value_fact_table_record_numeric_endpoint(table, value_id);
     loom_value_fact_table_record_numeric_endpoint(table,
                                                   origin.source_value_id);
-  } else if (!loom_value_fact_range_contains(table->exact_scalar_origins.range,
-                                             value_id)) {
-    return iree_ok_status();
   }
-  table->exact_scalar_origins.entries[loom_value_fact_range_offset(
-      table->exact_scalar_origins.range, value_id)] = origin.source_value_id;
+  entries[value_id & LOOM_VALUE_FACT_SEGMENT_MASK] = origin.source_value_id;
   loom_value_fact_table_record_origin(
       table, value_id, LOOM_VALUE_FACT_ORIGIN_EXACT_SCALAR, true);
   return iree_ok_status();
@@ -615,14 +538,14 @@ static bool loom_value_fact_table_lookup_uniform_scale_origin(
   if (out_origin) {
     *out_origin = loom_value_fact_uniform_scale_origin_invalid();
   }
-  if (!loom_value_fact_range_contains(table->uniform_scale_origins.range,
-                                      value_id) ||
-      table->uniform_scale_origins.entries == NULL) {
+  const loom_value_fact_uniform_scale_origin_t* entries =
+      loom_value_fact_table_find_column(table, value_id,
+                                        LOOM_VALUE_FACT_COLUMN_UNIFORM_SCALE);
+  if (!entries) {
     return false;
   }
   const loom_value_fact_uniform_scale_origin_t origin =
-      table->uniform_scale_origins.entries[loom_value_fact_range_offset(
-          table->uniform_scale_origins.range, value_id)];
+      entries[value_id & LOOM_VALUE_FACT_SEGMENT_MASK];
   if (origin.source_value_id == LOOM_VALUE_ID_INVALID ||
       origin.scale_value_id == LOOM_VALUE_ID_INVALID) {
     return false;
@@ -648,17 +571,10 @@ iree_status_t loom_value_fact_table_define_uniform_scale_origin(
         table, value_id, LOOM_VALUE_FACT_ORIGIN_UNIFORM_SCALE, false);
     return iree_ok_status();
   }
-  if (origin.source_value_id != LOOM_VALUE_ID_INVALID) {
-    IREE_RETURN_IF_ERROR(loom_value_fact_table_touch(table, value_id));
-    IREE_RETURN_IF_ERROR(
-        loom_value_fact_table_ensure_uniform_scale_origin_capacity(table,
-                                                                   value_id));
-  }
-  if (loom_value_fact_range_contains(table->uniform_scale_origins.range,
-                                     value_id)) {
-    table->uniform_scale_origins.entries[loom_value_fact_range_offset(
-        table->uniform_scale_origins.range, value_id)] = origin;
-  }
+  loom_value_fact_uniform_scale_origin_t* entries = NULL;
+  IREE_RETURN_IF_ERROR(loom_value_fact_table_acquire_column(
+      table, value_id, LOOM_VALUE_FACT_COLUMN_UNIFORM_SCALE, (void**)&entries));
+  entries[value_id & LOOM_VALUE_FACT_SEGMENT_MASK] = origin;
   loom_value_fact_table_record_origin(
       table, value_id, LOOM_VALUE_FACT_ORIGIN_UNIFORM_SCALE, changed);
   return iree_ok_status();
@@ -727,14 +643,12 @@ static bool loom_value_fact_table_lookup_contextual_query_origin(
         .family_kind = LOOM_PARAMETERIZED_ATTR_KIND_ANY,
     };
   }
-  if (!loom_value_fact_range_contains(table->contextual_query_origins.range,
-                                      value_id) ||
-      table->contextual_query_origins.entries == NULL) {
+  const uint32_t* entries = loom_value_fact_table_find_column(
+      table, value_id, LOOM_VALUE_FACT_COLUMN_CONTEXTUAL_QUERY);
+  if (!entries) {
     return false;
   }
-  const uint32_t origin_id =
-      table->contextual_query_origins.entries[loom_value_fact_range_offset(
-          table->contextual_query_origins.range, value_id)];
+  const uint32_t origin_id = entries[value_id & LOOM_VALUE_FACT_SEGMENT_MASK];
   if (origin_id == 0 ||
       table->contextual_query_origins.origins[origin_id - 1].family_kind ==
           LOOM_PARAMETERIZED_ATTR_KIND_ANY) {
@@ -756,7 +670,8 @@ void loom_value_fact_table_snapshot_origins(
                                                   &out_snapshot->static_lane);
   if (!loom_value_fact_table_lookup_exact_lane_origin(
           table, value_id, &out_snapshot->exact_value) &&
-      table->exact_scalar_origins.entries) {
+      loom_value_fact_table_has_column(table,
+                                       LOOM_VALUE_FACT_COLUMN_EXACT_SCALAR)) {
     loom_value_fact_exact_scalar_origin_t scalar_origin;
     if (loom_value_fact_table_lookup_exact_scalar_origin(table, value_id,
                                                          &scalar_origin)) {
@@ -813,13 +728,10 @@ iree_status_t loom_value_fact_table_define_contextual_query_origin(
                                                        &previous);
   const bool changed =
       !loom_value_fact_contextual_query_origins_equal(previous, origin);
-  uint32_t origin_id =
-      loom_value_fact_range_contains(table->contextual_query_origins.range,
-                                     value_id)
-          ? table->contextual_query_origins
-                .entries[loom_value_fact_range_offset(
-                    table->contextual_query_origins.range, value_id)]
-          : 0;
+  uint32_t* entries = loom_value_fact_table_find_column(
+      table, value_id, LOOM_VALUE_FACT_COLUMN_CONTEXTUAL_QUERY);
+  const uint32_t offset = value_id & LOOM_VALUE_FACT_SEGMENT_MASK;
+  uint32_t origin_id = entries ? entries[offset] : 0;
   if (origin_id) {
     table->contextual_query_origins.origins[origin_id - 1] = origin;
     loom_value_fact_table_record_origin(
@@ -831,10 +743,9 @@ iree_status_t loom_value_fact_table_define_contextual_query_origin(
         table, value_id, LOOM_VALUE_FACT_ORIGIN_CONTEXTUAL_QUERY, false);
     return iree_ok_status();
   }
-  IREE_RETURN_IF_ERROR(loom_value_fact_table_touch(table, value_id));
-  IREE_RETURN_IF_ERROR(
-      loom_value_fact_table_ensure_contextual_query_origin_capacity(table,
-                                                                    value_id));
+  IREE_RETURN_IF_ERROR(loom_value_fact_table_acquire_column(
+      table, value_id, LOOM_VALUE_FACT_COLUMN_CONTEXTUAL_QUERY,
+      (void**)&entries));
   if (table->contextual_query_origins.origin_count >=
       table->contextual_query_origins.origin_capacity) {
     IREE_RETURN_IF_ERROR(iree_arena_grow_array(
@@ -844,13 +755,19 @@ iree_status_t loom_value_fact_table_define_contextual_query_origin(
         &table->contextual_query_origins.origin_capacity,
         (void**)&table->contextual_query_origins.origins));
   }
-  IREE_RETURN_IF_ERROR(
-      loom_value_fact_table_append_touched_contextual_query_origin(table,
-                                                                   value_id));
+  if (table->contextual_query_origins.origin_count >=
+      table->contextual_query_origins.value_capacity) {
+    IREE_RETURN_IF_ERROR(iree_arena_grow_array(
+        table->arena, table->contextual_query_origins.origin_count,
+        table->contextual_query_origins.origin_count + 1,
+        sizeof(*table->contextual_query_origins.value_ids),
+        &table->contextual_query_origins.value_capacity,
+        (void**)&table->contextual_query_origins.value_ids));
+  }
   origin_id = (uint32_t)++table->contextual_query_origins.origin_count;
+  table->contextual_query_origins.value_ids[origin_id - 1] = value_id;
   table->contextual_query_origins.origins[origin_id - 1] = origin;
-  table->contextual_query_origins.entries[loom_value_fact_range_offset(
-      table->contextual_query_origins.range, value_id)] = origin_id;
+  entries[offset] = origin_id;
   loom_value_fact_table_record_origin(
       table, value_id, LOOM_VALUE_FACT_ORIGIN_CONTEXTUAL_QUERY, true);
   return iree_ok_status();
@@ -880,8 +797,8 @@ void loom_value_fact_table_contextual_query_values(
     *out_value_count = 0;
     return;
   }
-  *out_value_ids = table->contextual_query_origins.touched_values;
-  *out_value_count = table->contextual_query_origins.touched_count;
+  *out_value_ids = table->contextual_query_origins.value_ids;
+  *out_value_count = table->contextual_query_origins.origin_count;
 }
 
 static iree_status_t loom_value_fact_table_copy_origins(
@@ -1002,45 +919,45 @@ void loom_value_fact_table_record_origin(loom_value_fact_table_t* table,
 static void loom_value_fact_table_clear_origin_families(
     loom_value_fact_table_t* table, loom_value_id_t value_id,
     uint8_t families) {
-  if ((families & LOOM_VALUE_FACT_ORIGIN_UNIFORM_ELEMENT) &&
-      loom_value_fact_range_contains(table->uniform_element_origins.range,
-                                     value_id) &&
-      table->uniform_element_origins
-              .entries[loom_value_fact_range_offset(
-                  table->uniform_element_origins.range, value_id)]
-              .scalar_value_id != LOOM_VALUE_ID_INVALID) {
-    table->uniform_element_origins.entries[loom_value_fact_range_offset(
-        table->uniform_element_origins.range, value_id)] =
-        (loom_value_fact_uniform_element_origin_t){LOOM_VALUE_ID_INVALID,
-                                                   LOOM_VALUE_ID_INVALID};
-    loom_value_fact_table_record_origin(
-        table, value_id, LOOM_VALUE_FACT_ORIGIN_UNIFORM_ELEMENT, true);
+  const uint32_t offset = value_id & LOOM_VALUE_FACT_SEGMENT_MASK;
+  if (families & LOOM_VALUE_FACT_ORIGIN_UNIFORM_ELEMENT) {
+    loom_value_fact_uniform_element_origin_t* entries =
+        loom_value_fact_table_find_column(
+            table, value_id, LOOM_VALUE_FACT_COLUMN_UNIFORM_ELEMENT);
+    if (entries && entries[offset].scalar_value_id != LOOM_VALUE_ID_INVALID) {
+      entries[offset].scalar_value_id = LOOM_VALUE_ID_INVALID;
+      loom_value_fact_table_record_origin(
+          table, value_id, LOOM_VALUE_FACT_ORIGIN_UNIFORM_ELEMENT, true);
+    }
   }
-  if ((families & LOOM_VALUE_FACT_ORIGIN_STATIC_LANE) &&
-      loom_value_fact_range_contains(table->static_lane_origins.range,
-                                     value_id) &&
-      table->static_lane_origins
-              .entries[loom_value_fact_range_offset(
-                  table->static_lane_origins.range, value_id)]
-              .source_value_id != LOOM_VALUE_ID_INVALID) {
-    table->static_lane_origins.entries[loom_value_fact_range_offset(
-        table->static_lane_origins.range, value_id)] =
-        loom_value_fact_static_lane_origin_invalid();
-    loom_value_fact_table_record_origin(
-        table, value_id, LOOM_VALUE_FACT_ORIGIN_STATIC_LANE, true);
+  if (families & LOOM_VALUE_FACT_ORIGIN_STATIC_LANE) {
+    loom_value_fact_static_lane_origin_t* entries =
+        loom_value_fact_table_find_column(table, value_id,
+                                          LOOM_VALUE_FACT_COLUMN_STATIC_LANE);
+    if (entries && entries[offset].source_value_id != LOOM_VALUE_ID_INVALID) {
+      entries[offset].source_value_id = LOOM_VALUE_ID_INVALID;
+      loom_value_fact_table_record_origin(
+          table, value_id, LOOM_VALUE_FACT_ORIGIN_STATIC_LANE, true);
+    }
   }
-  if ((families & LOOM_VALUE_FACT_ORIGIN_UNIFORM_SCALE) &&
-      loom_value_fact_range_contains(table->uniform_scale_origins.range,
-                                     value_id) &&
-      table->uniform_scale_origins
-              .entries[loom_value_fact_range_offset(
-                  table->uniform_scale_origins.range, value_id)]
-              .source_value_id != LOOM_VALUE_ID_INVALID) {
-    table->uniform_scale_origins.entries[loom_value_fact_range_offset(
-        table->uniform_scale_origins.range, value_id)] =
-        loom_value_fact_uniform_scale_origin_invalid();
-    loom_value_fact_table_record_origin(
-        table, value_id, LOOM_VALUE_FACT_ORIGIN_UNIFORM_SCALE, true);
+  if (families & LOOM_VALUE_FACT_ORIGIN_EXACT_SCALAR) {
+    loom_value_id_t* entries = loom_value_fact_table_find_column(
+        table, value_id, LOOM_VALUE_FACT_COLUMN_EXACT_SCALAR);
+    if (entries && entries[offset] != LOOM_VALUE_ID_INVALID) {
+      entries[offset] = LOOM_VALUE_ID_INVALID;
+      loom_value_fact_table_record_origin(
+          table, value_id, LOOM_VALUE_FACT_ORIGIN_EXACT_SCALAR, true);
+    }
+  }
+  if (families & LOOM_VALUE_FACT_ORIGIN_UNIFORM_SCALE) {
+    loom_value_fact_uniform_scale_origin_t* entries =
+        loom_value_fact_table_find_column(table, value_id,
+                                          LOOM_VALUE_FACT_COLUMN_UNIFORM_SCALE);
+    if (entries && entries[offset].source_value_id != LOOM_VALUE_ID_INVALID) {
+      entries[offset].source_value_id = LOOM_VALUE_ID_INVALID;
+      loom_value_fact_table_record_origin(
+          table, value_id, LOOM_VALUE_FACT_ORIGIN_UNIFORM_SCALE, true);
+    }
   }
   if ((families & LOOM_VALUE_FACT_ORIGIN_EXACT_LANE) &&
       table->exact_lane_origins.count) {
@@ -1056,24 +973,10 @@ static void loom_value_fact_table_clear_origin_families(
           table, value_id, LOOM_VALUE_FACT_ORIGIN_EXACT_LANE, true);
     }
   }
-  if ((families & LOOM_VALUE_FACT_ORIGIN_EXACT_SCALAR) &&
-      loom_value_fact_range_contains(table->exact_scalar_origins.range,
-                                     value_id)) {
-    loom_value_id_t* source_value_id =
-        &table->exact_scalar_origins.entries[loom_value_fact_range_offset(
-            table->exact_scalar_origins.range, value_id)];
-    if (*source_value_id != LOOM_VALUE_ID_INVALID) {
-      *source_value_id = LOOM_VALUE_ID_INVALID;
-      loom_value_fact_table_record_origin(
-          table, value_id, LOOM_VALUE_FACT_ORIGIN_EXACT_SCALAR, true);
-    }
-  }
-  if ((families & LOOM_VALUE_FACT_ORIGIN_CONTEXTUAL_QUERY) &&
-      loom_value_fact_range_contains(table->contextual_query_origins.range,
-                                     value_id)) {
-    const uint32_t origin_id =
-        table->contextual_query_origins.entries[loom_value_fact_range_offset(
-            table->contextual_query_origins.range, value_id)];
+  if (families & LOOM_VALUE_FACT_ORIGIN_CONTEXTUAL_QUERY) {
+    const uint32_t* entries = loom_value_fact_table_find_column(
+        table, value_id, LOOM_VALUE_FACT_COLUMN_CONTEXTUAL_QUERY);
+    const uint32_t origin_id = entries ? entries[offset] : 0;
     if (origin_id) {
       loom_value_fact_contextual_query_origin_t* origin =
           &table->contextual_query_origins.origins[origin_id - 1];
@@ -1098,38 +1001,6 @@ static void loom_value_fact_table_clear_origin_families(
 void loom_value_fact_table_clear_origins(loom_value_fact_table_t* table,
                                          loom_value_id_t value_id) {
   loom_value_fact_table_clear_origin_families(table, value_id, UINT8_MAX);
-}
-
-void loom_value_fact_table_clear_origin_scope(loom_value_fact_table_t* table) {
-  loom_value_fact_scope_iterator_t iterator;
-  loom_value_fact_table_scope_begin(table, &iterator);
-  for (loom_value_id_t value_id = loom_value_fact_scope_next(&iterator);
-       value_id != LOOM_VALUE_ID_INVALID;
-       value_id = loom_value_fact_scope_next(&iterator)) {
-    loom_value_fact_table_clear_origin_families(
-        table, value_id,
-        LOOM_VALUE_FACT_ORIGIN_UNIFORM_ELEMENT |
-            LOOM_VALUE_FACT_ORIGIN_STATIC_LANE |
-            LOOM_VALUE_FACT_ORIGIN_UNIFORM_SCALE);
-  }
-  if (table->exact_scalar_origins.entries) {
-    loom_value_fact_table_scope_begin(table, &iterator);
-    for (loom_value_id_t value_id = loom_value_fact_scope_next(&iterator);
-         value_id != LOOM_VALUE_ID_INVALID;
-         value_id = loom_value_fact_scope_next(&iterator)) {
-      loom_value_fact_table_clear_origin_families(
-          table, value_id, LOOM_VALUE_FACT_ORIGIN_EXACT_SCALAR);
-    }
-  }
-  for (iree_host_size_t i = 0;
-       i < table->contextual_query_origins.touched_count; ++i) {
-    table->contextual_query_origins.entries[loom_value_fact_range_offset(
-        table->contextual_query_origins.range,
-        table->contextual_query_origins.touched_values[i])] = 0;
-  }
-  table->exact_lane_origins.count = 0;
-  table->contextual_query_origins.touched_count = 0;
-  table->contextual_query_origins.origin_count = 0;
 }
 
 iree_status_t loom_value_fact_table_begin_origins(

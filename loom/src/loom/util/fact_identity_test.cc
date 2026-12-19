@@ -131,19 +131,16 @@ TEST_F(FactIdentityTest, ClearsUnseededRepresentativesAndReusesEntryStorage) {
   EXPECT_FALSE(loom_value_fact_table_has_entry(&table_, 1));
   IREE_ASSERT_OK(loom_value_fact_table_replace_identity_value(&table_, 1, 2));
   EXPECT_TRUE(Publish(11, 1));
-  const auto* entries = table_.identities.entries;
+  const auto stored_bytes = arena_.used_allocation_size;
   loom_value_fact_table_clear_scope(&table_);
   iree_arena_reset(&transient_arena_);
-  EXPECT_EQ(table_.identities.entries, entries);
-  EXPECT_EQ(table_.identities.nodes, nullptr);
   for (loom_value_id_t value : {1u, 2u, 10u, 11u}) {
     EXPECT_EQ(Identity(value), value);
-    EXPECT_EQ(table_.identities.entries[loom_value_fact_range_offset(
-                  table_.identities.range, value)],
-              nullptr);
   }
   EXPECT_TRUE(Publish(10, 2));
   EXPECT_EQ(Identity(10), 2u);
+  EXPECT_EQ(Identity(11), 11u);
+  EXPECT_EQ(arena_.used_allocation_size, stored_bytes);
 }
 
 TEST_F(FactIdentityTest, ClonesOwnIndependentPublicationStorage) {
@@ -155,11 +152,6 @@ TEST_F(FactIdentityTest, ClonesOwnIndependentPublicationStorage) {
   const loom_value_fact_table_view_t view = {&table_, selected,
                                              IREE_ARRAYSIZE(selected)};
   IREE_ASSERT_OK(loom_value_fact_table_clone_values(&clone, view, nullptr));
-  EXPECT_NE(
-      clone.identities
-          .entries[loom_value_fact_range_offset(clone.identities.range, 10)],
-      table_.identities
-          .entries[loom_value_fact_range_offset(table_.identities.range, 10)]);
   IREE_ASSERT_OK(loom_value_fact_table_replace_identity_value(&table_, 1, 2));
   EXPECT_EQ(Identity(10), 2u);
   EXPECT_EQ(loom_value_fact_table_query_identity(&clone, 10), 1u);
@@ -179,9 +171,23 @@ TEST_F(FactIdentityTest, HighValueIdsRetainAliasesAcrossBidirectionalGrowth) {
   for (uint32_t offset : {7u, 40u, 120u}) {
     EXPECT_EQ(Identity(first + offset), first);
   }
-  EXPECT_LT(table_.identities.range.capacity, 512u);
   EXPECT_FALSE(loom_value_fact_table_has_entry(&table_, first));
-  const auto* entries = table_.identities.entries;
+  // A representative in another function can be far from all of its
+  // aliases. Publishing numeric facts on its page later preserves the token.
+  IREE_ASSERT_OK(
+      loom_value_fact_table_replace_identity_value(&table_, first, 3));
+  EXPECT_EQ(Identity(first + 7), 3u);
+  EXPECT_FALSE(loom_value_fact_table_has_entry(&table_, 3));
+  EXPECT_EQ(table_.touched_count, 3u);
+  IREE_ASSERT_OK(
+      loom_value_fact_table_define(&table_, 4, loom_value_facts_unknown()));
+  IREE_ASSERT_OK(loom_value_fact_table_replace_identity_value(&table_, 3, 4));
+  EXPECT_EQ(Identity(first + 7), 4u);
+  // A page that stays identity-only also retires with the scope.
+  IREE_ASSERT_OK(loom_value_fact_table_replace_identity_value(&table_, 4, 128));
+  EXPECT_EQ(Identity(first + 7), 128u);
+  const auto stored_bytes = arena_.used_allocation_size;
+  EXPECT_LT(stored_bytes, first);
   loom_value_fact_table_clear_scope(&table_);
   iree_arena_reset(&transient_arena_);
   for (uint32_t offset : {0u, 7u, 32u, 40u, 120u}) {
@@ -189,7 +195,9 @@ TEST_F(FactIdentityTest, HighValueIdsRetainAliasesAcrossBidirectionalGrowth) {
   }
   EXPECT_TRUE(Publish(first + 40, first + 7));
   EXPECT_EQ(Identity(first + 40), first + 7);
-  EXPECT_EQ(table_.identities.entries, entries);
+  EXPECT_FALSE(
+      loom_value_fact_table_may_project_integer_endpoint(&table_, 128));
+  EXPECT_EQ(arena_.used_allocation_size, stored_bytes);
 }
 
 TEST_F(FactIdentityTest, CloningSelfIdentityRemovesPreviousAlias) {
@@ -215,18 +223,12 @@ TEST_F(FactIdentityTest, SerialReplacementsKeepLinearStorageAndBoundedDepth) {
     IREE_ASSERT_OK(
         loom_value_fact_table_replace_identity_value(&table_, i, i + 1));
   }
-  uint32_t nodes = 0;
-  for (auto* node = table_.identities.nodes; node; node = node->next) {
-    ++nodes;
-    uint32_t depth = 0;
-    for (auto* parent = node->parent; parent; parent = parent->parent) {
-      ++depth;
-    }
-    EXPECT_LE(depth, 1u);
-  }
-  EXPECT_EQ(nodes, count);
+  EXPECT_LE(transient_arena_.used_allocation_size, 64u * count);
   for (uint32_t i = 0; i < count; ++i) {
     EXPECT_EQ(Identity(count + i), count - 1);
+    const auto* token = loom_value_fact_identity_lookup(&table_, count + i);
+    ASSERT_NE(token, nullptr);
+    EXPECT_TRUE(!token->parent || !token->parent->parent);
   }
 }
 
@@ -244,8 +246,7 @@ TEST_F(FactIdentityTest, BalancedClassMergesHaveLogarithmicDepth) {
   for (uint32_t i = 0; i < count; ++i) {
     EXPECT_EQ(Identity(count + i), count - 1);
     uint32_t depth = 0;
-    for (auto* node = table_.identities.entries[loom_value_fact_range_offset(
-             table_.identities.range, count + i)];
+    for (auto* node = loom_value_fact_identity_lookup(&table_, count + i);
          node->parent; node = node->parent) {
       ++depth;
     }

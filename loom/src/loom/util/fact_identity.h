@@ -22,10 +22,7 @@ typedef struct loom_value_fact_table_t loom_value_fact_table_t;
 typedef struct loom_value_fact_identity_t {
   // Larger-rank union parent, or NULL for a root.
   struct loom_value_fact_identity_t* parent;
-  // Next scope-owned allocation, including nodes subsequently united.
-  struct loom_value_fact_identity_t* next;
-  // Live SSA representative at a root, or INVALID after withdrawal. Non-root
-  // nodes retain their prior representative ID for scope cleanup.
+  // Live SSA representative at a root, or INVALID after withdrawal.
   loom_value_id_t representative;
   // Union rank, bounding read-only lookup depth logarithmically.
   uint32_t rank;
@@ -58,9 +55,6 @@ void loom_value_fact_table_erase_identity_value(loom_value_fact_table_t* table,
 // Undefines inferred alias membership, retaining a live own representative.
 void loom_value_fact_table_undefine_identity(loom_value_fact_table_t* table,
                                              loom_value_id_t value_id);
-
-// Clears publications and source tokens before resetting the transient arena.
-void loom_value_fact_table_clear_identities(loom_value_fact_table_t* table);
 
 #ifdef __cplusplus
 }

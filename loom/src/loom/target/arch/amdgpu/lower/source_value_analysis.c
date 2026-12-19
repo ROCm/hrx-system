@@ -188,7 +188,8 @@ loom_amdgpu_source_value_analysis_register_i1_identity_representatives(
     bool* out_has_i1_identity_components) {
   *out_has_i1_identity_components = false;
   if (fact_table == NULL || value_domain == NULL ||
-      fact_table->identities.nodes == NULL) {
+      !loom_value_fact_table_has_column(fact_table,
+                                        LOOM_VALUE_FACT_COLUMN_IDENTITY)) {
     return iree_ok_status();
   }
   const loom_value_ordinal_t initial_value_count = value_domain->value_count;

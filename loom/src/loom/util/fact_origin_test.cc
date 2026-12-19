@@ -60,12 +60,11 @@ class FactOriginStorageTest : public ::testing::Test {
   iree_arena_allocator_t arena_;
 };
 
-// Inspects the stored record independently of module/type validation in
-// queries.
-template <typename Origins>
-static const auto& OriginEntry(const Origins& origins,
-                               loom_value_id_t value_id) {
-  return origins.entries[loom_value_fact_range_offset(origins.range, value_id)];
+static loom_value_fact_origin_snapshot_t Origins(
+    const loom_value_fact_table_t& table, loom_value_id_t value_id) {
+  loom_value_fact_origin_snapshot_t snapshot;
+  loom_value_fact_table_snapshot_origins(&table, value_id, &snapshot);
+  return snapshot;
 }
 
 static loom_value_fact_uniform_scale_origin_t UniformScaleOrigin(
@@ -178,97 +177,42 @@ TEST_F(FactOriginStorageTest, EveryOriginFamilyPublishesReplayChanges) {
   }
 }
 
-TEST_F(FactOriginStorageTest, UniformElementOriginsClearOnlyTouchedEntries) {
-  loom_value_fact_table_t table = {0};
+TEST_F(FactOriginStorageTest, ReusesOriginStorageWithoutRevivingOtherValues) {
+  loom_value_fact_table_t table = {};
   IREE_ASSERT_OK(loom_value_fact_table_initialize(&table, &arena_, 0));
-
-  IREE_ASSERT_OK(
-      loom_value_fact_table_define_uniform_element_origin(&table, 5, 2, 1));
-  IREE_ASSERT_OK(
-      loom_value_fact_table_define_uniform_element_origin(&table, 8, 3, 3));
+  for (loom_value_id_t value : {5u, 8u}) {
+    IREE_ASSERT_OK(loom_value_fact_table_define_uniform_element_origin(
+        &table, value, 2, 1));
+    IREE_ASSERT_OK(loom_value_fact_table_define_uniform_scale_origin(
+        &table, value, UniformScaleOrigin(2, 3)));
+  }
   IREE_ASSERT_OK(
       loom_value_fact_table_define_uniform_element_origin(&table, 8, 4, 2));
-
-  EXPECT_TRUE(
-      loom_value_fact_range_contains(table.uniform_element_origins.range, 8));
+  IREE_ASSERT_OK(loom_value_fact_table_define_uniform_scale_origin(
+      &table, 8, UniformScaleOrigin(6, 7)));
   EXPECT_EQ(table.touched_count, 2u);
-  EXPECT_EQ(OriginEntry(table.uniform_element_origins, 5).scalar_value_id, 2u);
-  EXPECT_EQ(OriginEntry(table.uniform_element_origins, 5).exact_scalar_value_id,
-            1u);
-  EXPECT_EQ(OriginEntry(table.uniform_element_origins, 8).scalar_value_id, 4u);
-  EXPECT_EQ(OriginEntry(table.uniform_element_origins, 8).exact_scalar_value_id,
-            2u);
+  EXPECT_EQ(Origins(table, 5).uniform_element.scalar_value_id, 2u);
+  EXPECT_EQ(Origins(table, 5).uniform_scale.scale_value_id, 3u);
+  EXPECT_EQ(Origins(table, 8).uniform_element.exact_scalar_value_id, 2u);
+  EXPECT_EQ(Origins(table, 8).uniform_scale.source_value_id, 6u);
 
-  loom_value_fact_uniform_element_origin_t* const entries =
-      table.uniform_element_origins.entries;
+  const auto bytes = arena_.used_allocation_size;
   loom_value_fact_table_clear_scope(&table);
-
-  EXPECT_EQ(table.uniform_element_origins.entries, entries);
   EXPECT_EQ(table.touched_count, 0u);
-  EXPECT_EQ(OriginEntry(table.uniform_element_origins, 5).scalar_value_id,
-            LOOM_VALUE_ID_INVALID);
-  EXPECT_EQ(OriginEntry(table.uniform_element_origins, 5).exact_scalar_value_id,
-            LOOM_VALUE_ID_INVALID);
-  EXPECT_EQ(OriginEntry(table.uniform_element_origins, 8).scalar_value_id,
-            LOOM_VALUE_ID_INVALID);
-  EXPECT_EQ(OriginEntry(table.uniform_element_origins, 8).exact_scalar_value_id,
-            LOOM_VALUE_ID_INVALID);
-
   IREE_ASSERT_OK(
       loom_value_fact_table_define_uniform_element_origin(&table, 5, 7, 6));
+  EXPECT_EQ(Origins(table, 5).uniform_scale.source_value_id,
+            LOOM_VALUE_ID_INVALID);
+  IREE_ASSERT_OK(loom_value_fact_table_define_uniform_scale_origin(
+      &table, 5, UniformScaleOrigin(9, 10)));
   EXPECT_EQ(table.touched_count, 1u);
-  EXPECT_EQ(OriginEntry(table.uniform_element_origins, 5).scalar_value_id, 7u);
-  EXPECT_EQ(OriginEntry(table.uniform_element_origins, 5).exact_scalar_value_id,
-            6u);
-}
-
-TEST_F(FactOriginStorageTest, UniformScaleOriginsClearOnlyTouchedEntries) {
-  loom_value_fact_table_t table = {0};
-  IREE_ASSERT_OK(loom_value_fact_table_initialize(&table, &arena_, 0));
-
-  IREE_ASSERT_OK(loom_value_fact_table_define_uniform_scale_origin(
-      &table, 5,
-      UniformScaleOrigin(/*source_value_id=*/2,
-                         /*scale_value_id=*/3)));
-  IREE_ASSERT_OK(loom_value_fact_table_define_uniform_scale_origin(
-      &table, 8,
-      UniformScaleOrigin(/*source_value_id=*/4,
-                         /*scale_value_id=*/5)));
-  IREE_ASSERT_OK(loom_value_fact_table_define_uniform_scale_origin(
-      &table, 8,
-      UniformScaleOrigin(/*source_value_id=*/6,
-                         /*scale_value_id=*/7)));
-
-  EXPECT_TRUE(
-      loom_value_fact_range_contains(table.uniform_scale_origins.range, 8));
-  EXPECT_EQ(table.touched_count, 2u);
-  EXPECT_EQ(OriginEntry(table.uniform_scale_origins, 5).source_value_id, 2u);
-  EXPECT_EQ(OriginEntry(table.uniform_scale_origins, 5).scale_value_id, 3u);
-  EXPECT_EQ(OriginEntry(table.uniform_scale_origins, 8).source_value_id, 6u);
-  EXPECT_EQ(OriginEntry(table.uniform_scale_origins, 8).scale_value_id, 7u);
-
-  loom_value_fact_uniform_scale_origin_t* const entries =
-      table.uniform_scale_origins.entries;
-  loom_value_fact_table_clear_scope(&table);
-
-  EXPECT_EQ(table.uniform_scale_origins.entries, entries);
-  EXPECT_EQ(table.touched_count, 0u);
-  EXPECT_EQ(OriginEntry(table.uniform_scale_origins, 5).source_value_id,
+  EXPECT_EQ(Origins(table, 5).uniform_element.scalar_value_id, 7u);
+  EXPECT_EQ(Origins(table, 5).uniform_scale.scale_value_id, 10u);
+  EXPECT_EQ(Origins(table, 8).uniform_element.scalar_value_id,
             LOOM_VALUE_ID_INVALID);
-  EXPECT_EQ(OriginEntry(table.uniform_scale_origins, 5).scale_value_id,
+  EXPECT_EQ(Origins(table, 8).uniform_scale.source_value_id,
             LOOM_VALUE_ID_INVALID);
-  EXPECT_EQ(OriginEntry(table.uniform_scale_origins, 8).source_value_id,
-            LOOM_VALUE_ID_INVALID);
-  EXPECT_EQ(OriginEntry(table.uniform_scale_origins, 8).scale_value_id,
-            LOOM_VALUE_ID_INVALID);
-
-  IREE_ASSERT_OK(loom_value_fact_table_define_uniform_scale_origin(
-      &table, 5,
-      UniformScaleOrigin(/*source_value_id=*/9,
-                         /*scale_value_id=*/10)));
-  EXPECT_EQ(table.touched_count, 1u);
-  EXPECT_EQ(OriginEntry(table.uniform_scale_origins, 5).source_value_id, 9u);
-  EXPECT_EQ(OriginEntry(table.uniform_scale_origins, 5).scale_value_id, 10u);
+  EXPECT_EQ(arena_.used_allocation_size, bytes);
 }
 
 TEST_F(FactOriginStorageTest, ExactLaneOriginsAreSparseAndScopeLocal) {
@@ -305,177 +249,87 @@ TEST_F(FactOriginStorageTest, ExactLaneOriginsAreSparseAndScopeLocal) {
   EXPECT_EQ(table.exact_lane_origins.count, 1u);
 }
 
-TEST_F(FactOriginStorageTest, ExactScalarOriginsAreDirectAndScopeLocal) {
-  loom_value_fact_table_t table = {0};
-  IREE_ASSERT_OK(loom_value_fact_table_initialize(&table, &arena_, 1024));
-
-  EXPECT_EQ(table.exact_scalar_origins.entries, nullptr);
-  EXPECT_EQ(table.exact_scalar_origins.range.capacity, 0u);
-  IREE_ASSERT_OK(loom_value_fact_table_define_exact_scalar_origin(
-      &table, 900, {.source_value_id = 12}));
-  IREE_ASSERT_OK(loom_value_fact_table_define_exact_scalar_origin(
-      &table, 900, {.source_value_id = 20}));
-  IREE_ASSERT_OK(loom_value_fact_table_define_exact_scalar_origin(
-      &table, 7, {.source_value_id = 3}));
-
-  EXPECT_TRUE(
-      loom_value_fact_range_contains(table.exact_scalar_origins.range, 900));
-  EXPECT_TRUE(
-      loom_value_fact_range_contains(table.exact_scalar_origins.range, 7));
-  EXPECT_EQ(table.touched_count, 2u);
-  EXPECT_EQ(table.exact_scalar_origins.entries[loom_value_fact_range_offset(
-                table.exact_scalar_origins.range, 900)],
-            20u);
-  EXPECT_EQ(table.exact_scalar_origins.entries[loom_value_fact_range_offset(
-                table.exact_scalar_origins.range, 7)],
-            3u);
-
-  loom_value_id_t* const entries = table.exact_scalar_origins.entries;
-  const loom_value_fact_range_t range = table.exact_scalar_origins.range;
-  loom_value_fact_table_clear_scope(&table);
-
-  EXPECT_EQ(table.exact_scalar_origins.entries, entries);
-  EXPECT_EQ(table.exact_scalar_origins.range.first_value_id,
-            range.first_value_id);
-  EXPECT_EQ(table.exact_scalar_origins.range.capacity, range.capacity);
-  EXPECT_EQ(table.touched_count, 0u);
-  EXPECT_EQ(table.exact_scalar_origins.entries[loom_value_fact_range_offset(
-                table.exact_scalar_origins.range, 900)],
-            LOOM_VALUE_ID_INVALID);
-  EXPECT_EQ(table.exact_scalar_origins.entries[loom_value_fact_range_offset(
-                table.exact_scalar_origins.range, 7)],
-            LOOM_VALUE_ID_INVALID);
-
-  IREE_ASSERT_OK(loom_value_fact_table_define_exact_scalar_origin(
-      &table, 7, {.source_value_id = 2}));
-  EXPECT_EQ(table.exact_scalar_origins.entries, entries);
-  EXPECT_EQ(table.exact_scalar_origins.entries[loom_value_fact_range_offset(
-                table.exact_scalar_origins.range, 7)],
-            2u);
-}
-
-TEST_F(FactOriginStorageTest, ContextualQueryOriginsAreSparseAndScopeLocal) {
-  loom_value_fact_table_t table = {0};
-  IREE_ASSERT_OK(loom_value_fact_table_initialize(&table, &arena_, 1024));
-
-  EXPECT_EQ(table.contextual_query_origins.entries, nullptr);
-  EXPECT_EQ(table.contextual_query_origins.origins, nullptr);
-  const loom_parameterized_attr_kind_t family_kind =
-      LOOM_PARAMETERIZED_ATTR_KIND(/*dialect_id=*/3, /*family_index=*/7);
-  IREE_ASSERT_OK(loom_value_fact_table_define_contextual_query_origin(
-      &table, 900, ContextualQueryOrigin(family_kind, loom_attr_enum(4))));
-
-  ASSERT_TRUE(loom_value_fact_range_contains(
-      table.contextual_query_origins.range, 900));
-  EXPECT_EQ(table.contextual_query_origins.touched_count, 1u);
-  EXPECT_EQ(table.contextual_query_origins.origin_count, 1u);
-  const uint32_t origin_id = OriginEntry(table.contextual_query_origins, 900);
-  ASSERT_NE(origin_id, 0u);
-  const loom_value_fact_contextual_query_origin_t& origin =
-      table.contextual_query_origins.origins[origin_id - 1];
-  EXPECT_EQ(origin.family_kind, family_kind);
-  EXPECT_EQ(loom_attr_as_enum(origin.key), 4u);
-
-  uint32_t* const entries = table.contextual_query_origins.entries;
-  loom_value_fact_contextual_query_origin_t* const origins =
-      table.contextual_query_origins.origins;
-  loom_value_fact_table_clear_scope(&table);
-
-  EXPECT_EQ(table.contextual_query_origins.entries, entries);
-  EXPECT_EQ(table.contextual_query_origins.origins, origins);
-  EXPECT_EQ(OriginEntry(table.contextual_query_origins, 900), 0u);
-  EXPECT_EQ(table.contextual_query_origins.touched_count, 0u);
-  EXPECT_EQ(table.contextual_query_origins.origin_count, 0u);
-
-  IREE_ASSERT_OK(loom_value_fact_table_define_contextual_query_origin(
-      &table, 5, ContextualQueryOrigin(family_kind, loom_attr_enum(9))));
-  EXPECT_EQ(table.contextual_query_origins.touched_count, 1u);
-  EXPECT_EQ(table.contextual_query_origins.origin_count, 1u);
-  const uint32_t reused_origin_id =
-      OriginEntry(table.contextual_query_origins, 5);
-  ASSERT_NE(reused_origin_id, 0u);
-  EXPECT_EQ(
-      loom_attr_as_enum(
-          table.contextual_query_origins.origins[reused_origin_id - 1].key),
-      9u);
-}
-
-TEST_F(FactOriginStorageTest,
-       OriginRangesPreserveClonesAndReuseClearedStorage) {
-  constexpr loom_value_id_t first = 1u << 16;
-  const loom_value_id_t values[] = {first + 32, first + 7, first + 40, first};
+TEST_F(FactOriginStorageTest, DistantOriginsShareSparsePagesAcrossScopes) {
+  // An unrolled worker sees both original and newly appended module IDs.
+  // Fewer than one byte per intervening ID permits the sparse directory
+  // and all live payloads but excludes even one flat value-ID array.
+  constexpr loom_value_id_t gap = 1u << 16;
+  const loom_value_id_t values[] = {gap + 32, 7, gap + 40, 9};
   const auto family =
       LOOM_PARAMETERIZED_ATTR_KIND(/*dialect_id=*/3, /*family_index=*/7);
   loom_value_fact_table_t table = {};
   IREE_ASSERT_OK(loom_value_fact_table_initialize(&table, &arena_, 0));
   for (loom_value_id_t value : values) {
+    // Publishing an origin before the numeric entry must preserve it as
+    // the page gains numeric storage.
+    IREE_ASSERT_OK(loom_value_fact_table_define_uniform_element_origin(
+        &table, value, 1, 2));
     IREE_ASSERT_OK(loom_value_fact_table_define(&table, value,
                                                 loom_value_facts_unknown()));
-    IREE_ASSERT_OK(loom_value_fact_table_define_uniform_element_origin(
-        &table, value, first + 1, first + 2));
     IREE_ASSERT_OK(loom_value_fact_table_define_static_lane_origin(
-        &table, value, {first + 3, value - first, 2}));
+        &table, value, {3, value, 2}));
     IREE_ASSERT_OK(loom_value_fact_table_define_uniform_scale_origin(
-        &table, value, UniformScaleOrigin(first + 4, first + 5)));
+        &table, value, UniformScaleOrigin(4, 5)));
     IREE_ASSERT_OK(loom_value_fact_table_define_contextual_query_origin(
-        &table, value,
-        ContextualQueryOrigin(
-            family, loom_attr_enum(static_cast<uint8_t>(value - first)))));
+        &table, value, ContextualQueryOrigin(family, loom_attr_i64(value))));
   }
-  const auto* uniform_entries = table.uniform_element_origins.entries;
-  const auto* lane_entries = table.static_lane_origins.entries;
-  const auto* scale_entries = table.uniform_scale_origins.entries;
-  const auto* query_entries = table.contextual_query_origins.entries;
+  for (loom_value_id_t scalar : {gap + 31, 8u}) {
+    IREE_ASSERT_OK(loom_value_fact_table_define(&table, scalar,
+                                                loom_value_facts_unknown()));
+    IREE_ASSERT_OK(loom_value_fact_table_define_exact_scalar_origin(
+        &table, scalar, {.source_value_id = 12}));
+    IREE_ASSERT_OK(loom_value_fact_table_define_exact_scalar_origin(
+        &table, scalar, {.source_value_id = 20}));
+    EXPECT_EQ(loom_value_fact_table_query_numeric_identity(&table, scalar),
+              20u);
+  }
+  EXPECT_EQ(table.touched_count, IREE_ARRAYSIZE(values) + 2);
+  EXPECT_LT(arena_.used_allocation_size, gap);
+  const loom_value_id_t* anchors = nullptr;
+  iree_host_size_t anchor_count = 0;
+  loom_value_fact_table_contextual_query_values(&table, &anchors,
+                                                &anchor_count);
+  ASSERT_EQ(anchor_count, IREE_ARRAYSIZE(values));
+  for (iree_host_size_t i = 0; i < anchor_count; ++i) {
+    EXPECT_EQ(anchors[i], values[i]);
+  }
   loom_value_fact_table_t clone = {};
   IREE_ASSERT_OK(loom_value_fact_table_initialize(&clone, &arena_, 0));
-  IREE_ASSERT_OK(loom_value_fact_table_clone_values(
-      &clone, {&table, values, IREE_ARRAYSIZE(values)}, nullptr));
+  IREE_ASSERT_OK(CloneScopeValues(&clone, &table));
 
   auto expect_origins = [&](const loom_value_fact_table_t& current) {
-    for (auto range : {current.uniform_element_origins.range,
-                       current.static_lane_origins.range,
-                       current.uniform_scale_origins.range,
-                       current.contextual_query_origins.range}) {
-      EXPECT_LT(range.capacity, 128u);
-    }
     for (loom_value_id_t value : values) {
-      const auto uniform = OriginEntry(current.uniform_element_origins, value);
-      EXPECT_EQ(uniform.scalar_value_id, first + 1);
-      EXPECT_EQ(uniform.exact_scalar_value_id, first + 2);
-      const auto lane = OriginEntry(current.static_lane_origins, value);
-      EXPECT_EQ(lane.source_value_id, first + 3);
-      EXPECT_EQ(lane.source_lane_offset, value - first);
-      EXPECT_EQ(lane.source_lane_stride, 2u);
-      const auto scale = OriginEntry(current.uniform_scale_origins, value);
-      EXPECT_EQ(scale.source_value_id, first + 4);
-      EXPECT_EQ(scale.scale_value_id, first + 5);
-      const auto query = OriginEntry(current.contextual_query_origins, value);
-      ASSERT_NE(query, 0u);
-      const auto origin = current.contextual_query_origins.origins[query - 1];
-      EXPECT_EQ(origin.family_kind, family);
-      EXPECT_EQ(loom_attr_as_enum(origin.key), value - first);
+      const auto snapshot = Origins(current, value);
+      EXPECT_EQ(snapshot.uniform_element.scalar_value_id, 1u);
+      EXPECT_EQ(snapshot.uniform_element.exact_scalar_value_id, 2u);
+      EXPECT_EQ(snapshot.static_lane.source_value_id, 3u);
+      EXPECT_EQ(snapshot.static_lane.source_lane_offset, value);
+      EXPECT_EQ(snapshot.static_lane.source_lane_stride, 2u);
+      EXPECT_EQ(snapshot.uniform_scale.source_value_id, 4u);
+      EXPECT_EQ(snapshot.uniform_scale.scale_value_id, 5u);
+      ASSERT_EQ(snapshot.contextual_query.family_kind, family);
+      EXPECT_EQ(loom_attr_as_i64(snapshot.contextual_query.key), value);
     }
+    EXPECT_EQ(loom_value_fact_table_query_numeric_identity(&current, gap + 31),
+              20u);
+    EXPECT_EQ(loom_value_fact_table_query_numeric_identity(&current, 8), 20u);
   };
   expect_origins(table);
-  expect_origins(clone);
+  const auto bytes = arena_.used_allocation_size;
   loom_value_fact_table_clear_scope(&table);
   expect_origins(clone);
+  EXPECT_EQ(loom_value_fact_table_query_numeric_identity(&table, 8), 8u);
   for (loom_value_id_t value : values) {
-    EXPECT_EQ(OriginEntry(table.uniform_element_origins, value).scalar_value_id,
-              LOOM_VALUE_ID_INVALID);
-    EXPECT_EQ(OriginEntry(table.static_lane_origins, value).source_value_id,
-              LOOM_VALUE_ID_INVALID);
-    EXPECT_EQ(OriginEntry(table.uniform_scale_origins, value).source_value_id,
-              LOOM_VALUE_ID_INVALID);
-    EXPECT_EQ(OriginEntry(table.contextual_query_origins, value), 0u);
+    const auto snapshot = Origins(table, value);
+    EXPECT_EQ(snapshot.uniform_element.scalar_value_id, LOOM_VALUE_ID_INVALID);
+    EXPECT_EQ(snapshot.static_lane.source_value_id, LOOM_VALUE_ID_INVALID);
+    EXPECT_EQ(snapshot.uniform_scale.source_value_id, LOOM_VALUE_ID_INVALID);
+    EXPECT_EQ(snapshot.contextual_query.family_kind,
+              LOOM_PARAMETERIZED_ATTR_KIND_ANY);
   }
-  IREE_ASSERT_OK(loom_value_fact_table_clone_values(
-      &table, {&clone, values, IREE_ARRAYSIZE(values)}, nullptr));
+  IREE_ASSERT_OK(CloneScopeValues(&table, &clone));
   expect_origins(table);
-  EXPECT_EQ(table.uniform_element_origins.entries, uniform_entries);
-  EXPECT_EQ(table.static_lane_origins.entries, lane_entries);
-  EXPECT_EQ(table.uniform_scale_origins.entries, scale_entries);
-  EXPECT_EQ(table.contextual_query_origins.entries, query_entries);
+  EXPECT_EQ(arena_.used_allocation_size, bytes);
 }
 
 TEST_F(FactOriginStorageTest, CloneValuesCopiesUniformElementOrigins) {
@@ -497,15 +351,12 @@ TEST_F(FactOriginStorageTest, CloneValuesCopiesUniformElementOrigins) {
 
   EXPECT_TRUE(loom_value_facts_query_uniform_element(
       &target.context, loom_value_fact_table_lookup(&target, 7), nullptr));
-  ASSERT_TRUE(
-      loom_value_fact_range_contains(target.uniform_element_origins.range, 7));
-  EXPECT_EQ(OriginEntry(target.uniform_element_origins, 7).scalar_value_id, 2u);
-  EXPECT_EQ(
-      OriginEntry(target.uniform_element_origins, 7).exact_scalar_value_id, 1u);
+  EXPECT_EQ(Origins(target, 7).uniform_element.scalar_value_id, 2u);
+  EXPECT_EQ(Origins(target, 7).uniform_element.exact_scalar_value_id, 1u);
 
   loom_value_fact_table_clear_origins(&source, 7);
   IREE_ASSERT_OK(CloneScopeValues(&target, &source));
-  EXPECT_EQ(OriginEntry(target.uniform_element_origins, 7).scalar_value_id,
+  EXPECT_EQ(Origins(target, 7).uniform_element.scalar_value_id,
             LOOM_VALUE_ID_INVALID);
 
   iree_arena_deinitialize(&target_arena);
@@ -528,14 +379,12 @@ TEST_F(FactOriginStorageTest, CloneValuesCopiesUniformScaleOrigins) {
   IREE_ASSERT_OK(loom_value_fact_table_initialize(&target, &target_arena, 8));
   IREE_ASSERT_OK(CloneScopeValues(&target, &source));
 
-  ASSERT_TRUE(
-      loom_value_fact_range_contains(target.uniform_scale_origins.range, 7));
-  EXPECT_EQ(OriginEntry(target.uniform_scale_origins, 7).source_value_id, 2u);
-  EXPECT_EQ(OriginEntry(target.uniform_scale_origins, 7).scale_value_id, 3u);
+  EXPECT_EQ(Origins(target, 7).uniform_scale.source_value_id, 2u);
+  EXPECT_EQ(Origins(target, 7).uniform_scale.scale_value_id, 3u);
 
   loom_value_fact_table_clear_origins(&source, 7);
   IREE_ASSERT_OK(CloneScopeValues(&target, &source));
-  EXPECT_EQ(OriginEntry(target.uniform_scale_origins, 7).source_value_id,
+  EXPECT_EQ(Origins(target, 7).uniform_scale.source_value_id,
             LOOM_VALUE_ID_INVALID);
 
   iree_arena_deinitialize(&target_arena);
@@ -580,11 +429,7 @@ TEST_F(FactOriginStorageTest, CloneValuesCopiesExactScalarOrigins) {
   IREE_ASSERT_OK(loom_value_fact_table_initialize(&target, &target_arena, 8));
   IREE_ASSERT_OK(CloneScopeValues(&target, &source));
 
-  ASSERT_TRUE(
-      loom_value_fact_range_contains(target.exact_scalar_origins.range, 7));
-  EXPECT_EQ(target.exact_scalar_origins.entries[loom_value_fact_range_offset(
-                target.exact_scalar_origins.range, 7)],
-            2u);
+  EXPECT_EQ(loom_value_fact_table_query_numeric_identity(&target, 7), 2u);
 
   iree_arena_deinitialize(&target_arena);
 }
@@ -606,24 +451,18 @@ TEST_F(FactOriginStorageTest, CloneValuesCopiesContextualQueryOrigins) {
   IREE_ASSERT_OK(loom_value_fact_table_initialize(&target, &target_arena, 8));
   IREE_ASSERT_OK(CloneScopeValues(&target, &source));
 
-  ASSERT_TRUE(
-      loom_value_fact_range_contains(target.contextual_query_origins.range, 7));
-  const uint32_t origin_id = OriginEntry(target.contextual_query_origins, 7);
-  ASSERT_NE(origin_id, 0u);
-  const loom_value_fact_contextual_query_origin_t& origin =
-      target.contextual_query_origins.origins[origin_id - 1];
-  EXPECT_EQ(origin.family_kind, family_kind);
-  EXPECT_EQ(loom_attr_as_i64(origin.key), 32);
+  EXPECT_EQ(Origins(target, 7).contextual_query.family_kind, family_kind);
+  EXPECT_EQ(loom_attr_as_i64(Origins(target, 7).contextual_query.key), 32);
 
   const auto bytes = target_arena.used_allocation_size;
   IREE_ASSERT_OK(loom_value_fact_table_define_contextual_query_origin(
       &source, 7, ContextualQueryOrigin(family_kind, loom_attr_i64(64))));
   IREE_ASSERT_OK(CloneScopeValues(&target, &source));
-  EXPECT_EQ(loom_attr_as_i64(origin.key), 64);
+  EXPECT_EQ(loom_attr_as_i64(Origins(target, 7).contextual_query.key), 64);
   loom_value_fact_table_clear_origins(&source, 7);
   IREE_ASSERT_OK(CloneScopeValues(&target, &source));
-  EXPECT_EQ(origin.family_kind, LOOM_PARAMETERIZED_ATTR_KIND_ANY);
-  EXPECT_EQ(target.contextual_query_origins.touched_count, 1u);
+  EXPECT_EQ(Origins(target, 7).contextual_query.family_kind,
+            LOOM_PARAMETERIZED_ATTR_KIND_ANY);
   EXPECT_EQ(target_arena.used_allocation_size, bytes);
 
   iree_arena_deinitialize(&target_arena);
@@ -673,7 +512,8 @@ TEST_F(FactOriginAllocationTest, FailedQueryPublicationCanClearAndReuseScope) {
     }
     IREE_ASSERT_STATUS_IS(IREE_STATUS_RESOURCE_EXHAUSTED, status);
     EXPECT_EQ(table.contextual_query_origins.origin_count, 0u);
-    EXPECT_EQ(table.contextual_query_origins.touched_count, 0u);
+    EXPECT_EQ(Origins(table, 7).contextual_query.family_kind,
+              LOOM_PARAMETERIZED_ATTR_KIND_ANY);
     loom_value_fact_table_clear_scope(&table);
     failure_index_ = SIZE_MAX;
     IREE_ASSERT_OK(loom_value_fact_table_define_contextual_query_origin(
@@ -681,9 +521,11 @@ TEST_F(FactOriginAllocationTest, FailedQueryPublicationCanClearAndReuseScope) {
     IREE_ASSERT_OK(loom_value_fact_table_define_contextual_query_origin(
         &table, 7, origin));
     EXPECT_EQ(table.contextual_query_origins.origin_count, 2u);
-    EXPECT_EQ(table.contextual_query_origins.touched_count, 2u);
-    EXPECT_NE(OriginEntry(table.contextual_query_origins, 3),
-              OriginEntry(table.contextual_query_origins, 7));
+    loom_value_fact_table_clear_origins(&table, 3);
+    EXPECT_EQ(Origins(table, 3).contextual_query.family_kind,
+              LOOM_PARAMETERIZED_ATTR_KIND_ANY);
+    EXPECT_EQ(Origins(table, 7).contextual_query.family_kind,
+              origin.family_kind);
     iree_arena_reset(&arena_);
   }
 }
@@ -1147,7 +989,6 @@ TEST_F(FactOriginTest, ContextualAliasWithdrawsWithoutChangingOtherValues) {
         &table_, module_, result, &origin));
   }
   EXPECT_EQ(table_.contextual_query_origins.origin_count, count);
-  EXPECT_EQ(table_.contextual_query_origins.touched_count, count);
   EXPECT_FALSE(Compute(alias));
 }
 

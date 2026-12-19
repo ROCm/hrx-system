@@ -180,9 +180,6 @@ bool loom_value_fact_origin_snapshot_equal(
     const loom_value_fact_origin_snapshot_t* lhs,
     const loom_value_fact_origin_snapshot_t* rhs);
 
-// Clears the populated origin scope while retaining reusable lookup storage.
-void loom_value_fact_table_clear_origin_scope(loom_value_fact_table_t* table);
-
 // Replaces all materialization proofs for one value from |source|, including
 // absence. Borrowed descriptors are copied into the target scope.
 iree_status_t loom_value_fact_table_clone_origins(
