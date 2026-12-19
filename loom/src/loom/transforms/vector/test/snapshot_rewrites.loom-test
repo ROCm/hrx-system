@@ -474,3 +474,71 @@ func.def @shared_register_snapshot(%input: view<513xf16>, %first: view<513xi32>,
 // ----
 CHECK-COUNT-128: * = vector.fptosi * : vector<4xf16> to vector<4xi32>
 CHECK-COUNT-256: vector.store * : vector<4xi32>, view<513xi32>
+
+// ====
+
+// RUN: pass target=spirv:vulkan1.3+bda+extended-types target-legalize{mode=eager},linearize-view-accesses,canonicalize,dce,target-legalize{mode=complete},canonicalize,dce
+
+// One carrier holds the entire ranked computation, even when the conversion
+// needs an F32 intermediate and the destination needs narrow stores.
+func.def @ranked_conversion(%input: view<2x2xbf16>, %output: view<2x2xi16>) {
+  %aligned = view.assume.alignment %input {minimum_alignment = 8} : view<2x2xbf16>
+  %x = vector.load %aligned[0, 0] : view<2x2xbf16> -> vector<2x2xbf16>
+  %r = vector.fptosi %x : vector<2x2xbf16> to vector<2x2xi16>
+  vector.store %r, %output[0, 0] : vector<2x2xi16>, view<2x2xi16>
+  func.return
+}
+
+// ----
+func.def @ranked_conversion(%input: view<2x2xbf16>, %output$1: view<2x2xi16>) {
+  %output$8 = view.bitcast %output$1 : view<2x2xi16> -> view<4xi16>
+  %aligned$2 = view.assume.alignment %input {minimum_alignment = 8} : view<2x2xbf16>
+  %aligned$5 = view.bitcast %aligned$2 : view<2x2xbf16> -> view<4xbf16>
+  %6 = vector.load %aligned$5[0] : view<4xbf16> -> vector<4xbf16>
+  %11 = vector.extf %6 : vector<4xbf16> to vector<4xf32>
+  %12 = vector.fptosi %11 : vector<4xf32> to vector<4xi16>
+  %13 = vector.extract %12[0] : vector<4xi16> -> i16
+  %14 = vector.extract %12[1] : vector<4xi16> -> i16
+  %15 = vector.extract %12[2] : vector<4xi16> -> i16
+  %16 = vector.extract %12[3] : vector<4xi16> -> i16
+  view.store %13, %output$8[0] : i16, view<4xi16>
+  view.store %14, %output$8[1] : i16, view<4xi16>
+  view.store %15, %output$8[2] : i16, view<4xi16>
+  view.store %16, %output$8[3] : i16, view<4xi16>
+  func.return
+}
+
+// ====
+
+// RUN: pass target=spirv:vulkan1.3+bda+extended-types target-legalize{mode=eager},linearize-view-accesses,canonicalize,dce,target-legalize{mode=complete},canonicalize,dce
+
+// Both stores must wait for the shaped alias to expose its dense extent.
+func.def @shared_ranked_store(%input: view<5xf16>, %output: view<9xi16>) {
+  %in = view.assume.alignment %input {minimum_alignment = 8} : view<5xf16>
+  %out = view.assume.alignment %output {minimum_alignment = 8} : view<9xi16>
+  %x = vector.load %in[0] : view<5xf16> -> vector<5xf16>
+  %r = vector.fptosi %x : vector<5xf16> to vector<5xi16>
+  vector.store %r, %out[0] : vector<5xi16>, view<9xi16>
+  %wide = view.bitcast %out : view<9xi16> -> view<1x9xi16>
+  %row = vector.bitcast %r : vector<5xi16> to vector<1x5xi16>
+  vector.store %row, %wide[0, 4] : vector<1x5xi16>, view<1x9xi16>
+  func.return
+}
+
+// ----
+func.def @shared_ranked_store(%input: view<5xf16>, %output: view<9xi16>) {
+  %in = view.assume.alignment %input {minimum_alignment = 8} : view<5xf16>
+  %out = view.assume.alignment %output {minimum_alignment = 8} : view<9xi16>
+  %9 = vector.load %in[0] : view<5xf16> -> vector<4xf16>
+  %10 = view.load %in[4] : view<5xf16> -> f16
+  %18 = vector.splat %10 : vector<1xf16>
+  %13 = vector.fptosi %9 : vector<4xf16> to vector<4xi16>
+  %14 = vector.fptosi %18 : vector<1xf16> to vector<1xi16>
+  vector.store %13, %out[0] : vector<4xi16>, view<9xi16>
+  %17 = vector.extract %14[0] : vector<1xi16> -> i16
+  view.store %17, %out[4] : i16, view<9xi16>
+  vector.store %13, %out[4] : vector<4xi16>, view<9xi16>
+  %16 = vector.extract %14[0] : vector<1xi16> -> i16
+  view.store %16, %out[8] : i16, view<9xi16>
+  func.return
+}

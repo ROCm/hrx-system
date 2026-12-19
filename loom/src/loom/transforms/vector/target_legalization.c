@@ -1071,9 +1071,8 @@ static iree_status_t loom_vector_legalize_extract(
   IREE_RETURN_IF_ERROR(
       loom_vector_project_regular_partition(op, context->rewriter, &rewritten));
   if (!rewritten && context->vector_packet_policy != NULL &&
-      !iree_any_bit_set(
-          context->vector_packet_policy->flags,
-          LOOM_TARGET_VECTOR_PACKET_POLICY_FLAG_RETAIN_COMPUTE_WIDTH) &&
+      !loom_vector_packet_retains_compute_width(
+          context->vector_packet_policy) &&
       !context->source_function_has_unsupported_vector_carrier) {
     const loom_value_id_t source = loom_vector_extract_source(op);
     const loom_value_t* source_value =

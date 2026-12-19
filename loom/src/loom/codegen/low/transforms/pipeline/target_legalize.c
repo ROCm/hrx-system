@@ -140,8 +140,8 @@ typedef struct loom_low_target_legalize_function_state_t {
     // Allocated entry capacity.
     iree_host_size_t capacity;
   } pending_packet_plan_values;
-  // Component results retained across eager legalization, by stable SSA ID.
-  loom_target_deferred_values_t* deferred_component_ops;
+  // Producers and transfers retained across eager worklists.
+  loom_vector_component_deferrals_t component_deferrals;
   // Optional compile report receiving cold legalization decision rows.
   loom_target_compile_report_t* compile_report;
   // Original source decisions, indexed once before the function is mutated.
@@ -382,9 +382,21 @@ static uint32_t loom_low_target_legalize_report_lineage_hash(
 static bool loom_low_target_legalize_is_deferred_component_op(
     const loom_low_target_legalize_function_state_t* state,
     const loom_op_t* op) {
-  return state->deferred_component_ops && op->result_count == 1 &&
-         loom_target_deferred_values_contains(state->deferred_component_ops,
-                                              loom_op_const_results(op)[0]);
+  const loom_vector_component_deferrals_t* deferrals =
+      &state->component_deferrals;
+  if (!deferrals->producers && !deferrals->transfers) {
+    return false;
+  }
+  if (op->result_count == 1) {
+    const loom_value_id_t result = loom_op_const_results(op)[0];
+    return (deferrals->producers && loom_target_deferred_values_contains(
+                                        deferrals->producers, result)) ||
+           (deferrals->transfers &&
+            loom_target_deferred_values_contains(deferrals->transfers, result));
+  }
+  return deferrals->transfers && loom_vector_store_isa(op) &&
+         loom_target_deferred_values_contains(deferrals->transfers,
+                                              loom_vector_store_value(op));
 }
 
 // Preserve shaped banks for boundary projection and loop-carried slots for
@@ -413,14 +425,6 @@ static bool loom_low_target_legalize_should_defer_vector_access(
   return owner && loom_scf_for_isa(owner) &&
          (loom_scf_for_has_unroll_policy(owner) ||
           loom_scf_for_unroll_factor_is_present(owner));
-}
-
-static iree_status_t loom_low_target_legalize_defer_component_op(
-    void* user_data, const loom_op_t* op) {
-  loom_low_target_legalize_function_state_t* state = user_data;
-  return loom_target_defer_value(state->query_scope_arena,
-                                 loom_op_const_results(op)[0],
-                                 &state->deferred_component_ops);
 }
 
 static bool loom_low_target_legalize_report_lineage_equal(const void* context,
@@ -1752,7 +1756,10 @@ static iree_status_t loom_low_target_legalize_begin_iteration(
           .rewritten_fn = state->compile_report != NULL
                               ? loom_low_target_legalize_report_packet_rewrite
                               : NULL,
-          .deferred_fn = loom_low_target_legalize_defer_component_op,
+          .deferrals = state->legalization_context.mode ==
+                               LOOM_TARGET_LEGALIZATION_MODE_EAGER
+                           ? &state->component_deferrals
+                           : NULL,
       },
       &state->packet_query_cache, &rewritten_op_count);
   if (state->report_lineage.initialized) {
@@ -1882,6 +1889,7 @@ IREE_ATTRIBUTE_NOINLINE static iree_status_t loom_low_target_legalize_function(
       .module = module,
       .selection = selection,
       .query_scope_arena = arena,
+      .component_deferrals = {.arena = arena},
       .legalizer_registry = legalizer_registry,
       .legality_provider_list = legality_provider_list,
       .compile_report = loom_low_pass_capability_compile_report(low_capability),

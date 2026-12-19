@@ -38,7 +38,7 @@
 
 #define LOOM_LINEARIZE_VIEW_ACCESSES_STATISTICS(V, statistics_type)        \
   V(statistics_type, views_created, "views-created",                       \
-    "Number of rank-1 buffer views created.")                              \
+    "Number of rank-1 views created.")                                     \
   V(statistics_type, loads_linearized, "loads-linearized",                 \
     "Number of scalar view.load operations linearized.")                   \
   V(statistics_type, stores_linearized, "stores-linearized",               \
@@ -78,9 +78,9 @@ typedef struct loom_linearize_view_accesses_op_list_t {
 } loom_linearize_view_accesses_op_list_t;
 
 typedef struct loom_linearize_view_accesses_view_map_entry_t {
-  // Original multi-dimensional buffer.view result.
+  // Original multi-dimensional view.
   loom_value_id_t original_view;
-  // Rank-1 buffer.view result built for the same buffer and byte offset.
+  // Rank-1 view addressing the same storage from the same byte origin.
   loom_value_id_t linear_view;
 } loom_linearize_view_accesses_view_map_entry_t;
 
@@ -92,6 +92,8 @@ typedef struct loom_linearize_view_accesses_view_map_t {
 } loom_linearize_view_accesses_view_map_t;
 
 typedef struct loom_linearize_view_accesses_collect_context_t {
+  // Type and definition of each address origin.
+  const loom_module_t* module;
   // Pass scratch arena used for the collected operation pointer list.
   iree_arena_allocator_t* arena;
   // Collected memory operations.
@@ -111,15 +113,20 @@ enum loom_linearize_view_accesses_access_kind_e {
 // Collection and rewriting share this one allowlist so admitting a new schema
 // requires defining its rewrite behavior at the same ownership boundary.
 static loom_linearize_view_accesses_access_kind_t
-loom_linearize_view_accesses_access_kind(const loom_op_t* op) {
+loom_linearize_view_accesses_access_kind(const loom_op_t* op,
+                                         loom_value_id_t* out_view) {
   switch (op->kind) {
     case LOOM_OP_VIEW_LOAD:
+      *out_view = loom_view_load_view(op);
       return LOOM_LINEARIZE_VIEW_ACCESSES_ACCESS_VIEW_LOAD;
     case LOOM_OP_VIEW_STORE:
+      *out_view = loom_view_store_view(op);
       return LOOM_LINEARIZE_VIEW_ACCESSES_ACCESS_VIEW_STORE;
     case LOOM_OP_VECTOR_LOAD:
+      *out_view = loom_vector_load_view(op);
       return LOOM_LINEARIZE_VIEW_ACCESSES_ACCESS_VECTOR_LOAD;
     case LOOM_OP_VECTOR_STORE:
+      *out_view = loom_vector_store_view(op);
       return LOOM_LINEARIZE_VIEW_ACCESSES_ACCESS_VECTOR_STORE;
     default:
       return LOOM_LINEARIZE_VIEW_ACCESSES_ACCESS_NONE;
@@ -240,9 +247,40 @@ static iree_status_t loom_linearize_view_accesses_collect_access(
   loom_linearize_view_accesses_collect_context_t* collect_context =
       (loom_linearize_view_accesses_collect_context_t*)user_data;
   *out_result = LOOM_WALK_CONTINUE;
-  if (loom_linearize_view_accesses_access_kind(op) ==
-      LOOM_LINEARIZE_VIEW_ACCESSES_ACCESS_NONE) {
+  loom_value_id_t id;
+  const loom_linearize_view_accesses_access_kind_t kind =
+      loom_linearize_view_accesses_access_kind(op, &id);
+  if (kind == LOOM_LINEARIZE_VIEW_ACCESSES_ACCESS_NONE) {
     return iree_ok_status();
+  }
+  const loom_value_t* view = loom_module_value(collect_context->module, id);
+  if (loom_type_rank(view->type) <= 1 || !loom_type_is_all_static(view->type)) {
+    return iree_ok_status();
+  }
+  if (loom_value_is_block_arg(view) ||
+      !loom_buffer_view_isa(loom_value_def_op(view))) {
+    // Scalar and rank-one payloads already expose their lane interval. Keep
+    // the ranked origin so native loops can carry its stride directly.
+    loom_value_id_t payload;
+    if (kind == LOOM_LINEARIZE_VIEW_ACCESSES_ACCESS_VECTOR_LOAD) {
+      payload = loom_vector_load_result(op);
+    } else if (kind == LOOM_LINEARIZE_VIEW_ACCESSES_ACCESS_VECTOR_STORE) {
+      payload = loom_vector_store_value(op);
+    } else {
+      return iree_ok_status();
+    }
+    if (loom_type_rank(
+            loom_module_value_type(collect_context->module, payload)) <= 1) {
+      return iree_ok_status();
+    }
+    // A direct buffer.view can express the physical encoding. Other origins
+    // require a view.bitcast of dense, byte-addressable storage.
+    const int32_t element_bits =
+        loom_scalar_type_bitwidth(loom_type_element_type(view->type));
+    if (loom_type_has_encoding(view->type) || element_bits <= 0 ||
+        element_bits % 8 != 0) {
+      return iree_ok_status();
+    }
   }
   return loom_linearize_view_accesses_op_list_push(
       collect_context->arena, collect_context->accesses, op);
@@ -255,11 +293,6 @@ static iree_status_t loom_linearize_view_accesses_collect_access(
 static bool loom_linearize_view_accesses_static_view_layout(
     const loom_fact_context_t* fact_context, const loom_module_t* module,
     loom_type_t view_type, loom_linearize_view_accesses_layout_t* out_layout) {
-  if (!loom_type_is_view(view_type) || loom_type_rank(view_type) <= 1 ||
-      !loom_type_is_all_static(view_type)) {
-    return false;
-  }
-
   loom_value_facts_t stride_storage[LOOM_ENCODING_ADDRESS_LAYOUT_MAX_RANK] = {
       0};
   loom_value_fact_address_layout_t layout = {0};
@@ -595,12 +628,61 @@ static iree_status_t loom_linearize_view_accesses_build_linear_index(
   return iree_ok_status();
 }
 
+// Materialize at the definition so one flat view dominates every access.
+// An inverse shape-only bitcast already has the exact view we want.
+static iree_status_t loom_linearize_view_accesses_make_linear_view(
+    loom_linearize_view_accesses_context_t* context,
+    loom_value_id_t original_view, loom_type_t linear_type,
+    loom_value_id_t* out_linear_view) {
+  loom_builder_t* builder = &context->rewriter->builder;
+  loom_builder_ip_t saved_ip = loom_builder_save(builder);
+  const loom_value_t* value = loom_module_value(context->module, original_view);
+  const loom_op_t* definition = NULL;
+  loom_location_id_t location;
+  if (loom_value_is_block_arg(value)) {
+    const loom_block_t* block = loom_value_def_block(value);
+    loom_builder_set_before(builder, block->first_op);
+    location = block->parent_region->parent_op->location;
+  } else {
+    definition = loom_value_def_op(value);
+    if (loom_view_bitcast_isa(definition)) {
+      const loom_value_id_t source = loom_view_bitcast_source(definition);
+      if (loom_type_equal(loom_module_value_type(context->module, source),
+                          linear_type)) {
+        *out_linear_view = source;
+        return iree_ok_status();
+      }
+    }
+    loom_builder_set_after(builder, definition);
+    location = definition->location;
+  }
+  loom_op_t* linear_view_op = NULL;
+  iree_status_t status;
+  if (definition && loom_buffer_view_isa(definition)) {
+    status =
+        loom_buffer_view_build(builder, loom_buffer_view_buffer(definition),
+                               loom_buffer_view_byte_offset(definition),
+                               linear_type, location, &linear_view_op);
+  } else {
+    status = loom_view_bitcast_build(builder, original_view, linear_type,
+                                     location, &linear_view_op);
+  }
+  loom_builder_restore(builder, saved_ip);
+  IREE_RETURN_IF_ERROR(status);
+  const loom_value_id_t linear_view = loom_op_const_results(linear_view_op)[0];
+  IREE_RETURN_IF_ERROR(loom_rewriter_copy_value_name(
+      context->rewriter, original_view, linear_view));
+  ++context->statistics->views_created;
+  *out_linear_view = linear_view;
+  return iree_ok_status();
+}
+
 static iree_status_t loom_linearize_view_accesses_get_linear_view(
-    loom_linearize_view_accesses_context_t* context, loom_op_t* view_op,
-    loom_type_t view_type, const loom_linearize_view_accesses_layout_t* layout,
+    loom_linearize_view_accesses_context_t* context,
+    loom_value_id_t original_view, loom_type_t view_type,
+    const loom_linearize_view_accesses_layout_t* layout,
     loom_value_id_t* out_linear_view) {
   loom_linearize_view_accesses_view_map_t* map = context->view_map;
-  const loom_value_id_t original_view = loom_buffer_view_result(view_op);
   const uint32_t hash = loom_structural_hash_finalize(original_view);
   const loom_linearize_view_accesses_view_probe_t key = {map, original_view};
   loom_intern_probe_t probe = loom_intern_table_probe(
@@ -657,50 +739,15 @@ static iree_status_t loom_linearize_view_accesses_get_linear_view(
   linear_type = loom_type_view_with_alignment(
       linear_type, loom_type_view_alignment(view_type));
 
-  loom_builder_t* builder = &context->rewriter->builder;
-  loom_builder_ip_t saved_ip = loom_builder_save(builder);
-  loom_builder_set_after(builder, view_op);
-  loom_op_t* linear_view_op = NULL;
-  iree_status_t status =
-      loom_buffer_view_build(builder, loom_buffer_view_buffer(view_op),
-                             loom_buffer_view_byte_offset(view_op), linear_type,
-                             view_op->location, &linear_view_op);
-  loom_builder_restore(builder, saved_ip);
-  IREE_RETURN_IF_ERROR(status);
-
-  loom_value_id_t linear_view = loom_buffer_view_result(linear_view_op);
-  IREE_RETURN_IF_ERROR(loom_rewriter_copy_value_name(
-      context->rewriter, loom_buffer_view_result(view_op), linear_view));
+  loom_value_id_t linear_view = LOOM_VALUE_ID_INVALID;
+  IREE_RETURN_IF_ERROR(loom_linearize_view_accesses_make_linear_view(
+      context, original_view, linear_type, &linear_view));
   *loom_linearize_view_accesses_view_map_entry(map, row) =
       (loom_linearize_view_accesses_view_map_entry_t){original_view,
                                                       linear_view};
   loom_intern_table_insert(&map->index, probe.slot, hash, row);
-  ++context->statistics->views_created;
   *out_linear_view = linear_view;
   return iree_ok_status();
-}
-
-static bool loom_linearize_view_accesses_get_source_view(
-    const loom_fact_context_t* fact_context, loom_module_t* module,
-    loom_value_id_t view, loom_op_t** out_view_op, loom_type_t* out_view_type,
-    loom_linearize_view_accesses_layout_t* out_layout) {
-  const loom_value_t* view_value = loom_module_value(module, view);
-  if (loom_value_is_block_arg(view_value)) {
-    return false;
-  }
-  loom_op_t* view_op = loom_value_def_op(view_value);
-  if (!loom_buffer_view_isa(view_op)) {
-    return false;
-  }
-  loom_type_t view_type = loom_module_value_type(module, view);
-  if (!loom_linearize_view_accesses_static_view_layout(fact_context, module,
-                                                       view_type, out_layout)) {
-    return false;
-  }
-
-  *out_view_op = view_op;
-  *out_view_type = view_type;
-  return true;
 }
 
 static bool loom_linearize_view_accesses_static_contiguous_vector_access(
@@ -854,14 +901,12 @@ static iree_status_t loom_linearize_view_accesses_build_tile_row_index(
 
 static iree_status_t loom_linearize_view_accesses_rewrite_load(
     loom_linearize_view_accesses_context_t* context, loom_op_t* load_op,
-    bool* out_changed) {
-  loom_op_t* view_op = NULL;
-  loom_type_t view_type = loom_type_none();
+    loom_value_id_t view, bool* out_changed) {
+  const loom_type_t view_type = loom_module_value_type(context->module, view);
   loom_linearize_view_accesses_layout_t layout;
   const loom_fact_context_t* fact_context = &context->fact_table->context;
-  if (!loom_linearize_view_accesses_get_source_view(
-          fact_context, context->module, loom_view_load_view(load_op), &view_op,
-          &view_type, &layout)) {
+  if (!loom_linearize_view_accesses_static_view_layout(
+          fact_context, context->module, view_type, &layout)) {
     return iree_ok_status();
   }
 
@@ -885,7 +930,7 @@ static iree_status_t loom_linearize_view_accesses_rewrite_load(
 
   loom_value_id_t linear_view = LOOM_VALUE_ID_INVALID;
   IREE_RETURN_IF_ERROR(loom_linearize_view_accesses_get_linear_view(
-      context, view_op, view_type, &layout, &linear_view));
+      context, view, view_type, &layout, &linear_view));
 
   int64_t static_indices[] = {
       linear_index == LOOM_VALUE_ID_INVALID ? static_linear_index : INT64_MIN};
@@ -927,14 +972,12 @@ static iree_status_t loom_linearize_view_accesses_rewrite_load(
 
 static iree_status_t loom_linearize_view_accesses_rewrite_store(
     loom_linearize_view_accesses_context_t* context, loom_op_t* store_op,
-    bool* out_changed) {
-  loom_op_t* view_op = NULL;
-  loom_type_t view_type = loom_type_none();
+    loom_value_id_t view, bool* out_changed) {
+  const loom_type_t view_type = loom_module_value_type(context->module, view);
   loom_linearize_view_accesses_layout_t layout;
   const loom_fact_context_t* fact_context = &context->fact_table->context;
-  if (!loom_linearize_view_accesses_get_source_view(
-          fact_context, context->module, loom_view_store_view(store_op),
-          &view_op, &view_type, &layout)) {
+  if (!loom_linearize_view_accesses_static_view_layout(
+          fact_context, context->module, view_type, &layout)) {
     return iree_ok_status();
   }
 
@@ -958,7 +1001,7 @@ static iree_status_t loom_linearize_view_accesses_rewrite_store(
 
   loom_value_id_t linear_view = LOOM_VALUE_ID_INVALID;
   IREE_RETURN_IF_ERROR(loom_linearize_view_accesses_get_linear_view(
-      context, view_op, view_type, &layout, &linear_view));
+      context, view, view_type, &layout, &linear_view));
 
   int64_t static_indices[] = {
       linear_index == LOOM_VALUE_ID_INVALID ? static_linear_index : INT64_MIN};
@@ -994,14 +1037,12 @@ static iree_status_t loom_linearize_view_accesses_rewrite_store(
 
 static iree_status_t loom_linearize_view_accesses_rewrite_vector_load(
     loom_linearize_view_accesses_context_t* context, loom_op_t* load_op,
-    bool* out_changed) {
-  loom_op_t* view_op = NULL;
-  loom_type_t view_type = loom_type_none();
+    loom_value_id_t view, bool* out_changed) {
+  const loom_type_t view_type = loom_module_value_type(context->module, view);
   loom_linearize_view_accesses_layout_t layout;
   const loom_fact_context_t* fact_context = &context->fact_table->context;
-  if (!loom_linearize_view_accesses_get_source_view(
-          fact_context, context->module, loom_vector_load_view(load_op),
-          &view_op, &view_type, &layout)) {
+  if (!loom_linearize_view_accesses_static_view_layout(
+          fact_context, context->module, view_type, &layout)) {
     return iree_ok_status();
   }
 
@@ -1033,7 +1074,7 @@ static iree_status_t loom_linearize_view_accesses_rewrite_vector_load(
     loom_builder_set_before(builder, load_op);
     loom_value_id_t linear_view = LOOM_VALUE_ID_INVALID;
     IREE_RETURN_IF_ERROR(loom_linearize_view_accesses_get_linear_view(
-        context, view_op, view_type, &layout, &linear_view));
+        context, view, view_type, &layout, &linear_view));
 
     loom_value_id_t* row_values = NULL;
     IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
@@ -1105,7 +1146,7 @@ static iree_status_t loom_linearize_view_accesses_rewrite_vector_load(
 
   loom_value_id_t linear_view = LOOM_VALUE_ID_INVALID;
   IREE_RETURN_IF_ERROR(loom_linearize_view_accesses_get_linear_view(
-      context, view_op, view_type, &layout, &linear_view));
+      context, view, view_type, &layout, &linear_view));
 
   int64_t static_indices[] = {
       linear_index == LOOM_VALUE_ID_INVALID ? static_linear_index : INT64_MIN};
@@ -1134,14 +1175,12 @@ static iree_status_t loom_linearize_view_accesses_rewrite_vector_load(
 
 static iree_status_t loom_linearize_view_accesses_rewrite_vector_store(
     loom_linearize_view_accesses_context_t* context, loom_op_t* store_op,
-    bool* out_changed) {
-  loom_op_t* view_op = NULL;
-  loom_type_t view_type = loom_type_none();
+    loom_value_id_t view, bool* out_changed) {
+  const loom_type_t view_type = loom_module_value_type(context->module, view);
   loom_linearize_view_accesses_layout_t layout;
   const loom_fact_context_t* fact_context = &context->fact_table->context;
-  if (!loom_linearize_view_accesses_get_source_view(
-          fact_context, context->module, loom_vector_store_view(store_op),
-          &view_op, &view_type, &layout)) {
+  if (!loom_linearize_view_accesses_static_view_layout(
+          fact_context, context->module, view_type, &layout)) {
     return iree_ok_status();
   }
 
@@ -1173,7 +1212,7 @@ static iree_status_t loom_linearize_view_accesses_rewrite_vector_store(
     loom_builder_set_before(builder, store_op);
     loom_value_id_t linear_view = LOOM_VALUE_ID_INVALID;
     IREE_RETURN_IF_ERROR(loom_linearize_view_accesses_get_linear_view(
-        context, view_op, view_type, &layout, &linear_view));
+        context, view, view_type, &layout, &linear_view));
 
     loom_op_t* bitcast_op = NULL;
     IREE_RETURN_IF_ERROR(loom_vector_bitcast_build(
@@ -1238,7 +1277,7 @@ static iree_status_t loom_linearize_view_accesses_rewrite_vector_store(
 
   loom_value_id_t linear_view = LOOM_VALUE_ID_INVALID;
   IREE_RETURN_IF_ERROR(loom_linearize_view_accesses_get_linear_view(
-      context, view_op, view_type, &layout, &linear_view));
+      context, view, view_type, &layout, &linear_view));
 
   int64_t static_indices[] = {
       linear_index == LOOM_VALUE_ID_INVALID ? static_linear_index : INT64_MIN};
@@ -1266,19 +1305,20 @@ static iree_status_t loom_linearize_view_accesses_rewrite_access(
   if (iree_any_bit_set(op->flags, LOOM_OP_FLAG_DEAD)) {
     return iree_ok_status();
   }
-  switch (loom_linearize_view_accesses_access_kind(op)) {
+  loom_value_id_t view;
+  switch (loom_linearize_view_accesses_access_kind(op, &view)) {
     case LOOM_LINEARIZE_VIEW_ACCESSES_ACCESS_VIEW_LOAD:
-      return loom_linearize_view_accesses_rewrite_load(context, op,
+      return loom_linearize_view_accesses_rewrite_load(context, op, view,
                                                        out_changed);
     case LOOM_LINEARIZE_VIEW_ACCESSES_ACCESS_VIEW_STORE:
-      return loom_linearize_view_accesses_rewrite_store(context, op,
+      return loom_linearize_view_accesses_rewrite_store(context, op, view,
                                                         out_changed);
     case LOOM_LINEARIZE_VIEW_ACCESSES_ACCESS_VECTOR_LOAD:
-      return loom_linearize_view_accesses_rewrite_vector_load(context, op,
+      return loom_linearize_view_accesses_rewrite_vector_load(context, op, view,
                                                               out_changed);
     case LOOM_LINEARIZE_VIEW_ACCESSES_ACCESS_VECTOR_STORE:
-      return loom_linearize_view_accesses_rewrite_vector_store(context, op,
-                                                               out_changed);
+      return loom_linearize_view_accesses_rewrite_vector_store(
+          context, op, view, out_changed);
     case LOOM_LINEARIZE_VIEW_ACCESSES_ACCESS_NONE:
       return iree_ok_status();
   }
@@ -1299,6 +1339,7 @@ iree_status_t loom_linearize_view_accesses_run(loom_pass_t* pass,
   loom_linearize_view_accesses_op_list_t accesses = {0};
   loom_walk_result_t walk_result = LOOM_WALK_CONTINUE;
   loom_linearize_view_accesses_collect_context_t collect_context = {
+      .module = module,
       .arena = pass->arena,
       .accesses = &accesses,
   };

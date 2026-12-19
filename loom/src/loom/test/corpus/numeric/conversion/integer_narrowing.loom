@@ -88,13 +88,16 @@ check.scenario @packed_low_bits {
 // first halfword of the first write and must reuse the original truncation.
 func.def @shared_low_bits(%data: buffer) {
   %base = index.constant 0 : offset
-  %source = buffer.view %data[%base] : buffer -> view<260xi32>
+  %input = buffer.view %data[%base] : buffer -> view<1x260xi32>
+  %source = view.assume.alignment %input {minimum_alignment = 16} : view<1x260xi32>
   %halves = buffer.view %data[%base] : buffer -> view<520xi16>
   %target = view.assume.alignment %halves {minimum_alignment = 4} : view<520xi16>
-  %words = vector.load %source[0] : view<260xi32> -> vector<257xi32>
-  %low = vector.trunci %words : vector<257xi32> to vector<257xi16>
+  %words = vector.load %source[0, 0] : view<1x260xi32> -> vector<1x257xi32>
+  %row_values = vector.trunci %words : vector<1x257xi32> to vector<1x257xi16>
+  %low = vector.bitcast %row_values : vector<1x257xi16> to vector<257xi16>
   vector.store %low, %target[2] : vector<257xi16>, view<520xi16>
-  vector.store %low, %target[3] : vector<257xi16>, view<520xi16>
+  %row = view.bitcast %target : view<520xi16> -> view<1x520xi16>
+  vector.store %row_values, %row[0, 3] : vector<1x257xi16>, view<1x520xi16>
   func.return
 }
 

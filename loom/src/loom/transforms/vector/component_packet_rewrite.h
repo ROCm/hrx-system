@@ -43,7 +43,9 @@ typedef struct loom_vector_component_record_t {
   // Next member in the union-find root's circular member list.
   uint32_t union_next_member_index;
   // Number of members owned by this union-find root.
-  uint32_t union_member_count;
+  uint16_t union_member_count;
+  // Members emitting an operation per packet. Shape aliases only forward SSA.
+  uint16_t union_op_count;
   // Sole stored value reached through zero or more shape-only casts.
   loom_value_id_t store_value;
   // Latest block ordinal owned by this union-find root.
@@ -117,6 +119,8 @@ typedef struct loom_vector_component_producer_closure_t {
   uint8_t provenance_demanded : 1;
   // A member of this closure already uses the widest of two tied partitions.
   uint8_t preserve_widest : 1;
+  // An owned transfer has not yet exposed its physical row boundaries.
+  uint8_t linearize_memory : 1;
   // True when any component cannot materialize the shared partition.
   uint8_t selection_rejected : 1;
 } loom_vector_component_producer_closure_t;

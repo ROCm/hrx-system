@@ -32,6 +32,13 @@ extern "C" {
 // aggregate types from expanding without limit.
 #define LOOM_VECTOR_PACKET_DYNAMIC_WINDOW_OP_LIMIT 384u
 
+static inline bool loom_vector_packet_retains_compute_width(
+    const loom_target_vector_packet_policy_t* policy) {
+  return iree_any_bit_set(
+      policy->flags,
+      LOOM_TARGET_VECTOR_PACKET_POLICY_FLAG_RETAIN_COMPUTE_WIDTH);
+}
+
 static inline bool loom_vector_packet_private_staging_allowed(
     const loom_target_vector_packet_policy_t* policy) {
   return !iree_any_bit_set(
@@ -134,8 +141,8 @@ typedef enum loom_vector_packet_selection_flag_bits_e {
   // remain whole while narrower packets consume its result. Subset windows
   // omit this flag so their producer graph can compute only observed lanes.
   LOOM_VECTOR_PACKET_SELECTION_FLAG_CONSUME_ALL_LANES = 1u << 2,
-  // The store can consume a reinterpreted register tuple as independent
-  // transfers. Keep that tuple intact through producer selection.
+  // Keep element-changing bitcasts for stores that can transfer reinterpreted
+  // registers directly. Shape-only aliases still forward the producer.
   LOOM_VECTOR_PACKET_SELECTION_FLAG_CAPTURE_BITCASTS = 1u << 3,
   // The whole expression exceeds the indexed register width. Projected
   // operations can use bounded lane loops when they have no native contract.

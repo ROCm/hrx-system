@@ -276,9 +276,9 @@ static bool loom_vector_packet_can_index_tail(
   return tail_lane_count * bits <= policy->maximum_indexed_bit_count;
 }
 
-// A missing instruction need not narrow its entire producer graph. Partition
-// an oversized lane program once, then let each packet select a native rule,
-// a composed recipe, or its scalar lanes at the retained width.
+// A missing instruction need not narrow its entire producer graph. Flatten
+// or split the lane program once, then let each native carrier select the
+// instruction, a composed recipe or scalar lanes at the retained width.
 static bool loom_vector_packet_supports_compute(
     const loom_target_legalization_context_t* context, const loom_op_t* op,
     uint32_t source_lane_count, uint32_t packet_lane_count,
@@ -293,10 +293,10 @@ static bool loom_vector_packet_supports_compute(
     const loom_target_vector_packet_policy_t* policy =
         context->vector_packet_policy;
     const bool can_compose =
-        iree_any_bit_set(
-            policy->flags,
-            LOOM_TARGET_VECTOR_PACKET_POLICY_FLAG_RETAIN_COMPUTE_WIDTH) &&
-        source_lane_count > policy->native_lane_counts[0] &&
+        loom_vector_packet_retains_compute_width(policy) &&
+        (source_lane_count > policy->native_lane_counts[0] ||
+         loom_type_rank(loom_module_value_type(
+             context->module, loom_op_const_results(op)[0])) > 1) &&
         loom_vector_scalarization_lookup(op->kind);
     if (!can_compose &&
         !(allow_indexed_tail &&
@@ -322,7 +322,15 @@ iree_status_t loom_vector_packet_component_candidate_bits(
   for (uint8_t i = policy->native_lane_count_count; i > 0;) {
     --i;
     const uint32_t packet_lane_count = policy->native_lane_counts[i];
-    if (packet_lane_count == 0 || packet_lane_count >= source_lane_count) {
+    if (packet_lane_count == 0 || packet_lane_count > source_lane_count) {
+      continue;
+    }
+    // The full width is a useful projection only if the operation loses
+    // rank. A rank-one operation at that width would replay itself.
+    if (packet_lane_count == source_lane_count &&
+        (!loom_vector_packet_retains_compute_width(policy) ||
+         loom_type_rank(loom_module_value_type(
+             context->module, loom_op_const_results(op)[0])) <= 1)) {
       continue;
     }
     const uint32_t tail_lane_count = source_lane_count % packet_lane_count;
@@ -403,9 +411,8 @@ static iree_status_t loom_vector_packet_memory_chunk_lane_count_select_impl(
   uint32_t selected_lane_count = 0;
   uint32_t policy_lane_count = 0;
   bool contract_rejected = false;
-  const bool allow_scalar_transfers = iree_any_bit_set(
-      policy->flags,
-      LOOM_TARGET_VECTOR_PACKET_POLICY_FLAG_RETAIN_COMPUTE_WIDTH);
+  const bool allow_scalar_transfers =
+      loom_vector_packet_retains_compute_width(policy);
   for (uint8_t i = 0; i < policy->native_bit_count_count; ++i) {
     const uint32_t candidate_lane_count =
         loom_vector_packet_lane_count_for_bit_count(
@@ -499,10 +506,14 @@ iree_status_t loom_vector_packet_load_candidate_bits(
   }
   for (uint8_t i = 0; i < policy->native_lane_count_count; ++i) {
     const uint32_t packet_lane_count = policy->native_lane_counts[i];
-    if (packet_lane_count == 0 || packet_lane_count >= source_lane_count) {
+    if (packet_lane_count == 0 || packet_lane_count > source_lane_count ||
+        (packet_lane_count == source_lane_count &&
+         !loom_vector_packet_retains_compute_width(policy))) {
       continue;
     }
-    if (has_singleton_transfer) {
+    // A single carrier consumes the existing load. Only a split needs
+    // to select new transfers here.
+    if (has_singleton_transfer || packet_lane_count == source_lane_count) {
       if (!loom_target_legalization_has_source_vector_carrier(
               context, loom_vector_packet_type(vector_type, packet_lane_count),
               LOOM_VALUE_ID_INVALID)) {
@@ -1574,10 +1585,7 @@ iree_status_t loom_vector_packet_select_value_shape(
                                                   source_type, out_selected);
       }
       bool lane_bitcast = false;
-      if (loom_vector_bitcast_isa(op) &&
-          !iree_any_bit_set(
-              packetization->selection_flags,
-              LOOM_VECTOR_PACKET_SELECTION_FLAG_CAPTURE_BITCASTS)) {
+      if (loom_vector_bitcast_isa(op)) {
         const loom_value_id_t input = loom_vector_bitcast_input(op);
         const loom_type_t input_type =
             loom_module_value_type(context->module, input);
@@ -1598,8 +1606,12 @@ iree_status_t loom_vector_packet_select_value_shape(
           }
           // A change of element type needs a bitcast in each packet. A
           // change of width regroups lanes and remains a separate boundary.
-          lane_bitcast = loom_scalar_type_bitwidth(input_element) ==
-                         loom_scalar_type_bitwidth(element);
+          lane_bitcast =
+              !iree_any_bit_set(
+                  packetization->selection_flags,
+                  LOOM_VECTOR_PACKET_SELECTION_FLAG_CAPTURE_BITCASTS) &&
+              loom_scalar_type_bitwidth(input_element) ==
+                  loom_scalar_type_bitwidth(element);
         }
       }
       if (lane_bitcast) {

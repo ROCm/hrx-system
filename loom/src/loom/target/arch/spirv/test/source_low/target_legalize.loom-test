@@ -423,12 +423,12 @@ func.def @decomposes_rank_two_divrem(%a: i32, %b: i32, %c: i32, %d: i32, %diviso
 
 // ----
 func.def @decomposes_rank_two_divrem(%a: i32, %b: i32, %c: i32, %d: i32, %divisor: i32) -> (i32) {
-  %43 = scalar.divui %b, %divisor : i32
-  %39 = scalar.divui %c, %divisor : i32
-  %40 = scalar.muli %39, %divisor : i32
-  %41 = scalar.subi %c, %40 : i32
-  %42 = scalar.assume %41 [ult(%41, %divisor)] : i32
-  %result = scalar.xori %43, %42 : i32
+  %42 = scalar.divui %b, %divisor : i32
+  %38 = scalar.divui %c, %divisor : i32
+  %39 = scalar.muli %38, %divisor : i32
+  %40 = scalar.subi %c, %39 : i32
+  %41 = scalar.assume %40 [ult(%40, %divisor)] : i32
+  %result = scalar.xori %42, %41 : i32
   func.return %result : i32
 }
 

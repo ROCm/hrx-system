@@ -266,6 +266,12 @@ static iree_status_t loom_vector_component_external_packet(
       loom_vector_component_packet_type(source_type, lane_count);
   const loom_value_t* linear_value =
       loom_module_value(plan->context->module, external->linear_source);
+  if (lane_count == source_lane_count &&
+      loom_type_rank(linear_value->type) == 1) {
+    external->packet = external->linear_source;
+    *out_packet = external->packet;
+    return iree_ok_status();
+  }
   const loom_op_t* linear_op = loom_value_is_block_arg(linear_value)
                                    ? NULL
                                    : loom_value_def_op(linear_value);
@@ -564,7 +570,6 @@ static iree_status_t loom_vector_component_materialize(
         loom_rewriter_set_operation_creation_source(rewriter, record->op);
       }
       const uint64_t created_op_count_before = rewriter->created_op_count;
-      loom_op_t* concat_op = NULL;
       const loom_value_id_t source_result =
           loom_op_const_results(record->op)[0];
       const loom_type_t source_result_type =
@@ -576,10 +581,14 @@ static iree_status_t loom_vector_component_materialize(
       if (loom_vector_component_producer_closure_demanded(plan, member_index)) {
         plan->producer_closures[member_index].retained_packets = packets;
       }
-      IREE_RETURN_IF_ERROR(loom_vector_concat_build(
-          builder, /*axis=*/0, packets, component->packet_count,
-          linear_result_type, record->op->location, &concat_op));
-      loom_value_id_t replacement = loom_vector_concat_result(concat_op);
+      loom_value_id_t replacement = packets[0];
+      if (component->packet_count > 1) {
+        loom_op_t* concat_op = NULL;
+        IREE_RETURN_IF_ERROR(loom_vector_concat_build(
+            builder, /*axis=*/0, packets, component->packet_count,
+            linear_result_type, record->op->location, &concat_op));
+        replacement = loom_vector_concat_result(concat_op);
+      }
       if (!loom_type_equal(linear_result_type, source_result_type)) {
         loom_op_t* bitcast_op = NULL;
         IREE_RETURN_IF_ERROR(loom_vector_bitcast_build(
@@ -874,9 +883,7 @@ iree_status_t loom_vector_component_prepare_terminals(
       policy->flags, LOOM_TARGET_VECTOR_PACKET_POLICY_FLAG_OVERLAPPING_WINDOWS);
   const bool register_snapshots =
       loom_vector_packet_requires_register_snapshot(policy) &&
-      iree_any_bit_set(
-          policy->flags,
-          LOOM_TARGET_VECTOR_PACKET_POLICY_FLAG_RETAIN_COMPUTE_WIDTH);
+      loom_vector_packet_retains_compute_width(policy);
   for (uint32_t record_index = plan->record_count; record_index > 0;
        --record_index) {
     loom_vector_component_record_t* record = &plan->records[record_index - 1u];

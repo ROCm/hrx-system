@@ -817,3 +817,38 @@ pipeline.def public target(@target64) @worker_scales() run(%input: buffer, %orig
     test.use %value64 : i8
   }
 }
+
+// ====
+
+// RUN: pass linearize-view-accesses,dce
+
+// The original argument and its refined SSA value have different guarantees.
+// Each linear view must dominate its uses, including the ones after the if.
+func.def @refined_view_origin(%view: view<4x4xf32>, %condition: i1) {
+  %aligned = view.assume.alignment %view {minimum_alignment = 32} : view<4x4xf32>
+  scf.if %condition {
+    %a = vector.load<volatile> %aligned[0, 0] : view<4x4xf32> -> vector<2x4xf32>
+    vector.store %a, %view[2, 0] : vector<2x4xf32>, view<4x4xf32>
+  }
+  %b = vector.load<volatile> %aligned[1, 0] : view<4x4xf32> -> vector<2x4xf32>
+  vector.store %b, %view[0, 0] : vector<2x4xf32>, view<4x4xf32>
+  func.return
+}
+
+// ----
+func.def @refined_view_origin(%view$0: view<4x4xf32>, %condition: i1) {
+  %view$8 = view.bitcast %view$0 : view<4x4xf32> -> view<16xf32>
+  %aligned$2 = view.assume.alignment %view$0 {minimum_alignment = 32} : view<4x4xf32>
+  %aligned$5 = view.bitcast %aligned$2 : view<4x4xf32> -> view<16xf32>
+  scf.if %condition {
+    %6 = vector.load<volatile> %aligned$5[0] : view<16xf32> -> vector<8xf32>
+    %a = vector.bitcast %6 : vector<8xf32> to vector<2x4xf32>
+    %9 = vector.bitcast %a : vector<2x4xf32> to vector<8xf32>
+    vector.store %9, %view$8[8] : vector<8xf32>, view<16xf32>
+  }
+  %10 = vector.load<volatile> %aligned$5[4] : view<16xf32> -> vector<8xf32>
+  %b = vector.bitcast %10 : vector<8xf32> to vector<2x4xf32>
+  %12 = vector.bitcast %b : vector<2x4xf32> to vector<8xf32>
+  vector.store %12, %view$8[0] : vector<8xf32>, view<16xf32>
+  func.return
+}
