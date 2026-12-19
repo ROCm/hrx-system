@@ -841,75 +841,72 @@ static iree_status_t loom_vector_bitstream_source_packet_scalar(
       out_scalar, out_scalar_type);
 }
 
-static iree_status_t loom_vector_bitstream_compress(
-    loom_vector_bitstream_builder_t* builder, loom_value_id_t value,
-    uint32_t lane_count, uint32_t element_bit_count, uint32_t field_bit_count,
-    loom_type_t type, loom_value_id_t* out_value) {
-  uint64_t lane_mask = 0;
-  const uint64_t field_mask = loom_vector_bitstream_low_mask(field_bit_count);
-  for (uint32_t lane = 0; lane < lane_count; ++lane) {
-    lane_mask |= field_mask << (lane * element_bit_count);
+// Repeats the low |field_bits| in each group of |stride_bits| carrier bits.
+static uint64_t loom_vector_bitstream_group_mask(uint32_t packet_bits,
+                                                 uint32_t stride_bits,
+                                                 uint32_t field_bits) {
+  const uint64_t field = loom_vector_bitstream_low_mask(field_bits);
+  uint64_t mask = 0;
+  for (uint32_t offset = 0; offset < packet_bits; offset += stride_bits) {
+    mask |= field << offset;
   }
-  IREE_RETURN_IF_ERROR(
-      loom_vector_bitstream_mask(builder, value, lane_mask, type, &value));
-  if (element_bit_count == field_bit_count || lane_count == 1) {
-    *out_value = value;
-    return iree_ok_status();
-  }
-
-  for (uint32_t group_lane_count = 1; group_lane_count < lane_count;
-       group_lane_count *= 2u) {
-    const uint32_t shift =
-        group_lane_count * (element_bit_count - field_bit_count);
-    loom_value_id_t shifted = LOOM_VALUE_ID_INVALID;
-    IREE_RETURN_IF_ERROR(loom_vector_bitstream_shift_right(
-        builder, value, shift, type, &shifted));
-    IREE_RETURN_IF_ERROR(
-        loom_vector_bitstream_ori(builder, value, shifted, type, &value));
-
-    const uint32_t merged_lane_count = group_lane_count * 2u;
-    uint64_t stage_mask = 0;
-    const uint64_t merged_mask =
-        loom_vector_bitstream_low_mask(merged_lane_count * field_bit_count);
-    for (uint32_t lane = 0; lane < lane_count; lane += merged_lane_count) {
-      stage_mask |= merged_mask << (lane * element_bit_count);
-    }
-    IREE_RETURN_IF_ERROR(
-        loom_vector_bitstream_mask(builder, value, stage_mask, type, &value));
-  }
-  *out_value = value;
-  return iree_ok_status();
+  return mask;
 }
 
-static iree_status_t loom_vector_bitstream_expand(
+// Packing joins pairs of groups. Unpacking splits the same pairs in
+// reverse order. At each stage the low group stays put and the high group
+// moves by the total padding of one group.
+static iree_status_t loom_vector_bitstream_repack(
     loom_vector_bitstream_builder_t* builder, loom_value_id_t value,
     uint32_t lane_count, uint32_t element_bit_count, uint32_t field_bit_count,
-    loom_type_t type, loom_value_id_t* out_value) {
-  if (element_bit_count == field_bit_count || lane_count == 1) {
+    loom_type_t type, bool pack, loom_value_id_t* out_value) {
+  const uint32_t padding = element_bit_count - field_bit_count;
+  const bool move_groups = padding && lane_count > 1;
+  const bool overlap = move_groups && padding < field_bit_count;
+  const uint32_t packet_bits = lane_count * element_bit_count;
+  if (pack && !overlap) {
+    // For overlapping fields the first stage already discards the padding.
+    const uint64_t mask = loom_vector_bitstream_group_mask(
+        packet_bits, element_bit_count, field_bit_count);
+    IREE_RETURN_IF_ERROR(
+        loom_vector_bitstream_mask(builder, value, mask, type, &value));
+  }
+  if (!move_groups) {
     *out_value = value;
     return iree_ok_status();
   }
-  for (uint32_t group_lane_count = lane_count / 2u; group_lane_count != 0;
-       group_lane_count /= 2u) {
-    const uint32_t shift =
-        group_lane_count * (element_bit_count - field_bit_count);
-    loom_value_id_t shifted = LOOM_VALUE_ID_INVALID;
-    IREE_RETURN_IF_ERROR(loom_vector_bitstream_shift_left(builder, value, shift,
-                                                          type, &shifted));
-    IREE_RETURN_IF_ERROR(
-        loom_vector_bitstream_ori(builder, value, shifted, type, &value));
 
-    const uint32_t merged_lane_count = group_lane_count * 2u;
-    const uint64_t group_mask =
-        loom_vector_bitstream_low_mask(group_lane_count * field_bit_count);
-    uint64_t stage_mask = 0;
-    for (uint32_t lane = 0; lane < lane_count; lane += merged_lane_count) {
-      stage_mask |= group_mask << (lane * element_bit_count);
-      stage_mask |= group_mask
-                    << ((lane + group_lane_count) * element_bit_count);
+  for (uint32_t group = pack ? 1u : lane_count / 2u;
+       group > 0 && group < lane_count;
+       group = pack ? group * 2u : group / 2u) {
+    const uint32_t shift = group * padding;
+    loom_value_id_t shifted;
+    if (pack) {
+      IREE_RETURN_IF_ERROR(loom_vector_bitstream_shift_right(
+          builder, value, shift, type, &shifted));
+    } else {
+      IREE_RETURN_IF_ERROR(loom_vector_bitstream_shift_left(
+          builder, value, shift, type, &shifted));
+    }
+    const uint64_t low = loom_vector_bitstream_group_mask(
+        packet_bits, 2u * group * element_bit_count, group * field_bit_count);
+    const uint64_t high =
+        low << (group * (pack ? field_bit_count : element_bit_count));
+    if (overlap) {
+      // For two six-bit fields in bytes, a two-bit shift leaves four
+      // live bits overlapping. Mask each contributor before the OR.
+      IREE_RETURN_IF_ERROR(
+          loom_vector_bitstream_mask(builder, value, low, type, &value));
+      IREE_RETURN_IF_ERROR(
+          loom_vector_bitstream_mask(builder, shifted, high, type, &shifted));
     }
     IREE_RETURN_IF_ERROR(
-        loom_vector_bitstream_mask(builder, value, stage_mask, type, &value));
+        loom_vector_bitstream_ori(builder, value, shifted, type, &value));
+    if (!overlap) {
+      // When a whole field fits in the padding one mask serves both groups.
+      IREE_RETURN_IF_ERROR(
+          loom_vector_bitstream_mask(builder, value, low | high, type, &value));
+    }
   }
   *out_value = value;
   return iree_ok_status();
@@ -919,35 +916,34 @@ static iree_status_t loom_vector_bitstream_sign_extend_packed(
     loom_vector_bitstream_builder_t* builder, loom_value_id_t value,
     uint32_t lane_count, uint32_t element_bit_count, uint32_t field_bit_count,
     loom_type_t type, loom_value_id_t* out_value) {
-  if (field_bit_count == element_bit_count) {
+  const uint32_t padding = element_bit_count - field_bit_count;
+  if (!padding) {
     *out_value = value;
     return iree_ok_status();
   }
 
-  uint64_t sign_mask = 0;
-  uint64_t extension_mask = 0;
-  const uint64_t lane_extension_mask =
-      loom_vector_bitstream_low_mask(element_bit_count - field_bit_count)
-      << field_bit_count;
-  for (uint32_t lane = 0; lane < lane_count; ++lane) {
-    const uint32_t lane_bit_offset = lane * element_bit_count;
-    sign_mask |= (uint64_t)1u << (lane_bit_offset + field_bit_count - 1u);
-    extension_mask |= lane_extension_mask << lane_bit_offset;
-  }
-
-  loom_value_id_t sign_bits = LOOM_VALUE_ID_INVALID;
+  const uint64_t sign_mask =
+      loom_vector_bitstream_group_mask(lane_count * element_bit_count,
+                                       element_bit_count, 1)
+      << (field_bit_count - 1u);
+  loom_value_id_t signs;
   IREE_RETURN_IF_ERROR(
-      loom_vector_bitstream_mask(builder, value, sign_mask, type, &sign_bits));
-  for (uint32_t shift = 1u; shift < element_bit_count; shift *= 2u) {
-    loom_value_id_t shifted = LOOM_VALUE_ID_INVALID;
-    IREE_RETURN_IF_ERROR(loom_vector_bitstream_shift_left(
-        builder, sign_bits, shift, type, &shifted));
-    IREE_RETURN_IF_ERROR(loom_vector_bitstream_ori(builder, sign_bits, shifted,
-                                                   type, &sign_bits));
+      loom_vector_bitstream_mask(builder, value, sign_mask, type, &signs));
+  loom_value_id_t fill = signs;
+  if (padding > 1) {
+    // In each negative lane, (sign << padding) - sign fills exactly
+    // |padding| ones starting at the sign bit. No borrow crosses a lane.
+    loom_value_id_t top;
+    IREE_RETURN_IF_ERROR(
+        loom_vector_bitstream_shift_left(builder, signs, padding, type, &top));
+    loom_op_t* difference;
+    IREE_RETURN_IF_ERROR(loom_scalar_subi_build(
+        builder->builder, 0, top, signs, type, builder->location, &difference));
+    fill = loom_scalar_subi_result(difference);
   }
-  IREE_RETURN_IF_ERROR(loom_vector_bitstream_mask(
-      builder, sign_bits, extension_mask, type, &sign_bits));
-  return loom_vector_bitstream_ori(builder, value, sign_bits, type, out_value);
+  IREE_RETURN_IF_ERROR(
+      loom_vector_bitstream_shift_left(builder, fill, 1, type, &fill));
+  return loom_vector_bitstream_ori(builder, value, fill, type, out_value);
 }
 
 static iree_status_t loom_vector_bitstream_plan(
@@ -1152,10 +1148,10 @@ static iree_status_t loom_vector_bitstream_build_words_from_storage(
           packet_lane_count, storage_work_element,
           plan->storage_work_element_bit_count, &source_cursor, &packet_scalar,
           &packet_scalar_type));
-      IREE_RETURN_IF_ERROR(loom_vector_bitstream_compress(
+      IREE_RETURN_IF_ERROR(loom_vector_bitstream_repack(
           builder, packet_scalar, packet_lane_count,
           plan->storage_work_element_bit_count, plan->storage_element_bit_count,
-          packet_scalar_type, &packet_scalar));
+          packet_scalar_type, /*pack=*/true, &packet_scalar));
       IREE_RETURN_IF_ERROR(loom_vector_bitstream_scalar_convert_unsigned(
           builder, packet_scalar, packet_scalar_type, word_type,
           &packet_scalar));
@@ -1285,10 +1281,10 @@ static iree_status_t loom_vector_bitstream_build_storage_packets(
         builder, plan, words, bit_offset,
         packet_lane_count * plan->storage_element_bit_count, packet_scalar_type,
         &packet_scalar));
-    IREE_RETURN_IF_ERROR(loom_vector_bitstream_expand(
+    IREE_RETURN_IF_ERROR(loom_vector_bitstream_repack(
         builder, packet_scalar, packet_lane_count,
         plan->storage_work_element_bit_count, plan->storage_element_bit_count,
-        packet_scalar_type, &packet_scalar));
+        packet_scalar_type, /*pack=*/false, &packet_scalar));
     loom_value_id_t work_packet = LOOM_VALUE_ID_INVALID;
     loom_type_t work_packet_type = loom_type_none();
     IREE_RETURN_IF_ERROR(loom_vector_bitstream_scalar_to_packet(
@@ -1340,9 +1336,9 @@ static iree_status_t loom_vector_bitstream_pack(
         builder, plan, plan->logical_type, logical_lane_offset,
         packet_lane_count, work_element, plan->work_element_bit_count,
         &source_cursor, &packed, &packed_type));
-    IREE_RETURN_IF_ERROR(loom_vector_bitstream_compress(
+    IREE_RETURN_IF_ERROR(loom_vector_bitstream_repack(
         builder, packed, packet_lane_count, plan->work_element_bit_count,
-        plan->field_bit_count, packed_type, &packed));
+        plan->field_bit_count, packed_type, /*pack=*/true, &packed));
     IREE_RETURN_IF_ERROR(loom_vector_bitstream_store_chunk(
         builder, plan, packed, packed_type,
         packet_lane_count * plan->field_bit_count,
@@ -1422,9 +1418,9 @@ static iree_status_t loom_vector_bitstream_unpack(
         (uint64_t)logical_lane_offset * plan->field_bit_count,
         packet_lane_count * plan->field_bit_count, carrier_scalar_type,
         &carrier));
-    IREE_RETURN_IF_ERROR(loom_vector_bitstream_expand(
+    IREE_RETURN_IF_ERROR(loom_vector_bitstream_repack(
         builder, carrier, packet_lane_count, plan->work_element_bit_count,
-        plan->field_bit_count, carrier_scalar_type, &carrier));
+        plan->field_bit_count, carrier_scalar_type, /*pack=*/false, &carrier));
     if (plan->is_signed_unpack && plan->logical_element_bit_count != 1u) {
       IREE_RETURN_IF_ERROR(loom_vector_bitstream_sign_extend_packed(
           builder, carrier, packet_lane_count, plan->work_element_bit_count,
