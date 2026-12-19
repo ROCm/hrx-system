@@ -620,18 +620,29 @@ TEST_F(SegmenterJsonTest, SequenceWithSplitChild) {
   iree_tokenizer_segmenter_free(segmenter);
 }
 
-TEST_F(SegmenterJsonTest, SequenceWithoutByteLevelNoFlag) {
-  // Sequence without ByteLevel does not set the BYTE_LEVEL flag.
-  iree_tokenizer_segmenter_t* segmenter = nullptr;
+TEST_F(SegmenterJsonTest, IndependentSplitsPreserveLaterSpanBoundaries) {
+  auto reader = reader_;
+  reader.version = IREE_TOKENIZER_HUGGINGFACE_V2;
+  iree::tokenizer::testing::ScopedSegmenter segmenter;
   IREE_ASSERT_OK(iree_tokenizer_huggingface_parse_segmenter(
-      IREE_SV(R"({"type":"Sequence","pretokenizers":[)"
-              R"({"type":"Metaspace","replacement":"\u2581","split":true},)"
-              R"({"type":"Metaspace","replacement":"\u2581","split":true}]})"),
-      &reader_, &segmenter, &info_));
-  EXPECT_NE(segmenter, nullptr);
+      IREE_SV(R"({"type":"Sequence","pretokenizers":[
+        {"type":"Split","pattern":{"Regex":{"pattern":"\\p{N}{1,3}","syntax":"fancy_regex"}}},
+        {"type":"Split","pattern":{"Regex":{"pattern":"[一-龥]+","syntax":"oniguruma"}},"invert":true},
+        {"type":"Split","pattern":{"Regex":{"pattern":"^.","syntax":"fancy_regex"}}}
+      ]})"),
+      &reader, segmenter.put(), &info_));
+  // The final matcher sees a new start in every gap and isolated run.
+  const auto input = IREE_SV("abc1²345一二三xy");
+  const std::vector<std::string> spans = {"a", "bc", "1",    "²3", "4",
+                                          "5", "一", "二三", "x",  "y"};
+  iree::tokenizer::testing::TestWithAllChunkSizes(
+      segmenter.get(), input, spans,
+      /*expect_pending_after_process=*/true);
+  iree::tokenizer::testing::TestLimitedOutputCapacity(segmenter.get(), input,
+                                                      spans);
+  iree::tokenizer::testing::TestZeroCapacityOutput(segmenter.get(), input);
   EXPECT_FALSE(iree_any_bit_set(
       info_.flags, IREE_TOKENIZER_HUGGINGFACE_PRE_TOKENIZER_FLAG_BYTE_LEVEL));
-  iree_tokenizer_segmenter_free(segmenter);
 }
 
 TEST_F(SegmenterJsonTest, ConflictingMetaspaceMarkers) {

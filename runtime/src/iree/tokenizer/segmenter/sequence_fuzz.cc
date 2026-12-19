@@ -22,14 +22,53 @@
 namespace {
 
 struct Chain {
-  // Owns all the children, including any nested sequence.
+  // Matcher under test, including any nested or combined stages.
   iree_tokenizer_segmenter_t* sequence;
-  // Same individual matchers, in flattened order, for the eager reference.
+  // Original matchers in flattened order for the eager reference.
   std::array<iree_tokenizer_segmenter_t*, 4> stages;
 };
 constexpr size_t kPolicies =
     (IREE_TOKENIZER_UTIL_REGEX_SPLIT_CONTIGUOUS + 1) * 2;
-std::array<Chain, 4 * kPolicies> chains;
+std::array<Chain, 4 * kPolicies + 1> chains;
+
+iree_tokenizer_segmenter_t* CompileSplit(
+    const char* pattern, iree_tokenizer_regex_split_behavior_t policy,
+    bool invert) {
+  const auto allocator = iree_allocator_system();
+  iree_tokenizer_regex_dfa_t dfa;
+  uint8_t* tables = nullptr;
+  IREE_CHECK_OK(iree_tokenizer_regex_compile_and_load(
+      IREE_SV(pattern), 0, allocator, &dfa, &tables, nullptr));
+  iree_tokenizer_segmenter_t* split = nullptr;
+  IREE_CHECK_OK(iree_tokenizer_segmenter_split_allocate(
+      dfa, tables, policy, invert, allocator, &split));
+  return split;
+}
+
+// Dense and exact Unicode predicates in both orders, interleaved interval
+// directories, and failed prefixes that need replay. Keep the original
+// stages to check every combined match and gap against the ordered scans.
+void CombineIndependentSplits(Chain& chain) {
+  constexpr auto policy = IREE_TOKENIZER_UTIL_REGEX_SPLIT_ISOLATED;
+  const auto allocator = iree_allocator_system();
+  chain.stages = {CompileSplit(R"(\p{N}{1,3})", policy, false),
+                  CompileSplit("[é中]+|ab+c", policy, true),
+                  CompileSplit("[¡※!]+|x+y", policy, false),
+                  CompileSplit(R"(\p{C}+)", policy, true)};
+  auto dfa = *iree_tokenizer_segmenter_split_isolated_dfa(chain.stages[0]);
+  uint8_t* tables = nullptr;
+  for (size_t i = 1; i < chain.stages.size(); ++i) {
+    const auto first = dfa;
+    auto* previous = tables;
+    IREE_CHECK_OK(iree_tokenizer_regex_try_combine_isolated(
+        &first, iree_tokenizer_segmenter_split_isolated_dfa(chain.stages[i]),
+        allocator, &dfa, &tables));
+    IREE_CHECK_OK(iree_tokenizer_regex_dfa_validate(&dfa));
+    iree_allocator_free(allocator, previous);
+  }
+  IREE_CHECK_OK(iree_tokenizer_segmenter_split_allocate(
+      dfa, tables, policy, false, allocator, &chain.sequence));
+}
 
 using Segments = std::vector<iree_tokenizer_segment_t>;
 
@@ -72,21 +111,15 @@ Segments SplitEachSpan(iree_tokenizer_segmenter_t* stage,
 
 extern "C" int LLVMFuzzerInitialize(int* argc, char*** argv) {
   const auto allocator = iree_allocator_system();
-  for (size_t i = 0; i < chains.size(); ++i) {
+  for (size_t i = 0; i < 4 * kPolicies; ++i) {
     const size_t order = i / kPolicies;
     const auto policy =
         static_cast<iree_tokenizer_regex_split_behavior_t>((i % kPolicies) / 2);
     auto& stages = chains[i].stages;
     IREE_CHECK_OK(iree_tokenizer_segmenter_split_literal_allocate(
         IREE_SV("ab c"), policy, i & 1, allocator, &stages[0]));
-    iree_tokenizer_regex_dfa_t dfa;
-    uint8_t* tables = nullptr;
-    IREE_CHECK_OK(iree_tokenizer_regex_compile_and_load(
-        IREE_SV(R"(^ab|a[bc]*z|bc$|é(?!q)|[0-9]{1,3})"),
-        IREE_TOKENIZER_UTIL_REGEX_COMPILE_FLAG_NONE, allocator, &dfa, &tables,
-        nullptr));
-    IREE_CHECK_OK(iree_tokenizer_segmenter_split_allocate(
-        dfa, tables, policy, !(i & 1), allocator, &stages[1]));
+    stages[1] =
+        CompileSplit(R"(^ab|a[bc]*z|bc$|é(?!q)|[0-9]{1,3})", policy, !(i & 1));
     if (order & 1) {
       IREE_CHECK_OK(iree_tokenizer_segmenter_punctuation_allocate(
           IREE_TOKENIZER_PUNCTUATION_16, policy, allocator, &stages[2]));
@@ -113,6 +146,7 @@ extern "C" int LLVMFuzzerInitialize(int* argc, char*** argv) {
     IREE_CHECK_OK(iree_tokenizer_segmenter_sequence_allocate(
         children.data(), count, allocator, &chains[i].sequence));
   }
+  CombineIndependentSplits(chains.back());
   return 0;
 }
 

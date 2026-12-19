@@ -148,6 +148,8 @@ TEST(Compile, RejectsProvablyExcessiveMatchLengthsBeforeExpansion) {
 }
 
 TEST(Compile, StateLimitCountsReachableDfaRows) {
+  CompiledPattern disjoint("b");
+  ASSERT_TRUE(disjoint.ok());
   // Optional copies require additional intermediate forks. Exact Unicode
   // symbols count once each irrespective of their UTF-8 length.
   for (const char* pattern : {"a{1,4999}", "é{4999}"}) {
@@ -155,6 +157,15 @@ TEST(Compile, StateLimitCountsReachableDfaRows) {
     CompiledPattern compiled(pattern);
     ASSERT_TRUE(compiled.ok()) << compiled.error_message();
     EXPECT_EQ(compiled.dfa()->header->num_states, 5000);
+    // Both patterns are valid alone. One extra row would exceed the shared
+    // budget, so composition must leave them separate without allocating.
+    iree_tokenizer_regex_dfa_t combined;
+    uint8_t* data;
+    IREE_ASSERT_OK(iree_tokenizer_regex_try_combine_isolated(
+        compiled.dfa(), disjoint.dfa(), iree_allocator_null(), &combined,
+        &data));
+    EXPECT_EQ(data, nullptr);
+    EXPECT_EQ(combined.header, nullptr);
   }
   for (const char* pattern : {"a|b+$a{5200}", R"(a[^\s\S]b{5000}|x)"}) {
     SCOPED_TRACE(pattern);
@@ -876,6 +887,61 @@ TEST(Compile, ReturnedViewBorrowsTheSerializedTables) {
     EXPECT_EQ(view->rows, loaded.rows);
     EXPECT_EQ(view->range_indices, loaded.range_indices);
     EXPECT_EQ(view->ranges, loaded.ranges);
+  }
+}
+
+TEST(Compile, IsolatedCompositionSharesOneRow) {
+  // The two sorted interval lists interleave in the shared row. The private
+  // rows must retain their own intervals and distinct repetition bounds.
+  CompiledPattern first("[é中]+"), second("[¡※]{1,2}");
+  ASSERT_TRUE(first.ok());
+  ASSERT_TRUE(second.ok());
+  iree_tokenizer_regex_dfa_t combined;
+  uint8_t* data;
+  IREE_ASSERT_OK(iree_tokenizer_regex_try_combine_isolated(
+      first.dfa(), second.dfa(), iree_allocator_system(), &combined, &data));
+  ASSERT_NE(data, nullptr);
+  EXPECT_EQ(
+      combined.header->num_states,
+      first.dfa()->header->num_states + second.dfa()->header->num_states - 1);
+  IREE_EXPECT_OK(iree_tokenizer_regex_dfa_validate(&combined));
+  iree_host_size_t matches = 0;
+  IREE_EXPECT_OK(iree_tokenizer_regex_count_matches(
+      &combined, IREE_SV("中é中¡※¡é"), &matches));
+  EXPECT_EQ(matches, 4u);
+  iree_allocator_free(iree_allocator_system(), data);
+}
+
+TEST(Compile, UnsafeIsolatedCompositionKeepsTheOriginalMatchers) {
+  const char* pairs[][2] = {
+      // Interior symbols and lexical flags can make the patterns overlap.
+      {"ab", "b"},
+      {"ab", "xa"},
+      {"(?i:a)", "A"},
+      {R"(\p{L})", "中"},
+      {R"(\p{C})", R"(\uFFFD)"},
+      {R"(\s)", R"(\u0085)"},
+      // A dead interval would override the other pattern's dense number edge.
+      {R"([^\p{N}٩])", R"(\p{N})"},
+      // The second pattern can observe the edges of the first one's matches.
+      {"a", "^b|c"},
+      {"a", "b$"},
+      {"a", "b(?!a)"},
+      // The shared start row would let "ac" take the edge for "c" after "a".
+      {"a*b", "c"},
+  };
+  for (const auto& pair : pairs) {
+    SCOPED_TRACE(pair[0]);
+    SCOPED_TRACE(pair[1]);
+    CompiledPattern first(pair[0]), second(pair[1]);
+    ASSERT_TRUE(first.ok()) << first.error_message();
+    ASSERT_TRUE(second.ok()) << second.error_message();
+    iree_tokenizer_regex_dfa_t combined;
+    uint8_t* data;
+    IREE_ASSERT_OK(iree_tokenizer_regex_try_combine_isolated(
+        first.dfa(), second.dfa(), iree_allocator_null(), &combined, &data));
+    EXPECT_EQ(data, nullptr);
+    EXPECT_EQ(combined.header, nullptr);
   }
 }
 

@@ -95,6 +95,11 @@ iree_status_t iree_tokenizer_segmenter_split_literal_allocate(
     bool invert, iree_allocator_t allocator,
     iree_tokenizer_segmenter_t** out_segmenter);
 
+// Borrows the compiled pattern if |segmenter| isolates regex matches and
+// their gaps. Returns NULL for other policies and kinds of segmenter.
+const iree_tokenizer_regex_dfa_t* iree_tokenizer_segmenter_split_isolated_dfa(
+    const iree_tokenizer_segmenter_t* segmenter);
+
 #ifdef __cplusplus
 }  // extern "C"
 #endif

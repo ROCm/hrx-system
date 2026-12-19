@@ -110,8 +110,8 @@ TEST_F(TokenizerJsonTest, EmptyInputError) {
 }
 
 TEST_F(TokenizerJsonTest, ReleasesPartialPipelineOnAllocationFailure) {
-  // Both Split and ByteLevel transfer a compiled DFA to a child segmenter.
-  // Later failures must also tear down children already owned by a sequence.
+  // Two independent splits combine before the remaining ByteLevel stage.
+  // Failures on either side of that handoff must free all the tables.
   const auto json = IREE_SV(R"({
     "model": {"type": "BPE", "vocab": {"a": 0, "b": 1, "ab": 2},
               "merges": [["a", "b"]]},
@@ -122,6 +122,8 @@ TEST_F(TokenizerJsonTest, ReleasesPartialPipelineOnAllocationFailure) {
       "pretokenizers": [
         {"type": "Split", "pattern": {"Regex": "(b|a)+"},
          "behavior": "Isolated", "invert": false},
+        {"type": "Split", "pattern": {"Regex": "\\p{N}{1,2}"},
+         "behavior": "Isolated", "invert": true},
         {"type": "ByteLevel", "add_prefix_space": false,
          "trim_offsets": false, "use_regex": true}
       ]
