@@ -38,6 +38,18 @@ def vector_data_path_control(
     )
 
 
+def halfword_product_control(*, sign_x: bool, sign_y: bool) -> int:
+    """Multiplies 32 halfword pairs into 64-bit accumulator lanes."""
+
+    return vector_data_path_control(
+        sign_x=sign_x,
+        sign_y=sign_y,
+        accumulator_mode=1,
+        multiplication_mode=3,
+        compute_mode=2,
+    )
+
+
 # Shared configured-add mode for native binary32 accumulator arithmetic.
 F32_ACCUMULATOR_ADD_CONTROL = vector_data_path_control(
     sign_x=False,

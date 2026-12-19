@@ -999,19 +999,21 @@ _BASE_DESCRIPTOR_SPECS = (
         "integer.multiply.i16x32.configured",
         asm_mnemonic="vmul.i16x32",
     ),
+    # Word products read one or both 1024-bit halves of the DM accumulator.
+    # Name all four BM units even when only the low lanes are observed.
     _DescriptorSpec(
         "VMUL_vmul_cm_core_X_X",
-        f"{_TARGET_KEY}.multiply.i16x16.configured",
-        "integer.multiply.i16x16.configured",
+        f"{_TARGET_KEY}.multiply.i16x32.acc64.configured",
+        "integer.multiply.i16x32.acc64.configured",
         storage_overrides=(("dst", "mBMs"),),
-        asm_mnemonic="vmul.i16x16",
+        asm_mnemonic="vmul.i16x32.acc64",
     ),
     _DescriptorSpec(
         "VMAC_vmul_cm_core_X_X",
-        f"{_TARGET_KEY}.accumulate.i16x16.configured",
-        "integer.accumulate.i16x16.configured",
+        f"{_TARGET_KEY}.accumulate.i16x32.acc64.configured",
+        "integer.accumulate.i16x32.acc64.configured",
         storage_overrides=(("dst", "mBMs"), ("acc1", "mBMs")),
-        asm_mnemonic="vmac.i16x16",
+        asm_mnemonic="vmac.i16x32.acc64",
     ),
     _DescriptorSpec(
         "VMUL_f_vmul_bf_vmul_bf_core_X_X",

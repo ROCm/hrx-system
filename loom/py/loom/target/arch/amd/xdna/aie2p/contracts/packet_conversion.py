@@ -22,6 +22,7 @@ from loom.target.arch.amd.xdna.aie2p.contracts.carrier import float_carrier_type
 from loom.target.arch.amd.xdna.aie2p.contracts.data_path import (
     BF16_CONVERSION_ROUNDING,
     I8_INTERLEAVE_CONTROL,
+    halfword_product_control,
 )
 from loom.target.arch.amd.xdna.aie2p.contracts.f32_accumulator import (
     F32AccumulatorProgram,
@@ -162,8 +163,8 @@ class IntegerWidenRuleShape:
 
         return Vector(
             self.instruction.input_element,
-            minimum_lanes=self.minimum_lane_count,
-            maximum_lanes=self.maximum_lane_count,
+            minimum_static_elements=self.minimum_lane_count,
+            maximum_static_elements=self.maximum_lane_count,
         )
 
     @property
@@ -172,8 +173,8 @@ class IntegerWidenRuleShape:
 
         return Vector(
             self.instruction.result_element,
-            minimum_lanes=self.minimum_lane_count,
-            maximum_lanes=self.maximum_lane_count,
+            minimum_static_elements=self.minimum_lane_count,
+            maximum_static_elements=self.maximum_lane_count,
         )
 
     def report_key(self, signedness: str) -> str:
@@ -225,8 +226,8 @@ class ComposedIntegerWidenRuleShape:
 
         return Vector(
             self.input_element,
-            minimum_lanes=self.minimum_lane_count,
-            maximum_lanes=self.maximum_lane_count,
+            minimum_static_elements=self.minimum_lane_count,
+            maximum_static_elements=self.maximum_lane_count,
         )
 
     @property
@@ -235,8 +236,8 @@ class ComposedIntegerWidenRuleShape:
 
         return Vector(
             self.result_element,
-            minimum_lanes=self.minimum_lane_count,
-            maximum_lanes=self.maximum_lane_count,
+            minimum_static_elements=self.minimum_lane_count,
+            maximum_static_elements=self.maximum_lane_count,
         )
 
     def report_key(self, signedness: str) -> str:
@@ -724,10 +725,10 @@ INTEGER_WIDEN_INSTRUCTIONS = (
     _I16_TO_I64_X,
 )
 
-# Standalone conversions can consume every physical lane in the source's X
-# carrier because integer VUPS is nontrapping and lanes outside the logical
-# value domain remain unobservable. Keep each interval within one result
-# carrier count so emission retains exactly the units containing logical lanes.
+# Integer register placement depends only on the static element count.
+# Standalone VUPS is nontrapping and unused physical lanes are unobservable.
+# Keep each interval within one result carrier count so emission retains
+# exactly the units containing logical lanes.
 INTEGER_WIDEN_RULE_SHAPES = (
     *(
         IntegerWidenRuleShape(
@@ -2382,7 +2383,7 @@ def _e8m0_scale_bf16_group_emits(
     )
     multiply_control = program.constant(
         "multiply_control",
-        858,
+        halfword_product_control(sign_x=True, sign_y=True),
         descriptor_key="amd.xdna.aie2p.constant.i32.mova",
     )
     scaled_units_accumulator = program.operation(

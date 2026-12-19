@@ -9,14 +9,11 @@
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping, Sequence
-from enum import Enum
 
 from loom.dialect.scf import defs as scf
 from loom.dialect.vector import defs as vector
 from loom.dsl import Op
-from loom.target.arch.amd.xdna.aie2p.contracts.data_path import (
-    vector_data_path_control,
-)
+from loom.target.arch.amd.xdna.aie2p.contracts.carrier import SplatCarrier, splat_emits
 from loom.target.arch.amd.xdna.aie2p.contracts.i64 import (
     AIE2P_PAIR_VECTOR_TYPES,
 )
@@ -111,21 +108,6 @@ _I32_MAX = (2**31) - 1
 _U32_MAX = (2**32) - 1
 _SHORT_MIN = -1024
 _SHORT_MAX = 1023
-
-
-class _VectorConstantCarrier(Enum):
-    NATIVE = "native"
-    WIDE = "wide"
-    ACCUMULATOR = "accumulator"
-
-
-_I16_ELEMENTWISE_MULTIPLY_CONTROL = vector_data_path_control(
-    sign_x=True,
-    sign_y=True,
-    accumulator_mode=1,
-    multiplication_mode=3,
-    compute_mode=2,
-)
 
 
 def _descriptor(key: str) -> Descriptor:
@@ -298,68 +280,6 @@ def _vector_binary_rule(
     )
 
 
-def _vector_multiply_i16_rule() -> DescriptorRule:
-    config_constant = _descriptor("amd.xdna.aie2p.constant.i32.mova")
-    shift_constant = _descriptor("amd.xdna.aie2p.constant.i32.shift")
-    multiply = _descriptor("amd.xdna.aie2p.multiply.i16x32.configured")
-    set_rounding = _descriptor("amd.xdna.aie2p.state.rounding.immediate")
-    set_srs_mode = _descriptor("amd.xdna.aie2p.state.srs-mode.immediate")
-    set_saturation = _descriptor("amd.xdna.aie2p.state.saturation.immediate")
-    narrow = _descriptor("amd.xdna.aie2p.narrow.trunc.signed.i16x32")
-    return DescriptorRule(
-        source_op=vector.vector_muli,
-        descriptor=narrow,
-        guards=_typed_guards(("lhs", "rhs", "result"), _I16_VECTOR),
-        emit=(
-            _const_emit(
-                config_constant,
-                ValueRef.temporary("multiply_control"),
-                _I16_ELEMENTWISE_MULTIPLY_CONTROL,
-                result_type=DescriptorResultType(),
-            ),
-            _const_emit(
-                shift_constant,
-                ValueRef.temporary("narrow_shift"),
-                0,
-                result_type=DescriptorResultType(),
-            ),
-            _op_emit(
-                multiply,
-                operands={
-                    "s1": ValueRef.operand("lhs"),
-                    "s2": ValueRef.operand("rhs"),
-                    "acc": ValueRef.temporary("multiply_control"),
-                },
-                results={"dst": ValueRef.temporary("wide_product")},
-                result_types={"dst": DescriptorResultType()},
-            ),
-            EmitDescriptorOp(
-                descriptor=set_rounding,
-                immediates={"i": 0},
-                form=DescriptorEmitForm.OP,
-            ),
-            EmitDescriptorOp(
-                descriptor=set_srs_mode,
-                immediates={"i": 1},
-                form=DescriptorEmitForm.OP,
-            ),
-            EmitDescriptorOp(
-                descriptor=set_saturation,
-                immediates={"i": 0},
-                form=DescriptorEmitForm.OP,
-            ),
-            _op_emit(
-                narrow,
-                operands={
-                    "src": ValueRef.temporary("wide_product"),
-                    "su": ValueRef.temporary("narrow_shift"),
-                },
-                results={"dst": ValueRef.result("result")},
-            ),
-        ),
-    )
-
-
 def _vector_bitunpack_i1_alias_rule() -> ValueAliasRule:
     """Keeps a packed 128-bit predicate stream in its loaded X carrier."""
 
@@ -373,65 +293,6 @@ def _vector_bitunpack_i1_alias_rule() -> ValueAliasRule:
             Guard.attr_kind("width", "i64"),
             Guard.i64_range("width", 1, 1),
         ),
-    )
-
-
-def _vector_splat_rule(
-    scalar_type: TypePattern,
-    result_type: TypePattern,
-    descriptor_key: str,
-) -> DescriptorRule:
-    descriptor = _descriptor(descriptor_key)
-    return DescriptorRule(
-        source_op=vector.vector_splat,
-        descriptor=descriptor,
-        guards=(
-            Guard.value_type("scalar", scalar_type),
-            Guard.value_type("result", result_type),
-        ),
-        emit=(
-            _op_emit(
-                descriptor,
-                operands={"src": ValueRef.operand("scalar")},
-                results={"dst": ValueRef.result("result")},
-            ),
-        ),
-    )
-
-
-def _vector_wide_f32_splat_rule() -> DescriptorRule:
-    """Replicates one F32 value across both native accumulator units."""
-
-    broadcast = _descriptor("amd.xdna.aie2p.splat.i32x16")
-    move_to_accumulator = _descriptor("amd.xdna.aie2p.move.vector512.to.accumulator512")
-    packet = ValueRef.temporary("packet")
-    accumulator_unit = ValueRef.temporary("accumulator_unit")
-    return DescriptorRule(
-        source_op=vector.vector_splat,
-        descriptor=broadcast,
-        guards=(
-            Guard.value_type("scalar", _F32),
-            Guard.value_type("result", _F32X32_VECTOR),
-        ),
-        emit=(
-            _op_emit(
-                broadcast,
-                operands={"src": ValueRef.operand("scalar")},
-                results={"dst": packet},
-                result_types={"dst": DescriptorResultType()},
-            ),
-            _op_emit(
-                move_to_accumulator,
-                operands={"src": packet},
-                results={"dst": accumulator_unit},
-                result_types={"dst": DescriptorResultType()},
-            ),
-            EmitRegisterConcat(
-                sources=(accumulator_unit, accumulator_unit),
-                result=ValueRef.result("result"),
-            ),
-        ),
-        report_key="f32x32_native_splat",
     )
 
 
@@ -742,56 +603,20 @@ def _whole_predicate_select_rules() -> tuple[DescriptorRule, ...]:
 
 def _vector_constant_emits(
     constant_descriptor_key: str,
-    broadcast_descriptor_key: str,
+    broadcast: Descriptor,
     value: AttrProject | ValueProject,
-    carrier: _VectorConstantCarrier,
-    unit_count: int,
+    carrier: SplatCarrier,
 ) -> tuple[EmitDescriptorOp | EmitRegisterConcat, ...]:
-    broadcast = _descriptor(broadcast_descriptor_key)
     scalar = ValueRef.temporary("scalar")
-    packet = (
-        ValueRef.result("result")
-        if carrier is _VectorConstantCarrier.NATIVE
-        else ValueRef.temporary("packet")
-    )
-    emits: list[EmitDescriptorOp | EmitRegisterConcat] = [
+    return (
         _const_emit(
             _descriptor(constant_descriptor_key),
             scalar,
             value,
             result_type=DescriptorResultType(),
         ),
-        _op_emit(
-            broadcast,
-            operands={"src": scalar},
-            results={"dst": packet},
-            result_types=(
-                None
-                if carrier is _VectorConstantCarrier.NATIVE
-                else {"dst": DescriptorResultType()}
-            ),
-        ),
-    ]
-    if carrier is _VectorConstantCarrier.NATIVE:
-        return tuple(emits)
-    carrier_unit = packet
-    if carrier is _VectorConstantCarrier.ACCUMULATOR:
-        carrier_unit = ValueRef.temporary("accumulator_unit")
-        emits.append(
-            _op_emit(
-                _descriptor("amd.xdna.aie2p.move.vector512.to.accumulator512"),
-                operands={"src": packet},
-                results={"dst": carrier_unit},
-                result_types={"dst": DescriptorResultType()},
-            )
-        )
-    emits.append(
-        EmitRegisterConcat(
-            sources=(carrier_unit,) * unit_count,
-            result=ValueRef.result("result"),
-        )
+        *splat_emits(broadcast, scalar, carrier),
     )
-    return tuple(emits)
 
 
 def _vector_constant_rule(
@@ -801,8 +626,7 @@ def _vector_constant_rule(
     minimum: int,
     maximum: int,
     *,
-    carrier: _VectorConstantCarrier = _VectorConstantCarrier.NATIVE,
-    unit_count: int = 1,
+    carrier: SplatCarrier = SplatCarrier.X,
 ) -> DescriptorRule:
     broadcast = _descriptor(broadcast_descriptor_key)
     return DescriptorRule(
@@ -814,10 +638,9 @@ def _vector_constant_rule(
         ),
         emit=_vector_constant_emits(
             constant_descriptor_key,
-            broadcast_descriptor_key,
+            broadcast,
             AttrProject.direct("value"),
             carrier,
-            unit_count,
         ),
     )
 
@@ -828,8 +651,7 @@ def _address_vector_constant_rule(
     minimum: int,
     maximum: int,
     *,
-    carrier: _VectorConstantCarrier = _VectorConstantCarrier.NATIVE,
-    unit_count: int = 1,
+    carrier: SplatCarrier = SplatCarrier.X,
 ) -> DescriptorRule:
     """Materializes target-width address lanes without changing their domain."""
 
@@ -838,20 +660,19 @@ def _address_vector_constant_rule(
         if maximum > _I32_MAX
         else AttrProject.direct("value")
     )
-    broadcast_descriptor_key = "amd.xdna.aie2p.splat.i32x16"
+    broadcast = _descriptor("amd.xdna.aie2p.splat.i32x16")
     return DescriptorRule(
         source_op=vector.vector_splati,
-        descriptor=_descriptor(broadcast_descriptor_key),
+        descriptor=broadcast,
         guards=(
             Guard.value_type("result", result_type),
             Guard.i64_range("value", minimum, maximum),
         ),
         emit=_vector_constant_emits(
             constant_descriptor_key,
-            broadcast_descriptor_key,
+            broadcast,
             immediate,
             carrier,
-            unit_count,
         ),
     )
 
@@ -861,8 +682,7 @@ def _float_vector_constant_rule(
     broadcast_descriptor_key: str,
     bits: ValueProject,
     *,
-    carrier: _VectorConstantCarrier = _VectorConstantCarrier.NATIVE,
-    unit_count: int = 1,
+    carrier: SplatCarrier = SplatCarrier.X,
     extra_guards: Sequence[Guard] = (),
 ) -> DescriptorRule:
     broadcast = _descriptor(broadcast_descriptor_key)
@@ -876,10 +696,9 @@ def _float_vector_constant_rule(
         ),
         emit=_vector_constant_emits(
             "amd.xdna.aie2p.constant.i32",
-            broadcast_descriptor_key,
+            broadcast,
             bits,
             carrier,
-            unit_count,
         ),
     )
 

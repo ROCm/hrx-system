@@ -22,6 +22,7 @@ from loom.target.arch.amd.xdna.aie2p.contracts.conversion import (
 from loom.target.arch.amd.xdna.aie2p.contracts.data_path import (
     BF16_CONVERSION_ROUNDING,
     F32_ACCUMULATOR_ADD_CONTROL,
+    halfword_product_control,
     vector_data_path_control,
 )
 from loom.target.arch.amd.xdna.aie2p.contracts.f32 import emit_f32_multiply
@@ -83,13 +84,7 @@ _BF16_ELEMENTWISE_MULTIPLY_CONTROL = vector_data_path_control(
     multiplication_mode=3,
     compute_mode=1,
 )
-_U16_ELEMENTWISE_MULTIPLY_CONTROL = vector_data_path_control(
-    sign_x=False,
-    sign_y=False,
-    accumulator_mode=1,
-    multiplication_mode=3,
-    compute_mode=2,
-)
+_U16_ELEMENTWISE_MULTIPLY_CONTROL = halfword_product_control(sign_x=False, sign_y=False)
 
 # The attention scale 1.4453125 is exactly BF16 0x3FB9. Native BF16 VMUL
 # computes its normal and overflowing products exactly in F32 but flushes F32

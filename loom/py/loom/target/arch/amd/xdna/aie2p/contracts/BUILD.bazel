@@ -35,6 +35,7 @@ iree_py_library(
         "index_conversion.py",
         "integer_count.py",
         "integer_division.py",
+        "integer_product.py",
         "integer_shift.py",
         "memory.py",
         "nonlinear.py",
