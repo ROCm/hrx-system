@@ -675,7 +675,7 @@ const loom_target_legalizer_provider_t loom_aie4_core_legalizer = {
 
 // Transfers range from 128 bits through a pair of X registers. Projected
 // contracts choose the lane count that fits every edge of a computation.
-static const uint16_t kPacketBitCounts[] = {128, 256, 512, 1024};
+static const uint16_t kPacketBitCounts[] = {1024, 512, 256, 128};
 static const uint16_t kPacketLaneCounts[] = {128, 64, 32, 16, 8, 4, 2};
 static const loom_target_vector_packet_policy_t kPacketPolicy = {
     .maximum_indexed_bit_count = 1024,
