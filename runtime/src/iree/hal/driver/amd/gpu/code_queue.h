@@ -15,10 +15,10 @@ extern "C" {
 
 typedef struct iree_hal_amd_gpu_code_queue_t iree_hal_amd_gpu_code_queue_t;
 
-// Owns one cold queue in the selected compute family and bounded executable
-// command storage. Confirmed native writes bootstrap code without a resident
-// shader or a transfer-engine queue. Loading callers serialize publication;
-// application dependencies cannot block it. No worker is created.
+// Owns a private queue in the selected compute family and bounded command
+// storage. Confirmed native writes bootstrap code without a resident shader
+// or a transfer-engine queue. Loading callers share the storage independently
+// of application queues. No worker is created.
 // Partial construction remains in out_queue so the parent can join native
 // ownership with free even when preparation fails.
 iree_status_t iree_hal_amd_gpu_code_queue_allocate(
@@ -37,14 +37,16 @@ iree_status_t iree_hal_amd_gpu_code_queue_allocate(
 // native command was accepted without proven retirement, this owner takes
 // memory's existing handles before the failed executable can roll back. Those
 // handles remain owned until native stop; subsequent publication is rejected.
-// |timeout| is converted once to an absolute deadline before submitting the
-// first chunk and applies to the complete synchronous publication.
+// One deadline covers acquiring command storage and publishing all chunks.
+// Expiry with no command outstanding leaves memory with the caller and the
+// queue available for other loads. An immediate timeout permits submission
+// only if storage is available, followed by an immediate retirement check.
 iree_status_t iree_hal_amd_gpu_code_queue_publish(
     iree_hal_amd_gpu_code_queue_t* queue, iree_timeout_t timeout,
     iree_hal_amd_fabric_memory_t* memory, iree_const_byte_span_t contents);
 
-// Closes publication and wakes the loading caller without claiming native
-// access cessation. NULL is safe during partial construction.
+// Closes admission with a non-OK |failure| and wakes all loading callers.
+// The first terminal cause is sticky. NULL is safe during partial construction.
 amdf_status_t iree_hal_amd_gpu_code_queue_close(
     iree_hal_amd_gpu_code_queue_t* queue, amdf_status_t failure);
 
@@ -53,9 +55,10 @@ amdf_status_t iree_hal_amd_gpu_code_queue_close(
 bool iree_hal_amd_gpu_code_queue_is_host_idle(
     iree_hal_amd_gpu_code_queue_t* queue);
 
-// Joins the loading publisher and stops native access while backing remains
-// retained. False means a loading caller still owns publication; true supplies
-// the sticky native stop result. The parent retains this owner until teardown.
+// The terminal owner stops native access after closing admission. Returns
+// false while admission is open or a loader still borrows the command buffer.
+// On true, |out_status| is the sticky native stop result. Backing remains
+// owned until free.
 bool iree_hal_amd_gpu_code_queue_try_inactivate(
     iree_hal_amd_gpu_code_queue_t* queue, amdf_status_t* out_status);
 
