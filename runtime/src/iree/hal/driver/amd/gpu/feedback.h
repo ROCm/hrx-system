@@ -97,9 +97,9 @@ typedef enum iree_hal_amd_gpu_sanitizer_report_policy_e {
   IREE_HAL_AMD_GPU_SANITIZER_REPORT_POLICY_FAIL_DEVICE = 1,
 } iree_hal_amd_gpu_sanitizer_report_policy_t;
 
-// One physical device's live shared channel, with a sole completion-thread
-// consumer. Producers reserve with CAS, publish READY, and notify the existing
-// native event. Executable registration is cold and independently synchronized.
+// One physical device's shared channel. Completion serializes consumers.
+// Producers reserve with CAS, publish READY, and notify the native event.
+// Executable registration is cold and independently synchronized.
 typedef struct iree_hal_amd_gpu_feedback_t {
   // Borrowed native owner, alive through all shader and host accesses.
   iree_hal_amd_gpu_context_t* context;
@@ -160,8 +160,9 @@ bool iree_hal_amd_gpu_feedback_deinitialize(
 void iree_hal_amd_gpu_feedback_fail(void* user_data,
                                     iree_status_code_t status_code);
 
-// Drains a bounded ready prefix without waiting for unpublished reservations.
-// Shader/native publication errors are reported once through the device sink.
+// Drains a bounded ready prefix during live polling. The terminal round
+// publishes the entire observed ready prefix before notifying queues of
+// native failure. Neither path waits for an unpublished reservation.
 bool iree_hal_amd_gpu_feedback_poll(
     void* user_data, amdf_status_t wait_status,
     iree_hal_amd_gpu_completion_scope_t* scope,

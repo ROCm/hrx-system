@@ -342,6 +342,13 @@ existing completion worker drains the shared channel. There is no additional
 feedback thread. Assertion reports preserve the existing diagnostic behavior;
 they do not automatically fail submissions.
 
+If a native wait fails, the completion worker delivers the contiguous reports
+already published in host memory before notifying the queues of the failure.
+The native error remains the cause of device loss under either report policy.
+The worker stops at an unfinished record. After producers retire, teardown
+delivers any remaining published prefix before releasing source metadata.
+Device loss can still interrupt a shader before it publishes a report.
+
 ASAN defaults to `report-only`; TSAN defaults to `fail-device`. Both policies are
 selectable through the URI parameters above. A fail-device report propagates
 `ABORTED` for ASAN or `DATA_LOSS` for TSAN and rejects subsequent work. Failure

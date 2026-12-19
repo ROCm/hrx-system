@@ -165,10 +165,10 @@ typedef struct iree_hal_amd_gpu_queue_membership_t {
   iree_hal_amd_gpu_tsan_registry_t* tsan;
   // Allocation and mapping publishers following provisioned queue sources.
   iree_hal_amd_gpu_publication_source_t publication_tail[2];
-  // Number of non-compute completion callbacks following all queue callbacks.
-  uint32_t completion_tail_count;
-  // Immutable feedback/shutdown callbacks; waits are never borrowed.
-  iree_hal_amd_gpu_completion_source_t completion_tail[2];
+  // Optional diagnostic consumer, first in the terminal notification round.
+  iree_hal_amd_gpu_completion_source_t feedback_source;
+  // Final producer-idle check after queue retirement.
+  iree_hal_amd_gpu_completion_source_t shutdown_source;
   // Device-owned group namespace, retained once for all allocated coordinates.
   struct {
     // Retained tracker, or NULL outside a group.
@@ -189,6 +189,14 @@ typedef struct iree_hal_amd_gpu_queue_membership_t {
 
 void iree_hal_amd_gpu_queue_membership_initialize(
     iree_hal_amd_gpu_queue_membership_t* membership);
+
+// Fills the initial or replacement worker tables in device-lifecycle order.
+// Returns the populated completion count. The caller owns empty table storage
+// for every installed queue and device callback and excludes membership edits.
+uint32_t iree_hal_amd_gpu_queue_membership_write_sources(
+    iree_hal_amd_gpu_queue_membership_t* membership,
+    iree_hal_amd_gpu_publication_source_t* publication,
+    iree_hal_amd_gpu_completion_source_t* completion);
 
 // Releases vacant coordinate storage after both workers and every lifecycle
 // borrower have joined. Returns false if any acquired queue generation or

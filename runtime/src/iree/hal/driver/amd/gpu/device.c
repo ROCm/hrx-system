@@ -1154,12 +1154,13 @@ static iree_status_t iree_hal_amd_gpu_device_create_prepared(
   IREE_RETURN_IF_ERROR(iree_hal_amd_gpu_file_staging_query_profile(
       context, &file_profile, &has_file_staging));
   iree_host_size_t total_size = sizeof(iree_hal_amd_gpu_device_t);
-  const uint32_t source_count = provisioned_queue_count + 1 + feedback_enabled;
+  const uint32_t completion_capacity =
+      provisioned_queue_count + 1 + feedback_enabled;
   const uint32_t publication_count = provisioned_queue_count + 2;
   if (!iree_host_size_checked_mul_add(total_size, provisioned_queue_count,
                                       sizeof(iree_hal_queue_t*), &total_size) ||
       !iree_host_size_checked_mul_add(
-          total_size, source_count,
+          total_size, completion_capacity,
           sizeof(iree_hal_amd_gpu_completion_source_t), &total_size) ||
       !iree_host_size_checked_mul_add(
           total_size, publication_count,
@@ -1216,7 +1217,8 @@ static iree_status_t iree_hal_amd_gpu_device_create_prepared(
       (iree_hal_amd_gpu_completion_source_t*)(device->queues +
                                               provisioned_queue_count);
   device->publication_sources =
-      (iree_hal_amd_gpu_publication_source_t*)(device->sources + source_count);
+      (iree_hal_amd_gpu_publication_source_t*)(device->sources +
+                                               completion_capacity);
   device->memory.storage =
       (iree_hal_amd_fabric_memory_storage_t*)(device->publication_sources +
                                               publication_count);
@@ -1461,26 +1463,25 @@ static iree_status_t iree_hal_amd_gpu_device_create_prepared(
         &device->signals.values[i], &queue_params, &device->queues[i]);
     if (iree_status_is_ok(status)) {
       device->queue_count = i + 1;
-      device->sources[i] = (aql ? iree_hal_amd_gpu_aql_queue_completion_source
-                                : iree_hal_amd_gpu_pm4_queue_completion_source)(
-          device->queues[i]);
-      device->publication_sources[i] =
-          (aql ? iree_hal_amd_gpu_aql_queue_publication_source
-               : iree_hal_amd_gpu_pm4_queue_publication_source)(
-              device->queues[i]);
     }
   }
+  uint32_t completion_count = 0;
   if (iree_status_is_ok(status)) {
-    device->publication_sources[provisioned_queue_count] =
+    device->membership.publication_tail[0] =
         iree_hal_amd_gpu_allocation_context_publication_source(
             &device->memory.allocations);
-    device->publication_sources[provisioned_queue_count + 1] =
+    device->membership.publication_tail[1] =
         iree_hal_amd_gpu_memory_mapping_context_publication_source(
             &device->memory.mappings);
-    memcpy(device->membership.publication_tail,
-           device->publication_sources + provisioned_queue_count,
-           (publication_count - provisioned_queue_count) *
-               sizeof(*device->publication_sources));
+    if (feedback_enabled) {
+      device->membership.feedback_source =
+          (iree_hal_amd_gpu_completion_source_t){iree_hal_amd_gpu_feedback_poll,
+                                                 &device->feedback};
+    }
+    device->membership.shutdown_source = (iree_hal_amd_gpu_completion_source_t){
+        iree_hal_amd_gpu_device_poll_shutdown, device};
+    completion_count = iree_hal_amd_gpu_queue_membership_write_sources(
+        &device->membership, device->publication_sources, device->sources);
     iree_hal_amd_gpu_device_failure_initialize(
         context, (iree_hal_device_t*)device, options->failure_timeout_ms,
         &device->publication, &device->completion, &device->membership,
@@ -1491,20 +1492,6 @@ static iree_status_t iree_hal_amd_gpu_device_create_prepared(
   }
   if (iree_status_is_ok(status)) {
     iree_hal_amd_gpu_device_initialize_memory(device, family_ordinal);
-    // Queue retirement is observed before the final feedback drain so shutdown
-    // cannot pass a report published between a drain and native completion.
-    if (feedback_enabled) {
-      device->sources[device->queue_count] =
-          (iree_hal_amd_gpu_completion_source_t){iree_hal_amd_gpu_feedback_poll,
-                                                 &device->feedback};
-    }
-    device->sources[source_count - 1] = (iree_hal_amd_gpu_completion_source_t){
-        iree_hal_amd_gpu_device_poll_shutdown, device};
-    device->membership.completion_tail_count =
-        source_count - device->queue_count;
-    memcpy(device->membership.completion_tail,
-           device->sources + device->queue_count,
-           device->membership.completion_tail_count * sizeof(*device->sources));
     const iree_duration_t completion_spin_ns =
         iree_any_bit_set(
             create_params->completion_wait_flags,
@@ -1512,8 +1499,8 @@ static iree_status_t iree_hal_amd_gpu_device_create_prepared(
             ? options->completion_spin_ns
             : 0;
     status = iree_hal_amd_gpu_completion_initialize(
-        context, source_count, device->sources, completion_spin_ns, affinity,
-        host_allocator, &device->completion);
+        context, completion_count, device->sources, completion_spin_ns,
+        affinity, host_allocator, &device->completion);
   }
   if (iree_status_is_ok(status)) {
     *out_device = (void*)device;
