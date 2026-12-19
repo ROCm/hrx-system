@@ -45,6 +45,20 @@ class MappingQueue : public iree_hal_queue_t {
       return iree_ok_status();
     }
 
+    // The consumer can fail before it submits a mapping, or complete
+    // without one. Neither path can acknowledge capture.
+    void WaitForCapture(iree_hal_semaphore_t* consumer, uint64_t value) const {
+      iree_hal_semaphore_t* semaphores[] = {semaphore_, consumer};
+      uint64_t values[] = {kCaptured, value};
+      IREE_ASSERT_OK(iree_hal_device_wait_semaphores(
+          iree_hal_queue_family_device(iree_hal_queue_family(queue_)),
+          IREE_ASYNC_WAIT_MODE_ANY, {2, semaphores, values},
+          iree_infinite_timeout(), IREE_ASYNC_WAIT_FLAG_NONE));
+      uint64_t captured = 0;
+      IREE_ASSERT_OK(iree_hal_semaphore_query(semaphore_, &captured));
+      ASSERT_EQ(captured, kCaptured) << "Consumer completed without a mapping";
+    }
+
     void Open() {
       if (!semaphore_) {
         return;
@@ -150,7 +164,7 @@ class MappingQueue : public iree_hal_queue_t {
 
   // Rejects one mapping submission without changing its signal semaphores.
   std::atomic<bool> fail_next_map{false};
-  // Records dependencies after the real queue captures a mapping batch.
+  // Records ungated submissions in addition to the gated mapping batches.
   std::atomic<bool> observe_mappings{false};
 
  private:
@@ -164,7 +178,8 @@ class MappingQueue : public iree_hal_queue_t {
                            const iree_hal_memory_mapping_t* mappings,
                            iree_hal_queue_map_flags_t flags) {
     auto* self = static_cast<MappingQueue*>(base);
-    const bool observe = self->observe_mappings.load();
+    auto* gate = self->next_gate_.exchange(nullptr);
+    const bool observe = gate || self->observe_mappings.load();
     Observation observation;
     if (observe) {
       for (iree_host_size_t i = 0; i < waits.count; ++i) {
@@ -178,7 +193,6 @@ class MappingQueue : public iree_hal_queue_t {
       }
     }
     iree_status_t status = iree_ok_status();
-    auto* gate = self->next_gate_.exchange(nullptr);
     if (self->fail_next_map.exchange(false)) {
       status = iree_status_from_code(IREE_STATUS_RESOURCE_EXHAUSTED);
     } else if (gate) {

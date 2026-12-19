@@ -15,6 +15,7 @@
 #include <fstream>
 #include <limits>
 #include <memory>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -27,7 +28,7 @@
 #include "loom/runtime/storage/memory.h"
 #include "loom/runtime/testing/application.h"
 #include "loom/runtime/testing/device.h"
-#include "loom/runtime/testing/native_allocator.h"
+#include "loom/runtime/testing/mapping_queue.h"
 #include "loom/runtime/testing/worker_gate.h"
 #include "loom/serve/server/configuration.h"
 #include "loom/serve/server/model_registration.h"
@@ -52,6 +53,7 @@ IREE_FLAG(string, model_source, "", "Speech fixture bootstrap source.");
 
 namespace {
 
+using loom_runtime::testing::MappingQueue;
 using loom_serve::testing::AcquireApplication;
 using loom_serve::testing::kSpeechSlabSize;
 using loom_serve::testing::ObservationCount;
@@ -64,8 +66,6 @@ using loom_serve::testing::SpeechWorkerCount;
 
 class SourceSpeechServiceTest : public ::testing::TestWithParam<bool> {
  protected:
-  virtual bool NeedsStandaloneModel() const { return true; }
-
   static void WriteCheckpoint(const std::string& path,
                               const std::string& header,
                               const std::vector<float>& values) {
@@ -87,8 +87,7 @@ class SourceSpeechServiceTest : public ::testing::TestWithParam<bool> {
     IREE_ASSERT_OK(AcquireApplication(allocator_, &host_, &group_));
     directory_ =
         std::filesystem::path(FLAG_model_source).parent_path().string();
-    const bool weighted = GetParam();
-    if (weighted) {
+    if (GetParam()) {
       assets_ = iree::testing::MakeTempFilePath("speech_assets");
       ASSERT_TRUE(std::filesystem::create_directory(assets_));
       ASSERT_TRUE(
@@ -108,20 +107,14 @@ class SourceSpeechServiceTest : public ::testing::TestWithParam<bool> {
           R"("decoder":{"dtype":"F32","shape":[1],"data_offsets":[4,8]}})",
           {0.125f, 4.0f}));
     }
-    if (NeedsStandaloneModel()) {
-      IREE_ASSERT_OK(AllocateModel(loom_runtime_device_group_pool_at(group_, 0),
-                                   weighted, &model_));
-      generator_ = loom_serve_speech_model_generator(model_);
-      EXPECT_EQ(generator_.tokenizer != nullptr, weighted);
-      EXPECT_EQ(generator_.format.sample_rate, 24000u);
-      EXPECT_EQ(generator_.format.channels, 1u);
-      EXPECT_EQ(generator_.block_capacity, 5u);
-      EXPECT_EQ(generator_.request_capacity, 4u);
-      EXPECT_EQ(generator_.batch_units, 4u);
-    }
   }
 
-  iree_status_t AllocateModel(loom_runtime_pool_t* pool, bool weighted,
+  loom_runtime_pool_t* model_pool() const {
+    return private_pool_ ? private_pool_
+                         : loom_runtime_device_group_pool_at(group_, 0);
+  }
+
+  iree_status_t AllocateModel(bool weighted,
                               loom_serve_speech_model_t** out_model) {
     const iree_string_view_t providers[] = {IREE_SVL("generate.loom"),
                                             IREE_SVL("variants/weights.loom")};
@@ -139,8 +132,19 @@ class SourceSpeechServiceTest : public ::testing::TestWithParam<bool> {
                                     : iree_string_view_empty(),
     };
     return loom_serve_speech_model_allocate(
-        loom_runtime_device_group_at(group_, 0), pool, &options, allocator_,
-        out_model);
+        loom_runtime_device_group_at(group_, 0), model_pool(), &options,
+        allocator_, out_model);
+  }
+
+  void LoadModel() {
+    IREE_ASSERT_OK(AllocateModel(GetParam(), &model_));
+    generator_ = loom_serve_speech_model_generator(model_);
+    EXPECT_EQ(generator_.tokenizer != nullptr, GetParam());
+    EXPECT_EQ(generator_.format.sample_rate, 24000u);
+    EXPECT_EQ(generator_.format.channels, 1u);
+    EXPECT_EQ(generator_.block_capacity, 5u);
+    EXPECT_EQ(generator_.request_capacity, 4u);
+    EXPECT_EQ(generator_.batch_units, 4u);
   }
 
   void TearDown() override {
@@ -161,6 +165,11 @@ class SourceSpeechServiceTest : public ::testing::TestWithParam<bool> {
     IREE_EXPECT_OK(loom_serve_http_listener_free(listener_));
     loom_serve_http_server_free(server_);
     IREE_EXPECT_OK(loom_serve_speech_model_free(model_));
+    if (private_pool_) {
+      IREE_EXPECT_OK(loom_runtime_test_workspace_await_idle(
+          loom_runtime_pool_workspace(private_pool_)));
+      IREE_EXPECT_OK(loom_runtime_pool_free(private_pool_));
+    }
   }
 
   void CreateServer() {
@@ -201,6 +210,9 @@ class SourceSpeechServiceTest : public ::testing::TestWithParam<bool> {
 
   void StartManual(
       loom_service_history_mode_t history_mode = LOOM_SERVICE_HISTORY_DEFAULT) {
+    if (!model_) {
+      ASSERT_NO_FATAL_FAILURE(LoadModel());
+    }
     ASSERT_NO_FATAL_FAILURE(CreateServer());
     const loom_serve_speech_service_options_t options = {
         .name = IREE_SV("speech"),
@@ -317,7 +329,8 @@ class SourceSpeechServiceTest : public ::testing::TestWithParam<bool> {
     }
   }
 
-  iree_status_t Prepare(const char* voice, uint64_t seed, void** invocation,
+  iree_status_t Prepare(const loom_serve_speech_generator_t& generator,
+                        const char* voice, uint64_t seed, void** invocation,
                         size_t row = 0, const char* text = "hi") {
     loom_serve_speech_request_t request;
     const std::string json = std::string(R"({"model":"speech","input":")") +
@@ -329,8 +342,8 @@ class SourceSpeechServiceTest : public ::testing::TestWithParam<bool> {
                              IREE_SV("speech"), allocator_, &request)
                              .status);
     loom_service_input_rejection_t rejection = {};
-    iree_status_t status = generator_.prepare(generator_.self, row, &request,
-                                              nullptr, invocation, &rejection);
+    iree_status_t status = generator.prepare(generator.self, row, &request,
+                                             nullptr, invocation, &rejection);
     loom_serve_speech_request_deinitialize(&request);
     if (!iree_status_is_ok(status)) {
       iree_status_free(rejection.status);
@@ -354,9 +367,8 @@ class SourceSpeechServiceTest : public ::testing::TestWithParam<bool> {
     iree_status_t status = iree_ok_status();
     for (size_t i = 0; i < 2 && iree_status_is_ok(status); ++i) {
       status = loom_runtime_workspace_wait(
-          loom_runtime_pool_workspace(
-              loom_runtime_device_group_pool_at(group_, 0)),
-          frontier.semaphores[i], frontier.values[i]);
+          loom_runtime_pool_workspace(model_pool()), frontier.semaphores[i],
+          frontier.values[i]);
     }
     return status;
   }
@@ -374,44 +386,48 @@ class SourceSpeechServiceTest : public ::testing::TestWithParam<bool> {
     return iree_ok_status();
   }
 
-  iree_status_t Submit(const std::vector<void*>& invocations,
+  iree_status_t Submit(const loom_serve_speech_generator_t& generator,
+                       const std::vector<void*>& invocations,
                        loom_runtime_execution_frontier_t* frontier) {
     uint64_t units = 0;
     uint64_t tag = 0;
     for (size_t i = 0; i < invocations.size(); ++i) {
       loom_serve_speech_work_t work;
       IREE_RETURN_IF_ERROR(
-          generator_.prepare_work(generator_.self, invocations[i], &work));
+          generator.prepare_work(generator.self, invocations[i], &work));
       if (i) {
         EXPECT_EQ(work.tag, tag);
       }
       tag = work.tag;
       units += work.units;
     }
-    EXPECT_LE(units, generator_.batch_units);
-    IREE_RETURN_IF_ERROR(generator_.prepare_batch(
-        generator_.self, invocations.size(), invocations.data()));
-    return generator_.submit(generator_.self, frontier);
+    EXPECT_LE(units, generator.batch_units);
+    IREE_RETURN_IF_ERROR(generator.prepare_batch(
+        generator.self, invocations.size(), invocations.data()));
+    return generator.submit(generator.self, frontier);
   }
 
-  iree_status_t Generate(void* invocation, size_t stop_frames,
+  iree_status_t Generate(const loom_serve_speech_generator_t& generator,
+                         void* invocation, size_t stop_frames,
                          std::vector<float>* samples,
-                         std::vector<size_t>* blocks) {
+                         std::vector<size_t>* blocks = nullptr) {
     bool complete = false;
     while (!complete && samples->size() < stop_frames) {
       loom_runtime_execution_frontier_t frontier;
-      IREE_RETURN_IF_ERROR(Submit({invocation}, &frontier));
+      IREE_RETURN_IF_ERROR(Submit(generator, {invocation}, &frontier));
       IREE_RETURN_IF_ERROR(Wait(frontier));
       loom_serve_speech_block_t block;
-      IREE_RETURN_IF_ERROR(generator_.collect(generator_.self, 0, &block));
+      IREE_RETURN_IF_ERROR(generator.collect(generator.self, 0, &block));
       EXPECT_EQ(block.position, samples->size());
-      blocks->push_back(block.frame_count);
+      if (blocks) {
+        blocks->push_back(block.frame_count);
+      }
       for (size_t i = 0; i < block.frame_count; ++i) {
         samples->push_back(
-            iree_unaligned_load_le_f32(block.samples.data + i * 4));
+            iree_unaligned_load_le_f32(block.samples.data + i * sizeof(float)));
       }
       complete = block.complete;
-      generator_.release_batch(generator_.self);
+      generator.release_batch(generator.self);
     }
     return iree_ok_status();
   }
@@ -422,6 +438,10 @@ class SourceSpeechServiceTest : public ::testing::TestWithParam<bool> {
   loom_runtime_host_t* host_ = nullptr;
   // Exact device/queue group for the current provider registration.
   loom_runtime_device_group_t* group_ = nullptr;
+  // Forwards the private pool's mapping submissions through pool teardown.
+  MappingQueue mapping_queue_;
+  // Optional shared storage for the standalone cold and warm generators.
+  loom_runtime_pool_t* private_pool_ = nullptr;
   // Prepared source model, owning failed or unfinished invocations as well.
   loom_serve_speech_model_t* model_ = nullptr;
   // Borrowed callbacks into model_.
@@ -448,20 +468,20 @@ class SourceSpeechServiceTest : public ::testing::TestWithParam<bool> {
   uint64_t largest_batch_ = 0;
 };
 
-class RegisteredSourceSpeechServiceTest : public SourceSpeechServiceTest {
- protected:
-  bool NeedsStandaloneModel() const override { return false; }
-};
+// Managed registration owns model loading and runs under its own suite filter.
+using RegisteredSourceSpeechServiceTest = SourceSpeechServiceTest;
 
 TEST_P(SourceSpeechServiceTest, SourceStagesPublishVariableAndEmptyBlocks) {
+  ASSERT_NO_FATAL_FAILURE(LoadModel());
   for (int sign : {1, -1}) {
     void* invocation = nullptr;
-    IREE_ASSERT_OK(
-        Prepare(sign == 1 ? "positive" : "negative", 3, &invocation));
+    IREE_ASSERT_OK(Prepare(generator_, sign == 1 ? "positive" : "negative", 3,
+                           &invocation));
     IREE_ASSERT_OK(Admit(invocation));
     std::vector<float> samples;
     std::vector<size_t> blocks;
-    IREE_ASSERT_OK(Generate(invocation, SIZE_MAX, &samples, &blocks));
+    IREE_ASSERT_OK(
+        Generate(generator_, invocation, SIZE_MAX, &samples, &blocks));
     EXPECT_EQ(blocks, (std::vector<size_t>{0, 3, 0, 3, 5, 3, 3}));
     ASSERT_EQ(samples.size(), 17u);
     for (size_t i = 0; i < samples.size(); ++i) {
@@ -472,7 +492,8 @@ TEST_P(SourceSpeechServiceTest, SourceStagesPublishVariableAndEmptyBlocks) {
 }
 
 TEST_P(SourceSpeechServiceTest, RowCapacityDenialLeavesParametersCold) {
-  auto* storage_owner = loom_runtime_device_group_pool_at(group_, 0);
+  ASSERT_NO_FATAL_FAILURE(LoadModel());
+  auto* storage_owner = model_pool();
   auto* pool = loom_runtime_pool_memory(storage_owner);
   auto* residency = loom_serve_speech_model_residency(model_);
   loom_runtime_storage_statistics_t peer_statistics = {};
@@ -507,7 +528,7 @@ TEST_P(SourceSpeechServiceTest, RowCapacityDenialLeavesParametersCold) {
     ASSERT_TRUE(iree_hal_memory_budget_try_reserve(
         budget, iree_hal_memory_budget_limit(budget) - 2 * cost + 1, &held));
     loom_serve_speech_model_t* second = nullptr;
-    iree_status_t status = AllocateModel(storage_owner, GetParam(), &second);
+    iree_status_t status = AllocateModel(GetParam(), &second);
     iree_hal_memory_credit_return(&held);
     IREE_ASSERT_STATUS_IS(IREE_STATUS_RESOURCE_EXHAUSTED, status);
     EXPECT_EQ(second, nullptr);
@@ -516,12 +537,12 @@ TEST_P(SourceSpeechServiceTest, RowCapacityDenialLeavesParametersCold) {
     EXPECT_EQ(iree_hal_memory_budget_charged(budget), cost);
     EXPECT_EQ(loom_runtime_residency_activity(residency).activations, 0u);
 
-    IREE_ASSERT_OK(AllocateModel(storage_owner, GetParam(), &second));
+    IREE_ASSERT_OK(AllocateModel(GetParam(), &second));
     EXPECT_EQ(iree_hal_memory_budget_charged(budget), 2 * cost);
     IREE_ASSERT_OK(loom_serve_speech_model_free(second));
   }
   void* invocation = nullptr;
-  IREE_ASSERT_OK(Prepare("positive", 3, &invocation));
+  IREE_ASSERT_OK(Prepare(generator_, "positive", 3, &invocation));
   if (pool) {
     const uint64_t live = loom_runtime_memory_pool_live_bytes(pool);
     loom_runtime_residency_admission_t admission;
@@ -536,8 +557,7 @@ TEST_P(SourceSpeechServiceTest, RowCapacityDenialLeavesParametersCold) {
   }
   IREE_ASSERT_OK(Admit(invocation));
   std::vector<float> samples;
-  std::vector<size_t> blocks;
-  IREE_ASSERT_OK(Generate(invocation, SIZE_MAX, &samples, &blocks));
+  IREE_ASSERT_OK(Generate(generator_, invocation, SIZE_MAX, &samples));
   std::vector<float> expected(17);
   for (size_t i = 0; i < expected.size(); ++i) {
     expected[i] = static_cast<float>((i + 3) % 8) * 0.125f;
@@ -548,135 +568,178 @@ TEST_P(SourceSpeechServiceTest, RowCapacityDenialLeavesParametersCold) {
 
 TEST_P(SourceSpeechServiceTest,
        ColdStateTransitionsPreserveWarmWaveformProgress) {
-  void* warm = nullptr;
-  IREE_ASSERT_OK(Prepare("positive", 3, &warm));
-  IREE_ASSERT_OK(Admit(warm));
-  std::vector<float> warm_samples;
-  std::vector<size_t> warm_blocks;
-  IREE_ASSERT_OK(Generate(warm, 3, &warm_samples, &warm_blocks));
+  if (SpeechElasticBacking()) {
+    // Isolate the mappings from earlier tests. Both generators still share
+    // the same budget, workspace, and native allocation queue.
+    auto* device = loom_runtime_device_group_at(group_, 0);
+    mapping_queue_.Initialize(loom_runtime_device_transfer_queue(device));
+    const auto limit =
+        loom_runtime_memory_pool_limit(loom_runtime_pool_memory(model_pool()));
+    IREE_ASSERT_OK(loom_runtime_test_pool_allocate_elastic(
+        device, &mapping_queue_, kSpeechSlabSize, limit, &private_pool_));
+  }
+  ASSERT_NO_FATAL_FAILURE(LoadModel());
+  auto* memory = loom_runtime_pool_memory(model_pool());
+  // Repeat elastic admission with the pages returned by the first cold row.
+  for (int pass = 0; pass < (memory ? 2 : 1); ++pass) {
+    SCOPED_TRACE(pass);
+    void* warm = nullptr;
+    IREE_ASSERT_OK(Prepare(generator_, "positive", 3, &warm));
+    IREE_ASSERT_OK(Admit(warm));
+    std::vector<float> warm_samples;
+    IREE_ASSERT_OK(Generate(generator_, warm, 3, &warm_samples));
+    ASSERT_EQ(warm_samples.size(), 3u);
 
-  auto* device = loom_runtime_device_group_at(group_, 0);
-  auto* storage_owner = loom_runtime_device_group_pool_at(group_, 0);
-  loom_serve_speech_model_t* model = nullptr;
-  IREE_ASSERT_OK(AllocateModel(storage_owner, false, &model));
-  const auto release_model = [](loom_serve_speech_model_t* value) {
-    IREE_EXPECT_OK(loom_serve_speech_model_free(value));
-  };
-  const std::unique_ptr<loom_serve_speech_model_t, decltype(release_model)>
-      owner(model, release_model);
-  const auto cold = loom_serve_speech_model_generator(model);
-  loom_serve_speech_request_t request;
-  IREE_ASSERT_OK(
-      loom_serve_speech_request_initialize(
-          IREE_SV(R"({"model":"speech","input":"hi","voice":"negative",)"
-                  R"("seed":5,"response_format":"pcm"})"),
-          IREE_SV("speech"), allocator_, &request)
-          .status);
-  void* invocation = nullptr;
-  loom_service_input_rejection_t rejection = {};
-  iree_status_t prepared =
-      cold.prepare(cold.self, 0, &request, nullptr, &invocation, &rejection);
-  loom_serve_speech_request_deinitialize(&request);
-  IREE_ASSERT_OK(prepared);
-  IREE_ASSERT_OK(rejection.status);
-  const auto hold_native = [&]() {
-    return SpeechElasticBacking()
-               ? std::make_unique<loom_runtime::testing::ScopedNativeHold>(
-                     device)
-               : nullptr;
-  };
-  auto* memory_pool = loom_runtime_pool_memory(storage_owner);
-  const uint64_t warm_live_bytes =
-      memory_pool ? loom_runtime_memory_pool_live_bytes(memory_pool) : 0;
-  loom_runtime_execution_frontier_t frontier;
-  {
-    const auto gate = hold_native();
-    loom_runtime_residency_admission_t admission;
-    IREE_ASSERT_OK(
-        cold.try_admit(cold.self, invocation, &admission, &frontier));
-    ASSERT_EQ(admission, LOOM_RUNTIME_RESIDENCY_ADMISSION_ACQUIRED);
-    if (SpeechElasticBacking()) {
-      // Cached physical slots may publish before this owner turn observes
-      // them. Accepted demand is stable across pending and committed phases.
-      EXPECT_EQ(loom_runtime_memory_pool_live_bytes(memory_pool),
-                warm_live_bytes + 3 * kSpeechSlabSize);
+    loom_serve_speech_model_t* model = nullptr;
+    IREE_ASSERT_OK(AllocateModel(/*weighted=*/false, &model));
+    const auto release_model = [](loom_serve_speech_model_t* value) {
+      IREE_EXPECT_OK(loom_serve_speech_model_free(value));
+    };
+    const std::unique_ptr<loom_serve_speech_model_t, decltype(release_model)>
+        owner(model, release_model);
+    const auto cold = loom_serve_speech_model_generator(model);
+    void* invocation = nullptr;
+    IREE_ASSERT_OK(Prepare(cold, "negative", 5, &invocation));
+
+    if (memory) {
+      if (pass == 0) {
+        // Force warm generation to acquire workspace during the cold bind.
+        IREE_ASSERT_OK(loom_runtime_test_pool_trim_and_drain(model_pool(), 0));
+      } else {
+        IREE_ASSERT_OK(loom_runtime_memory_pool_await(memory));
+      }
     }
-    IREE_ASSERT_OK(Generate(warm, 6, &warm_samples, &warm_blocks));
-    ASSERT_EQ(warm_samples.size(), 6u);
-  }
-  IREE_ASSERT_OK(Wait(frontier));
-  cold.complete_admit(cold.self, invocation);
-  std::vector<float> cold_samples;
-  bool complete = false;
-  while (!complete) {
-    loom_serve_speech_work_t work;
-    IREE_ASSERT_OK(cold.prepare_work(cold.self, invocation, &work));
-    IREE_ASSERT_OK(cold.prepare_batch(cold.self, 1, &invocation));
-    IREE_ASSERT_OK(cold.submit(cold.self, &frontier));
+
+    loom_runtime_execution_frontier_t frontier;
+    std::set<iree_hal_buffer_t*> bound;
+    const auto advance_warm =
+        [&](const MappingQueue::Gate& gate,
+            iree_hal_memory_mapping_operation_t operation) {
+          const bool binding =
+              operation == IREE_HAL_MEMORY_MAPPING_OPERATION_BIND;
+          iree_hal_semaphore_t* mapped = nullptr;
+          if (memory) {
+            // Only the cold row may submit a mapping before capture. Its
+            // operation owns the completion semaphore until the next cold
+            // generator turn.
+            ASSERT_NO_FATAL_FAILURE(gate.WaitForCapture(frontier.semaphores[0],
+                                                        frontier.values[0]));
+            const auto batch = mapping_queue_.WaitForMappings(1);
+            mapping_queue_.ClearMappings();
+            ASSERT_EQ(batch.size(), 1u);
+            ASSERT_EQ(batch[0].updates.size(), binding ? 3u : 2u);
+            for (const auto& update : batch[0].updates) {
+              ASSERT_EQ(update.operation, operation);
+              EXPECT_EQ(update.target_range.byte_offset, 0u);
+              EXPECT_EQ(update.target_range.byte_length, kSpeechSlabSize);
+              if (binding) {
+                EXPECT_TRUE(bound.insert(update.target).second);
+              } else {
+                EXPECT_EQ(bound.erase(update.target), 1u);
+              }
+            }
+            mapped = batch[0].signal;
+          }
+          IREE_ASSERT_OK(Generate(generator_, warm, binding ? 6 : SIZE_MAX,
+                                  &warm_samples));
+          ASSERT_EQ(warm_samples.size(), binding ? 6u : 17u);
+          if (memory) {
+            uint64_t value = 0;
+            IREE_ASSERT_OK(iree_hal_semaphore_query(mapped, &value));
+            EXPECT_EQ(value, 0u);
+            IREE_ASSERT_OK(
+                iree_hal_semaphore_query(frontier.semaphores[0], &value));
+            EXPECT_LT(value, frontier.values[0]);
+          }
+        };
+
+    {
+      MappingQueue::Gate gate;
+      const uint64_t live =
+          memory ? loom_runtime_memory_pool_live_bytes(memory) : 0;
+      const uint64_t last_slab =
+          memory ? loom_runtime_memory_pool_query_slabs(memory, 0, nullptr) : 0;
+      if (memory) {
+        IREE_ASSERT_OK(gate.Arm(mapping_queue_));
+      }
+      loom_runtime_residency_admission_t admission;
+      IREE_ASSERT_OK(
+          cold.try_admit(cold.self, invocation, &admission, &frontier));
+      ASSERT_EQ(admission, LOOM_RUNTIME_RESIDENCY_ADMISSION_ACQUIRED);
+      if (memory) {
+        EXPECT_EQ(loom_runtime_memory_pool_live_bytes(memory),
+                  live + 3 * kSpeechSlabSize);
+        EXPECT_EQ(loom_runtime_memory_pool_snapshot(memory).pending_bytes,
+                  3 * kSpeechSlabSize);
+        // Admission issues a new slab serial only when physical backing grows.
+        const uint64_t admitted_slab =
+            loom_runtime_memory_pool_query_slabs(memory, 0, nullptr);
+        if (pass == 0) {
+          EXPECT_GT(admitted_slab, last_slab);
+        } else {
+          EXPECT_EQ(admitted_slab, last_slab);
+        }
+      }
+      ASSERT_NO_FATAL_FAILURE(
+          advance_warm(gate, IREE_HAL_MEMORY_MAPPING_OPERATION_BIND));
+    }
     IREE_ASSERT_OK(Wait(frontier));
-    loom_serve_speech_block_t block;
-    IREE_ASSERT_OK(cold.collect(cold.self, 0, &block));
-    EXPECT_EQ(block.position, cold_samples.size());
-    for (size_t i = 0; i < block.frame_count; ++i) {
-      cold_samples.push_back(
-          iree_unaligned_load_le_f32(block.samples.data + i * sizeof(float)));
+    cold.complete_admit(cold.self, invocation);
+    std::vector<float> cold_samples;
+    IREE_ASSERT_OK(Generate(cold, invocation, SIZE_MAX, &cold_samples));
+    ASSERT_EQ(cold_samples.size(), 17u);
+    for (size_t i = 0; i < cold_samples.size(); ++i) {
+      EXPECT_EQ(cold_samples[i], -static_cast<float>((i + 5) % 8) * 0.125f);
     }
-    complete = block.complete;
-    cold.release_batch(cold.self);
-  }
-  ASSERT_EQ(cold_samples.size(), 17u);
-  for (size_t i = 0; i < cold_samples.size(); ++i) {
-    EXPECT_EQ(cold_samples[i], -static_cast<float>((i + 5) % 8) * 0.125f);
-  }
-  const uint64_t cold_live_bytes =
-      memory_pool ? loom_runtime_memory_pool_live_bytes(memory_pool) : 0;
-  {
-    const auto gate = hold_native();
-    IREE_ASSERT_OK(cold.release(cold.self, invocation, &complete, &frontier));
-    EXPECT_EQ(complete, !SpeechElasticBacking());
-    if (SpeechElasticBacking()) {
-      // Collection may publish a cached unmap before this observation. Count
-      // both the remaining release and its already-retired live demand.
-      const auto retained =
-          loom_runtime_pool_statistics(storage_owner).retained;
-      const uint64_t live_bytes =
-          loom_runtime_memory_pool_live_bytes(memory_pool);
-      ASSERT_LE(live_bytes, cold_live_bytes);
-      EXPECT_EQ(retained.releasing_bytes + cold_live_bytes - live_bytes,
-                2 * kSpeechSlabSize);
+
+    bool complete = false;
+    {
+      MappingQueue::Gate gate;
+      const uint64_t live =
+          memory ? loom_runtime_memory_pool_live_bytes(memory) : 0;
+      if (memory) {
+        IREE_ASSERT_OK(gate.Arm(mapping_queue_));
+      }
+      IREE_ASSERT_OK(cold.release(cold.self, invocation, &complete, &frontier));
+      ASSERT_EQ(complete, !memory);
+      if (memory) {
+        // The row returns input and stream storage while keeping conditioning.
+        EXPECT_EQ(loom_runtime_memory_pool_live_bytes(memory), live);
+        EXPECT_EQ(loom_runtime_memory_pool_snapshot(memory).releasing_bytes,
+                  2 * kSpeechSlabSize);
+      }
+      ASSERT_NO_FATAL_FAILURE(
+          advance_warm(gate, IREE_HAL_MEMORY_MAPPING_OPERATION_UNBIND));
     }
-    IREE_ASSERT_OK(Generate(warm, SIZE_MAX, &warm_samples, &warm_blocks));
+    if (!complete) {
+      IREE_ASSERT_OK(Wait(frontier));
+      IREE_ASSERT_OK(cold.release(cold.self, invocation, &complete, &frontier));
+      ASSERT_TRUE(complete);
+    }
+    for (size_t i = 0; i < warm_samples.size(); ++i) {
+      EXPECT_EQ(warm_samples[i], static_cast<float>((i + 3) % 8) * 0.125f);
+    }
+    IREE_ASSERT_OK(Retire(warm));
   }
-  if (!complete) {
-    IREE_ASSERT_OK(Wait(frontier));
-    IREE_ASSERT_OK(cold.release(cold.self, invocation, &complete, &frontier));
-    ASSERT_TRUE(complete);
-  }
-  ASSERT_EQ(warm_samples.size(), 17u);
-  for (size_t i = 0; i < warm_samples.size(); ++i) {
-    EXPECT_EQ(warm_samples[i], static_cast<float>((i + 3) % 8) * 0.125f);
-  }
-  IREE_ASSERT_OK(Retire(warm));
 }
 
 TEST_P(SourceSpeechServiceTest, RejectionAndCancellationPreserveReusableModel) {
+  ASSERT_NO_FATAL_FAILURE(LoadModel());
   void* invocation = nullptr;
-  iree_status_t rejected = Prepare("unknown!", 1, &invocation);
+  iree_status_t rejected = Prepare(generator_, "unknown!", 1, &invocation);
   EXPECT_EQ(iree_status_code(rejected), IREE_STATUS_INVALID_ARGUMENT);
   iree_status_free(rejected);
   EXPECT_EQ(invocation, nullptr);
-  IREE_ASSERT_OK(Prepare("positive", 1, &invocation));
+  IREE_ASSERT_OK(Prepare(generator_, "positive", 1, &invocation));
   IREE_ASSERT_OK(Admit(invocation));
   std::vector<float> samples;
-  std::vector<size_t> blocks;
-  IREE_ASSERT_OK(Generate(invocation, 3, &samples, &blocks));
+  IREE_ASSERT_OK(Generate(generator_, invocation, 3, &samples));
   ASSERT_EQ(samples.size(), 3u);
   IREE_ASSERT_OK(Retire(invocation));
-  IREE_ASSERT_OK(Prepare("positive", 1, &invocation));
+  IREE_ASSERT_OK(Prepare(generator_, "positive", 1, &invocation));
   IREE_ASSERT_OK(Admit(invocation));
   samples.clear();
-  blocks.clear();
-  IREE_ASSERT_OK(Generate(invocation, SIZE_MAX, &samples, &blocks));
+  IREE_ASSERT_OK(Generate(generator_, invocation, SIZE_MAX, &samples));
   ASSERT_EQ(samples.size(), 17u);
   for (size_t i = 0; i < samples.size(); ++i) {
     EXPECT_EQ(samples[i], static_cast<float>((i + 1) % 8) * 0.125f);
@@ -685,6 +748,7 @@ TEST_P(SourceSpeechServiceTest, RejectionAndCancellationPreserveReusableModel) {
 }
 
 TEST_P(SourceSpeechServiceTest, CohortsPreserveIndependentResidentProgress) {
+  ASSERT_NO_FATAL_FAILURE(LoadModel());
   struct loom_serve_test_speech_request_t {
     // Source handle owns one stable row until completion or cancellation.
     void* invocation = nullptr;
@@ -703,14 +767,14 @@ TEST_P(SourceSpeechServiceTest, CohortsPreserveIndependentResidentProgress) {
     request.sign = index % 2 ? -1 : 1;
     request.seed = 17 + index * 13;
     request.frames = std::string(texts[index]).size() * 8 + 1;
-    IREE_ASSERT_OK(Prepare(request.sign > 0 ? "positive" : "negative",
-                           request.seed, &request.invocation, row,
-                           texts[index]));
+    IREE_ASSERT_OK(
+        Prepare(generator_, request.sign > 0 ? "positive" : "negative",
+                request.seed, &request.invocation, row, texts[index]));
     IREE_ASSERT_OK(Admit(request.invocation));
     // Initialization is a distinct compatible phase, collected after
     // retirement.
     loom_runtime_execution_frontier_t frontier;
-    IREE_ASSERT_OK(Submit({request.invocation}, &frontier));
+    IREE_ASSERT_OK(Submit(generator_, {request.invocation}, &frontier));
     IREE_ASSERT_OK(Wait(frontier));
     loom_serve_speech_block_t block;
     IREE_ASSERT_OK(generator_.collect(generator_.self, 0, &block));
@@ -724,7 +788,7 @@ TEST_P(SourceSpeechServiceTest, CohortsPreserveIndependentResidentProgress) {
       invocations.push_back(requests[index].invocation);
     }
     loom_runtime_execution_frontier_t frontier;
-    IREE_ASSERT_OK(Submit(invocations, &frontier));
+    IREE_ASSERT_OK(Submit(generator_, invocations, &frontier));
     // Cancellation after acceptance cannot remove an original batch ordinal.
     // Its storage remains live until the complete cohort has retired.
     IREE_ASSERT_OK(Wait(frontier));
@@ -753,7 +817,7 @@ TEST_P(SourceSpeechServiceTest, CohortsPreserveIndependentResidentProgress) {
   size_t largest_cohort = 0;
   size_t paused_samples = 0;
   uint64_t full_live_bytes = 0;
-  auto* storage_owner = loom_runtime_device_group_pool_at(group_, 0);
+  auto* storage_owner = model_pool();
   const auto initial = loom_runtime_pool_statistics(storage_owner).retained;
   const auto workspace = loom_runtime_workspace_memory_usage(
       loom_runtime_pool_workspace(storage_owner));
@@ -1230,8 +1294,6 @@ using VoiceUpload =
 
 class SourceVoiceServiceTest : public SourceSpeechServiceTest {
  protected:
-  bool NeedsStandaloneModel() const override { return false; }
-
   void SetUp() override {
     ASSERT_NO_FATAL_FAILURE(SourceSpeechServiceTest::SetUp());
     loom_serve::testing::ModelDocument document;
@@ -1243,9 +1305,8 @@ class SourceVoiceServiceTest : public SourceSpeechServiceTest {
         .options = configuration.options,
     };
     auto status = loom_serve_speech_model_allocate(
-        loom_runtime_device_group_at(group_, 0),
-        loom_runtime_device_group_pool_at(group_, 0), &options, allocator_,
-        &model_);
+        loom_runtime_device_group_at(group_, 0), model_pool(), &options,
+        allocator_, &model_);
     IREE_ASSERT_OK(status);
     generator_ = loom_serve_speech_model_generator(model_);
     EXPECT_EQ(generator_.voice_capacity, 2u);
