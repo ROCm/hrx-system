@@ -158,9 +158,11 @@ struct Native {
             for (uint64_t offset = update.target_byte_offset;
                  offset < update.target_byte_offset + update.byte_length;
                  offset += 4096) {
+              auto& installed = reservation->pages[offset];
+              EXPECT_EQ(reinterpret_cast<Memory*>(update.previous_memory),
+                        installed);
               if (update.memory) {
-                reservation->pages[offset] =
-                    reinterpret_cast<Memory*>(update.memory);
+                installed = reinterpret_cast<Memory*>(update.memory);
               } else {
                 reservation->pages.erase(offset);
               }
@@ -661,11 +663,13 @@ TEST_F(AsanTest, PremappedPoisonAliasesAreReplacedOnlyForCommittedSlabs) {
   EXPECT_EQ(native_.live_memory, 1u);
   EXPECT_EQ(native_.Shadow(0), 0xfau);
   EXPECT_EQ(native_.Shadow(8 * 65536 - 1), 0xfau);
-  IREE_ASSERT_OK(
-      iree_hal_amd_fabric_asan_publish_imported_range(&state_, 16, 8));
-  EXPECT_EQ(native_.live_memory, 2u);
-  EXPECT_EQ(native_.Shadow(16), 0u);
-  EXPECT_EQ(native_.Shadow(8 * 4096 + 16), 0xfau);
+  constexpr uint64_t kSlabBoundary = 8 * 4096;
+  IREE_ASSERT_OK(iree_hal_amd_fabric_asan_publish_imported_range(
+      &state_, kSlabBoundary - 8, 16));
+  EXPECT_EQ(native_.live_memory, 3u);
+  EXPECT_EQ(native_.Shadow(kSlabBoundary - 8), 0u);
+  EXPECT_EQ(native_.Shadow(kSlabBoundary), 0u);
+  EXPECT_EQ(native_.Shadow(2 * kSlabBoundary), 0xfau);
 }
 
 TEST_F(AsanTest, ApplicationAliasesRespectAlignmentAndCoalesceAfterRelease) {
