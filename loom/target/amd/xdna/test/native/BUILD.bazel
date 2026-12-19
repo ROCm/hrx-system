@@ -79,6 +79,7 @@ _VM_REFERENCE_COMPATIBLE_WITH = loom_config_compatible_with([
         "floating_loop",
         "hardware_loop",
         "helper_results",
+        "immutable_lookup",
         "indexed_streams",
         "integer_float",
         "matrix_panel_reuse",

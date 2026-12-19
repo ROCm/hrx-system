@@ -1,13 +1,15 @@
 // RUN: with-checks emit pipeline-invocations @ordered phases
 
-// The writes at 0 and 4 overlap in address but finish in order. An
-// opaque outer worker and an independent reader only observe their
-// respective workers. Finally an independent writer overlaps both
-// ordered children, so the cut between them cannot separate its writes.
-func.decl @inspect()
+// The overlapping writes at 0 and 4 finish in order. The concurrent lookup
+// reads immutable storage and cannot observe either write. The readonly
+// declaration at 8 may still read ambient storage. The readers at 12 and
+// 28 access the output itself and a global that may alias it, respectively.
+// The writer at 16 overlaps both ordered children at 20 and 24.
+func.decl readonly @inspect(%table: buffer {access = read})
 
 func.def @observe() {
-  func.call @inspect() : ()
+  %table = buffer.constant bytes("ff") : buffer
+  func.call readonly @inspect(%table) : (buffer)
   func.return
 }
 
@@ -54,21 +56,29 @@ pipeline.def @observed() run(%pool: pool, %output: buffer, %origin: offset) {
   }
 }
 
-func.def @peek(%output: buffer, %origin: offset) {
-  %source = buffer.view %output[%origin] : buffer -> view<4xi32>
+func.def @peek(%input: buffer, %origin: offset) {
+  %source = buffer.view %input[%origin] : buffer -> view<4xi32>
   %value = view.load %source[0] : view<4xi32> -> i32
   func.return
 }
 
-pipeline.def @reader() run(%output: buffer, %origin: offset) {
+func.def @lookup(%address: i64) {
+  %base = index.constant 0 : offset
+  %bytes = index.constant 16 : offset
+  %table = buffer.from_address<constant> %address, %bytes : i64 -> buffer
+  func.call @peek(%table, %base) : (buffer, offset)
+  func.return
+}
+
+pipeline.def @reader() run(%input: buffer, %origin: offset) {
   pipeline.strand workers([2], [1], [1]) {
-    func.call @peek(%output, %origin) : (buffer, offset)
+    func.call @peek(%input, %origin) : (buffer, offset)
   }
 }
 
-pipeline.def @shared() run(%pool: pool, %output: buffer, %origin: offset) {
+pipeline.def @shared() run(%pool: pool, %output: buffer, %input: buffer, %origin: offset) {
   pipeline.compose @phase(%pool, %output, %origin) : (pool, buffer, offset)
-  pipeline.compose @reader(%output, %origin) : (buffer, offset)
+  pipeline.compose @reader(%input, %origin) : (buffer, offset)
 }
 
 pipeline.def @overlap() run(%pool: pool, %output: buffer) {
@@ -82,19 +92,25 @@ pipeline.def @overlap() run(%pool: pool, %output: buffer) {
   }
 }
 
-pipeline.def public @ordered() run(%pool: pool, %result: buffer) {
+pipeline.def public @ordered() run(%pool: pool, %result: buffer, %input: buffer, %table_address: i64) {
   %scope = buffer.assume.noalias %result : buffer
   %output = buffer.assume.memory_space<global> %scope : buffer
+  %unscoped = buffer.assume.memory_space<global> %input : buffer
   %start = index.constant 0 : offset
   %shifted = index.constant 4 : offset
   %left = index.constant 8 : offset
   %right = index.constant 12 : offset
+  %last = index.constant 28 : offset
+  pipeline.strand workers([3], [1], [1]) {
+    func.call @lookup(%table_address) : (i64)
+  }
   pipeline.serial {
     pipeline.compose @observed(%pool, %output, %left) : (pool, buffer, offset)
     pipeline.compose @phase(%pool, %output, %start) : (pool, buffer, offset)
     pipeline.compose @phase(%pool, %output, %shifted) : (pool, buffer, offset)
-    pipeline.compose @shared(%pool, %output, %right) : (pool, buffer, offset)
+    pipeline.compose @shared(%pool, %output, %output, %right) : (pool, buffer, buffer, offset)
     pipeline.compose @overlap(%pool, %output) : (pool, buffer)
+    pipeline.compose @shared(%pool, %output, %unscoped, %last) : (pool, buffer, buffer, offset)
   }
 }
 
@@ -104,3 +120,4 @@ CHECK: *destination_offset=0 * exclusive=yes
 CHECK: *destination_offset=4 * exclusive=yes
 CHECK: *destination_offset=12 * exclusive=no
 CHECK: *destination_offset=24 * exclusive=no
+CHECK: *destination_offset=28 * exclusive=no

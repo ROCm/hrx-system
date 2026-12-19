@@ -293,7 +293,7 @@ static void loom_pipeline_contest_output(
 }
 
 // Only the destination operand of the claimed copy participates in the
-// geometry proof. Every other use can observe or change the backing.
+// geometry proof. All other uses contest their known identities.
 static void loom_pipeline_observe_output(
     loom_pipeline_outputs_t* outputs,
     loom_pipeline_lifetime_ancestry_t observer,
@@ -310,7 +310,13 @@ static void loom_pipeline_observe_output(
   }
   loom_pipeline_contest_output(outputs, reference.root_value_id, observer);
   if (reference.alias_scope_id == LOOM_VALUE_FACT_ALIAS_SCOPE_ID_NONE) {
-    *unscoped |= 1u << reference.memory_space;
+    // Constant bytes can reside in global memory, but reading them cannot
+    // observe a legal write to another root. Writes and escapes still count.
+    if (reference.memory_space != LOOM_VALUE_FACT_MEMORY_SPACE_CONSTANT ||
+        iree_any_bit_set(
+            effects, LOOM_STORAGE_ACCESS_WRITE | LOOM_STORAGE_ACCESS_ESCAPE)) {
+      *unscoped |= 1u << reference.memory_space;
+    }
   } else if (reference.alias_scope_id != reference.root_value_id) {
     loom_pipeline_contest_output(outputs, reference.alias_scope_id, observer);
   }
@@ -687,6 +693,8 @@ iree_status_t loom_pipeline_prove_transport_access(
       }
     }
   }
+  const loom_memory_space_mask_t immutable_spaces =
+      1u << LOOM_VALUE_FACT_MEMORY_SPACE_CONSTANT;
   loom_memory_space_mask_t concurrent_unscoped = 0;
   for (iree_host_size_t i = 0; i < worker_count; ++i) {
     const loom_pipeline_lifetime_ancestry_t writer =
@@ -699,11 +707,10 @@ iree_status_t loom_pipeline_prove_transport_access(
     // Explicit writes remain conservative even when the root is constant.
     loom_pipeline_add_partition_modifiers(
         &modifiers, LOOM_VALUE_FACT_ALIAS_SCOPE_ID_NONE,
-        hidden_conflicts & source_spaces &
-            ~(1u << LOOM_VALUE_FACT_MEMORY_SPACE_CONSTANT),
-        writer);
+        hidden_conflicts & source_spaces & ~immutable_spaces, writer);
     loom_memory_space_mask_t unscoped =
-        access->unbounded_read_spaces | access->unbounded_write_spaces;
+        (access->unbounded_read_spaces & ~immutable_spaces) |
+        access->unbounded_write_spaces;
     for (const loom_storage_access_use_t* use = access->uses; use;
          use = use->next_in_function) {
       const loom_storage_access_effects_t effects =

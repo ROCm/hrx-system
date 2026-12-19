@@ -951,6 +951,13 @@ write finishes before the enclosing child joins. A later child in a
 `pipeline.serial` scope can read the result and reuse the same binding
 for scratch.
 
+The [one-tile lookup example](https://github.com/ROCm/hrx-system/blob/main/loom/target/amd/xdna/test/native/immutable_lookup.loom)
+expands signed bytes from `global.rodata.def` while DMA drains a two-slot
+FIFO. Only the output needs `buffer.assume.noalias`. A read from immutable
+program data cannot observe a write to the result. A caller-supplied
+table that the worker only reads can still overlap the output. Give
+those bindings distinct alias scopes if the caller guarantees separation.
+
 When an AIE4 column needs a third or fourth writer, Loom chooses the
 smallest exclusive output still using a direct route. If its payload
 fits in unused column SRAM, the worker can join the group. For example,
