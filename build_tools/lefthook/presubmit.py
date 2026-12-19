@@ -50,7 +50,7 @@ from build_tools.devtools.source_lock import (
     NonEmptyTrackedFileSnapshot,
     source_mutation_lock,
 )
-from build_tools.lefthook import package_boundary, repository_policy
+from build_tools.lefthook import commit_msg, package_boundary, repository_policy
 
 BUILDIFIER_EXTENSIONS = {".bzl", ".BUILD"}
 BUILDIFIER_NAMES = {
@@ -864,6 +864,47 @@ def tracked_files() -> list[str]:
     return git_list(["ls-files", "-z"])
 
 
+def check_commit_co_authors(base: str | None) -> bool:
+    """Check incoming commits independently of their net file changes."""
+
+    if base is None:
+        # Full-tree runs have no file comparison base. Check the branch against
+        # origin/main, or the tip itself on main and in standalone checkouts.
+        head, *main = subprocess.check_output(
+            ["git", "rev-parse", "--revs-only", "HEAD", "refs/remotes/origin/main"],
+            cwd=REPO_ROOT,
+            text=True,
+        ).splitlines()
+        if main and main[0] != head:
+            base = main[0]
+    records = subprocess.check_output(
+        [
+            "git",
+            "log",
+            "-z",
+            "--format=%H%n%B",
+            "--no-show-signature",
+            "--no-notes",
+            "--no-color",
+            "--end-of-options",
+            f"{base}..HEAD" if base else "HEAD^!",
+            "--",
+        ],
+        cwd=REPO_ROOT,
+    )
+    ok = True
+    for record in records.split(b"\0"):
+        if not record:
+            continue
+        commit, _, message = record.decode("utf-8", errors="replace").partition("\n")
+        for diagnostic in commit_msg.validate_co_authors(
+            enumerate(message.splitlines(), start=1)
+        ):
+            print(f"{commit}:{diagnostic.line_number}: {diagnostic.message}")
+            ok = False
+    return ok
+
+
 def presubmit_inputs(args: argparse.Namespace) -> PresubmitInputs:
     if args.paths:
         return PresubmitInputs(
@@ -934,6 +975,7 @@ def presubmit_inputs(args: argparse.Namespace) -> PresubmitInputs:
         mode="since",
         selected_paths=paths,
         changed_paths=paths,
+        base=args.since,
     )
 
 
@@ -2772,6 +2814,12 @@ def run_presubmit(
 
     ok = True
     if args.hygiene:
+        if (inputs.base or inputs.mode == "all") and not run_inline_check(
+            "Commit co-authors",
+            lambda: check_commit_co_authors(inputs.base),
+            args.verbose,
+        ):
+            return 1
         ok = run_hygiene(paths, fix=args.fix, verbose=args.verbose) and ok
         ok = (
             run_project_presubmits(

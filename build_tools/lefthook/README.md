@@ -88,6 +88,12 @@ line must start with a bracketed subsystem tag such as `[Loom]`, `[HRX]`,
 Slash-qualified tags such as `[HAL/AMDGPU]`, `[Loom/WASM]`, or `[Runtime/VM]`
 are accepted when the narrower ownership surface is useful.
 
+The hook and presubmit reject `Co-authored-by` lines that credit AI tools.
+Presubmit checks every commit in `<base>..HEAD`, including commits with no
+remaining file changes. Full-tree runs compare against `origin/main` and
+check the tip alone when that ref is absent or matches `HEAD`. Reword each
+flagged commit to remove the tool credit, retaining human co-authors.
+
 Git autosquash subjects such as `fixup! [Loom] ...`, `squash! [Loom] ...`,
 and `amend! [Loom] ...` are accepted. The hook strips the autosquash wrapper
 and validates the target subject with the same tag and subject-length policy.
@@ -229,8 +235,9 @@ The GitHub Presubmit workflow calls:
 python dev.py bazel presubmit --profile ci --no-project-tests
 ```
 
-That workflow still runs full tracked-tree hygiene, affected repository-tool
-tests, and configured static-analysis providers. Developer workflow,
+For pull requests and merge groups the workflow also passes `--base` with the
+event's base commit. This scopes hygiene, affected repository-tool tests,
+and configured static-analysis providers to the branch. Developer workflow,
 Lefthook, and project-presubmit policy tests are tagged `manual` so product and
 platform wildcard builds do not rediscover them. The dispatcher selects their
 affected members through the same configured dependency graph as ordinary
