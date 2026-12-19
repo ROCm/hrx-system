@@ -99,8 +99,10 @@ bool iree_mutex_try_lock(iree_mutex_t* mutex) {
 }
 
 void iree_mutex_unlock(iree_mutex_t* mutex) {
+  // The next owner can deinitialize the mutex as soon as we release it.
+  const uint32_t lock_id = mutex->lock_id;
   iree_mutex_impl_unlock(mutex);
-  iree_tracing_mutex_after_unlock(mutex->lock_id);
+  iree_tracing_mutex_after_unlock(lock_id);
 }
 
 #else

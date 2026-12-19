@@ -781,6 +781,21 @@ TEST(SemaphoreTest, MarkTaintedAboveOnlyDecreases) {
 // Multi-wait
 //===----------------------------------------------------------------------===//
 
+// Observe registration and removal under the semaphore's index lock, so
+// concurrency tests can order delivery without scheduler timing assumptions.
+static void WaitForTimepointCount(iree_async_semaphore_t* semaphore,
+                                  iree_host_size_t count) {
+  bool reached = false;
+  while (!reached) {
+    iree_slim_mutex_lock(&semaphore->mutex);
+    reached = semaphore->timepoints.count == count;
+    iree_slim_mutex_unlock(&semaphore->mutex);
+    if (!reached) {
+      std::this_thread::yield();
+    }
+  }
+}
+
 TEST(MultiWaitTest, EmptyListSucceeds) {
   IREE_ASSERT_OK(iree_async_semaphore_multi_wait(
       IREE_ASYNC_WAIT_MODE_ALL, nullptr, nullptr, 0, iree_immediate_timeout(),
@@ -1003,6 +1018,106 @@ TEST(MultiWaitTest, AnyModeAlreadySatisfied) {
   }
 }
 
+TEST(MultiWaitTest, EarlyResolutionJoinsDetachedCallback) {
+  for (auto mode : {IREE_ASYNC_WAIT_MODE_ANY, IREE_ASYNC_WAIT_MODE_ALL}) {
+    SCOPED_TRACE(mode);
+    std::array<iree_async_semaphore_t*, 3> semaphores;
+    for (auto& semaphore : semaphores) {
+      IREE_ASSERT_OK(iree_async_semaphore_create(
+          test_proactor(), 0, 0, iree_allocator_system(), &semaphore));
+    }
+    auto [delayed, trigger, pending] = semaphores;
+    const uint64_t values[] = {2, 1, 1};
+
+    // Both points on this timeline leave the index together. Pause dispatch
+    // in the lower-valued callback before it reaches the waiter's storage.
+    std::barrier<> gate(2);
+    iree_async_semaphore_timepoint_t earlier = {
+        .callback =
+            [](void* user_data, iree_async_semaphore_timepoint_t*,
+               iree_status_t status) {
+              IREE_CHECK_OK(status);
+              auto& gate = *static_cast<std::barrier<>*>(user_data);
+              gate.arrive_and_wait();
+              gate.arrive_and_wait();
+            },
+        .user_data = &gate,
+    };
+    IREE_ASSERT_OK(
+        iree_async_semaphore_acquire_timepoint(delayed, 1, &earlier));
+    std::atomic<bool> returned{false};
+    iree_status_code_t result = IREE_STATUS_OK;
+    std::thread waiter([&] {
+      result = iree_status_consume_code(iree_async_semaphore_multi_wait(
+          mode, semaphores.data(), values, semaphores.size(),
+          iree_infinite_timeout(), IREE_ASYNC_WAIT_FLAG_NONE,
+          iree_allocator_system()));
+      returned.store(true);
+    });
+    WaitForTimepointCount(pending, 1);
+    std::thread producer([&] {
+      IREE_CHECK_OK(iree_async_semaphore_signal(delayed, 2, nullptr));
+    });
+    gate.arrive_and_wait();
+    if (mode == IREE_ASYNC_WAIT_MODE_ANY) {
+      IREE_CHECK_OK(iree_async_semaphore_signal(trigger, 1, nullptr));
+    } else {
+      iree_async_semaphore_fail(trigger,
+                                iree_status_from_code(IREE_STATUS_ABORTED));
+    }
+    // Early resolution must remove pending entries before joining the batch
+    // that already owns the first point. The caller cannot return yet.
+    WaitForTimepointCount(pending, 0);
+    EXPECT_FALSE(returned.load());
+    gate.arrive_and_wait();
+    producer.join();
+    waiter.join();
+
+    EXPECT_EQ(result, mode == IREE_ASYNC_WAIT_MODE_ANY ? IREE_STATUS_OK
+                                                       : IREE_STATUS_ABORTED);
+    for (auto* semaphore : semaphores) {
+      iree_async_semaphore_release(semaphore);
+    }
+  }
+}
+
+TEST(MultiWaitTest, AllJoinsConcurrentBatchesOnSharedTimelines) {
+  std::array<iree_async_semaphore_t*, 2> timelines;
+  for (auto& timeline : timelines) {
+    IREE_ASSERT_OK(iree_async_semaphore_create(
+        test_proactor(), 0, 0, iree_allocator_system(), &timeline));
+  }
+
+  // Each producer detaches several points from the same wait. The last
+  // callback on either producer can hand all the heap storage back.
+  constexpr size_t kPointsPerTimeline = 8;
+  constexpr size_t kCount = 2 * kPointsPerTimeline;
+  std::array<iree_async_semaphore_t*, kCount> inputs;
+  std::array<uint64_t, kCount> values;
+  for (size_t i = 0; i < kCount; ++i) {
+    inputs[i] = timelines[i % 2];
+    values[i] = i / 2 + 1;
+  }
+  std::barrier<> start(2);
+  auto signal_batch = [&](iree_async_semaphore_t* semaphore) {
+    WaitForTimepointCount(semaphore, kPointsPerTimeline);
+    start.arrive_and_wait();
+    IREE_CHECK_OK(
+        iree_async_semaphore_signal(semaphore, kPointsPerTimeline, nullptr));
+  };
+  std::thread first(signal_batch, timelines.front());
+  std::thread second(signal_batch, timelines.back());
+  IREE_CHECK_OK(iree_async_semaphore_multi_wait(
+      IREE_ASYNC_WAIT_MODE_ALL, inputs.data(), values.data(), inputs.size(),
+      iree_infinite_timeout(), IREE_ASYNC_WAIT_FLAG_NONE,
+      iree_allocator_system()));
+  first.join();
+  second.join();
+  for (auto* timeline : timelines) {
+    iree_async_semaphore_release(timeline);
+  }
+}
+
 TEST(MultiWaitTest, FailureAbortsWait) {
   constexpr int kCount = 2;
   iree_async_semaphore_t* sems[kCount] = {};
@@ -1078,18 +1193,8 @@ TEST(MultiWaitTest, FailurePayloadOutlivesSemaphores) {
         std::thread failer;
         if (timing == FailureTiming::kDuringWait) {
           failer = std::thread([&] {
-            // Observe real registration so this exercises the callback path,
-            // independent of scheduling speed or arbitrary sleeps.
             auto* semaphore = semaphores.back();
-            bool registered = false;
-            while (!registered) {
-              iree_slim_mutex_lock(&semaphore->mutex);
-              registered = semaphore->timepoints.count != 0;
-              iree_slim_mutex_unlock(&semaphore->mutex);
-              if (!registered) {
-                std::this_thread::yield();
-              }
-            }
+            WaitForTimepointCount(semaphore, 1);
             iree_async_semaphore_fail(semaphore, failure);
           });
         } else {
@@ -1191,9 +1296,9 @@ TEST(MultiWaitTest, ImmediateTimeoutPollAllNoneSatisfied) {
   }
 }
 
-TEST(MultiWaitTest, LargeCountUsesHeapAllocation) {
-  // More than IREE_ASYNC_MULTI_WAIT_INLINE_CAPACITY (8) to exercise the
-  // heap allocation path.
+TEST(MultiWaitTest, ReadySetsDoNotAllocate) {
+  // Exceed inline capacity. A satisfied wait needs no callback storage, even
+  // with an infinite timeout and pending peers in an ANY wait.
   constexpr int kCount = 16;
   iree_async_semaphore_t* sems[kCount] = {};
   uint64_t values[kCount] = {};
@@ -1205,9 +1310,27 @@ TEST(MultiWaitTest, LargeCountUsesHeapAllocation) {
         iree_allocator_system(), &sems[i]));
   }
 
-  IREE_ASSERT_OK(iree_async_semaphore_multi_wait(
-      IREE_ASYNC_WAIT_MODE_ALL, sems, values, kCount, iree_immediate_timeout(),
-      IREE_ASYNC_WAIT_FLAG_NONE, iree_allocator_system()));
+  for (auto timeout : {iree_immediate_timeout(), iree_infinite_timeout()}) {
+    IREE_EXPECT_OK(iree_async_semaphore_multi_wait(
+        IREE_ASYNC_WAIT_MODE_ALL, sems, values, kCount, timeout,
+        IREE_ASYNC_WAIT_FLAG_NONE, iree_allocator_null()));
+  }
+
+  // Only the suffix starting at the first pending ALL input needs storage.
+  ++values[kCount - 1];
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_DEADLINE_EXCEEDED,
+                        iree_async_semaphore_multi_wait(
+                            IREE_ASYNC_WAIT_MODE_ALL, sems, values, kCount,
+                            iree_make_deadline(iree_time_now()),
+                            IREE_ASYNC_WAIT_FLAG_NONE, iree_allocator_null()));
+  --values[kCount - 1];
+
+  for (int i = 0; i < kCount - 1; ++i) {
+    ++values[i];
+  }
+  IREE_EXPECT_OK(iree_async_semaphore_multi_wait(
+      IREE_ASYNC_WAIT_MODE_ANY, sems, values, kCount, iree_infinite_timeout(),
+      IREE_ASYNC_WAIT_FLAG_NONE, iree_allocator_null()));
 
   for (int i = 0; i < kCount; ++i) {
     iree_async_semaphore_release(sems[i]);
@@ -1820,6 +1943,32 @@ TEST(SemaphoreTest, IndexGrowthFailurePreservesPendingAndCallerOwnership) {
     allocator.fail = false;
   }
   allocator.fail = true;
+  // Admit one pending point and one inline result before rejection by the
+  // full index. Neither timeline may retain the failed waiter's storage.
+  iree_async_semaphore_t* peer = nullptr;
+  IREE_ASSERT_OK(iree_async_semaphore_create(test_proactor(), 0, 0,
+                                             iree_allocator_system(), &peer));
+  iree_async_semaphore_t* inputs[] = {peer, semaphore, semaphore};
+  const uint64_t values[] = {1, 0, 17};
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_RESOURCE_EXHAUSTED,
+      iree_async_semaphore_multi_wait(
+          IREE_ASYNC_WAIT_MODE_ALL, inputs, values, IREE_ARRAYSIZE(inputs),
+          iree_infinite_timeout(), IREE_ASYNC_WAIT_FLAG_NONE,
+          iree_allocator_system()));
+  EXPECT_EQ(peer->timepoints.count, 0u);
+  IREE_ASSERT_OK(iree_async_semaphore_signal(peer, 1, nullptr));
+  iree_async_semaphore_release(peer);
+
+  // An active observer of one pending timeline needs no room in its index.
+  const uint64_t target = 17;
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_DEADLINE_EXCEEDED,
+      iree_async_semaphore_multi_wait(IREE_ASYNC_WAIT_MODE_ALL, &semaphore,
+                                      &target, 1, iree_make_timeout_ns(1),
+                                      IREE_ASYNC_WAIT_FLAG_ACTIVE,
+                                      iree_allocator_null()));
+
   size_t resolve_callbacks = 0;
   IREE_EXPECT_STATUS_IS(IREE_STATUS_RESOURCE_EXHAUSTED,
                         iree_async_semaphore_resolve(

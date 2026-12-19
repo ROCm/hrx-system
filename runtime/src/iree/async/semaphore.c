@@ -698,101 +698,225 @@ IREE_API_EXPORT void iree_async_semaphore_dispatch_timepoints_failed(
 // Multi-wait
 //===----------------------------------------------------------------------===//
 
-// Shared state for all timepoints in a multi-wait operation. A single
-// notification is used to wake the blocking thread when any timepoint fires,
-// instead of one event per semaphore.
+// A wait can resolve before all callbacks give back their storage. Only the
+// transition to FINAL requires a handoff between the last callback and caller.
+enum iree_async_multi_wait_phase_e {
+  IREE_ASYNC_MULTI_WAIT_PENDING_ALL,
+  IREE_ASYNC_MULTI_WAIT_PENDING_ANY,
+  IREE_ASYNC_MULTI_WAIT_READY,
+  IREE_ASYNC_MULTI_WAIT_FINAL,
+};
+
 typedef struct iree_async_multi_wait_state_t {
-  // Number of semaphores not yet satisfied. Decremented atomically by each
-  // timepoint callback. For ALL mode, the wait completes when this reaches 0.
-  // For ANY mode, the wait completes when this drops below the initial count.
-  iree_atomic_int32_t remaining_count;
-
-  // First failure status captured from any semaphore (CAS-guarded).
-  // Non-zero indicates at least one semaphore failed.
+  // One delivery per input. Cancellation returns any undelivered inputs.
+  iree_atomic_intptr_t pending_count;
+  // First owned callback failure, transferred to the caller on resolution.
   iree_atomic_intptr_t failure_status;
-
-  // Notification used to wake the blocking thread. Posted by every timepoint
-  // callback (satisfied or failed), allowing the wait loop to re-check.
+  // Monotonic: pending -> (optional early result) -> final handoff.
+  iree_atomic_int32_t phase;
+  // Acquired first by the last callback, then by the caller observing FINAL.
+  iree_slim_mutex_t handoff;
+  // One caller may sleep for a result and again to join detached callbacks.
   iree_notification_t notification;
 } iree_async_multi_wait_state_t;
 
-// Per-semaphore timepoint that references the shared multi-wait state.
-// Extends iree_async_semaphore_timepoint_t at offset 0 for intrusive linkage.
-typedef struct iree_async_multi_wait_timepoint_t {
-  iree_async_semaphore_timepoint_t base;
-  iree_async_multi_wait_state_t* state;
-  // Set to 1 after the callback completes its last touch of shared state.
-  // The cleanup path spins on this flag for timepoints whose cancel failed
-  // (already dispatched) to ensure the callback has finished before the
-  // stack-allocated state is destroyed.
-  iree_atomic_int32_t completed;
-} iree_async_multi_wait_timepoint_t;
-
-// Timepoint callback shared by all semaphores in a multi-wait.
-// Performs atomic ops and a notification post, then marks itself completed
-// so the cleanup path knows it is safe to destroy state.
 static void iree_async_multi_wait_timepoint_callback(
-    void* user_data, iree_async_semaphore_timepoint_t* base_timepoint,
+    void* user_data, iree_async_semaphore_timepoint_t* timepoint,
     iree_status_t status) {
-  iree_async_multi_wait_timepoint_t* timepoint =
-      (iree_async_multi_wait_timepoint_t*)base_timepoint;
-  iree_async_multi_wait_state_t* state = timepoint->state;
-
-  if (!iree_status_is_ok(status)) {
-    // Record first failure via CAS. Subsequent failures are freed.
+  iree_async_multi_wait_state_t* state =
+      (iree_async_multi_wait_state_t*)user_data;
+  const bool failed = !iree_status_is_ok(status);
+  if (IREE_UNLIKELY(failed)) {
     intptr_t expected = 0;
     if (!iree_atomic_compare_exchange_strong(
             &state->failure_status, &expected, (intptr_t)status,
-            iree_memory_order_release, iree_memory_order_acquire)) {
+            iree_memory_order_release, iree_memory_order_relaxed)) {
       iree_status_free(status);
     }
   }
 
-  // Decrement remaining count (even on failure — the semaphore is "resolved").
-  iree_atomic_fetch_sub(&state->remaining_count, 1, iree_memory_order_acq_rel);
+  // The first ANY result or failure can wake the caller to cancel pending
+  // peers. Retain this delivery until after the early post so even a caller
+  // that cancels every peer cannot release our storage.
+  int32_t phase = iree_atomic_load(&state->phase, iree_memory_order_relaxed);
+  if ((phase == IREE_ASYNC_MULTI_WAIT_PENDING_ANY ||
+       (phase == IREE_ASYNC_MULTI_WAIT_PENDING_ALL && failed)) &&
+      iree_atomic_compare_exchange_strong(
+          &state->phase, &phase, IREE_ASYNC_MULTI_WAIT_READY,
+          iree_memory_order_release, iree_memory_order_relaxed)) {
+    iree_notification_post(&state->notification, 1);
+  }
 
-  // Wake the blocking thread unconditionally. The wait loop re-checks the
-  // actual condition (ALL vs ANY) after waking. This is the last touch of
-  // shared state — after this point, only timepoint->completed is written.
-  iree_notification_post(&state->notification, IREE_ALL_WAITERS);
-
-  // Mark completed so the cleanup path can safely destroy state. The cleanup
-  // path spins on this flag for timepoints where cancel returned false
-  // (already dispatched). We must not touch state after this store.
-  iree_atomic_store(&timepoint->completed, 1, iree_memory_order_release);
+  // This is every non-final callback's last access, even if an early post
+  // is still in flight. Only the last callback takes the handoff, and it
+  // always acquires it before the caller can.
+  if (iree_atomic_fetch_sub(&state->pending_count, 1,
+                            iree_memory_order_acq_rel) == 1) {
+    iree_slim_mutex_lock(&state->handoff);
+    iree_atomic_store(&state->phase, IREE_ASYNC_MULTI_WAIT_FINAL,
+                      iree_memory_order_release);
+    iree_notification_post(&state->notification, 1);
+    iree_slim_mutex_unlock(&state->handoff);
+  }
 }
 
-// Condition predicate for ALL mode: all semaphores satisfied or any failed.
-typedef struct iree_async_multi_wait_condition_t {
-  iree_async_multi_wait_state_t* state;
-  iree_async_wait_mode_t wait_mode;
-  int32_t initial_count;
-} iree_async_multi_wait_condition_t;
+static bool iree_async_multi_wait_for_phase(
+    iree_async_multi_wait_state_t* state, int32_t minimum_phase,
+    iree_duration_t spin_ns, iree_time_t deadline_ns) {
+  while (iree_atomic_load(&state->phase, iree_memory_order_acquire) <
+         minimum_phase) {
+    const iree_wait_token_t token =
+        iree_notification_prepare_wait(&state->notification);
+    if (iree_atomic_load(&state->phase, iree_memory_order_acquire) >=
+        minimum_phase) {
+      iree_notification_cancel_wait(&state->notification);
+      break;
+    }
+    if (!iree_notification_commit_wait(&state->notification, token, spin_ns,
+                                       deadline_ns) &&
+        deadline_ns != IREE_TIME_INFINITE_FUTURE) {
+      return false;
+    }
+  }
+  return true;
+}
 
-static bool iree_async_multi_wait_condition_fn(void* arg) {
-  iree_async_multi_wait_condition_t* condition =
-      (iree_async_multi_wait_condition_t*)arg;
-  iree_async_multi_wait_state_t* state = condition->state;
-
-  // Any failure wakes immediately.
-  if (iree_atomic_load(&state->failure_status, iree_memory_order_acquire) !=
-      0) {
-    return true;
+static void iree_async_multi_wait_join(
+    iree_async_multi_wait_state_t* state,
+    iree_async_semaphore_timepoint_t* timepoints, iree_host_size_t count,
+    iree_host_size_t registered_count) {
+  // A fulfilled ALL owns no index entries. An early result, timeout or
+  // registration failure must cancel remaining entries before waiting on
+  // callbacks that dispatch may have detached but not yet invoked.
+  if (iree_atomic_load(&state->phase, iree_memory_order_acquire) !=
+      IREE_ASYNC_MULTI_WAIT_FINAL) {
+    intptr_t canceled = (intptr_t)(count - registered_count);
+    for (iree_host_size_t i = 0; i < registered_count; ++i) {
+      if (iree_async_semaphore_cancel_timepoint(timepoints[i].semaphore,
+                                                &timepoints[i])) {
+        ++canceled;
+      }
+    }
+    if (canceled &&
+        iree_atomic_fetch_sub(&state->pending_count, canceled,
+                              iree_memory_order_acq_rel) == canceled) {
+      return;  // The caller itself returned the last delivery.
+    }
+    iree_async_multi_wait_for_phase(state, IREE_ASYNC_MULTI_WAIT_FINAL,
+                                    IREE_DURATION_ZERO,
+                                    IREE_TIME_INFINITE_FUTURE);
   }
 
-  int32_t remaining =
-      iree_atomic_load(&state->remaining_count, iree_memory_order_acquire);
-  if (condition->wait_mode == IREE_ASYNC_WAIT_MODE_ALL) {
-    return remaining <= 0;
-  } else {
-    // ANY: at least one satisfied.
-    return remaining < condition->initial_count;
-  }
+  // FINAL means the last callback has acquired the handoff, but its native
+  // wake may still be using the notification. Join that access before the
+  // caller's stack can disappear. This is the caller's first acquisition.
+  iree_slim_mutex_lock(&state->handoff);
+  iree_slim_mutex_unlock(&state->handoff);
 }
 
 // Maximum number of semaphores for stack-allocated timepoint storage.
 // Covers typical multi-GPU workloads (2-8 devices) without heap allocation.
 #define IREE_ASYNC_MULTI_WAIT_INLINE_CAPACITY 8
+
+// Keep timepoint storage off the ready and single-timeline active paths.
+static IREE_ATTRIBUTE_NOINLINE iree_status_t iree_async_multi_wait_pending(
+    bool wait_all, iree_async_semaphore_t** semaphores,
+    const uint64_t* minimum_values, iree_host_size_t count,
+    iree_time_t deadline_ns, iree_async_wait_flags_t flags,
+    iree_allocator_t allocator) {
+  // Each acquired timepoint owns one delivery to the shared stack state.
+  iree_async_semaphore_timepoint_t
+      inline_timepoints[IREE_ASYNC_MULTI_WAIT_INLINE_CAPACITY];
+  iree_async_semaphore_timepoint_t* timepoints = inline_timepoints;
+  if (count > IREE_ARRAYSIZE(inline_timepoints)) {
+    IREE_RETURN_IF_ERROR(iree_allocator_malloc_array_uninitialized(
+        allocator, count, sizeof(timepoints[0]), (void**)&timepoints));
+  }
+
+  iree_async_multi_wait_state_t state;
+  // A successful storage size check above bounds count to INTPTR_MAX.
+  iree_atomic_store(&state.pending_count, (intptr_t)count,
+                    iree_memory_order_relaxed);
+  iree_atomic_store(&state.failure_status, 0, iree_memory_order_relaxed);
+  iree_atomic_store(&state.phase,
+                    wait_all || count == 1 ? IREE_ASYNC_MULTI_WAIT_PENDING_ALL
+                                           : IREE_ASYNC_MULTI_WAIT_PENDING_ANY,
+                    iree_memory_order_relaxed);
+  iree_slim_mutex_initialize(&state.handoff);
+  iree_notification_initialize(&state.notification);
+
+  // Acquisition may deliver inline. A failed acquisition owns no callback.
+  iree_host_size_t registered_count = 0;
+  iree_status_t status = iree_ok_status();
+  while (registered_count < count && iree_status_is_ok(status)) {
+    iree_async_semaphore_timepoint_t* point = &timepoints[registered_count];
+    point->callback = iree_async_multi_wait_timepoint_callback;
+    point->user_data = &state;
+    status = iree_async_semaphore_acquire_timepoint(
+        semaphores[registered_count], minimum_values[registered_count], point);
+    if (iree_status_is_ok(status)) {
+      ++registered_count;
+    }
+  }
+
+  if (iree_status_is_ok(status)) {
+    iree_duration_t spin_ns = IREE_DURATION_ZERO;
+    if (iree_any_bit_set(flags, IREE_ASYNC_WAIT_FLAG_ACTIVE)) {
+      spin_ns = IREE_DURATION_INFINITE;
+    } else if (iree_any_bit_set(flags, IREE_ASYNC_WAIT_FLAG_YIELD)) {
+      spin_ns = 500;  // Briefly observe fast signals before blocking.
+    }
+    if (!iree_async_multi_wait_for_phase(&state, IREE_ASYNC_MULTI_WAIT_READY,
+                                         spin_ns, deadline_ns)) {
+      status = iree_status_from_code(IREE_STATUS_DEADLINE_EXCEEDED);
+    }
+  }
+
+  // Select the result before cancellation, including a failure already seen
+  // alongside a satisfied ANY. The failure is an owned clone. Later arrivals
+  // cannot change the selected result or override a registration error or
+  // deadline.
+  const bool observed_failure =
+      iree_status_is_ok(status) &&
+      iree_atomic_load(&state.failure_status, iree_memory_order_acquire) != 0;
+  iree_async_multi_wait_join(&state, timepoints, count, registered_count);
+  iree_status_t failure_status = (iree_status_t)iree_atomic_load(
+      &state.failure_status, iree_memory_order_relaxed);
+  if (observed_failure) {
+    status = failure_status;
+  } else if (!iree_status_is_ok(failure_status)) {
+    iree_status_free(failure_status);
+  }
+  iree_notification_deinitialize(&state.notification);
+  iree_slim_mutex_deinitialize(&state.handoff);
+
+  if (timepoints != inline_timepoints) {
+    iree_allocator_free(allocator, timepoints);
+  }
+
+  return status;
+}
+
+// One actively observed timeline is its own completion word. Observe the
+// same host publication as an immediate poll. No native query, timepoint,
+// or kernel wake is needed on either thread.
+static iree_status_t iree_async_semaphore_wait_active(
+    iree_async_semaphore_t* semaphore, uint64_t minimum_value,
+    iree_time_t deadline_ns) {
+  while (iree_async_semaphore_query_published_value(semaphore) <
+             minimum_value &&
+         iree_async_semaphore_query_status(semaphore) == IREE_STATUS_OK) {
+    if (deadline_ns != IREE_TIME_INFINITE_FUTURE &&
+        iree_time_now() >= deadline_ns) {
+      return iree_status_from_code(IREE_STATUS_DEADLINE_EXCEEDED);
+    }
+    iree_processor_yield();
+  }
+  iree_status_t failure = (iree_status_t)iree_atomic_load(
+      &semaphore->failure_status, iree_memory_order_acquire);
+  return IREE_LIKELY(iree_status_is_ok(failure)) ? iree_ok_status()
+                                                 : iree_status_clone(failure);
+}
 
 IREE_API_EXPORT iree_status_t iree_async_semaphore_multi_wait(
     iree_async_wait_mode_t wait_mode, iree_async_semaphore_t** semaphores,
@@ -806,176 +930,51 @@ IREE_API_EXPORT iree_status_t iree_async_semaphore_multi_wait(
   IREE_TRACE_ZONE_BEGIN(z0);
   IREE_TRACE_ZONE_APPEND_VALUE_I64(z0, (int64_t)count);
 
-  // Fast path: single semaphore. The timepoint machinery is overkill.
-  if (count == 1) {
-    // Observe failure after the value so a concurrently published failure
-    // sentinel cannot satisfy the wait without its associated status.
+  // Resolve ready waits without registering timepoints. Observe failure
+  // after the value so a failure sentinel cannot satisfy the wait without
+  // its associated status. Even a ready ANY must check every peer for errors.
+  const bool poll_only = iree_timeout_is_immediate(timeout);
+  const bool wait_all = wait_mode == IREE_ASYNC_WAIT_MODE_ALL;
+  iree_host_size_t satisfied_count = 0;
+  for (iree_host_size_t i = 0; i < count; ++i) {
     uint64_t current_value =
-        iree_async_semaphore_query_published_value(semaphores[0]);
+        iree_async_semaphore_query_published_value(semaphores[i]);
     iree_status_t failure = (iree_status_t)iree_atomic_load(
-        &semaphores[0]->failure_status, iree_memory_order_acquire);
-    if (!iree_status_is_ok(failure)) {
+        &semaphores[i]->failure_status, iree_memory_order_acquire);
+    if (IREE_UNLIKELY(!iree_status_is_ok(failure))) {
       IREE_TRACE_ZONE_END(z0);
       return iree_status_clone(failure);
     }
-
-    // Atomic check for immediate satisfaction.
-    if (current_value >= minimum_values[0]) {
-      IREE_TRACE_ZONE_END(z0);
-      return iree_ok_status();
+    if (current_value >= minimum_values[i]) {
+      ++satisfied_count;
+    } else if (wait_all && !poll_only) {
+      break;  // Registration will check the rest.
     }
-
-    if (iree_timeout_is_immediate(timeout)) {
-      IREE_TRACE_ZONE_END(z0);
-      return iree_status_from_code(IREE_STATUS_DEADLINE_EXCEEDED);
-    }
-
-    // Fall through to the general path for single-semaphore blocking wait.
   }
-
-  // Check for immediate timeout after fast-path checks.
-  if (iree_timeout_is_immediate(timeout)) {
-    // Observe host publication and check failure before counting each value.
-    iree_host_size_t satisfied_count = 0;
-    for (iree_host_size_t i = 0; i < count; ++i) {
-      uint64_t current_value =
-          iree_async_semaphore_query_published_value(semaphores[i]);
-      iree_status_t failure = (iree_status_t)iree_atomic_load(
-          &semaphores[i]->failure_status, iree_memory_order_acquire);
-      if (!iree_status_is_ok(failure)) {
-        IREE_TRACE_ZONE_END(z0);
-        return iree_status_clone(failure);
-      }
-      if (current_value >= minimum_values[i]) {
-        ++satisfied_count;
-      }
-    }
+  if (satisfied_count == count || (!wait_all && satisfied_count != 0)) {
     IREE_TRACE_ZONE_END(z0);
-    // A pre-existing failure wins even when another operand satisfies ANY.
-    const bool satisfied = wait_mode == IREE_ASYNC_WAIT_MODE_ALL
-                               ? satisfied_count == count
-                               : satisfied_count != 0;
-    return iree_status_from_code(satisfied ? IREE_STATUS_OK
-                                           : IREE_STATUS_DEADLINE_EXCEEDED);
+    return iree_ok_status();
+  }
+  if (poll_only) {
+    IREE_TRACE_ZONE_END(z0);
+    return iree_status_from_code(IREE_STATUS_DEADLINE_EXCEEDED);
   }
 
-  // Allocate timepoint storage. Use stack for small counts.
-  iree_async_multi_wait_timepoint_t
-      inline_timepoints[IREE_ASYNC_MULTI_WAIT_INLINE_CAPACITY];
-  iree_async_multi_wait_timepoint_t* timepoints = inline_timepoints;
-  if (count > IREE_ARRAYSIZE(inline_timepoints)) {
-    IREE_RETURN_AND_END_ZONE_IF_ERROR(
-        z0, iree_allocator_malloc(allocator, count * sizeof(timepoints[0]),
-                                  (void**)&timepoints));
+  // ALL has a satisfied prefix. An unresolved ANY has no satisfied inputs.
+  semaphores += satisfied_count;
+  minimum_values += satisfied_count;
+  count -= satisfied_count;
+
+  const iree_time_t deadline_ns = iree_timeout_as_deadline_ns(timeout);
+  iree_status_t status;
+  if (count == 1 && iree_any_bit_set(flags, IREE_ASYNC_WAIT_FLAG_ACTIVE)) {
+    status = iree_async_semaphore_wait_active(semaphores[0], minimum_values[0],
+                                              deadline_ns);
+  } else {
+    status =
+        iree_async_multi_wait_pending(wait_all, semaphores, minimum_values,
+                                      count, deadline_ns, flags, allocator);
   }
-  memset(timepoints, 0, count * sizeof(timepoints[0]));
-
-  // Initialize shared wait state.
-  iree_async_multi_wait_state_t state;
-  iree_atomic_store(&state.remaining_count, (int32_t)count,
-                    iree_memory_order_release);
-  iree_atomic_store(&state.failure_status, 0, iree_memory_order_release);
-  iree_notification_initialize(&state.notification);
-
-  // Register timepoints on all semaphores. Each callback shares the state and
-  // will wake the blocking thread via the notification.
-  iree_host_size_t registered_count = 0;
-  iree_status_t status = iree_ok_status();
-  for (iree_host_size_t i = 0; i < count; ++i) {
-    timepoints[i].state = &state;
-    timepoints[i].base.callback = iree_async_multi_wait_timepoint_callback;
-    timepoints[i].base.user_data = NULL;
-    status = iree_async_semaphore_acquire_timepoint(
-        semaphores[i], minimum_values[i], &timepoints[i].base);
-    if (!iree_status_is_ok(status)) {
-      break;
-    }
-    ++registered_count;
-  }
-
-  // Block until the wait condition is met.
-  if (iree_status_is_ok(status)) {
-    iree_async_multi_wait_condition_t condition = {
-        .state = &state,
-        .wait_mode = wait_mode,
-        .initial_count = (int32_t)count,
-    };
-
-    // Check if the condition is already met (timepoints may have fired
-    // synchronously during acquire_timepoint above).
-    if (!iree_async_multi_wait_condition_fn(&condition)) {
-      // Map wait flags to spin duration:
-      //   ACTIVE: full spin (never enter kernel wait)
-      //   YIELD:  brief spin to catch fast signals, then block
-      //   NONE:   straight to futex (no spin)
-      // ACTIVE takes precedence if both ACTIVE and YIELD are set.
-      iree_duration_t spin_ns;
-      if (iree_any_bit_set(flags, IREE_ASYNC_WAIT_FLAG_ACTIVE)) {
-        spin_ns = IREE_DURATION_INFINITE;
-      } else if (iree_any_bit_set(flags, IREE_ASYNC_WAIT_FLAG_YIELD)) {
-        spin_ns = 500;  // ~500ns; tuned to avoid futex overhead on fast signals
-      } else {
-        spin_ns = IREE_DURATION_ZERO;
-      }
-      const iree_time_t deadline_ns = iree_timeout_as_deadline_ns(timeout);
-      bool satisfied = false;
-      while (!satisfied) {
-        iree_wait_token_t wait_token =
-            iree_notification_prepare_wait(&state.notification);
-        if (iree_async_multi_wait_condition_fn(&condition)) {
-          iree_notification_cancel_wait(&state.notification);
-          satisfied = true;
-        } else if (!iree_notification_commit_wait(
-                       &state.notification, wait_token, spin_ns, deadline_ns)) {
-          break;  // Deadline expired.
-        }
-      }
-      if (!satisfied) {
-        status = iree_status_from_code(IREE_STATUS_DEADLINE_EXCEEDED);
-      }
-    }
-
-    // Preserve the full failure independently of the callback's owned clone.
-    if (iree_status_is_ok(status)) {
-      iree_status_t failure = (iree_status_t)iree_atomic_load(
-          &state.failure_status, iree_memory_order_acquire);
-      if (!iree_status_is_ok(failure)) {
-        status = iree_status_clone(failure);
-      }
-    }
-  }
-
-  // Cancel any timepoints that haven't been dispatched yet. For timepoints
-  // where cancel returns false (already dispatched), wait for the callback to
-  // complete before destroying the stack-allocated state. The spin is bounded
-  // by callback execution time (a few atomic ops + notification_post) and only
-  // occurs when timeout races with dispatch.
-  for (iree_host_size_t i = 0; i < registered_count; ++i) {
-    if (timepoints[i].base.semaphore != NULL) {
-      if (!iree_async_semaphore_cancel_timepoint(timepoints[i].base.semaphore,
-                                                 &timepoints[i].base)) {
-        // Callback dispatched — wait for it to finish.
-        while (!iree_atomic_load(&timepoints[i].completed,
-                                 iree_memory_order_acquire)) {
-          iree_processor_yield();
-        }
-      }
-    }
-  }
-
-  // Free the callback-owned status after every dispatched callback has joined.
-  iree_status_t captured_failure = (iree_status_t)iree_atomic_load(
-      &state.failure_status, iree_memory_order_acquire);
-  if (!iree_status_is_ok(captured_failure)) {
-    iree_status_free(captured_failure);
-  }
-
-  iree_notification_deinitialize(&state.notification);
-
-  if (timepoints != inline_timepoints) {
-    iree_allocator_free(allocator, timepoints);
-  }
-
   IREE_TRACE_ZONE_END(z0);
   return status;
 }
