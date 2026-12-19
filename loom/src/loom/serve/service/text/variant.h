@@ -16,8 +16,8 @@ extern "C" {
 
 // Compiles against immutable base declarations and parameter roots. This cold
 // job never touches the owner's VM, execution timeline or retained row state.
-// All borrowed base objects outlive completion. Source/sanitizer options are
-// borrowed through completion. Rejection owes no callback.
+// All base objects and source options are borrowed through completion.
+// Rejection owes no callback.
 iree_status_t loom_serve_text_variant_compile_async(
     loom_serve_text_model_t* owner, loom_runtime_device_t* device,
     const loom_runtime_preparation_t* preparation,
@@ -25,7 +25,6 @@ iree_status_t loom_serve_text_variant_compile_async(
     const loom_serve_text_stage_t* baseline,
     iree_hal_command_buffer_mode_t command_mode,
     const loom_runtime_sources_t* sources,
-    const loomc_sanitizer_options_t* sanitizer,
     loom_runtime_variant_completion_fn_t completion, void* user_data,
     iree_allocator_t host_allocator);
 

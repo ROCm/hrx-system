@@ -10,6 +10,8 @@
 #include "loom/runtime/execution/queues.h"
 #include "loom/runtime/program/jit_cache.h"
 #include "loom/runtime/program/tokenizer_cache.h"
+#include "loomc/iree.h"
+#include "loomc/target/iree_hal.h"
 
 struct loom_runtime_device_t {
   // Borrowed enclosing application group, owning this record's storage.
@@ -30,6 +32,9 @@ struct loom_runtime_device_t {
   loom_runtime_jit_cache_t* jit_cache;
   // Application-selected recording policy, fixed before any model is prepared.
   iree_hal_command_buffer_mode_t command_mode;
+  // Owned standalone policy used to provision HAL and compile every catalog.
+  // LOOMC_STRUCTURE_TYPE_NONE means no compiler override.
+  loomc_sanitizer_options_t kernel_sanitizer;
 };
 
 struct loom_runtime_device_group_t {
@@ -78,26 +83,46 @@ static const iree_hal_queue_family_t* loom_runtime_device_select_family(
   return NULL;
 }
 
+static iree_status_t loom_runtime_device_open(
+    loom_runtime_device_t* device,
+    const loom_runtime_device_options_t* options) {
+  iree_hal_device_create_params_t params =
+      iree_hal_device_create_params_default();
+  params.proactor_pool = loom_runtime_host_proactor_pool(device->owner->host);
+  params.completion_wait_flags = options->completion_wait_flags;
+  if (options->event_sink.fn) {
+    params.event_sink = options->event_sink;
+  }
+  if (options->kernel_sanitizer) {
+    IREE_RETURN_IF_ERROR(
+        iree_status_from_loomc(loomc_iree_hal_sanitizer_query_runtime_features(
+            options->kernel_sanitizer, &params.runtime_features)));
+    if (options->kernel_sanitizer->next) {
+      return iree_make_status(
+          IREE_STATUS_INVALID_ARGUMENT,
+          "serving kernel sanitizer options must be a standalone descriptor");
+    }
+    device->kernel_sanitizer = *options->kernel_sanitizer;
+  }
+  return iree_hal_driver_create_device_by_uri(
+      options->driver, options->uri, &params, device->owner->host_allocator,
+      &device->handle);
+}
+
 static iree_status_t loom_runtime_device_group_initialize(
     loom_runtime_device_group_t* group,
     const loom_runtime_device_options_t* options) {
   iree_status_t status = iree_ok_status();
   for (iree_host_size_t i = 0;
        i < group->device_count && iree_status_is_ok(status); ++i) {
-    iree_hal_device_create_params_t params =
-        iree_hal_device_create_params_default();
-    params.proactor_pool = loom_runtime_host_proactor_pool(group->host);
-    params.completion_wait_flags = options[i].completion_wait_flags;
-    if (options[i].event_sink.fn) {
-      params.event_sink = options[i].event_sink;
-    }
-    status = iree_hal_driver_create_device_by_uri(
-        options[i].driver, options[i].uri, &params, group->host_allocator,
-        &group->devices[i].handle);
+    loom_runtime_device_t* device = &group->devices[i];
+    status = loom_runtime_device_open(device, &options[i]);
     if (!iree_status_is_ok(status)) {
       status = iree_status_annotate_f(
-          status, "creating serving device %" PRIhsz " (%.*s)", i,
-          (int)options[i].uri.size, options[i].uri.data);
+          status, "creating serving device %" PRIhsz " (%.*s) named '%.*s'%s",
+          i, (int)options[i].uri.size, options[i].uri.data,
+          (int)device->name.size, device->name.data,
+          options[i].kernel_sanitizer ? " with kernel sanitizer policy" : "");
     }
   }
   IREE_RETURN_IF_ERROR(status);
@@ -593,8 +618,11 @@ iree_status_t loom_runtime_device_create_execution(
 
 iree_status_t loom_runtime_device_create_jit(
     loom_runtime_device_t* device, const loom_runtime_sources_t* sources,
-    const loomc_sanitizer_options_t* sanitizer,
     loom_runtime_compilation_report_t* report, loom_runtime_jit_t** out_jit) {
+  const loomc_sanitizer_options_t* sanitizer =
+      device->kernel_sanitizer.type == LOOMC_STRUCTURE_TYPE_NONE
+          ? NULL
+          : &device->kernel_sanitizer;
   return loom_runtime_jit_create_cached(device->jit_cache, device->owner->host,
                                         sources, sanitizer, report, out_jit);
 }

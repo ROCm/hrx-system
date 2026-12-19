@@ -46,6 +46,21 @@ typedef struct loomc_iree_hal_target_options_t loomc_iree_hal_target_options_t;
 typedef struct loomc_iree_hal_target_provider_t
     loomc_iree_hal_target_provider_t;
 
+/// Queries the HAL services needed for compiler-inserted kernel checks.
+///
+/// Applications that open a device before loading programs can provision
+/// these services and use the same sanitizer policy for later compilation.
+/// Authored operations can require additional services. When the module is
+/// available, use `loomc_iree_hal_module_query_runtime_features` instead.
+///
+/// @param sanitizer_options Borrowed compilation policy, or NULL for none.
+/// @param out_runtime_features Receives the required HAL runtime feature bits
+/// or `IREE_HAL_DEVICE_RUNTIME_FEATURE_FLAG_NONE` on failure.
+/// @return OK on success or an error for invalid arguments or options.
+LOOMC_API_EXPORT loomc_status_t loomc_iree_hal_sanitizer_query_runtime_features(
+    const loomc_sanitizer_options_t* sanitizer_options,
+    iree_hal_device_runtime_feature_flags_t* out_runtime_features);
+
 /// Queries HAL runtime services required by a module and sanitizer policy.
 ///
 /// Call this after parsing and linking the source module and before creating

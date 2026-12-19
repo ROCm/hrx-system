@@ -11,6 +11,8 @@
           "--devices=devices.json",
           ".loombc",
           "/v1/status",
+          "--sanitizer=\"none\"",
+          "--sanitizer-reporting=\"default\"",
           "directory containing model.json",
           "--model",
           "--listen",
@@ -85,6 +87,18 @@
       "stdout": {"empty": true},
       "stderr": {
         "contains": ["Unexpected positional argument 'server'", "--model=path"]
+      }
+    },
+    {
+      "name": "invalid sanitizer policy fails before driver selection",
+      "run": {
+        "tool": "loom-serve",
+        "args": ["--device=not-opened", "--sanitizer-reporting=fail-device"]
+      },
+      "exit": {"nonzero": true},
+      "stderr": {
+        "contains": ["--sanitizer-reporting expected 'default', 'trap', or 'report-only'"],
+        "not_contains": ["\"event\":\"ready\""]
       }
     },
     {

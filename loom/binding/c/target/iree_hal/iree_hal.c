@@ -13,6 +13,41 @@
 #include "option_chain.h"
 #include "result.h"
 
+static iree_hal_device_runtime_feature_flags_t loomc_iree_hal_runtime_features(
+    loom_sanitizer_runtime_requirements_t requirements) {
+  iree_hal_device_runtime_feature_flags_t features =
+      IREE_HAL_DEVICE_RUNTIME_FEATURE_FLAG_NONE;
+  if (iree_any_bit_set(requirements,
+                       LOOM_SANITIZER_RUNTIME_REQUIREMENT_FEEDBACK)) {
+    features |= IREE_HAL_DEVICE_RUNTIME_FEATURE_FLAG_FEEDBACK;
+  }
+  if (iree_any_bit_set(requirements,
+                       LOOM_SANITIZER_RUNTIME_REQUIREMENT_ACCESS_SHADOW)) {
+    features |= IREE_HAL_DEVICE_RUNTIME_FEATURE_FLAG_ASAN;
+  }
+  if (iree_any_bit_set(requirements,
+                       LOOM_SANITIZER_RUNTIME_REQUIREMENT_RACE_SHADOW)) {
+    features |= IREE_HAL_DEVICE_RUNTIME_FEATURE_FLAG_TSAN;
+  }
+  return features;
+}
+
+loomc_status_t loomc_iree_hal_sanitizer_query_runtime_features(
+    const loomc_sanitizer_options_t* sanitizer_options,
+    iree_hal_device_runtime_feature_flags_t* out_runtime_features) {
+  if (out_runtime_features == NULL) {
+    return loomc_make_status(LOOMC_STATUS_INVALID_ARGUMENT,
+                             "out_runtime_features must not be NULL");
+  }
+  *out_runtime_features = IREE_HAL_DEVICE_RUNTIME_FEATURE_FLAG_NONE;
+  loom_sanitizer_options_t options;
+  LOOMC_RETURN_IF_ERROR(
+      loomc_sanitizer_options_resolve(sanitizer_options, &options));
+  *out_runtime_features = loomc_iree_hal_runtime_features(
+      loom_sanitizer_runtime_requirements_from_options(&options));
+  return loomc_ok_status();
+}
+
 loomc_status_t loomc_iree_hal_module_query_runtime_features(
     const loomc_module_t* module,
     const loomc_sanitizer_options_t* sanitizer_options,
@@ -65,21 +100,7 @@ loomc_status_t loomc_iree_hal_module_query_runtime_features(
   iree_arena_deinitialize(&arena);
   LOOMC_RETURN_IF_ERROR(loomc_status_from_iree(status));
 
-  iree_hal_device_runtime_feature_flags_t runtime_features =
-      IREE_HAL_DEVICE_RUNTIME_FEATURE_FLAG_NONE;
-  if (iree_any_bit_set(requirements,
-                       LOOM_SANITIZER_RUNTIME_REQUIREMENT_FEEDBACK)) {
-    runtime_features |= IREE_HAL_DEVICE_RUNTIME_FEATURE_FLAG_FEEDBACK;
-  }
-  if (iree_any_bit_set(requirements,
-                       LOOM_SANITIZER_RUNTIME_REQUIREMENT_ACCESS_SHADOW)) {
-    runtime_features |= IREE_HAL_DEVICE_RUNTIME_FEATURE_FLAG_ASAN;
-  }
-  if (iree_any_bit_set(requirements,
-                       LOOM_SANITIZER_RUNTIME_REQUIREMENT_RACE_SHADOW)) {
-    runtime_features |= IREE_HAL_DEVICE_RUNTIME_FEATURE_FLAG_TSAN;
-  }
-  *out_runtime_features = runtime_features;
+  *out_runtime_features = loomc_iree_hal_runtime_features(requirements);
   return loomc_ok_status();
 }
 

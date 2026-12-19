@@ -1014,8 +1014,6 @@ static iree_status_t loom_serve_text_registration_create(
                                                      text->prefill_capacity)
                                           : text->prefill_capacity,
       .draft_depth = text->draft_depth,
-      .kernel_sanitizer = {.type = LOOMC_STRUCTURE_TYPE_SANITIZER_OPTIONS,
-                           .structure_size = sizeof(loomc_sanitizer_options_t)},
       .weights_path = text->weights,
       .tokenizer_path = text->tokenizer,
       .row_count = text->rows,

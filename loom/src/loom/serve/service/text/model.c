@@ -167,9 +167,9 @@ static iree_status_t loom_serve_text_load_prepare(
   model->token_capacity = options->prefill_capacity;
   model->span_capacity = options->span_capacity;
   model->context_capacity = options->context_capacity;
-  IREE_RETURN_IF_ERROR(loom_runtime_device_create_jit(
-      model->device_owner, &options->sources, &options->kernel_sanitizer,
-      &model->compilation, &model->jit));
+  IREE_RETURN_IF_ERROR(
+      loom_runtime_device_create_jit(model->device_owner, &options->sources,
+                                     &model->compilation, &model->jit));
   const loom_runtime_memory_pool_t* memory =
       loom_runtime_pool_memory(model->pool);
   IREE_RETURN_IF_ERROR(loom_serve_text_source_initialize(
@@ -884,12 +884,11 @@ loom_runtime_pool_t* loom_serve_text_model_pool(
 
 iree_status_t loom_serve_text_model_compile_variant_async(
     loom_serve_text_model_t* model, const loom_runtime_sources_t* sources,
-    const loomc_sanitizer_options_t* sanitizer,
     loom_runtime_variant_completion_fn_t completion, void* user_data) {
   return loom_serve_text_variant_compile_async(
       model, model->device_owner, model->source.preparation,
       model->source.shared_stage_count, model->stage_count, model->stages,
-      model->command_mode, sources, sanitizer, completion, user_data,
+      model->command_mode, sources, completion, user_data,
       model->host_allocator);
 }
 

@@ -27,7 +27,6 @@ class TextStateReservationTest
     loom_serve_text_state_initialize(&options, allocations_.allocator(),
                                      &state_);
     IREE_ASSERT_OK(loom_runtime_device_create_jit(device_, &options.sources,
-                                                  &options.kernel_sanitizer,
                                                   &compilation_, &jit_));
     const auto* memory = loom_runtime_pool_memory(storage_owner_);
     IREE_ASSERT_OK(loom_serve_text_source_initialize(

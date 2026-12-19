@@ -441,6 +441,58 @@ TEST(LoomcIreeHalRuntimeFeaturesTest, RejectsInvalidArguments) {
       loomc_iree_hal_module_query_runtime_features(
           module.get(), &invalid_options, nullptr, 0, &runtime_features));
   EXPECT_EQ(runtime_features, IREE_HAL_DEVICE_RUNTIME_FEATURE_FLAG_NONE);
+  runtime_features = IREE_HAL_DEVICE_RUNTIME_FEATURE_FLAG_FEEDBACK;
+  LOOMC_EXPECT_STATUS_IS(LOOMC_STATUS_INVALID_ARGUMENT,
+                         loomc_iree_hal_sanitizer_query_runtime_features(
+                             &invalid_options, &runtime_features));
+  EXPECT_EQ(runtime_features, IREE_HAL_DEVICE_RUNTIME_FEATURE_FLAG_NONE);
+  LOOMC_EXPECT_STATUS_IS(
+      LOOMC_STATUS_INVALID_ARGUMENT,
+      loomc_iree_hal_sanitizer_query_runtime_features(nullptr, nullptr));
+}
+
+TEST(LoomcIreeHalRuntimeFeaturesTest, CanProvisionBeforeLoadingAModule) {
+  constexpr auto feedback = IREE_HAL_DEVICE_RUNTIME_FEATURE_FLAG_FEEDBACK;
+  constexpr auto asan = IREE_HAL_DEVICE_RUNTIME_FEATURE_FLAG_ASAN;
+  constexpr auto tsan = IREE_HAL_DEVICE_RUNTIME_FEATURE_FLAG_TSAN;
+  const struct {
+    // Checks selected by the compiler policy.
+    loomc_sanitizer_checks_t checks;
+    // Services needed when a failure can produce a report.
+    iree_hal_device_runtime_feature_flags_t services;
+  } cases[] = {
+      {0, 0},
+      {LOOMC_SANITIZER_CHECK_VALUE, feedback},
+      {LOOMC_SANITIZER_CHECK_OPERATION, feedback},
+      {LOOMC_SANITIZER_CHECK_ACCESS, feedback | asan},
+      {LOOMC_SANITIZER_CHECK_RACE, feedback | tsan},
+      {LOOMC_SANITIZER_CHECKS_ASAN_LIKE | LOOMC_SANITIZER_CHECKS_UBSAN_LIKE |
+           LOOMC_SANITIZER_CHECKS_TSAN_LIKE,
+       feedback | asan | tsan},
+  };
+  iree_hal_device_runtime_feature_flags_t services = feedback;
+  LOOMC_ASSERT_OK(
+      loomc_iree_hal_sanitizer_query_runtime_features(nullptr, &services));
+  EXPECT_EQ(services, 0u);
+  for (auto [checks, expected] : cases) {
+    for (auto mode : {LOOMC_SANITIZER_REPORTING_MODE_DEFAULT,
+                      LOOMC_SANITIZER_REPORTING_MODE_REPORT_ONLY,
+                      LOOMC_SANITIZER_REPORTING_MODE_TRAP}) {
+      SCOPED_TRACE(checks);
+      SCOPED_TRACE(mode);
+      const loomc_sanitizer_options_t policy = {
+          .type = LOOMC_STRUCTURE_TYPE_SANITIZER_OPTIONS,
+          .structure_size = sizeof(policy),
+          .checks = checks,
+          .reporting_mode = mode,
+      };
+      LOOMC_ASSERT_OK(
+          loomc_iree_hal_sanitizer_query_runtime_features(&policy, &services));
+      EXPECT_EQ(services, mode == LOOMC_SANITIZER_REPORTING_MODE_TRAP
+                              ? expected & ~feedback
+                              : expected);
+    }
+  }
 }
 
 TEST(LoomcIreeHalRuntimeFeaturesTest, MapsRequestedSanitizerServices) {

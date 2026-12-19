@@ -60,7 +60,7 @@ class VariantCompilation {
                               iree_task_process_drain_result_t* result) {
     auto* self = static_cast<VariantCompilation*>(process->user_data);
     auto status = loom_serve_text_model_compile_variant_async(
-        self->model_, &self->sources_, nullptr, Complete, self);
+        self->model_, &self->sources_, Complete, self);
     if (!iree_status_is_ok(status)) {
       Complete(self, status, nullptr, nullptr);
     }
