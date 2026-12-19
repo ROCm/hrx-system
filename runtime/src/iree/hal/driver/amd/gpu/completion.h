@@ -52,6 +52,23 @@ static inline bool iree_hal_amd_gpu_retirement_record_failure(
   return false;
 }
 
+// Consumes both statuses when an operation can no longer proceed. A recorded
+// dependency failure takes precedence. A terminal queue failure is already
+// diagnosed and owns any waits it cancelled to release blocked captures.
+// Only a new operation-local failure warrants another driver event.
+static inline void iree_hal_amd_gpu_retirement_report_failure(
+    iree_hal_amd_gpu_context_t* context, iree_hal_device_t* device,
+    iree_atomic_intptr_t* failure_status, iree_status_t queue_status,
+    iree_status_t status) {
+  if (!iree_status_is_ok(queue_status)) {
+    iree_status_free(status);
+    iree_hal_amd_gpu_retirement_record_failure(failure_status, queue_status);
+  } else if (iree_hal_amd_gpu_retirement_record_failure(failure_status,
+                                                        status)) {
+    iree_hal_amd_gpu_context_report_status(context, device, status);
+  }
+}
+
 // Returns an independent result for an observer that can outlive the capture.
 static inline iree_status_t iree_hal_amd_gpu_retirement_clone_failure(
     const iree_atomic_intptr_t* failure_status) {

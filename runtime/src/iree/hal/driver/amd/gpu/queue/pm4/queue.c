@@ -116,21 +116,19 @@ static void iree_hal_amd_gpu_pm4_wake_shutdown(
   }
 }
 
+static iree_status_t iree_hal_amd_gpu_pm4_check_failure(
+    const iree_hal_amd_gpu_pm4_queue_t* queue);
+
 void iree_hal_amd_gpu_pm4_abandon(iree_hal_amd_gpu_pm4_queue_t* queue,
                                   iree_hal_amd_gpu_pm4_submission_t* submission,
                                   iree_status_t status) {
   iree_hal_amd_gpu_profile_operation_record(
       queue->profile, iree_hal_amd_gpu_pm4_submission_profile(submission),
       false, 0);
-  // A failed dependency is already recorded. Only a new local error is a
-  // driver event. Accepted pieces retain the capture until the final join.
-  if (iree_hal_amd_gpu_retirement_record_failure(&submission->failure_status,
-                                                 status)) {
-    iree_hal_amd_gpu_context_report_status(
-        queue->context, queue->base.queue_family->device,
-        (iree_status_t)iree_atomic_load(&submission->failure_status,
-                                        iree_memory_order_acquire));
-  }
+  iree_hal_amd_gpu_retirement_report_failure(
+      queue->context, queue->base.queue_family->device,
+      &submission->failure_status, iree_hal_amd_gpu_pm4_check_failure(queue),
+      status);
   const bool has_host_owner = submission->has_host_owner;
   submission->has_host_owner = false;
   iree_hal_amd_gpu_pm4_submission_release(submission);

@@ -116,12 +116,8 @@ class GpuAsanReportTest
       const auto* failure =
           reinterpret_cast<const iree_hal_device_driver_failure_event_t*>(
               event->payload.data);
-      // Unpublished work waiting on a dependency is cancelled by device
-      // failure; a capture reaching admission observes the original failure.
-      EXPECT_TRUE(failure->status_code == IREE_STATUS_ABORTED ||
-                  (self.pending_done_ &&
-                   failure->status_code == IREE_STATUS_CANCELLED));
-      self.queue_failures_.fetch_add(1);
+      EXPECT_EQ(failure->status_code, IREE_STATUS_ABORTED);
+      EXPECT_EQ(self.queue_failures_.fetch_add(1), 0u);
       return;
     }
     if (event->type != IREE_HAL_DEVICE_EVENT_TYPE_ASAN_REPORT) {
@@ -258,11 +254,10 @@ TEST_P(GpuAsanReportTest, ValidAccessThenRedzoneReportPreservesRetirement) {
             std::get<0>(GetParam()) ? StatusCode::kAborted : StatusCode::kOk);
   EXPECT_EQ(reports_.load(), 1u);
   if (std::get<0>(GetParam())) {
-    EXPECT_GE(queue_failures_.load(), 1u);
+    EXPECT_EQ(queue_failures_.load(), 1u);
     const Status pending_status(
         iree_hal_semaphore_wait(pending_done_, 1, iree_infinite_timeout(), 0));
-    EXPECT_TRUE(pending_status.code() == StatusCode::kCancelled ||
-                pending_status.code() == StatusCode::kAborted);
+    EXPECT_EQ(pending_status.code(), StatusCode::kAborted);
   }
   // The fixture waits for actual capture, native memory, and worker
   // reclamation.
