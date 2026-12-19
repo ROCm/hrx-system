@@ -220,11 +220,7 @@ typedef struct loom_view_region_table_t {
   // Dense map from local value ordinal to region ID, or INVALID.
   loom_view_region_id_t* region_ids_by_value_ordinal;
 
-  // Per-local-value construction state for recursion guards.
-  uint8_t* states_by_value_ordinal;
-
-  // Root accesses, value invariance, and entry reads, indexed by local ordinal.
-  // Populated by analyze, including raw buffers and nested execution scopes.
+  // Construction guard, root accesses, invariance, and entry reads by ordinal.
   uint8_t* storage_flags_by_value_ordinal;
 
   // Set before analysis to collect opaque uses and storage assumptions,
@@ -276,6 +272,9 @@ typedef struct loom_view_region_table_t {
 
   // Allocated entry count for regions.
   iree_host_size_t region_capacity;
+
+  // View-typed values in the closed domain, including captured sources.
+  iree_host_size_t view_count;
 } loom_view_region_table_t;
 
 static_assert(sizeof(loom_view_region_table_t) ==

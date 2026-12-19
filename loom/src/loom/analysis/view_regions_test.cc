@@ -622,6 +622,10 @@ TEST_F(ViewRegionsTest, ProvesDisjointReadAndWriteViewsInOneSlab) {
   EXPECT_EQ(read_region->end_byte_offset.constant, 64);
   EXPECT_TRUE(loom_symbolic_expr_is_constant(&write_region->begin_byte_offset));
   EXPECT_EQ(write_region->begin_byte_offset.constant, 128);
+  EXPECT_EQ(write_region->begin_value_id, one_hundred_twenty_eight);
+  loom_symbolic_expr_summary_t summary;
+  EXPECT_FALSE(loom_symbolic_expr_context_try_lookup_summary(
+      table.expression_context, one_hundred_twenty_eight, &summary));
 
   bool no_overlap = false;
   IREE_ASSERT_OK(loom_view_regions_prove_no_overlap(&table, read_region,
@@ -1397,6 +1401,39 @@ TEST_F(ViewRegionsTest, PrecomputesReusedMemoryIndexExpression) {
   loom_symbolic_expr_summary_t unrelated_summary = {};
   EXPECT_FALSE(loom_symbolic_expr_context_try_lookup_summary(
       table.expression_context, unrelated_index, &unrelated_summary));
+}
+
+TEST_F(ViewRegionsTest, UnsolvedViewsRetainTheirExplicitOffsets) {
+  const auto buffer = DefineBufferArg();
+  const auto offset = DefineOffsetArg();
+  const auto layout = BuildDenseLayout();
+  const auto constant = loom_index_constant_result(BuildOffsetConstant(128));
+  loom_op_t* fixed = nullptr;
+  IREE_ASSERT_OK(loom_buffer_view_build(&builder_, buffer, constant,
+                                        ViewType1D(4, layout),
+                                        LOOM_LOCATION_UNKNOWN, &fixed));
+  loom_op_t* varying = nullptr;
+  IREE_ASSERT_OK(loom_buffer_view_build(&builder_, buffer, offset,
+                                        ViewType1D(4, layout),
+                                        LOOM_LOCATION_UNKNOWN, &varying));
+  loom_value_fact_table_t facts;
+  IREE_ASSERT_OK(loom_value_fact_table_initialize(&facts, &analysis_arena_, 0));
+  loom_type_registry_configure_fact_context(&facts.context);
+  IREE_ASSERT_OK(loom_value_fact_table_define(&facts, constant,
+                                              loom_value_facts_exact_i64(128)));
+  loom_view_region_table_t table;
+  Analyze(&facts, &table);
+
+  const loom_view_region_t* region = nullptr;
+  ASSERT_TRUE(loom_view_region_table_try_lookup(
+      &table, loom_buffer_view_result(fixed), &region));
+  EXPECT_TRUE(loom_symbolic_expr_is_constant(&region->begin_byte_offset));
+  EXPECT_EQ(region->begin_byte_offset.constant, 128);
+  ASSERT_TRUE(loom_view_region_table_try_lookup(
+      &table, loom_buffer_view_result(varying), &region));
+  EXPECT_FALSE(loom_value_facts_is_exact(region->begin_byte_offset.facts));
+  ASSERT_EQ(region->begin_byte_offset.term_count, 1u);
+  EXPECT_EQ(region->begin_byte_offset.terms[0].value_id, offset);
 }
 
 TEST_F(ViewRegionsTest, ProvesCarrierSafeSymbolicOffsetCancellation) {
