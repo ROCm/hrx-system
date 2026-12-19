@@ -425,6 +425,7 @@ static iree_status_t iree_hal_streaming_graph_compile_block(
           z0, iree_hal_streaming_graph_allocate_execute_block(
                   compiler, plan->dependencies,
                   IREE_HAL_QUEUE_EXECUTE_FLAG_NONE, &block));
+      block->stream_index = plan->stream_index;
       IREE_RETURN_AND_END_ZONE_IF_ERROR(
           z0, hrx_graph_record_partition(
                   schedule, partition, plan->stream_index,

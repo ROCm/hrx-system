@@ -159,6 +159,15 @@ struct iree_hal_streaming_context_t {
   // happens outside stream locks; execution callbacks never take this mutex.
   iree_slim_mutex_t transfer_queue_mutex;
 
+  // Lazily acquired queue-pool leases for concurrent graph workstreams
+  // matching the launch queue's priority, placement, features, and execution
+  // resources. Acquiring through the device queue pool preserves HRX's
+  // reserved independent-wait headroom. Guarded by
+  // |graph_workstream_queue_mutex|.
+  iree_hal_streaming_queue_lease_t graph_workstream_leases[16];
+  uint32_t graph_workstream_lease_count;
+  iree_slim_mutex_t graph_workstream_queue_mutex;
+
   // Global context list node pointers for cleanup tracking.
   // These are used to link all contexts in a global list for proper cleanup.
   // Guarded by the context list mutex.
