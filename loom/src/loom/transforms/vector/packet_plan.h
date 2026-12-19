@@ -135,6 +135,9 @@ typedef enum loom_vector_packet_selection_flag_bits_e {
   // Keep a short native prefix together. Clear this when a full packet
   // needs further arithmetic legalization.
   LOOM_VECTOR_PACKET_SELECTION_FLAG_STATIC_PREFIX = 1u << 5,
+  // Overlap native transfers in spare snapshot slots. Clear when a full
+  // packet needs arithmetic expansion or a split memory transfer.
+  LOOM_VECTOR_PACKET_SELECTION_FLAG_NATIVE_READ_AHEAD = 1u << 6,
 } loom_vector_packet_selection_flag_bits_t;
 typedef uint8_t loom_vector_packet_selection_flags_t;
 
@@ -465,6 +468,12 @@ iree_status_t loom_vector_packet_classify_memory_loads(
 bool loom_vector_packet_tuple_is_exclusive(
     loom_vector_packetization_t* packetization, const loom_op_t* store,
     const loom_op_t* sibling_store);
+
+// Maximum number of consecutive results to capture at once. A group of
+// more than one fits all its input packets in the static capture budget.
+uint32_t loom_vector_packet_capture_group_capacity(
+    const loom_vector_packetization_t* packetization,
+    const loom_vector_packet_shape_t* shape);
 
 // Later operands may have narrowed the selected width. Each retained
 // snapshot must still supply a whole number of packets at the final width.

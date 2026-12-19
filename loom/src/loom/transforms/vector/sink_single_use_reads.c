@@ -104,13 +104,20 @@ static loom_op_t* loom_sink_single_use_reads_select(
       --live_inputs;
       continue;
     }
-    if (!loom_value_has_single_use(value) ||
+    const bool single_use = loom_value_has_single_use(value);
+    if ((!single_use && context->grouped_read_lanes == 1) ||
         loom_value_has_attribute_uses(value) || !read ||
         read->parent_block != user->parent_block ||
         (barrier && read->block_ordinal <= barrier->block_ordinal) ||
         read->result_count != 1 ||
         !loom_motion_op_is_ordinary_load(context->module, read) ||
         loom_module_value_has_type_uses(context->module, operands[i])) {
+      continue;
+    }
+    if (!single_use) {
+      // A shared load in this interval stays put. Let its single-use
+      // peer keep the same head start as two simultaneous transactions.
+      --live_inputs;
       continue;
     }
     ++context->statistics->read_ops_checked;

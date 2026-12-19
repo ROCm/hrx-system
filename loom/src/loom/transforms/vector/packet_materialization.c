@@ -867,12 +867,8 @@ static iree_status_t loom_vector_packet_capture_results(
     const loom_vector_packet_shape_t* shape, loom_value_id_t source,
     loom_vector_packet_value_t* results) {
   const uint32_t read_count = packetization->streamed_load_count;
-  // Under register pressure, consume one packet at a time.
   const uint32_t capacity =
-      packetization->policy->packet_register_count
-          ? 1u
-          : iree_max(1u, LOOM_VECTOR_PACKET_STATIC_OP_LIMIT /
-                             iree_max(shape->chunk_lane_count, read_count));
+      loom_vector_packet_capture_group_capacity(packetization, shape);
   loom_vector_packet_value_t inputs[LOOM_VECTOR_PACKET_STATIC_OP_LIMIT];
   const loom_vector_packetized_value_t* root =
       loom_vector_packet_find(packetization, source);

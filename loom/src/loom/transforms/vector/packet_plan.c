@@ -1350,6 +1350,10 @@ static iree_status_t loom_vector_packet_select_memory_load(
     if (support == LOOM_VECTOR_PACKET_MEMORY_UNSUPPORTED) {
       return iree_ok_status();
     }
+    if (support != LOOM_VECTOR_PACKET_MEMORY_NATIVE) {
+      packetization->selection_flags &=
+          ~LOOM_VECTOR_PACKET_SELECTION_FLAG_NATIVE_READ_AHEAD;
+    }
   }
   IREE_RETURN_IF_ERROR(loom_vector_packet_record(
       packetization, loom_vector_load_result(op), footprint.vector_type,
@@ -1439,6 +1443,10 @@ static iree_status_t loom_vector_packet_select_decomposable_op_shape(
     IREE_RETURN_IF_ERROR(loom_vector_packet_query_width(
         packetization->context, op, inout_shape->lane_count,
         inout_shape->chunk_lane_count, &packet_result));
+    if (packet_result.outcome != LOOM_TARGET_CONTRACT_QUERY_LEGAL) {
+      packetization->selection_flags &=
+          ~LOOM_VECTOR_PACKET_SELECTION_FLAG_NATIVE_READ_AHEAD;
+    }
     if (!loom_vector_packet_supports_compute(
             packetization->context, op, inout_shape->lane_count,
             inout_shape->chunk_lane_count, &packet_result,
@@ -1915,6 +1923,31 @@ iree_status_t loom_vector_packet_classify_memory_loads(
     }
   }
   return iree_ok_status();
+}
+
+uint32_t loom_vector_packet_capture_group_capacity(
+    const loom_vector_packetization_t* packetization,
+    const loom_vector_packet_shape_t* shape) {
+  // Without independent read groups, retire each set of inputs immediately.
+  if (!iree_any_bit_set(
+          packetization->policy->flags,
+          LOOM_TARGET_VECTOR_PACKET_POLICY_FLAG_GROUP_NATIVE_READS)) {
+    return 1;
+  }
+  const uint32_t reads = packetization->streamed_load_count;
+  const uint32_t budget = LOOM_VECTOR_PACKET_STATIC_OP_LIMIT;
+  // Bound the input table and the lanes of any single expanded input.
+  uint32_t capacity =
+      iree_max(1u, budget / iree_max(shape->chunk_lane_count, reads));
+  if (reads > 1 && shape->chunk_count < budget &&
+      iree_any_bit_set(packetization->selection_flags,
+                       LOOM_VECTOR_PACKET_SELECTION_FLAG_NATIVE_READ_AHEAD)) {
+    // Each pending native result can lend its slot to one input. Only
+    // the other inputs compete for space outside the complete snapshot.
+    const uint32_t spare = budget - shape->chunk_count;
+    capacity = iree_max(capacity, spare / (reads - 1u));
+  }
+  return iree_min(capacity, shape->chunk_count);
 }
 
 bool loom_vector_packet_can_materialize(

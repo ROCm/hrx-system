@@ -741,11 +741,14 @@ iree_status_t loom_vector_packet_legalize_store(
           /*operations_per_chunk=*/2, &shape);
   const bool deferred = loom_target_legalization_store_has_deferred_packets(
       context, store_footprint.value);
-  const bool group_reads =
-      deferred && iree_any_bit_set(
-                      policy->flags,
-                      LOOM_TARGET_VECTOR_PACKET_POLICY_FLAG_GROUP_NATIVE_READS);
-  if (scalar_memory_for_compute && !group_reads &&
+  const bool group_native_reads = iree_any_bit_set(
+      policy->flags, LOOM_TARGET_VECTOR_PACKET_POLICY_FLAG_GROUP_NATIVE_READS);
+  const bool deferred_group = deferred && group_native_reads;
+  if (group_native_reads && support == LOOM_VECTOR_PACKET_MEMORY_NATIVE) {
+    packetization.selection_flags |=
+        LOOM_VECTOR_PACKET_SELECTION_FLAG_NATIVE_READ_AHEAD;
+  }
+  if (scalar_memory_for_compute && !deferred_group &&
       support == LOOM_VECTOR_PACKET_MEMORY_NATIVE && bounded_slices) {
     // A native store can consume slices of the original SSA value. Its
     // transfer width is independent of the graph that computed those lanes.
@@ -900,7 +903,7 @@ iree_status_t loom_vector_packet_legalize_store(
   // The source-level math partition has only a suggested width. Wait for
   // actual target limits before expanding beyond the static budget.
   const bool capture_results =
-      !can_interleave && (!bounded_slices || group_reads) && read_count &&
+      !can_interleave && (!bounded_slices || deferred_group) && read_count &&
       context->target_facts && !policy->maximum_indexed_bit_count &&
       !loom_vector_packet_private_staging_allowed(policy) &&
       shape.lane_count <= UINT16_MAX &&

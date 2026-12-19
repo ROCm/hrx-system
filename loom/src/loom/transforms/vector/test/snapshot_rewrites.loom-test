@@ -176,6 +176,19 @@ func.def @shaped_scale_and_bias(%a: vector<4xf32>, %b: vector<4xf32>, %c: vector
 
 // RUN: pass target=spirv:vulkan1.3+bda sink-single-use-reads
 
+// Using the second load again must not serialize the first behind it.
+func.def @shared_native_read(%v: view<8xi32>) -> (vector<4xi32>) {
+  %x = vector.load %v[0] : view<8xi32> -> vector<4xi32>
+  %y = vector.load %v[4] : view<8xi32> -> vector<4xi32>
+  %product = vector.muli %x, %y : vector<4xi32>
+  %sum = vector.addi %product, %y : vector<4xi32>
+  func.return %sum : vector<4xi32>
+}
+
+// ====
+
+// RUN: pass target=spirv:vulkan1.3+bda sink-single-use-reads
+
 // A bitcast and an immediate shift can keep a head start on memory. A
 // competing live operand or an intervening pair of reads favors sinking.
 func.def @retire_native_read_group(%view: view<16xi32>) -> (vector<4xf32>, vector<4xi32>, vector<4xi32>) {

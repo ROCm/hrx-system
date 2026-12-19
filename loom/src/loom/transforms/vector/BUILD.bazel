@@ -312,6 +312,16 @@ loom_cc_library(
     ],
 )
 
+loom_cc_test(
+    name = "packet_plan_test",
+    srcs = ["packet_plan_test.cc"],
+    deps = [
+        ":packet_legalization",
+        "//runtime/src/iree/testing:gtest",
+        "//runtime/src/iree/testing:gtest_main",
+    ],
+)
+
 loom_cc_library(
     name = "reduction_legalization",
     srcs = ["reduction_legalization.c"],
