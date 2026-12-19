@@ -10,6 +10,7 @@
 #include <fcntl.h>
 #include <linux/mempolicy.h>
 #include <sys/mman.h>
+#include <sys/stat.h>
 #include <sys/syscall.h>
 #include <sys/utsname.h>
 #include <unistd.h>
@@ -19,6 +20,7 @@
 #include <cstdio>
 #include <cstring>
 #include <fstream>
+#include <ostream>
 #include <string>
 #include <tuple>
 #include <vector>
@@ -27,6 +29,12 @@
 #include "libamdf/src/allocator.h"
 
 namespace {
+
+// Linux UAPI values that older build sysroots may not name.
+constexpr int kMadvPopulateWrite = 23;
+constexpr int kMadvCollapse = 25;
+
+constexpr size_t kWordBits = sizeof(unsigned long) * CHAR_BIT;
 
 // Inject only native outcomes; backing ownership and rollback use production
 // code and real file descriptors/mappings.
@@ -45,16 +53,70 @@ struct NativeState {
   uint32_t close_count = 0;
 };
 
+struct BackingPopulation {
+  // File and persistent view being prepared for export.
+  const amdf_platform_host_backing_t& backing;
+  // Full native extent, including any tail after the last complete folio.
+  size_t byte_length;
+  // Requested NUMA mask, cleared after checking the initial binding.
+  std::vector<unsigned long> required_nodes;
+  // Length of the last writable prefault from the base since any promotion.
+  size_t prefaulted_length = 0;
+};
+
 thread_local NativeState* native_state = nullptr;
-// Overrides only kernel identity; page population uses real native mappings.
+// Simulated kernel release for page-size policy selection.
 thread_local const char* kernel_release = nullptr;
+// Active only during the native population of a single backing.
+thread_local BackingPopulation* population = nullptr;
+
+void ExpectInitialBinding(const BackingPopulation& observed) {
+  // Even a single-node machine must bind the fresh backing before allocating
+  // pages. MPOL_F_ADDR alone queries policy without faulting in a page.
+  struct stat info;
+  ASSERT_EQ(fstat(static_cast<int>(observed.backing.handle), &info), 0);
+  ASSERT_EQ(info.st_blocks, 0);
+  std::vector<unsigned long> nodes(observed.required_nodes.size());
+  auto* base = static_cast<uint8_t*>(observed.backing.pointer);
+  for (auto* address : {base, base + observed.byte_length - 1}) {
+    SCOPED_TRACE(address - base);
+    int policy = -1;
+    ASSERT_EQ(syscall(SYS_get_mempolicy, &policy, nodes.data(),
+                      nodes.size() * kWordBits + 1, address, MPOL_F_ADDR),
+              0);
+    EXPECT_EQ(policy, MPOL_BIND | MPOL_F_STATIC_NODES);
+    EXPECT_EQ(nodes, observed.required_nodes);
+  }
+}
 
 }  // namespace
 
+extern "C" int __real_madvise(void*, size_t, int);
 extern "C" void* __real_mmap(void*, size_t, int, int, int, off_t);
 extern "C" int __real_munmap(void*, size_t);
 extern "C" int __real_close(int);
 extern "C" int __real_uname(struct utsname*);
+
+extern "C" int __wrap_madvise(void* address, size_t length, int advice) {
+  if (population == nullptr ||
+      (advice != kMadvPopulateWrite && advice != kMadvCollapse)) {
+    return __real_madvise(address, length, advice);
+  }
+  if (!population->required_nodes.empty()) {
+    const int saved_errno = errno;
+    ExpectInitialBinding(*population);
+    population->required_nodes.clear();
+    errno = saved_errno;
+  }
+  const int result = __real_madvise(address, length, advice);
+  if (advice == kMadvCollapse) {
+    // Even a refused collapse can replace some of the original translations.
+    population->prefaulted_length = 0;
+  } else if (result == 0 && address == population->backing.pointer) {
+    population->prefaulted_length = length;
+  }
+  return result;
+}
 
 extern "C" int __wrap_uname(struct utsname* kernel) {
   const int result = __real_uname(kernel);
@@ -214,6 +276,10 @@ struct KernelPagePolicy {
   bool requires_base_pages;
 };
 
+void PrintTo(const KernelPagePolicy& policy, std::ostream* stream) {
+  *stream << "simulated_kernel=" << policy.release;
+}
+
 class HostBackingTest : public ::testing::TestWithParam<
                             std::tuple<uint64_t, bool, KernelPagePolicy>> {
  protected:
@@ -223,7 +289,6 @@ class HostBackingTest : public ::testing::TestWithParam<
     page_size_ = static_cast<size_t>(page_size);
     byte_length_ = std::get<0>(GetParam());
     kernel_release = std::get<2>(GetParam()).release;
-    ASSERT_NO_FATAL_FAILURE(CreateBacking());
   }
 
   void CreateBacking() {
@@ -238,10 +303,16 @@ class HostBackingTest : public ::testing::TestWithParam<
 
   void TearDown() override {
     kernel_release = nullptr;
-    if (backing_.pointer != nullptr) {
-      EXPECT_EQ(amdf_platform_host_backing_destroy(&backing_, byte_length_),
-                AMDF_STATUS_OK);
+    if (backing_.handle != UINTPTR_MAX) {
+      DestroyBacking();
     }
+  }
+
+  void DestroyBacking() {
+    ASSERT_EQ(amdf_platform_host_backing_destroy(&backing_, byte_length_),
+              AMDF_STATUS_OK);
+    EXPECT_EQ(backing_.pointer, nullptr);
+    EXPECT_EQ(backing_.handle, UINTPTR_MAX);
   }
 
   void ExpectPageSizePolicy() {
@@ -268,37 +339,42 @@ class HostBackingTest : public ::testing::TestWithParam<
     FAIL() << "native backing missing from smaps";
   }
 
-  void ExpectPresent() {
-    // Presence bits are readable without PFN privileges. Inspecting them
-    // neither touches the payload nor installs missing CPU translations.
-    const int descriptor = open("/proc/self/pagemap", O_RDONLY | O_CLOEXEC);
-    ASSERT_GE(descriptor, 0);
-    std::vector<uint64_t> entries(byte_length_ / page_size_);
-    const auto length = entries.size() * sizeof(entries[0]);
-    const off_t offset =
-        (reinterpret_cast<uintptr_t>(backing_.pointer) / page_size_) *
-        sizeof(entries[0]);
-    const ssize_t result = pread(descriptor, entries.data(), length, offset);
-    EXPECT_EQ(close(descriptor), 0);
-    ASSERT_EQ(result, static_cast<ssize_t>(length));
-    for (size_t i = 0; i < entries.size(); ++i) {
-      ASSERT_NE(entries[i] & (UINT64_C(1) << 63), 0u) << "page " << i;
+  void CreateAndPopulateBacking(amdf_memory_placement_t placement) {
+    ASSERT_NO_FATAL_FAILURE(CreateBacking());
+    BackingPopulation observed{backing_, byte_length_, {}};
+    if (placement.kind == AMDF_MEMORY_PLACEMENT_KIND_HOST_NUMA) {
+      observed.required_nodes.resize(page_size_ / sizeof(unsigned long));
+      observed.required_nodes[placement.node / kWordBits] =
+          1UL << (placement.node % kWordBits);
     }
+    population = &observed;
+    const amdf_status_t status = amdf_platform_host_backing_populate(
+        &backing_, byte_length_, placement, amdf_allocator_system());
+    population = nullptr;
+    ASSERT_EQ(status, AMDF_STATUS_OK);
+    // MADV_POPULATE_WRITE prefaults each page writable once. A later pagemap
+    // snapshot can miss a translation even while the file page remains intact.
+    ASSERT_EQ(observed.prefaulted_length, byte_length_);
+    // Check allocated backing before a payload access or page-location query
+    // can fill a hole. A large folio may extend past EOF. SEEK_HOLE itself
+    // can see a folio mid-migration, so use it only to diagnose a shortfall.
+    const int descriptor = static_cast<int>(backing_.handle);
+    struct stat info;
+    ASSERT_EQ(fstat(descriptor, &info), 0);
+    ASSERT_GE(info.st_blocks, static_cast<blkcnt_t>(byte_length_ / S_BLKSIZE))
+        << "SEEK_HOLE returned " << lseek(descriptor, 0, SEEK_HOLE);
   }
 
-  // Real immutable file source and its owned, persistent ordinary host view.
-  amdf_platform_host_backing_t backing_ = {};
+  // Size-sealed file and its persistent host view, owned until destruction.
+  amdf_platform_host_backing_t backing_ = {UINTPTR_MAX, nullptr};
   // Logical backing length shared by both page-size policies.
   uint64_t byte_length_ = 0;
-  // Native base-page size for residency and placement queries.
+  // Native base-page size for placement queries.
   size_t page_size_ = 0;
 };
 
 TEST_P(HostBackingTest, PreparesEveryTranslationAndPreservesFileAliases) {
-  ASSERT_EQ(amdf_platform_host_backing_populate(&backing_, byte_length_, {},
-                                                amdf_allocator_system()),
-            AMDF_STATUS_OK);
-  ASSERT_NO_FATAL_FAILURE(ExpectPresent());
+  ASSERT_NO_FATAL_FAILURE(CreateAndPopulateBacking({}));
   ASSERT_NO_FATAL_FAILURE(ExpectPageSizePolicy());
   auto* bytes = static_cast<uint8_t*>(backing_.pointer);
   std::vector<uint8_t> expected(byte_length_);
@@ -317,7 +393,6 @@ TEST_P(HostBackingTest, PreparesEveryTranslationAndPreservesFileAliases) {
 }
 
 TEST_P(HostBackingTest, BindsPlacementBeforePreparingFoliosAndTail) {
-  constexpr size_t kWordBits = sizeof(unsigned long) * CHAR_BIT;
   std::vector<unsigned long> allowed(page_size_ / sizeof(unsigned long));
   const size_t node_count = allowed.size() * kWordBits;
   const long result = syscall(SYS_get_mempolicy, nullptr, allowed.data(),
@@ -332,18 +407,9 @@ TEST_P(HostBackingTest, BindsPlacementBeforePreparingFoliosAndTail) {
       continue;
     }
     SCOPED_TRACE(node);
-    // Preparation binds exclusively owned, fresh pages. Recreate the backing
-    // between nodes so this cannot pass by querying an earlier allocation.
-    ASSERT_EQ(amdf_platform_host_backing_destroy(&backing_, byte_length_),
-              AMDF_STATUS_OK);
-    backing_ = {};
-    ASSERT_NO_FATAL_FAILURE(CreateBacking());
-    ASSERT_EQ(amdf_platform_host_backing_populate(
-                  &backing_, byte_length_,
-                  {AMDF_MEMORY_PLACEMENT_KIND_HOST_NUMA, node},
-                  amdf_allocator_system()),
-              AMDF_STATUS_OK);
-    ASSERT_NO_FATAL_FAILURE(ExpectPresent());
+    // Each node needs fresh backing to exercise placement at allocation time.
+    ASSERT_NO_FATAL_FAILURE(
+        CreateAndPopulateBacking({AMDF_MEMORY_PLACEMENT_KIND_HOST_NUMA, node}));
     for (size_t offset = 0; offset < byte_length_; offset += page_size_) {
       int actual_node = -1;
       ASSERT_EQ(syscall(SYS_get_mempolicy, &actual_node, nullptr, 0,
@@ -352,10 +418,23 @@ TEST_P(HostBackingTest, BindsPlacementBeforePreparingFoliosAndTail) {
                 0);
       ASSERT_EQ(actual_node, static_cast<int>(node)) << "offset " << offset;
     }
+    ASSERT_NO_FATAL_FAILURE(DestroyBacking());
     ++tested_nodes;
   }
   EXPECT_GT(tested_nodes, 0u);
   RecordProperty("numa_nodes", tested_nodes);
+}
+
+TEST_P(HostBackingTest, ReadOnlyLastPageFailsWritablePopulation) {
+  ASSERT_NO_FATAL_FAILURE(CreateBacking());
+  auto* base = static_cast<uint8_t*>(backing_.pointer);
+  ASSERT_EQ(mprotect(base + byte_length_ - page_size_, page_size_, PROT_READ),
+            0);
+  EXPECT_EQ(amdf_platform_host_backing_populate(&backing_, byte_length_, {},
+                                                amdf_allocator_system()),
+            amdf_make_status(AMDF_STATUS_DOMAIN_ERRNO, EINVAL));
+  // The owner must still be able to release the view and its source.
+  ASSERT_NO_FATAL_FAILURE(DestroyBacking());
 }
 
 INSTANTIATE_TEST_SUITE_P(
