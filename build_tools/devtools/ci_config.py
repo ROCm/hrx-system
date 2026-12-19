@@ -244,6 +244,9 @@ AMD_CLIENT_WINDOWS_BAZEL_TARGETS = (
         "//loom/binding/c/test/target/spirv/...",
         "//loom/src/loom/tooling/target/spirv/...",
         "//loom/target/spirv/test/...",
+        # Some Windows gfx1151 Vulkan drivers let a conditional store
+        # overtake a pending load of the same word.
+        "-//loom/target/spirv/test/corpus:numeric_vector_rectangle_snapshot_test_execute_spirv_vulkan_hardware_test",
     )
     + AMD_GPU_WINDOWS_BAZEL_TARGETS
 )
