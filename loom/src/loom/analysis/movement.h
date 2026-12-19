@@ -284,6 +284,13 @@ iree_status_t loom_movement_analysis_initialize(
 iree_status_t loom_movement_analysis_analyze(
     loom_movement_analysis_t* analysis);
 
+// Returns the byte length of an ordinary vector footprint when consecutive
+// lanes in logical order occupy consecutive elements in storage. Returns zero
+// for an empty, noncontiguous, or unproven footprint. The origin is separate.
+int64_t loom_movement_contiguous_vector_byte_length(
+    const loom_fact_context_t* context, const loom_module_t* module,
+    loom_type_t view_type, loom_type_t vector_type);
+
 // Returns true when op_kind is represented by the async movement table.
 bool loom_movement_op_kind_is_async(loom_op_kind_t op_kind);
 

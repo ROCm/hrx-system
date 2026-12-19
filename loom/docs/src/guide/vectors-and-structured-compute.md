@@ -165,6 +165,22 @@ preserved state rather than an optimization failure.
 The [compile-report workflow](../workflows/compile-reports.md) explains how to
 inspect these decisions and compare their final register and runtime costs.
 
+### Fixed rows of a private array
+
+In the [guarded row example](https://github.com/ROCm/hrx-system/blob/main/loom/src/loom/test/corpus/memory/storage/private_reuse.loom#L113),
+each `vector.store` writes one row of a private `view<4x4xi32>`.
+[Unrolling](functions-and-control.md#unrolling-is-a-loop-policy) the short row
+loops gives each access a fixed byte offset. The outer loop keeps its runtime
+trip count and carries four vector values. A row whose update is skipped
+retains its previous value.
+
+Loom can forward a whole row when its lanes occupy consecutive bytes in
+logical order, its aliases agree on the vector type and byte interval, and
+every path to a read supplies a value. A partial write, an overlapping scalar
+access, or a volatile read can keep the array in memory. Promotion leaves
+floating-point permissions unchanged. Check the final register and spill
+counts when increasing the number of live rows.
+
 ## Choose the contraction that states the numeric contract
 
 A reduction combines lanes; a dot product additionally states how products and

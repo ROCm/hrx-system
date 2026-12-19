@@ -105,32 +105,42 @@ static bool loom_movement_vector_transfer_byte_count(
                               out_byte_count);
 }
 
-static bool loom_movement_vector_footprint_byte_length(
-    const loom_vector_memory_access_t* access, int64_t* out_byte_length) {
-  *out_byte_length = 0;
+typedef struct loom_movement_vector_footprint_t {
+  // Byte length of the address envelope, or zero if it cannot be measured.
+  int64_t byte_length;
+  // Whether consecutive logical lanes occupy consecutive physical elements.
+  bool contiguous;
+} loom_movement_vector_footprint_t;
+
+static loom_movement_vector_footprint_t loom_movement_vector_footprint(
+    const loom_vector_memory_access_t* access) {
+  const loom_movement_vector_footprint_t unknown = {0};
   if (access->static_element_byte_count <= 0) {
-    return false;
+    return unknown;
   }
 
   loom_storage_geometry_span_t span = {
       .element_count = 1, .element_span = 1, .contiguous_element_count = 1};
   for (uint8_t axis = access->vector_rank; axis-- > 0;) {
     if (loom_type_dim_is_dynamic_at(access->vector_type, axis)) {
-      return false;
+      return unknown;
     }
     const int64_t extent =
         loom_type_dim_static_size_at(access->vector_type, axis);
+    if (extent == 1) {
+      continue;
+    }
     int64_t stride = 0;
     if (extent <= 0 || !loom_vector_memory_access_static_axis_stride(
                            access, access->first_vector_axis + axis, &stride)) {
-      return false;
+      return unknown;
     }
     const loom_storage_geometry_axis_t storage_axis = {
         .extent = (uint64_t)extent,
         .element_stride = (uint64_t)stride,
     };
     if (!loom_storage_geometry_span_prepend(storage_axis, &span)) {
-      return false;
+      return unknown;
     }
   }
   uint64_t byte_length = 0;
@@ -138,10 +148,25 @@ static bool loom_movement_vector_footprint_byte_length(
                             (uint64_t)access->static_element_byte_count,
                             &byte_length) ||
       byte_length > INT64_MAX) {
-    return false;
+    return unknown;
   }
-  *out_byte_length = (int64_t)byte_length;
-  return true;
+  // A permutation can fill the entire envelope without preserving lane order.
+  return (loom_movement_vector_footprint_t){
+      .byte_length = (int64_t)byte_length,
+      .contiguous = loom_storage_geometry_span_is_dense(&span)};
+}
+
+int64_t loom_movement_contiguous_vector_byte_length(
+    const loom_fact_context_t* context, const loom_module_t* module,
+    loom_type_t view_type, loom_type_t vector_type) {
+  loom_vector_memory_access_t access;
+  if (!loom_vector_memory_access_describe(context, module, view_type,
+                                          vector_type, &access)) {
+    return 0;
+  }
+  const loom_movement_vector_footprint_t footprint =
+      loom_movement_vector_footprint(&access);
+  return footprint.contiguous ? footprint.byte_length : 0;
 }
 
 static iree_status_t loom_movement_origin_index_expr(
@@ -411,9 +436,11 @@ static iree_status_t loom_movement_apply_vector_access(
   loom_symbolic_expr_t origin = {0};
   bool origin_known = false;
   if (!iree_any_bit_set(request->flags,
-                        LOOM_MOVEMENT_REQUEST_IRREGULAR_OFFSETS) &&
-      loom_movement_vector_footprint_byte_length(&request->vector_access,
-                                                 &footprint_byte_length)) {
+                        LOOM_MOVEMENT_REQUEST_IRREGULAR_OFFSETS)) {
+    footprint_byte_length =
+        loom_movement_vector_footprint(&request->vector_access).byte_length;
+  }
+  if (footprint_byte_length) {
     IREE_RETURN_IF_ERROR(loom_movement_vector_origin_byte_offset_expr(
         analysis, &request->vector_access,
         loom_memory_access_static_indices(access),

@@ -9,6 +9,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "loom/analysis/movement.h"
 #include "loom/analysis/scc.h"
 #include "loom/analysis/view_regions.h"
 #include "loom/ir/context.h"
@@ -16,6 +17,7 @@
 #include "loom/ops/buffer/ops.h"
 #include "loom/ops/cfg/ops.h"
 #include "loom/ops/scf/ops.h"
+#include "loom/ops/vector/ops.h"
 #include "loom/ops/view/ops.h"
 #include "loom/pass/value_facts.h"
 #include "loom/transforms/kernel/private_storage_copy.h"
@@ -197,64 +199,76 @@ static iree_status_t loom_private_storage_collect_access(
     loom_private_storage_access_t** out_access) {
   const loom_trait_flags_t traits =
       loom_op_effective_traits(builder->plan->module, op);
+  const loom_memory_access_operation_kind_t kind =
+      loom_memory_access_operation_kind(memory);
   // MemoryAccess describes a footprint, not the absence of other effects or
   // results. Only an ordinary write with no other observable behavior can be
-  // deleted independently of scalar-cell promotion.
+  // deleted independently of cell promotion.
   const bool erasable_store =
-      loom_memory_access_operation_kind(memory) ==
-          LOOM_MEMORY_ACCESS_OPERATION_STORE &&
-      !op->result_count && !op->region_count &&
+      kind == LOOM_MEMORY_ACCESS_OPERATION_STORE && !op->result_count &&
+      !op->region_count &&
       !loom_traits_has_side_effects(traits & ~LOOM_TRAIT_WRITES_MEMORY);
   allocation->write_only &= erasable_store;
-  const bool load = loom_view_load_isa(op);
-  const bool scalar_access = load || loom_view_store_isa(op);
-  loom_view_region_t region;
-  bool exact_cell = false;
+
+  // Only whole, ordinary accesses can define or consume a typed cell.
+  // Fragments, masks, and per-lane offsets have different storage semantics.
+  const bool vector = loom_vector_load_isa(op) || loom_vector_store_isa(op);
+  const bool ordinary =
+      vector || loom_view_load_isa(op) || loom_view_store_isa(op);
+  loom_value_id_t payload = LOOM_VALUE_ID_INVALID;
   loom_type_t type = {0};
-  if (scalar_access && !loom_traits_have_observable_effects(traits)) {
+  int64_t begin = 0;
+  int64_t byte_length = 0;
+  if (allocation->selected && ordinary &&
+      !loom_traits_have_observable_effects(traits)) {
+    const loom_value_id_t view = loom_memory_access_view(memory);
+    loom_view_region_t region;
     bool derived = false;
     IREE_RETURN_IF_ERROR(loom_view_region_table_derive_element_region(
-        &builder->regions,
-        load ? loom_view_load_view(op) : loom_view_store_view(op),
-        load ? loom_view_load_static_indices(op)
-             : loom_view_store_static_indices(op),
-        load ? loom_view_load_indices(op) : loom_view_store_indices(op),
-        &region, &derived));
-    type = loom_module_value_type(
-        builder->plan->module,
-        load ? loom_view_load_result(op) : loom_view_store_value(op));
-    exact_cell =
-        derived && loom_type_is_scalar(type) &&
-        loom_symbolic_expr_is_constant(&region.begin_byte_offset) &&
-        loom_symbolic_expr_is_constant(&region.end_byte_offset) &&
-        region.begin_byte_offset.constant >= 0 &&
-        region.end_byte_offset.constant <= allocation->byte_count &&
-        region.end_byte_offset.constant > region.begin_byte_offset.constant;
+        &builder->regions, view, loom_memory_access_static_indices(memory),
+        loom_memory_access_dynamic_indices(memory), &region, &derived));
+    if (derived && loom_symbolic_expr_is_constant(&region.begin_byte_offset)) {
+      begin = region.begin_byte_offset.constant;
+      payload = kind == LOOM_MEMORY_ACCESS_OPERATION_LOAD
+                    ? loom_op_const_results(op)[0]
+                    : loom_memory_access_value(memory);
+      type = loom_module_value_type(builder->plan->module, payload);
+      if (vector) {
+        byte_length = loom_movement_contiguous_vector_byte_length(
+            &builder->facts->context, builder->plan->module,
+            loom_module_value_type(builder->plan->module, view), type);
+      } else if (loom_type_is_scalar(type)) {
+        byte_length = region.static_element_byte_count;
+      }
+    }
   }
-  if (!exact_cell) {
+  if (byte_length == 0 || begin < 0 ||
+      begin > allocation->byte_count - byte_length) {
     allocation->selected = false;
-    if (!erasable_store) {
+    if (!allocation->write_only) {
       return iree_ok_status();
     }
   }
   loom_private_storage_access_t* access = NULL;
   IREE_RETURN_IF_ERROR(iree_arena_allocate(builder->plan->arena,
                                            sizeof(*access), (void**)&access));
-  *access = (loom_private_storage_access_t){
-      .op = op, .allocation = allocation, .next = builder->plan->accesses};
+  *access = (loom_private_storage_access_t){.op = op,
+                                            .kind = kind,
+                                            .payload = payload,
+                                            .allocation = allocation,
+                                            .next = builder->plan->accesses};
   builder->plan->accesses = access;
   *out_access = access;
-  if (!exact_cell) {
+  if (!allocation->selected) {
     return iree_ok_status();
   }
   return loom_private_storage_intervals_append(
       builder->scratch_arena, &builder->intervals,
-      (loom_private_storage_interval_t){
-          .access = access,
-          .allocation = allocation,
-          .begin = region.begin_byte_offset.constant,
-          .end = region.end_byte_offset.constant,
-          .type = type});
+      (loom_private_storage_interval_t){.access = access,
+                                        .allocation = allocation,
+                                        .begin = begin,
+                                        .end = begin + byte_length,
+                                        .type = type});
 }
 
 static iree_status_t loom_private_storage_collect_region(
@@ -470,7 +484,7 @@ static iree_status_t loom_private_storage_index_region_writes(
         }
       }
       if (event->kind == LOOM_PRIVATE_STORAGE_ACCESS && event->access->cell &&
-          loom_view_store_isa(event->op)) {
+          event->access->kind == LOOM_MEMORY_ACCESS_OPERATION_STORE) {
         loom_private_storage_write_index_insert(index,
                                                 event->access->cell->index);
       }
@@ -745,14 +759,14 @@ static iree_status_t loom_private_storage_flow_events(
         continue;
       }
       const iree_host_size_t cell = access->cell->index;
-      if (loom_view_load_isa(access->op)) {
+      if (access->kind == LOOM_MEMORY_ACCESS_OPERATION_LOAD) {
         access->value = state[cell];
         const loom_value_ordinal_t ordinal = loom_local_value_domain_ordinal(
-            &builder->plan->domain, loom_view_load_result(access->op));
+            &builder->plan->domain, access->payload);
         builder->plan->loads[ordinal] = access;
       } else {
-        status = loom_private_storage_source_value(
-            builder, loom_view_store_value(access->op), &access->value);
+        status = loom_private_storage_source_value(builder, access->payload,
+                                                   &access->value);
         state[cell] = access->value;
       }
       continue;
@@ -1016,7 +1030,7 @@ static iree_status_t loom_private_storage_select_live(
   iree_host_size_t count = 0;
   for (loom_private_storage_access_t* a = plan->accesses; a; a = a->next) {
     if (!a->cell || !a->cell->allocation->selected ||
-        !loom_view_load_isa(a->op)) {
+        a->kind != LOOM_MEMORY_ACCESS_OPERATION_LOAD) {
       continue;
     }
     loom_private_storage_value_t* value =

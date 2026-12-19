@@ -464,6 +464,7 @@ loom_cc_library(
     ],
     deps = [
         "//loom/src/loom/analysis:loop_domain",
+        "//loom/src/loom/analysis:movement",
         "//loom/src/loom/analysis:scc",
         "//loom/src/loom/analysis:symbolic_expr",
         "//loom/src/loom/analysis:view_regions",

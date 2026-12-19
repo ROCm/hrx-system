@@ -109,3 +109,94 @@ check.scenario @private_reuse_overflow {
   }
   check.return
 }
+
+// Successive visits enable more rows. Previously active rows accumulate
+// again, and inactive rows retain their seed. The disjoint bindings let a
+// staged worker read the inputs once and drain the output after the loop.
+kernel.def @private_vector_rows() {
+  %unit = index.constant 1 : index
+  kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%unit, %unit, %unit) : index
+} launch(%control: buffer, %input: buffer, %output: buffer) {
+  %parameters, %seeds, %results = buffer.assume.noalias %control, %input, %output : buffer, buffer, buffer
+  %origin = index.constant 0 : offset
+  %counts = buffer.view %parameters[%origin] : buffer -> view<1xi32>
+  %visits = view.load %counts[0] : view<1xi32> -> i32
+  %count = index.cast %visits : i32 to index
+  %bytes = index.constant 64 : offset
+  %begin = index.constant 0 : index
+  %step = index.constant 1 : index
+  %rows = index.constant 4 : index
+  %storage = buffer.alloca<private> align(16) %bytes : buffer
+  %source = buffer.view %seeds[%origin] : buffer -> view<4x4xi32>
+  %local = buffer.view %storage[%origin] : buffer -> view<4x4xi32>
+  %target = buffer.view %results[%origin] : buffer -> view<4x4xi32>
+  %delta = vector.constanti [1, 2, 3, 4] : vector<4xi32>
+  scf.for %row = [%begin to %rows step %step] unroll {
+    %seed = vector.load %source[%row, 0] : view<4x4xi32> -> vector<4xi32>
+    vector.store %seed, %local[%row, 0] : vector<4xi32>, view<4x4xi32>
+  }
+  scf.for %visit = [%begin to %count step %step] {
+    scf.for %row = [%begin to %rows step %step] unroll {
+      %active = index.cmp sle, %row, %visit : index
+      scf.if %active {
+        %previous = vector.load %local[%row, 0] : view<4x4xi32> -> vector<4xi32>
+        %next = vector.addi %previous, %delta : vector<4xi32>
+        vector.store %next, %local[%row, 0] : vector<4xi32>, view<4x4xi32>
+      }
+    }
+  }
+  scf.for %row = [%begin to %rows step %step] unroll {
+    %result = vector.load %local[%row, 0] : view<4x4xi32> -> vector<4xi32>
+    vector.store %result, %target[%row, 0] : vector<4xi32>, view<4x4xi32>
+  }
+  kernel.return
+}
+
+func.def @private_vector_rows_oracle(%control: buffer, %input: buffer, %output: buffer) {
+  %origin = index.constant 0 : offset
+  %counts = buffer.view %control[%origin] : buffer -> view<1xi32>
+  %limit = view.load %counts[0] : view<1xi32> -> i32
+  %count = index.cast %limit : i32 to index
+  %begin = index.constant 0 : index
+  %step = index.constant 1 : index
+  %end = index.constant 4 : index
+  %source = buffer.view %input[%origin] : buffer -> view<4x4xi32>
+  %target = buffer.view %output[%origin] : buffer -> view<4x4xi32>
+  scf.for %row = [%begin to %end step %step] {
+    %first = index.min %row, %count : index
+    %visits = index.sub %count, %first : index
+    scf.for %lane = [%begin to %end step %step] {
+      %weight = index.add %lane, %step : index
+      %total = index.mul %weight, %visits : index
+      %increment = index.cast %total : index to i32
+      %initial = view.load %source[%row, %lane] : view<4x4xi32> -> i32
+      %value = scalar.addi %initial, %increment : i32
+      view.store %value, %target[%row, %lane] : i32, view<4x4xi32>
+    }
+  }
+  func.return
+}
+
+func.def @private_vector_visit_count(%trial: index, %control: buffer) {
+  %origin = index.constant 0 : offset
+  %counts = buffer.view %control[%origin] : buffer -> view<1xi32>
+  %visits = index.cast %trial : index to i32
+  view.store %visits, %counts[0] : i32, view<1xi32>
+  func.return
+}
+
+check.scenario @private_vector_row_values {
+  check.trial[6](%trial: index, %entropy: check.entropy) {
+    %control = check.generate.fill value(0) : tensor<1xi32>
+    check.generate<@private_vector_visit_count>(%trial, %control) : (index, tensor<1xi32>) -> ()
+    %input = check.generate.iota offset(-137) step(17) : tensor<4x4xi32>
+    %storage = check.generate.fill value(91) : tensor<24xi32>
+    %output = check.tensor.view %storage offset(16) : tensor<24xi32> -> tensor<4x4xi32>
+    check.compare<@private_vector_rows, @private_vector_rows_oracle>(%control, %input, %output) : (tensor<1xi32>, tensor<4x4xi32>, tensor<4x4xi32>) -> () {
+      check.expect.bitwise actual(%control) expected(%control) : tensor<1xi32>
+      check.expect.bitwise actual(%input) expected(%input) : tensor<4x4xi32>
+      check.expect.bitwise actual(%storage) expected(%storage) : tensor<24xi32>
+    }
+  }
+  check.return
+}
