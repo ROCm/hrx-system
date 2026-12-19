@@ -47,8 +47,8 @@ typedef struct loom_wasm_testbench_product_t {
   uint32_t result_count;
   // Number of distinct logical allocation roots in the argument topology.
   uint32_t root_count;
-  // Whether |argument_root_ordinals| and |root_count| are initialized.
-  bool topology_initialized;
+  // Borrowed trial invocation that defines the current argument root ordinals.
+  const loom_testbench_invocation_plan_t* topology_invocation;
   // Allocator owning this product and its trailing storage.
   iree_allocator_t host_allocator;
 } loom_wasm_testbench_product_t;
@@ -352,7 +352,6 @@ static void loom_wasm_testbench_initialize_topology(
     product->argument_root_ordinals[i] = root_ordinal;
   }
   product->root_count = root_count;
-  product->topology_initialized = true;
 }
 
 static iree_status_t loom_wasm_testbench_scalar_to_bits(
@@ -562,9 +561,6 @@ static iree_status_t loom_wasm_testbench_unmap_roots(
 static iree_status_t loom_wasm_testbench_execute_call(
     loom_wasm_testbench_product_t* product,
     loom_testbench_product_call_t* call) {
-  if (!product->topology_initialized) {
-    loom_wasm_testbench_initialize_topology(product, call->arguments);
-  }
   if (product->root_count != 0) {
     memset(product->root_buffers, 0,
            product->root_count * sizeof(*product->root_buffers));
@@ -670,6 +666,12 @@ static iree_status_t loom_wasm_testbench_product_execute(
     void* user_data, const loom_testbench_invocation_plan_t* invocation,
     iree_host_size_t call_count, loom_testbench_product_call_t* calls) {
   loom_wasm_testbench_product_t* product = user_data;
+  // The executor supplies a nonempty batch from one trial recipe. The recipe
+  // fixes which arguments share an allocation for every call in the batch.
+  if (product->topology_invocation != invocation) {
+    loom_wasm_testbench_initialize_topology(product, calls[0].arguments);
+    product->topology_invocation = invocation;
+  }
   for (iree_host_size_t i = 0; i < call_count; ++i) {
     iree_status_t status = loom_wasm_testbench_execute_call(product, &calls[i]);
     if (!iree_status_is_ok(status)) {
