@@ -510,7 +510,7 @@ void RegisterCorpus(const char* name, Corpus& corpus, Workspace& work,
   add("EncodeStreaming", BenchmarkEncode, Mode::Streaming);
   add("EncodeOneShot", BenchmarkEncode, Mode::OneShot);
   add("Encode1KB", BenchmarkEncode, Mode::Chunked);
-  // The sweep varies the initial ring allocation. Half of it is the mirror.
+  // Sweep the initial transform allocation. Logical capacity is half its size.
   add("EncodeBufferSweep", BenchmarkEncode, Mode::BufferSweep)
       ->RangeMultiplier(2)
       ->Range(4096, 65536);

@@ -149,25 +149,25 @@ static bool iree_tokenizer_bpe_emit_results(
   if (state->phase == IREE_TOKENIZER_BPE_PHASE_BACKTRACK_EMIT) {
     const iree_tokenizer_bpe_backtrack_entry_t* stack =
         iree_tokenizer_bpe_state_backtrack_stack(state, model);
-    while (state->backtrack.emit_index < state->backtrack.stack_count) {
+    while (state->emit_index < state->emit_end) {
       if (!output->capacity) {
         return false;
       }
       const iree_tokenizer_bpe_backtrack_entry_t entry =
-          stack[state->backtrack.emit_index++];
+          stack[state->emit_index++];
       iree_tokenizer_bpe_emit(output, entry.token_id, state->segment_offset,
                               entry.start_byte, entry.end_byte);
     }
   } else if (state->phase == IREE_TOKENIZER_BPE_PHASE_SYMBOL_EMIT) {
-    while (state->symbol_emit_index != UINT32_MAX) {
+    while (state->emit_index < state->emit_end) {
       if (!output->capacity) {
         return false;
       }
       const iree_tokenizer_bpe_symbol_t* symbol =
-          &state->symbols[state->symbol_emit_index];
+          &state->symbols[state->emit_index];
       iree_tokenizer_bpe_emit(output, symbol->token_id, state->segment_offset,
                               symbol->start_byte, symbol->end_byte);
-      state->symbol_emit_index = symbol->next;
+      state->emit_index += symbol->run_length;
     }
   }
   state->phase = IREE_TOKENIZER_BPE_PHASE_SEGMENT_START;

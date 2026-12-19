@@ -32,7 +32,7 @@ request's memory budget. Exhaustion fails explicitly without changing tokens.
   paths, and fused unknown spellings can outgrow inline storage; their workspace
   uses the encoder's allocator and survives reset. Deinitialization releases it.
 - **Stable model offsets** use logical positions in transformed text,
-  independent of ring wrap or reclamation. Each unmerged BPE byte fallback
+  independent of buffer compaction or growth. Each unmerged BPE byte fallback
   covers one byte. Unigram assigns each fallback ID the span of the selected
   unknown piece. [Original-input coordinates](#offset-tracking) also require
   source maps from length-changing transformations.
@@ -102,7 +102,7 @@ input size and the runner.
                 v                                 │
  ┌──────────────────────────────┐                 │
  │ Transform buffer             │                 │
- │ (ring of normalized bytes)   │                 │
+ │ (contiguous text window)     │                 │
  └──────────────┬───────────────┘                 │
                 v                                 │
  ┌──────────────────────────────┐                 │
@@ -138,7 +138,7 @@ Metaspace can prefix every piece, just the piece opening the sequence, or
 none. Feed boundaries and output capacity never restart that decision.
 Only a tokenizer with piece normalization needs a separate window for
 unmodified normalized bytes. Otherwise matching and segmentation share
-the transform ring.
+the transform buffer.
 
 In a pre-tokenizer sequence, each split applies independently to the
 segments produced by the previous stage. For example, a digit split can
@@ -231,9 +231,11 @@ User                    Tokenizer                 Pipeline Stages
 - **Batched pull model.** The encoder can queue 64 segments between the
   segmenter and model. A decoder without predecoded tables batches vocabulary
   lookups (64 strings by default). Both amortize calls between stages.
-- **Ring buffer transform.** Normalized bytes flow through a power-of-two
-  ring. Its second half mirrors bytes at a wrap so the segmenter and model
-  can read a contiguous span without moving the rest of the input.
+- **Sliding transform window.** The segmenter and model borrow contiguous
+  text. Up to half the allocation can be live. After both readers release
+  at least half the buffer, the encoder moves the remaining suffix to the
+  start. Each move copies at most as many bytes as were just released.
+  Reading the same text in multiple batches requires no further copies.
 - **Compact vocabulary.** Sealing packs the spelling bytes, ID-indexed
   records, optional scores, and spelling index into one allocation and
   releases the builder's spare capacity. Each index slot stores the ID and
@@ -252,11 +254,13 @@ User                    Tokenizer                 Pipeline Stages
   Short single-token words fit in the index. Longer records share a ring.
   Oversized records and requests for byte offsets bypass the cache.
   Explicit initial-symbol merging uses a rank-ordered heap with stable
-  symbol indices and O(n log n) work per segment.
-  Its workspace borrows fixed state storage for small segments and grows within
-  the limits of its position indices and allocator for larger ones. BPE waits
-  for complete segments because merge-priority chains can affect the first
-  token from arbitrarily far away.
+  symbol indices and O(n log n) work per segment. Each merged token covers
+  a run of initial symbols. The first and last slots record its length so
+  a merge can find both neighboring runs without moving them. The workspace
+  borrows fixed state storage for small segments. Its size bound includes
+  extra ByteLevel and suffix symbols only when byte fallback is enabled.
+  BPE waits for complete segments because merge-priority chains can
+  affect the first token from arbitrarily far away.
 - **Unigram**: F64 Viterbi paths retain one best predecessor per future end.
   Only prefixes shared by every surviving path can publish before a segment
   ends. Vocabulary width bounds the frontier and input lookahead; unresolved
@@ -278,7 +282,7 @@ grows only when unresolved input or model state exceeds inline space:
 | Encode state | Configuration-dependent | Pipeline stages, model frontier, and inline workspace |
 | Unigram workspace | Input-dependent | Live ambiguous paths and fused unknown text; caller allocator |
 | Initial transform buffer | Caller-selected | Recommended size capped at 16 KiB by default |
-| Transform overflow | Input-dependent | Half usable ring capacity; retained across resets |
+| Transform overflow | Input-dependent | Logical capacity is half the allocation, retained across resets |
 | BPE symbol overflow | Input-dependent | Retained across complete segments and resets; no upfront reservation |
 | Decode state | Configuration-dependent | Token decoder state, optional text transform, and a retained edge sized from the vocabulary |
 | Tokenizer (shared) | Varies | Vocabulary + merge table + regex DFA |
@@ -294,7 +298,7 @@ Transform and BPE symbol overflow grow through the caller's workspace allocator
 without an independent memory quota. An allocator may impose a request budget;
 its failure propagates without inventing a segment boundary or changing the
 token sequence. BPE symbols retain 32-bit positions, and allocation sizes must
-fit the host representation. A ring growth temporarily retains both old and new
+fit the host representation. Buffer growth temporarily retains both old and new
 storage while copying live bytes.
 
 ### Composability with Streaming Workflows
@@ -1002,9 +1006,9 @@ build_tools/bin/iree-bazel-fuzz --mutation-time=5 \
 The [round-trip target](tokenizer_roundtrip_fuzz.cc) compares one-shot
 and streaming token IDs, type IDs, optional spans, and decoded bytes.
 Two control bytes before the UTF-8 input select the policies, reset,
-input chunk size, initial ring size, and output credit. For example,
+input chunk size, initial transform buffer size, and output credit. For example,
 the bytes `89 00` in hex exercise a reset with template insertion,
-an 8-byte starting ring, one-byte input chunks, and zero then one
+an 8-byte starting buffer, one-byte input chunks, and zero then one
 output slot. The final count excludes mutations rejected as invalid
 UTF-8. The other integration targets also exercise malformed input.
 

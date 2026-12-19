@@ -13,24 +13,29 @@
 static iree_status_t iree_tokenizer_bpe_symbols_reserve(
     const iree_tokenizer_bpe_model_t* model, iree_tokenizer_bpe_state_t* state,
     iree_host_size_t input_size, iree_tokenizer_bpe_heap_t* out_heap) {
-  iree_host_size_t multiplier =
-      iree_any_bit_set(model->flags, IREE_TOKENIZER_BPE_FLAG_BYTE_LEVEL_INPUT)
-          ? 2
-          : 1;
+  // Only fallback emits multiple symbols for one spelling. Character bytes
+  // already count toward input_size. A ByteLevel spelling takes up to two
+  // bytes per input byte and the final spelling may also include the suffix.
+  bool byte_fallback =
+      !iree_any_bit_set(model->flags, IREE_TOKENIZER_BPE_FLAG_NO_BYTE_FALLBACK);
+  bool byte_level =
+      iree_any_bit_set(model->flags, IREE_TOKENIZER_BPE_FLAG_BYTE_LEVEL_INPUT);
+  iree_host_size_t symbols_per_byte = byte_fallback && byte_level ? 2 : 1;
+  iree_host_size_t suffix_symbols =
+      byte_fallback ? model->end_of_word_suffix_length : 0;
   iree_host_size_t bytes_per_symbol =
       sizeof(iree_tokenizer_bpe_symbol_t) +
       2 * sizeof(iree_tokenizer_bpe_heap_entry_t);
   iree_host_size_t inline_size = model->max_backtrack_segment_bytes *
                                  sizeof(iree_tokenizer_bpe_backtrack_entry_t);
-  // Symbols retain compact byte offsets and linked-list indices. Bound both
+  // Symbols retain compact byte offsets and stable indices. Bound both
   // those coordinates and the complete allocation before computing its size.
   iree_host_size_t limit = iree_min(UINT32_MAX, SIZE_MAX / bytes_per_symbol);
-  if (input_size > (limit - sizeof(model->end_of_word_suffix)) / multiplier) {
+  if (input_size > (limit - suffix_symbols) / symbols_per_byte) {
     return iree_make_status(IREE_STATUS_OUT_OF_RANGE,
                             "BPE segment exceeds symbol addressability");
   }
-  iree_host_size_t capacity =
-      input_size * multiplier + sizeof(model->end_of_word_suffix);
+  iree_host_size_t capacity = input_size * symbols_per_byte + suffix_symbols;
   iree_host_size_t required = capacity * bytes_per_symbol;
   uint8_t* storage =
       (uint8_t*)iree_tokenizer_bpe_state_backtrack_stack(state, model);
@@ -63,30 +68,24 @@ static void iree_tokenizer_bpe_symbols_append(
       .token_id = token_id,
       .start_byte = start_byte,
       .end_byte = end_byte,
-      .previous = index == 0 ? UINT32_MAX : index - 1,
-      .next = UINT32_MAX,
+      .run_length = 1,
   };
-  if (index) {
-    symbols[index - 1].next = index;
-  }
 }
 
-static void iree_tokenizer_bpe_symbols_queue(
+// Keep one copy of the rank lookup and heap insertion for initial pairs
+// and for the two pairs on either side of a completed merge.
+static IREE_ATTRIBUTE_NOINLINE void iree_tokenizer_bpe_symbols_queue(
     const iree_tokenizer_bpe_model_t* model,
-    const iree_tokenizer_bpe_symbol_t* symbols, uint32_t index,
+    const iree_tokenizer_bpe_symbol_t* symbols, uint32_t left, uint32_t right,
     iree_tokenizer_bpe_heap_t* heap) {
-  if (index == UINT32_MAX || symbols[index].next == UINT32_MAX) {
-    return;
-  }
   iree_tokenizer_merge_hash_result_t merge =
       iree_tokenizer_vocab_merge_hash_lookup(
-          model->merge_hash, symbols[index].token_id,
-          symbols[symbols[index].next].token_id);
+          model->merge_hash, symbols[left].token_id, symbols[right].token_id);
   if (iree_tokenizer_merge_hash_result_is_valid(merge)) {
     // Stable symbol order gives the leftmost tie break, including fallback
     // symbols that cover the same input byte range.
     iree_tokenizer_bpe_heap_push(
-        heap, iree_tokenizer_make_bpe_heap_entry(merge.rank, index));
+        heap, iree_tokenizer_make_bpe_heap_entry(merge.rank, left));
   }
 }
 
@@ -160,14 +159,17 @@ iree_status_t iree_tokenizer_bpe_encode_symbols(
     }
     position = end;
   }
-  for (uint32_t i = 0; i < count; ++i) {
-    iree_tokenizer_bpe_symbols_queue(model, symbols, i, &heap);
+  for (uint32_t i = 1; i < count; ++i) {
+    iree_tokenizer_bpe_symbols_queue(model, symbols, i - 1, i, &heap);
   }
   while (!iree_tokenizer_bpe_heap_is_empty(&heap)) {
     iree_tokenizer_bpe_heap_entry_t entry = iree_tokenizer_bpe_heap_pop(&heap);
     uint32_t left = entry.position;
-    uint32_t right = symbols[left].next;
-    if (symbols[left].token_id < 0 || right == UINT32_MAX) {
+    if (symbols[left].token_id < 0) {
+      continue;
+    }
+    uint32_t right = left + symbols[left].run_length;
+    if (right == count) {
       continue;
     }
     iree_tokenizer_merge_hash_result_t merge =
@@ -178,15 +180,21 @@ iree_status_t iree_tokenizer_bpe_encode_symbols(
     }
     symbols[left].token_id = merge.result_id;
     symbols[left].end_byte = symbols[right].end_byte;
-    symbols[left].next = symbols[right].next;
-    if (symbols[right].next != UINT32_MAX) {
-      symbols[symbols[right].next].previous = left;
-    }
+    // Combine the two runs without changing any neighboring run. The
+    // right head becomes a tombstone for candidates already in the heap.
+    uint32_t end = right + symbols[right].run_length;
+    symbols[left].run_length = end - left;
+    symbols[end - 1].run_length = end - left;
     symbols[right].token_id = -1;
-    iree_tokenizer_bpe_symbols_queue(model, symbols, symbols[left].previous,
-                                     &heap);
-    iree_tokenizer_bpe_symbols_queue(model, symbols, left, &heap);
+    if (left > 0) {
+      uint32_t previous = left - symbols[left - 1].run_length;
+      iree_tokenizer_bpe_symbols_queue(model, symbols, previous, left, &heap);
+    }
+    if (end < count) {
+      iree_tokenizer_bpe_symbols_queue(model, symbols, left, end, &heap);
+    }
   }
-  state->symbol_emit_index = count ? 0 : UINT32_MAX;
+  state->emit_index = 0;
+  state->emit_end = count;
   return iree_ok_status();
 }

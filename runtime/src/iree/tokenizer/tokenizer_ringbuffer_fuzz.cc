@@ -4,11 +4,10 @@
 // See https://llvm.org/LICENSE.txt for license information.
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
-// Fuzz target for ring buffer wraparound in streaming encoding.
+// Fuzz transform buffer compaction and growth during streaming encoding.
 //
-// A segment can cross the physical wrap, fill the ring exactly, or cause
-// growth while part of the segment is still live. The mirror and any copy
-// during growth must preserve those bytes and the logical segment positions.
+// A segment can fill the window exactly or outgrow it with a prefix still
+// live. Both compaction and growth preserve the bytes and logical positions.
 // The first byte selects the initial allocation. The remaining bytes supply
 // both the text and a sequence of small and large feeds.
 // See testing/fuzzing_util.h for model selection and optional offsets.
@@ -106,7 +105,7 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
       tokens, offsets, NULL, IREE_ARRAYSIZE(tokens));
 
   // Feed input using chunk sizes derived from the input itself.
-  // This creates data-dependent access patterns that stress ring buffer edges.
+  // This varies where partial segments land in the transform buffer.
   iree_host_size_t offset = 0;
   iree_host_size_t chunk_index = 0;
   while (offset < size) {

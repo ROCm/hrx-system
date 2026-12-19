@@ -193,12 +193,12 @@ bool iree_tokenizer_bpe_backtrack_encode(
       iree_tokenizer_bpe_state_backtrack_stack(state, model);
   uint64_t* bitfield =
       iree_tokenizer_bpe_state_backtrack_bitfield(state, model);
-  uint64_t dirty = state->backtrack.dirty_mask;
+  uint64_t dirty = state->backtrack_dirty_mask;
   while (dirty) {
     bitfield[iree_math_count_trailing_zeros_u64(dirty)] = UINT64_MAX;
     dirty &= dirty - 1;
   }
-  state->backtrack.dirty_mask = 0;
+  state->backtrack_dirty_mask = 0;
 
   iree_host_size_t count = 0;
   iree_host_size_t committed = 0;
@@ -245,7 +245,7 @@ bool iree_tokenizer_bpe_backtrack_encode(
                                                  segment_data + position);
     }
     if (!accepted) {
-      iree_tokenizer_bpe_bitfield_clear(bitfield, &state->backtrack.dirty_mask,
+      iree_tokenizer_bpe_bitfield_clear(bitfield, &state->backtrack_dirty_mask,
                                         position);
       if (count > committed) {
         --count;
@@ -262,7 +262,7 @@ bool iree_tokenizer_bpe_backtrack_encode(
           /*ignore_merges=*/false);
     }
   }
-  state->backtrack.stack_count = count;
-  state->backtrack.emit_index = 0;
+  state->emit_end = (uint32_t)count;
+  state->emit_index = 0;
   return true;
 }

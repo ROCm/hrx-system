@@ -278,10 +278,10 @@ static iree_status_t iree_tokenizer_wordpiece_state_encode(
         iree_unicode_utf8_codepoint_count(iree_make_string_view(
             (const char*)data, length)) <= model->max_input_chars_per_word;
 
-    // No output is visible until we return the count. Verify past the end
-    // of the caller's buffer on the first pass only. A late miss replaces
-    // this word's entire provisional output with one unknown token.
+    // Verify past the end of the caller's buffer on the first pass only.
+    // A late miss replaces all provisional IDs with one unknown token.
     iree_host_size_t word_start = count;
+    iree_host_size_t written_end = position;
     while (matched && position < length &&
            (!verified || count < output.capacity)) {
       iree_host_size_t end = 0;
@@ -293,25 +293,39 @@ static iree_status_t iree_tokenizer_wordpiece_state_encode(
         break;
       }
       if (count < output.capacity) {
-        output.token_ids[count] = id;
-        if (output.token_offsets) {
-          output.token_offsets[count].start = segment->start + position;
-          output.token_offsets[count].end = segment->start + end;
-        }
-        ++count;
-        state->next_byte = end;
+        output.token_ids[count++] = id;
+        written_end = end;
       }
       position = end;
     }
 
     if (!matched) {
       output.token_ids[word_start] = model->unk_token_id;
-      if (output.token_offsets) {
-        output.token_offsets[word_start].start = segment->start;
-        output.token_offsets[word_start].end = segment->end;
-      }
       count = word_start + 1;
-    } else if (state->next_byte < length) {
+      written_end = length;
+    }
+
+    // Publish only committed spans. A later raw added token may use the
+    // caller's original offset slot even when a provisional ID occupied it.
+    // Every ID after the first matched its exact spelling with the prefix
+    // prepended. Work back from the last written byte so the first span also
+    // handles a resumed word or a whole-word [UNK].
+    if (output.token_offsets) {
+      const iree_tokenizer_token_t* tokens =
+          iree_tokenizer_vocab_tokens(model->vocab);
+      iree_host_size_t end = segment->start + written_end;
+      for (iree_host_size_t i = count; i > word_start + 1; --i) {
+        iree_host_size_t width = tokens[output.token_ids[i - 1]].string_length -
+                                 model->prefix_length;
+        output.token_offsets[i - 1] =
+            (iree_tokenizer_offset_t){end - width, end};
+        end -= width;
+      }
+      output.token_offsets[word_start] =
+          (iree_tokenizer_offset_t){segment->start + state->next_byte, end};
+    }
+    if (written_end < length) {
+      state->next_byte = written_end;
       break;  // The caller retains and resubmits the same complete segment.
     }
     state->next_byte = 0;

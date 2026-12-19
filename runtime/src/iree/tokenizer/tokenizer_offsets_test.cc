@@ -22,7 +22,7 @@ namespace {
 struct ModelCase {
   // Serialized model; every case uses identity normalization.
   const char* model;
-  // Expected IDs for the two letters in "aa" and the scalar in "é".
+  // Expected IDs for an initial "a", a continuation "a", and "é".
   std::array<int32_t, 3> ids;
 };
 
@@ -42,13 +42,18 @@ void ExpectStreamingOffsets(iree_tokenizer_encode_state_t* state,
   std::string text;
   std::vector<int32_t> expected_ids;
   std::vector<iree_tokenizer_offset_t> expected_offsets;
-  for (int i = 0; i < 48; ++i) {
-    size_t start = text.size();
-    text += "aa é ";
-    expected_ids.insert(expected_ids.end(), model.ids.begin(), model.ids.end());
-    expected_offsets.insert(
-        expected_offsets.end(),
-        {{start, start + 1}, {start + 1, start + 2}, {start + 3, start + 5}});
+  for (int i = 0; i < 16; ++i) {
+    // First reclaim a prefix of the 16-byte window. Then force growth with
+    // an indivisible word beginning at logical byte 30.
+    int word_length = i == 5 ? 19 : 2;
+    for (int j = 0; j < word_length; ++j) {
+      expected_ids.push_back(model.ids[j == 0 ? 0 : 1]);
+      expected_offsets.push_back({text.size(), text.size() + 1});
+      text += 'a';
+    }
+    expected_ids.push_back(model.ids[2]);
+    expected_offsets.push_back({text.size() + 1, text.size() + 3});
+    text += " é ";
   }
   std::array<int32_t, 8> tokens;
   std::array<iree_tokenizer_offset_t, 8> offsets;
@@ -107,7 +112,7 @@ void ExpectStreamingOffsets(iree_tokenizer_encode_state_t* state,
   }
 }
 
-TEST(TokenizerOffsetsTest, LogicalPositionsSurviveWrapAndReset) {
+TEST(TokenizerOffsetsTest, LogicalPositionsSurviveReclamationGrowthAndReset) {
   for (const auto& model : kModels) {
     SCOPED_TRACE(model.model);
     std::string json = std::string("{\"model\":") + model.model +
@@ -186,7 +191,7 @@ TEST(TokenizerOffsetsTest, ModelRetainsOffsetsAcrossBufferRelocation) {
   }
 }
 
-TEST(TokenizerOffsetsTest, UnresolvedUnigramPathOutlivesTinyRing) {
+TEST(TokenizerOffsetsTest, UnresolvedUnigramPathOutlivesInitialBuffer) {
   auto json = IREE_SV(R"({"model":{"type":"Unigram","unk_id":0,
     "byte_fallback":false,"vocab":[["<unk>",0],["a",-1],["aa",-1.5]]}})");
   iree_tokenizer_t* tokenizer = nullptr;

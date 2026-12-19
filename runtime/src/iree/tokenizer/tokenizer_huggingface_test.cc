@@ -45,6 +45,7 @@ static iree_string_view_t GetEmbeddedFile(const char* name) {
   return iree_string_view_empty();
 }
 
+using testing::EncodeStreaming;
 using testing::TokenizerPtr;
 
 static iree::StatusOr<TokenizerPtr> LoadTokenizer(const char* filename) {
@@ -70,63 +71,6 @@ static StatusOr<std::vector<iree_tokenizer_token_id_t>> EncodeOneShot(
                                 ids.data(), nullptr, nullptr, ids.size()),
                             iree_allocator_system(), &count));
   ids.resize(count);
-  return ids;
-}
-
-// Encodes text with independent limits on the transform buffer, input
-// chunks and output batches. A zero chunk size offers all remaining input.
-static StatusOr<std::vector<int32_t>> EncodeStreaming(
-    iree_tokenizer_t* tokenizer, iree_string_view_t text,
-    iree_host_size_t buffer_size, iree_host_size_t chunk_size = 0,
-    iree_host_size_t output_capacity = 256) {
-  IREE_ASSIGN_OR_RETURN(auto storage,
-                        testing::EncodeStateStorage::Allocate(
-                            tokenizer, buffer_size, 0,
-                            IREE_TOKENIZER_ENCODE_FLAG_AT_INPUT_START));
-  std::vector<int32_t> ids;
-  std::vector<int32_t> batch(output_capacity);
-  auto output = iree_tokenizer_make_token_output(batch.data(), nullptr, nullptr,
-                                                 batch.size());
-  if (!chunk_size) {
-    chunk_size = text.size;
-  }
-  iree_status_t status = iree_ok_status();
-  iree_host_size_t available = 0;
-  bool done = false;
-  while (iree_status_is_ok(status) && !done) {
-    iree_host_size_t consumed = 0;
-    iree_host_size_t produced = 0;
-    if (text.size) {
-      if (!available) {
-        available = std::min(chunk_size, text.size);
-      }
-      status = iree_tokenizer_encode_state_feed(
-          storage.state(), iree_make_string_view(text.data, available), output,
-          &consumed, &produced);
-      text = iree_string_view_remove_prefix(text, consumed);
-      available -= consumed;
-    } else {
-      // Drain finalize across as many output batches as the last segment needs.
-      status = iree_tokenizer_encode_state_finalize(storage.state(), output,
-                                                    &produced);
-      done = !iree_tokenizer_encode_state_has_pending(storage.state());
-    }
-    if (!iree_status_is_ok(status)) {
-      break;
-    }
-    ids.insert(ids.end(), batch.begin(), batch.begin() + produced);
-    if (!done && !consumed && !produced) {
-      if (available < text.size) {
-        // Retain partial UTF-8 bytes as the next chunk arrives.
-        available += std::min(chunk_size, text.size - available);
-      } else {
-        status = iree_make_status(IREE_STATUS_INTERNAL,
-                                  "encoder stalled with %" PRIhsz " bytes left",
-                                  available);
-      }
-    }
-  }
-  IREE_RETURN_IF_ERROR(status);
   return ids;
 }
 
@@ -228,7 +172,7 @@ TEST(TokenizerRegexTest, OverlappingClassesPreserveBpeInput) {
   }
 }
 
-// The transform ring already owns the unfinished prefix. A failed first path
+// The transform buffer owns the unfinished prefix. A failed first path
 // must expose the match starting inside it, even when the source arrived in
 // chunks and the prefix is longer than the regex rewind buffer.
 TEST(TokenizerRegexTest, SplitReplaysTheUncommittedTransformSpan) {
@@ -324,7 +268,7 @@ TEST(BPEByteLevelTest, ExactIdsWithWholeAndIncrementalInput) {
 TEST(BPEByteLevelTest, SegmentCrossesTransformCapacity) {
   IREE_ASSERT_OK_AND_ASSIGN(auto tokenizer,
                             LoadTokenizer("bpe_bytelevel_minimal.json"));
-  // Half of the 128-byte ring is reserved for mirroring.
+  // The 128-byte allocation can hold 64 live bytes.
   for (size_t size : {63, 64, 65}) {
     SCOPED_TRACE(size);
     std::string text(size, 'a');
@@ -475,8 +419,9 @@ TEST(AddedTokenSearchTest, SearchFrontierSurvivesRetainedSpans) {
 
   // Each parent span expands into many more segments than the batch capacity.
   // Rejected '<' candidates and their searched suffix survive output pressure,
-  // ring growth, and wrap. A token between spans advances beyond the frontier;
-  // a terminal incomplete candidate must still release its nested 'bc' match.
+  // growth, and reclamation. A token between spans advances beyond the
+  // frontier; a terminal incomplete candidate must still release its nested
+  // 'bc' match.
   std::string text;
   std::vector<int32_t> expected;
   for (int span = 0; span < 2; ++span) {
@@ -590,9 +535,8 @@ class PostNormSpecialTokenTest : public ::testing::Test {
 
 // Verifies that post-norm special tokens appearing after regular text are
 // correctly matched. When streaming, the special token may be encountered while
-// segments from earlier text are still pending for the model. The
-// implementation must not corrupt ring buffer state by advancing read_position
-// prematurely.
+// segments from earlier text are still pending for the model. Those bytes
+// must remain valid until the model consumes the last pending segment.
 TEST_F(PostNormSpecialTokenTest, SpecialTokenAfterText) {
   iree_string_view_t text = IREE_SV("hello <|special|>");
   IREE_ASSERT_OK_AND_ASSIGN(auto reference, EncodeOneShot(tokenizer(), text));
@@ -646,31 +590,15 @@ TEST_F(PostNormSpecialTokenTest, MultipleSpecialTokens) {
   }
 }
 
-// Verifies that streaming with very small buffers handles post-norm tokens
-// correctly when interleaved with regular text. This stresses the ring buffer
-// management when segments are pending.
 TEST_F(PostNormSpecialTokenTest, SmallBufferWithInterleavedTokens) {
-  iree_string_view_t text = IREE_SV("hello <|special|> world");
-  IREE_ASSERT_OK_AND_ASSIGN(auto reference, EncodeOneShot(tokenizer(), text));
-
-  // Use a small buffer to stress the ring buffer management.
-  // The special token should appear somewhere in the middle.
-  bool found_special = false;
-  for (auto id : reference) {
-    if (id == 100u) {
-      found_special = true;
-    }
-  }
-  EXPECT_TRUE(found_special) << "Special token not found in reference output";
-
-  // Small buffer sizes stress the segment queuing logic.
-  for (iree_host_size_t buffer_size : {64, 128, 256}) {
-    IREE_ASSERT_OK_AND_ASSIGN(
-        auto result, EncodeStreaming(tokenizer(), text, buffer_size, 1));
-    EXPECT_EQ(result, reference)
-        << "Buffer size " << buffer_size
-        << " with 1-byte chunks produced different result";
-  }
+  // Each word and the normalized spelling exceed the four writable bytes.
+  // Drain one ID at a time while the model still borrows the preceding word.
+  IREE_ASSERT_OK_AND_ASSIGN(
+      auto ids, EncodeStreaming(tokenizer(), IREE_SV("hello<|special|>world"),
+                                /*buffer_size=*/8, /*chunk_size=*/1,
+                                /*output_capacity=*/1));
+  // he ll o <|special|> w o r l d
+  EXPECT_EQ(ids, (std::vector<int32_t>{8, 9, 3, 100, 5, 3, 6, 2, 7}));
 }
 
 //===----------------------------------------------------------------------===//
@@ -758,8 +686,8 @@ TEST_F(WhitespacePreTokenizerTest, StreamingBufferInvariance) {
   iree_string_view_t text = IREE_SV("hello world");
   IREE_ASSERT_OK_AND_ASSIGN(auto reference, EncodeOneShot(tokenizer(), text));
 
-  // Test various buffer sizes that affect ring buffer behavior.
-  for (iree_host_size_t buffer_size : {16, 32, 64, 128, 256, 4096}) {
+  // Fit less than a word, one word, or the whole input.
+  for (iree_host_size_t buffer_size : {8, 16, 32}) {
     IREE_ASSERT_OK_AND_ASSIGN(auto result,
                               EncodeStreaming(tokenizer(), text, buffer_size));
     EXPECT_EQ(result, reference)

@@ -44,6 +44,7 @@ using testing::CreatePunctuationSegmenter;
 using testing::CreateWhitespaceSegmenter;
 using testing::CreateWordPieceModel;
 using testing::Encode;
+using testing::EncodeStreaming;
 using testing::ScopedBuilder;
 using testing::ScopedVocab;
 using testing::ScopedVocabBuilder;
@@ -139,7 +140,6 @@ class TokenizerIntegrationTest : public ::testing::Test {};
 class TokenizerUTF8Test : public ::testing::Test {};
 class TokenizerBatchEncodeTest : public ::testing::Test {};
 class TokenizerStreamingTest : public ::testing::Test {};
-class TokenizerPartialSegmentTest : public ::testing::Test {};
 class TokenizerPostProcessorTest : public ::testing::Test {};
 
 //===----------------------------------------------------------------------===//
@@ -544,9 +544,7 @@ TEST_F(TokenizerUTF8Test, MultiByteCharacterSplitAcrossChunks) {
   iree_tokenizer_free(tokenizer);
 }
 
-TEST_F(TokenizerUTF8Test, MultiCallFinalizeWithSmallCapacity) {
-  // Test that finalize() works correctly when called multiple times with
-  // small output capacity.
+TEST(TokenizerTransformTest, FinalizeDrainsInputAcceptedWithoutOutput) {
   ScopedVocabBuilder vocab_builder;
   vocab_builder.AddToken(0, "a");
   vocab_builder.AddToken(1, "b");
@@ -560,148 +558,41 @@ TEST_F(TokenizerUTF8Test, MultiCallFinalizeWithSmallCapacity) {
       builder.get(), CreateBPEModel(vocab.get(), IREE_TOKENIZER_BPE_FLAG_NONE));
   iree_tokenizer_builder_set_vocab(builder.get(), vocab.release());
 
-  iree_tokenizer_t* tokenizer = BuildTokenizer(builder.get());
-  ASSERT_NE(tokenizer, nullptr);
+  IREE_ASSERT_OK_AND_ASSIGN(auto tokenizer,
+                            testing::BuildTokenizerOr(builder.get()));
+  IREE_ASSERT_OK_AND_ASSIGN(
+      auto storage,
+      testing::EncodeStateStorage::Allocate(
+          tokenizer.get(), 16, 0, IREE_TOKENIZER_ENCODE_FLAG_AT_INPUT_START));
 
-  iree_host_size_t state_size = 0;
-  IREE_ASSERT_OK(
-      iree_tokenizer_encode_state_calculate_size(tokenizer, &state_size));
-  std::vector<uint8_t> state_storage(state_size);
-  std::vector<uint8_t> transform_buffer(1024);
-
-  iree_tokenizer_encode_state_t* state = nullptr;
-  IREE_ASSERT_OK(iree_tokenizer_encode_state_initialize(
-      tokenizer,
-      iree_make_byte_span(state_storage.data(), state_storage.size()),
-      iree_make_byte_span(transform_buffer.data(), transform_buffer.size()),
-      iree_tokenizer_offset_run_list_empty(),
-      IREE_TOKENIZER_ENCODE_FLAG_AT_INPUT_START, iree_allocator_system(),
-      &state));
-
-  // Feed input but don't collect tokens during feed.
-  const char* text = "a b c";
-  iree_string_view_t chunk = iree_make_cstring_view(text);
-  iree_tokenizer_token_id_t dummy_token;
-  iree_host_size_t bytes_consumed = 0;
-  iree_host_size_t token_count = 0;
-
-  while (chunk.size > 0) {
-    IREE_ASSERT_OK(iree_tokenizer_encode_state_feed(
-        state, chunk,
-        iree_tokenizer_make_token_output(&dummy_token, NULL, NULL, 0),
-        &bytes_consumed, &token_count));
-    chunk.data += bytes_consumed;
-    chunk.size -= bytes_consumed;
-    if (bytes_consumed == 0) {
-      break;
-    }
+  // The input fits in the transform buffer but none of the IDs can be
+  // published until finalize supplies output space.
+  int32_t token = -1;
+  size_t consumed = 0, written = 0;
+  IREE_ASSERT_OK(iree_tokenizer_encode_state_feed(
+      storage.state(), IREE_SV("a b c"),
+      iree_tokenizer_make_token_output(&token, nullptr, nullptr, 0), &consumed,
+      &written));
+  ASSERT_EQ(consumed, 5u);
+  EXPECT_EQ(written, 0u);
+  EXPECT_EQ(token, -1);
+  for (int32_t expected : {0, 1, 2}) {
+    EXPECT_TRUE(iree_tokenizer_encode_state_has_pending(storage.state()));
+    IREE_ASSERT_OK(iree_tokenizer_encode_state_finalize(
+        storage.state(),
+        iree_tokenizer_make_token_output(&token, nullptr, nullptr, 1),
+        &written));
+    ASSERT_EQ(written, 1u);
+    EXPECT_EQ(token, expected);
   }
+  EXPECT_FALSE(iree_tokenizer_encode_state_has_pending(storage.state()));
 
-  // Finalize with capacity=1, collecting tokens one at a time.
-  // Each call that produces a token returns RESOURCE_EXHAUSTED if more tokens
-  // are pending. The final call returns OK when everything is drained.
-  std::vector<iree_tokenizer_token_id_t> tokens;
-  iree_tokenizer_token_id_t single_token;
-
-  int iterations = 0;
-  const int max_iterations = 100;
-  while (iterations++ < max_iterations) {
-    bool has_pending = iree_tokenizer_encode_state_has_pending(state);
-    iree_status_t status = iree_tokenizer_encode_state_finalize(
-        state, iree_tokenizer_make_token_output(&single_token, NULL, NULL, 1),
-        &token_count);
-    if (token_count > 0) {
-      tokens.push_back(single_token);
-    }
-    if (iree_status_is_resource_exhausted(status)) {
-      iree_status_free(status);
-      continue;  // More pending — keep draining.
-    }
-    IREE_ASSERT_OK(status);
-    if (!has_pending && token_count == 0) {
-      break;
-    }
-  }
-
-  EXPECT_LT(iterations, max_iterations) << "Finalize loop did not terminate";
-
-  EXPECT_EQ(tokens.size(), 3u);
-  if (tokens.size() >= 3) {
-    EXPECT_EQ(tokens[0], 0);  // "a"
-    EXPECT_EQ(tokens[1], 1);  // "b"
-    EXPECT_EQ(tokens[2], 2);  // "c"
-  }
-
-  iree_tokenizer_encode_state_deinitialize(state);
-  iree_tokenizer_free(tokenizer);
-}
-
-TEST_F(TokenizerUTF8Test, TransformBufferExhaustionMakesProgress) {
-  // Tests that streaming encode with a tiny transform_buffer either returns an
-  // error OR makes progress (bytes_consumed > 0).
-  ScopedVocabBuilder vocab_builder;
-  vocab_builder.AddToken(0, "a");
-  vocab_builder.AddToken(1, "b");
-  vocab_builder.AddToken(2, "c");
-  ScopedVocab vocab = vocab_builder.Build();
-
-  ScopedBuilder builder;
-  iree_tokenizer_builder_set_segmenter(builder.get(),
-                                       CreateWhitespaceSegmenter());
-  iree_tokenizer_builder_set_model(
-      builder.get(), CreateBPEModel(vocab.get(), IREE_TOKENIZER_BPE_FLAG_NONE));
-  iree_tokenizer_builder_set_vocab(builder.get(), vocab.release());
-
-  iree_tokenizer_t* tokenizer = BuildTokenizer(builder.get());
-  ASSERT_NE(tokenizer, nullptr);
-
-  iree_host_size_t state_size = 0;
-  IREE_ASSERT_OK(
-      iree_tokenizer_encode_state_calculate_size(tokenizer, &state_size));
-  std::vector<uint8_t> state_storage(state_size);
-  std::vector<uint8_t> transform_buffer(8);  // Tiny buffer.
-
-  iree_tokenizer_encode_state_t* state = nullptr;
-  IREE_ASSERT_OK(iree_tokenizer_encode_state_initialize(
-      tokenizer,
-      iree_make_byte_span(state_storage.data(), state_storage.size()),
-      iree_make_byte_span(transform_buffer.data(), transform_buffer.size()),
-      iree_tokenizer_offset_run_list_empty(),
-      IREE_TOKENIZER_ENCODE_FLAG_AT_INPUT_START, iree_allocator_system(),
-      &state));
-
-  const char* text = "a b c a b c a b c";
-  iree_string_view_t chunk = iree_make_cstring_view(text);
-  std::vector<iree_tokenizer_token_id_t> tokens(64);
-  iree_host_size_t bytes_consumed = 0;
-  iree_host_size_t token_count = 0;
-
-  int iterations = 0;
-  const int max_iterations = 1000;
-  while (chunk.size > 0 && iterations++ < max_iterations) {
-    iree_status_t status = iree_tokenizer_encode_state_feed(
-        state, chunk,
-        iree_tokenizer_make_token_output(tokens.data(), NULL, NULL,
-                                         tokens.size()),
-        &bytes_consumed, &token_count);
-
-    if (iree_status_is_ok(status)) {
-      EXPECT_GT(bytes_consumed, 0u)
-          << "feed() returned OK with bytes_consumed=0 on non-empty input";
-    } else {
-      iree_status_free(status);
-      break;
-    }
-
-    chunk.data += bytes_consumed;
-    chunk.size -= bytes_consumed;
-  }
-
-  EXPECT_LT(iterations, max_iterations)
-      << "Feed loop did not terminate - likely infinite loop bug";
-
-  iree_tokenizer_encode_state_deinitialize(state);
-  iree_tokenizer_free(tokenizer);
+  // With a four-byte window the same stream also needs to drain during feed.
+  IREE_ASSERT_OK_AND_ASSIGN(
+      auto ids, EncodeStreaming(tokenizer.get(), IREE_SV("a b c a b c"),
+                                /*buffer_size=*/8,
+                                /*chunk_size=*/0, /*output_capacity=*/1));
+  EXPECT_THAT(ids, ::testing::ElementsAre(0, 1, 2, 0, 1, 2));
 }
 
 //===----------------------------------------------------------------------===//
@@ -1057,8 +948,7 @@ TEST_F(TokenizerStreamingTest, LongLetterRunWithoutPunctuation) {
     total_tokens += token_count;
 
     if (bytes_consumed == 0 && remaining.size > 0) {
-      FAIL() << "No progress at byte " << (cjk_text.length() - remaining.size)
-             << " - ring buffer should handle this input size";
+      FAIL() << "No progress at byte " << (cjk_text.length() - remaining.size);
     }
   }
 
@@ -1168,7 +1058,7 @@ TEST_F(TokenizerStreamingTest, LargeCJKTextWithCappedBuffer) {
     total_tokens += token_count;
 
     if (bytes_consumed == 0 && remaining.size > 0) {
-      FAIL() << "Ring buffer stalled at byte "
+      FAIL() << "Encoder stalled at byte "
              << (cjk_text.length() - remaining.size);
     }
   }
@@ -1257,11 +1147,8 @@ TEST_F(TokenizerStreamingTest, ChunkedEncodeWithUTF8BoundarySplits) {
   iree_tokenizer_free(tokenizer);
 }
 
-// Streaming with minimal buffer and varied chunk sizes. This exercises ring
-// buffer position tracking under stress: small ring buffer (256 bytes logical),
-// data-dependent chunk sizes, and invalid UTF-8 byte patterns. The ring buffer
-// must correctly track read_position, segment_position, and write_position
-// invariants even when the model's reclaim mechanism advances positions.
+// Vary the arrival of malformed UTF-8, ordinary text, and whitespace so
+// partial segments land at different positions as the window advances.
 TEST_F(TokenizerStreamingTest, SmallBufferDataDependentChunks) {
   ScopedVocabBuilder vocab_builder(256);
   for (int i = 0; i < 256; ++i) {
@@ -1295,7 +1182,6 @@ TEST_F(TokenizerStreamingTest, SmallBufferDataDependentChunks) {
     }
   }
 
-  // Use minimal ring buffer: 256-byte allocation = 128 bytes logical capacity.
   iree_host_size_t state_size = 0;
   IREE_ASSERT_OK(
       iree_tokenizer_encode_state_calculate_size(tokenizer, &state_size));
@@ -1708,577 +1594,134 @@ TEST_F(TokenizerEncodeTest, OffsetsNullDoesNotCrash) {
 }
 
 //===----------------------------------------------------------------------===//
-// Partial Segment Streaming (split=false ring buffer overflow)
+// Segments Larger Than the Initial Transform Buffer
 //===----------------------------------------------------------------------===//
 
-// Helper: streaming encode with explicit transform buffer size.
-// Uses the streaming API directly so we control the ring buffer capacity.
-// The logical capacity is buffer_size/2 (double-buffer mode).
-iree::StatusOr<std::vector<iree_tokenizer_token_id_t>> EncodeWithBufferSize(
-    iree_tokenizer_t* tokenizer, const std::string& text,
-    iree_host_size_t buffer_size) {
-  iree_host_size_t state_size = 0;
-  IREE_RETURN_IF_ERROR(
-      iree_tokenizer_encode_state_calculate_size(tokenizer, &state_size));
-  std::vector<uint8_t> state_storage(state_size);
-  std::vector<uint8_t> transform_buffer(buffer_size);
-
-  iree_tokenizer_encode_state_t* state = nullptr;
-  IREE_RETURN_IF_ERROR(iree_tokenizer_encode_state_initialize(
-      tokenizer,
-      iree_make_byte_span(state_storage.data(), state_storage.size()),
-      iree_make_byte_span(transform_buffer.data(), transform_buffer.size()),
-      iree_tokenizer_offset_run_list_empty(),
-      IREE_TOKENIZER_ENCODE_FLAG_AT_INPUT_START, iree_allocator_system(),
-      &state));
-
-  std::vector<iree_tokenizer_token_id_t> tokens(text.size() * 2 + 64);
-  iree_host_size_t total_tokens = 0;
-  iree_string_view_t remaining = {text.data(), text.size()};
-
-  while (remaining.size > 0) {
-    iree_host_size_t bytes_consumed = 0;
-    iree_host_size_t token_count = 0;
-    iree_status_t status = iree_tokenizer_encode_state_feed(
-        state, remaining,
-        iree_tokenizer_make_token_output(tokens.data() + total_tokens, NULL,
-                                         NULL, tokens.size() - total_tokens),
-        &bytes_consumed, &token_count);
-    if (!iree_status_is_ok(status)) {
-      iree_tokenizer_encode_state_deinitialize(state);
-      return status;
-    }
-    remaining.data += bytes_consumed;
-    remaining.size -= bytes_consumed;
-    total_tokens += token_count;
-    if (bytes_consumed == 0 && remaining.size > 0) {
-      iree_tokenizer_encode_state_deinitialize(state);
-      return iree_make_status(IREE_STATUS_INTERNAL,
-                              "no progress at byte %" PRIhsz,
-                              text.size() - remaining.size);
-    }
-  }
-
-  iree_host_size_t final_tokens = 0;
-  iree_status_t status = iree_tokenizer_encode_state_finalize(
-      state,
-      iree_tokenizer_make_token_output(tokens.data() + total_tokens, NULL, NULL,
-                                       tokens.size() - total_tokens),
-      &final_tokens);
-  if (!iree_status_is_ok(status)) {
-    iree_tokenizer_encode_state_deinitialize(state);
-    return status;
-  }
-  total_tokens += final_tokens;
-
-  iree_tokenizer_encode_state_deinitialize(state);
-  tokens.resize(total_tokens);
-  return tokens;
-}
-
-// Creates a byte-level tokenizer with GPT2 regex pattern.
-// Letter runs match as single segments. No merges, so each byte = one token.
-iree_tokenizer_t* CreateByteLevelGPT2Tokenizer() {
-  // Build vocab: 256 byte-level tokens.
-  ScopedVocabBuilder vb(256);
-  for (int i = 0; i < 256; ++i) {
-    char byte_token[2] = {static_cast<char>(i), '\0'};
-    vb.AddToken(i, byte_token);
-  }
-  ScopedVocab v = vb.Build();
-
-  const char* gpt2_pattern =
-      "'s|'t|'re|'ve|'m|'ll|'d| ?\\p{L}+| ?\\p{N}+| "
-      "?[^\\s\\p{L}\\p{N}]+|\\s+(?!\\S)|\\s+";
-
-  iree_tokenizer_segmenter_t* segmenter = CreateSplitSegmenter(gpt2_pattern);
-  if (!segmenter) {
-    return nullptr;
-  }
-
-  ScopedBuilder builder;
-  iree_tokenizer_builder_set_segmenter(builder.get(), segmenter);
-  iree_tokenizer_builder_set_model(builder.get(), CreateBPEModel(v.get()));
-  iree_tokenizer_builder_set_vocab(builder.get(), v.release());
-
-  return BuildTokenizer(builder.get());
-}
-
-TEST_F(TokenizerPartialSegmentTest, BasicActivation) {
-  // A long letter run exceeds the tiny ring buffer's logical capacity (64B),
-  // forcing the partial segment path to activate. With byte-level vocab and
-  // no merges, output should be one token per byte.
-  iree_tokenizer_t* tokenizer = CreateByteLevelGPT2Tokenizer();
-  ASSERT_NE(tokenizer, nullptr);
-
-  // 200 bytes of ASCII letters, no punctuation = one GPT2 \p{L}+ segment.
-  std::string input(200, 'x');
-
-  // Buffer size 128 = 64 bytes logical. Input (200B) exceeds this.
-  IREE_ASSERT_OK_AND_ASSIGN(auto tokens,
-                            EncodeWithBufferSize(tokenizer, input, 128));
-  ASSERT_EQ(tokens.size(), 200u) << "Expected 200 byte-level tokens";
-  for (size_t i = 0; i < tokens.size(); ++i) {
-    EXPECT_EQ(tokens[i], static_cast<int32_t>('x'))
-        << "Token " << i << " should be byte value of 'x'";
-  }
-
-  iree_tokenizer_free(tokenizer);
-}
-
-TEST_F(TokenizerPartialSegmentTest, MatchesLargeBufferResult) {
-  // The strongest correctness test: streaming with a tiny buffer (partial mode)
-  // must produce identical tokens to one-shot encode with a huge buffer.
-  iree_tokenizer_t* tokenizer = CreateByteLevelGPT2Tokenizer();
-  ASSERT_NE(tokenizer, nullptr);
-
-  // Mixed letters — varied byte values to catch position-dependent bugs.
-  std::string input;
-  for (int i = 0; i < 300; ++i) {
-    input += static_cast<char>('a' + (i % 26));
-  }
-
-  // Large buffer: no partial mode (entire input fits in ring buffer).
-  IREE_ASSERT_OK_AND_ASSIGN(auto large_tokens,
-                            EncodeWithBufferSize(tokenizer, input, 65536));
-  ASSERT_FALSE(large_tokens.empty());
-
-  // Tiny buffer: forces partial mode (many reclaim cycles).
-  IREE_ASSERT_OK_AND_ASSIGN(auto small_tokens,
-                            EncodeWithBufferSize(tokenizer, input, 128));
-  ASSERT_FALSE(small_tokens.empty());
-
-  ASSERT_EQ(small_tokens.size(), large_tokens.size())
-      << "Partial segment path produced different token count";
-  for (size_t i = 0; i < small_tokens.size(); ++i) {
-    EXPECT_EQ(small_tokens[i], large_tokens[i])
-        << "Token mismatch at index " << i;
-  }
-
-  iree_tokenizer_free(tokenizer);
-}
-
-TEST_F(TokenizerPartialSegmentTest, ShortInputDoesNotActivatePartialMode) {
-  // Input shorter than the ring buffer should NOT enter partial mode.
-  // This tests the chunk->size > 0 guard that prevents false activation.
-  iree_tokenizer_t* tokenizer = CreateByteLevelGPT2Tokenizer();
-  ASSERT_NE(tokenizer, nullptr);
-
-  // 30 bytes, buffer 128 (64B logical). Input fits without overflow.
-  std::string input(30, 'a');
-  IREE_ASSERT_OK_AND_ASSIGN(auto tokens,
-                            EncodeWithBufferSize(tokenizer, input, 128));
-  ASSERT_EQ(tokens.size(), 30u);
-  for (size_t i = 0; i < tokens.size(); ++i) {
-    EXPECT_EQ(tokens[i], static_cast<int32_t>('a'));
-  }
-
-  iree_tokenizer_free(tokenizer);
-}
-
-TEST_F(TokenizerPartialSegmentTest, MultipleFeedCyclesSmallBuffer) {
-  // Exercises many reclaim cycles: 2KB input with 128B buffer requires ~30+
-  // partial-reclaim rounds. Tests that byte position tracking stays consistent
-  // across many reclaim operations.
-  iree_tokenizer_t* tokenizer = CreateByteLevelGPT2Tokenizer();
-  ASSERT_NE(tokenizer, nullptr);
-
-  std::string input;
-  for (int i = 0; i < 2048; ++i) {
-    input += static_cast<char>('A' + (i % 26));
-  }
-
-  IREE_ASSERT_OK_AND_ASSIGN(auto tokens,
-                            EncodeWithBufferSize(tokenizer, input, 128));
-  ASSERT_EQ(tokens.size(), 2048u) << "All 2048 bytes should produce tokens";
-
-  // Verify each token matches the expected byte value.
-  for (size_t i = 0; i < tokens.size(); ++i) {
-    EXPECT_EQ(tokens[i], static_cast<int32_t>('A' + (i % 26)))
-        << "Token mismatch at index " << i;
-  }
-
-  iree_tokenizer_free(tokenizer);
-}
-
-TEST_F(TokenizerPartialSegmentTest, WithBPEMerges) {
-  // Tests that BPE merges fire correctly in the partial segment BYTE_LOOP path.
-  // With merge a+b→ab, the pattern "ababab..." should produce merged tokens
-  // even when processed across partial boundaries.
-  ScopedVocabBuilder vocab_builder;
-  vocab_builder.AddToken(0, "a");
-  vocab_builder.AddToken(1, "b");
-  vocab_builder.AddToken(2, "c");
-  vocab_builder.AddToken(3, "ab");
-  vocab_builder.AddMerge(0, 1);  // a+b → ab (rank 0)
+// The GPT-2 splitter keeps letter runs open until a delimiter or EOF.
+iree::StatusOr<testing::TokenizerPtr> BuildLetterRunTokenizer(
+    ScopedVocabBuilder& vocab_builder) {
   ScopedVocab vocab = vocab_builder.Build();
-
-  const char* gpt2_pattern =
-      "'s|'t|'re|'ve|'m|'ll|'d| ?\\p{L}+| ?\\p{N}+| "
-      "?[^\\s\\p{L}\\p{N}]+|\\s+(?!\\S)|\\s+";
-  iree_tokenizer_segmenter_t* segmenter = CreateSplitSegmenter(gpt2_pattern);
-  ASSERT_NE(segmenter, nullptr);
-
-  ScopedBuilder builder;
-  iree_tokenizer_builder_set_segmenter(builder.get(), segmenter);
-  iree_tokenizer_builder_set_model(
-      builder.get(), CreateBPEModel(vocab.get(), IREE_TOKENIZER_BPE_FLAG_NONE));
-  iree_tokenizer_builder_set_vocab(builder.get(), vocab.release());
-
-  iree_tokenizer_t* tokenizer = BuildTokenizer(builder.get());
-  ASSERT_NE(tokenizer, nullptr);
-
-  // "ababab..." repeated 100 times = 200 bytes, one GPT2 segment.
-  std::string input;
-  for (int i = 0; i < 100; ++i) {
-    input += "ab";
-  }
-  ASSERT_EQ(input.size(), 200u);
-
-  // Large buffer: reference result.
-  IREE_ASSERT_OK_AND_ASSIGN(auto large_tokens,
-                            EncodeWithBufferSize(tokenizer, input, 65536));
-  ASSERT_FALSE(large_tokens.empty());
-  // Each "ab" pair should merge to token 3.
-  EXPECT_EQ(large_tokens.size(), 100u) << "100 'ab' pairs → 100 merged tokens";
-  for (size_t i = 0; i < large_tokens.size(); ++i) {
-    EXPECT_EQ(large_tokens[i], 3) << "Token " << i << " should be 'ab' (3)";
-  }
-
-  // Tiny buffer: partial mode. Must produce identical result.
-  IREE_ASSERT_OK_AND_ASSIGN(auto small_tokens,
-                            EncodeWithBufferSize(tokenizer, input, 128));
-  ASSERT_EQ(small_tokens.size(), large_tokens.size())
-      << "Partial mode produced wrong count with merges";
-  for (size_t i = 0; i < small_tokens.size(); ++i) {
-    EXPECT_EQ(small_tokens[i], large_tokens[i])
-        << "Merge mismatch at index " << i;
-  }
-
-  iree_tokenizer_free(tokenizer);
+  iree_tokenizer_builder_t builder;
+  iree_tokenizer_builder_initialize(iree_allocator_system(), &builder);
+  iree_tokenizer_builder_set_segmenter(
+      &builder,
+      CreateSplitSegmenter("'s|'t|'re|'ve|'m|'ll|'d| ?\\p{L}+| ?\\p{N}+| "
+                           "?[^\\s\\p{L}\\p{N}]+|\\s+(?!\\S)|\\s+"));
+  iree_tokenizer_builder_set_model(&builder, CreateBPEModel(vocab.get()));
+  iree_tokenizer_builder_set_vocab(&builder, vocab.release());
+  return testing::BuildTokenizerOr(&builder);
 }
 
-TEST_F(TokenizerPartialSegmentTest, WithChainedMerges) {
-  // Tests multi-level merges in partial mode: a+b→ab, ab+c→abc.
-  // A string of "abcabc..." should produce "abc" tokens even when partial
-  // boundaries split across merge constituents.
-  ScopedVocabBuilder vocab_builder;
-  vocab_builder.AddToken(0, "a");
-  vocab_builder.AddToken(1, "b");
-  vocab_builder.AddToken(2, "c");
-  vocab_builder.AddToken(3, "ab");
-  vocab_builder.AddToken(4, "abc");
-  vocab_builder.AddMerge(0, 1);  // a+b → ab (rank 0)
-  vocab_builder.AddMerge(3, 2);  // ab+c → abc (rank 1)
-  ScopedVocab vocab = vocab_builder.Build();
-
-  const char* gpt2_pattern =
-      "'s|'t|'re|'ve|'m|'ll|'d| ?\\p{L}+| ?\\p{N}+| "
-      "?[^\\s\\p{L}\\p{N}]+|\\s+(?!\\S)|\\s+";
-  iree_tokenizer_segmenter_t* segmenter = CreateSplitSegmenter(gpt2_pattern);
-  ASSERT_NE(segmenter, nullptr);
-
-  ScopedBuilder builder;
-  iree_tokenizer_builder_set_segmenter(builder.get(), segmenter);
-  iree_tokenizer_builder_set_model(
-      builder.get(), CreateBPEModel(vocab.get(), IREE_TOKENIZER_BPE_FLAG_NONE));
-  iree_tokenizer_builder_set_vocab(builder.get(), vocab.release());
-
-  iree_tokenizer_t* tokenizer = BuildTokenizer(builder.get());
-  ASSERT_NE(tokenizer, nullptr);
-
-  // "abcabcabc..." repeated 80 times = 240 bytes, one segment.
-  std::string input;
-  for (int i = 0; i < 80; ++i) {
-    input += "abc";
+TEST(TokenizerTransformTest, WordsAtAndBeyondInitialCapacity) {
+  ScopedVocabBuilder builder;
+  for (char byte : std::string("abc. ")) {
+    const char spelling[] = {byte, '\0'};
+    builder.AddToken(byte, spelling);
   }
-  ASSERT_EQ(input.size(), 240u);
+  IREE_ASSERT_OK_AND_ASSIGN(auto tokenizer, BuildLetterRunTokenizer(builder));
 
-  // Reference: large buffer.
-  IREE_ASSERT_OK_AND_ASSIGN(auto large_tokens,
-                            EncodeWithBufferSize(tokenizer, input, 65536));
-  EXPECT_EQ(large_tokens.size(), 80u) << "80 'abc' groups → 80 merged tokens";
-
-  // Partial mode: tiny buffer.
-  IREE_ASSERT_OK_AND_ASSIGN(auto small_tokens,
-                            EncodeWithBufferSize(tokenizer, input, 128));
-  ASSERT_EQ(small_tokens.size(), large_tokens.size())
-      << "Chained merges should match across partial boundaries";
-  for (size_t i = 0; i < small_tokens.size(); ++i) {
-    EXPECT_EQ(small_tokens[i], large_tokens[i])
-        << "Chained merge mismatch at index " << i;
-  }
-
-  iree_tokenizer_free(tokenizer);
-}
-
-TEST_F(TokenizerPartialSegmentTest, OutputBufferExhaustion) {
-  // Tests behavior when the output token buffer fills mid-streaming.
-  // With a capacity of only 10 tokens, the encode must still make progress
-  // by reclaiming ring buffer bytes on each call.
-  iree_tokenizer_t* tokenizer = CreateByteLevelGPT2Tokenizer();
-  ASSERT_NE(tokenizer, nullptr);
-
-  // 200 bytes, buffer 128 (forces partial), output capacity 10.
-  std::string input(200, 'z');
-
-  iree_host_size_t state_size = 0;
-  IREE_ASSERT_OK(
-      iree_tokenizer_encode_state_calculate_size(tokenizer, &state_size));
-  std::vector<uint8_t> state_storage(state_size);
-  std::vector<uint8_t> transform_buffer(128);
-
-  iree_tokenizer_encode_state_t* state = nullptr;
-  IREE_ASSERT_OK(iree_tokenizer_encode_state_initialize(
-      tokenizer,
-      iree_make_byte_span(state_storage.data(), state_storage.size()),
-      iree_make_byte_span(transform_buffer.data(), transform_buffer.size()),
-      iree_tokenizer_offset_run_list_empty(),
-      IREE_TOKENIZER_ENCODE_FLAG_AT_INPUT_START, iree_allocator_system(),
-      &state));
-
-  std::vector<iree_tokenizer_token_id_t> all_tokens;
-  iree_tokenizer_token_id_t batch[10];
-  iree_string_view_t remaining = {input.data(), input.size()};
-
-  int iterations = 0;
-  while (remaining.size > 0 && iterations++ < 1000) {
-    iree_host_size_t bytes_consumed = 0;
-    iree_host_size_t token_count = 0;
-    IREE_ASSERT_OK(iree_tokenizer_encode_state_feed(
-        state, remaining,
-        iree_tokenizer_make_token_output(batch, NULL, NULL, 10),
-        &bytes_consumed, &token_count));
-    for (iree_host_size_t i = 0; i < token_count; ++i) {
-      all_tokens.push_back(batch[i]);
+  // Fill just under, exactly, and just over the 16-byte logical capacity.
+  // The last word requires several growths. No merges can hide a lost byte.
+  for (size_t length : {15, 16, 17, 2048}) {
+    SCOPED_TRACE(length);
+    std::string text;
+    for (size_t i = 0; i < length; ++i) {
+      text += "abc"[i % 3];
     }
-    remaining.data += bytes_consumed;
-    remaining.size -= bytes_consumed;
-    if (bytes_consumed == 0 && token_count == 0 && remaining.size > 0) {
-      FAIL() << "No progress at byte " << (input.size() - remaining.size);
-    }
-  }
-  ASSERT_LT(iterations, 1000) << "Feed loop should terminate";
-
-  // Finalize with small capacity too. Each call that fills the buffer returns
-  // RESOURCE_EXHAUSTED if more tokens are pending.
-  int finalize_iterations = 0;
-  while (finalize_iterations++ < 100) {
-    iree_host_size_t token_count = 0;
-    iree_status_t status = iree_tokenizer_encode_state_finalize(
-        state, iree_tokenizer_make_token_output(batch, NULL, NULL, 10),
-        &token_count);
-    for (iree_host_size_t i = 0; i < token_count; ++i) {
-      all_tokens.push_back(batch[i]);
-    }
-    if (iree_status_is_resource_exhausted(status)) {
-      iree_status_free(status);
-      continue;  // More pending — keep draining.
-    }
-    IREE_ASSERT_OK(status);
-    if (token_count == 0 && !iree_tokenizer_encode_state_has_pending(state)) {
-      break;
-    }
-  }
-
-  EXPECT_EQ(all_tokens.size(), 200u)
-      << "All bytes should eventually produce tokens";
-
-  iree_tokenizer_encode_state_deinitialize(state);
-  iree_tokenizer_free(tokenizer);
-}
-
-TEST_F(TokenizerPartialSegmentTest, VaryingBufferSizesProduceSameResult) {
-  // Tests multiple buffer sizes (powers of two) all produce identical output.
-  // This catches off-by-one errors in ring buffer wrap handling.
-  iree_tokenizer_t* tokenizer = CreateByteLevelGPT2Tokenizer();
-  ASSERT_NE(tokenizer, nullptr);
-
-  std::string input;
-  for (int i = 0; i < 500; ++i) {
-    input += static_cast<char>('a' + (i % 26));
-  }
-
-  // Reference: large buffer (no partial mode).
-  IREE_ASSERT_OK_AND_ASSIGN(auto reference,
-                            EncodeWithBufferSize(tokenizer, input, 65536));
-  ASSERT_EQ(reference.size(), 500u);
-
-  // Test with progressively smaller buffers.
-  iree_host_size_t buffer_sizes[] = {4096, 2048, 1024, 512, 256, 128, 64, 32};
-  for (iree_host_size_t buffer_size : buffer_sizes) {
     IREE_ASSERT_OK_AND_ASSIGN(
-        auto result, EncodeWithBufferSize(tokenizer, input, buffer_size));
-    ASSERT_EQ(result.size(), reference.size())
-        << "Buffer size " << buffer_size << " produced wrong token count";
-    for (size_t i = 0; i < result.size(); ++i) {
-      EXPECT_EQ(result[i], reference[i])
-          << "Mismatch at token " << i << " with buffer_size=" << buffer_size;
-    }
+        auto ids,
+        EncodeStreaming(tokenizer.get(),
+                        iree_make_string_view(text.data(), text.size()),
+                        /*buffer_size=*/32));
+    EXPECT_EQ(ids, std::vector<int32_t>(text.begin(), text.end()));
   }
 
-  iree_tokenizer_free(tokenizer);
+  // Release complete segments while retaining the start of the next word.
+  // Advance each end of the stream by just one byte or ID at a time.
+  auto text = IREE_SV("ab. cabab. abc. caba. abcabcabc. b. ca");
+  IREE_ASSERT_OK_AND_ASSIGN(
+      auto ids, EncodeStreaming(tokenizer.get(), text, /*buffer_size=*/8,
+                                /*chunk_size=*/1, /*output_capacity=*/1));
+  EXPECT_EQ(ids, std::vector<int32_t>(text.data, text.data + text.size));
 }
 
-TEST_F(TokenizerPartialSegmentTest, MixedLettersAndPunctuation) {
-  // Input with mixed segments: some trigger partial mode (long letter runs),
-  // others are short enough to process normally. Tests transition between
-  // partial and normal modes within one encode operation.
-  iree_tokenizer_t* tokenizer = CreateByteLevelGPT2Tokenizer();
-  ASSERT_NE(tokenizer, nullptr);
+TEST(TokenizerTransformTest, MergePrioritiesSurviveGrowthAndShortBatches) {
+  ScopedVocabBuilder builder;
+  builder.AddToken(0, "a");
+  builder.AddToken(1, "b");
+  builder.AddToken(2, "c");
+  builder.AddToken(3, "d");
+  builder.AddToken(4, "ab");
+  builder.AddToken(5, "cd");
+  builder.AddToken(6, "abc");
+  builder.AddToken(7, "abcd");
+  builder.AddMerge(0, 1);  // ab
+  builder.AddMerge(2, 3);  // cd takes priority over ab + c
+  builder.AddMerge(4, 2);  // abc
+  builder.AddMerge(4, 5);  // abcd
+  IREE_ASSERT_OK_AND_ASSIGN(auto tokenizer, BuildLetterRunTokenizer(builder));
 
-  // Pattern: 100 letters, then punctuation, then 100 letters, etc.
-  // With buffer 128 (64B logical), the 100-letter runs trigger partial mode.
-  // The punctuation creates segment boundaries, returning to normal mode.
-  std::string input;
-  for (int group = 0; group < 5; ++group) {
-    for (int i = 0; i < 100; ++i) {
-      input += static_cast<char>('a' + (i % 26));
+  // Both words outgrow the transform buffer. The larger one also exceeds
+  // BPE's maximum 4095-byte backtracking span and uses explicit symbols.
+  for (size_t repeats : {3, 456}) {
+    SCOPED_TRACE(repeats);
+    std::string text;
+    std::vector<int32_t> expected;
+    for (size_t i = 0; i < repeats; ++i) {
+      text += "ababcabcd";
+      expected.insert(expected.end(), {4, 6, 7});
     }
-    input += ". ";  // Punctuation forces new segments.
+    IREE_ASSERT_OK_AND_ASSIGN(
+        auto ids,
+        EncodeStreaming(
+            tokenizer.get(), iree_make_string_view(text.data(), text.size()),
+            /*buffer_size=*/16, /*chunk_size=*/7, /*output_capacity=*/2));
+    EXPECT_EQ(ids, expected);
   }
-
-  IREE_ASSERT_OK_AND_ASSIGN(auto reference,
-                            EncodeWithBufferSize(tokenizer, input, 65536));
-  ASSERT_FALSE(reference.empty());
-
-  IREE_ASSERT_OK_AND_ASSIGN(auto result,
-                            EncodeWithBufferSize(tokenizer, input, 128));
-  ASSERT_EQ(result.size(), reference.size())
-      << "Mixed input: partial/normal transition mismatch";
-  for (size_t i = 0; i < result.size(); ++i) {
-    EXPECT_EQ(result[i], reference[i]) << "Token mismatch at index " << i;
-  }
-
-  iree_tokenizer_free(tokenizer);
 }
 
-TEST_F(TokenizerPartialSegmentTest, SingleByteChunkedFeed) {
-  // Extreme: feed input one byte at a time with a tiny buffer.
-  // Tests that partial mode handles interleaved feed/reclaim correctly
-  // when each feed call provides minimal data.
-  iree_tokenizer_t* tokenizer = CreateByteLevelGPT2Tokenizer();
-  ASSERT_NE(tokenizer, nullptr);
-
-  std::string input(100, 'm');
-
-  iree_host_size_t state_size = 0;
-  IREE_ASSERT_OK(
-      iree_tokenizer_encode_state_calculate_size(tokenizer, &state_size));
-  std::vector<uint8_t> state_storage(state_size);
-  std::vector<uint8_t> transform_buffer(64);  // 32B logical capacity.
-
-  iree_tokenizer_encode_state_t* state = nullptr;
-  IREE_ASSERT_OK(iree_tokenizer_encode_state_initialize(
-      tokenizer,
-      iree_make_byte_span(state_storage.data(), state_storage.size()),
-      iree_make_byte_span(transform_buffer.data(), transform_buffer.size()),
-      iree_tokenizer_offset_run_list_empty(),
-      IREE_TOKENIZER_ENCODE_FLAG_AT_INPUT_START, iree_allocator_system(),
-      &state));
-
-  std::vector<iree_tokenizer_token_id_t> tokens(200);
-  iree_host_size_t total_tokens = 0;
-
-  // Feed one byte at a time.
-  for (size_t byte_index = 0; byte_index < input.size(); ++byte_index) {
-    iree_string_view_t one_byte = {input.data() + byte_index, 1};
-    iree_host_size_t bytes_consumed = 0;
-    iree_host_size_t token_count = 0;
-
-    int retries = 0;
-    while (retries++ < 100) {
-      IREE_ASSERT_OK(iree_tokenizer_encode_state_feed(
-          state, one_byte,
-          iree_tokenizer_make_token_output(tokens.data() + total_tokens, NULL,
-                                           NULL, tokens.size() - total_tokens),
-          &bytes_consumed, &token_count));
-      total_tokens += token_count;
-      if (bytes_consumed > 0) {
-        break;
-      }
-      // If bytes_consumed == 0, output buffer was needed for reclaim.
-      // Retry until the byte is consumed.
-      if (token_count == 0) {
-        break;
-      }
-    }
-    ASSERT_GT(bytes_consumed, 0u)
-        << "Failed to consume byte " << byte_index << " after retries";
-  }
-
-  // Finalize.
-  iree_host_size_t final_tokens = 0;
-  IREE_ASSERT_OK(iree_tokenizer_encode_state_finalize(
-      state,
-      iree_tokenizer_make_token_output(tokens.data() + total_tokens, NULL, NULL,
-                                       tokens.size() - total_tokens),
-      &final_tokens));
-  total_tokens += final_tokens;
-
-  EXPECT_EQ(total_tokens, 100u) << "Each byte should produce one token";
-
-  iree_tokenizer_encode_state_deinitialize(state);
-  iree_tokenizer_free(tokenizer);
-}
-
-TEST_F(TokenizerPartialSegmentTest, LargeInputWithMergesMatchesOneShot) {
-  // 10KB input with BPE merges, comparing tiny-buffer streaming to one-shot.
-  // This is the "all-spaces" scenario equivalent: pathological input that
-  // creates one giant segment with merge-heavy content.
+// The first added token rules out a higher-scoring piece that could
+// otherwise span "hello world" and "!". The same piece can win after the
+// second boundary. Exercise both in a stream with four writable bytes.
+TEST(TokenizerTransformTest, RawTokensCloseAmbiguousUnigramPaths) {
   ScopedVocabBuilder vocab_builder;
-  vocab_builder.AddToken(0, "a");
-  vocab_builder.AddToken(1, "b");
-  vocab_builder.AddToken(2, "c");
-  vocab_builder.AddToken(3, "d");
-  vocab_builder.AddToken(4, "ab");
-  vocab_builder.AddToken(5, "cd");
-  vocab_builder.AddToken(6, "abcd");
-  vocab_builder.AddMerge(0, 1);  // a+b → ab (rank 0)
-  vocab_builder.AddMerge(2, 3);  // c+d → cd (rank 1)
-  vocab_builder.AddMerge(4, 5);  // ab+cd → abcd (rank 2)
+  vocab_builder.AddToken(0, "<unk>");
+  vocab_builder.AddTokenWithScore(1, "hello", -1.0f);
+  vocab_builder.AddTokenWithScore(2, " ", -1.0f);
+  vocab_builder.AddTokenWithScore(3, "world", -1.0f);
+  vocab_builder.AddTokenWithScore(4, "!", -1.0f);
+  vocab_builder.AddTokenWithScore(5, "hello world!", -1.0f);
+  vocab_builder.AddToken(6, "</s>");
+  vocab_builder.SetSpecialToken(IREE_TOKENIZER_SPECIAL_TOKEN_UNK, 0);
   ScopedVocab vocab = vocab_builder.Build();
 
-  const char* gpt2_pattern =
-      "'s|'t|'re|'ve|'m|'ll|'d| ?\\p{L}+| ?\\p{N}+| "
-      "?[^\\s\\p{L}\\p{N}]+|\\s+(?!\\S)|\\s+";
-  iree_tokenizer_segmenter_t* segmenter = CreateSplitSegmenter(gpt2_pattern);
-  ASSERT_NE(segmenter, nullptr);
+  iree_tokenizer_special_tokens_builder_t st_builder;
+  iree_tokenizer_special_tokens_builder_initialize(iree_allocator_system(),
+                                                   &st_builder);
+  IREE_ASSERT_OK(iree_tokenizer_special_tokens_builder_add(
+      &st_builder, IREE_SV("</s>"), 6, IREE_TOKENIZER_SPECIAL_TOKEN_FLAG_NONE));
+  iree_tokenizer_special_tokens_t special_tokens;
+  IREE_ASSERT_OK(iree_tokenizer_special_tokens_builder_build(
+      &st_builder, iree_allocator_system(), &special_tokens));
+  iree_tokenizer_special_tokens_builder_deinitialize(&st_builder);
 
+  iree_tokenizer_model_t* unigram = nullptr;
+  IREE_ASSERT_OK(iree_tokenizer_unigram_model_allocate(
+      vocab.get(), /*unk_token_id=*/0, /*unk_score=*/-10.0f,
+      IREE_TOKENIZER_UNIGRAM_FLAG_NONE, iree_allocator_system(), &unigram));
   ScopedBuilder builder;
-  iree_tokenizer_builder_set_segmenter(builder.get(), segmenter);
-  iree_tokenizer_builder_set_model(
-      builder.get(), CreateBPEModel(vocab.get(), IREE_TOKENIZER_BPE_FLAG_NONE));
+  iree_tokenizer_builder_set_model(builder.get(), unigram);
+  iree_tokenizer_builder_set_special_tokens(builder.get(), &special_tokens);
   iree_tokenizer_builder_set_vocab(builder.get(), vocab.release());
+  IREE_ASSERT_OK_AND_ASSIGN(auto tokenizer,
+                            testing::BuildTokenizerOr(builder.get()));
 
-  iree_tokenizer_t* tokenizer = BuildTokenizer(builder.get());
-  ASSERT_NE(tokenizer, nullptr);
-
-  // "abcdabcd..." repeated 2500 times = 10KB, all one segment.
-  std::string input;
-  for (int i = 0; i < 2500; ++i) {
-    input += "abcd";
-  }
-  ASSERT_EQ(input.size(), 10000u);
-
-  // One-shot with large buffer.
-  IREE_ASSERT_OK_AND_ASSIGN(auto reference,
-                            EncodeWithBufferSize(tokenizer, input, 65536));
-  ASSERT_FALSE(reference.empty());
-  // Each "abcd" merges fully: a+b=ab, c+d=cd, ab+cd=abcd.
-  EXPECT_EQ(reference.size(), 2500u) << "2500 'abcd' groups → 2500 tokens";
-
-  // Streaming with tiny buffer (forces many partial cycles).
-  IREE_ASSERT_OK_AND_ASSIGN(auto result,
-                            EncodeWithBufferSize(tokenizer, input, 256));
-  ASSERT_EQ(result.size(), reference.size())
-      << "10KB input with merges: partial mode mismatch";
-  for (size_t i = 0; i < result.size(); ++i) {
-    EXPECT_EQ(result[i], reference[i])
-        << "10KB merge test: mismatch at token " << i;
-  }
-
-  iree_tokenizer_free(tokenizer);
+  IREE_ASSERT_OK_AND_ASSIGN(
+      auto ids, EncodeStreaming(tokenizer.get(),
+                                IREE_SV("hello world</s>!</s>hello world!"),
+                                /*buffer_size=*/8, /*chunk_size=*/3,
+                                /*output_capacity=*/1));
+  EXPECT_THAT(ids, ::testing::ElementsAre(1, 2, 3, 6, 4, 6, 5));
 }
 
 //===----------------------------------------------------------------------===//
@@ -2793,79 +2236,26 @@ TEST_F(TokenizerSplitTrailingTextTest, SequencePartialMatchFirstChild) {
   iree_tokenizer_free(tokenizer);
 }
 
-// Streaming state API with narrow-match pattern: verifies the encoder's ring
-// buffer correctly handles reduced consumed across multiple feed() calls.
-// A large input with no matches exercises the complete path: process returns
-// consumed=0, feed returns bytes_consumed=0, finalize handles everything.
-TEST_F(TokenizerSplitTrailingTextTest, StreamingNoMatchLargeInput) {
-  ScopedVocabBuilder vocab_builder(256);
-  for (int i = 0; i < 256; ++i) {
-    char byte_token[2] = {static_cast<char>(i), '\0'};
-    vocab_builder.AddToken(i, byte_token);
-  }
+// No delimiter matches across the feeds. EOF must close the retained span
+// even after it outgrows the initial transform buffer.
+TEST_F(TokenizerSplitTrailingTextTest, StreamingNoMatchAcrossGrowth) {
+  ScopedVocabBuilder vocab_builder;
+  vocab_builder.AddToken(0, "x");
+  vocab_builder.AddToken(1, "y");
   ScopedVocab vocab = vocab_builder.Build();
-
-  // Digit-only pattern on a large text input.
-  iree_tokenizer_segmenter_t* segmenter = CreateSplitSegmenter("\\d+");
-  ASSERT_NE(segmenter, nullptr);
-
   ScopedBuilder builder;
-  iree_tokenizer_builder_set_segmenter(builder.get(), segmenter);
-  iree_tokenizer_builder_set_model(
-      builder.get(), CreateBPEModel(vocab.get(), IREE_TOKENIZER_BPE_FLAG_NONE));
+  iree_tokenizer_builder_set_segmenter(builder.get(),
+                                       CreateSplitSegmenter("\\d+"));
+  iree_tokenizer_builder_set_model(builder.get(), CreateBPEModel(vocab.get()));
   iree_tokenizer_builder_set_vocab(builder.get(), vocab.release());
+  IREE_ASSERT_OK_AND_ASSIGN(auto tokenizer,
+                            testing::BuildTokenizerOr(builder.get()));
 
-  iree_tokenizer_t* tokenizer = BuildTokenizer(builder.get());
-  ASSERT_NE(tokenizer, nullptr);
-
-  // 200 bytes of text with no digit matches.
-  std::string text(200, 'x');
-
-  iree_host_size_t state_size = 0;
-  IREE_ASSERT_OK(
-      iree_tokenizer_encode_state_calculate_size(tokenizer, &state_size));
-  std::vector<uint8_t> state_storage(state_size);
-  std::vector<uint8_t> transform_buffer(1024);
-
-  iree_tokenizer_encode_state_t* state = nullptr;
-  IREE_ASSERT_OK(iree_tokenizer_encode_state_initialize(
-      tokenizer,
-      iree_make_byte_span(state_storage.data(), state_storage.size()),
-      iree_make_byte_span(transform_buffer.data(), transform_buffer.size()),
-      iree_tokenizer_offset_run_list_empty(),
-      IREE_TOKENIZER_ENCODE_FLAG_AT_INPUT_START, iree_allocator_system(),
-      &state));
-
-  std::vector<iree_tokenizer_token_id_t> tokens(512);
-  iree_host_size_t total_tokens = 0;
-  iree_string_view_t remaining = {text.data(), text.length()};
-
-  // Feed all data.
-  iree_host_size_t bytes_consumed = 0;
-  iree_host_size_t token_count = 0;
-  IREE_ASSERT_OK(iree_tokenizer_encode_state_feed(
-      state, remaining,
-      iree_tokenizer_make_token_output(tokens.data(), NULL, NULL,
-                                       tokens.size()),
-      &bytes_consumed, &token_count));
-  total_tokens += token_count;
-
-  // Finalize to flush remaining.
-  iree_host_size_t finalize_count = 0;
-  IREE_ASSERT_OK(iree_tokenizer_encode_state_finalize(
-      state,
-      iree_tokenizer_make_token_output(tokens.data() + total_tokens, NULL, NULL,
-                                       tokens.size() - total_tokens),
-      &finalize_count));
-  total_tokens += finalize_count;
-
-  // All 200 bytes should produce 200 byte-level tokens.
-  EXPECT_EQ(total_tokens, 200u);
-  EXPECT_EQ(tokens[0], static_cast<iree_tokenizer_token_id_t>('x'));
-  EXPECT_EQ(tokens[199], static_cast<iree_tokenizer_token_id_t>('x'));
-
-  iree_tokenizer_encode_state_deinitialize(state);
-  iree_tokenizer_free(tokenizer);
+  IREE_ASSERT_OK_AND_ASSIGN(auto ids,
+                            EncodeStreaming(tokenizer.get(), IREE_SV("xyyxxyx"),
+                                            /*buffer_size=*/8, /*chunk_size=*/2,
+                                            /*output_capacity=*/3));
+  EXPECT_THAT(ids, ::testing::ElementsAre(0, 1, 1, 0, 0, 1, 0));
 }
 
 //===----------------------------------------------------------------------===//
@@ -2874,365 +2264,85 @@ TEST_F(TokenizerSplitTrailingTextTest, StreamingNoMatchLargeInput) {
 
 class TokenizerSpecialTokenStreamingTest : public ::testing::Test {};
 
-// Tests that partial special token matches are correctly drained when the
-// match ultimately fails. When draining, each byte must be emitted in order
-// (not the first byte repeated).
-//
-// Example: input "<|xyz" starts matching "<|endoftext|>" for 2 bytes ("<|"),
-// then fails at 'x'. The drain logic must emit '<' then '|' (the actual
-// matched bytes), not '<' then '<' (first byte repeated).
-TEST_F(TokenizerSpecialTokenStreamingTest, PartialMatchDrainsCorrectBytes) {
-  // Create character-level vocab so we can verify exact token output.
-  ScopedVocabBuilder vocab_builder(256);
-  for (int i = 0; i < 128; ++i) {
-    char byte_token[2] = {static_cast<char>(i), '\0'};
-    vocab_builder.AddToken(i, byte_token);
-  }
-  // Add special token with high ID.
-  vocab_builder.AddToken(50256, "<|endoftext|>");
+// Rejecting an incomplete spelling must replay every retained byte exactly
+// once, including when EOF resolves the match and the text has to grow.
+TEST_F(TokenizerSpecialTokenStreamingTest, RejectedPrefixSurvivesGrowth) {
+  const std::string spelling = "ab" + std::string(96, 'c') + "bd";
+  ScopedVocabBuilder vocab_builder(5);
+  vocab_builder.AddToken(0, "a");
+  vocab_builder.AddToken(1, "b");
+  vocab_builder.AddToken(2, "c");
+  vocab_builder.AddToken(3, "d");
+  vocab_builder.AddToken(4, spelling.c_str());
   ScopedVocab vocab = vocab_builder.Build();
 
-  // Build special tokens collection.
-  iree_tokenizer_special_tokens_builder_t st_builder;
+  iree_tokenizer_special_tokens_builder_t token_builder;
   iree_tokenizer_special_tokens_builder_initialize(iree_allocator_system(),
-                                                   &st_builder);
+                                                   &token_builder);
   IREE_ASSERT_OK(iree_tokenizer_special_tokens_builder_add(
-      &st_builder, IREE_SV("<|endoftext|>"), 50256,
-      IREE_TOKENIZER_SPECIAL_TOKEN_FLAG_NONE));
+      &token_builder, iree_make_string_view(spelling.data(), spelling.size()),
+      4, IREE_TOKENIZER_SPECIAL_TOKEN_FLAG_NONE));
   iree_tokenizer_special_tokens_t special_tokens;
   IREE_ASSERT_OK(iree_tokenizer_special_tokens_builder_build(
-      &st_builder, iree_allocator_system(), &special_tokens));
-  iree_tokenizer_special_tokens_builder_deinitialize(&st_builder);
+      &token_builder, iree_allocator_system(), &special_tokens));
+  iree_tokenizer_special_tokens_builder_deinitialize(&token_builder);
 
-  // Build tokenizer with special tokens.
   ScopedBuilder builder;
   iree_tokenizer_builder_set_segmenter(builder.get(),
                                        CreateWhitespaceSegmenter());
-  iree_tokenizer_builder_set_model(
-      builder.get(), CreateBPEModel(vocab.get(), IREE_TOKENIZER_BPE_FLAG_NONE));
+  iree_tokenizer_builder_set_model(builder.get(), CreateBPEModel(vocab.get()));
   iree_tokenizer_builder_set_special_tokens(builder.get(), &special_tokens);
   iree_tokenizer_builder_set_vocab(builder.get(), vocab.release());
+  IREE_ASSERT_OK_AND_ASSIGN(auto tokenizer,
+                            testing::BuildTokenizerOr(builder.get()));
 
-  iree_tokenizer_t* tokenizer = BuildTokenizer(builder.get());
-  ASSERT_NE(tokenizer, nullptr);
+  // Until a miss or EOF, the entire spelling can still match.
+  IREE_ASSERT_OK_AND_ASSIGN(
+      auto accepted,
+      EncodeStreaming(tokenizer.get(),
+                      iree_make_string_view(spelling.data(), spelling.size()),
+                      /*buffer_size=*/8, /*chunk_size=*/1,
+                      /*output_capacity=*/1));
+  EXPECT_THAT(accepted, ::testing::ElementsAre(4));
 
-  // Allocate streaming state.
-  iree_host_size_t state_size = 0;
-  IREE_ASSERT_OK(
-      iree_tokenizer_encode_state_calculate_size(tokenizer, &state_size));
-  std::vector<uint8_t> state_storage(state_size);
-  std::vector<uint8_t> transform_buffer(1024);
-
-  iree_tokenizer_encode_state_t* state = nullptr;
-  IREE_ASSERT_OK(iree_tokenizer_encode_state_initialize(
-      tokenizer,
-      iree_make_byte_span(state_storage.data(), state_storage.size()),
-      iree_make_byte_span(transform_buffer.data(), transform_buffer.size()),
-      iree_tokenizer_offset_run_list_empty(),
-      IREE_TOKENIZER_ENCODE_FLAG_AT_INPUT_START, iree_allocator_system(),
-      &state));
-
-  // Input: "<|xyz" - starts matching "<|endoftext|>" but fails at 'x'.
-  // Expected tokens: '<' (60), '|' (124), 'x' (120), 'y' (121), 'z' (122)
-  // Bug behavior: '<' (60), '<' (60), 'x' (120), 'y' (121), 'z' (122)
-  const char* input = "<|xyz";
-  std::vector<iree_tokenizer_token_id_t> tokens(64);
-  iree_host_size_t total_tokens = 0;
-
-  // Feed byte-by-byte to trigger streaming partial match logic.
-  for (size_t i = 0; i < strlen(input); ++i) {
-    iree_string_view_t chunk = iree_make_string_view(input + i, 1);
-    iree_host_size_t bytes_consumed = 0;
-    iree_host_size_t token_count = 0;
-
-    IREE_ASSERT_OK(iree_tokenizer_encode_state_feed(
-        state, chunk,
-        iree_tokenizer_make_token_output(tokens.data() + total_tokens, NULL,
-                                         NULL, tokens.size() - total_tokens),
-        &bytes_consumed, &token_count));
-    total_tokens += token_count;
-  }
-
-  // Finalize to flush any pending tokens.
-  iree_host_size_t finalize_count = 0;
-  IREE_ASSERT_OK(iree_tokenizer_encode_state_finalize(
-      state,
-      iree_tokenizer_make_token_output(tokens.data() + total_tokens, NULL, NULL,
-                                       tokens.size() - total_tokens),
-      &finalize_count));
-  total_tokens += finalize_count;
-
-  tokens.resize(total_tokens);
-
-  // Verify the correct bytes were drained.
-  // Bug: would produce [60, 60, 120, 121, 122] (first byte '<' repeated)
-  // Fix: should produce [60, 124, 120, 121, 122] (actual bytes '<|xyz')
-  ASSERT_EQ(tokens.size(), 5u) << "Expected 5 tokens for '<|xyz'";
-  EXPECT_EQ(tokens[0], 60) << "First byte should be '<' (60)";
-  EXPECT_EQ(tokens[1], 124) << "Second byte should be '|' (124), not '<' (60)";
-  EXPECT_EQ(tokens[2], 120) << "Third byte should be 'x' (120)";
-  EXPECT_EQ(tokens[3], 121) << "Fourth byte should be 'y' (121)";
-  EXPECT_EQ(tokens[4], 122) << "Fifth byte should be 'z' (122)";
-
-  iree_tokenizer_encode_state_deinitialize(state);
-  iree_tokenizer_free(tokenizer);
-}
-
-// Tests that long special tokens (>64 bytes) work correctly without buffer
-// overflow. Buffers must be 256 bytes to handle max-length special tokens.
-TEST_F(TokenizerSpecialTokenStreamingTest, LongSpecialTokenNoOverflow) {
-  // Create character-level vocab.
-  ScopedVocabBuilder vocab_builder(256);
-  for (int i = 0; i < 128; ++i) {
-    char byte_token[2] = {static_cast<char>(i), '\0'};
-    vocab_builder.AddToken(i, byte_token);
-  }
-
-  // Create a long special token (100 bytes) - well above the old 64-byte limit.
-  std::string long_token = "<|";
-  for (int i = 0; i < 96; ++i) {
-    long_token += 'x';
-  }
-  long_token += "|>";  // Total: 2 + 96 + 2 = 100 bytes
-  ASSERT_EQ(long_token.size(), 100u);
-
-  vocab_builder.AddToken(50256, long_token.c_str());
-  ScopedVocab vocab = vocab_builder.Build();
-
-  // Build special tokens collection with the long token.
-  iree_tokenizer_special_tokens_builder_t st_builder;
-  iree_tokenizer_special_tokens_builder_initialize(iree_allocator_system(),
-                                                   &st_builder);
-  IREE_ASSERT_OK(iree_tokenizer_special_tokens_builder_add(
-      &st_builder, iree_make_string_view(long_token.data(), long_token.size()),
-      50256, IREE_TOKENIZER_SPECIAL_TOKEN_FLAG_NONE));
-  iree_tokenizer_special_tokens_t special_tokens;
-  IREE_ASSERT_OK(iree_tokenizer_special_tokens_builder_build(
-      &st_builder, iree_allocator_system(), &special_tokens));
-  iree_tokenizer_special_tokens_builder_deinitialize(&st_builder);
-
-  // Build tokenizer.
-  ScopedBuilder builder;
-  iree_tokenizer_builder_set_segmenter(builder.get(),
-                                       CreateWhitespaceSegmenter());
-  iree_tokenizer_builder_set_model(
-      builder.get(), CreateBPEModel(vocab.get(), IREE_TOKENIZER_BPE_FLAG_NONE));
-  iree_tokenizer_builder_set_special_tokens(builder.get(), &special_tokens);
-  iree_tokenizer_builder_set_vocab(builder.get(), vocab.release());
-
-  iree_tokenizer_t* tokenizer = BuildTokenizer(builder.get());
-  ASSERT_NE(tokenizer, nullptr);
-
-  // Allocate streaming state.
-  iree_host_size_t state_size = 0;
-  IREE_ASSERT_OK(
-      iree_tokenizer_encode_state_calculate_size(tokenizer, &state_size));
-  std::vector<uint8_t> state_storage(state_size);
-  std::vector<uint8_t> transform_buffer(1024);
-
-  iree_tokenizer_encode_state_t* state = nullptr;
-  IREE_ASSERT_OK(iree_tokenizer_encode_state_initialize(
-      tokenizer,
-      iree_make_byte_span(state_storage.data(), state_storage.size()),
-      iree_make_byte_span(transform_buffer.data(), transform_buffer.size()),
-      iree_tokenizer_offset_run_list_empty(),
-      IREE_TOKENIZER_ENCODE_FLAG_AT_INPUT_START, iree_allocator_system(),
-      &state));
-
-  // Input: long token prefix (98 bytes) + "yz" -> partial match fails.
-  // This exercises the drain path with >64 bytes.
-  std::string input = long_token.substr(0, 98) + "yz";
-  std::vector<iree_tokenizer_token_id_t> tokens(256);
-  iree_host_size_t total_tokens = 0;
-
-  // Feed byte-by-byte.
-  for (size_t i = 0; i < input.size(); ++i) {
-    iree_string_view_t chunk = iree_make_string_view(input.data() + i, 1);
-    iree_host_size_t bytes_consumed = 0;
-    iree_host_size_t token_count = 0;
-
-    IREE_ASSERT_OK(iree_tokenizer_encode_state_feed(
-        state, chunk,
-        iree_tokenizer_make_token_output(tokens.data() + total_tokens, NULL,
-                                         NULL, tokens.size() - total_tokens),
-        &bytes_consumed, &token_count));
-    total_tokens += token_count;
-  }
-
-  // Finalize.
-  iree_host_size_t finalize_count = 0;
-  IREE_ASSERT_OK(iree_tokenizer_encode_state_finalize(
-      state,
-      iree_tokenizer_make_token_output(tokens.data() + total_tokens, NULL, NULL,
-                                       tokens.size() - total_tokens),
-      &finalize_count));
-  total_tokens += finalize_count;
-
-  tokens.resize(total_tokens);
-
-  // The test passes if we don't crash. Also verify we got the right count.
-  // 98 bytes from partial drain + 'y' + 'z' = 100 tokens.
-  EXPECT_EQ(tokens.size(), 100u) << "Expected 100 tokens for 100 input bytes";
-
-  iree_tokenizer_encode_state_deinitialize(state);
-  iree_tokenizer_free(tokenizer);
-}
-
-// Tests that finalize does not silently drop partial-match bytes when ring is
-// full. If finalize can't write partial bytes, it must either return an error
-// OR preserve the state for retry.
-TEST_F(TokenizerSpecialTokenStreamingTest, FinalizeDoesNotSilentlyDropPartial) {
-  // Create character-level vocab.
-  ScopedVocabBuilder vocab_builder(256);
-  for (int i = 0; i < 128; ++i) {
-    char byte_token[2] = {static_cast<char>(i), '\0'};
-    vocab_builder.AddToken(i, byte_token);
-  }
-  vocab_builder.AddToken(50256, "<|endoftext|>");
-  ScopedVocab vocab = vocab_builder.Build();
-
-  // Build special tokens.
-  iree_tokenizer_special_tokens_builder_t st_builder;
-  iree_tokenizer_special_tokens_builder_initialize(iree_allocator_system(),
-                                                   &st_builder);
-  IREE_ASSERT_OK(iree_tokenizer_special_tokens_builder_add(
-      &st_builder, IREE_SV("<|endoftext|>"), 50256,
-      IREE_TOKENIZER_SPECIAL_TOKEN_FLAG_NONE));
-  iree_tokenizer_special_tokens_t special_tokens;
-  IREE_ASSERT_OK(iree_tokenizer_special_tokens_builder_build(
-      &st_builder, iree_allocator_system(), &special_tokens));
-  iree_tokenizer_special_tokens_builder_deinitialize(&st_builder);
-
-  // Build tokenizer.
-  ScopedBuilder builder;
-  iree_tokenizer_builder_set_segmenter(builder.get(),
-                                       CreateWhitespaceSegmenter());
-  iree_tokenizer_builder_set_model(
-      builder.get(), CreateBPEModel(vocab.get(), IREE_TOKENIZER_BPE_FLAG_NONE));
-  iree_tokenizer_builder_set_special_tokens(builder.get(), &special_tokens);
-  iree_tokenizer_builder_set_vocab(builder.get(), vocab.release());
-
-  iree_tokenizer_t* tokenizer = BuildTokenizer(builder.get());
-  ASSERT_NE(tokenizer, nullptr);
-
-  // Use a TINY transform buffer to make ring buffer full quickly.
-  // Minimum is 256 bytes (128 logical capacity).
-  iree_host_size_t state_size = 0;
-  IREE_ASSERT_OK(
-      iree_tokenizer_encode_state_calculate_size(tokenizer, &state_size));
-  std::vector<uint8_t> state_storage(state_size);
-  std::vector<uint8_t> transform_buffer(256);  // Minimal: 128 bytes logical.
-
-  iree_tokenizer_encode_state_t* state = nullptr;
-  IREE_ASSERT_OK(iree_tokenizer_encode_state_initialize(
-      tokenizer,
-      iree_make_byte_span(state_storage.data(), state_storage.size()),
-      iree_make_byte_span(transform_buffer.data(), transform_buffer.size()),
-      iree_tokenizer_offset_run_list_empty(),
-      IREE_TOKENIZER_ENCODE_FLAG_AT_INPUT_START, iree_allocator_system(),
-      &state));
-
-  // Feed input that creates a partial special token match ("<|end").
-  // The partial bytes will need to be written during finalize.
-  const char* partial_input = "<|end";
-  std::vector<iree_tokenizer_token_id_t> tokens(64);
-  iree_host_size_t total_tokens = 0;
-
-  // Feed byte-by-byte to create partial match state.
-  for (size_t i = 0; i < strlen(partial_input); ++i) {
-    iree_string_view_t chunk = iree_make_string_view(partial_input + i, 1);
-    iree_host_size_t bytes_consumed = 0;
-    iree_host_size_t token_count = 0;
-
-    IREE_ASSERT_OK(iree_tokenizer_encode_state_feed(
-        state, chunk,
-        iree_tokenizer_make_token_output(tokens.data() + total_tokens, NULL,
-                                         NULL, tokens.size() - total_tokens),
-        &bytes_consumed, &token_count));
-    total_tokens += token_count;
-  }
-
-  // At this point, has_pending should be true due to partial special token.
-  EXPECT_TRUE(iree_tokenizer_encode_state_has_pending(state))
-      << "Should have pending partial special token match";
-
-  // Call finalize - it must NOT silently drop the partial bytes.
-  // Either it succeeds and produces tokens, or returns an error.
-  iree_host_size_t finalize_count = 0;
-  iree_status_t status = iree_tokenizer_encode_state_finalize(
-      state,
-      iree_tokenizer_make_token_output(tokens.data() + total_tokens, NULL, NULL,
-                                       tokens.size() - total_tokens),
-      &finalize_count);
-
-  if (iree_status_is_ok(status)) {
-    // Success path: finalize wrote the partial bytes as tokens.
-    total_tokens += finalize_count;
-    tokens.resize(total_tokens);
-
-    // Should have 5 tokens for "<|end" -> '<', '|', 'e', 'n', 'd'.
-    EXPECT_EQ(tokens.size(), 5u) << "Expected 5 tokens for '<|end'";
-    if (tokens.size() >= 5) {
-      EXPECT_EQ(tokens[0], 60);   // '<'
-      EXPECT_EQ(tokens[1], 124);  // '|'
-      EXPECT_EQ(tokens[2], 101);  // 'e'
-      EXPECT_EQ(tokens[3], 110);  // 'n'
-      EXPECT_EQ(tokens[4], 100);  // 'd'
+  // A miss after two bytes, a miss after 98 bytes, and EOF after five.
+  // Each rejected word outgrows the four bytes of initial writable space.
+  const std::string inputs[] = {"abdcb", spelling.substr(0, 98) + "dc",
+                                "abccc"};
+  for (const auto& input : inputs) {
+    SCOPED_TRACE(input);
+    IREE_ASSERT_OK_AND_ASSIGN(
+        auto ids,
+        EncodeStreaming(
+            tokenizer.get(), iree_make_string_view(input.data(), input.size()),
+            /*buffer_size=*/8, /*chunk_size=*/1, /*output_capacity=*/1));
+    ASSERT_EQ(ids.size(), input.size());
+    for (size_t i = 0; i < ids.size(); ++i) {
+      EXPECT_EQ(ids[i], input[i] - 'a') << "byte " << i;
     }
-  } else {
-    // Error path: finalize returned RESOURCE_EXHAUSTED because ring was full.
-    // This is acceptable - it's NOT a silent failure.
-    IREE_EXPECT_STATUS_IS(IREE_STATUS_RESOURCE_EXHAUSTED, status);
-
-    // State should still have pending (partial not dropped).
-    EXPECT_TRUE(iree_tokenizer_encode_state_has_pending(state))
-        << "Partial should be preserved on error";
   }
-
-  iree_tokenizer_encode_state_deinitialize(state);
-  iree_tokenizer_free(tokenizer);
 }
 
-// Regression test for a deferred pre-norm special token that causes an infinite
-// loop when the pump enters partial-segment mode.
-//
-// The bug: after a force-complete of ring content (triggered by a pending
-// special token), state_reclaim() returns 0 because the model resets to
-// SEGMENT_START on non-partial completion. The old code required
-// read_position >= write_position to clear partial mode and advance positions,
-// but since reclaim never advanced read_position, this condition was always
-// false — creating an infinite loop re-encoding the same bytes.
-//
-// This test reproduces the real-world trigger: a Replace normalizer that
-// expands " " → "▁" (1 byte → 3 bytes). With a Split segmenter on space
-// (MergedWithPrevious), each word+space is a small segment, but the normalizer
-// expansion means N bytes of input produce up to 3N bytes of normalized output.
-// When enough text with spaces precedes a special token, the normalized output
-// overflows the ring buffer's logical capacity, forcing partial-segment mode.
-// The pending special token then triggers force_complete, exposing the bug.
-//
-// With a 128-byte ring (64-byte logical capacity), ~40 bytes of space-heavy
-// input normalizes to >64 bytes, reliably triggering the overflow.
+// Replacing spaces with ▁ both expands the input and removes the only
+// delimiter. The raw added token closes the resulting indivisible segment.
+// Its bytes must retire exactly once before the added token is emitted.
 TEST_F(TokenizerSpecialTokenStreamingTest,
        DeferredSpecialTokenDoesNotReplayForcedCompleteSegment) {
-  // ▁ (U+2581) = 0xE2 0x96 0x81 (3 bytes in UTF-8).
   static const char kMetaspace[] = "\xE2\x96\x81";
 
-  ScopedVocabBuilder vocab_builder(257);
-  for (int i = 0; i < 256; ++i) {
-    char byte_token[2] = {static_cast<char>(i), '\0'};
-    vocab_builder.AddToken(i, byte_token);
-  }
-  // Add ▁ as a token so the BPE model can encode normalized spaces.
-  vocab_builder.AddToken(256, kMetaspace);
-  vocab_builder.AddToken(50256, "<|tool>");
+  ScopedVocabBuilder vocab_builder(5);
+  vocab_builder.AddToken(0, "a");
+  vocab_builder.AddToken(1, "b");
+  vocab_builder.AddToken(2, "d");
+  vocab_builder.AddToken(3, kMetaspace);
+  vocab_builder.AddToken(4, "<|tool>");
   ScopedVocab vocab = vocab_builder.Build();
 
   iree_tokenizer_special_tokens_builder_t st_builder;
   iree_tokenizer_special_tokens_builder_initialize(iree_allocator_system(),
                                                    &st_builder);
   IREE_ASSERT_OK(iree_tokenizer_special_tokens_builder_add(
-      &st_builder, IREE_SV("<|tool>"), 50256,
+      &st_builder, IREE_SV("<|tool>"), 4,
       IREE_TOKENIZER_SPECIAL_TOKEN_FLAG_NONE));
   iree_tokenizer_special_tokens_t special_tokens;
   IREE_ASSERT_OK(iree_tokenizer_special_tokens_builder_build(
@@ -3260,34 +2370,13 @@ TEST_F(TokenizerSpecialTokenStreamingTest,
   iree_tokenizer_t* tokenizer = BuildTokenizer(builder.get());
   ASSERT_NE(tokenizer, nullptr);
 
-  // Normal text with many spaces. Each space expands from 1→3 bytes after
-  // normalization. With a 128-byte ring (64-byte logical capacity), even this
-  // short text overflows the ring due to normalizer expansion, forcing
-  // partial-segment mode. The special token then triggers force_complete.
-  std::string input =
-      "A knight of powder-horn and shot "
-      "Once fill'd his bag as I would not "
-      "Unless the feelings of my breast "
-      "By poverty were sorely press'd "
-      "With birds and squirrels for the spits "
-      "Of certain gormandizing cits "
-      "With merry heart the fellow went ";
-  input += "<|tool>d";
-
-  IREE_ASSERT_OK_AND_ASSIGN(auto large_tokens,
-                            EncodeWithBufferSize(tokenizer, input, 1024));
-  IREE_ASSERT_OK_AND_ASSIGN(auto small_tokens,
-                            EncodeWithBufferSize(tokenizer, input, 256));
-
-  EXPECT_EQ(small_tokens, large_tokens)
-      << "Small-buffer streaming must match large-buffer streaming when a "
-         "deferred special token follows text with normalizer expansion";
-
-  // Verify the special token and trailing byte are present at the end.
-  ASSERT_GE(small_tokens.size(), 2u);
-  EXPECT_EQ(small_tokens[small_tokens.size() - 2], 50256u);
-  EXPECT_EQ(small_tokens[small_tokens.size() - 1],
-            static_cast<iree_tokenizer_token_id_t>('d'));
+  // "a b " expands to eight bytes. Exercise growth and an exact fit.
+  for (size_t allocation : {8, 16}) {
+    IREE_ASSERT_OK_AND_ASSIGN(
+        auto tokens,
+        EncodeStreaming(tokenizer, IREE_SV("a b <|tool>d"), allocation, 0, 1));
+    EXPECT_THAT(tokens, ::testing::ElementsAre(0, 3, 1, 3, 4, 2));
+  }
 
   iree_tokenizer_special_tokens_deinitialize(&special_tokens);
   iree_tokenizer_free(tokenizer);
@@ -3749,9 +2838,8 @@ TEST_F(TokenizerNFCNormalizerSpecialTokenTest,
   EXPECT_EQ(bytes_consumed, 3u);
 
   // Feed 2: [MASK] special token.
-  // Ring buffer is empty (NFC hasn't flushed). pipeline_has_content should
-  // detect the normalizer's pending data, but the bug causes it to miss this
-  // and emit [MASK] before é.
+  // Even with no transformed text yet, NFC still holds the sequence
+  // that must emit é before [MASK].
   IREE_ASSERT_OK(iree_tokenizer_encode_state_feed(
       state, IREE_SV("[MASK]"),
       iree_tokenizer_make_token_output(tokens.data() + total_tokens, NULL, NULL,
@@ -3779,10 +2867,8 @@ TEST_F(TokenizerNFCNormalizerSpecialTokenTest,
   iree_tokenizer_free(tokenizer);
 }
 
-// When text precedes a combining sequence + special token (in streaming mode),
-// the ring buffer has content from earlier starters (correctly deferring the
-// special token). But when the ring drains, the deferred emission check must
-// also wait for the normalizer's pending data to flush.
+// Earlier starters are already in the transform buffer when the special token
+// arrives. Draining those bytes must also flush the last combining sequence.
 TEST_F(TokenizerNFCNormalizerSpecialTokenTest,
        StreamingNFCPendingDataWithPrecedingTextBeforeSpecialToken) {
   ScopedVocabBuilder vocab_builder(256);
@@ -3838,7 +2924,7 @@ TEST_F(TokenizerNFCNormalizerSpecialTokenTest,
   iree_host_size_t total_tokens = 0;
 
   // Feed 1: "cafe" + decomposed é (e + combining acute U+0301).
-  // NFC flushes c, a, f to ring (each is a starter that forces flush of the
+  // NFC writes c, a, f (each new starter forces a flush of the
   // previous sequence), but buffers e+U+0301 as the final combining sequence.
   iree_host_size_t bytes_consumed = 0;
   iree_host_size_t token_count = 0;
@@ -3851,9 +2937,7 @@ TEST_F(TokenizerNFCNormalizerSpecialTokenTest,
   EXPECT_EQ(bytes_consumed, 6u);
 
   // Feed 2: [MASK] special token.
-  // Ring has "caf" so the token is correctly deferred. But when the ring
-  // drains, try_emit_pending_special_token should also check the normalizer's
-  // pending é before emitting.
+  // Both the transformed "caf" and the pending é precede the token.
   IREE_ASSERT_OK(iree_tokenizer_encode_state_feed(
       state, IREE_SV("[MASK]"),
       iree_tokenizer_make_token_output(tokens.data() + total_tokens, NULL, NULL,
@@ -4774,8 +3858,7 @@ TEST_F(ByteLevelBPEEncodeTest, NewlineMapping) {
 }
 
 TEST_F(ByteLevelBPEEncodeTest, StreamingByteLevel) {
-  // Verify streaming ring buffer produces same result as one-shot for
-  // byte-level BPE.
+  // Streaming and one-shot byte-level BPE must produce identical IDs.
   ScopedVocabBuilder vocab_builder;
   vocab_builder.AddToken(0, "h");
   vocab_builder.AddToken(1, "e");
@@ -5601,7 +4684,7 @@ TEST_F(NormalizerPipelineTest, StripAccentsAlonePrecomposed) {
 TEST_F(NormalizerPipelineTest, LowercaseTurkishI) {
   // U+0130 (İ, Latin Capital Letter I With Dot Above) is the one codepoint
   // that expands during lowering: İ -> i + combining dot above (U+0307).
-  // This tests normalizer expansion through the ring buffer pipeline.
+  // Follow the expanding spelling through the transform buffer.
   ScopedVocabBuilder vocab_builder;
   // After lowering: İ (2 UTF-8 bytes: \xC4\xB0) -> i (1 byte) + U+0307
   // (2 bytes: \xCC\x87). We tokenize the result as individual chars.
@@ -5885,9 +4968,7 @@ TEST_F(TokenizerAlbertTest, MultipleWhitespaceWithMetaspaceUnigram) {
   iree_tokenizer_free(tokenizer);
 }
 
-// Tests with smaller transform buffer to exercise ring buffer wrapping.
-TEST_F(TokenizerAlbertTest, SmallBufferRingWrap) {
-  // Same setup as above but with explicit small buffer to force ring wrap.
+TEST_F(TokenizerAlbertTest, SmallTransformBuffer) {
   ScopedVocabBuilder vocab_builder;
   static const char kMetaspace[] = "\xE2\x96\x81";
 
@@ -5951,10 +5032,8 @@ TEST_F(TokenizerAlbertTest, SmallBufferRingWrap) {
   iree_tokenizer_t* tokenizer = BuildTokenizer(builder.get());
   ASSERT_NE(tokenizer, nullptr);
 
-  // Use small buffer (64 bytes allocation = 32 bytes usable capacity).
-  // Input "a b a b a b" → normalized "▁a▁b▁a▁b▁a▁b" = 24 bytes.
-  // This should still fit without wrap, but tests the streaming path.
-  constexpr size_t kBufferSize = 64;
+  // Six four-byte words flow through a window that holds two at a time.
+  constexpr size_t kBufferSize = 16;
   std::vector<uint8_t> transform_buffer(kBufferSize);
 
   iree_host_size_t state_size = 0;
@@ -6019,7 +5098,9 @@ class TokenizerOffsetTest : public ::testing::Test {
  protected:
   // Encodes text and returns token IDs + offsets.
   struct EncodeResult {
+    // IDs in model output order.
     std::vector<iree_tokenizer_token_id_t> token_ids;
+    // Transformed byte ranges for the corresponding IDs.
     std::vector<iree_tokenizer_offset_t> offsets;
   };
 
@@ -6030,20 +5111,12 @@ class TokenizerOffsetTest : public ::testing::Test {
     result.offsets.resize(4096);
 
     iree_host_size_t token_count = 0;
-    iree_status_t status = iree_tokenizer_encode(
+    IREE_CHECK_OK(iree_tokenizer_encode(
         tokenizer, text, IREE_TOKENIZER_ENCODE_FLAG_NONE,
         iree_tokenizer_make_token_output(result.token_ids.data(),
                                          result.offsets.data(), NULL,
                                          result.token_ids.size()),
-        iree_allocator_system(), &token_count);
-
-    if (!iree_status_is_ok(status)) {
-      iree_status_free(status);
-      result.token_ids.clear();
-      result.offsets.clear();
-      return result;
-    }
-
+        iree_allocator_system(), &token_count));
     result.token_ids.resize(token_count);
     result.offsets.resize(token_count);
     return result;
@@ -6269,142 +5342,6 @@ TEST_F(TokenizerOffsetTest, SingleSplitSegmenterOffsets) {
     EXPECT_EQ(result.offsets[i].start, i);
     EXPECT_EQ(result.offsets[i].end, i + 1);
   }
-
-  iree_tokenizer_free(tokenizer);
-}
-
-//===----------------------------------------------------------------------===//
-// Partial Segment + Special Token Interaction
-//===----------------------------------------------------------------------===//
-
-// Verifies that a pending special token forces the partial segment handler to
-// finalize ring content. When the ring has fewer bytes than max_token_length,
-// the model's holdback zone would normally cover the entire ring. A pending
-// special token is a segment boundary, so the model must process all bytes
-// without holdback.
-TEST_F(TokenizerPartialSegmentTest,
-       UnigramSpecialTokenDoesNotDeadlockPartialMode) {
-  // Vocab with a 48-byte token so max_token_length exceeds the ring data size
-  // when partial mode activates near a special token boundary.
-  ScopedVocabBuilder vocab_builder;
-
-  for (int i = 0; i < 128; ++i) {
-    char byte_token[2] = {static_cast<char>(i), '\0'};
-    vocab_builder.AddTokenWithScore(i, byte_token, -5.0f);
-  }
-
-  // Add some multi-char tokens to increase max_token_length.
-  vocab_builder.AddTokenWithScore(128, "hello", -1.0f);
-  vocab_builder.AddTokenWithScore(129, "world", -1.0f);
-  vocab_builder.AddTokenWithScore(
-      130, "abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuv", -8.0f);
-  vocab_builder.AddToken(131, "</s>");
-  vocab_builder.SetSpecialToken(IREE_TOKENIZER_SPECIAL_TOKEN_UNK, 0);
-  ScopedVocab vocab = vocab_builder.Build();
-
-  iree_tokenizer_special_tokens_builder_t st_builder;
-  iree_tokenizer_special_tokens_builder_initialize(iree_allocator_system(),
-                                                   &st_builder);
-  IREE_ASSERT_OK(iree_tokenizer_special_tokens_builder_add(
-      &st_builder, IREE_SV("</s>"), 131,
-      IREE_TOKENIZER_SPECIAL_TOKEN_FLAG_NONE));
-  iree_tokenizer_special_tokens_t special_tokens;
-  IREE_ASSERT_OK(iree_tokenizer_special_tokens_builder_build(
-      &st_builder, iree_allocator_system(), &special_tokens));
-  iree_tokenizer_special_tokens_builder_deinitialize(&st_builder);
-
-  iree_tokenizer_model_t* unigram = nullptr;
-  IREE_ASSERT_OK(iree_tokenizer_unigram_model_allocate(
-      vocab.get(), /*unk_token_id=*/0, /*unk_score=*/-10.0f,
-      IREE_TOKENIZER_UNIGRAM_FLAG_NONE, iree_allocator_system(), &unigram));
-
-  ScopedBuilder builder;
-  iree_tokenizer_builder_set_model(builder.get(), unigram);
-  iree_tokenizer_builder_set_special_tokens(builder.get(), &special_tokens);
-  iree_tokenizer_builder_set_vocab(builder.get(), vocab.release());
-
-  iree_tokenizer_t* tokenizer = BuildTokenizer(builder.get());
-  ASSERT_NE(tokenizer, nullptr);
-
-  auto result = EncodeWithBufferSize(tokenizer, "hello world</s>more text",
-                                     IREE_TOKENIZER_TRANSFORM_BUFFER_MIN_SIZE);
-  IREE_ASSERT_OK(result.status());
-
-  bool found_special = false;
-  for (auto token_id : result.value()) {
-    if (token_id == 131) {
-      found_special = true;
-      break;
-    }
-  }
-  EXPECT_TRUE(found_special)
-      << "special token </s> (id=131) not found in output";
-
-  iree_tokenizer_free(tokenizer);
-}
-
-// Verifies special token emission with repeated partial mode transitions.
-TEST_F(TokenizerPartialSegmentTest, UnigramMultipleSpecialTokensSmallBuffer) {
-  ScopedVocabBuilder vocab_builder;
-  for (int i = 0; i < 128; ++i) {
-    char byte_token[2] = {static_cast<char>(i), '\0'};
-    vocab_builder.AddTokenWithScore(i, byte_token, -5.0f);
-  }
-  vocab_builder.AddTokenWithScore(128, "hello", -1.0f);
-  vocab_builder.AddTokenWithScore(129, "world", -1.0f);
-  // Long token for high max_token_length.
-  vocab_builder.AddTokenWithScore(
-      130, "abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuv", -8.0f);
-  vocab_builder.AddToken(131, "</s>");
-  vocab_builder.SetSpecialToken(IREE_TOKENIZER_SPECIAL_TOKEN_UNK, 0);
-  ScopedVocab vocab = vocab_builder.Build();
-
-  iree_tokenizer_special_tokens_builder_t st_builder;
-  iree_tokenizer_special_tokens_builder_initialize(iree_allocator_system(),
-                                                   &st_builder);
-  IREE_ASSERT_OK(iree_tokenizer_special_tokens_builder_add(
-      &st_builder, IREE_SV("</s>"), 131,
-      IREE_TOKENIZER_SPECIAL_TOKEN_FLAG_NONE));
-  iree_tokenizer_special_tokens_t special_tokens;
-  IREE_ASSERT_OK(iree_tokenizer_special_tokens_builder_build(
-      &st_builder, iree_allocator_system(), &special_tokens));
-  iree_tokenizer_special_tokens_builder_deinitialize(&st_builder);
-
-  iree_tokenizer_model_t* unigram = nullptr;
-  IREE_ASSERT_OK(iree_tokenizer_unigram_model_allocate(
-      vocab.get(), /*unk_token_id=*/0, /*unk_score=*/-10.0f,
-      IREE_TOKENIZER_UNIGRAM_FLAG_NONE, iree_allocator_system(), &unigram));
-
-  ScopedBuilder builder;
-  iree_tokenizer_builder_set_model(builder.get(), unigram);
-  iree_tokenizer_builder_set_special_tokens(builder.get(), &special_tokens);
-  iree_tokenizer_builder_set_vocab(builder.get(), vocab.release());
-
-  iree_tokenizer_t* tokenizer = BuildTokenizer(builder.get());
-  ASSERT_NE(tokenizer, nullptr);
-
-  // Build input with multiple </s> tokens separated by text that will fill
-  // the ring and trigger partial mode repeatedly.
-  std::string input;
-  for (int i = 0; i < 20; ++i) {
-    input += "hello world this is some text";
-    input += "</s>";
-  }
-  input += "trailing text after last special token";
-
-  auto result = EncodeWithBufferSize(tokenizer, input,
-                                     IREE_TOKENIZER_TRANSFORM_BUFFER_MIN_SIZE);
-  IREE_ASSERT_OK(result.status());
-
-  // Count special tokens in output.
-  iree_host_size_t special_count = 0;
-  for (auto token_id : result.value()) {
-    if (token_id == 131) {
-      ++special_count;
-    }
-  }
-  EXPECT_EQ(special_count, 20u)
-      << "expected 20 </s> special tokens in output, got " << special_count;
 
   iree_tokenizer_free(tokenizer);
 }

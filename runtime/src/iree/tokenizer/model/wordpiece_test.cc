@@ -296,18 +296,21 @@ TEST_F(WordPieceModelTest, MultipleSegmentsWithUnknown) {
 //===----------------------------------------------------------------------===//
 
 TEST_F(WordPieceModelTest, MultibyteContinuationPrefix) {
-  // Verify character-aware shrinking for multi-byte UTF-8.
   ScopedVocabBuilder builder;
   builder.AddToken(0, "caf");
-  builder.AddToken(1, "##\xc3\xa9");  // ##é
+  builder.AddToken(1, "▁é");
   builder.AddToken(2, "[UNK]");
   builder.SetSpecialToken(IREE_TOKENIZER_SPECIAL_TOKEN_UNK, 2);
+  CreateModel(builder, IREE_SV("▁"));
 
-  CreateModel(builder);
-
-  // "café" = "caf" + "é" (2 bytes: 0xC3 0xA9)
-  TestEncode(model(), "caf\xc3\xa9", {0, 1},
-             /*expect_pending_after_encode=*/false);
+  // Only the two bytes of é come from the input.
+  auto result = EncodeWithOffsetsAndFinalize(
+      model(), "café", /*expect_pending_after_encode=*/false);
+  EXPECT_EQ(result.tokens, (std::vector<int32_t>{0, 1}));
+  ASSERT_EQ(result.offsets.size(), 2u);
+  EXPECT_EQ(result.offsets[0].end, 3u);
+  EXPECT_EQ(result.offsets[1].start, 3u);
+  EXPECT_EQ(result.offsets[1].end, 5u);
 }
 
 TEST_F(WordPieceModelTest, MaxInputCharsCountsCharactersNotBytes) {
@@ -362,22 +365,31 @@ TEST_F(WordPieceModelTest, OffsetsTrackBytePositions) {
   EXPECT_EQ(result.offsets[2].end, 9u);  // "able"
 }
 
-TEST_F(WordPieceModelTest, OffsetsForUnknownWord) {
+TEST_F(WordPieceModelTest, LateMissWritesOnlyTheUnknownSpan) {
   ScopedVocabBuilder builder;
   builder.AddToken(0, "[UNK]");
+  builder.AddToken(1, "x");
+  builder.AddToken(2, "##y");
   builder.SetSpecialToken(IREE_TOKENIZER_SPECIAL_TOKEN_UNK, 0);
-
   CreateModel(builder);
-
-  auto result =
-      EncodeWithOffsetsAndFinalize(model(), "xyz",
-                                   /*expect_pending_after_encode=*/false);
-  ASSERT_EQ(result.tokens.size(), 1u);
-  EXPECT_EQ(result.tokens[0], 0);  // [UNK]
-
-  ASSERT_EQ(result.offsets.size(), 1u);
-  EXPECT_EQ(result.offsets[0].start, 0u);
-  EXPECT_EQ(result.offsets[0].end, 3u);  // Covers entire word.
+  ScopedModelState state(model());
+  iree_tokenizer_segment_t segment = {0, 3};
+  int32_t ids[2];
+  iree_tokenizer_offset_t offsets[2] = {{}, {SIZE_MAX, SIZE_MAX}};
+  size_t consumed = 0, written = 0;
+  IREE_ASSERT_OK(iree_tokenizer_model_state_encode(
+      state.get(), iree_make_const_byte_span("xyz", 3),
+      iree_tokenizer_make_segment_list(&segment, 1),
+      iree_tokenizer_make_token_output(ids, offsets, nullptr, 2), &consumed,
+      &written));
+  EXPECT_EQ(consumed, 1u);
+  ASSERT_EQ(written, 1u);
+  EXPECT_EQ(ids[0], 0);
+  EXPECT_EQ(offsets[0].start, 0u);
+  EXPECT_EQ(offsets[0].end, 3u);
+  // A subsequent raw added token leaves this slot as supplied by the caller.
+  EXPECT_EQ(offsets[1].start, SIZE_MAX);
+  EXPECT_EQ(offsets[1].end, SIZE_MAX);
 }
 
 //===----------------------------------------------------------------------===//
