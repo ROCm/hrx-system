@@ -113,9 +113,12 @@ loom_cc_library(
     hdrs = ["sink_single_use_reads.h"],
     deps = [
         "//loom/src/loom/analysis:read_motion",
+        "//loom/src/loom/codegen/low/pipeline:pass_environment",
         "//loom/src/loom/ir",
         "//loom/src/loom/ops:op_defs",
         "//loom/src/loom/pass:types",
+        "//loom/src/loom/target:contract",
+        "//loom/src/loom/target:function_version",
         "//runtime/src/iree/base",
     ],
 )
@@ -306,6 +309,16 @@ loom_cc_library(
         "//loom/src/loom/util:fact_table",
         "//runtime/src/iree/base",
         "//runtime/src/iree/base/internal",
+    ],
+)
+
+loom_cc_test(
+    name = "packet_plan_test",
+    srcs = ["packet_plan_test.cc"],
+    deps = [
+        ":packet_legalization",
+        "//runtime/src/iree/testing:gtest",
+        "//runtime/src/iree/testing:gtest_main",
     ],
 )
 

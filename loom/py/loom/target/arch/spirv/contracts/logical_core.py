@@ -1322,12 +1322,11 @@ def _conversion_rules() -> tuple[DescriptorRule | ValueAliasRule, ...]:
         _conversion_rule(row)
         for row in DIRECT_SCALAR_CONVERSIONS
         if not (
-            row.source_op_key == "fptrunc" and row.result_type.source_type == "bf16"
+            row.descriptor_suffix == "f_convert"
+            and "bf16" in (row.source_type.source_type, row.result_type.source_type)
         )
     ]
     rules.extend(float_width_narrow_rules())
-    rules.extend(bfloat_narrow_rules())
-    rules.extend(bfloat_widen_rules())
     rules.extend(float8_narrow_rules())
     rules.extend(_conversion_rule(row) for row in UNSIGNED_SCALAR_CONVERSIONS)
     rules.extend(
@@ -1335,6 +1334,9 @@ def _conversion_rules() -> tuple[DescriptorRule | ValueAliasRule, ...]:
         for row in NATIVE_VECTOR_SCALAR_CONVERSIONS
         for lane_count in (1, *NATIVE_ORDINARY_VECTOR_LANE_COUNTS)
     )
+    for lanes in (0, 1, *NATIVE_ORDINARY_VECTOR_LANE_COUNTS):
+        rules.extend(bfloat_narrow_rules(lanes))
+        rules.extend(bfloat_widen_rules(lanes))
     rules.extend(float_width_widen_rules())
     rules.extend(
         integer_to_boolean_rule(scalar_conversion.scalar_trunci, scalar.source_type)

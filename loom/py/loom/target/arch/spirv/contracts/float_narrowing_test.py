@@ -42,7 +42,7 @@ _NON_FLOAT_KINDS = frozenset(
 )
 
 
-def _narrowing_pair(rule: DescriptorRule) -> tuple[str, str]:
+def _narrowing_pair(rule: DescriptorRule, lanes: int = 0) -> tuple[str, str]:
     type_guards = {
         guard.field: guard.type_pattern
         for guard in rule.guards
@@ -50,8 +50,9 @@ def _narrowing_pair(rule: DescriptorRule) -> tuple[str, str]:
     }
     input_type = type_guards["input"]
     result_type = type_guards["result"]
-    assert input_type is not None and input_type.kind == "scalar"
-    assert result_type is not None and result_type.kind == "scalar"
+    assert input_type is not None and result_type is not None
+    assert input_type.kind == result_type.kind == ("vector" if lanes else "scalar")
+    assert input_type.lanes == result_type.lanes == (lanes or None)
     assert len(input_type.elements) == 1
     assert len(result_type.elements) == 1
     return input_type.elements[0], result_type.elements[0]
@@ -120,22 +121,36 @@ def test_bfloat_narrowing_preserves_the_profile_result_representation() -> None:
     # Native BF16 and Int16 are independent capabilities. Every narrowing row
     # must produce the representation selected by the profile's BF16 support,
     # including when the input is known not to be NaN.
-    for source_kind in (ScalarTypeKind.F32, ScalarTypeKind.F64):
+    for source_kind, lanes in (
+        (ScalarTypeKind.F64, 0),
+        *((ScalarTypeKind.F32, lanes) for lanes in (0, 1, 2, 3, 4)),
+    ):
         source_type = scalar_type_name(source_kind)
         rules = tuple(
             rule
-            for rule in bfloat_narrow_rules()
-            if _narrowing_pair(rule) == (source_type, "bf16")
+            for rule in bfloat_narrow_rules(lanes)
+            if _narrowing_pair(rule, lanes) == (source_type, "bf16")
         )
         assert len(rules) == (8 if source_kind is ScalarTypeKind.F32 else 4)
         bit_width = ScalarType(source_kind).bitwidth
         vector_suffix = f"v{bit_width // 16}bf16"
+        native_suffix = ".bf16" if lanes <= 1 else f".v{lanes}bf16"
         native_rules = tuple(
-            rule for rule in rules if rule.descriptor.key.endswith(".bf16")
+            rule for rule in rules if rule.descriptor.key.endswith(native_suffix)
         )
         assert len(native_rules) == (4 if source_kind is ScalarTypeKind.F32 else 2)
         for rule in native_rules:
             bitcast, extract = rule.emit[-2:]
+            if lanes > 1:
+                assert bitcast.descriptor.key == "spirv.op_bitcast.v2i32.v4bf16"
+                assert (
+                    extract.descriptor.key
+                    == f"spirv.op_vector_shuffle.v4bf16.v{lanes}bf16"
+                )
+                assert extract.immediates == {
+                    f"selector{i}": 2 * i for i in range(lanes)
+                }
+                continue
             assert bitcast.descriptor.key == (
                 f"spirv.op_bitcast.i{bit_width}.{vector_suffix}"
             )
@@ -197,7 +212,7 @@ def test_bfloat_narrowing_preserves_the_profile_result_representation() -> None:
                         assert first.report_key.endswith("_preserve_nan") == (
                             GuardKind.VALUE_NOT_NAN not in satisfied_fact_guards
                         )
-                    assert applicable[0].descriptor.key.endswith(".bf16") == (
+                    assert first.descriptor.key.endswith(native_suffix) == (
                         native_bfloat
                     ), (
                         source_type,

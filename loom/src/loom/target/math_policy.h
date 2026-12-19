@@ -455,6 +455,19 @@ typedef struct loom_target_math_policy_table_t {
   // Unroll at most this many ordered integer-composed FMAs in a dot.
   // Zero imposes no limit. Native scalar FMAs remain unrolled.
   uint8_t integer_dot_unroll_lanes;
+  // Optional requirement for I8 arithmetic on encoded floating values.
+  // An absent feature promotes the signed encodings to I32.
+  uint8_t encoded_i8_feature_class;
+  // Corresponding requirement for I16 arithmetic on encoded floats.
+  uint8_t encoded_i16_feature_class;
+  // One-based feature class for optional F16 arithmetic widened to F32.
+  // Zero leaves widening to wide_fma_types. Optional programs quiet NaNs.
+  uint8_t wide_fma_f16_feature_class;
+  // Corresponding feature class for widening F32 arithmetic to F64.
+  uint8_t wide_fma_f32_feature_class;
+  // Additional class that permits rounding a full F32 product via its
+  // wide encoding. Proven narrow products need no integer correction.
+  uint8_t residue_fma_f32_feature_class;
   // One-based constraint ordinal reported for operations without a span.
   uint8_t default_constraint;
   // Source permissions required before ordered-rule and fallback queries.
@@ -586,6 +599,12 @@ const loom_target_math_policy_t*
 loom_target_math_policy_registry_lookup_for_bundle(
     const loom_target_math_policy_registry_t* registry,
     const loom_target_bundle_t* bundle);
+
+// Tests a one-based feature class against the policy and bound target.
+// Class zero has no requirements.
+bool loom_target_math_policy_match_features(
+    const loom_target_math_policy_t* policy,
+    const loom_target_bundle_t* target_bundle, uint8_t feature_class);
 
 // Applies |policy| to |query|.
 void loom_target_math_policy_query(

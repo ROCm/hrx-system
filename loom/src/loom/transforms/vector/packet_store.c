@@ -116,7 +116,7 @@ static iree_status_t loom_vector_packet_store_lane_count_is_supported(
   }
   const bool scalar_memory_for_compute = iree_any_bit_set(
       policy->flags,
-      LOOM_TARGET_VECTOR_PACKET_POLICY_FLAG_SCALAR_MEMORY_FOR_COMPUTE);
+      LOOM_TARGET_VECTOR_PACKET_POLICY_FLAG_RETAIN_COMPUTE_WIDTH);
   if (allow_narrow_transfers) {
     // Store legalization can split a computed packet without replaying its
     // producer at the memory instruction width.
@@ -197,7 +197,7 @@ iree_status_t loom_vector_packet_store_supports_partition(
       tail == 0 &&
       iree_any_bit_set(
           policy->flags,
-          LOOM_TARGET_VECTOR_PACKET_POLICY_FLAG_SCALAR_MEMORY_FOR_COMPUTE);
+          LOOM_TARGET_VECTOR_PACKET_POLICY_FLAG_RETAIN_COMPUTE_WIDTH);
   IREE_RETURN_IF_ERROR(loom_vector_packet_store_lane_count_is_supported(
       context, op, policy, &footprint, store_lane_count, lane_count,
       allow_narrow_transfers, out_supported));
@@ -651,7 +651,7 @@ iree_status_t loom_vector_packet_legalize_store(
                                                       source_partition);
   const bool scalar_memory_for_compute = iree_all_bits_set(
       policy->flags,
-      LOOM_TARGET_VECTOR_PACKET_POLICY_FLAG_SCALAR_MEMORY_FOR_COMPUTE);
+      LOOM_TARGET_VECTOR_PACKET_POLICY_FLAG_RETAIN_COMPUTE_WIDTH);
   const bool partition_has_computed_packets =
       iree_all_bits_set(source_partition.flags,
                         LOOM_VALUE_FACT_VECTOR_PARTITION_FLAG_COMPUTED_PACKETS);
@@ -739,7 +739,16 @@ iree_status_t loom_vector_packet_legalize_store(
   const bool bounded_slices =
       loom_vector_packet_static_operation_count_is_bounded(
           /*operations_per_chunk=*/2, &shape);
-  if (scalar_memory_for_compute &&
+  const bool deferred = loom_target_legalization_store_has_deferred_packets(
+      context, store_footprint.value);
+  const bool group_native_reads = iree_any_bit_set(
+      policy->flags, LOOM_TARGET_VECTOR_PACKET_POLICY_FLAG_GROUP_NATIVE_READS);
+  const bool deferred_group = deferred && group_native_reads;
+  if (group_native_reads && support == LOOM_VECTOR_PACKET_MEMORY_NATIVE) {
+    packetization.selection_flags |=
+        LOOM_VECTOR_PACKET_SELECTION_FLAG_NATIVE_READ_AHEAD;
+  }
+  if (scalar_memory_for_compute && !deferred_group &&
       support == LOOM_VECTOR_PACKET_MEMORY_NATIVE && bounded_slices) {
     // A native store can consume slices of the original SSA value. Its
     // transfer width is independent of the graph that computed those lanes.
@@ -888,7 +897,18 @@ iree_status_t loom_vector_packet_legalize_store(
           &shape);
   const bool resident_results =
       bounded_snapshot && shape.chunk_count <= policy->packet_register_count;
-  if (resident_results ||
+  // Without staging or an indexed carrier, overlap requires one SSA result
+  // per packet. A closed graph can retire its inputs in groups instead of
+  // retaining every input (or scalarizing when the join exceeds the budget).
+  // The source-level math partition has only a suggested width. Wait for
+  // actual target limits before expanding beyond the static budget.
+  const bool capture_results =
+      !can_interleave && (!bounded_slices || deferred_group) && read_count &&
+      context->target_facts && !policy->maximum_indexed_bit_count &&
+      !loom_vector_packet_private_staging_allowed(policy) &&
+      shape.lane_count <= UINT16_MAX &&
+      loom_vector_packet_tuple_is_exclusive(&packetization, op, NULL);
+  if (resident_results || capture_results ||
       (static_expansion_is_bounded &&
        (needs_snapshot || overlap_bitcasts || short_native))) {
     // Retain at most one group of results across ordinary aligned stores.
@@ -916,8 +936,7 @@ iree_status_t loom_vector_packet_legalize_store(
   }
   if (needs_snapshot && !loom_vector_packet_private_staging_allowed(policy) &&
       support == LOOM_VECTOR_PACKET_MEMORY_NATIVE && bounded_slices &&
-      loom_target_legalization_store_has_deferred_packets(
-          context, store_footprint.value)) {
+      deferred) {
     // The whole graph cannot stream or expand here. Slices let the final
     // component planner split its arithmetic and preserve the original reads.
     return loom_vector_packet_store_captured_value(
@@ -931,8 +950,7 @@ iree_status_t loom_vector_packet_legalize_store(
       shape.chunk_count <= LOOM_VECTOR_PACKET_STATIC_OP_LIMIT &&
       !loom_vector_packet_private_staging_allowed(policy) &&
       (scalar_memory_for_compute || packetization.maximum_result_count == 0 ||
-       loom_target_legalization_store_has_deferred_packets(
-           context, store_footprint.value)) &&
+       deferred) &&
       (!loom_vector_packet_store_needs_window(&store_footprint,
                                               shape.chunk_count, 0) ||
        loom_vector_transfer_can_project(context, op, shape.lane_count))) {

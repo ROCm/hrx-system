@@ -6,10 +6,10 @@
 
 """BF16 rounding and bit-preserving transport through native or integer carriers."""
 
-from enum import Enum, unique
-
 from loom.dialect.scalar import conversion
+from loom.dialect.vector import defs as vector
 from loom.target.arch.spirv.contracts.descriptor_rule import (
+    IntegerRecipe,
     descriptor_feature_guards,
     emit_descriptor_op,
     float_narrowing_descriptors,
@@ -17,13 +17,12 @@ from loom.target.arch.spirv.contracts.descriptor_rule import (
 )
 from loom.target.contracts import (
     DescriptorEmitForm,
-    DescriptorResultType,
     DescriptorRule,
     EmitDescriptorOp,
     Guard,
     Scalar,
-    SourceValueKind,
     ValueRef,
+    Vector,
 )
 from loom.target.emit.float_narrowing import (
     BF16_FORMAT,
@@ -38,73 +37,43 @@ from loom.target.emit.float_narrowing import (
 )
 
 
-@unique
-class _BfloatNarrowResult(Enum):
-    NATIVE = "native"
-    I32_CARRIER = "i32_carrier"
-
-
 def bfloat_to_f32_emits(
-    source: ValueRef, result: ValueRef, *, native_input: bool
+    source: ValueRef, result: ValueRef, *, native_input: bool, lanes: int = 1
 ) -> tuple[EmitDescriptorOp, ...]:
     """Widens BF16 by preserving its payload, without floating-point controls."""
-    emits: list[EmitDescriptorOp] = []
+    recipe = IntegerRecipe(32, lanes)
     if native_input:
-        # Native BF16 does not imply Int16. Pack a pair into i32; shifting by
-        # sixteen discards the duplicate and places the payload in F32's high
-        # bits, preserving subnormals, signed zero and every NaN payload.
-        packed = ValueRef.temporary("packed_bfloat")
-        carrier = ValueRef.temporary("bfloat_carrier")
-        emits.extend(
-            (
-                emit_descriptor_op(
-                    descriptor=logical_core_descriptor(
-                        "spirv.op_composite_construct.v2bf16"
-                    ),
-                    operands={"component0": source, "component1": source},
-                    results={"dst": packed},
-                    result_types={"dst": DescriptorResultType()},
-                ),
-                emit_descriptor_op(
-                    descriptor=logical_core_descriptor("spirv.op_bitcast.v2bf16.i32"),
-                    operands={"input": packed},
-                    results={"dst": carrier},
-                    result_types={"dst": DescriptorResultType()},
-                ),
-            )
+        # DenormPreserve applies to IEEE encodings. Even an F32 result
+        # guarantee cannot protect a BF16 OpFConvert input. Its encoding
+        # already supplies the high half of F32, including every NaN bit.
+        zero = recipe.emit(
+            "constant.bf16",
+            {},
+            immediates={"bf16_bits": 0},
+            form=DescriptorEmitForm.CONST,
         )
-        source = carrier
-    emits.extend(
-        (
-            EmitDescriptorOp(
-                descriptor=logical_core_descriptor("spirv.op_constant.i32"),
-                results={"dst": ValueRef.temporary("carrier_shift")},
-                result_types={"dst": DescriptorResultType()},
-                immediates={"i32_value": 16},
-                form=DescriptorEmitForm.CONST,
-            ),
-            emit_descriptor_op(
-                descriptor=logical_core_descriptor("spirv.op_shift_left_logical.i32"),
-                operands={"lhs": source, "rhs": ValueRef.temporary("carrier_shift")},
-                results={"dst": ValueRef.temporary("wide_bits")},
-                result_types={"dst": DescriptorResultType()},
-            ),
-            emit_descriptor_op(
-                descriptor=logical_core_descriptor("spirv.op_bitcast.i32.f32"),
-                operands={"input": ValueRef.temporary("wide_bits")},
-                results={"dst": result},
-                result_types=(
-                    {"dst": DescriptorResultType()}
-                    if result.kind is SourceValueKind.TEMPORARY
-                    else None
-                ),
-            ),
+        recipe.join_lane_bits(
+            "bf16", recipe.splat("bf16", zero), source, "f32", result=result
         )
+    else:
+        bits = recipe.binary("shift_left_logical", source, recipe.constant(16))
+        suffix = "f32" if lanes == 1 else f"v{lanes}f32"
+        recipe.emit(
+            f"bitcast.{recipe.integer_suffix}.{suffix}", {"input": bits}, result=result
+        )
+    return tuple(recipe.emits)
+
+
+def _conversion_guards(source: str, result: str, lanes: int) -> tuple[Guard, ...]:
+    return tuple(
+        Guard.value_type(
+            field, Vector(element, lanes=lanes) if lanes else Scalar(element)
+        )
+        for field, element in (("input", source), ("result", result))
     )
-    return tuple(emits)
 
 
-def bfloat_widen_rules() -> tuple[DescriptorRule, ...]:
+def bfloat_widen_rules(lanes: int = 0) -> tuple[DescriptorRule, ...]:
     """Returns native and software BF16-to-F32 payload conversion rules."""
     rules = []
     for native_input in (True, False):
@@ -112,14 +81,14 @@ def bfloat_widen_rules() -> tuple[DescriptorRule, ...]:
             ValueRef.operand("input"),
             ValueRef.result("result"),
             native_input=native_input,
+            lanes=max(1, lanes),
         )
         rules.append(
             DescriptorRule(
-                source_op=conversion.scalar_extf,
+                source_op=vector.vector_extf if lanes else conversion.scalar_extf,
                 descriptor=emits[-1].descriptor,
                 guards=(
-                    Guard.value_type("input", Scalar("bf16")),
-                    Guard.value_type("result", Scalar("f32")),
+                    *_conversion_guards("bf16", "f32", lanes),
                     *descriptor_feature_guards(*(step.descriptor for step in emits)),
                 ),
                 emit=emits,
@@ -131,20 +100,15 @@ def bfloat_widen_rules() -> tuple[DescriptorRule, ...]:
 
 def _bfloat_narrow_rule(
     *,
-    source_type: str,
-    source_name: str,
     source_format: BinaryFloatFormat,
-    integer_suffix: str,
     descriptors: FloatNarrowingDescriptors,
-    result_kind: _BfloatNarrowResult,
+    native_result: bool,
+    lanes: int,
     narrowing: BfloatNarrowing,
 ) -> DescriptorRule:
     """Rounds one binary source format to BF16 with exact RNE semantics."""
-    if narrowing.exact_finite_values and source_format != F32_FORMAT:
-        raise ValueError("representable BF16 shortcut requires a binary32 source")
-    direct_carrier_result = (
-        result_kind is _BfloatNarrowResult.I32_CARRIER and integer_suffix == "i32"
-    )
+    width = source_format.bit_width
+    direct_carrier_result = not native_result and width == 32
     carrier_ref = (
         ValueRef.result("result")
         if direct_carrier_result
@@ -175,105 +139,52 @@ def _bfloat_narrow_rule(
             )
         )
 
-    if result_kind is _BfloatNarrowResult.NATIVE:
-        # The rounded payload occupies the low 16 bits. Native BF16 does not
-        # imply Int16 support; reinterpret the full-width carrier and extract
-        # its first component instead of introducing an i16 intermediate.
-        vector_suffix = f"v{source_format.bit_width // BF16_FORMAT.bit_width}bf16"
-        bitcast_descriptor = logical_core_descriptor(
-            f"spirv.op_bitcast.{integer_suffix}.{vector_suffix}"
-        )
-        emits.append(
-            emit_descriptor_op(
-                descriptor=bitcast_descriptor,
-                operands={"input": carrier_ref},
-                results={"dst": ValueRef.temporary("packed_bfloat")},
-                result_types={"dst": DescriptorResultType()},
-            )
-        )
-        extract_descriptor = logical_core_descriptor(
-            f"spirv.op_composite_extract.{vector_suffix}.bf16"
-        )
-        emits.append(
-            emit_descriptor_op(
-                descriptor=extract_descriptor,
-                operands={"composite": ValueRef.temporary("packed_bfloat")},
-                results={"dst": ValueRef.result("result")},
-                immediates={"component_index": 0},
-            )
-        )
+    if native_result:
+        # Native BF16 does not imply Int16. Select the low halfword of each
+        # rounded lane by repartitioning words, independent of integer features.
+        recipe = IntegerRecipe(width, max(1, lanes))
+        recipe.export_float_bits(carrier_ref, "bf16", 16)
+        emits.extend(recipe.emits)
     elif not direct_carrier_result:
-        conversion_descriptor = logical_core_descriptor(
-            f"spirv.op_s_convert.{integer_suffix}.i32"
-        )
         emits.append(
             emit_descriptor_op(
-                descriptor=conversion_descriptor,
+                descriptor=logical_core_descriptor("spirv.op_s_convert.i64.i32"),
                 operands={"input": carrier_ref},
                 results={"dst": ValueRef.result("result")},
             )
         )
 
     return DescriptorRule(
-        source_op=conversion.scalar_fptrunc,
+        source_op=vector.vector_fptrunc if lanes else conversion.scalar_fptrunc,
         descriptor=emits[-1].descriptor,
         guards=(
-            Guard.value_type("input", Scalar(source_type)),
-            Guard.value_type("result", Scalar("bf16")),
+            *_conversion_guards(f"f{width}", "bf16", lanes),
             *narrowing.fact_guards(),
             *descriptor_feature_guards(*(step.descriptor for step in emits)),
         ),
         emit=tuple(emits),
-        report_key=narrowing.report_key(source_name),
+        report_key=narrowing.report_key(f"binary{width}"),
     )
 
 
-def bfloat_narrow_rules() -> tuple[DescriptorRule, ...]:
-    """Returns exact F64/F32-to-BF16 rules for native and carrier profiles."""
-    rows = (
-        (
-            "f64",
-            "binary64",
-            F64_FORMAT,
-            "i64",
-            float_narrowing_descriptors("i64", "f64"),
-        ),
-        (
-            "f32",
-            "binary32",
-            F32_FORMAT,
-            "i32",
-            float_narrowing_descriptors("i32", "f32"),
-        ),
-    )
+def bfloat_narrow_rules(lanes: int = 0) -> tuple[DescriptorRule, ...]:
+    """Rounds F32 packets or scalar F64 to native or word-carried BF16."""
     rules = []
-    for source_type, source_name, source_format, integer_suffix, descriptors in rows:
-        # An exact shortcut wins on either carrier. For rounded values prefer
-        # the native result whenever the selected features support it.
-        variants = []
-        if source_format == F32_FORMAT:
-            variants.extend(
-                (result_kind, narrowing)
-                for narrowing in BfloatNarrowing
-                if narrowing.exact_finite_values
-                for result_kind in _BfloatNarrowResult
-            )
-        variants.extend(
-            (result_kind, narrowing)
-            for result_kind in _BfloatNarrowResult
-            for narrowing in BfloatNarrowing
-            if not narrowing.exact_finite_values
+    for source_format in (F32_FORMAT,) if lanes else (F64_FORMAT, F32_FORMAT):
+        width = source_format.bit_width
+        descriptors = float_narrowing_descriptors(
+            f"i{width}", f"f{width}", lanes=max(1, lanes)
         )
         rules.extend(
             _bfloat_narrow_rule(
-                source_type=source_type,
-                source_name=source_name,
                 source_format=source_format,
-                integer_suffix=integer_suffix,
                 descriptors=descriptors,
-                result_kind=result_kind,
+                native_result=native_result,
+                lanes=lanes,
                 narrowing=narrowing,
             )
-            for result_kind, narrowing in variants
+            for narrowing in BfloatNarrowing
+            if source_format == F32_FORMAT or not narrowing.exact_finite_values
+            for native_result in (True, False)
         )
     return tuple(rules)

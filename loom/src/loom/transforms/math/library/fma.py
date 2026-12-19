@@ -199,14 +199,73 @@ def _integer_fma(
     return builder.scalar.bitcast(input=result, results=[element])
 
 
-def _wide_fma(builder: LoomBuilder, a: ValueRef, b: ValueRef, c: ValueRef) -> ValueRef:
-    """Widens enough for an exact product and recovers the addition error."""
-    element = a.type
-    wide, word = (F32, I32) if element == F16 else (F64, I64)
+def _product_fma(
+    builder: LoomBuilder, a: ValueRef, b: ValueRef, c: ValueRef
+) -> ValueRef:
+    """A zero addend with permission to ignore zero signs and native flushing."""
+    return builder.scalar.mulf(lhs=a, rhs=b, results=[a.type])
+
+
+def _wide_sum(
+    builder: LoomBuilder, a: ValueRef, b: ValueRef, c: ValueRef
+) -> tuple[ValueRef, ValueRef, ValueRef]:
+    """Returns the exact product, exact addend, and their rounded sum."""
+    wide = F32 if a.type == F16 else F64
     scalar = builder.scalar
     a, b, c = (scalar.extf(input=v, results=[wide]) for v in (a, b, c))
     product = scalar.mulf(lhs=a, rhs=b, results=[wide])
-    rounded = scalar.addf(lhs=product, rhs=c, results=[wide])
+    return product, c, scalar.addf(lhs=product, rhs=c, results=[wide])
+
+
+def _narrow_sum(
+    builder: LoomBuilder, rounded: ValueRef, element: ScalarType, quiet: bool
+) -> ValueRef:
+    scalar = builder.scalar
+    result = scalar.fptrunc(input=rounded, results=[element])
+    if not quiet:
+        return result
+    # Some native arithmetic environments can pass through signaling NaNs.
+    bits, storage = (0x7E00, I16) if element == F16 else (0x7FC00000, I32)
+    nan = scalar.bitcast(
+        input=scalar.constant(value=bits, results=[storage]), results=[element]
+    )
+    unordered = scalar.cmpf(predicate="une", lhs=result, rhs=result)
+    return builder.scf.select(
+        condition=unordered, true_value=nan, false_value=result, results=[element]
+    )
+
+
+def _odd_neighbor(builder: LoomBuilder, bits: ValueRef, inward: ValueRef) -> ValueRef:
+    """Keeps odd encodings and moves even ones one step toward the exact sum."""
+    scalar = builder.scalar
+    low = scalar.subi(lhs=bits, rhs=inward, results=[bits.type])
+    one = scalar.constant(value=1, results=[bits.type])
+    return scalar.ori(lhs=low, rhs=one, results=[bits.type])
+
+
+def _narrow_fma(
+    builder: LoomBuilder, a: ValueRef, b: ValueRef, c: ValueRef, *, quiet: bool = False
+) -> ValueRef:
+    # With a zero addend even a full-precision product fits exactly.
+    # Otherwise both terms have at most p significant bits and the wider
+    # format has at least 2p+2. Leading exponents within p+1 bits give
+    # an exact sum including carry. Farther apart, the larger term lies
+    # on the destination grid (or beyond its range) and the smaller one
+    # stays strictly below half the distance to either neighbor, even
+    # after wide rounding. A subnormal product larger than a nonzero
+    # addend cannot have that exponent gap.
+    _, _, rounded = _wide_sum(builder, a, b, c)
+    return _narrow_sum(builder, rounded, a.type, quiet)
+
+
+def _wide_fma(
+    builder: LoomBuilder, a: ValueRef, b: ValueRef, c: ValueRef, *, quiet: bool = False
+) -> ValueRef:
+    """Forms an exact product and preserves the side of every rounding tie."""
+    element = a.type
+    wide, word = (F32, I32) if element == F16 else (F64, I64)
+    scalar = builder.scalar
+    product, c, rounded = _wide_sum(builder, a, b, c)
 
     # TwoSum makes rounded + error equal to the exact sum for finite inputs,
     # even under cancellation. Its operations must remain uncontracted.
@@ -224,9 +283,7 @@ def _wide_fma(builder: LoomBuilder, a: ValueRef, b: ValueRef, c: ValueRef) -> Va
     signs = scalar.xori(lhs=bits, rhs=error_bits, results=[word])
     shift = scalar.constant(value=word.bitwidth - 1, results=[word])
     inward = scalar.shrui(lhs=signs, rhs=shift, results=[word])
-    low = scalar.subi(lhs=bits, rhs=inward, results=[word])
-    one = scalar.constant(value=1, results=[word])
-    odd = scalar.ori(lhs=low, rhs=one, results=[word])
+    odd = _odd_neighbor(builder, bits, inward)
     zero = scalar.bitcast(
         input=scalar.constant(value=0, results=[word]), results=[wide]
     )
@@ -235,7 +292,89 @@ def _wide_fma(builder: LoomBuilder, a: ValueRef, b: ValueRef, c: ValueRef) -> Va
         condition=inexact, true_value=odd, false_value=bits, results=[word]
     )
     result = scalar.bitcast(input=result, results=[wide])
-    return scalar.fptrunc(input=result, results=[element])
+    return _narrow_sum(builder, result, element, quiet)
+
+
+def _residue_fma(
+    builder: LoomBuilder, a: ValueRef, b: ValueRef, c: ValueRef, *, finite: bool = False
+) -> ValueRef:
+    """Resolves F32 midpoints with two F64 operations and a signed residue.
+
+    Let e be the larger leading exponent of the exact product P and addend
+    C, and q = 2**(e-52). The rounding error is at most q even on a carry.
+    The larger term has at most 48 significant bits and is a multiple of
+    32q. An F32 midpoint is also a multiple of 4q unless cancellation
+    removes many leading bits. In that case the exponents differ by at most
+    one and both terms are multiples of 16q, so the sum is exact.
+
+    At a midpoint the smaller term modulo 4q therefore gives the direction
+    of the error. Treat the residue as signed in [-2q, 2q), and reverse
+    it when the terms have opposite signs. All midpoints are even F64
+    encodings. Moving one step to odd can only affect narrowing at a tie.
+    """
+    scalar = builder.scalar
+    product, _, rounded = _wide_sum(builder, a, b, c)
+    product_bits = scalar.bitcast(input=product, results=[I64])
+    addend = scalar.bitcast(input=c, results=[I32])
+    bits = scalar.bitcast(input=rounded, results=[I64])
+
+    def word(x):
+        return scalar.constant(value=x, results=[I32]) if isinstance(x, int) else x
+
+    def binary(op, x, y):
+        return op(lhs=word(x), rhs=word(y), results=[I32])
+
+    def upper(x):
+        shift = scalar.constant(value=32, results=[I64])
+        high = scalar.shrui(lhs=x, rhs=shift, results=[I64])
+        return scalar.trunci(input=high, results=[I32])
+
+    def select(condition, x, y):
+        return builder.scf.select(
+            condition=condition, true_value=x, false_value=y, results=[x.type]
+        )
+
+    sub = partial(binary, scalar.subi)
+    left = partial(binary, scalar.shli)
+    right = partial(binary, scalar.shrui)
+    mask = partial(binary, scalar.andi)
+    xor = partial(binary, scalar.xori)
+    maximum = partial(binary, scalar.maxsi)
+
+    # Subnormal C uses exponent -126 and no hidden bit. If P also lies
+    # below -126, all subnormal midpoints still lie on the 4q grid and
+    # a P larger than |C| gives an exact sum.
+    high = upper(product_bits)
+    magnitude = mask(addend, 0x7FFFFFFF)
+    exponent = maximum(right(magnitude, 23), 1)
+    significand = sub(magnitude, left(sub(exponent, 1), 23))
+    product_exponent = right(mask(high, 0x7FFFFFFF), 20)
+    gap = sub(sub(product_exponent, exponent), 1023 - 127)
+    signs = xor(high, addend)
+
+    # If P leads by fewer than 53-24 bits, C is a multiple of 2q
+    # and their sum is exact. Otherwise C's unit is q * 2**(29-gap).
+    # When C leads, the unit of P's low word is q * 2**gap.
+    use_addend = scalar.cmpi(predicate="sge", lhs=gap, rhs=word(29))
+    low = scalar.trunci(input=product_bits, results=[I32])
+    tail = select(use_addend, significand, low)
+    distance = select(use_addend, sub(gap, 29), sub(0, gap))
+
+    # Put the 2q bit at bit 31. A P trailing by more than 25 bits
+    # cannot change C, even at a power of two. For a tiny C the
+    # saturated shift preserves all 24 bits and a clear sign bit.
+    shift = sub(30, binary(scalar.minsi, maximum(distance, 0), 29))
+    residue = left(tail, shift)
+    inward = right(xor(residue, signs), 31)
+    adjust = scalar.cmpi(predicate="ne", lhs=residue, rhs=word(0))
+    if not finite:
+        finite_sum = scalar.cmpi(
+            predicate="ult", lhs=mask(upper(bits), 0x7FFFFFFF), rhs=word(0x7FF00000)
+        )
+        adjust = scalar.andi(lhs=adjust, rhs=finite_sum, results=[adjust.type])
+    odd = _odd_neighbor(builder, bits, scalar.extui(input=inward, results=[I64]))
+    result = scalar.bitcast(input=select(adjust, odd, bits), results=[F64])
+    return _narrow_sum(builder, result, F32, quiet=not finite)
 
 
 def fma_module() -> Module:
@@ -244,6 +383,12 @@ def fma_module() -> Module:
     for name, recipe, types in (
         ("integer_fma", _integer_fma, _FRACTION_BITS),
         ("wide_fma", _wide_fma, (F16, F32)),
+        ("quiet_wide_fma", partial(_wide_fma, quiet=True), (F16,)),
+        ("residue_fma", _residue_fma, (F32,)),
+        ("finite_residue_fma", partial(_residue_fma, finite=True), (F32,)),
+        ("narrow_fma", _narrow_fma, (F16, F32)),
+        ("quiet_narrow_fma", partial(_narrow_fma, quiet=True), (F16, F32)),
+        ("product_fma", _product_fma, (F16, F32)),
     ):
         for element in types:
             body = builder.region()

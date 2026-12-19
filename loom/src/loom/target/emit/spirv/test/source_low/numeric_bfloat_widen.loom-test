@@ -24,16 +24,13 @@ func.def @replace_bfloat(%input: buffer, %replacement: bf16) -> (f32, f32) {
                OpCapability StorageBuffer16BitAccess
                OpCapability BFloat16TypeKHR
                OpCapability Int64
-               OpCapability DenormPreserve
                OpExtension "SPV_KHR_vulkan_memory_model"
                OpExtension "SPV_KHR_physical_storage_buffer"
                OpExtension "SPV_KHR_16bit_storage"
                OpExtension "SPV_KHR_bfloat16"
-               OpExtension "SPV_KHR_float_controls"
                OpMemoryModel PhysicalStorageBuffer64 Vulkan
                OpEntryPoint GLCompute %replace_bfloat "replace_bfloat"
                OpExecutionMode %replace_bfloat LocalSize 1 1 1
-               OpExecutionMode %replace_bfloat DenormPreserve 32
                OpName %replace_bfloat "replace_bfloat"
                OpName %input "input"
                OpName %replacement "replacement"
@@ -56,8 +53,6 @@ func.def @replace_bfloat(%input: buffer, %replacement: bf16) -> (f32, f32) {
                OpDecorate %19 DescriptorSet 0
                OpDecorate %19 Binding 3
                OpDecorate %_ptr_PhysicalStorageBuffer_bfloat16 ArrayStride 2
-               OpDecorate %before_wide NoContraction
-               OpDecorate %after_wide NoContraction
         %int = OpTypeInt 32 1
       %int_0 = OpConstant %int 0
       %v2int = OpTypeVector %int 2
@@ -80,6 +75,8 @@ func.def @replace_bfloat(%input: buffer, %replacement: bf16) -> (f32, f32) {
          %21 = OpTypeFunction %void
     %int_0_0 = OpConstant %int 0
 %_ptr_PhysicalStorageBuffer_bfloat16 = OpTypePointer PhysicalStorageBuffer %bfloat16
+%bfloat16_0x0p_0 = OpConstant %bfloat16 0x0p+0
+ %v2bfloat16 = OpTypeVector %bfloat16 2
 %replace_bfloat = OpFunction %void None %21
          %22 = OpLabel
          %23 = OpAccessChain %_ptr_StorageBuffer_v2int %4 %int_0
@@ -91,11 +88,13 @@ func.def @replace_bfloat(%input: buffer, %replacement: bf16) -> (f32, f32) {
      %before = OpLoad %bfloat16 %29 Aligned 2
                OpStore %29 %replacement Aligned 2
       %after = OpLoad %bfloat16 %29 Volatile|Aligned 2
-%before_wide = OpFConvert %float %before
- %after_wide = OpFConvert %float %after
-         %35 = OpAccessChain %_ptr_StorageBuffer_float %14 %int_0
-               OpStore %35 %before_wide Aligned 4
-         %36 = OpAccessChain %_ptr_StorageBuffer_float %19 %int_0
-               OpStore %36 %after_wide Aligned 4
+         %35 = OpCompositeConstruct %v2bfloat16 %bfloat16_0x0p_0 %before
+%before_wide = OpBitcast %float %35
+         %37 = OpCompositeConstruct %v2bfloat16 %bfloat16_0x0p_0 %after
+ %after_wide = OpBitcast %float %37
+         %39 = OpAccessChain %_ptr_StorageBuffer_float %14 %int_0
+               OpStore %39 %before_wide Aligned 4
+         %40 = OpAccessChain %_ptr_StorageBuffer_float %19 %int_0
+               OpStore %40 %after_wide Aligned 4
                OpReturn
                OpFunctionEnd

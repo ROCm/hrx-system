@@ -830,8 +830,8 @@ iree_status_t loom_vector_packet_dynamic_window_owns_consumer_chain(
   IREE_RETURN_IF_ERROR(
       loom_target_legalization_query_contract(context, op, &query_result));
   *out_owns_consumer_chain =
-      query_result.outcome != LOOM_TARGET_CONTRACT_QUERY_LEGAL &&
-      query_result.outcome != LOOM_TARGET_CONTRACT_QUERY_INVALID_IR;
+      query_result.outcome == LOOM_TARGET_CONTRACT_QUERY_UNHANDLED ||
+      query_result.outcome == LOOM_TARGET_CONTRACT_QUERY_UNSUPPORTED;
   return iree_ok_status();
 }
 

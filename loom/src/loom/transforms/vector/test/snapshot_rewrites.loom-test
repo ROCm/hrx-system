@@ -171,3 +171,154 @@ func.def @shaped_scale_and_bias(%a: vector<4xf32>, %b: vector<4xf32>, %c: vector
   %52 = vector.addf %50, %51 : vector<2xf32>
   func.return %44, %47, %52 : vector<4xf32>, vector<4xf32>, vector<2xf32>
 }
+
+// ====
+
+// RUN: pass target=spirv:vulkan1.3+bda sink-single-use-reads
+
+// Using the second load again must not serialize the first behind it.
+func.def @shared_native_read(%v: view<8xi32>) -> (vector<4xi32>) {
+  %x = vector.load %v[0] : view<8xi32> -> vector<4xi32>
+  %y = vector.load %v[4] : view<8xi32> -> vector<4xi32>
+  %product = vector.muli %x, %y : vector<4xi32>
+  %sum = vector.addi %product, %y : vector<4xi32>
+  func.return %sum : vector<4xi32>
+}
+
+// ====
+
+// RUN: pass target=spirv:vulkan1.3+bda sink-single-use-reads
+
+// A bitcast and an immediate shift can keep a head start on memory. A
+// competing live operand or an intervening pair of reads favors sinking.
+func.def @retire_native_read_group(%view: view<16xi32>) -> (vector<4xf32>, vector<4xi32>, vector<4xi32>) {
+  %late = vector.load %view[12] : view<16xi32> -> vector<4xi32>
+  %first = vector.load %view[0] : view<16xi32> -> vector<4xi32>
+  %scale = vector.load %view[4] : view<16xi32> -> vector<4xi32>
+  %input = vector.load %view[8] : view<16xi32> -> vector<4xi32>
+  %x = vector.load %view[4] : view<16xi32> -> vector<4xi32>
+  %y = vector.load %view[8] : view<16xi32> -> vector<4xi32>
+  %bits = vector.bitcast %first : vector<4xi32> to vector<4xf32>
+  %c1 = vector.splati 1 : vector<4xi32>
+  %shift = vector.shrui %input, %c1 : vector<4xi32>
+  %product = vector.muli %shift, %scale : vector<4xi32>
+  %sum = vector.addi %x, %y : vector<4xi32>
+  %last = vector.addi %late, %c1 : vector<4xi32>
+  %result = vector.addi %sum, %last : vector<4xi32>
+  func.return %bits, %product, %result : vector<4xf32>, vector<4xi32>, vector<4xi32>
+}
+
+// ----
+func.def @retire_native_read_group(%view: view<16xi32>) -> (vector<4xf32>, vector<4xi32>, vector<4xi32>) {
+  %first = vector.load %view[0] : view<16xi32> -> vector<4xi32>
+  %input = vector.load %view[8] : view<16xi32> -> vector<4xi32>
+  %x = vector.load %view[4] : view<16xi32> -> vector<4xi32>
+  %y = vector.load %view[8] : view<16xi32> -> vector<4xi32>
+  %bits = vector.bitcast %first : vector<4xi32> to vector<4xf32>
+  %c1 = vector.splati 1 : vector<4xi32>
+  %shift = vector.shrui %input, %c1 : vector<4xi32>
+  %scale = vector.load %view[4] : view<16xi32> -> vector<4xi32>
+  %product = vector.muli %shift, %scale : vector<4xi32>
+  %sum = vector.addi %x, %y : vector<4xi32>
+  %late = vector.load %view[12] : view<16xi32> -> vector<4xi32>
+  %last = vector.addi %late, %c1 : vector<4xi32>
+  %result = vector.addi %sum, %last : vector<4xi32>
+  func.return %bits, %product, %result : vector<4xf32>, vector<4xi32>, vector<4xi32>
+}
+
+// ====
+
+// RUN: with-checks pass target=spirv:vulkan1.3+bda target-legalize{mode=eager,policy=require-native}
+
+// Count full transfers and the shared invariant without listing every packet.
+// The shifted_sums corpus case verifies both overlapping reads and the tail.
+func.def @oversized_result_snapshot(%data: view<264xi32>) {
+  %a = vector.load %data[0] : view<264xi32> -> vector<257xi32>
+  %b = vector.load %data[7] : view<264xi32> -> vector<257xi32>
+  %bias = vector.splati 1 : vector<257xi32>
+  %sum = vector.addi %a, %b : vector<257xi32>
+  %result = vector.addi %sum, %bias : vector<257xi32>
+  vector.store %result, %data[3] : vector<257xi32>, view<264xi32>
+  func.return
+}
+
+// ----
+CHECK-COUNT-64: vector.store *, %data[*] : vector<4xi32>, view<264xi32>
+CHECK-COUNT-1: * = vector.splati 1 : vector<4xi32>
+
+// ====
+
+// RUN: pass target=spirv:vulkan1.3+bda target-legalize{mode=eager},canonicalize,dce
+
+// Word-carried BF16 widening and software F32 FMA must agree on the
+// packet width and its tail, even with scalar halfword memory transfers.
+func.def @shared_widening(%input: view<5xbf16>, %data: view<6xf32>) {
+  %x = vector.load %input[0] : view<5xbf16> -> vector<5xbf16>
+  %c = vector.load %data[0] : view<6xf32> -> vector<5xf32>
+  %wide = vector.extf %x : vector<5xbf16> to vector<5xf32>
+  %result = vector.fmaf %wide, %wide, %c : vector<5xf32>
+  vector.store %result, %data[1] : vector<5xf32>, view<6xf32>
+  func.return
+}
+
+// ----
+func.def @shared_widening(%input: view<5xbf16>, %data: view<6xf32>) {
+  %18 = view.load %input[0] : view<5xbf16> -> bf16
+  %19 = view.load %input[1] : view<5xbf16> -> bf16
+  %20 = view.load %input[2] : view<5xbf16> -> bf16
+  %21 = view.load %input[3] : view<5xbf16> -> bf16
+  %22 = view.load %input[4] : view<5xbf16> -> bf16
+  %14 = vector.load %data[0] : view<6xf32> -> vector<4xf32>
+  %15 = view.load %data[4] : view<6xf32> -> f32
+  %30 = vector.splat %15 : vector<1xf32>
+  %28 = vector.from_elements %18, %19, %20, %21 : vector<4xbf16>
+  %10 = vector.extf %28 : vector<4xbf16> to vector<4xf32>
+  %29 = vector.splat %22 : vector<1xbf16>
+  %12 = vector.extf %29 : vector<1xbf16> to vector<1xf32>
+  %24 = vector.fmaf %10, %10, %14 : vector<4xf32>
+  %25 = vector.fmaf %12, %12, %30 : vector<1xf32>
+  vector.store %24, %data[1] : vector<4xf32>, view<6xf32>
+  %8 = vector.extract %25[0] : vector<1xf32> -> f32
+  view.store %8, %data[5] : f32, view<6xf32>
+  func.return
+}
+
+// ====
+
+// RUN: pass target=spirv:vulkan1.3+bda target-legalize{mode=eager},canonicalize,dce
+
+// The slices and the computed result fix both sides of a widened recipe
+// at 4+2. Two packets of three would split each of those computations.
+func.def @round_two_packets(%v: view<6xbf16>) {
+  %input = vector.load %v[0] : view<6xbf16> -> vector<6xbf16>
+  %wide = vector.extf %input : vector<6xbf16> to vector<6xf32>
+  %first = vector.slice %wide[0] : vector<6xf32> -> vector<4xf32>
+  %last = vector.slice %wide[4] : vector<6xf32> -> vector<2xf32>
+  %x = vector.addf %first, %first : vector<4xf32>
+  %y = vector.addf %last, %last : vector<2xf32>
+  %sum = vector.concat<0> %x, %y : vector<4xf32>, vector<2xf32> -> vector<6xf32>
+  %result = vector.fptrunc %sum : vector<6xf32> to vector<6xbf16>
+  vector.store %result, %v[0] : vector<6xbf16>, view<6xbf16>
+  func.return
+}
+
+// ----
+func.def @round_two_packets(%v: view<6xbf16>) {
+  %18 = view.load %v[0] : view<6xbf16> -> bf16
+  %19 = view.load %v[1] : view<6xbf16> -> bf16
+  %20 = view.load %v[2] : view<6xbf16> -> bf16
+  %21 = view.load %v[3] : view<6xbf16> -> bf16
+  %22 = vector.from_elements %18, %19, %20, %21 : vector<4xbf16>
+  %15 = view.load %v[4] : view<6xbf16> -> bf16
+  %16 = view.load %v[5] : view<6xbf16> -> bf16
+  %17 = vector.from_elements %15, %16 : vector<2xbf16>
+  %12 = vector.extf %22 : vector<4xbf16> to vector<4xf32>
+  %13 = vector.extf %17 : vector<2xbf16> to vector<2xf32>
+  %x = vector.addf %12, %12 : vector<4xf32>
+  %y = vector.addf %13, %13 : vector<2xf32>
+  %23 = vector.fptrunc %x : vector<4xf32> to vector<4xbf16>
+  vector.store %23, %v[0] : vector<4xbf16>, view<6xbf16>
+  %24 = vector.fptrunc %y : vector<2xf32> to vector<2xbf16>
+  vector.store %24, %v[4] : vector<2xbf16>, view<6xbf16>
+  func.return
+}

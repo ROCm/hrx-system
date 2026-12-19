@@ -321,7 +321,10 @@ enum loom_spirv_math_feature_class_e {
   LOOM_SPIRV_MATH_FEATURE_CLASS_INT64,
   LOOM_SPIRV_MATH_FEATURE_CLASS_FLOAT64_INT64,
   LOOM_SPIRV_MATH_FEATURE_CLASS_INT8,
+  LOOM_SPIRV_MATH_FEATURE_CLASS_INT16,
   LOOM_SPIRV_MATH_FEATURE_CLASS_FP8_PRESERVE,
+  LOOM_SPIRV_MATH_FEATURE_CLASS_WIDE_FMA_F16,
+  LOOM_SPIRV_MATH_FEATURE_CLASS_WIDE_FMA_F32,
 };
 
 static const uint64_t kSpirvMathTargetFeatureMasks[] = {
@@ -330,9 +333,26 @@ static const uint64_t kSpirvMathTargetFeatureMasks[] = {
     [LOOM_SPIRV_MATH_FEATURE_CLASS_FLOAT64_INT64 - 1] =
         LOOM_SPIRV_FEATURE_FLOAT64 | LOOM_SPIRV_FEATURE_INT64,
     [LOOM_SPIRV_MATH_FEATURE_CLASS_INT8 - 1] = LOOM_SPIRV_FEATURE_INT8,
+    [LOOM_SPIRV_MATH_FEATURE_CLASS_INT16 - 1] = LOOM_SPIRV_FEATURE_INT16,
     [LOOM_SPIRV_MATH_FEATURE_CLASS_FP8_PRESERVE - 1] =
         LOOM_SPIRV_FEATURE_INT8 |
         LOOM_SPIRV_FEATURE_FLOAT32_SIGNED_ZERO_INF_NAN_PRESERVE,
+    // All nonzero finite products and sums are normal in the wider format.
+    // Both formats need round-to-nearest and preservation of special values.
+    [LOOM_SPIRV_MATH_FEATURE_CLASS_WIDE_FMA_F16 - 1] =
+        LOOM_SPIRV_FEATURE_FLOAT16 |
+        LOOM_SPIRV_FEATURE_FLOAT16_DENORM_PRESERVE |
+        LOOM_SPIRV_FEATURE_FLOAT16_ROUNDING_RTE |
+        LOOM_SPIRV_FEATURE_FLOAT32_ROUNDING_RTE |
+        LOOM_SPIRV_FEATURE_FLOAT16_SIGNED_ZERO_INF_NAN_PRESERVE |
+        LOOM_SPIRV_FEATURE_FLOAT32_SIGNED_ZERO_INF_NAN_PRESERVE,
+    [LOOM_SPIRV_MATH_FEATURE_CLASS_WIDE_FMA_F32 - 1] =
+        LOOM_SPIRV_FEATURE_FLOAT64 |
+        LOOM_SPIRV_FEATURE_FLOAT32_DENORM_PRESERVE |
+        LOOM_SPIRV_FEATURE_FLOAT32_ROUNDING_RTE |
+        LOOM_SPIRV_FEATURE_FLOAT64_ROUNDING_RTE |
+        LOOM_SPIRV_FEATURE_FLOAT32_SIGNED_ZERO_INF_NAN_PRESERVE |
+        LOOM_SPIRV_FEATURE_FLOAT64_SIGNED_ZERO_INF_NAN_PRESERVE,
 };
 
 enum loom_spirv_math_rule_e {
@@ -659,6 +679,11 @@ static const loom_target_math_policy_rule_span_t
 static const loom_target_math_policy_table_t kSpirvMathPolicyTable = {
     .operation_spans = kSpirvMathOperationSpans,
     .integer_fma_types = LOOM_SCALAR_TYPE_SET_FLOAT,
+    .encoded_i8_feature_class = LOOM_SPIRV_MATH_FEATURE_CLASS_INT8,
+    .encoded_i16_feature_class = LOOM_SPIRV_MATH_FEATURE_CLASS_INT16,
+    .wide_fma_f16_feature_class = LOOM_SPIRV_MATH_FEATURE_CLASS_WIDE_FMA_F16,
+    .wide_fma_f32_feature_class = LOOM_SPIRV_MATH_FEATURE_CLASS_WIDE_FMA_F32,
+    .residue_fma_f32_feature_class = LOOM_SPIRV_MATH_FEATURE_CLASS_INT64,
     .rules = kSpirvMathRules,
     .default_constraint = LOOM_SPIRV_MATH_CONSTRAINT_OP_NATIVE_ARITHMETIC,
     .constraints = kSpirvMathConstraints,

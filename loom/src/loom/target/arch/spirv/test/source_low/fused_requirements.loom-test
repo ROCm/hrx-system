@@ -126,3 +126,125 @@ func.def @float8(%a: f8E5M2, %b: f8E5M2, %c: f8E5M2) -> (f8E5M2) {
 // ----
 CHECK: *OpIMul *
 CHECK-NOT: *OpFmaKHR*
+
+// ====
+
+// RUN: emit spirv-low target=spirv:vulkan1.3+bda+extended-types features=FLOAT16_DENORM_PRESERVE,FLOAT16_SIGNED_ZERO_INF_NAN_PRESERVE,FLOAT32_DENORM_PRESERVE,FLOAT32_SIGNED_ZERO_INF_NAN_PRESERVE,FLOAT32_ROUNDING_RTE,FLOAT64_SIGNED_ZERO_INF_NAN_PRESERVE,FLOAT64_ROUNDING_RTE
+
+// Two eleven-bit factors leave room to round only once. Quiet arithmetic
+// NaNs and keep the full range of the F32 addend.
+func.def @narrow_factors(%a: f16, %b: f16, %c: f32) -> (f32) {
+  %x = scalar.extf %a : f16 to f32
+  %y = scalar.extf %b : f16 to f32
+  %result = scalar.fmaf %x, %y, %c : f32
+  func.return %result : f32
+}
+
+// ----
+low.func.def target<spirv.logical.core> abi(shader_entry_point) @narrow_factors(%a: reg<spirv.id : f16>, %b: reg<spirv.id : f16>, %c: reg<spirv.id : f32>) -> (reg<spirv.id : f32>) asm {
+  %x = OpFConvert.f16.f32 %a
+  %y = OpFConvert.f16.f32 %b
+  %23 = OpFConvert.f32.f64 %x
+  %24 = OpFConvert.f32.f64 %y
+  %25 = OpFConvert.f32.f64 %c
+  %26 = OpFMul.f64 %23, %24
+  %27 = OpFAdd.f64 %26, %25
+  %28 = OpFConvert.f64.f32 %27
+  %29 = OpConstant.i32 2143289344
+  %30 = OpBitcast.i32.f32 %29
+  %31 = OpFUnordNotEqual.f32 %28, %28
+  %result = OpSelect.f32 %31, %30, %28
+  return %result
+}
+
+// ====
+
+// RUN: emit spirv-low target=spirv:vulkan1.3+bda+extended-types features=FLOAT16_DENORM_PRESERVE,FLOAT16_SIGNED_ZERO_INF_NAN_PRESERVE,FLOAT16_ROUNDING_RTE,FLOAT32_SIGNED_ZERO_INF_NAN_PRESERVE,FLOAT32_ROUNDING_RTE
+
+// The addend cannot perturb a tie. Native subnormal behavior and either
+// zero sign are allowed, and the product cannot be NaN.
+func.def @zero_addend(%buffer: buffer) {
+  %base = index.constant 0 : offset
+  %view = buffer.view %buffer[%base] : buffer -> view<2xf16>
+  %x = vector.load %view[0] : view<2xf16> -> vector<2xf16>
+  %addend = vector.splatf 0.0 : vector<2xf16>
+  %result = vector.fmaf<nnan|nsz|afn> %x, %x, %addend : vector<2xf16>
+  vector.store %result, %view[0] : vector<2xf16>, view<2xf16>
+  func.return
+}
+
+// ----
+low.func.def target<spirv.logical.core> abi(shader_entry_point) @zero_addend(%buffer: reg<spirv.ptr.storage_buffer>) asm {
+  %13 = OpConstant.i32 0 : reg<spirv.id : index>
+  %14 = OpPtrAccessChain.storage_buffer.f16.address_index %buffer, %13
+  %15 = OpLoad.storage_buffer.f16 %14
+  %16 = OpConstant.i32 1 : reg<spirv.id : index>
+  %17 = OpPtrAccessChain.storage_buffer.f16.address_index %buffer, %16
+  %18 = OpLoad.storage_buffer.f16 %17
+  %x = OpCompositeConstruct.v2f16 %15, %18
+  %result = OpFMul.v2f16 %x, %x
+  %21 = OpCompositeExtract.v2f16.f16 %result, 0
+  %22 = OpCompositeExtract.v2f16.f16 %result, 1
+  OpStore.storage_buffer.f16 %14, %21
+  OpStore.storage_buffer.f16 %17, %22
+  return
+}
+
+// ====
+
+// RUN: with-checks emit spirv-low target=spirv:vulkan1.3+bda+extended-types features=FLOAT16_DENORM_PRESERVE,FLOAT16_SIGNED_ZERO_INF_NAN_PRESERVE,FLOAT32_DENORM_PRESERVE,FLOAT32_SIGNED_ZERO_INF_NAN_PRESERVE,FLOAT32_ROUNDING_RTE,FLOAT64_SIGNED_ZERO_INF_NAN_PRESERVE
+
+// The same factor proof cannot supply the missing F64 rounding mode.
+func.def @missing_wide_rounding(%a: f16, %b: f16, %c: f32) -> (f32) {
+  %x = scalar.extf %a : f16 to f32
+  %y = scalar.extf %b : f16 to f32
+  %result = scalar.fmaf %x, %y, %c : f32
+  func.return %result : f32
+}
+
+// ----
+CHECK: *OpIMul *
+CHECK-NOT: *OpFMul*
+
+// ====
+
+// RUN: with-checks emit spirv-low target=spirv:vulkan1.3+bda+extended-types features=FLOAT32_DENORM_PRESERVE,FLOAT32_SIGNED_ZERO_INF_NAN_PRESERVE,FLOAT32_ROUNDING_RTE,FLOAT64_SIGNED_ZERO_INF_NAN_PRESERVE,FLOAT64_ROUNDING_RTE
+
+// Full products need a midpoint correction. Its residual uses integer
+// operations, keeping the wide arithmetic to one multiply and one add.
+func.def @full_single(%a: f32, %b: f32, %c: f32) -> (f32) {
+  %result = scalar.fmaf %a, %b, %c : f32
+  func.return %result : f32
+}
+
+// ----
+CHECK: *OpFMul.f64*
+CHECK-NOT: *OpFSub.f64*
+
+// ====
+
+// RUN: with-checks emit spirv-low target=spirv:vulkan1.3+bda features=FLOAT64,FLOAT32_SIGNED_ZERO_INF_NAN_PRESERVE,FLOAT32_ROUNDING_RTE,FLOAT64_SIGNED_ZERO_INF_NAN_PRESERVE,FLOAT64_ROUNDING_RTE
+
+// A subnormal addend can decide which neighbor of a midpoint wins.
+func.def @missing_denorm_preservation(%a: f32, %b: f32, %c: f32) -> (f32) {
+  %result = scalar.fmaf %a, %b, %c : f32
+  func.return %result : f32
+}
+
+// ----
+CHECK: *OpIMul *
+CHECK-NOT: *OpFMul*
+
+// ====
+
+// RUN: with-checks emit spirv-low target=spirv:vulkan1.3+bda features=FLOAT16,FLOAT32_TO_FLOAT16_CONVERSION,-INT16,FLOAT16_DENORM_PRESERVE,FLOAT16_SIGNED_ZERO_INF_NAN_PRESERVE,FLOAT16_ROUNDING_RTE,FLOAT32_SIGNED_ZERO_INF_NAN_PRESERVE,FLOAT32_ROUNDING_RTE
+
+// F16 recovers the residual with TwoSum in F32.
+func.def @full_half(%a: f16, %b: f16, %c: f16) -> (f16) {
+  %result = scalar.fmaf %a, %b, %c : f16
+  func.return %result : f16
+}
+
+// ----
+CHECK: *OpFSub.f32*
+CHECK-NOT: *OpIMul *

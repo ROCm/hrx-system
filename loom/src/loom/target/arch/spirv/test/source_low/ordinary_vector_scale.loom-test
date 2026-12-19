@@ -136,7 +136,9 @@ low.func.def target<spirv.logical.core> abi(shader_entry_point) @widened_factor(
   %begin = OpConstant.i32 0 : reg<spirv.id : index>
   %step = OpConstant.i32 1 : reg<spirv.id : index>
   %initial = OpCompositeConstruct.v4f32 %first, %second, %first, %second
-  %wide_factor = OpFConvert.bf16.f32 %factor
+  %23 = OpConstant.bf16 0
+  %24 = OpCompositeConstruct.v2bf16 %23, %factor
+  %wide_factor = OpBitcast.v2bf16.f32 %24
   %result = low.scf.for signed [%begin to %count step %step] iter_args(%initial: reg<spirv.id : vector<4xf32>>) -> (reg<spirv.id : vector<4xf32>>) do(%iteration: reg<spirv.id : index>, %state: reg<spirv.id : vector<4xf32>>) {
     %scaled = OpVectorTimesScalar.v4f32 %state, %wide_factor
     low.scf.yield %scaled : reg<spirv.id : vector<4xf32>>

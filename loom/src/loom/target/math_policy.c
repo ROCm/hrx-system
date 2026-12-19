@@ -98,14 +98,13 @@ iree_string_view_t loom_target_math_policy_constraint_key(
                               table->constraints[constraint - 1]);
 }
 
-static bool loom_target_math_policy_match_features(
+bool loom_target_math_policy_match_features(
     const loom_target_math_policy_t* policy,
-    const loom_target_bundle_t* target_bundle,
-    const loom_target_math_policy_match_t* match) {
-  if (match->feature_class == 0) {
+    const loom_target_bundle_t* target_bundle, uint8_t feature_class) {
+  if (feature_class == 0) {
     return true;
   }
-  const iree_host_size_t feature_index = match->feature_class - 1;
+  const iree_host_size_t feature_index = feature_class - 1;
   const loom_target_math_policy_table_t* table = policy->table;
   if (table->policy_feature_masks != NULL &&
       !iree_all_bits_set(policy->feature_bits,
@@ -170,7 +169,8 @@ loom_target_math_policy_match_special(
     loom_target_math_lane_domain_t lane_domain,
     const loom_target_math_policy_match_t* match) {
   if (match->feature_class != 0 &&
-      !loom_target_math_policy_match_features(policy, target_bundle, match)) {
+      !loom_target_math_policy_match_features(policy, target_bundle,
+                                              match->feature_class)) {
     return LOOM_TARGET_MATH_POLICY_SPECIAL_FEATURE_MISMATCH;
   }
   if (match->shape != LOOM_TARGET_MATH_POLICY_SHAPE_ANY &&

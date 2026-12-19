@@ -7,10 +7,7 @@
 from loom.dialect.scalar import conversion
 from loom.dialect.scf import defs as scf
 from loom.dialect.vector import defs as vector
-from loom.target.arch.spirv.contracts.bfloat import (
-    bfloat_to_f32_emits,
-    bfloat_widen_rules,
-)
+from loom.target.arch.spirv.contracts.bfloat import bfloat_to_f32_emits
 from loom.target.arch.spirv.contracts.float8 import float8_narrow_rules
 from loom.target.arch.spirv.contracts.logical_core import (
     SPIRV_LOGICAL_CORE_CONTRACT_FRAGMENT,
@@ -161,39 +158,64 @@ def test_payload_memory_conversions_follow_the_storage_class() -> None:
 
 
 def test_bfloat_widening_preserves_payloads_without_optional_float_controls() -> None:
-    rules = bfloat_widen_rules()
-    assert len(rules) == 2
-    for native_input in (False, True):
-        features = feature_bits_value(
-            ("vulkan_shader",) + (("bfloat16_type_khr",) if native_input else ())
-        )
-        applicable = tuple(
-            rule
-            for rule in rules
-            if all(
-                not mask & ~features
-                for guard in rule.guards
-                if guard.kind is GuardKind.DESCRIPTOR_AVAILABLE
-                for mask in guard.descriptor.feature_mask_words
+    # Check selection order in the assembled contract. IEEE float controls
+    # cannot guarantee that OpFConvert preserves a BF16 source subnormal.
+    for lanes in (None, 1, 2, 3, 4):
+        rules = _payload_rules(
+            conversion.scalar_extf if lanes is None else vector.vector_extf,
+            "input",
+            kind="scalar" if lanes is None else "vector",
+            lanes=lanes,
+        )["bf16"]
+        assert len(rules) == 2
+        for native_input in (False, True):
+            features = feature_bits_value(
+                ("vulkan_shader",) + (("bfloat16_type_khr",) if native_input else ())
             )
-        )
-        rule = applicable[0]
-        assert rule is rules[0 if native_input else 1]
-        rule.validate(SPIRV_LOGICAL_CORE_DESCRIPTOR_SET)
-        expected = (
-            "spirv.op_constant.i32",
-            "spirv.op_shift_left_logical.i32",
-            "spirv.op_bitcast.i32.f32",
-        )
-        if native_input:
-            expected = (
-                "spirv.op_composite_construct.v2bf16",
-                "spirv.op_bitcast.v2bf16.i32",
-                *expected,
+            rule = next(
+                rule
+                for rule in rules
+                if all(
+                    not mask & ~features
+                    for guard in rule.guards
+                    if guard.kind is GuardKind.DESCRIPTOR_AVAILABLE
+                    for mask in guard.descriptor.feature_mask_words
+                )
             )
-        assert tuple(step.descriptor.key for step in rule.emit) == expected
-        assert rule.emit[-3].immediates == {"i32_value": 16}
-        assert rule.emit[-1].results == {"dst": ValueRef.result("result")}
+            rule.validate(SPIRV_LOGICAL_CORE_DESCRIPTOR_SET)
+            assert rule.emit[-1].results == {"dst": ValueRef.result("result")}
+            if native_input:
+                assert rule.emit[0].immediates == {"bf16_bits": 0}
+                # Zero occupies the low half of each resulting F32.
+                if lanes in (None, 1):
+                    assert rule.emit[1].operands["component1"] == ValueRef.operand(
+                        "input"
+                    )
+                    assert rule.emit[-1].descriptor.key == "spirv.op_bitcast.v2bf16.f32"
+                else:
+                    pairs = [
+                        step
+                        for step in rule.emit
+                        if "bf16" in step.descriptor.key
+                        and step.immediates
+                        and "selector0" in step.immediates
+                    ]
+                    indices = [
+                        index for pair in pairs for index in pair.immediates.values()
+                    ]
+                    assert indices[: lanes * 2 : 2] == list(range(lanes))
+                    assert indices[1 : lanes * 2 : 2] == list(range(lanes, 2 * lanes))
+            else:
+                prefix = "" if lanes in (None, 1) else f"v{lanes}"
+                assert rule.emit[0].immediates == {"i32_value": 16}
+                assert (
+                    rule.emit[-2].descriptor.key
+                    == f"spirv.op_shift_left_logical.{prefix}i32"
+                )
+                assert (
+                    rule.emit[-1].descriptor.key
+                    == f"spirv.op_bitcast.{prefix}i32.{prefix}f32"
+                )
 
 
 def test_bfloat_to_float8_reuses_the_exact_widening_path() -> None:
@@ -205,7 +227,7 @@ def test_bfloat_to_float8_reuses_the_exact_widening_path() -> None:
     seen = set()
     for rule in rules:
         rule.validate(SPIRV_LOGICAL_CORE_DESCRIPTOR_SET)
-        native_input = rule.emit[0].descriptor.key.endswith("v2bf16")
+        native_input = rule.emit[0].descriptor.key == "spirv.op_constant.bf16"
         prefix = bfloat_to_f32_emits(
             ValueRef.operand("input"),
             ValueRef.temporary("wide_input"),

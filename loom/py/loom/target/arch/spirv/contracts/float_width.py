@@ -157,76 +157,6 @@ def float_width_narrow_rules() -> tuple[DescriptorRule, ...]:
     )
 
 
-def _component(
-    recipe: IntegerRecipe, element: str, value: ValueRef, lane: int
-) -> ValueRef:
-    if recipe.lanes == 1:
-        return value
-    return recipe.emit(
-        f"composite_extract.v{recipe.lanes}{element}.{element}",
-        {"composite": value},
-        immediates={"component_index": lane},
-    )
-
-
-def f16_bits_in_i32(recipe: IntegerRecipe, value: ValueRef) -> ValueRef:
-    """Packs each F16 lane's encoding in the low half of an i32 lane."""
-    # Float16 does not imply Int16. Duplicating each component into a 32-bit
-    # word preserves its low encoding without requesting an integer feature.
-    components = []
-    for lane in range(recipe.lanes):
-        component = _component(recipe, "f16", value, lane)
-        pair = recipe.emit(
-            "composite_construct.v2f16",
-            {"component0": component, "component1": component},
-        )
-        components.append(recipe.emit("bitcast.v2f16.i32", {"input": pair}))
-    if recipe.lanes == 1:
-        return components[0]
-    return recipe.emit(
-        f"composite_construct.{recipe.integer_suffix}",
-        {f"component{lane}": value for lane, value in enumerate(components)},
-    )
-
-
-def _widening_result(
-    recipe: IntegerRecipe, high: ValueRef, low: ValueRef | None
-) -> None:
-    result = ValueRef.result("result")
-    if low is None:
-        suffix = "f32" if recipe.lanes == 1 else f"v{recipe.lanes}f32"
-        recipe.emit(
-            f"bitcast.{recipe.integer_suffix}.{suffix}",
-            {"input": high},
-            result=result,
-        )
-        return
-    # SPIR-V bitcasts place the first component in the least significant
-    # bits. Pairing words implements Float64 without requiring Int64.
-    components = []
-    for lane in range(recipe.lanes):
-        pair = recipe.emit(
-            "composite_construct.v2i32",
-            {
-                "component0": _component(recipe, "i32", low, lane),
-                "component1": _component(recipe, "i32", high, lane),
-            },
-        )
-        components.append(
-            recipe.emit(
-                "bitcast.v2i32.f64",
-                {"input": pair},
-                result=result if recipe.lanes == 1 else None,
-            )
-        )
-    if recipe.lanes != 1:
-        recipe.emit(
-            f"composite_construct.v{recipe.lanes}f64",
-            {f"component{lane}": value for lane, value in enumerate(components)},
-            result=result,
-        )
-
-
 def _float_width_widen_rule(
     row: _FloatWidthNarrowing, source_lanes: int, *, word_input: bool
 ) -> DescriptorRule:
@@ -239,7 +169,7 @@ def _float_width_widen_rule(
     if word_input:
         bits = input_ref
     elif source.bit_width == 16:
-        bits = f16_bits_in_i32(recipe, input_ref)
+        bits = recipe.import_float_bits(input_ref, "f16", 16)
     else:
         suffix = "f32" if recipe.lanes == 1 else f"v{recipe.lanes}f32"
         bits = recipe.emit(
@@ -309,7 +239,6 @@ def _float_width_widen_rule(
     )
     high = recipe.select(subnormal, subnormal_high, normal)
     high = binary("bitwise_or", recipe.select(zero, constant(0), high), sign)
-    low = None
     if destination.bit_width == 64:
         low = constant(0)
         if source.bit_width == 32:
@@ -318,7 +247,10 @@ def _float_width_widen_rule(
                 recipe.select(subnormal, normalized_bits, magnitude),
                 constant(29),
             )
-    _widening_result(recipe, high, low)
+        # Pair words directly so the IEEE expansion needs no Int64.
+        recipe.join_lane_bits("i32", low, high, "f64", result=ValueRef.result("result"))
+    else:
+        recipe.export_float_bits(high, "f32", 32)
     input_pattern = (
         Scalar(row.result_type)
         if source_lanes == 0
