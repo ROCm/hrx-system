@@ -841,7 +841,14 @@ requires no cache hint.
 
 When a group needs more senders, Loom chooses the inputs that cost
 the least additional SRAM, counting any first window already reserved
-for replay. Each preloaded input can contain up to 256 windows, with
+for replay. A full column can use the spare SRAM after budgeting for
+its output drain. For the last required preload it prefers a stable
+`high_temporal` input whose entire window sequence repeats. For
+example, three output groups can read the same 32 activation windows
+from column SRAM while their distinct weights stream in. If all
+32 windows would displace the drain, the smaller preload wins.
+
+Each preloaded input can contain up to 256 windows, with
 all visits to one window representable in one memory DMA descriptor
 execution. Two shim senders and one receiver share 16 descriptors.
 When preloading to fit another worker, Loom budgets for the two
