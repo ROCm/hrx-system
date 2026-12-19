@@ -258,6 +258,13 @@ TEST_P(GpuAsanReportTest, ValidAccessThenRedzoneReportPreservesRetirement) {
           siblings[i], {1, &pending_gate_, &pending_value},
           {1, &pending_done_[i], &pending_value}, nullptr, 0));
     }
+    // A released queue still owns its blocked operations. Exercise both
+    // retained and draining generations when the device reports the fault.
+    if (std::get<1>(GetParam())) {
+      ReleaseAcquiredQueues();
+      iree_hal_queue_release(transfer_);
+      transfer_ = nullptr;
+    }
   }
   Submit(buffers_[1], 2);
   ASSERT_FALSE(HasFatalFailure());

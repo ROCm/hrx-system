@@ -49,6 +49,8 @@ struct iree_hal_amd_gpu_queue_slot_t {
   // Lifecycle operations borrowing queue/cache state under slots_mutex.
   // Ordinary submission and retirement never touch this count.
   uint32_t borrowers;
+  // Failure notifications that may invalidate an unlocked idle observation.
+  uint32_t failure_notifications;
   // Native cell ownership survives the producer and its callback records.
   iree_hal_amd_gpu_signal_cache_t signals;
 };
@@ -502,6 +504,7 @@ iree_hal_amd_gpu_queue_membership_retire_one(
        slot = slot->next) {
     iree_slim_mutex_lock(&membership->slots_mutex);
     const iree_hal_amd_gpu_queue_slot_state_t state = slot->state;
+    const uint32_t failure_notifications = slot->failure_notifications;
     iree_hal_queue_t* candidate_queue =
         slot->borrowers == 0 &&
                 (state == IREE_HAL_AMD_GPU_QUEUE_SLOT_DRAINING ||
@@ -516,6 +519,18 @@ iree_hal_amd_gpu_queue_membership_retire_one(
     if (state == IREE_HAL_AMD_GPU_QUEUE_SLOT_DRAINING) {
       ready = terminal || iree_hal_amd_gpu_queue_lifecycle(candidate_queue)
                               ->is_idle(candidate_queue);
+      if (ready) {
+        // A failure callback can enqueue a publisher wake and return its
+        // borrow entirely within is_idle. Claim removal only if the proof
+        // still holds. A racing borrow's return wakes another retirement turn.
+        iree_slim_mutex_lock(&membership->slots_mutex);
+        ready = slot->borrowers == 0 &&
+                slot->failure_notifications == failure_notifications;
+        if (ready) {
+          slot->state = IREE_HAL_AMD_GPU_QUEUE_SLOT_REMOVING;
+        }
+        iree_slim_mutex_unlock(&membership->slots_mutex);
+      }
     } else {
       const iree_hal_amd_gpu_completion_source_t source =
           iree_hal_amd_gpu_queue_lifecycle(candidate_queue)
@@ -1156,9 +1171,12 @@ void iree_hal_amd_gpu_queue_membership_notify_failure(
   iree_slim_mutex_unlock(&membership->slots_mutex);
   for (iree_hal_amd_gpu_queue_slot_t* slot = head; slot; slot = slot->next) {
     iree_slim_mutex_lock(&membership->slots_mutex);
-    iree_hal_queue_t* queue =
-        slot->state == IREE_HAL_AMD_GPU_QUEUE_SLOT_LIVE ? slot->queue : NULL;
+    const bool accepting_or_draining =
+        slot->state == IREE_HAL_AMD_GPU_QUEUE_SLOT_LIVE ||
+        slot->state == IREE_HAL_AMD_GPU_QUEUE_SLOT_DRAINING;
+    iree_hal_queue_t* queue = accepting_or_draining ? slot->queue : NULL;
     if (queue) {
+      ++slot->failure_notifications;
       ++slot->borrowers;
     }
     iree_slim_mutex_unlock(&membership->slots_mutex);
