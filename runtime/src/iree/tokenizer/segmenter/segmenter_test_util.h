@@ -63,14 +63,6 @@ std::vector<std::string> ProcessChunkedAndFinalize(
     iree_tokenizer_segmenter_t* segmenter, iree_string_view_t input,
     size_t chunk_size, bool expect_pending_after_process);
 
-// Same as ProcessChunkedAndFinalize but respects UTF-8 codepoint boundaries.
-// This simulates the tokenizer's behavior: chunk sizes are adjusted to avoid
-// splitting multi-byte UTF-8 sequences. Use this for segmenters that require
-// complete UTF-8 codepoints (e.g., regex-based segmenters using \p{L}).
-std::vector<std::string> ProcessChunkedAndFinalizeUtf8(
-    iree_tokenizer_segmenter_t* segmenter, iree_string_view_t input,
-    size_t chunk_size, bool expect_pending_after_process);
-
 // Runs ProcessAndFinalize for all kStandardChunkSizes.
 // Verifies that all chunk sizes produce identical segment lists.
 void TestWithAllChunkSizes(iree_tokenizer_segmenter_t* segmenter,
@@ -79,7 +71,7 @@ void TestWithAllChunkSizes(iree_tokenizer_segmenter_t* segmenter,
                            bool expect_pending_after_process);
 
 // Same as TestWithAllChunkSizes but uses UTF-8-aware chunking.
-// Use this for segmenters that require complete UTF-8 codepoints.
+// Each feed ends on a scalar boundary as in the tokenizer's transform ring.
 void TestWithAllChunkSizesUtf8(
     iree_tokenizer_segmenter_t* segmenter, iree_string_view_t input,
     const std::vector<std::string>& expected_segments,
