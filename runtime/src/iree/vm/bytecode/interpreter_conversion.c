@@ -181,20 +181,18 @@ static iree_vm_bytecode_float_value_t iree_vm_bytecode_float_decode(
       .is_negative = ((bits >> (format.bit_count - 1)) & 1) != 0,
       .kind = IREE_VM_BYTECODE_FLOAT_KIND_FINITE,
   };
-  if (exponent == exponent_mask) {
-    if (iree_any_bit_set(format.flags,
-                         IREE_VM_BYTECODE_FLOAT_FORMAT_FLAG_FINITE_NAN)) {
-      if (mantissa == mantissa_mask) {
-        value.kind = IREE_VM_BYTECODE_FLOAT_KIND_NAN;
-        value.significand = 0;
-        return value;
-      }
-    } else {
-      value.kind = mantissa == 0 ? IREE_VM_BYTECODE_FLOAT_KIND_INFINITY
-                                 : IREE_VM_BYTECODE_FLOAT_KIND_NAN;
-      value.significand = 0;
-      return value;
+  if (exponent == exponent_mask &&
+      (iree_any_bit_set(format.flags,
+                        IREE_VM_BYTECODE_FLOAT_FORMAT_FLAG_IEEE_SPECIALS) ||
+       mantissa == mantissa_mask)) {
+    value.kind = mantissa == 0 ? IREE_VM_BYTECODE_FLOAT_KIND_INFINITY
+                               : IREE_VM_BYTECODE_FLOAT_KIND_NAN;
+    value.significand = 0;
+    // FP8 decoders expand every NaN code to the same positive quiet NaN.
+    if (format.bit_count == 8 && mantissa != 0) {
+      value.is_negative = false;
     }
+    return value;
   }
   if (exponent != 0) {
     value.significand |= UINT64_C(1) << format.mantissa_bit_count;
@@ -211,12 +209,12 @@ static uint64_t iree_vm_bytecode_float_encode(
   const uint64_t exponent_mask = (UINT64_C(1) << format.exponent_bit_count) - 1;
   const uint64_t mantissa_mask = (UINT64_C(1) << format.mantissa_bit_count) - 1;
   if (value.kind == IREE_VM_BYTECODE_FLOAT_KIND_NAN) {
+    // FP8 encoders use the signed all-ones NaN magnitude. Preserve the
+    // decoded sign through an intermediate F32 when narrowing from F16/BF16.
     const uint64_t quiet_mantissa =
-        iree_any_bit_set(format.flags,
-                         IREE_VM_BYTECODE_FLOAT_FORMAT_FLAG_FINITE_NAN)
-            ? mantissa_mask
-            : UINT64_C(1) << (format.mantissa_bit_count - 1);
-    return (exponent_mask << format.mantissa_bit_count) | quiet_mantissa;
+        format.bit_count == 8 ? mantissa_mask
+                              : UINT64_C(1) << (format.mantissa_bit_count - 1);
+    return sign | (exponent_mask << format.mantissa_bit_count) | quiet_mantissa;
   }
   if (value.kind == IREE_VM_BYTECODE_FLOAT_KIND_INFINITY) {
     if (iree_any_bit_set(format.flags,
