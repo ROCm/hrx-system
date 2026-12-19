@@ -211,7 +211,6 @@ iree_status_t loom_benchmark_run_file(
   loomc_module_t* module = NULL;
   loomc_pass_program_t* pass_program = NULL;
   loomc_target_profile_t* requested_target_profile = NULL;
-  loomc_sanitizer_options_t loomc_sanitizer_options = {0};
   loomc_module_interop_view_t module_view = {0};
   const loom_module_t* native_module = NULL;
   const loom_source_table_resolver_t* source_table = NULL;
@@ -252,17 +251,15 @@ iree_status_t loom_benchmark_run_file(
     status = loom_run_hal_testbench_context_validate_explicit_device(
         &hal_context.execution);
   }
-  const bool sanitizer_enabled =
-      loom_sanitizer_options_is_enabled(&benchmark_options->sanitizer);
-  if (iree_status_is_ok(status) && sanitizer_enabled &&
+  loomc_sanitizer_options_t sanitizer_storage;
+  const loomc_sanitizer_options_t* sanitizer =
+      loom_tooling_cli_make_loomc_sanitizer_options(
+          &benchmark_options->sanitizer, &sanitizer_storage);
+  if (iree_status_is_ok(status) && sanitizer &&
       !loom_tooling_cli_pipeline_uses_default(benchmark_options->pipeline)) {
     status = iree_make_status(
         IREE_STATUS_INVALID_ARGUMENT,
         "--sanitizer and --sanitizer-reporting require --pipeline=default");
-  }
-  if (iree_status_is_ok(status) && sanitizer_enabled) {
-    loom_tooling_cli_make_loomc_sanitizer_options(&benchmark_options->sanitizer,
-                                                  &loomc_sanitizer_options);
   }
   if (iree_status_is_ok(status)) {
     status = loom_benchmark_append_config_assignments(
@@ -469,7 +466,7 @@ iree_status_t loom_benchmark_run_file(
       const loomc_target_pipeline_options_t target_pipeline_options = {
           .type = LOOMC_STRUCTURE_TYPE_TARGET_PIPELINE_OPTIONS,
           .structure_size = sizeof(target_pipeline_options),
-          .next = sanitizer_enabled ? &loomc_sanitizer_options : NULL,
+          .next = sanitizer,
           .identifier = loomc_make_cstring_view("loom-benchmark pipeline"),
           .kind = LOOMC_TARGET_PIPELINE_KIND_PREPARED_LOW,
           .control_flow_lowering = LOOMC_TARGET_CONTROL_FLOW_LOWERING_CFG,
@@ -589,7 +586,7 @@ iree_status_t loom_benchmark_run_file(
         .source_table = source_table,
         .pass_program = pass_program,
         .requested_target_profile = requested_target_profile,
-        .sanitizer = sanitizer_enabled ? &loomc_sanitizer_options : NULL,
+        .sanitizer = sanitizer,
         .result_callback = compile_result_callback,
         .compile_report = compile_report_options,
         .artifact_manifest = artifact_manifest_options,
@@ -598,9 +595,8 @@ iree_status_t loom_benchmark_run_file(
         !benchmark_options->dry_run && !benchmark_options->compile_only &&
         work_plan.selected_benchmark_count != 0) {
       status = loom_benchmark_add_runtime_requirements(
-          &hal_context.execution, module,
-          sanitizer_enabled ? &loomc_sanitizer_options : NULL, &module_plan,
-          &work_plan, &block_pool);
+          &hal_context.execution, module, sanitizer, &module_plan, &work_plan,
+          &block_pool);
       if (iree_status_is_ok(status)) {
         status = loom_benchmark_evaluate_requirements(
             options->configuration, &hal_context.execution, &module_plan,

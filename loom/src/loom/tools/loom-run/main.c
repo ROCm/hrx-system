@@ -17,10 +17,10 @@
 #include "iree/tooling/device_util.h"
 #include "iree/tooling/value_io.h"
 #include "loom/config/text_binding.h"
-#include "loom/sanitizer/options.h"
 #include "loom/tooling/cli/help.h"
 #include "loom/tooling/cli/loomc_options.h"
 #include "loom/tooling/cli/loomc_result.h"
+#include "loom/tooling/cli/sanitizer_flags.h"
 #include "loom/tooling/config/input.h"
 #include "loom/tooling/execution/hal/invocation.h"
 #include "loom/tooling/execution/hal/runtime.h"
@@ -41,12 +41,6 @@ IREE_FLAG(string, target, "",
           "Optional compiler target as `family:selector`. The selected HAL "
           "device must be able to load the target. Empty derives the best "
           "compatible target from the live device.");
-IREE_FLAG(string, sanitizer, "none",
-          "Sanitizer checks to insert in the default target pipeline: none, "
-          "all, or a '|'-separated set of access, value, operation, and race.");
-IREE_FLAG_NAMED(string, sanitizer_reporting, "sanitizer-reporting", "default",
-                "Sanitizer assertion failure reporting mode in the default "
-                "target pipeline: default, trap, or report-only.");
 IREE_FLAG(string, root, "",
           "Kernel root symbol to compile and invoke, with an optional leading "
           "'@'. Empty requires the module to contain exactly one kernel.");
@@ -259,22 +253,6 @@ static iree_status_t loom_run_parse_report_options(
         (int)value.size, value.data);
   }
   *out_enabled = true;
-  return iree_ok_status();
-}
-
-static iree_status_t loom_run_parse_sanitizer_options(
-    loomc_sanitizer_options_t* out_options, bool* out_enabled) {
-  loom_sanitizer_options_t options = {0};
-  IREE_RETURN_IF_ERROR(loom_sanitizer_options_parse_checks(
-      iree_make_cstring_view(FLAG_sanitizer), IREE_SV("--sanitizer"),
-      &options));
-  IREE_RETURN_IF_ERROR(loom_sanitizer_reporting_mode_parse(
-      iree_make_cstring_view(FLAG_sanitizer_reporting),
-      IREE_SV("--sanitizer-reporting"), &options.reporting_mode));
-  loom_tooling_cli_make_loomc_sanitizer_options(&options, out_options);
-  *out_enabled =
-      options.checks != 0 ||
-      options.reporting_mode != LOOM_SANITIZER_REPORTING_MODE_DEFAULT;
   return iree_ok_status();
 }
 
@@ -614,9 +592,7 @@ int loom_run_main(int argc, char** argv,
   iree_hal_profiling_from_flags_t* profiling = NULL;
 
   loomc_compile_report_options_t report_options = {0};
-  loomc_sanitizer_options_t sanitizer_options = {0};
   bool report_enabled = false;
-  bool sanitizer_enabled = false;
   bool workgroup_override = false;
   uint32_t workgroup_count[3] = {0};
 
@@ -674,13 +650,15 @@ int loom_run_main(int argc, char** argv,
         "--compile-report-output must name stderr or a file; stdout is "
         "reserved for kernel output");
   }
+  loomc_sanitizer_options_t sanitizer_storage;
+  const loomc_sanitizer_options_t* sanitizer = NULL;
   if (iree_status_is_ok(status)) {
-    status = loom_run_parse_sanitizer_options(&sanitizer_options,
-                                              &sanitizer_enabled);
+    status = loom_tooling_cli_loomc_sanitizer_options_from_flags(
+        &sanitizer_storage, &sanitizer);
   }
   const iree_string_view_t pipeline =
       iree_string_view_trim(iree_make_cstring_view(FLAG_pipeline));
-  if (iree_status_is_ok(status) && sanitizer_enabled &&
+  if (iree_status_is_ok(status) && sanitizer &&
       !loom_tooling_cli_pipeline_uses_default(pipeline)) {
     status = iree_make_status(
         IREE_STATUS_INVALID_ARGUMENT,
@@ -788,8 +766,7 @@ int loom_run_main(int argc, char** argv,
   if (iree_status_is_ok(status) && exit_code == 0) {
     status =
         iree_status_from_loomc(loomc_iree_hal_module_query_runtime_features(
-            module, sanitizer_enabled ? &sanitizer_options : NULL,
-            &compile_root, 1, &runtime_features));
+            module, sanitizer, &compile_root, 1, &runtime_features));
   }
   if (iree_status_is_ok(status) && exit_code == 0) {
     loom_run_hal_runtime_options_t runtime_options;
@@ -845,7 +822,7 @@ int loom_run_main(int argc, char** argv,
   const loomc_compile_artifact_options_t compile_options = {
       .type = LOOMC_STRUCTURE_TYPE_COMPILE_ARTIFACT_OPTIONS,
       .structure_size = sizeof(compile_options),
-      .next = sanitizer_enabled ? (const void*)&sanitizer_options : NULL,
+      .next = sanitizer,
       .roots = &compile_root,
       .root_count = 1,
       .target_profile = selected_target_profile,

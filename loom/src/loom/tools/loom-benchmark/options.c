@@ -10,7 +10,7 @@
 #include <string.h>
 
 #include "iree/base/tooling/flags.h"
-#include "loom/sanitizer/options.h"
+#include "loom/tooling/cli/sanitizer_flags.h"
 #include "loom/tooling/input/flags.h"
 #include "loom/tooling/testbench/testbench.h"
 #include "loom/tools/loom-benchmark/module_query.h"
@@ -52,13 +52,6 @@ IREE_FLAG_LIST_NAMED(
     "JSON/JSONC config object file for kernel and function compilation. "
     "Repeat for multiple files. "
     "Nested object keys are flattened with '.' separators.");
-IREE_FLAG(string, sanitizer, "none",
-          "Sanitizer checks inserted by the target pipeline. Use 'none', "
-          "'access', 'value', 'operation', 'race', 'asan', 'ubsan', 'tsan', "
-          "'all', or a '|' separated list.");
-IREE_FLAG_NAMED(string, sanitizer_reporting, "sanitizer-reporting", "default",
-                "Sanitizer reporting mode used by the target pipeline. Use "
-                "'default', 'trap', or 'report-only'.");
 IREE_FLAG(string, output, "",
           "Output path for benchmark results. Empty or '-' writes to stdout.");
 IREE_FLAG_NAMED(
@@ -267,13 +260,8 @@ iree_status_t loom_benchmark_options_from_flags(
       .count = config_files.count,
       .values = config_files.values,
   };
-  IREE_RETURN_IF_ERROR(loom_sanitizer_options_parse_checks(
-      iree_make_cstring_view(FLAG_sanitizer), IREE_SV("--sanitizer"),
-      &out_options->sanitizer));
-  IREE_RETURN_IF_ERROR(loom_sanitizer_reporting_mode_parse(
-      iree_make_cstring_view(FLAG_sanitizer_reporting),
-      IREE_SV("--sanitizer-reporting"),
-      &out_options->sanitizer.reporting_mode));
+  IREE_RETURN_IF_ERROR(
+      loom_tooling_cli_sanitizer_options_from_flags(&out_options->sanitizer));
   out_options->input = loom_input_options_from_flags();
   out_options->output = iree_make_cstring_view(FLAG_output);
   IREE_RETURN_IF_ERROR(loom_benchmark_parse_output_format(

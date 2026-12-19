@@ -2,6 +2,22 @@
   "version": 1,
   "cases": [
     {
+      "name": "reporting overrides require the default pipeline even without inserted checks",
+      "run": {
+        "tool": "loom-benchmark",
+        "args": [
+          "{srcdir}/testdata/dispatch_benchmarks.loom",
+          "--dry-run",
+          "--pipeline=none",
+          "--sanitizer-reporting=report-only"
+        ]
+      },
+      "exit": 1,
+      "stderr": {
+        "contains": ["--sanitizer and --sanitizer-reporting require --pipeline=default"]
+      }
+    },
+    {
       "name": "plans scenario dispatches in a snapshot without a device",
       "run": {
         "tool": "loom-benchmark",

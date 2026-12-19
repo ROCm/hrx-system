@@ -27,9 +27,10 @@ iree_status_t loom_tooling_cli_make_loomc_config_options(
     const loom_config_text_binding_set_t* text_set, iree_allocator_t allocator,
     loomc_config_binding_t** out_bindings, loomc_config_options_t* out_options);
 
-// Adapts parsed command-line sanitizer options to the LoomC descriptor used by
-// compiler operations. The returned descriptor borrows no storage.
-void loom_tooling_cli_make_loomc_sanitizer_options(
+// Returns NULL for the default policy, or a standalone descriptor in
+// |out_options|. Reporting overrides apply to authored assertions even when
+// the compiler inserts no checks.
+const loomc_sanitizer_options_t* loom_tooling_cli_make_loomc_sanitizer_options(
     const loom_sanitizer_options_t* options,
     loomc_sanitizer_options_t* out_options);
 

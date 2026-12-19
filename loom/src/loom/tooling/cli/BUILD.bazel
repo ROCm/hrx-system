@@ -35,6 +35,18 @@ loom_cc_library(
 )
 
 loom_cc_library(
+    name = "sanitizer_flags",
+    srcs = ["sanitizer_flags.c"],
+    hdrs = ["sanitizer_flags.h"],
+    deps = [
+        ":loomc_options",
+        "//loom/binding/c:loomc",
+        "//loom/src/loom/sanitizer:options",
+        "//runtime/src/iree/base/tooling:flags",
+    ],
+)
+
+loom_cc_library(
     name = "loomc_result",
     srcs = ["loomc_result.c"],
     hdrs = ["loomc_result.h"],

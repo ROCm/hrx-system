@@ -43,9 +43,14 @@ iree_status_t loom_tooling_cli_make_loomc_config_options(
   return iree_ok_status();
 }
 
-void loom_tooling_cli_make_loomc_sanitizer_options(
+const loomc_sanitizer_options_t* loom_tooling_cli_make_loomc_sanitizer_options(
     const loom_sanitizer_options_t* options,
     loomc_sanitizer_options_t* out_options) {
+  if (!options->checks && !options->flags &&
+      options->reporting_mode == LOOM_SANITIZER_REPORTING_MODE_DEFAULT) {
+    *out_options = (loomc_sanitizer_options_t){0};
+    return NULL;
+  }
   *out_options = (loomc_sanitizer_options_t){
       .type = LOOMC_STRUCTURE_TYPE_SANITIZER_OPTIONS,
       .structure_size = sizeof(*out_options),
@@ -54,6 +59,7 @@ void loom_tooling_cli_make_loomc_sanitizer_options(
       .reporting_mode =
           (loomc_sanitizer_reporting_mode_t)options->reporting_mode,
   };
+  return out_options;
 }
 
 bool loom_tooling_cli_pipeline_uses_default(iree_string_view_t pipeline) {

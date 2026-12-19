@@ -14,9 +14,9 @@
 #include "iree/base/internal/arena.h"
 #include "iree/base/tooling/flags.h"
 #include "loom/config/text_binding.h"
-#include "loom/sanitizer/options.h"
 #include "loom/tooling/cli/help.h"
 #include "loom/tooling/cli/loomc_options.h"
+#include "loom/tooling/cli/sanitizer_flags.h"
 #include "loom/tooling/config/input.h"
 #include "loom/tooling/input/format.h"
 #include "loom/tools/loom-check/compile.h"
@@ -46,10 +46,6 @@ IREE_FLAG(string, target, "",
 IREE_FLAG_LIST(string, config, "Compile-time key=value binding for --target.");
 IREE_FLAG_LIST_NAMED(string, config_file, "config-file",
                      "JSON/JSONC compile-time bindings for --target.");
-IREE_FLAG(string, sanitizer, "none",
-          "Compiler sanitizer checks for --target, such as access.");
-IREE_FLAG_NAMED(string, sanitizer_reporting, "sanitizer-reporting", "default",
-                "Compiler sanitizer reporting: default, trap, or report-only.");
 
 typedef struct loom_check_json_flag_t {
   bool enabled;
@@ -358,7 +354,6 @@ int loom_check_main(
   loom_config_text_binding_set_initialize(host_allocator, &config_set);
   loomc_config_binding_t* config_bindings = NULL;
   loomc_config_options_t config_options = {0};
-  loomc_sanitizer_options_t loomc_sanitizer = {0};
   loom_check_compile_session_t compile_session = {
       .provider = compile_provider,
       .host_allocator = host_allocator,
@@ -379,20 +374,14 @@ int loom_check_main(
   }
   const iree_flag_string_list_t config_files = FLAG_config_file_list();
   const iree_flag_string_list_t configs = FLAG_config_list();
-  loom_sanitizer_options_t sanitizer = {0};
+  loomc_sanitizer_options_t sanitizer_storage;
+  const loomc_sanitizer_options_t* sanitizer = NULL;
   if (iree_status_is_ok(status)) {
-    status = loom_sanitizer_options_parse_checks(
-        iree_make_cstring_view(FLAG_sanitizer), IREE_SV("--sanitizer"),
-        &sanitizer);
-  }
-  if (iree_status_is_ok(status)) {
-    status = loom_sanitizer_reporting_mode_parse(
-        iree_make_cstring_view(FLAG_sanitizer_reporting),
-        IREE_SV("--sanitizer-reporting"), &sanitizer.reporting_mode);
+    status = loom_tooling_cli_loomc_sanitizer_options_from_flags(
+        &sanitizer_storage, &sanitizer);
   }
   if (iree_status_is_ok(status) && !compile_enabled &&
-      (config_files.count > 0 || configs.count > 0 || sanitizer.checks != 0 ||
-       sanitizer.reporting_mode != LOOM_SANITIZER_REPORTING_MODE_DEFAULT)) {
+      (config_files.count > 0 || configs.count > 0 || sanitizer)) {
     status = iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
                               "compiler options require --target");
   }
@@ -414,10 +403,6 @@ int loom_check_main(
     status = loom_tooling_cli_make_loomc_config_options(
         &config_set, host_allocator, &config_bindings, &config_options);
   }
-  loom_tooling_cli_make_loomc_sanitizer_options(&sanitizer, &loomc_sanitizer);
-  const bool sanitizer_enabled =
-      sanitizer.checks != 0 ||
-      sanitizer.reporting_mode != LOOM_SANITIZER_REPORTING_MODE_DEFAULT;
 
   iree_host_size_t pass_count = 0;
   iree_host_size_t fail_count = 0;
@@ -428,7 +413,7 @@ int loom_check_main(
               .session = &compile_session,
               .target_profile = target_profile,
               .config = &config_options,
-              .sanitizer = sanitizer_enabled ? &loomc_sanitizer : NULL,
+              .sanitizer = sanitizer,
           },
       .input_format = iree_make_cstring_view(FLAG_input_format),
       .mode =

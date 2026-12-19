@@ -9,6 +9,7 @@
 #include <inttypes.h>
 
 #include "loom/testing/test_file.h"
+#include "loom/tooling/cli/loomc_options.h"
 #include "loom/tools/loom-check/compile_diagnostics.h"
 #include "loom/tools/loom-check/diagnostics.h"
 #include "loomc/artifact.h"
@@ -200,22 +201,12 @@ static iree_status_t loom_check_compile_prepare_source_low_program(
   *out_pass_program = NULL;
   const loomc_allocator_t allocator =
       loomc_allocator_from_iree(session->host_allocator);
-  const bool has_sanitizer = options->sanitizer.checks != 0 ||
-                             options->sanitizer.flags != 0 ||
-                             options->sanitizer.reporting_mode !=
-                                 LOOM_SANITIZER_REPORTING_MODE_DEFAULT;
-  const loomc_sanitizer_options_t sanitizer_options = {
-      .type = LOOMC_STRUCTURE_TYPE_SANITIZER_OPTIONS,
-      .structure_size = sizeof(sanitizer_options),
-      .checks = (loomc_sanitizer_checks_t)options->sanitizer.checks,
-      .flags = (loomc_sanitizer_flags_t)options->sanitizer.flags,
-      .reporting_mode =
-          (loomc_sanitizer_reporting_mode_t)options->sanitizer.reporting_mode,
-  };
+  loomc_sanitizer_options_t sanitizer_storage;
   const loomc_target_pipeline_options_t public_options = {
       .type = LOOMC_STRUCTURE_TYPE_TARGET_PIPELINE_OPTIONS,
       .structure_size = sizeof(public_options),
-      .next = has_sanitizer ? &sanitizer_options : NULL,
+      .next = loom_tooling_cli_make_loomc_sanitizer_options(&options->sanitizer,
+                                                            &sanitizer_storage),
       .identifier = loomc_make_cstring_view("__loom_check_source_low"),
       .kind = options->pipeline_kind,
       .control_flow_lowering = options->control_flow_lowering,
