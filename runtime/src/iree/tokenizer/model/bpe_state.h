@@ -126,6 +126,10 @@ typedef struct iree_tokenizer_bpe_model_t {
   // Configuration flags (see iree_tokenizer_bpe_flag_bits_t).
   iree_tokenizer_bpe_flags_t flags;
 
+  // In character mode every missing atom expands to non-merging byte IDs,
+  // one per input byte, when there is no end-of-word suffix.
+  bool isolated_byte_fallback;
+
   // End-of-word suffix (e.g., "</w>" for CLIP).
   // Empty if not used. Appended to each segment before tokenization.
   char end_of_word_suffix[16];

@@ -108,6 +108,35 @@ static void iree_tokenizer_bpe_build_token_history(
   }
 }
 
+// The stack has room for one ID per input byte. ByteLevel can turn one
+// missing byte into two escaped bytes. For character inputs, check that
+// every byte exists and no fallback ID can merge with either neighbor.
+// Borrow the zeroed prefix column as an ID set until we link all prefixes.
+static bool iree_tokenizer_bpe_has_isolated_byte_fallback(
+    const iree_tokenizer_bpe_model_t* model, uint32_t* byte_ids) {
+  if (iree_any_bit_set(model->flags,
+                       IREE_TOKENIZER_BPE_FLAG_NO_BYTE_FALLBACK |
+                           IREE_TOKENIZER_BPE_FLAG_BYTE_LEVEL_INPUT)) {
+    return false;
+  }
+  for (iree_host_size_t i = 0; i < IREE_ARRAYSIZE(model->byte_fallback_token);
+       ++i) {
+    int32_t id = model->byte_fallback_token[i];
+    if (id < 0) {
+      return false;
+    }
+    byte_ids[id] = 1;
+  }
+  const iree_host_size_t count = iree_tokenizer_vocab_merge_count(model->vocab);
+  for (iree_host_size_t i = 0; i < count; ++i) {
+    iree_tokenizer_merge_t rule = model->merge_hash->rules[i];
+    if (byte_ids[rule.left_id] || byte_ids[rule.right_id]) {
+      return false;
+    }
+  }
+  return true;
+}
+
 iree_status_t iree_tokenizer_bpe_build_backtrack_tables(
     iree_tokenizer_bpe_model_t* model) {
   const iree_host_size_t capacity = iree_tokenizer_vocab_capacity(model->vocab);
@@ -140,6 +169,8 @@ iree_status_t iree_tokenizer_bpe_build_backtrack_tables(
       .next_prefix_match = (uint32_t*)((uint8_t*)slab + prefix_offset),
       .token_reachable = (uint64_t*)((uint8_t*)slab + reachable_offset),
   };
+  model->isolated_byte_fallback = iree_tokenizer_bpe_has_isolated_byte_fallback(
+      model, model->backtrack_tables.next_prefix_match);
 
   // Even a spelling with no merged pairs uses at most one atom per byte.
   const iree_host_size_t max_length =

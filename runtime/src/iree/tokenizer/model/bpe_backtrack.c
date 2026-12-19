@@ -129,16 +129,34 @@ bool iree_tokenizer_bpe_backtrack_encode(
   state->backtrack.dirty_mask = 0;
 
   iree_host_size_t count = 0;
+  iree_host_size_t committed = 0;
   iree_host_size_t position = 0;
   while (position < segment_size) {
-    if (candidate.token_id < 0) {
-      return false;
-    }
     bool accepted = false;
+    if (candidate.token_id < 0) {
+      if (!model->isolated_byte_fallback) {
+        return false;
+      }
+      // No literal seed. Each byte is already a final token. Freeze the
+      // stack through this character so neither neighbor is compared with
+      // the merge history of the literal spelling "<0xHH>".
+      iree_host_size_t end =
+          position + iree_tokenizer_bpe_character_length(
+                         segment_data + position, segment_size - position);
+      for (; position < end; ++position) {
+        stack[count++] = (iree_tokenizer_bpe_backtrack_entry_t){
+            .token_id = model->byte_fallback_token[segment_data[position]],
+            .start_byte = (uint16_t)position,
+            .end_byte = (uint16_t)(position + 1),
+        };
+      }
+      committed = count;
+      accepted = true;
+    }
     while (candidate.token_id >= 0) {
       iree_host_size_t end = position + candidate.length;
       bool pair_matches =
-          count == 0 ||
+          count == committed ||
           iree_tokenizer_bpe_cached_pair(
               model, state, stack[count - 1].token_id, candidate.token_id);
       if (pair_matches && iree_tokenizer_bpe_bitfield_is_set(bitfield, end)) {
@@ -157,7 +175,7 @@ bool iree_tokenizer_bpe_backtrack_encode(
     if (!accepted) {
       iree_tokenizer_bpe_bitfield_clear(bitfield, &state->backtrack.dirty_mask,
                                         position);
-      if (count) {
+      if (count > committed) {
         --count;
         position = stack[count].start_byte;
         candidate.token_id = stack[count].token_id;
