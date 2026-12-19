@@ -167,6 +167,16 @@ TEST(ChannelCursorTest, ExactCountRequiresEveryAdmissionSite) {
   }
 }
 
+TEST(ChannelCursorTest, WideAdmissionCountCannotProveRefillOrSingleSlot) {
+  loom_aie2p_native_cursor_t cursor = {.worker = UINT32_MAX};
+  // Truncating this endpoint total would turn a rotating FIFO into one slot.
+  loom_aie2p_native_cursor_bind(&cursor, 2, 0, uint64_t{UINT32_MAX} + 2, true,
+                                false);
+  EXPECT_TRUE(cursor.advances);
+  EXPECT_FALSE(cursor.exact_admissions);
+  EXPECT_EQ(cursor.maximum_admissions, UINT32_MAX);
+}
+
 TEST(ChannelCursorTest, CountedEndpointsShareOneCaptureAndConstruction) {
   loom_pipeline_channel_repeat_t reads = {
       .count = 5,

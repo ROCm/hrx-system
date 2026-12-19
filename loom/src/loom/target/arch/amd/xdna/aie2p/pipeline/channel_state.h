@@ -31,7 +31,7 @@ void loom_aie2p_native_finish_cursor_owners(
 // be exact before the endpoint's unsaturated bound can prove completion.
 void loom_aie2p_native_cursor_bind(loom_aie2p_native_cursor_t* cursor,
                                    uint64_t capacity, uint32_t worker,
-                                   uint32_t maximum_admissions, bool site_exact,
+                                   uint64_t maximum_admissions, bool site_exact,
                                    bool imported);
 
 // Whether one worker admits exactly count records through this cursor.

@@ -43,7 +43,7 @@ iree_string_view_t loom_aie4_attach_stream(loom_aie4_progress_t* cursor,
   // the transport must exchange matching records for the supplied lengths.
   // Alternative paths through the core can overestimate its admission bound.
   if (counted &&
-      (completion.maximum_admissions == UINT32_MAX ||
+      (completion.maximum_admissions == UINT64_MAX ||
        completion.maximum_admissions < stream->index->traversal->segments ||
        (worker->execution_counts.path == LOOM_CFG_EXECUTION_PATH_FIXED &&
         completion.maximum_admissions > records))) {

@@ -192,7 +192,8 @@ class ChannelCompletionTest : public ::testing::Test {
   }
 
   void ExpectActions(
-      std::initializer_list<loom_channel_completion_action_t> expected) {
+      std::initializer_list<loom_channel_completion_action_t> expected,
+      const uint64_t* block_execution_bounds = nullptr) {
     loom_verify_options_t options = {};
     options.sink.fn = loom_diagnostic_stderr_sink;
     loom_verify_result_t verified;
@@ -221,7 +222,8 @@ class ChannelCompletionTest : public ::testing::Test {
     loom_cfg_graph_t graph;
     IREE_ASSERT_OK(loom_cfg_graph_build(module_, region_, &arena_, &graph));
     IREE_ASSERT_OK(loom_channel_completion_analyze(
-        &plan, &graph, &view_regions_, nullptr, &arena_, &completion_));
+        &plan, &graph, &view_regions_, block_execution_bounds, &arena_,
+        &completion_));
     ASSERT_EQ(completion_.requirement,
               LOOM_CHANNEL_COMPLETION_REQUIREMENT_NONE);
     ASSERT_EQ(plan.action_count, expected.size());
@@ -307,7 +309,7 @@ TEST_F(ChannelCompletionTest, DirectPayloadsRetainTheirOwnedRecords) {
   Publish(write);
   Release(read);
   Return();
-  ExpectActions({{0, 1}, {0, 1}, {0, 1}, {1, 1}, {1, 1}});
+  ExpectActions({{1, 0}, {1, 0}, {1, 0}, {1, 1}, {1, 1}});
   ExpectPayloadRecord(reserved_payload, write, 1);
   ExpectPayloadRecord(acquired_payload, read, 1);
   ExpectPayloadRecord(waited_payload, read, 1);
@@ -336,7 +338,7 @@ TEST_F(ChannelCompletionTest, LoopCarriesPayloadWithCurrentOwnedRecord) {
   Release(current_read);
   Return();
   ExpectActions(
-      {{0, UINT32_MAX}, {1, UINT32_MAX}, {0, UINT32_MAX}, {1, UINT32_MAX}});
+      {{UINT64_MAX, 0}, {UINT64_MAX, 1}, {UINT64_MAX, 0}, {UINT64_MAX, 1}});
   ExpectPayloadRecord(first_payload, first_read, UINT32_MAX);
   ExpectPayloadRecord(first_projection, first_read, UINT32_MAX);
   ExpectPayloadRecord(current_payload, current_read, UINT32_MAX);
@@ -370,7 +372,7 @@ TEST_F(ChannelCompletionTest, AmbiguousJoinInvalidatesForwardedPayload) {
   Release(first_read);
   Release(second_read);
   Return();
-  ExpectActions({{0, 2}, {0, 2, 1}, {1, 2}, {1, 2}});
+  ExpectActions({{2, 0}, {2, 0, 1}, {2, 1}, {2, 1}});
   ExpectPayloadRecord(first_payload, first_read, 2);
   ExpectPayloadRecord(second_payload, second_read, 2);
   ExpectNoPayloadRecord(selected_payload);
@@ -386,7 +388,7 @@ TEST_F(ChannelCompletionTest, SingleAdmissionsRemainFixedAcrossControlEdges) {
   Publish(write);
   Release(read);
   Return();
-  ExpectActions({{0, 1}, {0, 1}, {1, 1}, {1, 1}});
+  ExpectActions({{1, 0}, {1, 0}, {1, 1}, {1, 1}});
 }
 
 TEST_F(ChannelCompletionTest, RepeatedAdmissionsCountEachDirectionSeparately) {
@@ -396,16 +398,42 @@ TEST_F(ChannelCompletionTest, RepeatedAdmissionsCountEachDirectionSeparately) {
   Release(Acquire(first_));
   Release(Acquire(second_));
   Return();
-  ExpectActions({{0, 2},
-                 {1, 2},
-                 {0, 2},
-                 {1, 2},
-                 {0, 2},
-                 {1, 2},
-                 {0, 2},
-                 {1, 2},
-                 {0, 1},
+  ExpectActions({{2, 0},
+                 {2, 1},
+                 {2, 0},
+                 {2, 1},
+                 {2, 0},
+                 {2, 1},
+                 {2, 0},
+                 {2, 1},
+                 {1, 0},
                  {1, 1}});
+}
+
+TEST_F(ChannelCompletionTest, WideVisitsSaturateOnlyTheOverflowingEndpoint) {
+  auto* body = Block();
+  auto* finish = Block();
+  Branch(body);
+  At(body);
+  loom_value_id_t payload;
+  const auto read = Acquire(first_, &payload);
+  Release(read);
+  Publish(Reserve(second_));
+  Publish(Reserve(second_));
+  Choose(body, finish);
+  At(finish);
+  Return();
+  // Two admissions per visit would wrap the writer's bound to zero.
+  constexpr uint64_t kVisits = uint64_t{1} << 63;
+  const uint64_t bounds[] = {1, kVisits, 1};
+  ExpectActions({{kVisits, 0},
+                 {kVisits, 1},
+                 {UINT64_MAX, 0},
+                 {UINT64_MAX, 1},
+                 {UINT64_MAX, 0},
+                 {UINT64_MAX, 1}},
+                bounds);
+  ExpectPayloadRecord(payload, read, UINT32_MAX);
 }
 
 TEST_F(ChannelCompletionTest, SingleCyclicAdmissionIsUnbounded) {
@@ -419,7 +447,7 @@ TEST_F(ChannelCompletionTest, SingleCyclicAdmissionIsUnbounded) {
   At(finish);
   Return();
   ExpectActions(
-      {{0, UINT32_MAX}, {1, UINT32_MAX}, {0, UINT32_MAX}, {1, UINT32_MAX}});
+      {{UINT64_MAX, 0}, {UINT64_MAX, 1}, {UINT64_MAX, 0}, {UINT64_MAX, 1}});
 }
 
 TEST_F(ChannelCompletionTest, WaitLoopDoesNotReadmitRetainedRecord) {
@@ -433,7 +461,7 @@ TEST_F(ChannelCompletionTest, WaitLoopDoesNotReadmitRetainedRecord) {
   At(finish);
   Release(read);
   Return();
-  ExpectActions({{0, 1}, {0, 1}, {1, 1}});
+  ExpectActions({{1, 0}, {1, 0}, {1, 1}});
 }
 
 TEST_F(ChannelCompletionTest, CyclicWriterDoesNotMakeReaderUnbounded) {
@@ -447,7 +475,7 @@ TEST_F(ChannelCompletionTest, CyclicWriterDoesNotMakeReaderUnbounded) {
   At(finish);
   Release(read);
   Return();
-  ExpectActions({{0, 1}, {0, UINT32_MAX}, {1, UINT32_MAX}, {1, 1}});
+  ExpectActions({{1, 0}, {UINT64_MAX, 0}, {UINT64_MAX, 1}, {1, 1}});
 }
 
 TEST_F(ChannelCompletionTest, HeldWriterSurvivesRepeatedReaderAdmissions) {
@@ -467,7 +495,7 @@ TEST_F(ChannelCompletionTest, HeldWriterSurvivesRepeatedReaderAdmissions) {
   const auto final_accumulator = Project(accumulator);
   Publish(write);
   Return();
-  ExpectActions({{0, 1}, {0, UINT32_MAX}, {1, UINT32_MAX}, {1, 1}});
+  ExpectActions({{1, 0}, {UINT64_MAX, 0}, {UINT64_MAX, 1}, {1, 1}});
   ExpectPayloadRecord(accumulator, write, 1);
   ExpectPayloadRecord(current_accumulator, write, 1);
   ExpectPayloadRecord(final_accumulator, write, 1);
@@ -481,7 +509,7 @@ TEST_F(ChannelCompletionTest, DeferredPrefixPreservesTotalAdmissions) {
   Publish(later);
   Publish(earlier);
   Return();
-  ExpectActions({{0, 2}, {0, 2, 1}, {0, 2}, {2, 2}});
+  ExpectActions({{2, 0}, {2, 0, 1}, {2, 0}, {2, 2}});
 }
 
 TEST_F(ChannelCompletionTest, LaterReadCannotReturnTheEarlierRecordsCredit) {
@@ -490,7 +518,7 @@ TEST_F(ChannelCompletionTest, LaterReadCannotReturnTheEarlierRecordsCredit) {
   Release(later);
   Release(earlier);
   Return();
-  ExpectActions({{0, 2}, {0, 2, 1}, {0, 2}, {2, 2}});
+  ExpectActions({{2, 0}, {2, 0, 1}, {2, 0}, {2, 2}});
 }
 
 TEST_F(ChannelCompletionTest, DeferredPublicationsStillOccupySlots) {
@@ -500,7 +528,7 @@ TEST_F(ChannelCompletionTest, DeferredPublicationsStillOccupySlots) {
   Publish(earlier);
   Publish(later);
   Return();
-  ExpectActions({{0, 3}, {0, 3, 1}, {0, 3}, {0, 3, 2}, {2, 3}, {1, 3}});
+  ExpectActions({{3, 0}, {3, 0, 1}, {3, 0}, {3, 0, 2}, {3, 2}, {3, 1}});
 }
 
 TEST_F(ChannelCompletionTest, BranchesCompleteTheirOwnPublicationPrefixes) {
@@ -525,7 +553,7 @@ TEST_F(ChannelCompletionTest, BranchesCompleteTheirOwnPublicationPrefixes) {
   // With no execution-count proof, the admission bound sums all four static
   // sites. Credit deltas still follow each branch's own publication order.
   ExpectActions(
-      {{0, 4}, {0, 4, 1}, {1, 4}, {1, 4}, {0, 4}, {0, 4, 1}, {0, 4}, {2, 4}});
+      {{4, 0}, {4, 0, 1}, {4, 1}, {4, 1}, {4, 0}, {4, 0, 1}, {4, 0}, {4, 2}});
 }
 
 }  // namespace

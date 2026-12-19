@@ -30,14 +30,13 @@ typedef enum loom_channel_completion_requirement_e {
 
 // Endpoint activity retained at each source action's protocol and direction.
 typedef struct loom_channel_completion_action_t {
+  // Sum of visit bounds at the endpoint's admissions during one invocation.
+  // UINT64_MAX denotes an unknown or overflowing sum. A finite sum is exact
+  // when every contributing site has an exact visit count.
+  uint64_t maximum_admissions;
   // Number of consecutive records made available by each source action.
   // Non-completions have zero.
   uint32_t credits;
-  // Conservative bound on admissions by this endpoint during one invocation.
-  // Per-block execution upper bounds refine this when supplied. Otherwise
-  // a cyclic admission has UINT32_MAX; acyclic sites each contribute one.
-  // Zero or one proves that this endpoint never advances beyond its first slot.
-  uint32_t maximum_admissions;
   // Earlier records of this endpoint still occupying slots at admission,
   // including completions beyond a hole. Progress requires a capacity
   // greater than this count even with an independent peer. Zero at other sites.
@@ -48,7 +47,8 @@ typedef struct loom_channel_completion_action_t {
 typedef struct loom_channel_payload_record_t {
   // Read/write SSA value carrying the record's physical slot.
   loom_value_id_t value_id;
-  // Conservative admission bound for the record's channel endpoint.
+  // Compact slot bound. UINT32_MAX denotes no usable bound. Record totals
+  // for matching endpoints live in the action table.
   uint32_t maximum_admissions;
 } loom_channel_payload_record_t;
 
@@ -92,8 +92,8 @@ typedef struct loom_channel_completion_t {
 //
 // Status carries allocation failure. Requirements describe valid source needing
 // another realization. No target diagnostics or source mutations occur here.
-// No-action workers allocate nothing. Other state lives in arena through the
-// consuming rewrite; emission uses the direct action-indexed result table.
+// No-action workers allocate nothing. The direct result tables live in arena
+// through the consuming rewrite.
 // When borrowed payload correspondence is needed, |view_regions| is the
 // complete analyzed canonical view table for the same value domain; CFG
 // projection uses it to retain channel ownership through derived views. NULL
