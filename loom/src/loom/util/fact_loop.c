@@ -53,20 +53,12 @@ static bool loom_value_fact_counted_loop_trip_count(int64_t lower,
   return true;
 }
 
-bool loom_value_fact_table_query_counted_range(
-    const loom_value_fact_table_t* table, const loom_module_t* module,
-    loom_value_id_t induction, loom_counted_range_t* out_range) {
-  const loom_loop_domain_t* domain =
-      loom_value_fact_table_lookup_counted_loop_domain(table, module,
-                                                       induction);
-  int64_t first, upper, step;
+bool loom_value_fact_table_resolve_counted_range(
+    const loom_value_fact_table_t* table, const loom_loop_domain_t* domain,
+    int64_t first, int64_t upper, loom_counted_range_t* out_range) {
+  int64_t step;
   uint64_t count;
-  if (!domain ||
-      !loom_value_facts_as_exact_i64(
-          loom_value_fact_table_lookup(table, domain->lower_bound), &first) ||
-      !loom_value_facts_as_exact_i64(
-          loom_value_fact_table_lookup(table, domain->upper_bound), &upper) ||
-      !loom_value_facts_as_exact_i64(
+  if (!loom_value_facts_as_exact_i64(
           loom_value_fact_table_lookup(table, domain->step), &step) ||
       !loom_value_fact_counted_loop_trip_count(first, upper, step, &count) ||
       count == 0) {
@@ -76,6 +68,24 @@ bool loom_value_fact_table_query_counted_range(
   *out_range = (loom_counted_range_t){
       .first = first, .step = step, .trip_count = (int64_t)count};
   return true;
+}
+
+bool loom_value_fact_table_query_counted_range(
+    const loom_value_fact_table_t* table, const loom_module_t* module,
+    loom_value_id_t induction, loom_counted_range_t* out_range) {
+  const loom_loop_domain_t* domain =
+      loom_value_fact_table_lookup_counted_loop_domain(table, module,
+                                                       induction);
+  int64_t first, upper;
+  return domain &&
+         loom_value_facts_as_exact_i64(
+             loom_value_fact_table_lookup(table, domain->lower_bound),
+             &first) &&
+         loom_value_facts_as_exact_i64(
+             loom_value_fact_table_lookup(table, domain->upper_bound),
+             &upper) &&
+         loom_value_fact_table_resolve_counted_range(table, domain, first,
+                                                     upper, out_range);
 }
 
 static bool loom_value_fact_counted_loop_last_reachable_iv(

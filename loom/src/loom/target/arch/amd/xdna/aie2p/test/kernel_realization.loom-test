@@ -99,6 +99,144 @@ CHECK-COUNT-1: *direction = workgroup_to_global*
 
 // RUN: with-checks pass target=amd.xdna.aie2p:amd.xdna.strix.17f0_10 aie2p-realize-kernel
 
+// Store one column of packets across all rows before filling the next
+// column in reverse order. Neither induction alone covers the panel.
+kernel.def @nested_packets() {
+  %unit = index.constant 1 : index
+  kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%unit, %unit, %unit) : index
+} launch(%output: buffer) {
+  %base = index.constant 0 : offset
+  %panel = buffer.view %output[%base] : buffer -> view<8x3x4xi32>
+  %begin = index.constant 0 : index
+  %step = index.constant 1 : index
+  %columns = index.constant 3 : index
+  %last = index.constant 2 : index
+  %rows = index.constant 8 : index
+  %values = vector.constanti [10, 20, 30, 40] : vector<4xi32>
+  scf.for %column = [%begin to %columns step %step] {
+    %reverse = index.sub %last, %column : index
+    scf.for %row = [%begin to %rows step %step] {
+      vector.store %values, %panel[%row, %reverse, 0] : vector<4xi32>, view<8x3x4xi32>
+    }
+  }
+  kernel.return
+}
+
+// ----
+CHECK-NOT: *direction = global_to_workgroup*
+CHECK-COUNT-1: *direction = workgroup_to_global*
+
+// ====
+
+// RUN: with-checks pass target=amd.xdna.aie2p:amd.xdna.strix.17f0_10 aie2p-realize-kernel
+
+// Each window starts at the next packet boundary. Adding that boundary a
+// second time skips a packet. The visible gaps need their entry contents.
+kernel.def @moving_window() {
+  %unit = index.constant 1 : index
+  kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%unit, %unit, %unit) : index
+} launch(%packed: buffer, %padded: buffer) {
+  %dst, %other = buffer.assume.noalias %packed, %padded : buffer, buffer
+  %origin = index.constant 0 : offset
+  %dense = buffer.view %dst[%origin] : buffer -> view<16xi32>
+  %sparse = buffer.view %other[%origin] : buffer -> view<32xi32>
+  %begin = index.constant 0 : index
+  %packets = index.constant 4 : index
+  %lanes = index.constant 4 : index
+  %step = index.constant 1 : index
+  %marker = scalar.constant -1 : i32
+  scf.for %packet = [%begin to %packets step %step] {
+    %first = index.mul %packet, %lanes : index
+    %end = index.add %first, %lanes : index
+    scf.for %lane = [%first to %end step %step] {
+      %padded_index = index.add %lane, %first : index
+      view.store %marker, %dense[%lane] : i32, view<16xi32>
+      view.store %marker, %sparse[%padded_index] : i32, view<32xi32>
+    }
+  }
+  kernel.return
+}
+
+// ----
+CHECK-COUNT-1: *direction = global_to_workgroup*
+CHECK-COUNT-1: *direction = global_to_workgroup*view<112xi8>*
+CHECK-COUNT-1: *direction = workgroup_to_global*view<64xi8>*
+CHECK-COUNT-1: *direction = workgroup_to_global*view<112xi8>*
+
+// ====
+
+// RUN: with-checks pass target=amd.xdna.aie2p:amd.xdna.strix.17f0_10 aie2p-realize-kernel
+
+// The two halves of each row arrive out of order in two interleaved planes.
+// The shorter loop leaves two half-rows unwritten in the other binding.
+kernel.def @interleaved_rows() {
+  %unit = index.constant 1 : index
+  kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%unit, %unit, %unit) : index
+} launch(%complete: buffer, %partial: buffer) {
+  %all, %some = buffer.assume.noalias %complete, %partial : buffer, buffer
+  %base = index.constant 0 : offset
+  %planes = buffer.view %all[%base] : buffer -> view<2x6x8xi32>
+  %ragged = buffer.view %some[%base] : buffer -> view<6x8xi32>
+  %begin = index.constant 0 : index
+  %rows = index.constant 6 : index
+  %short_rows = index.constant 4 : index
+  %step = index.constant 1 : index
+  %packet = vector.splati 7 : vector<4xi32>
+  scf.for %row = [%begin to %rows step %step] {
+    vector.store %packet, %planes[1, %row, 4] : vector<4xi32>, view<2x6x8xi32>
+    vector.store %packet, %planes[0, %row, 0] : vector<4xi32>, view<2x6x8xi32>
+    vector.store %packet, %ragged[%row, 4] : vector<4xi32>, view<6x8xi32>
+    vector.store %packet, %planes[1, %row, 0] : vector<4xi32>, view<2x6x8xi32>
+    vector.store %packet, %planes[0, %row, 4] : vector<4xi32>, view<2x6x8xi32>
+  }
+  scf.for %row = [%begin to %short_rows step %step] {
+    vector.store %packet, %ragged[%row, 0] : vector<4xi32>, view<6x8xi32>
+  }
+  kernel.return
+}
+
+// ----
+CHECK-NOT: *direction = global_to_workgroup*view<384xi8>*
+CHECK-COUNT-1: *direction = global_to_workgroup*view<192xi8>*
+CHECK-COUNT-2: *direction = workgroup_to_global*
+
+// ====
+
+// RUN: with-checks pass target=amd.xdna.aie2p:amd.xdna.strix.17f0_10 aie2p-realize-kernel
+
+// Return just the middle packet of the first output. The second output
+// has a possible extra packet whose old contents survive if the flag is off.
+kernel.def @interior_packets() {
+  %unit = index.constant 1 : index
+  kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%unit, %unit, %unit) : index
+} launch(%input: buffer, %fixed: buffer, %variable: buffer) {
+  %src, %dst, %extra = buffer.assume.noalias %input, %fixed, %variable : buffer, buffer, buffer
+  %base = index.constant 0 : offset
+  %table = buffer.view %src[%base] : buffer -> view<32xi32>
+  %single = buffer.view %dst[%base] : buffer -> view<32xi32>
+  %pair = buffer.view %extra[%base] : buffer -> view<32xi32>
+  %packet = vector.load %table[4] : view<32xi32> -> vector<4xi32>
+  vector.store %packet, %single[8] : vector<4xi32>, view<32xi32>
+  vector.store %packet, %pair[8] : vector<4xi32>, view<32xi32>
+  %flag = vector.extract %packet[0] : vector<4xi32> -> i32
+  %off = scalar.constant 0 : i32
+  %enabled = scalar.cmpi ne, %flag, %off : i32
+  scf.if %enabled {
+    vector.store %packet, %pair[12] : vector<4xi32>, view<32xi32>
+  }
+  kernel.return
+}
+
+// ----
+CHECK-COUNT-1: *direction = global_to_workgroup*view<16xi8>*
+CHECK-COUNT-1: *direction = global_to_workgroup*view<32xi8>*
+CHECK-COUNT-1: *direction = workgroup_to_global*view<16xi8>*
+CHECK-COUNT-1: *direction = workgroup_to_global*view<32xi8>*
+
+// ====
+
+// RUN: with-checks pass target=amd.xdna.aie2p:amd.xdna.strix.17f0_10 aie2p-realize-kernel
+
 // Expand a table backward in place and publish a second copy. Both
 // records are fully written. Only the local record supplies input.
 kernel.def @expand_and_copy() {
@@ -222,6 +360,9 @@ kernel.def @skippable_stores() {
   %limit = scf.select %enabled, %end, %begin : index
   scf.for %i = [%begin to %limit step %step] {
     view.store %value, %view[%i] : i32, view<8xi32>
+    scf.for %lane = [%begin to %end step %step] {
+      view.store %value, %view[%lane] : i32, view<8xi32>
+    }
   }
   scf.for %i = [%begin to %begin step %step] {
     %packet = vector.splati 42 : vector<8xi32>
@@ -514,76 +655,77 @@ pipeline.def<kernel> public retain @memory_spaces() run(%40: buffer, %41: buffer
   %65 = buffer.assume.alignment %43 {minimum_alignment = 4} : buffer
   %66 = index.constant 8 : offset
   %constant_buffer = buffer.alloca<workgroup> pool(%47) align(4) %66 : buffer
-  %68 = buffer.view %constant_buffer[%48] : buffer -> view<1x8xi8>
-  %69 = channel.bind<fifo> %68, %49 : view<1x8xi8>, index -> channel<tile<8xi8>>
-  %70 = buffer.assume.alignment %44 {minimum_alignment = 4} : buffer
-  %71 = index.constant 4 : offset
-  %host_buffer = buffer.alloca<workgroup> pool(%47) align(4) %71 : buffer
-  %73 = buffer.view %host_buffer[%48] : buffer -> view<1x4xi8>
-  %74 = channel.bind<fifo> %73, %49 : view<1x4xi8>, index -> channel<tile<4xi8>>
-  %75 = buffer.assume.alignment %45 {minimum_alignment = 4} : buffer
-  %76 = index.constant 4 : offset
-  %descriptor_buffer = buffer.alloca<workgroup> pool(%47) align(4) %76 : buffer
-  %78 = buffer.view %descriptor_buffer[%48] : buffer -> view<1x4xi8>
-  %79 = channel.bind<fifo> %78, %49 : view<1x4xi8>, index -> channel<tile<4xi8>>
-  %80 = buffer.assume.alignment %46 {minimum_alignment = 4} : buffer
-  %81 = index.constant 4 : offset
-  %82 = buffer.alloca<workgroup> pool(%47) align(4) %81 : buffer
-  %83 = buffer.view %82[%48] : buffer -> view<1x4xi8>
-  %84 = channel.bind<fifo> %83, %49 : view<1x4xi8>, index -> channel<tile<4xi8>>
+  %68 = index.constant 4 : offset
+  %69 = buffer.view %constant_buffer[%68] : buffer -> view<1x4xi8>
+  %70 = channel.bind<fifo> %69, %49 : view<1x4xi8>, index -> channel<tile<4xi8>>
+  %71 = buffer.assume.alignment %44 {minimum_alignment = 4} : buffer
+  %72 = index.constant 4 : offset
+  %host_buffer = buffer.alloca<workgroup> pool(%47) align(4) %72 : buffer
+  %74 = buffer.view %host_buffer[%48] : buffer -> view<1x4xi8>
+  %75 = channel.bind<fifo> %74, %49 : view<1x4xi8>, index -> channel<tile<4xi8>>
+  %76 = buffer.assume.alignment %45 {minimum_alignment = 4} : buffer
+  %77 = index.constant 4 : offset
+  %descriptor_buffer = buffer.alloca<workgroup> pool(%47) align(4) %77 : buffer
+  %79 = buffer.view %descriptor_buffer[%48] : buffer -> view<1x4xi8>
+  %80 = channel.bind<fifo> %79, %49 : view<1x4xi8>, index -> channel<tile<4xi8>>
+  %81 = buffer.assume.alignment %46 {minimum_alignment = 4} : buffer
+  %82 = index.constant 4 : offset
+  %83 = buffer.alloca<workgroup> pool(%47) align(4) %82 : buffer
+  %84 = buffer.view %83[%48] : buffer -> view<1x4xi8>
+  %85 = channel.bind<fifo> %84, %49 : view<1x4xi8>, index -> channel<tile<4xi8>>
   pipeline.strand workers([0, 2], [1, 1], [1, 1]) {
-    %85 = buffer.view %50[%48] : buffer -> view<4xi8>
-    %86, %87 = channel.reserve %54 : channel<tile<4xi8>> -> (write<tile<4xi8>>, view<4xi8>)
-    %88 = kernel.async.copy %85 to %87 {cache_scope = workgroup, cache_temporal = regular, direction = global_to_workgroup} : view<4xi8> to view<4xi8> -> kernel.async.token
-    %89 = kernel.async.group %88 : kernel.async.token -> kernel.async.group
-    kernel.async.wait %89 {newer_groups = 0} : kernel.async.group
-    channel.publish %86 : write<tile<4xi8>>
-    %90 = buffer.view %55[%48] : buffer -> view<4xi8>
-    %91, %92 = channel.reserve %59 : channel<tile<4xi8>> -> (write<tile<4xi8>>, view<4xi8>)
-    %93 = kernel.async.copy %90 to %92 {cache_scope = workgroup, cache_temporal = regular, direction = global_to_workgroup} : view<4xi8> to view<4xi8> -> kernel.async.token
-    %94 = kernel.async.group %93 : kernel.async.token -> kernel.async.group
-    kernel.async.wait %94 {newer_groups = 0} : kernel.async.group
-    channel.publish %91 : write<tile<4xi8>>
-    %95 = buffer.view %60[%48] : buffer -> view<4xi8>
-    %96 = buffer.view %65[%48] : buffer -> view<8xi8>
-    %97, %98 = channel.reserve %69 : channel<tile<8xi8>> -> (write<tile<8xi8>>, view<8xi8>)
-    %99 = kernel.async.copy %96 to %98 {cache_scope = workgroup, cache_temporal = regular, direction = global_to_workgroup} : view<8xi8> to view<8xi8> -> kernel.async.token
-    %100 = kernel.async.group %99 : kernel.async.token -> kernel.async.group
-    kernel.async.wait %100 {newer_groups = 0} : kernel.async.group
-    channel.publish %97 : write<tile<8xi8>>
-    %101 = buffer.view %70[%48] : buffer -> view<4xi8>
-    %102, %103 = channel.reserve %74 : channel<tile<4xi8>> -> (write<tile<4xi8>>, view<4xi8>)
-    %104 = kernel.async.copy %101 to %103 {cache_scope = workgroup, cache_temporal = regular, direction = global_to_workgroup} : view<4xi8> to view<4xi8> -> kernel.async.token
-    %105 = kernel.async.group %104 : kernel.async.token -> kernel.async.group
-    kernel.async.wait %105 {newer_groups = 0} : kernel.async.group
-    channel.publish %102 : write<tile<4xi8>>
-    %106 = buffer.view %75[%48] : buffer -> view<4xi8>
-    %107, %108 = channel.reserve %79 : channel<tile<4xi8>> -> (write<tile<4xi8>>, view<4xi8>)
-    %109 = kernel.async.copy %106 to %108 {cache_scope = workgroup, cache_temporal = regular, direction = global_to_workgroup} : view<4xi8> to view<4xi8> -> kernel.async.token
-    %110 = kernel.async.group %109 : kernel.async.token -> kernel.async.group
-    kernel.async.wait %110 {newer_groups = 0} : kernel.async.group
-    channel.publish %107 : write<tile<4xi8>>
-    %111 = buffer.view %80[%48] : buffer -> view<4xi8>
-    %112, %113 = channel.reserve %84 : channel<tile<4xi8>> -> (write<tile<4xi8>>, view<4xi8>)
-    %114 = kernel.async.copy %111 to %113 {cache_scope = workgroup, cache_temporal = regular, direction = global_to_workgroup} : view<4xi8> to view<4xi8> -> kernel.async.token
-    %115 = kernel.async.group %114 : kernel.async.token -> kernel.async.group
-    kernel.async.wait %115 {newer_groups = 0} : kernel.async.group
-    channel.publish %112 : write<tile<4xi8>>
-    %116, %117 = channel.acquire %64 : channel<tile<4xi8>> -> (read<tile<4xi8>>, view<4xi8>)
-    %118 = kernel.async.copy %117 to %95 {cache_scope = workgroup, cache_temporal = regular, direction = workgroup_to_global} : view<4xi8> to view<4xi8> -> kernel.async.token
-    %119 = kernel.async.group %118 : kernel.async.token -> kernel.async.group
-    kernel.async.wait %119 {newer_groups = 0} : kernel.async.group
-    channel.release %116 : read<tile<4xi8>>
+    %86 = buffer.view %50[%48] : buffer -> view<4xi8>
+    %87, %88 = channel.reserve %54 : channel<tile<4xi8>> -> (write<tile<4xi8>>, view<4xi8>)
+    %89 = kernel.async.copy %86 to %88 {cache_scope = workgroup, cache_temporal = regular, direction = global_to_workgroup} : view<4xi8> to view<4xi8> -> kernel.async.token
+    %90 = kernel.async.group %89 : kernel.async.token -> kernel.async.group
+    kernel.async.wait %90 {newer_groups = 0} : kernel.async.group
+    channel.publish %87 : write<tile<4xi8>>
+    %91 = buffer.view %55[%48] : buffer -> view<4xi8>
+    %92, %93 = channel.reserve %59 : channel<tile<4xi8>> -> (write<tile<4xi8>>, view<4xi8>)
+    %94 = kernel.async.copy %91 to %93 {cache_scope = workgroup, cache_temporal = regular, direction = global_to_workgroup} : view<4xi8> to view<4xi8> -> kernel.async.token
+    %95 = kernel.async.group %94 : kernel.async.token -> kernel.async.group
+    kernel.async.wait %95 {newer_groups = 0} : kernel.async.group
+    channel.publish %92 : write<tile<4xi8>>
+    %96 = buffer.view %60[%48] : buffer -> view<4xi8>
+    %97 = buffer.view %65[%68] : buffer -> view<4xi8>
+    %98, %99 = channel.reserve %70 : channel<tile<4xi8>> -> (write<tile<4xi8>>, view<4xi8>)
+    %100 = kernel.async.copy %97 to %99 {cache_scope = workgroup, cache_temporal = regular, direction = global_to_workgroup} : view<4xi8> to view<4xi8> -> kernel.async.token
+    %101 = kernel.async.group %100 : kernel.async.token -> kernel.async.group
+    kernel.async.wait %101 {newer_groups = 0} : kernel.async.group
+    channel.publish %98 : write<tile<4xi8>>
+    %102 = buffer.view %71[%48] : buffer -> view<4xi8>
+    %103, %104 = channel.reserve %75 : channel<tile<4xi8>> -> (write<tile<4xi8>>, view<4xi8>)
+    %105 = kernel.async.copy %102 to %104 {cache_scope = workgroup, cache_temporal = regular, direction = global_to_workgroup} : view<4xi8> to view<4xi8> -> kernel.async.token
+    %106 = kernel.async.group %105 : kernel.async.token -> kernel.async.group
+    kernel.async.wait %106 {newer_groups = 0} : kernel.async.group
+    channel.publish %103 : write<tile<4xi8>>
+    %107 = buffer.view %76[%48] : buffer -> view<4xi8>
+    %108, %109 = channel.reserve %80 : channel<tile<4xi8>> -> (write<tile<4xi8>>, view<4xi8>)
+    %110 = kernel.async.copy %107 to %109 {cache_scope = workgroup, cache_temporal = regular, direction = global_to_workgroup} : view<4xi8> to view<4xi8> -> kernel.async.token
+    %111 = kernel.async.group %110 : kernel.async.token -> kernel.async.group
+    kernel.async.wait %111 {newer_groups = 0} : kernel.async.group
+    channel.publish %108 : write<tile<4xi8>>
+    %112 = buffer.view %81[%48] : buffer -> view<4xi8>
+    %113, %114 = channel.reserve %85 : channel<tile<4xi8>> -> (write<tile<4xi8>>, view<4xi8>)
+    %115 = kernel.async.copy %112 to %114 {cache_scope = workgroup, cache_temporal = regular, direction = global_to_workgroup} : view<4xi8> to view<4xi8> -> kernel.async.token
+    %116 = kernel.async.group %115 : kernel.async.token -> kernel.async.group
+    kernel.async.wait %116 {newer_groups = 0} : kernel.async.group
+    channel.publish %113 : write<tile<4xi8>>
+    %117, %118 = channel.acquire %64 : channel<tile<4xi8>> -> (read<tile<4xi8>>, view<4xi8>)
+    %119 = kernel.async.copy %118 to %96 {cache_scope = workgroup, cache_temporal = regular, direction = workgroup_to_global} : view<4xi8> to view<4xi8> -> kernel.async.token
+    %120 = kernel.async.group %119 : kernel.async.token -> kernel.async.group
+    kernel.async.wait %120 {newer_groups = 0} : kernel.async.group
+    channel.release %117 : read<tile<4xi8>>
   }
   pipeline.strand workers([0, 3], [1, 1], [1, 1]) {
-    %120, %121 = channel.acquire %54 : channel<tile<4xi8>> -> (read<tile<4xi8>>, view<4xi8>)
-    %122, %123 = channel.acquire %59 : channel<tile<4xi8>> -> (read<tile<4xi8>>, view<4xi8>)
-    %124, %125 = channel.reserve %64 : channel<tile<4xi8>> -> (write<tile<4xi8>>, view<4xi8>)
-    %126, %127 = channel.acquire %69 : channel<tile<8xi8>> -> (read<tile<8xi8>>, view<8xi8>)
-    %128, %129 = channel.acquire %74 : channel<tile<4xi8>> -> (read<tile<4xi8>>, view<4xi8>)
-    %130, %131 = channel.acquire %79 : channel<tile<4xi8>> -> (read<tile<4xi8>>, view<4xi8>)
-    %132, %133 = channel.acquire %84 : channel<tile<4xi8>> -> (read<tile<4xi8>>, view<4xi8>)
-    %output_unique, %generic_unique = buffer.assume.noalias %62, %82 : buffer, buffer
+    %121, %122 = channel.acquire %54 : channel<tile<4xi8>> -> (read<tile<4xi8>>, view<4xi8>)
+    %123, %124 = channel.acquire %59 : channel<tile<4xi8>> -> (read<tile<4xi8>>, view<4xi8>)
+    %125, %126 = channel.reserve %64 : channel<tile<4xi8>> -> (write<tile<4xi8>>, view<4xi8>)
+    %127, %128 = channel.acquire %70 : channel<tile<4xi8>> -> (read<tile<4xi8>>, view<4xi8>)
+    %129, %130 = channel.acquire %75 : channel<tile<4xi8>> -> (read<tile<4xi8>>, view<4xi8>)
+    %131, %132 = channel.acquire %80 : channel<tile<4xi8>> -> (read<tile<4xi8>>, view<4xi8>)
+    %133, %134 = channel.acquire %85 : channel<tile<4xi8>> -> (read<tile<4xi8>>, view<4xi8>)
+    %output_unique, %generic_unique = buffer.assume.noalias %62, %83 : buffer, buffer
     %origin = index.constant 0 : offset
     %bytes = index.constant 4 : offset
     %scratch = buffer.alloca<private> align(16) %bytes : buffer
@@ -614,13 +756,13 @@ pipeline.def<kernel> public retain @memory_spaces() run(%40: buffer, %41: buffer
     }
     %local_value = view.load %local_view[0] : view<1xi32> -> i32
     view.store %local_value, %private_view[0] : i32, view<1xi32>
-    channel.release %120 : read<tile<4xi8>>
-    channel.release %122 : read<tile<4xi8>>
-    channel.publish %124 : write<tile<4xi8>>
-    channel.release %126 : read<tile<8xi8>>
-    channel.release %128 : read<tile<4xi8>>
-    channel.release %130 : read<tile<4xi8>>
-    channel.release %132 : read<tile<4xi8>>
+    channel.release %121 : read<tile<4xi8>>
+    channel.release %123 : read<tile<4xi8>>
+    channel.publish %125 : write<tile<4xi8>>
+    channel.release %127 : read<tile<4xi8>>
+    channel.release %129 : read<tile<4xi8>>
+    channel.release %131 : read<tile<4xi8>>
+    channel.release %133 : read<tile<4xi8>>
   }
 }
 

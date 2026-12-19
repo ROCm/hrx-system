@@ -24,7 +24,6 @@
 #include "loom/ops/kernel/launch_config.h"
 #include "loom/ops/kernel/ops.h"
 #include "loom/ops/pipeline/ops.h"
-#include "loom/ops/scf/ops.h"
 #include "loom/ops/type_builders.h"
 #include "loom/ops/vector/ops.h"
 #include "loom/ops/view/ops.h"
@@ -33,6 +32,7 @@
 #include "loom/target/arch/amd/xdna/array/facts.h"
 #include "loom/target/arch/amd/xdna/error_catalog.h"
 #include "loom/target/function_version.h"
+#include "loom/util/adaptive_sort.h"
 #include "loom/util/fact_loop.h"
 
 typedef struct loom_xdna_kernel_binding_plan_t {
@@ -61,17 +61,29 @@ typedef struct loom_xdna_kernel_binding_plan_t {
   // External view used by both halves of the DMA strand.
   loom_value_id_t external_view;
 
-  // Complete staged footprint in bytes.
+  // Complete local allocation, relative to the original binding origin.
   int64_t byte_length;
 
-  // Contiguous prefix of a write-only binding initialized unconditionally.
-  int64_t initialized_length;
+  // First byte included in both the external and the local DMA views.
+  int64_t transfer_begin;
+
+  // Exclusive end of the DMA views.
+  int64_t transfer_end;
+
+  // End of the contiguous prefix of the transfer guaranteed to be written.
+  int64_t initialized_end;
 
   // Required alignment of each invocation-local staging allocation.
   uint64_t byte_alignment;
 
   // Derived memory effects through this binding.
   loom_view_access_flags_t access;
+
+  // An earlier operation wrote this binding during alias order analysis.
+  bool written;
+
+  // Offset SSA value shared by the external view and channel slot.
+  loom_value_id_t record_offset;
 
   // Conservative root identity and alias partition across accessed views.
   loom_view_region_t root_region;
@@ -141,7 +153,7 @@ typedef struct loom_xdna_kernel_realization_plan_t {
   // Number of source kernel arguments and binding entries.
   uint16_t binding_count;
 
-  // Source memory operations that access external kernel bindings.
+  // Ordered source operations, retained only when bindings may conflict.
   loom_xdna_kernel_access_plan_t* accesses;
 
   // Number of source memory operations in accesses.
@@ -174,6 +186,9 @@ typedef struct loom_xdna_kernel_realization_plan_t {
 
   // Required endpoint and local-allocation alignment.
   uint64_t byte_alignment;
+
+  // Common address and length unit for both DMA endpoints.
+  uint64_t transfer_granularity;
 
   // True only after every admission requirement has been proven.
   bool admitted;
@@ -308,8 +323,10 @@ static bool loom_xdna_kernel_bindings_are_nonconflicting(
                                                           &right_observation);
 }
 
-static iree_status_t loom_xdna_kernel_select_realization_mode(
-    loom_pass_t* pass, loom_xdna_kernel_realization_plan_t* plan) {
+// Independent snapshots need neither the operation list nor its order.
+// Two potentially overlapping writers always require coherent writeback.
+static bool loom_xdna_kernel_needs_access_order(
+    loom_xdna_kernel_realization_plan_t* plan) {
   bool alias_sensitive = false;
   for (uint16_t i = 0; i < plan->binding_count; ++i) {
     if (!plan->bindings[i].used) {
@@ -318,38 +335,30 @@ static iree_status_t loom_xdna_kernel_select_realization_mode(
     for (uint16_t j = (uint16_t)(i + 1); j < plan->binding_count; ++j) {
       if (!plan->bindings[j].used ||
           !iree_any_bit_set(plan->bindings[i].access | plan->bindings[j].access,
-                            LOOM_VIEW_ACCESS_WRITE)) {
+                            LOOM_VIEW_ACCESS_WRITE) ||
+          loom_xdna_kernel_bindings_are_nonconflicting(plan, i, j)) {
         continue;
       }
-      if (!loom_xdna_kernel_bindings_are_nonconflicting(plan, i, j)) {
-        alias_sensitive = true;
-      }
-      if (iree_any_bit_set(plan->bindings[i].access, LOOM_VIEW_ACCESS_WRITE) &&
-          iree_any_bit_set(plan->bindings[j].access, LOOM_VIEW_ACCESS_WRITE) &&
-          !loom_xdna_kernel_bindings_are_nonconflicting(plan, i, j)) {
+      alias_sensitive = true;
+      if (iree_any_bit_set(plan->bindings[i].access & plan->bindings[j].access,
+                           LOOM_VIEW_ACCESS_WRITE)) {
         plan->mode = LOOM_XDNA_KERNEL_REALIZATION_COHERENT;
-        return iree_ok_status();
+        return true;
       }
     }
   }
-  if (!alias_sensitive) {
-    plan->mode = LOOM_XDNA_KERNEL_REALIZATION_SNAPSHOT;
-    return iree_ok_status();
-  }
+  return alias_sensitive;
+}
 
-  bool* written = NULL;
-  if (plan->binding_count != 0) {
-    IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
-        pass->arena, plan->binding_count, sizeof(*written), (void**)&written));
-    memset(written, 0, plan->binding_count * sizeof(*written));
-  }
+// A read through one alias must observe earlier writes through another.
+static bool loom_xdna_kernel_needs_refresh(
+    loom_xdna_kernel_realization_plan_t* plan) {
   const loom_block_t* entry =
       loom_region_entry_block(loom_func_like_body(plan->function));
   for (iree_host_size_t i = 0; i < plan->access_count; ++i) {
     const loom_xdna_kernel_access_plan_t* access = &plan->accesses[i];
     if (access->operation->parent_block != entry) {
-      plan->mode = LOOM_XDNA_KERNEL_REALIZATION_COHERENT;
-      return iree_ok_status();
+      return true;
     }
     for (uint16_t j = 0; j < access->binding_count; ++j) {
       const loom_xdna_kernel_access_binding_t* binding =
@@ -358,11 +367,10 @@ static iree_status_t loom_xdna_kernel_select_realization_mode(
         continue;
       }
       for (uint16_t k = 0; k < plan->binding_count; ++k) {
-        if (k != binding->binding_index && written[k] &&
+        if (k != binding->binding_index && plan->bindings[k].written &&
             !loom_xdna_kernel_bindings_are_nonconflicting(
                 plan, binding->binding_index, k)) {
-          plan->mode = LOOM_XDNA_KERNEL_REALIZATION_COHERENT;
-          return iree_ok_status();
+          return true;
         }
       }
     }
@@ -370,137 +378,324 @@ static iree_status_t loom_xdna_kernel_select_realization_mode(
       const loom_xdna_kernel_access_binding_t* binding =
           &plan->access_bindings[access->binding_start + j];
       if (iree_any_bit_set(binding->access, LOOM_VIEW_ACCESS_WRITE)) {
-        written[binding->binding_index] = true;
+        plan->bindings[binding->binding_index].written = true;
       }
     }
   }
-  plan->mode = LOOM_XDNA_KERNEL_REALIZATION_SNAPSHOT;
-  return iree_ok_status();
+  return false;
 }
 
-// The storage uses are in source order. One retained domain suffices for
-// every direct store in the current top-level loop, across all its bindings.
-typedef struct loom_xdna_kernel_overwrite_loop_t {
-  // Most recent top-level counted loop with a candidate store.
-  const loom_op_t* op;
-  // Induction value, or INVALID when the loop has no fixed nonempty range.
+typedef struct loom_xdna_kernel_store_axis_t {
+  // Counted induction contributing to the address.
   loom_value_id_t induction;
-  // Sequence executed when induction is valid.
+  // Sum over all address terms naming this induction.
+  int64_t coefficient;
+  // Shared outer term in the two bounds, or NULL for an absolute range.
+  const loom_symbolic_term_t* origin;
+  // Exact sequence relative to the origin.
   loom_counted_range_t range;
-} loom_xdna_kernel_overwrite_loop_t;
+} loom_xdna_kernel_store_axis_t;
+
+// Consecutive stores commonly use the same axes. Reuse their fixed ranges
+// while collecting a new set of coefficients for each store.
+typedef struct loom_xdna_kernel_store_domain_t {
+  // Number of initialized range entries.
+  uint8_t cached_count;
+  // Number of coefficients accumulated for the current store.
+  uint8_t count;
+  // Distinct inductions in canonical address-term order.
+  loom_xdna_kernel_store_axis_t
+      axes[LOOM_LOW_SOURCE_MEMORY_DYNAMIC_TERM_CAPACITY];
+} loom_xdna_kernel_store_domain_t;
+
+static bool loom_xdna_kernel_resolve_store_axis(
+    const loom_symbolic_expr_context_t* context, loom_value_id_t induction,
+    loom_xdna_kernel_store_axis_t* out_axis) {
+  const loom_value_fact_table_t* facts = context->fact_table;
+  const loom_loop_domain_t* loop =
+      loom_value_fact_table_lookup_counted_loop_domain(facts, context->module,
+                                                       induction);
+  if (!loop) {
+    return false;
+  }
+  int64_t first, limit;
+  const loom_symbolic_term_t* origin = NULL;
+  if (!loom_value_facts_as_exact_i64(
+          loom_value_fact_table_lookup(facts, loop->lower_bound), &first) ||
+      !loom_value_facts_as_exact_i64(
+          loom_value_fact_table_lookup(facts, loop->upper_bound), &limit)) {
+    origin = loom_symbolic_expr_lookup_relative_bounds(
+        context, loop->lower_bound, loop->upper_bound, &first, &limit);
+    if (!origin) {
+      return false;
+    }
+  }
+  if (!loom_value_fact_table_resolve_counted_range(facts, loop, first, limit,
+                                                   &out_axis->range)) {
+    return false;
+  }
+  out_axis->induction = induction;
+  out_axis->origin = origin;
+  return true;
+}
+
+static bool loom_xdna_kernel_add_store_axis(
+    const loom_symbolic_expr_context_t* context,
+    loom_xdna_kernel_store_domain_t* domain, loom_value_id_t induction,
+    int64_t coefficient) {
+  for (;;) {
+    uint8_t i = 0;
+    while (i < domain->count && domain->axes[i].induction != induction) {
+      ++i;
+    }
+    loom_xdna_kernel_store_axis_t* axis = &domain->axes[i];
+    if (i < domain->count) {
+      if (!iree_checked_add_i64(axis->coefficient, coefficient,
+                                &axis->coefficient)) {
+        return false;
+      }
+    } else {
+      if (i == IREE_ARRAYSIZE(domain->axes)) {
+        return false;
+      }
+      if (i == domain->cached_count || axis->induction != induction) {
+        if (!loom_xdna_kernel_resolve_store_axis(context, induction, axis)) {
+          return false;
+        }
+        domain->cached_count = iree_max(domain->cached_count, i + 1);
+      }
+      axis->coefficient = coefficient;
+      ++domain->count;
+    }
+    if (!axis->origin) {
+      return true;
+    }
+    // For j in [s*i + first, s*i + limit), write j = s*i + k.
+    // k is independent. Accumulate s*i with every other use of i.
+    if (!iree_checked_mul_i64(coefficient, axis->origin->coefficient,
+                              &coefficient)) {
+      return false;
+    }
+    induction = axis->origin->value_id;
+  }
+}
 
 // A signed scale or displacement may be cheaper as part of a materialized
 // index than as an addressing mode. Use the retained symbolic expression
 // for coverage without changing the offset chosen for code generation.
-static bool loom_xdna_kernel_loop_store_interval(
-    const loom_xdna_kernel_overwrite_loop_t* loop,
+static bool loom_xdna_kernel_loop_store_rows(
+    loom_xdna_kernel_store_domain_t* domain,
     const loom_symbolic_expr_context_t* context,
     const loom_low_source_memory_access_plan_t* store, int64_t width,
-    int64_t* out_begin, int64_t* out_length) {
-  const loom_low_source_memory_dynamic_term_t* term =
-      loom_low_source_memory_access_single_dynamic_term(store);
-  if (!term || term->stride_value_count) {
-    return false;
-  }
+    int64_t* out_begin, loom_counted_rows_t* out_rows) {
   int64_t base = store->static_byte_offset;
-  int64_t coefficient = term->byte_stride;
-  if (term->index != loop->induction) {
+  domain->count = 0;
+  for (uint8_t i = 0; i < store->dynamic_term_count; ++i) {
+    const loom_low_source_memory_dynamic_term_t* term =
+        &store->dynamic_terms[i];
+    if (term->stride_value_count) {
+      return false;
+    }
+    if (loom_value_is_block_arg(
+            loom_module_value(context->module, term->index))) {
+      if (!loom_xdna_kernel_add_store_axis(context, domain, term->index,
+                                           term->byte_stride)) {
+        return false;
+      }
+      continue;
+    }
     loom_symbolic_expr_summary_t summary;
     if (!loom_symbolic_expr_context_try_lookup_summary(context, term->index,
                                                        &summary) ||
         !loom_symbolic_expr_is_linear(&summary.expression) ||
-        summary.expression.term_count != 1 ||
-        summary.expression.terms[0].value_id != loop->induction ||
-        !iree_checked_mul_add_i64(base, coefficient,
-                                  summary.expression.constant, &base) ||
-        !iree_checked_mul_i64(coefficient,
-                              summary.expression.terms[0].coefficient,
-                              &coefficient)) {
+        !iree_checked_mul_add_i64(base, term->byte_stride,
+                                  summary.expression.constant, &base)) {
+      return false;
+    }
+    for (iree_host_size_t j = 0; j < summary.expression.term_count; ++j) {
+      const loom_symbolic_term_t* position = &summary.expression.terms[j];
+      int64_t coefficient;
+      if (!iree_checked_mul_i64(term->byte_stride, position->coefficient,
+                                &coefficient) ||
+          !loom_xdna_kernel_add_store_axis(context, domain, position->value_id,
+                                           coefficient)) {
+        return false;
+      }
+    }
+  }
+  loom_counted_axis_t axes[LOOM_LOW_SOURCE_MEMORY_DYNAMIC_TERM_CAPACITY];
+  for (uint8_t i = 0; i < domain->count; ++i) {
+    const loom_xdna_kernel_store_axis_t* source = &domain->axes[i];
+    if (!loom_counted_range_project(&source->range, source->coefficient, &base,
+                                    &axes[i])) {
       return false;
     }
   }
-  return loom_counted_range_dense_interval(&loop->range, base, coefficient,
-                                           width, out_begin, out_length);
+  *out_begin = base;
+  return loom_counted_axes_project_rows(axes, domain->count, width, out_rows);
 }
 
-// Extend one prefix with an unconditional store or a dense sequence of them.
-// A gap or unproved write can leave the prefix short. DMA then imports the
-// old contents of the entire record, including the bytes that survive.
-static void loom_xdna_kernel_record_overwrite(
+typedef struct loom_xdna_kernel_write_t {
+  // Binding whose entry contents these stores replace.
+  uint16_t binding_index;
+  // First byte written relative to the binding.
+  int64_t begin;
+  // One dense interval or the same interval in each of several rows.
+  loom_counted_rows_t rows;
+} loom_xdna_kernel_write_t;
+
+// Bound every possible access to the snapshot. For an unconditional store,
+// also retain the exact rows it overwrites. A range of possible addresses
+// alone cannot establish that the bytes between its endpoints are written.
+static bool loom_xdna_kernel_project_access(
     loom_xdna_kernel_binding_plan_t* binding,
-    const loom_view_region_table_t* regions, const loom_block_t* entry,
-    loom_xdna_kernel_overwrite_loop_t* loop, loom_memory_access_t access) {
-  if (loom_memory_access_mask(access) != LOOM_VALUE_ID_INVALID) {
-    return;
-  }
-  const loom_op_t* op = access.op;
+    const loom_view_region_table_t* regions,
+    loom_xdna_kernel_store_domain_t* domain, const loom_op_t* op,
+    loom_xdna_kernel_write_t* out_write) {
   const loom_symbolic_expr_context_t* context = regions->expression_context;
-  const loom_value_fact_table_t* facts = context->fact_table;
-  const bool in_loop = op->parent_block != entry;
-  if (in_loop) {
-    // A counted store inside a conditional, or a conditional store inside
-    // a counted loop, need not execute even when every bound is exact.
-    if (op->parent_op->parent_block != entry ||
-        !loom_scf_for_isa(op->parent_op)) {
-      return;
-    }
-    if (loop->op != op->parent_op) {
-      loop->op = op->parent_op;
-      loop->induction = loom_block_arg_id(op->parent_block, 0);
-      if (!loom_value_fact_table_query_counted_range(
-              facts, context->module, loop->induction, &loop->range)) {
-        loop->induction = LOOM_VALUE_ID_INVALID;
-      }
-    }
-    if (loop->induction == LOOM_VALUE_ID_INVALID) {
-      return;
-    }
-  }
-  const bool fragment = loom_vector_fragment_store_isa(op);
+  const bool fragment_load = loom_vector_fragment_load_isa(op);
+  const bool fragment = fragment_load || loom_vector_fragment_store_isa(op);
   loom_low_source_memory_axis_byte_stride_t strides[LOOM_TYPE_MAX_RANK];
-  loom_low_source_memory_access_plan_t store;
+  loom_low_source_memory_access_plan_t access;
   loom_low_source_memory_access_diagnostic_t diagnostic;
   if (!loom_low_source_memory_access_plan_build(
-          regions, op, fragment ? strides : NULL, &store, &diagnostic) ||
-      store.byte_origin_value_id != binding->source_argument ||
-      store.materialized_base_region ||
-      store.vector_offset_kind != LOOM_LOW_SOURCE_MEMORY_VECTOR_OFFSET_NONE ||
-      store.vector_lane_byte_stride != store.element_byte_count) {
-    return;
+          regions, op, fragment ? strides : NULL, &access, &diagnostic) ||
+      access.byte_origin_value_id != binding->source_argument ||
+      access.materialized_base_region ||
+      access.vector_offset_kind != LOOM_LOW_SOURCE_MEMORY_VECTOR_OFFSET_NONE ||
+      access.vector_lane_byte_stride != access.element_byte_count) {
+    return false;
   }
-  int64_t element_count = store.vector_lane_count;
+  int64_t width;
   if (fragment) {
-    int64_t rows, columns;
-    if (store.address_layout !=
+    const loom_value_id_t rows = fragment_load
+                                     ? loom_vector_fragment_load_rows(op)
+                                     : loom_vector_fragment_store_rows(op);
+    int64_t row_count;
+    if (access.address_layout !=
             LOOM_LOW_SOURCE_MEMORY_ADDRESS_LAYOUT_COMPACT_ROW_MAJOR ||
         !loom_value_facts_as_exact_i64(
-            loom_value_fact_table_lookup(facts,
-                                         loom_vector_fragment_store_rows(op)),
-            &rows) ||
-        !loom_value_facts_as_exact_i64(
-            loom_value_fact_table_lookup(
-                facts, loom_vector_fragment_store_columns(op)),
-            &columns) ||
-        !iree_checked_mul_i64(rows, columns, &element_count)) {
-      return;
+            loom_value_fact_table_lookup(context->fact_table, rows),
+            &row_count) ||
+        !iree_checked_mul_i64(
+            row_count, strides[access.view_rank - 2].static_byte_coefficient,
+            &width)) {
+      return false;
     }
+  } else if (!iree_checked_mul_i64(access.vector_lane_count,
+                                   access.element_byte_count, &width)) {
+    return false;
   }
-  int64_t begin = store.static_byte_offset;
-  int64_t byte_length;
-  if (!iree_checked_mul_i64(element_count, store.element_byte_count,
-                            &byte_length)) {
-    return;
+
+  int64_t begin = access.static_byte_offset;
+  int64_t last = begin;
+  if (out_write) {
+    loom_counted_rows_t rows = {.width = width};
+    if (access.dynamic_term_count &&
+        (!loom_xdna_kernel_loop_store_rows(domain, context, &access, width,
+                                           &begin, &rows) ||
+         !iree_checked_add_i64(begin, rows.last_offset, &last))) {
+      return false;
+    }
+    width = rows.width;
+    out_write->begin = begin;
+    out_write->rows = rows;
+  } else if (access.dynamic_term_count) {
+    const loom_value_facts_t offsets =
+        loom_low_source_memory_dynamic_offset_facts(&access, begin);
+    begin = offsets.range_lo;
+    last = offsets.range_hi;
   }
-  if (store.dynamic_term_count &&
-      (!in_loop ||
-       !loom_xdna_kernel_loop_store_interval(loop, context, &store, byte_length,
-                                             &begin, &byte_length))) {
-    return;
+  if (begin < 0 || last > binding->byte_length - width) {
+    return false;
   }
-  if (begin >= 0 && begin <= binding->initialized_length &&
-      byte_length <= binding->byte_length - begin) {
-    binding->initialized_length =
-        iree_max(binding->initialized_length, begin + byte_length);
+  binding->transfer_begin = iree_min(binding->transfer_begin, begin);
+  binding->transfer_end = iree_max(binding->transfer_end, last + width);
+  return true;
+}
+
+// A dense prefix needs no scratch. Return true only for a guaranteed
+// store that could extend it once all of the rows and bounds are known.
+static bool loom_xdna_kernel_record_transfer(
+    loom_xdna_kernel_realization_plan_t* plan, uint16_t binding_index,
+    const loom_view_region_table_t* regions,
+    loom_xdna_kernel_store_domain_t* domain, loom_memory_access_t access,
+    loom_memory_access_operation_kind_t kind,
+    loom_xdna_kernel_write_t* out_pending) {
+  loom_xdna_kernel_binding_plan_t* binding = &plan->bindings[binding_index];
+  const bool overwrite =
+      kind == LOOM_MEMORY_ACCESS_OPERATION_STORE &&
+      binding->access == LOOM_VIEW_ACCESS_WRITE &&
+      binding->initialized_end != binding->byte_length &&
+      loom_memory_access_mask(access) == LOOM_VALUE_ID_INVALID &&
+      loom_view_region_table_block_must_execute(regions,
+                                                access.op->parent_block);
+  if (!overwrite && binding->transfer_begin == 0 &&
+      binding->transfer_end == binding->byte_length) {
+    return false;
+  }
+  if (plan->mode == LOOM_XDNA_KERNEL_REALIZATION_COHERENT ||
+      (kind != LOOM_MEMORY_ACCESS_OPERATION_LOAD &&
+       kind != LOOM_MEMORY_ACCESS_OPERATION_STORE) ||
+      !loom_xdna_kernel_project_access(binding, regions, domain, access.op,
+                                       overwrite ? out_pending : NULL)) {
+    binding->transfer_begin = 0;
+    binding->transfer_end = binding->byte_length;
+    return false;
+  }
+  if (!overwrite) {
+    return false;
+  }
+  if (!out_pending->rows.stride &&
+      out_pending->begin <= binding->initialized_end) {
+    binding->initialized_end = iree_max(
+        binding->initialized_end, out_pending->begin + out_pending->rows.width);
+    return false;
+  }
+  out_pending->binding_index = binding_index;
+  return true;
+}
+
+static bool loom_xdna_kernel_write_less(const loom_xdna_kernel_write_t* left,
+                                        const loom_xdna_kernel_write_t* right) {
+  if (left->binding_index != right->binding_index) {
+    return left->binding_index < right->binding_index;
+  }
+  return left->begin < right->begin;
+}
+
+LOOM_DEFINE_ADAPTIVE_SORT(loom_xdna_kernel_sort_writes,
+                          loom_xdna_kernel_write_t, loom_xdna_kernel_write_less)
+
+// Different planes may be interleaved in program order. Join first-row
+// intervals in address order. When their union reaches the next row start,
+// every repetition is contiguous provided the pitch and final row match.
+static void loom_xdna_kernel_join_writes(
+    loom_xdna_kernel_binding_plan_t* bindings, loom_xdna_kernel_write_t* writes,
+    iree_host_size_t count) {
+  loom_xdna_kernel_sort_writes(writes, count);
+  iree_host_size_t i = 0;
+  while (i < count) {
+    const loom_xdna_kernel_write_t* first = &writes[i++];
+    loom_xdna_kernel_binding_plan_t* binding = &bindings[first->binding_index];
+    if (first->begin > binding->initialized_end) {
+      continue;
+    }
+    int64_t end = first->begin + first->rows.width;
+    while (end - first->begin < first->rows.stride && i < count) {
+      const loom_xdna_kernel_write_t* next = &writes[i];
+      if (next->binding_index != first->binding_index || next->begin > end ||
+          next->rows.stride != first->rows.stride ||
+          next->rows.last_offset != first->rows.last_offset) {
+        break;
+      }
+      end = iree_max(end, next->begin + next->rows.width);
+      ++i;
+    }
+    if (end - first->begin >= first->rows.stride) {
+      end += first->rows.last_offset;
+    }
+    binding->initialized_end = iree_max(binding->initialized_end, end);
   }
 }
 
@@ -646,6 +841,7 @@ static iree_status_t loom_xdna_kernel_plan_bindings(
     }
     binding->used = true;
     binding->byte_length = maximum_end;
+    binding->transfer_begin = maximum_end;
     binding->root_region.access_flags = binding->access;
   }
 
@@ -663,7 +859,12 @@ static iree_status_t loom_xdna_kernel_plan_bindings(
         pass, plan->function.op,
         IREE_SV("fully described external memory effects"));
   }
-  loom_xdna_kernel_overwrite_loop_t overwrite_loop = {0};
+  const bool needs_access_order = loom_xdna_kernel_needs_access_order(plan);
+  loom_xdna_kernel_store_domain_t store_domain;
+  store_domain.cached_count = 0;
+  loom_xdna_kernel_write_t* pending_writes = NULL;
+  iree_host_size_t pending_count = 0;
+  iree_host_size_t pending_capacity = 0;
   for (const loom_storage_access_use_t* use =
            storage_access && !plan->rejected ? storage_access->uses : NULL;
        use && iree_status_is_ok(status); use = use->next_in_function) {
@@ -741,38 +942,69 @@ static iree_status_t loom_xdna_kernel_plan_bindings(
     }
     if (iree_any_bit_set(effects, LOOM_STORAGE_ACCESS_WRITE)) {
       access |= LOOM_VIEW_ACCESS_WRITE;
-      if (kind == LOOM_MEMORY_ACCESS_OPERATION_STORE &&
-          binding->access == LOOM_VIEW_ACCESS_WRITE &&
-          binding->initialized_length != binding->byte_length) {
-        loom_xdna_kernel_record_overwrite(binding, &regions,
-                                          loom_region_entry_block(body),
-                                          &overwrite_loop, memory_access);
-      }
     }
-    if (access) {
+    if (!access) {
+      continue;
+    }
+    if (needs_access_order) {
       status = loom_xdna_kernel_append_access(
           pass, plan, (loom_op_t*)use->operation, binding_index, access);
+      if (!iree_status_is_ok(status)) {
+        break;
+      }
+    }
+    loom_xdna_kernel_write_t write;
+    if (loom_xdna_kernel_record_transfer(plan, binding_index, &regions,
+                                         &store_domain, memory_access, kind,
+                                         &write)) {
+      status = iree_arena_grow_array(
+          pass->arena, pending_count, pending_count + 1,
+          sizeof(*pending_writes), &pending_capacity, (void**)&pending_writes);
+      if (!iree_status_is_ok(status)) {
+        break;
+      }
+      pending_writes[pending_count++] = write;
     }
   }
   if (iree_status_is_ok(status) && !plan->rejected) {
+    if (needs_access_order &&
+        plan->mode == LOOM_XDNA_KERNEL_REALIZATION_SNAPSHOT &&
+        loom_xdna_kernel_needs_refresh(plan)) {
+      plan->mode = LOOM_XDNA_KERNEL_REALIZATION_COHERENT;
+    }
     for (uint16_t i = 0; i < plan->binding_count; ++i) {
-      bool found = false;
-      for (iree_host_size_t j = 0; j < plan->access_binding_count; ++j) {
-        found |= plan->access_bindings[j].binding_index == i;
+      loom_xdna_kernel_binding_plan_t* binding = &plan->bindings[i];
+      if (!binding->used) {
+        continue;
       }
-      if (plan->bindings[i].used && !found) {
+      if (!binding->transfer_end) {
         plan->rejected = true;
         status = loom_xdna_kernel_reject(
             pass, plan->function.op,
             IREE_SV("indexed external buffer accesses"));
         break;
       }
+      if (plan->mode == LOOM_XDNA_KERNEL_REALIZATION_COHERENT) {
+        binding->transfer_begin = 0;
+        binding->transfer_end = binding->byte_length;
+        continue;
+      }
+      // Keep boundary words in the transfer. Start the overwrite proof at
+      // the rounded address so untouched bytes in those words stay live.
+      binding->transfer_begin &= -(int64_t)plan->transfer_granularity;
+      binding->transfer_end =
+          (int64_t)iree_min(iree_align_uint64((uint64_t)binding->transfer_end,
+                                              plan->transfer_granularity),
+                            (uint64_t)binding->byte_length);
+      binding->initialized_end =
+          iree_max(binding->initialized_end, binding->transfer_begin);
     }
   }
   if (iree_status_is_ok(status) && !plan->rejected) {
-    status = loom_xdna_kernel_select_realization_mode(pass, plan);
-  }
-  if (iree_status_is_ok(status) && !plan->rejected) {
+    if (pending_count && plan->mode == LOOM_XDNA_KERNEL_REALIZATION_SNAPSHOT) {
+      loom_xdna_kernel_join_writes(plan->bindings, pending_writes,
+                                   pending_count);
+    }
     // Resolve each assumption against the original byte origins before any
     // rewrite. A local allocation's promises survive even in a mixed tuple.
     loom_view_storage_relocation_t* relocation = &plan->relocation;
@@ -817,6 +1049,10 @@ static iree_status_t loom_xdna_kernel_plan(
   out_plan->byte_alignment =
       iree_max((uint64_t)compute_facts->dma.address_alignment,
                (uint64_t)shim_facts->dma.address_alignment);
+  out_plan->transfer_granularity =
+      iree_max(out_plan->byte_alignment,
+               iree_max(compute_facts->dma.transfer_length_granularity,
+                        shim_facts->dma.transfer_length_granularity));
 
   const loom_value_slice_t workload =
       loom_kernel_workload_arg_ids(module, function.op);
@@ -952,9 +1188,9 @@ static iree_status_t loom_xdna_kernel_build_async_transfer(
                                       0, builder->location, &wait_op);
 }
 
-static iree_status_t loom_xdna_kernel_build_local_buffer(
+static iree_status_t loom_xdna_kernel_build_channels(
     loom_xdna_kernel_realization_builder_t* builder,
-    loom_xdna_kernel_binding_plan_t* binding, loom_value_id_t* out_buffer) {
+    loom_xdna_kernel_binding_plan_t* binding) {
   loom_builder_t* ir = &builder->rewriter.builder;
   loom_value_id_t byte_length = LOOM_VALUE_ID_INVALID;
   IREE_RETURN_IF_ERROR(loom_xdna_kernel_build_constant(
@@ -966,35 +1202,34 @@ static iree_status_t loom_xdna_kernel_build_local_buffer(
       LOOM_VALUE_FACT_MEMORY_SPACE_WORKGROUP, builder->memory,
       binding->byte_alignment, byte_length, loom_type_buffer(),
       builder->location, &allocation_op));
-  *out_buffer = loom_buffer_alloca_result(allocation_op);
-  binding->record_view_type =
-      loom_type_shaped_1d(LOOM_TYPE_VIEW, LOOM_SCALAR_TYPE_I8,
-                          loom_dim_pack_static(binding->byte_length), 0);
-  return loom_module_intern_type(builder->module, binding->record_view_type,
-                                 &binding->record_view_type);
-}
+  binding->local_buffer = loom_buffer_alloca_result(allocation_op);
 
-static iree_status_t loom_xdna_kernel_build_channels(
-    loom_xdna_kernel_realization_builder_t* builder,
-    loom_xdna_kernel_binding_plan_t* binding) {
-  loom_builder_t* ir = &builder->rewriter.builder;
-  IREE_RETURN_IF_ERROR(loom_xdna_kernel_build_local_buffer(
-      builder, binding, &binding->local_buffer));
-
+  // The worker's binding origin stays at local byte zero. Match the
+  // external transfer offset in the local slot, even for an interior slice.
+  binding->record_offset = builder->byte_origin;
+  if (binding->transfer_begin) {
+    IREE_RETURN_IF_ERROR(loom_xdna_kernel_build_constant(
+        ir, binding->transfer_begin, loom_type_scalar(LOOM_SCALAR_TYPE_OFFSET),
+        builder->location, &binding->record_offset));
+  }
+  const uint64_t length =
+      loom_dim_pack_static(binding->transfer_end - binding->transfer_begin);
+  const loom_type_t record_view_type =
+      loom_type_shaped_1d(LOOM_TYPE_VIEW, LOOM_SCALAR_TYPE_I8, length, 0);
+  IREE_RETURN_IF_ERROR(loom_module_intern_type(
+      builder->module, record_view_type, &binding->record_view_type));
   const loom_type_t slot_view_type = loom_type_shaped_2d(
-      LOOM_TYPE_VIEW, LOOM_SCALAR_TYPE_I8, loom_dim_pack_static(1),
-      loom_dim_pack_static(binding->byte_length), 0);
+      LOOM_TYPE_VIEW, LOOM_SCALAR_TYPE_I8, loom_dim_pack_static(1), length, 0);
   loom_type_t interned_slot_view_type = slot_view_type;
   IREE_RETURN_IF_ERROR(loom_module_intern_type(builder->module, slot_view_type,
                                                &interned_slot_view_type));
   loom_op_t* slots_op = NULL;
   IREE_RETURN_IF_ERROR(loom_buffer_view_build(
-      ir, binding->local_buffer, builder->byte_origin, interned_slot_view_type,
-      builder->location, &slots_op));
+      ir, binding->local_buffer, binding->record_offset,
+      interned_slot_view_type, builder->location, &slots_op));
 
   const loom_type_t payload_type =
-      loom_type_shaped_1d(LOOM_TYPE_TILE, LOOM_SCALAR_TYPE_I8,
-                          loom_dim_pack_static(binding->byte_length), 0);
+      loom_type_shaped_1d(LOOM_TYPE_TILE, LOOM_SCALAR_TYPE_I8, length, 0);
   loom_type_id_t payload_type_id = LOOM_TYPE_ID_INVALID;
   IREE_RETURN_IF_ERROR(loom_module_intern_type_id(builder->module, payload_type,
                                                   &payload_type_id));
@@ -1012,7 +1247,7 @@ static iree_status_t loom_xdna_kernel_build_channels(
 
   loom_op_t* channel_op = NULL;
   binding->input_channel = LOOM_VALUE_ID_INVALID;
-  if (coherent || binding->initialized_length != binding->byte_length) {
+  if (coherent || binding->initialized_end != binding->transfer_end) {
     IREE_RETURN_IF_ERROR(loom_channel_bind_build(
         ir, LOOM_CHANNEL_BIND_DISCIPLINE_FIFO,
         loom_buffer_view_result(slots_op), builder->capacity, channel_type,
@@ -1092,7 +1327,7 @@ static iree_status_t loom_xdna_kernel_build_dma_strand(
     }
     loom_op_t* external_view_op = NULL;
     IREE_RETURN_IF_ERROR(loom_buffer_view_build(
-        ir, binding->external_buffer, builder->byte_origin,
+        ir, binding->external_buffer, binding->record_offset,
         binding->record_view_type, builder->location, &external_view_op));
     binding->external_view = loom_buffer_view_result(external_view_op);
     if (binding->input_channel == LOOM_VALUE_ID_INVALID) {

@@ -309,6 +309,13 @@ bool loom_symbolic_expr_context_try_lookup_summary(
     const loom_symbolic_expr_context_t* context, loom_value_id_t value_id,
     loom_symbolic_expr_summary_t* out_summary);
 
+// If both retained bounds have the form a*x + c with the same a*x,
+// returns that common term and the two constant offsets. The term is
+// borrowed until context reset. Missing or incomparable bounds return NULL.
+const loom_symbolic_term_t* loom_symbolic_expr_lookup_relative_bounds(
+    const loom_symbolic_expr_context_t* context, loom_value_id_t lower_bound,
+    loom_value_id_t upper_bound, int64_t* out_lower, int64_t* out_upper);
+
 // Returns the retained exact digit proof for an expression containing one
 // unscaled SSA term and no constant. Reads its canonical term's memo entry;
 // does not expand source IR or allocate storage.

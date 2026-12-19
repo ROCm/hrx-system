@@ -1,5 +1,5 @@
 // Only the middle tile is written. Both other tiles are part of the same
-// writable view, so transferring the whole record back must preserve them.
+// writable view and their original contents remain observable.
 // An odd panel count separates DMA length from accumulator alignment.
 kernel.def @middle() {
   %unit = index.constant 1 : index

@@ -9,24 +9,77 @@
 #include "iree/base/checked_math.h"
 #include "loom/ir/facts.h"
 
+bool loom_counted_range_project(const loom_counted_range_t* range,
+                                int64_t coefficient, int64_t* inout_base,
+                                loom_counted_axis_t* out_axis) {
+  int64_t stride = 0;
+  int64_t begin;
+  if (!iree_checked_mul_add_i64(*inout_base, coefficient, range->first,
+                                &begin) ||
+      (range->trip_count > 1 &&
+       !iree_checked_mul_i64(coefficient, range->step, &stride))) {
+    return false;
+  }
+  if (stride < 0 && (!iree_checked_mul_add_i64(begin, stride,
+                                               range->trip_count - 1, &begin) ||
+                     !iree_checked_sub_i64(0, stride, &stride))) {
+    return false;
+  }
+  *inout_base = begin;
+  *out_axis =
+      (loom_counted_axis_t){.stride = stride, .count = range->trip_count};
+  return true;
+}
+
+bool loom_counted_axes_project_rows(loom_counted_axis_t* axes,
+                                    iree_host_size_t axis_count, int64_t width,
+                                    loom_counted_rows_t* out_rows) {
+  // The innermost address dimension need not be the innermost loop.
+  for (iree_host_size_t i = 1; i < axis_count; ++i) {
+    const loom_counted_axis_t axis = axes[i];
+    iree_host_size_t j = i;
+    for (; j > 0 && axes[j - 1].stride > axis.stride; --j) {
+      axes[j] = axes[j - 1];
+    }
+    axes[j] = axis;
+  }
+  loom_counted_rows_t rows = {.width = width};
+  for (iree_host_size_t i = 0; i < axis_count; ++i) {
+    const loom_counted_axis_t axis = axes[i];
+    if (axis.stride <= rows.width) {
+      if (!iree_checked_mul_add_i64(rows.width, axis.stride, axis.count - 1,
+                                    &rows.width)) {
+        return false;
+      }
+      continue;
+    }
+    // The first gap fixes the pitch. A larger axis can place another group
+    // of rows immediately after those already covered.
+    if (!rows.stride) {
+      rows.stride = axis.stride;
+    } else if (axis.stride - rows.stride != rows.last_offset) {
+      return false;
+    }
+    if (!iree_checked_mul_add_i64(rows.last_offset, axis.stride, axis.count - 1,
+                                  &rows.last_offset)) {
+      return false;
+    }
+  }
+  *out_rows = rows;
+  return true;
+}
+
 bool loom_counted_range_dense_interval(const loom_counted_range_t* range,
                                        int64_t base, int64_t coefficient,
                                        int64_t width, int64_t* out_begin,
                                        int64_t* out_length) {
-  int64_t stride = 0;
-  if (range->trip_count > 1 &&
-      (!iree_checked_mul_i64(coefficient, range->step, &stride) ||
-       (stride != width && stride != -width))) {
+  loom_counted_axis_t axis;
+  if (!loom_counted_range_project(range, coefficient, &base, &axis) ||
+      (axis.count > 1 && axis.stride != width) ||
+      !iree_checked_mul_i64(width, axis.count, out_length)) {
     return false;
   }
-  int64_t begin, length;
-  if (!iree_checked_mul_add_i64(base, coefficient, range->first, &begin) ||
-      !iree_checked_mul_i64(width, range->trip_count, &length) ||
-      (stride < 0 && !iree_checked_add_i64(begin, width - length, &begin))) {
-    return false;
-  }
-  *out_begin = begin;
-  *out_length = length;
+  *out_begin = base;
   return true;
 }
 

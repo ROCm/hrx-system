@@ -1755,6 +1755,7 @@ loom_cc_library(
     srcs = ["view_regions.c"],
     hdrs = ["view_regions.h"],
     deps = [
+        ":loop_domain",
         ":symbolic_expr",
         "//loom/src/loom/ir",
         "//loom/src/loom/ir:facts",
