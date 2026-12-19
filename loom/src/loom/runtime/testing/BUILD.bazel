@@ -13,6 +13,17 @@ package(
 )
 
 loom_cc_library(
+    name = "mapping_queue",
+    testonly = True,
+    hdrs = ["mapping_queue.h"],
+    visibility = ["//visibility:public"],
+    deps = [
+        "//runtime/src/iree/hal",
+        "//runtime/src/iree/testing:gtest",
+    ],
+)
+
+loom_cc_library(
     name = "native_allocator",
     testonly = True,
     hdrs = ["native_allocator.h"],
