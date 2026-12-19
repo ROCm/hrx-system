@@ -179,6 +179,20 @@ static inline iree_host_size_t iree_tokenizer_split_gap_end(
 static const iree_tokenizer_segmenter_vtable_t
     iree_tokenizer_segmenter_split_vtable;
 
+const iree_tokenizer_regex_dfa_t* iree_tokenizer_segmenter_split_isolated_dfa(
+    const iree_tokenizer_segmenter_t* segmenter) {
+  if (segmenter->vtable != &iree_tokenizer_segmenter_split_vtable) {
+    return NULL;
+  }
+  const iree_tokenizer_segmenter_split_t* split =
+      (const iree_tokenizer_segmenter_split_t*)segmenter;
+  // Inversion exchanges matches and gaps. Isolated emits both either way.
+  return !split->is_literal &&
+                 split->behavior == IREE_TOKENIZER_UTIL_REGEX_SPLIT_ISOLATED
+             ? &split->regex.dfa
+             : NULL;
+}
+
 iree_status_t iree_tokenizer_segmenter_split_allocate(
     iree_tokenizer_regex_dfa_t dfa, uint8_t* dfa_data,
     iree_tokenizer_regex_split_behavior_t behavior, bool invert,

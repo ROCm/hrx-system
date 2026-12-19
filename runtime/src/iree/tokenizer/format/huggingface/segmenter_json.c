@@ -23,6 +23,19 @@ static iree_status_t iree_tokenizer_parse_pre_tokenizer(
     iree_tokenizer_huggingface_pre_tokenizer_info_t* info,
     iree_tokenizer_segmenter_t** out_segmenter);
 
+// Takes ownership of a freshly compiled table, including on failure.
+static iree_status_t iree_tokenizer_take_split_tables(
+    iree_tokenizer_regex_dfa_t dfa, uint8_t* storage,
+    iree_tokenizer_regex_split_behavior_t behavior, bool invert,
+    iree_allocator_t allocator, iree_tokenizer_segmenter_t** out_segmenter) {
+  iree_status_t status = iree_tokenizer_segmenter_split_allocate(
+      dfa, storage, behavior, invert, allocator, out_segmenter);
+  if (!iree_status_is_ok(status)) {
+    iree_allocator_free(allocator, storage);
+  }
+  return status;
+}
+
 //===----------------------------------------------------------------------===//
 // ByteLevel Pre-Tokenizer
 //===----------------------------------------------------------------------===//
@@ -112,16 +125,9 @@ static iree_status_t iree_tokenizer_parse_byte_level_pre_tokenizer(
         compile_error.position, compile_error.message);
   }
 
-  // Create a Split segmenter with ISOLATED behavior (GPT-2 default).
-  status = iree_tokenizer_segmenter_split_allocate(
+  return iree_tokenizer_take_split_tables(
       dfa, dfa_data, IREE_TOKENIZER_UTIL_REGEX_SPLIT_ISOLATED,
       /*invert=*/false, allocator, out_segmenter);
-  if (!iree_status_is_ok(status)) {
-    iree_allocator_free(allocator, dfa_data);
-    return status;
-  }
-
-  return iree_ok_status();
 }
 
 //===----------------------------------------------------------------------===//
@@ -228,13 +234,8 @@ static iree_status_t iree_tokenizer_parse_split_pre_tokenizer(
         compile_error.position, compile_error.message);
   }
 
-  // Create the Split segmenter. On failure, free DFA data.
-  status = iree_tokenizer_segmenter_split_allocate(
-      dfa, dfa_data, behavior, invert, allocator, out_segmenter);
-  if (!iree_status_is_ok(status)) {
-    iree_allocator_free(allocator, dfa_data);
-  }
-  return status;
+  return iree_tokenizer_take_split_tables(dfa, dfa_data, behavior, invert,
+                                          allocator, out_segmenter);
 }
 
 //===----------------------------------------------------------------------===//
@@ -283,6 +284,39 @@ static iree_status_t iree_tokenizer_parse_punctuation_pre_tokenizer(
 //===----------------------------------------------------------------------===//
 // Sequence Pre-Tokenizer
 //===----------------------------------------------------------------------===//
+
+// Replace adjacent splits before computing the sequence's per-stream layout.
+// On failure both original children remain in the caller's cleanup list.
+static iree_status_t iree_tokenizer_try_combine_splits(
+    iree_tokenizer_segmenter_t** children, iree_host_size_t* child_count,
+    iree_allocator_t allocator) {
+  iree_tokenizer_segmenter_t** pair = children + *child_count - 2;
+  const iree_tokenizer_regex_dfa_t* first =
+      iree_tokenizer_segmenter_split_isolated_dfa(pair[0]);
+  const iree_tokenizer_regex_dfa_t* second =
+      iree_tokenizer_segmenter_split_isolated_dfa(pair[1]);
+  if (!first || !second) {
+    return iree_ok_status();
+  }
+
+  iree_tokenizer_regex_dfa_t dfa;
+  uint8_t* storage = NULL;
+  IREE_RETURN_IF_ERROR(iree_tokenizer_regex_try_combine_isolated(
+      first, second, allocator, &dfa, &storage));
+  if (!storage) {
+    return iree_ok_status();
+  }
+
+  iree_tokenizer_segmenter_t* combined = NULL;
+  IREE_RETURN_IF_ERROR(iree_tokenizer_take_split_tables(
+      dfa, storage, IREE_TOKENIZER_UTIL_REGEX_SPLIT_ISOLATED, /*invert=*/false,
+      allocator, &combined));
+  iree_tokenizer_segmenter_free(pair[0]);
+  iree_tokenizer_segmenter_free(pair[1]);
+  pair[0] = combined;
+  *child_count -= 1;
+  return iree_ok_status();
+}
 
 // Parses a Sequence pre_tokenizer that chains multiple child pre-tokenizers.
 // JSON structure:
@@ -372,6 +406,10 @@ static iree_status_t iree_tokenizer_parse_sequence_pre_tokenizer(
     }
     if (iree_status_is_ok(status) && child) {
       children[child_count++] = child;
+      if (child_count >= 2) {
+        status = iree_tokenizer_try_combine_splits(children, &child_count,
+                                                   allocator);
+      }
     }
   }
 

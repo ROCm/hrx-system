@@ -114,13 +114,15 @@ iree_status_t iree_tokenizer_regex_dfa_build(
 // |allocator| is used to allocate the output buffer.
 // |out_data| receives the serialized data.
 // |out_size| receives the size of serialized data.
+// |out_dfa|, if non-NULL, receives a view borrowing only |out_data|.
 //
 // Returns:
 //   - IREE_STATUS_OK on success.
 //   - IREE_STATUS_RESOURCE_EXHAUSTED if memory allocation fails.
 iree_status_t iree_tokenizer_regex_dfa_serialize(
     const iree_tokenizer_regex_dfa_build_t* dfa, iree_allocator_t allocator,
-    uint8_t** out_data, iree_host_size_t* out_size);
+    uint8_t** out_data, iree_host_size_t* out_size,
+    iree_tokenizer_regex_dfa_t* out_dfa);
 
 #ifdef __cplusplus
 }  // extern "C"
