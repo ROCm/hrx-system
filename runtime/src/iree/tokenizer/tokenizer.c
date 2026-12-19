@@ -1342,10 +1342,12 @@ static iree_status_t iree_tokenizer_encode_state_pump(
 
     iree_host_size_t segments_consumed = 0;
     iree_host_size_t tokens_written = 0;
+    // Models may read ahead across segments, so expose only the written
+    // bytes of the transform buffer.
     IREE_RETURN_IF_ERROR(iree_tokenizer_model_state_encode(
         state->model_state,
         iree_make_const_byte_span(state->transform_buffer.data,
-                                  state->transform_buffer.data_length),
+                                  state->write_position - state->buffer_offset),
         pending_segments, sub_output, &segments_consumed, &tokens_written));
 
     // Assign type_ids to model-produced tokens based on sequence phase.

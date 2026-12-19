@@ -214,6 +214,7 @@ iree_runtime_cc_test(
         ":tokenizer",
         ":tokenizer_test_util",
         "//runtime/src/iree/base",
+        "//runtime/src/iree/base/internal",
         "//runtime/src/iree/testing:gtest",
         "//runtime/src/iree/testing:gtest_main",
         "//runtime/src/iree/tokenizer/model:bpe",
