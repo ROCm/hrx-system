@@ -6914,11 +6914,11 @@ class Op:
         target register packets while materializing its results.
     canonicalize_without_facts: Whether the canonicalization callback depends
         only on IR structure and may run before pending facts are published.
-    facts_from_operands: Whether inference depends only on complete explicit
-        operand publications, immutable IR, and the scope's target configuration,
-        and only publishes its own results. Publications include extensions and
-        retained numeric origins; execution context and independently changing
-        values are separate dependencies.
+    facts_from_operands: Whether inference depends only on the op, its types,
+        the scoped target, and inferred facts of explicit operands (including
+        extensions and numeric origins), and publishes only its own results.
+        Inference cannot observe transitive selector sets, upstream IR edits,
+        execution context, or independently changing values.
     source_function_types: Element types for which target policy can realize this
         elementwise operation with a private source function.
     invocation_input: Whether this pure zero-operand query reads a stable value

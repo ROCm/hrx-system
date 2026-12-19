@@ -1488,41 +1488,9 @@ static bool loom_value_fact_table_operands_unchanged(
   return true;
 }
 
-static iree_status_t loom_value_fact_table_compute_scoped_op(
+static iree_status_t loom_value_fact_table_infer_scoped_op(
     loom_value_fact_table_t* table, const loom_module_t* module,
-    const loom_op_t* op, bool* out_changed) {
-  // Identities publish exact relations even when a caller does not need a
-  // change report. Retain change detection so a region refresh does not
-  // republish relations already consumed by a materializer.
-  bool publication_changed = false;
-  if (!out_changed && loom_traits_are_fact_identity(op->traits)) {
-    out_changed = &publication_changed;
-  }
-  if (out_changed) {
-    *out_changed = false;
-  }
-  // Constant-like facts depend on immutable literal/type state. Reuse them
-  // only after a completed traversal; nested restarts still seed missing rows.
-  if (table->replaying &&
-      iree_any_bit_set(op->traits, LOOM_TRAIT_CONSTANT_LIKE) &&
-      loom_value_fact_table_has_entry(table, loom_op_const_results(op)[0])) {
-    return iree_ok_status();
-  }
-  const loom_op_vtable_t* vtable = loom_op_vtable(module, op);
-  // A refinement callback can depend on values outside the operand list. Its
-  // scope cannot reuse equations using explicit operand generations alone.
-  const bool operand_only =
-      table->replay.generation && vtable && op->result_count &&
-      (vtable->vtable_flags & LOOM_OP_VTABLE_FACTS_FROM_OPERANDS) &&
-      !table->context.refine_operands.fn;
-  if (table->replaying && operand_only &&
-      loom_value_fact_table_operands_unchanged(table, op)) {
-    return iree_ok_status();
-  }
-  if (!table->replaying) {
-    IREE_RETURN_IF_ERROR(loom_value_fact_table_propagate_select_dependencies(
-        table, module, op, vtable, out_changed));
-  }
+    const loom_op_t* op, const loom_op_vtable_t* vtable, bool* out_changed) {
   if (op->region_count && loom_op_vtable_has_nested_results(vtable)) {
     table->regions.has_structured_summaries = true;
     iree_status_t status =
@@ -1560,20 +1528,91 @@ static iree_status_t loom_value_fact_table_compute_scoped_op(
   return status;
 }
 
-iree_status_t loom_value_fact_table_compute_op_summary(
+// A full traversal can accumulate both changes in the same flag or omit
+// reporting entirely. Incremental propagation collects them separately.
+static iree_status_t loom_value_fact_table_refresh_op(
     loom_value_fact_table_t* table, const loom_module_t* module,
-    const loom_op_t* op, bool* out_changed) {
+    const loom_op_t* op, loom_value_fact_components_t components,
+    bool* inferred_changed, bool* selectors_changed) {
+  // Constant-like facts depend on immutable literal/type state. Reuse them
+  // only after a completed traversal; nested restarts still seed missing rows.
+  if (table->replaying &&
+      iree_any_bit_set(op->traits, LOOM_TRAIT_CONSTANT_LIKE) &&
+      loom_value_fact_table_has_entry(table, loom_op_const_results(op)[0])) {
+    return iree_ok_status();
+  }
+  const loom_op_vtable_t* vtable = loom_op_vtable(module, op);
+  if (table->replaying && table->replay.generation && op->result_count &&
+      loom_value_fact_table_infers_from_operands(table, vtable) &&
+      loom_value_fact_table_operands_unchanged(table, op)) {
+    return iree_ok_status();
+  }
+
+  // Identities publish exact relations on any change. Track both components
+  // even without a change report so a stable refresh never republishes a
+  // relation already consumed by a materializer.
+  const bool identity = loom_traits_are_fact_identity(op->traits);
+  bool identity_changed = false;
+  if (identity && !inferred_changed) {
+    inferred_changed = &identity_changed;
+    selectors_changed = &identity_changed;
+  }
+
+  // Selector sets depend on IR and operand selector sets, independently of
+  // the scoped target and numerical feedback.
+  if ((components & LOOM_VALUE_FACT_COMPONENT_SELECTORS) && !table->replaying &&
+      op->result_count) {
+    const bool has_condition_role =
+        vtable && iree_any_bit_set(vtable->operand_role_mask,
+                                   LOOM_OPERAND_ROLE_MASK_SELECT_CONDITION);
+    if (table->select_dependencies.index || has_condition_role) {
+      IREE_RETURN_IF_ERROR(loom_value_fact_table_propagate_select_dependencies(
+          table, module, op, has_condition_role ? vtable : NULL,
+          selectors_changed));
+      if (identity && *selectors_changed) {
+        *inferred_changed = true;
+      }
+    }
+  }
+  if (!(components & LOOM_VALUE_FACT_COMPONENT_INFERRED)) {
+    return iree_ok_status();
+  }
+
   if (!table->regions.has_independent_targets) {
-    return loom_value_fact_table_compute_scoped_op(table, module, op,
-                                                   out_changed);
+    return loom_value_fact_table_infer_scoped_op(table, module, op, vtable,
+                                                 inferred_changed);
   }
   const loom_target_facts_t* parent_target = table->context.target_facts;
   table->context.target_facts =
       loom_value_fact_table_block_target_facts(table, op->parent_block);
-  iree_status_t status =
-      loom_value_fact_table_compute_scoped_op(table, module, op, out_changed);
+  iree_status_t status = loom_value_fact_table_infer_scoped_op(
+      table, module, op, vtable, inferred_changed);
   table->context.target_facts = parent_target;
   return status;
+}
+
+iree_status_t loom_value_fact_table_update_op_summary(
+    loom_value_fact_table_t* table, const loom_module_t* module,
+    const loom_op_t* op, loom_value_fact_components_t components,
+    loom_value_fact_components_t* out_changed) {
+  bool inferred_changed = false;
+  bool selectors_changed = false;
+  IREE_RETURN_IF_ERROR(loom_value_fact_table_refresh_op(
+      table, module, op, components, &inferred_changed, &selectors_changed));
+  *out_changed = (inferred_changed ? LOOM_VALUE_FACT_COMPONENT_INFERRED : 0) |
+                 (selectors_changed ? LOOM_VALUE_FACT_COMPONENT_SELECTORS : 0);
+  return iree_ok_status();
+}
+
+iree_status_t loom_value_fact_table_compute_op_summary(
+    loom_value_fact_table_t* table, const loom_module_t* module,
+    const loom_op_t* op, bool* out_changed) {
+  if (out_changed) {
+    *out_changed = false;
+  }
+  return loom_value_fact_table_refresh_op(table, module, op,
+                                          LOOM_VALUE_FACT_COMPONENT_ALL,
+                                          out_changed, out_changed);
 }
 
 static iree_status_t loom_value_fact_table_seed_branch_region(
