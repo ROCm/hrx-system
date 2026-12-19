@@ -28,7 +28,7 @@ typedef enum loom_vector_bank_sroa_bank_domain_e {
   LOOM_VECTOR_BANK_SROA_BANK_DOMAIN_RESULT = 0,
   // Condition-region arguments and the initial/backedge tuple.
   LOOM_VECTOR_BANK_SROA_BANK_DOMAIN_HEADER = 1,
-  // RegionBranch results and their incoming yields.
+  // Structured results and their local yields.
   LOOM_VECTOR_BANK_SROA_BANK_DOMAIN_BRANCH = 2,
 } loom_vector_bank_sroa_bank_domain_t;
 
@@ -408,14 +408,22 @@ static loom_value_id_t loom_vector_bank_sroa_transfer_destination(
     return LOOM_VALUE_ID_INVALID;
   }
   loom_op_t* owner = user->parent_op;
-  const loom_region_branch_t branch = loom_region_branch_cast(module, owner);
-  if (loom_region_branch_isa(branch)) {
-    return loom_op_const_results(owner)[operand_index];
-  }
-  loop = loom_loop_like_cast(module, owner);
-  if (!loom_loop_like_isa(loop)) {
+  const loom_op_vtable_t* vtable = loom_op_vtable(module, owner);
+  if (!loom_op_vtable_has_nested_results(vtable)) {
     return LOOM_VALUE_ID_INVALID;
   }
+  const loom_region_descriptor_t* descriptor = loom_op_vtable_region_descriptor(
+      vtable, user->parent_block->parent_region->parent_index);
+  if (!loom_region_descriptor_declares_terminator(descriptor, user->kind)) {
+    return LOOM_VALUE_ID_INVALID;
+  }
+  if (iree_any_bit_set(descriptor->flags, LOOM_REGION_YIELDS_RESULTS)) {
+    return loom_op_const_results(owner)[operand_index];
+  }
+  if (!vtable->loop_like) {
+    return LOOM_VALUE_ID_INVALID;
+  }
+  loop = (loom_loop_like_t){.op = owner, .vtable = vtable->loop_like};
   loom_region_t* condition = loom_loop_like_condition_region(loop);
   if (!condition) {
     return loom_op_const_results(owner)[operand_index];
@@ -673,7 +681,7 @@ static iree_status_t loom_vector_bank_sroa_initialize_loop(
         !loom_type_equal(
             bank->bank_type,
             loom_module_value_type(plan->module, state->body_value_id)) ||
-        (!loop->condition_terminator &&
+        (!loom_boundary_projection_loop_has_header(loop) &&
          !loom_type_equal(
              bank->bank_type,
              loom_module_value_type(plan->module, initial_values.values[i])))) {
@@ -689,7 +697,7 @@ static iree_status_t loom_vector_bank_sroa_initialize_loop(
     bank->endpoint_count = 2;
   }
 
-  if (loop->condition_terminator) {
+  if (loom_boundary_projection_loop_has_header(loop)) {
     for (uint16_t i = 0; i < loop->header_count; ++i) {
       const loom_boundary_projection_loop_header_state_t* state =
           &loop->header_states[i];
@@ -741,7 +749,7 @@ static bool loom_vector_bank_sroa_slot_matches(
   (void)block;
   const loom_type_t type = loom_module_value_type(plan->module, value_id);
   return (role == LOOM_BOUNDARY_PROJECTION_SLOT_LOOP_STATE ||
-          role == LOOM_BOUNDARY_PROJECTION_SLOT_BRANCH_RESULT) &&
+          role == LOOM_BOUNDARY_PROJECTION_SLOT_REGION_RESULT) &&
          loom_type_is_vector(type) && loom_type_rank(type) != 0;
 }
 
@@ -768,8 +776,7 @@ static iree_status_t loom_vector_bank_sroa_prepare_function(
   }
   for (iree_host_size_t i = 0; i < function->branch_count; ++i) {
     const loom_boundary_projection_branch_t* branch = &function->branches[i];
-    for (uint16_t column = 0; column < branch->branch.op->result_count;
-         ++column) {
+    for (uint16_t column = 0; column < branch->op->result_count; ++column) {
       bank_count += branch->candidates[column] != IREE_HOST_SIZE_MAX;
     }
   }
@@ -792,7 +799,7 @@ static iree_status_t loom_vector_bank_sroa_prepare_function(
   }
   for (iree_host_size_t i = 0; i < function->branch_count; ++i) {
     const loom_boundary_projection_branch_t* branch = &function->branches[i];
-    loom_op_t* owner = branch->branch.op;
+    loom_op_t* owner = branch->op;
     for (uint16_t column = 0; column < owner->result_count; ++column) {
       if (branch->candidates[column] == IREE_HOST_SIZE_MAX) {
         continue;
@@ -857,7 +864,7 @@ static iree_status_t loom_vector_bank_sroa_plan_slot(
   *out_schema = (loom_boundary_projection_schema_t){0};
   *out_claimed = false;
   if (role != LOOM_BOUNDARY_PROJECTION_SLOT_LOOP_STATE &&
-      role != LOOM_BOUNDARY_PROJECTION_SLOT_BRANCH_RESULT) {
+      role != LOOM_BOUNDARY_PROJECTION_SLOT_REGION_RESULT) {
     return iree_ok_status();
   }
   const loom_vector_bank_sroa_function_state_t* state =
@@ -1324,7 +1331,7 @@ static const loom_boundary_projection_rule_t kVectorBankSroaRule = {
     .slot_role_bits = LOOM_BOUNDARY_PROJECTION_SLOT_ROLE_BIT(
                           LOOM_BOUNDARY_PROJECTION_SLOT_LOOP_STATE) |
                       LOOM_BOUNDARY_PROJECTION_SLOT_ROLE_BIT(
-                          LOOM_BOUNDARY_PROJECTION_SLOT_BRANCH_RESULT),
+                          LOOM_BOUNDARY_PROJECTION_SLOT_REGION_RESULT),
     .function_applies = loom_vector_bank_sroa_function_applies,
     .slot_matches = loom_vector_bank_sroa_slot_matches,
     .prepare_function = loom_vector_bank_sroa_prepare_function,

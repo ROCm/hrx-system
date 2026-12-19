@@ -80,7 +80,7 @@ static bool loom_boundary_projection_supports_function_local_slots(
       LOOM_BOUNDARY_PROJECTION_SLOT_ROLE_BIT(
           LOOM_BOUNDARY_PROJECTION_SLOT_LOOP_STATE) |
       LOOM_BOUNDARY_PROJECTION_SLOT_ROLE_BIT(
-          LOOM_BOUNDARY_PROJECTION_SLOT_BRANCH_RESULT);
+          LOOM_BOUNDARY_PROJECTION_SLOT_REGION_RESULT);
   for (iree_host_size_t i = 0; i < plan->rules.count; ++i) {
     const loom_boundary_projection_rule_t* rule = plan->rules.values[i];
     if (iree_any_bit_set(rule->slot_role_bits, local_role_bits) &&
@@ -208,7 +208,7 @@ iree_status_t loom_boundary_projection_plan_slot_schema(
     } else {
       IREE_ASSERT(role == LOOM_BOUNDARY_PROJECTION_SLOT_BLOCK_ARGUMENT ||
                   role == LOOM_BOUNDARY_PROJECTION_SLOT_LOOP_STATE ||
-                  role == LOOM_BOUNDARY_PROJECTION_SLOT_BRANCH_RESULT);
+                  role == LOOM_BOUNDARY_PROJECTION_SLOT_REGION_RESULT);
       IREE_ASSERT(rule->transport.eliminate != NULL);
     }
     *out_schema = schema;
@@ -837,7 +837,7 @@ iree_status_t loom_boundary_projection_add_provisional_slot(
     loom_boundary_projection_function_t* function, loom_value_id_t value_id,
     loom_boundary_projection_slot_role_t role, loom_block_t* block) {
   IREE_ASSERT(role == LOOM_BOUNDARY_PROJECTION_SLOT_LOOP_STATE ||
-              role == LOOM_BOUNDARY_PROJECTION_SLOT_BRANCH_RESULT);
+              role == LOOM_BOUNDARY_PROJECTION_SLOT_REGION_RESULT);
   return loom_boundary_projection_append_slot(plan, function, value_id, role,
                                               block, /*call_op=*/NULL);
 }
@@ -952,20 +952,20 @@ static iree_status_t loom_boundary_projection_collect_op(
                                                op);
   }
 
-  const loom_loop_like_t loop = loom_loop_like_cast(collect->plan->module, op);
-  if (loom_loop_like_isa(loop) &&
-      loom_boundary_projection_supports_loop_slots(collect->plan)) {
-    return loom_boundary_projection_collect_loop(collect->plan,
-                                                 collect->function, loop);
-  }
-
-  const loom_region_branch_t branch =
-      loom_region_branch_cast(collect->plan->module, op);
-  if (loom_region_branch_isa(branch) &&
-      loom_boundary_projection_supports_role(
-          collect->plan, LOOM_BOUNDARY_PROJECTION_SLOT_BRANCH_RESULT)) {
-    return loom_boundary_projection_collect_branch(collect->plan,
-                                                   collect->function, branch);
+  if (op->region_count) {
+    const loom_op_vtable_t* vtable = loom_op_vtable(collect->plan->module, op);
+    if (vtable->loop_like &&
+        loom_boundary_projection_supports_loop_slots(collect->plan)) {
+      const loom_loop_like_t loop = {.op = op, .vtable = vtable->loop_like};
+      return loom_boundary_projection_collect_loop(collect->plan,
+                                                   collect->function, loop);
+    }
+    if (op->result_count && loom_op_vtable_has_result_yields(vtable) &&
+        loom_boundary_projection_supports_role(
+            collect->plan, LOOM_BOUNDARY_PROJECTION_SLOT_REGION_RESULT)) {
+      return loom_boundary_projection_collect_branch(
+          collect->plan, collect->function, op, vtable);
+    }
   }
 
   const loom_call_like_t call = loom_call_like_cast(collect->plan->module, op);
@@ -1053,7 +1053,7 @@ static iree_status_t loom_boundary_projection_collect_function(
   if (plan->may_change_signatures ||
       loom_boundary_projection_supports_loop_slots(plan) ||
       loom_boundary_projection_supports_role(
-          plan, LOOM_BOUNDARY_PROJECTION_SLOT_BRANCH_RESULT)) {
+          plan, LOOM_BOUNDARY_PROJECTION_SLOT_REGION_RESULT)) {
     loom_boundary_projection_collect_t collect = {
         .plan = plan,
         .function = function,

@@ -1562,15 +1562,13 @@ bool loom_region_branch_region_yield_only_operands(
     uint8_t region_index, uint16_t expected_count,
     loom_value_slice_t* out_values);
 
-// Builds the required yield-style terminator for |region_index| using
-// |values| as its forwarded operands. RegionBranch terminators are required to
-// be operand-only terminators; dialects needing richer terminators need a more
-// specific interface before participating in generic branch factoring.
-iree_status_t loom_region_branch_build_region_terminator(
-    loom_builder_t* builder, const loom_module_t* module,
-    loom_region_branch_t branch, uint8_t region_index,
-    const loom_value_id_t* values, iree_host_size_t value_count,
-    loom_location_id_t location, loom_op_t** out_op);
+// Builds the declared operand-only result yield at the builder's insertion
+// point. The containing region must have LOOM_REGION_YIELDS_RESULTS.
+iree_status_t loom_region_build_result_yield(loom_builder_t* builder,
+                                             const loom_value_id_t* values,
+                                             uint16_t value_count,
+                                             loom_location_id_t location,
+                                             loom_op_t** out_op);
 
 //===----------------------------------------------------------------------===//
 // MemoryAccess interface

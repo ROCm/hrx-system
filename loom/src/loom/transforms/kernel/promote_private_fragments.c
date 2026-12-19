@@ -993,6 +993,14 @@ static iree_status_t loom_private_storage_extend_terminator(
     loom_private_storage_signature_t* signature, uint8_t region_index,
     loom_region_t* region, loom_op_t* parent, loom_value_id_t* values,
     uint16_t count) {
+  loom_op_t* source = loom_region_entry_block(region)->last_op;
+  if (source &&
+      !loom_region_descriptor_declares_terminator(
+          loom_region_descriptor(plan->module, region), source->kind)) {
+    // Promoted state travels on a normal edge only. An omitted alternative
+    // has no source yet and needs a new yield carrying the incoming state.
+    return iree_ok_status();
+  }
   uint16_t index = 0;
   for (loom_private_storage_transport_t* t = signature->transports; t;
        t = t->next) {
@@ -1002,8 +1010,6 @@ static iree_status_t loom_private_storage_extend_terminator(
     values[index++] =
         loom_private_storage_replacement(plan, t->outgoing[region_index]);
   }
-  loom_block_t* block = loom_region_entry_block(region);
-  loom_op_t* source = block->last_op;
   loom_op_t* terminator = NULL;
   if (source) {
     IREE_RETURN_IF_ERROR(
@@ -1014,10 +1020,8 @@ static iree_status_t loom_private_storage_extend_terminator(
     return loom_rewriter_erase(rewriter, source);
   }
   loom_builder_enter_region(&rewriter->builder, parent, region);
-  return loom_region_branch_build_region_terminator(
-      &rewriter->builder, plan->module,
-      loom_region_branch_cast(plan->module, parent), region_index, values,
-      count, parent->location, &terminator);
+  return loom_region_build_result_yield(&rewriter->builder, values, count,
+                                        parent->location, &terminator);
 }
 
 static iree_status_t loom_private_storage_rewrite_structured(

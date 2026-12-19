@@ -100,16 +100,15 @@ class InterfaceTest : public ::testing::Test {
 
   void build_region_branch_yield(loom_op_t* owner_op, uint8_t region_index,
                                  const loom_value_id_t* values,
-                                 iree_host_size_t value_count) {
+                                 uint16_t value_count) {
     loom_region_branch_t branch = loom_region_branch_cast(module_, owner_op);
     loom_region_t* region =
         loom_region_branch_region(module_, branch, region_index);
     loom_builder_ip_t saved_ip =
         loom_builder_enter_region(&builder_, owner_op, region);
     loom_op_t* yield_op = nullptr;
-    IREE_EXPECT_OK(loom_region_branch_build_region_terminator(
-        &builder_, module_, branch, region_index, values, value_count,
-        LOOM_LOCATION_UNKNOWN, &yield_op));
+    IREE_EXPECT_OK(loom_region_build_result_yield(
+        &builder_, values, value_count, LOOM_LOCATION_UNKNOWN, &yield_op));
     loom_builder_restore(&builder_, saved_ip);
   }
 
@@ -546,9 +545,8 @@ TEST_F(InterfaceTest, RegionBranchYieldOnlyRejectsBranchBody) {
   loom_value_id_t local_id = loom_op_results(local_value)[0];
   loom_op_t* yield_op = nullptr;
   loom_region_branch_t branch = loom_region_branch_cast(module_, branch_op);
-  IREE_EXPECT_OK(loom_region_branch_build_region_terminator(
-      &builder_, module_, branch, 0, &local_id, 1, LOOM_LOCATION_UNKNOWN,
-      &yield_op));
+  IREE_EXPECT_OK(loom_region_build_result_yield(
+      &builder_, &local_id, 1, LOOM_LOCATION_UNKNOWN, &yield_op));
   loom_builder_restore(&builder_, saved_ip);
   build_region_branch_yield(branch_op, 1, &fallback_id, 1);
 

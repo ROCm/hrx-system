@@ -688,7 +688,7 @@ TEST_F(BoundaryProjectionTest, KeepsCallsToRejectedSignaturesIntact) {
   rule.slot_role_bits |= LOOM_BOUNDARY_PROJECTION_SLOT_ROLE_BIT(
                              LOOM_BOUNDARY_PROJECTION_SLOT_FUNCTION_ARGUMENT) |
                          LOOM_BOUNDARY_PROJECTION_SLOT_ROLE_BIT(
-                             LOOM_BOUNDARY_PROJECTION_SLOT_BRANCH_RESULT);
+                             LOOM_BOUNDARY_PROJECTION_SLOT_REGION_RESULT);
   loom_boundary_projection_statistics_t statistics = {};
   Project(&rule, &statistics);
 

@@ -1207,14 +1207,14 @@ static iree_status_t loom_boundary_projection_retire_structured_definitions(
   }
   for (iree_host_size_t i = 0; i < function->branch_count; ++i) {
     if (function->branches[i].selected) {
-      operations[count++] = function->branches[i].branch.op;
+      operations[count++] = function->branches[i].op;
     }
   }
   for (iree_host_size_t i = 0; i < function->candidate_count; ++i) {
     loom_boundary_projection_slot_t* slot = &function->candidates[i];
     if (!slot->selected ||
         (slot->role != LOOM_BOUNDARY_PROJECTION_SLOT_LOOP_STATE &&
-         slot->role != LOOM_BOUNDARY_PROJECTION_SLOT_BRANCH_RESULT) ||
+         slot->role != LOOM_BOUNDARY_PROJECTION_SLOT_REGION_RESULT) ||
         slot->schema.destination_mode !=
             LOOM_BOUNDARY_PROJECTION_DESTINATION_ELIMINATE) {
       continue;

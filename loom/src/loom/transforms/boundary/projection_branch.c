@@ -24,19 +24,19 @@ static loom_boundary_projection_slot_t* loom_boundary_projection_branch_slot(
 
 iree_status_t loom_boundary_projection_collect_branch(
     loom_boundary_projection_plan_t* plan,
-    loom_boundary_projection_function_t* function,
-    loom_region_branch_t branch) {
+    loom_boundary_projection_function_t* function, loom_op_t* op,
+    const loom_op_vtable_t* vtable) {
   bool claimable = false;
-  for (uint16_t i = 0; i < branch.op->result_count; ++i) {
-    const loom_value_id_t value = loom_op_const_results(branch.op)[i];
+  for (uint16_t i = 0; i < op->result_count; ++i) {
+    const loom_value_id_t value = loom_op_const_results(op)[i];
     if (!loom_boundary_projection_may_claim_slot(
-            plan, function, LOOM_BOUNDARY_PROJECTION_SLOT_BRANCH_RESULT, value,
+            plan, function, LOOM_BOUNDARY_PROJECTION_SLOT_REGION_RESULT, value,
             /*block=*/NULL)) {
       continue;
     }
     claimable = true;
     IREE_RETURN_IF_ERROR(loom_boundary_projection_add_provisional_slot(
-        plan, function, value, LOOM_BOUNDARY_PROJECTION_SLOT_BRANCH_RESULT,
+        plan, function, value, LOOM_BOUNDARY_PROJECTION_SLOT_REGION_RESULT,
         /*block=*/NULL));
   }
   if (!claimable) {
@@ -51,16 +51,18 @@ iree_status_t loom_boundary_projection_collect_branch(
   }
   loom_boundary_projection_branch_t* retained =
       &function->branches[function->branch_count++];
-  *retained = (loom_boundary_projection_branch_t){.branch = branch};
+  *retained = (loom_boundary_projection_branch_t){.op = op};
+  IREE_RETURN_IF_ERROR(iree_arena_allocate_array(plan->arena, op->region_count,
+                                                 sizeof(*retained->yields),
+                                                 (void**)&retained->yields));
   IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
-      plan->arena, branch.op->region_count, sizeof(*retained->terminators),
-      (void**)&retained->terminators));
-  IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
-      plan->arena, branch.op->result_count, sizeof(*retained->candidates),
+      plan->arena, op->result_count, sizeof(*retained->candidates),
       (void**)&retained->candidates));
-  for (uint8_t i = 0; i < branch.op->region_count; ++i) {
-    retained->terminators[i] =
-        loom_region_branch_region_terminator(plan->module, branch, i);
+  for (uint8_t i = 0; i < op->region_count; ++i) {
+    loom_op_t* yield = loom_op_region_result_yield(vtable, op, i);
+    if (yield) {
+      retained->yields[retained->yield_count++] = yield;
+    }
   }
   return iree_ok_status();
 }
@@ -69,7 +71,7 @@ void loom_boundary_projection_index_branches(
     loom_boundary_projection_function_t* function) {
   for (iree_host_size_t b = 0; b < function->branch_count; ++b) {
     loom_boundary_projection_branch_t* branch = &function->branches[b];
-    const loom_op_t* op = branch->branch.op;
+    const loom_op_t* op = branch->op;
     for (uint16_t i = 0; i < op->result_count; ++i) {
       branch->candidates[i] = loom_boundary_projection_slot_index(
           function, loom_op_const_results(op)[i]);
@@ -84,7 +86,7 @@ iree_status_t loom_boundary_projection_select_branches(
   // components directly through the enclosing result's schema.
   for (iree_host_size_t b = 0; b < function->branch_count; ++b) {
     loom_boundary_projection_branch_t* branch = &function->branches[b];
-    const loom_op_t* op = branch->branch.op;
+    const loom_op_t* op = branch->op;
     uint32_t result_count = 0;
     for (uint16_t i = 0; i < op->result_count; ++i) {
       const loom_value_id_t value = loom_op_const_results(op)[i];
@@ -93,7 +95,7 @@ iree_status_t loom_boundary_projection_select_branches(
       bool claimed = false;
       if (index != IREE_HOST_SIZE_MAX) {
         IREE_RETURN_IF_ERROR(loom_boundary_projection_plan_slot_schema(
-            plan, function, LOOM_BOUNDARY_PROJECTION_SLOT_BRANCH_RESULT, value,
+            plan, function, LOOM_BOUNDARY_PROJECTION_SLOT_REGION_RESULT, value,
             /*block=*/NULL, &schema, &claimed));
       }
       if (claimed) {
@@ -120,12 +122,12 @@ iree_status_t loom_boundary_projection_plan_branches(
     loom_boundary_projection_function_t* function) {
   for (iree_host_size_t b = 0; b < function->branch_count; ++b) {
     loom_boundary_projection_branch_t* branch = &function->branches[b];
-    const loom_op_t* op = branch->branch.op;
+    const loom_op_t* op = branch->op;
     IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
-        plan->arena, (iree_host_size_t)op->result_count * op->region_count,
+        plan->arena, (iree_host_size_t)op->result_count * branch->yield_count,
         sizeof(*branch->sources), (void**)&branch->sources));
-    for (uint8_t region = 0; region < op->region_count; ++region) {
-      loom_op_t* terminator = branch->terminators[region];
+    for (uint8_t y = 0; y < branch->yield_count; ++y) {
+      loom_op_t* terminator = branch->yields[y];
       for (uint16_t i = 0; i < op->result_count; ++i) {
         loom_boundary_projection_slot_t* slot =
             loom_boundary_projection_branch_slot(function, branch, i);
@@ -136,7 +138,7 @@ iree_status_t loom_boundary_projection_plan_branches(
         IREE_RETURN_IF_ERROR(slot->schema.rule->transport.plan_source(
             slot->schema.rule, plan, function, slot, &slot->schema,
             loom_op_const_operands(terminator)[i], terminator,
-            &branch->sources[(iree_host_size_t)region * op->result_count + i],
+            &branch->sources[(iree_host_size_t)y * op->result_count + i],
             &planned));
         if (!planned) {
           slot->selected = false;
@@ -152,7 +154,7 @@ iree_status_t loom_boundary_projection_preallocate_branches(
     loom_boundary_projection_function_t* function) {
   for (iree_host_size_t b = 0; b < function->branch_count; ++b) {
     loom_boundary_projection_branch_t* branch = &function->branches[b];
-    const loom_op_t* op = branch->branch.op;
+    const loom_op_t* op = branch->op;
     IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
         plan->arena, op->result_count, sizeof(*branch->offsets),
         (void**)&branch->offsets));
@@ -199,7 +201,7 @@ static iree_status_t loom_boundary_projection_branch_remap(
           .remap_symbol = loom_ir_remap_symbol_callback_empty(),
       },
       out_remap));
-  const loom_op_t* source = branch->branch.op;
+  const loom_op_t* source = branch->op;
   for (uint16_t i = 0; i < source->result_count; ++i) {
     if (!loom_boundary_projection_branch_slot(function, branch, i)) {
       IREE_RETURN_IF_ERROR(
@@ -214,7 +216,7 @@ static iree_status_t loom_boundary_projection_branch_result_types(
     loom_boundary_projection_plan_t* plan,
     loom_boundary_projection_function_t* function,
     const loom_boundary_projection_branch_t* branch, loom_ir_remap_t* remap) {
-  const loom_op_t* source = branch->branch.op;
+  const loom_op_t* source = branch->op;
   for (uint16_t i = 0; i < source->result_count; ++i) {
     const loom_boundary_projection_slot_t* slot =
         loom_boundary_projection_branch_slot(function, branch, i);
@@ -248,9 +250,9 @@ static iree_status_t loom_boundary_projection_apply_branch(
     loom_boundary_projection_plan_t* plan,
     loom_boundary_projection_function_t* function,
     loom_boundary_projection_branch_t* branch) {
-  loom_op_t* source = branch->branch.op;
-  // RegionBranch results are forwarded by mutually exclusive yields; they do
-  // not transfer linear ownership from an operand of the branch itself.
+  loom_op_t* source = branch->op;
+  // The nested yields provide the entire tuple. No owner operand is tied
+  // to a result of the operation itself.
   IREE_ASSERT_EQ(source->tied_result_count, 0);
   loom_ir_remap_t remap = {0};
   IREE_RETURN_IF_ERROR(
@@ -283,50 +285,37 @@ static iree_status_t loom_boundary_projection_apply_branch(
     memcpy(loom_op_results(replacement), branch->result_ids,
            branch->result_count * sizeof(loom_value_id_t));
   }
-  for (uint8_t region = 0; region < source->region_count; ++region) {
-    loom_region_t* replacement_region = NULL;
-    IREE_RETURN_IF_ERROR(
-        loom_module_allocate_region(plan->module, 1, &replacement_region));
-    loom_op_set_region(replacement, region, replacement_region);
+  // Both owners occupy the same enclosing block. Transferring each region
+  // intact preserves its argument definitions, comments, and counted effects
+  // in every ancestor. Only immediate children change parent.
+  for (uint8_t i = 0; i < source->region_count; ++i) {
+    loom_region_t* region = loom_op_regions(source)[i];
+    if (!region) {
+      continue;
+    }
+    loom_op_set_region(source, i, NULL);
+    loom_op_set_region(replacement, i, region);
+    loom_block_t* block = NULL;
+    loom_region_for_each_block(region, block) {
+      loom_op_t* child = NULL;
+      loom_block_for_each_op(block, child) { child->parent_op = replacement; }
+    }
   }
   IREE_RETURN_IF_ERROR(loom_builder_finalize_op(builder, replacement));
   IREE_RETURN_IF_ERROR(loom_boundary_projection_branch_copy_comments(
       plan->module, source, replacement));
-  const loom_region_branch_t replacement_branch =
-      loom_region_branch_cast(plan->module, replacement);
   loom_value_id_t* yields = NULL;
   IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
       plan->arena, branch->result_count, sizeof(*yields), (void**)&yields));
-  for (uint8_t region = 0; region < source->region_count; ++region) {
-    const loom_region_t* source_region = loom_op_regions(source)[region];
-    loom_region_t* target_region = loom_op_regions(replacement)[region];
-    target_region->flags = source_region->flags;
-    target_region->source_flags = source_region->source_flags;
-    loom_block_t* source_block =
-        loom_region_entry_block(loom_op_regions(source)[region]);
-    loom_block_t* target_block = loom_region_entry_block(target_region);
-    target_block->label_id = source_block->label_id;
-    target_block->flags = source_block->flags;
-    iree_host_size_t comment_count = 0;
-    const iree_string_view_t* comments =
-        loom_module_block_comments(plan->module, source_block, &comment_count);
-    if (comment_count != 0) {
-      IREE_RETURN_IF_ERROR(loom_module_attach_block_comments(
-          plan->module, target_block, comments, comment_count));
-    }
-    while (source_block->first_op != NULL) {
-      IREE_RETURN_IF_ERROR(loom_rewriter_move_to_block_end(
-          &plan->rewriter, source_block->first_op, target_block, replacement));
-    }
-    loom_op_t* terminator = branch->terminators[region];
+  for (uint8_t y = 0; y < branch->yield_count; ++y) {
+    loom_op_t* terminator = branch->yields[y];
     loom_builder_set_before(builder, terminator);
     for (uint16_t i = 0; i < source->result_count; ++i) {
       const loom_boundary_projection_slot_t* slot =
           loom_boundary_projection_branch_slot(function, branch, i);
       if (slot) {
         const loom_boundary_projection_source_t* recipe =
-            &branch
-                 ->sources[(iree_host_size_t)region * source->result_count + i];
+            &branch->sources[(iree_host_size_t)y * source->result_count + i];
         IREE_RETURN_IF_ERROR(slot->schema.rule->transport.materialize_source(
             slot->schema.rule, plan, function, recipe,
             yields ? yields + branch->offsets[i] : NULL));
@@ -335,9 +324,9 @@ static iree_status_t loom_boundary_projection_apply_branch(
       }
     }
     loom_op_t* new_terminator = NULL;
-    IREE_RETURN_IF_ERROR(loom_region_branch_build_region_terminator(
-        builder, plan->module, replacement_branch, region, yields,
-        branch->result_count, terminator->location, &new_terminator));
+    IREE_RETURN_IF_ERROR(
+        loom_region_build_result_yield(builder, yields, branch->result_count,
+                                       terminator->location, &new_terminator));
     new_terminator->flags |=
         terminator->flags & LOOM_OP_SOURCE_PRESENTATION_FLAG_MASK;
     IREE_RETURN_IF_ERROR(loom_boundary_projection_branch_copy_comments(
