@@ -77,10 +77,12 @@ static uint64_t loom_vector_component_place_packets(
       continue;
     }
     loom_vector_component_t* consumer = &plan->components[destination];
+    const uint32_t member_count =
+        consumer->member_count + (uint32_t)component->member_count;
     if (consumer->action != LOOM_VECTOR_COMPONENT_MATERIALIZE ||
         consumer->lane_count != component->lane_count ||
         consumer->packet_lane_count != component->packet_lane_count ||
-        consumer->member_count + component->member_count > join_limit ||
+        member_count > join_limit ||
         plan->records[consumer->last_member_index].op->parent_block !=
             plan->records[component->last_member_index].op->parent_block) {
       continue;
@@ -100,7 +102,7 @@ static uint64_t loom_vector_component_place_packets(
     plan->records[consumer->first_member_index].previous_member_index =
         component->last_member_index;
     consumer->first_member_index = component->first_member_index;
-    consumer->member_count += component->member_count;
+    consumer->member_count = (uint8_t)member_count;
     component->member_count = 0;
   }
   return retained_operand_count;

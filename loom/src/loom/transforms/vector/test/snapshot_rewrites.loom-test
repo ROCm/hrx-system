@@ -322,3 +322,37 @@ func.def @round_two_packets(%v: view<6xbf16>) {
   vector.store %24, %v[4] : vector<2xbf16>, view<6xbf16>
   func.return
 }
+
+// ====
+
+// RUN: pass target=spirv:vulkan1.3+bda target-legalize{mode=eager},canonicalize,dce
+
+// The two extracts separate the three computations. The middle multiply
+// must share the 4+2 split even though it has no slice or concat of its own.
+func.def @shared_partition(%a: vector<4xi32>, %b: vector<2xi32>) -> (i32, i32, vector<4xi32>, vector<2xi32>) {
+  %x = vector.concat<0> %a, %b : vector<4xi32>, vector<2xi32> -> vector<6xi32>
+  %bias = vector.splati 1 : vector<6xi32>
+  %sum = vector.addi %x, %bias : vector<6xi32>
+  %first = vector.extract %sum[0] : vector<6xi32> -> i32
+  %square = vector.muli %sum, %sum : vector<6xi32>
+  %last = vector.extract %square[5] : vector<6xi32> -> i32
+  %result = vector.addi %sum, %square : vector<6xi32>
+  %head = vector.slice %result[0] : vector<6xi32> -> vector<4xi32>
+  %tail = vector.slice %result[4] : vector<6xi32> -> vector<2xi32>
+  func.return %first, %last, %head, %tail : i32, i32, vector<4xi32>, vector<2xi32>
+}
+
+// ----
+func.def @shared_partition(%a: vector<4xi32>, %b: vector<2xi32>) -> (i32, i32, vector<4xi32>, vector<2xi32>) {
+  %15 = vector.splati 1 : vector<4xi32>
+  %16 = vector.addi %a, %15 : vector<4xi32>
+  %17 = vector.splati 1 : vector<2xi32>
+  %18 = vector.addi %b, %17 : vector<2xi32>
+  %first = vector.extract %16[0] : vector<4xi32> -> i32
+  %20 = vector.muli %16, %16 : vector<4xi32>
+  %21 = vector.muli %18, %18 : vector<2xi32>
+  %last = vector.extract %21[1] : vector<2xi32> -> i32
+  %23 = vector.addi %16, %20 : vector<4xi32>
+  %24 = vector.addi %18, %21 : vector<2xi32>
+  func.return %first, %last, %23, %24 : i32, i32, vector<4xi32>, vector<2xi32>
+}

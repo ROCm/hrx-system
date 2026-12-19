@@ -333,7 +333,7 @@ static iree_status_t loom_vector_component_classify_op(
                      !loom_target_legalization_op_has_source_vector_carriers(
                          plan->context, op)));
   if (record->demanded) {
-    ++plan->demanded_record_count;
+    ++plan->component_count;
     if (lane_count >= LOOM_VECTOR_PACKET_STATIC_OP_LIMIT / 2u &&
         !record->blocked &&
         loom_vector_packet_private_staging_allowed(
@@ -527,6 +527,7 @@ static void loom_vector_component_merge_roots(
   target->union_next_member_index = source->union_next_member_index;
   source->union_next_member_index = target_next_index;
   source->parent_index = target_root_index;
+  --plan->component_count;
 }
 
 // Reshaping preserves the lane sequence of a packetized producer, a load we
@@ -837,7 +838,7 @@ static void loom_vector_component_propagate_producer_closures(
       loom_vector_component_record_t* producer = &plan->records[producer_index];
       if (!producer->demanded) {
         producer->demanded = true;
-        ++plan->demanded_record_count;
+        ++plan->component_count;
       }
       plan->producer_closures[producer_index].demanded = true;
       plan->producer_closures[producer_index].provenance_demanded = true;
@@ -869,7 +870,7 @@ static void loom_vector_component_enqueue_retained_record(
     return;
   }
   record->demanded = true;
-  ++plan->demanded_record_count;
+  ++plan->component_count;
   worklist[(*worklist_count)++] = record_index;
 }
 
@@ -1315,76 +1316,35 @@ static void loom_vector_component_form(loom_vector_component_plan_t* plan) {
   }
 }
 
-static iree_status_t loom_vector_component_compact(
-    loom_vector_component_plan_t* plan) {
-  if (plan->demanded_record_count == 0) {
-    return iree_ok_status();
-  }
-  IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
-      plan->context->arena, plan->demanded_record_count,
-      sizeof(*plan->components), (void**)&plan->components));
-
-  // Materialization sinks each component to its final member. Visiting records
-  // backward assigns component ordinals by that anchor, even when independent
-  // chains interleave. Formation already prevents an anchor from crossing an
-  // external use, so reverse component order is also producer-before-consumer
-  // order. Prepending keeps each component's own members in dominance order.
-  for (uint32_t remaining = plan->record_count; remaining > 0; --remaining) {
-    const uint32_t record_index = remaining - 1u;
-    if (!plan->records[record_index].demanded) {
-      continue;
-    }
-    const uint32_t root_index =
-        loom_vector_component_find_root(plan, record_index);
-    uint32_t component_index = plan->records[root_index].component_index;
-    if (component_index == LOOM_VECTOR_COMPONENT_INDEX_INVALID) {
-      component_index = plan->component_count++;
-      plan->records[root_index].component_index = component_index;
-      plan->components[component_index] = (loom_vector_component_t){
-          .first_member_index = record_index,
-          .last_member_index = record_index,
-          .member_count = 1,
-          .lane_count = plan->records[record_index].lane_count,
-          .candidate_bits = plan->records[root_index].candidate_bits,
-          .blocked = plan->records[root_index].blocked,
-      };
-    } else {
-      loom_vector_component_t* component = &plan->components[component_index];
-      loom_vector_component_record_t* next =
-          &plan->records[component->first_member_index];
-      next->previous_member_index = record_index;
-      plan->records[record_index].next_member_index =
-          component->first_member_index;
-      component->first_member_index = record_index;
-      ++component->member_count;
-    }
-    plan->records[record_index].component_index = component_index;
-  }
-  return iree_ok_status();
-}
-
-// The widest common candidate minimizes packet count. An exact split
-// with the same count can share uniform operands across every packet.
-static uint32_t loom_vector_component_prefer_uniform_width(
-    const loom_target_vector_packet_policy_t* policy,
-    const loom_vector_component_t* component, uint32_t widest,
-    uint32_t packet_count) {
+// The widest common candidate minimizes packet count. At most one narrower
+// width gives an exact split for the same count, sharing uniform operands
+// across every packet.
+static void loom_vector_component_rank_widths(
+    const loom_target_vector_packet_policy_t* policy, uint64_t candidates,
+    loom_vector_component_t* component) {
+  const uint16_t* widths = policy->native_lane_counts;
+  const uint16_t widest =
+      widths[iree_math_count_trailing_zeros_u64(candidates)];
+  component->widest_lanes = widest;
+  const uint32_t packet_count =
+      loom_vector_component_packet_count(policy, component->lane_count, widest);
+  component->packet_count = packet_count;
   if ((uint64_t)widest * packet_count == component->lane_count) {
-    return widest;
+    return;
   }
-  uint64_t candidates =
-      component->candidate_bits & (component->candidate_bits - 1u);
+  candidates &= candidates - 1u;
   while (candidates) {
-    const uint32_t width =
-        policy->native_lane_counts[iree_math_count_trailing_zeros_u64(
-            candidates)];
+    const uint16_t width =
+        widths[iree_math_count_trailing_zeros_u64(candidates)];
     const uint64_t extent = (uint64_t)width * packet_count;
     if (extent <= component->lane_count) {
-      return extent == component->lane_count ? width : widest;
+      if (extent == component->lane_count) {
+        component->uniform_lanes = width;
+      }
+      break;
     }
     candidates &= candidates - 1u;
   }
-  return widest;
 }
 
 // Only a tie needs to consult packet boundaries outside the component.
@@ -1409,37 +1369,88 @@ static bool loom_vector_component_uses_width(
   return false;
 }
 
+static iree_status_t loom_vector_component_compact(
+    loom_vector_component_plan_t* plan) {
+  IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
+      plan->context->arena, plan->component_count, sizeof(*plan->components),
+      (void**)&plan->components));
+
+  // Materialization sinks each component to its final member. Walking
+  // backward assigns ordinals by that anchor, so reverse component order
+  // and prepended member lists both visit producers before consumers.
+  uint32_t next_index = 0;
+  for (uint32_t remaining = plan->record_count; remaining > 0; --remaining) {
+    const uint32_t record_index = remaining - 1u;
+    loom_vector_component_record_t* record = &plan->records[record_index];
+    if (!record->demanded) {
+      continue;
+    }
+    loom_vector_component_record_t* root =
+        &plan->records[loom_vector_component_find_root(plan, record_index)];
+    loom_vector_component_t* component;
+    if (root->component_index == LOOM_VECTOR_COMPONENT_INDEX_INVALID) {
+      root->component_index = next_index++;
+      component = &plan->components[root->component_index];
+      *component = (loom_vector_component_t){
+          .last_member_index = record_index,
+          .lane_count = record->lane_count,
+      };
+      if (!root->blocked && root->candidate_bits &&
+          plan->context->policy !=
+              LOOM_TARGET_LEGALIZATION_POLICY_REFERENCE_ONLY) {
+        loom_vector_component_rank_widths(plan->context->vector_packet_policy,
+                                          root->candidate_bits, component);
+      }
+    } else {
+      component = &plan->components[root->component_index];
+      record->next_member_index = component->first_member_index;
+      plan->records[record->next_member_index].previous_member_index =
+          record_index;
+    }
+    component->first_member_index = record_index;
+    ++component->member_count;
+    record->component_index = root->component_index;
+    if (component->uniform_lanes &&
+        loom_vector_component_uses_width(plan, record,
+                                         component->widest_lanes)) {
+      component->uniform_lanes = 0;
+      // A budget cut can leave an interior component with no fixed inputs
+      // or slices of its own. It must still agree with the closure members
+      // on both sides of the cut.
+      if (loom_vector_component_producer_closure_demanded(plan, record_index)) {
+        const uint32_t closure_root =
+            plan->producer_closures[record_index].parent_index;
+        plan->producer_closures[closure_root].preserve_widest = true;
+      }
+    }
+  }
+  return iree_ok_status();
+}
+
 static iree_status_t loom_vector_component_select(
     loom_vector_component_plan_t* plan, loom_vector_component_t* component) {
-  if (component->blocked || !component->candidate_bits ||
-      plan->context->policy == LOOM_TARGET_LEGALIZATION_POLICY_REFERENCE_ONLY) {
+  if (!component->widest_lanes) {
     return iree_ok_status();
   }
   const loom_target_vector_packet_policy_t* policy =
       plan->context->vector_packet_policy;
-  const uint32_t widest =
-      policy->native_lane_counts[iree_math_count_trailing_zeros_u64(
-          component->candidate_bits)];
-  const uint32_t packet_count =
-      loom_vector_component_packet_count(policy, component->lane_count, widest);
-  uint32_t packet_lane_count = loom_vector_component_prefer_uniform_width(
-      policy, component, widest, packet_count);
+  uint16_t uniform_lanes = component->uniform_lanes;
   bool needs_legalization = false;
   uint32_t retained_load_count = 0;
   loom_value_ordinal_t first_load_ordinal = LOOM_VALUE_ORDINAL_INVALID;
   uint32_t member_index = component->first_member_index;
   while (member_index != LOOM_VECTOR_COMPONENT_INDEX_INVALID) {
     const loom_vector_component_record_t* record = &plan->records[member_index];
-    if (packet_lane_count != widest &&
-        loom_vector_component_uses_width(plan, record, widest)) {
-      packet_lane_count = widest;
-    }
     const loom_vector_component_producer_closure_t* closure =
         plan->producer_closures ? &plan->producer_closures[member_index] : NULL;
     needs_legalization |= record->authored_query_result.outcome !=
                               LOOM_TARGET_CONTRACT_QUERY_LEGAL ||
                           (closure && closure->demanded);
     if (closure) {
+      if (uniform_lanes && closure->demanded &&
+          plan->producer_closures[closure->parent_index].preserve_widest) {
+        uniform_lanes = 0;
+      }
       retained_load_count += closure->retained_load_count;
       first_load_ordinal =
           iree_min(first_load_ordinal, closure->first_load_ordinal);
@@ -1507,7 +1518,7 @@ static iree_status_t loom_vector_component_select(
       &plan->records[component->last_member_index];
   const uint32_t ops_per_packet =
       iree_max(component->member_count, 1u + last->selects_input);
-  if ((uint64_t)packet_count * ops_per_packet >
+  if ((uint64_t)component->packet_count * ops_per_packet >
       loom_vector_component_expansion_op_limit(policy)) {
     // A native computation that only exceeded the static expansion budget
     // may still feed a streaming store or a bounded store of the snapshot.
@@ -1527,8 +1538,8 @@ static iree_status_t loom_vector_component_select(
     }
     return iree_ok_status();
   }
-  component->packet_lane_count = packet_lane_count;
-  component->packet_count = packet_count;
+  component->packet_lane_count =
+      uniform_lanes ? uniform_lanes : component->widest_lanes;
   // A component retains a tuple for each input and one for its result. A
   // sole store can retire groups of inputs while capturing just the result.
   // Keep the authored anchor if an intervening barrier requires snapshots.
@@ -1943,7 +1954,7 @@ iree_status_t loom_vector_component_packet_legalize(
   }
   IREE_ASSERT_EQ(plan->record_count, record_capacity);
   out_query_cache->plan = plan;
-  if (plan->demanded_record_count == 0) {
+  if (plan->component_count == 0) {
     return iree_ok_status();
   }
   if (iree_any_bit_set(

@@ -113,6 +113,8 @@ typedef struct loom_vector_component_producer_closure_t {
   uint8_t demanded : 1;
   // True when whole-vector provenance requires the complete producer chain.
   uint8_t provenance_demanded : 1;
+  // A member of this closure already uses the widest of two tied partitions.
+  uint8_t preserve_widest : 1;
   // True when any component cannot materialize the shared partition.
   uint8_t selection_rejected : 1;
 } loom_vector_component_producer_closure_t;
@@ -131,18 +133,18 @@ typedef struct loom_vector_component_t {
   uint32_t first_member_index;
   // Final member and insertion point for the component's arithmetic.
   uint32_t last_member_index;
-  // Number of arithmetic members, zero after moving them to their consumer.
-  uint32_t member_count;
   // Logical lane count shared by all members.
   uint32_t lane_count;
-  // Selected packet lane count, or zero when the component remains authored.
-  uint32_t packet_lane_count;
-  // Number of packets required by |packet_lane_count|.
+  // Number of packets in either minimum-cost partition.
   uint32_t packet_count;
-  // Target-native packet candidates shared by every member.
-  uint64_t candidate_bits;
-  // True when a member violates source IR rather than target capability.
-  bool blocked;
+  // Widest admitted partition, or zero when the component must stay authored.
+  uint16_t widest_lanes;
+  // Narrower uniform split with the same packet count, or zero.
+  uint16_t uniform_lanes;
+  // Selected packet lane count, or zero when the component remains authored.
+  uint16_t packet_lane_count;
+  // Members up to the join limit, or zero after joining a consumer.
+  uint8_t member_count;
   // Disposition after native width, static budget, and memory root selection.
   loom_vector_component_action_t action;
 } loom_vector_component_t;
@@ -177,10 +179,8 @@ struct loom_vector_component_plan_t {
   uint32_t record_capacity;
   // Compact components in reverse insertion-anchor order.
   loom_vector_component_t* components;
-  // Number of initialized components.
+  // One root per demanded record, decremented by each successful union.
   uint32_t component_count;
-  // Number of authored operations requiring packet legalization.
-  uint32_t demanded_record_count;
   // First terminal in the batch of stores with a selected computation width.
   uint32_t first_computation_store_index;
 };
