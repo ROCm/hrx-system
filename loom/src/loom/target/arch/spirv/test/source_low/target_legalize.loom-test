@@ -27,6 +27,17 @@ func.def @scalarizes_unavailable_float_narrowing(%input: buffer, %output: buffer
 
 // ====
 
+// RUN: pass target=spirv:vulkan1.3+bda+extended-types target-legalize{mode=eager}
+
+// A cast that misses native selection keeps its input available to the
+// packet planner. Only final legalization expands the remaining lanes.
+func.def @defers_float_narrowing(%values: vector<2xf32>) -> (vector<2xf16>) {
+  %result = vector.fptrunc %values : vector<2xf32> to vector<2xf16>
+  func.return %result : vector<2xf16>
+}
+
+// ====
+
 // RUN: pass target-legalize{mode=final},dce,canonicalize
 
 spirv.target<vulkan1_3> @target
@@ -270,18 +281,23 @@ func.def @reference_fallback_for_bf16_dot2f(%lhs0: bf16, %lhs1: bf16, %rhs0: bf1
 
 // ----
 low.func.def target<spirv.logical.core> abi(shader_entry_point) @reference_fallback_for_bf16_dot2f(%lhs0: reg<spirv.id : bf16>, %lhs1: reg<spirv.id : bf16>, %rhs0: reg<spirv.id : bf16>, %rhs1: reg<spirv.id : bf16>, %accumulator: reg<spirv.id : f32>) -> (reg<spirv.id : f32>) asm {
-  %25 = OpFConvert.bf16.f32 %lhs0
-  %26 = OpFConvert.bf16.f32 %rhs0
-  %27 = OpFmaKHR.f32 %25, %26, %accumulator : reg<spirv.id>
-  %28 = OpFUnordNotEqual.f32 %27, %27 : reg<spirv.id>
-  %29 = OpConstant.f32 2143289344 : reg<spirv.id>
-  %30 = OpSelect.f32 %28, %29, %27
-  %31 = OpFConvert.bf16.f32 %lhs1
-  %32 = OpFConvert.bf16.f32 %rhs1
-  %33 = OpFmaKHR.f32 %31, %32, %30 : reg<spirv.id>
-  %34 = OpFUnordNotEqual.f32 %33, %33 : reg<spirv.id>
-  %36 = OpSelect.f32 %34, %29, %33
-  return %36
+  %25 = OpConstant.bf16 0
+  %26 = OpCompositeConstruct.v2bf16 %25, %lhs0
+  %27 = OpBitcast.v2bf16.f32 %26
+  %29 = OpCompositeConstruct.v2bf16 %25, %rhs0
+  %30 = OpBitcast.v2bf16.f32 %29
+  %31 = OpFmaKHR.f32 %27, %30, %accumulator : reg<spirv.id>
+  %32 = OpFUnordNotEqual.f32 %31, %31 : reg<spirv.id>
+  %33 = OpConstant.f32 2143289344 : reg<spirv.id>
+  %34 = OpSelect.f32 %32, %33, %31
+  %36 = OpCompositeConstruct.v2bf16 %25, %lhs1
+  %37 = OpBitcast.v2bf16.f32 %36
+  %39 = OpCompositeConstruct.v2bf16 %25, %rhs1
+  %40 = OpBitcast.v2bf16.f32 %39
+  %41 = OpFmaKHR.f32 %37, %40, %34 : reg<spirv.id>
+  %42 = OpFUnordNotEqual.f32 %41, %41 : reg<spirv.id>
+  %44 = OpSelect.f32 %42, %33, %41
+  return %44
 }
 
 // ====

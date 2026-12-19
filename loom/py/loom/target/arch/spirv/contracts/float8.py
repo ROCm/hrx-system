@@ -15,7 +15,6 @@ from loom.target.arch.spirv.contracts.descriptor_rule import (
     float_narrowing_descriptors,
     logical_core_descriptor,
 )
-from loom.target.arch.spirv.contracts.float_width import f16_bits_in_i32
 from loom.target.contracts import (
     DescriptorResultType,
     DescriptorRule,
@@ -110,7 +109,7 @@ def float8_narrow_rules() -> tuple[DescriptorRule, ...]:
     # Float16 arithmetic does not imply a subnormal-preserving OpFConvert.
     # Packing two halves exposes the low encoding even without shader Int16.
     packed = IntegerRecipe(32, 1)
-    half_bits = f16_bits_in_i32(packed, input_ref)
+    half_bits = packed.import_float_bits(input_ref, "f16", 16)
     sources = (
         ("f64", F64_FORMAT, f64_descriptors, input_ref, ()),
         ("f32", F32_FORMAT, f32_descriptors, input_ref, ()),

@@ -91,15 +91,8 @@ low.func.def target<spirv.logical.core> abi(shader_entry_point) @widen_pair(%fir
   %45 = OpConstant.i32 29
   %46 = OpCompositeConstruct.v2i32 %45, %45
   %47 = OpShiftLeftLogical.v2i32 %44, %46
-  %48 = OpCompositeExtract.v2i32.i32 %47, 0
-  %49 = OpCompositeExtract.v2i32.i32 %43, 0
-  %50 = OpCompositeConstruct.v2i32 %48, %49
-  %51 = OpBitcast.v2i32.f64 %50
-  %52 = OpCompositeExtract.v2i32.i32 %47, 1
-  %53 = OpCompositeExtract.v2i32.i32 %43, 1
-  %54 = OpCompositeConstruct.v2i32 %52, %53
-  %55 = OpBitcast.v2i32.f64 %54
-  %wide = OpCompositeConstruct.v2f64 %51, %55
+  %48 = OpVectorShuffle.v2i32.v4i32 %47, %43, 0, 2, 1, 3
+  %wide = OpBitcast.v4i32.v2f64 %48
   %result = OpCompositeExtract.v2f64.f64 %wide, 1
   return %result
 }

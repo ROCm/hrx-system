@@ -225,9 +225,9 @@ low.func.def target<spirv.logical.core>(@target) abi(shader_entry_point) @narrow
 }
 
 low.func.def target<spirv.logical.core>(@target) abi(shader_entry_point) @narrow_bfloat_f8e4m3_carrier(%input: reg<spirv.id : i32>) -> (reg<spirv.id : i8>) asm {
-  %209 = OpConstant.i32 16 : reg<spirv.id>
-  %210 = OpShiftLeftLogical %input, %209 : reg<spirv.id>
-  %211 = OpBitcast.i32.f32 %210 : reg<spirv.id>
+  %209 = OpConstant.i32 16
+  %210 = OpShiftLeftLogical %input, %209
+  %211 = OpBitcast.i32.f32 %210
   %212 = OpBitcast.f32.i32 %211 : reg<spirv.id>
   %213 = OpConstant.i32 -2147483648 : reg<spirv.id>
   %214 = OpBitwiseAnd %212, %213 : reg<spirv.id>
@@ -281,9 +281,9 @@ low.func.def target<spirv.logical.core>(@target) abi(shader_entry_point) @narrow
 }
 
 low.func.def target<spirv.logical.core>(@target) abi(shader_entry_point) @narrow_bfloat_f8e5m2_carrier(%input: reg<spirv.id : i32>) -> (reg<spirv.id : i8>) asm {
-  %266 = OpConstant.i32 16 : reg<spirv.id>
-  %267 = OpShiftLeftLogical %input, %266 : reg<spirv.id>
-  %268 = OpBitcast.i32.f32 %267 : reg<spirv.id>
+  %266 = OpConstant.i32 16
+  %267 = OpShiftLeftLogical %input, %266
+  %268 = OpBitcast.i32.f32 %267
   %269 = OpBitcast.f32.i32 %268 : reg<spirv.id>
   %270 = OpConstant.i32 -2147483648 : reg<spirv.id>
   %271 = OpBitwiseAnd %269, %270 : reg<spirv.id>
@@ -355,9 +355,9 @@ low.func.def target<spirv.logical.core>(@target) abi(shader_entry_point) @narrow
   %11 = OpBitcast.i16.u16 %input
   %12 = OpUConvert.u16.u32 %11
   %bfloat = OpBitcast.u32.i32 %12
-  %14 = OpConstant.i32 16 : reg<spirv.id>
-  %15 = OpShiftLeftLogical %bfloat, %14 : reg<spirv.id>
-  %16 = OpBitcast.i32.f32 %15 : reg<spirv.id>
+  %14 = OpConstant.i32 16
+  %15 = OpShiftLeftLogical %bfloat, %14
+  %16 = OpBitcast.i32.f32 %15
   %17 = OpBitcast.f32.i32 %16 : reg<spirv.id>
   %18 = OpConstant.i32 -2147483648 : reg<spirv.id>
   %19 = OpBitwiseAnd %17, %18 : reg<spirv.id>

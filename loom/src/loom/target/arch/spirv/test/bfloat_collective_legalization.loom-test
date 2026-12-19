@@ -144,11 +144,7 @@ kernel.def @vector_workgroup_payload() {
 } launch(%value: vector<2xbf16>) {
   %4 = vector.extf %value : vector<2xbf16> to vector<2xf32>
   %5 = kernel.workgroup.reduce<minimumf, preserve> %4 : vector<2xf32>
-  %7 = vector.extract %5[0] : vector<2xf32> -> f32
-  %8 = scalar.fptrunc %7 : f32 to bf16
-  %9 = vector.extract %5[1] : vector<2xf32> -> f32
-  %10 = scalar.fptrunc %9 : f32 to bf16
-  %result = vector.from_elements %8, %10 : vector<2xbf16>
+  %result = vector.fptrunc %5 : vector<2xf32> to vector<2xbf16>
   test.use %result : vector<2xbf16>
   kernel.return
 }

@@ -7,7 +7,9 @@ func.def @widen_bfloat(%input: bf16) -> (f32) {
 
 // ----
 low.func.def target<spirv.logical.core> abi(shader_entry_point) @widen_bfloat(%input: reg<spirv.id : bf16>) -> (reg<spirv.id : f32>) asm {
-  %wide = OpFConvert.bf16.f32 %input
+  %5 = OpConstant.bf16 0
+  %6 = OpCompositeConstruct.v2bf16 %5, %input
+  %wide = OpBitcast.v2bf16.f32 %6
   return %wide
 }
 
@@ -26,7 +28,9 @@ low.func.def target<spirv.logical.core> abi(shader_entry_point) @load_bfloat(%in
   %8 = OpConstant.i32 0 : reg<spirv.id : index>
   %9 = OpPtrAccessChain.storage_buffer.bf16.address_index %input, %8
   %value = OpLoad.storage_buffer.bf16 %9
-  %wide = OpFConvert.bf16.f32 %value
+  %11 = OpConstant.bf16 0
+  %12 = OpCompositeConstruct.v2bf16 %11, %value
+  %wide = OpBitcast.v2bf16.f32 %12
   return %wide
 }
 
@@ -49,7 +53,9 @@ low.func.def target<spirv.logical.core> abi(shader_entry_point) @load_bfloat_at(
   %16 = OpIAdd.offset64 %base, %15
   %17 = OpPtrAccessChain.storage_buffer.bf16.byte_offset %input, %16
   %value = OpLoad.storage_buffer.bf16 %17
-  %wide = OpFConvert.bf16.f32 %value
+  %19 = OpConstant.bf16 0
+  %20 = OpCompositeConstruct.v2bf16 %19, %value
+  %wide = OpBitcast.v2bf16.f32 %20
   return %wide
 }
 
@@ -74,8 +80,11 @@ low.func.def target<spirv.logical.core> abi(shader_entry_point) @bfloat_pair_sum
   %20 = OpConstant.i32 1 : reg<spirv.id : index>
   %21 = OpPtrAccessChain.storage_buffer.bf16.address_index %input, %20
   %22 = OpLoad.storage_buffer.bf16 %21
-  %first_wide = OpFConvert.bf16.f32 %19
-  %second_wide = OpFConvert.bf16.f32 %22
+  %23 = OpConstant.bf16 0
+  %24 = OpCompositeConstruct.v2bf16 %23, %19
+  %first_wide = OpBitcast.v2bf16.f32 %24
+  %27 = OpCompositeConstruct.v2bf16 %23, %22
+  %second_wide = OpBitcast.v2bf16.f32 %27
   %sum = OpFAdd.f32 %first_wide, %second_wide
   return %sum
 }
@@ -101,8 +110,11 @@ low.func.def target<spirv.logical.core> abi(shader_entry_point) @replace_bfloat(
   %before = OpLoad.storage_buffer.bf16 %15
   OpStore.storage_buffer.bf16 %15, %replacement
   %after = OpLoad.storage_buffer.bf16<volatile> %15
-  %before_wide = OpFConvert.bf16.f32 %before
-  %after_wide = OpFConvert.bf16.f32 %after
+  %22 = OpConstant.bf16 0
+  %23 = OpCompositeConstruct.v2bf16 %22, %before
+  %before_wide = OpBitcast.v2bf16.f32 %23
+  %26 = OpCompositeConstruct.v2bf16 %22, %after
+  %after_wide = OpBitcast.v2bf16.f32 %26
   return %before_wide, %after_wide
 }
 
@@ -119,8 +131,31 @@ func.def @widen_software_bfloat(%input: bf16) -> (f32) {
 
 // ----
 low.func.def target<spirv.logical.core> abi(shader_entry_point) @widen_software_bfloat(%input: reg<spirv.id : i32>) -> (reg<spirv.id : f32>) asm {
-  %5 = OpConstant.i32 16 : reg<spirv.id>
-  %6 = OpShiftLeftLogical %input, %5 : reg<spirv.id>
+  %5 = OpConstant.i32 16
+  %6 = OpShiftLeftLogical %input, %5
   %wide = OpBitcast.i32.f32 %6
   return %wide
+}
+
+// ====
+
+// RUN: emit source-low target=spirv:vulkan1.3+bda output=low
+
+// Each word already carries one BF16 encoding. The high half is discarded.
+func.def @widen_word_packet(%a: bf16, %b: bf16) -> (f32) {
+  %input = vector.from_elements %a, %b : vector<2xbf16>
+  %wide = vector.extf %input : vector<2xbf16> to vector<2xf32>
+  %r = vector.extract %wide[1] : vector<2xf32> -> f32
+  func.return %r : f32
+}
+
+// ----
+low.func.def target<spirv.logical.core> abi(shader_entry_point) @widen_word_packet(%a: reg<spirv.id : i32>, %b: reg<spirv.id : i32>) -> (reg<spirv.id : f32>) asm {
+  %input = OpCompositeConstruct.v2i32 %a, %b
+  %10 = OpConstant.i32 16
+  %11 = OpCompositeConstruct.v2i32 %10, %10
+  %12 = OpShiftLeftLogical.v2i32 %input, %11
+  %wide = OpBitcast.v2i32.v2f32 %12
+  %r = OpCompositeExtract.v2f32.f32 %wide, 1
+  return %r
 }

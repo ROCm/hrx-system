@@ -491,8 +491,24 @@ ORDINARY_VECTOR_DEINTERLEAVE_SHUFFLE_INSTRUCTIONS = tuple(
     for component_type in ORDINARY_VECTOR_COMPONENT_TYPES
 )
 
+# Repartition two narrow lanes per wide lane. Only the three-lane tail
+# needs shuffles outside the concat/deinterleave shapes.
+_REPARTITION_SHUFFLES = {
+    "f16": ((3, 4),),
+    "bf16": ((3, 4), (4, 3)),
+    "i32": ((3, 4), (3, 2)),
+}
 ORDINARY_VECTOR_SHUFFLE_INSTRUCTIONS = (
     *ORDINARY_VECTOR_SOURCE_SHUFFLE_INSTRUCTIONS,
     *ORDINARY_VECTOR_CONCAT_SHUFFLE_INSTRUCTIONS,
     *ORDINARY_VECTOR_DEINTERLEAVE_SHUFFLE_INSTRUCTIONS,
+    *(
+        OrdinaryVectorShuffleInstruction(
+            OrdinaryVectorType(component, source),
+            OrdinaryVectorType(component, source),
+            OrdinaryVectorType(component, result),
+        )
+        for component in ORDINARY_VECTOR_COMPONENT_TYPES
+        for source, result in _REPARTITION_SHUFFLES.get(component.suffix, ())
+    ),
 )

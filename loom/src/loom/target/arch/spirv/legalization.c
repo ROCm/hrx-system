@@ -228,7 +228,9 @@ static iree_status_t loom_spirv_legalize_vector_to_scalar(
   bool rewritten = false;
   // Capture every lane at the source operation. For reads, delaying this
   // rewrite until an arithmetic consumer would change the snapshot across an
-  // aliasing write. FP8 arithmetic expands independently of its byte carrier.
+  // aliasing write. A layout-changing bitcast exposes its input lanes to
+  // packet selection here. Numeric casts instead follow the shared legalizer
+  // so a large producer graph can split before any lane program expands.
   IREE_RETURN_IF_ERROR(loom_vector_descriptor_to_scalar_rewrite_op(
       context->pass, context->rewriter, op, &rewritten));
   if (rewritten) {
@@ -666,20 +668,9 @@ static const loom_target_legalizer_rule_t kSpirvLegalizerRules[] = {
         .legalize = loom_spirv_legalize_vector_slice,
     },
     {
-        .root_kind = LOOM_OP_VECTOR_EXTF,
-        .first_operand_element_types =
-            LOOM_SCALAR_TYPE_SET_F8E4M3 | LOOM_SCALAR_TYPE_SET_F8E5M2,
-        .legalize = loom_spirv_legalize_vector_to_scalar,
-    },
-    {
         .root_kind = LOOM_OP_VECTOR_BITCAST,
         .flags = LOOM_TARGET_LEGALIZER_ENTRY_FLAG_REQUIRE_CONTRACT_REJECTION,
         .legalize = loom_spirv_legalize_vector_bitcast,
-    },
-    {
-        .root_kind = LOOM_OP_VECTOR_FPTRUNC,
-        .flags = LOOM_TARGET_LEGALIZER_ENTRY_FLAG_REQUIRE_CONTRACT_REJECTION,
-        .legalize = loom_spirv_legalize_vector_to_scalar,
     },
 };
 

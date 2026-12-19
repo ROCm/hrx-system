@@ -20,7 +20,7 @@ from loom.target.contracts import (
     SourceValueKind,
     ValueRef,
 )
-from loom.target.low_descriptors import Descriptor
+from loom.target.low_descriptors import Descriptor, OperandRole
 
 
 @unique
@@ -225,6 +225,8 @@ class IntegerNarrowingDescriptors:
     integer_greater_than_nonnegative: Descriptor
     integer_select: Descriptor
     immediate_forms: IntegerNarrowingImmediateForms | None = None
+    # A vector packet may construct each uniform literal from a scalar.
+    integer_splat: Descriptor | None = None
 
     def __post_init__(self) -> None:
         if self.integer_bit_width < 2:
@@ -304,8 +306,8 @@ class FloatNarrowingRecipe(Protocol):
     ) -> ValueRef: ...
 
 
-class _ScalarRecipe:
-    """Builds one compact straight-line scalar descriptor recipe."""
+class _DescriptorRecipe:
+    """Builds one compact straight-line descriptor recipe."""
 
     def __init__(self, descriptors: IntegerNarrowingDescriptors) -> None:
         self.descriptors = descriptors
@@ -505,15 +507,27 @@ class _ScalarRecipe:
     def integer_constant(self, result_name: str, value: int) -> ValueRef:
         result = ValueRef.temporary(result_name)
         descriptor = self.descriptors.integer_constant
+        splat = self.descriptors.integer_splat
+        literal = ValueRef.temporary(result_name + "_scalar") if splat else result
         self.emits.append(
             EmitDescriptorOp(
                 descriptor=descriptor,
-                results={"dst": result},
+                results={"dst": literal},
                 result_types={"dst": DescriptorResultType()},
                 immediates=self._constant_immediate(descriptor, value),
                 form=DescriptorEmitForm.CONST,
             )
         )
+        if splat:
+            self._operation(
+                result,
+                splat,
+                {
+                    op.field_name: literal
+                    for op in splat.operands
+                    if op.role is OperandRole.OPERAND
+                },
+            )
         return result
 
     def float_constant(
@@ -632,9 +646,9 @@ def build_f32_to_bf16_emits(
     *,
     narrowing: BfloatNarrowing,
 ) -> tuple[EmitDescriptorOp, ...]:
-    """Reinterprets a scalar F32 and produces the rounded BF16 payload."""
+    """Reinterprets F32 and produces the rounded BF16 payload."""
 
-    recipe = _ScalarRecipe(descriptors.integer)
+    recipe = _DescriptorRecipe(descriptors.integer)
     input_bits = recipe.reinterpret_float_as_integer(
         "input_bits", descriptors.reinterpret_float_as_integer, input_ref
     )
@@ -653,7 +667,7 @@ def build_f32_bits_to_bf16_emits(
     """Rounds integer-carried F32 bits to BF16."""
 
     return build_f32_bits_to_bf16_with_recipe(
-        _ScalarRecipe(descriptors), input_bits_ref, result_ref, narrowing=narrowing
+        _DescriptorRecipe(descriptors), input_bits_ref, result_ref, narrowing=narrowing
     )
 
 
@@ -733,7 +747,7 @@ def build_float_to_narrow_float_emits(
 ) -> tuple[EmitDescriptorOp, ...]:
     """Rounds a binary float using same-width arithmetic and integer carriers."""
 
-    recipe = _ScalarRecipe(descriptors.integer)
+    recipe = _DescriptorRecipe(descriptors.integer)
     input_bits = recipe.reinterpret_float_as_integer(
         "input_bits", descriptors.reinterpret_float_as_integer, input_ref
     )
@@ -776,7 +790,7 @@ def build_integer_bits_to_narrow_float_emits(
         if _source_subnormals_round_to_zero(source_format, narrow_format)
         else NarrowFloatSubnormalRounding.INTEGER_SOURCE_SUBNORMALS
     )
-    recipe = _ScalarRecipe(descriptors)
+    recipe = _DescriptorRecipe(descriptors)
     return build_float_bits_to_narrow_float_with_recipe(
         recipe,
         source_format,

@@ -142,13 +142,16 @@ class IntegerRecipe:
                 immediates={f"{scalar_suffix}_value": encoded},
                 form=DescriptorEmitForm.CONST,
             )
-            if self.lanes != 1:
-                literal = self.emit(
-                    f"composite_construct.v{self.lanes}{scalar_suffix}",
-                    {f"component{lane}": literal for lane in range(self.lanes)},
-                )
-            self.constants[key] = literal
+            self.constants[key] = self.splat(scalar_suffix, literal)
         return self.constants[key]
+
+    def splat(self, element: str, value: ValueRef) -> ValueRef:
+        if self.lanes == 1:
+            return value
+        return self.emit(
+            f"composite_construct.v{self.lanes}{element}",
+            {f"component{lane}": value for lane in range(self.lanes)},
+        )
 
     def binary(self, operation: str, lhs: ValueRef, rhs: ValueRef) -> ValueRef:
         return self.emit(f"{operation}.{self.integer_suffix}", {"lhs": lhs, "rhs": rhs})
@@ -171,6 +174,65 @@ class IntegerRecipe:
             result=result,
         )
 
+    def _shuffle(
+        self,
+        element: str,
+        input_lanes: int,
+        sources: list[ValueRef],
+        selectors: tuple[int, ...],
+        *,
+        result: ValueRef | None = None,
+    ) -> ValueRef:
+        return self.emit(
+            f"vector_shuffle.v{input_lanes}{element}.v{len(selectors)}{element}",
+            {"source0": sources[0], "source1": sources[-1]},
+            immediates={f"selector{i}": lane for i, lane in enumerate(selectors)},
+            result=result,
+        )
+
+    def join_lane_bits(
+        self,
+        element: str,
+        low: ValueRef,
+        high: ValueRef,
+        wide_element: str,
+        *,
+        result: ValueRef | None = None,
+    ) -> ValueRef:
+        """Reinterprets corresponding low and high lanes as double-width lanes."""
+        # SPIR-V places the first component in the least significant bits.
+        if self.lanes == 1:
+            pair = self.emit(
+                f"composite_construct.v2{element}",
+                {"component0": low, "component1": high},
+            )
+            return self.emit(
+                f"bitcast.v2{element}.{wide_element}", {"input": pair}, result=result
+            )
+        # Interleave at most four narrow lanes at a time. A three-lane tail
+        # duplicates its final pair and discards the surplus wide lane.
+        pairs = []
+        for first in range(0, self.lanes, 2):
+            last = min(first + 1, self.lanes - 1)
+            packed = self._shuffle(
+                element,
+                self.lanes,
+                [low, high],
+                (first, self.lanes + first, last, self.lanes + last),
+            )
+            pairs.append(
+                self.emit(
+                    f"bitcast.v4{element}.v2{wide_element}",
+                    {"input": packed},
+                    result=result if self.lanes == 2 else None,
+                )
+            )
+        if self.lanes == 2:
+            return pairs[0]
+        return self._shuffle(
+            wide_element, 2, pairs, tuple(range(self.lanes)), result=result
+        )
+
     def import_float_bits(
         self,
         value: ValueRef,
@@ -179,16 +241,12 @@ class IntegerRecipe:
         *,
         result: ValueRef | None = None,
     ) -> ValueRef:
-        """Reinterprets native float lanes, packing a scalar half without Int16."""
-        suffix = element if self.lanes == 1 else f"v{self.lanes}{element}"
+        """Reinterprets native float lanes, packing halfwords without Int16."""
         if bit_width != self.integer_width:
-            # Float16/BFloat16 do not imply Int16. The scalar packet's low half
-            # carries the payload; consumers mask or shift away its high half.
-            suffix = f"v2{element}"
-            value = self.emit(
-                f"composite_construct.{suffix}",
-                {"component0": value, "component1": value},
-            )
+            # Float16/BFloat16 do not imply Int16. Consumers mask or shift
+            # away the duplicate in each word's high half.
+            return self.join_lane_bits(element, value, value, "i32", result=result)
+        suffix = element if self.lanes == 1 else f"v{self.lanes}{element}"
         return self.emit(
             f"bitcast.{suffix}.{self.integer_suffix}", {"input": value}, result=result
         )
@@ -203,13 +261,35 @@ class IntegerRecipe:
                 {"input": bits},
                 result=result,
             )
-        else:
-            suffix = f"v2{element}"
-            packed = self.emit(f"bitcast.i32.{suffix}", {"input": bits})
+        elif self.lanes == 1:
+            suffix = f"v{self.integer_width // bit_width}{element}"
+            packed = self.emit(
+                f"bitcast.{self.integer_suffix}.{suffix}", {"input": bits}
+            )
             self.emit(
                 f"composite_extract.{suffix}.{element}",
                 {"composite": packed},
                 immediates={"component_index": 0},
+                result=result,
+            )
+        else:
+            # Each pair of words holds two halfwords at components 0 and 2.
+            pairs = []
+            for first in range(0, self.lanes, 2):
+                pair = bits
+                if self.lanes != 2:
+                    pair = self._shuffle(
+                        "i32",
+                        self.lanes,
+                        [bits],
+                        (first, min(first + 1, self.lanes - 1)),
+                    )
+                pairs.append(self.emit(f"bitcast.v2i32.v4{element}", {"input": pair}))
+            self._shuffle(
+                element,
+                4,
+                pairs,
+                tuple(2 * i for i in range(self.lanes)),
                 result=result,
             )
 
@@ -268,14 +348,24 @@ def descriptor_feature_guards(*descriptors: Descriptor) -> tuple[Guard, ...]:
 
 
 def float_narrowing_descriptors(
-    integer_suffix: str, float_suffix: str
+    integer_element: str, float_element: str, *, lanes: int = 1
 ) -> FloatNarrowingDescriptors:
     """Returns the same-width SPIR-V descriptors for exact float narrowing."""
     # Every comparison operand is nonnegative, so signed comparisons avoid
     # introducing integer-view bitcasts while preserving numeric ordering.
+    prefix = "" if lanes == 1 else f"v{lanes}"
+    integer_suffix = prefix + integer_element
+    float_suffix = prefix + float_element
     integer_descriptors = IntegerNarrowingDescriptors(
-        integer_bit_width=int(integer_suffix.removeprefix("i")),
-        integer_constant=logical_core_descriptor(f"spirv.op_constant.{integer_suffix}"),
+        integer_bit_width=int(integer_element.removeprefix("i")),
+        integer_constant=logical_core_descriptor(
+            f"spirv.op_constant.{integer_element}"
+        ),
+        integer_splat=(
+            logical_core_descriptor(f"spirv.op_composite_construct.{integer_suffix}")
+            if lanes != 1
+            else None
+        ),
         integer_add=logical_core_descriptor(f"spirv.op_iadd.{integer_suffix}"),
         integer_subtract=logical_core_descriptor(f"spirv.op_isub.{integer_suffix}"),
         integer_shift_left=logical_core_descriptor(
@@ -303,7 +393,7 @@ def float_narrowing_descriptors(
     )
     return FloatNarrowingDescriptors(
         integer=integer_descriptors,
-        float_constant=logical_core_descriptor(f"spirv.op_constant.{float_suffix}"),
+        float_constant=logical_core_descriptor(f"spirv.op_constant.{float_element}"),
         float_add=logical_core_descriptor(f"spirv.op_fadd.{float_suffix}"),
         reinterpret_float_as_integer=logical_core_descriptor(
             f"spirv.op_bitcast.{float_suffix}.{integer_suffix}"
