@@ -266,5 +266,11 @@ TEST_F(DigitsIndividualTest, UnicodeWithDigits) {
                                  /*expect_pending_after_process=*/false);
 }
 
+TEST_F(DigitsGroupedTest, LetterRunsBetweenNumbersWithOneOutputSlot) {
+  testing::TestLimitedOutputCapacity(segmenter(),
+                                     iree_make_cstring_view("1aZb٢③XY"),
+                                     {"1", "aZb", "٢③", "XY"});
+}
+
 }  // namespace
 }  // namespace iree::tokenizer

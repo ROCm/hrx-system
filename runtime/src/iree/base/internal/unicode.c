@@ -6,12 +6,11 @@
 
 #include "iree/base/internal/unicode.h"
 
+#include "iree/base/internal/unicode_category_tables.h"
+
 //===----------------------------------------------------------------------===//
 // Table declarations (defined in unicode_tables.c)
 //===----------------------------------------------------------------------===//
-
-extern const iree_unicode_category_range_t iree_unicode_category_ranges[];
-extern const iree_host_size_t iree_unicode_category_ranges_count;
 
 extern const uint32_t iree_unicode_whitespace_codepoints[];
 extern const iree_host_size_t iree_unicode_whitespace_count;
@@ -143,77 +142,6 @@ iree_host_size_t iree_unicode_utf8_incomplete_tail_length(
 // Binary search helpers
 //===----------------------------------------------------------------------===//
 
-// Binary search for codepoint in category ranges.
-// Returns OTHER for valid but unassigned codepoints (Cn category).
-iree_unicode_category_t iree_unicode_category_lookup(uint32_t codepoint) {
-  if (iree_unicode_category_ranges_count == 0) {
-    return IREE_UNICODE_CATEGORY_OTHER;
-  }
-
-  iree_host_size_t low = 0;
-  iree_host_size_t high = iree_unicode_category_ranges_count;
-  while (low < high) {
-    iree_host_size_t mid = low + (high - low) / 2;
-    const iree_unicode_category_range_t* range =
-        &iree_unicode_category_ranges[mid];
-    if (codepoint < range->start) {
-      high = mid;
-    } else if (codepoint > range->end) {
-      low = mid + 1;
-    } else {
-      return (iree_unicode_category_t)range->category;
-    }
-  }
-  // Codepoint not in any range - treat as unassigned (Cn), which is OTHER.
-  return IREE_UNICODE_CATEGORY_OTHER;
-}
-
-iree_unicode_category_t iree_unicode_non_ascii_categories(uint32_t first,
-                                                          uint32_t last) {
-  // Major categories occupy the bits below MARK_NONSPACING.
-  const uint32_t all = IREE_UNICODE_CATEGORY_MARK_NONSPACING - 1;
-  if (first == last && (first < 0xD800 || first > 0xDFFF)) {
-    return (iree_unicode_category_t)(iree_unicode_category(first) & all);
-  }
-
-  // Find the first intersecting table row, then visit whole runs and gaps.
-  iree_host_size_t lo = 0;
-  iree_host_size_t hi = iree_unicode_category_ranges_count;
-  while (lo < hi) {
-    const iree_host_size_t mid = lo + (hi - lo) / 2;
-    if (iree_unicode_category_ranges[mid].end < first) {
-      lo = mid + 1;
-    } else {
-      hi = mid;
-    }
-  }
-
-  uint32_t categories = 0;
-  while (first <= last && categories != all) {
-    if (first >= 0xD800 && first <= 0xDFFF) {
-      first = 0xE000;
-      continue;
-    }
-    if (lo == iree_unicode_category_ranges_count) {
-      categories |= IREE_UNICODE_CATEGORY_OTHER;
-      break;
-    }
-    const iree_unicode_category_range_t* range =
-        &iree_unicode_category_ranges[lo];
-    if (first < range->start) {
-      categories |= IREE_UNICODE_CATEGORY_OTHER;
-      first = range->start;
-    } else {
-      if (first <= range->end) {
-        categories |= range->category & all;
-        first = range->end + 1;
-      }
-      ++lo;
-    }
-  }
-  return (iree_unicode_category_t)categories;
-}
-
 // Binary search for codepoint in whitespace list.
 bool iree_unicode_whitespace_lookup(uint32_t codepoint) {
   iree_host_size_t low = 0;
@@ -276,51 +204,126 @@ static const iree_unicode_case_mapping_simple_t* iree_unicode_uppercase_lookup(
 // Unicode Categories
 //===----------------------------------------------------------------------===//
 
-// Direct lookup table for Latin-1 Supplement (U+0080-U+00FF).
-// Avoids a binary search when classifying common accented letters and
-// punctuation, for example in the regex used by ByteLevel pre-tokenizers.
-//
-// Entries mirror the General_Category ranges in unicode_tables.c.
-//   U+0080-009F: Cc (Control)           → OTHER
-//   U+00A0:      Zs (Space Separator)   → SEPARATOR
-//   U+00A1-00BF: Mixed Po/Sc/So/Sk/Sm/Pi/Pf/No/Lo/Ll/Cf
-//   U+00C0-00D6: Lu (Uppercase Letter)  → LETTER
-//   U+00D7:      Sm (Math Symbol)       → SYMBOL  (×)
-//   U+00D8-00F6: Lu/Ll (Letter)         → LETTER
-//   U+00F7:      Sm (Math Symbol)       → SYMBOL  (÷)
-//   U+00F8-00FF: Ll (Lowercase Letter)  → LETTER
-// clang-format off
-const uint8_t iree_unicode_latin1_categories[128] = {
-    // U+0080-008F: C1 Controls (Cc).
-    0x40, 0x40, 0x40, 0x40, 0x40, 0x40, 0x40, 0x40,
-    0x40, 0x40, 0x40, 0x40, 0x40, 0x40, 0x40, 0x40,
-    // U+0090-009F: C1 Controls (Cc).
-    0x40, 0x40, 0x40, 0x40, 0x40, 0x40, 0x40, 0x40,
-    0x40, 0x40, 0x40, 0x40, 0x40, 0x40, 0x40, 0x40,
-    // U+00A0-00AF:
-    //   A0=Zs  A1=Po  A2=Sc  A3=Sc  A4=Sc  A5=Sc  A6=So  A7=Po
-    //   A8=Sk  A9=So  AA=Lo  AB=Pi  AC=Sm  AD=Cf  AE=So  AF=Sk
-    0x20, 0x08, 0x10, 0x10, 0x10, 0x10, 0x10, 0x08,
-    0x10, 0x10, 0x01, 0x08, 0x10, 0x40, 0x10, 0x10,
-    // U+00B0-00BF:
-    //   B0=So  B1=Sm  B2=No  B3=No  B4=Sk  B5=Ll  B6=Po  B7=Po
-    //   B8=Sk  B9=No  BA=Lo  BB=Pf  BC=No  BD=No  BE=No  BF=Po
-    0x10, 0x10, 0x04, 0x04, 0x10, 0x01, 0x08, 0x08,
-    0x10, 0x04, 0x01, 0x08, 0x04, 0x04, 0x04, 0x08,
-    // U+00C0-00CF: Lu (Uppercase Letter).
-    0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01,
-    0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01,
-    // U+00D0-00DF: Lu except D7=Sm (×).
-    0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x10,
-    0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01,
-    // U+00E0-00EF: Ll (Lowercase Letter).
-    0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01,
-    0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01,
-    // U+00F0-00FF: Ll except F7=Sm (÷).
-    0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x10,
-    0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01,
-};
-// clang-format on
+// The first 4096 codepoints index packed words directly. This includes every
+// two-byte UTF-8 character and many South and Southeast Asian scripts. Higher
+// codepoints share identical pages, blocks, and words throughout Unicode.
+static inline uint32_t iree_unicode_shared_block(uint32_t codepoint) {
+  const uint32_t page =
+      (codepoint - IREE_CATEGORY_DIRECT_LIMIT) / IREE_CATEGORY_PAGE_SIZE;
+  const uint32_t slot =
+      (codepoint % IREE_CATEGORY_PAGE_SIZE) / IREE_CATEGORY_BLOCK_SIZE;
+  return iree_category_block_ids[iree_category_page_ids[page]][slot];
+}
+
+static inline uint64_t iree_unicode_category_word(uint32_t codepoint) {
+  uint32_t index = codepoint / IREE_CATEGORY_WORD_SIZE;
+  if (codepoint >= IREE_CATEGORY_DIRECT_LIMIT) {
+    const uint32_t slot =
+        (codepoint % IREE_CATEGORY_BLOCK_SIZE) / IREE_CATEGORY_WORD_SIZE;
+    index = iree_category_word_ids[iree_unicode_shared_block(codepoint)][slot];
+  }
+  return iree_category_words[index];
+}
+
+// A word packs 16 three-bit ordinals and their major-category union in bits
+// 48..54. Ordinals 0..6 are major bit positions. All Unicode 8.0 nonspacing
+// marks still belong to Mark in 15.1, so ordinal 7 represents both flags.
+static inline uint32_t iree_unicode_word_flags(uint64_t word,
+                                               uint32_t codepoint) {
+  const uint32_t shift = 3 * (codepoint % IREE_CATEGORY_WORD_SIZE);
+  const uint32_t ordinal = (uint32_t)(word >> shift) & 7u;
+  return ordinal == 7 ? IREE_UNICODE_CATEGORY_MARK |
+                            IREE_UNICODE_CATEGORY_MARK_NONSPACING
+                      : 1u << ordinal;
+}
+
+iree_unicode_category_t iree_unicode_category(uint32_t codepoint) {
+  if (codepoint >= IREE_CATEGORY_DIRECT_LIMIT) {
+    if (codepoint > IREE_UNICODE_MAX_CODEPOINT) {
+      return IREE_UNICODE_CATEGORY_OTHER;
+    }
+    // Basic Han ideographs and the two long runs of kana are all letters.
+    // Avoid the dependent table loads for ordinary Chinese and Japanese text.
+    if ((codepoint >= 0x4E00 && codepoint <= 0x9FFF) ||
+        (codepoint >= 0x3041 && codepoint <= 0x3096) ||
+        (codepoint >= 0x30A1 && codepoint <= 0x30FA)) {
+      return IREE_UNICODE_CATEGORY_LETTER;
+    }
+  }
+  return (iree_unicode_category_t)iree_unicode_word_flags(
+      iree_unicode_category_word(codepoint), codepoint);
+}
+
+// Major categories in a nonempty [first, end) within one page. The page
+// mask is exact for every subrange of a uniform page, including the
+// surrogate page where there are no Unicode scalars.
+static uint32_t iree_unicode_partial_page_categories(uint32_t first,
+                                                     uint32_t end) {
+  const uint8_t possible =
+      iree_category_page_masks[first / IREE_CATEGORY_PAGE_SIZE];
+  if (!(possible & (possible - 1))) {
+    return possible;
+  }
+
+  uint32_t mask = 0;
+  while (first < end && mask != possible) {
+    if (first % IREE_CATEGORY_BLOCK_SIZE == 0 &&
+        end - first >= IREE_CATEGORY_BLOCK_SIZE) {
+      // Direct blocks precede the shared blocks in the mask table.
+      const uint32_t block =
+          first < IREE_CATEGORY_DIRECT_LIMIT
+              ? first / IREE_CATEGORY_BLOCK_SIZE
+              : IREE_CATEGORY_DIRECT_LIMIT / IREE_CATEGORY_BLOCK_SIZE +
+                    iree_unicode_shared_block(first);
+      mask |= iree_category_block_masks[block];
+      first += IREE_CATEGORY_BLOCK_SIZE;
+      continue;
+    }
+    const uint64_t word = iree_unicode_category_word(first);
+    const uint32_t present = (uint32_t)(word >> 48);
+    const uint32_t word_end = iree_min(
+        end, (first / IREE_CATEGORY_WORD_SIZE + 1) * IREE_CATEGORY_WORD_SIZE);
+    if (word_end - first == IREE_CATEGORY_WORD_SIZE) {
+      mask |= present;
+    } else {
+      // Only the two clipped words need individual categories. Stop once
+      // no more bits from this word can contribute to the union.
+      for (; first < word_end && (present & ~mask); ++first) {
+        mask |= iree_unicode_word_flags(word, first) & present;
+      }
+    }
+    first = word_end;
+  }
+  return mask;
+}
+
+// Keep the range reduction out of the regex compiler's state-building loops.
+IREE_ATTRIBUTE_NOINLINE
+iree_unicode_category_t iree_unicode_non_ascii_categories(uint32_t first,
+                                                          uint32_t last) {
+  first = iree_max(first, 0x80u);
+  const uint32_t end = iree_min(last, IREE_UNICODE_MAX_CODEPOINT) + 1;
+  if (first >= end) {
+    return IREE_UNICODE_CATEGORY_NONE;
+  }
+
+  // Peel the partial pages and reduce a contiguous byte per full page.
+  uint32_t mask = 0;
+  if (first % IREE_CATEGORY_PAGE_SIZE != 0) {
+    const uint32_t boundary =
+        (first / IREE_CATEGORY_PAGE_SIZE + 1) * IREE_CATEGORY_PAGE_SIZE;
+    mask = iree_unicode_partial_page_categories(first, iree_min(end, boundary));
+    first = boundary;
+  }
+  for (; first + IREE_CATEGORY_PAGE_SIZE <= end;
+       first += IREE_CATEGORY_PAGE_SIZE) {
+    mask |= iree_category_page_masks[first / IREE_CATEGORY_PAGE_SIZE];
+  }
+  if (first < end) {
+    mask |= iree_unicode_partial_page_categories(first, end);
+  }
+  return (iree_unicode_category_t)mask;
+}
 
 bool iree_unicode_is_control(uint32_t codepoint) {
   // Cc category: C0 controls (0x00-0x1F), DEL (0x7F), C1 controls (0x80-0x9F).

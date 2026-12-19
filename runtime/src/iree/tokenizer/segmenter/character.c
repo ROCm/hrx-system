@@ -244,6 +244,16 @@ static void iree_tokenizer_character_scan(
       // for another delimiter or the end of the input span.
       delivered =
           iree_tokenizer_delimiter_emit_through(emitter, state->pending_end);
+    } else {
+      // Once in a gap, adjacent ASCII letters only advance the byte cursor.
+      // They never match punctuation, digits, or whitespace.
+      while (position < input.size) {
+        const uint32_t lower = (uint8_t)input.data[position] | 0x20u;
+        if (lower < 'a' || lower > 'z') {
+          break;
+        }
+        ++position;
+      }
     }
     if (!delivered) {
       position = start;
