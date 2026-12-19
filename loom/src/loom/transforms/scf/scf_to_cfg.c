@@ -22,6 +22,7 @@
 #include "loom/ops/op_defs.h"
 #include "loom/ops/scalar/ops.h"
 #include "loom/ops/scf/ops.h"
+#include "loom/ops/value_refinement.h"
 #include "loom/pass/value_facts.h"
 #include "loom/rewrite/materialize.h"
 #include "loom/rewrite/remap.h"
@@ -731,11 +732,14 @@ static iree_status_t loom_scf_to_cfg_materialize_integer_facts(
 
   uint16_t refined_value_count = 0;
   iree_host_size_t refined_predicate_count = 0;
+  bool has_dependent_shapes = false;
   for (uint16_t i = 0; i < value_count; ++i) {
     bool uses_index_assume = false;
     const loom_type_t type =
         loom_module_value_type(state->module, lowered_values[i]);
     if (!loom_scf_to_cfg_integer_assume_kind(type, &uses_index_assume)) {
+      has_dependent_shapes |= loom_type_has_dimensions(type) &&
+                              loom_type_may_reference_values(type);
       continue;
     }
     const uint16_t refinement_count = loom_scf_to_cfg_integer_refinement_count(
@@ -823,6 +827,17 @@ static iree_status_t loom_scf_to_cfg_materialize_integer_facts(
     IREE_RETURN_IF_ERROR(loom_scf_to_cfg_build_integer_fact_group(
         state, block, parent_op, structured_values, uses_index_assume, location,
         &scratch, materialized_values));
+  }
+  if (has_dependent_shapes) {
+    // The signature distinguishes siblings even if two incoming operands
+    // share one SSA value. Rebind dimensions to the refined sibling IDs.
+    loom_builder_ip_t saved =
+        loom_scf_to_cfg_set_block_end(state, block, parent_op);
+    iree_status_t status = loom_value_refinement_bind(
+        &state->rewriter->builder, structured_values, value_count, location,
+        state->lowering_arena, out_values);
+    loom_builder_restore(&state->rewriter->builder, saved);
+    return status;
   }
   return iree_ok_status();
 }

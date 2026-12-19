@@ -276,3 +276,87 @@ func.def @refines_common_switch_layout(%selector: index, %buffer: buffer, %case0
   test.use %view : view<4xf32>
   func.return
 }
+
+// ====
+
+// RUN: pass scf-to-cfg,cfg-simplify
+
+// Each phase of the loop can prove a different range for the length. The
+// view and the newly constrained length must still form one exact tuple.
+func.def @last_item(%length: index, %input: view<[%length]xi32>) -> (%n: index, view<[%n]xi32>) {
+  %c1 = index.constant 1 : index
+  %size, %piece = scf.while(%count = %length : index, %window = %input : view<[%count]xi32>) -> (index, view<[%size]xi32>) {
+    %more = index.cmp sgt, %count, %c1 : index
+    scf.condition %more, %count, %window : i1, index, view<[%count]xi32>
+  } do(%remaining: index, %items: view<[%remaining]xi32>) {
+    %smaller = index.sub %remaining, %c1 : index
+    %tail = view.subview %items[1] : view<[%remaining]xi32> -> view<[%smaller]xi32>
+    scf.yield %smaller, %tail : index, view<[%smaller]xi32>
+  }
+  func.return %size, %piece : index, view<[%size]xi32>
+}
+
+// ----
+func.def @last_item(%length: index, %input: view<[%length]xi32>) -> (%n: index, view<[%n]xi32>) {
+  %c1 = index.constant 1 : index
+  cfg.br ^_bb1(%length: index, %input: view<[%length]xi32>)
+^_bb1(%18: index, %window: view<[%18]xi32>):
+  %count = index.assume %18 [range(%18, 0, 9223372036854775807)] : index
+  %21 = view.refine %window : view<[%18]xi32> -> view<[%count]xi32>
+  %more = index.cmp sgt, %count, %c1 : index
+  cfg.cond_br %more, ^_bb2, ^_bb3
+^_bb2:
+  %remaining = index.assume %count [range(%count, 2, 9223372036854775807)] : index
+  %23 = view.refine %21 : view<[%count]xi32> -> view<[%remaining]xi32>
+  %smaller = index.sub %remaining, %c1 : index
+  %tail = view.subview %23[1] : view<[%remaining]xi32> -> view<[%smaller]xi32>
+  cfg.br ^_bb1(%smaller: index, %tail: view<[%smaller]xi32>)
+^_bb3:
+  %size = index.assume %count [range(%count, 0, 9223372036854775807)] : index
+  %17 = view.refine %21 : view<[%count]xi32> -> view<[%size]xi32>
+  func.return %size, %17 : index, view<[%size]xi32>
+}
+
+// ====
+
+// RUN: pass scf-to-cfg
+
+// Both axes start with the same SSA value. Only the first depends on the
+// extent carried after the view. The second is invariant.
+func.def @drop_rows(%size: index, %square: view<[%size]x[%size]xi32>, %rows: index) {
+  %c0 = index.constant 0 : index
+  %c1 = index.constant 1 : index
+  %limit = index.min %rows, %size : index
+  %tile, %count = scf.for %i = [%c0 to %limit step %c1](%items = %square : view<[%size]x[%size]xi32>, %remaining = %size : index) -> (view<[%count]x[%size]xi32>, index) {
+    %smaller = index.sub %remaining, %c1 : index
+    %tail = view.subview %items[1, 0] : view<[%remaining]x[%size]xi32> -> view<[%smaller]x[%size]xi32>
+    scf.yield %tail, %smaller : view<[%smaller]x[%size]xi32>, index
+  }
+  test.use %count, %tile : index, view<[%count]x[%size]xi32>
+  func.return
+}
+
+// ----
+func.def @drop_rows(%size: index, %square: view<[%size]x[%size]xi32>, %rows: index) {
+  %c0 = index.constant 0 : index
+  %c1 = index.constant 1 : index
+  %limit = index.min %rows, %size : index
+  cfg.br ^_bb1(%c0: index, %square: view<[%size]x[%size]xi32>, %size: index)
+^_bb1(%17: index, %items: view<[%19]x[%size]xi32>, %19: index):
+  %23 = index.cmp slt, %17, %limit : index
+  cfg.cond_br %23, ^_bb2, ^_bb3
+^_bb2:
+  %i, %remaining = index.assume %17, %19 [range(%17, 0, 9223372036854775806), lt(%17, %limit), range(%19, 0, 9223372036854775807)] : index, index
+  %22 = view.refine %items : view<[%19]x[%size]xi32> -> view<[%remaining]x[%size]xi32>
+  %smaller = index.sub %remaining, %c1 : index
+  %tail = view.subview %22[1, 0] : view<[%remaining]x[%size]xi32> -> view<[%smaller]x[%size]xi32>
+  %24 = index.add %i, %c1 : index
+  cfg.br ^_bb1(%24: index, %tail: view<[%smaller]x[%size]xi32>, %smaller: index)
+^_bb3:
+  cfg.br ^_bb4(%items: view<[%19]x[%size]xi32>, %19: index)
+^_bb4(%tile: view<[%14]x[%size]xi32>, %14: index):
+  %count = index.assume %14 [range(%14, 0, 9223372036854775807)] : index
+  %16 = view.refine %tile : view<[%14]x[%size]xi32> -> view<[%count]x[%size]xi32>
+  test.use %count, %16 : index, view<[%count]x[%size]xi32>
+  func.return
+}

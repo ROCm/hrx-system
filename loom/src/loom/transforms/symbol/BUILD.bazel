@@ -89,12 +89,8 @@ loom_cc_library(
     deps = [
         "//loom/src/loom/ir",
         "//loom/src/loom/ops:op_defs",
-        "//loom/src/loom/ops/group",
+        "//loom/src/loom/ops:value_refinement",
         "//loom/src/loom/ops/template",
-        "//loom/src/loom/ops/tensor",
-        "//loom/src/loom/ops/tile",
-        "//loom/src/loom/ops/vector",
-        "//loom/src/loom/ops/view",
         "//loom/src/loom/rewrite:remap",
         "//loom/src/loom/rewrite:rewriter",
         "//runtime/src/iree/base",
