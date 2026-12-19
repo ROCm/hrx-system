@@ -98,7 +98,7 @@ struct iree_tokenizer_segmenter_state_t {
 // Pull-based processing model:
 // - state_process() consumes normalized text, writes segment byte ranges
 // - Caller controls batch size via output segment array capacity
-// - Incomplete segments (waiting for boundary) buffered in state
+// - Caller retains bytes needed to resolve incomplete segments
 // - state_finalize() flushes final segment
 struct iree_tokenizer_segmenter_vtable_t {
   void (*destroy)(iree_tokenizer_segmenter_t* segmenter);
@@ -120,6 +120,14 @@ struct iree_tokenizer_segmenter_vtable_t {
                                iree_tokenizer_segment_output_t output,
                                iree_host_size_t* out_segment_count,
                                iree_host_size_t* out_bytes_committed);
+  // Optional operation for Sequence after process neither consumes bytes nor
+  // produces segments despite available output space. Consumes and returns
+  // the length of a prefix known to belong to the next segment. If nonzero,
+  // the next segment must start at the new origin and close that same prefix.
+  // The downstream matcher sees these bytes as a continuation, possibly
+  // ending inside a UTF-8 scalar. Zero means no prefix is available.
+  iree_host_size_t (*state_take_prefix)(
+      iree_tokenizer_segmenter_state_t* state);
 };
 
 //===----------------------------------------------------------------------===//
@@ -170,7 +178,8 @@ static inline void iree_tokenizer_segmenter_state_deinitialize(
 // May consume less than the full input if the output segment array is full
 // or the input ends mid-segment. The caller must retain every unconsumed byte
 // at the beginning of the next input view; newly available bytes follow that
-// retained prefix.
+// retained prefix. A composite segmenter may report segments within retained
+// input while a child drains its output. Each segment is reported only once.
 static inline iree_status_t iree_tokenizer_segmenter_state_process(
     iree_tokenizer_segmenter_state_t* state, iree_string_view_t input,
     iree_tokenizer_segment_output_t output, iree_host_size_t* out_consumed,
@@ -179,10 +188,11 @@ static inline iree_status_t iree_tokenizer_segmenter_state_process(
       state, input, output, out_consumed, out_segment_count);
 }
 
-// Finishes a span, writing up to |output.capacity| segments from the bytes
-// left unconsumed by process(). While has_pending() remains true, call
-// finalize() again with the same |remaining_input|. Every batch returns
-// offsets relative to the start of that view.
+// Finishes a span, writing up to |output.capacity| segments. Supply the
+// whole span or the remaining bytes after process(). While has_pending() is
+// true, call finalize() again with the same |remaining_input|. Each batch
+// returns offsets relative to the start of that view. Once drained, the state
+// can begin an independent span with either process() or finalize().
 static inline iree_status_t iree_tokenizer_segmenter_state_finalize(
     iree_tokenizer_segmenter_state_t* state, iree_string_view_t remaining_input,
     iree_tokenizer_segment_output_t output,

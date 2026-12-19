@@ -18,9 +18,11 @@ typedef struct iree_tokenizer_segmenter_passthrough_t {
   iree_allocator_t allocator;
 } iree_tokenizer_segmenter_passthrough_t;
 
-// Passthrough state: just the base (no buffering needed).
 typedef struct iree_tokenizer_segmenter_passthrough_state_t {
+  // Back-reference to the passthrough configuration.
   iree_tokenizer_segmenter_state_t base;
+  // A nonempty final span still needs one output slot.
+  bool suspended;
 } iree_tokenizer_segmenter_passthrough_state_t;
 
 static const iree_tokenizer_segmenter_vtable_t
@@ -108,15 +110,18 @@ static iree_status_t iree_tokenizer_segmenter_passthrough_state_finalize(
     iree_tokenizer_segmenter_state_t* state, iree_string_view_t remaining_input,
     iree_tokenizer_segment_output_t output,
     iree_host_size_t* out_segment_count) {
-  (void)remaining_input;  // Passthrough doesn't buffer, so nothing to flush.
-  *out_segment_count = 0;
-  return iree_ok_status();
+  iree_tokenizer_segmenter_passthrough_state_t* self =
+      (iree_tokenizer_segmenter_passthrough_state_t*)state;
+  self->suspended = remaining_input.size != 0 && output.capacity == 0;
+  iree_host_size_t consumed = 0;
+  return iree_tokenizer_segmenter_passthrough_state_process(
+      state, remaining_input, output, &consumed, out_segment_count);
 }
 
 static bool iree_tokenizer_segmenter_passthrough_state_has_pending(
     const iree_tokenizer_segmenter_state_t* state) {
-  // Never has pending data (no buffering).
-  return false;
+  return ((const iree_tokenizer_segmenter_passthrough_state_t*)state)
+      ->suspended;
 }
 
 static const iree_tokenizer_segmenter_vtable_t

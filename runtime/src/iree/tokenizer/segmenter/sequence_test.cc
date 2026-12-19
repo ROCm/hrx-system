@@ -86,6 +86,14 @@ class SequenceSegmenterTest : public ::testing::Test {
     return ScopedSegmenter(raw);
   }
 
+  ScopedSegmenter RemoveLiteral(iree_string_view_t pattern) {
+    ScopedSegmenter split;
+    IREE_CHECK_OK(iree_tokenizer_segmenter_split_literal_allocate(
+        pattern, IREE_TOKENIZER_UTIL_REGEX_SPLIT_REMOVED, /*invert=*/false,
+        iree_allocator_system(), split.put()));
+    return split;
+  }
+
   // Creates a Split segmenter from a regex pattern.
   ScopedSegmenter CreateSplit(const char* pattern,
                               iree_tokenizer_regex_split_behavior_t behavior =
@@ -241,6 +249,31 @@ TEST_F(SequenceSegmenterTest, ZeroCapacityOutput) {
   ASSERT_NE(segmenter.get(), nullptr);
 
   TestZeroCapacityOutput(segmenter.get(), IREE_SVL("hello"));
+
+  // Ending an empty span takes no slots. The next span stays open until
+  // its own end arrives, including when that call has no output space.
+  ScopedSegmenterState state(segmenter.get());
+  size_t count = 0;
+  auto empty = iree_tokenizer_segment_output_empty();
+  IREE_ASSERT_OK(iree_tokenizer_segmenter_state_finalize(
+      state.get(), iree_string_view_empty(), empty, &count));
+  EXPECT_FALSE(iree_tokenizer_segmenter_state_has_pending(state.get()));
+  iree_tokenizer_segment_t segment;
+  auto output = iree_tokenizer_make_segment_output(&segment, 1);
+  size_t consumed = 0;
+  IREE_ASSERT_OK(iree_tokenizer_segmenter_state_process(
+      state.get(), IREE_SV("a"), output, &consumed, &count));
+  EXPECT_EQ(consumed, 0u);
+  EXPECT_EQ(count, 0u);
+  IREE_ASSERT_OK(iree_tokenizer_segmenter_state_finalize(
+      state.get(), IREE_SV("ab"), empty, &count));
+  EXPECT_TRUE(iree_tokenizer_segmenter_state_has_pending(state.get()));
+  IREE_ASSERT_OK(iree_tokenizer_segmenter_state_finalize(
+      state.get(), IREE_SV("ab"), output, &count));
+  ASSERT_EQ(count, 1u);
+  EXPECT_EQ(segment.start, 0u);
+  EXPECT_EQ(segment.end, 2u);
+  EXPECT_FALSE(iree_tokenizer_segmenter_state_has_pending(state.get()));
 }
 
 //===----------------------------------------------------------------------===//
@@ -385,138 +418,100 @@ TEST_F(SequenceSegmenterTest, HasPendingTracking) {
 }
 
 //===----------------------------------------------------------------------===//
-// Backpressure: Process with Capacity=1
-// Verifies consumed=0 until entire expansion tree for a root segment is
-// emitted.
+// Open segments and completed parent spans
 //===----------------------------------------------------------------------===//
 
-TEST_F(SequenceSegmenterTest, ProcessBackpressureCapacity1) {
-  std::vector<ScopedSegmenter> children;
-  children.push_back(CreateWhitespace());
-  children.push_back(CreateMetaspace());
-  auto segmenter = CreateSequence(std::move(children));
-  ASSERT_NE(segmenter.get(), nullptr);
-
-  ScopedSegmenterState state(segmenter.get());
-
-  // Input: "▁a▁b ▁c" - one whitespace word "▁a▁b" that splits into 2 metaspace
-  // tokens, followed by another whitespace word "▁c".
-  std::string input = M("a") + M("b") + " " + M("c");
-  iree_string_view_t input_sv =
-      iree_make_string_view(input.data(), input.size());
-
-  iree_tokenizer_segment_t segment;
-  auto output = iree_tokenizer_make_segment_output(&segment, 1);
-
-  std::vector<std::string> results;
-  iree_host_size_t total_consumed = 0;
-
-  // Process with capacity=1 repeatedly.
-  while (total_consumed < input.size()) {
-    iree_string_view_t remaining = iree_make_string_view(
-        input_sv.data + total_consumed, input_sv.size - total_consumed);
-    iree_host_size_t consumed = 0, count = 0;
-    IREE_ASSERT_OK(iree_tokenizer_segmenter_state_process(
-        state.get(), remaining, output, &consumed, &count));
-
-    if (count > 0) {
-      results.push_back(std::string(remaining.data + segment.start,
-                                    segment.end - segment.start));
+// Whitespace could cut after "ab", but the preceding literal can still
+// remove all four bytes. An unmatched outer split must preserve that order.
+TEST_F(SequenceSegmenterTest, EarlierSplitOwnsTheBoundary) {
+  for (bool outer : {false, true}) {
+    std::vector<ScopedSegmenter> children;
+    if (outer) {
+      children.push_back(RemoveLiteral(IREE_SV("#")));
     }
-    total_consumed += consumed;
-
-    // Safety: if no progress, break.
-    if (consumed == 0 && count == 0) {
-      break;
-    }
+    children.push_back(RemoveLiteral(IREE_SV("ab c")));
+    children.push_back(CreateWhitespace());
+    auto sequence = CreateSequence(std::move(children));
+    TestWithAllChunkSizes(sequence.get(), IREE_SVL("ab c"), {},
+                          /*expect_pending_after_process=*/outer);
   }
-
-  // Finalize to get any remaining segments.
-  iree_string_view_t remaining = iree_make_string_view(
-      input_sv.data + total_consumed, input_sv.size - total_consumed);
-  while (true) {
-    iree_host_size_t count = 0;
-    IREE_ASSERT_OK(iree_tokenizer_segmenter_state_finalize(
-        state.get(), remaining, output, &count));
-    if (count == 0) {
-      break;
-    }
-    results.push_back(std::string(remaining.data + segment.start,
-                                  segment.end - segment.start));
-  }
-
-  // Should get all 3 segments in order.
-  ASSERT_EQ(results.size(), 3);
-  EXPECT_EQ(results[0], M("a"));
-  EXPECT_EQ(results[1], M("b"));
-  EXPECT_EQ(results[2], M("c"));
 }
 
-//===----------------------------------------------------------------------===//
-// Offset Continuity: Finalize with Capacity=1
-// Verifies segment offsets are correct across multiple finalize() calls.
-//===----------------------------------------------------------------------===//
+TEST_F(SequenceSegmenterTest, AnchorsFollowParentSegments) {
+  std::vector<ScopedSegmenter> children;
+  children.push_back(RemoveLiteral(IREE_SV("#")));
+  children.push_back(
+      CreateSplit("^ab|c$", IREE_TOKENIZER_UTIL_REGEX_SPLIT_REMOVED));
+  children.push_back(CreateWhitespace());
+  auto sequence = CreateSequence(std::move(children));
+  TestWithAllChunkSizes(sequence.get(), IREE_SVL("ab z ab c d c#ab x c"),
+                        {"z", "ab", "c", "d", "x"},
+                        /*expect_pending_after_process=*/true);
+}
+
+// Both levels of the outer splitter have an open gap. The complete first
+// word can leave the input window even while a later removal is undecided.
+TEST_F(SequenceSegmenterTest, NestedGapReleasesOnlyFinishedWords) {
+  std::vector<ScopedSegmenter> outer;
+  outer.push_back(RemoveLiteral(IREE_SV("#")));
+  outer.push_back(RemoveLiteral(IREE_SV("ab c")));
+  std::vector<ScopedSegmenter> children;
+  children.push_back(CreateSequence(std::move(outer)));
+  children.push_back(CreateWhitespace());
+  auto sequence = CreateSequence(std::move(children));
+  ScopedSegmenterState state(sequence.get());
+
+  const auto text = IREE_SV("one two ab c!");
+  iree_tokenizer_segment_t segments[2];
+  size_t consumed = 0;
+  size_t count = 0;
+  IREE_ASSERT_OK(iree_tokenizer_segmenter_state_process(
+      state.get(), iree_string_view_substr(text, 0, 11),
+      iree_tokenizer_make_segment_output(segments, 1), &consumed, &count));
+  ASSERT_EQ(count, 1u);
+  EXPECT_EQ(segments[0].start, 0u);
+  EXPECT_EQ(segments[0].end, 3u);
+  EXPECT_EQ(consumed, 4u);
+
+  IREE_ASSERT_OK(iree_tokenizer_segmenter_state_finalize(
+      state.get(), iree_string_view_substr(text, consumed, IREE_HOST_SIZE_MAX),
+      iree_tokenizer_make_segment_output(segments, 2), &count));
+  ASSERT_EQ(count, 2u);
+  EXPECT_EQ(consumed + segments[0].start, 4u);
+  EXPECT_EQ(consumed + segments[0].end, 7u);
+  EXPECT_EQ(consumed + segments[1].start, 12u);
+  EXPECT_EQ(consumed + segments[1].end, 13u);
+  EXPECT_FALSE(iree_tokenizer_segmenter_state_has_pending(state.get()));
+}
 
 TEST_F(SequenceSegmenterTest, FinalizeOffsetContinuity) {
   std::vector<ScopedSegmenter> children;
   children.push_back(CreateWhitespace());
   children.push_back(CreateMetaspace());
-  auto segmenter = CreateSequence(std::move(children));
-  ASSERT_NE(segmenter.get(), nullptr);
+  auto sequence = CreateSequence(std::move(children));
+  ScopedSegmenterState state(sequence.get());
 
-  ScopedSegmenterState state(segmenter.get());
-
-  // Input with no trailing whitespace so everything goes to finalize.
-  // "▁A▁B▁C" - three metaspace segments from one whitespace word.
-  std::string input = M("A") + M("B") + M("C");
-  iree_string_view_t input_sv =
-      iree_make_string_view(input.data(), input.size());
-
-  // Process first - should consume nothing (no trailing whitespace).
-  iree_tokenizer_segment_t segments[8];
-  auto output = iree_tokenizer_make_segment_output(segments, 8);
-  iree_host_size_t consumed = 0, count = 0;
-  IREE_ASSERT_OK(iree_tokenizer_segmenter_state_process(
-      state.get(), input_sv, output, &consumed, &count));
-  EXPECT_EQ(consumed, 0);
-  EXPECT_EQ(count, 0);
-
-  // Now finalize with capacity=1, verifying offsets.
+  // One whitespace word expands to three four-byte segments. Drain each
+  // from the same complete input, then begin a new span on the same state.
+  const std::string input = M("A") + M("B") + M("C");
   iree_tokenizer_segment_t segment;
-  auto single_output = iree_tokenizer_make_segment_output(&segment, 1);
-
-  struct Expected {
-    std::string text;
-    size_t start;
-    size_t end;
-  };
-  // Each ▁X is 4 bytes (3-byte metaspace + 1-byte letter).
-  std::vector<Expected> expected = {
-      {M("A"), 0, 4},
-      {M("B"), 4, 8},
-      {M("C"), 8, 12},
-  };
-
-  for (size_t i = 0; i < expected.size(); ++i) {
-    count = 0;
+  auto output = iree_tokenizer_make_segment_output(&segment, 1);
+  size_t count = 0;
+  for (size_t i = 0; i < 3; ++i) {
     IREE_ASSERT_OK(iree_tokenizer_segmenter_state_finalize(
-        state.get(), input_sv, single_output, &count));
-    ASSERT_EQ(count, 1) << "Iteration " << i;
-
-    std::string text(input_sv.data + segment.start,
-                     segment.end - segment.start);
-    EXPECT_EQ(text, expected[i].text) << "Iteration " << i;
-    EXPECT_EQ(segment.start, expected[i].start)
-        << "Start offset mismatch for " << expected[i].text;
-    EXPECT_EQ(segment.end, expected[i].end)
-        << "End offset mismatch for " << expected[i].text;
+        state.get(), iree_make_string_view(input.data(), input.size()), output,
+        &count));
+    ASSERT_EQ(count, 1u);
+    EXPECT_EQ(segment.start, 4 * i);
+    EXPECT_EQ(segment.end, 4 * (i + 1));
+    EXPECT_EQ(iree_tokenizer_segmenter_state_has_pending(state.get()), i < 2);
   }
-
-  // Should have no more segments.
-  count = 99;
   IREE_ASSERT_OK(iree_tokenizer_segmenter_state_finalize(
-      state.get(), input_sv, single_output, &count));
-  EXPECT_EQ(count, 0);
+      state.get(), IREE_SV("d"), output, &count));
+  ASSERT_EQ(count, 1u);
+  EXPECT_EQ(segment.start, 0u);
+  EXPECT_EQ(segment.end, 1u);
+  EXPECT_FALSE(iree_tokenizer_segmenter_state_has_pending(state.get()));
 }
 
 TEST_F(SequenceSegmenterTest, FinalizeResumesExpansionAtOriginalOffsets) {
@@ -552,8 +547,8 @@ TEST_F(SequenceSegmenterTest, FinalizeResumesExpansionAtOriginalOffsets) {
 }
 
 //===----------------------------------------------------------------------===//
-// Deep Chain: 3-Level Recursion
-// Tests whitespace -> metaspace -> metaspace chain with skip_count logic.
+// Three independent stages
+// The last child receives independent segments from the middle child.
 //===----------------------------------------------------------------------===//
 
 TEST_F(SequenceSegmenterTest, ThreeChildChain) {
@@ -686,7 +681,7 @@ TEST_F(SequenceSegmenterTest, Utf8DelimiterSplitAcrossChunks) {
 
 //===----------------------------------------------------------------------===//
 // Consumption Granularity: Verify Consumed Tracking
-// Tests that consumed advances only after full expansion tree is emitted.
+// A completed span keeps its origin until its last child batch drains.
 //===----------------------------------------------------------------------===//
 
 TEST_F(SequenceSegmenterTest, ConsumptionGranularityMultiExpand) {
@@ -698,51 +693,22 @@ TEST_F(SequenceSegmenterTest, ConsumptionGranularityMultiExpand) {
 
   ScopedSegmenterState state(segmenter.get());
 
-  // Input: "▁a▁b▁c " - one whitespace word that expands to 3 metaspace tokens,
-  // with trailing space so whitespace can emit during process().
-  std::string input = M("a") + M("b") + M("c") + " ";
-  iree_string_view_t input_sv =
-      iree_make_string_view(input.data(), input.size());
-
+  // One completed whitespace word expands to three four-byte segments.
+  // The last child borrows the whole word until its final batch drains.
+  const std::string input = M("a") + M("b") + M("c") + " ";
+  auto text = iree_make_string_view(input.data(), input.size());
   iree_tokenizer_segment_t segment;
-  auto output = iree_tokenizer_make_segment_output(&segment, 1);
-
-  std::vector<std::string> results;
-  std::vector<iree_host_size_t> consumed_values;
-
-  // Call process repeatedly with capacity=1.
-  iree_host_size_t total_consumed = 0;
-  while (total_consumed < input.size()) {
-    iree_string_view_t remaining = iree_make_string_view(
-        input_sv.data + total_consumed, input_sv.size - total_consumed);
-    iree_host_size_t consumed = 0, count = 0;
+  for (size_t i = 0; i < 3; ++i) {
+    size_t consumed = 0;
+    size_t count = 0;
     IREE_ASSERT_OK(iree_tokenizer_segmenter_state_process(
-        state.get(), remaining, output, &consumed, &count));
-
-    if (count > 0) {
-      results.push_back(std::string(remaining.data + segment.start,
-                                    segment.end - segment.start));
-    }
-    consumed_values.push_back(consumed);
-
-    if (consumed > 0) {
-      total_consumed += consumed;
-    } else if (count == 0) {
-      break;  // No progress.
-    }
+        state.get(), text, iree_tokenizer_make_segment_output(&segment, 1),
+        &consumed, &count));
+    ASSERT_EQ(count, 1u);
+    EXPECT_EQ(segment.start, 4 * i);
+    EXPECT_EQ(segment.end, 4 * (i + 1));
+    EXPECT_EQ(consumed, i == 2 ? input.size() : 0u);
   }
-
-  // Should get all 3 segments.
-  ASSERT_EQ(results.size(), 3);
-  EXPECT_EQ(results[0], M("a"));
-  EXPECT_EQ(results[1], M("b"));
-  EXPECT_EQ(results[2], M("c"));
-
-  // Key assertion: consumed should be 0 for the first two outputs,
-  // then jump to the full word length on the third.
-  // (Implementation may vary, but must be consistent.)
-  // The important thing is total_consumed equals input.size() at the end.
-  EXPECT_EQ(total_consumed, input.size());
 }
 
 //===----------------------------------------------------------------------===//
@@ -777,11 +743,10 @@ TEST_F(SequenceSegmenterTest, StreamingOffsets_CrossChunkThroughChain) {
   // "▁a▁b ▁c▁d" = 17 bytes: (3+1)+(3+1)+1+(3+1)+(3+1).
   std::string input = M("a") + M("b") + " " + M("c") + M("d");
 
-  // Process full input. The space after "▁b" terminates the first whitespace
-  // word, which is expanded through metaspace into "▁a" and "▁b".
-  // The second word "▁c▁d" is pending in whitespace (no trailing terminator).
+  // The first word is complete. Stop in the last marker of the second
+  // word so the continuation bytes arrive with finalize.
   IREE_ASSERT_OK(iree_tokenizer_segmenter_state_process(
-      state.get(), iree_make_string_view(input.c_str(), input.size()),
+      state.get(), iree_make_string_view(input.data(), 14),
       iree_tokenizer_make_segment_output(segments, 8), &consumed,
       &segment_count));
 
@@ -889,27 +854,9 @@ TEST_F(SequenceSegmenterTest, PunctuationThenSplit) {
   auto segmenter = CreateSequence(std::move(children));
   ASSERT_NE(segmenter.get(), nullptr);
 
-  ScopedSegmenterState state(segmenter.get());
-
-  iree_tokenizer_segment_t segments[32];
-  auto output = iree_tokenizer_make_segment_output(segments, 32);
-  iree_host_size_t consumed = 0;
-  iree_host_size_t count = 0;
-
-  // Input with punctuation characters that create segment boundaries.
-  iree_string_view_t input = IREE_SVL("Hello, world!");
-
-  IREE_ASSERT_OK(iree_tokenizer_segmenter_state_process(
-      state.get(), input, output, &consumed, &count));
-
-  iree_string_view_t remaining =
-      iree_make_string_view(input.data + consumed, input.size - consumed);
-  iree_host_size_t finalize_count = 0;
-  IREE_ASSERT_OK(iree_tokenizer_segmenter_state_finalize(
-      state.get(), remaining, output, &finalize_count));
-
-  // Verify segments were produced.
-  EXPECT_GT(count + finalize_count, 0u);
+  TestWithAllChunkSizes(segmenter.get(), IREE_SVL("Hello, world!"),
+                        {"Hello", ",", " ", "world", "!"},
+                        /*expect_pending_after_process=*/true);
 }
 
 //===----------------------------------------------------------------------===//
@@ -978,7 +925,7 @@ TEST_F(SequenceSegmenterTest, ManySegmentsWithLeadingWhitespace) {
 // No ASCII Whitespace (ALBERT-style post-normalization)
 // When normalizer replaces \s+ -> ▁, there is no ASCII whitespace left.
 // WhitespaceSplit produces one segment (the entire text), and Metaspace
-// must split it into individual words via finalize.
+// can still emit individual words before the input ends.
 //===----------------------------------------------------------------------===//
 
 TEST_F(SequenceSegmenterTest, NoAsciiWhitespace_MetaspaceSplitsAll) {

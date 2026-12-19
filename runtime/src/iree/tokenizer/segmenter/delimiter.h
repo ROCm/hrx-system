@@ -92,6 +92,19 @@ static inline iree_host_size_t iree_tokenizer_delimiter_consume(
   return consumed;
 }
 
+// A stalled matcher knows that bytes through |end| belong to its next
+// segment. Lend the prefix to the next child, retaining one byte so the
+// true boundary will still arrive as a nonempty segment. Scan positions
+// and the matcher's context stay relative to the original span.
+static inline iree_host_size_t iree_tokenizer_delimiter_take_prefix(
+    iree_tokenizer_delimiter_state_t* state, iree_host_size_t end) {
+  if (end <= state->committed_end) {
+    return 0;
+  }
+  state->committed_end = end - 1;
+  return iree_tokenizer_delimiter_consume(state);
+}
+
 // A batch may end between two segments from the same match. Committing
 // each slot separately makes revisiting that match idempotent.
 typedef struct iree_tokenizer_delimiter_emitter_t {

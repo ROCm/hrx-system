@@ -18,9 +18,10 @@ namespace iree::tokenizer::testing {
 // Compare every segment from a single complete span with the same span
 // streamed through a reused state. Input chunks can split a UTF-8 scalar.
 // Output batches can end between the gap and the delimiter that closed it.
-inline void FuzzDelimiter(iree_tokenizer_segmenter_t* segmenter,
-                          iree_string_view_t input, uint8_t schedule,
-                          bool preserves_input) {
+inline void FuzzDelimiter(
+    iree_tokenizer_segmenter_t* segmenter, iree_string_view_t input,
+    uint8_t schedule, bool preserves_input,
+    const std::vector<iree_tokenizer_segment_t>* composed = nullptr) {
   iree_allocator_t allocator = iree_allocator_system();
   void* storage = nullptr;
   IREE_CHECK_OK(iree_allocator_malloc(
@@ -39,6 +40,18 @@ inline void FuzzDelimiter(iree_tokenizer_segmenter_t* segmenter,
   if (expected_count > input.size ||
       iree_tokenizer_segmenter_state_has_pending(state)) {
     iree_abort();
+  }
+  // Sequence also has an independent oracle that runs each stage in full.
+  if (composed) {
+    if (composed->size() != expected_count) {
+      iree_abort();
+    }
+    for (size_t i = 0; i < expected_count; ++i) {
+      if ((*composed)[i].start != expected[i].start ||
+          (*composed)[i].end != expected[i].end) {
+        iree_abort();
+      }
+    }
   }
 
   iree_tokenizer_segment_t segments[4];
@@ -81,8 +94,12 @@ inline void FuzzDelimiter(iree_tokenizer_segmenter_t* segmenter,
     if (consumed > available - base) {
       iree_abort();
     }
-    check(count, consumed);
+    // Sequence can emit from a span still borrowed by one of its children.
+    check(count, composed ? available - base : consumed);
     base += consumed;
+    if (next < expected_count && expected[next].start < base) {
+      iree_abort();
+    }
   }
 
   const auto remaining =
