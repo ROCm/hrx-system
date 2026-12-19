@@ -13,6 +13,7 @@
 #include "iree/testing/gtest.h"
 #include "iree/testing/status_matchers.h"
 #include "loom/analysis/control_uniformity_test_util.h"
+#include "loom/analysis/kernel_synchronization_legality.h"
 #include "loom/format/text/parser.h"
 #include "loom/ir/context.h"
 #include "loom/ir/module.h"
@@ -288,12 +289,13 @@ func.def @direct(%condition: i1, %lhs: i32, %rhs: i32) {
       loom_value_fact_table_initialize(&fact_table, &analysis_arena_, 8));
   DefineArgumentScope(function, 0, LOOM_VALUE_FACT_UNIFORM_SCOPE_SUBGROUP);
   IREE_ASSERT_OK(ComputeFacts(&fact_table, module.get(), function));
-  loom_control_uniformity_info_t info;
-  loom_control_uniformity_info_initialize(module.get(), &fact_table,
-                                          &analysis_arena_, &info);
-  EXPECT_TRUE(ProveMutuallyExclusive(&info, uses, 0, 1,
+  loom_control_participation_t workgroup;
+  IREE_ASSERT_OK(loom_kernel_analyze_participation(
+      module.get(), function, &fact_table,
+      LOOM_VALUE_FACT_UNIFORM_SCOPE_WORKGROUP, &analysis_arena_, &workgroup));
+  EXPECT_TRUE(ProveMutuallyExclusive(&workgroup.enclosing, uses, 0, 1,
                                      LOOM_VALUE_FACT_UNIFORM_SCOPE_SUBGROUP));
-  EXPECT_FALSE(ProveMutuallyExclusive(&info, uses, 0, 1,
+  EXPECT_FALSE(ProveMutuallyExclusive(&workgroup.enclosing, uses, 0, 1,
                                       LOOM_VALUE_FACT_UNIFORM_SCOPE_WORKGROUP));
 
   // Entry is uniform even when the selector partitions that execution scope.
@@ -301,17 +303,76 @@ func.def @direct(%condition: i1, %lhs: i32, %rhs: i32) {
   loom_block_t* entry = loom_region_entry_block(body);
   loom_condition_assumption_t condition;
   for (size_t i = 0; i < uses.size(); ++i) {
-    ASSERT_TRUE(loom_control_uniformity_prove_single_entry(
-        &info, uses[i]->parent_block, LOOM_VALUE_FACT_UNIFORM_SCOPE_WORKGROUP,
-        &condition));
+    ASSERT_TRUE(loom_control_participation_prove_single_entry(
+        &workgroup, uses[i]->parent_block, &condition));
     EXPECT_EQ(condition.condition, loom_block_arg_id(entry, 0));
     EXPECT_EQ(condition.assumed_truth, i == 0);
   }
-  EXPECT_FALSE(loom_control_uniformity_prove_single_entry(
-      &info, entry, LOOM_VALUE_FACT_UNIFORM_SCOPE_WORKGROUP, &condition));
-  EXPECT_FALSE(loom_control_uniformity_prove_single_entry(
-      &info, loom_region_block(body, 3),
-      LOOM_VALUE_FACT_UNIFORM_SCOPE_WORKGROUP, &condition));
+  EXPECT_FALSE(loom_control_participation_prove_single_entry(&workgroup, entry,
+                                                             &condition));
+  EXPECT_FALSE(loom_control_participation_prove_single_entry(
+      &workgroup, loom_region_block(body, 3), &condition));
+}
+
+TEST_F(ControlUniformityTest, EarlierExitsAffectOnlyReachableContinuations) {
+  ModulePtr module = ParseModule(R"(
+func.def @exits(%subgroup: i1, %stop: i1, %repeat: i1, %lane: i1) {
+  test.use %lane : i1
+  func.exit %subgroup : i1 {
+    func.return
+  }
+  test.use %lane : i1
+  cfg.cond_br %stop, ^once, ^loop
+^once:
+  test.use %lane : i1
+  func.return
+^loop:
+  test.use %lane : i1
+  func.exit %lane : i1 {
+    func.return
+  }
+  cfg.cond_br %repeat, ^loop, ^done
+^done:
+  test.use %lane : i1
+  func.return
+}
+)");
+  IREE_ASSERT_OK(loom_module_compute_uses(module.get()));
+  loom_func_like_t function = FindFunction(module.get(), IREE_SV("exits"));
+  const auto uses = FindUses(function);
+  ASSERT_EQ(uses.size(), 5u);
+  DefineArgumentScope(function, 0, LOOM_VALUE_FACT_UNIFORM_SCOPE_SUBGROUP);
+  DefineArgumentScope(function, 1, LOOM_VALUE_FACT_UNIFORM_SCOPE_WORKGROUP);
+  DefineArgumentScope(function, 2, LOOM_VALUE_FACT_UNIFORM_SCOPE_WORKGROUP);
+  loom_value_fact_table_t facts;
+  IREE_ASSERT_OK(loom_value_fact_table_initialize(&facts, &analysis_arena_, 8));
+  IREE_ASSERT_OK(ComputeFacts(&facts, module.get(), function));
+  for (auto scope : {LOOM_VALUE_FACT_UNIFORM_SCOPE_SUBGROUP,
+                     LOOM_VALUE_FACT_UNIFORM_SCOPE_WORKGROUP}) {
+    const bool whole_subgroups =
+        scope == LOOM_VALUE_FACT_UNIFORM_SCOPE_SUBGROUP;
+    loom_control_participation_t participation;
+    IREE_ASSERT_OK(
+        loom_kernel_analyze_participation(module.get(), function, &facts, scope,
+                                          &analysis_arena_, &participation));
+    EXPECT_TRUE(loom_control_participation_is_full(&participation, uses[0]));
+    EXPECT_EQ(loom_control_participation_is_full(&participation, uses[1]),
+              whole_subgroups);
+    EXPECT_EQ(loom_control_participation_is_full(&participation, uses[2]),
+              whole_subgroups);
+    // The exit can precede the first operation on a later trip.
+    EXPECT_FALSE(loom_control_participation_is_full(&participation, uses[3]));
+    EXPECT_FALSE(loom_control_participation_is_full(&participation, uses[4]));
+
+    // The branch predicate alone describes its destination only if the
+    // incoming terminator still has all participants at this scope.
+    loom_condition_assumption_t condition;
+    EXPECT_EQ(loom_control_participation_prove_single_entry(
+                  &participation, uses[2]->parent_block, &condition),
+              whole_subgroups);
+    EXPECT_FALSE(loom_control_participation_prove_single_entry(
+        &participation, uses[4]->parent_block, &condition));
+  }
 }
 
 TEST_F(ControlUniformityTest, ProvesInheritedNestedAlternatives) {

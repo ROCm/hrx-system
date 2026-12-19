@@ -552,11 +552,8 @@ static bool loom_spirv_match_clustered_reduce_butterfly(
       !loom_spirv_has_complete_clusters(context, bundle, cluster_size)) {
     return false;
   }
-  loom_control_uniformity_info_t control_uniformity;
-  loom_control_uniformity_info_initialize(context->module, context->fact_table,
-                                          context->arena, &control_uniformity);
-  return loom_control_uniformity_prove_execution(
-      &control_uniformity, op, LOOM_VALUE_FACT_UNIFORM_SCOPE_SUBGROUP, NULL);
+  return loom_control_participation_is_full(context->subgroup_participation,
+                                            op);
 }
 
 static iree_status_t loom_spirv_legalize_clustered_reduce_butterfly(

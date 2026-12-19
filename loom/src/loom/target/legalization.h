@@ -170,6 +170,8 @@ typedef struct loom_target_legalization_context_t {
   loom_target_wide_division_strategy_t wide_division_strategy;
   // Source value facts visible to legalizers.
   const loom_value_fact_table_t* fact_table;
+  // Shared proof for rules that require a full set of subgroup lanes.
+  const struct loom_control_participation_t* subgroup_participation;
   // Analyzed view-region table visible to legalizers.
   const loom_view_region_table_t* view_regions;
   // Immutable-snapshot owner for legalizers requiring function analyses.

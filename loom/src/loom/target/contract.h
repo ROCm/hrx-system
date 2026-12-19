@@ -649,6 +649,8 @@ typedef struct loom_target_contract_query_environment_t {
   const loom_low_schedule_model_t* schedule_model;
   // Source value facts visible to the query.
   const loom_value_fact_table_t* fact_table;
+  // Subgroup participation at source operations, when supplied by the caller.
+  const struct loom_control_participation_t* subgroup_participation;
   // Shared reference/access scope valid for this immutable source snapshot.
   struct loom_storage_access_scope_t* storage_access;
   // Optional scoped vector lane projection used for candidate planning.

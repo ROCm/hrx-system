@@ -1241,13 +1241,9 @@ iree_status_t loom_amdgpu_low_legality_verify_kernel_subgroup_scan(
     return loom_amdgpu_low_legality_reject(
         context, op, IREE_SV("subgroup_scan.full_subgroup"));
   }
-  loom_control_uniformity_info_t control_uniformity;
-  loom_control_uniformity_info_initialize(
-      module, loom_target_low_legality_fact_table(context),
-      loom_target_low_legality_scratch_arena(context), &control_uniformity);
-  if (!loom_control_uniformity_prove_execution(
-          &control_uniformity, op, LOOM_VALUE_FACT_UNIFORM_SCOPE_SUBGROUP,
-          NULL)) {
+  if (!loom_control_participation_is_full(
+          loom_target_low_legality_environment(context)->subgroup_participation,
+          op)) {
     return loom_amdgpu_low_legality_reject(
         context, op, IREE_SV("subgroup_scan.full_participation"));
   }

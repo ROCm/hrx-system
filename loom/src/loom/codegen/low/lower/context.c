@@ -514,7 +514,8 @@ iree_status_t loom_low_lower_context_storage_interference(
     IREE_RETURN_IF_ERROR(loom_storage_interference_analyze_function(
         context->module, context->fact_table, &context->lowering->value_domain,
         context->source_function, context->storage_access,
-        &context->analysis_arena, &analysis->storage_interference));
+        analysis->subgroup_participation, &context->analysis_arena,
+        &analysis->storage_interference));
   }
   *out_interference = analysis->storage_interference;
   return iree_ok_status();

@@ -9,6 +9,7 @@
 #include <string.h>
 
 #include "loom/analysis/contract.h"
+#include "loom/analysis/kernel_synchronization_legality.h"
 #include "loom/codegen/low/lower/report.h"
 #include "loom/codegen/low/lower/source_query.h"
 #include "loom/codegen/low/lower/source_selection.h"
@@ -126,6 +127,8 @@ typedef struct loom_low_target_legalize_function_state_t {
   loom_target_low_legality_provider_list_t legality_provider_list;
   // Current legalization context passed to legalizer callbacks.
   loom_target_legalization_context_t legalization_context;
+  // Control sites shared by all arithmetic rewrites in a worklist.
+  loom_control_participation_t subgroup_participation;
   // Authored contract results retained by the current component packet plan.
   loom_vector_component_packet_query_cache_t packet_query_cache;
   // Packet-materialized value ranges awaiting the next component plan.
@@ -1702,6 +1705,17 @@ static iree_status_t loom_low_target_legalize_begin_iteration(
     }
   }
   state->pending_packet_plan_values.count = 0;
+  // Branch folding can move exits. Local expansions in the worklist preserve
+  // those control sites even when they invalidate view and operand facts.
+  state->legalization_context.subgroup_participation = NULL;
+  if (loom_region_has_convergent_effects(region)) {
+    IREE_RETURN_IF_ERROR(loom_kernel_analyze_participation(
+        driver->module, state->selection->func, driver->fact_table,
+        LOOM_VALUE_FACT_UNIFORM_SCOPE_SUBGROUP, state->query_scope_arena,
+        &state->subgroup_participation));
+    state->legalization_context.subgroup_participation =
+        &state->subgroup_participation;
+  }
   if (state->preflight.error_count != 0 ||
       state->legalization_context.vector_packet_policy == NULL ||
       state->legalization_context.policy ==
@@ -1763,6 +1777,12 @@ static iree_status_t loom_low_target_legalize_verify_final(
   loom_target_contract_query_environment_t environment = {0};
   IREE_RETURN_IF_ERROR(loom_low_lower_source_query_scope_environment_initialize(
       state->query_scope, &environment));
+  // Final verification may borrow freshly acquired facts. The last worklist
+  // preserved the control sites retained after branch folding.
+  if (state->legalization_context.subgroup_participation) {
+    state->subgroup_participation.enclosing.fact_table = fact_table;
+    environment.subgroup_participation = &state->subgroup_participation;
+  }
   loom_target_low_legality_result_t result = {0};
   const loom_target_low_legality_options_t legality_options = {
       .environment = &environment,

@@ -515,6 +515,7 @@ loom_cc_library(
     hdrs = ["stage_loop_carried_fragments.h"],
     deps = [
         "//loom/src/loom/analysis:control_uniformity",
+        "//loom/src/loom/analysis:kernel_synchronization_legality",
         "//loom/src/loom/codegen/low/pipeline:pass_environment",
         "//loom/src/loom/ir",
         "//loom/src/loom/ops:op_defs",

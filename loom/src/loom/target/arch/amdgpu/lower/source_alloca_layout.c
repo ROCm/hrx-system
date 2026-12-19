@@ -329,8 +329,9 @@ iree_status_t loom_amdgpu_source_alloca_layout_for_low_legality(
         loom_local_value_domain_is_acquired(value_domain)) {
       IREE_RETURN_IF_ERROR(loom_storage_interference_analyze_function(
           module, fact_table, value_domain, source_function,
-          loom_target_low_legality_storage_access(context), arena,
-          &interference));
+          loom_target_low_legality_storage_access(context),
+          loom_target_low_legality_environment(context)->subgroup_participation,
+          arena, &interference));
     }
     IREE_RETURN_IF_ERROR(loom_amdgpu_source_alloca_layout_initialize(
         module, fact_table, value_domain, arena, source_function, interference,

@@ -19,6 +19,7 @@ from loom.dsl import (
     INDEX,
     INTEGER,
     ISOLATED_FROM_ABOVE,
+    OBSERVABLE_EFFECT,
     PURE,
     SAFE_TO_SPECULATE,
     SYMBOL_DEFINE,
@@ -193,12 +194,19 @@ def test_region_execution_metadata(execution: RegionExecution | None, independen
         group=Dialect("test"),
         attrs=[AttrDef("target", ATTR_TYPE_SYMBOL, symbol_ref=SymbolReference("target", ["target"]))] if independent_target else [],
         regions=[RegionDef("body", execution=execution, execution_target="target" if independent_target else None)],
+        traits=[OBSERVABLE_EFFECT] if execution is RegionExecution.EXIT else [],
         format=[Region("body")],
     )
     expected = execution if execution is not None else RegionExecution.ONCE
     source = generate_tables_c("test", 0, [op])
     flags = "LOOM_REGION_ALLOWS_RETURN" if expected is RegionExecution.EXIT else "0"
     assert f"{{LOOM_OP_KIND_UNKNOWN, LOOM_OP_KIND_UNKNOWN, {flags}, {expected.c_name}, {int(independent_target)}}}" in source
+
+
+@pytest.mark.parametrize("region", [RegionDef("body", execution=RegionExecution.EXIT), RegionDef("body", allows_return=True)])
+def test_nonlocal_return_requires_observable_control(region: RegionDef) -> None:
+    with pytest.raises(ValueError, match="requires OBSERVABLE_EFFECT"):
+        Op("test.exit", group=Dialect("test"), regions=[region])
 
 
 def test_capturing_multiple_regions_requires_declared_control_flow() -> None:

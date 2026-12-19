@@ -24,6 +24,32 @@ CHECK-NOT: * = kernel.subgroup.scan<addi> *
 
 // ====
 
+// An earlier return can make a root-block scan sparse even with a full wave
+// at launch. Complete legalization must choose the active-lane algorithm.
+amdgpu.target<gfx11-generic> @target {subgroup_size = 32}
+
+kernel.def target(@target) @scan_after_partial_return() {
+  %c1 = index.constant 1 : index
+  %c32 = index.constant 32 : index
+  kernel.launch.config workgroups(%c1, %c1, %c1) workgroup_size(%c32, %c1, %c1) : index
+} launch(%value: i32) {
+  %lane = kernel.subgroup.lane.id : index
+  %c0 = index.constant 0 : index
+  %first = index.cmp eq, %lane, %c0 : index
+  func.exit %first : i1 {
+    kernel.return
+  }
+  %prefix = kernel.subgroup.scan<addi> %value {direction = forward, mode = inclusive} : i32
+  test.use %prefix : i32
+  kernel.return
+}
+
+// ----
+CHECK: * = kernel.subgroup.active.mask : i32
+CHECK-NOT: * = kernel.subgroup.scan<addi> *
+
+// ====
+
 amdgpu.target<gfx11-generic> @target {subgroup_size = 32}
 
 kernel.def target(@target) @uniform_scan_retains_native_contract() {

@@ -954,6 +954,38 @@ storage: accessed=yes single_instance=unproven
 
 // ====
 
+// A rendezvous after a partial return cannot prove that all
+// accesses in the current iteration finish before workgroup storage reuse.
+kernel.def @test() {
+  %unit = index.constant 1 : index
+  %threads = index.constant 32 : index
+  kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%threads, %unit, %unit) : index
+} launch() {
+  %value = scalar.constant 7 : i32
+  %origin = index.constant 0 : offset
+  %bytes = index.constant 128 : offset
+  %begin = index.constant 0 : index
+  %end = index.constant 8 : index
+  %step = index.constant 1 : index
+  %lane = kernel.workitem.id<x> : index
+  %leader = index.cmp eq, %lane, %begin : index
+  scf.for %iteration = [%begin to %end step %step] {
+    %storage = buffer.alloca<workgroup> align(4) %bytes : buffer
+    %slot = buffer.view %storage[%origin] : buffer -> view<32xi32>
+    view.store %value, %slot[%lane] : i32, view<32xi32>
+    func.exit %leader : i1 {
+      kernel.return
+    }
+    kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+  }
+  kernel.return
+}
+
+// ----
+storage: accessed=yes single_instance=unproven
+
+// ====
+
 // A view escaping the condition remains live across the enclosing rendezvous.
 kernel.def @test() {
   %unit = index.constant 1 : index

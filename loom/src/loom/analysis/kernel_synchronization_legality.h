@@ -15,6 +15,7 @@
 #define LOOM_ANALYSIS_KERNEL_SYNCHRONIZATION_LEGALITY_H_
 
 #include "iree/base/api.h"
+#include "loom/analysis/control_uniformity.h"
 #include "loom/analysis/movement.h"
 #include "loom/error/emitter.h"
 #include "loom/ir/ir.h"
@@ -32,7 +33,9 @@ typedef struct loom_kernel_synchronization_legality_options_t {
   // Active local value domain extended by analyses as values are discovered.
   loom_local_value_domain_t* value_domain;
   // Borrowed function-local value facts. The analysis only reads this table.
-  loom_value_fact_table_t* fact_table;
+  const loom_value_fact_table_t* fact_table;
+  // Optional subgroup participation proof for source-to-low selection.
+  loom_control_participation_t* subgroup_participation;
   // Structured diagnostic emitter for user legality failures.
   iree_diagnostic_emitter_t emitter;
   // Name of the phase reporting diagnostics, such as "source-low" or
@@ -101,6 +104,16 @@ typedef struct loom_kernel_synchronization_legality_result_t {
   // Number of kernel.async.wait ops checked.
   uint64_t waits_checked;
 } loom_kernel_synchronization_legality_result_t;
+
+// Projects participation before synchronization legality can be checked,
+// e.g. to choose between physical-lane and active-lane arithmetic. The
+// caller retains the function's control sites and populated facts through
+// the last query. Regions without observable control transfers need no walk.
+iree_status_t loom_kernel_analyze_participation(
+    const loom_module_t* module, loom_func_like_t function,
+    const loom_value_fact_table_t* fact_table,
+    loom_value_fact_uniform_scope_t scope, iree_arena_allocator_t* arena,
+    loom_control_participation_t* out_participation);
 
 // Verifies whole-function synchronization contracts after caller, placement,
 // and target facts are available. Source verification checks local operation
