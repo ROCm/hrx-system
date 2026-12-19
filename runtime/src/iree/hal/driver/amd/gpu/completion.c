@@ -58,7 +58,7 @@ void iree_hal_amd_gpu_completion_scope_unlock(
   iree_slim_mutex_unlock(&scope->completion->drain_mutex);
 }
 
-void iree_hal_amd_gpu_completion_scope_lock(
+static void iree_hal_amd_gpu_completion_scope_lock(
     iree_hal_amd_gpu_completion_scope_t* scope) {
   if (!scope->unlocked) {
     return;

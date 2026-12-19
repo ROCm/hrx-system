@@ -778,11 +778,7 @@ static bool iree_hal_amd_gpu_device_poll_shutdown(
   if (amdf_status_is_ok(wait_status) &&
       iree_hal_amd_gpu_device_is_closing(device) &&
       iree_hal_amd_gpu_device_is_idle(device)) {
-    if (device->feedback.context) {
-      // All producers have retired. An interrupted reservation cannot become
-      // ready now; consume the final prefix without waiting for it.
-      iree_hal_amd_gpu_feedback_drain(&device->feedback);
-    }
+    iree_hal_amd_gpu_completion_scope_unlock(scope);
     amdf_status_t status =
         iree_hal_amd_gpu_completion_request_stop(&device->completion);
     if (!amdf_status_is_ok(status)) {
@@ -841,6 +837,13 @@ static void iree_hal_amd_gpu_device_destroy(iree_hal_device_t* base) {
   // after its final retirement round; joining includes every callback tail.
   iree_thread_release(device->completion.thread);
   device->completion.thread = NULL;
+  if (device->feedback.context &&
+      amdf_status_is_ok(
+          iree_hal_amd_gpu_completion_query_status(&device->completion))) {
+    // Healthy shutdown joins the sole live consumer before the final drain.
+    // Native failure has its own terminal round and preserves its cause.
+    iree_hal_amd_gpu_feedback_drain(&device->feedback);
+  }
   // The terminal callback joins accepted CPU work even when native removal
   // fails. Join the remaining source-table readers before any retained-backing
   // return: application-owned callbacks and allocators outlive the device, not

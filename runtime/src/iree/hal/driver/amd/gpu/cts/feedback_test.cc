@@ -107,7 +107,7 @@ class GpuFeedbackTest
   NativeMemoryGate memory_gate_;
   // Real Loom artifact compiled for this native device family.
   iree_const_byte_span_t artifact_ = {};
-  // Public reports observed during serialized retirement.
+  // Public reports delivered before the corresponding queue completions.
   std::atomic<uint64_t> reports_ = 0;
   // Driver failures, including dropped or malformed packets.
   std::atomic<uint64_t> errors_ = 0;
@@ -139,8 +139,8 @@ TEST_P(GpuFeedbackTest, SharedChannelSurvivesConcurrentQueuesAndCircularReuse) {
       }
     }
     for (auto* semaphore : done_) {
-      // Both the ordinary observer and an active caller must consume reports
-      // before exposing completion, including the final early-release batch.
+      // Delivery must precede both blocking and active wait completion,
+      // including the final early-release batch.
       IREE_ASSERT_OK(iree_hal_semaphore_wait(
           semaphore, value, iree_infinite_timeout(),
           value & 1 ? IREE_ASYNC_WAIT_FLAG_ACTIVE : IREE_ASYNC_WAIT_FLAG_NONE));

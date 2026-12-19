@@ -336,11 +336,22 @@ layouts; requesting a runtime service does not instrument an ordinary HSACO.
 Loading an executable requiring an unprovisioned service fails explicitly.
 
 Reports reach the supplied `event_sink`, with executable and source-site identity
-retained through delivery. The default sink discards events; applications can
-select `iree_hal_device_event_sink_stderr()` or provide their own callback. The
-existing completion worker drains the shared channel. There is no additional
-feedback thread. Assertion reports preserve the existing diagnostic behavior;
-they do not automatically fail submissions.
+retained through delivery. The default sink discards events. Applications can
+select `iree_hal_device_event_sink_stderr()` or provide their own callback.
+Assertion reports do not automatically fail submissions.
+
+The completion worker and active waiters share one feedback source. It delivers
+reports in reservation order and lends each packet to the sink until the
+callback returns. Other callers can retire independent queues during delivery.
+The callback runs synchronously on the thread consuming the reports. It must
+return promptly and cannot reenter the originating device.
+
+An executable with an `iree_feedback_config` global can produce reports.
+Before publishing successful completion of such a dispatch or a recording
+containing one, the queue waits for the reports and drops visible at native
+completion. The channel is shared, so that prefix may include reports from
+other queues. Later reservations cannot extend the wait. Ordinary dispatches,
+copies, and barriers have no feedback dependency of their own.
 
 If a native wait fails, the completion worker delivers the contiguous reports
 already published in host memory before notifying the queues of the failure.

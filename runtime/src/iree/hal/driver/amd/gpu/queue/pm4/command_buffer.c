@@ -339,7 +339,9 @@ static iree_status_t iree_hal_amd_gpu_pm4_command_seal_resident(
     iree_hal_amd_gpu_recording_deinitialize(&buffer->recording.storage);
     memcpy(buffer->packet_fixups, packet_fixups,
            program->fixup_count * sizeof(*packet_fixups));
-    buffer->program->fixup_word_count = (uint16_t)fixup_word_count;
+    static_assert(IREE_HAL_AMD_GPU_PM4_PACKET_FIXUP_WORD_CAPACITY <= UINT8_MAX,
+                  "bounded fixup word count fits its program field");
+    buffer->program->fixup_word_count = (uint8_t)fixup_word_count;
   }
   IREE_TRACE_ZONE_END(z0);
   return status;
@@ -1331,6 +1333,9 @@ static iree_status_t iree_hal_amd_gpu_pm4_command_dispatch(
   if (flags & IREE_HAL_DISPATCH_FLAG_COOPERATIVE) {
     buffer->pending_barrier.execution |=
         IREE_HAL_AMD_GPU_PM4_BARRIER_EXECUTION_COMPUTE;
+  }
+  if (IREE_UNLIKELY(function->launch.uses_feedback)) {
+    buffer->program->uses_feedback = true;
   }
   ++buffer->program->dispatch_count;
   ++buffer->program->operation_count;

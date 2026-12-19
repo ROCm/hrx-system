@@ -546,6 +546,53 @@ TEST_F(Pm4LifecycleTest, PublicationFailureRetiresWithoutSignalingSuccess) {
   iree_hal_semaphore_release(rejected_signal);
 }
 
+TEST_F(Pm4LifecycleTest, OrdinaryDispatchDoesNotJoinPeerReports) {
+  Capture();
+  EnableNativeCompletion();
+  feedback_.context = &context_;
+  feedback_.control = &feedback_control_;
+  feedback_control_.dropped_packet_count = 1;
+  queue_.options.feedback = &feedback_;
+  native_access_ended_ = true;
+  CompletePiece(0);
+  EXPECT_TRUE(Poll());
+  EXPECT_EQ(diagnostics_, 0u);
+  EXPECT_EQ(destroyed_, 6u);
+  ExpectFrontier(1, true);
+  uint64_t value = 0;
+  IREE_EXPECT_OK(iree_hal_semaphore_query(semaphore_, &value));
+  EXPECT_EQ(value, 1u);
+}
+
+TEST_F(Pm4LifecycleTest, ReportingDispatchJoinsDeliveryWithoutPollingNative) {
+  function_.launch.uses_feedback = true;
+  Capture();
+  EnableNativeCompletion();
+  feedback_.context = &context_;
+  feedback_.control = &feedback_control_;
+  feedback_control_.dropped_packet_count = 1;
+  queue_.options.feedback = &feedback_;
+  native_access_ended_ = true;
+  CompletePiece(0);
+  iree_hal_amd_gpu_completion_wait_t wait = {};
+  EXPECT_FALSE(Poll(&wait));
+  EXPECT_EQ(wait.address, nullptr);
+  EXPECT_EQ(diagnostics_, 0u);
+  EXPECT_EQ(destroyed_, 0u);
+  ExpectPending();
+  ExpectFrontier(1, false);
+
+  iree_hal_amd_gpu_feedback_drain(&feedback_);
+  EXPECT_EQ(diagnostics_, 1u);
+  ++feedback_control_.dropped_packet_count;
+  EXPECT_TRUE(Poll());
+  EXPECT_EQ(destroyed_, 6u);
+  ExpectFrontier(1, true);
+  uint64_t value = 0;
+  IREE_EXPECT_OK(iree_hal_semaphore_query(semaphore_, &value));
+  EXPECT_EQ(value, 1u);
+}
+
 TEST_F(Pm4LifecycleTest, ShaderFailureWaitsForIssuedCompletion) {
   EnableNativeCompletion();
   iree_hal_amd_gpu_completion_wait_t idle = {};

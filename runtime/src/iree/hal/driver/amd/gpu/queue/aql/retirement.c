@@ -22,7 +22,7 @@ static void iree_hal_amd_gpu_aql_complete_download(void* user_data) {
 // already passed ordinary native and dependency readiness checks.
 static uint64_t iree_hal_amd_gpu_aql_retire_run(
     iree_hal_amd_gpu_aql_queue_t* queue, uint64_t position, uint64_t limit,
-    iree_hal_amd_gpu_completion_scope_t* scope) {
+    bool reports_covered, iree_hal_amd_gpu_completion_scope_t* scope) {
   const uint64_t mask = queue->options.retirement_capacity - 1;
   iree_hal_amd_gpu_aql_retirement_t* first = &queue->issued[position & mask];
   iree_hal_amd_gpu_aql_submission_t* first_submission = first->submission;
@@ -45,6 +45,12 @@ static uint64_t iree_hal_amd_gpu_aql_retire_run(
         submission->signals.payload_values[0] < value ||
         iree_atomic_load(&submission->failure_status,
                          iree_memory_order_relaxed)) {
+      break;
+    }
+    // A checkpoint after this physical signal covers the entire run. If
+    // the first dispatch bypassed feedback, retire only the ordinary prefix.
+    if (!reports_covered && submission->dispatch.function &&
+        submission->dispatch.function->uses_feedback) {
       break;
     }
     bool ready = true;
@@ -192,18 +198,29 @@ bool iree_hal_amd_gpu_aql_retirement_poll(
     if (!iree_hal_amd_gpu_aql_submission_retirement_ready(submission, &code)) {
       break;
     }
+    bool reports_covered = true;
     if (queue->options.feedback) {
-      // Native completion makes this work's reports observable before its
-      // public completion can wake a host consumer.
-      iree_hal_amd_gpu_completion_scope_lock(scope);
-      iree_hal_amd_gpu_feedback_drain(queue->options.feedback);
+      reports_covered =
+          action->terminal &&
+          ((submission->entry.kind == IREE_HAL_AMD_GPU_AQL_ENTRY_SUBMISSION &&
+            submission->dispatch.function &&
+            submission->dispatch.function->uses_feedback) ||
+           (submission->entry.kind == IREE_HAL_AMD_GPU_AQL_ENTRY_EXECUTE &&
+            submission->execute.program->uses_feedback));
+      if (reports_covered &&
+          !iree_hal_amd_gpu_feedback_retirement_ready(
+              queue->options.feedback, &queue->completed.feedback)) {
+        // The native signal has fired. Delivery progress on the feedback
+        // source resumes this FIFO without polling the completed signal.
+        break;
+      }
       if (code == IREE_STATUS_OK) {
         code = iree_hal_amd_gpu_feedback_failure(queue->options.feedback);
       }
     }
     if (code == IREE_STATUS_OK) {
-      const uint64_t end =
-          iree_hal_amd_gpu_aql_retire_run(queue, position, limit, scope);
+      const uint64_t end = iree_hal_amd_gpu_aql_retire_run(
+          queue, position, limit, reports_covered, scope);
       if (end != position) {
         position = end - 1;
         continue;

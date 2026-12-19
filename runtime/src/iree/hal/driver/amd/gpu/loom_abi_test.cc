@@ -123,7 +123,6 @@ class AmdgpuReportAbiTest : public ::testing::Test {
   }
 
   void TearDown() override {
-    iree_status_free(feedback_.failure);
     iree_hal_amd_gpu_source_context_registry_deinitialize(&feedback_.sources);
   }
 
@@ -184,7 +183,9 @@ class AmdgpuReportAbiTest : public ::testing::Test {
         packet_ + LOOM_AMDGPU_FEEDBACK_PACKET_STATE_OFFSET,
         LOOM_AMDGPU_FEEDBACK_PACKET_STATE_READY);
     iree_hal_amd_gpu_feedback_drain(&feedback_);
-    IREE_ASSERT_OK(iree_status_clone(feedback_.failure));
+    ASSERT_EQ(
+        iree_atomic_load(&feedback_.channel_failure, iree_memory_order_relaxed),
+        IREE_STATUS_OK);
     ASSERT_EQ(event_count_, 1u);
     EXPECT_EQ(event_type_, expected_type);
     EXPECT_EQ(control_.read_tail, control_.reservation_head);

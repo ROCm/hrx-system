@@ -100,6 +100,8 @@ typedef struct iree_hal_amd_gpu_aql_command_program_t {
   iree_hal_queue_feature_flags_t required_features;
   // Native IBs need 48-bit addresses and system publication of GPU fixups.
   bool has_control;
+  // At least one recorded dispatch can produce shader reports.
+  bool uses_feedback;
   // Optional CPU-owned native template, owned instead of resident storage.
   iree_hal_amd_gpu_aql_host_template_t* host_template;
   // Immutable device-local arguments retained through every native reader.
