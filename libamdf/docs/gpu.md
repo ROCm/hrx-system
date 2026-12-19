@@ -49,7 +49,7 @@ engine and storage requirements are satisfied:
 | --- | --- | --- | --- |
 | Linux KFD, GFX9 CDNA | USER | Unavailable. | USER |
 | Linux KFD, GFX11 and GFX12 | USER | USER | USER |
-| Windows WDDM and Linux DXG | Unavailable. | KERNEL on hardware-scheduled COMPUTE0. | KERNEL on admitted SDMA engines. |
+| Windows WDDM and Linux DXG | Unavailable. | KERNEL on COMPUTE0 with hardware or software scheduling. | KERNEL on admitted SDMA engines. |
 
 Family discovery is the admission contract. SDMA packet features follow the
 native SDMA engine independently of compute architecture. DXG engines
@@ -87,7 +87,9 @@ scheduler identifier to each node. The identifiers relevant to libamdf are:
 | 6 | COMPUTE1 | Native-AQL placement; never a PM4 substitute. |
 | 7 | SDMA1 | Second eligible SDMA KERNEL engine. |
 
-PM4 admission requires scheduler 5 to be present and hardware scheduled. Some
+PM4 requires scheduler 5 (COMPUTE0) and uses hardware scheduling when the
+driver advertises it for that node. Otherwise PM4 uses a software-scheduled
+context without queue-ordered virtual memory updates. Some
 drivers also advertise native AQL and prefer COMPUTE1 for that mechanism. This
 does not redirect immutable PM4 streams: the KMD accepts their PM4 packets on
 COMPUTE0. Native AQL remains a separate driver fact used when describing native

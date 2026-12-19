@@ -379,7 +379,7 @@ TEST(PrivateRecordsTest, InitializesHardwareAndSoftwareSubmissionsExactly) {
   }
 }
 
-TEST(PrivateRecordsTest, RequiresHardwareScheduledCompute0ForPm4Profile) {
+TEST(PrivateRecordsTest, UsesCompute0SchedulingModeForPm4Profile) {
   struct TestCase {
     const char* name;
     std::array<amdf_dxg_private_scheduler_id_t, 2> scheduler_ids;
@@ -396,7 +396,7 @@ TEST(PrivateRecordsTest, RequiresHardwareScheduledCompute0ForPm4Profile) {
        {AMDF_DXG_PRIVATE_SCHEDULER_ID_COMPUTE0,
         AMDF_DXG_PRIVATE_SCHEDULER_ID_COMPUTE1},
        UINT64_C(1) << 1,
-       false},
+       true},
       {"compute0_absent",
        {AMDF_DXG_PRIVATE_SCHEDULER_ID_COMPUTE1, UINT8_MAX},
        UINT64_C(1) << 0,
@@ -404,7 +404,7 @@ TEST(PrivateRecordsTest, RequiresHardwareScheduledCompute0ForPm4Profile) {
       {"compute0_software_scheduled",
        {AMDF_DXG_PRIVATE_SCHEDULER_ID_COMPUTE0, UINT8_MAX},
        0,
-       false},
+       true},
   };
   for (const TestCase& test_case : test_cases) {
     SCOPED_TRACE(test_case.name);
@@ -424,7 +424,8 @@ TEST(PrivateRecordsTest, RequiresHardwareScheduledCompute0ForPm4Profile) {
       EXPECT_EQ(pm4_profile.scheduler_id,
                 AMDF_DXG_PRIVATE_SCHEDULER_ID_COMPUTE0);
       EXPECT_EQ(pm4_profile.node_ordinal, 0u);
-      EXPECT_TRUE(pm4_profile.uses_hardware_scheduling);
+      EXPECT_EQ(pm4_profile.uses_hardware_scheduling != 0,
+                (test_case.hardware_scheduling_node_mask & 1u) != 0);
     }
   }
 }
@@ -760,7 +761,7 @@ TEST(PrivateRecordsTest, RawSchedulerRecordsPreserveUnsupportedProfiles) {
        UINT64_C(1) << 2,
        4096,
        true,
-       false,
+       true,
        false,
        false},
       {"compute0_absent",
@@ -782,7 +783,7 @@ TEST(PrivateRecordsTest, RawSchedulerRecordsPreserveUnsupportedProfiles) {
        (UINT64_C(1) << 1) | (UINT64_C(1) << 2),
        0,
        false,
-       false,
+       true,
        true,
        false},
       {"persistent_user_sdma_without_hws",

@@ -84,6 +84,8 @@ void PopulateGpuProperties(const amdf_dxg_provider_gpu_adapter_t& adapter,
       .xcc_count = info.xcc_count,
       .shader_engine_count = info.shader_engine_count,
       .supports_pm4_kernel_queue = adapter.pm4_queue_profile.is_supported,
+      .supports_pm4_hardware_queue =
+          adapter.pm4_queue_profile.uses_hardware_scheduling,
       .supports_sdma_kernel_queue = adapter.sdma_queue_profile.is_supported,
       .is_discrete = info.is_discrete,
       .supports_sdma_hardware_queue =

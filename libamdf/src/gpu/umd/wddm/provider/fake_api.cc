@@ -59,6 +59,7 @@ amdf_dxg_provider_result_t GpuAdapterOpen(
   properties.xcc_count = 1;
   properties.shader_engine_count = 2;
   properties.supports_pm4_kernel_queue = 1;
+  properties.supports_pm4_hardware_queue = 1;
   properties.supports_sdma_kernel_queue = 1;
   properties.is_discrete = state.is_discrete;
   ++state.adapter_open_success_count;
