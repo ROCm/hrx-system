@@ -4,6 +4,8 @@
 // A third worker gathers its input by byte offset. In one AIE4 column,
 // preloading a panel frees a sender for the short gather. The long gather
 // needs a descriptor pool to itself, even with a sender available.
+// All three outputs fill adjacent pairs of columns. Each writer finishes
+// the first column of its pair before starting the second.
 config.def @segments = 4 : index
 
 config.def @panel_words = 4 : index
@@ -129,8 +131,13 @@ pipeline.def @differences(%worker: index) run(%input: buffer, %output: buffer, %
   }
   pipeline.strand workers([1, %row], [1, 1], [1, 1]) {
     %word = index.constant 4 : index
+    %rows = index.constant 24 : index
+    %pitch = index.constant 6 : index
     scf.for %i = [%c0 to %count step %c1] {
-      %position = index.madd %worker, %count, %i : index
+      %line = index.rem %i, %rows : index
+      %pass = index.div %i, %rows : index
+      %column = index.madd %worker, %c2, %pass : index
+      %position = index.madd %line, %pitch, %column : index
       %address = index.mul %position, %word : index
       %offset = index.cast %address : index to offset
       %destination = buffer.view %output[%offset] : buffer -> view<1xi32>
@@ -164,7 +171,7 @@ pipeline.def<kernel> public retain @compare_windows() run(%source: buffer, %dest
 func.def @reference(%source: buffer, %destination: buffer, %starts: buffer) {
   %origin = index.constant 0 : offset
   %input = buffer.view %source[%origin] : buffer -> view<3x2x3x8xi32>
-  %output = buffer.view %destination[%origin] : buffer -> view<3x2x3x8xi32>
+  %output = buffer.view %destination[%origin] : buffer -> view<3x8x3x2xi32>
   %c0 = index.constant 0 : index
   %c1 = index.constant 1 : index
   %c2 = index.constant 2 : index
@@ -185,7 +192,7 @@ func.def @reference(%source: buffer, %destination: buffer, %starts: buffer) {
           %adjacent = view.load %input[%next, %pass, %w, %i] : view<3x2x3x8xi32> -> i32
           %y = scf.select %repeat, %repeated, %adjacent : i32
           %delta = scalar.subi %x, %y : i32
-          view.store %delta, %output[%worker, %pass, %w, %i] : i32, view<3x2x3x8xi32>
+          view.store %delta, %output[%w, %i, %worker, %pass] : i32, view<3x8x3x2xi32>
         }
       }
     }
@@ -195,7 +202,8 @@ func.def @reference(%source: buffer, %destination: buffer, %starts: buffer) {
   %length = index.div %records, %segments : index
   %offsets = buffer.view %starts[%origin] : buffer -> view<16xi32>
   %values = buffer.view %source[%origin] : buffer -> view<3x48xi32>
-  %gathered = buffer.view %destination[%origin] : buffer -> view<3x48xi32>
+  %gathered = buffer.view %destination[%origin] : buffer -> view<24x3x2xi32>
+  %rows = index.constant 24 : index
   %bias = scalar.constant 1 : i32
   scf.for %record = [%c0 to %records step %c1] {
     %segment = index.div %record, %length : index
@@ -207,7 +215,9 @@ func.def @reference(%source: buffer, %destination: buffer, %starts: buffer) {
     %start = index.add %base, %inner : index
     %value = view.load %values[2, %start] : view<3x48xi32> -> i32
     %adjusted = scalar.subi %value, %bias : i32
-    view.store %adjusted, %gathered[2, %record] : i32, view<3x48xi32>
+    %row = index.rem %record, %rows : index
+    %pass = index.div %record, %rows : index
+    view.store %adjusted, %gathered[%row, 2, %pass] : i32, view<24x3x2xi32>
   }
   func.return
 }
@@ -216,11 +226,11 @@ check.scenario @revisit_windows {
   check.trial[3](%trial: index, %entropy: check.entropy) {
     %seed = check.entropy.read %entropy[%trial] : check.entropy -> i64
     %input = check.generate.random.uniform seed(%seed) range(-65536 to 65536) : tensor<3x2x3x8xi32>
-    %output = check.generate.fill value(-1928317) : tensor<3x2x3x8xi32>
+    %output = check.generate.fill value(-1928317) : tensor<3x8x3x2xi32>
     %starts = check.generate.iota offset(60) step(-4) : tensor<16xi32>
-    check.compare<@compare_windows, @reference>(%input, %output, %starts) : (tensor<3x2x3x8xi32>, tensor<3x2x3x8xi32>, tensor<16xi32>) -> () {
+    check.compare<@compare_windows, @reference>(%input, %output, %starts) : (tensor<3x2x3x8xi32>, tensor<3x8x3x2xi32>, tensor<16xi32>) -> () {
       check.expect.bitwise actual(%input) expected(%input) : tensor<3x2x3x8xi32>
-      check.expect.bitwise actual(%output) expected(%output) : tensor<3x2x3x8xi32>
+      check.expect.bitwise actual(%output) expected(%output) : tensor<3x8x3x2xi32>
       check.expect.bitwise actual(%starts) expected(%starts) : tensor<16xi32>
     }
   }
