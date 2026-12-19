@@ -448,6 +448,8 @@ typedef struct loom_runtime_residency_snapshot_t {
   } admission;
   // Parameter-only virtual accounting, available only with elastic backing.
   loom_runtime_storage_usage_t memory;
+  // Fixed device-visible host parameter bytes held until unregistration.
+  uint64_t host_bytes;
   // Cumulative activation and preparation work, independent of current backing.
   loom_runtime_parameter_activity_t activity;
 } loom_runtime_residency_snapshot_t;

@@ -1892,10 +1892,9 @@ TEST_P(RejectedPreparationWeightsTest,
   IREE_ASSERT_OK(Compile(0, "target"));
   const auto root = Root(0, 0, 0);
   IREE_ASSERT_OK(loom_runtime_weights_allocate(
-      device_, transfer_, &rejected_dispatch_,
-      loom_runtime_pool_fixed_source(storage_owner_), nullptr, pool_, geometry,
-      arena_, loom_runtime_pool_workspace(storage_owner_), 0, 1, &root,
-      host_allocator_, &plans_[0]));
+      device_, transfer_, &rejected_dispatch_, DevicePlacement(), nullptr,
+      loom_runtime_pool_workspace(storage_owner_), 0, 1, &root, host_allocator_,
+      &plans_[0]));
   IREE_ASSERT_OK(Prepare(plans_[0], {path_.path()}));
   const auto original = iree_hal_buffer_virtual_view(buffers_[0][0]);
   IREE_ASSERT_OK(loom_runtime_weights_activate(plans_[0]));

@@ -90,6 +90,7 @@ static iree_status_t loom_serve_text_prepare(
     status = loom_runtime_preparation_evaluate(
         source->environment, module, &options->sources, IREE_SV("prepare"),
         LOOM_RUNTIME_PREPARATION_FLAG_PARAMETERS |
+            LOOM_RUNTIME_PREPARATION_FLAG_HOST_PARAMETERS |
             LOOM_RUNTIME_PREPARATION_FLAG_STORAGE,
         iree_vm_variant_span_from_ptr(arguments, argument_count),
         iree_vm_variant_span_from_array(results),

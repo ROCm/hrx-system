@@ -21,6 +21,18 @@ extern "C" {
 // exclusive source preparation of individual plans on the shared cold worker.
 typedef struct loom_runtime_parameter_bank_t loom_runtime_parameter_bank_t;
 
+// Resolves one domain in device-visible host storage or the model's device
+// pool. Only elastic device domains can use an arena. Fixed roots join
+// |batches| for admission with model storage. The caller owns the plan and
+// populated slots even on partial failure (see loom_runtime_weights_allocate).
+iree_status_t loom_runtime_parameter_allocate_roots(
+    loom_runtime_device_t* device, loom_runtime_pool_t* pool, bool host_local,
+    loom_runtime_memory_arena_t* arena,
+    const loom_runtime_native_batch_t** batches,
+    iree_host_size_t shared_root_count, iree_host_size_t root_count,
+    const loom_runtime_weight_root_t* roots, iree_allocator_t host_allocator,
+    loom_runtime_weights_t** out_weights);
+
 // Resolves all roots from a checked command layout and adds fixed bindings
 // to |batches| for joint admission before recording. Parameter-free programs,
 // including NULL, return a NULL bank. Reflection is borrowed only during this

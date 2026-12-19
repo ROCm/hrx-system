@@ -36,6 +36,20 @@ typedef struct loom_runtime_weight_root_t {
 typedef struct loom_runtime_weights_t loom_runtime_weights_t;
 typedef struct loom_runtime_native_batch_t loom_runtime_native_batch_t;
 
+// Backing selected by the owner for one immutable checkpoint domain.
+typedef struct loom_runtime_weight_placement_t {
+  // Dispatch and transfer source used for joint admission without a pool.
+  const loom_runtime_allocation_source_t* fixed;
+  // True for an explicitly host-resident fixed domain, including on UMA.
+  bool host_local;
+  // Elastic device pool, or NULL for fixed placement.
+  loom_runtime_memory_pool_t* pool;
+  // Replacement geometry for independent elastic roots.
+  loom_runtime_memory_geometry_t geometry;
+  // Optional shared reservation owned by the elastic pool.
+  loom_runtime_memory_arena_t* arena;
+} loom_runtime_weight_placement_t;
+
 // Resolves final weight roots on the serialized pool owner, without waiting,
 // indexing files, or compiling source. The first shared_root_count roots have
 // identical parameter placement and share one retained view. Zero shared roots
@@ -51,14 +65,12 @@ typedef struct loom_runtime_native_batch_t loom_runtime_native_batch_t;
 // roots in separate calls, then records with both populated slots. The same
 // tensor name in distinct checkpoint domains does not imply shared storage.
 //
-// An elastic |pool| publishes stable virtual addresses immediately, using
-// |geometry| for replacement. Physical backing stays lazy. Both |fixed| and
-// |batches| may be NULL.
+// Elastic placement publishes stable virtual addresses immediately. Physical
+// backing stays lazy. Both the fixed source and |batches| may be NULL.
 //
-// Without |pool|, the plan prepends its unique roots to |batches| for joint
-// acquisition on |fixed|. Slots remain empty until publication. The source
-// supports dispatch and transfer and outlives all roots. Fixed storage stays
-// backed until retirement.
+// Fixed placement prepends unique roots to |batches| for joint acquisition.
+// Slots remain empty until publication. The source outlives all roots. Fixed
+// storage stays backed until retirement.
 //
 // Reflection is borrowed only during this call. Output slots and plans stay
 // live until acquisition finishes. Source preparation needs no backing. Both
@@ -77,13 +89,14 @@ typedef struct loom_runtime_native_batch_t loom_runtime_native_batch_t;
 // destroying this plan.
 iree_status_t loom_runtime_weights_allocate(
     iree_hal_device_t* device, iree_hal_queue_t* transfer,
-    iree_hal_queue_t* dispatch, const loom_runtime_allocation_source_t* fixed,
+    iree_hal_queue_t* dispatch, loom_runtime_weight_placement_t placement,
     const loom_runtime_native_batch_t** batches,
-    loom_runtime_memory_pool_t* pool, loom_runtime_memory_geometry_t geometry,
-    loom_runtime_memory_arena_t* arena, loom_runtime_workspace_t* workspace,
-    iree_host_size_t shared_root_count, iree_host_size_t root_count,
-    const loom_runtime_weight_root_t* roots, iree_allocator_t host_allocator,
-    loom_runtime_weights_t** out_weights);
+    loom_runtime_workspace_t* workspace, iree_host_size_t shared_root_count,
+    iree_host_size_t root_count, const loom_runtime_weight_root_t* roots,
+    iree_allocator_t host_allocator, loom_runtime_weights_t** out_weights);
+
+// Distinct requested host root bytes, excluding aliases and native padding.
+uint64_t loom_runtime_weights_host_bytes(const loom_runtime_weights_t* weights);
 
 // Folds the missing backing of unique roots, excluding accepted commitments.
 // Shared root bindings contribute once; fixed backing has no elastic demand.
@@ -174,7 +187,8 @@ iree_hal_pool_reservation_request_t loom_runtime_weights_activation_workspace(
     const loom_runtime_weights_t* weights);
 
 // Priced reservation for a cold activation or the most recently collected
-// live staging allocation. Does not query device readiness.
+// live staging allocation. Activated host roots need no staging on reload.
+// Does not query device readiness.
 uint64_t loom_runtime_weights_staging_bytes(
     const loom_runtime_weights_t* weights, bool cold);
 
@@ -225,7 +239,8 @@ iree_status_t loom_runtime_weights_await(loom_runtime_weights_t* weights);
 // the pool owner receives native completion. Repeated calls advance this
 // release without resubmitting accepted work. Retained mutable state is
 // independent. Reactivation requires terminal completion. Retirement joins
-// pending release.
+// pending release. Fixed host domains retire their loading work and preserve
+// both backing and readiness across device eviction.
 iree_status_t loom_runtime_weights_deactivate(loom_runtime_weights_t* weights,
                                               bool* out_complete);
 

@@ -133,6 +133,7 @@ configuration and checkpoint domains. Shared preparation capabilities include:
 | `source_append(source, directory, path)` | Append a shard to that checkpoint's ordered index. |
 | `source_scope(scope)` | Select a model card's named, typed parameter files as one shared checkpoint source. |
 | `parameter(stage, binding, input, source, policy)` | Bind a checkpoint to one policy-local input of a reflected fixed parameter binding. |
+| `host_parameter(stage, binding, input, source, policy)` | Prepare the binding in device-visible host RAM in text, speech, or recognition programs. |
 
 A split checkpoint uses `source` for its first file and `source_append` for
 each additional shard. The files populate one index in declaration order.
@@ -148,9 +149,24 @@ before its parameter placement or activation.
 Each fixed binding declares its policy inputs once, densely from zero. A policy
 can combine independent checkpoints containing the same keys: its `weights`
 imports use those local input ordinals, not model-wide source ordinals. Stages
-naming the same ordered file lists and policy share a resident domain. The
-loader accepts explicit GGUF, safetensors, and other supported parameter files
-without inferring filenames.
+naming the same ordered file lists, policy, and placement share a resident
+domain. The loader accepts explicit GGUF, safetensors, and other supported
+parameter files without inferring filenames.
+
+For example, a mixture-of-experts model can bind dense weights with
+`prepare.parameter` and a separate expert table with `prepare.host_parameter`.
+Both use the same weight policies and command views. All inputs of a binding
+must use the same placement. The model controls which experts to read and
+whether to cache them on the device. On discrete GPUs these reads can cross
+PCIe. On unified memory both placements draw on the same RAM.
+
+The loader checks fixed roots and model storage together before acquiring
+backing. Host parameters share the cached host allocation source used by
+`prepare.host_storage`. Loading fails if the device cannot access that memory.
+Once activated, host parameters stay ready through device weight eviction
+until model retirement. When present, `host_bytes` in the model's parameter
+status counts the requested extents of distinct host roots, excluding aliases
+and native allocation padding. It is separate from elastic device usage.
 
 Weight policies can combine checkpoint ranges with values computed during
 preparation. The import

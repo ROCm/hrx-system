@@ -42,11 +42,12 @@ typedef struct loom_runtime_preparation_parameter_t {
   // An arena binding has no sources or policy; selected banks name that same
   // arena and carry their own complete sources and policy.
   uint32_t arena;
+  // Fixed, device-addressable host backing for this immutable domain.
+  bool host_local;
 } loom_runtime_preparation_parameter_t;
 
-// Compares checkpoint domains by their ordered source file lists and
-// preparation policy. Binding ordinals are local to each command and do not
-// affect domain identity.
+// Compares ordered source file lists, preparation policy, and backing.
+// Binding ordinals are local to each command and do not affect domain identity.
 bool loom_runtime_preparation_parameter_equal(
     const loom_runtime_preparation_parameter_t* lhs,
     const loom_runtime_preparation_parameter_t* rhs);
@@ -162,6 +163,8 @@ enum loom_runtime_preparation_flag_bits_e {
   LOOM_RUNTIME_PREPARATION_FLAG_FEEDBACK = 1u << 4,
   // Allows retained request ranges when the service owns range admission.
   LOOM_RUNTIME_PREPARATION_FLAG_REQUEST_STORAGE = 1u << 5,
+  // Allows bindings prepared in dispatch-visible host storage.
+  LOOM_RUNTIME_PREPARATION_FLAG_HOST_PARAMETERS = 1u << 6,
 };
 typedef uint32_t loom_runtime_preparation_flags_t;
 
@@ -201,6 +204,8 @@ void loom_runtime_preparation_module_recycle(
 //   source_append(i32 source, buffer directory, buffer path)
 //   source_scope(buffer scope) -> i32 source
 //   parameter(i32 stage, i32 binding, i32 input, i32 source, buffer policy)
+//   host_parameter(i32 stage, i32 binding, i32 input, i32 source,
+//                  buffer policy)
 //   parameter_arena(i64 capacity_bytes) -> i32 arena
 //   parameter_bank(i32 stage, i32 binding, i32 arena, buffer sources,
 //                  buffer policy) -> i32 bank
