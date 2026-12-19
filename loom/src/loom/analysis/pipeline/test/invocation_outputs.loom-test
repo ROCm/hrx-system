@@ -15,7 +15,7 @@ func.def @observe() {
 
 func.def @produce(%records: channel<tile<4xi32>>) {
   %writer, %target = channel.reserve %records : channel<tile<4xi32>> -> (write<tile<4xi32>>, view<4xi32>)
-  %v = scalar.constant 1 : i32
+  %v = scalar.constant 16 : i32
   %data = vector.splat %v : vector<4xi32>
   vector.store %data, %target[0] : vector<4xi32>, view<4xi32>
   channel.publish %writer : write<tile<4xi32>>
@@ -92,6 +92,47 @@ pipeline.def @overlap() run(%pool: pool, %output: buffer) {
   }
 }
 
+func.def @write_selected(%offsets: channel<tile<4xi32>>, %records: channel<tile<4xi32>>, %output: buffer) {
+  %sel, %item = channel.acquire %offsets : channel<tile<4xi32>> -> (read<tile<4xi32>>, view<4xi32>)
+  %byte = view.load %item[0] : view<4xi32> -> i32
+  %bounded = scalar.assume %byte [range(%byte, 0, 16)] : i32
+  %delta = index.cast %bounded : i32 to offset
+  %base = index.constant 64 : offset
+  %address = index.add %base, %delta : offset
+  %read, %record = channel.acquire %records : channel<tile<4xi32>> -> (read<tile<4xi32>>, view<4xi32>)
+  %destination = buffer.view %output[%address] : buffer -> view<4xi32>
+  %copy = kernel.async.copy %record to %destination {cache_scope = workgroup, cache_temporal = regular, direction = workgroup_to_global} : view<4xi32> to view<4xi32> -> kernel.async.token
+  %group = kernel.async.group %copy : kernel.async.token -> kernel.async.group
+  kernel.async.wait %group {newer_groups = 0} : kernel.async.group
+  channel.release %read : read<tile<4xi32>>
+  channel.release %sel : read<tile<4xi32>>
+  func.return
+}
+
+// The first 16-byte record can begin anywhere in [64, 80]. Its
+// concurrent neighbor may safely start at 96, but 80 can alias it.
+pipeline.def @selected() run(%pool: pool, %output: buffer, %neighbor: offset) {
+  %origin = index.constant 0 : offset
+  %size = index.constant 16 : offset
+  %capacity = index.constant 1 : index
+  %data = buffer.alloca<workgroup> pool(%pool) align(16) %size : buffer
+  %meta = buffer.alloca<workgroup> pool(%pool) align(16) %size : buffer
+  %slot = buffer.view %data[%origin] : buffer -> view<1x4xi32>
+  %table = buffer.view %meta[%origin] : buffer -> view<1x4xi32>
+  %records = channel.bind<fifo> %slot, %capacity : view<1x4xi32>, index -> channel<tile<4xi32>>
+  %offsets = channel.bind<fifo> %table, %capacity : view<1x4xi32>, index -> channel<tile<4xi32>>
+  pipeline.strand workers([2], [1], [1]) {
+    func.call @produce(%offsets) : (channel<tile<4xi32>>)
+  }
+  pipeline.strand workers([4], [1], [1]) {
+    func.call @produce(%records) : (channel<tile<4xi32>>)
+  }
+  pipeline.strand workers([3], [1], [1]) {
+    func.call @write_selected(%offsets, %records, %output) : (channel<tile<4xi32>>, channel<tile<4xi32>>, buffer)
+  }
+  pipeline.compose @phase(%pool, %output, %neighbor) : (pool, buffer, offset)
+}
+
 pipeline.def public @ordered() run(%pool: pool, %result: buffer, %input: buffer, %table_address: i64) {
   %scope = buffer.assume.noalias %result : buffer
   %output = buffer.assume.memory_space<global> %scope : buffer
@@ -101,6 +142,8 @@ pipeline.def public @ordered() run(%pool: pool, %result: buffer, %input: buffer,
   %left = index.constant 8 : offset
   %right = index.constant 12 : offset
   %last = index.constant 28 : offset
+  %inside = index.constant 80 : offset
+  %outside = index.constant 96 : offset
   pipeline.strand workers([3], [1], [1]) {
     func.call @lookup(%table_address) : (i64)
   }
@@ -111,6 +154,8 @@ pipeline.def public @ordered() run(%pool: pool, %result: buffer, %input: buffer,
     pipeline.compose @shared(%pool, %output, %output, %right) : (pool, buffer, buffer, offset)
     pipeline.compose @overlap(%pool, %output) : (pool, buffer)
     pipeline.compose @shared(%pool, %output, %unscoped, %last) : (pool, buffer, buffer, offset)
+    pipeline.compose @selected(%pool, %output, %inside) : (pool, buffer, offset)
+    pipeline.compose @selected(%pool, %output, %outside) : (pool, buffer, offset)
   }
 }
 
@@ -121,3 +166,5 @@ CHECK: *destination_offset=4 * exclusive=yes
 CHECK: *destination_offset=12 * exclusive=no
 CHECK: *destination_offset=24 * exclusive=no
 CHECK: *destination_offset=28 * exclusive=no
+CHECK: *destination_offset=80 * exclusive=no
+CHECK: *destination_offset=96 * exclusive=yes

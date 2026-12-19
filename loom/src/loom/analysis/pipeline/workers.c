@@ -1343,12 +1343,18 @@ static iree_status_t loom_pipeline_worker_transport(
     IREE_RETURN_IF_ERROR(
         loom_pipeline_indexed_transport(module, arena, structure, block_streams,
                                         steps, count, load, second, worker));
-    if (worker->transport.indexed &&
-        worker->transport.indexed->destination_count) {
-      // Forwarding can split into several physical groups. Retain the
-      // external read for the same stability proof as ordinary inputs.
-      worker->transport.streams = streams;
-      worker->transport.stream_count = stream_count;
+    const loom_pipeline_indexed_transport_t* indexed =
+        worker->transport.indexed;
+    if (indexed) {
+      if (loom_channel_reserve_isa(steps[1].op)) {
+        // Repeated reads and forwarding can share one stable source.
+        worker->transport.streams = streams;
+        worker->transport.stream_count = stream_count;
+      } else if (indexed->segments == 1 && !indexed->phase.window) {
+        // A single displacement translates the complete output. Distinct
+        // segments can overlap even when each is internally disjoint.
+        worker->transport.output = &indexed->phase;
+      }
     }
     return iree_ok_status();
   }

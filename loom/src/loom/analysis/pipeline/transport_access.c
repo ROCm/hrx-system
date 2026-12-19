@@ -522,8 +522,23 @@ static bool loom_pipeline_output_records_disjoint(
     loom_storage_geometry_band_t band;
     if (!iree_checked_mul_u64(phase->period - 1, phase->byte_stride, &limit) ||
         !iree_checked_add_u64(limit, begin + dest->static_byte_length,
-                              &limit) ||
-        !loom_pipeline_output_band(module, worker, strip_limit, &band)) {
+                              &limit)) {
+      return false;
+    }
+    const loom_pipeline_indexed_transport_t* indexed =
+        worker->transport.indexed;
+    if (indexed) {
+      // The device selects a single origin. Reserve its whole envelope:
+      // another writer cannot use the holes between these records without
+      // knowing the selected origin.
+      if (indexed->minimum < 0 ||
+          (phase->period > 1 &&
+           phase->byte_stride < dest->static_byte_length) ||
+          !iree_checked_add_u64(limit, (uint64_t)indexed->maximum, &limit)) {
+        return false;
+      }
+      band = (loom_storage_geometry_band_t){.width = limit - begin};
+    } else if (!loom_pipeline_output_band(module, worker, strip_limit, &band)) {
       return false;
     }
     if (begin >= end) {

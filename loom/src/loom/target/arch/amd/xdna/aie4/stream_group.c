@@ -408,7 +408,7 @@ static bool loom_aie4_join_stream_group(
       const bool leader = stream->peer == UINT8_MAX;
       if (leader && run->tile.column == column) {
         if (stream->index) {
-          const uint32_t slots = (uint32_t)stream->index->traversal->segments;
+          const uint32_t slots = stream->index->segments;
           if (loom_aie4_ingress(stream)) {
             second_input =
                 iree_max(second_input, iree_min(longest_input, slots));
@@ -482,8 +482,8 @@ static bool loom_aie4_join_stream_group(
   }
   inputs += loom_aie4_place_inputs(added->streams, false, capacity, scratch);
   // Freeing senders by preloading leaves all four shim senders live. Each
-  // pair shares a descriptor pool with one receiver. Indexed chains can't
-  // be packed or relayed. Only enlarge the group if its chains fit for
+  // pair shares a descriptor pool with one receiver. Distinct indexed
+  // segments need a live chain. Enlarge the group only if they fit for
   // any assignment of the physical engines by the circuit router.
   if ((preloaded || inputs > shim->channel_counts[0]) &&
       longest_input + second_input + (outputs ? longest_output : 0) >

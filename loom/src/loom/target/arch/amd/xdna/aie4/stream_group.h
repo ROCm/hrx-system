@@ -66,6 +66,9 @@ typedef struct loom_aie4_stream_index_t {
   loom_xdna_tile_coordinate_t tile;
   // Byte offset of the record on that tile, assigned on admission.
   uint32_t offset;
+  // Physical descriptors per circuit. Repeating both fields of the same
+  // segment uses one descriptor regardless of its number of visits.
+  uint32_t segments;
 } loom_aie4_stream_index_t;
 
 // A stream connects a core to a caller binding or another local ring.

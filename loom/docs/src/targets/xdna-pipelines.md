@@ -338,7 +338,7 @@ inner bound and publish only the displacements.
 The [segmented stream example](https://github.com/ROCm/hrx-system/blob/main/loom/target/amd/xdna/test/native/segmented_streams.loom)
 gathers twelve variable-length suffixes, processes them in a two-slot
 ring, and scatters the results in reverse order. AIE4 installs one shim
-descriptor per segment and starts the chain once. Two input engines and
+descriptor per entry and starts the chain once. Two input engines and
 one output engine share each pool of 16 descriptors. AIE2P executes the
 transfer loops on adjacent cores.
 
@@ -364,6 +364,29 @@ The address range is a promise about every selected segment. AIE4 uses
 the tighter of the bound on individual records and the sum of the
 maximum displacement and maximum segment length. This sets the required
 binding size for both gather and scatter. It adds no device instructions.
+
+### Replay one selected region
+
+An expert can stream its visitors once per weight panel. Publish one
+byte displacement and one word count, then read those **same fields**
+on each pass. The outer loop counts passes and the inner loop walks the
+selected region. The compute strand consumes the actual record count
+on every pass, even when the last record leaves the FIFO cursor partway
+around the ring.
+
+Use `high_temporal` on the input copy when the worker reuses the data.
+On AIE4, a stable source that fits in the available column SRAM can
+travel from external memory once and replay locally. Otherwise the shim
+can revisit one descriptor for all passes. The number of passes can
+exceed the number of descriptors. Column SRAM is sized for the maximum
+length, and both DMA endpoints transfer the selected length.
+
+Give independent output workers disjoint ranges covering **all** their
+possible destinations. This lets AIE4 collect results in column SRAM
+and drain them after the workers finish when output engines are scarce.
+Keep the selector fields live through the drain. The
+[indexed replay example](https://github.com/ROCm/hrx-system/blob/main/loom/target/amd/xdna/test/cxx/indexed_replay.cxx)
+uses different lengths and input and output displacements on each worker.
 
 ### Share a selected input across cores
 

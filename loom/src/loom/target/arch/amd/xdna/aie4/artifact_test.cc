@@ -1842,6 +1842,10 @@ TEST_F(ControllerTest, RejectsUnrepresentableOrConflictingFifos) {
            "value_column = 1, value_row = 2, value_extent = " +
            std::to_string(extent) + ", value_stride = 8, ";
   };
+  const std::string selected =
+      " 1, 0, 0, 16 {capacity = 1, free_lock = 0, records = 8, period = 4, "
+      "tile_stride = 16, binding_stride = 16, value_column = 0, value_row = 3, "
+      "value_offset = 0, value_extent = 256, via_offset = 0";
   const std::string receive =
       "fifo.receive 0, 0 {capacity = 1, free_lock = 0, tile_stride = 16}\n";
   const std::string link =
@@ -1893,6 +1897,9 @@ TEST_F(ControllerTest, RejectsUnrepresentableOrConflictingFifos) {
            segments(16) + "records = 8, value_offset = 0}\n",
            segments(12) + "records = 8, value_offset = 0, words_offset = 4, "
                           "words_stride = 8}\n",
+           // A drain writes once. Its optional live word must be aligned.
+           run + "fifo.drain.indexed" + selected + "}\n",
+           run + "fifo.replay.indexed" + selected + ", words_offset = 2}\n",
            segments() + "records = 34, value_offset = 0}\n",
            segments() + "records = 8, value_offset = 131048}\n",
            segments() + "records = 8, value_offset = 0, words_stride = 8}\n",

@@ -119,8 +119,9 @@ iree_string_view_t loom_aie4_plan_shim(
 iree_string_view_t loom_aie4_plan_index(
     const loom_xdna_array_family_t* family, const loom_op_t* op,
     const loom_xdna_dma_facts_t* shim, uint64_t external, uint32_t length,
-    uint32_t period, uint32_t stride, uint64_t records, bool segmented,
-    loom_aie4_shim_task_t* task, loom_aie4_shim_index_t* index) {
+    uint32_t period, uint32_t stride, uint64_t records,
+    loom_aie4_index_kind_t kind, loom_aie4_shim_task_t* task,
+    loom_aie4_shim_index_t* index) {
   const loom_named_attr_slice_t attributes = loom_low_op_attrs(op);
 #define VALUE(name)                                                           \
   ((uint32_t)loom_aie4_array_array_fifo_load_indexed_value_##name(attributes) \
@@ -140,12 +141,11 @@ iree_string_view_t loom_aie4_plan_index(
   const uint32_t base = loom_xdna_array_tile_address(
       family, coord, memory->data_configuration_offset);
   const uint32_t limit = memory->local_capacity;
-  const uint64_t count = segmented ? records / period : 1;
+  uint64_t count = 1;
   *index = (loom_aie4_shim_index_t){0};
-  if (segmented) {
+  if (kind != LOOM_AIE4_INDEX_ORIGIN) {
     const uint64_t span = (uint64_t)length * period;
     if ((period != 1 && stride != length) ||
-        count > LOOM_AIE4_SHIM_POOL_SLOTS ||
         span / 4 > shim->maximum_encoded_transfer_length ||
         external > shim->address_maximum - span) {
       return IREE_SV("contiguous segments in one shim descriptor pool");
@@ -155,26 +155,39 @@ iree_string_view_t loom_aie4_plan_index(
                     attributes)
                     .i64,
         .records_per_issue = period};
-    index->segments = (uint8_t)count;
-    index->offset_stride =
-        (uint32_t)loom_aie4_array_array_fifo_load_segments_value_stride(
-            attributes)
-            .i64;
-    // The two optional word fields form a suffix of the sorted dictionary.
+    const bool list = kind == LOOM_AIE4_INDEX_SEGMENTS;
+    if (list) {
+      index->offset_stride =
+          (uint32_t)loom_aie4_array_array_fifo_load_segments_value_stride(
+              attributes)
+              .i64;
+    }
+    // A list can advance either selector. A column traversal selects its
+    // sole segment once. The optional length fields are always last.
     const loom_low_descriptor_set_t* set = loom_aie4_array_descriptor_set();
     const uint32_t fields =
         loom_low_descriptor_layout(
             set, &set->descriptors[loom_low_op_descriptor(op)])
             ->immediate_count;
-    if (attributes.count == fields) {
-      const uint32_t words = (uint32_t)attributes.entries[fields - 2].value.i64;
+    const uint32_t required = fields - (list ? 2 : 1);
+    if (list && attributes.count == fields) {
       index->words_stride = (uint32_t)attributes.entries[fields - 1].value.i64;
+    }
+    if (index->offset_stride || index->words_stride) {
+      count = records / period;
+      if (count > LOOM_AIE4_SHIM_POOL_SLOTS) {
+        return IREE_SV("contiguous segments in one shim descriptor pool");
+      }
+    }
+    index->segments = (uint8_t)count;
+    if (attributes.count == fields) {
+      const uint32_t words = (uint32_t)attributes.entries[required].value.i64;
       if (((words | index->words_stride) & 3u) ||
           words + (count - 1) * index->words_stride >= limit) {
         return IREE_SV("aligned length words in tile SRAM");
       }
       index->words_address = base + words;
-    } else if (attributes.count != fields - 2) {
+    } else if (attributes.count != required) {
       return IREE_SV("words_offset and words_stride together");
     }
     if (task->span < (index->words_address ? length : span)) {

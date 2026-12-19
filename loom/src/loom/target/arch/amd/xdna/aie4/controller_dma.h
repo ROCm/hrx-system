@@ -65,6 +65,8 @@ typedef struct loom_aie4_transfer_t {
   uint32_t issue_length;
   // Consecutive records packed into column SRAM.
   uint32_t memory_records;
+  // Selector borrowed by a finite transfer between the shim and column.
+  const loom_aie4_shim_index_t* selection;
 } loom_aie4_transfer_t;
 
 typedef struct loom_aie4_relay_t {

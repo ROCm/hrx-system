@@ -275,7 +275,8 @@ typedef struct loom_pipeline_transport_t {
   // sequence needs more general instruction execution. Borrowed from arena.
   const loom_pipeline_transport_input_t* input;
   // One acquire/copy/wait/release phase to an enclosing destination, visited
-  // once or repeatedly. NULL for sequences without a complete output phase.
+  // once or repeatedly. A selected output borrows the indexed phase and
+  // carries its displacement through the destination exclusivity proof.
   const loom_pipeline_transport_phase_t* output;
   // Source-record cohorts whose complete ownership is transferred through
   // channel.copy. Empty for ordinary instruction-executing channel use.
@@ -325,6 +326,9 @@ typedef struct loom_pipeline_transport_t {
 static inline const loom_pipeline_transport_phase_t*
 loom_pipeline_transport_single_phase(
     const loom_pipeline_transport_t* transport) {
+  if (transport->indexed) {
+    return NULL;
+  }
   const loom_pipeline_transport_input_t* input = transport->input;
   return input && !input->acquisition && input->phase_count == 1
              ? &input->phases[0]
