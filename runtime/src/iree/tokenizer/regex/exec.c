@@ -612,6 +612,14 @@ static iree_status_t iree_tokenizer_regex_scan(
           return iree_ok_status();
         }
         state->dfa_state = dfa->header->unanchored_start_state;
+        // A start row cannot accept empty input. Its ASCII columns alone
+        // rule out starts throughout a gap. Other bytes need scalar decoding.
+        const uint16_t* starts = dfa->rows[state->dfa_state].transitions;
+        while (position < chunk.size && (uint8_t)chunk.data[position] < 0x80 &&
+               starts[(uint8_t)chunk.data[position]] ==
+                   IREE_TOKENIZER_UTIL_REGEX_NO_TRANSITION) {
+          ++position;
+        }
         continue;
       }
       if (requires_start) {

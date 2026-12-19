@@ -308,7 +308,7 @@ TEST(SplitSegmenterTest, ContiguousBasic) {
 
   // "a,b" -> ["a", ",", "b"]
   TestWithAllChunkSizes(segmenter.get(), IREE_SVL("a,b"), {"a", ",", "b"},
-                        /*expect_pending_after_process=*/true);
+                        /*expect_pending_after_process=*/false);
 }
 
 TEST(SplitSegmenterTest, ContiguousMergesConsecutive) {
@@ -318,7 +318,7 @@ TEST(SplitSegmenterTest, ContiguousMergesConsecutive) {
 
   // "a,,b" -> ["a", ",,", "b"]
   TestWithAllChunkSizes(segmenter.get(), IREE_SVL("a,,b"), {"a", ",,", "b"},
-                        /*expect_pending_after_process=*/true);
+                        /*expect_pending_after_process=*/false);
 }
 
 TEST(SplitSegmenterTest, ContiguousTriple) {
@@ -328,7 +328,7 @@ TEST(SplitSegmenterTest, ContiguousTriple) {
 
   // "a,,,b" -> ["a", ",,,", "b"]
   TestWithAllChunkSizes(segmenter.get(), IREE_SVL("a,,,b"), {"a", ",,,", "b"},
-                        /*expect_pending_after_process=*/true);
+                        /*expect_pending_after_process=*/false);
 }
 
 //===----------------------------------------------------------------------===//
@@ -662,7 +662,7 @@ TEST(SplitSegmenterTest, FinalizeReentrant) {
 }
 
 TEST(SplitSegmenterTest, FinalizeReentrantContiguous) {
-  // CONTIGUOUS with content after the last match. Finalize emits pending + gap.
+  // A delimiter run and its trailing gap both need an output slot.
   ScopedSplitSegmenter segmenter(",",
                                  IREE_TOKENIZER_UTIL_REGEX_SPLIT_CONTIGUOUS);
   IREE_ASSERT_OK(segmenter.status());
@@ -771,7 +771,7 @@ TEST(SplitSegmenterTest, ConsecutiveMatchesContiguous) {
   // Expected: ["abc", "123", "def", "456", "ghi"]
   TestWithAllChunkSizes(segmenter.get(), IREE_SVL("abc123def456ghi"),
                         {"abc", "123", "def", "456", "ghi"},
-                        /*expect_pending_after_process=*/true);
+                        /*expect_pending_after_process=*/false);
 }
 
 TEST(SplitSegmenterTest, ConsecutiveMatchesContiguousAllDigits) {
@@ -845,45 +845,37 @@ TEST(SplitSegmenterTest, StreamingOffsets_MergedWithNextRetainsInput) {
   EXPECT_EQ(segments[0].end, 2u);
 }
 
-// CONTIGUOUS retains adjacent matches until finalize emits the merged match
-// and trailing gap relative to the retained view.
-//
-// HuggingFace ground truth:
-//   Split(",", behavior="contiguous").pre_tokenize_str("a,,b")
-//   → [("a", (0, 1)), (",,", (1, 3)), ("b", (3, 4))]
-TEST(SplitSegmenterTest, StreamingOffsets_ContiguousRetainsInput) {
+// The first confirmed gap closes the run even without another delimiter.
+// While the next byte may still extend the run, the comma offsets are held.
+TEST(SplitSegmenterTest, ContiguousRunClosesAtFirstGap) {
   ScopedSplitSegmenter segmenter(",",
                                  IREE_TOKENIZER_UTIL_REGEX_SPLIT_CONTIGUOUS);
   IREE_ASSERT_OK(segmenter.status());
   testing::ScopedSegmenterState state(segmenter.get());
 
-  iree_tokenizer_segment_t segments[8];
+  iree_tokenizer_segment_t segment;
+  const auto output = iree_tokenizer_make_segment_output(&segment, 1);
   iree_host_size_t consumed = 0;
-  iree_host_size_t segment_count = 0;
-
-  // CONTIGUOUS emits "a" and retains ",,b" while the comma run is pending.
+  iree_host_size_t count = 0;
   IREE_ASSERT_OK(iree_tokenizer_segmenter_state_process(
-      state.get(), iree_make_cstring_view("a,,b"),
-      iree_tokenizer_make_segment_output(segments, 8), &consumed,
-      &segment_count));
-
+      state.get(), IREE_SV("a,,"), output, &consumed, &count));
+  ASSERT_EQ(count, 1u);
   EXPECT_EQ(consumed, 1u);
-  ASSERT_EQ(segment_count, 1u);
-  EXPECT_EQ(segments[0].start, 0u);  // "a" at [0,1)
-  EXPECT_EQ(segments[0].end, 1u);
-  EXPECT_TRUE(iree_tokenizer_segmenter_state_has_pending(state.get()));
+  EXPECT_EQ(segment.start, 0u);
+  EXPECT_EQ(segment.end, 1u);
 
-  // Finalize: pending ",," at [0,2) and trailing "b" at [2,3).
-  iree_host_size_t finalize_count = 0;
+  IREE_ASSERT_OK(iree_tokenizer_segmenter_state_process(
+      state.get(), IREE_SV(",,b"), output, &consumed, &count));
+  ASSERT_EQ(count, 1u);
+  EXPECT_EQ(consumed, 2u);
+  EXPECT_EQ(segment.start, 0u);
+  EXPECT_EQ(segment.end, 2u);
+
   IREE_ASSERT_OK(iree_tokenizer_segmenter_state_finalize(
-      state.get(), iree_make_cstring_view(",,b"),
-      iree_tokenizer_make_segment_output(segments, 8), &finalize_count));
-
-  ASSERT_EQ(finalize_count, 2u);
-  EXPECT_EQ(segments[0].start, 0u);
-  EXPECT_EQ(segments[0].end, 2u);
-  EXPECT_EQ(segments[1].start, 2u);
-  EXPECT_EQ(segments[1].end, 3u);
+      state.get(), IREE_SV("b"), output, &count));
+  ASSERT_EQ(count, 1u);
+  EXPECT_EQ(segment.start, 0u);
+  EXPECT_EQ(segment.end, 1u);
 }
 
 // MERGED_WITH_NEXT: appended input extends the retained view while matcher
@@ -1010,7 +1002,7 @@ TEST(SplitSegmenterTest, StreamingOffsets_FlushAbsolute) {
   // Process "a,,b" — emit gap, retain pending and trailing bytes.
   IREE_ASSERT_OK(iree_tokenizer_segmenter_state_process(
       state.get(), iree_make_cstring_view("a,,b"),
-      iree_tokenizer_make_segment_output(segments, 8), &consumed,
+      iree_tokenizer_make_segment_output(segments, 1), &consumed,
       &segment_count));
 
   EXPECT_EQ(consumed, 1u);
@@ -1058,7 +1050,7 @@ TEST(SplitSegmenterTest, StreamingOffsets_FlushPartialCapacity) {
   // Process "a,,b" — emit gap "a", retain pending and trailing bytes.
   IREE_ASSERT_OK(iree_tokenizer_segmenter_state_process(
       state.get(), iree_make_cstring_view("a,,b"),
-      iree_tokenizer_make_segment_output(segments, 8), &consumed,
+      iree_tokenizer_make_segment_output(segments, 1), &consumed,
       &segment_count));
 
   EXPECT_EQ(consumed, 1u);
@@ -1399,7 +1391,7 @@ TEST(SplitLiteralTest, ContiguousBasic) {
 
   // "a,b" -> ["a", ",", "b"]
   TestWithAllChunkSizes(segmenter.get(), IREE_SVL("a,b"), {"a", ",", "b"},
-                        /*expect_pending_after_process=*/true);
+                        /*expect_pending_after_process=*/false);
 }
 
 TEST(SplitLiteralTest, ContiguousMergesConsecutive) {
@@ -1409,7 +1401,7 @@ TEST(SplitLiteralTest, ContiguousMergesConsecutive) {
 
   // "a,,b" -> ["a", ",,", "b"]
   TestWithAllChunkSizes(segmenter.get(), IREE_SVL("a,,b"), {"a", ",,", "b"},
-                        /*expect_pending_after_process=*/true);
+                        /*expect_pending_after_process=*/false);
 }
 
 TEST(SplitLiteralTest, ContiguousTriple) {
@@ -1419,7 +1411,7 @@ TEST(SplitLiteralTest, ContiguousTriple) {
 
   // "a,,,b" -> ["a", ",,,", "b"]
   TestWithAllChunkSizes(segmenter.get(), IREE_SVL("a,,,b"), {"a", ",,,", "b"},
-                        /*expect_pending_after_process=*/true);
+                        /*expect_pending_after_process=*/false);
 }
 
 //===----------------------------------------------------------------------===//

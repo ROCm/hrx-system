@@ -232,6 +232,14 @@ static iree_status_t iree_tokenizer_segmenter_whitespace_state_finalize(
   return iree_ok_status();
 }
 
+static iree_host_size_t iree_tokenizer_segmenter_whitespace_state_take_prefix(
+    iree_tokenizer_segmenter_state_t* state) {
+  iree_tokenizer_segmenter_whitespace_state_t* self =
+      (iree_tokenizer_segmenter_whitespace_state_t*)state;
+  return iree_tokenizer_delimiter_take_prefix(&self->delivery,
+                                              self->delivery.scan_end);
+}
+
 static bool iree_tokenizer_segmenter_whitespace_state_has_pending(
     const iree_tokenizer_segmenter_state_t* state) {
   const iree_tokenizer_segmenter_whitespace_state_t* self =
@@ -250,4 +258,6 @@ static const iree_tokenizer_segmenter_vtable_t
         .state_finalize = iree_tokenizer_segmenter_whitespace_state_finalize,
         .state_has_pending =
             iree_tokenizer_segmenter_whitespace_state_has_pending,
+        .state_take_prefix =
+            iree_tokenizer_segmenter_whitespace_state_take_prefix,
 };

@@ -64,7 +64,7 @@ iree_mutable_string_view_t iree_tokenizer_piece_state_output(
 iree_host_size_t iree_tokenizer_piece_state_process(
     const iree_tokenizer_piece_normalizer_t* normalizer,
     iree_tokenizer_piece_state_t* state, iree_string_view_t input,
-    iree_mutable_string_view_t output, bool has_pending_text,
+    iree_mutable_string_view_t output, bool span_open,
     iree_host_size_t* out_written, bool* out_split);
 
 #endif  // IREE_TOKENIZER_PIECE_STATE_H_

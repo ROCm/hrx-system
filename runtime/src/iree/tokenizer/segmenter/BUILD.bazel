@@ -118,6 +118,7 @@ iree_runtime_cc_library(
     srcs = ["metaspace.c"],
     hdrs = ["metaspace.h"],
     deps = [
+        ":delimiter",
         "//runtime/src/iree/base",
         "//runtime/src/iree/base/internal:unicode",
         "//runtime/src/iree/tokenizer:segmenter",
@@ -257,7 +258,10 @@ iree_runtime_cc_fuzz(
 
 iree_runtime_cc_fuzz(
     name = "metaspace_fuzz",
-    srcs = ["metaspace_fuzz.cc"],
+    srcs = [
+        "delimiter_fuzz.h",
+        "metaspace_fuzz.cc",
+    ],
     deps = [
         ":metaspace",
         "//runtime/src/iree/base",
@@ -275,6 +279,24 @@ iree_runtime_cc_fuzz(
         ":character",
         "//runtime/src/iree/base",
         "//runtime/src/iree/tokenizer:segmenter",
+    ],
+)
+
+iree_runtime_cc_fuzz(
+    name = "sequence_fuzz",
+    srcs = [
+        "delimiter_fuzz.h",
+        "sequence_fuzz.cc",
+    ],
+    deps = [
+        ":character",
+        ":metaspace",
+        ":sequence",
+        ":split",
+        ":whitespace",
+        "//runtime/src/iree/base",
+        "//runtime/src/iree/tokenizer:segmenter",
+        "//runtime/src/iree/tokenizer/regex:compile",
     ],
 )
 

@@ -133,9 +133,6 @@ static iree_status_t iree_tokenizer_split_scan(
   if (segmenter->is_literal) {
     delivery->suspended =
         !iree_tokenizer_split_literal_scan(segmenter, state, input, emitter);
-    if (delivery->discard_gaps) {
-      delivery->committed_end = delivery->scan_end - state->literal_matched;
-    }
     return iree_ok_status();
   }
 
@@ -158,14 +155,21 @@ static iree_status_t iree_tokenizer_split_scan(
     delivery->suspended = false;
     delivery->scan_end = delivery->input_base + input.size;
   }
-  // Inverted REMOVED can release any gap preceding an unfinished match.
-  if (delivery->discard_gaps) {
-    delivery->committed_end =
-        iree_tokenizer_regex_cursor_has_pending(&state->regex)
-            ? state->regex.match_start
-            : delivery->scan_end;
-  }
   return iree_ok_status();
+}
+
+// The earliest possible delimiter starts at the retained literal prefix or
+// regex candidate. With no candidate the gap extends to the scan position.
+static inline iree_host_size_t iree_tokenizer_split_gap_end(
+    const iree_tokenizer_segmenter_split_state_t* state) {
+  const iree_tokenizer_segmenter_split_t* segmenter =
+      (const iree_tokenizer_segmenter_split_t*)state->base.segmenter;
+  if (segmenter->is_literal) {
+    return state->delivery.scan_end - state->literal_matched;
+  }
+  return iree_tokenizer_regex_cursor_has_pending(&state->regex)
+             ? state->regex.match_start
+             : state->delivery.scan_end;
 }
 
 //===----------------------------------------------------------------------===//
@@ -327,6 +331,17 @@ static iree_status_t iree_tokenizer_segmenter_split_state_process(
   };
   IREE_RETURN_IF_ERROR(
       iree_tokenizer_split_scan(self, input, /*final=*/false, &emitter));
+  if (self->delivery.discard_gaps) {
+    // Inverted REMOVED can release an unfinished gap immediately.
+    self->delivery.committed_end = iree_tokenizer_split_gap_end(self);
+  } else if (self->delivery.behavior ==
+                 IREE_TOKENIZER_UTIL_REGEX_SPLIT_CONTIGUOUS &&
+             self->delivery.pending_end > self->delivery.committed_end &&
+             self->delivery.pending_end < iree_tokenizer_split_gap_end(self)) {
+    // A confirmed gap closes the run even if no more delimiters arrive.
+    self->delivery.suspended = !iree_tokenizer_delimiter_emit_through(
+        &emitter, self->delivery.pending_end);
+  }
   *out_consumed = iree_tokenizer_delimiter_consume(&self->delivery);
   *out_segment_count = emitter.count;
   return iree_ok_status();
@@ -362,6 +377,16 @@ static bool iree_tokenizer_segmenter_split_state_has_pending(
   return iree_tokenizer_delimiter_has_pending(&self->delivery) ||
          (!segmenter->is_literal &&
           iree_tokenizer_regex_cursor_has_pending(&self->regex));
+}
+
+static iree_host_size_t iree_tokenizer_segmenter_split_state_take_prefix(
+    iree_tokenizer_segmenter_state_t* state) {
+  iree_tokenizer_segmenter_split_state_t* self =
+      (iree_tokenizer_segmenter_split_state_t*)state;
+  // Process has already discarded ignored gaps and closed any contiguous
+  // run followed by a confirmed gap. The prefix is all in one segment.
+  return iree_tokenizer_delimiter_take_prefix(
+      &self->delivery, iree_tokenizer_split_gap_end(self));
 }
 
 static iree_status_t iree_tokenizer_segmenter_split_state_flush(
@@ -417,4 +442,5 @@ static const iree_tokenizer_segmenter_vtable_t
         .state_finalize = iree_tokenizer_segmenter_split_state_finalize,
         .state_has_pending = iree_tokenizer_segmenter_split_state_has_pending,
         .state_flush = iree_tokenizer_segmenter_split_state_flush,
+        .state_take_prefix = iree_tokenizer_segmenter_split_state_take_prefix,
 };

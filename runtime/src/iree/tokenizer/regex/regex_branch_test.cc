@@ -295,6 +295,12 @@ TEST_F(RegexBranches, InitialMismatchDisablesAnchoredContinuations) {
   CheckAllBoundaries("!\u00E9x\u00E9y", {"\u00E9y"});
 }
 
+TEST_F(RegexBranches, SearchAcrossAsciiGapsResumesInsideRejectedMatches) {
+  ASSERT_NO_FATAL_FAILURE(Compile(R"(^a|b[0-9]+!|\p{N}+)"));
+  CheckAllBoundaries("a----ab12...ab3!--\u0664..9",
+                     {"a", "12", "b3!", "\u0664", "9"});
+}
+
 TEST_F(RegexBranches, RepeatingRunsStopAtLookaheadAndNonAsciiInput) {
   ASSERT_NO_FATAL_FAILURE(Compile(R"([a\u00E9]+(?!z)|[a-z]+)"));
   CheckAllBoundaries("aaaaaaaz \u00E9aaa\u00E9z",

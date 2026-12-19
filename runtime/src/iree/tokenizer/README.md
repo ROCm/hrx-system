@@ -31,11 +31,11 @@ request's memory budget. Exhaustion fails explicitly without changing tokens.
   caller-provided. Unfinished segments, explicit BPE symbols, exact Unigram
   paths, and fused unknown spellings can outgrow inline storage; their workspace
   uses the encoder's allocator and survives reset. Deinitialization releases it.
-- **Stable model offsets**: Token spans use logical transformed-input bytes,
-  independent of ring wrap or reclamation. Byte-fallback tokens share the span
-  of the selected unknown piece. Recovering original-input coordinates through
-  length-changing normalization requires source maps from those transforms;
-  the model's byte positions alone do not provide that mapping.
+- **Stable model offsets** use logical positions in transformed text,
+  independent of ring wrap or reclamation. Each unmerged BPE byte fallback
+  covers one byte. Unigram assigns each fallback ID the span of the selected
+  unknown piece. [Original-input coordinates](#offset-tracking) also require
+  source maps from length-changing transformations.
 - **HuggingFace formats**: Loads vocabulary, normalization, segmentation,
   model, decoder, and post-processing configuration from `tokenizer.json`.
 - **Tiktoken formats** load ranked byte strings and reconstruct BPE merge
@@ -139,6 +139,13 @@ none. Feed boundaries and output capacity never restart that decision.
 Only a tokenizer with piece normalization needs a separate window for
 unmodified normalized bytes. Otherwise matching and segmentation share
 the transform ring.
+
+In a pre-tokenizer sequence, each split applies independently to the
+segments produced by the previous stage. For example, a digit split can
+let a later word split process a long passage with no digits as it arrives.
+The word splitter retains its position until the digit splitter closes the
+segment. A break between feeds cannot finish a partial delimiter or restart
+a pattern anchored at the beginning of a segment.
 
 For a Hugging Face ByteLevel pre-tokenizer, the segmenter handles the
 optional regex split. The BPE model indexes each ByteLevel spelling by its

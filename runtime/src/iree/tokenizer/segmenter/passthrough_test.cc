@@ -129,34 +129,35 @@ TEST_F(PassthroughSegmenterTest, WhitespaceOnlyInput) {
 //===----------------------------------------------------------------------===//
 // Streaming Behavior
 // The has_pending() and finalize() calls are internally verified by test utils.
-// Passthrough is unique: has_pending() is always false.
 //
 // Unlike other segmenters, passthrough produces one segment per process() call.
 // Chunked input produces multiple segments matching chunks.
 //===----------------------------------------------------------------------===//
 
-TEST_F(PassthroughSegmenterTest, HasPendingAlwaysFalse) {
-  // Passthrough never buffers data, so has_pending is always false.
+TEST_F(PassthroughSegmenterTest, OnlyPendingWhenFinalBatchHasNoSlots) {
   ScopedSegmenterState state(segmenter());
 
   // Before any processing.
   EXPECT_FALSE(iree_tokenizer_segmenter_state_has_pending(state.get()));
 
-  // Process some data.
-  iree_tokenizer_segment_t segments[8];
-  iree_host_size_t consumed = 0;
-  iree_host_size_t segment_count = 0;
-  IREE_ASSERT_OK(iree_tokenizer_segmenter_state_process(
-      state.get(), iree_make_cstring_view("Hello"),
-      iree_tokenizer_make_segment_output(segments, 8), &consumed,
-      &segment_count));
+  iree_host_size_t count = 0;
+  IREE_ASSERT_OK(iree_tokenizer_segmenter_state_finalize(
+      state.get(), IREE_SV("Hello"), iree_tokenizer_segment_output_empty(),
+      &count));
+  EXPECT_EQ(count, 0u);
+  EXPECT_TRUE(iree_tokenizer_segmenter_state_has_pending(state.get()));
 
-  // Still no pending data.
+  iree_tokenizer_segment_t segment;
+  IREE_ASSERT_OK(iree_tokenizer_segmenter_state_finalize(
+      state.get(), IREE_SV("Hello"),
+      iree_tokenizer_make_segment_output(&segment, 1), &count));
+  ASSERT_EQ(count, 1u);
+  EXPECT_EQ(segment.start, 0u);
+  EXPECT_EQ(segment.end, 5u);
   EXPECT_FALSE(iree_tokenizer_segmenter_state_has_pending(state.get()));
 }
 
-TEST_F(PassthroughSegmenterTest, FinalizeProducesNothing) {
-  // Passthrough's finalize should never produce segments (nothing pending).
+TEST_F(PassthroughSegmenterTest, FinalizeAfterProcessProducesNothing) {
   ScopedSegmenterState state(segmenter());
 
   // Process some data first.

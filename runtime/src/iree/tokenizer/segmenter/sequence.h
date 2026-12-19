@@ -14,17 +14,14 @@
 //   text -> child[0] -> child[1] -> ... -> child[n-1] -> segments
 //
 // Each segment from child[i] becomes independent input for child[i+1].
-// Children[1..n-1] see each segment as a complete mini-stream (process +
-// finalize per segment), while child[0] maintains true streaming state across
-// input chunks.
+// Until child[i] sees a boundary, it may pass along a prefix known to be part
+// of the next segment. Child[i+1] can split that text incrementally, preserving
+// its partial matches and anchors until child[i] closes the segment.
 //
-// The implementation uses a hybrid batch/single-segment approach:
-//   Batch mode (hot path): Buffers up to 64 segments for efficient batching.
-//   Single-segment mode (fallback): Processes one segment at a time when batch
-//     buffer would overflow, guaranteeing progress on any valid input.
-//
-// This design ensures no failure on valid input regardless of segment count
-// or expansion ratio through the chain.
+// For example, a digit split followed by a word split can stream words even
+// on a document with no digits. Each child borrows one span of the caller's
+// text. The last child writes directly into the output batch. When it fills,
+// the next call resumes with the same child and its unconsumed input.
 
 #ifndef IREE_TOKENIZER_SEGMENTER_SEQUENCE_H_
 #define IREE_TOKENIZER_SEGMENTER_SEQUENCE_H_
