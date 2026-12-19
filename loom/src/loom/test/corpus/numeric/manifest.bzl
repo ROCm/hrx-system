@@ -119,6 +119,7 @@ NUMERIC_CORPUS = loom_corpus_manifest(
         "vector/coordinates.loom",
         "vector/dynamic_windows.loom",
         "vector/f32.loom",
+        "vector/float_ordered_reductions.loom",
         "vector/float_partial_load_reductions.loom",
         "vector/floating.loom",
         "vector/float_comparison.loom",
@@ -144,5 +145,6 @@ NUMERIC_CORPUS = loom_corpus_manifest(
         "vector/scale_f64.loom",
         "vector/selection.loom",
         "vector/table_lookup.loom",
+        "vector/transpose.loom",
     ],
 )

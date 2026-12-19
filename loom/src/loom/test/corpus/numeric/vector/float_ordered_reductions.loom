@@ -1,0 +1,77 @@
+// The ordered reduction must preserve the authored accumulation sequence.
+// Sharing its input with the axis reduction also exercises a direct and a
+// partial consumer of the same runtime vector.
+func.def @vector_float_reductions(%storage_buffer: buffer) {
+  %input_origin = index.constant 0 : offset
+  %initial_origin = index.constant 32 : offset
+  %output_origin = index.constant 64 : offset
+  %input = buffer.view %storage_buffer[%input_origin] : buffer -> view<8xf32>
+  %initial = buffer.view %storage_buffer[%initial_origin] : buffer -> view<8xf32>
+  %output = buffer.view %storage_buffer[%output_origin] : buffer -> view<3xf32>
+  %values = vector.load %input[0] : view<8xf32> -> vector<8xf32>
+  %negative_large = scalar.constant -1e+20 : f32
+  %direct_seed = scalar.constant 1e+20 : f32
+  %order_sensitive_values = vector.insert %negative_large into %values[0] : f32, vector<8xf32>
+  %direct = vector.reduce<addf> %order_sensitive_values, %direct_seed : vector<8xf32>, f32
+  %positive_large = scalar.constant 1e+20 : f32
+  %axis_values_flat = vector.insert %positive_large into %order_sensitive_values[6] : f32, vector<8xf32>
+  %axis_values = vector.bitcast %axis_values_flat : vector<8xf32> to vector<4x2xf32>
+  %initial_values = vector.load %initial[0] : view<8xf32> -> vector<8xf32>
+  %axis_initial = vector.slice %initial_values[0] : vector<8xf32> -> vector<2xf32>
+  %axis_result = vector.reduce.axes<addf> %axis_values, %axis_initial axes [0] : vector<4x2xf32>, vector<2xf32>
+  %axis0 = vector.extract %axis_result[0] : vector<2xf32> -> f32
+  %axis1 = vector.extract %axis_result[1] : vector<2xf32> -> f32
+  %results = vector.from_elements %direct, %axis0, %axis1 : vector<3xf32>
+  vector.store %results, %output[0] : vector<3xf32>, view<3xf32>
+  func.return
+}
+
+// Keeping the dot result live through ordered and reassociated scalar
+// reductions covers their producer-consumer semantics independently of any one
+// target lowering.
+func.def @vector_bfloat_dot_reductions(%lhs_buffer: buffer, %rhs_buffer: buffer, %storage_buffer: buffer) {
+  %input_origin = index.constant 0 : offset
+  %output_origin = index.constant 64 : offset
+  %lhs_view = buffer.view %lhs_buffer[%input_origin] : buffer -> view<16xbf16>
+  %rhs_view = buffer.view %rhs_buffer[%input_origin] : buffer -> view<16xbf16>
+  %initial_view = buffer.view %storage_buffer[%input_origin] : buffer -> view<8xf32>
+  %output = buffer.view %storage_buffer[%output_origin] : buffer -> view<2xf32>
+  %lhs = vector.load %lhs_view[0] : view<16xbf16> -> vector<16xbf16>
+  %rhs = vector.load %rhs_view[0] : view<16xbf16> -> vector<16xbf16>
+  %initial = vector.load %initial_view[0] : view<8xf32> -> vector<8xf32>
+  %dot = vector.dot2f %lhs, %rhs, %initial : vector<16xbf16>, vector<16xbf16>, vector<8xf32>
+  %dot_seed = scalar.constant 3.0 : f32
+  %ordered = vector.reduce<addf> %dot, %dot_seed : vector<8xf32>, f32
+  %reassociated = vector.reduce<addf, reassoc> %dot, %dot_seed : vector<8xf32>, f32
+  %results = vector.from_elements %ordered, %reassociated : vector<2xf32>
+  vector.store %results, %output[0] : vector<2xf32>, view<2xf32>
+  func.return
+}
+
+check.scenario @vector_float_reduction_values {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %storage = check.generate.iota offset(0.0) step(1.0) : tensor<19xf32>
+    %output = check.tensor.view %storage offset(64) : tensor<19xf32> -> tensor<3xf32>
+    %direct = check.tensor.view %output offset(0) : tensor<3xf32> -> tensor<1xf32>
+    %expected_direct = check.generate.fill value(28.0) : tensor<1xf32>
+    check.compare<@vector_float_reductions>(%storage) : (tensor<19xf32>) -> () {
+      check.expect.approximate actual(%direct) expected(%expected_direct) atol(0.0) rtol(0.0) nan(same) : tensor<1xf32>, tensor<1xf32>
+      check.expect.approximate actual(%output) expected(%output) atol(0.0) rtol(0.0) nan(same) : tensor<3xf32>, tensor<3xf32>
+    }
+  }
+  check.return
+}
+
+check.scenario @vector_bfloat_dot_reduction_values {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %lhs = check.generate.fill value(2.0) : tensor<16xbf16>
+    %rhs = check.generate.fill value(3.0) : tensor<16xbf16>
+    %storage = check.generate.fill value(1.0) : tensor<18xf32>
+    %output = check.tensor.view %storage offset(64) : tensor<18xf32> -> tensor<2xf32>
+    %expected = check.generate.fill value(107.0) : tensor<2xf32>
+    check.compare<@vector_bfloat_dot_reductions>(%lhs, %rhs, %storage) : (tensor<16xbf16>, tensor<16xbf16>, tensor<18xf32>) -> () {
+      check.expect.approximate actual(%output) expected(%expected) atol(0.0) rtol(0.0) nan(same) : tensor<2xf32>, tensor<2xf32>
+    }
+  }
+  check.return
+}

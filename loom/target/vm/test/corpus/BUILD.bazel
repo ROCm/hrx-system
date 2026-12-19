@@ -249,6 +249,7 @@ loom_corpus_test(
             "numeric/vector/concatenation.loom",
             "numeric/vector/coordinates.loom",
             "numeric/vector/f32.loom",
+            "numeric/vector/float_ordered_reductions.loom",
             "numeric/vector/floating.loom",
             "numeric/vector/insertion.loom",
             "numeric/vector/integer_comparison.loom",
@@ -263,6 +264,7 @@ loom_corpus_test(
             "numeric/vector/refinement.loom",
             "numeric/vector/scale_f64.loom",
             "numeric/vector/table_lookup.loom",
+            "numeric/vector/transpose.loom",
         ],
     },
     xfails = {
