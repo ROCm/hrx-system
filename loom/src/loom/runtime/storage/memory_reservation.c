@@ -24,6 +24,239 @@ static void loom_runtime_memory_add_class_demand(
   }
 }
 
+// Physical matching is independent of the reservation's role. In particular,
+// a bulk root's short tail can share sparse state backing.
+static loom_runtime_backing_kind_t loom_runtime_memory_pool_kind(
+    const loom_runtime_memory_pool_t* pool, iree_device_size_t size,
+    iree_device_size_t alignment) {
+  if (size <= pool->packed_request.allocation_size &&
+      alignment <= pool->packed_request.min_alignment) {
+    return LOOM_RUNTIME_BACKING_PACKED;
+  }
+  if (size == pool->weight_request.allocation_size &&
+      alignment <= pool->weight_request.min_alignment) {
+    return LOOM_RUNTIME_BACKING_WEIGHT;
+  }
+  return LOOM_RUNTIME_BACKING_DEDICATED;
+}
+
+static iree_status_t loom_runtime_virtual_buffer_allocate_metadata(
+    loom_runtime_memory_pool_t* pool, loom_runtime_memory_geometry_t geometry,
+    iree_device_size_t length, iree_device_size_t alignment,
+    loom_runtime_storage_statistics_t* statistics,
+    loom_runtime_memory_arena_t* arena,
+    loom_runtime_virtual_buffer_t** out_buffer) {
+  *out_buffer = NULL;
+  if (!length || length > INT64_MAX - geometry.mapping_size) {
+    return iree_make_status(IREE_STATUS_OUT_OF_RANGE,
+                            "invalid virtual buffer extent");
+  }
+  if (!alignment || geometry.granularity % alignment) {
+    return iree_make_status(
+        IREE_STATUS_UNIMPLEMENTED,
+        "virtual reservation cannot guarantee alignment %" PRIdsz, alignment);
+  }
+  const uint64_t count =
+      (length + geometry.mapping_size - 1) / geometry.mapping_size;
+  const iree_device_size_t tail = length % geometry.mapping_size;
+  const iree_device_size_t byte_length =
+      length - tail +
+      (tail ? iree_device_align(iree_max(tail, geometry.minimum_size),
+                                geometry.granularity)
+            : 0);
+  if (byte_length > geometry.maximum_reservation_size) {
+    return iree_make_status(IREE_STATUS_OUT_OF_RANGE,
+                            "virtual reservation %" PRIdsz
+                            " exceeds geometry maximum %" PRIdsz,
+                            byte_length, geometry.maximum_reservation_size);
+  }
+  const iree_host_size_t base_size =
+      sizeof(loom_runtime_virtual_buffer_t) +
+      (arena ? 0 : sizeof(loom_runtime_memory_target_t));
+  if (count > IREE_HOST_SIZE_MAX) {
+    return iree_make_status(IREE_STATUS_OUT_OF_RANGE,
+                            "virtual buffer has too many physical slots");
+  }
+  loom_runtime_virtual_buffer_t* buffer = NULL;
+  IREE_RETURN_IF_ERROR(
+      iree_allocator_malloc(pool->host_allocator, base_size, (void**)&buffer));
+  buffer->pool = pool;
+  loom_runtime_backing_directory_initialize(pool->host_allocator,
+                                            &buffer->backing);
+  buffer->statistics = statistics;
+  buffer->arena = arena;
+  buffer->target =
+      arena ? &arena->target : (loom_runtime_memory_target_t*)(buffer + 1);
+  buffer->geometry = geometry;
+  buffer->alignment = alignment;
+  buffer->byte_length = byte_length;
+  buffer->slab_count = (iree_host_size_t)count;
+  buffer->regular_kind = loom_runtime_memory_pool_kind(
+      pool, geometry.mapping_size, geometry.granularity);
+  buffer->tail_kind = loom_runtime_memory_pool_kind(
+      pool, loom_runtime_memory_slab_length(buffer, count - 1),
+      geometry.granularity);
+  iree_status_t status = iree_ok_status();
+  if (buffer->regular_kind == LOOM_RUNTIME_BACKING_DEDICATED) {
+    const iree_hal_pool_reservation_request_t request =
+        iree_hal_make_pool_reservation_request(geometry.mapping_size,
+                                               geometry.granularity);
+    status = iree_hal_slab_pool_query_allocation_cost(
+        pool->source.pool, 1, &request, &buffer->regular_cost);
+  }
+  if (iree_status_is_ok(status) &&
+      buffer->tail_kind == LOOM_RUNTIME_BACKING_DEDICATED) {
+    const iree_hal_pool_reservation_request_t request =
+        iree_hal_make_pool_reservation_request(
+            loom_runtime_memory_slab_length(buffer, count - 1),
+            geometry.granularity);
+    status = iree_hal_slab_pool_query_allocation_cost(
+        pool->source.pool, 1, &request, &buffer->tail_cost);
+  }
+  if (iree_status_is_ok(status)) {
+    *out_buffer = buffer;
+  } else {
+    iree_allocator_free(pool->host_allocator, buffer);
+  }
+  return status;
+}
+
+iree_status_t loom_runtime_virtual_buffer_allocate(
+    loom_runtime_memory_pool_t* pool, loom_runtime_memory_geometry_t geometry,
+    iree_device_size_t length, iree_device_size_t alignment,
+    loom_runtime_storage_statistics_t* statistics,
+    loom_runtime_virtual_buffer_t** out_buffer) {
+  *out_buffer = NULL;
+  loom_runtime_virtual_buffer_t* buffer = NULL;
+  IREE_RETURN_IF_ERROR(loom_runtime_virtual_buffer_allocate_metadata(
+      pool, geometry, length, alignment, statistics, NULL, &buffer));
+  // Loom replaces regular slots in mapping_size units, but packed tails may
+  // source any native-granularity slice from a shared physical parent.
+  const iree_hal_virtual_buffer_options_t options = {
+      .byte_length = buffer->byte_length,
+      .min_alignment = alignment,
+      .mapping_granularity = geometry.granularity,
+  };
+  iree_status_t status = iree_hal_virtual_buffer_create(
+      pool->group, pool->scope,
+      (iree_hal_virtual_buffer_sources_t){1, &pool->source.pool}, &options,
+      pool->host_allocator, &buffer->handle);
+  if (iree_status_is_ok(status)) {
+    pool->statistics.reserved_bytes += buffer->byte_length;
+    statistics->reserved_bytes += buffer->byte_length;
+    *out_buffer = buffer;
+  } else {
+    loom_runtime_backing_directory_deinitialize(&buffer->backing);
+    iree_allocator_free(pool->host_allocator, buffer);
+  }
+  return status;
+}
+
+iree_status_t loom_runtime_memory_arena_allocate(
+    loom_runtime_memory_pool_t* pool, loom_runtime_memory_geometry_t geometry,
+    iree_device_size_t length, loom_runtime_memory_arena_t** out_arena) {
+  *out_arena = NULL;
+  if (!length || length > INT64_MAX - geometry.granularity) {
+    return iree_make_status(IREE_STATUS_OUT_OF_RANGE,
+                            "invalid virtual arena extent");
+  }
+  length = iree_device_align(length, geometry.granularity);
+  if (length > geometry.maximum_reservation_size) {
+    return iree_make_status(IREE_STATUS_OUT_OF_RANGE,
+                            "virtual arena %" PRIdsz
+                            " exceeds geometry maximum %" PRIdsz,
+                            length, geometry.maximum_reservation_size);
+  }
+  loom_runtime_memory_arena_t* arena = NULL;
+  IREE_RETURN_IF_ERROR(iree_allocator_malloc(pool->host_allocator,
+                                             sizeof(*arena), (void**)&arena));
+  arena->pool = pool;
+  arena->geometry = geometry;
+  const iree_hal_memory_tlsf_options_t range_options = {
+      .range_length = length,
+      .alignment = geometry.granularity,
+      // Range allocation is registration work; metadata grows with live banks.
+      .initial_block_capacity = 8,
+      // Ranges are returned only after their complete consumer lease retires.
+      .frontier_capacity = 1,
+  };
+  iree_status_t status = iree_hal_memory_tlsf_initialize(
+      range_options, pool->host_allocator, &arena->ranges);
+  if (iree_status_is_ok(status)) {
+    const iree_hal_virtual_buffer_options_t options = {
+        .byte_length = length,
+        .min_alignment = geometry.granularity,
+        .mapping_granularity = geometry.granularity,
+    };
+    status = iree_hal_virtual_buffer_create(
+        pool->group, pool->scope,
+        (iree_hal_virtual_buffer_sources_t){1, &pool->source.pool}, &options,
+        pool->host_allocator, &arena->handle);
+    if (!iree_status_is_ok(status)) {
+      iree_hal_memory_tlsf_deinitialize(&arena->ranges);
+    }
+  }
+  if (iree_status_is_ok(status)) {
+    pool->statistics.reserved_bytes += length;
+    *out_arena = arena;
+  } else {
+    iree_allocator_free(pool->host_allocator, arena);
+  }
+  return status;
+}
+
+iree_hal_buffer_t* loom_runtime_memory_arena_handle(
+    const loom_runtime_memory_arena_t* arena) {
+  return arena->handle;
+}
+
+iree_status_t loom_runtime_virtual_buffer_allocate_in_arena(
+    loom_runtime_memory_arena_t* arena, iree_device_size_t length,
+    iree_device_size_t alignment, loom_runtime_storage_statistics_t* statistics,
+    loom_runtime_virtual_buffer_t** out_buffer) {
+  *out_buffer = NULL;
+  IREE_RETURN_IF_ERROR(iree_status_clone(arena->target.failure));
+  IREE_ASSERT(!arena->target.detached);
+  loom_runtime_virtual_buffer_t* buffer = NULL;
+  IREE_RETURN_IF_ERROR(loom_runtime_virtual_buffer_allocate_metadata(
+      arena->pool, arena->geometry, length, alignment, statistics, arena,
+      &buffer));
+  iree_hal_memory_tlsf_allocation_t allocation;
+  iree_status_t status = iree_hal_memory_tlsf_allocate(
+      &arena->ranges, buffer->byte_length, &allocation);
+  if (iree_status_is_ok(status)) {
+    buffer->block_index = allocation.block_index;
+    status = iree_hal_buffer_subspan(
+        arena->handle, allocation.offset, buffer->byte_length,
+        arena->pool->host_allocator, &buffer->handle);
+    if (!iree_status_is_ok(status)) {
+      iree_hal_memory_tlsf_free(&arena->ranges, allocation.block_index, NULL);
+    }
+  }
+  if (iree_status_is_ok(status)) {
+    statistics->reserved_bytes += buffer->byte_length;
+    *out_buffer = buffer;
+  } else {
+    loom_runtime_backing_directory_deinitialize(&buffer->backing);
+    iree_allocator_free(arena->pool->host_allocator, buffer);
+  }
+  return status;
+}
+
+void loom_runtime_memory_arena_free(loom_runtime_memory_arena_t* arena) {
+  if (!arena) {
+    return;
+  }
+  IREE_ASSERT(!arena->ranges.allocation_count);
+  IREE_ASSERT(!arena->target.mapping_completion);
+  arena->pool->statistics.reserved_bytes -=
+      iree_hal_buffer_byte_length(arena->handle);
+  iree_hal_buffer_release(arena->handle);
+  iree_status_free(arena->target.failure);
+  iree_hal_memory_tlsf_deinitialize(&arena->ranges);
+  iree_allocator_free(arena->pool->host_allocator, arena);
+}
+
 void loom_runtime_memory_range_add_demand(
     loom_runtime_memory_demand_t* demand,
     const loom_runtime_virtual_buffer_t* buffer, iree_host_size_t index,
