@@ -1077,6 +1077,32 @@ iree_status_t loom_value_fact_table_compute_op_summary(
     loom_value_fact_table_t* table, const loom_module_t* module,
     const loom_op_t* op, bool* out_changed);
 
+// Independently maintained parts of a value publication.
+enum loom_value_fact_component_bits_e {
+  // Inferred facts, including origins, identities, relations and distribution.
+  LOOM_VALUE_FACT_COMPONENT_INFERRED = 1u << 0,
+  // Structural set of scalar selectors controlling the value.
+  LOOM_VALUE_FACT_COMPONENT_SELECTORS = 1u << 1,
+  LOOM_VALUE_FACT_COMPONENT_ALL =
+      LOOM_VALUE_FACT_COMPONENT_INFERRED | LOOM_VALUE_FACT_COMPONENT_SELECTORS,
+};
+typedef uint8_t loom_value_fact_components_t;
+
+// A scope's operand refinement can read values outside the declared operands.
+static inline bool loom_value_fact_table_infers_from_operands(
+    const loom_value_fact_table_t* table, const loom_op_vtable_t* vtable) {
+  return vtable &&
+         (vtable->vtable_flags & LOOM_OP_VTABLE_FACTS_FROM_OPERANDS) &&
+         !table->context.refine_operands.fn;
+}
+
+// Refreshes |components| of an existing op summary and reports the union of
+// changes across its results. An omitted component must still be current.
+iree_status_t loom_value_fact_table_update_op_summary(
+    loom_value_fact_table_t* table, const loom_module_t* module,
+    const loom_op_t* op, loom_value_fact_components_t components,
+    loom_value_fact_components_t* out_changed);
+
 // Computes nested regions using the already established function context.
 // Acyclic lexical descent retains continuations in transient storage. LoopLike
 // and CFG summaries own the iterative solves for their regions.

@@ -2637,6 +2637,7 @@ vector_select = Op(
         SameType("true_value", "false_value", "result"),
     ],
     facts="loom_vector_select_facts",
+    facts_from_operands=True,
     canonicalize="loom_vector_select_canonicalize",
     traits=[PURE, ELEMENTWISE, SAFE_TO_SPECULATE],
     format=[
@@ -2672,6 +2673,7 @@ vector_cmpi = Op(
     ],
     traits=[PURE, ELEMENTWISE, SAFE_TO_SPECULATE],
     facts="loom_vector_cmpi_facts",
+    facts_from_operands=True,
     canonicalize="loom_vector_comparison_canonicalize",
     format=[
         Attr("predicate"),
@@ -2713,6 +2715,7 @@ vector_cmpf = Op(
     ],
     traits=[PURE, ELEMENTWISE, SAFE_TO_SPECULATE],
     facts="loom_vector_cmpf_facts",
+    facts_from_operands=True,
     canonicalize="loom_vector_comparison_canonicalize",
     format=[
         Flags("fastmath"),

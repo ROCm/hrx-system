@@ -4,6 +4,7 @@
 // See https://llvm.org/LICENSE.txt for license information.
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
+#include <initializer_list>
 #include <tuple>
 
 #include "iree/base/internal/arena.h"
@@ -163,6 +164,33 @@ class FactPublicationTest : public ::testing::Test {
     iree_arena_block_pool_deinitialize(&pool_);
   }
 
+  loom_func_like_t BeginFunction(
+      loom_builder_t* builder, iree_string_view_t name,
+      std::initializer_list<loom_type_t> inputs = {}) {
+    loom_builder_initialize(module_, &module_->arena,
+                            loom_module_block(module_), builder);
+    loom_string_id_t name_id;
+    IREE_CHECK_OK(loom_builder_intern_string(builder, name, &name_id));
+    loom_symbol_id_t symbol;
+    IREE_CHECK_OK(loom_module_add_symbol(module_, name_id, &symbol));
+    loom_op_t* op = nullptr;
+    IREE_CHECK_OK(loom_test_func_build(
+        builder, 0, 0, 0, {0, symbol}, inputs.begin(), inputs.size(), nullptr,
+        0, nullptr, 0, nullptr, 0, LOOM_LOCATION_UNKNOWN, &op));
+    const auto function = loom_func_like_cast(module_, op);
+    loom_builder_enter_region(builder, op, loom_func_like_body(function));
+    return function;
+  }
+
+  loom_value_fact_table_t* AttachFacts(loom_func_like_t function) {
+    loom_value_fact_table_t* facts = nullptr;
+    IREE_CHECK_OK(loom_pass_value_fact_owner_acquire(
+        &owner_, module_, loom_pass_value_fact_scope_function(function),
+        &facts));
+    loom_rewriter_attach_value_facts(&rewriter_, facts);
+    return facts;
+  }
+
   // Storage shared by the module and independently scoped analyses.
   iree_arena_block_pool_t pool_;
   // Mutation scratch and immutable input seed storage.
@@ -185,26 +213,11 @@ class FactInputsTest : public FactPublicationTest,
 
 TEST_F(FactPublicationTest, ExactFoldPreflightsCompleteMaterializerFamily) {
   loom_builder_t builder;
-  loom_builder_initialize(module_, &module_->arena, loom_module_block(module_),
-                          &builder);
-  loom_string_id_t name = LOOM_STRING_ID_INVALID;
-  IREE_ASSERT_OK(
-      loom_builder_intern_string(&builder, IREE_SV("preflight"), &name));
-  uint16_t symbol = LOOM_SYMBOL_ID_INVALID;
-  IREE_ASSERT_OK(loom_module_add_symbol(module_, name, &symbol));
-
+  const auto function = BeginFunction(&builder, IREE_SV("preflight"));
   const loom_type_t types[] = {
       loom_type_scalar(LOOM_SCALAR_TYPE_INDEX),
       loom_type_scalar(LOOM_SCALAR_TYPE_OFFSET),
   };
-  loom_op_t* function_op = nullptr;
-  IREE_ASSERT_OK(loom_test_func_build(
-      &builder, 0, 0, 0, {.module_id = 0, .symbol_id = symbol}, nullptr, 0,
-      nullptr, 0, nullptr, 0, nullptr, 0, LOOM_LOCATION_UNKNOWN, &function_op));
-  const loom_func_like_t function = loom_func_like_cast(module_, function_op);
-  loom_builder_enter_region(&builder, function_op,
-                            loom_func_like_body(function));
-
   loom_value_id_t sources[IREE_ARRAYSIZE(types)] = {};
   for (iree_host_size_t i = 0; i < IREE_ARRAYSIZE(types); ++i) {
     loom_op_t* constant = nullptr;
@@ -225,10 +238,7 @@ TEST_F(FactPublicationTest, ExactFoldPreflightsCompleteMaterializerFamily) {
   IREE_ASSERT_OK(loom_test_yield_build(&builder, nullptr, 0,
                                        LOOM_LOCATION_UNKNOWN, &terminator));
 
-  loom_value_fact_table_t* facts = nullptr;
-  IREE_ASSERT_OK(loom_pass_value_fact_owner_acquire(
-      &owner_, module_, loom_pass_value_fact_scope_function(function), &facts));
-  loom_rewriter_attach_value_facts(&rewriter_, facts);
+  AttachFacts(function);
   materializer_probe = {
       .mode = MaterializerProbeMode::kIndexOnly,
       .support_query_count = 0,
@@ -251,21 +261,7 @@ TEST_F(FactPublicationTest, ExactFoldPreflightsCompleteMaterializerFamily) {
 
 TEST_F(FactPublicationTest, ExactFoldUsesSelectedNonScalarMaterializer) {
   loom_builder_t builder;
-  loom_builder_initialize(module_, &module_->arena, loom_module_block(module_),
-                          &builder);
-  loom_string_id_t name = LOOM_STRING_ID_INVALID;
-  IREE_ASSERT_OK(
-      loom_builder_intern_string(&builder, IREE_SV("vector_fold"), &name));
-  uint16_t symbol = LOOM_SYMBOL_ID_INVALID;
-  IREE_ASSERT_OK(loom_module_add_symbol(module_, name, &symbol));
-  loom_op_t* function_op = nullptr;
-  IREE_ASSERT_OK(loom_test_func_build(
-      &builder, 0, 0, 0, {.module_id = 0, .symbol_id = symbol}, nullptr, 0,
-      nullptr, 0, nullptr, 0, nullptr, 0, LOOM_LOCATION_UNKNOWN, &function_op));
-  const loom_func_like_t function = loom_func_like_cast(module_, function_op);
-  loom_builder_enter_region(&builder, function_op,
-                            loom_func_like_body(function));
-
+  const auto function = BeginFunction(&builder, IREE_SV("vector_fold"));
   const loom_type_t input_type = loom_type_shaped_1d(
       LOOM_TYPE_VECTOR, LOOM_SCALAR_TYPE_F32, loom_dim_pack_static(4), 0);
   const loom_type_t result_type = loom_type_shaped_1d(
@@ -286,10 +282,7 @@ TEST_F(FactPublicationTest, ExactFoldUsesSelectedNonScalarMaterializer) {
   IREE_ASSERT_OK(loom_test_yield_build(&builder, nullptr, 0,
                                        LOOM_LOCATION_UNKNOWN, &terminator));
 
-  loom_value_fact_table_t* facts = nullptr;
-  IREE_ASSERT_OK(loom_pass_value_fact_owner_acquire(
-      &owner_, module_, loom_pass_value_fact_scope_function(function), &facts));
-  loom_rewriter_attach_value_facts(&rewriter_, facts);
+  AttachFacts(function);
   materializer_probe = {
       .mode = MaterializerProbeMode::kVector,
       .support_query_count = 0,
@@ -333,22 +326,10 @@ TEST_P(FactInputsTest, TypeEdgesRefreshTheirEquationOwnerBeforeFolding) {
   const bool erase = mutation == TypeMutation::kErase;
   const bool replace = mutation == TypeMutation::kReplace;
   loom_builder_t builder;
-  loom_builder_initialize(module_, &module_->arena, loom_module_block(module_),
-                          &builder);
-  loom_string_id_t name = LOOM_STRING_ID_INVALID;
-  IREE_ASSERT_OK(
-      loom_builder_intern_string(&builder, IREE_SV("domain"), &name));
-  uint16_t symbol = LOOM_SYMBOL_ID_INVALID;
-  IREE_ASSERT_OK(loom_module_add_symbol(module_, name, &symbol));
-  const loom_type_t type = loom_type_scalar(LOOM_SCALAR_TYPE_I32);
-  loom_op_t* function_op = nullptr;
-  IREE_ASSERT_OK(loom_test_func_build(
-      &builder, 0, 0, 0, {.module_id = 0, .symbol_id = symbol}, &type, 1,
-      nullptr, 0, nullptr, 0, nullptr, 0, LOOM_LOCATION_UNKNOWN, &function_op));
-  const loom_func_like_t function = loom_func_like_cast(module_, function_op);
+  const auto type = loom_type_scalar(LOOM_SCALAR_TYPE_I32);
+  const auto function = BeginFunction(&builder, IREE_SV("domain"), {type});
   loom_region_t* region = loom_func_like_body(function);
   region->flags |= LOOM_REGION_INSTANCE_FLAG_CFG;
-  loom_builder_enter_region(&builder, function_op, region);
   auto constant = [&](int64_t value, loom_type_t constant_type) {
     loom_op_t* op = nullptr;
     IREE_EXPECT_OK(loom_test_constant_build(&builder, loom_attr_i64(value),
@@ -515,10 +496,10 @@ TEST_P(FactInputsTest, TypeEdgesRefreshTheirEquationOwnerBeforeFolding) {
     loom_block_t* moved_entry = nullptr;
     IREE_ASSERT_OK(loom_rewriter_move_region_blocks(
         &rewriter_, loom_test_block_args_body(loop), loop, region, 1,
-        function_op, &moved_entry));
+        function.op, &moved_entry));
     ASSERT_NE(moved_entry, old_entry);
     IREE_ASSERT_OK(loom_rewriter_erase(&rewriter_, loop));
-    loom_builder_enter_region(&rewriter_.builder, function_op, region);
+    loom_builder_enter_region(&rewriter_.builder, function.op, region);
     IREE_ASSERT_OK(loom_cfg_br_build(&rewriter_.builder, moved_entry, &source,
                                      1, LOOM_LOCATION_UNKNOWN,
                                      &root_terminator));
@@ -563,23 +544,11 @@ TEST_P(FactInputsTest, TypeEdgesRefreshTheirEquationOwnerBeforeFolding) {
 
 TEST_F(FactPublicationTest, SelectorEditPublishesThroughUnchangedNumericFacts) {
   loom_builder_t builder;
-  loom_builder_initialize(module_, &module_->arena, loom_module_block(module_),
-                          &builder);
-  loom_string_id_t name;
-  IREE_ASSERT_OK(
-      loom_builder_intern_string(&builder, IREE_SV("selectors"), &name));
-  loom_symbol_id_t symbol;
-  IREE_ASSERT_OK(loom_module_add_symbol(module_, name, &symbol));
   const auto index = loom_type_scalar(LOOM_SCALAR_TYPE_INDEX);
   const auto predicate = loom_type_scalar(LOOM_SCALAR_TYPE_I1);
-  const loom_type_t inputs[] = {predicate, predicate, index, index};
-  loom_op_t* function = nullptr;
-  IREE_ASSERT_OK(loom_test_func_build(
-      &builder, 0, 0, 0, {0, symbol}, inputs, IREE_ARRAYSIZE(inputs), nullptr,
-      0, nullptr, 0, nullptr, 0, LOOM_LOCATION_UNKNOWN, &function));
-  const auto function_like = loom_func_like_cast(module_, function);
-  auto* body = loom_func_like_body(function_like);
-  loom_builder_enter_region(&builder, function, body);
+  const auto function = BeginFunction(&builder, IREE_SV("selectors"),
+                                      {predicate, predicate, index, index});
+  auto* body = loom_func_like_body(function);
   const auto first = loom_region_entry_arg_id(body, 0);
   const auto second = loom_region_entry_arg_id(body, 1);
   const auto left = loom_region_entry_arg_id(body, 2);
@@ -594,13 +563,13 @@ TEST_F(FactPublicationTest, SelectorEditPublishesThroughUnchangedNumericFacts) {
   loom_op_t* end = nullptr;
   IREE_ASSERT_OK(
       loom_test_yield_build(&builder, nullptr, 0, LOOM_LOCATION_UNKNOWN, &end));
-  loom_value_fact_table_t* facts = nullptr;
-  IREE_ASSERT_OK(loom_pass_value_fact_owner_acquire(
-      &owner_, module_, loom_pass_value_fact_scope_function(function_like),
-      &facts));
-  loom_rewriter_attach_value_facts(&rewriter_, facts);
+  auto* facts = AttachFacts(function);
   const auto result = loom_index_add_result(add);
   const auto numeric = loom_value_fact_table_lookup(facts, result);
+  IREE_ASSERT_OK(loom_rewriter_enable_worklist(&rewriter_));
+  IREE_ASSERT_OK(loom_value_fact_table_enable_replay_generations(facts));
+  const auto evaluation =
+      loom_value_fact_table_replay_generation(facts, result);
   for (auto condition : {second, first, second}) {
     IREE_ASSERT_OK(loom_rewriter_replace_all_uses_with(
         &rewriter_, loom_scf_select_condition(select), condition));
@@ -612,25 +581,186 @@ TEST_F(FactPublicationTest, SelectorEditPublishesThroughUnchangedNumericFacts) {
                                                     &dependencies);
     EXPECT_EQ(loom_value_set_cursor_next(&dependencies), condition);
     EXPECT_EQ(loom_value_set_cursor_next(&dependencies), LOOM_VALUE_ID_INVALID);
+    // The arithmetic equation kept its completed inference. Patterns that
+    // inspect the producer must still see the edit.
+    EXPECT_EQ(loom_value_fact_table_replay_generation(facts, result),
+              evaluation);
+    bool revisited = false;
+    while (loom_op_t* op = loom_rewriter_pop(&rewriter_)) {
+      revisited |= op == add;
+    }
+    EXPECT_TRUE(revisited);
   }
+
+  // A refinement may observe an unlisted value even in an operand-based add.
+  facts->context.refine_operands.fn =
+      [](void*, const loom_value_fact_table_t*, const loom_op_t* op,
+         loom_value_facts_t*) { return loom_op_const_operands(op); };
+  IREE_ASSERT_OK(
+      loom_rewriter_replace_all_uses_with(&rewriter_, second, first));
+  IREE_ASSERT_OK(loom_rewriter_propagate_value_facts(&rewriter_));
+  EXPECT_GT(loom_value_fact_table_replay_generation(facts, result), evaluation);
+}
+
+TEST_F(FactPublicationTest, SelectorAndIndirectRangeChangesMeetAtOneUser) {
+  loom_builder_t builder;
+  const auto i32 = loom_type_scalar(LOOM_SCALAR_TYPE_I32);
+  const auto predicate = loom_type_scalar(LOOM_SCALAR_TYPE_I1);
+  const auto function =
+      BeginFunction(&builder, IREE_SV("bounds"), {i32, predicate, predicate});
+  auto* body = loom_func_like_body(function);
+  const auto x = loom_region_entry_arg_id(body, 0);
+  const auto p = loom_region_entry_arg_id(body, 1);
+  const auto q = loom_region_entry_arg_id(body, 2);
+  auto constant = [&](int64_t value) {
+    loom_op_t* op = nullptr;
+    IREE_CHECK_OK(loom_test_constant_build(&builder, loom_attr_i64(value), i32,
+                                           LOOM_LOCATION_UNKNOWN, &op));
+    return loom_test_constant_result(op);
+  };
+  const auto zero = constant(0);
+  const auto one = constant(1);
+  const auto three = constant(3);
+  const auto nine = constant(9);
+
+  // (x < limit ? x : 0) + (p ? 0 : 1) has an upper bound of limit.
+  loom_op_t* compare = nullptr;
+  IREE_ASSERT_OK(
+      loom_scalar_cmpi_build(&builder, LOOM_SCALAR_CMPI_PREDICATE_SLT, x, three,
+                             LOOM_LOCATION_UNKNOWN, &compare));
+  const auto condition = loom_scalar_cmpi_result(compare);
+  loom_op_t* bounded = nullptr;
+  IREE_ASSERT_OK(loom_scf_select_build(&builder, condition, x, zero, i32,
+                                       LOOM_LOCATION_UNKNOWN, &bounded));
+  loom_op_t* increment = nullptr;
+  IREE_ASSERT_OK(loom_scf_select_build(&builder, p, zero, one, i32,
+                                       LOOM_LOCATION_UNKNOWN, &increment));
+  loom_op_t* add = nullptr;
+  IREE_ASSERT_OK(loom_scalar_addi_build(
+      &builder, 0, loom_scf_select_result(bounded),
+      loom_scf_select_result(increment), i32, LOOM_LOCATION_UNKNOWN, &add));
+  loom_op_t* end = nullptr;
+  IREE_ASSERT_OK(
+      loom_test_yield_build(&builder, nullptr, 0, LOOM_LOCATION_UNKNOWN, &end));
+  auto* facts = AttachFacts(function);
+  const auto result = loom_scalar_addi_result(add);
+  const auto original = loom_value_fact_table_lookup(facts, condition);
+  EXPECT_EQ(loom_value_fact_table_lookup(facts, result).range_hi, 3);
+
+  // The comparison still publishes [0, 1]. Its select reads the changed
+  // bound, while the other select publishes only a different selector set.
+  IREE_ASSERT_OK(loom_rewriter_replace_all_uses_with(&rewriter_, three, nine));
+  IREE_ASSERT_OK(loom_rewriter_replace_all_uses_with(&rewriter_, p, q));
+  IREE_ASSERT_OK(loom_rewriter_publish_block_value_facts(
+      &rewriter_, loom_region_entry_block(body)));
+  EXPECT_TRUE(loom_value_facts_equal(
+      loom_value_fact_table_lookup(facts, condition), original));
+  EXPECT_EQ(loom_value_fact_table_lookup(facts, result).range_hi, 9);
+  loom_value_set_cursor_t dependencies;
+  loom_value_fact_table_select_dependencies_begin(facts, result, &dependencies);
+  EXPECT_EQ(loom_value_set_cursor_next(&dependencies), q);
+  EXPECT_EQ(loom_value_set_cursor_next(&dependencies), condition);
+  EXPECT_EQ(loom_value_set_cursor_next(&dependencies), LOOM_VALUE_ID_INVALID);
+}
+
+TEST_F(FactPublicationTest, EqualRangesStillPropagateChangedNumericOrigins) {
+  loom_builder_t builder;
+  const auto i32 = loom_type_scalar(LOOM_SCALAR_TYPE_I32);
+  const auto function = BeginFunction(&builder, IREE_SV("origins"), {i32, i32});
+  auto* body = loom_func_like_body(function);
+  const auto first = loom_region_entry_arg_id(body, 0);
+  const auto second = loom_region_entry_arg_id(body, 1);
+  loom_op_t* zero = nullptr;
+  IREE_ASSERT_OK(loom_test_constant_build(&builder, loom_attr_i64(0), i32,
+                                          LOOM_LOCATION_UNKNOWN, &zero));
+  auto result = first;
+  for (int i = 0; i < 2; ++i) {
+    loom_op_t* add = nullptr;
+    IREE_ASSERT_OK(loom_scalar_addi_build(&builder, 0, result,
+                                          loom_test_constant_result(zero), i32,
+                                          LOOM_LOCATION_UNKNOWN, &add));
+    result = loom_scalar_addi_result(add);
+  }
+  loom_op_t* end = nullptr;
+  IREE_ASSERT_OK(
+      loom_test_yield_build(&builder, nullptr, 0, LOOM_LOCATION_UNKNOWN, &end));
+  auto* facts = AttachFacts(function);
+  const auto original = loom_value_fact_table_lookup(facts, result);
+  EXPECT_EQ(loom_value_fact_table_query_numeric_identity(facts, result), first);
+  IREE_ASSERT_OK(
+      loom_rewriter_replace_all_uses_with(&rewriter_, first, second));
+  IREE_ASSERT_OK(loom_rewriter_propagate_value_facts(&rewriter_));
+  EXPECT_TRUE(loom_value_facts_equal(
+      loom_value_fact_table_lookup(facts, result), original));
+  EXPECT_EQ(loom_value_fact_table_query_numeric_identity(facts, result),
+            second);
+}
+
+TEST_F(FactPublicationTest, ComparisonAndVectorSelectFollowAliasChanges) {
+  loom_builder_t builder;
+  const auto scalar = loom_type_scalar(LOOM_SCALAR_TYPE_I32);
+  const auto payload = loom_type_shaped_1d(
+      LOOM_TYPE_VECTOR, LOOM_SCALAR_TYPE_I32, loom_dim_pack_static(4), 0);
+  const auto mask = loom_type_shaped_1d(LOOM_TYPE_VECTOR, LOOM_SCALAR_TYPE_I1,
+                                        loom_dim_pack_static(4), 0);
+  const auto function = BeginFunction(&builder, IREE_SV("compare_alias"),
+                                      {scalar, scalar, payload, payload});
+  auto* body = loom_func_like_body(function);
+  const auto x = loom_region_entry_arg_id(body, 0);
+  const auto y = loom_region_entry_arg_id(body, 1);
+  const auto left = loom_region_entry_arg_id(body, 2);
+  const auto right = loom_region_entry_arg_id(body, 3);
+
+  // Compare an alias of x with y and use the equality as every lane's mask.
+  loom_op_t* alias = nullptr;
+  IREE_ASSERT_OK(loom_scalar_assume_build(&builder, &x, 1, nullptr, 0, &scalar,
+                                          1, LOOM_LOCATION_UNKNOWN, &alias));
+  const auto forwarded = loom_scalar_assume_results(alias).values[0];
+  loom_op_t* compare = nullptr;
+  IREE_ASSERT_OK(loom_scalar_cmpi_build(&builder, LOOM_SCALAR_CMPI_PREDICATE_EQ,
+                                        forwarded, y, LOOM_LOCATION_UNKNOWN,
+                                        &compare));
+  loom_op_t* splat = nullptr;
+  IREE_ASSERT_OK(loom_vector_splat_build(&builder,
+                                         loom_scalar_cmpi_result(compare), mask,
+                                         LOOM_LOCATION_UNKNOWN, &splat));
+  loom_op_t* choice = nullptr;
+  IREE_ASSERT_OK(
+      loom_vector_select_build(&builder, loom_vector_splat_result(splat), left,
+                               right, payload, LOOM_LOCATION_UNKNOWN, &choice));
+  loom_op_t* end = nullptr;
+  IREE_ASSERT_OK(
+      loom_test_yield_build(&builder, nullptr, 0, LOOM_LOCATION_UNKNOWN, &end));
+  auto* facts = AttachFacts(function);
+  const auto original = loom_value_fact_table_lookup(facts, forwarded);
+  const auto result = loom_vector_select_result(choice);
+  loom_value_fact_static_lane_origin_t origin;
+  EXPECT_FALSE(loom_value_fact_table_query_static_lane_origin(facts, module_,
+                                                              result, &origin));
+
+  // Replacement redirects the alias before deferred inference runs. Its
+  // range is unchanged, but equality now proves the choice of every lane.
+  IREE_ASSERT_OK(loom_rewriter_replace_all_uses_with(&rewriter_, x, y));
+  IREE_ASSERT_OK(loom_rewriter_propagate_value_facts(&rewriter_));
+  EXPECT_TRUE(loom_value_facts_equal(
+      loom_value_fact_table_lookup(facts, forwarded), original));
+  ASSERT_TRUE(loom_value_fact_table_query_static_lane_origin(facts, module_,
+                                                             result, &origin));
+  EXPECT_EQ(origin.source_value_id, left);
+
+  // Point just the alias back at x. The compare and select must withdraw
+  // their proofs even though their own operands have not changed.
+  IREE_ASSERT_OK(
+      loom_rewriter_replace_all_uses_except(&rewriter_, y, x, compare));
+  IREE_ASSERT_OK(loom_rewriter_propagate_value_facts(&rewriter_));
+  EXPECT_FALSE(loom_value_fact_table_query_static_lane_origin(facts, module_,
+                                                              result, &origin));
 }
 
 TEST_F(FactPublicationTest, ScopeDetachReusesPendingStorage) {
   const loom_type_t type = loom_type_scalar(LOOM_SCALAR_TYPE_I32);
   loom_builder_t builder;
-  loom_builder_initialize(module_, &module_->arena, loom_module_block(module_),
-                          &builder);
-  loom_string_id_t name = LOOM_STRING_ID_INVALID;
-  IREE_ASSERT_OK(loom_builder_intern_string(&builder, IREE_SV("scope"), &name));
-  loom_symbol_id_t symbol = LOOM_SYMBOL_ID_INVALID;
-  IREE_ASSERT_OK(loom_module_add_symbol(module_, name, &symbol));
-  loom_op_t* function_op = nullptr;
-  IREE_ASSERT_OK(loom_test_func_build(&builder, 0, 0, 0, {0, symbol}, nullptr,
-                                      0, nullptr, 0, nullptr, 0, nullptr, 0,
-                                      LOOM_LOCATION_UNKNOWN, &function_op));
-  const auto function = loom_func_like_cast(module_, function_op);
-  loom_builder_enter_region(&builder, function_op,
-                            loom_func_like_body(function));
+  const auto function = BeginFunction(&builder, IREE_SV("scope"));
   loom_op_t* source = nullptr;
   IREE_ASSERT_OK(loom_test_constant_build(&builder, loom_attr_i64(1), type,
                                           LOOM_LOCATION_UNKNOWN, &source));
@@ -645,10 +775,7 @@ TEST_F(FactPublicationTest, ScopeDetachReusesPendingStorage) {
       loom_test_use_build(&builder, &result, 1, LOOM_LOCATION_UNKNOWN, &use));
   IREE_ASSERT_OK(loom_test_yield_build(&builder, nullptr, 0,
                                        LOOM_LOCATION_UNKNOWN, &terminator));
-  loom_value_fact_table_t* facts = nullptr;
-  IREE_ASSERT_OK(loom_pass_value_fact_owner_acquire(
-      &owner_, module_, loom_pass_value_fact_scope_function(function), &facts));
-  loom_rewriter_attach_value_facts(&rewriter_, facts);
+  auto* facts = AttachFacts(function);
   iree_host_size_t warmed_bytes = 0;
   for (int64_t value = 2; value <= 8; ++value) {
     IREE_ASSERT_OK(loom_test_constant_rewrite_value(&rewriter_, source,

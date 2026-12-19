@@ -35,6 +35,7 @@ loom_value_set_id_t loom_value_fact_table_select_dependencies_begin(
     loom_value_set_cursor_t* out_cursor);
 
 // Publishes the transitive select-condition summary for each result of |op|.
+// |selector_vtable| supplies selector roles, or is NULL for ordinary ops.
 // Operand summaries, scalar Boolean selector roles, and predicate-list value
 // references on fact identities contribute to the canonical result set.
 // Loop-carried and CFG block arguments are expression leaves, so numeric
@@ -43,7 +44,8 @@ loom_value_set_id_t loom_value_fact_table_select_dependencies_begin(
 // existing change.
 iree_status_t loom_value_fact_table_propagate_select_dependencies(
     loom_value_fact_table_t* table, const loom_module_t* module,
-    const loom_op_t* op, const loom_op_vtable_t* vtable, bool* inout_changed);
+    const loom_op_t* op, const loom_op_vtable_t* selector_vtable,
+    bool* inout_changed);
 
 // A counted loop's induction value is bounded by two enclosing expressions.
 // Retain their selectors so a proof can specialize both bounds in the body.

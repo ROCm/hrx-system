@@ -42,6 +42,8 @@ typedef struct loom_rewriter_fact_entry_t {
   void* owner;
   // Pending membership owned exclusively by this rewriter.
   uint8_t flags;
+  // Union of the result components to refresh while the equation is pending.
+  loom_value_fact_components_t components;
   // One-based structured-summary row; ordinary equations and blocks use zero.
   // Fits the existing pointer-alignment padding on 64-bit hosts.
   uint32_t summary_index;
@@ -380,9 +382,31 @@ static void loom_rewriter_consume_pending_fact(
         LOOM_REWRITER_FACT_WAITING);
 }
 
+// A transitive semantic edit can change an equation that reads through an
+// operand (e.g. the comparison behind a select) without changing that
+// operand's published facts. Only operand-based inference can wait for a
+// changed publication. Per-execution agreement also observes IR placement.
+static loom_value_fact_components_t loom_rewriter_affected_fact_components(
+    const loom_rewriter_t* rewriter, const loom_op_t* op,
+    loom_value_fact_components_t inputs) {
+  if (inputs == LOOM_VALUE_FACT_COMPONENT_ALL || op->region_count ||
+      loom_traits_are_fact_identity(op->traits)) {
+    return LOOM_VALUE_FACT_COMPONENT_ALL;
+  }
+  const loom_value_fact_table_t* table = rewriter->fact_table;
+  if (!(inputs & LOOM_VALUE_FACT_COMPONENT_INFERRED) &&
+      (table->definition_distributions || table->replay.reads ||
+       !loom_value_fact_table_infers_from_operands(
+           table, loom_op_vtable(rewriter->module, op)))) {
+    inputs |= LOOM_VALUE_FACT_COMPONENT_INFERRED;
+  }
+  return inputs;
+}
+
 static iree_status_t loom_rewriter_add_changed_fact_equation(
     loom_rewriter_t* rewriter, loom_op_t* op,
-    loom_rewriter_user_change_flags_t flags, bool inputs_changed) {
+    loom_rewriter_user_change_flags_t flags, bool inputs_changed,
+    loom_value_fact_components_t components) {
   IREE_RETURN_IF_ERROR(loom_rewriter_revisit_user(rewriter, op, flags));
   if (!rewriter->fact_table || (op->flags & LOOM_OP_FLAG_DEAD)) {
     return iree_ok_status();
@@ -404,9 +428,15 @@ static iree_status_t loom_rewriter_add_changed_fact_equation(
         rewriter, &rewriter->pending_facts->invalidations, entry));
     entry->flags |= LOOM_REWRITER_FACT_INVALIDATED;
   }
-  if (entry->flags & LOOM_REWRITER_FACT_PENDING) {
+  components = loom_rewriter_affected_fact_components(rewriter, op, components);
+  if (!components) {
     return iree_ok_status();
   }
+  if (entry->flags & LOOM_REWRITER_FACT_PENDING) {
+    entry->components |= components;
+    return iree_ok_status();
+  }
+  entry->components = components;
   const bool summary =
       op->region_count &&
       loom_op_vtable_has_nested_results(loom_op_vtable(rewriter->module, op));
@@ -430,7 +460,8 @@ static iree_status_t loom_rewriter_add_changed_fact_equation(
 iree_status_t loom_rewriter_add_fact_user_to_worklist(loom_rewriter_t* rewriter,
                                                       loom_op_t* op) {
   return loom_rewriter_add_changed_fact_equation(rewriter, op, /*flags=*/0,
-                                                 /*inputs_changed=*/true);
+                                                 /*inputs_changed=*/true,
+                                                 LOOM_VALUE_FACT_COMPONENT_ALL);
 }
 
 // Condition-region equations contribute relational transfer facts even when
@@ -451,18 +482,26 @@ static iree_status_t loom_rewriter_add_condition_region_summary(
       }
       IREE_RETURN_IF_ERROR(loom_rewriter_add_changed_fact_equation(
           rewriter, parent, LOOM_REWRITER_USER_CHANGE_FLAG_SEMANTIC,
-          /*inputs_changed=*/true));
+          /*inputs_changed=*/true, LOOM_VALUE_FACT_COMPONENT_ALL));
     }
   }
   return iree_ok_status();
 }
 
+static iree_status_t loom_rewriter_schedule_fact_user(
+    loom_rewriter_t* rewriter, loom_op_t* op,
+    loom_rewriter_user_change_flags_t flags,
+    loom_value_fact_components_t components) {
+  IREE_RETURN_IF_ERROR(loom_rewriter_add_changed_fact_equation(
+      rewriter, op, flags, /*inputs_changed=*/true, components));
+  return loom_rewriter_add_condition_region_summary(rewriter, op);
+}
+
 iree_status_t loom_rewriter_add_changed_fact_user(
     loom_rewriter_t* rewriter, loom_op_t* op,
     loom_rewriter_user_change_flags_t flags) {
-  IREE_RETURN_IF_ERROR(
-      loom_rewriter_add_changed_fact_equation(rewriter, op, flags, true));
-  return loom_rewriter_add_condition_region_summary(rewriter, op);
+  return loom_rewriter_schedule_fact_user(rewriter, op, flags,
+                                          LOOM_VALUE_FACT_COMPONENT_ALL);
 }
 
 iree_status_t loom_rewriter_add_fact_block(loom_rewriter_t* rewriter,
@@ -1008,7 +1047,7 @@ iree_status_t loom_rewriter_add_parent_summary_ops_to_worklist(
           // not change its owner's inputs or nested execution context.
           IREE_RETURN_IF_ERROR(loom_rewriter_add_changed_fact_equation(
               rewriter, parent, LOOM_REWRITER_USER_CHANGE_FLAG_SEMANTIC,
-              /*inputs_changed=*/false));
+              /*inputs_changed=*/false, LOOM_VALUE_FACT_COMPONENT_ALL));
         } else {
           IREE_RETURN_IF_ERROR(loom_rewriter_add_to_worklist(rewriter, parent));
         }
@@ -1064,10 +1103,12 @@ static iree_status_t loom_rewriter_add_attribute_users_to_worklist(
   return iree_ok_status();
 }
 
-// Adds operand, attribute, and value-type users to the worklist.
-iree_status_t loom_rewriter_add_users_to_worklist(
+// Only explicit operand uses inherit the component change. A predicate or
+// dependent type can change the equation itself and requires both components.
+static iree_status_t loom_rewriter_schedule_value_users(
     loom_rewriter_t* rewriter, loom_value_id_t value_id,
-    loom_rewriter_user_change_flags_t flags) {
+    loom_rewriter_user_change_flags_t flags,
+    loom_value_fact_components_t components) {
   if (!rewriter->worklist_chunk && !rewriter->fact_table) {
     return iree_ok_status();
   }
@@ -1079,7 +1120,7 @@ iree_status_t loom_rewriter_add_users_to_worklist(
       loom_rewriter_invalidate_cfg_forwarding(rewriter, user_op);
     }
     IREE_RETURN_IF_ERROR(
-        loom_rewriter_add_changed_fact_user(rewriter, user_op, flags));
+        loom_rewriter_schedule_fact_user(rewriter, user_op, flags, components));
     IREE_RETURN_IF_ERROR(
         loom_rewriter_add_summary_ops_to_worklist(rewriter, user_op));
   }
@@ -1115,18 +1156,32 @@ iree_status_t loom_rewriter_add_users_to_worklist(
   return iree_ok_status();
 }
 
-// Adds users of all results of |op| to the worklist.
-iree_status_t loom_rewriter_add_result_users_to_worklist(
-    loom_rewriter_t* rewriter, loom_op_t* op,
+iree_status_t loom_rewriter_add_users_to_worklist(
+    loom_rewriter_t* rewriter, loom_value_id_t value_id,
     loom_rewriter_user_change_flags_t flags) {
+  return loom_rewriter_schedule_value_users(rewriter, value_id, flags,
+                                            LOOM_VALUE_FACT_COMPONENT_ALL);
+}
+
+static iree_status_t loom_rewriter_schedule_result_users(
+    loom_rewriter_t* rewriter, loom_op_t* op,
+    loom_rewriter_user_change_flags_t flags,
+    loom_value_fact_components_t components) {
   loom_value_id_t* results = loom_op_results(op);
   for (uint16_t i = 0; i < op->result_count; ++i) {
     if (results[i] != LOOM_VALUE_ID_INVALID) {
-      IREE_RETURN_IF_ERROR(
-          loom_rewriter_add_users_to_worklist(rewriter, results[i], flags));
+      IREE_RETURN_IF_ERROR(loom_rewriter_schedule_value_users(
+          rewriter, results[i], flags, components));
     }
   }
   return iree_ok_status();
+}
+
+iree_status_t loom_rewriter_add_result_users_to_worklist(
+    loom_rewriter_t* rewriter, loom_op_t* op,
+    loom_rewriter_user_change_flags_t flags) {
+  return loom_rewriter_schedule_result_users(rewriter, op, flags,
+                                             LOOM_VALUE_FACT_COMPONENT_ALL);
 }
 
 static loom_rewriter_fact_summary_t* loom_rewriter_hold_fact_summaries(
@@ -1255,29 +1310,16 @@ static iree_status_t loom_rewriter_compute_updated_loop_facts(
   return status;
 }
 
-static iree_status_t loom_rewriter_update_op_facts(
+// A changed yield only updates its owner's result join. Direct inputs can
+// change nested execution facts; loops always retain their feedback solve.
+static iree_status_t loom_rewriter_update_region_owner_facts(
     loom_rewriter_t* rewriter, const loom_rewriter_fact_entry_t* entry,
-    bool inputs_changed) {
+    bool inputs_changed, bool* out_changed) {
   loom_op_t* op = entry->owner;
-  IREE_RETURN_IF_ERROR(loom_rewriter_update_successor_facts(rewriter, op));
-  // Constant-like ops are already the canonical representation of their
-  // compile-time value. Their source contract forbids operands and regions,
-  // while semantic mutation refreshes their facts at the mutation boundary.
-  // Recomputing here can neither expose downstream facts nor fold the op to a
-  // different representation.
-  if (iree_any_bit_set(op->traits, LOOM_TRAIT_CONSTANT_LIKE)) {
-    return iree_ok_status();
-  }
-  // A changed yield only updates its owner's result join. Direct inputs can
-  // change nested execution facts; loops always retain their feedback solve.
-  const bool was_replaying = rewriter->fact_table->replaying;
   if (inputs_changed) {
     rewriter->fact_table->replaying = false;
   }
-  bool facts_changed = false;
-  iree_status_t status;
-  const loom_op_vtable_t* vtable =
-      op->region_count ? loom_op_vtable(rewriter->module, op) : NULL;
+  const loom_op_vtable_t* vtable = loom_op_vtable(rewriter->module, op);
   const loom_loop_like_t loop =
       vtable && vtable->loop_like
           ? (loom_loop_like_t){.op = op, .vtable = vtable->loop_like}
@@ -1314,28 +1356,51 @@ static iree_status_t loom_rewriter_update_op_facts(
   }
   if (maintains_loop) {
     rewriter->fact_table->replaying = true;
-    status = loom_rewriter_compute_updated_loop_facts(rewriter, entry,
-                                                      &facts_changed);
-  } else {
-    // Local joins read current SSA facts. Only a refinement callback needs
-    // to revisit their child equations when an owner's inputs change.
-    status =
-        inputs_changed && !maintains_yields
-            ? loom_value_fact_table_compute_op_and_report(
-                  rewriter->fact_table, rewriter->module, op, &facts_changed)
-            : loom_value_fact_table_compute_op_summary(
-                  rewriter->fact_table, rewriter->module, op, &facts_changed);
+    return loom_rewriter_compute_updated_loop_facts(rewriter, entry,
+                                                    out_changed);
   }
-  rewriter->fact_table->replaying = was_replaying;
-  IREE_RETURN_IF_ERROR(status);
-  if (facts_changed) {
+  // Local joins read current SSA facts. Only a refinement callback needs
+  // to revisit their child equations when an owner's inputs change.
+  return inputs_changed && !maintains_yields
+             ? loom_value_fact_table_compute_op_and_report(
+                   rewriter->fact_table, rewriter->module, op, out_changed)
+             : loom_value_fact_table_compute_op_summary(
+                   rewriter->fact_table, rewriter->module, op, out_changed);
+}
+
+static iree_status_t loom_rewriter_update_op_facts(
+    loom_rewriter_t* rewriter, const loom_rewriter_fact_entry_t* entry,
+    bool inputs_changed) {
+  loom_op_t* op = entry->owner;
+  const loom_value_fact_components_t components = entry->components;
+  IREE_RETURN_IF_ERROR(loom_rewriter_update_successor_facts(rewriter, op));
+  // A constant has no inputs and mutations refresh it synchronously.
+  if (iree_any_bit_set(op->traits, LOOM_TRAIT_CONSTANT_LIKE)) {
+    return iree_ok_status();
+  }
+  loom_value_fact_components_t changes = 0;
+  if (op->region_count) {
+    const bool was_replaying = rewriter->fact_table->replaying;
+    bool changed = false;
+    iree_status_t status = loom_rewriter_update_region_owner_facts(
+        rewriter, entry, inputs_changed, &changed);
+    rewriter->fact_table->replaying = was_replaying;
+    IREE_RETURN_IF_ERROR(status);
+    if (changed) {
+      changes = LOOM_VALUE_FACT_COMPONENT_ALL;
+    }
+  } else {
+    IREE_RETURN_IF_ERROR(loom_value_fact_table_update_op_summary(
+        rewriter->fact_table, rewriter->module, op, components, &changes));
+  }
+  if (changes) {
     rewriter->flags |= LOOM_REWRITER_FLAG_FACTS_CHANGED;
     // Ensure downstream ops are revisited with updated facts. Type-use edges
     // can point back to another result of the same op, so only reschedule when
     // facts actually changed; otherwise dynamic shaped multi-result ops can
     // keep themselves on the worklist forever.
-    IREE_RETURN_IF_ERROR(
-        loom_rewriter_add_result_users_to_worklist(rewriter, op, /*flags=*/0));
+    IREE_RETURN_IF_ERROR(loom_rewriter_schedule_result_users(
+        rewriter, op, /*flags=*/0, changes));
     IREE_RETURN_IF_ERROR(
         loom_rewriter_add_summary_ops_to_worklist(rewriter, op));
   }
@@ -1396,8 +1461,11 @@ static iree_status_t loom_rewriter_publish_fact_invalidations(
       continue;
     }
     entry->flags |= LOOM_REWRITER_FACT_INVALIDATION_PUBLISHED;
-    status = loom_rewriter_add_result_users_to_worklist(
-        rewriter, op, LOOM_REWRITER_USER_CHANGE_FLAG_SEMANTIC);
+    // Forward the semantic edit even across unchanged publications. Actual
+    // changes follow their own indexed edges as the equations are evaluated.
+    status = loom_rewriter_schedule_result_users(
+        rewriter, op, LOOM_REWRITER_USER_CHANGE_FLAG_SEMANTIC,
+        /*components=*/0);
     if (iree_status_is_ok(status)) {
       status = loom_rewriter_add_summary_ops_to_worklist(rewriter, op);
     }

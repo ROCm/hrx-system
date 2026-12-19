@@ -134,18 +134,8 @@ static iree_status_t loom_value_fact_table_set_select_dependency_root(
 
 iree_status_t loom_value_fact_table_propagate_select_dependencies(
     loom_value_fact_table_t* table, const loom_module_t* module,
-    const loom_op_t* op, const loom_op_vtable_t* vtable, bool* inout_changed) {
-  if (op->result_count == 0) {
-    return iree_ok_status();
-  }
-
-  const bool may_add_select_condition =
-      vtable && iree_any_bit_set(vtable->operand_role_mask,
-                                 LOOM_OPERAND_ROLE_MASK_SELECT_CONDITION);
-  if (!table->select_dependencies.index && !may_add_select_condition) {
-    return iree_ok_status();
-  }
-
+    const loom_op_t* op, const loom_op_vtable_t* selector_vtable,
+    bool* inout_changed) {
   loom_value_set_id_t root = 0;
   const loom_value_id_t* operands = loom_op_const_operands(op);
   if (table->select_dependencies.index) {
@@ -155,9 +145,9 @@ iree_status_t loom_value_fact_table_propagate_select_dependencies(
     }
   }
 
-  if (may_add_select_condition) {
+  if (selector_vtable) {
     for (uint16_t i = 0; i < op->operand_count; ++i) {
-      if (loom_op_operand_role_at(vtable, op, i) !=
+      if (loom_op_operand_role_at(selector_vtable, op, i) !=
           LOOM_OPERAND_ROLE_SELECT_CONDITION) {
         continue;
       }

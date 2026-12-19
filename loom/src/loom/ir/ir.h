@@ -1089,11 +1089,12 @@ enum loom_op_vtable_flag_bits_e {
   // The canonicalization callback depends only on IR structure and may run in
   // a mutation batch before pending value facts are published.
   LOOM_OP_VTABLE_CANONICALIZE_WITHOUT_FACTS = 1u << 12,
-  // Inference depends on the complete publications of its explicit operands,
-  // including immutable extensions and retained numeric origins. It publishes
-  // only its own results. IR and scoped target facts are immutable during
-  // replay; execution context and independently changing values are excluded.
-  // Effective traits must preserve this contract for every operation instance.
+  // Given the op, its types and scoped target, inference depends only on
+  // inferred operand facts (including extensions and numeric origins) and
+  // publishes only its own results. It cannot observe transitive selector
+  // sets, upstream IR edits, execution context or independently changing
+  // values. Effective traits must preserve this contract for every operation
+  // instance.
   LOOM_OP_VTABLE_FACTS_FROM_OPERANDS = 1u << 13,
   // The op implements the generated DirectBranch interface: it is an
   // unconditional terminator with one successor and its complete operand list
