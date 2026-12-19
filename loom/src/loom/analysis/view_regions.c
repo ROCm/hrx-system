@@ -1247,28 +1247,52 @@ bool loom_view_region_table_block_must_execute(
 
 // Propagate the enclosing guarantee before visiting children. A store can
 // then query its own block without walking from the store back to the root.
-static void loom_view_region_record_counted_entry(
+static iree_status_t loom_view_region_record_counted_entry(
     loom_view_region_table_t* table, loom_loop_like_t loop) {
   if (!loom_loop_like_has_counted_range(loop) ||
       !loom_view_region_table_block_must_execute(table,
                                                  loop.op->parent_block)) {
-    return;
+    return iree_ok_status();
   }
-  const loom_symbolic_expr_context_t* context = table->expression_context;
+  loom_symbolic_expr_context_t* context = table->expression_context;
   const loom_value_fact_table_t* facts = context->fact_table;
   const loom_loop_domain_t* domain =
       loom_value_fact_table_lookup_counted_loop_domain(facts, context->module,
                                                        loom_loop_like_iv(loop));
-  if (domain && loom_loop_domain_proven_nonempty(
-                    loom_value_fact_table_lookup(facts, domain->lower_bound),
-                    loom_value_fact_table_lookup(facts, domain->upper_bound),
-                    loom_value_fact_table_lookup(facts, domain->step))) {
+  if (!domain) {
+    return iree_ok_status();
+  }
+  const loom_value_facts_t lower =
+      loom_value_fact_table_lookup(facts, domain->lower_bound);
+  const loom_value_facts_t upper =
+      loom_value_fact_table_lookup(facts, domain->upper_bound);
+  const loom_value_facts_t step =
+      loom_value_fact_table_lookup(facts, domain->step);
+  bool nonempty = loom_loop_domain_proven_nonempty(lower, upper, step);
+  if (!loom_value_facts_is_exact(lower) && !loom_value_facts_is_exact(upper) &&
+      loom_value_facts_is_positive(step)) {
+    // A translated range such as [row, row + width) may have overlapping
+    // bound intervals. Retain the two expressions for address projection
+    // even if the intervals already prove that the body executes.
+    loom_symbolic_expr_t expression;
+    IREE_RETURN_IF_ERROR(loom_symbolic_expr_from_value(
+        context, domain->lower_bound, &expression));
+    IREE_RETURN_IF_ERROR(loom_symbolic_expr_from_value(
+        context, domain->upper_bound, &expression));
+    int64_t first, limit;
+    nonempty = nonempty || (loom_symbolic_expr_lookup_relative_bounds(
+                                context, domain->lower_bound,
+                                domain->upper_bound, &first, &limit) &&
+                            first < limit);
+  }
+  if (nonempty) {
     const loom_value_ordinal_t ordinal = loom_local_value_domain_ordinal(
         table->value_domain,
         loom_region_entry_arg_id(loom_loop_like_body(loop), 0));
     table->storage_flags_by_value_ordinal[ordinal] |=
         LOOM_VIEW_STORAGE_COUNTED_ENTRY;
   }
+  return iree_ok_status();
 }
 
 static void loom_view_region_mark_opaque_buffer(
@@ -1528,9 +1552,9 @@ static iree_status_t loom_view_region_table_analyze_op_memory(
   if (table->relocation && phase == LOOM_VIEW_REGION_ANALYZE_MEMORY) {
     IREE_RETURN_IF_ERROR(loom_view_region_analyze_relocation(table, op));
     if (vtable && vtable->loop_like) {
-      loom_view_region_record_counted_entry(
+      IREE_RETURN_IF_ERROR(loom_view_region_record_counted_entry(
           table, (loom_loop_like_t){.op = (loom_op_t*)op,
-                                    .vtable = vtable->loop_like});
+                                    .vtable = vtable->loop_like}));
     }
   }
   if (!vtable) {

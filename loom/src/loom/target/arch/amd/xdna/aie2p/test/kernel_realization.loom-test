@@ -130,6 +130,43 @@ CHECK-COUNT-1: *direction = workgroup_to_global*
 
 // RUN: with-checks pass target=amd.xdna.aie2p:amd.xdna.strix.17f0_10 aie2p-realize-kernel
 
+// Each window starts at the next packet boundary. Adding that boundary a
+// second time skips a packet. The visible gaps need their entry contents.
+kernel.def @moving_window() {
+  %unit = index.constant 1 : index
+  kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%unit, %unit, %unit) : index
+} launch(%packed: buffer, %padded: buffer) {
+  %dst, %other = buffer.assume.noalias %packed, %padded : buffer, buffer
+  %origin = index.constant 0 : offset
+  %dense = buffer.view %dst[%origin] : buffer -> view<16xi32>
+  %sparse = buffer.view %other[%origin] : buffer -> view<32xi32>
+  %begin = index.constant 0 : index
+  %packets = index.constant 4 : index
+  %lanes = index.constant 4 : index
+  %step = index.constant 1 : index
+  %marker = scalar.constant -1 : i32
+  scf.for %packet = [%begin to %packets step %step] {
+    %first = index.mul %packet, %lanes : index
+    %end = index.add %first, %lanes : index
+    scf.for %lane = [%first to %end step %step] {
+      %padded_index = index.add %lane, %first : index
+      view.store %marker, %dense[%lane] : i32, view<16xi32>
+      view.store %marker, %sparse[%padded_index] : i32, view<32xi32>
+    }
+  }
+  kernel.return
+}
+
+// ----
+CHECK-COUNT-1: *direction = global_to_workgroup*
+CHECK-COUNT-1: *direction = global_to_workgroup*view<112xi8>*
+CHECK-COUNT-1: *direction = workgroup_to_global*view<64xi8>*
+CHECK-COUNT-1: *direction = workgroup_to_global*view<112xi8>*
+
+// ====
+
+// RUN: with-checks pass target=amd.xdna.aie2p:amd.xdna.strix.17f0_10 aie2p-realize-kernel
+
 // The two halves of each row arrive out of order in two interleaved planes.
 // The shorter loop leaves two half-rows unwritten in the other binding.
 kernel.def @interleaved_rows() {

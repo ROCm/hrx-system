@@ -259,6 +259,29 @@ bool loom_symbolic_expr_context_try_lookup_summary(
   return true;
 }
 
+const loom_symbolic_term_t* loom_symbolic_expr_lookup_relative_bounds(
+    const loom_symbolic_expr_context_t* context, loom_value_id_t lower_bound,
+    loom_value_id_t upper_bound, int64_t* out_lower, int64_t* out_upper) {
+  const loom_symbolic_expr_memo_entry_t* lower =
+      loom_symbolic_expr_ready_memo_entry(context, lower_bound);
+  const loom_symbolic_expr_memo_entry_t* upper =
+      loom_symbolic_expr_ready_memo_entry(context, upper_bound);
+  if (!lower || !upper || !loom_symbolic_expr_is_linear(&lower->expression) ||
+      !loom_symbolic_expr_is_linear(&upper->expression) ||
+      lower->expression.term_count != 1 || upper->expression.term_count != 1) {
+    return NULL;
+  }
+  const loom_symbolic_term_t* base = lower->expression.terms;
+  const loom_symbolic_term_t* limit = upper->expression.terms;
+  if (base->value_id != limit->value_id ||
+      base->coefficient != limit->coefficient) {
+    return NULL;
+  }
+  *out_lower = lower->expression.constant;
+  *out_upper = upper->expression.constant;
+  return base;
+}
+
 // Prepares the index and current chunk for an absent ordinal without publishing
 // a new live row. Allocation failures leave the current live prefix intact.
 static iree_status_t loom_symbolic_expr_prepare_memo_storage(

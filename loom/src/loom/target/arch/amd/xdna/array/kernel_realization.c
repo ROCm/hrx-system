@@ -390,7 +390,9 @@ typedef struct loom_xdna_kernel_store_axis_t {
   loom_value_id_t induction;
   // Sum over all address terms naming this induction.
   int64_t coefficient;
-  // Exact, independent sequence executed by the induction.
+  // Shared outer term in the two bounds, or NULL for an absolute range.
+  const loom_symbolic_term_t* origin;
+  // Exact sequence relative to the origin.
   loom_counted_range_t range;
 } loom_xdna_kernel_store_axis_t;
 
@@ -406,32 +408,76 @@ typedef struct loom_xdna_kernel_store_domain_t {
       axes[LOOM_LOW_SOURCE_MEMORY_DYNAMIC_TERM_CAPACITY];
 } loom_xdna_kernel_store_domain_t;
 
+static bool loom_xdna_kernel_resolve_store_axis(
+    const loom_symbolic_expr_context_t* context, loom_value_id_t induction,
+    loom_xdna_kernel_store_axis_t* out_axis) {
+  const loom_value_fact_table_t* facts = context->fact_table;
+  const loom_loop_domain_t* loop =
+      loom_value_fact_table_lookup_counted_loop_domain(facts, context->module,
+                                                       induction);
+  if (!loop) {
+    return false;
+  }
+  int64_t first, limit;
+  const loom_symbolic_term_t* origin = NULL;
+  if (!loom_value_facts_as_exact_i64(
+          loom_value_fact_table_lookup(facts, loop->lower_bound), &first) ||
+      !loom_value_facts_as_exact_i64(
+          loom_value_fact_table_lookup(facts, loop->upper_bound), &limit)) {
+    origin = loom_symbolic_expr_lookup_relative_bounds(
+        context, loop->lower_bound, loop->upper_bound, &first, &limit);
+    if (!origin) {
+      return false;
+    }
+  }
+  if (!loom_value_fact_table_resolve_counted_range(facts, loop, first, limit,
+                                                   &out_axis->range)) {
+    return false;
+  }
+  out_axis->induction = induction;
+  out_axis->origin = origin;
+  return true;
+}
+
 static bool loom_xdna_kernel_add_store_axis(
     const loom_symbolic_expr_context_t* context,
     loom_xdna_kernel_store_domain_t* domain, loom_value_id_t induction,
     int64_t coefficient) {
-  for (uint8_t i = 0; i < domain->count; ++i) {
-    loom_xdna_kernel_store_axis_t* axis = &domain->axes[i];
-    if (axis->induction == induction) {
-      return iree_checked_add_i64(axis->coefficient, coefficient,
-                                  &axis->coefficient);
+  for (;;) {
+    uint8_t i = 0;
+    while (i < domain->count && domain->axes[i].induction != induction) {
+      ++i;
     }
-  }
-  if (domain->count == IREE_ARRAYSIZE(domain->axes)) {
-    return false;
-  }
-  loom_xdna_kernel_store_axis_t* axis = &domain->axes[domain->count];
-  if (domain->count == domain->cached_count || axis->induction != induction) {
-    if (!loom_value_fact_table_query_counted_range(
-            context->fact_table, context->module, induction, &axis->range)) {
+    loom_xdna_kernel_store_axis_t* axis = &domain->axes[i];
+    if (i < domain->count) {
+      if (!iree_checked_add_i64(axis->coefficient, coefficient,
+                                &axis->coefficient)) {
+        return false;
+      }
+    } else {
+      if (i == IREE_ARRAYSIZE(domain->axes)) {
+        return false;
+      }
+      if (i == domain->cached_count || axis->induction != induction) {
+        if (!loom_xdna_kernel_resolve_store_axis(context, induction, axis)) {
+          return false;
+        }
+        domain->cached_count = iree_max(domain->cached_count, i + 1);
+      }
+      axis->coefficient = coefficient;
+      ++domain->count;
+    }
+    if (!axis->origin) {
+      return true;
+    }
+    // For j in [s*i + first, s*i + limit), write j = s*i + k.
+    // k is independent. Accumulate s*i with every other use of i.
+    if (!iree_checked_mul_i64(coefficient, axis->origin->coefficient,
+                              &coefficient)) {
       return false;
     }
-    axis->induction = induction;
-    domain->cached_count = iree_max(domain->cached_count, domain->count + 1);
+    induction = axis->origin->value_id;
   }
-  axis->coefficient = coefficient;
-  ++domain->count;
-  return true;
 }
 
 // A signed scale or displacement may be cheaper as part of a materialized
