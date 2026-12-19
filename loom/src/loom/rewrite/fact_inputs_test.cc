@@ -696,6 +696,67 @@ TEST_F(FactPublicationTest, EqualRangesStillPropagateChangedNumericOrigins) {
             second);
 }
 
+TEST_F(FactPublicationTest, ComparisonAndVectorSelectFollowAliasChanges) {
+  loom_builder_t builder;
+  const auto scalar = loom_type_scalar(LOOM_SCALAR_TYPE_I32);
+  const auto payload = loom_type_shaped_1d(
+      LOOM_TYPE_VECTOR, LOOM_SCALAR_TYPE_I32, loom_dim_pack_static(4), 0);
+  const auto mask = loom_type_shaped_1d(LOOM_TYPE_VECTOR, LOOM_SCALAR_TYPE_I1,
+                                        loom_dim_pack_static(4), 0);
+  const auto function = BeginFunction(&builder, IREE_SV("compare_alias"),
+                                      {scalar, scalar, payload, payload});
+  auto* body = loom_func_like_body(function);
+  const auto x = loom_region_entry_arg_id(body, 0);
+  const auto y = loom_region_entry_arg_id(body, 1);
+  const auto left = loom_region_entry_arg_id(body, 2);
+  const auto right = loom_region_entry_arg_id(body, 3);
+
+  // Compare an alias of x with y and use the equality as every lane's mask.
+  loom_op_t* alias = nullptr;
+  IREE_ASSERT_OK(loom_scalar_assume_build(&builder, &x, 1, nullptr, 0, &scalar,
+                                          1, LOOM_LOCATION_UNKNOWN, &alias));
+  const auto forwarded = loom_scalar_assume_results(alias).values[0];
+  loom_op_t* compare = nullptr;
+  IREE_ASSERT_OK(loom_scalar_cmpi_build(&builder, LOOM_SCALAR_CMPI_PREDICATE_EQ,
+                                        forwarded, y, LOOM_LOCATION_UNKNOWN,
+                                        &compare));
+  loom_op_t* splat = nullptr;
+  IREE_ASSERT_OK(loom_vector_splat_build(&builder,
+                                         loom_scalar_cmpi_result(compare), mask,
+                                         LOOM_LOCATION_UNKNOWN, &splat));
+  loom_op_t* choice = nullptr;
+  IREE_ASSERT_OK(
+      loom_vector_select_build(&builder, loom_vector_splat_result(splat), left,
+                               right, payload, LOOM_LOCATION_UNKNOWN, &choice));
+  loom_op_t* end = nullptr;
+  IREE_ASSERT_OK(
+      loom_test_yield_build(&builder, nullptr, 0, LOOM_LOCATION_UNKNOWN, &end));
+  auto* facts = AttachFacts(function);
+  const auto original = loom_value_fact_table_lookup(facts, forwarded);
+  const auto result = loom_vector_select_result(choice);
+  loom_value_fact_static_lane_origin_t origin;
+  EXPECT_FALSE(loom_value_fact_table_query_static_lane_origin(facts, module_,
+                                                              result, &origin));
+
+  // Replacement redirects the alias before deferred inference runs. Its
+  // range is unchanged, but equality now proves the choice of every lane.
+  IREE_ASSERT_OK(loom_rewriter_replace_all_uses_with(&rewriter_, x, y));
+  IREE_ASSERT_OK(loom_rewriter_propagate_value_facts(&rewriter_));
+  EXPECT_TRUE(loom_value_facts_equal(
+      loom_value_fact_table_lookup(facts, forwarded), original));
+  ASSERT_TRUE(loom_value_fact_table_query_static_lane_origin(facts, module_,
+                                                             result, &origin));
+  EXPECT_EQ(origin.source_value_id, left);
+
+  // Point just the alias back at x. The compare and select must withdraw
+  // their proofs even though their own operands have not changed.
+  IREE_ASSERT_OK(
+      loom_rewriter_replace_all_uses_except(&rewriter_, y, x, compare));
+  IREE_ASSERT_OK(loom_rewriter_propagate_value_facts(&rewriter_));
+  EXPECT_FALSE(loom_value_fact_table_query_static_lane_origin(facts, module_,
+                                                              result, &origin));
+}
+
 TEST_F(FactPublicationTest, ScopeDetachReusesPendingStorage) {
   const loom_type_t type = loom_type_scalar(LOOM_SCALAR_TYPE_I32);
   loom_builder_t builder;

@@ -89,6 +89,7 @@ scalar_cmpi = comparison_op(
     doc="Integer comparison.",
     canonicalize="loom_scalar_cmpi_canonicalize",
     facts="loom_scalar_cmpi_facts",
+    facts_from_operands=True,
     examples=["%result = scalar.cmpi eq, %lhs, %rhs : i32"],
     eager_execution_cost=1,
 )
@@ -103,6 +104,7 @@ scalar_cmpf = comparison_op(
     flags=("fastmath", FastMathFlags),
     canonicalize="loom_scalar_cmpf_canonicalize",
     facts="loom_scalar_cmpf_facts",
+    facts_from_operands=True,
     examples=["%result = scalar.cmpf olt, %lhs, %rhs : f32"],
     eager_execution_cost=1,
 )
