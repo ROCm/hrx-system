@@ -303,6 +303,27 @@ func.def @rejects_unbounded_read(%input: buffer) {
 
 // ====
 
+// The explicit argument only reads the source. The external function can
+// still read the in-flight destination through global state.
+func.decl readonly @external_read(%values: view<16xi8> {access = read})
+
+func.def @rejects_ambient_read_with_bounded_argument(%output: buffer) {
+  %base = index.constant 0 : offset
+  %bytes = index.constant 16 : offset
+  %scratch = buffer.alloca<workgroup> align(16) %bytes : buffer
+  %source = buffer.view %scratch[%base] : buffer -> view<16xi8>
+  %global = buffer.assume.memory_space<global> %output : buffer
+  %dest = buffer.view %global[%base] : buffer -> view<16xi8>
+  %copy = kernel.async.copy %source to %dest {cache_scope = workgroup, cache_temporal = regular, direction = workgroup_to_global} : view<16xi8> to view<16xi8> -> kernel.async.token
+  %group = kernel.async.group %copy : kernel.async.token -> kernel.async.group
+  // ERROR@+1: LOWERING/070 {op_name="func.call", phase_name="kernel-synchronization-legality"}
+  func.call readonly @external_read(%source) : (view<16xi8>)
+  kernel.async.wait %group {newer_groups = 0} : kernel.async.group
+  func.return
+}
+
+// ====
+
 func.decl pure @observe_address(%values: view<16xi8>) -> (i8)
 
 func.decl @external()
