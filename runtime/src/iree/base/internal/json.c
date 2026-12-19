@@ -1138,16 +1138,15 @@ iree_status_t iree_json_lookup_codepoint(iree_string_view_t object_value,
     }
     iree_status_free(status);
   }
+  uint32_t codepoint;
   if (!length || length > sizeof(bytes) ||
-      length != iree_unicode_utf8_sequence_length((uint8_t)bytes[0]) ||
-      !iree_unicode_utf8_is_valid_sequence((const uint8_t*)bytes, length)) {
+      iree_unicode_utf8_decode_sequence((const uint8_t*)bytes, length,
+                                        &codepoint) != length) {
     return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
                             "JSON key '%.*s' requires a single Unicode scalar",
                             (int)key.size, key.data);
   }
-  iree_host_size_t position = 0;
-  *out =
-      iree_unicode_utf8_decode(iree_make_string_view(bytes, length), &position);
+  *out = codepoint;
   return iree_ok_status();
 }
 

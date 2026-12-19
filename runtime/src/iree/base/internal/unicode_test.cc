@@ -95,6 +95,28 @@ TEST(UnicodeUtf8Test, DecodeSurrogateHalf) {
             IREE_UNICODE_REPLACEMENT_CHAR);
 }
 
+TEST(UnicodeUtf8Test, DecodeSingleScalarFromBoundedPrefix) {
+  const uint8_t input[] = {0xEF, 0xBF, 0xBD, 'x'};
+  uint32_t codepoint;
+  EXPECT_EQ(iree_unicode_utf8_decode_sequence(input, 4, &codepoint), 3u);
+  EXPECT_EQ(codepoint, 0xFFFDu);
+  EXPECT_FALSE(iree_unicode_utf8_is_valid_sequence(input, 4));
+  EXPECT_EQ(iree_unicode_utf8_decode_sequence(input, 2, &codepoint), 0u);
+  EXPECT_EQ(codepoint, IREE_UNICODE_REPLACEMENT_CHAR);
+  EXPECT_EQ(iree_unicode_utf8_decode_sequence(nullptr, 0, &codepoint), 0u);
+}
+
+TEST(UnicodeUtf8Test, MalformedByteLeavesNextScalarIntact) {
+  const auto input = iree_make_cstring_view("\xF0\x90\xC2\x85");
+  iree_host_size_t position = 0;
+  EXPECT_EQ(iree_unicode_utf8_decode(input, &position), 0xFFFDu);
+  EXPECT_EQ(position, 1u);
+  EXPECT_EQ(iree_unicode_utf8_decode(input, &position), 0xFFFDu);
+  EXPECT_EQ(position, 2u);
+  EXPECT_EQ(iree_unicode_utf8_decode(input, &position), 0x85u);
+  EXPECT_EQ(position, input.size);
+}
+
 TEST(UnicodeUtf8Test, EncodeAscii) {
   char buffer[4];
   EXPECT_EQ(iree_unicode_utf8_encode('A', buffer), 1);

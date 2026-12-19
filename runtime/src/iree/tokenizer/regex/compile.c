@@ -590,6 +590,7 @@ IREE_ATTRIBUTE_COLD iree_status_t iree_tokenizer_regex_try_combine_isolated(
                                           .rows = rows,
                                           .range_indices = indices,
                                           .ranges = ranges};
+  iree_tokenizer_regex_dfa_prepare(out_dfa);
   *out_dfa_storage = data;
   return iree_ok_status();
 }

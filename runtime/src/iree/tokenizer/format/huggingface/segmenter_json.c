@@ -207,14 +207,12 @@ static iree_status_t iree_tokenizer_parse_split_pre_tokenizer(
   if (!source.is_regex) {
     // Canonical Metaspace separates rewriting from cutting at one marker.
     // An equivalent literal Split can reuse the same small segmenter.
-    if (!invert &&
+    uint32_t marker;
+    if (!invert && pattern.size &&
         behavior == IREE_TOKENIZER_UTIL_REGEX_SPLIT_MERGED_WITH_NEXT &&
-        pattern.size ==
-            iree_unicode_utf8_sequence_length((uint8_t)pattern.data[0]) &&
-        iree_unicode_utf8_is_valid_sequence((const uint8_t*)pattern.data,
-                                            pattern.size)) {
-      iree_host_size_t position = 0;
-      uint32_t marker = iree_unicode_utf8_decode(pattern, &position);
+        iree_unicode_utf8_decode_sequence((const uint8_t*)pattern.data,
+                                          pattern.size,
+                                          &marker) == pattern.size) {
       return iree_tokenizer_segmenter_metaspace_allocate(
           marker, /*split_enabled=*/true, allocator, out_segmenter);
     }

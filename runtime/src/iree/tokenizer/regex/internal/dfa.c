@@ -741,6 +741,7 @@ iree_status_t iree_tokenizer_regex_dfa_serialize(
                                             .rows = rows,
                                             .range_indices = indices,
                                             .ranges = ranges};
+    iree_tokenizer_regex_dfa_prepare(out_dfa);
   }
   *out_data = data;
   *out_size = total_size;

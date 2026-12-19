@@ -38,12 +38,59 @@ extern "C" {
 // UTF-8 Codec
 //===----------------------------------------------------------------------===//
 
-// Decodes a single UTF-8 codepoint from |text| starting at |*position|.
-// Advances |*position| past the decoded sequence. Returns
-// IREE_UNICODE_REPLACEMENT_CHAR for invalid sequences (and advances by 1 byte).
+// Reads the first scalar in |size| available bytes. Returns its encoded width
+// or zero for empty, truncated, or malformed input. On failure |out_codepoint|
+// receives U+FFFD. A literal U+FFFD has width three.
 //
-// Precondition: |*position| < |text.size|. If called at end-of-input,
-// returns IREE_UNICODE_REPLACEMENT_CHAR without advancing (callers must guard).
+// Check the continuation bits (10xxxxxx) together for each width. The lower
+// bounds exclude overlong encodings. After that check only three-byte sequences
+// can encode surrogates and only four-byte sequences can exceed U+10FFFF.
+static IREE_ATTRIBUTE_ALWAYS_INLINE iree_host_size_t
+iree_unicode_utf8_decode_sequence(const uint8_t* bytes, iree_host_size_t size,
+                                  uint32_t* out_codepoint) {
+  if (!size) {
+    *out_codepoint = IREE_UNICODE_REPLACEMENT_CHAR;
+    return 0;
+  }
+  const uint32_t first = bytes[0];
+  if (first < 0x80) {
+    *out_codepoint = first;
+    return 1;
+  }
+  if (first < 0xE0) {
+    if (IREE_LIKELY(size >= 2 && first >= 0xC2 && (bytes[1] & 0xC0) == 0x80)) {
+      *out_codepoint = ((first & 0x1F) << 6) | (bytes[1] & 0x3F);
+      return 2;
+    }
+  } else if (first < 0xF0) {
+    if (IREE_LIKELY(size >= 3)) {
+      const uint32_t tail = iree_unaligned_load_le_u16(bytes + 1);
+      const uint32_t scalar =
+          ((first & 0x0F) << 12) | ((tail & 0x3F) << 6) | ((tail >> 8) & 0x3F);
+      if (IREE_LIKELY((tail & 0xC0C0) == 0x8080 && scalar >= 0x800 &&
+                      (scalar < 0xD800 || scalar > 0xDFFF))) {
+        *out_codepoint = scalar;
+        return 3;
+      }
+    }
+  } else if (size >= 4 && first <= 0xF4) {
+    const uint32_t word = iree_unaligned_load_le_u32(bytes);
+    const uint32_t scalar =
+        ((first & 0x07) << 18) | (((word >> 8) & 0x3F) << 12) |
+        (((word >> 16) & 0x3F) << 6) | ((word >> 24) & 0x3F);
+    if (IREE_LIKELY((word & 0xC0C0C000u) == 0x80808000u && scalar >= 0x10000 &&
+                    scalar <= IREE_UNICODE_MAX_CODEPOINT)) {
+      *out_codepoint = scalar;
+      return 4;
+    }
+  }
+  *out_codepoint = IREE_UNICODE_REPLACEMENT_CHAR;
+  return 0;
+}
+
+// Decodes one codepoint from |text| starting at |*position|. Advances past
+// the decoded sequence, or returns U+FFFD and advances by one malformed byte.
+// At end of input returns U+FFFD without advancing.
 //
 // Example:
 //   iree_host_size_t position = 0;
@@ -56,69 +103,10 @@ iree_unicode_utf8_decode(iree_string_view_t text, iree_host_size_t* position) {
   if (*position >= text.size) {
     return IREE_UNICODE_REPLACEMENT_CHAR;
   }
-
-  const uint8_t* data = (const uint8_t*)text.data;
-  uint8_t first_byte = data[*position];
-
-  // Single byte (ASCII): 0xxxxxxx
-  if ((first_byte & 0x80) == 0) {
-    (*position)++;
-    return first_byte;
-  }
-
-  // Determine sequence length from leading byte.
-  iree_host_size_t sequence_length;
   uint32_t codepoint;
-  if ((first_byte & 0xE0) == 0xC0) {
-    sequence_length = 2;
-    codepoint = first_byte & 0x1F;
-  } else if ((first_byte & 0xF0) == 0xE0) {
-    sequence_length = 3;
-    codepoint = first_byte & 0x0F;
-  } else if ((first_byte & 0xF8) == 0xF0) {
-    sequence_length = 4;
-    codepoint = first_byte & 0x07;
-  } else {
-    (*position)++;
-    return IREE_UNICODE_REPLACEMENT_CHAR;
-  }
-
-  // Check we have enough bytes remaining.
-  if (*position + sequence_length > text.size) {
-    (*position)++;
-    return IREE_UNICODE_REPLACEMENT_CHAR;
-  }
-
-  // Decode continuation bytes.
-  for (iree_host_size_t i = 1; i < sequence_length; ++i) {
-    uint8_t continuation_byte = data[*position + i];
-    if ((continuation_byte & 0xC0) != 0x80) {
-      (*position)++;
-      return IREE_UNICODE_REPLACEMENT_CHAR;
-    }
-    codepoint = (codepoint << 6) | (continuation_byte & 0x3F);
-  }
-
-  // Validate codepoint range and overlong sequences.
-  bool valid = true;
-  if (codepoint > IREE_UNICODE_MAX_CODEPOINT) {
-    valid = false;
-  } else if (codepoint >= 0xD800 && codepoint <= 0xDFFF) {
-    valid = false;
-  } else if (sequence_length == 2 && codepoint < 0x80) {
-    valid = false;
-  } else if (sequence_length == 3 && codepoint < 0x800) {
-    valid = false;
-  } else if (sequence_length == 4 && codepoint < 0x10000) {
-    valid = false;
-  }
-
-  if (!valid) {
-    (*position)++;
-    return IREE_UNICODE_REPLACEMENT_CHAR;
-  }
-
-  *position += sequence_length;
+  const iree_host_size_t length = iree_unicode_utf8_decode_sequence(
+      (const uint8_t*)text.data + *position, text.size - *position, &codepoint);
+  *position += length ? length : 1;
   return codepoint;
 }
 
@@ -150,45 +138,12 @@ static inline iree_host_size_t iree_unicode_utf8_sequence_length(uint8_t byte) {
   return 1;  // Invalid/continuation byte: advance by 1
 }
 
-// Checks continuation bytes, shortest encoding, and Unicode scalar range.
-// |length| must be iree_unicode_utf8_sequence_length(bytes[0]) and all
-// |length| bytes must be available.
+// True when |bytes[0..length)| encodes exactly one Unicode scalar.
 static inline bool iree_unicode_utf8_is_valid_sequence(
     const uint8_t* bytes, iree_host_size_t length) {
-  if (length == 0 || length > 4) {
-    return false;
-  }
-
-  // Single byte (ASCII): valid if high bit is clear.
-  if (length == 1) {
-    return (bytes[0] & 0x80) == 0;
-  }
-
-  // Check continuation bytes are 10xxxxxx.
-  for (iree_host_size_t i = 1; i < length; ++i) {
-    if ((bytes[i] & 0xC0) != 0x80) {
-      return false;
-    }
-  }
-
-  // Check not overlong (minimal encoding) and valid codepoint range.
-  if (length == 2) {
-    // 2-byte: codepoint must be >= 0x80 (first payload nibble non-zero).
-    return (bytes[0] & 0x1E) != 0;
-  }
-  if (length == 3) {
-    // 3-byte: codepoint >= 0x800, and not surrogate (0xD800-0xDFFF).
-    uint32_t codepoint = ((uint32_t)(bytes[0] & 0x0F) << 12) |
-                         ((uint32_t)(bytes[1] & 0x3F) << 6) |
-                         (uint32_t)(bytes[2] & 0x3F);
-    return codepoint >= 0x800 && (codepoint < 0xD800 || codepoint > 0xDFFF);
-  }
-  // 4-byte: codepoint >= 0x10000 and <= 0x10FFFF.
-  uint32_t codepoint = ((uint32_t)(bytes[0] & 0x07) << 18) |
-                       ((uint32_t)(bytes[1] & 0x3F) << 12) |
-                       ((uint32_t)(bytes[2] & 0x3F) << 6) |
-                       (uint32_t)(bytes[3] & 0x3F);
-  return codepoint >= 0x10000 && codepoint <= IREE_UNICODE_MAX_CODEPOINT;
+  uint32_t codepoint;
+  return length && length <= IREE_UNICODE_UTF8_MAX_BYTE_LENGTH &&
+         iree_unicode_utf8_decode_sequence(bytes, length, &codepoint) == length;
 }
 
 // Returns the number of codepoints in a UTF-8 string.

@@ -305,7 +305,8 @@ typedef iree_status_t (*iree_tokenizer_regex_match_callback_fn_t)(
 // DFA Handle
 //===----------------------------------------------------------------------===//
 
-// Read-only view borrowing all tables from the loaded buffer.
+// Read-only view borrowing all tables from the loaded buffer. The small set
+// of scan hints is derived from the tables and shared by all cursors.
 typedef struct iree_tokenizer_regex_dfa_t {
   // Header at the start of the serialized data.
   const iree_tokenizer_regex_dfa_header_t* header;
@@ -315,7 +316,26 @@ typedef struct iree_tokenizer_regex_dfa_t {
   const uint32_t* range_indices;
   // Sorted, disjoint intervals within each state's slice. NULL if empty.
   const iree_tokenizer_regex_dfa_range_transition_t* ranges;
+  // Possible unanchored UTF-8 starts, indexed by lead byte minus 0xC0.
+  // All bits are set if malformed input (including continuations) can match.
+  uint64_t lead_mask;
+#if defined(IREE_ARCH_X86_64)
+  // First byte in the bounding interval of unanchored ASCII starts.
+  uint8_t ascii_start;
+  // Number of bytes in that interval, or zero if there are no ASCII starts.
+  uint8_t ascii_count;
+  // Greedy accepting row reached by ASCII letters, or NO_TRANSITION.
+  uint16_t word_state;
+  // Row reached by a space at the start of the next match, or NO_TRANSITION.
+  uint16_t prefix_state;
+  // Unconditional winner in word_state, or NO_BRANCH.
+  uint8_t word_branch;
+#endif  // IREE_ARCH_X86_64
 } iree_tokenizer_regex_dfa_t;
+
+// Finishes constructing a view of trusted tables. The compiler calls this
+// directly. Serialized tables must pass through iree_tokenizer_regex_dfa_load.
+void iree_tokenizer_regex_dfa_prepare(iree_tokenizer_regex_dfa_t* dfa);
 
 //===----------------------------------------------------------------------===//
 // Streaming Execution State
@@ -532,22 +552,15 @@ static inline bool iree_tokenizer_regex_dfa_is_accepting(
 // Step Function (lowest level)
 //===----------------------------------------------------------------------===//
 
-// Performs a single DFA transition.
-//
-// Checks exact codepoint range transitions first (for patterns like [一-龥]),
-// then falls back to byte/pseudo-byte transitions.
-//
-// |byte| must be an ASCII byte or a category column (0x80-0x87) for
-// |codepoint|. UTF-8 lead and continuation bytes are never column indices.
-//
-// Returns the next state or IREE_TOKENIZER_UTIL_REGEX_NO_TRANSITION.
-static inline uint16_t iree_tokenizer_regex_dfa_step(
+// A row's sorted intervals can override any dense category column. Even a
+// large set of exact ranges (e.g. Han) often starts above the current scalar.
+static inline uint16_t iree_tokenizer_regex_interval_transition(
     const iree_tokenizer_regex_dfa_t* dfa, uint16_t current_state,
     uint32_t codepoint, uint8_t byte) {
   const uint8_t category = (uint8_t)(byte - 0x80);
-  if (category < IREE_TOKENIZER_UTIL_REGEX_PSEUDO_COUNT && dfa->range_indices) {
-    uint32_t lo = dfa->range_indices[current_state];
-    uint32_t hi = dfa->range_indices[current_state + 1];
+  uint32_t lo = dfa->range_indices[current_state];
+  uint32_t hi = dfa->range_indices[current_state + 1];
+  if (lo < hi && codepoint >= dfa->ranges[lo].start) {
     while (lo < hi) {
       const uint32_t mid = lo + (hi - lo) / 2;
       const iree_tokenizer_regex_dfa_range_transition_t* range =
@@ -560,6 +573,25 @@ static inline uint16_t iree_tokenizer_regex_dfa_step(
         return range->targets[category];
       }
     }
+  }
+  return dfa->rows[current_state].transitions[byte];
+}
+
+// Performs a single DFA transition.
+//
+// Checks exact codepoint range transitions first (for patterns like [一-龥]),
+// then falls back to byte/pseudo-byte transitions.
+//
+// |byte| must be an ASCII byte or a category column (0x80-0x87) for
+// |codepoint|. UTF-8 lead and continuation bytes are never column indices.
+//
+// Returns the next state or IREE_TOKENIZER_UTIL_REGEX_NO_TRANSITION.
+static IREE_ATTRIBUTE_ALWAYS_INLINE uint16_t iree_tokenizer_regex_dfa_step(
+    const iree_tokenizer_regex_dfa_t* dfa, uint16_t current_state,
+    uint32_t codepoint, uint8_t byte) {
+  if (byte >= 0x80 && dfa->range_indices) {
+    return iree_tokenizer_regex_interval_transition(dfa, current_state,
+                                                    codepoint, byte);
   }
   return dfa->rows[current_state].transitions[byte];
 }

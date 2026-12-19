@@ -58,30 +58,25 @@ static iree_status_t loom_json_write_escaped(loom_output_stream_t* inner,
       continue;
     }
     if (byte >= 0x80) {
-      iree_host_size_t sequence_length =
-          iree_unicode_utf8_sequence_length(byte);
-      iree_host_size_t remaining = (iree_host_size_t)(end - cursor);
-      if (sequence_length > remaining ||
-          !iree_unicode_utf8_is_valid_sequence((const uint8_t*)cursor,
-                                               sequence_length)) {
+      uint32_t codepoint;
+      const iree_host_size_t sequence_length =
+          iree_unicode_utf8_decode_sequence((const uint8_t*)cursor,
+                                            (iree_host_size_t)(end - cursor),
+                                            &codepoint);
+      if (!sequence_length) {
         IREE_RETURN_IF_ERROR(loom_json_flush_run(inner, run_start, cursor));
         IREE_RETURN_IF_ERROR(
             loom_output_stream_write_cstring(inner, "\\ufffd"));
         run_start = cursor + 1;
         continue;
       }
-      if (sequence_length == 3 && byte == 0xE2 &&
-          (unsigned char)cursor[1] == 0x80 &&
-          ((unsigned char)cursor[2] == 0xA8 ||
-           (unsigned char)cursor[2] == 0xA9)) {
+      if (codepoint == 0x2028 || codepoint == 0x2029) {
         IREE_RETURN_IF_ERROR(loom_json_flush_run(inner, run_start, cursor));
         IREE_RETURN_IF_ERROR(loom_output_stream_write_cstring(
-            inner, ((unsigned char)cursor[2] == 0xA8) ? "\\u2028" : "\\u2029"));
-        cursor += 2;
-        run_start = cursor + 1;
-      } else {
-        cursor += (iree_host_size_t)(sequence_length - 1);
+            inner, codepoint == 0x2028 ? "\\u2028" : "\\u2029"));
+        run_start = cursor + sequence_length;
       }
+      cursor += sequence_length - 1;
       continue;
     }
 
