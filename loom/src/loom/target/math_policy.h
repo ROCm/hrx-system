@@ -455,11 +455,14 @@ typedef struct loom_target_math_policy_table_t {
   // Unroll at most this many ordered integer-composed FMAs in a dot.
   // Zero imposes no limit. Native scalar FMAs remain unrolled.
   uint8_t integer_dot_unroll_lanes;
-  // One-based target feature class for widening a proven F16 product to F32.
-  // Zero leaves the choice to wide_fma_types.
-  uint8_t narrow_fma_f16_feature_class;
-  // Corresponding feature class for widening a proven F32 product to F64.
-  uint8_t narrow_fma_f32_feature_class;
+  // One-based feature class for optional F16 arithmetic widened to F32.
+  // Zero leaves widening to wide_fma_types. Optional programs quiet NaNs.
+  uint8_t wide_fma_f16_feature_class;
+  // Corresponding feature class for widening F32 arithmetic to F64.
+  uint8_t wide_fma_f32_feature_class;
+  // Additional class that permits rounding a full F32 product via its
+  // wide encoding. Proven narrow products need no integer correction.
+  uint8_t residue_fma_f32_feature_class;
   // One-based constraint ordinal reported for operations without a span.
   uint8_t default_constraint;
   // Source permissions required before ordered-rule and fallback queries.

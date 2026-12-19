@@ -712,6 +712,16 @@ static const loom_math_program_t* loom_math_narrow_fma_program(
   return half ? &kNarrowFmaF16 : &kNarrowFmaF32;
 }
 
+// Optional programs name a one-based class of target requirements. A policy
+// without an optional class uses its unconditional wide or integer recipe.
+static bool loom_math_fma_has_features(
+    const loom_target_math_policy_table_t* table,
+    const loom_target_bundle_t* target_bundle, uint8_t feature_class) {
+  return feature_class && target_bundle &&
+         iree_all_bits_set(target_bundle->config->contract_feature_bits,
+                           table->target_feature_masks[feature_class - 1]);
+}
+
 static const loom_math_program_t* loom_math_fma_program(
     const loom_math_evaluation_t* evaluation,
     const loom_target_math_policy_table_t* table,
@@ -721,40 +731,55 @@ static const loom_math_program_t* loom_math_fma_program(
       loom_type_element_type(evaluation->value_type);
   const bool wide =
       loom_scalar_type_set_contains(table->wide_fma_types, element);
-  if (element == LOOM_SCALAR_TYPE_F16 || element == LOOM_SCALAR_TYPE_F32) {
-    const uint8_t feature_class = element == LOOM_SCALAR_TYPE_F16
-                                      ? table->narrow_fma_f16_feature_class
-                                      : table->narrow_fma_f32_feature_class;
-    if (wide ||
-        (feature_class && target_bundle &&
-         iree_all_bits_set(target_bundle->config->contract_feature_bits,
-                           table->target_feature_masks[feature_class - 1]))) {
-      const bool quiet_nan =
-          !wide && !iree_any_bit_set(evaluation->fastmath_flags,
-                                     LOOM_TARGET_MATH_FASTMATH_FLAG_NNAN);
-      const loom_math_program_t* narrow =
-          loom_math_narrow_fma_program(evaluation, operands, quiet_nan);
-      if (narrow) {
-        return narrow;
-      }
-    }
-  }
   switch (element) {
     case LOOM_SCALAR_TYPE_F8E4M3:
       return &kIntegerFmaF8E4M3;
     case LOOM_SCALAR_TYPE_F8E5M2:
       return &kIntegerFmaF8E5M2;
-    case LOOM_SCALAR_TYPE_F16:
-      return wide ? &kWideFmaF16 : &kIntegerFmaF16;
     case LOOM_SCALAR_TYPE_BF16:
       return wide ? &kWideFmaBf16 : &kIntegerFmaBf16;
-    case LOOM_SCALAR_TYPE_F32:
-      return wide ? &kWideFmaF32 : &kIntegerFmaF32;
     case LOOM_SCALAR_TYPE_F64:
       return &kIntegerFmaF64;
+    case LOOM_SCALAR_TYPE_F16:
+    case LOOM_SCALAR_TYPE_F32:
+      break;
     default:
       IREE_BUILTIN_UNREACHABLE();
   }
+
+  const bool half = element == LOOM_SCALAR_TYPE_F16;
+  const uint8_t feature_class = half ? table->wide_fma_f16_feature_class
+                                     : table->wide_fma_f32_feature_class;
+  if (!wide &&
+      !loom_math_fma_has_features(table, target_bundle, feature_class)) {
+    return half ? &kIntegerFmaF16 : &kIntegerFmaF32;
+  }
+  // Unconditional widening includes arithmetic NaN quieting. With optional
+  // shader arithmetic that behavior must be supplied by the program.
+  const bool quiet_nan =
+      !wide && !iree_any_bit_set(evaluation->fastmath_flags,
+                                 LOOM_TARGET_MATH_FASTMATH_FLAG_NNAN);
+  const loom_math_program_t* narrow =
+      loom_math_narrow_fma_program(evaluation, operands, quiet_nan);
+  if (narrow) {
+    return narrow;
+  }
+  if (half) {
+    return quiet_nan ? &kQuietWideFmaF16 : &kWideFmaF16;
+  }
+  if (wide) {
+    return &kWideFmaF32;
+  }
+  // TwoSum needs five more operations in the wide format. On targets
+  // with expensive F64 arithmetic, recover the side of a midpoint in I32.
+  if (!loom_math_fma_has_features(table, target_bundle,
+                                  table->residue_fma_f32_feature_class)) {
+    return &kIntegerFmaF32;
+  }
+  const bool finite = iree_all_bits_set(
+      evaluation->fastmath_flags, LOOM_TARGET_MATH_FASTMATH_FLAG_NNAN |
+                                      LOOM_TARGET_MATH_FASTMATH_FLAG_NINF);
+  return finite ? &kFiniteResidueFmaF32 : &kResidueFmaF32;
 }
 
 iree_status_t loom_math_build_fma(loom_math_evaluation_t* evaluation,
