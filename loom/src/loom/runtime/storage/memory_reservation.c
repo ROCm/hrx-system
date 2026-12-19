@@ -90,6 +90,7 @@ static iree_status_t loom_runtime_virtual_buffer_allocate_metadata(
   buffer->geometry = geometry;
   buffer->alignment = alignment;
   buffer->byte_length = byte_length;
+  buffer->user_length = length;
   buffer->slab_count = (iree_host_size_t)count;
   buffer->regular_kind = loom_runtime_memory_pool_kind(
       pool, geometry.mapping_size, geometry.granularity);
@@ -121,6 +122,78 @@ static iree_status_t loom_runtime_virtual_buffer_allocate_metadata(
   return status;
 }
 
+const iree_hal_asan_pool_options_t* loom_runtime_memory_pool_asan(
+    const loom_runtime_memory_pool_t* pool) {
+  return &pool->asan;
+}
+
+void loom_runtime_memory_address_deinitialize(
+    loom_runtime_memory_address_t* address) {
+  iree_hal_resource_release(address->asan_owner);
+  iree_hal_buffer_release(address->handle);
+  *address = (loom_runtime_memory_address_t){0};
+}
+
+void loom_runtime_memory_address_advise(
+    const loom_runtime_memory_address_t* address,
+    iree_device_size_t user_length) {
+  const iree_hal_buffer_t* handle = address->handle;
+  const iree_hal_buffer_range_advice_t* advice = handle->memory.backing->advice;
+  const iree_hal_asan_allocation_layout_t layout = {
+      .backing_length = iree_hal_buffer_byte_length(handle),
+      .user_length = user_length,
+  };
+  advice->advise_asan(advice->user_data, handle->memory.offset,
+                      user_length ? IREE_HAL_ASAN_RANGE_ADVICE_FLAG_ALLOCATED
+                                  : IREE_HAL_ASAN_RANGE_ADVICE_FLAG_RELEASED,
+                      &layout);
+}
+
+// Consumes the new handle, including on failure. Each independently owned
+// range needs only whole-range updates. A child allocator prepares finer
+// updates on the actual parent range it acquires.
+static iree_status_t loom_runtime_memory_address_initialize(
+    loom_runtime_memory_pool_t* pool, iree_hal_buffer_t* handle,
+    iree_device_size_t user_length,
+    loom_runtime_memory_address_t* out_address) {
+  *out_address = (loom_runtime_memory_address_t){.handle = handle};
+  if (!iree_hal_asan_pool_options_is_enabled(&pool->asan)) {
+    return iree_ok_status();
+  }
+  const iree_hal_buffer_range_advice_t* advice = handle->memory.backing->advice;
+  iree_hal_buffer_asan_preparation_t preparation = {
+      .range = iree_hal_make_buffer_range(handle->memory.offset,
+                                          iree_hal_buffer_byte_length(handle)),
+      .flags = IREE_HAL_ASAN_PREPARE_FLAG_NONE,
+  };
+  iree_status_t status =
+      advice
+          ? advice->prepare_asan(advice->user_data, &pool->asan, &preparation)
+          : iree_make_status(IREE_STATUS_FAILED_PRECONDITION,
+                             "virtual storage has no native ASAN range advice");
+  if (iree_status_is_ok(status)) {
+    out_address->asan_owner = preparation.owner;
+    loom_runtime_memory_address_advise(out_address, user_length);
+  } else {
+    loom_runtime_memory_address_deinitialize(out_address);
+  }
+  return status;
+}
+
+iree_status_t loom_runtime_memory_address_reserve(
+    loom_runtime_memory_pool_t* pool,
+    const iree_hal_virtual_buffer_options_t* options,
+    iree_device_size_t user_length,
+    loom_runtime_memory_address_t* out_address) {
+  iree_hal_buffer_t* handle = NULL;
+  IREE_RETURN_IF_ERROR(iree_hal_virtual_buffer_create(
+      pool->group, pool->scope,
+      (iree_hal_virtual_buffer_sources_t){1, &pool->source.pool}, options,
+      pool->host_allocator, &handle));
+  return loom_runtime_memory_address_initialize(pool, handle, user_length,
+                                                out_address);
+}
+
 iree_status_t loom_runtime_virtual_buffer_allocate(
     loom_runtime_memory_pool_t* pool, loom_runtime_memory_geometry_t geometry,
     iree_device_size_t length, iree_device_size_t alignment,
@@ -137,10 +210,8 @@ iree_status_t loom_runtime_virtual_buffer_allocate(
       .min_alignment = alignment,
       .mapping_granularity = geometry.granularity,
   };
-  iree_status_t status = iree_hal_virtual_buffer_create(
-      pool->group, pool->scope,
-      (iree_hal_virtual_buffer_sources_t){1, &pool->source.pool}, &options,
-      pool->host_allocator, &buffer->handle);
+  iree_status_t status = loom_runtime_memory_address_reserve(
+      pool, &options, length, &buffer->address);
   if (iree_status_is_ok(status)) {
     pool->statistics.reserved_bytes += buffer->byte_length;
     statistics->reserved_bytes += buffer->byte_length;
@@ -188,10 +259,8 @@ iree_status_t loom_runtime_memory_arena_allocate(
         .min_alignment = geometry.granularity,
         .mapping_granularity = geometry.granularity,
     };
-    status = iree_hal_virtual_buffer_create(
-        pool->group, pool->scope,
-        (iree_hal_virtual_buffer_sources_t){1, &pool->source.pool}, &options,
-        pool->host_allocator, &arena->handle);
+    status =
+        loom_runtime_memory_address_reserve(pool, &options, 0, &arena->address);
     if (!iree_status_is_ok(status)) {
       iree_hal_memory_tlsf_deinitialize(&arena->ranges);
     }
@@ -207,7 +276,7 @@ iree_status_t loom_runtime_memory_arena_allocate(
 
 iree_hal_buffer_t* loom_runtime_memory_arena_handle(
     const loom_runtime_memory_arena_t* arena) {
-  return arena->handle;
+  return arena->address.handle;
 }
 
 iree_status_t loom_runtime_virtual_buffer_allocate_in_arena(
@@ -226,9 +295,14 @@ iree_status_t loom_runtime_virtual_buffer_allocate_in_arena(
       &arena->ranges, buffer->byte_length, &allocation);
   if (iree_status_is_ok(status)) {
     buffer->block_index = allocation.block_index;
-    status = iree_hal_buffer_subspan(
-        arena->handle, allocation.offset, buffer->byte_length,
-        arena->pool->host_allocator, &buffer->handle);
+    iree_hal_buffer_t* handle = NULL;
+    status = iree_hal_buffer_subspan(arena->address.handle, allocation.offset,
+                                     buffer->byte_length,
+                                     arena->pool->host_allocator, &handle);
+    if (iree_status_is_ok(status)) {
+      status = loom_runtime_memory_address_initialize(arena->pool, handle,
+                                                      length, &buffer->address);
+    }
     if (!iree_status_is_ok(status)) {
       iree_hal_memory_tlsf_free(&arena->ranges, allocation.block_index, NULL);
     }
@@ -250,8 +324,8 @@ void loom_runtime_memory_arena_free(loom_runtime_memory_arena_t* arena) {
   IREE_ASSERT(!arena->ranges.allocation_count);
   IREE_ASSERT(!arena->target.mapping_completion);
   arena->pool->statistics.reserved_bytes -=
-      iree_hal_buffer_byte_length(arena->handle);
-  iree_hal_buffer_release(arena->handle);
+      iree_hal_buffer_byte_length(arena->address.handle);
+  loom_runtime_memory_address_deinitialize(&arena->address);
   iree_status_free(arena->target.failure);
   iree_hal_memory_tlsf_deinitialize(&arena->ranges);
   iree_allocator_free(arena->pool->host_allocator, arena);
@@ -308,7 +382,7 @@ void loom_runtime_memory_clear_backing(loom_runtime_virtual_buffer_t* buffer,
 
 iree_hal_buffer_t* loom_runtime_virtual_buffer_handle(
     const loom_runtime_virtual_buffer_t* buffer) {
-  return buffer->handle;
+  return buffer->address.handle;
 }
 
 iree_device_size_t loom_runtime_virtual_buffer_mapping_size(

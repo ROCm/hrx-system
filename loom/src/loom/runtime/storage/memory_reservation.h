@@ -27,6 +27,8 @@ struct loom_runtime_memory_pool_t {
   iree_async_semaphore_wait_context_t source_waits;
   // Borrowed sealed group outliving all source pools and virtual buffers.
   iree_hal_device_group_t* group;
+  // Immutable bounds policy shared by roots and logical allocators.
+  iree_hal_asan_pool_options_t asan;
   // Native mapping source and independent physical commitment account.
   loom_runtime_allocation_source_t source;
   // Serialized parent/slot inventory; one HAL owner per native allocation.
@@ -98,11 +100,35 @@ typedef struct loom_runtime_memory_target_t {
   bool detached;
 } loom_runtime_memory_target_t;
 
+// Owned HAL view and capacity for whole-view bounds updates. Relocation
+// transfers both together until the previous translation retires.
+typedef struct loom_runtime_memory_address_t {
+  // Standalone reservation or view into a shared arena.
+  iree_hal_buffer_t* handle;
+  // Optional capacity for ordered advice, released before the view.
+  iree_hal_resource_t* asan_owner;
+} loom_runtime_memory_address_t;
+
+// Creates an initially unbacked address with an exact logical prefix.
+iree_status_t loom_runtime_memory_address_reserve(
+    loom_runtime_memory_pool_t* pool,
+    const iree_hal_virtual_buffer_options_t* options,
+    iree_device_size_t user_length, loom_runtime_memory_address_t* out_address);
+
+// Replaces the logical prefix. Zero returns the full range to poison.
+void loom_runtime_memory_address_advise(
+    const loom_runtime_memory_address_t* address,
+    iree_device_size_t user_length);
+
+// Releases ownership after checked removal of any native mappings.
+void loom_runtime_memory_address_deinitialize(
+    loom_runtime_memory_address_t* address);
+
 struct loom_runtime_memory_arena_t {
   // Borrowed physical owner outliving the arena and every allocated range.
   loom_runtime_memory_pool_t* pool;
   // Owned address interval, independent of physical payload and range views.
-  iree_hal_buffer_t* handle;
+  loom_runtime_memory_address_t address;
   // Shared native mapping order and failure domain for every allocated range.
   loom_runtime_memory_target_t target;
   // Native geometry governing independent ranges and their physical slabs.
@@ -117,10 +143,10 @@ struct loom_runtime_virtual_buffer_t {
   // Borrowed caller accounting group, independent of the shared pool budget.
   loom_runtime_storage_statistics_t* statistics;
   // Owned stable virtual reservation or range view, independent of backing.
-  iree_hal_buffer_t* handle;
+  loom_runtime_memory_address_t address;
   // Previous standalone reservation retained through cold growth mapping.
   // Failed growth keeps both targets until checked teardown.
-  iree_hal_buffer_t* previous_handle;
+  loom_runtime_memory_address_t previous;
   // Shared native-target state, or owned trailing state for a standalone root.
   loom_runtime_memory_target_t* target;
   // Borrowed address allocator, NULL when this buffer owns its reservation.
@@ -133,6 +159,8 @@ struct loom_runtime_virtual_buffer_t {
   iree_device_size_t alignment;
   // Native-aligned reservation extent, including its exact short tail.
   iree_device_size_t byte_length;
+  // Largest logical extent requested within the native reservation.
+  iree_device_size_t user_length;
   // Number of slots spanning the reservation, including an optional short tail.
   iree_host_size_t slab_count;
   // Regular slots with physical or accepted backing; excludes a short tail.

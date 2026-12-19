@@ -258,6 +258,7 @@ iree_status_t loom_runtime_memory_pool_allocate(
     loom_runtime_memory_pool_options_t options, iree_allocator_t host_allocator,
     loom_runtime_memory_pool_t** out_pool) {
   *out_pool = NULL;
+  IREE_RETURN_IF_ERROR(iree_hal_asan_pool_options_validate(&options.asan));
   iree_hal_pool_capabilities_t capabilities;
   iree_hal_pool_query_capabilities(storage_pool, &capabilities);
   uint64_t limit_bytes = loom_runtime_allocation_limit(&capabilities);
@@ -277,6 +278,7 @@ iree_status_t loom_runtime_memory_pool_allocate(
   memset(pool, 0, sizeof(*pool));
   pool->host_allocator = host_allocator;
   pool->group = group;
+  pool->asan = options.asan;
   pool->queue = queue;
   pool->scope = scope;
   pool->scope.families = (iree_hal_pool_family_access_t*)(pool + 1);
@@ -626,8 +628,8 @@ iree_status_t loom_runtime_memory_arena_detach(
   // Whole-target removal requires retirement of every accepted range edit and
   // every consumer, not just the bank whose edit reported the failure.
   IREE_ASSERT(!arena->target.mapping_completion);
-  iree_status_t status =
-      iree_hal_virtual_buffer_detach(arena->handle, arena->pool->mapping_scope);
+  iree_status_t status = iree_hal_virtual_buffer_detach(
+      arena->address.handle, arena->pool->mapping_scope);
   if (iree_status_is_ok(status)) {
     arena->target.detached = true;
   } else if (iree_status_is_ok(arena->target.failure)) {
@@ -720,6 +722,16 @@ static void loom_runtime_memory_operation_publish_range(
   }
 }
 
+// Both the normal relocation completion and checked cleanup retire the old
+// address only after its physical translations are gone.
+static void loom_runtime_virtual_buffer_release_previous(
+    loom_runtime_virtual_buffer_t* buffer) {
+  const uint64_t length = iree_hal_buffer_byte_length(buffer->previous.handle);
+  buffer->pool->statistics.reserved_bytes -= length;
+  buffer->statistics->reserved_bytes -= length;
+  loom_runtime_memory_address_deinitialize(&buffer->previous);
+}
+
 static void loom_runtime_memory_pool_collect(loom_runtime_memory_pool_t* pool) {
   loom_runtime_backing_pages_collect(pool->pages);
   iree_slim_mutex_lock(&pool->capacity_mutex);
@@ -746,12 +758,7 @@ static void loom_runtime_memory_pool_collect(loom_runtime_memory_pool_t* pool) {
       iree_hal_semaphore_release(buffer->target->mapping_completion);
       buffer->target->mapping_completion = NULL;
       if (iree_status_is_ok(operation->status)) {
-        const uint64_t previous_length =
-            iree_hal_buffer_byte_length(buffer->previous_handle);
-        pool->statistics.reserved_bytes -= previous_length;
-        buffer->statistics->reserved_bytes -= previous_length;
-        iree_hal_buffer_release(buffer->previous_handle);
-        buffer->previous_handle = NULL;
+        loom_runtime_virtual_buffer_release_previous(buffer);
       } else {
         buffer->target->failure = iree_status_clone(operation->status);
       }
@@ -851,7 +858,7 @@ static iree_host_size_t loom_runtime_memory_operation_build_mappings(
     const loom_runtime_backing_run_t* run = &operation->plan.runs[i];
     iree_hal_buffer_t* source = loom_runtime_backing_pages_buffer(run->slot);
     operation->mappings[i] = (iree_hal_memory_mapping_t){
-        .target = run->buffer->handle,
+        .target = run->buffer->address.handle,
         .scope = operation->pool->mapping_scope,
         .target_range = {run->index * run->buffer->geometry.mapping_size,
                          loom_runtime_memory_range_length(
@@ -1220,7 +1227,7 @@ static void loom_runtime_memory_operation_enqueue(
           1, &operation->mapping.semaphore, &value};
       const iree_host_size_t mapping_count = operation->mapping_count;
       for (iree_host_size_t i = 0; i < mapping_count; ++i) {
-        operation->mappings[i].target = relocation->buffer->previous_handle;
+        operation->mappings[i].target = relocation->buffer->previous.handle;
         operation->mappings[i].previous_source = operation->mappings[i].source;
         operation->mappings[i].previous_source_offset =
             operation->mappings[i].source_offset;
@@ -1315,6 +1322,12 @@ iree_status_t loom_runtime_virtual_buffer_grow_async(
   loom_runtime_memory_pool_collect(pool);
   IREE_RETURN_IF_ERROR(iree_status_clone(buffer->target->failure));
   if (length <= buffer->byte_length) {
+    if (length > buffer->user_length) {
+      if (iree_hal_asan_pool_options_is_enabled(&pool->asan)) {
+        loom_runtime_memory_address_advise(&buffer->address, length);
+      }
+      buffer->user_length = length;
+    }
     return iree_ok_status();
   }
   const iree_device_size_t slab_size = buffer->geometry.mapping_size;
@@ -1322,7 +1335,7 @@ iree_status_t loom_runtime_virtual_buffer_grow_async(
     return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
                             "growth requires a whole-slab reservation extent");
   }
-  IREE_ASSERT(!buffer->target->mapping_completion && !buffer->previous_handle);
+  IREE_ASSERT(!buffer->target->mapping_completion && !buffer->previous.handle);
   const iree_device_size_t byte_length = iree_device_align(length, slab_size);
   const uint64_t count = byte_length / slab_size;
   if (count > IREE_HOST_SIZE_MAX) {
@@ -1336,18 +1349,14 @@ iree_status_t loom_runtime_virtual_buffer_grow_async(
       .min_alignment = buffer->alignment,
       .mapping_granularity = buffer->geometry.granularity,
   };
-  iree_hal_buffer_t* handle = NULL;
-  iree_status_t status = iree_hal_virtual_buffer_create(
-      pool->group, pool->scope,
-      (iree_hal_virtual_buffer_sources_t){1, &pool->source.pool}, &options,
-      pool->host_allocator, &handle);
+  loom_runtime_memory_address_t address;
+  IREE_RETURN_IF_ERROR(
+      loom_runtime_memory_address_reserve(pool, &options, length, &address));
   loom_runtime_memory_operation_t* operation = NULL;
-  if (iree_status_is_ok(status)) {
-    status =
-        loom_runtime_memory_operation_allocate(pool, buffer, 0, &operation);
-  }
+  iree_status_t status =
+      loom_runtime_memory_operation_allocate(pool, buffer, 0, &operation);
   if (!iree_status_is_ok(status)) {
-    iree_hal_buffer_release(handle);
+    loom_runtime_memory_address_deinitialize(&address);
     return status;
   }
   loom_runtime_backing_cursor_t cursor = loom_runtime_backing_directory_iterate(
@@ -1365,7 +1374,7 @@ iree_status_t loom_runtime_virtual_buffer_grow_async(
     status = loom_runtime_memory_accept_existing(operation);
   }
   if (!iree_status_is_ok(status)) {
-    iree_hal_buffer_release(handle);
+    loom_runtime_memory_address_deinitialize(&address);
     operation->published = true;
     loom_runtime_memory_operation_free(operation);
     return status;
@@ -1373,8 +1382,9 @@ iree_status_t loom_runtime_virtual_buffer_grow_async(
   operation->readiness = readiness;
   operation->value = value;
   iree_hal_semaphore_retain(readiness);
-  buffer->previous_handle = buffer->handle;
-  buffer->handle = handle;
+  buffer->previous = buffer->address;
+  buffer->address = address;
+  buffer->user_length = length;
   buffer->slab_count = (iree_host_size_t)count;
   buffer->byte_length = byte_length;
   buffer->tail_kind = buffer->regular_kind;
@@ -1833,15 +1843,10 @@ iree_status_t loom_runtime_virtual_buffer_free(
     IREE_RETURN_IF_ERROR(iree_status_clone(buffer->target->failure));
     IREE_ASSERT(!buffer->backing.count);
   }
-  if (buffer->previous_handle) {
-    IREE_RETURN_IF_ERROR(iree_hal_virtual_buffer_detach(buffer->previous_handle,
+  if (buffer->previous.handle) {
+    IREE_RETURN_IF_ERROR(iree_hal_virtual_buffer_detach(buffer->previous.handle,
                                                         pool->mapping_scope));
-    const uint64_t previous_length =
-        iree_hal_buffer_byte_length(buffer->previous_handle);
-    pool->statistics.reserved_bytes -= previous_length;
-    buffer->statistics->reserved_bytes -= previous_length;
-    iree_hal_buffer_release(buffer->previous_handle);
-    buffer->previous_handle = NULL;
+    loom_runtime_virtual_buffer_release_previous(buffer);
   }
   // Checked removal remains available after a partial failed mapping batch.
   // Sources stay owned if detach fails, so the caller can retry cleanup. A
@@ -1849,8 +1854,8 @@ iree_status_t loom_runtime_virtual_buffer_free(
   // construction failure cleanup needs no native edit.
   if (!buffer->arena &&
       (buffer->backing.count || !iree_status_is_ok(buffer->target->failure))) {
-    IREE_RETURN_IF_ERROR(
-        iree_hal_virtual_buffer_detach(buffer->handle, pool->mapping_scope));
+    IREE_RETURN_IF_ERROR(iree_hal_virtual_buffer_detach(buffer->address.handle,
+                                                        pool->mapping_scope));
   }
   loom_runtime_backing_cursor_t cursor = loom_runtime_backing_directory_iterate(
       &buffer->backing, 0, buffer->slab_count);
@@ -1875,7 +1880,10 @@ iree_status_t loom_runtime_virtual_buffer_free(
     loom_runtime_backing_directory_remove(&buffer->backing, group);
   }
   IREE_ASSERT(!buffer->backing.count);
-  iree_hal_buffer_release(buffer->handle);
+  if (buffer->arena && iree_hal_asan_pool_options_is_enabled(&pool->asan)) {
+    loom_runtime_memory_address_advise(&buffer->address, 0);
+  }
+  loom_runtime_memory_address_deinitialize(&buffer->address);
   if (buffer->arena) {
     iree_hal_memory_tlsf_free(&buffer->arena->ranges, buffer->block_index,
                               NULL);

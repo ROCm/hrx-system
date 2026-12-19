@@ -266,7 +266,7 @@ iree_status_t loom_runtime_device_group_free(
     return iree_ok_status();
   }
   for (iree_host_size_t i = 0; i < group->pool_count; ++i) {
-    if (loom_runtime_pool_is_in_use(group->pools[i])) {
+    if (!loom_runtime_pool_prepare_release(group->pools[i])) {
       return iree_make_status(
           IREE_STATUS_FAILED_PRECONDITION,
           "serving pool %" PRIhsz " still has live consumers", i);

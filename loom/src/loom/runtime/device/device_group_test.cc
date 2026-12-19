@@ -105,6 +105,21 @@ TEST_F(DeviceGroupTest, RejectedPoolPreservesEarlierPoolAndGroup) {
   loom_runtime_pool_t* pool = nullptr;
   IREE_ASSERT_OK(loom_runtime_device_group_create_pool(
       group_, {IREE_SV("first"), 1}, &options, &pool));
+
+  // This device was created without address checking. A pool requesting it
+  // still needs native advice on the virtual backing, even before first use.
+  auto checked = options;
+  checked.asan = {
+      .mode = IREE_HAL_ASAN_POOL_MODE_SHADOW,
+      .shadow_granule_size = 8,
+      .redzone_size = 16,
+  };
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_FAILED_PRECONDITION,
+                        loom_runtime_device_group_create_pool(
+                            group_, {IREE_SV("checked"), 1}, &checked, &pool));
+  EXPECT_EQ(pool, nullptr);
+  EXPECT_EQ(loom_runtime_device_group_pool_count(group_), 1u);
+
   for (const uint64_t invalid_size : {UINT64_MAX, 3 * kSlabBytes}) {
     options.weight_slab_size = invalid_size;
     options.state_slab_size = invalid_size;

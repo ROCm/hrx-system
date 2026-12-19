@@ -58,7 +58,8 @@ void loom_runtime_memory_demand_add(loom_runtime_memory_demand_t* demand,
 // Logical bytes represented by this demand, excluding native source padding.
 uint64_t loom_runtime_memory_demand_total(loom_runtime_memory_demand_t demand);
 
-// Physical budget and startup inventory for an elastic pool.
+// Physical budget, startup inventory, and allocation policy for an elastic
+// pool.
 typedef struct loom_runtime_memory_pool_options_t {
   // Maximum physical charge, including native retirement and backing loss.
   // Zero uses the smallest known capacity or allocation limit of the source.
@@ -66,7 +67,13 @@ typedef struct loom_runtime_memory_pool_options_t {
   // Ready packed-page capacity requested at creation, rounded up to physical
   // parents and charged to the limit. Idle parents remain reclaimable.
   uint64_t prewarm_bytes;
+  // Policy shared by persistent storage and command workspace allocations.
+  iree_hal_asan_pool_options_t asan;
 } loom_runtime_memory_pool_options_t;
+
+// Immutable policy borrowed through the lifetime of the physical owner.
+const iree_hal_asan_pool_options_t* loom_runtime_memory_pool_asan(
+    const loom_runtime_memory_pool_t* pool);
 
 // Retains the mapping-source pool and copies the exact virtual-target scope.
 // The sealed group and selected transfer queue outlive this pool. Geometries
@@ -300,7 +307,8 @@ iree_hal_buffer_t* loom_runtime_virtual_buffer_handle(
 // copied and no physical capacity is acquired. Ordinary producer/consumer
 // visibility must already be established; mapping readiness publishes only
 // translations. Both reservations survive a failed edit for checked cleanup.
-// A length within the current reservation is a no-op returning NULL.
+// Growth within the native reservation updates logical bounds without an
+// operation or readiness signal. A shorter request changes nothing.
 iree_status_t loom_runtime_virtual_buffer_grow_async(
     loom_runtime_virtual_buffer_t* buffer, iree_device_size_t length,
     iree_hal_semaphore_t* readiness, uint64_t value,

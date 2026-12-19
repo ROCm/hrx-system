@@ -133,7 +133,9 @@ static iree_status_t loom_runtime_pool_initialize_elastic(
         pool->state_geometry,
         (loom_runtime_memory_pool_options_t){
             .limit_bytes = options->memory_limit,
-            .prewarm_bytes = options->memory_prewarm_bytes},
+            .prewarm_bytes = options->memory_prewarm_bytes,
+            .asan = options->asan,
+        },
         pool->host_allocator, &pool->memory);
   }
   iree_hal_pool_release(source_pool);
@@ -157,11 +159,6 @@ iree_status_t loom_runtime_pool_options_validate(
   if (!options->elastic && options->memory_prewarm_bytes) {
     return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
                             "prewarming requires elastic backing");
-  }
-  if (options->elastic &&
-      iree_hal_asan_pool_options_is_enabled(&options->asan)) {
-    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                            "address-sanitized pools require fixed backing");
   }
   return iree_ok_status();
 }
@@ -320,11 +317,18 @@ bool loom_runtime_pool_is_in_use(const loom_runtime_pool_t* pool) {
          allocator_reserved;
 }
 
+bool loom_runtime_pool_prepare_release(loom_runtime_pool_t* pool) {
+  if (pool && pool->virtual_pool) {
+    loom_runtime_virtual_pool_return_idle_storage(pool->virtual_pool);
+  }
+  return !loom_runtime_pool_is_in_use(pool);
+}
+
 iree_status_t loom_runtime_pool_free(loom_runtime_pool_t* pool) {
   if (!pool) {
     return iree_ok_status();
   }
-  if (loom_runtime_pool_is_in_use(pool)) {
+  if (!loom_runtime_pool_prepare_release(pool)) {
     return iree_make_status(IREE_STATUS_FAILED_PRECONDITION,
                             "serving pool still has live consumers");
   }

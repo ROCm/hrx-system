@@ -282,11 +282,17 @@ iree_status_t loom_serve_text_state_resize(loom_serve_text_state_t* state,
     const iree_device_size_t length = record->length;
     iree_hal_buffer_t* replacement = replacements[i];
     replacements[i] = NULL;
-    if (!replacement && (!state->memory.buffers[i] ||
-                         length <= iree_hal_buffer_byte_length(*root))) {
+    if (!replacement && !state->memory.buffers[i]) {
       continue;
     }
     if (state->memory.buffers[i]) {
+      if (length <= iree_hal_buffer_byte_length(*root)) {
+        // The cache can expose new bytes without changing its mappings.
+        status = loom_runtime_virtual_buffer_grow_async(
+            state->memory.buffers[i], length, NULL, 0,
+            &state->memory.growth.operations[i]);
+        continue;
+      }
       status = iree_hal_semaphore_create(
           state->device, IREE_HAL_QUEUE_FAMILY_AFFINITY_ANY, 0,
           IREE_HAL_SEMAPHORE_FLAG_DEFAULT, &state->memory.growth.semaphores[i]);

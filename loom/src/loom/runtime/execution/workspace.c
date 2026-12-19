@@ -263,14 +263,15 @@ iree_status_t loom_runtime_workspace_create(
 iree_status_t loom_runtime_workspace_create_from_virtual(
     iree_hal_device_group_t* group, loom_runtime_virtual_pool_t* virtual_pool,
     iree_allocator_t host_allocator, loom_runtime_workspace_t** out_workspace) {
-  const iree_hal_asan_pool_options_t asan = {0};
+  const iree_hal_tlsf_pool_options_t* options =
+      loom_runtime_virtual_pool_allocator_options(virtual_pool);
   IREE_RETURN_IF_ERROR(loom_runtime_workspace_create(
-      group, loom_runtime_virtual_pool_handle(virtual_pool), &asan,
+      group, loom_runtime_virtual_pool_handle(virtual_pool), &options->asan,
       host_allocator, out_workspace));
   loom_runtime_workspace_t* workspace = *out_workspace;
   workspace->virtual_pool = virtual_pool;
   workspace->length = loom_runtime_virtual_pool_round_size(virtual_pool, 1);
-  workspace->alignment = 256;
+  workspace->alignment = options->tlsf_options.alignment;
   // The elastic allocator has one immutable geometry. Resolve it before
   // quoting any invocation, without acquiring backing or issuing queue work.
   iree_hal_pool_t* pool = NULL;
@@ -353,7 +354,7 @@ iree_status_t loom_runtime_workspace_prepare(
       if (!iree_status_is_ok(status)) {
         break;
       }
-      if (dedicated || bytes == workspace->length) {
+      if (dedicated || bytes >= workspace->length) {
         // These ranges cannot lend any space to another buffer.
         bytes = loom_runtime_virtual_pool_round_size(workspace->virtual_pool,
                                                      bytes);
@@ -414,12 +415,16 @@ iree_status_t loom_runtime_workspace_acquire_pool(
     loom_runtime_workspace_generation_t* generation = NULL;
     status = iree_allocator_malloc(workspace->host_allocator,
                                    sizeof(*generation), (void**)&generation);
-    const iree_hal_tlsf_pool_options_t options = {
-        .tlsf_options = {.range_length = workspace->length,
-                         .alignment = workspace->alignment},
-        .asan = workspace->asan,
-        .trace_name = IREE_SVL("loom-serve-workspace"),
-    };
+    iree_hal_tlsf_pool_options_t options =
+        workspace->virtual_pool
+            ? *loom_runtime_virtual_pool_allocator_options(
+                  workspace->virtual_pool)
+            : (iree_hal_tlsf_pool_options_t){
+                  .tlsf_options = {.range_length = workspace->length,
+                                   .alignment = workspace->alignment},
+                  .asan = workspace->asan,
+              };
+    options.trace_name = IREE_SV("loom-serve-workspace");
     iree_hal_pool_t* source = workspace->backing_pool;
     if (iree_status_is_ok(status) && !workspace->virtual_pool) {
       iree_hal_slab_cache_options_t cache_options = {

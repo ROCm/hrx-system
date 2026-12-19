@@ -1,0 +1,13 @@
+// Inspect the last four bytes of one shadow granule. A missing check
+// must never turn an unbacked-address test into a native memory fault.
+kernel.def @inspect() {
+  %c1 = index.constant 1 : index
+  kernel.launch.config workgroups(%c1, %c1, %c1) workgroup_size(%c1, %c1, %c1) : index
+} launch(%target: buffer) {
+  %base = index.constant 0 : offset
+  %index = index.constant 1 : index
+  %global = buffer.assume.memory_space<global> %target : buffer
+  %view = buffer.view %global[%base] : buffer -> view<2xi32>
+  sanitizer.assert.access<write> %view[%index] : view<2xi32>
+  kernel.return
+}
