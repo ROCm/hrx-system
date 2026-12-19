@@ -1164,6 +1164,15 @@ iree_status_t iree_hal_amd_gpu_queue_membership_assign_frontier(
   return status;
 }
 
+// A released queue may still need to cancel waits and resume parked work.
+// Once its sources are disabled, a wake can strand a publication entry with
+// no callback left to consume it. Native stop and host joins are still owed.
+static bool iree_hal_amd_gpu_queue_slot_can_notify(
+    const iree_hal_amd_gpu_queue_slot_t* slot) {
+  return slot->state == IREE_HAL_AMD_GPU_QUEUE_SLOT_LIVE ||
+         slot->state == IREE_HAL_AMD_GPU_QUEUE_SLOT_DRAINING;
+}
+
 void iree_hal_amd_gpu_queue_membership_notify_failure(
     iree_hal_amd_gpu_queue_membership_t* membership) {
   iree_slim_mutex_lock(&membership->slots_mutex);
@@ -1171,10 +1180,8 @@ void iree_hal_amd_gpu_queue_membership_notify_failure(
   iree_slim_mutex_unlock(&membership->slots_mutex);
   for (iree_hal_amd_gpu_queue_slot_t* slot = head; slot; slot = slot->next) {
     iree_slim_mutex_lock(&membership->slots_mutex);
-    const bool accepting_or_draining =
-        slot->state == IREE_HAL_AMD_GPU_QUEUE_SLOT_LIVE ||
-        slot->state == IREE_HAL_AMD_GPU_QUEUE_SLOT_DRAINING;
-    iree_hal_queue_t* queue = accepting_or_draining ? slot->queue : NULL;
+    iree_hal_queue_t* queue =
+        iree_hal_amd_gpu_queue_slot_can_notify(slot) ? slot->queue : NULL;
     if (queue) {
       ++slot->failure_notifications;
       ++slot->borrowers;
@@ -1246,7 +1253,9 @@ bool iree_hal_amd_gpu_queue_membership_try_failure(
         slot->state == IREE_HAL_AMD_GPU_QUEUE_SLOT_CONSTRUCTING ||
         slot->state == IREE_HAL_AMD_GPU_QUEUE_SLOT_REMOVING ||
         slot->borrowers != 0;
-    iree_hal_queue_t* queue = pending ? NULL : slot->queue;
+    const bool already_closed = phase == IREE_HAL_AMD_GPU_FAILURE_CLOSING &&
+                                !iree_hal_amd_gpu_queue_slot_can_notify(slot);
+    iree_hal_queue_t* queue = pending || already_closed ? NULL : slot->queue;
     if (queue) {
       ++slot->borrowers;
     }

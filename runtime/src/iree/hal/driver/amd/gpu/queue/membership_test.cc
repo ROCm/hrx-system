@@ -682,6 +682,11 @@ TEST_P(MembershipTest, TerminalFailureJoinsActiveRemovedPublisherTail) {
   EXPECT_FALSE(iree_hal_amd_gpu_publication_source_is_joined(&publication_,
                                                              source_ordinal));
 
+  // An AQL failure wake queues publisher work. The disabled source can no
+  // longer service it, but native stop must still cover this queue.
+  notify_ = [&](Queue* source) { EXPECT_NE(source, queue); };
+  uint32_t stops = 0;
+  inactivate_ = [&](Queue* source) { stops += source == queue; };
   const amdf_status_t error =
       amdf_make_api_status(AMDF_STATUS_CODE_DEVICE_LOST);
   ASSERT_TRUE(iree_hal_amd_gpu_failure_begin(&failure_, error, "native wait",
@@ -699,6 +704,7 @@ TEST_P(MembershipTest, TerminalFailureJoinsActiveRemovedPublisherTail) {
     EXPECT_EQ(status, AMDF_STATUS_OK);
   }
 
+  EXPECT_EQ(stops, 1u);
   std::atomic<uint32_t> source_queries{0};
   std::binary_semaphore terminal_removing{0};
   completion_source_ = [&](Queue* source) {
