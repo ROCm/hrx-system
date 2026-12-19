@@ -385,10 +385,10 @@ static void loom_rewriter_consume_pending_fact(
         LOOM_REWRITER_FACT_WAITING);
 }
 
-static iree_status_t loom_rewriter_add_fact_equation(loom_rewriter_t* rewriter,
-                                                     loom_op_t* op,
-                                                     bool inputs_changed) {
-  IREE_RETURN_IF_ERROR(loom_rewriter_add_to_worklist(rewriter, op));
+static iree_status_t loom_rewriter_add_changed_fact_equation(
+    loom_rewriter_t* rewriter, loom_op_t* op,
+    loom_rewriter_user_change_flags_t flags, bool inputs_changed) {
+  IREE_RETURN_IF_ERROR(loom_rewriter_revisit_user(rewriter, op, flags));
   if (!rewriter->fact_table || (op->flags & LOOM_OP_FLAG_DEAD)) {
     return iree_ok_status();
   }
@@ -399,6 +399,15 @@ static iree_status_t loom_rewriter_add_fact_equation(loom_rewriter_t* rewriter,
   IREE_RETURN_IF_ERROR(loom_rewriter_get_fact_entry(rewriter, op, &entry));
   if (op->region_count && inputs_changed) {
     entry->flags |= LOOM_REWRITER_FACT_INPUTS_CHANGED;
+  }
+  // An equation already awaiting evaluation can still acquire a semantic
+  // change that must propagate even when its numeric facts stay the same.
+  if (iree_any_bit_set(flags, LOOM_REWRITER_USER_CHANGE_FLAG_REPLACED |
+                                  LOOM_REWRITER_USER_CHANGE_FLAG_SEMANTIC) &&
+      !(entry->flags & LOOM_REWRITER_FACT_INVALIDATED)) {
+    IREE_RETURN_IF_ERROR(loom_rewriter_append_fact_entry(
+        rewriter, &rewriter->pending_facts->invalidations, entry));
+    entry->flags |= LOOM_REWRITER_FACT_INVALIDATED;
   }
   if (entry->flags & LOOM_REWRITER_FACT_PENDING) {
     return iree_ok_status();
@@ -424,27 +433,8 @@ static iree_status_t loom_rewriter_add_fact_equation(loom_rewriter_t* rewriter,
 
 iree_status_t loom_rewriter_add_fact_user_to_worklist(loom_rewriter_t* rewriter,
                                                       loom_op_t* op) {
-  return loom_rewriter_add_fact_equation(rewriter, op, true);
-}
-
-static iree_status_t loom_rewriter_add_changed_fact_equation(
-    loom_rewriter_t* rewriter, loom_op_t* op,
-    loom_rewriter_user_change_flags_t flags, bool inputs_changed) {
-  IREE_RETURN_IF_ERROR(
-      loom_rewriter_add_fact_equation(rewriter, op, inputs_changed));
-  if (!rewriter->fact_table || (op->flags & LOOM_OP_FLAG_DEAD) ||
-      !iree_any_bit_set(flags, LOOM_REWRITER_USER_CHANGE_FLAG_REPLACED |
-                                   LOOM_REWRITER_USER_CHANGE_FLAG_SEMANTIC)) {
-    return iree_ok_status();
-  }
-  loom_rewriter_fact_entry_t* entry =
-      loom_rewriter_find_fact_entry(rewriter, op);
-  if (!(entry->flags & LOOM_REWRITER_FACT_INVALIDATED)) {
-    IREE_RETURN_IF_ERROR(loom_rewriter_append_fact_entry(
-        rewriter, &rewriter->pending_facts->invalidations, entry));
-    entry->flags |= LOOM_REWRITER_FACT_INVALIDATED;
-  }
-  return iree_ok_status();
+  return loom_rewriter_add_changed_fact_equation(rewriter, op, /*flags=*/0,
+                                                 /*inputs_changed=*/true);
 }
 
 // Condition-region equations contribute relational transfer facts even when
@@ -1255,11 +1245,11 @@ static iree_status_t loom_rewriter_update_loop_region(
 // inputs. Independent queued summaries belong to the caller's batch, not this
 // solve.
 static iree_status_t loom_rewriter_compute_updated_loop_facts(
-    loom_rewriter_t* rewriter, loom_op_t* op, bool* out_changed) {
+    loom_rewriter_t* rewriter, const loom_rewriter_fact_entry_t* entry,
+    bool* out_changed) {
+  loom_op_t* op = entry->owner;
   loom_value_fact_table_t* table = rewriter->fact_table;
   loom_rewriter_pending_facts_t* pending = rewriter->pending_facts;
-  const loom_rewriter_fact_entry_t* entry =
-      loom_rewriter_find_fact_entry(rewriter, op);
   loom_rewriter_fact_summary_t* summary =
       loom_rewriter_fact_summary_at(pending, entry->summary_index - 1);
   loom_rewriter_fact_summary_t* stop =
@@ -1306,9 +1296,10 @@ static iree_status_t loom_rewriter_compute_updated_loop_facts(
   return status;
 }
 
-static iree_status_t loom_rewriter_update_op_facts(loom_rewriter_t* rewriter,
-                                                   loom_op_t* op,
-                                                   bool inputs_changed) {
+static iree_status_t loom_rewriter_update_op_facts(
+    loom_rewriter_t* rewriter, const loom_rewriter_fact_entry_t* entry,
+    bool inputs_changed) {
+  loom_op_t* op = entry->owner;
   IREE_RETURN_IF_ERROR(loom_rewriter_update_successor_facts(rewriter, op));
   // Constant-like ops are already the canonical representation of their
   // compile-time value. Their source contract forbids operands and regions,
@@ -1350,10 +1341,8 @@ static iree_status_t loom_rewriter_update_op_facts(loom_rewriter_t* rewriter,
     if (iv != LOOM_VALUE_ID_INVALID) {
       const loom_value_facts_t current_iv =
           loom_value_fact_table_lookup(rewriter->fact_table, iv);
-      const loom_rewriter_fact_entry_t* entry =
-          loom_rewriter_find_fact_entry(rewriter, op);
       const bool semantics_changed =
-          entry && (entry->flags & LOOM_REWRITER_FACT_INVALIDATED);
+          (entry->flags & LOOM_REWRITER_FACT_INVALIDATED) != 0;
       if (semantics_changed ||
           !loom_value_fact_table_facts_equal_for_type(
               rewriter->module, loom_module_value_type(rewriter->module, iv),
@@ -1367,8 +1356,8 @@ static iree_status_t loom_rewriter_update_op_facts(loom_rewriter_t* rewriter,
   }
   if (maintains_loop) {
     rewriter->fact_table->replaying = true;
-    status =
-        loom_rewriter_compute_updated_loop_facts(rewriter, op, &facts_changed);
+    status = loom_rewriter_compute_updated_loop_facts(rewriter, entry,
+                                                      &facts_changed);
   } else if (maintains_structured_facts && vtable && vtable->region_branch) {
     // Branch inputs select the result join; ordinary value facts inside each
     // disjoint SSA region remain current. Conditioned analysis retains its
@@ -1484,7 +1473,7 @@ static iree_status_t loom_rewriter_publish_block_equations(
       const bool inputs_changed =
           (entry->flags & LOOM_REWRITER_FACT_INPUTS_CHANGED) != 0;
       loom_rewriter_consume_pending_fact(rewriter, entry);
-      status = loom_rewriter_update_op_facts(rewriter, op, inputs_changed);
+      status = loom_rewriter_update_op_facts(rewriter, entry, inputs_changed);
     }
   }
   return status;
@@ -1564,7 +1553,7 @@ iree_status_t loom_rewriter_publish_block_value_facts(loom_rewriter_t* rewriter,
     loom_rewriter_consume_pending_fact(rewriter, entry);
     loom_op_t* op = entry->owner;
     if (!(op->flags & LOOM_OP_FLAG_DEAD) && queued) {
-      status = loom_rewriter_update_op_facts(rewriter, op, inputs_changed);
+      status = loom_rewriter_update_op_facts(rewriter, entry, inputs_changed);
     }
   }
   if (iree_status_is_ok(status)) {

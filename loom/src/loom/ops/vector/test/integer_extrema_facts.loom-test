@@ -139,3 +139,52 @@ func.def @ranged_lane_powers(%choose: i1) -> (i1, i1, i1, i1, i1, i1) {
   %rp = scalar.constant true : i1
   func.return %ap, %bp, %cp, %dp, %ep, %rp : i1, i1, i1, i1, i1, i1
 }
+
+// ====
+
+// Every remainder is in [0, 8]. High-bit lanes reverse order between
+// signed and unsigned extrema. A vector straddling zero needs a lane choice.
+func.def @ordered_lanes(%x: vector<2xi8>) -> (vector<2xi8>, vector<2xi8>, vector<2xi8>) {
+  %divisor = vector.splati 9 : vector<2xi8>
+  %lo = vector.remui %x, %divisor : vector<2xi8>
+  %hi = vector.constanti [-128, -1] : vector<2xi8>
+  %mixed = vector.constanti [-1, 1] : vector<2xi8>
+  %signed = vector.maxsi %hi, %lo : vector<2xi8>
+  %unsigned = vector.maxui %lo, %hi : vector<2xi8>
+  %per_lane = vector.minui %mixed, %lo : vector<2xi8>
+  func.return %signed, %unsigned, %per_lane : vector<2xi8>, vector<2xi8>, vector<2xi8>
+}
+
+// ----
+func.def @ordered_lanes(%x: vector<2xi8>) -> (vector<2xi8>, vector<2xi8>, vector<2xi8>) {
+  %divisor = vector.splati 9 : vector<2xi8>
+  %lo = vector.remui %x, %divisor : vector<2xi8>
+  %hi = vector.constanti [-128, -1] : vector<2xi8>
+  %mixed = vector.constanti [-1, 1] : vector<2xi8>
+  %per_lane = vector.minui %mixed, %lo : vector<2xi8>
+  func.return %lo, %hi, %per_lane : vector<2xi8>, vector<2xi8>, vector<2xi8>
+}
+
+// ====
+
+// The ninth lane can reach 32. A smaller limit can change a suffix.
+func.def @bounded_iota(%base: i32) -> (vector<9xi32>, vector<9xi32>) {
+  %start = scalar.assume %base [range(%base, 0, 24)] : i32
+  %step = scalar.constant 1 : i32
+  %lanes = vector.iota %start step %step : vector<9xi32>
+  %full = vector.splati 32 : vector<9xi32>
+  %partial = vector.splati 31 : vector<9xi32>
+  %all = vector.minsi %full, %lanes : vector<9xi32>
+  %some = vector.minsi %partial, %lanes : vector<9xi32>
+  func.return %all, %some : vector<9xi32>, vector<9xi32>
+}
+
+// ----
+func.def @bounded_iota(%base: i32) -> (vector<9xi32>, vector<9xi32>) {
+  %start = scalar.assume %base [range(%base, 0, 24)] : i32
+  %step = scalar.constant 1 : i32
+  %lanes = vector.iota %start step %step : vector<9xi32>
+  %partial = vector.splati 31 : vector<9xi32>
+  %some = vector.minsi %partial, %lanes : vector<9xi32>
+  func.return %lanes, %some : vector<9xi32>, vector<9xi32>
+}

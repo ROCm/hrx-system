@@ -112,6 +112,7 @@ loom_cc_library(
     deps = [
         ":builders",
         ":op_defs",
+        ":vocabulary",
         "//loom/src/loom/ir",
         "//loom/src/loom/ops/index:op_defs",
         "//loom/src/loom/ops/scalar:builders",

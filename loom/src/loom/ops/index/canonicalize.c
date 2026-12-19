@@ -1223,11 +1223,17 @@ static iree_status_t loom_index_minmax_canonicalize(
   loom_value_facts_t rhs_facts = loom_rewriter_value_facts(rewriter, rhs);
   loom_scalar_type_t operand_scalar_type =
       loom_type_element_type(loom_module_value_type(rewriter->module, lhs));
-  bool lhs_le_rhs = false;
-  if (!loom_index_cmp_result_from_value_facts(
-          loom_index_rewriter_fact_context(rewriter), rewriter->module,
-          operand_scalar_type, LOOM_INDEX_CMP_PREDICATE_SLE, lhs, &lhs_facts,
-          rhs, &rhs_facts, &lhs_le_rhs)) {
+  // Equal endpoints allow either operand. Keep the index carrier proof for
+  // both directions, even when the mathematical intervals are disjoint.
+  const bool lhs_le_rhs = lhs_facts.range_hi <= rhs_facts.range_lo;
+  if (!lhs_le_rhs && rhs_facts.range_hi > lhs_facts.range_lo) {
+    return iree_ok_status();
+  }
+  const int32_t bitwidth = loom_index_cmp_value_carrier_bitwidth(
+      loom_index_rewriter_fact_context(rewriter), rewriter->module,
+      operand_scalar_type, lhs, &lhs_facts, rhs, &rhs_facts);
+  if (!loom_index_cmp_facts_fit_carrier(bitwidth, LOOM_INDEX_CMP_PREDICATE_SLE,
+                                        &lhs_facts, &rhs_facts)) {
     return iree_ok_status();
   }
 

@@ -6,15 +6,21 @@
 
 """Builders for rules using the SPIR-V logical core descriptor set."""
 
+from collections.abc import Iterator
+
+from loom.dsl import Op
 from loom.scalar_type import scalar_type_name
 from loom.target.arch.spirv.descriptors import SPIRV_LOGICAL_CORE_DESCRIPTOR_SET
+from loom.target.arch.spirv.ordinary_vector import NATIVE_ORDINARY_VECTOR_LANE_COUNTS
 from loom.target.arch.spirv.ordinary_vector_bit_layout import (
     ORDINARY_VECTOR_BIT_LAYOUT_DIRECT_CASES,
 )
+from loom.target.arch.spirv.scalar_alu import INTEGER_SCALAR_ALU_TYPE_PAIRS
 from loom.target.contracts import (
     AttrProject,
     DescriptorEmitForm,
     DescriptorResultType,
+    DescriptorRule,
     EmitDescriptorOp,
     Guard,
     ResultTypeBinding,
@@ -37,6 +43,18 @@ from loom.target.emit.float_narrowing import (
 from loom.target.low_descriptors import Descriptor
 
 
+def native_integer_patterns() -> Iterator[tuple[int, TypePattern]]:
+    """Predicates and integer payloads that occupy one shader value."""
+    elements = (
+        (1, "i1"),
+        *((pair.bit_width, pair.source_type) for pair in INTEGER_SCALAR_ALU_TYPE_PAIRS),
+    )
+    for width, element in elements:
+        yield width, Scalar(element)
+        for lanes in (1, *NATIVE_ORDINARY_VECTOR_LANE_COUNTS):
+            yield width, Vector(element, lanes=lanes)
+
+
 class IntegerRecipe:
     """Builds scalar or native-vector packets with shared literal operands."""
 
@@ -50,6 +68,21 @@ class IntegerRecipe:
         self.constants: dict[tuple[int, int], ValueRef] = {}
         # Exact semantic types of synthesized values, retained for later emits.
         self.value_types: dict[ValueRef, TypePattern] = {}
+
+    def rule(
+        self, source_op: Op, *guards: Guard, report_key: str = ""
+    ) -> DescriptorRule:
+        """Binds the final packet and requires the features of every step."""
+        return DescriptorRule(
+            source_op=source_op,
+            descriptor=self.emits[-1].descriptor,
+            guards=(
+                *guards,
+                *descriptor_feature_guards(*(step.descriptor for step in self.emits)),
+            ),
+            emit=tuple(self.emits),
+            report_key=report_key,
+        )
 
     def emit(
         self,

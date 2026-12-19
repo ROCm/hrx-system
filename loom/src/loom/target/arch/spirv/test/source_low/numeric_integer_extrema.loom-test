@@ -10,16 +10,16 @@ func.def @integer_extrema_i32(%lhs: i32, %rhs: i32) -> (i32, i32, i32, i32) {
 
 // ----
 low.func.def target<spirv.logical.core> abi(shader_entry_point) @integer_extrema_i32(%lhs: reg<spirv.id : i32>, %rhs: reg<spirv.id : i32>) -> (reg<spirv.id : i32>, reg<spirv.id : i32>, reg<spirv.id : i32>, reg<spirv.id : i32>) asm {
-  %24 = OpSLessThan %lhs, %rhs
-  %signed_min = OpSelect %24, %lhs, %rhs
-  %26 = OpSGreaterThan %lhs, %rhs
-  %signed_max = OpSelect %26, %lhs, %rhs
-  %28 = OpBitcast.i32.u32 %lhs
-  %29 = OpBitcast.i32.u32 %rhs
-  %30 = OpULessThan.u32 %28, %29
-  %unsigned_min = OpSelect %30, %lhs, %rhs
-  %34 = OpUGreaterThan.u32 %28, %29
-  %unsigned_max = OpSelect %34, %lhs, %rhs
+  %16 = OpSLessThan %lhs, %rhs
+  %signed_min = OpSelect %16, %lhs, %rhs
+  %18 = OpSGreaterThan %lhs, %rhs
+  %signed_max = OpSelect %18, %lhs, %rhs
+  %20 = OpBitcast.i32.u32 %lhs
+  %21 = OpBitcast.i32.u32 %rhs
+  %22 = OpULessThan.u32 %20, %21
+  %unsigned_min = OpSelect %22, %lhs, %rhs
+  %26 = OpUGreaterThan.u32 %20, %21
+  %unsigned_max = OpSelect %26, %lhs, %rhs
   return %signed_min, %signed_max, %unsigned_min, %unsigned_max
 }
 
@@ -35,16 +35,16 @@ func.def @integer_extrema_i64(%lhs: i64, %rhs: i64) -> (i64, i64, i64, i64) {
 
 // ----
 low.func.def target<spirv.logical.core> abi(shader_entry_point) @integer_extrema_i64(%lhs: reg<spirv.id : i64>, %rhs: reg<spirv.id : i64>) -> (reg<spirv.id : i64>, reg<spirv.id : i64>, reg<spirv.id : i64>, reg<spirv.id : i64>) asm {
-  %24 = OpSLessThan.i64 %lhs, %rhs
-  %signed_min = OpSelect.i64 %24, %lhs, %rhs
-  %26 = OpSGreaterThan.i64 %lhs, %rhs
-  %signed_max = OpSelect.i64 %26, %lhs, %rhs
-  %28 = OpBitcast.i64.u64 %lhs
-  %29 = OpBitcast.i64.u64 %rhs
-  %30 = OpULessThan.u64 %28, %29
-  %unsigned_min = OpSelect.i64 %30, %lhs, %rhs
-  %34 = OpUGreaterThan.u64 %28, %29
-  %unsigned_max = OpSelect.i64 %34, %lhs, %rhs
+  %16 = OpSLessThan.i64 %lhs, %rhs
+  %signed_min = OpSelect.i64 %16, %lhs, %rhs
+  %18 = OpSGreaterThan.i64 %lhs, %rhs
+  %signed_max = OpSelect.i64 %18, %lhs, %rhs
+  %20 = OpBitcast.i64.u64 %lhs
+  %21 = OpBitcast.i64.u64 %rhs
+  %22 = OpULessThan.u64 %20, %21
+  %unsigned_min = OpSelect.i64 %22, %lhs, %rhs
+  %26 = OpUGreaterThan.u64 %20, %21
+  %unsigned_max = OpSelect.i64 %26, %lhs, %rhs
   return %signed_min, %signed_max, %unsigned_min, %unsigned_max
 }
 
@@ -83,4 +83,39 @@ low.func.def target<spirv.logical.core> abi(shader_entry_point) @vector_integer_
   %unsigned_min_lane = OpCompositeExtract.v3i64.i64 %unsigned_min, 2
   %unsigned_max_lane = OpCompositeExtract.v3i64.i64 %unsigned_max, 0
   return %signed_min_lane, %signed_max_lane, %unsigned_min_lane, %unsigned_max_lane
+}
+
+// ====
+// RUN: pass target=spirv:vulkan1.3+bda target-legalize{mode=final}
+
+// These choices must survive source legalization. Expanding them here
+// introduces transitive select conditions for the rest of the expression.
+func.def @integer_choices(%lhs: i32, %rhs: i32, %predicate: i1) -> (i32, i32) {
+  %lower = scalar.minsi %lhs, %rhs : i32
+  %bit = scalar.extui %predicate : i1 to i32
+  func.return %lower, %bit : i32, i32
+}
+
+// ====
+// RUN: emit source-low target=spirv:vulkan1.3+bda+extended-types output=low
+
+// The signed mask and unsigned bit share one comparison with the minimum.
+func.def @shared_order(%a: i16, %b: i16) -> (i16, i16, i16) {
+  %less = scalar.cmpi slt, %a, %b : i16
+  %mask = scalar.extsi %less : i1 to i16
+  %bit = scalar.extui %less : i1 to i16
+  %minimum = scalar.minsi %a, %b : i16
+  func.return %mask, %bit, %minimum : i16, i16, i16
+}
+
+// ----
+low.func.def target<spirv.logical.core> abi(shader_entry_point) @shared_order(%a: reg<spirv.id : i16>, %b: reg<spirv.id : i16>) -> (reg<spirv.id : i16>, reg<spirv.id : i16>, reg<spirv.id : i16>) asm {
+  %less = OpSLessThan.i16 %a, %b
+  %15 = OpConstant.i16 -1
+  %16 = OpConstant.i16 0
+  %mask = OpSelect.i16 %less, %15, %16
+  %18 = OpConstant.i16 1
+  %bit = OpSelect.i16 %less, %18, %16
+  %minimum = OpSelect.i16 %less, %a, %b
+  return %mask, %bit, %minimum
 }

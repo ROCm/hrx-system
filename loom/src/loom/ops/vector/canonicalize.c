@@ -1383,9 +1383,9 @@ static bool loom_vector_unsigned_remainder_is_identity(
   return true;
 }
 
-// Use the same Boolean algebra as reductions. Subtraction modulo two
-// is addition, since each element is its own additive inverse.
-static loom_combining_kind_t loom_vector_i1_arithmetic_kind(
+// Integer extrema and Boolean arithmetic share the reduction algebra.
+// Subtraction is an additive combining operation only modulo two.
+static loom_combining_kind_t loom_vector_integer_arithmetic_kind(
     loom_op_kind_t kind) {
   switch (kind) {
     case LOOM_OP_VECTOR_ADDI:
@@ -1420,9 +1420,7 @@ static iree_status_t loom_vector_canonicalize_binary_identity(
   const loom_value_id_t* operands = loom_op_const_operands(op);
   loom_value_id_t lhs = operands[0];
   loom_value_id_t rhs = operands[1];
-  if ((op->kind == LOOM_OP_VECTOR_ANDI || op->kind == LOOM_OP_VECTOR_ORI ||
-       op->kind == LOOM_OP_VECTOR_MINSI || op->kind == LOOM_OP_VECTOR_MAXSI ||
-       op->kind == LOOM_OP_VECTOR_MINUI || op->kind == LOOM_OP_VECTOR_MAXUI) &&
+  if ((op->kind == LOOM_OP_VECTOR_ANDI || op->kind == LOOM_OP_VECTOR_ORI) &&
       lhs == rhs) {
     IREE_RETURN_IF_ERROR(
         loom_vector_replace_single_result_with_value(op, rewriter, lhs));
@@ -1432,6 +1430,14 @@ static iree_status_t loom_vector_canonicalize_binary_identity(
 
   loom_value_id_t replacement = LOOM_VALUE_ID_INVALID;
   switch (op->kind) {
+    case LOOM_OP_VECTOR_MINSI:
+    case LOOM_OP_VECTOR_MAXSI:
+    case LOOM_OP_VECTOR_MINUI:
+    case LOOM_OP_VECTOR_MAXUI:
+      replacement = loom_integer_extremum_forwarded_value(
+          op, rewriter, result_type,
+          loom_vector_integer_arithmetic_kind(op->kind));
+      break;
     case LOOM_OP_VECTOR_REMUI:
       if (loom_vector_unsigned_remainder_is_identity(rewriter, operands,
                                                      element_type)) {
@@ -1515,7 +1521,8 @@ static iree_status_t loom_vector_canonicalize_binary_identity(
   }
 
   if (element_type == LOOM_SCALAR_TYPE_I1 && !op->instance_flags) {
-    const loom_combining_kind_t kind = loom_vector_i1_arithmetic_kind(op->kind);
+    const loom_combining_kind_t kind =
+        loom_vector_integer_arithmetic_kind(op->kind);
     if (kind != LOOM_COMBINING_KIND_COUNT_) {
       loom_builder_set_before(&rewriter->builder, op);
       IREE_RETURN_IF_ERROR(loom_vector_combining_build(

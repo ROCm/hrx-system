@@ -161,7 +161,7 @@ TEST_F(FactPropagationTest,
   iree_arena_deinitialize(&arena);
 }
 
-TEST_F(FactPropagationTest, OperandMutationRequeuesUsersWhenFactsRemainEqual) {
+TEST_F(FactPropagationTest, UserVisitOrderIsIndependentOfFactPublication) {
   const loom_type_t i32 = loom_type_scalar(LOOM_SCALAR_TYPE_I32);
   loom_op_t* first = nullptr;
   loom_op_t* second = nullptr;
@@ -169,6 +169,9 @@ TEST_F(FactPropagationTest, OperandMutationRequeuesUsersWhenFactsRemainEqual) {
                                           LOOM_LOCATION_UNKNOWN, &first));
   IREE_ASSERT_OK(loom_test_constant_build(&builder_, loom_attr_i64(7), i32,
                                           LOOM_LOCATION_UNKNOWN, &second));
+  loom_op_t* nine = nullptr;
+  IREE_ASSERT_OK(loom_test_constant_build(&builder_, loom_attr_i64(9), i32,
+                                          LOOM_LOCATION_UNKNOWN, &nine));
   loom_op_t* producer = nullptr;
   IREE_ASSERT_OK(loom_test_addi_build(
       &builder_, loom_test_constant_result(first),
@@ -200,14 +203,29 @@ TEST_F(FactPropagationTest, OperandMutationRequeuesUsersWhenFactsRemainEqual) {
       module_, i32, facts, before, facts,
       loom_rewriter_value_facts(&rewriter, loom_test_addi_result(producer))));
 
-  bool saw_producer = false;
-  bool saw_user = false;
-  while (loom_op_t* op = loom_rewriter_pop(&rewriter)) {
-    saw_producer |= op == producer;
-    saw_user |= op == user;
+  // Equal facts still schedule the user first on the default stack.
+  IREE_ASSERT_OK(loom_rewriter_propagate_value_facts(&rewriter));
+  EXPECT_EQ(loom_rewriter_pop(&rewriter), user);
+  EXPECT_EQ(loom_rewriter_pop(&rewriter), producer);
+  EXPECT_EQ(loom_rewriter_pop(&rewriter), nullptr);
+
+  // An already-pending producer must still forward its replacement. Both
+  // publications update the user's facts before its single rewrite visit.
+  IREE_ASSERT_OK(loom_rewriter_add_fact_user_to_worklist(&rewriter, producer));
+  for (loom_op_t* replacement : {nine, second}) {
+    rewriter.flags = 0;
+    IREE_ASSERT_OK(loom_rewriter_replace_all_uses_with(
+        &rewriter, loom_test_addi_lhs(producer),
+        loom_test_constant_result(replacement)));
+    rewriter.flags |= LOOM_REWRITER_FLAG_BATCH_TRANSITIVE_USERS;
+    IREE_ASSERT_OK(loom_rewriter_propagate_value_facts(&rewriter));
+    const loom_value_facts_t user_facts =
+        loom_rewriter_value_facts(&rewriter, loom_test_addi_result(user));
+    EXPECT_EQ(user_facts.range_lo, replacement == nine ? 23 : 21);
+    EXPECT_EQ(loom_rewriter_pop(&rewriter), producer);
   }
-  EXPECT_TRUE(saw_producer);
-  EXPECT_TRUE(saw_user);
+  EXPECT_EQ(loom_rewriter_pop(&rewriter), user);
+  EXPECT_EQ(loom_rewriter_pop(&rewriter), nullptr);
 
   loom_rewriter_deinitialize(&rewriter);
   loom_pass_value_fact_owner_deinitialize(&fact_owner);

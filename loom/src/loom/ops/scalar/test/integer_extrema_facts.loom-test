@@ -150,3 +150,47 @@ func.def @unsigned_partitions(%low: i8, %high: i8) -> (i64, i64, i64, i64, i64, 
   %max_divisor = scalar.constant 8 : i64
   func.return %min_lo, %min_hi, %min_divisor, %max_lo, %max_hi, %max_divisor : i64, i64, i64, i64, i64, i64
 }
+
+// ====
+
+// A zero mask yields 64. Narrowing retains the bound, but a wave32 sentinel
+// must still clamp counts from the upper word.
+func.def @first_lane_sentinel(%mask: i64) -> (i32, i32) {
+  %wide = scalar.cttzi %mask : i64
+  %count = scalar.trunci %wide : i64 to i32
+  %c64 = scalar.constant 64 : i32
+  %c32 = scalar.constant 32 : i32
+  %wave64 = scalar.minui %count, %c64 : i32
+  %wave32 = scalar.minui %count, %c32 : i32
+  func.return %wave64, %wave32 : i32, i32
+}
+
+// ----
+func.def @first_lane_sentinel(%mask: i64) -> (i32, i32) {
+  %wide = scalar.cttzi %mask : i64
+  %count = scalar.trunci %wide : i64 to i32
+  %c32 = scalar.constant 32 : i32
+  %wave32 = scalar.minui %count, %c32 : i32
+  func.return %count, %wave32 : i32, i32
+}
+
+// ====
+
+// The signs and the shared endpoint order these operands in both directions.
+// The lower range includes zero and -1, so it spans both unsigned extrema.
+func.def @touching_signed_ranges(%x: i16, %y: i16) -> (i16, i16, i16) {
+  %lower = scalar.assume %x [range(%x, -5, 0)] : i16
+  %upper = scalar.assume %y [range(%y, 0, 5)] : i16
+  %min = scalar.minsi %upper, %lower : i16
+  %max = scalar.maxsi %lower, %upper : i16
+  %unsigned = scalar.maxui %upper, %lower : i16
+  func.return %min, %max, %unsigned : i16, i16, i16
+}
+
+// ----
+func.def @touching_signed_ranges(%x: i16, %y: i16) -> (i16, i16, i16) {
+  %lower = scalar.assume %x [range(%x, -5, 0)] : i16
+  %upper = scalar.assume %y [range(%y, 0, 5)] : i16
+  %unsigned = scalar.maxui %upper, %lower : i16
+  func.return %lower, %upper, %unsigned : i16, i16, i16
+}

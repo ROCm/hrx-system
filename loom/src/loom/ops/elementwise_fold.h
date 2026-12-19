@@ -7,6 +7,7 @@
 #ifndef LOOM_OPS_ELEMENTWISE_FOLD_H_
 #define LOOM_OPS_ELEMENTWISE_FOLD_H_
 
+#include "loom/ops/combining_kind.h"
 #include "loom/ops/op_defs.h"
 
 #ifdef __cplusplus
@@ -25,6 +26,12 @@ iree_status_t loom_addf_build_contraction(loom_op_t* op,
 iree_status_t loom_select_combine_integer_extremum(loom_op_t* op,
                                                    loom_rewriter_t* rewriter,
                                                    bool* out_changed);
+
+// Returns the operand chosen in every lane by an integer minimum or maximum,
+// or LOOM_VALUE_ID_INVALID if the operands' ranges allow either ordering.
+loom_value_id_t loom_integer_extremum_forwarded_value(
+    const loom_op_t* op, const loom_rewriter_t* rewriter, loom_type_t type,
+    loom_combining_kind_t kind);
 
 // Forwards a selected input when the arms coincide or the scalar predicate or
 // complete lane mask proves one arm.

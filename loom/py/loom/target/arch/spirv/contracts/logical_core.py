@@ -61,7 +61,10 @@ from loom.target.arch.spirv.contracts.descriptor_rule import (
 from loom.target.arch.spirv.contracts.extended_math import (
     SPIRV_EXTENDED_MATH_CONTRACT_CASES,
 )
-from loom.target.arch.spirv.contracts.extrema import extrema_rules
+from loom.target.arch.spirv.contracts.extrema import (
+    float_extrema_rules,
+    integer_extrema_rules,
+)
 from loom.target.arch.spirv.contracts.float8 import float8_narrow_rules
 from loom.target.arch.spirv.contracts.float_width import (
     float_width_narrow_rules,
@@ -130,7 +133,10 @@ from loom.target.arch.spirv.contracts.packed_memory import (
     packed_storage_buffer_rules,
     packed_vector_storage_rules,
 )
-from loom.target.arch.spirv.contracts.predicate import integer_to_boolean_rule
+from loom.target.arch.spirv.contracts.predicate import (
+    boolean_to_integer_rules,
+    integer_to_boolean_rule,
+)
 from loom.target.arch.spirv.contracts.private_storage import (
     PRIVATE_STORAGE_MATERIALIZERS,
     private_memory_rules,
@@ -1334,6 +1340,7 @@ def _conversion_rules() -> tuple[DescriptorRule | ValueAliasRule, ...]:
         integer_to_boolean_rule(scalar_conversion.scalar_trunci, scalar.source_type)
         for scalar in SIGNED_INTEGER_SCALAR_ALU_TYPES
     )
+    rules.extend(boolean_to_integer_rules())
     rules.extend(narrow_payload_conversion_rules())
     return tuple(rules)
 
@@ -1419,7 +1426,8 @@ SPIRV_LOGICAL_CORE_CONTRACT_FRAGMENT = ContractFragment(
         *_vector_float_binary_rules(),
         *SPIRV_EXTENDED_MATH_CONTRACT_CASES,
         *fused_multiply_add_rules(),
-        *extrema_rules(),
+        *float_extrema_rules(),
+        *integer_extrema_rules(),
         *root_rules(),
         *rounding_rules(),
         *bit_count_rules(),
