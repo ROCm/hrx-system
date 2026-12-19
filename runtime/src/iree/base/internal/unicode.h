@@ -57,26 +57,35 @@ iree_unicode_utf8_decode_sequence(const uint8_t* bytes, iree_host_size_t size,
     *out_codepoint = first;
     return 1;
   }
+  // Stray continuation bytes and overlong two-byte leads have no width.
+  if (IREE_UNLIKELY(first < 0xC2)) {
+    *out_codepoint = IREE_UNICODE_REPLACEMENT_CHAR;
+    return 0;
+  }
   if (first < 0xE0) {
-    if (IREE_LIKELY(size >= 2 && first >= 0xC2 && (bytes[1] & 0xC0) == 0x80)) {
+    if (IREE_LIKELY(size >= 2 && (bytes[1] & 0xC0) == 0x80)) {
       *out_codepoint = ((first & 0x1F) << 6) | (bytes[1] & 0x3F);
       return 2;
     }
   } else if (first < 0xF0) {
     if (IREE_LIKELY(size >= 3)) {
       const uint32_t tail = iree_unaligned_load_le_u16(bytes + 1);
-      const uint32_t scalar =
-          ((first & 0x0F) << 12) | ((tail & 0x3F) << 6) | ((tail >> 8) & 0x3F);
-      if (IREE_LIKELY((tail & 0xC0C0) == 0x8080 && scalar >= 0x800 &&
-                      (scalar < 0xD800 || scalar > 0xDFFF))) {
-        *out_codepoint = scalar;
+      // Each half of the second byte's continuation range rules out one
+      // lead. E0 80..9F is overlong and ED A0..BF encodes a surrogate.
+      // Callers that only need the width can skip assembling the scalar.
+      const uint32_t forbidden_lead = (tail & 0x20) ? 0xED : 0xE0;
+      if (IREE_LIKELY((tail & 0xC0C0) == 0x8080 && first != forbidden_lead)) {
+        *out_codepoint = ((first & 0x0F) << 12) | ((tail & 0x3F) << 6) |
+                         ((tail >> 8) & 0x3F);
         return 3;
       }
     }
-  } else if (size >= 4 && first <= 0xF4) {
+  } else if (size >= 4) {
     const uint32_t word = iree_unaligned_load_le_u32(bytes);
+    // Include bit 3 so every illegal lead F5..FF produces a value above
+    // U+10FFFF. Dropping it would let F8..FC alias F0..F4.
     const uint32_t scalar =
-        ((first & 0x07) << 18) | (((word >> 8) & 0x3F) << 12) |
+        ((first & 0x0F) << 18) | (((word >> 8) & 0x3F) << 12) |
         (((word >> 16) & 0x3F) << 6) | ((word >> 24) & 0x3F);
     if (IREE_LIKELY((word & 0xC0C0C000u) == 0x80808000u && scalar >= 0x10000 &&
                     scalar <= IREE_UNICODE_MAX_CODEPOINT)) {
@@ -150,17 +159,51 @@ static inline bool iree_unicode_utf8_is_valid_sequence(
 // Each invalid byte is counted as one codepoint (replacement character).
 iree_host_size_t iree_unicode_utf8_codepoint_count(iree_string_view_t text);
 
-// Returns the length in bytes of the ASCII prefix of |data[0..size)|.
-// Skip whole words, then finish the run byte by byte so the first non-ASCII
-// byte is probed by at most one word load. Embedded NULs are ordinary ASCII.
-static inline iree_host_size_t iree_unicode_ascii_prefix_length(
+// Returns the length in bytes of the ASCII prefix, rounded down to whole
+// 64-bit words. A non-ASCII byte can occur anywhere in the next word.
+static inline iree_host_size_t iree_unicode_ascii_word_prefix_length(
     const char* data, iree_host_size_t size) {
   const uint64_t high_bits = UINT64_C(0x8080808080808080);
+  const iree_host_size_t block_size = 64;
   iree_host_size_t position = 0;
-  while (size - position >= sizeof(uint64_t) &&
+  if (size >= block_size) {
+    // Short runs such as punctuation between multibyte scalars end in
+    // the first few words. Stop there without scanning a whole block.
+    while (position < block_size &&
+           !(iree_unaligned_load_le_u64(data + position) & high_bits)) {
+      position += sizeof(uint64_t);
+    }
+    if (position < block_size) {
+      return position;
+    }
+
+    // On long runs, combine independent loads into one test per block.
+    const iree_host_size_t block_end = size - size % block_size;
+    while (position < block_end) {
+      uint64_t bits = 0;
+      for (iree_host_size_t i = 0; i < block_size; i += sizeof(uint64_t)) {
+        bits |= iree_unaligned_load_le_u64(data + position + i);
+      }
+      if (bits & high_bits) {
+        break;
+      }
+      position += block_size;
+    }
+  }
+  // Locate the first mixed word in the last block or short span.
+  const iree_host_size_t word_end = size - size % sizeof(uint64_t);
+  while (position < word_end &&
          !(iree_unaligned_load_le_u64(data + position) & high_bits)) {
     position += sizeof(uint64_t);
   }
+  return position;
+}
+
+// Returns the length in bytes of the ASCII prefix of |data[0..size)|.
+// Embedded NULs are ordinary ASCII. Loads stay within the supplied span.
+static inline iree_host_size_t iree_unicode_ascii_prefix_length(
+    const char* data, iree_host_size_t size) {
+  iree_host_size_t position = iree_unicode_ascii_word_prefix_length(data, size);
   while (position < size && (uint8_t)data[position] < 0x80) {
     ++position;
   }

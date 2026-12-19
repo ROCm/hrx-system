@@ -44,6 +44,13 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
   iree_string_view_t input =
       iree_make_string_view(reinterpret_cast<const char*>(data), size);
 
+  // Normalization needs the exact end of the run, even on malformed input.
+  size_t ascii_size = 0;
+  while (ascii_size < size && data[ascii_size] < 0x80) {
+    ++ascii_size;
+  }
+  FUZZ_ASSERT(iree_unicode_ascii_prefix_length(input.data, size) == ascii_size);
+
   // Test UTF-8 validation and counting.
   const bool valid_utf8 = iree_unicode_utf8_validate(input);
   (void)iree_unicode_utf8_codepoint_count(input);

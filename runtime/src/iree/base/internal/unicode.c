@@ -83,22 +83,20 @@ iree_host_size_t iree_unicode_utf8_codepoint_count(iree_string_view_t text) {
 }
 
 bool iree_unicode_utf8_validate(iree_string_view_t text) {
-  const uint8_t* bytes = (const uint8_t*)text.data;
-  iree_host_size_t position = 0;
-  while (position < text.size) {
-    if (bytes[position] < 0x80) {
-      position += iree_unicode_ascii_prefix_length(text.data + position,
-                                                   text.size - position);
-      continue;
+  while (text.size) {
+    iree_host_size_t length;
+    if ((uint8_t)text.data[0] < 0x80) {
+      length = iree_unicode_ascii_prefix_length(text.data, text.size);
+    } else {
+      uint32_t codepoint;
+      length = iree_unicode_utf8_decode_sequence((const uint8_t*)text.data,
+                                                 text.size, &codepoint);
+      if (!length) {
+        return false;
+      }
     }
-
-    uint32_t codepoint;
-    const iree_host_size_t length = iree_unicode_utf8_decode_sequence(
-        bytes + position, text.size - position, &codepoint);
-    if (!length) {
-      return false;
-    }
-    position += length;
+    text.data += length;
+    text.size -= length;
   }
   return true;
 }
