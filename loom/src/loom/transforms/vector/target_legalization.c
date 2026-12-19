@@ -23,6 +23,7 @@
 #include "loom/ops/vector/transpose.h"
 #include "loom/transforms/vector/bitstream_packet_legalization.h"
 #include "loom/transforms/vector/bitwise_legalization.h"
+#include "loom/transforms/vector/block_scaled_legalization.h"
 #include "loom/transforms/vector/cast_packet_legalization.h"
 #include "loom/transforms/vector/combine_patterns.h"
 #include "loom/transforms/vector/float8_legalization.h"
@@ -2091,6 +2092,12 @@ static const loom_target_legalizer_rule_t kVectorLegalizerRules[] = {
         .root_kind = LOOM_OP_VECTOR_DECODE,
         .first_operand_element_types = LOOM_SCALAR_TYPE_SET_8BIT_FLOAT,
         .legalize = loom_vector_legalize_float8,
+    },
+    {
+        .root_kind = LOOM_OP_VECTOR_DECODE,
+        .first_operand_element_types = LOOM_SCALAR_TYPE_SET_INTEGER_PAYLOAD |
+                                       LOOM_SCALAR_TYPE_SET_8BIT_FLOAT,
+        .legalize = loom_vector_legalize_block_scaled_decode,
     },
     {
         .root_kind = LOOM_OP_VECTOR_DECODE,

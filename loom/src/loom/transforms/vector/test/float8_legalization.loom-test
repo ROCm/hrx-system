@@ -1,11 +1,12 @@
 // RUN: pass target-legalize{mode=eager},dce
 
 // Byte-compatible schemas keep the complete shape for packet selection.
+// Dense BF8 uses the E5M2 scalar carrier under a different schema name.
 test.target<low_core> @target
 
 func.def target(@target) @cast(%input: vector<2x3xf16>, %payload: vector<2x3xf8E5M2>) -> (vector<2x3xf8E4M3>, vector<2x3xbf16>) {
   %e4m3fn = encoding.define #encoding.f8e4m3fn<payload_elements=6, rounding=nearest_even> : encoding<schema>
-  %e5m2 = encoding.define #encoding.f8e5m2<payload_elements=6> : encoding<schema>
+  %e5m2 = encoding.define #encoding.bf8<payload_elements=6> : encoding<schema>
   %encoded = vector.encode %input using %e4m3fn : vector<2x3xf16>, encoding<schema> -> vector<2x3xf8E4M3>
   %decoded = vector.decode %payload using %e5m2 : vector<2x3xf8E5M2>, encoding<schema> -> vector<2x3xbf16>
   func.return %encoded, %decoded : vector<2x3xf8E4M3>, vector<2x3xbf16>

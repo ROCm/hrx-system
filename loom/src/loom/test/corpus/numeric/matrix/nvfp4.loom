@@ -1,7 +1,8 @@
 // A complete logical 16x16x16 matrix multiply with one NVFP4 scale group per
 // lhs row and rhs column. Row-major lhs groups and column-major rhs groups keep
 // each dot product contiguous without imposing a target fragment layout.
-func.def @nvfp4_matrix(%lhs_payload_buffer: buffer, %lhs_scale_buffer: buffer, %rhs_payload_buffer: buffer, %rhs_scale_buffer: buffer, %init_buffer: buffer, %output_buffer: buffer) {
+func.def @nvfp4_matrix(%raw_lhs_payload_buffer: buffer, %raw_lhs_scale_buffer: buffer, %raw_rhs_payload_buffer: buffer, %raw_rhs_scale_buffer: buffer, %raw_init_buffer: buffer, %raw_output_buffer: buffer) {
+  %lhs_payload_buffer, %lhs_scale_buffer, %rhs_payload_buffer, %rhs_scale_buffer, %init_buffer, %output_buffer = buffer.assume.noalias %raw_lhs_payload_buffer, %raw_lhs_scale_buffer, %raw_rhs_payload_buffer, %raw_rhs_scale_buffer, %raw_init_buffer, %raw_output_buffer : buffer, buffer, buffer, buffer, buffer, buffer
   %base = index.constant 0 : offset
   %output_byte_offset = index.constant 16 : offset
   %origin = index.constant 0 : index
@@ -61,46 +62,14 @@ func.def inline @decode_positive_e4m3fn_scale(%scale_word: i32) -> (f32) {
   func.return %scale : f32
 }
 
-// Decodes one signed E2M1 nibble, applies the block scale, and rounds through
-// f16 exactly where vector.decode produces the matrix instruction operand.
+// Every finite E2M1 times E4M3FN product is exact in F16 and BF16.
+// Keep the reference in F32, independent of the encoded conversion.
 func.def inline @decode_scaled_e2m1(%nibble: i32, %scale: f32) -> (f32) {
-  %c0 = scalar.constant 0 : i32
-  %c1 = scalar.constant 1 : i32
-  %c3 = scalar.constant 3 : i32
-  %c7 = scalar.constant 7 : i32
-  %c8 = scalar.constant 8 : i32
-  %c22 = scalar.constant 22 : i32
-  %c23 = scalar.constant 23 : i32
-  %c28 = scalar.constant 28 : i32
-  %f32_exponent_bias = scalar.constant 126 : i32
-  %half_bits = scalar.constant 1056964608 : i32
-  %magnitude = scalar.andi %nibble, %c7 : i32
-  %sign = scalar.andi %nibble, %c8 : i32
-  %is_zero = scalar.cmpi eq, %magnitude, %c0 : i32
-  %is_half = scalar.cmpi eq, %magnitude, %c1 : i32
-  %magnitude_bits = scf.if %is_zero -> (i32) {
-    scf.yield %c0 : i32
-  } else {
-    %nonzero_bits = scf.if %is_half -> (i32) {
-      scf.yield %half_bits : i32
-    } else {
-      %exponent = scalar.shrui %magnitude, %c1 : i32
-      %f32_exponent = scalar.addi %exponent, %f32_exponent_bias : i32
-      %exponent_bits = scalar.shli %f32_exponent, %c23 : i32
-      %mantissa = scalar.andi %magnitude, %c1 : i32
-      %mantissa_bits = scalar.shli %mantissa, %c22 : i32
-      %normal_bits = scalar.ori %exponent_bits, %mantissa_bits : i32
-      scf.yield %normal_bits : i32
-    }
-    scf.yield %nonzero_bits : i32
-  }
-  %sign_bits = scalar.shli %sign, %c28 : i32
-  %signed_bits = scalar.ori %magnitude_bits, %sign_bits : i32
-  %unscaled = scalar.bitcast %signed_bits : i32 to f32
+  %values = vector.constantf [0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0, -0.0, -0.5, -1.0, -1.5, -2.0, -3.0, -4.0, -6.0] : vector<16xf32>
+  %position = index.cast %nibble : i32 to index
+  %unscaled = vector.extract %values[%position] : vector<16xf32> -> f32
   %scaled = scalar.mulf %unscaled, %scale : f32
-  %rounded = scalar.fptrunc %scaled : f32 to f16
-  %result = scalar.extf %rounded : f16 to f32
-  func.return %result : f32
+  func.return %scaled : f32
 }
 
 func.def inline @decode_nvfp4_payload_element(%payload: view<32xi32>, %position: index, %scale: f32) -> (f32) {
@@ -172,7 +141,7 @@ check.scenario @nvfp4_matrix_values {
       check.expect.bitwise actual(%rhs_payload) expected(%rhs_payload) : tensor<32xi32>
       check.expect.bitwise actual(%rhs_scale) expected(%rhs_scale) : tensor<16xi8>
       check.expect.bitwise actual(%init) expected(%init) : tensor<256xf32>
-      check.expect.approximate actual(%output) expected(%output) atol(1.9999999999999999e-06) rtol(2.0000000000000002e-05) nan(same) : tensor<264xf32>, tensor<264xf32>
+      check.expect.bitwise actual(%output) expected(%output) : tensor<264xf32>
     }
   }
   check.trial[8](%trial: index, %entropy: check.entropy) {
@@ -198,7 +167,93 @@ check.scenario @nvfp4_matrix_values {
       check.expect.bitwise actual(%rhs_payload) expected(%rhs_payload) : tensor<32xi32>
       check.expect.bitwise actual(%rhs_scale) expected(%rhs_scale) : tensor<16xi8>
       check.expect.bitwise actual(%init) expected(%init) : tensor<256xf32>
-      check.expect.approximate actual(%output) expected(%output) atol(1.9999999999999999e-06) rtol(2.0000000000000002e-05) nan(same) : tensor<264xf32>, tensor<264xf32>
+      check.expect.bitwise actual(%output) expected(%output) : tensor<264xf32>
+    }
+  }
+  check.return
+}
+
+// Repeat 0x76543210 and 0xfedcba98 to visit every signed E2M1 value
+// under each of the 256 E4M3FN scales.
+func.def @nvfp4_groups(%payload_buffer: buffer, %scale_buffer: buffer, %output_buffer: buffer) {
+  %payload, %scale, %output = buffer.assume.noalias %payload_buffer, %scale_buffer, %output_buffer : buffer, buffer, buffer
+  %base = index.constant 0 : offset
+  %origin = index.constant 0 : index
+  %rows = index.constant 128 : index
+  %step = index.constant 1 : index
+  %words = buffer.view %payload[%base] : buffer -> view<4xi32>
+  %scales = buffer.view %scale[%base] : buffer -> view<128xi16>
+  %half_start = index.constant 8192 : offset
+  %float_start = index.constant 16384 : offset
+  %bf16 = buffer.view %output[%base] : buffer -> view<128x32xbf16>
+  %f16 = buffer.view %output[%half_start] : buffer -> view<128x32xf16>
+  %f32 = buffer.view %output[%float_start] : buffer -> view<128x32xf32>
+  %schema = encoding.define #encoding.f4e2m1<affine=scale_only, payload_elements=32, payload_packing=little_endian_nibbles, payload_registers=4, scale_format=f8e4m3fn, scale_group_elements=16, scale_operands=1, scale_topology=block_1d, zero_scale_fallback=true> : encoding<schema>
+  %codes = vector.load %words[0] : view<4xi32> -> vector<4xi32>
+  %sentinel_bf16 = vector.splatf -4096.0 : vector<32xbf16>
+  %sentinel_f16 = vector.splatf -4096.0 : vector<32xf16>
+  %sentinel_f32 = vector.splatf -4096.0 : vector<32xf32>
+  scf.for %row = [%origin to %rows step %step] {
+    %scales_in_row = view.load %scales[%row] : view<128xi16> -> i16
+    %scale_word = scalar.extui %scales_in_row : i16 to i32
+    %factors = vector.splat %scale_word : vector<1xi32>
+    // Map NaNs outside the finite product range to compare zeros bitwise.
+    %values_bf16 = vector.decode %codes using %schema {scale = %factors : vector<1xi32>} : vector<4xi32>, encoding<schema> -> vector<32xbf16>
+    %nan_bf16 = vector.isnanf %values_bf16 : vector<32xbf16> -> vector<32xi1>
+    %observed_bf16 = vector.select %nan_bf16, %sentinel_bf16, %values_bf16 : vector<32xbf16>
+    vector.store %observed_bf16, %bf16[%row, 0] : vector<32xbf16>, view<128x32xbf16>
+    %values_f16 = vector.decode %codes using %schema {scale = %factors : vector<1xi32>} : vector<4xi32>, encoding<schema> -> vector<32xf16>
+    %nan_f16 = vector.isnanf %values_f16 : vector<32xf16> -> vector<32xi1>
+    %observed_f16 = vector.select %nan_f16, %sentinel_f16, %values_f16 : vector<32xf16>
+    vector.store %observed_f16, %f16[%row, 0] : vector<32xf16>, view<128x32xf16>
+    %values_f32 = vector.decode %codes using %schema {scale = %factors : vector<1xi32>} : vector<4xi32>, encoding<schema> -> vector<32xf32>
+    %nan_f32 = vector.isnanf %values_f32 : vector<32xf32> -> vector<32xi1>
+    %observed_f32 = vector.select %nan_f32, %sentinel_f32, %values_f32 : vector<32xf32>
+    vector.store %observed_f32, %f32[%row, 0] : vector<32xf32>, view<128x32xf32>
+  }
+  func.return
+}
+
+func.def @nvfp4_groups_oracle(%payload_buffer: buffer, %scale_buffer: buffer, %output_buffer: buffer) {
+  %base = index.constant 0 : offset
+  %origin = index.constant 0 : index
+  %step = index.constant 1 : index
+  %groups = index.constant 256 : index
+  %codes = index.constant 16 : index
+  %scales = buffer.view %scale_buffer[%base] : buffer -> view<256xf8E4M3>
+  %half_start = index.constant 8192 : offset
+  %float_start = index.constant 16384 : offset
+  %bf16 = buffer.view %output_buffer[%base] : buffer -> view<256x16xbf16>
+  %f16 = buffer.view %output_buffer[%half_start] : buffer -> view<256x16xf16>
+  %f32 = buffer.view %output_buffer[%float_start] : buffer -> view<256x16xf32>
+  %sentinel = scalar.constant -4096.0 : f32
+  scf.for %group = [%origin to %groups step %step] {
+    %byte = view.load %scales[%group] : view<256xf8E4M3> -> f8E4M3
+    %factor = scalar.extf %byte : f8E4M3 to f32
+    scf.for %code = [%origin to %codes step %step] {
+      %nibble = index.cast %code : index to i32
+      %product = func.call @decode_scaled_e2m1(%nibble, %factor) : (i32, f32) -> (f32)
+      %nan = scalar.isnanf %product : f32
+      %value = scf.select %nan, %sentinel, %product : f32
+      %expected_bf16 = scalar.fptrunc %value : f32 to bf16
+      view.store %expected_bf16, %bf16[%group, %code] : bf16, view<256x16xbf16>
+      %expected_f16 = scalar.fptrunc %value : f32 to f16
+      view.store %expected_f16, %f16[%group, %code] : f16, view<256x16xf16>
+      view.store %value, %f32[%group, %code] : f32, view<256x16xf32>
+    }
+  }
+  func.return
+}
+
+check.scenario @nvfp4_groups_values {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %payload = check.generate.iota offset(1985229328) step(-2004318072) period(2) : tensor<4xi32>
+    %scales = check.generate.iota offset(-128) step(1) : tensor<256xi8>
+    %output = check.generate.fill value(-1) : tensor<8192xi32>
+    check.compare<@nvfp4_groups, @nvfp4_groups_oracle>(%payload, %scales, %output) : (tensor<4xi32>, tensor<256xi8>, tensor<8192xi32>) -> () {
+      check.expect.bitwise actual(%payload) expected(%payload) : tensor<4xi32>
+      check.expect.bitwise actual(%scales) expected(%scales) : tensor<256xi8>
+      check.expect.bitwise actual(%output) expected(%output) : tensor<8192xi32>
     }
   }
   check.return

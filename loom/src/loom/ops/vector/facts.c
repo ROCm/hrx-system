@@ -1229,6 +1229,25 @@ iree_status_t loom_vector_decode_facts(loom_fact_context_t* context,
                                                &summary)) {
     return loom_vector_make_unknown_facts(result_facts);
   }
+  // Storage facts describe the payload. Even finite FP4 can yield NaN
+  // from its scale, and scaling can cause overflow or gradual underflow.
+  // Preserve the facts when the only auxiliary is a uniform unit scale.
+  if (loom_vector_decode_auxiliary(op).count != 0) {
+    const loom_value_fact_encoded_operand_schema_t* schema =
+        &summary.storage_schema.encoded_operand;
+    loom_value_facts_t factor;
+    double value;
+    if (op->operand_count != 3 ||
+        schema->affine_policy != LOOM_VALUE_FACT_AFFINE_POLICY_SCALE_ONLY ||
+        schema->scale_format != LOOM_VALUE_FACT_NUMERIC_FORMAT_F32 ||
+        !loom_vector_facts_query_uniform_element(context, operand_facts[2],
+                                                 &factor) ||
+        !loom_vector_facts_query_exact_float(LOOM_SCALAR_TYPE_F32, factor,
+                                             &value) ||
+        value != 1.0) {
+      return loom_vector_make_unknown_facts(result_facts);
+    }
+  }
   const loom_type_t result_type =
       loom_module_value_type(module, loom_vector_decode_result(op));
   loom_value_facts_t element_facts = {0};

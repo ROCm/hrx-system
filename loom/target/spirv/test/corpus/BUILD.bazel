@@ -76,8 +76,10 @@ _ADAPTER_ONLY_SCENARIOS = [
     "numeric/conversion/f32_narrowing.loom",
     "numeric/conversion/float_narrowing_matrix.loom",
     "numeric/conversion/float8_casts.loom",
+    "numeric/conversion/float8_dequantization.loom",
     "numeric/conversion/float8_schema_conversion.loom",
     "numeric/conversion/integer_float8.loom",
+    "numeric/conversion/mxfp8_record_layout.loom",
     "numeric/conversion/narrow_arithmetic.loom",
     "numeric/conversion/integer_narrowing.loom",
     "numeric/conversion/narrow_integer_float.loom",
@@ -321,10 +323,6 @@ _ALL_PROFILE_XFAILS = {
     "memory/storage/stability/selection.loom:@retained_typed_prefix": "LOWERING/044",
     "memory/storage/workgroup.loom:@initialized_workgroup_buffers": "TARGET/001",
     "memory/view/subview.loom:@subview_atomic_origins": "TARGET/003",
-    "numeric/conversion/float8_dequantization.loom:@e8m0_mxfp4_bf16": "TARGET/031",
-    "numeric/conversion/float8_dequantization.loom:@e8m0_mxfp4_wide_bf16": "TARGET/002",
-    # The IEEE E4M3 schema needs a different decode from the scalar E4M3FN carrier.
-    "numeric/conversion/float8_dequantization.loom:@float8_dequantization": "TARGET/001",
     "numeric/matrix/epilogue.loom:@matrix_epilogue": "SPIRV/047,SPIRV/048",
     "numeric/matrix/epilogue.loom:@matrix_half_minimum": "SPIRV/047,SPIRV/048",
     "numeric/predicate/extract.loom:@predicate_extract": "TARGET/003",
@@ -391,7 +389,6 @@ _NO_EXTENDED_TYPES_XFAILS = {
     "memory/view/strided_vectors.loom:@strided_vector_bytes": "TARGET/003",
     "memory/view/strided_vectors.loom:@strided_vector_doublewords": "TARGET/003",
     "memory/view/strided_vectors.loom:@strided_vector_halfwords": "TARGET/003",
-    "numeric/conversion/float8_dequantization.loom:@e8m0_mxfp8_grouped": "TARGET/003",
     "numeric/conversion/integer_floating.loom:@floating_integer_shapes": "TARGET/003",
     "numeric/conversion/integer_floating.loom:@integer_floating_shapes": "TARGET/003",
     "numeric/conversion/integer_floating.loom:@loop_carried_floating_conversions": "TARGET/003",
@@ -514,20 +511,11 @@ _SPIRV_EXECUTION_XFAILS = {
     "memory/view/nested_selection.loom:@nested_selection_values": "LOWERING/044",
     "memory/view/offset_recurrence.loom:@window_recurrence_values": "LOWERING/044",
     "memory/view/selected_crops.loom:@selected_crop_values": "LOWERING/044",
-    "numeric/conversion/float8_dequantization.loom:@e8m0_mxfp4_bf16_subnormal_values": "TARGET/031",
-    "numeric/conversion/float8_dequantization.loom:@e8m0_mxfp4_bf16_values": "TARGET/031",
-    "numeric/conversion/float8_dequantization.loom:@e8m0_mxfp4_wide_bf16_values": "TARGET/002",
-    "numeric/conversion/float8_dequantization.loom:@e8m0_mxfp8_grouped_values": "EXPECT/006",
-    "numeric/conversion/float8_dequantization.loom:@e8m0_mxfp8_wide_bf16_values": "EXPECT/006",
-    # Int8 devices reach the IEEE E4M3 schema mismatch. Other devices first
-    # reject the byte-vector construction feeding the decode.
-    "numeric/conversion/float8_dequantization.loom:@float8_dequantization_values": "TARGET/001,TARGET/003",
     "numeric/float/exponential.loom:@fixed_cube_gradual_underflow": "EXPECT/002",
     "numeric/float/scalar_f32.loom:@scalar_f32_denormal_values": "EXPECT/002",
     "numeric/float/trigonometry.loom:@ordinary_trigonometry": "LOWERING/036",
     "numeric/float/trigonometry_f64.loom:@radian_pair_f64_values": "LOWERING/036",
     "numeric/float/trigonometry_f64.loom:@radian_pair_f64_vector_values": "LOWERING/036",
-    "numeric/matrix/nvfp4.loom:@nvfp4_matrix_values": "TARGET/031",
 }
 
 # Binary64 periodic results require Float64.

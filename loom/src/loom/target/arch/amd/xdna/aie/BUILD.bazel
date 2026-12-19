@@ -137,21 +137,6 @@ loom_cc_library(
 )
 
 loom_cc_library(
-    name = "vector_decode",
-    srcs = ["vector_decode.c"],
-    hdrs = ["vector_decode.h"],
-    visibility = ["//loom/src/loom/target/arch/amd/xdna:__subpackages__"],
-    deps = [
-        "//loom/src/loom/ops/encoding",
-        "//loom/src/loom/ops/scalar",
-        "//loom/src/loom/ops/vector",
-        "//loom/src/loom/target:legalization",
-        "//loom/src/loom/transforms/vector:packet_legalization",
-        "//loom/src/loom/util:fact_table",
-    ],
-)
-
-loom_cc_library(
     name = "vector_memory",
     srcs = ["vector_memory.c"],
     hdrs = ["vector_memory.h"],

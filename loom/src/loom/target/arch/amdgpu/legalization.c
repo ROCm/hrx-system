@@ -660,8 +660,8 @@ static iree_status_t loom_amdgpu_legalize_vector_decode(
   *out_result = (loom_target_legalizer_result_t){
       .action = LOOM_TARGET_LEGALIZER_ACTION_NO_COMMENT,
   };
-  if (loom_amdgpu_vector_decode_can_lower_as_fp8_conversion(
-          context->module, context->fact_table, context->descriptor_set, op)) {
+  if (loom_amdgpu_vector_decode_can_lower(context->module, context->fact_table,
+                                          context->descriptor_set, op)) {
     *out_result = (loom_target_legalizer_result_t){
         .action = LOOM_TARGET_LEGALIZER_ACTION_DEFER,
     };

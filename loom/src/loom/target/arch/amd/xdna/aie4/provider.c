@@ -247,7 +247,10 @@ static const loom_target_math_policy_table_t kMathTable = {
 static void loom_aie4_initialize_math_policy(
     loom_target_math_policy_registry_t* out_registry) {
   static const loom_target_math_policy_t kPolicy = {
-      .name = IREE_SVL("aie4-math"), .table = &kMathTable};
+      .name = IREE_SVL("aie4-math"),
+      .table = &kMathTable,
+      .scale_product = LOOM_TARGET_MATH_SCALE_PRODUCT_NORMAL_F32,
+  };
   static const loom_target_math_policy_registry_entry_t kEntry = {
       .contract_set_stable_id = AIE4_CORE_DESCRIPTOR_SET_ID,
       .policy = &kPolicy};

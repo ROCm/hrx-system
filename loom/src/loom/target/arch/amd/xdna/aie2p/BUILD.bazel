@@ -131,7 +131,6 @@ loom_cc_library(
         "//loom/src/loom/ops/scalar",
         "//loom/src/loom/ops/vector",
         "//loom/src/loom/target:legalization",
-        "//loom/src/loom/target/arch/amd/xdna/aie:vector_decode",
         "//loom/src/loom/target/arch/amd/xdna/aie:vector_memory",
         "//loom/src/loom/target/arch/amd/xdna/aie:vector_scalarization",
         "//loom/src/loom/target/arch/amd/xdna/aie:vector_table",

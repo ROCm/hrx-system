@@ -11,7 +11,6 @@
 #include "loom/ops/scalar/ops.h"
 #include "loom/ops/vector/construction.h"
 #include "loom/ops/vector/ops.h"
-#include "loom/target/arch/amd/xdna/aie/vector_decode.h"
 #include "loom/target/arch/amd/xdna/aie/vector_memory.h"
 #include "loom/target/arch/amd/xdna/aie/vector_scalarization.h"
 #include "loom/target/arch/amd/xdna/aie/vector_table.h"
@@ -485,8 +484,6 @@ static bool loom_aie2p_match_packed_byte_product(
 }
 
 static const loom_target_legalizer_rule_t kAie2pLegalizerRules[] = {
-    {.root_kind = LOOM_OP_VECTOR_DECODE,
-     .legalize = loom_aie_legalize_vector_decode},
     {.root_kind = LOOM_OP_VECTOR_REMF,
      .legalize = loom_aie2p_legalize_remainder},
     {.root_kind = LOOM_OP_VECTOR_MULI,

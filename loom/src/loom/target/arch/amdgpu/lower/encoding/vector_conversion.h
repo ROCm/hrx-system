@@ -38,9 +38,9 @@ iree_status_t loom_amdgpu_lower_vector_16bit_float_conversion(
 iree_string_view_t loom_amdgpu_vector_16bit_float_conversion_plan_key(
     const loom_amdgpu_vector_16bit_float_conversion_plan_t* plan);
 
-// Returns true when an explicit vector.decode is a dense FP8 conversion that
-// AMDGPU source-low lowering can handle.
-bool loom_amdgpu_vector_decode_can_lower_as_fp8_conversion(
+// Returns true when source-low can consume the encoded payload and scales
+// directly, without materializing a portable conversion in High.
+bool loom_amdgpu_vector_decode_can_lower(
     const loom_module_t* module, const loom_value_fact_table_t* fact_table,
     const loom_low_descriptor_set_t* descriptor_set,
     const loom_op_t* source_op);
@@ -58,7 +58,7 @@ iree_status_t loom_amdgpu_lookup_vector_scale_source(
     const loom_amdgpu_vector_16bit_float_conversion_plan_t* plan,
     loom_value_id_t* out_low_scale);
 
-// Verifies AMDGPU low legality for direct FP8 vector.decode operations.
+// Verifies AMDGPU low legality for direct vector.decode operations.
 iree_status_t loom_amdgpu_low_legality_verify_vector_decode(
     const loom_target_low_legality_provider_t* provider,
     loom_target_low_legality_context_t* context, const loom_op_t* op,

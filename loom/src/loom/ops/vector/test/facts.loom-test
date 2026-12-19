@@ -2120,6 +2120,23 @@ func.def @finite_numeric_format_vector_decode_content(%payload: vector<1xi32>) -
 
 // ====
 
+// E2M1 payloads are finite. An independent E8M0 scale can yield NaN or
+// overflow, so the product cannot inherit the payload's finite fact.
+func.def @scaled_decode_content(%payload: vector<1xi32>, %scale: vector<1xi32>) -> (i1) {
+  %schema = encoding.define #encoding.f4e2m1<affine=scale_only, payload_elements=8, payload_packing=little_endian_nibbles, payload_registers=1, scale_format=e8m0, scale_group_elements=8, scale_operands=1, scale_topology=block_1d> : encoding<schema>
+  %values = vector.decode %payload using %schema {scale = %scale : vector<1xi32>} : vector<1xi32>, encoding<schema> -> vector<8xbf16>
+  %finite = test.fact_finite %values : vector<8xbf16> -> i1
+  func.return %finite : i1
+}
+
+// ----
+func.def @scaled_decode_content(%payload: vector<1xi32>, %scale: vector<1xi32>) -> (i1) {
+  %finite = scalar.constant false : i1
+  func.return %finite : i1
+}
+
+// ====
+
 // Native grouped arithmetic may differ under cancellation. Compile-time
 // evaluation retains the target-independent ordered f32 reference.
 func.def @dot2f_f16_reference_cancellation() -> (f32, f32) {

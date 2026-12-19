@@ -19,18 +19,26 @@ static loom_type_t loom_float8_retype(loom_type_t type,
   return type;
 }
 
+// Dense BF8 also names the E5M2 carrier. Only IEEE E4M3 and the
+// unsigned-zero formats change the interpretation of their carrier bits.
+static bool loom_float8_matches_carrier(
+    const loom_numeric_format_info_t* format) {
+  return format->format != LOOM_VALUE_FACT_NUMERIC_FORMAT_F8_E4M3 &&
+         !iree_any_bit_set(format->flags,
+                           LOOM_NUMERIC_FORMAT_FLAG_UNSIGNED_ZERO);
+}
+
 #define LOOM_FP8_VALUE(name, kind, ...)                                        \
   loom_op_t* name##_op;                                                        \
   IREE_RETURN_IF_ERROR(                                                        \
       loom_vector_##kind##_build(builder, __VA_ARGS__, location, &name##_op)); \
   const loom_value_id_t name = loom_vector_##kind##_result(name##_op)
 
-static iree_status_t loom_float8_decode(
+iree_status_t loom_vector_decode_float8(
     loom_builder_t* builder, loom_location_id_t location,
     const loom_numeric_format_info_t* format, loom_value_id_t input,
     loom_type_t carrier, loom_type_t result, loom_value_id_t* out_value) {
-  if (format->format ==
-      loom_numeric_format_from_scalar_type(format->direct_scalar_type)) {
+  if (loom_float8_matches_carrier(format)) {
     LOOM_FP8_VALUE(value, extf, 0, input, carrier, result);
     *out_value = value;
     return iree_ok_status();
@@ -111,8 +119,7 @@ static iree_status_t loom_float8_encode(
     loom_builder_t* builder, loom_location_id_t location,
     const loom_numeric_format_info_t* format, loom_value_id_t input,
     loom_type_t source, loom_type_t carrier, loom_value_id_t* out_value) {
-  if (format->format ==
-      loom_numeric_format_from_scalar_type(format->direct_scalar_type)) {
+  if (loom_float8_matches_carrier(format)) {
     LOOM_FP8_VALUE(value, fptrunc, 0, input, source, carrier);
     *out_value = value;
     return iree_ok_status();
@@ -261,7 +268,7 @@ iree_status_t loom_vector_legalize_float8(
   const loom_value_id_t checkpoint = loom_rewriter_value_checkpoint(rewriter);
   loom_value_id_t replacement;
   if (decode) {
-    IREE_RETURN_IF_ERROR(loom_float8_decode(
+    IREE_RETURN_IF_ERROR(loom_vector_decode_float8(
         builder, op->location, format, input, source, result, &replacement));
   } else {
     IREE_RETURN_IF_ERROR(loom_float8_encode(

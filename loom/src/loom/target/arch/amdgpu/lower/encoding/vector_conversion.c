@@ -221,7 +221,7 @@ iree_status_t loom_amdgpu_lookup_vector_scale_source(
       context, source_op, *out_low_scale, out_low_scale);
 }
 
-bool loom_amdgpu_vector_decode_can_lower_as_fp8_conversion(
+static bool loom_amdgpu_vector_decode_can_lower_as_fp8_conversion(
     const loom_module_t* module, const loom_value_fact_table_t* fact_table,
     const loom_low_descriptor_set_t* descriptor_set,
     const loom_op_t* source_op) {
@@ -402,22 +402,27 @@ static bool loom_amdgpu_select_vector_encode_fp8_plan(
       out_plan);
 }
 
+bool loom_amdgpu_vector_decode_can_lower(
+    const loom_module_t* module, const loom_value_fact_table_t* fact_table,
+    const loom_low_descriptor_set_t* descriptor_set, const loom_op_t* op) {
+  const loom_type_t payload =
+      loom_module_value_type(module, loom_vector_decode_payload(op));
+  return loom_type_element_type(payload) == LOOM_SCALAR_TYPE_I32
+             ? loom_amdgpu_vector_decode_can_lower_as_fp4_conversion(
+                   module, fact_table, descriptor_set, op)
+             : loom_amdgpu_vector_decode_can_lower_as_fp8_conversion(
+                   module, fact_table, descriptor_set, op);
+}
+
 iree_status_t loom_amdgpu_low_legality_verify_vector_decode(
     const loom_target_low_legality_provider_t* provider,
     loom_target_low_legality_context_t* context, const loom_op_t* op,
     bool* out_handled) {
   (void)provider;
-  *out_handled = false;
-  if (loom_amdgpu_vector_decode_can_lower_as_fp4_conversion(
-          loom_target_low_legality_module(context),
-          loom_target_low_legality_fact_table(context),
-          loom_target_low_legality_descriptor_set(context), op) ||
-      loom_amdgpu_vector_decode_can_lower_as_fp8_conversion(
-          loom_target_low_legality_module(context),
-          loom_target_low_legality_fact_table(context),
-          loom_target_low_legality_descriptor_set(context), op)) {
-    *out_handled = true;
-  }
+  *out_handled = loom_amdgpu_vector_decode_can_lower(
+      loom_target_low_legality_module(context),
+      loom_target_low_legality_fact_table(context),
+      loom_target_low_legality_descriptor_set(context), op);
   return iree_ok_status();
 }
 
