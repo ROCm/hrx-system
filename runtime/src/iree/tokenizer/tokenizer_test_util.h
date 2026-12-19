@@ -7,6 +7,7 @@
 #ifndef IREE_TOKENIZER_TOKENIZER_TEST_UTIL_H_
 #define IREE_TOKENIZER_TOKENIZER_TEST_UTIL_H_
 
+#include <algorithm>
 #include <memory>
 #include <string>
 #include <vector>
@@ -202,15 +203,11 @@ static inline iree_tokenizer_segmenter_t* CreatePunctuationSegmenter(
   return segmenter;
 }
 
-// Builds a tokenizer from a builder. Returns nullptr on failure.
+// Builds a tokenizer from a valid test fixture.
 static inline iree_tokenizer_t* BuildTokenizer(
     iree_tokenizer_builder_t* builder) {
   iree_tokenizer_t* tokenizer = nullptr;
-  iree_status_t status = iree_tokenizer_builder_build(builder, &tokenizer);
-  if (!iree_status_is_ok(status)) {
-    iree_status_free(status);
-    return nullptr;
-  }
+  IREE_CHECK_OK(iree_tokenizer_builder_build(builder, &tokenizer));
   return tokenizer;
 }
 
@@ -220,17 +217,11 @@ static inline std::vector<iree_tokenizer_token_id_t> Encode(
   std::vector<iree_tokenizer_token_id_t> token_ids(256);
   iree_host_size_t token_count = 0;
 
-  iree_status_t status = iree_tokenizer_encode(
+  IREE_CHECK_OK(iree_tokenizer_encode(
       tokenizer, iree_make_cstring_view(text), IREE_TOKENIZER_ENCODE_FLAG_NONE,
       iree_tokenizer_make_token_output(token_ids.data(), NULL, NULL,
                                        token_ids.size()),
-      iree_allocator_system(), &token_count);
-
-  if (!iree_status_is_ok(status)) {
-    iree_status_free(status);
-    return {};
-  }
-
+      iree_allocator_system(), &token_count));
   token_ids.resize(token_count);
   return token_ids;
 }
@@ -297,6 +288,63 @@ class EncodeStateStorage {
   std::vector<iree_tokenizer_offset_run_t> offset_runs_;
   iree_tokenizer_encode_state_t* state_ = nullptr;
 };
+
+// Encodes text with independent limits on the transform buffer, input
+// chunks and output batches. A zero chunk size offers all remaining input.
+static inline iree::StatusOr<std::vector<int32_t>> EncodeStreaming(
+    const iree_tokenizer_t* tokenizer, iree_string_view_t text,
+    iree_host_size_t buffer_size, iree_host_size_t chunk_size = 0,
+    iree_host_size_t output_capacity = 256) {
+  IREE_ASSIGN_OR_RETURN(
+      auto storage,
+      EncodeStateStorage::Allocate(tokenizer, buffer_size, 0,
+                                   IREE_TOKENIZER_ENCODE_FLAG_AT_INPUT_START));
+  std::vector<int32_t> ids;
+  std::vector<int32_t> batch(output_capacity);
+  auto output = iree_tokenizer_make_token_output(batch.data(), nullptr, nullptr,
+                                                 batch.size());
+  if (!chunk_size) {
+    chunk_size = text.size;
+  }
+  iree_status_t status = iree_ok_status();
+  iree_host_size_t available = 0;
+  bool done = false;
+  while (iree_status_is_ok(status) && !done) {
+    iree_host_size_t consumed = 0;
+    iree_host_size_t produced = 0;
+    if (text.size) {
+      if (!available) {
+        available = std::min(chunk_size, text.size);
+      }
+      status = iree_tokenizer_encode_state_feed(
+          storage.state(), iree_make_string_view(text.data, available), output,
+          &consumed, &produced);
+      text = iree_string_view_remove_prefix(text, consumed);
+      available -= consumed;
+    } else {
+      // Drain finalize across as many output batches as the last segment needs.
+      status = iree_tokenizer_encode_state_finalize(storage.state(), output,
+                                                    &produced);
+      done = !iree_tokenizer_encode_state_has_pending(storage.state());
+    }
+    if (!iree_status_is_ok(status)) {
+      break;
+    }
+    ids.insert(ids.end(), batch.begin(), batch.begin() + produced);
+    if (!done && !consumed && !produced) {
+      if (available < text.size) {
+        // Retain partial UTF-8 bytes as the next chunk arrives.
+        available += std::min(chunk_size, text.size - available);
+      } else {
+        status = iree_make_status(IREE_STATUS_INTERNAL,
+                                  "encoder stalled with %" PRIhsz " bytes left",
+                                  available);
+      }
+    }
+  }
+  IREE_RETURN_IF_ERROR(status);
+  return ids;
+}
 
 class DecodeStateStorage {
  public:

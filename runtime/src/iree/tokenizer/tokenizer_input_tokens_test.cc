@@ -56,7 +56,7 @@ class TokenizerInputTokensTest : public ::testing::Test {
     IREE_ASSERT_OK(
         iree_tokenizer_encode_state_calculate_size(tokenizer_, &state_size));
     state_storage_.resize(state_size);
-    // The shortest legal mirrored ring fits one four-byte character.
+    // The smallest legal transform buffer fits one four-byte character.
     transform_storage_.resize(8);
     IREE_ASSERT_OK(iree_tokenizer_encode_state_initialize(
         tokenizer_,
@@ -93,7 +93,7 @@ class TokenizerInputTokensTest : public ::testing::Test {
   iree_tokenizer_encode_state_t* state_ = nullptr;
   // Caller-owned pipeline state storage.
   std::vector<uint8_t> state_storage_;
-  // Caller-owned normalization and segmentation ring storage.
+  // Caller-owned initial storage for transformed bytes.
   std::vector<uint8_t> transform_storage_;
 };
 
@@ -259,7 +259,7 @@ TEST(TokenizerInputTokens, RawLookaheadAtWritableBoundary) {
   IREE_ASSERT_OK(
       iree_tokenizer_encode_state_calculate_size(tokenizer, &state_size));
   std::vector<uint8_t> storage(state_size);
-  uint8_t ring[8] = {};
+  uint8_t transform[8] = {};
   auto check = [&](iree_string_view_t text, std::vector<int32_t> expected) {
     std::vector<int32_t> actual(text.size);
     iree_tokenizer_encode_batch_item_t item = {
@@ -270,7 +270,7 @@ TEST(TokenizerInputTokens, RawLookaheadAtWritableBoundary) {
     IREE_ASSERT_OK(iree_tokenizer_encode_batch(
         tokenizer, &item, 1, IREE_TOKENIZER_ENCODE_FLAG_NONE,
         iree_make_byte_span(storage.data(), storage.size()),
-        iree_make_byte_span(ring, sizeof(ring)),
+        iree_make_byte_span(transform, sizeof(transform)),
         iree_tokenizer_offset_run_list_empty(), iree_allocator_system()));
     actual.resize(item.out_token_count);
     EXPECT_EQ(actual, expected);
