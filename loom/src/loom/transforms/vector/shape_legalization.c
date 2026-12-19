@@ -9,7 +9,6 @@
 #include <stdint.h>
 
 #include "iree/base/internal/arena.h"
-#include "loom/analysis/motion.h"
 #include "loom/ir/module.h"
 #include "loom/ops/index/ops.h"
 #include "loom/ops/scf/ops.h"
@@ -19,6 +18,7 @@
 #include "loom/ops/view/ops.h"
 #include "loom/transforms/vector/index_bounds.h"
 #include "loom/transforms/vector/packet_materialization.h"
+#include "loom/transforms/vector/packet_plan.h"
 #include "loom/transforms/vector/packet_window.h"
 #include "loom/util/fact_vector_partition.h"
 
@@ -623,13 +623,9 @@ static iree_status_t loom_vector_static_shape_slice_load_rewrite(
     return iree_ok_status();
   }
   if (loom_vector_slice_offsets(op).count != 0) {
-    if (context->read_motion_barriers == NULL) {
-      IREE_RETURN_IF_ERROR(loom_motion_read_barrier_table_allocate(
-          context->module, context->arena, &context->read_motion_barriers));
-    }
     bool can_cross = false;
-    IREE_RETURN_IF_ERROR(loom_motion_read_barrier_table_can_cross(
-        context->read_motion_barriers, source_op, op, &can_cross));
+    IREE_RETURN_IF_ERROR(
+        loom_vector_packet_read_can_cross(context, source_op, op, &can_cross));
     if (!can_cross) {
       return iree_ok_status();
     }

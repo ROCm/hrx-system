@@ -318,6 +318,17 @@ TEST_F(MotionTest, ReadBarrierTableIndexesStrictIntervals) {
   IREE_ASSERT_OK(loom_motion_read_barrier_table_can_cross(
       table, second_read_op, later_op, &can_cross));
   EXPECT_FALSE(can_cross);
+
+  // Expanding one fence into two leaves the new positions between
+  // incompatible source anchors, including the position before the first.
+  loom_builder_set_before(&builder_, fence_op);
+  loom_op_t* extra_fence = nullptr;
+  IREE_ASSERT_OK(loom_test_memory_fence_build(
+      &builder_, second_read, i32_type, LOOM_LOCATION_UNKNOWN, &extra_fence));
+  loom_motion_read_interval_t interval;
+  IREE_ASSERT_OK(loom_motion_read_barrier_table_query(table, second_read_op,
+                                                      extra_fence, &interval));
+  EXPECT_EQ(interval, LOOM_MOTION_READ_INTERVAL_BLOCKED);
 }
 
 TEST_F(MotionTest, NestedReadOrderingTracksTraitChanges) {

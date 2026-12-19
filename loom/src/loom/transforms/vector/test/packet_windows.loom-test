@@ -479,6 +479,85 @@ func.def @volatile_windows(%data: view<512xi32>) -> (vector<8xi32>, vector<8xi32
 // ====
 // RUN: pass target=x86:avx2 target-legalize{mode=eager,policy=require-native},canonicalize,dce
 
+// Both ordinary writes are to independent storage. Stream the prefix past
+// them, but capture the suffix before the volatile write to that same view.
+func.def @independent_windows(%src: buffer, %dst: buffer, %marker: i32) {
+  %a, %b = buffer.assume.noalias %src, %dst : buffer, buffer
+  %base = index.constant 0 : offset
+  %input = buffer.view %a[%base] : buffer -> view<512xi32>
+  %output = buffer.view %b[%base] : buffer -> view<36xi32>
+  %words = vector.load %input[0] : view<512xi32> -> vector<512xi32>
+  view.store %marker, %output[32] : i32, view<36xi32>
+  view.store %marker, %output[33] : i32, view<36xi32>
+  %prefix = vector.slice %words[0] : vector<512xi32> -> vector<16xi32>
+  vector.store %prefix, %output[0] : vector<16xi32>, view<36xi32>
+  view.store<volatile> %marker, %output[34] : i32, view<36xi32>
+  %suffix = vector.slice %words[496] : vector<512xi32> -> vector<16xi32>
+  vector.store %suffix, %output[16] : vector<16xi32>, view<36xi32>
+  func.return
+}
+
+// ----
+func.def @independent_windows(%src: buffer, %dst: buffer, %marker: i32) {
+  %a, %b = buffer.assume.noalias %src, %dst : buffer, buffer
+  %base = index.constant 0 : offset
+  %input = buffer.view %a[%base] : buffer -> view<512xi32>
+  %output = buffer.view %b[%base] : buffer -> view<36xi32>
+  %18 = vector.load %input[496] : view<512xi32> -> vector<8xi32>
+  %19 = vector.load %input[504] : view<512xi32> -> vector<8xi32>
+  view.store %marker, %output[32] : i32, view<36xi32>
+  view.store %marker, %output[33] : i32, view<36xi32>
+  %13 = index.constant 0 : index
+  %14 = index.constant 16 : index
+  %15 = index.constant 8 : index
+  scf.for %16 = [%13 to %14 step %15] {
+    %17 = vector.load %input[%16] : view<512xi32> -> vector<8xi32>
+    vector.store %17, %output[%16] : vector<8xi32>, view<36xi32>
+  }
+  view.store<volatile> %marker, %output[34] : i32, view<36xi32>
+  vector.store %18, %output[16] : vector<8xi32>, view<36xi32>
+  vector.store %19, %output[24] : vector<8xi32>, view<36xi32>
+  func.return
+}
+
+// ====
+// RUN: pass target=x86:avx2 target-legalize{mode=eager,policy=require-native},canonicalize,dce
+
+// The first write overwrites part of the suffix. Capture the suffix even
+// though the final two stores both write to an independent output.
+func.def @mixed_writes(%src: buffer, %dst: buffer, %marker: i32) {
+  %a, %b = buffer.assume.noalias %src, %dst : buffer, buffer
+  %base = index.constant 0 : offset
+  %input = buffer.view %a[%base] : buffer -> view<512xi32>
+  %output = buffer.view %b[%base] : buffer -> view<17xi32>
+  %words = vector.load %input[0] : view<512xi32> -> vector<512xi32>
+  %prefix = vector.slice %words[0] : vector<512xi32> -> vector<8xi32>
+  vector.store %prefix, %input[496] : vector<8xi32>, view<512xi32>
+  view.store %marker, %output[16] : i32, view<17xi32>
+  %suffix = vector.slice %words[496] : vector<512xi32> -> vector<16xi32>
+  vector.store %suffix, %output[0] : vector<16xi32>, view<17xi32>
+  func.return
+}
+
+// ----
+func.def @mixed_writes(%src: buffer, %dst: buffer, %marker: i32) {
+  %a, %b = buffer.assume.noalias %src, %dst : buffer, buffer
+  %base = index.constant 0 : offset
+  %input = buffer.view %a[%base] : buffer -> view<512xi32>
+  %output = buffer.view %b[%base] : buffer -> view<17xi32>
+  %13 = vector.load %input[496] : view<512xi32> -> vector<8xi32>
+  %14 = vector.load %input[504] : view<512xi32> -> vector<8xi32>
+  %prefix = vector.load %input[0] : view<512xi32> -> vector<8xi32>
+  vector.store %prefix, %input[496] : vector<8xi32>, view<512xi32>
+  view.store %marker, %output[16] : i32, view<17xi32>
+  vector.store %13, %output[0] : vector<8xi32>, view<17xi32>
+  vector.store %14, %output[8] : vector<8xi32>, view<17xi32>
+  func.return
+}
+
+// ====
+// RUN: pass target=x86:avx2 target-legalize{mode=eager,policy=require-native},canonicalize,dce
+
 // Only the trailing coordinate changes between the two packets. The
 // input and output have different mixes of static and dynamic axes.
 func.def @packet_origins(%input: view<3x4x24xi32>, %output: view<3x4x24xi32>, %row: index, %column: index) {
