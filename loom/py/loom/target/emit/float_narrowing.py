@@ -16,6 +16,7 @@ from loom.target.contracts import (
     DescriptorEmitForm,
     DescriptorResultType,
     EmitDescriptorOp,
+    Guard,
     SourceValueKind,
     ValueRef,
 )
@@ -45,6 +46,42 @@ class NarrowFloatSubnormalRounding(Enum):
     RNE_FLOAT_ADD = "rne_float_add"
     INTEGER = "integer"
     INTEGER_SOURCE_SUBNORMALS = "integer_source_subnormals"
+
+
+@unique
+class BfloatNarrowing(Enum):
+    """BF16 fptrunc recipes in selection order, most specific first.
+
+    Exact representability describes the finite values. A separate proof
+    rules out NaNs. Without either proof we round ties to even and quiet NaNs.
+    """
+
+    EXACT_NOT_NAN = "exact_not_nan"
+    EXACT_PRESERVE_NAN = "exact_preserve_nan"
+    RNE_NOT_NAN = "rne_not_nan"
+    RNE_PRESERVE_NAN = "rne_preserve_nan"
+
+    @property
+    def exact_finite_values(self) -> bool:
+        return self in (self.EXACT_NOT_NAN, self.EXACT_PRESERVE_NAN)
+
+    @property
+    def preserve_nan(self) -> bool:
+        return self in (self.EXACT_PRESERVE_NAN, self.RNE_PRESERVE_NAN)
+
+    def fact_guards(self) -> tuple[Guard, ...]:
+        guards = []
+        if not self.preserve_nan:
+            guards.append(Guard.value_not_nan("input"))
+        if self.exact_finite_values:
+            guards.append(Guard.value_float_exactly_representable_as("input", "result"))
+        return tuple(guards)
+
+    def report_key(self, source_name: str) -> str:
+        if self.exact_finite_values:
+            suffix = "_preserve_nan" if self.preserve_nan else ""
+            return f"exactly_representable_{source_name}_to_bfloat16{suffix}"
+        return f"exact_{source_name}_to_bfloat16"
 
 
 @dataclass(frozen=True, slots=True)
@@ -593,43 +630,16 @@ def build_f32_to_bf16_emits(
     input_ref: ValueRef,
     result_ref: ValueRef,
     *,
-    preserve_nan: bool = True,
+    narrowing: BfloatNarrowing,
 ) -> tuple[EmitDescriptorOp, ...]:
-    """Rounds F32 to BF16 while preserving every source NaN as a NaN."""
-
-    integer_descriptors = descriptors.integer
-    recipe = _ScalarRecipe(integer_descriptors)
-    input_bits = recipe.reinterpret_float_as_integer(
-        "input_bits", descriptors.reinterpret_float_as_integer, input_ref
-    )
-    return build_f32_bits_to_bf16_with_recipe(
-        recipe,
-        input_bits,
-        result_ref,
-        exact_finite_values=False,
-        preserve_nan=preserve_nan,
-    )
-
-
-def build_representable_f32_to_bf16_emits(
-    descriptors: FloatNarrowingDescriptors,
-    input_ref: ValueRef,
-    result_ref: ValueRef,
-    *,
-    preserve_nan: bool,
-) -> tuple[EmitDescriptorOp, ...]:
-    """Narrows F32 whose finite values are exact in BF16, optionally quieting NaNs."""
+    """Reinterprets a scalar F32 and produces the rounded BF16 payload."""
 
     recipe = _ScalarRecipe(descriptors.integer)
     input_bits = recipe.reinterpret_float_as_integer(
         "input_bits", descriptors.reinterpret_float_as_integer, input_ref
     )
     return build_f32_bits_to_bf16_with_recipe(
-        recipe,
-        input_bits,
-        result_ref,
-        exact_finite_values=True,
-        preserve_nan=preserve_nan,
+        recipe, input_bits, result_ref, narrowing=narrowing
     )
 
 
@@ -638,34 +648,12 @@ def build_f32_bits_to_bf16_emits(
     input_bits_ref: ValueRef,
     result_ref: ValueRef,
     *,
-    preserve_nan: bool = True,
+    narrowing: BfloatNarrowing,
 ) -> tuple[EmitDescriptorOp, ...]:
     """Rounds integer-carried F32 bits to BF16."""
 
     return build_f32_bits_to_bf16_with_recipe(
-        _ScalarRecipe(descriptors),
-        input_bits_ref,
-        result_ref,
-        exact_finite_values=False,
-        preserve_nan=preserve_nan,
-    )
-
-
-def build_representable_f32_bits_to_bf16_emits(
-    descriptors: IntegerNarrowingDescriptors,
-    input_bits_ref: ValueRef,
-    result_ref: ValueRef,
-    *,
-    preserve_nan: bool,
-) -> tuple[EmitDescriptorOp, ...]:
-    """Narrows integer-carried F32 bits with exact finite values in BF16."""
-
-    return build_f32_bits_to_bf16_with_recipe(
-        _ScalarRecipe(descriptors),
-        input_bits_ref,
-        result_ref,
-        exact_finite_values=True,
-        preserve_nan=preserve_nan,
+        _ScalarRecipe(descriptors), input_bits_ref, result_ref, narrowing=narrowing
     )
 
 
@@ -674,8 +662,7 @@ def build_f32_bits_to_bf16_with_recipe(
     input_bits: ValueRef,
     result_ref: ValueRef,
     *,
-    exact_finite_values: bool,
-    preserve_nan: bool,
+    narrowing: BfloatNarrowing,
 ) -> tuple[EmitDescriptorOp, ...]:
     """Narrows F32 bits using independent finite-format and NaN guarantees."""
 
@@ -683,14 +670,14 @@ def build_f32_bits_to_bf16_with_recipe(
     shift = recipe.integer_constant("shift", 16)
     upper = recipe.integer_binary_to(
         result_ref
-        if exact_finite_values and not preserve_nan
+        if narrowing is BfloatNarrowing.EXACT_NOT_NAN
         else ValueRef.temporary("upper"),
         integer_descriptors.integer_shift_right_logical,
         input_bits,
         shift,
     )
     finite = upper
-    if not exact_finite_values:
+    if not narrowing.exact_finite_values:
         one = recipe.integer_constant("one", 1)
         retained_lsb = recipe.integer_binary(
             "retained_lsb", integer_descriptors.integer_bitwise_and, upper, one
@@ -703,13 +690,13 @@ def build_f32_bits_to_bf16_with_recipe(
             "rounded", integer_descriptors.integer_add, input_bits, bias
         )
         finite = recipe.integer_binary_to(
-            ValueRef.temporary("finite") if preserve_nan else result_ref,
+            ValueRef.temporary("finite") if narrowing.preserve_nan else result_ref,
             integer_descriptors.integer_shift_right_logical,
             rounded,
             shift,
         )
 
-    if not preserve_nan:
+    if not narrowing.preserve_nan:
         return recipe.finish()
 
     nonsign_mask = recipe.integer_constant("nonsign_mask", 0x7FFFFFFF)

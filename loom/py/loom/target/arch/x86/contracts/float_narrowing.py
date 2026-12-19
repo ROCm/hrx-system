@@ -44,13 +44,13 @@ from loom.target.emit.float_narrowing import (
     F16_SOURCE_FORMAT,
     F32_FORMAT,
     F64_FORMAT,
+    BfloatNarrowing,
     BinaryFloatFormat,
     IntegerNarrowingDescriptors,
     IntegerNarrowingImmediateForms,
     NarrowFloatFormat,
     build_f32_bits_to_bf16_emits,
     build_integer_bits_to_narrow_float_emits,
-    build_representable_f32_bits_to_bf16_emits,
 )
 from loom.target.low_descriptors import Descriptor
 
@@ -320,6 +320,7 @@ def _rule(
 def _f32_to_bf16_rule(
     descriptor_lookup: _DescriptorLookup,
     descriptors: IntegerNarrowingDescriptors,
+    narrowing: BfloatNarrowing,
 ) -> DescriptorRule:
     emits = (
         _float_bits_emit(descriptor_lookup, 32),
@@ -327,36 +328,15 @@ def _f32_to_bf16_rule(
             descriptors,
             ValueRef.temporary("input_bits"),
             ValueRef.result("result"),
-        ),
-    )
-    return _rule(_F32, _BF16, emits, "exact_binary32_to_bfloat16")
-
-
-def _representable_f32_to_bf16_rule(
-    descriptor_lookup: _DescriptorLookup,
-    descriptors: IntegerNarrowingDescriptors,
-    *,
-    preserve_nan: bool,
-) -> DescriptorRule:
-    emits = (
-        _float_bits_emit(descriptor_lookup, 32),
-        *build_representable_f32_bits_to_bf16_emits(
-            descriptors,
-            ValueRef.temporary("input_bits"),
-            ValueRef.result("result"),
-            preserve_nan=preserve_nan,
+            narrowing=narrowing,
         ),
     )
     return _rule(
         _F32,
         _BF16,
         emits,
-        "exactly_representable_binary32_to_bfloat16"
-        + ("_preserve_nan" if preserve_nan else ""),
-        fact_guards=(
-            *((Guard.value_not_nan("input"),) if not preserve_nan else ()),
-            Guard.value_float_exactly_representable_as("input", "result"),
-        ),
+        narrowing.report_key("binary32"),
+        fact_guards=narrowing.fact_guards(),
     )
 
 
@@ -439,13 +419,10 @@ def x86_float_narrowing_rules(
     i32_descriptors = _integer_narrowing_descriptors(descriptor_lookup, 32)
     i64_descriptors = _integer_narrowing_descriptors(descriptor_lookup, 64)
     return (
-        _representable_f32_to_bf16_rule(
-            descriptor_lookup, i32_descriptors, preserve_nan=False
+        *(
+            _f32_to_bf16_rule(descriptor_lookup, i32_descriptors, narrowing)
+            for narrowing in BfloatNarrowing
         ),
-        _representable_f32_to_bf16_rule(
-            descriptor_lookup, i32_descriptors, preserve_nan=True
-        ),
-        _f32_to_bf16_rule(descriptor_lookup, i32_descriptors),
         _f32_to_narrow_rule(
             descriptor_lookup,
             i32_descriptors,

@@ -151,7 +151,7 @@ def test_packed_recipes_match_exact_scalar_narrowing_at_boundaries():
         "bf16": "exact_binary32_to_bfloat16",
     }
     scalar_rules = {
-        result_element: next(
+        result_element: tuple(
             rule
             for rule in _rules()
             if rule.source_op is scalar_conversion.scalar_fptrunc
@@ -174,6 +174,8 @@ def test_packed_recipes_match_exact_scalar_narrowing_at_boundaries():
         0x3C7FFFE0,
         0x3EFFFFE0,
         0x3F7FFFE0,
+        0x3F808000,
+        0x3F818000,
         0x477FFFE0,
         0x477FEFE0,
         0x7F7FFFE0,
@@ -188,8 +190,20 @@ def test_packed_recipes_match_exact_scalar_narrowing_at_boundaries():
     inputs |= {value | 0x80000000 for value in inputs}
 
     for result_element, vector_rule in vector_rules.items():
-        scalar_rule = scalar_rules[result_element]
+        guarded_rules = [
+            (rule, Guard.value_not_nan("input") not in rule.guards)
+            for rule in scalar_rules[result_element]
+        ]
+        assert any(accepts_nan for _, accepts_nan in guarded_rules)
+        if result_element == "bf16":
+            assert any(not accepts_nan for _, accepts_nan in guarded_rules)
         for input_bits in inputs:
-            assert _evaluate_lane(vector_rule, input_bits) == _evaluate_lane(
-                scalar_rule, input_bits
-            ), (result_element, hex(input_bits))
+            packed = _evaluate_lane(vector_rule, input_bits)
+            is_nan = (input_bits & 0x7FFFFFFF) > 0x7F800000
+            for scalar_rule, accepts_nan in guarded_rules:
+                if is_nan and not accepts_nan:
+                    continue
+                assert packed == _evaluate_lane(scalar_rule, input_bits), (
+                    result_element,
+                    hex(input_bits),
+                )

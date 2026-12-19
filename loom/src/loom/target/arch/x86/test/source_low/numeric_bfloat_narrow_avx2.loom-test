@@ -28,6 +28,29 @@ low.func.def target<x86.avx2.core> abi(object_function) abi_layout({signature = 
 
 // ====
 
+// A scalar signed halfword needs tie-to-even rounding with no NaN selection.
+func.def @narrow_subword(%input: i16) -> (bf16) {
+  %result = scalar.sitofp %input : i16 to bf16
+  func.return %result : bf16
+}
+
+// ----
+low.func.def target<x86.avx2.core> abi(object_function) abi_layout({signature = (i16) -> (bf16)}) @narrow_subword(%input: reg<x86.gpr32>) -> (reg<x86.gpr32>) asm {
+  %7 = movsx.i16.gpr32 %input
+  %8 = vxorps.zero.xmm
+  %9 = vcvtsi2ss.xmm.gpr32 %8, %7
+  %10 = vmovd.gpr32.xmm %9
+  %11 = copy %10 : reg<x86.gpr32> -> reg<x86.gpr32>
+  %12 = shr.imm.gpr32 %11 {shift = 16}
+  %13 = and.imm.gpr32 %12 {imm32 = 1}
+  %14 = add.imm.gpr32 %13 {imm32 = 32767}
+  %15 = add.gpr32 %10, %14
+  %result = shr.imm.gpr32 %15 {shift = 16}
+  return %result
+}
+
+// ====
+
 // These two lanes still need rounding, but neither can produce a NaN.
 func.def @narrow_subwords(%input: vector<2xi16>) -> (vector<2xbf16>) {
   %result = vector.sitofp %input : vector<2xi16> to vector<2xbf16>
