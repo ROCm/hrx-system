@@ -226,7 +226,10 @@ static iree_status_t loom_aie4_project_copy(
                                            "shim address domain"));
   }
   loom_aie4_binding_pattern_t* pattern = NULL;
-  if (window || record.dimension_count > 1 || (period > 1 && stride > length)) {
+  // A selected origin uses the worker's proof covering every displacement.
+  // Only fixed origins need the window pattern for interference checks.
+  if ((window && !worker->transport.indexed) || record.dimension_count > 1 ||
+      (period > 1 && stride > length)) {
     IREE_RETURN_IF_ERROR(iree_arena_allocate(
         pipeline->pass->arena, sizeof(*pattern), (void**)&pattern));
     loom_aie4_binding_pattern(&record, period, stride, reach,
@@ -645,13 +648,24 @@ static iree_status_t loom_aie4_select_stream(
         invocations, indexed->acquisition->channel);
     const loom_xdna_channel_storage_t* storage =
         &pipeline->channels[origin].storage;
+    const uint64_t rows =
+        indexed->limit.width && phase->window ? phase->window->count : 1;
+    if (rows > 1 &&
+        indexed->limit_multiple % (1u << LOOM_AIE4_SHIM_WRAP_BITS)) {
+      *out_valid = false;
+      return loom_xdna_worker_reject(
+          pipeline->pass, indexed->load,
+          IREE_SV("pitched selections in multiples of 4096 words"));
+    }
+    const uint64_t period = phase->byte_stride ? phase->period : 1u;
     if ((indexed->segments > 1 || indexed->limit.width) &&
-        (phase->window || transfer.pattern ||
+        ((phase->window && rows == 1) || transfer.pattern ||
          (phase->period > 1 && phase->byte_stride != transfer.length) ||
-         indexed->segments != phase->transfers / phase->period ||
+         period > UINT32_MAX / rows ||
+         indexed->segments != phase->transfers / period / rows ||
          (indexed->limit.width &&
-          (indexed->step != transfer.length / 4 ||
-           phase->period > UINT32_MAX / indexed->step)))) {
+          (indexed->step != (transfer.length / 4) * rows ||
+           period > UINT32_MAX / indexed->step)))) {
       *out_valid = false;
       return loom_xdna_worker_reject(
           pipeline->pass, indexed->load,
@@ -675,6 +689,7 @@ static iree_status_t loom_aie4_select_stream(
         .traversal = indexed,
         .channel = origin,
         .tile = {(uint16_t)coordinates[0], (uint16_t)coordinates[1]},
+        .period = (uint32_t)(period * rows),
         .segments = indexed->displacement.stride || indexed->limit.stride
                         ? (uint32_t)indexed->segments
                         : 1};
@@ -697,11 +712,12 @@ static iree_status_t loom_aie4_select_stream(
       }
     }
   }
-  // A column holds the packed data for one stable region. Independent
-  // selectors and noncontiguous indexed traversals stay on the shim.
+  // A column holds one packed selection. A live row traversal packs the
+  // same prefix of every row. Independent selectors stay on the shim.
   const bool stageable =
       !indexed ||
-      (stream.index->segments == 1 && !phase->window && !transfer.pattern &&
+      (stream.index->segments == 1 && !transfer.pattern &&
+       (!phase->window || indexed->limit.width) &&
        (!phase->byte_stride || phase->byte_stride == transfer.length));
   if (transfer.descriptor == AIE4_ARRAY_DESCRIPTOR_REF_ARRAY_DMA_LOAD) {
     if (stageable && worker->transport.sources_stable) {
@@ -1699,9 +1715,9 @@ static iree_status_t loom_aie4_programs(
   return iree_ok_status();
 }
 
-// A FIFO has ten common fields and up to four addressing fields. The
-// three segment fields occupy the same space as a rectangular window.
-enum { LOOM_AIE4_FIFO_FIELDS = 10 + 4 + LOOM_AIE4_WINDOW_FIELDS };
+// Ten common fields, the displacement and extent, the segment selectors
+// and an optional pair of row dimensions.
+enum { LOOM_AIE4_FIFO_FIELDS = 10 + 4 + 3 + 2 };
 
 // Values follow the descriptor's declaration order. The Low builder owns
 // canonical dictionary ordering for both generated and authored operations.
@@ -1792,7 +1808,7 @@ static iree_status_t loom_aie4_emit_stream(loom_builder_t* builder,
       transfer->tile_offset,
       transfer->length,
       phase->transfers,
-      phase->byte_stride ? phase->period : 1u,
+      loom_aie4_stream_period(stream),
       (uint64_t)phase->byte_stride,
       stream->capacity,
       stream->storage->stride,
@@ -1848,7 +1864,9 @@ static iree_status_t loom_aie4_emit_stream(loom_builder_t* builder,
   }
   if (phase->window) {
     values[count++] = phase->window->count;
-    values[count++] = phase->window->periods;
+    if (!stream->index || !stream->index->traversal->limit.width) {
+      values[count++] = phase->window->periods;
+    }
     values[count++] = (uint64_t)phase->window->byte_stride;
   }
   return loom_aie4_emit_instruction(builder, set, descriptor,

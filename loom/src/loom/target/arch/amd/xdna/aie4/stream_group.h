@@ -69,6 +69,8 @@ typedef struct loom_aie4_stream_index_t {
   // Physical descriptors per circuit. Repeating both fields of the same
   // segment uses one descriptor regardless of its number of visits.
   uint32_t segments;
+  // Maximum records in one packed selection, including every pitched row.
+  uint32_t period;
 } loom_aie4_stream_index_t;
 
 // A stream connects a core to a caller binding or another local ring.
@@ -158,6 +160,21 @@ static inline bool loom_aie4_core_link(const loom_aie4_stream_t* stream) {
 static inline bool loom_aie4_ingress(const loom_aie4_stream_t* stream) {
   return stream->transfer.descriptor ==
          AIE4_ARRAY_DESCRIPTOR_REF_ARRAY_DMA_LOAD;
+}
+
+// Selected rows arrive as one packed period. Only a regular outer window
+// advances the column panel independently of that period.
+static inline uint32_t loom_aie4_stream_period(
+    const loom_aie4_stream_t* stream) {
+  if (stream->index) {
+    return stream->index->period;
+  }
+  return stream->phase->byte_stride ? (uint32_t)stream->phase->period : 1u;
+}
+
+static inline const loom_pipeline_transport_window_t* loom_aie4_column_window(
+    const loom_aie4_stream_t* stream) {
+  return stream->index ? NULL : stream->phase->window;
 }
 
 // Assigns a complete FIFO to this worker and checks an admission site's

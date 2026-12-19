@@ -46,12 +46,12 @@ binding must cover the full traversal even at value_maximum. The program
 must supply a word-aligned displacement in that range before the run.
 
 fifo.load.segments and fifo.store.segments stream records / period
-contiguous segments. Each starts at its own displacement, advancing
+segments. Each starts at its own displacement, advancing
 value_stride bytes between displacement fields. Optional words_offset and
 words_stride select the count of 32-bit words in each segment on the same
 tile. Every count must describe one to period whole records. The core must
 consume or produce their sum. value_extent bounds the displacement plus
-the actual byte length of every segment, relative to binding_offset. All
+the actual byte extent of every segment, relative to binding_offset. All
 fields remain immutable through the run.
 
 fifo.replay.indexed and fifo.drain.indexed use one selected segment in
@@ -61,6 +61,12 @@ records. Replay sends that same prefix records / period times. A drain
 has records = period and writes only the selected prefix after the
 worker finishes. The displacement and length remain borrowed through
 the last transfer.
+
+With a selected word count, window_count and window_stride split the
+segment into equal contiguous prefixes at a fixed byte pitch. Both the
+period and the live word count cover all rows. Each row contains whole
+records. The count of rows divides 4096 and the word count is a positive
+multiple of 4096 below 2^24. Column SRAM holds just the packed prefixes.
 
 fifo.replay gathers one binding period into column SRAM at via_offset,
 disjoint from other live storage. A fixed period is loaded before the
@@ -142,6 +148,7 @@ _WORD_DIMENSIONS = tuple(
 _WINDOW = ("window_count", "window_periods", "window_stride")
 _TRAVERSAL = _WINDOW + _WORD_DIMENSIONS
 _WORD_COUNT = ("words_offset", "words_stride")
+_SELECTED_ROWS = ("window_count", "window_stride")
 
 # Both an SRAM offset of zero and reusing one length word (zero stride)
 # are meaningful. Use an unaligned value for absence so printing a
@@ -208,8 +215,15 @@ _SEGMENTS = (
     "value_extent",
     "value_stride",
     *_WORD_COUNT,
+    *_SELECTED_ROWS,
 )
-_SELECTED = (*_DISPLACEMENT, "value_extent", "via_offset", "words_offset")
+_SELECTED = (
+    *_DISPLACEMENT,
+    "value_extent",
+    "via_offset",
+    "words_offset",
+    *_SELECTED_ROWS,
+)
 
 AIE4_ARRAY_DESCRIPTOR_SET = DescriptorSet(
     key=_KEY,

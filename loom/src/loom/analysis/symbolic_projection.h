@@ -23,6 +23,8 @@ extern "C" {
 typedef struct loom_symbolic_projection_t {
   // SSA identity of the source coordinate before affine arithmetic.
   loom_value_id_t value_id;
+  // Equal source retaining the scoped facts used before division.
+  loom_value_id_t relation_value_id;
   // Positive coefficient applied before division and remainder.
   int64_t scale;
   // Nonnegative constant added before division and remainder.

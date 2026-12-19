@@ -70,6 +70,8 @@ enum {
   LOOM_AIE4_TASK_QUEUE_DEPTH = 16,
   // The shim has a unit inner step and three programmable outer steps.
   LOOM_AIE4_SHIM_OUTER_AXES = 3,
+  // D1.wrap and D2.wrap share the low 24 bits of the shim burst word.
+  LOOM_AIE4_SHIM_WRAP_BITS = 12,
   // Optional count, period repetitions and byte stride of the outer window.
   LOOM_AIE4_WINDOW_FIELDS = 3,
   LOOM_AIE4_SHIM_SENDERS = 4,

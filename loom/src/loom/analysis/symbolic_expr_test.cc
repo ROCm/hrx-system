@@ -1137,11 +1137,11 @@ TEST_F(SymbolicExprTest, IndexDigitsRetainNumericProofWithoutChangingTerms) {
     // Divisor and modulus in the expected numeric function.
     loom_symbolic_projection_t expected;
   } cases[] = {
-      {loom_index_div_build, 8, {input, 1, 0, 8, 0}},
-      {loom_index_shrui_build, 3, {input, 1, 0, 8, 0}},
-      {loom_index_shrsi_build, 3, {input, 1, 0, 8, 0}},
-      {loom_index_rem_build, 8, {input, 1, 0, 1, 8}},
-      {loom_index_andi_build, 7, {input, 1, 0, 1, 8}},
+      {loom_index_div_build, 8, {input, input, 1, 0, 8, 0}},
+      {loom_index_shrui_build, 3, {input, input, 1, 0, 8, 0}},
+      {loom_index_shrsi_build, 3, {input, input, 1, 0, 8, 0}},
+      {loom_index_rem_build, 8, {input, input, 1, 0, 1, 8}},
+      {loom_index_andi_build, 7, {input, input, 1, 0, 1, 8}},
   };
   for (const auto& test_case : cases) {
     const auto operand =
@@ -1211,7 +1211,7 @@ TEST_F(SymbolicExprTest, ProjectionGrowthPreservesSummariesAndMaterialization) {
     }
   }
   ASSERT_NE(first_summary.projection, nullptr);
-  const loom_symbolic_projection_t expected = {input, 1, 0, 8, 0};
+  const loom_symbolic_projection_t expected = {input, input, 1, 0, 8, 0};
   EXPECT_TRUE(
       loom_symbolic_projection_equal(first_summary.projection, &expected));
 
@@ -1279,7 +1279,7 @@ TEST_F(SymbolicExprTest,
       EXPECT_EQ(summary.projection, nullptr);
     } else {
       ASSERT_NE(summary.projection, nullptr);
-      const loom_symbolic_projection_t expected = {input, 3, 7, 8, 512};
+      const loom_symbolic_projection_t expected = {input, input, 3, 7, 8, 512};
       EXPECT_TRUE(
           loom_symbolic_projection_equal(summary.projection, &expected));
     }

@@ -160,11 +160,12 @@ static uint32_t loom_aie4_place_inputs(loom_aie4_stream_t* streams,
     }
     stream->via_offset = UINT32_MAX;
     if (stream->binding_policy == LOOM_AIE4_STREAM_RETAIN_INPUT) {
-      const loom_pipeline_transport_phase_t* phase = stream->phase;
-      const uint64_t period = phase->byte_stride ? phase->period : 1u;
+      const loom_pipeline_transport_window_t* window =
+          loom_aie4_column_window(stream);
+      const uint64_t period = loom_aie4_stream_period(stream);
       const uint64_t bytes = period * stream->transfer.length;
-      const bool reused = phase->window ? phase->window->periods > 1
-                                        : phase->transfers > period;
+      const bool reused =
+          window ? window->periods > 1 : stream->phase->transfers > period;
       if (reused && bytes <= capacity - scratch->used) {
         loom_aie4_reserve_scratch(scratch, stream, (uint32_t)bytes);
       }
@@ -174,7 +175,8 @@ static uint32_t loom_aie4_place_inputs(loom_aie4_stream_t* streams,
          stream->binding_policy == LOOM_AIE4_STREAM_STABLE_INPUT)) {
       scratch->owners[scratch->count++] = stream;
     }
-    direct += stream->via_offset == UINT32_MAX || stream->phase->window;
+    direct +=
+        stream->via_offset == UINT32_MAX || loom_aie4_column_window(stream);
   }
   return direct;
 }
@@ -302,14 +304,14 @@ static uint32_t loom_aie4_plan_preloads(
   uint32_t replay = 0;
   for (uint32_t i = 0; i < scratch->count; ++i) {
     const loom_aie4_stream_t* stream = scratch->owners[i];
-    const loom_pipeline_transport_window_t* window = stream->phase->window;
+    const loom_pipeline_transport_window_t* window =
+        loom_aie4_column_window(stream);
     const bool direct = stream->via_offset == UINT32_MAX;
     if (!direct &&
         (!window || stream->binding_policy != LOOM_AIE4_STREAM_RETAIN_INPUT)) {
       continue;
     }
-    const uint64_t period =
-        stream->phase->byte_stride ? stream->phase->period : 1u;
+    const uint64_t period = loom_aie4_stream_period(stream);
     const uint64_t bytes = period * stream->transfer.length;
     const uint64_t visits = window ? window->periods : 1u;
     const uint64_t panels = window ? window->count : 1u;
@@ -422,7 +424,7 @@ static bool loom_aie4_join_stream_group(
           inputs +=
               worker != added &&
               (stream->via_offset == UINT32_MAX ||
-               (stream->phase->window &&
+               (loom_aie4_column_window(stream) &&
                 stream->binding_policy != LOOM_AIE4_STREAM_PRELOAD_INPUT));
         } else if (stream->partner) {
           ++outputs;
