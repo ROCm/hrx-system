@@ -20,6 +20,7 @@ from loom.target.arch.amd.xdna.aie.lanes import (
     extract_immediate,
     pair_extracts,
     table_broadcast_rule,
+    three_byte_fields,
     view_extracts,
     view_inserts,
 )
@@ -1471,6 +1472,15 @@ def lane_rules(descriptor, payloads):
     yield from _packed_bitcasts(descriptor, payloads)
     yield from _bitpacks(descriptor)
     yield from _bitunpacks(descriptor)
+    yield from three_byte_fields(
+        short=descriptor("mov.r"),
+        word=descriptor("mov.r.long"),
+        shift=descriptor("vshift.x"),
+        select=descriptor("vsel.32.x"),
+        broadcast=descriptor("vbroadcast.32.x"),
+        bitwise_and=descriptor("vband.x"),
+        subtract=descriptor("vsub.32.x"),
+    )
     for source_bits, result_bits in combinations((8, 16, 32, 64), 2):
         for pair in (False, True):
             yield _integer_narrowing(descriptor, result_bits, source_bits, pair)

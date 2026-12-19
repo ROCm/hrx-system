@@ -786,3 +786,21 @@ low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @predicate_f
   %signed = copy %16 : reg<aie4.r> -> reg<aie4.rcmp>
   return %packed, %signed, %unsigned
 }
+
+// ====
+
+// RUN: with-checks emit source-low output=low
+
+aie4.target<core> @core
+
+// Both directions of a 24-bit stream stay in vector registers. The
+// packed and signed inputs are independent.
+func.def target(@core) @triple_words(%stream: vector<6xi32>, %words: vector<4xi32>) -> (vector<8xi32>, vector<3xi32>) {
+  %fields = vector.bitunpacks<24> %stream : vector<6xi32> -> vector<8xi32>
+  %packed = vector.bitpack<24> %words : vector<4xi32> -> vector<3xi32>
+  func.return %fields, %packed : vector<8xi32>, vector<3xi32>
+}
+
+// ----
+CHECK: * = vshift.x *
+CHECK-NOT: * = vextract.*

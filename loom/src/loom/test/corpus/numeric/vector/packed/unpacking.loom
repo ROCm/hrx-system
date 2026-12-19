@@ -243,3 +243,64 @@ check.scenario @six_bit_fields_values {
   }
   check.return
 }
+
+// A full 16-word register plus a half-register tail. Pack the low three
+// bytes from each word. Independently interpret the same input as a dense
+// stream of triples and expand with both signs. The six trailing words of
+// the packed output row must retain their sentinel.
+func.def @three_byte_fields(%input: buffer, %output: buffer) {
+  %source, %destination = buffer.assume.noalias %input, %output : buffer, buffer
+  %base = index.constant 0 : offset
+  %words = buffer.view %source[%base] : buffer -> view<24xi32>
+  %rows = buffer.view %destination[%base] : buffer -> view<3x24xi32>
+  %lanes = vector.load %words[0] : view<24xi32> -> vector<24xi32>
+  %stream = vector.load %words[0] : view<24xi32> -> vector<18xi32>
+  %packed = vector.bitpack<24> %lanes : vector<24xi32> -> vector<18xi32>
+  %unsigned = vector.bitunpacku<24> %stream : vector<18xi32> -> vector<24xi32>
+  %signed = vector.bitunpacks<24> %stream : vector<18xi32> -> vector<24xi32>
+  vector.store %packed, %rows[0, 0] : vector<18xi32>, view<3x24xi32>
+  vector.store %unsigned, %rows[1, 0] : vector<24xi32>, view<3x24xi32>
+  vector.store %signed, %rows[2, 0] : vector<24xi32>, view<3x24xi32>
+  func.return
+}
+
+func.def @three_byte_reference(%input: buffer, %output: buffer) {
+  %base = index.constant 0 : offset
+  %begin = index.constant 0 : index
+  %step = index.constant 1 : index
+  %count = index.constant 24 : index
+  %field_bytes = index.constant 3 : index
+  %words = buffer.view %input[%base] : buffer -> view<24x4xi8>
+  %stream = buffer.view %input[%base] : buffer -> view<24x3xi8>
+  %packed = buffer.view %output[%base] : buffer -> view<24x3xi8>
+  %rows = buffer.view %output[%base] : buffer -> view<3x24x4xi8>
+  %unsigned_extension = scalar.constant 0 : i8
+  %sign_bit = scalar.constant 7 : i8
+  scf.for %lane = [%begin to %count step %step] {
+    scf.for %byte = [%begin to %field_bytes step %step] {
+      %digit = view.load %words[%lane, %byte] : view<24x4xi8> -> i8
+      view.store %digit, %packed[%lane, %byte] : i8, view<24x3xi8>
+      %value = view.load %stream[%lane, %byte] : view<24x3xi8> -> i8
+      view.store %value, %rows[1, %lane, %byte] : i8, view<3x24x4xi8>
+      view.store %value, %rows[2, %lane, %byte] : i8, view<3x24x4xi8>
+    }
+    %top = view.load %stream[%lane, 2] : view<24x3xi8> -> i8
+    %sign = scalar.shrsi %top, %sign_bit : i8
+    view.store %unsigned_extension, %rows[1, %lane, 3] : i8, view<3x24x4xi8>
+    view.store %sign, %rows[2, %lane, 3] : i8, view<3x24x4xi8>
+  }
+  func.return
+}
+
+check.scenario @three_byte_fields_values {
+  check.trial[8](%trial: index, %entropy: check.entropy) {
+    %seed = check.entropy.read %entropy[%trial] : check.entropy -> i64
+    %input = check.generate.random.uniform seed(%seed) range(-128 to 127) : tensor<96xi8>
+    %output = check.generate.fill value(-91) : tensor<288xi8>
+    check.compare<@three_byte_fields, @three_byte_reference>(%input, %output) : (tensor<96xi8>, tensor<288xi8>) -> () {
+      check.expect.bitwise actual(%input) expected(%input) : tensor<96xi8>
+      check.expect.bitwise actual(%output) expected(%output) : tensor<288xi8>
+    }
+  }
+  check.return
+}

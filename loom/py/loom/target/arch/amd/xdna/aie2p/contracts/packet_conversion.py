@@ -13,7 +13,7 @@ from itertools import product
 
 from loom.dialect.vector import defs as vector
 from loom.dsl import Op
-from loom.target.arch.amd.xdna.aie.lanes import bitstream_guards
+from loom.target.arch.amd.xdna.aie.lanes import bitstream_guards, three_byte_fields
 from loom.target.arch.amd.xdna.aie2p.contracts.bfloat_widening import (
     AIE2P_BFLOAT_WIDENING_RULES,
 )
@@ -2841,6 +2841,15 @@ def _saturating_i4_pack_rule(
 
 
 AIE2P_PACKET_CONVERSION_RULES = (
+    *three_byte_fields(
+        short=_descriptor("amd.xdna.aie2p.constant.i32.short"),
+        word=_descriptor("amd.xdna.aie2p.constant.i32"),
+        shift=_descriptor("amd.xdna.aie2p.shift.bytes.x.configured"),
+        select=_descriptor("amd.xdna.aie2p.select.i32x16"),
+        broadcast=_descriptor("amd.xdna.aie2p.splat.i32x16"),
+        bitwise_and=_descriptor("amd.xdna.aie2p.and.bits512"),
+        subtract=_descriptor("amd.xdna.aie2p.sub.i32x16"),
+    ),
     *(
         _saturating_i4_pack_rule(instruction, outer_op, inner_op, value_fields)
         for instruction in INTEGER_PACK_INSTRUCTIONS
