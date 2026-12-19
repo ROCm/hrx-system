@@ -140,6 +140,9 @@ static void iree_hal_amd_gpu_executable_release_variant_metadata(
     iree_hal_amd_fabric_asan_advise_range(
         variant->asan, variant->bindings[1].device_address,
         variant->memory->info.byte_length, 0, 0);
+    iree_hal_amd_fabric_asan_release_range(variant->asan,
+                                           variant->bindings[1].device_address,
+                                           variant->memory->info.byte_length);
   }
 }
 
@@ -409,7 +412,7 @@ static iree_status_t iree_hal_amd_gpu_executable_publish_asan(
   }
   if (image->asan_data_object_count) {
     const uint64_t address = variant->bindings[1].device_address;
-    IREE_RETURN_IF_ERROR(iree_hal_amd_fabric_asan_map_range(
+    IREE_RETURN_IF_ERROR(iree_hal_amd_fabric_asan_acquire_range(
         asan, address, variant->memory->info.byte_length));
     variant->asan = asan;
     iree_hal_amd_fabric_asan_advise_range(

@@ -113,8 +113,7 @@ iree_status_t loom_serve_text_state_allocate(
         const loom_runtime_memory_geometry_t geometry =
             loom_runtime_pool_state_geometry(pool);
         status = loom_runtime_virtual_buffer_allocate(
-            state->memory.pool, geometry,
-            iree_device_align(length, geometry.mapping_size), alignment,
+            state->memory.pool, geometry, length, alignment,
             &state->memory.statistics, &state->memory.buffers[i]);
         if (iree_status_is_ok(status)) {
           *allocation =

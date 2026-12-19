@@ -31,7 +31,7 @@ typedef struct iree_hal_amd_fabric_asan_options_t {
   uint32_t shadow_scale_shift;
   // Reserved shadow address space, independent of committed physical bytes.
   uint64_t shadow_size;
-  // Physical allocation granularity of precise shadow backing.
+  // Largest extent of a physical shadow slab and premap alias.
   uint64_t shadow_slab_size;
   // Reserved application window for owned device-local allocations.
   uint64_t owned_application_size;
@@ -59,7 +59,7 @@ typedef struct iree_hal_amd_fabric_asan_config_t {
   uint64_t application_window_size;
   // Complete reserved shadow extent in bytes.
   uint64_t shadow_size;
-  // Physical shadow slab extent in bytes.
+  // Maximum physical shadow slab extent in bytes.
   uint64_t shadow_slab_size;
   // Zero reserved shader fields.
   uint64_t reserved[5];
@@ -87,8 +87,8 @@ typedef struct iree_hal_amd_fabric_asan_quarantine_entry_t {
   void* user_data;
 } iree_hal_amd_fabric_asan_quarantine_entry_t;
 
-typedef struct iree_hal_amd_fabric_asan_shadow_slab_t
-    iree_hal_amd_fabric_asan_shadow_slab_t;
+typedef struct iree_hal_amd_fabric_asan_interval_t
+    iree_hal_amd_fabric_asan_interval_t;
 
 // Device-owned address shadow namespace. Pool advice writes already committed
 // shadow bytes independently of native allocation/mapping. The sealed device
@@ -118,18 +118,24 @@ typedef struct iree_hal_amd_fabric_asan_t {
   amdf_memory_reservation_access_info_t application_info;
   // Whole-backing requirements for aliases in the application reservation.
   amdf_memory_flags_t application_source_flags;
-  // Optional shared poison backing used by PREMAPPED mode.
+  // Whether poison covers registered windows or the whole address space.
+  iree_hal_amd_fabric_asan_shadow_mode_t shadow_mode;
+  // Immutable poison shared across holes in the covered address space.
   iree_hal_amd_fabric_memory_t alias_memory;
   // Serializes directory publication and host poison updates.
   iree_slim_mutex_t shadow_mutex;
-  // Serializes missing-slab preparation without excluding committed advice.
+  // Serializes native shadow edits without excluding committed advice.
   iree_slim_mutex_t growth_mutex;
-  // Dense table of independently host-mapped precise shadow slabs.
-  iree_hal_amd_fabric_asan_shadow_slab_t* slabs;
-  // Number of initialized entries in slabs.
+  // Smallest independently replaceable interval of native shadow.
+  uint64_t shadow_granularity;
+  // Precise slabs indexed by non-overlapping shadow address ranges.
+  iree_hal_amd_fabric_asan_interval_t* slabs;
+  // Exact shadow intervals of checked virtual addresses under growth_mutex.
+  iree_hal_amd_fabric_asan_interval_t* windows;
+  // Number of precise allocations installed or retained after native failure.
   iree_host_size_t slab_count;
-  // Allocated entry capacity of slabs.
-  iree_host_size_t slab_capacity;
+  // Physical bytes in those allocations, including native padding.
+  uint64_t slab_bytes;
   // Serializes application free-list mutation and native alias updates.
   iree_slim_mutex_t application_mutex;
   // Sorted list of unused intervals within application_reservation.
@@ -159,7 +165,7 @@ typedef struct iree_hal_amd_fabric_asan_t {
 } iree_hal_amd_fabric_asan_t;
 
 // Initializes the established 32 TiB shadow/8 TiB application defaults, with
-// 128 MiB precise slabs, 256-byte redzones, and a 256 MiB quarantine.
+// precise slabs up to 128 MiB, 256-byte redzones, and a 256 MiB quarantine.
 void iree_hal_amd_fabric_asan_options_initialize(
     iree_hal_amd_fabric_asan_options_t* out_options);
 
@@ -180,7 +186,7 @@ iree_status_t iree_hal_amd_fabric_asan_initialize(
 bool iree_hal_amd_fabric_asan_deinitialize(iree_hal_amd_fabric_asan_t* state);
 
 // Releases retired quarantined backing before its borrowed native access
-// devices are destroyed. Live allocations and shadow mappings remain intact.
+// devices are destroyed. Live allocations keep their shadow mappings.
 void iree_hal_amd_fabric_asan_flush_quarantine(
     iree_hal_amd_fabric_asan_t* state);
 
@@ -189,12 +195,17 @@ void iree_hal_amd_fabric_asan_query_statistics(
     iree_hal_amd_fabric_asan_t* state,
     iree_hal_device_asan_observation_t* out_statistics);
 
-// Commits shadow covering an external/native address range before publication.
-iree_status_t iree_hal_amd_fabric_asan_map_range(
+// Acquires precise shadow covering the native address range. On success
+// release the same extent after the last use, including quarantine.
+iree_status_t iree_hal_amd_fabric_asan_acquire_range(
     iree_hal_amd_fabric_asan_t* state, uint64_t address, uint64_t length);
 
-// Commits and enables an imported logical range. Partial boundary granules may
-// widen addressability but never shrink another already-live imported range.
+// Releases only this reference. Other users keep their mappings and bounds.
+void iree_hal_amd_fabric_asan_release_range(iree_hal_amd_fabric_asan_t* state,
+                                            uint64_t address, uint64_t length);
+
+// Enables logical bytes within an acquired range. Partial granules may widen
+// addressability but never shrink another already-live imported range.
 iree_status_t iree_hal_amd_fabric_asan_publish_imported_range(
     iree_hal_amd_fabric_asan_t* state, uint64_t address, uint64_t length);
 
@@ -205,6 +216,30 @@ void iree_hal_amd_fabric_asan_advise_range(iree_hal_amd_fabric_asan_t* state,
                                            uint64_t backing_length,
                                            uint64_t accessible_offset,
                                            uint64_t accessible_length);
+
+// Adds a checked execution address to the advice for one virtual buffer.
+// Initialize *inout_advice to NULL and unregister it before returning the
+// native addresses, including on construction rollback. Families sharing
+// one native consumer also share its checked view.
+iree_status_t iree_hal_amd_fabric_asan_register_virtual(
+    iree_hal_amd_fabric_asan_t* state, uint32_t projection, uint64_t address,
+    uint64_t length, iree_allocator_t host_allocator,
+    const iree_hal_buffer_range_advice_t** inout_advice);
+void iree_hal_amd_fabric_asan_unregister_virtual(
+    const iree_hal_buffer_range_advice_t* advice);
+
+// Stages shadow backing, applies the native application edits, and publishes
+// current allocator bounds at every checked address sharing the projection.
+// The caller still owns all native sources through successful removal.
+iree_status_t iree_hal_amd_fabric_asan_update_virtual(
+    const iree_hal_buffer_range_advice_t* advice, uint32_t projection,
+    amdf_memory_reservation_t* native, uint32_t ordinal, uint32_t count,
+    const amdf_memory_mapping_update_t* updates);
+
+// Removes physical presence after successful native detach. Logical bounds
+// remain available for a subsequent rebind.
+void iree_hal_amd_fabric_asan_detach_virtual(
+    const iree_hal_buffer_range_advice_t* advice, uint32_t projection);
 
 // Maps owned backing into a compact application interval. The native source
 // access has already been prepared for MAPPING_SOURCE on state->device. A

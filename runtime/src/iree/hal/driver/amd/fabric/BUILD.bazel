@@ -92,7 +92,11 @@ iree_runtime_cc_test(
 # library named asan is mistaken for a second sanitizer runtime.
 iree_runtime_cc_library(
     name = "asan_support",
-    srcs = ["asan.c"],
+    srcs = [
+        "asan.c",
+        "asan_bounds.c",
+        "asan_bounds.h",
+    ],
     hdrs = ["asan.h"],
     deps = [
         ":memory",

@@ -24,9 +24,9 @@ IREE_FLAG(string, wait_mode, "",
           "blocking disables optional polling. Requests remain asynchronous. "
           "Overrides wait_mode in --devices; default active.");
 IREE_FLAG(string, pool_backing, "",
-          "elastic shares demand-committed parameter/state/workspace slabs; "
-          "fixed backs retained storage eagerly and supports device address "
-          "sanitization. Single-device option; default elastic.");
+          "Elastic backing shares demand-committed parameter, state, and "
+          "workspace slabs. Fixed backing commits retained storage eagerly. "
+          "This single-device option defaults to elastic.");
 IREE_FLAG(string, weight_slab_bytes, "",
           "Reusable physical slab size for elastic parameters and shared "
           "workspace (default 1 GiB). Coarse slabs reduce native allocation "

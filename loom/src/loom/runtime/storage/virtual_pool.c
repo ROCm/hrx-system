@@ -117,6 +117,8 @@ typedef struct loom_runtime_storage_slot_t {
   loom_runtime_virtual_pool_entry_t* entry;
 } loom_runtime_storage_slot_t;
 
+typedef struct loom_runtime_storage_views_t loom_runtime_storage_views_t;
+
 struct loom_runtime_storage_acquisition_t {
   // Borrowed until publication or rollback.
   loom_runtime_virtual_storage_t* storage;
@@ -132,9 +134,9 @@ struct loom_runtime_storage_acquisition_t {
   iree_host_size_t count;
   // Source geometry in caller order.
   iree_hal_pool_reservation_request_t* requests;
-  // TLSF tokens held only until materialization.
+  // TLSF tokens copied into retiring views and advised before publication.
   iree_hal_pool_reservation_t* reservations;
-  // Reuse history to restore on materialization failure.
+  // Reuse history for every unpublished token, including canceled placements.
   iree_hal_pool_acquire_info_t* infos;
   // Private mappings followed by newly acquired TLSF parent ranges.
   loom_runtime_memory_range_t* ranges;
@@ -150,6 +152,8 @@ struct loom_runtime_storage_acquisition_t {
   bool cancelled;
   // Placement and publication records in the same allocation.
   loom_runtime_storage_slot_t* slots;
+  // Borrowed from the staged views until publication or rollback.
+  loom_runtime_storage_views_t* views;
 };
 
 struct loom_runtime_virtual_pool_source_t {
@@ -187,6 +191,8 @@ struct loom_runtime_virtual_pool_t {
   loom_runtime_memory_pool_t* memory_pool;
   // Qualified immutable native slab geometry.
   loom_runtime_memory_geometry_t geometry;
+  // Common regular slab capacity and policy for storage and workspace.
+  iree_hal_tlsf_pool_options_t allocator_options;
   // Prepared virtual-target capabilities, independent of physical availability.
   iree_hal_pool_capabilities_t capabilities;
   // Protects logical ownership and callback access, never native operations.
@@ -316,6 +322,7 @@ static loom_runtime_virtual_pool_entry_t* loom_runtime_virtual_pool_take(
 
 static iree_hal_pool_acquire_result_t loom_runtime_virtual_pool_publish(
     loom_runtime_virtual_pool_source_t* source, iree_host_size_t count,
+    const iree_hal_pool_reservation_request_t* requests,
     const loom_runtime_virtual_pool_element_t* elements,
     const iree_async_frontier_t* requester,
     iree_hal_pool_reservation_t* reservations,
@@ -332,7 +339,8 @@ static iree_hal_pool_acquire_result_t loom_runtime_virtual_pool_publish(
             ? IREE_HAL_POOL_ACQUIRE_OK
             : IREE_HAL_POOL_ACQUIRE_OK_NEEDS_WAIT;
     reservations[i] = (iree_hal_pool_reservation_t){
-        .byte_length = entry->range.length,
+        .byte_length = source->base.asan_enabled ? requests[i].allocation_size
+                                                 : entry->range.length,
         .block_handle = (uint64_t)(uintptr_t)entry,
     };
     infos[i] = (iree_hal_pool_acquire_info_t){.reuse_frontier = frontier,
@@ -412,8 +420,8 @@ static iree_status_t loom_runtime_virtual_pool_acquire_reservations(
   }
   if (acquired_count == count) {
     const iree_hal_pool_acquire_result_t result =
-        loom_runtime_virtual_pool_publish(source, count, elements, requester,
-                                          reservations, infos);
+        loom_runtime_virtual_pool_publish(source, count, requests, elements,
+                                          requester, reservations, infos);
     iree_slim_mutex_unlock(&pool->mutex);
     iree_allocator_free(pool->host_allocator, acquire);
     completion.fn(completion.user_data, iree_ok_status(), result);
@@ -501,6 +509,25 @@ static void loom_runtime_virtual_pool_query_reservation_views(
   }
 }
 
+// Direct queue or owning-buffer clients acquire a prefix of the entry.
+// A suballocator advises its own prepared ranges instead. Both paths use
+// the same backing coordinates and leave unissued native padding poisoned.
+static void loom_runtime_virtual_pool_advise_asan_reservations(
+    iree_hal_pool_t* base_pool, iree_host_size_t count,
+    const iree_hal_pool_reservation_t* reservations,
+    iree_hal_asan_range_advice_flags_t flags) {
+  for (iree_host_size_t i = 0; i < count; ++i) {
+    const loom_runtime_virtual_pool_entry_t* entry =
+        (const loom_runtime_virtual_pool_entry_t*)(uintptr_t)reservations[i]
+            .block_handle;
+    const iree_hal_asan_allocation_layout_t layout = {
+        .backing_length = entry->range.length,
+        .user_length = reservations[i].byte_length,
+    };
+    iree_hal_pool_buffer_range_advise_asan(&entry->range, 0, flags, &layout);
+  }
+}
+
 static void loom_runtime_virtual_pool_buffer_release(
     void* user_data, iree_hal_buffer_t* buffer) {
   loom_runtime_virtual_pool_entry_t* entry = user_data;
@@ -508,9 +535,12 @@ static void loom_runtime_virtual_pool_buffer_release(
     return;
   }
   const iree_hal_pool_reservation_t reservation = {
-      .byte_length = entry->range.length,
+      .byte_length = iree_hal_buffer_byte_length(buffer),
       .block_handle = (uint64_t)(uintptr_t)entry,
   };
+  iree_hal_pool_advise_asan_reservations(
+      &entry->source->base, 1, &reservation,
+      IREE_HAL_ASAN_RANGE_ADVICE_FLAG_RELEASED);
   loom_runtime_virtual_pool_release_reservations(&entry->source->base, 1,
                                                  &reservation, NULL);
 }
@@ -597,6 +627,22 @@ static void loom_runtime_virtual_pool_request_trim_locked(
   ++source->trim_generation;
 }
 
+static void loom_runtime_virtual_storage_trim(
+    loom_runtime_virtual_pool_source_t* source) {
+  if (source->storage && source->base.asan_enabled) {
+    iree_hal_pool_trim(source->storage->allocator, IREE_HAL_POOL_TRIM_FLAG_ALL,
+                       0);
+  }
+}
+
+void loom_runtime_virtual_pool_return_idle_storage(
+    loom_runtime_virtual_pool_t* pool) {
+  for (loom_runtime_virtual_pool_source_t* source = pool->source; source;
+       source = source->next) {
+    loom_runtime_virtual_storage_trim(source);
+  }
+}
+
 static void loom_runtime_virtual_pool_trim(
     iree_hal_pool_t* base_pool, iree_hal_pool_trim_flags_t flags,
     iree_device_size_t min_bytes_to_keep) {
@@ -613,8 +659,33 @@ static void loom_runtime_virtual_pool_destroy(iree_hal_pool_t* base_pool) {
   iree_hal_pool_deinitialize(base_pool);
 }
 
+const iree_hal_tlsf_pool_options_t* loom_runtime_virtual_pool_allocator_options(
+    const loom_runtime_virtual_pool_t* pool) {
+  return &pool->allocator_options;
+}
+
+static iree_status_t loom_runtime_virtual_pool_validate_asan(
+    const iree_hal_pool_t* base_pool,
+    const iree_hal_asan_pool_options_t* options) {
+  const loom_runtime_virtual_pool_source_t* source =
+      (const loom_runtime_virtual_pool_source_t*)base_pool;
+  if (!source->base.asan_enabled) {
+    return iree_make_status(IREE_STATUS_FAILED_PRECONDITION,
+                            "virtual storage has no ASAN bounds policy");
+  }
+  if (options->shadow_granule_size !=
+      source->owner->allocator_options.asan.shadow_granule_size) {
+    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                            "virtual allocator ASAN granule mismatch");
+  }
+  return iree_ok_status();
+}
+
 static const iree_hal_pool_vtable_t loom_runtime_virtual_pool_vtable = {
     .destroy = loom_runtime_virtual_pool_destroy,
+    .validate_asan = loom_runtime_virtual_pool_validate_asan,
+    .advise_asan_reservations =
+        loom_runtime_virtual_pool_advise_asan_reservations,
     .acquire_reservations = loom_runtime_virtual_pool_acquire_reservations,
     .release_reservations = loom_runtime_virtual_pool_release_reservations,
     .query_reservation_views =
@@ -644,11 +715,21 @@ static iree_status_t loom_runtime_virtual_pool_create_entry(
       pool->memory_pool, pool->geometry, aligned_length,
       pool->geometry.granularity, &source->memory, &entry->storage);
   if (iree_status_is_ok(status)) {
+    // The storage already owns capacity for whole-range advice. Capture its
+    // native facts and start empty until a client publishes its own bounds.
     const iree_hal_asan_pool_options_t asan = {0};
     status = iree_hal_pool_buffer_range_initialize(
         loom_runtime_virtual_buffer_handle(entry->storage), 0,
         IREE_HAL_WHOLE_BUFFER, pool->geometry.granularity, &asan,
         IREE_HAL_ASAN_PREPARE_FLAG_NONE, &entry->range);
+    if (iree_status_is_ok(status) &&
+        iree_hal_asan_pool_options_is_enabled(&pool->allocator_options.asan)) {
+      const iree_hal_asan_allocation_layout_t layout = {
+          .backing_length = entry->range.length,
+      };
+      iree_hal_pool_buffer_range_advise_asan(
+          &entry->range, 0, IREE_HAL_ASAN_RANGE_ADVICE_FLAG_RELEASED, &layout);
+    }
   }
   if (iree_status_is_ok(status)) {
     iree_slim_mutex_lock(&pool->mutex);
@@ -698,6 +779,23 @@ iree_status_t loom_runtime_virtual_pool_allocate(
     loom_runtime_memory_geometry_t geometry, iree_allocator_t host_allocator,
     loom_runtime_virtual_pool_t** out_pool) {
   *out_pool = NULL;
+  iree_hal_tlsf_pool_options_t allocator_options = {
+      .tlsf_options = {.range_length = geometry.minimum_size, .alignment = 256},
+      .asan = *loom_runtime_memory_pool_asan(memory_pool),
+  };
+  if (iree_hal_asan_pool_options_is_enabled(&allocator_options.asan)) {
+    // TLSF adds redzones to its preferred user capacity. Fit them inside the
+    // page used to price shared allocations. If even one byte needs multiple
+    // pages, every request pays for an indivisible page-rounded extent.
+    iree_hal_asan_allocation_layout_t layout;
+    IREE_RETURN_IF_ERROR(iree_hal_asan_calculate_allocation_layout(
+        &allocator_options.asan, 1, allocator_options.tlsf_options.alignment,
+        &layout));
+    const uint64_t padding =
+        layout.user_offset + allocator_options.asan.redzone_size;
+    allocator_options.tlsf_options.range_length =
+        padding < geometry.minimum_size ? geometry.minimum_size - padding : 1;
+  }
   loom_runtime_virtual_pool_t* pool = NULL;
   IREE_RETURN_IF_ERROR(iree_allocator_malloc(
       host_allocator, sizeof(*pool) + sizeof(*pool->source), (void**)&pool));
@@ -706,6 +804,7 @@ iree_status_t loom_runtime_virtual_pool_allocate(
   pool->host_allocator = host_allocator;
   pool->memory_pool = memory_pool;
   pool->geometry = geometry;
+  pool->allocator_options = allocator_options;
   // Commit exact native pages and let the physical owner pack them into
   // parents. Adjacent pages coalesce into native mapping runs during capture.
   pool->geometry.mapping_size = geometry.minimum_size;
@@ -736,6 +835,8 @@ iree_status_t loom_runtime_virtual_pool_allocate(
         host_allocator, &pool->source->base);
   }
   if (iree_status_is_ok(status)) {
+    pool->source->base.asan_enabled =
+        iree_hal_asan_pool_options_is_enabled(&pool->allocator_options.asan);
     *out_pool = pool;
   } else {
     if (entry) {
@@ -769,6 +870,7 @@ iree_status_t loom_runtime_virtual_pool_create_source(
       prepared->notification, (iree_hal_pool_wait_source_list_t){0},
       prepared->frontier_tracker, pool->host_allocator, &source->base);
   if (iree_status_is_ok(status)) {
+    source->base.asan_enabled = prepared->asan_enabled;
     source->next = pool->source->next;
     pool->source->next = source;
     *out_source = &source->base;
@@ -867,8 +969,8 @@ static iree_status_t loom_runtime_virtual_storage_acquire_addresses(
     active->slots[active->entry_count++].entry = element.entry;
   }
   const iree_hal_pool_acquire_result_t result =
-      loom_runtime_virtual_pool_publish(source, count, &element, requester,
-                                        reservations, infos);
+      loom_runtime_virtual_pool_publish(source, count, requests, &element,
+                                        requester, reservations, infos);
   iree_slim_mutex_unlock(&source->owner->mutex);
   completion.fn(completion.user_data, iree_ok_status(), result);
   return iree_ok_status();
@@ -892,8 +994,18 @@ static void loom_runtime_virtual_storage_query_capabilities(
   *out_capabilities = storage->source->owner->capabilities;
 }
 
+static iree_status_t loom_runtime_virtual_storage_validate_asan(
+    const iree_hal_pool_t* base_pool,
+    const iree_hal_asan_pool_options_t* options) {
+  const loom_runtime_virtual_storage_t* storage =
+      (const loom_runtime_virtual_storage_t*)base_pool;
+  return loom_runtime_virtual_pool_validate_asan(&storage->source->base,
+                                                 options);
+}
+
 static const iree_hal_pool_vtable_t loom_runtime_virtual_storage_vtable = {
     .destroy = loom_runtime_virtual_pool_destroy,
+    .validate_asan = loom_runtime_virtual_storage_validate_asan,
     .acquire_reservations = loom_runtime_virtual_storage_acquire_addresses,
     .release_reservations = loom_runtime_virtual_storage_release_addresses,
     .query_reservation_views =
@@ -913,11 +1025,8 @@ static iree_status_t loom_runtime_virtual_storage_create(
       source->base.notification, (iree_hal_pool_wait_source_list_t){0},
       source->base.frontier_tracker, pool->host_allocator, &storage->base);
   if (iree_status_is_ok(status)) {
-    const iree_hal_tlsf_pool_options_t options = {
-        .tlsf_options = {.range_length = pool->geometry.minimum_size,
-                         .alignment = 256},
-        .trace_name = IREE_SVL("loom-serve-storage"),
-    };
+    iree_hal_tlsf_pool_options_t options = pool->allocator_options;
+    options.trace_name = IREE_SV("loom-serve-storage");
     status = iree_hal_tlsf_pool_create(
         &storage->base, &options, pool->host_allocator, &storage->allocator);
     iree_hal_pool_release(&storage->base);
@@ -930,7 +1039,6 @@ static iree_status_t loom_runtime_virtual_storage_create(
   return status;
 }
 
-typedef struct loom_runtime_storage_views_t loom_runtime_storage_views_t;
 typedef struct loom_runtime_storage_view_t {
   // Shared retirement claim outliving this return.
   loom_runtime_storage_views_t* views;
@@ -945,6 +1053,8 @@ struct loom_runtime_storage_views_t {
   loom_runtime_virtual_storage_t* storage;
   // One claim for the batch, released after its last reservation return.
   loom_runtime_retirement_t* retirement;
+  // Original token history until publication. NULL for live consumer views.
+  const iree_hal_pool_acquire_info_t* pending;
   // Callback payloads with stable addresses.
   loom_runtime_storage_view_t values[];
 };
@@ -964,8 +1074,17 @@ static void loom_runtime_storage_views_release(
 static void loom_runtime_storage_view_release(void* user_data,
                                               iree_hal_buffer_t* buffer) {
   loom_runtime_storage_view_t* view = user_data;
-  iree_hal_pool_release_reservations(view->views->storage->allocator, 1,
-                                     &view->reservation, NULL);
+  loom_runtime_storage_views_t* views = view->views;
+  const iree_async_frontier_t* frontier = NULL;
+  if (views->pending) {
+    frontier = views->pending[view - views->values].reuse_frontier;
+  } else {
+    iree_hal_pool_advise_asan_reservations(
+        views->storage->allocator, 1, &view->reservation,
+        IREE_HAL_ASAN_RANGE_ADVICE_FLAG_RELEASED);
+  }
+  iree_hal_pool_release_reservations(views->storage->allocator, 1,
+                                     &view->reservation, frontier);
   loom_runtime_storage_views_release(view->views);
 }
 
@@ -984,6 +1103,7 @@ static iree_status_t loom_runtime_storage_materialize(
     iree_atomic_ref_count_init(&views->ref_count);
     views->storage = storage;
     views->retirement = acquisition->retirement;
+    views->pending = acquisition->infos;
     loom_runtime_retirement_acquire(views->retirement);
   }
   iree_host_size_t i = 0;
@@ -1009,6 +1129,9 @@ static iree_status_t loom_runtime_storage_materialize(
     }
   }
   // Materialized views return their own tokens, even on rollback.
+  if (iree_status_is_ok(status)) {
+    acquisition->views = views;
+  }
   for (; i < acquisition->count; ++i) {
     iree_hal_pool_release_reservations(storage->allocator, 1,
                                        &acquisition->reservations[i],
@@ -1156,6 +1279,12 @@ iree_status_t loom_runtime_storage_acquisition_advance(
       status = loom_runtime_storage_publish_entries(acquisition);
     }
     if (iree_status_is_ok(status) && !cancel) {
+      if (acquisition->views) {
+        iree_hal_pool_advise_asan_reservations(
+            storage->allocator, acquisition->count, acquisition->reservations,
+            IREE_HAL_ASAN_RANGE_ADVICE_FLAG_ALLOCATED);
+        acquisition->views->pending = NULL;
+      }
       for (iree_host_size_t i = 0; i < acquisition->count; ++i) {
         *acquisition->slots[i].target = acquisition->slots[i].buffer;
       }
@@ -1163,6 +1292,11 @@ iree_status_t loom_runtime_storage_acquisition_advance(
       // Return every private reservation before discarding new addresses.
       for (iree_host_size_t i = 0; i < acquisition->count; ++i) {
         iree_hal_buffer_release(acquisition->slots[i].buffer);
+      }
+      // An unpublished parent must not reenter TLSF's address-only inventory
+      // through quarantine. All live views remain held.
+      if (acquisition->entry_count) {
+        loom_runtime_virtual_storage_trim(source);
       }
       status = iree_status_join(
           status, loom_runtime_storage_publish_entries(acquisition));
@@ -1281,8 +1415,8 @@ static void loom_runtime_virtual_pool_finish_acquire(
   }
   if (iree_status_is_ok(status) && admitted) {
     result = loom_runtime_virtual_pool_publish(
-        acquire->source, acquire->count, acquire->elements, acquire->requester,
-        acquire->reservations, acquire->infos);
+        acquire->source, acquire->count, acquire->requests, acquire->elements,
+        acquire->requester, acquire->reservations, acquire->infos);
   } else {
     loom_runtime_virtual_pool_restore(
         acquire->acquired_count, acquire->elements,
@@ -1392,6 +1526,7 @@ static void loom_runtime_virtual_pool_advance_trim(
   if (!requested) {
     return;
   }
+  loom_runtime_virtual_storage_trim(source);
   // Snapshot the immutable chain head; only this serialized owner adds nodes.
   // Logical callbacks only change states under the mutex.
   iree_device_size_t retained =
@@ -1679,6 +1814,7 @@ iree_status_t loom_runtime_virtual_pool_free(
   if (!pool) {
     return iree_ok_status();
   }
+  loom_runtime_virtual_pool_return_idle_storage(pool);
   iree_slim_mutex_lock(&pool->mutex);
   bool acquired = pool->first != NULL;
   bool borrowed = false;

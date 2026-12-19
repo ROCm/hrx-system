@@ -8,6 +8,7 @@
 #define LOOM_RUNTIME_STORAGE_VIRTUAL_POOL_H_
 
 #include "iree/base/threading/notification.h"
+#include "iree/hal/memory/tlsf_pool.h"
 #include "loom/runtime/execution/retirement.h"
 #include "loom/runtime/storage/memory.h"
 #include "loom/runtime/wake.h"
@@ -34,6 +35,16 @@ iree_status_t loom_runtime_virtual_pool_allocate(
 
 // Borrowed default HAL source for TLSF or another logical allocator.
 iree_hal_pool_t* loom_runtime_virtual_pool_handle(
+    loom_runtime_virtual_pool_t* pool);
+
+// Shared slab geometry and bounds policy. A regular slab includes its
+// redzones in the native page charged to each client's physical budget.
+const iree_hal_tlsf_pool_options_t* loom_runtime_virtual_pool_allocator_options(
+    const loom_runtime_virtual_pool_t* pool);
+
+// Returns privately quarantined parents before checking for external leases.
+// The serialized owner excludes concurrent placement.
+void loom_runtime_virtual_pool_return_idle_storage(
     loom_runtime_virtual_pool_t* pool);
 
 // Creates an independently accounted HAL source on this physical owner. The

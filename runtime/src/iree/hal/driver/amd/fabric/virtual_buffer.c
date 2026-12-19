@@ -7,6 +7,7 @@
 #include "iree/hal/driver/amd/fabric/virtual_buffer.h"
 
 #include "iree/hal/device_group.h"
+#include "iree/hal/driver/amd/fabric/asan.h"
 #include "iree/hal/driver/amd/fabric/memory.h"
 #include "iree/hal/driver/amd/fabric/memory_backend.h"
 #include "iree/hal/driver/amd/status.h"
@@ -57,6 +58,9 @@ static void iree_hal_amd_fabric_virtual_buffer_destroy(
   IREE_TRACE_ZONE_APPEND_VALUE_I64(z0, iree_hal_buffer_byte_length(base));
   iree_hal_amd_fabric_virtual_buffer_t* buffer =
       (iree_hal_amd_fabric_virtual_buffer_t*)base;
+  if (buffer->backing.advice) {
+    iree_hal_amd_fabric_asan_unregister_virtual(buffer->backing.advice);
+  }
   if (buffer->host_mapping) {
     const amdf_status_t status =
         buffer->api->host_mapping_destroy(buffer->host_mapping);
@@ -86,6 +90,10 @@ static iree_status_t iree_hal_amd_fabric_virtual_buffer_detach(
                                .info.mapping_access_ordinal;
   const amdf_status_t status =
       buffer->api->memory_reservation_detach(buffer->native, ordinal);
+  if (amdf_status_is_ok(status) && buffer->backing.advice) {
+    iree_hal_amd_fabric_asan_detach_virtual(
+        buffer->backing.advice, buffer->accesses[ordinal].projection);
+  }
   IREE_TRACE_ZONE_END(z0);
   return IREE_HAL_AMD_STATUS_FROM_AMDF(status, "memory_reservation_detach");
 }
@@ -101,7 +109,6 @@ static iree_status_t iree_hal_amd_fabric_virtual_buffer_update(
   }
   IREE_TRACE_ZONE_BEGIN(z0);
   IREE_TRACE_ZONE_APPEND_VALUE_I64(z0, update_count);
-  (void)projection;
   amdf_memory_mapping_update_t inline_updates[16];
   amdf_memory_mapping_update_t* native_updates = inline_updates;
   if (update_count > IREE_ARRAYSIZE(inline_updates)) {
@@ -172,13 +179,18 @@ static iree_status_t iree_hal_amd_fabric_virtual_buffer_update(
   if (iree_status_is_ok(status)) {
     IREE_TRACE_ZONE_BEGIN_NAMED(z1, "amdf_memory_reservation_update");
     IREE_TRACE_ZONE_APPEND_VALUE_I64(z1, update_count);
-    const amdf_status_t native_status =
-        reservation->api->memory_reservation_update(
-            reservation->native, ordinal, (uint32_t)update_count,
-            native_updates);
+    if (reservation->backing.advice) {
+      status = iree_hal_amd_fabric_asan_update_virtual(
+          reservation->backing.advice, projection, reservation->native, ordinal,
+          (uint32_t)update_count, native_updates);
+    } else {
+      status = IREE_HAL_AMD_STATUS_FROM_AMDF(
+          reservation->api->memory_reservation_update(
+              reservation->native, ordinal, (uint32_t)update_count,
+              native_updates),
+          "memory_reservation_update");
+    }
     IREE_TRACE_ZONE_END(z1);
-    status = IREE_HAL_AMD_STATUS_FROM_AMDF(native_status,
-                                           "memory_reservation_update");
   }
   if (native_updates != inline_updates) {
     iree_allocator_free(reservation->base.host_allocator, native_updates);
@@ -716,6 +728,29 @@ iree_status_t iree_hal_amd_fabric_virtual_buffer_create(
           "host_mapping_query_info");
     }
   }
+  // Distinct checked devices may share one projection. Register each
+  // execution address once, after native page-table identities are known.
+  const iree_hal_buffer_range_advice_t* advice = NULL;
+  for (iree_host_size_t i = 0;
+       i < scope.family_count && iree_status_is_ok(status); ++i) {
+    const iree_hal_queue_family_t* family = scope.families[i].family;
+    const uint32_t a =
+        reservation->scope_accesses[family->memory.queue_scope_id];
+    const iree_hal_amd_fabric_reservation_access_t* access =
+        &reservation->accesses[a];
+    if (!access->native.device) {
+      continue;
+    }
+    const iree_hal_amd_fabric_memory_backend_t* backend =
+        (const iree_hal_amd_fabric_memory_backend_t*)
+            iree_hal_device_memory_backend(
+                iree_hal_queue_family_device(family));
+    if (backend->native.asan) {
+      status = iree_hal_amd_fabric_asan_register_virtual(
+          backend->native.asan, access->projection, access->info.address,
+          options->byte_length, host_allocator, &advice);
+    }
+  }
   if (reservation->native && iree_status_is_ok(status)) {
     for (uint32_t id = 1; id < contract->scope_count; ++id) {
       const uint32_t a = reservation->scope_accesses[id];
@@ -724,6 +759,7 @@ iree_status_t iree_hal_amd_fabric_virtual_buffer_create(
       }
     }
     reservation->backing = (iree_hal_buffer_backing_facts_t){
+        .advice = advice,
         .notification = owner->notification,
         .tracker =
             iree_hal_device_topology_info(owner->device)->frontier.tracker,
@@ -743,6 +779,9 @@ iree_status_t iree_hal_amd_fabric_virtual_buffer_create(
     reservation->base.projections = reservation->projections;
     *out_buffer = &reservation->base.buffer;
   } else {
+    if (advice) {
+      iree_hal_amd_fabric_asan_unregister_virtual(advice);
+    }
     if (reservation->host_mapping) {
       status = iree_status_join(
           status,

@@ -319,8 +319,8 @@ workspace is reclaimed before reloadable model data under pressure.
 Elastic backing fails during device-group initialization when the required
 mapping capabilities are unavailable. Model-specific resource requirements are
 checked during preparation. Neither path silently changes the memory policy.
-Address-sanitized devices require fixed backing so their allocations can be
-published to the sanitizer shadow state.
+With address checks enabled, the backing provider must also support publishing
+the bounds of each allocation.
 
 All listeners share one catalog, worker pool and connection budget. A port of
 zero requests an ephemeral port. One JSON `ready` record is written to stderr
@@ -339,12 +339,12 @@ command does not select another server over TCP.
 
 ## Checking kernels
 
-For a model that fits in fixed backing, this configuration checks memory
-accesses on an AMD GPU with shader notification support.
+This configuration checks memory accesses with the default elastic pool on
+an AMD GPU with shader notification support.
 
 ```sh
 loom-serve --device='amdgpu:?asan_report_policy=fail-device' \
-  --pool_backing=fixed --sanitizer=asan --model=models/chat/model.json
+  --sanitizer=asan --model=models/chat/model.json
 ```
 
 `--sanitizer` accepts `access` (`asan`), `value`, `operation`, `race`
@@ -352,13 +352,20 @@ loom-serve --device='amdgpu:?asan_report_policy=fail-device' \
 `value` and `operation`. `all` selects all four checks. The policy applies
 to every service, including models registered and variants compiled after
 startup. With `--devices`, every device in the inventory must support the
-requested services. Put the report policy in each AMD device URI and select
-`fixed` in each pool for access checks. Fixed pools require zero
+requested services. Put the report policy in each AMD device URI. Access
+checks work with both elastic and fixed pools. Fixed pools require zero
 `memory_bytes` and `memory_prewarm_bytes`.
 
-With elastic backing, `--sanitizer=value` can check declared ranges without
-address shadow. For example, it can report a page ID outside the assumed
-range. It cannot tell whether a page with an in-range ID is still mapped.
+With elastic backing, each byte checked must be live and mapped. Workspace
+and persistent allocations have redzones on both sides. Sparse cache slices
+retain their native page layout. Unmapped gaps, trimmed pages, and padding
+past a slice's last byte remain poisoned. Large gaps share read-only shadow
+storage. The shadow uses memory outside the pool's `memory_bytes` budget.
+
+Address checks cannot detect a jump directly into another live allocation, a
+stale pointer after reuse, or an overrun between tensors inside one allocation.
+They also do not enforce read or write permissions on mapped pages.
+`--sanitizer=value` can check declared ranges such as valid page IDs.
 
 Bare URI parameters such as `?asan` provision services for existing checks.
 Only `--sanitizer` asks the compiler to insert checks. Authored operations can

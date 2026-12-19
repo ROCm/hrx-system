@@ -31,6 +31,7 @@ exports_files(
         "testdata/control/kernels.loom",
         "testdata/jit/config.loom",
         "testdata/jit/control.loom",
+        "testdata/jit/elastic_bounds.loom",
         "testdata/jit/preparation.loom",
         "testdata/jit/stage.loom",
         "testdata/jit/vm_helpers.loom",

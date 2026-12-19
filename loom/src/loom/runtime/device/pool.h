@@ -20,7 +20,7 @@ extern "C" {
 typedef struct loom_runtime_pool_t loom_runtime_pool_t;
 
 typedef enum loom_runtime_pool_backing_e {
-  // Ordinary fixed allocations, including device address sanitizer use.
+  // Ordinary fixed allocations with eager physical backing.
   LOOM_RUNTIME_POOL_BACKING_FIXED = 0,
   // Stable virtual roots with independently reclaimable physical slabs.
   LOOM_RUNTIME_POOL_BACKING_ELASTIC = 1,
@@ -69,7 +69,7 @@ typedef struct loom_runtime_pool_options_t {
   // Minimum reusable state-page backing to acquire at pool creation, in bytes.
   // This one-time warmup is charged to memory_limit and remains reclaimable.
   uint64_t memory_prewarm_bytes;
-  // Fixed workspace sanitizer policy, qualified by the HAL child allocator.
+  // Device address sanitizer policy, qualified against the actual backing.
   iree_hal_asan_pool_options_t asan;
   // Required backing domain for both ordinary and elastic physical sources.
   loom_runtime_pool_placement_t placement;
@@ -90,9 +90,13 @@ iree_status_t loom_runtime_pool_allocate(
     loom_runtime_pool_t** out_pool);
 
 // True while registered models, parameter banks, retained output, or elastic
-// reservations still borrow the owner. The pool's own idle allocator ranges
-// are excluded. NULL is unused. Called on the serialized owner.
+// reservations still borrow the owner. Includes parents held in private
+// allocator quarantine until prepare_release. NULL is unused.
 bool loom_runtime_pool_is_in_use(const loom_runtime_pool_t* pool);
+
+// Returns idle private claims on the serialized owner, then tests whether
+// the pool can be released. Live consumers keep the entire owner intact.
+bool loom_runtime_pool_prepare_release(loom_runtime_pool_t* pool);
 
 // Releases a retired owner. Live consumers or failed native cleanup
 // preserve remaining ownership for the caller. NULL is permitted. All model,
