@@ -9,6 +9,7 @@
 
 #include "loom/ops/vector/ops.h"
 #include "loom/target/legalization.h"
+#include "loom/transforms/vector/target_legalization.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -50,18 +51,25 @@ iree_status_t loom_aie_legalize_lane_integer_to_float(
 #define LOOM_AIE_DIVISION_RULE(kind_) \
   LOOM_AIE_LANE_RULE(kind_, LOOM_SCALAR_TYPE_SET_INTEGER_PAYLOAD, division)
 
-// Both core descriptor sets give native packet contracts first claim.
-#define LOOM_AIE_INTEGER_LANE_RULES(product_types_)                         \
-  LOOM_AIE_DIVISION_RULE(DIVSI), LOOM_AIE_DIVISION_RULE(DIVUI),             \
-      LOOM_AIE_DIVISION_RULE(REMSI), LOOM_AIE_DIVISION_RULE(REMUI),         \
-      LOOM_AIE_DIVISION_RULE(DIVREMSI), LOOM_AIE_DIVISION_RULE(DIVREMUI),   \
-      LOOM_AIE_LANE_RULE(SITOFP, LOOM_SCALAR_TYPE_SET_INTEGER_PAYLOAD_LE32, \
-                         integer_to_float),                                 \
-      LOOM_AIE_LANE_RULE(UITOFP, LOOM_SCALAR_TYPE_SET_INTEGER_PAYLOAD_LE32, \
-                         integer_to_float),                                 \
-      LOOM_AIE_LANE_RULE(MULI, product_types_, arithmetic),                 \
-      LOOM_AIE_LANE_RULE(SHLI, LOOM_SCALAR_TYPE_SET_I64, arithmetic),       \
-      LOOM_AIE_LANE_RULE(SHRSI, LOOM_SCALAR_TYPE_SET_I64, arithmetic),      \
+// Prefer scalar conversion for an isolated store. A one-lane packet
+// remains legal when it completes a wider vector.
+#define LOOM_AIE_INTEGER_LANE_RULES(product_types_)                            \
+  LOOM_AIE_DIVISION_RULE(DIVSI), LOOM_AIE_DIVISION_RULE(DIVUI),                \
+      LOOM_AIE_DIVISION_RULE(REMSI), LOOM_AIE_DIVISION_RULE(REMUI),            \
+      LOOM_AIE_DIVISION_RULE(DIVREMSI), LOOM_AIE_DIVISION_RULE(DIVREMUI),      \
+      LOOM_VECTOR_UNROLL_LANES_RULE(SITOFP,                                    \
+                                    LOOM_SCALAR_TYPE_SET_INTEGER_PAYLOAD_LE32, \
+                                    loom_vector_match_stored_lane),            \
+      LOOM_VECTOR_UNROLL_LANES_RULE(UITOFP,                                    \
+                                    LOOM_SCALAR_TYPE_SET_INTEGER_PAYLOAD_LE32, \
+                                    loom_vector_match_stored_lane),            \
+      LOOM_AIE_LANE_RULE(SITOFP, LOOM_SCALAR_TYPE_SET_INTEGER_PAYLOAD_LE32,    \
+                         integer_to_float),                                    \
+      LOOM_AIE_LANE_RULE(UITOFP, LOOM_SCALAR_TYPE_SET_INTEGER_PAYLOAD_LE32,    \
+                         integer_to_float),                                    \
+      LOOM_AIE_LANE_RULE(MULI, product_types_, arithmetic),                    \
+      LOOM_AIE_LANE_RULE(SHLI, LOOM_SCALAR_TYPE_SET_I64, arithmetic),          \
+      LOOM_AIE_LANE_RULE(SHRSI, LOOM_SCALAR_TYPE_SET_I64, arithmetic),         \
       LOOM_AIE_LANE_RULE(SHRUI, LOOM_SCALAR_TYPE_SET_I64, arithmetic)
 
 #endif  // LOOM_TARGET_ARCH_AMD_XDNA_AIE_VECTOR_SCALARIZATION_H_

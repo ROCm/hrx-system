@@ -516,6 +516,59 @@ check.scenario @i32_to_float_4_values_2 {
   check.return
 }
 
+// The signed store overwrites the input word. Both conversions must use
+// the original lane even when they are lowered as separate scalar stores.
+func.def @word_to_float_in_place(%storage: buffer) {
+  %base = index.constant 0 : offset
+  %begin = index.constant 0 : index
+  %end = index.constant 512 : index
+  %step = index.constant 1 : index
+  %words = buffer.view %storage[%base] : buffer -> view<2x512xi32>
+  %result = buffer.view %storage[%base] : buffer -> view<2x512xf32>
+  scf.for %i = [%begin to %end step %step] {
+    %word = vector.load %words[0, %i] : view<2x512xi32> -> vector<1xi32>
+    %signed = vector.sitofp %word : vector<1xi32> to vector<1xf32>
+    vector.store %signed, %result[0, %i] : vector<1xf32>, view<2x512xf32>
+    %unsigned = vector.uitofp %word : vector<1xi32> to vector<1xf32>
+    vector.store %unsigned, %result[1, %i] : vector<1xf32>, view<2x512xf32>
+  }
+  func.return
+}
+
+// Starting at INT32_MIN puts the signed and unsigned magnitudes on opposite
+// sides of 2^31. The window covers both tie parities at both spacings.
+func.def @word_to_float_reference(%storage: buffer) {
+  %base = index.constant 0 : offset
+  %begin = index.constant 0 : index
+  %end = index.constant 512 : index
+  %step = index.constant 1 : index
+  %words = buffer.view %storage[%base] : buffer -> view<2x512xi32>
+  %fraction_bits = scalar.constant 23 : i32
+  %bias = scalar.constant 127 : i32
+  %infinity = scalar.constant 2139095040 : i32
+  %sign_bit = scalar.constant -2147483648 : i32
+  scf.for %i = [%begin to %end step %step] {
+    %word = view.load %words[0, %i] : view<2x512xi32> -> i32
+    %absolute = scalar.negi %word : i32
+    %magnitude = func.call @rounded_magnitude(%absolute, %fraction_bits, %bias, %infinity) : (i32, i32, i32, i32) -> (i32)
+    %signed = scalar.ori %magnitude, %sign_bit : i32
+    %unsigned = func.call @rounded_magnitude(%word, %fraction_bits, %bias, %infinity) : (i32, i32, i32, i32) -> (i32)
+    view.store %signed, %words[0, %i] : i32, view<2x512xi32>
+    view.store %unsigned, %words[1, %i] : i32, view<2x512xi32>
+  }
+  func.return
+}
+
+check.scenario @word_to_float_in_place_rounding {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %storage = check.generate.iota offset(-2147483648) step(1) : tensor<2x512xi32>
+    check.compare<@word_to_float_in_place, @word_to_float_reference>(%storage) : (tensor<2x512xi32>) -> () {
+      check.expect.bitwise actual(%storage) expected(%storage) : tensor<2x512xi32>
+    }
+  }
+  check.return
+}
+
 // Above 2^24 a binary32 intermediate can round either neighbor of
 // a bfloat16 midpoint onto the tie. Visit each midpoint in the eight
 // affected binades, its predecessor and successor, and their negatives.
@@ -602,6 +655,42 @@ check.scenario @word_to_bfloat_rounding {
     %output = check.generate.fill value(42) : tensor<4x2064xi16>
     check.compare<@word_to_bfloat, @word_bfloat_reference>(%input, %output) : (tensor<2064xi32>, tensor<4x2064xi16>) -> () {
       check.expect.bitwise actual(%output) expected(%output) : tensor<4x2064xi16>
+    }
+  }
+  check.return
+}
+
+// Both half values have a fractional part. Truncate toward zero under
+// the requested signedness and leave the two neighboring bytes intact.
+func.def @half_to_single_bytes(%input: buffer, %output: buffer) {
+  %source, %destination = buffer.assume.noalias %input, %output : buffer, buffer
+  %base = index.constant 0 : offset
+  %halves = buffer.view %source[%base] : buffer -> view<2xf16>
+  %bytes = buffer.view %destination[%base] : buffer -> view<4xi8>
+  %negative = vector.load %halves[0] : view<2xf16> -> vector<1xf16>
+  %positive = vector.load %halves[1] : view<2xf16> -> vector<1xf16>
+  %signed = vector.fptosi %negative : vector<1xf16> to vector<1xi8>
+  %unsigned = vector.fptoui %positive : vector<1xf16> to vector<1xi8>
+  vector.store %signed, %bytes[1] : vector<1xi8>, view<4xi8>
+  vector.store %unsigned, %bytes[2] : vector<1xi8>, view<4xi8>
+  func.return
+}
+
+func.def @single_bytes_reference(%input: buffer, %output: buffer) {
+  %base = index.constant 0 : offset
+  %bytes = buffer.view %output[%base] : buffer -> view<4xi8>
+  // The unsigned result of truncating 255.75 is the byte 0xFF.
+  %truncated = vector.constanti [-3, -1] : vector<2xi8>
+  vector.store %truncated, %bytes[1] : vector<2xi8>, view<4xi8>
+  func.return
+}
+
+check.scenario @half_to_single_byte_fractions {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %input = check.generate.iota offset(-3.75) step(259.5) : tensor<2xf16>
+    %output = check.generate.fill value(42) : tensor<4xi8>
+    check.compare<@half_to_single_bytes, @single_bytes_reference>(%input, %output) : (tensor<2xf16>, tensor<4xi8>) -> () {
+      check.expect.bitwise actual(%output) expected(%output) : tensor<4xi8>
     }
   }
   check.return

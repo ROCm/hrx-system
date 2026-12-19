@@ -67,14 +67,29 @@ iree_status_t loom_vector_legalize_float_extrema(
     loom_target_legalization_context_t* context, loom_op_t* op,
     loom_target_legalizer_result_t* out_result);
 
-// Scalarizes one vector.index_cast through scalar address conversions even
-// when its vector address type has no direct target carrier. The enclosing
-// target legalization fixed point removes the transient aggregate when all
-// uses remain decomposable; final legality rejects an escaping aggregate.
-iree_status_t loom_vector_legalize_index_cast(
+// Eagerly expands the registered operation into its descriptor's scalar
+// program, capturing operands at the operation. The legalization fixed point
+// can eliminate the transient vector even if it has no native carrier.
+iree_status_t loom_vector_legalize_unrolled_lanes(
     const loom_target_legalizer_entry_t* entry,
     loom_target_legalization_context_t* context, loom_op_t* op,
     loom_target_legalizer_result_t* out_result);
+
+// A sole store can consume a single lane without repacking it. Leave lanes
+// used to assemble a wider vector under the target's packet policy.
+bool loom_vector_match_stored_lane(
+    const loom_target_legalizer_entry_t* entry,
+    const loom_target_legalization_context_t* context, const loom_op_t* op);
+
+// Prefer eager scalar expansion over a native packet for matched operations.
+#define LOOM_VECTOR_UNROLL_LANES_RULE(kind_, types_, match_)   \
+  {                                                            \
+      .flags = LOOM_TARGET_LEGALIZER_ENTRY_FLAG_REWRITE_LEGAL, \
+      .root_kind = LOOM_OP_VECTOR_##kind_,                     \
+      .first_operand_element_types = (types_),                 \
+      .match = (match_),                                       \
+      .legalize = loom_vector_legalize_unrolled_lanes,         \
+  }
 
 // Widens a sub-halfword shift or modular product to i16 in packets that
 // fit both carriers. Targets with packed halfword multiplication can opt
