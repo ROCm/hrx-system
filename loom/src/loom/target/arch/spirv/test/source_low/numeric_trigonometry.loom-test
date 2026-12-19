@@ -36,16 +36,16 @@ low.func.def target<spirv.logical.core> abi(shader_entry_point) @vector_radians(
   %18 = OpConstant.i32 0 : reg<spirv.id : index>
   %19 = OpPtrAccessChain.storage_buffer.v4f32.address_index %input, %18
   %20 = OpLoad.storage_buffer.v4f32 %19 : reg<spirv.id : vector<4xf32>>
-  %21 = OpExtInst.GLSL.std.450.Sin.v4f32 %20
-  %22 = OpExtInst.GLSL.std.450.Cos.v4f32 %21
-  %23 = OpConstant.i32 1 : reg<spirv.id : index>
-  %24 = OpPtrAccessChain.storage_buffer.v4f32.address_index %input, %23
-  %25 = OpLoad.storage_buffer.v4f32 %24 : reg<spirv.id : vector<4xf32>>
-  %26 = OpExtInst.GLSL.std.450.Sin.v4f32 %25
+  %21 = OpConstant.i32 1 : reg<spirv.id : index>
+  %22 = OpPtrAccessChain.storage_buffer.v4f32.address_index %input, %21
+  %23 = OpLoad.storage_buffer.v4f32 %22 : reg<spirv.id : vector<4xf32>>
+  %24 = OpExtInst.GLSL.std.450.Sin.v4f32 %20
+  %25 = OpExtInst.GLSL.std.450.Cos.v4f32 %24
+  %26 = OpExtInst.GLSL.std.450.Sin.v4f32 %23
   %27 = OpExtInst.GLSL.std.450.Cos.v4f32 %26
   %29 = OpPtrAccessChain.storage_buffer.v4f32.address_index %output, %18
-  OpStore.storage_buffer.v4f32 %29, %22
-  %31 = OpPtrAccessChain.storage_buffer.v4f32.address_index %output, %23
+  OpStore.storage_buffer.v4f32 %29, %25
+  %31 = OpPtrAccessChain.storage_buffer.v4f32.address_index %output, %21
   OpStore.storage_buffer.v4f32 %31, %27
   return
 }

@@ -298,6 +298,38 @@ check.scenario @exchange_sums_values {
   check.return
 }
 
+// The destination lies between two overlapping inputs. Neither forward nor
+// backward stores preserve both observations. Include a single-lane tail.
+func.def @shifted_sums(%data: buffer) {
+  %base = index.constant 0 : offset
+  %view = buffer.view %data[%base] : buffer -> view<264xi32>
+  %a = vector.load %view[0] : view<264xi32> -> vector<257xi32>
+  %b = vector.load %view[7] : view<264xi32> -> vector<257xi32>
+  %sum = vector.addi %a, %b : vector<257xi32>
+  %bias = vector.splati 1 : vector<257xi32>
+  %result = vector.addi %sum, %bias : vector<257xi32>
+  vector.store %result, %view[3] : vector<257xi32>, view<264xi32>
+  func.return
+}
+
+check.scenario @shifted_sums_values {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %data = check.generate.iota offset(0) step(1) : tensor<264xi32>
+    %prefix = check.tensor.view %data offset(0) : tensor<264xi32> -> tensor<3xi32>
+    %result = check.tensor.view %data offset(12) : tensor<264xi32> -> tensor<257xi32>
+    %suffix = check.tensor.view %data offset(1040) : tensor<264xi32> -> tensor<4xi32>
+    %first = check.generate.iota offset(0) step(1) : tensor<3xi32>
+    %sums = check.generate.iota offset(8) step(2) : tensor<257xi32>
+    %last = check.generate.iota offset(260) step(1) : tensor<4xi32>
+    check.compare<@shifted_sums>(%data) : (tensor<264xi32>) -> () {
+      check.expect.bitwise actual(%prefix) expected(%first) : tensor<3xi32>
+      check.expect.bitwise actual(%result) expected(%sums) : tensor<257xi32>
+      check.expect.bitwise actual(%suffix) expected(%last) : tensor<4xi32>
+    }
+  }
+  check.return
+}
+
 // Storing the trailing bytes first overwrites words in the leading window.
 // The incomplete final packet must also preserve the three untouched bytes.
 func.def @compact_windows(%data: buffer) {

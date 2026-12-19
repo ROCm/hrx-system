@@ -171,6 +171,9 @@ typedef enum loom_target_vector_packet_policy_flag_bits_e {
   // A native packet can join and split two half-width dense, unaligned
   // windows. A closed pointwise expression may duplicate the common lanes.
   LOOM_TARGET_VECTOR_PACKET_POLICY_FLAG_OVERLAPPING_WINDOWS = 1u << 10,
+  // Schedule a native packet consumed alone or with literals like a scalar
+  // read. Keep it in flight unless it spans a completed group of reads.
+  LOOM_TARGET_VECTOR_PACKET_POLICY_FLAG_GROUP_NATIVE_READS = 1u << 11,
 } loom_target_vector_packet_policy_flag_bits_t;
 typedef uint16_t loom_target_vector_packet_policy_flags_t;
 

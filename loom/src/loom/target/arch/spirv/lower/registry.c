@@ -186,6 +186,7 @@ static const loom_target_vector_packet_policy_t kSpirvVectorPacketPolicy = {
              LOOM_TARGET_VECTOR_PACKET_POLICY_FLAG_BOUNDARY_PROJECTION |
              LOOM_TARGET_VECTOR_PACKET_POLICY_FLAG_SCALAR_MEMORY_FOR_COMPUTE |
              LOOM_TARGET_VECTOR_PACKET_POLICY_FLAG_NO_PRIVATE_STAGING |
+             LOOM_TARGET_VECTOR_PACKET_POLICY_FLAG_GROUP_NATIVE_READS |
              LOOM_TARGET_VECTOR_PACKET_POLICY_FLAG_REPLAY_REQUIRES_CONTRACT,
     .structural_lane_limits = kSpirvVectorPacketStructuralLaneLimits,
     .maximum_unpacketized_bit_count = 256u,

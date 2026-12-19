@@ -18,10 +18,9 @@
 extern "C" {
 #endif
 
-// Maximum source packet operations cloned by the alias-preserving static
-// fallback. Larger producer graphs stage through one private vector so compile
-// time and emitted code remain proportional to the graph instead of the
-// product of graph size and packet count.
+// Maximum packet operations in a single static capture. Larger graphs use
+// a loop when possible. Targets without private staging can keep the required
+// output snapshot in SSA and retire one bounded group of inputs at a time.
 #define LOOM_VECTOR_PACKET_STATIC_OP_LIMIT 64u
 
 // Keep short runs of independent native transfers in one scheduling region.

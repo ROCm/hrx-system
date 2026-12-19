@@ -16,9 +16,10 @@ extern "C" {
 // Returns pass metadata for source-level read sinking.
 const loom_pass_info_t* loom_sink_single_use_reads_pass_info(void);
 
-// Sinks single-use multi-lane vector reads and scalars that stay live across
-// a group of reads consumed together. Motion stays within one block and
-// preserves memory ordering, convergence, and observable effects.
+// Sinks single-use wide vector reads. Scalars and target-selected packets
+// without competing inputs sink only across a completed read group.
+// Motion stays within one block and preserves memory ordering, convergence,
+// and observable effects.
 iree_status_t loom_sink_single_use_reads_run(loom_pass_t* pass,
                                              loom_module_t* module,
                                              loom_func_like_t function);

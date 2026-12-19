@@ -171,3 +171,64 @@ func.def @shaped_scale_and_bias(%a: vector<4xf32>, %b: vector<4xf32>, %c: vector
   %52 = vector.addf %50, %51 : vector<2xf32>
   func.return %44, %47, %52 : vector<4xf32>, vector<4xf32>, vector<2xf32>
 }
+
+// ====
+
+// RUN: pass target=spirv:vulkan1.3+bda sink-single-use-reads
+
+// A bitcast and an immediate shift can keep a head start on memory. A
+// competing live operand or an intervening pair of reads favors sinking.
+func.def @retire_native_read_group(%view: view<16xi32>) -> (vector<4xf32>, vector<4xi32>, vector<4xi32>) {
+  %late = vector.load %view[12] : view<16xi32> -> vector<4xi32>
+  %first = vector.load %view[0] : view<16xi32> -> vector<4xi32>
+  %scale = vector.load %view[4] : view<16xi32> -> vector<4xi32>
+  %input = vector.load %view[8] : view<16xi32> -> vector<4xi32>
+  %x = vector.load %view[4] : view<16xi32> -> vector<4xi32>
+  %y = vector.load %view[8] : view<16xi32> -> vector<4xi32>
+  %bits = vector.bitcast %first : vector<4xi32> to vector<4xf32>
+  %c1 = vector.splati 1 : vector<4xi32>
+  %shift = vector.shrui %input, %c1 : vector<4xi32>
+  %product = vector.muli %shift, %scale : vector<4xi32>
+  %sum = vector.addi %x, %y : vector<4xi32>
+  %last = vector.addi %late, %c1 : vector<4xi32>
+  %result = vector.addi %sum, %last : vector<4xi32>
+  func.return %bits, %product, %result : vector<4xf32>, vector<4xi32>, vector<4xi32>
+}
+
+// ----
+func.def @retire_native_read_group(%view: view<16xi32>) -> (vector<4xf32>, vector<4xi32>, vector<4xi32>) {
+  %first = vector.load %view[0] : view<16xi32> -> vector<4xi32>
+  %input = vector.load %view[8] : view<16xi32> -> vector<4xi32>
+  %x = vector.load %view[4] : view<16xi32> -> vector<4xi32>
+  %y = vector.load %view[8] : view<16xi32> -> vector<4xi32>
+  %bits = vector.bitcast %first : vector<4xi32> to vector<4xf32>
+  %c1 = vector.splati 1 : vector<4xi32>
+  %shift = vector.shrui %input, %c1 : vector<4xi32>
+  %scale = vector.load %view[4] : view<16xi32> -> vector<4xi32>
+  %product = vector.muli %shift, %scale : vector<4xi32>
+  %sum = vector.addi %x, %y : vector<4xi32>
+  %late = vector.load %view[12] : view<16xi32> -> vector<4xi32>
+  %last = vector.addi %late, %c1 : vector<4xi32>
+  %result = vector.addi %sum, %last : vector<4xi32>
+  func.return %bits, %product, %result : vector<4xf32>, vector<4xi32>, vector<4xi32>
+}
+
+// ====
+
+// RUN: with-checks pass target=spirv:vulkan1.3+bda target-legalize{mode=eager,policy=require-native}
+
+// Count full transfers and the shared invariant without listing every packet.
+// The shifted_sums corpus case verifies both overlapping reads and the tail.
+func.def @oversized_result_snapshot(%data: view<264xi32>) {
+  %a = vector.load %data[0] : view<264xi32> -> vector<257xi32>
+  %b = vector.load %data[7] : view<264xi32> -> vector<257xi32>
+  %bias = vector.splati 1 : vector<257xi32>
+  %sum = vector.addi %a, %b : vector<257xi32>
+  %result = vector.addi %sum, %bias : vector<257xi32>
+  vector.store %result, %data[3] : vector<257xi32>, view<264xi32>
+  func.return
+}
+
+// ----
+CHECK-COUNT-64: vector.store *, %data[*] : vector<4xi32>, view<264xi32>
+CHECK-COUNT-1: * = vector.splati 1 : vector<4xi32>

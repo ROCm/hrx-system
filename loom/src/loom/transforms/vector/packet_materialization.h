@@ -125,8 +125,9 @@ bool loom_vector_packet_static_expansion_is_bounded(
     const loom_vector_packetization_t* packetization,
     const loom_vector_packet_shape_t* shape);
 
-// Emits a bounded store. Interleaving requires that each write preserves
-// every read in the remaining packets.
+// Emits the selected static transfers. Interleaving requires that each write
+// preserves every remaining read. Otherwise the entire result precedes all
+// writes, even when the inputs require multiple capture groups.
 iree_status_t loom_vector_packet_static_store(
     loom_vector_packetization_t* packetization,
     const loom_vector_memory_footprint_t* store_footprint,

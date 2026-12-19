@@ -888,7 +888,18 @@ iree_status_t loom_vector_packet_legalize_store(
           &shape);
   const bool resident_results =
       bounded_snapshot && shape.chunk_count <= policy->packet_register_count;
-  if (resident_results ||
+  // Without staging or an indexed carrier, overlap requires one SSA result
+  // per packet. A closed graph can retire its inputs in groups instead of
+  // retaining every input (or scalarizing when the join exceeds the budget).
+  // The source-level math partition has only a suggested width. Wait for
+  // actual target limits before expanding beyond the static budget.
+  const bool capture_results =
+      !can_interleave && !bounded_slices && read_count &&
+      context->target_facts && !policy->maximum_indexed_bit_count &&
+      !loom_vector_packet_private_staging_allowed(policy) &&
+      shape.lane_count <= UINT16_MAX &&
+      loom_vector_packet_tuple_is_exclusive(&packetization, op, NULL);
+  if (resident_results || capture_results ||
       (static_expansion_is_bounded &&
        (needs_snapshot || overlap_bitcasts || short_native))) {
     // Retain at most one group of results across ordinary aligned stores.
