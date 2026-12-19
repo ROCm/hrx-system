@@ -356,13 +356,27 @@ func.def @caller(%done: i1) {
   func.return
 }
 
+func.def @recover() {
+  scf.try {
+    func.call @plain() : ()
+  } catch(%cause: error) {
+    func.return
+  }
+  func.return
+}
+
 func.def @plain() {
+  scf.try {
+  } catch(%cause: error) {
+  }
   func.return
 }
 )");
 
   const loom_symbol_reference_table_t table = BuildTable(module.get());
   EXPECT_NE(table.callable_exit_symbols, nullptr);
+  EXPECT_TRUE(loom_symbol_reference_symbol_has_callable_exit(
+      &table, FindSymbol(module.get(), IREE_SV("recover"))));
   EXPECT_TRUE(loom_symbol_reference_symbol_has_callable_exit(
       &table, FindSymbol(module.get(), IREE_SV("exiting"))));
   EXPECT_FALSE(loom_symbol_reference_symbol_has_callable_exit(

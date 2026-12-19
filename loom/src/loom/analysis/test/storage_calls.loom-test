@@ -551,3 +551,81 @@ func.def @test(%limit: index, %condition: i1) {
 
 // ----
 local: accessed=yes single_instance=yes
+
+// ====
+
+// The same result can alias a different allocation at each nested return.
+// None of the returns captures the second, unused result.
+func.decl @validate()
+
+func.def @choose(%early: i1, %first: buffer, %fallback: buffer, %last: buffer, %other: buffer) -> (buffer, buffer) {
+  scf.try {
+    func.exit %early : i1 {
+      func.return %first, %other : buffer, buffer
+    }
+    func.call @validate() : ()
+  } catch(%cause: error) {
+    func.return %fallback, %other : buffer, buffer
+  }
+  func.return %last, %other : buffer, buffer
+}
+
+func.def @test(%limit: index, %early: i1, %input: buffer) {
+  %origin = index.constant 0 : index
+  %bytes = index.constant 4 : offset
+  %step = index.constant 1 : index
+  scf.for %i = [%origin to %limit step %step] {
+    %first = buffer.alloca<private> align(4) %bytes : buffer
+    %fallback = buffer.alloca<private> align(4) %bytes : buffer
+    %ignored = buffer.alloca<private> align(4) %bytes : buffer
+    %alias, %unused = func.call @choose(%early, %first, %fallback, %input, %ignored) : (i1, buffer, buffer, buffer, buffer) -> (buffer, buffer)
+    %slot = buffer.view %alias[%origin] : buffer -> view<1xi32>
+    %read = view.load %slot[0] : view<1xi32> -> i32
+  }
+  func.return
+}
+
+// ----
+first: accessed=yes single_instance=yes
+fallback: accessed=yes single_instance=yes
+ignored: accessed=no single_instance=yes
+first / fallback: workgroup_nonoverlap=unproven
+first / ignored: workgroup_nonoverlap=unproven
+fallback / ignored: workgroup_nonoverlap=unproven
+
+// ====
+
+// A throw in a resultless conditional transfers no buffer. The actual body
+// and handler yields forward to the same result, through the cleanup.
+func.def @choose(%reject: i1, %first: buffer, %fallback: buffer) -> (buffer) {
+  %alias = scf.try -> (buffer) {
+    scf.if %reject {
+      %cause = error.constant<invalid_argument> : error
+      scf.throw %cause : error
+    }
+    scf.yield %first : buffer
+  } catch(%failure: error) {
+    scf.yield %fallback : buffer
+  } finally {
+  }
+  func.return %alias : buffer
+}
+
+func.def @test(%limit: index, %reject: i1) {
+  %origin = index.constant 0 : index
+  %bytes = index.constant 4 : offset
+  %step = index.constant 1 : index
+  scf.for %i = [%origin to %limit step %step] {
+    %first = buffer.alloca<private> align(4) %bytes : buffer
+    %fallback = buffer.alloca<private> align(4) %bytes : buffer
+    %alias = func.call @choose(%reject, %first, %fallback) : (i1, buffer, buffer) -> (buffer)
+    %slot = buffer.view %alias[%origin] : buffer -> view<1xi32>
+    %read = view.load %slot[0] : view<1xi32> -> i32
+  }
+  func.return
+}
+
+// ----
+first: accessed=yes single_instance=yes
+fallback: accessed=yes single_instance=yes
+first / fallback: workgroup_nonoverlap=unproven

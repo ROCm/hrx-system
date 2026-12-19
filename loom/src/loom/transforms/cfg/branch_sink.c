@@ -7,6 +7,7 @@
 #include "loom/transforms/cfg/branch_sink.h"
 
 #include "loom/analysis/motion.h"
+#include "loom/ir/ancestry.h"
 #include "loom/ir/context.h"
 #include "loom/ir/module.h"
 #include "loom/ops/cfg/ops.h"
@@ -115,55 +116,10 @@ typedef struct loom_branch_sink_context_t {
 // Use classification
 //===----------------------------------------------------------------------===//
 
-#define LOOM_BRANCH_SINK_REGION_INDEX_NONE UINT8_MAX
-
-static uint8_t loom_branch_sink_direct_region_index(
-    loom_region_branch_t branch, const loom_region_t* region) {
-  if (!region) {
-    return LOOM_BRANCH_SINK_REGION_INDEX_NONE;
-  }
-  loom_region_t** regions = loom_op_regions(branch.op);
-  for (uint8_t i = 0; i < branch.op->region_count; ++i) {
-    if (regions[i] == region) {
-      return i;
-    }
-  }
-  return LOOM_BRANCH_SINK_REGION_INDEX_NONE;
-}
-
-static uint8_t loom_branch_sink_op_region_index(loom_region_branch_t branch,
-                                                const loom_op_t* op) {
-  for (const loom_op_t* current = op; current; current = current->parent_op) {
-    if (current->parent_op != branch.op) {
-      continue;
-    }
-    return loom_branch_sink_direct_region_index(
-        branch,
-        current->parent_block ? current->parent_block->parent_region : NULL);
-  }
-  return LOOM_BRANCH_SINK_REGION_INDEX_NONE;
-}
-
-static uint8_t loom_branch_sink_block_arg_region_index(
-    loom_region_branch_t branch, const loom_block_t* block) {
-  if (!block) {
-    return LOOM_BRANCH_SINK_REGION_INDEX_NONE;
-  }
-  uint8_t direct_region_index =
-      loom_branch_sink_direct_region_index(branch, block->parent_region);
-  if (direct_region_index != LOOM_BRANCH_SINK_REGION_INDEX_NONE) {
-    return direct_region_index;
-  }
-  if (!block->first_op || !block->first_op->parent_op) {
-    return LOOM_BRANCH_SINK_REGION_INDEX_NONE;
-  }
-  return loom_branch_sink_op_region_index(branch, block->first_op->parent_op);
-}
-
 static bool loom_branch_sink_merge_region_index(uint8_t region_index,
                                                 uint8_t* target_region_index,
                                                 bool* has_use) {
-  if (region_index == LOOM_BRANCH_SINK_REGION_INDEX_NONE) {
+  if (region_index == LOOM_REGION_INDEX_NONE) {
     return false;
   }
   if (!*has_use) {
@@ -185,7 +141,8 @@ static bool loom_branch_sink_value_uses_target_one_region(
   const loom_use_t* uses = loom_value_uses(value);
   for (uint32_t i = 0; i < value->use_count; ++i) {
     loom_op_t* user_op = loom_use_user_op(uses[i]);
-    uint8_t region_index = loom_branch_sink_op_region_index(branch, user_op);
+    uint8_t region_index =
+        loom_op_region_index_for_block(branch.op, user_op->parent_block);
     if (!loom_branch_sink_merge_region_index(region_index, target_region_index,
                                              has_use)) {
       return false;
@@ -198,14 +155,15 @@ static bool loom_branch_sink_value_uses_target_one_region(
        user_value_id != LOOM_VALUE_ID_INVALID;
        user_value_id = loom_type_users_next(&type_users)) {
     const loom_value_t* user_value = loom_module_value(module, user_value_id);
-    uint8_t region_index = LOOM_BRANCH_SINK_REGION_INDEX_NONE;
+    const loom_block_t* user_block = NULL;
     if (loom_value_is_block_arg(user_value)) {
-      region_index = loom_branch_sink_block_arg_region_index(
-          branch, loom_value_def_block(user_value));
+      user_block = loom_value_def_block(user_value);
     } else {
-      region_index = loom_branch_sink_op_region_index(
-          branch, loom_value_def_op(user_value));
+      const loom_op_t* definition = loom_value_def_op(user_value);
+      user_block = definition ? definition->parent_block : NULL;
     }
+    const uint8_t region_index =
+        loom_op_region_index_for_block(branch.op, user_block);
     if (!loom_branch_sink_merge_region_index(region_index, target_region_index,
                                              has_use)) {
       return false;
@@ -216,7 +174,8 @@ static bool loom_branch_sink_value_uses_target_one_region(
   loom_attribute_users_begin(&module->type_uses, value_id, &attribute_users);
   for (loom_attribute_user_t user = loom_attribute_users_next(&attribute_users);
        user.op; user = loom_attribute_users_next(&attribute_users)) {
-    uint8_t region_index = loom_branch_sink_op_region_index(branch, user.op);
+    uint8_t region_index =
+        loom_op_region_index_for_block(branch.op, user.op->parent_block);
     if (!loom_branch_sink_merge_region_index(region_index, target_region_index,
                                              has_use)) {
       return false;
@@ -230,7 +189,7 @@ static bool loom_branch_sink_results_target_one_region(
     const loom_module_t* module, loom_region_branch_t branch,
     const loom_op_t* candidate_op, uint8_t* out_region_index) {
   bool has_use = false;
-  uint8_t region_index = LOOM_BRANCH_SINK_REGION_INDEX_NONE;
+  uint8_t region_index = LOOM_REGION_INDEX_NONE;
   const loom_value_id_t* results = loom_op_const_results(candidate_op);
   for (uint16_t i = 0; i < candidate_op->result_count; ++i) {
     if (!loom_branch_sink_value_uses_target_one_region(
@@ -386,7 +345,7 @@ static iree_status_t loom_branch_sink_try_candidate(
     return iree_ok_status();
   }
 
-  uint8_t target_region_index = LOOM_BRANCH_SINK_REGION_INDEX_NONE;
+  uint8_t target_region_index = LOOM_REGION_INDEX_NONE;
   if (!loom_branch_sink_results_target_one_region(
           context->module, branch, candidate_op, &target_region_index)) {
     return iree_ok_status();
@@ -432,21 +391,22 @@ static const loom_block_t* loom_branch_sink_cfg_block_arg_ancestor(
   if (block->parent_region == region) {
     return block;
   }
-  return block->first_op
-             ? loom_branch_sink_cfg_ancestor_block(region, block->first_op)
-             : NULL;
+  return loom_branch_sink_cfg_ancestor_block(
+      region, loom_region_parent_op(block->parent_region));
 }
+
+#define LOOM_BRANCH_SINK_SUCCESSOR_NONE UINT8_MAX
 
 static uint8_t loom_branch_sink_cfg_successor(
     const loom_dominance_info_t* dominance, const loom_block_t* successors[2],
     const loom_block_t* use_block) {
-  uint8_t use_successor = LOOM_BRANCH_SINK_REGION_INDEX_NONE;
+  uint8_t use_successor = LOOM_BRANCH_SINK_SUCCESSOR_NONE;
   for (uint8_t i = 0; i < 2; ++i) {
     if (!loom_dominates_block(dominance, successors[i], use_block)) {
       continue;
     }
-    if (use_successor != LOOM_BRANCH_SINK_REGION_INDEX_NONE) {
-      return LOOM_BRANCH_SINK_REGION_INDEX_NONE;
+    if (use_successor != LOOM_BRANCH_SINK_SUCCESSOR_NONE) {
+      return LOOM_BRANCH_SINK_SUCCESSOR_NONE;
     }
     use_successor = i;
   }
@@ -459,7 +419,7 @@ static uint8_t loom_branch_sink_cfg_successor_for_op(
   const loom_block_t* use_block =
       loom_branch_sink_cfg_ancestor_block(region, op);
   if (!use_block) {
-    return LOOM_BRANCH_SINK_REGION_INDEX_NONE;
+    return LOOM_BRANCH_SINK_SUCCESSOR_NONE;
   }
   return loom_branch_sink_cfg_successor(&context->motion.availability.dominance,
                                         successors, use_block);
@@ -477,7 +437,7 @@ typedef struct loom_branch_sink_cfg_use_summary_t {
 static void loom_branch_sink_cfg_use_summary_record(
     uint8_t successor, bool identity_use,
     loom_branch_sink_cfg_use_summary_t* summary) {
-  if (successor == LOOM_BRANCH_SINK_REGION_INDEX_NONE) {
+  if (successor == LOOM_BRANCH_SINK_SUCCESSOR_NONE) {
     summary->has_retained_use = true;
   } else {
     summary->successor_mask |= (uint8_t)(1u << successor);
@@ -520,7 +480,7 @@ static bool loom_branch_sink_summarize_cfg_value_uses(
     loom_branch_sink_cfg_use_summary_record(
         use_block
             ? loom_branch_sink_cfg_successor(dominance, successors, use_block)
-            : LOOM_BRANCH_SINK_REGION_INDEX_NONE,
+            : LOOM_BRANCH_SINK_SUCCESSOR_NONE,
         /*identity_use=*/true, summary);
   }
 
@@ -776,7 +736,7 @@ static iree_status_t loom_branch_sink_try_cfg_candidate(
           context, branch_op, successors, candidate_op, &use_summary)) {
     return iree_ok_status();
   }
-  uint8_t target_successor = LOOM_BRANCH_SINK_REGION_INDEX_NONE;
+  uint8_t target_successor = LOOM_BRANCH_SINK_SUCCESSOR_NONE;
   if (!loom_branch_sink_cfg_use_summary_unique_successor(&use_summary,
                                                          &target_successor)) {
     return iree_ok_status();

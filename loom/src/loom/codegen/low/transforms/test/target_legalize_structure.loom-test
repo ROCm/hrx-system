@@ -64,3 +64,64 @@ func.def target(@test_target) @retain_scalar_accesses(%bank: vector<2x2xi8>, %sl
   %updated = vector.insert %replacement into %bank[0, %slot] : i8, vector<2x2xi8>
   func.return %old, %updated : i8, vector<2x2xi8>
 }
+
+// ====
+
+// RUN: pass specialize-target-callgraph,target-legalize{mode=eager}
+
+// The catch can return 17. Folding the caller against the fallthrough value
+// of 42 alone would silently erase an observable raise.
+test.target<low_core> @test_target
+
+func.def noinline target(@test_target) @choose(%reject: i1) -> (i32) {
+  scf.try {
+    scf.if %reject {
+      %bad = error.constant<invalid_argument> "refused" : error
+      scf.throw %bad : error
+    }
+  } catch(%cause: error) {
+    %replacement = scalar.constant 17 : i32
+    func.return %replacement : i32
+  }
+  %usual = scalar.constant 42 : i32
+  func.return %usual : i32
+}
+
+func.def public target(@test_target) @is_replacement(%reject: i1) -> (i1) {
+  %result = func.call @choose(%reject) : (i1) -> (i32)
+  %expected = scalar.constant 17 : i32
+  %same = scalar.cmpi eq, %result, %expected : i32
+  scf.if %same {
+    %recovered = error.constant<aborted> "replacement seen" : error
+    scf.throw %recovered : error
+  }
+  func.return %same : i1
+}
+
+// ----
+test.target<low_core> @test_target
+
+func.def noinline target(@test_target) @choose(%reject: i1) -> (i32) {
+  scf.try {
+    scf.if %reject {
+      %bad = error.constant<invalid_argument> "refused" : error
+      scf.throw %bad : error
+    }
+  } catch(%cause: error) {
+    %replacement = scalar.constant 17 : i32
+    func.return %replacement : i32
+  }
+  %usual = scalar.constant 42 : i32
+  func.return %usual : i32
+}
+
+func.def public target(@test_target) @is_replacement(%reject: i1) -> (i1) {
+  %result = func.call @choose(%reject) : (i1) -> (i32)
+  %expected = scalar.constant 17 : i32
+  %same = scalar.cmpi eq, %result, %expected : i32
+  scf.if %same {
+    %recovered = error.constant<aborted> "replacement seen" : error
+    scf.throw %recovered : error
+  }
+  func.return %same : i1
+}

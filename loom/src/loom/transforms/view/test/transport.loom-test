@@ -509,3 +509,46 @@ func.def @mixed_origin_domains(%input: buffer, %coordinate: index, %physical: of
   %selected = buffer.view %input[%selected_offset] : buffer -> view<1xi32>
   func.return %selected : view<1xi32>
 }
+
+// ====
+
+// Two view offsets share one storage root across a conditional and a handler.
+func.def @recover_view(%input: buffer, %accept: i1) -> (i32) {
+  %start = index.constant 0 : offset
+  %next = index.constant 4 : offset
+  %item = scf.try -> (view<1xi32>) {
+    %accepted = scf.if %accept -> (view<1xi32>) {
+      %first = buffer.view %input[%start] : buffer -> view<1xi32>
+      scf.yield %first : view<1xi32>
+    } else {
+      %bad = error.constant<not_found> : error
+      scf.throw %bad : error
+    }
+    scf.yield %accepted : view<1xi32>
+  } catch(%bad: error) {
+    %second = buffer.view %input[%next] : buffer -> view<1xi32>
+    scf.yield %second : view<1xi32>
+  }
+  %value = view.load %item[0] : view<1xi32> -> i32
+  func.return %value : i32
+}
+
+// ----
+func.def @recover_view(%input: buffer, %accept: i1) -> (i32) {
+  %start = index.constant 0 : offset
+  %next = index.constant 4 : offset
+  %item_offset = scf.try -> (offset) {
+    %accepted_offset = scf.if %accept -> (offset) {
+      scf.yield %start : offset
+    } else {
+      %bad = error.constant<not_found> : error
+      scf.throw %bad : error
+    }
+    scf.yield %accepted_offset : offset
+  } catch(%bad: error) {
+    scf.yield %next : offset
+  }
+  %item = buffer.view %input[%item_offset] : buffer -> view<1xi32>
+  %value = view.load %item[0] : view<1xi32> -> i32
+  func.return %value : i32
+}

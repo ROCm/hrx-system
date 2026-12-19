@@ -6,6 +6,7 @@
 
 #include "loom/transforms/view/transport.h"
 
+#include "loom/analysis/value_relation.h"
 #include "loom/analysis/view_regions.h"
 #include "loom/ir/context.h"
 #include "loom/ir/module.h"
@@ -195,13 +196,6 @@ static iree_status_t loom_view_transport_add_arguments(
   return iree_ok_status();
 }
 
-static bool loom_view_transport_is_selection(const loom_module_t* module,
-                                             const loom_op_t* op) {
-  loom_value_id_t payload;
-  return loom_op_first_operand_with_role(
-      module, op, LOOM_OPERAND_ROLE_SELECT_PAYLOAD, &payload);
-}
-
 static iree_status_t loom_view_transport_collect(
     void* user_data, loom_op_t* op, const loom_walk_context_t* context,
     loom_walk_result_t* out_result) {
@@ -213,8 +207,9 @@ static iree_status_t loom_view_transport_collect(
     IREE_RETURN_IF_ERROR(
         loom_view_transport_add_arguments(plan, context->block));
   }
-  const loom_loop_like_t loop = loom_loop_like_cast(plan->module, op);
-  if (loom_loop_like_isa(loop)) {
+  const loom_op_vtable_t* vtable = loom_op_vtable(plan->module, op);
+  if (vtable->loop_like) {
+    const loom_loop_like_t loop = {.op = op, .vtable = vtable->loop_like};
     IREE_RETURN_IF_ERROR(loom_view_transport_add_arguments(
         plan, loom_region_entry_block(loom_loop_like_body(loop))));
     loom_region_t* condition = loom_loop_like_condition_region(loop);
@@ -223,9 +218,10 @@ static iree_status_t loom_view_transport_collect(
           plan, loom_region_entry_block(condition)));
     }
   }
-  if (loom_loop_like_isa(loop) ||
-      loom_region_branch_isa(loom_region_branch_cast(plan->module, op)) ||
-      loom_view_transport_is_selection(plan->module, op)) {
+  if (op->result_count &&
+      (loom_op_vtable_has_nested_results(vtable) ||
+       iree_any_bit_set(vtable->operand_role_mask,
+                        LOOM_OPERAND_ROLE_MASK_SELECT_PAYLOAD))) {
     for (uint16_t i = 0; i < op->result_count; ++i) {
       IREE_RETURN_IF_ERROR(loom_view_transport_add_value(
           plan, loom_op_results(op)[i], op, LOOM_VIEW_TRANSPORT_AFTER_ANCHOR));
@@ -383,83 +379,43 @@ static iree_status_t loom_view_transport_add_operand(
   return iree_ok_status();
 }
 
-static iree_status_t loom_view_transport_plan_loop(
-    loom_view_transport_plan_t* plan, loom_loop_like_t loop) {
-  const loom_value_slice_t initial = loom_loop_like_iter_args(loop);
-  loom_block_t* body = loom_region_entry_block(loom_loop_like_body(loop));
-  loom_region_t* condition = loom_loop_like_condition_region(loop);
-  if (initial.count == 0 && (!condition || loop.op->result_count == 0)) {
-    return iree_ok_status();
-  }
-  const uint16_t initial_offset =
-      initial.count == 0
-          ? 0
-          : (uint16_t)(initial.values - loom_op_const_operands(loop.op));
-  if (condition) {
-    loom_block_t* header = loom_region_entry_block(condition);
-    loom_op_t* condition_op = header->last_op;
-    loom_op_t* yield = body->last_op;
-    for (uint16_t i = 0; i < initial.count; ++i) {
-      const loom_value_id_t header_value = loom_block_arg_id(header, i);
-      IREE_RETURN_IF_ERROR(loom_view_transport_add_operand(
-          plan, loop.op, initial_offset + i, header_value));
-      IREE_RETURN_IF_ERROR(
-          loom_view_transport_add_operand(plan, yield, i, header_value));
-    }
-    for (uint16_t i = 0; i < loop.op->result_count; ++i) {
-      const loom_value_id_t body_value = loom_block_arg_id(body, i);
-      IREE_RETURN_IF_ERROR(loom_view_transport_link_signature(
-          plan, body_value, loom_op_results(loop.op)[i]));
-      IREE_RETURN_IF_ERROR(loom_view_transport_add_operand(
-          plan, condition_op, (uint16_t)(i + 1), body_value));
-    }
-    return iree_ok_status();
-  }
-
-  const uint16_t argument_offset =
-      loom_loop_like_iv(loop) == LOOM_VALUE_ID_INVALID ? 0 : 1;
-  for (uint16_t i = 0; i < initial.count; ++i) {
-    const loom_value_id_t body_value =
-        loom_block_arg_id(body, i + argument_offset);
-    IREE_RETURN_IF_ERROR(loom_view_transport_link_signature(
-        plan, body_value, loom_op_results(loop.op)[i]));
-    IREE_RETURN_IF_ERROR(loom_view_transport_add_operand(
-        plan, loop.op, initial_offset + i, body_value));
-    IREE_RETURN_IF_ERROR(
-        loom_view_transport_add_operand(plan, body->last_op, i, body_value));
-  }
-  return iree_ok_status();
-}
-
 static iree_status_t loom_view_transport_plan_operands(
     void* user_data, loom_op_t* op, const loom_walk_context_t* context,
     loom_walk_result_t* out_result) {
   loom_view_transport_plan_t* plan = user_data;
   *out_result = LOOM_WALK_CONTINUE;
-  const loom_loop_like_t loop = loom_loop_like_cast(plan->module, op);
-  if (loom_loop_like_isa(loop)) {
-    return loom_view_transport_plan_loop(plan, loop);
-  }
-  const loom_region_branch_t branch = loom_region_branch_cast(plan->module, op);
-  if (loom_region_branch_isa(branch)) {
-    for (uint8_t r = 0; r < op->region_count; ++r) {
-      loom_op_t* yield =
-          loom_region_branch_region_terminator(plan->module, branch, r);
+  if (op->region_count && op->result_count) {
+    const loom_loop_like_t loop = loom_loop_like_cast(plan->module, op);
+    if (loom_loop_like_isa(loop)) {
+      // These two definitions have the same schema even when a nonlocal
+      // exit removes the backedge or the condition's completion edge.
+      const loom_block_t* body =
+          loom_region_entry_block(loom_loop_like_body(loop));
+      const uint16_t offset = body->arg_count - op->result_count;
       for (uint16_t i = 0; i < op->result_count; ++i) {
-        IREE_RETURN_IF_ERROR(loom_view_transport_add_operand(
-            plan, yield, i, loom_op_results(op)[i]));
+        IREE_RETURN_IF_ERROR(loom_view_transport_link_signature(
+            plan, loom_block_arg_id(body, offset + i),
+            loom_op_const_results(op)[i]));
       }
     }
   }
-  const loom_op_vtable_t* vtable = loom_op_vtable(plan->module, op);
-  uint16_t payload_index = 0;
-  for (uint16_t i = 0; i < op->operand_count; ++i) {
-    if (loom_op_operand_role_at(vtable, op, i) !=
-        LOOM_OPERAND_ROLE_SELECT_PAYLOAD) {
+  const loom_value_relation_mask_t mask =
+      LOOM_VALUE_RELATION_MASK(LOOM_VALUE_RELATION_LOOP_CARRIED) |
+      LOOM_VALUE_RELATION_MASK(LOOM_VALUE_RELATION_REGION_RESULT) |
+      LOOM_VALUE_RELATION_MASK(LOOM_VALUE_RELATION_SELECT_PAYLOAD);
+  loom_value_relation_iterator_t iterator;
+  loom_value_relation_iterator_initialize(plan->module, op, mask, &iterator);
+  loom_value_relation_t relation;
+  while (loom_value_relation_iterator_next(&iterator, &relation)) {
+    if (relation.kind == LOOM_VALUE_RELATION_LOOP_CARRIED &&
+        !loom_value_is_block_arg(
+            loom_module_value(plan->module, relation.destination_value_id))) {
+      // The same operand already feeds the linked body argument.
       continue;
     }
-    IREE_RETURN_IF_ERROR(loom_view_transport_add_operand(
-        plan, op, i, loom_op_results(op)[payload_index++ % op->result_count]));
+    IREE_RETURN_IF_ERROR(
+        loom_view_transport_add_operand(plan, op, relation.source_operand_index,
+                                        relation.destination_value_id));
   }
   for (uint16_t s = 0; s < op->successor_count; ++s) {
     loom_block_t* successor = loom_op_successors(op)[s];

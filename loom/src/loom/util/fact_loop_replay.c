@@ -110,8 +110,7 @@ static iree_status_t loom_value_fact_loop_index_op(
     index->walking = index->walking->parent;
   }
   const loom_loop_like_t loop = loom_loop_like_cast(index->module, op);
-  if (loom_loop_like_isa(loop) && (loom_loop_like_condition_region(loop) ||
-                                   loom_loop_like_has_counted_range(loop))) {
+  if (loom_loop_like_isa(loop)) {
     loom_value_fact_loop_replay_record_t* record = NULL;
     IREE_RETURN_IF_ERROR(
         iree_arena_allocate(index->arena, sizeof(*record), (void**)&record));

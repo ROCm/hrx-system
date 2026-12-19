@@ -654,3 +654,58 @@ kernel.def @cfg_temporal_broadcast_barrier() {
 ^done:
   kernel.return
 }
+
+// ====
+
+// A conditional exit participates only for the invocations taking it.
+kernel.def @divergent_return() {
+  %c1 = index.constant 1 : index
+  %c64 = index.constant 64 : index
+  kernel.launch.config workgroups(%c1, %c1, %c1) workgroup_size(%c64, %c1, %c1) : index
+} launch(%skip: i1) {
+  kernel.exit %skip : i1 {
+    kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+  }
+  %limit = index.constant 32 : index
+  %lane = kernel.workitem.id<x> : index
+  %active = index.cmp ult, %lane, %limit : index
+  func.exit %active : i1 {
+    // ERROR@+1: STRUCTURE/038 {op_name="kernel.barrier", required_uniform_scope="workgroup", control_kind="region_selector", control_value="active", control_op_name="func.exit", control_distribution="lane_predicate"}
+    kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+    kernel.return
+  }
+  kernel.return
+}
+
+// ====
+
+// All invocations agree on the result. Only the lanes that raised
+// participate in the handler. Both paths must run the finally.
+kernel.def @divergent_handler() {
+  %c1 = index.constant 1 : index
+  %c64 = index.constant 64 : index
+  kernel.launch.config workgroups(%c1, %c1, %c1) workgroup_size(%c64, %c1, %c1) : index
+} launch() {
+  %limit = index.constant 32 : index
+  %lane = kernel.workitem.id<x> : index
+  %active = index.cmp ult, %lane, %limit : index
+  %result = scf.try -> (index) {
+    kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+    scf.if %active {
+      %error = error.constant<aborted> : error
+      scf.throw %error : error
+    }
+    scf.yield %limit : index
+  } catch(%cause: error) {
+    // ERROR@+1: STRUCTURE/038 {op_name="kernel.barrier", required_uniform_scope="workgroup", control_kind="region_selector", control_value="<unexposed>", control_op_name="scf.try", control_distribution="unknown"}
+    kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+    scf.yield %limit : index
+  } finally {
+    kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+  }
+  %same = index.cmp eq, %result, %limit : index
+  scf.if %same {
+    kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+  }
+  kernel.return
+}

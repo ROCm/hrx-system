@@ -1099,13 +1099,13 @@ ERR_STRUCTURE_066 = ErrorDef(
     ),
 )
 
-# ERR_STRUCTURE_067: Region owner does not match its containing operation.
+# ERR_STRUCTURE_067: Region does not identify its slot in the owner.
 ERR_STRUCTURE_067 = ErrorDef(
     domain=ErrorDomain.STRUCTURE,
     code=67,
     severity=Severity.ERROR,
-    summary="Region owner does not match its containing operation.",
-    message="'{op_name}' region {region_index} records a different owner",
+    summary="Region owner or slot does not match its containing operation.",
+    message="'{op_name}' region {region_index} records a different owner or slot",
     params=(
         ErrorParam("op_name", ParamKind.STRING),
         ErrorParam("region_index", ParamKind.U32),

@@ -955,3 +955,43 @@ func.def @equality_divisibility(%left_input: i32, %right_input: i32) {
   test.use %outside_0 : index
   func.return
 }
+
+// ====
+
+// Either truth of %ready requires taking the first arm. The throw
+// supplies no boolean and cannot reach the loop.
+func.def @guarded_iteration(%count: index, %live: i1) {
+  %begin = index.constant 0 : index
+  %c1 = index.constant 1 : index
+  %valid = index.cmp eq, %count, %c1 : index
+  %ready = scf.if %valid -> (i1) {
+    scf.yield %live : i1
+  } else {
+    %bad = error.constant<invalid_argument> : error
+    scf.throw %bad : error
+  }
+  scf.if %ready {
+    %extent = index.add %count, %begin : index
+    scf.for %i = [%begin to %extent step %c1] unroll {
+      test.use %i : index
+    }
+  }
+  func.return
+}
+
+// ----
+func.def @guarded_iteration(%count: index, %live: i1) {
+  %c1 = index.constant 1 : index
+  %valid = index.cmp eq, %count, %c1 : index
+  %ready = scf.if %valid -> (i1) {
+    scf.yield %live : i1
+  } else {
+    %bad = error.constant<invalid_argument> : error
+    scf.throw %bad : error
+  }
+  scf.if %ready {
+    %i_0 = index.constant 0 : index
+    test.use %i_0 : index
+  }
+  func.return
+}

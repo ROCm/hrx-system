@@ -150,3 +150,34 @@ func.def public @pure_family(%storage: buffer) -> (f32) {
   %value = view.load %result[1, 2] : view<2x3xf32, %layout> -> f32
   func.return %value : f32
 }
+
+// ====
+
+// RUN: pass canonicalize
+
+// Both lengths are known but disagree. Keep each view dependent on the
+// returned width as required by the public signature.
+func.def public @row(%short: i1, %data: buffer) -> (%n: index, view<[%n]xi32>) {
+  %offset = index.constant 0 : offset
+  func.exit %short : i1 {
+    %c3 = index.constant 3 : index
+    %small = buffer.view %data[%offset] : buffer -> view<[%c3]xi32>
+    func.return %c3, %small : index, view<[%c3]xi32>
+  }
+  %width = index.constant 5 : index
+  %large = buffer.view %data[%offset] : buffer -> view<[%width]xi32>
+  func.return %width, %large : index, view<[%width]xi32>
+}
+
+// ----
+func.def public @row(%short: i1, %data: buffer) -> (%n: index, view<[%n]xi32>) {
+  %offset = index.constant 0 : offset
+  func.exit %short : i1 {
+    %c3 = index.constant 3 : index
+    %small = buffer.view %data[%offset] : buffer -> view<[%c3]xi32>
+    func.return %c3, %small : index, view<[%c3]xi32>
+  }
+  %width = index.constant 5 : index
+  %large = buffer.view %data[%offset] : buffer -> view<[%width]xi32>
+  func.return %width, %large : index, view<[%width]xi32>
+}

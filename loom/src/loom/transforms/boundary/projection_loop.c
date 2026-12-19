@@ -142,15 +142,12 @@ iree_status_t loom_boundary_projection_collect_loop(
 
   loom_region_t* body_region = loom_loop_like_body(loop);
   loom_block_t* body_entry = loom_region_entry_block(body_region);
-  loop_plan->body_terminator = body_entry->last_op;
+  const loom_op_vtable_t* vtable = loom_op_vtable(plan->module, loop.op);
+  loop_plan->exits = loom_loop_like_exits(vtable, loop.op);
   const uint16_t body_state_offset =
       loom_loop_like_iv(loop) == LOOM_VALUE_ID_INVALID ? 0 : 1;
   IREE_ASSERT_EQ(body_entry->arg_count,
                  (uint32_t)body_state_offset + loop_plan->result_count);
-
-  if (condition_loop) {
-    loop_plan->condition_terminator = condition_entry->last_op;
-  }
 
   for (uint16_t i = 0; i < loop_plan->result_count; ++i) {
     loom_boundary_projection_loop_result_state_t* state =
@@ -233,12 +230,7 @@ static bool loom_boundary_projection_loop_defines_endpoint(
     return loom_value_def_op(value) == loop->loop.op;
   }
   const loom_block_t* block = loom_value_def_block(value);
-  for (uint8_t i = 0; i < loop->loop.op->region_count; ++i) {
-    if (block->parent_region == loom_op_regions(loop->loop.op)[i]) {
-      return true;
-    }
-  }
-  return false;
+  return loom_region_parent_op(block->parent_region) == loop->loop.op;
 }
 
 static bool loom_boundary_projection_loop_endpoint_is_type_provider(
@@ -259,8 +251,11 @@ static bool loom_boundary_projection_loop_endpoint_is_type_provider(
 static bool loom_boundary_projection_terminator_supports_state_rebuild(
     const loom_module_t* module, const loom_op_t* terminator,
     uint16_t state_operand_offset, uint16_t state_count) {
-  if (!terminator ||
-      terminator->operand_count != state_operand_offset + state_count ||
+  if (!terminator) {
+    // The original nonlocal exit moves with the rest of its block.
+    return true;
+  }
+  if (terminator->operand_count != state_operand_offset + state_count ||
       terminator->result_count != 0 || terminator->successor_count != 0 ||
       terminator->region_count != 0 || terminator->tied_result_count != 0) {
     return false;
@@ -410,15 +405,15 @@ iree_status_t loom_boundary_projection_plan_loops(
   for (iree_host_size_t loop_index = 0; loop_index < function->loop_count;
        ++loop_index) {
     loom_boundary_projection_loop_t* loop = &function->loops[loop_index];
-    const bool condition_loop = loop->condition_terminator != NULL;
+    const bool condition_loop = loom_boundary_projection_loop_has_header(loop);
     const uint16_t backedge_count =
         condition_loop ? loop->header_count : loop->result_count;
     if (!loom_boundary_projection_terminator_supports_state_rebuild(
-            plan->module, loop->body_terminator, /*state_operand_offset=*/0,
+            plan->module, loop->exits.yield, /*state_operand_offset=*/0,
             backedge_count) ||
         (condition_loop &&
          !loom_boundary_projection_terminator_supports_state_rebuild(
-             plan->module, loop->condition_terminator,
+             plan->module, loop->exits.condition,
              /*state_operand_offset=*/1, loop->result_count))) {
       loom_boundary_projection_reject_loop(function, loop);
       continue;
@@ -427,10 +422,7 @@ iree_status_t loom_boundary_projection_plan_loops(
     const loom_value_slice_t initial_values =
         loom_loop_like_iter_args(loop->loop);
     const loom_value_id_t* backedge_values =
-        loom_op_const_operands(loop->body_terminator);
-    const loom_value_id_t* condition_values =
-        condition_loop ? loom_op_const_operands(loop->condition_terminator)
-                       : NULL;
+        loop->exits.yield ? loom_op_const_operands(loop->exits.yield) : NULL;
     for (uint16_t i = 0; i < loop->result_count; ++i) {
       loom_boundary_projection_loop_result_state_t* state =
           &loop->result_states[i];
@@ -440,17 +432,21 @@ iree_status_t loom_boundary_projection_plan_loops(
       }
       bool planned = false;
       if (condition_loop) {
+        if (!loop->exits.condition) {
+          continue;
+        }
         IREE_RETURN_IF_ERROR(loom_boundary_projection_plan_loop_source(
-            plan, function, state->body_candidate, condition_values[1 + i],
-            loop->condition_terminator, &state->condition_source, &planned));
+            plan, function, state->body_candidate,
+            loom_op_const_operands(loop->exits.condition)[1 + i],
+            loop->exits.condition, &state->condition_source, &planned));
       } else {
         IREE_RETURN_IF_ERROR(loom_boundary_projection_plan_loop_source(
             plan, function, state->body_candidate, initial_values.values[i],
             loop->loop.op, &state->initial_source, &planned));
-        if (planned) {
+        if (planned && backedge_values) {
           IREE_RETURN_IF_ERROR(loom_boundary_projection_plan_loop_source(
               plan, function, state->body_candidate, backedge_values[i],
-              loop->body_terminator, &state->backedge_source, &planned));
+              loop->exits.yield, &state->backedge_source, &planned));
         }
       }
       if (!planned) {
@@ -468,10 +464,10 @@ iree_status_t loom_boundary_projection_plan_loops(
       IREE_RETURN_IF_ERROR(loom_boundary_projection_plan_loop_source(
           plan, function, state->candidate, initial_values.values[i],
           loop->loop.op, &state->initial_source, &planned));
-      if (planned) {
+      if (planned && backedge_values) {
         IREE_RETURN_IF_ERROR(loom_boundary_projection_plan_loop_source(
             plan, function, state->candidate, backedge_values[i],
-            loop->body_terminator, &state->backedge_source, &planned));
+            loop->exits.yield, &state->backedge_source, &planned));
       }
       if (!planned) {
         loom_boundary_projection_reject_loop_header(function, state);
@@ -520,7 +516,7 @@ static bool loom_boundary_projection_loop_ties_are_supported(
         tie->operand_index < state_operand_offset + initial.count) {
       const uint16_t state_index =
           (uint16_t)(tie->operand_index - state_operand_offset);
-      operand_count = loop->condition_terminator
+      operand_count = loom_boundary_projection_loop_has_header(loop)
                           ? loom_boundary_projection_loop_header_physical_count(
                                 function, &loop->header_states[state_index])
                           : loom_boundary_projection_loop_result_physical_count(
@@ -620,7 +616,7 @@ void loom_boundary_projection_preflight_loops(
         final_header_count += candidate->schema.component_count;
       }
     }
-    const bool condition_loop = loop->condition_terminator != NULL;
+    const bool condition_loop = loom_boundary_projection_loop_has_header(loop);
     if (!condition_loop) {
       final_header_count = final_result_count;
     }
@@ -633,13 +629,10 @@ void loom_boundary_projection_preflight_loops(
         final_result_count +
         (loom_loop_like_iv(loop->loop) == LOOM_VALUE_ID_INVALID ? 0u : 1u);
     const uint32_t condition_operand_count =
-        condition_loop ? final_result_count + 1u : 0u;
-    const uint32_t body_terminator_operand_count =
-        condition_loop ? final_header_count : final_result_count;
+        loop->exits.condition ? final_result_count + 1u : 0u;
     if (final_result_count > UINT16_MAX || final_header_count > UINT16_MAX ||
         target_operand_count > UINT16_MAX || body_argument_count > UINT16_MAX ||
         condition_operand_count > UINT16_MAX ||
-        body_terminator_operand_count > UINT16_MAX ||
         !loom_boundary_projection_loop_ties_are_supported(function, loop)) {
       loom_boundary_projection_reject_loop(function, loop);
     }
@@ -671,7 +664,7 @@ iree_status_t loom_boundary_projection_finalize_loops(
     }
     loop->final_result_count = (uint16_t)final_result_count;
 
-    if (!loop->condition_terminator) {
+    if (!loom_boundary_projection_loop_has_header(loop)) {
       loop->header_offsets = loop->result_offsets;
       loop->final_header_count = loop->final_result_count;
       continue;
@@ -727,7 +720,7 @@ static iree_status_t loom_boundary_projection_materialize_initial_state(
   const loom_value_slice_t source_initial =
       loom_loop_like_iter_args(loop->loop);
   loom_builder_set_before(&plan->rewriter.builder, loop->loop.op);
-  if (loop->condition_terminator) {
+  if (loom_boundary_projection_loop_has_header(loop)) {
     for (uint16_t i = 0; i < loop->header_count; ++i) {
       const loom_boundary_projection_loop_header_state_t* state =
           &loop->header_states[i];
@@ -969,8 +962,7 @@ static iree_status_t loom_boundary_projection_build_loop_terminator(
     const loom_boundary_projection_function_t* function, loom_op_t* parent,
     loom_region_t* target_region, const loom_op_t* source,
     const loom_value_id_t* source_operands, uint16_t state_operand_offset,
-    const loom_value_id_t* state_values, uint16_t state_count,
-    loom_op_t** out_terminator) {
+    const loom_value_id_t* state_values, uint16_t state_count) {
   const uint16_t operand_count = (uint16_t)(state_operand_offset + state_count);
   const uint16_t* segment_counts = NULL;
   uint8_t segment_count = 0;
@@ -981,20 +973,12 @@ static iree_status_t loom_boundary_projection_build_loop_terminator(
   loom_builder_t* builder = &plan->rewriter.builder;
   const loom_builder_ip_t saved =
       loom_builder_enter_region(builder, parent, target_region);
-  iree_status_t status = iree_ok_status();
-  if (segment_count != 0) {
-    status = loom_builder_allocate_segmented_op(
-        builder, source->kind, operand_count, segment_counts, segment_count,
-        /*result_count=*/0, /*region_count=*/0, /*tied_result_count=*/0,
-        source->attribute_count, source->location, out_terminator);
-  } else {
-    status = loom_builder_allocate_op(
-        builder, source->kind, operand_count, /*result_count=*/0,
-        /*region_count=*/0, /*tied_result_count=*/0, source->attribute_count,
-        source->location, out_terminator);
-  }
+  loom_op_t* target = NULL;
+  iree_status_t status = loom_builder_allocate_segmented_op(
+      builder, source->kind, operand_count, segment_counts, segment_count,
+      /*result_count=*/0, /*region_count=*/0, /*tied_result_count=*/0,
+      source->attribute_count, source->location, &target);
   if (iree_status_is_ok(status)) {
-    loom_op_t* target = *out_terminator;
     target->instance_flags = source->instance_flags;
     target->traits = source->traits;
     target->intrinsic_read_spaces = source->intrinsic_read_spaces;
@@ -1016,16 +1000,17 @@ static iree_status_t loom_boundary_projection_build_loop_terminator(
   }
   loom_builder_restore(builder, saved);
   IREE_RETURN_IF_ERROR(status);
-  return loom_boundary_projection_copy_loop_comments(plan, source,
-                                                     *out_terminator);
+  return loom_boundary_projection_copy_loop_comments(plan, source, target);
 }
 
 static iree_status_t loom_boundary_projection_build_loop_terminators(
     loom_boundary_projection_plan_t* plan,
     loom_boundary_projection_function_t* function,
     const loom_boundary_projection_loop_t* loop,
-    const loom_loop_like_replacement_t* replacement,
-    loom_op_t** out_condition_terminator, loom_op_t** out_body_terminator) {
+    const loom_loop_like_replacement_t* replacement) {
+  if (!loop->exits.condition && !loop->exits.yield) {
+    return iree_ok_status();
+  }
   loom_value_id_t* state_values = NULL;
   const uint16_t state_capacity =
       loop->final_header_count > loop->final_result_count
@@ -1037,9 +1022,9 @@ static iree_status_t loom_boundary_projection_build_loop_terminators(
                                                    (void**)&state_values));
   }
 
-  if (loop->condition_terminator) {
+  if (loop->exits.condition) {
     const loom_value_id_t* condition_operands =
-        loom_op_const_operands(loop->condition_terminator);
+        loom_op_const_operands(loop->exits.condition);
     const loom_builder_ip_t saved = loom_builder_enter_region(
         &plan->rewriter.builder, replacement->loop.op,
         loom_loop_like_condition_region(replacement->loop));
@@ -1065,11 +1050,11 @@ static iree_status_t loom_boundary_projection_build_loop_terminators(
     IREE_RETURN_IF_ERROR(loom_boundary_projection_build_loop_terminator(
         plan, function, replacement->loop.op,
         loom_loop_like_condition_region(replacement->loop),
-        loop->condition_terminator, condition_operands,
-        /*state_operand_offset=*/1, state_values, loop->final_result_count,
-        out_condition_terminator));
-  } else {
-    *out_condition_terminator = NULL;
+        loop->exits.condition, condition_operands,
+        /*state_operand_offset=*/1, state_values, loop->final_result_count));
+  }
+  if (!loop->exits.yield) {
+    return iree_ok_status();
   }
 
   uint16_t final_backedge_count = loop->final_result_count;
@@ -1078,8 +1063,8 @@ static iree_status_t loom_boundary_projection_build_loop_terminators(
                                 loom_loop_like_body(replacement->loop));
   iree_status_t status = iree_ok_status();
   const loom_value_id_t* body_operands =
-      loom_op_const_operands(loop->body_terminator);
-  if (loop->condition_terminator) {
+      loom_op_const_operands(loop->exits.yield);
+  if (loom_boundary_projection_loop_has_header(loop)) {
     final_backedge_count = loop->final_header_count;
     for (uint16_t i = 0; i < loop->header_count && iree_status_is_ok(status);
          ++i) {
@@ -1119,10 +1104,8 @@ static iree_status_t loom_boundary_projection_build_loop_terminators(
   IREE_RETURN_IF_ERROR(status);
   return loom_boundary_projection_build_loop_terminator(
       plan, function, replacement->loop.op,
-      loom_loop_like_body(replacement->loop), loop->body_terminator,
-      body_operands,
-      /*state_operand_offset=*/0, state_values, final_backedge_count,
-      out_body_terminator);
+      loom_loop_like_body(replacement->loop), loop->exits.yield, body_operands,
+      /*state_operand_offset=*/0, state_values, final_backedge_count);
 }
 
 static iree_status_t loom_boundary_projection_map_unprojected_endpoint(
@@ -1280,11 +1263,12 @@ static iree_status_t loom_boundary_projection_open_loop(
   loom_type_t* header_types = NULL;
   loom_type_t* result_types = NULL;
   loom_value_id_t* reserved_values = NULL;
+  const bool has_header = loom_boundary_projection_loop_has_header(loop);
   if (loop->final_header_count != 0) {
     IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
         plan->arena, loop->final_header_count, sizeof(*initial_values),
         (void**)&initial_values));
-    if (loop->condition_terminator) {
+    if (has_header) {
       IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
           plan->arena, loop->final_header_count, sizeof(*header_types),
           (void**)&header_types));
@@ -1296,7 +1280,7 @@ static iree_status_t loom_boundary_projection_open_loop(
         (void**)&result_types));
   }
   const iree_host_size_t reserved_header_count =
-      loop->condition_terminator ? loop->final_header_count : 0;
+      has_header ? loop->final_header_count : 0;
   const iree_host_size_t reserved_value_count =
       reserved_header_count + loop->final_result_count;
   if (reserved_value_count != 0) {
@@ -1314,7 +1298,7 @@ static iree_status_t loom_boundary_projection_open_loop(
   }
   loom_value_id_t* reserved_results =
       reserved_values ? reserved_values + reserved_header_count : NULL;
-  if (loop->condition_terminator && loop->final_header_count != 0) {
+  if (has_header && loop->final_header_count != 0) {
     IREE_RETURN_IF_ERROR(loom_boundary_projection_build_loop_header_types(
         plan, function, loop, reserved_values, header_types));
   }
@@ -1348,9 +1332,10 @@ static iree_status_t loom_boundary_projection_open_loop(
       plan, function, loop, out_replacement));
 
   const loom_location_id_t condition_location =
-      loop->condition_terminator ? loop->condition_terminator->location
-                                 : LOOM_LOCATION_UNKNOWN;
-  const loom_location_id_t body_location = loop->body_terminator->location;
+      loop->exits.condition ? loop->exits.condition->location
+                            : loop->loop.op->location;
+  const loom_location_id_t body_location =
+      loop->exits.yield ? loop->exits.yield->location : loop->loop.op->location;
 
   // Retained recipes and the immutable original terminator payloads provide
   // every outgoing state value needed to finish the replacement terminators.
@@ -1359,12 +1344,14 @@ static iree_status_t loom_boundary_projection_open_loop(
   // regions remain in their normal construction interval until dominated
   // child loops have published the component definitions those recipes
   // reference.
-  if (loop->condition_terminator) {
+  if (loop->exits.condition) {
     IREE_RETURN_IF_ERROR(
-        loom_rewriter_erase(&plan->rewriter, loop->condition_terminator));
+        loom_rewriter_erase(&plan->rewriter, loop->exits.condition));
   }
-  IREE_RETURN_IF_ERROR(
-      loom_rewriter_erase(&plan->rewriter, loop->body_terminator));
+  if (loop->exits.yield) {
+    IREE_RETURN_IF_ERROR(
+        loom_rewriter_erase(&plan->rewriter, loop->exits.yield));
+  }
 
   if (out_replacement->condition_entry) {
     loom_block_t* source_condition =
@@ -1411,11 +1398,8 @@ static iree_status_t loom_boundary_projection_close_loop(
     loom_boundary_projection_function_t* function,
     loom_boundary_projection_loop_t* loop,
     const loom_loop_like_replacement_t* replacement) {
-  loom_op_t* condition_terminator = NULL;
-  loom_op_t* body_terminator = NULL;
   IREE_RETURN_IF_ERROR(loom_boundary_projection_build_loop_terminators(
-      plan, function, loop, replacement, &condition_terminator,
-      &body_terminator));
+      plan, function, loop, replacement));
   ++plan->loops_rewritten;
   return iree_ok_status();
 }

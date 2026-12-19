@@ -732,3 +732,46 @@ kernel.def target(@device) @cluster_same_inputs() {
   test.use %branch_subgroup_uniform, %branch_workgroup_uniform, %branch_cluster_uniform, %branch_lane_varying, %selected_subgroup_uniform, %selected_workgroup_uniform, %selected_cluster_uniform, %selected_lane_varying, %lookup_subgroup_uniform, %lookup_workgroup_uniform, %lookup_cluster_uniform, %lookup_lane_varying : i1, i1, i1, i1, i1, i1, i1, i1, i1, i1, i1, i1
   kernel.return
 }
+
+// ====
+
+// Both exits agree on the shared column. The other column has two
+// individually uniform constants but no uniform choice between them.
+func.decl import("requests") @verify()
+
+func.def @distribution() {
+  %first = scalar.constant 2 : i32
+  %second = scalar.constant 1 : i32
+  %shared, %choice = scf.try -> (i32, i32) {
+    func.call @verify() : ()
+    scf.yield %first, %first : i32, i32
+  } catch(%cause: error) {
+    scf.yield %first, %second : i32, i32
+  }
+  %uniform = test.fact_cluster_uniform %shared : i32 -> i1
+  %unknown = test.fact_subgroup_uniform %choice : i32 -> i1
+  %lower = test.fact_range_lo %choice : i32 -> i64
+  %upper = test.fact_range_hi %choice : i32 -> i64
+  test.use %uniform, %unknown, %lower, %upper : i1, i1, i64, i64
+  func.return
+}
+
+// ----
+func.decl import("requests") @verify()
+
+func.def @distribution() {
+  %first = scalar.constant 2 : i32
+  %second = scalar.constant 1 : i32
+  %shared, %choice = scf.try -> (i32, i32) {
+    func.call @verify() : ()
+    scf.yield %first, %first : i32, i32
+  } catch(%cause: error) {
+    scf.yield %first, %second : i32, i32
+  }
+  %uniform = scalar.constant true : i1
+  %unknown = scalar.constant false : i1
+  %lower = scalar.constant 1 : i64
+  %upper = scalar.constant 2 : i64
+  test.use %uniform, %unknown, %lower, %upper : i1, i1, i64, i64
+  func.return
+}

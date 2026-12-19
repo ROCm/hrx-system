@@ -11,6 +11,7 @@
 
 #include "loom/analysis/loop_domain.h"
 #include "loom/ir/ir.h"
+#include "loom/ops/op_defs.h"
 #include "loom/util/fact_recurrence.h"
 
 #ifdef __cplusplus
@@ -103,21 +104,22 @@ iree_status_t loom_value_fact_induction_trip_bounds(
     const bool** out_variable_trips);
 
 // Recognizes a necessary guard's recurrence at a verified LoopLike boundary.
-// The summary owner supplies a structurally implied guard and its truth, after
-// computing declared SSA aliases. A guard other than the condition selector
-// establishes a maximum count, not exact execution. Queries consume the
-// retained equation instead of rediscovering its structure.
+// The summary owner supplies both normal exits and a structurally implied
+// guard with its truth, after computing declared SSA aliases. If the guard
+// differs from the selector, the count is an upper bound. Queries consume
+// the retained equation.
 loom_value_fact_induction_t loom_value_fact_condition_loop_induction(
     const loom_value_fact_table_t* table, const loom_module_t* module,
-    loom_loop_like_t loop, loom_value_id_t guard, bool guard_truth);
+    loom_loop_like_t loop, loom_loop_like_exits_t exits, loom_value_id_t guard,
+    bool guard_truth);
 
 // Builds additive state equations after the loop body has established its SSA
 // identities. Counted loops use the body boundary; condition loops use the
 // header boundary and its declared forwarding into the body.
 iree_status_t loom_value_fact_loop_build_recurrences(
     const loom_value_fact_table_t* table, const loom_module_t* module,
-    loom_loop_like_t loop, iree_arena_allocator_t* arena,
-    loom_value_fact_recurrence_set_t* out_set);
+    loom_loop_like_t loop, loom_loop_like_exits_t exits,
+    iree_arena_allocator_t* arena, loom_value_fact_recurrence_set_t* out_set);
 
 // Publishes the current equation with the condition region's fact-scope
 // lifetime. Recomputing a structured summary replaces the previous equation.

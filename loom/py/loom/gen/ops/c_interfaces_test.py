@@ -403,7 +403,7 @@ def _make_counted_loop_op(
     )
 
 
-def _generate_counted_loop_tables(op: Op) -> str:
+def _generate_yield_tables(op: Op) -> str:
     yield_op = Op(
         "test.yield",
         group=Dialect("test"),
@@ -414,7 +414,7 @@ def _generate_counted_loop_tables(op: Op) -> str:
 
 
 def test_loop_like_retains_repeated_region_execution() -> None:
-    source = _generate_counted_loop_tables(_make_counted_loop_op())
+    source = _generate_yield_tables(_make_counted_loop_op())
     assert "LOOM_REGION_EXECUTION_REPEATED" in source
 
 
@@ -422,7 +422,7 @@ def test_loop_like_rejects_region_execution_override() -> None:
     op = _make_counted_loop_op()
     op = replace(op, regions=(replace(op.regions[0], execution=RegionExecution.ONCE),))
     with pytest.raises(ValueError, match="LoopLike owns region execution"):
-        _generate_counted_loop_tables(op)
+        _generate_yield_tables(op)
 
 
 def test_generate_tables_rejects_loop_like_missing_yield_constraint() -> None:
@@ -434,21 +434,30 @@ def test_generate_tables_rejects_loop_like_missing_yield_constraint() -> None:
     )
 
     with pytest.raises(ValueError, match=r"LoopLikeInterface on 'test\.for': requires YieldTypesMatch"):
-        _generate_counted_loop_tables(op)
+        _generate_yield_tables(op)
 
 
 def test_generate_tables_rejects_loop_like_partial_counted_range() -> None:
     op = _make_counted_loop_op(step=None)
 
     with pytest.raises(ValueError, match=r"LoopLikeInterface on 'test\.for': lower_bound, upper_bound, and step must be declared together"):
-        _generate_counted_loop_tables(op)
+        _generate_yield_tables(op)
+
+
+@pytest.mark.parametrize("field", ["optional", "variadic"])
+def test_counted_loop_requires_single_range_operands(field: str) -> None:
+    op = _make_counted_loop_op()
+    operands = list(op.operands)
+    operands[1] = replace(operands[1], **{field: True})
+    with pytest.raises(ValueError, match="range operand 'upper_bound' must be a single required value"):
+        _generate_yield_tables(replace(op, operands=operands))
 
 
 def test_generate_tables_rejects_loop_like_unprojected_body_state() -> None:
     op = _make_counted_loop_op(body_arg_source=None)
 
     with pytest.raises(ValueError, match=r"LoopLikeInterface on 'test\.for': counted body 'body' must source carried arguments from 'iter_args'"):
-        _generate_counted_loop_tables(op)
+        _generate_yield_tables(op)
 
 
 def test_generate_tables_rejects_counted_loop_iv_type_mismatch() -> None:
@@ -459,7 +468,7 @@ def test_generate_tables_rejects_counted_loop_iv_type_mismatch() -> None:
         match=r"LoopLikeInterface on 'test\.for': induction variable 'iv' "
         r"must use 'type_of:lower_bound'",
     ):
-        _generate_counted_loop_tables(op)
+        _generate_yield_tables(op)
 
 
 def test_generate_tables_rejects_counted_loop_with_hidden_region() -> None:
@@ -473,7 +482,7 @@ def test_generate_tables_rejects_counted_loop_with_hidden_region() -> None:
         ValueError,
         match=r"LoopLikeInterface on 'test\.for': counted loops require exactly 1 region\(s\), got 2",
     ):
-        _generate_counted_loop_tables(op)
+        _generate_yield_tables(op)
 
 
 def _make_condition_loop_op(*, constraints: list[Constraint]) -> Op:
@@ -589,7 +598,7 @@ def _region_branch_test_op(interface: RegionBranchInterface) -> Op:
         "test.branch",
         group=Dialect("test"),
         operands=[Operand("condition", INTEGER)],
-        regions=[RegionDef("then_region"), RegionDef("else_region")],
+        regions=[RegionDef(name, single_block=True, terminator="test.yield") for name in ("then_region", "else_region")],
         interfaces=[interface],
     )
 
@@ -601,7 +610,7 @@ def test_generate_tables_rejects_partial_boolean_region_branch_contract() -> Non
         ValueError,
         match=r"RegionBranchInterface on 'test\.branch': true_region and false_region must be declared together",
     ):
-        generate_tables_c("test", 0, [op])
+        _generate_yield_tables(op)
 
 
 def test_generate_tables_rejects_aliased_boolean_region_branch_contract() -> None:
@@ -617,29 +626,36 @@ def test_generate_tables_rejects_aliased_boolean_region_branch_contract() -> Non
         ValueError,
         match=r"RegionBranchInterface on 'test\.branch': true_region and false_region must be distinct",
     ):
-        generate_tables_c("test", 0, [op])
+        _generate_yield_tables(op)
 
 
 def test_generate_tables_checks_keyed_region_branch_layout() -> None:
     op = _region_branch_test_op(RegionBranchInterface(selector="condition", case_keys="keys"))
     with pytest.raises(ValueError, match="default region followed by variadic cases"):
-        generate_tables_c("test", 0, [op])
+        _generate_yield_tables(op)
     op = replace(
         op,
-        regions=(RegionDef("default"), RegionDef("cases", variadic=True)),
+        regions=(replace(op.regions[0], name="default"), replace(op.regions[1], name="cases", variadic=True)),
         attrs=(AttrDef("keys", ATTR_TYPE_I64_ARRAY, optional=True),),
     )
     with pytest.raises(ValueError, match="case_keys must be a required attribute"):
-        generate_tables_c("test", 0, [op])
+        _generate_yield_tables(op)
     op = replace(op, attrs=(AttrDef("keys", ATTR_TYPE_I64),))
     with pytest.raises(ValueError, match="must have type 'i64_array'"):
-        generate_tables_c("test", 0, [op])
+        _generate_yield_tables(op)
 
 
 def test_generate_tables_rejects_mixed_region_branch_decisions() -> None:
     op = _region_branch_test_op(RegionBranchInterface(selector="condition", true_region="then_region", false_region="else_region", case_keys="keys"))
     with pytest.raises(ValueError, match="Boolean regions and case_keys are mutually exclusive"):
-        generate_tables_c("test", 0, [op])
+        _generate_yield_tables(op)
+
+
+def test_generate_tables_requires_a_local_terminator_for_result_forwarding() -> None:
+    op = _region_branch_test_op(RegionBranchInterface(selector="condition"))
+    op = replace(op, regions=(replace(op.regions[0], terminator=None), op.regions[1]))
+    with pytest.raises(ValueError, match="single block with a declared terminator"):
+        _generate_yield_tables(op)
 
 
 def _cache_policy_test_op(
@@ -798,7 +814,7 @@ def test_generate_tables_rejects_no_result_call_like_with_results() -> None:
 
 
 def test_accepts_complete_loop_contracts() -> None:
-    _generate_counted_loop_tables(_make_counted_loop_op())
+    _generate_yield_tables(_make_counted_loop_op())
     _generate_condition_loop_tables(_make_condition_loop_op(constraints=_condition_loop_constraints()))
 
 

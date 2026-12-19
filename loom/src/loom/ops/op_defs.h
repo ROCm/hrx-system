@@ -507,6 +507,10 @@ enum loom_region_flag_bits_e {
   LOOM_REGION_PARENT_DECLARED_ARGS = 1u << 7,
   // An explicit throw may replace a normal exit without supplying its tuple.
   LOOM_REGION_ALLOWS_THROW = 1u << 8,
+  // The enclosing callable's return terminator can exit this nested region.
+  LOOM_REGION_ALLOWS_RETURN = 1u << 9,
+  // The declared terminator supplies the complete result tuple of this op.
+  LOOM_REGION_YIELDS_RESULTS = 1u << 10,
 };
 typedef uint16_t loom_region_flags_t;
 
@@ -790,6 +794,31 @@ static inline bool loom_op_vtable_has_ordered_regions(
              LOOM_REGION_EXECUTION_ORDERED;
 }
 
+// The generator requires the primary region to participate whenever any
+// region yields results. Individual siblings may just run cleanup.
+static inline bool loom_op_vtable_has_result_yields(
+    const loom_op_vtable_t* vtable) {
+  return vtable && vtable->region_descriptors &&
+         iree_any_bit_set(vtable->region_descriptors[0].flags,
+                          LOOM_REGION_YIELDS_RESULTS);
+}
+
+// These operations publish values after processing their nested equations.
+static inline bool loom_op_vtable_has_nested_results(
+    const loom_op_vtable_t* vtable) {
+  return vtable && vtable->region_count &&
+         (vtable->loop_like || loom_op_vtable_has_result_yields(vtable));
+}
+
+// A wildcard admits a terminator but supplies no evidence that its operands
+// form a local tuple. Only positively identified kinds establish value edges.
+static inline bool loom_region_descriptor_declares_terminator(
+    const loom_region_descriptor_t* descriptor, loom_op_kind_t kind) {
+  return kind != LOOM_OP_KIND_UNKNOWN &&
+         (kind == descriptor->terminator ||
+          kind == descriptor->implicit_terminator);
+}
+
 // Matches a materialized terminator against a region's declared kinds. Whether
 // authored or synthesized, an implicit terminator obeys the same yield tuple
 // constraints as the explicit kind. The caller establishes the Terminator
@@ -797,8 +826,7 @@ static inline bool loom_op_vtable_has_ordered_regions(
 static inline bool loom_region_descriptor_matches_terminator(
     const loom_region_descriptor_t* descriptor, loom_op_kind_t kind) {
   return descriptor->terminator == LOOM_OP_KIND_UNKNOWN ||
-         kind == descriptor->terminator ||
-         kind == descriptor->implicit_terminator;
+         loom_region_descriptor_declares_terminator(descriptor, kind);
 }
 
 // Generated structural placement metadata for an op kind.
@@ -849,6 +877,57 @@ loom_op_semantics_t loom_dialect_semantics_lookup(
 // variadic slot reuses the final descriptor entry.
 const loom_region_descriptor_t* loom_op_vtable_region_descriptor(
     const loom_op_vtable_t* vtable, uint8_t region_index);
+
+// Returns the owning op's static contract for |region|, or NULL for the module
+// body and detached regions.
+const loom_region_descriptor_t* loom_region_descriptor(
+    const loom_module_t* module, const loom_region_t* region);
+
+// Returns a block's explicitly declared or materialized implicit terminator.
+static inline loom_op_t* loom_block_normal_terminator(
+    const loom_region_descriptor_t* descriptor, const loom_block_t* block) {
+  loom_op_t* exit = block->last_op;
+  return exit && loom_region_descriptor_declares_terminator(descriptor,
+                                                            exit->kind)
+             ? exit
+             : NULL;
+}
+
+// The actual normal exit of a single-block region. Absent clauses, unfinished
+// blocks, and nonlocal exits supply no tuple. A zero-operand yield still does.
+static inline loom_op_t* loom_region_normal_terminator(
+    const loom_region_descriptor_t* descriptor, const loom_region_t* region) {
+  if (!region || region->block_count != 1) {
+    return NULL;
+  }
+  return loom_block_normal_terminator(descriptor,
+                                      loom_region_const_entry_block(region));
+}
+
+// A region shell under construction has no exit yet. Either a local or
+// nonlocal terminator completes a single-block region.
+static inline bool loom_single_block_region_is_terminated(
+    const loom_region_t* region) {
+  if (!region || region->block_count != 1) {
+    return false;
+  }
+  const loom_op_t* exit = loom_region_const_entry_block(region)->last_op;
+  return exit && iree_any_bit_set(exit->traits, LOOM_TRAIT_TERMINATOR);
+}
+
+// Returns the local result producer in the given slot of a verified owner.
+static inline loom_op_t* loom_op_region_result_yield(
+    const loom_op_vtable_t* vtable, const loom_op_t* op, uint8_t region_index) {
+  // Slots beyond the fixed prefix share the last, variadic descriptor.
+  const loom_region_descriptor_t* descriptor =
+      &vtable->region_descriptors[iree_min(region_index,
+                                           vtable->region_count - 1)];
+  if (!iree_any_bit_set(descriptor->flags, LOOM_REGION_YIELDS_RESULTS)) {
+    return NULL;
+  }
+  return loom_region_normal_terminator(descriptor,
+                                       loom_op_regions(op)[region_index]);
+}
 
 // Returns the module-local symbol ID defined by |op| using its already-resolved
 // |vtable| metadata. Returns LOOM_SYMBOL_ID_INVALID for non-symbol ops,
@@ -1103,19 +1182,31 @@ loom_region_t* loom_func_like_body(loom_func_like_t func);
 const loom_region_descriptor_t* loom_func_like_body_region_descriptor(
     const loom_module_t* module, loom_func_like_t func);
 
-// Within one callable, returns true for its body and for regions declared to
-// exit that callable when taken. Each such region returns the callable's
-// result tuple. Other nested regions return results to their owning operation.
-bool loom_func_like_is_return_region(const loom_module_t* module,
-                                     const loom_region_t* body,
-                                     const loom_region_t* region);
+// Whether the region can return to an enclosing callable. A protected body
+// may also yield locally or raise. Its terminator kind selects the destination.
+static inline bool loom_region_allows_return(const loom_module_t* module,
+                                             const loom_region_t* region) {
+  const loom_region_descriptor_t* descriptor =
+      loom_region_descriptor(module, region);
+  return descriptor &&
+         iree_any_bit_set(descriptor->flags, LOOM_REGION_ALLOWS_RETURN);
+}
 
-// Returns true when |op| is the declared terminator kind in a block directly
-// owned by |func|'s body. A callable exit's complete operand list is the
-// function result tuple. A same-kind terminator in a nested region is not a
-// callable exit.
-bool loom_func_like_op_is_body_exit(const loom_module_t* module,
-                                    loom_func_like_t func, const loom_op_t* op);
+// Within |func|, recognizes its result-bearing terminator in the body and in
+// nested regions that admit returns. A configuration or local yield can use
+// the very same kind. Match the kind first so ordinary ops need no lookup.
+static inline bool loom_func_like_op_is_return(const loom_module_t* module,
+                                               loom_func_like_t func,
+                                               const loom_op_t* op) {
+  if (op->kind != func.vtable->return_terminator) {
+    return false;
+  }
+  const loom_region_t* region = op->parent_block->parent_region;
+  if (region->parent_op == func.op) {
+    return region->parent_index == func.vtable->body_region_index;
+  }
+  return loom_region_allows_return(module, region);
+}
 
 // Returns the body region index, or LOOM_REGION_INDEX_NONE for bodyless ops or
 // invalid func-like references.
@@ -1318,8 +1409,7 @@ const loom_target_like_descriptor_t* loom_target_like_descriptor(
 // LoopLike interface
 //===----------------------------------------------------------------------===//
 
-// Returns true if |loop| refers to a valid loop-like op. All accessor
-// helpers below tolerate a NULL vtable and return safe defaults.
+// Returns true if |loop| refers to a valid loop-like op.
 static inline bool loom_loop_like_isa(loom_loop_like_t loop) {
   return loop.op != NULL;
 }
@@ -1339,10 +1429,31 @@ loom_region_t* loom_loop_like_body(loom_loop_like_t loop);
 // valid. For scf.while this returns the "before" region.
 loom_region_t* loom_loop_like_condition_region(loom_loop_like_t loop);
 
-// Returns the continuation predicate of a verified condition-controlled loop,
-// or LOOM_VALUE_ID_INVALID for counted loops or an invalid interface. The
-// condition region's single-block terminator exposes this as operand zero.
-loom_value_id_t loom_loop_like_condition(loom_loop_like_t loop);
+// The two local payloads of a loop. A nonlocal exit or an unfinished
+// region supplies no payload. The LoopLike interface still identifies the
+// header and body independently of these edges.
+typedef struct loom_loop_like_exits_t {
+  // Body yield carrying the next iteration's state, or NULL.
+  loom_op_t* yield;
+  // Predicate followed by the body/result tuple, or NULL.
+  loom_op_t* condition;
+} loom_loop_like_exits_t;
+
+// Resolves the edges once from the verified loop owner's region contracts.
+static inline loom_loop_like_exits_t loom_loop_like_exits(
+    const loom_op_vtable_t* vtable, const loom_op_t* op) {
+  const uint8_t body = vtable->loop_like->body_region_index;
+  const uint8_t condition = vtable->loop_like->condition_region_index;
+  loom_loop_like_exits_t exits;
+  exits.yield = loom_region_normal_terminator(&vtable->region_descriptors[body],
+                                              loom_op_regions(op)[body]);
+  exits.condition = condition == LOOM_REGION_INDEX_NONE
+                        ? NULL
+                        : loom_region_normal_terminator(
+                              &vtable->region_descriptors[condition],
+                              loom_op_regions(op)[condition]);
+  return exits;
+}
 
 // Returns the induction variable value ID for a loop-like op, or
 // LOOM_VALUE_ID_INVALID for loops without an induction variable
@@ -1367,8 +1478,12 @@ loom_value_id_t loom_loop_like_upper_bound(loom_loop_like_t loop);
 // LOOM_VALUE_ID_INVALID for non-counted loops or malformed op instances.
 loom_value_id_t loom_loop_like_step(loom_loop_like_t loop);
 
-// Returns true when all counted-loop range operands are present.
-bool loom_loop_like_has_counted_range(loom_loop_like_t loop);
+// LoopLike declares either one body with three required range operands or
+// a condition region plus a body. No operand decoding is needed to tell.
+static inline bool loom_loop_like_has_counted_range(loom_loop_like_t loop) {
+  return loop.vtable &&
+         loop.vtable->condition_region_index == LOOM_REGION_INDEX_NONE;
+}
 
 //===----------------------------------------------------------------------===//
 // DirectBranch interface
@@ -1484,15 +1599,13 @@ bool loom_region_branch_region_yield_only_operands(
     uint8_t region_index, uint16_t expected_count,
     loom_value_slice_t* out_values);
 
-// Builds the required yield-style terminator for |region_index| using
-// |values| as its forwarded operands. RegionBranch terminators are required to
-// be operand-only terminators; dialects needing richer terminators need a more
-// specific interface before participating in generic branch factoring.
-iree_status_t loom_region_branch_build_region_terminator(
-    loom_builder_t* builder, const loom_module_t* module,
-    loom_region_branch_t branch, uint8_t region_index,
-    const loom_value_id_t* values, iree_host_size_t value_count,
-    loom_location_id_t location, loom_op_t** out_op);
+// Builds the declared operand-only result yield at the builder's insertion
+// point. The containing region must have LOOM_REGION_YIELDS_RESULTS.
+iree_status_t loom_region_build_result_yield(loom_builder_t* builder,
+                                             const loom_value_id_t* values,
+                                             uint16_t value_count,
+                                             loom_location_id_t location,
+                                             loom_op_t** out_op);
 
 //===----------------------------------------------------------------------===//
 // MemoryAccess interface

@@ -16,15 +16,9 @@ from loom.gen.ops.c_names import c_enum_name
 
 def implicit_terminator_kind(op: Op, ops_by_name: dict[str, Op]) -> str:
     """Returns the C op kind for this op's implicit terminator trait."""
-    terminator_traits = [trait for trait in op.traits if trait.name == "ImplicitTerminator"]
-    if not terminator_traits:
+    terminator_name = op.implicit_terminator
+    if terminator_name is None:
         return "LOOM_OP_KIND_UNKNOWN"
-    if len(terminator_traits) > 1:
-        raise ValueError(f"Op '{op.name}': duplicate ImplicitTerminator traits are not supported")
-    trait = terminator_traits[0]
-    if len(trait.args) != 1:
-        raise ValueError(f"Op '{op.name}': ImplicitTerminator requires one op name argument")
-    terminator_name = trait.args[0]
     terminator_op = ops_by_name.get(terminator_name)
     if terminator_op is None:
         raise ValueError(f"Op '{op.name}': ImplicitTerminator '{terminator_name}' must name a registered op")

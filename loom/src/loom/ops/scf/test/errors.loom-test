@@ -93,10 +93,10 @@ func.def @wrong_return(%value: i32) -> (i32) {
 // RUN: verify
 
 func.def @missing_yield(%value: i32) -> (i32) {
-  // ERROR@+1: STRUCTURE/008
   %result = scf.try -> (i32) {
     scf.yield %value : i32
   } catch(%cause: error) {
+    // ERROR@+1: STRUCTURE/008 {actual_count="0", expected_count="1"}
   }
   func.return %result : i32
 }
@@ -374,4 +374,240 @@ func.def @requires_unwind(%condition: i1, %reason: error) {
     scf.throw %reason : error
   }
   func.return
+}
+
+// ====
+
+// RUN: format bytecode
+
+// A return in either clause leaves the entire loop. Cleanup runs on all
+// three paths, while the fallthrough is reached only without a transfer.
+type.decl import("media", "frame") @Frame
+
+func.decl import("requests") @prepare()
+
+func.decl import("requests") nothrow @finish()
+
+func.def @select_frame(%frame: ref<@Frame>, %fast: i1, %attempts: index) -> (ref<@Frame>) {
+  %begin = index.constant 0 : index
+  %step = index.constant 1 : index
+  scf.for %i = [%begin to %attempts step %step] {
+    scf.try {
+      func.exit %fast : i1 {
+        func.return %frame : ref<@Frame>
+      }
+      func.call @prepare() : ()
+    } catch(%cause: error) {
+      func.return %frame : ref<@Frame>
+    } finally {
+      func.call @finish() : ()
+    }
+  }
+  func.return %frame : ref<@Frame>
+}
+
+// ----
+type.decl import("media", "frame") @Frame
+
+func.decl import("requests") @prepare()
+
+func.decl import("requests") nothrow @finish()
+
+func.def @select_frame(%frame: ref<@Frame>, %fast: i1, %attempts: index) -> (ref<@Frame>) {
+  %begin = index.constant 0 : index
+  %step = index.constant 1 : index
+  scf.for %i = [%begin to %attempts step %step] {
+    scf.try {
+      func.exit %fast : i1 {
+        func.return %frame : ref<@Frame>
+      }
+      func.call @prepare() : ()
+    } catch(%cause: error) {
+      func.return %frame : ref<@Frame>
+    } finally {
+      func.call @finish() : ()
+    }
+  }
+  func.return %frame : ref<@Frame>
+}
+
+// ====
+
+// RUN: verify
+
+// A local catch handles all cleanup raises. The outer handler can only
+// receive an error if the protected body did not already return the frame.
+type.decl import("media", "frame") @Frame
+
+func.decl import("requests") @step()
+
+func.def @finish() {
+  scf.try {
+    func.call @step() : ()
+  } catch(%cause: error) {
+    test.use %cause : error
+  }
+  func.return
+}
+
+func.def nothrow @serve(%ready: i1, %frame: ref<@Frame>) -> (ref<@Frame>) {
+  scf.try {
+    scf.try {
+      func.exit %ready : i1 {
+        func.return %frame : ref<@Frame>
+      }
+    } finally {
+      func.call @finish() : ()
+    }
+    func.call @step() : ()
+  } catch(%cause: error) {
+    func.return %frame : ref<@Frame>
+  }
+  func.return %frame : ref<@Frame>
+}
+
+// ====
+
+// RUN: verify
+
+// A recovery that rethrows cannot reach the local continuation.
+type.decl import("media", "frame") @Frame
+
+func.decl import("requests") @finish()
+
+func.def @serve(%ready: i1, %frame: ref<@Frame>) -> (ref<@Frame>) {
+  scf.try {
+    scf.try {
+      func.exit %ready : i1 {
+        func.return %frame : ref<@Frame>
+      }
+    } finally {
+      func.call @finish() : ()
+    }
+  } catch(%cause: error) {
+    scf.throw %cause : error
+  }
+  func.return %frame : ref<@Frame>
+}
+
+// ====
+
+// RUN: verify
+
+// The pointer has its own lifetime through cleanup, even on the return path.
+type.decl import("media", "frame") @Frame
+
+func.decl import("requests") @prepare()
+
+func.def @serve(%frame: ref<@Frame>) -> (ref<@Frame>) {
+  %borrowed = ref.borrow %frame : ref<@Frame> -> ptr<@Frame>
+  scf.try {
+    func.call @prepare() : ()
+  } catch(%cause: error) {
+    func.return %frame : ref<@Frame>
+  } finally {
+    test.use %borrowed : ptr<@Frame>
+  }
+  func.return %frame : ref<@Frame>
+}
+
+// ====
+
+// RUN: verify
+
+// A later disjoint return cannot hide a use of the transferred owner in cleanup.
+type.decl import("media", "frame") @Frame
+
+func.decl import("requests") @prepare()
+
+func.def @serve(%frame: ref<@Frame>) -> (ref<@Frame>) {
+  scf.try {
+    func.call @prepare() : ()
+  } catch(%cause: error) {
+    func.return %frame : ref<@Frame>
+  } finally {
+    // ERROR@+1: DOMINANCE/002 {value_name="frame", consuming_op="func.return"}
+    %borrowed = ref.borrow %frame : ref<@Frame> -> ptr<@Frame>
+    test.use %borrowed : ptr<@Frame>
+  }
+  func.return %frame : ref<@Frame>
+}
+
+// ====
+
+// RUN: verify
+
+// An outer catch can intercept a cleanup raise after the transfer. Its
+// normal completion makes the frame unavailable across the following CFG edge.
+type.decl import("media", "frame") @Frame
+
+func.def @finish() {
+  %cause = error.constant<aborted> : error
+  scf.throw %cause : error
+}
+
+func.def @serve(%frame: ref<@Frame>) -> (ref<@Frame>) {
+  scf.try {
+    scf.try {
+      func.return %frame : ref<@Frame>
+    } finally {
+      func.call @finish() : ()
+    }
+  } catch(%cause: error) {
+  }
+  cfg.br ^done
+^done:
+  // ERROR@+1: DOMINANCE/002 {value_name="frame", consuming_op="func.return"}
+  func.return %frame : ref<@Frame>
+}
+
+// ====
+
+// RUN: verify
+
+// An earlier move can reach the handler even though the exit ends in a return.
+type.decl import("media", "frame") @Frame
+
+func.decl import("requests") @check()
+
+func.def @serve(%frame: ref<@Frame>, %fallback: ref<@Frame>, %ready: i1) -> (ref<@Frame>) {
+  scf.try {
+    func.exit %ready : i1 {
+      ref.release %frame : ref<@Frame>
+      func.call @check() : ()
+      func.return %fallback : ref<@Frame>
+    }
+  } catch(%cause: error) {
+    // ERROR@+1: DOMINANCE/002 {value_name="frame", consuming_op="ref.release"}
+    func.return %frame : ref<@Frame>
+  }
+  func.return %fallback : ref<@Frame>
+}
+
+// ====
+
+// RUN: verify
+
+// The first handler rethrows the cleanup error. The frame is still transferred
+// when the outer handler runs.
+type.decl import("media", "frame") @Frame
+
+func.decl import("requests") @finish()
+
+func.def @serve(%frame: ref<@Frame>) -> (ref<@Frame>) {
+  scf.try {
+    scf.try {
+      scf.try {
+        func.return %frame : ref<@Frame>
+      } finally {
+        func.call @finish() : ()
+      }
+    } catch(%inner: error) {
+      scf.throw %inner : error
+    }
+  } catch(%outer: error) {
+    // ERROR@+1: DOMINANCE/002 {value_name="frame", consuming_op="func.return"}
+    func.return %frame : ref<@Frame>
+  }
+  func.return %frame : ref<@Frame>
 }

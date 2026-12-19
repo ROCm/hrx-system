@@ -71,6 +71,7 @@ from loom.dsl import (
     InlinePolicy,
     Op,
     Operand,
+    OperandRole,
     OpPhase,
     ParameterizedAttrDef,
     RegionDef,
@@ -671,7 +672,7 @@ func_exit = Op(
     group=func_ops,
     phase=OpPhase.EXECUTABLE,
     doc=("Conditionally return from the nearest enclosing function or kernel body. The exit region uses the return terminator declared by that body and evaluates only when the condition is true."),
-    operands=[Operand("condition", I1)],
+    operands=[Operand("condition", I1, role=OperandRole.CONTROL_CONDITION)],
     regions=[
         RegionDef(
             "body",
@@ -683,7 +684,6 @@ func_exit = Op(
     # Exiting changes subsequent execution without creating a resource or
     # accessing memory. The region contributes its payload effects separately.
     traits=[OBSERVABLE_EFFECT],
-    verify="loom_func_exit_verify",
     format=[
         Ref("condition"),
         COLON,

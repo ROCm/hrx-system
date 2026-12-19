@@ -506,6 +506,44 @@ test.func @f(%value: i32) -> (i32, i32) {
     assert diagnostics.diagnostics[0].source.endswith("test.yield")
 
 
+def test_result_conditional_requires_false_arm() -> None:
+    parser = Parser()
+    parser.register_ops([*ALL_FUNC_OPS, *ALL_SCF_OPS])
+    parser.register_types(ALL_BUILTIN_TYPES)
+    module = parser.parse(
+        """
+func.def @f(%choose: i1, %value: i32) -> (i32) {
+  %result = scf.if %choose -> (i32) {
+    scf.yield %value : i32
+  }
+  func.return %result : i32
+}
+"""
+    )
+    assert _diagnostic_text_contains(
+        verify_module(module), "missing required else region"
+    )
+
+
+def test_region_branch_verifies_implicit_and_explicit_result_tuples() -> None:
+    module = _test_parser().parse(
+        """
+test.func @f(%choose: i1, %value: i64) {
+  %result = test.branch %choose -> (i32) {
+  } else {
+    test.yield %value : i64
+  }
+  test.yield
+}
+"""
+    )
+    diagnostics = verify_module(module, ops=ALL_TEST_OPS)
+    assert [d.error_id for d in diagnostics.diagnostics] == [
+        "ERR_STRUCTURE_008",
+        "ERR_TYPE_009",
+    ]
+
+
 def test_python_verifier_checks_callable_exit_type() -> None:
     parser = _test_parser()
     module = parser.parse(
@@ -524,13 +562,47 @@ test.func @f(%value: i64) -> (i32) {
     assert _diagnostic_text_contains(diagnostics, "callable exit type mismatch")
 
 
-def test_python_verifier_checks_only_direct_body_exits() -> None:
+@pytest.mark.parametrize(
+    ("exit_op", "expected"),
+    [
+        ("func.return %value : i32", []),
+        ("func.return", ["ERR_STRUCTURE_008"]),
+        ("func.return %done : i1", ["ERR_TYPE_009"]),
+        ("func.unreachable", ["ERR_STRUCTURE_018"]),
+        ("scf.throw %cause : error", ["ERR_STRUCTURE_018"]),
+    ],
+)
+def test_verifier_inherits_conditional_exit_contract(exit_op, expected) -> None:
+    parser = Parser()
+    ops = (*ALL_FUNC_OPS, *ALL_SCF_OPS)
+    parser.register_ops(ops)
+    parser.register_types(ALL_BUILTIN_TYPES)
+    module = parser.parse(
+        f"""
+func.def @choose(%done: i1, %value: i32) -> (i32) {{
+  scf.try {{
+  }} catch(%cause: error) {{
+    func.exit %done : i1 {{
+      {exit_op}
+    }}
+  }}
+  func.return %value : i32
+}}
+"""
+    )
+    diagnostics = verify_module(module, ops=ops)
+    assert [d.error_id for d in diagnostics.diagnostics] == expected
+
+
+def test_python_verifier_distinguishes_local_and_callable_yields() -> None:
     parser = _test_parser()
     module = parser.parse(
         """
 test.func @nested(%condition: i1, %value: index) -> (index) {
   test.optional_region %condition {
     test.yield
+  }
+  test.optional_region %condition {
   }
   test.yield %value : index
 }

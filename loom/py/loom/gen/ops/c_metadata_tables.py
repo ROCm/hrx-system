@@ -28,6 +28,7 @@ from loom.dsl import (
     Op,
     OperandOwnershipEffect,
     ParameterizedAttrDef,
+    RegionExecution,
     ResultOwnershipEffect,
     TargetLikeInterface,
     TypeConstraint,
@@ -1099,6 +1100,14 @@ def generate_tables_c(
                     region_flags.append("LOOM_REGION_OPTIONAL")
                 if region_def.allows_throw:
                     region_flags.append("LOOM_REGION_ALLOWS_THROW")
+                if region_def.allows_return or region_def.execution is RegionExecution.EXIT:
+                    region_flags.append("LOOM_REGION_ALLOWS_RETURN")
+                if op.region_yields_results(region_def):
+                    if not region_def.single_block or not region_def.terminator:
+                        raise ValueError(f"Op '{op.name}' region '{region_def.name}': result forwarding requires a single block with a declared terminator")
+                    if not op.region_yields_results(op.regions[0]):
+                        raise ValueError(f"Op '{op.name}': the primary region must participate in result forwarding")
+                    region_flags.append("LOOM_REGION_YIELDS_RESULTS")
                 if region_def.arg_source in func_args_fields:
                     region_flags.append("LOOM_REGION_PROJECT_FUNC_ARGS")
                 if region_index in parent_declared_args:

@@ -44,8 +44,6 @@ struct loom_target_low_legality_context_t {
   const loom_target_low_legality_options_t* options;
   // Descriptor set borrowed from the source query snapshot.
   const loom_low_descriptor_set_t* descriptor_set;
-  // Declared direct exit kind for the source function body.
-  loom_op_kind_t callable_exit_kind;
   // Diagnostic counts for the current phase.
   loom_target_low_legality_result_t* result;
   // True when the current operation produced a terminal contract rejection.
@@ -782,8 +780,7 @@ static iree_status_t loom_target_low_legality_verify_op_class(
   if (loom_traits_are_value_alias(traits)) {
     return iree_ok_status();
   }
-  if (op->kind == context->callable_exit_kind &&
-      loom_func_like_op_is_body_exit(context->module, context->function, op)) {
+  if (loom_func_like_op_is_return(context->module, context->function, op)) {
     return iree_ok_status();
   }
   if (iree_any_bit_set(traits, LOOM_TRAIT_CALLABLE_BOUNDARY) &&
@@ -1003,9 +1000,6 @@ iree_status_t loom_target_low_verify_function_legality(
   if (scope == LOOM_TARGET_LOW_LEGALITY_BOUNDARY || body == NULL) {
     return iree_ok_status();
   }
-  context.callable_exit_kind =
-      loom_func_like_body_region_descriptor(context.module, context.function)
-          ->terminator;
   loom_walk_result_t walk_result = LOOM_WALK_CONTINUE;
   return loom_walk_region(
       context.module, body, LOOM_WALK_PRE_ORDER,

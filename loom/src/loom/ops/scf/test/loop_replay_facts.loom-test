@@ -190,3 +190,59 @@ func.def @nested_narrowing_withdrawal(%raw: i32, %count: index) {
   }
   func.return
 }
+
+// ====
+
+// The body never feeds the next header. A zero-trip for returns the
+// initial value. A false while condition returns the computed payload.
+func.def @complete_without_feedback(%count: index, %keep_going: i1) -> (i32, i32, i32) {
+  %begin = index.constant 0 : index
+  %step = index.constant 1 : index
+  %c2 = scalar.constant 2 : i32
+  %c1 = scalar.constant 1 : i32
+  %bad = error.constant<aborted> : error
+  %skipped = scf.for %i = [%begin to %count step %step](%state = %c2 : i32) -> (i32) {
+    %bound = test.fact_range_hi %state : i32 -> i64
+    test.use %bound : i64
+    scf.throw %bad : error
+  }
+  %first, %second = scf.while(%header = %skipped : i32) -> (i32, i32) {
+    %next = scalar.addi %header, %c1 : i32
+    scf.condition %keep_going, %next, %header : i1, i32, i32
+  } do(%next_value: i32, %previous: i32) {
+    %lo = test.fact_range_lo %next_value : i32 -> i64
+    %hi = test.fact_range_hi %previous : i32 -> i64
+    test.use %lo, %hi : i64, i64
+    scf.throw %bad : error
+  }
+  %lower = test.fact_range_lo %first : i32 -> i64
+  %upper = test.fact_range_hi %second : i32 -> i64
+  test.use %lower, %upper : i64, i64
+  func.return %skipped, %first, %second : i32, i32, i32
+}
+
+// ----
+func.def @complete_without_feedback(%count: index, %keep_going: i1) -> (i32, i32, i32) {
+  %begin = index.constant 0 : index
+  %step = index.constant 1 : index
+  %c2 = scalar.constant 2 : i32
+  %bad = error.constant<aborted> : error
+  %skipped = scf.for %i = [%begin to %count step %step](%state = %c2 : i32) -> (i32) {
+    %bound = scalar.constant 2 : i64
+    test.use %bound : i64
+    scf.throw %bad : error
+  }
+  %first, %second = scf.while(%header = %skipped : i32) -> (i32, i32) {
+    %next = scalar.constant 3 : i32
+    scf.condition %keep_going, %next, %header : i1, i32, i32
+  } do(%next_value: i32, %previous: i32) {
+    %lo = scalar.constant 3 : i64
+    %hi = scalar.constant 2 : i64
+    test.use %lo, %hi : i64, i64
+    scf.throw %bad : error
+  }
+  %lower = scalar.constant 3 : i64
+  %upper = scalar.constant 2 : i64
+  test.use %lower, %upper : i64, i64
+  func.return %skipped, %first, %second : i32, i32, i32
+}

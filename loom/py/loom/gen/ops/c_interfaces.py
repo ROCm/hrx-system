@@ -37,7 +37,7 @@ from loom.dsl import (
     ValueDuplicationInterface,
 )
 from loom.fields import compute_layout
-from loom.gen.ops import c_queries, c_symbols
+from loom.gen.ops import c_queries, c_symbols, c_traits
 from loom.gen.ops.c_enums import CALL_LIKE_KIND_MAP
 from loom.gen.ops.c_names import c_enum_name, c_prefix
 
@@ -567,7 +567,9 @@ def _validate_loop_like_interface(op: Op, iface: LoopLikeInterface, interface_na
         if iface.iv is None:
             raise ValueError(f"{interface_name} on {op.name!r}: counted loops require an induction variable")
         for bound_name in bound_names:
-            c_queries.resolve_operand_index(op, bound_name, interface_name)
+            bound = op.operands[c_queries.resolve_operand_index(op, bound_name, interface_name)]
+            if bound.optional or bound.variadic:
+                raise ValueError(f"{interface_name} on {op.name!r}: range operand {bound_name!r} must be a single required value")
         iv_index = c_queries.resolve_block_arg_index(op, iface.body, iface.iv, interface_name)
         expected_iv_type = f"type_of:{iface.lower_bound}"
         if body.implicit_args[iv_index][1] != expected_iv_type:
@@ -807,6 +809,10 @@ def _interface_field_initializers(op: Op, spec: InterfaceSpec, iface: Any, ops_b
         func_like_flags = " | ".join(flags) or "0"
         lines.append(f"    .flags = {func_like_flags},")
         layout = compute_layout(op)
+        if layout.func_body_region_index is not None:
+            body = op.regions[layout.func_body_region_index]
+            return_kind = c_traits.region_terminator_kind(op, body, ops_by_name)
+            lines.append(f"    .return_terminator = {return_kind},")
         segment_count = len(op.operands) if iface.args is not None and layout.segmented_operands else 0
         lines.append(f"    .args_operand_segment_count = {segment_count},")
     if isinstance(iface, CallLikeInterface):

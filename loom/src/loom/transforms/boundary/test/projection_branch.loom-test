@@ -241,3 +241,237 @@ func.def public target(@target) @retained_result_types(%input: buffer, %output: 
   vector.store %values, %view[0] : vector<16xi32>, view<[%size]xi32>
   func.return
 }
+
+// ====
+
+// Only the successful arm supplies a view. The handler keeps its bound cause
+// and the finalizer observes the submission even if the protected body raises.
+test.target<low_core> @target
+
+func.decl import("requests") @record()
+
+func.def public target(@target) @pick(%valid: i1, %input: view<2xi32>, %fallback: view<2xi32>) -> (view<2xi32>) {
+  %item = scf.try -> (view<2xi32>) {
+    %accepted = scf.if %valid -> (view<2xi32>) {
+      scf.yield %input : view<2xi32>
+    } else {
+      %bad = error.constant<invalid_argument> : error
+      scf.throw %bad : error
+    }
+    scf.yield %accepted : view<2xi32>
+  } catch(%cause: error) {
+    %code = error.code %cause : error -> i32
+    view.store %code, %fallback[0] : i32, view<2xi32>
+    scf.yield %fallback : view<2xi32>
+  } finally {
+    func.call @record() : ()
+  }
+  func.return %item : view<2xi32>
+}
+
+// ----
+test.target<low_core> @target
+
+func.decl import("requests") @record()
+
+func.def public target(@target) @pick(%valid: i1, %input_root: buffer, %input_offset: offset, %fallback_root: buffer, %fallback_offset: offset) -> (buffer, offset) {
+  %input = buffer.view %input_root[%input_offset] : buffer -> view<2xi32>
+  %fallback = buffer.view %fallback_root[%fallback_offset] : buffer -> view<2xi32>
+  %9, %10 = scf.try -> (buffer, offset) {
+    %11, %12 = scf.if %valid -> (buffer, offset) {
+      scf.yield %input_root, %input_offset : buffer, offset
+    } else {
+      %bad = error.constant<invalid_argument> : error
+      scf.throw %bad : error
+    }
+    %accepted = buffer.view %11[%12] : buffer -> view<2xi32>
+    scf.yield %11, %12 : buffer, offset
+  } catch(%cause: error) {
+    %code = error.code %cause : error -> i32
+    view.store %code, %fallback[0] : i32, view<2xi32>
+    scf.yield %fallback_root, %fallback_offset : buffer, offset
+  } finally {
+    func.call @record() : ()
+  }
+  %item = buffer.view %9[%10] : buffer -> view<2xi32>
+  func.return %9, %10 : buffer, offset
+}
+
+// ====
+
+// The absent handler, the zero-trip exit, and the throwing body survive
+// projection inside a finally-only scope.
+test.target<low_core> @target
+
+func.def public target(@target) @counted(%count: index, %input: view<2xi32>) -> (view<2xi32>) {
+  %start = index.constant 0 : index
+  %step = index.constant 1 : index
+  %item = scf.try -> (view<2xi32>) {
+    %last = scf.for %i = [%start to %count step %step](%carried = %input : view<2xi32>) -> (view<2xi32>) {
+      %bad = error.constant<aborted> : error
+      scf.throw %bad : error
+    }
+    scf.yield %last : view<2xi32>
+  } finally {
+    %ready = scalar.constant 1 : i32
+    view.store %ready, %input[0] : i32, view<2xi32>
+  }
+  func.return %item : view<2xi32>
+}
+
+// ----
+test.target<low_core> @target
+
+func.def public target(@target) @counted(%count: index, %input_root: buffer, %input_offset: offset) -> (buffer, offset) {
+  %input = buffer.view %input_root[%input_offset] : buffer -> view<2xi32>
+  %start = index.constant 0 : index
+  %step = index.constant 1 : index
+  %11, %12 = scf.try -> (buffer, offset) {
+    %last_root, %last_offset = scf.for %i = [%start to %count step %step](%carried_root = %input_root : buffer, %carried_offset = %input_offset : offset) -> (buffer, offset) {
+      %carried = buffer.view %carried_root[%carried_offset] : buffer -> view<2xi32>
+      %bad = error.constant<aborted> : error
+      scf.throw %bad : error
+    }
+    %last = buffer.view %last_root[%last_offset] : buffer -> view<2xi32>
+    scf.yield %last_root, %last_offset : buffer, offset
+  } finally {
+    %ready = scalar.constant 1 : i32
+    view.store %ready, %input[0] : i32, view<2xi32>
+  }
+  %item = buffer.view %11[%12] : buffer -> view<2xi32>
+  func.return %11, %12 : buffer, offset
+}
+
+// ====
+
+// The condition can finish the loop with two values even though the body
+// never supplies an updated header.
+test.target<low_core> @target
+
+func.def public target(@target) @no_backedge(%continue: i1, %input: view<2xi32>) -> (i32, view<2xi32>) {
+  %value, %last = scf.while(%header = %input : view<2xi32>) -> (i32, view<2xi32>) {
+    %first = view.load %header[0] : view<2xi32> -> i32
+    scf.condition %continue, %first, %header : i1, i32, view<2xi32>
+  } do(%element: i32, %view: view<2xi32>) {
+    %bad = error.constant<aborted> : error
+    scf.throw %bad : error
+  }
+  func.return %value, %last : i32, view<2xi32>
+}
+
+// ----
+test.target<low_core> @target
+
+func.def public target(@target) @no_backedge(%continue: i1, %input_root: buffer, %input_offset: offset) -> (i32, buffer, offset) {
+  %input = buffer.view %input_root[%input_offset] : buffer -> view<2xi32>
+  %value, %last_root, %last_offset = scf.while(%header_root = %input_root : buffer, %header_offset = %input_offset : offset) -> (i32, buffer, offset) {
+    %header = buffer.view %header_root[%header_offset] : buffer -> view<2xi32>
+    %first = view.load %header[0] : view<2xi32> -> i32
+    scf.condition %continue, %first, %header_root, %header_offset : i1, i32, buffer, offset
+  } do(%element: i32, %view_root: buffer, %view_offset: offset) {
+    %view = buffer.view %view_root[%view_offset] : buffer -> view<2xi32>
+    %bad = error.constant<aborted> : error
+    scf.throw %bad : error
+  }
+  %last = buffer.view %last_root[%last_offset] : buffer -> view<2xi32>
+  func.return %value, %last_root, %last_offset : i32, buffer, offset
+}
+
+// ====
+
+// A header with no local exit still has its own signature. Project the
+// surviving body yield against that signature.
+test.target<low_core> @target
+
+func.def public target(@target) @no_condition(%input: view<2xi32>) -> (i32) {
+  %last = scf.while(%header = %input : view<2xi32>) -> (i32) {
+    %bad = error.constant<aborted> : error
+    scf.throw %bad : error
+  } do(%value: i32) {
+    scf.yield %input : view<2xi32>
+  }
+  func.return %last : i32
+}
+
+// ----
+test.target<low_core> @target
+
+func.def public target(@target) @no_condition(%input_root: buffer, %input_offset: offset) -> (i32) {
+  %input = buffer.view %input_root[%input_offset] : buffer -> view<2xi32>
+  %last = scf.while(%header_root = %input_root : buffer, %header_offset = %input_offset : offset) -> (i32) {
+    %header = buffer.view %header_root[%header_offset] : buffer -> view<2xi32>
+    %bad = error.constant<aborted> : error
+    scf.throw %bad : error
+  } do(%value: i32) {
+    scf.yield %input_root, %input_offset : buffer, offset
+  }
+  func.return %last : i32
+}
+
+// ====
+
+// A handler return and an ordinary completion can have identical tuple types
+// even though they send their operands to different destinations.
+test.target<low_core> @target
+
+func.decl import("requests") @validate()
+
+func.def public target(@target) @recover(%first: view<2xi32>, %fallback: view<2xi32>) -> (view<2xi32>) {
+  %item = scf.try -> (view<2xi32>) {
+    func.call @validate() : ()
+    scf.yield %first : view<2xi32>
+  } catch(%bad: error) {
+    func.return %fallback : view<2xi32>
+  }
+  func.return %item : view<2xi32>
+}
+
+// ----
+test.target<low_core> @target
+
+func.decl import("requests") @validate()
+
+func.def public target(@target) @recover(%first_root: buffer, %first_offset: offset, %fallback_root: buffer, %fallback_offset: offset) -> (buffer, offset) {
+  %first = buffer.view %first_root[%first_offset] : buffer -> view<2xi32>
+  %fallback = buffer.view %fallback_root[%fallback_offset] : buffer -> view<2xi32>
+  %5, %6 = scf.try -> (buffer, offset) {
+    func.call @validate() : ()
+    scf.yield %first_root, %first_offset : buffer, offset
+  } catch(%bad: error) {
+    func.return %fallback_root, %fallback_offset : buffer, offset
+  }
+  %item = buffer.view %5[%6] : buffer -> view<2xi32>
+  func.return %5, %6 : buffer, offset
+}
+
+// ====
+
+// There is no incoming view. Preserve the declared shape on the unreachable
+// continuation without adding any operands to either throw.
+test.target<low_core> @target
+
+func.def public target(@target) @all_raise(%missing: i1) -> (view<2xi32>) {
+  %item = scf.if %missing -> (view<2xi32>) {
+    %cause = error.constant<not_found> : error
+    scf.throw %cause : error
+  } else {
+    %rejected = error.constant<aborted> : error
+    scf.throw %rejected : error
+  }
+  func.return %item : view<2xi32>
+}
+
+// ----
+test.target<low_core> @target
+
+func.def public target(@target) @all_raise(%missing: i1) -> (buffer, offset) {
+  %5, %6 = scf.if %missing -> (buffer, offset) {
+    %cause = error.constant<not_found> : error
+    scf.throw %cause : error
+  } else {
+    %rejected = error.constant<aborted> : error
+    scf.throw %rejected : error
+  }
+  %item = buffer.view %5[%6] : buffer -> view<2xi32>
+  func.return %5, %6 : buffer, offset
+}

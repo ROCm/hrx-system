@@ -30,35 +30,54 @@ static bool loom_verify_bounded_type_equal_after_remap(
              : loom_type_equal(expected, actual);
 }
 
-IREE_ATTRIBUTE_NOINLINE IREE_ATTRIBUTE_COLD static void
-loom_verify_func_like_emit_exit_count_mismatch(loom_verify_state_t* state,
-                                               const loom_op_t* exit_op,
-                                               uint16_t expected_count) {
-  loom_diagnostic_param_t params[] = {
-      loom_param_u32(exit_op->operand_count),
-      loom_param_u32(expected_count),
+static void loom_verify_emit_exit_mismatch(
+    loom_verify_state_t* state, const loom_op_t* owner,
+    const loom_op_t* exit_op, const loom_error_def_t* error,
+    const loom_diagnostic_param_t* params, iree_host_size_t param_count) {
+  const loom_diagnostic_related_op_t definition = {
+      .label = IREE_SV("contract defined here"),
+      .op = owner,
   };
-  loom_verify_emit_structured(state, exit_op, LOOM_ERR_STRUCTURE_008, params,
-                              IREE_ARRAYSIZE(params));
+  const loom_diagnostic_emission_t emission = {
+      .op = exit_op,
+      .error = error,
+      .params = params,
+      .param_count = param_count,
+      .related_ops = &definition,
+      .related_op_count = 1,
+  };
+  loom_verify_emit_diagnostic(state, &emission);
 }
 
 IREE_ATTRIBUTE_NOINLINE IREE_ATTRIBUTE_COLD static void
-loom_verify_func_like_emit_exit_type_mismatch(loom_verify_state_t* state,
-                                              const loom_op_t* exit_op,
-                                              loom_type_t actual,
-                                              loom_type_t expected) {
+loom_verify_emit_exit_count_mismatch(loom_verify_state_t* state,
+                                     const loom_op_t* owner,
+                                     const loom_op_t* exit_op) {
+  loom_diagnostic_param_t params[] = {
+      loom_param_u32(exit_op->operand_count),
+      loom_param_u32(owner->result_count),
+  };
+  loom_verify_emit_exit_mismatch(state, owner, exit_op, LOOM_ERR_STRUCTURE_008,
+                                 params, IREE_ARRAYSIZE(params));
+}
+
+IREE_ATTRIBUTE_NOINLINE IREE_ATTRIBUTE_COLD static void
+loom_verify_emit_exit_type_mismatch(loom_verify_state_t* state,
+                                    const loom_op_t* owner,
+                                    const loom_op_t* exit_op,
+                                    loom_type_t actual, loom_type_t expected) {
   loom_diagnostic_param_t params[] = {loom_param_type(actual),
                                       loom_param_type(expected)};
-  loom_verify_emit_structured(state, exit_op, LOOM_ERR_TYPE_009, params,
-                              IREE_ARRAYSIZE(params));
+  loom_verify_emit_exit_mismatch(state, owner, exit_op, LOOM_ERR_TYPE_009,
+                                 params, IREE_ARRAYSIZE(params));
 }
 
 // Recursive containers can revisit shared canonical children through many
 // roots. Keep their traversal state out of the common bounded-type frame.
-IREE_ATTRIBUTE_NOINLINE static iree_status_t
-loom_verify_func_like_exit_types_with_lookup(
-    loom_verify_state_t* state, const loom_op_t* exit_op,
-    const loom_type_value_remap_t* remap, uint16_t start) {
+IREE_ATTRIBUTE_NOINLINE static iree_status_t loom_verify_exit_types_with_lookup(
+    loom_verify_state_t* state, const loom_op_t* owner,
+    const loom_op_t* exit_op, const loom_type_value_remap_t* remap,
+    uint16_t start) {
   loom_type_remap_lookup_t lookup;
   loom_type_remap_lookup_initialize(state->module, remap, &lookup);
   iree_status_t status = iree_ok_status();
@@ -75,8 +94,8 @@ loom_verify_func_like_exit_types_with_lookup(
                                                          expected, actual);
     }
     if (iree_status_is_ok(status) && !equal) {
-      loom_verify_func_like_emit_exit_type_mismatch(state, exit_op, actual,
-                                                    expected);
+      loom_verify_emit_exit_type_mismatch(state, owner, exit_op, actual,
+                                          expected);
       if (loom_verify_at_error_limit(state)) {
         break;
       }
@@ -86,27 +105,26 @@ loom_verify_func_like_exit_types_with_lookup(
   return status;
 }
 
-iree_status_t loom_verify_func_like_exit(loom_verify_state_t* state,
-                                         const loom_op_t* func_op,
-                                         const loom_op_t* exit_op) {
-  if (exit_op->operand_count != func_op->result_count) {
-    loom_verify_func_like_emit_exit_count_mismatch(state, exit_op,
-                                                   func_op->result_count);
+iree_status_t loom_verify_exit_results(loom_verify_state_t* state,
+                                       const loom_op_t* owner,
+                                       const loom_op_t* exit_op) {
+  if (exit_op->operand_count != owner->result_count) {
+    loom_verify_emit_exit_count_mismatch(state, owner, exit_op);
     return iree_ok_status();
   }
-  if (func_op->result_count == 0) {
+  if (owner->result_count == 0) {
     return iree_ok_status();
   }
 
-  const loom_value_id_t* expected_values = loom_op_const_results(func_op);
+  const loom_value_id_t* expected_values = loom_op_const_results(owner);
   const loom_value_id_t* actual_values = loom_op_const_operands(exit_op);
   const loom_type_value_remap_t remap = {
       .source_values = expected_values,
       .target_values = actual_values,
-      .count = func_op->result_count,
+      .count = owner->result_count,
       .flags = LOOM_TYPE_VALUE_REMAP_FLAG_SOURCE_DEFINITION_SLICE,
   };
-  for (uint16_t i = 0; i < func_op->result_count; ++i) {
+  for (uint16_t i = 0; i < owner->result_count; ++i) {
     const loom_type_t actual =
         loom_module_value_type(state->module, actual_values[i]);
     const loom_type_t expected =
@@ -116,15 +134,15 @@ iree_status_t loom_verify_func_like_exit(loom_verify_state_t* state,
       continue;
     }
     if (loom_type_remap_requires_lookup(expected)) {
-      return loom_verify_func_like_exit_types_with_lookup(state, exit_op,
-                                                          &remap, i);
+      return loom_verify_exit_types_with_lookup(state, owner, exit_op, &remap,
+                                                i);
     }
     if (loom_verify_bounded_type_equal_after_remap(state->module, &remap,
                                                    expected, actual)) {
       continue;
     }
-    loom_verify_func_like_emit_exit_type_mismatch(state, exit_op, actual,
-                                                  expected);
+    loom_verify_emit_exit_type_mismatch(state, owner, exit_op, actual,
+                                        expected);
     if (loom_verify_at_error_limit(state)) {
       break;
     }

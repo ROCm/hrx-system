@@ -979,9 +979,6 @@ iree_status_t loom_low_func_exit_build(
     loom_value_id_t condition,
     loom_location_id_t location,
     loom_op_t** out_op);
-iree_status_t loom_low_func_exit_verify(
-    const loom_module_t* module, const loom_op_t* op,
-    iree_diagnostic_emitter_t emitter);
 
 // LOOM_OP_LOW_UNREACHABLE: Terminate a direct low function-body path that cannot reach the ordinary result-bearing return. Reaching this operation is undefined; it is not a runtime trap or assertion.
 // low.unreachable

@@ -2431,7 +2431,7 @@ iree_status_t loom_low_lower_source_plan_build(
     loom_low_lower_context_t* context, loom_region_t* source_body,
     const loom_target_low_legality_options_t* legality_options) {
   loom_low_lower_source_plan_t* source_plan = &context->lowering->source_plan;
-  IREE_ASSERT(context->lowering->source_callable_exit_kind !=
+  IREE_ASSERT(context->source_function.vtable->return_terminator !=
               LOOM_OP_KIND_UNKNOWN);
   *source_plan = (loom_low_lower_source_plan_t){0};
   IREE_RETURN_IF_ERROR(

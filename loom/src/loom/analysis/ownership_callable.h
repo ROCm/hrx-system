@@ -48,8 +48,6 @@ typedef struct loom_ownership_lifetime_function_summary_t {
   loom_ownership_effect_provider_t effects;
   // Body region analyzed for this summary, or NULL for conservative callees.
   loom_region_t* body;
-  // Declared body exit kind, or UNKNOWN for bodyless callables.
-  loom_op_kind_t body_exit_kind;
   // Number of operands in the callable signature.
   uint16_t arg_count;
   // Number of results in the callable signature.

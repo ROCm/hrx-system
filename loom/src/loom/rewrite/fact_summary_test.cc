@@ -14,6 +14,7 @@
 #include "loom/ir/context.h"
 #include "loom/ir/module.h"
 #include "loom/ops/cfg/ops.h"
+#include "loom/ops/error/ops.h"
 #include "loom/ops/op_defs.h"
 #include "loom/ops/scf/ops.h"
 #include "loom/ops/test/ops.h"
@@ -41,6 +42,9 @@ class FactSummaryTest : public ::testing::Test {
     vtables = loom_cfg_dialect_vtables(&vtable_count);
     IREE_ASSERT_OK(loom_context_register_dialect(
         &context_, LOOM_DIALECT_CFG, vtables, (uint16_t)vtable_count));
+    vtables = loom_error_dialect_vtables(&vtable_count);
+    IREE_ASSERT_OK(loom_context_register_dialect(
+        &context_, LOOM_DIALECT_ERROR, vtables, (uint16_t)vtable_count));
     IREE_ASSERT_OK(loom_context_finalize(&context_));
     IREE_ASSERT_OK(loom_module_allocate(&context_, IREE_SV("test"),
                                         &block_pool_, nullptr,
@@ -73,6 +77,29 @@ class FactSummaryTest : public ::testing::Test {
     iree_arena_block_pool_deinitialize(&block_pool_);
   }
 
+  // Compare every current definition, including block arguments and users
+  // outside the edited region, against an independently evaluated scope.
+  void CheckFreshFacts(const loom_value_fact_table_t* facts) {
+    loom_pass_value_fact_owner_t owner;
+    loom_pass_value_fact_owner_initialize(&block_pool_, &owner);
+    loom_value_fact_table_t* fresh = nullptr;
+    IREE_ASSERT_OK(loom_pass_value_fact_owner_acquire(
+        &owner, module_, loom_pass_value_fact_scope_function(function_),
+        &fresh));
+    loom_value_fact_scope_iterator_t iterator;
+    loom_value_fact_table_scope_begin(fresh, &iterator);
+    for (auto value = loom_value_fact_scope_next(&iterator);
+         value != LOOM_VALUE_ID_INVALID;
+         value = loom_value_fact_scope_next(&iterator)) {
+      EXPECT_TRUE(loom_value_fact_table_facts_equal_for_type(
+          module_, loom_module_value_type(module_, value), facts,
+          loom_value_fact_table_lookup(facts, value), fresh,
+          loom_value_fact_table_lookup(fresh, value)))
+          << value;
+    }
+    loom_pass_value_fact_owner_deinitialize(&owner);
+  }
+
   // Shared backing for module and analysis arenas.
   iree_arena_block_pool_t block_pool_;
   // Registered operation semantics used by the fixture.
@@ -84,6 +111,113 @@ class FactSummaryTest : public ::testing::Test {
   // Builder positioned in the function body.
   loom_builder_t builder_;
 };
+
+// Changing the destination of a terminator must withdraw its old proof, even
+// when that was the last local exit. Compare both the scope and a downstream
+// user with a fresh solve after each completed edit.
+TEST_F(FactSummaryTest, OrderedScopeEditsTrackOnlyLocalYields) {
+  const auto type = loom_type_scalar(LOOM_SCALAR_TYPE_I32);
+  loom_op_t* op = nullptr;
+  IREE_ASSERT_OK(loom_test_constant_build(&builder_, loom_attr_i64(1), type,
+                                          LOOM_LOCATION_UNKNOWN, &op));
+  const auto one = loom_test_constant_result(op);
+  IREE_ASSERT_OK(loom_test_constant_build(&builder_, loom_attr_i64(2), type,
+                                          LOOM_LOCATION_UNKNOWN, &op));
+  const auto two = loom_test_constant_result(op);
+  loom_op_t* scope = nullptr;
+  IREE_ASSERT_OK(loom_scf_try_build(
+      &builder_,
+      LOOM_SCF_TRY_BUILD_FLAG_HAS_HANDLER | LOOM_SCF_TRY_BUILD_FLAG_HAS_CLEANUP,
+      &type, 1, nullptr, 0, LOOM_LOCATION_UNKNOWN, &scope));
+  auto* body = loom_scf_try_body(scope);
+  auto* handler = loom_scf_try_handler(scope);
+  auto* cleanup = loom_scf_try_cleanup(scope);
+  auto ready = [&] {
+    return loom_rewriter_nested_region_summary_is_ready(
+        scope, loom_op_vtable(module_, scope));
+  };
+  auto at = [scope](loom_builder_t builder, loom_region_t* region) {
+    loom_builder_enter_region(&builder, scope, region);
+    loom_builder_set_block(&builder, loom_region_entry_block(region));
+    return builder;
+  };
+  EXPECT_FALSE(ready());
+  auto nested = at(builder_, body);
+  loom_op_t* body_exit = nullptr;
+  IREE_ASSERT_OK(loom_scf_yield_build(&nested, &two, 1, LOOM_LOCATION_UNKNOWN,
+                                      &body_exit));
+  nested = at(builder_, handler);
+  loom_op_t* handler_exit = nullptr;
+  IREE_ASSERT_OK(loom_scf_yield_build(&nested, &one, 1, LOOM_LOCATION_UNKNOWN,
+                                      &handler_exit));
+  nested = at(builder_, cleanup);
+  IREE_ASSERT_OK(
+      loom_scf_yield_build(&nested, nullptr, 0, LOOM_LOCATION_UNKNOWN, &op));
+  const auto result = loom_op_results(scope)[0];
+  IREE_ASSERT_OK(loom_test_addi_build(&builder_, result, one, type,
+                                      LOOM_LOCATION_UNKNOWN, &op));
+  IREE_ASSERT_OK(
+      loom_test_yield_build(&builder_, nullptr, 0, LOOM_LOCATION_UNKNOWN, &op));
+
+  iree_arena_allocator_t arena;
+  iree_arena_initialize(&block_pool_, &arena);
+  loom_pass_value_fact_owner_t owner;
+  loom_pass_value_fact_owner_initialize(&block_pool_, &owner);
+  const auto function = loom_pass_value_fact_scope_function(function_);
+  loom_value_fact_table_t* facts = nullptr;
+  IREE_ASSERT_OK(
+      loom_pass_value_fact_owner_acquire(&owner, module_, function, &facts));
+  loom_rewriter_t rewriter;
+  loom_rewriter_initialize(&rewriter, module_, &arena);
+  loom_rewriter_attach_value_facts(&rewriter, facts);
+  auto check = [&](int64_t lower, int64_t upper) {
+    EXPECT_TRUE(ready());
+    IREE_ASSERT_OK(loom_rewriter_propagate_value_facts(&rewriter));
+    const auto current = loom_value_fact_table_lookup(facts, result);
+    EXPECT_EQ(current.range_lo, lower);
+    EXPECT_EQ(current.range_hi, upper);
+    EXPECT_EQ(loom_value_facts_is_cluster_uniform(current), lower == upper);
+    CheckFreshFacts(facts);
+  };
+  check(1, 2);
+  IREE_ASSERT_OK(loom_rewriter_set_operand(&rewriter, handler_exit, 0, two));
+  check(2, 2);
+
+  IREE_ASSERT_OK(loom_rewriter_erase(&rewriter, handler_exit));
+  EXPECT_FALSE(ready());
+  IREE_ASSERT_OK(loom_rewriter_propagate_value_facts(&rewriter));
+  EXPECT_FALSE(
+      loom_value_facts_is_exact(loom_value_fact_table_lookup(facts, result)));
+  nested = at(rewriter.builder, handler);
+  IREE_ASSERT_OK(loom_scf_throw_build(&nested,
+                                      loom_region_entry_arg_id(handler, 0),
+                                      LOOM_LOCATION_UNKNOWN, &handler_exit));
+  check(2, 2);
+
+  IREE_ASSERT_OK(loom_rewriter_erase(&rewriter, body_exit));
+  nested = at(rewriter.builder, body);
+  // The test callable's own zero-result return bypasses the scope result.
+  IREE_ASSERT_OK(loom_test_yield_build(&nested, nullptr, 0,
+                                       LOOM_LOCATION_UNKNOWN, &body_exit));
+  check(INT32_MIN, INT32_MAX);
+
+  IREE_ASSERT_OK(loom_rewriter_erase(&rewriter, handler_exit));
+  nested = at(rewriter.builder, handler);
+  IREE_ASSERT_OK(loom_scf_yield_build(&nested, &one, 1, LOOM_LOCATION_UNKNOWN,
+                                      &handler_exit));
+  check(1, 1);
+  IREE_ASSERT_OK(loom_rewriter_erase(&rewriter, body_exit));
+  nested = at(rewriter.builder, body);
+  IREE_ASSERT_OK(loom_scf_yield_build(&nested, &two, 1, LOOM_LOCATION_UNKNOWN,
+                                      &body_exit));
+  check(1, 2);
+  IREE_ASSERT_OK(loom_rewriter_erase(&rewriter, handler_exit));
+  loom_op_set_region(scope, handler->parent_index, nullptr);
+  check(2, 2);
+  loom_rewriter_deinitialize(&rewriter);
+  loom_pass_value_fact_owner_deinitialize(&owner);
+  iree_arena_deinitialize(&arena);
+}
 
 class NestedSummaryTest : public FactSummaryTest,
                           public ::testing::WithParamInterface<bool> {};
@@ -231,18 +365,7 @@ TEST_P(NestedSummaryTest, ResultDependencies) {
       saw_outer_rewrite |= op == outer;
     }
     EXPECT_TRUE(saw_outer_rewrite);
-    loom_pass_value_fact_owner_t fresh_owner;
-    loom_pass_value_fact_owner_initialize(&block_pool_, &fresh_owner);
-    loom_value_fact_table_t* fresh = nullptr;
-    IREE_ASSERT_OK(loom_pass_value_fact_owner_acquire(&fresh_owner, module_,
-                                                      scope, &fresh));
-    for (auto* op : {producer, inner, outer, sibling}) {
-      const auto value = loom_op_results(op)[0];
-      EXPECT_TRUE(loom_value_fact_table_facts_equal_for_type(
-          module_, i32, facts, loom_value_fact_table_lookup(facts, value),
-          fresh, loom_value_fact_table_lookup(fresh, value)));
-    }
-    loom_pass_value_fact_owner_deinitialize(&fresh_owner);
+    CheckFreshFacts(facts);
   }
   // A direct selector edit changes which yield supplies the result.
   // Coalesce it with the yielded-value edit in either order, then compare
@@ -265,22 +388,7 @@ TEST_P(NestedSummaryTest, ResultDependencies) {
     EXPECT_EQ(observer.sibling_count, 0u);
     EXPECT_EQ(loom_value_fact_table_lookup_branch_selection(facts, outer),
               selector_first ? 0 : 1);
-    loom_pass_value_fact_owner_t fresh_owner;
-    loom_pass_value_fact_owner_initialize(&block_pool_, &fresh_owner);
-    loom_value_fact_table_t* fresh = nullptr;
-    IREE_ASSERT_OK(loom_pass_value_fact_owner_acquire(&fresh_owner, module_,
-                                                      scope, &fresh));
-    loom_value_fact_scope_iterator_t iterator;
-    loom_value_fact_table_scope_begin(fresh, &iterator);
-    for (loom_value_id_t value = loom_value_fact_scope_next(&iterator);
-         value != LOOM_VALUE_ID_INVALID;
-         value = loom_value_fact_scope_next(&iterator)) {
-      EXPECT_TRUE(loom_value_fact_table_facts_equal_for_type(
-          module_, loom_module_value_type(module_, value), facts,
-          loom_value_fact_table_lookup(facts, value), fresh,
-          loom_value_fact_table_lookup(fresh, value)));
-    }
-    loom_pass_value_fact_owner_deinitialize(&fresh_owner);
+    CheckFreshFacts(facts);
   }
   // An unknown selector withdraws the decision even when the yielded
   // facts agree. A later exact input restores it.
@@ -389,22 +497,7 @@ TEST_P(SummaryChainTest, PublishesSemanticClosureOnce) {
       EXPECT_EQ(arena.used_allocation_size, retained_rewrite_bytes);
     }
     retained_rewrite_bytes = arena.used_allocation_size;
-    loom_pass_value_fact_owner_t fresh_owner;
-    loom_pass_value_fact_owner_initialize(&block_pool_, &fresh_owner);
-    loom_value_fact_table_t* fresh = nullptr;
-    IREE_ASSERT_OK(loom_pass_value_fact_owner_acquire(&fresh_owner, module_,
-                                                      scope, &fresh));
-    loom_value_fact_scope_iterator_t iterator;
-    loom_value_fact_table_scope_begin(fresh, &iterator);
-    for (loom_value_id_t checked_value = loom_value_fact_scope_next(&iterator);
-         checked_value != LOOM_VALUE_ID_INVALID;
-         checked_value = loom_value_fact_scope_next(&iterator)) {
-      EXPECT_TRUE(loom_value_fact_table_facts_equal_for_type(
-          module_, loom_module_value_type(module_, checked_value), facts,
-          loom_value_fact_table_lookup(facts, checked_value), fresh,
-          loom_value_fact_table_lookup(fresh, checked_value)));
-    }
-    loom_pass_value_fact_owner_deinitialize(&fresh_owner);
+    CheckFreshFacts(facts);
   }
   loom_rewriter_deinitialize(&rewriter);
   loom_pass_value_fact_owner_deinitialize(&owner);
@@ -795,23 +888,7 @@ TEST_P(NestedFeedbackTest, RestoresExactState) {
       EXPECT_EQ(observer.loop_count, 1u);
       EXPECT_EQ(observer.independent_count, 0u);
 
-      loom_pass_value_fact_owner_t fresh_owner;
-      loom_pass_value_fact_owner_initialize(&block_pool_, &fresh_owner);
-      loom_value_fact_table_t* fresh = nullptr;
-      IREE_ASSERT_OK(loom_pass_value_fact_owner_acquire(&fresh_owner, module_,
-                                                        scope, &fresh));
-      loom_value_fact_scope_iterator_t iterator;
-      loom_value_fact_table_scope_begin(fresh, &iterator);
-      for (loom_value_id_t fact_value = loom_value_fact_scope_next(&iterator);
-           fact_value != LOOM_VALUE_ID_INVALID;
-           fact_value = loom_value_fact_scope_next(&iterator)) {
-        EXPECT_TRUE(loom_value_fact_table_facts_equal_for_type(
-            module_, loom_module_value_type(module_, fact_value), facts,
-            loom_value_fact_table_lookup(facts, fact_value), fresh,
-            loom_value_fact_table_lookup(fresh, fact_value)))
-            << fact_value;
-      }
-      loom_pass_value_fact_owner_deinitialize(&fresh_owner);
+      CheckFreshFacts(facts);
     };
     // Initial state changes update both loop forms without revisiting an
     // independent nested branch.
@@ -823,6 +900,70 @@ TEST_P(NestedFeedbackTest, RestoresExactState) {
       check_input_edit(limit_op, 5);
       check_input_edit(limit_op, 4);
     }
+
+    // Withdraw and restore each edge in place. A missing backedge leaves
+    // only the first header observation. A missing condition withdraws the
+    // body arguments and every proof depending on them.
+    loom_builder_set_before(&rewriter.builder, loop);
+    loom_op_t* cause = nullptr;
+    IREE_ASSERT_OK(loom_error_constant_build(
+        &rewriter.builder, 0, IREE_STATUS_ABORTED, LOOM_STRING_ID_INVALID,
+        LOOM_LOCATION_UNKNOWN, &cause));
+    const auto result = loom_op_results(loop)[0];
+    auto replace_with_throw = [&](loom_op_t* terminator) {
+      auto* region = terminator->parent_block->parent_region;
+      IREE_ASSERT_OK(loom_rewriter_erase(&rewriter, terminator));
+      IREE_ASSERT_OK(loom_rewriter_propagate_value_facts(&rewriter));
+      EXPECT_FALSE(loom_value_facts_is_exact(
+          loom_value_fact_table_lookup(facts, result)));
+      CheckFreshFacts(facts);
+      loom_builder_enter_region(&rewriter.builder, loop, region);
+      loom_op_t* raised = nullptr;
+      IREE_ASSERT_OK(loom_scf_throw_build(&rewriter.builder,
+                                          loom_error_constant_result(cause),
+                                          LOOM_LOCATION_UNKNOWN, &raised));
+      IREE_ASSERT_OK(loom_rewriter_propagate_value_facts(&rewriter));
+      CheckFreshFacts(facts);
+    };
+    replace_with_throw(yield);
+    // The counted range is nonempty. The condition loop may still exit
+    // immediately with its initial value.
+    EXPECT_EQ(
+        loom_value_facts_is_exact(loom_value_fact_table_lookup(facts, result)),
+        is_conditional_loop);
+    if (iv_user) {
+      check_input_edit(limit_op, 0);
+      EXPECT_TRUE(loom_value_facts_is_exact(
+          loom_value_fact_table_lookup(facts, result)));
+      check_input_edit(limit_op, 4);
+    }
+    IREE_ASSERT_OK(loom_rewriter_erase(&rewriter, block->last_op));
+    loom_builder_enter_region(&rewriter.builder, loop, block->parent_region);
+    IREE_ASSERT_OK(loom_scf_yield_build(&rewriter.builder,
+                                        loom_op_results(branch), 1,
+                                        LOOM_LOCATION_UNKNOWN, &yield));
+    IREE_ASSERT_OK(loom_rewriter_propagate_value_facts(&rewriter));
+    CheckFreshFacts(facts);
+    if (is_conditional_loop) {
+      auto* before = loom_region_entry_block(loom_scf_while_before(loop));
+      const auto predicate = loom_op_const_operands(before->last_op)[0];
+      const auto forwarded = loom_op_const_operands(before->last_op)[1];
+      replace_with_throw(before->last_op);
+      EXPECT_FALSE(loom_value_facts_is_exact(
+          loom_value_fact_table_lookup(facts, result)));
+      EXPECT_FALSE(loom_value_facts_is_exact(
+          loom_value_fact_table_lookup(facts, carried)));
+      IREE_ASSERT_OK(loom_rewriter_erase(&rewriter, before->last_op));
+      loom_builder_enter_region(&rewriter.builder, loop, before->parent_region);
+      loom_op_t* condition = nullptr;
+      IREE_ASSERT_OK(
+          loom_scf_condition_build(&rewriter.builder, predicate, &forwarded, 1,
+                                   LOOM_LOCATION_UNKNOWN, &condition));
+      IREE_ASSERT_OK(loom_rewriter_propagate_value_facts(&rewriter));
+      CheckFreshFacts(facts);
+    }
+    EXPECT_TRUE(
+        loom_value_facts_is_exact(loom_value_fact_table_lookup(facts, result)));
   }
   loom_rewriter_deinitialize(&rewriter);
   loom_pass_value_fact_owner_deinitialize(&owner);

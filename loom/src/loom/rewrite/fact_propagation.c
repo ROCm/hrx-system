@@ -241,11 +241,6 @@ static void loom_rewriter_clear_pending_facts(loom_rewriter_t* rewriter) {
 static iree_status_t loom_rewriter_publish_fact_invalidations(
     loom_rewriter_t* rewriter);
 
-bool loom_rewriter_op_summarizes_nested_regions(
-    const loom_op_vtable_t* vtable) {
-  return vtable && (vtable->loop_like || vtable->region_branch);
-}
-
 static loom_rewriter_fact_summary_t* loom_rewriter_fact_summary_at(
     loom_rewriter_pending_facts_t* pending, uint32_t index) {
   loom_rewriter_fact_summary_t* rows = loom_segmented_storage_segment(
@@ -306,7 +301,7 @@ static iree_status_t loom_rewriter_get_summary(
   *out_summary = NULL;
   loom_rewriter_fact_summary_t* child = NULL;
   for (loom_op_t* owner = op; owner; owner = owner->parent_op) {
-    if (!loom_rewriter_op_summarizes_nested_regions(
+    if (!loom_op_vtable_has_nested_results(
             loom_op_vtable(rewriter->module, owner))) {
       continue;
     }
@@ -412,8 +407,9 @@ static iree_status_t loom_rewriter_add_changed_fact_equation(
   if (entry->flags & LOOM_REWRITER_FACT_PENDING) {
     return iree_ok_status();
   }
-  const bool summary = loom_rewriter_op_summarizes_nested_regions(
-      loom_op_vtable(rewriter->module, op));
+  const bool summary =
+      op->region_count &&
+      loom_op_vtable_has_nested_results(loom_op_vtable(rewriter->module, op));
   if (summary) {
     loom_rewriter_fact_summary_t* summary_entry = NULL;
     IREE_RETURN_IF_ERROR(
@@ -497,55 +493,23 @@ iree_status_t loom_rewriter_relocate_fact_block(loom_rewriter_t* rewriter,
   return iree_ok_status();
 }
 
-static bool loom_rewriter_summary_region_is_ready(
-    const loom_op_t* op, const loom_op_vtable_t* vtable, uint8_t region_index) {
-  if (region_index >= op->region_count) {
-    return false;
-  }
-  const loom_region_descriptor_t* descriptor =
-      loom_op_vtable_region_descriptor(vtable, region_index);
-  loom_region_t* region = loom_op_regions(op)[region_index];
-  if (!descriptor || !region || region->block_count != 1) {
-    return false;
-  }
-  const loom_block_t* block = loom_region_const_entry_block(region);
-  const loom_op_t* terminator = block->last_op;
-  if (!terminator) {
-    return false;
-  }
-  return loom_region_descriptor_matches_terminator(descriptor,
-                                                   terminator->kind);
-}
-
 bool loom_rewriter_nested_region_summary_is_ready(
-    const loom_rewriter_t* rewriter, loom_op_t* op,
-    const loom_op_vtable_t* vtable) {
-  if (!vtable) {
+    const loom_op_t* op, const loom_op_vtable_t* vtable) {
+  if (!loom_op_vtable_has_nested_results(vtable)) {
     return true;
   }
-  if (vtable->loop_like) {
-    if (!loom_rewriter_summary_region_is_ready(
-            op, vtable, vtable->loop_like->body_region_index)) {
-      return false;
-    }
-    const uint8_t condition_region_index =
-        vtable->loop_like->condition_region_index;
-    if (condition_region_index != LOOM_REGION_INDEX_NONE &&
-        !loom_rewriter_summary_region_is_ready(op, vtable,
-                                               condition_region_index)) {
-      return false;
-    }
-  }
-  if (vtable->region_branch) {
-    loom_region_branch_t branch = loom_region_branch_cast(rewriter->module, op);
-    for (uint8_t region_index = 0; region_index < op->region_count;
-         ++region_index) {
-      if (!loom_region_branch_region(rewriter->module, branch, region_index)) {
-        continue;
-      }
-      if (!loom_rewriter_summary_region_is_ready(op, vtable, region_index)) {
+  for (uint8_t i = 0; i < op->region_count; ++i) {
+    const loom_region_t* region = loom_op_regions(op)[i];
+    if (!region) {
+      const loom_region_descriptor_t* descriptor =
+          loom_op_vtable_region_descriptor(vtable, i);
+      if (!iree_any_bit_set(descriptor->flags, LOOM_REGION_OPTIONAL)) {
         return false;
       }
+      continue;
+    }
+    if (!loom_single_block_region_is_terminated(region)) {
+      return false;
     }
   }
   return true;
@@ -712,7 +676,7 @@ static iree_status_t loom_rewriter_update_block_facts(loom_rewriter_t* rewriter,
     }
     return iree_ok_status();
   }
-  if (parent && loom_rewriter_op_summarizes_nested_regions(
+  if (parent && loom_op_vtable_has_nested_results(
                     loom_op_vtable(rewriter->module, parent))) {
     return loom_rewriter_add_fact_user_to_worklist(rewriter, parent);
   }
@@ -1029,24 +993,19 @@ iree_status_t loom_rewriter_add_parent_summary_ops_to_worklist(
   for (loom_op_t* parent = op ? op->parent_op : NULL; parent;
        parent = parent->parent_op) {
     const loom_op_vtable_t* vtable = loom_op_vtable(rewriter->module, parent);
-    if (loom_rewriter_op_summarizes_nested_regions(vtable)) {
+    if (loom_op_vtable_has_nested_results(vtable)) {
       // A counted body without carried state has no feedback/result summary.
       // Direct range or execution-scope updates still refresh its whole body.
-      const loom_loop_like_t loop =
-          loom_loop_like_cast(rewriter->module, parent);
       const bool independent_counted_body =
-          changes_summary && loom_loop_like_isa(loop) &&
-          loom_loop_like_has_counted_range(loop) &&
-          !loom_loop_like_condition_region(loop) &&
-          loom_loop_like_iter_args(loop).count == 0;
+          changes_summary && vtable->loop_like && !parent->result_count &&
+          vtable->loop_like->condition_region_index == LOOM_REGION_INDEX_NONE;
       if (!independent_counted_body) {
-        // Resultless branches have no outward value equation. Direct selector
+        // Resultless local yields have no outward equation. Direct selector
         // edits still queue the owner and refresh its nested execution facts.
-        if (changes_summary &&
-            (!vtable->region_branch || parent->result_count)) {
+        if (changes_summary && (vtable->loop_like || parent->result_count)) {
           // Close semantic dependencies before solving, including feedback
           // owners whose current numeric facts stay equal. A changed yield does
-          // not change its branch owner's inputs or nested execution context.
+          // not change its owner's inputs or nested execution context.
           IREE_RETURN_IF_ERROR(loom_rewriter_add_changed_fact_equation(
               rewriter, parent, LOOM_REWRITER_USER_CHANGE_FLAG_SEMANTIC,
               /*inputs_changed=*/false));
@@ -1325,12 +1284,11 @@ static iree_status_t loom_rewriter_update_op_facts(
           : (loom_loop_like_t){0};
   const bool maintains_structured_facts =
       !rewriter->fact_table->context.refine_operands.fn;
-  const bool maintains_loop = maintains_structured_facts &&
-                              loom_loop_like_isa(loop) &&
-                              (loom_loop_like_has_counted_range(loop) ||
-                               loom_loop_like_condition_region(loop));
-  if (inputs_changed && (maintains_loop || (maintains_structured_facts &&
-                                            vtable && vtable->region_branch))) {
+  const bool maintains_loop =
+      maintains_structured_facts && loom_loop_like_isa(loop);
+  const bool maintains_yields =
+      maintains_structured_facts && loom_op_vtable_has_result_yields(vtable);
+  if (inputs_changed && (maintains_loop || maintains_yields)) {
     loom_value_facts_t previous_iv = loom_value_facts_unknown();
     const loom_value_id_t iv = loom_loop_like_iv(loop);
     if (iv != LOOM_VALUE_ID_INVALID) {
@@ -1358,15 +1316,11 @@ static iree_status_t loom_rewriter_update_op_facts(
     rewriter->fact_table->replaying = true;
     status = loom_rewriter_compute_updated_loop_facts(rewriter, entry,
                                                       &facts_changed);
-  } else if (maintains_structured_facts && vtable && vtable->region_branch) {
-    // Branch inputs select the result join; ordinary value facts inside each
-    // disjoint SSA region remain current. Conditioned analysis retains its
-    // recursive path above because its callback can refine every body value.
-    status = loom_value_fact_table_compute_op_summary(
-        rewriter->fact_table, rewriter->module, op, &facts_changed);
   } else {
+    // Local joins read current SSA facts. Only a refinement callback needs
+    // to revisit their child equations when an owner's inputs change.
     status =
-        inputs_changed
+        inputs_changed && !maintains_yields
             ? loom_value_fact_table_compute_op_and_report(
                   rewriter->fact_table, rewriter->module, op, &facts_changed)
             : loom_value_fact_table_compute_op_summary(

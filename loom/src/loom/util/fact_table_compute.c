@@ -249,26 +249,6 @@ static void loom_value_fact_table_apply_operand_distribution(
   }
 }
 
-static const loom_region_descriptor_t*
-loom_value_fact_table_seeded_region_descriptor(const loom_module_t* module,
-                                               const loom_block_t* block,
-                                               const loom_op_t* parent_op) {
-  const loom_region_t* region = block->parent_region;
-  if (!parent_op || !region) {
-    return NULL;
-  }
-
-  const loom_op_vtable_t* vtable = loom_op_vtable(module, parent_op);
-  loom_region_t* const* regions = loom_op_regions(parent_op);
-  for (uint8_t i = 0; i < parent_op->region_count; ++i) {
-    if (regions[i] != region) {
-      continue;
-    }
-    return loom_op_vtable_region_descriptor(vtable, i);
-  }
-  return NULL;
-}
-
 static iree_status_t loom_value_fact_table_apply_func_predicates(
     loom_value_fact_table_t* table, const loom_module_t* module,
     const loom_block_t* block, loom_op_t* parent_op) {
@@ -312,20 +292,18 @@ static iree_status_t loom_value_fact_table_apply_func_predicates(
 // CFG payloads and loop-carried arguments come from their equation owners.
 static iree_status_t loom_value_fact_table_seed_entry_inputs(
     loom_value_fact_table_t* table, const loom_module_t* module,
-    const loom_block_t* block, loom_op_t* parent_op) {
-  const loom_func_like_t function = loom_func_like_cast(module, parent_op);
+    const loom_block_t* block, loom_op_t* parent_op,
+    const loom_region_descriptor_t* region_descriptor) {
   if (block != loom_region_const_entry_block(block->parent_region) ||
       loom_loop_like_isa(loom_loop_like_cast(module, parent_op))) {
     return iree_ok_status();
   }
   const loom_value_id_t* projected_arguments = NULL;
   uint16_t projected_count = 0;
-  for (uint8_t i = 0; i < loom_func_like_region_count(function); ++i) {
-    if (loom_func_like_region(function, i) == block->parent_region &&
-        loom_func_like_region_projects_args(module, function, i)) {
-      projected_arguments = loom_func_like_arg_ids(function, &projected_count);
-      break;
-    }
+  if (region_descriptor && iree_any_bit_set(region_descriptor->flags,
+                                            LOOM_REGION_PROJECT_FUNC_ARGS)) {
+    projected_arguments = loom_func_like_arg_ids(
+        loom_func_like_cast(module, parent_op), &projected_count);
   }
   iree_status_t status = iree_ok_status();
   for (uint16_t i = 0; i < block->arg_count && iree_status_is_ok(status); ++i) {
@@ -351,8 +329,15 @@ static iree_status_t loom_value_fact_table_seed_entry_inputs(
 static iree_status_t loom_value_fact_table_seed_block_args(
     loom_value_fact_table_t* table, const loom_module_t* module,
     const loom_block_t* block, loom_op_t* parent_op) {
-  IREE_RETURN_IF_ERROR(
-      loom_value_fact_table_seed_entry_inputs(table, module, block, parent_op));
+  if (!block->arg_count) {
+    return iree_ok_status();
+  }
+  const loom_region_descriptor_t* region_descriptor =
+      parent_op == loom_region_parent_op(block->parent_region)
+          ? loom_region_descriptor(module, block->parent_region)
+          : NULL;
+  IREE_RETURN_IF_ERROR(loom_value_fact_table_seed_entry_inputs(
+      table, module, block, parent_op, region_descriptor));
   // Declared preconditions establish parameter facts before native defaults.
   // In particular, an explicit wide range remains a wide carrier contract.
   IREE_RETURN_IF_ERROR(loom_value_fact_table_apply_func_predicates(
@@ -368,8 +353,6 @@ static iree_status_t loom_value_fact_table_seed_block_args(
       origin.kind == LOOM_VALUE_FACT_REFERENCE_ORIGIN_ENTRY
           ? loom_value_fact_table_block_target_facts(table, block)
           : NULL;
-  const loom_region_descriptor_t* region_descriptor =
-      loom_value_fact_table_seeded_region_descriptor(module, block, parent_op);
   const loom_value_fact_memory_space_t buffer_memory_space =
       region_descriptor && iree_any_bit_set(region_descriptor->flags,
                                             LOOM_REGION_GLOBAL_BUFFER_ARGS)
@@ -432,14 +415,10 @@ iree_status_t loom_value_fact_table_refresh_entry_args(
     const loom_block_t* block, loom_op_t* parent_op) {
   const loom_value_fact_reference_origin_t saved_origin =
       table->context.reference_origin;
-  if (parent_op == table->context.function.op) {
-    const loom_func_like_t function = table->context.function;
-    for (uint8_t i = 0; i < loom_func_like_region_count(function); ++i) {
-      if (loom_func_like_region(function, i) == block->parent_region) {
-        table->context.reference_origin.region_index = i;
-        break;
-      }
-    }
+  if (parent_op && parent_op == table->context.function.op &&
+      parent_op == loom_region_parent_op(block->parent_region)) {
+    table->context.reference_origin.region_index =
+        block->parent_region->parent_index;
   }
   iree_status_t status =
       loom_value_fact_table_seed_block_args(table, module, block, parent_op);
@@ -743,19 +722,6 @@ iree_status_t loom_value_fact_table_update_cfg_block_args(
 
 #define LOOM_VALUE_FACT_CFG_MAX_ITERATIONS 16
 
-static loom_op_t* loom_value_fact_region_terminator(loom_region_t* region) {
-  if (!region || region->block_count == 0) {
-    return NULL;
-  }
-  loom_block_t* block = loom_region_entry_block(region);
-  return block && block->op_count > 0 ? block->last_op : NULL;
-}
-
-static bool loom_value_fact_op_summarizes_nested_regions(
-    const loom_op_vtable_t* vtable) {
-  return vtable && (vtable->loop_like || vtable->region_branch);
-}
-
 static iree_status_t loom_value_fact_table_compute_cfg_block_tree(
     loom_value_fact_table_t* table, const loom_module_t* module,
     const loom_value_fact_cfg_region_t* structure, uint16_t block_index,
@@ -771,7 +737,7 @@ static iree_status_t loom_value_fact_table_compute_cfg_block_tree(
       continue;
     }
     const loom_op_vtable_t* vtable = loom_op_vtable(module, op);
-    if (loom_value_fact_op_summarizes_nested_regions(vtable)) {
+    if (loom_op_vtable_has_nested_results(vtable)) {
       // Structured fact summaries visit their own nested regions.
       continue;
     }
@@ -1233,68 +1199,85 @@ iree_status_t loom_value_fact_table_define_results(
   return iree_ok_status();
 }
 
-// After all arms have been evaluated, forward the selected yield or join
-// all alternatives. Publish the choice even when the result tuple is empty
-// or all arms agree. A selector can change without changing any result facts.
-static iree_status_t loom_value_fact_table_compute_region_branch_results(
-    loom_value_fact_table_t* table, const loom_module_t* module, loom_op_t* op,
-    bool* out_changed) {
-  const loom_region_branch_t branch = loom_region_branch_cast(module, op);
-  const loom_value_facts_t selector_facts =
-      loom_value_fact_table_lookup(table, loom_region_branch_selector(branch));
-  const uint8_t selected = loom_value_fact_table_publish_branch_selection(
-      table, branch, selector_facts);
-  if (op->result_count == 0) {
+// Selection and value forwarding are independent. A selected branch publishes
+// its choice even with no results. An ordered scope can reach its continuation
+// from more than one clause, without any selector or proof of uniform choice.
+static IREE_ATTRIBUTE_NOINLINE iree_status_t
+loom_value_fact_table_compute_region_results(loom_value_fact_table_t* table,
+                                             const loom_module_t* module,
+                                             loom_op_t* op,
+                                             const loom_op_vtable_t* vtable,
+                                             bool* out_changed) {
+  loom_value_facts_t selector_facts = loom_value_facts_unknown();
+  uint8_t selected = LOOM_REGION_INDEX_NONE;
+  if (vtable->region_branch) {
+    const loom_region_branch_t branch = {.op = op,
+                                         .vtable = vtable->region_branch};
+    selector_facts = loom_value_fact_table_lookup(
+        table, loom_region_branch_selector(branch));
+    selected = loom_value_fact_table_publish_branch_selection(table, branch,
+                                                              selector_facts);
+  }
+  if (!op->result_count) {
     return iree_ok_status();
   }
-  loom_value_facts_t* result_facts = NULL;
-  IREE_RETURN_IF_ERROR(loom_value_fact_table_facts_scratch(
-      table, op->result_count, &result_facts));
+
+  // Classify each exit once for the whole tuple. This list is bounded by the
+  // region count and lives only during publication, after lexical descent.
+  const loom_value_id_t* sources[UINT8_MAX];
+  uint8_t source_count = 0;
   const uint8_t first = selected == LOOM_REGION_INDEX_NONE ? 0 : selected;
   const uint8_t end =
       selected == LOOM_REGION_INDEX_NONE ? op->region_count : selected + 1;
-  const loom_value_id_t* results = loom_op_const_results(op);
-  for (uint16_t result_index = 0; result_index < op->result_count;
-       ++result_index) {
-    const loom_type_t result_type =
-        loom_module_value_type(module, results[result_index]);
-    loom_value_facts_t facts = loom_value_facts_unknown();
-    loom_value_id_t first_source_value = LOOM_VALUE_ID_INVALID;
-    bool all_source_values_match = true;
-    for (uint8_t region_index = first; region_index < end; ++region_index) {
-      const loom_op_t* terminator =
-          loom_region_entry_block(loom_op_regions(op)[region_index])->last_op;
-      // Nonlocal exits contribute no value to the normal continuation.
-      if (loom_traits_have_observable_effects(terminator->traits) &&
-          !loom_region_branch_region_terminator(module, branch, region_index)) {
-        continue;
-      }
-      const loom_value_id_t yielded_value =
-          loom_op_const_operands(terminator)[result_index];
-      const loom_value_facts_t yielded_facts =
-          loom_value_fact_table_lookup(table, yielded_value);
-      if (first_source_value == LOOM_VALUE_ID_INVALID) {
-        facts = yielded_facts;
-        first_source_value = yielded_value;
-        continue;
-      }
-      all_source_values_match &= yielded_value == first_source_value;
-      loom_value_facts_t joined_facts = loom_value_facts_unknown();
-      IREE_RETURN_IF_ERROR(loom_value_fact_table_meet_for_type(
-          table, module, result_type, table, facts, table, yielded_facts,
-          &joined_facts));
-      facts = joined_facts;
+  for (uint8_t i = first; i < end; ++i) {
+    const loom_op_t* yield = loom_op_region_result_yield(vtable, op, i);
+    if (yield) {
+      sources[source_count++] = loom_op_const_operands(yield);
+    } else if (loom_op_regions(op)[i] &&
+               !loom_single_block_region_is_terminated(
+                   loom_op_regions(op)[i])) {
+      // An unfinished arm could still supply any value. Its siblings alone
+      // cannot establish a result proof until the edit completes.
+      source_count = 0;
+      break;
     }
-    if (!all_source_values_match) {
+  }
+  if (!source_count) {
+    // An edit can withdraw the last incoming tuple. Publish the type domain
+    // so neither the owner nor its users retain the old proof.
+    return loom_value_fact_table_define_results(table, module, op, NULL, 0,
+                                                out_changed);
+  }
+
+  loom_value_facts_t* results = NULL;
+  IREE_RETURN_IF_ERROR(
+      loom_value_fact_table_facts_scratch(table, op->result_count, &results));
+  for (uint16_t i = 0; i < op->result_count; ++i) {
+    const loom_value_id_t source = sources[0][i];
+    loom_value_facts_t facts = loom_value_fact_table_lookup(table, source);
+    const loom_type_t type =
+        loom_module_value_type(module, loom_op_const_results(op)[i]);
+    bool distinct = false;
+    for (uint8_t j = 1; j < source_count; ++j) {
+      const loom_value_id_t incoming = sources[j][i];
+      if (incoming == source) {
+        continue;
+      }
+      distinct = true;
+      IREE_RETURN_IF_ERROR(loom_value_fact_table_meet_for_type(
+          table, module, type, table, facts, table,
+          loom_value_fact_table_lookup(table, incoming), &facts));
+    }
+    if (distinct) {
       loom_value_facts_propagate_binary_distribution(facts, selector_facts,
                                                      &facts);
       if (loom_value_facts_is_lane_varying(facts)) {
-        loom_value_facts_mark_lane_distribution_for_type(result_type, &facts);
+        loom_value_facts_mark_lane_distribution_for_type(type, &facts);
       }
     }
-    result_facts[result_index] = facts;
+    results[i] = facts;
   }
-  return loom_value_fact_table_define_results(table, module, op, result_facts,
+  return loom_value_fact_table_define_results(table, module, op, results,
                                               op->result_count, out_changed);
 }
 
@@ -1540,13 +1523,14 @@ static iree_status_t loom_value_fact_table_compute_scoped_op(
     IREE_RETURN_IF_ERROR(loom_value_fact_table_propagate_select_dependencies(
         table, module, op, vtable, out_changed));
   }
-  if (vtable && (vtable->loop_like || vtable->region_branch)) {
+  if (op->region_count && loom_op_vtable_has_nested_results(vtable)) {
     table->regions.has_structured_summaries = true;
     iree_status_t status =
-        vtable->loop_like ? loom_value_fact_table_compute_loop_like_summary(
-                                table, module, (loom_op_t*)op, out_changed)
-                          : loom_value_fact_table_compute_region_branch_results(
-                                table, module, (loom_op_t*)op, out_changed);
+        vtable->loop_like
+            ? loom_value_fact_table_compute_loop_like_summary(
+                  table, module, (loom_op_t*)op, vtable, out_changed)
+            : loom_value_fact_table_compute_region_results(
+                  table, module, (loom_op_t*)op, vtable, out_changed);
     if (iree_status_is_ok(status) && table->summary_computed.fn) {
       table->summary_computed.fn(table->summary_computed.user_data, op);
     }
@@ -1612,16 +1596,19 @@ iree_status_t loom_value_fact_table_compute_op_and_report(
   }
   IREE_RETURN_IF_ERROR(
       loom_value_fact_table_seed_nested_target_scopes(table, module, op));
-  const loom_region_branch_t branch =
-      loom_region_branch_cast(module, (loom_op_t*)op);
-  if (loom_region_branch_isa(branch)) {
+  const loom_op_vtable_t* vtable = loom_op_vtable(module, op);
+  if (loom_op_vtable_has_result_yields(vtable)) {
     for (uint8_t i = 0; i < op->region_count; ++i) {
-      loom_region_t* region = loom_region_branch_region(module, branch, i);
+      loom_region_t* region = loom_op_regions(op)[i];
       if (!region) {
         continue;
       }
-      IREE_RETURN_IF_ERROR(
-          loom_value_fact_table_seed_branch_region(table, branch, region, i));
+      if (vtable->region_branch) {
+        const loom_region_branch_t branch = {.op = (loom_op_t*)op,
+                                             .vtable = vtable->region_branch};
+        IREE_RETURN_IF_ERROR(
+            loom_value_fact_table_seed_branch_region(table, branch, region, i));
+      }
       IREE_RETURN_IF_ERROR(loom_value_fact_table_compute_region_tree(
           table, module, region, (loom_op_t*)op));
     }
@@ -1645,8 +1632,8 @@ struct loom_value_fact_region_frame_t {
   struct {
     // Owner of the regions, or NULL when no descent is pending.
     loom_op_t* op;
-    // Branch contract requiring a result join, or NULL for ordinary regions.
-    const loom_region_branch_vtable_t* branch;
+    // Contract for a local result join, or NULL for independent regions.
+    const loom_op_vtable_t* result_owner;
     // Next region of op to evaluate.
     uint8_t next_region_index;
   } children;
@@ -1708,9 +1695,10 @@ iree_status_t loom_value_fact_table_compute_region_tree(
         if (!child) {
           continue;
         }
-        if (frame->children.branch) {
-          const loom_region_branch_t branch = {
-              .op = op, .vtable = frame->children.branch};
+        const loom_op_vtable_t* owner = frame->children.result_owner;
+        if (owner && owner->region_branch) {
+          const loom_region_branch_t branch = {.op = op,
+                                               .vtable = owner->region_branch};
           status = loom_value_fact_table_seed_branch_region(
               table, branch, child, region_index);
         }
@@ -1732,9 +1720,8 @@ iree_status_t loom_value_fact_table_compute_region_tree(
         }
         continue;
       }
-      const bool summarize_branch = frame->children.branch != NULL;
       frame->children.op = NULL;
-      if (summarize_branch) {
+      if (frame->children.result_owner) {
         status =
             loom_value_fact_table_compute_op_summary(table, module, op, NULL);
       }
@@ -1769,14 +1756,13 @@ iree_status_t loom_value_fact_table_compute_region_tree(
       continue;
     }
     const loom_op_vtable_t* vtable = loom_op_vtable(module, op);
-    const loom_region_branch_vtable_t* branch =
-        vtable ? vtable->region_branch : NULL;
+    const bool postorder = loom_op_vtable_has_result_yields(vtable);
     if (!(vtable && vtable->loop_like)) {
       frame->children.op = op;
-      frame->children.branch = branch;
+      frame->children.result_owner = postorder ? vtable : NULL;
       frame->children.next_region_index = 0;
     }
-    if (!branch) {
+    if (!postorder) {
       status =
           loom_value_fact_table_compute_op_summary(table, module, op, NULL);
     }
@@ -1794,18 +1780,14 @@ iree_status_t loom_value_fact_table_compute_region(
   }
   table->context.function = function;
   table->context.reference_origin = (loom_value_fact_reference_origin_t){0};
-  if (loom_func_like_isa(function) && parent_op == function.op) {
-    for (uint8_t i = 0; i < loom_func_like_region_count(function); ++i) {
-      if (loom_func_like_region(function, i) == region) {
-        table->context.reference_origin = (loom_value_fact_reference_origin_t){
-            .function_symbol_id = loom_func_like_callee(function).symbol_id,
-            .entry_value_id = LOOM_VALUE_ID_INVALID,
-            .region_index = i,
-            .kind = LOOM_VALUE_FACT_REFERENCE_ORIGIN_ENTRY,
-        };
-        break;
-      }
-    }
+  if (loom_func_like_isa(function) && parent_op == function.op &&
+      parent_op == loom_region_parent_op(region)) {
+    table->context.reference_origin = (loom_value_fact_reference_origin_t){
+        .function_symbol_id = loom_func_like_callee(function).symbol_id,
+        .entry_value_id = LOOM_VALUE_ID_INVALID,
+        .region_index = region->parent_index,
+        .kind = LOOM_VALUE_FACT_REFERENCE_ORIGIN_ENTRY,
+    };
   }
   return loom_value_fact_table_compute_region_tree(table, module, region,
                                                    parent_op);

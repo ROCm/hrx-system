@@ -707,13 +707,10 @@ static iree_status_t loom_value_fact_table_seed_region_target(
 iree_status_t loom_value_fact_table_seed_root_target_scope(
     loom_value_fact_table_t* table, const loom_module_t* module,
     const loom_region_t* region, const loom_op_t* parent_op) {
-  if (parent_op) {
-    for (uint8_t i = 0; i < parent_op->region_count; ++i) {
-      if (loom_op_regions(parent_op)[i] == region) {
-        return loom_value_fact_table_seed_region_target(
-            table, module, parent_op, i, table->context.target_facts);
-      }
-    }
+  if (parent_op && loom_region_parent_op(region) == parent_op) {
+    return loom_value_fact_table_seed_region_target(
+        table, module, parent_op, region->parent_index,
+        table->context.target_facts);
   }
   return loom_value_fact_table_set_region_target_scope(
       table, region, table->context.target_facts);

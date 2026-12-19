@@ -241,15 +241,10 @@ static iree_status_t loom_test_gen_region_map(
       loom_test_gen_body_internal(context->gen, nested_config, context->builder,
                                   &body_values, context->current_depth + 1));
 
-  loom_value_id_t yield_val =
-      loom_test_gen_values_pick_any(context->gen, &body_values);
-  if (yield_val == LOOM_VALUE_ID_INVALID) {
-    loom_attribute_t const_val = loom_test_gen_constant_attr(type, 0);
-    loom_op_t* const_op = NULL;
-    IREE_RETURN_IF_ERROR(loom_test_constant_build(
-        context->builder, const_val, type, LOOM_LOCATION_UNKNOWN, &const_op));
-    yield_val = loom_op_results(const_op)[0];
-  }
+  const loom_type_t element = loom_type_scalar(loom_type_element_type(type));
+  loom_value_id_t yield_val;
+  IREE_RETURN_IF_ERROR(loom_test_gen_value_tuple(
+      context->gen, context->builder, &body_values, &element, 1, &yield_val));
   loom_op_t* yield_op = NULL;
   IREE_RETURN_IF_ERROR(loom_test_yield_build(context->builder, &yield_val, 1,
                                              LOOM_LOCATION_UNKNOWN, &yield_op));
@@ -342,25 +337,10 @@ static iree_status_t loom_test_gen_region_loop(
       loom_test_gen_body_internal(context->gen, nested_config, context->builder,
                                   &body_values, context->current_depth + 1));
 
-  // Yield values matching iter_arg types.
   loom_value_id_t yield_vals[2];
-  for (uint16_t j = 0; j < iter_arg_count; ++j) {
-    loom_scalar_type_t scalar = loom_type_element_type(iter_arg_types[j]);
-    yield_vals[j] =
-        loom_test_gen_values_pick_typed(context->gen, &body_values, scalar);
-    if (yield_vals[j] == LOOM_VALUE_ID_INVALID) {
-      yield_vals[j] = loom_test_gen_values_pick_any(context->gen, &body_values);
-    }
-    if (yield_vals[j] == LOOM_VALUE_ID_INVALID) {
-      loom_attribute_t const_val =
-          loom_test_gen_constant_attr(iter_arg_types[j], (int64_t)j);
-      loom_op_t* const_op = NULL;
-      IREE_RETURN_IF_ERROR(loom_test_constant_build(
-          context->builder, const_val, iter_arg_types[j], LOOM_LOCATION_UNKNOWN,
-          &const_op));
-      yield_vals[j] = loom_op_results(const_op)[0];
-    }
-  }
+  IREE_RETURN_IF_ERROR(loom_test_gen_value_tuple(context->gen, context->builder,
+                                                 &body_values, iter_arg_types,
+                                                 iter_arg_count, yield_vals));
   loom_op_t* yield_op = NULL;
   IREE_RETURN_IF_ERROR(loom_test_yield_build(context->builder, yield_vals,
                                              iter_arg_count,
@@ -397,23 +377,9 @@ static iree_status_t loom_test_gen_branch_region(
                                   &region_values, context->current_depth + 1));
 
   loom_value_id_t yields[2];
-  for (uint16_t j = 0; j < result_count; ++j) {
-    loom_scalar_type_t scalar = loom_type_element_type(result_types[j]);
-    yields[j] =
-        loom_test_gen_values_pick_typed(context->gen, &region_values, scalar);
-    if (yields[j] == LOOM_VALUE_ID_INVALID) {
-      yields[j] = loom_test_gen_values_pick_any(context->gen, &region_values);
-    }
-    if (yields[j] == LOOM_VALUE_ID_INVALID) {
-      loom_attribute_t const_val =
-          loom_test_gen_constant_attr(result_types[j], (int64_t)j);
-      loom_op_t* const_op = NULL;
-      IREE_RETURN_IF_ERROR(
-          loom_test_constant_build(context->builder, const_val, result_types[j],
-                                   LOOM_LOCATION_UNKNOWN, &const_op));
-      yields[j] = loom_op_results(const_op)[0];
-    }
-  }
+  IREE_RETURN_IF_ERROR(loom_test_gen_value_tuple(context->gen, context->builder,
+                                                 &region_values, result_types,
+                                                 result_count, yields));
   loom_op_t* yield_op = NULL;
   IREE_RETURN_IF_ERROR(loom_test_yield_build(context->builder, yields,
                                              result_count,
@@ -516,25 +482,10 @@ static iree_status_t loom_test_gen_region_isolated(
       loom_test_gen_body_internal(context->gen, nested_config, context->builder,
                                   &body_values, context->current_depth + 1));
 
-  // Yield values matching result types.
   loom_value_id_t yield_vals[2];
-  for (uint16_t j = 0; j < result_count; ++j) {
-    loom_scalar_type_t scalar = loom_type_element_type(result_types[j]);
-    yield_vals[j] =
-        loom_test_gen_values_pick_typed(context->gen, &body_values, scalar);
-    if (yield_vals[j] == LOOM_VALUE_ID_INVALID) {
-      yield_vals[j] = loom_test_gen_values_pick_any(context->gen, &body_values);
-    }
-    if (yield_vals[j] == LOOM_VALUE_ID_INVALID) {
-      loom_attribute_t const_val =
-          loom_test_gen_constant_attr(result_types[j], (int64_t)j);
-      loom_op_t* const_op = NULL;
-      IREE_RETURN_IF_ERROR(
-          loom_test_constant_build(context->builder, const_val, result_types[j],
-                                   LOOM_LOCATION_UNKNOWN, &const_op));
-      yield_vals[j] = loom_op_results(const_op)[0];
-    }
-  }
+  IREE_RETURN_IF_ERROR(loom_test_gen_value_tuple(context->gen, context->builder,
+                                                 &body_values, result_types,
+                                                 result_count, yield_vals));
   loom_op_t* yield_op = NULL;
   IREE_RETURN_IF_ERROR(loom_test_yield_build(context->builder, yield_vals,
                                              result_count,

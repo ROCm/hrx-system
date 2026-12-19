@@ -162,7 +162,7 @@ bool loom_callable_effects_may_raise(const loom_module_t* module,
   const loom_op_t* exit = loom_region_const_entry_block(body)->last_op;
   return !exit ||
          !iree_any_bit_set(exit->flags, LOOM_OP_FLAG_SUMMARIES_COUNTED) ||
-         !loom_func_like_op_is_body_exit(module, function, exit) ||
+         exit->kind != function.vtable->return_terminator ||
          loom_region_has_write_effects(body) ||
          loom_region_has_observable_effects(body);
 }

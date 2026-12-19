@@ -125,11 +125,8 @@ iree_status_t loom_scf_if_build(
     loom_location_id_t location,
     loom_op_t** out_op);
 iree_status_t loom_scf_if_canonicalize(loom_op_t* op, loom_rewriter_t* rewriter);
-iree_status_t loom_scf_if_verify(
-    const loom_module_t* module, const loom_op_t* op,
-    iree_diagnostic_emitter_t emitter);
 
-// LOOM_OP_SCF_SWITCH: Multi-way branch over an index selector. Case keys are sorted unique i64 literals. The default region is mandatory and is selected when the selector does not equal any explicit case key. Every region must terminate with scf.yield matching the switch result tuple.
+// LOOM_OP_SCF_SWITCH: Multi-way branch over an index selector. Case keys are sorted unique i64 literals. The default region is mandatory and is selected when the selector does not equal any explicit case key. Each arm that completes normally yields the switch result tuple.
 // scf.switch %selector {
 //   case 0 {
 //     scf.yield

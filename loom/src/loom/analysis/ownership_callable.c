@@ -55,13 +55,9 @@ static iree_status_t loom_ownership_lifetime_initialize_summary(
   }
   uint16_t arg_count = 0;
   const loom_value_id_t* arg_ids = loom_func_like_arg_ids(function, &arg_count);
-  const loom_region_descriptor_t* body_descriptor =
-      loom_func_like_body_region_descriptor(module_state->module, function);
   *summary = (loom_ownership_lifetime_function_summary_t){
       .function = function,
       .body = loom_func_like_body(function),
-      .body_exit_kind =
-          body_descriptor ? body_descriptor->terminator : LOOM_OP_KIND_UNKNOWN,
       .arg_count = arg_count,
       .result_count = function.op->result_count,
   };

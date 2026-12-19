@@ -113,3 +113,228 @@ func.def public @read_entry(%count: index, %found: i1, %entry: buffer, %empty: b
   %next = scalar.addi %length, %c1 : i64
   func.return %data, %next : buffer, i64
 }
+
+// ====
+
+// Both clauses return from the function. Pruning the forwarded request index
+// must edit both returns and leave the differing decisions alone.
+func.def noinline @decide(%reject: i1, %request: index) -> (index, i32) {
+  scf.try {
+    scf.if %reject {
+      %cause = error.constant<invalid_argument> "rejected" : error
+      scf.throw %cause : error
+    }
+    %accepted = scalar.constant 42 : i32
+    func.return %request, %accepted : index, i32
+  } catch(%error: error) {
+    %rejected = scalar.constant 17 : i32
+    func.return %request, %rejected : index, i32
+  }
+  func.unreachable
+}
+
+func.def public @choose(%reject: i1, %request: index) -> (index, i32) {
+  %id, %decision = func.call @decide(%reject, %request) : (i1, index) -> (index, i32)
+  func.return %id, %decision : index, i32
+}
+
+// ----
+func.def noinline @decide(%reject: i1) -> (i32) {
+  scf.try {
+    scf.if %reject {
+      %cause = error.constant<invalid_argument> "rejected" : error
+      scf.throw %cause : error
+    }
+    %accepted = scalar.constant 42 : i32
+    func.return %accepted : i32
+  } catch(%error: error) {
+    %rejected = scalar.constant 17 : i32
+    func.return %rejected : i32
+  }
+  func.unreachable
+}
+
+func.def public @choose(%reject: i1, %request: index) -> (index, i32) {
+  %decision = func.call @decide(%reject) : (i1) -> (i32)
+  func.return %request, %decision : index, i32
+}
+
+// ====
+
+// Only the successful arm instantiates the length and view tuple. The
+// throwing arm must survive refinement without acquiring result operands.
+func.def noinline @lookup(%valid: i1, %data: buffer) -> (%length: index, view<[%length]xi32>) {
+  %size, %item = scf.if %valid -> (index, view<[%size]xi32>) {
+    %count = index.constant 4 : index
+    %base = index.constant 0 : offset
+    %window = buffer.view %data[%base] : buffer -> view<[%count]xi32>
+    scf.yield %count, %window : index, view<[%count]xi32>
+  } else {
+    %cause = error.constant<out_of_range> : error
+    scf.throw %cause : error
+  }
+  func.return %size, %item : index, view<[%size]xi32>
+}
+
+func.def public @first(%valid: i1, %data: buffer) -> (i32) {
+  %size, %item = func.call @lookup(%valid, %data) : (i1, buffer) -> (index, view<[%size]xi32>)
+  %value = view.load %item[0] : view<[%size]xi32> -> i32
+  func.return %value : i32
+}
+
+// ----
+func.def noinline @lookup(%valid: i1, %data: buffer) -> (view<4xi32>) {
+  %size, %item = scf.if %valid -> (index, view<4xi32>) {
+    %count = index.constant 4 : index
+    %base = index.constant 0 : offset
+    %window = buffer.view %data[%base] : buffer -> view<4xi32>
+    scf.yield %count, %window : index, view<4xi32>
+  } else {
+    %cause = error.constant<out_of_range> : error
+    scf.throw %cause : error
+  }
+  func.return %item : view<4xi32>
+}
+
+func.def public @first(%valid: i1, %data: buffer) -> (i32) {
+  %item = func.call @lookup(%valid, %data) : (i1, buffer) -> (view<4xi32>)
+  %value = view.load %item[0] : view<4xi32> -> i32
+  func.return %value : i32
+}
+
+// ====
+
+// The continuation adds ten. A handler yield passes through that addition,
+// a return goes straight to the caller, and a rethrow supplies no number.
+func.decl import("requests") @validate(%request: i64)
+
+func.decl import("requests") @finish(%request: i64)
+
+func.def noinline @recover(%request: i64) -> (i32) {
+  %c1 = scalar.constant 1 : i32
+  %c2 = scalar.constant 2 : i32
+  %c10 = scalar.constant 10 : i32
+  %n = scf.try -> (i32) {
+    func.call @validate(%request) : (i64)
+    scf.yield %c2 : i32
+  } catch(%cause: error) {
+    scf.yield %c1 : i32
+  } finally {
+    func.call @finish(%request) : (i64)
+  }
+  %answer = scalar.addi %n, %c10 : i32
+  func.return %answer : i32
+}
+
+func.def noinline @return_early(%request: i64) -> (i32) {
+  %c1 = scalar.constant 1 : i32
+  %c2 = scalar.constant 2 : i32
+  %c10 = scalar.constant 10 : i32
+  %n = scf.try -> (i32) {
+    func.call @validate(%request) : (i64)
+    scf.yield %c2 : i32
+  } catch(%cause: error) {
+    func.return %c1 : i32
+  } finally {
+    func.call @finish(%request) : (i64)
+  }
+  %answer = scalar.addi %n, %c10 : i32
+  func.return %answer : i32
+}
+
+func.def noinline @rethrow(%request: i64) -> (i32) {
+  %c2 = scalar.constant 2 : i32
+  %c10 = scalar.constant 10 : i32
+  %n = scf.try -> (i32) {
+    func.call @validate(%request) : (i64)
+    scf.yield %c2 : i32
+  } catch(%cause: error) {
+    scf.throw %cause : error
+  } finally {
+    func.call @finish(%request) : (i64)
+  }
+  %answer = scalar.addi %n, %c10 : i32
+  func.return %answer : i32
+}
+
+func.def public @check(%request: i64) -> (i1, i1, i1, i1, i1) {
+  %c1 = scalar.constant 1 : i32
+  %c11 = scalar.constant 11 : i32
+  %c12 = scalar.constant 12 : i32
+  %a = func.call @recover(%request) : (i64) -> (i32)
+  %b = func.call @return_early(%request) : (i64) -> (i32)
+  %c = func.call @rethrow(%request) : (i64) -> (i32)
+  %a_lower = scalar.cmpi sge, %a, %c11 : i32
+  %a_upper = scalar.cmpi sle, %a, %c12 : i32
+  %recover_range = scalar.andi %a_lower, %a_upper : i1
+  %b_lower = scalar.cmpi sge, %b, %c1 : i32
+  %b_upper = scalar.cmpi sle, %b, %c12 : i32
+  %return_range = scalar.andi %b_lower, %b_upper : i1
+  %recovered = scalar.cmpi eq, %a, %c11 : i32
+  %early = scalar.cmpi eq, %b, %c1 : i32
+  %expected = scalar.cmpi eq, %c, %c12 : i32
+  func.return %recover_range, %return_range, %recovered, %early, %expected : i1, i1, i1, i1, i1
+}
+
+// ----
+func.decl import("requests") @validate(%request: i64)
+
+func.decl import("requests") @finish(%request: i64)
+
+func.def noinline @recover(%request: i64) -> (i32) {
+  %c1 = scalar.constant 1 : i32
+  %c2 = scalar.constant 2 : i32
+  %c10 = scalar.constant 10 : i32
+  %n = scf.try -> (i32) {
+    func.call @validate(%request) : (i64)
+    scf.yield %c2 : i32
+  } catch(%cause: error) {
+    scf.yield %c1 : i32
+  } finally {
+    func.call @finish(%request) : (i64)
+  }
+  %answer = scalar.addi %n, %c10 : i32
+  func.return %answer : i32
+}
+
+func.def noinline @return_early(%request: i64) -> (i32) {
+  %c1 = scalar.constant 1 : i32
+  %c2 = scalar.constant 2 : i32
+  %n = scf.try -> (i32) {
+    func.call @validate(%request) : (i64)
+    scf.yield %c2 : i32
+  } catch(%cause: error) {
+    func.return %c1 : i32
+  } finally {
+    func.call @finish(%request) : (i64)
+  }
+  %answer = scalar.constant 12 : i32
+  func.return %answer : i32
+}
+
+func.def noinline @rethrow(%request: i64) {
+  %c2 = scalar.constant 2 : i32
+  %n = scf.try -> (i32) {
+    func.call @validate(%request) : (i64)
+    scf.yield %c2 : i32
+  } catch(%cause: error) {
+    scf.throw %cause : error
+  } finally {
+    func.call @finish(%request) : (i64)
+  }
+  func.return
+}
+
+func.def public @check(%request: i64) -> (i1, i1, i1, i1, i1) {
+  %c1 = scalar.constant 1 : i32
+  %c11 = scalar.constant 11 : i32
+  %a = func.call @recover(%request) : (i64) -> (i32)
+  %b = func.call @return_early(%request) : (i64) -> (i32)
+  func.call @rethrow(%request) : (i64)
+  %recover_range = scalar.constant true : i1
+  %return_range = scalar.constant true : i1
+  %recovered = scalar.cmpi eq, %a, %c11 : i32
+  %early = scalar.cmpi eq, %b, %c1 : i32
+  %expected = scalar.constant true : i1
+  func.return %recover_range, %return_range, %recovered, %early, %expected : i1, i1, i1, i1, i1
+}

@@ -62,12 +62,6 @@ void loom_verify_module_type_symbol_references(loom_verify_state_t* state);
 void loom_verify_symbol_references(loom_verify_state_t* state,
                                    const loom_op_t* op,
                                    const loom_op_vtable_t* vtable);
-bool loom_verify_region_entry_yield(loom_verify_state_t* state,
-                                    const loom_op_t* op,
-                                    const loom_op_vtable_t* vtable,
-                                    uint8_t region_index,
-                                    uint16_t* out_yield_count,
-                                    const loom_value_id_t** out_yield_operands);
 
 #ifdef __cplusplus
 }  // extern "C"

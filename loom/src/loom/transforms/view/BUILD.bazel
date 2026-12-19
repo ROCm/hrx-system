@@ -158,6 +158,7 @@ loom_cc_library(
     deps = [
         ":offset_expression",
         "//loom/src/loom/analysis:symbolic_expr",
+        "//loom/src/loom/analysis:value_relation",
         "//loom/src/loom/analysis:view_regions",
         "//loom/src/loom/ir",
         "//loom/src/loom/ir:facts",

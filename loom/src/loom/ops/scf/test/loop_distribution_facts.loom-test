@@ -843,3 +843,49 @@ kernel.def @for_varying_rotation() {
   test.use %uniform, %varying : i1, i1
   kernel.return
 }
+
+// ====
+
+// The exit projects a capture which was never a header argument and a
+// stable header argument through a different body slot. The changing
+// counter can exit at a different iteration in each workgroup.
+target.generic<reference> @device {abi = hal_kernel, subgroup_size = 64}
+
+kernel.def target(@device) @while_captures() {
+  %c1 = index.constant 1 : index
+  %c4 = index.constant 4 : index
+  %size = index.constant 128 : index
+  kernel.launch.config workgroups(%c4, %c1, %c1) workgroup_size(%size, %c1, %c1) : index
+} launch(%seed: index, %request: index) {
+  %limit = kernel.workgroup.id<x> : index
+  %c0 = index.constant 0 : index
+  %c1 = index.constant 1 : index
+  %capture, %counter, %fixed = scf.while(%i = %c0 : index, %stable = %seed : index) -> (index, index, index) {
+    %more = index.cmp ult, %i, %limit : index
+    scf.condition %more, %request, %i, %stable : i1, index, index, index
+  } do(%body_request: index, %position: index, %body_fixed: index) {
+    %next = index.add %position, %c1 : index
+    scf.yield %next, %body_fixed : index, index
+  }
+  %captured_uniform = test.fact_cluster_uniform %capture : index -> i1
+  %counter_uniform = test.fact_cluster_uniform %counter : index -> i1
+  %fixed_uniform = test.fact_cluster_uniform %fixed : index -> i1
+  test.use %captured_uniform, %counter_uniform, %fixed_uniform : i1, i1, i1
+  kernel.return
+}
+
+// ----
+target.generic<reference> @device {abi = hal_kernel, subgroup_size = 64}
+
+kernel.def target(@device) @while_captures() {
+  %c1 = index.constant 1 : index
+  %c4 = index.constant 4 : index
+  %size = index.constant 128 : index
+  kernel.launch.config workgroups(%c4, %c1, %c1) workgroup_size(%size, %c1, %c1) : index
+} launch(%seed: index, %request: index) {
+  %captured_uniform = scalar.constant true : i1
+  %counter_uniform = scalar.constant false : i1
+  %fixed_uniform = scalar.constant true : i1
+  test.use %captured_uniform, %counter_uniform, %fixed_uniform : i1, i1, i1
+  kernel.return
+}

@@ -18,12 +18,20 @@ from loom.dsl import (
     InlinePolicy,
     LoopLikeInterface,
     Op,
+    RegionBranchInterface,
+    RegionDef,
     RegionExecution,
     SymbolReferenceRole,
     TypeConstraint,
     type_constraint_name,
 )
-from loom.error.structure import ERR_STRUCTURE_007, ERR_STRUCTURE_008, ERR_STRUCTURE_072
+from loom.error.structure import (
+    ERR_STRUCTURE_007,
+    ERR_STRUCTURE_008,
+    ERR_STRUCTURE_018,
+    ERR_STRUCTURE_029,
+    ERR_STRUCTURE_072,
+)
 from loom.error.type import (
     ERR_TYPE_001,
     ERR_TYPE_009,
@@ -130,8 +138,9 @@ class ModuleVerifier:
     _symbols_by_name: dict[str, Symbol] = field(default_factory=dict, init=False)
     # Per-invocation validity for completed nodes in the type/attribute DAG.
     _binding_validity: dict[int, bool] = field(default_factory=dict, init=False)
-    # Callable and return kind visible through regions that permit raises.
-    _error_scope: tuple[Operation, str] | None = field(default=None, init=False)
+    # The callable remains visible inside a region that prohibits raises.
+    _callable: tuple[Operation, str] | None = field(default=None, init=False)
+    _allows_raise: bool = field(default=False, init=False)
     _in_finally: bool = field(default=False, init=False)
     _empty_errors: set[int] = field(default_factory=set, init=False)
 
@@ -276,6 +285,7 @@ class ModuleVerifier:
             operation,
             op_decl,
             op_path,
+            valid_signature=values_ok and shape_ok,
             parent_stack=(*parent_stack, operation),
         )
         if (
@@ -283,7 +293,6 @@ class ModuleVerifier:
             and shape_ok
             and len(self.diagnostics.diagnostics) == initial_diagnostic_count
         ):
-            self._verify_func_like_exits(op_decl, operation, op_path)
             if operation.name == "error.none":
                 self._empty_errors.add(operation.results[0])
             elif operation.name in ("scf.try", "scf.throw"):
@@ -295,38 +304,12 @@ class ModuleVerifier:
         ):
             self._verify_loop_type_scheme(op_decl, operation, op_path)
 
-    def _verify_func_like_exits(
-        self,
-        op_decl: Op,
-        operation: Operation,
-        path: str,
-    ) -> None:
-        """Verify each direct callable exit against the declared result tuple."""
-        layout = self.registry.layout(op_decl)
-        body_region_index = layout.func_body_region_index
-        if body_region_index is None or body_region_index >= len(operation.regions):
-            return
-
-        body = operation.regions[body_region_index]
-        exit_name = op_decl.regions[body_region_index].terminator
-        if exit_name is None:
-            return
-        for block_index, block in enumerate(body.blocks):
-            exit_op = block.ops[-1]
-            if exit_op.name != exit_name:
-                continue
-            exit_path = (
-                f"{path}.regions[{body_region_index}].blocks[{block_index}]"
-                f".ops[{len(block.ops) - 1}] {exit_op.name}"
-            )
-            self._verify_callable_exit(operation, exit_op, exit_path)
-
-    def _verify_callable_exit(
-        self, operation: Operation, exit_op: Operation, path: str
+    def _verify_exit_results(
+        self, operation: Operation, exit_op: Operation, path: str, relation: str
     ) -> None:
         if len(exit_op.operands) != len(operation.results):
             self.diagnostics.error(
-                "callable exit result count mismatch",
+                f"{relation} result count mismatch",
                 source=path,
                 details=(
                     f"exit has {len(exit_op.operands)} operands, expected "
@@ -339,8 +322,8 @@ class ModuleVerifier:
             operation.results,
             exit_op.operands,
             path=path,
-            relation="callable exit",
-            summary="callable exit type mismatch",
+            relation=relation,
+            summary=f"{relation} type mismatch",
             error_def=ERR_TYPE_009,
         )
 
@@ -348,7 +331,7 @@ class ModuleVerifier:
         def invalid(message: str) -> None:
             self.diagnostics.error(message, source=path, error_def=ERR_STRUCTURE_072)
 
-        if self._error_scope is None:
+        if not self._allows_raise:
             invalid(f"{operation.name} requires a callable body that permits raises")
             return
         if operation.name == "scf.throw":
@@ -372,12 +355,6 @@ class ModuleVerifier:
                 cleanup.ops[-1].name == "scf.yield" and cleanup.ops[-1].operands
             ):
                 invalid("scf.try finally takes no arguments and yields no values")
-        function, return_kind = self._error_scope
-        for index, region in enumerate(clauses[:2]):
-            if region.blocks and region.blocks[0].ops[-1].name == return_kind:
-                self._verify_callable_exit(
-                    function, region.blocks[0].ops[-1], f"{path}.regions[{index}]"
-                )
 
     def _verify_loop_type_scheme(
         self,
@@ -600,16 +577,28 @@ class ModuleVerifier:
             path,
         )
         if (
-            op_decl.name == "scf.if"
-            and operation.results
-            and len(operation.regions) < 2
+            operation.results
+            and layout.required_region_count < layout.fixed_region_count
         ):
-            self.diagnostics.error(
-                "missing required else region",
-                source=path,
-                details=("scf.if with results requires an else region",),
-            )
-            ok = False
+            for interface in op_decl.interfaces:
+                if (
+                    not isinstance(interface, RegionBranchInterface)
+                    or not interface.false_region
+                ):
+                    continue
+                index = layout.fields[interface.false_region].index
+                if (
+                    index >= len(operation.regions)
+                    or not operation.regions[index].blocks
+                ):
+                    self.diagnostics.error(
+                        "missing required else region",
+                        source=path,
+                        details=(
+                            f"{op_decl.name} with results requires an else region",
+                        ),
+                    )
+                    ok = False
         return ok
 
     def _verify_operand_segments(
@@ -943,7 +932,9 @@ class ModuleVerifier:
                         if field_desc.variadic:
                             values[field_name] = [
                                 self._constraint_region_value(
-                                    region, region_decl.terminator
+                                    region,
+                                    region_decl.terminator,
+                                    op_decl.implicit_terminator,
                                 )
                                 for region in resolved.regions(field_name)
                             ]
@@ -951,6 +942,7 @@ class ModuleVerifier:
                             values[field_name] = self._constraint_region_value(
                                 resolved.region(field_name),
                                 region_decl.terminator,
+                                op_decl.implicit_terminator,
                             )
                     case FieldKind.SUCCESSOR:
                         values[field_name] = (
@@ -983,6 +975,7 @@ class ModuleVerifier:
         self,
         region: Region | None,
         expected_terminator: str | None,
+        implicit_terminator: str | None,
     ) -> _ConstraintRegionValue:
         """Resolves a region without hiding structural failures from its owner."""
         if region is None or not region.blocks:
@@ -998,7 +991,7 @@ class ModuleVerifier:
             or not terminator_decl.is_terminator
             or (
                 expected_terminator is not None
-                and terminator.name != expected_terminator
+                and terminator.name not in (expected_terminator, implicit_terminator)
             )
         ):
             return _ConstraintRegionValue(entry_args, None)
@@ -1182,6 +1175,7 @@ class ModuleVerifier:
         path: str,
         *,
         parent_stack: tuple[Operation, ...],
+        valid_signature: bool = False,
     ) -> None:
         layout = self.registry.layout(op_decl) if op_decl is not None else None
         function_body_index = layout.func_body_region_index if layout else None
@@ -1194,6 +1188,28 @@ class ModuleVerifier:
             )
             if region_decl is None and layout is not None and layout.variadic_region:
                 region_decl = op_decl.regions[-1]
+            exits_callable = (
+                region_decl is not None
+                and region_decl.execution is RegionExecution.EXIT
+            )
+            if exits_callable:
+                if (
+                    self._callable is None
+                    or self._callable[1] == "template.return"
+                    or region_decl.terminator not in (None, self._callable[1])
+                ):
+                    self.diagnostics.error(
+                        f"{operation.name} requires a matching runtime callable body",
+                        source=region_path,
+                        error_def=ERR_STRUCTURE_029,
+                    )
+                    continue
+                if region.blocks and region.blocks[0].arg_ids:
+                    self.diagnostics.error(
+                        f"{operation.name} takes no block arguments",
+                        source=region_path,
+                        error_def=ERR_STRUCTURE_007,
+                    )
             if (
                 not region.blocks
                 and region_decl is not None
@@ -1211,16 +1227,24 @@ class ModuleVerifier:
                     source=region_path,
                     details=(f"expected 1, found {len(region.blocks)}",),
                 )
-            saved_scope, saved_finally = self._error_scope, self._in_finally
-            if region_decl is None or (
-                not region_decl.allows_throw
-                and region_decl.execution != RegionExecution.EXIT
-            ):
-                self._error_scope = None
-            elif region_index == function_body_index and region_decl.terminator:
-                self._error_scope = (operation, region_decl.terminator)
+            saved = self._callable, self._allows_raise, self._in_finally
+            is_body = region_index == function_body_index
+            if function_body_index is not None:
+                self._callable = (
+                    (operation, region_decl.terminator)
+                    if is_body and valid_signature and region_decl.terminator
+                    else None
+                )
+                self._allows_raise = self._callable is not None
                 self._in_finally = False
-            elif operation.name == "scf.try" and region_decl.name == "cleanup":
+            self._allows_raise &= region_decl is not None and (
+                region_decl.allows_throw or exits_callable
+            )
+            if (
+                operation.name == "scf.try"
+                and region_decl
+                and region_decl.name == "cleanup"
+            ):
                 self._in_finally = True
             region_blocks = {id(block) for block in region.blocks}
             for block_index, block in enumerate(region.blocks):
@@ -1228,23 +1252,21 @@ class ModuleVerifier:
                     block,
                     f"{region_path}.blocks[{block_index}]",
                     region_blocks=region_blocks,
-                    function_entry=(
-                        region.blocks[0]
-                        if region_index == function_body_index
-                        else None
-                    ),
-                    region_terminator=region_decl.terminator
-                    if region_decl is not None
+                    function_entry=region.blocks[0] if is_body else None,
+                    region_decl=region_decl,
+                    result_owner=operation
+                    if valid_signature
+                    and op_decl
+                    and region_decl
+                    and op_decl.region_yields_results(region_decl)
                     else None,
-                    region_unreachable=layout.func_unreachable
-                    if layout is not None and region_index == function_body_index
+                    implicit_terminator=op_decl.implicit_terminator
+                    if op_decl
                     else None,
-                    single_block=region_decl.single_block
-                    if region_decl is not None
-                    else False,
+                    unreachable=layout.func_unreachable if is_body else None,
                     parent_stack=parent_stack,
                 )
-            self._error_scope, self._in_finally = saved_scope, saved_finally
+            self._callable, self._allows_raise, self._in_finally = saved
 
     def _verify_block(
         self,
@@ -1253,11 +1275,13 @@ class ModuleVerifier:
         *,
         region_blocks: set[int],
         function_entry: Block | None,
-        region_terminator: str | None,
-        region_unreachable: str | None,
-        single_block: bool,
+        region_decl: RegionDef | None,
+        result_owner: Operation | None,
+        implicit_terminator: str | None,
+        unreachable: str | None,
         parent_stack: tuple[Operation, ...],
     ) -> None:
+        initial_diagnostic_count = len(self.diagnostics.diagnostics)
         self._verify_value_ids(block.arg_ids, f"{path} args")
         for operation_index, operation in enumerate(block.ops):
             op_decl = self.registry.op(operation.name)
@@ -1284,16 +1308,12 @@ class ModuleVerifier:
                     source=op_path,
                 )
             self._verify_operation(operation, op_path, parent_stack=parent_stack)
-            if (
-                self._in_finally
-                and self._error_scope
-                and operation.name == self._error_scope[1]
-            ):
-                self.diagnostics.error(
-                    f"{operation.name} cannot exit a finally clause",
-                    source=op_path,
-                    error_def=ERR_STRUCTURE_072,
-                )
+        if region_decl is None:
+            return
+        exits_callable = region_decl.execution is RegionExecution.EXIT
+        region_terminator = (
+            self._callable[1] if exits_callable else region_decl.terminator
+        )
         if region_terminator is None:
             return
         if not block.ops:
@@ -1305,23 +1325,52 @@ class ModuleVerifier:
             return
         terminator = block.ops[-1]
         terminator_decl = self.registry.op(terminator.name)
-        if terminator.name in (region_terminator, region_unreachable, "scf.throw"):
-            return
-        if (
-            parent_stack[-1].name == "scf.try"
-            and self._error_scope
-            and self._error_scope[1] != "template.return"
-            and terminator.name == self._error_scope[1]
-        ):
-            return
+        if self._callable and terminator.name == self._callable[1]:
+            returns = (
+                function_entry is not None
+                or exits_callable
+                or (region_decl.allows_return and terminator.name != "template.return")
+            )
+            if self._in_finally and (returns or terminator.name != region_terminator):
+                self.diagnostics.error(
+                    f"{terminator.name} cannot exit a finally clause",
+                    source=path,
+                    error_def=ERR_STRUCTURE_072,
+                )
+                return
+            if returns:
+                if len(self.diagnostics.diagnostics) == initial_diagnostic_count:
+                    self._verify_exit_results(
+                        self._callable[0],
+                        terminator,
+                        f"{op_path} {terminator.name}",
+                        "callable exit",
+                    )
+                return
+        if not exits_callable:
+            if terminator.name in (region_terminator, implicit_terminator):
+                if (
+                    result_owner is not None
+                    and len(self.diagnostics.diagnostics) == initial_diagnostic_count
+                ):
+                    self._verify_exit_results(
+                        result_owner,
+                        terminator,
+                        f"{op_path} {terminator.name}",
+                        "region yield",
+                    )
+                return
+            if terminator.name in (unreachable, "scf.throw"):
+                return
         if terminator_decl is not None and terminator_decl.is_terminator:
             # A CFG branch continues within the region; the declared terminator
             # constrains operations that exit the region.
-            if terminator.successors and not single_block:
+            if terminator.successors and not region_decl.single_block:
                 return
             self.diagnostics.error(
                 "region terminated by wrong op",
                 source=path,
+                error_def=ERR_STRUCTURE_018,
                 details=(f"expected '{region_terminator}', found '{terminator.name}'",),
             )
             return

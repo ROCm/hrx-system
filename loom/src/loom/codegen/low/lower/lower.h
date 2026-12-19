@@ -1741,9 +1741,8 @@ iree_status_t loom_low_lower_remap_values(loom_low_lower_context_t* context,
                                           const loom_type_t* required_types,
                                           loom_value_id_t** out_low_values);
 
-// Returns true when |source_op| exits the active source callable directly or
-// through a func.exit region. Other nested-region terminators are not callable
-// exits even when they have the same operation kind.
+// Whether |source_op| returns the active callable's results, either directly
+// or through a nested region that permits a callable return.
 bool loom_low_lower_source_op_is_callable_exit(
     const loom_low_lower_context_t* context, const loom_op_t* source_op);
 

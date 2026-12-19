@@ -1052,3 +1052,45 @@ func.def public target(@carrier_target) @read_and_forward(%source_root: buffer {
   %value = view.load %source[0] : view<2xi32> -> i32
   func.return %value, %forward_root, %forward_offset : i32, buffer, offset
 }
+
+// ====
+
+// All three destinations use the same expanded signature even while the
+// early exit and the handler are still nested in the protected scope.
+// RUN: pass specialize-target-callgraph,project-boundary-representations
+
+test.target<low_core> @carrier_target
+
+func.decl import("requests") @validate()
+
+func.def public target(@carrier_target) @choose(%early: i1, %first: view<2xi32>, %fallback: view<2xi32>, %last: view<2xi32>) -> (view<2xi32>) {
+  scf.try {
+    func.exit %early : i1 {
+      func.return %first : view<2xi32>
+    }
+    func.call @validate() : ()
+  } catch(%cause: error) {
+    func.return %fallback : view<2xi32>
+  }
+  func.return %last : view<2xi32>
+}
+
+// ----
+test.target<low_core> @carrier_target
+
+func.decl import("requests") @validate()
+
+func.def public target(@carrier_target) @choose(%early: i1, %first_root: buffer, %first_offset: offset, %fallback_root: buffer, %fallback_offset: offset, %last_root: buffer, %last_offset: offset) -> (buffer, offset) {
+  %first = buffer.view %first_root[%first_offset] : buffer -> view<2xi32>
+  %fallback = buffer.view %fallback_root[%fallback_offset] : buffer -> view<2xi32>
+  %last = buffer.view %last_root[%last_offset] : buffer -> view<2xi32>
+  scf.try {
+    func.exit %early : i1 {
+      func.return %first_root, %first_offset : buffer, offset
+    }
+    func.call @validate() : ()
+  } catch(%cause: error) {
+    func.return %fallback_root, %fallback_offset : buffer, offset
+  }
+  func.return %last_root, %last_offset : buffer, offset
+}

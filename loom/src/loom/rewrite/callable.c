@@ -202,9 +202,8 @@ static bool loom_callable_op_is_inside_region(const loom_op_t* op,
 }
 
 static iree_status_t loom_callable_validate_single_block_body(
-    const loom_module_t* module, const loom_op_t* call_op,
-    loom_func_like_t callee, loom_block_t** out_entry_block,
-    loom_op_t** out_terminator_op) {
+    const loom_op_t* call_op, loom_func_like_t callee,
+    loom_block_t** out_entry_block, loom_op_t** out_terminator_op) {
   loom_region_t* body = loom_func_like_body(callee);
   if (!body) {
     return iree_make_status(IREE_STATUS_FAILED_PRECONDITION,
@@ -226,12 +225,7 @@ static iree_status_t loom_callable_validate_single_block_body(
   }
   loom_op_t* terminator_op =
       loom_block_op(entry_block, entry_block->op_count - 1);
-  const loom_region_descriptor_t* body_descriptor =
-      loom_func_like_body_region_descriptor(module, callee);
-  if (!body_descriptor ||
-      !loom_op_has_trait(module, terminator_op, LOOM_TRAIT_TERMINATOR) ||
-      (body_descriptor->terminator != LOOM_OP_KIND_UNKNOWN &&
-       terminator_op->kind != body_descriptor->terminator)) {
+  if (terminator_op->kind != callee.vtable->return_terminator) {
     return iree_make_status(IREE_STATUS_FAILED_PRECONDITION,
                             "callee body must end with its declared "
                             "terminator to inline");
@@ -241,8 +235,7 @@ static iree_status_t loom_callable_validate_single_block_body(
   return iree_ok_status();
 }
 
-bool loom_callable_body_is_linear(const loom_module_t* module,
-                                  loom_func_like_t callee) {
+bool loom_callable_body_is_linear(loom_func_like_t callee) {
   if (!loom_func_like_isa(callee)) {
     return false;
   }
@@ -255,11 +248,7 @@ bool loom_callable_body_is_linear(const loom_module_t* module,
     return false;
   }
   const loom_op_t* terminator = loom_block_const_last_op(entry_block);
-  const loom_region_descriptor_t* body_descriptor =
-      loom_func_like_body_region_descriptor(module, callee);
-  return body_descriptor != NULL &&
-         body_descriptor->terminator != LOOM_OP_KIND_UNKNOWN &&
-         terminator->kind == body_descriptor->terminator;
+  return terminator->kind == callee.vtable->return_terminator;
 }
 
 bool loom_callable_call_site_allows_cfg_splice(const loom_module_t* module,
@@ -270,26 +259,13 @@ bool loom_callable_call_site_allows_cfg_splice(const loom_module_t* module,
   }
   const loom_block_t* caller_block = call_op->parent_block;
   const loom_region_t* caller_region = caller_block->parent_region;
-  uint16_t caller_block_index = 0;
-  if (!caller_region || !loom_region_try_block_index(
-                            caller_region, caller_block, &caller_block_index)) {
+  if (!loom_region_try_block_index(caller_region, caller_block, NULL)) {
     return false;
   }
-
-  const loom_op_t* parent_op = call_op->parent_op;
-  const loom_op_vtable_t* parent_vtable = loom_op_vtable(module, parent_op);
-  loom_region_t* const* parent_regions = loom_op_regions(parent_op);
-  for (uint8_t region_index = 0; region_index < parent_op->region_count;
-       ++region_index) {
-    if (parent_regions[region_index] != caller_region) {
-      continue;
-    }
-    const loom_region_descriptor_t* descriptor =
-        loom_op_vtable_region_descriptor(parent_vtable, region_index);
-    return descriptor != NULL &&
-           !iree_any_bit_set(descriptor->flags, LOOM_REGION_SINGLE_BLOCK);
-  }
-  return false;
+  const loom_region_descriptor_t* descriptor =
+      loom_region_descriptor(module, caller_region);
+  return descriptor &&
+         !iree_any_bit_set(descriptor->flags, LOOM_REGION_SINGLE_BLOCK);
 }
 
 typedef struct loom_callable_cfg_body_t {
@@ -317,9 +293,8 @@ static iree_status_t loom_callable_validate_cfg_body(
                             "cannot inline a call from inside its callee body");
   }
 
-  const loom_region_descriptor_t* body_descriptor =
-      loom_func_like_body_region_descriptor(module, callee);
-  if (!body_descriptor || body_descriptor->terminator == LOOM_OP_KIND_UNKNOWN) {
+  const loom_op_kind_t return_kind = callee.vtable->return_terminator;
+  if (return_kind == LOOM_OP_KIND_UNKNOWN) {
     return iree_make_status(
         IREE_STATUS_FAILED_PRECONDITION,
         "callee body has no declared return terminator to inline");
@@ -343,14 +318,13 @@ static iree_status_t loom_callable_validate_cfg_body(
     for (uint8_t successor_index = 0;
          successor_index < terminator->successor_count; ++successor_index) {
       loom_block_t* successor = loom_op_successors(terminator)[successor_index];
-      uint16_t ignored_block_index = 0;
-      if (!loom_region_try_block_index(body, successor, &ignored_block_index)) {
+      if (!loom_region_try_block_index(body, successor, NULL)) {
         return iree_make_status(
             IREE_STATUS_FAILED_PRECONDITION,
             "callee terminator successor leaves the callable body");
       }
     }
-    if (terminator->kind != body_descriptor->terminator) {
+    if (terminator->kind != return_kind) {
       continue;
     }
     ++return_count;
@@ -359,7 +333,7 @@ static iree_status_t loom_callable_validate_cfg_body(
   *out_body = (loom_callable_cfg_body_t){
       .region = body,
       .entry_block = entry_block,
-      .return_op_kind = body_descriptor->terminator,
+      .return_op_kind = return_kind,
       .return_count = return_count,
   };
   return iree_ok_status();
@@ -482,7 +456,7 @@ static iree_status_t loom_callable_inline_single_block_call(
   loom_block_t* entry_block = NULL;
   loom_op_t* terminator_op = NULL;
   IREE_RETURN_IF_ERROR(loom_callable_validate_single_block_body(
-      rewriter->module, call_op, callee, &entry_block, &terminator_op));
+      call_op, callee, &entry_block, &terminator_op));
 
   const loom_ir_remap_options_t remap_options = {.clone_observer =
                                                      clone_observer};
@@ -848,7 +822,7 @@ static iree_status_t loom_callable_inline_call_impl(
   loom_callable_cfg_body_t body = {0};
   IREE_RETURN_IF_ERROR(loom_callable_validate_cfg_body(rewriter->module,
                                                        call_op, callee, &body));
-  if (loom_callable_body_is_linear(rewriter->module, callee)) {
+  if (loom_callable_body_is_linear(callee)) {
     return loom_callable_inline_single_block_call(
         rewriter, call_op, callee, clone_observer, scratch_arena);
   }
@@ -1159,8 +1133,7 @@ iree_status_t loom_callable_inline_consuming_call_with_branch(
   loom_callable_cfg_body_t body = {0};
   IREE_RETURN_IF_ERROR(loom_callable_validate_cfg_body(rewriter->module,
                                                        call_op, callee, &body));
-  if (!availability ||
-      !loom_callable_body_is_linear(rewriter->module, callee)) {
+  if (!availability || !loom_callable_body_is_linear(callee)) {
     return loom_callable_inline_consuming_cfg_call(rewriter, call_op, callee,
                                                    call, &body, build_branch);
   }

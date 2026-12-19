@@ -539,17 +539,16 @@ static bool loom_verify_region_condition_forward(
   if (LOOM_FIELD_REF_CATEGORY(region_ref) != LOOM_FIELD_REGION) {
     return false;
   }
-  uint8_t region_index = LOOM_FIELD_REF_INDEX(region_ref);
-  uint16_t operand_count = 0;
-  const loom_value_id_t* operands = NULL;
-  if (!loom_verify_region_entry_yield(state, op, vtable, region_index,
-                                      &operand_count, &operands) ||
-      operand_count == 0) {
+  const uint8_t region_index = LOOM_FIELD_REF_INDEX(region_ref);
+  if (region_index >= op->region_count) {
     return false;
   }
-  loom_region_t* region = loom_op_regions(op)[region_index];
-  const loom_block_t* entry = loom_region_const_entry_block(region);
-  const loom_op_t* terminator = entry->last_op;
+  const loom_op_t* terminator = loom_region_normal_terminator(
+      loom_op_vtable_region_descriptor(vtable, region_index),
+      loom_op_regions(op)[region_index]);
+  if (!terminator || !terminator->operand_count) {
+    return false;
+  }
   const loom_op_vtable_t* terminator_vtable =
       loom_verify_lookup_vtable(state, terminator->kind);
   if (!terminator_vtable || terminator_vtable->fixed_operand_count != 1 ||
@@ -559,8 +558,8 @@ static bool loom_verify_region_condition_forward(
   }
   out_forward->terminator = terminator;
   out_forward->vtable = terminator_vtable;
-  out_forward->values = operand_count > 1 ? operands + 1 : NULL;
-  out_forward->count = operand_count - 1;
+  out_forward->values = loom_op_const_operands(terminator) + 1;
+  out_forward->count = terminator->operand_count - 1;
   return true;
 }
 
@@ -1742,44 +1741,6 @@ static void loom_verify_relation_condition_forward_match(
   }
 }
 
-static bool loom_verify_region_block_yield(
-    loom_verify_state_t* state, const loom_op_t* op,
-    const loom_op_vtable_t* vtable, uint8_t region_index, uint16_t block_index,
-    uint16_t* out_yield_count, const loom_value_id_t** out_yield_operands) {
-  *out_yield_count = 0;
-  if (out_yield_operands != NULL) {
-    *out_yield_operands = NULL;
-  }
-  if (region_index >= op->region_count) {
-    return false;
-  }
-  const loom_region_descriptor_t* region_descriptor =
-      loom_op_vtable_region_descriptor(vtable, region_index);
-  loom_region_t* region = loom_op_regions(op)[region_index];
-  if (region_descriptor == NULL || region == NULL ||
-      block_index >= region->block_count) {
-    return false;
-  }
-  const loom_block_t* block = loom_region_const_block(region, block_index);
-  const loom_op_t* terminator = block->last_op;
-  if (terminator == NULL) {
-    return false;
-  }
-  const loom_op_vtable_t* terminator_vtable =
-      loom_verify_lookup_vtable(state, terminator->kind);
-  if (terminator_vtable == NULL ||
-      !iree_any_bit_set(terminator_vtable->traits, LOOM_TRAIT_TERMINATOR) ||
-      !loom_region_descriptor_matches_terminator(region_descriptor,
-                                                 terminator->kind)) {
-    return false;
-  }
-  *out_yield_count = terminator->operand_count;
-  if (out_yield_operands != NULL) {
-    *out_yield_operands = loom_op_const_operands(terminator);
-  }
-  return true;
-}
-
 // YIELD_COUNT: every return terminator in a region has an operand count that
 // matches a value field or another region's entry tuple. Args: (region field,
 // target value or region field).
@@ -1803,18 +1764,18 @@ static void loom_verify_relation_yield_count(
                                  &source_definitions)) {
     return;
   }
-  for (uint16_t block_index = 0; block_index < region->block_count;
-       ++block_index) {
-    uint16_t yield_count = 0;
-    if (!loom_verify_region_block_yield(state, op, vtable, region_index,
-                                        block_index, &yield_count, NULL) ||
-        yield_count == target.count) {
+  const loom_region_descriptor_t* descriptor =
+      loom_op_vtable_region_descriptor(vtable, region_index);
+  const loom_block_t* block = NULL;
+  loom_region_for_each_block(region, block) {
+    const loom_op_t* exit = loom_block_normal_terminator(descriptor, block);
+    if (!exit || exit->operand_count == target.count) {
       continue;
     }
     const loom_error_def_t* error =
         loom_verify_constraint_error_or(constraint, LOOM_ERR_STRUCTURE_008);
     loom_diagnostic_param_t params[] = {
-        loom_param_u32(yield_count),
+        loom_param_u32(exit->operand_count),
         loom_param_u32(target.count),
     };
     loom_verify_emit_structured(
@@ -1846,15 +1807,16 @@ static void loom_verify_relation_yield_match(
                                  &source_definitions)) {
     return;
   }
-  for (uint16_t block_index = 0; block_index < region->block_count;
-       ++block_index) {
-    uint16_t yield_count = 0;
-    const loom_value_id_t* yield_operands = NULL;
-    if (!loom_verify_region_block_yield(state, op, vtable, region_index,
-                                        block_index, &yield_count,
-                                        &yield_operands)) {
+  const loom_region_descriptor_t* descriptor =
+      loom_op_vtable_region_descriptor(vtable, region_index);
+  const loom_block_t* block = NULL;
+  loom_region_for_each_block(region, block) {
+    const loom_op_t* exit = loom_block_normal_terminator(descriptor, block);
+    if (!exit) {
       continue;
     }
+    const uint16_t yield_count = exit->operand_count;
+    const loom_value_id_t* yield_operands = loom_op_const_operands(exit);
     const uint16_t check_count =
         yield_count < target.count ? yield_count : target.count;
     const loom_type_value_remap_t yield_remap = {

@@ -420,8 +420,7 @@ static void loom_inline_initialize_symbol_infos(
     info->symbol = &state->module->symbols.entries[i];
     info->function =
         loom_func_like_cast(state->module, info->symbol->defining_op);
-    info->body_will_be_linear =
-        loom_callable_body_is_linear(state->module, info->function);
+    info->body_will_be_linear = loom_callable_body_is_linear(info->function);
     info->body_has_callable_exit =
         loom_symbol_reference_symbol_has_callable_exit(
             state->options.references, (loom_symbol_id_t)i);
@@ -1253,8 +1252,8 @@ static iree_status_t loom_inline_initialize_profitability(
       state->profitability_symbols[i] = (loom_inline_profitability_symbol_t){
           .expanded_body_cost = UINT32_MAX,
           .first_candidate_by_target = LOOM_INLINE_PLAN_ENTRY_INVALID,
-          .direct_body_is_linear = loom_callable_body_is_linear(
-              state->module, state->symbols[i].function),
+          .direct_body_is_linear =
+              loom_callable_body_is_linear(state->symbols[i].function),
           .direct_body_is_contextual =
               loom_symbol_reference_symbol_is_contextual(
                   state->options.references, (loom_symbol_id_t)i),

@@ -85,23 +85,29 @@ typedef struct loom_verify_type_summary_t {
 
 // State inherited while recursively verifying one region tree.
 typedef struct loom_verify_region_scope_t {
-  // Region currently being verified.
-  const loom_region_t* current;
+  // Enclosing callable body. Configuration regions have their own contracts.
+  const loom_op_t* callable;
 
-  // Nearest callable reachable through regions that admit nonlocal exits.
-  const loom_op_t* exception_callable;
-
-  // Region index retained by the ownership verification analysis.
+  // Region in the ownership analysis, or UINT32_MAX outside all regions.
   uint32_t index;
 
-  // Return terminator of the enclosing callable body.
+  // Declared return kind of the lexical callable.
   loom_op_kind_t return_kind;
 
+  // This region can transfer a return tuple to the callable.
+  uint8_t allows_return : 1;
+
+  // Every region back to the callable admits deliberate raises.
+  uint8_t allows_raise : 1;
+
+  // Template expansion only accepts a direct body return.
+  uint8_t in_template : 1;
+
   // A finally clause may raise but cannot replace the pending return.
-  bool in_finally;
+  uint8_t in_finally : 1;
 
   // True when observable effects must be explicit command effects.
-  bool command_effects_only;
+  uint8_t command_effects_only : 1;
 } loom_verify_region_scope_t;
 
 typedef struct loom_verify_state_t {
@@ -151,15 +157,20 @@ typedef struct loom_verify_state_t {
   // Functions awaiting access-bound checks after structural verification.
   struct loom_verify_argument_access_t* argument_access;
 
-  // Roots of the deferred escape proof. Unannotated programs allocate none.
+  // Shared proof for nothrow promises and owner returns that an enclosing
+  // catch could intercept if cleanup raises.
   struct {
-    // Definitions with explicit promises, in verification order.
+    // Selected definitions, in verification order.
     loom_symbol_id_t* roots;
-    // Number of promised definitions.
+    // Number of selected definitions.
     iree_host_size_t count;
     // Allocated root slots.
     iree_host_size_t capacity;
-  } nothrow;
+    // Solved scopes borrowed by ownership checks, or NULL when unneeded.
+    const struct loom_error_scope_t* scopes;
+    // At least one pending transfer depends on escaping cleanup raises.
+    bool checks_returns;
+  } error_flow;
 
   // Active definitions filtered by the innermost isolation boundary.
   struct {
@@ -240,6 +251,10 @@ static inline iree_host_size_t loom_bitset_word_count(
     iree_host_size_t bit_count) {
   return bit_count > 0 ? (bit_count + 63) / 64 : 0;
 }
+
+// Includes the enclosing definition in the verifier's shared escape proof.
+iree_status_t loom_verify_require_error_flow(loom_verify_state_t* state,
+                                             loom_symbol_id_t symbol);
 
 void loom_verify_record_diagnostic_status(loom_verify_state_t* state,
                                           iree_status_t status);

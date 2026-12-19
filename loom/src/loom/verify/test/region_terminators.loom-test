@@ -35,6 +35,19 @@ test.func @required_branches(%condition: i1) {
 }
 
 // ====
+// Each arm is checked against the same result tuple even if its sibling fails.
+test.func @invalid_branch_results(%choose: i1, %value: i64) {
+  %result = test.branch %choose -> (i32) {
+    // ERROR@+1: STRUCTURE/008 {actual_count="0", expected_count="1"}
+    test.implicit_yield
+  } else {
+    // ERROR@+1: TYPE/009 {yield_type="i64", expected_type="i32"}
+    test.yield %value : i64
+  }
+  test.yield
+}
+
+// ====
 // Loops without carried results can synthesize the zero-operand terminator.
 test.func @implicit_loop(%lower: index, %upper: index, %step: index) {
   test.loop %iteration = %lower to %upper step %step {

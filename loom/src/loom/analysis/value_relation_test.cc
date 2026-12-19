@@ -13,6 +13,7 @@
 #include "iree/testing/status_matchers.h"
 #include "loom/ir/context.h"
 #include "loom/ir/module.h"
+#include "loom/ops/error/ops.h"
 #include "loom/ops/index/ops.h"
 #include "loom/ops/scalar/ops.h"
 #include "loom/ops/scf/ops.h"
@@ -26,6 +27,7 @@ class ValueRelationTest : public ::testing::Test {
     iree_arena_block_pool_initialize(4096, iree_allocator_system(),
                                      &block_pool_);
     loom_context_initialize(iree_allocator_system(), &context_);
+    RegisterDialect(LOOM_DIALECT_ERROR, loom_error_dialect_vtables);
     RegisterDialect(LOOM_DIALECT_INDEX, loom_index_dialect_vtables);
     RegisterDialect(LOOM_DIALECT_SCALAR, loom_scalar_dialect_vtables);
     RegisterDialect(LOOM_DIALECT_SCF, loom_scf_dialect_vtables);
@@ -67,6 +69,24 @@ class ValueRelationTest : public ::testing::Test {
         &builder_, loom_attr_i64(value),
         loom_type_scalar(LOOM_SCALAR_TYPE_INDEX), LOOM_LOCATION_UNKNOWN, &op));
     return loom_index_constant_result(op);
+  }
+
+  loom_value_id_t BuildCause() {
+    loom_op_t* op = nullptr;
+    IREE_CHECK_OK(loom_error_constant_build(&builder_, 0, IREE_STATUS_ABORTED,
+                                            LOOM_STRING_ID_INVALID,
+                                            LOOM_LOCATION_UNKNOWN, &op));
+    return loom_error_constant_result(op);
+  }
+
+  loom_op_t* ThrowIn(loom_region_t* region, loom_value_id_t cause) {
+    auto saved =
+        loom_builder_enter_region(&builder_, region->parent_op, region);
+    loom_op_t* op = nullptr;
+    IREE_CHECK_OK(
+        loom_scf_throw_build(&builder_, cause, LOOM_LOCATION_UNKNOWN, &op));
+    loom_builder_restore(&builder_, saved);
+    return op;
   }
 
   std::vector<loom_value_relation_t> Collect(
@@ -196,6 +216,75 @@ TEST_F(ValueRelationTest, ConditionLoopPreservesDistinctStateEdges) {
   ASSERT_EQ(yield_relations.size(), 1u);
   EXPECT_EQ(yield_relations[0].source_value_id, yielded);
   EXPECT_EQ(yield_relations[0].destination_value_id, before_argument);
+}
+
+TEST_F(ValueRelationTest,
+       RaisingAnErrorAndYieldingItHaveDifferentDestinations) {
+  const auto cause = BuildCause();
+  const loom_type_t type = loom_type_error();
+  loom_op_t* scope = nullptr;
+  IREE_ASSERT_OK(
+      loom_scf_try_build(&builder_, LOOM_SCF_TRY_BUILD_FLAG_HAS_HANDLER, &type,
+                         1, nullptr, 0, LOOM_LOCATION_UNKNOWN, &scope));
+  EXPECT_TRUE(Collect(ThrowIn(loom_scf_try_body(scope), cause)).empty());
+
+  auto* handler = loom_scf_try_handler(scope);
+  auto saved = loom_builder_enter_region(&builder_, scope, handler);
+  const auto caught = loom_region_entry_arg_id(handler, 0);
+  loom_op_t* yield = nullptr;
+  IREE_ASSERT_OK(loom_scf_yield_build(&builder_, &caught, 1,
+                                      LOOM_LOCATION_UNKNOWN, &yield));
+  loom_builder_restore(&builder_, saved);
+  auto edges = Collect(yield);
+  ASSERT_EQ(edges.size(), 1u);
+  EXPECT_EQ(edges[0].kind, LOOM_VALUE_RELATION_REGION_RESULT);
+  EXPECT_EQ(edges[0].source_value_id, caught);
+  EXPECT_EQ(edges[0].destination_value_id,
+            loom_scf_try_results(scope).values[0]);
+}
+
+TEST_F(ValueRelationTest, MatchingBranchArityAndTypeDoNotImplyForwarding) {
+  const auto cause = BuildCause();
+  const auto flag = BuildConstant(loom_type_scalar(LOOM_SCALAR_TYPE_I1), 1);
+  const loom_type_t type = loom_type_error();
+  loom_op_t* branch = nullptr;
+  IREE_ASSERT_OK(
+      loom_scf_if_build(&builder_, LOOM_SCF_IF_BUILD_FLAG_HAS_ELSE_REGION, flag,
+                        &type, 1, nullptr, 0, LOOM_LOCATION_UNKNOWN, &branch));
+  EXPECT_TRUE(Collect(ThrowIn(loom_scf_if_then_region(branch), cause)).empty());
+  auto saved = loom_builder_enter_region(&builder_, branch,
+                                         loom_scf_if_else_region(branch));
+  loom_op_t* yield = nullptr;
+  IREE_ASSERT_OK(loom_scf_yield_build(&builder_, &cause, 1,
+                                      LOOM_LOCATION_UNKNOWN, &yield));
+  loom_builder_restore(&builder_, saved);
+  auto edges = Collect(yield);
+  ASSERT_EQ(edges.size(), 1u);
+  EXPECT_EQ(edges[0].source_value_id, cause);
+  EXPECT_EQ(edges[0].destination_value_id,
+            loom_scf_if_results(branch).values[0]);
+}
+
+TEST_F(ValueRelationTest, ThrowingLoopTerminatorsHaveNoCompletionOrFeedback) {
+  const auto initial = BuildCause();
+  const loom_type_t type = loom_type_error();
+  const auto zero = BuildIndexConstant(0);
+  const auto one = BuildIndexConstant(1);
+  loom_op_t* counted = nullptr;
+  IREE_ASSERT_OK(loom_scf_for_build(&builder_, 0, zero, one, one, &initial, 1,
+                                    nullptr, nullptr, 0, LOOM_VALUE_ID_INVALID,
+                                    LOOM_VALUE_ID_INVALID, 0, 0,
+                                    LOOM_LOCATION_UNKNOWN, &counted));
+  EXPECT_TRUE(Collect(ThrowIn(loom_scf_for_body(counted), initial)).empty());
+  EXPECT_EQ(Collect(counted).size(), 2u);
+
+  loom_op_t* loop = nullptr;
+  IREE_ASSERT_OK(loom_scf_while_build(&builder_, &initial, 1, nullptr, &type, 1,
+                                      nullptr, 0, LOOM_LOCATION_UNKNOWN,
+                                      &loop));
+  EXPECT_TRUE(Collect(ThrowIn(loom_scf_while_before(loop), initial)).empty());
+  EXPECT_TRUE(Collect(ThrowIn(loom_scf_while_after(loop), initial)).empty());
+  EXPECT_EQ(Collect(loop).size(), 1u);
 }
 
 TEST_F(ValueRelationTest, LookupPayloadsMapByResultColumn) {

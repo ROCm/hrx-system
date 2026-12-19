@@ -655,25 +655,6 @@ static iree_status_t loom_scf_region_branch_build_empty_clone(
   return loom_builder_finalize_op(&rewriter->builder, *out_new_branch);
 }
 
-static iree_status_t loom_scf_region_branch_build_operand_yield(
-    loom_rewriter_t* rewriter, loom_region_branch_t branch,
-    uint8_t region_index, const loom_value_id_t* values, uint16_t count,
-    loom_location_id_t location, loom_op_t** out_yield) {
-  loom_region_t* region =
-      loom_region_branch_region(rewriter->module, branch, region_index);
-  if (!region) {
-    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                            "region branch operand yield has no region");
-  }
-  loom_builder_ip_t saved_ip =
-      loom_builder_enter_region(&rewriter->builder, branch.op, region);
-  iree_status_t status = loom_region_branch_build_region_terminator(
-      &rewriter->builder, rewriter->module, branch, region_index, values, count,
-      location, out_yield);
-  loom_builder_restore(&rewriter->builder, saved_ip);
-  return status;
-}
-
 static iree_status_t loom_scf_region_branch_clone_tail_after_branch(
     loom_rewriter_t* rewriter, const loom_op_t* branch_op,
     const loom_op_t* tail_op, loom_op_t* new_branch, loom_type_t result_type,
@@ -725,8 +706,8 @@ static iree_status_t loom_scf_region_branch_factor_common_tail(
   if (op->result_count != 1 || op->tied_result_count != 0) {
     return iree_ok_status();
   }
-  loom_region_branch_t branch = loom_region_branch_cast(rewriter->module, op);
-  if (!loom_region_branch_isa(branch) || op->region_count == 0) {
+  const loom_op_vtable_t* vtable = loom_op_vtable(rewriter->module, op);
+  if (!vtable->region_branch || op->region_count == 0) {
     return iree_ok_status();
   }
 
@@ -735,19 +716,13 @@ static iree_status_t loom_scf_region_branch_factor_common_tail(
       rewriter->arena, op->region_count, sizeof(*tail_ops), (void**)&tail_ops));
 
   for (uint8_t i = 0; i < op->region_count; ++i) {
-    loom_region_t* region =
-        loom_region_branch_region(rewriter->module, branch, i);
-    if (!region || region->block_count != 1) {
-      return iree_ok_status();
-    }
-    loom_block_t* block = loom_region_entry_block(region);
-    loom_op_t* terminator =
-        loom_region_branch_region_terminator(rewriter->module, branch, i);
-    if (!block || !terminator || terminator->operand_count != 1) {
+    loom_op_t* terminator = loom_op_region_result_yield(vtable, op, i);
+    if (!terminator) {
       return iree_ok_status();
     }
     tail_ops[i] = loom_scf_region_branch_tail_op_from_yielded_value(
-        rewriter->module, block, terminator, loom_op_operands(terminator)[0]);
+        rewriter->module, terminator->parent_block, terminator,
+        loom_op_const_operands(terminator)[0]);
     if (!tail_ops[i]) {
       return iree_ok_status();
     }
@@ -780,17 +755,15 @@ static iree_status_t loom_scf_region_branch_factor_common_tail(
   IREE_RETURN_IF_ERROR(loom_scf_region_branch_build_empty_clone(
       rewriter, op, operand_types, reference_tail->operand_count,
       &new_branch_op));
-  loom_region_branch_t new_branch =
-      loom_region_branch_cast(rewriter->module, new_branch_op);
-
   for (uint8_t i = 0; i < op->region_count; ++i) {
+    const loom_builder_ip_t saved = loom_builder_enter_region(
+        &rewriter->builder, new_branch_op, loom_op_regions(new_branch_op)[i]);
     loom_op_t* new_terminator = NULL;
-    IREE_RETURN_IF_ERROR(loom_scf_region_branch_build_operand_yield(
-        rewriter, new_branch, i, loom_op_const_operands(tail_ops[i]),
-        reference_tail->operand_count, op->location, &new_terminator));
-    if (!new_terminator) {
-      return iree_ok_status();
-    }
+    iree_status_t status = loom_region_build_result_yield(
+        &rewriter->builder, loom_op_const_operands(tail_ops[i]),
+        reference_tail->operand_count, op->location, &new_terminator);
+    loom_builder_restore(&rewriter->builder, saved);
+    IREE_RETURN_IF_ERROR(status);
     IREE_RETURN_IF_ERROR(loom_rewriter_move_block_prefix_before(
         rewriter, tail_ops[i], new_terminator));
   }

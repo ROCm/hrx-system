@@ -485,6 +485,19 @@ TEST_F(VerifyTest, RegionOwnerMustMatchContainingOperation) {
   ExpectU32Param(*entry, 1, 0);
 }
 
+TEST_F(VerifyTest, RegionSlotMustMatchContainingOperation) {
+  EnterTestFunc(nullptr, 0, nullptr);
+  TerminateFunc();
+  loom_op_t* function_op = loom_module_block(module_)->first_op;
+  loom_test_func_body(function_op)->parent_index = 1;
+
+  DiagnosticCapture capture;
+  EXPECT_EQ(VerifyStructured(&capture).error_count, 1u);
+  EXPECT_NE(FindDiagnostic(capture, loom_error_def_lookup(
+                                        LOOM_ERROR_DOMAIN_STRUCTURE, 67)),
+            nullptr);
+}
+
 TEST_F(VerifyTest, ScopedEnumsRequireExplicitAttributeDescriptors) {
   loom_type_t i32_type = loom_type_scalar(LOOM_SCALAR_TYPE_I32);
   EnterTestFunc(nullptr, 0, nullptr);
@@ -1102,6 +1115,44 @@ TEST_F(VerifyTest, UndefinedOperandDetected) {
       structured, loom_error_def_lookup(LOOM_ERROR_DOMAIN_DOMINANCE, 1));
   ASSERT_NE(entry, nullptr) << "Expected DOMINANCE/001 undefined-value error";
   ExpectFieldRefParam(*entry, 0, LOOM_DIAGNOSTIC_FIELD_OPERAND, 0);
+}
+
+// The text parser also rejects these forward references. A builder or
+// bytecode reader already has the result IDs when it enters the regions.
+TEST_F(VerifyTest, NestedProducersCannotUseTheirOwnResult) {
+  const loom_type_t types[] = {loom_type_scalar(LOOM_SCALAR_TYPE_I1),
+                               loom_type_scalar(LOOM_SCALAR_TYPE_INDEX)};
+  loom_value_id_t args[2];
+  EnterTestFunc(types, 2, args);
+  auto yield = [&](loom_region_t* region, loom_value_id_t value) {
+    auto saved =
+        loom_builder_enter_region(&builder_, region->parent_op, region);
+    loom_op_t* op = nullptr;
+    IREE_ASSERT_OK(loom_test_yield_build(&builder_, &value, 1,
+                                         LOOM_LOCATION_UNKNOWN, &op));
+    loom_builder_restore(&builder_, saved);
+  };
+  loom_op_t* branch = nullptr;
+  IREE_ASSERT_OK(loom_test_branch_build(&builder_, args[0], &types[1], 1,
+                                        nullptr, 0, LOOM_LOCATION_UNKNOWN,
+                                        &branch));
+  yield(loom_test_branch_then_region(branch), loom_op_results(branch)[0]);
+  yield(loom_test_branch_else_region(branch), args[1]);
+  loom_op_t* loop = nullptr;
+  IREE_ASSERT_OK(loom_test_loop_build(&builder_, args[1], args[1], args[1],
+                                      &args[1], 1, &types[1], nullptr, 0,
+                                      LOOM_LOCATION_UNKNOWN, &loop));
+  yield(loom_test_loop_body(loop), loom_op_results(loop)[0]);
+  TerminateFunc();
+  DiagnosticCapture capture;
+  EXPECT_EQ(VerifyStructured(&capture).error_count, 2u);
+  ASSERT_EQ(capture.diagnostics.size(), 2u);
+  for (const auto& diagnostic : capture.diagnostics) {
+    ExpectError(diagnostic,
+                loom_error_def_lookup(LOOM_ERROR_DOMAIN_DOMINANCE, 1),
+                LOOM_EMITTER_VERIFIER);
+    ExpectFieldRefParam(diagnostic, 0, LOOM_DIAGNOSTIC_FIELD_OPERAND, 0);
+  }
 }
 
 //===----------------------------------------------------------------------===//

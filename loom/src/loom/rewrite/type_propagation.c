@@ -82,6 +82,9 @@ struct loom_type_propagator_t {
   // Region-local domain mapping module value IDs to compact ordinals.
   loom_local_value_domain_t value_domain;
 
+  // Callable whose signature governs all direct and nested returns.
+  loom_func_like_t function;
+
   // Logical owner of the root, including its prospective owner while detached.
   loom_op_t* root_parent_op;
 
@@ -330,26 +333,27 @@ static loom_op_t* loom_type_propagator_block_arg_owner(
 }
 
 iree_status_t loom_type_propagator_prepare_region(
-    loom_type_propagator_t* propagator, loom_region_t* region,
-    loom_op_t* parent_op) {
+    loom_type_propagator_t* propagator, loom_func_like_t function,
+    loom_region_t* region, loom_op_t* parent_op) {
   loom_local_value_domain_release(&propagator->value_domain);
+  propagator->function = (loom_func_like_t){0};
   propagator->root_parent_op = NULL;
   if (!region) {
     return iree_ok_status();
   }
   IREE_ASSERT(loom_region_parent_op(region) == NULL ||
               loom_region_parent_op(region) == parent_op);
-  propagator->root_parent_op =
-      loom_region_parent_op(region) ? loom_region_parent_op(region) : parent_op;
   iree_status_t status = loom_local_value_domain_acquire_for_region_tree(
       propagator->module, region, propagator->arena, &propagator->value_domain);
   if (iree_status_is_ok(status)) {
     status = loom_type_propagator_ensure_ordinal_capacity(
         propagator, propagator->value_domain.value_count);
   }
-  if (!iree_status_is_ok(status)) {
+  if (iree_status_is_ok(status)) {
+    propagator->function = function;
+    propagator->root_parent_op = parent_op;
+  } else {
     loom_local_value_domain_release(&propagator->value_domain);
-    propagator->root_parent_op = NULL;
   }
   return status;
 }
@@ -357,7 +361,7 @@ iree_status_t loom_type_propagator_prepare_region(
 iree_status_t loom_type_propagator_prepare_function(
     loom_type_propagator_t* propagator, loom_func_like_t function) {
   return loom_type_propagator_prepare_region(
-      propagator, loom_func_like_body(function), function.op);
+      propagator, function, loom_func_like_body(function), function.op);
 }
 
 loom_local_value_domain_t* loom_type_propagator_value_domain(
@@ -927,45 +931,6 @@ static bool loom_type_propagator_op_is_terminator(
   return vtable && iree_any_bit_set(vtable->traits, LOOM_TRAIT_TERMINATOR);
 }
 
-static bool loom_type_propagator_region_yield_operands(
-    const loom_type_propagator_t* propagator, loom_op_t* op,
-    const loom_op_vtable_t* vtable, loom_field_ref_t field_ref,
-    loom_type_value_span_t* out_span) {
-  *out_span = (loom_type_value_span_t){0};
-  if (LOOM_FIELD_REF_CATEGORY(field_ref) != LOOM_FIELD_REGION) {
-    return false;
-  }
-  uint8_t region_index = LOOM_FIELD_REF_INDEX(field_ref);
-  if (region_index >= op->region_count) {
-    return false;
-  }
-  const loom_region_descriptor_t* descriptor =
-      loom_op_vtable_region_descriptor(vtable, region_index);
-  if (!descriptor) {
-    return false;
-  }
-  loom_region_t* region = loom_op_regions(op)[region_index];
-  if (!region || region->block_count == 0) {
-    return false;
-  }
-  const loom_block_t* entry = loom_region_const_entry_block(region);
-  if (entry->op_count == 0) {
-    return false;
-  }
-
-  const loom_op_t* terminator = loom_block_const_last_op(entry);
-  if (!loom_type_propagator_op_is_terminator(propagator, terminator)) {
-    return false;
-  }
-  if (!loom_region_descriptor_matches_terminator(descriptor,
-                                                 terminator->kind)) {
-    return false;
-  }
-  out_span->values = loom_op_const_operands(terminator);
-  out_span->count = terminator->operand_count;
-  return true;
-}
-
 static iree_status_t loom_type_propagator_join_value_span(
     loom_type_propagator_t* propagator, loom_type_value_span_t span,
     loom_constraint_property_t property) {
@@ -1130,21 +1095,25 @@ static iree_status_t loom_type_propagator_relation_yield_match(
   if (constraint->property == LOOM_PROPERTY_TYPE) {
     return iree_ok_status();
   }
-  loom_type_value_span_t yield_operands = {0};
-  loom_type_value_span_t results = {0};
-  if (!loom_type_propagator_region_yield_operands(
-          propagator, op, vtable, constraint->args[0], &yield_operands)) {
+  const uint8_t region_index = LOOM_FIELD_REF_INDEX(constraint->args[0]);
+  if (region_index >= op->region_count) {
     return iree_ok_status();
   }
+  const loom_op_t* yield = loom_region_normal_terminator(
+      loom_op_vtable_region_descriptor(vtable, region_index),
+      loom_op_regions(op)[region_index]);
+  if (!yield) {
+    return iree_ok_status();
+  }
+  loom_type_value_span_t results = {0};
   if (!loom_type_propagator_resolve_value_field(op, vtable, constraint->args[1],
                                                 &results)) {
     return iree_ok_status();
   }
-  uint16_t count = yield_operands.count < results.count ? yield_operands.count
-                                                        : results.count;
+  const uint16_t count = iree_min(yield->operand_count, results.count);
   for (uint16_t i = 0; i < count; ++i) {
     IREE_RETURN_IF_ERROR(loom_type_propagator_join_pair(
-        propagator, yield_operands.values[i], results.values[i],
+        propagator, loom_op_const_operands(yield)[i], results.values[i],
         constraint->property));
     if (propagator->conflict) {
       return iree_ok_status();
@@ -1282,9 +1251,7 @@ static iree_status_t loom_type_propagator_forward_source_tuple(
 static iree_status_t loom_type_propagator_process_region_forwarding(
     loom_type_propagator_t* propagator, const loom_rewriter_t* rewriter,
     loom_op_t* op) {
-  const loom_region_branch_t branch =
-      loom_region_branch_cast(propagator->module, op);
-
+  const loom_op_vtable_t* vtable = loom_op_vtable(propagator->module, op);
   const loom_value_id_t* results = loom_op_const_results(op);
   IREE_RETURN_IF_ERROR(loom_type_propagator_seed_value_span_facts(
       propagator, rewriter, results, op->result_count));
@@ -1292,93 +1259,58 @@ static iree_status_t loom_type_propagator_process_region_forwarding(
     return iree_ok_status();
   }
 
-  const loom_loop_like_t loop = loom_loop_like_cast(propagator->module, op);
-  if (loom_loop_like_has_counted_range(loop)) {
-    loom_block_t* body = loom_region_entry_block(loom_loop_like_body(loop));
-    const loom_value_id_t* arguments = body->arg_ids + 1;
+  if (vtable->loop_like) {
+    const loom_loop_like_t loop = {.op = op, .vtable = vtable->loop_like};
+    loom_region_t* body = loom_loop_like_body(loop);
+    loom_region_t* condition = loom_loop_like_condition_region(loop);
+    const loom_value_slice_t initial = loom_loop_like_iter_args(loop);
+    const loom_value_id_t* arguments = loom_region_entry_block(body)->arg_ids;
+    if (loop.vtable->iv_block_arg_index != LOOM_BLOCK_ARG_INDEX_NONE) {
+      arguments += loop.vtable->iv_block_arg_index + 1;
+    }
+
+    // A counted loop has one tuple. A condition loop has an independent
+    // header tuple. Even when a terminator raises, the entries still have
+    // to obey their declared schemes.
+    const loom_value_id_t* header = results;
+    if (condition) {
+      header = loom_region_entry_block(condition)->arg_ids;
+      IREE_RETURN_IF_ERROR(loom_type_propagator_seed_value_span_facts(
+          propagator, rewriter, header, initial.count));
+    }
     IREE_RETURN_IF_ERROR(loom_type_propagator_seed_value_span_facts(
         propagator, rewriter, arguments, op->result_count));
     if (propagator->conflict) {
       return iree_ok_status();
     }
-    // Initial, recurring and final values are different instantiations of
-    // one tuple. Refining just an initial extent to a constant would break
-    // the entry edge when that extent changes on subsequent iterations.
-    const loom_value_slice_t initial = loom_loop_like_iter_args(loop);
-    const loom_op_t* yield = loom_block_const_last_op(body);
-    const loom_value_id_t* sources[] = {initial.values, arguments,
-                                        loom_op_const_operands(yield)};
-    for (iree_host_size_t i = 0;
-         i < IREE_ARRAYSIZE(sources) && !propagator->conflict; ++i) {
+
+    IREE_RETURN_IF_ERROR(loom_type_propagator_forward_source_tuple(
+        propagator, header, initial.values, initial.count));
+    const loom_loop_like_exits_t exits = loom_loop_like_exits(vtable, op);
+    if (exits.yield && !propagator->conflict) {
       IREE_RETURN_IF_ERROR(loom_type_propagator_forward_source_tuple(
-          propagator, results, sources[i], op->result_count));
+          propagator, header, loom_op_const_operands(exits.yield),
+          initial.count));
     }
-    return iree_ok_status();
-  }
-
-  if (loom_loop_like_isa(loop)) {
-    loom_region_t* condition_region = loom_loop_like_condition_region(loop);
-    loom_region_t* body_region = loom_loop_like_body(loop);
-    IREE_ASSERT(condition_region);
-    IREE_ASSERT(body_region);
-    loom_block_t* condition_entry = loom_region_entry_block(condition_region);
-    loom_block_t* body_entry = loom_region_entry_block(body_region);
-    const loom_value_slice_t initial = loom_loop_like_iter_args(loop);
-    const loom_op_t* condition = loom_block_const_last_op(condition_entry);
-    const loom_op_t* yield = loom_block_const_last_op(body_entry);
-
-    IREE_ASSERT(condition);
-    IREE_ASSERT(yield);
-    IREE_ASSERT_EQ(initial.count, condition_entry->arg_count);
-    IREE_ASSERT_EQ(yield->operand_count, condition_entry->arg_count);
-    IREE_ASSERT_GT(condition->operand_count, 0);
-    IREE_ASSERT_EQ((uint16_t)(condition->operand_count - 1), op->result_count);
-    IREE_ASSERT_EQ(body_entry->arg_count, op->result_count);
-
-    // Condition-controlled loops have independent header and result tuples.
-    // Close both cycles in one transaction so an attachment or dependent type
-    // reference cannot refine on only one edge of either cycle.
-    IREE_RETURN_IF_ERROR(loom_type_propagator_seed_value_span_facts(
-        propagator, rewriter, condition_entry->arg_ids,
-        condition_entry->arg_count));
-    if (propagator->conflict) {
-      return iree_ok_status();
-    }
-    IREE_RETURN_IF_ERROR(loom_type_propagator_seed_value_span_facts(
-        propagator, rewriter, body_entry->arg_ids, body_entry->arg_count));
-    if (propagator->conflict) {
-      return iree_ok_status();
-    }
-
-    const loom_value_id_t* header_sources[] = {
-        initial.values,
-        loom_op_const_operands(yield),
-    };
-    for (iree_host_size_t i = 0;
-         i < IREE_ARRAYSIZE(header_sources) && !propagator->conflict; ++i) {
+    if (exits.condition && !propagator->conflict) {
       IREE_RETURN_IF_ERROR(loom_type_propagator_forward_source_tuple(
-          propagator, condition_entry->arg_ids, header_sources[i],
-          condition_entry->arg_count));
+          propagator, results, loom_op_const_operands(exits.condition) + 1,
+          op->result_count));
     }
-
-    const loom_value_id_t* result_sources[] = {
-        loom_op_const_operands(condition) + 1,
-        body_entry->arg_ids,
-    };
-    for (iree_host_size_t i = 0;
-         i < IREE_ARRAYSIZE(result_sources) && !propagator->conflict; ++i) {
+    if (!propagator->conflict) {
       IREE_RETURN_IF_ERROR(loom_type_propagator_forward_source_tuple(
-          propagator, results, result_sources[i], op->result_count));
+          propagator, results, arguments, op->result_count));
     }
     return iree_ok_status();
   }
 
   for (uint8_t region_index = 0; region_index < op->region_count;
        ++region_index) {
-    const loom_op_t* terminator = loom_region_branch_region_terminator(
-        propagator->module, branch, region_index);
-    IREE_ASSERT(terminator);
-    IREE_ASSERT_EQ(terminator->operand_count, op->result_count);
+    const loom_op_t* terminator =
+        loom_op_region_result_yield(vtable, op, region_index);
+    if (!terminator) {
+      continue;
+    }
     const loom_value_id_t* sources = loom_op_const_operands(terminator);
     IREE_RETURN_IF_ERROR(loom_type_propagator_forward_source_tuple(
         propagator, results, sources, op->result_count));
@@ -1432,10 +1364,11 @@ static iree_status_t loom_type_propagator_process_cfg_forwarding(
 
 static iree_status_t loom_type_propagator_schedule_region_forwarding(
     loom_type_propagator_t* propagator, loom_op_t* op) {
-  const loom_region_branch_t branch =
-      loom_region_branch_cast(propagator->module, op);
-  const loom_loop_like_t loop = loom_loop_like_cast(propagator->module, op);
-  if (!loom_region_branch_isa(branch) && !loom_loop_like_isa(loop)) {
+  if (!op->region_count) {
+    return iree_ok_status();
+  }
+  const loom_op_vtable_t* vtable = loom_op_vtable(propagator->module, op);
+  if (!loom_op_vtable_has_nested_results(vtable)) {
     return iree_ok_status();
   }
   if (op->result_count > 0) {
@@ -1443,6 +1376,7 @@ static iree_status_t loom_type_propagator_schedule_region_forwarding(
         propagator, loom_op_const_results(op)[0]);
   }
 
+  const loom_loop_like_t loop = {.op = op, .vtable = vtable->loop_like};
   loom_region_t* condition_region = loom_loop_like_condition_region(loop);
   if (!condition_region) {
     return iree_ok_status();
@@ -1557,10 +1491,8 @@ static iree_status_t loom_type_propagator_process_use_constraints(
   const bool is_region_forwarding =
       vtable && iree_any_bit_set(vtable->traits, LOOM_TRAIT_TERMINATOR) &&
       op->parent_op &&
-      (loom_region_branch_isa(
-           loom_region_branch_cast(propagator->module, op->parent_op)) ||
-       loom_loop_like_isa(
-           loom_loop_like_cast(propagator->module, op->parent_op)));
+      loom_op_vtable_has_nested_results(
+          loom_op_vtable(propagator->module, op->parent_op));
   if ((is_cfg_forwarding || is_region_forwarding) && !has_type_constraints &&
       !has_type_transfer && op->region_count == 0) {
     return loom_type_propagator_schedule_forwarding(propagator, op);
@@ -1572,8 +1504,7 @@ static iree_status_t loom_type_propagator_process_use_constraints(
 static iree_status_t loom_type_propagator_process_def_constraints(
     loom_type_propagator_t* propagator, const loom_rewriter_t* rewriter,
     loom_op_t* def_op, const loom_op_vtable_t* vtable) {
-  const loom_loop_like_t loop = loom_loop_like_cast(propagator->module, def_op);
-  return (vtable && vtable->region_branch) || loom_loop_like_isa(loop)
+  return def_op->region_count && loom_op_vtable_has_nested_results(vtable)
              ? loom_type_propagator_schedule_region_forwarding(propagator,
                                                                def_op)
              : loom_type_propagator_process_op_constraints(propagator, rewriter,
@@ -1635,32 +1566,36 @@ static iree_status_t loom_type_propagator_process_value_adjacency(
   const loom_use_t* uses = loom_value_uses(value);
   for (uint32_t i = 0; i < value->use_count; ++i) {
     loom_op_t* user = loom_use_user_op(uses[i]);
-    const loom_op_vtable_t* user_vtable =
-        loom_op_vtable(propagator->module, user);
     if (iree_any_bit_set(user->traits, LOOM_TRAIT_CALLABLE_BOUNDARY) &&
         loom_type_propagator_boundary_is_fixed(propagator, user)) {
       propagator->conflict = true;
       return iree_ok_status();
     }
-    if (user->parent_op && user_vtable &&
-        iree_any_bit_set(user_vtable->traits, LOOM_TRAIT_TERMINATOR)) {
-      const loom_op_vtable_t* parent_vtable =
-          loom_op_vtable(propagator->module, user->parent_op);
-      const loom_region_descriptor_t* body_descriptor =
-          parent_vtable->func_like
-              ? loom_op_vtable_region_descriptor(
-                    parent_vtable, parent_vtable->func_like->body_region_index)
-              : NULL;
-      if (body_descriptor &&
-          loom_region_descriptor_matches_terminator(body_descriptor,
-                                                    user->kind) &&
-          loom_type_propagator_boundary_is_fixed(propagator, user->parent_op)) {
+    const loom_func_like_t function = propagator->function;
+    if (function.op &&
+        loom_func_like_op_is_return(propagator->module, function, user)) {
+      // A local observation can narrow just one of several returns. Only
+      // the boundary solve can specialize the signature after joining them.
+      // Match this candidate under the same substitution as verification.
+      const loom_value_id_t* signature = loom_op_const_results(function.op);
+      const loom_type_value_remap_t remap = {
+          .source_values = signature,
+          .target_values = loom_op_const_operands(user),
+          .count = function.op->result_count,
+          .flags = LOOM_TYPE_VALUE_REMAP_FLAG_SOURCE_DEFINITION_SLICE,
+      };
+      const uint16_t index = loom_use_operand_index(uses[i]);
+      if (!loom_type_equal_after_value_remap(
+              propagator->module,
+              loom_module_value_type(propagator->module, signature[index]),
+              loom_type_propagator_value_type(propagator, value_id), &remap)) {
         propagator->conflict = true;
         return iree_ok_status();
       }
+      continue;
     }
     IREE_RETURN_IF_ERROR(loom_type_propagator_process_use_constraints(
-        propagator, rewriter, user, user_vtable));
+        propagator, rewriter, user, loom_op_vtable(propagator->module, user)));
     if (propagator->conflict) {
       return iree_ok_status();
     }

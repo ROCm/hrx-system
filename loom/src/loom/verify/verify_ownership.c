@@ -455,13 +455,9 @@ iree_status_t loom_verify_callable_ownership(loom_verify_state_t* state,
     value_count = arguments.count;
     operand_offset = loom_call_like_operand_offset(call);
   } else if (iree_any_bit_set(op->traits, LOOM_TRAIT_TERMINATOR) &&
-             ((state->region_scope.exception_callable &&
+             ((state->region_scope.allows_return &&
                op->kind == state->region_scope.return_kind) ||
-              (loom_scf_yield_isa(op) && loom_scf_try_isa(op->parent_op)) ||
-              loom_func_like_op_is_body_exit(
-                  state->module,
-                  loom_func_like_const_cast(state->module, op->parent_op),
-                  op))) {
+              (loom_scf_yield_isa(op) && loom_scf_try_isa(op->parent_op)))) {
     values = loom_op_const_operands(op);
     value_count = op->operand_count;
   }

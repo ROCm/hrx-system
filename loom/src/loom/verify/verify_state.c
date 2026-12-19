@@ -19,6 +19,19 @@ static bool loom_verify_value_id_less(const loom_value_id_t* lhs,
 LOOM_DEFINE_ADAPTIVE_SORT(loom_verify_value_id_sort, loom_value_id_t,
                           loom_verify_value_id_less)
 
+iree_status_t loom_verify_require_error_flow(loom_verify_state_t* state,
+                                             loom_symbol_id_t symbol) {
+  const iree_host_size_t count = state->error_flow.count;
+  if (count && state->error_flow.roots[count - 1] == symbol) {
+    return iree_ok_status();
+  }
+  IREE_RETURN_IF_ERROR(iree_arena_grow_array(
+      &state->arena, count, count + 1, sizeof(*state->error_flow.roots),
+      &state->error_flow.capacity, (void**)&state->error_flow.roots));
+  state->error_flow.roots[state->error_flow.count++] = symbol;
+  return iree_ok_status();
+}
+
 void loom_verify_record_diagnostic_status(loom_verify_state_t* state,
                                           iree_status_t status) {
   if (iree_status_is_ok(status)) {

@@ -717,30 +717,18 @@ static bool loom_scf_counted_while_project_facts(
 }
 
 IREE_ATTRIBUTE_NOINLINE static bool loom_scf_match_counted_while(
-    loom_op_t* op, loom_rewriter_t* rewriter,
+    loom_op_t* op, const loom_op_t* condition, loom_rewriter_t* rewriter,
     const loom_value_fact_induction_t* induction,
     loom_scf_counted_while_plan_t* out_plan) {
   if (induction->update != LOOM_VALUE_FACT_INDUCTION_UPDATE_ADDITIVE) {
     return false;
   }
-  loom_region_t* before = loom_scf_while_before(op);
-  loom_region_t* after = loom_scf_while_after(op);
-  loom_block_t* before_block = loom_region_entry_block(before);
-  loom_block_t* after_block = loom_region_entry_block(after);
-  loom_op_t* condition = before_block->last_op;
-  loom_op_t* yield = after_block->last_op;
-  const loom_value_slice_t initial = loom_scf_while_iter_args(op);
-  if (!condition || !loom_scf_condition_isa(condition) || !yield ||
-      !loom_scf_yield_isa(yield) || initial.count != op->result_count ||
-      before_block->arg_count != initial.count ||
-      after_block->arg_count != op->result_count ||
-      condition->operand_count != op->result_count + 1 ||
-      yield->operand_count != initial.count) {
-    return false;
-  }
-
+  // A retained induction names a header argument and proves both edges
+  // exist. Conversion to a for additionally requires an identity mapping
+  // between its header, body, and result columns.
+  const loom_block_t* before_block = condition->parent_block;
   const loom_value_slice_t forwarded = loom_scf_condition_forwarded(condition);
-  if (forwarded.count != op->result_count) {
+  if (forwarded.count != before_block->arg_count) {
     return false;
   }
   for (uint16_t i = 0; i < forwarded.count; ++i) {
@@ -749,15 +737,9 @@ IREE_ATTRIBUTE_NOINLINE static bool loom_scf_match_counted_while(
     }
   }
 
-  const loom_value_t* induction_value =
-      loom_module_value(rewriter->module, induction->value);
-  if (!loom_value_is_block_arg(induction_value) ||
-      loom_value_def_block(induction_value) != before_block) {
-    return false;
-  }
-  const uint16_t induction_index = loom_value_def_index(induction_value);
-  if (induction_index >= op->result_count ||
-      loom_module_value_has_uses(rewriter->module,
+  const uint16_t induction_index = loom_value_def_index(
+      loom_module_value(rewriter->module, induction->value));
+  if (loom_module_value_has_uses(rewriter->module,
                                  loom_op_results(op)[induction_index])) {
     return false;
   }
@@ -1096,7 +1078,8 @@ iree_status_t loom_scf_while_canonicalize(loom_op_t* op,
       return iree_ok_status();
     }
     loom_scf_counted_while_plan_t plan;
-    if (!loom_scf_match_counted_while(op, rewriter, induction, &plan)) {
+    if (!loom_scf_match_counted_while(op, condition, rewriter, induction,
+                                      &plan)) {
       return iree_ok_status();
     }
     return loom_scf_rewrite_counted_while_as_for(op, &plan, rewriter);

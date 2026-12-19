@@ -333,9 +333,9 @@ static iree_status_t loom_branch_fusion_build_region_terminators(
         loom_region_branch_region(context->module, fused_branch, i);
     loom_builder_ip_t region_ip =
         loom_builder_enter_region(builder, fused_if, fused_region);
-    status = loom_region_branch_build_region_terminator(
-        builder, context->module, fused_branch, i, placeholder_values,
-        result_count, fused_if->location, &out_terminators[i]);
+    status = loom_region_build_result_yield(builder, placeholder_values,
+                                            result_count, fused_if->location,
+                                            &out_terminators[i]);
     loom_builder_restore(builder, region_ip);
   }
   return status;

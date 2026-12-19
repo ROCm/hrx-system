@@ -722,7 +722,7 @@ low_func_exit = Op(
         "is true and terminates with the enclosing callable's low.return "
         "result contract."
     ),
-    operands=[Operand("condition", REGISTER, doc="Register predicate controlling the exit.")],
+    operands=[Operand("condition", REGISTER, doc="Register predicate controlling the exit.", role=OperandRole.CONTROL_CONDITION)],
     regions=[
         RegionDef(
             "body",
@@ -734,7 +734,6 @@ low_func_exit = Op(
     ],
     # Preserve the exit's execution independently of its region's effects.
     traits=[OBSERVABLE_EFFECT],
-    verify="loom_low_func_exit_verify",
     format=[
         Ref("condition"),
         COLON,
@@ -1050,10 +1049,6 @@ low_scf_if = Op(
     constraints=[
         BlockArgsSatisfy("then_region", REGISTER),
         BlockArgsSatisfy("else_region", REGISTER),
-        YieldCountMatches("then_region", "results"),
-        YieldTypesMatch("then_region", "results"),
-        YieldCountMatches("else_region", "results"),
-        YieldTypesMatch("else_region", "results"),
     ],
     traits=[ImplicitTerminator("low.scf.yield")],
     format=[

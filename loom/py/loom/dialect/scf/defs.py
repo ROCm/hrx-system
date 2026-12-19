@@ -601,7 +601,6 @@ scf_if = Op(
     "scf.if",
     group=scf_ops,
     doc="Conditional execution with optional else region for resultless conditionals.",
-    verify="loom_scf_if_verify",
     canonicalize="loom_scf_if_canonicalize",
     operands=[Operand("condition", I1, role=OperandRole.CONTROL_CONDITION)],
     results=[Result("results", ANY, variadic=True)],
@@ -628,12 +627,6 @@ scf_if = Op(
             true_region="then_region",
             false_region="else_region",
         ),
-    ],
-    constraints=[
-        YieldCountMatches("then_region", "results"),
-        YieldTypesMatch("then_region", "results"),
-        YieldCountMatches("else_region", "results"),
-        YieldTypesMatch("else_region", "results"),
     ],
     traits=[ImplicitTerminator("scf.yield")],
     format=[
@@ -670,8 +663,8 @@ scf_switch = Op(
     doc=(
         "Multi-way branch over an index selector. Case keys are sorted unique "
         "i64 literals. The default region is mandatory and is selected when "
-        "the selector does not equal any explicit case key. Every region must "
-        "terminate with scf.yield matching the switch result tuple."
+        "the selector does not equal any explicit case key. Each arm that "
+        "completes normally yields the switch result tuple."
     ),
     canonicalize="loom_scf_switch_canonicalize",
     verify="loom_scf_switch_verify",
@@ -756,6 +749,8 @@ scf_try = Op(
             single_block=True,
             terminator="scf.yield",
             allows_throw=True,
+            allows_return=True,
+            yields_results=True,
             execution=RegionExecution.ORDERED,
         ),
         RegionDef(
@@ -766,6 +761,8 @@ scf_try = Op(
             implicit_args=(("cause", "error"),),
             terminator="scf.yield",
             allows_throw=True,
+            allows_return=True,
+            yields_results=True,
             execution=RegionExecution.ORDERED,
         ),
         RegionDef(
@@ -777,12 +774,6 @@ scf_try = Op(
             allows_throw=True,
             execution=RegionExecution.ORDERED,
         ),
-    ],
-    constraints=[
-        YieldCountMatches("body", "results"),
-        YieldTypesMatch("body", "results"),
-        YieldCountMatches("handler", "results"),
-        YieldTypesMatch("handler", "results"),
     ],
     traits=[ImplicitTerminator("scf.yield"), OBSERVABLE_EFFECT],
     verify="loom_scf_try_verify",

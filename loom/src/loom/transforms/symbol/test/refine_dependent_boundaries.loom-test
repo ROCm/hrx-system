@@ -118,3 +118,116 @@ func.def public @entry(%choose: i1, %data: buffer) {
   test.use %rows : view<[%count]xi8>
   func.return
 }
+
+// ====
+
+// RUN: pass refine-boundaries
+
+// Pruning the ignored result moves the width to slot 0. The handler
+// knows its own width exactly, but cannot change the shared view type.
+func.decl import("requests") @validate(%request: i32)
+
+func.def noinline @row(%request: i32, %storage: buffer) -> (i32, %n: index, view<[%n]xi32>) {
+  scf.try {
+    func.call @validate(%request) : (i32)
+  } catch(%cause: error) {
+    %capacity = index.constant 5 : index
+    %reserve = index.constant 0 : offset
+    %fallback = buffer.view %storage[%reserve] : buffer -> view<[%capacity]xi32>
+    func.return %request, %capacity, %fallback : i32, index, view<[%capacity]xi32>
+  }
+  %c0 = scalar.constant 0 : i32
+  %short = scalar.cmpi eq, %request, %c0 : i32
+  %c1 = index.constant 1 : index
+  %c2 = index.constant 2 : index
+  %width = scf.select %short, %c1, %c2 : index
+  %base = index.constant 32 : offset
+  %row = buffer.view %storage[%base] : buffer -> view<[%width]xi32>
+  func.return %request, %width, %row : i32, index, view<[%width]xi32>
+}
+
+func.def public @first(%request: i32, %storage: buffer) -> (i32, i1) {
+  %ignored, %n, %row = func.call @row(%request, %storage) : (i32, buffer) -> (i32, index, view<[%n]xi32>)
+  %value = view.load %row[0] : view<[%n]xi32> -> i32
+  %limit = index.constant 5 : index
+  %bounded = index.cmp ule, %n, %limit : index
+  func.return %value, %bounded : i32, i1
+}
+
+// ----
+func.decl import("requests") @validate(%request: i32)
+
+func.def noinline @row(%request: i32, %storage: buffer) -> (%n: index, view<[%n]xi32>) {
+  scf.try {
+    func.call @validate(%request) : (i32)
+  } catch(%cause: error) {
+    %capacity = index.constant 5 : index
+    %reserve = index.constant 0 : offset
+    %fallback = buffer.view %storage[%reserve] : buffer -> view<[%capacity]xi32>
+    func.return %capacity, %fallback : index, view<[%capacity]xi32>
+  }
+  %c0 = scalar.constant 0 : i32
+  %short = scalar.cmpi eq, %request, %c0 : i32
+  %c1 = index.constant 1 : index
+  %c2 = index.constant 2 : index
+  %width = scf.select %short, %c1, %c2 : index
+  %base = index.constant 32 : offset
+  %row = buffer.view %storage[%base] : buffer -> view<[%width]xi32>
+  func.return %width, %row : index, view<[%width]xi32>
+}
+
+func.def public @first(%request: i32, %storage: buffer) -> (i32, i1) {
+  %n, %row = func.call @row(%request, %storage) : (i32, buffer) -> (index, view<[%n]xi32>)
+  %value = view.load %row[0] : view<[%n]xi32> -> i32
+  %bounded = scalar.constant true : i1
+  func.return %value, %bounded : i32, i1
+}
+
+// ====
+
+// RUN: pass refine-boundaries
+
+// An agreeing pair of exits specializes the private result and its callers.
+// The recovered view and the ordinary view still have distinct buffers.
+func.decl import("requests") @validate()
+
+func.def noinline @row(%fallback: buffer, %storage: buffer) -> (%n: index, view<[%n]xi32>) {
+  %base = index.constant 0 : offset
+  scf.try {
+    func.call @validate() : ()
+  } catch(%cause: error) {
+    %capacity = index.constant 5 : index
+    %reserved = buffer.view %fallback[%base] : buffer -> view<[%capacity]xi32>
+    func.return %capacity, %reserved : index, view<[%capacity]xi32>
+  }
+  %width = index.constant 5 : index
+  %row = buffer.view %storage[%base] : buffer -> view<[%width]xi32>
+  func.return %width, %row : index, view<[%width]xi32>
+}
+
+func.def public @first(%fallback: buffer, %storage: buffer) -> (i32) {
+  %n, %row = func.call @row(%fallback, %storage) : (buffer, buffer) -> (index, view<[%n]xi32>)
+  %value = view.load %row[0] : view<[%n]xi32> -> i32
+  func.return %value : i32
+}
+
+// ----
+func.decl import("requests") @validate()
+
+func.def noinline @row(%fallback: buffer, %storage: buffer) -> (view<5xi32>) {
+  %base = index.constant 0 : offset
+  scf.try {
+    func.call @validate() : ()
+  } catch(%cause: error) {
+    %reserved = buffer.view %fallback[%base] : buffer -> view<5xi32>
+    func.return %reserved : view<5xi32>
+  }
+  %row = buffer.view %storage[%base] : buffer -> view<5xi32>
+  func.return %row : view<5xi32>
+}
+
+func.def public @first(%fallback: buffer, %storage: buffer) -> (i32) {
+  %row = func.call @row(%fallback, %storage) : (buffer, buffer) -> (view<5xi32>)
+  %value = view.load %row[0] : view<5xi32> -> i32
+  func.return %value : i32
+}

@@ -29,8 +29,8 @@ typedef struct loom_verify_region_contract_t {
   const loom_op_vtable_t* vtable;
   // Generated structural requirements for the region.
   const loom_region_descriptor_t* descriptor;
-  // Error count before verification of the owning operation began.
-  uint32_t owner_initial_error_count;
+  // Whether the owner's own fields passed verification before any region.
+  bool owner_valid;
   // Region ordinal within the owning operation.
   uint8_t region_index;
 } loom_verify_region_contract_t;
@@ -120,11 +120,42 @@ loom_verify_emit_wrong_terminator(loom_verify_state_t* state,
       loom_param_string(loom_op_vtable_name(contract->vtable)),
       loom_param_u32(contract->region_index),
       loom_param_string(loom_verify_region_op_kind_name(
-          state, contract->descriptor->terminator)),
+          state, contract->descriptor->execution == LOOM_REGION_EXECUTION_EXIT
+                     ? state->region_scope.return_kind
+                     : contract->descriptor->terminator)),
       loom_param_string(
           loom_verify_region_op_kind_name(state, terminator_op->kind)),
   };
   loom_verify_emit_structured(state, contract->op, LOOM_ERR_STRUCTURE_018,
+                              params, IREE_ARRAYSIZE(params));
+  return loom_verify_pending_diagnostic_status(state);
+}
+
+IREE_ATTRIBUTE_NOINLINE IREE_ATTRIBUTE_COLD static iree_status_t
+loom_verify_emit_invalid_exit_owner(
+    loom_verify_state_t* state, const loom_verify_region_contract_t* contract) {
+  const loom_verify_region_scope_t* scope = &state->region_scope;
+  const loom_op_t* actual =
+      scope->callable ? scope->callable : contract->op->parent_op;
+  iree_string_view_t constraint = IREE_SV("nearest function-like body");
+  iree_string_view_t required = IREE_SV("function-like body");
+  if (scope->in_template) {
+    constraint = IREE_SV("runtime callable body");
+    required = IREE_SV("function or kernel body");
+  } else if (contract->descriptor->terminator != LOOM_OP_KIND_UNKNOWN) {
+    constraint = IREE_SV("callable return kind");
+    required = loom_verify_region_op_kind_name(
+        state, contract->descriptor->terminator);
+  }
+  loom_diagnostic_param_t params[] = {
+      loom_param_string(loom_op_vtable_name(contract->vtable)),
+      loom_param_string(constraint),
+      loom_param_string(required),
+      loom_param_string(
+          actual ? loom_verify_region_op_kind_name(state, actual->kind)
+                 : IREE_SV("none")),
+  };
+  loom_verify_emit_structured(state, contract->op, LOOM_ERR_STRUCTURE_029,
                               params, IREE_ARRAYSIZE(params));
   return loom_verify_pending_diagnostic_status(state);
 }
@@ -249,9 +280,79 @@ static void loom_verify_set_definition_visibility(
   }
 }
 
+// A region can complete locally, return to its callable, or transfer control
+// without supplying either tuple. Conditional exits inherit the callable's
+// terminator even when they have no static terminator of their own.
+static iree_status_t loom_verify_block_terminator(
+    loom_verify_state_t* state, const loom_verify_region_contract_t* contract,
+    const loom_op_t* terminator, loom_op_kind_t callable_unreachable,
+    bool operands_valid) {
+  if (!terminator) {
+    return loom_verify_emit_missing_terminator(state, contract);
+  }
+  const loom_verify_region_scope_t* scope = &state->region_scope;
+  const loom_region_descriptor_t* descriptor = contract->descriptor;
+  if (terminator->kind == scope->return_kind) {
+    if (scope->in_finally &&
+        (scope->allows_return || !loom_region_descriptor_matches_terminator(
+                                     descriptor, terminator->kind))) {
+      loom_diagnostic_param_t params[] = {
+          loom_param_string(
+              loom_verify_region_op_kind_name(state, terminator->kind)),
+          loom_param_string(IREE_SV("cannot exit a finally clause")),
+      };
+      loom_verify_emit_structured(state, terminator, LOOM_ERR_STRUCTURE_072,
+                                  params, IREE_ARRAYSIZE(params));
+      return loom_verify_pending_diagnostic_status(state);
+    }
+    if (scope->allows_return) {
+      if (operands_valid) {
+        IREE_RETURN_IF_ERROR(
+            loom_verify_exit_results(state, scope->callable, terminator));
+      }
+      return loom_verify_pending_diagnostic_status(state);
+    }
+  }
+  if (descriptor->execution == LOOM_REGION_EXECUTION_EXIT) {
+    return loom_verify_emit_wrong_terminator(state, contract, terminator);
+  }
+  if (loom_region_descriptor_matches_terminator(descriptor, terminator->kind)) {
+    if (iree_any_bit_set(descriptor->flags, LOOM_REGION_YIELDS_RESULTS) &&
+        operands_valid && contract->owner_valid) {
+      IREE_RETURN_IF_ERROR(
+          loom_verify_exit_results(state, contract->op, terminator));
+    }
+    return loom_verify_pending_diagnostic_status(state);
+  }
+  if (terminator->kind == callable_unreachable ||
+      loom_scf_throw_isa(terminator) ||
+      (terminator->successor_count &&
+       !iree_any_bit_set(descriptor->flags, LOOM_REGION_SINGLE_BLOCK))) {
+    return iree_ok_status();
+  }
+  return loom_verify_emit_wrong_terminator(state, contract, terminator);
+}
+
 static iree_status_t loom_verify_region(
     loom_verify_state_t* state, loom_region_t* region,
     const loom_verify_region_contract_t* contract, bool isolated) {
+  const bool exits_callable =
+      contract && contract->descriptor->execution == LOOM_REGION_EXECUTION_EXIT;
+  if (exits_callable && contract->owner_valid) {
+    if (!state->region_scope.callable || state->region_scope.in_template ||
+        !loom_region_descriptor_matches_terminator(
+            contract->descriptor, state->region_scope.return_kind)) {
+      return loom_verify_emit_invalid_exit_owner(state, contract);
+    }
+    if (region && region->block_count && loom_region_entry_arg_count(region)) {
+      const loom_diagnostic_param_t params[] = {
+          loom_param_u32(loom_region_entry_arg_count(region)),
+          loom_param_u32(0)};
+      loom_verify_emit_structured(state, contract->op, LOOM_ERR_STRUCTURE_007,
+                                  params, IREE_ARRAYSIZE(params));
+      return loom_verify_pending_diagnostic_status(state);
+    }
+  }
   if (!region) {
     if (contract &&
         !iree_any_bit_set(contract->descriptor->flags, LOOM_REGION_OPTIONAL)) {
@@ -274,7 +375,7 @@ static iree_status_t loom_verify_region(
       loom_verify_has_func_signature_scope(contract->vtable) &&
       contract->vtable->func_like->body_region_index ==
           contract->region_index &&
-      state->result->error_count == contract->owner_initial_error_count) {
+      contract->owner_valid) {
     callable_op = contract->op;
     callable_unreachable = contract->vtable->func_like->unreachable_terminator;
   }
@@ -299,31 +400,32 @@ static iree_status_t loom_verify_region(
   const loom_verify_region_scope_t saved_region_scope = state->region_scope;
   uint32_t region_index = 0;
   IREE_RETURN_IF_ERROR(loom_verify_consumption_record_region(
-      state, region, contract ? contract->op : NULL,
+      state, region,
       contract ? contract->descriptor->execution : LOOM_REGION_EXECUTION_ONCE,
-      &graph,
-      saved_region_scope.current ? saved_region_scope.index : UINT32_MAX,
-      &region_index));
-  state->region_scope.current = region;
-  state->region_scope.index = region_index;
-  if (callable_op) {
-    state->region_scope.exception_callable = callable_op;
-    // Like func.exit, a scoped return requires a runtime callable. Template
-    // expansion substitutes a yield tuple without a return destination.
-    state->region_scope.return_kind =
-        contract->vtable->symbol_kind == LOOM_SYMBOL_TEMPLATE_DEF
-            ? LOOM_OP_KIND_UNKNOWN
-            : contract->descriptor->terminator;
-    state->region_scope.in_finally = false;
+      &graph, saved_region_scope.index, &region_index));
+  loom_verify_region_scope_t* scope = &state->region_scope;
+  scope->index = region_index;
+  if (contract && contract->vtable->func_like) {
+    scope->callable = callable_op;
+    scope->return_kind = callable_op
+                             ? contract->vtable->func_like->return_terminator
+                             : LOOM_OP_KIND_UNKNOWN;
+    scope->allows_raise = callable_op != NULL;
+    scope->in_template =
+        contract->vtable->symbol_kind == LOOM_SYMBOL_TEMPLATE_DEF;
+    scope->in_finally = false;
   }
-  if (!contract ||
-      (!iree_any_bit_set(contract->descriptor->flags,
-                         LOOM_REGION_ALLOWS_THROW) &&
-       contract->descriptor->execution != LOOM_REGION_EXECUTION_EXIT)) {
-    state->region_scope.exception_callable = NULL;
-  } else if (loom_scf_try_isa(contract->op) &&
-             loom_scf_try_cleanup(contract->op) == region) {
-    state->region_scope.in_finally = true;
+  scope->allows_return =
+      callable_op || (scope->callable && !scope->in_template && contract &&
+                      iree_any_bit_set(contract->descriptor->flags,
+                                       LOOM_REGION_ALLOWS_RETURN));
+  scope->allows_raise &=
+      contract &&
+      (exits_callable ||
+       iree_any_bit_set(contract->descriptor->flags, LOOM_REGION_ALLOWS_THROW));
+  if (contract && loom_scf_try_isa(contract->op) &&
+      loom_scf_try_cleanup(contract->op) == region) {
+    scope->in_finally = true;
   }
   if (contract && iree_any_bit_set(contract->descriptor->flags,
                                    LOOM_REGION_COMMAND_EFFECTS_ONLY)) {
@@ -420,39 +522,11 @@ static iree_status_t loom_verify_region(
       }
       status = loom_verify_op(state, current, vtable);
     }
-    const bool scope_return =
-        contract && loom_scf_try_isa(contract->op) && terminator_op &&
-        state->region_scope.exception_callable &&
-        terminator_op->kind == state->region_scope.return_kind;
     if (contract && iree_status_is_ok(status) &&
         !loom_verify_at_error_limit(state)) {
-      // Nonlocal exits terminate the path without yielding the region's
-      // result tuple. Keep them separate from the normal terminator matcher.
-      if (!terminator_op) {
-        status = loom_verify_emit_missing_terminator(state, contract);
-      } else if (!scope_return && !loom_scf_throw_isa(terminator_op) &&
-                 !loom_region_descriptor_matches_terminator(
-                     contract->descriptor, terminator_op->kind) &&
-                 terminator_op->kind != callable_unreachable &&
-                 (terminator_op->successor_count == 0 ||
-                  iree_any_bit_set(contract->descriptor->flags,
-                                   LOOM_REGION_SINGLE_BLOCK))) {
-        status =
-            loom_verify_emit_wrong_terminator(state, contract, terminator_op);
-      }
-    }
-    if ((scope_return ||
-         (callable_op && terminator_op &&
-          terminator_op->kind == contract->descriptor->terminator)) &&
-        iree_status_is_ok(status) && !loom_verify_at_error_limit(state) &&
-        state->result->error_count == block_initial_error_count) {
-      status = loom_verify_func_like_exit(
-          state,
-          scope_return ? state->region_scope.exception_callable : callable_op,
-          terminator_op);
-      if (iree_status_is_ok(status)) {
-        status = loom_verify_pending_diagnostic_status(state);
-      }
+      status = loom_verify_block_terminator(
+          state, contract, terminator_op, callable_unreachable,
+          state->result->error_count == block_initial_error_count);
     }
     if (block_scope_ends) {
       block_scope_ends[b] = state->defined_stack_count;
@@ -501,19 +575,11 @@ loom_verify_op(loom_verify_state_t* state, const loom_op_t* op,
 
   loom_verify_op_placement(state, op, vtable);
   if ((loom_scf_try_isa(op) || loom_scf_throw_isa(op)) &&
-      !state->region_scope.exception_callable) {
+      !state->region_scope.allows_raise) {
     loom_diagnostic_param_t params[] = {
         loom_param_string(loom_op_vtable_name(vtable)),
         loom_param_string(
             IREE_SV("requires a callable body that permits raises")),
-    };
-    loom_verify_emit_structured(state, op, LOOM_ERR_STRUCTURE_072, params,
-                                IREE_ARRAYSIZE(params));
-  } else if (state->region_scope.in_finally &&
-             op->kind == state->region_scope.return_kind) {
-    loom_diagnostic_param_t params[] = {
-        loom_param_string(loom_op_vtable_name(vtable)),
-        loom_param_string(IREE_SV("cannot exit a finally clause")),
     };
     loom_verify_emit_structured(state, op, LOOM_ERR_STRUCTURE_072, params,
                                 IREE_ARRAYSIZE(params));
@@ -660,10 +726,12 @@ loom_verify_op(loom_verify_state_t* state, const loom_op_t* op,
 
   // Define result values. Must happen after all checks on this op
   // so that a result cannot appear to dominate its own defining op.
+  const bool nested_results =
+      op->region_count && loom_op_vtable_has_nested_results(vtable);
   if (has_signature_scope) {
     loom_verify_pop_scope(state);
   } else if (!loom_op_vtable_has_signature_only_results(vtable) &&
-             !loom_scf_try_isa(op)) {
+             !nested_results) {
     for (uint16_t i = 0; i < op->result_count; ++i) {
       IREE_RETURN_IF_ERROR(
           loom_verify_define_value(state, loom_op_const_results(op)[i]));
@@ -671,8 +739,10 @@ loom_verify_op(loom_verify_state_t* state, const loom_op_t* op,
   }
 
   // Isolated regions start with only their own block arguments. Other regions
-  // inherit enclosing definitions, including this op's results defined above.
+  // inherit enclosing definitions. A tuple produced by these regions is
+  // visible only after all nested work and cleanup.
   if (op->region_count != 0) {
+    const bool owner_valid = state->result->error_count == initial_error_count;
     loom_region_t** regions = loom_op_regions(op);
     for (uint8_t i = 0; i < op->region_count; ++i) {
       if (loom_verify_at_error_limit(state)) {
@@ -684,10 +754,11 @@ loom_verify_op(loom_verify_state_t* state, const loom_op_t* op,
           .op = op,
           .vtable = vtable,
           .descriptor = descriptor,
-          .owner_initial_error_count = initial_error_count,
+          .owner_valid = owner_valid,
           .region_index = i,
       };
-      if (regions[i] && loom_region_parent_op(regions[i]) != op) {
+      if (regions[i] &&
+          (regions[i]->parent_op != op || regions[i]->parent_index != i)) {
         IREE_RETURN_IF_ERROR(
             loom_verify_emit_wrong_region_owner(state, op, vtable, i));
       }
@@ -702,8 +773,7 @@ loom_verify_op(loom_verify_state_t* state, const loom_op_t* op,
       loom_verify_loop_entry_types(state, op, vtable->loop_like);
       IREE_RETURN_IF_ERROR(loom_verify_pending_diagnostic_status(state));
     }
-    // Results become visible only after all protected work and cleanup.
-    if (loom_scf_try_isa(op)) {
+    if (nested_results) {
       for (uint16_t i = 0; i < op->result_count; ++i) {
         IREE_RETURN_IF_ERROR(
             loom_verify_define_value(state, loom_op_const_results(op)[i]));
@@ -727,12 +797,8 @@ loom_verify_op(loom_verify_state_t* state, const loom_op_t* op,
     IREE_RETURN_IF_ERROR(loom_verify_argument_access_record(state, function));
     if (loom_func_like_body(function) &&
         loom_func_like_nothrow_promise(state->module, function)) {
-      IREE_RETURN_IF_ERROR(iree_arena_grow_array(
-          &state->arena, state->nothrow.count, state->nothrow.count + 1,
-          sizeof(*state->nothrow.roots), &state->nothrow.capacity,
-          (void**)&state->nothrow.roots));
-      state->nothrow.roots[state->nothrow.count++] =
-          loom_func_like_callee(function).symbol_id;
+      IREE_RETURN_IF_ERROR(loom_verify_require_error_flow(
+          state, loom_func_like_callee(function).symbol_id));
     }
   }
   return iree_ok_status();
@@ -744,18 +810,28 @@ loom_verify_op(loom_verify_state_t* state, const loom_op_t* op,
 static iree_status_t loom_verify_callable_contracts(
     loom_verify_state_t* state) {
   IREE_RETURN_IF_ERROR(loom_verify_argument_access_check(state));
-  if (!state->nothrow.count || loom_verify_at_error_limit(state)) {
+  if (!state->error_flow.count || loom_verify_at_error_limit(state)) {
     return iree_ok_status();
   }
   loom_error_flow_t flow;
   IREE_RETURN_IF_ERROR(
-      loom_error_flow_build(state->module, state->nothrow.roots,
-                            state->nothrow.count, &state->arena, &flow));
+      loom_error_flow_build(state->module, state->error_flow.roots,
+                            state->error_flow.count, &state->arena, &flow));
+  if (state->error_flow.checks_returns) {
+    state->error_flow.scopes = flow.scopes;
+  }
   for (iree_host_size_t i = 0;
-       i < state->nothrow.count && !loom_verify_at_error_limit(state); ++i) {
-    const loom_symbol_id_t root = state->nothrow.roots[i];
+       i < state->error_flow.count && !loom_verify_at_error_limit(state); ++i) {
+    const loom_symbol_id_t root = state->error_flow.roots[i];
     const loom_op_t* site = loom_error_flow_escape(&flow, root);
     if (!site) {
+      continue;
+    }
+    const loom_op_t* promise_op = loom_func_like_nothrow_promise(
+        state->module,
+        loom_func_like_cast(state->module,
+                            state->module->symbols.entries[root].defining_op));
+    if (!promise_op) {
       continue;
     }
     const loom_diagnostic_param_t params[] = {
@@ -766,11 +842,7 @@ static iree_status_t loom_verify_callable_contracts(
     };
     const loom_diagnostic_related_op_t promise = {
         .label = IREE_SV("nothrow promise"),
-        .op = loom_func_like_nothrow_promise(
-            state->module,
-            loom_func_like_cast(
-                state->module,
-                state->module->symbols.entries[root].defining_op)),
+        .op = promise_op,
     };
     const loom_diagnostic_emission_t emission = {
         .op = site,
@@ -795,6 +867,7 @@ static iree_status_t loom_verify_state_initialize(
     loom_verify_state_t* state, const loom_module_t* module,
     const loom_verify_options_t* options, loom_verify_result_t* out_result) {
   memset(state, 0, sizeof(*state));
+  state->region_scope.index = UINT32_MAX;
   state->module = module;
   state->result = out_result;
   state->type_summary.may_reference_values = true;

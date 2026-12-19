@@ -1615,8 +1615,9 @@ static iree_status_t loom_refine_boundaries_propagate_function_types(
     if (!region) {
       continue;
     }
-    status = loom_type_propagator_prepare_region(propagator, region,
-                                                 function_info->function.op);
+    status =
+        loom_type_propagator_prepare_region(propagator, function_info->function,
+                                            region, function_info->function.op);
     if (!iree_status_is_ok(status)) {
       break;
     }

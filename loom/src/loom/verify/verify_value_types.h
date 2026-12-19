@@ -9,11 +9,11 @@
 
 #include "loom/verify/verify_state.h"
 
-// Checks a structurally verified callable exit against its function-like
-// result tuple.
-iree_status_t loom_verify_func_like_exit(loom_verify_state_t* state,
-                                         const loom_op_t* func_op,
-                                         const loom_op_t* exit_op);
+// Checks that the exit supplies the complete result tuple of its destination.
+// Dependent results refer to their peers in this particular tuple.
+iree_status_t loom_verify_exit_results(loom_verify_state_t* state,
+                                       const loom_op_t* owner,
+                                       const loom_op_t* exit_op);
 
 // Checks a structurally verified loop's entry arguments against its recurring
 // result type scheme, including counted induction variable type and arity.

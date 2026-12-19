@@ -439,17 +439,14 @@ static bool loom_symbolic_expr_projected_func_arg_representative(
     return false;
   }
 
-  for (uint8_t i = 0; i < loom_func_like_region_count(function); ++i) {
-    if (loom_func_like_region(function, i) != block->parent_region) {
-      continue;
-    }
-    if (!loom_func_like_region_projects_args(context->module, function, i)) {
-      return false;
-    }
-    *out_representative = arguments[arg_index];
-    return true;
+  const loom_region_t* region = block->parent_region;
+  if (region->parent_op != function.op ||
+      !loom_func_like_region_projects_args(context->module, function,
+                                           region->parent_index)) {
+    return false;
   }
-  return false;
+  *out_representative = arguments[arg_index];
+  return true;
 }
 
 static bool loom_symbolic_expr_checked_term_count(iree_host_size_t left_count,

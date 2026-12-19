@@ -276,99 +276,45 @@ static bool loom_value_relation_next_loop_bypass(
       (uint16_t)operand_index, LOOM_VALUE_RELATION_LOOP_BYPASS, out_relation);
 }
 
-static bool loom_value_relation_is_direct_region_terminator(
-    const loom_op_t* op, const loom_region_t* region) {
-  if (op->parent_block == NULL || region == NULL || region->block_count != 1 ||
-      op->parent_block != loom_region_const_entry_block(region)) {
-    return false;
-  }
-  return op->parent_block->last_op == op;
-}
-
 static bool loom_value_relation_next_loop_terminator(
     loom_value_relation_iterator_t* iterator,
     loom_value_relation_t* out_relation) {
   const loom_op_t* op = iterator->op;
-  loom_op_t* parent_op = op->parent_op;
-  const loom_op_vtable_t* parent_vtable =
-      loom_op_vtable(iterator->module, parent_op);
-  const loom_loop_like_t loop = {
-      .op = parent_op,
-      .vtable = parent_vtable->loop_like,
-  };
-  loom_region_t* body = loom_loop_like_body(loop);
-  loom_region_t* condition = loom_loop_like_condition_region(loop);
-  const bool is_body =
-      loom_value_relation_is_direct_region_terminator(op, body);
-  const bool is_condition =
-      loom_value_relation_is_direct_region_terminator(op, condition);
-  IREE_ASSERT(is_body || is_condition,
-              "selected loop terminator phase must belong to the loop");
-
-  const uint16_t header_count = loom_loop_like_iter_args(loop).count;
-  const uint16_t result_count = parent_op->result_count;
-  const loom_block_t* body_block = loom_region_const_entry_block(body);
-  const uint16_t body_arg_offset =
-      loop.vtable->iv_block_arg_index == LOOM_BLOCK_ARG_INDEX_NONE
-          ? 0
-          : (uint16_t)(loop.vtable->iv_block_arg_index + 1);
-  IREE_ASSERT_EQ(body_block->arg_count,
-                 (uint16_t)(result_count + body_arg_offset),
-                 "verified loop body arguments must match result state");
-
-  uint16_t source_operand_index = iterator->outer_index;
-  uint8_t destination_count = 0;
-  loom_value_id_t destinations[2] = {LOOM_VALUE_ID_INVALID,
-                                     LOOM_VALUE_ID_INVALID};
-  if (is_condition) {
-    IREE_ASSERT_EQ(body_arg_offset, 0,
-                   "condition loops must not have an induction variable");
-    IREE_ASSERT(condition != NULL && condition->block_count == 1,
-                "verified loop condition region must have one block");
-    IREE_ASSERT_EQ(op->operand_count, (uint16_t)(result_count + 1),
-                   "verified loop condition must forward every result value");
-    if (iterator->outer_index >= result_count) {
-      return false;
-    }
-    source_operand_index = (uint16_t)(iterator->outer_index + 1);
-    destinations[0] = loom_block_arg_id(body_block, iterator->outer_index);
-    destinations[1] = loom_op_const_results(parent_op)[iterator->outer_index];
-    destination_count = 2;
-  } else if (condition != NULL) {
-    IREE_ASSERT_EQ(op->operand_count, header_count,
-                   "verified loop body yield must match header state");
-    if (iterator->outer_index >= header_count) {
-      return false;
-    }
-    const loom_block_t* condition_block =
-        loom_region_const_entry_block(condition);
-    IREE_ASSERT_EQ(condition_block->arg_count, header_count,
-                   "verified loop condition arguments must match header state");
-    destinations[0] = loom_block_arg_id(condition_block, iterator->outer_index);
-    destination_count = 1;
-  } else {
-    IREE_ASSERT_EQ(header_count, result_count,
-                   "verified counted-loop state must match result arity");
-    IREE_ASSERT_EQ(op->operand_count, result_count,
-                   "verified counted-loop yield must match carried state");
-    if (iterator->outer_index >= result_count) {
-      return false;
-    }
-    destinations[0] = loom_block_arg_id(
-        body_block, (uint16_t)(body_arg_offset + iterator->outer_index));
-    destinations[1] = loom_op_const_results(parent_op)[iterator->outer_index];
-    destination_count = 2;
+  const loom_op_t* parent = op->parent_op;
+  const loom_loop_like_vtable_t* loop = iterator->vtable->loop_like;
+  const bool is_condition = op->parent_block->parent_region->parent_index ==
+                            loop->condition_region_index;
+  const uint16_t index = iterator->outer_index;
+  const uint16_t source_index = index + (is_condition ? 1 : 0);
+  if (source_index >= op->operand_count) {
+    return false;
   }
 
-  IREE_ASSERT_LT(iterator->inner_index, destination_count);
-  const loom_value_id_t destination = destinations[iterator->inner_index++];
-  if (iterator->inner_index == destination_count) {
-    ++iterator->outer_index;
+  // The condition payload and a counted loop's yield can both continue or
+  // finish the loop. A condition loop's body only feeds the next header.
+  const bool feeds_header =
+      !is_condition && loop->condition_region_index != LOOM_REGION_INDEX_NONE;
+  loom_value_id_t destination;
+  if (!iterator->inner_index) {
+    const uint8_t region_index =
+        feeds_header ? loop->condition_region_index : loop->body_region_index;
+    const uint16_t argument_offset =
+        loop->iv_block_arg_index == LOOM_BLOCK_ARG_INDEX_NONE
+            ? 0
+            : loop->iv_block_arg_index + 1;
+    destination = loom_region_entry_arg_id(
+        loom_op_regions(parent)[region_index], index + argument_offset);
+    iterator->inner_index = !feeds_header;
+  } else {
+    destination = loom_op_const_results(parent)[index];
     iterator->inner_index = 0;
   }
+  if (!iterator->inner_index) {
+    ++iterator->outer_index;
+  }
   return loom_value_relation_emit(
-      loom_op_const_operands(op)[source_operand_index], destination,
-      source_operand_index, LOOM_VALUE_RELATION_LOOP_CARRIED, out_relation);
+      loom_op_const_operands(op)[source_index], destination, source_index,
+      LOOM_VALUE_RELATION_LOOP_CARRIED, out_relation);
 }
 
 static bool loom_value_relation_next_region_terminator(
@@ -462,33 +408,26 @@ void loom_value_relation_iterator_initialize(
                                   LOOM_VALUE_RELATION_PHASE_LOOP_TERMINATOR) |
                               LOOM_VALUE_RELATION_PHASE_BIT(
                                   LOOM_VALUE_RELATION_PHASE_REGION_TERMINATOR));
-  if (requested_terminator_phase_bits != 0 && op->parent_op != NULL &&
-      op->parent_block != NULL && op->parent_block->last_op == op) {
-    const loom_op_vtable_t* parent_vtable =
-        loom_op_vtable(module, op->parent_op);
-    if (parent_vtable != NULL && parent_vtable->loop_like != NULL &&
-        iree_any_bit_set(requested_phase_bits,
-                         LOOM_VALUE_RELATION_PHASE_BIT(
-                             LOOM_VALUE_RELATION_PHASE_LOOP_TERMINATOR))) {
-      const loom_loop_like_t loop = {
-          .op = op->parent_op,
-          .vtable = parent_vtable->loop_like,
-      };
-      if (loom_value_relation_is_direct_region_terminator(
-              op, loom_loop_like_body(loop)) ||
-          loom_value_relation_is_direct_region_terminator(
-              op, loom_loop_like_condition_region(loop))) {
-        phase_bits |= LOOM_VALUE_RELATION_PHASE_BIT(
-            LOOM_VALUE_RELATION_PHASE_LOOP_TERMINATOR);
+  if (requested_terminator_phase_bits && op->operand_count && op->parent_op &&
+      iree_any_bit_set(op->traits, LOOM_TRAIT_TERMINATOR)) {
+    const loom_op_vtable_t* parent = loom_op_vtable(module, op->parent_op);
+    if (loom_op_vtable_has_nested_results(parent)) {
+      const loom_region_descriptor_t* descriptor =
+          loom_op_vtable_region_descriptor(
+              parent, op->parent_block->parent_region->parent_index);
+      if (loom_region_descriptor_declares_terminator(descriptor, op->kind)) {
+        if (parent->loop_like) {
+          // A loop terminator transports operands only. Its loop descriptor
+          // gives all destinations without another lookup for each value.
+          vtable = parent;
+          phase_bits |= LOOM_VALUE_RELATION_PHASE_BIT(
+              LOOM_VALUE_RELATION_PHASE_LOOP_TERMINATOR);
+        } else if (iree_any_bit_set(descriptor->flags,
+                                    LOOM_REGION_YIELDS_RESULTS)) {
+          phase_bits |= LOOM_VALUE_RELATION_PHASE_BIT(
+              LOOM_VALUE_RELATION_PHASE_REGION_TERMINATOR);
+        }
       }
-    }
-    if (parent_vtable != NULL && parent_vtable->region_branch != NULL &&
-        op->parent_block->parent_region != NULL &&
-        iree_any_bit_set(requested_phase_bits,
-                         LOOM_VALUE_RELATION_PHASE_BIT(
-                             LOOM_VALUE_RELATION_PHASE_REGION_TERMINATOR))) {
-      phase_bits |= LOOM_VALUE_RELATION_PHASE_BIT(
-          LOOM_VALUE_RELATION_PHASE_REGION_TERMINATOR);
     }
   }
   *out_iterator = (loom_value_relation_iterator_t){
