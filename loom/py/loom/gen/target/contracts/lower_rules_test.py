@@ -2986,7 +2986,7 @@ def test_source_memory_rows_split_complete_address_materializer() -> None:
         descriptor_refs,
         materializer,
         immediate_string_ref="TEST_STRING_I32_VALUE",
-        conversion_immediate_string_refs={},
+        conversion_index=0,
     )
 
     assert ".diagnostics_index = 0" in fields
@@ -3146,13 +3146,6 @@ def test_source_memory_conversion_rows_keep_source_kind_and_selector() -> None:
         const_coordinate_immediate="i32_value",
         integer_conversions=materializer.integer_conversions,
     )
-    address_fields = source_memory_address_materializer_row(
-        {**references, TEST_LOW_REMATERIALIZE_I32_DESCRIPTOR.key: 4},
-        address_materializer,
-        immediate_string_ref="VALUE",
-        conversion_immediate_string_refs={"i8": "SELECTOR"},
-    )
-    assert address_fields[0] == fields[0]
     row = LowerSourceMemory(
         constraint=SourceMemoryConstraint(
             operation=SourceMemoryOperation.LOAD,
@@ -3177,6 +3170,20 @@ def test_source_memory_conversion_rows_keep_source_kind_and_selector() -> None:
         ),
     )
     assert set(descriptor_ref_keys(table, contract)) == set(references)
+
+    # Coordinate ranges can share conversions, but different immediates
+    # on the same conversion descriptor need distinct sets.
+    recipes = (
+        address_materializer,
+        replace(address_materializer, coordinate_minimum=0),
+        replace(address_materializer, integer_conversions=(SourceMemoryIntegerConversion("i8", descriptor, ("selector", 19)),)),
+    )
+    addresses = tuple(replace(row, byte_offset_materializer=None, address_materializer=recipe) for recipe in recipes)
+    generated = generate_lower_rule_set_from_compiled(contract, compiled=_compiled_lower_rule_set(source_memories=addresses))
+    assert generated.source.count(".conversion_index = 0,") == 2
+    assert generated.source.count(".conversion_index = 1,") == 1
+    assert generated.source.count(".immediate_value = INT64_C(18)") == 1
+    assert generated.source.count(".immediate_value = INT64_C(19)") == 1
 
 
 def test_contract_index_rejects_conflicting_recurrence_recipes() -> None:

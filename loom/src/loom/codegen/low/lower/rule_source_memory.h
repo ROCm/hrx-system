@@ -31,12 +31,23 @@ static inline loom_value_id_t loom_low_lower_rule_source_memory_address_base(
              : loom_low_source_memory_access_address_value_id(access);
 }
 
+static inline const loom_low_lower_source_memory_integer_conversion_t*
+loom_low_lower_rule_address_conversion(
+    const loom_low_lower_rule_set_t* rule_set,
+    const loom_low_lower_source_memory_address_materializer_t* materializer,
+    loom_scalar_type_t type) {
+  const uint8_t index = materializer->conversion_index;
+  return &rule_set->source_memory_address_conversions[index]
+              .integer_conversions[type - LOOM_SCALAR_TYPE_I1];
+}
+
 // Each fixed-width input needs the declared conversion into this coordinate.
 static inline bool loom_low_lower_rule_address_accepts_integer(
+    const loom_low_lower_rule_set_t* rule_set,
     const loom_low_lower_source_memory_address_materializer_t* materializer,
     loom_scalar_type_t type, uint64_t features) {
   const loom_low_lower_source_memory_integer_conversion_t* conversion =
-      &materializer->integer_conversions[type - LOOM_SCALAR_TYPE_I1];
+      loom_low_lower_rule_address_conversion(rule_set, materializer, type);
   return conversion->descriptor_ref != LOOM_LOW_LOWER_DESCRIPTOR_REF_NONE &&
          (conversion->required_features & ~features) == 0;
 }

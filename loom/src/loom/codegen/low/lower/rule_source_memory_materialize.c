@@ -781,7 +781,8 @@ loom_low_lower_rule_materialize_source_memory_address_coordinate_value(
   if (loom_scalar_type_is_integer(scalar_type)) {
     return loom_low_lower_rule_source_memory_convert_integer(
         context, rule_set,
-        &materializer->integer_conversions[scalar_type - LOOM_SCALAR_TYPE_I1],
+        loom_low_lower_rule_address_conversion(rule_set, materializer,
+                                               scalar_type),
         materializer->const_coordinate_descriptor_ref,
         materializer->const_coordinate_immediate_string_ref, low_value_id,
         source_op->location, out_value_id);
@@ -910,6 +911,7 @@ iree_status_t loom_low_lower_rule_materialize_source_memory_element_stride(
 // unused source position or change the range proof at the access.
 static loom_value_id_t loom_low_lower_rule_source_memory_byte_prefix(
     const loom_low_lower_context_t* context,
+    const loom_low_lower_rule_set_t* rule_set,
     const loom_low_lower_source_memory_address_materializer_t* materializer,
     const loom_low_source_memory_access_plan_t* access,
     loom_type_t coordinate_type) {
@@ -938,7 +940,7 @@ static loom_value_id_t loom_low_lower_rule_source_memory_byte_prefix(
   // Its features need not have been required by the individual terms.
   if (loom_scalar_type_is_integer(scalar) &&
       loom_low_lower_rule_address_accepts_integer(
-          materializer, scalar,
+          rule_set, materializer, scalar,
           loom_low_lower_context_bundle(context)
               ->config->contract_feature_bits)) {
     return value;
@@ -1060,7 +1062,7 @@ static iree_status_t loom_low_lower_rule_materialize_source_memory_coordinate(
     loom_low_lower_rule_coordinate_binding_t* binding,
     int64_t static_byte_offset, loom_value_id_t* out_value_id) {
   const loom_value_id_t prefix = loom_low_lower_rule_source_memory_byte_prefix(
-      context, materializer, source_memory_access, coordinate_type);
+      context, rule_set, materializer, source_memory_access, coordinate_type);
   const int64_t prefix_bias =
       prefix != LOOM_VALUE_ID_INVALID
           ? source_memory_access->dynamic_view_base_value_static_byte_offset
