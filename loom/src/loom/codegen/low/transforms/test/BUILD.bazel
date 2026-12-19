@@ -15,6 +15,7 @@ package(
 loom_check_test_suite(
     name = "test",
     srcs = [
+        "allocation_edge_spills.loom-test",
         "allocation_failure_repair.loom-test",
         "allocation_materialization.loom-test",
         "allocation_ordinal_spills.loom-test",

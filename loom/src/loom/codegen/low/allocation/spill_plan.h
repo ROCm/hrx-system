@@ -310,21 +310,6 @@ uint64_t loom_low_allocation_spill_plan_traffic_cost(
     const loom_low_allocation_spill_plan_traffic_t* traffic,
     uint8_t rematerialization_flags);
 
-// Appends the spill materialization plan for |assignment| using its previously
-// computed |traffic|. The traffic fact must describe the same assignment and
-// memory width retained by |reg_class|.
-iree_status_t loom_low_allocation_spill_plan_append(
-    const loom_low_allocation_assignment_t* assignment,
-    uint32_t assignment_index, const loom_low_reg_class_t* reg_class,
-    const loom_low_allocation_spill_plan_traffic_t* traffic,
-    loom_low_allocation_spill_plan_t* spill_plans,
-    iree_host_size_t* inout_spill_plan_count);
-
-// Appends a spill remark for |assignment_index|.
-void loom_low_allocation_spill_remark_record(
-    loom_low_allocation_remark_t* remarks, iree_host_size_t* inout_remark_count,
-    uint32_t assignment_index, uint32_t budget_units, uint32_t required_units);
-
 #ifdef __cplusplus
 }  // extern "C"
 #endif

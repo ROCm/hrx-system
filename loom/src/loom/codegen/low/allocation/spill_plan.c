@@ -17,6 +17,7 @@
 #include "loom/ir/module.h"
 #include "loom/ops/low/capture.h"
 #include "loom/ops/low/ops.h"
+#include "loom/ops/low/storage.h"
 #include "loom/target/registers.h"
 #include "loom/util/adaptive_sort.h"
 #include "loom/util/cfg_graph.h"
@@ -152,6 +153,26 @@ typedef struct loom_low_spill_materialization_slice_group_t {
   bool use_full_reload;
 } loom_low_spill_materialization_slice_group_t;
 
+// Slot sharing is decided before reloads or edge stores are planned. Only
+// independent arguments can add writers. Only a forwarded pair permits
+// coalescing its guarded component reads at equal byte cost.
+enum loom_low_spill_sharing_e {
+  LOOM_LOW_SPILL_SHARING_NONE = 0,
+  LOOM_LOW_SPILL_SHARING_REQUIRED,
+  LOOM_LOW_SPILL_SHARING_FORWARDED,
+  LOOM_LOW_SPILL_SHARING_WRITERS,
+};
+typedef uint8_t loom_low_spill_sharing_t;
+
+typedef struct loom_low_spill_extent_t {
+  // First block whose execution may read or write the slot.
+  uint16_t first_block;
+  // Last block whose execution may read or write the slot, inclusive.
+  uint16_t last_block;
+  // How the slot acquired additional names.
+  loom_low_spill_sharing_t sharing;
+} loom_low_spill_extent_t;
+
 typedef struct loom_low_spill_materialization_plan_builder_t {
   // Immutable allocation snapshot supplying assignments and CFG adjacency.
   const loom_low_allocation_table_t* table;
@@ -182,11 +203,11 @@ typedef struct loom_low_spill_materialization_plan_builder_t {
   // Earliest traffic-producing plan sharing each reservation, or NULL when
   // active plans have independent slots.
   uint32_t* slot_representatives;
-  // Selected spill plan for each value, including required storage members.
+  // Selected spill plan for each value, including names sharing one slot.
   loom_value_u32_scratch_t* value_index;
-  // Union of occupied blocks for each plan carrying a required component.
-  // Absent on the independent-value path. An empty entry has no plan.
-  loom_low_spill_storage_interval_t* required_intervals;
+  // Union of occupied blocks for each plan carrying multiple names.
+  // Absent on the independent-value path. An empty entry has no sharing.
+  loom_low_spill_extent_t* shared_extents;
   // Reused group index plus one indexed by block/call scope.
   uint32_t* slice_group_indices_plus_one_by_scope;
   // Reused slice groups bounded by selected-value uses and reload scopes.
@@ -295,11 +316,12 @@ static void loom_low_spill_materialization_append_action(
   builder->actions[builder->action_count++] = action;
 }
 
-static bool loom_low_spill_materialization_has_required_storage(
+static loom_low_spill_sharing_t loom_low_spill_sharing(
     const loom_low_spill_materialization_plan_builder_t* builder,
-    uint32_t plan_index) {
-  return builder->required_intervals &&
-         builder->required_intervals[plan_index].plan != NULL;
+    uint32_t index) {
+  return builder->shared_extents && index != LOOM_VALUE_ORDINAL_INVALID
+             ? builder->shared_extents[index].sharing
+             : LOOM_LOW_SPILL_SHARING_NONE;
 }
 
 static iree_status_t loom_low_spill_materialization_initialize_values(
@@ -308,12 +330,12 @@ static iree_status_t loom_low_spill_materialization_initialize_values(
   uint64_t predecessor_count = 0;
   uint32_t maximum_initial_use_count = 0;
   const loom_liveness_analysis_t* liveness = &builder->table->liveness;
-  const uint32_t candidate_count = builder->required_intervals
+  const uint32_t candidate_count = builder->shared_extents
                                        ? liveness->value_count
                                        : builder->spill_plan_count;
   uint32_t value_count = 0;
   for (uint32_t i = 0; i < candidate_count; ++i) {
-    const loom_value_id_t value_id = builder->required_intervals
+    const loom_value_id_t value_id = builder->shared_extents
                                          ? liveness->value_ids[i]
                                          : builder->spill_plans[i].value_id;
     if (loom_value_u32_scratch_load(builder->value_index, value_id) ==
@@ -403,8 +425,8 @@ static bool loom_low_spill_materialization_skips_reload(
     // A nonwriting alias can keep its operand as long as the definition
     // survives. The alias needs no store of its own.
     return iree_any_bit_set(loom_use_flags(use), LOOM_USE_FLAG_IDENTITY) &&
-           loom_low_spill_materialization_has_required_storage(builder,
-                                                               plan_index) &&
+           loom_low_spill_sharing(builder, plan_index) ==
+               LOOM_LOW_SPILL_SHARING_REQUIRED &&
            !loom_low_allocation_spill_plan_removes_argument(
                builder->table->module, builder->body,
                loom_op_const_operands(user)[loom_use_operand_index(use)]);
@@ -462,7 +484,7 @@ static bool loom_low_spill_materialization_try_slice_use(
                                    NULL)) {
     return false;
   }
-  // A required slot needs its own definition. A slice live outside this
+  // A shared slot needs its own definition. A slice live outside this
   // block can outlast the source reservation, which is reused by block.
   const uint32_t index = loom_value_u32_scratch_load(
       builder->value_index, loom_low_slice_result(slice_op));
@@ -476,7 +498,7 @@ static bool loom_low_spill_materialization_try_slice_use(
     const bool escapes_block =
         slice_assignment->start_point < block->start_point ||
         slice_assignment->end_point > block->end_point;
-    if (loom_low_spill_materialization_has_required_storage(builder, index) ||
+    if (loom_low_spill_sharing(builder, index) ||
         (escapes_block && !loom_low_spill_has_abi_slot(loom_module_value(
                               builder->table->module, assignment->value_id)))) {
       return false;
@@ -536,10 +558,23 @@ static void loom_low_spill_materialization_prepare_slice_groups(
     builder->slice_groups[group_index].narrow_reload_bytes += reload_byte_size;
   }
 
+  // Once a loop carry stays in scratch, readers on the update path can
+  // replace equal-byte component loads and their waits with one transfer.
+  // Independent spill decisions retain the narrow live ranges used to cost
+  // them. Larger tuples would take more than one natural transfer.
+  const bool shared_scratch_tuple =
+      loom_low_spill_sharing(builder, spill_plan_index) ==
+          LOOM_LOW_SPILL_SHARING_FORWARDED &&
+      spill_plan->slot_space == LOOM_LOW_SPILL_SLOT_SPACE_SCRATCH &&
+      assignment->unit_count ==
+          loom_low_allocation_spill_plan_natural_chunk_units(
+              assignment->unit_count);
   for (uint32_t i = 0; i < *out_group_count; ++i) {
     loom_low_spill_materialization_slice_group_t* group =
         &builder->slice_groups[i];
     group->use_full_reload =
+        (shared_scratch_tuple && group->slice_count > 1 &&
+         group->narrow_reload_bytes == spill_plan->byte_size) ||
         loom_low_allocation_spill_plan_use_full_slice_reload(
             group->slice_count, group->narrow_reload_bytes,
             spill_plan->byte_size);
@@ -678,12 +713,12 @@ static void loom_low_spill_materialization_plan_one(
     return;
   }
   loom_low_spill_materialization_record_t* record = &builder->records[index];
-  const bool shared_storage =
-      loom_low_spill_materialization_has_required_storage(builder, index);
+  const loom_low_spill_sharing_t sharing =
+      loom_low_spill_sharing(builder, index);
   const loom_value_t* value =
       loom_module_value(builder->table->module, value_id);
   const bool store_definition =
-      !(shared_storage &&
+      !(sharing == LOOM_LOW_SPILL_SHARING_REQUIRED &&
         loom_low_capture_identity_source(value) != LOOM_VALUE_ID_INVALID) &&
       !loom_low_allocation_spill_plan_removes_argument(builder->table->module,
                                                        builder->body, value_id);
@@ -691,7 +726,7 @@ static void loom_low_spill_materialization_plan_one(
   loom_low_spill_materialization_prepare_slice_groups(builder, index, value_id,
                                                       &slice_group_count);
 
-  // A required slot may be read exclusively through other names.
+  // A shared slot may be read exclusively through other names.
   if (store_definition) {
     loom_low_spill_materialization_append_action(
         builder,
@@ -704,7 +739,7 @@ static void loom_low_spill_materialization_plan_one(
   loom_low_spill_materialization_append_reloads(builder, index, value_id,
                                                 slice_group_count, record);
   if (store_definition) {
-    if (record->reload_count == 0 && !shared_storage) {
+    if (record->reload_count == 0 && !sharing) {
       --builder->action_count;
     } else {
       ++record->store_count;
@@ -764,7 +799,7 @@ static iree_status_t loom_low_spill_materialization_plan_arguments(
         !builder->records[index].reload_count ||
         (iree_any_bit_set(input->flags,
                           LOOM_LOW_PLACEMENT_RELATION_FLAG_SHARED_INPUT) &&
-         loom_low_spill_materialization_has_required_storage(builder, index)) ||
+         loom_low_spill_sharing(builder, index)) ||
         !loom_low_allocation_spill_plan_removes_argument(
             table->module, builder->body, argument) ||
         loom_value_u32_scratch_load(
@@ -799,7 +834,7 @@ static void loom_low_spill_materialization_plan_all(
           builder,
           liveness->value_ids[placement->storage_value_order[cursor - 1]]);
     }
-  } else if (builder->required_intervals) {
+  } else if (builder->shared_extents) {
     for (loom_value_ordinal_t i = 0; i < liveness->value_count; ++i) {
       loom_low_spill_materialization_plan_one(builder, liveness->value_ids[i]);
     }
@@ -1063,14 +1098,10 @@ static iree_status_t loom_low_spill_materialization_plan_copy(
   return iree_ok_status();
 }
 
-static loom_low_spill_storage_interval_t
-loom_low_spill_materialization_storage_interval(
+static loom_low_spill_extent_t loom_low_spill_value_extent(
     const loom_low_allocation_table_t* table,
-    const loom_low_allocation_spill_plan_t* plan, uint32_t plan_index,
     const loom_low_allocation_assignment_t* assignment) {
-  loom_low_spill_storage_interval_t interval = {
-      .plan = plan,
-      .plan_index = plan_index,
+  loom_low_spill_extent_t interval = {
       .first_block = loom_liveness_block_index_at_point(
           &table->liveness, assignment->start_point),
       .last_block = loom_liveness_block_index_at_point(
@@ -1105,6 +1136,266 @@ typedef struct loom_low_spill_storage_member_t {
   bool transports_storage;
 } loom_low_spill_storage_member_t;
 
+// One plan owns traffic through every name. Reserve its full extent, including
+// stores in predecessor blocks, before coloring any independent slots.
+static iree_status_t loom_low_spill_materialization_share_storage(
+    loom_low_spill_materialization_plan_builder_t* builder, uint32_t index,
+    const loom_low_allocation_assignment_t* assignment,
+    loom_low_spill_sharing_t sharing) {
+  if (!builder->shared_extents) {
+    IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
+        &builder->scratch_arena, builder->spill_plan_count,
+        sizeof(*builder->shared_extents), (void**)&builder->shared_extents));
+    memset(builder->shared_extents, 0,
+           builder->spill_plan_count * sizeof(*builder->shared_extents));
+  }
+  loom_value_u32_scratch_store(builder->value_index, assignment->value_id,
+                               index);
+  const loom_low_spill_extent_t member =
+      loom_low_spill_value_extent(builder->table, assignment);
+  loom_low_spill_extent_t* interval = &builder->shared_extents[index];
+  if (!interval->sharing) {
+    *interval = member;
+    interval->sharing = sharing;
+  } else {
+    interval->first_block = iree_min(interval->first_block, member.first_block);
+    interval->last_block = iree_max(interval->last_block, member.last_block);
+  }
+  return iree_ok_status();
+}
+
+// Only independent, whole branch payloads can opt in to a common slot.
+// Required lane identities and reference ownership have their own transport.
+static bool loom_low_spill_edge_can_share(
+    const loom_low_spill_materialization_plan_builder_t* builder,
+    const loom_low_spill_storage_member_t* members,
+    const loom_low_placement_relation_t* edge) {
+  const loom_low_allocation_table_t* table = builder->table;
+  const loom_value_ordinal_t source = edge->source_ordinal;
+  const loom_value_ordinal_t result = edge->result_ordinal;
+  if (!loom_low_placement_relation_can_alias(edge) ||
+      iree_any_bit_set(edge->flags, LOOM_LOW_PLACEMENT_RELATION_FLAG_HARD)) {
+    return false;
+  }
+  const loom_value_ordinal_t* origins =
+      table->placement.tied_storage_origins_by_value_ordinal;
+  if (members && (members[origins[source]].required ||
+                  members[origins[result]].required)) {
+    return false;
+  }
+  const uint32_t* fixed = table->fixed_value_indices_by_ordinal;
+  if (fixed && (fixed[source] || fixed[result])) {
+    return false;
+  }
+  const loom_low_allocation_assignment_t* sender =
+      &table->assignments[table->assignment_indices_by_value_ordinal[source]];
+  const loom_low_allocation_assignment_t* receiver =
+      &table->assignments[table->assignment_indices_by_value_ordinal[result]];
+  if (iree_any_bit_set(sender->flags | receiver->flags,
+                       LOOM_LOW_ALLOCATION_ASSIGNMENT_FLAG_REQUIRES_REGISTER)) {
+    return false;
+  }
+  // Sparse scalar liveness cannot prove which inactive lanes survive a
+  // change of mask between a writer and a reader.
+  const loom_low_reg_class_t* reg_class =
+      &table->target.descriptor_set
+           ->reg_classes[receiver->descriptor_reg_class_id];
+  if (iree_any_bit_set(reg_class->flags, LOOM_LOW_REG_CLASS_FLAG_LANE_MASKED) &&
+      (table->call_boundaries.count ||
+       iree_any_bit_set(
+           table->placement.storage.flags,
+           LOOM_LOW_PLACEMENT_STORAGE_FLAG_WRITES_EXECUTION_MASK))) {
+    return false;
+  }
+  const loom_liveness_analysis_t* liveness = &table->liveness;
+  return !loom_liveness_segment_ranges_overlap(
+      liveness->segments, liveness->value_segment_ranges[source],
+      liveness->value_segment_ranges[result]);
+}
+
+// Look for the reverse transfer among this argument's indexed inputs.
+// Unlike a register affinity for the entire latch, a spill slot can stay
+// unchanged independently on any edge that keeps this particular value.
+static bool loom_low_spill_join_has_keep(
+    const loom_low_placement_table_t* placement,
+    const loom_low_placement_relation_t* edge) {
+  const loom_low_placement_relation_range_t inputs =
+      placement->ranges_by_result_ordinal[edge->source_ordinal];
+  for (uint32_t i = 0; i < inputs.count; ++i) {
+    const loom_low_placement_relation_t* input =
+        &placement->relations[inputs.start + i];
+    if (input->cause == LOOM_LOW_PLACEMENT_CAUSE_LOW_BRANCH &&
+        input->source_ordinal == edge->result_ordinal) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// Liveness proves disjointness in the accepted schedule. Mutation inserts
+// the new store after the definition in source order. No reload of the old
+// argument may follow it there, including a narrow reload sunk to a spilled
+// slice's users. A read by the defining operation itself is safe.
+static bool loom_low_spill_can_store_at_definition(
+    const loom_low_spill_materialization_plan_builder_t* builder,
+    const loom_value_t* argument, const loom_op_t* definition) {
+  const loom_use_t* uses = loom_value_uses(argument);
+  for (uint32_t i = 0; i < argument->use_count; ++i) {
+    const loom_op_t* read = loom_use_user_op(uses[i]);
+    if (read->parent_block->parent_region != builder->body) {
+      return false;
+    }
+    if (read->parent_block != definition->parent_block) {
+      continue;
+    }
+    if (read->block_ordinal > definition->block_ordinal ||
+        (loom_low_slice_isa(read) &&
+         loom_value_u32_scratch_load(builder->value_index,
+                                     loom_low_slice_result(read)) !=
+             LOOM_VALUE_ORDINAL_INVALID)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+// Placement retains only live payloads in operand order. Count units once
+// per branch when the payload might exceed a spilled argument's bank budget.
+static void loom_low_spill_count_payload(
+    const loom_low_allocation_table_t* table, uint32_t first, uint32_t end,
+    iree_host_size_t* units) {
+  const loom_low_placement_table_t* placement = &table->placement;
+  memset(units, 0,
+         table->target.descriptor_set->reg_class_count * sizeof(*units));
+  for (uint32_t i = first; i < end; ++i) {
+    const loom_low_placement_relation_t* edge =
+        &placement->relations[placement->edge_relation_indices[i]];
+    const loom_type_t type = loom_module_value_type(
+        table->module, placement->value_ids[edge->result_ordinal]);
+    units[loom_low_register_type_class_id(type)] += edge->unit_count;
+  }
+}
+
+// A loop argument and its single-use forwarding join can stay in one slot.
+// A single-use result defined in the branching block can instead write into
+// its successor's slot. Disjointness of a pair cannot justify a transitive
+// merge. Multiple writers in distinct predecessors are mutually exclusive.
+static iree_status_t loom_low_spill_materialization_share_branches(
+    loom_low_spill_materialization_plan_builder_t* builder,
+    const loom_low_spill_storage_member_t* members) {
+  const loom_low_allocation_table_t* table = builder->table;
+  const loom_low_placement_table_t* placement = &table->placement;
+  const uint32_t* indices = placement->edge_relation_indices;
+  const loom_low_placement_relation_t* edges = placement->relations;
+  iree_host_size_t* units = NULL;
+  for (uint32_t first = 0, end = 0; first < placement->edge_relation_count;
+       first = end) {
+    const loom_low_placement_relation_t* head = &edges[indices[first]];
+    do {
+      ++end;
+    } while (end < placement->edge_relation_count &&
+             edges[indices[end]].op == head->op);
+    if (head->cause != LOOM_LOW_PLACEMENT_CAUSE_LOW_BRANCH ||
+        head->op->parent_block->parent_region != builder->body) {
+      continue;
+    }
+    bool counted = false;
+    for (uint32_t i = first; i < end; ++i) {
+      const loom_low_placement_relation_t* edge = &edges[indices[i]];
+      const loom_value_id_t source = placement->value_ids[edge->source_ordinal];
+      const loom_value_id_t argument =
+          placement->value_ids[edge->result_ordinal];
+      const uint32_t from =
+          loom_value_u32_scratch_load(builder->value_index, source);
+      const uint32_t to =
+          loom_value_u32_scratch_load(builder->value_index, argument);
+      const loom_low_spill_sharing_t sharing =
+          loom_low_spill_sharing(builder, to);
+      if (from == to || loom_low_spill_sharing(builder, from) ||
+          (sharing && sharing != LOOM_LOW_SPILL_SHARING_WRITERS) ||
+          !loom_low_allocation_spill_plan_removes_argument(
+              table->module, builder->body, argument)) {
+        continue;
+      }
+      const loom_value_t* value = loom_module_value(table->module, source);
+      if (!loom_value_has_single_use(value) ||
+          loom_value_has_attribute_uses(value) ||
+          loom_module_value_has_type_uses(table->module, source) ||
+          !loom_low_spill_edge_can_share(builder, members, edge)) {
+        continue;
+      }
+      const bool forwards = loom_value_is_block_arg(value);
+      const bool both_spilled = from != LOOM_VALUE_ORDINAL_INVALID &&
+                                to != LOOM_VALUE_ORDINAL_INVALID;
+      const loom_op_t* definition = forwards ? NULL : loom_value_def_op(value);
+      const bool structural_transfer =
+          definition && loom_low_register_transfer_kind(definition) !=
+                            LOOM_LOW_REGISTER_TRANSFER_NONE;
+      if (forwards) {
+        if (sharing ||
+            loom_value_def_block(value) ==
+                loom_region_const_entry_block(builder->body) ||
+            (!both_spilled && !loom_low_spill_join_has_keep(placement, edge))) {
+          continue;
+        }
+      } else if (to == LOOM_VALUE_ORDINAL_INVALID ||
+                 definition->parent_block != edge->op->parent_block ||
+                 (!loom_low_op_isa(definition) && !structural_transfer)) {
+        continue;
+      }
+      const uint32_t* assignments = table->assignment_indices_by_value_ordinal;
+      const loom_low_allocation_assignment_t* receiver =
+          &table->assignments[assignments[edge->result_ordinal]];
+      const uint32_t index = forwards ? iree_min(from, to) : to;
+
+      // Spilling another name can move pressure onto the update path.
+      // Keep its register if the bank fits the payload plus one whole
+      // reload at the join. Direct writers need only fit the payload,
+      // even for a spilled structural result carried in separate pieces.
+      if (!both_spilled || structural_transfer) {
+        const uint32_t budget = builder->spill_plans[index].budget_units;
+        const uint32_t capacity =
+            forwards ? budget - iree_min(budget, edge->unit_count) : budget;
+        if (placement->max_move_group_unit_count <= capacity) {
+          continue;
+        }
+        if (!units) {
+          IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
+              &builder->scratch_arena,
+              table->target.descriptor_set->reg_class_count, sizeof(*units),
+              (void**)&units));
+        }
+        if (!counted) {
+          loom_low_spill_count_payload(table, first, end, units);
+          counted = true;
+        }
+        if (units[receiver->descriptor_reg_class_id] <= capacity) {
+          continue;
+        }
+      }
+
+      if (forwards) {
+        IREE_RETURN_IF_ERROR(loom_low_spill_materialization_share_storage(
+            builder, index,
+            &table->assignments[assignments[edge->source_ordinal]],
+            LOOM_LOW_SPILL_SHARING_FORWARDED));
+        IREE_RETURN_IF_ERROR(loom_low_spill_materialization_share_storage(
+            builder, index, receiver, LOOM_LOW_SPILL_SHARING_FORWARDED));
+      } else if (loom_low_spill_can_store_at_definition(
+                     builder, loom_module_value(table->module, argument),
+                     definition)) {
+        // The receiver's reservation already covers every predecessor block.
+        if (!sharing) {
+          IREE_RETURN_IF_ERROR(loom_low_spill_materialization_share_storage(
+              builder, to, receiver, LOOM_LOW_SPILL_SHARING_WRITERS));
+        }
+        loom_value_u32_scratch_store(builder->value_index, source, to);
+      }
+    }
+  }
+  return iree_ok_status();
+}
+
 // A required edge can execute with fewer active lanes than its source or
 // successor. Save the component at its actual writers. Reloading or copying
 // on the edge would lose the lanes that resume in the successor.
@@ -1120,7 +1411,7 @@ static iree_status_t loom_low_spill_materialization_index_storage(
   const loom_low_placement_table_t* placement = &table->placement;
   if (!iree_any_bit_set(placement->storage.flags,
                         LOOM_LOW_PLACEMENT_STORAGE_FLAG_REQUIRED_EDGES)) {
-    return iree_ok_status();
+    return loom_low_spill_materialization_share_branches(builder, NULL);
   }
 
   const loom_liveness_analysis_t* liveness = &table->liveness;
@@ -1176,30 +1467,10 @@ static iree_status_t loom_low_spill_materialization_index_storage(
       // Managed registers need independent ownership transfer at each use.
       continue;
     }
-    if (!builder->required_intervals) {
-      IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
-          &builder->scratch_arena, builder->spill_plan_count,
-          sizeof(*builder->required_intervals),
-          (void**)&builder->required_intervals));
-      memset(builder->required_intervals, 0,
-             builder->spill_plan_count * sizeof(*builder->required_intervals));
-    }
-    loom_value_u32_scratch_store(builder->value_index, assignment->value_id,
-                                 index);
-    const loom_low_spill_storage_interval_t member =
-        loom_low_spill_materialization_storage_interval(
-            table, &builder->spill_plans[index], index, assignment);
-    loom_low_spill_storage_interval_t* interval =
-        &builder->required_intervals[index];
-    if (!interval->plan) {
-      *interval = member;
-    } else {
-      interval->first_block =
-          iree_min(interval->first_block, member.first_block);
-      interval->last_block = iree_max(interval->last_block, member.last_block);
-    }
+    IREE_RETURN_IF_ERROR(loom_low_spill_materialization_share_storage(
+        builder, index, assignment, LOOM_LOW_SPILL_SHARING_REQUIRED));
   }
-  return iree_ok_status();
+  return loom_low_spill_materialization_share_branches(builder, members);
 }
 
 static iree_status_t loom_low_spill_materialization_plan_storage(
@@ -1223,12 +1494,18 @@ static iree_status_t loom_low_spill_materialization_plan_storage(
     if (loom_low_spill_materialization_record_has_traffic(
             &builder->records[i])) {
       const loom_low_allocation_spill_plan_t* plan = &builder->spill_plans[i];
-      intervals[interval_count++] =
-          loom_low_spill_materialization_has_required_storage(builder, i)
-              ? builder->required_intervals[i]
-              : loom_low_spill_materialization_storage_interval(
-                    builder->table, plan, i,
+      const loom_low_spill_extent_t extent =
+          loom_low_spill_sharing(builder, i)
+              ? builder->shared_extents[i]
+              : loom_low_spill_value_extent(
+                    builder->table,
                     &builder->table->assignments[plan->assignment_index]);
+      intervals[interval_count++] = (loom_low_spill_storage_interval_t){
+          .plan = plan,
+          .plan_index = i,
+          .first_block = extent.first_block,
+          .last_block = extent.last_block,
+      };
     }
   }
 
@@ -1306,7 +1583,7 @@ IREE_ATTRIBUTE_NOINLINE iree_status_t loom_low_spill_materialization_plan_build(
   if (iree_status_is_ok(status)) {
     status = loom_low_spill_materialization_plan_copy(&builder, arena, &plan);
   }
-  if (builder.required_intervals) {
+  if (builder.shared_extents) {
     for (loom_value_ordinal_t i = 0; i < table->liveness.value_count; ++i) {
       loom_module_value_ordinal_scratch_clear(table->module,
                                               table->liveness.value_ids[i]);
@@ -1565,39 +1842,4 @@ iree_status_t loom_low_allocation_spill_traffic_table_lookup(
   }
   *out_traffic = row;
   return iree_ok_status();
-}
-
-iree_status_t loom_low_allocation_spill_plan_append(
-    const loom_low_allocation_assignment_t* assignment,
-    uint32_t assignment_index, const loom_low_reg_class_t* reg_class,
-    const loom_low_allocation_spill_plan_traffic_t* traffic,
-    loom_low_allocation_spill_plan_t* spill_plans,
-    iree_host_size_t* inout_spill_plan_count) {
-  uint32_t byte_size = 0;
-  uint32_t byte_alignment = 0;
-  IREE_RETURN_IF_ERROR(loom_low_allocation_spill_plan_layout(
-      assignment, reg_class, &byte_size, &byte_alignment));
-
-  spill_plans[(*inout_spill_plan_count)++] = (loom_low_allocation_spill_plan_t){
-      .value_id = assignment->value_id,
-      .assignment_index = assignment_index,
-      .slot_index = assignment->location_base,
-      .slot_space = (loom_low_spill_slot_space_t)reg_class->spill_slot_space,
-      .byte_size = byte_size,
-      .byte_alignment = byte_alignment,
-      .store_count = traffic->store_count,
-      .reload_count = traffic->reload_count,
-  };
-  return iree_ok_status();
-}
-
-void loom_low_allocation_spill_remark_record(
-    loom_low_allocation_remark_t* remarks, iree_host_size_t* inout_remark_count,
-    uint32_t assignment_index, uint32_t budget_units, uint32_t required_units) {
-  remarks[(*inout_remark_count)++] = (loom_low_allocation_remark_t){
-      .kind = LOOM_LOW_ALLOCATION_REMARK_SPILL,
-      .assignment_index = assignment_index,
-      .budget_units = budget_units,
-      .required_units = required_units,
-  };
 }

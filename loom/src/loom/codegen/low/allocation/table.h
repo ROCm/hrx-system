@@ -45,13 +45,6 @@ typedef uint32_t loom_low_allocation_flags_t;
 
 #define LOOM_LOW_ALLOCATION_EDGE_COPY_INDEX_NONE UINT32_MAX
 
-typedef enum loom_low_allocation_remark_kind_e {
-  // Unknown or uninitialized remark kind.
-  LOOM_LOW_ALLOCATION_REMARK_UNKNOWN = 0,
-  // An interval could not fit in the configured register budget.
-  LOOM_LOW_ALLOCATION_REMARK_SPILL = 1,
-} loom_low_allocation_remark_kind_t;
-
 enum loom_low_allocation_copy_kind_e {
   // Unknown or uninitialized copy decision kind.
   LOOM_LOW_ALLOCATION_COPY_UNKNOWN = 0,
@@ -71,24 +64,14 @@ typedef enum loom_low_allocation_value_scratch_flag_bits_e {
 // Bitset of loom_low_allocation_value_scratch_flag_bits_t values.
 typedef uint16_t loom_low_allocation_value_scratch_flags_t;
 
-// Allocation decision facts retained for pressure repair and reporting.
-typedef struct loom_low_allocation_remark_t {
-  // Remark category.
-  loom_low_allocation_remark_kind_t kind;
-  // Assignment index associated with this remark.
-  uint32_t assignment_index;
-  // Budget that was exceeded, or UINT32_MAX when no fixed budget was active.
-  uint32_t budget_units;
-  // Units requested by the assignment.
-  uint32_t required_units;
-} loom_low_allocation_remark_t;
-
 // Spill materialization plan for one spilled assignment.
 typedef struct loom_low_allocation_spill_plan_t {
   // SSA value represented by the spilled assignment.
   loom_value_id_t value_id;
   // Spilled assignment index in |assignments|.
   uint32_t assignment_index;
+  // Effective register budget at spill selection, or UINT32_MAX if unbounded.
+  uint32_t budget_units;
   // Spill slot ordinal assigned to this interval.
   uint32_t slot_index;
   // Storage space used by the spill slot.
@@ -363,6 +346,8 @@ typedef struct loom_low_allocation_table_t {
   const loom_low_allocation_resolved_fixed_value_t* fixed_values;
   // Number of records in |fixed_values|.
   iree_host_size_t fixed_value_count;
+  // One-based fixed-value index by liveness ordinal. Absent without bindings.
+  const uint32_t* fixed_value_indices_by_ordinal;
   // Allocation mode requested on the low function, or 0 for the default.
   uint8_t allocation_mode;
   // Number of error diagnostics emitted while attempting allocation.
@@ -398,10 +383,6 @@ typedef struct loom_low_allocation_table_t {
   iree_host_size_t spill_plan_count;
   // Distinct retained-read blockers published by the accepted coloring.
   loom_low_allocation_retained_fixed_values_t retained_fixed_values;
-  // Allocation decision facts in spill order, independent of diagnostics.
-  const loom_low_allocation_remark_t* remarks;
-  // Number of records in |remarks|.
-  iree_host_size_t remark_count;
   // Terminal hard-allocation failure when |error_count| is non-zero.
   loom_low_allocation_failure_t failure;
   // Copy/coalescing decisions in source order.

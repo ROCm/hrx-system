@@ -137,7 +137,7 @@ typedef struct loom_low_allocation_interval_assignment_context_t {
   const loom_low_allocation_interval_plan_t* interval_plan;
   // Mutable assignment-backed storage leases and release actions.
   loom_low_allocation_storage_lease_state_t* storage_leases;
-  // Arena owning returned assignment, spill, and remark arrays.
+  // Arena owning returned assignment and spill arrays.
   iree_arena_allocator_t* arena;
   // Lazy spill analysis shared by all trials for this function and target.
   loom_low_allocation_spill_analysis_t* spill_analysis;
@@ -192,11 +192,6 @@ typedef struct loom_low_allocation_interval_assignment_result_t {
   uint64_t spill_traffic_bytes;
   // Estimated extra result bytes at whole-value reconstruction sites.
   uint64_t spill_reconstruction_bytes;
-  // Allocation remark records in spill-decision order. Null when no assignment
-  // spills; otherwise sized to |spill_count|.
-  loom_low_allocation_remark_t* remarks;
-  // Number of initialized allocation remark records.
-  iree_host_size_t remark_count;
   // Number of assignments whose location kind is SPILL_SLOT.
   iree_host_size_t spill_count;
   // Width of the largest victim with predicted memory traffic in the bank
@@ -214,7 +209,7 @@ typedef struct loom_low_allocation_interval_assignment_result_t {
 } loom_low_allocation_interval_assignment_result_t;
 
 // Assigns concrete locations for allocatable intervals in |context| and writes
-// arena-owned assignment, spill-plan, remark, and lookup table state. Working
+// arena-owned assignment, spill-plan, and lookup table state. Working
 // indexes borrow |scratch_arena|'s tail and are released before returning.
 // |scratch_arena| must be distinct from |context->arena|; its earlier contents
 // remain valid throughout assignment and after returning.

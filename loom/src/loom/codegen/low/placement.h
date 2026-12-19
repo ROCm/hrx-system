@@ -303,6 +303,8 @@ enum loom_low_placement_storage_flag_bits_e {
   LOOM_LOW_PLACEMENT_STORAGE_FLAG_CONCAT = 1u << 2,
   // A branch requires a payload and its argument to share storage.
   LOOM_LOW_PLACEMENT_STORAGE_FLAG_REQUIRED_EDGES = 1u << 3,
+  // A packet in this multiblock function can change which lanes are active.
+  LOOM_LOW_PLACEMENT_STORAGE_FLAG_WRITES_EXECUTION_MASK = 1u << 4,
 };
 typedef uint8_t loom_low_placement_storage_flags_t;
 
@@ -338,7 +340,7 @@ typedef struct loom_low_placement_table_t {
     const uint32_t* write_relation_indices;
     // Number of entries in write_relation_indices.
     uint32_t write_relation_count;
-    // Alias families present in the collected structural storage relations.
+    // Structural storage and execution mask properties of this function.
     loom_low_placement_storage_flags_t flags;
     // Required contents by local ordinal when optional transfers coexist
     // with required edges. Also borrowed by allocation repair.

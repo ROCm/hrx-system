@@ -1578,8 +1578,8 @@ iree_status_t loom_low_allocation_rematerialize_failure(
 // A completed allocation can keep inexpensive cross-block producers in
 // registers while selecting other values for storage. Release that retained
 // pressure in the same repair batch instead of discovering another spill set
-// after each allocation. The allocator's remarks retain the effective budgets,
-// including caller overrides; descriptor capacities alone are insufficient.
+// after each allocation. Spill plans retain the effective budgets, including
+// caller overrides and operand limits.
 static iree_status_t loom_low_rematerialization_build_spill_pressure(
     const loom_low_allocation_table_t* table, iree_arena_allocator_t* arena,
     bool** out_pressure_classes) {
@@ -1588,11 +1588,11 @@ static iree_status_t loom_low_rematerialization_build_spill_pressure(
   IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
       arena, class_count, sizeof(*budgets), (void**)&budgets));
   memset(budgets, 0xFF, class_count * sizeof(*budgets));
-  for (iree_host_size_t i = 0; i < table->remark_count; ++i) {
-    const loom_low_allocation_remark_t* remark = &table->remarks[i];
+  for (iree_host_size_t i = 0; i < table->spill_plan_count; ++i) {
+    const loom_low_allocation_spill_plan_t* plan = &table->spill_plans[i];
     const uint16_t class_id =
-        table->assignments[remark->assignment_index].descriptor_reg_class_id;
-    budgets[class_id] = iree_min(budgets[class_id], remark->budget_units);
+        table->assignments[plan->assignment_index].descriptor_reg_class_id;
+    budgets[class_id] = iree_min(budgets[class_id], plan->budget_units);
   }
   bool* pressure_classes = NULL;
   IREE_RETURN_IF_ERROR(iree_arena_allocate_array(arena, class_count,

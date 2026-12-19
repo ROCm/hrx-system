@@ -565,7 +565,7 @@ static iree_status_t loom_check_test_low_observe_allocation_summary(
           (int)table.target.descriptor_set_key.size,
           table.target.descriptor_set_key.data,
           loom_check_test_low_allocation_mode_name(table.allocation_mode),
-          table.assignment_count, table.remark_count, table.spill_count,
+          table.assignment_count, table.spill_plan_count, table.spill_count,
           table.coalesced_copy_count, table.materialized_copy_count));
 
   iree_host_size_t used_register_class_count = 0;
