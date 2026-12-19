@@ -159,11 +159,14 @@ TEST(Compile, StateLimitCountsReachableDfaRows) {
     EXPECT_EQ(compiled.dfa()->header->num_states, 5000);
     // Both patterns are valid alone. One extra row would exceed the shared
     // budget, so composition must leave them separate without allocating.
+    const iree_tokenizer_regex_dfa_t* patterns[] = {compiled.dfa(),
+                                                    disjoint.dfa()};
+    iree_host_size_t partner;
     iree_tokenizer_regex_dfa_t combined;
     uint8_t* data;
     IREE_ASSERT_OK(iree_tokenizer_regex_try_combine_isolated(
-        compiled.dfa(), disjoint.dfa(), iree_allocator_null(), &combined,
-        &data));
+        patterns, 2, iree_allocator_null(), &partner, &combined, &data));
+    EXPECT_EQ(partner, 0u);
     EXPECT_EQ(data, nullptr);
     EXPECT_EQ(combined.header, nullptr);
   }
@@ -896,11 +899,14 @@ TEST(Compile, IsolatedCompositionSharesOneRow) {
   CompiledPattern first("[é中]+"), second("[¡※]{1,2}");
   ASSERT_TRUE(first.ok());
   ASSERT_TRUE(second.ok());
+  const iree_tokenizer_regex_dfa_t* patterns[] = {first.dfa(), second.dfa()};
+  iree_host_size_t partner;
   iree_tokenizer_regex_dfa_t combined;
   uint8_t* data;
   IREE_ASSERT_OK(iree_tokenizer_regex_try_combine_isolated(
-      first.dfa(), second.dfa(), iree_allocator_system(), &combined, &data));
+      patterns, 2, iree_allocator_system(), &partner, &combined, &data));
   ASSERT_NE(data, nullptr);
+  EXPECT_EQ(partner, 1u);
   EXPECT_EQ(
       combined.header->num_states,
       first.dfa()->header->num_states + second.dfa()->header->num_states - 1);
@@ -909,6 +915,30 @@ TEST(Compile, IsolatedCompositionSharesOneRow) {
   IREE_EXPECT_OK(iree_tokenizer_regex_count_matches(
       &combined, IREE_SV("中é中¡※¡é"), &matches));
   EXPECT_EQ(matches, 4u);
+  iree_allocator_free(iree_allocator_system(), data);
+}
+
+TEST(Compile, OrderedSplitReservesStartsAndEndsAcrossExactIntervals) {
+  CompiledPattern first(R"(\p{N}{1,2})"), middle("x+"), last("a$|a²b|²?b+");
+  ASSERT_TRUE(first.ok());
+  ASSERT_TRUE(middle.ok());
+  ASSERT_TRUE(last.ok());
+  const iree_tokenizer_regex_dfa_t* patterns[] = {first.dfa(), middle.dfa(),
+                                                  last.dfa()};
+  iree_host_size_t partner;
+  iree_tokenizer_regex_dfa_t combined;
+  uint8_t* data;
+  IREE_ASSERT_OK(iree_tokenizer_regex_try_combine_isolated(
+      patterns, 3, iree_allocator_system(), &partner, &combined, &data));
+  ASSERT_NE(data, nullptr);
+  EXPECT_EQ(partner, 2u);
+  IREE_EXPECT_OK(iree_tokenizer_regex_dfa_validate(&combined));
+  // U+00B2 has explicit edges both at the start and after 'a'. The number
+  // split owns it in both cases, so '$' accepts 'a' and 'b' starts afresh.
+  iree_host_size_t matches = 0;
+  IREE_EXPECT_OK(
+      iree_tokenizer_regex_count_matches(&combined, IREE_SV("a²b"), &matches));
+  EXPECT_EQ(matches, 3u);
   iree_allocator_free(iree_allocator_system(), data);
 }
 
@@ -923,10 +953,14 @@ TEST(Compile, UnsafeIsolatedCompositionKeepsTheOriginalMatchers) {
       {R"(\s)", R"(\u0085)"},
       // A dead interval would override the other pattern's dense number edge.
       {R"([^\p{N}٩])", R"(\p{N})"},
-      // The second pattern can observe the edges of the first one's matches.
+      // A span may start anywhere. A lone 'a' can also belong to a gap.
       {"a", "^b|c"},
-      {"a", "b$"},
-      {"a", "b(?!a)"},
+      {"a(?!b)", "a?b"},
+      {"aa", "b$"},
+      {"aa", "b(?!a)"},
+      // A later split can subdivide a run even if its first step on a
+      // digit is nonaccepting.
+      {R"(\p{N}+)", "1²"},
       // The shared start row would let "ac" take the edge for "c" after "a".
       {"a*b", "c"},
   };
@@ -936,10 +970,13 @@ TEST(Compile, UnsafeIsolatedCompositionKeepsTheOriginalMatchers) {
     CompiledPattern first(pair[0]), second(pair[1]);
     ASSERT_TRUE(first.ok()) << first.error_message();
     ASSERT_TRUE(second.ok()) << second.error_message();
+    const iree_tokenizer_regex_dfa_t* patterns[] = {first.dfa(), second.dfa()};
+    iree_host_size_t partner;
     iree_tokenizer_regex_dfa_t combined;
     uint8_t* data;
     IREE_ASSERT_OK(iree_tokenizer_regex_try_combine_isolated(
-        first.dfa(), second.dfa(), iree_allocator_null(), &combined, &data));
+        patterns, 2, iree_allocator_null(), &partner, &combined, &data));
+    EXPECT_EQ(partner, 0u);
     EXPECT_EQ(data, nullptr);
     EXPECT_EQ(combined.header, nullptr);
   }

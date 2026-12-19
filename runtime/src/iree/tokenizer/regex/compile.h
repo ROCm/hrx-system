@@ -137,17 +137,20 @@ iree_status_t iree_tokenizer_regex_compile_and_load(
     iree_allocator_t allocator, iree_tokenizer_regex_dfa_t* out_dfa,
     uint8_t** out_dfa_storage, iree_tokenizer_regex_compile_error_t* out_error);
 
-// Combines two compiled patterns if isolating their matches in one scan
-// gives the same segments as isolating |first| and then applying |second|
-// independently to each segment. Both inputs remain owned by the caller.
+// Combines the first of several consecutive isolated splits with a later
+// split. Each split operates independently on every match and gap from the
+// preceding split. On success, replace patterns[*out_partner] with the new
+// matcher and remove patterns[0]. Intervening splits keep their order.
 //
-// Returns OK with empty outputs if independence cannot be proved or the
-// combined table would exceed the compiler's limits. Otherwise the result
-// has the same ownership as iree_tokenizer_regex_compile_and_load.
+// Returns OK with *out_partner = 0 and empty outputs if equivalence cannot
+// be proved or the combined table would exceed the compiler's limits. The
+// inputs remain borrowed. The result has the same ownership as the output
+// of iree_tokenizer_regex_compile_and_load.
 iree_status_t iree_tokenizer_regex_try_combine_isolated(
-    const iree_tokenizer_regex_dfa_t* first,
-    const iree_tokenizer_regex_dfa_t* second, iree_allocator_t allocator,
-    iree_tokenizer_regex_dfa_t* out_dfa, uint8_t** out_dfa_storage);
+    const iree_tokenizer_regex_dfa_t* const* patterns,
+    iree_host_size_t pattern_count, iree_allocator_t allocator,
+    iree_host_size_t* out_partner, iree_tokenizer_regex_dfa_t* out_dfa,
+    uint8_t** out_dfa_storage);
 
 #ifdef __cplusplus
 }  // extern "C"

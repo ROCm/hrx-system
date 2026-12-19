@@ -356,23 +356,32 @@ TEST(DfaValidate, EmptyStringMatchRejected) {
 }
 
 TEST(DfaLoad, SentinelCollisionRejected) {
-  // num_states = 0xFFFF would collide with NO_TRANSITION sentinel.
-  // We can't easily build such a large DFA, so we patch the header.
-  TestDfaBuilder builder;
-  builder.SetNumStates(2);
-  builder.SetStartState(0);
-  builder.AddTransition(0, 'a', 1);
-  builder.SetAccepting(1);
-  auto data = builder.Build();
-
-  // Patch header to claim 0xFFFF states.
-  auto* header = (iree_tokenizer_regex_dfa_header_t*)data.data();
+  // The last row in a table of this size would collide with SPAN_END.
+  auto data = BuildAbcDfa();
+  auto* header =
+      reinterpret_cast<iree_tokenizer_regex_dfa_header_t*>(data.data());
   header->num_states = 0xFFFF;
 
   iree_tokenizer_regex_dfa_t dfa;
   iree_status_t status = iree_tokenizer_regex_dfa_load(
       iree_make_const_byte_span(data.data(), data.size()), &dfa);
   IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT, status);
+}
+
+TEST(DfaLoad, NeitherStartCanEndASpan) {
+  for (int start : {0, 1}) {
+    auto data = BuildAbcDfa();
+    auto* header =
+        reinterpret_cast<iree_tokenizer_regex_dfa_header_t*>(data.data());
+    header->unanchored_start_state = 1;
+    auto* rows = reinterpret_cast<iree_tokenizer_regex_dfa_row_t*>(header + 1);
+    rows[start].transitions['a'] = IREE_TOKENIZER_UTIL_REGEX_SPAN_END;
+    iree_tokenizer_regex_dfa_t dfa;
+    IREE_EXPECT_STATUS_IS(
+        IREE_STATUS_DATA_LOSS,
+        iree_tokenizer_regex_dfa_load(
+            iree_make_const_byte_span(data.data(), data.size()), &dfa));
+  }
 }
 
 //===----------------------------------------------------------------------===//

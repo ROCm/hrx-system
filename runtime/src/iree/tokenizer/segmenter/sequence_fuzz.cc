@@ -29,7 +29,7 @@ struct Chain {
 };
 constexpr size_t kPolicies =
     (IREE_TOKENIZER_UTIL_REGEX_SPLIT_CONTIGUOUS + 1) * 2;
-std::array<Chain, 4 * kPolicies + 1> chains;
+std::array<Chain, 4 * kPolicies + 2> chains;
 
 iree_tokenizer_segmenter_t* CompileSplit(
     const char* pattern, iree_tokenizer_regex_split_behavior_t policy,
@@ -45,24 +45,25 @@ iree_tokenizer_segmenter_t* CompileSplit(
   return split;
 }
 
-// Dense and exact Unicode predicates in both orders, interleaved interval
-// directories, and failed prefixes that need replay. Keep the original
-// stages to check every combined match and gap against the ordered scans.
-void CombineIndependentSplits(Chain& chain) {
+// Work backwards so each replacement must relocate the preceding result's
+// intervals and preserve any split boundaries already encoded in its rows.
+void CombineSplits(Chain& chain, std::array<const char*, 4> patterns) {
   constexpr auto policy = IREE_TOKENIZER_UTIL_REGEX_SPLIT_ISOLATED;
   const auto allocator = iree_allocator_system();
-  chain.stages = {CompileSplit(R"(\p{N}{1,3})", policy, false),
-                  CompileSplit("[é中]+|ab+c", policy, true),
-                  CompileSplit("[¡※!]+|x+y", policy, false),
-                  CompileSplit(R"(\p{C}+)", policy, true)};
-  auto dfa = *iree_tokenizer_segmenter_split_isolated_dfa(chain.stages[0]);
+  for (size_t i = 0; i < chain.stages.size(); ++i) {
+    chain.stages[i] = CompileSplit(patterns[i], policy, i & 1);
+  }
+  auto dfa = *iree_tokenizer_segmenter_split_isolated_dfa(chain.stages.back());
   uint8_t* tables = nullptr;
-  for (size_t i = 1; i < chain.stages.size(); ++i) {
-    const auto first = dfa;
+  for (size_t i = chain.stages.size() - 1; i > 0; --i) {
+    const auto second = dfa;
+    const iree_tokenizer_regex_dfa_t* pair[] = {
+        iree_tokenizer_segmenter_split_isolated_dfa(chain.stages[i - 1]),
+        &second};
     auto* previous = tables;
+    iree_host_size_t partner;
     IREE_CHECK_OK(iree_tokenizer_regex_try_combine_isolated(
-        &first, iree_tokenizer_segmenter_split_isolated_dfa(chain.stages[i]),
-        allocator, &dfa, &tables));
+        pair, 2, allocator, &partner, &dfa, &tables));
     IREE_CHECK_OK(iree_tokenizer_regex_dfa_validate(&dfa));
     iree_allocator_free(allocator, previous);
   }
@@ -146,7 +147,13 @@ extern "C" int LLVMFuzzerInitialize(int* argc, char*** argv) {
     IREE_CHECK_OK(iree_tokenizer_segmenter_sequence_allocate(
         children.data(), count, allocator, &chains[i].sequence));
   }
-  CombineIndependentSplits(chains.back());
+  // Disjoint dense and exact Unicode predicates, including failed prefixes.
+  CombineSplits(chains[4 * kPolicies],
+                {R"(\p{N}{1,3})", "[é中]+|ab+c", "[¡※!]+|x+y", R"(\p{C}+)"});
+  // Initial symbols also consumed by the last matcher. An isolated span
+  // can end a word, satisfy '$', or make a negative lookahead succeed.
+  CombineSplits(chains.back(), {R"(\p{N}{1,2})", ":+", "#",
+                                R"(a$|a²b|[^\p{L}\s]?\p{L}+|\s+(?!\S)|\s+)"});
   return 0;
 }
 
