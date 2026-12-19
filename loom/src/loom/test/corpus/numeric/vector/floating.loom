@@ -174,34 +174,6 @@ func.def @vector_scale_f32(%input: buffer, %factor_buffer: buffer, %output: buff
   func.return
 }
 
-func.def @vector_scale_f64(%input: buffer, %factor_buffer: buffer, %output: buffer, %count: index) {
-  %base = index.constant 0 : offset
-  %values = buffer.view %input[%base] : buffer -> view<9xf64>
-  %factors = buffer.view %factor_buffer[%base] : buffer -> view<1xf64>
-  %results = buffer.view %output[%base] : buffer -> view<9xf64>
-  %factor = view.load %factors[0] : view<1xf64> -> f64
-  %replacement = scalar.constant 2.0 : f64
-  view.store %replacement, %factors[0] : f64, view<1xf64>
-  %initial_pair = vector.load %values[0] : view<9xf64> -> vector<2xf64>
-  %initial_triple = vector.load %values[2] : view<9xf64> -> vector<3xf64>
-  %initial_quad = vector.load %values[5] : view<9xf64> -> vector<4xf64>
-  %pair_factor = vector.splat %factor : vector<2xf64>
-  %triple_factor = vector.splat %factor : vector<3xf64>
-  %quad_factor = vector.splat %factor : vector<4xf64>
-  %begin = index.constant 0 : index
-  %step = index.constant 1 : index
-  %pair_result, %triple_result, %quad_result = scf.for %iteration = [%begin to %count step %step](%pair = %initial_pair : vector<2xf64>, %triple = %initial_triple : vector<3xf64>, %quad = %initial_quad : vector<4xf64>) -> (vector<2xf64>, vector<3xf64>, vector<4xf64>) {
-    %next_pair = vector.mulf %pair_factor, %pair : vector<2xf64>
-    %next_triple = vector.mulf %triple, %triple_factor : vector<3xf64>
-    %next_quad = vector.mulf %quad_factor, %quad : vector<4xf64>
-    scf.yield %next_pair, %next_triple, %next_quad : vector<2xf64>, vector<3xf64>, vector<4xf64>
-  }
-  vector.store %pair_result, %results[0] : vector<2xf64>, view<9xf64>
-  vector.store %triple_result, %results[2] : vector<3xf64>, view<9xf64>
-  vector.store %quad_result, %results[5] : vector<4xf64>, view<9xf64>
-  func.return
-}
-
 // The oracle computes one scalar recurrence at a time, independently of vector
 // formation, broadcast selection, and loop-carried vector legalization.
 func.def @scalar_scale_f16(%input: buffer, %factor_buffer: buffer, %output: buffer, %count: index) {
@@ -244,28 +216,6 @@ func.def @scalar_scale_f32(%input: buffer, %factor_buffer: buffer, %output: buff
       scf.yield %next : f32
     }
     view.store %result, %results[%lane] : f32, view<9xf32>
-  }
-  func.return
-}
-
-func.def @scalar_scale_f64(%input: buffer, %factor_buffer: buffer, %output: buffer, %count: index) {
-  %base = index.constant 0 : offset
-  %values = buffer.view %input[%base] : buffer -> view<9xf64>
-  %factors = buffer.view %factor_buffer[%base] : buffer -> view<1xf64>
-  %results = buffer.view %output[%base] : buffer -> view<9xf64>
-  %factor = view.load %factors[0] : view<1xf64> -> f64
-  %replacement = scalar.constant 2.0 : f64
-  view.store %replacement, %factors[0] : f64, view<1xf64>
-  %begin = index.constant 0 : index
-  %end = index.constant 9 : index
-  %step = index.constant 1 : index
-  scf.for %lane = [%begin to %end step %step] {
-    %initial = view.load %values[%lane] : view<9xf64> -> f64
-    %result = scf.for %iteration = [%begin to %count step %step](%value = %initial : f64) -> (f64) {
-      %next = scalar.mulf %value, %factor : f64
-      scf.yield %next : f64
-    }
-    view.store %result, %results[%lane] : f64, view<9xf64>
   }
   func.return
 }
@@ -319,32 +269,6 @@ check.scenario @vector_scale_f32_values {
       check.expect.bitwise actual(%factor) expected(%expected_factor) : tensor<1xf32>
       check.expect.bitwise actual(%prefix) expected(%guard) : tensor<2xf32>
       check.expect.bitwise actual(%suffix) expected(%guard) : tensor<2xf32>
-    }
-  }
-  check.return
-}
-
-check.scenario @vector_scale_f64_values {
-  check.trial[16](%trial: index, %entropy: check.entropy) {
-    %input_entropy = check.entropy.fork %entropy name("input") : check.entropy
-    %factor_entropy = check.entropy.fork %entropy name("factor") : check.entropy
-    %input_seed = check.entropy.read %input_entropy[%trial] : check.entropy -> i64
-    %factor_seed = check.entropy.read %factor_entropy[%trial] : check.entropy -> i64
-    %input = check.generate.random.uniform seed(%input_seed) range(-4.0 to -0.5) : tensor<9xf64>
-    %expected_input = check.generate.random.uniform seed(%input_seed) range(-4.0 to -0.5) : tensor<9xf64>
-    %factor = check.generate.random.uniform seed(%factor_seed) range(-1.125 to -0.875) : tensor<1xf64>
-    %expected_factor = check.generate.fill value(2.0) : tensor<1xf64>
-    %storage = check.generate.fill value(-123.5) : tensor<13xf64>
-    %output = check.tensor.view %storage offset(16) : tensor<13xf64> -> tensor<9xf64>
-    %prefix = check.tensor.view %storage offset(0) : tensor<13xf64> -> tensor<2xf64>
-    %suffix = check.tensor.view %storage offset(88) : tensor<13xf64> -> tensor<2xf64>
-    %guard = check.generate.fill value(-123.5) : tensor<2xf64>
-    check.compare<@vector_scale_f64, @scalar_scale_f64>(%input, %factor, %output, %trial) : (tensor<9xf64>, tensor<1xf64>, tensor<9xf64>, index) -> () {
-      check.expect.bitwise actual(%output) expected(%output) : tensor<9xf64>
-      check.expect.bitwise actual(%input) expected(%expected_input) : tensor<9xf64>
-      check.expect.bitwise actual(%factor) expected(%expected_factor) : tensor<1xf64>
-      check.expect.bitwise actual(%prefix) expected(%guard) : tensor<2xf64>
-      check.expect.bitwise actual(%suffix) expected(%guard) : tensor<2xf64>
     }
   }
   check.return

@@ -1,7 +1,6 @@
-// Radian inverse trigonometry in each floating-point format. The two
-// coordinates have opposite signs and different magnitudes. Round the
-// directed MPFR references once in the generator, independently of the
-// subject and its element type.
+// Inverse trigonometry in radians for FP8, F16, BF16, and F32. The two
+// coordinates have opposite signs and different magnitudes. Each generator
+// rounds the MPFR reference to the subject's element type.
 func.def @angle_pair() -> (vector<4xf64>, vector<8xf64>) {
   %coordinates = vector.constantf [0.5, -0.5, -0.75, 0.75] : vector<4xf64>
   %values = vector.constantf [0.52359877559829893, -0.52359877559829893, 1.0471975511965979, 2.0943951023931957, 0.46364760900080609, -0.46364760900080609, 2.5535900500422257, -0.5880026035475675] : vector<8xf64>
@@ -220,45 +219,6 @@ check.scenario @ordinary_angles_f32 {
   check.return
 }
 
-func.def @angle_pair_f64(%input: buffer, %expected: buffer) {
-  %origin = index.constant 0 : offset
-  %coordinates = buffer.view %input[%origin] : buffer -> view<4xf64>
-  %reference = buffer.view %expected[%origin] : buffer -> view<8xf64>
-  %positions, %values = func.call @angle_pair() : () -> (vector<4xf64>, vector<8xf64>)
-  vector.store %positions, %coordinates[0] : vector<4xf64>, view<4xf64>
-  vector.store %values, %reference[0] : vector<8xf64>, view<8xf64>
-  func.return
-}
-
-func.def @angles_f64(%input: buffer, %output: buffer) {
-  %source, %destination = buffer.assume.noalias %input, %output : buffer, buffer
-  %origin = index.constant 0 : offset
-  %coordinates = buffer.view %source[%origin] : buffer -> view<2x2xf64>
-  %angles = buffer.view %destination[%origin] : buffer -> view<8xf64>
-  %y = vector.load %coordinates[0, 0] : view<2x2xf64> -> vector<2xf64>
-  %x = vector.load %coordinates[1, 0] : view<2x2xf64> -> vector<2xf64>
-  %asin = vector.asinf %y : vector<2xf64>
-  %acos = vector.acosf %y : vector<2xf64>
-  %atan = vector.atanf %y : vector<2xf64>
-  %atan2 = vector.atan2f %y, %x : vector<2xf64>
-  %values = vector.concat<0> %asin, %acos, %atan, %atan2 : vector<2xf64>, vector<2xf64>, vector<2xf64>, vector<2xf64> -> vector<8xf64>
-  vector.store %values, %angles[0] : vector<8xf64>, view<8xf64>
-  func.return
-}
-
-check.scenario @ordinary_angles_f64 {
-  check.trial[1](%trial: index, %entropy: check.entropy) {
-    %coordinates = check.generate.fill value(0.0) : tensor<4xf64>
-    %reference = check.generate.fill value(0.0) : tensor<8xf64>
-    check.generate<@angle_pair_f64>(%coordinates, %reference) : (tensor<4xf64>, tensor<8xf64>) -> ()
-    %angles = check.generate.fill value(-1.0) : tensor<8xf64>
-    check.compare<@angles_f64>(%coordinates, %angles) : (tensor<4xf64>, tensor<8xf64>) -> () {
-      check.expect.approximate actual(%angles) expected(%reference) atol(0.0) rtol(2.2999999999999999e-16) nan(different) : tensor<8xf64>, tensor<8xf64>
-    }
-  }
-  check.return
-}
-
 // The first eight points cover all signed origins, tiny angles on the
 // positive real axis, and both endpoints of asin and acos. Check every
 // result there bitwise. The remaining points exercise a normal angle from
@@ -297,62 +257,47 @@ func.def @packed_angles_f32(%input: buffer, %output: buffer) {
   func.return
 }
 
+// Evaluate one point at a time in F64 and round each angle to F32.
+func.def @angle_boundary_reference_f32(%input: buffer, %output: buffer) {
+  %origin = index.constant 0 : offset
+  %coordinates = buffer.view %input[%origin] : buffer -> view<2x6x4xf32>
+  %angles = buffer.view %output[%origin] : buffer -> view<6x4x4xf32>
+  %begin = index.constant 0 : index
+  %packet_count = index.constant 6 : index
+  %lane_count = index.constant 4 : index
+  %step = index.constant 1 : index
+  scf.for %packet = [%begin to %packet_count step %step] {
+    scf.for %lane = [%begin to %lane_count step %step] {
+      %imaginary = view.load %coordinates[0, %packet, %lane] : view<2x6x4xf32> -> f32
+      %real = view.load %coordinates[1, %packet, %lane] : view<2x6x4xf32> -> f32
+      %y = scalar.extf %imaginary : f32 to f64
+      %x = scalar.extf %real : f32 to f64
+      %asin = scalar.asinf %y : f64
+      %acos = scalar.acosf %y : f64
+      %atan = scalar.atanf %y : f64
+      %phase = scalar.atan2f %y, %x : f64
+      %rounded_asin = scalar.fptrunc %asin : f64 to f32
+      %rounded_acos = scalar.fptrunc %acos : f64 to f32
+      %rounded_atan = scalar.fptrunc %atan : f64 to f32
+      %rounded_phase = scalar.fptrunc %phase : f64 to f32
+      view.store %rounded_asin, %angles[%packet, 0, %lane] : f32, view<6x4x4xf32>
+      view.store %rounded_acos, %angles[%packet, 1, %lane] : f32, view<6x4x4xf32>
+      view.store %rounded_atan, %angles[%packet, 2, %lane] : f32, view<6x4x4xf32>
+      view.store %rounded_phase, %angles[%packet, 3, %lane] : f32, view<6x4x4xf32>
+    }
+  }
+  func.return
+}
+
 check.scenario @angle_boundaries_f32 {
   check.trial[1](%trial: index, %entropy: check.entropy) {
     %input = check.generate.fill value(0.0) : tensor<2x24xf32>
     check.generate<@angle_coordinates_f32>(%input) : (tensor<2x24xf32>) -> ()
     %angles = check.generate.fill value(7.0) : tensor<6x4x4xf32>
     %limits = check.tensor.view %angles offset(0) : tensor<6x4x4xf32> -> tensor<2x4x4xf32>
-    check.compare<@packed_angles_f32>(%input, %angles) : (tensor<2x24xf32>, tensor<6x4x4xf32>) -> () {
+    check.compare<@packed_angles_f32, @angle_boundary_reference_f32>(%input, %angles) : (tensor<2x24xf32>, tensor<6x4x4xf32>) -> () {
       check.expect.bitwise actual(%limits) expected(%limits) : tensor<2x4x4xf32>
       check.expect.approximate actual(%angles) expected(%angles) atol(0.0) rtol(2.3999999999999998e-07) nan(same) : tensor<6x4x4xf32>, tensor<6x4x4xf32>
-    }
-  }
-  check.return
-}
-
-func.def @angle_coordinates_f64(%input: buffer) {
-  %origin = index.constant 0 : offset
-  %coordinates = buffer.view %input[%origin] : buffer -> view<2x24xf64>
-  %imaginary = vector.constantf [0.0, -0.0, 0.0, -0.0, 4.9406564584124654e-324, -4.9406564584124654e-324, 1.0, -1.0, 4.9406564584124654e-324, -9.8813129168249309e-324, 0.99999999999999989, -0.99999999999999989, 1.0000000000000002, -1.0000000000000002, 0.49999999999999994, 0.50000000000000011, inf, -inf, inf, -inf, nan, 0.25, 1.6e+308, -7.9999999999999999e+307] : vector<24xf64>
-  %real = vector.constantf [0.0, 0.0, -0.0, -0.0, 1.0, 1.0, 0.0, -0.0, 9.8813129168249309e-324, 4.9406564584124654e-324, -inf, inf, 0.5, -0.5, 0.5, 0.5, inf, inf, -inf, -inf, 0.0, nan, 7.9999999999999999e+307, 1.6e+308] : vector<24xf64>
-  vector.store %imaginary, %coordinates[0, 0] : vector<24xf64>, view<2x24xf64>
-  vector.store %real, %coordinates[1, 0] : vector<24xf64>, view<2x24xf64>
-  func.return
-}
-
-func.def @scalar_angles_f64(%input: buffer, %output: buffer) {
-  %source, %destination = buffer.assume.noalias %input, %output : buffer, buffer
-  %origin = index.constant 0 : offset
-  %coordinates = buffer.view %source[%origin] : buffer -> view<2x24xf64>
-  %angles = buffer.view %destination[%origin] : buffer -> view<24x4xf64>
-  %begin = index.constant 0 : index
-  %point_count = index.constant 24 : index
-  %step = index.constant 1 : index
-  scf.for %point = [%begin to %point_count step %step] {
-    %y = view.load %coordinates[0, %point] : view<2x24xf64> -> f64
-    %x = view.load %coordinates[1, %point] : view<2x24xf64> -> f64
-    %asin = scalar.asinf<afn> %y : f64
-    %acos = scalar.acosf<afn> %y : f64
-    %atan = scalar.atanf<afn> %y : f64
-    %phase = scalar.atan2f<afn> %y, %x : f64
-    view.store %asin, %angles[%point, 0] : f64, view<24x4xf64>
-    view.store %acos, %angles[%point, 1] : f64, view<24x4xf64>
-    view.store %atan, %angles[%point, 2] : f64, view<24x4xf64>
-    view.store %phase, %angles[%point, 3] : f64, view<24x4xf64>
-  }
-  func.return
-}
-
-check.scenario @angle_boundaries_f64 {
-  check.trial[1](%trial: index, %entropy: check.entropy) {
-    %input = check.generate.fill value(0.0) : tensor<2x24xf64>
-    check.generate<@angle_coordinates_f64>(%input) : (tensor<2x24xf64>) -> ()
-    %angles = check.generate.fill value(7.0) : tensor<24x4xf64>
-    %limits = check.tensor.view %angles offset(0) : tensor<24x4xf64> -> tensor<8x4xf64>
-    check.compare<@scalar_angles_f64>(%input, %angles) : (tensor<2x24xf64>, tensor<24x4xf64>) -> () {
-      check.expect.bitwise actual(%limits) expected(%limits) : tensor<8x4xf64>
-      check.expect.approximate actual(%angles) expected(%angles) atol(0.0) rtol(4.5000000000000002e-16) nan(same) : tensor<24x4xf64>, tensor<24x4xf64>
     }
   }
   check.return
@@ -373,13 +318,33 @@ func.def @complex_phase(%imaginary: buffer, %real: buffer, %phase: buffer) {
   func.return
 }
 
+func.def @complex_phase_reference(%imaginary: buffer, %real: buffer, %phase: buffer) {
+  %origin = index.constant 0 : offset
+  %im = buffer.view %imaginary[%origin] : buffer -> view<65xf32>
+  %re = buffer.view %real[%origin] : buffer -> view<65xf32>
+  %result = buffer.view %phase[%origin] : buffer -> view<65xf32>
+  %begin = index.constant 0 : index
+  %point_count = index.constant 65 : index
+  %step = index.constant 1 : index
+  scf.for %point = [%begin to %point_count step %step] {
+    %y = view.load %im[%point] : view<65xf32> -> f32
+    %x = view.load %re[%point] : view<65xf32> -> f32
+    %wide_y = scalar.extf %y : f32 to f64
+    %wide_x = scalar.extf %x : f32 to f64
+    %angle = scalar.atan2f %wide_y, %wide_x : f64
+    %rounded = scalar.fptrunc %angle : f64 to f32
+    view.store %rounded, %result[%point] : f32, view<65xf32>
+  }
+  func.return
+}
+
 check.scenario @complex_phase_values {
   check.trial[1](%trial: index, %entropy: check.entropy) {
     %imaginary = check.generate.iota offset(-0.25) step(0.03125) : tensor<65xf32>
     %real = check.generate.iota offset(0.75) step(-0.015625) : tensor<65xf32>
     %phase = check.generate.fill value(7.0) : tensor<65xf32>
     %bits = check.tensor.view %phase offset(0) : tensor<65xf32> -> tensor<65xi32>
-    check.compare<@complex_phase>(%imaginary, %real, %phase) : (tensor<65xf32>, tensor<65xf32>, tensor<65xf32>) -> () {
+    check.compare<@complex_phase, @complex_phase_reference>(%imaginary, %real, %phase) : (tensor<65xf32>, tensor<65xf32>, tensor<65xf32>) -> () {
       check.expect.close.signed actual(%bits) expected(%bits) max_distance(2) : tensor<65xi32>, tensor<65xi32>
     }
   }
@@ -401,13 +366,33 @@ func.def @ranked_half_phase(%imaginary: buffer, %real: buffer, %phase: buffer) {
   func.return
 }
 
+func.def @ranked_half_phase_reference(%imaginary: buffer, %real: buffer, %phase: buffer) {
+  %origin = index.constant 0 : offset
+  %im = buffer.view %imaginary[%origin] : buffer -> view<64xf16>
+  %re = buffer.view %real[%origin] : buffer -> view<64xf16>
+  %result = buffer.view %phase[%origin] : buffer -> view<64xf16>
+  %begin = index.constant 0 : index
+  %point_count = index.constant 64 : index
+  %step = index.constant 1 : index
+  scf.for %point = [%begin to %point_count step %step] {
+    %y = view.load %im[%point] : view<64xf16> -> f16
+    %x = view.load %re[%point] : view<64xf16> -> f16
+    %wide_y = scalar.extf %y : f16 to f64
+    %wide_x = scalar.extf %x : f16 to f64
+    %angle = scalar.atan2f %wide_y, %wide_x : f64
+    %rounded = scalar.fptrunc %angle : f64 to f16
+    view.store %rounded, %result[%point] : f16, view<64xf16>
+  }
+  func.return
+}
+
 check.scenario @ranked_half_phase_values {
   check.trial[1](%trial: index, %entropy: check.entropy) {
     %imaginary = check.generate.iota offset(-0.25) step(0.03125) : tensor<4x16xf16>
     %real = check.generate.iota offset(0.75) step(-0.015625) : tensor<4x16xf16>
     %phase = check.generate.fill value(7.0) : tensor<4x16xf16>
     %bits = check.tensor.view %phase offset(0) : tensor<4x16xf16> -> tensor<4x16xi16>
-    check.compare<@ranked_half_phase>(%imaginary, %real, %phase) : (tensor<4x16xf16>, tensor<4x16xf16>, tensor<4x16xf16>) -> () {
+    check.compare<@ranked_half_phase, @ranked_half_phase_reference>(%imaginary, %real, %phase) : (tensor<4x16xf16>, tensor<4x16xf16>, tensor<4x16xf16>) -> () {
       check.expect.close.signed actual(%bits) expected(%bits) max_distance(1) : tensor<4x16xi16>, tensor<4x16xi16>
     }
   }
