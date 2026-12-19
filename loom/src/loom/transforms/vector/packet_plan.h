@@ -38,6 +38,14 @@ static inline bool loom_vector_packet_private_staging_allowed(
       policy->flags, LOOM_TARGET_VECTOR_PACKET_POLICY_FLAG_NO_PRIVATE_STAGING);
 }
 
+// Without indexed carriers or private storage, a full snapshot must stay
+// in SSA as individual register packets.
+static inline bool loom_vector_packet_requires_register_snapshot(
+    const loom_target_vector_packet_policy_t* policy) {
+  return !policy->maximum_indexed_bit_count &&
+         !loom_vector_packet_private_staging_allowed(policy);
+}
+
 // A single snapshot can feed every occurrence of a repeated operand.
 // Multiple snapshots that already fill the bank leave no scratch registers
 // for the computation. Prefer capturing the output of each packet instead.

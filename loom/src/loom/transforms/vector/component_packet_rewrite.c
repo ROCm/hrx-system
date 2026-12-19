@@ -466,8 +466,8 @@ static iree_status_t loom_vector_component_materialize(
   iree_host_size_t external_count = 0;
   loom_value_id_t* escape_packets = NULL;
   if (escape_count != 0) {
-    // Only the original consumer can have escaping results. Its selected
-    // member and packet counts still bound this array to the expansion limit.
+    // A mandatory register snapshot keeps one escaping result per packet.
+    // For other components the static expansion budget bounds the product.
     const iree_host_size_t escape_packet_count =
         escape_count * component->packet_count;
     IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
@@ -812,7 +812,7 @@ static bool loom_vector_component_request_compact_inputs(
   return requested;
 }
 
-IREE_ATTRIBUTE_COLD iree_status_t loom_vector_component_plan_windows(
+IREE_ATTRIBUTE_COLD static iree_status_t loom_vector_component_plan_windows(
     loom_vector_component_plan_t* plan, uint32_t record_index,
     uint32_t* out_rewritten_op_count) {
   loom_vector_component_record_t* record = &plan->records[record_index];
@@ -854,6 +854,105 @@ IREE_ATTRIBUTE_COLD iree_status_t loom_vector_component_plan_windows(
   }
   IREE_RETURN_IF_ERROR(loom_vector_component_project_windows(plan, record));
   ++*out_rewritten_op_count;
+  return iree_ok_status();
+}
+
+// A store consumes successive packets. A static scalar extract consumes one
+// known lane in one packet. On targets that can split and rejoin dense
+// register windows, a transpose or its projected slices can consume packets
+// too. A single such use names its source record as the terminal.
+// Inheriting the identity in reverse dominance order distinguishes
+// repeated operands and reconverging paths from independent consumers. Only
+// a shape alias passes the exact stored value back to its producer. When
+// multiple consumers require a whole register snapshot, every producer in
+// the expression needs that same partition, including across budget cuts.
+iree_status_t loom_vector_component_prepare_terminals(
+    loom_vector_component_plan_t* plan, uint32_t* out_rewritten_op_count) {
+  const loom_target_vector_packet_policy_t* policy =
+      plan->context->vector_packet_policy;
+  const bool can_join_windows = iree_any_bit_set(
+      policy->flags, LOOM_TARGET_VECTOR_PACKET_POLICY_FLAG_OVERLAPPING_WINDOWS);
+  const bool register_snapshots =
+      loom_vector_packet_requires_register_snapshot(policy) &&
+      iree_any_bit_set(
+          policy->flags,
+          LOOM_TARGET_VECTOR_PACKET_POLICY_FLAG_RETAIN_COMPUTE_WIDTH);
+  for (uint32_t record_index = plan->record_count; record_index > 0;
+       --record_index) {
+    loom_vector_component_record_t* record = &plan->records[record_index - 1u];
+    if (record->blocked) {
+      continue;
+    }
+    const loom_value_id_t result = loom_op_const_results(record->op)[0];
+    const loom_value_t* result_value =
+        loom_module_value(plan->context->module, result);
+    // A projection exposes its producers' windows in the same walk.
+    if (record->window_packet_lanes &&
+        (record->compact_requested || result_value->use_count > 1)) {
+      IREE_RETURN_IF_ERROR(loom_vector_component_plan_windows(
+          plan, record_index - 1u, out_rewritten_op_count));
+    }
+    if (*out_rewritten_op_count) {
+      continue;
+    }
+    uint32_t terminal = 0;
+    bool stored = false;
+    const loom_use_t* use = NULL;
+    loom_value_for_each_use(result_value, use) {
+      const loom_op_t* user_op = loom_use_user_op(*use);
+      if (user_op->parent_block != record->op->parent_block) {
+        terminal = 0;
+        break;
+      }
+      const bool store = loom_vector_store_isa(user_op) &&
+                         loom_vector_store_value(user_op) == result;
+      const bool window =
+          can_join_windows &&
+          (loom_vector_transpose_isa(user_op) ||
+           (record->result_packet_lanes && loom_vector_slice_isa(user_op) &&
+            loom_vector_slice_offsets(user_op).count == 0 &&
+            loom_type_rank(result_value->type) == 1));
+      if (store || window ||
+          (loom_vector_extract_isa(user_op) &&
+           loom_vector_extract_indices(user_op).count == 0 &&
+           loom_type_is_scalar(loom_module_value_type(
+               plan->context->module, loom_vector_extract_result(user_op))))) {
+        terminal = result_value->use_count == 1
+                       ? record_index
+                       : LOOM_VECTOR_COMPONENT_SHARED_TERMINAL;
+        stored |= store;
+        if (store && result_value->use_count == 1) {
+          record->store_value = result;
+        }
+        continue;
+      }
+      if (user_op->result_count != 1) {
+        terminal = 0;
+        break;
+      }
+      const uint32_t consumer_index = loom_vector_component_record_for_value(
+          plan, loom_op_const_results(user_op)[0]);
+      if (consumer_index == LOOM_VECTOR_COMPONENT_INDEX_INVALID ||
+          plan->records[consumer_index].lane_count != record->lane_count ||
+          !plan->records[consumer_index].packet_terminal) {
+        terminal = 0;
+        break;
+      }
+      const loom_vector_component_record_t* consumer =
+          &plan->records[consumer_index];
+      stored |= consumer->shared_snapshot;
+      if (consumer->shape_alias && result_value->use_count == 1) {
+        record->store_value = consumer->store_value;
+      }
+      const uint32_t consumer_terminal = consumer->packet_terminal;
+      terminal = terminal && terminal != consumer_terminal
+                     ? LOOM_VECTOR_COMPONENT_SHARED_TERMINAL
+                     : consumer_terminal;
+    }
+    record->packet_terminal = terminal;
+    record->shared_snapshot = register_snapshots && stored &&
+                              terminal == LOOM_VECTOR_COMPONENT_SHARED_TERMINAL;
+  }
   return iree_ok_status();
 }
 

@@ -76,24 +76,24 @@ kernel.def @wide() {
 low.kernel.def target<spirv.logical.core> abi_layout({signature = (buffer, buffer) -> ()}) workgroup_size(1, 1, 1) workgroup_count(1, 1, 1) @wide() asm {
   %input = resource<hal_binding> {index = 0, source_type = hal.buffer} : reg<spirv.ptr.storage_buffer>
   %output = resource<hal_binding> {index = 1, source_type = hal.buffer} : reg<spirv.ptr.storage_buffer>
-  %21 = OpConstant.i32 0 : reg<spirv.id : index>
-  %22 = OpPtrAccessChain.storage_buffer.v4f32.address_index %input, %21
-  %23 = OpLoad.storage_buffer.v4f32 %22 : reg<spirv.id : vector<4xf32>>
-  %24 = OpConstant.i32 4 : reg<spirv.id : index>
-  %25 = OpPtrAccessChain.storage_buffer.f32.address_index %input, %24
-  %26 = OpLoad.storage_buffer.f32 %25
-  %27 = OpFmaKHR.v4f32 %23, %23, %23 : reg<spirv.id>
-  %28 = OpFUnordNotEqual.v4f32 %27, %27 : reg<spirv.id>
-  %29 = OpConstant.f32 2143289344 : reg<spirv.id>
-  %30 = OpCompositeConstruct.v4f32 %29, %29, %29, %29 : reg<spirv.id>
-  %31 = OpSelect.v4f32 %28, %30, %27
-  %32 = OpFmaKHR.f32 %26, %26, %26 : reg<spirv.id>
-  %33 = OpFUnordNotEqual.f32 %32, %32 : reg<spirv.id>
-  %35 = OpSelect.f32 %33, %29, %32
-  %37 = OpPtrAccessChain.storage_buffer.v4f32.address_index %output, %21
-  OpStore.storage_buffer.v4f32 %37, %31
-  %39 = OpPtrAccessChain.storage_buffer.f32.address_index %output, %24
-  OpStore.storage_buffer.f32 %39, %35
+  %19 = OpConstant.i32 0 : reg<spirv.id : index>
+  %20 = OpPtrAccessChain.storage_buffer.v4f32.address_index %input, %19
+  %21 = OpLoad.storage_buffer.v4f32 %20 : reg<spirv.id : vector<4xf32>>
+  %22 = OpConstant.i32 4 : reg<spirv.id : index>
+  %23 = OpPtrAccessChain.storage_buffer.f32.address_index %input, %22
+  %24 = OpLoad.storage_buffer.f32 %23
+  %25 = OpFmaKHR.v4f32 %21, %21, %21 : reg<spirv.id>
+  %26 = OpFUnordNotEqual.v4f32 %25, %25 : reg<spirv.id>
+  %27 = OpConstant.f32 2143289344 : reg<spirv.id>
+  %28 = OpCompositeConstruct.v4f32 %27, %27, %27, %27 : reg<spirv.id>
+  %29 = OpSelect.v4f32 %26, %28, %25
+  %30 = OpFmaKHR.f32 %24, %24, %24 : reg<spirv.id>
+  %31 = OpFUnordNotEqual.f32 %30, %30 : reg<spirv.id>
+  %33 = OpSelect.f32 %31, %27, %30
+  %35 = OpPtrAccessChain.storage_buffer.v4f32.address_index %output, %19
+  OpStore.storage_buffer.v4f32 %35, %29
+  %37 = OpPtrAccessChain.storage_buffer.f32.address_index %output, %22
+  OpStore.storage_buffer.f32 %37, %33
   return
 }
 

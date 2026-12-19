@@ -349,92 +349,6 @@ static iree_status_t loom_vector_component_classify_op(
   return iree_ok_status();
 }
 
-// A store consumes successive packets. A static scalar extract consumes one
-// known lane in one packet. On targets that can split and rejoin dense
-// register windows, a transpose or its projected slices can consume packets
-// too. A single such use names its source record as the terminal.
-// Inheriting the identity in reverse dominance order distinguishes
-// repeated operands and reconverging paths from independent consumers. Only
-// a shape alias passes the exact stored value back to its producer.
-static iree_status_t loom_vector_component_prepare_terminals(
-    loom_vector_component_plan_t* plan, uint32_t* out_rewritten_op_count) {
-  const bool can_join_windows = iree_any_bit_set(
-      plan->context->vector_packet_policy->flags,
-      LOOM_TARGET_VECTOR_PACKET_POLICY_FLAG_OVERLAPPING_WINDOWS);
-  for (uint32_t record_index = plan->record_count; record_index > 0;
-       --record_index) {
-    loom_vector_component_record_t* record = &plan->records[record_index - 1u];
-    if (record->blocked) {
-      continue;
-    }
-    const loom_value_id_t result = loom_op_const_results(record->op)[0];
-    const loom_value_t* result_value =
-        loom_module_value(plan->context->module, result);
-    // A projection exposes its producers' windows in the same walk.
-    if (record->window_packet_lanes &&
-        (record->compact_requested || result_value->use_count > 1)) {
-      IREE_RETURN_IF_ERROR(loom_vector_component_plan_windows(
-          plan, record_index - 1u, out_rewritten_op_count));
-    }
-    if (*out_rewritten_op_count) {
-      continue;
-    }
-    uint32_t terminal = 0;
-    const loom_use_t* use = NULL;
-    loom_value_for_each_use(result_value, use) {
-      const loom_op_t* user_op = loom_use_user_op(*use);
-      if (user_op->parent_block != record->op->parent_block) {
-        terminal = 0;
-        break;
-      }
-      const bool store = loom_vector_store_isa(user_op) &&
-                         loom_vector_store_value(user_op) == result;
-      const bool window =
-          can_join_windows &&
-          (loom_vector_transpose_isa(user_op) ||
-           (record->result_packet_lanes && loom_vector_slice_isa(user_op) &&
-            loom_vector_slice_offsets(user_op).count == 0 &&
-            loom_type_rank(result_value->type) == 1));
-      if (store || window ||
-          (loom_vector_extract_isa(user_op) &&
-           loom_vector_extract_indices(user_op).count == 0 &&
-           loom_type_is_scalar(loom_module_value_type(
-               plan->context->module, loom_vector_extract_result(user_op))))) {
-        terminal = result_value->use_count == 1
-                       ? record_index
-                       : LOOM_VECTOR_COMPONENT_SHARED_TERMINAL;
-        if (store && result_value->use_count == 1) {
-          record->store_value = result;
-        }
-        continue;
-      }
-      if (user_op->result_count != 1) {
-        terminal = 0;
-        break;
-      }
-      const uint32_t consumer_index = loom_vector_component_record_for_value(
-          plan, loom_op_const_results(user_op)[0]);
-      if (consumer_index == LOOM_VECTOR_COMPONENT_INDEX_INVALID ||
-          plan->records[consumer_index].lane_count != record->lane_count ||
-          !plan->records[consumer_index].packet_terminal) {
-        terminal = 0;
-        break;
-      }
-      const loom_vector_component_record_t* consumer =
-          &plan->records[consumer_index];
-      if (consumer->shape_alias && result_value->use_count == 1) {
-        record->store_value = consumer->store_value;
-      }
-      const uint32_t consumer_terminal = consumer->packet_terminal;
-      terminal = terminal && terminal != consumer_terminal
-                     ? LOOM_VECTOR_COMPONENT_SHARED_TERMINAL
-                     : consumer_terminal;
-    }
-    record->packet_terminal = terminal;
-  }
-  return iree_ok_status();
-}
-
 static uint32_t loom_vector_component_operand_root(
     loom_vector_component_plan_t* plan,
     const loom_vector_component_record_t* record, uint16_t operand_index) {
@@ -1119,11 +1033,12 @@ static void loom_vector_component_constrain_producer_closures(
 
 static loom_vector_component_partition_t loom_vector_component_partition(
     const loom_vector_component_plan_t* plan, uint32_t index) {
-  if (plan->producer_closures &&
-      plan->producer_closures[index].provenance_demanded) {
+  const loom_vector_component_record_t* record = &plan->records[index];
+  if (record->shared_snapshot ||
+      (plan->producer_closures &&
+       plan->producer_closures[index].provenance_demanded)) {
     return LOOM_VECTOR_COMPONENT_REQUIRE_PACKETS;
   }
-  const loom_vector_component_record_t* record = &plan->records[index];
   const loom_scalar_type_set_t* costs =
       plan->context->vector_packet_policy->costly_vector_elements;
   const loom_op_kind_t kind = record->op->kind;
@@ -1518,8 +1433,13 @@ static iree_status_t loom_vector_component_select(
       &plan->records[component->last_member_index];
   const uint32_t ops_per_packet =
       iree_max(component->member_count, 1u + last->selects_input);
+  // A shared stored result without an indexed carrier or private storage
+  // must keep one value per packet. One operation per such value fits if
+  // even the narrowest input tuple fits a concat. Bound additional expansion.
   if ((uint64_t)component->packet_count * ops_per_packet >
-      loom_vector_component_expansion_op_limit(policy)) {
+          loom_vector_component_expansion_op_limit(policy) &&
+      !(last->shared_snapshot && ops_per_packet == 1u &&
+        component->lane_count <= UINT16_MAX)) {
     // A native computation that only exceeded the static expansion budget
     // may still feed a streaming store or a bounded store of the snapshot.
     if (last->union_partition == LOOM_VECTOR_COMPONENT_PREFER_TERMINAL &&
@@ -1626,7 +1546,9 @@ static void loom_vector_component_reconcile_producer_closure_selections(
 
 static iree_status_t loom_vector_component_query_packetized_store_roots(
     const loom_vector_component_plan_t* plan,
-    const loom_vector_component_t* component, bool* out_supported) {
+    const loom_vector_component_t* component,
+    loom_vector_packet_load_partition_t* out_shared_partition,
+    bool* out_supported) {
   *out_supported = true;
   uint32_t member_index = component->first_member_index;
   while (member_index != LOOM_VECTOR_COMPONENT_INDEX_INVALID) {
@@ -1634,6 +1556,8 @@ static iree_status_t loom_vector_component_query_packetized_store_roots(
     const loom_value_id_t result = loom_op_const_results(record->op)[0];
     const loom_value_t* value =
         loom_module_value(plan->context->module, result);
+    loom_vector_packet_memory_support_t previous =
+        LOOM_VECTOR_PACKET_MEMORY_UNSUPPORTED;
     const loom_use_t* use = NULL;
     loom_value_for_each_use(value, use) {
       const loom_op_t* user_op = loom_use_user_op(*use);
@@ -1641,12 +1565,22 @@ static iree_status_t loom_vector_component_query_packetized_store_roots(
           loom_vector_store_value(user_op) == result &&
           loom_vector_component_result_requires_packet_retention(
               plan, member_index)) {
-        IREE_RETURN_IF_ERROR(loom_vector_packet_store_supports_partition(
+        loom_vector_packet_memory_support_t support;
+        IREE_RETURN_IF_ERROR(loom_vector_packet_store_partition_support(
             plan->context, user_op, component->packet_lane_count,
-            component->packet_count, out_supported));
-        if (!*out_supported) {
+            component->packet_count, &support));
+        if (support == LOOM_VECTOR_PACKET_MEMORY_UNSUPPORTED) {
+          *out_supported = false;
           return iree_ok_status();
         }
+        // Packed and scalar consumers of the same result keep both forms
+        // live. Group its native reads without moving either observation.
+        if (record->shared_snapshot &&
+            previous != LOOM_VECTOR_PACKET_MEMORY_UNSUPPORTED &&
+            previous != support) {
+          *out_shared_partition = LOOM_VECTOR_PACKET_LOAD_GROUPED;
+        }
+        previous = support;
       }
     }
     member_index = record->next_member_index;
@@ -1711,7 +1645,7 @@ static iree_status_t loom_vector_component_defer_shaped_load_component(
 
 static iree_status_t loom_vector_component_prepare_packetized_load_roots(
     loom_vector_component_plan_t* plan, loom_vector_component_t* component,
-    bool* out_ready) {
+    loom_vector_packet_load_partition_t shared_partition, bool* out_ready) {
   *out_ready = true;
   loom_vector_packet_load_plan_t** next_plan = &component->load_plans;
   // An irregular partition has no single stride into its packets. Before
@@ -1770,11 +1704,14 @@ static iree_status_t loom_vector_component_prepare_packetized_load_roots(
       // component width so its packets remain directly consumable downstream.
       const uint32_t maximum_lane_count =
           retained_load ? component->packet_lane_count : 0;
-
+      const loom_vector_packet_load_partition_t partition =
+          !retained_load            ? LOOM_VECTOR_PACKET_LOAD_MEMORY
+          : record->shared_snapshot ? shared_partition
+                                    : LOOM_VECTOR_PACKET_LOAD_COMPONENT;
       loom_vector_packet_load_selection_t selection;
       IREE_RETURN_IF_ERROR(loom_vector_packet_load_plan_select(
           plan->context, operand_op, plan->context->vector_packet_policy,
-          maximum_lane_count, /*require_native_memory=*/false, &selection));
+          maximum_lane_count, partition, &selection));
       loom_vector_packet_load_plan_t* load_plan = selection.plan;
       if (load_plan == NULL) {
         *out_ready = false;
@@ -1828,10 +1765,12 @@ static iree_status_t loom_vector_component_prepare_memory_roots(
   const bool owns_memory_roots = iree_any_bit_set(
       policy->flags,
       LOOM_TARGET_VECTOR_PACKET_POLICY_FLAG_MEMORY_ROOT_COMPONENTS);
+  loom_vector_packet_load_partition_t shared_partition =
+      LOOM_VECTOR_PACKET_LOAD_REGULAR;
   if (owns_memory_roots) {
     bool stores_supported = false;
     IREE_RETURN_IF_ERROR(loom_vector_component_query_packetized_store_roots(
-        plan, component, &stores_supported));
+        plan, component, &shared_partition, &stores_supported));
     if (!stores_supported) {
       // Let the store planner choose another sequence when the transfer
       // cannot consume the component width or its tail directly.
@@ -1849,7 +1788,7 @@ static iree_status_t loom_vector_component_prepare_memory_roots(
   if (owns_memory_roots) {
     bool load_roots_ready = false;
     IREE_RETURN_IF_ERROR(loom_vector_component_prepare_packetized_load_roots(
-        plan, component, &load_roots_ready));
+        plan, component, shared_partition, &load_roots_ready));
     if (!load_roots_ready) {
       return iree_ok_status();
     }

@@ -83,3 +83,32 @@ check.scenario @packed_low_bits {
   }
   check.return
 }
+
+// Both writes overwrite the input. The second also overwrites all but the
+// first halfword of the first write and must reuse the original truncation.
+func.def @shared_low_bits(%data: buffer) {
+  %base = index.constant 0 : offset
+  %source = buffer.view %data[%base] : buffer -> view<260xi32>
+  %halves = buffer.view %data[%base] : buffer -> view<520xi16>
+  %target = view.assume.alignment %halves {minimum_alignment = 4} : view<520xi16>
+  %words = vector.load %source[0] : view<260xi32> -> vector<257xi32>
+  %low = vector.trunci %words : vector<257xi32> to vector<257xi16>
+  vector.store %low, %target[2] : vector<257xi16>, view<520xi16>
+  vector.store %low, %target[3] : vector<257xi16>, view<520xi16>
+  func.return
+}
+
+check.scenario @shared_low_bits_values {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %data = check.generate.iota offset(66536) step(1) : tensor<260xi32>
+    %first = check.tensor.view %data offset(4) : tensor<260xi32> -> tensor<1xi16>
+    %second = check.tensor.view %data offset(6) : tensor<260xi32> -> tensor<257xi16>
+    %prefix = check.generate.fill value(1000) : tensor<1xi16>
+    %expected = check.generate.iota offset(1000) step(1) : tensor<257xi16>
+    check.compare<@shared_low_bits>(%data) : (tensor<260xi32>) -> () {
+      check.expect.bitwise actual(%first) expected(%prefix) : tensor<1xi16>
+      check.expect.bitwise actual(%second) expected(%expected) : tensor<257xi16>
+    }
+  }
+  check.return
+}

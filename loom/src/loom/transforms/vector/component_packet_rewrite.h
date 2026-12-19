@@ -31,7 +31,7 @@ enum loom_vector_component_partition_e {
   LOOM_VECTOR_COMPONENT_PREFER_PACKETS,
   // Additional static subdivisions would replicate costly target operations.
   LOOM_VECTOR_COMPONENT_PREFER_AGGREGATE,
-  // Consumer contracts require packet-local producer provenance.
+  // Consumers require packet-local provenance or a shared register snapshot.
   LOOM_VECTOR_COMPONENT_REQUIRE_PACKETS,
 };
 
@@ -95,7 +95,9 @@ typedef struct loom_vector_component_record_t {
   // downstream projection can split a single arithmetic consumer.
   uint8_t shared_conversion : 1;
   // Strongest partition requirement in the union.
-  loom_vector_component_partition_t union_partition;
+  loom_vector_component_partition_t union_partition : 7;
+  // A shared result downstream is stored whole and must remain in registers.
+  uint8_t shared_snapshot : 1;
 } loom_vector_component_record_t;
 
 typedef struct loom_vector_component_producer_closure_t {
@@ -247,11 +249,10 @@ void loom_vector_component_classify_window_widths(
 void loom_vector_component_record_window(loom_vector_component_plan_t* plan,
                                          const loom_op_t* slice);
 
-// Plans fixed windows in reverse definition order. Sparse uses can compute
-// their own lanes. A compact result can instead be packed once upstream.
-iree_status_t loom_vector_component_plan_windows(
-    loom_vector_component_plan_t* plan, uint32_t record_index,
-    uint32_t* out_rewritten_op_count);
+// Projects fixed windows and propagates their remaining terminal demands to
+// producers in reverse definition order. A projection invalidates the plan.
+iree_status_t loom_vector_component_prepare_terminals(
+    loom_vector_component_plan_t* plan, uint32_t* out_rewritten_op_count);
 
 // Places closed partial expressions at their first consumers and uses
 // overlapping windows when doing so eliminates more than |expansion_limit|
