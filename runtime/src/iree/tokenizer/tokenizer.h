@@ -557,6 +557,8 @@ static inline iree_host_size_t iree_tokenizer_transform_buffer_oneshot_size(
 // |state_storage| must have iree_max_align_t alignment and at least the size
 // returned by iree_tokenizer_encode_state_calculate_size. |transform_buffer|
 // is byte-aligned scratch with a power-of-two size of at least 8 bytes.
+// Both buffers may be uninitialized. Each stage initializes its own state
+// and reads only the live ranges of scratch written by its producers.
 // Set AT_INPUT_START for a new sequence. To request token spans, set
 // TRACK_OFFSETS and provide a token_offsets destination. The pipeline
 // accepts |offset_runs| but does not yet map spans back to the source.

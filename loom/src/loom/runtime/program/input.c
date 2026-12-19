@@ -46,7 +46,7 @@ static iree_status_t loom_runtime_input_encoder_initialize(
     return iree_make_status(IREE_STATUS_OUT_OF_RANGE,
                             "prompt tokenizer storage size overflow");
   }
-  IREE_RETURN_IF_ERROR(iree_allocator_malloc(
+  IREE_RETURN_IF_ERROR(iree_allocator_malloc_uninitialized(
       host_allocator, state_size + transform_size, (void**)out_storage));
   return iree_tokenizer_encode_state_initialize(
       tokenizer, iree_make_byte_span(*out_storage, state_size),

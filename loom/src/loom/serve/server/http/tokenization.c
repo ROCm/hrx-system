@@ -116,8 +116,8 @@ static iree_status_t loom_serve_http_tokenization_encode(
                             "tokenizer storage size overflow");
   }
   uint8_t* storage = NULL;
-  IREE_RETURN_IF_ERROR(
-      iree_allocator_malloc(host_allocator, storage_size, (void**)&storage));
+  IREE_RETURN_IF_ERROR(iree_allocator_malloc_uninitialized(
+      host_allocator, storage_size, (void**)&storage));
   iree_tokenizer_encode_state_t* state = NULL;
   iree_status_t status = iree_tokenizer_encode_state_initialize(
       tokenizer, iree_make_byte_span(storage, state_size),
