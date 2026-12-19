@@ -65,6 +65,203 @@ CHECK-NOT: *direction = global_to_workgroup*
 
 // ====
 
+// RUN: with-checks pass target=amd.xdna.aie2p:amd.xdna.strix.17f0_10 aie2p-realize-kernel
+
+// The loop visits 4, 8, and 12. Its stores tile two adjacent planes in
+// opposite directions. The entry store completes the staged record.
+kernel.def @planes_and_tail() {
+  %unit = index.constant 1 : index
+  kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%unit, %unit, %unit) : index
+} launch(%output: buffer) {
+  %base = index.constant 0 : offset
+  %planes = buffer.view %output[%base] : buffer -> view<2x12xi32>
+  %record = buffer.view %output[%base] : buffer -> view<25xi32>
+  %lanes = index.constant 4 : index
+  %last = index.constant 12 : index
+  %limit = index.constant 13 : index
+  %value = vector.constanti [10, 20, 30, 40] : vector<4xi32>
+  scf.for %position = [%lanes to %limit step %lanes] {
+    %forward = index.sub %position, %lanes : index
+    %reverse = index.sub %last, %position : index
+    vector.store %value, %planes[0, %forward] : vector<4xi32>, view<2x12xi32>
+    vector.store %value, %planes[1, %reverse] : vector<4xi32>, view<2x12xi32>
+  }
+  %end_marker = scalar.constant -1 : i32
+  view.store %end_marker, %record[24] : i32, view<25xi32>
+  kernel.return
+}
+
+// ----
+CHECK-NOT: *direction = global_to_workgroup*
+CHECK-COUNT-1: *direction = workgroup_to_global*
+
+// ====
+
+// RUN: with-checks pass target=amd.xdna.aie2p:amd.xdna.strix.17f0_10 aie2p-realize-kernel
+
+// Expand a table backward in place and publish a second copy. Both
+// records are fully written. Only the local record supplies input.
+kernel.def @expand_and_copy() {
+  %unit = index.constant 1 : index
+  kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%unit, %unit, %unit) : index
+} launch(%local: buffer, %peer: buffer) {
+  %local_storage, %peer_storage = buffer.assume.noalias %local, %peer : buffer, buffer
+  %base = index.constant 0 : offset
+  %table = buffer.view %local_storage[%base] : buffer -> view<128xbf16>
+  %copy = buffer.view %peer_storage[%base] : buffer -> view<128xbf16>
+  %begin = index.constant 0 : index
+  %limit = index.constant 64 : index
+  %block = index.constant 16 : index
+  %last = index.constant 48 : index
+  %copies = index.constant 2 : index
+  scf.for %i = [%begin to %limit step %block] {
+    %source = index.sub %last, %i : index
+    %target = index.mul %source, %copies : index
+    %data = vector.load %table[%source] : view<128xbf16> -> vector<16xbf16>
+    %pair = vector.concat<0> %data, %data : vector<16xbf16>, vector<16xbf16> -> vector<32xbf16>
+    vector.store %pair, %copy[%target] : vector<32xbf16>, view<128xbf16>
+    vector.store %pair, %table[%target] : vector<32xbf16>, view<128xbf16>
+  }
+  kernel.return
+}
+
+// ----
+CHECK-COUNT-1: *direction = global_to_workgroup*
+CHECK-COUNT-2: *direction = workgroup_to_global*
+
+// ====
+
+// RUN: with-checks pass target=amd.xdna.aie2p:amd.xdna.strix.17f0_10 aie2p-realize-kernel
+
+// Only the compact fragment fills a complete set of rows. The other
+// writes the left half of each row and must preserve its padding.
+kernel.def @store_fragment_rows() {
+  %unit = index.constant 1 : index
+  kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%unit, %unit, %unit) : index
+} launch(%compact: buffer, %padded: buffer) {
+  %dense, %sparse = buffer.assume.noalias %compact, %padded : buffer, buffer
+  %base = index.constant 0 : offset
+  %narrow = buffer.view %dense[%base] : buffer -> view<16x8xi32>
+  %wide = buffer.view %sparse[%base] : buffer -> view<16x16xi32>
+  %begin = index.constant 0 : index
+  %end = index.constant 16 : index
+  %side = index.constant 8 : index
+  %values = vector.splati 17 : vector<64xi32>
+  scf.for %row = [%begin to %end step %side] {
+    vector.fragment.store<result> %values, %narrow[%row, 0] shape [%side, %side] : vector<64xi32>, view<16x8xi32>
+    vector.fragment.store<result> %values, %wide[%row, 0] shape [%side, %side] : vector<64xi32>, view<16x16xi32>
+  }
+  kernel.return
+}
+
+// ----
+CHECK-COUNT-1: *direction = global_to_workgroup*
+CHECK-COUNT-2: *direction = workgroup_to_global*
+
+// ====
+
+// RUN: with-checks pass target=amd.xdna.aie2p:amd.xdna.strix.17f0_10 aie2p-realize-kernel
+
+// Even lanes are written twice. The odd lanes must survive both the
+// sparse scalar loop and the masked packets.
+kernel.def @preserve_odd_lanes() {
+  %unit = index.constant 1 : index
+  kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%unit, %unit, %unit) : index
+} launch(%output: buffer) {
+  %base = index.constant 0 : offset
+  %view = buffer.view %output[%base] : buffer -> view<16xi32>
+  %begin = index.constant 0 : index
+  %limit = index.constant 16 : index
+  %pair = index.constant 2 : index
+  %packet = index.constant 4 : index
+  %marker = scalar.constant 99 : i32
+  %values = vector.splati 7 : vector<4xi32>
+  %mask = vector.constanti [1, 0, 1, 0] : vector<4xi1>
+  scf.for %lane = [%begin to %limit step %pair] {
+    view.store %marker, %view[%lane] : i32, view<16xi32>
+  }
+  scf.for %lane = [%begin to %limit step %packet] {
+    vector.store.mask %values, %view[%lane], %mask : vector<4xi32>, view<16xi32>, vector<4xi1>
+  }
+  kernel.return
+}
+
+// ----
+CHECK-COUNT-1: *direction = global_to_workgroup*
+
+// ====
+
+// RUN: with-checks pass target=amd.xdna.aie2p:amd.xdna.strix.17f0_10 aie2p-realize-kernel
+
+// Every loop could cover the output by address alone. When the flag
+// is clear the record must survive the entire kernel unchanged.
+kernel.def @skippable_stores() {
+  %unit = index.constant 1 : index
+  kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%unit, %unit, %unit) : index
+} launch(%input: buffer, %output: buffer) {
+  %input_storage, %output_storage = buffer.assume.noalias %input, %output : buffer, buffer
+  %base = index.constant 0 : offset
+  %flag = buffer.view %input_storage[%base] : buffer -> view<1xi32>
+  %view = buffer.view %output_storage[%base] : buffer -> view<8xi32>
+  %value = view.load %flag[0] : view<1xi32> -> i32
+  %disabled = scalar.constant 0 : i32
+  %enabled = scalar.cmpi ne, %value, %disabled : i32
+  %begin = index.constant 0 : index
+  %end = index.constant 8 : index
+  %step = index.constant 1 : index
+  scf.if %enabled {
+    scf.for %i = [%begin to %end step %step] {
+      view.store %value, %view[%i] : i32, view<8xi32>
+    }
+  }
+  scf.for %i = [%begin to %end step %step] {
+    scf.if %enabled {
+      view.store %value, %view[%i] : i32, view<8xi32>
+    }
+  }
+  %limit = scf.select %enabled, %end, %begin : index
+  scf.for %i = [%begin to %limit step %step] {
+    view.store %value, %view[%i] : i32, view<8xi32>
+  }
+  scf.for %i = [%begin to %begin step %step] {
+    %packet = vector.splati 42 : vector<8xi32>
+    vector.store %packet, %view[0] : vector<8xi32>, view<8xi32>
+  }
+  kernel.return
+}
+
+// ----
+CHECK-COUNT-2: *direction = global_to_workgroup*
+
+// ====
+
+// RUN: with-checks pass target=amd.xdna.aie2p:amd.xdna.strix.17f0_10 aie2p-realize-kernel
+
+// Shifted bindings could make one iteration observe the previous store.
+// Even a full overwrite must refresh both records on the coherent path.
+kernel.def @copy_may_alias() {
+  %unit = index.constant 1 : index
+  kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%unit, %unit, %unit) : index
+} launch(%input: buffer, %output: buffer) {
+  %base = index.constant 0 : offset
+  %source = buffer.view %input[%base] : buffer -> view<8xi32>
+  %target = buffer.view %output[%base] : buffer -> view<8xi32>
+  %begin = index.constant 0 : index
+  %end = index.constant 8 : index
+  %step = index.constant 1 : index
+  scf.for %i = [%begin to %end step %step] {
+    %value = view.load %source[%i] : view<8xi32> -> i32
+    view.store %value, %target[%i] : i32, view<8xi32>
+  }
+  kernel.return
+}
+
+// ----
+CHECK-COUNT-2: *direction = global_to_workgroup*
+CHECK-COUNT-2: *channel.acquire<mutable>*
+
+// ====
+
 // RUN: pass target=amd.xdna.aie2p:amd.xdna.strix.17f0_10 aie2p-realize-kernel
 
 // A write followed by a read through another potentially aliasing binding is

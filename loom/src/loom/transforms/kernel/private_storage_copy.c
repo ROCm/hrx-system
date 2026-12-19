@@ -6,11 +6,11 @@
 
 #include "loom/transforms/kernel/private_storage_copy.h"
 
-#include "iree/base/checked_math.h"
 #include "loom/analysis/loop_domain.h"
 #include "loom/ir/module.h"
 #include "loom/ops/scf/ops.h"
 #include "loom/ops/view/ops.h"
+#include "loom/util/fact_loop.h"
 
 // A resultless loop cannot export its intermediate values. Allow pure
 // address computations and projections, while preserving any other effect,
@@ -35,27 +35,6 @@ static bool loom_private_storage_copy_body(const loom_module_t* module,
   return true;
 }
 
-// Computes the first address in iteration order and its signed byte stride.
-static bool loom_private_storage_copy_walk(const loom_symbolic_expr_t* address,
-                                           loom_value_id_t induction_variable,
-                                           int64_t initial, int64_t step,
-                                           uint64_t trips, int64_t* out_start,
-                                           int64_t* out_stride) {
-  if (trips == 1 && loom_symbolic_expr_is_constant(address)) {
-    *out_start = address->constant;
-    *out_stride = 0;
-    return true;
-  }
-  if (!loom_symbolic_expr_is_linear(address) || address->term_count != 1 ||
-      address->terms[0].value_id != induction_variable) {
-    return false;
-  }
-  const int64_t coefficient = address->terms[0].coefficient;
-  return iree_checked_mul_add_i64(address->constant, coefficient, initial,
-                                  out_start) &&
-         iree_checked_mul_i64(coefficient, step, out_stride);
-}
-
 iree_status_t loom_private_storage_record_copy_loop(
     loom_private_storage_plan_t* plan, loom_view_region_table_t* regions,
     const loom_value_fact_table_t* facts, loom_op_t* loop, loom_op_t* load,
@@ -72,18 +51,11 @@ iree_status_t loom_private_storage_record_copy_loop(
                                       store)) {
     return iree_ok_status();
   }
-  const loom_value_facts_t lower =
-      loom_value_fact_table_lookup(facts, loom_scf_for_lower_bound(loop));
-  const loom_value_facts_t upper =
-      loom_value_fact_table_lookup(facts, loom_scf_for_upper_bound(loop));
-  const loom_value_facts_t step =
-      loom_value_fact_table_lookup(facts, loom_scf_for_step(loop));
-  uint64_t trips = 0;
-  if (!loom_value_facts_is_exact(lower) || !loom_value_facts_is_exact(upper) ||
-      !loom_value_facts_is_exact(step) || step.range_lo <= 0 ||
-      !loom_loop_domain_trip_count(LOOM_LOOP_BOUND_SIGNED, 64, lower.range_lo,
-                                   upper.range_lo, step.range_lo, &trips) ||
-      trips == 0) {
+  const loom_value_id_t iv =
+      loom_region_entry_arg_id(loom_scf_for_body(loop), 0);
+  loom_counted_range_t range;
+  if (!loom_value_fact_table_query_counted_range(facts, plan->module, iv,
+                                                 &range)) {
     return iree_ok_status();
   }
   const loom_type_t type =
@@ -93,17 +65,14 @@ iree_status_t loom_private_storage_record_copy_loop(
   }
   const int32_t bits = loom_scalar_type_bitwidth(loom_type_element_type(type));
   const int64_t width = bits / 8;
-  if (width == 0 || bits % 8 || trips > (uint64_t)(INT64_MAX / width)) {
+  if (width == 0 || bits % 8) {
     return iree_ok_status();
   }
-  const int64_t byte_length = (int64_t)trips * width;
-  const loom_value_id_t iv =
-      loom_region_entry_arg_id(loom_scf_for_body(loop), 0);
   const loom_memory_access_t accesses[] = {
       loom_memory_access_cast(plan->module, load),
       loom_memory_access_cast(plan->module, store),
   };
-  int64_t starts[2], strides[2];
+  int64_t starts[2], coefficients[2], byte_length;
   for (iree_host_size_t i = 0; i < IREE_ARRAYSIZE(accesses); ++i) {
     const loom_memory_access_t access = accesses[i];
     loom_view_region_t region;
@@ -112,21 +81,21 @@ iree_status_t loom_private_storage_record_copy_loop(
         regions, loom_memory_access_view(access),
         loom_memory_access_static_indices(access),
         loom_memory_access_dynamic_indices(access), &region, &derived));
+    const loom_symbolic_expr_t* address = &region.begin_byte_offset;
     if (!derived || region.static_element_byte_count != width ||
-        !loom_private_storage_copy_walk(&region.begin_byte_offset, iv,
-                                        lower.range_lo, step.range_lo, trips,
-                                        &starts[i], &strides[i])) {
+        !loom_symbolic_expr_is_linear(address) || address->term_count > 1 ||
+        (address->term_count && address->terms[0].value_id != iv)) {
       return iree_ok_status();
     }
-    if (trips > 1 && strides[i] != width && strides[i] != -width) {
-      return iree_ok_status();
-    }
-    if (trips > 1 && strides[i] < 0 &&
-        !iree_checked_add_i64(starts[i], width - byte_length, &starts[i])) {
+    coefficients[i] = address->term_count ? address->terms[0].coefficient : 0;
+    if (!loom_counted_range_dense_interval(&range, address->constant,
+                                           coefficients[i], width, &starts[i],
+                                           &byte_length)) {
       return iree_ok_status();
     }
   }
-  if (trips > 1 && strides[0] != strides[1]) {
+  // Opposite walks cover dense intervals but reverse the contents.
+  if (range.trip_count > 1 && coefficients[0] != coefficients[1]) {
     return iree_ok_status();
   }
   return loom_private_storage_record_copy(plan, loop, source, starts[0], target,

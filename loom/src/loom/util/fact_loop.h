@@ -51,6 +51,12 @@ const loom_loop_domain_t* loom_value_fact_table_lookup_counted_loop_domain(
     const loom_value_fact_table_t* table, const loom_module_t* module,
     loom_value_id_t value);
 
+// Resolves a retained induction domain to a fixed nonempty sequence. A range
+// of possible induction values alone cannot establish that any iteration runs.
+bool loom_value_fact_table_query_counted_range(
+    const loom_value_fact_table_t* table, const loom_module_t* module,
+    loom_value_id_t induction, loom_counted_range_t* out_range);
+
 // Computes the complete LoopLike summary, including nested region facts.
 // Reports result changes to the caller-maintained rewrite worklist.
 iree_status_t loom_value_fact_table_compute_loop_like_summary(

@@ -113,6 +113,7 @@ loom_cc_library(
     visibility = ["//visibility:public"],
     deps = [
         ":facts",
+        "//loom/src/loom/analysis:loop_domain",
         "//loom/src/loom/analysis:storage_access",
         "//loom/src/loom/analysis:symbolic_expr",
         "//loom/src/loom/analysis:view_regions",
@@ -125,6 +126,7 @@ loom_cc_library(
         "//loom/src/loom/ops/index",
         "//loom/src/loom/ops/kernel",
         "//loom/src/loom/ops/pipeline",
+        "//loom/src/loom/ops/scf",
         "//loom/src/loom/ops/vector",
         "//loom/src/loom/ops/view",
         "//loom/src/loom/pass:types",
@@ -132,7 +134,9 @@ loom_cc_library(
         "//loom/src/loom/rewrite:rewriter",
         "//loom/src/loom/target:function_version",
         "//loom/src/loom/target/arch/amd/xdna:error_defs",
+        "//loom/src/loom/util:fact_table",
         "//runtime/src/iree/base",
+        "//runtime/src/iree/base:core_headers",
     ],
 )
 

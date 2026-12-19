@@ -8,6 +8,8 @@
 
 #include <string.h>
 
+#include "iree/base/checked_math.h"
+#include "loom/analysis/loop_domain.h"
 #include "loom/analysis/storage_access.h"
 #include "loom/analysis/symbolic_expr.h"
 #include "loom/analysis/view_regions.h"
@@ -22,6 +24,7 @@
 #include "loom/ops/kernel/launch_config.h"
 #include "loom/ops/kernel/ops.h"
 #include "loom/ops/pipeline/ops.h"
+#include "loom/ops/scf/ops.h"
 #include "loom/ops/type_builders.h"
 #include "loom/ops/vector/ops.h"
 #include "loom/ops/view/ops.h"
@@ -30,6 +33,7 @@
 #include "loom/target/arch/amd/xdna/array/facts.h"
 #include "loom/target/arch/amd/xdna/error_catalog.h"
 #include "loom/target/function_version.h"
+#include "loom/util/fact_loop.h"
 
 typedef struct loom_xdna_kernel_binding_plan_t {
   // Source kernel argument replaced by invocation-local storage.
@@ -374,19 +378,83 @@ static iree_status_t loom_xdna_kernel_select_realization_mode(
   return iree_ok_status();
 }
 
-// Extend one contiguous prefix in source order. A strided, masked, dynamic,
-// or out-of-order write need not advance it. Unless the whole conservative
-// footprint is covered, DMA imports the old contents (including every gap).
+// The storage uses are in source order. One retained domain suffices for
+// every direct store in the current top-level loop, across all its bindings.
+typedef struct loom_xdna_kernel_overwrite_loop_t {
+  // Most recent top-level counted loop with a candidate store.
+  const loom_op_t* op;
+  // Induction value, or INVALID when the loop has no fixed nonempty range.
+  loom_value_id_t induction;
+  // Sequence executed when induction is valid.
+  loom_counted_range_t range;
+} loom_xdna_kernel_overwrite_loop_t;
+
+// A signed scale or displacement may be cheaper as part of a materialized
+// index than as an addressing mode. Use the retained symbolic expression
+// for coverage without changing the offset chosen for code generation.
+static bool loom_xdna_kernel_loop_store_interval(
+    const loom_xdna_kernel_overwrite_loop_t* loop,
+    const loom_symbolic_expr_context_t* context,
+    const loom_low_source_memory_access_plan_t* store, int64_t width,
+    int64_t* out_begin, int64_t* out_length) {
+  const loom_low_source_memory_dynamic_term_t* term =
+      loom_low_source_memory_access_single_dynamic_term(store);
+  if (!term || term->stride_value_count) {
+    return false;
+  }
+  int64_t base = store->static_byte_offset;
+  int64_t coefficient = term->byte_stride;
+  if (term->index != loop->induction) {
+    loom_symbolic_expr_summary_t summary;
+    if (!loom_symbolic_expr_context_try_lookup_summary(context, term->index,
+                                                       &summary) ||
+        !loom_symbolic_expr_is_linear(&summary.expression) ||
+        summary.expression.term_count != 1 ||
+        summary.expression.terms[0].value_id != loop->induction ||
+        !iree_checked_mul_add_i64(base, coefficient,
+                                  summary.expression.constant, &base) ||
+        !iree_checked_mul_i64(coefficient,
+                              summary.expression.terms[0].coefficient,
+                              &coefficient)) {
+      return false;
+    }
+  }
+  return loom_counted_range_dense_interval(&loop->range, base, coefficient,
+                                           width, out_begin, out_length);
+}
+
+// Extend one prefix with an unconditional store or a dense sequence of them.
+// A gap or unproved write can leave the prefix short. DMA then imports the
+// old contents of the entire record, including the bytes that survive.
 static void loom_xdna_kernel_record_overwrite(
     loom_xdna_kernel_binding_plan_t* binding,
-    const loom_view_region_table_t* regions,
-    const loom_value_fact_table_t* facts, loom_memory_access_t access,
-    const loom_op_t* op) {
-  if (!loom_memory_access_isa(access) ||
-      loom_memory_access_operation_kind(access) !=
-          LOOM_MEMORY_ACCESS_OPERATION_STORE ||
-      loom_memory_access_mask(access) != LOOM_VALUE_ID_INVALID) {
+    const loom_view_region_table_t* regions, const loom_block_t* entry,
+    loom_xdna_kernel_overwrite_loop_t* loop, loom_memory_access_t access) {
+  if (loom_memory_access_mask(access) != LOOM_VALUE_ID_INVALID) {
     return;
+  }
+  const loom_op_t* op = access.op;
+  const loom_symbolic_expr_context_t* context = regions->expression_context;
+  const loom_value_fact_table_t* facts = context->fact_table;
+  const bool in_loop = op->parent_block != entry;
+  if (in_loop) {
+    // A counted store inside a conditional, or a conditional store inside
+    // a counted loop, need not execute even when every bound is exact.
+    if (op->parent_op->parent_block != entry ||
+        !loom_scf_for_isa(op->parent_op)) {
+      return;
+    }
+    if (loop->op != op->parent_op) {
+      loop->op = op->parent_op;
+      loop->induction = loom_block_arg_id(op->parent_block, 0);
+      if (!loom_value_fact_table_query_counted_range(
+              facts, context->module, loop->induction, &loop->range)) {
+        loop->induction = LOOM_VALUE_ID_INVALID;
+      }
+    }
+    if (loop->induction == LOOM_VALUE_ID_INVALID) {
+      return;
+    }
   }
   const bool fragment = loom_vector_fragment_store_isa(op);
   loom_low_source_memory_axis_byte_stride_t strides[LOOM_TYPE_MAX_RANK];
@@ -395,11 +463,9 @@ static void loom_xdna_kernel_record_overwrite(
   if (!loom_low_source_memory_access_plan_build(
           regions, op, fragment ? strides : NULL, &store, &diagnostic) ||
       store.byte_origin_value_id != binding->source_argument ||
-      store.materialized_base_region || store.dynamic_term_count ||
+      store.materialized_base_region ||
       store.vector_offset_kind != LOOM_LOW_SOURCE_MEMORY_VECTOR_OFFSET_NONE ||
-      store.vector_lane_byte_stride != store.element_byte_count ||
-      store.static_byte_offset < 0 ||
-      store.static_byte_offset > binding->initialized_length) {
+      store.vector_lane_byte_stride != store.element_byte_count) {
     return;
   }
   int64_t element_count = store.vector_lane_count;
@@ -419,12 +485,22 @@ static void loom_xdna_kernel_record_overwrite(
       return;
     }
   }
+  int64_t begin = store.static_byte_offset;
   int64_t byte_length;
-  if (iree_checked_mul_i64(element_count, store.element_byte_count,
-                           &byte_length) &&
-      byte_length <= binding->byte_length - store.static_byte_offset) {
-    binding->initialized_length = iree_max(
-        binding->initialized_length, store.static_byte_offset + byte_length);
+  if (!iree_checked_mul_i64(element_count, store.element_byte_count,
+                            &byte_length)) {
+    return;
+  }
+  if (store.dynamic_term_count &&
+      (!in_loop ||
+       !loom_xdna_kernel_loop_store_interval(loop, context, &store, byte_length,
+                                             &begin, &byte_length))) {
+    return;
+  }
+  if (begin >= 0 && begin <= binding->initialized_length &&
+      byte_length <= binding->byte_length - begin) {
+    binding->initialized_length =
+        iree_max(binding->initialized_length, begin + byte_length);
   }
 }
 
@@ -587,6 +663,7 @@ static iree_status_t loom_xdna_kernel_plan_bindings(
         pass, plan->function.op,
         IREE_SV("fully described external memory effects"));
   }
+  loom_xdna_kernel_overwrite_loop_t overwrite_loop = {0};
   for (const loom_storage_access_use_t* use =
            storage_access && !plan->rejected ? storage_access->uses : NULL;
        use && iree_status_is_ok(status); use = use->next_in_function) {
@@ -664,11 +741,12 @@ static iree_status_t loom_xdna_kernel_plan_bindings(
     }
     if (iree_any_bit_set(effects, LOOM_STORAGE_ACCESS_WRITE)) {
       access |= LOOM_VIEW_ACCESS_WRITE;
-      if (binding->access == LOOM_VIEW_ACCESS_WRITE &&
-          use->operation->parent_block == loom_region_entry_block(body) &&
+      if (kind == LOOM_MEMORY_ACCESS_OPERATION_STORE &&
+          binding->access == LOOM_VIEW_ACCESS_WRITE &&
           binding->initialized_length != binding->byte_length) {
-        loom_xdna_kernel_record_overwrite(binding, &regions, facts,
-                                          memory_access, use->operation);
+        loom_xdna_kernel_record_overwrite(binding, &regions,
+                                          loom_region_entry_block(body),
+                                          &overwrite_loop, memory_access);
       }
     }
     if (access) {
