@@ -11,7 +11,7 @@
 // implements the vtable interface for pull-based streaming processing.
 //
 // The encoder translates segment ranges to logical byte positions in
-// transformed text. Those positions survive ring wrap and reclamation.
+// transformed text. Those positions survive buffer compaction and growth.
 // Mapping them to the original input also requires the normalization history.
 //
 // Design principles:

@@ -25,24 +25,24 @@ extern "C" {
 // buffers reduce overflow growth for long pre-tokenizer segments. Capacity
 // never establishes a segmentation boundary or changes the resulting tokens.
 //
-// The transform buffer uses double-buffer mode, so the logical capacity is half
-// the allocation. The second half mirrors wrapped bytes so the segmenter
-// and model can borrow one contiguous span across a wrap.
+// The segmenter and model borrow a contiguous window of transformed text.
+// Up to half the allocation can be live. Once both readers release at least
+// that many bytes, the encoder moves the remaining suffix to the start.
 //
 // Maximum recommended initial transform buffer allocation. When overriding
 // this cap, use a power of two at least as large as the minimum below.
 // An 8 KiB allocation gives the encoder 4 KiB of logical capacity. The
 // default 16 KiB allocation provides 8 KiB of logical capacity.
 //
-// A smaller ring leaves more cache space for other pipeline stages, such
-// as the DFAs in a multi-stage pre-tokenizer. A larger ring can accommodate
+// A smaller buffer leaves more cache space for other pipeline stages, such
+// as the DFAs in a multi-stage pre-tokenizer. A larger buffer can accommodate
 // a longer unresolved segment before the encoder allocates and copies it.
 #ifndef IREE_TOKENIZER_TRANSFORM_BUFFER_MAX_SIZE
 #define IREE_TOKENIZER_TRANSFORM_BUFFER_MAX_SIZE (16 * 1024)
 #endif
 
 // Normalizer expansion factor for transform buffer sizing.
-// The ring buffer's logical capacity (allocation / 2) must be large enough to
+// The buffer's logical capacity (allocation / 2) must be large enough to
 // hold the entire normalized output of a segment. Normalizers can expand input:
 // the replace normalizer substitutes 1-byte spaces with 3-byte ▁ (U+2581),
 // so that normalizer expands space-heavy text by 3x. This sizing heuristic is
@@ -503,13 +503,13 @@ iree_status_t iree_tokenizer_encode_state_calculate_size(
 
 // Calculates the recommended transform buffer size for encoding text.
 // The returned size is guaranteed to be:
-//   - A power of two (required by ring buffer mode)
+//   - A power of two
 //   - At least IREE_TOKENIZER_TRANSFORM_BUFFER_MIN_SIZE
 //   - At most IREE_TOKENIZER_TRANSFORM_BUFFER_MAX_SIZE
 //
 // The text size is multiplied by
 // IREE_TOKENIZER_TRANSFORM_BUFFER_EXPANSION_FACTOR to account for normalizer
-// expansion (e.g., space → ▁ is 1→3 bytes). The ring buffer's logical capacity
+// expansion (e.g., space → ▁ is 1→3 bytes). The buffer's logical capacity
 // is allocation/2. For example, with the defaults a 4 KiB chunk yields a
 // 12 KiB estimate, rounded up to a 16 KiB allocation with 8 KiB usable.
 //
@@ -538,7 +538,7 @@ static inline iree_host_size_t iree_tokenizer_transform_buffer_recommended_size(
 
 // Calculates the initial transform buffer size for one-shot encoding.
 // When the full input is available, sizing without the streaming cap
-// reduces ring growth and copying for long pre-tokenizer segments.
+// reduces buffer growth and copying for long pre-tokenizer segments.
 static inline iree_host_size_t iree_tokenizer_transform_buffer_oneshot_size(
     iree_host_size_t text_size) {
   iree_host_size_t expanded =

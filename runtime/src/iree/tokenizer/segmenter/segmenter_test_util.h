@@ -71,7 +71,7 @@ void TestWithAllChunkSizes(iree_tokenizer_segmenter_t* segmenter,
                            bool expect_pending_after_process);
 
 // Same as TestWithAllChunkSizes but uses UTF-8-aware chunking.
-// Each feed ends on a scalar boundary as in the tokenizer's transform ring.
+// Each feed ends on a scalar boundary as in the tokenizer's transform buffer.
 void TestWithAllChunkSizesUtf8(
     iree_tokenizer_segmenter_t* segmenter, iree_string_view_t input,
     const std::vector<std::string>& expected_segments,
