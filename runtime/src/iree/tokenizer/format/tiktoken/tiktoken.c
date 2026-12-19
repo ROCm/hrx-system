@@ -583,14 +583,14 @@ iree_status_t iree_tokenizer_parse_tiktoken(
     iree_tokenizer_builder_set_vocab(builder, vocab);
   }
 
-  // Create BPE model from vocab.
-  // BYTE_LEVEL_INPUT: input bytes are ByteLevel-encoded before lookup.
-  // ENABLE_WORD_CACHE: cache BPE results per word for performance.
+  // Ranks 0 through 255 cover every ByteLevel spelling. No atom needs
+  // fallback, even if a later rank spells a literal "<0xHH>".
   iree_tokenizer_model_t* model = NULL;
   if (iree_status_is_ok(status)) {
     status = iree_tokenizer_bpe_model_allocate(
         vocab,
         IREE_TOKENIZER_BPE_FLAG_BYTE_LEVEL_INPUT |
+            IREE_TOKENIZER_BPE_FLAG_NO_BYTE_FALLBACK |
             IREE_TOKENIZER_BPE_FLAG_ENABLE_WORD_CACHE,
         allocator, &model);
   }

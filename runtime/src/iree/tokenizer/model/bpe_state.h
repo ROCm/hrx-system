@@ -23,8 +23,9 @@
 extern "C" {
 #endif
 
-// Stable-index list entry for complete initial-symbol merging. Removed entries
-// are tombstones, so queued merge candidates never depend on shifted indices.
+// A merged token covers a contiguous run of initial symbols. Its first slot
+// holds the token and its byte span. Both ends store the run length so either
+// neighbor is reachable in constant time without moving queued candidates.
 typedef struct iree_tokenizer_bpe_symbol_t {
   // Vocabulary ID, or -1 after this node is merged into its predecessor.
   int32_t token_id;
@@ -32,10 +33,8 @@ typedef struct iree_tokenizer_bpe_symbol_t {
   uint32_t start_byte;
   // Exclusive input byte position within the segment.
   uint32_t end_byte;
-  // Previous live node, or UINT32_MAX at the head.
-  uint32_t previous;
-  // Next live node, or UINT32_MAX at the tail.
-  uint32_t next;
+  // Number of initial symbols in this run, valid at its first and last slots.
+  uint32_t run_length;
 } iree_tokenizer_bpe_symbol_t;
 
 // Inverse merge entry: for a token formed by a merge, stores its constituents.
@@ -95,24 +94,6 @@ typedef struct iree_tokenizer_bpe_backtrack_tables_t {
   // Bit per token reachable from the model's initial symbols.
   uint64_t* token_reachable;
 } iree_tokenizer_bpe_backtrack_tables_t;
-
-//===----------------------------------------------------------------------===//
-// Backtrack State (State-Side)
-//===----------------------------------------------------------------------===//
-
-// Runtime state for the O(n) backtracking algorithm.
-// Retained while computed output waits for credit.
-typedef struct iree_tokenizer_bpe_backtrack_state_t {
-  // Number of computed compact tokens.
-  iree_host_size_t stack_count;
-  // Next token to emit from stack.
-  iree_host_size_t emit_index;
-  // Dirty mask for lazy bitfield reset. Each bit corresponds to a uint64_t
-  // word in the backtrack bitfield that was modified (cleared) during the
-  // previous segment's backtracking. On segment start, only these words are
-  // reset to UINT64_MAX, giving O(backtracks) init instead of O(capacity).
-  uint64_t dirty_mask;
-} iree_tokenizer_bpe_backtrack_state_t;
 
 //===----------------------------------------------------------------------===//
 // BPE Model Structure
@@ -200,8 +181,13 @@ typedef struct iree_tokenizer_bpe_state_t {
   // Transformed input origin of the tokens held under output backpressure.
   iree_host_size_t segment_offset;
 
-  // Boundary search progress and any computed tokens awaiting output.
-  iree_tokenizer_bpe_backtrack_state_t backtrack;
+  // Next compact token or live symbol to emit, according to phase.
+  uint32_t emit_index;
+  // Exclusive end of the compact token stack or initial symbol array.
+  uint32_t emit_end;
+  // Each bit names a word of search boundaries cleared during backtracking.
+  // Only those words must be restored to UINT64_MAX before the next search.
+  uint64_t backtrack_dirty_mask;
 
   // Reusable overflow storage owned by workspace_allocator; NULL before growth.
   void* symbol_storage;
@@ -209,8 +195,6 @@ typedef struct iree_tokenizer_bpe_state_t {
   iree_host_size_t symbol_storage_size;
   // Active symbols, borrowing the backtrack slab or symbol_storage.
   iree_tokenizer_bpe_symbol_t* symbols;
-  // Next live symbol to emit, or UINT32_MAX when complete.
-  uint32_t symbol_emit_index;
 
   // Trailing buffers (accessed via model offsets):
   // - iree_tokenizer_bpe_backtrack_entry_t backtrack_stack[stack_capacity]

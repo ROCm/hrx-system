@@ -254,11 +254,13 @@ User                    Tokenizer                 Pipeline Stages
   Short single-token words fit in the index. Longer records share a ring.
   Oversized records and requests for byte offsets bypass the cache.
   Explicit initial-symbol merging uses a rank-ordered heap with stable
-  symbol indices and O(n log n) work per segment.
-  Its workspace borrows fixed state storage for small segments and grows within
-  the limits of its position indices and allocator for larger ones. BPE waits
-  for complete segments because merge-priority chains can affect the first
-  token from arbitrarily far away.
+  symbol indices and O(n log n) work per segment. Each merged token covers
+  a run of initial symbols. The first and last slots record its length so
+  a merge can find both neighboring runs without moving them. The workspace
+  borrows fixed state storage for small segments. Its size bound includes
+  extra ByteLevel and suffix symbols only when byte fallback is enabled.
+  BPE waits for complete segments because merge-priority chains can
+  affect the first token from arbitrarily far away.
 - **Unigram**: F64 Viterbi paths retain one best predecessor per future end.
   Only prefixes shared by every surviving path can publish before a segment
   ends. Vocabulary width bounds the frontier and input lookahead; unresolved

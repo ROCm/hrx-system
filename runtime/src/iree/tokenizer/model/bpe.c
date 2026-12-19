@@ -182,7 +182,7 @@ static void iree_tokenizer_bpe_state_initialize(
 
   // Mark all bitfield words as dirty so the first backtrack_encode call
   // initializes them to UINT64_MAX (the bitfield storage is uninitialized).
-  state->backtrack.dirty_mask =
+  state->backtrack_dirty_mask =
       (model->backtrack_bitfield_capacity >= 64)
           ? UINT64_MAX
           : ((uint64_t)1 << model->backtrack_bitfield_capacity) - 1;

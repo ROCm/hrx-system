@@ -152,6 +152,58 @@ TEST(BPEEncodeTest, ExplicitSymbolsUseCallerAllocationBudget) {
   EXPECT_GT(requested_size, large_workspace_size);
 }
 
+TEST(BPEEncodeTest, InlineWorkspaceAccountsForByteLevelFallbackAndSuffix) {
+  testing::ScopedVocabBuilder builder;
+  for (const char* spelling :
+       {"a", "a!!", "<0xC4>", "<0xA0>", "<0x21>", "<0xC4><0xA0>",
+        "<0x21><0x21>", "<0xC4><0xA0><0x21><0x21>"}) {
+    builder.AddToken(spelling);
+  }
+  builder.AddMerge(2, 3);
+  builder.AddMerge(4, 4);
+  builder.AddMerge(5, 6);
+  testing::ScopedVocab vocab(builder.Build());
+  for (bool fallback : {false, true}) {
+    SCOPED_TRACE(fallback);
+    iree_tokenizer_model_t* raw_model = nullptr;
+    IREE_ASSERT_OK(iree_tokenizer_bpe_model_allocate(
+        vocab.get(),
+        IREE_TOKENIZER_BPE_FLAG_BYTE_LEVEL_INPUT |
+            (fallback ? IREE_TOKENIZER_BPE_FLAG_NONE
+                      : IREE_TOKENIZER_BPE_FLAG_NO_BYTE_FALLBACK),
+        iree_allocator_system(), &raw_model));
+    testing::ScopedModel model(raw_model);
+    IREE_ASSERT_OK(iree_tokenizer_bpe_model_set_end_of_word_suffix(
+        model.get(), IREE_SV("!!")));
+    testing::ScopedModelState state(model.get(), iree_allocator_null());
+
+    // Both segments fill the inline 512-symbol budget. The final a!! is
+    // one token. Each missing Ġ falls back to C4 A0, plus 21 21 once at
+    // the end. Merging the two final pairs must retain a one-byte span.
+    std::string input =
+        fallback ? std::string(255, ' ') : std::string(512, 'a');
+    iree_tokenizer_segment_t segment = {0, input.size()};
+    std::vector<int32_t> ids(input.size());
+    std::vector<iree_tokenizer_offset_t> offsets(input.size());
+    size_t consumed = 0, written = 0;
+    IREE_ASSERT_OK(iree_tokenizer_model_state_encode(
+        state.get(), iree_make_const_byte_span(input.data(), input.size()),
+        iree_tokenizer_make_segment_list(&segment, 1),
+        iree_tokenizer_make_token_output(ids.data(), offsets.data(), nullptr,
+                                         ids.size()),
+        &consumed, &written));
+    ASSERT_EQ(consumed, 1u);
+    ASSERT_EQ(written, input.size());
+    const int32_t ordinary = fallback ? 5 : 0;
+    const int32_t last = fallback ? 7 : 1;
+    for (size_t i = 0; i < written; ++i) {
+      ASSERT_EQ(ids[i], i + 1 == written ? last : ordinary);
+      ASSERT_EQ(offsets[i].start, i);
+      ASSERT_EQ(offsets[i].end, i + 1);
+    }
+  }
+}
+
 TEST(BPEEncodeTest, CharacterAtomsDoNotSplitIntoRawByteTokens) {
   testing::ScopedVocabBuilder builder;
   builder.AddToken(0, "a");
