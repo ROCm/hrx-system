@@ -10,3 +10,19 @@ func.def @mxfp8_group(%payload: vector<32xf8E4M3>, %scale: vector<1xi32>) -> (ve
 
 // ----
 CHECK: * = vmac.bf16x32 *
+
+// ====
+
+// RUN: with-checks emit source-low target=amd.xdna.aie2p:core output=low
+
+// The low bits of the widening sum give F16 subnormal units. Even
+// independent column exponents stay in the vector file.
+func.def @mxfp8_columns(%payload: vector<32xf8E5M2>, %scales: vector<8xi32>) -> (vector<32xf16>) {
+  %schema = encoding.define #encoding.f8e5m2<affine=scale_only, payload_elements=32, scale_format=e8m0, scale_group_elements=1, scale_operands=1, scale_topology=column> : encoding<schema>
+  %weights = vector.decode %payload using %schema {scale = %scales : vector<8xi32>} : vector<32xf8E5M2>, encoding<schema> -> vector<32xf16>
+  func.return %weights : vector<32xf16>
+}
+
+// ----
+CHECK: * = vmac.bf16x32 *
+CHECK-NOT: * = vextract.*
