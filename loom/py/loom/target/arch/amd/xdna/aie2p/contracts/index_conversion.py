@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 from loom.dialect.vector import defs as vector
+from loom.target.arch.amd.xdna.aie.vector_views import address_word_aliases
 from loom.target.arch.amd.xdna.aie2p.contracts.conversion import AIE2P_WORD_CASTS
 from loom.target.arch.amd.xdna.aie2p.contracts.core import (
     predicate_boolean_bytes_emits,
@@ -39,8 +40,6 @@ from loom.target.contracts import (
 )
 from loom.target.low_descriptors import Descriptor
 
-_I32_MAX = (2**31) - 1
-
 
 def _descriptor(key: str) -> Descriptor:
     return descriptor_by_key(AIE2P_CORE_DESCRIPTOR_SET, key)
@@ -61,34 +60,8 @@ def _vector_type(
     )
 
 
-def _whole_address_vector_type(element: str) -> TypePattern:
-    return Vector(
-        element,
-        minimum_static_elements=1,
-        maximum_static_elements=64,
-    )
-
-
 def _vector_report_key(strategy: str) -> str:
     return f"native_index_cast_{strategy}"
-
-
-def _vector_alias_rule(
-    input_element: str,
-    result_element: str,
-    *,
-    extra_guards: tuple[Guard, ...] = (),
-) -> ValueAliasRule:
-    return ValueAliasRule(
-        source_op=vector.vector_index_cast,
-        source=ValueRef.operand("input"),
-        result=ValueRef.result("result"),
-        guards=(
-            Guard.value_type("input", _whole_address_vector_type(input_element)),
-            Guard.value_type("result", _whole_address_vector_type(result_element)),
-            *extra_guards,
-        ),
-    )
 
 
 def _vector_widen_rules(
@@ -310,8 +283,6 @@ AIE2P_VECTOR_INDEX_CONVERSION_RULES: tuple[DescriptorRule | ValueAliasRule, ...]
             "narrow_to_address",
         )
     ),
-    _vector_alias_rule("i32", "index"),
-    _vector_alias_rule("i32", "offset"),
     *(
         rule
         for result_element, extra_guards in (
@@ -344,8 +315,6 @@ AIE2P_VECTOR_INDEX_CONVERSION_RULES: tuple[DescriptorRule | ValueAliasRule, ...]
             report_strategy="address_to_narrow",
         )
     ),
-    _vector_alias_rule("index", "i32"),
-    _vector_alias_rule("offset", "i32"),
     *(
         rule
         for input_element, signedness in (
@@ -361,12 +330,5 @@ AIE2P_VECTOR_INDEX_CONVERSION_RULES: tuple[DescriptorRule | ValueAliasRule, ...]
             "address_to_i64",
         )
     ),
-    _vector_alias_rule("index", "index"),
-    _vector_alias_rule("offset", "offset"),
-    _vector_alias_rule(
-        "index",
-        "offset",
-        extra_guards=(Guard.value_i64_range("input", 0, _I32_MAX),),
-    ),
-    _vector_alias_rule("offset", "index"),
+    *address_word_aliases(),
 )

@@ -15,6 +15,15 @@
 extern "C" {
 #endif
 
+// AIE vector registers are linear carriers: logical multidimensional shapes
+// do not survive source-to-low type conversion. Normalize lane access and
+// construction only when the aggregate has a carrier. Otherwise flattening
+// introduces an unsupported bitcast whose scalarization recreates the access.
+iree_status_t loom_aie_legalize_linear_vector_shape(
+    const loom_target_legalizer_entry_t* entry,
+    loom_target_legalization_context_t* context, loom_op_t* op,
+    loom_target_legalizer_result_t* out_result);
+
 // Project a homogeneous unary or binary operation with one or two results
 // onto indexable carriers, then scalarize with a target-selected unroll limit.
 iree_status_t loom_aie_legalize_indexed_lanes(

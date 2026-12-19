@@ -397,23 +397,9 @@ func.def target(@target) @transpose_flat_i8_4x4(%values: vector<16xi8>) -> (vect
 
 // ----
 low.func.def target<amd.xdna.aie2p.core>(@target) abi(object_function) @transpose_flat_i8_4x4(%values: reg<aie2p.vec256 x2>) -> (reg<aie2p.vec256 x2>) asm {
-  %8 = mova.i32 0
-  %9 = mova.i32 1
-  %10 = vshuffle %values, %values, %8
-  %11 = vshuffle %values, %values, %9
-  %12 = vshuffle %10, %10, %8
-  %13 = vshuffle %10, %10, %9
-  %14 = vshuffle %11, %11, %8
-  %15 = vshuffle %11, %11, %9
-  %16 = mova.i32 4
-  %17 = vshift %12, %12, %16
-  %18 = mova.i32 60
-  %19 = vshift %17, %14, %18
-  %20 = vshift %13, %13, %16
-  %21 = vshift %20, %15, %18
-  %22 = mova.i32 8
-  %23 = vshift %19, %19, %22
-  %24 = mova.i32 56
-  %result = vshift %23, %21, %24
+  %8 = mova.i32 36
+  %9 = vshuffle %values, %values, %8
+  %10 = mova.i32 34
+  %result = vshuffle %9, %9, %10
   return %result
 }

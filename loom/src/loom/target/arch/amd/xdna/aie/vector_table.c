@@ -14,6 +14,70 @@
 #include "loom/transforms/vector/to_scalar.h"
 #include "loom/util/fact_table.h"
 
+iree_status_t loom_aie_legalize_transpose_shuffle(
+    const loom_target_legalizer_entry_t* entry,
+    loom_target_legalization_context_t* context, loom_op_t* op,
+    loom_target_legalizer_result_t* out_result) {
+  *out_result = (loom_target_legalizer_result_t){
+      .action = LOOM_TARGET_LEGALIZER_ACTION_NO_COMMENT};
+  const loom_attribute_t lanes = loom_vector_shuffle_source_lanes(op);
+  // Output lane 1 selects the start of source row 1. Its source index
+  // fixes both dimensions of a dense rectangular transpose.
+  if (lanes.count < 4 || lanes.count > 128 ||
+      !iree_is_power_of_two_uint64(lanes.count) || lanes.i64_array[0] != 0) {
+    return iree_ok_status();
+  }
+  const int64_t columns = lanes.i64_array[1];
+  if (columns < 2 || !iree_is_power_of_two_uint64(columns)) {
+    return iree_ok_status();
+  }
+  const loom_value_id_t source = loom_vector_shuffle_source(op);
+  const loom_type_t flat_type = loom_module_value_type(context->module, source);
+  if (!loom_target_legalization_has_source_vector_carrier(context, flat_type,
+                                                          source)) {
+    return iree_ok_status();
+  }
+  const int64_t rows = lanes.count / columns;
+  for (int64_t column = 0; column < columns; ++column) {
+    for (int64_t row = 0; row < rows; ++row) {
+      if (lanes.i64_array[column * rows + row] != row * columns + column) {
+        return iree_ok_status();
+      }
+    }
+  }
+  const loom_type_t matrix_type = loom_type_shaped_2d(
+      LOOM_TYPE_VECTOR, loom_type_element_type(flat_type),
+      loom_dim_pack_static(rows), loom_dim_pack_static(columns), 0);
+  const loom_type_t transposed_type =
+      loom_type_shaped_2d(LOOM_TYPE_VECTOR, loom_type_element_type(flat_type),
+                          matrix_type.dims[1], matrix_type.dims[0], 0);
+  loom_rewriter_t* rewriter = context->rewriter;
+  loom_builder_set_before(&rewriter->builder, op);
+  const loom_value_id_t value_checkpoint =
+      loom_rewriter_value_checkpoint(rewriter);
+  loom_op_t* matrix_op = NULL;
+  IREE_RETURN_IF_ERROR(loom_vector_bitcast_build(&rewriter->builder, source,
+                                                 flat_type, matrix_type,
+                                                 op->location, &matrix_op));
+  const int64_t permutation[] = {1, 0};
+  loom_op_t* transpose_op = NULL;
+  IREE_RETURN_IF_ERROR(loom_vector_transpose_build(
+      &rewriter->builder, permutation, IREE_ARRAYSIZE(permutation),
+      loom_vector_bitcast_result(matrix_op), transposed_type, op->location,
+      &transpose_op));
+  loom_op_t* flat_op = NULL;
+  IREE_RETURN_IF_ERROR(loom_vector_bitcast_build(
+      &rewriter->builder, loom_vector_transpose_result(transpose_op),
+      transposed_type, flat_type, op->location, &flat_op));
+  const loom_value_id_t replacement = loom_vector_bitcast_result(flat_op);
+  IREE_RETURN_IF_ERROR(loom_rewriter_preserve_result_names_on_new_values(
+      rewriter, op, &replacement, 1, value_checkpoint));
+  IREE_RETURN_IF_ERROR(
+      loom_rewriter_replace_all_uses_and_erase(rewriter, op, &replacement, 1));
+  out_result->action = LOOM_TARGET_LEGALIZER_ACTION_REWRITTEN;
+  return iree_ok_status();
+}
+
 enum {
   LOOM_AIE_TABLE_LOOKUP_MAX_LEVEL_COUNT = 7,
   LOOM_AIE_TABLE_LOOKUP_BYTE_LANES = 64,

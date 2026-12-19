@@ -14,6 +14,7 @@
 #include "loom/target/arch/amd/xdna/aie/gather.h"
 #include "loom/target/arch/amd/xdna/aie/matrix.h"
 #include "loom/target/arch/amd/xdna/aie/rodata.h"
+#include "loom/target/arch/amd/xdna/aie/transpose.h"
 #include "loom/target/arch/amd/xdna/aie2p/contracts/core.h"
 #include "loom/target/arch/amd/xdna/aie2p/contracts/core_lower_rules.h"
 #include "loom/target/arch/amd/xdna/aie2p/descriptors/core_descriptors.h"
@@ -132,8 +133,17 @@ static iree_status_t loom_aie2p_query_op_contract(
     return loom_aie_query_gather_contract(&kGather, environment, source_op,
                                           out_result);
   }
-  return loom_aie2p_query_transpose_contract(user_data, environment, source_op,
-                                             out_result);
+  // Transposition preserves rank, element type, and carrier width.
+  if (loom_vector_transpose_isa(source_op) &&
+      !environment->vector_lane_projection.source_lane_count) {
+    const loom_type_t type = loom_module_value_type(
+        environment->module, loom_vector_transpose_source(source_op));
+    if (loom_aie2p_vector_carrier_for_type(type).kind !=
+        LOOM_AIE2P_VECTOR_CARRIER_NONE) {
+      out_result->outcome = LOOM_TARGET_CONTRACT_QUERY_LEGAL;
+    }
+  }
+  return iree_ok_status();
 }
 
 static bool loom_aie2p_source_type_supported(void* user_data,
@@ -399,13 +409,11 @@ static void loom_aie2p_mark_plan_storage_demands(
       return;
     case LOOM_AIE2P_PLAN_VECTOR_CONSTRUCT_PUSH:
     case LOOM_AIE2P_PLAN_INTERLEAVE_NATIVE:
+    case LOOM_AIE2P_PLAN_TRANSPOSE_STATIC:
       loom_low_lower_require_source_operands_storage(context, source_op);
       return;
     case LOOM_AIE2P_PLAN_MATRIX_MMA_M8N8K8:
       loom_aie_mark_matrix_plan_demands(context, source_op, plan);
-      return;
-    case LOOM_AIE2P_PLAN_TRANSPOSE_STATIC:
-      loom_aie2p_mark_transpose_plan_demands(context, source_op, plan);
       return;
     case LOOM_AIE2P_PLAN_SHUFFLE_FIXED:
       loom_aie2p_mark_shuffle_plan_demands(context, source_op, plan);
@@ -445,9 +453,14 @@ static iree_status_t loom_aie2p_describe_plan(
     case LOOM_AIE2P_PLAN_INTERLEAVE_NATIVE:
       loom_aie2p_describe_interleave_plan(context, source_op, plan, out_report);
       break;
-    case LOOM_AIE2P_PLAN_TRANSPOSE_STATIC:
-      loom_aie2p_describe_transpose_plan(context, source_op, plan, out_report);
+    case LOOM_AIE2P_PLAN_TRANSPOSE_STATIC: {
+      const loom_aie_transpose_plan_t* transpose = plan.target_data;
+      *out_report = (loom_low_lower_plan_report_t){
+          .plan_key = loom_aie_transpose_plan_key(
+              transpose, transpose && transpose->carrier ==
+                                          LOOM_AIE2P_VECTOR_CARRIER_PREDICATE)};
       break;
+    }
     case LOOM_AIE2P_PLAN_SHUFFLE_FIXED:
       loom_aie2p_describe_shuffle_plan(context, source_op, plan, out_report);
       break;

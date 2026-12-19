@@ -60,6 +60,7 @@ loom_cc_library(
         "//loom/src/loom/target/arch/amd/xdna/aie:interleave",
         "//loom/src/loom/target/arch/amd/xdna/aie:matrix",
         "//loom/src/loom/target/arch/amd/xdna/aie:rodata",
+        "//loom/src/loom/target/arch/amd/xdna/aie:transpose",
         "//loom/src/loom/target/arch/amd/xdna/aie:vector_memory",
         "//loom/src/loom/target/arch/amd/xdna/aie2p:vector_carrier",
         "//loom/src/loom/target/arch/amd/xdna/aie2p/contracts:core",

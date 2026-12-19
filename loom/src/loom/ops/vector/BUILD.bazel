@@ -188,6 +188,16 @@ loom_cc_test(
 )
 
 loom_cc_test(
+    name = "transpose_test",
+    srcs = ["transpose_test.cc"],
+    deps = [
+        ":vector",
+        "//runtime/src/iree/testing:gtest",
+        "//runtime/src/iree/testing:gtest_main",
+    ],
+)
+
+loom_cc_test(
     name = "memory_test",
     srcs = ["memory_test.cc"],
     deps = [

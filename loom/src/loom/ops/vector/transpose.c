@@ -6,6 +6,66 @@
 
 #include "loom/ops/vector/transpose.h"
 
+bool loom_vector_transpose_as_matrix(
+    loom_type_t source_type, const int64_t* permutation,
+    loom_vector_transpose_matrix_t* out_matrix) {
+  const uint8_t rank = loom_type_rank(source_type);
+  uint64_t strides[LOOM_TYPE_MAX_RANK];
+  uint64_t lane_count = 1;
+  for (uint8_t i = rank; i > 0; --i) {
+    strides[i - 1] = lane_count;
+    lane_count *= (uint64_t)loom_type_dim_static_size_at(source_type, i - 1);
+  }
+
+  // Visit result axes from minor to major. Fuse consecutive axes whenever
+  // their source strides describe one contiguous run. A matrix transpose
+  // has at most four runs: cell, row, column, batch.
+  uint64_t counts[4];
+  uint8_t run_count = 0;
+  uint64_t next_stride = 0;
+  bool has_cell = false;
+  for (uint8_t i = rank; i > 0; --i) {
+    const uint8_t axis = (uint8_t)permutation[i - 1];
+    const uint64_t count =
+        (uint64_t)loom_type_dim_static_size_at(source_type, axis);
+    if (count == 1) {
+      continue;
+    }
+    if (strides[axis] != next_stride) {
+      if (run_count == IREE_ARRAYSIZE(counts)) {
+        return false;
+      }
+      if (run_count == 0) {
+        has_cell = strides[axis] == 1;
+      }
+      counts[run_count++] = 1;
+    }
+    counts[run_count - 1] *= count;
+    next_stride = strides[axis] * count;
+  }
+  if (run_count <= 1) {
+    *out_matrix =
+        (loom_vector_transpose_matrix_t){.batch_count = 1,
+                                         .row_count = 1,
+                                         .column_count = 1,
+                                         .cell_lane_count = lane_count};
+    return true;
+  }
+  // After removing the unchanged prefix and suffix, two disjoint runs
+  // covering all remaining axes must have exchanged places.
+  const bool has_batch = next_stride == lane_count;
+  if (run_count != 2 + has_cell + has_batch) {
+    return false;
+  }
+  *out_matrix = (loom_vector_transpose_matrix_t){
+      .batch_count = has_batch ? counts[run_count - 1] : 1,
+      .row_count = counts[has_cell],
+      .column_count = counts[has_cell + 1],
+      .cell_lane_count = has_cell ? counts[0] : 1,
+  };
+  return true;
+}
+
 uint64_t loom_vector_transpose_source_lane(loom_type_t source_type,
                                            loom_type_t result_type,
                                            const int64_t* permutation,

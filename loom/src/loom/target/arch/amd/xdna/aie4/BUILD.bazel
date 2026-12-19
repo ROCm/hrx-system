@@ -237,6 +237,7 @@ loom_cc_library(
         "//loom/src/loom/target/arch/amd/xdna/aie:matrix",
         "//loom/src/loom/target/arch/amd/xdna/aie:register_op",
         "//loom/src/loom/target/arch/amd/xdna/aie:rodata",
+        "//loom/src/loom/target/arch/amd/xdna/aie:transpose",
         "//loom/src/loom/target/arch/amd/xdna/aie:vector_memory",
         "//loom/src/loom/target/arch/amd/xdna/aie:vector_scalarization",
         "//loom/src/loom/target/arch/amd/xdna/aie:vector_table",
@@ -427,6 +428,7 @@ loom_check_test_suite(
         "stream.loom-test",
         "transfer_alignment.loom-test",
         "transport.loom-test",
+        "transpose.loom-test",
     ],
     target_compatible_with = loom_config_compatible_with(["//loom/config/emit:aie4_elf"]),
 )

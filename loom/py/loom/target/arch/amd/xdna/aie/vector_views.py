@@ -4,7 +4,7 @@
 # See https://llvm.org/LICENSE.txt for license information.
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
-"""Contiguous lane views and joins across native 64-byte X registers."""
+"""Carrier aliases, contiguous lane views, and joins across AIE registers."""
 
 from collections.abc import Iterator
 from dataclasses import dataclass
@@ -63,6 +63,31 @@ def bitcast_alias(
         result=_RESULT,
         guards=guards,
     )
+
+
+def address_word_aliases() -> Iterator[ValueAliasRule]:
+    """Address lanes and i32 have the same word and accumulator carriers."""
+    types = {
+        element: Vector(element, minimum_static_elements=1, maximum_static_elements=64)
+        for element in ("i32", "index", "offset")
+    }
+    for source, input_type in types.items():
+        for target, result_type in types.items():
+            if source == target == "i32":
+                continue
+            guards = (
+                Guard.value_type("input", input_type),
+                Guard.value_type("result", result_type),
+            )
+            # An index converted to an unsigned offset must be nonnegative.
+            if source == "index" and target == "offset":
+                guards += (Guard.value_i64_range("input", 0, (1 << 31) - 1),)
+            yield ValueAliasRule(
+                source_op=vector.vector_index_cast,
+                source=ValueRef.operand("input"),
+                result=_RESULT,
+                guards=guards,
+            )
 
 
 def static_slice_guards(
