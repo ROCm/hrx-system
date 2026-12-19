@@ -77,9 +77,6 @@ typedef struct iree_hal_tlsf_pool_t {
   // Retained ordinary source of reservations and prepared backing views.
   iree_hal_pool_t* backing_pool;
 
-  // Retained finite backing; empty for a growing pool.
-  iree_hal_pool_buffer_range_t source_range;
-
   // Guards TLSF mutation and the owned slab inventory.
   iree_slim_mutex_t mutex;
 
@@ -856,9 +853,8 @@ iree_status_t iree_hal_tlsf_pool_query_backing_request(
 }
 
 static iree_status_t iree_hal_tlsf_pool_create_impl(
-    iree_hal_tlsf_pool_options_t options,
-    iree_hal_pool_buffer_range_t source_range, iree_hal_pool_t* backing_pool,
-    iree_async_proactor_t* proactor,
+    iree_hal_tlsf_pool_options_t options, iree_hal_pool_buffer_range_t* range,
+    iree_hal_pool_t* backing_pool, iree_async_proactor_t* proactor,
     iree_async_frontier_tracker_t* frontier_tracker,
     iree_hal_pool_epoch_query_t epoch_query, iree_allocator_t host_allocator,
     iree_hal_pool_t** out_pool) {
@@ -900,24 +896,19 @@ static iree_status_t iree_hal_tlsf_pool_create_impl(
         iree_max(request.min_alignment, capabilities.maintenance_alignment);
     backing_slab_length = request.allocation_size;
   } else {
-    IREE_RETURN_AND_END_ZONE_IF_ERROR(
-        z0, iree_hal_tlsf_pool_slab_calculate_geometry(
-                &options.tlsf_options, &options.asan, &tlsf_options.alignment,
-                &backing_slab_length));
-    backing_slab_length = source_range.length;
-    tlsf_options.range_length = source_range.length;
+    // Finite geometry already accounts for the backing's aligned endpoints.
+    backing_slab_length = range->length;
     capabilities = (iree_hal_pool_capabilities_t){
-        .memory_type = iree_hal_buffer_memory_type(source_range.buffer),
-        .allowed_access = iree_hal_buffer_allowed_access(source_range.buffer),
-        .supported_usage = iree_hal_buffer_allowed_usage(source_range.buffer),
+        .memory_type = iree_hal_buffer_memory_type(range->buffer),
+        .allowed_access = iree_hal_buffer_allowed_access(range->buffer),
+        .supported_usage = iree_hal_buffer_allowed_usage(range->buffer),
         .queue_family_affinity =
-            iree_hal_buffer_allocation_placement(source_range.buffer)
+            iree_hal_buffer_allocation_placement(range->buffer)
                 .queue_family_affinity,
-        .atomic_operations = source_range.memory.backing->atomic_operations,
-        .max_allocation_size = source_range.length,
+        .atomic_operations = range->memory.backing->atomic_operations,
+        .max_allocation_size = range->length,
         .max_allocation_alignment = tlsf_options.alignment,
-        .maintenance_alignment =
-            source_range.memory.backing->maintenance_alignment,
+        .maintenance_alignment = range->memory.backing->maintenance_alignment,
     };
     tlsf_options.alignment =
         iree_max(tlsf_options.alignment, capabilities.maintenance_alignment);
@@ -950,8 +941,7 @@ static iree_status_t iree_hal_tlsf_pool_create_impl(
   if (iree_status_is_ok(status)) {
     status = iree_hal_pool_initialize(
         &iree_hal_tlsf_pool_vtable,
-        backing_pool ? backing_pool->memory_contract
-                     : source_range.memory.contract,
+        backing_pool ? backing_pool->memory_contract : range->memory.contract,
         notification,
         backing_pool ? backing_pool->wait_sources
                      : (iree_hal_pool_wait_source_list_t){0},
@@ -966,8 +956,6 @@ static iree_status_t iree_hal_tlsf_pool_create_impl(
   iree_slim_mutex_initialize(&pool->mutex);
   iree_atomic_store(&pool->pending_release_head, 0, iree_memory_order_relaxed);
   pool->host_allocator = host_allocator;
-  pool->source_range = source_range;
-  iree_hal_buffer_retain(source_range.buffer);
   pool->base.epoch_query = epoch_query;
   pool->budget_limit = options.budget_limit;
   pool->slab_options = tlsf_options;
@@ -998,16 +986,15 @@ static iree_status_t iree_hal_tlsf_pool_create_impl(
         options.trace_name, IREE_HAL_TLSF_POOL_TRACE_ID, &pool->trace);
   }
   iree_hal_tlsf_pool_slab_t* initial_slab = NULL;
-  if (iree_status_is_ok(status) && source_range.buffer) {
+  if (iree_status_is_ok(status) && range) {
     iree_async_single_frontier_t compact;
     iree_hal_memory_tlsf_options_t initial_options = pool->slab_options;
     status = iree_hal_pool_history_prepare_backing(
-        &pool->history, source_range.memory.reuse_frontier, &compact,
+        &pool->history, range->memory.reuse_frontier, &compact,
         &initial_options.initial_frontier);
     if (iree_status_is_ok(status)) {
       status = iree_hal_tlsf_pool_slab_initialize_range(
-          pool->source_range, initial_options, pool->host_allocator,
-          &initial_slab);
+          range, initial_options, host_allocator, &initial_slab);
       if (iree_status_is_ok(status)) {
         iree_hal_tlsf_pool_attach_slab_history(pool, initial_slab);
         iree_slim_mutex_lock(&pool->mutex);
@@ -1036,9 +1023,9 @@ IREE_API_EXPORT iree_status_t iree_hal_tlsf_pool_create(
   IREE_ASSERT_ARGUMENT(backing_pool);
   *out_pool = NULL;
   return iree_hal_tlsf_pool_create_impl(
-      *options, (iree_hal_pool_buffer_range_t){0}, backing_pool,
-      backing_pool->notification->proactor, backing_pool->frontier_tracker,
-      backing_pool->epoch_query, host_allocator, out_pool);
+      *options, NULL, backing_pool, backing_pool->notification->proactor,
+      backing_pool->frontier_tracker, backing_pool->epoch_query, host_allocator,
+      out_pool);
 }
 
 IREE_API_EXPORT iree_status_t iree_hal_tlsf_pool_create_from_buffer(
@@ -1074,7 +1061,8 @@ IREE_API_EXPORT iree_status_t iree_hal_tlsf_pool_create_from_buffer(
   }
   iree_hal_pool_buffer_range_t range;
   IREE_RETURN_IF_ERROR(iree_hal_pool_buffer_range_initialize(
-      buffer, offset, length, alignment, &resolved.asan, &range));
+      buffer, offset, length, alignment, &resolved.asan,
+      IREE_HAL_ASAN_PREPARE_FLAG_ALLOW_SUBRANGE_UPDATES, &range));
   resolved.tlsf_options.alignment = alignment;
   resolved.tlsf_options.range_length = range.length;
   resolved.tlsf_options.initial_frontier = range.memory.reuse_frontier;
@@ -1088,10 +1076,12 @@ IREE_API_EXPORT iree_status_t iree_hal_tlsf_pool_create_from_buffer(
                               "buffer range cannot hold a guarded allocation");
   } else {
     status = iree_hal_tlsf_pool_create_impl(
-        resolved, range, NULL, range.memory.backing->notification->proactor,
+        resolved, &range, NULL, range.memory.backing->notification->proactor,
         range.memory.backing->tracker, epoch_query, host_allocator, out_pool);
   }
-  iree_hal_pool_buffer_range_deinitialize(&range);
+  if (!iree_status_is_ok(status)) {
+    iree_hal_pool_buffer_range_deinitialize(&range);
+  }
   return status;
 }
 
@@ -1128,7 +1118,6 @@ static void iree_hal_tlsf_pool_destroy(iree_hal_pool_t* base_pool) {
   iree_hal_memory_trace_deinitialize(&pool->trace);
   iree_hal_pool_deinitialize(base_pool);
   iree_hal_pool_release(pool->backing_pool);
-  iree_hal_pool_buffer_range_deinitialize(&pool->source_range);
   iree_allocator_t host_allocator = pool->host_allocator;
   iree_allocator_free(host_allocator, pool);
   IREE_TRACE_ZONE_END(z0);
@@ -2037,13 +2026,8 @@ static iree_status_t iree_hal_tlsf_pool_validate_asan(
   if (pool->backing_pool) {
     return iree_hal_pool_validate_asan_options(pool->backing_pool, options);
   }
-  const iree_hal_buffer_range_advice_t* advice =
-      pool->source_range.memory.backing->advice;
-  if (!advice) {
-    return iree_make_status(IREE_STATUS_FAILED_PRECONDITION,
-                            "buffer has no native ASAN range advice");
-  }
-  return advice->validate_asan(advice->user_data, options);
+  return iree_hal_pool_buffer_range_validate_asan(&pool->slabs.head->range,
+                                                  options);
 }
 
 static void iree_hal_tlsf_pool_query_stats(const iree_hal_pool_t* base_pool,

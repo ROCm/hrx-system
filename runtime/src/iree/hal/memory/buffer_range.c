@@ -8,9 +8,22 @@
 
 #include "iree/hal/memory_scope.h"
 
+static iree_status_t iree_hal_pool_buffer_range_prepare_asan(
+    const iree_hal_pool_buffer_range_t* range,
+    const iree_hal_asan_pool_options_t* options,
+    iree_hal_buffer_asan_preparation_t* preparation) {
+  const iree_hal_buffer_range_advice_t* advice = range->memory.backing->advice;
+  if (!advice) {
+    return iree_make_status(IREE_STATUS_FAILED_PRECONDITION,
+                            "buffer has no native ASAN range advice");
+  }
+  return advice->prepare_asan(advice->user_data, options, preparation);
+}
+
 static iree_status_t iree_hal_pool_buffer_range_qualify(
     iree_hal_pool_buffer_range_t* range, iree_device_size_t alignment,
-    const iree_hal_asan_pool_options_t* asan) {
+    const iree_hal_asan_pool_options_t* asan,
+    iree_hal_asan_prepare_flags_t asan_flags) {
   if (!range->memory.backing) {
     return iree_make_status(IREE_STATUS_FAILED_PRECONDITION,
                             "buffer has no prepared native storage");
@@ -34,13 +47,9 @@ static iree_status_t iree_hal_pool_buffer_range_qualify(
   // alignment than the caller requested from the backing.
   alignment = iree_max(alignment, backing->maintenance_alignment);
   IREE_RETURN_IF_ERROR(iree_hal_asan_pool_options_validate(asan));
-  if (iree_hal_asan_pool_options_is_enabled(asan)) {
-    if (!backing->advice) {
-      return iree_make_status(IREE_STATUS_FAILED_PRECONDITION,
-                              "buffer has no native ASAN range advice");
-    }
-    IREE_RETURN_IF_ERROR(
-        backing->advice->validate_asan(backing->advice->user_data, asan));
+  const bool asan_enabled = iree_hal_asan_pool_options_is_enabled(asan);
+  if (asan_enabled) {
+    alignment = iree_max(alignment, asan->shadow_granule_size);
   }
   const iree_device_size_t padding = -range->memory.offset & (alignment - 1);
   if (padding >= range->length || range->length - padding < alignment) {
@@ -51,6 +60,16 @@ static iree_status_t iree_hal_pool_buffer_range_qualify(
   range->length = (range->length - padding) & ~(alignment - 1);
   range->memory.offset += padding;
   range->memory.binding_offset += padding;
+  if (asan_enabled) {
+    iree_hal_buffer_asan_preparation_t preparation = {
+        .range =
+            iree_hal_make_buffer_range(range->memory.offset, range->length),
+        .flags = asan_flags,
+    };
+    IREE_RETURN_IF_ERROR(
+        iree_hal_pool_buffer_range_prepare_asan(range, asan, &preparation));
+    range->asan_owner = preparation.owner;
+  }
   return iree_ok_status();
 }
 
@@ -58,6 +77,7 @@ iree_status_t iree_hal_pool_buffer_range_initialize(
     iree_hal_buffer_t* buffer, iree_device_size_t offset,
     iree_device_size_t length, iree_device_size_t alignment,
     const iree_hal_asan_pool_options_t* asan,
+    iree_hal_asan_prepare_flags_t asan_flags,
     iree_hal_pool_buffer_range_t* out_range) {
   memset(out_range, 0, sizeof(*out_range));
   IREE_RETURN_IF_ERROR(
@@ -72,7 +92,7 @@ iree_status_t iree_hal_pool_buffer_range_initialize(
   range.memory.offset += offset;
   range.memory.binding_offset += offset;
   IREE_RETURN_IF_ERROR(
-      iree_hal_pool_buffer_range_qualify(&range, alignment, asan));
+      iree_hal_pool_buffer_range_qualify(&range, alignment, asan, asan_flags));
   iree_hal_buffer_retain(buffer);
   *out_range = range;
   return iree_ok_status();
@@ -106,11 +126,12 @@ iree_status_t iree_hal_pool_buffer_range_prepare(
     iree_hal_pool_t* pool, const iree_hal_pool_reservation_request_t* request,
     const iree_hal_pool_reservation_t* reservation,
     iree_device_size_t alignment, const iree_hal_asan_pool_options_t* asan,
+    iree_hal_asan_prepare_flags_t asan_flags,
     iree_hal_pool_buffer_range_t* out_range) {
   IREE_RETURN_IF_ERROR(iree_hal_pool_buffer_range_capture(
       pool, request, reservation, out_range));
-  iree_status_t status =
-      iree_hal_pool_buffer_range_qualify(out_range, alignment, asan);
+  iree_status_t status = iree_hal_pool_buffer_range_qualify(
+      out_range, alignment, asan, asan_flags);
   if (!iree_status_is_ok(status)) {
     iree_hal_pool_buffer_range_deinitialize(out_range);
   }
@@ -119,6 +140,7 @@ iree_status_t iree_hal_pool_buffer_range_prepare(
 
 void iree_hal_pool_buffer_range_deinitialize(
     iree_hal_pool_buffer_range_t* range) {
+  iree_hal_resource_release(range->asan_owner);
   iree_hal_buffer_release(range->buffer);
   memset(range, 0, sizeof(*range));
 }
@@ -169,6 +191,12 @@ iree_status_t iree_hal_pool_buffer_range_materialize(
   (*out_buffer)->memory.binding_offset += offset;
   (*out_buffer)->memory.reuse_frontier = reuse_frontier;
   return iree_ok_status();
+}
+
+iree_status_t iree_hal_pool_buffer_range_validate_asan(
+    const iree_hal_pool_buffer_range_t* range,
+    const iree_hal_asan_pool_options_t* options) {
+  return iree_hal_pool_buffer_range_prepare_asan(range, options, NULL);
 }
 
 void iree_hal_pool_buffer_range_advise_asan(

@@ -7,7 +7,7 @@
 #include "iree/hal/memory/fixed_block_pool_slab.h"
 
 iree_status_t iree_hal_fixed_block_pool_slab_allocate(
-    const iree_hal_pool_buffer_range_t* range,
+    iree_hal_pool_buffer_range_t* range,
     const iree_hal_fixed_block_pool_geometry_t* geometry,
     const iree_hal_asan_pool_options_t* asan,
     const iree_async_frontier_t* initial_frontier,
@@ -40,8 +40,6 @@ iree_status_t iree_hal_fixed_block_pool_slab_allocate(
   iree_hal_fixed_block_pool_slab_t* slab = NULL;
   IREE_RETURN_IF_ERROR(
       iree_allocator_malloc(host_allocator, total_size, (void**)&slab));
-  slab->range = *range;
-  iree_hal_buffer_retain(range->buffer);
   slab->block_count = (uint32_t)block_count;
   slab->blocks =
       (iree_hal_fixed_block_pool_block_t*)((uint8_t*)slab + blocks_offset);
@@ -69,9 +67,10 @@ iree_status_t iree_hal_fixed_block_pool_slab_allocate(
                  initial_frontier->entry_count *
                      sizeof(iree_async_frontier_entry_t));
     }
+    slab->range = iree_hal_pool_buffer_range_move(range);
     *out_slab = slab;
   } else {
-    iree_hal_fixed_block_pool_slab_free(slab, NULL, host_allocator);
+    iree_allocator_free(host_allocator, slab);
   }
   return status;
 }
@@ -89,7 +88,8 @@ iree_status_t iree_hal_fixed_block_pool_slab_prepare(
   *out_slab = NULL;
   iree_hal_pool_buffer_range_t range = {0};
   iree_status_t status = iree_hal_pool_buffer_range_prepare(
-      backing_pool, request, &reservation, geometry->alignment, asan, &range);
+      backing_pool, request, &reservation, geometry->alignment, asan,
+      IREE_HAL_ASAN_PREPARE_FLAG_ALLOW_SUBRANGE_UPDATES, &range);
   range.memory.reuse_frontier = info.reuse_frontier;
   iree_hal_fixed_block_pool_slab_t* slab = reusable_slab;
   if (slab &&
@@ -101,8 +101,7 @@ iree_status_t iree_hal_fixed_block_pool_slab_prepare(
   if (iree_status_is_ok(status) && slab) {
     iree_hal_memory_fixed_block_allocator_reset(slab->allocator,
                                                 initial_frontier);
-    slab->range = range;
-    range.buffer = NULL;
+    slab->range = iree_hal_pool_buffer_range_move(&range);
     if (initial_frontier) {
       memcpy(
           slab->return_frontier, initial_frontier,
@@ -118,9 +117,8 @@ iree_status_t iree_hal_fixed_block_pool_slab_prepare(
   if (iree_status_is_ok(status)) {
     slab->reservation = reservation;
     *out_slab = slab;
-  }
-  iree_hal_pool_buffer_range_deinitialize(&range);
-  if (!iree_status_is_ok(status)) {
+  } else {
+    iree_hal_pool_buffer_range_deinitialize(&range);
     iree_hal_pool_release_reservations(backing_pool, 1, &reservation,
                                        info.reuse_frontier);
   }

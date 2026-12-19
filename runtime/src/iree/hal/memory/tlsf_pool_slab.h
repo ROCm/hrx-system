@@ -38,7 +38,7 @@ typedef struct iree_hal_tlsf_pool_slab_t {
   // Offset allocator for the address range backed by |slab|.
   iree_hal_memory_tlsf_t tlsf;
 
-  // Prepared backing range; borrowed from source_range for a finite arena.
+  // Prepared backing range owned through the last allocation and release.
   iree_hal_pool_buffer_range_t range;
 
   // Ordinary parent reservation owned until this slab is returned.
@@ -48,12 +48,6 @@ typedef struct iree_hal_tlsf_pool_slab_t {
   const iree_async_frontier_t* release_frontier;
 } iree_hal_tlsf_pool_slab_t;
 
-// Resolves raw allocator geometry with optional protection margins.
-iree_status_t iree_hal_tlsf_pool_slab_calculate_geometry(
-    const iree_hal_memory_tlsf_options_t* options,
-    const iree_hal_asan_pool_options_t* asan, iree_device_size_t* out_alignment,
-    iree_device_size_t* out_length);
-
 // Resolves a slab's full parent extent and supported native alignment.
 iree_status_t iree_hal_tlsf_pool_slab_resolve_request(
     const iree_hal_pool_capabilities_t* capabilities,
@@ -61,9 +55,9 @@ iree_status_t iree_hal_tlsf_pool_slab_resolve_request(
     const iree_hal_asan_pool_options_t* asan,
     iree_hal_pool_reservation_request_t* out_request);
 
-// Initializes a finite arena borrowing its creator's retained buffer range.
+// Initializes offset metadata and takes ownership of |range| on success.
 iree_status_t iree_hal_tlsf_pool_slab_initialize_range(
-    iree_hal_pool_buffer_range_t range, iree_hal_memory_tlsf_options_t options,
+    iree_hal_pool_buffer_range_t* range, iree_hal_memory_tlsf_options_t options,
     iree_allocator_t host_allocator, iree_hal_tlsf_pool_slab_t** out_slab);
 
 // Consumes an acquired parent token, including on failure. Its exact history
@@ -84,7 +78,7 @@ void iree_hal_tlsf_pool_slab_release_backing(iree_hal_pool_t* backing_pool,
                                              iree_hal_tlsf_pool_slab_t* slab);
 
 // Releases the prepared view, returns parent ownership, and destroys metadata.
-// Finite arenas borrow their range and have no parent token to return.
+// Finite arenas own their range and have no parent token to return.
 void iree_hal_tlsf_pool_slab_release(iree_hal_pool_t* backing_pool,
                                      iree_hal_tlsf_pool_slab_t* slab,
                                      iree_allocator_t host_allocator);
