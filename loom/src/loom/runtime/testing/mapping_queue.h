@@ -13,16 +13,65 @@
 #include <utility>
 #include <vector>
 
+#include "iree/hal/device.h"
 #include "iree/hal/virtual_buffer.h"
 #include "iree/testing/gtest.h"
+#include "iree/testing/status_matchers.h"
 
 namespace loom_runtime::testing {
 
-// Observes and gates real mapping submissions, or rejects one before
-// acceptance. The storage owner uses only allocation, deallocation, and mapping
-// operations.
+// Forwards a storage pool's allocations, barriers, and mapping submissions
+// to its native queue. Only mappings can be delayed or rejected.
 class MappingQueue : public iree_hal_queue_t {
  public:
+  // Adds a prerequisite to the next mapping without parking its submitter.
+  // Scopes end before any operation waiting on this gate is joined.
+  class Gate {
+   public:
+    Gate() = default;
+    Gate(const Gate&) = delete;
+    Gate& operator=(const Gate&) = delete;
+    ~Gate() { Open(); }
+
+    // Only one unclaimed gate may be armed on a queue at a time.
+    iree_status_t Arm(MappingQueue& queue) {
+      IREE_ASSERT(!semaphore_ && !queue.next_gate_.load());
+      IREE_RETURN_IF_ERROR(iree_hal_semaphore_create(
+          iree_hal_queue_family_device(iree_hal_queue_family(&queue)),
+          IREE_HAL_QUEUE_FAMILY_AFFINITY_ANY, 0,
+          IREE_HAL_SEMAPHORE_FLAG_DEFAULT, &semaphore_));
+      queue_ = &queue;
+      queue_->next_gate_ = semaphore_;
+      return iree_ok_status();
+    }
+
+    void Open() {
+      if (!semaphore_) {
+        return;
+      }
+      // Withdraw an unused gate on assertion exit. Once selected, let the
+      // submitter publish capture before advancing the same timeline again.
+      auto* expected = semaphore_;
+      if (!queue_->next_gate_.compare_exchange_strong(expected, nullptr)) {
+        auto status = iree_hal_semaphore_wait(semaphore_, kCaptured,
+                                              iree_infinite_timeout(),
+                                              IREE_ASYNC_WAIT_FLAG_NONE);
+        if (iree_status_is_ok(status)) {
+          status = iree_hal_semaphore_signal(semaphore_, kOpen, nullptr);
+        }
+        IREE_EXPECT_OK(status);
+      }
+      iree_hal_semaphore_release(semaphore_);
+      semaphore_ = nullptr;
+    }
+
+   private:
+    // Storage queue that may still borrow the unclaimed gate.
+    MappingQueue* queue_ = nullptr;
+    // The submitter signals capture and the test permits completion.
+    iree_hal_semaphore_t* semaphore_ = nullptr;
+  };
+
   ~MappingQueue() { Reset(); }
 
   void Initialize(iree_hal_queue_t* queue) {
@@ -67,53 +116,7 @@ class MappingQueue : public iree_hal_queue_t {
                   static_cast<MappingQueue*>(base)->queue_, waits, signals,
                   count, buffers);
             },
-        .map =
-            [](iree_hal_queue_t* base, iree_hal_semaphore_list_t waits,
-               iree_hal_semaphore_list_t signals, iree_host_size_t count,
-               const iree_hal_memory_mapping_t* mappings,
-               iree_hal_queue_map_flags_t flags) {
-              auto* self = static_cast<MappingQueue*>(base);
-              const bool observe = self->observe_mappings.load();
-              Observation observation;
-              if (observe) {
-                for (iree_host_size_t i = 0; i < waits.count; ++i) {
-                  observation.waits.push_back(waits.semaphores[i]);
-                  EXPECT_EQ(waits.payload_values[i], 1u);
-                }
-                EXPECT_EQ(signals.count, 1u);
-                observation.signal = signals.semaphores[0];
-                if (count) {
-                  observation.updates.assign(mappings, mappings + count);
-                }
-              }
-              iree_status_t status = iree_ok_status();
-              if (self->fail_next_map.exchange(false)) {
-                status = iree_status_from_code(IREE_STATUS_RESOURCE_EXHAUSTED);
-              } else if (auto* gate =
-                             self->gate_next_mapping.exchange(nullptr)) {
-                std::vector<iree_hal_semaphore_t*> semaphores;
-                std::vector<uint64_t> values;
-                for (iree_host_size_t i = 0; i < waits.count; ++i) {
-                  semaphores.push_back(waits.semaphores[i]);
-                  values.push_back(waits.payload_values[i]);
-                }
-                semaphores.push_back(gate);
-                values.push_back(1);
-                status = iree_hal_queue_map(
-                    self->queue_,
-                    {semaphores.size(), semaphores.data(), values.data()},
-                    signals, count, mappings, flags);
-              } else {
-                status = iree_hal_queue_map(self->queue_, waits, signals, count,
-                                            mappings, flags);
-              }
-              if (observe) {
-                std::lock_guard<std::mutex> lock(self->mapping_mutex_);
-                self->mappings_.push_back(std::move(observation));
-                self->mapping_condition_.notify_all();
-              }
-              return status;
-            },
+        .map = Map,
     };
     iree_hal_queue_initialize(iree_hal_queue_family(queue), &params, &vtable,
                               this);
@@ -147,12 +150,73 @@ class MappingQueue : public iree_hal_queue_t {
 
   // Rejects one mapping submission without changing its signal semaphores.
   std::atomic<bool> fail_next_map{false};
-  // Borrowed prerequisite added to exactly one real mapping submission.
-  std::atomic<iree_hal_semaphore_t*> gate_next_mapping{nullptr};
   // Records dependencies after the real queue captures a mapping batch.
   std::atomic<bool> observe_mappings{false};
 
  private:
+  static constexpr uint64_t kCaptured = 1;
+  static constexpr uint64_t kOpen = 2;
+
+  static iree_status_t Map(iree_hal_queue_t* base,
+                           iree_hal_semaphore_list_t waits,
+                           iree_hal_semaphore_list_t signals,
+                           iree_host_size_t count,
+                           const iree_hal_memory_mapping_t* mappings,
+                           iree_hal_queue_map_flags_t flags) {
+    auto* self = static_cast<MappingQueue*>(base);
+    const bool observe = self->observe_mappings.load();
+    Observation observation;
+    if (observe) {
+      for (iree_host_size_t i = 0; i < waits.count; ++i) {
+        observation.waits.push_back(waits.semaphores[i]);
+        EXPECT_EQ(waits.payload_values[i], 1u);
+      }
+      EXPECT_EQ(signals.count, 1u);
+      observation.signal = signals.semaphores[0];
+      if (count) {
+        observation.updates.assign(mappings, mappings + count);
+      }
+    }
+    iree_status_t status = iree_ok_status();
+    auto* gate = self->next_gate_.exchange(nullptr);
+    if (self->fail_next_map.exchange(false)) {
+      status = iree_status_from_code(IREE_STATUS_RESOURCE_EXHAUSTED);
+    } else if (gate) {
+      std::vector<iree_hal_semaphore_t*> semaphores;
+      std::vector<uint64_t> values;
+      for (iree_host_size_t i = 0; i < waits.count; ++i) {
+        semaphores.push_back(waits.semaphores[i]);
+        values.push_back(waits.payload_values[i]);
+      }
+      semaphores.push_back(gate);
+      values.push_back(kOpen);
+      status = iree_hal_queue_map(
+          self->queue_, {semaphores.size(), semaphores.data(), values.data()},
+          signals, count, mappings, flags);
+    } else {
+      status = iree_hal_queue_map(self->queue_, waits, signals, count, mappings,
+                                  flags);
+    }
+    if (observe) {
+      std::lock_guard<std::mutex> lock(self->mapping_mutex_);
+      self->mappings_.push_back(std::move(observation));
+      self->mapping_condition_.notify_all();
+    }
+    if (gate) {
+      // Open can release the owner's reference as soon as it wakes.
+      iree_hal_semaphore_retain(gate);
+      if (iree_status_is_ok(status)) {
+        IREE_EXPECT_OK(iree_hal_semaphore_signal(gate, kCaptured, nullptr));
+      } else {
+        iree_hal_semaphore_fail(gate, iree_status_clone(status));
+      }
+      iree_hal_semaphore_release(gate);
+    }
+    return status;
+  }
+
+  // Borrowed until the next submitter claims it or its owner withdraws it.
+  std::atomic<iree_hal_semaphore_t*> next_gate_{nullptr};
   // Protects mapping observations published by arbitrary native workers.
   std::mutex mapping_mutex_;
   // Signals completed capture without relying on native callback timing.
