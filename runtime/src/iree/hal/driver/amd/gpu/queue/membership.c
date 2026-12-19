@@ -58,6 +58,18 @@ struct iree_hal_amd_gpu_queue_slot_t {
   iree_hal_amd_gpu_signal_cache_t signals;
 };
 
+// All families share coordinates, but only dispatch queues can use an
+// instrumented image or its shadow.
+static iree_hal_amd_gpu_tsan_registry_t* iree_hal_amd_gpu_queue_slot_tsan(
+    const iree_hal_amd_gpu_queue_slot_t* slot) {
+  if (slot->membership->tsan &&
+      iree_any_bit_set(slot->family->base.spec->role_flags,
+                       IREE_HAL_QUEUE_FAMILY_ROLE_FLAG_DISPATCH)) {
+    return slot->membership->tsan;
+  }
+  return NULL;
+}
+
 // Final release closes the protocol before transferring the slot to DRAINING.
 // Checking its bit under slots_mutex orders a new borrow against both steps:
 // a borrow admitted before close must return before removal can claim idle.
@@ -600,8 +612,11 @@ iree_hal_amd_gpu_queue_membership_retire_one(
   }
   uint64_t completed_epoch = 0;
   if (amdf_status_is_ok(status)) {
-    iree_hal_amd_gpu_tsan_registry_remove_queue(membership->tsan,
-                                                selected->ordinal);
+    iree_hal_amd_gpu_tsan_registry_t* tsan =
+        iree_hal_amd_gpu_queue_slot_tsan(selected);
+    if (tsan) {
+      iree_hal_amd_gpu_tsan_registry_remove_queue(tsan, selected->ordinal);
+    }
     completed_epoch =
         iree_hal_amd_gpu_queue_lifecycle(queue)->completed_epoch(queue);
     iree_hal_amd_gpu_queue_lifecycle(queue)->set_release(queue, NULL, NULL);
@@ -1031,6 +1046,16 @@ static iree_status_t iree_hal_amd_gpu_queue_membership_acquire_internal(
                                                                queue, profile);
       iree_slim_mutex_lock(&membership->mutex);
     }
+    iree_hal_amd_gpu_tsan_registry_t* tsan =
+        iree_hal_amd_gpu_queue_slot_tsan(slot);
+    if (iree_status_is_ok(status) && tsan) {
+      // CONSTRUCTING owns this coordinate throughout shadow allocation and
+      // code publication, including rollback after a failed placement.
+      iree_slim_mutex_unlock(&membership->mutex);
+      status = iree_hal_amd_gpu_tsan_registry_add_queue(
+          tsan, ordinal, queue, family->lifecycle->is_closed);
+      iree_slim_mutex_lock(&membership->mutex);
+    }
     // CONSTRUCTING excludes this private queue from global frontier visits.
     // Catch up outside membership exclusion before publishing LIVE; a growth
     // begun during native construction must not miss the new queue.
@@ -1043,10 +1068,6 @@ static iree_status_t iree_hal_amd_gpu_queue_membership_acquire_internal(
       status = iree_hal_amd_gpu_queue_lifecycle(queue)->reserve_frontiers(
           queue, frontier_count, &membership->notification);
       iree_slim_mutex_lock(&membership->mutex);
-    }
-    if (iree_status_is_ok(status)) {
-      status =
-          iree_hal_amd_gpu_tsan_registry_add_queue(membership->tsan, ordinal);
     }
     if (iree_status_is_ok(status)) {
       status = IREE_HAL_AMD_STATUS_FROM_AMDF(

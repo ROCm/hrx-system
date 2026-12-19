@@ -356,18 +356,25 @@ notification does not cancel already-issued native work or certify its resource
 retirement. Pools and caller-owned backing must still outlive their users.
 
 ASAN maintains sparse address shadows, allocation redzones, and freed-backing
-quarantine. TSAN maintains per-queue workgroup shadows and immutable executable
-placements, including when a recorded command buffer runs on different queues.
+quarantine. TSAN reserves one shadow arena per dispatch-capable queue. The
+default is 512 MiB per queue. The `tsan_shadow_size` URI parameter sets the
+budget in bytes. Each instrumented executable has a placement for each such
+queue so that a shared recording uses the executing queue's arena. Transfer-only
+queues such as SDMA need neither an arena nor a copy of the executable.
+
 Shadow-slot reuse inserts execution joins before prior users can be overwritten.
-Sanitizer shadows use local storage when available and qualified system storage
-on devices without a separate local heap. Ordinary devices allocate none of this
-sanitizer state.
+Releasing an acquired queue closes it to new image placements. Its existing
+placements and shadow remain valid through native stop. The allocation worker
+then frees the backing while the completion worker retires other queues. Device
+destruction joins these releases. Sanitizer shadows use local storage when
+available and qualified system storage on devices without a separate local heap.
+Ordinary devices allocate none of this sanitizer state.
 
 GPU ASAN is unsupported when the host runtime is built with CPU ThreadSanitizer:
 their large virtual-address reservations compete for the same process address
 space. Device creation rejects that combination before provisioning GPU sanitizer
 resources. CPU ThreadSanitizer can still exercise ordinary GPU execution and GPU
-TSAN, whose workgroup shadows use bounded per-queue allocations.
+TSAN, whose workgroup shadows use bounded allocations.
 
 The shared producer requires native shader-triggered events. The current Windows
 provider exposes submission completion but lacks that shader event producer, so

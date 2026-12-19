@@ -114,7 +114,7 @@ iree_status_t iree_hal_amd_gpu_tsan_initialize(
     iree_hal_amd_gpu_tsan_t* out_tsan) {
   *out_tsan = (iree_hal_amd_gpu_tsan_t){0};
   IREE_RETURN_IF_ERROR(
-      iree_hal_amd_gpu_tsan_calculate_config(options, &out_tsan->config));
+      iree_hal_amd_gpu_tsan_calculate_config(options, &out_tsan->live.config));
   amdf_memory_device_access_t access;
   iree_hal_amd_fabric_memory_options_t memory_options;
   bool found = false;
@@ -134,14 +134,14 @@ iree_status_t iree_hal_amd_gpu_tsan_initialize(
         "GPU TSAN shadow has no host-publishable backing profile");
   }
   IREE_RETURN_IF_ERROR(iree_hal_amd_fabric_memory_allocate(
-      context->api, &memory_options, out_tsan->config.shadow_size, 64,
+      context->api, &memory_options, out_tsan->live.config.shadow_size, 64,
       context->event_sink, &out_tsan->memory, NULL));
   uint64_t address = 0;
   IREE_RETURN_IF_ERROR(IREE_HAL_AMD_STATUS_FROM_AMDF(
       context->api->memory_query_address(out_tsan->memory.handle, 0,
                                          AMDF_MEMORY_ADDRESS_GPU, &address),
       "TSAN shadow address"));
-  out_tsan->config.shadow_base = address;
+  out_tsan->live.config.shadow_base = address;
   memset(out_tsan->memory.contents.data, 0,
          out_tsan->memory.contents.data_length);
   return IREE_HAL_AMD_STATUS_FROM_AMDF(
@@ -159,7 +159,7 @@ void iree_hal_amd_gpu_tsan_deinitialize(
 }
 
 void iree_hal_amd_gpu_tsan_registry_initialize(
-    const iree_hal_amd_gpu_context_t* context, uint32_t family_ordinal,
+    iree_hal_amd_gpu_context_t* context, uint32_t family_ordinal,
     uint32_t provisioned_count, const iree_hal_amd_gpu_tsan_options_t* options,
     iree_allocator_t host_allocator,
     iree_hal_amd_gpu_tsan_registry_t* registry) {
@@ -170,8 +170,7 @@ void iree_hal_amd_gpu_tsan_registry_initialize(
       .family_ordinal = family_ordinal,
       .provisioned_count = provisioned_count,
   };
-  iree_slim_mutex_initialize(&registry->queues_mutex);
-  iree_slim_mutex_initialize(&registry->clients_mutex);
+  iree_slim_mutex_initialize(&registry->mutex);
 }
 
 void iree_hal_amd_gpu_tsan_registry_deinitialize(
@@ -182,23 +181,21 @@ void iree_hal_amd_gpu_tsan_registry_deinitialize(
   IREE_ASSERT(!registry->clients,
               "instrumented images must be released before their device");
   for (uint32_t i = 0; i < registry->count; ++i) {
-    iree_hal_amd_gpu_tsan_registry_remove_queue(registry, i);
+    // Device teardown owns the remaining initial shadows exclusively.
+    iree_hal_amd_gpu_tsan_t* shadow = registry->queues[i];
+    if (shadow) {
+      iree_hal_amd_gpu_tsan_deinitialize(registry->context, shadow);
+      iree_allocator_free(registry->host_allocator, shadow);
+    }
   }
-  iree_slim_mutex_deinitialize(&registry->clients_mutex);
-  iree_slim_mutex_deinitialize(&registry->queues_mutex);
+  iree_slim_mutex_deinitialize(&registry->mutex);
 }
 
-// Returns the next retained live client, releasing |previous| after leaving
-// list exclusion. Queue edits hold queues_mutex so only final destruction can
-// change the list during this traversal. The retained previous node stays
-// linked until we release it, and removals update its next link under the lock.
+// The retained client stays linked. Final releases can unlink later clients
+// and new clients can prepend without changing the start of this traversal.
 static iree_hal_amd_gpu_tsan_client_t*
-iree_hal_amd_gpu_tsan_registry_next_client(
-    iree_hal_amd_gpu_tsan_registry_t* registry,
-    iree_hal_amd_gpu_tsan_client_t* previous) {
-  iree_slim_mutex_lock(&registry->clients_mutex);
-  iree_hal_amd_gpu_tsan_client_t* client =
-      previous ? previous->next : registry->clients;
+iree_hal_amd_gpu_tsan_registry_retain_client_locked(
+    iree_hal_amd_gpu_tsan_client_t* client) {
   for (; client; client = client->next) {
     // Final destruction must unlink before freeing this node. A zero count
     // means destruction has already started: ordinary retain would resurrect
@@ -213,29 +210,24 @@ iree_hal_amd_gpu_tsan_registry_next_client(
       break;
     }
   }
-  iree_slim_mutex_unlock(&registry->clients_mutex);
-  if (previous) {
-    iree_hal_resource_release(previous->resource);
-  }
   return client;
 }
 
-static void iree_hal_amd_gpu_tsan_registry_release_queue(
-    iree_hal_amd_gpu_tsan_registry_t* registry, uint32_t ordinal) {
-  for (iree_hal_amd_gpu_tsan_client_t* client =
-           iree_hal_amd_gpu_tsan_registry_next_client(registry, NULL);
-       client;
-       client = iree_hal_amd_gpu_tsan_registry_next_client(registry, client)) {
-    client->release(client->resource, ordinal);
-  }
+static iree_hal_amd_gpu_tsan_client_t*
+iree_hal_amd_gpu_tsan_registry_next_client(
+    iree_hal_amd_gpu_tsan_registry_t* registry,
+    iree_hal_amd_gpu_tsan_client_t* previous) {
+  iree_slim_mutex_lock(&registry->mutex);
+  iree_hal_amd_gpu_tsan_client_t* next =
+      iree_hal_amd_gpu_tsan_registry_retain_client_locked(previous->next);
+  iree_slim_mutex_unlock(&registry->mutex);
+  iree_hal_resource_release(previous->resource);
+  return next;
 }
 
 iree_status_t iree_hal_amd_gpu_tsan_registry_add_queue(
-    iree_hal_amd_gpu_tsan_registry_t* registry, uint32_t ordinal) {
-  if (!registry) {
-    return iree_ok_status();
-  }
-  iree_slim_mutex_lock(&registry->queues_mutex);
+    iree_hal_amd_gpu_tsan_registry_t* registry, uint32_t ordinal,
+    iree_hal_queue_t* queue, bool (*is_closed)(iree_hal_queue_t* queue)) {
   iree_hal_amd_gpu_tsan_t* shadow = NULL;
   iree_status_t status = iree_allocator_malloc(
       registry->host_allocator, sizeof(*shadow), (void**)&shadow);
@@ -244,26 +236,34 @@ iree_status_t iree_hal_amd_gpu_tsan_registry_add_queue(
                                               registry->family_ordinal,
                                               &registry->options, shadow);
   }
-  iree_hal_amd_gpu_tsan_client_t* client = NULL;
-  while (
-      iree_status_is_ok(status) &&
-      (client = iree_hal_amd_gpu_tsan_registry_next_client(registry, client))) {
-    status = client->prepare(client->resource, ordinal, &shadow->config);
-  }
-  if (client) {
-    iree_hal_resource_release(client->resource);
-  }
   if (iree_status_is_ok(status)) {
+    shadow->live.queue = queue;
+    shadow->live.is_closed = is_closed;
+    // Publishing the shadow and capturing the list head together partitions
+    // the work. This private queue prepares already linked images. Images
+    // linking later must have prepared this shadow before joining the list.
+    iree_slim_mutex_lock(&registry->mutex);
     registry->queues[ordinal] = shadow;
     registry->count = iree_max(registry->count, ordinal + 1);
-  } else {
-    iree_hal_amd_gpu_tsan_registry_release_queue(registry, ordinal);
-    if (shadow) {
-      iree_hal_amd_gpu_tsan_deinitialize(registry->context, shadow);
+    iree_hal_amd_gpu_tsan_client_t* client =
+        iree_hal_amd_gpu_tsan_registry_retain_client_locked(registry->clients);
+    iree_slim_mutex_unlock(&registry->mutex);
+
+    while (client && iree_status_is_ok(status)) {
+      status = client->prepare(client->resource, ordinal, &shadow->live.config);
+      if (iree_status_is_ok(status)) {
+        client = iree_hal_amd_gpu_tsan_registry_next_client(registry, client);
+      }
     }
+    if (!iree_status_is_ok(status)) {
+      iree_hal_resource_release(client->resource);
+      // Include images that finished loading while the queue was private.
+      iree_hal_amd_gpu_tsan_registry_remove_queue(registry, ordinal);
+    }
+  } else if (shadow) {
+    iree_hal_amd_gpu_tsan_deinitialize(registry->context, shadow);
     iree_allocator_free(registry->host_allocator, shadow);
   }
-  iree_slim_mutex_unlock(&registry->queues_mutex);
   if (!iree_status_is_ok(status)) {
     const amdf_endpoint_id_t* endpoint_id =
         &registry->context->endpoint_info.id;
@@ -297,48 +297,96 @@ iree_status_t iree_hal_amd_gpu_tsan_registry_add_queue(
   return status;
 }
 
+static void iree_hal_amd_gpu_tsan_free_shadow(void* user_data) {
+  iree_hal_amd_gpu_tsan_t* shadow = user_data;
+  iree_allocator_free(shadow->retired.host_allocator, shadow);
+}
+
 void iree_hal_amd_gpu_tsan_registry_remove_queue(
     iree_hal_amd_gpu_tsan_registry_t* registry, uint32_t ordinal) {
-  if (!registry) {
+  iree_slim_mutex_lock(&registry->mutex);
+  iree_hal_amd_gpu_tsan_t* shadow = registry->queues[ordinal];
+  if (!shadow) {
+    iree_slim_mutex_unlock(&registry->mutex);
     return;
   }
-  iree_slim_mutex_lock(&registry->queues_mutex);
-  iree_hal_amd_gpu_tsan_t* shadow = registry->queues[ordinal];
-  if (shadow) {
-    iree_hal_amd_gpu_tsan_registry_release_queue(registry, ordinal);
-    registry->queues[ordinal] = NULL;
-    iree_hal_amd_gpu_tsan_deinitialize(registry->context, shadow);
-    iree_allocator_free(registry->host_allocator, shadow);
+  registry->queues[ordinal] = NULL;
+  iree_hal_amd_gpu_tsan_client_t* client =
+      iree_hal_amd_gpu_tsan_registry_retain_client_locked(registry->clients);
+  iree_slim_mutex_unlock(&registry->mutex);
+
+  // Private loaders have their own numeric config and check it before
+  // linking. None can still access the detached shadow.
+  while (client) {
+    client->release(client->resource, ordinal);
+    client = iree_hal_amd_gpu_tsan_registry_next_client(registry, client);
   }
-  iree_slim_mutex_unlock(&registry->queues_mutex);
+  shadow->retired.host_allocator = registry->host_allocator;
+  iree_hal_amd_gpu_context_release_memory(
+      registry->context, 1, &shadow->memory,
+      (iree_hal_amd_fabric_memory_release_callback_t){
+          .fn = iree_hal_amd_gpu_tsan_free_shadow, .user_data = shadow},
+      &shadow->retired.operation);
 }
 
 iree_status_t iree_hal_amd_gpu_tsan_registry_register(
     iree_hal_amd_gpu_tsan_registry_t* registry,
     iree_hal_amd_gpu_tsan_client_t* client) {
-  iree_slim_mutex_lock(&registry->queues_mutex);
+  // Only the base varies across shadows on this device. Even if the native
+  // allocator reuses an address, a matching placement is byte-for-byte valid.
+  // UINT64_MAX cannot name an aligned shadow. Initialize only visited slots.
+  uint64_t bases[IREE_ARRAYSIZE(registry->queues)];
+  uint32_t visited = registry->provisioned_count;
   iree_status_t status = iree_ok_status();
-  for (uint32_t i = 0; i < registry->count && iree_status_is_ok(status); ++i) {
-    if (registry->queues[i]) {
-      status =
-          client->prepare(client->resource, i, &registry->queues[i]->config);
+  iree_slim_mutex_lock(&registry->mutex);
+  // A complete pass without dropping the lock covers all open queues at link
+  // time. Queue constructors publishing later will include this image.
+  bool changed = true;
+  while (changed && iree_status_is_ok(status)) {
+    changed = false;
+    for (uint32_t i = registry->provisioned_count;
+         i < registry->count && iree_status_is_ok(status); ++i) {
+      if (i == visited) {
+        bases[visited++] = UINT64_MAX;
+      }
+      const iree_hal_amd_gpu_tsan_t* shadow = registry->queues[i];
+      const bool open = shadow && !shadow->live.is_closed(shadow->live.queue);
+      const uint64_t base = open ? shadow->live.config.shadow_base : UINT64_MAX;
+      if (bases[i] == base) {
+        continue;
+      }
+      iree_hal_amd_gpu_tsan_config_t config;
+      if (open) {
+        config = shadow->live.config;
+      }
+      iree_slim_mutex_unlock(&registry->mutex);
+      if (bases[i] != UINT64_MAX) {
+        client->release(client->resource, i);
+      }
+      if (open) {
+        status = client->prepare(client->resource, i, &config);
+      }
+      bases[i] = base;
+      changed = true;
+      iree_slim_mutex_lock(&registry->mutex);
     }
   }
   if (iree_status_is_ok(status)) {
-    iree_slim_mutex_lock(&registry->clients_mutex);
     client->registry = registry;
     client->next = registry->clients;
     if (client->next) {
       client->next->previous = client;
     }
     registry->clients = client;
-    iree_slim_mutex_unlock(&registry->clients_mutex);
-  } else {
-    for (uint32_t i = 0; i < registry->count; ++i) {
-      client->release(client->resource, i);
+  }
+  iree_slim_mutex_unlock(&registry->mutex);
+  if (!iree_status_is_ok(status)) {
+    for (uint32_t i = registry->provisioned_count; i < visited; ++i) {
+      if (bases[i] != UINT64_MAX) {
+        client->release(client->resource, i);
+      }
     }
   }
-  iree_slim_mutex_unlock(&registry->queues_mutex);
   return status;
 }
 
@@ -348,7 +396,7 @@ void iree_hal_amd_gpu_tsan_registry_unregister(
   if (!registry) {
     return;
   }
-  iree_slim_mutex_lock(&registry->clients_mutex);
+  iree_slim_mutex_lock(&registry->mutex);
   if (client->previous) {
     client->previous->next = client->next;
   } else {
@@ -358,5 +406,5 @@ void iree_hal_amd_gpu_tsan_registry_unregister(
     client->next->previous = client->previous;
   }
   client->registry = NULL;
-  iree_slim_mutex_unlock(&registry->clients_mutex);
+  iree_slim_mutex_unlock(&registry->mutex);
 }

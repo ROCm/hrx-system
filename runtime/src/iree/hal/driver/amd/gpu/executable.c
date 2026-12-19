@@ -868,9 +868,6 @@ static iree_status_t iree_hal_amd_gpu_executable_prepare_queue(
     void* user_data, uint32_t ordinal,
     const iree_hal_amd_gpu_tsan_config_t* config) {
   iree_hal_amd_gpu_executable_t* executable = user_data;
-  if (ordinal < executable->variant_count) {
-    return iree_ok_status();
-  }
   iree_hal_amd_gpu_executable_tsan_t* tsan = executable->tsan;
   const iree_host_size_t function_count =
       executable->image.metadata.kernel_count;
@@ -925,7 +922,7 @@ static iree_status_t iree_hal_amd_gpu_executable_prepare(
     iree_hal_amd_gpu_executable_variant_t* variant = &executable->variants[i];
     status = iree_hal_amd_gpu_executable_load_image(
         executable, options, i, variant,
-        tsan_enabled ? &options->tsan->queues[i]->config : NULL);
+        tsan_enabled ? &options->tsan->queues[i]->live.config : NULL);
     if (iree_status_is_ok(status) && tsan_enabled) {
       executable->tsan->functions[i] = variant->functions;
       executable->queue_image_addresses[i] =

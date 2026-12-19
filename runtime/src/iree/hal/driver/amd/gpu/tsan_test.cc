@@ -6,6 +6,7 @@
 
 #include "iree/hal/driver/amd/gpu/tsan.h"
 
+#include <array>
 #include <atomic>
 #include <cerrno>
 #include <functional>
@@ -13,6 +14,9 @@
 #include <thread>
 #include <vector>
 
+#include "iree/base/threading/mutex.h"
+#include "iree/hal/driver/amd/gpu/context.h"
+#include "iree/hal/queue.h"
 #include "iree/hal/resource.h"
 #include "iree/testing/gtest.h"
 #include "iree/testing/status_matchers.h"
@@ -82,10 +86,23 @@ class TsanPlacementTest : public ::testing::TestWithParam<bool> {
     uint64_t available = 0;
     // Total native capacity observations.
     uint32_t observation_count = 0;
-    // Backing owned from native creation until destruction.
-    std::vector<uint8_t> bytes;
     // Total physical allocation attempts.
-    uint32_t allocation_count = 0;
+    std::atomic<uint32_t> allocation_count = 0;
+    // Next aligned address the native allocator will assign.
+    std::atomic<uint64_t> next_address = 0x10000;
+    // Native allocations that have not yet been destroyed.
+    std::atomic<uint32_t> live_count = 0;
+    // Optional pause inside the native free.
+    std::function<void()> on_free;
+  };
+
+  struct Backing {
+    // Scope that accounts for this allocation through its physical release.
+    Scope* scope;
+    // Shader address valid until this allocation is destroyed.
+    uint64_t address;
+    // Bytes owned from native creation until destruction.
+    std::vector<uint8_t> bytes;
   };
 
   void SetUp() override {
@@ -158,13 +175,16 @@ class TsanPlacementTest : public ::testing::TestWithParam<bool> {
         }
         return storage->allocation_status;
       }
-      storage->bytes.resize(info->byte_length, 0xcc);
-      *out = reinterpret_cast<amdf_memory_t*>(scope);
+      auto* backing =
+          new Backing{storage, storage->next_address.fetch_add(0x1000),
+                      std::vector<uint8_t>(info->byte_length, 0xcc)};
+      ++storage->live_count;
+      *out = reinterpret_cast<amdf_memory_t*>(backing);
       return AMDF_STATUS_OK;
     };
     api_.memory_query_info = [](amdf_memory_t* memory,
                                 amdf_memory_info_t* out) {
-      out->byte_length = reinterpret_cast<Scope*>(memory)->bytes.size();
+      out->byte_length = reinterpret_cast<Backing*>(memory)->bytes.size();
       out->alignment = 64;
       return AMDF_STATUS_OK;
     };
@@ -175,22 +195,22 @@ class TsanPlacementTest : public ::testing::TestWithParam<bool> {
     };
     api_.host_mapping_query_info = [](amdf_host_mapping_t* mapping,
                                       amdf_host_mapping_info_t* out) {
-      auto* storage = reinterpret_cast<Scope*>(mapping);
-      out->pointer = storage->bytes.data();
-      out->byte_length = storage->bytes.size();
+      auto* backing = reinterpret_cast<Backing*>(mapping);
+      out->pointer = backing->bytes.data();
+      out->byte_length = backing->bytes.size();
       out->properties = (AMDF_HOST_MEMORY_PROPERTY_READ_CACHED |
                          AMDF_HOST_MEMORY_PROPERTY_WRITE_BACK);
       return AMDF_STATUS_OK;
     };
-    api_.memory_query_address = [](amdf_memory_t*, uint32_t,
+    api_.memory_query_address = [](amdf_memory_t* memory, uint32_t,
                                    amdf_memory_address_kind_t, uint64_t* out) {
-      *out = 0x10000;
+      *out = reinterpret_cast<Backing*>(memory)->address;
       return AMDF_STATUS_OK;
     };
     api_.host_mapping_cache_control = [](amdf_host_mapping_t* mapping,
                                          amdf_host_cache_operation_t,
                                          uint64_t offset, uint64_t length) {
-      const auto& bytes = reinterpret_cast<Scope*>(mapping)->bytes;
+      const auto& bytes = reinterpret_cast<Backing*>(mapping)->bytes;
       EXPECT_EQ(offset, 0u);
       EXPECT_EQ(length, bytes.size());
       EXPECT_EQ(bytes, std::vector<uint8_t>(bytes.size(), 0));
@@ -201,7 +221,12 @@ class TsanPlacementTest : public ::testing::TestWithParam<bool> {
     };
     api_.memory_destroy = [](amdf_memory_t* memory,
                              amdf_memory_release_info_t*) {
-      reinterpret_cast<Scope*>(memory)->bytes.clear();
+      auto* backing = reinterpret_cast<Backing*>(memory);
+      if (backing->scope->on_free) {
+        backing->scope->on_free();
+      }
+      --backing->scope->live_count;
+      delete backing;
       return AMDF_STATUS_OK;
     };
     fabric_.system_scope = reinterpret_cast<amdf_memory_scope_t*>(&system_);
@@ -215,8 +240,8 @@ class TsanPlacementTest : public ::testing::TestWithParam<bool> {
 
   void TearDown() override {
     iree_hal_amd_gpu_tsan_deinitialize(&context_, &tsan_);
-    EXPECT_TRUE(local_.bytes.empty());
-    EXPECT_TRUE(system_.bytes.empty());
+    EXPECT_EQ(local_.live_count, 0u);
+    EXPECT_EQ(system_.live_count, 0u);
   }
 
   // Native memory API substituted at the production dependency boundary.
@@ -247,8 +272,8 @@ TEST_P(TsanPlacementTest, QualifiesPublicationBeforeAllocatingShadow) {
   EXPECT_EQ(system_.allocation_count, GetParam() ? 0u : 1u);
   EXPECT_EQ(local_.observation_count, 0u);
   EXPECT_EQ(system_.observation_count, 0u);
-  EXPECT_EQ(tsan_.config.shadow_base, 0x10000u);
-  EXPECT_EQ(tsan_.config.shadow_size, 256u);
+  EXPECT_EQ(tsan_.live.config.shadow_base, 0x10000u);
+  EXPECT_EQ(tsan_.live.config.shadow_size, 256u);
 }
 
 TEST_P(TsanPlacementTest, AllocationFailureReportsSelectedScopeAndHeadroom) {
@@ -290,6 +315,10 @@ class TsanRegistryTest : public TsanPlacementTest {
  protected:
   void SetUp() override {
     TsanPlacementTest::SetUp();
+    fabric_.host_allocator = iree_allocator_system();
+    iree_slim_mutex_initialize(&fabric_.allocation_mutex);
+    IREE_ASSERT_OK(
+        iree_hal_amd_gpu_context_prepare_memory(&context_, UINT32_MAX));
     if (!GetParam()) {
       local_.publication_status =
           amdf_make_api_status(AMDF_STATUS_CODE_UNSUPPORTED);
@@ -301,7 +330,22 @@ class TsanRegistryTest : public TsanPlacementTest {
 
   void TearDown() override {
     iree_hal_amd_gpu_tsan_registry_deinitialize(&registry_);
+    iree_hal_amd_gpu_context_deinitialize_memory(&context_);
+    iree_slim_mutex_deinitialize(&fabric_.allocation_mutex);
     TsanPlacementTest::TearDown();
+  }
+
+  struct Queue : iree_hal_queue_t {
+    // Admission closes before the driver observes the queue's final release.
+    std::atomic<bool> closed = false;
+  };
+
+  iree_status_t AddQueue(uint32_t ordinal) {
+    queues_[ordinal].closed = false;
+    return iree_hal_amd_gpu_tsan_registry_add_queue(
+        &registry_, ordinal, &queues_[ordinal], [](iree_hal_queue_t* queue) {
+          return static_cast<Queue*>(queue)->closed.load();
+        });
   }
 
   // Image preparation substitutes the native upload dependency. The production
@@ -313,10 +357,10 @@ class TsanRegistryTest : public TsanPlacementTest {
     iree_hal_amd_gpu_tsan_client_t client = {};
     // Dependency whose native placement can fail independently of shadow setup.
     bool fail = false;
-    // Current placement ownership, removed during either rollback or release.
-    bool placed = false;
-    // Calls made while the registry owns a live preparation reference.
-    uint32_t prepare_count = 0;
+    // Addresses embedded in the placed images, zero for absent placements.
+    std::array<uint64_t, 4> placements = {};
+    // Placements attempted across queue and image construction.
+    std::atomic<uint32_t> prepare_count = 0;
     // Final destruction observation; test storage remains available for checks.
     std::atomic<bool> destroyed = false;
     // Controlled native-upload dependency invoked during placement.
@@ -335,7 +379,9 @@ class TsanRegistryTest : public TsanPlacementTest {
                   image.on_destroy();
                 }
                 iree_hal_amd_gpu_tsan_registry_unregister(&image.client);
-                image.client.release(&image, 3);
+                for (uint32_t i = 0; i < image.placements.size(); ++i) {
+                  image.client.release(&image, i);
+                }
                 image.destroyed = true;
               },
       };
@@ -344,21 +390,20 @@ class TsanRegistryTest : public TsanPlacementTest {
       client.prepare = [](void* user_data, uint32_t ordinal,
                           const iree_hal_amd_gpu_tsan_config_t* config) {
         auto& image = *static_cast<Image*>(user_data);
-        EXPECT_EQ(ordinal, 3u);
-        EXPECT_EQ(config->shadow_base, 0x10000u);
+        EXPECT_EQ(image.placements[ordinal], 0u);
         ++image.prepare_count;
-        image.placed = true;
         if (image.on_prepare) {
           image.on_prepare();
         }
+        image.placements[ordinal] = config->shadow_base;
         return image.fail
                    ? iree_status_from_code(IREE_STATUS_RESOURCE_EXHAUSTED)
                    : iree_ok_status();
       };
       client.release = [](void* user_data, uint32_t ordinal) {
-        if (ordinal == 3) {
-          auto& image = *static_cast<Image*>(user_data);
-          image.placed = false;
+        auto& image = *static_cast<Image*>(user_data);
+        if (image.placements[ordinal]) {
+          image.placements[ordinal] = 0;
           if (image.on_release) {
             image.on_release();
           }
@@ -374,6 +419,8 @@ class TsanRegistryTest : public TsanPlacementTest {
     }
   };
 
+  // Queue admission predicates remain valid until registry detachment.
+  std::array<Queue, 4> queues_ = {};
   // Actual registry outlives every stack-owned image's resource destruction.
   iree_hal_amd_gpu_tsan_registry_t registry_ = {};
 };
@@ -394,7 +441,8 @@ TEST_P(TsanRegistryTest, AllocationFailureReportsQueueCoordinate) {
       AMDF_ENDPOINT_NATIVE_IDENTITY_TYPE_LINUX_DEVICE;
   context_.endpoint_info.native_identity.value.linux_device = {226, 128};
   context_.target_info.unique_id = 0x123456789abcdef0;
-  iree::Status status(iree_hal_amd_gpu_tsan_registry_add_queue(&registry_, 3));
+  iree::Status status(iree_hal_amd_gpu_tsan_registry_add_queue(
+      &registry_, 3, /*queue=*/nullptr, /*is_closed=*/nullptr));
   EXPECT_EQ(status.code(), iree::StatusCode::kResourceExhausted);
   const std::string text = status.ToString();
   EXPECT_THAT(
@@ -414,29 +462,28 @@ TEST_P(TsanRegistryTest, FailedImagePreparationRollsBackOnlyNewMembership) {
   IREE_EXPECT_OK(
       iree_hal_amd_gpu_tsan_registry_register(&registry_, &second.client));
   first.fail = true;
-  IREE_EXPECT_STATUS_IS(
-      IREE_STATUS_RESOURCE_EXHAUSTED,
-      iree_hal_amd_gpu_tsan_registry_add_queue(&registry_, 3));
-  EXPECT_FALSE(first.placed);
-  EXPECT_FALSE(second.placed);
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_RESOURCE_EXHAUSTED, AddQueue(3));
+  EXPECT_EQ(first.placements[3], 0u);
+  EXPECT_EQ(second.placements[3], 0u);
   EXPECT_EQ(registry_.queues[3], nullptr);
-  EXPECT_TRUE(local_.bytes.empty());
-  EXPECT_TRUE(system_.bytes.empty());
+  iree_hal_amd_gpu_context_join_memory(&context_);
+  EXPECT_EQ(local_.live_count, 0u);
+  EXPECT_EQ(system_.live_count, 0u);
   first.fail = false;
-  IREE_EXPECT_OK(iree_hal_amd_gpu_tsan_registry_add_queue(&registry_, 3));
-  EXPECT_TRUE(first.placed);
-  EXPECT_TRUE(second.placed);
+  IREE_EXPECT_OK(AddQueue(3));
+  EXPECT_NE(first.placements[3], 0u);
+  EXPECT_NE(second.placements[3], 0u);
   rejected.fail = true;
   IREE_EXPECT_STATUS_IS(
       IREE_STATUS_RESOURCE_EXHAUSTED,
       iree_hal_amd_gpu_tsan_registry_register(&registry_, &rejected.client));
   EXPECT_EQ(rejected.client.registry, nullptr);
-  EXPECT_FALSE(rejected.placed);
-  EXPECT_TRUE(first.placed);
-  EXPECT_TRUE(second.placed);
+  EXPECT_EQ(rejected.placements[3], 0u);
+  EXPECT_NE(first.placements[3], 0u);
+  EXPECT_NE(second.placements[3], 0u);
   iree_hal_amd_gpu_tsan_registry_remove_queue(&registry_, 3);
-  EXPECT_FALSE(first.placed);
-  EXPECT_FALSE(second.placed);
+  EXPECT_EQ(first.placements[3], 0u);
+  EXPECT_EQ(second.placements[3], 0u);
 }
 
 TEST_P(TsanRegistryTest, PreparationAllowsFinalReleaseBeforeUploadCompletion) {
@@ -455,11 +502,11 @@ TEST_P(TsanRegistryTest, PreparationAllowsFinalReleaseBeforeUploadCompletion) {
     iree_hal_resource_release(&retiring.resource);
     upload_completed.release();
   });
-  IREE_EXPECT_OK(iree_hal_amd_gpu_tsan_registry_add_queue(&registry_, 3));
+  IREE_EXPECT_OK(AddQueue(3));
   completion.join();
   EXPECT_TRUE(retiring.destroyed);
   EXPECT_EQ(retiring.prepare_count, 0u);
-  EXPECT_TRUE(preparing.placed);
+  EXPECT_NE(preparing.placements[3], 0u);
 }
 
 TEST_P(TsanRegistryTest, PreparationRetainsItsImageThroughSuccessAndFailure) {
@@ -472,8 +519,7 @@ TEST_P(TsanRegistryTest, PreparationRetainsItsImageThroughSuccessAndFailure) {
       iree_hal_resource_release(&image.resource);
       EXPECT_FALSE(image.destroyed);
     };
-    iree_status_t status =
-        iree_hal_amd_gpu_tsan_registry_add_queue(&registry_, 3);
+    iree_status_t status = AddQueue(3);
     if (fail) {
       IREE_EXPECT_STATUS_IS(IREE_STATUS_RESOURCE_EXHAUSTED, status);
     } else {
@@ -500,7 +546,7 @@ TEST_P(TsanRegistryTest, TraversalDoesNotResurrectAnImageBeingDestroyed) {
   std::thread completion(
       [&] { iree_hal_resource_release(&retiring.resource); });
   destroy_entered.acquire();
-  IREE_EXPECT_OK(iree_hal_amd_gpu_tsan_registry_add_queue(&registry_, 3));
+  IREE_EXPECT_OK(AddQueue(3));
   EXPECT_EQ(retiring.prepare_count, 0u);
   EXPECT_EQ(iree_atomic_ref_count_load(&retiring.resource.ref_count), 0);
   EXPECT_EQ(live.prepare_count, 1u);
@@ -515,7 +561,7 @@ TEST_P(TsanRegistryTest, QueueRemovalAllowsAnotherImageToFinishDestruction) {
       iree_hal_amd_gpu_tsan_registry_register(&registry_, &retiring.client));
   IREE_ASSERT_OK(
       iree_hal_amd_gpu_tsan_registry_register(&registry_, &live.client));
-  IREE_ASSERT_OK(iree_hal_amd_gpu_tsan_registry_add_queue(&registry_, 3));
+  IREE_ASSERT_OK(AddQueue(3));
   std::binary_semaphore release_started(0), release_completed(0);
   live.on_release = [&] {
     release_started.release();
@@ -530,20 +576,135 @@ TEST_P(TsanRegistryTest, QueueRemovalAllowsAnotherImageToFinishDestruction) {
   completion.join();
   live.on_release = nullptr;
   EXPECT_TRUE(retiring.destroyed);
-  EXPECT_FALSE(live.placed);
+  EXPECT_EQ(live.placements[3], 0u);
 }
 
 TEST_P(TsanRegistryTest, ImageRegistrationAllowsPriorImageDestruction) {
   Image retiring, loading;
   IREE_ASSERT_OK(
       iree_hal_amd_gpu_tsan_registry_register(&registry_, &retiring.client));
-  IREE_ASSERT_OK(iree_hal_amd_gpu_tsan_registry_add_queue(&registry_, 3));
+  IREE_ASSERT_OK(AddQueue(3));
   loading.on_prepare = [&] { iree_hal_resource_release(&retiring.resource); };
   IREE_ASSERT_OK(
       iree_hal_amd_gpu_tsan_registry_register(&registry_, &loading.client));
   EXPECT_TRUE(retiring.destroyed);
   EXPECT_EQ(loading.prepare_count, 1u);
-  EXPECT_TRUE(loading.placed);
+  EXPECT_NE(loading.placements[3], 0u);
+}
+
+TEST_P(TsanRegistryTest, QueueUploadAllowsRetirementAndNewImageRegistration) {
+  for (bool fail : {false, true}) {
+    Image earlier, later;
+    IREE_ASSERT_OK(AddQueue(1));
+    IREE_ASSERT_OK(
+        iree_hal_amd_gpu_tsan_registry_register(&registry_, &earlier.client));
+    std::binary_semaphore uploading(0), resume(0);
+    earlier.fail = fail;
+    earlier.on_prepare = [&] {
+      uploading.release();
+      resume.acquire();
+    };
+    std::thread constructor([&] {
+      iree_status_t status = AddQueue(3);
+      if (fail) {
+        IREE_EXPECT_STATUS_IS(IREE_STATUS_RESOURCE_EXHAUSTED, status);
+      } else {
+        IREE_EXPECT_OK(status);
+      }
+    });
+    uploading.acquire();
+    iree_hal_amd_gpu_tsan_registry_remove_queue(&registry_, 1);
+    iree_hal_amd_gpu_context_join_memory(&context_);
+    EXPECT_EQ(earlier.placements[1], 0u);
+    IREE_EXPECT_OK(
+        iree_hal_amd_gpu_tsan_registry_register(&registry_, &later.client));
+    const uint64_t base = later.placements[3];
+    EXPECT_NE(base, 0u);
+    resume.release();
+    constructor.join();
+    EXPECT_EQ(earlier.prepare_count, 2u);
+    EXPECT_EQ(later.prepare_count, 1u);
+    EXPECT_EQ(earlier.placements[3], fail ? 0u : base);
+    EXPECT_EQ(later.placements[3], fail ? 0u : base);
+    iree_hal_amd_gpu_tsan_registry_remove_queue(&registry_, 3);
+  }
+}
+
+TEST_P(TsanRegistryTest, PrivateImageReconcilesReusedAndNewCoordinates) {
+  IREE_ASSERT_OK(AddQueue(2));
+  IREE_ASSERT_OK(AddQueue(3));
+  Image loading;
+  std::binary_semaphore uploading(0), resume(0);
+  loading.on_prepare = [&] {
+    if (loading.prepare_count == 2) {
+      uploading.release();
+      resume.acquire();
+    }
+  };
+  std::thread loader([&] {
+    IREE_EXPECT_OK(
+        iree_hal_amd_gpu_tsan_registry_register(&registry_, &loading.client));
+  });
+  uploading.acquire();
+  // Destroy both shadows before the paused upload reads its config.
+  iree_hal_amd_gpu_tsan_registry_remove_queue(&registry_, 2);
+  iree_hal_amd_gpu_tsan_registry_remove_queue(&registry_, 3);
+  iree_hal_amd_gpu_context_join_memory(&context_);
+  EXPECT_EQ(local_.live_count, 0u);
+  EXPECT_EQ(system_.live_count, 0u);
+  // Reassign the same address to queue 2 and a different one to queue 3.
+  // Only queues 1 and 3 need an upload when the loader resumes.
+  Scope& scope = GetParam() ? local_ : system_;
+  scope.next_address = 0x10000;
+  IREE_EXPECT_OK(AddQueue(2));
+  IREE_EXPECT_OK(AddQueue(1));
+  IREE_EXPECT_OK(AddQueue(3));
+  resume.release();
+  loader.join();
+  EXPECT_EQ(loading.prepare_count, 4u);
+  EXPECT_EQ(loading.placements[1], 0x11000u);
+  EXPECT_EQ(loading.placements[2], 0x10000u);
+  EXPECT_EQ(loading.placements[3], 0x12000u);
+}
+
+TEST_P(TsanRegistryTest, ClosedQueuesKeepExistingImagesAndAdmitNoNewOnes) {
+  IREE_ASSERT_OK(AddQueue(1));
+  IREE_ASSERT_OK(AddQueue(3));
+  Image earlier, loading;
+  IREE_ASSERT_OK(
+      iree_hal_amd_gpu_tsan_registry_register(&registry_, &earlier.client));
+  queues_[1].closed = true;
+  loading.on_prepare = [&] { queues_[3].closed = true; };
+  IREE_ASSERT_OK(
+      iree_hal_amd_gpu_tsan_registry_register(&registry_, &loading.client));
+  EXPECT_EQ(loading.prepare_count, 1u);
+  EXPECT_EQ(loading.placements[1], 0u);
+  EXPECT_EQ(loading.placements[3], 0u);
+  EXPECT_NE(earlier.placements[1], 0u);
+  EXPECT_NE(earlier.placements[3], 0u);
+}
+
+TEST_P(TsanRegistryTest, PhysicalFreeDoesNotHoldUpCoordinateReuse) {
+  IREE_ASSERT_OK(AddQueue(3));
+  Image image;
+  IREE_ASSERT_OK(
+      iree_hal_amd_gpu_tsan_registry_register(&registry_, &image.client));
+  std::binary_semaphore freeing(0), resume(0);
+  Scope& scope = GetParam() ? local_ : system_;
+  scope.on_free = [&] {
+    freeing.release();
+    resume.acquire();
+  };
+  iree_hal_amd_gpu_tsan_registry_remove_queue(&registry_, 3);
+  freeing.acquire();
+  EXPECT_EQ(image.placements[3], 0u);
+  IREE_EXPECT_OK(AddQueue(3));
+  EXPECT_EQ(image.placements[3], 0x11000u);
+  EXPECT_EQ(scope.live_count, 2u);
+  resume.release();
+  iree_hal_amd_gpu_context_join_memory(&context_);
+  EXPECT_EQ(scope.live_count, 1u);
+  scope.on_free = nullptr;
 }
 
 INSTANTIATE_TEST_SUITE_P(LocalPublication, TsanPlacementTest,

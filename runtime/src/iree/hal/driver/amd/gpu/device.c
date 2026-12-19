@@ -963,8 +963,8 @@ static void iree_hal_amd_gpu_device_prepare_feedback(void* user_data) {
     for (uint32_t i = 0; i < device->membership.provisioned_count &&
                          iree_status_is_ok(prepare->status);
          ++i) {
-      prepare->status =
-          iree_hal_amd_gpu_tsan_registry_add_queue(device->memory.tsan, i);
+      prepare->status = iree_hal_amd_gpu_tsan_registry_add_queue(
+          device->memory.tsan, i, /*queue=*/NULL, /*is_closed=*/NULL);
     }
   }
 }

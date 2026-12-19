@@ -17,6 +17,7 @@
 #include "iree/hal/cts/util/profile_test_util.h"
 #include "iree/hal/driver/amd/gpu/profile.h"
 #include "iree/hal/driver/amd/gpu/queue/family_spec.h"
+#include "iree/hal/driver/amd/gpu/tsan.h"
 #include "iree/testing/gtest.h"
 #include "iree/testing/status_matchers.h"
 
@@ -1319,6 +1320,62 @@ TEST_P(MembershipTest, NativeConstructionAllowsIndependentGrowthAndRelease) {
       iree_hal_amd_gpu_queue_membership_set_profile(&membership_, nullptr));
   iree_hal_queue_release(second);
   AwaitDestroyed(4);
+}
+
+TEST_P(MembershipTest, TransferQueueRetiresDuringShaderShadowAllocation) {
+  family_spec_.role_flags = IREE_HAL_QUEUE_FAMILY_ROLE_FLAG_DISPATCH;
+  auto transfer_spec = family_spec_;
+  transfer_spec.role_flags = IREE_HAL_QUEUE_FAMILY_ROLE_FLAG_TRANSFER |
+                             IREE_HAL_QUEUE_FAMILY_ROLE_FLAG_HOST_CALL;
+  transfer_spec.provisioned_queue_count = 0;
+  auto transfer = family_;
+  transfer.base.spec = &transfer_spec;
+  transfer.live_queue_count = 0;
+
+  // Only the compute queue requests a shadow. Hold that allocation before
+  // returning an error so the real worker also retires the failed constructor.
+  std::binary_semaphore allocating{0}, resume{0}, completed{0};
+  auto allocate_shadow = [&] {
+    allocating.release();
+    resume.acquire();
+    return iree_status_from_code(IREE_STATUS_RESOURCE_EXHAUSTED);
+  };
+  iree_allocator_t allocator = {
+      &allocate_shadow,
+      [](void* self, iree_allocator_command_t, const void*, void**) {
+        return (*static_cast<decltype(allocate_shadow)*>(self))();
+      }};
+  iree_hal_amd_gpu_tsan_options_t options;
+  iree_hal_amd_gpu_tsan_options_initialize(&options);
+  iree_hal_amd_gpu_tsan_registry_t registry;
+  iree_hal_amd_gpu_tsan_registry_initialize(&context_, 0,
+                                            membership_.provisioned_count,
+                                            &options, allocator, &registry);
+  membership_.tsan = &registry;
+  iree_hal_queue_params_t params;
+  iree_hal_queue_params_initialize(&params);
+  std::jthread constructor([&] {
+    iree_hal_queue_t* queue = nullptr;
+    IREE_EXPECT_STATUS_IS(IREE_STATUS_RESOURCE_EXHAUSTED,
+                          iree_hal_amd_gpu_queue_membership_acquire(
+                              &membership_, &family_, &params, &queue));
+    EXPECT_EQ(queue, nullptr);
+  });
+  allocating.acquire();
+  iree_hal_queue_t* queue = nullptr;
+  IREE_EXPECT_OK(iree_hal_amd_gpu_queue_membership_acquire(
+      &membership_, &transfer, &params, &queue));
+  iree_hal_queue_release(queue);
+  AwaitDestroyed(1);
+  callout_ = [&] { completed.release(); };
+  run_callout_ = true;
+  EXPECT_EQ(iree_hal_amd_gpu_context_signal(&context_), AMDF_STATUS_OK);
+  completed.acquire();
+  resume.release();
+  constructor.join();
+  AwaitDestroyed(2);
+  membership_.tsan = nullptr;
+  iree_hal_amd_gpu_tsan_registry_deinitialize(&registry);
 }
 
 TEST_P(MembershipTest, SlotAllocationAllowsIndependentConstructionAndReuse) {
