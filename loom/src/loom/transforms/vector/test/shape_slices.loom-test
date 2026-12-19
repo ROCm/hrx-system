@@ -22,6 +22,40 @@ func.def @oversized_snapshot(%input: buffer, %replacement: i32) -> (vector<4xi32
 
 // ====
 
+// The window crosses the join between the two inputs and exceeds the
+// structural slice limit. Each store selects only its own source lanes.
+func.def @store_middle(%first: vector<64xf16>, %last: vector<64xf16>, %output: view<72xf16>) {
+  %words = vector.concat<0> %first, %last : vector<64xf16>, vector<64xf16> -> vector<128xf16>
+  %middle = vector.slice %words[24] : vector<128xf16> -> vector<72xf16>
+  vector.store %middle, %output[0] : vector<72xf16>, view<72xf16>
+  func.return
+}
+
+// ----
+func.def @store_middle(%first: vector<64xf16>, %last: vector<64xf16>, %output: view<72xf16>) {
+  %22 = vector.slice %first[24] : vector<64xf16> -> vector<8xf16>
+  vector.store %22, %output[0] : vector<8xf16>, view<72xf16>
+  %21 = vector.slice %first[32] : vector<64xf16> -> vector<8xf16>
+  vector.store %21, %output[8] : vector<8xf16>, view<72xf16>
+  %20 = vector.slice %first[40] : vector<64xf16> -> vector<8xf16>
+  vector.store %20, %output[16] : vector<8xf16>, view<72xf16>
+  %19 = vector.slice %first[48] : vector<64xf16> -> vector<8xf16>
+  vector.store %19, %output[24] : vector<8xf16>, view<72xf16>
+  %18 = vector.slice %first[56] : vector<64xf16> -> vector<8xf16>
+  vector.store %18, %output[32] : vector<8xf16>, view<72xf16>
+  %17 = vector.slice %last[0] : vector<64xf16> -> vector<8xf16>
+  vector.store %17, %output[40] : vector<8xf16>, view<72xf16>
+  %16 = vector.slice %last[8] : vector<64xf16> -> vector<8xf16>
+  vector.store %16, %output[48] : vector<8xf16>, view<72xf16>
+  %15 = vector.slice %last[16] : vector<64xf16> -> vector<8xf16>
+  vector.store %15, %output[56] : vector<8xf16>, view<72xf16>
+  %14 = vector.slice %last[24] : vector<64xf16> -> vector<8xf16>
+  vector.store %14, %output[64] : vector<8xf16>, view<72xf16>
+  func.return
+}
+
+// ====
+
 // An exclusive load keeps only the selected two row runs.
 func.def @rectangle(%input: buffer, %row: index, %column: index) -> (vector<2x3xi8>) {
   %base = index.constant 0 : offset
