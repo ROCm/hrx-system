@@ -40,7 +40,8 @@ TEST(UnicodeNormalizerTest, AllFormsWithShortReadsAndWrites) {
 }
 
 TEST(UnicodeNormalizerTest, BoundariesBetweenAsciiAndMultibyteScalars) {
-  const std::string ascii = std::string(64, 'a') + '\0' + "quick brown fox";
+  // Copy multiple ASCII blocks, keeping the final 'e' open for composition.
+  const std::string ascii = std::string(128, 'a') + '\0' + "quick brown fox";
   ExpectStream(iree_tokenizer_normalizer_nfc(), "", "", /*pending=*/false);
   ExpectStream(iree_tokenizer_normalizer_nfc(),
                "\u1100\u1161\u11A8中\U0002F9BA" + ascii + "e\u0301👍🏽",

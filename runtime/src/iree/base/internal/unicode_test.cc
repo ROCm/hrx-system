@@ -197,7 +197,9 @@ TEST(UnicodeUtf8Test, Validate) {
 }
 
 TEST(UnicodeUtf8Test, ValidateMultibyteSequencesWithinAsciiRuns) {
-  for (size_t offset = 0; offset < 64; ++offset) {
+  // Exercise every byte of a mixed word and both sides of a block boundary.
+  for (size_t offset : {0, 1, 7, 8, 9, 63, 64, 65, 66, 67, 68, 69, 70, 71, 127,
+                        128, 129, 191}) {
     SCOPED_TRACE(offset);
     const std::string prefix(offset, '\0');
     const std::string suffix(64, '\x7F');
@@ -205,6 +207,8 @@ TEST(UnicodeUtf8Test, ValidateMultibyteSequencesWithinAsciiRuns) {
          {"\xC2\x80", "\xE4\xB8\xAD", "\xEF\xBF\xBD", "\xF4\x8F\xBF\xBF"}) {
       const std::string text = prefix + sequence + suffix;
       const size_t end = text.size() - suffix.size();
+      EXPECT_EQ(iree_unicode_ascii_prefix_length(text.data(), text.size()),
+                offset);
       EXPECT_TRUE(iree_unicode_utf8_validate(
           iree_make_string_view(text.data(), text.size())));
       EXPECT_TRUE(
@@ -735,18 +739,22 @@ TEST(UnicodeUtf8Test, IsValidSequenceInvalidContinuation) {
 }
 
 TEST(UnicodeUtf8Test, IsValidSequenceOverlong) {
-  // Overlong 2-byte: encoding of ASCII 'A' (should be 1 byte).
-  // U+0041 as 2 bytes would be C1 81, but C1 is not a valid lead byte.
-  // Actually the overlong check is: (bytes[0] & 0x1E) == 0 for 2-byte.
   uint8_t bytes[] = {0xC0, 0x80};  // Overlong NUL
   EXPECT_FALSE(iree_unicode_utf8_is_valid_sequence(bytes, 2));
 
-  // Overlong 3-byte: U+007F as 3 bytes.
-  uint8_t bytes3[] = {0xE0, 0x81, 0xBF};  // Would encode U+007F
-  EXPECT_FALSE(iree_unicode_utf8_is_valid_sequence(bytes3, 3));
+  const uint8_t overlong[] = {0xE0, 0x9F, 0xBF};  // U+07FF
+  const uint8_t shortest[] = {0xE0, 0xA0, 0x80};  // U+0800
+  EXPECT_FALSE(iree_unicode_utf8_is_valid_sequence(overlong, 3));
+  EXPECT_TRUE(iree_unicode_utf8_is_valid_sequence(shortest, 3));
+
+  const uint8_t four_byte[] = {0xF0, 0x8F, 0xBF, 0xBF};  // Overlong U+FFFF
+  EXPECT_FALSE(iree_unicode_utf8_is_valid_sequence(four_byte, 4));
 }
 
 TEST(UnicodeUtf8Test, IsValidSequenceSurrogate) {
+  const uint8_t before[] = {0xED, 0x9F, 0xBF};  // U+D7FF
+  EXPECT_TRUE(iree_unicode_utf8_is_valid_sequence(before, 3));
+
   // Invalid: UTF-16 surrogate half U+D800 = ED A0 80
   uint8_t bytes[] = {0xED, 0xA0, 0x80};
   EXPECT_FALSE(iree_unicode_utf8_is_valid_sequence(bytes, 3));
@@ -761,6 +769,12 @@ TEST(UnicodeUtf8Test, IsValidSequenceSurrogate) {
 TEST(UnicodeUtf8Test, IsValidSequenceOutOfRange) {
   // Invalid: codepoint > U+10FFFF = F4 90 80 80 (U+110000)
   uint8_t bytes[] = {0xF4, 0x90, 0x80, 0x80};
+  EXPECT_FALSE(iree_unicode_utf8_is_valid_sequence(bytes, 4));
+
+  // Masking the lead to three bits would alias F0 90 80 80 (U+10000).
+  bytes[0] = 0xF0;
+  EXPECT_TRUE(iree_unicode_utf8_is_valid_sequence(bytes, 4));
+  bytes[0] = 0xF8;
   EXPECT_FALSE(iree_unicode_utf8_is_valid_sequence(bytes, 4));
 }
 
