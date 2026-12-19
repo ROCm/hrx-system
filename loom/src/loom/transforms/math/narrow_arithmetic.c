@@ -13,6 +13,7 @@
 #include "loom/ops/vector/combining.h"
 #include "loom/ops/vector/ops.h"
 #include "loom/transforms/math/evaluation.h"
+#include "loom/transforms/math/legalize.h"
 #include "loom/transforms/vector/packet_plan.h"
 #include "loom/util/numeric_format.h"
 
@@ -173,7 +174,8 @@ static iree_status_t loom_math_extremum_normalize(
 static iree_status_t loom_math_extremum_packet(
     loom_builder_t* builder, const loom_op_t* op, loom_type_t type,
     const loom_numeric_float_encoding_t* encoding, loom_combining_kind_t kind,
-    const loom_value_id_t operands[2], loom_value_id_t* out_result) {
+    loom_op_kind_t bound_op, const loom_value_id_t operands[2],
+    loom_value_id_t* out_result) {
   const loom_math_narrow_lanes_t layout = loom_math_narrow_lanes(
       builder, op, type, encoding->integer_type, encoding->integer_type);
   const loom_math_narrow_lanes_t* lanes = &layout;
@@ -193,6 +195,12 @@ static iree_status_t loom_math_extremum_packet(
         lanes, encoding, kind, magnitude_mask, 2, words));
   }
   const loom_value_id_t lhs = words[0], rhs = words[1];
+  if (bound_op != LOOM_OP_KIND_UNKNOWN) {
+    loom_value_id_t ordered;
+    IREE_RETURN_IF_ERROR(loom_math_narrow_binary(lanes, bound_op, 0, lhs, rhs,
+                                                 lanes->word, &ordered));
+    return loom_math_narrow_cast(lanes, bitcast, ordered, type, out_result);
+  }
   loom_value_id_t zero, common_bits;
   IREE_RETURN_IF_ERROR(loom_math_narrow_constant(lanes, lanes->word, 0, &zero));
   IREE_RETURN_IF_ERROR(
@@ -319,11 +327,12 @@ static iree_status_t loom_math_extremum_reduce(
                                scalar.source, out_result);
 }
 
-iree_status_t loom_math_build_encoded_extremum(loom_builder_t* builder,
+iree_status_t loom_math_build_encoded_extremum(loom_rewriter_t* rewriter,
                                                const loom_op_t* op,
                                                loom_type_t type,
                                                uint32_t reduction_packet_width,
                                                loom_value_id_t* out_result) {
+  loom_builder_t* builder = &rewriter->builder;
   loom_numeric_float_encoding_t encoding;
   loom_numeric_float_encoding(loom_type_element_type(type), &encoding);
   if (loom_vector_reduce_isa(op)) {
@@ -335,6 +344,8 @@ iree_status_t loom_math_build_encoded_extremum(loom_builder_t* builder,
           ? loom_vector_float_extremum_combining_kind(op->kind)
           : loom_scalar_float_extremum_combining_kind(op->kind);
   const loom_value_id_t* operands = loom_op_const_operands(op);
+  const loom_op_kind_t bound_op =
+      loom_math_extremum_bound_op(rewriter, op, type, kind);
 
   // A pointwise operation keeps a short tail whole.
   const uint32_t width = LOOM_MATH_EXTREMUM_DOUBLEWORD_LANES;
@@ -343,7 +354,7 @@ iree_status_t loom_math_build_encoded_extremum(loom_builder_t* builder,
       !loom_vector_packet_static_lane_count(type, &count) || count <= width ||
       count > width * LOOM_VECTOR_PACKET_STATIC_OP_LIMIT) {
     return loom_math_extremum_packet(builder, op, type, &encoding, kind,
-                                     operands, out_result);
+                                     bound_op, operands, out_result);
   }
 
   loom_value_id_t packets[LOOM_VECTOR_PACKET_STATIC_OP_LIMIT];
@@ -354,9 +365,9 @@ iree_status_t loom_math_build_encoded_extremum(loom_builder_t* builder,
     loom_value_id_t inputs[2];
     IREE_RETURN_IF_ERROR(loom_math_packet_operands(builder, op, operands,
                                                    packet_type, base, inputs));
-    IREE_RETURN_IF_ERROR(loom_math_extremum_packet(builder, op, packet_type,
-                                                   &encoding, kind, inputs,
-                                                   &packets[packet_count++]));
+    IREE_RETURN_IF_ERROR(
+        loom_math_extremum_packet(builder, op, packet_type, &encoding, kind,
+                                  bound_op, inputs, &packets[packet_count++]));
   }
   return loom_math_packet_concat(builder, op, type, packet_count, packets,
                                  out_result);

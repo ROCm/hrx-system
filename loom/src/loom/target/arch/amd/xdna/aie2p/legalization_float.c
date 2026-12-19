@@ -10,6 +10,7 @@
 #include "loom/ir/module.h"
 #include "loom/ops/vector/combining.h"
 #include "loom/ops/vector/ops.h"
+#include "loom/transforms/math/legalize.h"
 #include "loom/util/fact_table.h"
 #include "loom/util/numeric_format.h"
 
@@ -141,14 +142,6 @@ typedef struct loom_aie2p_float_ordering_value_t {
 // 1024-bit carrier width would expose generated wide integer operations to the
 // reference scalarizer before component packetization gets another turn.
 #define LOOM_AIE2P_FLOAT_ORDERING_PACKET_BIT_COUNT 512u
-
-static bool loom_aie2p_float_extremum_is_relaxed(const loom_op_t* op) {
-  // Infinities retain their ordinary numeric order. Only NaNs and signed zero
-  // require the strict semantic machinery omitted by this path.
-  const uint8_t required_flags =
-      LOOM_VECTOR_FASTMATHFLAGS_NNAN | LOOM_VECTOR_FASTMATHFLAGS_NSZ;
-  return (op->instance_flags & required_flags) == required_flags;
-}
 
 static loom_type_t loom_aie2p_vector_type_with_element(
     loom_type_t source_type, loom_scalar_type_t element_type) {
@@ -374,22 +367,32 @@ static iree_status_t loom_aie2p_float_ordering_select_value(
 
 static iree_status_t loom_aie2p_float_ordering_select_extremum(
     loom_aie2p_float_ordering_context_t* ordering, loom_combining_kind_t kind,
-    bool is_ordered_clamp, const loom_aie2p_float_ordering_value_t* lhs,
+    loom_op_kind_t bound_op, bool is_ordered_clamp,
+    const loom_aie2p_float_ordering_value_t* lhs,
     const loom_aie2p_float_ordering_value_t* rhs, bool is_relaxed,
     loom_aie2p_float_extremum_result_t result_kind,
     loom_aie2p_float_ordering_value_t* out_value) {
-  const bool is_minimum = loom_combining_kind_is_minimum_float_extremum(kind);
-  const loom_vector_cmpi_predicate_t comparison_predicate =
-      is_ordered_clamp ? (is_minimum ? LOOM_VECTOR_CMPI_PREDICATE_ULE
-                                     : LOOM_VECTOR_CMPI_PREDICATE_UGE)
-                       : (is_minimum ? LOOM_VECTOR_CMPI_PREDICATE_ULT
-                                     : LOOM_VECTOR_CMPI_PREDICATE_UGT);
-  loom_value_id_t ordered_predicate = LOOM_VALUE_ID_INVALID;
-  IREE_RETURN_IF_ERROR(loom_aie2p_float_ordering_build_compare(
-      ordering, comparison_predicate, lhs->key, rhs->key, &ordered_predicate));
   loom_aie2p_float_ordering_value_t ordered_value = {0};
-  IREE_RETURN_IF_ERROR(loom_aie2p_float_ordering_select_value(
-      ordering, ordered_predicate, lhs, rhs, result_kind, &ordered_value));
+  if (bound_op != LOOM_OP_KIND_UNKNOWN) {
+    loom_op_t* extremum;
+    IREE_RETURN_IF_ERROR(loom_builder_build_binary_op(
+        ordering->builder, bound_op, 0, lhs->bits, rhs->bits,
+        ordering->integer_type, ordering->location, &extremum));
+    ordered_value.bits = loom_op_results(extremum)[0];
+  } else {
+    const bool is_minimum = loom_combining_kind_is_minimum_float_extremum(kind);
+    const loom_vector_cmpi_predicate_t comparison_predicate =
+        is_ordered_clamp ? (is_minimum ? LOOM_VECTOR_CMPI_PREDICATE_ULE
+                                       : LOOM_VECTOR_CMPI_PREDICATE_UGE)
+                         : (is_minimum ? LOOM_VECTOR_CMPI_PREDICATE_ULT
+                                       : LOOM_VECTOR_CMPI_PREDICATE_UGT);
+    loom_value_id_t ordered_predicate = LOOM_VALUE_ID_INVALID;
+    IREE_RETURN_IF_ERROR(loom_aie2p_float_ordering_build_compare(
+        ordering, comparison_predicate, lhs->key, rhs->key,
+        &ordered_predicate));
+    IREE_RETURN_IF_ERROR(loom_aie2p_float_ordering_select_value(
+        ordering, ordered_predicate, lhs, rhs, result_kind, &ordered_value));
+  }
   if (is_relaxed) {
     *out_value = ordered_value;
     return iree_ok_status();
@@ -723,15 +726,17 @@ static iree_status_t loom_aie2p_float_compare_build_packet(
 static iree_status_t loom_aie2p_float_extrema_build_packet(
     loom_builder_t* builder, loom_location_id_t location,
     loom_numeric_float_encoding_t encoding, bool is_relaxed,
-    loom_op_kind_t op_kind, loom_vector_clampf_mode_t clamp_mode,
-    const loom_value_id_t* operands, loom_type_t float_type,
-    loom_value_id_t* out_result) {
+    loom_op_kind_t op_kind, loom_op_kind_t bound_op,
+    loom_vector_clampf_mode_t clamp_mode, const loom_value_id_t* operands,
+    loom_type_t float_type, loom_value_id_t* out_result) {
   loom_aie2p_float_ordering_context_t ordering = {0};
   loom_aie2p_float_ordering_initialize(builder, float_type, encoding, location,
                                        &ordering);
   loom_value_id_t zero = LOOM_VALUE_ID_INVALID;
-  IREE_RETURN_IF_ERROR(
-      loom_aie2p_float_ordering_build_constant(&ordering, 0, &zero));
+  if (bound_op == LOOM_OP_KIND_UNKNOWN) {
+    IREE_RETURN_IF_ERROR(
+        loom_aie2p_float_ordering_build_constant(&ordering, 0, &zero));
+  }
   loom_value_id_t magnitude_mask = LOOM_VALUE_ID_INVALID;
   loom_value_id_t special_magnitude = LOOM_VALUE_ID_INVALID;
   loom_value_id_t quiet_nan_bit = LOOM_VALUE_ID_INVALID;
@@ -747,16 +752,18 @@ static iree_status_t loom_aie2p_float_extrema_build_packet(
           &ordering, (int64_t)encoding.quiet_nan_bit, &quiet_nan_bit));
     }
   }
-  const uint64_t sign_bit = encoding.magnitude_mask + 1;
-  const int64_t signed_sign_bit = encoding.integer_type == LOOM_SCALAR_TYPE_I64
-                                      ? INT64_MIN
-                                      : -(int64_t)sign_bit;
   loom_value_id_t sign_mask = LOOM_VALUE_ID_INVALID;
-  IREE_RETURN_IF_ERROR(loom_aie2p_float_ordering_build_constant(
-      &ordering, signed_sign_bit, &sign_mask));
   loom_value_id_t all_ones = LOOM_VALUE_ID_INVALID;
-  IREE_RETURN_IF_ERROR(
-      loom_aie2p_float_ordering_build_constant(&ordering, -1, &all_ones));
+  if (bound_op == LOOM_OP_KIND_UNKNOWN) {
+    const uint64_t sign_bit = encoding.magnitude_mask + 1;
+    const int64_t signed_sign_bit =
+        encoding.integer_type == LOOM_SCALAR_TYPE_I64 ? INT64_MIN
+                                                      : -(int64_t)sign_bit;
+    IREE_RETURN_IF_ERROR(loom_aie2p_float_ordering_build_constant(
+        &ordering, signed_sign_bit, &sign_mask));
+    IREE_RETURN_IF_ERROR(
+        loom_aie2p_float_ordering_build_constant(&ordering, -1, &all_ones));
+  }
 
   const uint32_t operand_count = op_kind == LOOM_OP_VECTOR_CLAMPF ? 3u : 2u;
   loom_aie2p_float_ordering_value_t values[3] = {0};
@@ -769,9 +776,11 @@ static iree_status_t loom_aie2p_float_extrema_build_packet(
       IREE_RETURN_IF_ERROR(loom_aie2p_float_ordering_build_nan(
           &ordering, special_magnitude, &values[i]));
     }
-    IREE_RETURN_IF_ERROR(loom_aie2p_float_ordering_build_key(
-        &ordering, zero, sign_mask, all_ones,
-        LOOM_AIE2P_FLOAT_ZERO_ORDERING_DISTINCT, &values[i]));
+    if (bound_op == LOOM_OP_KIND_UNKNOWN) {
+      IREE_RETURN_IF_ERROR(loom_aie2p_float_ordering_build_key(
+          &ordering, zero, sign_mask, all_ones,
+          LOOM_AIE2P_FLOAT_ZERO_ORDERING_DISTINCT, &values[i]));
+    }
   }
 
   loom_aie2p_float_ordering_value_t result = {0};
@@ -803,18 +812,20 @@ static iree_status_t loom_aie2p_float_extrema_build_packet(
     }
     loom_aie2p_float_ordering_value_t lower_bounded = {0};
     IREE_RETURN_IF_ERROR(loom_aie2p_float_ordering_select_extremum(
-        &ordering, lower_kind, is_ordered_clamp, &values[0], &values[1],
-        is_relaxed, LOOM_AIE2P_FLOAT_EXTREMUM_RESULT_BITS_AND_KEY,
-        &lower_bounded));
+        &ordering, lower_kind, LOOM_OP_KIND_UNKNOWN, is_ordered_clamp,
+        &values[0], &values[1], is_relaxed,
+        LOOM_AIE2P_FLOAT_EXTREMUM_RESULT_BITS_AND_KEY, &lower_bounded));
     IREE_RETURN_IF_ERROR(loom_aie2p_float_ordering_select_extremum(
-        &ordering, upper_kind, is_ordered_clamp, &lower_bounded, &values[2],
-        is_relaxed, LOOM_AIE2P_FLOAT_EXTREMUM_RESULT_BITS, &result));
+        &ordering, upper_kind, LOOM_OP_KIND_UNKNOWN, is_ordered_clamp,
+        &lower_bounded, &values[2], is_relaxed,
+        LOOM_AIE2P_FLOAT_EXTREMUM_RESULT_BITS, &result));
   } else {
     const loom_combining_kind_t kind =
         loom_vector_float_extremum_combining_kind(op_kind);
     IREE_RETURN_IF_ERROR(loom_aie2p_float_ordering_select_extremum(
-        &ordering, kind, /*is_ordered_clamp=*/false, &values[0], &values[1],
-        is_relaxed, LOOM_AIE2P_FLOAT_EXTREMUM_RESULT_BITS, &result));
+        &ordering, kind, bound_op, /*is_ordered_clamp=*/false, &values[0],
+        &values[1], is_relaxed, LOOM_AIE2P_FLOAT_EXTREMUM_RESULT_BITS,
+        &result));
   }
 
   if (!is_relaxed && (op_kind != LOOM_OP_VECTOR_CLAMPF ||
@@ -1018,7 +1029,18 @@ iree_status_t loom_aie2p_legalize_vector_float_extrema(
   const loom_vector_clampf_mode_t clamp_mode =
       loom_vector_clampf_isa(op) ? loom_vector_clampf_mode(op)
                                  : LOOM_VECTOR_CLAMPF_MODE_COUNT_;
-  const bool is_relaxed = loom_aie2p_float_extremum_is_relaxed(op);
+  // Both numeric orders distinguish signed zeros. Only an ordered clamp
+  // needs additional logic to retain the input zero on a tie.
+  const bool is_relaxed =
+      iree_any_bit_set(op->instance_flags, LOOM_VECTOR_FASTMATHFLAGS_NNAN) &&
+      (clamp_mode != LOOM_VECTOR_CLAMPF_MODE_ORDERED ||
+       iree_any_bit_set(op->instance_flags, LOOM_VECTOR_FASTMATHFLAGS_NSZ));
+  const loom_op_kind_t bound_op =
+      operand_count == 2
+          ? loom_math_extremum_bound_op(
+                rewriter, op, float_type,
+                loom_vector_float_extremum_combining_kind(op->kind))
+          : LOOM_OP_KIND_UNKNOWN;
   for (uint32_t packet_index = 0; packet_index < packet_count; ++packet_index) {
     const uint32_t lane_offset = packet_index * packet_lane_count;
     const uint32_t current_lane_count =
@@ -1036,7 +1058,8 @@ iree_status_t loom_aie2p_legalize_vector_float_extrema(
         loom_aie2p_linear_vector_type(float_type, current_lane_count);
     IREE_RETURN_IF_ERROR(loom_aie2p_float_extrema_build_packet(
         &rewriter->builder, op->location, encoding, is_relaxed, op->kind,
-        clamp_mode, packet_operands, packet_type, &packets[packet_index]));
+        bound_op, clamp_mode, packet_operands, packet_type,
+        &packets[packet_index]));
   }
 
   const loom_type_t result_type =

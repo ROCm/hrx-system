@@ -356,3 +356,22 @@ func.def @wide_shaped_maximum_f64(%lhs: vector<3x3xf64>, %rhs: vector<3x3xf64>) 
   %result = vector.bitcast %62 : vector<9xf64> to vector<3x3xf64>
   func.return %result : vector<3x3xf64>
 }
+
+// ====
+// RUN: emit source-low output=low
+
+aie2p.target<core> @core
+
+func.def target(@core) @floor(%x: vector<16xf32>) -> (vector<16xf32>) {
+  %lower = vector.splatf -64.0 : vector<16xf32>
+  %value = vector.maximumf<nnan> %lower, %x : vector<16xf32>
+  func.return %value : vector<16xf32>
+}
+
+// ----
+low.func.def target<amd.xdna.aie2p.core>(@core) abi(object_function) @floor(%x: reg<aie2p.vec256 x2>) -> (reg<aie2p.vec256 x2>) asm {
+  %10 = mov.i32 -1031798784
+  %lower = vbcst.32 %10
+  %value = min.u32x16 %lower, %x
+  return %value
+}

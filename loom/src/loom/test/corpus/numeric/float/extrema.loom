@@ -111,6 +111,45 @@ check.scenario @float_extrema_packed_values {
   check.return
 }
 
+// The bounds have known signs on opposite sides of the comparison. The
+// runtime operand spans both signs, including both zeros and signaling NaNs.
+func.def @float_extrema_bounds(%input: buffer, %output: buffer) {
+  %base = index.constant 0 : offset
+  %source, %destination = buffer.assume.noalias %input, %output : buffer, buffer
+  %operands = buffer.view %source[%base] : buffer -> view<16xf32>
+  %results = buffer.view %destination[%base] : buffer -> view<4x16xi32>
+  %value = vector.load %operands[0] : view<16xf32> -> vector<16xf32>
+  %ceiling = vector.splatf -0.0 : vector<16xf32>
+  %floor = vector.splatf 0.0 : vector<16xf32>
+  %lower = vector.splatf -1.0 : vector<16xf32>
+  %upper = vector.splatf 1.0 : vector<16xf32>
+  %negative = vector.minimumf %ceiling, %value : vector<16xf32>
+  %positive = vector.maximumf %value, %floor : vector<16xf32>
+  %capped = vector.minnumf %upper, %value : vector<16xf32>
+  %floored = vector.maxnumf %value, %lower : vector<16xf32>
+  %negative_bits = func.call @float_extrema_packed_bits(%negative) : (vector<16xf32>) -> (vector<16xi32>)
+  %positive_bits = func.call @float_extrema_packed_bits(%positive) : (vector<16xf32>) -> (vector<16xi32>)
+  %capped_bits = vector.bitcast %capped : vector<16xf32> to vector<16xi32>
+  %floored_bits = vector.bitcast %floored : vector<16xf32> to vector<16xi32>
+  vector.store %negative_bits, %results[0, 0] : vector<16xi32>, view<4x16xi32>
+  vector.store %positive_bits, %results[1, 0] : vector<16xi32>, view<4x16xi32>
+  vector.store %capped_bits, %results[2, 0] : vector<16xi32>, view<4x16xi32>
+  vector.store %floored_bits, %results[3, 0] : vector<16xi32>, view<4x16xi32>
+  func.return
+}
+
+check.scenario @float_extrema_bounded_values {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %input = check.generate.fill value(0) : tensor<16xi32>
+    check.generate<@float_extrema_inputs>(%input) : (tensor<16xi32>) -> ()
+    %output = check.generate.fill value(-99) : tensor<4x16xi32>
+    check.compare<@float_extrema_bounds>(%input, %output) : (tensor<16xi32>, tensor<4x16xi32>) -> () {
+      check.expect.bitwise actual(%output) expected(%output) : tensor<4x16xi32>
+    }
+  }
+  check.return
+}
+
 // Use whole 32-byte vectors of independent, mixed-sign pairs.
 func.def @minimumf_f8e4m3_rows(%lhs: buffer, %rhs: buffer, %output: buffer) {
   %left, %right, %result = buffer.assume.noalias %lhs, %rhs, %output : buffer, buffer, buffer
@@ -164,6 +203,19 @@ func.def @maxnumf_f64_rows(%lhs: buffer, %rhs: buffer, %output: buffer) {
   func.return
 }
 
+// Even a constant bound needs the low word in both packets.
+func.def @minimumf_f64_bound(%lhs: buffer, %output: buffer) {
+  %base = index.constant 0 : offset
+  %source, %destination = buffer.assume.noalias %lhs, %output : buffer, buffer
+  %left = buffer.view %source[%base] : buffer -> view<16xf64>
+  %result = buffer.view %destination[%base] : buffer -> view<16xf64>
+  %value = vector.load %left[0] : view<16xf64> -> vector<16xf64>
+  %bound = vector.splatf -1.0000004 : vector<16xf64>
+  %selected = vector.minimumf %value, %bound : vector<16xf64>
+  vector.store %selected, %result[0] : vector<16xf64>, view<16xf64>
+  func.return
+}
+
 // Reducing a row and broadcasting the result keeps the input and output
 // packets live in the same loop. Reassociation alone still requires the
 // signed-zero and NaN semantics of minimumf.
@@ -187,6 +239,14 @@ func.def @minimumf_f64_row_reduction(%lhs: buffer, %rhs: buffer, %output: buffer
 }
 
 check.scenario @f64_row_extrema_values {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %seed = check.entropy.read %entropy[0] : check.entropy -> i64
+    %lhs = check.generate.random.uniform seed(%seed) range(-1.0000008 to -1.0) : tensor<16xf64>
+    %output = check.generate.fill value(0.0) : tensor<16xf64>
+    check.compare<@minimumf_f64_bound>(%lhs, %output) : (tensor<16xf64>, tensor<16xf64>) -> () {
+      check.expect.bitwise actual(%output) expected(%output) : tensor<16xf64>
+    }
+  }
   check.trial[1](%trial: index, %entropy: check.entropy) {
     %left_seed = check.entropy.read %entropy[0] : check.entropy -> i64
     %right_seed = check.entropy.read %entropy[1] : check.entropy -> i64

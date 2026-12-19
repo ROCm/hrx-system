@@ -8,6 +8,7 @@
 #define LOOM_TRANSFORMS_MATH_NARROW_ARITHMETIC_H_
 
 #include "loom/ops/builder.h"
+#include "loom/rewrite/rewriter.h"
 #include "loom/target/math_policy.h"
 
 #ifdef __cplusplus
@@ -31,7 +32,7 @@ iree_status_t loom_math_build_remainder(loom_builder_t* builder,
 // Selects or reduces exact floating extrema in same-width integer lanes.
 // A zero reduction_packet_width delegates the shape of native lanes to
 // the packet planner. Doubleword comparisons remain grouped separately.
-iree_status_t loom_math_build_encoded_extremum(loom_builder_t* builder,
+iree_status_t loom_math_build_encoded_extremum(loom_rewriter_t* rewriter,
                                                const loom_op_t* op,
                                                loom_type_t type,
                                                uint32_t reduction_packet_width,

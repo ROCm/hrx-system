@@ -1112,16 +1112,10 @@ void loom_value_facts_eval_float_negate(loom_scalar_type_t scalar_type,
   loom_value_facts_propagate_unary_distribution(*input, out_facts);
 }
 
-typedef enum loom_float_sign_e {
-  LOOM_FLOAT_SIGN_POSITIVE,
-  LOOM_FLOAT_SIGN_NEGATIVE,
-  LOOM_FLOAT_SIGN_EITHER,
-} loom_float_sign_t;
-
 // An interval ending at zero admits either zero sign. Exact signed zeros and
 // sign-clear payloads (including abs(NaN)) carry independent sign evidence.
-static loom_float_sign_t loom_float_sign_from_facts(
-    loom_scalar_type_t type, const loom_value_facts_t* input) {
+loom_float_sign_t loom_float_sign_from_facts(loom_scalar_type_t type,
+                                             const loom_value_facts_t* input) {
   if (loom_value_facts_float_sign_clear(*input)) {
     return LOOM_FLOAT_SIGN_POSITIVE;
   }
