@@ -181,6 +181,8 @@ struct iree_hal_amd_gpu_aql_queue_t {
     iree_atomic_int64_t transfers;
     // Publisher enrolled for actual completion credit.
     iree_atomic_int32_t waiting;
+    // Fixed diagnostic prefix, only needed while the first action awaits it.
+    iree_hal_amd_gpu_feedback_checkpoint_t feedback;
   } completed;
   // Captures waiting for execution credit, outside the ready FIFO so native
   // scratch results cannot get stuck behind the work requiring that scratch.

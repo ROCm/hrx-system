@@ -1277,7 +1277,7 @@ static bool iree_hal_amd_gpu_pm4_retire(
   }
   const uint64_t limit = iree_min(published, position + 64);
   const uint64_t initial = position;
-  bool waiting_for_producer = false;
+  bool waiting_for_source = false;
   for (; position != limit; ++position) {
     const uint64_t slot = position & queue->retirement.capacity_mask;
     const uint64_t native_point =
@@ -1321,14 +1321,24 @@ static bool iree_hal_amd_gpu_pm4_retire(
     iree_status_code_t completion_code = IREE_STATUS_OK;
     if (terminal && !iree_hal_amd_gpu_pm4_submission_retirement_ready(
                         submission, &completion_code)) {
-      waiting_for_producer = true;
+      waiting_for_source = true;
       break;
     }
     if (queue->options.feedback) {
-      // Native retirement makes this dispatch's reports observable. Drain the
-      // ready shared prefix before waking host completion consumers.
-      iree_hal_amd_gpu_completion_scope_lock(scope);
-      iree_hal_amd_gpu_feedback_drain(queue->options.feedback);
+      const bool uses_feedback =
+          terminal &&
+          ((submission->entry.kind == IREE_HAL_AMD_GPU_PM4_ENTRY_DISPATCH &&
+            submission->dispatch.function->launch.uses_feedback) ||
+           (submission->entry.kind == IREE_HAL_AMD_GPU_PM4_ENTRY_EXECUTE &&
+            submission->execute.program->uses_feedback));
+      if (uses_feedback &&
+          !iree_hal_amd_gpu_feedback_retirement_ready(
+              queue->options.feedback, &queue->completed.feedback)) {
+        // The feedback source owns the wake. Reobserving this already
+        // completed generation would spin until the sink returns.
+        waiting_for_source = true;
+        break;
+      }
       if (completion_code == IREE_STATUS_OK) {
         completion_code =
             iree_hal_amd_gpu_feedback_failure(queue->options.feedback);
@@ -1437,7 +1447,7 @@ static bool iree_hal_amd_gpu_pm4_retire(
             queue->kernel ? &queue->kernel->wake_required : NULL, out_wait)) {
       return true;
     }
-  } else if (!queue->kernel && !waiting_for_producer && !out_wait->pending) {
+  } else if (!queue->kernel && !waiting_for_source && !out_wait->pending) {
     // Capacity credit prevents record reuse until this consumer advances it.
     out_wait->address =
         &queue->retirement.records[position & queue->retirement.capacity_mask]

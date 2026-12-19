@@ -1006,9 +1006,10 @@ TEST_P(ExecutableTest, RuntimeConfigurationRequiresProvisionedServices) {
   }
 }
 
-TEST_P(ExecutableTest, TsanProvisioningDoesNotSerializeOrdinaryFunctions) {
+TEST_P(ExecutableTest, SanitizerProvisioningDoesNotSerializeOrdinaryFunctions) {
   iree_hal_amd_gpu_tsan_registry_t registry = {.provisioned_count = 2};
   options_.tsan = &registry;
+  options_.feedback = &feedback_;
   IREE_ASSERT_OK(Load());
   EXPECT_EQ(native_.allocations, 1u);
   EXPECT_EQ(iree_hal_amd_gpu_executable_queue_image_addresses(executable_),
@@ -1024,6 +1025,7 @@ TEST_P(ExecutableTest, TsanProvisioningDoesNotSerializeOrdinaryFunctions) {
     IREE_ASSERT_OK(iree_hal_amd_gpu_executable_lookup_aql_for_queue(
         executable_, token, 1, &second));
     EXPECT_EQ(first, second);
+    EXPECT_FALSE(first->uses_feedback);
   } else {
     const iree_hal_amd_gpu_pm4_function_t* function = nullptr;
     IREE_ASSERT_OK(iree_hal_amd_gpu_executable_lookup_pm4_for_queue(
@@ -1031,6 +1033,7 @@ TEST_P(ExecutableTest, TsanProvisioningDoesNotSerializeOrdinaryFunctions) {
     EXPECT_EQ(function->launch.requirements &
                   IREE_HAL_AMD_GPU_PM4_LAUNCH_REQUIREMENT_TSAN,
               0u);
+    EXPECT_FALSE(function->launch.uses_feedback);
   }
 }
 
@@ -1057,6 +1060,20 @@ TEST_P(ExecutableTest, PublishesSharedFeedbackWithRetainedSourceIdentity) {
   options_.feedback = &feedback_;
   for (uint64_t identity = 1; identity <= 2; ++identity) {
     IREE_ASSERT_OK(Load());
+    iree_hal_executable_function_t token;
+    IREE_ASSERT_OK(iree_hal_executable_lookup_function_by_name(
+        executable_, IREE_SV("image_transform"), &token));
+    if (UsesAql()) {
+      const iree_hal_amd_gpu_aql_function_t* function = nullptr;
+      IREE_ASSERT_OK(iree_hal_amd_gpu_executable_lookup_aql_for_queue(
+          executable_, token, 0, &function));
+      EXPECT_TRUE(function->uses_feedback);
+    } else {
+      const iree_hal_amd_gpu_pm4_function_t* function = nullptr;
+      IREE_ASSERT_OK(iree_hal_amd_gpu_executable_lookup_pm4(executable_, token,
+                                                            &function));
+      EXPECT_TRUE(function->launch.uses_feedback);
+    }
     iree_hal_buffer_t* buffer = nullptr;
     IREE_ASSERT_OK(iree_hal_executable_global_buffer(
         executable_, Global("iree_feedback_config"), &buffer));

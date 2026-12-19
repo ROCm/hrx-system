@@ -566,7 +566,39 @@ TEST_F(FeedbackTest, DrainsOnlyReadyPrefixWithoutWaitingForReservedHole) {
   EXPECT_EQ(reports_[0].source_dispatch_ptr, 0x1200000040u);
 }
 
-TEST_F(FeedbackTest, LiveDrainIsBoundedAndRetirementDrainsObservedPrefix) {
+TEST_F(FeedbackTest, RetirementJoinsOnlyItsFirstObservedPrefix) {
+  // A different producer reserved the first slot but hasn't published it.
+  // Native completion covers the report behind it.
+  Packet(0)->state = 0;
+  Packet(128);
+  control_.reservation_head = 256;
+  iree_hal_amd_gpu_feedback_checkpoint_t checkpoint = {};
+  EXPECT_FALSE(
+      iree_hal_amd_gpu_feedback_retirement_ready(&feedback_, &checkpoint));
+  EXPECT_FALSE(Poll());
+
+  // A newer hole must not extend this wait, even if observed on a retry.
+  Packet(256)->state = 0;
+  control_.reservation_head = 384;
+  EXPECT_FALSE(
+      iree_hal_amd_gpu_feedback_retirement_ready(&feedback_, &checkpoint));
+  Packet(0);
+  EXPECT_TRUE(Poll());
+  EXPECT_EQ(sequences_, (std::vector<uint64_t>{0, 128}));
+  EXPECT_TRUE(
+      iree_hal_amd_gpu_feedback_retirement_ready(&feedback_, &checkpoint));
+
+  // The next action takes its own checkpoint.
+  EXPECT_FALSE(
+      iree_hal_amd_gpu_feedback_retirement_ready(&feedback_, &checkpoint));
+  Packet(256);
+  EXPECT_TRUE(Poll());
+  EXPECT_TRUE(
+      iree_hal_amd_gpu_feedback_retirement_ready(&feedback_, &checkpoint));
+  EXPECT_FALSE(Poll());
+}
+
+TEST_F(FeedbackTest, RetirementSpansBoundedDeliveryRounds) {
   for (uint64_t i = 0; i < 100; ++i) {
     Packet(i * 128);
   }
@@ -574,9 +606,14 @@ TEST_F(FeedbackTest, LiveDrainIsBoundedAndRetirementDrainsObservedPrefix) {
   EXPECT_TRUE(Poll());
   EXPECT_EQ(reports_.size(), 64u);
   EXPECT_EQ(control_.read_tail, 8192u);
-  iree_hal_amd_gpu_feedback_drain(&feedback_);
+  iree_hal_amd_gpu_feedback_checkpoint_t checkpoint = {};
+  EXPECT_FALSE(
+      iree_hal_amd_gpu_feedback_retirement_ready(&feedback_, &checkpoint));
+  EXPECT_TRUE(Poll());
   EXPECT_EQ(reports_.size(), 100u);
   EXPECT_EQ(control_.read_tail, 12800u);
+  EXPECT_TRUE(
+      iree_hal_amd_gpu_feedback_retirement_ready(&feedback_, &checkpoint));
 }
 
 TEST_F(FeedbackTest, DeviceLossPublishesTheEntireReadyPrefixOnce) {
@@ -631,7 +668,9 @@ TEST_F(FeedbackTest,
   EXPECT_EQ(control_.read_tail, 128u);
   EXPECT_EQ(asan_reports_.size(), 1u);
   EXPECT_TRUE(reports_.empty());
-  EXPECT_EQ(iree_status_code(feedback_.failure), IREE_STATUS_DATA_LOSS);
+  EXPECT_EQ(
+      iree_atomic_load(&feedback_.channel_failure, iree_memory_order_relaxed),
+      IREE_STATUS_DATA_LOSS);
   // The native fault and corrupt channel are both diagnosed. Neither the
   // ASan policy nor the decoder can start a second device failure.
   EXPECT_EQ(failures_, (std::vector<iree_status_code_t>{
@@ -642,20 +681,25 @@ TEST_F(FeedbackTest,
 }
 
 TEST_F(FeedbackTest, StaleReadyGenerationCannotBeReplayedAfterWrap) {
-  const uint64_t start = UINT64_C(0x100000000) - 128;
+  const uint64_t start = UINT64_MAX - 127;
   control_.read_tail = start;
-  control_.reservation_head = start + 256;
+  control_.reservation_head = 128;
   Packet(start)->sequence = start - ring_.size();
-  Packet(start + 128);
-  iree_hal_amd_gpu_feedback_drain(&feedback_);
+  Packet(0);
+  iree_hal_amd_gpu_feedback_checkpoint_t checkpoint = {};
+  EXPECT_FALSE(
+      iree_hal_amd_gpu_feedback_retirement_ready(&feedback_, &checkpoint));
+  EXPECT_FALSE(Poll());
   EXPECT_EQ(control_.read_tail, start);
   EXPECT_TRUE(reports_.empty());
   Packet(start);
-  iree_hal_amd_gpu_feedback_drain(&feedback_);
-  EXPECT_EQ(control_.read_tail, start + 256);
+  EXPECT_TRUE(Poll());
+  EXPECT_TRUE(
+      iree_hal_amd_gpu_feedback_retirement_ready(&feedback_, &checkpoint));
+  EXPECT_EQ(control_.read_tail, 128u);
   ASSERT_EQ(sequences_.size(), 2u);
   EXPECT_EQ(sequences_[0], start);
-  EXPECT_EQ(sequences_[1], start + 128);
+  EXPECT_EQ(sequences_[1], 0u);
 }
 
 TEST_F(FeedbackTest, ReportsDropsOncePerObservedChange) {
@@ -667,15 +711,24 @@ TEST_F(FeedbackTest, ReportsDropsOncePerObservedChange) {
   control_.dropped_packet_count = 5;
   iree_hal_amd_gpu_feedback_drain(&feedback_);
   EXPECT_EQ(failures_.size(), 2u);
-  EXPECT_EQ(feedback_.reported_drops, 5u);
+  EXPECT_EQ(
+      iree_atomic_load(&feedback_.reported_drops, iree_memory_order_acquire),
+      5);
 }
 
 TEST_F(FeedbackTest, ChannelFailureIsReportedOnceWithoutReusingMalformedData) {
   Packet(0)->record_length = 0;
   control_.reservation_head = 128;
-  iree_hal_amd_gpu_feedback_drain(&feedback_);
+  iree_hal_amd_gpu_feedback_checkpoint_t checkpoint = {};
+  EXPECT_FALSE(
+      iree_hal_amd_gpu_feedback_retirement_ready(&feedback_, &checkpoint));
+  EXPECT_TRUE(Poll());
+  EXPECT_TRUE(
+      iree_hal_amd_gpu_feedback_retirement_ready(&feedback_, &checkpoint));
+  EXPECT_EQ(iree_hal_amd_gpu_feedback_failure(&feedback_),
+            IREE_STATUS_DATA_LOSS);
   Packet(0);
-  iree_hal_amd_gpu_feedback_drain(&feedback_);
+  EXPECT_FALSE(Poll());
   EXPECT_EQ(control_.read_tail, 0u);
   EXPECT_TRUE(reports_.empty());
   ASSERT_EQ(failures_.size(), 1u);

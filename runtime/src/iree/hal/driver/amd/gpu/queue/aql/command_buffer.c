@@ -891,6 +891,9 @@ static iree_status_t iree_hal_amd_gpu_aql_command_dispatch(
   if (cooperative) {
     buffer->pending_barrier |= IREE_HAL_AMD_GPU_AQL_HEADER_ORDERED;
   }
+  if (IREE_UNLIKELY(function->uses_feedback)) {
+    buffer->program->uses_feedback = true;
+  }
   ++buffer->program->dispatch_count;
   ++buffer->program->operation_count;
   return iree_ok_status();

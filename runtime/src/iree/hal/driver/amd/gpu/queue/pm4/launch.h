@@ -74,6 +74,8 @@ typedef struct iree_hal_amd_gpu_pm4_launch_t {
     // One-word per-workitem private byte count, rounded to four bytes.
     uint8_t private_segment_size;
   } user_data;
+  // The placed image can reserve records on the device's feedback channel.
+  bool uses_feedback;
 } iree_hal_amd_gpu_pm4_launch_t;
 
 // Resolves target-dependent register state and the descriptor's initial SGPR

@@ -261,11 +261,6 @@ struct iree_hal_amd_gpu_completion_scope_t {
 void iree_hal_amd_gpu_completion_scope_unlock(
     iree_hal_amd_gpu_completion_scope_t* scope);
 
-// Temporarily rejoins metadata exclusion for shared report parsing. This does
-// not release the source's exclusive ownership.
-void iree_hal_amd_gpu_completion_scope_lock(
-    iree_hal_amd_gpu_completion_scope_t* scope);
-
 // Rejoins metadata exclusion and ends the source borrow. Returns whether a
 // worker enrolled for this helper's return; the caller wakes it after releasing
 // drain_mutex and finishing all table access. Worker-owned scopes never consume

@@ -61,7 +61,9 @@ typedef struct iree_hal_amd_gpu_pm4_command_program_t {
   // Required alignment of the argument range within its queue allocation.
   uint16_t argument_alignment;
   // Bounded confirmed-write extent, or zero for the shader fixup path.
-  uint16_t fixup_word_count;
+  uint8_t fixup_word_count;
+  // At least one recorded dispatch can produce shader reports.
+  bool uses_feedback;
   // All address repairs remain valid after the instance's first use.
   bool invariant_fixups;
   // The GPU writes invocation data. Inline invocations return that storage

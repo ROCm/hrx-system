@@ -246,6 +246,8 @@ struct iree_hal_amd_gpu_pm4_queue_t {
     // Publisher enrolled for capacity return. Only a capacity-blocked
     // publisher writes this observer-owned line; retirement consumes it once.
     iree_atomic_int32_t waiting_for_capacity;
+    // Fixed diagnostic prefix, only needed while the first action awaits it.
+    iree_hal_amd_gpu_feedback_checkpoint_t feedback;
   } completed;
   // Native host-visible records, immutable after preparation.
   iree_hal_amd_fabric_memory_t control;

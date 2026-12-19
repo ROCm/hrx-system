@@ -25,6 +25,8 @@ typedef struct iree_hal_amd_gpu_aql_function_t {
   uint16_t code_properties;
   // Minimum ordering/fence bits required by executable-owned shared state.
   uint16_t header;
+  // The placed image can reserve records on the device's feedback channel.
+  bool uses_feedback;
 } iree_hal_amd_gpu_aql_function_t;
 static_assert(sizeof(void*) != 8 ||
                   sizeof(iree_hal_amd_gpu_aql_function_t) == 32,

@@ -366,14 +366,8 @@ static iree_status_t iree_hal_amd_gpu_executable_admit(
 
 static iree_status_t iree_hal_amd_gpu_executable_publish_feedback(
     iree_hal_amd_gpu_executable_t* executable,
-    iree_hal_amd_gpu_executable_variant_t* variant,
+    const iree_hal_amd_gpu_image_symbol_t* config_symbol,
     iree_hal_amd_gpu_feedback_t* feedback, iree_byte_span_t contents) {
-  const iree_hal_amd_gpu_image_symbol_t* config_symbol =
-      iree_hal_amd_gpu_image_find_symbol(&executable->image,
-                                         IREE_SV("iree_feedback_config"));
-  if (!config_symbol) {
-    return iree_ok_status();
-  }
   iree_const_byte_span_t site_table = iree_const_byte_span_empty();
   const iree_hal_amd_gpu_image_symbol_t* sites =
       iree_hal_amd_gpu_image_find_symbol(&executable->image,
@@ -796,6 +790,12 @@ static iree_status_t iree_hal_amd_gpu_executable_load_image(
   const amdf_queue_format_features_t format_features =
       executable->context->families[options->native_family_ordinal]
           .format_features;
+  // Only images receiving this channel can report. Retain the same decision
+  // used to patch the image so retirement never has to inspect an executable.
+  const iree_hal_amd_gpu_image_symbol_t* feedback_config =
+      options->feedback ? iree_hal_amd_gpu_image_find_symbol(
+                              image, IREE_SV("iree_feedback_config"))
+                        : NULL;
   for (iree_host_size_t i = 0;
        i < image->metadata.kernel_count && iree_status_is_ok(status); ++i) {
     iree_hal_amd_gpu_function_t* base =
@@ -814,6 +814,7 @@ static iree_status_t iree_hal_amd_gpu_executable_load_image(
       status = iree_hal_amd_gpu_pm4_launch_initialize(
           options->target->version, format_features, &image->kernels[i],
           variant->bindings[1].device_address, &function->launch);
+      function->launch.uses_feedback = feedback_config != NULL;
       if (tsan_enabled) {
         function->launch.requirements |=
             IREE_HAL_AMD_GPU_PM4_LAUNCH_REQUIREMENT_TSAN;
@@ -829,6 +830,7 @@ static iree_status_t iree_hal_amd_gpu_executable_load_image(
       function->kernel_object = variant->bindings[1].device_address +
                                 image->kernels[i].descriptor_offset;
       function->code_properties = image->kernels[i].code_properties;
+      function->uses_feedback = feedback_config != NULL;
       // Every instrumented dispatch reuses its queue's shadow arena. Join
       // prior users and publish their writes before the next arena reset.
       function->header = tsan_enabled
@@ -842,9 +844,9 @@ static iree_status_t iree_hal_amd_gpu_executable_load_image(
     status = iree_hal_amd_gpu_executable_publish_asan(executable, variant,
                                                       options->asan, contents);
   }
-  if (iree_status_is_ok(status) && options->feedback) {
+  if (iree_status_is_ok(status) && feedback_config) {
     status = iree_hal_amd_gpu_executable_publish_feedback(
-        executable, variant, options->feedback, contents);
+        executable, feedback_config, options->feedback, contents);
   }
   if (iree_status_is_ok(status) && tsan_enabled) {
     const iree_hal_amd_gpu_image_symbol_t* config =

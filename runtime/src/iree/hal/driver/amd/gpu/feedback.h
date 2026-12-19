@@ -97,7 +97,8 @@ typedef enum iree_hal_amd_gpu_sanitizer_report_policy_e {
   IREE_HAL_AMD_GPU_SANITIZER_REPORT_POLICY_FAIL_DEVICE = 1,
 } iree_hal_amd_gpu_sanitizer_report_policy_t;
 
-// One physical device's shared channel. Completion serializes consumers.
+// One physical device's shared channel. The feedback completion source is
+// the sole live consumer and owns each packet through synchronous delivery.
 // Producers reserve with CAS, publish READY, and notify the native event.
 // Executable registration is cold and independently synchronized.
 typedef struct iree_hal_amd_gpu_feedback_t {
@@ -129,15 +130,27 @@ typedef struct iree_hal_amd_gpu_feedback_t {
   iree_hal_amd_gpu_sanitizer_report_policy_t tsan_report_policy;
   // First logical device failure, independent of native retirement ownership.
   iree_atomic_int32_t failure_code;
+  // Decoder failure published after the sink and logical failure latch. A
+  // corrupt packet prevents further advancement of the shared read tail.
+  iree_atomic_int32_t channel_failure;
   // Wakes device queue continuations after the first logical failure.
   void(IREE_API_PTR* failure_callback)(void* user_data);
   // Borrowed device owner for failure_callback.
   void* failure_user_data;
-  // First reported channel failure; accessed within the serialized drain.
-  iree_status_t failure;
-  // Last drop counter reported within the serialized drain.
-  uint64_t reported_drops;
+  // Cumulative drop count acknowledged after the sink returns.
+  iree_atomic_int64_t reported_drops;
 } iree_hal_amd_gpu_feedback_t;
+
+// One compute queue's outstanding delivery requirement. FIFO retirement
+// needs at most one, regardless of the number of accepted dispatches.
+typedef struct iree_hal_amd_gpu_feedback_checkpoint_t {
+  // End of the reserved packet prefix observed after native completion.
+  uint64_t reservation_head;
+  // Cumulative loss observed at the same completion boundary.
+  uint64_t dropped_packet_count;
+  // True until delivery catches up to this fixed prefix.
+  bool pending;
+} iree_hal_amd_gpu_feedback_checkpoint_t;
 
 // Reads the device's first logical failure without consuming reports or
 // changing native retirement. Devices without shader feedback have no latch.
@@ -178,9 +191,16 @@ bool iree_hal_amd_gpu_feedback_poll(
     iree_hal_amd_gpu_completion_wait_t* out_wait,
     iree_hal_amd_gpu_completion_copy_t* out_copy);
 
-// Drains the ready prefix observed at entry before publishing host completion.
-// Called within the serialized completion drain; never waits for a reserved
-// hole.
+// Called only for work that can issue reports, after native completion.
+// Returns false until delivery covers the first observed prefix, even across
+// a reservation whose producer has yet to publish READY. A broken channel
+// instead allows retirement with feedback_failure. No sink runs here.
+bool iree_hal_amd_gpu_feedback_retirement_ready(
+    const iree_hal_amd_gpu_feedback_t* feedback,
+    iree_hal_amd_gpu_feedback_checkpoint_t* checkpoint);
+
+// Drains the final ready prefix with normal report policy after the live
+// completion source has joined. Never waits for an unpublished reservation.
 void iree_hal_amd_gpu_feedback_drain(iree_hal_amd_gpu_feedback_t* feedback);
 
 #ifdef __cplusplus

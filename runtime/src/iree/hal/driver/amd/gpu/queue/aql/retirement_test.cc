@@ -8,6 +8,8 @@
 
 #include <array>
 #include <cstring>
+#include <semaphore>
+#include <thread>
 #include <vector>
 
 #include "iree/async/event.h"
@@ -156,7 +158,8 @@ class AqlRetirementTest : public ::testing::Test {
 
   void Publish(iree_hal_semaphore_t* output, uint64_t value,
                iree_hal_semaphore_t* predecessor = nullptr,
-               uint64_t predecessor_value = 0) {
+               uint64_t predecessor_value = 0,
+               const iree_hal_amd_gpu_aql_function_t* function = nullptr) {
     std::vector<iree_hal_amd_gpu_aql_wait_t> waits;
     if (predecessor) {
       waits.push_back({.semaphore = predecessor, .value = predecessor_value});
@@ -186,7 +189,7 @@ class AqlRetirementTest : public ::testing::Test {
     const uint32_t argument = static_cast<uint32_t>(value);
     const iree_hal_amd_gpu_aql_dispatch_request_t request = {
         .executable = &payload.executable,
-        .function = &function_,
+        .function = function ? function : &function_,
         .geometry =
             {
                 .workgroup_size = {64, 1, 1},
@@ -526,6 +529,80 @@ TEST_F(AqlRetirementTest, RepeatedValuesRetainIndependentOutcomes) {
   ASSERT_TRUE(Poll());
   EXPECT_EQ(observation.calls, 1u);
   ExpectRetired(0, IREE_STATUS_OK);
+}
+
+TEST_F(AqlRetirementTest, DiagnosticDeliverySplitsOnePhysicalRun) {
+  auto reporting = function_;
+  reporting.uses_feedback = true;
+  auto* timeline = Semaphore();
+  Publish(timeline, 1);
+  Publish(timeline, 2, timeline, 1);
+  Publish(timeline, 3, timeline, 2);
+  Publish(timeline, 4, timeline, 3, &reporting);
+  Publish(timeline, 5, timeline, 4);
+  EXPECT_EQ(readers_[1]->host_value, readers_.back()->host_value);
+  CompleteAll();
+
+  // The fourth dispatch produced a report. Preempt its sink while another
+  // caller helps retire the same physical signal.
+  alignas(64) uint8_t bytes[128] = {};
+  auto* packet = reinterpret_cast<iree_hal_amd_gpu_feedback_packet_t*>(bytes);
+  packet->record_length = sizeof(bytes);
+  packet->header_length = sizeof(*packet);
+  packet->kind = 5;
+  packet->state = 1;
+  iree_unaligned_store_le_u32(bytes + sizeof(*packet), 64);
+  iree_hal_amd_gpu_feedback_control_t control = {};
+  control.reservation_head = control.ring_capacity = sizeof(bytes);
+  iree_atomic_int64_t notification = 1;
+  iree_hal_amd_gpu_feedback_t feedback = {
+      .context = &context_,
+      .control = &control,
+      .notification_value = &notification,
+      .ring = bytes,
+  };
+  queue_.options.feedback = &feedback;
+  std::binary_semaphore entered{0};
+  std::binary_semaphore resume{0};
+  auto deliver = [&](const iree_hal_device_event_t* event) {
+    EXPECT_EQ(event->type, IREE_HAL_DEVICE_EVENT_TYPE_UBSAN_REPORT);
+    ++diagnostics_;
+    entered.release();
+    resume.acquire();
+    EXPECT_EQ(event->implementation_payload.data, bytes);
+    EXPECT_EQ(event->implementation_payload.data_length, sizeof(bytes));
+  };
+  const auto sink = context_.event_sink;
+  context_.event_sink = {[](void* data, const iree_hal_device_event_t* event) {
+                           (*static_cast<decltype(deliver)*>(data))(event);
+                         },
+                         &deliver};
+  iree_hal_amd_gpu_completion_source_t sources[] = {
+      {.fn = iree_hal_amd_gpu_feedback_poll, .user_data = &feedback},
+      iree_hal_amd_gpu_aql_queue_completion_source(&queue_.base)};
+  completion_.sources = sources;
+  completion_.source_count = IREE_ARRAYSIZE(sources);
+  std::thread consumer(
+      [&] { iree_hal_amd_gpu_completion_try_drain(&completion_); });
+  entered.acquire();
+  EXPECT_TRUE(iree_hal_amd_gpu_completion_try_drain(&completion_));
+  uint64_t value = 0;
+  IREE_EXPECT_OK(iree_hal_semaphore_query(timeline, &value));
+  EXPECT_EQ(value, 3u);
+  EXPECT_EQ(destroyed_, 3u);
+  EXPECT_EQ(control.read_tail, 0u);
+  resume.release();
+  consumer.join();
+  IREE_EXPECT_OK(iree_hal_semaphore_query(timeline, &value));
+  EXPECT_EQ(value, 5u);
+  EXPECT_EQ(destroyed_, 5u);
+  EXPECT_EQ(diagnostics_, 1u);
+  EXPECT_EQ(control.read_tail, sizeof(bytes));
+  ExpectRetired(0, IREE_STATUS_OK);
+  completion_.source_count = 0;
+  completion_.sources = nullptr;
+  context_.event_sink = sink;
+  queue_.options.feedback = nullptr;
 }
 
 TEST_F(AqlRetirementTest, PendingPhysicalRunKeepsPayloadAndPublicTimeline) {

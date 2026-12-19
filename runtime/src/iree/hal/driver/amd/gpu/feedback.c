@@ -223,13 +223,14 @@ iree_status_t iree_hal_amd_gpu_feedback_initialize(
 
 typedef enum iree_hal_amd_gpu_feedback_drain_mode_e {
   IREE_HAL_AMD_GPU_FEEDBACK_POLL,
-  IREE_HAL_AMD_GPU_FEEDBACK_RETIRE,
+  IREE_HAL_AMD_GPU_FEEDBACK_JOINED,
   IREE_HAL_AMD_GPU_FEEDBACK_TERMINAL,
 } iree_hal_amd_gpu_feedback_drain_mode_t;
 
 static bool iree_hal_amd_gpu_feedback_drain_packets(
     iree_hal_amd_gpu_feedback_t* feedback,
-    iree_hal_amd_gpu_feedback_drain_mode_t mode);
+    iree_hal_amd_gpu_feedback_drain_mode_t mode,
+    iree_hal_amd_gpu_completion_scope_t* scope);
 
 bool iree_hal_amd_gpu_feedback_deinitialize(
     iree_hal_amd_gpu_feedback_t* feedback) {
@@ -241,10 +242,12 @@ bool iree_hal_amd_gpu_feedback_deinitialize(
     // A producer may have finished a reservation between the terminal
     // broadcast and native inactivation. All producers and consumers have
     // now joined, and both the host aliases and site table are still live.
-    iree_hal_amd_gpu_feedback_drain_packets(feedback,
-                                            IREE_HAL_AMD_GPU_FEEDBACK_TERMINAL);
+    iree_hal_amd_gpu_feedback_drain_packets(
+        feedback, IREE_HAL_AMD_GPU_FEEDBACK_TERMINAL, NULL);
   }
-  if (feedback->control && iree_status_is_ok(feedback->failure) &&
+  if (feedback->control &&
+      !iree_atomic_load(&feedback->channel_failure,
+                        iree_memory_order_relaxed) &&
       feedback->control->read_tail != feedback->control->reservation_head) {
     iree_status_t status = iree_make_status(
         IREE_STATUS_DATA_LOSS,
@@ -269,7 +272,6 @@ bool iree_hal_amd_gpu_feedback_deinitialize(
   iree_hal_amd_fabric_memory_deinitialize(context->api, context->event_sink,
                                           &feedback->control_memory);
   iree_hal_amd_gpu_source_context_registry_deinitialize(&feedback->sources);
-  iree_status_free(feedback->failure);
   *feedback = (iree_hal_amd_gpu_feedback_t){0};
   return true;
 }
@@ -503,15 +505,28 @@ void iree_hal_amd_gpu_feedback_fail(void* user_data,
 
 static bool iree_hal_amd_gpu_feedback_drain_packets(
     iree_hal_amd_gpu_feedback_t* feedback,
-    iree_hal_amd_gpu_feedback_drain_mode_t mode) {
-  if (!iree_status_is_ok(feedback->failure)) {
+    iree_hal_amd_gpu_feedback_drain_mode_t mode,
+    iree_hal_amd_gpu_completion_scope_t* scope) {
+  if (iree_atomic_load(&feedback->channel_failure, iree_memory_order_relaxed)) {
     return false;
   }
-  IREE_TRACE_ZONE_BEGIN(z0);
   iree_hal_amd_gpu_feedback_control_t* control = feedback->control;
   uint64_t position = iree_hal_amd_gpu_feedback_load(&control->read_tail);
   const uint64_t reserved =
       iree_hal_amd_gpu_feedback_load(&control->reservation_head);
+  const uint64_t dropped =
+      iree_hal_amd_gpu_feedback_load(&control->dropped_packet_count);
+  const uint64_t reported = (uint64_t)iree_atomic_load(
+      &feedback->reported_drops, iree_memory_order_relaxed);
+  if (position == reserved && dropped == reported) {
+    return false;
+  }
+  // This source retains exclusive ownership of the ring while the sink
+  // borrows a packet. Other sources remain available for retirement.
+  if (scope) {
+    iree_hal_amd_gpu_completion_scope_unlock(scope);
+  }
+  IREE_TRACE_ZONE_BEGIN(z0);
   const uint32_t limit =
       mode == IREE_HAL_AMD_GPU_FEEDBACK_POLL ? 64 : UINT32_MAX;
   iree_status_t status = iree_ok_status();
@@ -542,28 +557,31 @@ static bool iree_hal_amd_gpu_feedback_drain_packets(
       }
     }
   }
+  const iree_status_code_t code = iree_status_code(status);
   if (!iree_status_is_ok(status)) {
     iree_hal_amd_gpu_context_report_status(feedback->context, feedback->device,
                                            status);
-    feedback->failure = status;
+    iree_status_free(status);
     if (mode != IREE_HAL_AMD_GPU_FEEDBACK_TERMINAL) {
-      iree_hal_amd_gpu_feedback_fail(feedback, iree_status_code(status));
+      iree_hal_amd_gpu_feedback_fail(feedback, code);
     }
+    iree_atomic_store(&feedback->channel_failure, code,
+                      iree_memory_order_release);
   }
-  const uint64_t dropped =
-      iree_hal_amd_gpu_feedback_load(&control->dropped_packet_count);
-  if (dropped != feedback->reported_drops) {
-    iree_status_t dropped_status =
-        iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
-                         "GPU feedback ring dropped %" PRIu64 " reports",
-                         dropped - feedback->reported_drops);
-    feedback->reported_drops = dropped;
+  if (dropped != reported) {
+    iree_status_t dropped_status = iree_make_status(
+        IREE_STATUS_RESOURCE_EXHAUSTED,
+        "GPU feedback ring dropped %" PRIu64 " reports", dropped - reported);
     iree_hal_amd_gpu_context_report_status(feedback->context, feedback->device,
                                            dropped_status);
     iree_status_free(dropped_status);
+    iree_atomic_store(&feedback->reported_drops, (int64_t)dropped,
+                      iree_memory_order_release);
   }
   IREE_TRACE_ZONE_END(z0);
-  return count == limit;
+  // Revisit sources polled before this prefix advanced. An unpublished
+  // reservation alone makes no progress and waits for its producer's wake.
+  return count != 0 || dropped != reported || code != IREE_STATUS_OK;
 }
 
 bool iree_hal_amd_gpu_feedback_poll(
@@ -576,9 +594,8 @@ bool iree_hal_amd_gpu_feedback_poll(
     // The worker has stopped and joined all other consumers. The host
     // aliases of system memory and the source registry outlive this round.
     // READY still proves publication even if the native notification failed.
-    iree_hal_amd_gpu_completion_scope_unlock(scope);
-    iree_hal_amd_gpu_feedback_drain_packets(feedback,
-                                            IREE_HAL_AMD_GPU_FEEDBACK_TERMINAL);
+    iree_hal_amd_gpu_feedback_drain_packets(
+        feedback, IREE_HAL_AMD_GPU_FEEDBACK_TERMINAL, scope);
     return false;
   }
   // Snapshot before draining so a report arriving during the drain cannot be
@@ -590,10 +607,47 @@ bool iree_hal_amd_gpu_feedback_poll(
                                 iree_memory_order_acquire),
       .is_64_bit = true};
   return iree_hal_amd_gpu_feedback_drain_packets(
-      feedback, IREE_HAL_AMD_GPU_FEEDBACK_POLL);
+      feedback, IREE_HAL_AMD_GPU_FEEDBACK_POLL, scope);
+}
+
+bool iree_hal_amd_gpu_feedback_retirement_ready(
+    const iree_hal_amd_gpu_feedback_t* feedback,
+    iree_hal_amd_gpu_feedback_checkpoint_t* checkpoint) {
+  const iree_hal_amd_gpu_feedback_control_t* control = feedback->control;
+  const uint64_t reserved =
+      checkpoint->pending
+          ? checkpoint->reservation_head
+          : iree_hal_amd_gpu_feedback_load(&control->reservation_head);
+  const uint64_t dropped =
+      checkpoint->pending
+          ? checkpoint->dropped_packet_count
+          : iree_hal_amd_gpu_feedback_load(&control->dropped_packet_count);
+  const uint64_t delivered =
+      iree_hal_amd_gpu_feedback_load(&control->read_tail);
+  const uint64_t reported = (uint64_t)iree_atomic_load(
+      &feedback->reported_drops, iree_memory_order_acquire);
+  // Compare modular distances so a counter wrapping through zero cannot
+  // appear to be an already delivered prefix.
+  if (((int64_t)(delivered - reserved) < 0 ||
+       (int64_t)(reported - dropped) < 0) &&
+      !iree_atomic_load(&feedback->channel_failure,
+                        iree_memory_order_acquire)) {
+    // Later reservations by other queues cannot extend this wait. Nothing
+    // is written when delivery already covers the work or is still pending.
+    if (!checkpoint->pending) {
+      checkpoint->reservation_head = reserved;
+      checkpoint->dropped_packet_count = dropped;
+      checkpoint->pending = true;
+    }
+    return false;
+  }
+  if (checkpoint->pending) {
+    checkpoint->pending = false;
+  }
+  return true;
 }
 
 void iree_hal_amd_gpu_feedback_drain(iree_hal_amd_gpu_feedback_t* feedback) {
-  iree_hal_amd_gpu_feedback_drain_packets(feedback,
-                                          IREE_HAL_AMD_GPU_FEEDBACK_RETIRE);
+  iree_hal_amd_gpu_feedback_drain_packets(
+      feedback, IREE_HAL_AMD_GPU_FEEDBACK_JOINED, NULL);
 }
