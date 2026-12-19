@@ -6,6 +6,8 @@
 
 #include "iree/tokenizer/format/huggingface/segmenter_json.h"
 
+#include <string.h>
+
 #include "iree/base/internal/json.h"
 #include "iree/base/internal/unicode.h"
 #include "iree/tokenizer/format/huggingface/metaspace_json.h"
@@ -283,37 +285,54 @@ static iree_status_t iree_tokenizer_parse_punctuation_pre_tokenizer(
 // Sequence Pre-Tokenizer
 //===----------------------------------------------------------------------===//
 
-// Replace adjacent splits before computing the sequence's per-stream layout.
-// On failure both original children remain in the caller's cleanup list.
+// Plan a run of isolated splits before computing the per-stream layout.
+// A literal or a different delimiter policy ends the run. Keep each pair
+// in the caller's cleanup list until its replacement owns the new tables.
 static iree_status_t iree_tokenizer_try_combine_splits(
     iree_tokenizer_segmenter_t** children, iree_host_size_t* child_count,
     iree_allocator_t allocator) {
-  iree_tokenizer_segmenter_t** pair = children + *child_count - 2;
-  const iree_tokenizer_regex_dfa_t* first =
-      iree_tokenizer_segmenter_split_isolated_dfa(pair[0]);
-  const iree_tokenizer_regex_dfa_t* second =
-      iree_tokenizer_segmenter_split_isolated_dfa(pair[1]);
-  if (!first || !second) {
-    return iree_ok_status();
-  }
+  iree_status_t status = iree_ok_status();
+  for (iree_host_size_t i = 0; i + 1 < *child_count;) {
+    const iree_tokenizer_regex_dfa_t*
+        patterns[IREE_TOKENIZER_SEGMENTER_SEQUENCE_MAX_DEPTH];
+    iree_host_size_t count = 0;
+    while (i + count < *child_count) {
+      patterns[count] =
+          iree_tokenizer_segmenter_split_isolated_dfa(children[i + count]);
+      if (!patterns[count]) {
+        break;
+      }
+      ++count;
+    }
 
-  iree_tokenizer_regex_dfa_t dfa;
-  uint8_t* storage = NULL;
-  IREE_RETURN_IF_ERROR(iree_tokenizer_regex_try_combine_isolated(
-      first, second, allocator, &dfa, &storage));
-  if (!storage) {
-    return iree_ok_status();
-  }
+    iree_host_size_t partner = 0;
+    iree_tokenizer_regex_dfa_t dfa;
+    uint8_t* storage = NULL;
+    status = iree_tokenizer_regex_try_combine_isolated(
+        patterns, count, allocator, &partner, &dfa, &storage);
+    if (!iree_status_is_ok(status)) {
+      break;
+    }
+    if (!partner) {
+      ++i;
+      continue;
+    }
 
-  iree_tokenizer_segmenter_t* combined = NULL;
-  IREE_RETURN_IF_ERROR(iree_tokenizer_take_split_tables(
-      dfa, storage, IREE_TOKENIZER_UTIL_REGEX_SPLIT_ISOLATED, /*invert=*/false,
-      allocator, &combined));
-  iree_tokenizer_segmenter_free(pair[0]);
-  iree_tokenizer_segmenter_free(pair[1]);
-  pair[0] = combined;
-  *child_count -= 1;
-  return iree_ok_status();
+    iree_tokenizer_segmenter_t* combined = NULL;
+    status = iree_tokenizer_take_split_tables(
+        dfa, storage, IREE_TOKENIZER_UTIL_REGEX_SPLIT_ISOLATED,
+        /*invert=*/false, allocator, &combined);
+    if (!iree_status_is_ok(status)) {
+      break;
+    }
+    iree_tokenizer_segmenter_free(children[i]);
+    iree_tokenizer_segmenter_free(children[i + partner]);
+    children[i + partner] = combined;
+    --*child_count;
+    memmove(children + i, children + i + 1,
+            (*child_count - i) * sizeof(*children));
+  }
+  return status;
 }
 
 // Parses a Sequence pre_tokenizer that chains multiple child pre-tokenizers.
@@ -404,11 +423,11 @@ static iree_status_t iree_tokenizer_parse_sequence_pre_tokenizer(
     }
     if (iree_status_is_ok(status) && child) {
       children[child_count++] = child;
-      if (child_count >= 2) {
-        status = iree_tokenizer_try_combine_splits(children, &child_count,
-                                                   allocator);
-      }
     }
+  }
+  if (iree_status_is_ok(status) && child_count > 1) {
+    status =
+        iree_tokenizer_try_combine_splits(children, &child_count, allocator);
   }
 
   // If only one non-NULL child, return it directly (no sequence wrapper).

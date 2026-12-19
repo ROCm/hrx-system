@@ -118,7 +118,11 @@ extern "C" {
 // be four-byte aligned for the zero-copy view.
 #define IREE_TOKENIZER_UTIL_REGEX_DFA_VERSION 3
 
-// Sentinel value for "no transition" in the transition table.
+// Destinations below SPAN_END consume a character. At either sentinel the
+// match stops before it. NO_TRANSITION still tests lookahead against the
+// character. SPAN_END sees end of input because an earlier split owns the
+// character. Neither start row can contain SPAN_END.
+#define IREE_TOKENIZER_UTIL_REGEX_SPAN_END 0xFFFEu
 #define IREE_TOKENIZER_UTIL_REGEX_NO_TRANSITION 0xFFFFu
 
 // Size of the rewind buffer for streaming backtracking.
@@ -162,7 +166,7 @@ uint8_t iree_tokenizer_regex_range_categories(uint32_t first, uint32_t last);
 
 // The matching exact predicates are constant throughout a range. Predicates
 // from other branches can still depend on the scalar's category. Each entry
-// gives the combined destination, including NO_TRANSITION for an exclusion.
+// gives the combined destination or a nonconsuming sentinel.
 typedef struct iree_tokenizer_regex_dfa_range_transition_t {
   // First scalar in the range.
   uint32_t start;
@@ -506,7 +510,7 @@ iree_status_t iree_tokenizer_regex_dfa_load(
 //
 // The loader calls this after establishing the extent of every table:
 // - Checks acceptance priorities and the number of accepting states
-// - Checks all transitions reference valid states or NO_TRANSITION
+// - Checks destinations and nonconsuming sentinels in each row
 // - Validates lookahead data if present
 //
 // Returns IREE_STATUS_DATA_LOSS if internal inconsistency detected.
@@ -585,7 +589,7 @@ static inline uint16_t iree_tokenizer_regex_interval_transition(
 // |byte| must be an ASCII byte or a category column (0x80-0x87) for
 // |codepoint|. UTF-8 lead and continuation bytes are never column indices.
 //
-// Returns the next state or IREE_TOKENIZER_UTIL_REGEX_NO_TRANSITION.
+// Returns the next state or one of the two nonconsuming sentinels.
 static IREE_ATTRIBUTE_ALWAYS_INLINE uint16_t iree_tokenizer_regex_dfa_step(
     const iree_tokenizer_regex_dfa_t* dfa, uint16_t current_state,
     uint32_t codepoint, uint8_t byte) {

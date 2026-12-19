@@ -645,6 +645,28 @@ TEST_F(SegmenterJsonTest, IndependentSplitsPreserveLaterSpanBoundaries) {
       info_.flags, IREE_TOKENIZER_HUGGINGFACE_PRE_TOKENIZER_FLAG_BYTE_LEVEL));
 }
 
+TEST_F(SegmenterJsonTest, OrderedSplitsKeepLookaheadInsideEachSpan) {
+  auto reader = reader_;
+  reader.version = IREE_TOKENIZER_HUGGINGFACE_V2;
+  iree::tokenizer::testing::ScopedSegmenter segmenter;
+  IREE_ASSERT_OK(iree_tokenizer_huggingface_parse_segmenter(
+      IREE_SV(R"({"type":"Sequence","pretokenizers":[
+        {"type":"Split","pattern":{"Regex":{"pattern":"\\p{N}{1,2}","syntax":"fancy_regex"}}},
+        {"type":"Split","pattern":{"Regex":{"pattern":"[é·]+","syntax":"fancy_regex"}}},
+        {"type":"Split","pattern":{"Regex":{"pattern":"[^\\p{L}\\s]?\\p{L}+|\\s+(?!\\S)|\\s+","syntax":"fancy_regex"}}}
+      ]})"),
+      &reader, segmenter.put(), &info_));
+  // Both spaces are trailing. '3' cannot prefix 'b'. The last matcher
+  // still subdivides the middle match, isolated from the surrounding words.
+  const auto input = IREE_SV("go  2²3bé·éz");
+  const std::vector<std::string> spans = {"go", "  ", "2²", "3",
+                                          "b",  "é",  "·é", "z"};
+  iree::tokenizer::testing::TestWithAllChunkSizes(
+      segmenter.get(), input, spans, /*expect_pending_after_process=*/true);
+  iree::tokenizer::testing::TestLimitedOutputCapacity(segmenter.get(), input,
+                                                      spans);
+}
+
 TEST_F(SegmenterJsonTest, ConflictingMetaspaceMarkers) {
   iree_tokenizer_segmenter_t* segmenter = nullptr;
   IREE_EXPECT_STATUS_IS(

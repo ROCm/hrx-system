@@ -165,14 +165,11 @@ iree_status_t iree_tokenizer_regex_dfa_load(
                             "DFA has zero states");
   }
 
-  // Validate state count doesn't collide with NO_TRANSITION sentinel.
-  // max valid state is num_states-1, which must be < 0xFFFF.
-  if (header->num_states >= IREE_TOKENIZER_UTIL_REGEX_NO_TRANSITION) {
+  // The highest valid destination is num_states - 1.
+  if (header->num_states > IREE_TOKENIZER_UTIL_REGEX_SPAN_END) {
     return iree_make_status(
-        IREE_STATUS_INVALID_ARGUMENT,
-        "num_states %u collides with NO_TRANSITION sentinel "
-        "(max supported: %u)",
-        header->num_states, IREE_TOKENIZER_UTIL_REGEX_NO_TRANSITION - 1);
+        IREE_STATUS_INVALID_ARGUMENT, "num_states %u exceeds maximum %u",
+        header->num_states, IREE_TOKENIZER_UTIL_REGEX_SPAN_END);
   }
 
   // Validate start state.
@@ -221,6 +218,18 @@ iree_status_t iree_tokenizer_regex_dfa_load(
   return iree_ok_status();
 }
 
+// Both searches take a consuming step or skip to the next possible start.
+// Only a match in progress can end at a split boundary.
+static bool iree_tokenizer_regex_valid_target(
+    const iree_tokenizer_regex_dfa_header_t* header, uint16_t state,
+    uint16_t target) {
+  return target < header->num_states ||
+         target == IREE_TOKENIZER_UTIL_REGEX_NO_TRANSITION ||
+         (target == IREE_TOKENIZER_UTIL_REGEX_SPAN_END &&
+          state != header->start_state &&
+          state != header->unanchored_start_state);
+}
+
 // The directory covers the array exactly once. Each state's intervals must
 // be disjoint so a binary search yields at most one answer.
 static iree_status_t iree_tokenizer_regex_validate_ranges(
@@ -252,8 +261,7 @@ static iree_status_t iree_tokenizer_regex_validate_ranges(
       next = range->end + 1;
       for (int c = 0; c < IREE_TOKENIZER_UTIL_REGEX_PSEUDO_COUNT; ++c) {
         const uint16_t target = range->targets[c];
-        if (target != IREE_TOKENIZER_UTIL_REGEX_NO_TRANSITION &&
-            target >= num_states) {
+        if (!iree_tokenizer_regex_valid_target(dfa->header, state, target)) {
           return iree_make_status(IREE_STATUS_DATA_LOSS,
                                   "range %u references invalid state %u", i,
                                   target);
@@ -367,8 +375,7 @@ static iree_status_t iree_tokenizer_regex_validate_row(
   // scalar with the same numeric value as a category column.
   for (int byte = 0; byte < IREE_TOKENIZER_UTIL_REGEX_COLUMN_COUNT; ++byte) {
     const uint16_t target = row->transitions[byte];
-    if (target != IREE_TOKENIZER_UTIL_REGEX_NO_TRANSITION &&
-        target >= header->num_states) {
+    if (!iree_tokenizer_regex_valid_target(header, state, target)) {
       return iree_make_status(IREE_STATUS_DATA_LOSS,
                               "state %u column 0x%02X references state %u",
                               state, byte, target);
@@ -481,7 +488,7 @@ IREE_ATTRIBUTE_COLD void iree_tokenizer_regex_dfa_prepare(
     return;
   }
   const uint16_t word = dfa->rows[prefix].transitions['a'];
-  if (word == IREE_TOKENIZER_UTIL_REGEX_NO_TRANSITION) {
+  if (word >= IREE_TOKENIZER_UTIL_REGEX_SPAN_END) {
     return;
   }
   const iree_tokenizer_regex_dfa_row_t* row = &dfa->rows[word];
@@ -520,28 +527,40 @@ static inline void iree_tokenizer_regex_accept(
   }
 }
 
-// Resolve the row using the same column as its outgoing transition.
 // Literal predicates only match ASCII. The shorthand sets are shared with
 // the compiler, including category columns for separators and NEXT LINE.
-static inline uint8_t iree_tokenizer_regex_accepting_branch(
+static inline bool iree_tokenizer_regex_lookahead_passes(
     const iree_tokenizer_regex_dfa_row_t* row, uint8_t column) {
+  if (row->lookahead_type ==
+      IREE_TOKENIZER_UTIL_REGEX_LOOKAHEAD_NEG_SHORTHAND) {
+    const uint64_t mask = iree_tokenizer_regex_shorthand_mask(
+        (iree_tokenizer_regex_shorthand_t)row->lookahead_data, column / 64);
+    return !((mask >> (column % 64)) & 1);
+  }
+  if (row->lookahead_type ==
+      IREE_TOKENIZER_UTIL_REGEX_LOOKAHEAD_NEG_FOLDED_CHAR) {
+    column |= 0x20;
+  }
+  return column != row->lookahead_data;
+}
+
+// Resolve the row using the same column as its outgoing transition.
+static inline uint8_t iree_tokenizer_regex_accepting_branch(
+    const iree_tokenizer_regex_dfa_row_t* row, uint8_t column,
+    uint16_t target) {
+  // end <= accept <= fallback. Most rows have one unconditional answer.
+  if (row->end_branch == row->fallback_branch) {
+    return row->fallback_branch;
+  }
+  if (target == IREE_TOKENIZER_UTIL_REGEX_SPAN_END) {
+    return row->end_branch;
+  }
   if (row->lookahead_type == IREE_TOKENIZER_UTIL_REGEX_LOOKAHEAD_NONE) {
     return row->fallback_branch;
   }
-  bool rejected;
-  if (row->lookahead_type ==
-      IREE_TOKENIZER_UTIL_REGEX_LOOKAHEAD_NEG_SHORTHAND) {
-    uint64_t mask = iree_tokenizer_regex_shorthand_mask(
-        (iree_tokenizer_regex_shorthand_t)row->lookahead_data, column / 64);
-    rejected = (mask >> (column % 64)) & 1;
-  } else {
-    if (row->lookahead_type ==
-        IREE_TOKENIZER_UTIL_REGEX_LOOKAHEAD_NEG_FOLDED_CHAR) {
-      column |= 0x20;
-    }
-    rejected = column == row->lookahead_data;
-  }
-  return rejected ? row->fallback_branch : row->accept_branch;
+  return iree_tokenizer_regex_lookahead_passes(row, column)
+             ? row->accept_branch
+             : row->fallback_branch;
 }
 
 #if defined(IREE_ARCH_X86_64)
@@ -609,7 +628,7 @@ static inline iree_host_size_t iree_tokenizer_regex_advance_ascii(
       break;
     }
     uint16_t target = row->transitions[byte];
-    if (target == IREE_TOKENIZER_UTIL_REGEX_NO_TRANSITION) {
+    if (target >= IREE_TOKENIZER_UTIL_REGEX_SPAN_END) {
       break;
     }
     if (target != current) {
@@ -644,11 +663,12 @@ static inline iree_host_size_t iree_tokenizer_regex_advance_ascii(
              row->transitions[(uint8_t)chunk.data[position]] == current);
 
     // The final endpoint supersedes all fallbacks. If it already satisfies
-    // the lookahead it supersedes all conditional endpoints too.
+    // the lookahead it supersedes all conditional endpoints too. A span
+    // end can only improve that decision when the scan resolves the row.
     if (!lookahead ||
         (position < chunk.size && (uint8_t)chunk.data[position] < 0x80 &&
-         iree_tokenizer_regex_accepting_branch(
-             row, (uint8_t)chunk.data[position]) == row->accept_branch)) {
+         iree_tokenizer_regex_lookahead_passes(
+             row, (uint8_t)chunk.data[position]))) {
       continue;
     }
     // Only the last successful lookahead can still win. For \s+(?!\S)
@@ -656,10 +676,10 @@ static inline iree_host_size_t iree_tokenizer_regex_advance_ascii(
     iree_host_size_t last = position;
     do {
       --last;
-      const uint8_t branch =
-          iree_tokenizer_regex_accepting_branch(row, (uint8_t)chunk.data[last]);
-      if (branch == row->accept_branch) {
-        iree_tokenizer_regex_accept(state, branch, base_offset + last);
+      if (iree_tokenizer_regex_lookahead_passes(row,
+                                                (uint8_t)chunk.data[last])) {
+        iree_tokenizer_regex_accept(state, row->accept_branch,
+                                    base_offset + last);
         break;
       }
     } while (last > first);
@@ -680,8 +700,11 @@ static inline iree_status_t iree_tokenizer_regex_emit_match(
   };
   // If output is full, resume by delivering this exact span, even when
   // the scan stopped in the middle of a replayed suffix.
-  state->phase = IREE_TOKENIZER_UTIL_REGEX_EMITTING;
-  return callback(user_data, match);
+  iree_status_t status = callback(user_data, match);
+  if (!iree_status_is_ok(status)) {
+    state->phase = IREE_TOKENIZER_UTIL_REGEX_EMITTING;
+  }
+  return status;
 }
 
 #if defined(IREE_ARCH_X86_64)
@@ -716,7 +739,6 @@ static inline iree_status_t iree_tokenizer_regex_advance_words(
       IREE_RETURN_IF_ERROR(
           iree_tokenizer_regex_emit_match(state, callback, user_data));
       state->match_start = end;
-      state->phase = IREE_TOKENIZER_UTIL_REGEX_MATCHING;
       state->best_branch = IREE_TOKENIZER_UTIL_REGEX_NO_BRANCH;
       ends &= ends - 1;
     }
@@ -823,32 +845,36 @@ static iree_status_t iree_tokenizer_regex_scan(
     const iree_host_size_t abs_pos = base_offset + char_start;
     // A start row cannot accept empty input. Once a match has begun,
     // resolve the endpoint before advancing or retrying the search.
-    if (iree_tokenizer_regex_cursor_has_pending(state)) {
+    const bool matching = iree_tokenizer_regex_cursor_has_pending(state);
+    if (matching) {
       iree_tokenizer_regex_accept(
-          state, iree_tokenizer_regex_accepting_branch(row, column), abs_pos);
+          state, iree_tokenizer_regex_accepting_branch(row, column, next_state),
+          abs_pos);
       // Once the winner and every earlier branch have died, commit before
       // advancing the matcher. No acceptance in the next row can supersede it.
       if (state->best_branch != IREE_TOKENIZER_UTIL_REGEX_NO_BRANCH &&
-          (next_state == IREE_TOKENIZER_UTIL_REGEX_NO_TRANSITION ||
+          (next_state >= IREE_TOKENIZER_UTIL_REGEX_SPAN_END ||
            state->best_branch < dfa->rows[next_state].live_branch)) {
         const iree_host_size_t resume_position = state->match_end;
         IREE_RETURN_IF_ERROR(
             iree_tokenizer_regex_emit_match(state, callback, user_data));
-        iree_tokenizer_regex_cursor_reset(state, dfa, resume_position);
-        if (requires_start) {
-          return iree_ok_status();
-        }
-        if (resume_position != abs_pos) {
+        if (requires_start || resume_position != abs_pos) {
+          iree_tokenizer_regex_cursor_reset(state, dfa, resume_position);
+          if (requires_start) {
+            return iree_ok_status();
+          }
           IREE_RETURN_IF_ERROR(iree_tokenizer_regex_seek(
               previous, incoming_base, resume_position, &chunk, &base_offset,
               &position));
           continue;
         }
-        // A nonempty match ended just before this character. Reuse its
-        // decoded value to take the first step of the unanchored search.
+        // Adjacent matches share an endpoint. Reuse the decoded character
+        // and stay in MATCHING unless the new start actually opens a gap.
+        state->match_start = abs_pos;
+        state->best_branch = IREE_TOKENIZER_UTIL_REGEX_NO_BRANCH;
         next_state = iree_tokenizer_regex_dfa_step(
             dfa, dfa->header->unanchored_start_state, codepoint, column);
-      } else if (next_state == IREE_TOKENIZER_UTIL_REGEX_NO_TRANSITION) {
+      } else if (next_state >= IREE_TOKENIZER_UTIL_REGEX_SPAN_END) {
         if (requires_start) {
           iree_tokenizer_regex_cursor_reset(state, dfa, abs_pos);
           return iree_ok_status();
@@ -862,17 +888,18 @@ static iree_status_t iree_tokenizer_regex_scan(
         continue;
       }
     }
-    if (state->phase == IREE_TOKENIZER_UTIL_REGEX_SEARCHING) {
-      if (next_state == IREE_TOKENIZER_UTIL_REGEX_NO_TRANSITION) {
-        // This character cannot begin a match. At the next position, paths
-        // through ^ are no longer available.
-        if (requires_start) {
-          return iree_ok_status();
-        }
-        state->dfa_state = dfa->header->unanchored_start_state;
-        position = iree_tokenizer_regex_skip_gap(dfa, chunk, position);
-        continue;
+    if (next_state == IREE_TOKENIZER_UTIL_REGEX_NO_TRANSITION) {
+      // This character cannot begin a match. At the next position, paths
+      // through ^ are no longer available.
+      if (requires_start) {
+        return iree_ok_status();
       }
+      state->phase = IREE_TOKENIZER_UTIL_REGEX_SEARCHING;
+      state->dfa_state = dfa->header->unanchored_start_state;
+      position = iree_tokenizer_regex_skip_gap(dfa, chunk, position);
+      continue;
+    }
+    if (!matching) {
       state->match_start = abs_pos;
       state->phase = IREE_TOKENIZER_UTIL_REGEX_MATCHING;
     }
