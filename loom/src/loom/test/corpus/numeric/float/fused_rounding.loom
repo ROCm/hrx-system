@@ -346,3 +346,48 @@ check.scenario @ordered_dot_rounding {
   }
   check.return
 }
+
+// Two BF16 factors leave room for an exact product, but their full range
+// matters. The first product overflows F32 before a cancelling addend. The
+// second is half the smallest F32 subnormal, tipping the final tie to even.
+// The remaining lanes retain a negative zero and the low bit of a square.
+func.def @narrow_triples(%factors: buffer, %addends: buffer, %expected: buffer) {
+  %origin = index.constant 0 : offset
+  %ab_view = buffer.view %factors[%origin] : buffer -> view<8xi16>
+  %c_view = buffer.view %addends[%origin] : buffer -> view<4xi32>
+  %out = buffer.view %expected[%origin] : buffer -> view<4xi32>
+  %ab = vector.constanti [32639, 6656, -32768, 16257, 16384, 6656, 16256, 16257] : vector<8xi16>
+  %c = vector.constanti [-8454144, 1, -2147483648, -1081999360] : vector<4xi32>
+  %result = vector.constanti [2139029504, 2, -2147483648, 947912704] : vector<4xi32>
+  vector.store %ab, %ab_view[0] : vector<8xi16>, view<8xi16>
+  vector.store %c, %c_view[0] : vector<4xi32>, view<4xi32>
+  vector.store %result, %out[0] : vector<4xi32>, view<4xi32>
+  func.return
+}
+
+func.def @fused_narrow_f32(%factors: buffer, %accumulator: buffer) {
+  %origin = index.constant 0 : offset
+  %ab = buffer.view %factors[%origin] : buffer -> view<8xbf16>
+  %output = buffer.view %accumulator[%origin] : buffer -> view<4xf32>
+  %x = vector.load %ab[0] : view<8xbf16> -> vector<4xbf16>
+  %y = vector.load %ab[4] : view<8xbf16> -> vector<4xbf16>
+  %c = vector.load %output[0] : view<4xf32> -> vector<4xf32>
+  %a = vector.extf %x : vector<4xbf16> to vector<4xf32>
+  %b = vector.extf %y : vector<4xbf16> to vector<4xf32>
+  %result = vector.fmaf %a, %b, %c : vector<4xf32>
+  vector.store %result, %output[0] : vector<4xf32>, view<4xf32>
+  func.return
+}
+
+check.scenario @fused_rounding_narrow_f32 {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %ab = check.generate.fill value(0) : tensor<8xi16>
+    %accumulator = check.generate.fill value(0) : tensor<4xi32>
+    %expected = check.generate.fill value(0) : tensor<4xi32>
+    check.generate<@narrow_triples>(%ab, %accumulator, %expected) : (tensor<8xi16>, tensor<4xi32>, tensor<4xi32>) -> ()
+    check.compare<@fused_narrow_f32>(%ab, %accumulator) : (tensor<8xi16>, tensor<4xi32>) -> () {
+      check.expect.bitwise actual(%accumulator) expected(%expected) : tensor<4xi32>
+    }
+  }
+  check.return
+}

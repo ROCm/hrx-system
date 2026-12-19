@@ -199,14 +199,51 @@ def _integer_fma(
     return builder.scalar.bitcast(input=result, results=[element])
 
 
-def _wide_fma(builder: LoomBuilder, a: ValueRef, b: ValueRef, c: ValueRef) -> ValueRef:
-    """Widens enough for an exact product and recovers the addition error."""
+def _product_fma(
+    builder: LoomBuilder, a: ValueRef, b: ValueRef, c: ValueRef
+) -> ValueRef:
+    """A zero addend with permission to ignore zero signs and native flushing."""
+    return builder.scalar.mulf(lhs=a, rhs=b, results=[a.type])
+
+
+def _wide_fma(
+    builder: LoomBuilder,
+    a: ValueRef,
+    b: ValueRef,
+    c: ValueRef,
+    *,
+    narrow: bool = False,
+    quiet: bool = False,
+) -> ValueRef:
+    """Forms an exact product and preserves the side of every rounding tie."""
     element = a.type
     wide, word = (F32, I32) if element == F16 else (F64, I64)
     scalar = builder.scalar
     a, b, c = (scalar.extf(input=v, results=[wide]) for v in (a, b, c))
     product = scalar.mulf(lhs=a, rhs=b, results=[wide])
     rounded = scalar.addf(lhs=product, rhs=c, results=[wide])
+
+    if narrow:
+        # With a zero addend even a full-precision product fits exactly.
+        # Otherwise both terms have at most p significant bits and the wider
+        # format has at least 2p+2. Leading exponents within p+1 bits give
+        # an exact sum including carry. Farther apart, the larger term lies
+        # on the destination grid (or beyond its range) and the smaller one
+        # stays strictly below half the distance to either neighbor, even
+        # after wide rounding. A subnormal product larger than a nonzero
+        # addend cannot have that exponent gap.
+        result = scalar.fptrunc(input=rounded, results=[element])
+        if not quiet:
+            return result
+        # Some native arithmetic environments can pass through signaling NaNs.
+        bits, storage = (0x7E00, I16) if element == F16 else (0x7FC00000, I32)
+        nan = scalar.bitcast(
+            input=scalar.constant(value=bits, results=[storage]), results=[element]
+        )
+        unordered = scalar.cmpf(predicate="une", lhs=result, rhs=result)
+        return builder.scf.select(
+            condition=unordered, true_value=nan, false_value=result, results=[element]
+        )
 
     # TwoSum makes rounded + error equal to the exact sum for finite inputs,
     # even under cancellation. Its operations must remain uncontracted.
@@ -244,6 +281,9 @@ def fma_module() -> Module:
     for name, recipe, types in (
         ("integer_fma", _integer_fma, _FRACTION_BITS),
         ("wide_fma", _wide_fma, (F16, F32)),
+        ("narrow_fma", partial(_wide_fma, narrow=True), (F16, F32)),
+        ("quiet_narrow_fma", partial(_wide_fma, narrow=True, quiet=True), (F16, F32)),
+        ("product_fma", _product_fma, (F16, F32)),
     ):
         for element in types:
             body = builder.region()

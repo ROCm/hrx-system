@@ -13,6 +13,7 @@
 #include "iree/math/scaling.h"
 #include "loom/ir/attribute.h"
 #include "loom/ir/float_facts.h"
+#include "loom/ir/float_format.h"
 #include "loom/ops/op_defs.h"
 #include "loom/ops/scalar/ops.h"
 #include "loom/ops/scf/ops.h"
@@ -672,8 +673,72 @@ iree_status_t loom_math_build_fixed_trigonometry(
   return iree_ok_status();
 }
 
+// An exact product in the wider format only needs a rounding correction
+// when its significand and the addend can straddle a destination midpoint.
+// Use facts common to the whole packet, including a partial final packet.
+static const loom_math_program_t* loom_math_narrow_fma_program(
+    const loom_math_evaluation_t* evaluation, const loom_value_id_t operands[3],
+    bool quiet_nan) {
+  const loom_type_t type = evaluation->value_type;
+  const loom_scalar_type_t element = loom_type_element_type(type);
+  const bool half = element == LOOM_SCALAR_TYPE_F16;
+  const loom_rewriter_t* rewriter = evaluation->rewriter;
+  const loom_value_facts_t addend =
+      loom_rewriter_float_element_facts(rewriter, operands[2], type);
+  double value;
+  if (loom_value_facts_as_exact_float(element, addend, &value) && value == 0) {
+    // Native multiplication can flush subnormals, pass through a signaling
+    // NaN, or produce -0 where adding +0 would give +0.
+    if (iree_all_bits_set(evaluation->fastmath_flags,
+                          LOOM_TARGET_MATH_FASTMATH_FLAG_NNAN |
+                              LOOM_TARGET_MATH_FASTMATH_FLAG_NSZ |
+                              LOOM_TARGET_MATH_FASTMATH_FLAG_AFN)) {
+      return half ? &kProductFmaF16 : &kProductFmaF32;
+    }
+  } else {
+    const uint8_t lhs_precision = loom_value_facts_float_precision(
+        element,
+        loom_rewriter_float_element_facts(rewriter, operands[0], type));
+    const uint8_t rhs_precision = loom_value_facts_float_precision(
+        element,
+        loom_rewriter_float_element_facts(rewriter, operands[1], type));
+    if (lhs_precision + rhs_precision > loom_float_format(element)->precision) {
+      return NULL;
+    }
+  }
+  if (quiet_nan) {
+    return half ? &kQuietNarrowFmaF16 : &kQuietNarrowFmaF32;
+  }
+  return half ? &kNarrowFmaF16 : &kNarrowFmaF32;
+}
+
 static const loom_math_program_t* loom_math_fma_program(
-    loom_scalar_type_t element, bool wide) {
+    const loom_math_evaluation_t* evaluation,
+    const loom_target_math_policy_table_t* table,
+    const loom_target_bundle_t* target_bundle,
+    const loom_value_id_t operands[3]) {
+  const loom_scalar_type_t element =
+      loom_type_element_type(evaluation->value_type);
+  const bool wide =
+      loom_scalar_type_set_contains(table->wide_fma_types, element);
+  if (element == LOOM_SCALAR_TYPE_F16 || element == LOOM_SCALAR_TYPE_F32) {
+    const uint8_t feature_class = element == LOOM_SCALAR_TYPE_F16
+                                      ? table->narrow_fma_f16_feature_class
+                                      : table->narrow_fma_f32_feature_class;
+    if (wide ||
+        (feature_class && target_bundle &&
+         iree_all_bits_set(target_bundle->config->contract_feature_bits,
+                           table->target_feature_masks[feature_class - 1]))) {
+      const bool quiet_nan =
+          !wide && !iree_any_bit_set(evaluation->fastmath_flags,
+                                     LOOM_TARGET_MATH_FASTMATH_FLAG_NNAN);
+      const loom_math_program_t* narrow =
+          loom_math_narrow_fma_program(evaluation, operands, quiet_nan);
+      if (narrow) {
+        return narrow;
+      }
+    }
+  }
   switch (element) {
     case LOOM_SCALAR_TYPE_F8E4M3:
       return &kIntegerFmaF8E4M3;
@@ -692,11 +757,13 @@ static const loom_math_program_t* loom_math_fma_program(
   }
 }
 
-iree_status_t loom_math_build_fma(loom_math_evaluation_t* evaluation, bool wide,
+iree_status_t loom_math_build_fma(loom_math_evaluation_t* evaluation,
+                                  const loom_target_math_policy_table_t* table,
+                                  const loom_target_bundle_t* target_bundle,
                                   const loom_value_id_t operands[3],
                                   loom_value_id_t* out_value) {
-  const loom_math_program_t* program = loom_math_fma_program(
-      loom_type_element_type(evaluation->value_type), wide);
+  const loom_math_program_t* program =
+      loom_math_fma_program(evaluation, table, target_bundle, operands);
   loom_value_id_t values[kElementwiseValueCapacity];
   memcpy(values, operands, 3 * sizeof(values[0]));
   return loom_math_emit_elementwise_program(evaluation, program, values,

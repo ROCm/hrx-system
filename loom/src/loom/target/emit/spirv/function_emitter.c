@@ -474,10 +474,13 @@ static iree_status_t loom_spirv_emit_arithmetic_decoration(
         !iree_all_bits_set(fastmath, relaxed_specials)) {
       static const loom_spirv_feature_bits_t preservation[] = {
           [LOOM_SPIRV_SCALAR_TYPE_F16] =
+              LOOM_SPIRV_FEATURE_FLOAT16_ROUNDING_RTE |
               LOOM_SPIRV_FEATURE_FLOAT16_SIGNED_ZERO_INF_NAN_PRESERVE,
           [LOOM_SPIRV_SCALAR_TYPE_F32] =
+              LOOM_SPIRV_FEATURE_FLOAT32_ROUNDING_RTE |
               LOOM_SPIRV_FEATURE_FLOAT32_SIGNED_ZERO_INF_NAN_PRESERVE,
           [LOOM_SPIRV_SCALAR_TYPE_F64] =
+              LOOM_SPIRV_FEATURE_FLOAT64_ROUNDING_RTE |
               LOOM_SPIRV_FEATURE_FLOAT64_SIGNED_ZERO_INF_NAN_PRESERVE,
       };
       const loom_spirv_feature_bits_t required =

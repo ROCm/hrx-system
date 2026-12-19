@@ -1251,11 +1251,10 @@ static iree_status_t loom_math_legalize_fma(
   }
   loom_builder_set_before(&rewriter->builder, op);
   const loom_value_id_t checkpoint = loom_rewriter_value_checkpoint(rewriter);
-  const bool wide =
-      loom_scalar_type_set_contains(table->wide_fma_types, element);
   loom_math_evaluation_t evaluation = {
       .rewriter = rewriter,
       .value_type = type,
+      .fastmath_flags = loom_math_legalize_fastmath_flags(op->instance_flags),
       .location = op->location,
   };
   const loom_value_id_t* operands = loom_op_const_operands(op);
@@ -1269,8 +1268,9 @@ static iree_status_t loom_math_legalize_fma(
     operands = padded;
   }
   loom_value_id_t result;
-  IREE_RETURN_IF_ERROR(
-      loom_math_build_fma(&evaluation, wide, operands, &result));
+  IREE_RETURN_IF_ERROR(loom_math_build_fma(
+      &evaluation, table, loom_target_legalization_context_bundle(context),
+      operands, &result));
   if (inactive_lanes) {
     const int64_t offset = 0;
     loom_op_t* slice = NULL;
