@@ -8,8 +8,8 @@
 //
 // Builds dense and sparse vocabularies with overlapping merges, including
 // explicit rank ties. Compares token IDs across cache reuse, partial words,
-// and interrupted output for both whole and segmented input. Check every
-// offset when splitting an open word at a model-provided boundary.
+// and interrupted output for both whole and segmented input. Compare
+// interior cuts against one rank-ordered merge of the unsplit input.
 //
 // See https://iree.dev/developers/debugging/fuzzing/ for build and run info.
 
@@ -20,6 +20,7 @@
 
 #include "iree/base/api.h"
 #include "iree/tokenizer/model/bpe.h"
+#include "iree/tokenizer/model/bpe_state.h"
 #include "iree/tokenizer/vocab/vocab.h"
 #include "iree/tokenizer/vocab/vocab_builder.h"
 
@@ -49,7 +50,12 @@ static void CheckEncoding(iree_tokenizer_model_state_t* state,
       iree_abort();
     }
   }
-  std::vector<iree_tokenizer_offset_t> offsets(split ? capacity : 0);
+  // A spelling longer than every vocabulary entry has no whole-word
+  // override, even under ignore_merges.
+  const bool check_merges =
+      segments.count == 1 && input.data_length > kMaxTokenLength;
+  const bool check_offsets = split || check_merges;
+  std::vector<iree_tokenizer_offset_t> offsets(check_offsets ? capacity : 0);
   size_t consumed = 0, count = 0;
   auto encode = [&](std::vector<int32_t>& result,
                     iree_tokenizer_offset_t* result_offsets) {
@@ -66,9 +72,29 @@ static void CheckEncoding(iree_tokenizer_model_state_t* state,
     result.resize(count);
   };
   encode(ids, nullptr);
-  encode(replay, split ? offsets.data() : nullptr);
+  encode(replay, check_offsets ? offsets.data() : nullptr);
   if (ids != replay) {
     iree_abort();
+  }
+  if (check_merges) {
+    auto* bpe = reinterpret_cast<iree_tokenizer_bpe_state_t*>(state);
+    IREE_CHECK_OK(iree_tokenizer_bpe_encode_symbols(
+        reinterpret_cast<const iree_tokenizer_bpe_model_t*>(state->model), bpe,
+        iree_make_string_view(reinterpret_cast<const char*>(input.data),
+                              input.data_length)));
+    size_t index = 0;
+    for (uint32_t i = 0; i < bpe->emit_end; ++index) {
+      const auto& symbol = bpe->symbols[i];
+      if (index >= ids.size() || ids[index] != symbol.token_id ||
+          offsets[index].start != symbol.start_byte ||
+          offsets[index].end != symbol.end_byte) {
+        iree_abort();
+      }
+      i += symbol.run_length;
+    }
+    if (index != ids.size()) {
+      iree_abort();
+    }
   }
 
   iree_tokenizer_segment_t parts[] = {{0, split}, {split, input.data_length}};
@@ -110,8 +136,8 @@ static void CheckEncoding(iree_tokenizer_model_state_t* state,
     if (count) {
       if (written >= ids.size() || id != ids[written] ||
           offset.start > offset.end || offset.end > input.data_length ||
-          (split && (offset.start != offsets[written].start ||
-                     offset.end != offsets[written].end))) {
+          (check_offsets && (offset.start != offsets[written].start ||
+                             offset.end != offsets[written].end))) {
         iree_abort();
       }
       ++written;
