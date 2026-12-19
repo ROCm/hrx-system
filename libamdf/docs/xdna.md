@@ -43,6 +43,13 @@ and lifetime, including uses by independently scheduled consumers such as a
 GPU program. Retiring the XDNA command does not join those consumers. Its own
 tile workers and transfers must be quiescent before the controller finishes.
 
+On Linux, ordinary buffers use either shared virtual addressing (SVA) or
+an independent device address. In the latter mode the driver can report
+only the device address. libamdf retains the CPU mapping separately and
+checks that the device address stays fixed across `mmap`. Even with SVA,
+a public host mapping can be another alias of the same pages. Programs
+use the addresses returned by `memory_query_address`.
+
 For Linux SVA, physical page pinning alone does not establish continuously usable
 device translation. Compaction can temporarily invalidate a process mapping
 without moving its pinned backing. The [host-memory translation reference](../../docs/reference/amd/xdna/execution.md#host-memory-translation-and-page-pinning)
@@ -226,10 +233,10 @@ After checked retirement the host applies the acquire operation from
 
 Context creation requests the full physical array and supplies a shared
 queue buffer. The driver selects the submission mode and initializes the
-ring. The provider requires a kernel-owned doorbell and a readable version 1
-ring header. A user queue or a private kernel ring returns `UNSUPPORTED`
-during context creation. A smaller logical placement can use the same
-full-array backing.
+ring. In either address mode the provider requires a kernel-owned doorbell
+and a readable version 1 ring header. A user queue or a private kernel ring
+returns `UNSUPPORTED` during context creation. A smaller logical placement
+can use the same full-array backing.
 
 Each command uses one native ring slot. An ordered array runs consecutive
 commands with the same controller mask and retires at one point. Keeping the

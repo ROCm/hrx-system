@@ -350,9 +350,8 @@ amdf_status_t amdf_xdna_umd_kernel_queue_create(
                                            &queue->slots[i].packet);
     if (amdf_status_is_ok(status)) {
       ++queue->packet_count;
-      status = amdf_linux_xdna_buffer_attach(
-          device->descriptor, device->page_size, device->page_size, NULL,
-          &queue->slots[i].packet);
+      status = amdf_linux_xdna_buffer_attach(device, device->page_size,
+                                             &queue->slots[i].packet);
     }
   }
   if (amdf_status_is_ok(status)) {

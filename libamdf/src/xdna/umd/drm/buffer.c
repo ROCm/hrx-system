@@ -15,6 +15,7 @@
 #include <sys/mman.h>
 
 #include "libamdf/src/platform/linux/file.h"
+#include "libamdf/src/xdna/umd/drm/device.h"
 
 amdf_status_t amdf_linux_xdna_buffer_create(
     int descriptor, uint32_t type, size_t byte_length,
@@ -110,83 +111,120 @@ amdf_status_t amdf_linux_xdna_buffer_export_dma_buf(
   return AMDF_STATUS_OK;
 }
 
-amdf_status_t amdf_linux_xdna_buffer_attach(
-    int descriptor, size_t alignment, size_t page_size,
-    const amdf_linux_xdna_buffer_t* heap, amdf_linux_xdna_buffer_t* buffer) {
-  struct amdxdna_drm_get_bo_info info = {.handle = buffer->handle};
-  if (ioctl(descriptor, DRM_IOCTL_AMDXDNA_GET_BO_INFO, &info) != 0) {
+// Retain the complete native mapping independently of public host views.
+// An over-aligned mapping replaces pages only within our own reservation.
+static amdf_status_t amdf_linux_xdna_buffer_map(
+    const amdf_xdna_umd_device_t* device, size_t alignment, uint64_t map_offset,
+    amdf_linux_xdna_buffer_t* buffer, void** out_pointer) {
+  void* address = NULL;
+  int flags = MAP_SHARED;
+  if (alignment > device->page_size) {
+    const size_t reserved_length = buffer->byte_length + alignment;
+    void* reservation = mmap(NULL, reserved_length, PROT_NONE,
+                             MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (reservation == MAP_FAILED) {
+      return amdf_linux_error(errno);
+    }
+    buffer->mapping.base = reservation;
+    buffer->mapping.byte_length = reserved_length;
+    address = (void*)(((uintptr_t)reservation + alignment - 1) &
+                      ~(uintptr_t)(alignment - 1));
+    flags |= MAP_FIXED;
+  }
+  void* mapping = mmap(address, buffer->byte_length, PROT_READ | PROT_WRITE,
+                       flags, device->descriptor, (off_t)map_offset);
+  if (mapping == MAP_FAILED) {
     return amdf_linux_error(errno);
   }
-  if (buffer->host_pointer != NULL && buffer->mapping.base == NULL) {
-    // Registered SHARE buffers have no mmap contract. PASID mode reports no
-    // numeric address because the original caller VA is the SVA; forced-IOVA
-    // mode reports the independently assigned device address.
-    buffer->device_address = info.xdna_addr == AMDXDNA_INVALID_ADDR
-                                 ? (uintptr_t)buffer->host_pointer
-                                 : info.xdna_addr;
-    return AMDF_STATUS_OK;
-  } else if (buffer->type == AMDXDNA_BO_DEV) {
-    // The kernel reports a subrange of the one live heap mapping. Validate
-    // native output before turning it into a host pointer used for copying.
+  if (buffer->mapping.base == NULL) {
+    buffer->mapping.base = mapping;
+    buffer->mapping.byte_length = buffer->byte_length;
+  }
+  *out_pointer = mapping;
+  return AMDF_STATUS_OK;
+}
+
+amdf_status_t amdf_linux_xdna_buffer_attach(
+    const amdf_xdna_umd_device_t* device, size_t alignment,
+    amdf_linux_xdna_buffer_t* buffer) {
+  struct amdxdna_drm_get_bo_info info = {.handle = buffer->handle};
+  if (ioctl(device->descriptor, DRM_IOCTL_AMDXDNA_GET_BO_INFO, &info) != 0) {
+    return amdf_linux_error(errno);
+  }
+
+  // Only SHARE buffers use process addresses under SVA. DEV_HEAP and DEV
+  // always have a separate firmware aperture, even on an SVA connection.
+  const bool sva_share = device->uses_sva && buffer->type == AMDXDNA_BO_SHARE;
+  const bool registered = buffer->host_pointer != NULL;
+  void* host_pointer = buffer->host_pointer;
+  if (buffer->type == AMDXDNA_BO_DEV) {
+    const amdf_linux_xdna_buffer_t* heap = &device->heap;
     if (info.xdna_addr < heap->device_address ||
         buffer->byte_length > heap->byte_length ||
         info.xdna_addr - heap->device_address >
-            heap->byte_length - buffer->byte_length ||
-        info.vaddr != (uintptr_t)heap->host_pointer + info.xdna_addr -
-                          heap->device_address) {
+            heap->byte_length - buffer->byte_length) {
       return amdf_make_api_status(AMDF_STATUS_CODE_INTERNAL);
     }
-    buffer->host_pointer = (void*)(uintptr_t)info.vaddr;
-  } else {
-    // Retain a full native mapping independently of public host views. For
-    // SHARE/CMD backing the GEM mmap path acquires the complete page array;
-    // this mapping owns that reference until buffer teardown, without a
-    // submission-time BO list or a second host registration.
-    void* address = NULL;
-    int flags = MAP_SHARED;
-    if (alignment > page_size) {
-      const size_t reserved_length = buffer->byte_length + alignment;
-      void* reservation = mmap(NULL, reserved_length, PROT_NONE,
-                               MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-      if (reservation == MAP_FAILED) {
-        return amdf_linux_error(errno);
-      }
-      buffer->mapping.base = reservation;
-      buffer->mapping.byte_length = reserved_length;
-      address = (void*)(((uintptr_t)reservation + alignment - 1) &
-                        ~(uintptr_t)(alignment - 1));
-      // Replace only pages within our own live PROT_NONE reservation.
-      flags |= MAP_FIXED;
-    }
-    void* mapping = mmap(address, buffer->byte_length, PROT_READ | PROT_WRITE,
-                         flags, descriptor, (off_t)info.map_offset);
-    if (mapping == MAP_FAILED) {
-      return amdf_linux_error(errno);
-    }
-    if (buffer->mapping.base == NULL) {
-      buffer->mapping.base = mapping;
-      buffer->mapping.byte_length = buffer->byte_length;
+    const size_t offset = info.xdna_addr - heap->device_address;
+    host_pointer = (uint8_t*)heap->host_pointer + offset;
+  } else if (!registered) {
+    const amdf_status_t status = amdf_linux_xdna_buffer_map(
+        device, alignment, info.map_offset, buffer, &host_pointer);
+    if (!amdf_status_is_ok(status)) {
+      return status;
     }
     if (buffer->type == AMDXDNA_BO_CMD) {
-      // KMQ packets are parsed and completed by the kernel CPU. They need a
-      // shared host mapping, not a device address or a second SVA query.
-      buffer->host_pointer = mapping;
+      // Packet submission uses the GEM handle. The host shares the result
+      // mapping without needing a numeric device address.
+      buffer->host_pointer = host_pointer;
       return AMDF_STATUS_OK;
     }
-    // mmap establishes SVA; the pre-mmap query does not yet have its address.
-    if (ioctl(descriptor, DRM_IOCTL_AMDXDNA_GET_BO_INFO, &info) != 0) {
+    const uint64_t unmapped_address = info.xdna_addr;
+    if (ioctl(device->descriptor, DRM_IOCTL_AMDXDNA_GET_BO_INFO, &info) != 0) {
       return amdf_linux_error(errno);
     }
-    if (info.vaddr != (uintptr_t)mapping) {
+    // mmap establishes an SVA address. An explicit address is assigned when
+    // the GEM handle is opened and must remain stable across mmap.
+    if (unmapped_address !=
+        (sva_share ? AMDXDNA_INVALID_ADDR : info.xdna_addr)) {
       return amdf_make_api_status(AMDF_STATUS_CODE_INTERNAL);
     }
-    buffer->host_pointer = mapping;
   }
-  // PASID-backed SHARE buffers use the mapped user VA when the driver
-  // reports no separate device address. Heap and IOVA addresses stay explicit.
-  buffer->device_address = info.xdna_addr == AMDXDNA_INVALID_ADDR
-                               ? (uintptr_t)buffer->host_pointer
-                               : info.xdna_addr;
+
+  // The driver tracks the mmap VA under SVA. Explicit DMA and registered
+  // pages can omit it. Any reported VA must agree with our own host view.
+  const uint64_t host_address = (uintptr_t)host_pointer;
+  const bool requires_host_address = device->uses_sva && !registered;
+  if ((requires_host_address || info.vaddr != AMDXDNA_INVALID_ADDR) &&
+      info.vaddr != host_address) {
+    return amdf_make_api_status(AMDF_STATUS_CODE_INTERNAL);
+  }
+  uint64_t device_address = info.xdna_addr;
+  if (sva_share) {
+    if (device_address != AMDXDNA_INVALID_ADDR &&
+        device_address != host_address) {
+      return amdf_make_api_status(AMDF_STATUS_CODE_INTERNAL);
+    }
+    device_address = host_address;
+  }
+
+  // Registration can request byte alignment for an interior logical range.
+  // The native BO still covers complete pages. The controller consumes this
+  // raw address directly; shim DMA translation checks its own biased range.
+  const size_t native_alignment =
+      alignment < device->page_size ? device->page_size : alignment;
+  if (device_address == AMDXDNA_INVALID_ADDR ||
+      (device_address & (native_alignment - 1)) != 0) {
+    return amdf_make_api_status(AMDF_STATUS_CODE_INTERNAL);
+  }
+  const uint64_t maximum_address =
+      (UINT64_C(1) << device->profile->dma.address_bit_count) - 1;
+  if (device_address > maximum_address ||
+      buffer->byte_length - 1 > maximum_address - device_address) {
+    return amdf_make_api_status(AMDF_STATUS_CODE_OUT_OF_RANGE);
+  }
+  buffer->host_pointer = host_pointer;
+  buffer->device_address = device_address;
   return AMDF_STATUS_OK;
 }
 
