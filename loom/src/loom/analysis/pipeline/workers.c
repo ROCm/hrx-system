@@ -1696,14 +1696,13 @@ static bool loom_pipeline_worker_inputs_equal(const void* context,
     return false;
   }
   const loom_module_t* module = inputs->scope->storage_access.module;
-  const loom_value_fact_table_t* seeds = prior->facts->seeds.table;
   uint16_t count = 0;
   const loom_value_id_t* formals =
       loom_func_like_arg_ids(inputs->function, &count);
   for (uint16_t i = 0; i < count; ++i) {
     if (!loom_value_fact_table_facts_equal_for_type(
-            module, loom_module_value_type(module, formals[i]), seeds,
-            loom_value_fact_table_lookup(seeds, formals[i]), inputs->caller,
+            module, loom_module_value_type(module, formals[i]), prior->facts,
+            prior->facts->seeds.arguments[i], inputs->caller,
             loom_value_fact_table_lookup(inputs->caller,
                                          inputs->actuals.values[i]))) {
       return false;

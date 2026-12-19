@@ -28,9 +28,7 @@ iree_status_t loom_func_call_facts(loom_fact_context_t* context,
   const loom_value_id_t* results = loom_op_const_results(op);
   for (uint16_t i = 0; i < op->result_count; ++i) {
     const loom_value_id_t result = results[i];
-    if (result / 64 >= table->seeds.word_count ||
-        !(table->seeds.selected_bits[result / 64] &
-          (UINT64_C(1) << (result % 64)))) {
+    if (!loom_value_fact_table_has_seed(table, result)) {
       continue;
     }
     IREE_RETURN_IF_ERROR(loom_value_fact_table_clone_fact_for_type(

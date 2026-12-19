@@ -53,6 +53,30 @@ class FactTableTest : public ::testing::Test {
   iree_arena_allocator_t arena_;
 };
 
+TEST_F(FactTableTest, LateScopeSeedsSkipUnrelatedValues) {
+  constexpr loom_value_id_t kBase = 1u << 20;
+  const loom_value_id_t selected[] = {kBase + 1, kBase - 1, kBase};
+  loom_value_fact_table_t source, target;
+  IREE_ASSERT_OK(loom_value_fact_table_initialize(&source, &arena_, 0));
+  IREE_ASSERT_OK(loom_value_fact_table_initialize(&target, &arena_, 0));
+  IREE_ASSERT_OK(loom_value_fact_table_define(&source, kBase + 1,
+                                              loom_value_facts_exact_i64(17)));
+  IREE_ASSERT_OK(loom_value_fact_table_define(&source, kBase - 1,
+                                              loom_value_facts_unknown()));
+  const auto before = arena_.used_allocation_size;
+  IREE_ASSERT_OK(loom_value_fact_table_seed_values(
+      &target, {&source, selected, IREE_ARRAYSIZE(selected)}, nullptr));
+  // Even one bit per preceding module value would exceed this budget.
+  EXPECT_LT(arena_.used_allocation_size - before, kBase / 8);
+  EXPECT_FALSE(loom_value_fact_table_has_seed(&target, 1));
+  EXPECT_TRUE(loom_value_fact_table_has_seed(&target, kBase - 1));
+  EXPECT_FALSE(loom_value_fact_table_has_seed(&target, kBase));
+  EXPECT_TRUE(loom_value_fact_table_has_seed(&target, kBase + 1));
+  EXPECT_EQ(loom_value_fact_table_lookup(&target, kBase + 1).range_lo, 17);
+  loom_value_fact_table_clear_scope(&target);
+  EXPECT_FALSE(loom_value_fact_table_has_seed(&target, kBase + 1));
+}
+
 TEST_F(FactTableTest, ValueEqualityUsesSsaOrExactIntegers) {
   EXPECT_TRUE(loom_value_fact_table_values_equal(nullptr, 1, 1));
   EXPECT_FALSE(loom_value_fact_table_values_equal(nullptr, 1, 2));
@@ -905,11 +929,12 @@ TEST_F(FactTableTest, OversizedExtensionEntriesPersistAcrossScopes) {
   IREE_ASSERT_OK(loom_value_fact_table_initialize_with_arenas(
       &table, &arena_, &transient_arena, 0));
 
-  const uint8_t first_payload[] = {1, 2, 3, 4};
-  loom_value_facts_t facts = loom_value_facts_unknown();
-  IREE_ASSERT_OK(loom_value_facts_make_extension_payload(
-      &table.context, kTestRawPayloadTag, first_payload,
-      IREE_ARRAYSIZE(first_payload), &facts));
+  // Grow past the pool's block size regardless of initial capacity.
+  for (uint32_t i = 0; i < 128; ++i) {
+    loom_value_facts_t facts;
+    IREE_ASSERT_OK(loom_value_facts_make_uniform_element(
+        &table.context, loom_value_facts_exact_i64(i), &facts));
+  }
   const auto* entries = table.extensions.entries;
   const auto capacity = table.extensions.capacity;
   const auto persistent_bytes = arena_.used_allocation_size;
@@ -922,7 +947,7 @@ TEST_F(FactTableTest, OversizedExtensionEntriesPersistAcrossScopes) {
   EXPECT_EQ(table.extensions.count, 0u);
 
   const uint8_t second_payload[] = {5, 6, 7};
-  facts = loom_value_facts_unknown();
+  loom_value_facts_t facts = loom_value_facts_unknown();
   IREE_ASSERT_OK(loom_value_facts_make_extension_payload(
       &table.context, kTestRawPayloadTag, second_payload,
       IREE_ARRAYSIZE(second_payload), &facts));

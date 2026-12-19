@@ -1327,16 +1327,21 @@ TEST_P(FactEntryInputTest, IndexEntryDomainsDistinguishCompleteSeeds) {
   for (uint32_t native_width : {32u, 64u}) {
     for (uint32_t maximum_width : {native_width, 64u}) {
       for (uint32_t subgroup_size : {1u, 32u}) {
-        for (bool seeded : {false, true}) {
+        enum InputKind { kNative, kSelected, kArgument };
+        for (const auto kind : {kNative, kSelected, kArgument}) {
+          const bool seeded = kind != kNative;
           for (const auto input :
                {loom_value_facts_unknown(), loom_value_facts_make(-8, 64, 4)}) {
             SCOPED_TRACE(::testing::Message()
                          << native_width << '/' << maximum_width << ' '
-                         << subgroup_size << ' ' << seeded << ' '
+                         << subgroup_size << ' ' << kind << ' '
                          << input.range_lo << ':' << input.range_hi);
             loom_value_fact_table_clear_scope(&inputs);
             loom_value_fact_table_clear_scope(&table_);
-            if (seeded) {
+            if (kind == kArgument) {
+              IREE_ASSERT_OK(loom_value_fact_table_seed_arguments(
+                  &table_, &argument, &input, 1));
+            } else if (kind == kSelected) {
               IREE_ASSERT_OK(
                   loom_value_fact_table_define(&inputs, argument, input));
               IREE_ASSERT_OK(loom_value_fact_table_seed_values(

@@ -310,10 +310,15 @@ static iree_status_t loom_value_fact_table_seed_entry_inputs(
     const loom_value_id_t argument = loom_block_arg_id(block, i);
     loom_value_fact_table_undefine(table, argument);
     if (loom_value_fact_table_has_seed(table, argument)) {
-      status = loom_value_fact_table_clone_values(
-          table,
-          (loom_value_fact_table_view_t){table->seeds.table, &argument, 1},
-          module);
+      if (table->seeds.arguments) {
+        status = loom_value_fact_table_define(table, argument,
+                                              table->seeds.arguments[i]);
+      } else {
+        status = loom_value_fact_table_clone_values(
+            table,
+            (loom_value_fact_table_view_t){table->seeds.table, &argument, 1},
+            module);
+      }
     }
     if (iree_status_is_ok(status) && i < projected_count) {
       const loom_value_facts_t facts =

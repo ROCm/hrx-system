@@ -412,9 +412,7 @@ void loom_value_fact_table_clear_scope(loom_value_fact_table_t* table) {
   ++table->observation.generation;
   table->observation.pending = false;
 #endif
-  table->seeds.table = NULL;
-  table->seeds.selected_bits = NULL;
-  table->seeds.word_count = 0;
+  memset(&table->seeds, 0, sizeof(table->seeds));
   table->replaying = false;
   table->has_conditioned_results = false;
   table->has_boolean_branch_regions = false;
@@ -1462,15 +1460,18 @@ iree_status_t loom_value_fact_table_clone_values(
   return iree_ok_status();
 }
 
-iree_status_t loom_value_fact_table_seed_values(
-    loom_value_fact_table_t* target, loom_value_fact_table_view_t source,
-    const loom_module_t* module) {
-  IREE_RETURN_IF_ERROR(
-      loom_value_fact_table_clone_values(target, source, module));
-  iree_host_size_t word_count = 0;
-  for (iree_host_size_t i = 0; i < source.value_count; ++i) {
-    word_count = iree_max(word_count, source.value_ids[i] / 64 + 1);
+static iree_status_t loom_value_fact_table_select_seeds(
+    loom_value_fact_table_t* target, const loom_value_id_t* value_ids,
+    iree_host_size_t count, const loom_value_fact_table_t* source,
+    const loom_value_facts_t* arguments) {
+  uint32_t first_word = count ? value_ids[0] / 64 : 0;
+  uint32_t end_word = 0;
+  for (iree_host_size_t i = 0; i < count; ++i) {
+    const uint32_t word = value_ids[i] / 64;
+    first_word = iree_min(first_word, word);
+    end_word = iree_max(end_word, word + 1);
   }
+  const uint32_t word_count = end_word - first_word;
   uint64_t* selected_bits = NULL;
   IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
       target->transient_arena, word_count, sizeof(*selected_bits),
@@ -1478,16 +1479,38 @@ iree_status_t loom_value_fact_table_seed_values(
   if (word_count != 0) {
     memset(selected_bits, 0, word_count * sizeof(*selected_bits));
   }
-  for (iree_host_size_t i = 0; i < source.value_count; ++i) {
-    const loom_value_id_t value = source.value_ids[i];
-    if (loom_value_fact_table_has_entry(source.table, value)) {
-      selected_bits[value / 64] |= UINT64_C(1) << (value % 64);
+  for (iree_host_size_t i = 0; i < count; ++i) {
+    const loom_value_id_t value = value_ids[i];
+    if (arguments || loom_value_fact_table_has_entry(source, value)) {
+      selected_bits[value / 64 - first_word] |= UINT64_C(1) << (value % 64);
     }
   }
-  target->seeds.table = source.table;
+  target->seeds.table = source;
+  target->seeds.arguments = arguments;
   target->seeds.selected_bits = selected_bits;
+  target->seeds.first_word = first_word;
   target->seeds.word_count = word_count;
   return iree_ok_status();
+}
+
+iree_status_t loom_value_fact_table_seed_values(
+    loom_value_fact_table_t* target, loom_value_fact_table_view_t source,
+    const loom_module_t* module) {
+  IREE_RETURN_IF_ERROR(
+      loom_value_fact_table_clone_values(target, source, module));
+  return loom_value_fact_table_select_seeds(
+      target, source.value_ids, source.value_count, source.table, NULL);
+}
+
+iree_status_t loom_value_fact_table_seed_arguments(
+    loom_value_fact_table_t* table, const loom_value_id_t* formals,
+    const loom_value_facts_t* arguments, uint16_t count) {
+  for (uint16_t i = 0; i < count; ++i) {
+    IREE_RETURN_IF_ERROR(
+        loom_value_fact_table_define(table, formals[i], arguments[i]));
+  }
+  return loom_value_fact_table_select_seeds(table, formals, count, NULL,
+                                            arguments);
 }
 
 static iree_status_t loom_value_fact_table_forward_identity(

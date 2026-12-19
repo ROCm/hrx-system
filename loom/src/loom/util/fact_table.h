@@ -278,12 +278,16 @@ struct loom_value_fact_table_t {
   // entry arguments and opaque results consult these on every solve instead
   // of retaining constraints accumulated in their derived rows.
   struct {
-    // Borrowed source whose selected facts outlive this populated scope.
+    // Source for same-ID imports, including their identities and origins.
     const loom_value_fact_table_t* table;
-    // Transient bitmap selecting source entries by module-local value ID.
+    // Alternatively, this scope's typed inputs in entry argument order.
+    const loom_value_facts_t* arguments;
+    // Transient membership bitmap spanning only the selected ID range.
     uint64_t* selected_bits;
+    // Module-local word containing the lowest selected ID.
+    uint32_t first_word;
     // Number of allocated words in selected_bits.
-    iree_host_size_t word_count;
+    uint32_t word_count;
   } seeds;
 
   // The current numeric solve is replaying a completed traversal without IR
@@ -1022,14 +1026,22 @@ iree_status_t loom_value_fact_table_seed_values(
     loom_value_fact_table_t* target, loom_value_fact_table_view_t source,
     const loom_module_t* module);
 
+// Seeds an immutable callee entry with already imported argument facts.
+// |arguments| shares |table|'s extension IDs and remains valid in formal
+// argument order until the scope is cleared. SSA identities and predicates
+// in the caller's namespace do not cross this boundary.
+iree_status_t loom_value_fact_table_seed_arguments(
+    loom_value_fact_table_t* table, const loom_value_id_t* formals,
+    const loom_value_facts_t* arguments, uint16_t count);
+
 // Returns whether an enclosing analysis supplies the value's complete input
 // facts. A supplied full domain is distinct from an unseeded input whose native
 // domain still has to be established by the local entry owner.
 static inline bool loom_value_fact_table_has_seed(
     const loom_value_fact_table_t* table, loom_value_id_t value) {
-  return value / 64 < table->seeds.word_count &&
-         (table->seeds.selected_bits[value / 64] &
-          (UINT64_C(1) << (value % 64))) != 0;
+  const uint32_t word = value / 64 - table->seeds.first_word;
+  return word < table->seeds.word_count && (table->seeds.selected_bits[word] &
+                                            (UINT64_C(1) << (value % 64))) != 0;
 }
 
 // Propagates SSA identities and retained materialization and contextual origins
@@ -1129,7 +1141,7 @@ iree_status_t loom_value_fact_table_define_results(
 // producer-established domains. Offset and fixed-width parameters retain their
 // source domains. Independent entry arguments are rebuilt from immutable
 // imported inputs, declaration projections, and current IR contracts on each
-// solve. External argument facts must be supplied with seed_values; define and
+// solve. Use seed_values or seed_arguments for external inputs. define and
 // clone_values publish derived facts that inference may replace.
 iree_status_t loom_value_fact_table_compute_region(
     loom_value_fact_table_t* table, const loom_module_t* module,
