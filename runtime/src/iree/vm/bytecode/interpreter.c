@@ -19,6 +19,7 @@
 #include "iree/vm/bytecode/interpreter_span.h"
 #include "iree/vm/bytecode/interpreter_tables.inl"
 #include "iree/vm/bytecode/process.h"
+#include "iree/vm/error.h"
 
 // Clang and GCC labels-as-values remove the shared loop branch and give each
 // instruction site its own predictable successor. Relative label offsets keep
@@ -565,14 +566,14 @@ iree_vm_bytecode_dispatch_control_assert: {
     IREE_VM_BYTECODE_DISPATCH_NEXT(iree_vm_bytecode_control_assert_t);
   }
   return iree_vm_bytecode_make_program_status(
-      IREE_STATUS_FAILED_PRECONDITION, image->buffer_type,
+      IREE_STATUS_FAILED_PRECONDITION, image->types.buffer,
       refs[record->message_r8_nullable]);
 }
 iree_vm_bytecode_dispatch_control_fail: {
   const iree_vm_bytecode_control_fail_t* record =
       (const iree_vm_bytecode_control_fail_t*)record_data;
   return iree_vm_bytecode_make_program_status(
-      (iree_status_code_t)record->status_u8, image->buffer_type,
+      (iree_status_code_t)record->status_u8, image->types.buffer,
       refs[record->message_r8_nullable]);
 }
 
@@ -1078,7 +1079,7 @@ iree_vm_bytecode_dispatch_stack_copy_from_buffer: {
       (const iree_vm_bytecode_stack_copy_from_buffer_t*)record_data;
   iree_vm_buffer_t* source_buffer = NULL;
   IREE_RETURN_IF_ERROR(iree_vm_bytecode_buffer_check_deref(
-      refs[record->buffer_r8], image->buffer_type, &source_buffer));
+      refs[record->buffer_r8], image->types.buffer, &source_buffer));
   iree_byte_span_t source = iree_byte_span_empty();
   IREE_RETURN_IF_ERROR(iree_vm_bytecode_buffer_map_range(
       source_buffer, IREE_VM_BUFFER_ACCESS_FLAG_READ,
@@ -1093,7 +1094,7 @@ iree_vm_bytecode_dispatch_stack_copy_to_buffer: {
       (const iree_vm_bytecode_stack_copy_to_buffer_t*)record_data;
   iree_vm_buffer_t* target_buffer = NULL;
   IREE_RETURN_IF_ERROR(iree_vm_bytecode_buffer_check_deref(
-      refs[record->buffer_r8], image->buffer_type, &target_buffer));
+      refs[record->buffer_r8], image->types.buffer, &target_buffer));
   iree_byte_span_t target = iree_byte_span_empty();
   IREE_RETURN_IF_ERROR(iree_vm_bytecode_buffer_map_range(
       target_buffer, IREE_VM_BUFFER_ACCESS_FLAG_WRITE,
@@ -1217,6 +1218,80 @@ iree_vm_bytecode_dispatch_func_abi_result_store: {
   call->function_results.overflow[record->slot_u16] =
       functions[record->source_f8];
   IREE_VM_BYTECODE_DISPATCH_NEXT(iree_vm_bytecode_func_abi_result_store_t);
+}
+
+iree_vm_bytecode_dispatch_error_constant: {
+  const iree_vm_bytecode_error_constant_t* record =
+      (const iree_vm_bytecode_error_constant_t*)record_data;
+  // File and message are module-owned. The status captures their bytes once
+  // on construction and can outlive the module without pinning the image.
+  const iree_vm_buffer_t* file = &image->rodata_roots[record->file_u16];
+  const iree_vm_buffer_t* message = &image->rodata_roots[record->message_u16];
+  iree_status_t status = iree_status_allocate_copy(
+      (iree_status_code_t)record->status_u8,
+      iree_make_string_view((const char*)iree_vm_buffer_const_data(file),
+                            iree_vm_buffer_length(file)),
+      record->line_u32,
+      iree_make_string_view((const char*)iree_vm_buffer_const_data(message),
+                            iree_vm_buffer_length(message)));
+  iree_vm_error_t* error = NULL;
+  IREE_RETURN_IF_ERROR(iree_vm_error_from_status_move(
+      status, iree_vm_invocation_host_allocator(invocation), &error));
+  iree_vm_bytecode_ref_replace(
+      &refs[record->destination_r8],
+      iree_vm_error_ref_from_ptr_move(&image->types, &error));
+  IREE_VM_BYTECODE_DISPATCH_NEXT(iree_vm_bytecode_error_constant_t);
+}
+iree_vm_bytecode_dispatch_error_code: {
+  const iree_vm_bytecode_error_code_t* record =
+      (const iree_vm_bytecode_error_code_t*)record_data;
+  const iree_vm_ref_t source = refs[record->source_r8];
+  if (IREE_UNLIKELY(
+          !iree_vm_bytecode_ref_matches_type(source, image->types.error))) {
+    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                            "error.code requires vm.error");
+  }
+  values[record->destination_v8] =
+      iree_vm_error_code((const iree_vm_error_t*)source.object);
+  IREE_VM_BYTECODE_DISPATCH_NEXT(iree_vm_bytecode_error_code_t);
+}
+iree_vm_bytecode_dispatch_error_join: {
+  const iree_vm_bytecode_error_join_t* record =
+      (const iree_vm_bytecode_error_join_t*)record_data;
+  iree_vm_error_t* first = NULL;
+  iree_vm_error_t* second = NULL;
+  IREE_RETURN_IF_ERROR(iree_vm_error_ptr_from_ref_borrowed(
+      &image->types, refs[record->first_r8], &first));
+  IREE_RETURN_IF_ERROR(iree_vm_error_ptr_from_ref_borrowed(
+      &image->types, refs[record->second_r8], &second));
+  iree_vm_error_t* error = NULL;
+  IREE_RETURN_IF_ERROR(iree_vm_error_join(
+      first, second, iree_vm_invocation_host_allocator(invocation), &error));
+  iree_vm_bytecode_ref_replace(
+      &refs[record->destination_r8],
+      iree_vm_error_ref_from_ptr_move(&image->types, &error));
+  IREE_VM_BYTECODE_DISPATCH_NEXT(iree_vm_bytecode_error_join_t);
+}
+iree_vm_bytecode_dispatch_error_require: {
+  const iree_vm_bytecode_error_require_t* record =
+      (const iree_vm_bytecode_error_require_t*)record_data;
+  const iree_vm_ref_t source = refs[record->source_r8];
+  if (IREE_UNLIKELY(
+          !iree_vm_bytecode_ref_matches_type(source, image->types.error))) {
+    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                            "error.require requires vm.error");
+  }
+  if (IREE_UNLIKELY(!source.object)) {
+    return iree_make_status(IREE_STATUS_FAILED_PRECONDITION,
+                            "cannot throw an empty error");
+  }
+  if (record->source_r8 != record->destination_r8 ||
+      (source.type_and_state & IREE_VM_REF_STATE_MASK) ==
+          IREE_VM_REF_STATE_BORROWED) {
+    iree_vm_bytecode_ref_replace(&refs[record->destination_r8],
+                                 iree_vm_ref_retain(source));
+  }
+  IREE_VM_BYTECODE_DISPATCH_NEXT(iree_vm_bytecode_error_require_t);
 }
 
 iree_vm_bytecode_dispatch_ref_null: {
@@ -1452,8 +1527,8 @@ iree_vm_bytecode_dispatch_span_from_buffer: {
       (const iree_vm_bytecode_span_from_buffer_t*)record_data;
   iree_vm_buffer_t* buffer = NULL;
   const iree_vm_ref_t source = refs[record->buffer_r8];
-  IREE_RETURN_IF_ERROR(
-      iree_vm_bytecode_buffer_check_deref(source, image->buffer_type, &buffer));
+  IREE_RETURN_IF_ERROR(iree_vm_bytecode_buffer_check_deref(
+      source, image->types.buffer, &buffer));
   if (state->span_buffer_count == state->span_buffer_capacity) {
     return iree_make_status(
         IREE_STATUS_RESOURCE_EXHAUSTED,
@@ -1549,7 +1624,7 @@ iree_vm_bytecode_dispatch_buffer_allocate: {
       iree_vm_invocation_host_allocator(invocation), &buffer));
   iree_vm_bytecode_ref_replace(
       &refs[record->destination_r8],
-      (iree_vm_ref_t){buffer, (uintptr_t)image->buffer_type});
+      (iree_vm_ref_t){buffer, (uintptr_t)image->types.buffer});
   IREE_VM_BYTECODE_DISPATCH_NEXT(iree_vm_bytecode_buffer_allocate_t);
 }
 iree_vm_bytecode_dispatch_buffer_length: {
@@ -1561,7 +1636,7 @@ iree_vm_bytecode_dispatch_buffer_length: {
   } else {
     iree_vm_buffer_t* buffer = NULL;
     IREE_RETURN_IF_ERROR(iree_vm_bytecode_buffer_check_deref(
-        buffer_ref, image->buffer_type, &buffer));
+        buffer_ref, image->types.buffer, &buffer));
     values[record->destination_v8] = iree_vm_buffer_length(buffer);
   }
   IREE_VM_BYTECODE_DISPATCH_NEXT(iree_vm_bytecode_buffer_length_t);
@@ -1571,7 +1646,7 @@ iree_vm_bytecode_dispatch_buffer_subspan: {
       (const iree_vm_bytecode_buffer_subspan_t*)record_data;
   iree_vm_buffer_t* source = NULL;
   IREE_RETURN_IF_ERROR(iree_vm_bytecode_buffer_check_deref(
-      refs[record->buffer_r8], image->buffer_type, &source));
+      refs[record->buffer_r8], image->types.buffer, &source));
   const uint64_t offset = values[record->offset_v8];
   const uint64_t length = values[record->length_v8];
   if (offset > IREE_HOST_SIZE_MAX || length > IREE_HOST_SIZE_MAX) {
@@ -1590,7 +1665,7 @@ iree_vm_bytecode_dispatch_buffer_subspan: {
       iree_vm_invocation_host_allocator(invocation), &result));
   iree_vm_bytecode_ref_replace(
       &refs[record->destination_r8],
-      (iree_vm_ref_t){result, (uintptr_t)image->buffer_type});
+      (iree_vm_ref_t){result, (uintptr_t)image->types.buffer});
   IREE_VM_BYTECODE_DISPATCH_NEXT(iree_vm_bytecode_buffer_subspan_t);
 }
 iree_vm_bytecode_dispatch_buffer_load: {
@@ -1598,7 +1673,7 @@ iree_vm_bytecode_dispatch_buffer_load: {
       (const iree_vm_bytecode_buffer_load_t*)record_data;
   iree_vm_buffer_t* buffer = NULL;
   IREE_RETURN_IF_ERROR(iree_vm_bytecode_buffer_check_deref(
-      refs[record->buffer_r8], image->buffer_type, &buffer));
+      refs[record->buffer_r8], image->types.buffer, &buffer));
   iree_byte_span_t source = iree_byte_span_empty();
   IREE_RETURN_IF_ERROR(iree_vm_bytecode_buffer_map_lanes(
       buffer, IREE_VM_BUFFER_ACCESS_FLAG_READ, values[record->base_v8],
@@ -1613,7 +1688,7 @@ iree_vm_bytecode_dispatch_buffer_store: {
       (const iree_vm_bytecode_buffer_store_t*)record_data;
   iree_vm_buffer_t* buffer = NULL;
   IREE_RETURN_IF_ERROR(iree_vm_bytecode_buffer_check_deref(
-      refs[record->buffer_r8], image->buffer_type, &buffer));
+      refs[record->buffer_r8], image->types.buffer, &buffer));
   iree_byte_span_t target = iree_byte_span_empty();
   IREE_RETURN_IF_ERROR(iree_vm_bytecode_buffer_map_lanes(
       buffer, IREE_VM_BUFFER_ACCESS_FLAG_WRITE, values[record->base_v8],
@@ -1636,7 +1711,7 @@ iree_vm_bytecode_dispatch_buffer_atomic_reduce: {
       record->selector1_u8 & 0x07u;
   iree_vm_buffer_t* buffer = NULL;
   IREE_RETURN_IF_ERROR(iree_vm_bytecode_buffer_check_deref(
-      refs[record->buffer_r8], image->buffer_type, &buffer));
+      refs[record->buffer_r8], image->types.buffer, &buffer));
   uint8_t* address = NULL;
   IREE_RETURN_IF_ERROR(iree_vm_bytecode_buffer_map_atomic(
       buffer, offset, (iree_host_size_t)4u << carrier, &address));
@@ -1657,7 +1732,7 @@ iree_vm_bytecode_dispatch_buffer_atomic_rmw: {
       record->selector1_u8 & 0x07u;
   iree_vm_buffer_t* buffer = NULL;
   IREE_RETURN_IF_ERROR(iree_vm_bytecode_buffer_check_deref(
-      refs[record->buffer_r8], image->buffer_type, &buffer));
+      refs[record->buffer_r8], image->types.buffer, &buffer));
   uint8_t* address = NULL;
   IREE_RETURN_IF_ERROR(iree_vm_bytecode_buffer_map_atomic(
       buffer, offset, (iree_host_size_t)4u << carrier, &address));
@@ -1679,7 +1754,7 @@ iree_vm_bytecode_dispatch_buffer_atomic_cmpxchg: {
       (record->selector0_u8 >> 3) & 0x07u;
   iree_vm_buffer_t* buffer = NULL;
   IREE_RETURN_IF_ERROR(iree_vm_bytecode_buffer_check_deref(
-      refs[record->buffer_r8], image->buffer_type, &buffer));
+      refs[record->buffer_r8], image->types.buffer, &buffer));
   uint8_t* address = NULL;
   IREE_RETURN_IF_ERROR(iree_vm_bytecode_buffer_map_atomic(
       buffer, offset, (iree_host_size_t)4u << carrier, &address));
@@ -1696,7 +1771,7 @@ iree_vm_bytecode_dispatch_buffer_fill: {
   const uint64_t pattern = values[record->pattern_v8];
   iree_vm_buffer_t* buffer = NULL;
   IREE_RETURN_IF_ERROR(iree_vm_bytecode_buffer_check_deref(
-      refs[record->buffer_r8], image->buffer_type, &buffer));
+      refs[record->buffer_r8], image->types.buffer, &buffer));
   iree_byte_span_t target = iree_byte_span_empty();
   IREE_RETURN_IF_ERROR(iree_vm_bytecode_buffer_map_range(
       buffer, IREE_VM_BUFFER_ACCESS_FLAG_WRITE, offset, length, &target));
@@ -1714,10 +1789,10 @@ iree_vm_bytecode_dispatch_buffer_copy: {
   const uint64_t length = values[record->length_v8];
   iree_vm_buffer_t* target_buffer = NULL;
   IREE_RETURN_IF_ERROR(iree_vm_bytecode_buffer_check_deref(
-      refs[record->target_r8], image->buffer_type, &target_buffer));
+      refs[record->target_r8], image->types.buffer, &target_buffer));
   iree_vm_buffer_t* source_buffer = NULL;
   IREE_RETURN_IF_ERROR(iree_vm_bytecode_buffer_check_deref(
-      refs[record->source_r8], image->buffer_type, &source_buffer));
+      refs[record->source_r8], image->types.buffer, &source_buffer));
   iree_byte_span_t target = iree_byte_span_empty();
   IREE_RETURN_IF_ERROR(iree_vm_bytecode_buffer_map_range(
       target_buffer, IREE_VM_BUFFER_ACCESS_FLAG_WRITE, target_offset, length,
@@ -1739,10 +1814,10 @@ iree_vm_bytecode_dispatch_buffer_compare: {
   const uint64_t length = values[record->length_v8];
   iree_vm_buffer_t* left_buffer = NULL;
   IREE_RETURN_IF_ERROR(iree_vm_bytecode_buffer_check_deref(
-      refs[record->left_r8], image->buffer_type, &left_buffer));
+      refs[record->left_r8], image->types.buffer, &left_buffer));
   iree_vm_buffer_t* right_buffer = NULL;
   IREE_RETURN_IF_ERROR(iree_vm_bytecode_buffer_check_deref(
-      refs[record->right_r8], image->buffer_type, &right_buffer));
+      refs[record->right_r8], image->types.buffer, &right_buffer));
   iree_byte_span_t left = iree_byte_span_empty();
   IREE_RETURN_IF_ERROR(iree_vm_bytecode_buffer_map_range(
       left_buffer, IREE_VM_BUFFER_ACCESS_FLAG_READ, left_offset, length,
@@ -1765,7 +1840,7 @@ iree_vm_bytecode_dispatch_buffer_copy_rodata: {
   const uint64_t length = values[record->length_v8];
   iree_vm_buffer_t* target_buffer = NULL;
   IREE_RETURN_IF_ERROR(iree_vm_bytecode_buffer_check_deref(
-      refs[record->target_r8], image->buffer_type, &target_buffer));
+      refs[record->target_r8], image->types.buffer, &target_buffer));
   iree_byte_span_t target = iree_byte_span_empty();
   IREE_RETURN_IF_ERROR(iree_vm_bytecode_buffer_map_range(
       target_buffer, IREE_VM_BUFFER_ACCESS_FLAG_WRITE, target_offset, length,
@@ -1786,10 +1861,10 @@ iree_vm_bytecode_dispatch_buffer_compare_address: {
   const uint64_t right_offset = values[record->right_offset_v8];
   void* left = NULL;
   IREE_RETURN_IF_ERROR(iree_vm_ptr_from_ref_borrowed(
-      refs[record->left_r8], image->buffer_type, &left));
+      refs[record->left_r8], image->types.buffer, &left));
   void* right = NULL;
   IREE_RETURN_IF_ERROR(iree_vm_ptr_from_ref_borrowed(
-      refs[record->right_r8], image->buffer_type, &right));
+      refs[record->right_r8], image->types.buffer, &right));
   bool equal = false;
   IREE_RETURN_IF_ERROR(iree_vm_bytecode_buffer_compare_address(
       (const iree_vm_buffer_t*)left, left_offset,
@@ -1805,7 +1880,7 @@ iree_vm_bytecode_dispatch_buffer_rodata_load: {
   iree_vm_bytecode_ref_replace(
       &refs[record->destination_r8],
       iree_vm_ref_from_ptr_borrowed(&image->rodata_roots[record->rodata_u16],
-                                    image->buffer_type));
+                                    image->types.buffer));
   IREE_VM_BYTECODE_DISPATCH_NEXT(iree_vm_bytecode_buffer_rodata_load_t);
 }
 

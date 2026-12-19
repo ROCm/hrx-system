@@ -87,7 +87,7 @@ CONTROL_CALL_TARGET_SELECTOR = _selector(
 
 CONTROL_STATUS_SELECTOR = _selector(
     "control.status",
-    "Selects one non-OK architectural status for control.fail.",
+    "Selects one non-OK architectural status code.",
     tuple(
         (name, value, f"Produces the canonical {name} status code.")
         for name, value in (

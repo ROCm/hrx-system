@@ -27,6 +27,7 @@ from iree.vm.bytecode.spec.isa.core.conversion import (
     CONVERSION_INSTRUCTIONS,
     CONVERSION_SELECTORS,
 )
+from iree.vm.bytecode.spec.isa.core.error import ERROR_FAMILY, ERROR_INSTRUCTIONS
 from iree.vm.bytecode.spec.isa.core.float import (
     FLOAT_FAMILY,
     FLOAT_INSTRUCTIONS,
@@ -65,6 +66,7 @@ FAMILIES = (
     REF_FAMILY,
     BUFFER_FAMILY,
     SPAN_FAMILY,
+    ERROR_FAMILY,
 )
 SELECTORS = (
     CONTROL_CALL_TARGET_SELECTOR,
@@ -89,4 +91,5 @@ INSTRUCTIONS = (
     *REF_INSTRUCTIONS,
     *BUFFER_INSTRUCTIONS,
     *SPAN_INSTRUCTIONS,
+    *ERROR_INSTRUCTIONS,
 )

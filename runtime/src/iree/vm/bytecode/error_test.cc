@@ -26,9 +26,11 @@ iree_string_view_t Assembly() {
                                file->size);
 }
 
-TEST(VMErrorSignatureTest, RejectsInvalidRoleBeforeModuleCreation) {
+TEST(VMErrorSignatureTest, RejectsInvalidErrorsBeforeModuleCreation) {
   const auto assembly = Assembly();
   for (const auto& replacement : {
+           std::pair{"error.constant aborted", "error.constant ok"},
+           std::pair{"@rodata1 {line", "@rodata2 {line"},
            std::pair{"(ref(@ref_type0)) ->", "(raised(@ref_type0)) ->"},
            std::pair{"(ref(@ref_type0)) ->", "(span<raised(@ref_type0)>) ->"},
            std::pair{"raised(@ref_type0), ref", "raised(@ref_type0), raised"},
@@ -84,12 +86,16 @@ class VMErrorResultTest : public ::testing::Test {
 
   void TearDown() override {
     iree_vm_error_release(cause_);
-    iree_vm_process_release(process_);
-    iree_vm_invocation_free(invocation_);
-    iree_vm_program_release(program_);
-    iree_vm_module_release(module_);
-    iree_vm_bytecode_module_fixture_deinitialize(&fixture_);
+    ReleaseProgram();
     iree_vm_environment_free(environment_);
+  }
+
+  void ReleaseProgram() {
+    iree_vm_process_release(std::exchange(process_, nullptr));
+    iree_vm_invocation_free(std::exchange(invocation_, nullptr));
+    iree_vm_program_release(std::exchange(program_, nullptr));
+    iree_vm_module_release(std::exchange(module_, nullptr));
+    iree_vm_bytecode_module_fixture_deinitialize(&fixture_);
   }
 
   iree_vm_function_t Lookup(iree_string_view_t name) {
@@ -203,6 +209,71 @@ TEST_F(VMErrorResultTest, IndirectCallRequiresAnExactResultRole) {
     }
     iree_vm_error_release(raised);
   }
+}
+
+TEST_F(VMErrorResultTest, JoinsOriginalCauseAndLiteralAcrossImageTeardown) {
+  iree_vm_error_t* reports[2] = {};
+  for (int i = 0; i < 2; ++i) {
+    iree_vm_variant_t argument =
+        iree_vm_error_variant_from_ptr_borrowed(&types_, i ? cause_ : nullptr);
+    iree_vm_variant_t results[3] = {};
+    iree_vm_error_t* raised = nullptr;
+    IREE_ASSERT_OK(
+        iree_vm_invoke(invocation_, Lookup(IREE_SV("report")), {&argument, 1},
+                       iree_vm_variant_span_from_array(results), &raised));
+    EXPECT_EQ(raised, nullptr);
+    int32_t code = 0;
+    IREE_ASSERT_OK(iree_vm_i32_from_variant(results[0], &code));
+    EXPECT_EQ(code, i ? IREE_STATUS_INVALID_ARGUMENT : IREE_STATUS_OK);
+    IREE_ASSERT_OK(iree_vm_i32_from_variant(results[2], &code));
+    EXPECT_EQ(code, i ? IREE_STATUS_INVALID_ARGUMENT : IREE_STATUS_ABORTED);
+    IREE_ASSERT_OK(
+        iree_vm_error_ptr_from_variant_move(&types_, &results[1], &reports[i]));
+    iree_vm_variant_span_reset(iree_vm_variant_span_from_array(results));
+  }
+  ReleaseProgram();
+  ASSERT_EQ(iree_vm_error_diagnostic_count(reports[0]), 1u);
+  ASSERT_EQ(iree_vm_error_diagnostic_count(reports[1]), 2u);
+  EXPECT_EQ(iree_vm_error_diagnostic_at(reports[1], 0),
+            iree_vm_error_diagnostic_at(cause_, 0));
+  for (int i = 0; i < 2; ++i) {
+    const iree_status_t* literal = iree_vm_error_diagnostic_at(reports[i], i);
+    EXPECT_EQ(iree_status_code(*literal), IREE_STATUS_ABORTED);
+#if IREE_STATUS_FEATURES & IREE_STATUS_FEATURE_ANNOTATIONS
+    EXPECT_TRUE(iree_string_view_equal(iree_status_message(*literal),
+                                       IREE_SV("cleanup")));
+#endif
+#if IREE_STATUS_FEATURES & IREE_STATUS_FEATURE_SOURCE_LOCATION
+    const auto origin = iree_status_source_location(*literal);
+    EXPECT_STREQ(origin.file, "work.loom");
+    EXPECT_EQ(origin.line, 42u);
+#endif
+    iree_vm_error_release(reports[i]);
+  }
+}
+
+TEST_F(VMErrorResultTest, CheckedThrowPreservesIdentityAndRejectsEmpty) {
+  iree_vm_error_t* raised = nullptr;
+  iree_vm_variant_t argument = iree_vm_variant_null();
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_FAILED_PRECONDITION,
+                        iree_vm_invoke(invocation_, Lookup(IREE_SV("require")),
+                                       {&argument, 1}, {}, &raised));
+  EXPECT_EQ(raised, nullptr);
+  argument = iree_vm_error_variant_from_ptr_borrowed(&types_, cause_);
+  IREE_ASSERT_OK(iree_vm_invoke(invocation_, Lookup(IREE_SV("require")),
+                                {&argument, 1}, {}, &raised));
+  EXPECT_EQ(raised, cause_);
+  iree_vm_error_release(raised);
+}
+
+TEST_F(VMErrorResultTest, WrongDynamicDescriptorFailsTerminally) {
+  iree_vm_variant_t argument = iree_vm_variant_null();
+  iree_vm_error_t* raised = nullptr;
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_INVALID_ARGUMENT,
+      iree_vm_invoke(invocation_, Lookup(IREE_SV("wrong_type")), {&argument, 1},
+                     {}, &raised));
+  EXPECT_EQ(raised, nullptr);
 }
 
 }  // namespace

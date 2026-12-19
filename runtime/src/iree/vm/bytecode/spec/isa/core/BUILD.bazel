@@ -20,6 +20,7 @@ iree_py_library(
         "constant.py",
         "control.py",
         "conversion.py",
+        "error.py",
         "float.py",
         "function.py",
         "globals.py",
