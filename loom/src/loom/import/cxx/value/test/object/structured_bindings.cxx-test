@@ -114,10 +114,10 @@ func.def public @record_array_value_binding(%first: i32, %second: i32) -> (i32) 
 }
 
 func.def public @nested_array_value_binding(%value: i32) -> (i32) {
-  %422 = scalar.addi %value, %value : i32
-  %424 = scalar.addi %422, %value : i32
+  %420 = scalar.addi %value, %value : i32
+  %422 = scalar.addi %420, %value : i32
   %426 = scalar.constant 15 : i32
-  %427 = scalar.addi %424, %426 : i32
+  %427 = scalar.addi %422, %426 : i32
   func.return %427 : i32
 }
 

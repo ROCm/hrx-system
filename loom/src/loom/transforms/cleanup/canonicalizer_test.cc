@@ -394,7 +394,8 @@ class CanonicalizerValueBatchTest : public CanonicalizerTest,
   // A competing rule must see every root. Otherwise the value builder
   // should bound reevaluation of the dependent operations.
   template <loom_op_kind_t kObservedKind>
-  void Rewrite(loom_op_kind_t root_kind);
+  void Rewrite(loom_op_kind_t root_kind,
+               uint32_t max_evaluations = 4 * kStages);
 };
 
 TEST_P(CanonicalizerValueBatchTest, DependentSubstitutions) {
@@ -427,6 +428,77 @@ TEST_P(CanonicalizerValueBatchTest, DependentSubstitutions) {
   previous = input;
   for (loom_op_t* product : products) {
     EXPECT_EQ(loom_scalar_muli_lhs(product), previous);
+    previous = loom_scalar_muli_result(product);
+  }
+  EXPECT_EQ(loom_test_use_values(use).values[0], previous);
+}
+
+TEST_P(CanonicalizerValueBatchTest, MixedFoldsAndForwardedOperands) {
+  const loom_type_t i32 = loom_type_scalar(LOOM_SCALAR_TYPE_I32);
+  const loom_type_t f32 = loom_type_scalar(LOOM_SCALAR_TYPE_F32);
+  loom_value_id_t input = LOOM_VALUE_ID_INVALID;
+  IREE_ASSERT_OK(loom_builder_define_block_arg(
+      &builder_, loom_region_entry_block(body_), i32, &input));
+  loom_op_t* zero_op = nullptr;
+  loom_op_t* one_op = nullptr;
+  IREE_ASSERT_OK(loom_test_constant_build(&builder_, loom_attr_i64(0), i32,
+                                          LOOM_LOCATION_UNKNOWN, &zero_op));
+  IREE_ASSERT_OK(loom_test_constant_build(&builder_, loom_attr_i64(1), i32,
+                                          LOOM_LOCATION_UNKNOWN, &one_op));
+  const loom_value_id_t zero = loom_test_constant_result(zero_op);
+  const loom_value_id_t one = loom_test_constant_result(one_op);
+  loom_value_id_t previous = input;
+  loom_op_t* products[kStages];
+  for (uint16_t i = 0; i < kStages; ++i) {
+    // Each product consumes a commuted sum, an exact bias, and several
+    // forwarding roots. Rewriting one root affects the entire suffix.
+    loom_op_t* op = nullptr;
+    IREE_ASSERT_OK(loom_scalar_addi_build(&builder_, 0, one, one, i32,
+                                          LOOM_LOCATION_UNKNOWN, &op));
+    IREE_ASSERT_OK(loom_scalar_addi_build(&builder_, 0,
+                                          loom_scalar_addi_result(op), one, i32,
+                                          LOOM_LOCATION_UNKNOWN, &op));
+    const loom_value_id_t bias = loom_scalar_addi_result(op);
+    IREE_ASSERT_OK(loom_scalar_ori_build(&builder_, previous, zero, i32,
+                                         LOOM_LOCATION_UNKNOWN, &op));
+    IREE_ASSERT_OK(loom_scalar_maxui_build(&builder_,
+                                           loom_scalar_ori_result(op), zero,
+                                           i32, LOOM_LOCATION_UNKNOWN, &op));
+    IREE_ASSERT_OK(loom_scalar_bitcast_build(&builder_,
+                                             loom_scalar_maxui_result(op), i32,
+                                             f32, LOOM_LOCATION_UNKNOWN, &op));
+    IREE_ASSERT_OK(
+        loom_scalar_bitcast_build(&builder_, loom_scalar_bitcast_result(op),
+                                  f32, i32, LOOM_LOCATION_UNKNOWN, &op));
+    IREE_ASSERT_OK(loom_scalar_addi_build(
+        &builder_, LOOM_INTEGER_OVERFLOW_FLAG_NSW, bias,
+        loom_scalar_bitcast_result(op), i32, LOOM_LOCATION_UNKNOWN, &op));
+    IREE_ASSERT_OK(
+        loom_scalar_muli_build(&builder_, 0, loom_scalar_addi_result(op), input,
+                               i32, LOOM_LOCATION_UNKNOWN, &products[i]));
+    previous = loom_scalar_muli_result(products[i]);
+  }
+  loom_op_t* use = nullptr;
+  IREE_ASSERT_OK(loom_test_use_build(&builder_, &previous, 1,
+                                     LOOM_LOCATION_UNKNOWN, &use));
+
+  // All rewrites together should evaluate the dependent products fewer
+  // times than there were operations in the initial block.
+  const iree_host_size_t value_count = module_->values.count;
+  Rewrite<LOOM_OP_SCALAR_MULI>(LOOM_OP_SCALAR_ORI, count_live_ops());
+  // Only the final bias and commuted sum need definitions in each stage.
+  EXPECT_LE(module_->values.count - value_count, 2u * kStages);
+  previous = input;
+  for (const auto* product : products) {
+    const auto* sum = loom_value_def_op(
+        loom_module_value(module_, loom_scalar_muli_lhs(product)));
+    ASSERT_TRUE(loom_scalar_addi_isa(sum));
+    EXPECT_EQ(loom_scalar_addi_overflow(sum), LOOM_INTEGER_OVERFLOW_FLAG_NSW);
+    EXPECT_EQ(loom_scalar_addi_lhs(sum), previous);
+    const auto* bias = loom_value_def_op(
+        loom_module_value(module_, loom_scalar_addi_rhs(sum)));
+    ASSERT_TRUE(loom_scalar_constant_isa(bias));
+    EXPECT_EQ(loom_attr_as_i64(loom_scalar_constant_value(bias)), 3);
     previous = loom_scalar_muli_result(product);
   }
   EXPECT_EQ(loom_test_use_values(use).values[0], previous);
@@ -471,7 +543,8 @@ TEST_P(CanonicalizerValueBatchTest, DependentBooleanGuards) {
 }
 
 template <loom_op_kind_t kObservedKind>
-void CanonicalizerValueBatchTest::Rewrite(loom_op_kind_t root_kind) {
+void CanonicalizerValueBatchTest::Rewrite(loom_op_kind_t root_kind,
+                                          uint32_t max_evaluations) {
   iree_arena_allocator_t arena;
   iree_arena_initialize(&block_pool_, &arena);
   loom_pass_value_fact_owner_t owner;
@@ -515,7 +588,7 @@ void CanonicalizerValueBatchTest::Rewrite(loom_op_kind_t root_kind) {
     // lower-priority value builder can replace it.
     EXPECT_EQ(state.visit_count, kStages);
   } else {
-    EXPECT_LE(evaluations, 4 * kStages);
+    EXPECT_LE(evaluations, max_evaluations);
   }
   loom_canonicalizer_deinitialize(&canonicalizer);
   loom_rewrite_pattern_registry_storage_deinitialize(&storage);

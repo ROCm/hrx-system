@@ -142,11 +142,13 @@ TEST_F(GreedyRewriteTest, SubstitutionCanForwardAnotherRootInTheSameBlock) {
   loom_greedy_rewrite_result_t result = {};
   IREE_ASSERT_OK(loom_greedy_rewrite_values(
       &rewriter, loom_func_like_body(function_),
-      [](void* data, loom_rewriter_t*, loom_op_t* op, loom_value_id_t* out) {
+      [](void* data, loom_rewriter_t*, loom_op_t* op,
+         iree_arena_allocator_t* arena, loom_rewrite_action_t** out_action) {
         if (loom_test_addi_isa(op) &&
             loom_test_addi_rhs(op) ==
                 *static_cast<const loom_value_id_t*>(data)) {
-          *out = loom_test_addi_lhs(op);
+          return loom_greedy_prepare_substitution(loom_test_addi_lhs(op), arena,
+                                                  out_action);
         }
         return iree_ok_status();
       },

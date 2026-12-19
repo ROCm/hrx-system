@@ -499,7 +499,7 @@ iree_status_t loom_scalar_minsi_build(
     loom_builder_t* builder, loom_value_id_t lhs,
     loom_value_id_t rhs, loom_type_t result_type,
     loom_location_id_t location, loom_op_t** out_op);
-iree_status_t loom_scalar_minsi_canonicalize(loom_op_t* op, loom_rewriter_t* rewriter);
+iree_status_t loom_scalar_integer_extremum_canonicalize(loom_op_t* op, loom_rewriter_t* rewriter);
 iree_status_t loom_scalar_minsi_facts(
     loom_fact_context_t* context,
     const loom_module_t* module, const loom_op_t* op,
@@ -516,7 +516,6 @@ iree_status_t loom_scalar_maxsi_build(
     loom_builder_t* builder, loom_value_id_t lhs,
     loom_value_id_t rhs, loom_type_t result_type,
     loom_location_id_t location, loom_op_t** out_op);
-iree_status_t loom_scalar_maxsi_canonicalize(loom_op_t* op, loom_rewriter_t* rewriter);
 iree_status_t loom_scalar_maxsi_facts(
     loom_fact_context_t* context,
     const loom_module_t* module, const loom_op_t* op,
@@ -533,7 +532,6 @@ iree_status_t loom_scalar_minui_build(
     loom_builder_t* builder, loom_value_id_t lhs,
     loom_value_id_t rhs, loom_type_t result_type,
     loom_location_id_t location, loom_op_t** out_op);
-iree_status_t loom_scalar_minui_canonicalize(loom_op_t* op, loom_rewriter_t* rewriter);
 iree_status_t loom_scalar_minui_facts(
     loom_fact_context_t* context,
     const loom_module_t* module, const loom_op_t* op,
@@ -550,7 +548,6 @@ iree_status_t loom_scalar_maxui_build(
     loom_builder_t* builder, loom_value_id_t lhs,
     loom_value_id_t rhs, loom_type_t result_type,
     loom_location_id_t location, loom_op_t** out_op);
-iree_status_t loom_scalar_maxui_canonicalize(loom_op_t* op, loom_rewriter_t* rewriter);
 iree_status_t loom_scalar_maxui_facts(
     loom_fact_context_t* context,
     const loom_module_t* module, const loom_op_t* op,
@@ -1716,7 +1713,7 @@ iree_status_t loom_scalar_fptrunc_build(
     loom_value_id_t input, loom_type_t input_type,
     loom_type_t result_type, loom_location_id_t location,
     loom_op_t** out_op);
-iree_status_t loom_scalar_fptrunc_canonicalize(loom_op_t* op, loom_rewriter_t* rewriter);
+iree_status_t loom_scalar_conversion_canonicalize(loom_op_t* op, loom_rewriter_t* rewriter);
 iree_status_t loom_scalar_fptrunc_facts(
     loom_fact_context_t* context,
     const loom_module_t* module, const loom_op_t* op,
@@ -1762,7 +1759,6 @@ iree_status_t loom_scalar_trunci_build(
     loom_builder_t* builder, loom_value_id_t input,
     loom_type_t input_type, loom_type_t result_type,
     loom_location_id_t location, loom_op_t** out_op);
-iree_status_t loom_scalar_trunci_canonicalize(loom_op_t* op, loom_rewriter_t* rewriter);
 iree_status_t loom_scalar_trunci_facts(
     loom_fact_context_t* context,
     const loom_module_t* module, const loom_op_t* op,
@@ -1778,7 +1774,6 @@ iree_status_t loom_scalar_bitcast_build(
     loom_builder_t* builder, loom_value_id_t input,
     loom_type_t input_type, loom_type_t result_type,
     loom_location_id_t location, loom_op_t** out_op);
-iree_status_t loom_scalar_bitcast_canonicalize(loom_op_t* op, loom_rewriter_t* rewriter);
 iree_status_t loom_scalar_bitcast_facts(
     loom_fact_context_t* context,
     const loom_module_t* module, const loom_op_t* op,

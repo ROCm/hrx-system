@@ -656,28 +656,36 @@ static iree_status_t loom_canonicalize_initialize_region_op(
   return iree_ok_status();
 }
 
-static iree_status_t loom_canonicalize_build_value(void* user_data,
-                                                   loom_rewriter_t* rewriter,
-                                                   loom_op_t* op,
-                                                   loom_value_id_t* out_value) {
+static iree_status_t loom_canonicalize_prepare_value(
+    void* user_data, loom_rewriter_t* rewriter, loom_op_t* op,
+    iree_arena_allocator_t* arena, loom_rewrite_action_t** out_action) {
   loom_canonicalize_rewrite_state_t* state = user_data;
-  loom_cleanup_build_value_fn_t build_value =
-      state->patterns.lookup_value_builder(op->kind);
-  if (!build_value) {
+  // Fact identities can publish exact relations that must survive a fold.
+  // Their ordinary rewrite owns that materialization.
+  if (loom_traits_are_fact_identity(op->traits) ||
+      iree_any_bit_set(op->traits, LOOM_TRAIT_CONSTANT_LIKE)) {
     return iree_ok_status();
   }
   const loom_value_id_t result = loom_op_const_results(op)[0];
   const loom_type_t type = loom_module_value_type(rewriter->module, result);
-  // A value builder has the priority of the ordinary op canonicalizer.
-  // Leave higher-priority cleanup and competing registered patterns to the
-  // normal worklist, where they can change types or the surrounding graph.
+  // Preserve ordinary worklist priority, including transformations that can
+  // change the type or surrounding graph before a dialect rule runs.
   if (loom_canonicalize_has_pattern(state->patterns.pre_fold, op->kind) ||
-      loom_canonicalize_has_pattern(state->patterns.post_type, op->kind) ||
       loom_rewriter_is_trivially_dead(rewriter, op) ||
       (loom_module_has_poison(rewriter->module) &&
        loom_canonicalize_op_has_poison_operand(rewriter->module, op)) ||
-      loom_type_has_static_zero_extent(type) ||
-      loom_rewriter_can_fold(rewriter, op) ||
+      loom_type_has_static_zero_extent(type)) {
+    return iree_ok_status();
+  }
+  IREE_RETURN_IF_ERROR(
+      loom_rewriter_prepare_fold(rewriter, op, arena, out_action));
+  if (*out_action || !state->patterns.lookup_value_builder) {
+    return iree_ok_status();
+  }
+  loom_cleanup_build_value_fn_t build_value =
+      state->patterns.lookup_value_builder(op->kind);
+  if (!build_value ||
+      loom_canonicalize_has_pattern(state->patterns.post_type, op->kind) ||
       loom_type_propagator_may_apply_op(state->type_propagator, rewriter, op,
                                         loom_op_vtable(rewriter->module, op))) {
     return iree_ok_status();
@@ -692,7 +700,29 @@ static iree_status_t loom_canonicalize_build_value(void* user_data,
       return iree_ok_status();
     }
   }
-  return build_value(op, rewriter, out_value);
+  loom_value_id_t value = LOOM_VALUE_ID_INVALID;
+  IREE_RETURN_IF_ERROR(build_value(op, rewriter, &value));
+  return loom_greedy_prepare_substitution(value, arena, out_action);
+}
+
+// A substitution changes direct operands immediately. Coalesce the ensuing
+// transitive rewrite visits while still publishing all facts before the next
+// observation. Once individual publications have already visited a block's
+// worth of equations, amortize subsequent substitutions in one block sweep.
+static iree_status_t loom_canonicalize_after_substitution(
+    loom_canonicalize_rewrite_state_t* state, loom_rewriter_t* rewriter,
+    loom_block_t* block, loom_greedy_rewrite_result_t* result) {
+  rewriter->flags |= LOOM_REWRITER_FLAG_BATCH_TRANSITIVE_USERS;
+  if (state->last_value_block != block) {
+    state->last_value_block = block;
+    state->value_batch_start = rewriter->published_fact_op_count;
+  } else if (rewriter->published_fact_op_count - state->value_batch_start >=
+             block->op_count) {
+    IREE_RETURN_IF_ERROR(loom_greedy_rewrite_block_values(
+        rewriter, block, loom_canonicalize_prepare_value, state, result));
+    state->value_batch_start = rewriter->published_fact_op_count;
+  }
+  return iree_ok_status();
 }
 
 static iree_status_t loom_canonicalize_begin_iteration(
@@ -869,6 +899,7 @@ static iree_status_t loom_canonicalize_rewrite_op(
   }
 
   // Try fold: constant fold via facts and replace with constants.
+  loom_block_t* block = op->parent_block;
   bool folded = false;
   rewriter->flags = 0;
   IREE_RETURN_IF_ERROR(loom_rewriter_try_fold(rewriter, op, &folded));
@@ -876,6 +907,11 @@ static iree_status_t loom_canonicalize_rewrite_op(
     loom_greedy_rewrite_result_record_change(
         result, rewriter, LOOM_GREEDY_REWRITE_CHANGE_FLAG_COUNT_MODIFIED_OP);
     *out_changed = true;
+    if (!op->region_count && op->result_count == 1 &&
+        !loom_traits_are_fact_identity(op->traits)) {
+      return loom_canonicalize_after_substitution(state, rewriter, block,
+                                                  result);
+    }
     return iree_ok_status();
   }
   loom_greedy_rewrite_result_record_rewriter_flags(result, rewriter);
@@ -925,27 +961,16 @@ static iree_status_t loom_canonicalize_rewrite_op(
   if (vtable && vtable->canonicalize &&
       !iree_any_bit_set(vtable->vtable_flags,
                         LOOM_OP_VTABLE_CANONICALIZE_WITHOUT_FACTS)) {
-    loom_block_t* block = op->parent_block;
     rewriter->flags = 0;
     IREE_RETURN_IF_ERROR(vtable->canonicalize(op, rewriter));
     if (iree_any_bit_set(rewriter->flags, LOOM_REWRITER_FLAG_CHANGED)) {
       loom_greedy_rewrite_result_record_change(
           result, rewriter, LOOM_GREEDY_REWRITE_CHANGE_FLAG_COUNT_MODIFIED_OP);
       *out_changed = true;
-      // Pay for a block sweep only after repeated substitutions have already
-      // spent that much work publishing intermediate facts to their users.
       if (state->patterns.lookup_value_builder &&
           state->patterns.lookup_value_builder(op->kind)) {
-        if (state->last_value_block != block) {
-          state->last_value_block = block;
-          state->value_batch_start = rewriter->published_fact_op_count;
-        } else if (rewriter->published_fact_op_count -
-                       state->value_batch_start >=
-                   block->op_count) {
-          IREE_RETURN_IF_ERROR(loom_greedy_rewrite_block_values(
-              rewriter, block, loom_canonicalize_build_value, state, result));
-          state->value_batch_start = rewriter->published_fact_op_count;
-        }
+        return loom_canonicalize_after_substitution(state, rewriter, block,
+                                                    result);
       }
       return iree_ok_status();
     }

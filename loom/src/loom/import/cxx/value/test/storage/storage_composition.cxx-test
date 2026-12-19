@@ -326,16 +326,16 @@ void storage_signed_kernel(signed char* bytes, int* output) {
 }
 // ----
 func.def public @storage_signed(%bytes: buffer, %bytes_byte_offset: index) -> (i32) {
-  %109 = scalar.constant -127 : i8
-  %108 = index.constant 1 : index
-  %11 = index.add %bytes_byte_offset, %108 : index
+  %107 = scalar.constant -127 : i8
+  %106 = index.constant 1 : index
+  %11 = index.add %bytes_byte_offset, %106 : index
   %12 = buffer.view %bytes[%11] : buffer -> view<1xi8>
-  view.store<root_in_bounds|type_disjoint> %109, %12[0] : i8, view<1xi8>
-  %107 = scalar.constant 125 : i8
-  %106 = index.constant 2 : index
-  %105 = index.add %bytes_byte_offset, %106 : index
-  %20 = buffer.view %bytes[%105] : buffer -> view<1xi8>
-  view.store<root_in_bounds|type_disjoint> %107, %20[0] : i8, view<1xi8>
+  view.store<root_in_bounds|type_disjoint> %107, %12[0] : i8, view<1xi8>
+  %105 = scalar.constant 125 : i8
+  %104 = index.constant 2 : index
+  %19 = index.add %bytes_byte_offset, %104 : index
+  %20 = buffer.view %bytes[%19] : buffer -> view<1xi8>
+  view.store<root_in_bounds|type_disjoint> %105, %20[0] : i8, view<1xi8>
   %28 = view.load<root_in_bounds|type_disjoint> %12[0] : view<1xi8> -> i8
   %29 = scalar.extsi %28 : i8 to i32
   %101 = scalar.constant -2 : i32
@@ -374,8 +374,8 @@ kernel.def @storage_signed_kernel() {
 } launch(%bytes: buffer, %output: buffer) {
   %bytes_byte_offset = index.constant 0 : index
   %83 = func.call @storage_signed(%bytes, %bytes_byte_offset) : (buffer, index) -> (i32)
-  %110 = index.constant 4 : index
-  %89 = buffer.view %output[%110] : buffer -> view<1xi32>
+  %108 = index.constant 4 : index
+  %89 = buffer.view %output[%108] : buffer -> view<1xi32>
   view.store<root_in_bounds|type_disjoint> %83, %89[0] : i32, view<1xi32>
   kernel.return
 }

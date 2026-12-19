@@ -261,31 +261,31 @@ low.kernel.def target<amdgpu.gfx11.generic.core>(@target) abi_layout({constant_c
   %item = live_in<amdgpu.workitem_id.x> : reg<amdgpu.vgpr>
   %input_view = resource<hal_binding> {extent = 4, index = 0, source_type = hal.buffer} : reg<amdgpu.sgpr x2>
   %output_view = resource<hal_binding> {extent = 512, index = 1, source_type = hal.buffer} : reg<amdgpu.sgpr x2>
-  %61 = s_mov_b32 0
-  %offset = s_load_dword %input_view, %61
+  %64 = s_mov_b32 0
+  %offset = s_load_dword %input_view, %64
   %value = s_mov_b32 1
-  %65 = v_cmp_lt_u32_src1_inline %offset {rhs = 32}
-  %66 = v_mov_b32_copy %offset
-  %67 = v_cndmask_b32_src0_inline %66, %65 {false_value = 0}
-  %68 = v_and_b32_src0_inline %item, 31
-  %69 = v_xor_b32 %68, %67
-  %70 = v_cndmask_b32 %68, %69, %65
-  %71 = v_mov_b32_copy %value
-  %72 = s_mov_b64_exec_read
-  %73 = slice %72[0] : reg<amdgpu.sgpr x2> -> reg<amdgpu.sgpr>
-  %74 = v_mov_b32_copy %73
-  %75 = v_lshrrev_b32 %70, %74
-  %76 = v_and_b32_src0_inline %75, 1
-  %77 = v_mov_b32 0
-  %78 = v_cmp_ne_i32 %76, %77
-  %79 = v_lshlrev_b32_src0_inline %70, 2
-  %shuffle = ds_bpermute_b32 %79, %71
-  %valid = s_and_b64 %65, %78
+  %68 = v_cmp_lt_u32_src1_inline %offset {rhs = 32}
+  %69 = v_mov_b32_copy %offset
+  %70 = v_cndmask_b32_src0_inline %69, %68 {false_value = 0}
+  %71 = v_and_b32_src0_inline %item, 31
+  %72 = v_xor_b32 %71, %70
+  %73 = v_cndmask_b32 %71, %72, %68
+  %74 = v_mov_b32_copy %value
+  %75 = s_mov_b64_exec_read
+  %76 = slice %75[0] : reg<amdgpu.sgpr x2> -> reg<amdgpu.sgpr>
+  %77 = v_mov_b32_copy %76
+  %78 = v_lshrrev_b32 %73, %77
+  %79 = v_and_b32_src0_inline %78, 1
+  %80 = v_mov_b32 0
+  %81 = v_cmp_ne_i32 %79, %80
+  %82 = v_lshlrev_b32_src0_inline %73, 2
+  %shuffle = ds_bpermute_b32 %82, %74
+  %valid = s_and_b64 %68, %81
   %selected = v_cndmask_b32_src0_inline %shuffle, %valid {false_value = 0}
   %valid_bits = v_cndmask_b32_src0_lit_src1_inline %valid {imm32 = 0, true_value = 1}
-  %84 = v_lshlrev_b32_src0_inline %item, 3
-  global_store_b32_saddr %84, %selected, %output_view
-  global_store_b32_saddr %84, %valid_bits, %output_view {offset = 4}
+  %87 = v_lshlrev_b32_src0_inline %item, 3
+  global_store_b32_saddr %87, %selected, %output_view
+  global_store_b32_saddr %87, %valid_bits, %output_view {offset = 4}
   return
 }
 

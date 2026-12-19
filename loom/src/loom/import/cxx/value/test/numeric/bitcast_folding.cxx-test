@@ -42,8 +42,8 @@ unsigned entry() {
 
 // ----
 func.def public @entry() -> (i32) {
-  %58 = scalar.constant 2139169605 : i32
-  func.return %58 : i32
+  %55 = scalar.constant 2139169605 : i32
+  func.return %55 : i32
 }
 
 // ====
