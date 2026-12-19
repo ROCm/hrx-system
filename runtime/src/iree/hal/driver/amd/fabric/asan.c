@@ -7,9 +7,8 @@
 #include "iree/hal/driver/amd/fabric/asan.h"
 
 #include "iree/base/internal/math.h"
+#include "iree/hal/driver/amd/fabric/asan_bounds.h"
 #include "iree/hal/driver/amd/status.h"
-
-#define IREE_HAL_AMD_ASAN_POISON 0xFAu
 
 // Intrusive AVL index over disjoint shadow intervals. Ordered lookup skips
 // holes without allocating entries for uncommitted addresses.
@@ -27,10 +26,14 @@ struct iree_hal_amd_fabric_asan_interval_t {
 typedef struct iree_hal_amd_fabric_asan_shadow_slab_t {
   // Directory entry for this precise mapping.
   iree_hal_amd_fabric_asan_interval_t interval;
-  // Live application ranges borrowing this mapping.
+  // Ordinary application ranges and pending mapping edits borrowing this slab.
   iree_host_size_t users;
+  // Virtual application pages with a successfully installed mapping.
+  iree_bitmap_t mapped;
   // Precise physical backing and its persistent CPU write view.
   iree_hal_amd_fabric_memory_t memory;
+  // One presence bit per native application mapping unit.
+  uint64_t words[];
 } iree_hal_amd_fabric_asan_shadow_slab_t;
 
 void iree_hal_amd_fabric_asan_options_initialize(
@@ -159,33 +162,7 @@ static iree_status_t iree_hal_amd_fabric_asan_allocate_shadow(
 }
 
 static iree_status_t iree_hal_amd_fabric_asan_premap_shadow(
-    iree_hal_amd_fabric_asan_t* state) {
-  IREE_RETURN_IF_ERROR(iree_hal_amd_fabric_asan_allocate_shadow(
-      state, state->config.shadow_slab_size, &state->alias_memory));
-  // Bounded host descriptors, with one native call for each batch of aliases.
-  amdf_memory_mapping_update_t updates[128];
-  const uint64_t slab_size = state->config.shadow_slab_size;
-  const uint64_t slab_count = state->config.shadow_size / slab_size;
-  iree_status_t status = iree_ok_status();
-  for (uint64_t first = 0; first < slab_count && iree_status_is_ok(status);
-       first += IREE_ARRAYSIZE(updates)) {
-    const uint32_t count =
-        (uint32_t)iree_min(slab_count - first, IREE_ARRAYSIZE(updates));
-    for (uint32_t i = 0; i < count; ++i) {
-      updates[i] = (amdf_memory_mapping_update_t){
-          .target_byte_offset = (first + i) * slab_size,
-          .byte_length = slab_size,
-          .memory = state->alias_memory.handle,
-          .access = state->access.requirements.access,
-      };
-    }
-    status = IREE_HAL_AMD_STATUS_FROM_AMDF(
-        state->api->memory_reservation_update(state->shadow_reservation, 0,
-                                              count, updates),
-        "ASAN shared poison aliases");
-  }
-  return status;
-}
+    iree_hal_amd_fabric_asan_t* state);
 
 iree_status_t iree_hal_amd_fabric_asan_initialize(
     const amdf_api_t* api, amdf_instance_t* instance, amdf_device_t* device,
@@ -308,6 +285,8 @@ iree_status_t iree_hal_amd_fabric_asan_initialize(
   if (options->shadow_mode == IREE_HAL_AMD_FABRIC_ASAN_SHADOW_MODE_PREMAPPED) {
     IREE_RETURN_IF_ERROR(iree_hal_amd_fabric_asan_premap_shadow(out_state));
   }
+  // Global poison coverage exists only after the initial edit succeeds.
+  out_state->shadow_mode = options->shadow_mode;
   return iree_ok_status();
 }
 
@@ -701,38 +680,134 @@ static void iree_hal_amd_fabric_asan_free_slab(
   iree_allocator_free(state->host_allocator, slab);
 }
 
-// Growth owns native edits. Any failed edit may have installed a prefix, so
-// retain both backing owners until the reservation is successfully destroyed.
+typedef enum iree_hal_amd_asan_edit_e {
+  IREE_HAL_AMD_ASAN_INSTALL,
+  IREE_HAL_AMD_ASAN_REMOVE,
+} iree_hal_amd_asan_edit_t;
+
+// The native editor owns growth_mutex. Complete native pages can be shared
+// by neighboring windows even when the application addresses are disjoint.
+// Find the poison coverage under the precise mappings, limiting each edit
+// to one run with the same prior and next backing.
+static bool iree_hal_amd_asan_poison_coverage(iree_hal_amd_fabric_asan_t* state,
+                                              uint64_t begin, uint64_t* end) {
+  if (state->shadow_mode == IREE_HAL_AMD_FABRIC_ASAN_SHADOW_MODE_PREMAPPED) {
+    return true;
+  }
+  const iree_hal_amd_fabric_asan_interval_t* window =
+      iree_hal_amd_asan_seek(state->windows, begin);
+  if (!window) {
+    return false;
+  }
+  const uint64_t mask = state->shadow_granularity - 1;
+  const uint64_t first = window->begin & ~mask;
+  if (begin < first) {
+    *end = iree_min(*end, first);
+    return false;
+  }
+  *end = iree_min(*end, (window->end + mask) & ~mask);
+  return true;
+}
+
+// With a precise owner, replace the underlying poison or unmapped run.
+// Without one, change only pages unclaimed by other windows and precise
+// owners. An alias repeats at its physical length and may start mid-source.
 static amdf_status_t iree_hal_amd_fabric_asan_replace_shadow(
     iree_hal_amd_fabric_asan_t* state, uint64_t begin, uint64_t end,
-    amdf_memory_t* previous, amdf_memory_t* memory,
+    iree_hal_amd_asan_edit_t edit, amdf_memory_t* precise,
     amdf_status_t* out_failure) {
-  amdf_memory_t* alias = state->alias_memory.handle;
-  const uint64_t alias_offset =
-      alias ? begin % state->config.shadow_slab_size : 0;
-  const amdf_memory_mapping_update_t update = {
-      .target_byte_offset = begin,
-      .byte_length = end - begin,
-      .memory = memory,
-      .access = memory ? state->access.requirements.access : 0,
-      .source_byte_offset = memory == alias ? alias_offset : 0,
-      .previous_memory = previous,
-      .previous_source_byte_offset = previous == alias ? alias_offset : 0,
-  };
-  const amdf_status_t status = state->api->memory_reservation_update(
-      state->shadow_reservation, 0, 1, &update);
+  amdf_memory_mapping_update_t updates[128];
+  uint32_t count = 0;
+  amdf_status_t status = AMDF_STATUS_OK;
+  uint64_t cursor = begin;
+  while (cursor < end && amdf_status_is_ok(status)) {
+    uint64_t limit = end;
+    const bool covered =
+        iree_hal_amd_asan_poison_coverage(state, cursor, &limit);
+    if (!precise) {
+      if (covered) {
+        cursor = limit;
+        continue;
+      }
+      const iree_hal_amd_fabric_asan_interval_t* slab =
+          iree_hal_amd_asan_seek(state->slabs, cursor);
+      if (slab && slab->begin <= cursor) {
+        cursor = slab->end;
+        continue;
+      }
+      if (slab) {
+        limit = iree_min(limit, slab->begin);
+      }
+    }
+    uint64_t alias_offset = 0;
+    if (covered || !precise) {
+      const uint64_t size = state->alias_memory.info.byte_length;
+      alias_offset = cursor % size;
+      limit = iree_min(limit, cursor + size - alias_offset);
+    }
+    amdf_memory_t* memory = precise ? precise : state->alias_memory.handle;
+    amdf_memory_t* previous = covered ? state->alias_memory.handle : NULL;
+    const uint64_t offset = precise ? cursor - begin : alias_offset;
+    const uint64_t previous_offset = covered ? alias_offset : 0;
+    amdf_memory_t* next = edit == IREE_HAL_AMD_ASAN_INSTALL ? memory : previous;
+    updates[count++] = (amdf_memory_mapping_update_t){
+        .target_byte_offset = cursor,
+        .byte_length = limit - cursor,
+        .memory = next,
+        .access = next ? state->access.requirements.access : 0,
+        .source_byte_offset =
+            edit == IREE_HAL_AMD_ASAN_INSTALL ? offset : previous_offset,
+        .previous_memory =
+            edit == IREE_HAL_AMD_ASAN_INSTALL ? previous : memory,
+        .previous_source_byte_offset =
+            edit == IREE_HAL_AMD_ASAN_INSTALL ? previous_offset : offset,
+    };
+    cursor = limit;
+    if (count == IREE_ARRAYSIZE(updates)) {
+      status = state->api->memory_reservation_update(state->shadow_reservation,
+                                                     0, count, updates);
+      count = 0;
+    }
+  }
+  if (count) {
+    status = state->api->memory_reservation_update(state->shadow_reservation, 0,
+                                                   count, updates);
+  }
+  // A failed edit may have installed a prefix. Keep both sources until
+  // reservation destruction and notify only after dropping every lock.
   if (iree_hal_amd_fabric_asan_latch_failure(state, status)) {
     *out_failure = status;
   }
   return status;
 }
 
+static iree_status_t iree_hal_amd_fabric_asan_premap_shadow(
+    iree_hal_amd_fabric_asan_t* state) {
+  IREE_RETURN_IF_ERROR(iree_hal_amd_fabric_asan_allocate_shadow(
+      state, state->config.shadow_slab_size, &state->alias_memory));
+  // The reservation is still empty. Use the same native replacement batches
+  // as sparse windows, with the entire address space as the initial window.
+  amdf_status_t failure = AMDF_STATUS_OK;
+  return IREE_HAL_AMD_STATUS_FROM_AMDF(
+      iree_hal_amd_fabric_asan_replace_shadow(
+          state, 0, state->config.shadow_size, IREE_HAL_AMD_ASAN_INSTALL, NULL,
+          &failure),
+      "ASAN shared poison aliases");
+}
+
 static iree_status_t iree_hal_amd_fabric_asan_commit_slab(
     iree_hal_amd_fabric_asan_t* state, uint64_t begin, uint64_t end,
     amdf_status_t* out_failure) {
   iree_hal_amd_fabric_asan_shadow_slab_t* slab = NULL;
-  IREE_RETURN_IF_ERROR(iree_allocator_malloc(state->host_allocator,
-                                             sizeof(*slab), (void**)&slab));
+  const uint64_t unit = state->application_info.mapping_granularity >>
+                        state->config.shadow_scale_shift;
+  const iree_host_size_t pages = (end - begin) / unit;
+  const iree_host_size_t size =
+      sizeof(*slab) +
+      iree_bitmap_calculate_words(pages) * sizeof(slab->words[0]);
+  IREE_RETURN_IF_ERROR(
+      iree_allocator_malloc(state->host_allocator, size, (void**)&slab));
+  slab->mapped = (iree_bitmap_t){pages, slab->words};
   slab->interval.begin = begin;
   slab->interval.end = end;
   iree_status_t status = iree_hal_amd_fabric_asan_allocate_shadow(
@@ -747,7 +822,7 @@ static iree_status_t iree_hal_amd_fabric_asan_commit_slab(
     return status;
   }
   iree_hal_amd_fabric_asan_replace_shadow(state, begin, end,
-                                          state->alias_memory.handle,
+                                          IREE_HAL_AMD_ASAN_INSTALL,
                                           slab->memory.handle, out_failure);
   iree_slim_mutex_lock(&state->shadow_mutex);
   state->slabs = iree_hal_amd_asan_insert(state->slabs, &slab->interval);
@@ -764,8 +839,8 @@ static void iree_hal_amd_fabric_asan_retire_slab(
     iree_hal_amd_fabric_asan_t* state,
     iree_hal_amd_fabric_asan_shadow_slab_t* slab, amdf_status_t* out_failure) {
   const amdf_status_t status = iree_hal_amd_fabric_asan_replace_shadow(
-      state, slab->interval.begin, slab->interval.end, slab->memory.handle,
-      state->alias_memory.handle, out_failure);
+      state, slab->interval.begin, slab->interval.end, IREE_HAL_AMD_ASAN_REMOVE,
+      slab->memory.handle, out_failure);
   iree_slim_mutex_lock(&state->shadow_mutex);
   if (amdf_status_is_ok(status)) {
     --state->slab_count;
@@ -788,7 +863,7 @@ static void iree_hal_amd_fabric_asan_drop_shadow(
         (iree_hal_amd_fabric_asan_shadow_slab_t*)iree_hal_amd_asan_seek(
             state->slabs, begin);
     begin = slab->interval.end;
-    if (slab->users > 1) {
+    if (slab->users > 1 || iree_bitmap_any_set(slab->mapped)) {
       --slab->users;
       continue;
     }
@@ -796,7 +871,7 @@ static void iree_hal_amd_fabric_asan_drop_shadow(
     iree_slim_mutex_unlock(&state->shadow_mutex);
     iree_slim_mutex_lock(&state->growth_mutex);
     iree_slim_mutex_lock(&state->shadow_mutex);
-    if (--slab->users == 0 &&
+    if (--slab->users == 0 && iree_bitmap_none_set(slab->mapped) &&
         amdf_status_is_ok(iree_hal_amd_fabric_asan_failure(state))) {
       state->slabs = iree_hal_amd_asan_remove(state->slabs, &slab->interval);
       iree_slim_mutex_unlock(&state->shadow_mutex);
@@ -849,8 +924,18 @@ iree_status_t iree_hal_amd_fabric_asan_acquire_range(
     if (iree_status_is_ok(status) && (!next || cursor < next->begin)) {
       const uint64_t limit =
           (cursor | (state->config.shadow_slab_size - 1)) + 1;
-      const uint64_t gap_end =
+      uint64_t gap_end =
           iree_min(limit, next ? iree_min(end, next->begin) : end);
+      // Only the two partially covered native pages can be shared with a
+      // disjoint neighbor. Give each its own lifetime so a tiny survivor
+      // cannot retain a large retired interior.
+      if (cursor == first && address != (first << shift)) {
+        gap_end = iree_min(gap_end, first + state->shadow_granularity);
+      }
+      if (cursor < end - state->shadow_granularity &&
+          address + length != (end << shift)) {
+        gap_end = iree_min(gap_end, end - state->shadow_granularity);
+      }
       status = iree_hal_amd_fabric_asan_commit_slab(state, cursor, gap_end,
                                                     &failure);
     }
@@ -972,6 +1057,434 @@ void iree_hal_amd_fabric_asan_advise_range(iree_hal_amd_fabric_asan_t* state,
                                             "ASAN shadow write publication");
   }
 }
+
+//===----------------------------------------------------------------------===//
+// Virtual reservations
+//===----------------------------------------------------------------------===//
+
+typedef struct iree_hal_amd_asan_view_t {
+  // Exact interval in this device's shadow, before native page rounding.
+  iree_hal_amd_fabric_asan_interval_t window;
+  // Device namespace covering this execution address.
+  iree_hal_amd_fabric_asan_t* state;
+  // Identity of the page table shared by one or more native consumers.
+  uint32_t projection;
+  // Other checked execution addresses of the same virtual buffer.
+  struct iree_hal_amd_asan_view_t* next;
+} iree_hal_amd_asan_view_t;
+
+typedef struct iree_hal_amd_asan_reservation_t {
+  // Backing interface shared by all subspans of this reservation.
+  iree_hal_buffer_range_advice_t advice;
+  // Allocator bounds common to all execution addresses.
+  iree_hal_amd_asan_bounds_t bounds;
+  // Checked addresses, each with its own physical presence.
+  iree_hal_amd_asan_view_t* views;
+} iree_hal_amd_asan_reservation_t;
+
+// Fully premapped devices already have their poison source. Sparse devices
+// share one source across all live windows, including their unbacked holes.
+static iree_status_t iree_hal_amd_asan_cover(iree_hal_amd_asan_view_t* view) {
+  iree_hal_amd_fabric_asan_t* state = view->state;
+  amdf_status_t failure = AMDF_STATUS_OK;
+  iree_slim_mutex_lock(&state->growth_mutex);
+  iree_status_t status = IREE_HAL_AMD_STATUS_FROM_AMDF(
+      iree_hal_amd_fabric_asan_failure(state), "ASAN virtual coverage");
+  if (!state->alias_memory.handle && iree_status_is_ok(status)) {
+    // Bound the physical cost of untouched space while amortizing the native
+    // edit descriptors across large reservations.
+    const uint64_t unit =
+        iree_max(state->shadow_granularity,
+                 state->memory.profile.allocation.byte_length_granularity);
+    const uint64_t length = iree_min(state->config.shadow_slab_size,
+                                     iree_max(unit, UINT64_C(16) << 20));
+    iree_hal_amd_fabric_memory_t memory = {0};
+    status = iree_hal_amd_fabric_asan_allocate_shadow(state, length, &memory);
+    if (iree_status_is_ok(status)) {
+      iree_slim_mutex_lock(&state->shadow_mutex);
+      state->alias_memory = memory;
+      iree_slim_mutex_unlock(&state->shadow_mutex);
+    } else {
+      iree_hal_amd_fabric_memory_deinitialize(state->api, state->event_sink,
+                                              &memory);
+    }
+  }
+  const uint64_t mask = state->shadow_granularity - 1;
+  if (iree_status_is_ok(status)) {
+    status = IREE_HAL_AMD_STATUS_FROM_AMDF(
+        iree_hal_amd_fabric_asan_replace_shadow(
+            state, view->window.begin & ~mask,
+            (view->window.end + mask) & ~mask, IREE_HAL_AMD_ASAN_INSTALL, NULL,
+            &failure),
+        "ASAN virtual poison mapping");
+  }
+  if (iree_status_is_ok(status)) {
+    state->windows = iree_hal_amd_asan_insert(state->windows, &view->window);
+  }
+  iree_slim_mutex_unlock(&state->growth_mutex);
+  if (!amdf_status_is_ok(failure)) {
+    iree_hal_amd_fabric_asan_notify_failure(state, failure,
+                                            "ASAN virtual poison mapping");
+  }
+  return status;
+}
+
+static void iree_hal_amd_asan_uncover(iree_hal_amd_asan_view_t* view) {
+  iree_hal_amd_fabric_asan_t* state = view->state;
+  amdf_status_t failure = AMDF_STATUS_OK;
+  const uint64_t mask = state->shadow_granularity - 1;
+  iree_slim_mutex_lock(&state->growth_mutex);
+  state->windows = iree_hal_amd_asan_remove(state->windows, &view->window);
+  if (state->shadow_mode == IREE_HAL_AMD_FABRIC_ASAN_SHADOW_MODE_SPARSE &&
+      amdf_status_is_ok(iree_hal_amd_fabric_asan_failure(state))) {
+    const amdf_status_t status = iree_hal_amd_fabric_asan_replace_shadow(
+        state, view->window.begin & ~mask, (view->window.end + mask) & ~mask,
+        IREE_HAL_AMD_ASAN_REMOVE, NULL, &failure);
+    if (amdf_status_is_ok(status) && !state->windows) {
+      iree_slim_mutex_lock(&state->shadow_mutex);
+      iree_hal_amd_fabric_memory_t memory = state->alias_memory;
+      state->alias_memory = (iree_hal_amd_fabric_memory_t){0};
+      iree_slim_mutex_unlock(&state->shadow_mutex);
+      iree_hal_amd_fabric_memory_deinitialize(state->api, state->event_sink,
+                                              &memory);
+    }
+  }
+  iree_slim_mutex_unlock(&state->growth_mutex);
+  if (!amdf_status_is_ok(failure)) {
+    iree_hal_amd_fabric_asan_notify_failure(state, failure,
+                                            "ASAN virtual poison removal");
+  }
+}
+
+typedef enum iree_hal_amd_asan_publication_e {
+  IREE_HAL_AMD_ASAN_MAP,
+  IREE_HAL_AMD_ASAN_UNMAP,
+  IREE_HAL_AMD_ASAN_ADVISE,
+} iree_hal_amd_asan_publication_t;
+
+// Update native presence in the same critical section as the intersection
+// with logical bounds. Advice skips holes and never edits a poison alias.
+static amdf_status_t iree_hal_amd_asan_write_mapped(
+    const iree_hal_amd_asan_bounds_t* bounds, iree_hal_amd_asan_view_t* view,
+    iree_hal_amd_fabric_asan_shadow_slab_t* slab,
+    iree_hal_amd_asan_publication_t publication, uint64_t begin, uint64_t end) {
+  iree_hal_amd_fabric_asan_t* state = view->state;
+  const uint32_t shift = state->config.shadow_scale_shift;
+  const uint64_t unit = state->application_info.mapping_granularity >> shift;
+  const uint64_t first = begin - slab->interval.begin;
+  const uint64_t last = end - slab->interval.begin;
+  uint8_t* target = slab->memory.contents.data;
+  if (publication == IREE_HAL_AMD_ASAN_UNMAP) {
+    iree_bitmap_reset_span(slab->mapped, first / unit, (last - first) / unit);
+    memset(target + first, IREE_HAL_AMD_ASAN_POISON, last - first);
+  } else {
+    if (publication == IREE_HAL_AMD_ASAN_MAP) {
+      iree_bitmap_set_span(slab->mapped, first / unit, (last - first) / unit);
+    }
+    // Bound bit scans by the edited interval, even for a small extension
+    // inside an otherwise fully mapped cache.
+    iree_bitmap_t mapped = slab->mapped;
+    mapped.bit_count = iree_host_size_ceil_div(last, unit);
+    iree_host_size_t page = iree_bitmap_find_first_set(mapped, first / unit);
+    if (page == mapped.bit_count) {
+      return AMDF_STATUS_OK;
+    }
+    while (page < mapped.bit_count) {
+      const uint64_t start = iree_max(first, page * unit);
+      page = iree_bitmap_find_first_unset(mapped, page);
+      const uint64_t stop = iree_min(last, page * unit);
+      const iree_hal_amd_asan_span_t span = {
+          (slab->interval.begin + start - view->window.begin) << shift,
+          (slab->interval.begin + stop - view->window.begin) << shift,
+      };
+      iree_hal_amd_asan_bounds_write(bounds, shift, span, target + start);
+      if (page < mapped.bit_count) {
+        page = iree_bitmap_find_first_set(mapped, page);
+      }
+    }
+  }
+  return state->api->host_mapping_cache_control(slab->memory.mapping,
+                                                AMDF_HOST_CACHE_OPERATION_FLUSH,
+                                                first, last - first);
+}
+
+static amdf_status_t iree_hal_amd_asan_publish(
+    iree_hal_amd_asan_bounds_t* bounds, iree_hal_amd_asan_view_t* view,
+    iree_hal_amd_asan_publication_t publication,
+    iree_hal_amd_asan_span_t span) {
+  iree_hal_amd_fabric_asan_t* state = view->state;
+  const uint32_t shift = state->config.shadow_scale_shift;
+  uint64_t cursor = view->window.begin + (span.begin >> shift);
+  const uint64_t end = view->window.begin + (span.end >> shift);
+  amdf_status_t status = iree_hal_amd_fabric_asan_failure(state);
+  while (cursor < end && amdf_status_is_ok(status)) {
+    iree_slim_mutex_lock(&bounds->mutex);
+    iree_slim_mutex_lock(&state->shadow_mutex);
+    iree_hal_amd_fabric_asan_shadow_slab_t* slab =
+        (iree_hal_amd_fabric_asan_shadow_slab_t*)iree_hal_amd_asan_seek(
+            state->slabs, cursor);
+    bool retire = false;
+    const uint64_t begin = slab ? iree_max(cursor, slab->interval.begin) : end;
+    if (begin < end) {
+      cursor = iree_min(end, slab->interval.end);
+      status = iree_hal_amd_asan_write_mapped(bounds, view, slab, publication,
+                                              begin, cursor);
+      // Transfer a last presence reference to the native retirement path.
+      // Other installed ranges can still advance while removal is pending.
+      if (publication == IREE_HAL_AMD_ASAN_UNMAP && !slab->users &&
+          iree_bitmap_none_set(slab->mapped)) {
+        ++slab->users;
+        retire = true;
+      }
+    } else {
+      cursor = end;
+    }
+    const bool notify = iree_hal_amd_fabric_asan_latch_failure(state, status);
+    iree_slim_mutex_unlock(&state->shadow_mutex);
+    iree_slim_mutex_unlock(&bounds->mutex);
+    if (notify) {
+      iree_hal_amd_fabric_asan_notify_failure(
+          state, status, "ASAN virtual shadow publication");
+    }
+    if (retire) {
+      iree_hal_amd_fabric_asan_drop_shadow(state, begin, cursor);
+    }
+    status = iree_hal_amd_fabric_asan_failure(state);
+  }
+  return status;
+}
+
+static iree_status_t iree_hal_amd_asan_prepare_virtual(
+    void* user_data, const iree_hal_asan_pool_options_t* options,
+    iree_hal_buffer_asan_preparation_t* preparation) {
+  iree_hal_amd_asan_reservation_t* reservation = user_data;
+  if (preparation) {
+    preparation->owner = NULL;
+  }
+  iree_status_t status = iree_ok_status();
+  for (iree_hal_amd_asan_view_t* view = reservation->views;
+       view && iree_status_is_ok(status); view = view->next) {
+    if (options->shadow_granule_size !=
+        view->state->pool_options.shadow_granule_size) {
+      status = iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                                "ASAN pool and device shadow granules differ");
+    } else {
+      status = IREE_HAL_AMD_STATUS_FROM_AMDF(
+          iree_hal_amd_fabric_asan_failure(view->state),
+          "ASAN virtual range admission");
+    }
+  }
+  if (preparation && iree_status_is_ok(status)) {
+    status =
+        iree_hal_amd_asan_bounds_prepare(&reservation->bounds, preparation);
+  }
+  return status;
+}
+
+static void iree_hal_amd_asan_advise_virtual(
+    void* user_data, iree_device_size_t offset,
+    iree_hal_asan_range_advice_flags_t flags,
+    const iree_hal_asan_allocation_layout_t* layout) {
+  iree_hal_amd_asan_reservation_t* reservation = user_data;
+  const iree_hal_amd_asan_span_t span = {offset,
+                                         offset + layout->backing_length};
+  iree_hal_amd_asan_span_t live = {0};
+  if (flags == IREE_HAL_ASAN_RANGE_ADVICE_FLAG_ALLOCATED) {
+    live.begin = offset + layout->user_offset;
+    live.end = live.begin + layout->user_length;
+  }
+  const iree_hal_amd_asan_span_t changed =
+      iree_hal_amd_asan_bounds_update(&reservation->bounds, span, live);
+  for (iree_hal_amd_asan_view_t* view = reservation->views; view;
+       view = view->next) {
+    // Publish from the current bounds even if another mapping completed
+    // between the logical edit and this address. Failures reach the device.
+    iree_hal_amd_asan_publish(&reservation->bounds, view,
+                              IREE_HAL_AMD_ASAN_ADVISE, changed);
+  }
+}
+
+iree_status_t iree_hal_amd_fabric_asan_register_virtual(
+    iree_hal_amd_fabric_asan_t* state, uint32_t projection, uint64_t address,
+    uint64_t length, iree_allocator_t host_allocator,
+    const iree_hal_buffer_range_advice_t** inout_advice) {
+  const uint64_t limit = state->config.application_window_size;
+  if (address > limit || length > limit - address) {
+    return iree_make_status(
+        IREE_STATUS_OUT_OF_RANGE,
+        "virtual reservation exceeds ASAN address coverage");
+  }
+  const uint32_t shift = state->config.shadow_scale_shift;
+  iree_hal_amd_asan_reservation_t* reservation =
+      *inout_advice ? (*inout_advice)->user_data : NULL;
+  iree_hal_amd_asan_view_t* existing = reservation ? reservation->views : NULL;
+  while (existing && (existing->state != state ||
+                      existing->window.begin != (address >> shift))) {
+    existing = existing->next;
+  }
+  if (existing) {
+    return iree_ok_status();
+  }
+  if (!reservation) {
+    IREE_RETURN_IF_ERROR(iree_allocator_malloc(
+        host_allocator, sizeof(*reservation), (void**)&reservation));
+    iree_hal_amd_asan_bounds_initialize(length, shift, host_allocator,
+                                        &reservation->bounds);
+    reservation->advice = (iree_hal_buffer_range_advice_t){
+        .user_data = reservation,
+        .prepare_asan = iree_hal_amd_asan_prepare_virtual,
+        .advise_asan = iree_hal_amd_asan_advise_virtual,
+    };
+  }
+  iree_hal_amd_asan_view_t* view = NULL;
+  iree_status_t status =
+      iree_allocator_malloc(host_allocator, sizeof(*view), (void**)&view);
+  if (iree_status_is_ok(status)) {
+    view->state = state;
+    view->projection = projection;
+    view->window.begin = address >> shift;
+    view->window.end = (address + length) >> shift;
+    status = iree_hal_amd_asan_cover(view);
+  }
+  if (iree_status_is_ok(status)) {
+    // An imported neighbor can keep a precise page alive across VA reuse.
+    // Clear only the bytes newly owned by this empty reservation.
+    status = IREE_HAL_AMD_STATUS_FROM_AMDF(
+        iree_hal_amd_asan_publish(&reservation->bounds, view,
+                                  IREE_HAL_AMD_ASAN_UNMAP,
+                                  reservation->bounds.root.span),
+        "ASAN initial virtual shadow");
+    if (!iree_status_is_ok(status)) {
+      iree_hal_amd_asan_uncover(view);
+    }
+  }
+  if (iree_status_is_ok(status)) {
+    view->next = reservation->views;
+    reservation->views = view;
+    *inout_advice = &reservation->advice;
+  } else {
+    iree_allocator_free(host_allocator, view);
+    if (!*inout_advice) {
+      iree_hal_amd_asan_bounds_deinitialize(&reservation->bounds);
+      iree_allocator_free(host_allocator, reservation);
+    }
+  }
+  return status;
+}
+
+void iree_hal_amd_fabric_asan_unregister_virtual(
+    const iree_hal_buffer_range_advice_t* advice) {
+  iree_hal_amd_asan_reservation_t* reservation = advice->user_data;
+  iree_allocator_t host_allocator = reservation->bounds.host_allocator;
+  while (reservation->views) {
+    iree_hal_amd_asan_view_t* view = reservation->views;
+    reservation->views = view->next;
+    iree_hal_amd_asan_publish(&reservation->bounds, view,
+                              IREE_HAL_AMD_ASAN_UNMAP,
+                              reservation->bounds.root.span);
+    iree_hal_amd_asan_uncover(view);
+    iree_allocator_free(host_allocator, view);
+  }
+  iree_hal_amd_asan_bounds_deinitialize(&reservation->bounds);
+  iree_allocator_free(host_allocator, reservation);
+}
+
+void iree_hal_amd_fabric_asan_detach_virtual(
+    const iree_hal_buffer_range_advice_t* advice, uint32_t projection) {
+  iree_hal_amd_asan_reservation_t* reservation = advice->user_data;
+  for (iree_hal_amd_asan_view_t* view = reservation->views; view;
+       view = view->next) {
+    if (view->projection == projection) {
+      // Native detach has proven the application sources releasable. Shadow
+      // failure stops checked work without blocking this cleanup path.
+      iree_hal_amd_asan_publish(&reservation->bounds, view,
+                                IREE_HAL_AMD_ASAN_UNMAP,
+                                reservation->bounds.root.span);
+    }
+  }
+}
+
+static bool iree_hal_amd_asan_has_data(
+    const amdf_memory_mapping_update_t* update) {
+  return update->memory &&
+         iree_any_bit_set(update->access,
+                          AMDF_MEMORY_ACCESS_READ | AMDF_MEMORY_ACCESS_WRITE);
+}
+
+iree_status_t iree_hal_amd_fabric_asan_update_virtual(
+    const iree_hal_buffer_range_advice_t* advice, uint32_t projection,
+    amdf_memory_reservation_t* native, uint32_t ordinal, uint32_t count,
+    const amdf_memory_mapping_update_t* updates) {
+  iree_hal_amd_asan_reservation_t* reservation = advice->user_data;
+  iree_status_t status = iree_ok_status();
+  // Prepare all checked addresses sharing these native translations before
+  // editing a single application page. This also pins overlapping slabs.
+  uint64_t acquired = 0;
+  for (iree_hal_amd_asan_view_t* view = reservation->views;
+       view && iree_status_is_ok(status); view = view->next) {
+    if (view->projection != projection) {
+      continue;
+    }
+    const uint64_t base = view->window.begin
+                          << view->state->config.shadow_scale_shift;
+    for (uint32_t i = 0; i < count && iree_status_is_ok(status); ++i) {
+      if (iree_hal_amd_asan_has_data(&updates[i])) {
+        status = iree_hal_amd_fabric_asan_acquire_range(
+            view->state, base + updates[i].target_byte_offset,
+            updates[i].byte_length);
+        if (iree_status_is_ok(status)) {
+          ++acquired;
+        }
+      }
+    }
+  }
+  if (iree_status_is_ok(status)) {
+    const amdf_api_t* api = reservation->views->state->api;
+    status = IREE_HAL_AMD_STATUS_FROM_AMDF(
+        api->memory_reservation_update(native, ordinal, count, updates),
+        "memory_reservation_update");
+  }
+  // A partial native failure invalidates the group. Leave presence unchanged
+  // until checked detach. On success publish every affected address before
+  // the queue signals completion, then drop exactly the staged references.
+  const bool installed = iree_status_is_ok(status);
+  for (iree_hal_amd_asan_view_t* view = reservation->views; view;
+       view = view->next) {
+    if (view->projection != projection) {
+      continue;
+    }
+    const uint64_t base = view->window.begin
+                          << view->state->config.shadow_scale_shift;
+    for (uint32_t i = 0; i < count && (installed || acquired); ++i) {
+      const amdf_memory_mapping_update_t* update = &updates[i];
+      const bool mapped = iree_hal_amd_asan_has_data(update);
+      if (installed) {
+        const iree_hal_amd_asan_span_t span = {
+            update->target_byte_offset,
+            update->target_byte_offset + update->byte_length};
+        iree_hal_amd_asan_publish(
+            &reservation->bounds, view,
+            mapped ? IREE_HAL_AMD_ASAN_MAP : IREE_HAL_AMD_ASAN_UNMAP, span);
+      }
+      if (mapped) {
+        --acquired;
+        iree_hal_amd_fabric_asan_release_range(
+            view->state, base + update->target_byte_offset,
+            update->byte_length);
+      }
+    }
+    if (iree_status_is_ok(status)) {
+      status = IREE_HAL_AMD_STATUS_FROM_AMDF(
+          iree_hal_amd_fabric_asan_failure(view->state),
+          "ASAN virtual mapping publication");
+    }
+  }
+  return status;
+}
+
+//===----------------------------------------------------------------------===//
+// Application backing and teardown
+//===----------------------------------------------------------------------===//
 
 iree_status_t iree_hal_amd_fabric_asan_map_application(
     iree_hal_amd_fabric_asan_t* state, amdf_memory_t* memory,
