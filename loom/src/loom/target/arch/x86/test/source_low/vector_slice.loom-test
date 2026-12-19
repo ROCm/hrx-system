@@ -229,10 +229,10 @@ low.func.def target<x86.avx2.core>(@target) abi(object_function) abi_layout({sig
   %2 = slice %source[0] : reg<x86.ymm> -> reg<x86.xmm>
   %3 = vextractf128.xmm %source, 1
   %4 = vpalignr.xmm %3, %2, 4
-  %5 = vpmulld.xmm %4, %4
-  %6 = vpsrldq.xmm %3, 4
-  %7 = vpmulld.xmm %6, %6
-  vmovdqu32.store.xmm %5, %out {disp32 = 0}
+  %5 = vpsrldq.xmm %3, 4
+  %6 = vpmulld.xmm %4, %4
+  vmovdqu32.store.xmm %6, %out {disp32 = 0}
+  %7 = vpmulld.xmm %5, %5
   %8 = vpextrd.xmm %7, 0
   mov.store.gpr32 %8, %out {disp32 = 16}
   return

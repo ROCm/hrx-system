@@ -76,8 +76,8 @@ typedef struct loom_vector_packet_window_t {
   uint32_t offset;
   // Number of lanes already contributed to the output.
   uint32_t position;
-  // A single join can use two native fragments even with unequal widths.
-  bool native_pair;
+  // Take whole fragments when one window or an unequal pair is native.
+  bool native_widths;
 } loom_vector_packet_window_t;
 
 static uint32_t loom_vector_packet_window_take(
@@ -86,7 +86,7 @@ static uint32_t loom_vector_packet_window_take(
       iree_min(window->component->lane_count - window->offset,
                lane_count - window->position);
   uint32_t width = available;
-  if (available != lane_count && !window->native_pair) {
+  if (!window->native_widths) {
     int exponent = iree_math_floor_log2_u64(available);
     if (window->position != 0) {
       exponent = iree_min(exponent,
@@ -177,10 +177,15 @@ iree_status_t loom_vector_packet_materialize_partition_slice(
   // A suffix and prefix need no intermediate carrier. For example, a
   // target with native triples can slice four lanes as 3 + 1 directly.
   const uint32_t first = window.component->lane_count - window.offset;
-  if (first < lane_count &&
-      lane_count - first <= window.component[1].lane_count &&
-      first != lane_count - first) {
-    window.native_pair =
+  if (first >= lane_count) {
+    // A slice inside a native register can still have a non-native width.
+    window.native_widths =
+        (window.offset == 0 && first == lane_count) ||
+        !context->vector_packet_policy ||
+        !loom_vector_component_splits_tail(context->vector_packet_policy);
+  } else if (lane_count - first <= window.component[1].lane_count &&
+             first != lane_count - first) {
+    window.native_widths =
         loom_target_legalization_has_source_vector_carrier(
             context, loom_vector_packet_type(result_type, first),
             LOOM_VALUE_ID_INVALID) &&
@@ -290,7 +295,7 @@ iree_status_t loom_vector_legalize_indexed_slice(
     const loom_vector_packet_window_t window = {
         .component = components + start / input_width,
         .offset = lane - shift,
-        .native_pair = true,
+        .native_widths = true,
     };
     const uint32_t extent =
         shift ? width + iree_min(width, window.component[1].lane_count) : lanes;

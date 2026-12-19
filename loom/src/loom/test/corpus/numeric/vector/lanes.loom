@@ -174,6 +174,48 @@ check.scenario @word_lanes_all_bits {
   check.return
 }
 
+// Select six words both within and across eight-lane registers, then
+// take three bytes from a single computed word.
+func.def @partial_windows(%input_buffer: buffer, %result_buffer: buffer) {
+  %input, %result = buffer.assume.noalias %input_buffer, %result_buffer : buffer, buffer
+  %base = index.constant 0 : offset
+  %source = buffer.view %input[%base] : buffer -> view<16xi32>
+  %output = buffer.view %result[%base] : buffer -> view<13xi32>
+  %words = vector.load %source[0] : view<16xi32> -> vector<16xi32>
+  %increment = vector.splati 1 : vector<16xi32>
+  %adjusted = vector.addi %words, %increment : vector<16xi32>
+  %head = vector.slice %adjusted[0] : vector<16xi32> -> vector<6xi32>
+  %middle = vector.slice %adjusted[6] : vector<16xi32> -> vector<6xi32>
+  vector.store %head, %output[0] : vector<6xi32>, view<13xi32>
+  vector.store %middle, %output[6] : vector<6xi32>, view<13xi32>
+  %last = vector.slice %adjusted[15] : vector<16xi32> -> vector<1xi32>
+  %bytes = vector.bitcast %last : vector<1xi32> to vector<4xi8>
+  %upper = vector.slice %bytes[1] : vector<4xi8> -> vector<3xi8>
+  %padding = vector.splati 0 : vector<1xi8>
+  %padded = vector.concat<0> %upper, %padding : vector<3xi8>, vector<1xi8> -> vector<4xi8>
+  %result_word = vector.bitcast %padded : vector<4xi8> to vector<1xi32>
+  vector.store %result_word, %output[12] : vector<1xi32>, view<13xi32>
+  func.return
+}
+
+check.scenario @partial_window_values {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    // A step of 0x01020304 distinguishes every byte of the last word.
+    %input = check.generate.iota offset(0) step(16909060) : tensor<16xi32>
+    %output = check.generate.fill value(-1) : tensor<13xi32>
+    %words = check.tensor.view %output offset(0) : tensor<13xi32> -> tensor<12xi32>
+    %bytes = check.tensor.view %output offset(48) : tensor<13xi32> -> tensor<1xi32>
+    %selected = check.generate.iota offset(1) step(16909060) : tensor<12xi32>
+    // (15 * 0x01020304 + 1) >> 8.
+    %upper = check.generate.fill value(990765) : tensor<1xi32>
+    check.compare<@partial_windows>(%input, %output) : (tensor<16xi32>, tensor<13xi32>) -> () {
+      check.expect.bitwise actual(%words) expected(%selected) : tensor<12xi32>
+      check.expect.bitwise actual(%bytes) expected(%upper) : tensor<1xi32>
+    }
+  }
+  check.return
+}
+
 // Reading the prefix at its use would copy the suffix twice. The middle
 // of the snapshot is never selected and must remain intact.
 func.def @exchange_windows(%data: buffer) {
