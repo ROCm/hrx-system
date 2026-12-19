@@ -72,9 +72,9 @@ void ExpectStream(iree_tokenizer_model_t* model, const std::string& text,
     auto segments = iree_tokenizer_make_segment_list(&segment, 1);
     segments.buffer_offset = segment.start;
     size_t count = 0;
-    IREE_ASSERT_OK(iree_tokenizer_model_state_encode(
-        state, iree_make_const_byte_span("", 0), segments, output, &consumed,
-        &count));
+    IREE_ASSERT_OK(
+        iree_tokenizer_model_state_encode(state, iree_const_byte_span_empty(),
+                                          segments, output, &consumed, &count));
     collect(count);
     ASSERT_GT(consumed + count, 0u);
   } while (!consumed);

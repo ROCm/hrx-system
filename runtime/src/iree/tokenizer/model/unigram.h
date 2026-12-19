@@ -40,11 +40,13 @@ typedef uint32_t iree_tokenizer_unigram_flags_t;
 // optimal one.
 //
 // A forward Viterbi pass visits each Unicode start once and preserves F64
-// score order. The active frontier retains each future end's best path. Tokens
-// are published only from the common prefix of all surviving paths. A segment
-// boundary resolves the final path. Unknown transitions compete as complete
-// scalars; their selected spellings are fused before output lookup or byte
-// expansion. Every fallback byte carries the entire selected piece's span.
+// score order. When a complete segment and its output fit, the encoder
+// follows the winning predecessors directly in caller storage. Otherwise a
+// rolling frontier retains each future end's best edge. Tokens are published
+// only from the common prefix of all surviving paths. A segment boundary
+// resolves the final path. Unknown transitions compete as complete scalars.
+// Their selected spellings are fused before output lookup or byte expansion.
+// Every fallback byte carries the entire selected piece's span.
 //
 // Vocabulary width bounds input lookahead and frontier slots. Beyond that
 // width a fused unknown needs only its span if bytes cannot expand. With a
