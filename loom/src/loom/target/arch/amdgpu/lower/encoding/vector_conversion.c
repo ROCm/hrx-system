@@ -1034,7 +1034,8 @@ static iree_status_t loom_amdgpu_lower_vector_f32_to_packed_f16(
     IREE_RETURN_IF_ERROR(
         loom_amdgpu_get_float16_pack_descriptors(context, &descriptors));
   }
-  loom_value_id_t packed_registers[LOOM_AMDGPU_MAX_PACKED_16BIT_FLOAT_LANES];
+  loom_value_id_t
+      packed_registers[LOOM_AMDGPU_MAX_PACKED_16BIT_FLOAT_REGISTERS];
   for (uint32_t register_index = 0;
        register_index < plan->result_register_count; ++register_index) {
     const uint32_t lane_base = register_index * 2u;
@@ -1093,7 +1094,8 @@ static iree_status_t loom_amdgpu_lower_vector_f32_to_packed_bf16(
           ? LOOM_VALUE_FACT_NOT_NAN
           : 0;
 
-  loom_value_id_t packed_registers[LOOM_AMDGPU_MAX_PACKED_16BIT_FLOAT_LANES];
+  loom_value_id_t
+      packed_registers[LOOM_AMDGPU_MAX_PACKED_16BIT_FLOAT_REGISTERS];
   for (uint32_t register_index = 0;
        register_index < plan->result_register_count; ++register_index) {
     const uint32_t lane_base = register_index * 2u;

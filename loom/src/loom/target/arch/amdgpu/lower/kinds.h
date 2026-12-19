@@ -42,6 +42,11 @@ extern "C" {
 #define LOOM_AMDGPU_MAX_PACKED_16BIT_FLOAT_LANES \
   (LOOM_AMDGPU_MAX_SCALARIZED_32BIT_LANES * 2u)
 
+// Packed f16/bf16 results occupy one 32-bit register per pair of lanes,
+// including a register for a final unpaired lane.
+#define LOOM_AMDGPU_MAX_PACKED_16BIT_FLOAT_REGISTERS \
+  ((LOOM_AMDGPU_MAX_PACKED_16BIT_FLOAT_LANES + 1u) / 2u)
+
 // Fixed packed-word workspace used by opaque payload recipes. Complete
 // register tuples use their actual geometry without this recipe bound.
 #define LOOM_AMDGPU_MAX_PACKED_32BIT_REGISTERS 16u

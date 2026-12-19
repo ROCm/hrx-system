@@ -1034,7 +1034,8 @@ static iree_status_t loom_amdgpu_lower_vector_conversion_packed_i8_to_f16(
       plan->sign_extend_source ? 0xe480e480u : 0xe400e400u, scalar_type,
       &bias));
 
-  loom_value_id_t result_registers[LOOM_AMDGPU_MAX_PACKED_32BIT_REGISTERS];
+  loom_value_id_t
+      result_registers[LOOM_AMDGPU_MAX_PACKED_16BIT_FLOAT_REGISTERS];
   for (uint32_t word = 0; word < plan->source_register_count; ++word) {
     loom_value_id_t bytes = LOOM_VALUE_ID_INVALID;
     IREE_RETURN_IF_ERROR(loom_amdgpu_extract_low_register_unit(
