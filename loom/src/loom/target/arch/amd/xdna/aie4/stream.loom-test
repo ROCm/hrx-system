@@ -495,6 +495,122 @@ CHECK: program.group 7
 
 // ====
 
+// RUN: with-checks emit source-low @windows target=amd.xdna.aie4:1x6 output=low
+
+// Each worker visits two padded windows twice, with a different bias
+// on each visit. Two output drains, three pairs of biases, and one
+// complete source need 10*n+6 records in the 384-record column. At
+// n=38 the fourth worker can still run if all four biases are staged.
+func.def inline @fifo(%memory: pool) -> (channel<tile<2048xi32>>) {
+  %origin = index.constant 0 : offset
+  %size = index.constant 8192 : offset
+  %c1 = index.constant 1 : index
+  %storage = buffer.alloca<workgroup> pool(%memory) align(64) %size : buffer
+  %slots = buffer.view %storage[%origin] : buffer -> view<1x2048xi32>
+  %result = channel.bind<fifo> %slots, %c1 : view<1x2048xi32>, index -> channel<tile<2048xi32>>
+  func.return %result : channel<tile<2048xi32>>
+}
+
+pipeline.def @read(%row: index, %n: index, %count: index) run(%source: buffer, %fifo: channel<tile<2048xi32>>) {
+  pipeline.strand workers([0, %row], [1, 1], [1, 1]) {
+    %c0 = index.constant 0 : index
+    %c1 = index.constant 1 : index
+    %c2 = index.constant 2 : index
+    %pitch = index.constant 64 : index
+    %bytes = index.constant 8192 : index
+    scf.for %i = [%c0 to %count step %c1] {
+      %repeat = index.div %i, %n : index
+      %panel = index.rem %repeat, %c2 : index
+      %record = index.rem %i, %n : index
+      %number = index.madd %panel, %pitch, %record : index
+      %address = index.mul %number, %bytes : index
+      %offset = index.cast %address : index to offset
+      %src = buffer.view %source[%offset] : buffer -> view<2048xi32>
+      %w, %dst = channel.reserve %fifo : channel<tile<2048xi32>> -> (write<tile<2048xi32>>, view<2048xi32>)
+      %copy = kernel.async.copy %src to %dst {cache_scope = workgroup, cache_temporal = high_temporal, direction = global_to_workgroup} : view<2048xi32> to view<2048xi32> -> kernel.async.token
+      %loads = kernel.async.group %copy : kernel.async.token -> kernel.async.group
+      kernel.async.wait %loads {newer_groups = 0} : kernel.async.group
+      channel.publish %w : write<tile<2048xi32>>
+    }
+  }
+}
+
+pipeline.def @worker(%row: index, %n: index, %base: index) run(%input: buffer, %bias: buffer, %output: buffer) {
+  %pool = pipeline.memory<workgroup>[0, %row] : pool
+  %a = func.call @fifo(%pool) : (pool) -> (channel<tile<2048xi32>>)
+  %b = func.call @fifo(%pool) : (pool) -> (channel<tile<2048xi32>>)
+  %c = func.call @fifo(%pool) : (pool) -> (channel<tile<2048xi32>>)
+  %c0 = index.constant 0 : index
+  %c1 = index.constant 1 : index
+  %c2 = index.constant 2 : index
+  %c4 = index.constant 4 : index
+  %count = index.mul %n, %c4 : index
+  pipeline.compose @read[%row, %n, %count](%input, %a) : [index, index, index](buffer, channel<tile<2048xi32>>)
+  pipeline.compose @read[%row, %c2, %c2](%bias, %b) : [index, index, index](buffer, channel<tile<2048xi32>>)
+  pipeline.strand workers([0, %row], [1, 1], [1, 1]) {
+    %steps = index.mul %n, %c2 : index
+    scf.for %round = [%c0 to %c2 step %c1] {
+      %p, %offsets = channel.acquire %b : channel<tile<2048xi32>> -> (read<tile<2048xi32>>, view<2048xi32>)
+      %length = index.constant 2048 : index
+      %lanes = index.constant 16 : index
+      scf.for %i = [%c0 to %steps step %c1] {
+        %r, %x = channel.acquire %a : channel<tile<2048xi32>> -> (read<tile<2048xi32>>, view<2048xi32>)
+        %w, %y = channel.reserve %c : channel<tile<2048xi32>> -> (write<tile<2048xi32>>, view<2048xi32>)
+        scf.for %j = [%c0 to %length step %lanes] {
+          %v = vector.load %x[%j] : view<2048xi32> -> vector<16xi32>
+          %value = vector.load %offsets[%j] : view<2048xi32> -> vector<16xi32>
+          %sum = vector.addi %v, %value : vector<16xi32>
+          vector.store %sum, %y[%j] : vector<16xi32>, view<2048xi32>
+        }
+        channel.release %r : read<tile<2048xi32>>
+        channel.publish %w : write<tile<2048xi32>>
+      }
+      channel.release %p : read<tile<2048xi32>>
+    }
+  }
+  pipeline.strand workers([0, %row], [1, 1], [1, 1]) {
+    %stride = index.constant 8192 : index
+    scf.for %i = [%c0 to %count step %c1] {
+      %address = index.madd %i, %stride, %base : index
+      %offset = index.cast %address : index to offset
+      %dst = buffer.view %output[%offset] : buffer -> view<2048xi32>
+      %r, %src = channel.acquire %c : channel<tile<2048xi32>> -> (read<tile<2048xi32>>, view<2048xi32>)
+      %copy = kernel.async.copy %src to %dst {cache_scope = workgroup, cache_temporal = regular, direction = workgroup_to_global} : view<2048xi32> to view<2048xi32> -> kernel.async.token
+      %writes = kernel.async.group %copy : kernel.async.token -> kernel.async.group
+      kernel.async.wait %writes {newer_groups = 0} : kernel.async.group
+      channel.release %r : read<tile<2048xi32>>
+    }
+  }
+}
+
+pipeline.def<kernel> public retain @windows() run(%input: buffer, %bias: buffer, %output: buffer) {
+  %a, %b, %c = buffer.assume.noalias %input, %bias, %output : buffer, buffer, buffer
+  %x, %y, %z = buffer.assume.alignment %a, %b, %c {minimum_alignment = 4} : buffer, buffer, buffer
+  %c0 = index.constant 0 : index
+  %c1 = index.constant 1 : index
+  %c2 = index.constant 2 : index
+  %c4 = index.constant 4 : index
+  %fit = index.constant 37 : index
+  // Each worker owns 4 * 38 records of 8192 bytes in the result.
+  %stride = index.constant 1245184 : index
+  scf.for %group = [%c0 to %c2 step %c1] unroll {
+    %n = index.add %fit, %group : index
+    scf.for %i = [%c0 to %c4 step %c1] unroll {
+      %row = index.add %c2, %i : index
+      %worker = index.madd %group, %c4, %i : index
+      %base = index.mul %worker, %stride : index
+      pipeline.compose @worker[%row, %n, %base](%x, %y, %z) : [index, index, index](buffer, buffer, buffer)
+    }
+  }
+}
+
+// ----
+CHECK-COUNT-2: program.group 4
+CHECK-COUNT-1: fifo.preload 0, *records = 148,*
+CHECK-NOT: fifo.preload 0, *records = 152,*
+
+// ====
+
 // RUN: emit source-low @retained target=amd.xdna.aie4:1x6 output=low
 
 func.def @consume_panels(%panels: channel<tile<2x1024xi32>>) {

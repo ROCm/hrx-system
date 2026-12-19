@@ -291,12 +291,15 @@ static bool loom_aie4_pair_outputs(const loom_xdna_dma_facts_t* shim,
 
 // Each stable direct input or live relay can free one sender. Count only
 // additional SRAM so a relay receives credit for its first panel. Only a
-// group short of senders pays for this search.
+// group short of senders pays for this search. |reserve| is the space
+// required after staging. UINT64_MAX keeps all choices at minimum growth
+// when later placements or a paired output route still need a budget.
 static uint32_t loom_aie4_plan_preloads(
     const loom_xdna_tile_facts_t* memory,
     const loom_aie4_column_scratch_t* scratch, uint32_t shortage,
-    uint32_t* capacity, uint32_t* growth) {
+    uint64_t reserve, uint32_t* capacity, uint32_t* growth) {
   uint32_t candidates = 0;
+  uint32_t replay = 0;
   for (uint32_t i = 0; i < scratch->count; ++i) {
     const loom_aie4_stream_t* stream = scratch->owners[i];
     const loom_pipeline_transport_window_t* window = stream->phase->window;
@@ -321,6 +324,10 @@ static uint32_t loom_aie4_plan_preloads(
     }
     growth[i] = (uint32_t)(bytes * additional);
     candidates |= 1u << i;
+    if (stream->binding_policy == LOOM_AIE4_STREAM_RETAIN_INPUT &&
+        executions > panels) {
+      replay |= 1u << i;
+    }
   }
   // One more core needs at most two senders.
   uint32_t selected = 0;
@@ -328,15 +335,31 @@ static uint32_t loom_aie4_plan_preloads(
     if (!candidates) {
       return 0;
     }
-    uint32_t best = iree_math_count_trailing_zeros_u32(candidates);
-    for (uint32_t mask = candidates & (candidates - 1); mask;
-         mask &= mask - 1) {
+    uint32_t choices = candidates;
+    // The last sender in a full column can use the space left after
+    // reserving the output drain. Prefer a source visited again after
+    // its entire window sequence, so staging also saves external reads.
+    const uint32_t remaining = *capacity - scratch->used;
+    if (n + 1 == shortage && reserve <= remaining) {
+      uint32_t fitting = 0;
+      for (uint32_t mask = candidates & replay; mask; mask &= mask - 1) {
+        const uint32_t i = iree_math_count_trailing_zeros_u32(mask);
+        if (growth[i] <= remaining - reserve) {
+          fitting |= 1u << i;
+        }
+      }
+      if (fitting) {
+        choices = fitting;
+      }
+    }
+    uint32_t best = iree_math_count_trailing_zeros_u32(choices);
+    for (uint32_t mask = choices & (choices - 1); mask; mask &= mask - 1) {
       const uint32_t i = iree_math_count_trailing_zeros_u32(mask);
       if (growth[i] < growth[best]) {
         best = i;
       }
     }
-    if (growth[best] > *capacity - scratch->used) {
+    if (growth[best] > remaining) {
       return 0;
     }
     *capacity -= growth[best];
@@ -363,6 +386,7 @@ static bool loom_aie4_join_stream_group(
            ->dma;
   uint32_t inputs = 0;
   uint32_t outputs = 0;
+  uint32_t column_workers = 0;
   uint32_t longest_input = 1;
   uint32_t second_input = 1;
   uint32_t longest_output = 1;
@@ -374,6 +398,7 @@ static bool loom_aie4_join_stream_group(
   uint8_t binding_count = 0;
   for (const loom_aie4_action_t* run = first; run <= last; ++run) {
     loom_aie4_progress_t* worker = &workers[run->ordinal];
+    column_workers += run->tile.column == column;
     for (loom_aie4_stream_t* stream = worker->streams; stream;
          stream = stream->next) {
       if (loom_aie4_core_link(stream)) {
@@ -469,9 +494,13 @@ static bool loom_aie4_join_stream_group(
   uint32_t preloads = 0;
   const uint32_t initial_capacity = capacity;
   if (inputs > shim->channel_counts[0]) {
+    const uint64_t reserve =
+        outputs > shim->channel_counts[1] ? drain_bytes : 0;
     preloads = loom_aie4_plan_preloads(
         loom_xdna_array_tile_kind_facts(family, LOOM_XDNA_TILE_KIND_MEMORY),
-        scratch, inputs - shim->channel_counts[0], &capacity, growth);
+        scratch, inputs - shim->channel_counts[0],
+        column_workers == LOOM_AIE4_COMPUTE_ROWS ? reserve : UINT64_MAX,
+        &capacity, growth);
     if (!preloads) {
       return false;
     }
