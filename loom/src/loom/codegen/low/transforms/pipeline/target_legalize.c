@@ -1364,9 +1364,9 @@ static iree_status_t loom_low_target_legalize_rewrite_op(
       &state->legalization_context, op, &query_result_storage));
   const loom_target_contract_query_result_t* query_result =
       &query_result_storage;
+  const bool final =
+      state->legalization_context.mode == LOOM_TARGET_LEGALIZATION_MODE_FINAL;
   if (loom_target_contract_query_result_is_terminal_rejection(query_result)) {
-    const bool final =
-        state->legalization_context.mode == LOOM_TARGET_LEGALIZATION_MODE_FINAL;
     if (is_report_source) {
       const loom_target_compile_report_legalization_action_t report_action =
           final
@@ -1455,6 +1455,19 @@ static iree_status_t loom_low_target_legalize_rewrite_op(
     return iree_ok_status();
   }
 
+  // A structural vector rewrite can materialize several lanes. Keep the
+  // arithmetic it creates compact until lane and storage edits settle.
+  // Extraction resolves a single value and needs its new definitions eagerly.
+  const uint8_t dialect = loom_op_dialect_id(source_op_kind);
+  const bool pointwise = dialect == LOOM_DIALECT_SCALAR ||
+                         iree_any_bit_set(op->traits, LOOM_TRAIT_ELEMENTWISE);
+  loom_type_kind_t structural_result_kind = LOOM_TYPE_NONE;
+  if (final && dialect == LOOM_DIALECT_VECTOR && !pointwise &&
+      !op->region_count && op->result_count == 1 &&
+      iree_any_bit_set(op->traits, LOOM_TRAIT_PURE)) {
+    structural_result_kind =
+        loom_type_kind(loom_op_result_value(state->module, op, 0)->type);
+  }
   for (uint16_t i = 0; i < op_entry.entry_count; ++i) {
     const loom_target_legalizer_entry_t* entry =
         &state->legalizer_registry->entries[op_entry.entry_start + i];
@@ -1472,9 +1485,6 @@ static iree_status_t loom_low_target_legalize_rewrite_op(
     const uint64_t erased_op_count_before = driver->rewriter.erased_op_count;
     const uint64_t scalarized_op_count_before =
         driver->rewriter.scalarized_op_count;
-    const bool pointwise =
-        loom_op_dialect_id(source_op_kind) == LOOM_DIALECT_SCALAR ||
-        iree_any_bit_set(op->traits, LOOM_TRAIT_ELEMENTWISE);
     loom_target_legalizer_result_t legalizer_result = {
         .action = LOOM_TARGET_LEGALIZER_ACTION_NO_COMMENT,
     };
@@ -1493,8 +1503,12 @@ static iree_status_t loom_low_target_legalize_rewrite_op(
       if (observe_operation_creation) {
         loom_rewriter_set_operation_creation_source(&driver->rewriter, op);
       }
+      driver->rewriter.batched_creation_dialect =
+          structural_result_kind == LOOM_TYPE_VECTOR ? LOOM_DIALECT_SCALAR
+                                                     : LOOM_DIALECT_UNKNOWN;
       iree_status_t legalizer_status = entry->legalize(
           entry, &state->legalization_context, op, &legalizer_result);
+      driver->rewriter.batched_creation_dialect = LOOM_DIALECT_UNKNOWN;
       if (observe_operation_creation) {
         loom_rewriter_set_operation_creation_source(&driver->rewriter, NULL);
       }
@@ -1519,6 +1533,8 @@ static iree_status_t loom_low_target_legalize_rewrite_op(
       case LOOM_TARGET_LEGALIZER_ACTION_NO_COMMENT:
         continue;
       case LOOM_TARGET_LEGALIZER_ACTION_REWRITTEN: {
+        // A packet handoff keeps its users eager so newly exposed lane
+        // partitions can guide the remaining rewrites.
         if (state->legalization_context.component_packet_materialization
                 .recorded) {
           IREE_RETURN_IF_ERROR(
@@ -1527,12 +1543,10 @@ static iree_status_t loom_low_target_legalize_rewrite_op(
                   state->legalization_context.component_packet_materialization
                       .value_checkpoint,
                   loom_rewriter_value_checkpoint(&driver->rewriter)));
-        } else if (pointwise && state->legalization_context.mode ==
-                                    LOOM_TARGET_LEGALIZATION_MODE_FINAL) {
-          // Each edit invalidates the target query scope. Let arithmetic
-          // expansions settle before retrying downstream memory contracts.
-          // Packet and transfer edits retain eager consumer visits so newly
-          // exposed lane partitions can guide the rest of the expression.
+        } else if (final &&
+                   (pointwise || structural_result_kind == LOOM_TYPE_SCALAR)) {
+          // Each edit invalidates the target query scope. Let arithmetic and
+          // lane extractions settle before retrying downstream contracts.
           driver->rewriter.flags |= LOOM_REWRITER_FLAG_BATCH_TRANSITIVE_USERS;
         }
         loom_greedy_rewrite_result_record_change(
