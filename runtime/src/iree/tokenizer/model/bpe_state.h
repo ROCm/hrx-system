@@ -337,10 +337,10 @@ static inline void iree_tokenizer_bpe_bitfield_clear(
 // individual atoms; raw byte vocabulary entries cannot split a valid codepoint.
 static inline iree_host_size_t iree_tokenizer_bpe_character_length(
     const uint8_t* data, iree_host_size_t size) {
-  iree_host_size_t length = iree_unicode_utf8_sequence_length(data[0]);
-  return length <= size && iree_unicode_utf8_is_valid_sequence(data, length)
-             ? length
-             : 1;
+  uint32_t codepoint;
+  const iree_host_size_t length =
+      iree_unicode_utf8_decode_sequence(data, size, &codepoint);
+  return length ? length : 1;
 }
 
 // During a forward trie walk, only the last byte of an initial character

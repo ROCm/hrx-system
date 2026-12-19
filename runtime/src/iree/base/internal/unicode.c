@@ -92,10 +92,10 @@ bool iree_unicode_utf8_validate(iree_string_view_t text) {
       continue;
     }
 
-    const iree_host_size_t length =
-        iree_unicode_utf8_sequence_length(bytes[position]);
-    if (text.size - position < length ||
-        !iree_unicode_utf8_is_valid_sequence(bytes + position, length)) {
+    uint32_t codepoint;
+    const iree_host_size_t length = iree_unicode_utf8_decode_sequence(
+        bytes + position, text.size - position, &codepoint);
+    if (!length) {
       return false;
     }
     position += length;
