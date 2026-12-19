@@ -380,6 +380,32 @@ def _unpack_loads(width, suffix, memory, guards, modifiers):
                 )
 
 
+def _widening_float_loads(lanes, suffix, memory, modifiers):
+    # VLDA.CONV reads exactly one X or Y and preserves subnormal inputs.
+    # Emit at the load even when an intervening store precedes the cast.
+    setup, displacement = modifiers[0] if modifiers else ((), static_displacement(0))
+    bank = "y" if lanes == 32 else "dm"
+    for element in ("bf16", "f16"):
+        descriptor = _descriptor(f"load.extf.{element}.{bank}{suffix}")
+        wide = ValueRef.result("result", source_node="expand")
+        yield DescriptorRule(
+            source_op=vector.vector_load,
+            descriptor=descriptor,
+            source_nodes=(
+                SourceNode.exclusive_user(
+                    "expand",
+                    source_op=vector.vector_extf,
+                    parent_result=ValueRef.result("result"),
+                    node_operand=ValueRef.operand("input"),
+                    guards=(Guard.value_type("result", Vector("f32", lanes=lanes)),),
+                ),
+            ),
+            guards=access_guards(memory, Vector(element, lanes=lanes)),
+            emit=(*setup, indexed_access(descriptor, memory, wide, displacement)),
+            priority=1,
+        )
+
+
 def _transfer_rules(
     operation: SourceMemoryOperation,
     elements: tuple[str, ...],
@@ -460,8 +486,11 @@ def _transfer_rules(
             vector.vector_fragment_load if load else vector.vector_fragment_store
         )
         guards += matrix_fragment_guards(elements[0])
-    elif load and f"i{8 * element_bytes}" in elements:
-        yield from _unpack_loads(width, suffix, memory, guards, modifiers)
+    elif load:
+        if f"i{8 * element_bytes}" in elements:
+            yield from _unpack_loads(width, suffix, memory, guards, modifiers)
+        if element_bytes == 2 and lanes in (32, 64):
+            yield from _widening_float_loads(lanes, suffix, memory, modifiers)
     store_views = (
         (descriptor, _descriptor("store.dm.high" + suffix)) if split_store else ()
     )

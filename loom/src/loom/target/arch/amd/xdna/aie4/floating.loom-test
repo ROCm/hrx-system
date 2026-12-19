@@ -273,13 +273,37 @@ func.def target(@core) @expand_rows(%storage: buffer) {
 
 // ----
 low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @expand_rows(%aligned: reg<aie4.p>) asm {
-  %18 = load.x %aligned, 0
-  %19 = vextf.bf16 %18
-  %20 = load.x.256 %aligned, 64
-  %21 = vextf.bf16 %20
-  store.y %19, %aligned, 0
-  store.y.512 %21, %aligned, 128
+  %18 = load.extf.bf16.y %aligned, 0
+  %19 = load.x.256 %aligned, 64
+  %20 = vextf.bf16 %19
+  store.y %18, %aligned, 0
+  store.y.512 %20, %aligned, 128
   return
+}
+
+// ====
+// RUN: emit source-low output=low
+
+aie4.target<core> @core
+
+// The indexed read supplies both halves of the FP32 accumulator.
+func.def target(@core) @read_panel(%storage: buffer, %ordinal: index) -> (vector<64xf32>) {
+  %aligned = buffer.assume.alignment %storage {minimum_alignment = 128} : buffer
+  %row = index.assume %ordinal [range(%ordinal, 0, 3)] : index
+  %base = index.constant 0 : offset
+  %src = buffer.view %aligned[%base] : buffer -> view<4x64xf16>
+  %half = vector.load %src[%row, 0] : view<4x64xf16> -> vector<64xf16>
+  %wide = vector.extf %half : vector<64xf16> to vector<64xf32>
+  func.return %wide : vector<64xf32>
+}
+
+// ----
+low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @read_panel(%aligned: reg<aie4.p>, %row: reg<aie4.r>) -> (reg<aie4.cm x2>) asm {
+  %16 = mov.r.long 7
+  %17 = lshl.r %row, %16
+  %18 = mov.dj.r %17
+  %wide = load.extf.f16.dm.dj %aligned, %18
+  return %wide
 }
 
 // ====
