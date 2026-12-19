@@ -4,7 +4,7 @@
 // See https://llvm.org/LICENSE.txt for license information.
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
-// Static windows over retained rank-one vector partitions.
+// Static windows over rank-one vector producers and retained partitions.
 
 #ifndef LOOM_TRANSFORMS_VECTOR_PACKET_WINDOW_H_
 #define LOOM_TRANSFORMS_VECTOR_PACKET_WINDOW_H_
@@ -15,6 +15,21 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
+
+typedef struct loom_vector_packet_window_demand_t {
+  // Lower bound on transfer width to keep the producer and its windows in
+  // the static budget. Zero if the uses cannot be projected.
+  uint32_t minimum_width;
+  // Widest window if the uses together request as many lanes as the entire
+  // producer. Repeated lanes count each time. Zero for a smaller demand.
+  uint32_t full_window_width;
+} loom_vector_packet_window_demand_t;
+
+// Describes the fixed windows of a rank-one value. A non-NULL
+// |consumer_block| pins arithmetic placement to that block.
+loom_vector_packet_window_demand_t loom_vector_packet_shared_window_demand(
+    const loom_module_t* module, loom_value_id_t source,
+    const loom_block_t* consumer_block);
 
 // Builds a static rank-one window from a regular snapshot or exact leaves.
 // The caller supplies a nonempty interval within the partition. Returns an

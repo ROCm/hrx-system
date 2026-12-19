@@ -703,3 +703,37 @@ func.def @volatile_output(%data: view<128xi8>, %byte: i8, %salt: i8) {
   vector.store<volatile> %z, %data[0] : vector<63xi8>, view<128xi8>
   func.return
 }
+
+// ====
+// RUN: pass target=x86:avx512 target-legalize{mode=eager,policy=require-native},canonicalize,dce
+
+// The first four lanes split one converted packet. Peel the rest of that
+// packet at its register boundaries and store the other two intact.
+func.def @split_conversion(%input: view<48xf32>, %output: view<48xbf16>) {
+  %words = vector.load %input[0] : view<48xf32> -> vector<48xf32>
+  %narrow = vector.fptrunc %words : vector<48xf32> to vector<48xbf16>
+  %first = vector.slice %narrow[0] : vector<48xbf16> -> vector<4xbf16>
+  vector.store %first, %output[0] : vector<4xbf16>, view<48xbf16>
+  %rest = vector.slice %narrow[4] : vector<48xbf16> -> vector<44xbf16>
+  vector.store %rest, %output[4] : vector<44xbf16>, view<48xbf16>
+  func.return
+}
+
+// ----
+func.def @split_conversion(%input: view<48xf32>, %output: view<48xbf16>) {
+  %6 = vector.load %input[0] : view<48xf32> -> vector<16xf32>
+  %7 = vector.load %input[16] : view<48xf32> -> vector<16xf32>
+  %8 = vector.load %input[32] : view<48xf32> -> vector<16xf32>
+  %10 = vector.fptrunc %6 : vector<16xf32> to vector<16xbf16>
+  %11 = vector.fptrunc %7 : vector<16xf32> to vector<16xbf16>
+  %12 = vector.fptrunc %8 : vector<16xf32> to vector<16xbf16>
+  %first = vector.slice %10[0] : vector<16xbf16> -> vector<4xbf16>
+  vector.store %first, %output[0] : vector<4xbf16>, view<48xbf16>
+  %19 = vector.slice %10[4] : vector<16xbf16> -> vector<4xbf16>
+  vector.store %19, %output[4] : vector<4xbf16>, view<48xbf16>
+  %18 = vector.slice %10[8] : vector<16xbf16> -> vector<8xbf16>
+  vector.store %18, %output[8] : vector<8xbf16>, view<48xbf16>
+  vector.store %11, %output[16] : vector<16xbf16>, view<48xbf16>
+  vector.store %12, %output[32] : vector<16xbf16>, view<48xbf16>
+  func.return
+}

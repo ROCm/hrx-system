@@ -589,7 +589,7 @@ static iree_status_t loom_aie2p_plan_software_products(
       params, IREE_ARRAYSIZE(params));
 }
 
-static const uint16_t kAie2pVectorPacketBitCounts[] = {128u, 256u, 512u};
+static const uint16_t kAie2pVectorPacketBitCounts[] = {512u, 256u, 128u};
 static const uint16_t kAie2pVectorPacketLaneCounts[] = {128u, 64u, 32u, 16u,
                                                         8u};
 static const loom_target_vector_packet_lane_limit_t

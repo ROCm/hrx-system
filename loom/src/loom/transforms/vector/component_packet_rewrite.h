@@ -69,22 +69,33 @@ typedef struct loom_vector_component_record_t {
   uint64_t created_op_count;
   // Authored target-contract result retained for downstream legalization.
   loom_target_contract_query_result_t authored_query_result;
+  // Lanes per packet of the widest input or result along a pure pointwise
+  // chain. Zero if this expression does not participate in window selection.
+  uint16_t window_packet_lanes;
+  // Transfer lanes per result packet. May exceed window_packet_lanes when
+  // an input is wider than the result.
+  uint16_t result_packet_lanes;
+  // Transfer width selected by a composed producer before compaction.
+  uint16_t store_packet_bits;
   // True when non-operand references prevent ordinary SSA replacement.
-  bool blocked;
+  uint8_t blocked : 1;
   // True when this root contains an operation requiring packet legalization.
-  bool demanded;
+  uint8_t demanded : 1;
   // True when the result escapes the selected component.
-  bool escapes;
+  uint8_t escapes : 1;
   // True when the operation only aliases the row-major shape of its operand.
   uint8_t shape_alias : 1;
   // The exact origin consumed by the authored contract requires packets.
   uint8_t origin_requires_packets : 1;
+  // A window consumer requested whole packets at the narrowing producer.
+  uint8_t compact_requested : 1;
+  // A single computation also needs an input selection per packet.
+  uint8_t selects_input : 1;
+  // The authored unary conversion already has multiple uses before a
+  // downstream projection can split a single arithmetic consumer.
+  uint8_t shared_conversion : 1;
   // Strongest partition requirement in the union.
   loom_vector_component_partition_t union_partition;
-  // Minimum cost of one packet when an input needs a separate selection.
-  uint8_t minimum_packet_op_count;
-  // Transfer width selected by a composed producer before compaction.
-  uint16_t store_packet_bits;
 } loom_vector_component_record_t;
 
 typedef struct loom_vector_component_producer_closure_t {
@@ -226,6 +237,12 @@ static inline bool loom_vector_component_producer_closure_demanded(
   return plan->producer_closures != NULL &&
          plan->producer_closures[record_index].demanded;
 }
+
+// Plans fixed windows in reverse definition order. Sparse uses can compute
+// their own lanes. A compact result can instead be packed once upstream.
+iree_status_t loom_vector_component_plan_windows(
+    loom_vector_component_plan_t* plan, uint32_t record_index,
+    uint32_t* out_rewritten_op_count);
 
 // Places closed partial expressions at their first consumers and uses
 // overlapping windows when doing so eliminates more than |expansion_limit|

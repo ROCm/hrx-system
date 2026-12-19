@@ -22,6 +22,106 @@ func.def @oversized_snapshot(%input: buffer, %replacement: i32) -> (vector<4xi32
 
 // ====
 
+// The byte result fits in sixteen packets but its input takes sixty-four.
+// Both additions must share the narrowed input for their own interval.
+func.def @narrowed_windows(%input: view<256xi32>) -> (vector<4xi8>, vector<4xi8>) {
+  %wide = vector.load %input[0] : view<256xi32> -> vector<256xi32>
+  %bytes = vector.trunci %wide : vector<256xi32> to vector<256xi8>
+  %sum = vector.addi %bytes, %bytes : vector<256xi8>
+  %left = vector.slice %sum[8] : vector<256xi8> -> vector<4xi8>
+  %right = vector.slice %sum[252] : vector<256xi8> -> vector<4xi8>
+  func.return %left, %right : vector<4xi8>, vector<4xi8>
+}
+
+// ----
+func.def @narrowed_windows(%input: view<256xi32>) -> (vector<4xi8>, vector<4xi8>) {
+  %16 = vector.load %input[252] : view<256xi32> -> vector<4xi32>
+  %17 = vector.load %input[8] : view<256xi32> -> vector<4xi32>
+  %15 = vector.trunci %17 : vector<4xi32> to vector<4xi8>
+  %left = vector.addi %15, %15 : vector<4xi8>
+  %13 = vector.trunci %16 : vector<4xi32> to vector<4xi8>
+  %right = vector.addi %13, %13 : vector<4xi8>
+  func.return %left, %right : vector<4xi8>, vector<4xi8>
+}
+
+// ====
+
+// Both halves need the snapshot. Pack the conversion into 16-byte results
+// at the original definition and add them in wider groups.
+func.def @compact_snapshot(%input: view<128xi64>) -> (vector<64xi8>, vector<64xi8>) {
+  %words = vector.load %input[0] : view<128xi64> -> vector<128xi64>
+  %bytes = vector.trunci %words : vector<128xi64> to vector<128xi8>
+  %sum = vector.addi %bytes, %bytes : vector<128xi8>
+  %first = vector.slice %sum[0] : vector<128xi8> -> vector<64xi8>
+  %last = vector.slice %sum[64] : vector<128xi8> -> vector<64xi8>
+  func.return %first, %last : vector<64xi8>, vector<64xi8>
+}
+
+// ----
+func.def @compact_snapshot(%input: view<128xi64>) -> (vector<64xi8>, vector<64xi8>) {
+  %25 = vector.load %input[96] : view<128xi64> -> vector<16xi64>
+  %26 = vector.load %input[80] : view<128xi64> -> vector<16xi64>
+  %27 = vector.load %input[64] : view<128xi64> -> vector<16xi64>
+  %28 = vector.load %input[48] : view<128xi64> -> vector<16xi64>
+  %29 = vector.load %input[32] : view<128xi64> -> vector<16xi64>
+  %30 = vector.load %input[16] : view<128xi64> -> vector<16xi64>
+  %31 = vector.load %input[0] : view<128xi64> -> vector<16xi64>
+  %32 = vector.load %input[112] : view<128xi64> -> vector<16xi64>
+  %9 = vector.trunci %31 : vector<16xi64> to vector<16xi8>
+  %11 = vector.trunci %30 : vector<16xi64> to vector<16xi8>
+  %13 = vector.trunci %29 : vector<16xi64> to vector<16xi8>
+  %15 = vector.trunci %28 : vector<16xi64> to vector<16xi8>
+  %17 = vector.trunci %27 : vector<16xi64> to vector<16xi8>
+  %19 = vector.trunci %26 : vector<16xi64> to vector<16xi8>
+  %21 = vector.trunci %25 : vector<16xi64> to vector<16xi8>
+  %23 = vector.trunci %32 : vector<16xi64> to vector<16xi8>
+  %33 = vector.concat<0> %9, %11 : vector<16xi8>, vector<16xi8> -> vector<32xi8>
+  %34 = vector.concat<0> %13, %15 : vector<16xi8>, vector<16xi8> -> vector<32xi8>
+  %35 = vector.concat<0> %33, %34 : vector<32xi8>, vector<32xi8> -> vector<64xi8>
+  %36 = vector.addi %35, %35 : vector<64xi8>
+  %37 = vector.concat<0> %17, %19 : vector<16xi8>, vector<16xi8> -> vector<32xi8>
+  %38 = vector.concat<0> %21, %23 : vector<16xi8>, vector<16xi8> -> vector<32xi8>
+  %39 = vector.concat<0> %37, %38 : vector<32xi8>, vector<32xi8> -> vector<64xi8>
+  %40 = vector.addi %39, %39 : vector<64xi8>
+  func.return %36, %40 : vector<64xi8>, vector<64xi8>
+}
+
+// ====
+
+// The window crosses the join between the two inputs and exceeds the
+// structural slice limit. Each store selects only its own source lanes.
+func.def @store_middle(%first: vector<64xf16>, %last: vector<64xf16>, %output: view<72xf16>) {
+  %words = vector.concat<0> %first, %last : vector<64xf16>, vector<64xf16> -> vector<128xf16>
+  %middle = vector.slice %words[24] : vector<128xf16> -> vector<72xf16>
+  vector.store %middle, %output[0] : vector<72xf16>, view<72xf16>
+  func.return
+}
+
+// ----
+func.def @store_middle(%first: vector<64xf16>, %last: vector<64xf16>, %output: view<72xf16>) {
+  %22 = vector.slice %first[24] : vector<64xf16> -> vector<8xf16>
+  vector.store %22, %output[0] : vector<8xf16>, view<72xf16>
+  %21 = vector.slice %first[32] : vector<64xf16> -> vector<8xf16>
+  vector.store %21, %output[8] : vector<8xf16>, view<72xf16>
+  %20 = vector.slice %first[40] : vector<64xf16> -> vector<8xf16>
+  vector.store %20, %output[16] : vector<8xf16>, view<72xf16>
+  %19 = vector.slice %first[48] : vector<64xf16> -> vector<8xf16>
+  vector.store %19, %output[24] : vector<8xf16>, view<72xf16>
+  %18 = vector.slice %first[56] : vector<64xf16> -> vector<8xf16>
+  vector.store %18, %output[32] : vector<8xf16>, view<72xf16>
+  %17 = vector.slice %last[0] : vector<64xf16> -> vector<8xf16>
+  vector.store %17, %output[40] : vector<8xf16>, view<72xf16>
+  %16 = vector.slice %last[8] : vector<64xf16> -> vector<8xf16>
+  vector.store %16, %output[48] : vector<8xf16>, view<72xf16>
+  %15 = vector.slice %last[16] : vector<64xf16> -> vector<8xf16>
+  vector.store %15, %output[56] : vector<8xf16>, view<72xf16>
+  %14 = vector.slice %last[24] : vector<64xf16> -> vector<8xf16>
+  vector.store %14, %output[64] : vector<8xf16>, view<72xf16>
+  func.return
+}
+
+// ====
+
 // An exclusive load keeps only the selected two row runs.
 func.def @rectangle(%input: buffer, %row: index, %column: index) -> (vector<2x3xi8>) {
   %base = index.constant 0 : offset
