@@ -638,6 +638,7 @@ static iree_status_t iree_hal_amd_fabric_asan_commit_slab(
         .byte_length = state->config.shadow_slab_size,
         .memory = slab.memory.handle,
         .access = state->access.requirements.access,
+        .previous_memory = state->alias_memory.handle,
     };
     const amdf_status_t native_status = state->api->memory_reservation_update(
         state->shadow_reservation, 0, 1, &update);
