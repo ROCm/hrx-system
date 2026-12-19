@@ -22,7 +22,7 @@ static void iree_tokenizer_bpe_record_merge(iree_tokenizer_bpe_model_t* model,
   model->backtrack_tables.split_table[result] =
       (iree_tokenizer_bpe_split_entry_t){
           .left_id = left,
-          .right_id = right,
+          .right_and_partners = right,
           .left_boundary_rank =
               iree_max(rank, right_rank >= left_rank ? right_rank : 0),
           .right_boundary_rank =
@@ -204,6 +204,16 @@ iree_status_t iree_tokenizer_bpe_build_backtrack_tables(
         history);
   }
   iree_allocator_free(model->allocator, history);
+
+  // Histories retain one decomposition per spelling. A boundary can meet
+  // any authored rule, so index every partner after the last history write.
+  const iree_host_size_t rule_count =
+      iree_tokenizer_vocab_merge_count(model->vocab);
+  for (iree_host_size_t i = 0; i < rule_count; ++i) {
+    const iree_tokenizer_merge_t rule = model->merge_hash->rules[i];
+    model->backtrack_tables.split_table[rule.left_id].right_and_partners |=
+        iree_tokenizer_bpe_partner_bit(rule.right_id, model->id_bit_count);
+  }
 
   // Link proper prefixes once all histories are known. Walk each spelling
   // in the same alphabet and at the same symbol boundaries as the encoder.

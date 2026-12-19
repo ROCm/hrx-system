@@ -14,17 +14,25 @@
 // whose operands form at later priorities than the rule itself.
 static bool iree_tokenizer_bpe_is_valid_token_pair(
     const iree_tokenizer_bpe_model_t* model, uint32_t left, uint32_t right) {
+  const uint32_t id_mask = UINT32_MAX >> (32 - model->id_bit_count);
   uint64_t limit = UINT64_MAX;
   for (;;) {
-    iree_tokenizer_merge_hash_result_t merge =
-        iree_tokenizer_vocab_merge_hash_lookup(model->merge_hash, left, right);
-    if (merge.rank != UINT32_MAX && merge.rank + 1 < limit) {
-      return false;
-    }
     const iree_tokenizer_bpe_split_entry_t left_split =
         model->backtrack_tables.split_table[left];
     const iree_tokenizer_bpe_split_entry_t right_split =
         model->backtrack_tables.split_table[right];
+    // A missing bit rules out only a direct merge. Earlier operands can
+    // still merge across the boundary. Collisions get the exact rank check.
+    const uint32_t partner =
+        iree_tokenizer_bpe_partner_bit(right, model->id_bit_count);
+    if (left_split.right_and_partners & partner) {
+      iree_tokenizer_merge_hash_result_t merge =
+          iree_tokenizer_vocab_merge_hash_lookup(model->merge_hash, left,
+                                                 right);
+      if (merge.rank != UINT32_MAX && merge.rank + 1 < limit) {
+        return false;
+      }
+    }
     const uint32_t left_rank = iree_tokenizer_bpe_effective_rank(left_split);
     const uint32_t right_rank = iree_tokenizer_bpe_effective_rank(right_split);
     if (left_rank == 0 && right_rank == 0) {
@@ -32,7 +40,7 @@ static bool iree_tokenizer_bpe_is_valid_token_pair(
     }
     if (left_rank > right_rank) {
       limit = left_split.right_boundary_rank;
-      left = left_split.right_id;
+      left = left_split.right_and_partners & id_mask;
     } else {
       limit = (uint64_t)right_split.left_boundary_rank + 1;
       right = right_split.left_id;
@@ -45,8 +53,8 @@ static bool iree_tokenizer_bpe_cached_pair(
     uint32_t left, uint32_t right) {
   void* cache = iree_tokenizer_bpe_state_pair_cache(state, model);
   const uint32_t index = iree_tokenizer_bpe_pair_cache_index(left, right);
-  const bool compact = model->pair_cache_size ==
-                       IREE_TOKENIZER_BPE_PAIR_COUNT * sizeof(uint32_t);
+  const bool compact =
+      model->id_bit_count <= IREE_TOKENIZER_BPE_COMPACT_ID_BITS;
   const uint64_t key = iree_tokenizer_bpe_pair_cache_key(left, right, compact);
   const uint64_t cached =
       compact ? ((uint32_t*)cache)[index] : ((uint64_t*)cache)[index];

@@ -46,8 +46,9 @@ typedef struct iree_tokenizer_bpe_split_entry_t {
     // For an atom, possible preceding atoms inside vocabulary spellings.
     uint32_t predecessors;
   };
-  // Right operand of the canonical token's final merge.
-  uint32_t right_id;
+  // Low bits hold the right operand of this token's canonical merge. High
+  // bits summarize rules with this token on the left, even for atoms.
+  uint32_t right_and_partners;
   // One-based priority barrier before the left boundary reaches this token.
   uint32_t left_boundary_rank;
   // One-based priority barrier before the right boundary reaches this token.
@@ -57,6 +58,15 @@ typedef struct iree_tokenizer_bpe_split_entry_t {
 // Collisions conservatively keep the two atoms in the same segment.
 static inline uint32_t iree_tokenizer_bpe_predecessor_bit(int32_t token) {
   return UINT32_C(1) << ((uint32_t)token % 32);
+}
+
+// A rule (left, right) sets one bit on left. Scale the low five bits of
+// the right ID into [0, 32 - id_bit_count) without a variable division.
+// Counting from the high bit keeps all buckets above the operand ID.
+static inline uint32_t iree_tokenizer_bpe_partner_bit(uint32_t right,
+                                                      uint32_t id_bit_count) {
+  const uint32_t bucket = (right % 32) * (32 - id_bit_count) / 32;
+  return UINT32_C(0x80000000) >> bucket;
 }
 
 // Both boundaries include the final merge rank. One also includes the
@@ -120,6 +130,10 @@ typedef struct iree_tokenizer_bpe_model_t {
   // one per input byte, when there is no end-of-word suffix.
   bool isolated_byte_fallback;
 
+  // Bits required for a vocabulary ID (1..31). Sizes both the immutable
+  // merge partner sets and the per-encoder boundary cache entries.
+  uint8_t id_bit_count;
+
   // End-of-word suffix (e.g., "</w>" for CLIP).
   // Empty if not used. Appended to each segment before tokenization.
   char end_of_word_suffix[16];
@@ -149,8 +163,6 @@ typedef struct iree_tokenizer_bpe_model_t {
   // Byte offset of the word cache in each state, or zero if disabled.
   iree_host_size_t word_cache_offset;
 
-  // Bytes per state for all pair slots, sized to the vocabulary ID range.
-  uint32_t pair_cache_size;
   // Byte offset of pair cache entries from the state base.
   iree_host_size_t pair_cache_offset;
 } iree_tokenizer_bpe_model_t;
@@ -217,9 +229,9 @@ typedef struct iree_tokenizer_bpe_state_t {
   ((30 + IREE_TOKENIZER_BPE_PAIR_INDEX_BITS) / 2)
 
 static inline uint32_t iree_tokenizer_bpe_pair_cache_size(
-    iree_host_size_t vocab_capacity) {
+    uint32_t id_bit_count) {
   return IREE_TOKENIZER_BPE_PAIR_COUNT *
-         (vocab_capacity <= (1u << IREE_TOKENIZER_BPE_COMPACT_ID_BITS)
+         (id_bit_count <= IREE_TOKENIZER_BPE_COMPACT_ID_BITS
               ? sizeof(uint32_t)
               : sizeof(uint64_t));
 }

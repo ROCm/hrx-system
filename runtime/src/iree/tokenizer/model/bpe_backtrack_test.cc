@@ -181,6 +181,8 @@ TEST_F(BpeBacktrackTest, MergeRankReverse) {
   TestEncode(model(), "abc", {0, 4}, false);  // [a, bc]
   // (ab, d) and (ab, c) occupy the same pair slot. Only (ab, c) must
   // backtrack. Replace a cached acceptance with a rejection and vice versa.
+  // Neither has a direct rule. After peeling ab, d collides with c in b's
+  // partner bits, so the exact lookup must distinguish them.
   TestEncode(model(), "abdabcabd", {3, 4098, 0, 4, 3, 4098}, false);
 }
 
@@ -189,18 +191,26 @@ TEST_F(BpeBacktrackTest, MergeRankReverse) {
 //===----------------------------------------------------------------------===//
 
 TEST(BpePairCacheTest, FullIdRangeAtEachWidth) {
-  constexpr uint32_t kCompactCapacity = 1u << 21;
-  EXPECT_EQ(16u * 1024, iree_tokenizer_bpe_pair_cache_size(kCompactCapacity));
-  EXPECT_EQ(32u * 1024,
-            iree_tokenizer_bpe_pair_cache_size(kCompactCapacity + 1));
+  EXPECT_EQ(16u * 1024, iree_tokenizer_bpe_pair_cache_size(21));
+  EXPECT_EQ(32u * 1024, iree_tokenizer_bpe_pair_cache_size(22));
   for (bool compact : {true, false}) {
-    const uint32_t id = compact ? kCompactCapacity - 1 : INT32_MAX;
+    const uint32_t id = compact ? (1u << 21) - 1 : INT32_MAX;
     const uint64_t key = iree_tokenizer_bpe_pair_cache_key(id, id, compact);
     const uint64_t empty = compact ? UINT32_MAX : UINT64_MAX;
     EXPECT_LT(key, empty >> 1);
     // Changing either ID's highest bit preserves the slot but changes the key.
     EXPECT_NE(key, iree_tokenizer_bpe_pair_cache_key(id >> 1, id, compact));
     EXPECT_NE(key, iree_tokenizer_bpe_pair_cache_key(id, id >> 1, compact));
+  }
+}
+
+TEST(BpePartnerTest, LargestIdLeavesRoomForPartners) {
+  // Two-token, 18-bit, and full int32_t ID ranges.
+  for (uint32_t id_bits : {1u, 18u, 31u}) {
+    const uint32_t max_id = (1u << id_bits) - 1;
+    const uint32_t partner = iree_tokenizer_bpe_partner_bit(max_id, id_bits);
+    EXPECT_NE(0u, partner);
+    EXPECT_EQ(0u, partner & max_id);
   }
 }
 
