@@ -756,11 +756,10 @@ iree_status_t loom_low_lower_source_op_execution_count_plus_one(
   uint16_t block_index = 0;
   if (body != NULL && function_block != NULL &&
       loom_region_try_block_index(body, function_block, &block_index)) {
-    uint64_t block_count = 0;
-    bool block_count_exact = false;
+    uint64_t block_count;
     IREE_RETURN_IF_ERROR(loom_low_lower_source_block_execution_count(
-        context, block_index, &block_count, &block_count_exact));
-    if (!block_count_exact ||
+        context, block_index, &block_count));
+    if (block_count == UINT64_MAX ||
         !loom_low_lower_report_multiply_u64(execution_count, block_count,
                                             &execution_count)) {
       *out_execution_count_plus_one =

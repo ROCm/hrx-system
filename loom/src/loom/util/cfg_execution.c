@@ -89,8 +89,11 @@ iree_status_t loom_cfg_execution_classify_unmodeled_blocks(
     for (uint16_t block_index = 0; block_index < graph->block_count;
          ++block_index) {
       const uint32_t node = control->blocks[block_index].node;
+      // Each nonreturning block has its own synthetic exit. A path into
+      // that region can lose control dependence after the first such block.
       if (node != LOOM_CFG_CONTROL_INVALID &&
-          unmodeled_components[control->nodes[node].component]) {
+          (!graph->blocks[block_index].can_reach_exit ||
+           unmodeled_components[control->nodes[node].component])) {
         iree_bitmap_set(*out_unmodeled_blocks, block_index);
       }
     }
@@ -102,6 +105,8 @@ iree_status_t loom_cfg_execution_classify_unmodeled_blocks(
 typedef struct loom_cfg_execution_loop_model_t {
   // Natural loops used to expand the block bounds.
   const loom_cfg_loop_nest_t* loops;
+  // A header with no finite bound cannot model its control alternatives.
+  const uint64_t* block_bounds;
   // Indexed by loop, or NULL when all finite counts are exact.
   const bool* variable_trips;
 } loom_cfg_execution_loop_model_t;
@@ -114,6 +119,7 @@ static bool loom_cfg_execution_loop_selector_is_modeled(const void* user_data,
   return loop != LOOM_CFG_LOOP_NEST_NONE &&
          loops->loops[loop].header_index == block_index &&
          loops->graph->blocks[block_index].successor_count == 2 &&
+         model->block_bounds[block_index] != UINT64_MAX &&
          (!model->variable_trips || !model->variable_trips[loop]);
 }
 
@@ -126,19 +132,28 @@ iree_status_t loom_cfg_execution_counts_calculate(
   bool single_path = false;
   const bool bounded = loom_cfg_loop_nest_calculate_bounds(
       loops, trip_bounds, storage, &single_path);
-  if (bounded && single_path) {
-    out_counts->path = variable_trips ? LOOM_CFG_EXECUTION_PATH_VARIABLE_TRIPS
-                                      : LOOM_CFG_EXECUTION_PATH_FIXED;
-    if (!variable_trips) {
-      out_counts->values = storage;
+  if (!bounded) {
+    if (!control || !loops->reducible ||
+        !loops->graph->blocks[0].can_reach_exit) {
       return iree_ok_status();
     }
+    out_counts->path = LOOM_CFG_EXECUTION_PATH_UNBOUNDED;
+  } else if (single_path) {
+    out_counts->path = variable_trips ? LOOM_CFG_EXECUTION_PATH_VARIABLE_TRIPS
+                                      : LOOM_CFG_EXECUTION_PATH_FIXED;
   }
-  if (!control || !bounded) {
+  // With only header exits, UINT64_MAX already covers every unknown
+  // multiplicity. Only finite variable bounds or alternatives need a mask.
+  if (single_path && !variable_trips) {
+    out_counts->values = storage;
+    return iree_ok_status();
+  }
+  if (!control) {
     return iree_ok_status();
   }
   const loom_cfg_execution_loop_model_t model = {
       .loops = loops,
+      .block_bounds = storage,
       .variable_trips = variable_trips,
   };
   IREE_RETURN_IF_ERROR(loom_cfg_execution_classify_unmodeled_blocks(

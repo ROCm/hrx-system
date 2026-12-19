@@ -128,13 +128,14 @@ bool loom_cfg_loop_nest_calculate_block_execution_counts(
     uint64_t* out_block_counts);
 
 // Computes bounds and reports single-path structure in one retained-graph pass.
-// Returns whether all bounds are finite. out_exact distinguishes modeled loop
-// headers from conditional paths independently of boundedness. Output storage
-// is initialized even for partially bounded or irreducible control.
+// Returns whether all bounds are finite. out_single_path is true when only
+// single-entry, header-tested loops with one backedge and one exit select
+// successors, independently of the trip bounds. Output storage is initialized
+// even for partially bounded or irreducible control.
 bool loom_cfg_loop_nest_calculate_bounds(const loom_cfg_loop_nest_t* nest,
                                          const uint64_t* trip_bounds,
                                          uint64_t* out_block_bounds,
-                                         bool* out_exact);
+                                         bool* out_single_path);
 
 // Retains an upper bound for each block even when another path has an unknown
 // count. UINT64_MAX denotes an unknown or overflowing trip/block bound.

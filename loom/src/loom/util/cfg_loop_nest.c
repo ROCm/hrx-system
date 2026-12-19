@@ -343,10 +343,10 @@ static uint64_t loom_cfg_loop_nest_bound_product(uint64_t lhs, uint64_t rhs) {
 bool loom_cfg_loop_nest_calculate_bounds(const loom_cfg_loop_nest_t* nest,
                                          const uint64_t* trip_bounds,
                                          uint64_t* out_block_bounds,
-                                         bool* out_exact) {
+                                         bool* out_single_path) {
   const loom_cfg_graph_t* graph = nest->graph;
   bool bounded = nest->reducible;
-  *out_exact = true;
+  *out_single_path = nest->reducible;
   for (iree_host_size_t i = 0; i < graph->block_count; ++i) {
     out_block_bounds[i] = !graph->blocks[i].reachable            ? 0
                           : graph->blocks[i].component_is_cyclic ? UINT64_MAX
@@ -358,7 +358,7 @@ bool loom_cfg_loop_nest_calculate_bounds(const loom_cfg_loop_nest_t* nest,
     if (graph->blocks[i].successor_count != 2 ||
         loop_index == LOOM_CFG_LOOP_NEST_NONE ||
         nest->loops[loop_index].header_index != i) {
-      *out_exact = false;
+      *out_single_path = false;
     }
   }
   if (!nest->reducible) {
@@ -367,9 +367,9 @@ bool loom_cfg_loop_nest_calculate_bounds(const loom_cfg_loop_nest_t* nest,
   // Header slots first hold body bounds, with parents preceding children.
   for (iree_host_size_t i = nest->loop_count; i > 0; --i) {
     const loom_cfg_natural_loop_t* loop = &nest->loops[i - 1];
-    const uint64_t trips = loom_cfg_loop_nest_has_counted_header(nest, loop)
-                               ? trip_bounds[i - 1]
-                               : UINT64_MAX;
+    const bool counted = loom_cfg_loop_nest_has_counted_header(nest, loop);
+    *out_single_path &= counted;
+    const uint64_t trips = counted ? trip_bounds[i - 1] : UINT64_MAX;
     const uint64_t parent =
         loop->parent_loop_index == LOOM_CFG_LOOP_NEST_NONE
             ? 1

@@ -18,6 +18,7 @@ static iree_status_t loom_low_lower_calculate_block_execution_counts(
   if (!iree_any_bit_set(body->flags, LOOM_REGION_INSTANCE_FLAG_CFG)) {
     multipliers[0] = 1;
     analysis->blocks.values = multipliers;
+    analysis->blocks.path = LOOM_CFG_EXECUTION_PATH_FIXED;
     return iree_ok_status();
   }
   const loom_value_fact_cfg_region_t* region =
@@ -72,9 +73,7 @@ iree_status_t loom_low_lower_source_block_execution_counts(
       &context->function_analysis.execution_counts;
   IREE_RETURN_IF_ERROR(
       loom_low_lower_initialize_block_execution_counts(context));
-  if (analysis->blocks.values != NULL &&
-      (analysis->blocks.unmodeled_blocks.bit_count == 0 ||
-       iree_bitmap_none_set(analysis->blocks.unmodeled_blocks))) {
+  if (analysis->blocks.path == LOOM_CFG_EXECUTION_PATH_FIXED) {
     *out_counts = analysis->blocks.values;
   }
   return iree_ok_status();
@@ -82,17 +81,10 @@ iree_status_t loom_low_lower_source_block_execution_counts(
 
 iree_status_t loom_low_lower_source_block_execution_count(
     loom_low_lower_context_t* context, uint16_t block_index,
-    uint64_t* out_count, bool* out_exact) {
-  *out_count = 0;
-  *out_exact = false;
+    uint64_t* out_count) {
   IREE_RETURN_IF_ERROR(
       loom_low_lower_initialize_block_execution_counts(context));
-  const loom_low_lower_execution_counts_t* analysis =
-      &context->function_analysis.execution_counts;
-  if (!loom_cfg_execution_count_is_exact(&analysis->blocks, block_index)) {
-    return iree_ok_status();
-  }
-  *out_count = analysis->blocks.values[block_index];
-  *out_exact = true;
+  *out_count = loom_cfg_execution_count_on_return(
+      &context->function_analysis.execution_counts.blocks, block_index);
   return iree_ok_status();
 }

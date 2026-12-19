@@ -151,11 +151,10 @@ static iree_status_t loom_pipeline_realization_record_copies(
             module, &worker->facts->context,
             read ? copy->source.type : copy->dest.type, row.bytes_per_copy);
         const uint16_t block = copy->op->parent_block->region_index;
-        row.worker_visits_known =
-            loom_cfg_execution_count_is_exact(&worker->execution_counts, block);
-        row.visits_per_worker = row.worker_visits_known
-                                    ? worker->execution_counts.values[block]
-                                    : 0;
+        const uint64_t visits = loom_cfg_execution_count_on_return(
+            &worker->execution_counts, block);
+        row.worker_visits_known = visits != UINT64_MAX;
+        row.visits_per_worker = row.worker_visits_known ? visits : 0;
         row.visits = 0;
         row.visits_known =
             participants_known && row.worker_visits_known &&

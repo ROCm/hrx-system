@@ -35,12 +35,11 @@ typedef struct loom_low_lower_execution_counts_t {
 iree_status_t loom_low_lower_source_block_execution_counts(
     loom_low_lower_context_t* context, const uint64_t** out_counts);
 
-// Returns the execution count for one source-function block when exact.
-// Branch-local and variable-trip body counts are unknown. Their reconverged
-// continuation can retain the multiplier of enclosing fixed-trip loops.
+// Reports visits to one block per completed invocation, or UINT64_MAX when
+// unknown. Reconvergence restores the count of the enclosing fixed loops.
 iree_status_t loom_low_lower_source_block_execution_count(
     loom_low_lower_context_t* context, uint16_t block_index,
-    uint64_t* out_count, bool* out_exact);
+    uint64_t* out_count);
 
 #ifdef __cplusplus
 }  // extern "C"
