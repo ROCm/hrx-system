@@ -678,6 +678,7 @@ static const loom_target_math_policy_t kSpirvMathPolicy = {
     .recipe_shape = LOOM_TARGET_MATH_RECIPE_SHAPE_FLAT,
     .f32_recipe_lanes = 4,
     .f64_recipe_lanes = 4,
+    .scale_product = LOOM_TARGET_MATH_SCALE_PRODUCT_FIXED_POINT,
     .opaque_matrix_components = true,
     .may_flush_subnormals = true,
     .sqrt_negative_is_undefined = true,

@@ -221,11 +221,12 @@ enum loom_target_math_recipe_e {
   LOOM_TARGET_MATH_RECIPE_RANGE_REDUCED_ACTIVATION = 47,
   // Reduce tanh, asinh, acosh, and atanh about multiples of log(2)/2.
   LOOM_TARGET_MATH_RECIPE_RANGE_REDUCED_HYPERBOLIC = 48,
+  // Round a product once using a required FMA with a negative-zero addend.
+  LOOM_TARGET_MATH_RECIPE_MUL_FMA = 49,
 };
 
 // Number of recipe ordinals available to recipe-indexed metadata tables.
-#define LOOM_TARGET_MATH_RECIPE_COUNT \
-  ((int)LOOM_TARGET_MATH_RECIPE_RANGE_REDUCED_HYPERBOLIC + 1)
+#define LOOM_TARGET_MATH_RECIPE_COUNT ((int)LOOM_TARGET_MATH_RECIPE_MUL_FMA + 1)
 
 // Reserved byte selecting REJECT in a policy rule instead of a recipe.
 #define LOOM_TARGET_MATH_POLICY_RECIPE_REJECT UINT8_MAX
@@ -451,6 +452,9 @@ typedef struct loom_target_math_policy_table_t {
   // Required FMA forms composed in a wider floating-point format. Neither
   // set authorizes contracting an ordinary multiply and add.
   loom_scalar_type_set_t wide_fma_types;
+  // Unroll at most this many ordered integer-composed FMAs in a dot.
+  // Zero imposes no limit. Native scalar FMAs remain unrolled.
+  uint8_t integer_dot_unroll_lanes;
   // One-based constraint ordinal reported for operations without a span.
   uint8_t default_constraint;
   // Source permissions required before ordered-rule and fallback queries.
@@ -492,6 +496,19 @@ typedef struct loom_target_math_capture_t {
   uint8_t widened_lanes;
 } loom_target_math_capture_t;
 
+// How to apply a block scale when the product has a proven narrow range.
+typedef uint8_t loom_target_math_scale_product_t;
+enum loom_target_math_scale_product_e {
+  // Ordinary multiplication, subject to may_flush_subnormals.
+  LOOM_TARGET_MATH_SCALE_PRODUCT_F32 = 0,
+  // AFN multiplication is exact for normal products of narrow factors.
+  LOOM_TARGET_MATH_SCALE_PRODUCT_NORMAL_F32 = 1,
+  // Use a grouped dot when both factors are exactly representable in BF16.
+  LOOM_TARGET_MATH_SCALE_PRODUCT_PAIRED_BF16 = 2,
+  // Carry signs and specials in integers when float modes are optional.
+  LOOM_TARGET_MATH_SCALE_PRODUCT_FIXED_POINT = 3,
+};
+
 struct loom_target_math_policy_t {
   // Stable policy name used in diagnostics.
   iree_string_view_t name;
@@ -511,6 +528,8 @@ struct loom_target_math_policy_t {
   loom_target_math_capture_t unary_capture;
   // Per-thread limits when two input vectors must stay live together.
   loom_target_math_capture_t binary_capture;
+  // Preferred arithmetic for block-scaled decoding.
+  loom_target_math_scale_product_t scale_product;
   // Matrix component ownership is opaque. Select whole-matrix operations
   // before expanding recipes on the scalar inside the native traversal.
   bool opaque_matrix_components;

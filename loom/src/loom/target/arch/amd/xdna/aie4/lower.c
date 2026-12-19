@@ -16,7 +16,6 @@
 #include "loom/target/arch/amd/xdna/aie/matrix.h"
 #include "loom/target/arch/amd/xdna/aie/register_op.h"
 #include "loom/target/arch/amd/xdna/aie/rodata.h"
-#include "loom/target/arch/amd/xdna/aie/vector_decode.h"
 #include "loom/target/arch/amd/xdna/aie/vector_memory.h"
 #include "loom/target/arch/amd/xdna/aie/vector_scalarization.h"
 #include "loom/target/arch/amd/xdna/aie/vector_table.h"
@@ -639,8 +638,6 @@ static const loom_target_legalizer_rule_t kCoreRules[] = {
     LOOM_MATH_ENCODED_EXTREMA_RULES(VECTOR, LOOM_SCALAR_TYPE_SET_FLOAT),
     LOOM_MATH_ENCODED_EXTREMA_REDUCTION_RULE(
         LOOM_SCALAR_TYPE_SET_FLOAT, loom_math_match_extremum_reduction),
-    {.root_kind = LOOM_OP_VECTOR_DECODE,
-     .legalize = loom_aie_legalize_vector_decode},
     {.root_kind = LOOM_OP_VECTOR_TABLE_LOOKUP,
      .first_operand_element_types = LOOM_SCALAR_TYPE_SET_F32,
      .legalize = loom_aie4_legalize_f32_table},

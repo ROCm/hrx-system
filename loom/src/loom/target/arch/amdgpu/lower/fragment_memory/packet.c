@@ -1331,7 +1331,10 @@ bool loom_amdgpu_fragment_memory_select_fp8_load_decode_plan(
 
   loom_amdgpu_fp8_decode_action_t fp8_load_decode = {0};
   if (plan->fp8_load_scale_source != LOOM_VALUE_ID_INVALID) {
-    if (has_scalef32_descriptor) {
+    if (has_scalef32_descriptor &&
+        loom_amdgpu_fp8_classify_f32_scale(fact_table,
+                                           plan->fp8_load_scale_source) !=
+            LOOM_AMDGPU_FP8_SCALE_MULTIPLY) {
       fp8_load_decode = (loom_amdgpu_fp8_decode_action_t){
           .kind = LOOM_AMDGPU_FP8_DECODE_ACTION_KIND_SCALEF32_BF16_PAIR,
           .value_flags = decode_value_flags,

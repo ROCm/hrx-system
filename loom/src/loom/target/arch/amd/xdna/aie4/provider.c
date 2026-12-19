@@ -16,8 +16,40 @@
 #include "loom/target/math_policy.h"
 #include "loom/transforms/math/callable.h"
 
+#define LOOM_AIE4_MATH_CONSTRAINTS(_)                                      \
+  _(FLOAT_LE32, float_le32, "math.element.float_le32")                     \
+  _(FIXED_RADIANS_F32, fixed_radians_f32, "math.recipe.fixed_radians_f32") \
+  _(INVERSE_TRIGONOMETRY, inverse_trigonometry,                            \
+    "math.recipe.inverse_trigonometry")                                    \
+  _(RANGE_REDUCED_ACTIVATION, range_reduced_activation,                    \
+    "math.recipe.range_reduced_activation")                                \
+  _(RANGE_REDUCED_EXPONENTIAL, range_reduced_exponential,                  \
+    "math.recipe.range_reduced_exponential")                               \
+  _(RANGE_REDUCED_HYPERBOLIC, range_reduced_hyperbolic,                    \
+    "math.recipe.range_reduced_hyperbolic")                                \
+  _(CUBE_ROOT, cube_root, "math.recipe.cube_root")                         \
+  _(ERF, erf, "math.recipe.erf")                                           \
+  _(SCALED_ERFC, scaled_erfc, "math.recipe.scaled_erfc")                   \
+  _(SUPPORTED, supported, "math.op.supported")                             \
+  _(F32_PACKET, f32_packet, "math.shape.aie4_f32_arithmetic")              \
+  _(AFN, afn, "math.subnormal.afn")                                        \
+  _(MUL_FMA, mul_fma, "math.recipe.mul_fma")                               \
+  _(F32_SCALAR, f32_scalar, "math.shape.f32_scalar")                       \
+  _(ROOT, root, "math.root.afn")                                           \
+  _(QUOTIENT, quotient, "math.div.afn_arcp")                               \
+  _(REMAINDER_U32, remainder_u32, "math.recipe.remainder_u32")             \
+  _(ROUND_INTEGRAL, round_integral, "math.recipe.round_integral")
+
+enum loom_aie4_math_constraint_e {
+  LOOM_AIE4_MATH_NONE = 0,
+#define LOOM_AIE4_MATH_ENUM(name, field, value) LOOM_AIE4_MATH_##name,
+  LOOM_AIE4_MATH_CONSTRAINTS(LOOM_AIE4_MATH_ENUM)
+#undef LOOM_AIE4_MATH_ENUM
+};
+
 enum loom_aie4_math_rule_e {
   LOOM_AIE4_MATH_RULE_F32_ARITHMETIC,
+  LOOM_AIE4_MATH_RULE_F32_PRODUCT,
   LOOM_AIE4_MATH_RULE_F32_ROOT,
   LOOM_AIE4_MATH_RULE_F32_QUOTIENT,
   LOOM_AIE4_MATH_RULE_REMAINDER_U32,
@@ -61,9 +93,17 @@ static const loom_target_math_policy_rule_span_t
         [LOOM_TARGET_MATH_OP_GELUF_LOGISTIC] =
             LOOM_AIE4_MATH_SPAN(ACTIVATION, 1),
         [LOOM_TARGET_MATH_OP_GELUF_ERF] = LOOM_AIE4_MATH_SPAN(SCALED_ERFC, 1),
-        [LOOM_TARGET_MATH_OP_ADDF] = LOOM_AIE4_MATH_SPAN(F32_ARITHMETIC, 1),
-        [LOOM_TARGET_MATH_OP_SUBF] = LOOM_AIE4_MATH_SPAN(F32_ARITHMETIC, 1),
-        [LOOM_TARGET_MATH_OP_MULF] = LOOM_AIE4_MATH_SPAN(F32_ARITHMETIC, 1),
+        [LOOM_TARGET_MATH_OP_ADDF] = {.rule_start =
+                                          LOOM_AIE4_MATH_RULE_F32_ARITHMETIC,
+                                      .rule_count = 1,
+                                      .fallback_constraint =
+                                          LOOM_AIE4_MATH_AFN},
+        [LOOM_TARGET_MATH_OP_SUBF] = {.rule_start =
+                                          LOOM_AIE4_MATH_RULE_F32_ARITHMETIC,
+                                      .rule_count = 1,
+                                      .fallback_constraint =
+                                          LOOM_AIE4_MATH_AFN},
+        [LOOM_TARGET_MATH_OP_MULF] = LOOM_AIE4_MATH_SPAN(F32_ARITHMETIC, 2),
         [LOOM_TARGET_MATH_OP_DIVF] = LOOM_AIE4_MATH_SPAN(F32_QUOTIENT, 1),
         [LOOM_TARGET_MATH_OP_SQRTF] = LOOM_AIE4_MATH_SPAN(F32_ROOT, 1),
         [LOOM_TARGET_MATH_OP_RSQRTF] = LOOM_AIE4_MATH_SPAN(F32_ROOT, 1),
@@ -75,36 +115,6 @@ static const loom_target_math_policy_rule_span_t
         [LOOM_TARGET_MATH_OP_TRUNCF] = LOOM_AIE4_MATH_SPAN(INTEGRAL, 1),
 };
 #undef LOOM_AIE4_MATH_SPAN
-
-#define LOOM_AIE4_MATH_CONSTRAINTS(_)                                      \
-  _(FLOAT_LE32, float_le32, "math.element.float_le32")                     \
-  _(FIXED_RADIANS_F32, fixed_radians_f32, "math.recipe.fixed_radians_f32") \
-  _(INVERSE_TRIGONOMETRY, inverse_trigonometry,                            \
-    "math.recipe.inverse_trigonometry")                                    \
-  _(RANGE_REDUCED_ACTIVATION, range_reduced_activation,                    \
-    "math.recipe.range_reduced_activation")                                \
-  _(RANGE_REDUCED_EXPONENTIAL, range_reduced_exponential,                  \
-    "math.recipe.range_reduced_exponential")                               \
-  _(RANGE_REDUCED_HYPERBOLIC, range_reduced_hyperbolic,                    \
-    "math.recipe.range_reduced_hyperbolic")                                \
-  _(CUBE_ROOT, cube_root, "math.recipe.cube_root")                         \
-  _(ERF, erf, "math.recipe.erf")                                           \
-  _(SCALED_ERFC, scaled_erfc, "math.recipe.scaled_erfc")                   \
-  _(SUPPORTED, supported, "math.op.supported")                             \
-  _(F32_PACKET, f32_packet, "math.shape.aie4_f32_arithmetic")              \
-  _(AFN, afn, "math.subnormal.afn")                                        \
-  _(F32_SCALAR, f32_scalar, "math.shape.f32_scalar")                       \
-  _(ROOT, root, "math.root.afn")                                           \
-  _(QUOTIENT, quotient, "math.div.afn_arcp")                               \
-  _(REMAINDER_U32, remainder_u32, "math.recipe.remainder_u32")             \
-  _(ROUND_INTEGRAL, round_integral, "math.recipe.round_integral")
-
-enum loom_aie4_math_constraint_e {
-  LOOM_AIE4_MATH_NONE = 0,
-#define LOOM_AIE4_MATH_ENUM(name, field, value) LOOM_AIE4_MATH_##name,
-  LOOM_AIE4_MATH_CONSTRAINTS(LOOM_AIE4_MATH_ENUM)
-#undef LOOM_AIE4_MATH_ENUM
-};
 
 typedef struct loom_aie4_math_constraint_strings_t {
 #define LOOM_AIE4_MATH_FIELD(name, field, value) char field[sizeof(value)];
@@ -174,8 +184,14 @@ static const loom_target_math_policy_rule_t kRules[] = {
                    .required_fastmath_flags =
                        LOOM_TARGET_MATH_FASTMATH_FLAG_AFN},
          .element_constraint = LOOM_AIE4_MATH_F32_PACKET,
-         .shape_constraint = LOOM_AIE4_MATH_F32_PACKET,
-         .permission_constraint = LOOM_AIE4_MATH_AFN},
+         .shape_constraint = LOOM_AIE4_MATH_F32_PACKET},
+    [LOOM_AIE4_MATH_RULE_F32_PRODUCT] =
+        {.match = {.element_types = LOOM_SCALAR_TYPE_SET_F32,
+                   .lane_domains = LOOM_TARGET_MATH_LANE_DOMAIN_SET_ALL,
+                   .shape = LOOM_TARGET_MATH_POLICY_SHAPE_STATIC_ELEMENTS,
+                   .minimum_lane_count = 1},
+         .recipe = LOOM_TARGET_MATH_RECIPE_MUL_FMA,
+         .decision_constraint = LOOM_AIE4_MATH_MUL_FMA},
     [LOOM_AIE4_MATH_RULE_F32_ROOT] =
         {.match = {.element_types = LOOM_SCALAR_TYPE_SET_F32,
                    .lane_domains = LOOM_TARGET_MATH_LANE_DOMAIN_SET_SCALAR,
@@ -219,6 +235,7 @@ static const loom_target_math_policy_table_t kMathTable = {
     .integer_fma_types =
         LOOM_SCALAR_TYPE_SET_FLOAT_LE16 | LOOM_SCALAR_TYPE_SET_F32,
     .integer_fma_packet_lanes = 32,
+    .integer_dot_unroll_lanes = 4,
     .source_functions = kSourceFunctions,
     .evaluations = kEvaluations,
     .rules = kRules,
@@ -230,7 +247,10 @@ static const loom_target_math_policy_table_t kMathTable = {
 static void loom_aie4_initialize_math_policy(
     loom_target_math_policy_registry_t* out_registry) {
   static const loom_target_math_policy_t kPolicy = {
-      .name = IREE_SVL("aie4-math"), .table = &kMathTable};
+      .name = IREE_SVL("aie4-math"),
+      .table = &kMathTable,
+      .scale_product = LOOM_TARGET_MATH_SCALE_PRODUCT_NORMAL_F32,
+  };
   static const loom_target_math_policy_registry_entry_t kEntry = {
       .contract_set_stable_id = AIE4_CORE_DESCRIPTOR_SET_ID,
       .policy = &kPolicy};

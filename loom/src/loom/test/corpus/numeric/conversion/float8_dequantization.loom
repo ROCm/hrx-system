@@ -1,58 +1,62 @@
 // Every byte encoding crosses scalar and packed conversion paths. Row scales
-// are runtime data; the oracle uses scalar arithmetic and independent stores.
+// are runtime data. Each 2048-byte result has its own 16-byte guards on
+// both sides in one DMA binding. The reference uses scalar arithmetic.
 
-kernel.def @float8_dequantization() {
-  %unit = index.constant 1 : index
-  %width = index.constant 64 : index
-  kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%width, %unit, %unit) : index
-} launch(%input: buffer, %scales: buffer, %scalar_output: buffer, %vector_output: buffer, %bfloat_output: buffer, %decoded_output: buffer) {
+func.def @float8_dequantization(%raw_input: buffer, %raw_scales: buffer, %raw_output: buffer) {
+  %input, %scales, %output = buffer.assume.noalias %raw_input, %raw_scales, %raw_output : buffer, buffer, buffer
   %base = index.constant 0 : offset
-  %lane = kernel.workitem.id<x> : index
   %e4_source = buffer.view %input[%base] : buffer -> view<64x4xf8E4M3>
   %e5_source = buffer.view %input[%base] : buffer -> view<64x4xf8E5M2>
   %scale_source = buffer.view %scales[%base] : buffer -> view<64xf32>
-  %scalar_result = buffer.view %scalar_output[%base] : buffer -> view<2x64x4xf32>
-  %vector_result = buffer.view %vector_output[%base] : buffer -> view<2x64x4xf32>
-  %bfloat_result = buffer.view %bfloat_output[%base] : buffer -> view<4x64x4xbf16>
-  %decoded_result = buffer.view %decoded_output[%base] : buffer -> view<64x4x2xf32>
-  %scale = view.load %scale_source[%lane] : view<64xf32> -> f32
-  %scale_vector = vector.splat %scale : vector<4xf32>
-  %e4 = vector.load %e4_source[%lane, 0] : view<64x4xf8E4M3> -> vector<4xf8E4M3>
-  %e5 = vector.load %e5_source[%lane, 0] : view<64x4xf8E5M2> -> vector<4xf8E5M2>
-  %e4_wide = vector.extf %e4 : vector<4xf8E4M3> to vector<4xf32>
-  %e5_wide = vector.extf %e5 : vector<4xf8E5M2> to vector<4xf32>
-  %e4_brain = vector.extf %e4 : vector<4xf8E4M3> to vector<4xbf16>
-  %e5_brain = vector.extf %e5 : vector<4xf8E5M2> to vector<4xbf16>
-  %e4_scaled = vector.mulf %e4_wide, %scale_vector : vector<4xf32>
-  %e5_scaled = vector.mulf %e5_wide, %scale_vector : vector<4xf32>
-  %e4_scaled_brain = vector.fptrunc %e4_scaled : vector<4xf32> to vector<4xbf16>
-  %e5_scaled_brain = vector.fptrunc %e5_scaled : vector<4xf32> to vector<4xbf16>
-  vector.store %e4_wide, %vector_result[0, %lane, 0] : vector<4xf32>, view<2x64x4xf32>
-  vector.store %e5_wide, %vector_result[1, %lane, 0] : vector<4xf32>, view<2x64x4xf32>
-  vector.store %e4_brain, %bfloat_result[0, %lane, 0] : vector<4xbf16>, view<4x64x4xbf16>
-  vector.store %e5_brain, %bfloat_result[1, %lane, 0] : vector<4xbf16>, view<4x64x4xbf16>
-  vector.store %e4_scaled_brain, %bfloat_result[2, %lane, 0] : vector<4xbf16>, view<4x64x4xbf16>
-  vector.store %e5_scaled_brain, %bfloat_result[3, %lane, 0] : vector<4xbf16>, view<4x64x4xbf16>
+  %scalar_offset = index.constant 16 : offset
+  %scalar_result = buffer.view %output[%scalar_offset] : buffer -> view<2x64x4xf32>
+  %vector_offset = index.constant 2096 : offset
+  %vector_result = buffer.view %output[%vector_offset] : buffer -> view<2x64x4xf32>
+  %bfloat_offset = index.constant 4176 : offset
+  %bfloat_result = buffer.view %output[%bfloat_offset] : buffer -> view<4x64x4xbf16>
+  %decoded_offset = index.constant 6256 : offset
+  %decoded_result = buffer.view %output[%decoded_offset] : buffer -> view<64x4x2xf32>
   %begin = index.constant 0 : index
-  %end = index.constant 4 : index
+  %rows = index.constant 64 : index
+  %columns = index.constant 4 : index
   %step = index.constant 1 : index
   %schema = encoding.define #encoding.f8e4m3<affine=scale_only, payload_elements=2, scale_format=f32, scale_group_elements=2, scale_operands=1, scale_topology=block_1d> : encoding<schema>
-  %decode_scale = vector.splat %scale : vector<1xf32>
-  scf.for %column = [%begin to %end step %step] {
-    %e4_scalar = view.load %e4_source[%lane, %column] : view<64x4xf8E4M3> -> f8E4M3
-    %e5_scalar = view.load %e5_source[%lane, %column] : view<64x4xf8E5M2> -> f8E5M2
-    %e4_scalar_wide = scalar.extf %e4_scalar : f8E4M3 to f32
-    %e5_scalar_wide = scalar.extf %e5_scalar : f8E5M2 to f32
-    view.store %e4_scalar_wide, %scalar_result[0, %lane, %column] : f32, view<2x64x4xf32>
-    view.store %e5_scalar_wide, %scalar_result[1, %lane, %column] : f32, view<2x64x4xf32>
-    %payload = vector.splat %e4_scalar : vector<2xf8E4M3>
-    %decoded = vector.decode %payload using %schema {scale = %decode_scale : vector<1xf32>} : vector<2xf8E4M3>, encoding<schema> -> vector<2xf32>
-    vector.store %decoded, %decoded_result[%lane, %column, 0] : vector<2xf32>, view<64x4x2xf32>
+  scf.for %row = [%begin to %rows step %step] {
+    %scale = view.load %scale_source[%row] : view<64xf32> -> f32
+    %scale_vector = vector.splat %scale : vector<4xf32>
+    %e4 = vector.load %e4_source[%row, 0] : view<64x4xf8E4M3> -> vector<4xf8E4M3>
+    %e5 = vector.load %e5_source[%row, 0] : view<64x4xf8E5M2> -> vector<4xf8E5M2>
+    %e4_wide = vector.extf %e4 : vector<4xf8E4M3> to vector<4xf32>
+    %e5_wide = vector.extf %e5 : vector<4xf8E5M2> to vector<4xf32>
+    %e4_bf16 = vector.extf %e4 : vector<4xf8E4M3> to vector<4xbf16>
+    %e5_bf16 = vector.extf %e5 : vector<4xf8E5M2> to vector<4xbf16>
+    %e4_scaled = vector.mulf %e4_wide, %scale_vector : vector<4xf32>
+    %e5_scaled = vector.mulf %e5_wide, %scale_vector : vector<4xf32>
+    %e4_scaled_bf16 = vector.fptrunc %e4_scaled : vector<4xf32> to vector<4xbf16>
+    %e5_scaled_bf16 = vector.fptrunc %e5_scaled : vector<4xf32> to vector<4xbf16>
+    vector.store %e4_wide, %vector_result[0, %row, 0] : vector<4xf32>, view<2x64x4xf32>
+    vector.store %e5_wide, %vector_result[1, %row, 0] : vector<4xf32>, view<2x64x4xf32>
+    vector.store %e4_bf16, %bfloat_result[0, %row, 0] : vector<4xbf16>, view<4x64x4xbf16>
+    vector.store %e5_bf16, %bfloat_result[1, %row, 0] : vector<4xbf16>, view<4x64x4xbf16>
+    vector.store %e4_scaled_bf16, %bfloat_result[2, %row, 0] : vector<4xbf16>, view<4x64x4xbf16>
+    vector.store %e5_scaled_bf16, %bfloat_result[3, %row, 0] : vector<4xbf16>, view<4x64x4xbf16>
+    %decode_scale = vector.splat %scale : vector<1xf32>
+    scf.for %column = [%begin to %columns step %step] {
+      %e4_scalar = view.load %e4_source[%row, %column] : view<64x4xf8E4M3> -> f8E4M3
+      %e5_scalar = view.load %e5_source[%row, %column] : view<64x4xf8E5M2> -> f8E5M2
+      %e4_scalar_wide = scalar.extf %e4_scalar : f8E4M3 to f32
+      %e5_scalar_wide = scalar.extf %e5_scalar : f8E5M2 to f32
+      view.store %e4_scalar_wide, %scalar_result[0, %row, %column] : f32, view<2x64x4xf32>
+      view.store %e5_scalar_wide, %scalar_result[1, %row, %column] : f32, view<2x64x4xf32>
+      %payload = vector.splat %e4_scalar : vector<2xf8E4M3>
+      %decoded = vector.decode %payload using %schema {scale = %decode_scale : vector<1xf32>} : vector<2xf8E4M3>, encoding<schema> -> vector<2xf32>
+      vector.store %decoded, %decoded_result[%row, %column, 0] : vector<2xf32>, view<64x4x2xf32>
+    }
   }
-  kernel.return
+  func.return
 }
 
-func.def @float8_dequantization_oracle(%input: buffer, %scales: buffer, %scalar_output: buffer, %vector_output: buffer, %bfloat_output: buffer, %decoded_output: buffer) {
+func.def @float8_dequantization_oracle(%input: buffer, %scales: buffer, %output: buffer) {
   %base = index.constant 0 : offset
   %begin = index.constant 0 : index
   %rows = index.constant 64 : index
@@ -62,10 +66,14 @@ func.def @float8_dequantization_oracle(%input: buffer, %scales: buffer, %scalar_
   %e5_source = buffer.view %input[%base] : buffer -> view<64x4xf8E5M2>
   %bytes = buffer.view %input[%base] : buffer -> view<64x4xi8>
   %scale_source = buffer.view %scales[%base] : buffer -> view<64xf32>
-  %scalar_result = buffer.view %scalar_output[%base] : buffer -> view<2x64x4xf32>
-  %vector_result = buffer.view %vector_output[%base] : buffer -> view<2x64x4xf32>
-  %bfloat_result = buffer.view %bfloat_output[%base] : buffer -> view<4x64x4xbf16>
-  %decoded_result = buffer.view %decoded_output[%base] : buffer -> view<64x4x2xf32>
+  %scalar_offset = index.constant 16 : offset
+  %scalar_result = buffer.view %output[%scalar_offset] : buffer -> view<2x64x4xf32>
+  %vector_offset = index.constant 2096 : offset
+  %vector_result = buffer.view %output[%vector_offset] : buffer -> view<2x64x4xf32>
+  %bfloat_offset = index.constant 4176 : offset
+  %bfloat_result = buffer.view %output[%bfloat_offset] : buffer -> view<4x64x4xbf16>
+  %decoded_offset = index.constant 6256 : offset
+  %decoded_result = buffer.view %output[%decoded_offset] : buffer -> view<64x4x2xf32>
   %magnitude_mask = scalar.constant 127 : i32
   %sign_mask = scalar.constant 128 : i32
   %sign_shift = scalar.constant 24 : i32
@@ -79,20 +87,20 @@ func.def @float8_dequantization_oracle(%input: buffer, %scales: buffer, %scalar_
       %e5 = view.load %e5_source[%row, %column] : view<64x4xf8E5M2> -> f8E5M2
       %e4_wide = scalar.extf %e4 : f8E4M3 to f32
       %e5_wide = scalar.extf %e5 : f8E5M2 to f32
-      %e4_brain = scalar.fptrunc %e4_wide : f32 to bf16
-      %e5_brain = scalar.fptrunc %e5_wide : f32 to bf16
+      %e4_bf16 = scalar.fptrunc %e4_wide : f32 to bf16
+      %e5_bf16 = scalar.fptrunc %e5_wide : f32 to bf16
       %e4_scaled = scalar.mulf %e4_wide, %scale : f32
       %e5_scaled = scalar.mulf %e5_wide, %scale : f32
-      %e4_scaled_brain = scalar.fptrunc %e4_scaled : f32 to bf16
-      %e5_scaled_brain = scalar.fptrunc %e5_scaled : f32 to bf16
+      %e4_scaled_bf16 = scalar.fptrunc %e4_scaled : f32 to bf16
+      %e5_scaled_bf16 = scalar.fptrunc %e5_scaled : f32 to bf16
       view.store %e4_wide, %scalar_result[0, %row, %column] : f32, view<2x64x4xf32>
       view.store %e5_wide, %scalar_result[1, %row, %column] : f32, view<2x64x4xf32>
       view.store %e4_wide, %vector_result[0, %row, %column] : f32, view<2x64x4xf32>
       view.store %e5_wide, %vector_result[1, %row, %column] : f32, view<2x64x4xf32>
-      view.store %e4_brain, %bfloat_result[0, %row, %column] : bf16, view<4x64x4xbf16>
-      view.store %e5_brain, %bfloat_result[1, %row, %column] : bf16, view<4x64x4xbf16>
-      view.store %e4_scaled_brain, %bfloat_result[2, %row, %column] : bf16, view<4x64x4xbf16>
-      view.store %e5_scaled_brain, %bfloat_result[3, %row, %column] : bf16, view<4x64x4xbf16>
+      view.store %e4_bf16, %bfloat_result[0, %row, %column] : bf16, view<4x64x4xbf16>
+      view.store %e5_bf16, %bfloat_result[1, %row, %column] : bf16, view<4x64x4xbf16>
+      view.store %e4_scaled_bf16, %bfloat_result[2, %row, %column] : bf16, view<4x64x4xbf16>
+      view.store %e5_scaled_bf16, %bfloat_result[3, %row, %column] : bf16, view<4x64x4xbf16>
       // IEEE E4M3 reserves the top exponent; scalar E4M3FN uses it for finite
       // values except the final NaN payload. Decode those IEEE cases explicitly.
       %byte = view.load %bytes[%row, %column] : view<64x4xi8> -> i8
@@ -119,11 +127,11 @@ check.scenario @float8_dequantization_values {
     %seed = check.entropy.read %entropy[%trial] : check.entropy -> i64
     %input = check.generate.iota offset(-128) step(1) : tensor<256xi8>
     %scales = check.generate.random.uniform seed(%seed) range(-2.0 to 2.0) : tensor<64xf32>
-    %scalar_storage = check.generate.fill value(-123.0) : tensor<520xf32>
-    %vector_storage = check.generate.fill value(-123.0) : tensor<520xf32>
-    %bfloat_storage = check.generate.fill value(-123.0) : tensor<1040xbf16>
-    %decoded_storage = check.generate.fill value(-123.0) : tensor<520xf32>
-    %scalar_output = check.tensor.view %scalar_storage offset(16) : tensor<520xf32> -> tensor<512xf32>
+    %storage = check.generate.fill value(61) : tensor<8320xi8>
+    %scalar_storage = check.tensor.view %storage offset(0) : tensor<8320xi8> -> tensor<520xf32>
+    %vector_storage = check.tensor.view %storage offset(2080) : tensor<8320xi8> -> tensor<520xf32>
+    %bfloat_storage = check.tensor.view %storage offset(4160) : tensor<8320xi8> -> tensor<1040xbf16>
+    %decoded_storage = check.tensor.view %storage offset(6240) : tensor<8320xi8> -> tensor<520xf32>
     %vector_output = check.tensor.view %vector_storage offset(16) : tensor<520xf32> -> tensor<512xf32>
     %bfloat_output = check.tensor.view %bfloat_storage offset(16) : tensor<1040xbf16> -> tensor<1024xbf16>
     %decoded_output = check.tensor.view %decoded_storage offset(16) : tensor<520xf32> -> tensor<512xf32>
@@ -136,7 +144,7 @@ check.scenario @float8_dequantization_values {
     %e5_bfloat_zero = check.tensor.view %bfloat_output offset(512) : tensor<1024xbf16> -> tensor<1xbf16>
     %e4_scaled_zero = check.tensor.view %bfloat_output offset(1024) : tensor<1024xbf16> -> tensor<1xbf16>
     %e5_scaled_zero = check.tensor.view %bfloat_output offset(1536) : tensor<1024xbf16> -> tensor<1xbf16>
-    check.compare<@float8_dequantization, @float8_dequantization_oracle>(%input, %scales, %scalar_output, %vector_output, %bfloat_output, %decoded_output) : (tensor<256xi8>, tensor<64xf32>, tensor<512xf32>, tensor<512xf32>, tensor<1024xbf16>, tensor<512xf32>) -> () {
+    check.compare<@float8_dequantization, @float8_dequantization_oracle>(%input, %scales, %storage) : (tensor<256xi8>, tensor<64xf32>, tensor<8320xi8>) -> () {
       check.expect.approximate actual(%scalar_storage) expected(%scalar_storage) atol(0.0) rtol(0.0) nan(same) : tensor<520xf32>, tensor<520xf32>
       check.expect.approximate actual(%vector_storage) expected(%vector_storage) atol(0.0) rtol(0.0) nan(same) : tensor<520xf32>, tensor<520xf32>
       check.expect.approximate actual(%bfloat_storage) expected(%bfloat_storage) atol(0.0) rtol(0.0) nan(same) : tensor<1040xbf16>, tensor<1040xbf16>
@@ -155,15 +163,12 @@ check.scenario @float8_dequantization_values {
   check.trial[1](%trial: index, %entropy: check.entropy) {
     %input = check.generate.iota offset(-128) step(1) : tensor<256xi8>
     %scales = check.generate.iota offset(-2.0) step(1.0) period(5) : tensor<64xf32>
-    %scalar_storage = check.generate.fill value(-123.0) : tensor<520xf32>
-    %vector_storage = check.generate.fill value(-123.0) : tensor<520xf32>
-    %bfloat_storage = check.generate.fill value(-123.0) : tensor<1040xbf16>
-    %decoded_storage = check.generate.fill value(-123.0) : tensor<520xf32>
-    %scalar_output = check.tensor.view %scalar_storage offset(16) : tensor<520xf32> -> tensor<512xf32>
-    %vector_output = check.tensor.view %vector_storage offset(16) : tensor<520xf32> -> tensor<512xf32>
-    %bfloat_output = check.tensor.view %bfloat_storage offset(16) : tensor<1040xbf16> -> tensor<1024xbf16>
-    %decoded_output = check.tensor.view %decoded_storage offset(16) : tensor<520xf32> -> tensor<512xf32>
-    check.compare<@float8_dequantization, @float8_dequantization_oracle>(%input, %scales, %scalar_output, %vector_output, %bfloat_output, %decoded_output) : (tensor<256xi8>, tensor<64xf32>, tensor<512xf32>, tensor<512xf32>, tensor<1024xbf16>, tensor<512xf32>) -> () {
+    %storage = check.generate.fill value(61) : tensor<8320xi8>
+    %scalar_storage = check.tensor.view %storage offset(0) : tensor<8320xi8> -> tensor<520xf32>
+    %vector_storage = check.tensor.view %storage offset(2080) : tensor<8320xi8> -> tensor<520xf32>
+    %bfloat_storage = check.tensor.view %storage offset(4160) : tensor<8320xi8> -> tensor<1040xbf16>
+    %decoded_storage = check.tensor.view %storage offset(6240) : tensor<8320xi8> -> tensor<520xf32>
+    check.compare<@float8_dequantization, @float8_dequantization_oracle>(%input, %scales, %storage) : (tensor<256xi8>, tensor<64xf32>, tensor<8320xi8>) -> () {
       check.expect.approximate actual(%scalar_storage) expected(%scalar_storage) atol(0.0) rtol(0.0) nan(same) : tensor<520xf32>, tensor<520xf32>
       check.expect.approximate actual(%vector_storage) expected(%vector_storage) atol(0.0) rtol(0.0) nan(same) : tensor<520xf32>, tensor<520xf32>
       check.expect.approximate actual(%bfloat_storage) expected(%bfloat_storage) atol(0.0) rtol(0.0) nan(same) : tensor<1040xbf16>, tensor<1040xbf16>
@@ -173,10 +178,26 @@ check.scenario @float8_dequantization_values {
   check.return
 }
 
+// Decodes an E8M0 byte without using the encoded-vector path under test.
+func.def inline @decode_e8m0_scale(%scale_byte: i32) -> (f32) {
+  %minimum_code = scalar.constant 0 : i32
+  %exponent_shift = scalar.constant 23 : i32
+  %nan_code = scalar.constant 255 : i32
+  %minimum_bits = scalar.constant 4194304 : i32
+  %nan_bits = scalar.constant 2143289344 : i32
+  %exponent_bits = scalar.shli %scale_byte, %exponent_shift : i32
+  %is_minimum = scalar.cmpi eq, %scale_byte, %minimum_code : i32
+  %finite_bits = scf.select %is_minimum, %minimum_bits, %exponent_bits : i32
+  %is_nan = scalar.cmpi eq, %scale_byte, %nan_code : i32
+  %bits = scf.select %is_nan, %nan_bits, %finite_bits : i32
+  %scale = scalar.bitcast %bits : i32 to f32
+  func.return %scale : f32
+}
+
 // Each scenario invocation decodes one runtime case. Directed scale words
 // cover the E8M0 edges while deterministic entropy expands payload coverage.
 // A single MXFP8 group covers the ordinary BF16 decode path.
-func.def inline @e8m0_mxfp8_bf16_body(%input_buffer: buffer, %output_buffer: buffer) {
+func.def @e8m0_mxfp8_bf16(%input_buffer: buffer, %output_buffer: buffer) {
   %input, %output = buffer.assume.noalias %input_buffer, %output_buffer : buffer, buffer
   %base = index.constant 0 : offset
   %payload_offset = index.constant 4 : offset
@@ -193,26 +214,43 @@ func.def inline @e8m0_mxfp8_bf16_body(%input_buffer: buffer, %output_buffer: buf
   func.return
 }
 
-kernel.def @e8m0_mxfp8_bf16() {
-  %unit = index.constant 1 : index
-  kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%unit, %unit, %unit) : index
-} launch(%input_buffer: buffer, %output_buffer: buffer) {
-  func.call @e8m0_mxfp8_bf16_body(%input_buffer, %output_buffer) : (buffer, buffer)
-  kernel.return
+// The shared input has a packed scale word followed by E4M3FN bytes.
+// Read each scale byte directly and round only the final scalar product.
+func.def inline @mxfp8_bf16_reference(%input: buffer, %output: buffer, %extent: index, %group_size: index) {
+  %base = index.constant 0 : offset
+  %payload_offset = index.constant 4 : offset
+  %begin = index.constant 0 : index
+  %step = index.constant 1 : index
+  %scales = buffer.view %input[%base] : buffer -> view<4xi8>
+  %codes = buffer.view %input[%payload_offset] : buffer -> view<[%extent]xf8E4M3>
+  %result = buffer.view %output[%base] : buffer -> view<[%extent]xbf16>
+  scf.for %i = [%begin to %extent step %step] {
+    %group = index.div %i, %group_size : index
+    %byte = view.load %scales[%group] : view<4xi8> -> i8
+    %exponent = scalar.extui %byte : i8 to i32
+    %scale = func.call @decode_e8m0_scale(%exponent) : (i32) -> (f32)
+    %code = view.load %codes[%i] : view<[%extent]xf8E4M3> -> f8E4M3
+    %value = scalar.extf %code : f8E4M3 to f32
+    %scaled = scalar.mulf %value, %scale : f32
+    %rounded = scalar.fptrunc %scaled : f32 to bf16
+    view.store %rounded, %result[%i] : bf16, view<[%extent]xbf16>
+  }
+  func.return
 }
 
 func.def @e8m0_mxfp8_bf16_oracle(%input_buffer: buffer, %output_buffer: buffer) {
-  func.call @e8m0_mxfp8_bf16_body(%input_buffer, %output_buffer) : (buffer, buffer)
+  %extent = index.constant 8 : index
+  %group_size = index.constant 8 : index
+  func.call @mxfp8_bf16_reference(%input_buffer, %output_buffer, %extent, %group_size) : (buffer, buffer, index, index)
   func.return
 }
 
 check.scenario @e8m0_mxfp8_bf16_values {
   check.trial[1](%trial: index, %entropy: check.entropy) {
     %input = check.generate.iota offset(0) step(16843009) period(256) : tensor<3xi32>
-    %expected_input = check.generate.iota offset(0) step(16843009) period(256) : tensor<3xi32>
     %output = check.generate.fill value(-123.0) : tensor<8xbf16>
     check.compare<@e8m0_mxfp8_bf16, @e8m0_mxfp8_bf16_oracle>(%input, %output) : (tensor<3xi32>, tensor<8xbf16>) -> () {
-      check.expect.bitwise actual(%input) expected(%expected_input) : tensor<3xi32>
+      check.expect.bitwise actual(%input) expected(%input) : tensor<3xi32>
       check.expect.bitwise actual(%output) expected(%output) : tensor<8xbf16>
     }
   }
@@ -220,10 +258,9 @@ check.scenario @e8m0_mxfp8_bf16_values {
     %input_entropy = check.entropy.fork %entropy name("e8m0_mxfp8_bf16_input") : check.entropy
     %input_seed = check.entropy.read %input_entropy[%trial] : check.entropy -> i64
     %input = check.generate.random.uniform seed(%input_seed) range(-2147483648 to 2147483647) : tensor<3xi32>
-    %expected_input = check.generate.random.uniform seed(%input_seed) range(-2147483648 to 2147483647) : tensor<3xi32>
     %output = check.generate.fill value(-123.0) : tensor<8xbf16>
     check.compare<@e8m0_mxfp8_bf16, @e8m0_mxfp8_bf16_oracle>(%input, %output) : (tensor<3xi32>, tensor<8xbf16>) -> () {
-      check.expect.bitwise actual(%input) expected(%expected_input) : tensor<3xi32>
+      check.expect.bitwise actual(%input) expected(%input) : tensor<3xi32>
       check.expect.approximate actual(%output) expected(%output) atol(0.0) rtol(0.0) nan(same) : tensor<8xbf16>, tensor<8xbf16>
     }
   }
@@ -231,7 +268,7 @@ check.scenario @e8m0_mxfp8_bf16_values {
 }
 
 // Four packed E8M0 groups cover minimum, identity, doubled, and NaN scales.
-func.def inline @e8m0_mxfp8_grouped_body(%payload_buffer: buffer, %scale_buffer: buffer, %output_buffer: buffer) {
+func.def @e8m0_mxfp8_grouped(%payload_buffer: buffer, %scale_buffer: buffer, %output_buffer: buffer) {
   %payload_input, %scale_input, %output = buffer.assume.noalias %payload_buffer, %scale_buffer, %output_buffer : buffer, buffer, buffer
   %base = index.constant 0 : offset
   %e4_bf16_output_offset = index.constant 128 : offset
@@ -269,25 +306,55 @@ func.def inline @e8m0_mxfp8_grouped_body(%payload_buffer: buffer, %scale_buffer:
   func.return
 }
 
-kernel.def @e8m0_mxfp8_grouped() {
-  %unit = index.constant 1 : index
-  kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%unit, %unit, %unit) : index
-} launch(%payload_buffer: buffer, %scale_buffer: buffer, %output_buffer: buffer) {
-  func.call @e8m0_mxfp8_grouped_body(%payload_buffer, %scale_buffer, %output_buffer) : (buffer, buffer, buffer)
-  kernel.return
-}
-
-func.def @e8m0_mxfp8_grouped_oracle(%payload_buffer: buffer, %scale_buffer: buffer, %output_buffer: buffer) {
-  func.call @e8m0_mxfp8_grouped_body(%payload_buffer, %scale_buffer, %output_buffer) : (buffer, buffer, buffer)
+func.def @e8m0_mxfp8_grouped_oracle(%payload: buffer, %scales: buffer, %output: buffer) {
+  %base = index.constant 0 : offset
+  %e4_bf16_output_offset = index.constant 128 : offset
+  %e4_f16_output_offset = index.constant 192 : offset
+  %e5_f32_output_offset = index.constant 256 : offset
+  %e5_bf16_output_offset = index.constant 384 : offset
+  %e5_f16_output_offset = index.constant 448 : offset
+  %origin = index.constant 0 : index
+  %e4_f32_output_view = buffer.view %output[%base] : buffer -> view<32xf32>
+  %e4_bf16_output_view = buffer.view %output[%e4_bf16_output_offset] : buffer -> view<32xbf16>
+  %e4_f16_output_view = buffer.view %output[%e4_f16_output_offset] : buffer -> view<32xf16>
+  %e5_f32_output_view = buffer.view %output[%e5_f32_output_offset] : buffer -> view<32xf32>
+  %e5_bf16_output_view = buffer.view %output[%e5_bf16_output_offset] : buffer -> view<32xbf16>
+  %e5_f16_output_view = buffer.view %output[%e5_f16_output_offset] : buffer -> view<32xf16>
+  %count = index.constant 32 : index
+  %group_size = index.constant 8 : index
+  %step = index.constant 1 : index
+  %codes = buffer.view %payload[%base] : buffer -> view<32xi8>
+  %bytes = buffer.view %scales[%base] : buffer -> view<4xi8>
+  scf.for %i = [%origin to %count step %step] {
+    %group = index.div %i, %group_size : index
+    %byte = view.load %bytes[%group] : view<4xi8> -> i8
+    %exponent = scalar.extui %byte : i8 to i32
+    %scale = func.call @decode_e8m0_scale(%exponent) : (i32) -> (f32)
+    %code = view.load %codes[%i] : view<32xi8> -> i8
+    %e4 = scalar.bitcast %code : i8 to f8E4M3
+    %e4_value = scalar.extf %e4 : f8E4M3 to f32
+    %e4_f32 = scalar.mulf %e4_value, %scale : f32
+    %e4_bf16 = scalar.fptrunc %e4_f32 : f32 to bf16
+    %e4_f16 = scalar.fptrunc %e4_f32 : f32 to f16
+    view.store %e4_f32, %e4_f32_output_view[%i] : f32, view<32xf32>
+    view.store %e4_bf16, %e4_bf16_output_view[%i] : bf16, view<32xbf16>
+    view.store %e4_f16, %e4_f16_output_view[%i] : f16, view<32xf16>
+    %e5 = scalar.bitcast %code : i8 to f8E5M2
+    %e5_value = scalar.extf %e5 : f8E5M2 to f32
+    %e5_f32 = scalar.mulf %e5_value, %scale : f32
+    %e5_bf16 = scalar.fptrunc %e5_f32 : f32 to bf16
+    %e5_f16 = scalar.fptrunc %e5_f32 : f32 to f16
+    view.store %e5_f32, %e5_f32_output_view[%i] : f32, view<32xf32>
+    view.store %e5_bf16, %e5_bf16_output_view[%i] : bf16, view<32xbf16>
+    view.store %e5_f16, %e5_f16_output_view[%i] : f16, view<32xf16>
+  }
   func.return
 }
 
 check.scenario @e8m0_mxfp8_grouped_values {
   check.trial[1](%trial: index, %entropy: check.entropy) {
     %payload = check.generate.fill value(56) : tensor<32xi8>
-    %expected_payload = check.generate.fill value(56) : tensor<32xi8>
     %scale = check.generate.fill value(-8356096) : tensor<1xi32>
-    %expected_scale = check.generate.fill value(-8356096) : tensor<1xi32>
     %output = check.generate.fill value(-123) : tensor<512xi8>
     %e4_f32_output = check.tensor.view %output offset(0) : tensor<512xi8> -> tensor<32xf32>
     %e4_bf16_output = check.tensor.view %output offset(128) : tensor<512xi8> -> tensor<32xbf16>
@@ -302,8 +369,8 @@ check.scenario @e8m0_mxfp8_grouped_values {
     %e5_finite_bf16 = check.tensor.view %e5_bf16_output offset(0) : tensor<32xbf16> -> tensor<24xbf16>
     %e5_finite_f16 = check.tensor.view %e5_f16_output offset(0) : tensor<32xf16> -> tensor<24xf16>
     check.compare<@e8m0_mxfp8_grouped, @e8m0_mxfp8_grouped_oracle>(%payload, %scale, %output) : (tensor<32xi8>, tensor<1xi32>, tensor<512xi8>) -> () {
-      check.expect.bitwise actual(%payload) expected(%expected_payload) : tensor<32xi8>
-      check.expect.bitwise actual(%scale) expected(%expected_scale) : tensor<1xi32>
+      check.expect.bitwise actual(%payload) expected(%payload) : tensor<32xi8>
+      check.expect.bitwise actual(%scale) expected(%scale) : tensor<1xi32>
       check.expect.approximate actual(%e4_f32_output) expected(%e4_f32_output) atol(0.0) rtol(0.0) nan(same) : tensor<32xf32>, tensor<32xf32>
       check.expect.approximate actual(%e4_bf16_output) expected(%e4_bf16_output) atol(0.0) rtol(0.0) nan(same) : tensor<32xbf16>, tensor<32xbf16>
       check.expect.approximate actual(%e4_f16_output) expected(%e4_f16_output) atol(0.0) rtol(0.0) nan(same) : tensor<32xf16>, tensor<32xf16>
@@ -324,9 +391,7 @@ check.scenario @e8m0_mxfp8_grouped_values {
     %payload_seed = check.entropy.read %payload_entropy[%trial] : check.entropy -> i64
     %scale_seed = check.entropy.read %scale_entropy[%trial] : check.entropy -> i64
     %payload = check.generate.random.uniform seed(%payload_seed) range(-128 to 127) : tensor<32xi8>
-    %expected_payload = check.generate.random.uniform seed(%payload_seed) range(-128 to 127) : tensor<32xi8>
     %scale = check.generate.random.uniform seed(%scale_seed) range(-2147483648 to 2147483647) : tensor<1xi32>
-    %expected_scale = check.generate.random.uniform seed(%scale_seed) range(-2147483648 to 2147483647) : tensor<1xi32>
     %output = check.generate.fill value(-123) : tensor<512xi8>
     %e4_f32_output = check.tensor.view %output offset(0) : tensor<512xi8> -> tensor<32xf32>
     %e4_bf16_output = check.tensor.view %output offset(128) : tensor<512xi8> -> tensor<32xbf16>
@@ -335,8 +400,8 @@ check.scenario @e8m0_mxfp8_grouped_values {
     %e5_bf16_output = check.tensor.view %output offset(384) : tensor<512xi8> -> tensor<32xbf16>
     %e5_f16_output = check.tensor.view %output offset(448) : tensor<512xi8> -> tensor<32xf16>
     check.compare<@e8m0_mxfp8_grouped, @e8m0_mxfp8_grouped_oracle>(%payload, %scale, %output) : (tensor<32xi8>, tensor<1xi32>, tensor<512xi8>) -> () {
-      check.expect.bitwise actual(%payload) expected(%expected_payload) : tensor<32xi8>
-      check.expect.bitwise actual(%scale) expected(%expected_scale) : tensor<1xi32>
+      check.expect.bitwise actual(%payload) expected(%payload) : tensor<32xi8>
+      check.expect.bitwise actual(%scale) expected(%scale) : tensor<1xi32>
       check.expect.approximate actual(%e4_f32_output) expected(%e4_f32_output) atol(0.0) rtol(0.0) nan(same) : tensor<32xf32>, tensor<32xf32>
       check.expect.approximate actual(%e4_bf16_output) expected(%e4_bf16_output) atol(0.0) rtol(0.0) nan(same) : tensor<32xbf16>, tensor<32xbf16>
       check.expect.approximate actual(%e4_f16_output) expected(%e4_f16_output) atol(0.0) rtol(0.0) nan(same) : tensor<32xf16>, tensor<32xf16>
@@ -349,7 +414,7 @@ check.scenario @e8m0_mxfp8_grouped_values {
 }
 
 // Two ordinary MXFP8 groups distinguish adjacent packed scale bytes.
-func.def inline @e8m0_mxfp8_wide_bf16_body(%input_buffer: buffer, %output_buffer: buffer) {
+func.def @e8m0_mxfp8_wide_bf16(%input_buffer: buffer, %output_buffer: buffer) {
   %input, %output = buffer.assume.noalias %input_buffer, %output_buffer : buffer, buffer
   %base = index.constant 0 : offset
   %payload_offset = index.constant 4 : offset
@@ -366,26 +431,19 @@ func.def inline @e8m0_mxfp8_wide_bf16_body(%input_buffer: buffer, %output_buffer
   func.return
 }
 
-kernel.def @e8m0_mxfp8_wide_bf16() {
-  %unit = index.constant 1 : index
-  kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%unit, %unit, %unit) : index
-} launch(%input_buffer: buffer, %output_buffer: buffer) {
-  func.call @e8m0_mxfp8_wide_bf16_body(%input_buffer, %output_buffer) : (buffer, buffer)
-  kernel.return
-}
-
 func.def @e8m0_mxfp8_wide_bf16_oracle(%input_buffer: buffer, %output_buffer: buffer) {
-  func.call @e8m0_mxfp8_wide_bf16_body(%input_buffer, %output_buffer) : (buffer, buffer)
+  %extent = index.constant 64 : index
+  %group_size = index.constant 32 : index
+  func.call @mxfp8_bf16_reference(%input_buffer, %output_buffer, %extent, %group_size) : (buffer, buffer, index, index)
   func.return
 }
 
 check.scenario @e8m0_mxfp8_wide_bf16_values {
   check.trial[1](%trial: index, %entropy: check.entropy) {
     %input = check.generate.iota offset(32895) step(16843009) period(256) : tensor<17xi32>
-    %expected_input = check.generate.iota offset(32895) step(16843009) period(256) : tensor<17xi32>
     %output = check.generate.fill value(-123.0) : tensor<64xbf16>
     check.compare<@e8m0_mxfp8_wide_bf16, @e8m0_mxfp8_wide_bf16_oracle>(%input, %output) : (tensor<17xi32>, tensor<64xbf16>) -> () {
-      check.expect.bitwise actual(%input) expected(%expected_input) : tensor<17xi32>
+      check.expect.bitwise actual(%input) expected(%input) : tensor<17xi32>
       check.expect.bitwise actual(%output) expected(%output) : tensor<64xbf16>
     }
   }
@@ -393,10 +451,9 @@ check.scenario @e8m0_mxfp8_wide_bf16_values {
     %input_entropy = check.entropy.fork %entropy name("e8m0_mxfp8_wide_bf16_input") : check.entropy
     %input_seed = check.entropy.read %input_entropy[%trial] : check.entropy -> i64
     %input = check.generate.random.uniform seed(%input_seed) range(-2147483648 to 2147483647) : tensor<17xi32>
-    %expected_input = check.generate.random.uniform seed(%input_seed) range(-2147483648 to 2147483647) : tensor<17xi32>
     %output = check.generate.fill value(-123.0) : tensor<64xbf16>
     check.compare<@e8m0_mxfp8_wide_bf16, @e8m0_mxfp8_wide_bf16_oracle>(%input, %output) : (tensor<17xi32>, tensor<64xbf16>) -> () {
-      check.expect.bitwise actual(%input) expected(%expected_input) : tensor<17xi32>
+      check.expect.bitwise actual(%input) expected(%input) : tensor<17xi32>
       check.expect.approximate actual(%output) expected(%output) atol(0.0) rtol(0.0) nan(same) : tensor<64xbf16>, tensor<64xbf16>
     }
   }
@@ -404,10 +461,7 @@ check.scenario @e8m0_mxfp8_wide_bf16_values {
 }
 
 // One packed MXFP4 group covers the native packet decode path.
-kernel.def @e8m0_mxfp4_bf16() {
-  %unit = index.constant 1 : index
-  kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%unit, %unit, %unit) : index
-} launch(%input_buffer: buffer, %output_buffer: buffer) {
+func.def @e8m0_mxfp4_bf16(%input_buffer: buffer, %output_buffer: buffer) {
   %input, %output = buffer.assume.noalias %input_buffer, %output_buffer : buffer, buffer
   %base = index.constant 0 : offset
   %payload_offset = index.constant 4 : offset
@@ -420,14 +474,11 @@ kernel.def @e8m0_mxfp4_bf16() {
   %scale = vector.load %scale_view[%origin] : view<1xi32> -> vector<1xi32>
   %decoded = vector.decode %payload_bits using %schema {scale = %scale : vector<1xi32>} : vector<4xi32>, encoding<schema> -> vector<32xbf16>
   vector.store %decoded, %output_view[%origin] : vector<32xbf16>, view<32xbf16>
-  kernel.return
+  func.return
 }
 
 // Two packed MXFP4 groups make adjacent scale-byte selection observable.
-kernel.def @e8m0_mxfp4_wide_bf16() {
-  %unit = index.constant 1 : index
-  kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%unit, %unit, %unit) : index
-} launch(%input_buffer: buffer, %output_buffer: buffer) {
+func.def @e8m0_mxfp4_wide_bf16(%input_buffer: buffer, %output_buffer: buffer) {
   %input, %output = buffer.assume.noalias %input_buffer, %output_buffer : buffer, buffer
   %base = index.constant 0 : offset
   %payload_offset = index.constant 4 : offset
@@ -440,59 +491,14 @@ kernel.def @e8m0_mxfp4_wide_bf16() {
   %scale = vector.load %scale_view[%origin] : view<1xi32> -> vector<1xi32>
   %decoded = vector.decode %payload_bits using %schema {scale = %scale : vector<1xi32>} : vector<8xi32>, encoding<schema> -> vector<64xbf16>
   vector.store %decoded, %output_view[%origin] : vector<64xbf16>, view<64xbf16>
-  kernel.return
-}
-
-// Decodes an E8M0 byte without using the encoded-vector path under test.
-func.def inline @decode_e8m0_scale(%scale_byte: i32) -> (f32) {
-  %c0 = scalar.constant 0 : i32
-  %c23 = scalar.constant 23 : i32
-  %c255 = scalar.constant 255 : i32
-  %minimum_bits = scalar.constant 4194304 : i32
-  %nan_bits = scalar.constant 2143289344 : i32
-  %exponent_bits = scalar.shli %scale_byte, %c23 : i32
-  %is_minimum = scalar.cmpi eq, %scale_byte, %c0 : i32
-  %finite_bits = scf.select %is_minimum, %minimum_bits, %exponent_bits : i32
-  %is_nan = scalar.cmpi eq, %scale_byte, %c255 : i32
-  %bits = scf.select %is_nan, %nan_bits, %finite_bits : i32
-  %scale = scalar.bitcast %bits : i32 to f32
-  func.return %scale : f32
+  func.return
 }
 
 // Decodes a signed E2M1 nibble and rounds the scaled value to BF16.
 func.def inline @decode_e8m0_scaled_e2m1(%nibble: i32, %scale: f32) -> (bf16) {
-  %c0 = scalar.constant 0 : i32
-  %c1 = scalar.constant 1 : i32
-  %c7 = scalar.constant 7 : i32
-  %c8 = scalar.constant 8 : i32
-  %c22 = scalar.constant 22 : i32
-  %c23 = scalar.constant 23 : i32
-  %c28 = scalar.constant 28 : i32
-  %f32_exponent_bias = scalar.constant 126 : i32
-  %half_bits = scalar.constant 1056964608 : i32
-  %magnitude = scalar.andi %nibble, %c7 : i32
-  %sign = scalar.andi %nibble, %c8 : i32
-  %is_zero = scalar.cmpi eq, %magnitude, %c0 : i32
-  %is_half = scalar.cmpi eq, %magnitude, %c1 : i32
-  %magnitude_bits = scf.if %is_zero -> (i32) {
-    scf.yield %c0 : i32
-  } else {
-    %nonzero_bits = scf.if %is_half -> (i32) {
-      scf.yield %half_bits : i32
-    } else {
-      %exponent = scalar.shrui %magnitude, %c1 : i32
-      %f32_exponent = scalar.addi %exponent, %f32_exponent_bias : i32
-      %exponent_bits = scalar.shli %f32_exponent, %c23 : i32
-      %mantissa = scalar.andi %magnitude, %c1 : i32
-      %mantissa_bits = scalar.shli %mantissa, %c22 : i32
-      %normal_bits = scalar.ori %exponent_bits, %mantissa_bits : i32
-      scf.yield %normal_bits : i32
-    }
-    scf.yield %nonzero_bits : i32
-  }
-  %sign_bits = scalar.shli %sign, %c28 : i32
-  %signed_bits = scalar.ori %magnitude_bits, %sign_bits : i32
-  %unscaled = scalar.bitcast %signed_bits : i32 to f32
+  %values = vector.constantf [0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0, -0.0, -0.5, -1.0, -1.5, -2.0, -3.0, -4.0, -6.0] : vector<16xf32>
+  %position = index.cast %nibble : i32 to index
+  %unscaled = vector.extract %values[%position] : vector<16xf32> -> f32
   %scaled = scalar.mulf %unscaled, %scale : f32
   %result = scalar.fptrunc %scaled : f32 to bf16
   func.return %result : bf16
@@ -547,13 +553,12 @@ func.def @e8m0_mxfp4_wide_bf16_oracle(%input_buffer: buffer, %output_buffer: buf
 
 check.scenario @e8m0_mxfp4_bf16_subnormal_values {
   check.trial[1](%trial: index, %entropy: check.entropy) {
-    // The first word supplies the scale byte. Four following payload words
+    // The first word supplies the scale byte. Eight following payload words
     // span all 16 E2M1 codes for every directed E8M0 boundary.
     %minimum_input = check.generate.iota offset(0) step(241389886) period(256) : tensor<9xi32>
-    %expected_minimum_input = check.generate.iota offset(0) step(241389886) period(256) : tensor<9xi32>
     %minimum_output = check.generate.fill value(-123.0) : tensor<64xbf16>
     check.compare<@e8m0_mxfp4_bf16, @e8m0_mxfp4_bf16_oracle>(%minimum_input, %minimum_output) : (tensor<9xi32>, tensor<64xbf16>) -> () {
-      check.expect.bitwise actual(%minimum_input) expected(%expected_minimum_input) : tensor<9xi32>
+      check.expect.bitwise actual(%minimum_input) expected(%minimum_input) : tensor<9xi32>
       check.expect.bitwise actual(%minimum_output) expected(%minimum_output) : tensor<64xbf16>
     }
   }
@@ -607,10 +612,9 @@ check.scenario @e8m0_mxfp4_bf16_values {
     %input_entropy = check.entropy.fork %entropy name("e8m0_mxfp4_bf16_input") : check.entropy
     %input_seed = check.entropy.read %input_entropy[%trial] : check.entropy -> i64
     %input = check.generate.random.uniform seed(%input_seed) range(-2147483648 to 2147483647) : tensor<9xi32>
-    %expected_input = check.generate.random.uniform seed(%input_seed) range(-2147483648 to 2147483647) : tensor<9xi32>
     %output = check.generate.fill value(-123.0) : tensor<64xbf16>
     check.compare<@e8m0_mxfp4_bf16, @e8m0_mxfp4_bf16_oracle>(%input, %output) : (tensor<9xi32>, tensor<64xbf16>) -> () {
-      check.expect.bitwise actual(%input) expected(%expected_input) : tensor<9xi32>
+      check.expect.bitwise actual(%input) expected(%input) : tensor<9xi32>
       check.expect.approximate actual(%output) expected(%output) atol(0.0) rtol(0.0) nan(same) : tensor<64xbf16>, tensor<64xbf16>
     }
   }
@@ -623,37 +627,33 @@ check.scenario @e8m0_mxfp4_wide_bf16_values {
   // payload step spans all 16 E2M1 codes in every directed trial.
   check.trial[1](%trial: index, %entropy: check.entropy) {
     %input = check.generate.iota offset(-98560) step(16702650) period(256) : tensor<9xi32>
-    %expected_input = check.generate.iota offset(-98560) step(16702650) period(256) : tensor<9xi32>
     %output = check.generate.fill value(-123.0) : tensor<64xbf16>
     check.compare<@e8m0_mxfp4_wide_bf16, @e8m0_mxfp4_wide_bf16_oracle>(%input, %output) : (tensor<9xi32>, tensor<64xbf16>) -> () {
-      check.expect.bitwise actual(%input) expected(%expected_input) : tensor<9xi32>
+      check.expect.bitwise actual(%input) expected(%input) : tensor<9xi32>
       check.expect.bitwise actual(%output) expected(%output) : tensor<64xbf16>
     }
   }
   check.trial[1](%trial: index, %entropy: check.entropy) {
     %input = check.generate.iota offset(513) step(16702650) period(256) : tensor<9xi32>
-    %expected_input = check.generate.iota offset(513) step(16702650) period(256) : tensor<9xi32>
     %output = check.generate.fill value(-123.0) : tensor<64xbf16>
     check.compare<@e8m0_mxfp4_wide_bf16, @e8m0_mxfp4_wide_bf16_oracle>(%input, %output) : (tensor<9xi32>, tensor<64xbf16>) -> () {
-      check.expect.bitwise actual(%input) expected(%expected_input) : tensor<9xi32>
+      check.expect.bitwise actual(%input) expected(%input) : tensor<9xi32>
       check.expect.bitwise actual(%output) expected(%output) : tensor<64xbf16>
     }
   }
   check.trial[1](%trial: index, %entropy: check.entropy) {
     %input = check.generate.iota offset(32895) step(16702650) period(256) : tensor<9xi32>
-    %expected_input = check.generate.iota offset(32895) step(16702650) period(256) : tensor<9xi32>
     %output = check.generate.fill value(-123.0) : tensor<64xbf16>
     check.compare<@e8m0_mxfp4_wide_bf16, @e8m0_mxfp4_wide_bf16_oracle>(%input, %output) : (tensor<9xi32>, tensor<64xbf16>) -> () {
-      check.expect.bitwise actual(%input) expected(%expected_input) : tensor<9xi32>
+      check.expect.bitwise actual(%input) expected(%input) : tensor<9xi32>
       check.expect.bitwise actual(%output) expected(%output) : tensor<64xbf16>
     }
   }
   check.trial[1](%trial: index, %entropy: check.entropy) {
     %input = check.generate.iota offset(65534) step(16702650) period(256) : tensor<9xi32>
-    %expected_input = check.generate.iota offset(65534) step(16702650) period(256) : tensor<9xi32>
     %output = check.generate.fill value(-123.0) : tensor<64xbf16>
     check.compare<@e8m0_mxfp4_wide_bf16, @e8m0_mxfp4_wide_bf16_oracle>(%input, %output) : (tensor<9xi32>, tensor<64xbf16>) -> () {
-      check.expect.bitwise actual(%input) expected(%expected_input) : tensor<9xi32>
+      check.expect.bitwise actual(%input) expected(%input) : tensor<9xi32>
       check.expect.approximate actual(%output) expected(%output) atol(0.0) rtol(0.0) nan(same) : tensor<64xbf16>, tensor<64xbf16>
     }
   }
@@ -661,11 +661,96 @@ check.scenario @e8m0_mxfp4_wide_bf16_values {
     %input_entropy = check.entropy.fork %entropy name("e8m0_mxfp4_wide_bf16_input") : check.entropy
     %input_seed = check.entropy.read %input_entropy[%trial] : check.entropy -> i64
     %input = check.generate.random.uniform seed(%input_seed) range(-2147483648 to 2147483647) : tensor<9xi32>
-    %expected_input = check.generate.random.uniform seed(%input_seed) range(-2147483648 to 2147483647) : tensor<9xi32>
     %output = check.generate.fill value(-123.0) : tensor<64xbf16>
     check.compare<@e8m0_mxfp4_wide_bf16, @e8m0_mxfp4_wide_bf16_oracle>(%input, %output) : (tensor<9xi32>, tensor<64xbf16>) -> () {
-      check.expect.bitwise actual(%input) expected(%expected_input) : tensor<9xi32>
+      check.expect.bitwise actual(%input) expected(%input) : tensor<9xi32>
       check.expect.approximate actual(%output) expected(%output) atol(0.0) rtol(0.0) nan(same) : tensor<64xbf16>, tensor<64xbf16>
+    }
+  }
+  check.return
+}
+
+// Fill the low six bits in lane order, including the unused bits of the
+// final word. Fields straddle words and the last group has just three lanes.
+func.def @fp6_codes(%input: buffer) {
+  %base = index.constant 0 : offset
+  %start = scalar.constant 0 : i8
+  %step = scalar.constant 1 : i8
+  %codes = vector.iota %start step %step : vector<80xi8>
+  %bytes = vector.bitpack<6> %codes : vector<80xi8> -> vector<15xi32>
+  %words = vector.slice %bytes[0] : vector<15xi32> -> vector<13xi32>
+  %output = buffer.view %input[%base] : buffer -> view<13xi32>
+  vector.store %words, %output[0] : vector<13xi32>, view<13xi32>
+  func.return
+}
+
+func.def @mxfp6_groups(%codes_buffer: buffer, %scale_buffer: buffer, %result_buffer: buffer) {
+  %codes, %scales, %result = buffer.assume.noalias %codes_buffer, %scale_buffer, %result_buffer : buffer, buffer, buffer
+  %base = index.constant 0 : offset
+  %payload_view = buffer.view %codes[%base] : buffer -> view<13xi32>
+  %scale_view = buffer.view %scales[%base] : buffer -> view<1xi32>
+  %output = buffer.view %result[%base] : buffer -> view<2x67xf32>
+  %payload = vector.load %payload_view[0] : view<13xi32> -> vector<13xi32>
+  %factors = vector.load %scale_view[0] : view<1xi32> -> vector<1xi32>
+  %e2m3 = encoding.define #encoding.f6e2m3<affine=scale_only, payload_elements=67, payload_packing=bitfield_stream, payload_registers=13, scale_format=e8m0, scale_group_elements=32, scale_operands=1, scale_topology=block_1d> : encoding<schema>
+  %e3m2 = encoding.define #encoding.f6e3m2<affine=scale_only, payload_elements=67, payload_packing=bitfield_stream, payload_registers=13, scale_format=e8m0, scale_group_elements=32, scale_operands=1, scale_topology=block_1d> : encoding<schema>
+  %e2 = vector.decode %payload using %e2m3 {scale = %factors : vector<1xi32>} : vector<13xi32>, encoding<schema> -> vector<67xf32>
+  %e3 = vector.decode %payload using %e3m2 {scale = %factors : vector<1xi32>} : vector<13xi32>, encoding<schema> -> vector<67xf32>
+  vector.store %e2, %output[0, 0] : vector<67xf32>, view<2x67xf32>
+  vector.store %e3, %output[1, 0] : vector<67xf32>, view<2x67xf32>
+  func.return
+}
+
+// The input traverses every code, then wraps. Read the magnitudes directly
+// from the two FP6 number lines, independent of the packed representation.
+func.def @mxfp6_oracle(%codes_buffer: buffer, %scale_buffer: buffer, %result_buffer: buffer) {
+  %e2m3 = vector.constantf [0.0, 0.125, 0.25, 0.375, 0.5, 0.625, 0.75, 0.875, 1.0, 1.125, 1.25, 1.375, 1.5, 1.625, 1.75, 1.875, 2.0, 2.25, 2.5, 2.75, 3.0, 3.25, 3.5, 3.75, 4.0, 4.5, 5.0, 5.5, 6.0, 6.5, 7.0, 7.5] : vector<32xf32>
+  %e3m2 = vector.constantf [0.0, 0.0625, 0.125, 0.1875, 0.25, 0.3125, 0.375, 0.4375, 0.5, 0.625, 0.75, 0.875, 1.0, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0, 3.5, 4.0, 5.0, 6.0, 7.0, 8.0, 10.0, 12.0, 14.0, 16.0, 20.0, 24.0, 28.0] : vector<32xf32>
+  %base = index.constant 0 : offset
+  %origin = index.constant 0 : index
+  %end = index.constant 67 : index
+  %step = index.constant 1 : index
+  %group_size = index.constant 32 : index
+  %negative_group = index.constant 1 : index
+  %bytes = buffer.view %scale_buffer[%base] : buffer -> view<4xi8>
+  %output = buffer.view %result_buffer[%base] : buffer -> view<2x67xf32>
+  scf.for %i = [%origin to %end step %step] {
+    %group = index.div %i, %group_size : index
+    %byte = view.load %bytes[%group] : view<4xi8> -> i8
+    %exponent = scalar.extui %byte : i8 to i32
+    %scale = func.call @decode_e8m0_scale(%exponent) : (i32) -> (f32)
+    %negative = index.cmp eq, %group, %negative_group : index
+    %negated = scalar.negf %scale : f32
+    %factor = scf.select %negative, %negated, %scale : f32
+    %magnitude = index.rem %i, %group_size : index
+    %e2 = vector.extract %e2m3[%magnitude] : vector<32xf32> -> f32
+    %e3 = vector.extract %e3m2[%magnitude] : vector<32xf32> -> f32
+    %first = scalar.mulf %e2, %factor : f32
+    %second = scalar.mulf %e3, %factor : f32
+    view.store %first, %output[0, %i] : f32, view<2x67xf32>
+    view.store %second, %output[1, %i] : f32, view<2x67xf32>
+  }
+  func.return
+}
+
+check.scenario @mxfp6_groups_values {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %payload = check.generate.fill value(0) : tensor<13xi32>
+    check.generate<@fp6_codes>(%payload) : (tensor<13xi32>) -> ()
+    %identity = check.generate.fill value(127) : tensor<4xi8>
+    %output = check.generate.fill value(-123.0) : tensor<2x67xf32>
+    check.compare<@mxfp6_groups, @mxfp6_oracle>(%payload, %identity, %output) : (tensor<13xi32>, tensor<4xi8>, tensor<2x67xf32>) -> () {
+      check.expect.bitwise actual(%output) expected(%output) : tensor<2x67xf32>
+    }
+  }
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %payload = check.generate.fill value(0) : tensor<13xi32>
+    check.generate<@fp6_codes>(%payload) : (tensor<13xi32>) -> ()
+    // Minimum, maximum, and doubled scales plus an unused NaN byte.
+    %extremes = check.generate.fill value(-8323584) : tensor<1xi32>
+    %output = check.generate.fill value(-123.0) : tensor<2x67xf32>
+    check.compare<@mxfp6_groups, @mxfp6_oracle>(%payload, %extremes, %output) : (tensor<13xi32>, tensor<1xi32>, tensor<2x67xf32>) -> () {
+      check.expect.bitwise actual(%output) expected(%output) : tensor<2x67xf32>
     }
   }
   check.return

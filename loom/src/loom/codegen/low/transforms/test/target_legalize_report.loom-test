@@ -88,6 +88,7 @@ CHECK: COMPILE-REPORT: target_legalization[*] function=records_dynamic_partial_r
 
 test.target<low_core> @test_target
 
+// Extracting a shared scale keeps the payload lanes together.
 func.def target(@test_target) @records_decode_reference_rewrite(%payload: vector<2xf8E4M3>, %scale: vector<1xf32>) -> (vector<2xf32>) {
   %schema = encoding.define #encoding.f8e4m3fn<affine=scale_only, payload_elements=2, scale_format=f32, scale_group_elements=2, scale_operands=1, scale_topology=block_1d> : encoding<schema>
   %decoded = vector.decode %payload using %schema {scale = %scale : vector<1xf32>} : vector<2xf8E4M3>, encoding<schema> -> vector<2xf32>
@@ -95,8 +96,7 @@ func.def target(@test_target) @records_decode_reference_rewrite(%payload: vector
 }
 
 // ----
-CHECK: COMPILE-REPORT: target_legalization legal=0 rewritten=1 scalarized=1 target_rewritten=0 reference_rewritten=1 deferred=0 invalid_ir=0 unsupported=0 unhandled=0 rows=1 *
-CHECK: COMPILE-REPORT: target_legalization[*] * source_op=vector.decode mode=eager policy=prefer-native action=rewritten outcome=reference-fallback contract=unhandled legalizer=vector strategy=reference * source_rejections=0x00000000 source_rejection_detail=0 target_rejections=0x00000000 missing_features=0x00000000 missing_facts=0x00000000 *
+CHECK: COMPILE-REPORT: target_legalization[*] * source_op=vector.decode * action=rewritten outcome=reference-fallback * legalizer=vector strategy=reference * scalarized=false *
 
 // ====
 // RUN: with-checks compile-report target-legalize

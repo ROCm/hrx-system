@@ -1044,6 +1044,15 @@ iree_status_t loom_math_legalize_build_evaluated_recipe(
     loom_rewriter_t* rewriter, loom_math_legalize_source_t* source,
     loom_math_legalize_value_t* out_value) {
   switch (context->decision.recipe) {
+    case LOOM_TARGET_MATH_RECIPE_MUL_FMA: {
+      // Under round-to-nearest, -0 leaves either sign of a zero product
+      // intact. Required fusion also rounds subnormal products just once.
+      loom_math_legalize_value_t addend;
+      IREE_RETURN_IF_ERROR(
+          loom_math_evaluation_build_constant(source, -0.0, &addend));
+      return loom_math_evaluation_build_fma(
+          source, &source->input, &source->secondary_input, &addend, out_value);
+    }
     case LOOM_TARGET_MATH_RECIPE_FIXED_POWER:
       return loom_math_build_fixed_power(
           source, context->power_degree,
@@ -1448,6 +1457,7 @@ iree_status_t loom_math_legalize_build_elementwise_recipe(
     }
     case LOOM_TARGET_MATH_RECIPE_FIXED_POWER:
     case LOOM_TARGET_MATH_RECIPE_PRESERVE_TRIGONOMETRIC_ZEROS:
+    case LOOM_TARGET_MATH_RECIPE_MUL_FMA:
     case LOOM_TARGET_MATH_RECIPE_EXP_EXP2_F32:
     case LOOM_TARGET_MATH_RECIPE_LOG_LOG2_F32:
     case LOOM_TARGET_MATH_RECIPE_SIN_TURNS_F32:

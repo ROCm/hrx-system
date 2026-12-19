@@ -8,10 +8,18 @@
 #define LOOM_TRANSFORMS_VECTOR_FLOAT8_LEGALIZATION_H_
 
 #include "loom/target/legalization.h"
+#include "loom/util/numeric_format.h"
 
 #ifdef __cplusplus
 extern "C" {
 #endif
+
+// Widens one packet, interpreting the bytes according to the storage format.
+// The format's direct scalar type names the carrier of the input bits.
+iree_status_t loom_vector_decode_float8(
+    loom_builder_t* builder, loom_location_id_t location,
+    const loom_numeric_format_info_t* format, loom_value_id_t input,
+    loom_type_t carrier, loom_type_t result, loom_value_id_t* out_value);
 
 // Converts dense FP8 lanes using one numeric cast. Integer operations adjust
 // the exponent and special codes when the schema differs from its carrier.

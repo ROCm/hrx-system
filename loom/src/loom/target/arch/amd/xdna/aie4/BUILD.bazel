@@ -237,7 +237,6 @@ loom_cc_library(
         "//loom/src/loom/target/arch/amd/xdna/aie:matrix",
         "//loom/src/loom/target/arch/amd/xdna/aie:register_op",
         "//loom/src/loom/target/arch/amd/xdna/aie:rodata",
-        "//loom/src/loom/target/arch/amd/xdna/aie:vector_decode",
         "//loom/src/loom/target/arch/amd/xdna/aie:vector_memory",
         "//loom/src/loom/target/arch/amd/xdna/aie:vector_scalarization",
         "//loom/src/loom/target/arch/amd/xdna/aie:vector_table",

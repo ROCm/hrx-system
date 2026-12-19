@@ -660,12 +660,54 @@ static iree_status_t loom_amdgpu_legalize_vector_decode(
   *out_result = (loom_target_legalizer_result_t){
       .action = LOOM_TARGET_LEGALIZER_ACTION_NO_COMMENT,
   };
-  if (loom_amdgpu_vector_decode_can_lower_as_fp8_conversion(
-          context->module, context->fact_table, context->descriptor_set, op)) {
-    *out_result = (loom_target_legalizer_result_t){
-        .action = LOOM_TARGET_LEGALIZER_ACTION_DEFER,
-    };
+  const loom_scalar_type_t carrier = loom_amdgpu_vector_decode_carrier(
+      context->module, context->fact_table, context->descriptor_set, op);
+  if (carrier == LOOM_SCALAR_TYPE_NONE) {
+    return iree_ok_status();
   }
+  const loom_type_t result =
+      loom_module_value_type(context->module, loom_vector_decode_result(op));
+  if (carrier == loom_type_element_type(result)) {
+    out_result->action = LOOM_TARGET_LEGALIZER_ACTION_DEFER;
+    return iree_ok_status();
+  }
+
+  // NVFP4 can produce an exact pair in F16. Ordinary vector casts split
+  // wide F32 intermediates and reuse the target's lossless BF16 pack.
+  loom_rewriter_t* rewriter = context->rewriter;
+  loom_builder_t* builder = &rewriter->builder;
+  loom_builder_set_before(builder, op);
+  const loom_value_id_t checkpoint = loom_rewriter_value_checkpoint(rewriter);
+  const loom_location_id_t location = op->location;
+  const uint32_t count = loom_type_dim_static_size_at(result, 0);
+  const loom_type_t packed =
+      loom_type_shaped_1d(LOOM_TYPE_VECTOR, carrier, count, 0);
+  const loom_type_t wide =
+      loom_type_shaped_1d(LOOM_TYPE_VECTOR, LOOM_SCALAR_TYPE_F32, count, 0);
+  const loom_named_value_t scale = {
+      .name_id = loom_vector_decode_auxiliary_names(op).entries[0].name_id,
+      .value_id = loom_vector_decode_auxiliary(op).values[0],
+  };
+  loom_op_t* decode;
+  IREE_RETURN_IF_ERROR(loom_vector_decode_build(
+      builder, loom_vector_decode_payload(op), loom_vector_decode_schema(op),
+      &scale, 1, packed, location, &decode));
+  loom_op_t* extend;
+  IREE_RETURN_IF_ERROR(loom_vector_extf_build(builder, 0,
+                                              loom_vector_decode_result(decode),
+                                              packed, wide, location, &extend));
+  loom_value_id_t value = loom_vector_extf_result(extend);
+  if (loom_type_element_type(result) == LOOM_SCALAR_TYPE_BF16) {
+    loom_op_t* narrow;
+    IREE_RETURN_IF_ERROR(loom_vector_fptrunc_build(builder, 0, value, wide,
+                                                   result, location, &narrow));
+    value = loom_vector_fptrunc_result(narrow);
+  }
+  IREE_RETURN_IF_ERROR(loom_rewriter_preserve_result_names_on_new_values(
+      rewriter, op, &value, 1, checkpoint));
+  IREE_RETURN_IF_ERROR(
+      loom_rewriter_replace_all_uses_and_erase(rewriter, op, &value, 1));
+  out_result->action = LOOM_TARGET_LEGALIZER_ACTION_REWRITTEN;
   return iree_ok_status();
 }
 

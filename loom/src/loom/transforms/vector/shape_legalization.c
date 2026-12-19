@@ -669,6 +669,7 @@ static iree_status_t loom_vector_static_shape_partition_rewrite(
   }
   loom_rewriter_t* rewriter = context->rewriter;
   uint32_t offset = 0;
+  loom_value_fact_vector_partition_component_t carrier = {0};
   loom_value_fact_vector_partition_t partition;
   if (loom_vector_slice_isa(op)) {
     if (loom_vector_slice_offsets(op).count != 0) {
@@ -683,6 +684,21 @@ static iree_status_t loom_vector_static_shape_partition_rewrite(
     }
     partition = loom_value_fact_table_query_vector_partition(
         context->fact_table, source);
+    // A computed register has no tuple to project. When the window itself
+    // requires several carriers, split the single input just like a leaf
+    // of a larger tuple.
+    if (!partition.count && !partition.snapshot_count &&
+        context->vector_packet_policy &&
+        loom_vector_component_splits_tail(context->vector_packet_policy) &&
+        !iree_is_power_of_two_uint64(
+            loom_type_dim_static_size_at(result_type, 0)) &&
+        loom_vector_packet_static_lane_count(
+            loom_module_value_type(context->module, source),
+            &carrier.lane_count)) {
+      carrier.value = source;
+      partition = (loom_value_fact_vector_partition_t){
+          .components = &carrier, .count = 1, .lane_count = carrier.lane_count};
+    }
     // Dense scalar tuples project directly through their constructors.
     if (!partition.snapshot_count && partition.count == partition.lane_count) {
       return iree_ok_status();

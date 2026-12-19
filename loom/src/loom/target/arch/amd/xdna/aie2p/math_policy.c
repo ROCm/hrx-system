@@ -383,6 +383,7 @@ static const loom_target_math_policy_table_t kAie2pMathPolicyTable = {
         LOOM_SCALAR_TYPE_SET_FLOAT_LE16 | LOOM_SCALAR_TYPE_SET_F32,
     .scalar_f32_fma_lanes = 4,
     .integer_fma_packet_lanes = 16,
+    .integer_dot_unroll_lanes = 4,
     .rules = kAie2pMathRules,
     .default_constraint = LOOM_AIE2P_MATH_CONSTRAINT_OP_SUPPORTED,
     .constraints = kAie2pMathConstraints,
@@ -397,6 +398,7 @@ static const loom_target_math_policy_table_t kAie2pMathPolicyTable = {
 static const loom_target_math_policy_t kAie2pMathPolicy = {
     .name = IREE_SVL("aie2p-math"),
     .table = &kAie2pMathPolicyTable,
+    .scale_product = LOOM_TARGET_MATH_SCALE_PRODUCT_PAIRED_BF16,
 };
 
 static const loom_target_math_policy_registry_entry_t
