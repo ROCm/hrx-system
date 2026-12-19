@@ -18,6 +18,7 @@
 
 #include "gtest/gtest.h"
 #include "libamdf/src/allocator.h"
+#include "libamdf/src/xdna/umd/drm/context.h"
 #include "libamdf/src/xdna/umd/drm/device.h"
 #include "libamdf/src/xdna/umd/drm/memory.h"
 
@@ -574,6 +575,33 @@ TEST(LinuxXdnaMemoryProfileTest,
                 &device, 4, &profile)),
             AMDF_STATUS_CODE_OUT_OF_RANGE);
   EXPECT_EQ(profile.ordinal, UINT32_MAX);
+}
+
+TEST(LinuxXdnaMemoryProfileTest, ControllerAlignmentFollowsAddressMode) {
+  const amdf_xdna_device_info_t info = {
+      .instruction = {.address_alignment = 8192},
+  };
+  const amdf_xdna_device_profile_t target = {
+      .info = &info,
+      .dma = {.byte_offset = UINT32_C(0x80000000), .address_bit_count = 57},
+  };
+  amdf_xdna_umd_device_t device = {.profile = &target, .page_size = 4096};
+  amdf_xdna_umd_context_t context = {
+      .device = &device,
+      .controller_capacity = 32,
+  };
+  for (bool uses_sva : {false, true}) {
+    SCOPED_TRACE(uses_sva);
+    device.uses_sva = uses_sva;
+    amdf_memory_native_profile_t profile = {};
+    amdf_xdna_umd_context_query_memory_profile(&context, &profile);
+    const uint64_t alignment = uses_sva ? 8192 : 4096;
+    EXPECT_EQ(profile.device_address.minimum_alignment, alignment);
+    EXPECT_EQ(profile.allocation.minimum_alignment, alignment);
+    EXPECT_EQ(profile.allocation.maximum_alignment, alignment);
+    EXPECT_EQ(profile.allocation.native_byte_length_prefix, 0u);
+    EXPECT_EQ(profile.allocation.native_byte_length_granularity, 4096u);
+  }
 }
 
 TEST(LinuxXdnaMemoryProfileTest, RequiresQualifiedDmaAddressFacts) {

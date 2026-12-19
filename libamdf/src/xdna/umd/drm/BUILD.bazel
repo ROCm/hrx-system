@@ -160,6 +160,7 @@ amdf_cc_test(
     linkopts = ["-Wl,--wrap=ioctl"],
     target_compatible_with = DRM_COMPATIBILITY,
     deps = [
+        ":context_state",
         ":device_state",
         ":memory",
         "//libamdf/src:allocator",

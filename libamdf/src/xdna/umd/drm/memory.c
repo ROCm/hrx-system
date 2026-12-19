@@ -180,9 +180,10 @@ void amdf_xdna_umd_context_query_memory_profile(
   uint64_t alignment = page_size;
   uint64_t maximum_byte_length = context->device->heap.byte_length;
   if (context->controller_capacity != 0) {
-    // Ordinary mapped backing can contain multiple controller programs.
-    // Align its base so page zero is usable without an interior offset.
-    if (alignment < target->info->instruction.address_alignment) {
+    // Over-aligning mmap also aligns the firmware address under SVA. An
+    // independently allocated device address only guarantees page alignment.
+    if (context->device->uses_sva &&
+        alignment < target->info->instruction.address_alignment) {
       alignment = target->info->instruction.address_alignment;
     }
     maximum_byte_length =

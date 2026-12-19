@@ -186,6 +186,15 @@ obtains the DMA projection of a reservation. A single allocation can hold
 many independently addressable programs. Execution needs no transaction
 interpreter, PDI, or argument BO list.
 
+Instruction alignment applies to the firmware address of each program.
+With shared virtual addressing, libamdf aligns the mapping to make byte zero
+usable. With an independent device address, the private allocation profile
+guarantees native page alignment. If this is smaller than the instruction
+alignment, reserve space for padding and query
+`AMDF_MEMORY_ADDRESS_XDNA_FIRMWARE`. For example, a 4 KiB-aligned base ending
+in `0x1000` needs a 4 KiB offset to reach the next 8 KiB boundary. Write the
+program at that offset and use it as the command's `byte_offset`.
+
 With `AMDF_XDNA_INSTRUCTION_FEATURE_CONTROLLER_GROUPS`, one command can
 start several independently paged programs together. For example, in a
 three-column context, the primary controllers are numbered 0, 2, and 4.
