@@ -72,8 +72,8 @@ typedef struct loom_vector_component_record_t {
   // Lanes per packet of the widest input or result along a pure pointwise
   // chain. Zero if this expression does not participate in window selection.
   uint16_t window_packet_lanes;
-  // Transfer lanes per result packet. May exceed window_packet_lanes when
-  // an input is wider than the result.
+  // Result transfer width for large-window planning, or the widest
+  // aligned static slice within the target's native width otherwise.
   uint16_t result_packet_lanes;
   // Transfer width selected by a composed producer before compaction.
   uint16_t store_packet_bits;
@@ -237,6 +237,15 @@ static inline bool loom_vector_component_producer_closure_demanded(
   return plan->producer_closures != NULL &&
          plan->producer_closures[record_index].demanded;
 }
+
+// Records the limiting transfer widths for large-window planning.
+void loom_vector_component_classify_window_widths(
+    const loom_vector_component_plan_t* plan,
+    loom_vector_component_record_t* record, const loom_value_t* result);
+
+// Records a static slice's requested width on the preceding producer.
+void loom_vector_component_record_window(loom_vector_component_plan_t* plan,
+                                         const loom_op_t* slice);
 
 // Plans fixed windows in reverse definition order. Sparse uses can compute
 // their own lanes. A compact result can instead be packed once upstream.

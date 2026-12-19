@@ -622,6 +622,89 @@ static iree_status_t loom_vector_component_materialize(
   return iree_ok_status();
 }
 
+// A narrow result may still require many wide input packets. Retain the
+// limiting width in definition order while the input edges are available.
+IREE_ATTRIBUTE_COLD void loom_vector_component_classify_window_widths(
+    const loom_vector_component_plan_t* plan,
+    loom_vector_component_record_t* record, const loom_value_t* result) {
+  const loom_module_t* module = plan->context->module;
+  const loom_target_vector_packet_policy_t* policy =
+      plan->context->vector_packet_policy;
+  const loom_op_t* op = record->op;
+  const loom_type_t result_type = result->type;
+  uint32_t result_lanes;
+  if (loom_type_rank(result_type) != 1 || result_type.encoding_id ||
+      op->tied_result_count ||
+      !iree_all_bits_set(
+          loom_op_effective_traits(module, op),
+          LOOM_TRAIT_PURE | LOOM_TRAIT_ELEMENTWISE | LOOM_TRAIT_DECOMPOSABLE) ||
+      !loom_vector_packet_maximum_chunk_lane_count(policy, result_type,
+                                                   &result_lanes)) {
+    return;
+  }
+  uint32_t lanes = result_lanes;
+  bool shared_conversion = false;
+  for (uint16_t i = 0; i < op->operand_count; ++i) {
+    const loom_type_t type =
+        loom_module_value_type(module, loom_op_const_operands(op)[i]);
+    if (!loom_type_is_vector(type)) {
+      continue;
+    }
+    if (loom_type_rank(type) != 1 || type.encoding_id) {
+      return;
+    }
+    const bool same_element =
+        loom_type_element_type(type) == loom_type_element_type(result_type);
+    shared_conversion =
+        !same_element && op->operand_count == 1 && result->use_count > 1;
+    const uint32_t producer =
+        loom_vector_component_direct_producer_record(plan, record, i);
+    if (producer != LOOM_VECTOR_COMPONENT_INDEX_INVALID &&
+        plan->records[producer].window_packet_lanes) {
+      lanes = iree_min(lanes, plan->records[producer].window_packet_lanes);
+    } else if (!same_element) {
+      uint32_t input_lanes;
+      if (!loom_vector_packet_maximum_chunk_lane_count(policy, type,
+                                                       &input_lanes)) {
+        return;
+      }
+      lanes = iree_min(lanes, input_lanes);
+    }
+  }
+  // A read and a selection per packet plus the join fit directly for
+  // every window of a smaller expression.
+  if (record->lane_count >
+      lanes * ((LOOM_VECTOR_PACKET_STATIC_OP_LIMIT - 1u) / 2u)) {
+    record->window_packet_lanes = (uint16_t)lanes;
+    record->result_packet_lanes = (uint16_t)result_lanes;
+    record->shared_conversion = shared_conversion;
+  }
+}
+
+// A widened math recipe can have fixed the input packet boundaries before
+// the widening is partitioned. Preserve the widest aligned slice request on
+// its producer unless the large-window planner already owns the transfer.
+void loom_vector_component_record_window(loom_vector_component_plan_t* plan,
+                                         const loom_op_t* slice) {
+  const uint32_t index = loom_vector_component_record_for_value(
+      plan, loom_vector_slice_source(slice));
+  if (index == LOOM_VECTOR_COMPONENT_INDEX_INVALID) {
+    return;
+  }
+  loom_vector_component_record_t* source = &plan->records[index];
+  uint32_t width = 0;
+  if (!source->window_packet_lanes &&
+      loom_vector_packet_static_lane_count(
+          loom_module_value_type(plan->context->module,
+                                 loom_vector_slice_result(slice)),
+          &width) &&
+      width > source->result_packet_lanes &&
+      width <= plan->context->vector_packet_policy->native_lane_counts[0] &&
+      loom_vector_slice_static_offsets(slice).i64_array[0] % width == 0) {
+    source->result_packet_lanes = (uint16_t)width;
+  }
+}
+
 typedef enum loom_vector_window_placement_e {
   LOOM_VECTOR_WINDOW_RETAIN,
   LOOM_VECTOR_WINDOW_PROJECT,

@@ -282,3 +282,43 @@ func.def @shared_widening(%input: view<5xbf16>, %data: view<6xf32>) {
   view.store %8, %data[5] : f32, view<6xf32>
   func.return
 }
+
+// ====
+
+// RUN: pass target=spirv:vulkan1.3+bda target-legalize{mode=eager},canonicalize,dce
+
+// The slices and the computed result fix both sides of a widened recipe
+// at 4+2. Two packets of three would split each of those computations.
+func.def @round_two_packets(%v: view<6xbf16>) {
+  %input = vector.load %v[0] : view<6xbf16> -> vector<6xbf16>
+  %wide = vector.extf %input : vector<6xbf16> to vector<6xf32>
+  %first = vector.slice %wide[0] : vector<6xf32> -> vector<4xf32>
+  %last = vector.slice %wide[4] : vector<6xf32> -> vector<2xf32>
+  %x = vector.addf %first, %first : vector<4xf32>
+  %y = vector.addf %last, %last : vector<2xf32>
+  %sum = vector.concat<0> %x, %y : vector<4xf32>, vector<2xf32> -> vector<6xf32>
+  %result = vector.fptrunc %sum : vector<6xf32> to vector<6xbf16>
+  vector.store %result, %v[0] : vector<6xbf16>, view<6xbf16>
+  func.return
+}
+
+// ----
+func.def @round_two_packets(%v: view<6xbf16>) {
+  %18 = view.load %v[0] : view<6xbf16> -> bf16
+  %19 = view.load %v[1] : view<6xbf16> -> bf16
+  %20 = view.load %v[2] : view<6xbf16> -> bf16
+  %21 = view.load %v[3] : view<6xbf16> -> bf16
+  %22 = vector.from_elements %18, %19, %20, %21 : vector<4xbf16>
+  %15 = view.load %v[4] : view<6xbf16> -> bf16
+  %16 = view.load %v[5] : view<6xbf16> -> bf16
+  %17 = vector.from_elements %15, %16 : vector<2xbf16>
+  %12 = vector.extf %22 : vector<4xbf16> to vector<4xf32>
+  %13 = vector.extf %17 : vector<2xbf16> to vector<2xf32>
+  %x = vector.addf %12, %12 : vector<4xf32>
+  %y = vector.addf %13, %13 : vector<2xf32>
+  %23 = vector.fptrunc %x : vector<4xf32> to vector<4xbf16>
+  vector.store %23, %v[0] : vector<4xbf16>, view<6xbf16>
+  %24 = vector.fptrunc %y : vector<2xf32> to vector<2xbf16>
+  vector.store %24, %v[4] : vector<2xbf16>, view<6xbf16>
+  func.return
+}
