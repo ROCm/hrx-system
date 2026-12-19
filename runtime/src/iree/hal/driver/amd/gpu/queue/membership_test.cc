@@ -14,6 +14,8 @@
 #include <semaphore>
 #include <thread>
 
+#include "iree/hal/cts/util/profile_test_util.h"
+#include "iree/hal/driver/amd/gpu/profile.h"
 #include "iree/hal/driver/amd/gpu/queue/family_spec.h"
 #include "iree/testing/gtest.h"
 #include "iree/testing/status_matchers.h"
@@ -65,9 +67,13 @@ class MembershipTest : public ::testing::TestWithParam<uint32_t> {
     // Borrowed dependency controller, live through release and worker joins.
     MembershipTest* owner = nullptr;
     // Production membership's installed final-release callback.
-    bool (*release)(void*, iree_hal_queue_t*) = nullptr;
+    void (*release)(void*) = nullptr;
     // Borrowed stable slot passed to the release callback.
     void* release_data = nullptr;
+    // Protocol admission, closed before the membership handoff.
+    std::atomic<bool> closed{false};
+    // Optional pause before the driver learns of final release.
+    std::binary_semaphore* resume_close = nullptr;
     // Accepted-work lifetime, distinct from the first execution error.
     std::atomic<bool> idle{true};
     // Stable native coordinate supplied to the constructor.
@@ -97,15 +103,29 @@ class MembershipTest : public ::testing::TestWithParam<uint32_t> {
     };
     vtable_.destroy = [](iree_hal_queue_t* base) {
       auto* queue = reinterpret_cast<Queue*>(base);
-      if (!queue->release || queue->release(queue->release_data, base)) {
-        ++queue->owner->destroyed_;
-        delete queue;
+      if (queue->release) {
+        reinterpret_cast<const iree_hal_amd_gpu_queue_family_t*>(
+            base->queue_family)
+            ->lifecycle->close(base);
+        queue->release(queue->release_data);
+        return;
       }
+      ++queue->owner->destroyed_;
+      delete queue;
     };
     lifecycle_ = {
         .close =
             [](iree_hal_queue_t* base) {
-              reinterpret_cast<Queue*>(base)->owner->closed_.release();
+              auto* queue = reinterpret_cast<Queue*>(base);
+              queue->closed = true;
+              queue->owner->closed_.release();
+              if (queue->resume_close) {
+                queue->resume_close->acquire();
+              }
+            },
+        .is_closed =
+            [](iree_hal_queue_t* base) {
+              return reinterpret_cast<Queue*>(base)->closed.load();
             },
         .is_idle =
             [](iree_hal_queue_t* base) {
@@ -152,17 +172,17 @@ class MembershipTest : public ::testing::TestWithParam<uint32_t> {
               }
               return AMDF_STATUS_OK;
             },
-        .set_profile =
-            [](iree_hal_queue_t* base, iree_hal_amd_gpu_profile_t* profile) {
+        .try_set_profile =
+            [](iree_hal_queue_t* base, iree_hal_amd_gpu_profile_t* profile,
+               iree_status_t* out_status) {
               auto* queue = reinterpret_cast<Queue*>(base);
-              iree_status_t status =
-                  queue->owner->profile_
-                      ? queue->owner->profile_(queue, profile)
-                      : iree_ok_status();
-              if (iree_status_is_ok(status)) {
+              *out_status = queue->owner->profile_
+                                ? queue->owner->profile_(queue, profile)
+                                : iree_ok_status();
+              if (iree_status_is_ok(*out_status)) {
                 queue->profile = profile;
               }
-              return status;
+              return true;
             },
         .notify_failure =
             [](iree_hal_queue_t* base) {
@@ -183,8 +203,7 @@ class MembershipTest : public ::testing::TestWithParam<uint32_t> {
               return iree_ok_status();
             },
         .set_release =
-            [](iree_hal_queue_t* base,
-               bool (*release)(void*, iree_hal_queue_t*), void* data) {
+            [](iree_hal_queue_t* base, void (*release)(void*), void* data) {
               auto* queue = reinterpret_cast<Queue*>(base);
               queue->release = release;
               queue->release_data = data;
@@ -682,6 +701,11 @@ TEST_P(MembershipTest, TerminalFailureJoinsActiveRemovedPublisherTail) {
   EXPECT_FALSE(iree_hal_amd_gpu_publication_source_is_joined(&publication_,
                                                              source_ordinal));
 
+  // An AQL failure wake queues publisher work. The disabled source can no
+  // longer service it, but native stop must still cover this queue.
+  notify_ = [&](Queue* source) { EXPECT_NE(source, queue); };
+  uint32_t stops = 0;
+  inactivate_ = [&](Queue* source) { stops += source == queue; };
   const amdf_status_t error =
       amdf_make_api_status(AMDF_STATUS_CODE_DEVICE_LOST);
   ASSERT_TRUE(iree_hal_amd_gpu_failure_begin(&failure_, error, "native wait",
@@ -699,6 +723,8 @@ TEST_P(MembershipTest, TerminalFailureJoinsActiveRemovedPublisherTail) {
     EXPECT_EQ(status, AMDF_STATUS_OK);
   }
 
+  EXPECT_EQ(stops, 1u);
+  iree_hal_amd_gpu_failure_finish(&failure_);
   std::atomic<uint32_t> source_queries{0};
   std::binary_semaphore terminal_removing{0};
   completion_source_ = [&](Queue* source) {
@@ -712,6 +738,13 @@ TEST_P(MembershipTest, TerminalFailureJoinsActiveRemovedPublisherTail) {
     iree_hal_amd_gpu_queue_membership_finish_failure(&membership_, status);
   });
   terminal_removing.acquire();
+  // Even a late device visitor cannot revive a publisher or borrow this
+  // generation while terminal removal is joining the disabled source.
+  iree_hal_amd_gpu_queue_membership_notify_failure(&membership_);
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_DATA_LOSS,
+      iree_hal_amd_gpu_queue_membership_set_profile(
+          &membership_, reinterpret_cast<iree_hal_amd_gpu_profile_t*>(this)));
   resume.release();
   finisher.join();
   completion_source_ = {};
@@ -964,7 +997,52 @@ TEST_P(MembershipTest, FinalReleaseAllocatesNothingAndDefersRetirement) {
   AwaitDestroyed(1);
 }
 
-TEST_P(MembershipTest, ProfileTransitionBorrowsReleasedQueueOutsideMembership) {
+TEST_P(MembershipTest, CloseRejectsNewVisitorsBeforeReleaseHandoff) {
+  iree_hal_queue_params_t params;
+  iree_hal_queue_params_initialize(&params);
+  iree_hal_queue_t* base = nullptr;
+  IREE_ASSERT_OK(iree_hal_amd_gpu_queue_membership_acquire(
+      &membership_, &family_, &params, &base));
+  auto* queue = reinterpret_cast<Queue*>(base);
+  queue->idle = false;
+  std::binary_semaphore resume{0};
+  queue->resume_close = &resume;
+  trim_ = [&](Queue* source) { EXPECT_NE(source, queue); };
+  reserve_ = [&](Queue* source, uint32_t) {
+    EXPECT_NE(source, queue);
+    return iree_ok_status();
+  };
+  std::jthread release([&] { iree_hal_queue_release(base); });
+  closed_.acquire();
+
+  // The device still lists this generation as LIVE. Trim and the growth
+  // required by another queue must progress without visiting it.
+  EXPECT_EQ(iree_hal_amd_gpu_queue_membership_trim(&membership_),
+            AMDF_STATUS_OK);
+  iree_hal_queue_t* sibling = nullptr;
+  IREE_EXPECT_OK(iree_hal_amd_gpu_queue_membership_acquire(
+      &membership_, &family_, &params, &sibling));
+  EXPECT_GT(provisioned_.frontier_count, queue->frontier_count);
+  resume.release();
+  release.join();
+
+  // Public profiling is serialized with final release. The earlier
+  // generation is still draining but never wrote to this session.
+  auto* session = reinterpret_cast<iree_hal_amd_gpu_profile_t*>(this);
+  IREE_EXPECT_OK(
+      iree_hal_amd_gpu_queue_membership_set_profile(&membership_, session));
+  EXPECT_EQ(reinterpret_cast<Queue*>(sibling)->profile, session);
+  EXPECT_EQ(queue->profile, nullptr);
+  IREE_EXPECT_OK(
+      iree_hal_amd_gpu_queue_membership_set_profile(&membership_, nullptr));
+  iree_hal_queue_release(sibling);
+  AwaitDestroyed(1, /*still_draining=*/1);
+  queue->idle = true;
+  EXPECT_EQ(iree_hal_amd_gpu_context_signal(&context_), AMDF_STATUS_OK);
+  AwaitDestroyed(2);
+}
+
+TEST_P(MembershipTest, ProfileTransitionLeavesDisabledQueueFreeToRetire) {
   iree_hal_queue_params_t params;
   iree_hal_queue_params_initialize(&params);
   iree_hal_queue_t* base = nullptr;
@@ -1002,46 +1080,92 @@ TEST_P(MembershipTest, ProfileTransitionBorrowsReleasedQueueOutsideMembership) {
     }
   }
 
-  std::binary_semaphore profile_entered{0};
-  std::binary_semaphore profile_resume{0};
-  profile_ = [&](Queue* transitioning, iree_hal_amd_gpu_profile_t* requested) {
-    if (transitioning == queue && requested == profile) {
+  std::binary_semaphore profile_entered{0}, profile_resume{0};
+  profile_ = [&](Queue* source, iree_hal_amd_gpu_profile_t* requested) {
+    EXPECT_EQ(source, &provisioned_);
+    if (source == &provisioned_ && requested == profile) {
       profile_entered.release();
       profile_resume.acquire();
     }
     return iree_ok_status();
   };
-
-  iree::Status profile_status;
   std::jthread profiler([&] {
-    profile_status = iree::Status(
+    IREE_EXPECT_OK(
         iree_hal_amd_gpu_queue_membership_set_profile(&membership_, profile));
   });
   profile_entered.acquire();
 
-  // Cold native profile work must not retain membership exclusion: the
-  // completion owner needs that same lock to retire released generations.
-  const bool membership_available =
-      iree_slim_mutex_try_lock(&membership_.mutex);
-  EXPECT_TRUE(membership_available);
-  if (membership_available) {
-    iree_slim_mutex_unlock(&membership_.mutex);
-  }
-
-  // Returning the callback tail cannot destroy the queue while its cold native
-  // profile transition retains this exact generation.
+  // A slow native call on the provisioned queue cannot pin the released
+  // generation. It retires as soon as its own publisher returns.
   publication_resume.release();
-  iree_hal_amd_gpu_publication_join_source(&publication_, source_ordinal);
-  EXPECT_EQ(destroyed_.load(), 0u);
-
+  AwaitDestroyed(1);
   profile_resume.release();
   profiler.join();
-  EXPECT_TRUE(profile_status.ok()) << profile_status.ToString();
-  AwaitDestroyed(1);
-
-  profile_ = {};
   IREE_EXPECT_OK(
       iree_hal_amd_gpu_queue_membership_set_profile(&membership_, nullptr));
+}
+
+TEST_P(MembershipTest, ProfileEndJoinsFinalRecordBeforeNativeShutdown) {
+  iree::hal::cts::TestProfileSink sink;
+  iree::hal::cts::TestProfileSinkInitialize(&sink);
+  const iree_hal_device_profiling_options_t options = {
+      .data_families = IREE_HAL_DEVICE_PROFILING_DATA_QUEUE_EVENTS,
+      .sink = iree::hal::cts::TestProfileSinkAsBase(&sink),
+  };
+  iree_hal_amd_gpu_profile_t* profile = nullptr;
+  IREE_ASSERT_OK(iree_hal_amd_gpu_profile_begin(
+      &options, 1, 1, 0, iree_allocator_system(), &profile));
+  std::binary_semaphore ending{0};
+  profile_ = [&](Queue* source, iree_hal_amd_gpu_profile_t* requested) {
+    EXPECT_FALSE(source->closed.load());
+    if (source == &provisioned_ && !requested) {
+      ending.release();
+    }
+    return iree_hal_amd_gpu_profile_register_queue(requested, source->ordinal);
+  };
+  IREE_ASSERT_OK(
+      iree_hal_amd_gpu_queue_membership_set_profile(&membership_, profile));
+  iree_hal_queue_params_t params;
+  iree_hal_queue_params_initialize(&params);
+  iree_hal_queue_t* base = nullptr;
+  IREE_ASSERT_OK(iree_hal_amd_gpu_queue_membership_acquire(
+      &membership_, &family_, &params, &base));
+  auto* queue = reinterpret_cast<Queue*>(base);
+  const uint32_t ordinal = queue->ordinal;
+  iree_hal_amd_gpu_profile_operation_t operation;
+  iree_hal_amd_gpu_profile_operation_initialize(
+      queue->profile, ordinal, IREE_HAL_PROFILE_QUEUE_EVENT_TYPE_DISPATCH, 0, 1,
+      1, &operation);
+  std::binary_semaphore stopping{0}, resume_stop{0};
+  shutdown_ = [&](Queue*) {
+    stopping.release();
+    resume_stop.acquire();
+  };
+  // Public work has joined. Hold its last host access to the session.
+  queue->idle = false;
+  iree_hal_queue_release(base);
+  busy_.acquire();
+  std::jthread profiler([&] {
+    IREE_EXPECT_OK(
+        iree_hal_amd_gpu_queue_membership_set_profile(&membership_, nullptr));
+    EXPECT_TRUE(queue->idle.load());
+  });
+  ending.acquire();
+  iree_hal_amd_gpu_profile_operation_record(queue->profile, &operation, true,
+                                            0);
+  queue->idle = true;
+  EXPECT_EQ(iree_hal_amd_gpu_context_signal(&context_), AMDF_STATUS_OK);
+
+  stopping.acquire();
+  profiler.join();
+  IREE_EXPECT_OK(iree_hal_amd_gpu_profile_end(profile));
+  EXPECT_EQ(sink.end_count, 1);
+  EXPECT_EQ(sink.queue_event_count, 1);
+  if (!sink.queue_events.empty()) {
+    EXPECT_EQ(sink.queue_events.front().queue_ordinal, ordinal);
+  }
+  resume_stop.release();
+  AwaitDestroyed(1);
 }
 
 TEST_P(MembershipTest, ProfileEnableFailureClearsExistingAndFutureQueues) {
@@ -1141,10 +1265,20 @@ TEST_P(MembershipTest, NativeConstructionAllowsIndependentGrowthAndRelease) {
   iree_hal_queue_t* first = nullptr;
   IREE_ASSERT_OK(iree_hal_amd_gpu_queue_membership_acquire(
       &membership_, &family_, &params, &first));
+  auto* profile = reinterpret_cast<iree_hal_amd_gpu_profile_t*>(this);
+  IREE_ASSERT_OK(
+      iree_hal_amd_gpu_queue_membership_set_profile(&membership_, profile));
   std::binary_semaphore entered{0};
   std::binary_semaphore resume{0};
   construct_ = [&](uint32_t ordinal) {
     if (ordinal == 2) {
+      entered.release();
+      resume.acquire();
+    }
+    return iree_ok_status();
+  };
+  profile_ = [&](Queue* queue, iree_hal_amd_gpu_profile_t* requested) {
+    if (queue->ordinal == 2 && requested) {
       entered.release();
       resume.acquire();
     }
@@ -1170,11 +1304,19 @@ TEST_P(MembershipTest, NativeConstructionAllowsIndependentGrowthAndRelease) {
   EXPECT_EQ(membership_.frontiers.count, 8u);
   iree_hal_queue_release(first);
   iree_hal_queue_release(third);
+  AwaitDestroyed(2);
+  resume.release();
+  entered.acquire();
+  // Inheriting the active session can also enter the driver. Another queue
+  // still retires independently while timestamp configuration is paused.
   iree_hal_queue_release(fourth);
   AwaitDestroyed(3);
   resume.release();
   constructor.join();
   EXPECT_EQ(reinterpret_cast<Queue*>(second)->frontier_count, 8u);
+  EXPECT_EQ(reinterpret_cast<Queue*>(second)->profile, profile);
+  IREE_ASSERT_OK(
+      iree_hal_amd_gpu_queue_membership_set_profile(&membership_, nullptr));
   iree_hal_queue_release(second);
   AwaitDestroyed(4);
 }
@@ -2123,6 +2265,7 @@ TEST_P(MembershipTest, MixedFamiliesShareWorkersGrowthAndTerminalOwnership) {
         return iree_ok_status();
       };
   protocol.lifecycle.close = [](iree_hal_queue_t* base) {
+    reinterpret_cast<Queue*>(base)->closed = true;
     ++Protocol::FromQueue(base)->closures;
   };
   protocol.lifecycle.try_inactivate = [](iree_hal_queue_t* base,

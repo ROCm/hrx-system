@@ -1019,6 +1019,21 @@ TEST_P(QueueTest, TimestampAndHostCallFollowNativeRetirement) {
   EXPECT_EQ(timestamp, UINT64_C(0x7135ac020000));
 }
 
+TEST_P(QueueTest, FinalReleaseClosesBeforeHandoff) {
+  iree_hal_queue_t* queue = queue_;
+  lifecycle().set_release(
+      queue,
+      [](void* data) {
+        EXPECT_TRUE(iree_hal_amd_gpu_sdma_queue_lifecycle.is_closed(
+            static_cast<iree_hal_queue_t*>(data)));
+      },
+      queue);
+  queue_.reset();
+  EXPECT_EQ(lifecycle().shutdown(queue), AMDF_STATUS_OK);
+  lifecycle().set_release(queue, nullptr, nullptr);
+  iree_hal_queue_destroy(queue);
+}
+
 TEST_P(QueueTest, ParentCanReclaimIdleQueueOutsideItsCompletionTable) {
   // Construction and source removal can both overlap the terminal sweep.
   // No operations have an outstanding native retirement on this queue.

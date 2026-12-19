@@ -17,7 +17,9 @@
 #include <vector>
 
 #include "iree/async/proactor_platform.h"
+#include "iree/hal/cts/util/profile_test_util.h"
 #include "iree/hal/device.h"
+#include "iree/hal/driver/amd/gpu/profile.h"
 #include "iree/hal/driver/amd/gpu/queue/pm4/state.h"
 #include "iree/hal/driver/amd/gpu/queue/pm4/terminal_observation.h"
 #include "iree/hal/driver/amd/gpu/queue/semaphore.h"
@@ -119,6 +121,7 @@ class DeviceFailureTest : public ::testing::Test {
     };
     lifecycle_ = {
         .close = iree_hal_amd_gpu_pm4_queue_close,
+        .is_closed = iree_hal_amd_gpu_pm4_queue_is_closed,
         .is_idle = iree_hal_amd_gpu_pm4_queue_is_idle,
         .is_host_idle =
             [](iree_hal_queue_t* base) {
@@ -134,9 +137,11 @@ class DeviceFailureTest : public ::testing::Test {
             },
         .try_inactivate = iree_hal_amd_gpu_pm4_queue_try_inactivate,
         .retire_failed = iree_hal_amd_gpu_pm4_queue_retire_failed,
+        .try_set_profile = iree_hal_amd_gpu_pm4_queue_try_set_profile,
         .notify_failure = iree_hal_amd_gpu_pm4_queue_notify_failure,
     };
     membership_.context = &context_;
+    membership_.completion = &completion_;
     membership_.host_allocator = iree_allocator_system();
     family_.lifecycle = &lifecycle_;
     membership_.provisioned_count = queues_.size();
@@ -155,6 +160,7 @@ class DeviceFailureTest : public ::testing::Test {
       queue.base.queue_family = &family_.base;
       queue.context = &context_;
       queue.options.publication = &publication_;
+      queue.options.queue_ordinal = i;
       queue.options.source_ordinal = i;
       queue.options.retirement_capacity = issued_[i].size();
       queue.options.signals = &signals_[i];
@@ -628,6 +634,21 @@ TEST_F(DeviceFailureTest, PublisherJoinExpiryRetainsUnprovenCaptures) {
 }
 
 TEST_F(DeviceFailureTest, NativeRemovalFailureStillJoinsHostCallbacks) {
+  iree::hal::cts::TestProfileSink sink;
+  iree::hal::cts::TestProfileSinkInitialize(&sink);
+  const iree_hal_device_profiling_options_t options = {
+      .data_families = IREE_HAL_DEVICE_PROFILING_DATA_QUEUE_EVENTS,
+      .sink = iree::hal::cts::TestProfileSinkAsBase(&sink),
+  };
+  iree_hal_amd_gpu_profile_t* profile = nullptr;
+  IREE_ASSERT_OK(iree_hal_amd_gpu_profile_begin(
+      &options, 1, queues_.size(), 0, iree_allocator_system(), &profile));
+  IREE_ASSERT_OK(
+      iree_hal_amd_gpu_queue_membership_set_profile(&membership_, profile));
+  iree_hal_amd_gpu_profile_operation_t operation;
+  iree_hal_amd_gpu_profile_operation_initialize(
+      profile, 0, IREE_HAL_PROFILE_QUEUE_EVENT_TYPE_HOST_CALL, 0, 1, 1,
+      &operation);
   // An accepted external host callback has an independent lifetime from the
   // unread native captures. Its dependency keeps that borrower live until the
   // test explicitly returns it through the production count/notification pair.
@@ -643,11 +664,36 @@ TEST_F(DeviceFailureTest, NativeRemovalFailureStillJoinsHostCallbacks) {
             0);
   EXPECT_EQ(stopped_.load(), 1u);
   EXPECT_EQ(released_.load(), 0u);
+  // End cannot reconfigure the stopped queues or reclaim the session while
+  // a host producer is still owed its final record.
+  std::jthread profiler([&] {
+    IREE_EXPECT_STATUS_IS(
+        IREE_STATUS_DATA_LOSS,
+        iree_hal_amd_gpu_queue_membership_set_profile(&membership_, nullptr));
+    EXPECT_EQ(iree_atomic_load(&queues_[0].pending.host_owners,
+                               iree_memory_order_acquire),
+              0);
+  });
+  while (true) {
+    iree_slim_mutex_lock(&membership_.mutex);
+    const bool ending = !membership_.profile;
+    iree_slim_mutex_unlock(&membership_.mutex);
+    if (ending) {
+      break;
+    }
+    std::this_thread::yield();
+  }
+  iree_hal_amd_gpu_profile_operation_record(queues_[0].profile, &operation,
+                                            false, 0);
   iree_slim_mutex_lock(&queues_[0].pending.completion_mutex);
   iree_atomic_store(&queues_[0].pending.host_owners, 0,
                     iree_memory_order_release);
   EXPECT_TRUE(iree_hal_amd_gpu_context_wake_failure(&context_));
   iree_slim_mutex_unlock(&queues_[0].pending.completion_mutex);
+  profiler.join();
+  IREE_EXPECT_OK(iree_hal_amd_gpu_profile_end(profile));
+  EXPECT_EQ(sink.end_count, 1);
+  EXPECT_EQ(sink.queue_event_count, 1);
   Join();
   EXPECT_EQ(membership_.terminal.status, stop_status_);
   EXPECT_EQ(released_.load(), 0u);

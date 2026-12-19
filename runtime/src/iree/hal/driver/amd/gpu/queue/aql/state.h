@@ -10,7 +10,7 @@
 #include "iree/async/frontier_tracker.h"
 #include "iree/base/cpu_data.h"
 #include "iree/base/internal/math.h"
-#include "iree/base/threading/thread.h"
+#include "iree/base/threading/mutex.h"
 #include "iree/hal/driver/amd/gpu/executable.h"
 #include "iree/hal/driver/amd/gpu/queue/aql/growth.h"
 #include "iree/hal/driver/amd/gpu/queue/aql/queue.h"
@@ -85,7 +85,7 @@ struct iree_hal_amd_gpu_aql_queue_t {
   // Optional device membership handoff, armed after successful construction.
   struct {
     // Transfers the zero-reference queue when device retirement is required.
-    bool (*fn)(void* user_data, iree_hal_queue_t* queue);
+    void (*fn)(void* user_data);
     // Borrowed device-owned slot, live through final device destruction.
     void* user_data;
   } release;

@@ -55,7 +55,7 @@ struct iree_hal_amd_gpu_sdma_queue_t {
   // Optional final-release handoff installed by device membership.
   struct {
     // Transfers the zero-reference queue to device-owned retirement.
-    bool (*fn)(void* user_data, iree_hal_queue_t* queue);
+    void (*fn)(void* user_data);
     // Stable device-owned membership slot.
     void* user_data;
   } release;

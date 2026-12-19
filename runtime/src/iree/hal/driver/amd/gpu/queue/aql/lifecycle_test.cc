@@ -8,11 +8,73 @@
 
 #include "iree/async/proactor_platform.h"
 #include "iree/async/semaphore.h"
+#include "iree/hal/cts/util/profile_test_util.h"
+#include "iree/hal/driver/amd/gpu/profile.h"
 #include "iree/hal/driver/amd/gpu/queue/aql/state.h"
 #include "iree/testing/gtest.h"
 #include "iree/testing/status_matchers.h"
 
 namespace {
+
+TEST(AqlProfileTest, TimestampConfigurationExcludesScratchTrim) {
+  struct Native {
+    // Idle queue borrowing the active session.
+    iree_hal_amd_gpu_aql_queue_t queue = {};
+    // Calls into the native queue while changing its descriptor.
+    uint32_t waits = 0;
+    // Whether the native queue still timestamps dispatches.
+    bool enabled = true;
+  } native;
+  static const amdf_api_t api = {
+      .user_queue_wait_consumed =
+          [](amdf_user_queue_t* handle, uint64_t, uint64_t, uint64_t) {
+            ++reinterpret_cast<Native*>(handle)->waits;
+            return AMDF_STATUS_OK;
+          },
+  };
+  static const amdf_gpu_api_t gpu = {
+      .user_queue_set_dispatch_timestamps =
+          [](amdf_user_queue_t* handle, uint32_t enabled) {
+            auto* native = reinterpret_cast<Native*>(handle);
+            // Trim must leave the queue alone until libamdf reconnects it.
+            // Even a second consumption wait is illegal here.
+            EXPECT_EQ(
+                iree_hal_amd_gpu_aql_queue_trim_scratch(&native->queue.base),
+                AMDF_STATUS_OK);
+            native->enabled = enabled != 0;
+            return AMDF_STATUS_OK;
+          },
+  };
+  iree_hal_amd_gpu_context_t context = {
+      .api = &api,
+      .gpu = &gpu,
+  };
+  auto& queue = native.queue;
+  queue.context = &context;
+  queue.storage.queue = reinterpret_cast<amdf_user_queue_t*>(&native);
+  iree_hal_amd_gpu_publisher_initialize(&queue.publisher);
+  iree::hal::cts::TestProfileSink sink;
+  iree::hal::cts::TestProfileSinkInitialize(&sink);
+  const iree_hal_device_profiling_options_t options = {
+      .data_families = IREE_HAL_DEVICE_PROFILING_DATA_DISPATCH_EVENTS,
+      .sink = iree::hal::cts::TestProfileSinkAsBase(&sink),
+  };
+  iree_hal_amd_gpu_profile_t* profile = nullptr;
+  IREE_ASSERT_OK(iree_hal_amd_gpu_profile_begin(
+      &options, 1, 1, 1000000, iree_allocator_system(), &profile));
+  queue.profile = profile;
+  iree_status_t status = iree_ok_status();
+  ASSERT_TRUE(iree_hal_amd_gpu_aql_queue_try_set_profile(&queue.base, nullptr,
+                                                         &status));
+  IREE_EXPECT_OK(status);
+  EXPECT_FALSE(native.enabled);
+  EXPECT_EQ(native.waits, 1u);
+  EXPECT_EQ(iree_hal_amd_gpu_aql_queue_trim_scratch(&queue.base),
+            AMDF_STATUS_OK);
+  EXPECT_EQ(native.waits, 2u);
+  IREE_EXPECT_OK(iree_hal_amd_gpu_profile_end(profile));
+  iree_hal_amd_gpu_publisher_deinitialize(&queue.publisher);
+}
 
 // Only the native queue is a dependency. Captures, buffers, semaphores,
 // frontier tracking, publication ownership, and failed retirement are real.
@@ -199,7 +261,15 @@ class AqlLifecycleTest : public ::testing::Test {
     iree_atomic_store(&queue_.producer.count, count, iree_memory_order_release);
     iree_atomic_store(&queue_.failure, IREE_STATUS_ABORTED,
                       iree_memory_order_relaxed);
-    iree_hal_amd_gpu_aql_queue_close(&queue_.base);
+    // Hand final release to this fixture with real captures still issued.
+    iree_hal_amd_gpu_aql_queue_set_release(
+        &queue_.base,
+        [](void* data) {
+          EXPECT_TRUE(iree_hal_amd_gpu_aql_queue_is_closed(
+              static_cast<iree_hal_queue_t*>(data)));
+        },
+        &queue_.base);
+    iree_hal_amd_gpu_aql_queue_destroy(&queue_.base);
   }
   void FailFeedback() {
     feedback_.context = &context_;

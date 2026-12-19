@@ -94,6 +94,11 @@ void iree_hal_amd_gpu_aql_queue_close(iree_hal_queue_t* base) {
                     iree_memory_order_release);
 }
 
+bool iree_hal_amd_gpu_aql_queue_is_closed(iree_hal_queue_t* base) {
+  return iree_atomic_load(&((iree_hal_amd_gpu_aql_queue_t*)base)->closed,
+                          iree_memory_order_acquire) != 0;
+}
+
 bool iree_hal_amd_gpu_aql_queue_is_host_idle(iree_hal_queue_t* base) {
   iree_hal_amd_gpu_aql_queue_t* queue = (void*)base;
   iree_slim_mutex_lock(&queue->pending.completion_mutex);
@@ -124,8 +129,7 @@ void iree_hal_amd_gpu_aql_queue_assign_frontier(
 }
 
 void iree_hal_amd_gpu_aql_queue_set_release(iree_hal_queue_t* base,
-                                            bool (*release)(void*,
-                                                            iree_hal_queue_t*),
+                                            void (*release)(void*),
                                             void* user_data) {
   iree_hal_amd_gpu_aql_queue_t* queue = (void*)base;
   queue->release.fn = release;
@@ -189,7 +193,9 @@ amdf_status_t iree_hal_amd_gpu_aql_queue_shutdown(iree_hal_queue_t* base) {
 
 void iree_hal_amd_gpu_aql_queue_destroy(iree_hal_queue_t* base) {
   iree_hal_amd_gpu_aql_queue_t* queue = (void*)base;
-  if (queue->release.fn && !queue->release.fn(queue->release.user_data, base)) {
+  iree_hal_amd_gpu_aql_queue_close(base);
+  if (queue->release.fn) {
+    queue->release.fn(queue->release.user_data);
     return;
   }
   IREE_ASSERT(!queue->storage.queue && !queue->grid.memory,
