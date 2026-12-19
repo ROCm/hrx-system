@@ -24,6 +24,17 @@ typedef double (*loom_float_unary_data_f64_fn_t)(double input,
 typedef float (*loom_float_binary_f32_fn_t)(float lhs, float rhs);
 typedef double (*loom_float_binary_f64_fn_t)(double lhs, double rhs);
 
+typedef enum loom_float_sign_e {
+  LOOM_FLOAT_SIGN_POSITIVE,
+  LOOM_FLOAT_SIGN_NEGATIVE,
+  LOOM_FLOAT_SIGN_EITHER,
+} loom_float_sign_t;
+
+// Classifies the sign bit of numeric values, including signed zeros. A
+// numeric range alone makes no claim about the sign of a possible NaN.
+loom_float_sign_t loom_float_sign_from_facts(loom_scalar_type_t type,
+                                             const loom_value_facts_t* input);
+
 typedef enum loom_float_minmax_kind_e {
   LOOM_FLOAT_MINMAX_MINIMUM = 0,
   LOOM_FLOAT_MINMAX_MAXIMUM = 1,

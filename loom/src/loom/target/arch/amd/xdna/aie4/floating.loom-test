@@ -952,3 +952,42 @@ low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @square_rows
   store.x %45, %32, 64
   return
 }
+
+// ====
+// RUN: emit source-low output=low
+
+aie4.target<core> @core
+
+func.def target(@core) @floor(%x: vector<32xf32>) -> (vector<32xf32>) {
+  %lower = vector.splatf -64.0 : vector<32xf32>
+  %value = vector.maximumf<nnan> %lower, %x : vector<32xf32>
+  func.return %value : vector<32xf32>
+}
+
+// ----
+low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @floor(%x: reg<aie4.x x2>) -> (reg<aie4.x x2>) asm {
+  %10 = mov.r.long -1031798784
+  %lower = vbroadcast.32.y %10
+  %value, %13 = vmin.u32.y %lower, %x
+  return %value
+}
+
+// ====
+// RUN: emit source-low output=low
+
+aie4.target<core> @core
+
+func.def target(@core) @cap(%x: vector<32xf32>, %scale: vector<32xf32>) -> (vector<32xf32>) {
+  %upper = vector.absf %scale : vector<32xf32>
+  %value = vector.minnumf<nnan> %x, %upper : vector<32xf32>
+  func.return %value : vector<32xf32>
+}
+
+// ----
+low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @cap(%x: reg<aie4.x x2>, %scale: reg<aie4.x x2>) -> (reg<aie4.x x2>) asm {
+  %16 = mov.r.long 2147483647
+  %17 = vbroadcast.32.y %16
+  %18 = vband.y %scale, %17
+  %value, %20 = vmin.s32.y %x, %18
+  return %value
+}

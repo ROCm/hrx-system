@@ -11,6 +11,7 @@
 #include "iree/base/internal/math.h"
 #include "loom/error/error_catalog.h"
 #include "loom/ir/context.h"
+#include "loom/ir/float_facts.h"
 #include "loom/ir/module.h"
 #include "loom/ir/scalar_type.h"
 #include "loom/ops/combining.h"
@@ -1127,6 +1128,38 @@ bool loom_math_match_extremum_reduction(
   return !width || count <= width * LOOM_VECTOR_PACKET_STATIC_OP_LIMIT;
 }
 
+loom_op_kind_t loom_math_extremum_bound_op(const loom_rewriter_t* rewriter,
+                                           const loom_op_t* op,
+                                           loom_type_t type,
+                                           loom_combining_kind_t kind) {
+  const bool minimum = loom_combining_kind_is_minimum_float_extremum(kind);
+  const bool vector = loom_type_is_vector(type);
+  for (uint32_t i = 0; i < 2; ++i) {
+    const loom_value_facts_t facts = loom_rewriter_float_element_facts(
+        rewriter, loom_op_const_operands(op)[i], type);
+    // NaN normalization can change the sign bit of the bound.
+    if (!iree_any_bit_set(op->instance_flags, LOOM_SCALAR_FASTMATHFLAGS_NNAN) &&
+        !loom_value_facts_is_not_nan(facts)) {
+      continue;
+    }
+    switch (loom_float_sign_from_facts(loom_type_element_type(type), &facts)) {
+      case LOOM_FLOAT_SIGN_POSITIVE:
+        // Signed order puts negatives below the bound and sorts positives
+        // by magnitude. It also puts -0 below +0.
+        return minimum ? (vector ? LOOM_OP_VECTOR_MINSI : LOOM_OP_SCALAR_MINSI)
+                       : (vector ? LOOM_OP_VECTOR_MAXSI : LOOM_OP_SCALAR_MAXSI);
+      case LOOM_FLOAT_SIGN_NEGATIVE:
+        // Reversed unsigned order puts positives above the bound and sorts
+        // two negatives by decreasing magnitude, again keeping -0 below +0.
+        return minimum ? (vector ? LOOM_OP_VECTOR_MAXUI : LOOM_OP_SCALAR_MAXUI)
+                       : (vector ? LOOM_OP_VECTOR_MINUI : LOOM_OP_SCALAR_MINUI);
+      case LOOM_FLOAT_SIGN_EITHER:
+        break;
+    }
+  }
+  return LOOM_OP_KIND_UNKNOWN;
+}
+
 iree_status_t loom_math_legalize_encoded_extremum(
     const loom_target_legalizer_entry_t* entry,
     loom_target_legalization_context_t* context, loom_op_t* op,
@@ -1142,8 +1175,8 @@ iree_status_t loom_math_legalize_encoded_extremum(
   const uint32_t width = loom_vector_reduce_isa(op)
                              ? loom_math_extremum_packet_width(context, type)
                              : 0;
-  IREE_RETURN_IF_ERROR(
-      loom_math_build_encoded_extremum(builder, op, type, width, &replacement));
+  IREE_RETURN_IF_ERROR(loom_math_build_encoded_extremum(rewriter, op, type,
+                                                        width, &replacement));
   IREE_RETURN_IF_ERROR(loom_rewriter_preserve_result_names_on_new_values(
       rewriter, op, &replacement, 1, checkpoint));
   IREE_RETURN_IF_ERROR(
