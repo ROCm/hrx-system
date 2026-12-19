@@ -274,6 +274,7 @@ loom_cc_test(
     deps = [
         ":value_relation",
         "//loom/src/loom/ir",
+        "//loom/src/loom/ops/error",
         "//loom/src/loom/ops/index",
         "//loom/src/loom/ops/scalar",
         "//loom/src/loom/ops/scf",

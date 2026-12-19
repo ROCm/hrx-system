@@ -1206,6 +1206,9 @@ class RegionDef:
     allows_return: The enclosing callable's return may replace the local
         terminator. EXIT regions always return to the callable, inheriting
         its terminator when they leave the kind unspecified.
+    yields_results: The normal terminator supplies the owning op's complete
+        result tuple. RegionBranchInterface implies this for every arm.
+        Ordered clauses declare it separately from their execution order.
     execution_target: Optional target-symbol attribute selecting an independent
         execution environment for this region. An absent attribute inherits the
         enclosing target environment; an explicit unresolved target remains
@@ -1228,6 +1231,7 @@ class RegionDef:
     execution_target: str | None = None
     allows_throw: bool = False
     allows_return: bool = False
+    yields_results: bool = False
 
 
 # ============================================================================
@@ -7496,6 +7500,13 @@ class Op:
     @property
     def is_terminator(self) -> bool:
         return self.has_trait("Terminator")
+
+    def region_yields_results(self, region: RegionDef) -> bool:
+        """Whether the declared normal exit supplies this op's result tuple."""
+        return region.yields_results or any(
+            isinstance(interface, RegionBranchInterface)
+            for interface in self.interfaces
+        )
 
     @property
     def implicit_terminator(self) -> str | None:

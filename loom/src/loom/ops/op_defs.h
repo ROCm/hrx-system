@@ -509,6 +509,8 @@ enum loom_region_flag_bits_e {
   LOOM_REGION_ALLOWS_THROW = 1u << 8,
   // The enclosing callable's return terminator can exit this nested region.
   LOOM_REGION_ALLOWS_RETURN = 1u << 9,
+  // The declared terminator supplies the complete result tuple of this op.
+  LOOM_REGION_YIELDS_RESULTS = 1u << 10,
 };
 typedef uint16_t loom_region_flags_t;
 
@@ -792,6 +794,31 @@ static inline bool loom_op_vtable_has_ordered_regions(
              LOOM_REGION_EXECUTION_ORDERED;
 }
 
+// The generator requires the primary region to participate whenever any
+// region yields results. Individual siblings may just run cleanup.
+static inline bool loom_op_vtable_has_result_yields(
+    const loom_op_vtable_t* vtable) {
+  return vtable && vtable->region_descriptors &&
+         iree_any_bit_set(vtable->region_descriptors[0].flags,
+                          LOOM_REGION_YIELDS_RESULTS);
+}
+
+// These operations publish values after processing their nested equations.
+static inline bool loom_op_vtable_has_nested_results(
+    const loom_op_vtable_t* vtable) {
+  return vtable && vtable->region_count &&
+         (vtable->loop_like || loom_op_vtable_has_result_yields(vtable));
+}
+
+// A wildcard admits a terminator but supplies no evidence that its operands
+// form a local tuple. Only positively identified kinds establish value edges.
+static inline bool loom_region_descriptor_declares_terminator(
+    const loom_region_descriptor_t* descriptor, loom_op_kind_t kind) {
+  return kind != LOOM_OP_KIND_UNKNOWN &&
+         (kind == descriptor->terminator ||
+          kind == descriptor->implicit_terminator);
+}
+
 // Matches a materialized terminator against a region's declared kinds. Whether
 // authored or synthesized, an implicit terminator obeys the same yield tuple
 // constraints as the explicit kind. The caller establishes the Terminator
@@ -799,8 +826,7 @@ static inline bool loom_op_vtable_has_ordered_regions(
 static inline bool loom_region_descriptor_matches_terminator(
     const loom_region_descriptor_t* descriptor, loom_op_kind_t kind) {
   return descriptor->terminator == LOOM_OP_KIND_UNKNOWN ||
-         kind == descriptor->terminator ||
-         kind == descriptor->implicit_terminator;
+         loom_region_descriptor_declares_terminator(descriptor, kind);
 }
 
 // Generated structural placement metadata for an op kind.
@@ -856,6 +882,39 @@ const loom_region_descriptor_t* loom_op_vtable_region_descriptor(
 // body and detached regions.
 const loom_region_descriptor_t* loom_region_descriptor(
     const loom_module_t* module, const loom_region_t* region);
+
+// Returns a block's explicitly declared or materialized implicit terminator.
+static inline loom_op_t* loom_block_normal_terminator(
+    const loom_region_descriptor_t* descriptor, const loom_block_t* block) {
+  loom_op_t* exit = block->last_op;
+  return exit && loom_region_descriptor_declares_terminator(descriptor,
+                                                            exit->kind)
+             ? exit
+             : NULL;
+}
+
+// The actual normal exit of a single-block region. Absent clauses, unfinished
+// blocks, and nonlocal exits supply no tuple. A zero-operand yield still does.
+static inline loom_op_t* loom_region_normal_terminator(
+    const loom_region_descriptor_t* descriptor, const loom_region_t* region) {
+  if (!region || region->block_count != 1) {
+    return NULL;
+  }
+  return loom_block_normal_terminator(descriptor,
+                                      loom_region_const_entry_block(region));
+}
+
+// Returns the local result producer in the given slot of a verified owner.
+static inline loom_op_t* loom_op_region_result_yield(
+    const loom_op_vtable_t* vtable, const loom_op_t* op, uint8_t region_index) {
+  const loom_region_descriptor_t* descriptor =
+      loom_op_vtable_region_descriptor(vtable, region_index);
+  if (!iree_any_bit_set(descriptor->flags, LOOM_REGION_YIELDS_RESULTS)) {
+    return NULL;
+  }
+  return loom_region_normal_terminator(descriptor,
+                                       loom_op_regions(op)[region_index]);
+}
 
 // Returns the module-local symbol ID defined by |op| using its already-resolved
 // |vtable| metadata. Returns LOOM_SYMBOL_ID_INVALID for non-symbol ops,

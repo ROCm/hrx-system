@@ -455,6 +455,15 @@ typedef struct loom_test_gen_module_config_t {
   loom_test_gen_body_config_t body_config;
 } loom_test_gen_module_config_t;
 
+// Selects live values matching the tuple, materializing missing palette
+// constants in the current block.
+iree_status_t loom_test_gen_value_tuple(loom_test_gen_t* gen,
+                                        loom_builder_t* builder,
+                                        loom_test_gen_values_t* values,
+                                        const loom_type_t* types,
+                                        uint16_t count,
+                                        loom_value_id_t* out_values);
+
 // Body generation with explicit depth tracking. Region hooks call
 // this to generate nested bodies at depth+1.
 iree_status_t loom_test_gen_body_internal(

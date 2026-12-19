@@ -158,3 +158,46 @@ func.def public @choose(%reject: i1, %request: index) -> (index, i32) {
   %decision = func.call @decide(%reject) : (i1) -> (i32)
   func.return %request, %decision : index, i32
 }
+
+// ====
+
+// Only the successful arm instantiates the length and view tuple. The
+// throwing arm must survive refinement without acquiring result operands.
+func.def noinline @lookup(%valid: i1, %data: buffer) -> (%length: index, view<[%length]xi32>) {
+  %size, %item = scf.if %valid -> (index, view<[%size]xi32>) {
+    %count = index.constant 4 : index
+    %base = index.constant 0 : offset
+    %window = buffer.view %data[%base] : buffer -> view<[%count]xi32>
+    scf.yield %count, %window : index, view<[%count]xi32>
+  } else {
+    %cause = error.constant<out_of_range> : error
+    scf.throw %cause : error
+  }
+  func.return %size, %item : index, view<[%size]xi32>
+}
+
+func.def public @first(%valid: i1, %data: buffer) -> (i32) {
+  %size, %item = func.call @lookup(%valid, %data) : (i1, buffer) -> (index, view<[%size]xi32>)
+  %value = view.load %item[0] : view<[%size]xi32> -> i32
+  func.return %value : i32
+}
+
+// ----
+func.def noinline @lookup(%valid: i1, %data: buffer) -> (view<4xi32>) {
+  %size, %item = scf.if %valid -> (index, view<4xi32>) {
+    %count = index.constant 4 : index
+    %base = index.constant 0 : offset
+    %window = buffer.view %data[%base] : buffer -> view<4xi32>
+    scf.yield %count, %window : index, view<4xi32>
+  } else {
+    %cause = error.constant<out_of_range> : error
+    scf.throw %cause : error
+  }
+  func.return %item : view<4xi32>
+}
+
+func.def public @first(%valid: i1, %data: buffer) -> (i32) {
+  %item = func.call @lookup(%valid, %data) : (i1, buffer) -> (view<4xi32>)
+  %value = view.load %item[0] : view<4xi32> -> i32
+  func.return %value : i32
+}

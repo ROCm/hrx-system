@@ -29,8 +29,8 @@ typedef struct loom_verify_region_contract_t {
   const loom_op_vtable_t* vtable;
   // Generated structural requirements for the region.
   const loom_region_descriptor_t* descriptor;
-  // Error count before verification of the owning operation began.
-  uint32_t owner_initial_error_count;
+  // Whether the owner's own fields passed verification before any region.
+  bool owner_valid;
   // Region ordinal within the owning operation.
   uint8_t region_index;
 } loom_verify_region_contract_t;
@@ -307,7 +307,8 @@ static iree_status_t loom_verify_block_terminator(
     }
     if (scope->allows_return) {
       if (operands_valid) {
-        IREE_RETURN_IF_ERROR(loom_verify_func_like_exit(state, terminator));
+        IREE_RETURN_IF_ERROR(
+            loom_verify_exit_results(state, scope->callable, terminator));
       }
       return loom_verify_pending_diagnostic_status(state);
     }
@@ -315,8 +316,15 @@ static iree_status_t loom_verify_block_terminator(
   if (descriptor->execution == LOOM_REGION_EXECUTION_EXIT) {
     return loom_verify_emit_wrong_terminator(state, contract, terminator);
   }
-  if (loom_region_descriptor_matches_terminator(descriptor, terminator->kind) ||
-      terminator->kind == callable_unreachable ||
+  if (loom_region_descriptor_matches_terminator(descriptor, terminator->kind)) {
+    if (iree_any_bit_set(descriptor->flags, LOOM_REGION_YIELDS_RESULTS) &&
+        operands_valid && contract->owner_valid) {
+      IREE_RETURN_IF_ERROR(
+          loom_verify_exit_results(state, contract->op, terminator));
+    }
+    return loom_verify_pending_diagnostic_status(state);
+  }
+  if (terminator->kind == callable_unreachable ||
       loom_scf_throw_isa(terminator) ||
       (terminator->successor_count &&
        !iree_any_bit_set(descriptor->flags, LOOM_REGION_SINGLE_BLOCK))) {
@@ -330,8 +338,7 @@ static iree_status_t loom_verify_region(
     const loom_verify_region_contract_t* contract, bool isolated) {
   const bool exits_callable =
       contract && contract->descriptor->execution == LOOM_REGION_EXECUTION_EXIT;
-  if (exits_callable &&
-      state->result->error_count == contract->owner_initial_error_count) {
+  if (exits_callable && contract->owner_valid) {
     if (!state->region_scope.callable || state->region_scope.in_template ||
         !loom_region_descriptor_matches_terminator(
             contract->descriptor, state->region_scope.return_kind)) {
@@ -368,7 +375,7 @@ static iree_status_t loom_verify_region(
       loom_verify_has_func_signature_scope(contract->vtable) &&
       contract->vtable->func_like->body_region_index ==
           contract->region_index &&
-      state->result->error_count == contract->owner_initial_error_count) {
+      contract->owner_valid) {
     callable_op = contract->op;
     callable_unreachable = contract->vtable->func_like->unreachable_terminator;
   }
@@ -719,10 +726,12 @@ loom_verify_op(loom_verify_state_t* state, const loom_op_t* op,
 
   // Define result values. Must happen after all checks on this op
   // so that a result cannot appear to dominate its own defining op.
+  const bool nested_results =
+      op->region_count && loom_op_vtable_has_nested_results(vtable);
   if (has_signature_scope) {
     loom_verify_pop_scope(state);
   } else if (!loom_op_vtable_has_signature_only_results(vtable) &&
-             !loom_scf_try_isa(op)) {
+             !nested_results) {
     for (uint16_t i = 0; i < op->result_count; ++i) {
       IREE_RETURN_IF_ERROR(
           loom_verify_define_value(state, loom_op_const_results(op)[i]));
@@ -730,8 +739,10 @@ loom_verify_op(loom_verify_state_t* state, const loom_op_t* op,
   }
 
   // Isolated regions start with only their own block arguments. Other regions
-  // inherit enclosing definitions, including this op's results defined above.
+  // inherit enclosing definitions. A tuple produced by these regions is
+  // visible only after all nested work and cleanup.
   if (op->region_count != 0) {
+    const bool owner_valid = state->result->error_count == initial_error_count;
     loom_region_t** regions = loom_op_regions(op);
     for (uint8_t i = 0; i < op->region_count; ++i) {
       if (loom_verify_at_error_limit(state)) {
@@ -743,7 +754,7 @@ loom_verify_op(loom_verify_state_t* state, const loom_op_t* op,
           .op = op,
           .vtable = vtable,
           .descriptor = descriptor,
-          .owner_initial_error_count = initial_error_count,
+          .owner_valid = owner_valid,
           .region_index = i,
       };
       if (regions[i] &&
@@ -762,8 +773,7 @@ loom_verify_op(loom_verify_state_t* state, const loom_op_t* op,
       loom_verify_loop_entry_types(state, op, vtable->loop_like);
       IREE_RETURN_IF_ERROR(loom_verify_pending_diagnostic_status(state));
     }
-    // Results become visible only after all protected work and cleanup.
-    if (loom_scf_try_isa(op)) {
+    if (nested_results) {
       for (uint16_t i = 0; i < op->result_count; ++i) {
         IREE_RETURN_IF_ERROR(
             loom_verify_define_value(state, loom_op_const_results(op)[i]));

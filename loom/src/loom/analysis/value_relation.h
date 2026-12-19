@@ -45,7 +45,7 @@ enum loom_value_relation_kind_e {
   LOOM_VALUE_RELATION_LOOP_CARRIED = 7,
   // A counted-loop initial value and its zero-trip result.
   LOOM_VALUE_RELATION_LOOP_BYPASS = 8,
-  // A mutually exclusive region yield and its parent result.
+  // A local yield and its parent result, independent of execution order.
   LOOM_VALUE_RELATION_REGION_RESULT = 9,
   // A buffer/view result derived from an operand's storage, with potentially
   // different coordinates and physical representation.
@@ -98,7 +98,8 @@ typedef struct loom_value_relation_iterator_t {
   const loom_module_t* module;
   // Current operation being observed.
   const loom_op_t* op;
-  // Generated descriptor for |op|, or NULL for an unregistered operation.
+  // Descriptor of the relation's owner. Loop terminators use the parent
+  // loop; other operations use their own descriptor.
   const loom_op_vtable_t* vtable;
   // Remaining structurally possible relation-family phases.
   uint16_t phase_bits;

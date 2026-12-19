@@ -1291,25 +1291,8 @@ loom_op_t* loom_region_branch_region_terminator(const loom_module_t* module,
       region_index >= branch.op->region_count) {
     return NULL;
   }
-  const loom_op_vtable_t* vtable = loom_op_vtable(module, branch.op);
-  const loom_region_descriptor_t* region_descriptor =
-      loom_op_vtable_region_descriptor(vtable, region_index);
-  if (!region_descriptor) {
-    return NULL;
-  }
-
-  loom_region_t* region = loom_op_regions(branch.op)[region_index];
-  if (!region || region->block_count != 1) {
-    return NULL;
-  }
-  loom_block_t* block = loom_region_entry_block(region);
-  if (!block || !block->last_op) {
-    return NULL;
-  }
-  return loom_region_descriptor_matches_terminator(region_descriptor,
-                                                   block->last_op->kind)
-             ? block->last_op
-             : NULL;
+  return loom_op_region_result_yield(loom_op_vtable(module, branch.op),
+                                     branch.op, region_index);
 }
 
 bool loom_region_branch_region_yield_only_operands(
@@ -1325,16 +1308,8 @@ bool loom_region_branch_region_yield_only_operands(
     return false;
   }
 
-  loom_region_t* region =
-      loom_region_branch_region(module, branch, region_index);
-  if (!region) {
-    return false;
-  }
-  loom_block_t* block = loom_region_entry_block(region);
-  if (!block || block->first_op != terminator) {
-    return false;
-  }
-  if (terminator->operand_count != expected_count) {
+  if (terminator->parent_block->first_op != terminator ||
+      terminator->operand_count != expected_count) {
     return false;
   }
   if (out_values) {

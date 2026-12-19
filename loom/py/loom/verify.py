@@ -18,6 +18,7 @@ from loom.dsl import (
     InlinePolicy,
     LoopLikeInterface,
     Op,
+    RegionBranchInterface,
     RegionDef,
     RegionExecution,
     SymbolReferenceRole,
@@ -303,12 +304,12 @@ class ModuleVerifier:
         ):
             self._verify_loop_type_scheme(op_decl, operation, op_path)
 
-    def _verify_callable_exit(
-        self, operation: Operation, exit_op: Operation, path: str
+    def _verify_exit_results(
+        self, operation: Operation, exit_op: Operation, path: str, relation: str
     ) -> None:
         if len(exit_op.operands) != len(operation.results):
             self.diagnostics.error(
-                "callable exit result count mismatch",
+                f"{relation} result count mismatch",
                 source=path,
                 details=(
                     f"exit has {len(exit_op.operands)} operands, expected "
@@ -321,8 +322,8 @@ class ModuleVerifier:
             operation.results,
             exit_op.operands,
             path=path,
-            relation="callable exit",
-            summary="callable exit type mismatch",
+            relation=relation,
+            summary=f"{relation} type mismatch",
             error_def=ERR_TYPE_009,
         )
 
@@ -576,16 +577,28 @@ class ModuleVerifier:
             path,
         )
         if (
-            op_decl.name == "scf.if"
-            and operation.results
-            and len(operation.regions) < 2
+            operation.results
+            and layout.required_region_count < layout.fixed_region_count
         ):
-            self.diagnostics.error(
-                "missing required else region",
-                source=path,
-                details=("scf.if with results requires an else region",),
-            )
-            ok = False
+            for interface in op_decl.interfaces:
+                if (
+                    not isinstance(interface, RegionBranchInterface)
+                    or not interface.false_region
+                ):
+                    continue
+                index = layout.fields[interface.false_region].index
+                if (
+                    index >= len(operation.regions)
+                    or not operation.regions[index].blocks
+                ):
+                    self.diagnostics.error(
+                        "missing required else region",
+                        source=path,
+                        details=(
+                            f"{op_decl.name} with results requires an else region",
+                        ),
+                    )
+                    ok = False
         return ok
 
     def _verify_operand_segments(
@@ -1241,6 +1254,12 @@ class ModuleVerifier:
                     region_blocks=region_blocks,
                     function_entry=region.blocks[0] if is_body else None,
                     region_decl=region_decl,
+                    result_owner=operation
+                    if valid_signature
+                    and op_decl
+                    and region_decl
+                    and op_decl.region_yields_results(region_decl)
+                    else None,
                     implicit_terminator=op_decl.implicit_terminator
                     if op_decl
                     else None,
@@ -1257,6 +1276,7 @@ class ModuleVerifier:
         region_blocks: set[int],
         function_entry: Block | None,
         region_decl: RegionDef | None,
+        result_owner: Operation | None,
         implicit_terminator: str | None,
         unreachable: str | None,
         parent_stack: tuple[Operation, ...],
@@ -1320,17 +1340,28 @@ class ModuleVerifier:
                 return
             if returns:
                 if len(self.diagnostics.diagnostics) == initial_diagnostic_count:
-                    self._verify_callable_exit(
-                        self._callable[0], terminator, f"{op_path} {terminator.name}"
+                    self._verify_exit_results(
+                        self._callable[0],
+                        terminator,
+                        f"{op_path} {terminator.name}",
+                        "callable exit",
                     )
                 return
-        if not exits_callable and terminator.name in (
-            region_terminator,
-            implicit_terminator,
-            unreachable,
-            "scf.throw",
-        ):
-            return
+        if not exits_callable:
+            if terminator.name in (region_terminator, implicit_terminator):
+                if (
+                    result_owner is not None
+                    and len(self.diagnostics.diagnostics) == initial_diagnostic_count
+                ):
+                    self._verify_exit_results(
+                        result_owner,
+                        terminator,
+                        f"{op_path} {terminator.name}",
+                        "region yield",
+                    )
+                return
+            if terminator.name in (unreachable, "scf.throw"):
+                return
         if terminator_decl is not None and terminator_decl.is_terminator:
             # A CFG branch continues within the region; the declared terminator
             # constrains operations that exit the region.

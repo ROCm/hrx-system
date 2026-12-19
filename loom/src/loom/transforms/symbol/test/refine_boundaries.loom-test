@@ -1300,15 +1300,15 @@ func.def public @call_projected_dead_argument(%kept: index, %dead: index) {
 
 // ====
 
-// Return facts come from the direct body exit declared by FuncLike. A nested
-// operation may use the same terminator kind without contributing a function
-// result.
+// The same terminator kind and tuple type can have two different destinations.
 test.func public @test_direct_body_exit(%condition: i1) -> (index) {
   %nested = index.constant 99 : index
-  test.optional_region %condition {
-    test.use %nested : index
+  %local = test.branch %condition -> (index) {
+    test.yield %nested : index
+  } else {
     test.yield %nested : index
   }
+  test.use %local : index
   %direct = index.constant 7 : index
   test.yield %direct : index
 }
@@ -1322,18 +1322,20 @@ func.def public @call_test_direct_body_exit(%condition: i1) {
 // ----
 test.func public @test_direct_body_exit(%condition: i1) -> (index) {
   %nested = index.constant 99 : index
-  test.optional_region %condition {
-    test.use %nested : index
+  %local = test.branch %condition -> (index) {
+    test.yield %nested : index
+  } else {
     test.yield %nested : index
   }
+  test.use %local : index
   %direct = index.constant 7 : index
   test.yield %direct : index
 }
 
 func.def public @call_test_direct_body_exit(%condition: i1) {
-  %6 = index.constant 7 : index
+  %7 = index.constant 7 : index
   %result = test.invoke @test_direct_body_exit(%condition) : (i1) -> (index)
-  test.use %6 : index
+  test.use %7 : index
   func.return
 }
 

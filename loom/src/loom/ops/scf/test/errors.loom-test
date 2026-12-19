@@ -93,10 +93,10 @@ func.def @wrong_return(%value: i32) -> (i32) {
 // RUN: verify
 
 func.def @missing_yield(%value: i32) -> (i32) {
-  // ERROR@+1: STRUCTURE/008
   %result = scf.try -> (i32) {
     scf.yield %value : i32
   } catch(%cause: error) {
+    // ERROR@+1: STRUCTURE/008 {actual_count="0", expected_count="1"}
   }
   func.return %result : i32
 }

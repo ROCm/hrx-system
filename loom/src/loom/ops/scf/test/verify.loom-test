@@ -107,7 +107,7 @@ func.def @if_yield_type_refs_forwarded_results(%cond: i1, %buffer: buffer, %offs
 // Result-producing scf.if requires an else region so every result has a total
 // definition.
 func.def @if_result_missing_else(%cond: i1, %a: i32) -> (i32) {
-  // ERROR@+1: STRUCTURE/013 "else_region" "0" "present when scf.if has results" "1"
+  // ERROR@+1: STRUCTURE/013 "else_region" "0" "present when conditional has results" "1"
   %r = scf.if %cond -> (i32) {
     scf.yield %a : i32
   }
@@ -414,9 +414,9 @@ func.def @switch_unsorted_case_keys(%variant: index, %a: index, %b: index, %fall
 
 // Every switch region must yield exactly the parent result tuple.
 func.def @switch_yield_count_mismatch(%variant: index, %a: index, %fallback: index) -> (index) {
-  // ERROR@+1: STRUCTURE/013 "case_regions" "0" "results" "1"
   %r = scf.switch %variant -> (index) {
     case 0 {
+      // ERROR@+1: STRUCTURE/008 {actual_count="0", expected_count="1"}
       scf.yield
     }
     default {
@@ -430,9 +430,12 @@ func.def @switch_yield_count_mismatch(%variant: index, %a: index, %fallback: ind
 
 // Yielded values must have the same type as the corresponding switch result.
 func.def @switch_yield_type_mismatch(%variant: index, %a: f32, %fallback: index) -> (index) {
-  // ERROR@+1: TYPE/001 "case_regions[0].yield[0]" "results[0]"
   %r = scf.switch %variant -> (index) {
     case 0 {
+      scf.yield %fallback : index
+    }
+    case 1 {
+      // ERROR@+1: TYPE/009 {yield_type="f32", expected_type="index"}
       scf.yield %a : f32
     }
     default {
@@ -444,8 +447,8 @@ func.def @switch_yield_type_mismatch(%variant: index, %a: f32, %fallback: index)
 
 // ====
 
-// The custom switch verifier uses the same result-to-yield type forwarding
-// rule as generic scf.yield constraints.
+// Each switch arm instantiates the dependent result scheme with its own
+// yielded layout, including arms past the fixed descriptor slots.
 func.def @switch_yield_type_refs_forwarded_results(%variant: index, %buffer: buffer, %offset: offset) {
   %layout, %view = scf.switch %variant -> (encoding<layout>, view<4xf32, %layout>) {
     case 0 {

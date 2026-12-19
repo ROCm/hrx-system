@@ -692,6 +692,22 @@ void loom_verify_op_structure(loom_verify_state_t* state, const loom_op_t* op,
     };
     loom_verify_emit_structured(state, op, LOOM_ERR_STRUCTURE_004, params,
                                 IREE_ARRAYSIZE(params));
+  } else if (minimum_region_count < vtable->region_count && op->result_count &&
+             vtable->region_branch) {
+    // An omitted alternative cannot define the result tuple. The optional
+    // false arm may have an empty slot or be outside a compact region list.
+    const uint8_t index = vtable->region_branch->false_region_index;
+    if (index != LOOM_REGION_INDEX_NONE &&
+        (index >= op->region_count || !loom_op_regions(op)[index])) {
+      const loom_diagnostic_param_t params[] = {
+          loom_param_string(IREE_SV("else_region")),
+          loom_param_u32(0),
+          loom_param_string(IREE_SV("present when conditional has results")),
+          loom_param_u32(1),
+      };
+      loom_verify_emit_structured(state, op, LOOM_ERR_STRUCTURE_013, params,
+                                  IREE_ARRAYSIZE(params));
+    }
   }
 }
 
@@ -2270,54 +2286,4 @@ void loom_verify_symbol_references(loom_verify_state_t* state,
         loom_diagnostic_field_ref(LOOM_DIAGNOSTIC_FIELD_ATTRIBUTE, i),
         /*aggregate_depth=*/0);
   }
-}
-
-//===----------------------------------------------------------------------===//
-// Region structure checks
-//===----------------------------------------------------------------------===//
-
-static const loom_op_t* loom_verify_block_last_live_op(
-    const loom_block_t* block) {
-  return block->last_op;
-}
-
-static bool loom_verify_op_is_terminator(loom_verify_state_t* state,
-                                         const loom_op_t* op) {
-  const loom_op_vtable_t* vtable = loom_verify_lookup_vtable(state, op->kind);
-  return vtable && iree_any_bit_set(vtable->traits, LOOM_TRAIT_TERMINATOR);
-}
-
-bool loom_verify_region_entry_yield(
-    loom_verify_state_t* state, const loom_op_t* op,
-    const loom_op_vtable_t* vtable, uint8_t region_index,
-    uint16_t* out_yield_count, const loom_value_id_t** out_yield_operands) {
-  *out_yield_count = 0;
-  if (out_yield_operands) {
-    *out_yield_operands = NULL;
-  }
-  if (region_index >= op->region_count) {
-    return false;
-  }
-  const loom_region_descriptor_t* region_descriptor =
-      loom_op_vtable_region_descriptor(vtable, region_index);
-  if (!region_descriptor) {
-    return false;
-  }
-  loom_region_t* region = loom_op_regions(op)[region_index];
-  if (!region || region->block_count == 0) {
-    return false;
-  }
-
-  const loom_block_t* entry = loom_region_const_entry_block(region);
-  const loom_op_t* terminator = loom_verify_block_last_live_op(entry);
-  if (terminator && loom_verify_op_is_terminator(state, terminator) &&
-      loom_region_descriptor_matches_terminator(region_descriptor,
-                                                terminator->kind)) {
-    *out_yield_count = terminator->operand_count;
-    if (out_yield_operands) {
-      *out_yield_operands = loom_op_const_operands(terminator);
-    }
-    return true;
-  }
-  return false;
 }

@@ -595,6 +595,31 @@ static iree_host_size_t loom_test_gen_select_hook(
   return hook_count - 1;
 }
 
+iree_status_t loom_test_gen_value_tuple(loom_test_gen_t* gen,
+                                        loom_builder_t* builder,
+                                        loom_test_gen_values_t* values,
+                                        const loom_type_t* types,
+                                        uint16_t count,
+                                        loom_value_id_t* out_values) {
+  for (uint16_t i = 0; i < count; ++i) {
+    const loom_type_t type = types[i];
+    out_values[i] =
+        loom_type_is_scalar(type)
+            ? loom_test_gen_values_pick_typed(gen, values,
+                                              loom_type_element_type(type))
+            : loom_test_gen_values_pick_exact_type(gen, values, type);
+    if (out_values[i] == LOOM_VALUE_ID_INVALID) {
+      loom_op_t* constant = NULL;
+      IREE_RETURN_IF_ERROR(loom_test_constant_build(
+          builder, loom_test_gen_constant_attr(type, i), type,
+          LOOM_LOCATION_UNKNOWN, &constant));
+      out_values[i] = loom_op_results(constant)[0];
+      loom_test_gen_values_add(values, out_values[i], type);
+    }
+  }
+  return iree_ok_status();
+}
+
 iree_status_t loom_test_gen_body_internal(
     loom_test_gen_t* gen, const loom_test_gen_body_config_t* config,
     loom_builder_t* builder, loom_test_gen_values_t* values,
@@ -838,26 +863,9 @@ iree_status_t loom_test_gen_module(loom_test_gen_t* gen,
       loom_test_gen_func_sig_t* target_sig = &signatures[target];
 
       loom_value_id_t call_operands[LOOM_TEST_GEN_MAX_FUNC_ARGS];
-      for (uint16_t j = 0; j < target_sig->arg_count; ++j) {
-        loom_scalar_type_t scalar =
-            loom_type_element_type(target_sig->arg_types[j]);
-        call_operands[j] =
-            loom_test_gen_values_pick_typed(gen, &values, scalar);
-        if (call_operands[j] == LOOM_VALUE_ID_INVALID) {
-          call_operands[j] = loom_test_gen_values_pick_any(gen, &values);
-        }
-        if (call_operands[j] == LOOM_VALUE_ID_INVALID) {
-          loom_attribute_t const_val =
-              loom_test_gen_constant_attr(target_sig->arg_types[j], (int64_t)j);
-          loom_op_t* const_op = NULL;
-          IREE_RETURN_IF_ERROR(loom_test_constant_build(
-              &builder, const_val, target_sig->arg_types[j],
-              LOOM_LOCATION_UNKNOWN, &const_op));
-          call_operands[j] = loom_op_results(const_op)[0];
-          loom_test_gen_values_add(&values, call_operands[j],
-                                   target_sig->arg_types[j]);
-        }
-      }
+      IREE_RETURN_IF_ERROR(loom_test_gen_value_tuple(
+          gen, &builder, &values, target_sig->arg_types, target_sig->arg_count,
+          call_operands));
 
       loom_op_t* call_op = NULL;
       IREE_RETURN_IF_ERROR(loom_test_invoke_build(
@@ -873,22 +881,9 @@ iree_status_t loom_test_gen_module(loom_test_gen_t* gen,
 
     // Build test.yield with values matching the function's result types.
     loom_value_id_t return_vals[LOOM_TEST_GEN_MAX_FUNC_RESULTS];
-    for (uint16_t j = 0; j < sig->result_count; ++j) {
-      loom_scalar_type_t scalar = loom_type_element_type(sig->result_types[j]);
-      return_vals[j] = loom_test_gen_values_pick_typed(gen, &values, scalar);
-      if (return_vals[j] == LOOM_VALUE_ID_INVALID) {
-        return_vals[j] = loom_test_gen_values_pick_any(gen, &values);
-      }
-      if (return_vals[j] == LOOM_VALUE_ID_INVALID) {
-        loom_attribute_t const_val =
-            loom_test_gen_constant_attr(sig->result_types[j], (int64_t)j);
-        loom_op_t* const_op = NULL;
-        IREE_RETURN_IF_ERROR(
-            loom_test_constant_build(&builder, const_val, sig->result_types[j],
-                                     LOOM_LOCATION_UNKNOWN, &const_op));
-        return_vals[j] = loom_op_results(const_op)[0];
-      }
-    }
+    IREE_RETURN_IF_ERROR(
+        loom_test_gen_value_tuple(gen, &builder, &values, sig->result_types,
+                                  sig->result_count, return_vals));
     loom_op_t* return_op = NULL;
     IREE_RETURN_IF_ERROR(
         loom_test_yield_build(&builder, return_vals, sig->result_count,

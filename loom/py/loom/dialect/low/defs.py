@@ -1049,10 +1049,6 @@ low_scf_if = Op(
     constraints=[
         BlockArgsSatisfy("then_region", REGISTER),
         BlockArgsSatisfy("else_region", REGISTER),
-        YieldCountMatches("then_region", "results"),
-        YieldTypesMatch("then_region", "results"),
-        YieldCountMatches("else_region", "results"),
-        YieldTypesMatch("else_region", "results"),
     ],
     traits=[ImplicitTerminator("low.scf.yield")],
     format=[

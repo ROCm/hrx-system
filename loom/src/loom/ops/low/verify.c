@@ -1555,12 +1555,7 @@ iree_status_t loom_low_scf_if_verify(const loom_module_t* module,
     IREE_RETURN_IF_ERROR(loom_low_verify_region_has_no_entry_args(
         loom_low_scf_if_else_region(op), IREE_SV("else_region"), op, emitter));
   }
-  if (op->result_count == 0 || loom_low_scf_if_else_region(op)) {
-    return iree_ok_status();
-  }
-  return loom_low_emit_count_mismatch(
-      emitter, op, IREE_SV("else_region"), 0,
-      IREE_SV("present when low.scf.if has results"), op->result_count);
+  return iree_ok_status();
 }
 
 iree_status_t loom_low_scf_for_verify(const loom_module_t* module,
