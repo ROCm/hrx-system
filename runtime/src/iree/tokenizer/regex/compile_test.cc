@@ -856,12 +856,27 @@ TEST(Compile, DfaHasCorrectStateCount) {
   EXPECT_GE(iree_tokenizer_regex_dfa_state_count(pat.dfa()), 4);
 }
 
-TEST(Compile, DfaValidates) {
-  CompiledPattern pat("\\w+");
-  ASSERT_TRUE(pat.ok()) << pat.error_message();
+TEST(Compile, ReturnedViewBorrowsTheSerializedTables) {
+  // The second pattern also has a range directory and two start states.
+  for (const char* pattern : {R"(\w+)", R"(^α|[一-龥]+$)"}) {
+    SCOPED_TRACE(pattern);
+    CompiledPattern compiled(pattern);
+    ASSERT_TRUE(compiled.ok()) << compiled.error_message();
+    const auto* view = compiled.dfa();
+    uint8_t* data = nullptr;
+    iree_host_size_t size = 0;
+    IREE_ASSERT_OK(iree_tokenizer_regex_compile(
+        IREE_SV(pattern), 0, iree_allocator_system(), &data, &size, nullptr));
+    EXPECT_EQ(std::memcmp(data, view->header, size), 0);
+    iree_allocator_free(iree_allocator_system(), data);
 
-  iree_status_t validation = iree_tokenizer_regex_dfa_validate(pat.dfa());
-  IREE_EXPECT_OK(validation);
+    iree_tokenizer_regex_dfa_t loaded;
+    IREE_ASSERT_OK(iree_tokenizer_regex_dfa_load(
+        iree_make_const_byte_span(view->header, size), &loaded));
+    EXPECT_EQ(view->rows, loaded.rows);
+    EXPECT_EQ(view->range_indices, loaded.range_indices);
+    EXPECT_EQ(view->ranges, loaded.ranges);
+  }
 }
 
 TEST(Compile, ExactRangeCannotHideAnInvalidCategoryTransition) {

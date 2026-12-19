@@ -117,11 +117,9 @@ iree_status_t iree_tokenizer_regex_compile(
     iree_host_size_t* out_dfa_size,
     iree_tokenizer_regex_compile_error_t* out_error);
 
-// Compiles a regex pattern and loads it in one call.
-//
-// This is a convenience function that compiles the pattern and immediately
-// loads the resulting DFA. Useful when you want to compile and use a pattern
-// without manually managing the intermediate binary data.
+// Compiles a regex and returns a view of the tables as they are serialized.
+// The compiler establishes the same invariants that
+// iree_tokenizer_regex_dfa_load checks when admitting an external binary.
 //
 // |pattern| is the regex pattern to compile.
 // |flags| controls compilation behavior.

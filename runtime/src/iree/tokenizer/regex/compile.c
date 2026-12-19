@@ -299,10 +299,10 @@ static iree_status_t iree_tokenizer_regex_expand(
 // Compilation Pipeline
 //===----------------------------------------------------------------------===//
 
-iree_status_t iree_tokenizer_regex_compile(
+static iree_status_t iree_tokenizer_regex_compile_tables(
     iree_string_view_t pattern, iree_tokenizer_regex_compile_flags_t flags,
     iree_allocator_t allocator, uint8_t** out_dfa_data,
-    iree_host_size_t* out_dfa_size,
+    iree_host_size_t* out_dfa_size, iree_tokenizer_regex_dfa_t* out_dfa,
     iree_tokenizer_regex_compile_error_t* out_error) {
   IREE_ASSERT_ARGUMENT(out_dfa_data);
   IREE_ASSERT_ARGUMENT(out_dfa_size);
@@ -371,11 +371,11 @@ iree_status_t iree_tokenizer_regex_compile(
     }
   }
 
-  // Only the bytes escape this call. The caller frees them directly through
-  // the same allocator to which the budget forwarded the allocation.
+  // The optional view points into the final allocation. Nothing in the
+  // arena or the budget allocator escapes with it.
   if (iree_status_is_ok(status)) {
-    status = iree_tokenizer_regex_dfa_serialize(&dfa, budget_allocator,
-                                                out_dfa_data, out_dfa_size);
+    status = iree_tokenizer_regex_dfa_serialize(
+        &dfa, budget_allocator, out_dfa_data, out_dfa_size, out_dfa);
     if (!iree_status_is_ok(status)) {
       error.message = "DFA serialization failed";
     }
@@ -396,35 +396,24 @@ iree_status_t iree_tokenizer_regex_compile(
   return status;
 }
 
+iree_status_t iree_tokenizer_regex_compile(
+    iree_string_view_t pattern, iree_tokenizer_regex_compile_flags_t flags,
+    iree_allocator_t allocator, uint8_t** out_dfa_data,
+    iree_host_size_t* out_dfa_size,
+    iree_tokenizer_regex_compile_error_t* out_error) {
+  return iree_tokenizer_regex_compile_tables(pattern, flags, allocator,
+                                             out_dfa_data, out_dfa_size,
+                                             /*out_dfa=*/NULL, out_error);
+}
+
 iree_status_t iree_tokenizer_regex_compile_and_load(
     iree_string_view_t pattern, iree_tokenizer_regex_compile_flags_t flags,
     iree_allocator_t allocator, iree_tokenizer_regex_dfa_t* out_dfa,
     uint8_t** out_dfa_storage,
     iree_tokenizer_regex_compile_error_t* out_error) {
   IREE_ASSERT_ARGUMENT(out_dfa);
-  IREE_ASSERT_ARGUMENT(out_dfa_storage);
-
-  *out_dfa_storage = NULL;
   memset(out_dfa, 0, sizeof(*out_dfa));
-
-  // Compile.
-  uint8_t* dfa_data = NULL;
-  iree_host_size_t dfa_size = 0;
-  IREE_RETURN_IF_ERROR(iree_tokenizer_regex_compile(
-      pattern, flags, allocator, &dfa_data, &dfa_size, out_error));
-
-  // Load.
-  iree_status_t status = iree_tokenizer_regex_dfa_load(
-      iree_make_const_byte_span(dfa_data, dfa_size), out_dfa);
-  if (!iree_status_is_ok(status)) {
-    if (out_error) {
-      out_error->message = "DFA loading failed";
-    }
-    memset(out_dfa, 0, sizeof(*out_dfa));
-    iree_allocator_free(allocator, dfa_data);
-    return status;
-  }
-
-  *out_dfa_storage = dfa_data;
-  return iree_ok_status();
+  iree_host_size_t size = 0;
+  return iree_tokenizer_regex_compile_tables(
+      pattern, flags, allocator, out_dfa_storage, &size, out_dfa, out_error);
 }

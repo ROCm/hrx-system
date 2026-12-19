@@ -676,7 +676,8 @@ iree_status_t iree_tokenizer_regex_dfa_build(
 
 iree_status_t iree_tokenizer_regex_dfa_serialize(
     const iree_tokenizer_regex_dfa_build_t* dfa, iree_allocator_t allocator,
-    uint8_t** out_data, iree_host_size_t* out_size) {
+    uint8_t** out_data, iree_host_size_t* out_size,
+    iree_tokenizer_regex_dfa_t* out_dfa) {
   // State IDs are bounded by construction. All fixed sections are sized
   // by the state count. Check the variable range extent before allocating.
   const uint16_t num_states = (uint16_t)dfa->state_count;
@@ -716,20 +717,31 @@ iree_status_t iree_tokenizer_regex_dfa_serialize(
   // and any padding before the directory.
   iree_tokenizer_regex_dfa_row_t* rows =
       (iree_tokenizer_regex_dfa_row_t*)(header + 1);
+  uint32_t* indices =
+      dfa->range_count ? (uint32_t*)(data + layout.range_indices) : NULL;
+  iree_tokenizer_regex_dfa_range_transition_t* ranges =
+      dfa->range_count
+          ? (iree_tokenizer_regex_dfa_range_transition_t*)(data + layout.ranges)
+          : NULL;
   for (uint32_t i = 0; i < num_states; ++i) {
     rows[i] = dfa->states[i]->row;
     if (rows[i].end_branch != IREE_TOKENIZER_UTIL_REGEX_NO_BRANCH) {
       ++header->num_accepting;
     }
-    if (dfa->range_count) {
-      uint32_t* indices = (uint32_t*)(data + layout.range_indices);
+    if (indices) {
       indices[i + 1] = dfa->states[i]->range_limit;
     }
   }
-  if (dfa->range_count) {
-    memcpy(data + layout.ranges, dfa->ranges, total_size - layout.ranges);
+  if (ranges) {
+    memcpy(ranges, dfa->ranges, total_size - layout.ranges);
   }
 
+  if (out_dfa) {
+    *out_dfa = (iree_tokenizer_regex_dfa_t){.header = header,
+                                            .rows = rows,
+                                            .range_indices = indices,
+                                            .ranges = ranges};
+  }
   *out_data = data;
   *out_size = total_size;
   return iree_ok_status();
