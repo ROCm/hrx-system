@@ -23,7 +23,7 @@ kernel.def target(@device) @nested_lane_control() {
 ^enabled_arm:
   cfg.cond_br %inner, ^inner_enabled, ^inner_disabled
 ^inner_enabled:
-  // ERROR@+1: LOWERING/024 {op_name="kernel.async.cluster.gather", phase_name="kernel-synchronization-legality", rejection_bits="1024"}
+  // ERROR@+1: STRUCTURE/038 {op_name="kernel.async.cluster.gather", required_uniform_scope="cluster", control_kind="cfg_selector", control_value="is_first", control_op_name="cfg.cond_br", control_distribution="lane_predicate"}
   %copy = kernel.async.cluster.gather %source to %dest using %participants {cache_scope = workgroup, cache_temporal = regular} : view<4xi8> to view<4xi8>, i32 -> kernel.async.token
   %group = kernel.async.group %copy : kernel.async.token -> kernel.async.group
   kernel.async.wait %group {newer_groups = 0} : kernel.async.group
@@ -64,7 +64,7 @@ kernel.def target(@device) @nested_subgroup_control() {
 ^enabled_arm:
   cfg.cond_br %inner, ^inner_enabled, ^inner_disabled
 ^inner_enabled:
-  // ERROR@+1: LOWERING/024 {op_name="kernel.async.cluster.gather", phase_name="kernel-synchronization-legality", rejection_bits="1024"}
+  // ERROR@+1: STRUCTURE/038 {op_name="kernel.async.cluster.gather", required_uniform_scope="cluster", control_kind="cfg_selector", control_value="is_first", control_op_name="cfg.cond_br", control_distribution="subgroup"}
   %copy = kernel.async.cluster.gather %source to %dest using %participants {cache_scope = workgroup, cache_temporal = regular} : view<4xi8> to view<4xi8>, i32 -> kernel.async.token
   %group = kernel.async.group %copy : kernel.async.token -> kernel.async.group
   kernel.async.wait %group {newer_groups = 0} : kernel.async.group
@@ -103,7 +103,7 @@ kernel.def @nested_workgroup_control() {
 ^enabled_arm:
   cfg.cond_br %inner, ^inner_enabled, ^inner_disabled
 ^inner_enabled:
-  // ERROR@+1: LOWERING/024 {op_name="kernel.async.cluster.gather", phase_name="kernel-synchronization-legality", rejection_bits="1024"}
+  // ERROR@+1: STRUCTURE/038 {op_name="kernel.async.cluster.gather", required_uniform_scope="cluster", control_kind="cfg_selector", control_value="is_first", control_op_name="cfg.cond_br", control_distribution="workgroup"}
   %copy = kernel.async.cluster.gather %source to %dest using %participants {cache_scope = workgroup, cache_temporal = regular} : view<4xi8> to view<4xi8>, i32 -> kernel.async.token
   %group = kernel.async.group %copy : kernel.async.token -> kernel.async.group
   kernel.async.wait %group {newer_groups = 0} : kernel.async.group
@@ -181,7 +181,7 @@ kernel.def @deep_reordered() {
 ^middle:
   cfg.cond_br %inner, ^deep, ^skip
 ^deep:
-  // ERROR@+1: LOWERING/024 {op_name="kernel.async.cluster.gather", phase_name="kernel-synchronization-legality", rejection_bits="1024"}
+  // ERROR@+1: STRUCTURE/038 {op_name="kernel.async.cluster.gather", required_uniform_scope="cluster", control_kind="cfg_selector", control_value="is_first", control_op_name="cfg.cond_br", control_distribution="workgroup"}
   %copy = kernel.async.cluster.gather %source to %dest using %participants {cache_scope = workgroup, cache_temporal = regular} : view<4xi8> to view<4xi8>, i32 -> kernel.async.token
   %group = kernel.async.group %copy : kernel.async.token -> kernel.async.group
   kernel.async.wait %group {newer_groups = 0} : kernel.async.group
@@ -216,7 +216,7 @@ kernel.def @cycle() {
 ^loop:
   cfg.cond_br %inner, ^body, ^skip
 ^body:
-  // ERROR@+1: LOWERING/024 {op_name="kernel.async.cluster.gather", phase_name="kernel-synchronization-legality", rejection_bits="1024"}
+  // ERROR@+1: STRUCTURE/038 {op_name="kernel.async.cluster.gather", required_uniform_scope="cluster", control_kind="cfg_selector", control_value="is_first", control_op_name="cfg.cond_br", control_distribution="workgroup"}
   %copy = kernel.async.cluster.gather %source to %dest using %participants {cache_scope = workgroup, cache_temporal = regular} : view<4xi8> to view<4xi8>, i32 -> kernel.async.token
   %group = kernel.async.group %copy : kernel.async.token -> kernel.async.group
   kernel.async.wait %group {newer_groups = 0} : kernel.async.group
@@ -249,7 +249,7 @@ kernel.def @multiple_exits() {
 ^outer:
   cfg.cond_br %inner, ^body, ^skip
 ^body:
-  // ERROR@+1: LOWERING/024 {op_name="kernel.async.cluster.gather", phase_name="kernel-synchronization-legality", rejection_bits="1024"}
+  // ERROR@+1: STRUCTURE/038 {op_name="kernel.async.cluster.gather", required_uniform_scope="cluster", control_kind="cfg_selector", control_value="is_first", control_op_name="cfg.cond_br", control_distribution="workgroup"}
   %copy = kernel.async.cluster.gather %source to %dest using %participants {cache_scope = workgroup, cache_temporal = regular} : view<4xi8> to view<4xi8>, i32 -> kernel.async.token
   %group = kernel.async.group %copy : kernel.async.token -> kernel.async.group
   kernel.async.wait %group {newer_groups = 0} : kernel.async.group
@@ -286,7 +286,7 @@ kernel.def @inner_reconvergence() {
 ^right:
   cfg.br ^inner_join
 ^inner_join:
-  // ERROR@+1: LOWERING/024 {op_name="kernel.async.cluster.gather", phase_name="kernel-synchronization-legality", rejection_bits="1024"}
+  // ERROR@+1: STRUCTURE/038 {op_name="kernel.async.cluster.gather", required_uniform_scope="cluster", control_kind="cfg_selector", control_value="is_first", control_op_name="cfg.cond_br", control_distribution="workgroup"}
   %copy = kernel.async.cluster.gather %source to %dest using %participants {cache_scope = workgroup, cache_temporal = regular} : view<4xi8> to view<4xi8>, i32 -> kernel.async.token
   %group = kernel.async.group %copy : kernel.async.token -> kernel.async.group
   kernel.async.wait %group {newer_groups = 0} : kernel.async.group
@@ -368,5 +368,35 @@ kernel.def @sequential() {
 ^skip:
   cfg.br ^join
 ^join:
+  kernel.return
+}
+
+// ====
+
+// Uniformity within each workgroup cannot authorize a whole-cluster gather.
+kernel.def @cluster_after_return() {
+  %c1 = index.constant 1 : index
+  %c2 = index.constant 2 : index
+  %c64 = index.constant 64 : index
+  kernel.launch.config workgroups(%c1, %c2, %c1) workgroup_size(%c64, %c1, %c1) cluster_size(%c1, %c2, %c1) : index
+} launch(%input: buffer) {
+  %first_cluster_workgroup = index.constant 0 : index
+  %base = index.constant 0 : offset
+  %bytes = index.constant 64 : offset
+  %participants = scalar.constant 3 : i32
+  %global = buffer.assume.memory_space<global> %input : buffer
+  %source = buffer.view %global[%base] : buffer -> view<4xi8>
+  %scratch = buffer.alloca<workgroup> align(64) %bytes : buffer
+  %dest = buffer.view %scratch[%base] : buffer -> view<4xi8>
+  %cluster_workgroup = kernel.cluster.workgroup.id<y> : index
+  %is_first = index.cmp eq, %cluster_workgroup, %first_cluster_workgroup : index
+  func.exit %is_first : i1 {
+    kernel.return
+  }
+  %enabled = scalar.constant 1 : i1
+  // ERROR@+1: STRUCTURE/038 {op_name="kernel.async.cluster.gather.mask", required_uniform_scope="cluster", control_kind="region_selector", control_value="is_first", control_op_name="func.exit", control_distribution="workgroup"}
+  %copy = kernel.async.cluster.gather.mask %source to %dest using %participants, %enabled {cache_scope = workgroup, cache_temporal = regular} : view<4xi8> to view<4xi8>, i32, i1 -> kernel.async.token
+  %group = kernel.async.group %copy : kernel.async.token -> kernel.async.group
+  kernel.async.wait %group {newer_groups = 0} : kernel.async.group
   kernel.return
 }

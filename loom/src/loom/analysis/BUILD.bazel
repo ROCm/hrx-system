@@ -821,7 +821,9 @@ loom_cc_library(
     hdrs = ["kernel_synchronization_legality.h"],
     deps = [
         ":control_uniformity",
+        ":loop_domain",
         ":movement",
+        ":scc",
         ":storage_access",
         "//loom/src/loom/error:emitter",
         "//loom/src/loom/error:error_defs",
@@ -830,6 +832,8 @@ loom_cc_library(
         "//loom/src/loom/ops:op_defs",
         "//loom/src/loom/ops/buffer",
         "//loom/src/loom/ops/kernel",
+        "//loom/src/loom/ops/scf:op_defs",
+        "//loom/src/loom/util:cfg_graph",
         "//loom/src/loom/util:fact_table",
         "//runtime/src/iree/base",
         "//runtime/src/iree/base/internal:arena",

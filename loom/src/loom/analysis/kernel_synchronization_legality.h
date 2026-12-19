@@ -62,9 +62,10 @@ typedef struct loom_kernel_async_group_t {
   const loom_op_t* completion;
 } loom_kernel_async_group_t;
 
-// Retained straight-line stream for one block. Streams follow region visitation
-// order and own no IR. A body rewrite invalidates them unless it translates the
-// retained sites and value correspondence as part of that rewrite.
+// Retained straight-line stream for one block. Streams are ordered by the
+// first asynchronous operation visited in each block and own no IR. A body
+// rewrite invalidates them unless it translates the retained sites and value
+// correspondence as part of that rewrite.
 typedef struct loom_kernel_async_stream_t {
   // Next block with an asynchronous stream, or NULL.
   struct loom_kernel_async_stream_t* next;
@@ -103,8 +104,9 @@ typedef struct loom_kernel_synchronization_legality_result_t {
 
 // Verifies whole-function synchronization contracts after caller, placement,
 // and target facts are available. Source verification checks local operation
-// contracts independently; this boundary checks control and temporal contracts
-// that depend on the selected, expanded program.
+// contracts independently. This boundary checks participation through
+// enclosing control, preceding nonlocal exits and backedges, as well as
+// temporal contracts that depend on the selected, expanded program.
 //
 // User IR failures are emitted through |options->emitter| and counted in
 // |out_result|. The analysis stops after the first violation because retained
@@ -114,8 +116,8 @@ typedef struct loom_kernel_synchronization_legality_result_t {
 // Infrastructure failures such as arena allocation failures are returned as
 // status failures.
 // All result storage and symbolic expressions live in arena. Input facts and
-// the value domain remain valid through the consuming rewrite. A diagnosed
-// failure leaves partial streams unusable for target selection.
+// the value domain remain valid through the consuming rewrite. Streams are
+// published together only after all checks succeed.
 iree_status_t loom_kernel_synchronization_legality_analyze_function(
     const loom_module_t* module, loom_func_like_t function,
     const loom_kernel_synchronization_legality_options_t* options,

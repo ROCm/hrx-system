@@ -74,12 +74,12 @@ void loom_control_uniformity_info_initialize(
     const loom_module_t* module, const loom_value_fact_table_t* fact_table,
     iree_arena_allocator_t* arena, loom_control_uniformity_info_t* out_info);
 
-// Proves that every structured and CFG control value governing |op| is uniform
-// at |required_scope|. CFG execution distributions are direct lookups in the
-// fact scope's maintained control result. Returns false when participation
-// cannot be proven. If |out_failure| is supplied, the fact owner materializes
-// diagnostic witnesses once per changed scope before describing an insufficient
-// controller. This query does not allocate.
+// Proves uniformity of enclosing structured control and CFG block entries
+// at |required_scope|. An earlier structured exit can still remove lanes.
+// Kernel synchronization legality checks those continuations separately.
+// CFG execution distributions are indexed by the fact owner. If |out_failure|
+// is supplied, the owner materializes diagnostic witnesses once per changed
+// scope. This query does not allocate.
 bool loom_control_uniformity_prove_execution(
     const loom_control_uniformity_info_t* info, const loom_op_t* op,
     loom_value_fact_uniform_scope_t required_scope,

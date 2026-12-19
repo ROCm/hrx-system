@@ -586,12 +586,12 @@ ERR_STRUCTURE_036 = ErrorDef(
     ),
 )
 
-# ERR_STRUCTURE_038: Barrier control is not uniform at its execution scope.
+# ERR_STRUCTURE_038: Collective control is not uniform at its execution scope.
 ERR_STRUCTURE_038 = ErrorDef(
     domain=ErrorDomain.STRUCTURE,
     code=38,
     severity=Severity.ERROR,
-    summary="Barrier control is not uniform at its execution scope.",
+    summary="Collective control is not uniform at its execution scope.",
     message=(
         "'{op_name}' requires {required_uniform_scope}-uniform "
         "{control_kind} '{control_value}' "
@@ -607,8 +607,8 @@ ERR_STRUCTURE_038 = ErrorDef(
         ErrorParam("control_distribution", ParamKind.STRING),
     ),
     fix_hint=(
-        "Move the barrier outside insufficiently uniform control or make every "
-        "invocation in the barrier scope take the same control path"
+        "Move the collective before partial exits and outside divergent branches, "
+        "or ensure every invocation in its scope takes the same path"
     ),
 )
 

@@ -707,7 +707,7 @@ kernel.def @rejects_workgroup_varying_cluster_control() {
   %cluster_workgroup = kernel.cluster.workgroup.id<y> : index
   %is_first = index.cmp eq, %cluster_workgroup, %first_cluster_workgroup : index
   scf.if %is_first {
-    // ERROR@+1: LOWERING/024 {op_name="kernel.async.cluster.gather", phase_name="kernel-synchronization-legality", rejection_bits="1024"}
+    // ERROR@+1: STRUCTURE/038 {op_name="kernel.async.cluster.gather", required_uniform_scope="cluster", control_kind="region_selector", control_value="is_first", control_op_name="scf.if", control_distribution="workgroup"}
     %copy = kernel.async.cluster.gather %source to %dest using %participants {cache_scope = workgroup, cache_temporal = regular} : view<4xi8> to view<4xi8>, i32 -> kernel.async.token
     %group = kernel.async.group %copy : kernel.async.token -> kernel.async.group
     kernel.async.wait %group {newer_groups = 0} : kernel.async.group
@@ -762,7 +762,7 @@ kernel.def @rejects_workgroup_varying_cluster_cfg_control() {
   %is_first = index.cmp eq, %cluster_workgroup, %first_cluster_workgroup : index
   cfg.cond_br %is_first, ^enabled_arm, ^disabled_arm
 ^enabled_arm:
-  // ERROR@+1: LOWERING/024 {op_name="kernel.async.cluster.gather", phase_name="kernel-synchronization-legality", rejection_bits="1024"}
+  // ERROR@+1: STRUCTURE/038 {op_name="kernel.async.cluster.gather", required_uniform_scope="cluster", control_kind="cfg_selector", control_value="is_first", control_op_name="cfg.cond_br", control_distribution="workgroup"}
   %copy = kernel.async.cluster.gather %source to %dest using %participants {cache_scope = workgroup, cache_temporal = regular} : view<4xi8> to view<4xi8>, i32 -> kernel.async.token
   %group = kernel.async.group %copy : kernel.async.token -> kernel.async.group
   kernel.async.wait %group {newer_groups = 0} : kernel.async.group
