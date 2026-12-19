@@ -256,7 +256,7 @@ static iree_status_t loom_check_test_pipeline_transport_print(
     }
     const loom_value_fact_cfg_region_t* structure =
         loom_value_fact_table_lookup_cfg_region(
-            &worker->facts, loom_func_like_body(worker->function));
+            worker->facts, loom_func_like_body(worker->function));
     for (uint16_t i = 0; i < structure->loops.loop_count; ++i) {
       const uint16_t parent = structure->loops.loops[i].parent_loop_index;
       IREE_RETURN_IF_ERROR(iree_string_builder_append_format(
@@ -709,20 +709,18 @@ static iree_status_t loom_check_test_pipeline_transport_execute(
     return loom_check_test_pipeline_invocation_print(&state,
                                                      invocations.entries[0]);
   }
-  loom_storage_access_scope_t storage_access;
-  loom_storage_access_scope_initialize(module, arena, &storage_access);
-  loom_pipeline_worker_t* workers = NULL;
-  IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
-      arena, resources.strand_count, sizeof(*workers), (void**)&workers));
+  loom_pipeline_worker_scope_t scope;
+  IREE_RETURN_IF_ERROR(loom_pipeline_worker_scope_initialize(
+      module, arena, resources.strand_count, &scope));
   IREE_RETURN_IF_ERROR(loom_pipeline_workers_build(
-      module, &resources, &facts, NULL, 0, NULL, NULL, &storage_access, emitter,
-      arena, workers, &valid));
+      &scope, 0, &resources, &facts, NULL, 0, NULL, NULL, emitter, &valid));
   if (!valid) {
     return iree_ok_status();
   }
+  loom_pipeline_worker_t* workers = scope.workers;
   if (!resources.schedule_count && !resources.composition_count) {
     IREE_RETURN_IF_ERROR(loom_pipeline_prove_transport_access(
-        &storage_access, NULL, workers, resources.strand_count));
+        &scope.storage_access, NULL, workers, resources.strand_count));
   }
   if (resources.schedule_count) {
     IREE_RETURN_IF_ERROR(iree_string_builder_append_format(

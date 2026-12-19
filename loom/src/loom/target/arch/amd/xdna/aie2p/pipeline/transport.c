@@ -60,8 +60,9 @@ static bool loom_aie2p_native_descriptor(
     uint32_t bytes, uint32_t records, loom_xdna_tile_kind_t kind,
     uint32_t* words, iree_string_view_t* reason) {
   loom_storage_geometry_t geometry;
-  if (!loom_storage_geometry_query(&worker->facts.context, context->code.module,
-                                   endpoint->type, &geometry)) {
+  if (!loom_storage_geometry_query(&worker->facts->context,
+                                   context->code.module, endpoint->type,
+                                   &geometry)) {
     *reason = IREE_SV("specialized DMA endpoint shape and strides");
     return false;
   }
@@ -532,7 +533,7 @@ static uint32_t loom_aie2p_native_ingress_records(
          ++endpoint) {
       loom_storage_geometry_t geometry;
       loom_storage_geometry_span_t span;
-      if (!loom_storage_geometry_query(&source->facts.context, module,
+      if (!loom_storage_geometry_query(&source->facts->context, module,
                                        endpoints[endpoint], &geometry) ||
           !loom_storage_geometry_measure(&geometry, 0, &span) ||
           !loom_storage_geometry_span_is_dense(&span)) {

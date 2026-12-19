@@ -172,7 +172,7 @@ static iree_status_t loom_aie4_project_copy(
   loom_storage_geometry_t geometry;
   loom_storage_geometry_span_t span;
   if (projection < 0 || (uint64_t)projection + length > storage.length ||
-      !loom_storage_geometry_query(&worker->facts.context, module, local->type,
+      !loom_storage_geometry_query(&worker->facts->context, module, local->type,
                                    &geometry) ||
       !loom_storage_geometry_measure(&geometry, 0, &span) ||
       !loom_storage_geometry_span_is_dense(&span)) {
@@ -184,7 +184,7 @@ static iree_status_t loom_aie4_project_copy(
       storage.offset + slot * storage.stride + (uint64_t)projection;
   const uint64_t address = (uint64_t)binding_offset;
   if (((offset | address | length | stride) & 3u) ||
-      !loom_storage_geometry_query(&worker->facts.context, module,
+      !loom_storage_geometry_query(&worker->facts->context, module,
                                    external->type, &geometry)) {
     return loom_xdna_worker_reject(
         pipeline->pass, copy->op,
@@ -1106,10 +1106,10 @@ static bool loom_aie4_same_constants(const loom_module_t* module,
       continue;
     }
     const loom_value_facts_t x =
-        loom_value_fact_table_lookup(&a->facts, argument);
+        loom_value_fact_table_lookup(a->facts, argument);
     if (!loom_type_is_scalar(type) || !loom_value_facts_is_exact(x) ||
         !loom_value_facts_equal(
-            x, loom_value_fact_table_lookup(&b->facts, argument))) {
+            x, loom_value_fact_table_lookup(b->facts, argument))) {
       return false;
     }
   }

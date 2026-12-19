@@ -523,8 +523,9 @@ static bool loom_aie2p_native_select_autonomous_transfer(
       (external_stride % shim_dma->transfer_length_granularity) ||
       slot_stride / local_dma->transfer_length_granularity >
           (UINT64_C(1) << local_dma->step_size_bits) ||
-      !loom_storage_geometry_query(&source->facts.context, context->code.module,
-                                   external->type, &record)) {
+      !loom_storage_geometry_query(&source->facts->context,
+                                   context->code.module, external->type,
+                                   &record)) {
     return false;
   }
   uint32_t bytes = (uint32_t)request->transferred_byte_count;

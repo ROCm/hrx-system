@@ -331,6 +331,7 @@ loom_cc_library(
         "//loom/src/loom/ops/kernel:op_defs",
         "//loom/src/loom/ops/pipeline:op_defs",
         "//loom/src/loom/ops/view:op_defs",
+        "//loom/src/loom/target:facts",
         "//loom/src/loom/util:cfg_execution",
         "//loom/src/loom/util:cfg_graph",
         "//loom/src/loom/util:cfg_loop_nest",

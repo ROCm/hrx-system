@@ -430,7 +430,7 @@ static bool loom_pipeline_output_band(const loom_module_t* module,
   }
   loom_storage_geometry_t geometry;
   if (span > UINT64_MAX / 8 ||
-      !loom_storage_geometry_query(&worker->facts.context, module, dest->type,
+      !loom_storage_geometry_query(&worker->facts->context, module, dest->type,
                                    &geometry)) {
     return false;
   }
@@ -737,7 +737,7 @@ iree_status_t loom_pipeline_prove_transport_access(
         continue;
       }
       const loom_pipeline_storage_reference_t reference =
-          loom_pipeline_storage_reference_from_facts(&workers[i].facts,
+          loom_pipeline_storage_reference_from_facts(workers[i].facts,
                                                      use->value_id);
       if (outputs.count) {
         loom_pipeline_observe_output(&outputs, writer,
