@@ -7,6 +7,7 @@
 from loom.target.contracts import (
     DescriptorEmitForm,
     EmitDescriptorOp,
+    Guard,
     SourceValueKind,
     ValueRef,
 )
@@ -15,14 +16,13 @@ from loom.target.emit.float_narrowing import (
     F16_FORMAT,
     F16_SOURCE_FORMAT,
     F64_FORMAT,
+    BfloatNarrowing,
     FloatNarrowingDescriptors,
     IntegerNarrowingDescriptors,
     IntegerNarrowingImmediateForms,
     build_f32_bits_to_bf16_emits,
     build_f32_to_bf16_emits,
     build_integer_bits_to_narrow_float_emits,
-    build_representable_f32_bits_to_bf16_emits,
-    build_representable_f32_to_bf16_emits,
 )
 from loom.target.low_descriptors import Descriptor, Immediate, ImmediateKind
 
@@ -147,70 +147,65 @@ def test_immediate_folding_preserves_wide_carrier_values() -> None:
     assert is_nan.operands["rhs"] == ValueRef.temporary("source_infinity_bits")
 
 
-def test_f32_bits_entry_point_matches_the_float_recipe_tail() -> None:
+def test_bfloat_rounding_and_nan_selection_use_independent_proofs() -> None:
     integer_descriptors = _integer_descriptors()
     reinterpret = _descriptor("test.reinterpret_float_as_integer")
-    float_emits = build_f32_to_bf16_emits(
-        FloatNarrowingDescriptors(
-            integer=integer_descriptors,
-            float_constant=_descriptor("test.float_constant"),
-            float_add=_descriptor("test.float_add"),
-            reinterpret_float_as_integer=reinterpret,
-            reinterpret_integer_as_float=_descriptor(
-                "test.reinterpret_integer_as_float"
-            ),
-        ),
-        ValueRef.operand("input"),
-        ValueRef.result("result"),
+    float_descriptors = FloatNarrowingDescriptors(
+        integer=integer_descriptors,
+        float_constant=_descriptor("test.float_constant"),
+        float_add=_descriptor("test.float_add"),
+        reinterpret_float_as_integer=reinterpret,
+        reinterpret_integer_as_float=_descriptor("test.reinterpret_integer_as_float"),
     )
-    bits_emits = build_f32_bits_to_bf16_emits(
-        integer_descriptors,
+    exact = Guard.value_float_exactly_representable_as("input", "result")
+    not_nan = Guard.value_not_nan("input")
+    for facts in ((), (exact,), (not_nan,), (exact, not_nan)):
+        narrowing = next(
+            case
+            for case in BfloatNarrowing
+            if all(guard in facts for guard in case.fact_guards())
+        )
+        float_emits = build_f32_to_bf16_emits(
+            float_descriptors,
+            ValueRef.operand("input"),
+            ValueRef.result("result"),
+            narrowing=narrowing,
+        )
+        bits_emits = build_f32_bits_to_bf16_emits(
+            integer_descriptors,
+            ValueRef.temporary("input_bits"),
+            ValueRef.result("result"),
+            narrowing=narrowing,
+        )
+
+        assert float_emits[0].descriptor is reinterpret
+        assert float_emits[1:] == bits_emits
+        operations = [emit.descriptor for emit in bits_emits]
+        assert (integer_descriptors.integer_add in operations) == (exact not in facts)
+        assert (integer_descriptors.integer_select in operations) == (
+            not_nan not in facts
+        )
+        assert bits_emits[-1].results == {"dst": ValueRef.result("result")}
+
+
+def test_representable_bfloat_payload_only_needs_the_upper_bits() -> None:
+    (shift,) = build_f32_bits_to_bf16_emits(
+        _integer_descriptors(immediate_forms=_immediate_forms()),
         ValueRef.temporary("input_bits"),
         ValueRef.result("result"),
+        narrowing=BfloatNarrowing.EXACT_NOT_NAN,
     )
-
-    assert float_emits[0].descriptor is reinterpret
-    assert float_emits[1:] == bits_emits
-
-
-def test_representable_f32_to_bf16_uses_only_reinterpret_and_shift() -> None:
-    integer_descriptors = _integer_descriptors(immediate_forms=_immediate_forms())
-    reinterpret = _descriptor("test.reinterpret_float_as_integer")
-    float_emits = build_representable_f32_to_bf16_emits(
-        FloatNarrowingDescriptors(
-            integer=integer_descriptors,
-            float_constant=_descriptor("test.float_constant"),
-            float_add=_descriptor("test.float_add"),
-            reinterpret_float_as_integer=reinterpret,
-            reinterpret_integer_as_float=_descriptor(
-                "test.reinterpret_integer_as_float"
-            ),
-        ),
-        ValueRef.operand("input"),
-        ValueRef.result("result"),
-        preserve_nan=False,
-    )
-    bits_emits = build_representable_f32_bits_to_bf16_emits(
-        integer_descriptors,
-        ValueRef.temporary("input_bits"),
-        ValueRef.result("result"),
-        preserve_nan=False,
-    )
-
-    assert float_emits[0].descriptor is reinterpret
-    assert float_emits[1:] == bits_emits
-    assert len(float_emits) == 2
-    assert bits_emits[0].descriptor.key == "test.shift_right_logical.immediate"
-    assert bits_emits[0].immediates == {"shift": 16}
-    assert bits_emits[0].results == {"dst": ValueRef.result("result")}
+    assert shift.descriptor.key == "test.shift_right_logical.immediate"
+    assert shift.immediates == {"shift": 16}
+    assert shift.results == {"dst": ValueRef.result("result")}
 
 
 def test_representable_f32_to_bf16_keeps_nan_handling_without_rounding() -> None:
-    emits = build_representable_f32_bits_to_bf16_emits(
+    emits = build_f32_bits_to_bf16_emits(
         _integer_descriptors(immediate_forms=_immediate_forms()),
         ValueRef.operand("input"),
         ValueRef.result("result"),
-        preserve_nan=True,
+        narrowing=BfloatNarrowing.EXACT_PRESERVE_NAN,
     )
 
     assert tuple(emit.descriptor.key for emit in emits) == (

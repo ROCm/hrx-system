@@ -903,7 +903,7 @@ static const loom_target_legalizer_rule_t kAmdgpuLegalizerRules[] = {
     },
     {
         .root_kind = LOOM_OP_VECTOR_INDEX_CAST,
-        .legalize = loom_vector_legalize_index_cast,
+        .legalize = loom_vector_legalize_unrolled_lanes,
     },
     {
         .root_kind = LOOM_OP_VECTOR_SLICE,

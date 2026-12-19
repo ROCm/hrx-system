@@ -208,6 +208,10 @@ static iree_status_t loom_x86_legalize_vector_packets(
 }
 
 static const loom_target_legalizer_rule_t kX86LegalizerRules[] = {
+    LOOM_VECTOR_UNROLL_LANES_RULE(SITOFP, LOOM_SCALAR_TYPE_SET_INTEGER_PAYLOAD,
+                                  loom_vector_match_stored_lane),
+    LOOM_VECTOR_UNROLL_LANES_RULE(UITOFP, LOOM_SCALAR_TYPE_SET_INTEGER_PAYLOAD,
+                                  loom_vector_match_stored_lane),
     LOOM_MATH_ENCODED_EXTREMA_RULES(SCALAR, LOOM_SCALAR_TYPE_SET_FLOAT_LE16),
     LOOM_MATH_ENCODED_EXTREMA_RULES(VECTOR, LOOM_SCALAR_TYPE_SET_FLOAT_LE16),
     LOOM_MATH_ENCODED_EXTREMA_REDUCTION_RULE(

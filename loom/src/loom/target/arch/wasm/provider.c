@@ -394,7 +394,40 @@ static iree_status_t loom_wasm_legalize_vector_reduce(
   return iree_ok_status();
 }
 
+// A scalar recipe avoids rounding a whole SIMD packet for one narrow float.
+// For native F32/F64 a direct load can stay scalar through the store. A
+// packed input already has a SIMD lane extension with the right signedness.
+static bool loom_wasm_match_stored_integer_to_float(
+    const loom_target_legalizer_entry_t* entry,
+    const loom_target_legalization_context_t* context, const loom_op_t* op) {
+  if (!loom_vector_match_stored_lane(entry, context, op)) {
+    return false;
+  }
+  const loom_type_t result_type =
+      loom_module_value_type(context->module, loom_op_const_results(op)[0]);
+  if (loom_scalar_type_set_contains(LOOM_SCALAR_TYPE_SET_FLOAT_LE16,
+                                    loom_type_element_type(result_type))) {
+    return true;
+  }
+  const loom_value_t* input =
+      loom_module_value(context->module, loom_op_const_operands(op)[0]);
+  return !loom_value_is_block_arg(input) &&
+         loom_vector_load_isa(loom_value_def_op(input));
+}
+
 static const loom_target_legalizer_rule_t kLoomWasmLegalizerRules[] = {
+    LOOM_VECTOR_UNROLL_LANES_RULE(SITOFP, LOOM_SCALAR_TYPE_SET_INTEGER_PAYLOAD,
+                                  loom_wasm_match_stored_integer_to_float),
+    LOOM_VECTOR_UNROLL_LANES_RULE(UITOFP, LOOM_SCALAR_TYPE_SET_INTEGER_PAYLOAD,
+                                  loom_wasm_match_stored_integer_to_float),
+    // BF16 expansion only shifts the payload. F16 and FP8 have to
+    // reconstruct the exponent and mantissa for every physical lane.
+    LOOM_VECTOR_UNROLL_LANES_RULE(
+        FPTOSI, LOOM_SCALAR_TYPE_SET_8BIT_FLOAT | LOOM_SCALAR_TYPE_SET_F16,
+        loom_vector_match_stored_lane),
+    LOOM_VECTOR_UNROLL_LANES_RULE(
+        FPTOUI, LOOM_SCALAR_TYPE_SET_8BIT_FLOAT | LOOM_SCALAR_TYPE_SET_F16,
+        loom_vector_match_stored_lane),
     {
         .root_kind = LOOM_OP_SCALAR_MINIMUMF,
         .first_operand_element_types = LOOM_SCALAR_TYPE_SET_FLOAT,

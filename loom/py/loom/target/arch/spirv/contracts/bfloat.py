@@ -29,12 +29,12 @@ from loom.target.emit.float_narrowing import (
     BF16_FORMAT,
     F32_FORMAT,
     F64_FORMAT,
+    BfloatNarrowing,
     BinaryFloatFormat,
     FloatNarrowingDescriptors,
     NarrowFloatSubnormalRounding,
     build_f32_to_bf16_emits,
     build_float_to_narrow_float_emits,
-    build_representable_f32_to_bf16_emits,
 )
 
 
@@ -42,14 +42,6 @@ from loom.target.emit.float_narrowing import (
 class _BfloatNarrowResult(Enum):
     NATIVE = "native"
     I32_CARRIER = "i32_carrier"
-
-
-@unique
-class _BfloatNarrowSemantics(Enum):
-    EXACTLY_REPRESENTABLE = "exactly_representable"
-    EXACTLY_REPRESENTABLE_PRESERVE_NAN = "exactly_representable_preserve_nan"
-    RNE_NOT_NAN = "rne_not_nan"
-    RNE_PRESERVE_NAN = "rne_preserve_nan"
 
 
 def bfloat_to_f32_emits(
@@ -145,18 +137,10 @@ def _bfloat_narrow_rule(
     integer_suffix: str,
     descriptors: FloatNarrowingDescriptors,
     result_kind: _BfloatNarrowResult,
-    semantics: _BfloatNarrowSemantics,
+    narrowing: BfloatNarrowing,
 ) -> DescriptorRule:
     """Rounds one binary source format to BF16 with exact RNE semantics."""
-    exactly_representable = semantics in (
-        _BfloatNarrowSemantics.EXACTLY_REPRESENTABLE,
-        _BfloatNarrowSemantics.EXACTLY_REPRESENTABLE_PRESERVE_NAN,
-    )
-    preserve_nan = semantics in (
-        _BfloatNarrowSemantics.RNE_PRESERVE_NAN,
-        _BfloatNarrowSemantics.EXACTLY_REPRESENTABLE_PRESERVE_NAN,
-    )
-    if exactly_representable and source_format != F32_FORMAT:
+    if narrowing.exact_finite_values and source_format != F32_FORMAT:
         raise ValueError("representable BF16 shortcut requires a binary32 source")
     direct_carrier_result = (
         result_kind is _BfloatNarrowResult.I32_CARRIER and integer_suffix == "i32"
@@ -169,22 +153,13 @@ def _bfloat_narrow_rule(
 
     # Binary32 and BF16 have the same exponent field, so the compact bias-add
     # recipe avoids the general normal/subnormal selection.
-    if exactly_representable:
-        emits = list(
-            build_representable_f32_to_bf16_emits(
-                descriptors,
-                ValueRef.operand("input"),
-                carrier_ref,
-                preserve_nan=preserve_nan,
-            )
-        )
-    elif source_format == F32_FORMAT:
+    if source_format == F32_FORMAT:
         emits = list(
             build_f32_to_bf16_emits(
                 descriptors,
                 ValueRef.operand("input"),
                 carrier_ref,
-                preserve_nan=preserve_nan,
+                narrowing=narrowing,
             )
         )
     else:
@@ -196,7 +171,7 @@ def _bfloat_narrow_rule(
                 ValueRef.operand("input"),
                 carrier_ref,
                 subnormal_rounding=NarrowFloatSubnormalRounding.INTEGER,
-                preserve_nan=preserve_nan,
+                preserve_nan=narrowing.preserve_nan,
             )
         )
 
@@ -245,21 +220,11 @@ def _bfloat_narrow_rule(
         guards=(
             Guard.value_type("input", Scalar(source_type)),
             Guard.value_type("result", Scalar("bf16")),
-            *((Guard.value_not_nan("input"),) if not preserve_nan else ()),
-            *(
-                (Guard.value_float_exactly_representable_as("input", "result"),)
-                if exactly_representable
-                else ()
-            ),
+            *narrowing.fact_guards(),
             *descriptor_feature_guards(*(step.descriptor for step in emits)),
         ),
         emit=tuple(emits),
-        report_key=(
-            f"exactly_representable_{source_name}_to_bfloat16"
-            + ("_preserve_nan" if preserve_nan else "")
-            if exactly_representable
-            else f"exact_{source_name}_to_bfloat16"
-        ),
+        report_key=narrowing.report_key(source_name),
     )
 
 
@@ -283,26 +248,22 @@ def bfloat_narrow_rules() -> tuple[DescriptorRule, ...]:
     )
     rules = []
     for source_type, source_name, source_format, integer_suffix, descriptors in rows:
+        # An exact shortcut wins on either carrier. For rounded values prefer
+        # the native result whenever the selected features support it.
+        variants = []
         if source_format == F32_FORMAT:
-            rules.extend(
-                _bfloat_narrow_rule(
-                    source_type=source_type,
-                    source_name=source_name,
-                    source_format=source_format,
-                    integer_suffix=integer_suffix,
-                    descriptors=descriptors,
-                    result_kind=result_kind,
-                    semantics=semantics,
-                )
-                for semantics in (
-                    _BfloatNarrowSemantics.EXACTLY_REPRESENTABLE,
-                    _BfloatNarrowSemantics.EXACTLY_REPRESENTABLE_PRESERVE_NAN,
-                )
-                for result_kind in (
-                    _BfloatNarrowResult.NATIVE,
-                    _BfloatNarrowResult.I32_CARRIER,
-                )
+            variants.extend(
+                (result_kind, narrowing)
+                for narrowing in BfloatNarrowing
+                if narrowing.exact_finite_values
+                for result_kind in _BfloatNarrowResult
             )
+        variants.extend(
+            (result_kind, narrowing)
+            for result_kind in _BfloatNarrowResult
+            for narrowing in BfloatNarrowing
+            if not narrowing.exact_finite_values
+        )
         rules.extend(
             _bfloat_narrow_rule(
                 source_type=source_type,
@@ -311,25 +272,8 @@ def bfloat_narrow_rules() -> tuple[DescriptorRule, ...]:
                 integer_suffix=integer_suffix,
                 descriptors=descriptors,
                 result_kind=result_kind,
-                semantics=semantics,
+                narrowing=narrowing,
             )
-            for result_kind, semantics in (
-                (
-                    _BfloatNarrowResult.NATIVE,
-                    _BfloatNarrowSemantics.RNE_NOT_NAN,
-                ),
-                (
-                    _BfloatNarrowResult.NATIVE,
-                    _BfloatNarrowSemantics.RNE_PRESERVE_NAN,
-                ),
-                (
-                    _BfloatNarrowResult.I32_CARRIER,
-                    _BfloatNarrowSemantics.RNE_NOT_NAN,
-                ),
-                (
-                    _BfloatNarrowResult.I32_CARRIER,
-                    _BfloatNarrowSemantics.RNE_PRESERVE_NAN,
-                ),
-            )
+            for result_kind, narrowing in variants
         )
     return tuple(rules)

@@ -53,6 +53,7 @@ loom_corpus_test(
             "memory/view/cache_policy.loom",
             "memory/view/offset_recurrence.loom",
             "memory/view/scalar_exchange.loom",
+            "numeric/conversion/bfloat_rounding.loom",
             "numeric/conversion/conversion.loom",
             "numeric/conversion/f32_narrowing.loom",
             "numeric/conversion/float_narrowing_matrix.loom",

@@ -228,3 +228,28 @@ func.def @short_bfloat_conversions(%words: vector<4xi32>) -> (vector<4xbf16>, ve
   %unsigned = vector.fptrunc %7 : vector<4xf32> to vector<4xbf16>
   func.return %signed, %unsigned : vector<4xbf16>, vector<4xbf16>
 }
+
+// ====
+
+// Only the signed lane terminates at the store. The unsigned lane also
+// feeds a register consumer and can retain the native conversion.
+// RUN: pass target=amd.xdna.aie2p:core target-legalize{mode=eager},dce
+
+func.def @stored_half(%byte: vector<1xi8>, %out: view<2xf16>) -> (vector<1xf16>) {
+  %signed = vector.sitofp %byte : vector<1xi8> to vector<1xf16>
+  vector.store %signed, %out[0] : vector<1xf16>, view<2xf16>
+  %unsigned = vector.uitofp %byte : vector<1xi8> to vector<1xf16>
+  vector.store %unsigned, %out[1] : vector<1xf16>, view<2xf16>
+  func.return %unsigned : vector<1xf16>
+}
+
+// ----
+func.def @stored_half(%byte: vector<1xi8>, %out: view<2xf16>) -> (vector<1xf16>) {
+  %5 = vector.extract %byte[0] : vector<1xi8> -> i8
+  %6 = scalar.sitofp %5 : i8 to f16
+  %signed = vector.from_elements %6 : vector<1xf16>
+  vector.store %signed, %out[0] : vector<1xf16>, view<2xf16>
+  %unsigned = vector.uitofp %byte : vector<1xi8> to vector<1xf16>
+  vector.store %unsigned, %out[1] : vector<1xf16>, view<2xf16>
+  func.return %unsigned : vector<1xf16>
+}

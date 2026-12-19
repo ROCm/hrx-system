@@ -30,6 +30,7 @@ from loom.target.emit.float_narrowing import (
     F16_SOURCE_FORMAT,
     F32_FORMAT,
     F64_FORMAT,
+    BfloatNarrowing,
     BinaryFloatFormat,
     FloatNarrowingDescriptors,
     IntegerNarrowingDescriptors,
@@ -40,7 +41,6 @@ from loom.target.emit.float_narrowing import (
     build_float_bits_to_narrow_float_with_recipe,
     build_float_to_narrow_float_emits,
     build_integer_bits_to_narrow_float_emits,
-    build_representable_f32_to_bf16_emits,
 )
 from loom.target.low_descriptors import Descriptor
 
@@ -248,11 +248,13 @@ def _f32_narrowing_descriptors(
 def _f32_to_bf16_rule(
     descriptors: FloatNarrowingDescriptors,
     type_guard: Callable[[str, TypePattern], Guard],
+    narrowing: BfloatNarrowing,
 ) -> DescriptorRule:
     emits = build_f32_to_bf16_emits(
         descriptors,
         ValueRef.operand("input"),
         ValueRef.result("result"),
+        narrowing=narrowing,
     )
     return DescriptorRule(
         source_op=scalar_conversion.scalar_fptrunc,
@@ -260,38 +262,10 @@ def _f32_to_bf16_rule(
         guards=(
             type_guard("input", _F32),
             type_guard("result", _BF16),
+            *narrowing.fact_guards(),
         ),
         emit=emits,
-        report_key="exact_binary32_to_bfloat16",
-    )
-
-
-def _representable_f32_to_bf16_rule(
-    descriptors: FloatNarrowingDescriptors,
-    type_guard: Callable[[str, TypePattern], Guard],
-    *,
-    preserve_nan: bool,
-) -> DescriptorRule:
-    emits = build_representable_f32_to_bf16_emits(
-        descriptors,
-        ValueRef.operand("input"),
-        ValueRef.result("result"),
-        preserve_nan=preserve_nan,
-    )
-    return DescriptorRule(
-        source_op=scalar_conversion.scalar_fptrunc,
-        descriptor=emits[-1].descriptor,
-        guards=(
-            type_guard("input", _F32),
-            type_guard("result", _BF16),
-            *((Guard.value_not_nan("input"),) if not preserve_nan else ()),
-            Guard.value_float_exactly_representable_as("input", "result"),
-        ),
-        emit=emits,
-        report_key=(
-            "exactly_representable_binary32_to_bfloat16"
-            + ("_preserve_nan" if preserve_nan else "")
-        ),
+        report_key=narrowing.report_key("binary32"),
     )
 
 
@@ -417,8 +391,7 @@ def _f32_packet_to_narrow_float_rule(
             recipe,
             ValueRef.operand("input"),
             payloads,
-            exact_finite_values=False,
-            preserve_nan=True,
+            narrowing=BfloatNarrowing.RNE_PRESERVE_NAN,
         )
     else:
         build_float_bits_to_narrow_float_with_recipe(
@@ -456,11 +429,10 @@ def float_narrowing_rules(
     i32_descriptors = f32_descriptors.integer
     i64_descriptors = _integer_narrowing_descriptors(descriptor_lookup, 64)
     rules = [
-        _representable_f32_to_bf16_rule(
-            f32_descriptors, type_guard, preserve_nan=False
+        *(
+            _f32_to_bf16_rule(f32_descriptors, type_guard, narrowing)
+            for narrowing in BfloatNarrowing
         ),
-        _representable_f32_to_bf16_rule(f32_descriptors, type_guard, preserve_nan=True),
-        _f32_to_bf16_rule(f32_descriptors, type_guard),
         _f32_to_narrow_float_rule(
             f32_descriptors,
             type_guard,
