@@ -243,11 +243,10 @@ static bool loom_amdgpu_fragment_memory_descriptor_set_has_fp8_to_16bit_native(
   if (descriptor_set == NULL) {
     return false;
   }
-  loom_amdgpu_fp8_native_descriptor_refs_t native_refs = {0};
-  if (loom_amdgpu_fp8_native_descriptor_refs(source_format, result_element_type,
-                                             &native_refs) &&
-      native_refs.pair != LOOM_AMDGPU_DESCRIPTOR_REF_NONE &&
-      loom_amdgpu_descriptor_set_has_ref(descriptor_set, native_refs.pair)) {
+  const loom_amdgpu_fp8_native_descriptor_refs_t* refs =
+      loom_amdgpu_fp8_native_descriptor_refs(source_format,
+                                             result_element_type);
+  if (refs && loom_amdgpu_descriptor_set_has_ref(descriptor_set, refs->pair)) {
     return true;
   }
   loom_amdgpu_descriptor_ref_t scale_descriptor_ref =

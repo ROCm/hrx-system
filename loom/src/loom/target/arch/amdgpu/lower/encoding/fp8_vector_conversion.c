@@ -144,29 +144,16 @@ static iree_status_t loom_amdgpu_emit_vector_fp8_pair_descriptor(
 static iree_status_t loom_amdgpu_emit_vector_fp8_tail_byte_select_descriptor(
     loom_low_lower_context_t* context, const loom_op_t* source_op,
     const loom_amdgpu_vector_16bit_float_conversion_plan_t* plan,
-    const loom_amdgpu_fp8_native_descriptor_refs_t* native_refs,
     loom_value_id_t low_source, loom_type_t source_lane_type,
     loom_type_t result_lane_type, loom_value_id_t* out_converted_lane) {
   *out_converted_lane = LOOM_VALUE_ID_INVALID;
-  const uint32_t lane_index = plan->lane_count - 1u;
-  const uint64_t storage_lane =
-      (uint64_t)plan->storage_lane_offset +
-      (uint64_t)lane_index * (uint64_t)plan->storage_lane_stride;
-  const uint32_t source_register_index =
-      (uint32_t)(storage_lane / LOOM_AMDGPU_FP8_REGISTER_BYTE_COUNT);
-  const uint32_t byte_selector =
-      (uint32_t)(storage_lane % LOOM_AMDGPU_FP8_REGISTER_BYTE_COUNT);
-
-  const loom_amdgpu_descriptor_ref_t descriptor_ref =
-      native_refs->byte_select[byte_selector];
   loom_low_lower_resolved_descriptor_t descriptor = {0};
-  IREE_RETURN_IF_ERROR(
-      loom_amdgpu_resolve_descriptor_ref(context, descriptor_ref, &descriptor));
-
+  IREE_RETURN_IF_ERROR(loom_amdgpu_resolve_descriptor_ref(
+      context, plan->fp8_tail_descriptor_ref, &descriptor));
   loom_value_id_t source_register = LOOM_VALUE_ID_INVALID;
   IREE_RETURN_IF_ERROR(loom_amdgpu_extract_low_register_unit(
       context, source_op, low_source, plan->storage_register_count,
-      source_register_index, source_lane_type, &source_register));
+      plan->fp8_tail_register_index, source_lane_type, &source_register));
   IREE_RETURN_IF_ERROR(loom_amdgpu_materialize_full_low_vgpr_b32(
       context, source_op, source_register, &source_register));
   return loom_amdgpu_emit_resolved_vgpr_unary(context, source_op, &descriptor,
@@ -1059,14 +1046,9 @@ static iree_status_t loom_amdgpu_vector_fp8_emit_selected_actions(
         break;
       }
       case LOOM_AMDGPU_FP8_DECODE_ACTION_KIND_NATIVE_F16_BYTE_SELECT: {
-        loom_amdgpu_fp8_native_descriptor_refs_t native_refs = {0};
-        const bool has_refs = loom_amdgpu_fp8_native_descriptor_refs(
-            state->plan->descriptor_source_format, LOOM_SCALAR_TYPE_F16,
-            &native_refs);
-        IREE_ASSERT_TRUE(has_refs);
         IREE_RETURN_IF_ERROR(
             loom_amdgpu_emit_vector_fp8_tail_byte_select_descriptor(
-                state->context, state->source_op, state->plan, &native_refs,
+                state->context, state->source_op, state->plan,
                 state->low_source, state->source_lane_type,
                 state->result_lane_type, &out_low_registers[action_index]));
         break;

@@ -86,37 +86,17 @@ static bool loom_amdgpu_fp8_descriptor_row_index(
 static_assert(IREE_ARRAYSIZE(kLoomAmdgpuFp8NativeDescriptorRefRows) <= 64,
               "native descriptor cache stores row state in one u64 bitset");
 
-static bool loom_amdgpu_fp8_native_descriptor_ref_row(
-    loom_value_fact_numeric_format_flags_t source_format,
-    loom_scalar_type_t result_element_type, size_t* out_row_index,
-    loom_amdgpu_fp8_native_descriptor_refs_t* out_refs) {
-  *out_row_index = 0;
-  *out_refs = (loom_amdgpu_fp8_native_descriptor_refs_t){
-      .lane = LOOM_AMDGPU_DESCRIPTOR_REF_NONE,
-      .pair = LOOM_AMDGPU_DESCRIPTOR_REF_NONE,
-  };
-  if (!loom_amdgpu_fp8_descriptor_row_index(
-          kLoomAmdgpuFp8NativeDescriptorRefRowIndex, source_format,
-          result_element_type, out_row_index)) {
-    return false;
-  }
-  IREE_ASSERT_LT(*out_row_index,
-                 IREE_ARRAYSIZE(kLoomAmdgpuFp8NativeDescriptorRefRows));
-  const loom_amdgpu_fp8_native_descriptor_ref_row_t* row =
-      &kLoomAmdgpuFp8NativeDescriptorRefRows[*out_row_index];
-  IREE_ASSERT_EQ(row->source_format, source_format);
-  IREE_ASSERT_EQ(row->result_element_type, result_element_type);
-  *out_refs = row->refs;
-  return true;
-}
-
-bool loom_amdgpu_fp8_native_descriptor_refs(
+const loom_amdgpu_fp8_native_descriptor_refs_t*
+loom_amdgpu_fp8_native_descriptor_refs(
     loom_value_fact_numeric_format_flags_t descriptor_source_format,
-    loom_scalar_type_t result_element_type,
-    loom_amdgpu_fp8_native_descriptor_refs_t* out_refs) {
-  size_t row_index = 0;
-  return loom_amdgpu_fp8_native_descriptor_ref_row(
-      descriptor_source_format, result_element_type, &row_index, out_refs);
+    loom_scalar_type_t result_element_type) {
+  size_t row_index;
+  if (!loom_amdgpu_fp8_descriptor_row_index(
+          kLoomAmdgpuFp8NativeDescriptorRefRowIndex, descriptor_source_format,
+          result_element_type, &row_index)) {
+    return NULL;
+  }
+  return &kLoomAmdgpuFp8NativeDescriptorRefRows[row_index].refs;
 }
 
 typedef struct loom_amdgpu_fp8_native_descriptor_cache_t {
@@ -136,10 +116,9 @@ iree_status_t loom_amdgpu_get_fp8_native_descriptors(
     const loom_amdgpu_fp8_native_descriptors_t** out_descriptors) {
   *out_descriptors = NULL;
   size_t row_index = 0;
-  loom_amdgpu_fp8_native_descriptor_refs_t descriptor_refs = {0};
-  if (!loom_amdgpu_fp8_native_descriptor_ref_row(
-          descriptor_source_format, result_element_type, &row_index,
-          &descriptor_refs)) {
+  if (!loom_amdgpu_fp8_descriptor_row_index(
+          kLoomAmdgpuFp8NativeDescriptorRefRowIndex, descriptor_source_format,
+          result_element_type, &row_index)) {
     return iree_ok_status();
   }
   loom_amdgpu_fp8_native_descriptor_cache_t* cache = NULL;
@@ -150,30 +129,25 @@ iree_status_t loom_amdgpu_get_fp8_native_descriptors(
   if ((cache->initialized_row_bits & row_bit) == 0) {
     loom_amdgpu_fp8_native_descriptors_t* descriptors =
         &cache->descriptors[row_index];
-    if (descriptor_refs.lane != LOOM_AMDGPU_DESCRIPTOR_REF_NONE) {
+    const loom_amdgpu_fp8_native_descriptor_refs_t* refs =
+        &kLoomAmdgpuFp8NativeDescriptorRefRows[row_index].refs;
+    if (refs->lane != LOOM_AMDGPU_DESCRIPTOR_REF_NONE) {
       bool descriptor_is_present = false;
       IREE_RETURN_IF_ERROR(loom_amdgpu_resolve_descriptor_ref_if_present(
-          context, descriptor_refs.lane, &descriptors->lane_descriptor,
+          context, refs->lane, &descriptors->lane_descriptor,
           &descriptor_is_present));
       if (descriptor_is_present) {
         descriptors->flags |= LOOM_AMDGPU_FP8_NATIVE_DESCRIPTOR_FLAG_HAS_LANE;
       }
     }
-    if (descriptor_refs.pair != LOOM_AMDGPU_DESCRIPTOR_REF_NONE) {
+    if (refs->pair != LOOM_AMDGPU_DESCRIPTOR_REF_NONE) {
       bool descriptor_is_present = false;
       IREE_RETURN_IF_ERROR(loom_amdgpu_resolve_descriptor_ref_if_present(
-          context, descriptor_refs.pair, &descriptors->pair_descriptor,
+          context, refs->pair, &descriptors->pair_descriptor,
           &descriptor_is_present));
       if (descriptor_is_present) {
         descriptors->flags |= LOOM_AMDGPU_FP8_NATIVE_DESCRIPTOR_FLAG_HAS_PAIR;
       }
-    }
-    if (descriptor_refs.byte_select[0] != LOOM_AMDGPU_DESCRIPTOR_REF_NONE &&
-        loom_amdgpu_descriptor_set_has_ref(
-            loom_low_lower_context_descriptor_set(context),
-            descriptor_refs.byte_select[0])) {
-      descriptors->flags |=
-          LOOM_AMDGPU_FP8_NATIVE_DESCRIPTOR_FLAG_HAS_BYTE_SELECT_FAMILY;
     }
     cache->initialized_row_bits |= row_bit;
   }

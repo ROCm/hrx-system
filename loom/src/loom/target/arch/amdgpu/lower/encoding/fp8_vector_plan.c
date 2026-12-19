@@ -188,13 +188,6 @@ static bool loom_amdgpu_vector_fp8_plan_has_octet_storage(
          last_storage_lane / 4u < (uint64_t)plan->storage_register_count;
 }
 
-static bool loom_amdgpu_vector_fp8_descriptor_set_has_ref(
-    const loom_low_descriptor_set_t* descriptor_set,
-    loom_amdgpu_descriptor_ref_t descriptor_ref) {
-  return descriptor_ref != LOOM_AMDGPU_DESCRIPTOR_REF_NONE &&
-         loom_amdgpu_descriptor_set_has_ref(descriptor_set, descriptor_ref);
-}
-
 static bool loom_amdgpu_vector_fp8_has_scalef32_descriptor(
     const loom_low_descriptor_set_t* descriptor_set,
     loom_value_fact_numeric_format_flags_t source_format,
@@ -202,8 +195,7 @@ static bool loom_amdgpu_vector_fp8_has_scalef32_descriptor(
   loom_amdgpu_descriptor_ref_t descriptor_ref = LOOM_AMDGPU_DESCRIPTOR_REF_NONE;
   return loom_amdgpu_fp8_scalef32_descriptor_ref(
              source_format, result_element_type, &descriptor_ref) &&
-         loom_amdgpu_vector_fp8_descriptor_set_has_ref(descriptor_set,
-                                                       descriptor_ref);
+         loom_amdgpu_descriptor_set_has_ref(descriptor_set, descriptor_ref);
 }
 
 static bool loom_amdgpu_vector_fp8_has_e8m0_pk8_descriptor(
@@ -213,30 +205,29 @@ static bool loom_amdgpu_vector_fp8_has_e8m0_pk8_descriptor(
   loom_amdgpu_descriptor_ref_t descriptor_ref = LOOM_AMDGPU_DESCRIPTOR_REF_NONE;
   return loom_amdgpu_fp8_e8m0_pk8_descriptor_ref(
              source_format, result_element_type, &descriptor_ref) &&
-         loom_amdgpu_vector_fp8_descriptor_set_has_ref(descriptor_set,
-                                                       descriptor_ref);
+         loom_amdgpu_descriptor_set_has_ref(descriptor_set, descriptor_ref);
 }
 
-static bool loom_amdgpu_vector_fp8_native_descriptor_set_refs(
+typedef struct loom_amdgpu_fp8_f32_packets_t {
+  // One instruction decodes an aligned pair of bytes.
+  bool pair;
+  // One instruction decodes an individual byte.
+  bool lane;
+} loom_amdgpu_fp8_f32_packets_t;
+
+static loom_amdgpu_fp8_f32_packets_t loom_amdgpu_vector_fp8_f32_packets(
     const loom_low_descriptor_set_t* descriptor_set,
-    loom_value_fact_numeric_format_flags_t source_format,
-    loom_scalar_type_t result_element_type,
-    loom_amdgpu_fp8_native_descriptor_refs_t* out_refs) {
-  *out_refs = (loom_amdgpu_fp8_native_descriptor_refs_t){0};
-  if (!loom_amdgpu_fp8_native_descriptor_refs(source_format,
-                                              result_element_type, out_refs)) {
-    return false;
+    loom_value_fact_numeric_format_flags_t source_format) {
+  const loom_amdgpu_fp8_native_descriptor_refs_t* refs =
+      loom_amdgpu_fp8_native_descriptor_refs(source_format,
+                                             LOOM_SCALAR_TYPE_F32);
+  if (!refs) {
+    return (loom_amdgpu_fp8_f32_packets_t){0};
   }
-  out_refs->pair = loom_amdgpu_vector_fp8_descriptor_set_has_ref(descriptor_set,
-                                                                 out_refs->pair)
-                       ? out_refs->pair
-                       : LOOM_AMDGPU_DESCRIPTOR_REF_NONE;
-  out_refs->lane = loom_amdgpu_vector_fp8_descriptor_set_has_ref(descriptor_set,
-                                                                 out_refs->lane)
-                       ? out_refs->lane
-                       : LOOM_AMDGPU_DESCRIPTOR_REF_NONE;
-  return out_refs->pair != LOOM_AMDGPU_DESCRIPTOR_REF_NONE ||
-         out_refs->lane != LOOM_AMDGPU_DESCRIPTOR_REF_NONE;
+  return (loom_amdgpu_fp8_f32_packets_t){
+      .pair = loom_amdgpu_descriptor_set_has_ref(descriptor_set, refs->pair),
+      .lane = loom_amdgpu_descriptor_set_has_ref(descriptor_set, refs->lane),
+  };
 }
 
 typedef enum loom_amdgpu_vector_fp8_packed_bf16_selection_flag_bits_e {
@@ -471,15 +462,10 @@ static void loom_amdgpu_vector_fp8_select_unscaled_f32_result_actions(
     return;
   }
 
-  loom_amdgpu_fp8_native_descriptor_refs_t native_refs = {0};
-  loom_amdgpu_vector_fp8_native_descriptor_set_refs(
-      descriptor_set, plan->descriptor_source_format, LOOM_SCALAR_TYPE_F32,
-      &native_refs);
-  const bool has_native_pair =
-      native_refs.pair != LOOM_AMDGPU_DESCRIPTOR_REF_NONE;
-  const bool has_native_lane =
-      native_refs.lane != LOOM_AMDGPU_DESCRIPTOR_REF_NONE;
-  if ((plan->lane_count & 1u) == 0 && !has_native_pair && !has_native_lane &&
+  const loom_amdgpu_fp8_f32_packets_t native =
+      loom_amdgpu_vector_fp8_f32_packets(descriptor_set,
+                                         plan->descriptor_source_format);
+  if ((plan->lane_count & 1u) == 0 && !native.pair && !native.lane &&
       loom_amdgpu_vector_fp8_select_all_packed_bf16_actions(
           state, LOOM_AMDGPU_VECTOR_FP8_PACKED_BF16_SELECTION_FLAG_NONE)) {
     return;
@@ -487,8 +473,8 @@ static void loom_amdgpu_vector_fp8_select_unscaled_f32_result_actions(
 
   for (uint32_t lane_index = 0; lane_index < plan->lane_count;) {
     loom_amdgpu_vector_fp8_pair_storage_t pair_storage;
-    if (has_native_pair && loom_amdgpu_vector_fp8_query_storage_pair(
-                               plan, lane_index, &pair_storage)) {
+    if (native.pair && loom_amdgpu_vector_fp8_query_storage_pair(
+                           plan, lane_index, &pair_storage)) {
       loom_amdgpu_vector_fp8_set_decode_action(
           state, lane_index, pair_storage.live_lane_count,
           (loom_amdgpu_fp8_decode_action_t){
@@ -497,7 +483,7 @@ static void loom_amdgpu_vector_fp8_select_unscaled_f32_result_actions(
       lane_index += pair_storage.live_lane_count;
       continue;
     }
-    if (has_native_lane) {
+    if (native.lane) {
       loom_amdgpu_vector_fp8_set_decode_action(
           state, lane_index, 1u,
           (loom_amdgpu_fp8_decode_action_t){
@@ -579,15 +565,10 @@ static void loom_amdgpu_vector_fp8_select_f32_fallback_packed_actions(
     return;
   }
 
-  loom_amdgpu_fp8_native_descriptor_refs_t native_refs = {0};
-  loom_amdgpu_vector_fp8_native_descriptor_set_refs(
-      descriptor_set, plan->descriptor_source_format, LOOM_SCALAR_TYPE_F32,
-      &native_refs);
-  const bool has_native_pair =
-      native_refs.pair != LOOM_AMDGPU_DESCRIPTOR_REF_NONE;
-  const bool has_native_lane =
-      native_refs.lane != LOOM_AMDGPU_DESCRIPTOR_REF_NONE;
-  if ((plan->lane_count & 1u) == 0 && !has_native_pair && !has_native_lane &&
+  const loom_amdgpu_fp8_f32_packets_t native =
+      loom_amdgpu_vector_fp8_f32_packets(descriptor_set,
+                                         plan->descriptor_source_format);
+  if ((plan->lane_count & 1u) == 0 && !native.pair && !native.lane &&
       loom_amdgpu_vector_fp8_select_all_packed_bf16_actions(
           state, LOOM_AMDGPU_VECTOR_FP8_PACKED_BF16_SELECTION_FLAG_NONE)) {
     return;
@@ -602,8 +583,8 @@ static void loom_amdgpu_vector_fp8_select_f32_fallback_packed_actions(
     const uint32_t lane_base = register_index * 2u;
     const uint32_t lane_count = lane_base + 1u < plan->lane_count ? 2u : 1u;
     loom_amdgpu_vector_fp8_pair_storage_t pair_storage;
-    if (has_native_pair && loom_amdgpu_vector_fp8_query_storage_pair(
-                               plan, lane_base, &pair_storage)) {
+    if (native.pair && loom_amdgpu_vector_fp8_query_storage_pair(
+                           plan, lane_base, &pair_storage)) {
       loom_amdgpu_vector_fp8_set_decode_action(
           state, register_index, 1u,
           (loom_amdgpu_fp8_decode_action_t){
@@ -612,7 +593,7 @@ static void loom_amdgpu_vector_fp8_select_f32_fallback_packed_actions(
           });
       continue;
     }
-    if (has_native_lane) {
+    if (native.lane) {
       loom_amdgpu_vector_fp8_set_decode_action(
           state, register_index, 1u,
           (loom_amdgpu_fp8_decode_action_t){
@@ -736,17 +717,12 @@ static void loom_amdgpu_vector_fp8_select_unscaled_bf16_actions(
     }
   }
 
-  loom_amdgpu_fp8_native_descriptor_refs_t native_refs = {0};
-  loom_amdgpu_vector_fp8_native_descriptor_set_refs(
-      descriptor_set, plan->descriptor_source_format, LOOM_SCALAR_TYPE_F32,
-      &native_refs);
-  const bool has_native_pair =
-      native_refs.pair != LOOM_AMDGPU_DESCRIPTOR_REF_NONE;
-  const bool has_native_lane =
-      native_refs.lane != LOOM_AMDGPU_DESCRIPTOR_REF_NONE;
+  const loom_amdgpu_fp8_f32_packets_t native =
+      loom_amdgpu_vector_fp8_f32_packets(descriptor_set,
+                                         plan->descriptor_source_format);
   if (state->missing_action_count == plan->result_register_count) {
     const loom_amdgpu_vector_fp8_packed_bf16_selection_flags_t flags =
-        has_native_pair || has_native_lane
+        native.pair || native.lane
             ? LOOM_AMDGPU_VECTOR_FP8_PACKED_BF16_SELECTION_FLAG_REQUIRE_PREFERRED
             : LOOM_AMDGPU_VECTOR_FP8_PACKED_BF16_SELECTION_FLAG_NONE;
     if (loom_amdgpu_vector_fp8_select_all_packed_bf16_actions(state, flags)) {
@@ -763,8 +739,8 @@ static void loom_amdgpu_vector_fp8_select_unscaled_bf16_actions(
     const uint32_t lane_base = register_index * 2u;
     const uint32_t lane_count = lane_base + 1u < plan->lane_count ? 2u : 1u;
     loom_amdgpu_vector_fp8_pair_storage_t pair_storage;
-    if (has_native_pair && loom_amdgpu_vector_fp8_query_storage_pair(
-                               plan, lane_base, &pair_storage)) {
+    if (native.pair && loom_amdgpu_vector_fp8_query_storage_pair(
+                           plan, lane_base, &pair_storage)) {
       loom_amdgpu_vector_fp8_set_decode_action(
           state, register_index, 1u,
           (loom_amdgpu_fp8_decode_action_t){
@@ -773,7 +749,7 @@ static void loom_amdgpu_vector_fp8_select_unscaled_bf16_actions(
           });
       continue;
     }
-    if (has_native_lane) {
+    if (native.lane) {
       loom_amdgpu_vector_fp8_set_decode_action(
           state, register_index, 1u,
           (loom_amdgpu_fp8_decode_action_t){
@@ -797,18 +773,6 @@ static void loom_amdgpu_vector_fp8_select_unscaled_bf16_actions(
   }
 }
 
-static bool loom_amdgpu_vector_fp8_has_native_f16_byte_select_family(
-    const loom_low_descriptor_set_t* descriptor_set,
-    const loom_amdgpu_fp8_native_descriptor_refs_t* refs) {
-  for (uint32_t i = 0; i < IREE_ARRAYSIZE(refs->byte_select); ++i) {
-    if (!loom_amdgpu_vector_fp8_descriptor_set_has_ref(descriptor_set,
-                                                       refs->byte_select[i])) {
-      return false;
-    }
-  }
-  return true;
-}
-
 static void loom_amdgpu_vector_fp8_select_unscaled_f16_actions(
     loom_amdgpu_vector_fp8_selection_state_t* state) {
   loom_low_lower_context_t* context = state->context;
@@ -820,18 +784,29 @@ static void loom_amdgpu_vector_fp8_select_unscaled_f16_actions(
     return;
   }
 
-  loom_amdgpu_fp8_native_descriptor_refs_t f16_refs = {0};
-  loom_amdgpu_vector_fp8_native_descriptor_set_refs(
-      descriptor_set, plan->descriptor_source_format, LOOM_SCALAR_TYPE_F16,
-      &f16_refs);
-  const bool has_native_pair = f16_refs.pair != LOOM_AMDGPU_DESCRIPTOR_REF_NONE;
-  const bool has_byte_select =
-      (plan->lane_count & 1u) != 0 &&
-      loom_amdgpu_vector_fp8_has_native_f16_byte_select_family(descriptor_set,
-                                                               &f16_refs);
-  const uint32_t pair_register_count =
-      plan->result_register_count - (has_byte_select ? 1u : 0u);
-  if (has_native_pair) {
+  const loom_amdgpu_fp8_native_descriptor_refs_t* f16 =
+      loom_amdgpu_fp8_native_descriptor_refs(plan->descriptor_source_format,
+                                             LOOM_SCALAR_TYPE_F16);
+  uint32_t pair_register_count = plan->result_register_count;
+  if (f16 && (plan->lane_count & 1u)) {
+    const uint32_t last_byte =
+        plan->storage_lane_offset +
+        (plan->lane_count - 1u) * plan->storage_lane_stride;
+    const loom_amdgpu_descriptor_ref_t tail =
+        f16->byte_select[last_byte % LOOM_AMDGPU_FP8_REGISTER_BYTE_COUNT];
+    if (loom_amdgpu_descriptor_set_has_ref(descriptor_set, tail)) {
+      plan->fp8_tail_descriptor_ref = tail;
+      plan->fp8_tail_register_index =
+          (uint8_t)(last_byte / LOOM_AMDGPU_FP8_REGISTER_BYTE_COUNT);
+      --pair_register_count;
+      loom_amdgpu_vector_fp8_set_decode_action(
+          state, pair_register_count, 1u,
+          (loom_amdgpu_fp8_decode_action_t){
+              .kind = LOOM_AMDGPU_FP8_DECODE_ACTION_KIND_NATIVE_F16_BYTE_SELECT,
+          });
+    }
+  }
+  if (f16 && loom_amdgpu_descriptor_set_has_ref(descriptor_set, f16->pair)) {
     for (uint32_t register_index = 0; register_index < pair_register_count;
          ++register_index) {
       loom_amdgpu_vector_fp8_pair_storage_t pair_storage;
@@ -844,13 +819,6 @@ static void loom_amdgpu_vector_fp8_select_unscaled_f16_actions(
             });
       }
     }
-  }
-  if (has_byte_select) {
-    loom_amdgpu_vector_fp8_set_decode_action(
-        state, plan->result_register_count - 1u, 1u,
-        (loom_amdgpu_fp8_decode_action_t){
-            .kind = LOOM_AMDGPU_FP8_DECODE_ACTION_KIND_NATIVE_F16_BYTE_SELECT,
-        });
   }
   if (state->missing_action_count == 0) {
     return;
@@ -874,11 +842,10 @@ static void loom_amdgpu_vector_fp8_select_unscaled_f16_actions(
     }
   }
 
-  loom_amdgpu_fp8_native_descriptor_refs_t f32_refs = {0};
-  loom_amdgpu_vector_fp8_native_descriptor_set_refs(
-      descriptor_set, plan->descriptor_source_format, LOOM_SCALAR_TYPE_F32,
-      &f32_refs);
-  if (f32_refs.pair != LOOM_AMDGPU_DESCRIPTOR_REF_NONE) {
+  const loom_amdgpu_fp8_native_descriptor_refs_t* f32 =
+      loom_amdgpu_fp8_native_descriptor_refs(plan->descriptor_source_format,
+                                             LOOM_SCALAR_TYPE_F32);
+  if (f32 && loom_amdgpu_descriptor_set_has_ref(descriptor_set, f32->pair)) {
     for (uint32_t register_index = 0;
          register_index < plan->result_register_count; ++register_index) {
       if (plan->strategy.fp8_decode.actions[register_index].kind !=

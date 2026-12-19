@@ -346,6 +346,10 @@ typedef struct loom_amdgpu_vector_16bit_float_conversion_plan_t {
   loom_value_id_t content_fact_source;
   // Optional scale source for scaled vector.decode operations.
   loom_value_id_t scale_source;
+  // Native byte-select descriptor used by the final FP8-to-F16 action.
+  loom_amdgpu_descriptor_ref_t fp8_tail_descriptor_ref;
+  // Storage register containing the byte selected by fp8_tail_descriptor_ref.
+  uint8_t fp8_tail_register_index;
   // Numeric format of scale_source, or NONE when there is no scale source.
   loom_value_fact_numeric_format_flags_t scale_format;
   // Exact numeric format represented by the source payload.
