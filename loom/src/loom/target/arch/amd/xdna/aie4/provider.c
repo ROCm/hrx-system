@@ -219,6 +219,7 @@ static const loom_target_math_policy_table_t kMathTable = {
     .integer_fma_types =
         LOOM_SCALAR_TYPE_SET_FLOAT_LE16 | LOOM_SCALAR_TYPE_SET_F32,
     .integer_fma_packet_lanes = 32,
+    .integer_dot_unroll_lanes = 4,
     .source_functions = kSourceFunctions,
     .evaluations = kEvaluations,
     .rules = kRules,

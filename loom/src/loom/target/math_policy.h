@@ -451,6 +451,9 @@ typedef struct loom_target_math_policy_table_t {
   // Required FMA forms composed in a wider floating-point format. Neither
   // set authorizes contracting an ordinary multiply and add.
   loom_scalar_type_set_t wide_fma_types;
+  // Unroll at most this many ordered integer-composed FMAs in a dot.
+  // Zero imposes no limit. Native scalar FMAs remain unrolled.
+  uint8_t integer_dot_unroll_lanes;
   // One-based constraint ordinal reported for operations without a span.
   uint8_t default_constraint;
   // Source permissions required before ordered-rule and fallback queries.

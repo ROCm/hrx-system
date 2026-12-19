@@ -12,6 +12,7 @@
 #include "loom/ops/scalar/ops.h"
 #include "loom/ops/scf/ops.h"
 #include "loom/ops/vector/ops.h"
+#include "loom/target/math_policy.h"
 
 //===----------------------------------------------------------------------===//
 // Reduction lowering
@@ -34,14 +35,14 @@ typedef struct loom_vector_to_scalar_accumulator_state_t {
 } loom_vector_to_scalar_accumulator_state_t;
 
 static iree_status_t loom_vector_to_scalar_materialize_accumulator_input_lane(
-    loom_vector_to_scalar_accumulator_state_t* state,
+    loom_vector_to_scalar_accumulator_state_t* state, loom_value_id_t input,
     loom_vector_to_scalar_index_list_t indices, loom_value_id_t* out_lane) {
   if (state->input_mode == LOOM_VECTOR_TO_SCALAR_REDUCE_INPUT_MODE_CAPTURED) {
     return loom_vector_to_scalar_build_terminal_extract(
-        &state->lane_state, state->input, indices, out_lane);
+        &state->lane_state, input, indices, out_lane);
   }
-  return loom_vector_to_scalar_materialize_lane(
-      &state->lane_state, state->input, indices, out_lane);
+  return loom_vector_to_scalar_materialize_lane(&state->lane_state, input,
+                                                indices, out_lane);
 }
 
 static iree_status_t loom_vector_to_scalar_build_accumulator_lane(
@@ -50,11 +51,12 @@ static iree_status_t loom_vector_to_scalar_build_accumulator_lane(
     loom_value_id_t* out_next) {
   loom_value_id_t lhs_lane = LOOM_VALUE_ID_INVALID;
   IREE_RETURN_IF_ERROR(loom_vector_to_scalar_materialize_accumulator_input_lane(
-      state, indices, &lhs_lane));
+      state, state->input, indices, &lhs_lane));
   if (state->use_fmaf) {
     loom_value_id_t rhs_lane = LOOM_VALUE_ID_INVALID;
-    IREE_RETURN_IF_ERROR(loom_vector_to_scalar_materialize_lane(
-        &state->lane_state, state->rhs, indices, &rhs_lane));
+    IREE_RETURN_IF_ERROR(
+        loom_vector_to_scalar_materialize_accumulator_input_lane(
+            state, state->rhs, indices, &rhs_lane));
     return loom_vector_to_scalar_build_generic_lane_op(
         &state->lane_state, LOOM_OP_SCALAR_FMAF, state->instance_flags,
         (loom_value_id_t[]){lhs_lane, rhs_lane, accumulator}, 3, NULL, 0,
@@ -215,7 +217,7 @@ static iree_status_t loom_vector_to_scalar_build_static_reduction_tree(
     };
     IREE_RETURN_IF_ERROR(
         loom_vector_to_scalar_materialize_accumulator_input_lane(
-            state, index_list, out_result));
+            state, state->input, index_list, out_result));
     loom_vector_to_scalar_record_lane_materialized(&state->lane_state);
     return iree_ok_status();
   }
@@ -262,9 +264,31 @@ loom_vector_to_scalar_lower_static_reassociated_accumulator(
                                                          tree, out_replacement);
 }
 
-static iree_status_t loom_vector_to_scalar_lower_static_accumulator(
+static iree_status_t loom_vector_to_scalar_lower_accumulator_loop(
+    loom_vector_to_scalar_accumulator_state_t* state,
+    loom_value_id_t* out_replacement);
+
+// A software FMA can occupy hundreds of instructions. Dots are sequential,
+// so sharing one copy between lanes preserves the exact order of rounding.
+static bool loom_vector_to_scalar_dot_needs_loop(
+    const loom_vector_to_scalar_state_t* state, uint16_t element_count) {
+  const loom_target_math_policy_t* policy = state->rewriter->math_policy;
+  const loom_target_math_policy_table_t* table = policy ? policy->table : NULL;
+  return table && table->integer_dot_unroll_lanes &&
+         element_count > table->integer_dot_unroll_lanes &&
+         loom_scalar_type_set_contains(
+             table->integer_fma_types,
+             loom_type_element_type(state->result_scalar_type)) &&
+         !loom_rewriter_prefers_fma(state->rewriter, state->result_scalar_type,
+                                    state->op->instance_flags);
+}
+
+static iree_status_t loom_vector_to_scalar_lower_accumulator(
     loom_vector_to_scalar_accumulator_state_t* state,
     loom_value_id_t* out_replacement) {
+  if (!loom_type_is_all_static(state->lane_state.vector_type)) {
+    return loom_vector_to_scalar_lower_accumulator_loop(state, out_replacement);
+  }
   if (state->use_product_fmaf_forest) {
     return loom_vector_to_scalar_lower_static_product_fmaf_forest(
         state, out_replacement);
@@ -279,6 +303,13 @@ static iree_status_t loom_vector_to_scalar_lower_static_accumulator(
       &state->lane_state, state->lane_state.vector_type, &element_count));
   if (loom_pass_has_error_diagnostics(state->lane_state.pass)) {
     return iree_ok_status();
+  }
+  if (state->use_fmaf &&
+      loom_vector_to_scalar_dot_needs_loop(&state->lane_state, element_count)) {
+    // Extract from both SSA values. A packed decode or load that produced
+    // either operand belongs outside the serial accumulation loop.
+    state->input_mode = LOOM_VECTOR_TO_SCALAR_REDUCE_INPUT_MODE_CAPTURED;
+    return loom_vector_to_scalar_lower_accumulator_loop(state, out_replacement);
   }
   loom_value_id_t accumulator = state->init;
   uint8_t rank = loom_type_rank(state->lane_state.vector_type);
@@ -360,7 +391,7 @@ static iree_status_t loom_vector_to_scalar_accumulator_loop_axis(
   return iree_ok_status();
 }
 
-static iree_status_t loom_vector_to_scalar_lower_dynamic_accumulator(
+static iree_status_t loom_vector_to_scalar_lower_accumulator_loop(
     loom_vector_to_scalar_accumulator_state_t* state,
     loom_value_id_t* out_replacement) {
   uint8_t rank = loom_type_rank(state->lane_state.vector_type);
@@ -370,17 +401,6 @@ static iree_status_t loom_vector_to_scalar_lower_dynamic_accumulator(
       (void**)&dynamic_indices));
   return loom_vector_to_scalar_accumulator_loop_axis(
       state, 0, state->init, dynamic_indices, out_replacement);
-}
-
-static iree_status_t loom_vector_to_scalar_lower_accumulator(
-    loom_vector_to_scalar_accumulator_state_t* state,
-    loom_value_id_t* out_replacement) {
-  if (loom_type_is_all_static(state->lane_state.vector_type)) {
-    return loom_vector_to_scalar_lower_static_accumulator(state,
-                                                          out_replacement);
-  }
-  return loom_vector_to_scalar_lower_dynamic_accumulator(state,
-                                                         out_replacement);
 }
 
 static bool loom_vector_to_scalar_try_configure_product_fmaf_forest(

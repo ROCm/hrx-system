@@ -28,10 +28,10 @@ CHECK-NOT: * = vmac.bf16*
 
 // ====
 
-// RUN: emit source-low target=amd.xdna.aie2p:core output=none
+// RUN: emit source-low target=amd.xdna.aie2p:core diagnostics=all output=none
 
+// One loop body serves all 17 lanes and stays below the remark threshold.
 func.def @fused_reduction(%a: vector<17xf32>, %b: vector<17xf32>, %c: f32) -> (f32) {
-  // ERROR@+1: XDNA/067 {fmas="17"}
   %result = vector.dotf %a, %b, %c : vector<17xf32>, vector<17xf32>, f32
   func.return %result : f32
 }
@@ -97,12 +97,12 @@ func.def @chained_scales(%row: f32, %columns: vector<16xf32>, %values: vector<16
 
 // ====
 
-// RUN: emit source-low target=amd.xdna.aie2p:core output=none
+// RUN: emit source-low target=amd.xdna.aie2p:core diagnostics=all output=none
 
-// Each operation fits individually. Together they exhaust the product budget.
+// Form the input packet once, then loop over the captured products.
 func.def @mixed_products(%a: vector<12xf32>, %b: vector<12xf32>, %seed: f32) -> (f32) {
+  // REMARK@+1: XDNA/068 {multiplies="12", fmas="1"}
   %first = vector.mulf %a, %b : vector<12xf32>
-  // ERROR@+1: XDNA/067 {multiplies="12", fmas="12"}
   %result = vector.dotf %first, %a, %seed : vector<12xf32>, vector<12xf32>, f32
   func.return %result : f32
 }
