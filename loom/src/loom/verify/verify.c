@@ -400,7 +400,7 @@ static iree_status_t loom_verify_region(
   const loom_verify_region_scope_t saved_region_scope = state->region_scope;
   uint32_t region_index = 0;
   IREE_RETURN_IF_ERROR(loom_verify_consumption_record_region(
-      state, region, contract ? contract->op : NULL,
+      state, region,
       contract ? contract->descriptor->execution : LOOM_REGION_EXECUTION_ONCE,
       &graph, saved_region_scope.index, &region_index));
   loom_verify_region_scope_t* scope = &state->region_scope;
@@ -797,12 +797,8 @@ loom_verify_op(loom_verify_state_t* state, const loom_op_t* op,
     IREE_RETURN_IF_ERROR(loom_verify_argument_access_record(state, function));
     if (loom_func_like_body(function) &&
         loom_func_like_nothrow_promise(state->module, function)) {
-      IREE_RETURN_IF_ERROR(iree_arena_grow_array(
-          &state->arena, state->nothrow.count, state->nothrow.count + 1,
-          sizeof(*state->nothrow.roots), &state->nothrow.capacity,
-          (void**)&state->nothrow.roots));
-      state->nothrow.roots[state->nothrow.count++] =
-          loom_func_like_callee(function).symbol_id;
+      IREE_RETURN_IF_ERROR(loom_verify_require_error_flow(
+          state, loom_func_like_callee(function).symbol_id));
     }
   }
   return iree_ok_status();
@@ -814,18 +810,28 @@ loom_verify_op(loom_verify_state_t* state, const loom_op_t* op,
 static iree_status_t loom_verify_callable_contracts(
     loom_verify_state_t* state) {
   IREE_RETURN_IF_ERROR(loom_verify_argument_access_check(state));
-  if (!state->nothrow.count || loom_verify_at_error_limit(state)) {
+  if (!state->error_flow.count || loom_verify_at_error_limit(state)) {
     return iree_ok_status();
   }
   loom_error_flow_t flow;
   IREE_RETURN_IF_ERROR(
-      loom_error_flow_build(state->module, state->nothrow.roots,
-                            state->nothrow.count, &state->arena, &flow));
+      loom_error_flow_build(state->module, state->error_flow.roots,
+                            state->error_flow.count, &state->arena, &flow));
+  if (state->error_flow.checks_returns) {
+    state->error_flow.scopes = flow.scopes;
+  }
   for (iree_host_size_t i = 0;
-       i < state->nothrow.count && !loom_verify_at_error_limit(state); ++i) {
-    const loom_symbol_id_t root = state->nothrow.roots[i];
+       i < state->error_flow.count && !loom_verify_at_error_limit(state); ++i) {
+    const loom_symbol_id_t root = state->error_flow.roots[i];
     const loom_op_t* site = loom_error_flow_escape(&flow, root);
     if (!site) {
+      continue;
+    }
+    const loom_op_t* promise_op = loom_func_like_nothrow_promise(
+        state->module,
+        loom_func_like_cast(state->module,
+                            state->module->symbols.entries[root].defining_op));
+    if (!promise_op) {
       continue;
     }
     const loom_diagnostic_param_t params[] = {
@@ -836,11 +842,7 @@ static iree_status_t loom_verify_callable_contracts(
     };
     const loom_diagnostic_related_op_t promise = {
         .label = IREE_SV("nothrow promise"),
-        .op = loom_func_like_nothrow_promise(
-            state->module,
-            loom_func_like_cast(
-                state->module,
-                state->module->symbols.entries[root].defining_op)),
+        .op = promise_op,
     };
     const loom_diagnostic_emission_t emission = {
         .op = site,

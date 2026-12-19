@@ -356,6 +356,37 @@
       }
     },
     {
+      "name": "rejects cleanup observing a pending owner return from bytecode",
+      "steps": [
+        {
+          "name": "encode",
+          "run": {
+            "tool": "loom-opt",
+            "args": ["--verify=false", "--to=bc"]
+          },
+          "stdin": {
+            "text": "type.decl import(\"media\", \"frame\") @Frame\nfunc.def @serve(%frame: ref<@Frame>) -> (ref<@Frame>) {\n  scf.try {\n    func.return %frame : ref<@Frame>\n  } finally {\n    ref.release %frame : ref<@Frame>\n  }\n  func.return %frame : ref<@Frame>\n}\n"
+          },
+          "stderr": {"empty": true}
+        },
+        {
+          "name": "verify",
+          "run": {"tool": "loom-opt", "args": ["--verify=true"]},
+          "stdin": {"step_stdout": "encode"},
+          "exit": 1,
+          "stdout": {"empty": true},
+          "stderr": {
+            "contains": [
+              "error [DOMINANCE/002]: use of consumed value 'frame' after ownership transfer by 'func.return'",
+              "ref.release %frame",
+              "or use a separate owner",
+              "note[consumed here]"
+            ]
+          }
+        }
+      ]
+    },
+    {
       "name": "replays a bytecode input failure from text",
       "steps": [
         {

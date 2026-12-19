@@ -30,7 +30,10 @@ ERR_DOMINANCE_002 = ErrorDef(
         ErrorParam("value_name", ParamKind.STRING),
         ErrorParam("consuming_op", ParamKind.STRING),
     ),
-    fix_hint="Use the result of '{consuming_op}' instead of '{value_name}'",
+    fix_hint=(
+        "Finish using '{value_name}' before '{consuming_op}' transfers ownership, "
+        "or use a separate owner"
+    ),
 )
 
 # ERR_DOMINANCE_003: Value ID out of range.

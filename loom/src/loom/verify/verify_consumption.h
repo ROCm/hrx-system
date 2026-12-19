@@ -21,8 +21,8 @@ typedef struct loom_verify_consumption_t loom_verify_consumption_t;
 // index names this region for the remainder of the verification invocation.
 iree_status_t loom_verify_consumption_record_region(
     loom_verify_state_t* state, const loom_region_t* region,
-    const loom_op_t* owner, loom_region_execution_t execution,
-    const loom_cfg_graph_t* graph, uint32_t parent_index, uint32_t* out_index);
+    loom_region_execution_t execution, const loom_cfg_graph_t* graph,
+    uint32_t parent_index, uint32_t* out_index);
 
 // Publishes required nonwriting storage identities after this operation's
 // structural, semantic, and operand-availability checks have succeeded.
