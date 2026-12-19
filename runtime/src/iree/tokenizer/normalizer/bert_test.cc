@@ -185,12 +185,12 @@ TEST_F(BertCleanTextTest, ControlCharactersRemoved) {
                         "ab", /*expect_pending_after_process=*/false);
 }
 
-TEST_F(BertCleanTextTest, DELRemoved) {
-  // DEL (U+007F) is a control character.
+TEST_F(BertCleanTextTest, ControlsBorderingPrintableASCII) {
+  // Keep space and tilde between UNIT SEPARATOR and DEL.
   TestWithAllChunkSizes(normalizer(),
-                        "a\x7F"
+                        "a\x1F ~\x7F"
                         "b",
-                        "ab", /*expect_pending_after_process=*/false);
+                        "a ~b", /*expect_pending_after_process=*/false);
 }
 
 TEST_F(BertCleanTextTest, FormatCharsRemoved) {

@@ -291,17 +291,23 @@ static iree_status_t iree_tokenizer_normalizer_bert_state_process(
   while (position < input.size && written < output.size &&
          iree_status_is_ok(status)) {
     iree_host_size_t next = position;
-    uint32_t scalar = iree_unicode_utf8_decode(input, &next);
-    if (policies & IREE_TOKENIZER_BERT_NORMALIZER_FLAG_CLEAN_TEXT) {
-      // Control removal precedes NFD and leaves any mark run open. VT,
-      // FF and NEL are removed even though they also count as whitespace.
-      if (scalar == IREE_UNICODE_REPLACEMENT_CHAR ||
-          iree_tokenizer_bert_is_control(scalar)) {
-        position = next;
-        continue;
-      }
-      if (iree_unicode_is_whitespace(scalar)) {
-        scalar = ' ';
+    uint32_t scalar = (uint8_t)input.data[position];
+    if (scalar >= 0x20 && scalar < 0x7F) {
+      // Every printable ASCII byte, including space, survives cleanup as-is.
+      ++next;
+    } else {
+      scalar = iree_unicode_utf8_decode(input, &next);
+      if (policies & IREE_TOKENIZER_BERT_NORMALIZER_FLAG_CLEAN_TEXT) {
+        // Control removal precedes NFD and leaves any mark run open. VT,
+        // FF and NEL are removed even though they also count as whitespace.
+        if (scalar == IREE_UNICODE_REPLACEMENT_CHAR ||
+            iree_tokenizer_bert_is_control(scalar)) {
+          position = next;
+          continue;
+        }
+        if (iree_unicode_is_whitespace(scalar)) {
+          scalar = ' ';
+        }
       }
     }
 
