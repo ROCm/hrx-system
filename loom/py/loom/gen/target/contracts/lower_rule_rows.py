@@ -558,6 +558,7 @@ def source_memory_address_materializer_row(
         f".index_to_coordinate_descriptor_ref = {_descriptor_ref_index(descriptor_refs, row.index_to_coordinate)}",
         f".address_descriptor_ref = {_descriptor_ref_index(descriptor_refs, row.address)}",
         f".advance_address_descriptor_ref = {_descriptor_ref_index(descriptor_refs, row.advance_address)}",
+        f".address_to_base_descriptor_ref = {_descriptor_ref_index(descriptor_refs, row.address_to_base)}",
         f".base_kind = {lower_rule_spelling.SOURCE_MEMORY_ADDRESS_BASE_C_NAMES[row.base]}",
         f".coordinate_type = {lower_rule_spelling.SOURCE_MEMORY_ADDRESS_COORDINATE_TYPE_C_NAMES[row.coordinate_type]}",
     ]
@@ -596,6 +597,7 @@ def descriptor_ref_keys(table: CompiledLowerRuleSet, source_contract: ContractFr
                     materializer.index_to_coordinate,
                     materializer.address,
                     materializer.advance_address,
+                    materializer.address_to_base,
                     *(conversion.descriptor for conversion in materializer.integer_conversions),
                 )
                 if descriptor is not None

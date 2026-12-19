@@ -688,6 +688,13 @@ def _storage_buffer_rows_for_type(scalar: StorageBufferType) -> tuple[_PacketRow
             operand_types=(_storage_value_type(STORAGE_BUFFER_ADDRESS_WORDS),),
         ),
         _PacketRow(
+            f"spirv.op_bitcast.storage_buffer.{scalar.suffix}.address",
+            opcode="LOOM_SPIRV_OP_BITCAST",
+            form="LOOM_SPIRV_PACKET_FORM_UNARY_TYPED",
+            result_type=_storage_buffer_address_value(),
+            operand_types=(pointer_type,),
+        ),
+        _PacketRow(
             f"spirv.op_ptr_access_chain.storage_buffer.{scalar.suffix}.element_index",
             opcode="LOOM_SPIRV_OP_PTR_ACCESS_CHAIN",
             form="LOOM_SPIRV_PACKET_FORM_BINARY_LHS_TYPE",

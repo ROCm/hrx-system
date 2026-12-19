@@ -2845,6 +2845,19 @@ def test_address_advance_requires_nonwrapping_range_and_matching_features() -> N
         ),
         "address advance must share the address features",
     )
+    _expect_value_error(
+        lambda: replace(materializer, address_to_base=materializer.address),
+        "address to base requires a bounded advance",
+    )
+    _expect_value_error(
+        lambda: replace(
+            materializer,
+            coordinate_minimum=0,
+            advance_address=materializer.address,
+            address_to_base=replace(materializer.address, feature_mask_words=(1,)),
+        ),
+        "address to base must share the address features",
+    )
 
 
 def test_compile_lower_rule_set_requires_complete_address_materializer() -> None:

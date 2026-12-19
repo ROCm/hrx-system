@@ -261,13 +261,27 @@ typedef struct loom_low_lower_rule_coordinate_binding_t {
   loom_low_lower_descriptor_ref_t add_descriptor_ref;
 } loom_low_lower_rule_coordinate_binding_t;
 
+// A single physical position shared by different pointee types in a block.
+typedef struct loom_low_lower_rule_address_origin_t {
+  // Static byte contribution to the first materialized pointer.
+  int64_t bias;
+  // Dominating typed pointer or buffer base, or INVALID before publication.
+  loom_value_id_t address;
+  // Converts |address| to a buffer base, or NONE after the conversion.
+  loom_low_lower_descriptor_ref_t to_base_descriptor_ref;
+} loom_low_lower_rule_address_origin_t;
+
 typedef struct loom_low_lower_rule_address_binding_t {
   // Arithmetic shared across storage roots in this block.
   loom_low_lower_rule_coordinate_binding_t* coordinate;
+  // Only present when different typed recipes share this buffer root.
+  loom_low_lower_rule_address_origin_t* origin;
   // Pointer at the minimum displacement for this root, or INVALID.
   loom_value_id_t address;
   // Advance from a buffer-relative address, or NONE for arithmetic alone.
   loom_low_lower_descriptor_ref_t advance_descriptor_ref;
+  // Exact recipe of this typed address, including its coordinate stride.
+  uint8_t materializer_ordinal;
 } loom_low_lower_rule_address_binding_t;
 
 // Materializes the complete target address using its planned semantic

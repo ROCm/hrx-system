@@ -725,6 +725,8 @@ typedef struct loom_low_lower_source_memory_address_materializer_t {
   loom_low_lower_descriptor_ref_t address_descriptor_ref;
   // Optional advance of a materialized address in the same coordinate units.
   loom_low_lower_descriptor_ref_t advance_address_descriptor_ref;
+  // Optional conversion of the typed address to the buffer base carrier.
+  loom_low_lower_descriptor_ref_t address_to_base_descriptor_ref;
   // Source-memory value used as the complete-address base.
   uint8_t base_kind;
   // Semantic source type carried by materialized address coordinates.

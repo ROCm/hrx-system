@@ -170,6 +170,9 @@ class SourceMemoryAddressMaterializer:
     # Advances an already materialized address by a nonnegative distance
     # in coordinate units. Requires the same features as address.
     advance_address: Descriptor | None = None
+    # Convert a typed address back to the buffer root carrier. Other
+    # bounded recipes can start at that position using their own stride.
+    address_to_base: Descriptor | None = None
     shl_coordinate: Descriptor | None = None
     index_to_coordinate: Descriptor | None = None
     integer_conversions: tuple[SourceMemoryIntegerConversion, ...] = ()
@@ -224,6 +227,14 @@ class SourceMemoryAddressMaterializer:
                 )
             if advance.feature_mask_words != self.address.feature_mask_words:
                 raise ValueError("address advance must share the address features")
+        if self.address_to_base is not None:
+            if advance is None:
+                raise ValueError("address to base requires a bounded advance")
+            if (
+                self.address_to_base.feature_mask_words
+                != self.address.feature_mask_words
+            ):
+                raise ValueError("address to base must share the address features")
         if (
             self.coordinate_type == SourceMemoryAddressCoordinateType.INDEX
             and self.index_to_coordinate is not None

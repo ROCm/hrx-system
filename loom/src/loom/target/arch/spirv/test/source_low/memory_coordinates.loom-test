@@ -283,3 +283,95 @@ low.func.def target<spirv.logical.core>(@storage) abi(shader_entry_point) @displ
   OpStore.storage_buffer.i32 %15, %value
   return
 }
+
+// ====
+
+// The two narrow source pointers can share the four-word origin. The
+// separate destination needs the full scalar coordinate, including the row.
+spirv.target<vulkan1_3_glsl450> @storage {contract_feature_bits = 6}
+
+func.def target(@storage) @mixed_packets(%source: buffer, %target: buffer, %row: index) where [range(%row, 0, 15)] {
+  %c0 = index.constant 0 : offset
+  %input = buffer.view %source[%c0] : buffer -> view<128xi32>
+  %output = buffer.view %target[%c0] : buffer -> view<128xi32>
+  %stride = index.constant 8 : index
+  %origin = index.mul %row, %stride : index
+  %c4 = index.constant 4 : index
+  %c6 = index.constant 6 : index
+  %mid = index.add %origin, %c4 : index
+  %end = index.add %origin, %c6 : index
+  %wide = vector.load %input[%origin] : view<128xi32> -> vector<4xi32>
+  %pair = vector.load %input[%mid] : view<128xi32> -> vector<2xi32>
+  %tail = view.load %input[%end] : view<128xi32> -> i32
+  view.store %tail, %output[%origin] : i32, view<128xi32>
+  vector.store %pair, %input[%mid] : vector<2xi32>, view<128xi32>
+  vector.store %wide, %input[%origin] : vector<4xi32>, view<128xi32>
+  func.return
+}
+
+// ----
+spirv.target<vulkan1_3_glsl450> @storage {contract_feature_bits = 6}
+
+low.func.def target<spirv.logical.core>(@storage) abi(shader_entry_point) @mixed_packets(%source: reg<spirv.ptr.storage_buffer>, %target: reg<spirv.ptr.storage_buffer>, %row: reg<spirv.id : index>) where [range(%row, 0, 15)] asm {
+  %18 = OpConstant.i32 1 : reg<spirv.id : index>
+  %19 = OpShiftLeftLogical %row, %18 : reg<spirv.id : index>
+  %20 = OpPtrAccessChain.storage_buffer.v4i32.address_index %source, %19
+  %wide = OpLoad.storage_buffer.v4i32 %20 : reg<spirv.id : vector<4xi32>>
+  %22 = OpBitcast.storage_buffer.v4i32.address %20
+  %23 = OpConstant.i32 2 : reg<spirv.id : index>
+  %24 = OpPtrAccessChain.storage_buffer.v2i32.address_index %22, %23
+  %pair = OpLoad.storage_buffer.v2i32 %24 : reg<spirv.id : vector<2xi32>>
+  %26 = OpConstant.i32 0 : reg<spirv.id : index>
+  %27 = OpPtrAccessChain.storage_buffer.i32.address_index %22, %26
+  %28 = OpConstant.i32 6 : reg<spirv.id : index>
+  %29 = OpPtrAccessChain.storage_buffer.i32.element_index %27, %28
+  %tail = OpLoad.storage_buffer.i32 %29
+  %31 = OpConstant.i32 3 : reg<spirv.id : index>
+  %32 = OpShiftLeftLogical %row, %31 : reg<spirv.id : index>
+  %33 = OpPtrAccessChain.storage_buffer.i32.address_index %target, %32
+  OpStore.storage_buffer.i32 %33, %tail
+  OpStore.storage_buffer.v2i32 %24, %pair
+  OpStore.storage_buffer.v4i32 %20, %wide
+  return
+}
+
+// ====
+
+// Starting at word one would leave a 12-byte step to the packet at word
+// four. An index into four-word packets cannot encode that step.
+spirv.target<vulkan1_3_glsl450> @storage {contract_feature_bits = 6}
+
+func.def target(@storage) @unaligned_origin(%source: buffer, %row: index) where [range(%row, 0, 15)] {
+  %c0 = index.constant 0 : offset
+  %input = buffer.view %source[%c0] : buffer -> view<128xi32>
+  %stride = index.constant 8 : index
+  %origin = index.mul %row, %stride : index
+  %c1 = index.constant 1 : index
+  %c4 = index.constant 4 : index
+  %first = index.add %origin, %c1 : index
+  %second = index.add %origin, %c4 : index
+  %word = view.load %input[%first] : view<128xi32> -> i32
+  %wide = vector.splat %word : vector<4xi32>
+  vector.store %wide, %input[%second] : vector<4xi32>, view<128xi32>
+  func.return
+}
+
+// ----
+spirv.target<vulkan1_3_glsl450> @storage {contract_feature_bits = 6}
+
+low.func.def target<spirv.logical.core>(@storage) abi(shader_entry_point) @unaligned_origin(%source: reg<spirv.ptr.storage_buffer>, %row: reg<spirv.id : index>) where [range(%row, 0, 15)] asm {
+  %14 = OpConstant.i32 3 : reg<spirv.id : index>
+  %15 = OpShiftLeftLogical %row, %14 : reg<spirv.id : index>
+  %16 = OpConstant.i32 1 : reg<spirv.id : index>
+  %17 = OpIAdd %15, %16 : reg<spirv.id : index>
+  %18 = OpPtrAccessChain.storage_buffer.i32.address_index %source, %17
+  %word = OpLoad.storage_buffer.i32 %18
+  %wide = OpCompositeConstruct.v4i32 %word, %word, %word, %word
+  %21 = OpConstant.i32 1 : reg<spirv.id : index>
+  %22 = OpShiftLeftLogical %row, %21 : reg<spirv.id : index>
+  %23 = OpConstant.i32 1 : reg<spirv.id : index>
+  %24 = OpIAdd %22, %23 : reg<spirv.id : index>
+  %25 = OpPtrAccessChain.storage_buffer.v4i32.address_index %source, %24
+  OpStore.storage_buffer.v4i32 %25, %wide
+  return
+}
