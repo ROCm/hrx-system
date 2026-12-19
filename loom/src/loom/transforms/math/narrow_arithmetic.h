@@ -29,7 +29,7 @@ iree_status_t loom_math_build_remainder(loom_builder_t* builder,
                                         loom_target_math_recipe_t recipe,
                                         loom_value_id_t* out_result);
 
-// Selects or reduces exact floating extrema in same-width integer lanes.
+// Selects or reduces exact floating extrema in signed integer lanes.
 // A zero reduction_packet_width delegates the shape of native lanes to
 // the packet planner. Doubleword comparisons remain grouped separately.
 iree_status_t loom_math_build_encoded_extremum(loom_rewriter_t* rewriter,

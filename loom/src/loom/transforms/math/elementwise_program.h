@@ -40,8 +40,6 @@ iree_status_t loom_math_build_fixed_trigonometry(
 
 // Composes a required single-rounding FMA after native contract selection.
 iree_status_t loom_math_build_fma(loom_math_evaluation_t* evaluation,
-                                  const loom_target_math_policy_table_t* table,
-                                  const loom_target_bundle_t* target_bundle,
                                   const loom_value_id_t operands[3],
                                   loom_value_id_t* out_value);
 

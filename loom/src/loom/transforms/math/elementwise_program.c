@@ -712,21 +712,13 @@ static const loom_math_program_t* loom_math_narrow_fma_program(
   return half ? &kNarrowFmaF16 : &kNarrowFmaF32;
 }
 
-// Optional programs name a one-based class of target requirements. A policy
-// without an optional class uses its unconditional wide or integer recipe.
-static bool loom_math_fma_has_features(
-    const loom_target_math_policy_table_t* table,
-    const loom_target_bundle_t* target_bundle, uint8_t feature_class) {
-  return feature_class && target_bundle &&
-         iree_all_bits_set(target_bundle->config->contract_feature_bits,
-                           table->target_feature_masks[feature_class - 1]);
-}
-
 static const loom_math_program_t* loom_math_fma_program(
     const loom_math_evaluation_t* evaluation,
-    const loom_target_math_policy_table_t* table,
-    const loom_target_bundle_t* target_bundle,
     const loom_value_id_t operands[3]) {
+  const loom_target_math_policy_t* policy = evaluation->rewriter->math_policy;
+  const loom_target_bundle_t* target_bundle =
+      evaluation->rewriter->math_target_bundle;
+  const loom_target_math_policy_table_t* table = policy->table;
   const loom_scalar_type_t element =
       loom_type_element_type(evaluation->value_type);
   const bool wide =
@@ -750,8 +742,8 @@ static const loom_math_program_t* loom_math_fma_program(
   const bool half = element == LOOM_SCALAR_TYPE_F16;
   const uint8_t feature_class = half ? table->wide_fma_f16_feature_class
                                      : table->wide_fma_f32_feature_class;
-  if (!wide &&
-      !loom_math_fma_has_features(table, target_bundle, feature_class)) {
+  if (!wide && (!feature_class || !loom_target_math_policy_match_features(
+                                      policy, target_bundle, feature_class))) {
     return half ? &kIntegerFmaF16 : &kIntegerFmaF32;
   }
   // Unconditional widening includes arithmetic NaN quieting. With optional
@@ -772,8 +764,8 @@ static const loom_math_program_t* loom_math_fma_program(
   }
   // TwoSum needs five more operations in the wide format. On targets
   // with expensive F64 arithmetic, recover the side of a midpoint in I32.
-  if (!loom_math_fma_has_features(table, target_bundle,
-                                  table->residue_fma_f32_feature_class)) {
+  if (!loom_target_math_policy_match_features(
+          policy, target_bundle, table->residue_fma_f32_feature_class)) {
     return &kIntegerFmaF32;
   }
   const bool finite = iree_all_bits_set(
@@ -783,12 +775,10 @@ static const loom_math_program_t* loom_math_fma_program(
 }
 
 iree_status_t loom_math_build_fma(loom_math_evaluation_t* evaluation,
-                                  const loom_target_math_policy_table_t* table,
-                                  const loom_target_bundle_t* target_bundle,
                                   const loom_value_id_t operands[3],
                                   loom_value_id_t* out_value) {
   const loom_math_program_t* program =
-      loom_math_fma_program(evaluation, table, target_bundle, operands);
+      loom_math_fma_program(evaluation, operands);
   loom_value_id_t values[kElementwiseValueCapacity];
   memcpy(values, operands, 3 * sizeof(values[0]));
   return loom_math_emit_elementwise_program(evaluation, program, values,

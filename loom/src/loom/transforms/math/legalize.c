@@ -1268,9 +1268,7 @@ static iree_status_t loom_math_legalize_fma(
     operands = padded;
   }
   loom_value_id_t result;
-  IREE_RETURN_IF_ERROR(loom_math_build_fma(
-      &evaluation, table, loom_target_legalization_context_bundle(context),
-      operands, &result));
+  IREE_RETURN_IF_ERROR(loom_math_build_fma(&evaluation, operands, &result));
   if (inactive_lanes) {
     const int64_t offset = 0;
     loom_op_t* slice = NULL;

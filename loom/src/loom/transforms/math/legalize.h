@@ -33,9 +33,9 @@ loom_op_kind_t loom_math_extremum_bound_op(const loom_rewriter_t* rewriter,
                                            loom_type_t type,
                                            loom_combining_kind_t kind);
 
-// Realizes exact numeric ordering with same-width integer lanes. Targets opt
-// in for element types that lack an efficient floating comparison. A legal
-// native extremum takes precedence over this composition.
+// Realizes exact numeric ordering with integer lanes. Targets opt in for
+// element types that lack an efficient floating comparison. A legal native
+// extremum takes precedence over this composition.
 iree_status_t loom_math_legalize_encoded_extremum(
     const loom_target_legalizer_entry_t* entry,
     loom_target_legalization_context_t* context, loom_op_t* op,

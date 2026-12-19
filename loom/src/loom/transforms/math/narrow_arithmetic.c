@@ -87,6 +87,35 @@ static iree_status_t loom_math_narrow_cast(
   return iree_ok_status();
 }
 
+// Extrema sign-extend the encoding to preserve signed order and the all-ones
+// NaN sentinel. Remainders zero-extend it to operate on the magnitude.
+static iree_status_t loom_math_narrow_to_word(
+    const loom_math_narrow_lanes_t* lanes, loom_op_kind_t extend,
+    loom_value_id_t input, loom_value_id_t* out_value) {
+  IREE_RETURN_IF_ERROR(
+      loom_math_narrow_cast(lanes, LOOM_MATH_NARROW_KIND(lanes, BITCAST), input,
+                            lanes->bits_type, out_value));
+  if (loom_type_element_type(lanes->word) ==
+      loom_type_element_type(lanes->bits_type)) {
+    return iree_ok_status();
+  }
+  return loom_math_narrow_cast(lanes, extend, *out_value, lanes->word,
+                               out_value);
+}
+
+static iree_status_t loom_math_narrow_from_word(
+    const loom_math_narrow_lanes_t* lanes, loom_value_id_t word,
+    loom_value_id_t* out_value) {
+  if (loom_type_element_type(lanes->word) !=
+      loom_type_element_type(lanes->bits_type)) {
+    IREE_RETURN_IF_ERROR(
+        loom_math_narrow_cast(lanes, LOOM_MATH_NARROW_KIND(lanes, TRUNCI), word,
+                              lanes->bits_type, &word));
+  }
+  return loom_math_narrow_cast(lanes, LOOM_MATH_NARROW_KIND(lanes, BITCAST),
+                               word, lanes->source, out_value);
+}
+
 static iree_status_t loom_math_narrow_binary(
     const loom_math_narrow_lanes_t* lanes, loom_op_kind_t kind, uint8_t flags,
     loom_value_id_t lhs, loom_value_id_t rhs, loom_type_t type,
@@ -131,6 +160,25 @@ static iree_status_t loom_math_narrow_select(
 // halves. Keep those temporaries local to one 512-bit packet.
 #define LOOM_MATH_EXTREMUM_DOUBLEWORD_LANES 8u
 
+// A target may expose narrow storage without arithmetic of the same width.
+static loom_scalar_type_t loom_math_extremum_word(
+    const loom_rewriter_t* rewriter, loom_scalar_type_t bits) {
+  const loom_target_math_policy_t* policy = rewriter->math_policy;
+  if (!policy || !policy->table) {
+    return bits;
+  }
+  const uint8_t feature_class =
+      bits == LOOM_SCALAR_TYPE_I8    ? policy->table->encoded_i8_feature_class
+      : bits == LOOM_SCALAR_TYPE_I16 ? policy->table->encoded_i16_feature_class
+                                     : 0;
+  if (feature_class &&
+      !loom_target_math_policy_match_features(
+          policy, rewriter->math_target_bundle, feature_class)) {
+    return LOOM_SCALAR_TYPE_I32;
+  }
+  return bits;
+}
+
 // Place every NaN at one end of the sign-magnitude order. For minimum,
 // a negative NaN wins and a positive NaN loses to every number. Maximum
 // reverses those roles. Both sentinels have an all-ones magnitude, so
@@ -173,18 +221,17 @@ static iree_status_t loom_math_extremum_normalize(
 // which selects identical bits. Opposite zeros already have the IEEE order.
 static iree_status_t loom_math_extremum_packet(
     loom_builder_t* builder, const loom_op_t* op, loom_type_t type,
-    const loom_numeric_float_encoding_t* encoding, loom_combining_kind_t kind,
-    loom_op_kind_t bound_op, const loom_value_id_t operands[2],
-    loom_value_id_t* out_result) {
-  const loom_math_narrow_lanes_t layout = loom_math_narrow_lanes(
-      builder, op, type, encoding->integer_type, encoding->integer_type);
+    const loom_numeric_float_encoding_t* encoding, loom_scalar_type_t word,
+    loom_combining_kind_t kind, loom_op_kind_t bound_op,
+    const loom_value_id_t operands[2], loom_value_id_t* out_result) {
+  const loom_math_narrow_lanes_t layout =
+      loom_math_narrow_lanes(builder, op, type, encoding->integer_type, word);
   const loom_math_narrow_lanes_t* lanes = &layout;
   const bool minimum = loom_combining_kind_is_minimum_float_extremum(kind);
-  const loom_op_kind_t bitcast = LOOM_MATH_NARROW_KIND(lanes, BITCAST);
   loom_value_id_t words[2];
   for (uint32_t i = 0; i < 2; ++i) {
-    IREE_RETURN_IF_ERROR(loom_math_narrow_cast(lanes, bitcast, operands[i],
-                                               lanes->word, &words[i]));
+    IREE_RETURN_IF_ERROR(loom_math_narrow_to_word(
+        lanes, LOOM_MATH_NARROW_KIND(lanes, EXTSI), operands[i], &words[i]));
   }
   if (!iree_any_bit_set(op->instance_flags, LOOM_SCALAR_FASTMATHFLAGS_NNAN)) {
     loom_value_id_t magnitude_mask;
@@ -199,7 +246,7 @@ static iree_status_t loom_math_extremum_packet(
     loom_value_id_t ordered;
     IREE_RETURN_IF_ERROR(loom_math_narrow_binary(lanes, bound_op, 0, lhs, rhs,
                                                  lanes->word, &ordered));
-    return loom_math_narrow_cast(lanes, bitcast, ordered, type, out_result);
+    return loom_math_narrow_from_word(lanes, ordered, out_result);
   }
   loom_value_id_t zero, common_bits;
   IREE_RETURN_IF_ERROR(loom_math_narrow_constant(lanes, lanes->word, 0, &zero));
@@ -218,7 +265,7 @@ static iree_status_t loom_math_extremum_packet(
   IREE_RETURN_IF_ERROR(loom_math_narrow_select(lanes, less, minimum ? lhs : rhs,
                                                minimum ? rhs : lhs, lanes->word,
                                                &ordered));
-  return loom_math_narrow_cast(lanes, bitcast, ordered, type, out_result);
+  return loom_math_narrow_from_word(lanes, ordered, out_result);
 }
 
 // Flip the magnitude of a negative word to map sign-magnitude order to
@@ -250,8 +297,8 @@ static iree_status_t loom_math_extremum_key(
     const loom_numeric_float_encoding_t* encoding, loom_value_id_t input,
     loom_math_extremum_key_t* key) {
   loom_value_id_t bits;
-  IREE_RETURN_IF_ERROR(loom_math_narrow_cast(
-      lanes, LOOM_MATH_NARROW_KIND(lanes, BITCAST), input, lanes->word, &bits));
+  IREE_RETURN_IF_ERROR(loom_math_narrow_to_word(
+      lanes, LOOM_MATH_NARROW_KIND(lanes, EXTSI), input, &bits));
   IREE_RETURN_IF_ERROR(loom_math_narrow_constant(
       lanes, lanes->word, (int64_t)encoding->magnitude_mask, &key->mask));
   if (!iree_any_bit_set(op->instance_flags, LOOM_VECTOR_FASTMATHFLAGS_NNAN)) {
@@ -268,15 +315,15 @@ static iree_status_t loom_math_extremum_key(
 // gives the same result as a strict left fold, including opposite zeros.
 static iree_status_t loom_math_extremum_reduce(
     loom_builder_t* builder, const loom_op_t* op, loom_type_t type,
-    const loom_numeric_float_encoding_t* encoding, uint32_t packet_width,
-    loom_value_id_t* out_result) {
+    const loom_numeric_float_encoding_t* encoding, loom_scalar_type_t word,
+    uint32_t packet_width, loom_value_id_t* out_result) {
   const loom_combining_kind_t integer_kind =
       loom_combining_kind_is_minimum_float_extremum(loom_vector_reduce_kind(op))
           ? LOOM_COMBINING_KIND_MINSI
           : LOOM_COMBINING_KIND_MAXSI;
-  const loom_scalar_type_t word = encoding->integer_type;
   const loom_math_narrow_lanes_t scalar = loom_math_narrow_lanes(
-      builder, op, loom_type_scalar(loom_type_element_type(type)), word, word);
+      builder, op, loom_type_scalar(loom_type_element_type(type)),
+      encoding->integer_type, word);
   loom_math_extremum_key_t seed;
   IREE_RETURN_IF_ERROR(loom_math_extremum_key(
       &scalar, op, encoding, loom_vector_reduce_init(op), &seed));
@@ -308,8 +355,8 @@ static iree_status_t loom_math_extremum_reduce(
                                                    op->location, &slice));
       input = loom_vector_slice_result(slice);
     }
-    const loom_math_narrow_lanes_t packet =
-        loom_math_narrow_lanes(builder, op, packet_type, word, word);
+    const loom_math_narrow_lanes_t packet = loom_math_narrow_lanes(
+        builder, op, packet_type, encoding->integer_type, word);
     loom_math_extremum_key_t key;
     IREE_RETURN_IF_ERROR(
         loom_math_extremum_key(&packet, op, encoding, input, &key));
@@ -323,8 +370,7 @@ static iree_status_t loom_math_extremum_reduce(
   loom_value_id_t bits;
   IREE_RETURN_IF_ERROR(loom_math_extremum_reverse_negative(
       &scalar, best, seed.mask, seed.zero, &bits));
-  return loom_math_narrow_cast(&scalar, LOOM_OP_SCALAR_BITCAST, bits,
-                               scalar.source, out_result);
+  return loom_math_narrow_from_word(&scalar, bits, out_result);
 }
 
 iree_status_t loom_math_build_encoded_extremum(loom_rewriter_t* rewriter,
@@ -335,8 +381,10 @@ iree_status_t loom_math_build_encoded_extremum(loom_rewriter_t* rewriter,
   loom_builder_t* builder = &rewriter->builder;
   loom_numeric_float_encoding_t encoding;
   loom_numeric_float_encoding(loom_type_element_type(type), &encoding);
+  const loom_scalar_type_t word =
+      loom_math_extremum_word(rewriter, encoding.integer_type);
   if (loom_vector_reduce_isa(op)) {
-    return loom_math_extremum_reduce(builder, op, type, &encoding,
+    return loom_math_extremum_reduce(builder, op, type, &encoding, word,
                                      reduction_packet_width, out_result);
   }
   const loom_combining_kind_t kind =
@@ -353,7 +401,7 @@ iree_status_t loom_math_build_encoded_extremum(loom_rewriter_t* rewriter,
   if (encoding.integer_type != LOOM_SCALAR_TYPE_I64 ||
       !loom_vector_packet_static_lane_count(type, &count) || count <= width ||
       count > width * LOOM_VECTOR_PACKET_STATIC_OP_LIMIT) {
-    return loom_math_extremum_packet(builder, op, type, &encoding, kind,
+    return loom_math_extremum_packet(builder, op, type, &encoding, word, kind,
                                      bound_op, operands, out_result);
   }
 
@@ -365,9 +413,9 @@ iree_status_t loom_math_build_encoded_extremum(loom_rewriter_t* rewriter,
     loom_value_id_t inputs[2];
     IREE_RETURN_IF_ERROR(loom_math_packet_operands(builder, op, operands,
                                                    packet_type, base, inputs));
-    IREE_RETURN_IF_ERROR(
-        loom_math_extremum_packet(builder, op, packet_type, &encoding, kind,
-                                  bound_op, inputs, &packets[packet_count++]));
+    IREE_RETURN_IF_ERROR(loom_math_extremum_packet(
+        builder, op, packet_type, &encoding, word, kind, bound_op, inputs,
+        &packets[packet_count++]));
   }
   return loom_math_packet_concat(builder, op, type, packet_count, packets,
                                  out_result);
@@ -1010,16 +1058,8 @@ static iree_status_t loom_math_remainder_packet(
   loom_value_id_t bits[2], magnitude[2], units[2];
   loom_math_remainder_parts_t parts[2];
   for (int i = 0; i < 2; ++i) {
-    loom_value_id_t raw;
-    IREE_RETURN_IF_ERROR(
-        loom_math_narrow_cast(lanes, LOOM_MATH_NARROW_KIND(lanes, BITCAST),
-                              operands[i], lanes->bits_type, &raw));
-    bits[i] = raw;
-    if (word_element != encoding->integer_type) {
-      IREE_RETURN_IF_ERROR(
-          loom_math_narrow_cast(lanes, LOOM_MATH_NARROW_KIND(lanes, EXTUI), raw,
-                                lanes->word, &bits[i]));
-    }
+    IREE_RETURN_IF_ERROR(loom_math_narrow_to_word(
+        lanes, LOOM_MATH_NARROW_KIND(lanes, EXTUI), operands[i], &bits[i]));
     IREE_RETURN_IF_ERROR(LOOM_MATH_NARROW_WORD(lanes, ANDI, bits[i],
                                                magnitude_mask, &magnitude[i]));
     IREE_RETURN_IF_ERROR(loom_math_remainder_decode(
@@ -1076,7 +1116,7 @@ static iree_status_t loom_math_remainder_packet(
   IREE_RETURN_IF_ERROR(loom_math_narrow_binary(
       lanes, LOOM_MATH_NARROW_KIND(lanes, ORI), 0, invalid_lhs, invalid_rhs,
       lanes->predicate, &invalid));
-  loom_value_id_t quiet_nan, encoded;
+  loom_value_id_t quiet_nan;
   IREE_RETURN_IF_ERROR(loom_math_narrow_constant(
       lanes, lanes->word,
       (int64_t)(encoding->special_magnitude | encoding->quiet_nan_bit),
@@ -1094,14 +1134,7 @@ static iree_status_t loom_math_remainder_packet(
     IREE_RETURN_IF_ERROR(
         LOOM_MATH_NARROW_WORD(lanes, ORI, result, reduced, &result));
   }
-  encoded = result;
-  if (word_element != encoding->integer_type) {
-    IREE_RETURN_IF_ERROR(
-        loom_math_narrow_cast(lanes, LOOM_MATH_NARROW_KIND(lanes, TRUNCI),
-                              result, lanes->bits_type, &encoded));
-  }
-  return loom_math_narrow_cast(lanes, LOOM_MATH_NARROW_KIND(lanes, BITCAST),
-                               encoded, lanes->source, out_result);
+  return loom_math_narrow_from_word(lanes, result, out_result);
 }
 
 iree_status_t loom_math_build_remainder(loom_builder_t* builder,

@@ -18,6 +18,7 @@
 #include "loom/target/arch/spirv/features.h"
 #include "loom/target/arch/spirv/value_types.h"
 #include "loom/transforms/kernel/target_legalization.h"
+#include "loom/transforms/math/legalize.h"
 #include "loom/transforms/vector/cast_packet_legalization.h"
 #include "loom/transforms/vector/packet_insert_legalization.h"
 #include "loom/transforms/vector/packet_legalization.h"
@@ -564,7 +565,37 @@ static iree_status_t loom_spirv_legalize_clustered_reduce_butterfly(
                                                                op, out_result);
 }
 
+// With these permissions and denormal preservation a half-precision fold
+// selects one GLSL NMin/NMax per pair. The other narrow formats would have
+// to classify and order the encodings again at each step.
+static bool loom_spirv_match_encoded_extremum_reduction(
+    const loom_target_legalizer_entry_t* entry,
+    const loom_target_legalization_context_t* context, const loom_op_t* op) {
+  if (!loom_math_match_extremum_reduction(entry, context, op)) {
+    return false;
+  }
+  const loom_type_t input =
+      loom_module_value_type(context->module, loom_vector_reduce_input(op));
+  const uint8_t relaxed = LOOM_VECTOR_FASTMATHFLAGS_NNAN |
+                          LOOM_VECTOR_FASTMATHFLAGS_NINF |
+                          LOOM_VECTOR_FASTMATHFLAGS_NSZ;
+  const uint64_t features = loom_target_legalization_context_bundle(context)
+                                ->config->contract_feature_bits;
+  const bool native =
+      loom_type_element_type(input) == LOOM_SCALAR_TYPE_F16 &&
+      iree_all_bits_set(op->instance_flags, relaxed) &&
+      iree_all_bits_set(features,
+                        LOOM_SPIRV_FEATURE_FLOAT16 |
+                            LOOM_SPIRV_FEATURE_FLOAT16_DENORM_PRESERVE);
+  return !native;
+}
+
 static const loom_target_legalizer_rule_t kSpirvLegalizerRules[] = {
+    LOOM_MATH_ENCODED_EXTREMA_RULES(SCALAR, LOOM_SCALAR_TYPE_SET_FLOAT_LE16),
+    LOOM_MATH_ENCODED_EXTREMA_RULES(VECTOR, LOOM_SCALAR_TYPE_SET_FLOAT_LE16),
+    LOOM_MATH_ENCODED_EXTREMA_REDUCTION_RULE(
+        LOOM_SCALAR_TYPE_SET_FLOAT_LE16,
+        loom_spirv_match_encoded_extremum_reduction),
     {
         .root_kind = LOOM_OP_FUNC_CALL,
         .flags = LOOM_TARGET_LEGALIZER_ENTRY_FLAG_REWRITE_LEGAL,
