@@ -40,6 +40,7 @@
 #include "loom/target/arch/amdgpu/contracts/view_lower_rules.h"
 #include "loom/target/arch/amdgpu/descriptors/lower_capabilities.h"
 #include "loom/target/arch/amdgpu/error_catalog.h"
+#include "loom/target/arch/amdgpu/facts.h"
 #include "loom/target/arch/amdgpu/lower/abi.h"
 #include "loom/target/arch/amdgpu/lower/address_realization.h"
 #include "loom/target/arch/amdgpu/lower/arithmetic.h"
@@ -84,6 +85,7 @@
 #include "loom/target/arch/amdgpu/lower/value/vector_conversion.h"
 #include "loom/target/arch/amdgpu/lower/value/vector_transform.h"
 #include "loom/target/arch/amdgpu/lower/workgroup.h"
+#include "loom/target/arch/amdgpu/refs/target_refs.h"
 #include "loom/target/arch/amdgpu/target_info_defs.h"
 #include "loom/target/contract.h"
 
@@ -2028,6 +2030,9 @@ static bool loom_amdgpu_source_vector_carrier_supported(
 }
 
 static const loom_target_vector_packet_policy_t kAmdgpuVectorPacketPolicy = {
+    .vector_register_units = 1,
+    .vector_register_class = LOOM_AMDGPU_REG_CLASS_ID_VGPR,
+    .register_unit_limit = loom_amdgpu_full_occupancy_register_limit,
     .native_bit_counts = kAmdgpuVectorPacketBitCounts,
     .native_lane_counts = kAmdgpuVectorPacketLaneCounts,
     .flags = LOOM_TARGET_VECTOR_PACKET_POLICY_FLAG_STATIC_BITCAST_STORES |

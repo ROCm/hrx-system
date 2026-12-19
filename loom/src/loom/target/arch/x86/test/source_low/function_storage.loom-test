@@ -63,14 +63,37 @@ low.func.def target<x86.scalar.core> abi(object_function) abi_layout({signature 
 // ====
 // RUN: emit source-low target=x86:avx2 output=low
 
-// Vector profiles share the allocation policy and keep their native transfers.
+// Both whole-vector locals feed the add directly from registers.
+func.def @vector_cells(%left: vector<4xf32>, %right: vector<4xf32>) -> (vector<4xf32>) {
+  %bytes = index.constant 32 : offset
+  %base = index.constant 0 : offset
+  %storage = buffer.alloca<private> align(16) %bytes : buffer
+  %packets = buffer.view %storage[%base] : buffer -> view<2x4xf32>
+  vector.store %left, %packets[0, 0] : vector<4xf32>, view<2x4xf32>
+  vector.store %right, %packets[1, 0] : vector<4xf32>, view<2x4xf32>
+  %a = vector.load %packets[0, 0] : view<2x4xf32> -> vector<4xf32>
+  %b = vector.load %packets[1, 0] : view<2x4xf32> -> vector<4xf32>
+  %sum = vector.addf %a, %b : vector<4xf32>
+  func.return %sum : vector<4xf32>
+}
+
+// ----
+low.func.def target<x86.avx2.core> abi(object_function) abi_layout({signature = (vector<4xf32>, vector<4xf32>) -> (vector<4xf32>)}) @vector_cells(%left: reg<x86.xmm>, %right: reg<x86.xmm>) -> (reg<x86.xmm>) asm {
+  %sum = vaddps.xmm %left, %right
+  return %sum
+}
+
+// ====
+// RUN: emit source-low target=x86:avx2 output=low
+
+// A volatile read keeps the native stack transfers on each vector profile.
 func.def @local_vector(%input: vector<8xi32>) -> (vector<8xi32>) {
   %bytes = index.constant 32 : offset
   %base = index.constant 0 : offset
   %storage = buffer.alloca<private> align(32) %bytes : buffer
   %view = buffer.view %storage[%base] : buffer -> view<8xi32>
   vector.store %input, %view[0] : vector<8xi32>, view<8xi32>
-  %result = vector.load %view[0] : view<8xi32> -> vector<8xi32>
+  %result = vector.load<volatile> %view[0] : view<8xi32> -> vector<8xi32>
   func.return %result : vector<8xi32>
 }
 
@@ -79,7 +102,7 @@ low.func.def target<x86.avx2.core> abi(object_function) abi_layout({signature = 
   %9 = storage {byte_alignment = 32, byte_length = 32} : low.storage<stack>
   %storage = storage_address %9 : low.storage<stack> -> reg<x86.gpr64>
   vmovdqu32.store.ymm %input, %storage {disp32 = 0}
-  %result = vmovdqu32.load.ymm %storage {disp32 = 0}
+  %result = vmovdqu32.load.ymm<volatile> %storage {disp32 = 0}
   return %result
 }
 
@@ -92,7 +115,7 @@ func.def @local_vector(%input: vector<16xi32>) -> (vector<16xi32>) {
   %storage = buffer.alloca<private> align(64) %bytes : buffer
   %view = buffer.view %storage[%base] : buffer -> view<16xi32>
   vector.store %input, %view[0] : vector<16xi32>, view<16xi32>
-  %result = vector.load %view[0] : view<16xi32> -> vector<16xi32>
+  %result = vector.load<volatile> %view[0] : view<16xi32> -> vector<16xi32>
   func.return %result : vector<16xi32>
 }
 
@@ -101,7 +124,7 @@ low.func.def target<x86.avx512.core> abi(object_function) abi_layout({signature 
   %9 = storage {byte_alignment = 64, byte_length = 64} : low.storage<stack>
   %storage = storage_address %9 : low.storage<stack> -> reg<x86.gpr64>
   vmovdqu32.store %input, %storage {disp32 = 0}
-  %result = vmovdqu32.load %storage {disp32 = 0}
+  %result = vmovdqu32.load<volatile> %storage {disp32 = 0}
   return %result
 }
 
@@ -114,7 +137,7 @@ func.def @local_vector(%input: vector<16xi32>) -> (vector<16xi32>) {
   %storage = buffer.alloca<private> align(64) %bytes : buffer
   %view = buffer.view %storage[%base] : buffer -> view<16xi32>
   vector.store %input, %view[0] : vector<16xi32>, view<16xi32>
-  %result = vector.load %view[0] : view<16xi32> -> vector<16xi32>
+  %result = vector.load<volatile> %view[0] : view<16xi32> -> vector<16xi32>
   func.return %result : vector<16xi32>
 }
 
@@ -123,7 +146,7 @@ low.func.def target<x86.avx512_features.core> abi(object_function) abi_layout({s
   %9 = storage {byte_alignment = 64, byte_length = 64} : low.storage<stack>
   %storage = storage_address %9 : low.storage<stack> -> reg<x86.gpr64>
   vmovdqu32.store %input, %storage {disp32 = 0}
-  %result = vmovdqu32.load %storage {disp32 = 0}
+  %result = vmovdqu32.load<volatile> %storage {disp32 = 0}
   return %result
 }
 

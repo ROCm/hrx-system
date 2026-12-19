@@ -22,11 +22,11 @@ typedef struct loom_private_storage_interval_t {
   int64_t begin;
   // Exact exclusive root-relative byte offset.
   int64_t end;
-  // Accessed scalar representation.
+  // Accessed scalar or whole-vector representation.
   loom_type_t type;
 } loom_private_storage_interval_t;
 
-// Construction-only scalar intervals. The final partition coalesces equal cells
+// Construction-only typed intervals. The final partition coalesces equal cells
 // and binds each direct access to its cell in the plan.
 typedef struct loom_private_storage_intervals_t {
   // Intervals in discovery order until partitioning.

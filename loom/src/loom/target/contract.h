@@ -196,6 +196,20 @@ typedef struct loom_target_vector_packet_policy_t {
   // Shared register capacity for simultaneously captured native packets.
   // Zero leaves capture placement to the component expansion budget.
   uint8_t packet_register_count;
+  // Allocation units in one ordinary carrier for pressure estimation.
+  // Zero delegates physical placement to the emitted program's consumer.
+  uint8_t vector_register_units;
+  // Descriptor class of the units, when |vector_register_units| is nonzero.
+  uint16_t vector_register_class;
+  // Addressable carriers for values up to half width. Zero uses the full
+  // bank. Restricted instruction encodings can alias its low registers.
+  uint8_t narrow_register_count;
+  // Prefer conditional memory updates when a loop can preserve a vector
+  // without a store, allowing implied guards to skip subsequent updates.
+  bool prefer_conditional_stores;
+  // Optional per-invocation unit limit in this class at full residency.
+  uint32_t (*register_unit_limit)(const loom_target_facts_t* target_facts,
+                                  uint16_t register_class);
   // Costly result elements indexed by vector operation ordinal, or NULL.
   // These suppress optional splitting beyond the static component budget.
   const loom_scalar_type_set_t* costly_vector_elements;

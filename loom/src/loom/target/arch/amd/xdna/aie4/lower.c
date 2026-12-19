@@ -675,6 +675,9 @@ const loom_target_legalizer_provider_t loom_aie4_core_legalizer = {
 static const uint16_t kPacketBitCounts[] = {1024, 512, 256, 128};
 static const uint16_t kPacketLaneCounts[] = {128, 64, 32, 16, 8, 4, 2};
 static const loom_target_vector_packet_policy_t kPacketPolicy = {
+    // Floating arithmetic occupies a pair of X registers even for short rows.
+    .vector_register_units = 2,
+    .vector_register_class = AIE4_CORE_REG_CLASS_ID_AIE4_X,
     .maximum_indexed_bit_count = 1024,
     .native_bit_counts = kPacketBitCounts,
     .native_lane_counts = kPacketLaneCounts,

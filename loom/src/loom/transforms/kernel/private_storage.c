@@ -9,15 +9,19 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "loom/analysis/movement.h"
 #include "loom/analysis/scc.h"
 #include "loom/analysis/view_regions.h"
+#include "loom/codegen/low/pipeline/pass_environment.h"
 #include "loom/ir/context.h"
 #include "loom/ir/module.h"
 #include "loom/ops/buffer/ops.h"
 #include "loom/ops/cfg/ops.h"
 #include "loom/ops/scf/ops.h"
+#include "loom/ops/vector/ops.h"
 #include "loom/ops/view/ops.h"
 #include "loom/pass/value_facts.h"
+#include "loom/target/function_version.h"
 #include "loom/transforms/kernel/private_storage_copy.h"
 #include "loom/transforms/kernel/private_storage_partition.h"
 #include "loom/util/cfg_graph.h"
@@ -197,64 +201,76 @@ static iree_status_t loom_private_storage_collect_access(
     loom_private_storage_access_t** out_access) {
   const loom_trait_flags_t traits =
       loom_op_effective_traits(builder->plan->module, op);
+  const loom_memory_access_operation_kind_t kind =
+      loom_memory_access_operation_kind(memory);
   // MemoryAccess describes a footprint, not the absence of other effects or
   // results. Only an ordinary write with no other observable behavior can be
-  // deleted independently of scalar-cell promotion.
+  // deleted independently of cell promotion.
   const bool erasable_store =
-      loom_memory_access_operation_kind(memory) ==
-          LOOM_MEMORY_ACCESS_OPERATION_STORE &&
-      !op->result_count && !op->region_count &&
+      kind == LOOM_MEMORY_ACCESS_OPERATION_STORE && !op->result_count &&
+      !op->region_count &&
       !loom_traits_has_side_effects(traits & ~LOOM_TRAIT_WRITES_MEMORY);
   allocation->write_only &= erasable_store;
-  const bool load = loom_view_load_isa(op);
-  const bool scalar_access = load || loom_view_store_isa(op);
-  loom_view_region_t region;
-  bool exact_cell = false;
+
+  // Only whole, ordinary accesses can define or consume a typed cell.
+  // Fragments, masks, and per-lane offsets have different storage semantics.
+  const bool vector = loom_vector_load_isa(op) || loom_vector_store_isa(op);
+  const bool ordinary =
+      vector || loom_view_load_isa(op) || loom_view_store_isa(op);
+  loom_value_id_t payload = LOOM_VALUE_ID_INVALID;
   loom_type_t type = {0};
-  if (scalar_access && !loom_traits_have_observable_effects(traits)) {
+  int64_t begin = 0;
+  int64_t byte_length = 0;
+  if (allocation->selected && ordinary &&
+      !loom_traits_have_observable_effects(traits)) {
+    const loom_value_id_t view = loom_memory_access_view(memory);
+    loom_view_region_t region;
     bool derived = false;
     IREE_RETURN_IF_ERROR(loom_view_region_table_derive_element_region(
-        &builder->regions,
-        load ? loom_view_load_view(op) : loom_view_store_view(op),
-        load ? loom_view_load_static_indices(op)
-             : loom_view_store_static_indices(op),
-        load ? loom_view_load_indices(op) : loom_view_store_indices(op),
-        &region, &derived));
-    type = loom_module_value_type(
-        builder->plan->module,
-        load ? loom_view_load_result(op) : loom_view_store_value(op));
-    exact_cell =
-        derived && loom_type_is_scalar(type) &&
-        loom_symbolic_expr_is_constant(&region.begin_byte_offset) &&
-        loom_symbolic_expr_is_constant(&region.end_byte_offset) &&
-        region.begin_byte_offset.constant >= 0 &&
-        region.end_byte_offset.constant <= allocation->byte_count &&
-        region.end_byte_offset.constant > region.begin_byte_offset.constant;
+        &builder->regions, view, loom_memory_access_static_indices(memory),
+        loom_memory_access_dynamic_indices(memory), &region, &derived));
+    if (derived && loom_symbolic_expr_is_constant(&region.begin_byte_offset)) {
+      begin = region.begin_byte_offset.constant;
+      payload = kind == LOOM_MEMORY_ACCESS_OPERATION_LOAD
+                    ? loom_op_const_results(op)[0]
+                    : loom_memory_access_value(memory);
+      type = loom_module_value_type(builder->plan->module, payload);
+      if (vector) {
+        byte_length = loom_movement_contiguous_vector_byte_length(
+            &builder->facts->context, builder->plan->module,
+            loom_module_value_type(builder->plan->module, view), type);
+      } else if (loom_type_is_scalar(type)) {
+        byte_length = region.static_element_byte_count;
+      }
+    }
   }
-  if (!exact_cell) {
+  if (byte_length == 0 || begin < 0 ||
+      begin > allocation->byte_count - byte_length) {
     allocation->selected = false;
-    if (!erasable_store) {
+    if (!allocation->write_only) {
       return iree_ok_status();
     }
   }
   loom_private_storage_access_t* access = NULL;
   IREE_RETURN_IF_ERROR(iree_arena_allocate(builder->plan->arena,
                                            sizeof(*access), (void**)&access));
-  *access = (loom_private_storage_access_t){
-      .op = op, .allocation = allocation, .next = builder->plan->accesses};
+  *access = (loom_private_storage_access_t){.op = op,
+                                            .kind = kind,
+                                            .payload = payload,
+                                            .allocation = allocation,
+                                            .next = builder->plan->accesses};
   builder->plan->accesses = access;
   *out_access = access;
-  if (!exact_cell) {
+  if (!allocation->selected) {
     return iree_ok_status();
   }
   return loom_private_storage_intervals_append(
       builder->scratch_arena, &builder->intervals,
-      (loom_private_storage_interval_t){
-          .access = access,
-          .allocation = allocation,
-          .begin = region.begin_byte_offset.constant,
-          .end = region.end_byte_offset.constant,
-          .type = type});
+      (loom_private_storage_interval_t){.access = access,
+                                        .allocation = allocation,
+                                        .begin = begin,
+                                        .end = begin + byte_length,
+                                        .type = type});
 }
 
 static iree_status_t loom_private_storage_collect_region(
@@ -470,7 +486,7 @@ static iree_status_t loom_private_storage_index_region_writes(
         }
       }
       if (event->kind == LOOM_PRIVATE_STORAGE_ACCESS && event->access->cell &&
-          loom_view_store_isa(event->op)) {
+          event->access->kind == LOOM_MEMORY_ACCESS_OPERATION_STORE) {
         loom_private_storage_write_index_insert(index,
                                                 event->access->cell->index);
       }
@@ -745,14 +761,14 @@ static iree_status_t loom_private_storage_flow_events(
         continue;
       }
       const iree_host_size_t cell = access->cell->index;
-      if (loom_view_load_isa(access->op)) {
+      if (access->kind == LOOM_MEMORY_ACCESS_OPERATION_LOAD) {
         access->value = state[cell];
         const loom_value_ordinal_t ordinal = loom_local_value_domain_ordinal(
-            &builder->plan->domain, loom_view_load_result(access->op));
+            &builder->plan->domain, access->payload);
         builder->plan->loads[ordinal] = access;
       } else {
-        status = loom_private_storage_source_value(
-            builder, loom_view_store_value(access->op), &access->value);
+        status = loom_private_storage_source_value(builder, access->payload,
+                                                   &access->value);
         state[cell] = access->value;
       }
       continue;
@@ -995,14 +1011,112 @@ static iree_status_t loom_private_storage_solve(
       value->initialized = initialized;
       if (fold) {
         value->representative = candidate;
+      } else if (component->is_cycle) {
+        // A store supplies a leaf. Only a path that keeps the incoming
+        // value can cycle through the graph of reaching definitions.
+        value->transport->conditional_update = true;
       }
     }
   }
   return iree_ok_status();
 }
 
+// Charge each vector separately. Short values can be restricted to a subset
+// of the same physical bank, and cannot share the unused part of a carrier.
+static bool loom_private_storage_charge_vector(
+    loom_low_vector_register_bank_t bank, uint64_t bytes, uint32_t* remaining) {
+  const uint64_t cost =
+      bytes <= bank.carrier_bytes / 2
+          ? bank.narrow_carrier_cost
+          : (bytes + bank.carrier_bytes - 1) / bank.carrier_bytes;
+  if (cost > *remaining) {
+    return false;
+  }
+  *remaining -= (uint32_t)cost;
+  return true;
+}
+
+// Count the original vector prefix in the same bank as newly carried cells.
+// An unknown or oversized prefix leaves no space for optional promotion.
+static bool loom_private_storage_vector_prefix_fits(
+    const loom_module_t* module, const loom_value_id_t* values, uint16_t count,
+    loom_low_vector_register_bank_t bank, uint32_t remaining) {
+  for (uint16_t i = 0; i < count; ++i) {
+    const loom_type_t type = loom_module_value_type(module, values[i]);
+    if (!loom_type_is_vector(type)) {
+      continue;
+    }
+    const int32_t bits =
+        loom_scalar_type_bitwidth(loom_type_element_type(type));
+    uint64_t lanes = 0;
+    if (bits <= 0 || !loom_type_static_element_count(type, &lanes) ||
+        lanes > UINT32_MAX) {
+      return false;
+    }
+    const uint64_t bytes = (lanes * bits + 7) / 8;
+    if (!loom_private_storage_charge_vector(bank, bytes, &remaining)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+// Incoming and outgoing values can coexist until parallel copies complete.
+// Budget both versions at each join, including all contributing allocations.
+// Identical reaching values and straight-line forwarding need no extra slots.
+static bool loom_private_storage_vector_signature_fits(
+    const loom_module_t* module, const loom_private_storage_signature_t* s,
+    loom_low_vector_register_bank_t bank) {
+  uint32_t remaining = bank.carrier_count / 2;
+  for (const loom_private_storage_transport_t* t = s->transports; t;
+       t = t->next) {
+    if (!loom_private_storage_transport_selected(t) ||
+        !loom_type_is_vector(t->cell->type)) {
+      continue;
+    }
+    const uint64_t bytes = t->cell->end - t->cell->begin;
+    if (!loom_private_storage_charge_vector(bank, bytes, &remaining)) {
+      return false;
+    }
+  }
+  if (remaining == bank.carrier_count / 2) {
+    return true;
+  }
+  if (s->block) {
+    return loom_private_storage_vector_prefix_fits(
+        module, s->block->arg_ids, s->block->arg_count, bank, remaining);
+  }
+  // A condition-controlled loop can carry different types at its two joins.
+  const loom_loop_like_t loop = loom_loop_like_cast(module, s->op);
+  if (loom_loop_like_isa(loop) && !loom_loop_like_has_counted_range(loop)) {
+    const loom_value_slice_t initial = loom_loop_like_iter_args(loop);
+    if (!loom_private_storage_vector_prefix_fits(
+            module, initial.values, initial.count, bank, remaining)) {
+      return false;
+    }
+  }
+  return loom_private_storage_vector_prefix_fits(
+      module, loom_op_const_results(s->op), s->op->result_count, bank,
+      remaining);
+}
+
+static void loom_private_storage_limit_vector_transport(
+    loom_private_storage_plan_t* plan, loom_low_vector_register_bank_t bank) {
+  for (const loom_private_storage_signature_t* s = plan->signatures; s;
+       s = s->next) {
+    if (loom_private_storage_vector_signature_fits(plan->module, s, bank)) {
+      continue;
+    }
+    for (loom_private_storage_transport_t* t = s->transports; t; t = t->next) {
+      if (t->live && loom_type_is_vector(t->cell->type)) {
+        t->cell->allocation->selected = false;
+      }
+    }
+  }
+}
+
 static iree_status_t loom_private_storage_select_live(
-    loom_private_storage_builder_t* builder) {
+    const loom_pass_t* pass, loom_private_storage_builder_t* builder) {
   loom_private_storage_plan_t* plan = builder->plan;
   loom_private_storage_value_t** pending = NULL;
   bool* visited = NULL;
@@ -1016,7 +1130,7 @@ static iree_status_t loom_private_storage_select_live(
   iree_host_size_t count = 0;
   for (loom_private_storage_access_t* a = plan->accesses; a; a = a->next) {
     if (!a->cell || !a->cell->allocation->selected ||
-        !loom_view_load_isa(a->op)) {
+        a->kind != LOOM_MEMORY_ACCESS_OPERATION_LOAD) {
       continue;
     }
     loom_private_storage_value_t* value =
@@ -1028,12 +1142,26 @@ static iree_status_t loom_private_storage_select_live(
       pending[count++] = value;
     }
   }
+  bool has_vector_transport = false;
+  loom_low_vector_register_bank_t bank = {0};
   while (count) {
     loom_private_storage_value_t* value = pending[--count];
     loom_private_storage_transport_t* transport = value->transport;
     if (!transport || transport->live ||
         !transport->cell->allocation->selected) {
       continue;
+    }
+    if (loom_type_is_vector(transport->cell->type)) {
+      if (!has_vector_transport) {
+        bank = loom_low_pass_capability_vector_register_bank(
+            loom_low_pass_capability_from_pass(pass),
+            loom_target_function_version_target_facts(pass->function_version));
+        has_vector_transport = true;
+      }
+      if (bank.prefer_conditional_stores && transport->conditional_update) {
+        transport->cell->allocation->selected = false;
+        continue;
+      }
     }
     transport->live = true;
     // A loop slot is a complete recurrence tuple even if only its result is
@@ -1057,6 +1185,9 @@ static iree_status_t loom_private_storage_select_live(
         }
       }
     }
+  }
+  if (bank.carrier_count) {
+    loom_private_storage_limit_vector_transport(plan, bank);
   }
   return iree_ok_status();
 }
@@ -1153,7 +1284,7 @@ static iree_status_t loom_private_storage_analyze(
   IREE_RETURN_IF_ERROR(
       loom_private_storage_flow_region(&builder, region, state));
   IREE_RETURN_IF_ERROR(loom_private_storage_solve(&builder));
-  IREE_RETURN_IF_ERROR(loom_private_storage_select_live(&builder));
+  IREE_RETURN_IF_ERROR(loom_private_storage_select_live(pass, &builder));
   if (plan->copies) {
     loom_private_storage_resolve_copy_selection(plan);
   }

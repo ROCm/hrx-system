@@ -7,6 +7,7 @@
 #include "loom/codegen/low/pipeline/pass_environment.h"
 
 #include "loom/codegen/low/lower/lower.h"
+#include "loom/target/contract.h"
 #include "loom/target/facts.h"
 
 static bool loom_low_pass_capability_satisfies_requirement(
@@ -120,6 +121,41 @@ loom_low_pass_capability_vector_packet_policy(
       loom_low_pass_capability_lower_policy_for_target_facts(capability,
                                                              target_facts);
   return policy != NULL ? policy->vector_packet_policy : NULL;
+}
+
+loom_low_vector_register_bank_t loom_low_pass_capability_vector_register_bank(
+    const loom_low_pass_capability_t* capability,
+    const loom_target_facts_t* target_facts) {
+  const loom_target_vector_packet_policy_t* policy =
+      loom_low_pass_capability_vector_packet_policy(capability, target_facts);
+  if (!policy || !policy->vector_register_units) {
+    return (loom_low_vector_register_bank_t){0};
+  }
+  const loom_low_descriptor_set_t* descriptors =
+      loom_low_descriptor_registry_lookup_contract_set(
+          capability->descriptor_registry,
+          loom_target_facts_bundle(target_facts)->config->contract_set);
+  if (!descriptors) {
+    return (loom_low_vector_register_bank_t){0};
+  }
+  const loom_low_reg_class_t* registers =
+      &descriptors->reg_classes[policy->vector_register_class];
+  uint32_t units = registers->allocatable_count;
+  if (policy->register_unit_limit) {
+    const uint32_t limit = policy->register_unit_limit(
+        target_facts, policy->vector_register_class);
+    units = iree_min(units, limit);
+  }
+  const uint32_t count = units / policy->vector_register_units;
+  return (loom_low_vector_register_bank_t){
+      .carrier_bytes =
+          policy->vector_register_units * registers->alloc_unit_bits / 8u,
+      .carrier_count = count,
+      .narrow_carrier_cost = policy->narrow_register_count
+                                 ? count / policy->narrow_register_count
+                                 : 1,
+      .prefer_conditional_stores = policy->prefer_conditional_stores,
+  };
 }
 
 bool loom_low_pass_capability_source_type_supported(

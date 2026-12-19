@@ -15,7 +15,7 @@ extern "C" {
 #endif
 
 // A copy transfers the reaching values at this point in the program. Only
-// cells demanded by scalar accesses occupy plan space, even across copy chains.
+// cells demanded by typed accesses occupy plan space, even across copy chains.
 struct loom_private_storage_copy_t {
   // Operation erased when both allocations are promoted.
   loom_op_t* op;

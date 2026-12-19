@@ -4,13 +4,14 @@
 // See https://llvm.org/LICENSE.txt for license information.
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
-// Promotes invocation-private scalar cells and fragment buffers into SSA.
+// Promotes invocation-private typed cells and fragment buffers into SSA.
 //
-// Allocation-wide byte-region and value-flow planning replaces scalar storage
-// with ordinary control-flow results and arguments. Aliases to the same typed
-// cell share state; disjoint fields retain independent state. Unknown
-// observers, incompatible overlaps, and observable accesses keep the allocation
-// in memory.
+// Allocation-wide byte-region and value-flow planning replaces scalar and
+// whole-vector cells with ordinary control-flow results and arguments. Aliases
+// to the same typed interval share state. Disjoint fields retain independent
+// state. Unknown observers, incompatible overlaps, and observable accesses
+// keep the allocation in memory. Live vector transports also share the
+// selected target's register budget at each control-flow boundary.
 //
 // Full-domain scalar copy loops into rank-1 private views additionally become
 // vector loads with scalar extracts. Both mechanisms preserve frontend intent

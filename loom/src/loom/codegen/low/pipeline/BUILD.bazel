@@ -83,6 +83,7 @@ loom_cc_library(
         "//loom/src/loom/ir",
         "//loom/src/loom/pass:environment",
         "//loom/src/loom/pass:types",
+        "//loom/src/loom/target:contract",
         "//loom/src/loom/target:facts",
         "//runtime/src/iree/base",
     ],

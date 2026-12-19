@@ -103,6 +103,11 @@ void loom_amdgpu_target_properties_resolve(
 // remains a hardware guarantee. Cloning resolved facts does not call this.
 void loom_amdgpu_target_facts_initialize(loom_amdgpu_target_facts_t* facts);
 
+// Largest extent of a register class below its first direct residency cliff.
+// Reusable functions without a selected wave mode use the processor default.
+uint32_t loom_amdgpu_full_occupancy_register_limit(
+    const loom_target_facts_t* target_facts, uint16_t register_class);
+
 // Returns true when |properties| support native AMDHSA HSACO emission.
 static inline bool loom_amdgpu_target_properties_support_hsaco(
     const loom_amdgpu_target_properties_t* properties) {

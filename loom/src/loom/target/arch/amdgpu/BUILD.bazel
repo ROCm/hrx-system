@@ -217,6 +217,7 @@ loom_cc_library(
         "//loom/src/loom/codegen/low:target_binding",
         "//loom/src/loom/target:facts",
         "//loom/src/loom/target:facts_builder",
+        "//loom/src/loom/target/arch/amdgpu/planning:occupancy_model",
         "//runtime/src/iree/base",
     ],
 )

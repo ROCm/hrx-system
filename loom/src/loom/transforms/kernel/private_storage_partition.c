@@ -13,7 +13,6 @@
 #include "loom/ir/intern_table.h"
 #include "loom/ir/structural_hash.h"
 #include "loom/ops/buffer/ops.h"
-#include "loom/ops/view/ops.h"
 #include "loom/transforms/kernel/private_storage_copy.h"
 
 static int loom_private_storage_compare_intervals(const void* left_pointer,
@@ -177,7 +176,7 @@ static bool loom_private_storage_demand_equal(const void* context,
          loom_type_equal(interval->type, key->interval.type);
 }
 
-// The scalar type fixes the width of an admitted interval. Each new source
+// The value type fixes the width of an admitted interval. Each new source
 // interval is also a worklist entry for the transfers that wrote its bytes.
 static iree_status_t loom_private_storage_demand_source(
     iree_arena_allocator_t* arena, loom_private_storage_intervals_t* intervals,
@@ -226,9 +225,9 @@ typedef struct loom_private_storage_copy_node_t {
 } loom_private_storage_copy_node_t;
 
 // A -> B -> C requires a cell in B even if the program only addresses A and
-// C directly. Project just the scalar reads backwards across whole-cell copies.
-// Sources with no incoming copy already have all their possible scalar stores
-// in the partition. The reaching-value solver still handles ordering and joins.
+// C directly. Project the typed reads backwards across whole-cell copies.
+// Sources with no incoming copy already have all their stores in the partition.
+// The reaching-value solver still handles ordering and joins.
 static iree_status_t loom_private_storage_collect_copy_demands(
     loom_private_storage_plan_t* plan,
     loom_private_storage_intervals_t* intervals,
@@ -270,7 +269,7 @@ static iree_status_t loom_private_storage_collect_copy_demands(
   for (iree_host_size_t i = 0; i < intervals->count; ++i) {
     const loom_private_storage_interval_t* interval = &intervals->values[i];
     if (nodes[interval->allocation->copy_node_ordinal].inputs &&
-        loom_view_load_isa(interval->access->op)) {
+        interval->access->kind == LOOM_MEMORY_ACCESS_OPERATION_LOAD) {
       loom_private_storage_copy_node_t* component =
           &nodes[interval->allocation->copy_component->copy_node_ordinal];
       component->work_remaining = iree_math_saturating_add_u64(
@@ -285,7 +284,8 @@ static iree_status_t loom_private_storage_collect_copy_demands(
     const loom_private_storage_copy_node_t* node =
         &nodes[interval.allocation->copy_node_ordinal];
     if (!node->inputs ||
-        (interval.access && !loom_view_load_isa(interval.access->op))) {
+        (interval.access &&
+         interval.access->kind != LOOM_MEMORY_ACCESS_OPERATION_LOAD)) {
       continue;
     }
     loom_private_storage_copy_node_t* component =

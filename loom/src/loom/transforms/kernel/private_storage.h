@@ -7,8 +7,8 @@
 // Allocation-wide promotion of private typed cells to ordinary SSA.
 //
 // Shared byte-region facts partition accesses by allocation and exact typed
-// byte interval. Unknown observers and observable accesses keep storage;
-// overlapping representations prevent scalar-cell promotion. Writes to
+// byte interval. Unknown observers, observable accesses, and overlapping
+// representations prevent promotion of the allocation. Writes to
 // entirely unobserved allocations need no exact byte partition.
 // Reaching values and control-flow transports are planned before any mutation.
 
@@ -46,7 +46,7 @@ struct loom_private_storage_allocation_t {
   iree_host_size_t cell_begin;
   // Number of cells reset when this allocation executes.
   iree_host_size_t cell_count;
-  // Whether every observer and live reaching value supports promotion.
+  // Whether all observers, reaching values, and target costs admit promotion.
   bool selected;
   // Whether every use is a modeled projection or an ordinary erasable store.
   bool write_only;
@@ -67,7 +67,7 @@ struct loom_private_storage_cell_t {
   int64_t begin;
   // Root-relative exclusive byte offset.
   int64_t end;
-  // Scalar value type, identical for every access to this interval.
+  // Scalar or whole-vector type, identical for every access to this interval.
   loom_type_t type;
   // Dense index in the plan's cell array.
   iree_host_size_t index;
@@ -97,11 +97,15 @@ struct loom_private_storage_value_t {
 
 // One memory access and its retained allocation/cell/replacement decision.
 typedef struct loom_private_storage_access_t {
-  // Original scalar cell access or ordinary MemoryAccess store.
+  // Original cell access or erasable MemoryAccess store.
   loom_op_t* op;
+  // Ordinary load or store selected during access classification.
+  loom_memory_access_operation_kind_t kind;
+  // Loaded result or stored operand for a typed cell.
+  loom_value_id_t payload;
   // Owning allocation, even when dynamic coordinates prevent partitioning.
   loom_private_storage_allocation_t* allocation;
-  // Exact admitted byte cell, or NULL when no scalar partition is available.
+  // Exact typed cell, or NULL when no partition is available.
   loom_private_storage_cell_t* cell;
   // Reaching definition for a load, stored SSA definition for a store.
   loom_private_storage_value_t* value;
@@ -131,7 +135,14 @@ struct loom_private_storage_transport_t {
   loom_private_storage_transport_t* next;
   // Whether a promoted load needs this slot and its incoming values.
   bool live;
+  // A cycle in reaching definitions can carry a value back without a store.
+  bool conditional_update;
 };
+
+static inline bool loom_private_storage_transport_selected(
+    const loom_private_storage_transport_t* transport) {
+  return transport->live && transport->cell->allocation->selected;
+}
 
 // Retained CFG predecessor, including the edge ordinal needed for critical
 // edge splitting when the terminator cannot carry a block-argument payload.
@@ -181,7 +192,7 @@ typedef struct loom_private_storage_plan_t {
   iree_host_size_t cell_count;
   // Memory accesses with retained allocation and optional cell identity.
   loom_private_storage_access_t* accesses;
-  // Disjoint byte transfers whose scalar state changes at the copy site.
+  // Disjoint byte transfers whose cells change at the copy site.
   loom_private_storage_copy_t* copies;
   // Number of distinct allocation endpoints in the recorded transfers.
   uint32_t copy_allocation_count;

@@ -401,6 +401,22 @@ TEST_F(MovementTest, ClassifiesStaticStridedVectorStore) {
   EXPECT_EQ(lane_axis_stride, 1);
 }
 
+TEST_F(MovementTest, ContiguityDependsOnTheAccessedShape) {
+  const auto view =
+      ViewType2D(LOOM_SCALAR_TYPE_I16, 3, 8, BuildStaticStridedLayout(8, 1));
+  ComputeFacts(&facts_);
+  const auto byte_length = [&](int64_t rows, int64_t columns) {
+    const auto vector = loom_type_shaped_2d(
+        LOOM_TYPE_VECTOR, LOOM_SCALAR_TYPE_I16, loom_dim_pack_static(rows),
+        loom_dim_pack_static(columns), 0);
+    return loom_movement_contiguous_vector_byte_length(&facts_.context, module_,
+                                                       view, vector);
+  };
+  EXPECT_EQ(byte_length(1, 4), 8);
+  EXPECT_EQ(byte_length(2, 4), 0);
+  EXPECT_EQ(byte_length(2, 8), 32);
+}
+
 TEST_F(MovementTest, ClassifiesMaskedLoadPolicyAndMask) {
   loom_value_id_t buffer = DefineBufferArg();
   loom_value_id_t mask = DefineVectorArg(VectorType1D(LOOM_SCALAR_TYPE_I1, 4));

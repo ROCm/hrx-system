@@ -165,6 +165,33 @@ preserved state rather than an optimization failure.
 The [compile-report workflow](../workflows/compile-reports.md) explains how to
 inspect these decisions and compare their final register and runtime costs.
 
+### Fixed rows of a private array
+
+In the [guarded row example](https://github.com/ROCm/hrx-system/blob/main/loom/src/loom/test/corpus/memory/storage/private_reuse.loom#L113),
+each `vector.store` writes one row of a private `view<4x4xi32>`.
+[Unrolling](functions-and-control.md#unrolling-is-a-loop-policy) the short row
+loops gives each access a fixed byte offset. The outer loop keeps its runtime
+trip count. On AMDGPU and AIE2P, it carries four vectors and forwards the
+previous value of any row whose update is skipped.
+
+Loom can forward a whole row when its lanes occupy consecutive bytes in
+logical order, its aliases agree on the vector type and byte interval, and
+every path to a read supplies a value. A partial write, an overlapping scalar
+access, or a volatile read can keep the array in memory. Promotion leaves
+floating-point permissions unchanged.
+
+At a loop or branch, the incoming and outgoing vectors may need registers
+at the same time. Loom budgets both sets, including vectors already carried
+there. On AMDGPU the budget comes from the selected wave size and the VGPR
+limit for full occupancy. On x86, keeping a guarded row in memory lets a
+false condition skip the update and any later guards that it implies.
+Straight-line forwarding needs no additional loop or branch arguments.
+
+The estimate covers the values carried at that boundary. Other live work
+and instruction constraints also affect placement. When increasing the
+number of rows, compare the final register counts, spills, and occupancy
+in the [compile report](../workflows/compile-reports.md).
+
 ## Choose the contraction that states the numeric contract
 
 A reduction combines lanes; a dot product additionally states how products and
