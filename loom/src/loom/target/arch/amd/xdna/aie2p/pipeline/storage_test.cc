@@ -103,9 +103,10 @@ class NativeStorageTest : public ::testing::Test {
     }
     invocation_.allocations = bindings_;
     invocation_.allocation_count = IREE_ARRAYSIZE(bindings_);
-    IREE_ASSERT_OK(loom_value_fact_table_initialize(&source_.facts, &arena_,
+    IREE_ASSERT_OK(loom_value_fact_table_initialize(&source_facts_, &arena_,
                                                     module_->values.count));
-    loom_type_registry_configure_fact_context(&source_.facts.context);
+    loom_type_registry_configure_fact_context(&source_facts_.context);
+    source_.facts = &source_facts_;
     const loom_value_fact_buffer_reference_t buffer = {
         .maximum_byte_extent = loom_value_facts_exact_i64(64),
         .minimum_alignment = 64,
@@ -115,9 +116,9 @@ class NativeStorageTest : public ::testing::Test {
     };
     loom_value_facts_t facts;
     IREE_ASSERT_OK(loom_value_facts_make_buffer_reference(
-        &source_.facts.context, buffer, &facts));
+        &source_facts_.context, buffer, &facts));
     IREE_ASSERT_OK(
-        loom_value_fact_table_define(&source_.facts, arguments_[0], facts));
+        loom_value_fact_table_define(&source_facts_, arguments_[0], facts));
     // Interleave a separate dense allocation with the first buffer's views.
     const loom_value_id_t view_roots[] = {roots[1], roots[0], roots[0],
                                           arguments_[4]};
@@ -141,9 +142,9 @@ class NativeStorageTest : public ::testing::Test {
           .memory_space = memory_space,
       };
       IREE_ASSERT_OK(loom_value_facts_make_view_reference(
-          &source_.facts.context, view, &facts));
+          &source_facts_.context, view, &facts));
       IREE_ASSERT_OK(
-          loom_value_fact_table_define(&source_.facts, arguments_[i], facts));
+          loom_value_fact_table_define(&source_facts_, arguments_[i], facts));
     }
   }
 
@@ -217,7 +218,9 @@ class NativeStorageTest : public ::testing::Test {
   loom_aie2p_native_tile_t consumer_ = {};
   // Selected capture records.
   loom_aie2p_native_worker_t worker_ = {};
-  // Shared owner of source arguments and already inferred facts.
+  // Inferred argument facts borrowed by the source worker.
+  loom_value_fact_table_t source_facts_ = {};
+  // Worker selected for the consuming core.
   loom_pipeline_worker_t source_ = {};
   // Buffer, dense/strided/subword views, external view, and unused buffer.
   loom_type_t types_[6] = {};

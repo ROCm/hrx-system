@@ -58,8 +58,8 @@ invocation 2 @phase strands=1 channels=0
 // ====
 // RUN: emit pipeline-invocations @test
 
-// Entering a child does not hide its missing DMA completion. Reusing output
-// in the next child requires the copy to retire before this one returns.
+// The first child always waits. Its proof cannot cover a second call to the
+// same copy worker with an unknown predicate and a path that skips the wait.
 func.def @copy(%input: view<16xi32>, %output: view<16xi32>, %wait: i1) {
   %copy = kernel.async.copy %input to %output {cache_scope = workgroup, cache_temporal = regular, direction = global_to_workgroup} : view<16xi32> to view<16xi32> -> kernel.async.token
   // ERROR@+1: LOWERING/032 {op_name="kernel.async.group", phase_name="pipeline-worker"}
@@ -84,7 +84,9 @@ pipeline.def public @test() run(%input_argument: buffer, %output_argument: buffe
   %origin = index.constant 0 : offset
   %input_view = buffer.view %input[%origin] : buffer -> view<16xi32>
   %output_view = buffer.view %output[%origin] : buffer -> view<16xi32>
+  %always = scalar.constant 1 : i1
   pipeline.serial {
+    pipeline.compose @phase(%input_view, %output_view, %always) : (view<16xi32>, view<16xi32>, i1)
     pipeline.compose @phase(%input_view, %output_view, %wait) : (view<16xi32>, view<16xi32>, i1)
   }
 }

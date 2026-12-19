@@ -339,7 +339,7 @@ iree_status_t loom_aie2p_native_route_input(
     const uint32_t period = input->repeat ? (uint32_t)input->repeat->maximum
                                           : (uint32_t)plan->period;
     if (!loom_storage_geometry_query(
-            &source->facts.context, context->code.module,
+            &source->facts->context, context->code.module,
             plan->transfer->request.source.type, &geometry) ||
         !loom_aie2p_native_encode_shim_sequence(
             context->family, &geometry, dma,

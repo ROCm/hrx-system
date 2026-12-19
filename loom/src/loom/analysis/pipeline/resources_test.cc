@@ -395,21 +395,20 @@ TEST_F(PipelineConstructionTest, CapturesKeepProtocolAndStorageSeparate) {
     EXPECT_EQ(original->value_id, next->value_id);
     EXPECT_NE(original, next);
   }
-  // Calls share a definition but have occurrence-specific argument bindings.
-  // Selecting every worker before rewriting any of them retains those facts
-  // without tying channel identity to the shared SSA argument or storage root.
+  // Both channels describe the same storage. Swapping them and repeating the
+  // construction preserve inference inputs but select independent protocols.
   loom_pipeline_worker_t* workers[2] = {};
-  loom_storage_access_scope_t storage_access;
-  loom_storage_access_scope_initialize(module_, &arena_, &storage_access);
+  const size_t child_begin = 2 * resources.strand_count;
+  loom_pipeline_worker_scope_t scope;
+  IREE_ASSERT_OK(loom_pipeline_worker_scope_initialize(
+      module_, &arena_, child_begin + 2, &scope));
   const loom_pipeline_resources_t* occurrences[] = {&resources, &repeated};
   for (size_t occurrence = 0; occurrence < 2; ++occurrence) {
-    IREE_ASSERT_OK(iree_arena_allocate_array(
-        &arena_, occurrences[occurrence]->strand_count,
-        sizeof(*workers[occurrence]),
-        reinterpret_cast<void**>(&workers[occurrence])));
+    const size_t first = occurrence * resources.strand_count;
+    workers[occurrence] = &scope.workers[first];
     IREE_ASSERT_OK(loom_pipeline_workers_build(
-        module_, occurrences[occurrence], &facts, nullptr, 0, nullptr, nullptr,
-        &storage_access, {}, &arena_, workers[occurrence], &valid));
+        &scope, first, occurrences[occurrence], &facts, nullptr, 0, nullptr,
+        nullptr, {}, &valid));
     ASSERT_TRUE(valid);
   }
   const auto* worker_arguments =
@@ -417,6 +416,7 @@ TEST_F(PipelineConstructionTest, CapturesKeepProtocolAndStorageSeparate) {
   for (size_t occurrence : {1u, 0u, 1u}) {
     for (size_t i : {1u, 0u}) {
       auto& selected = workers[occurrence][i];
+      EXPECT_EQ(selected.facts, workers[0][0].facts);
       EXPECT_EQ(selected.function.op, worker);
       EXPECT_EQ(selected.axes, selected.source->axes);
       EXPECT_EQ(selected.rank, selected.source->rank);
@@ -458,8 +458,8 @@ TEST_F(PipelineConstructionTest, CapturesKeepProtocolAndStorageSeparate) {
                   &channel->identity);
         loom_value_fact_view_reference_t record;
         ASSERT_TRUE(loom_value_facts_query_view_reference(
-            &selected.facts.context,
-            loom_value_fact_table_lookup(&selected.facts,
+            &selected.facts->context,
+            loom_value_fact_table_lookup(selected.facts,
                                          worker_arguments[argument]),
             &record));
         EXPECT_EQ(record.root_value_id, root);
@@ -508,16 +508,17 @@ TEST_F(PipelineConstructionTest, CapturesKeepProtocolAndStorageSeparate) {
         &child_resources, &valid));
     ASSERT_TRUE(valid);
     ASSERT_EQ(child_resources.strand_count, 1u);
-    loom_pipeline_worker_t child_workers[1];
+    const size_t ordinal = child_begin + occurrence;
     IREE_ASSERT_OK(loom_pipeline_workers_build(
-        module_, &child_resources, &child_facts, arguments.channels,
-        arguments.channel_count, nullptr, nullptr, &storage_access, {}, &arena_,
-        child_workers, &valid));
+        &scope, ordinal, &child_resources, &child_facts, arguments.channels,
+        arguments.channel_count, nullptr, nullptr, {}, &valid));
     ASSERT_TRUE(valid);
-    EXPECT_EQ(child_workers[0].axes[0].origin, 7u);
+    const auto& selected = scope.workers[ordinal];
+    EXPECT_EQ(selected.facts, workers[0][0].facts);
+    EXPECT_EQ(selected.axes[0].origin, 7u);
     for (size_t i = 0; i < 2; ++i) {
-      EXPECT_EQ(child_workers[0].bindings[i].resources, &resources);
-      EXPECT_EQ(child_workers[0].bindings[i].channel,
+      EXPECT_EQ(selected.bindings[i].resources, &resources);
+      EXPECT_EQ(selected.bindings[i].channel,
                 loom_pipeline_resources_lookup_channel(
                     &resources, channels[i ^ occurrence]));
     }

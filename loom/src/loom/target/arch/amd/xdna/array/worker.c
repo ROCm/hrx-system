@@ -103,13 +103,13 @@ iree_status_t loom_xdna_worker_select_storage(
       continue;
     }
     const loom_value_facts_t facts =
-        loom_value_fact_table_lookup(&source->facts, argument);
+        loom_value_fact_table_lookup(source->facts, argument);
     loom_value_id_t root;
     loom_value_fact_memory_space_t memory_space;
     loom_value_facts_t byte_offset = loom_value_facts_exact_i64(0);
     if (loom_type_is_buffer(type)) {
       loom_value_fact_buffer_reference_t reference;
-      if (!loom_value_facts_query_buffer_reference(&source->facts.context,
+      if (!loom_value_facts_query_buffer_reference(&source->facts->context,
                                                    facts, &reference)) {
         return loom_xdna_worker_reject(
             pass, source->source->call,
@@ -120,7 +120,7 @@ iree_status_t loom_xdna_worker_select_storage(
       memory_space = reference.memory_space;
     } else {
       loom_value_fact_view_reference_t reference;
-      if (!loom_value_facts_query_view_reference(&source->facts.context, facts,
+      if (!loom_value_facts_query_view_reference(&source->facts->context, facts,
                                                  &reference)) {
         return loom_xdna_worker_reject(
             pass, source->source->call,

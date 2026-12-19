@@ -44,8 +44,9 @@ typedef struct loom_pipeline_arguments_t {
 // merge protocols. Incoming channels are sorted by value_id and can originate
 // several construction scopes above this call.
 //
-// The caller initializes callee_facts with the callee's execution environment
-// and computes its body after this binding. Source facts and resources stay
+// When solving a body, the caller supplies callee_facts initialized with its
+// execution environment. When reusing a solution, NULL skips seeding while
+// still binding this occurrence's literals, channels, and pools. Sources stay
 // immutable through consumption. All new storage belongs to arena. An absent
 // channel binding is an unsupported authored boundary, reported through the
 // diagnostic emitter with out_valid false. Statuses carry allocation or sink

@@ -55,7 +55,7 @@ static iree_status_t loom_pipeline_continuation_control(
     return iree_ok_status();
   }
   control->structure = loom_value_fact_table_lookup_cfg_region(
-      &worker->facts, loom_func_like_body(worker->function));
+      worker->facts, loom_func_like_body(worker->function));
   const loom_cfg_graph_t* graph = &control->structure->graph;
   IREE_RETURN_IF_ERROR(iree_arena_allocate_array(arena, graph->block_count,
                                                  sizeof(*control->positions),

@@ -148,7 +148,7 @@ static iree_status_t loom_pipeline_realization_record_copies(
                 ? copy->transferred_byte_count
                 : -1;
         row.contiguous_run_bytes = loom_pipeline_realization_strided_run_bytes(
-            module, &worker->facts.context,
+            module, &worker->facts->context,
             read ? copy->source.type : copy->dest.type, row.bytes_per_copy);
         const uint16_t block = copy->op->parent_block->region_index;
         row.worker_visits_known =
@@ -775,7 +775,7 @@ iree_status_t loom_pipeline_realize_invocations(
         const loom_value_id_t argument = entry->arg_ids[j];
         const loom_type_t type = loom_module_value_type(module, argument);
         const loom_value_facts_t value_facts =
-            loom_value_fact_table_lookup(&worker->facts, source_arguments[j]);
+            loom_value_fact_table_lookup(worker->facts, source_arguments[j]);
         if (loom_value_facts_can_materialize_constant(value_facts, type)) {
           loom_value_id_t constant;
           status =

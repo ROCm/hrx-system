@@ -12,6 +12,7 @@
 #include "loom/analysis/pipeline/arguments.h"
 #include "loom/analysis/pipeline/resources.h"
 #include "loom/analysis/storage_access.h"
+#include "loom/ir/intern_table.h"
 #include "loom/util/cfg_execution.h"
 #include "loom/util/cfg_graph.h"
 #include "loom/util/fact_cfg.h"
@@ -399,8 +400,8 @@ typedef struct loom_pipeline_worker_t {
   const loom_pipeline_channel_binding_t* bindings;
   // Number of channel formals in bindings.
   iree_host_size_t binding_count;
-  // Facts seeded from the actual captures, including storage projections.
-  loom_value_fact_table_t facts;
+  // Immutable solution for this body, target, and captured argument facts.
+  const loom_value_fact_table_t* facts;
   // Closed constant producers not representable by scalar facts, indexed by
   // formal argument. NULL when every capture uses facts or runtime bindings.
   // Producers remain immutable through the consuming worker rewrite.
@@ -440,38 +441,49 @@ typedef struct loom_pipeline_worker_t {
   const uint64_t* loop_trip_bounds;
 } loom_pipeline_worker_t;
 
+// Analysis of one pipeline and its child constructions. The sources and fact
+// resolvers are immutable throughout analysis. The arena retains the selected
+// workers and their solutions through the consuming rewrite.
+typedef struct loom_pipeline_worker_scope_t {
+  // Owns the shared source access graphs and borrows the module and arena.
+  loom_storage_access_scope_t storage_access;
+  // One plan per occurrence, indexed by the pipeline's worker ordinal.
+  loom_pipeline_worker_t* workers;
+  // Maps each distinct set of inference inputs to its first worker ordinal.
+  loom_intern_table_t solutions;
+} loom_pipeline_worker_scope_t;
+
+// Reserves all worker occurrences. Each range is built exactly once.
+iree_status_t loom_pipeline_worker_scope_initialize(
+    loom_module_t* module, iree_arena_allocator_t* arena,
+    iree_host_size_t worker_count, loom_pipeline_worker_scope_t* out_scope);
+
 // Binds every outlined strand in one construction occurrence. The construction
 // facts and local resources are already computed. incoming is indexed in
 // ascending value_id order. Incoming channels retain
 // their originating construction instead of being reconstructed from addresses
 // or payload types. callables supplies visible channel-aware helper summaries
 // when such calls survive source inlining; ordinary calls need no summary.
-// storage_access belongs to the enclosing immutable source snapshot and is
-// shared by every concurrent child. This function does not prove external
-// source immutability from the effects of only one child.
-//
-// Each worker receives its own facts and communication plan, even when several
-// strands call the same function. Target selection consumes these results and
-// never rewalks source to recover captures, placement, or protocol membership.
+// Each worker has its own communication plan. Workers with the same inference
+// inputs borrow one fact table, even across child constructions. Target
+// selection consumes these results without rewalking source.
 // functions optionally supplies an independent callable instance per strand;
 // NULL analyzes the original definitions. Instances preserve the source call
 // signature. The realization owner creates them before this analysis, so all
 // facts and selected sites already name the bodies that will be consumed.
-// workers has resources->strand_count entries, supplied by the enclosing
-// inventory owner so worker ordinals span the complete resident invocation.
+// Writes resources->strand_count entries beginning at first_worker in scope.
 // No source mutation occurs. All plans and their domains live in arena, while
 // the module ordinal scratch is available on return. Rejected authored input
 // emits a diagnostic and leaves out_valid false; status carries allocation or
 // diagnostic emission failure. The caller admits all resources before mutation.
 iree_status_t loom_pipeline_workers_build(
-    loom_module_t* module, const loom_pipeline_resources_t* resources,
+    loom_pipeline_worker_scope_t* scope, iree_host_size_t first_worker,
+    const loom_pipeline_resources_t* resources,
     const loom_value_fact_table_t* construction_facts,
     const loom_pipeline_channel_binding_t* incoming,
     iree_host_size_t incoming_count, const loom_func_like_t* functions,
     const loom_channel_plan_callable_t* const* callables,
-    loom_storage_access_scope_t* storage_access,
-    iree_diagnostic_emitter_t diagnostic_emitter, iree_arena_allocator_t* arena,
-    loom_pipeline_worker_t* workers, bool* out_valid);
+    iree_diagnostic_emitter_t diagnostic_emitter, bool* out_valid);
 
 #ifdef __cplusplus
 }  // extern "C"
