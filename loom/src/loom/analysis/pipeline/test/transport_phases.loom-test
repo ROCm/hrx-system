@@ -762,3 +762,73 @@ worker 4: transport=borrowed-movement execution_counts=exact batches=0 streams=1
     kernel.async.copy: executions=12 scope=0
     kernel.async.wait: executions=12 scope=0
     channel.release: executions=12 scope=0
+
+// ====
+// RUN: with-checks emit pipeline-transport @strips phases
+
+// Each writer makes three passes down four rows, advancing one word
+// across every row between passes. Two strips exactly fill a six-word
+// row. Moving the second strip one word farther aliases the next row
+// on the last pass.
+func.def @strip(%output: buffer, %origin: index, %records: channel<tile<1xi32>>) {
+  %c0 = index.constant 0 : index
+  %c1 = index.constant 1 : index
+  %rows = index.constant 4 : index
+  %pitch = index.constant 6 : index
+  %limit = index.constant 12 : index
+  %bytes = index.constant 4 : index
+  cfg.br ^header(%c0: index)
+^header(%i: index):
+  %more = index.cmp ult, %i, %limit : index
+  cfg.cond_br %more, ^copy, ^done
+^copy:
+  %row = index.rem %i, %rows : index
+  %pass = index.div %i, %rows : index
+  %column = index.add %origin, %pass : index
+  %word = index.madd %row, %pitch, %column : index
+  %address = index.mul %word, %bytes : index
+  %offset = index.cast %address : index to offset
+  %dst = buffer.view %output[%offset] : buffer -> view<1xi32>
+  %read, %src = channel.acquire %records : channel<tile<1xi32>> -> (read<tile<1xi32>>, view<1xi32>)
+  %copy = kernel.async.copy %src to %dst {cache_scope = workgroup, cache_temporal = regular, direction = workgroup_to_global} : view<1xi32> to view<1xi32> -> kernel.async.token
+  %group = kernel.async.group %copy : kernel.async.token -> kernel.async.group
+  kernel.async.wait %group {newer_groups = 0} : kernel.async.group
+  channel.release %read : read<tile<1xi32>>
+  %next = index.add %i, %c1 : index
+  cfg.br ^header(%next: index)
+^done:
+  func.return
+}
+
+pipeline.def public @strips() run(%a: buffer, %b: buffer, %storage: buffer) {
+  %x, %y = buffer.assume.noalias %a, %b : buffer, buffer
+  %adjacent = buffer.assume.memory_space<global> %x : buffer
+  %overlap = buffer.assume.memory_space<global> %y : buffer
+  %local = buffer.assume.memory_space<workgroup> %storage : buffer
+  %base = index.constant 0 : offset
+  %capacity = index.constant 2 : index
+  %c0 = index.constant 0 : index
+  %c3 = index.constant 3 : index
+  %c1 = index.constant 1 : index
+  %c5 = index.constant 5 : index
+  %slots = buffer.view %local[%base] : buffer -> view<2x1xi32>
+  %records = channel.bind<fifo> %slots, %capacity : view<2x1xi32>, index -> channel<tile<1xi32>>
+  pipeline.strand workers([0], [1], [1]) {
+    func.call @strip(%adjacent, %c0, %records) : (buffer, index, channel<tile<1xi32>>)
+  }
+  pipeline.strand workers([1], [1], [1]) {
+    func.call @strip(%adjacent, %c3, %records) : (buffer, index, channel<tile<1xi32>>)
+  }
+  pipeline.strand workers([2], [1], [1]) {
+    func.call @strip(%overlap, %c1, %records) : (buffer, index, channel<tile<1xi32>>)
+  }
+  pipeline.strand workers([3], [1], [1]) {
+    func.call @strip(%overlap, %c5, %records) : (buffer, index, channel<tile<1xi32>>)
+  }
+}
+
+// ----
+CHECK: *destination_offset=0 * exclusive=yes
+CHECK: *destination_offset=12 * exclusive=yes
+CHECK: *destination_offset=4 * exclusive=no
+CHECK: *destination_offset=20 * exclusive=no

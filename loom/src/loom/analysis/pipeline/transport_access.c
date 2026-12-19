@@ -416,16 +416,16 @@ static bool loom_pipeline_worker_sources_stable(
 // interval proof when the entire record fits within |strip_limit| bytes.
 static bool loom_pipeline_output_band(const loom_module_t* module,
                                       const loom_pipeline_worker_t* worker,
+                                      uint64_t period, uint64_t stride,
                                       uint64_t strip_limit,
                                       loom_storage_geometry_band_t* out_band) {
   const loom_pipeline_transport_phase_t* phase = worker->transport.output;
   const loom_movement_endpoint_t* dest = &phase->transfer->request.dest;
-  const uint64_t stride = (uint64_t)phase->byte_stride;
   const uint64_t span = (uint64_t)dest->static_byte_length;
-  const bool separate = phase->period == 1 || stride >= span;
+  const bool separate = period == 1 || stride >= span;
   if (separate && span <= strip_limit) {
     *out_band = (loom_storage_geometry_band_t){
-        .period = phase->period == 1 ? 0 : stride, .width = span};
+        .period = period == 1 ? 0 : stride, .width = span};
     return true;
   }
   loom_storage_geometry_t geometry;
@@ -438,7 +438,7 @@ static bool loom_pipeline_output_band(const loom_module_t* module,
   // For separate records, find a strip in a single record. Otherwise all
   // the copies must fit side by side in one row to prove self-disjointness.
   const uint64_t step = separate ? strip_limit : stride;
-  const uint64_t count = separate ? 1 : phase->period;
+  const uint64_t count = separate ? 1 : period;
   loom_storage_geometry_band_t band;
   if ((step * 8) % bits ||
       !loom_storage_geometry_interleave(&geometry, 0, step * 8 / bits, count,
@@ -448,7 +448,7 @@ static bool loom_pipeline_output_band(const loom_module_t* module,
   }
   *out_band = (loom_storage_geometry_band_t){
       .period = band.period * bits / 8, .width = (band.width * bits + 7) / 8};
-  if (separate && phase->period > 1) {
+  if (separate && period > 1) {
     // Both the row pitch and the record stride translate the same strip.
     out_band->period = iree_math_gcd_u64(out_band->period, stride);
   } else if (!separate && out_band->width > strip_limit) {
@@ -471,7 +471,7 @@ static bool loom_pipeline_output_records_disjoint(
   const loom_value_id_t root =
       rows[0].writer->transport.output->transfer->request.dest.root_value_id;
   uint64_t end = 0, origin = 0;
-  uint64_t window_stride = 0;
+  uint64_t outer_stride = 0;
   loom_storage_geometry_band_t cover = {0};
   for (iree_host_size_t i = 0; i < count; ++i) {
     const loom_pipeline_worker_t* worker = rows[i].writer;
@@ -485,16 +485,29 @@ static bool loom_pipeline_output_records_disjoint(
       continue;
     }
     const loom_pipeline_transport_window_t* window = phase->window;
+    const loom_pipeline_indexed_transport_t* indexed =
+        worker->transport.indexed;
+    uint64_t period = phase->period;
+    uint64_t stride = (uint64_t)phase->byte_stride;
     if (window) {
-      // Each record is written once. Prove the first window below. A
-      // common, sufficiently large translation separates all later ones.
       if (window->periods != 1 || window->byte_stride <= 0 ||
-          phase->transfers / phase->period != window->count ||
-          (window_stride && window_stride != (uint64_t)window->byte_stride)) {
+          phase->transfers / period != window->count) {
         return false;
       }
-      window_stride = (uint64_t)window->byte_stride;
-    } else if (!phase->period || phase->period != phase->transfers) {
+      // A fixed window visits the Cartesian product of two translations.
+      // Prove the shorter stride within one strip even when the DMA walks
+      // it last. The larger common stride must separate complete strips.
+      uint64_t outer = (uint64_t)window->byte_stride;
+      if (!indexed && period > 1 && stride > outer) {
+        period = window->count;
+        outer = stride;
+        stride = (uint64_t)window->byte_stride;
+      }
+      if (outer_stride && outer_stride != outer) {
+        return false;
+      }
+      outer_stride = outer;
+    } else if (!period || period != phase->transfers) {
       return false;
     }
     if (count == 1 && !window &&
@@ -520,13 +533,11 @@ static bool loom_pipeline_output_records_disjoint(
     }
     uint64_t limit = 0;
     loom_storage_geometry_band_t band;
-    if (!iree_checked_mul_u64(phase->period - 1, phase->byte_stride, &limit) ||
+    if (!iree_checked_mul_u64(period - 1, stride, &limit) ||
         !iree_checked_add_u64(limit, begin + dest->static_byte_length,
                               &limit)) {
       return false;
     }
-    const loom_pipeline_indexed_transport_t* indexed =
-        worker->transport.indexed;
     if (indexed) {
       // The device selects a single origin. Reserve its whole envelope:
       // another writer cannot use the holes between these records without
@@ -538,7 +549,8 @@ static bool loom_pipeline_output_records_disjoint(
         return false;
       }
       band = (loom_storage_geometry_band_t){.width = limit - begin};
-    } else if (!loom_pipeline_output_band(module, worker, strip_limit, &band)) {
+    } else if (!loom_pipeline_output_band(module, worker, period, stride,
+                                          strip_limit, &band)) {
       return false;
     }
     if (begin >= end) {
@@ -550,9 +562,9 @@ static bool loom_pipeline_output_records_disjoint(
     }
     end = iree_max(end, limit);
   }
-  return !window_stride ||
+  return !outer_stride ||
          end - (uint64_t)rows[0].writer->transport.output->base_byte_offset <=
-             window_stride;
+             outer_stride;
 }
 
 // Split at exactly the boundaries where all earlier claims precede all
