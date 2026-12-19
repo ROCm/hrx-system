@@ -637,6 +637,21 @@ static iree_status_t loom_amdgpu_legalize_vector_table_quantize(
   return iree_ok_status();
 }
 
+// Source-low selects an encoder for each dense FP8 format. Leave the
+// original schema intact when the pair fits the target's carriers, without
+// building a conversion plan here. Wider pairs can use the shared recipe.
+static bool loom_amdgpu_match_vector_fp8_encode(
+    const loom_target_legalizer_entry_t* entry,
+    const loom_target_legalization_context_t* context, const loom_op_t* op) {
+  (void)entry;
+  return op->operand_count == 2 &&
+         loom_scalar_type_set_contains(
+             LOOM_SCALAR_TYPE_SET_8BIT_FLOAT,
+             loom_type_element_type(loom_module_value_type(
+                 context->module, loom_vector_encode_result(op)))) &&
+         loom_target_legalization_op_has_source_vector_carriers(context, op);
+}
+
 static iree_status_t loom_amdgpu_legalize_vector_decode(
     const loom_target_legalizer_entry_t* entry,
     loom_target_legalization_context_t* context, loom_op_t* op,
@@ -999,6 +1014,13 @@ static const loom_target_legalizer_rule_t kAmdgpuLegalizerRules[] = {
     {
         .root_kind = LOOM_OP_VECTOR_DECODE,
         .legalize = loom_amdgpu_legalize_vector_decode,
+    },
+    {
+        .root_kind = LOOM_OP_VECTOR_ENCODE,
+        .first_operand_element_types =
+            LOOM_SCALAR_TYPE_SET_16BIT_FLOAT | LOOM_SCALAR_TYPE_SET_F32,
+        .match = loom_amdgpu_match_vector_fp8_encode,
+        .legalize = loom_amdgpu_retain_native_vector_op,
     },
 };
 

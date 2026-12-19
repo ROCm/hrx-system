@@ -45,6 +45,7 @@ loom_corpus_test(
             "function/rodata.loom",
             "numeric/conversion/float8_casts.loom",
             "numeric/conversion/float8_dequantization.loom",
+            "numeric/conversion/float8_schema_conversion.loom",
             "numeric/conversion/integer_float8.loom",
             "numeric/conversion/integer_narrowing.loom",
             "numeric/conversion/narrow_integer_float.loom",

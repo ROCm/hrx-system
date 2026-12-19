@@ -156,21 +156,21 @@ func.def inline @float8_encode_f32(%value: f32, %source_sign: i32, %mantissa_bit
 // NaN sign is outside the schema contract. Canonicalizing only that bit keeps
 // the complete result storage eligible for an exact bitwise comparison.
 func.def inline @canonicalize_f32_nan_sign(%value: f32) -> (f32) {
-  %is_nan = scalar.cmpf uno, %value, %value : f32
+  %is_nan = scalar.isnanf %value : f32
   %absolute = scalar.absf %value : f32
   %result = scf.select %is_nan, %absolute, %value : f32
   func.return %result : f32
 }
 
 func.def inline @canonicalize_f16_nan_sign(%value: f16) -> (f16) {
-  %is_nan = scalar.cmpf uno, %value, %value : f16
+  %is_nan = scalar.isnanf %value : f16
   %absolute = scalar.absf %value : f16
   %result = scf.select %is_nan, %absolute, %value : f16
   func.return %result : f16
 }
 
 func.def inline @canonicalize_bf16_nan_sign(%value: bf16) -> (bf16) {
-  %is_nan = scalar.cmpf uno, %value, %value : bf16
+  %is_nan = scalar.isnanf %value : bf16
   %absolute = scalar.absf %value : bf16
   %result = scf.select %is_nan, %absolute, %value : bf16
   func.return %result : bf16
@@ -210,9 +210,9 @@ func.def inline @float8_e4m3_vectors(%decode_input: buffer, %f32_input: buffer, 
     %decoded_f32 = vector.decode %payload using %schema : vector<8xf8E4M3>, encoding<schema> -> vector<8xf32>
     %decoded_f16 = vector.decode %payload using %schema : vector<8xf8E4M3>, encoding<schema> -> vector<8xf16>
     %decoded_bf16 = vector.decode %payload using %schema : vector<8xf8E4M3>, encoding<schema> -> vector<8xbf16>
-    %f32_nan = vector.cmpf uno, %decoded_f32, %decoded_f32 : vector<8xf32> -> vector<8xi1>
-    %f16_nan = vector.cmpf uno, %decoded_f16, %decoded_f16 : vector<8xf16> -> vector<8xi1>
-    %bf16_nan = vector.cmpf uno, %decoded_bf16, %decoded_bf16 : vector<8xbf16> -> vector<8xi1>
+    %f32_nan = vector.isnanf %decoded_f32 : vector<8xf32> -> vector<8xi1>
+    %f16_nan = vector.isnanf %decoded_f16 : vector<8xf16> -> vector<8xi1>
+    %bf16_nan = vector.isnanf %decoded_bf16 : vector<8xbf16> -> vector<8xi1>
     %decoded_f32_absolute = vector.absf %decoded_f32 : vector<8xf32>
     %decoded_f16_absolute = vector.absf %decoded_f16 : vector<8xf16>
     %decoded_bf16_absolute = vector.absf %decoded_bf16 : vector<8xbf16>
@@ -270,9 +270,9 @@ func.def inline @float8_e5m2_vectors(%decode_input: buffer, %f32_input: buffer, 
     %decoded_f32 = vector.decode %payload using %schema : vector<8xf8E5M2>, encoding<schema> -> vector<8xf32>
     %decoded_f16 = vector.decode %payload using %schema : vector<8xf8E5M2>, encoding<schema> -> vector<8xf16>
     %decoded_bf16 = vector.decode %payload using %schema : vector<8xf8E5M2>, encoding<schema> -> vector<8xbf16>
-    %f32_nan = vector.cmpf uno, %decoded_f32, %decoded_f32 : vector<8xf32> -> vector<8xi1>
-    %f16_nan = vector.cmpf uno, %decoded_f16, %decoded_f16 : vector<8xf16> -> vector<8xi1>
-    %bf16_nan = vector.cmpf uno, %decoded_bf16, %decoded_bf16 : vector<8xbf16> -> vector<8xi1>
+    %f32_nan = vector.isnanf %decoded_f32 : vector<8xf32> -> vector<8xi1>
+    %f16_nan = vector.isnanf %decoded_f16 : vector<8xf16> -> vector<8xi1>
+    %bf16_nan = vector.isnanf %decoded_bf16 : vector<8xbf16> -> vector<8xi1>
     %decoded_f32_absolute = vector.absf %decoded_f32 : vector<8xf32>
     %decoded_f16_absolute = vector.absf %decoded_f16 : vector<8xf16>
     %decoded_bf16_absolute = vector.absf %decoded_bf16 : vector<8xbf16>
@@ -366,7 +366,8 @@ func.def inline @float8_schema_oracle(%decode_input: buffer, %f32_input: buffer,
   func.return
 }
 
-func.def @float8_schema_conversion(%decode_input: buffer, %f32_input: buffer, %f16_input: buffer, %bf16_input: buffer, %output: buffer) {
+func.def @float8_schema_conversion(%raw_decode_input: buffer, %raw_f32_input: buffer, %raw_f16_input: buffer, %raw_bf16_input: buffer, %raw_output: buffer) {
+  %decode_input, %f32_input, %f16_input, %bf16_input, %output = buffer.assume.noalias %raw_decode_input, %raw_f32_input, %raw_f16_input, %raw_bf16_input, %raw_output : buffer, buffer, buffer, buffer, buffer
   %e4m3_base = index.constant 0 : offset
   %e5m2_base = index.constant 2816 : offset
   %e4m3fn_base = index.constant 5632 : offset

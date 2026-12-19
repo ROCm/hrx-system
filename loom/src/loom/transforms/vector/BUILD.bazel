@@ -362,6 +362,8 @@ loom_cc_library(
         "bitwise_legalization.c",
         "bitwise_legalization.h",
         "coordinate_legalization.c",
+        "float8_legalization.c",
+        "float8_legalization.h",
         "grouped_packet_legalization.c",
         "integer_arithmetic_legalization.c",
         "integer_arithmetic_legalization.h",

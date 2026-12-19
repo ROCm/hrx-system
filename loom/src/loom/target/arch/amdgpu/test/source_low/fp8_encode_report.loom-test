@@ -166,7 +166,7 @@ CHECK: COMPILE-REPORT: source_low[*] * source_op=vector.encode selection=plan pl
 amdgpu.target<gfx950> @target
 
 func.def target(@target) @report_schema_f32_to_fp8_native(%input: vector<4xf32>) -> (vector<4xf8E4M3>) {
-  %schema = encoding.define #encoding.f8e4m3fn<payload_elements=4> : encoding<schema>
+  %schema = encoding.define #encoding.f8e4m3fn<payload_elements=4, rounding=nearest_even> : encoding<schema>
   %encoded = vector.encode %input using %schema : vector<4xf32>, encoding<schema> -> vector<4xf8E4M3>
   func.return %encoded : vector<4xf8E4M3>
 }
