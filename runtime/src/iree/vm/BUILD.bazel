@@ -35,6 +35,7 @@ iree_runtime_cc_library(
     srcs = [
         "buffer.c",
         "environment.c",
+        "error.c",
         "execution.c",
         "invocation.c",
         "invocation_storage.h",
@@ -44,6 +45,7 @@ iree_runtime_cc_library(
         "program.c",
         "program_storage.h",
         "ref.c",
+        "ref_provider.h",
         "reflection.c",
         "sync.c",
         "variant.c",
@@ -52,6 +54,7 @@ iree_runtime_cc_library(
         "buffer.h",
         "buffer_provider.h",
         "environment.h",
+        "error.h",
         "execution.h",
         "function.h",
         "invocation.h",
@@ -117,6 +120,17 @@ iree_runtime_cc_test(
 iree_runtime_cc_test(
     name = "environment_test",
     srcs = ["environment_test.cc"],
+    deps = [
+        ":test_support",
+        ":vm",
+        "//runtime/src/iree/testing:gtest",
+        "//runtime/src/iree/testing:gtest_main",
+    ],
+)
+
+iree_runtime_cc_test(
+    name = "error_test",
+    srcs = ["error_test.cc"],
     deps = [
         ":test_support",
         ":vm",

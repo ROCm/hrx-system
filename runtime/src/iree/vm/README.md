@@ -45,8 +45,13 @@ destroy callbacks live for as long as any module or value can name them.
 
 A ref-type provider is simply the host library or static component that owns
 one immutable namespace table, such as the core `vm` table containing
-`vm.buffer`. It is a lifetime boundary, not an execution object or per-process
-allocation.
+`vm.buffer` and `vm.error`. Its lifetime bounds the use of its type handles.
+
+A [VM error](error.h) owns one or more immutable diagnostics. Null denotes
+success. Native code can move a failing status into an error and share it
+with the program. Joining errors preserves the original diagnostics in order.
+The first supplies the code. A host can inspect their payloads after process
+teardown or consume the owner when an API requires an `iree_status_t`.
 
 An `iree_vm_module_t` is one immutable implementation-defined module. Its
 public declarations contain imports, exports, structural callable types, and

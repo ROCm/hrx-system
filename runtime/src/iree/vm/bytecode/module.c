@@ -230,8 +230,10 @@ static iree_status_t iree_vm_bytecode_module_create_from_plan(
       plan->layout.ref_types.entry_count == 0
           ? NULL
           : (iree_vm_ref_type_t*)((uint8_t*)image + ref_types_offset);
-  image->buffer_type = iree_vm_ref_type_storage_at(
-      iree_vm_buffer_provider_table()->types, IREE_VM_REF_TYPE_BUFFER);
+  const iree_vm_ref_type_table_t* core =
+      iree_vm_environment_lookup_ref_type_table(environment, IREE_SV("vm"));
+  image->buffer_type =
+      iree_vm_ref_type_storage_at(core->types, IREE_VM_REF_TYPE_BUFFER);
   image->rodata_roots =
       plan->layout.rodata.count == 0
           ? NULL
