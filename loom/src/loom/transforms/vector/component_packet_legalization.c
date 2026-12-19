@@ -1542,13 +1542,21 @@ static iree_status_t loom_vector_component_select(
     component->packet_lane_count = packet_lane_count;
     component->packet_count = packet_count;
   }
-  // A sole store can capture results instead of several sets of inputs.
-  // If a barrier separates the first read from that store, the inputs
-  // still need snapshots. Keep their computation at its authored anchor.
+  // A component retains a tuple for each input and one for its result. A
+  // sole store can retire groups of inputs while capturing just the result.
+  // Keep the authored anchor if an intervening barrier requires snapshots.
+  const bool group_reads =
+      iree_any_bit_set(
+          policy->flags,
+          LOOM_TARGET_VECTOR_PACKET_POLICY_FLAG_GROUP_NATIVE_READS) &&
+      retained_load_count > 1 &&
+      component->packet_count * (1u + (uint64_t)retained_load_count) >
+          LOOM_VECTOR_PACKET_STATIC_OP_LIMIT;
   if (plan->context->mode == LOOM_TARGET_LEGALIZATION_MODE_EAGER &&
       last->store_value != LOOM_VALUE_ID_INVALID &&
-      loom_vector_packet_inputs_fill_registers(policy, component->packet_count,
-                                               retained_load_count)) {
+      (group_reads ||
+       loom_vector_packet_inputs_fill_registers(policy, component->packet_count,
+                                                retained_load_count))) {
     const loom_op_t* first_load = loom_value_def_op(loom_module_value(
         plan->context->module,
         plan->context->value_domain->value_ids[first_load_ordinal]));
@@ -1558,6 +1566,9 @@ static iree_status_t loom_vector_component_select(
     IREE_RETURN_IF_ERROR(loom_vector_packet_read_can_cross(
         plan->context, first_load, store, &can_move));
     if (can_move) {
+      if (group_reads) {
+        component->action = LOOM_VECTOR_COMPONENT_DEFER_TO_STORE;
+      }
       component->packet_lane_count = 0;
       component->packet_count = 0;
     }
@@ -1585,7 +1596,13 @@ static void loom_vector_component_reconcile_producer_closure_selections(
         &plan->components[plan->records[root_index].component_index];
     const loom_vector_component_t* component =
         &plan->components[record->component_index];
-    if (component->action != LOOM_VECTOR_COMPONENT_MATERIALIZE ||
+    // A closure entirely inside one component has only one decision,
+    // including when its sole store should choose the read groups.
+    if (component == root_component) {
+      continue;
+    }
+    if (root_component->action != LOOM_VECTOR_COMPONENT_MATERIALIZE ||
+        component->action != LOOM_VECTOR_COMPONENT_MATERIALIZE ||
         root_component->packet_lane_count != component->packet_lane_count ||
         root_component->packet_count != component->packet_count) {
       plan->producer_closures[root_index].selection_rejected = true;

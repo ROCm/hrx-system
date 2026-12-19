@@ -330,6 +330,37 @@ check.scenario @shifted_sums_values {
   check.return
 }
 
+// Each 96-lane input fits on its own. Two input tuples and a result can
+// exceed the packet budget together. Only the first store may group its
+// reads at the destination: it overwrites both inputs of the second sum.
+func.def @overlapping_sums(%data: buffer) {
+  %base = index.constant 0 : offset
+  %view = buffer.view %data[%base] : buffer -> view<193xi32>
+  %b = vector.load %view[1] : view<193xi32> -> vector<96xi32>
+  %c = vector.load %view[2] : view<193xi32> -> vector<96xi32>
+  %a = vector.load %view[0] : view<193xi32> -> vector<96xi32>
+  %d = vector.load %view[3] : view<193xi32> -> vector<96xi32>
+  %outer = vector.addi %a, %d : vector<96xi32>
+  vector.store %outer, %view[1] : vector<96xi32>, view<193xi32>
+  %inner = vector.addi %b, %c : vector<96xi32>
+  vector.store %inner, %view[97] : vector<96xi32>, view<193xi32>
+  func.return
+}
+
+check.scenario @overlapping_sums_values {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %data = check.generate.iota offset(0) step(1) : tensor<193xi32>
+    %outer = check.tensor.view %data offset(4) : tensor<193xi32> -> tensor<96xi32>
+    %inner = check.tensor.view %data offset(388) : tensor<193xi32> -> tensor<96xi32>
+    %sums = check.generate.iota offset(3) step(2) : tensor<96xi32>
+    check.compare<@overlapping_sums>(%data) : (tensor<193xi32>) -> () {
+      check.expect.bitwise actual(%outer) expected(%sums) : tensor<96xi32>
+      check.expect.bitwise actual(%inner) expected(%sums) : tensor<96xi32>
+    }
+  }
+  check.return
+}
+
 // Storing the trailing bytes first overwrites words in the leading window.
 // The incomplete final packet must also preserve the three untouched bytes.
 func.def @compact_windows(%data: buffer) {

@@ -739,7 +739,13 @@ iree_status_t loom_vector_packet_legalize_store(
   const bool bounded_slices =
       loom_vector_packet_static_operation_count_is_bounded(
           /*operations_per_chunk=*/2, &shape);
-  if (scalar_memory_for_compute &&
+  const bool deferred = loom_target_legalization_store_has_deferred_packets(
+      context, store_footprint.value);
+  const bool group_reads =
+      deferred && iree_any_bit_set(
+                      policy->flags,
+                      LOOM_TARGET_VECTOR_PACKET_POLICY_FLAG_GROUP_NATIVE_READS);
+  if (scalar_memory_for_compute && !group_reads &&
       support == LOOM_VECTOR_PACKET_MEMORY_NATIVE && bounded_slices) {
     // A native store can consume slices of the original SSA value. Its
     // transfer width is independent of the graph that computed those lanes.
@@ -894,7 +900,7 @@ iree_status_t loom_vector_packet_legalize_store(
   // The source-level math partition has only a suggested width. Wait for
   // actual target limits before expanding beyond the static budget.
   const bool capture_results =
-      !can_interleave && !bounded_slices && read_count &&
+      !can_interleave && (!bounded_slices || group_reads) && read_count &&
       context->target_facts && !policy->maximum_indexed_bit_count &&
       !loom_vector_packet_private_staging_allowed(policy) &&
       shape.lane_count <= UINT16_MAX &&
@@ -927,8 +933,7 @@ iree_status_t loom_vector_packet_legalize_store(
   }
   if (needs_snapshot && !loom_vector_packet_private_staging_allowed(policy) &&
       support == LOOM_VECTOR_PACKET_MEMORY_NATIVE && bounded_slices &&
-      loom_target_legalization_store_has_deferred_packets(
-          context, store_footprint.value)) {
+      deferred) {
     // The whole graph cannot stream or expand here. Slices let the final
     // component planner split its arithmetic and preserve the original reads.
     return loom_vector_packet_store_captured_value(
@@ -942,8 +947,7 @@ iree_status_t loom_vector_packet_legalize_store(
       shape.chunk_count <= LOOM_VECTOR_PACKET_STATIC_OP_LIMIT &&
       !loom_vector_packet_private_staging_allowed(policy) &&
       (scalar_memory_for_compute || packetization.maximum_result_count == 0 ||
-       loom_target_legalization_store_has_deferred_packets(
-           context, store_footprint.value)) &&
+       deferred) &&
       (!loom_vector_packet_store_needs_window(&store_footprint,
                                               shape.chunk_count, 0) ||
        loom_vector_transfer_can_project(context, op, shape.lane_count))) {
