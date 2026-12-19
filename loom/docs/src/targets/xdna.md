@@ -426,6 +426,31 @@ view offset. It adds no alignment requirement to the external binding.
 The [conversion example](https://github.com/ROCm/hrx-system/blob/main/loom/target/amd/xdna/test/native/floating_conversion.loom)
 compares the result bit for bit with a backwards scalar loop.
 
+## Widening integer products on AIE2P
+
+Extend each `i16` operand to `i32` **before** multiplying to keep all
+32 product bits. Choose `extsi` or `extui` independently for each
+operand. Multiplying in `i16` first discards the high half of the product.
+
+For example, scale 32 signed values by one unsigned halfword.
+
+```loom
+%signed = vector.extsi %values : vector<32xi16> to vector<32xi32>
+%unsigned = scalar.extui %factor : i16 to i32
+%scale = vector.splat %unsigned : vector<32xi32>
+%result = vector.muli %signed, %scale : vector<32xi32>
+```
+
+The core multiplies the original halfwords in one instruction and
+copies out 16 words at a time with saturation disabled. For two
+unsigned operands, `65535 × 65535` yields the word `0xFFFE0001`.
+The same instruction handles two extended vectors. A constant or a
+broadcast on either side can supply one factor if Loom can prove it
+fits a signed or unsigned halfword. An unrestricted `i32` factor
+uses full word arithmetic. The
+[integer arithmetic example](https://github.com/ROCm/hrx-system/blob/main/loom/src/loom/test/corpus/numeric/integer/arithmetic.loom)
+checks both signs on each input, shared operands, and partial packets.
+
 ## F32 products on AIE2P
 
 AIE2P can multiply two BF16 vectors into F32 or add their product to

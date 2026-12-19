@@ -254,7 +254,67 @@ func.def @product_boundaries(%input: buffer) {
   func.return
 }
 
+func.def @halfword_product_boundaries(%input: buffer) {
+  %base = index.constant 0 : offset
+  %inputs = buffer.view %input[%base] : buffer -> view<64xi16>
+  %ends = vector.constanti [-1, -32768, 32767, 0] : vector<4xi16>
+  vector.store %ends, %inputs[0] : vector<4xi16>, view<64xi16>
+  vector.store %ends, %inputs[32] : vector<4xi16>, view<64xi16>
+  func.return
+}
+
+func.def @halfword_products(%input: buffer, %output: buffer) {
+  %src, %dst = buffer.assume.noalias %input, %output : buffer, buffer
+  %base = index.constant 0 : offset
+  %inputs = buffer.view %src[%base] : buffer -> view<64xi16>
+  %results = buffer.view %dst[%base] : buffer -> view<272xi32>
+  %a = vector.load %inputs[0] : view<64xi16> -> vector<32xi16>
+  %b = vector.load %inputs[32] : view<64xi16> -> vector<32xi16>
+  %sx = vector.extsi %a : vector<32xi16> to vector<32xi32>
+  %ux = vector.extui %a : vector<32xi16> to vector<32xi32>
+  %sy = vector.extsi %b : vector<32xi16> to vector<32xi32>
+  %uy = vector.extui %b : vector<32xi16> to vector<32xi32>
+  %ss = vector.muli %sx, %sy : vector<32xi32>
+  %su = vector.muli %sx, %uy : vector<32xi32>
+  %us = vector.muli %ux, %sy : vector<32xi32>
+  %uu = vector.muli %ux, %uy : vector<32xi32>
+  vector.store %ss, %results[0] : vector<32xi32>, view<272xi32>
+  vector.store %su, %results[32] : vector<32xi32>, view<272xi32>
+  vector.store %us, %results[64] : vector<32xi32>, view<272xi32>
+  vector.store %uu, %results[96] : vector<32xi32>, view<272xi32>
+  vector.store %ux, %results[128] : vector<32xi32>, view<272xi32>
+
+  %factor = view.load %inputs[15] : view<64xi16> -> i16
+  %signed = scalar.extsi %factor : i16 to i32
+  %rows = vector.bitcast %a : vector<32xi16> to vector<2x16xi16>
+  %values = vector.extui %rows : vector<2x16xi16> to vector<2x16xi32>
+  %scale = vector.splat %signed : vector<2x16xi32>
+  %tile = vector.muli %scale, %values : vector<2x16xi32>
+  %scaled = vector.bitcast %tile : vector<2x16xi32> to vector<32xi32>
+  vector.store %scaled, %results[160] : vector<32xi32>, view<272xi32>
+  // The first value below INT16_MIN must keep all its bits.
+  %outside = vector.splati -32769 : vector<32xi32>
+  %full = vector.muli %sy, %outside : vector<32xi32>
+  vector.store %full, %results[192] : vector<32xi32>, view<272xi32>
+
+  %tail = vector.load %inputs[0] : view<64xi16> -> vector<39xi16>
+  %wide = vector.extui %tail : vector<39xi16> to vector<39xi32>
+  %maximum = vector.splati 65535 : vector<39xi32>
+  %product = vector.muli %wide, %maximum : vector<39xi32>
+  vector.store %product, %results[224] : vector<39xi32>, view<272xi32>
+  func.return
+}
+
 check.scenario @widening_product_values {
+  check.trial[8](%trial: index, %entropy: check.entropy) {
+    %seed = check.entropy.read %entropy[%trial] : check.entropy -> i64
+    %input = check.generate.random.uniform seed(%seed) range(-32768 to 32767) : tensor<64xi16>
+    check.generate<@halfword_product_boundaries>(%input) : (tensor<64xi16>) -> ()
+    %words = check.generate.fill value(-123) : tensor<272xi32>
+    check.compare<@halfword_products>(%input, %words) : (tensor<64xi16>, tensor<272xi32>) -> () {
+      check.expect.bitwise actual(%words) expected(%words) : tensor<272xi32>
+    }
+  }
   check.trial[8](%trial: index, %entropy: check.entropy) {
     %seed = check.entropy.read %entropy[%trial] : check.entropy -> i64
     %input = check.generate.random.uniform seed(%seed) range(-2147483648 to 2147483647) : tensor<32xi32>

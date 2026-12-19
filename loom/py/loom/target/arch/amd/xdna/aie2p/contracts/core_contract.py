@@ -35,7 +35,11 @@ from loom.target.arch.amd.xdna.aie2p.contracts.bfp import (
     AIE2P_BFP_ENCODE_RULES,
     AIE2P_BFP_FRAGMENT_RULES,
 )
-from loom.target.arch.amd.xdna.aie2p.contracts.carrier import VECTOR_CARRIER_SPECS
+from loom.target.arch.amd.xdna.aie2p.contracts.carrier import (
+    VECTOR_CARRIER_SPECS,
+    SplatCarrier,
+    splat_rule,
+)
 from loom.target.arch.amd.xdna.aie2p.contracts.conversion import (
     AIE2P_CONVERSION_RULES,
     AIE2P_WORD_CASTS,
@@ -68,6 +72,9 @@ from loom.target.arch.amd.xdna.aie2p.contracts.integer_count import (
 from loom.target.arch.amd.xdna.aie2p.contracts.integer_division import (
     AIE2P_INTEGER_DIVISION_RULES,
     AIE2P_WORD_DIVIDER,
+)
+from loom.target.arch.amd.xdna.aie2p.contracts.integer_product import (
+    AIE2P_INTEGER_PRODUCT_RULES,
 )
 from loom.target.arch.amd.xdna.aie2p.contracts.integer_shift import (
     AIE2P_INTEGER_SHIFT_RULES,
@@ -158,6 +165,7 @@ def aie2p_core_cases() -> Sequence[ContractCase]:
         *AIE2P_STRUCTURAL_RULES,
         *AIE2P_PREDICATE_RANGE_RULES,
         *AIE2P_TABLE_RULES,
+        *AIE2P_INTEGER_PRODUCT_RULES,
         *AIE2P_I64_RULES,
         *AIE2P_POINTER_ARITHMETIC.indexed_rules(AIE2P_PACKET_MEMORY_RULES),
         *AIE2P_POINTER_ARITHMETIC.indexed_rules(AIE2P_MEMORY_RULES),
@@ -329,8 +337,7 @@ def aie2p_core_cases() -> Sequence[ContractCase]:
                 descriptor_key,
                 f"amd.xdna.aie2p.splat.i{width}x{native_lanes}",
                 *value_range,
-                carrier=core_rules._VectorConstantCarrier.WIDE,
-                unit_count=2,
+                carrier=SplatCarrier.Y,
             )
             for element_type, width, native_lanes, descriptor_key, value_range in (
                 ("i8", 8, 64, short_i32_constant, i8_range),
@@ -350,8 +357,7 @@ def aie2p_core_cases() -> Sequence[ContractCase]:
                 descriptor_key,
                 minimum,
                 maximum,
-                carrier=core_rules._VectorConstantCarrier.WIDE,
-                unit_count=2,
+                carrier=SplatCarrier.Y,
             )
             for element_type, minimum, maximum in (
                 ("index", core_rules._SHORT_MIN, core_rules._SHORT_MAX),
@@ -369,8 +375,7 @@ def aie2p_core_cases() -> Sequence[ContractCase]:
                 full_i32_constant,
                 minimum,
                 maximum,
-                carrier=core_rules._VectorConstantCarrier.WIDE,
-                unit_count=2,
+                carrier=SplatCarrier.Y,
             )
             for element_type, minimum, maximum in (
                 ("index", core_rules._I32_MIN, core_rules._I32_MAX),
@@ -386,8 +391,7 @@ def aie2p_core_cases() -> Sequence[ContractCase]:
                 ),
                 f"amd.xdna.aie2p.splat.i{width}x{native_lanes}",
                 bits,
-                carrier=core_rules._VectorConstantCarrier.WIDE,
-                unit_count=2,
+                carrier=SplatCarrier.Y,
                 extra_guards=extra_guards,
             )
             for element_type, width, native_lanes, bits, extra_guards in (
@@ -564,7 +568,6 @@ def aie2p_core_cases() -> Sequence[ContractCase]:
                 f"amd.xdna.aie2p.{operation}.{signedness}.i{width}x{512 // width}",
             )
         ),
-        core_rules._vector_multiply_i16_rule(),
         core_rules._vector_bitunpack_i1_alias_rule(),
         *AIE2P_F32_COMPARE_RULES,
         *AIE2P_FLOATING_SIGN_RULES,
@@ -581,8 +584,7 @@ def aie2p_core_cases() -> Sequence[ContractCase]:
                 descriptor_key,
                 "amd.xdna.aie2p.splat.i32x16",
                 *value_range,
-                carrier=core_rules._VectorConstantCarrier.ACCUMULATOR,
-                unit_count=4,
+                carrier=SplatCarrier.D,
             )
             for descriptor_key, value_range in (
                 (short_i32_constant, short_range),
@@ -594,10 +596,9 @@ def aie2p_core_cases() -> Sequence[ContractCase]:
                 Vector("f32", lanes=lanes),
                 "amd.xdna.aie2p.splat.i32x16",
                 f32_bits,
-                carrier=core_rules._VectorConstantCarrier.ACCUMULATOR,
-                unit_count=unit_count,
+                carrier=carrier,
             )
-            for lanes, unit_count in ((32, 2), (64, 4))
+            for lanes, carrier in ((32, SplatCarrier.C), (64, SplatCarrier.D))
         ),
         *(
             core_rules._address_vector_constant_rule(
@@ -609,8 +610,7 @@ def aie2p_core_cases() -> Sequence[ContractCase]:
                 descriptor_key,
                 minimum,
                 maximum,
-                carrier=core_rules._VectorConstantCarrier.ACCUMULATOR,
-                unit_count=4,
+                carrier=SplatCarrier.D,
             )
             for element_type, minimum, maximum in (
                 ("index", core_rules._SHORT_MIN, core_rules._SHORT_MAX),
@@ -628,8 +628,7 @@ def aie2p_core_cases() -> Sequence[ContractCase]:
                 full_i32_constant,
                 minimum,
                 maximum,
-                carrier=core_rules._VectorConstantCarrier.ACCUMULATOR,
-                unit_count=4,
+                carrier=SplatCarrier.D,
             )
             for element_type, minimum, maximum in (
                 ("index", core_rules._I32_MIN, core_rules._I32_MAX),
@@ -680,7 +679,7 @@ def aie2p_core_cases() -> Sequence[ContractCase]:
             )
         ),
         *(
-            core_rules._vector_splat_rule(scalar_type, result_type, descriptor_key)
+            splat_rule(scalar_type, result_type, descriptor_key)
             for scalar_type, result_type, descriptor_key in (
                 (core_rules._I8, core_rules._I8_VECTOR, "amd.xdna.aie2p.splat.i8x64"),
                 (
@@ -730,7 +729,19 @@ def aie2p_core_cases() -> Sequence[ContractCase]:
                 ),
             )
         ),
-        core_rules._vector_wide_f32_splat_rule(),
+        splat_rule(
+            core_rules._I32,
+            Vector("i32", minimum_static_elements=17, maximum_static_elements=32),
+            "amd.xdna.aie2p.splat.i32x16",
+            carrier=SplatCarrier.Y,
+        ),
+        splat_rule(
+            core_rules._F32,
+            core_rules._F32X32_VECTOR,
+            "amd.xdna.aie2p.splat.i32x16",
+            carrier=SplatCarrier.C,
+            report_key="f32x32_native_splat",
+        ),
         core_rules._vector_predicate_splat_rule(),
         core_rules._vector_predicate_constant_rule(),
         *(

@@ -26,9 +26,9 @@ CHECK: COMPILE-REPORT: target_legalization[0] * source_op=vector.broadcast * act
 
 // RUN: with-checks compile-report target=amd.xdna.aie2p:core target-legalize{mode=final}
 
-func.def @packetized_splat(%value: i32) -> (vector<32xi32>) {
-  %result = vector.splat %value : vector<32xi32>
-  func.return %result : vector<32xi32>
+func.def @packetized_splat(%value: i16) -> (vector<64xi16>) {
+  %result = vector.splat %value : vector<64xi16>
+  func.return %result : vector<64xi16>
 }
 
 // ----

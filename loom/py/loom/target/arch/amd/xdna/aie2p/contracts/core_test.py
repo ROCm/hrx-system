@@ -15,9 +15,6 @@ from loom.dialect.scalar import conversion as scalar_conversion
 from loom.dialect.scf import defs as scf
 from loom.dialect.vector import defs as vector
 from loom.dialect.view import defs as view
-from loom.target.arch.amd.xdna.aie2p.contracts.core import (
-    _I16_ELEMENTWISE_MULTIPLY_CONTROL,
-)
 from loom.target.arch.amd.xdna.aie2p.contracts.core_contract import (
     AIE2P_CORE_CONTRACT_FRAGMENT,
 )
@@ -695,10 +692,7 @@ def test_core_contract_closes_scalar_and_vector_families() -> None:
         "amd.xdna.aie2p.state.saturation.immediate",
         "amd.xdna.aie2p.narrow.trunc.signed.i16x32",
     ]
-    assert _I16_ELEMENTWISE_MULTIPLY_CONTROL == 0x35A
-    assert vector_multiply.emit[0].immediates == {
-        "i": _I16_ELEMENTWISE_MULTIPLY_CONTROL
-    }
+    assert vector_multiply.emit[0].immediates == {"i": 0x35A}
     assert vector_multiply.emit[1].immediates == {"i": 0}
     assert vector_multiply.emit[3].immediates == {"i": 0}
     assert vector_multiply.emit[4].immediates == {"i": 1}
@@ -1139,6 +1133,7 @@ def test_core_contract_closes_scalar_and_vector_families() -> None:
         "amd.xdna.aie2p.splat.i32x16",
         "amd.xdna.aie2p.splat.i32x16",
         "amd.xdna.aie2p.splat.i32x16",
+        "amd.xdna.aie2p.splat.i32x16",
         "amd.xdna.aie2p.cmp.lt.unsigned.i8x64",
     ]
     assert [
@@ -1155,6 +1150,7 @@ def test_core_contract_closes_scalar_and_vector_families() -> None:
         ("f32", "f32"),
         ("index", "index"),
         ("offset", "offset"),
+        ("i32", "i32"),
         ("f32", "f32"),
         ("i1", "i1"),
     ]
