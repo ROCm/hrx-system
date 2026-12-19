@@ -233,14 +233,10 @@ TEST(MetaspaceSegmenterTest, ByteAtATime) {
 //===----------------------------------------------------------------------===//
 
 TEST(MetaspaceSegmenterTest, DelimiterSplitAtChunkBoundary) {
-  // Tests that the "rewind strategy" correctly handles chunk boundaries that
-  // split the UTF-8 delimiter (▁ = \xE2\x96\x81). The test utility
-  // TestWithAllChunkSizes will test all chunk sizes from 1 to 64 bytes,
-  // naturally testing cases where the delimiter is split after 1 or 2 bytes.
   auto segmenter = MakeMetaspaceSegmenter();
 
-  // "ab▁cd" - when chunked at position 3 ("ab\xE2"), the segmenter should
-  // rewind and not consume the partial delimiter byte.
+  // The third byte starts a potential marker. Retain the word until the
+  // remaining two marker bytes confirm the boundary.
   std::string input =
       "ab\xE2\x96\x81"
       "cd";  // "ab▁cd"
@@ -477,16 +473,15 @@ TEST(MetaspaceSegmenterTest, StreamingOffsets_ProcessAndFinalize) {
   EXPECT_EQ(position + segments[0].end, 7u);
 }
 
-// Partial delimiter at chunk boundary forces rewind (consumed=0).
+// The word and a partial delimiter at the end of a feed remain unconsumed.
 // When the chunk ends mid-delimiter, the segmenter can't determine if it's
 // the real delimiter or a false positive (another 0xE2-starting character).
-// The rewind leaves all bytes for finalize.
 //
 // HuggingFace ground truth:
 //   Metaspace(replacement="▁",
 //   prepend_scheme="never").pre_tokenize_str("ab▁cd") → [("ab", (0, 2)),
 //   ("▁cd", (2, 7))]  (byte offsets)
-TEST(MetaspaceSegmenterTest, StreamingOffsets_PartialDelimiterRewind) {
+TEST(MetaspaceSegmenterTest, StreamingOffsets_PartialDelimiter) {
   auto segmenter = MakeMetaspaceSegmenter();
   ScopedSegmenterState state(segmenter.get());
 
@@ -495,7 +490,7 @@ TEST(MetaspaceSegmenterTest, StreamingOffsets_PartialDelimiterRewind) {
   iree_host_size_t segment_count = 0;
 
   // Feed only "ab\xE2" (3 bytes) — the chunk ends with the first byte of ▁.
-  // The segmenter rewinds: consumed=0 because it can't confirm the delimiter.
+  // The marker's two continuation bytes arrive with the final view.
   IREE_ASSERT_OK(iree_tokenizer_segmenter_state_process(
       state.get(), iree_make_string_view("ab\xE2", 3),
       iree_tokenizer_make_segment_output(segments, 8), &consumed,
