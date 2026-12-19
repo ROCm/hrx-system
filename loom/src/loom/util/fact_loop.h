@@ -55,7 +55,7 @@ const loom_loop_domain_t* loom_value_fact_table_lookup_counted_loop_domain(
 // Reports result changes to the caller-maintained rewrite worklist.
 iree_status_t loom_value_fact_table_compute_loop_like_summary(
     loom_value_fact_table_t* table, const loom_module_t* module, loom_op_t* op,
-    bool* out_changed);
+    const loom_op_vtable_t* vtable, bool* out_changed);
 
 #ifdef __cplusplus
 }

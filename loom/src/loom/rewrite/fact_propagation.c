@@ -996,15 +996,9 @@ iree_status_t loom_rewriter_add_parent_summary_ops_to_worklist(
     if (loom_op_vtable_has_nested_results(vtable)) {
       // A counted body without carried state has no feedback/result summary.
       // Direct range or execution-scope updates still refresh its whole body.
-      const loom_loop_like_t loop =
-          vtable->loop_like
-              ? (loom_loop_like_t){.op = parent, .vtable = vtable->loop_like}
-              : (loom_loop_like_t){0};
       const bool independent_counted_body =
-          changes_summary && loom_loop_like_isa(loop) &&
-          loom_loop_like_has_counted_range(loop) &&
-          !loom_loop_like_condition_region(loop) &&
-          loom_loop_like_iter_args(loop).count == 0;
+          changes_summary && vtable->loop_like && !parent->result_count &&
+          vtable->loop_like->condition_region_index == LOOM_REGION_INDEX_NONE;
       if (!independent_counted_body) {
         // Resultless local yields have no outward equation. Direct selector
         // edits still queue the owner and refresh its nested execution facts.
@@ -1290,10 +1284,8 @@ static iree_status_t loom_rewriter_update_op_facts(
           : (loom_loop_like_t){0};
   const bool maintains_structured_facts =
       !rewriter->fact_table->context.refine_operands.fn;
-  const bool maintains_loop = maintains_structured_facts &&
-                              loom_loop_like_isa(loop) &&
-                              (loom_loop_like_has_counted_range(loop) ||
-                               loom_loop_like_condition_region(loop));
+  const bool maintains_loop =
+      maintains_structured_facts && loom_loop_like_isa(loop);
   const bool maintains_yields =
       maintains_structured_facts && loom_op_vtable_has_result_yields(vtable);
   if (inputs_changed && (maintains_loop || maintains_yields)) {

@@ -27,14 +27,6 @@ struct loom_value_fact_condition_scratch_t {
   loom_condition_query_t query;
 };
 
-static loom_op_t* loom_value_fact_region_terminator(loom_region_t* region) {
-  if (!region || region->block_count == 0) {
-    return NULL;
-  }
-  loom_block_t* block = loom_region_entry_block(region);
-  return block && block->op_count > 0 ? block->last_op : NULL;
-}
-
 static int64_t loom_value_fact_loop_iv_base_divisor(loom_value_facts_t facts) {
   if (!loom_value_facts_is_exact(facts) || facts.range_lo == INT64_MIN) {
     return facts.known_divisor;
@@ -139,43 +131,34 @@ iree_status_t loom_value_fact_table_seed_loop_iv_arg(
     loom_value_fact_table_t* table, const loom_module_t* module,
     const loom_block_t* block, loom_op_t* parent_op) {
   loom_loop_like_t loop = loom_loop_like_cast(module, parent_op);
-  if (!loom_loop_like_isa(loop) || !loom_loop_like_has_counted_range(loop)) {
-    return iree_ok_status();
-  }
-  if (loop.vtable->iv_block_arg_index == LOOM_BLOCK_ARG_INDEX_NONE ||
-      loop.vtable->iv_block_arg_index >= block->arg_count) {
-    return iree_ok_status();
-  }
-  loom_region_t* body = loom_loop_like_body(loop);
-  if (!body || body->block_count == 0 ||
-      block != loom_region_const_entry_block(body)) {
+  if (!loom_loop_like_has_counted_range(loop) || !block->arg_count ||
+      block->parent_region != loom_loop_like_body(loop)) {
     return iree_ok_status();
   }
 
-  loom_value_facts_t lower_bound =
-      loom_value_fact_table_lookup(table, loom_loop_like_lower_bound(loop));
-  loom_value_facts_t upper_bound =
-      loom_value_fact_table_lookup(table, loom_loop_like_upper_bound(loop));
-  loom_value_facts_t step =
-      loom_value_fact_table_lookup(table, loom_loop_like_step(loop));
+  const loom_loop_domain_t domain = {
+      .lower_bound = loom_loop_like_lower_bound(loop),
+      .upper_bound = loom_loop_like_upper_bound(loop),
+      .step = loom_loop_like_step(loop),
+  };
+  const loom_value_facts_t lower_bound =
+      loom_value_fact_table_lookup(table, domain.lower_bound);
+  const loom_value_facts_t upper_bound =
+      loom_value_fact_table_lookup(table, domain.upper_bound);
+  const loom_value_facts_t step =
+      loom_value_fact_table_lookup(table, domain.step);
   loom_value_facts_t iv_facts =
       loom_value_fact_counted_loop_iv_facts(lower_bound, upper_bound, step);
   loom_value_facts_refine_divisible_range(&iv_facts);
   loom_value_facts_propagate_ternary_distribution(lower_bound, upper_bound,
                                                   step, &iv_facts);
-  loom_value_id_t iv_id =
+  const loom_value_id_t iv_id =
       loom_block_arg_id(block, loop.vtable->iv_block_arg_index);
   IREE_RETURN_IF_ERROR(loom_value_fact_table_set_counted_loop_domain(
-      table, body, iv_id,
-      (loom_loop_domain_t){
-          .lower_bound = loom_loop_like_lower_bound(loop),
-          .upper_bound = loom_loop_like_upper_bound(loop),
-          .step = loom_loop_like_step(loop),
-      }));
+      table, block->parent_region, iv_id, domain));
   IREE_RETURN_IF_ERROR(loom_value_fact_table_define(table, iv_id, iv_facts));
   return loom_value_fact_integer_relations_define_counted_range(
-      table, iv_id, loom_loop_like_lower_bound(loop),
-      loom_loop_like_upper_bound(loop));
+      table, iv_id, domain.lower_bound, domain.upper_bound);
 }
 
 static uint16_t loom_value_fact_loop_carried_arg_offset(loom_loop_like_t loop) {
@@ -255,7 +238,7 @@ typedef enum loom_value_fact_loop_observation_e {
 // Direct state forwarding is solved in dependency order. Closed rotations
 // contain only their initial values; computed producers remain outer feedback.
 typedef struct loom_value_fact_loop_equations_t {
-  // State-slot order, or NULL for a trivial or not-yet-built loop body.
+  // State-slot order, or NULL for a trivial loop body.
   uint16_t* order;
   // Earlier solved source slot, or UINT16_MAX to consume the evaluated yield.
   uint16_t* sources;
@@ -332,8 +315,9 @@ static iree_status_t loom_value_fact_loop_visit_forwarded_argument(
 
 static iree_status_t loom_value_fact_table_initialize_loop_equations(
     loom_value_fact_table_t* table, const loom_module_t* module,
-    loom_loop_like_t loop, iree_arena_allocator_t* scratch_arena,
-    const loom_type_t* types, loom_value_facts_t* current_facts,
+    loom_loop_like_t loop, loom_loop_like_exits_t exits,
+    iree_arena_allocator_t* scratch_arena, const loom_type_t* types,
+    loom_value_facts_t* current_facts,
     loom_value_fact_loop_equations_t* out_forwarding) {
   *out_forwarding = (loom_value_fact_loop_equations_t){
       .domain = {.index = UINT16_MAX},
@@ -342,19 +326,9 @@ static iree_status_t loom_value_fact_table_initialize_loop_equations(
   if (count < 2) {
     return iree_ok_status();
   }
-  loom_region_t* body = loom_loop_like_body(loop);
-  const loom_op_t* yield = loom_value_fact_region_terminator(body);
-  if (!yield || yield->operand_count < count) {
-    return iree_ok_status();
-  }
-  loom_region_t* condition_region = loom_loop_like_condition_region(loop);
-  const loom_op_t* condition =
-      loom_value_fact_region_terminator(condition_region);
-  if (condition_region &&
-      (!condition || condition->operand_count < loop.op->result_count + 1)) {
-    return iree_ok_status();
-  }
-  const loom_block_t* body_block = loom_region_const_entry_block(body);
+  const loom_op_t* yield = exits.yield;
+  const loom_op_t* condition = exits.condition;
+  const loom_block_t* body_block = yield->parent_block;
   const uint16_t body_state_count = loop.op->result_count;
   const uint16_t argument_offset =
       loom_value_fact_loop_carried_arg_offset(loop);
@@ -369,7 +343,7 @@ static iree_status_t loom_value_fact_table_initialize_loop_equations(
     if (source != UINT16_MAX && condition) {
       source = loom_value_fact_loop_forwarded_argument(
           module, loom_op_const_operands(condition)[1 + source],
-          loom_region_const_entry_block(condition_region), 0, count);
+          condition->parent_block, 0, count);
     }
     out_forwarding->sources[i] = source;
   }
@@ -437,14 +411,10 @@ static iree_status_t loom_value_fact_table_define_loop_entry_args(
 static void loom_value_fact_table_collect_terminator_operands(
     loom_value_fact_table_t* table, const loom_op_t* terminator,
     uint16_t operand_offset, loom_value_facts_t* facts, uint16_t count) {
-  const loom_value_id_t* operands =
-      terminator ? loom_op_const_operands(terminator) : NULL;
+  const loom_value_id_t* operands = loom_op_const_operands(terminator);
   for (uint16_t i = 0; i < count; ++i) {
-    uint16_t operand_index = operand_offset + i;
     facts[i] =
-        (terminator && operand_index < terminator->operand_count)
-            ? loom_value_fact_table_lookup(table, operands[operand_index])
-            : loom_value_facts_unknown();
+        loom_value_fact_table_lookup(table, operands[operand_offset + i]);
   }
 }
 
@@ -510,15 +480,10 @@ static iree_status_t loom_value_fact_table_join_loop_backedge(
 // at least one integer state has no retained additive equation.
 static bool loom_value_fact_counted_loop_needs_exact_replay(
     const loom_value_fact_table_t* table, const loom_module_t* module,
-    loom_loop_like_t loop, const loom_type_t* types,
+    loom_loop_like_t loop, const loom_op_t* yield, const loom_type_t* types,
     const loom_value_fact_loop_equations_t* equations) {
   const uint16_t count = loom_value_fact_loop_state_count(loop);
-  loom_region_t* body = loom_loop_like_body(loop);
-  const loom_block_t* body_block = loom_region_const_entry_block(body);
-  const loom_op_t* yield = loom_value_fact_region_terminator(body);
-  if (!body_block || !yield || yield->operand_count < count) {
-    return false;
-  }
+  const loom_block_t* body_block = yield->parent_block;
   const uint16_t argument_offset =
       loom_value_fact_loop_carried_arg_offset(loop);
   const loom_value_slice_t initial_values = loom_loop_like_iter_args(loop);
@@ -550,7 +515,7 @@ static bool loom_value_fact_counted_loop_needs_exact_replay(
 // The caller has already evaluated execution zero into |yielded_facts|.
 static iree_status_t loom_value_fact_table_replay_counted_loop(
     loom_value_fact_table_t* table, const loom_module_t* module,
-    loom_loop_like_t loop, const loom_type_t* types,
+    loom_loop_like_t loop, const loom_op_t* yield, const loom_type_t* types,
     const loom_value_facts_t* init_facts, loom_value_facts_t* current_facts,
     loom_value_facts_t* yielded_facts, loom_value_facts_t* body_facts,
     uint16_t count, uint64_t trip_count) {
@@ -570,8 +535,7 @@ static iree_status_t loom_value_fact_table_replay_counted_loop(
     IREE_RETURN_IF_ERROR(loom_value_fact_table_compute_loop_region(
         table, module, loop, body, argument_offset, current_facts, count));
     loom_value_fact_table_collect_terminator_operands(
-        table, loom_value_fact_region_terminator(body), /*operand_offset=*/0,
-        yielded_facts, count);
+        table, yield, /*operand_offset=*/0, yielded_facts, count);
   }
   memcpy(current_facts, yielded_facts, count * sizeof(*current_facts));
   return loom_value_fact_table_compute_loop_region(
@@ -580,13 +544,11 @@ static iree_status_t loom_value_fact_table_replay_counted_loop(
 
 static iree_status_t loom_value_fact_table_compute_counted_loop_summary(
     loom_value_fact_table_t* table, const loom_module_t* module,
-    loom_loop_like_t loop, iree_arena_allocator_t* scratch_arena,
-    bool* out_changed) {
+    loom_loop_like_t loop, loom_loop_like_exits_t exits,
+    iree_arena_allocator_t* scratch_arena, bool* out_changed) {
   loom_region_t* body = loom_loop_like_body(loop);
-  if (!body || body->block_count == 0) {
-    return iree_ok_status();
-  }
-  uint16_t count = loom_value_fact_loop_state_count(loop);
+  const loom_op_t* yield = exits.yield;
+  const uint16_t count = loom_value_fact_loop_state_count(loop);
   if (count == 0) {
     return loom_value_fact_table_compute_region_tree(table, module, body,
                                                      loop.op);
@@ -599,7 +561,8 @@ static iree_status_t loom_value_fact_table_compute_counted_loop_summary(
       table, module, loop, scratch_arena, &init_facts, &current_facts, &types));
   loom_value_fact_loop_equations_t forwarding;
   IREE_RETURN_IF_ERROR(loom_value_fact_table_initialize_loop_equations(
-      table, module, loop, scratch_arena, types, current_facts, &forwarding));
+      table, module, loop, exits, scratch_arena, types, current_facts,
+      &forwarding));
 
   loom_value_facts_t* yielded_facts = NULL;
   loom_value_facts_t* next_facts = NULL;
@@ -634,7 +597,6 @@ static iree_status_t loom_value_fact_table_compute_counted_loop_summary(
        feedback_round < LOOM_VALUE_FACT_LOOP_MAX_ITERATIONS; ++feedback_round) {
     IREE_RETURN_IF_ERROR(loom_value_fact_table_compute_loop_region(
         table, module, loop, body, carried_arg_offset, current_facts, count));
-    loom_op_t* yield = loom_value_fact_region_terminator(body);
     // One body traversal establishes constant results and selector roots.
     // Operand-dependent equations still change during widening and replay.
     table->replaying = true;
@@ -643,15 +605,15 @@ static iree_status_t loom_value_fact_table_compute_counted_loop_summary(
 
     if (feedback_round == 0 && trip_count_bounded) {
       IREE_RETURN_IF_ERROR(loom_value_fact_loop_build_recurrences(
-          table, module, loop, scratch_arena, &forwarding.recurrences));
+          table, module, loop, exits, scratch_arena, &forwarding.recurrences));
       forwarding.domain.trip_count = trip_count;
       forwarding.domain.trip_count_kind = trip_count_kind;
       if (trip_count_kind == LOOM_LOOP_TRIP_COUNT_EXACT && trip_count > 0 &&
           trip_count <= LOOM_VALUE_FACT_LOOP_MAX_ITERATIONS &&
-          loom_value_fact_counted_loop_needs_exact_replay(table, module, loop,
-                                                          types, &forwarding)) {
+          loom_value_fact_counted_loop_needs_exact_replay(
+              table, module, loop, yield, types, &forwarding)) {
         IREE_RETURN_IF_ERROR(loom_value_fact_table_replay_counted_loop(
-            table, module, loop, types, init_facts, current_facts,
+            table, module, loop, yield, types, init_facts, current_facts,
             yielded_facts, next_facts, count, trip_count));
         converged = true;
         exact_replayed = true;
@@ -679,7 +641,6 @@ static iree_status_t loom_value_fact_table_compute_counted_loop_summary(
     }
     IREE_RETURN_IF_ERROR(loom_value_fact_table_compute_loop_region(
         table, module, loop, body, carried_arg_offset, current_facts, count));
-    loom_op_t* yield = loom_value_fact_region_terminator(body);
     loom_value_fact_table_collect_terminator_operands(
         table, yield, /*operand_offset=*/0, yielded_facts, count);
   }
@@ -696,11 +657,7 @@ static iree_status_t loom_value_fact_table_compute_counted_loop_summary(
   loom_value_facts_propagate_ternary_distribution(lower_bound, upper_bound,
                                                   step, &trip_facts);
   const loom_block_t* body_block = loom_region_const_entry_block(body);
-  const loom_op_t* yield = loom_value_fact_region_terminator(body);
-  // Rewriter builders finalize the new loop before moving its body. Missing
-  // terminators contribute unknown facts until the region edit is published.
-  const loom_value_id_t* yielded_values =
-      yield ? loom_op_const_operands(yield) : NULL;
+  const loom_value_id_t* yielded_values = loom_op_const_operands(yield);
   const loom_value_slice_t initial_values = loom_loop_like_iter_args(loop);
   for (uint16_t i = 0; i < count; ++i) {
     if (zero_trip) {
@@ -721,10 +678,9 @@ static iree_status_t loom_value_fact_table_compute_counted_loop_summary(
     // exit on different iterations. Directly unchanged state is independent
     // of the trip count, as is a result proven exact by the scalar domain.
     const bool unchanged =
-        yielded_values &&
-        (yielded_values[i] ==
-             loom_block_arg_id(body_block, carried_arg_offset + i) ||
-         yielded_values[i] == initial_values.values[i]);
+        yielded_values[i] ==
+            loom_block_arg_id(body_block, carried_arg_offset + i) ||
+        yielded_values[i] == initial_values.values[i];
     if (!zero_trip && !unchanged) {
       loom_value_facts_propagate_binary_distribution(
           result_facts[i], trip_facts, &result_facts[i]);
@@ -764,11 +720,6 @@ static iree_status_t loom_value_fact_condition_projection_update(
     const loom_value_fact_table_t* derivation_fact_table,
     loom_condition_edge_projection_t* projection) {
   const loom_block_t* body_block = loom_region_const_entry_block(body);
-  if (!condition || !body_block ||
-      condition->operand_count != body_block->arg_count + 1) {
-    loom_condition_edge_projection_reset(projection);
-    return iree_ok_status();
-  }
   loom_value_fact_condition_scratch_t* scratch = NULL;
   IREE_RETURN_IF_ERROR(
       loom_value_fact_condition_scratch_get(table, module, &scratch));
@@ -824,14 +775,12 @@ static iree_status_t loom_value_fact_table_retain_condition_body_facts(
     loom_value_fact_table_t* table, const loom_module_t* module,
     loom_region_t* condition_region, loom_region_t* body,
     const loom_op_t* condition) {
-  const loom_block_t* body_block = loom_region_const_entry_block(body);
   loom_condition_edge_projection_t* projection =
       loom_value_fact_table_lookup_mutable_region_condition_projection(table,
                                                                        body);
   const bool had_integer_relations =
       projection && projection->visible_integer_relation_count != 0;
-  if (!condition || !body_block ||
-      condition->operand_count != body_block->arg_count + 1) {
+  if (!condition) {
     if (projection) {
       loom_condition_edge_projection_reset(projection);
     }
@@ -870,16 +819,13 @@ static void loom_value_fact_table_refine_condition_body_args(
     const loom_op_t* condition, const loom_block_t* body_block,
     loom_value_facts_t* facts, uint16_t count) {
   bool condition_value = false;
-  if (!projection || !condition || condition->operand_count == 0 ||
-      !body_block ||
-      (loom_value_facts_as_exact_bool(
-           loom_value_fact_table_lookup(table,
-                                        loom_op_const_operands(condition)[0]),
-           &condition_value) &&
-       !condition_value)) {
+  if (loom_value_facts_as_exact_bool(
+          loom_value_fact_table_lookup(table,
+                                       loom_op_const_operands(condition)[0]),
+          &condition_value) &&
+      !condition_value) {
     return;
   }
-  count = iree_min(count, body_block->arg_count);
   for (uint16_t i = 0; i < count; ++i) {
     (void)loom_condition_edge_projection_apply_to_value_facts(
         projection, table, loom_block_arg_id(body_block, i), &facts[i]);
@@ -888,12 +834,13 @@ static void loom_value_fact_table_refine_condition_body_args(
 
 static iree_status_t loom_value_fact_loop_build_condition_induction(
     loom_value_fact_table_t* table, const loom_module_t* module,
-    loom_loop_like_t loop, iree_arena_allocator_t* scratch_arena,
+    loom_loop_like_t loop, loom_loop_like_exits_t exits,
+    iree_arena_allocator_t* scratch_arena,
     loom_value_fact_induction_t* out_induction) {
   const loom_value_id_t selector = loom_value_fact_table_query_identity(
-      table, loom_loop_like_condition(loop));
+      table, loom_op_const_operands(exits.condition)[0]);
   *out_induction = loom_value_fact_condition_loop_induction(
-      table, module, loop, selector, /*guard_truth=*/true);
+      table, module, loop, exits, selector, /*guard_truth=*/true);
   if (out_induction->value != LOOM_VALUE_ID_INVALID ||
       iree_any_bit_set(out_induction->flags,
                        LOOM_VALUE_FACT_INDUCTION_EXITS_AT_HEADER)) {
@@ -917,7 +864,7 @@ static iree_status_t loom_value_fact_loop_build_condition_induction(
       continue;
     }
     const loom_value_fact_induction_t candidate =
-        loom_value_fact_condition_loop_induction(table, module, loop,
+        loom_value_fact_condition_loop_induction(table, module, loop, exits,
                                                  guard.value_id, guard.value);
     const loom_loop_recurrence_facts_t recurrence =
         loom_value_fact_induction_facts(table, module, &candidate);
@@ -941,9 +888,6 @@ static void loom_value_fact_table_collect_condition_operands(
     uint16_t count) {
   loom_value_fact_table_collect_terminator_operands(
       table, condition, /*operand_offset=*/1, facts, count);
-  if (!condition || condition->operand_count != count + 1) {
-    return;
-  }
   const loom_value_id_t* operands = loom_op_const_operands(condition);
   for (uint16_t i = 0; i < count; ++i) {
     const loom_value_id_t identity =
@@ -962,62 +906,42 @@ static void loom_value_fact_table_collect_condition_operands(
   }
 }
 
-// Returns whether one condition result is independent of the iteration that
-// reaches the false edge. Header and result tuples are different domains: a
-// result can directly expose any stable header slot, and the body can return
-// that slot through any condition-forwarded body argument.
+// An outside capture is invariant. A header argument is invariant when its
+// own backedge restores the initial input or directly forwards that argument
+// through a body slot. Both slot indices come from the SSA definitions.
 static bool loom_value_fact_condition_result_is_unchanged(
-    const loom_module_t* module, loom_loop_like_t loop,
-    const loom_op_t* condition, const loom_op_t* yield, uint16_t result_index) {
-  const loom_value_slice_t initial = loom_loop_like_iter_args(loop);
-  if (!condition || condition->operand_count != loop.op->result_count + 1 ||
-      !yield || yield->operand_count != initial.count ||
-      result_index >= loop.op->result_count) {
-    return false;
+    const loom_module_t* module, loom_value_slice_t initial,
+    loom_loop_like_exits_t exits, uint16_t result_index) {
+  const loom_block_t* header = exits.condition->parent_block;
+  const loom_value_id_t* forwarded =
+      loom_op_const_operands(exits.condition) + 1;
+  const loom_value_t* value =
+      loom_module_value(module, forwarded[result_index]);
+  if (!loom_value_is_block_arg(value)) {
+    return loom_value_def_op(value)->parent_block != header;
   }
-  const loom_block_t* header =
-      loom_region_const_entry_block(loom_loop_like_condition_region(loop));
-  const loom_block_t* body =
-      loom_region_const_entry_block(loom_loop_like_body(loop));
-  const loom_value_id_t forwarded =
-      loom_op_const_operands(condition)[1 + result_index];
-  for (uint16_t header_index = 0; header_index < initial.count;
-       ++header_index) {
-    if (forwarded == initial.values[header_index]) {
-      return true;
-    }
-    if (forwarded != loom_block_arg_id(header, header_index)) {
-      continue;
-    }
-    const loom_value_id_t backedge =
-        loom_op_const_operands(yield)[header_index];
-    if (backedge == initial.values[header_index]) {
-      return true;
-    }
-    const loom_value_t* backedge_value = loom_module_value(module, backedge);
-    if (!backedge_value || !loom_value_is_block_arg(backedge_value) ||
-        loom_value_def_block(backedge_value) != body) {
-      continue;
-    }
-    const uint16_t body_index = loom_value_def_index(backedge_value);
-    if (body_index < loop.op->result_count &&
-        loom_op_const_operands(condition)[1 + body_index] == forwarded) {
-      return true;
-    }
+  if (loom_value_def_block(value) != header) {
+    return true;
   }
-  return false;
+  const uint16_t slot = loom_value_def_index(value);
+  const loom_value_id_t backedge = loom_op_const_operands(exits.yield)[slot];
+  if (backedge == initial.values[slot]) {
+    return true;
+  }
+  const loom_value_t* source = loom_module_value(module, backedge);
+  return loom_value_is_block_arg(source) &&
+         loom_value_def_block(source) == exits.yield->parent_block &&
+         forwarded[loom_value_def_index(source)] == forwarded[result_index];
 }
 
 static iree_status_t loom_value_fact_table_compute_condition_loop_summary(
     loom_value_fact_table_t* table, const loom_module_t* module,
-    loom_loop_like_t loop, iree_arena_allocator_t* scratch_arena,
-    bool* out_changed) {
+    loom_loop_like_t loop, loom_loop_like_exits_t exits,
+    iree_arena_allocator_t* scratch_arena, bool* out_changed) {
   loom_region_t* condition_region = loom_loop_like_condition_region(loop);
   loom_region_t* body = loom_loop_like_body(loop);
-  if (!condition_region || !body || condition_region->block_count == 0 ||
-      body->block_count == 0) {
-    return iree_ok_status();
-  }
+  const loom_op_t* condition = exits.condition;
+  const loom_op_t* yield = exits.yield;
   const uint16_t header_count = loom_value_fact_loop_state_count(loop);
   const uint16_t result_count = loop.op->result_count;
   const loom_block_t* header = loom_region_const_entry_block(condition_region);
@@ -1030,7 +954,8 @@ static iree_status_t loom_value_fact_table_compute_condition_loop_summary(
 
   loom_value_fact_loop_equations_t forwarding;
   IREE_RETURN_IF_ERROR(loom_value_fact_table_initialize_loop_equations(
-      table, module, loop, scratch_arena, types, current_facts, &forwarding));
+      table, module, loop, exits, scratch_arena, types, current_facts,
+      &forwarding));
 
   loom_value_facts_t* forwarded_facts = NULL;
   loom_value_facts_t* yielded_facts = NULL;
@@ -1050,11 +975,9 @@ static iree_status_t loom_value_fact_table_compute_condition_loop_summary(
   loom_condition_edge_projection_t feedback_projection;
   loom_condition_edge_projection_initialize(scratch_arena,
                                             &feedback_projection);
-  const loom_op_t* feedback_condition =
-      loom_value_fact_region_terminator(condition_region);
   const loom_block_t* body_block = loom_region_const_entry_block(body);
   IREE_RETURN_IF_ERROR(loom_value_fact_condition_projection_update(
-      table, module, condition_region, body, feedback_condition,
+      table, module, condition_region, body, condition,
       /*derivation_fact_table=*/NULL, &feedback_projection));
   loom_value_fact_condition_projection_retain_feedback_relations(
       &feedback_projection);
@@ -1068,7 +991,6 @@ static iree_status_t loom_value_fact_table_compute_condition_loop_summary(
     IREE_RETURN_IF_ERROR(loom_value_fact_table_compute_loop_region(
         table, module, loop, condition_region, /*arg_offset=*/0, current_facts,
         header_count));
-    loom_op_t* condition = loom_value_fact_region_terminator(condition_region);
     loom_value_fact_table_collect_condition_operands(
         table, module, header, condition, induction.value,
         recurrence.body_values, &forwarding,
@@ -1081,7 +1003,6 @@ static iree_status_t loom_value_fact_table_compute_condition_loop_summary(
     IREE_RETURN_IF_ERROR(loom_value_fact_table_compute_loop_region(
         table, module, loop, body, /*arg_offset=*/0, forwarded_facts,
         result_count));
-    loom_op_t* yield = loom_value_fact_region_terminator(body);
     // Both regions have established constant results and selector roots.
     // Operand-dependent facts may still need another condition/body evaluation.
     table->replaying = true;
@@ -1090,7 +1011,7 @@ static iree_status_t loom_value_fact_table_compute_condition_loop_summary(
 
     if (feedback_round == 0) {
       IREE_RETURN_IF_ERROR(loom_value_fact_loop_build_condition_induction(
-          table, module, loop, scratch_arena, &induction));
+          table, module, loop, exits, scratch_arena, &induction));
       recurrence = loom_value_fact_induction_facts(table, module, &induction);
       IREE_RETURN_IF_ERROR(loom_value_fact_table_set_condition_induction(
           table, condition_region, induction));
@@ -1101,7 +1022,8 @@ static iree_status_t loom_value_fact_table_compute_condition_loop_summary(
       }
       if (recurrence.trip_count_kind != LOOM_LOOP_TRIP_COUNT_UNKNOWN) {
         IREE_RETURN_IF_ERROR(loom_value_fact_loop_build_recurrences(
-            table, module, loop, scratch_arena, &forwarding.recurrences));
+            table, module, loop, exits, scratch_arena,
+            &forwarding.recurrences));
         forwarding.domain.trip_count = recurrence.trip_count;
         forwarding.domain.trip_count_kind = recurrence.trip_count_kind;
       }
@@ -1140,7 +1062,6 @@ static iree_status_t loom_value_fact_table_compute_condition_loop_summary(
     IREE_RETURN_IF_ERROR(loom_value_fact_table_compute_loop_region(
         table, module, loop, condition_region, /*arg_offset=*/0, current_facts,
         header_count));
-    loom_op_t* condition = loom_value_fact_region_terminator(condition_region);
     loom_value_fact_table_collect_condition_operands(
         table, module, header, condition, induction.value,
         recurrence.body_values, &forwarding,
@@ -1153,25 +1074,20 @@ static iree_status_t loom_value_fact_table_compute_condition_loop_summary(
     IREE_RETURN_IF_ERROR(loom_value_fact_table_compute_loop_region(
         table, module, loop, body, /*arg_offset=*/0, forwarded_facts,
         result_count));
-    loom_op_t* yield = loom_value_fact_region_terminator(body);
-    loom_value_fact_table_collect_terminator_operands(
-        table, yield, /*operand_offset=*/0, yielded_facts, header_count);
   }
 
-  const loom_op_t* condition =
-      loom_value_fact_region_terminator(condition_region);
   IREE_RETURN_IF_ERROR(loom_value_fact_table_retain_condition_body_facts(
       table, module, condition_region, body, condition));
   loom_value_fact_table_collect_condition_operands(
       table, module, header, condition, induction.value, recurrence.exit_value,
       &forwarding, LOOM_VALUE_FACT_LOOP_OBSERVATION_EXIT, forwarded_facts,
       result_count);
-  const loom_value_facts_t condition_facts =
-      loom_value_fact_table_lookup(table, loom_loop_like_condition(loop));
-  const loom_op_t* yield = loom_value_fact_region_terminator(body);
+  const loom_value_facts_t condition_facts = loom_value_fact_table_lookup(
+      table, loom_op_const_operands(exits.condition)[0]);
+  const loom_value_slice_t initial = loom_loop_like_iter_args(loop);
   for (uint16_t i = 0; i < result_count; ++i) {
     const bool unchanged = loom_value_fact_condition_result_is_unchanged(
-        module, loop, condition, yield, i);
+        module, initial, exits, i);
     if (!unchanged) {
       loom_value_facts_propagate_binary_distribution(
           forwarded_facts[i], condition_facts, &forwarded_facts[i]);
@@ -1187,68 +1103,101 @@ static iree_status_t loom_value_fact_table_compute_condition_loop_summary(
       table, module, loop.op, forwarded_facts, result_count, out_changed);
 }
 
+// Without a backedge the header sees just its initial state. A counted loop
+// can complete only by skipping its body. A condition loop must first
+// evaluate its header, which can compute a different tuple for the false
+// edge. A nonlocal header exit supplies neither a body nor a result tuple.
+static iree_status_t loom_value_fact_table_compute_loop_without_feedback(
+    loom_value_fact_table_t* table, const loom_module_t* module,
+    loom_loop_like_t loop, loom_loop_like_exits_t exits,
+    iree_arena_allocator_t* scratch_arena, bool* out_changed) {
+  loom_region_t* body = loom_loop_like_body(loop);
+  loom_region_t* header = loom_loop_like_condition_region(loop);
+  const loom_value_slice_t initial = loom_loop_like_iter_args(loop);
+  const uint16_t count = loop.op->result_count;
+  loom_value_facts_t* values = NULL;
+  IREE_RETURN_IF_ERROR(loom_value_fact_table_allocate_fact_array(
+      scratch_arena, iree_max(initial.count, count), &values));
+  for (uint16_t i = 0; i < initial.count; ++i) {
+    values[i] = loom_value_fact_table_lookup(table, initial.values[i]);
+  }
+
+  bool completes = loom_single_block_region_is_terminated(body);
+  if (header) {
+    // Removing either terminator invalidates any previously inferred cycle.
+    if (loom_value_fact_table_lookup_condition_induction(table, header)) {
+      IREE_RETURN_IF_ERROR(loom_value_fact_table_set_condition_induction(
+          table, header,
+          (loom_value_fact_induction_t){.value = LOOM_VALUE_ID_INVALID}));
+    }
+    IREE_RETURN_IF_ERROR(loom_value_fact_table_compute_loop_region(
+        table, module, loop, header, 0, values, initial.count));
+    IREE_RETURN_IF_ERROR(loom_value_fact_table_retain_condition_body_facts(
+        table, module, header, body, completes ? exits.condition : NULL));
+    if (exits.condition) {
+      loom_value_fact_table_collect_terminator_operands(
+          table, exits.condition, /*operand_offset=*/1, values, count);
+      completes &= !loom_value_facts_is_true(loom_value_fact_table_lookup(
+          table, loom_op_const_operands(exits.condition)[0]));
+    } else {
+      completes = false;
+      for (uint16_t i = 0; i < count; ++i) {
+        values[i] = loom_value_facts_unknown();
+      }
+    }
+  } else {
+    completes &= !loom_loop_domain_proven_nonempty(
+        loom_value_fact_table_lookup(table, loom_loop_like_lower_bound(loop)),
+        loom_value_fact_table_lookup(table, loom_loop_like_upper_bound(loop)),
+        loom_value_fact_table_lookup(table, loom_loop_like_step(loop)));
+  }
+  IREE_RETURN_IF_ERROR(loom_value_fact_table_compute_loop_region(
+      table, module, loop, body, loom_value_fact_loop_carried_arg_offset(loop),
+      values, count));
+  return loom_value_fact_table_define_results(
+      table, module, loop.op, values, completes ? count : 0, out_changed);
+}
+
 iree_status_t loom_value_fact_table_compute_loop_like_summary(
     loom_value_fact_table_t* table, const loom_module_t* module, loom_op_t* op,
-    bool* out_changed) {
-  loom_loop_like_t loop = loom_loop_like_cast(module, op);
-  if (!loom_loop_like_isa(loop)) {
-    return iree_ok_status();
-  }
-  // A nonlocal exit carries no loop tuple. Analyze the child operations
-  // without constructing recurrence equations for a missing backedge.
-  for (uint8_t i = 0; i < op->region_count; ++i) {
-    const loom_op_t* exit =
-        loom_value_fact_region_terminator(loom_op_regions(op)[i]);
-    if (exit && loom_traits_have_observable_effects(exit->traits) &&
-        !loom_region_descriptor_matches_terminator(
-            loom_op_vtable_region_descriptor(loom_op_vtable(module, op), i),
-            exit->kind)) {
-      for (uint8_t j = 0; j < op->region_count; ++j) {
-        IREE_RETURN_IF_ERROR(loom_value_fact_table_compute_region_tree(
-            table, module, loom_op_regions(op)[j], op));
+    const loom_op_vtable_t* vtable, bool* out_changed) {
+  const loom_loop_like_t loop = {.op = op, .vtable = vtable->loop_like};
+  IREE_RETURN_IF_ERROR(loom_value_fact_table_enable_replay_generations(table));
+  // Each solve owns its working tuples and equations, so a reentrant child
+  // releases only its own scratch. Published facts copy extension IDs into
+  // table-owned entries; extension payloads and condition projections retain
+  // the fact scope's lifetime.
+  iree_arena_allocator_t scratch_arena;
+  iree_arena_initialize(table->transient_arena->block_pool, &scratch_arena);
+  // An enclosing solve can already be replaying this entire subtree. Restore
+  // that state on failure as well as success so later edits refresh roots.
+  const bool was_replaying = table->replaying;
+  loom_value_fact_loop_replay_t replay;
+  bool reused = false;
+  iree_status_t status = loom_value_fact_loop_replay_begin(
+      table, module, op, &scratch_arena, &replay, &reused);
+  if (iree_status_is_ok(status)) {
+    if (!reused) {
+      const loom_loop_like_exits_t exits = loom_loop_like_exits(vtable, op);
+      const bool has_header = !loom_loop_like_has_counted_range(loop);
+      if (!exits.yield || (has_header && !exits.condition)) {
+        status = loom_value_fact_table_compute_loop_without_feedback(
+            table, module, loop, exits, &scratch_arena, out_changed);
+      } else if (has_header) {
+        status = loom_value_fact_table_compute_condition_loop_summary(
+            table, module, loop, exits, &scratch_arena, out_changed);
+      } else {
+        status = loom_value_fact_table_compute_counted_loop_summary(
+            table, module, loop, exits, &scratch_arena, out_changed);
       }
-      return iree_ok_status();
+    } else if (out_changed) {
+      *out_changed = false;
     }
+    iree_status_t end_status = loom_value_fact_loop_replay_end(
+        table, &replay, iree_status_is_ok(status));
+    status = iree_status_join(status, end_status);
   }
-  if (loom_loop_like_condition_region(loop) ||
-      loom_loop_like_has_counted_range(loop)) {
-    IREE_RETURN_IF_ERROR(
-        loom_value_fact_table_enable_replay_generations(table));
-    // Each solve owns its working tuples and equations, so a reentrant child
-    // releases only its own scratch. Published facts copy extension IDs into
-    // table-owned entries; extension payloads and condition projections retain
-    // the fact scope's lifetime.
-    iree_arena_allocator_t scratch_arena;
-    iree_arena_initialize(table->transient_arena->block_pool, &scratch_arena);
-    // An enclosing solve can already be replaying this entire subtree. Restore
-    // that state on failure as well as success so later edits refresh roots.
-    const bool was_replaying = table->replaying;
-    loom_value_fact_loop_replay_t replay;
-    bool reused = false;
-    iree_status_t status = loom_value_fact_loop_replay_begin(
-        table, module, op, &scratch_arena, &replay, &reused);
-    if (iree_status_is_ok(status)) {
-      if (!reused) {
-        status = loom_loop_like_condition_region(loop)
-                     ? loom_value_fact_table_compute_condition_loop_summary(
-                           table, module, loop, &scratch_arena, out_changed)
-                     : loom_value_fact_table_compute_counted_loop_summary(
-                           table, module, loop, &scratch_arena, out_changed);
-      } else if (out_changed) {
-        *out_changed = false;
-      }
-      iree_status_t end_status = loom_value_fact_loop_replay_end(
-          table, &replay, iree_status_is_ok(status));
-      status = iree_status_join(status, end_status);
-    }
-    table->replaying = was_replaying;
-    iree_arena_deinitialize(&scratch_arena);
-    return status;
-  }
-  loom_region_t** regions = loom_op_regions(op);
-  for (uint8_t i = 0; i < op->region_count; ++i) {
-    IREE_RETURN_IF_ERROR(loom_value_fact_table_compute_region_tree(
-        table, module, regions[i], op));
-  }
-  return iree_ok_status();
+  table->replaying = was_replaying;
+  iree_arena_deinitialize(&scratch_arena);
+  return status;
 }

@@ -456,23 +456,16 @@ static bool loom_value_fact_condition_forwards_counter(
 
 loom_value_fact_induction_t loom_value_fact_condition_loop_induction(
     const loom_value_fact_table_t* table, const loom_module_t* module,
-    loom_loop_like_t loop, loom_value_id_t guard, bool guard_truth) {
+    loom_loop_like_t loop, loom_loop_like_exits_t exits, loom_value_id_t guard,
+    bool guard_truth) {
   const loom_value_fact_induction_t unknown = {
       .value = LOOM_VALUE_ID_INVALID,
   };
-  const loom_block_t* before =
-      loom_region_const_entry_block(loom_loop_like_condition_region(loop));
-  const loom_block_t* body =
-      loom_region_const_entry_block(loom_loop_like_body(loop));
-  const loom_op_t* condition = before->last_op;
-  const loom_op_t* yield = body->last_op;
+  const loom_op_t* condition = exits.condition;
+  const loom_op_t* yield = exits.yield;
+  const loom_block_t* before = condition->parent_block;
+  const loom_block_t* body = yield->parent_block;
   const loom_value_slice_t initial = loom_loop_like_iter_args(loop);
-  const uint16_t result_count = loop.op->result_count;
-  // Rewriter builders publish the shell before its terminators are complete.
-  if (!condition || condition->operand_count != result_count + 1 || !yield ||
-      yield->operand_count != initial.count) {
-    return unknown;
-  }
   const loom_value_id_t selector = loom_value_fact_table_query_identity(
       table, loom_op_const_operands(condition)[0]);
   const loom_op_t* compare =
@@ -627,23 +620,14 @@ static bool loom_value_fact_loop_scope_is_invariant(void* user_data,
 
 iree_status_t loom_value_fact_loop_build_recurrences(
     const loom_value_fact_table_t* table, const loom_module_t* module,
-    loom_loop_like_t loop, iree_arena_allocator_t* arena,
-    loom_value_fact_recurrence_set_t* out_set) {
+    loom_loop_like_t loop, loom_loop_like_exits_t exits,
+    iree_arena_allocator_t* arena, loom_value_fact_recurrence_set_t* out_set) {
   *out_set = (loom_value_fact_recurrence_set_t){0};
-  const loom_block_t* body =
-      loom_region_const_entry_block(loom_loop_like_body(loop));
-  const loom_region_t* condition_region = loom_loop_like_condition_region(loop);
-  const loom_block_t* header =
-      condition_region ? loom_region_const_entry_block(condition_region) : body;
+  loom_op_t* yield = exits.yield;
+  loom_op_t* condition = exits.condition;
+  const loom_block_t* body = yield->parent_block;
+  const loom_block_t* header = condition ? condition->parent_block : body;
   const loom_value_slice_t initial = loom_loop_like_iter_args(loop);
-  loom_op_t* yield = body->last_op;
-  loom_op_t* condition = condition_region ? header->last_op : NULL;
-  // A rewriter can publish a loop shell before completing its terminators.
-  if (!yield || yield->operand_count != initial.count ||
-      (condition_region &&
-       (!condition || condition->operand_count != body->arg_count + 1))) {
-    return iree_ok_status();
-  }
   loom_value_fact_loop_scope_t owner = {.module = module, .loop = loop};
   const loom_value_fact_recurrence_scope_t scope = {
       .user_data = &owner,

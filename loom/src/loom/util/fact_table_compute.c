@@ -1528,7 +1528,7 @@ static iree_status_t loom_value_fact_table_compute_scoped_op(
     iree_status_t status =
         vtable->loop_like
             ? loom_value_fact_table_compute_loop_like_summary(
-                  table, module, (loom_op_t*)op, out_changed)
+                  table, module, (loom_op_t*)op, vtable, out_changed)
             : loom_value_fact_table_compute_region_results(
                   table, module, (loom_op_t*)op, vtable, out_changed);
     if (iree_status_is_ok(status) && table->summary_computed.fn) {

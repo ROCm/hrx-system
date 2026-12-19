@@ -46,10 +46,8 @@ typedef struct loom_boundary_projection_loop_header_state_t {
 struct loom_boundary_projection_loop_t {
   // Original operation and its LoopLike interface metadata.
   loom_loop_like_t loop;
-  // Condition payload, or NULL for a nonlocal exit or a counted loop.
-  loom_op_t* condition_terminator;
-  // Body yield, or NULL for a nonlocal exit.
-  loom_op_t* body_terminator;
+  // Original local exits whose operands must match the projected schema.
+  loom_loop_like_exits_t exits;
   // Original body/result columns in source order.
   loom_boundary_projection_loop_result_state_t* result_states;
   // Prefix offsets from source result columns to final physical ordinals.

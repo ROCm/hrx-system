@@ -9,6 +9,7 @@
 #include <string.h>
 
 #include "loom/ir/ancestry.h"
+#include "loom/ir/context.h"
 #include "loom/ops/cfg/ops.h"
 #include "loom/ops/op_defs.h"
 #include "loom/util/cfg_dominance.h"
@@ -344,24 +345,50 @@ bool loom_control_uniformity_prove_execution(
     if (!ancestor_op) {
       continue;
     }
-    const loom_region_branch_t branch =
-        loom_region_branch_cast(info->module, (loom_op_t*)ancestor_op);
-    if (loom_region_branch_isa(branch) &&
-        !loom_control_uniformity_prove_value(
-            info, ancestor_op, loom_region_branch_selector(branch),
-            LOOM_CONTROL_UNIFORMITY_SOURCE_REGION_SELECTOR, required_scope,
-            out_failure)) {
-      return false;
-    }
-
-    const loom_loop_like_t loop =
-        loom_loop_like_cast(info->module, (loom_op_t*)ancestor_op);
-    if (!loom_loop_like_isa(loop)) {
+    const loom_op_vtable_t* vtable = loom_op_vtable(info->module, ancestor_op);
+    if (!vtable->loop_like) {
+      const uint8_t slot =
+          current_op->parent_block->parent_region->parent_index;
+      loom_value_id_t selector;
+      if (vtable->region_branch) {
+        const loom_region_branch_t branch = {.op = (loom_op_t*)ancestor_op,
+                                             .vtable = vtable->region_branch};
+        selector = loom_region_branch_selector(branch);
+      } else if (vtable->region_descriptors &&
+                 vtable->region_descriptors[0].execution ==
+                     LOOM_REGION_EXECUTION_EXIT) {
+        // A conditional exit names its predicate through the same operand
+        // role as other controlling branches.
+        loom_op_first_operand_with_role(info->module, ancestor_op,
+                                        LOOM_OPERAND_ROLE_CONTROL_CONDITION,
+                                        &selector);
+      } else if (slot && loom_op_vtable_has_ordered_regions(vtable) &&
+                 iree_any_bit_set(
+                     loom_op_vtable_region_descriptor(vtable, slot)->flags,
+                     LOOM_REGION_YIELDS_RESULTS)) {
+        // Entry into a handler depends on which invocations raised, even
+        // when all clauses yield the same uniform value.
+        selector = LOOM_VALUE_ID_INVALID;
+      } else {
+        continue;
+      }
+      if (!loom_control_uniformity_prove_value(
+              info, ancestor_op, selector,
+              LOOM_CONTROL_UNIFORMITY_SOURCE_REGION_SELECTOR, required_scope,
+              out_failure)) {
+        return false;
+      }
       continue;
     }
+    const loom_loop_like_t loop = {.op = (loom_op_t*)ancestor_op,
+                                   .vtable = vtable->loop_like};
     if (!loom_loop_like_has_counted_range(loop)) {
+      const loom_op_t* condition =
+          loom_loop_like_exits(vtable, ancestor_op).condition;
       if (!loom_control_uniformity_prove_value(
-              info, ancestor_op, loom_loop_like_condition(loop),
+              info, ancestor_op,
+              condition ? loom_op_const_operands(condition)[0]
+                        : LOOM_VALUE_ID_INVALID,
               LOOM_CONTROL_UNIFORMITY_SOURCE_LOOP_CONDITION, required_scope,
               out_failure)) {
         return false;

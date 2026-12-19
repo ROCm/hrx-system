@@ -14,6 +14,7 @@
 #include "loom/ir/context.h"
 #include "loom/ir/module.h"
 #include "loom/ops/cfg/ops.h"
+#include "loom/ops/error/ops.h"
 #include "loom/ops/op_defs.h"
 #include "loom/ops/scf/ops.h"
 #include "loom/ops/test/ops.h"
@@ -41,6 +42,9 @@ class FactSummaryTest : public ::testing::Test {
     vtables = loom_cfg_dialect_vtables(&vtable_count);
     IREE_ASSERT_OK(loom_context_register_dialect(
         &context_, LOOM_DIALECT_CFG, vtables, (uint16_t)vtable_count));
+    vtables = loom_error_dialect_vtables(&vtable_count);
+    IREE_ASSERT_OK(loom_context_register_dialect(
+        &context_, LOOM_DIALECT_ERROR, vtables, (uint16_t)vtable_count));
     IREE_ASSERT_OK(loom_context_finalize(&context_));
     IREE_ASSERT_OK(loom_module_allocate(&context_, IREE_SV("test"),
                                         &block_pool_, nullptr,
@@ -896,6 +900,70 @@ TEST_P(NestedFeedbackTest, RestoresExactState) {
       check_input_edit(limit_op, 5);
       check_input_edit(limit_op, 4);
     }
+
+    // Withdraw and restore each edge in place. A missing backedge leaves
+    // only the first header observation. A missing condition withdraws the
+    // body arguments and every proof depending on them.
+    loom_builder_set_before(&rewriter.builder, loop);
+    loom_op_t* cause = nullptr;
+    IREE_ASSERT_OK(loom_error_constant_build(
+        &rewriter.builder, 0, IREE_STATUS_ABORTED, LOOM_STRING_ID_INVALID,
+        LOOM_LOCATION_UNKNOWN, &cause));
+    const auto result = loom_op_results(loop)[0];
+    auto replace_with_throw = [&](loom_op_t* terminator) {
+      auto* region = terminator->parent_block->parent_region;
+      IREE_ASSERT_OK(loom_rewriter_erase(&rewriter, terminator));
+      IREE_ASSERT_OK(loom_rewriter_propagate_value_facts(&rewriter));
+      EXPECT_FALSE(loom_value_facts_is_exact(
+          loom_value_fact_table_lookup(facts, result)));
+      CheckFreshFacts(facts);
+      loom_builder_enter_region(&rewriter.builder, loop, region);
+      loom_op_t* raised = nullptr;
+      IREE_ASSERT_OK(loom_scf_throw_build(&rewriter.builder,
+                                          loom_error_constant_result(cause),
+                                          LOOM_LOCATION_UNKNOWN, &raised));
+      IREE_ASSERT_OK(loom_rewriter_propagate_value_facts(&rewriter));
+      CheckFreshFacts(facts);
+    };
+    replace_with_throw(yield);
+    // The counted range is nonempty. The condition loop may still exit
+    // immediately with its initial value.
+    EXPECT_EQ(
+        loom_value_facts_is_exact(loom_value_fact_table_lookup(facts, result)),
+        is_conditional_loop);
+    if (iv_user) {
+      check_input_edit(limit_op, 0);
+      EXPECT_TRUE(loom_value_facts_is_exact(
+          loom_value_fact_table_lookup(facts, result)));
+      check_input_edit(limit_op, 4);
+    }
+    IREE_ASSERT_OK(loom_rewriter_erase(&rewriter, block->last_op));
+    loom_builder_enter_region(&rewriter.builder, loop, block->parent_region);
+    IREE_ASSERT_OK(loom_scf_yield_build(&rewriter.builder,
+                                        loom_op_results(branch), 1,
+                                        LOOM_LOCATION_UNKNOWN, &yield));
+    IREE_ASSERT_OK(loom_rewriter_propagate_value_facts(&rewriter));
+    CheckFreshFacts(facts);
+    if (is_conditional_loop) {
+      auto* before = loom_region_entry_block(loom_scf_while_before(loop));
+      const auto predicate = loom_op_const_operands(before->last_op)[0];
+      const auto forwarded = loom_op_const_operands(before->last_op)[1];
+      replace_with_throw(before->last_op);
+      EXPECT_FALSE(loom_value_facts_is_exact(
+          loom_value_fact_table_lookup(facts, result)));
+      EXPECT_FALSE(loom_value_facts_is_exact(
+          loom_value_fact_table_lookup(facts, carried)));
+      IREE_ASSERT_OK(loom_rewriter_erase(&rewriter, before->last_op));
+      loom_builder_enter_region(&rewriter.builder, loop, before->parent_region);
+      loom_op_t* condition = nullptr;
+      IREE_ASSERT_OK(
+          loom_scf_condition_build(&rewriter.builder, predicate, &forwarded, 1,
+                                   LOOM_LOCATION_UNKNOWN, &condition));
+      IREE_ASSERT_OK(loom_rewriter_propagate_value_facts(&rewriter));
+      CheckFreshFacts(facts);
+    }
+    EXPECT_TRUE(
+        loom_value_facts_is_exact(loom_value_fact_table_lookup(facts, result)));
   }
   loom_rewriter_deinitialize(&rewriter);
   loom_pass_value_fact_owner_deinitialize(&owner);

@@ -444,6 +444,15 @@ def test_generate_tables_rejects_loop_like_partial_counted_range() -> None:
         _generate_yield_tables(op)
 
 
+@pytest.mark.parametrize("field", ["optional", "variadic"])
+def test_counted_loop_requires_single_range_operands(field: str) -> None:
+    op = _make_counted_loop_op()
+    operands = list(op.operands)
+    operands[1] = replace(operands[1], **{field: True})
+    with pytest.raises(ValueError, match="range operand 'upper_bound' must be a single required value"):
+        _generate_yield_tables(replace(op, operands=operands))
+
+
 def test_generate_tables_rejects_loop_like_unprojected_body_state() -> None:
     op = _make_counted_loop_op(body_arg_source=None)
 

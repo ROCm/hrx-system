@@ -722,7 +722,7 @@ low_func_exit = Op(
         "is true and terminates with the enclosing callable's low.return "
         "result contract."
     ),
-    operands=[Operand("condition", REGISTER, doc="Register predicate controlling the exit.")],
+    operands=[Operand("condition", REGISTER, doc="Register predicate controlling the exit.", role=OperandRole.CONTROL_CONDITION)],
     regions=[
         RegionDef(
             "body",

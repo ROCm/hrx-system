@@ -567,7 +567,9 @@ def _validate_loop_like_interface(op: Op, iface: LoopLikeInterface, interface_na
         if iface.iv is None:
             raise ValueError(f"{interface_name} on {op.name!r}: counted loops require an induction variable")
         for bound_name in bound_names:
-            c_queries.resolve_operand_index(op, bound_name, interface_name)
+            bound = op.operands[c_queries.resolve_operand_index(op, bound_name, interface_name)]
+            if bound.optional or bound.variadic:
+                raise ValueError(f"{interface_name} on {op.name!r}: range operand {bound_name!r} must be a single required value")
         iv_index = c_queries.resolve_block_arg_index(op, iface.body, iface.iv, interface_name)
         expected_iv_type = f"type_of:{iface.lower_bound}"
         if body.implicit_args[iv_index][1] != expected_iv_type:

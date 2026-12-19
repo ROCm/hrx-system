@@ -1282,21 +1282,16 @@ static iree_status_t loom_type_propagator_process_region_forwarding(
 
     IREE_RETURN_IF_ERROR(loom_type_propagator_forward_source_tuple(
         propagator, header, initial.values, initial.count));
-    const loom_op_t* yield = loom_region_normal_terminator(
-        &vtable->region_descriptors[loop.vtable->body_region_index], body);
-    if (yield && !propagator->conflict) {
+    const loom_loop_like_exits_t exits = loom_loop_like_exits(vtable, op);
+    if (exits.yield && !propagator->conflict) {
       IREE_RETURN_IF_ERROR(loom_type_propagator_forward_source_tuple(
-          propagator, header, loom_op_const_operands(yield), initial.count));
+          propagator, header, loom_op_const_operands(exits.yield),
+          initial.count));
     }
-    if (condition && !propagator->conflict) {
-      const loom_op_t* test = loom_region_normal_terminator(
-          &vtable->region_descriptors[loop.vtable->condition_region_index],
-          condition);
-      if (test) {
-        IREE_RETURN_IF_ERROR(loom_type_propagator_forward_source_tuple(
-            propagator, results, loom_op_const_operands(test) + 1,
-            op->result_count));
-      }
+    if (exits.condition && !propagator->conflict) {
+      IREE_RETURN_IF_ERROR(loom_type_propagator_forward_source_tuple(
+          propagator, results, loom_op_const_operands(exits.condition) + 1,
+          op->result_count));
     }
     if (!propagator->conflict) {
       IREE_RETURN_IF_ERROR(loom_type_propagator_forward_source_tuple(

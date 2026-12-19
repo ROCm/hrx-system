@@ -508,7 +508,7 @@ kernel_exit = Op(
     group=kernel_ops,
     phase=OpPhase.EXECUTABLE,
     doc=("Conditionally leaves the current kernel before executing the following top-level kernel-body operations."),
-    operands=[Operand("condition", I1)],
+    operands=[Operand("condition", I1, role=OperandRole.CONTROL_CONDITION)],
     regions=[
         RegionDef(
             "body",

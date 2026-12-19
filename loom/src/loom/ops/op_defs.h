@@ -1409,8 +1409,7 @@ const loom_target_like_descriptor_t* loom_target_like_descriptor(
 // LoopLike interface
 //===----------------------------------------------------------------------===//
 
-// Returns true if |loop| refers to a valid loop-like op. All accessor
-// helpers below tolerate a NULL vtable and return safe defaults.
+// Returns true if |loop| refers to a valid loop-like op.
 static inline bool loom_loop_like_isa(loom_loop_like_t loop) {
   return loop.op != NULL;
 }
@@ -1430,10 +1429,31 @@ loom_region_t* loom_loop_like_body(loom_loop_like_t loop);
 // valid. For scf.while this returns the "before" region.
 loom_region_t* loom_loop_like_condition_region(loom_loop_like_t loop);
 
-// Returns the continuation predicate of a verified condition-controlled loop,
-// or LOOM_VALUE_ID_INVALID for counted loops or an invalid interface. The
-// condition region's single-block terminator exposes this as operand zero.
-loom_value_id_t loom_loop_like_condition(loom_loop_like_t loop);
+// The two local payloads of a loop. A nonlocal exit or an unfinished
+// region supplies no payload. The LoopLike interface still identifies the
+// header and body independently of these edges.
+typedef struct loom_loop_like_exits_t {
+  // Body yield carrying the next iteration's state, or NULL.
+  loom_op_t* yield;
+  // Predicate followed by the body/result tuple, or NULL.
+  loom_op_t* condition;
+} loom_loop_like_exits_t;
+
+// Resolves the edges once from the verified loop owner's region contracts.
+static inline loom_loop_like_exits_t loom_loop_like_exits(
+    const loom_op_vtable_t* vtable, const loom_op_t* op) {
+  const uint8_t body = vtable->loop_like->body_region_index;
+  const uint8_t condition = vtable->loop_like->condition_region_index;
+  loom_loop_like_exits_t exits;
+  exits.yield = loom_region_normal_terminator(&vtable->region_descriptors[body],
+                                              loom_op_regions(op)[body]);
+  exits.condition = condition == LOOM_REGION_INDEX_NONE
+                        ? NULL
+                        : loom_region_normal_terminator(
+                              &vtable->region_descriptors[condition],
+                              loom_op_regions(op)[condition]);
+  return exits;
+}
 
 // Returns the induction variable value ID for a loop-like op, or
 // LOOM_VALUE_ID_INVALID for loops without an induction variable
@@ -1458,8 +1478,12 @@ loom_value_id_t loom_loop_like_upper_bound(loom_loop_like_t loop);
 // LOOM_VALUE_ID_INVALID for non-counted loops or malformed op instances.
 loom_value_id_t loom_loop_like_step(loom_loop_like_t loop);
 
-// Returns true when all counted-loop range operands are present.
-bool loom_loop_like_has_counted_range(loom_loop_like_t loop);
+// LoopLike declares either one body with three required range operands or
+// a condition region plus a body. No operand decoding is needed to tell.
+static inline bool loom_loop_like_has_counted_range(loom_loop_like_t loop) {
+  return loop.vtable &&
+         loop.vtable->condition_region_index == LOOM_REGION_INDEX_NONE;
+}
 
 //===----------------------------------------------------------------------===//
 // DirectBranch interface
