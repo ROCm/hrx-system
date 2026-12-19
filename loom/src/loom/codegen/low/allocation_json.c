@@ -53,16 +53,6 @@ static const char* loom_low_allocation_json_mode_name(uint8_t mode) {
   }
 }
 
-static const char* loom_low_allocation_json_remark_kind_name(
-    loom_low_allocation_remark_kind_t kind) {
-  switch (kind) {
-    case LOOM_LOW_ALLOCATION_REMARK_SPILL:
-      return "spill";
-    default:
-      return "unknown";
-  }
-}
-
 static const char* loom_low_allocation_json_copy_kind_name(
     loom_low_allocation_copy_kind_t kind) {
   switch (kind) {
@@ -509,24 +499,23 @@ static iree_status_t loom_low_allocation_json_write_spill_plan(
 static iree_status_t loom_low_allocation_json_write_remark(
     const loom_low_allocation_table_t* table, iree_host_size_t index,
     loom_output_stream_t* stream) {
-  const loom_low_allocation_remark_t* remark = &table->remarks[index];
+  const loom_low_allocation_spill_plan_t* plan = &table->spill_plans[index];
   loom_json_object_writer_t object;
   IREE_RETURN_IF_ERROR(loom_json_object_begin(stream, &object));
   IREE_RETURN_IF_ERROR(loom_json_object_write_string_field(
-      &object, IREE_SV("kind"),
-      iree_make_cstring_view(
-          loom_low_allocation_json_remark_kind_name(remark->kind))));
+      &object, IREE_SV("kind"), IREE_SV("spill")));
   IREE_RETURN_IF_ERROR(loom_json_object_write_uint32_field(
-      &object, IREE_SV("assignment"), remark->assignment_index));
-  if (remark->budget_units == UINT32_MAX) {
+      &object, IREE_SV("assignment"), plan->assignment_index));
+  if (plan->budget_units == UINT32_MAX) {
     IREE_RETURN_IF_ERROR(
         loom_json_object_write_null_field(&object, IREE_SV("budget_units")));
   } else {
     IREE_RETURN_IF_ERROR(loom_json_object_write_uint32_field(
-        &object, IREE_SV("budget_units"), remark->budget_units));
+        &object, IREE_SV("budget_units"), plan->budget_units));
   }
   IREE_RETURN_IF_ERROR(loom_json_object_write_uint32_field(
-      &object, IREE_SV("required_units"), remark->required_units));
+      &object, IREE_SV("required_units"),
+      table->assignments[plan->assignment_index].unit_count));
   return loom_json_object_end(&object);
 }
 
@@ -687,7 +676,7 @@ iree_status_t loom_low_allocation_format_json(
   IREE_RETURN_IF_ERROR(loom_json_object_write_host_size_field(
       &object, IREE_SV("assignment_count"), table->assignment_count));
   IREE_RETURN_IF_ERROR(loom_json_object_write_host_size_field(
-      &object, IREE_SV("remark_count"), table->remark_count));
+      &object, IREE_SV("remark_count"), table->spill_plan_count));
   IREE_RETURN_IF_ERROR(loom_json_object_write_host_size_field(
       &object, IREE_SV("copy_decision_count"), table->copy_decision_count));
   IREE_RETURN_IF_ERROR(loom_json_object_write_host_size_field(
@@ -792,7 +781,7 @@ iree_status_t loom_low_allocation_format_json(
       loom_json_object_begin_field(&object, IREE_SV("remarks")));
   loom_json_array_writer_t remarks;
   IREE_RETURN_IF_ERROR(loom_json_array_begin(&stream, &remarks));
-  for (iree_host_size_t i = 0; i < table->remark_count; ++i) {
+  for (iree_host_size_t i = 0; i < table->spill_plan_count; ++i) {
     IREE_RETURN_IF_ERROR(loom_json_array_begin_element(&remarks));
     IREE_RETURN_IF_ERROR(
         loom_low_allocation_json_write_remark(table, i, &stream));

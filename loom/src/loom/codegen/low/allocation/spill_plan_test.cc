@@ -142,19 +142,5 @@ TEST(LowAllocationSpillPlanTest, ChargesReconstructionWithoutMemoryTraffic) {
             UINT64_MAX);
 }
 
-TEST(LowAllocationSpillPlanTest, RecordsSpillRemarks) {
-  loom_low_allocation_remark_t remarks[1] = {};
-  iree_host_size_t remark_count = 0;
-  loom_low_allocation_spill_remark_record(
-      remarks, &remark_count, /*assignment_index=*/7, /*budget_units=*/32,
-      /*required_units=*/4);
-
-  ASSERT_EQ(remark_count, 1u);
-  EXPECT_EQ(remarks[0].kind, LOOM_LOW_ALLOCATION_REMARK_SPILL);
-  EXPECT_EQ(remarks[0].assignment_index, 7u);
-  EXPECT_EQ(remarks[0].budget_units, 32u);
-  EXPECT_EQ(remarks[0].required_units, 4u);
-}
-
 }  // namespace
 }  // namespace loom

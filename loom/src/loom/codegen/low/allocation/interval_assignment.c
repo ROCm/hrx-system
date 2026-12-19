@@ -95,7 +95,7 @@ typedef struct loom_low_allocation_interval_assignment_state_t {
   iree_host_size_t interval_count;
   // Next free spill-slot allocation unit.
   uint32_t next_spill_slot;
-  // Mutable assignment, spill, remark, and lookup state being built.
+  // Mutable assignment, spill, and lookup state being built.
   loom_low_allocation_interval_assignment_result_t result;
 } loom_low_allocation_interval_assignment_state_t;
 
@@ -2155,9 +2155,6 @@ static iree_status_t loom_low_allocation_interval_assignment_finalize_spills(
   IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
       state->context->arena, result->spill_count, sizeof(*result->spill_plans),
       (void**)&result->spill_plans));
-  IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
-      state->context->arena, result->spill_count, sizeof(*result->remarks),
-      (void**)&result->remarks));
   for (iree_host_size_t i = 0; i < result->spill_count; ++i) {
     const loom_low_allocation_spill_decision_t* decision =
         &state->spill_decisions[i];
@@ -2171,13 +2168,20 @@ static iree_status_t loom_low_allocation_interval_assignment_finalize_spills(
     const loom_low_allocation_spill_plan_traffic_t* traffic = NULL;
     IREE_RETURN_IF_ERROR(loom_low_allocation_spill_traffic_table_lookup(
         &state->context->spill_analysis->traffic, value_ordinal, &traffic));
-    IREE_RETURN_IF_ERROR(loom_low_allocation_spill_plan_append(
-        assignment, decision->assignment_index, reg_class, traffic,
-        result->spill_plans, &result->spill_plan_count));
-    loom_low_allocation_spill_remark_record(
-        result->remarks, &result->remark_count, decision->assignment_index,
-        decision->budget_units, assignment->unit_count);
+    loom_low_allocation_spill_plan_t* plan = &result->spill_plans[i];
+    *plan = (loom_low_allocation_spill_plan_t){
+        .value_id = assignment->value_id,
+        .assignment_index = decision->assignment_index,
+        .budget_units = decision->budget_units,
+        .slot_index = assignment->location_base,
+        .slot_space = (loom_low_spill_slot_space_t)reg_class->spill_slot_space,
+        .store_count = traffic->store_count,
+        .reload_count = traffic->reload_count,
+    };
+    IREE_RETURN_IF_ERROR(loom_low_allocation_spill_plan_layout(
+        assignment, reg_class, &plan->byte_size, &plan->byte_alignment));
   }
+  result->spill_plan_count = result->spill_count;
   return iree_ok_status();
 }
 

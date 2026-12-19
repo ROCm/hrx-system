@@ -352,9 +352,7 @@ TEST_F(LowAllocationIntervalAssignmentTest,
   EXPECT_EQ(result.unit_end_points, unit_end_points);
   EXPECT_EQ(result.spill_count, 0u);
   EXPECT_EQ(result.spill_plan_count, 0u);
-  EXPECT_EQ(result.remark_count, 0u);
   EXPECT_EQ(result.spill_plans, nullptr);
-  EXPECT_EQ(result.remarks, nullptr);
   EXPECT_EQ(spill_analysis_.rematerialization_flags, nullptr);
   EXPECT_EQ(spill_analysis_.arena.used_allocation_size, 0u);
 
@@ -404,7 +402,6 @@ TEST_F(LowAllocationIntervalAssignmentTest,
   EXPECT_EQ(result.spill_count, 1u);
   EXPECT_EQ(result.spill_traffic_bytes, spill_traffic_exclusive_limit);
   EXPECT_EQ(result.spill_plan_count, 0u);
-  EXPECT_EQ(result.remark_count, 0u);
   ASSERT_NE(spill_analysis_.rematerialization_flags, nullptr);
   const uint8_t* reconstruction_flags = spill_analysis_.rematerialization_flags;
   const iree_host_size_t spill_analysis_bytes =
@@ -433,12 +430,8 @@ TEST_F(LowAllocationIntervalAssignmentTest,
   EXPECT_EQ(plan.byte_alignment, 8u);
   EXPECT_EQ(plan.store_count, 1u);
   EXPECT_EQ(plan.reload_count, 1u);
-  ASSERT_EQ(result.remark_count, 1u);
-  ASSERT_NE(result.remarks, nullptr);
-  EXPECT_EQ(result.remarks[0].kind, LOOM_LOW_ALLOCATION_REMARK_SPILL);
-  EXPECT_EQ(result.remarks[0].assignment_index, plan.assignment_index);
-  EXPECT_EQ(result.remarks[0].budget_units, 1u);
-  EXPECT_EQ(result.remarks[0].required_units, 2u);
+  EXPECT_EQ(plan.budget_units, 1u);
+  EXPECT_EQ(result.assignments[plan.assignment_index].unit_count, 2u);
 
   // Wider native memory payloads affect both candidate pruning and the final
   // reservation. Register capacity and liveness are unchanged.

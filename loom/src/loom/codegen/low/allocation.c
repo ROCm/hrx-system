@@ -68,7 +68,7 @@ typedef struct loom_low_allocation_build_state_t {
   loom_low_allocation_content_identity_t content_identity;
   // Spill predictions and reconstruction facts shared across coloring trials.
   loom_low_allocation_spill_analysis_t spill_analysis;
-  // Completed interval assignment, spill plan, and remark rows.
+  // Completed interval assignments and spill plans.
   loom_low_allocation_interval_assignment_result_t interval_assignment;
   // Mutable low.copy decision plan being built.
   loom_low_allocation_copy_decision_plan_t copy_decision_plan;
@@ -1399,8 +1399,6 @@ static iree_status_t loom_low_allocate_function_impl(
         .spill_plan_count = state.interval_assignment.spill_plan_count,
         .retained_fixed_values =
             state.interval_assignment.retained_fixed_values,
-        .remarks = state.interval_assignment.remarks,
-        .remark_count = state.interval_assignment.remark_count,
         .failure = state.target_constraints.failure,
         .copy_decisions = state.copy_decision_plan.decisions,
         .copy_decision_count = state.copy_decision_plan.decision_count,

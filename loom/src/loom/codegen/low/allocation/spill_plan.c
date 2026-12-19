@@ -1566,38 +1566,3 @@ iree_status_t loom_low_allocation_spill_traffic_table_lookup(
   *out_traffic = row;
   return iree_ok_status();
 }
-
-iree_status_t loom_low_allocation_spill_plan_append(
-    const loom_low_allocation_assignment_t* assignment,
-    uint32_t assignment_index, const loom_low_reg_class_t* reg_class,
-    const loom_low_allocation_spill_plan_traffic_t* traffic,
-    loom_low_allocation_spill_plan_t* spill_plans,
-    iree_host_size_t* inout_spill_plan_count) {
-  uint32_t byte_size = 0;
-  uint32_t byte_alignment = 0;
-  IREE_RETURN_IF_ERROR(loom_low_allocation_spill_plan_layout(
-      assignment, reg_class, &byte_size, &byte_alignment));
-
-  spill_plans[(*inout_spill_plan_count)++] = (loom_low_allocation_spill_plan_t){
-      .value_id = assignment->value_id,
-      .assignment_index = assignment_index,
-      .slot_index = assignment->location_base,
-      .slot_space = (loom_low_spill_slot_space_t)reg_class->spill_slot_space,
-      .byte_size = byte_size,
-      .byte_alignment = byte_alignment,
-      .store_count = traffic->store_count,
-      .reload_count = traffic->reload_count,
-  };
-  return iree_ok_status();
-}
-
-void loom_low_allocation_spill_remark_record(
-    loom_low_allocation_remark_t* remarks, iree_host_size_t* inout_remark_count,
-    uint32_t assignment_index, uint32_t budget_units, uint32_t required_units) {
-  remarks[(*inout_remark_count)++] = (loom_low_allocation_remark_t){
-      .kind = LOOM_LOW_ALLOCATION_REMARK_SPILL,
-      .assignment_index = assignment_index,
-      .budget_units = budget_units,
-      .required_units = required_units,
-  };
-}
