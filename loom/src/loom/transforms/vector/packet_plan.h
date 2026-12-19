@@ -150,9 +150,10 @@ typedef enum loom_vector_packet_selection_flag_bits_e {
   // Keep a short native prefix together. Clear this when a full packet
   // needs further arithmetic legalization.
   LOOM_VECTOR_PACKET_SELECTION_FLAG_STATIC_PREFIX = 1u << 5,
-  // Overlap native transfers in spare snapshot slots. Clear when a full
-  // packet needs arithmetic expansion or a split memory transfer.
-  LOOM_VECTOR_PACKET_SELECTION_FLAG_NATIVE_READ_AHEAD = 1u << 6,
+  // The target groups independent reads and full packets compute natively.
+  LOOM_VECTOR_PACKET_SELECTION_FLAG_GROUP_READS = 1u << 6,
+  // All full-width loads and stores in the group are native transfers.
+  LOOM_VECTOR_PACKET_SELECTION_FLAG_NATIVE_TRANSFERS = 1u << 7,
 } loom_vector_packet_selection_flag_bits_t;
 typedef uint8_t loom_vector_packet_selection_flags_t;
 
@@ -223,6 +224,8 @@ typedef struct loom_vector_packetization_t {
   const loom_target_vector_packet_policy_t* policy;
   // Captured-value boundaries accepted while selecting the producer graph.
   loom_vector_packet_selection_flags_t selection_flags;
+  // Widest memory input lane in the graph, bounding the cost of read-ahead.
+  uint16_t maximum_load_element_bit_count;
   // Source location assigned to slices of captured graph leaves.
   loom_location_id_t captured_value_location;
   // One-based roots selected by the low source-ID bits; zero is an empty root.

@@ -19,7 +19,8 @@ TEST(VectorPacketPlan, ReadAheadUsesSpareNativeSnapshotSlots) {
   };
   loom_vector_packetization_t plan = {
       .policy = &policy,
-      .selection_flags = LOOM_VECTOR_PACKET_SELECTION_FLAG_NATIVE_READ_AHEAD,
+      .selection_flags = LOOM_VECTOR_PACKET_SELECTION_FLAG_GROUP_READS |
+                         LOOM_VECTOR_PACKET_SELECTION_FLAG_NATIVE_TRANSFERS,
       .streamed_load_count = 2,
   };
   // A completed result retires a packet from each input. At the exact
@@ -29,10 +30,12 @@ TEST(VectorPacketPlan, ReadAheadUsesSpareNativeSnapshotSlots) {
   shape = {129, 4, 33};
   EXPECT_EQ(31u, loom_vector_packet_capture_group_capacity(&plan, &shape));
 
-  // A composed three-input expression needs room for its intermediates.
+  // A split transfer or a composed expression needs room for intermediates.
   shape = {80, 4, 20};
   plan.streamed_load_count = 3;
-  plan.selection_flags = 0;
+  plan.selection_flags = LOOM_VECTOR_PACKET_SELECTION_FLAG_GROUP_READS;
+  EXPECT_EQ(16u, loom_vector_packet_capture_group_capacity(&plan, &shape));
+  plan.selection_flags = LOOM_VECTOR_PACKET_SELECTION_FLAG_NATIVE_TRANSFERS;
   EXPECT_EQ(16u, loom_vector_packet_capture_group_capacity(&plan, &shape));
   policy.flags = 0;
   EXPECT_EQ(1u, loom_vector_packet_capture_group_capacity(&plan, &shape));
@@ -45,7 +48,8 @@ TEST(VectorPacketPlan, EveryReadGroupFitsTheCaptureTable) {
   };
   loom_vector_packetization_t plan = {
       .policy = &policy,
-      .selection_flags = LOOM_VECTOR_PACKET_SELECTION_FLAG_NATIVE_READ_AHEAD,
+      .selection_flags = LOOM_VECTOR_PACKET_SELECTION_FLAG_GROUP_READS |
+                         LOOM_VECTOR_PACKET_SELECTION_FLAG_NATIVE_TRANSFERS,
   };
   for (uint32_t count = 1; count <= 2 * limit; ++count) {
     const loom_vector_packet_shape_t shape = {4 * count, 4, count};

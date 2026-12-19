@@ -459,6 +459,70 @@ static uint32_t loom_vector_packet_bitcast_group_size(
   return 1;
 }
 
+// A group exposes independent reads before the first store. Bound the
+// repeated packet graph and its worst-case static suffix together, including
+// the constant and add for each additional dynamic origin.
+static uint32_t loom_vector_packet_read_group_size(
+    const loom_vector_packetization_t* packetization,
+    const loom_vector_packet_shape_t* shape, uint32_t full_chunks) {
+  if (!packetization->streamed_load_count ||
+      !iree_any_bit_set(packetization->selection_flags,
+                        LOOM_VECTOR_PACKET_SELECTION_FLAG_GROUP_READS)) {
+    return 1;
+  }
+  // Allow two native packets of additional inputs. Split transfers also
+  // need lane temporaries, so reserve one packet for those.
+  const bool native =
+      iree_any_bit_set(packetization->selection_flags,
+                       LOOM_VECTOR_PACKET_SELECTION_FLAG_NATIVE_TRANSFERS);
+  const uint32_t extra_bits =
+      (native ? 2u : 1u) * packetization->policy->native_bit_counts[0];
+  const uint64_t input_bits =
+      (uint64_t)packetization->maximum_load_element_bit_count *
+      shape->chunk_lane_count * packetization->streamed_load_count;
+  for (uint32_t group = LOOM_VECTOR_PACKET_TRANSFER_GROUP_LIMIT; group > 1;
+       group >>= 1) {
+    const uint32_t operations_per_packet =
+        (LOOM_VECTOR_PACKET_STATIC_OP_LIMIT - 2u * (group - 1u)) / (2u * group);
+    if (full_chunks >= group && input_bits <= extra_bits / (group - 1u) &&
+        packetization->value_count < operations_per_packet) {
+      return group;
+    }
+  }
+  return 1;
+}
+
+// Keep only the completed results live across the next packet's reads.
+static iree_status_t loom_vector_packet_store_read_group(
+    loom_vector_packetization_t* packetization,
+    const loom_vector_packet_shape_t* shape,
+    const loom_vector_packet_destination_t* destination, loom_value_id_t origin,
+    uint32_t count) {
+  loom_builder_t* builder = &packetization->context->rewriter->builder;
+  loom_vector_packet_slice_t slices[LOOM_VECTOR_PACKET_TRANSFER_GROUP_LIMIT];
+  loom_vector_packet_value_t results[LOOM_VECTOR_PACKET_TRANSFER_GROUP_LIMIT];
+  // Adjacent native reads can merge. For split transfers issue the first
+  // result last so its wait covers the whole group on an ordered queue.
+  const bool native =
+      iree_any_bit_set(packetization->selection_flags,
+                       LOOM_VECTOR_PACKET_SELECTION_FLAG_NATIVE_TRANSFERS);
+  for (uint32_t slot = 0; slot < count; ++slot) {
+    const uint32_t i = native ? slot : count - 1u - slot;
+    IREE_RETURN_IF_ERROR(loom_vector_packet_build_dynamic_slice(
+        builder, shape, origin, i, destination->op->location, &slices[i]));
+    loom_vector_packetized_value_t* value = NULL;
+    IREE_RETURN_IF_ERROR(loom_vector_packet_materialize(
+        packetization, destination->footprint->value, &slices[i], &value));
+    results[i] = value->packet;
+  }
+  for (uint32_t i = 0; i < count; ++i) {
+    IREE_RETURN_IF_ERROR(loom_vector_packet_store(
+        packetization, destination->footprint, &slices[i], results[i],
+        destination->cache, destination->op));
+  }
+  return iree_ok_status();
+}
+
 // A direct transfer needs one loop. A possible overlap requires two
 // traversals of the same partition: compute into private storage, then
 // commit the saved results after the last source read.
@@ -474,6 +538,13 @@ static iree_status_t loom_vector_packet_stream_stores(
   loom_builder_set_before(builder, op);
   const loom_type_t index_type = loom_type_scalar(LOOM_SCALAR_TYPE_INDEX);
   const uint32_t full_chunks = shape->lane_count / shape->chunk_lane_count;
+  const uint32_t read_group = !second && staging_view == LOOM_VALUE_ID_INVALID
+                                  ? loom_vector_packet_read_group_size(
+                                        packetization, shape, full_chunks)
+                                  : 1u;
+  if (read_group > 1) {
+    loop_chunks = read_group;
+  }
   const uint32_t loop_chunk_count = full_chunks - full_chunks % loop_chunks;
   const uint32_t loop_lane_count = loop_chunk_count * shape->chunk_lane_count;
   loom_op_t* lower_bound_op = NULL;
@@ -504,12 +575,17 @@ static iree_status_t loom_vector_packet_stream_stores(
         loom_builder_enter_region(builder, loop_op, loom_scf_for_body(loop_op));
     const loom_value_id_t origin =
         loom_region_entry_arg_id(loom_scf_for_body(loop_op), 0);
-    for (uint32_t chunk = 0; chunk < loop_chunks; ++chunk) {
-      loom_vector_packet_slice_t loop_slice;
-      IREE_RETURN_IF_ERROR(loom_vector_packet_build_dynamic_slice(
-          builder, shape, origin, chunk, op->location, &loop_slice));
-      IREE_RETURN_IF_ERROR(loom_vector_packet_store_interval(
-          packetization, first, second, &loop_slice, staging_view, commit));
+    if (read_group > 1) {
+      IREE_RETURN_IF_ERROR(loom_vector_packet_store_read_group(
+          packetization, shape, first, origin, read_group));
+    } else {
+      for (uint32_t chunk = 0; chunk < loop_chunks; ++chunk) {
+        loom_vector_packet_slice_t loop_slice;
+        IREE_RETURN_IF_ERROR(loom_vector_packet_build_dynamic_slice(
+            builder, shape, origin, chunk, op->location, &loop_slice));
+        IREE_RETURN_IF_ERROR(loom_vector_packet_store_interval(
+            packetization, first, second, &loop_slice, staging_view, commit));
+      }
     }
     loom_op_t* yield_op = NULL;
     IREE_RETURN_IF_ERROR(
@@ -781,9 +857,13 @@ iree_status_t loom_vector_packet_legalize_store(
   const bool group_native_reads = iree_any_bit_set(
       policy->flags, LOOM_TARGET_VECTOR_PACKET_POLICY_FLAG_GROUP_NATIVE_READS);
   const bool deferred_group = deferred && group_native_reads;
-  if (group_native_reads && support == LOOM_VECTOR_PACKET_MEMORY_NATIVE) {
+  if (group_native_reads) {
     packetization.selection_flags |=
-        LOOM_VECTOR_PACKET_SELECTION_FLAG_NATIVE_READ_AHEAD;
+        LOOM_VECTOR_PACKET_SELECTION_FLAG_GROUP_READS;
+    if (support == LOOM_VECTOR_PACKET_MEMORY_NATIVE) {
+      packetization.selection_flags |=
+          LOOM_VECTOR_PACKET_SELECTION_FLAG_NATIVE_TRANSFERS;
+    }
   }
   if (scalar_memory_for_compute && !deferred_group && native_slices) {
     // A native store can consume slices of the original SSA value. Its

@@ -1363,7 +1363,7 @@ static iree_status_t loom_vector_packet_select_memory_load(
     }
     if (support != LOOM_VECTOR_PACKET_MEMORY_NATIVE) {
       packetization->selection_flags &=
-          ~LOOM_VECTOR_PACKET_SELECTION_FLAG_NATIVE_READ_AHEAD;
+          ~LOOM_VECTOR_PACKET_SELECTION_FLAG_NATIVE_TRANSFERS;
     }
   }
   IREE_RETURN_IF_ERROR(loom_vector_packet_record(
@@ -1371,6 +1371,9 @@ static iree_status_t loom_vector_packet_select_memory_load(
       LOOM_VECTOR_PACKET_SOURCE_ACTION_MEMORY_LOAD,
       LOOM_VECTOR_PACKET_SOURCE_MODE_STREAMED));
   packetization->values[packetization->value_count - 1u].memory = memory;
+  packetization->maximum_load_element_bit_count =
+      iree_max(packetization->maximum_load_element_bit_count,
+               (uint16_t)footprint.vector_access.element_bit_count);
   *out_selected = true;
   return iree_ok_status();
 }
@@ -1456,7 +1459,7 @@ static iree_status_t loom_vector_packet_select_decomposable_op_shape(
         inout_shape->chunk_lane_count, &packet_result));
     if (packet_result.outcome != LOOM_TARGET_CONTRACT_QUERY_LEGAL) {
       packetization->selection_flags &=
-          ~LOOM_VECTOR_PACKET_SELECTION_FLAG_NATIVE_READ_AHEAD;
+          ~LOOM_VECTOR_PACKET_SELECTION_FLAG_GROUP_READS;
     }
     if (!loom_vector_packet_supports_compute(
             packetization->context, op, inout_shape->lane_count,
@@ -1952,8 +1955,10 @@ uint32_t loom_vector_packet_capture_group_capacity(
   uint32_t capacity =
       iree_max(1u, budget / iree_max(shape->chunk_lane_count, reads));
   if (reads > 1 && shape->chunk_count < budget &&
-      iree_any_bit_set(packetization->selection_flags,
-                       LOOM_VECTOR_PACKET_SELECTION_FLAG_NATIVE_READ_AHEAD)) {
+      iree_all_bits_set(
+          packetization->selection_flags,
+          LOOM_VECTOR_PACKET_SELECTION_FLAG_GROUP_READS |
+              LOOM_VECTOR_PACKET_SELECTION_FLAG_NATIVE_TRANSFERS)) {
     // Each pending native result can lend its slot to one input. Only
     // the other inputs compete for space outside the complete snapshot.
     const uint32_t spare = budget - shape->chunk_count;
