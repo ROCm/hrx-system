@@ -157,11 +157,22 @@ iree_status_t loom_value_fact_table_propagate_select_dependencies(
         continue;
       }
       const loom_type_t type = loom_module_value_type(module, condition);
-      if (loom_type_is_scalar(type) &&
-          loom_type_element_type(type) == LOOM_SCALAR_TYPE_I1) {
-        IREE_RETURN_IF_ERROR(loom_value_fact_table_add_select_condition(
-            table, condition, &root));
+      if (!loom_type_is_scalar(type) ||
+          loom_type_element_type(type) != LOOM_SCALAR_TYPE_I1) {
+        continue;
       }
+      // A literal has no alternative outcome to specialize. Retain selectors
+      // with merely exact numeric facts: loop feedback can widen them without
+      // republishing the structural dependency sets.
+      const loom_value_t* value = loom_module_value(module, condition);
+      const loom_op_t* producer =
+          loom_value_is_block_arg(value) ? NULL : loom_value_def_op(value);
+      if (producer &&
+          iree_any_bit_set(producer->traits, LOOM_TRAIT_CONSTANT_LIKE)) {
+        continue;
+      }
+      IREE_RETURN_IF_ERROR(
+          loom_value_fact_table_add_select_condition(table, condition, &root));
     }
   }
 

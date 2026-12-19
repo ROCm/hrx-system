@@ -1917,21 +1917,21 @@ TEST_P(FactTableCfgRecomputeTest, StructuralEditsPublishWithUnchangedNumbers) {
   loom_builder_set_before(&builder_,
                           structure_->graph.blocks[0].block->last_op);
   const auto i1 = loom_type_scalar(LOOM_SCALAR_TYPE_I1);
-  loom_op_t* conditions[2] = {};
-  for (unsigned i = 0; i < IREE_ARRAYSIZE(conditions); ++i) {
-    IREE_ASSERT_OK(loom_scalar_constant_build(&builder_, loom_attr_i64(i), i1,
-                                              LOOM_LOCATION_UNKNOWN,
-                                              &conditions[i]));
-    IREE_ASSERT_OK(
-        loom_value_fact_table_compute_op(&table_, module_, conditions[i]));
-  }
+  loom_op_t* literal = nullptr;
+  IREE_ASSERT_OK(loom_scalar_constant_build(&builder_, loom_attr_i64(1), i1,
+                                            LOOM_LOCATION_UNKNOWN, &literal));
+  IREE_ASSERT_OK(loom_value_fact_table_compute_op(&table_, module_, literal));
   loom_builder_set_before(
       &builder_, structure_->graph.blocks[component_->nodes[0]].block->last_op);
   const auto initial = loom_index_constant_result(initial_);
+  loom_op_t* comparison = nullptr;
+  IREE_ASSERT_OK(loom_index_cmp_build(&builder_, LOOM_INDEX_CMP_PREDICATE_ULT,
+                                      initial, results_[0],
+                                      LOOM_LOCATION_UNKNOWN, &comparison));
   loom_op_t* select = nullptr;
   IREE_ASSERT_OK(loom_scf_select_build(
-      &builder_, loom_scalar_constant_result(conditions[0]), initial, initial,
-      type_, LOOM_LOCATION_UNKNOWN, &select));
+      &builder_, loom_scalar_constant_result(literal), initial, initial, type_,
+      LOOM_LOCATION_UNKNOWN, &select));
   const auto selected = loom_scf_select_result(select);
   loom_op_t* add = nullptr;
   IREE_ASSERT_OK(loom_index_add_build(&builder_, selected,
@@ -1939,10 +1939,13 @@ TEST_P(FactTableCfgRecomputeTest, StructuralEditsPublishWithUnchangedNumbers) {
                                       LOOM_LOCATION_UNKNOWN, &add));
   const auto sum = loom_index_add_result(add);
   IREE_ASSERT_OK(Recompute());
-  ExpectSelector(sum, loom_scalar_constant_result(conditions[0]));
+  ExpectSelector(sum, LOOM_VALUE_ID_INVALID);
+  EXPECT_EQ(table_.select_dependencies.index, nullptr);
 
+  // Both conditions are true. Only the comparison depends on inferred facts.
   changed_.clear();
-  const auto replacement = loom_scalar_constant_result(conditions[1]);
+  const auto replacement = loom_index_cmp_result(comparison);
+  ExpectExact(replacement, 1);
   IREE_ASSERT_OK(loom_op_set_operand(module_, select, 0, replacement));
   IREE_ASSERT_OK(Recompute());
   EXPECT_EQ(changed_, std::vector<loom_value_id_t>({selected, sum}));
@@ -1950,6 +1953,12 @@ TEST_P(FactTableCfgRecomputeTest, StructuralEditsPublishWithUnchangedNumbers) {
   ExpectSelector(sum, replacement);
   ExpectExact(selected, 5);
   ExpectExact(sum, 6);
+  changed_.clear();
+  IREE_ASSERT_OK(loom_op_set_operand(module_, select, 0,
+                                     loom_scalar_constant_result(literal)));
+  IREE_ASSERT_OK(Recompute());
+  EXPECT_EQ(changed_, std::vector<loom_value_id_t>({selected, sum}));
+  ExpectSelector(sum, LOOM_VALUE_ID_INVALID);
   changed_.clear();
   IREE_ASSERT_OK(Recompute());
   EXPECT_TRUE(changed_.empty());
