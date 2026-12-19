@@ -193,7 +193,7 @@ static iree_status_t iree_tokenizer_transform_grow(
                             "tokenizer transform buffer size overflow");
   }
   uint8_t* storage = NULL;
-  IREE_RETURN_IF_ERROR(iree_allocator_malloc(
+  IREE_RETURN_IF_ERROR(iree_allocator_malloc_uninitialized(
       state->workspace_allocator, allocation_size, (void**)&storage));
   iree_tokenizer_transform_relocate(
       state, iree_make_byte_span(storage, allocation_size));
@@ -529,7 +529,8 @@ iree_status_t iree_tokenizer_encode(const iree_tokenizer_t* tokenizer,
 
   uint8_t* buffer = NULL;
   if (iree_status_is_ok(status)) {
-    status = iree_allocator_malloc(allocator, total_size, (void**)&buffer);
+    status = iree_allocator_malloc_uninitialized(allocator, total_size,
+                                                 (void**)&buffer);
   }
 
   // Share complete-input handling with batch and pair encodes. Only a

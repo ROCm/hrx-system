@@ -99,32 +99,18 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
   //===--------------------------------------------------------------------===//
 
   iree_host_size_t state_size = 0;
-  iree_status_t status =
-      iree_tokenizer_encode_state_calculate_size(g_tokenizer, &state_size);
-  if (!iree_status_is_ok(status)) {
-    iree_status_ignore(status);
-    return 0;
-  }
-
-  void* state_storage_buf = NULL;
-  status = iree_allocator_malloc(iree_allocator_system(), state_size,
-                                 &state_storage_buf);
-  if (!iree_status_is_ok(status)) {
-    iree_status_ignore(status);
-    return 0;
-  }
+  IREE_CHECK_OK(
+      iree_tokenizer_encode_state_calculate_size(g_tokenizer, &state_size));
+  void* state_storage = nullptr;
+  IREE_CHECK_OK(iree_allocator_malloc_uninitialized(
+      iree_allocator_system(), state_size, &state_storage));
 
   iree_host_size_t buffer_size =
       iree_tokenizer_transform_buffer_recommended_size(
           base_item_size > 0 ? base_item_size : 64);
-  void* transform_buffer = NULL;
-  status = iree_allocator_malloc(iree_allocator_system(), buffer_size,
-                                 &transform_buffer);
-  if (!iree_status_is_ok(status)) {
-    iree_allocator_free(iree_allocator_system(), state_storage_buf);
-    iree_status_ignore(status);
-    return 0;
-  }
+  void* transform_buffer = nullptr;
+  IREE_CHECK_OK(iree_allocator_malloc_uninitialized(
+      iree_allocator_system(), buffer_size, &transform_buffer));
 
   //===--------------------------------------------------------------------===//
   // Test: Batch encode
@@ -144,14 +130,14 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
   auto encode = [&](iree_tokenizer_encode_batch_item_t* batch, size_t count) {
     return iree_tokenizer_encode_batch(
         g_tokenizer, batch, count, flags,
-        iree_make_byte_span(state_storage_buf, state_size),
+        iree_make_byte_span(state_storage, state_size),
         iree_make_byte_span(transform_buffer, buffer_size),
         iree_tokenizer_fuzz_track_offsets()
             ? offset_run_list
             : iree_tokenizer_offset_run_list_empty(),
         iree_allocator_system());
   };
-  status = encode(items, item_count);
+  iree_status_t status = encode(items, item_count);
   if (iree_status_is_invalid_argument(status) ||
       iree_status_is_not_found(status) ||
       iree_status_is_resource_exhausted(status)) {
@@ -175,12 +161,9 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
       iree_abort();
     }
   }
-  //===--------------------------------------------------------------------===//
-  // Cleanup
-  //===--------------------------------------------------------------------===//
 
   iree_allocator_free(iree_allocator_system(), transform_buffer);
-  iree_allocator_free(iree_allocator_system(), state_storage_buf);
+  iree_allocator_free(iree_allocator_system(), state_storage);
 
   return 0;
 }
