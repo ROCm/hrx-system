@@ -8,6 +8,7 @@
 
 #include "loom/codegen/low/read_retention.h"
 #include "loom/codegen/low/target_binding.h"
+#include "loom/target/arch/amdgpu/planning/occupancy_model.h"
 #include "loom/target/arch/amdgpu/target_info.h"
 #include "loom/target/facts_builder.h"
 
@@ -219,6 +220,24 @@ static iree_status_t loom_amdgpu_target_facts_select_execution(
   facts->subgroup_size_explicit = true;
   *out_facts = selected;
   return iree_ok_status();
+}
+
+uint32_t loom_amdgpu_full_occupancy_register_limit(
+    const loom_target_facts_t* target_facts, uint16_t register_class) {
+  const loom_amdgpu_target_facts_t* facts =
+      loom_amdgpu_target_facts_cast(target_facts);
+  const loom_amdgpu_processor_properties_t* processor =
+      facts->properties.processor;
+  const uint32_t wave_size = target_facts->storage.snapshot.subgroup_size;
+  const loom_amdgpu_occupancy_model_t* model =
+      loom_amdgpu_occupancy_model_for_properties(
+          processor, wave_size ? wave_size : processor->wavefront.default_size);
+  const loom_target_residency_direct_resource_table_t* resources =
+      &model->residency_model.direct_resources;
+  const loom_target_residency_cliff_range_t range =
+      resources->cliff_ranges[register_class];
+  return range.count ? resources->cliffs[range.start].cliff_units - 1
+                     : UINT32_MAX;
 }
 
 static iree_string_view_t loom_amdgpu_target_facts_identity_name(

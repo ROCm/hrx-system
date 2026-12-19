@@ -120,6 +120,23 @@ loom_low_pass_capability_vector_packet_policy(
     const loom_low_pass_capability_t* capability,
     const loom_target_facts_t* target_facts);
 
+// Ordinary vector carriers for estimating the cost of optional SSA storage.
+typedef struct loom_low_vector_register_bank_t {
+  // Physical bytes in one carrier, including any mandatory grouping.
+  uint32_t carrier_bytes;
+  // Available carriers at full residency, or zero without a physical bound.
+  uint16_t carrier_count;
+  // Full-bank cost of a value using the addressable half-width subregisters.
+  uint8_t narrow_carrier_cost;
+  // Whether a guarded recurrence should keep its conditional memory update.
+  bool prefer_conditional_stores;
+} loom_low_vector_register_bank_t;
+
+// Projects the selected packet policy onto its physical register descriptor.
+loom_low_vector_register_bank_t loom_low_pass_capability_vector_register_bank(
+    const loom_low_pass_capability_t* capability,
+    const loom_target_facts_t* target_facts);
+
 // Returns whether |type| has a direct source-to-Low carrier for the target
 // selected by |target_facts|. Missing target or type policies reject the query.
 bool loom_low_pass_capability_source_type_supported(

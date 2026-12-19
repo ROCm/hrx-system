@@ -46,7 +46,7 @@ struct loom_private_storage_allocation_t {
   iree_host_size_t cell_begin;
   // Number of cells reset when this allocation executes.
   iree_host_size_t cell_count;
-  // Whether every observer and live reaching value supports promotion.
+  // Whether all observers, reaching values, and target costs admit promotion.
   bool selected;
   // Whether every use is a modeled projection or an ordinary erasable store.
   bool write_only;
@@ -135,7 +135,14 @@ struct loom_private_storage_transport_t {
   loom_private_storage_transport_t* next;
   // Whether a promoted load needs this slot and its incoming values.
   bool live;
+  // A cycle in reaching definitions can carry a value back without a store.
+  bool conditional_update;
 };
+
+static inline bool loom_private_storage_transport_selected(
+    const loom_private_storage_transport_t* transport) {
+  return transport->live && transport->cell->allocation->selected;
+}
 
 // Retained CFG predecessor, including the edge ordinal needed for critical
 // edge splitting when the terminator cannot carry a block-argument payload.

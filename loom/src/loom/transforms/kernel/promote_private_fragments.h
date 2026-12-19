@@ -10,7 +10,8 @@
 // whole-vector cells with ordinary control-flow results and arguments. Aliases
 // to the same typed interval share state. Disjoint fields retain independent
 // state. Unknown observers, incompatible overlaps, and observable accesses
-// keep the allocation in memory.
+// keep the allocation in memory. Live vector transports also share the
+// selected target's register budget at each control-flow boundary.
 //
 // Full-domain scalar copy loops into rank-1 private views additionally become
 // vector loads with scalar extracts. Both mechanisms preserve frontend intent

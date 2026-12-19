@@ -778,6 +778,10 @@ static bool loom_x86_avx512_source_vector_carrier_supported(
                                                         &register_class);
 }
 
+// VEX instructions address only the low XMM/YMM registers, even when EVEX
+// instructions can address the entire aliased ZMM bank.
+enum { LOOM_X86_VEX_VECTOR_REGISTER_COUNT = 16 };
+
 static const uint16_t kX86Avx2VectorPacketBitCounts[] = {256u, 128u, 64u, 32u};
 static const uint16_t kX86Avx2VectorPacketLaneCounts[] = {32u, 16u, 8u, 4u, 2u};
 static const loom_target_vector_packet_lane_limit_t
@@ -803,7 +807,10 @@ static const loom_target_vector_packet_policy_t kX86Avx2VectorPacketPolicy = {
              LOOM_TARGET_VECTOR_PACKET_POLICY_FLAG_POWER_OF_TWO_COMPONENTS |
              LOOM_TARGET_VECTOR_PACKET_POLICY_FLAG_BOUNDARY_PROJECTION,
     .structural_lane_limits = kX86Avx2VectorPacketStructuralLaneLimits,
-    .packet_register_count = 16u,
+    .packet_register_count = LOOM_X86_VEX_VECTOR_REGISTER_COUNT,
+    .vector_register_units = 1,
+    .vector_register_class = LOOM_X86_REGISTER_CLASS_YMM,
+    .prefer_conditional_stores = true,
     .maximum_unpacketized_bit_count = 256u,
     .native_bit_count_count = IREE_ARRAYSIZE(kX86Avx2VectorPacketBitCounts),
     .native_lane_count_count = IREE_ARRAYSIZE(kX86Avx2VectorPacketLaneCounts),
@@ -848,6 +855,10 @@ static const loom_target_vector_packet_policy_t kX86Avx512VectorPacketPolicy = {
              LOOM_TARGET_VECTOR_PACKET_POLICY_FLAG_BOUNDARY_PROJECTION,
     .structural_lane_limits = kX86Avx512VectorPacketStructuralLaneLimits,
     .packet_register_count = 32u,
+    .vector_register_units = 1,
+    .vector_register_class = LOOM_X86_REGISTER_CLASS_ZMM,
+    .narrow_register_count = LOOM_X86_VEX_VECTOR_REGISTER_COUNT,
+    .prefer_conditional_stores = true,
     .maximum_unpacketized_bit_count = 512u,
     .native_bit_count_count = IREE_ARRAYSIZE(kX86Avx512VectorPacketBitCounts),
     .native_lane_count_count = IREE_ARRAYSIZE(kX86Avx512VectorPacketLaneCounts),

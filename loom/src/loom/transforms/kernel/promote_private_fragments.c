@@ -873,11 +873,6 @@ static iree_status_t loom_promote_private_fragments_process_view(
 // Allocation-wide SSA transport
 //===----------------------------------------------------------------------===//
 
-static bool loom_private_storage_transport_selected(
-    const loom_private_storage_transport_t* transport) {
-  return transport->live && transport->cell->allocation->selected;
-}
-
 static iree_host_size_t loom_private_storage_signature_count(
     const loom_private_storage_signature_t* signature) {
   iree_host_size_t count = 0;

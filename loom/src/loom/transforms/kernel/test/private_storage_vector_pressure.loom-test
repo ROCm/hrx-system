@@ -1,0 +1,161 @@
+// RUN: pass target=amdgpu:gfx1151 promote-private-fragments,dce
+
+// With 96 VGPRs per wave at full occupancy, both versions of 48 live
+// dwords fit exactly. The dead second row consumes no loop arguments.
+func.def @full_tuple(%limit: index, %seed: vector<16xi32>, %wide: vector<32xi32>) -> (vector<16xi32>, vector<32xi32>) {
+  %origin = index.constant 0 : offset
+  %bytes = index.constant 128 : offset
+  %storage = buffer.alloca<private> align(4) %bytes : buffer
+  %rows = buffer.view %storage[%origin] : buffer -> view<2x16xi32>
+  vector.store %seed, %rows[0, 0] : vector<16xi32>, view<2x16xi32>
+  %begin = index.constant 0 : index
+  %step = index.constant 1 : index
+  %last = scf.for %i = [%begin to %limit step %step](%value = %wide : vector<32xi32>) -> (vector<32xi32>) {
+    %old = vector.load %rows[0, 0] : view<2x16xi32> -> vector<16xi32>
+    %next = vector.addi %old, %seed : vector<16xi32>
+    vector.store %next, %rows[0, 0] : vector<16xi32>, view<2x16xi32>
+    vector.store %old, %rows[1, 0] : vector<16xi32>, view<2x16xi32>
+    %advance = vector.addi %value, %wide : vector<32xi32>
+    scf.yield %advance : vector<32xi32>
+  }
+  %row = vector.load %rows[0, 0] : view<2x16xi32> -> vector<16xi32>
+  func.return %row, %last : vector<16xi32>, vector<32xi32>
+}
+
+// ----
+func.def @full_tuple(%limit: index, %seed: vector<16xi32>, %wide: vector<32xi32>) -> (vector<16xi32>, vector<32xi32>) {
+  %begin = index.constant 0 : index
+  %step = index.constant 1 : index
+  %last, %19 = scf.for %i = [%begin to %limit step %step](%value = %wide : vector<32xi32>, %18 = %seed : vector<16xi32>) -> (vector<32xi32>, vector<16xi32>) {
+    %next = vector.addi %18, %seed : vector<16xi32>
+    %advance = vector.addi %value, %wide : vector<32xi32>
+    scf.yield %advance, %next : vector<32xi32>, vector<16xi32>
+  }
+  func.return %19, %last : vector<16xi32>, vector<32xi32>
+}
+
+// ====
+// RUN: pass target=amdgpu:gfx1250-strict promote-private-fragments,dce
+
+// Each allocation fits separately, but two versions of the combined
+// branch result cross the first VGPR residency cliff at 65 registers.
+func.def @shared_bank(%choose: i1, %first: vector<17xi32>, %second: vector<17xi32>) -> (vector<17xi32>, vector<17xi32>) {
+  %origin = index.constant 0 : offset
+  %bytes = index.constant 68 : offset
+  %left = buffer.alloca<private> align(4) %bytes : buffer
+  %right = buffer.alloca<private> align(4) %bytes : buffer
+  %a = buffer.view %left[%origin] : buffer -> view<17xi32>
+  %b = buffer.view %right[%origin] : buffer -> view<17xi32>
+  vector.store %first, %a[0] : vector<17xi32>, view<17xi32>
+  vector.store %second, %b[0] : vector<17xi32>, view<17xi32>
+  scf.if %choose {
+    vector.store %second, %a[0] : vector<17xi32>, view<17xi32>
+    vector.store %first, %b[0] : vector<17xi32>, view<17xi32>
+  }
+  %x = vector.load %a[0] : view<17xi32> -> vector<17xi32>
+  %y = vector.load %b[0] : view<17xi32> -> vector<17xi32>
+  func.return %x, %y : vector<17xi32>, vector<17xi32>
+}
+
+// ====
+// RUN: pass target=x86:avx512 promote-private-fragments,dce
+
+// The CFG prefix uses 15 ZMMs. A narrow carrier can need the low half
+// of the aliased file, so it costs two full-bank slots in the estimate.
+func.def @narrow_update(%choose: i1, %x: vector<240xi32>, %y: vector<240xi32>, %seed: vector<8xi32>) -> (vector<240xi32>, vector<8xi32>) {
+  %origin = index.constant 0 : offset
+  %bytes = index.constant 32 : offset
+  %storage = buffer.alloca<private> align(4) %bytes : buffer
+  %row = buffer.view %storage[%origin] : buffer -> view<8xi32>
+  vector.store %seed, %row[0] : vector<8xi32>, view<8xi32>
+  cfg.cond_br %choose, ^update, ^keep
+^update:
+  %next = vector.addi %seed, %seed : vector<8xi32>
+  vector.store %next, %row[0] : vector<8xi32>, view<8xi32>
+  cfg.br ^join(%x: vector<240xi32>)
+^keep:
+  cfg.br ^join(%y: vector<240xi32>)
+^join(%wide: vector<240xi32>):
+  %result = vector.load %row[0] : view<8xi32> -> vector<8xi32>
+  func.return %wide, %result : vector<240xi32>, vector<8xi32>
+}
+
+// ====
+// RUN: pass target=x86:avx2 promote-private-fragments,dce
+
+// Only the guarded store can skip an update on the backedge. Its independent
+// neighbor becomes an ordinary loop argument.
+func.def @conditional_update(%limit: index, %active: index, %seed: vector<4xi32>) -> (vector<4xi32>, vector<4xi32>) {
+  %origin = index.constant 0 : offset
+  %bytes = index.constant 16 : offset
+  %left = buffer.alloca<private> align(4) %bytes : buffer
+  %right = buffer.alloca<private> align(4) %bytes : buffer
+  %a = buffer.view %left[%origin] : buffer -> view<4xi32>
+  %b = buffer.view %right[%origin] : buffer -> view<4xi32>
+  vector.store %seed, %a[0] : vector<4xi32>, view<4xi32>
+  vector.store %seed, %b[0] : vector<4xi32>, view<4xi32>
+  %begin = index.constant 0 : index
+  %step = index.constant 1 : index
+  scf.for %i = [%begin to %limit step %step] {
+    %value = vector.load %a[0] : view<4xi32> -> vector<4xi32>
+    %next = vector.addi %value, %seed : vector<4xi32>
+    vector.store %next, %a[0] : vector<4xi32>, view<4xi32>
+    %enabled = index.cmp slt, %i, %active : index
+    scf.if %enabled {
+      vector.store %next, %b[0] : vector<4xi32>, view<4xi32>
+    }
+  }
+  %x = vector.load %a[0] : view<4xi32> -> vector<4xi32>
+  %y = vector.load %b[0] : view<4xi32> -> vector<4xi32>
+  func.return %x, %y : vector<4xi32>, vector<4xi32>
+}
+
+// ----
+func.def @conditional_update(%limit: index, %active: index, %seed: vector<4xi32>) -> (vector<4xi32>, vector<4xi32>) {
+  %origin = index.constant 0 : offset
+  %bytes = index.constant 16 : offset
+  %right = buffer.alloca<private> align(4) %bytes : buffer
+  %b = buffer.view %right[%origin] : buffer -> view<4xi32>
+  vector.store %seed, %b[0] : vector<4xi32>, view<4xi32>
+  %begin = index.constant 0 : index
+  %step = index.constant 1 : index
+  %20 = scf.for %i = [%begin to %limit step %step](%19 = %seed : vector<4xi32>) -> (vector<4xi32>) {
+    %next = vector.addi %19, %seed : vector<4xi32>
+    %enabled = index.cmp slt, %i, %active : index
+    scf.if %enabled {
+      vector.store %next, %b[0] : vector<4xi32>, view<4xi32>
+    }
+    scf.yield %next : vector<4xi32>
+  }
+  %y = vector.load %b[0] : view<4xi32> -> vector<4xi32>
+  func.return %20, %y : vector<4xi32>, vector<4xi32>
+}
+
+// ====
+// RUN: pass target=amd.xdna.aie2p:core promote-private-fragments,dce
+
+// Only the while header carries the wide prefix. Its six register pairs
+// leave no room for the row. The copy destination must stay addressable too.
+func.def @while_header(%wide: vector<96xi32>, %seed: vector<4xi32>, %limit: i32) -> (vector<4xi32>, i32) {
+  %origin = index.constant 0 : offset
+  %bytes = index.constant 16 : offset
+  %storage = buffer.alloca<private> align(4) %bytes : buffer
+  %copy = buffer.alloca<private> align(4) %bytes : buffer
+  %a = buffer.view %storage[%origin] : buffer -> view<4xi32>
+  %b = buffer.view %copy[%origin] : buffer -> view<4xi32>
+  vector.store %seed, %a[0] : vector<4xi32>, view<4xi32>
+  %last = scf.while(%current = %wide : vector<96xi32>) -> (i32) {
+    %first = vector.extract %current[0] : vector<96xi32> -> i32
+    %more = scalar.cmpi slt, %first, %limit : i32
+    scf.condition %more, %first : i1, i32
+  } do(%value: i32) {
+    %old = vector.load %a[0] : view<4xi32> -> vector<4xi32>
+    %next = vector.addi %old, %seed : vector<4xi32>
+    vector.store %next, %a[0] : vector<4xi32>, view<4xi32>
+    %done = vector.splat %limit : vector<96xi32>
+    scf.yield %done : vector<96xi32>
+  }
+  buffer.copy %storage[%origin], %copy[%origin], %bytes
+  %row = vector.load %b[0] : view<4xi32> -> vector<4xi32>
+  func.return %row, %last : vector<4xi32>, i32
+}
