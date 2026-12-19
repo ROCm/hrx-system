@@ -806,58 +806,40 @@ IREE_API_EXPORT iree_status_t iree_async_semaphore_multi_wait(
   IREE_TRACE_ZONE_BEGIN(z0);
   IREE_TRACE_ZONE_APPEND_VALUE_I64(z0, (int64_t)count);
 
-  // Fast path: single semaphore. The timepoint machinery is overkill.
-  if (count == 1) {
-    // Observe failure after the value so a concurrently published failure
-    // sentinel cannot satisfy the wait without its associated status.
+  // Resolve ready waits without registering timepoints. Observe failure
+  // after the value so a failure sentinel cannot satisfy the wait without
+  // its associated status. Even a ready ANY must check every peer for errors.
+  const bool poll_only = iree_timeout_is_immediate(timeout);
+  const bool wait_all = wait_mode == IREE_ASYNC_WAIT_MODE_ALL;
+  iree_host_size_t satisfied_count = 0;
+  for (iree_host_size_t i = 0; i < count; ++i) {
     uint64_t current_value =
-        iree_async_semaphore_query_published_value(semaphores[0]);
+        iree_async_semaphore_query_published_value(semaphores[i]);
     iree_status_t failure = (iree_status_t)iree_atomic_load(
-        &semaphores[0]->failure_status, iree_memory_order_acquire);
+        &semaphores[i]->failure_status, iree_memory_order_acquire);
     if (!iree_status_is_ok(failure)) {
       IREE_TRACE_ZONE_END(z0);
       return iree_status_clone(failure);
     }
-
-    // Atomic check for immediate satisfaction.
-    if (current_value >= minimum_values[0]) {
-      IREE_TRACE_ZONE_END(z0);
-      return iree_ok_status();
+    if (current_value >= minimum_values[i]) {
+      ++satisfied_count;
+    } else if (wait_all && !poll_only) {
+      break;  // Registration will check the rest.
     }
-
-    if (iree_timeout_is_immediate(timeout)) {
-      IREE_TRACE_ZONE_END(z0);
-      return iree_status_from_code(IREE_STATUS_DEADLINE_EXCEEDED);
-    }
-
-    // Fall through to the general path for single-semaphore blocking wait.
   }
-
-  // Check for immediate timeout after fast-path checks.
-  if (iree_timeout_is_immediate(timeout)) {
-    // Observe host publication and check failure before counting each value.
-    iree_host_size_t satisfied_count = 0;
-    for (iree_host_size_t i = 0; i < count; ++i) {
-      uint64_t current_value =
-          iree_async_semaphore_query_published_value(semaphores[i]);
-      iree_status_t failure = (iree_status_t)iree_atomic_load(
-          &semaphores[i]->failure_status, iree_memory_order_acquire);
-      if (!iree_status_is_ok(failure)) {
-        IREE_TRACE_ZONE_END(z0);
-        return iree_status_clone(failure);
-      }
-      if (current_value >= minimum_values[i]) {
-        ++satisfied_count;
-      }
-    }
+  if (wait_all ? satisfied_count == count : satisfied_count != 0) {
     IREE_TRACE_ZONE_END(z0);
-    // A pre-existing failure wins even when another operand satisfies ANY.
-    const bool satisfied = wait_mode == IREE_ASYNC_WAIT_MODE_ALL
-                               ? satisfied_count == count
-                               : satisfied_count != 0;
-    return iree_status_from_code(satisfied ? IREE_STATUS_OK
-                                           : IREE_STATUS_DEADLINE_EXCEEDED);
+    return iree_ok_status();
   }
+  if (poll_only) {
+    IREE_TRACE_ZONE_END(z0);
+    return iree_status_from_code(IREE_STATUS_DEADLINE_EXCEEDED);
+  }
+
+  // ALL has a satisfied prefix. An unresolved ANY has no satisfied inputs.
+  semaphores += satisfied_count;
+  minimum_values += satisfied_count;
+  count -= satisfied_count;
 
   // Allocate timepoint storage. Use stack for small counts.
   iree_async_multi_wait_timepoint_t

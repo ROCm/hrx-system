@@ -1191,9 +1191,9 @@ TEST(MultiWaitTest, ImmediateTimeoutPollAllNoneSatisfied) {
   }
 }
 
-TEST(MultiWaitTest, LargeCountUsesHeapAllocation) {
-  // More than IREE_ASYNC_MULTI_WAIT_INLINE_CAPACITY (8) to exercise the
-  // heap allocation path.
+TEST(MultiWaitTest, ReadySetsDoNotAllocate) {
+  // Exceed inline capacity. A satisfied wait needs no callback storage, even
+  // with an infinite timeout and pending peers in an ANY wait.
   constexpr int kCount = 16;
   iree_async_semaphore_t* sems[kCount] = {};
   uint64_t values[kCount] = {};
@@ -1205,9 +1205,27 @@ TEST(MultiWaitTest, LargeCountUsesHeapAllocation) {
         iree_allocator_system(), &sems[i]));
   }
 
-  IREE_ASSERT_OK(iree_async_semaphore_multi_wait(
-      IREE_ASYNC_WAIT_MODE_ALL, sems, values, kCount, iree_immediate_timeout(),
-      IREE_ASYNC_WAIT_FLAG_NONE, iree_allocator_system()));
+  for (auto timeout : {iree_immediate_timeout(), iree_infinite_timeout()}) {
+    IREE_EXPECT_OK(iree_async_semaphore_multi_wait(
+        IREE_ASYNC_WAIT_MODE_ALL, sems, values, kCount, timeout,
+        IREE_ASYNC_WAIT_FLAG_NONE, iree_allocator_null()));
+  }
+
+  // Only the suffix starting at the first pending ALL input needs storage.
+  ++values[kCount - 1];
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_DEADLINE_EXCEEDED,
+                        iree_async_semaphore_multi_wait(
+                            IREE_ASYNC_WAIT_MODE_ALL, sems, values, kCount,
+                            iree_make_deadline(iree_time_now()),
+                            IREE_ASYNC_WAIT_FLAG_NONE, iree_allocator_null()));
+  --values[kCount - 1];
+
+  for (int i = 0; i < kCount - 1; ++i) {
+    ++values[i];
+  }
+  IREE_EXPECT_OK(iree_async_semaphore_multi_wait(
+      IREE_ASYNC_WAIT_MODE_ANY, sems, values, kCount, iree_infinite_timeout(),
+      IREE_ASYNC_WAIT_FLAG_NONE, iree_allocator_null()));
 
   for (int i = 0; i < kCount; ++i) {
     iree_async_semaphore_release(sems[i]);
