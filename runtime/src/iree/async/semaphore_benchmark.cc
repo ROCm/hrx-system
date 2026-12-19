@@ -5,6 +5,7 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
 #include <numeric>
+#include <thread>
 #include <vector>
 
 #include "benchmark/benchmark.h"
@@ -13,6 +14,31 @@
 #include "iree/base/api.h"
 
 namespace {
+
+struct Timelines {
+  explicit Timelines(size_t count) : semaphores(count) {
+    IREE_CHECK_OK(iree_async_proactor_create_platform(
+        iree_async_proactor_options_default(), iree_allocator_system(),
+        &proactor));
+    for (auto& semaphore : semaphores) {
+      IREE_CHECK_OK(iree_async_semaphore_create(
+          proactor, 0, 0, iree_allocator_system(), &semaphore));
+    }
+  }
+  Timelines(const Timelines&) = delete;
+  Timelines& operator=(const Timelines&) = delete;
+  ~Timelines() {
+    for (auto* semaphore : semaphores) {
+      iree_async_semaphore_release(semaphore);
+    }
+    iree_async_proactor_release(proactor);
+  }
+
+  // Shared by the software timelines for the duration of the benchmark.
+  iree_async_proactor_t* proactor = nullptr;
+  // Independent timelines initialized to zero.
+  std::vector<iree_async_semaphore_t*> semaphores;
+};
 
 // Registration order is independent of the order of timeline advancement.
 enum class Order { kForward, kReverse, kInterleaved };
@@ -32,18 +58,11 @@ enum class Operation {
 template <Operation operation, Order order>
 void BM_Timepoints(benchmark::State& state) {
   const size_t count = static_cast<size_t>(state.range(0));
-  iree_async_proactor_t* proactor = nullptr;
-  IREE_CHECK_OK(
-      iree_async_proactor_create_platform(iree_async_proactor_options_default(),
-                                          iree_allocator_system(), &proactor));
   // Batch small wait sets to amortize clock/pause overhead without charging
   // setup to the operation under test.
   const size_t batch_count = count < 256 ? 256 / count : 1;
-  std::vector<iree_async_semaphore_t*> semaphores(batch_count);
-  for (auto& semaphore : semaphores) {
-    IREE_CHECK_OK(iree_async_semaphore_create(
-        proactor, 0, 0, iree_allocator_system(), &semaphore));
-  }
+  Timelines timelines(batch_count);
+  auto& semaphores = timelines.semaphores;
   std::vector<iree_async_semaphore_timepoint_t> points(batch_count * count);
   std::vector<size_t> indices(count);
   std::iota(indices.begin(), indices.end(), size_t{0});
@@ -117,10 +136,6 @@ void BM_Timepoints(benchmark::State& state) {
   }
   state.SetItemsProcessed(state.iterations() *
                           static_cast<int64_t>(batch_count * count));
-  for (auto* semaphore : semaphores) {
-    iree_async_semaphore_release(semaphore);
-  }
-  iree_async_proactor_release(proactor);
 }
 
 BENCHMARK_TEMPLATE(BM_Timepoints, Operation::kRegister, Order::kForward)
@@ -162,5 +177,76 @@ BENCHMARK_TEMPLATE(BM_Timepoints, Operation::kSignalBelowMinimum,
     ->Arg(128)
     ->Arg(2048)
     ->Iterations(200);
+
+// One satisfied wait per iteration. ALL has every input ready. For ANY, only
+// the last input is ready and the others remain pending across iterations.
+void BM_MultiWaitReady(benchmark::State& state, iree_async_wait_mode_t mode) {
+  const size_t count = static_cast<size_t>(state.range(0));
+  Timelines timelines(count);
+  std::vector<uint64_t> values(count, mode == IREE_ASYNC_WAIT_MODE_ANY ? 1 : 0);
+  values.back() = 0;
+  for (auto _ : state) {
+    IREE_CHECK_OK(iree_async_semaphore_multi_wait(
+        mode, timelines.semaphores.data(), values.data(), count,
+        iree_infinite_timeout(), IREE_ASYNC_WAIT_FLAG_NONE,
+        iree_allocator_system()));
+  }
+}
+BENCHMARK_CAPTURE(BM_MultiWaitReady, All, IREE_ASYNC_WAIT_MODE_ALL)
+    ->Arg(1)
+    ->Arg(2)
+    ->Arg(8)
+    ->Arg(32);
+BENCHMARK_CAPTURE(BM_MultiWaitReady, Any, IREE_ASYNC_WAIT_MODE_ANY)
+    ->Arg(2)
+    ->Arg(8)
+    ->Arg(32);
+
+// One round trip per iteration. Two threads exchange a request and wait for
+// all its replies using the same policy in both directions. Neither can run
+// ahead of the other. The first round warms both threads before timing starts.
+void BM_MultiWaitRoundTrip(benchmark::State& state,
+                           iree_async_wait_flags_t flags) {
+  const size_t count = static_cast<size_t>(state.range(0));
+  Timelines timelines(1 + count);
+  auto* request = timelines.semaphores.front();
+  auto** replies = timelines.semaphores.data() + 1;
+  const uint64_t rounds = 1 + static_cast<uint64_t>(state.max_iterations);
+  std::vector<uint64_t> values(count);
+  std::thread responder([&] {
+    for (uint64_t value = 1; value <= rounds; ++value) {
+      IREE_CHECK_OK(iree_async_semaphore_multi_wait(
+          IREE_ASYNC_WAIT_MODE_ALL, &request, &value, 1,
+          iree_infinite_timeout(), flags, iree_allocator_system()));
+      for (size_t i = 0; i < count; ++i) {
+        IREE_CHECK_OK(iree_async_semaphore_signal(replies[i], value, nullptr));
+      }
+    }
+  });
+  auto round_trip = [&] {
+    for (auto& value : values) {
+      ++value;
+    }
+    IREE_CHECK_OK(iree_async_semaphore_signal(request, values[0], nullptr));
+    IREE_CHECK_OK(iree_async_semaphore_multi_wait(
+        IREE_ASYNC_WAIT_MODE_ALL, replies, values.data(), count,
+        iree_infinite_timeout(), flags, iree_allocator_system()));
+  };
+  round_trip();
+  for (auto _ : state) {
+    round_trip();
+  }
+  responder.join();
+}
+BENCHMARK_CAPTURE(BM_MultiWaitRoundTrip, Blocking, IREE_ASYNC_WAIT_FLAG_NONE)
+    ->Arg(1)
+    ->Arg(8)
+    ->MeasureProcessCPUTime()
+    ->UseRealTime();
+BENCHMARK_CAPTURE(BM_MultiWaitRoundTrip, Active, IREE_ASYNC_WAIT_FLAG_ACTIVE)
+    ->Arg(1)
+    ->Arg(8)
+    ->MeasureProcessCPUTime()
+    ->UseRealTime();
 
 }  // namespace
