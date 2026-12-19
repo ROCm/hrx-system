@@ -54,6 +54,44 @@ check.scenario @gaps {
   check.return
 }
 
+// Both offsets lie inside a DMA word. The bytes on either side of the
+// destination packet, including its two neighboring halfwords, are live.
+kernel.def @copy_interior_bytes() {
+  %unit = index.constant 1 : index
+  kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%unit, %unit, %unit) : index
+} launch(%input: buffer, %output: buffer) {
+  %source, %destination = buffer.assume.noalias %input, %output : buffer, buffer
+  %base = index.constant 0 : offset
+  %src = buffer.view %source[%base] : buffer -> view<16xi8>
+  %dst = buffer.view %destination[%base] : buffer -> view<16xi8>
+  %values = vector.load %src[10] : view<16xi8> -> vector<4xi8>
+  vector.store %values, %dst[6] : vector<4xi8>, view<16xi8>
+  kernel.return
+}
+
+func.def @copy_interior_halfwords(%input: buffer, %output: buffer) {
+  %base = index.constant 0 : offset
+  %src = buffer.view %input[%base] : buffer -> view<8xi16>
+  %dst = buffer.view %output[%base] : buffer -> view<8xi16>
+  %first = view.load %src[5] : view<8xi16> -> i16
+  %second = view.load %src[6] : view<8xi16> -> i16
+  view.store %first, %dst[3] : i16, view<8xi16>
+  view.store %second, %dst[4] : i16, view<8xi16>
+  func.return
+}
+
+check.scenario @interior_bytes {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %input = check.generate.iota offset(0) step(1) : tensor<16xi8>
+    %output = check.generate.iota offset(-1) step(-1) : tensor<16xi8>
+    check.compare<@copy_interior_bytes, @copy_interior_halfwords>(%input, %output) : (tensor<16xi8>, tensor<16xi8>) -> () {
+      check.expect.bitwise actual(%input) expected(%input) : tensor<16xi8>
+      check.expect.bitwise actual(%output) expected(%output) : tensor<16xi8>
+    }
+  }
+  check.return
+}
+
 // Exchange two groups of three X registers in place. The middle of each
 // row crosses a 1 KiB addressing window. Every overwritten word belongs
 // to the other group, and the unused portions of each row stay live.

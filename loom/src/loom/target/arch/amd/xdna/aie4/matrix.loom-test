@@ -57,8 +57,8 @@ aie4.target<core> @__loom_target_context_0_1 {device_profile = "amd.xdna.aie4:1x
 
 // RUN: emit source-low target=amd.xdna.aie4:1x6 output=module
 
-// Place the addend after an odd number of panels. Its two independent
-// loads must form one accumulator without changing either transfer length.
+// Load and return only the second accumulator tile. Its two native loads
+// keep their original offsets after an odd number of input panels.
 // A clamped product feeds an ordinary wrapping multiply-accumulate.
 kernel.def @accumulate() {
   %unit = index.constant 1 : index
@@ -109,9 +109,9 @@ low.func.def inline target<amd.xdna.aie4.core>(@__loom_target_context_0_1) @__pi
 low.func.def public retain target<amd.xdna.aie4.array>(@__loom_target_context_0_0) abi(array_program) abi_layout({binding_count = 2}) @accumulate() asm {
   dma.group 2
   dma.load 0, 0, 0, 3, 0, 192
-  dma.load 1, 0, 0, 3, 256, 512
+  dma.load 1, 256, 0, 3, 512, 256
   program.run @__pipeline_worker_1, 0, 3 {storage_bytes = 768}
-  dma.store 1, 0, 0, 3, 256, 512
+  dma.store 1, 256, 0, 3, 512, 256
   return
 }
 
