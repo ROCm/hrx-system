@@ -99,15 +99,33 @@ TEST(LoopDomainTest, IndependentAxesMatchEnumeratedUnion) {
         ASSERT_TRUE(
             loom_counted_range_project(&inner, column, &begin, &axes[1]));
         EXPECT_EQ(begin, addresses.front());
-        int64_t length;
-        ASSERT_EQ(loom_counted_axes_cover_interval(axes, 2, width, &length),
-                  dense);
-        if (dense) {
-          EXPECT_EQ(length, span);
+        loom_counted_rows_t rows;
+        const bool projected =
+            loom_counted_axes_project_rows(axes, 2, width, &rows);
+        ASSERT_EQ(projected && rows.stride == 0, dense);
+        if (!projected) {
+          continue;
         }
+        ASSERT_EQ(rows.last_offset, span - rows.width);
+        std::vector<int64_t> covered;
+        for (int64_t offset = 0; offset < span; ++offset) {
+          if (!rows.stride || offset % rows.stride < rows.width) {
+            covered.push_back(begin + offset);
+          }
+        }
+        EXPECT_EQ(covered, addresses);
       }
     }
   }
+}
+
+TEST(LoopDomainTest, OuterAxisExtendsRowRepetitions) {
+  loom_counted_axis_t axes[] = {{48, 2}, {4, 2}, {16, 3}};
+  loom_counted_rows_t rows;
+  ASSERT_TRUE(loom_counted_axes_project_rows(axes, 3, 4, &rows));
+  EXPECT_EQ(rows.width, 8);
+  EXPECT_EQ(rows.stride, 16);
+  EXPECT_EQ(rows.last_offset, 80);
 }
 
 TEST(LoopDomainTest, IndependentAxisProductCannotWrap) {
@@ -116,8 +134,10 @@ TEST(LoopDomainTest, IndependentAxisProductCannotWrap) {
   loom_counted_axis_t axis;
   EXPECT_FALSE(loom_counted_range_project(&pair, INT64_MIN, &begin, &axis));
   loom_counted_axis_t axes[] = {{1, INT64_MAX}, {1, 2}};
-  int64_t length;
-  EXPECT_FALSE(loom_counted_axes_cover_interval(axes, 2, 1, &length));
+  loom_counted_rows_t rows;
+  EXPECT_FALSE(loom_counted_axes_project_rows(axes, 2, 1, &rows));
+  loom_counted_axis_t repeated = {INT64_MAX, 3};
+  EXPECT_FALSE(loom_counted_axes_project_rows(&repeated, 1, 1, &rows));
 }
 
 TEST(LoopDomainTest, RangeFactsProveNonemptyDomain) {

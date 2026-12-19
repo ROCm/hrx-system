@@ -54,12 +54,22 @@ bool loom_counted_range_project(const loom_counted_range_t* range,
                                 int64_t coefficient, int64_t* inout_base,
                                 loom_counted_axis_t* out_axis);
 
-// Starting with |width| consecutive units, computes the size of their union
-// over all combinations of independent axes. Reorders caller scratch by
-// physical stride. Overlap is allowed, gaps and overflow are not.
-bool loom_counted_axes_cover_interval(loom_counted_axis_t* axes,
-                                      iree_host_size_t axis_count,
-                                      int64_t width, int64_t* out_length);
+// Exact union of equal-width intervals, relative to the lowest address.
+typedef struct loom_counted_rows_t {
+  // Number of consecutive address units in each row.
+  int64_t width;
+  // Distance between row starts, or zero for a single dense interval.
+  int64_t stride;
+  // Start of the final row, inclusive. Zero for a single interval.
+  int64_t last_offset;
+} loom_counted_rows_t;
+
+// Projects |width| consecutive units over independent axes. Reorders the
+// caller's scratch by physical stride. Overlapping intervals can form a
+// dense row. Any gaps must repeat uniformly, without enumerating iterations.
+bool loom_counted_axes_project_rows(loom_counted_axis_t* axes,
+                                    iree_host_size_t axis_count, int64_t width,
+                                    loom_counted_rows_t* out_rows);
 
 // Maps each induction value i to |width| consecutive units beginning at
 // base + coefficient*i, where width is positive. Succeeds when they cover

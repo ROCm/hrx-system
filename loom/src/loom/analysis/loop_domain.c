@@ -31,9 +31,9 @@ bool loom_counted_range_project(const loom_counted_range_t* range,
   return true;
 }
 
-bool loom_counted_axes_cover_interval(loom_counted_axis_t* axes,
-                                      iree_host_size_t axis_count,
-                                      int64_t width, int64_t* out_length) {
+bool loom_counted_axes_project_rows(loom_counted_axis_t* axes,
+                                    iree_host_size_t axis_count, int64_t width,
+                                    loom_counted_rows_t* out_rows) {
   // The innermost address dimension need not be the innermost loop.
   for (iree_host_size_t i = 1; i < axis_count; ++i) {
     const loom_counted_axis_t axis = axes[i];
@@ -43,15 +43,29 @@ bool loom_counted_axes_cover_interval(loom_counted_axis_t* axes,
     }
     axes[j] = axis;
   }
+  loom_counted_rows_t rows = {.width = width};
   for (iree_host_size_t i = 0; i < axis_count; ++i) {
-    // If this stride leaves a gap, so does every larger stride.
-    if (axes[i].stride > width ||
-        !iree_checked_mul_add_i64(width, axes[i].stride, axes[i].count - 1,
-                                  &width)) {
+    const loom_counted_axis_t axis = axes[i];
+    if (axis.stride <= rows.width) {
+      if (!iree_checked_mul_add_i64(rows.width, axis.stride, axis.count - 1,
+                                    &rows.width)) {
+        return false;
+      }
+      continue;
+    }
+    // The first gap fixes the pitch. A larger axis can place another group
+    // of rows immediately after those already covered.
+    if (!rows.stride) {
+      rows.stride = axis.stride;
+    } else if (axis.stride - rows.stride != rows.last_offset) {
+      return false;
+    }
+    if (!iree_checked_mul_add_i64(rows.last_offset, axis.stride, axis.count - 1,
+                                  &rows.last_offset)) {
       return false;
     }
   }
-  *out_length = width;
+  *out_rows = rows;
   return true;
 }
 

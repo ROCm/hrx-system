@@ -130,6 +130,43 @@ CHECK-COUNT-1: *direction = workgroup_to_global*
 
 // RUN: with-checks pass target=amd.xdna.aie2p:amd.xdna.strix.17f0_10 aie2p-realize-kernel
 
+// The two halves of each row arrive out of order in two interleaved planes.
+// The shorter loop leaves two half-rows unwritten in the other binding.
+kernel.def @interleaved_rows() {
+  %unit = index.constant 1 : index
+  kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%unit, %unit, %unit) : index
+} launch(%complete: buffer, %partial: buffer) {
+  %all, %some = buffer.assume.noalias %complete, %partial : buffer, buffer
+  %base = index.constant 0 : offset
+  %planes = buffer.view %all[%base] : buffer -> view<2x6x8xi32>
+  %ragged = buffer.view %some[%base] : buffer -> view<6x8xi32>
+  %begin = index.constant 0 : index
+  %rows = index.constant 6 : index
+  %short_rows = index.constant 4 : index
+  %step = index.constant 1 : index
+  %packet = vector.splati 7 : vector<4xi32>
+  scf.for %row = [%begin to %rows step %step] {
+    vector.store %packet, %planes[1, %row, 4] : vector<4xi32>, view<2x6x8xi32>
+    vector.store %packet, %planes[0, %row, 0] : vector<4xi32>, view<2x6x8xi32>
+    vector.store %packet, %ragged[%row, 4] : vector<4xi32>, view<6x8xi32>
+    vector.store %packet, %planes[1, %row, 0] : vector<4xi32>, view<2x6x8xi32>
+    vector.store %packet, %planes[0, %row, 4] : vector<4xi32>, view<2x6x8xi32>
+  }
+  scf.for %row = [%begin to %short_rows step %step] {
+    vector.store %packet, %ragged[%row, 0] : vector<4xi32>, view<6x8xi32>
+  }
+  kernel.return
+}
+
+// ----
+CHECK-NOT: *direction = global_to_workgroup*view<384xi8>*
+CHECK-COUNT-1: *direction = global_to_workgroup*view<192xi8>*
+CHECK-COUNT-2: *direction = workgroup_to_global*
+
+// ====
+
+// RUN: with-checks pass target=amd.xdna.aie2p:amd.xdna.strix.17f0_10 aie2p-realize-kernel
+
 // Expand a table backward in place and publish a second copy. Both
 // records are fully written. Only the local record supplies input.
 kernel.def @expand_and_copy() {
