@@ -582,7 +582,7 @@ iree_status_t iree_hal_fixed_block_pool_query_backing_request(
 }
 
 static iree_status_t iree_hal_fixed_block_pool_create_impl(
-    iree_hal_pool_t* backing_pool, const iree_hal_pool_buffer_range_t* range,
+    iree_hal_pool_t* backing_pool, iree_hal_pool_buffer_range_t* range,
     const iree_hal_fixed_block_pool_options_t* options,
     iree_allocator_t host_allocator, iree_hal_pool_t** out_pool) {
   iree_hal_pool_capabilities_t capabilities = {0};
@@ -717,10 +717,13 @@ iree_status_t iree_hal_fixed_block_pool_create_from_buffer(
   }
   iree_hal_pool_buffer_range_t range;
   IREE_RETURN_IF_ERROR(iree_hal_pool_buffer_range_initialize(
-      buffer, offset, length, alignment, &options->asan, &range));
+      buffer, offset, length, alignment, &options->asan,
+      IREE_HAL_ASAN_PREPARE_FLAG_ALLOW_SUBRANGE_UPDATES, &range));
   iree_status_t status = iree_hal_fixed_block_pool_create_impl(
       NULL, &range, options, host_allocator, out_pool);
-  iree_hal_pool_buffer_range_deinitialize(&range);
+  if (!iree_status_is_ok(status)) {
+    iree_hal_pool_buffer_range_deinitialize(&range);
+  }
   return status;
 }
 
@@ -1611,13 +1614,8 @@ static iree_status_t iree_hal_fixed_block_pool_validate_asan(
   if (pool->backing_pool) {
     return iree_hal_pool_validate_asan_options(pool->backing_pool, options);
   }
-  const iree_hal_buffer_range_advice_t* advice =
-      pool->slabs.head->range.memory.backing->advice;
-  if (!advice) {
-    return iree_make_status(IREE_STATUS_FAILED_PRECONDITION,
-                            "buffer has no native ASAN range advice");
-  }
-  return advice->validate_asan(advice->user_data, options);
+  return iree_hal_pool_buffer_range_validate_asan(&pool->slabs.head->range,
+                                                  options);
 }
 
 static void iree_hal_fixed_block_pool_query_stats(

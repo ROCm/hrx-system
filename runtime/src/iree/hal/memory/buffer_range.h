@@ -14,7 +14,7 @@ extern "C" {
 #endif  // __cplusplus
 
 // Retained prepared range for a pool or offset allocator. Ownership is one
-// buffer reference; explicitly managed allocation epochs remain the caller's
+// buffer reference and any advice capacity. Managed epochs remain the caller's
 // obligation, including a child pool holding an ordinary backing reservation.
 typedef struct iree_hal_pool_buffer_range_t {
   // Source view retained until this range is deinitialized.
@@ -25,17 +25,29 @@ typedef struct iree_hal_pool_buffer_range_t {
   iree_device_size_t length;
   // Captured storage facts with offset at the first managed byte.
   iree_hal_buffer_memory_view_t memory;
+  // Optional ownership of capacity for later, infallible bounds updates.
+  iree_hal_resource_t* asan_owner;
 } iree_hal_pool_buffer_range_t;
 
+// Transfers the complete range and clears the original.
+static inline iree_hal_pool_buffer_range_t iree_hal_pool_buffer_range_move(
+    iree_hal_pool_buffer_range_t* range) {
+  iree_hal_pool_buffer_range_t moved = *range;
+  memset(range, 0, sizeof(*range));
+  return moved;
+}
+
 // Qualifies and retains a prepared buffer range. Rounds its endpoints inward to
-// alignment, including the backing's independent maintenance granule. No bytes
-// outside the supplied range are used. The requested address alignment must be
-// supported by the backing; the maintenance granule may be larger without
-// implying stronger address alignment. Failure leaves an empty output.
+// alignment and to complete maintenance and ASAN shadow granules. No bytes
+// outside the supplied range are used. The requested address alignment must
+// be supported by the backing. Larger granules do not imply stronger address
+// alignment. |asan_flags| describes future updates to the aligned range.
+// Failure leaves an empty output.
 iree_status_t iree_hal_pool_buffer_range_initialize(
     iree_hal_buffer_t* buffer, iree_device_size_t offset,
     iree_device_size_t length, iree_device_size_t alignment,
     const iree_hal_asan_pool_options_t* asan,
+    iree_hal_asan_prepare_flags_t asan_flags,
     iree_hal_pool_buffer_range_t* out_range);
 
 // Retains a live reservation's complete prepared range without changing its
@@ -51,15 +63,18 @@ iree_status_t iree_hal_pool_buffer_range_capture(
 // Qualifies and retains a live reservation's prepared view, materializing a
 // native buffer only when the parent requires it. Preserves the reservation's
 // memory contract and native coordinates without an intermediate subspan.
-// The caller keeps the parent token and returns it after deinitializing the
-// range. Failure leaves an empty output and does not consume the token.
+// |asan_flags| has the same meaning as in
+// iree_hal_pool_buffer_range_initialize. The caller keeps the parent token and
+// returns it after deinitializing the range. Failure leaves an empty output and
+// does not consume the token.
 iree_status_t iree_hal_pool_buffer_range_prepare(
     iree_hal_pool_t* pool, const iree_hal_pool_reservation_request_t* request,
     const iree_hal_pool_reservation_t* reservation,
     iree_device_size_t alignment, const iree_hal_asan_pool_options_t* asan,
+    iree_hal_asan_prepare_flags_t asan_flags,
     iree_hal_pool_buffer_range_t* out_range);
 
-// Releases the retained source after every child reservation has retired.
+// Releases advice capacity and then the source after child reservations retire.
 void iree_hal_pool_buffer_range_deinitialize(
     iree_hal_pool_buffer_range_t* range);
 
@@ -80,8 +95,12 @@ iree_status_t iree_hal_pool_buffer_range_materialize(
     iree_hal_buffer_release_callback_t release_callback,
     iree_allocator_t host_allocator, iree_hal_buffer_t** out_buffer);
 
-// Applies qualified lifecycle advice in the original native backing
-// coordinates.
+// Checks an enabled child policy without reserving capacity or changing bounds.
+iree_status_t iree_hal_pool_buffer_range_validate_asan(
+    const iree_hal_pool_buffer_range_t* range,
+    const iree_hal_asan_pool_options_t* options);
+
+// Applies qualified lifecycle advice in native backing coordinates.
 void iree_hal_pool_buffer_range_advise_asan(
     const iree_hal_pool_buffer_range_t* range, iree_device_size_t offset,
     iree_hal_asan_range_advice_flags_t flags,

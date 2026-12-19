@@ -917,20 +917,50 @@ typedef struct iree_hal_buffer_binding_layout_t {
 IREE_API_EXPORT const iree_hal_buffer_binding_layout_t*
 iree_hal_heap_buffer_binding_layout(void);
 
-// Native allocation lifecycle operations. Qualification happens when a child
-// allocator is constructed; accepted advice is infallible at caller-ordered
-// allocation and release execution boundaries.
+// Extent of the bounds updates the caller may issue through advise_asan.
+typedef uint32_t iree_hal_asan_prepare_flags_t;
+enum iree_hal_asan_prepare_flag_bits_e {
+  // Each update covers the entire prepared backing range. The user bytes
+  // within it may still occupy a shorter span, with padding on either side.
+  IREE_HAL_ASAN_PREPARE_FLAG_NONE = 0u,
+  // Reserve capacity for updates to any subrange aligned to shadow granules.
+  // Each advise_asan replaces bounds in [offset, offset + backing_length)
+  // from its layout and preserves all bounds outside that interval.
+  IREE_HAL_ASAN_PREPARE_FLAG_ALLOW_SUBRANGE_UPDATES = 1u << 0,
+};
+
+// Capacity for future ordered ASAN bounds updates. Preparing or releasing
+// capacity leaves current bounds and physical mappings unchanged.
+typedef struct iree_hal_buffer_asan_preparation_t {
+  // Backing coordinates, including all allocator padding.
+  iree_hal_buffer_range_t range;
+  // Scope of future updates, independent of how the caller acquired the range.
+  iree_hal_asan_prepare_flags_t flags;
+  // Optional owned output. Hold through the last update and release before
+  // returning the backing range.
+  iree_hal_resource_t* owner;
+} iree_hal_buffer_asan_preparation_t;
+
+// Native allocation lifecycle operations. Admission may fail when acquiring
+// backing. Subsequent advice is infallible at caller-ordered allocation and
+// release execution boundaries.
 typedef struct iree_hal_buffer_range_advice_t {
   // Borrowed native allocation state, covered by the backing's lifetime.
   void* user_data;
-  // Qualifies sanitizer policy without changing the allocation.
-  iree_status_t (*validate_asan)(void* user_data,
-                                 const iree_hal_asan_pool_options_t* options);
+  // A NULL preparation checks only the policy. Otherwise, success guarantees
+  // capacity for the updates described by range and flags. Return one owned
+  // reference, or NULL if the backing already supplies that capacity.
+  // Failure transfers no ownership. |options| and |preparation| are borrowed
+  // for the call.
+  iree_status_t (*prepare_asan)(
+      void* user_data, const iree_hal_asan_pool_options_t* options,
+      iree_hal_buffer_asan_preparation_t* preparation);
   // Prepares an exclusively owned, retired range in native coordinates.
   // May touch its contents; bytes outside the range remain unchanged.
   void (*prefault)(void* user_data, iree_device_size_t offset,
                    iree_device_size_t length);
-  // Applies advice in native backing coordinates.
+  // Applies advice in native backing coordinates. The layout is borrowed
+  // for the call.
   void (*advise_asan)(void* user_data, iree_device_size_t offset,
                       iree_hal_asan_range_advice_flags_t flags,
                       const iree_hal_asan_allocation_layout_t* layout);

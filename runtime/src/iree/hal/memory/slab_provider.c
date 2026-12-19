@@ -401,8 +401,13 @@ bool iree_hal_slab_provider_visited(
   return false;
 }
 
-static iree_status_t iree_hal_slab_buffer_validate_asan(
-    void* user_data, const iree_hal_asan_pool_options_t* options) {
+static iree_status_t iree_hal_slab_buffer_prepare_asan(
+    void* user_data, const iree_hal_asan_pool_options_t* options,
+    iree_hal_buffer_asan_preparation_t* preparation) {
+  // A slab already supplies capacity for updates anywhere in its backing.
+  if (preparation) {
+    preparation->owner = NULL;
+  }
   const iree_hal_slab_buffer_backing_t* backing = user_data;
   return iree_hal_slab_provider_validate_asan_options(backing->provider,
                                                       options);
@@ -435,7 +440,7 @@ void iree_hal_slab_buffer_backing_initialize(
   out_backing->slab = slab;
   out_backing->advice = (iree_hal_buffer_range_advice_t){
       .user_data = out_backing,
-      .validate_asan = iree_hal_slab_buffer_validate_asan,
+      .prepare_asan = iree_hal_slab_buffer_prepare_asan,
       .prefault = iree_hal_slab_buffer_prefault,
       .advise_asan = iree_hal_slab_buffer_advise_asan,
   };

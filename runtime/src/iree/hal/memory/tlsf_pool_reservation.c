@@ -104,7 +104,8 @@ iree_status_t iree_hal_tlsf_pool_dedicated_prepare(
   backing->reservation = reservation;
   status = iree_hal_pool_buffer_range_prepare(
       backing_pool, backing_request, &backing->reservation,
-      backing_request->min_alignment, asan, &backing->range);
+      backing_request->min_alignment, asan, IREE_HAL_ASAN_PREPARE_FLAG_NONE,
+      &backing->range);
   backing->range.memory.reuse_frontier = info.reuse_frontier;
   if (iree_status_is_ok(status) &&
       iree_hal_asan_pool_options_is_enabled(asan)) {

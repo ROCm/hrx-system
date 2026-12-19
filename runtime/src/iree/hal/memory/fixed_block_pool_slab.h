@@ -87,10 +87,9 @@ iree_status_t iree_hal_fixed_block_pool_slab_prepare(
     iree_hal_fixed_block_pool_slab_t* reusable_slab,
     iree_hal_fixed_block_pool_slab_t** out_slab);
 
-// Retains a finite range and prepares its block metadata without a parent
-// token.
+// Initializes block metadata and takes ownership of |range| on success.
 iree_status_t iree_hal_fixed_block_pool_slab_allocate(
-    const iree_hal_pool_buffer_range_t* range,
+    iree_hal_pool_buffer_range_t* range,
     const iree_hal_fixed_block_pool_geometry_t* geometry,
     const iree_hal_asan_pool_options_t* asan,
     const iree_async_frontier_t* initial_frontier,

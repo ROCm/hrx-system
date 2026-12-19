@@ -648,7 +648,7 @@ static iree_status_t loom_runtime_virtual_pool_create_entry(
     status = iree_hal_pool_buffer_range_initialize(
         loom_runtime_virtual_buffer_handle(entry->storage), 0,
         IREE_HAL_WHOLE_BUFFER, pool->geometry.granularity, &asan,
-        &entry->range);
+        IREE_HAL_ASAN_PREPARE_FLAG_NONE, &entry->range);
   }
   if (iree_status_is_ok(status)) {
     iree_slim_mutex_lock(&pool->mutex);

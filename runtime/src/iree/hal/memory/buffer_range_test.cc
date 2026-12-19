@@ -22,6 +22,93 @@
 
 namespace {
 
+constexpr iree_hal_asan_pool_options_t kAsan = {
+    .mode = IREE_HAL_ASAN_POOL_MODE_SHADOW,
+    .shadow_granule_size = 8,
+    .redzone_size = 16,
+    .backing_alignment = 16,
+};
+
+enum AdviceEvent {
+  kCheckPolicy,
+  kDeny,
+  kPrepare,
+  kAllocate,
+  kRelease,
+  kReturnCapacity,
+  kReturnBacking,
+};
+
+// A native provider with capacity for one prepared range at a time.
+struct RangeAdvice : iree_hal_resource_t {
+  // Borrowed copy of the admitted interval and its live capacity token.
+  iree_hal_buffer_asan_preparation_t prepared = {};
+  // Provider observations in callback order.
+  std::vector<AdviceEvent> events;
+  // Published with the native backing facts.
+  const iree_hal_buffer_range_advice_t advice = {
+      .user_data = this,
+      .prepare_asan = Prepare,
+      .advise_asan = Advise,
+  };
+
+  static iree_status_t Prepare(
+      void* user_data, const iree_hal_asan_pool_options_t* options,
+      iree_hal_buffer_asan_preparation_t* preparation) {
+    auto* self = static_cast<RangeAdvice*>(user_data);
+    EXPECT_EQ(options->mode, IREE_HAL_ASAN_POOL_MODE_SHADOW);
+    if (!preparation) {
+      self->events.push_back(kCheckPolicy);
+      return iree_ok_status();
+    }
+    if (self->prepared.owner) {
+      self->events.push_back(kDeny);
+      return iree_status_from_code(IREE_STATUS_RESOURCE_EXHAUSTED);
+    }
+    static const iree_hal_resource_vtable_t vtable = {
+        .destroy =
+            [](iree_hal_resource_t* resource) {
+              auto* self = static_cast<RangeAdvice*>(resource);
+              self->events.push_back(kReturnCapacity);
+              self->prepared = {};
+            },
+    };
+    iree_hal_resource_initialize(&vtable, self);
+    preparation->owner = self;
+    self->prepared = *preparation;
+    self->events.push_back(kPrepare);
+    return iree_ok_status();
+  }
+
+  static void Advise(void* user_data, iree_device_size_t offset,
+                     iree_hal_asan_range_advice_flags_t flags,
+                     const iree_hal_asan_allocation_layout_t* layout) {
+    auto* self = static_cast<RangeAdvice*>(user_data);
+    ASSERT_NE(self->prepared.owner, nullptr);
+    const auto& range = self->prepared.range;
+    if (self->prepared.flags == IREE_HAL_ASAN_PREPARE_FLAG_NONE) {
+      EXPECT_EQ(offset, range.byte_offset);
+      EXPECT_EQ(layout->backing_length, range.byte_length);
+    } else {
+      EXPECT_GE(offset, range.byte_offset);
+      EXPECT_LE(offset + layout->backing_length,
+                range.byte_offset + range.byte_length);
+    }
+    if (flags == IREE_HAL_ASAN_RANGE_ADVICE_FLAG_ALLOCATED) {
+      self->events.push_back(kAllocate);
+    } else {
+      EXPECT_EQ(flags, IREE_HAL_ASAN_RANGE_ADVICE_FLAG_RELEASED);
+      self->events.push_back(kRelease);
+    }
+  }
+
+  static void ReturnBacking(void* user_data, iree_hal_buffer_t*) {
+    auto* self = static_cast<RangeAdvice*>(user_data);
+    EXPECT_EQ(self->prepared.owner, nullptr);
+    self->events.push_back(kReturnBacking);
+  }
+};
+
 class BufferRangeTest : public ::testing::TestWithParam<bool> {
  protected:
   void SetUp() override {
@@ -96,11 +183,13 @@ class BufferRangeTest : public ::testing::TestWithParam<bool> {
                             iree_device_size_t offset,
                             iree_device_size_t length,
                             uint8_t frontier_capacity,
+                            const iree_hal_asan_pool_options_t& asan,
                             iree_hal_pool_t** out_pool) {
     iree_status_t status = iree_ok_status();
     if (GetParam()) {
       iree_hal_tlsf_pool_options_t options = {};
       options.tlsf_options.frontier_capacity = frontier_capacity;
+      options.asan = asan;
       status = iree_hal_tlsf_pool_create_from_buffer(
           buffer, offset, length, &options, allocator_, out_pool);
     } else {
@@ -108,6 +197,7 @@ class BufferRangeTest : public ::testing::TestWithParam<bool> {
           .block_size = 256,
       };
       options.frontier_capacity = frontier_capacity;
+      options.asan = asan;
       status = iree_hal_fixed_block_pool_create_from_buffer(
           buffer, offset, length, &options, allocator_, out_pool);
     }
@@ -124,6 +214,7 @@ class BufferRangeTest : public ::testing::TestWithParam<bool> {
     maintenance_storage_.fill(0x11);
     maintenance_backing_.notification = notification_;
     maintenance_backing_.tracker = tracker_;
+    maintenance_backing_.advice = &range_advice_.advice;
     maintenance_backing_.allocation_alignment = 64;
     maintenance_backing_.maintenance_alignment = 256;
     const iree_hal_buffer_placement_t placement = {
@@ -132,8 +223,8 @@ class BufferRangeTest : public ::testing::TestWithParam<bool> {
     IREE_RETURN_IF_ERROR(iree_hal_heap_buffer_wrap(
         placement, IREE_HAL_CPU_SLAB_PROVIDER_MEMORY_TYPE,
         IREE_HAL_MEMORY_ACCESS_ALL, usage_, 4096,
-        iree_make_byte_span(maintenance_storage_.data() + 64, 4096), {},
-        allocator_, out_buffer));
+        iree_make_byte_span(maintenance_storage_.data() + 64, 4096),
+        {RangeAdvice::ReturnBacking, &range_advice_}, allocator_, out_buffer));
     (*out_buffer)->memory.backing = &maintenance_backing_;
     buffers_.push_back(*out_buffer);
     return iree_ok_status();
@@ -161,6 +252,8 @@ class BufferRangeTest : public ::testing::TestWithParam<bool> {
   iree_device_size_t min_alignment_ = 0;
   // Imported native storage with explicit padding before byte zero.
   alignas(256) std::array<uint8_t, 4096 + 64> maintenance_storage_;
+  // Native sanitizer capacity for the imported storage.
+  RangeAdvice range_advice_;
   // Immutable native facts borrowed by the imported buffer and descendants.
   iree_hal_buffer_backing_facts_t maintenance_backing_ = {};
 };
@@ -204,7 +297,7 @@ TEST_P(BufferRangeTest, InheritsExactHistoryThroughSplitsAndRollback) {
       iree_hal_make_pool_reservation_request(256, min_alignment_);
   iree_hal_pool_reservation_t reservation;
   iree_hal_pool_acquire_info_t info;
-  IREE_ASSERT_OK(CreateChild(source, 128, 1024, 1, &child));
+  IREE_ASSERT_OK(CreateChild(source, 128, 1024, 1, {}, &child));
   IREE_ASSERT_OK(iree_hal_pool_acquire_reservations_sync(
       child, 1, &request, nullptr,
       IREE_HAL_POOL_RESERVE_FLAG_ALLOW_WAIT_FRONTIER, &reservation, &info,
@@ -225,7 +318,7 @@ TEST_P(BufferRangeTest, InheritsExactHistoryThroughSplitsAndRollback) {
       &satisfied));
   EXPECT_FALSE(satisfied);
 
-  IREE_ASSERT_OK(CreateChild(source, 128, 1024, 2, &child));
+  IREE_ASSERT_OK(CreateChild(source, 128, 1024, 2, {}, &child));
   IREE_ASSERT_OK(iree_hal_pool_acquire_reservations_sync(
       child, 1, &request, nullptr, IREE_HAL_POOL_RESERVE_FLAG_NONE,
       &reservation, &info, &result));
@@ -288,11 +381,11 @@ TEST_P(BufferRangeTest, EnforcesVisibleRange) {
   IREE_ASSERT_OK(Allocate(source_pool_, 4096, &source));
   iree_hal_pool_t* child = nullptr;
   IREE_EXPECT_STATUS_IS(IREE_STATUS_OUT_OF_RANGE,
-                        CreateChild(source, 4000, 256, 2, &child));
+                        CreateChild(source, 4000, 256, 2, {}, &child));
   IREE_EXPECT_STATUS_IS(
       IREE_STATUS_OUT_OF_RANGE,
-      CreateChild(source, 4096, IREE_HAL_WHOLE_BUFFER, 2, &child));
-  IREE_ASSERT_OK(CreateChild(source, 128, 512, 2, &child));
+      CreateChild(source, 4096, IREE_HAL_WHOLE_BUFFER, 2, {}, &child));
+  IREE_ASSERT_OK(CreateChild(source, 128, 512, 2, {}, &child));
   iree_hal_buffer_t* buffer = nullptr;
   IREE_ASSERT_OK(Allocate(child, 64, &buffer));
   EXPECT_EQ(128u, iree_hal_buffer_memory_view(buffer).offset);
@@ -302,7 +395,7 @@ TEST_P(BufferRangeTest, CapturesExactPreparedRangeWithoutAnotherBuffer) {
   iree_hal_buffer_t* source = nullptr;
   IREE_ASSERT_OK(Allocate(source_pool_, 4096, &source));
   iree_hal_pool_t* child = nullptr;
-  IREE_ASSERT_OK(CreateChild(source, 128, 1024, 2, &child));
+  IREE_ASSERT_OK(CreateChild(source, 128, 1024, 2, {}, &child));
   const auto request = iree_hal_make_pool_reservation_request(73, 1);
   iree_hal_pool_reservation_t reservation;
   iree_hal_pool_acquire_info_t info;
@@ -333,14 +426,19 @@ TEST_P(BufferRangeTest, CapturesExactPreparedRangeWithoutAnotherBuffer) {
   iree_hal_pool_buffer_range_t aligned_range;
   const iree_hal_asan_pool_options_t asan = {};
   IREE_ASSERT_OK(iree_hal_pool_buffer_range_prepare(
-      child, &request, &reservation, 16, &asan, &aligned_range));
+      child, &request, &reservation, 16, &asan,
+      IREE_HAL_ASAN_PREPARE_FLAG_ALLOW_SUBRANGE_UPDATES, &aligned_range));
   EXPECT_EQ(aligned_range.length, 64u);
+  EXPECT_EQ(aligned_range.asan_owner, nullptr);
   iree_hal_pool_buffer_range_deinitialize(&aligned_range);
   IREE_EXPECT_STATUS_IS(
       IREE_STATUS_INVALID_ARGUMENT,
-      iree_hal_pool_buffer_range_prepare(child, &request, &reservation, 3,
-                                         &asan, &aligned_range));
+      iree_hal_pool_buffer_range_prepare(
+          child, &request, &reservation, 3, &asan,
+          IREE_HAL_ASAN_PREPARE_FLAG_ALLOW_SUBRANGE_UPDATES, &aligned_range));
   EXPECT_EQ(aligned_range.buffer, nullptr);
+  EXPECT_EQ(aligned_range.asan_owner, nullptr);
+  EXPECT_EQ(range.asan_owner, nullptr);
 
   iree_hal_buffer_t* materialized = nullptr;
   IREE_ASSERT_OK(iree_hal_pool_buffer_range_materialize(
@@ -567,6 +665,152 @@ TEST_P(BufferRangeTest, MaintenanceGranulesSurviveGrowableChildren) {
   IREE_ASSERT_OK(
       iree_hal_buffer_map_read(source, 0, actual.data(), actual.size()));
   EXPECT_EQ(actual, expected);
+}
+
+TEST_P(BufferRangeTest, FiniteArenaPreparesAlignedNativeRangeOnce) {
+  iree_hal_buffer_t* source = nullptr;
+  IREE_ASSERT_OK(CreateMaintenanceBuffer(&source));
+  // The imported binding starts 64 bytes into native storage.
+  source->memory.offset = 64;
+  iree_hal_buffer_t* view = nullptr;
+  IREE_ASSERT_OK(iree_hal_buffer_subspan(source, 3, 4093, allocator_, &view));
+  buffers_.push_back(view);
+  iree_hal_pool_t* child = nullptr;
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_OUT_OF_RANGE,
+                        CreateChild(view, 2, 128, 2, kAsan, &child));
+  EXPECT_TRUE(range_advice_.events.empty());
+  IREE_ASSERT_OK(CreateChild(view, 2, 1536, 2, kAsan, &child));
+  // View byte 2 is binding byte 5 and native byte 69. Only the complete
+  // maintenance granules in [256, 1536) belong to this arena.
+  EXPECT_EQ(range_advice_.prepared.range.byte_offset, 256u);
+  EXPECT_EQ(range_advice_.prepared.range.byte_length, 1280u);
+  EXPECT_EQ(range_advice_.prepared.flags,
+            IREE_HAL_ASAN_PREPARE_FLAG_ALLOW_SUBRANGE_UPDATES);
+  IREE_ASSERT_OK(iree_hal_pool_validate_asan_options(child, &kAsan));
+  EXPECT_THAT(range_advice_.events,
+              ::testing::ElementsAre(kPrepare, kCheckPolicy));
+  iree_hal_buffer_release(view);
+  buffers_.pop_back();
+  iree_hal_buffer_release(source);
+  buffers_.pop_back();
+
+  iree_hal_buffer_t* allocation = nullptr;
+  IREE_ASSERT_OK(Allocate(child, 13, &allocation));
+  IREE_ASSERT_OK(Allocate(child, 11, &allocation));
+  for (auto* buffer : buffers_) {
+    iree_hal_buffer_release(buffer);
+  }
+  buffers_.clear();
+  iree_hal_pool_trim(child, IREE_HAL_POOL_TRIM_FLAG_ALL, 0);
+  EXPECT_NE(range_advice_.prepared.owner, nullptr);
+  iree_hal_pool_release(child);
+  pools_.pop_back();
+  EXPECT_THAT(range_advice_.events,
+              ::testing::ElementsAre(kPrepare, kCheckPolicy, kAllocate,
+                                     kAllocate, kRelease, kRelease,
+                                     kReturnCapacity, kReturnBacking));
+}
+
+TEST_P(BufferRangeTest, FailedConstructionReturnsUnusedCapacity) {
+  iree_hal_buffer_t* source = nullptr;
+  IREE_ASSERT_OK(CreateMaintenanceBuffer(&source));
+  auto asan = kAsan;
+  asan.redzone_size = 256;
+  iree_hal_pool_t* child = nullptr;
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_OUT_OF_RANGE,
+                        CreateChild(source, 0, 256, 2, asan, &child));
+  EXPECT_EQ(child, nullptr);
+  EXPECT_THAT(range_advice_.events,
+              ::testing::ElementsAre(kPrepare, kReturnCapacity));
+}
+
+TEST_P(BufferRangeTest, RejectedPreparationPreservesParentHistoryForRetry) {
+  iree_hal_buffer_t* source = nullptr;
+  IREE_ASSERT_OK(CreateMaintenanceBuffer(&source));
+  iree_hal_fixed_block_pool_options_t parent_options = {.block_size = 1024};
+  iree_hal_pool_t* parent = nullptr;
+  IREE_ASSERT_OK(iree_hal_fixed_block_pool_create_from_buffer(
+      source, 0, 1024, &parent_options, allocator_, &parent));
+  pools_.push_back(parent);
+  EXPECT_TRUE(range_advice_.events.empty());
+  iree_hal_pool_t* child = nullptr;
+  if (GetParam()) {
+    iree_hal_tlsf_pool_options_t options = {};
+    options.tlsf_options.range_length = 512;
+    options.asan = kAsan;
+    IREE_ASSERT_OK(
+        iree_hal_tlsf_pool_create(parent, &options, allocator_, &child));
+  } else {
+    iree_hal_fixed_block_pool_options_t options = {
+        .block_size = 13,
+        .blocks_per_slab = 2,
+        .asan = kAsan,
+    };
+    IREE_ASSERT_OK(
+        iree_hal_fixed_block_pool_create(parent, &options, allocator_, &child));
+  }
+  pools_.push_back(child);
+  EXPECT_THAT(range_advice_.events, ::testing::ElementsAre(kCheckPolicy));
+
+  // Seed the sole parent block with an incomplete prerequisite.
+  const auto request = iree_hal_make_pool_reservation_request(13, 0);
+  iree_hal_pool_reservation_t reservation;
+  iree_hal_pool_acquire_info_t info;
+  iree_hal_pool_acquire_result_t result;
+  IREE_ASSERT_OK(iree_hal_pool_acquire_reservations_sync(
+      parent, 1, &request, nullptr, IREE_HAL_POOL_RESERVE_FLAG_NONE,
+      &reservation, &info, &result));
+  ASSERT_EQ(result, IREE_HAL_POOL_ACQUIRE_OK_FRESH);
+  iree_async_single_frontier_t pending;
+  iree_async_single_frontier_initialize(&pending, Axis(0), 7);
+  const auto* history = iree_async_single_frontier_as_const_frontier(&pending);
+  iree_hal_pool_release_reservations(parent, 1, &reservation, history);
+
+  // A separate arena holds the provider's only capacity token.
+  iree_hal_pool_t* sibling = nullptr;
+  IREE_ASSERT_OK(CreateChild(source, 1024, 1024, 2, kAsan, &sibling));
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_RESOURCE_EXHAUSTED,
+                        iree_hal_pool_acquire_reservations_sync(
+                            child, 1, &request, nullptr,
+                            IREE_HAL_POOL_RESERVE_FLAG_ALLOW_WAIT_FRONTIER,
+                            &reservation, &info, &result));
+  EXPECT_EQ(range_advice_.prepared.range.byte_offset, 1024u);
+  iree_hal_pool_release(sibling);
+  pools_.pop_back();
+
+  IREE_ASSERT_OK(iree_hal_pool_acquire_reservations_sync(
+      child, 1, &request, nullptr,
+      IREE_HAL_POOL_RESERVE_FLAG_ALLOW_WAIT_FRONTIER, &reservation, &info,
+      &result));
+  ASSERT_EQ(result, IREE_HAL_POOL_ACQUIRE_OK_NEEDS_WAIT);
+  EXPECT_EQ(IREE_ASYNC_FRONTIER_EQUAL,
+            iree_async_frontier_compare(history, info.reuse_frontier));
+  iree_hal_pool_release_reservations(child, 1, &reservation,
+                                     info.reuse_frontier);
+  EXPECT_THAT(
+      range_advice_.events,
+      ::testing::ElementsAre(kCheckPolicy, kPrepare, kDeny, kReturnCapacity,
+                             kPrepare, kReturnCapacity));
+  iree_async_frontier_tracker_advance(tracker_, Axis(0), 7);
+
+  // Reattaching idle slab metadata needs a new preparation. A larger TLSF
+  // allocation gets a dedicated range and can promise whole-range updates.
+  for (iree_device_size_t size : {13, 577}) {
+    if (size == 577 && !GetParam()) {
+      break;
+    }
+    range_advice_.events.clear();
+    iree_hal_buffer_t* allocation = nullptr;
+    IREE_ASSERT_OK(Allocate(child, size, &allocation));
+    EXPECT_EQ(range_advice_.prepared.flags,
+              size == 13 ? IREE_HAL_ASAN_PREPARE_FLAG_ALLOW_SUBRANGE_UPDATES
+                         : IREE_HAL_ASAN_PREPARE_FLAG_NONE);
+    iree_hal_buffer_release(allocation);
+    buffers_.pop_back();
+    EXPECT_THAT(
+        range_advice_.events,
+        ::testing::ElementsAre(kPrepare, kAllocate, kRelease, kReturnCapacity));
+  }
 }
 
 INSTANTIATE_TEST_SUITE_P(Strategies, BufferRangeTest, ::testing::Bool(),

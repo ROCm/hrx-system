@@ -9,19 +9,20 @@
 #include "iree/base/internal/math.h"
 
 iree_status_t iree_hal_tlsf_pool_slab_initialize_range(
-    iree_hal_pool_buffer_range_t range, iree_hal_memory_tlsf_options_t options,
+    iree_hal_pool_buffer_range_t* range, iree_hal_memory_tlsf_options_t options,
     iree_allocator_t host_allocator, iree_hal_tlsf_pool_slab_t** out_slab) {
+  *out_slab = NULL;
   iree_hal_tlsf_pool_slab_t* slab = NULL;
   IREE_RETURN_IF_ERROR(
       iree_allocator_malloc(host_allocator, sizeof(*slab), (void**)&slab));
-  slab->range = range;
-  options.range_length = range.length;
+  options.range_length = range->length;
   if (!options.initial_frontier) {
-    options.initial_frontier = range.memory.reuse_frontier;
+    options.initial_frontier = range->memory.reuse_frontier;
   }
   iree_status_t status =
       iree_hal_memory_tlsf_initialize(options, host_allocator, &slab->tlsf);
   if (iree_status_is_ok(status)) {
+    slab->range = iree_hal_pool_buffer_range_move(range);
     *out_slab = slab;
   } else {
     iree_allocator_free(host_allocator, slab);
@@ -40,9 +41,9 @@ iree_status_t iree_hal_tlsf_pool_slab_prepare(
   iree_hal_pool_buffer_range_t range = {0};
   const iree_async_frontier_t* initial_frontier =
       options.initial_frontier ? options.initial_frontier : info.reuse_frontier;
-  iree_status_t status =
-      iree_hal_pool_buffer_range_prepare(backing_pool, request, &reservation,
-                                         request->min_alignment, asan, &range);
+  iree_status_t status = iree_hal_pool_buffer_range_prepare(
+      backing_pool, request, &reservation, request->min_alignment, asan,
+      IREE_HAL_ASAN_PREPARE_FLAG_ALLOW_SUBRANGE_UPDATES, &range);
   range.memory.reuse_frontier = info.reuse_frontier;
   iree_hal_tlsf_pool_slab_t* slab = reusable_slab;
   if (slab &&
@@ -52,9 +53,9 @@ iree_status_t iree_hal_tlsf_pool_slab_prepare(
   }
   if (iree_status_is_ok(status) && slab) {
     iree_hal_memory_tlsf_reset(&slab->tlsf, initial_frontier);
-    slab->range = range;
+    slab->range = iree_hal_pool_buffer_range_move(&range);
   } else if (iree_status_is_ok(status)) {
-    status = iree_hal_tlsf_pool_slab_initialize_range(range, options,
+    status = iree_hal_tlsf_pool_slab_initialize_range(&range, options,
                                                       host_allocator, &slab);
   }
   if (iree_status_is_ok(status)) {
@@ -84,6 +85,8 @@ void iree_hal_tlsf_pool_slab_release(iree_hal_pool_t* backing_pool,
                                      iree_allocator_t host_allocator) {
   if (backing_pool && slab->reservation.byte_length) {
     iree_hal_tlsf_pool_slab_release_backing(backing_pool, slab);
+  } else {
+    iree_hal_pool_buffer_range_deinitialize(&slab->range);
   }
   iree_hal_memory_tlsf_deinitialize(&slab->tlsf);
   iree_allocator_free(host_allocator, slab);
@@ -108,7 +111,7 @@ bool iree_hal_tlsf_pool_slab_query_full_free(
   return true;
 }
 
-iree_status_t iree_hal_tlsf_pool_slab_calculate_geometry(
+static iree_status_t iree_hal_tlsf_pool_slab_calculate_geometry(
     const iree_hal_memory_tlsf_options_t* options,
     const iree_hal_asan_pool_options_t* asan, iree_device_size_t* out_alignment,
     iree_device_size_t* out_length) {
