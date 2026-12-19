@@ -286,6 +286,7 @@ loom_cc_library(
         "//loom/src/loom/runtime/execution:workspace",
         "//loom/src/loom/runtime/parameter:residency",
         "//loom/src/loom/runtime/testing:device",
+        "//loom/src/loom/runtime/testing:mapping_queue",
         "//loom/src/loom/runtime/testing:native_allocator",
         "//runtime/src/iree/async",
         "//runtime/src/iree/base",

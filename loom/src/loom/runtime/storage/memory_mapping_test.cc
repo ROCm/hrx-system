@@ -50,18 +50,9 @@ TEST_F(MemoryMappingTest, PendingMappingDefersOnlyIntersectingCommitments) {
     // Destroy the gate before joining an accepted operation on assertion exit.
     std::unique_ptr<loom_runtime_memory_operation_t, decltype(retire)> pending(
         nullptr, retire);
-    const auto release_gate = [](iree_hal_semaphore_t* semaphore) {
-      IREE_EXPECT_OK(iree_hal_semaphore_signal(semaphore, 1, nullptr));
-      iree_hal_semaphore_release(semaphore);
-    };
-    iree_hal_semaphore_t* semaphore = nullptr;
-    IREE_ASSERT_OK(iree_hal_semaphore_create(
-        loom_runtime_device_handle(device), IREE_HAL_QUEUE_FAMILY_AFFINITY_ANY,
-        0, IREE_HAL_SEMAPHORE_FLAG_DEFAULT, &semaphore));
-    std::unique_ptr<iree_hal_semaphore_t, decltype(release_gate)> gate(
-        semaphore, release_gate);
     mapping_queue.ClearMappings();
-    mapping_queue.gate_next_mapping = semaphore;
+    loom_runtime::testing::MappingQueue::Gate gate;
+    IREE_ASSERT_OK(gate.Arm(mapping_queue));
     const loom_runtime_memory_range_t changing = {first, changing_offset, page};
     loom_runtime_memory_admission_t admission;
     loom_runtime_memory_operation_t* operation = nullptr;
@@ -110,7 +101,7 @@ TEST_F(MemoryMappingTest, PendingMappingDefersOnlyIntersectingCommitments) {
     EXPECT_EQ(statistics[1].pending_bytes, 0u);
     EXPECT_EQ(statistics[1].committed_bytes, 0u);
 
-    gate.reset();
+    gate.Open();
     loom_runtime_memory_operation_await(pending.get());
     IREE_ASSERT_OK(loom_runtime_memory_operation_query_status(pending.get()));
     pending.reset();

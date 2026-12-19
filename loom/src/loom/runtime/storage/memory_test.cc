@@ -2091,23 +2091,14 @@ TEST_F(MemoryTest, DisjointMappingsFollowTheirReservationNotTheSharedPool) {
       &statistics[1], &second));
   // Captures borrow private semaphores from the operations kept alive below.
   mapping_queue.observe_mappings = true;
-  auto release_gate = [](iree_hal_semaphore_t* semaphore) {
-    IREE_EXPECT_OK(iree_hal_semaphore_signal(semaphore, 1, nullptr));
-    iree_hal_semaphore_release(semaphore);
-  };
   const std::pair<bool, bool> transitions[] = {
       {false, false}, {false, true}, {true, false}};
   for (auto [release_first, release_next] : transitions) {
     if (release_first || release_next) {
       IREE_ASSERT_OK(loom_runtime_virtual_buffer_commit(first, 0, kSlabSize));
     }
-    iree_hal_semaphore_t* semaphore = nullptr;
-    IREE_ASSERT_OK(iree_hal_semaphore_create(
-        loom_runtime_device_handle(device), IREE_HAL_QUEUE_FAMILY_AFFINITY_ANY,
-        0, IREE_HAL_SEMAPHORE_FLAG_DEFAULT, &semaphore));
-    std::unique_ptr<iree_hal_semaphore_t, decltype(release_gate)> gate(
-        semaphore, release_gate);
-    mapping_queue.gate_next_mapping = semaphore;
+    loom_runtime::testing::MappingQueue::Gate gate;
+    IREE_ASSERT_OK(gate.Arm(mapping_queue));
     mapping_queue.ClearMappings();
     loom_runtime_memory_operation_t* operations[3] = {};
     loom_runtime_memory_admission_t admission;
@@ -2155,7 +2146,7 @@ TEST_F(MemoryTest, DisjointMappingsFollowTheirReservationNotTheSharedPool) {
     EXPECT_FALSE(loom_runtime_memory_operation_is_complete(operations[0]));
     EXPECT_FALSE(loom_runtime_memory_operation_is_complete(operations[1]));
     RoundTrip(loom_runtime_virtual_buffer_handle(second), 0, 0x12345678);
-    gate.reset();
+    gate.Open();
     for (auto* operation : operations) {
       loom_runtime_memory_operation_await(operation);
       IREE_EXPECT_OK(loom_runtime_memory_operation_query_status(operation));
@@ -2188,17 +2179,8 @@ TEST_F(MemoryTest, ArenaRangesShareMappingOrderButNotPhysicalOwnership) {
       arena, kSlabSize, 256, &statistics[1], &second));
   IREE_ASSERT_OK(loom_runtime_virtual_buffer_allocate(
       pool, geometry, kSlabSize, 256, &statistics[2], &third));
-  auto release_gate = [](iree_hal_semaphore_t* semaphore) {
-    IREE_EXPECT_OK(iree_hal_semaphore_signal(semaphore, 1, nullptr));
-    iree_hal_semaphore_release(semaphore);
-  };
-  iree_hal_semaphore_t* semaphore = nullptr;
-  IREE_ASSERT_OK(iree_hal_semaphore_create(
-      loom_runtime_device_handle(device), IREE_HAL_QUEUE_FAMILY_AFFINITY_ANY, 0,
-      IREE_HAL_SEMAPHORE_FLAG_DEFAULT, &semaphore));
-  std::unique_ptr<iree_hal_semaphore_t, decltype(release_gate)> gate(
-      semaphore, release_gate);
-  mapping_queue.gate_next_mapping = semaphore;
+  loom_runtime::testing::MappingQueue::Gate gate;
+  IREE_ASSERT_OK(gate.Arm(mapping_queue));
   mapping_queue.observe_mappings = true;
   loom_runtime_memory_operation_t* operations[3] = {};
   loom_runtime_virtual_buffer_t* buffers[] = {first, second, third};
@@ -2219,7 +2201,7 @@ TEST_F(MemoryTest, ArenaRangesShareMappingOrderButNotPhysicalOwnership) {
   IREE_ASSERT_OK(loom_runtime_memory_operation_query_status(operations[2]));
   EXPECT_FALSE(loom_runtime_memory_operation_is_complete(operations[0]));
   EXPECT_FALSE(loom_runtime_memory_operation_is_complete(operations[1]));
-  gate.reset();
+  gate.Open();
   for (auto* operation : operations) {
     loom_runtime_memory_operation_await(operation);
     IREE_EXPECT_OK(loom_runtime_memory_operation_query_status(operation));
@@ -2253,17 +2235,8 @@ TEST_F(MemoryTest, TrimmedArenaRangeRecyclesWhilePeerMappingIsPending) {
   IREE_ASSERT_OK(Trim(first));
   EXPECT_EQ(statistics[0].committed_bytes, 0u);
 
-  auto release_gate = [](iree_hal_semaphore_t* semaphore) {
-    IREE_EXPECT_OK(iree_hal_semaphore_signal(semaphore, 1, nullptr));
-    iree_hal_semaphore_release(semaphore);
-  };
-  iree_hal_semaphore_t* semaphore = nullptr;
-  IREE_ASSERT_OK(iree_hal_semaphore_create(
-      loom_runtime_device_handle(device), IREE_HAL_QUEUE_FAMILY_AFFINITY_ANY, 0,
-      IREE_HAL_SEMAPHORE_FLAG_DEFAULT, &semaphore));
-  std::unique_ptr<iree_hal_semaphore_t, decltype(release_gate)> gate(
-      semaphore, release_gate);
-  mapping_queue.gate_next_mapping = semaphore;
+  loom_runtime::testing::MappingQueue::Gate gate;
+  IREE_ASSERT_OK(gate.Arm(mapping_queue));
   const loom_runtime_memory_range_t range = {second, 0, kSlabSize};
   loom_runtime_memory_admission_t admission;
   loom_runtime_memory_operation_t* operation = nullptr;
@@ -2284,7 +2257,7 @@ TEST_F(MemoryTest, TrimmedArenaRangeRecyclesWhilePeerMappingIsPending) {
   EXPECT_EQ(replacement.byte_offset, original.byte_offset);
   EXPECT_FALSE(loom_runtime_memory_operation_is_complete(operation));
 
-  gate.reset();
+  gate.Open();
   loom_runtime_memory_operation_await(operation);
   IREE_ASSERT_OK(loom_runtime_memory_operation_query_status(operation));
   loom_runtime_memory_operation_free(operation);

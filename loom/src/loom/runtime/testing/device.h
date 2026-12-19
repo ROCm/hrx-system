@@ -41,6 +41,13 @@ const loom_runtime_test_device_t* loom_runtime_test_device(void);
 iree_status_t loom_runtime_test_driver_acquire(loom_runtime_host_t* host,
                                                iree_hal_driver_t** out_driver);
 
+// Creates a caller-owned elastic pool for one device. The allocation queue
+// belongs to the device's transfer family and must outlive the pool.
+iree_status_t loom_runtime_test_pool_allocate_elastic(
+    loom_runtime_device_t* device, iree_hal_queue_t* allocation_queue,
+    iree_device_size_t slab_size, uint64_t memory_limit,
+    loom_runtime_pool_t** out_pool);
+
 // Joins raw workspace allocation captures through the normal idle policy.
 // Callers first retire model consumers and release all workspace views. Model
 // retirement alone does not join queue allocation bookkeeping. This is an

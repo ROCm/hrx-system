@@ -373,18 +373,9 @@ TEST_F(PermanentStorageTest, CancelledPlacementProtectsHolesThroughMapping) {
   ASSERT_NO_FATAL_FAILURE(
       UseBacking(false, kSlabSize, &mapping_queue, kSlabSize));
   ASSERT_NO_FATAL_FAILURE(CreateStorage());
-  const auto release_gate = [](iree_hal_semaphore_t* semaphore) {
-    IREE_EXPECT_OK(iree_hal_semaphore_signal(semaphore, 1, nullptr));
-    iree_hal_semaphore_release(semaphore);
-  };
-  iree_hal_semaphore_t* semaphore = nullptr;
-  IREE_ASSERT_OK(iree_hal_semaphore_create(
-      loom_runtime_device_handle(device), IREE_HAL_QUEUE_FAMILY_AFFINITY_ANY, 0,
-      IREE_HAL_SEMAPHORE_FLAG_DEFAULT, &semaphore));
-  std::unique_ptr<iree_hal_semaphore_t, decltype(release_gate)> gate(
-      semaphore, release_gate);
   mapping_queue.observe_mappings = true;
-  mapping_queue.gate_next_mapping = semaphore;
+  loom_runtime::testing::MappingQueue::Gate gate;
+  IREE_ASSERT_OK(gate.Arm(mapping_queue));
   const auto request = iree_hal_make_pool_reservation_request(256, 256);
   const loom_runtime_allocation_source_t* host = nullptr;
   IREE_ASSERT_OK(loom_runtime_device_host_storage(device, &host));
@@ -429,7 +420,7 @@ TEST_F(PermanentStorageTest, CancelledPlacementProtectsHolesThroughMapping) {
   EXPECT_EQ(load.native, nullptr);
   EXPECT_EQ(host_buffer, nullptr);
   EXPECT_EQ(iree_hal_memory_budget_charged(host->budget), before);
-  gate.reset();
+  gate.Open();
   IREE_ASSERT_OK(
       loom_runtime_test_storage_await(virtual_workspace, load.placement));
   EXPECT_EQ(buffers[0], nullptr);

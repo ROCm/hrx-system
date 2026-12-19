@@ -60,6 +60,44 @@ iree_status_t loom_runtime_test_driver_acquire(loom_runtime_host_t* host,
       iree_hal_driver_registry_default(), device->driver_name, out_driver);
 }
 
+iree_status_t loom_runtime_test_pool_allocate_elastic(
+    loom_runtime_device_t* device, iree_hal_queue_t* allocation_queue,
+    iree_device_size_t slab_size, uint64_t memory_limit,
+    loom_runtime_pool_t** out_pool) {
+  const iree_hal_queue_family_t* dispatch =
+      iree_hal_queue_family(loom_runtime_device_dispatch_queue(device));
+  const iree_hal_queue_family_t* transfer =
+      iree_hal_queue_family(allocation_queue);
+  const iree_hal_pool_family_access_t families[] = {
+      {
+          .family = dispatch,
+          .usage = IREE_HAL_BUFFER_USAGE_STORAGE |
+                   IREE_HAL_BUFFER_USAGE_TRANSFER |
+                   IREE_HAL_BUFFER_USAGE_DISPATCH_INDIRECT_PARAMETERS,
+      },
+      {.family = transfer, .usage = IREE_HAL_BUFFER_USAGE_TRANSFER},
+  };
+  const iree_hal_pool_scope_t scope = {
+      .family_count = dispatch == transfer ? 1 : 2,
+      .families = families,
+  };
+  loom_runtime_pool_options_t options = {
+      .elastic = true,
+      .weight_slab_size = slab_size,
+      .state_slab_size = slab_size,
+      .memory_limit = memory_limit,
+  };
+  iree_hal_device_t* handle = loom_runtime_device_handle(device);
+  const iree_hal_device_sanitizer_spec_t* sanitizer =
+      iree_hal_device_spec_sanitizer(iree_hal_device_spec(handle));
+  if (iree_any_bit_set(sanitizer->flags, IREE_HAL_DEVICE_SANITIZER_FLAG_ASAN)) {
+    options.asan = sanitizer->asan.pool_options;
+  }
+  return loom_runtime_pool_allocate(
+      loom_runtime_device_group(device), scope, allocation_queue, &options,
+      iree_hal_device_host_allocator(handle), out_pool);
+}
+
 iree_status_t loom_runtime_test_workspace_await_idle(
     loom_runtime_workspace_t* workspace) {
   // Use the shortest enabled idle interval. Readiness is the last raw root's
