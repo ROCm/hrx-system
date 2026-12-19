@@ -11,8 +11,11 @@
 #include "iree/base/internal/arena.h"
 #include "loom/ir/module.h"
 #include "loom/ops/vector/ops.h"
+#include "loom/ops/vector/transpose.h"
 #include "loom/rewrite/rewriter.h"
 #include "loom/transforms/vector/packet_plan.h"
+#include "loom/transforms/vector/packet_transfer.h"
+#include "loom/transforms/vector/target_legalization.h"
 #include "loom/util/fact_vector_partition.h"
 
 static loom_type_t loom_vector_grouped_packet_flat_type(loom_type_t type,
@@ -98,6 +101,269 @@ static iree_status_t loom_vector_grouped_slice(
       builder, value, NULL, 0, &offset, 1,
       loom_vector_grouped_packet_flat_type(type, count), location, &slice));
   *out = loom_vector_slice_result(slice);
+  return iree_ok_status();
+}
+
+// Rotate the address of a cell within a band. Interleaving the two halves
+// moves the high bit to the low end. Joining the even and odd streams moves
+// the low bit to the high end. Moving all row bits down or all column bits
+// up exchanges [row, column] for [column, row].
+static iree_status_t loom_vector_transpose_rotate_band(
+    loom_builder_t* builder, loom_location_id_t location, loom_type_t type,
+    uint32_t cells, uint32_t stages, bool zip, loom_value_id_t* value) {
+  const uint32_t half_count = cells / 2;
+  const loom_type_t half =
+      loom_vector_grouped_packet_flat_type(type, half_count);
+  for (uint32_t i = 0; i < stages; ++i) {
+    loom_value_id_t parts[2];
+    loom_op_t* joined = NULL;
+    if (zip) {
+      for (uint32_t j = 0; j < 2; ++j) {
+        IREE_RETURN_IF_ERROR(
+            loom_vector_grouped_slice(builder, location, *value, type,
+                                      j * half_count, half_count, &parts[j]));
+      }
+      IREE_RETURN_IF_ERROR(loom_vector_interleave_build(
+          builder, 0, parts[0], parts[1], type, location, &joined));
+      *value = loom_vector_interleave_result(joined);
+    } else {
+      loom_op_t* split = NULL;
+      IREE_RETURN_IF_ERROR(loom_vector_deinterleave_build(
+          builder, 0, *value, half, half, location, &split));
+      parts[0] = loom_vector_deinterleave_even(split);
+      parts[1] = loom_vector_deinterleave_odd(split);
+      IREE_RETURN_IF_ERROR(loom_vector_concat_build(builder, 0, parts, 2, type,
+                                                    location, &joined));
+      *value = loom_vector_concat_result(joined);
+    }
+  }
+  return iree_ok_status();
+}
+
+// A register can contain several complete matrices and a shorter final
+// register can reuse the corresponding prefix of the same shuffle.
+static iree_status_t loom_vector_transpose_within_packets(
+    loom_target_legalization_context_t* context, loom_op_t* op,
+    loom_value_id_t source, loom_type_t flat_type, uint32_t packet_lanes,
+    uint32_t part_count, loom_value_id_t* parts) {
+  const loom_type_t input_type =
+      loom_module_value_type(context->module, loom_vector_transpose_source(op));
+  const loom_type_t result_type =
+      loom_module_value_type(context->module, loom_vector_transpose_result(op));
+  const int64_t* permutation = loom_vector_transpose_permutation(op).i64_array;
+  int64_t* indices = NULL;
+  IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
+      context->arena, packet_lanes, sizeof(*indices), (void**)&indices));
+  for (uint32_t i = 0; i < packet_lanes; ++i) {
+    indices[i] = (int64_t)loom_vector_transpose_source_lane(
+        input_type, result_type, permutation, i);
+  }
+  loom_builder_t* builder = &context->rewriter->builder;
+  const uint32_t lane_count =
+      (uint32_t)loom_type_dim_static_size_at(flat_type, 0);
+  for (uint32_t i = 0; i < part_count; ++i) {
+    const uint32_t first = i * packet_lanes;
+    const uint32_t count = iree_min(packet_lanes, lane_count - first);
+    loom_value_id_t chunk = LOOM_VALUE_ID_INVALID;
+    IREE_RETURN_IF_ERROR(loom_vector_grouped_slice(
+        builder, op->location, source, flat_type, first, count, &chunk));
+    loom_op_t* shuffle = NULL;
+    IREE_RETURN_IF_ERROR(loom_vector_shuffle_build(
+        builder, indices, count, chunk,
+        loom_vector_grouped_packet_flat_type(flat_type, count), op->location,
+        &shuffle));
+    parts[i] = loom_vector_shuffle_result(shuffle);
+  }
+  return iree_ok_status();
+}
+
+// Transpose consecutive bands of rows, then place each output column's
+// pieces side by side. A one-row band exchanges whole cells by slice order
+// alone. All slices read the original SSA value.
+static iree_status_t loom_vector_transpose_across_packets(
+    loom_builder_t* builder, loom_location_id_t location,
+    loom_value_id_t source, loom_type_t flat_type,
+    const loom_vector_transpose_matrix_t* matrix, uint32_t band_rows,
+    uint32_t cell_lanes, loom_value_id_t* parts) {
+  const uint32_t bands = (uint32_t)matrix->row_count / band_rows;
+  const uint32_t columns = (uint32_t)matrix->column_count;
+  const uint32_t stages =
+      iree_math_count_trailing_zeros_u64(iree_min(band_rows, columns));
+  const uint32_t column_lanes = band_rows * cell_lanes;
+  const uint32_t band_lanes = column_lanes * columns;
+  const loom_type_t band_type =
+      loom_vector_grouped_packet_flat_type(flat_type, band_lanes);
+  for (uint32_t batch = 0; batch < matrix->batch_count; ++batch) {
+    for (uint32_t i = 0; i < bands; ++i) {
+      loom_value_id_t band = LOOM_VALUE_ID_INVALID;
+      IREE_RETURN_IF_ERROR(loom_vector_grouped_slice(
+          builder, location, source, flat_type,
+          (batch * bands + i) * band_lanes, band_lanes, &band));
+      IREE_RETURN_IF_ERROR(loom_vector_transpose_rotate_band(
+          builder, location, band_type, band_lanes, stages,
+          band_rows <= columns, &band));
+      if (bands == 1) {
+        parts[batch] = band;
+      } else {
+        for (uint32_t column = 0; column < columns; ++column) {
+          const uint32_t position = (batch * columns + column) * bands + i;
+          IREE_RETURN_IF_ERROR(loom_vector_grouped_slice(
+              builder, location, band, band_type, column * column_lanes,
+              column_lanes, &parts[position]));
+        }
+      }
+    }
+  }
+  return iree_ok_status();
+}
+
+// Route a batched exchange of adjacent axes. The batch count can be
+// arbitrary. Binary rows, columns, and cells tile the registers exactly.
+static iree_status_t loom_vector_transpose_packets(
+    loom_target_legalization_context_t* context, loom_op_t* op,
+    bool* out_rewritten) {
+  const loom_target_vector_packet_policy_t* policy =
+      context->vector_packet_policy;
+  loom_value_id_t source = loom_vector_transpose_source(op);
+  const loom_type_t type = loom_module_value_type(context->module, source);
+  const bool predicate = loom_type_element_type(type) == LOOM_SCALAR_TYPE_I1;
+  const loom_scalar_type_t element =
+      predicate ? LOOM_SCALAR_TYPE_I8 : loom_type_element_type(type);
+  const int32_t bits = loom_scalar_type_bitwidth(element);
+  uint32_t packet_lanes;
+  uint64_t lane_count;
+  if (!policy || bits < 8 ||
+      !loom_vector_packet_maximum_chunk_lane_count(policy, type,
+                                                   &packet_lanes) ||
+      !loom_type_static_element_count(type, &lane_count) ||
+      lane_count > packet_lanes * LOOM_VECTOR_PACKET_STATIC_OP_LIMIT ||
+      !lane_count || (!predicate && lane_count <= packet_lanes)) {
+    return iree_ok_status();
+  }
+  loom_vector_transpose_matrix_t matrix;
+  if (!loom_vector_transpose_as_matrix(
+          type, loom_vector_transpose_permutation(op).i64_array, &matrix) ||
+      matrix.row_count == 1) {
+    return iree_ok_status();
+  }
+  // If every lane already has an SSA value, one fixed permutation can
+  // forward those values directly to the consumers.
+  const loom_op_t* producer =
+      loom_rewriter_value_defining_op(context->rewriter, source);
+  if (producer && loom_vector_from_elements_isa(producer)) {
+    return iree_ok_status();
+  }
+  const uint32_t rows = (uint32_t)matrix.row_count;
+  const uint32_t columns = (uint32_t)matrix.column_count;
+  const uint32_t cell_lanes = (uint32_t)matrix.cell_lane_count;
+  const uint32_t tile_lanes = rows * columns * cell_lanes;
+  if (!iree_is_power_of_two_uint64(tile_lanes)) {
+    return iree_ok_status();
+  }
+  const bool within_packet = tile_lanes <= packet_lanes;
+  const bool whole_cells = cell_lanes * bits > 64;
+  const uint32_t packet_cells = packet_lanes / cell_lanes;
+  // Keep the output from each column of a band in one register. Adjacent
+  // minor lanes move as one integer up to 64 bits, or a whole slice above.
+  const uint32_t band_rows = whole_cells ? 1u : iree_min(rows, packet_cells);
+  uint32_t part_count = (uint32_t)matrix.batch_count;
+  if (within_packet) {
+    part_count = (uint32_t)iree_host_size_ceil_div((iree_host_size_t)lane_count,
+                                                   packet_lanes);
+  } else if (band_rows < rows) {
+    part_count *= columns * (rows / band_rows);
+  }
+  // Bound the static output join and each grouped zip (two input slices
+  // and an interleave per packet) before constructing any IR.
+  if (part_count > LOOM_VECTOR_PACKET_STATIC_OP_LIMIT ||
+      (!whole_cells && 3u * band_rows * columns >
+                           LOOM_VECTOR_PACKET_STATIC_OP_LIMIT * packet_cells)) {
+    return iree_ok_status();
+  }
+  const loom_type_t result =
+      loom_module_value_type(context->module, loom_vector_transpose_result(op));
+  const bool pack = !within_packet && !whole_cells && cell_lanes > 1;
+  const loom_scalar_type_t payload =
+      pack ? loom_vector_transfer_integer_type(cell_lanes * bits / 8) : element;
+  const loom_type_t full = loom_type_shaped_1d(
+      LOOM_TYPE_VECTOR, payload,
+      loom_dim_pack_static(pack ? lane_count / cell_lanes : lane_count), 0);
+  loom_rewriter_t* rewriter = context->rewriter;
+  loom_builder_t* builder = &rewriter->builder;
+  loom_builder_set_before(builder, op);
+  const loom_value_id_t checkpoint = loom_rewriter_value_checkpoint(rewriter);
+  loom_type_t mask_type;
+  loom_type_t byte_type;
+  if (predicate) {
+    // Like a predicate join, a shuffle can use signed truth bytes in
+    // ordinary SIMD registers without extracting individual mask bits.
+    mask_type =
+        loom_vector_grouped_packet_flat_type(type, (uint32_t)lane_count);
+    byte_type = loom_type_shaped_1d(LOOM_TYPE_VECTOR, LOOM_SCALAR_TYPE_I8,
+                                    loom_dim_pack_static(lane_count), 0);
+    IREE_RETURN_IF_ERROR(
+        loom_vector_grouped_reshape(context, op->location, mask_type, &source));
+    loom_op_t* extension = NULL;
+    IREE_RETURN_IF_ERROR(loom_vector_extsi_build(
+        builder, source, mask_type, byte_type, op->location, &extension));
+    source = loom_vector_extsi_result(extension);
+  }
+  if (!predicate || pack) {
+    IREE_RETURN_IF_ERROR(
+        loom_vector_grouped_reshape(context, op->location, full, &source));
+  }
+  loom_value_id_t parts[LOOM_VECTOR_PACKET_STATIC_OP_LIMIT];
+  if (within_packet) {
+    IREE_RETURN_IF_ERROR(loom_vector_transpose_within_packets(
+        context, op, source, full, iree_min(packet_lanes, (uint32_t)lane_count),
+        part_count, parts));
+  } else {
+    IREE_RETURN_IF_ERROR(loom_vector_transpose_across_packets(
+        builder, op->location, source, full, &matrix, band_rows,
+        pack ? 1u : cell_lanes, parts));
+  }
+  loom_value_id_t replacement = parts[0];
+  if (part_count > 1) {
+    loom_op_t* joined = NULL;
+    IREE_RETURN_IF_ERROR(loom_vector_concat_build(builder, 0, parts, part_count,
+                                                  full, op->location, &joined));
+    replacement = loom_vector_concat_result(joined);
+  }
+  if (predicate) {
+    if (pack) {
+      IREE_RETURN_IF_ERROR(loom_vector_grouped_reshape(
+          context, op->location, byte_type, &replacement));
+    }
+    loom_op_t* truncation = NULL;
+    IREE_RETURN_IF_ERROR(loom_vector_trunci_build(
+        builder, replacement, byte_type, mask_type, op->location, &truncation));
+    replacement = loom_vector_trunci_result(truncation);
+  }
+  IREE_RETURN_IF_ERROR(
+      loom_vector_grouped_reshape(context, op->location, result, &replacement));
+  IREE_RETURN_IF_ERROR(loom_rewriter_preserve_result_names_on_new_values(
+      rewriter, op, &replacement, 1, checkpoint));
+  IREE_RETURN_IF_ERROR(
+      loom_rewriter_replace_all_uses_and_erase(rewriter, op, &replacement, 1));
+  *out_rewritten = true;
+  return iree_ok_status();
+}
+
+iree_status_t loom_vector_legalize_packet_transpose(
+    const loom_target_legalizer_entry_t* entry,
+    loom_target_legalization_context_t* context, loom_op_t* op,
+    loom_target_legalizer_result_t* out_result) {
+  (void)entry;
+  bool rewritten = false;
+  IREE_RETURN_IF_ERROR(loom_vector_transpose_packets(context, op, &rewritten));
+  if (!rewritten) {
+    IREE_RETURN_IF_ERROR(loom_vector_transpose_to_shuffle_rewrite_op(
+        context->rewriter, op, &rewritten));
+  }
+  *out_result = (loom_target_legalizer_result_t){
+      .action = rewritten ? LOOM_TARGET_LEGALIZER_ACTION_REWRITTEN
+                          : LOOM_TARGET_LEGALIZER_ACTION_NO_COMMENT,
+  };
   return iree_ok_status();
 }
 

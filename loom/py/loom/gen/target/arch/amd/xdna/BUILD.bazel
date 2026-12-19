@@ -32,3 +32,14 @@ iree_py_binary(
         "//loom/py/loom/target/arch/amd/xdna/device:strix",
     ],
 )
+
+iree_py_binary(
+    name = "transpose_routes",
+    srcs = ["transpose_routes.py"],
+    main = "transpose_routes.py",
+    visibility = ["//visibility:public"],
+    deps = [
+        ":package",
+        "//loom/py/loom/gen/support",
+    ],
+)

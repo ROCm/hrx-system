@@ -9,6 +9,41 @@
 #include "loom/transforms/vector/shape_legalization.h"
 #include "loom/transforms/vector/target_legalization.h"
 
+iree_status_t loom_aie_legalize_linear_vector_shape(
+    const loom_target_legalizer_entry_t* entry,
+    loom_target_legalization_context_t* context, loom_op_t* op,
+    loom_target_legalizer_result_t* out_result) {
+  (void)entry;
+  *out_result = (loom_target_legalizer_result_t){
+      .action = LOOM_TARGET_LEGALIZER_ACTION_NO_COMMENT,
+  };
+  bool rewritten = false;
+  if (loom_vector_extract_isa(op)) {
+    if (!loom_target_legalization_op_has_source_vector_carriers(context, op)) {
+      return iree_ok_status();
+    }
+    IREE_RETURN_IF_ERROR(
+        loom_vector_static_shape_rewrite_op(context, op, &rewritten));
+  } else {
+    // Preserve constructor lanes for source cleanup. The generic rule
+    // already handles rank-one construction after that cleanup.
+    const loom_value_id_t result = loom_vector_from_elements_result(op);
+    const loom_type_t type = loom_module_value_type(context->module, result);
+    if (context->mode != LOOM_TARGET_LEGALIZATION_MODE_FINAL ||
+        loom_type_rank(type) == 1 ||
+        !loom_target_legalization_has_source_vector_carrier(context, type,
+                                                            result)) {
+      return iree_ok_status();
+    }
+    IREE_RETURN_IF_ERROR(loom_vector_from_elements_linearize_rewrite_op(
+        context->rewriter, op, &rewritten));
+  }
+  if (rewritten) {
+    out_result->action = LOOM_TARGET_LEGALIZER_ACTION_REWRITTEN;
+  }
+  return iree_ok_status();
+}
+
 // Only homogeneous unary or binary operations reach this policy. Give a store
 // first claim on the full graph. If a tuple escapes, partition the producer
 // while the separate consumers can still use its contiguous result intervals.

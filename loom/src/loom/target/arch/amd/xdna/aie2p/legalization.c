@@ -6,8 +6,6 @@
 
 #include "loom/target/arch/amd/xdna/aie2p/legalization.h"
 
-#include <string.h>
-
 #include "loom/ops/scalar/ops.h"
 #include "loom/ops/vector/construction.h"
 #include "loom/ops/vector/ops.h"
@@ -48,36 +46,6 @@ static iree_status_t loom_aie2p_legalize_vector_literal_patches(
   bool rewritten = false;
   IREE_RETURN_IF_ERROR(loom_vector_literal_insert_chain_to_elements_rewrite_op(
       op, context->rewriter, &rewritten));
-  if (rewritten) {
-    out_result->action = LOOM_TARGET_LEGALIZER_ACTION_REWRITTEN;
-  }
-  return iree_ok_status();
-}
-
-// AIE vector registers are linear carriers: logical multidimensional shapes
-// do not survive source-to-low type conversion. Normalize lane access and
-// construction only when the aggregate has a carrier. Otherwise flattening
-// introduces an unsupported bitcast whose scalarization recreates the access.
-static iree_status_t loom_aie2p_legalize_linear_vector_shape(
-    const loom_target_legalizer_entry_t* entry,
-    loom_target_legalization_context_t* context, loom_op_t* op,
-    loom_target_legalizer_result_t* out_result) {
-  (void)entry;
-  *out_result = (loom_target_legalizer_result_t){
-      .action = LOOM_TARGET_LEGALIZER_ACTION_NO_COMMENT,
-  };
-  if (!loom_target_legalization_op_has_source_vector_carriers(context, op)) {
-    return iree_ok_status();
-  }
-
-  bool rewritten = false;
-  if (loom_vector_extract_isa(op)) {
-    IREE_RETURN_IF_ERROR(
-        loom_vector_static_shape_rewrite_op(context, op, &rewritten));
-  } else if (loom_vector_from_elements_isa(op)) {
-    IREE_RETURN_IF_ERROR(loom_vector_from_elements_linearize_rewrite_op(
-        context->rewriter, op, &rewritten));
-  }
   if (rewritten) {
     out_result->action = LOOM_TARGET_LEGALIZER_ACTION_REWRITTEN;
   }
@@ -228,76 +196,24 @@ static iree_status_t loom_aie2p_legalize_vector_insert(
   return iree_ok_status();
 }
 
-static bool loom_aie2p_match_i8_4x4_transpose_shuffle(
-    const loom_module_t* module, const loom_op_t* op) {
-  static const int64_t kTransposeSourceLanes[] = {
-      0, 4, 8, 12, 1, 5, 9, 13, 2, 6, 10, 14, 3, 7, 11, 15,
-  };
-  const loom_type_t source_type =
-      loom_module_value_type(module, loom_vector_shuffle_source(op));
-  if (loom_type_element_type(source_type) != LOOM_SCALAR_TYPE_I8 ||
-      loom_type_rank(source_type) != 1 ||
-      loom_type_dim_is_dynamic_at(source_type, 0) ||
-      loom_type_dim_static_size_at(source_type, 0) != 16) {
-    return false;
-  }
-  const loom_attribute_t source_lanes = loom_vector_shuffle_source_lanes(op);
-  return source_lanes.count == IREE_ARRAYSIZE(kTransposeSourceLanes) &&
-         memcmp(source_lanes.i64_array, kTransposeSourceLanes,
-                sizeof(kTransposeSourceLanes)) == 0;
-}
-
 static iree_status_t loom_aie2p_legalize_vector_shuffle(
     const loom_target_legalizer_entry_t* entry,
     loom_target_legalization_context_t* context, loom_op_t* op,
     loom_target_legalizer_result_t* out_result) {
-  (void)entry;
-  *out_result = (loom_target_legalizer_result_t){
-      .action = LOOM_TARGET_LEGALIZER_ACTION_NO_COMMENT,
-  };
-  if (!loom_aie2p_match_i8_4x4_transpose_shuffle(context->module, op)) {
-    const loom_type_t source_type =
-        loom_module_value_type(context->module, loom_vector_shuffle_source(op));
-    if (context->mode != LOOM_TARGET_LEGALIZATION_MODE_FINAL ||
-        loom_aie2p_vector_carrier_for_type(source_type).kind !=
-            LOOM_AIE2P_VECTOR_CARRIER_NONE) {
-      out_result->action = LOOM_TARGET_LEGALIZER_ACTION_DEFER;
-      return iree_ok_status();
-    }
-    return loom_aie2p_legalize_vector_to_scalar(entry, context, op, out_result);
-  }
-
-  loom_rewriter_t* rewriter = context->rewriter;
-  loom_builder_set_before(&rewriter->builder, op);
-  const loom_value_id_t value_checkpoint =
-      loom_rewriter_value_checkpoint(rewriter);
-  const loom_value_id_t source = loom_vector_shuffle_source(op);
-  const loom_type_t flat_type = loom_module_value_type(context->module, source);
-  const loom_type_t matrix_type = loom_type_shaped_2d(
-      LOOM_TYPE_VECTOR, LOOM_SCALAR_TYPE_I8, loom_dim_pack_static(4),
-      loom_dim_pack_static(4), /*encoding_id=*/0);
-
-  loom_op_t* matrix_op = NULL;
-  IREE_RETURN_IF_ERROR(loom_vector_bitcast_build(&rewriter->builder, source,
-                                                 flat_type, matrix_type,
-                                                 op->location, &matrix_op));
-  const int64_t permutation[] = {1, 0};
-  loom_op_t* transpose_op = NULL;
-  IREE_RETURN_IF_ERROR(loom_vector_transpose_build(
-      &rewriter->builder, permutation, IREE_ARRAYSIZE(permutation),
-      loom_vector_bitcast_result(matrix_op), matrix_type, op->location,
-      &transpose_op));
-  loom_op_t* flat_op = NULL;
-  IREE_RETURN_IF_ERROR(loom_vector_bitcast_build(
-      &rewriter->builder, loom_vector_transpose_result(transpose_op),
-      matrix_type, flat_type, op->location, &flat_op));
-  const loom_value_id_t replacement = loom_vector_bitcast_result(flat_op);
-  IREE_RETURN_IF_ERROR(loom_rewriter_preserve_result_names_on_new_values(
-      rewriter, op, &replacement, 1, value_checkpoint));
   IREE_RETURN_IF_ERROR(
-      loom_rewriter_replace_all_uses_and_erase(rewriter, op, &replacement, 1));
-  out_result->action = LOOM_TARGET_LEGALIZER_ACTION_REWRITTEN;
-  return iree_ok_status();
+      loom_aie_legalize_transpose_shuffle(entry, context, op, out_result));
+  if (out_result->action == LOOM_TARGET_LEGALIZER_ACTION_REWRITTEN) {
+    return iree_ok_status();
+  }
+  const loom_type_t source_type =
+      loom_module_value_type(context->module, loom_vector_shuffle_source(op));
+  if (context->mode != LOOM_TARGET_LEGALIZATION_MODE_FINAL ||
+      loom_aie2p_vector_carrier_for_type(source_type).kind !=
+          LOOM_AIE2P_VECTOR_CARRIER_NONE) {
+    out_result->action = LOOM_TARGET_LEGALIZER_ACTION_DEFER;
+    return iree_ok_status();
+  }
+  return loom_aie2p_legalize_vector_to_scalar(entry, context, op, out_result);
 }
 
 static iree_status_t loom_aie2p_legalize_vector_select(
@@ -610,11 +526,11 @@ static const loom_target_legalizer_rule_t kAie2pLegalizerRules[] = {
     },
     {
         .root_kind = LOOM_OP_VECTOR_FROM_ELEMENTS,
-        .legalize = loom_aie2p_legalize_linear_vector_shape,
+        .legalize = loom_aie_legalize_linear_vector_shape,
     },
     {
         .root_kind = LOOM_OP_VECTOR_EXTRACT,
-        .legalize = loom_aie2p_legalize_linear_vector_shape,
+        .legalize = loom_aie_legalize_linear_vector_shape,
     },
     {
         .root_kind = LOOM_OP_VECTOR_CMPF,

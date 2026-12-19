@@ -4,7 +4,7 @@
 # See https://llvm.org/LICENSE.txt for license information.
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
-load("//loom/build_tools/bazel:build_defs.bzl", "loom_cc_library")
+load("//loom/build_tools/bazel:build_defs.bzl", "loom_cc_library", "loom_generated_source")
 
 package(
     default_visibility = ["//visibility:private"],
@@ -133,6 +133,28 @@ loom_cc_library(
     deps = [
         "//loom/src/loom/codegen/low/lower",
         "//loom/src/loom/ops/global",
+    ],
+)
+
+loom_generated_source(
+    name = "transpose_routes",
+    generator = "//loom/py/loom/gen/target/arch/amd/xdna:transpose_routes",
+    output = "transpose_routes.inl",
+    output_flag = "--output",
+)
+
+loom_cc_library(
+    name = "transpose",
+    srcs = ["transpose.c"],
+    hdrs = ["transpose.h"],
+    textual_hdrs = [":transpose_routes.inl"],
+    visibility = ["//loom/src/loom/target/arch/amd/xdna:__subpackages__"],
+    deps = [
+        ":register_op",
+        "//loom/src/loom/codegen/low/lower",
+        "//loom/src/loom/ir",
+        "//loom/src/loom/ops/vector",
+        "//runtime/src/iree/base/internal",
     ],
 )
 

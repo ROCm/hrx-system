@@ -42,7 +42,10 @@ from loom.target.arch.amd.xdna.aie.memory import (
     view_carrier_constraint,
     view_carrier_zero_rule,
 )
-from loom.target.arch.amd.xdna.aie.vector_views import static_slice_guards
+from loom.target.arch.amd.xdna.aie.vector_views import (
+    address_word_aliases,
+    static_slice_guards,
+)
 from loom.target.arch.amd.xdna.aie.word_casts import WordCasts, WordToFloat
 from loom.target.arch.amd.xdna.aie.word_division import WordDivider, WordPairDivider
 from loom.target.arch.amd.xdna.aie4.core_descriptors import (
@@ -1212,6 +1215,7 @@ AIE4_CORE_CONTRACT_FRAGMENT = ContractFragment(
         *_word_extrema(),
         *logic_rules(_descriptor),
         *shift_rules(_descriptor),
+        *address_word_aliases(),
         *lane_rules(_descriptor, _PAYLOADS),
         *panel_rules(_descriptor, _POINTER.emit),
         ValueAliasRule(

@@ -12,7 +12,7 @@
 iree_status_t loom_aie_emit_control(loom_low_lower_context_t* context,
                                     loom_location_id_t location,
                                     uint32_t descriptor, uint16_t reg_class,
-                                    uint16_t value,
+                                    int32_t value,
                                     loom_value_id_t* out_control) {
   const loom_low_descriptor_set_t* set =
       loom_low_lower_context_descriptor_set(context);

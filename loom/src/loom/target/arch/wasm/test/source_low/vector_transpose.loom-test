@@ -20,3 +20,27 @@ wasm.target<simd128> @target
 func.def target(@target) @transpose_i32_2x3(%a: i32, %b: i32, %c: i32, %d: i32, %e: i32, %f: i32) -> (i32, i32, i32, i32, i32, i32) {
   func.return %a, %d, %b, %e, %c, %f : i32, i32, i32, i32, i32, i32
 }
+
+// ====
+
+// RUN: emit source-low output=low
+
+wasm.target<simd128> @target
+
+// Split two registers into even and odd words. The result axes carry the
+// columns contiguously and each consumer sees only its own register.
+func.def target(@target) @two_columns(%top: vector<4xi32>, %bottom: vector<4xi32>) -> (vector<4xi32>, vector<4xi32>) {
+  %flat = vector.concat<0> %top, %bottom : vector<4xi32>, vector<4xi32> -> vector<8xi32>
+  %rows = vector.bitcast %flat : vector<8xi32> to vector<4x2xi32>
+  %columns = vector.transpose<[1, 0]> %rows : vector<4x2xi32> -> vector<2x4xi32>
+  %even = vector.extract %columns[0] : vector<2x4xi32> -> vector<4xi32>
+  %odd = vector.extract %columns[1] : vector<2x4xi32> -> vector<4xi32>
+  func.return %even, %odd : vector<4xi32>, vector<4xi32>
+}
+
+// ----
+low.func.def target<wasm.core.simd128>(@target) abi(wasm_function) @two_columns(%top: reg<wasm.v128>, %bottom: reg<wasm.v128>) -> (reg<wasm.v128>, reg<wasm.v128>) asm {
+  %25 = i8x16.shuffle %top, %bottom, 0, 1, 2, 3, 8, 9, 10, 11, 16, 17, 18, 19, 24, 25, 26, 27
+  %26 = i8x16.shuffle %top, %bottom, 4, 5, 6, 7, 12, 13, 14, 15, 20, 21, 22, 23, 28, 29, 30, 31
+  return %25, %26
+}

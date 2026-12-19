@@ -14,6 +14,7 @@
 #include "loom/target/arch/x86/vector_insert.h"
 #include "loom/transforms/math/legalize.h"
 #include "loom/transforms/vector/cast_packet_legalization.h"
+#include "loom/transforms/vector/grouped_packet_legalization.h"
 #include "loom/transforms/vector/packet_legalization.h"
 #include "loom/transforms/vector/packet_transfer.h"
 #include "loom/transforms/vector/shape_legalization.h"
@@ -219,6 +220,10 @@ static const loom_target_legalizer_rule_t kX86LegalizerRules[] = {
     {
         .root_kind = LOOM_OP_VECTOR_BROADCAST,
         .legalize = loom_x86_legalize_vector_packets,
+    },
+    {
+        .root_kind = LOOM_OP_VECTOR_TRANSPOSE,
+        .legalize = loom_vector_legalize_packet_transpose,
     },
     {
         .root_kind = LOOM_OP_VECTOR_CONCAT,

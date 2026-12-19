@@ -13,6 +13,12 @@
 extern "C" {
 #endif
 
+// Recover a packed matrix transpose from a rank-one fixed shuffle.
+iree_status_t loom_aie_legalize_transpose_shuffle(
+    const loom_target_legalizer_entry_t* entry,
+    loom_target_legalization_context_t* context, loom_op_t* op,
+    loom_target_legalizer_result_t* out_result);
+
 // Keep register lookups lane-parallel with indexed broadcasts, packed bit
 // tests and vector selections. Wider indices and results share the same
 // table across X-sized packets.

@@ -13,6 +13,13 @@
 extern "C" {
 #endif
 
+// Transposes power-of-two tiles across register boundaries on
+// targets that implement zip, unzip, and fixed native-size shuffles.
+iree_status_t loom_vector_legalize_packet_transpose(
+    const loom_target_legalizer_entry_t* entry,
+    loom_target_legalization_context_t* context, loom_op_t* op,
+    loom_target_legalizer_result_t* out_result);
+
 // Partitions dots, grouping bitcasts, floating casts, frexp, and interleave
 // or deinterleave into packets admitted by the target contract. Each input and
 // result retains its element type, grouping ratio, and lanes below the selected

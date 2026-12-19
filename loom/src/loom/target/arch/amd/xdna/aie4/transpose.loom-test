@@ -1,0 +1,95 @@
+// RUN: emit source-low output=low
+
+aie4.target<core> @core
+
+// This flat map exchanges the two rows with the four columns.
+func.def target(@core) @transpose_flat_halves(%source: vector<8xi16>) -> (vector<8xi16>) {
+  %result = vector.shuffle<[0, 4, 1, 5, 2, 6, 3, 7]> %source : vector<8xi16>
+  func.return %result : vector<8xi16>
+}
+
+// ----
+low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @transpose_flat_halves(%source: reg<aie4.x>) -> (reg<aie4.x>) asm {
+  %8 = mov.rv8 101
+  %result = vshuffle.x %source, %source, %8
+  return %result
+}
+
+// ====
+
+aie4.target<core> @core
+
+// The two halves of one BF16 panel use consecutive low and high controls.
+func.def target(@core) @transpose_panel(%source: vector<8x8xbf16>) -> (vector<8x8xbf16>) {
+  %result = vector.transpose<[1, 0]> %source : vector<8x8xbf16> -> vector<8x8xbf16>
+  func.return %result : vector<8x8xbf16>
+}
+
+// ----
+low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @transpose_panel(%source: reg<aie4.x x2>) -> (reg<aie4.x x2>) asm {
+  %5 = slice %source[0] : reg<aie4.x x2> -> reg<aie4.x>
+  %6 = slice %source[1] : reg<aie4.x x2> -> reg<aie4.x>
+  %7 = mov.rv8 54
+  %8 = vshuffle.x %5, %6, %7
+  %9 = mov.rv8 55
+  %10 = vshuffle.x %5, %6, %9
+  %result = concat(%8, %10) : (reg<aie4.x>, reg<aie4.x>) -> reg<aie4.x x2>
+  return %result
+}
+
+// ====
+
+aie4.target<core> @core
+
+// Each cell fills an X register. Only the middle two packets change places.
+func.def target(@core) @exchange_packets(%source: vector<2x2x16xi32>) -> (vector<2x2x16xi32>) {
+  %result = vector.transpose<[1, 0, 2]> %source : vector<2x2x16xi32> -> vector<2x2x16xi32>
+  func.return %result : vector<2x2x16xi32>
+}
+
+// ----
+low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @exchange_packets(%source: reg<aie4.cm x2>) -> (reg<aie4.cm x2>) asm {
+  %5 = vmov.dm.low %source
+  %6 = slice %5[0] : reg<aie4.x x2> -> reg<aie4.x>
+  %7 = slice %5[1] : reg<aie4.x x2> -> reg<aie4.x>
+  %8 = vmov.dm.high %source
+  %9 = slice %8[0] : reg<aie4.x x2> -> reg<aie4.x>
+  %10 = slice %8[1] : reg<aie4.x x2> -> reg<aie4.x>
+  %11 = concat(%6, %9) : (reg<aie4.x>, reg<aie4.x>) -> reg<aie4.x x2>
+  %12 = vmov.y %11
+  %13 = concat(%7, %10) : (reg<aie4.x>, reg<aie4.x>) -> reg<aie4.x x2>
+  %14 = vmov.y %13
+  %result = concat(%12, %14) : (reg<aie4.cm>, reg<aie4.cm>) -> reg<aie4.cm x2>
+  return %result
+}
+
+// ====
+
+aie4.target<core> @core
+
+// Unpack a full predicate once and recover its polarity after all shuffles.
+func.def target(@core) @transpose_predicates(%source: vector<8x16xi1>) -> (vector<16x8xi1>) {
+  %result = vector.transpose<[1, 0]> %source : vector<8x16xi1> -> vector<16x8xi1>
+  func.return %result : vector<16x8xi1>
+}
+
+// ----
+low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @transpose_predicates(%source: reg<aie4.x>) -> (reg<aie4.x>) asm {
+  %5 = mov.r -1
+  %6 = vbroadcast.32.y %5
+  %7 = vsub.32.y %6, %6
+  %8 = copy %source : reg<aie4.x> -> reg<aie4.x0>
+  %9 = vsel.8.y %6, %7, %8
+  %10 = slice %9[0] : reg<aie4.x x2> -> reg<aie4.x>
+  %11 = slice %9[1] : reg<aie4.x x2> -> reg<aie4.x>
+  %12 = mov.rv8 58
+  %13 = vshuffle.x %10, %10, %12
+  %14 = vshuffle.x %11, %11, %12
+  %15 = mov.rv8 66
+  %16 = vshuffle.x %13, %14, %15
+  %17 = mov.rv8 67
+  %18 = vshuffle.x %13, %14, %17
+  %19 = concat(%16, %18) : (reg<aie4.x>, reg<aie4.x>) -> reg<aie4.x x2>
+  %result = veqz.8.y %19
+  return %result
+}
