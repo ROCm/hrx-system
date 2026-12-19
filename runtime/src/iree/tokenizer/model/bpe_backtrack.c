@@ -43,18 +43,23 @@ static bool iree_tokenizer_bpe_is_valid_token_pair(
 static bool iree_tokenizer_bpe_cached_pair(
     const iree_tokenizer_bpe_model_t* model, iree_tokenizer_bpe_state_t* state,
     uint32_t left, uint32_t right) {
-  iree_tokenizer_bpe_pair_cache_entry_t* cache =
-      iree_tokenizer_bpe_state_pair_cache(state, model);
-  uint32_t index = iree_tokenizer_bpe_pair_cache_index(
-      left, right, (uint32_t)model->pair_cache_capacity - 1);
-  iree_tokenizer_bpe_pair_cache_entry_t* entry = &cache[index];
-  if (entry->token1 == left &&
-      (entry->token2 & IREE_TOKENIZER_BPE_PAIR_CACHE_TOKEN_MASK) == right) {
-    return (entry->token2 & IREE_TOKENIZER_BPE_PAIR_CACHE_VALID_BIT) != 0;
+  void* cache = iree_tokenizer_bpe_state_pair_cache(state, model);
+  const uint32_t index = iree_tokenizer_bpe_pair_cache_index(left, right);
+  const bool compact = model->pair_cache_size ==
+                       IREE_TOKENIZER_BPE_PAIR_COUNT * sizeof(uint32_t);
+  const uint64_t key = iree_tokenizer_bpe_pair_cache_key(left, right, compact);
+  const uint64_t cached =
+      compact ? ((uint32_t*)cache)[index] : ((uint64_t*)cache)[index];
+  if ((cached >> 1) == key) {
+    return (cached & 1) != 0;
   }
-  bool valid = iree_tokenizer_bpe_is_valid_token_pair(model, left, right);
-  entry->token1 = left;
-  entry->token2 = right | (valid ? IREE_TOKENIZER_BPE_PAIR_CACHE_VALID_BIT : 0);
+  const bool valid = iree_tokenizer_bpe_is_valid_token_pair(model, left, right);
+  const uint64_t entry = (key << 1) | valid;
+  if (compact) {
+    ((uint32_t*)cache)[index] = (uint32_t)entry;
+  } else {
+    ((uint64_t*)cache)[index] = entry;
+  }
   return valid;
 }
 

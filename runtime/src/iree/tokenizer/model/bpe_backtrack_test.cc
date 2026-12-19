@@ -21,6 +21,7 @@
 #include "iree/testing/gtest.h"
 #include "iree/testing/status_matchers.h"
 #include "iree/tokenizer/model/bpe.h"
+#include "iree/tokenizer/model/bpe_state.h"
 #include "iree/tokenizer/model/model_test_util.h"
 
 namespace iree::tokenizer {
@@ -170,6 +171,7 @@ TEST_F(BpeBacktrackTest, MergeRankReverse) {
   builder.AddToken(2, "c");
   builder.AddToken(3, "ab");
   builder.AddToken(4, "bc");
+  builder.AddToken(4098, "d");
 
   builder.AddMerge(1, 2);  // b + c -> bc (rank 0)
   builder.AddMerge(0, 1);  // a + b -> ab (rank 1)
@@ -177,11 +179,30 @@ TEST_F(BpeBacktrackTest, MergeRankReverse) {
   CreateModel(builder);
 
   TestEncode(model(), "abc", {0, 4}, false);  // [a, bc]
+  // (ab, d) and (ab, c) occupy the same pair slot. Only (ab, c) must
+  // backtrack. Replace a cached acceptance with a rejection and vice versa.
+  TestEncode(model(), "abdabcabd", {3, 4098, 0, 4, 3, 4098}, false);
 }
 
 //===----------------------------------------------------------------------===//
 // Pair Validation
 //===----------------------------------------------------------------------===//
+
+TEST(BpePairCacheTest, FullIdRangeAtEachWidth) {
+  constexpr uint32_t kCompactCapacity = 1u << 21;
+  EXPECT_EQ(16u * 1024, iree_tokenizer_bpe_pair_cache_size(kCompactCapacity));
+  EXPECT_EQ(32u * 1024,
+            iree_tokenizer_bpe_pair_cache_size(kCompactCapacity + 1));
+  for (bool compact : {true, false}) {
+    const uint32_t id = compact ? kCompactCapacity - 1 : INT32_MAX;
+    const uint64_t key = iree_tokenizer_bpe_pair_cache_key(id, id, compact);
+    const uint64_t empty = compact ? UINT32_MAX : UINT64_MAX;
+    EXPECT_LT(key, empty >> 1);
+    // Changing either ID's highest bit preserves the slot but changes the key.
+    EXPECT_NE(key, iree_tokenizer_bpe_pair_cache_key(id >> 1, id, compact));
+    EXPECT_NE(key, iree_tokenizer_bpe_pair_cache_key(id, id >> 1, compact));
+  }
+}
 
 TEST_F(BpeBacktrackTest, PairValidationBlocksMerge) {
   // Test pair validation: when a merge should have fired at a boundary,
