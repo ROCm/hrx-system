@@ -11,6 +11,7 @@
 #include "iree/testing/gtest.h"
 #include "iree/testing/status_matchers.h"
 #include "loom/codegen/low/lower/context.h"
+#include "loom/codegen/low/lower/source_query.h"
 #include "loom/ir/context.h"
 #include "loom/ops/index/ops.h"
 #include "loom/ops/kernel/ops.h"
@@ -556,6 +557,50 @@ TEST_F(AmdgpuSourceTypeMappingTest, ProjectedWidthDoesNotReuseAuthoredWidth) {
   ExpectContractMapping(LOOM_AMDGPU_REG_CLASS_ID_VGPR, 16, false);
   ExpectContractMapping(LOOM_AMDGPU_REG_CLASS_ID_VGPR, 4, false, {8, 2});
   ExpectContractMapping(LOOM_AMDGPU_REG_CLASS_ID_VGPR, 8, false, {8, 4});
+}
+
+TEST_F(AmdgpuSourceTypeMappingTest, ScalarConversionProbesStayLocal) {
+  const loom_type_t i32 = loom_type_scalar(LOOM_SCALAR_TYPE_I32);
+  const loom_type_t i8 = loom_type_scalar(LOOM_SCALAR_TYPE_I8);
+  CreateValue(i32, VaryingFacts());
+  loom_builder_t builder;
+  loom_builder_initialize(module_, &module_->arena, user_->parent_block,
+                          &builder);
+  loom_builder_set_before(&builder, user_);
+  loom_op_t* truncated = nullptr;
+  IREE_ASSERT_OK(loom_scalar_trunci_build(&builder, value_, i32, i8,
+                                          LOOM_LOCATION_UNKNOWN, &truncated));
+  loom_op_t* extended = nullptr;
+  IREE_ASSERT_OK(
+      loom_scalar_extsi_build(&builder, loom_scalar_trunci_result(truncated),
+                              i8, i32, LOOM_LOCATION_UNKNOWN, &extended));
+  IREE_ASSERT_OK(loom_op_set_operand(module_, user_, 0,
+                                     loom_scalar_extsi_result(extended)));
+  IREE_ASSERT_OK(loom_value_fact_table_compute(&facts_, module_,
+                                               mapping_.source_function));
+
+  const auto query = loom_low_lower_source_query_callback(&mapping_);
+  const loom_target_contract_query_environment_t environment = {
+      .module = module_,
+      .function = mapping_.source_function,
+      .descriptor_set = mapping_.descriptor_set,
+      .fact_table = &facts_,
+  };
+  loom_target_contract_query_result_t result;
+  IREE_ASSERT_OK(query.fn(query.user_data, &environment, extended, &result));
+  EXPECT_EQ(result.outcome, LOOM_TARGET_CONTRACT_QUERY_LEGAL);
+  ExpectAnalysis(false);
+
+  // A condition query supplies local ordinals without analyzing views.
+  // The same conversion can now retain its plan using that index alone.
+  loom_condition_query_t* conditions = nullptr;
+  IREE_ASSERT_OK(
+      loom_low_lower_context_condition_query(&mapping_, &conditions));
+  ASSERT_TRUE(loom_local_value_domain_is_acquired(&frame_.value_domain));
+  IREE_ASSERT_OK(query.fn(query.user_data, &environment, extended, &result));
+  EXPECT_EQ(result.outcome, LOOM_TARGET_CONTRACT_QUERY_LEGAL);
+  EXPECT_EQ(mapping_.function_analysis.phase,
+            LOOM_LOW_LOWER_FUNCTION_ANALYSIS_EMPTY);
 }
 
 TEST_F(AmdgpuSourceTypeMappingTest, NarrowOffsetRetainsRangeSelectedWidth) {
