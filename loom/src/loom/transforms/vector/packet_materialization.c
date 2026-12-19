@@ -171,10 +171,8 @@ static iree_status_t loom_vector_packet_preserve_memory_loads_impl(
           loom_target_contract_query_result_empty();
       IREE_RETURN_IF_ERROR(loom_target_legalization_query_contract(
           packetization->context, load_op, &query_result));
-      if (query_result.outcome == LOOM_TARGET_CONTRACT_QUERY_LEGAL) {
-        continue;
-      }
-      if (query_result.outcome == LOOM_TARGET_CONTRACT_QUERY_INVALID_IR) {
+      if (query_result.outcome != LOOM_TARGET_CONTRACT_QUERY_UNHANDLED &&
+          query_result.outcome != LOOM_TARGET_CONTRACT_QUERY_UNSUPPORTED) {
         continue;
       }
     }

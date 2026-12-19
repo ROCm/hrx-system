@@ -176,6 +176,8 @@ iree_status_t loom_vector_component_packet_op_has_vector_candidate(
   if (loom_value_has_attribute_uses(result_value) ||
       loom_module_value_has_type_uses(context->module, result) ||
       authored_query_result->outcome == LOOM_TARGET_CONTRACT_QUERY_INVALID_IR ||
+      loom_target_contract_query_result_is_terminal_rejection(
+          authored_query_result) ||
       (authored_query_result->outcome == LOOM_TARGET_CONTRACT_QUERY_LEGAL &&
        loom_target_legalization_op_has_source_vector_carriers(context, op))) {
     return iree_ok_status();
@@ -370,20 +372,21 @@ static iree_status_t loom_vector_component_classify_op(
   };
   IREE_RETURN_IF_ERROR(loom_target_legalization_query_contract(
       plan->context, op, &record->authored_query_result));
+  const bool rejected = record->authored_query_result.outcome ==
+                            LOOM_TARGET_CONTRACT_QUERY_INVALID_IR ||
+                        loom_target_contract_query_result_is_terminal_rejection(
+                            &record->authored_query_result);
   record->blocked =
-      loom_value_has_attribute_uses(result_value) ||
-      loom_module_value_has_type_uses(plan->context->module, result) ||
-      record->authored_query_result.outcome ==
-          LOOM_TARGET_CONTRACT_QUERY_INVALID_IR;
+      rejected || loom_value_has_attribute_uses(result_value) ||
+      loom_module_value_has_type_uses(plan->context->module, result);
   record->origin_requires_packets =
       loom_vector_component_origin_requires_packets(plan, record);
-  record->demanded = record->origin_requires_packets ||
-                     (record->authored_query_result.outcome !=
-                          LOOM_TARGET_CONTRACT_QUERY_INVALID_IR &&
-                      (record->authored_query_result.outcome !=
-                           LOOM_TARGET_CONTRACT_QUERY_LEGAL ||
-                       !loom_target_legalization_op_has_source_vector_carriers(
-                           plan->context, op)));
+  record->demanded =
+      record->origin_requires_packets ||
+      (!rejected && (record->authored_query_result.outcome !=
+                         LOOM_TARGET_CONTRACT_QUERY_LEGAL ||
+                     !loom_target_legalization_op_has_source_vector_carriers(
+                         plan->context, op)));
   if (record->demanded) {
     ++plan->demanded_record_count;
     if (lane_count >= LOOM_VECTOR_PACKET_STATIC_OP_LIMIT / 2u &&

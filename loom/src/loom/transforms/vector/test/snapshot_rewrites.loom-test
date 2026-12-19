@@ -232,3 +232,40 @@ func.def @oversized_result_snapshot(%data: view<264xi32>) {
 // ----
 CHECK-COUNT-64: vector.store *, %data[*] : vector<4xi32>, view<264xi32>
 CHECK-COUNT-1: * = vector.splati 1 : vector<4xi32>
+
+// ====
+
+// RUN: pass target=spirv:vulkan1.3+bda+extended-types target-legalize{mode=eager},canonicalize,dce
+
+// Neither BF16 widening nor fused FP32 arithmetic has a native instruction
+// here. Both have lane programs and must agree on the packet and its tail.
+func.def @shared_widening(%input: view<5xbf16>, %data: view<6xf32>) {
+  %x = vector.load %input[0] : view<5xbf16> -> vector<5xbf16>
+  %c = vector.load %data[0] : view<6xf32> -> vector<5xf32>
+  %wide = vector.extf %x : vector<5xbf16> to vector<5xf32>
+  %result = vector.fmaf %wide, %wide, %c : vector<5xf32>
+  vector.store %result, %data[1] : vector<5xf32>, view<6xf32>
+  func.return
+}
+
+// ----
+func.def @shared_widening(%input: view<5xbf16>, %data: view<6xf32>) {
+  %13 = view.load %input[0] : view<5xbf16> -> bf16
+  %14 = view.load %input[1] : view<5xbf16> -> bf16
+  %15 = view.load %input[2] : view<5xbf16> -> bf16
+  %16 = view.load %input[3] : view<5xbf16> -> bf16
+  %17 = view.load %input[4] : view<5xbf16> -> bf16
+  %9 = vector.load %data[0] : view<6xf32> -> vector<4xf32>
+  %10 = view.load %data[4] : view<6xf32> -> f32
+  %29 = vector.splat %10 : vector<1xf32>
+  %27 = vector.from_elements %13, %14, %15, %16 : vector<4xbf16>
+  %20 = vector.extf %27 : vector<4xbf16> to vector<4xf32>
+  %21 = vector.fmaf %20, %20, %9 : vector<4xf32>
+  %28 = vector.splat %17 : vector<1xbf16>
+  %23 = vector.extf %28 : vector<1xbf16> to vector<1xf32>
+  %24 = vector.fmaf %23, %23, %29 : vector<1xf32>
+  vector.store %21, %data[1] : vector<4xf32>, view<6xf32>
+  %8 = vector.extract %24[0] : vector<1xf32> -> f32
+  view.store %8, %data[5] : f32, view<6xf32>
+  func.return
+}

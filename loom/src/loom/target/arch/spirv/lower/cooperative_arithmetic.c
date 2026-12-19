@@ -187,6 +187,8 @@ iree_status_t loom_spirv_query_cooperative_arithmetic(
   }
   if (environment->vector_lane_projection.source_lane_count != 0) {
     out_result->outcome = LOOM_TARGET_CONTRACT_QUERY_UNSUPPORTED;
+    out_result->projection_flags =
+        LOOM_TARGET_CONTRACT_PROJECTION_FLAG_WHOLE_VALUE;
     return iree_ok_status();
   }
   if (match.incompatible_value != LOOM_VALUE_ID_INVALID) {

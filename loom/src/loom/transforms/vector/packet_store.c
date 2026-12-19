@@ -116,7 +116,7 @@ static iree_status_t loom_vector_packet_store_lane_count_is_supported(
   }
   const bool scalar_memory_for_compute = iree_any_bit_set(
       policy->flags,
-      LOOM_TARGET_VECTOR_PACKET_POLICY_FLAG_SCALAR_MEMORY_FOR_COMPUTE);
+      LOOM_TARGET_VECTOR_PACKET_POLICY_FLAG_RETAIN_COMPUTE_WIDTH);
   if (allow_narrow_transfers) {
     // Store legalization can split a computed packet without replaying its
     // producer at the memory instruction width.
@@ -197,7 +197,7 @@ iree_status_t loom_vector_packet_store_supports_partition(
       tail == 0 &&
       iree_any_bit_set(
           policy->flags,
-          LOOM_TARGET_VECTOR_PACKET_POLICY_FLAG_SCALAR_MEMORY_FOR_COMPUTE);
+          LOOM_TARGET_VECTOR_PACKET_POLICY_FLAG_RETAIN_COMPUTE_WIDTH);
   IREE_RETURN_IF_ERROR(loom_vector_packet_store_lane_count_is_supported(
       context, op, policy, &footprint, store_lane_count, lane_count,
       allow_narrow_transfers, out_supported));
@@ -651,7 +651,7 @@ iree_status_t loom_vector_packet_legalize_store(
                                                       source_partition);
   const bool scalar_memory_for_compute = iree_all_bits_set(
       policy->flags,
-      LOOM_TARGET_VECTOR_PACKET_POLICY_FLAG_SCALAR_MEMORY_FOR_COMPUTE);
+      LOOM_TARGET_VECTOR_PACKET_POLICY_FLAG_RETAIN_COMPUTE_WIDTH);
   const bool partition_has_computed_packets =
       iree_all_bits_set(source_partition.flags,
                         LOOM_VALUE_FACT_VECTOR_PARTITION_FLAG_COMPUTED_PACKETS);

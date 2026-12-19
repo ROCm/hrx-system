@@ -276,6 +276,38 @@ static bool loom_vector_packet_can_index_tail(
   return tail_lane_count * bits <= policy->maximum_indexed_bit_count;
 }
 
+// A missing instruction need not narrow its entire producer graph. Partition
+// an oversized lane program once, then let each packet select a native rule,
+// a composed recipe, or its scalar lanes at the retained width.
+static bool loom_vector_packet_supports_compute(
+    const loom_target_legalization_context_t* context, const loom_op_t* op,
+    uint32_t source_lane_count, uint32_t packet_lane_count,
+    const loom_target_contract_query_result_t* result,
+    bool allow_indexed_tail) {
+  if (result->outcome != LOOM_TARGET_CONTRACT_QUERY_LEGAL) {
+    if (result->outcome != LOOM_TARGET_CONTRACT_QUERY_UNSUPPORTED ||
+        iree_any_bit_set(result->projection_flags,
+                         LOOM_TARGET_CONTRACT_PROJECTION_FLAG_WHOLE_VALUE)) {
+      return false;
+    }
+    const loom_target_vector_packet_policy_t* policy =
+        context->vector_packet_policy;
+    const bool can_compose =
+        iree_any_bit_set(
+            policy->flags,
+            LOOM_TARGET_VECTOR_PACKET_POLICY_FLAG_RETAIN_COMPUTE_WIDTH) &&
+        source_lane_count > policy->native_lane_counts[0] &&
+        loom_vector_scalarization_lookup(op->kind);
+    if (!can_compose &&
+        !(allow_indexed_tail &&
+          loom_vector_packet_can_index_tail(context, op, packet_lane_count))) {
+      return false;
+    }
+  }
+  return loom_vector_packet_component_has_carriers(context, op,
+                                                   packet_lane_count);
+}
+
 iree_status_t loom_vector_packet_component_candidate_bits(
     loom_target_legalization_context_t* context, const loom_op_t* op,
     uint32_t source_lane_count, uint64_t* out_candidate_bits,
@@ -302,22 +334,18 @@ iree_status_t loom_vector_packet_component_candidate_bits(
     loom_target_contract_query_result_t packet_result;
     IREE_RETURN_IF_ERROR(loom_vector_packet_query_width(
         context, op, source_lane_count, packet_lane_count, &packet_result));
-    if (packet_result.outcome != LOOM_TARGET_CONTRACT_QUERY_LEGAL ||
-        !loom_vector_packet_component_has_carriers(context, op,
-                                                   packet_lane_count)) {
+    if (!loom_vector_packet_supports_compute(context, op, source_lane_count,
+                                             packet_lane_count, &packet_result,
+                                             /*allow_indexed_tail=*/false)) {
       continue;
     }
     if (tail_lane_count != 0 && tail_lane_count != suffix_lanes) {
       loom_target_contract_query_result_t tail_result;
       IREE_RETURN_IF_ERROR(loom_vector_packet_query_width(
           context, op, source_lane_count, tail_lane_count, &tail_result));
-      if (tail_result.outcome != LOOM_TARGET_CONTRACT_QUERY_LEGAL &&
-          (tail_result.outcome != LOOM_TARGET_CONTRACT_QUERY_UNSUPPORTED ||
-           !loom_vector_packet_can_index_tail(context, op, tail_lane_count))) {
-        continue;
-      }
-      if (!loom_vector_packet_component_has_carriers(context, op,
-                                                     tail_lane_count)) {
+      if (!loom_vector_packet_supports_compute(context, op, source_lane_count,
+                                               tail_lane_count, &tail_result,
+                                               /*allow_indexed_tail=*/true)) {
         continue;
       }
       suffix_lanes = tail_lane_count;
@@ -326,7 +354,9 @@ iree_status_t loom_vector_packet_component_candidate_bits(
                          : 0;
     }
     loom_target_contract_projection_flags_t projection_flags =
-        packet_result.projection_flags;
+        packet_result.outcome == LOOM_TARGET_CONTRACT_QUERY_LEGAL
+            ? packet_result.projection_flags
+            : 0;
     if (tail_lane_count) {
       projection_flags |= suffix_flags;
     }
@@ -375,7 +405,7 @@ static iree_status_t loom_vector_packet_memory_chunk_lane_count_select_impl(
   bool contract_rejected = false;
   const bool allow_scalar_transfers = iree_any_bit_set(
       policy->flags,
-      LOOM_TARGET_VECTOR_PACKET_POLICY_FLAG_SCALAR_MEMORY_FOR_COMPUTE);
+      LOOM_TARGET_VECTOR_PACKET_POLICY_FLAG_RETAIN_COMPUTE_WIDTH);
   for (uint8_t i = 0; i < policy->native_bit_count_count; ++i) {
     const uint32_t candidate_lane_count =
         loom_vector_packet_lane_count_for_bit_count(
@@ -1394,28 +1424,29 @@ static iree_status_t loom_vector_packet_select_decomposable_op_shape(
     }
   }
 
-  bool require_native = iree_any_bit_set(
+  bool require_contract = iree_any_bit_set(
       packetization->policy->flags,
       LOOM_TARGET_VECTOR_PACKET_POLICY_FLAG_REPLAY_REQUIRES_CONTRACT);
-  if (require_native &&
+  if (require_contract &&
       iree_any_bit_set(packetization->selection_flags,
                        LOOM_VECTOR_PACKET_SELECTION_FLAG_BOUNDED_LANES)) {
-    require_native = !loom_vector_packet_has_indexed_lanes(op);
+    require_contract = !loom_vector_packet_has_indexed_lanes(op);
   }
-  if (require_native ||
+  if (require_contract ||
       iree_any_bit_set(packetization->selection_flags,
                        LOOM_VECTOR_PACKET_SELECTION_FLAG_STATIC_PREFIX)) {
     loom_target_contract_query_result_t packet_result;
     IREE_RETURN_IF_ERROR(loom_vector_packet_query_width(
         packetization->context, op, inout_shape->lane_count,
         inout_shape->chunk_lane_count, &packet_result));
-    if (packet_result.outcome != LOOM_TARGET_CONTRACT_QUERY_LEGAL ||
-        !loom_vector_packet_component_has_carriers(
-            packetization->context, op, inout_shape->chunk_lane_count)) {
+    if (!loom_vector_packet_supports_compute(
+            packetization->context, op, inout_shape->lane_count,
+            inout_shape->chunk_lane_count, &packet_result,
+            /*allow_indexed_tail=*/false)) {
       // Signed unary arithmetic expands to vector subtract, compare, and
       // select. Let the eager rewrite expose those native packet contracts
       // before committing a short prefix to a loop.
-      if (require_native ||
+      if (require_contract ||
           (packetization->context->mode !=
                LOOM_TARGET_LEGALIZATION_MODE_FINAL &&
            (loom_vector_negi_isa(op) || loom_vector_absi_isa(op) ||
@@ -1427,14 +1458,15 @@ static iree_status_t loom_vector_packet_select_decomposable_op_shape(
     }
     const uint32_t tail_lane_count =
         inout_shape->lane_count % inout_shape->chunk_lane_count;
-    if (require_native && tail_lane_count != 0) {
+    if (require_contract && tail_lane_count != 0) {
       loom_target_contract_query_result_t tail_result;
       IREE_RETURN_IF_ERROR(loom_vector_packet_query_width(
           packetization->context, op, inout_shape->lane_count, tail_lane_count,
           &tail_result));
-      if (tail_result.outcome != LOOM_TARGET_CONTRACT_QUERY_LEGAL ||
-          !loom_vector_packet_component_has_carriers(packetization->context, op,
-                                                     tail_lane_count)) {
+      if (!loom_vector_packet_supports_compute(packetization->context, op,
+                                               inout_shape->lane_count,
+                                               tail_lane_count, &tail_result,
+                                               /*allow_indexed_tail=*/false)) {
         return iree_ok_status();
       }
     }

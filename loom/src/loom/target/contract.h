@@ -147,16 +147,15 @@ typedef enum loom_target_vector_packet_policy_flag_bits_e {
   // Selects fact-bounded dynamic windows directly from retained SSA packet
   // snapshots instead of reifying those snapshots in private memory.
   LOOM_TARGET_VECTOR_PACKET_POLICY_FLAG_DYNAMIC_SNAPSHOT_SELECTION = 1u << 3,
-  // Preserves native computation widths when loads and stores must expand
-  // into scalar transfers. Pure memory graphs use packets only when their
-  // projected accesses have native transfer rules.
-  LOOM_TARGET_VECTOR_PACKET_POLICY_FLAG_SCALAR_MEMORY_FOR_COMPUTE = 1u << 4,
+  // Keeps oversized elementwise graphs in native carriers even if individual
+  // operations need composition or scalar transfers. Pure memory graphs
+  // still require native transfer rules.
+  LOOM_TARGET_VECTOR_PACKET_POLICY_FLAG_RETAIN_COMPUTE_WIDTH = 1u << 4,
   // Keeps packet snapshots in SSA. Rewrites that require temporary private
   // storage remain with their target fallback instead.
   LOOM_TARGET_VECTOR_PACKET_POLICY_FLAG_NO_PRIVATE_STAGING = 1u << 5,
-  // Clones decomposable packet operations only when the projected operation
-  // has a native target contract. Targets with later packet legalization can
-  // leave this unset and consume the cloned operation there.
+  // Requires a projected contract for replay. RETAIN_COMPUTE_WIDTH also
+  // admits lane programs whose individual packets need further legalization.
   LOOM_TARGET_VECTOR_PACKET_POLICY_FLAG_REPLAY_REQUIRES_CONTRACT = 1u << 6,
   // Uses scalar elements as the final boundary components when the target has
   // no vector carrier. This affects callable and control-flow projection only;
@@ -327,6 +326,9 @@ typedef enum loom_target_contract_projection_flag_bits_e {
   // planning must project the producer closure with the selected operation so
   // every packet acquires a complete packet-local origin.
   LOOM_TARGET_CONTRACT_PROJECTION_FLAG_ROOT_PRODUCER_CLOSURE = 1u << 0,
+  // An operand or result is an indivisible target carrier. A rejected
+  // projection cannot fall back to the source operation's scalar lanes.
+  LOOM_TARGET_CONTRACT_PROJECTION_FLAG_WHOLE_VALUE = 1u << 1,
 } loom_target_contract_projection_flag_bits_t;
 typedef uint8_t loom_target_contract_projection_flags_t;
 
