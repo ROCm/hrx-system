@@ -254,6 +254,24 @@ TEST_F(FactVectorPartitionTest, ExactAndSnapshotViewsRetainDifferentWidths) {
   EXPECT_NE(partition.components, partition.snapshot_components);
   EXPECT_EQ(partition.components[2].value, 3u);
   EXPECT_EQ(partition.snapshot_components[1].value, 5u);
+
+  // Each static window either fits one leaf or keeps the wider groups.
+  // Include the final short leaf and windows ending exactly on a boundary.
+  for (uint32_t first = 0; first < partition.lane_count; ++first) {
+    for (uint32_t last = first; last < partition.lane_count; ++last) {
+      const auto selected = loom_value_fact_vector_partition_for_slice(
+          partition, first, last - first + 1);
+      if (first / 16 == last / 16) {
+        EXPECT_EQ(selected.snapshot_components, partition.components);
+        EXPECT_EQ(selected.snapshot_count, 3u);
+        EXPECT_EQ(selected.snapshot_lane_count, 16u);
+      } else {
+        EXPECT_EQ(selected.snapshot_components, partition.snapshot_components);
+        EXPECT_EQ(selected.snapshot_count, 2u);
+        EXPECT_EQ(selected.snapshot_lane_count, 32u);
+      }
+    }
+  }
 }
 
 TEST_F(FactVectorPartitionTest, ReplacementRetargetsBothViewsAndAliases) {

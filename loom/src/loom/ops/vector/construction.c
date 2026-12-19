@@ -599,13 +599,16 @@ iree_status_t loom_vector_project_regular_partition(loom_op_t* op,
   if (length == 0 || offsets.i64_array[0] == INT64_MIN) {
     return iree_ok_status();
   }
-  const loom_value_fact_vector_partition_t partition =
+  loom_value_fact_vector_partition_t partition =
       loom_value_fact_table_query_vector_partition(rewriter->fact_table,
                                                    source);
   if (partition.snapshot_lane_count == 0) {
     return iree_ok_status();
   }
-  const uint64_t offset = offsets.i64_array[0];
+  // A published partition bounds every lane index by its 32-bit lane count.
+  const uint32_t offset = (uint32_t)offsets.i64_array[0];
+  partition = loom_value_fact_vector_partition_for_slice(partition, offset,
+                                                         (uint32_t)length);
   const loom_value_fact_vector_partition_component_t component =
       partition.snapshot_components[offset / partition.snapshot_lane_count];
   const int64_t component_offset = offset % partition.snapshot_lane_count;

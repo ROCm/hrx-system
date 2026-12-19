@@ -125,13 +125,13 @@ func.def @affine_dot(%lhs0: i32, %lhs1: i32, %lhs2: i32, %lhs3: i32, %rhs0: i32,
 
 // ----
 low.func.def target<spirv.logical.core> abi(shader_entry_point) @affine_dot(%left_word0: reg<spirv.id : i32>, %left_word1: reg<spirv.id : i32>, %left_word2: reg<spirv.id : i32>, %left_word3: reg<spirv.id : i32>, %right_word0: reg<spirv.id : i32>, %right_word1: reg<spirv.id : i32>, %right_word2: reg<spirv.id : i32>, %right_word3: reg<spirv.id : i32>) -> (reg<spirv.id : i32>) asm {
-  %116 = OpSDot.packed4x8 %left_word0, %right_word0
-  %119 = OpSDot.packed4x8 %left_word1, %right_word1
-  %122 = OpSDot.packed4x8 %left_word2, %right_word2
-  %125 = OpSDot.packed4x8 %left_word3, %right_word3
-  %126 = OpIAdd %116, %119
-  %127 = OpIAdd %126, %122
-  %sum = OpIAdd %127, %125
+  %104 = OpSDot.packed4x8 %left_word0, %right_word0
+  %107 = OpSDot.packed4x8 %left_word1, %right_word1
+  %110 = OpSDot.packed4x8 %left_word2, %right_word2
+  %113 = OpSDot.packed4x8 %left_word3, %right_word3
+  %114 = OpIAdd %104, %107
+  %115 = OpIAdd %114, %110
+  %sum = OpIAdd %115, %113
   return %sum
 }
 
