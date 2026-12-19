@@ -1052,7 +1052,8 @@ static iree_status_t iree_hal_amd_gpu_queue_membership_acquire_internal(
       // CONSTRUCTING owns this coordinate throughout shadow allocation and
       // code publication, including rollback after a failed placement.
       iree_slim_mutex_unlock(&membership->mutex);
-      status = iree_hal_amd_gpu_tsan_registry_add_queue(tsan, ordinal);
+      status = iree_hal_amd_gpu_tsan_registry_add_queue(
+          tsan, ordinal, queue, family->lifecycle->is_closed);
       iree_slim_mutex_lock(&membership->mutex);
     }
     // CONSTRUCTING excludes this private queue from global frontier visits.
