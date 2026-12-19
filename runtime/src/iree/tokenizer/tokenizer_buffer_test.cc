@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "iree/base/api.h"
+#include "iree/base/internal/debugging.h"
 #include "iree/testing/gtest.h"
 #include "iree/testing/status_matchers.h"
 #include "iree/tokenizer/model/bpe.h"
@@ -39,6 +40,8 @@ class TokenizerBufferTest : public ::testing::Test {
     vocabulary.AddToken(1, "b");
     vocabulary.AddToken(2, "aa");
     vocabulary.AddToken(3, "ab");
+    // The BPE word cache needs an ID range of at least 256.
+    vocabulary.AddToken(255, "c");
     vocabulary.AddMerge(0, 0);
     vocabulary.AddMerge(0, 1);
     auto vocab = vocabulary.Build();
@@ -49,7 +52,8 @@ class TokenizerBufferTest : public ::testing::Test {
     iree_tokenizer_builder_initialize(allocator, &builder);
     iree_tokenizer_model_t* model = nullptr;
     IREE_CHECK_OK(iree_tokenizer_bpe_model_allocate(
-        vocab.get(), IREE_TOKENIZER_BPE_FLAG_NONE, allocator, &model));
+        vocab.get(), IREE_TOKENIZER_BPE_FLAG_ENABLE_WORD_CACHE, allocator,
+        &model));
     iree_tokenizer_builder_set_model(&builder, model);
     iree_tokenizer_builder_set_vocab(&builder, vocab.release());
     iree_tokenizer_segmenter_t* segmenter = nullptr;
@@ -114,8 +118,8 @@ class TokenizerBufferTest : public ::testing::Test {
   iree_tokenizer_t* tokenizer_ = nullptr;
   // Caller-owned state bytes.
   std::vector<uint8_t> storage_;
-  // Deliberately small caller ring to exercise real wrap and growth.
-  uint8_t ring_[16];
+  // Small transform window aligned for poisoning at the end of live text.
+  alignas(8) uint8_t ring_[16];
   // Streaming state in storage_, owning any overflow buffers.
   iree_tokenizer_encode_state_t* state_ = nullptr;
 };
@@ -125,6 +129,15 @@ TEST_F(TokenizerBufferTest, OrdinaryWordsDoNotAllocate) {
   Encode("ab ab ab", {3, 3, 3});
   IREE_ASSERT_OK(iree_tokenizer_encode_state_reset(state_, 0));
   Encode("a b ab", {0, 1, 3});
+}
+
+TEST_F(TokenizerBufferTest, ShortWordCacheReadsOnlyWrittenText) {
+  // Both the miss and the hit have fewer than eight readable bytes.
+  const std::string input = "c c";
+  IREE_ASAN_POISON_MEMORY_REGION(ring_ + input.size(),
+                                 sizeof(ring_) - input.size());
+  Encode(input, {255, 255});
+  IREE_ASAN_UNPOISON_MEMORY_REGION(ring_, sizeof(ring_));
 }
 
 TEST_F(TokenizerBufferTest, GrowthPreservesLaterBoundariesAndIsReused) {
