@@ -314,7 +314,7 @@ scalar_minsi = binary_op(
     facts="loom_scalar_minsi_facts",
     facts_from_operands=True,
     traits=[DISTRIBUTION_TRANSFER, SAFE_TO_SPECULATE],
-    canonicalize="loom_scalar_minsi_canonicalize",
+    canonicalize="loom_scalar_integer_extremum_canonicalize",
     examples=["%result = scalar.minsi %lhs, %rhs : i32"],
     eager_execution_cost=1,
 )
@@ -329,7 +329,7 @@ scalar_maxsi = binary_op(
     facts="loom_scalar_maxsi_facts",
     facts_from_operands=True,
     traits=[DISTRIBUTION_TRANSFER, SAFE_TO_SPECULATE],
-    canonicalize="loom_scalar_maxsi_canonicalize",
+    canonicalize="loom_scalar_integer_extremum_canonicalize",
     examples=["%result = scalar.maxsi %lhs, %rhs : i32"],
     eager_execution_cost=1,
 )
@@ -344,7 +344,7 @@ scalar_minui = binary_op(
     facts="loom_scalar_minui_facts",
     facts_from_operands=True,
     traits=[DISTRIBUTION_TRANSFER, SAFE_TO_SPECULATE],
-    canonicalize="loom_scalar_minui_canonicalize",
+    canonicalize="loom_scalar_integer_extremum_canonicalize",
     examples=["%result = scalar.minui %lhs, %rhs : i32"],
     eager_execution_cost=1,
 )
@@ -359,7 +359,7 @@ scalar_maxui = binary_op(
     facts="loom_scalar_maxui_facts",
     facts_from_operands=True,
     traits=[DISTRIBUTION_TRANSFER, SAFE_TO_SPECULATE],
-    canonicalize="loom_scalar_maxui_canonicalize",
+    canonicalize="loom_scalar_integer_extremum_canonicalize",
     examples=["%result = scalar.maxui %lhs, %rhs : i32"],
     eager_execution_cost=1,
 )

@@ -631,9 +631,8 @@ static iree_status_t loom_math_partition_stores(
 }
 
 static iree_status_t loom_math_legalize_build_value(
-    void* user_data, loom_rewriter_t* rewriter, loom_op_t* op,
+    loom_math_legalize_state_t* state, loom_rewriter_t* rewriter, loom_op_t* op,
     loom_value_id_t* out_value) {
-  loom_math_legalize_state_t* state = user_data;
   *out_value = LOOM_VALUE_ID_INVALID;
   if (loom_pass_has_error_diagnostics(state->pass)) {
     return iree_ok_status();
@@ -770,6 +769,15 @@ static iree_status_t loom_math_legalize_build_value(
       rewriter->created_op_count - created_op_count_before,
       /*erased_op_count=*/1));
   return iree_ok_status();
+}
+
+static iree_status_t loom_math_legalize_prepare_value(
+    void* user_data, loom_rewriter_t* rewriter, loom_op_t* op,
+    iree_arena_allocator_t* arena, loom_rewrite_action_t** out_action) {
+  loom_value_id_t value = LOOM_VALUE_ID_INVALID;
+  IREE_RETURN_IF_ERROR(
+      loom_math_legalize_build_value(user_data, rewriter, op, &value));
+  return loom_greedy_prepare_substitution(value, arena, out_action);
 }
 
 static iree_status_t loom_math_target_legalize_arithmetic(
@@ -1448,7 +1456,7 @@ iree_status_t loom_math_legalize_function(
     const int64_t previous = result.ops_modified;
     status = loom_greedy_rewrite_values(
         &rewriter, loom_func_like_body(function),
-        loom_math_legalize_build_value, &state, &result);
+        loom_math_legalize_prepare_value, &state, &result);
     state.packet_stores = NULL;
     if (packet_stores && iree_status_is_ok(status)) {
       // All pending substitutions have committed. Legalize the narrower

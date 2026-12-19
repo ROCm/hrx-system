@@ -1393,16 +1393,8 @@ static loom_combining_kind_t loom_vector_integer_arithmetic_kind(
       return LOOM_COMBINING_KIND_ADDI;
     case LOOM_OP_VECTOR_MULI:
       return LOOM_COMBINING_KIND_MULI;
-    case LOOM_OP_VECTOR_MINSI:
-      return LOOM_COMBINING_KIND_MINSI;
-    case LOOM_OP_VECTOR_MAXSI:
-      return LOOM_COMBINING_KIND_MAXSI;
-    case LOOM_OP_VECTOR_MINUI:
-      return LOOM_COMBINING_KIND_MINUI;
-    case LOOM_OP_VECTOR_MAXUI:
-      return LOOM_COMBINING_KIND_MAXUI;
     default:
-      return LOOM_COMBINING_KIND_COUNT_;
+      return loom_integer_extremum_kind(kind);
   }
 }
 
@@ -1435,8 +1427,7 @@ static iree_status_t loom_vector_canonicalize_binary_identity(
     case LOOM_OP_VECTOR_MINUI:
     case LOOM_OP_VECTOR_MAXUI:
       replacement = loom_integer_extremum_forwarded_value(
-          op, rewriter, result_type,
-          loom_vector_integer_arithmetic_kind(op->kind));
+          op, rewriter, result_type, loom_integer_extremum_kind(op->kind));
       break;
     case LOOM_OP_VECTOR_REMUI:
       if (loom_vector_unsigned_remainder_is_identity(rewriter, operands,

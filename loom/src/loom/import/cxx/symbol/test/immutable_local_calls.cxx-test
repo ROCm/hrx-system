@@ -128,19 +128,19 @@ func.def @local_reference(%index: i32) -> (i32) {
   %27 = scalar.constant 11 : i32
   %29 = scalar.constant 3 : i32
   %30 = scalar.andi %index, %29 : i32
-  %70 = scalar.muli %30, %27 : i32
+  %66 = scalar.muli %30, %27 : i32
   %36 = scalar.constant 1 : i32
   %37 = scalar.andi %index, %36 : i32
   %38 = scalar.muli %29, %37 : i32
-  %72 = scalar.addi %70, %38 : i32
+  %68 = scalar.addi %66, %38 : i32
   %41 = scalar.remui %index, %29 : i32
-  %74 = scalar.addi %72, %41 : i32
+  %70 = scalar.addi %68, %41 : i32
   %43 = scalar.constant 20 : i32
   %57 = scalar.muli %37, %43 : i32
-  %76 = scalar.addi %74, %57 : i32
-  %78 = scalar.constant 32 : i32
-  %79 = scalar.addi %76, %78 : i32
-  func.return %79 : i32
+  %74 = scalar.addi %70, %57 : i32
+  %76 = scalar.constant 32 : i32
+  %77 = scalar.addi %74, %76 : i32
+  func.return %77 : i32
 }
 
 // ====

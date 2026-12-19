@@ -194,6 +194,25 @@ static loom_value_facts_t loom_integer_element_facts(
              : loom_value_facts_wrap_integer(facts, width);
 }
 
+loom_combining_kind_t loom_integer_extremum_kind(loom_op_kind_t op_kind) {
+  switch (op_kind) {
+    case LOOM_OP_SCALAR_MINSI:
+    case LOOM_OP_VECTOR_MINSI:
+      return LOOM_COMBINING_KIND_MINSI;
+    case LOOM_OP_SCALAR_MAXSI:
+    case LOOM_OP_VECTOR_MAXSI:
+      return LOOM_COMBINING_KIND_MAXSI;
+    case LOOM_OP_SCALAR_MINUI:
+    case LOOM_OP_VECTOR_MINUI:
+      return LOOM_COMBINING_KIND_MINUI;
+    case LOOM_OP_SCALAR_MAXUI:
+    case LOOM_OP_VECTOR_MAXUI:
+      return LOOM_COMBINING_KIND_MAXUI;
+    default:
+      return LOOM_COMBINING_KIND_COUNT_;
+  }
+}
+
 loom_value_id_t loom_integer_extremum_forwarded_value(
     const loom_op_t* op, const loom_rewriter_t* rewriter, loom_type_t type,
     loom_combining_kind_t kind) {

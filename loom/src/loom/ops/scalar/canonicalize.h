@@ -19,10 +19,23 @@ extern "C" {
 const loom_value_id_t* loom_scalar_match_local_inverse(
     const loom_rewriter_t* rewriter, const loom_op_t* op);
 
-// Builds the canonical subtraction or forwards its proven operand identity.
+// Build a canonical sum or forward a proven operand identity. The original
+// operation and its uses remain live. A miss returns LOOM_VALUE_ID_INVALID.
+iree_status_t loom_scalar_addi_build_value(loom_op_t* op,
+                                           loom_rewriter_t* rewriter,
+                                           loom_value_id_t* out_value);
 iree_status_t loom_scalar_subi_build_value(loom_op_t* op,
                                            loom_rewriter_t* rewriter,
                                            loom_value_id_t* out_value);
+
+// Returns the surviving value of a scalar bitwise OR, or LOOM_VALUE_ID_INVALID.
+loom_value_id_t loom_scalar_ori_forwarded_value(
+    const loom_op_t* op, const loom_rewriter_t* rewriter);
+
+// Returns the original value through an identity or inverse conversion, or
+// LOOM_VALUE_ID_INVALID when the conversion must be retained.
+loom_value_id_t loom_scalar_conversion_forwarded_value(
+    const loom_op_t* op, const loom_rewriter_t* rewriter);
 
 // Returns the all-ones mask if |value| is a scalar.xori complement of
 // |input|, or LOOM_VALUE_ID_INVALID otherwise. The input may have a retained

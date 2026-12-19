@@ -116,13 +116,12 @@ typedef iree_status_t (*loom_greedy_rewrite_op_fn_t)(
     void* user_data, loom_greedy_rewrite_driver_t* driver, loom_op_t* op,
     loom_greedy_rewrite_result_t* result, bool* out_changed);
 
-// Builds a replacement for one regionless, single-result root, or returns
-// LOOM_VALUE_ID_INVALID. New operations precede the root and may read its
-// inputs. Existing operations and their operand edges stay intact until all
-// replacements in the batch have been built.
-typedef iree_status_t (*loom_greedy_build_value_fn_t)(
+// Prepares a substitution for a regionless, single-result root, or no action.
+// New definitions may precede the root and read its inputs. Existing operand
+// edges stay intact until all substitutions in the block have been prepared.
+typedef iree_status_t (*loom_greedy_prepare_value_fn_t)(
     void* user_data, loom_rewriter_t* rewriter, loom_op_t* op,
-    loom_value_id_t* out_value);
+    iree_arena_allocator_t* arena, loom_rewrite_action_t** out_action);
 
 typedef void (*loom_greedy_rewrite_changed_fn_t)(
     void* user_data, loom_greedy_rewrite_driver_t* driver);
@@ -205,18 +204,24 @@ iree_status_t loom_greedy_rewrite_apply_prepared(
     const loom_greedy_rewrite_callbacks_t* callbacks,
     loom_greedy_rewrite_result_t* result);
 
-// Builds expressions against their original inputs, then substitutes the
-// results in reverse SSA order and publishes the batch. A builder may forward
-// an existing input, including the result of another root in the same block.
+// Retains a dominating value for a block substitution. LOOM_VALUE_ID_INVALID
+// produces no action. The value may be another root in the same block since
+// block substitutions commit consumers before their producers.
+iree_status_t loom_greedy_prepare_substitution(
+    loom_value_id_t value, iree_arena_allocator_t* arena,
+    loom_rewrite_action_t** out_action);
+
+// Prepares substitutions against the original inputs, applies them in reverse
+// SSA order, and publishes the batch.
 iree_status_t loom_greedy_rewrite_block_values(
     loom_rewriter_t* rewriter, loom_block_t* block,
-    loom_greedy_build_value_fn_t build, void* user_data,
+    loom_greedy_prepare_value_fn_t prepare, void* user_data,
     loom_greedy_rewrite_result_t* result);
 
-// Applies a value builder to every block, visiting nested blocks first.
+// Applies value substitutions to every block, visiting nested blocks first.
 iree_status_t loom_greedy_rewrite_values(loom_rewriter_t* rewriter,
                                          loom_region_t* region,
-                                         loom_greedy_build_value_fn_t build,
+                                         loom_greedy_prepare_value_fn_t prepare,
                                          void* user_data,
                                          loom_greedy_rewrite_result_t* result);
 

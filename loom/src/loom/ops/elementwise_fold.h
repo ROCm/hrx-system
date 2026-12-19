@@ -27,6 +27,10 @@ iree_status_t loom_select_combine_integer_extremum(loom_op_t* op,
                                                    loom_rewriter_t* rewriter,
                                                    bool* out_changed);
 
+// Maps scalar and vector integer extrema to their shared combining kind.
+// Other operations return LOOM_COMBINING_KIND_COUNT_.
+loom_combining_kind_t loom_integer_extremum_kind(loom_op_kind_t op_kind);
+
 // Returns the operand chosen in every lane by an integer minimum or maximum,
 // or LOOM_VALUE_ID_INVALID if the operands' ranges allow either ordering.
 loom_value_id_t loom_integer_extremum_forwarded_value(

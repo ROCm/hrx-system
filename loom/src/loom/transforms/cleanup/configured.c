@@ -158,6 +158,27 @@ static iree_status_t loom_configured_build_vector_select(
   return iree_ok_status();
 }
 
+static iree_status_t loom_configured_build_integer_extremum(
+    loom_op_t* op, loom_rewriter_t* rewriter, loom_value_id_t* out_value) {
+  *out_value = loom_integer_extremum_forwarded_value(
+      op, rewriter,
+      loom_module_value_type(rewriter->module, loom_op_const_results(op)[0]),
+      loom_integer_extremum_kind(op->kind));
+  return iree_ok_status();
+}
+
+static iree_status_t loom_configured_build_scalar_ori(
+    loom_op_t* op, loom_rewriter_t* rewriter, loom_value_id_t* out_value) {
+  *out_value = loom_scalar_ori_forwarded_value(op, rewriter);
+  return iree_ok_status();
+}
+
+static iree_status_t loom_configured_build_scalar_conversion(
+    loom_op_t* op, loom_rewriter_t* rewriter, loom_value_id_t* out_value) {
+  *out_value = loom_scalar_conversion_forwarded_value(op, rewriter);
+  return iree_ok_status();
+}
+
 static loom_cleanup_build_value_fn_t loom_configured_lookup_value_builder(
     loom_op_kind_t kind) {
   switch (kind) {
@@ -165,8 +186,16 @@ static loom_cleanup_build_value_fn_t loom_configured_lookup_value_builder(
       return loom_scf_select_build_value;
     case LOOM_OP_VECTOR_SELECT:
       return loom_configured_build_vector_select;
+    case LOOM_OP_SCALAR_ADDI:
+      return loom_scalar_addi_build_value;
     case LOOM_OP_SCALAR_SUBI:
       return loom_scalar_subi_build_value;
+    case LOOM_OP_SCALAR_ORI:
+      return loom_configured_build_scalar_ori;
+    case LOOM_OP_SCALAR_BITCAST:
+    case LOOM_OP_SCALAR_FPTRUNC:
+    case LOOM_OP_SCALAR_TRUNCI:
+      return loom_configured_build_scalar_conversion;
     case LOOM_OP_SCALAR_ADDF:
     case LOOM_OP_VECTOR_ADDF:
       return loom_addf_build_contraction;
@@ -174,7 +203,9 @@ static loom_cleanup_build_value_fn_t loom_configured_lookup_value_builder(
     case LOOM_OP_VECTOR_POWF:
       return loom_powf_build_value;
     default:
-      return NULL;
+      return loom_integer_extremum_kind(kind) != LOOM_COMBINING_KIND_COUNT_
+                 ? loom_configured_build_integer_extremum
+                 : NULL;
   }
 }
 
