@@ -275,6 +275,10 @@ TEST(SpecialTokensBuild, FullByteAlphabetAtRootAndBranch) {
       &builder, iree_allocator_system(), &tokens));
   iree_tokenizer_special_tokens_builder_deinitialize(&builder);
   EXPECT_EQ(tokens.bucket_count, 256u);
+  // With a full alphabet even bucket 255 is a candidate.
+  EXPECT_EQ(iree_tokenizer_special_tokens_safe_prefix_length(
+                &tokens, IREE_SV("\xff\xff\xff\xff")),
+            0u);
   for (int32_t pair = 0; pair < 65536; ++pair) {
     const char bytes[] = {static_cast<char>(pair >> 8),
                           static_cast<char>(pair & 0xff)};
@@ -405,6 +409,8 @@ TEST(SpecialTokensSearch, EarliestStartThenLongestSpelling) {
       {"zabc", 1, -2, 1, 1},
       {"zabq", 0, 4, 0, 4},
       {"!zabcdef", 2, 2, 2, 2},
+      {".......zabc", 8, -2, 8, 1},
+      {".........<", 9, -2, 10, -1},
       {"!<html>", 7, -1, 7, -1},
       {"<|", 0, -2, 2, -1},
       {"<|endof", 0, -2, 7, -1},

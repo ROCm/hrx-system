@@ -201,20 +201,9 @@ iree_tokenizer_special_token_match_t iree_tokenizer_special_tokens_find(
     const iree_tokenizer_special_tokens_t* tokens, iree_string_view_t input,
     bool span_complete);
 
-// Returns the number of bytes at the start of |input| that cannot begin any
-// special token. These bytes can be safely passed to the normalizer without
-// checking for special tokens at each position.
-//
-// This enables efficient batching: instead of checking each byte, scan ahead
-// to find the first byte that could start a special token, process all bytes
-// before it in one batch.
-//
-// Returns input.size if no byte could start a special token.
-//
-// Performance: When bucket_count == 1 (common case: all special tokens share
-// the same first byte like '<' for GPT/Llama or '[' for BERT), uses memchr()
-// which is SIMD-optimized. For multiple first bytes, falls back to a lookup
-// table scan.
+// Returns the offset of the first byte that could start a special token,
+// or input.size if none could. The matcher can skip the entire prefix
+// without traversing the radix tree, even at the end of an open span.
 static inline iree_host_size_t iree_tokenizer_special_tokens_safe_prefix_length(
     const iree_tokenizer_special_tokens_t* special_tokens,
     iree_string_view_t input) {
@@ -222,8 +211,8 @@ static inline iree_host_size_t iree_tokenizer_special_tokens_safe_prefix_length(
     return input.size;
   }
 
-  // Fast path: single bucket means all special tokens share the same first
-  // byte. Use memchr which is SIMD-optimized (16-32 bytes per instruction).
+  // Spellings often share one leading byte, such as '<' or '['. Let
+  // memchr scan for it when the current position doesn't match.
   if (IREE_LIKELY(special_tokens->bucket_count == 1)) {
     uint8_t first_byte = special_tokens->first_byte;
     if ((uint8_t)input.data[0] == first_byte) {
@@ -234,15 +223,23 @@ static inline iree_host_size_t iree_tokenizer_special_tokens_safe_prefix_length(
                  : input.size;
   }
 
-  // General path: multiple possible first bytes. Scan using lookup table.
-  // The fixed 256-byte index stays hot while scanning the input.
-  for (iree_host_size_t i = 0; i < input.size; ++i) {
-    if (special_tokens->first_byte_to_bucket[(uint8_t)input.data[i]] <
-        special_tokens->bucket_count) {
-      return i;
+  // Share one end check across four independent probes of the 256-byte
+  // index. Stop at the first candidate even when every byte is a root.
+  const uint8_t* bytes = (const uint8_t*)input.data;
+  const uint8_t* buckets = special_tokens->first_byte_to_bucket;
+  const uint16_t count = special_tokens->bucket_count;
+  iree_host_size_t i = 0;
+  for (; input.size - i >= 4; i += 4) {
+    for (iree_host_size_t j = 0; j < 4; ++j) {
+      if (buckets[bytes[i + j]] < count) {
+        return i + j;
+      }
     }
   }
-  return input.size;
+  while (i < input.size && buckets[bytes[i]] >= count) {
+    ++i;
+  }
+  return i;
 }
 
 #ifdef __cplusplus
