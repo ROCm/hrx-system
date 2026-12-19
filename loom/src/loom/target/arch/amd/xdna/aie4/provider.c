@@ -25,6 +25,7 @@ enum loom_aie4_math_rule_e {
   LOOM_AIE4_MATH_RULE_INTEGRAL,
   LOOM_AIE4_MATH_RULE_ANGLE,
   LOOM_AIE4_MATH_RULE_RADIANS,
+  LOOM_AIE4_MATH_RULE_ACTIVATION,
   LOOM_AIE4_MATH_RULE_HYPERBOLIC,
   LOOM_AIE4_MATH_RULE_REDUCED_HYPERBOLIC,
   LOOM_AIE4_MATH_RULE_CUBE_ROOT,
@@ -53,6 +54,12 @@ static const loom_target_math_policy_rule_span_t
         [LOOM_TARGET_MATH_OP_CBRTF] = LOOM_AIE4_MATH_SPAN(CUBE_ROOT, 1),
         [LOOM_TARGET_MATH_OP_ERFF] = LOOM_AIE4_MATH_SPAN(ERF, 1),
         [LOOM_TARGET_MATH_OP_ERFCF] = LOOM_AIE4_MATH_SPAN(SCALED_ERFC, 1),
+        [LOOM_TARGET_MATH_OP_SILUF] = LOOM_AIE4_MATH_SPAN(ACTIVATION, 1),
+        [LOOM_TARGET_MATH_OP_SOFTPLUSF] = LOOM_AIE4_MATH_SPAN(ACTIVATION, 1),
+        [LOOM_TARGET_MATH_OP_LOGISTICF] = LOOM_AIE4_MATH_SPAN(ACTIVATION, 1),
+        [LOOM_TARGET_MATH_OP_GELUF_TANH] = LOOM_AIE4_MATH_SPAN(ACTIVATION, 1),
+        [LOOM_TARGET_MATH_OP_GELUF_LOGISTIC] =
+            LOOM_AIE4_MATH_SPAN(ACTIVATION, 1),
         [LOOM_TARGET_MATH_OP_GELUF_ERF] = LOOM_AIE4_MATH_SPAN(SCALED_ERFC, 1),
         [LOOM_TARGET_MATH_OP_ADDF] = LOOM_AIE4_MATH_SPAN(F32_ARITHMETIC, 1),
         [LOOM_TARGET_MATH_OP_SUBF] = LOOM_AIE4_MATH_SPAN(F32_ARITHMETIC, 1),
@@ -74,6 +81,8 @@ static const loom_target_math_policy_rule_span_t
   _(FIXED_RADIANS_F32, fixed_radians_f32, "math.recipe.fixed_radians_f32") \
   _(INVERSE_TRIGONOMETRY, inverse_trigonometry,                            \
     "math.recipe.inverse_trigonometry")                                    \
+  _(RANGE_REDUCED_ACTIVATION, range_reduced_activation,                    \
+    "math.recipe.range_reduced_activation")                                \
   _(RANGE_REDUCED_EXPONENTIAL, range_reduced_exponential,                  \
     "math.recipe.range_reduced_exponential")                               \
   _(RANGE_REDUCED_HYPERBOLIC, range_reduced_hyperbolic,                    \
@@ -147,6 +156,8 @@ static const loom_target_math_policy_rule_t kRules[] = {
         LOOM_AIE4_MATH_PACKET_RULE(FIXED_RADIANS_F32),
     [LOOM_AIE4_MATH_RULE_REDUCED_HYPERBOLIC] =
         LOOM_AIE4_MATH_PACKET_RULE(RANGE_REDUCED_HYPERBOLIC),
+    [LOOM_AIE4_MATH_RULE_ACTIVATION] =
+        LOOM_AIE4_MATH_PACKET_RULE(RANGE_REDUCED_ACTIVATION),
     [LOOM_AIE4_MATH_RULE_HYPERBOLIC] =
         LOOM_AIE4_MATH_PACKET_RULE(RANGE_REDUCED_EXPONENTIAL),
     [LOOM_AIE4_MATH_RULE_CUBE_ROOT] = LOOM_AIE4_MATH_PACKET_RULE(CUBE_ROOT),

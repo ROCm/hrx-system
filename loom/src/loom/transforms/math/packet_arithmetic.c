@@ -411,6 +411,37 @@ iree_status_t loom_math_packet_scale_down(loom_math_evaluation_t* evaluation,
                                           out_result);
 }
 
+iree_status_t loom_math_packet_scale_weight(loom_math_evaluation_t* evaluation,
+                                            loom_math_value_t magnitude,
+                                            loom_math_value_t factor,
+                                            loom_math_value_t decrement,
+                                            loom_math_value_t* out_result) {
+  const uint8_t flags = evaluation->fastmath_flags;
+  evaluation->fastmath_flags &= ~LOOM_MATH_PACKET_FINITE;
+  loom_value_id_t exponent;
+  IREE_RETURN_IF_ERROR(
+      loom_math_split_binade(evaluation, &magnitude, &exponent));
+  evaluation->fastmath_flags = flags;
+  loom_math_value_t product;
+  IREE_RETURN_IF_ERROR(loom_math_evaluation_build_binary(
+      evaluation, LOOM_MATH_EVALUATION_BINARY_MULF, &magnitude, &factor,
+      &product));
+  // k can exceed 255. Saturate well below the last representable
+  // subnormal before combining the two exponents in signed arithmetic.
+  const loom_type_t integer = loom_math_packet_i32(evaluation);
+  loom_value_id_t bits, extent, limit, bias, shift;
+  LOOM_VECTOR(bitcast, bits, decrement.accumulator, evaluation->value_type,
+              integer);
+  LOOM_VECTOR(splati, extent, 32 << 23, integer);
+  LOOM_VECTOR(addi, limit, 0, exponent, extent, integer);
+  LOOM_VECTOR(minui, bits, bits, limit, integer);
+  LOOM_VECTOR(splati, bias, 127 << 23, integer);
+  LOOM_VECTOR(subi, shift, 0, bias, exponent, integer);
+  LOOM_VECTOR(addi, shift, 0, shift, bits, integer);
+  return loom_math_packet_apply_decrement(evaluation, product.accumulator,
+                                          shift, out_result);
+}
+
 iree_status_t loom_math_packet_half_magnitude(
     loom_math_evaluation_t* evaluation, loom_math_value_t x,
     loom_value_id_t round_down, loom_math_value_t* out_result) {

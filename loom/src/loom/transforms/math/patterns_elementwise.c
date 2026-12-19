@@ -13,6 +13,7 @@
 #include "loom/ops/scalar/ops.h"
 #include "loom/ops/vector/ops.h"
 #include "loom/rewrite/rewriter.h"
+#include "loom/transforms/math/activation.h"
 #include "loom/transforms/math/elementwise_program.h"
 #include "loom/transforms/math/error_functions.h"
 #include "loom/transforms/math/evaluation.h"
@@ -1130,6 +1131,11 @@ iree_status_t loom_math_legalize_build_evaluated_recipe(
                                             out_value);
     case LOOM_TARGET_MATH_RECIPE_RANGE_REDUCED_ACTIVATION: {
       const loom_target_math_op_t math_op = context->query.math_op;
+      if (source->descriptor.kind ==
+          LOOM_TARGET_MATH_EVALUATION_CALLABLE_PACKET) {
+        return loom_math_build_activation_packet(
+            source, math_op != LOOM_TARGET_MATH_OP_SOFTPLUSF, out_value);
+      }
       if (math_op == LOOM_TARGET_MATH_OP_LOGISTICF ||
           math_op == LOOM_TARGET_MATH_OP_SOFTPLUSF) {
         return loom_math_legalize_build_activation(source, math_op, false,
@@ -1202,10 +1208,21 @@ static iree_status_t loom_math_legalize_evaluate(
       &context->decision, context->matrix, &source));
   loom_math_legalize_value_t value = loom_math_evaluation_value_invalid();
   if (source.descriptor.kind == LOOM_TARGET_MATH_EVALUATION_CALLABLE_PACKET) {
-    const loom_value_id_t inputs[] = {source.input.accumulator,
-                                      source.secondary_input.accumulator};
+    loom_value_id_t inputs[] = {source.input.accumulator,
+                                source.secondary_input.accumulator};
+    uint16_t arity = op->operand_count;
+    if (loom_math_is_sigmoid_packet(context->decision.recipe,
+                                    context->query.math_op)) {
+      const float scale =
+          context->query.math_op == LOOM_TARGET_MATH_OP_GELUF_LOGISTIC
+              ? (float)loom_math_legalize_gelu_logistic_scale(op)
+              : 1.0f;
+      IREE_RETURN_IF_ERROR(loom_math_prepare_sigmoid_packet(
+          &source, context->query.math_op, scale, inputs));
+      arity = 2;
+    }
     IREE_RETURN_IF_ERROR(loom_math_evaluation_call(
-        &source, context->packet_function, inputs, op->operand_count, &value));
+        &source, context->packet_function, inputs, arity, &value));
   } else {
     IREE_RETURN_IF_ERROR(loom_math_legalize_build_evaluated_recipe(
         context, op, rewriter, &source, &value));
@@ -1218,15 +1235,15 @@ static iree_status_t loom_math_legalize_evaluate_flat(
     loom_rewriter_t* rewriter, const loom_value_id_t* operands,
     loom_type_t type, uint32_t count, uint32_t width, bool power_of_two,
     loom_value_id_t* out_value) {
-  const bool callable = context->decision.evaluation.kind ==
-                        LOOM_TARGET_MATH_EVALUATION_CALLABLE_PACKET;
+  const bool fixed =
+      loom_math_evaluation_has_fixed_width(context->decision.evaluation.kind);
   if (!width || (count <= width &&
                  (!power_of_two || iree_is_power_of_two_uint64(count)))) {
     return loom_math_legalize_evaluate(context, op, rewriter, operands, type,
                                        out_value);
   }
   const uint32_t needed = loom_math_packet_count(count, width, power_of_two);
-  if (!callable && needed > LOOM_VECTOR_PACKET_STATIC_OP_LIMIT) {
+  if (!fixed && needed > LOOM_VECTOR_PACKET_STATIC_OP_LIMIT) {
     return loom_math_legalize_evaluate(context, op, rewriter, operands, type,
                                        out_value);
   }
@@ -1237,7 +1254,7 @@ static iree_status_t loom_math_legalize_evaluate_flat(
   loom_value_id_t small[LOOM_VECTOR_PACKET_STATIC_OP_LIMIT];
   loom_value_id_t* packets = small;
   if (needed > IREE_ARRAYSIZE(small)) {
-    // A fixed-width call cannot use the source-shaped inline fallback.
+    // A fixed-width evaluation cannot use the source-shaped fallback.
     IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
         rewriter->arena, needed, sizeof(*packets), (void**)&packets));
   }
@@ -1246,7 +1263,7 @@ static iree_status_t loom_math_legalize_evaluate_flat(
     const uint32_t size =
         loom_math_packet_size(count - base, width, power_of_two);
     const loom_type_t packet = loom_vector_packet_type(type, size);
-    const bool scalar = size == 1 && !callable;
+    const bool scalar = size == 1 && !fixed;
     const loom_type_t domain =
         scalar ? loom_type_scalar(context->query.element_type) : packet;
     loom_value_id_t inputs[2];
@@ -1306,6 +1323,16 @@ static iree_status_t loom_math_legalize_evaluate_packets(
   const loom_target_math_policy_t* policy = rewriter->math_policy;
   const loom_target_math_evaluation_t evaluation = context->decision.evaluation;
   const loom_type_t type = context->query.value_type;
+  if (evaluation.kind == LOOM_TARGET_MATH_EVALUATION_GROUPED_PRODUCT &&
+      loom_type_is_vector(type)) {
+    // The grouped-product policy selects a static extent. Split the SSA
+    // value directly when its memory consumer cannot stream the packets.
+    uint64_t count;
+    loom_type_static_element_count(type, &count);
+    return loom_math_legalize_evaluate_shaped(
+        context, op, rewriter, (uint32_t)count, evaluation.packet_lane_count,
+        false, out_value);
+  }
   const bool widened = evaluation.kind == LOOM_TARGET_MATH_EVALUATION_WIDENED;
   const loom_scalar_type_t accumulator =
       widened ? evaluation.accumulator_element_type
@@ -1326,7 +1353,6 @@ static iree_status_t loom_math_legalize_evaluate_packets(
   if (policy->recipe_shape == LOOM_TARGET_MATH_RECIPE_SHAPE_SOURCE ||
       !loom_type_is_vector(type) || (!width && loom_type_rank(type) == 1) ||
       context->matrix || type.encoding_id ||
-      evaluation.kind == LOOM_TARGET_MATH_EVALUATION_GROUPED_PRODUCT ||
       !loom_type_static_element_count(type, &count) || !count ||
       count > UINT32_MAX) {
     return loom_math_legalize_evaluate(context, op, rewriter, operands, type,
@@ -1407,6 +1433,7 @@ iree_status_t loom_math_legalize_build_elementwise_recipe(
     case LOOM_TARGET_MATH_RECIPE_APPROXIMATE_SIN_TURNS_F32:
     case LOOM_TARGET_MATH_RECIPE_APPROXIMATE_COS_TURNS_F32:
     case LOOM_TARGET_MATH_RECIPE_TANH_LOGISTIC_F32:
+    case LOOM_TARGET_MATH_RECIPE_LOGISTIC_TANH_F32:
     case LOOM_TARGET_MATH_RECIPE_SILU_LOGISTIC_F32:
     case LOOM_TARGET_MATH_RECIPE_GELU_TANH_F32:
     case LOOM_TARGET_MATH_RECIPE_GELU_LOGISTIC_F32:
@@ -1426,7 +1453,6 @@ iree_status_t loom_math_legalize_build_elementwise_recipe(
     case LOOM_TARGET_MATH_RECIPE_SIN_TURNS_F32:
     case LOOM_TARGET_MATH_RECIPE_COS_TURNS_F32:
     case LOOM_TARGET_MATH_RECIPE_TANH_RATIONAL_F32:
-    case LOOM_TARGET_MATH_RECIPE_LOGISTIC_TANH_F32:
     case LOOM_TARGET_MATH_RECIPE_ROUND_AWAY:
     case LOOM_TARGET_MATH_RECIPE_RSQRT_SQRT_DIV: {
       // Ordinary floating-point chains can stream through the store planner.

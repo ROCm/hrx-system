@@ -22,6 +22,14 @@ extern "C" {
 
 typedef struct loom_math_evaluation_lane_ops_t loom_math_evaluation_lane_ops_t;
 
+// Fixed-width evaluations import and export one physical packet, even
+// for a scalar source or a one-lane suffix.
+static inline bool loom_math_evaluation_has_fixed_width(
+    loom_target_math_evaluation_kind_t kind) {
+  return kind == LOOM_TARGET_MATH_EVALUATION_GROUPED_PRODUCT ||
+         kind == LOOM_TARGET_MATH_EVALUATION_CALLABLE_PACKET;
+}
+
 typedef enum loom_math_evaluation_unary_op_e {
   LOOM_MATH_EVALUATION_UNARY_ABSF = 0,
   LOOM_MATH_EVALUATION_UNARY_EXP2F = 1,
