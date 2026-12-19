@@ -715,6 +715,38 @@ TEST_P(MembershipTest, TerminalFailureJoinsActiveRemovedPublisherTail) {
   EXPECT_TRUE(iree_hal_amd_gpu_queue_membership_is_empty(&membership_));
 }
 
+TEST_P(MembershipTest, FeedbackAndShutdownBracketAllQueuesAfterAcquisition) {
+  auto poll = +[](void*, amdf_status_t, iree_hal_amd_gpu_completion_scope_t*,
+                  iree_hal_amd_gpu_completion_wait_t*,
+                  iree_hal_amd_gpu_completion_copy_t*) { return false; };
+  membership_.feedback_source = {poll, &membership_.feedback_source};
+  membership_.shutdown_source = {poll, &membership_.shutdown_source};
+  iree_hal_amd_gpu_publication_source_t publication[3] = {};
+  iree_hal_amd_gpu_completion_source_t initial[3] = {};
+  ASSERT_EQ(iree_hal_amd_gpu_queue_membership_write_sources(
+                &membership_, publication, initial),
+            3u);
+  EXPECT_EQ(initial[0].user_data, &membership_.feedback_source);
+  EXPECT_EQ(initial[1].user_data, provisioned_ptr_);
+  EXPECT_EQ(initial[2].user_data, &membership_.shutdown_source);
+
+  iree_hal_queue_params_t params;
+  iree_hal_queue_params_initialize(&params);
+  iree_hal_queue_t* queue = nullptr;
+  IREE_ASSERT_OK(iree_hal_amd_gpu_queue_membership_acquire(
+      &membership_, &family_, &params, &queue));
+  // Acquisition installs a replacement table including the acquired queue
+  // and its retirement source. A terminal round walks it from the start.
+  iree_slim_mutex_lock(&completion_.drain_mutex);
+  EXPECT_EQ(completion_.sources[0].user_data, &membership_.feedback_source);
+  EXPECT_EQ(completion_.sources[1].user_data, provisioned_ptr_);
+  EXPECT_EQ(completion_.sources[2].user_data, queue);
+  EXPECT_EQ(completion_.sources[completion_.source_count - 1].user_data,
+            &membership_.shutdown_source);
+  iree_slim_mutex_unlock(&completion_.drain_mutex);
+  iree_hal_queue_release(queue);
+}
+
 TEST_P(MembershipTest, ReleaseDuringCompletionTailDefersRetirement) {
   struct Download {
     // Arms preemption inside the next bounded completion metadata check.
@@ -728,8 +760,7 @@ TEST_P(MembershipTest, ReleaseDuringCompletionTailDefersRetirement) {
     // Worker-owned ready-copy predicate, cleared after the transform.
     bool ready = false;
   } download;
-  membership_.completion_tail_count = 1;
-  membership_.completion_tail[0] = {
+  membership_.shutdown_source = {
       .fn =
           [](void* user_data, amdf_status_t,
              iree_hal_amd_gpu_completion_scope_t*,

@@ -36,8 +36,7 @@ class FeedbackTest : public ::testing::Test {
         &feedback_.sources, iree_const_byte_span_empty(), &source_));
   }
   void TearDown() override {
-    iree_status_free(feedback_.failure);
-    iree_hal_amd_gpu_source_context_registry_deinitialize(&feedback_.sources);
+    EXPECT_TRUE(iree_hal_amd_gpu_feedback_deinitialize(&feedback_));
   }
   bool Poll() {
     iree_hal_amd_gpu_completion_source_t source = {
@@ -53,6 +52,51 @@ class FeedbackTest : public ::testing::Test {
     const bool ready = iree_hal_amd_gpu_completion_try_drain(&completion);
     iree_slim_mutex_deinitialize(&completion.drain_mutex);
     return ready;
+  }
+  // Publish the rest of a prepared ring from inside the native wait. The
+  // first poll can only see the old head, and there is no successful wake
+  // between the shader notification and the terminal completion round.
+  void PublishOnDeviceLoss(uint64_t head) {
+    struct FailedWait {
+      // Channel shared by the producer and the real completion worker.
+      FeedbackTest* owner;
+      // Reservation frontier made visible with the device fault.
+      uint64_t head;
+    } wait{this, head};
+    const amdf_gpu_api_t gpu = {
+        .event_signal = [](amdf_gpu_event_t*) { return AMDF_STATUS_OK; },
+        .event_wait =
+            [](amdf_gpu_event_t* event, uint64_t) {
+              auto* wait = reinterpret_cast<FailedWait*>(event);
+              iree_atomic_store(
+                  (iree_atomic_int64_t*)&wait->owner->control_.reservation_head,
+                  wait->head, iree_memory_order_release);
+              iree_atomic_store(&wait->owner->notification_value_, 1,
+                                iree_memory_order_release);
+              return amdf_make_api_status(AMDF_STATUS_CODE_DEVICE_LOST);
+            },
+    };
+    context_.gpu = &gpu;
+    context_.event = reinterpret_cast<amdf_gpu_event_t*>(&wait);
+    std::binary_semaphore joined{0};
+    context_.execution_failure.user_data = &joined;
+    context_.execution_failure.join = [](void* user_data,
+                                         amdf_status_t status) {
+      EXPECT_EQ(status, amdf_make_api_status(AMDF_STATUS_CODE_DEVICE_LOST));
+      static_cast<std::binary_semaphore*>(user_data)->release();
+    };
+    iree_hal_amd_gpu_completion_source_t source = {
+        .fn = iree_hal_amd_gpu_feedback_poll,
+        .user_data = &feedback_,
+    };
+    iree_hal_amd_gpu_completion_t completion = {};
+    IREE_ASSERT_OK(iree_hal_amd_gpu_completion_initialize(
+        &context_, 1, &source, 0, {}, iree_allocator_system(), &completion));
+    joined.acquire();
+    IREE_ASSERT_OK(iree_hal_amd_gpu_completion_deinitialize(&completion));
+    context_.execution_failure = {};
+    context_.event = nullptr;
+    context_.gpu = nullptr;
   }
   static void Publish(void* user_data, const iree_hal_device_event_t* event) {
     auto& self = *static_cast<FeedbackTest*>(user_data);
@@ -533,6 +577,68 @@ TEST_F(FeedbackTest, LiveDrainIsBoundedAndRetirementDrainsObservedPrefix) {
   iree_hal_amd_gpu_feedback_drain(&feedback_);
   EXPECT_EQ(reports_.size(), 100u);
   EXPECT_EQ(control_.read_tail, 12800u);
+}
+
+TEST_F(FeedbackTest, DeviceLossPublishesTheEntireReadyPrefixOnce) {
+  // One report is consumed before the failing wait. The terminal wake
+  // exposes more than the live-drain limit, with both report policies.
+  Packet(0);
+  control_.reservation_head = 128;
+  for (uint64_t i = 1; i <= 64; ++i) {
+    Packet(i * 128);
+  }
+  Packet(65 * 128)->kind = 1;
+  feedback_.tsan_report_policy =
+      IREE_HAL_AMD_GPU_SANITIZER_REPORT_POLICY_FAIL_DEVICE;
+  TsanPacket(66 * 128);
+  constexpr uint64_t kHole = 66 * 128 + 192;
+  Packet(kHole)->state = 0;
+  Packet(kHole + 128);
+
+  PublishOnDeviceLoss(kHole + 256);
+  EXPECT_EQ(control_.read_tail, kHole);
+  ASSERT_EQ(sequences_.size(), 65u);
+  for (uint64_t i = 0; i < sequences_.size(); ++i) {
+    EXPECT_EQ(sequences_[i], i * 128);
+  }
+  EXPECT_EQ(asan_reports_.size(), 1u);
+  EXPECT_EQ(tsan_reports_.size(), 1u);
+  EXPECT_EQ(failures_, std::vector<iree_status_code_t>{IREE_STATUS_DATA_LOSS});
+  EXPECT_EQ(
+      iree_atomic_load(&feedback_.failure_code, iree_memory_order_acquire),
+      IREE_STATUS_OK);
+
+  // If the interrupted producer finishes before native inactivation, the
+  // post-join consumer must also see the suffix without replaying the prefix.
+  Packet(kHole);
+  EXPECT_TRUE(iree_hal_amd_gpu_feedback_deinitialize(&feedback_));
+  EXPECT_EQ(control_.read_tail, kHole + 256);
+  ASSERT_EQ(sequences_.size(), 67u);
+  EXPECT_EQ(sequences_[65], kHole);
+  EXPECT_EQ(sequences_[66], kHole + 128);
+  EXPECT_EQ(failures_, std::vector<iree_status_code_t>{IREE_STATUS_DATA_LOSS});
+}
+
+TEST_F(FeedbackTest,
+       CorruptTerminalPacketPreservesEarlierReportAndNativeCause) {
+  feedback_.asan_report_policy =
+      IREE_HAL_AMD_GPU_SANITIZER_REPORT_POLICY_FAIL_DEVICE;
+  Packet(0)->kind = 1;
+  Packet(128)->record_length = 0;
+  Packet(256);
+
+  PublishOnDeviceLoss(384);
+  EXPECT_EQ(control_.read_tail, 128u);
+  EXPECT_EQ(asan_reports_.size(), 1u);
+  EXPECT_TRUE(reports_.empty());
+  EXPECT_EQ(iree_status_code(feedback_.failure), IREE_STATUS_DATA_LOSS);
+  // The native fault and corrupt channel are both diagnosed. Neither the
+  // ASan policy nor the decoder can start a second device failure.
+  EXPECT_EQ(failures_, (std::vector<iree_status_code_t>{
+                           IREE_STATUS_DATA_LOSS, IREE_STATUS_DATA_LOSS}));
+  EXPECT_EQ(
+      iree_atomic_load(&feedback_.failure_code, iree_memory_order_acquire),
+      IREE_STATUS_OK);
 }
 
 TEST_F(FeedbackTest, StaleReadyGenerationCannotBeReplayedAfterWrap) {

@@ -221,12 +221,29 @@ iree_status_t iree_hal_amd_gpu_feedback_initialize(
   return status;
 }
 
+typedef enum iree_hal_amd_gpu_feedback_drain_mode_e {
+  IREE_HAL_AMD_GPU_FEEDBACK_POLL,
+  IREE_HAL_AMD_GPU_FEEDBACK_RETIRE,
+  IREE_HAL_AMD_GPU_FEEDBACK_TERMINAL,
+} iree_hal_amd_gpu_feedback_drain_mode_t;
+
+static bool iree_hal_amd_gpu_feedback_drain_packets(
+    iree_hal_amd_gpu_feedback_t* feedback,
+    iree_hal_amd_gpu_feedback_drain_mode_t mode);
+
 bool iree_hal_amd_gpu_feedback_deinitialize(
     iree_hal_amd_gpu_feedback_t* feedback) {
   if (!feedback->context) {
     return true;
   }
   iree_hal_amd_gpu_context_t* context = feedback->context;
+  if (feedback->ring) {
+    // A producer may have finished a reservation between the terminal
+    // broadcast and native inactivation. All producers and consumers have
+    // now joined, and both the host aliases and site table are still live.
+    iree_hal_amd_gpu_feedback_drain_packets(feedback,
+                                            IREE_HAL_AMD_GPU_FEEDBACK_TERMINAL);
+  }
   if (feedback->control && iree_status_is_ok(feedback->failure) &&
       feedback->control->read_tail != feedback->control->reservation_head) {
     iree_status_t status = iree_make_status(
@@ -264,7 +281,8 @@ static uint64_t iree_hal_amd_gpu_feedback_load(const uint64_t* value) {
 
 static iree_status_t iree_hal_amd_gpu_feedback_publish(
     iree_hal_amd_gpu_feedback_t* feedback,
-    const iree_hal_amd_gpu_feedback_packet_t* packet) {
+    const iree_hal_amd_gpu_feedback_packet_t* packet,
+    iree_hal_amd_gpu_feedback_drain_mode_t mode) {
   const iree_host_size_t length = packet->record_length - packet->header_length;
   const uint8_t* payload = (const uint8_t*)packet + packet->header_length;
   const uint32_t minimum_length = packet->kind == 4 ? 120u : 64u;
@@ -439,6 +457,11 @@ static iree_status_t iree_hal_amd_gpu_feedback_publish(
   event.implementation_payload =
       iree_make_const_byte_span(packet, packet->record_length);
   iree_hal_device_event_sink_publish(feedback->context->event_sink, &event);
+  // Native failure already owns the queues. Preserve its cause and avoid a
+  // second wake of the failed device even under a fail-device policy.
+  if (mode == IREE_HAL_AMD_GPU_FEEDBACK_TERMINAL) {
+    return iree_ok_status();
+  }
   if ((packet->kind == 1 &&
        feedback->asan_report_policy ==
            IREE_HAL_AMD_GPU_SANITIZER_REPORT_POLICY_FAIL_DEVICE) ||
@@ -479,7 +502,8 @@ void iree_hal_amd_gpu_feedback_fail(void* user_data,
 }
 
 static bool iree_hal_amd_gpu_feedback_drain_packets(
-    iree_hal_amd_gpu_feedback_t* feedback, uint32_t limit) {
+    iree_hal_amd_gpu_feedback_t* feedback,
+    iree_hal_amd_gpu_feedback_drain_mode_t mode) {
   if (!iree_status_is_ok(feedback->failure)) {
     return false;
   }
@@ -488,6 +512,8 @@ static bool iree_hal_amd_gpu_feedback_drain_packets(
   uint64_t position = iree_hal_amd_gpu_feedback_load(&control->read_tail);
   const uint64_t reserved =
       iree_hal_amd_gpu_feedback_load(&control->reservation_head);
+  const uint32_t limit =
+      mode == IREE_HAL_AMD_GPU_FEEDBACK_POLL ? 64 : UINT32_MAX;
   iree_status_t status = iree_ok_status();
   uint32_t count = 0;
   while (position != reserved && count < limit && iree_status_is_ok(status)) {
@@ -507,7 +533,7 @@ static bool iree_hal_amd_gpu_feedback_drain_packets(
           IREE_STATUS_DATA_LOSS,
           "invalid GPU feedback packet at position %" PRIu64, position);
     } else {
-      status = iree_hal_amd_gpu_feedback_publish(feedback, packet);
+      status = iree_hal_amd_gpu_feedback_publish(feedback, packet, mode);
       if (iree_status_is_ok(status)) {
         position += length;
         iree_atomic_store((iree_atomic_int64_t*)&control->read_tail,
@@ -520,7 +546,9 @@ static bool iree_hal_amd_gpu_feedback_drain_packets(
     iree_hal_amd_gpu_context_report_status(feedback->context, feedback->device,
                                            status);
     feedback->failure = status;
-    iree_hal_amd_gpu_feedback_fail(feedback, iree_status_code(status));
+    if (mode != IREE_HAL_AMD_GPU_FEEDBACK_TERMINAL) {
+      iree_hal_amd_gpu_feedback_fail(feedback, iree_status_code(status));
+    }
   }
   const uint64_t dropped =
       iree_hal_amd_gpu_feedback_load(&control->dropped_packet_count);
@@ -543,10 +571,16 @@ bool iree_hal_amd_gpu_feedback_poll(
     iree_hal_amd_gpu_completion_scope_t* scope,
     iree_hal_amd_gpu_completion_wait_t* out_wait,
     iree_hal_amd_gpu_completion_copy_t* out_copy) {
+  iree_hal_amd_gpu_feedback_t* feedback = user_data;
   if (!amdf_status_is_ok(wait_status)) {
+    // The worker has stopped and joined all other consumers. The host
+    // aliases of system memory and the source registry outlive this round.
+    // READY still proves publication even if the native notification failed.
+    iree_hal_amd_gpu_completion_scope_unlock(scope);
+    iree_hal_amd_gpu_feedback_drain_packets(feedback,
+                                            IREE_HAL_AMD_GPU_FEEDBACK_TERMINAL);
     return false;
   }
-  iree_hal_amd_gpu_feedback_t* feedback = user_data;
   // Snapshot before draining so a report arriving during the drain cannot be
   // hidden by a newer notification value. Reports never keep an idle worker
   // polling; native notification wakes it when no GPU source is active.
@@ -555,9 +589,11 @@ bool iree_hal_amd_gpu_feedback_poll(
       .value = iree_atomic_load(feedback->notification_value,
                                 iree_memory_order_acquire),
       .is_64_bit = true};
-  return iree_hal_amd_gpu_feedback_drain_packets(feedback, 64);
+  return iree_hal_amd_gpu_feedback_drain_packets(
+      feedback, IREE_HAL_AMD_GPU_FEEDBACK_POLL);
 }
 
 void iree_hal_amd_gpu_feedback_drain(iree_hal_amd_gpu_feedback_t* feedback) {
-  iree_hal_amd_gpu_feedback_drain_packets(feedback, UINT32_MAX);
+  iree_hal_amd_gpu_feedback_drain_packets(feedback,
+                                          IREE_HAL_AMD_GPU_FEEDBACK_RETIRE);
 }

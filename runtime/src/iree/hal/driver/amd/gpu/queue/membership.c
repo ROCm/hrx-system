@@ -255,20 +255,16 @@ static void iree_hal_amd_gpu_queue_membership_source_joined(void* user_data) {
   }
 }
 
-// Rebuild only the spare callback table, preserving retained sources' order.
-// Quiescing queues retain a disabled completion position until their exact
-// callback joins outside membership exclusion. Coherent observation is bounded;
-// neither worker keeps the old table after its handoff returns.
-static amdf_status_t iree_hal_amd_gpu_queue_membership_rebind(
-    iree_hal_amd_gpu_queue_membership_t* membership) {
-  iree_hal_amd_gpu_queue_sources_t* sources = membership->sources;
-  const uint32_t next = sources->active ^ 1;
-  iree_hal_amd_gpu_publication_source_t* publication =
-      sources->publication[next];
-  iree_hal_amd_gpu_completion_source_t* completion = sources->completion[next];
-  memset(publication, 0, sources->capacity * sizeof(*publication));
-  memset(completion, 0, sources->capacity * sizeof(*completion));
+uint32_t iree_hal_amd_gpu_queue_membership_write_sources(
+    iree_hal_amd_gpu_queue_membership_t* membership,
+    iree_hal_amd_gpu_publication_source_t* publication,
+    iree_hal_amd_gpu_completion_source_t* completion) {
+  // A terminal broadcast starts at source zero. Deliver ready diagnostics
+  // before any queue can fail issued work and wake its application waiters.
   uint32_t completion_count = 0;
+  if (membership->feedback_source.fn) {
+    completion[completion_count++] = membership->feedback_source;
+  }
   for (uint32_t i = 0; i < membership->provisioned_count; ++i) {
     publication[i] =
         iree_hal_amd_gpu_queue_lifecycle(membership->provisioned[i])
@@ -298,12 +294,32 @@ static amdf_status_t iree_hal_amd_gpu_queue_membership_rebind(
     }
     completion[completion_count++] = source;
   }
-  completion[completion_count++] = (iree_hal_amd_gpu_completion_source_t){
-      .fn = iree_hal_amd_gpu_queue_membership_retire_released,
-      .user_data = membership};
-  memcpy(completion + completion_count, membership->completion_tail,
-         membership->completion_tail_count * sizeof(*completion));
-  completion_count += membership->completion_tail_count;
+  if (membership->sources) {
+    completion[completion_count++] = (iree_hal_amd_gpu_completion_source_t){
+        .fn = iree_hal_amd_gpu_queue_membership_retire_released,
+        .user_data = membership};
+  }
+  if (membership->shutdown_source.fn) {
+    completion[completion_count++] = membership->shutdown_source;
+  }
+  return completion_count;
+}
+
+// Rebuild only the spare callback table, preserving retained sources' order.
+// Quiescing queues retain a disabled completion position until their exact
+// callback joins outside membership exclusion.
+static amdf_status_t iree_hal_amd_gpu_queue_membership_rebind(
+    iree_hal_amd_gpu_queue_membership_t* membership) {
+  iree_hal_amd_gpu_queue_sources_t* sources = membership->sources;
+  const uint32_t next = sources->active ^ 1;
+  iree_hal_amd_gpu_publication_source_t* publication =
+      sources->publication[next];
+  iree_hal_amd_gpu_completion_source_t* completion = sources->completion[next];
+  memset(publication, 0, sources->capacity * sizeof(*publication));
+  memset(completion, 0, sources->capacity * sizeof(*completion));
+  const uint32_t completion_count =
+      iree_hal_amd_gpu_queue_membership_write_sources(membership, publication,
+                                                      completion);
   iree_hal_amd_gpu_publication_set_sources(
       membership->publication,
       iree_min(membership->provisioned_count + membership->slot_count +
@@ -324,11 +340,17 @@ static amdf_status_t iree_hal_amd_gpu_queue_membership_rebind(
              : AMDF_STATUS_OK;
 }
 
+// One entry per inclusive queue coordinate plus feedback, released queues,
+// and shutdown. The publication table needs only two non-queue entries.
+static uint32_t iree_hal_amd_gpu_queue_slot_source_capacity(
+    const iree_hal_amd_gpu_queue_slot_t* slot) {
+  return slot->ordinal + 1 + 3;
+}
+
 static bool iree_hal_amd_gpu_queue_membership_sources_ready(void* user_data) {
   iree_hal_amd_gpu_queue_slot_t* slot = user_data;
   iree_hal_amd_gpu_queue_membership_t* membership = slot->membership;
-  const uint32_t required =
-      slot->ordinal + 2 + IREE_ARRAYSIZE(membership->completion_tail);
+  const uint32_t required = iree_hal_amd_gpu_queue_slot_source_capacity(slot);
   iree_slim_mutex_lock(&membership->mutex);
   const bool ready =
       (membership->sources && membership->sources->capacity >= required) ||
@@ -347,10 +369,7 @@ static bool iree_hal_amd_gpu_queue_membership_sources_ready(void* user_data) {
 static iree_status_t iree_hal_amd_gpu_queue_membership_reserve_sources(
     iree_hal_amd_gpu_queue_slot_t* slot) {
   iree_hal_amd_gpu_queue_membership_t* membership = slot->membership;
-  // One entry per inclusive queue coordinate, the permanent retirement source,
-  // and the maximum completion tail. The publication table is strictly smaller.
-  const uint32_t required =
-      slot->ordinal + 2 + IREE_ARRAYSIZE(membership->completion_tail);
+  const uint32_t required = iree_hal_amd_gpu_queue_slot_source_capacity(slot);
   iree_status_t status = iree_ok_status();
   while (iree_status_is_ok(status) &&
          (!membership->sources || membership->sources->capacity < required)) {
