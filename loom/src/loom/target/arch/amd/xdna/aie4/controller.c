@@ -371,6 +371,7 @@ static iree_status_t loom_aie4_prepare_transfer(
   }
   transfer->remaining = length;
   transfer->memory_records = 1;
+  transfer->selection = NULL;
   if (!length) {
     *out_valid = true;
     return iree_ok_status();
@@ -526,6 +527,8 @@ static bool loom_aie4_is_fifo(const loom_op_t* op) {
   switch (loom_low_op_descriptor(op)) {
     case AIE4_ARRAY_DESCRIPTOR_REF_ARRAY_FIFO_LOAD:
     case AIE4_ARRAY_DESCRIPTOR_REF_ARRAY_FIFO_LOAD_INDEXED:
+    case AIE4_ARRAY_DESCRIPTOR_REF_ARRAY_FIFO_REPLAY_INDEXED:
+    case AIE4_ARRAY_DESCRIPTOR_REF_ARRAY_FIFO_DRAIN_INDEXED:
     case AIE4_ARRAY_DESCRIPTOR_REF_ARRAY_FIFO_LOAD_SEGMENTS:
     case AIE4_ARRAY_DESCRIPTOR_REF_ARRAY_FIFO_REPLAY:
     case AIE4_ARRAY_DESCRIPTOR_REF_ARRAY_FIFO_PRELOAD:
@@ -556,9 +559,14 @@ static iree_status_t loom_aie4_bind_column(
       &loom_xdna_array_tile_kind_facts(family, LOOM_XDNA_TILE_KIND_SHIM_NOC)
            ->dma;
   const loom_named_attr_slice_t attributes = loom_low_op_attrs(op);
-  const uint32_t offset =
-      (uint32_t)loom_aie4_array_array_fifo_replay_via_offset(attributes).i64;
   loom_aie4_fifo_t* fifo = &fifos->members[fifos->count - 1];
+  const uint32_t offset =
+      fifo->index.offset_address
+          ? (uint32_t)loom_aie4_array_array_fifo_replay_indexed_via_offset(
+                attributes)
+                .i64
+          : (uint32_t)loom_aie4_array_array_fifo_replay_via_offset(attributes)
+                .i64;
   const bool ingress = fifo->ingress;
   const loom_xdna_tile_coordinate_t coordinate =
       fifo->transfer.endpoints[ingress].tile;
@@ -664,7 +672,11 @@ static iree_status_t loom_aie4_prepare_fifo(
   const bool send = descriptor == AIE4_ARRAY_DESCRIPTOR_REF_ARRAY_FIFO_SEND;
   const bool interleave =
       descriptor == AIE4_ARRAY_DESCRIPTOR_REF_ARRAY_FIFO_INTERLEAVE;
+  const bool selected =
+      descriptor == AIE4_ARRAY_DESCRIPTOR_REF_ARRAY_FIFO_REPLAY_INDEXED ||
+      descriptor == AIE4_ARRAY_DESCRIPTOR_REF_ARRAY_FIFO_DRAIN_INDEXED;
   const bool segmented =
+      selected ||
       descriptor == AIE4_ARRAY_DESCRIPTOR_REF_ARRAY_FIFO_LOAD_SEGMENTS ||
       descriptor == AIE4_ARRAY_DESCRIPTOR_REF_ARRAY_FIFO_STORE_SEGMENTS;
   const bool preload =
@@ -673,6 +685,7 @@ static iree_status_t loom_aie4_prepare_fifo(
       preload || descriptor == AIE4_ARRAY_DESCRIPTOR_REF_ARRAY_FIFO_REPLAY;
   const bool ingress =
       receive || replay ||
+      descriptor == AIE4_ARRAY_DESCRIPTOR_REF_ARRAY_FIFO_REPLAY_INDEXED ||
       descriptor == AIE4_ARRAY_DESCRIPTOR_REF_ARRAY_FIFO_LOAD ||
       descriptor == AIE4_ARRAY_DESCRIPTOR_REF_ARRAY_FIFO_LOAD_SEGMENTS ||
       descriptor == AIE4_ARRAY_DESCRIPTOR_REF_ARRAY_FIFO_LOAD_INDEXED;
@@ -770,9 +783,16 @@ static iree_status_t loom_aie4_prepare_fifo(
   if (segmented ||
       descriptor == AIE4_ARRAY_DESCRIPTOR_REF_ARRAY_FIFO_LOAD_INDEXED ||
       descriptor == AIE4_ARRAY_DESCRIPTOR_REF_ARRAY_FIFO_STORE_INDEXED) {
+    if (selected && !ingress && records != period) {
+      return loom_aie4_reject(
+          request, op, IREE_SV("one selected output period per column drain"));
+    }
+    const loom_aie4_index_kind_t kind = selected    ? LOOM_AIE4_INDEX_COLUMN
+                                        : segmented ? LOOM_AIE4_INDEX_SEGMENTS
+                                                    : LOOM_AIE4_INDEX_ORIGIN;
     const iree_string_view_t reason = loom_aie4_plan_index(
         family, op, shim, external, length, period, binding_stride, records,
-        segmented, &fifo->transfer.shim, &fifo->index);
+        kind, &fifo->transfer.shim, &fifo->index);
     if (!iree_string_view_is_empty(reason)) {
       return loom_aie4_reject(request, op, reason);
     }
@@ -787,11 +807,13 @@ static iree_status_t loom_aie4_prepare_fifo(
   fifo->transfer.endpoints[ingress].repeats =
       fifo->cyclic ? 0 : (uint16_t)(records - 1);
   const uint32_t per_issue = fifo->transfer.shim.records_per_issue;
-  const bool packed = preload || (replay && traversal.windows == 1) ||
+  const bool packed = selected || preload ||
+                      (replay && traversal.windows == 1) ||
                       descriptor == AIE4_ARRAY_DESCRIPTOR_REF_ARRAY_FIFO_DRAIN;
   if (!packed) {
     const uint64_t executions =
-        segmented ? 1 : records / traversal.visits / per_issue;
+        records / (segmented ? fifo->index.segments : traversal.visits) /
+        per_issue;
     if (executions > loom_xdna_dma_queued_repetitions(shim)) {
       return loom_aie4_reject(
           request, op,
@@ -828,6 +850,8 @@ static iree_status_t loom_aie4_column_transfers(
     const uint32_t f = iree_math_count_trailing_zeros_u64(mask);
     loom_aie4_transfer_t* transfer = &window[count++];
     *transfer = fifos->members[f].transfer;
+    const loom_aie4_shim_index_t* index = &fifos->members[f].index;
+    transfer->selection = index->offset_address ? index : NULL;
     transfer->issue_length = transfer->remaining;
     const loom_xdna_tile_coordinate_t shim = {
         transfer->endpoints[side].tile.column, 0};

@@ -674,7 +674,10 @@ static iree_status_t loom_aie4_select_stream(
     *stream.index = (loom_aie4_stream_index_t){
         .traversal = indexed,
         .channel = origin,
-        .tile = {(uint16_t)coordinates[0], (uint16_t)coordinates[1]}};
+        .tile = {(uint16_t)coordinates[0], (uint16_t)coordinates[1]},
+        .segments = indexed->displacement.stride || indexed->limit.stride
+                        ? (uint32_t)indexed->segments
+                        : 1};
     stream.transfer.binding_span += (uint32_t)indexed->maximum;
     if (indexed->limit.width) {
       // A later origin can select a shorter suffix. The movement endpoint
@@ -693,14 +696,21 @@ static iree_status_t loom_aie4_select_stream(
             iree_min(stream.transfer.binding_span, extent);
       }
     }
-  } else if (transfer.descriptor == AIE4_ARRAY_DESCRIPTOR_REF_ARRAY_DMA_LOAD) {
-    if (worker->transport.sources_stable) {
+  }
+  // A column holds the packed data for one stable region. Independent
+  // selectors and noncontiguous indexed traversals stay on the shim.
+  const bool stageable =
+      !indexed ||
+      (stream.index->segments == 1 && !phase->window && !transfer.pattern &&
+       (!phase->byte_stride || phase->byte_stride == transfer.length));
+  if (transfer.descriptor == AIE4_ARRAY_DESCRIPTOR_REF_ARRAY_DMA_LOAD) {
+    if (stageable && worker->transport.sources_stable) {
       stream.binding_policy =
           copy->cache_policy.cache_temporal == LOOM_CACHE_TEMPORAL_HIGH_TEMPORAL
               ? LOOM_AIE4_STREAM_RETAIN_INPUT
               : LOOM_AIE4_STREAM_STABLE_INPUT;
     }
-  } else if (worker->transport.destination_exclusive &&
+  } else if (stageable && worker->transport.destination_exclusive &&
              transfer.binding_scope != LOOM_VALUE_FACT_ALIAS_SCOPE_ID_NONE) {
     stream.binding_policy = LOOM_AIE4_STREAM_EXCLUSIVE_OUTPUT;
   }
@@ -1797,11 +1807,21 @@ static iree_status_t loom_aie4_emit_stream(loom_builder_t* builder,
         stream->index->traversal;
     descriptor = ingress ? AIE4_ARRAY_DESCRIPTOR_REF_ARRAY_FIFO_LOAD_INDEXED
                          : AIE4_ARRAY_DESCRIPTOR_REF_ARRAY_FIFO_STORE_INDEXED;
+    count = 10;
     values[count++] = stream->index->tile.column;
     values[count++] = stream->index->tile.row;
     values[count++] =
         stream->index->offset + (uint32_t)traversal->displacement.offset;
-    if (traversal->segments > 1 || traversal->limit.width) {
+    if (indirect) {
+      descriptor = ingress ? AIE4_ARRAY_DESCRIPTOR_REF_ARRAY_FIFO_REPLAY_INDEXED
+                           : AIE4_ARRAY_DESCRIPTOR_REF_ARRAY_FIFO_DRAIN_INDEXED;
+      values[count++] = transfer->binding_span;
+      values[count++] = stream->via_offset;
+      if (traversal->limit.width) {
+        values[count++] =
+            stream->index->offset + (uint32_t)traversal->limit.offset;
+      }
+    } else if (traversal->segments > 1 || traversal->limit.width) {
       descriptor = ingress
                        ? AIE4_ARRAY_DESCRIPTOR_REF_ARRAY_FIFO_LOAD_SEGMENTS
                        : AIE4_ARRAY_DESCRIPTOR_REF_ARRAY_FIFO_STORE_SEGMENTS;

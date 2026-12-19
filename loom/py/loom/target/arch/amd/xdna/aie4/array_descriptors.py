@@ -54,6 +54,14 @@ consume or produce their sum. value_extent bounds the displacement plus
 the actual byte length of every segment, relative to binding_offset. All
 fields remain immutable through the run.
 
+fifo.replay.indexed and fifo.drain.indexed use one selected segment in
+column SRAM at via_offset. The shim transfers the segment once. An
+optional words_offset shortens it to a positive number of whole
+records. Replay sends that same prefix records / period times. A drain
+has records = period and writes only the selected prefix after the
+worker finishes. The displacement and length remain borrowed through
+the last transfer.
+
 fifo.replay gathers one binding period into column SRAM at via_offset,
 disjoint from other live storage. A fixed period is loaded before the
 group starts. An advancing window keeps both circuits live. The next
@@ -201,6 +209,7 @@ _SEGMENTS = (
     "value_stride",
     *_WORD_COUNT,
 )
+_SELECTED = (*_DISPLACEMENT, "value_extent", "via_offset", "words_offset")
 
 AIE4_ARRAY_DESCRIPTOR_SET = DescriptorSet(
     key=_KEY,
@@ -263,6 +272,8 @@ AIE4_ARRAY_DESCRIPTOR_SET = DescriptorSet(
             ),
         ),
         _operation("fifo.preload", _RECORD, _VIA_COLUMN),
+        _operation("fifo.replay.indexed", _RECORD, _SELECTED),
+        _operation("fifo.drain.indexed", _RECORD, _SELECTED),
     ),
     requires_explicit_asm_surface=True,
 )

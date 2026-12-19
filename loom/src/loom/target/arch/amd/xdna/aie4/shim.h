@@ -44,14 +44,22 @@ iree_string_view_t loom_aie4_plan_shim(
     uint32_t period, uint32_t stride, uint64_t records,
     loom_aie4_shim_task_t* task, loom_aie4_replay_t* out_replay);
 
-// Resolves the displacement fields for an indexed FIFO. For a list each
-// period gets its own descriptor, optionally shortened by a resident count.
+typedef enum loom_aie4_index_kind_e {
+  // A single displaced traversal, possibly strided.
+  LOOM_AIE4_INDEX_ORIGIN,
+  // A list of contiguous segments, one descriptor per distinct selector.
+  LOOM_AIE4_INDEX_SEGMENTS,
+  // A contiguous segment staged through column SRAM.
+  LOOM_AIE4_INDEX_COLUMN,
+} loom_aie4_index_kind_t;
+
 // The binding span covers the displacement and actual length of each segment.
 iree_string_view_t loom_aie4_plan_index(
     const loom_xdna_array_family_t* family, const loom_op_t* op,
     const loom_xdna_dma_facts_t* shim, uint64_t external, uint32_t length,
-    uint32_t period, uint32_t stride, uint64_t records, bool segmented,
-    loom_aie4_shim_task_t* task, loom_aie4_shim_index_t* index);
+    uint32_t period, uint32_t stride, uint64_t records,
+    loom_aie4_index_kind_t kind, loom_aie4_shim_task_t* task,
+    loom_aie4_shim_index_t* index);
 
 #ifdef __cplusplus
 }  // extern "C"
