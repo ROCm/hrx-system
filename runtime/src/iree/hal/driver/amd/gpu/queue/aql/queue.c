@@ -9,7 +9,6 @@
 #include "iree/async/frontier_tracker.h"
 #include "iree/base/cpu_data.h"
 #include "iree/base/internal/math.h"
-#include "iree/base/threading/thread.h"
 #include "iree/hal/driver/amd/gpu/executable.h"
 #include "iree/hal/driver/amd/gpu/queue/aql/growth.h"
 #include "iree/hal/driver/amd/gpu/queue/aql/publication.h"
@@ -583,27 +582,27 @@ void iree_hal_amd_gpu_aql_queue_fail_native(iree_hal_queue_t* base,
       queue, iree_hal_amd_status_code_from_amdf(status));
 }
 
-iree_status_t iree_hal_amd_gpu_aql_queue_set_profile(
-    iree_hal_queue_t* base, iree_hal_amd_gpu_profile_t* profile) {
-  iree_hal_amd_gpu_aql_queue_t* queue = (void*)base;
+static void iree_hal_amd_gpu_aql_handoff_configuration(
+    iree_hal_amd_gpu_aql_queue_t* queue) {
+  if (iree_hal_amd_gpu_publisher_handoff(&queue->publisher, NULL)) {
+    iree_hal_amd_gpu_publication_notify(queue->options.publication,
+                                        queue->options.source_ordinal);
+  }
+  iree_hal_amd_gpu_aql_wake_terminal(queue);
+}
+
+static iree_status_t iree_hal_amd_gpu_aql_configure_profile(
+    iree_hal_amd_gpu_aql_queue_t* queue, iree_hal_amd_gpu_profile_t* profile) {
+  if (iree_hal_amd_gpu_aql_queue_is_closed(&queue->base)) {
+    return iree_make_status(IREE_STATUS_FAILED_PRECONDITION,
+                            "AQL queue closed during profiling");
+  }
   IREE_RETURN_IF_ERROR(iree_hal_amd_gpu_profile_register_queue(
       profile, queue->options.queue_ordinal));
   const bool previous =
       iree_hal_amd_gpu_profile_timestamps_dispatches(queue->profile);
   const bool enabled = iree_hal_amd_gpu_profile_timestamps_dispatches(profile);
-  // Public completion precedes the final host retirement and publisher
-  // handoff. Begin/end already require externally joined work; join those
-  // remaining host accesses before changing the borrowed session or native
-  // queue descriptor. This cold yield adds no notification to ordinary work.
-  iree_status_t status = iree_ok_status();
-  while (!iree_hal_amd_gpu_aql_queue_is_idle(base) &&
-         iree_status_is_ok(status)) {
-    status = iree_hal_amd_gpu_aql_check_failure(queue);
-    if (iree_status_is_ok(status)) {
-      iree_thread_yield();
-    }
-  }
-  if (enabled && !queue->samples && iree_status_is_ok(status)) {
+  if (enabled && !queue->samples) {
     IREE_RETURN_IF_ERROR(iree_hal_amd_gpu_byte_storage_pool_allocate(
         queue->context, queue->options.memory,
         (uint64_t)queue->options.retirement_capacity *
@@ -613,7 +612,8 @@ iree_status_t iree_hal_amd_gpu_aql_queue_set_profile(
   // Clear borrows even if native teardown fails; the session still ends.
   queue->profile = NULL;
   queue->file_executor.profile = NULL;
-  if (previous != enabled && iree_status_is_ok(status)) {
+  iree_status_t status = iree_ok_status();
+  if (previous != enabled) {
     // A completion write can precede the firmware's final read-index update.
     status = IREE_HAL_AMD_STATUS_FROM_AMDF(
         queue->context->api->user_queue_wait_consumed(
@@ -639,6 +639,20 @@ iree_status_t iree_hal_amd_gpu_aql_queue_set_profile(
   queue->profile = profile;
   queue->file_executor.profile = profile;
   return iree_ok_status();
+}
+
+bool iree_hal_amd_gpu_aql_queue_try_set_profile(
+    iree_hal_queue_t* base, iree_hal_amd_gpu_profile_t* profile,
+    iree_status_t* out_status) {
+  iree_hal_amd_gpu_aql_queue_t* queue = (void*)base;
+  // Retirement has joined. Exclude a racing scratch trim or native stop
+  // through the entire descriptor change, including the final read index.
+  if (!iree_hal_amd_gpu_publisher_try_acquire(&queue->publisher)) {
+    return false;
+  }
+  *out_status = iree_hal_amd_gpu_aql_configure_profile(queue, profile);
+  iree_hal_amd_gpu_aql_handoff_configuration(queue);
+  return true;
 }
 
 static void iree_hal_amd_gpu_aql_trim_storage(
@@ -1135,7 +1149,8 @@ amdf_status_t iree_hal_amd_gpu_aql_queue_trim_scratch(iree_hal_queue_t* base) {
   // Completion publishes count only after its scratch observation and payload
   // retirement. With publication excluded, equality also excludes a concurrent
   // nonempty scratch query. Accepted deferred work may resume after handoff.
-  if (iree_atomic_load(&queue->producer.count, iree_memory_order_acquire) ==
+  if (!iree_hal_amd_gpu_aql_queue_is_closed(base) &&
+      iree_atomic_load(&queue->producer.count, iree_memory_order_acquire) ==
           iree_atomic_load(&queue->completed.count,
                            iree_memory_order_acquire) &&
       !iree_hal_amd_gpu_aql_scratch_is_pending(&queue->scratch)) {
@@ -1150,11 +1165,7 @@ amdf_status_t iree_hal_amd_gpu_aql_queue_trim_scratch(iree_hal_queue_t* base) {
                                              "AQL scratch trim");
     }
   }
-  if (iree_hal_amd_gpu_publisher_handoff(&queue->publisher, NULL)) {
-    iree_hal_amd_gpu_publication_notify(queue->options.publication,
-                                        queue->options.source_ordinal);
-  }
-  iree_hal_amd_gpu_aql_wake_terminal(queue);
+  iree_hal_amd_gpu_aql_handoff_configuration(queue);
   return status;
 }
 

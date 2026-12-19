@@ -235,6 +235,19 @@ void iree_hal_amd_gpu_failure_finish(iree_hal_amd_gpu_failure_t* failure) {
   iree_notification_post(&failure->changed, IREE_ALL_WAITERS);
 }
 
+static bool iree_hal_amd_gpu_failure_host_joined(void* user_data) {
+  iree_hal_amd_gpu_failure_t* failure = user_data;
+  return iree_atomic_load(&failure->position, iree_memory_order_acquire) ==
+         IREE_HAL_AMD_GPU_FAILURE_FINISHED;
+}
+
+void iree_hal_amd_gpu_failure_await_host_join(
+    iree_hal_amd_gpu_failure_t* failure) {
+  iree_notification_await(&failure->changed,
+                          iree_hal_amd_gpu_failure_host_joined, failure,
+                          iree_infinite_timeout());
+}
+
 bool iree_hal_amd_gpu_failure_wake(iree_hal_amd_gpu_failure_t* failure) {
   if (!iree_atomic_load(&failure->status, iree_memory_order_acquire)) {
     return false;

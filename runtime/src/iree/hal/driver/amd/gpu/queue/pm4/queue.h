@@ -113,9 +113,12 @@ void iree_hal_amd_gpu_pm4_queue_assign_frontier(
     iree_hal_queue_t* queue, iree_async_frontier_tracker_t* tracker,
     iree_async_axis_t axis);
 
-// Borrows a device-owned profiling session until idle end detaches it.
-iree_status_t iree_hal_amd_gpu_pm4_queue_set_profile(
-    iree_hal_queue_t* queue, iree_hal_amd_gpu_profile_t* profile);
+// Borrows a device-owned session or detaches it after retirement joins.
+// Returns false while the publisher is busy. True supplies the result of
+// exclusive sample storage configuration.
+bool iree_hal_amd_gpu_pm4_queue_try_set_profile(
+    iree_hal_queue_t* queue, iree_hal_amd_gpu_profile_t* profile,
+    iree_status_t* out_status);
 
 // Borrows the queue's bounded deferred publication source. The parent joins
 // this source and all native acquisition callbacks before destroying the queue.
@@ -147,12 +150,11 @@ iree_status_t iree_hal_amd_gpu_pm4_queue_reserve_frontiers(
     iree_hal_queue_t* queue, uint32_t queue_count,
     iree_notification_t* notification);
 
-// Arms the final-release handoff after both worker sources are live. False
-// transfers the zero-reference wrapper to device-owned retirement; the device
-// clears the callback after joining accepted work and native ownership.
+// Installs the device's final-release handoff. Destruction closes admission
+// before transferring ownership. The device clears the callback after joining
+// accepted work and native ownership.
 void iree_hal_amd_gpu_pm4_queue_set_release(iree_hal_queue_t* queue,
-                                            bool (*release)(void*,
-                                                            iree_hal_queue_t*),
+                                            void (*release)(void*),
                                             void* user_data);
 
 // Completed coordinate after accepted work and callback tails have joined.
@@ -162,6 +164,9 @@ uint64_t iree_hal_amd_gpu_pm4_queue_completed_epoch(iree_hal_queue_t* queue);
 // API callers. Already accepted work retains its normal dependency semantics.
 // This is a nonblocking state change; the parent wakes its native observer.
 void iree_hal_amd_gpu_pm4_queue_close(iree_hal_queue_t* queue);
+
+// Reports the same cutoff to device-wide lifecycle operations.
+bool iree_hal_amd_gpu_pm4_queue_is_closed(iree_hal_queue_t* queue);
 
 // Cold shutdown predicate after close. True proves every accepted capture and
 // publishing caller has retired, including deferred host waits. It does not

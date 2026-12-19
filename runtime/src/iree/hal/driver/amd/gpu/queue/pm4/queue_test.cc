@@ -552,7 +552,6 @@ class KernelQueueTest : public MemoryBackendTest {
           ASSERT_TRUE(iree_hal_amd_gpu_pm4_queue_retire_failed(
               queue, IREE_STATUS_ABORTED));
         }
-        IREE_EXPECT_OK(iree_hal_amd_gpu_pm4_queue_set_profile(queue, nullptr));
         EXPECT_EQ(iree_hal_amd_gpu_pm4_queue_shutdown(queue), AMDF_STATUS_OK);
         queue.reset();
       }
@@ -580,8 +579,10 @@ class KernelQueueTest : public MemoryBackendTest {
     };
     IREE_ASSERT_OK(iree_hal_amd_gpu_profile_begin(&options, 1, 2, 1000000,
                                                   allocator_, &profile_));
-    IREE_ASSERT_OK(
-        iree_hal_amd_gpu_pm4_queue_set_profile(queues_[0], profile_));
+    iree_status_t status = iree_ok_status();
+    ASSERT_TRUE(iree_hal_amd_gpu_pm4_queue_try_set_profile(queues_[0], profile_,
+                                                           &status));
+    IREE_ASSERT_OK(status);
   }
 
   Ref<iree_hal_semaphore_t> Semaphore() {

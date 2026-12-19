@@ -53,13 +53,14 @@
 static const iree_hal_amd_gpu_queue_lifecycle_t
     iree_hal_amd_gpu_pm4_queue_lifecycle = {
         .close = iree_hal_amd_gpu_pm4_queue_close,
+        .is_closed = iree_hal_amd_gpu_pm4_queue_is_closed,
         .is_idle = iree_hal_amd_gpu_pm4_queue_is_idle,
         .is_host_idle = iree_hal_amd_gpu_pm4_queue_is_host_idle,
         .try_inactivate = iree_hal_amd_gpu_pm4_queue_try_inactivate,
         .retire_failed = iree_hal_amd_gpu_pm4_queue_retire_failed,
         .shutdown = iree_hal_amd_gpu_pm4_queue_shutdown,
         .trim = iree_hal_amd_gpu_pm4_queue_trim,
-        .set_profile = iree_hal_amd_gpu_pm4_queue_set_profile,
+        .try_set_profile = iree_hal_amd_gpu_pm4_queue_try_set_profile,
         .notify_failure = iree_hal_amd_gpu_pm4_queue_notify_failure,
         .assign_frontier = iree_hal_amd_gpu_pm4_queue_assign_frontier,
         .reserve_frontiers = iree_hal_amd_gpu_pm4_queue_reserve_frontiers,
@@ -71,6 +72,7 @@ static const iree_hal_amd_gpu_queue_lifecycle_t
 static const iree_hal_amd_gpu_queue_lifecycle_t
     iree_hal_amd_gpu_aql_queue_lifecycle = {
         .close = iree_hal_amd_gpu_aql_queue_close,
+        .is_closed = iree_hal_amd_gpu_aql_queue_is_closed,
         .is_idle = iree_hal_amd_gpu_aql_queue_is_idle,
         .is_host_idle = iree_hal_amd_gpu_aql_queue_is_host_idle,
         .try_inactivate = iree_hal_amd_gpu_aql_queue_try_inactivate,
@@ -78,7 +80,7 @@ static const iree_hal_amd_gpu_queue_lifecycle_t
         .shutdown = iree_hal_amd_gpu_aql_queue_shutdown,
         .trim = iree_hal_amd_gpu_aql_queue_trim,
         .trim_scratch = iree_hal_amd_gpu_aql_queue_trim_scratch,
-        .set_profile = iree_hal_amd_gpu_aql_queue_set_profile,
+        .try_set_profile = iree_hal_amd_gpu_aql_queue_try_set_profile,
         .notify_failure = iree_hal_amd_gpu_aql_queue_notify_failure,
         .assign_frontier = iree_hal_amd_gpu_aql_queue_assign_frontier,
         .reserve_frontiers = iree_hal_amd_gpu_aql_queue_reserve_frontiers,
@@ -1875,10 +1877,10 @@ static iree_status_t iree_hal_amd_gpu_device_profiling_end(
     iree_hal_device_t* base) {
   iree_hal_amd_gpu_device_t* device = (void*)base;
   iree_hal_amd_gpu_profile_t* profile = device->profile;
-  device->profile = NULL;
-  device->memory.mappings.profile = NULL;
   iree_status_t status =
       iree_hal_amd_gpu_queue_membership_set_profile(&device->membership, NULL);
+  device->profile = NULL;
+  device->memory.mappings.profile = NULL;
   return iree_status_join(status, iree_hal_amd_gpu_profile_end(profile));
 }
 

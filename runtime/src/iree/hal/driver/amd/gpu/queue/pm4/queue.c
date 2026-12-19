@@ -10,7 +10,6 @@
 #include "iree/base/cpu_data.h"
 #include "iree/base/internal/math.h"
 #include "iree/base/threading/mutex.h"
-#include "iree/base/threading/thread.h"
 #include "iree/hal/driver/amd/gpu/dispatch.h"
 #include "iree/hal/driver/amd/gpu/executable.h"
 #include "iree/hal/driver/amd/gpu/queue/blit.h"
@@ -216,37 +215,47 @@ static iree_status_t iree_hal_amd_gpu_pm4_check_failure(
              : iree_make_status(code, "GPU sanitizer failure");
 }
 
-iree_status_t iree_hal_amd_gpu_pm4_queue_set_profile(
-    iree_hal_queue_t* base, iree_hal_amd_gpu_profile_t* profile) {
-  iree_hal_amd_gpu_pm4_queue_t* queue = (void*)base;
+static iree_status_t iree_hal_amd_gpu_pm4_configure_profile(
+    iree_hal_amd_gpu_pm4_queue_t* queue, iree_hal_amd_gpu_profile_t* profile) {
+  if (iree_hal_amd_gpu_pm4_queue_is_closed(&queue->base)) {
+    return iree_make_status(IREE_STATUS_FAILED_PRECONDITION,
+                            "PM4 queue closed during profiling");
+  }
   IREE_RETURN_IF_ERROR(iree_hal_amd_gpu_profile_register_queue(
       profile, queue->options.queue_ordinal));
-  // Public completion may precede the final host retirement access. Begin/end
-  // already join user work; only this cold session change joins that tail.
-  iree_status_t status = iree_ok_status();
-  while (!iree_hal_amd_gpu_pm4_queue_is_idle(base) &&
-         iree_status_is_ok(status)) {
-    status = iree_hal_amd_gpu_pm4_check_failure(queue);
-    if (iree_status_is_ok(status)) {
-      iree_thread_yield();
-    }
-  }
   const bool enabled = iree_hal_amd_gpu_profile_timestamps_dispatches(profile);
-  if (enabled && !queue->samples && iree_status_is_ok(status)) {
-    status = iree_hal_amd_gpu_byte_storage_pool_allocate(
+  if (enabled && !queue->samples) {
+    IREE_RETURN_IF_ERROR(iree_hal_amd_gpu_byte_storage_pool_allocate(
         queue->context, queue->options.memory,
         (uint64_t)queue->options.retirement_capacity *
             sizeof(iree_hal_amd_gpu_profile_sample_t),
-        queue->host_allocator, &queue->samples);
+        queue->host_allocator, &queue->samples));
   }
-  if (!enabled && iree_status_is_ok(status)) {
+  if (!enabled) {
     iree_hal_amd_gpu_byte_storage_pool_free(
         queue->context, queue->host_allocator, queue->samples);
     queue->samples = NULL;
   }
-  queue->profile = iree_status_is_ok(status) ? profile : NULL;
-  queue->file_executor.profile = queue->profile;
-  return status;
+  queue->profile = profile;
+  queue->file_executor.profile = profile;
+  return iree_ok_status();
+}
+
+bool iree_hal_amd_gpu_pm4_queue_try_set_profile(
+    iree_hal_queue_t* base, iree_hal_amd_gpu_profile_t* profile,
+    iree_status_t* out_status) {
+  iree_hal_amd_gpu_pm4_queue_t* queue = (void*)base;
+  // Trim uses this same publisher to reclaim completed sample generations.
+  if (!iree_hal_amd_gpu_publisher_try_acquire(&queue->publisher)) {
+    return false;
+  }
+  *out_status = iree_hal_amd_gpu_pm4_configure_profile(queue, profile);
+  if (iree_hal_amd_gpu_publisher_handoff(&queue->publisher, NULL)) {
+    iree_hal_amd_gpu_publication_notify(queue->options.publication,
+                                        queue->options.source_ordinal);
+  }
+  iree_hal_amd_gpu_pm4_wake_shutdown(queue);
+  return true;
 }
 
 // A candidate contains only dependencies joined by this native piece. It

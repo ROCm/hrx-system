@@ -416,9 +416,21 @@ static iree_status_t iree_hal_amd_gpu_sdma_queue_atomic_rmw(
                           "SDMA queues do not expose public atomic operations");
 }
 
+static void iree_hal_amd_gpu_sdma_queue_close(iree_hal_queue_t* base) {
+  iree_atomic_store(&((iree_hal_amd_gpu_sdma_queue_t*)base)->closed, 1,
+                    iree_memory_order_release);
+}
+
+static bool iree_hal_amd_gpu_sdma_queue_is_closed(iree_hal_queue_t* base) {
+  return iree_atomic_load(&((iree_hal_amd_gpu_sdma_queue_t*)base)->closed,
+                          iree_memory_order_acquire) != 0;
+}
+
 static void iree_hal_amd_gpu_sdma_queue_destroy(iree_hal_queue_t* base) {
   iree_hal_amd_gpu_sdma_queue_t* queue = (void*)base;
-  if (queue->release.fn && !queue->release.fn(queue->release.user_data, base)) {
+  iree_hal_amd_gpu_sdma_queue_close(base);
+  if (queue->release.fn) {
+    queue->release.fn(queue->release.user_data);
     return;
   }
   iree_hal_host_wait_set_deinitialize(&queue->waits);
@@ -605,12 +617,6 @@ static const iree_hal_queue_vtable_t iree_hal_amd_gpu_sdma_queue_vtable = {
     .write = iree_hal_amd_gpu_sdma_queue_write,
 };
 
-static void iree_hal_amd_gpu_sdma_queue_close(iree_hal_queue_t* base) {
-  iree_hal_amd_gpu_sdma_queue_t* queue = (void*)base;
-  iree_atomic_store(&queue->closed, 1, iree_memory_order_release);
-  iree_hal_amd_gpu_sdma_wake_shutdown(queue);
-}
-
 static void iree_hal_amd_gpu_sdma_queue_notify_failure(iree_hal_queue_t* base) {
   iree_hal_amd_gpu_sdma_queue_t* queue = (void*)base;
   // A native fault already reached the transfer engine in the terminal
@@ -666,22 +672,26 @@ static uint64_t iree_hal_amd_gpu_sdma_queue_completed_epoch(
       iree_memory_order_acquire);
 }
 
-static void iree_hal_amd_gpu_sdma_queue_set_release(
-    iree_hal_queue_t* base, bool (*release)(void*, iree_hal_queue_t*),
-    void* user_data) {
+static void iree_hal_amd_gpu_sdma_queue_set_release(iree_hal_queue_t* base,
+                                                    void (*release)(void*),
+                                                    void* user_data) {
   iree_hal_amd_gpu_sdma_queue_t* queue = (void*)base;
   queue->release.fn = release;
   queue->release.user_data = user_data;
 }
 
-static iree_status_t iree_hal_amd_gpu_sdma_queue_set_profile(
-    iree_hal_queue_t* base, iree_hal_amd_gpu_profile_t* profile) {
+static bool iree_hal_amd_gpu_sdma_queue_try_set_profile(
+    iree_hal_queue_t* base, iree_hal_amd_gpu_profile_t* profile,
+    iree_status_t* out_status) {
   iree_hal_amd_gpu_sdma_queue_t* queue = (void*)base;
-  IREE_RETURN_IF_ERROR(iree_hal_amd_gpu_profile_register_queue(
-      profile, queue->options.queue_ordinal));
-  queue->profile = profile;
-  queue->file_executor.profile = profile;
-  return iree_ok_status();
+  // SDMA uses host records only. The idle proof joins their last writer.
+  *out_status = iree_hal_amd_gpu_profile_register_queue(
+      profile, queue->options.queue_ordinal);
+  if (iree_status_is_ok(*out_status)) {
+    queue->profile = profile;
+    queue->file_executor.profile = profile;
+  }
+  return true;
 }
 
 static void iree_hal_amd_gpu_sdma_trim_process(void* user_data,
@@ -784,13 +794,14 @@ iree_hal_amd_gpu_sdma_queue_completion_source(iree_hal_queue_t* base) {
 const iree_hal_amd_gpu_queue_lifecycle_t iree_hal_amd_gpu_sdma_queue_lifecycle =
     {
         .close = iree_hal_amd_gpu_sdma_queue_close,
+        .is_closed = iree_hal_amd_gpu_sdma_queue_is_closed,
         .is_idle = iree_hal_amd_gpu_sdma_queue_is_idle,
         .is_host_idle = iree_hal_amd_gpu_sdma_queue_is_host_idle,
         .try_inactivate = iree_hal_amd_gpu_sdma_queue_try_inactivate,
         .retire_failed = iree_hal_amd_gpu_sdma_queue_retire_failed,
         .shutdown = iree_hal_amd_gpu_sdma_queue_shutdown,
         .trim = iree_hal_amd_gpu_sdma_queue_trim,
-        .set_profile = iree_hal_amd_gpu_sdma_queue_set_profile,
+        .try_set_profile = iree_hal_amd_gpu_sdma_queue_try_set_profile,
         .notify_failure = iree_hal_amd_gpu_sdma_queue_notify_failure,
         .assign_frontier = iree_hal_amd_gpu_sdma_queue_assign_frontier,
         .reserve_frontiers = iree_hal_amd_gpu_sdma_queue_reserve_frontiers,

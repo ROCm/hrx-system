@@ -101,6 +101,11 @@ iree_time_t iree_hal_amd_gpu_failure_poll(iree_hal_amd_gpu_failure_t* failure,
 // or explicitly retained backing. This does not itself supply a native proof.
 void iree_hal_amd_gpu_failure_finish(iree_hal_amd_gpu_failure_t* failure);
 
+// After native failure, waits for accepted host work to finish even if
+// native backing must be preserved. The caller holds no queue borrows.
+void iree_hal_amd_gpu_failure_await_host_join(
+    iree_hal_amd_gpu_failure_t* failure);
+
 // Wakes software ownership joins only while terminal failure is active.
 bool iree_hal_amd_gpu_failure_wake(iree_hal_amd_gpu_failure_t* failure);
 

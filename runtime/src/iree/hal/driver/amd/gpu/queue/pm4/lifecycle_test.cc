@@ -205,7 +205,15 @@ class Pm4LifecycleTest : public ::testing::Test {
     iree_atomic_store(&queue_.native_failure,
                       amdf_make_api_status(AMDF_STATUS_CODE_DEVICE_LOST),
                       iree_memory_order_relaxed);
-    iree_hal_amd_gpu_pm4_queue_close(&queue_.base);
+    // Hand final release to this fixture with real captures still issued.
+    iree_hal_amd_gpu_pm4_queue_set_release(
+        &queue_.base,
+        [](void* data) {
+          EXPECT_TRUE(iree_hal_amd_gpu_pm4_queue_is_closed(
+              static_cast<iree_hal_queue_t*>(data)));
+        },
+        &queue_.base);
+    iree_hal_amd_gpu_pm4_queue_destroy(&queue_.base);
   }
   void FailFeedback() {
     feedback_.context = &context_;
