@@ -77,10 +77,9 @@ static amdf_status_t amdf_linux_xdna_memory_prepare_host_view(
     status = amdf_make_api_status(AMDF_STATUS_CODE_INTERNAL);
   }
   if (amdf_status_is_ok(status)) {
-    // The GEM mapping establishes NPU SVA but uses VM_PFNMAP, which cannot be
-    // pinned by ordinary kernel I/O. The owned DMA-BUF exporter installs page
-    // references for this CPU alias. Both mappings name the same backing; the
-    // original GEM mapping and device address remain live and unchanged.
+    // The GEM mapping can use VM_PFNMAP, which ordinary kernel I/O cannot
+    // pin. The DMA-BUF exporter installs page references for a CPU alias of
+    // the same backing. The GEM mapping and device address remain live.
     status = amdf_linux_xdna_memory_map_exporter(memory, descriptor);
   }
   const amdf_status_t close_status = amdf_linux_file_close(&descriptor);
@@ -180,9 +179,10 @@ void amdf_xdna_umd_context_query_memory_profile(
   uint64_t alignment = page_size;
   uint64_t maximum_byte_length = context->device->heap.byte_length;
   if (context->controller_capacity != 0) {
-    // Ordinary mapped backing can contain multiple controller programs.
-    // Align its base so page zero is usable without an interior offset.
-    if (alignment < target->info->instruction.address_alignment) {
+    // Over-aligning mmap also aligns the firmware address under SVA. An
+    // independently allocated device address only guarantees page alignment.
+    if (context->device->uses_sva &&
+        alignment < target->info->instruction.address_alignment) {
       alignment = target->info->instruction.address_alignment;
     }
     maximum_byte_length =
@@ -266,9 +266,7 @@ amdf_status_t amdf_xdna_umd_memory_prepare_private(
       byte_length, &memory->buffer);
   if (amdf_status_is_ok(status)) {
     step = AMDF_MEMORY_CREATE_STEP_ATTACH_ACCESS;
-    status = amdf_linux_xdna_buffer_attach(
-        device->descriptor, alignment, device->page_size,
-        uses_heap ? &device->heap : NULL, &memory->buffer);
+    status = amdf_linux_xdna_buffer_attach(device, alignment, &memory->buffer);
   }
   uint64_t dma_address = 0;
   if (amdf_status_is_ok(status)) {
@@ -350,9 +348,8 @@ amdf_status_t amdf_xdna_umd_memory_prepare_import(
       &memory->buffer);
   if (amdf_status_is_ok(status)) {
     if (!device->uses_sva) {
-      status = amdf_linux_xdna_buffer_attach(
-          device->descriptor, (size_t)alignment, device->page_size, NULL,
-          &memory->buffer);
+      status = amdf_linux_xdna_buffer_attach(device, (size_t)alignment,
+                                             &memory->buffer);
     } else if (import_info->host_backing) {
       // Joint construction retains the owner's populated view and our pin.
       memory->buffer.host_pointer = import_info->host_backing;
@@ -535,9 +532,7 @@ amdf_status_t amdf_xdna_umd_memory_prepare(
   }
   if (amdf_status_is_ok(status)) {
     step = AMDF_MEMORY_CREATE_STEP_ATTACH_ACCESS;
-    status =
-        amdf_linux_xdna_buffer_attach(device->descriptor, alignment,
-                                      device->page_size, NULL, &memory->buffer);
+    status = amdf_linux_xdna_buffer_attach(device, alignment, &memory->buffer);
   }
   if (amdf_status_is_ok(status) && !registers_host) {
     step = AMDF_MEMORY_CREATE_STEP_MAP_HOST;

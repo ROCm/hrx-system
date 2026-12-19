@@ -82,8 +82,7 @@ static amdf_status_t amdf_linux_xdna_device_prepare_execution(
       profile->firmware_heap_byte_length, &device->heap);
   if (amdf_status_is_ok(status)) {
     status = amdf_linux_xdna_buffer_attach(
-        device->descriptor, profile->firmware_heap_byte_length,
-        device->page_size, NULL, &device->heap);
+        device, profile->firmware_heap_byte_length, &device->heap);
   }
   return status;
 }

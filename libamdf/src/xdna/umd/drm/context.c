@@ -88,8 +88,7 @@ amdf_status_t amdf_linux_xdna_context_prepare_execution(
                                          alignment,
                                          &context->admission.instructions);
   if (amdf_status_is_ok(status)) {
-    status = amdf_linux_xdna_buffer_attach(device->descriptor, alignment,
-                                           device->page_size, &device->heap,
+    status = amdf_linux_xdna_buffer_attach(device, alignment,
                                            &context->admission.instructions);
   }
   if (amdf_status_is_ok(status)) {
@@ -98,9 +97,8 @@ amdf_status_t amdf_linux_xdna_context_prepare_execution(
                                            &context->admission.packet);
   }
   if (amdf_status_is_ok(status)) {
-    status = amdf_linux_xdna_buffer_attach(device->descriptor,
-                                           device->page_size, device->page_size,
-                                           NULL, &context->admission.packet);
+    status = amdf_linux_xdna_buffer_attach(device, device->page_size,
+                                           &context->admission.packet);
   }
   if (amdf_status_is_ok(status)) {
     void* bytes = context->admission.instructions.host_pointer;
@@ -197,8 +195,7 @@ static amdf_status_t amdf_linux_xdna_allocate_controller_queue(
   amdf_status_t status = amdf_linux_xdna_buffer_create(
       device->descriptor, AMDXDNA_BO_SHARE, length, buffer);
   if (amdf_status_is_ok(status)) {
-    status = amdf_linux_xdna_buffer_attach(
-        device->descriptor, device->page_size, device->page_size, NULL, buffer);
+    status = amdf_linux_xdna_buffer_attach(device, device->page_size, buffer);
   }
   if (amdf_status_is_ok(status)) {
     // A private kernel ring leaves this mapping untouched. Only the driver

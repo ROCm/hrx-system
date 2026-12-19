@@ -305,14 +305,19 @@ TEST_P(LinuxXdnaDeviceTest, MemoryDoesNotDependOnSchedulingContexts) {
   ASSERT_EQ(
       ioctl(device->descriptor, DRM_IOCTL_AMDXDNA_GET_BO_INFO, &native_info),
       0);
-  // SVA SHARE buffers use the mapped user VA without a separate XDNA address.
-  if (native_info.xdna_addr == AMDXDNA_INVALID_ADDR) {
-    EXPECT_EQ(native_info.vaddr, memory_result.device_address);
+  const auto host_address =
+      reinterpret_cast<uintptr_t>(memory->buffer.host_pointer);
+  if (device->uses_sva) {
+    EXPECT_EQ(native_info.vaddr, host_address);
+    EXPECT_EQ(memory_result.device_address, host_address);
+    EXPECT_TRUE(native_info.xdna_addr == AMDXDNA_INVALID_ADDR ||
+                native_info.xdna_addr == host_address);
   } else {
-    EXPECT_EQ(native_info.xdna_addr, memory_result.device_address);
+    EXPECT_NE(native_info.xdna_addr, AMDXDNA_INVALID_ADDR);
+    EXPECT_EQ(memory_result.device_address, native_info.xdna_addr);
+    EXPECT_TRUE(native_info.vaddr == AMDXDNA_INVALID_ADDR ||
+                native_info.vaddr == host_address);
   }
-  EXPECT_EQ(native_info.vaddr,
-            reinterpret_cast<uintptr_t>(memory->buffer.host_pointer));
   EXPECT_EQ(static_cast<uint8_t*>(views[1].pointer)[0], 0xA5);
   EXPECT_EQ(static_cast<uint8_t*>(views[1].pointer)[4095], 0xA5);
   ASSERT_EQ(amdf_xdna_umd_host_mapping_cache_control(

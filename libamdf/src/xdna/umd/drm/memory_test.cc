@@ -15,9 +15,11 @@
 
 #include <cstdarg>
 #include <cstring>
+#include <optional>
 
 #include "gtest/gtest.h"
 #include "libamdf/src/allocator.h"
+#include "libamdf/src/xdna/umd/drm/context.h"
 #include "libamdf/src/xdna/umd/drm/device.h"
 #include "libamdf/src/xdna/umd/drm/memory.h"
 
@@ -26,6 +28,12 @@ namespace {
 // Only the DRM dependency is modeled. Allocation and imported descriptor
 // ownership use the production memory implementation and real host resources.
 struct NativeMemoryState {
+  // File supporting GEM mmap for a driver with explicit device addresses.
+  int descriptor = -1;
+  // Address returned by GET_BO_INFO, or no reply on an injected I/O error.
+  std::optional<uint64_t> device_address;
+  // Number of GET_BO_INFO calls during attachment.
+  uint32_t query_count = 0;
   // Terminal GEM-close error, or zero for successful local rollback.
   int close_error = ENODEV;
   // Number of native handle release attempts.
@@ -53,7 +61,7 @@ extern "C" int __wrap_ioctl(int descriptor, unsigned long request, ...) {
   if (native_memory == nullptr) {
     return __real_ioctl(descriptor, request, argument);
   }
-  EXPECT_EQ(descriptor, 17);
+  EXPECT_EQ(descriptor, native_memory->descriptor);
   switch (request) {
     case DRM_IOCTL_AMDXDNA_CREATE_BO: {
       auto* create = static_cast<amdxdna_drm_create_bo*>(argument);
@@ -71,10 +79,19 @@ extern "C" int __wrap_ioctl(int descriptor, unsigned long request, ...) {
       native_memory->handle_live = true;
       return 0;
     }
-    case DRM_IOCTL_AMDXDNA_GET_BO_INFO:
+    case DRM_IOCTL_AMDXDNA_GET_BO_INFO: {
       EXPECT_TRUE(native_memory->handle_live);
-      errno = EIO;
-      return -1;
+      ++native_memory->query_count;
+      if (!native_memory->device_address.has_value()) {
+        errno = EIO;
+        return -1;
+      }
+      auto* info = static_cast<amdxdna_drm_get_bo_info*>(argument);
+      info->map_offset = 0;
+      info->vaddr = AMDXDNA_INVALID_ADDR;
+      info->xdna_addr = *native_memory->device_address;
+      return 0;
+    }
     case DRM_IOCTL_GEM_CLOSE: {
       auto* release = static_cast<drm_gem_close*>(argument);
       EXPECT_EQ(release->handle, 0x1234u);
@@ -104,8 +121,11 @@ class LinuxXdnaMemoryRollbackTest : public ::testing::Test {
  protected:
   void SetUp() override {
     native_memory = &native_;
-    device_.descriptor = 17;
+    native_.descriptor = memfd_create("amdf-memory", MFD_CLOEXEC);
+    ASSERT_GE(native_.descriptor, 0);
+    device_.descriptor = native_.descriptor;
     device_.page_size = 4096;
+    device_.cache_line_size = 64;
     device_.profile = &device_profile_;
     device_.host_allocator = amdf_allocator_system();
     device_.host_allocator.user_data = &native_;
@@ -129,6 +149,7 @@ class LinuxXdnaMemoryRollbackTest : public ::testing::Test {
     if (native_.backing_descriptor != -1) {
       EXPECT_EQ(close(native_.backing_descriptor), 0);
     }
+    EXPECT_EQ(close(native_.descriptor), 0);
     native_memory = nullptr;
   }
 
@@ -161,7 +182,7 @@ class LinuxXdnaMemoryRollbackTest : public ::testing::Test {
   NativeMemoryState native_;
   // Complete address-translation limits for the test device.
   amdf_xdna_device_profile_t device_profile_ = {
-      .dma = {.address_bit_count = 48},
+      .dma = {.byte_offset = 0x80000000u, .address_bit_count = 48},
   };
   // Explicit live native device borrowed by the constructor.
   amdf_xdna_umd_device_t device_ = {};
@@ -219,7 +240,12 @@ TEST_F(LinuxXdnaMemoryRollbackTest,
   EXPECT_EQ(errno, ENOMEM);
 }
 
-TEST_F(LinuxXdnaMemoryRollbackTest, FailedRegistrationLeavesCallerPagesAlone) {
+class LinuxXdnaRegistrationFailureTest
+    : public LinuxXdnaMemoryRollbackTest,
+      public ::testing::WithParamInterface<std::optional<uint64_t>> {};
+
+TEST_P(LinuxXdnaRegistrationFailureTest, LeavesCallerPagesAlone) {
+  native_.device_address = GetParam();
   void* pages = mmap(nullptr, 4096, PROT_READ | PROT_WRITE,
                      MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
   ASSERT_NE(pages, MAP_FAILED);
@@ -232,13 +258,21 @@ TEST_F(LinuxXdnaMemoryRollbackTest, FailedRegistrationLeavesCallerPagesAlone) {
   };
   EXPECT_EQ(amdf_xdna_umd_memory_prepare(&device_, &profile, &create_info,
                                          &memory_, &result_),
-            amdf_make_status(AMDF_STATUS_DOMAIN_ERRNO, EIO));
+            GetParam().has_value()
+                ? amdf_make_api_status(AMDF_STATUS_CODE_INTERNAL)
+                : amdf_make_status(AMDF_STATUS_DOMAIN_ERRNO, EIO));
   EXPECT_EQ(failure.failed_step, AMDF_MEMORY_CREATE_STEP_ATTACH_ACCESS);
   ReleasePreparedState();
   unsigned char residency = 0;
   EXPECT_EQ(mincore(pages, 4096, &residency), 0);
   EXPECT_EQ(munmap(pages, 4096), 0);
 }
+
+// A failed query, absent explicit address, or misaligned native page base
+// cannot turn a borrowed host pointer into an explicit device address.
+INSTANTIATE_TEST_SUITE_P(ExplicitAddress, LinuxXdnaRegistrationFailureTest,
+                         ::testing::Values(std::nullopt, AMDXDNA_INVALID_ADDR,
+                                           UINT64_C(0x10001)));
 
 TEST_F(LinuxXdnaMemoryRollbackTest,
        FailedImportDoesNotConsumeCallerDescriptor) {
@@ -280,8 +314,6 @@ class LinuxXdnaBorrowedViewTest
 TEST_P(LinuxXdnaBorrowedViewTest, SvaBorrowSurvivesNativeImportRelease) {
   native_.close_error = 0;
   device_.uses_sva = true;
-  device_.cache_line_size = 64;
-  device_profile_.dma.byte_offset = 0x80000000u;
   const int descriptor = memfd_create("xdna-host-import", MFD_CLOEXEC);
   ASSERT_GE(descriptor, 0);
   ASSERT_EQ(ftruncate(descriptor, device_.page_size), 0);
@@ -319,12 +351,43 @@ TEST_P(LinuxXdnaBorrowedViewTest, SvaBorrowSurvivesNativeImportRelease) {
 INSTANTIATE_TEST_SUITE_P(Backing, LinuxXdnaBorrowedViewTest,
                          ::testing::Values(1u, 3u));
 
-TEST_F(LinuxXdnaMemoryRollbackTest, SvaImportOwnsItsCrossPageSubrange) {
-  native_.close_error = 0;
-  device_.uses_sva = true;
-  device_.cache_line_size = 64;
-  device_profile_.dma.byte_offset = 0x80000000u;
-  const int descriptor = memfd_create("xdna-peer-import", MFD_CLOEXEC);
+class LinuxXdnaAddressModeTest : public LinuxXdnaMemoryRollbackTest,
+                                 public ::testing::WithParamInterface<bool> {
+ protected:
+  void SetUp() override {
+    ASSERT_NO_FATAL_FAILURE(LinuxXdnaMemoryRollbackTest::SetUp());
+    native_.close_error = 0;
+    device_.uses_sva = GetParam();
+    native_.device_address = device_.uses_sva ? AMDXDNA_INVALID_ADDR : 0x10000;
+  }
+};
+
+TEST_P(LinuxXdnaAddressModeTest, RegistrationBorrowsTheOriginalPages) {
+  alignas(4096) uint8_t pages[2 * 4096] = {};
+  const auto profile = QueryProfile(2);
+  const amdf_memory_native_create_info_t create_info = {
+      .byte_length = 4096,
+      .registered_host_pointer = pages + 3,
+  };
+  amdf_xdna_umd_memory_result_t result = {};
+  ASSERT_EQ(amdf_xdna_umd_memory_prepare(&device_, &profile, &create_info,
+                                         &memory_, &result),
+            AMDF_STATUS_OK);
+  EXPECT_EQ(native_.query_count, 1u);
+  EXPECT_EQ(memory_->host_view.base, pages);
+  EXPECT_EQ(result.source_byte_offset, 3u);
+  EXPECT_EQ(result.native_allocation_byte_length, sizeof(pages));
+  EXPECT_EQ(result.device_address, device_.uses_sva
+                                       ? reinterpret_cast<uintptr_t>(pages + 3)
+                                       : *native_.device_address + 3);
+  EXPECT_EQ(result.dma_address,
+            result.device_address + device_profile_.dma.byte_offset);
+  ReleasePreparedState();
+}
+
+TEST_P(LinuxXdnaAddressModeTest, ImportOwnsItsCrossPageSubrange) {
+  // The exporter and DRM connection map the same file at offset zero.
+  const int descriptor = dup(device_.descriptor);
   ASSERT_GE(descriptor, 0);
   ASSERT_EQ(ftruncate(descriptor, 2 * device_.page_size), 0);
   const uint32_t original[] = {31, 47};
@@ -348,7 +411,20 @@ TEST_F(LinuxXdnaMemoryRollbackTest, SvaImportOwnsItsCrossPageSubrange) {
   ASSERT_EQ(close(descriptor), 0);
   EXPECT_EQ(result.dma_address,
             result.device_address + device_profile_.dma.byte_offset);
-  auto* words = reinterpret_cast<uint32_t*>(result.device_address);
+  EXPECT_EQ(native_.query_count, device_.uses_sva ? 0u : 2u);
+  const amdf_memory_map_info_t request = {
+      .byte_length = sizeof(original),
+      .flags = AMDF_MEMORY_MAP_FLAG_READ | AMDF_MEMORY_MAP_FLAG_WRITE,
+  };
+  amdf_xdna_umd_host_mapping_t* mapping = nullptr;
+  amdf_xdna_umd_host_mapping_result_t view = {};
+  ASSERT_EQ(amdf_xdna_umd_memory_map(memory_, &profile.host_mapping, &request,
+                                     &mapping, &view),
+            AMDF_STATUS_OK);
+  auto* words = static_cast<uint32_t*>(view.pointer);
+  EXPECT_EQ(result.device_address, device_.uses_sva
+                                       ? reinterpret_cast<uintptr_t>(words)
+                                       : *native_.device_address + offset);
   EXPECT_EQ(words[0], original[0]);
   EXPECT_EQ(words[1], original[1]);
   words[1] = 71;
@@ -357,9 +433,13 @@ TEST_F(LinuxXdnaMemoryRollbackTest, SvaImportOwnsItsCrossPageSubrange) {
                   device_.page_size),
             sizeof(updated));
   EXPECT_EQ(updated, 71u);
+  amdf_xdna_umd_host_mapping_destroy(mapping);
   ReleasePreparedState();
   EXPECT_EQ(native_.backing_descriptor, -1);
 }
+
+INSTANTIATE_TEST_SUITE_P(AddressModes, LinuxXdnaAddressModeTest,
+                         ::testing::Bool());
 
 TEST(LinuxXdnaMemoryPairTest, DescribesOnlyTheExactLocalXdnaSite) {
   const amdf_memory_access_info_t access_info = {
@@ -574,6 +654,33 @@ TEST(LinuxXdnaMemoryProfileTest,
                 &device, 4, &profile)),
             AMDF_STATUS_CODE_OUT_OF_RANGE);
   EXPECT_EQ(profile.ordinal, UINT32_MAX);
+}
+
+TEST(LinuxXdnaMemoryProfileTest, ControllerAlignmentFollowsAddressMode) {
+  const amdf_xdna_device_info_t info = {
+      .instruction = {.address_alignment = 8192},
+  };
+  const amdf_xdna_device_profile_t target = {
+      .info = &info,
+      .dma = {.byte_offset = UINT32_C(0x80000000), .address_bit_count = 57},
+  };
+  amdf_xdna_umd_device_t device = {.profile = &target, .page_size = 4096};
+  amdf_xdna_umd_context_t context = {
+      .device = &device,
+      .controller_capacity = 32,
+  };
+  for (bool uses_sva : {false, true}) {
+    SCOPED_TRACE(uses_sva);
+    device.uses_sva = uses_sva;
+    amdf_memory_native_profile_t profile = {};
+    amdf_xdna_umd_context_query_memory_profile(&context, &profile);
+    const uint64_t alignment = uses_sva ? 8192 : 4096;
+    EXPECT_EQ(profile.device_address.minimum_alignment, alignment);
+    EXPECT_EQ(profile.allocation.minimum_alignment, alignment);
+    EXPECT_EQ(profile.allocation.maximum_alignment, alignment);
+    EXPECT_EQ(profile.allocation.native_byte_length_prefix, 0u);
+    EXPECT_EQ(profile.allocation.native_byte_length_granularity, 4096u);
+  }
 }
 
 TEST(LinuxXdnaMemoryProfileTest, RequiresQualifiedDmaAddressFacts) {

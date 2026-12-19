@@ -144,7 +144,7 @@ class XdnaKernelQueueTest : public XdnaContextFixture {
 
   void AllocateInstructions(amdf_xdna_context_t* context,
                             uint64_t second_range_byte_length,
-                            amdf_memory_t** out_memory) {
+                            amdf_memory_t** out_memory, uint64_t* out_offset) {
     uint32_t count = 0;
     ASSERT_EQ(amdf_status_code(xdna_api_->context_enumerate_memory_scopes(
                   context, 0, nullptr, &count)),
@@ -182,14 +182,19 @@ class XdnaKernelQueueTest : public XdnaContextFixture {
                   (uint64_t{1} << AMDF_MEMORY_ADDRESS_XDNA_FIRMWARE),
               0u);
 
+    // The firmware base can be less aligned than a program. Leave room
+    // to advance to the next instruction boundary in that case.
+    const uint64_t padding =
+        instruction_stride_ -
+        std::min(instruction_stride_, profile.allocation.minimum_alignment);
     const uint64_t granularity = profile.allocation.byte_length_granularity;
     amdf_memory_create_info_t create = {
         .type = AMDF_STRUCTURE_TYPE_MEMORY_CREATE_INFO,
         .structure_size = sizeof(create),
         .access_count = 1,
         .required_flags = AMDF_MEMORY_FLAG_HOST_VISIBLE,
-        .byte_length = ((instruction_stride_ + second_range_byte_length +
-                         granularity - 1) /
+        .byte_length = ((padding + instruction_stride_ +
+                         second_range_byte_length + granularity - 1) /
                         granularity) *
                        granularity,
         .minimum_alignment = profile.allocation.minimum_alignment,
@@ -216,20 +221,29 @@ class XdnaKernelQueueTest : public XdnaContextFixture {
     EXPECT_EQ(info.source_byte_offset, geometry.native_byte_length_prefix);
     EXPECT_EQ(info.native_allocation_byte_length, native_byte_length);
     EXPECT_EQ(info.native_allocation_granularity, native_granularity);
+    uint64_t address = 0;
+    ASSERT_EQ(api_->memory_query_address(
+                  *out_memory, 0, AMDF_MEMORY_ADDRESS_XDNA_FIRMWARE, &address),
+              AMDF_STATUS_OK);
+    *out_offset = (instruction_stride_ - address % instruction_stride_) %
+                  instruction_stride_;
+    ASSERT_LE(*out_offset, padding);
   }
 
   void CreateInstructions(const std::vector<uint8_t>& first,
                           const std::vector<uint8_t>& second) {
+    uint64_t offset = 0;
     ASSERT_NO_FATAL_FAILURE(
-        AllocateInstructions(context_, second.size(), &memory_));
+        AllocateInstructions(context_, second.size(), &memory_, &offset));
     ASSERT_LE(first.size(), instruction_stride_);
 
     amdf_memory_map_info_t map = {
         .type = AMDF_STRUCTURE_TYPE_MEMORY_MAP_INFO,
         .structure_size = sizeof(map),
+        .byte_offset = offset,
+        .byte_length = instruction_stride_ + second.size(),
         .flags = AMDF_MEMORY_MAP_FLAG_READ | AMDF_MEMORY_MAP_FLAG_WRITE,
     };
-    map.byte_length = instruction_stride_ + second.size();
     ASSERT_EQ(api_->memory_map(memory_, &map, &mapping_), AMDF_STATUS_OK);
     amdf_host_mapping_info_t mapping_info = {
         .type = AMDF_STRUCTURE_TYPE_HOST_MAPPING_INFO,
@@ -237,6 +251,16 @@ class XdnaKernelQueueTest : public XdnaContextFixture {
     };
     ASSERT_EQ(api_->host_mapping_query_info(mapping_, &mapping_info),
               AMDF_STATUS_OK);
+    instructions_[0] = {
+        .memory = memory_,
+        .byte_offset = offset,
+        .byte_length = first.size(),
+    };
+    instructions_[1] = {
+        .memory = memory_,
+        .byte_offset = offset + instruction_stride_,
+        .byte_length = second.size(),
+    };
     pointer_ = static_cast<uint8_t*>(mapping_info.pointer);
     std::memcpy(pointer_, first.data(), first.size());
     std::memcpy(pointer_ + instruction_stride_, second.data(), second.size());
@@ -376,11 +400,7 @@ class XdnaKernelQueueTest : public XdnaContextFixture {
         commands_per_submission > 1
             ? 1
             : std::min(info.maximum_pending_submission_count, uint32_t{4096});
-    std::vector<amdf_xdna_kernel_command_t> commands(
-        commands_per_submission, amdf_xdna_kernel_command_t{
-                                     .memory = memory_,
-                                     .byte_length = first.size(),
-                                 });
+    std::vector<amdf_xdna_kernel_command_t> commands(commands_per_submission);
     amdf_xdna_kernel_queue_submission_info_t submit = {
         .type = AMDF_STRUCTURE_TYPE_XDNA_KERNEL_QUEUE_SUBMISSION_INFO,
         .structure_size = sizeof(submit),
@@ -418,7 +438,7 @@ class XdnaKernelQueueTest : public XdnaContextFixture {
            ++i) {
         for (uint32_t j = 0; j < commands_per_submission; ++j) {
           const uint32_t variant = (i + j + round) % 2;
-          commands[j].byte_offset = variant * instruction_stride_;
+          commands[j] = instructions_[variant];
           if (UsesController()) {
             for (uint32_t word = 0; word < 2 * kLineWords; ++word) {
               expected[(1 + variant) * kLineWords + word] =
@@ -473,6 +493,8 @@ class XdnaKernelQueueTest : public XdnaContextFixture {
   uint8_t* pointer_ = nullptr;
   // Target-qualified placement distance between the two immutable ranges.
   uint64_t instruction_stride_ = 0;
+  // Firmware-aligned ranges corresponding to the two programs in mapping_.
+  amdf_xdna_kernel_command_t instructions_[2] = {};
   // Exclusive native transport lease.
   amdf_kernel_queue_t* queue_ = nullptr;
   // Independent context and private backing used for scope isolation coverage.
@@ -567,15 +589,11 @@ TEST_F(XdnaKernelQueueNotificationTest,
   if (IsSkipped()) {
     return;
   }
-  amdf_xdna_kernel_command_t command = {
-      .memory = memory_,
-      .byte_length = program.size(),
-  };
   amdf_xdna_kernel_queue_submission_info_t submit = {
       .type = AMDF_STRUCTURE_TYPE_XDNA_KERNEL_QUEUE_SUBMISSION_INFO,
       .structure_size = sizeof(submit),
       .command_count = 1,
-      .commands = &command,
+      .commands = &instructions_[0],
   };
 
   // Notify the first accepted native point before a successor can capture it.
@@ -585,7 +603,7 @@ TEST_F(XdnaKernelQueueNotificationTest,
   ASSERT_NO_FATAL_FAILURE(RefreshThroughNotification(last));
   for (uint32_t round = 0; round < 3; ++round) {
     for (uint32_t i = 0; i < 3; ++i) {
-      command.byte_offset = ((round + i) % 2) * instruction_stride_;
+      submit.commands = &instructions_[(round + i) % 2];
       ASSERT_EQ(xdna_api_->kernel_queue_submit(queue_, &submit, &last),
                 AMDF_STATUS_OK);
     }
@@ -610,15 +628,11 @@ TEST_F(XdnaKernelQueueNotificationTest,
   if (IsSkipped()) {
     return;
   }
-  amdf_xdna_kernel_command_t command = {
-      .memory = memory_,
-      .byte_length = program.size(),
-  };
   amdf_xdna_kernel_queue_submission_info_t submit = {
       .type = AMDF_STRUCTURE_TYPE_XDNA_KERNEL_QUEUE_SUBMISSION_INFO,
       .structure_size = sizeof(submit),
       .command_count = 1,
-      .commands = &command,
+      .commands = &instructions_[0],
   };
   uint64_t first = 0;
   ASSERT_EQ(xdna_api_->kernel_queue_submit(queue_, &submit, &first),
@@ -637,7 +651,7 @@ TEST_F(XdnaKernelQueueNotificationTest,
   EXPECT_FALSE(ready);
 
   uint64_t second = 0;
-  command.byte_offset = instruction_stride_;
+  submit.commands = &instructions_[1];
   ASSERT_EQ(xdna_api_->kernel_queue_submit(queue_, &submit, &second),
             AMDF_STATUS_OK);
   ASSERT_TRUE(amdf::cts::TryConsumeNativeEvent(event_, &ready));
@@ -672,20 +686,16 @@ TEST_F(XdnaKernelQueueTest, SubmitsImmutableRangesAndReacquiresQueue) {
   const auto program = MakeNoOp();
   ASSERT_NO_FATAL_FAILURE(CreateInstructions(program, program));
   ASSERT_NO_FATAL_FAILURE(CreateQueue());
-  amdf_xdna_kernel_command_t command = {
-      .memory = memory_,
-      .byte_length = program.size(),
-  };
   amdf_xdna_kernel_queue_submission_info_t submit = {
       .type = AMDF_STRUCTURE_TYPE_XDNA_KERNEL_QUEUE_SUBMISSION_INFO,
       .structure_size = sizeof(submit),
       .command_count = 1,
-      .commands = &command,
+      .commands = &instructions_[0],
   };
 
   uint64_t previous_submission = 0;
   for (uint64_t i = 0; i < 3; ++i) {
-    command.byte_offset = (i % 2) * instruction_stride_;
+    submit.commands = &instructions_[i % 2];
     uint64_t submission = 0;
     ASSERT_EQ(xdna_api_->kernel_queue_submit(queue_, &submit, &submission),
               AMDF_STATUS_OK);
@@ -762,12 +772,9 @@ TEST_F(XdnaKernelQueueTest, RetiresAllControllersBeforeTheNextCommand) {
       .structure_size = sizeof(info),
   };
   ASSERT_EQ(api_->kernel_queue_query_info(queue_, &info), AMDF_STATUS_OK);
-  const amdf_xdna_kernel_command_t group = {
-      .memory = memory_,
-      .controller_mask = 0x3,
-      .byte_offset = instruction_stride_,
-      .byte_length = groups.size() / 2,
-  };
+  amdf_xdna_kernel_command_t group = instructions_[1];
+  group.controller_mask = 0x3;
+  group.byte_length /= 2;
   amdf_xdna_kernel_command_t commands[] = {group, group};
   commands[1].byte_offset += group.byte_length;
   amdf_xdna_kernel_queue_submission_info_t submit = {
@@ -787,12 +794,8 @@ TEST_F(XdnaKernelQueueTest, RetiresAllControllersBeforeTheNextCommand) {
         AMDF_STATUS_OK);
   }
   // The same queue and allocation can return to the default controller.
-  const amdf_xdna_kernel_command_t direct = {
-      .memory = memory_,
-      .byte_length = single.size(),
-  };
   submit.command_count = 1;
-  submit.commands = &direct;
+  submit.commands = &instructions_[0];
   ASSERT_EQ(xdna_api_->kernel_queue_submit(queue_, &submit, &point),
             AMDF_STATUS_OK);
   ASSERT_EQ(
@@ -836,15 +839,11 @@ TEST_F(XdnaKernelQueueTest, CollectsControllerSamplesAcrossSubmissions) {
       .memory = output_.memory,
       .byte_length = size,
   };
-  amdf_xdna_kernel_command_t command = {
-      .memory = memory_,
-      .byte_length = first.size(),
-  };
-  const amdf_xdna_kernel_queue_submission_info_t submit = {
+  amdf_xdna_kernel_queue_submission_info_t submit = {
       .type = AMDF_STRUCTURE_TYPE_XDNA_KERNEL_QUEUE_SUBMISSION_INFO,
       .structure_size = sizeof(submit),
       .command_count = 1,
-      .commands = &command,
+      .commands = &instructions_[0],
   };
   auto* output_words = static_cast<uint32_t*>(output_.host.pointer);
   std::fill_n(output_words, size / sizeof(uint32_t), kGuard);
@@ -866,7 +865,7 @@ TEST_F(XdnaKernelQueueTest, CollectsControllerSamplesAcrossSubmissions) {
     }
     uint64_t point = 0;
     for (uint32_t i = 0; i < 2; ++i) {
-      command.byte_offset = (i ^ round) * instruction_stride_;
+      submit.commands = &instructions_[i ^ round];
       ASSERT_EQ(xdna_api_->kernel_queue_submit(queue_, &submit, &point),
                 AMDF_STATUS_OK);
     }
@@ -917,20 +916,16 @@ TEST_F(XdnaKernelQueueTest, RefreshRetiresBatchesAndReusesPacketStorage) {
   ASSERT_EQ(api_->kernel_queue_refresh_status(queue_, &checked),
             AMDF_STATUS_OK);
   EXPECT_EQ(checked.retired_submission, 0u);
-  amdf_xdna_kernel_command_t command = {
-      .memory = memory_,
-      .byte_length = program.size(),
-  };
   amdf_xdna_kernel_queue_submission_info_t submit = {
       .type = AMDF_STRUCTURE_TYPE_XDNA_KERNEL_QUEUE_SUBMISSION_INFO,
       .structure_size = sizeof(submit),
       .command_count = 1,
-      .commands = &command,
+      .commands = &instructions_[0],
   };
   uint64_t last = 0;
   for (uint32_t round = 0; round < 3; ++round) {
     for (uint32_t i = 0; i < 3; ++i) {
-      command.byte_offset = ((round + i) % 2) * instruction_stride_;
+      submit.commands = &instructions_[(round + i) % 2];
       ASSERT_EQ(xdna_api_->kernel_queue_submit(queue_, &submit, &last),
                 AMDF_STATUS_OK);
     }
@@ -977,11 +972,13 @@ TEST_F(XdnaKernelQueueTest, PrivateBackingIsQualifiedByExactContext) {
   };
   ASSERT_EQ(xdna_api_->context_create(device_, &create, &sibling_.context),
             AMDF_STATUS_OK);
-  ASSERT_NO_FATAL_FAILURE(
-      AllocateInstructions(sibling_.context, program.size(), &sibling_.memory));
+  uint64_t sibling_offset = 0;
+  ASSERT_NO_FATAL_FAILURE(AllocateInstructions(
+      sibling_.context, program.size(), &sibling_.memory, &sibling_offset));
   EXPECT_NE(memory_, sibling_.memory);
-  amdf_xdna_kernel_command_t command = {
+  const amdf_xdna_kernel_command_t command = {
       .memory = sibling_.memory,
+      .byte_offset = sibling_offset,
       .byte_length = program.size(),
   };
   amdf_xdna_kernel_queue_submission_info_t submit = {
@@ -1003,7 +1000,7 @@ TEST_F(XdnaKernelQueueTest, PrivateBackingIsQualifiedByExactContext) {
       AMDF_STATUS_OK);
   ASSERT_EQ(xdna_api_->context_destroy(sibling_.context), AMDF_STATUS_OK);
   sibling_.context = nullptr;
-  command.memory = memory_;
+  submit.commands = &instructions_[0];
   ASSERT_EQ(xdna_api_->kernel_queue_submit(queue_, &submit, &submission),
             AMDF_STATUS_OK);
   ASSERT_EQ(
@@ -1072,15 +1069,11 @@ TEST_F(XdnaKernelQueueTest,
   }
   ASSERT_NO_FATAL_FAILURE(CreateInstructions(transaction, transaction));
   ASSERT_NO_FATAL_FAILURE(CreateQueue());
-  amdf_xdna_kernel_command_t command = {
-      .memory = memory_,
-      .byte_length = transaction.size(),
-  };
   amdf_xdna_kernel_queue_submission_info_t submit = {
       .type = AMDF_STRUCTURE_TYPE_XDNA_KERNEL_QUEUE_SUBMISSION_INFO,
       .structure_size = sizeof(submit),
       .command_count = 1,
-      .commands = &command,
+      .commands = &instructions_[0],
   };
   for (uint32_t generation = 0; generation < 8; ++generation) {
     SCOPED_TRACE(generation);
@@ -1088,7 +1081,7 @@ TEST_F(XdnaKernelQueueTest,
       ASSERT_EQ(DestroyQueue(), AMDF_STATUS_OK);
       ASSERT_NO_FATAL_FAILURE(CreateQueue());
     }
-    command.byte_offset = (generation % 2) * instruction_stride_;
+    submit.commands = &instructions_[generation % 2];
     uint64_t submission = 0;
     ASSERT_EQ(xdna_api_->kernel_queue_submit(queue_, &submit, &submission),
               AMDF_STATUS_OK);

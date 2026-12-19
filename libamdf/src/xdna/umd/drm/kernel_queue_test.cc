@@ -876,9 +876,9 @@ extern "C" amdf_status_t amdf_linux_xdna_buffer_create(
 }
 
 extern "C" amdf_status_t amdf_linux_xdna_buffer_attach(
-    int descriptor, size_t alignment, size_t page_size,
-    const amdf_linux_xdna_buffer_t* heap, amdf_linux_xdna_buffer_t* buffer) {
-  EXPECT_EQ(heap, nullptr);
+    const amdf_xdna_umd_device_t* device, size_t alignment,
+    amdf_linux_xdna_buffer_t* buffer) {
+  EXPECT_EQ(alignment, device->page_size);
   buffer->host_pointer = native_state->packets[buffer->handle - 9].words.data();
   return AMDF_STATUS_OK;
 }

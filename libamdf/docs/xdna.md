@@ -43,6 +43,13 @@ and lifetime, including uses by independently scheduled consumers such as a
 GPU program. Retiring the XDNA command does not join those consumers. Its own
 tile workers and transfers must be quiescent before the controller finishes.
 
+On Linux, ordinary buffers use either shared virtual addressing (SVA) or
+an independent device address. In the latter mode the driver can report
+only the device address. libamdf retains the CPU mapping separately and
+checks that the device address stays fixed across `mmap`. Even with SVA,
+a public host mapping can be another alias of the same pages. Programs
+use the addresses returned by `memory_query_address`.
+
 For Linux SVA, physical page pinning alone does not establish continuously usable
 device translation. Compaction can temporarily invalidate a process mapping
 without moving its pinned backing. The [host-memory translation reference](../../docs/reference/amd/xdna/execution.md#host-memory-translation-and-page-pinning)
@@ -186,6 +193,15 @@ obtains the DMA projection of a reservation. A single allocation can hold
 many independently addressable programs. Execution needs no transaction
 interpreter, PDI, or argument BO list.
 
+Instruction alignment applies to the firmware address of each program.
+With shared virtual addressing, libamdf aligns the mapping to make byte zero
+usable. With an independent device address, the private allocation profile
+guarantees native page alignment. If this is smaller than the instruction
+alignment, reserve space for padding and query
+`AMDF_MEMORY_ADDRESS_XDNA_FIRMWARE`. For example, a 4 KiB-aligned base ending
+in `0x1000` needs a 4 KiB offset to reach the next 8 KiB boundary. Write the
+program at that offset and use it as the command's `byte_offset`.
+
 With `AMDF_XDNA_INSTRUCTION_FEATURE_CONTROLLER_GROUPS`, one command can
 start several independently paged programs together. For example, in a
 three-column context, the primary controllers are numbered 0, 2, and 4.
@@ -217,10 +233,10 @@ After checked retirement the host applies the acquire operation from
 
 Context creation requests the full physical array and supplies a shared
 queue buffer. The driver selects the submission mode and initializes the
-ring. The provider requires a kernel-owned doorbell and a readable version 1
-ring header. A user queue or a private kernel ring returns `UNSUPPORTED`
-during context creation. A smaller logical placement can use the same
-full-array backing.
+ring. In either address mode the provider requires a kernel-owned doorbell
+and a readable version 1 ring header. A user queue or a private kernel ring
+returns `UNSUPPORTED` during context creation. A smaller logical placement
+can use the same full-array backing.
 
 Each command uses one native ring slot. An ordered array runs consecutive
 commands with the same controller mask and retires at one point. Keeping the
