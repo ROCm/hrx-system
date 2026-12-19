@@ -55,6 +55,79 @@ CHECK: program.run @__pipeline_worker_2, 0, 4 {storage_bytes = 8}
 
 // ====
 
+// RUN: emit source-low @sequence target=amd.xdna.aie4:1x6 output=low
+
+// Successive children can keep the same core image while writing to
+// different external addresses. A different captured value changes the image.
+func.def @stamp(%records: channel<tile<1xi32>>, %value: i32) {
+  %write, %slot = channel.reserve %records : channel<tile<1xi32>> -> (write<tile<1xi32>>, view<1xi32>)
+  view.store %value, %slot[0] : i32, view<1xi32>
+  channel.publish %write : write<tile<1xi32>>
+  func.return
+}
+
+pipeline.def @place(%offset: offset, %value: i32) run(%data: buffer) {
+  %pool = pipeline.memory<workgroup>[0, 2] : pool
+  %origin = index.constant 0 : offset
+  %bytes = index.constant 4 : offset
+  %unit = index.constant 1 : index
+  %storage = buffer.alloca<workgroup> pool(%pool) align(4) %bytes : buffer
+  %slots = buffer.view %storage[%origin] : buffer -> view<1x1xi32>
+  %records = channel.bind<fifo> %slots, %unit : view<1x1xi32>, index -> channel<tile<1xi32>>
+  pipeline.strand workers([0, 2], [1, 1], [1, 1]) {
+    func.call @stamp(%records, %value) : (channel<tile<1xi32>>, i32)
+  }
+  pipeline.strand workers([0, 2], [1, 1], [1, 1]) {
+    %target = buffer.view %data[%offset] : buffer -> view<1xi32>
+    %read, %slot = channel.acquire %records : channel<tile<1xi32>> -> (read<tile<1xi32>>, view<1xi32>)
+    %put = kernel.async.copy %slot to %target {cache_scope = workgroup, cache_temporal = regular, direction = workgroup_to_global} : view<1xi32> to view<1xi32> -> kernel.async.token
+    %group = kernel.async.group %put : kernel.async.token -> kernel.async.group
+    kernel.async.wait %group {newer_groups = 0} : kernel.async.group
+    channel.release %read : read<tile<1xi32>>
+  }
+}
+
+pipeline.def<kernel> public retain @sequence() run(%output: buffer) {
+  %data = buffer.assume.alignment %output {minimum_alignment = 4} : buffer
+  %a = index.constant 0 : offset
+  %b = index.constant 4 : offset
+  %c = index.constant 8 : offset
+  %initial = scalar.constant 7 : i32
+  %replacement = scalar.constant 9 : i32
+  pipeline.serial {
+    pipeline.compose @place[%a, %initial](%data) : [offset, i32](buffer)
+    pipeline.compose @place[%b, %initial](%data) : [offset, i32](buffer)
+    pipeline.compose @place[%c, %replacement](%data) : [offset, i32](buffer)
+  }
+}
+
+// ----
+low.func.def target<amd.xdna.aie4.core> @__pipeline_worker_0() asm {
+  %63 = mov.r 7
+  %51 = mov.p 917504
+  store.r.32 %63, %51, 0
+  return
+}
+
+low.func.def target<amd.xdna.aie4.core> @__pipeline_worker_4() asm {
+  %65 = mov.r 9
+  %58 = mov.p 917504
+  store.r.32 %65, %58, 0
+  return
+}
+
+low.func.def public retain target<amd.xdna.aie4.array> abi(array_program) abi_layout({binding_count = 1}) @sequence() asm {
+  program.run @__pipeline_worker_0, 0, 2 {storage_bytes = 4}
+  dma.store 0, 0, 0, 2, 0, 4
+  program.run @__pipeline_worker_0, 0, 2 {storage_bytes = 4}
+  dma.store 0, 4, 0, 2, 0, 4
+  program.run @__pipeline_worker_4, 0, 2 {storage_bytes = 4}
+  dma.store 0, 8, 0, 2, 0, 4
+  return
+}
+
+// ====
+
 // RUN: emit source-low @wide_displacement target=amd.xdna.aie4:1x6 output=none
 
 // The relocated binding can be larger than 4 GiB. The controller only

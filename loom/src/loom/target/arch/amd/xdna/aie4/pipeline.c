@@ -1249,6 +1249,7 @@ static iree_status_t loom_aie4_select(void* user_data, loom_module_t* module,
                                                  (void**)&pipeline->actions));
   const loom_xdna_tile_facts_t* column_memory = loom_xdna_array_tile_kind_facts(
       pipeline->family, LOOM_XDNA_TILE_KIND_MEMORY);
+  const loom_aie4_action_t* resident[LOOM_AIE4_TILE_LIMIT] = {0};
   while (remaining) {
     if (schedule->changed) {
       loom_aie4_schedule_advance(schedule, &pipeline->inventory,
@@ -1299,17 +1300,25 @@ static iree_status_t loom_aie4_select(void* user_data, loom_module_t* module,
         loom_aie4_schedule_finish(schedule, i);
       }
       loom_aie4_action_t* run = &pipeline->actions[pipeline->count - 1];
-      run->tile_offset =
-          schedule->resident_bytes[loom_xdna_array_physical_tile_index(
-              pipeline->family, run->tile)];
-      // Static slots are final now. Probe at most one placement per tile
-      // before considering shared output routes or cloning the core body.
-      for (const loom_aie4_action_t* prior = group.first; prior && prior < run;
-           ++prior) {
-        if (loom_aie4_same_program(pipeline, module, source, prior->ordinal,
-                                   i)) {
-          cursor->program = pipeline->workers[prior->ordinal].program;
-          break;
+      const uint32_t tile =
+          loom_xdna_array_physical_tile_index(pipeline->family, run->tile);
+      run->tile_offset = schedule->resident_bytes[tile];
+      // Core reset preserves program memory. Keep the last placed worker's
+      // symbol if its constants, local slots, and FIFO credits still match.
+      // External transfers and data initialization belong to the new run.
+      const loom_aie4_action_t* previous = resident[tile];
+      resident[tile] = run;
+      if (previous && loom_aie4_same_program(pipeline, module, source,
+                                             previous->ordinal, i)) {
+        cursor->program = pipeline->workers[previous->ordinal].program;
+      } else {
+        for (const loom_aie4_action_t* prior = group.first;
+             prior && prior < run; ++prior) {
+          if (loom_aie4_same_program(pipeline, module, source, prior->ordinal,
+                                     i)) {
+            cursor->program = pipeline->workers[prior->ordinal].program;
+            break;
+          }
         }
       }
       loom_aie4_stream_group_append(&group, pipeline->family, pipeline->workers,
