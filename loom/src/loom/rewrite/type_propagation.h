@@ -79,13 +79,14 @@ iree_status_t loom_type_propagator_allocate(
 // object itself is arena-allocated and has no heap ownership.
 void loom_type_propagator_deinitialize(loom_type_propagator_t* propagator);
 
-// Acquires the local value domain for an explicit region tree. |parent_op|
-// supplies the logical owner only when the root region is detached; attached
-// nested regions retain their owners directly. New values created by rewrites
-// are admitted to the same region-local domain on demand.
+// Acquires the value domain of a region tree. |function| supplies the
+// signature of the enclosing callable or is empty outside a function.
+// |parent_op| supplies the logical owner only when the root region is detached;
+// attached nested regions retain their owners directly. New values created by
+// rewrites are admitted to the same region-local domain on demand.
 iree_status_t loom_type_propagator_prepare_region(
-    loom_type_propagator_t* propagator, loom_region_t* region,
-    loom_op_t* parent_op);
+    loom_type_propagator_t* propagator, loom_func_like_t function,
+    loom_region_t* region, loom_op_t* parent_op);
 
 // Acquires a function's body-local value domain. Convenience wrapper around
 // loom_type_propagator_prepare_region.

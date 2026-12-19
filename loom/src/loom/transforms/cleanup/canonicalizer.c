@@ -577,7 +577,7 @@ static iree_status_t loom_canonicalize_prepare_region(
       driver->module, state->refine_boundary, LOOM_TYPE_PROPAGATOR_SCOPE_ALL,
       driver->scratch_arena, &state->type_propagator));
   IREE_RETURN_IF_ERROR(loom_type_propagator_prepare_region(
-      state->type_propagator, region, parent_op));
+      state->type_propagator, function, region, parent_op));
   loom_symbolic_expr_context_initialize(
       driver->module, loom_type_propagator_value_domain(state->type_propagator),
       driver->rewriter.fact_table, driver->scratch_arena,

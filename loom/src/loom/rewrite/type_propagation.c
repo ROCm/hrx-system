@@ -82,6 +82,9 @@ struct loom_type_propagator_t {
   // Region-local domain mapping module value IDs to compact ordinals.
   loom_local_value_domain_t value_domain;
 
+  // Callable whose signature governs all direct and nested returns.
+  loom_func_like_t function;
+
   // Logical owner of the root, including its prospective owner while detached.
   loom_op_t* root_parent_op;
 
@@ -330,26 +333,27 @@ static loom_op_t* loom_type_propagator_block_arg_owner(
 }
 
 iree_status_t loom_type_propagator_prepare_region(
-    loom_type_propagator_t* propagator, loom_region_t* region,
-    loom_op_t* parent_op) {
+    loom_type_propagator_t* propagator, loom_func_like_t function,
+    loom_region_t* region, loom_op_t* parent_op) {
   loom_local_value_domain_release(&propagator->value_domain);
+  propagator->function = (loom_func_like_t){0};
   propagator->root_parent_op = NULL;
   if (!region) {
     return iree_ok_status();
   }
   IREE_ASSERT(loom_region_parent_op(region) == NULL ||
               loom_region_parent_op(region) == parent_op);
-  propagator->root_parent_op =
-      loom_region_parent_op(region) ? loom_region_parent_op(region) : parent_op;
   iree_status_t status = loom_local_value_domain_acquire_for_region_tree(
       propagator->module, region, propagator->arena, &propagator->value_domain);
   if (iree_status_is_ok(status)) {
     status = loom_type_propagator_ensure_ordinal_capacity(
         propagator, propagator->value_domain.value_count);
   }
-  if (!iree_status_is_ok(status)) {
+  if (iree_status_is_ok(status)) {
+    propagator->function = function;
+    propagator->root_parent_op = parent_op;
+  } else {
     loom_local_value_domain_release(&propagator->value_domain);
-    propagator->root_parent_op = NULL;
   }
   return status;
 }
@@ -357,7 +361,7 @@ iree_status_t loom_type_propagator_prepare_region(
 iree_status_t loom_type_propagator_prepare_function(
     loom_type_propagator_t* propagator, loom_func_like_t function) {
   return loom_type_propagator_prepare_region(
-      propagator, loom_func_like_body(function), function.op);
+      propagator, function, loom_func_like_body(function), function.op);
 }
 
 loom_local_value_domain_t* loom_type_propagator_value_domain(
@@ -1562,32 +1566,36 @@ static iree_status_t loom_type_propagator_process_value_adjacency(
   const loom_use_t* uses = loom_value_uses(value);
   for (uint32_t i = 0; i < value->use_count; ++i) {
     loom_op_t* user = loom_use_user_op(uses[i]);
-    const loom_op_vtable_t* user_vtable =
-        loom_op_vtable(propagator->module, user);
     if (iree_any_bit_set(user->traits, LOOM_TRAIT_CALLABLE_BOUNDARY) &&
         loom_type_propagator_boundary_is_fixed(propagator, user)) {
       propagator->conflict = true;
       return iree_ok_status();
     }
-    if (user->parent_op && user_vtable &&
-        iree_any_bit_set(user_vtable->traits, LOOM_TRAIT_TERMINATOR)) {
-      const loom_op_vtable_t* parent_vtable =
-          loom_op_vtable(propagator->module, user->parent_op);
-      const loom_region_descriptor_t* body_descriptor =
-          parent_vtable->func_like
-              ? loom_op_vtable_region_descriptor(
-                    parent_vtable, parent_vtable->func_like->body_region_index)
-              : NULL;
-      if (body_descriptor &&
-          loom_region_descriptor_matches_terminator(body_descriptor,
-                                                    user->kind) &&
-          loom_type_propagator_boundary_is_fixed(propagator, user->parent_op)) {
+    const loom_func_like_t function = propagator->function;
+    if (function.op &&
+        loom_func_like_op_is_return(propagator->module, function, user)) {
+      // A local observation can narrow just one of several returns. Only
+      // the boundary solve can specialize the signature after joining them.
+      // Match this candidate under the same substitution as verification.
+      const loom_value_id_t* signature = loom_op_const_results(function.op);
+      const loom_type_value_remap_t remap = {
+          .source_values = signature,
+          .target_values = loom_op_const_operands(user),
+          .count = function.op->result_count,
+          .flags = LOOM_TYPE_VALUE_REMAP_FLAG_SOURCE_DEFINITION_SLICE,
+      };
+      const uint16_t index = loom_use_operand_index(uses[i]);
+      if (!loom_type_equal_after_value_remap(
+              propagator->module,
+              loom_module_value_type(propagator->module, signature[index]),
+              loom_type_propagator_value_type(propagator, value_id), &remap)) {
         propagator->conflict = true;
         return iree_ok_status();
       }
+      continue;
     }
     IREE_RETURN_IF_ERROR(loom_type_propagator_process_use_constraints(
-        propagator, rewriter, user, user_vtable));
+        propagator, rewriter, user, loom_op_vtable(propagator->module, user)));
     if (propagator->conflict) {
       return iree_ok_status();
     }
