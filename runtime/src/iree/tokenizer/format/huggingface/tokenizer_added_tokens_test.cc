@@ -192,6 +192,20 @@ TEST(TokenizerAddedTokensTest, PiecePrefixesFollowBothMatchingPasses) {
   }
 }
 
+TEST(TokenizerAddedTokensTest, SpaceEndsAnIncompleteUtf8Sequence) {
+  std::string json =
+      TokenizerJson("null", "b b", R"({"type":"Metaspace","replacement":"_"})");
+  iree_tokenizer_t* tokenizer = nullptr;
+  IREE_ASSERT_OK(iree_tokenizer_from_huggingface_json(
+      iree_make_cstring_view(json.c_str()), iree_allocator_system(),
+      &tokenizer));
+  // The space cannot continue the lead byte. Emit its unknown ID and the
+  // next word without growing the caller's workspace.
+  ExpectStreamingEncoding(tokenizer, "\xDF a", {4, 0, 4, 1}, 32,
+                          iree_allocator_null());
+  iree_tokenizer_free(tokenizer);
+}
+
 TEST(TokenizerAddedTokensTest, UnicodeWordMarkersAcrossLongWhitespace) {
   std::string json =
       TokenizerJson("null", "b b", R"({"type":"Sequence","pretokenizers":[

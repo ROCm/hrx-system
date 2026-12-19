@@ -557,6 +557,8 @@ static inline iree_host_size_t iree_tokenizer_transform_buffer_oneshot_size(
 // |state_storage| must have iree_max_align_t alignment and at least the size
 // returned by iree_tokenizer_encode_state_calculate_size. |transform_buffer|
 // is byte-aligned scratch with a power-of-two size of at least 8 bytes.
+// Both buffers may be uninitialized. Each stage initializes its own state
+// and reads only the live ranges of scratch written by its producers.
 // Set AT_INPUT_START for a new sequence. To request token spans, set
 // TRACK_OFFSETS and provide a token_offsets destination. The pipeline
 // accepts |offset_runs| but does not yet map spans back to the source.
@@ -600,13 +602,14 @@ bool iree_tokenizer_encode_state_has_pending(
 //
 // Pull-based model: Output buffer capacity drives processing. The encoder
 // pulls data through the pipeline (normalizer → segmenter → model) to
-// fill the output buffer. Processing stops when output is full or input
-// is exhausted.
+// fill the output buffer. After writing the last available token it stops
+// pulling more input. It may already have consumed lookahead to determine
+// that token. A feed with zero capacity can stage input for a later pull.
 //
 // Returns:
 // - |out_bytes_consumed|: Bytes consumed from |chunk|. May be less than
-//   chunk.size if internal buffers (transform_buffer) fill up. Caller should
-//   retry with remaining bytes: chunk.data + *out_bytes_consumed.
+//   chunk.size due to output capacity or an incomplete character. Retain
+//   the remaining bytes starting at chunk.data + *out_bytes_consumed.
 // - |out_token_count|: Tokens written to |output|.
 //
 // The function always makes progress if possible: it will consume input

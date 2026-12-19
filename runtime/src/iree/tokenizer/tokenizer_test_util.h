@@ -254,13 +254,14 @@ class EncodeStateStorage {
       iree_host_size_t offset_run_capacity,
       iree_tokenizer_encode_flags_t flags) {
     EncodeStateStorage storage;
-    storage.transform_buffer_.resize(transform_buffer_capacity);
+    // A reused allocation can contain arbitrary bytes at initialization.
+    storage.transform_buffer_.resize(transform_buffer_capacity, 0xA5);
     storage.offset_runs_.resize(offset_run_capacity);
 
     iree_host_size_t state_size = 0;
     IREE_RETURN_IF_ERROR(
         iree_tokenizer_encode_state_calculate_size(tokenizer, &state_size));
-    storage.storage_.resize(state_size);
+    storage.storage_.resize(state_size, 0xA5);
 
     iree_tokenizer_offset_run_list_t offset_runs = {
         /*.capacity=*/storage.offset_runs_.size(),
