@@ -194,6 +194,58 @@ class CommitMessageTest(unittest.TestCase):
             [],
         )
 
+    def test_rejects_ai_co_author_identities(self):
+        for identity in (
+            "Claude <noreply@anthropic.com>",
+            "Claude Opus 4.6 (1M context) <other@example.com>",
+            "Claude\t  Sonnet 4.6 <other@example.com>",
+            "Cursor <cursoragent@cursor.com>",
+            "GitHub Copilot",
+            "copilot-swe-agent[bot] <other@example.com>",
+            "OpenAI Codex <other@example.com>",
+            "ChatGPT",
+            "GPT-4.1",
+            "Gemini Code Assist",
+            "Custom AI coding assistant <other@example.com>",
+            "Assistant <NOREPLY@anthropic.com>",
+            "Assistant <cursoragent@cursor.com>",
+            "Assistant <123+claude[bot]@users.noreply.github.com>",
+            "Assistant <123+copilot-swe-agent[bot]@users.noreply.github.com>",
+        ):
+            with self.subTest(identity=identity):
+                line = f"Co-Authored-By: {identity}"
+                self.assertEqual(
+                    self.diagnostic_texts(f"[CI] Test\n\n{line}\n"), [line]
+                )
+
+    def test_preserves_human_credits_and_tool_discussion(self):
+        self.assertEqual(
+            self.diagnostic_texts(
+                "[CI] Document Claude and Copilot\n\n"
+                "Explain why Co-authored-by: Cursor is discouraged.\n"
+                "# Co-authored-by: Codex\n\n"
+                "Reviewed-by: Gemini Code Assist\n"
+                "Co-authored-by: Claude Shannon <claude@example.com>\n"
+                "Co-authored-by: Claude Dubois <123+claude@users.noreply.github.com>\n"
+                "Co-authored-by: Nora Cline <123+nora@users.noreply.github.com>\n"
+                "Co-authored-by: Ömer <developer@openai.com>\n"
+                "Co-authored-by: Pat <pat@anthropic.com>\n"
+                "Co-authored-by: Ai Chen <ai@company.ai>\n"
+            ),
+            [],
+        )
+
+    def test_reflow_preserves_credits_outside_final_trailer_block(self):
+        tool = "cO-aUTHORed-bY :\tClaude Code <tool@example.com>"
+        message = (
+            "[CI] Test\n\nSome prose.\n"
+            f"{tool}\n"
+            "More prose.\n\nCo-authored-by: Pat <pat@example.com>\n"
+        )
+        formatted = commit_msg.reflow_commit_message_text(message)
+        self.assertEqual(formatted, message)
+        self.assertEqual(self.diagnostic_texts(formatted), [tool])
+
     def test_allows_long_structured_body_lines(self):
         long_url = "See https://example.com/" + "x" * 90
         long_table = "| Column | " + "x" * 90 + " |"

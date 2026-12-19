@@ -190,8 +190,8 @@ documented in [build_tools/lefthook/README.md](build_tools/lefthook/README.md).
   Review any formatter or generator edits the hook flags before retrying.
 - **Keep every commit independently usable.** Every commit, including
   cherry-picked or imported commits, must build and pass its applicable hooks
-  and tests in its own tree. CI validates the branch tip, not intermediate
-  commits; recheck each commit after rebasing, reordering, or splitting.
+  and tests in its own tree. CI builds and tests the branch tip. Recheck each
+  commit after rebasing, reordering, or splitting.
 - **Keep branches focused and merge-free.** Base upstream PR branches directly
   on `main` with a clean linear history for one coherent change. Dependent PR
   stacks add review and CI overhead and are generally used only when coordinated
@@ -203,8 +203,9 @@ documented in [build_tools/lefthook/README.md](build_tools/lefthook/README.md).
   `[HAL/AMDGPU]`. Nontrivial commits need a body explaining why the change
   exists, the mechanism, and any invariant or ownership consequences (no session
   notes, tracking IDs, AI tool `Co-authored-by` trailers, or validation
-  transcripts). The commit-msg hook enforces formatting and wraps ordinary prose
-  automatically.
+  transcripts). The commit-msg hook wraps ordinary prose automatically. Both
+  the hook and presubmit check co-author credit. If presubmit flags a tool,
+  reword the indicated commit and keep the human credits.
 - **Match repository conventions.** Look to similarly scoped merged
   [PRs](https://github.com/ROCm/hrx-system/pulls?q=is%3Apr+is%3Amerged+author%3Abenvanik)
   and [commits](https://github.com/ROCm/hrx-system/commits/main/?author=benvanik)

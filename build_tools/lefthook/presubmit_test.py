@@ -208,6 +208,46 @@ class PresubmitTest(unittest.TestCase):
         self.assertIn("earlier output characters", text)
         self.assertIn("full output was streamed above", text)
 
+    def test_co_authors_across_incoming_commits_without_file_changes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+
+            def git(*args: str) -> str:
+                return subprocess.check_output(
+                    ["git", *args], cwd=root, text=True
+                ).strip()
+
+            def commit(message: str) -> str:
+                git("commit", "--quiet", "--allow-empty", "-m", message)
+                return git("rev-parse", "HEAD")
+
+            git("init", "--quiet")
+            git("config", "user.name", "Presubmit Test")
+            git("config", "user.email", "presubmit@example.com")
+            base = commit("Base\n\nCo-authored-by: Cursor")
+            change = commit("Change\n\nCo-authored-by: Claude")
+            with mock.patch.object(presubmit, "REPO_ROOT", root):
+                with contextlib.redirect_stdout(io.StringIO()):
+                    self.assertFalse(presubmit.check_commit_co_authors(None))
+                    git("update-ref", "refs/remotes/origin/main", change)
+                    self.assertFalse(presubmit.check_commit_co_authors(None))
+                commit("Tip\n\nCo-authored-by: Pat <pat@example.com>")
+                self.assertTrue(presubmit.check_commit_co_authors(change))
+                self.assertTrue(presubmit.check_commit_co_authors("HEAD"))
+                git("update-ref", "refs/remotes/origin/main", base)
+                for scope in (["--base", base], ["--since", base], ["--all"]):
+                    with (
+                        self.subTest(scope=scope),
+                        contextlib.redirect_stdout(io.StringIO()) as output,
+                        mock.patch.object(
+                            sys, "argv", ["presubmit", "--profile", "ci", *scope]
+                        ),
+                    ):
+                        self.assertEqual(presubmit.main(), 1)
+                        self.assertIn(f"{change}:3:", output.getvalue())
+                        self.assertIn("Co-authored-by", output.getvalue())
+                        self.assertNotIn(f"{base}:3:", output.getvalue())
+
     def test_commit_scope_excludes_head_only_paths(self):
         with tempfile.TemporaryDirectory() as temporary_directory:
             repo_root = Path(temporary_directory)

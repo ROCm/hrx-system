@@ -16,7 +16,7 @@ import sys
 import textwrap
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Sequence
+from typing import Iterable, Sequence
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
@@ -40,6 +40,32 @@ LIST_ITEM_PATTERN = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s+")
 MARKDOWN_TABLE_PATTERN = re.compile(r"^\s*\|.*\|\s*$")
 URL_PATTERN = re.compile(r"\b(?:[a-z][a-z0-9+.-]*://|www\.)", re.IGNORECASE)
 TRAILER_PATTERN = re.compile(r"^[A-Za-z][A-Za-z0-9-]*: .+")
+CO_AUTHOR_PATTERN = re.compile(r"^\s*co-authored-by\s*:\s*(.*)", re.IGNORECASE)
+# Several tool names are also given names or surnames. Match whole identities
+# and explicit model/agent designations, never a contributor's employer alone.
+AI_TOOL_NAME = re.compile(
+    r"(?:(?:anthropic )?claude|cursor|(?:github )?copilot(?:-swe-agent)?"
+    r"|(?:google )?gemini|gemini-code-assist|openai-codex"
+    r"|(?:openai )?(?:codex|chatgpt|gpt-?\d[\w.-]*)"
+    r"|aider|windsurf|cline|opencode|devin ai|google jules|amazon q developer"
+    r"|qwen code|deepseek|coderabbit|codeium|llm)"
+    r"(?:[ -](?:code|opus|sonnet|haiku|fable|agent|assistant|ai|cli|bot|chat)\b.*"
+    r"|[ -]v?\d.*| ?[\[(].*)?",
+    re.IGNORECASE,
+)
+AI_AGENT_MARKER = re.compile(
+    r"\b(?:ai|llm)[ -](?:coding[ -])?(?:agent|assistant|bot|model|pair programmer)\b",
+    re.IGNORECASE,
+)
+AI_TOOL_EMAIL = re.compile(
+    r"(?:(?:no-?reply|claude)@anthropic\.com"
+    r"|(?:no-?reply|codex|chatgpt)@openai\.com"
+    r"|(?:cursoragent|no-?reply)@cursor\.com"
+    r"|(?:\d+\+)?(?:(?:claude|copilot|codex|cursor)\[bot\]"
+    r"|(?:copilot-swe-agent|openai-codex|cursoragent|gemini-code-assist"
+    r"|devin-ai|google-labs-jules)(?:\[bot\])?)@users\.noreply\.github\.com)",
+    re.IGNORECASE,
+)
 TAG_EXAMPLES = ("[Loom]", "[HRX]", "[HAL]", "[Runtime]", "[Infra]", "[CI]")
 
 
@@ -280,7 +306,7 @@ def is_reflowable_body_line(
 ) -> bool:
     """Returns whether a body line is ordinary prose safe to wrap."""
 
-    if not line:
+    if not line or CO_AUTHOR_PATTERN.match(line):
         return False
     if is_line_length_exempt(line_number, line, trailer_lines):
         return False
@@ -497,6 +523,37 @@ def validate_line_lengths(
     return diagnostics
 
 
+def validate_co_authors(
+    text_lines: Iterable[tuple[int, str]],
+) -> list[CommitMessageDiagnostic]:
+    """Check each credit independently, even across multiple trailer blocks."""
+
+    diagnostics = []
+    for line_number, line in text_lines:
+        match = CO_AUTHOR_PATTERN.match(line)
+        if not match:
+            continue
+        name, _, address = match.group(1).partition("<")
+        name = " ".join(name.split())
+        if (
+            name == "AI"
+            or AI_TOOL_NAME.fullmatch(name)
+            or AI_AGENT_MARKER.search(name)
+            or AI_TOOL_EMAIL.fullmatch(address.partition(">")[0].strip())
+        ):
+            diagnostics.append(
+                CommitMessageDiagnostic(
+                    line_number=line_number,
+                    message=(
+                        "Remove the AI tool's Co-authored-by line and keep human "
+                        "credits (see CONTRIBUTING.md)"
+                    ),
+                    text=line,
+                )
+            )
+    return diagnostics
+
+
 def validate_commit_message_text(
     message_text: str,
     changed_paths: Sequence[str] = (),
@@ -524,6 +581,7 @@ def validate_commit_message_text(
         validate_subject_line(subject_line_number, subject, changed_paths)
     )
     diagnostics.extend(validate_line_lengths(text_lines, subject_line_number))
+    diagnostics.extend(validate_co_authors(text_lines))
 
     for line_number, line in text_lines:
         literal_escape = LITERAL_ESCAPE_PATTERN.search(line)

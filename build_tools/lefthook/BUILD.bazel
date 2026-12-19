@@ -18,6 +18,11 @@ _PRESUBMIT_TEST_SIZE = "small"
 _PRESUBMIT_TEST_TAGS = ["manual"]
 
 py_library(
+    name = "commit_msg",
+    srcs = ["commit_msg.py"],
+)
+
+py_library(
     name = "package_boundary",
     srcs = ["package_boundary.py"],
 )
@@ -46,12 +51,9 @@ py_test(
 py_test(
     name = "commit_msg_test",
     size = _PRESUBMIT_TEST_SIZE,
-    srcs = [
-        "commit_msg.py",
-        "commit_msg_test.py",
-    ],
-    main = "commit_msg_test.py",
+    srcs = ["commit_msg_test.py"],
     tags = _PRESUBMIT_TEST_TAGS,
+    deps = [":commit_msg"],
 )
 
 py_test(
@@ -65,6 +67,7 @@ py_test(
     main = "presubmit_test.py",
     tags = _PRESUBMIT_TEST_TAGS,
     deps = [
+        ":commit_msg",
         ":package_boundary",
         ":repository_policy",
         "//build_tools/devtools",
