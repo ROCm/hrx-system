@@ -389,52 +389,65 @@ func.def @truncating_conversion_tail(%input: view<5xf16>, %output: view<5xi32>) 
 // RUN: pass target=spirv:vulkan1.3+bda+extended-types target-legalize{mode=eager},canonicalize,dce
 
 // Overlapping packed and halfword stores consume the same computed packets.
-// The ordinary read starts with the singleton. The volatile read remains
-// ascending and the singleton is still the final lane of both writes.
-func.def @shared_conversion_tail(%input: view<13xf16>, %output: view<14xi16>) {
-  %source = view.assume.alignment %input {minimum_alignment = 8} : view<13xf16>
-  %target = view.assume.alignment %output {minimum_alignment = 4} : view<14xi16>
-  %a = vector.load %source[0] : view<13xf16> -> vector<13xf16>
-  %b = vector.load<volatile> %source[0] : view<13xf16> -> vector<13xf16>
-  %x = vector.addf %a, %b : vector<13xf16>
-  %result = vector.fptoui %x : vector<13xf16> to vector<13xi16>
-  vector.store %result, %target[0] : vector<13xi16>, view<14xi16>
-  vector.store %result, %target[1] : vector<13xi16>, view<14xi16>
+// The ordinary read reverses each group. The volatile read and both
+// writes remain ascending. The first group retires before the tail even
+// when the view is defined after the arithmetic.
+func.def @shared_conversion_tail(%input: view<21xf16>, %output: view<22xi16>) {
+  %source = view.assume.alignment %input {minimum_alignment = 8} : view<21xf16>
+  %a = vector.load %source[0] : view<21xf16> -> vector<21xf16>
+  %b = vector.load<volatile> %source[0] : view<21xf16> -> vector<21xf16>
+  %x = vector.addf %a, %b : vector<21xf16>
+  %result = vector.fptoui %x : vector<21xf16> to vector<21xi16>
+  %target = view.assume.alignment %output {minimum_alignment = 4} : view<22xi16>
+  vector.store %result, %target[0] : vector<21xi16>, view<22xi16>
+  vector.store %result, %target[1] : vector<21xi16>, view<22xi16>
   func.return
 }
 
 // ----
-func.def @shared_conversion_tail(%input: view<13xf16>, %output: view<14xi16>) {
-  %source = view.assume.alignment %input {minimum_alignment = 8} : view<13xf16>
-  %target = view.assume.alignment %output {minimum_alignment = 4} : view<14xi16>
-  %8 = view.load %source[12] : view<13xf16> -> f16
-  %32 = vector.splat %8 : vector<1xf16>
-  %10 = vector.load %source[8] : view<13xf16> -> vector<4xf16>
-  %11 = vector.load %source[4] : view<13xf16> -> vector<4xf16>
-  %12 = vector.load %source[0] : view<13xf16> -> vector<4xf16>
-  %14 = vector.load<volatile> %source[0] : view<13xf16> -> vector<4xf16>
-  %15 = vector.load<volatile> %source[4] : view<13xf16> -> vector<4xf16>
-  %16 = vector.load<volatile> %source[8] : view<13xf16> -> vector<4xf16>
-  %17 = view.load<volatile> %source[12] : view<13xf16> -> f16
-  %31 = vector.splat %17 : vector<1xf16>
-  %20 = vector.addf %12, %14 : vector<4xf16>
-  %21 = vector.fptoui %20 : vector<4xf16> to vector<4xi16>
-  %22 = vector.addf %11, %15 : vector<4xf16>
-  %23 = vector.fptoui %22 : vector<4xf16> to vector<4xi16>
-  %24 = vector.addf %10, %16 : vector<4xf16>
+func.def @shared_conversion_tail(%input: view<21xf16>, %output: view<22xi16>) {
+  %source = view.assume.alignment %input {minimum_alignment = 8} : view<21xf16>
+  %8 = vector.load %source[12] : view<21xf16> -> vector<4xf16>
+  %9 = vector.load %source[8] : view<21xf16> -> vector<4xf16>
+  %10 = vector.load %source[4] : view<21xf16> -> vector<4xf16>
+  %11 = vector.load %source[0] : view<21xf16> -> vector<4xf16>
+  %12 = vector.load %source[16] : view<21xf16> -> vector<4xf16>
+  %13 = view.load %source[20] : view<21xf16> -> f16
+  %40 = vector.splat %13 : vector<1xf16>
+  %16 = vector.load<volatile> %source[0] : view<21xf16> -> vector<4xf16>
+  %17 = vector.load<volatile> %source[4] : view<21xf16> -> vector<4xf16>
+  %18 = vector.load<volatile> %source[8] : view<21xf16> -> vector<4xf16>
+  %19 = vector.load<volatile> %source[12] : view<21xf16> -> vector<4xf16>
+  %20 = vector.load<volatile> %source[16] : view<21xf16> -> vector<4xf16>
+  %21 = view.load<volatile> %source[20] : view<21xf16> -> f16
+  %39 = vector.splat %21 : vector<1xf16>
+  %target = view.assume.alignment %output {minimum_alignment = 4} : view<22xi16>
+  %24 = vector.addf %11, %16 : vector<4xf16>
   %25 = vector.fptoui %24 : vector<4xf16> to vector<4xi16>
-  %26 = vector.addf %32, %31 : vector<1xf16>
-  %27 = vector.fptoui %26 : vector<1xf16> to vector<1xi16>
-  vector.store %21, %target[0] : vector<4xi16>, view<14xi16>
-  vector.store %23, %target[4] : vector<4xi16>, view<14xi16>
-  vector.store %25, %target[8] : vector<4xi16>, view<14xi16>
-  %30 = vector.extract %27[0] : vector<1xi16> -> i16
-  view.store %30, %target[12] : i16, view<14xi16>
-  vector.store %21, %target[1] : vector<4xi16>, view<14xi16>
-  vector.store %23, %target[5] : vector<4xi16>, view<14xi16>
-  vector.store %25, %target[9] : vector<4xi16>, view<14xi16>
-  %29 = vector.extract %27[0] : vector<1xi16> -> i16
-  view.store %29, %target[13] : i16, view<14xi16>
+  %26 = vector.addf %10, %17 : vector<4xf16>
+  %27 = vector.fptoui %26 : vector<4xf16> to vector<4xi16>
+  %28 = vector.addf %9, %18 : vector<4xf16>
+  %29 = vector.fptoui %28 : vector<4xf16> to vector<4xi16>
+  %30 = vector.addf %8, %19 : vector<4xf16>
+  %31 = vector.fptoui %30 : vector<4xf16> to vector<4xi16>
+  vector.store %25, %target[0] : vector<4xi16>, view<22xi16>
+  vector.store %27, %target[4] : vector<4xi16>, view<22xi16>
+  vector.store %29, %target[8] : vector<4xi16>, view<22xi16>
+  vector.store %31, %target[12] : vector<4xi16>, view<22xi16>
+  %32 = vector.addf %12, %20 : vector<4xf16>
+  %33 = vector.fptoui %32 : vector<4xf16> to vector<4xi16>
+  %34 = vector.addf %40, %39 : vector<1xf16>
+  %35 = vector.fptoui %34 : vector<1xf16> to vector<1xi16>
+  vector.store %33, %target[16] : vector<4xi16>, view<22xi16>
+  %36 = vector.extract %35[0] : vector<1xi16> -> i16
+  view.store %36, %target[20] : i16, view<22xi16>
+  vector.store %25, %target[1] : vector<4xi16>, view<22xi16>
+  vector.store %27, %target[5] : vector<4xi16>, view<22xi16>
+  vector.store %29, %target[9] : vector<4xi16>, view<22xi16>
+  vector.store %31, %target[13] : vector<4xi16>, view<22xi16>
+  vector.store %33, %target[17] : vector<4xi16>, view<22xi16>
+  %38 = vector.extract %35[0] : vector<1xi16> -> i16
+  view.store %38, %target[21] : i16, view<22xi16>
   func.return
 }
 
@@ -460,20 +473,40 @@ CHECK-COUNT-31: * = vector.fptosi * : vector<4xf16> to vector<4xi16>
 // RUN: with-checks pass target=spirv:vulkan1.3+bda+extended-types target-legalize{mode=eager},canonicalize,dce
 
 // 129 packets exceed the static budgets of both the computation and its
-// consumers. The shared sum must keep its producer in native packets too.
+// consumers. Neither store writes the shared conversion directly.
 // shared_low_bits in the corpus checks the observable order of the writes.
 func.def @shared_register_snapshot(%input: view<513xf16>, %first: view<513xi32>, %second: view<513xi32>) {
   %x = vector.load %input[0] : view<513xf16> -> vector<513xf16>
   %converted = vector.fptosi %x : vector<513xf16> to vector<513xi32>
   %result = vector.addi %converted, %converted : vector<513xi32>
+  %square = vector.muli %converted, %converted : vector<513xi32>
   vector.store %result, %first[0] : vector<513xi32>, view<513xi32>
-  vector.store %result, %second[0] : vector<513xi32>, view<513xi32>
+  vector.store %square, %second[0] : vector<513xi32>, view<513xi32>
   func.return
 }
 
 // ----
 CHECK-COUNT-128: * = vector.fptosi * : vector<4xf16> to vector<4xi32>
 CHECK-COUNT-256: vector.store * : vector<4xi32>, view<513xi32>
+
+// ====
+
+// RUN: with-checks pass target=spirv:vulkan1.3+bda+extended-types target-legalize{mode=eager}
+
+// The input load is the only shared value. Each consumer has a single
+// store, but neither can replay the input after the other has written.
+func.def @shared_conversion_input(%input: view<129xi16>, %first: view<129xf16>, %second: view<129xf16>) {
+  %x = vector.load %input[0] : view<129xi16> -> vector<129xi16>
+  %signed = vector.sitofp %x : vector<129xi16> to vector<129xf16>
+  vector.store %signed, %first[0] : vector<129xf16>, view<129xf16>
+  %unsigned = vector.uitofp %x : vector<129xi16> to vector<129xf16>
+  vector.store %unsigned, %second[0] : vector<129xf16>, view<129xf16>
+  func.return
+}
+
+// ----
+CHECK-COUNT-32: * = vector.sitofp * : vector<4xi16> to vector<4xf16>
+CHECK-COUNT-32: * = vector.uitofp * : vector<4xi16> to vector<4xf16>
 
 // ====
 

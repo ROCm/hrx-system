@@ -156,7 +156,8 @@ static bool loom_vector_packet_store_slices_fit(uint32_t packet_count) {
 
 iree_status_t loom_vector_packet_store_partition_support(
     loom_target_legalization_context_t* context, const loom_op_t* op,
-    uint32_t lane_count, uint32_t packet_count,
+    uint32_t lane_count, uint32_t packet_count, bool shared_snapshot,
+    loom_vector_packet_memory_t* out_memory,
     loom_vector_packet_memory_support_t* out_support) {
   const loom_target_vector_packet_policy_t* policy =
       context->vector_packet_policy;
@@ -168,18 +169,11 @@ iree_status_t loom_vector_packet_store_partition_support(
       footprint.kind != LOOM_VECTOR_MEMORY_FOOTPRINT_DENSE) {
     return iree_ok_status();
   }
-  loom_vector_memory_cache_policy_t cache_policy = {0};
-  if (!loom_vector_memory_cache_policy_from_op(context->module, op,
-                                               &cache_policy)) {
-    return iree_ok_status();
-  }
   uint32_t store_lane_count = 0;
   if (!loom_vector_packet_static_lane_count(footprint.vector_type,
-                                            &store_lane_count)) {
-    return iree_ok_status();
-  }
-  if (!loom_vector_packet_memory_can_build_chunk_origins(&footprint,
-                                                         store_lane_count)) {
+                                            &store_lane_count) ||
+      !loom_vector_packet_memory_select(context->module, op, &footprint,
+                                        store_lane_count, out_memory)) {
     return iree_ok_status();
   }
   bool supported = false;
@@ -197,7 +191,7 @@ iree_status_t loom_vector_packet_store_partition_support(
   const bool shared =
       retain_width && !loom_value_has_single_use(
                           loom_module_value(context->module, footprint.value));
-  if (retain_width && (!tail || shared)) {
+  if (retain_width && (!tail || shared || shared_snapshot)) {
     // Selection proved carriers for every piece. A shared computation must
     // keep one partition across its stores. Each can split its transfers.
     *out_support = LOOM_VECTOR_PACKET_MEMORY_POLICY;

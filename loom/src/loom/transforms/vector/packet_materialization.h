@@ -93,6 +93,12 @@ iree_status_t loom_vector_packet_write(
     loom_memory_access_flags_t flags, loom_value_id_t value,
     loom_location_id_t location);
 
+// Emits a retained group in logical lane order at the selected destination.
+iree_status_t loom_vector_packet_write_group(
+    loom_target_legalization_context_t* context, const loom_op_t* store_op,
+    const loom_vector_packet_memory_t* memory, uint32_t first_lane,
+    const loom_value_id_t* packets, uint32_t packet_count);
+
 iree_status_t loom_vector_packet_staging_load(
     loom_vector_packetization_t* packetization, loom_value_id_t staging_view,
     loom_type_t vector_type, const loom_vector_packet_slice_t* slice,

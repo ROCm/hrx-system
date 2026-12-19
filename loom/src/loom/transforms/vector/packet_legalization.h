@@ -103,9 +103,11 @@ iree_status_t loom_vector_packet_legalize_load(
 
 // Classifies an admitted producer partition including any smaller tail.
 // Shared stores distinguish full native transfers from split transfers.
+// Retains the admitted coordinates and cache hints in |out_memory|.
 iree_status_t loom_vector_packet_store_partition_support(
     loom_target_legalization_context_t* context, const loom_op_t* op,
-    uint32_t lane_count, uint32_t packet_count,
+    uint32_t lane_count, uint32_t packet_count, bool shared_snapshot,
+    loom_vector_packet_memory_t* out_memory,
     loom_vector_packet_memory_support_t* out_support);
 
 // Packetizes a dense vector store into target-admitted native widths. Exact
