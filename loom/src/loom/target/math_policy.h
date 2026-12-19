@@ -503,8 +503,8 @@ enum loom_target_math_scale_product_e {
   LOOM_TARGET_MATH_SCALE_PRODUCT_F32 = 0,
   // AFN multiplication is exact for normal products of narrow factors.
   LOOM_TARGET_MATH_SCALE_PRODUCT_NORMAL_F32 = 1,
-  // Use a grouped dot when both factors are exactly representable in BF16.
-  LOOM_TARGET_MATH_SCALE_PRODUCT_PAIRED_BF16 = 2,
+  // Multiply bounded BF16 factors with a widening product.
+  LOOM_TARGET_MATH_SCALE_PRODUCT_WIDEN_BF16 = 2,
   // Carry signs and specials in integers when float modes are optional.
   LOOM_TARGET_MATH_SCALE_PRODUCT_FIXED_POINT = 3,
 };
