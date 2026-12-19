@@ -840,9 +840,9 @@ low.func.def public retain target<amd.xdna.aie4.array> abi(array_program) abi_la
 
 // ====
 
-// RUN: emit source-low @crossed target=amd.xdna.aie4:3x6 output=low
+// RUN: with-checks emit source-low @crossed target=amd.xdna.aie4:3x6 output=low
 
-// Two workers drain A then B and B then A. Sharing both senders could
+// Two replicas drain A then B and B then A. Sharing both senders could
 // deadlock when both receivers of the second stream exhaust their credits.
 // Share one and keep the other independent. Reusing a tile starts a new
 // group. These workers take one of each input per round, so even opposite
@@ -892,19 +892,24 @@ pipeline.def<kernel> @forward() run(%input: buffer, %a: channel<tile<16xi32>>, %
   }
 }
 
-pipeline.def<kernel> @two_inputs(%row: index) run(%first: channel<tile<16xi32>>, %second: channel<tile<16xi32>>) {
+func.def @drain_records(%first: channel<tile<16xi32>>, %second: channel<tile<16xi32>>) {
   %c0 = index.constant 0 : index
   %unit = index.constant 1 : index
   %limit = index.constant 128 : index
-  pipeline.strand workers([0, %row], [1, 1], [1, 1]) {
-    scf.for %i = [%c0 to %limit step %unit] {
-      %r, %payload = channel.acquire %first : channel<tile<16xi32>> -> (read<tile<16xi32>>, view<16xi32>)
-      channel.release %r : read<tile<16xi32>>
-    }
-    scf.for %j = [%c0 to %limit step %unit] {
-      %s, %other = channel.acquire %second : channel<tile<16xi32>> -> (read<tile<16xi32>>, view<16xi32>)
-      channel.release %s : read<tile<16xi32>>
-    }
+  scf.for %i = [%c0 to %limit step %unit] {
+    %r, %payload = channel.acquire %first : channel<tile<16xi32>> -> (read<tile<16xi32>>, view<16xi32>)
+    channel.release %r : read<tile<16xi32>>
+  }
+  scf.for %j = [%c0 to %limit step %unit] {
+    %s, %other = channel.acquire %second : channel<tile<16xi32>> -> (read<tile<16xi32>>, view<16xi32>)
+    channel.release %s : read<tile<16xi32>>
+  }
+  func.return
+}
+
+pipeline.def<kernel> @two_inputs(%column: index, %row: index) run(%first: channel<tile<16xi32>>, %second: channel<tile<16xi32>>) {
+  pipeline.strand workers([%column, %row], [1, 1], [1, 1]) {
+    func.call @drain_records(%first, %second) : (channel<tile<16xi32>>, channel<tile<16xi32>>)
   }
 }
 
@@ -922,23 +927,6 @@ pipeline.def<kernel> @paired(%column: index) run(%first: channel<tile<16xi32>>, 
   }
 }
 
-func.def @drain_records(%input: channel<tile<16xi32>>) {
-  %c0 = index.constant 0 : index
-  %unit = index.constant 1 : index
-  %limit = index.constant 128 : index
-  scf.for %i = [%c0 to %limit step %unit] {
-    %r, %payload = channel.acquire %input : channel<tile<16xi32>> -> (read<tile<16xi32>>, view<16xi32>)
-    channel.release %r : read<tile<16xi32>>
-  }
-  func.return
-}
-
-pipeline.def<kernel> @one_input(%column: index, %row: index) run(%input: channel<tile<16xi32>>) {
-  pipeline.strand workers([%column, %row], [1, 1], [1, 1]) {
-    func.call @drain_records(%input) : (channel<tile<16xi32>>)
-  }
-}
-
 pipeline.def<kernel> public retain @crossed() run(%x: buffer, %y: buffer, %z: buffer) {
   %src, %other, %last = buffer.assume.noalias %x, %y, %z : buffer, buffer, buffer
   %a, %b, %c = buffer.assume.alignment %src, %other, %last {minimum_alignment = 4} : buffer, buffer, buffer
@@ -950,21 +938,22 @@ pipeline.def<kernel> public retain @crossed() run(%x: buffer, %y: buffer, %z: bu
   %right = pipeline.memory<workgroup>[0, 3] : pool
   %far = pipeline.memory<workgroup>[2, 2] : pool
   %a0 = func.call @single(%left) : (pool) -> (channel<tile<16xi32>>)
+  %b0 = func.call @single(%left) : (pool) -> (channel<tile<16xi32>>)
+  %b1 = func.call @single(%right) : (pool) -> (channel<tile<16xi32>>)
   %a1 = func.call @single(%right) : (pool) -> (channel<tile<16xi32>>)
   %a2 = func.call @single(%left) : (pool) -> (channel<tile<16xi32>>)
   %a3 = func.call @single(%far) : (pool) -> (channel<tile<16xi32>>)
-  %b0 = func.call @single(%left) : (pool) -> (channel<tile<16xi32>>)
-  %b1 = func.call @single(%right) : (pool) -> (channel<tile<16xi32>>)
   %b2 = func.call @single(%left) : (pool) -> (channel<tile<16xi32>>)
   %b3 = func.call @single(%far) : (pool) -> (channel<tile<16xi32>>)
   pipeline.compose @forward(%a, %a0, %a1, %a2, %a3) : (buffer, channel<tile<16xi32>>, channel<tile<16xi32>>, channel<tile<16xi32>>, channel<tile<16xi32>>)
   pipeline.compose @forward(%b, %b0, %b1, %b2, %b3) : (buffer, channel<tile<16xi32>>, channel<tile<16xi32>>, channel<tile<16xi32>>, channel<tile<16xi32>>)
-  pipeline.compose @two_inputs[%top_row](%a0, %b0) : [index](channel<tile<16xi32>>, channel<tile<16xi32>>)
-  pipeline.compose @two_inputs[%next_row](%b1, %a1) : [index](channel<tile<16xi32>>, channel<tile<16xi32>>)
+  pipeline.compose @two_inputs[%first_column, %top_row](%a0, %b0) : [index, index](channel<tile<16xi32>>, channel<tile<16xi32>>)
+  pipeline.compose @two_inputs[%first_column, %next_row](%b1, %a1) : [index, index](channel<tile<16xi32>>, channel<tile<16xi32>>)
   pipeline.compose @paired[%first_column](%a2, %b2) : [index](channel<tile<16xi32>>, channel<tile<16xi32>>)
   pipeline.compose @paired[%last_column](%b3, %a3) : [index](channel<tile<16xi32>>, channel<tile<16xi32>>)
-  // Both eastbound lanes on row 2 carry the pair. Column 1 must read C
-  // independently there. The other two branches share a prefix on row 4.
+  // Now all replicas drain C then B. Each sender uses one eastbound
+  // lane along row 4 to reach both receivers. The paired workers already
+  // occupy both lanes on row 2, so that core needs independent reads.
   %middle = index.constant 1 : index
   %lower = index.constant 4 : index
   %origin = pipeline.memory<workgroup>[0, 4] : pool
@@ -976,154 +965,25 @@ pipeline.def<kernel> public retain @crossed() run(%x: buffer, %y: buffer, %z: bu
   %c2 = func.call @single(%near) : (pool) -> (channel<tile<16xi32>>)
   %c3 = func.call @single(%end) : (pool) -> (channel<tile<16xi32>>)
   pipeline.compose @forward(%c, %c0, %c1, %c2, %c3) : (buffer, channel<tile<16xi32>>, channel<tile<16xi32>>, channel<tile<16xi32>>, channel<tile<16xi32>>)
-  pipeline.compose @one_input[%first_column, %lower](%c0) : [index, index](channel<tile<16xi32>>)
-  pipeline.compose @one_input[%middle, %top_row](%c1) : [index, index](channel<tile<16xi32>>)
-  pipeline.compose @one_input[%middle, %lower](%c2) : [index, index](channel<tile<16xi32>>)
-  pipeline.compose @one_input[%last_column, %lower](%c3) : [index, index](channel<tile<16xi32>>)
+  %d0 = func.call @single(%origin) : (pool) -> (channel<tile<16xi32>>)
+  %d1 = func.call @single(%busy) : (pool) -> (channel<tile<16xi32>>)
+  %d2 = func.call @single(%near) : (pool) -> (channel<tile<16xi32>>)
+  %d3 = func.call @single(%end) : (pool) -> (channel<tile<16xi32>>)
+  pipeline.compose @forward(%b, %d0, %d1, %d2, %d3) : (buffer, channel<tile<16xi32>>, channel<tile<16xi32>>, channel<tile<16xi32>>, channel<tile<16xi32>>)
+  pipeline.compose @two_inputs[%first_column, %lower](%c0, %d0) : [index, index](channel<tile<16xi32>>, channel<tile<16xi32>>)
+  pipeline.compose @two_inputs[%middle, %top_row](%c1, %d1) : [index, index](channel<tile<16xi32>>, channel<tile<16xi32>>)
+  pipeline.compose @two_inputs[%middle, %lower](%c2, %d2) : [index, index](channel<tile<16xi32>>, channel<tile<16xi32>>)
+  pipeline.compose @two_inputs[%last_column, %lower](%c3, %d3) : [index, index](channel<tile<16xi32>>, channel<tile<16xi32>>)
 }
 
 // ----
-low.func.def inline target<amd.xdna.aie4.core> @__pipeline_worker_4() asm {
-  %771 = mov.r 1
-  %772 = mov.r 0
-  %773 = mov.r 128
-  low.br ^_bb1(%772: reg<aie4.r>)
-^_bb1(%i: reg<aie4.r>):
-  %774 = cmp.slt %i, %773
-  low.cond_br %774, ^_bb2, ^_bb3 : reg<aie4.r>
-^_bb2:
-  %775 = mov.r -1
-  acq %775, 49
-  rel %771, 48
-  %777 = add.r %i, %771
-  low.br ^_bb1(%777: reg<aie4.r>)
-^_bb3:
-  low.br ^_bb4(%772: reg<aie4.r>)
-^_bb4(%j: reg<aie4.r>):
-  %778 = cmp.slt %j, %773
-  low.cond_br %778, ^_bb5, ^_bb6 : reg<aie4.r>
-^_bb5:
-  %779 = mov.r -1
-  acq %779, 51
-  rel %771, 50
-  %781 = add.r %j, %771
-  low.br ^_bb4(%781: reg<aie4.r>)
-^_bb6:
-  return
-}
-
-low.func.def inline target<amd.xdna.aie4.core> @__pipeline_worker_5() asm {
-  %784 = mov.r 1
-  %785 = mov.r 0
-  %786 = mov.r 128
-  low.br ^_bb1(%785: reg<aie4.r>)
-^_bb1(%i: reg<aie4.r>):
-  %787 = cmp.slt %i, %786
-  low.cond_br %787, ^_bb2, ^_bb3 : reg<aie4.r>
-^_bb2:
-  %788 = mov.r -1
-  acq %788, 49
-  rel %784, 48
-  %790 = add.r %i, %784
-  low.br ^_bb1(%790: reg<aie4.r>)
-^_bb3:
-  low.br ^_bb4(%785: reg<aie4.r>)
-^_bb4(%j: reg<aie4.r>):
-  %791 = cmp.slt %j, %786
-  low.cond_br %791, ^_bb5, ^_bb6 : reg<aie4.r>
-^_bb5:
-  %792 = mov.r -1
-  acq %792, 51
-  rel %784, 50
-  %794 = add.r %j, %784
-  low.br ^_bb4(%794: reg<aie4.r>)
-^_bb6:
-  return
-}
-
-low.func.def inline target<amd.xdna.aie4.core> @__pipeline_worker_6() asm {
-  %796 = mov.r 0
-  %797 = mov.r 1
-  %798 = mov.r 128
-  low.br ^_bb1(%796: reg<aie4.r>)
-^_bb1(%i: reg<aie4.r>):
-  %799 = cmp.slt %i, %798
-  low.cond_br %799, ^_bb2, ^_bb3 : reg<aie4.r>
-^_bb2:
-  %800 = mov.r -1
-  acq %800, 49
-  acq %800, 51
-  rel %797, 50
-  rel %797, 48
-  %802 = add.r %i, %797
-  low.br ^_bb1(%802: reg<aie4.r>)
-^_bb3:
-  return
-}
-
-low.func.def inline target<amd.xdna.aie4.core> @__pipeline_worker_7() asm {
-  %804 = mov.r 0
-  %805 = mov.r 1
-  %806 = mov.r 128
-  low.br ^_bb1(%804: reg<aie4.r>)
-^_bb1(%i: reg<aie4.r>):
-  %807 = cmp.slt %i, %806
-  low.cond_br %807, ^_bb2, ^_bb3 : reg<aie4.r>
-^_bb2:
-  %808 = mov.r -1
-  acq %808, 49
-  acq %808, 51
-  rel %805, 50
-  rel %805, 48
-  %810 = add.r %i, %805
-  low.br ^_bb1(%810: reg<aie4.r>)
-^_bb3:
-  return
-}
-
-low.func.def target<amd.xdna.aie4.core> @__pipeline_worker_10() asm {
-  %c0 = mov.r 0
-  %unit = mov.r 1
-  %limit = mov.r 128
-  low.br ^_bb1(%c0: reg<aie4.r>)
-^_bb1(%i: reg<aie4.r>):
-  %815 = cmp.slt %i, %limit
-  low.cond_br %815, ^_bb2, ^_bb3 : reg<aie4.r>
-^_bb2:
-  %816 = mov.r -1
-  acq %816, 49
-  rel %unit, 48
-  %818 = add.r %i, %unit
-  low.br ^_bb1(%818: reg<aie4.r>)
-^_bb3:
-  return
-}
-
-low.func.def public retain target<amd.xdna.aie4.array> abi(array_program) abi_layout({binding_count = 3}) @crossed() asm {
-  program.group 2
-  program.run @__pipeline_worker_4, 0, 2 {storage_bytes = 256}
-  fifo.load 1, 0, 128, 64 {records = 128, period = 128, binding_stride = 64, capacity = 1, tile_stride = 64, free_lock = 2}
-  fifo.load 0, 0, 0, 64 {records = 128, period = 128, binding_stride = 64, capacity = 1, tile_stride = 64, free_lock = 0}
-  program.run @__pipeline_worker_5, 0, 3 {storage_bytes = 128}
-  fifo.load 0, 0, 0, 64 {records = 128, period = 128, binding_stride = 64, capacity = 1, tile_stride = 64, free_lock = 2}
-  fifo.receive 0, 64 {capacity = 1, tile_stride = 64, free_lock = 0}
-  program.group 6
-  program.run @__pipeline_worker_6, 0, 2 {storage_bytes = 256}
-  fifo.load 1, 0, 192, 64 {records = 128, period = 128, binding_stride = 64, capacity = 1, tile_stride = 64, free_lock = 2}
-  fifo.load 0, 0, 64, 64 {records = 128, period = 128, binding_stride = 64, capacity = 1, tile_stride = 64, free_lock = 0}
-  program.run @__pipeline_worker_7, 2, 2 {storage_bytes = 128}
-  fifo.receive 1, 0 {capacity = 1, tile_stride = 64, free_lock = 2}
-  fifo.receive 0, 64 {capacity = 1, tile_stride = 64, free_lock = 0}
-  program.run @__pipeline_worker_10, 0, 4 {storage_bytes = 64}
-  fifo.load 2, 0, 0, 64 {records = 128, period = 128, binding_stride = 64, capacity = 1, tile_stride = 64, free_lock = 0}
-  program.run @__pipeline_worker_10, 1, 2 {storage_bytes = 64}
-  fifo.load 2, 0, 0, 64 {records = 128, period = 128, binding_stride = 64, capacity = 1, tile_stride = 64, free_lock = 0}
-  program.run @__pipeline_worker_10, 1, 4 {storage_bytes = 64}
-  fifo.receive 4, 0 {capacity = 1, tile_stride = 64, free_lock = 0}
-  program.run @__pipeline_worker_10, 2, 4 {storage_bytes = 64}
-  fifo.receive 4, 0 {capacity = 1, tile_stride = 64, free_lock = 0}
-  return
-}
+// Opposite drains share B but still load A. The paired receivers share both.
+CHECK: fifo.load 0, 0, 64, 64 {*free_lock = 2}
+CHECK-COUNT-2: fifo.receive 0, *
+CHECK: fifo.receive 1, 0 {capacity = 1, tile_stride = 64, free_lock = 2}
+// Exactly the two neighbors on row 4 can join both unpaired senders.
+CHECK-COUNT-2: fifo.receive 4, 64 {capacity = 1, tile_stride = 64, free_lock = 2}
+CHECK-COUNT-2: fifo.receive 5, 0 {capacity = 1, tile_stride = 64, free_lock = 0}
 
 // ====
 

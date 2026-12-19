@@ -122,6 +122,22 @@ typedef struct loom_aie4_stream_t {
   uint8_t peer;
 } loom_aie4_stream_t;
 
+// Input progress established while binding the core's channel actions.
+enum {
+  LOOM_AIE4_INPUT_ORDER_UNPROVEN,
+  // Both inputs advance one record and return both credits in each round.
+  LOOM_AIE4_INPUT_ORDER_PAIRED,
+  // Two external inputs, fixed control flow and no links to other cores.
+  LOOM_AIE4_INPUT_ORDER_FIXED,
+};
+
+// An unpaired receiver can bind to one FIFO ordinal or share several
+// senders exclusively with replicas of its own fixed program.
+enum {
+  LOOM_AIE4_MULTICAST_REPLICAS = LOOM_AIE4_FIFO_LIMIT,
+  LOOM_AIE4_MULTICAST_ANY,
+};
+
 typedef struct loom_aie4_progress_t {
   // Next transport step or structural core block.
   iree_host_size_t next;
@@ -141,9 +157,9 @@ typedef struct loom_aie4_progress_t {
   bool reborrows;
   // A core group starts and joins all transfers of this controller strand.
   bool streamed;
-  // Both inputs advance one record and return both credits in each round.
-  bool paired_inputs;
-  // Sole shared sender of an unpaired core, or UINT8_MAX if unconstrained.
+  // Progress proof for the core's inputs, from LOOM_AIE4_INPUT_ORDER_*.
+  uint8_t input_order;
+  // Shared sender ordinal or LOOM_AIE4_MULTICAST_* within the current group.
   uint8_t multicast_source;
   // Number of this core's streams still waiting for an address record.
   uint8_t pending_indices;

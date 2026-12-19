@@ -211,6 +211,44 @@ static bool loom_aie4_extend_multicast(const loom_xdna_array_family_t* family,
   return true;
 }
 
+// A full receiver stalls its entire multicast. Paired workers return both
+// credits each round. Replicas of a fixed program can instead consume inputs
+// at different rates: every replica has returned the credits preceding the
+// least advanced core's next acquire. This requires corresponding inputs
+// (the same local lock) across every shared edge. Binding both endpoints
+// keeps a different program or a swapped input out of the connected group.
+static void loom_aie4_share_input(const loom_xdna_array_family_t* family,
+                                  loom_aie4_multicast_row_t* row,
+                                  loom_aie4_progress_t* leader,
+                                  const loom_aie4_stream_t* source,
+                                  uint8_t ordinal, loom_aie4_progress_t* worker,
+                                  loom_aie4_stream_t* input) {
+  uint8_t sharing = ordinal;
+  if (leader->input_order == LOOM_AIE4_INPUT_ORDER_FIXED &&
+      worker->input_order == LOOM_AIE4_INPUT_ORDER_FIXED &&
+      leader->program == worker->program &&
+      source->free_lock == input->free_lock &&
+      leader->multicast_source >= LOOM_AIE4_FIFO_LIMIT &&
+      worker->multicast_source >= LOOM_AIE4_FIFO_LIMIT) {
+    sharing = LOOM_AIE4_MULTICAST_REPLICAS;
+  } else if (worker->multicast_source != LOOM_AIE4_MULTICAST_ANY ||
+             (leader->multicast_source != LOOM_AIE4_MULTICAST_ANY &&
+              leader->multicast_source != ordinal)) {
+    return;
+  }
+  if (!loom_aie4_extend_multicast(family, row, source->transfer.tile.column,
+                                  input->transfer.tile.column, ordinal)) {
+    return;
+  }
+  input->peer = ordinal;
+  if (leader->input_order != LOOM_AIE4_INPUT_ORDER_PAIRED) {
+    leader->multicast_source = sharing;
+  }
+  if (worker->input_order != LOOM_AIE4_INPUT_ORDER_PAIRED) {
+    worker->multicast_source = sharing;
+  }
+}
+
 // Two independent writers can extend the same word walk, in either order,
 // without adding a dimension for the producer. The next record still has
 // to fit the shim after doubling the outer extent.
@@ -433,7 +471,8 @@ static bool loom_aie4_join_stream_group(
           // The same closed program publishes after the same input rounds.
           // With one input or paired inputs, a faster producer can only
           // wait for a round whose input credits it has already returned.
-          if (worker->paired_inputs || stream->owner->binding_count <= 2) {
+          if (worker->input_order == LOOM_AIE4_INPUT_ORDER_PAIRED ||
+              stream->owner->binding_count <= 2) {
             candidates[candidate_count++] =
                 (loom_aie4_output_t){.stream = stream,
                                      .program = worker->program,
@@ -461,23 +500,11 @@ static bool loom_aie4_join_stream_group(
         if (!loom_aie4_streams_independent(stream, other)) {
           return false;
         }
-        // Only explicit fanout shares a phase. A full ring can stall all
-        // siblings. A worker that can run ahead on one input may share only
-        // one sender. Paired workers cannot form a cycle: all have returned
-        // the credits preceding the least advanced worker's next pair.
+        // Only explicit input fanout shares a phase.
         if (leader && stream->phase == other->phase &&
-            other->peer == UINT8_MAX && added->multicast_source == UINT8_MAX &&
-            (worker->multicast_source == UINT8_MAX ||
-             worker->multicast_source == ordinal) &&
-            loom_aie4_extend_multicast(family, row, run->tile.column, column,
-                                       ordinal)) {
-          other->peer = ordinal;
-          if (!worker->paired_inputs) {
-            worker->multicast_source = ordinal;
-          }
-          if (!added->paired_inputs) {
-            added->multicast_source = ordinal;
-          }
+            other->peer == UINT8_MAX) {
+          loom_aie4_share_input(family, row, worker, stream, ordinal, added,
+                                other);
         }
       }
     }
@@ -562,7 +589,7 @@ void loom_aie4_stream_group_append(loom_aie4_stream_group_t* group,
       group->scratch[i].count = 0;
     }
     memset(group->rows, 0, sizeof(group->rows));
-    worker->multicast_source = UINT8_MAX;
+    worker->multicast_source = LOOM_AIE4_MULTICAST_ANY;
     loom_aie4_place_inputs(worker->streams, true, column_capacity, column);
   }
   group->occupied |= bit;

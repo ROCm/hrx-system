@@ -486,7 +486,7 @@ static iree_status_t loom_aie4_select_distributors(
     const loom_pipeline_worker_t* worker = &source->workers[i];
     const loom_pipeline_transport_t* transport = &worker->transport;
     pipeline->workers[i] =
-        (loom_aie4_progress_t){.multicast_source = UINT8_MAX};
+        (loom_aie4_progress_t){.multicast_source = LOOM_AIE4_MULTICAST_ANY};
     const loom_pipeline_indexed_transport_t* indexed = transport->indexed;
     if (!transport->cohort_count && !(indexed && indexed->destination_count)) {
       continue;
@@ -818,6 +818,8 @@ static iree_status_t loom_aie4_select_strand(
   }
   bool needs_slots = false;
   bool static_actions = false;
+  bool core_links = false;
+  uint32_t input_count = 0;
   bool paired_inputs = true;
   uint16_t pair_block = 0;
   uint32_t acquired = 0;
@@ -876,6 +878,8 @@ static iree_status_t loom_aie4_select_strand(
                         "a core and its DMA stream in the same ordered child"));
               }
               --pipeline->unmatched_streams;
+              core_links |= loom_aie4_core_link(stream);
+              input_count += loom_aie4_ingress(stream);
             }
             const iree_string_view_t requirement =
                 loom_aie4_attach_stream(cursor, worker, tile, stream, j);
@@ -918,7 +922,12 @@ static iree_status_t loom_aie4_select_strand(
       }
     }
   }
-  cursor->paired_inputs = paired_inputs && !acquired;
+  if (paired_inputs && !acquired) {
+    cursor->input_order = LOOM_AIE4_INPUT_ORDER_PAIRED;
+  } else if (!core_links && input_count == LOOM_AIE4_CORE_RECEIVERS &&
+             worker->execution_counts.path == LOOM_CFG_EXECUTION_PATH_FIXED) {
+    cursor->input_order = LOOM_AIE4_INPUT_ORDER_FIXED;
+  }
   iree_host_size_t steps = worker->transport.count;
   if (core) {
     // Only statically admitted FIFOs need a controller-side block visit.
