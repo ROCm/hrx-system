@@ -14,6 +14,7 @@
 #define IREE_BASE_INTERNAL_UNICODE_H_
 
 #include "iree/base/api.h"
+#include "iree/base/internal/math.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -205,6 +206,31 @@ static inline iree_host_size_t iree_unicode_ascii_prefix_length(
     const char* data, iree_host_size_t size) {
   iree_host_size_t position = iree_unicode_ascii_word_prefix_length(data, size);
   while (position < size && (uint8_t)data[position] < 0x80) {
+    ++position;
+  }
+  return position;
+}
+
+// Counts leading bytes in the inclusive range [first, last] within ASCII.
+static inline iree_host_size_t iree_unicode_ascii_range_prefix_length(
+    const char* data, iree_host_size_t size, uint8_t first, uint8_t last) {
+  const uint64_t lanes = UINT64_C(0x0101010101010101);
+  iree_host_size_t position = 0;
+  while (size - position >= sizeof(uint64_t)) {
+    uint64_t word = iree_unaligned_load_le_u64(data + position);
+    // In-range bytes neither borrow nor carry into the next lane. The
+    // first high bit marks a non-ASCII byte, underflow below first, or
+    // overflow past last. Only that first lane is reliable.
+    uint64_t outside =
+        (word | (word - lanes * first) | (word + lanes * (0x7F - last))) &
+        (lanes * 0x80);
+    if (outside) {
+      return position + iree_math_count_trailing_zeros_u64(outside) / 8;
+    }
+    position += sizeof(uint64_t);
+  }
+  while (position < size && (uint8_t)data[position] >= first &&
+         (uint8_t)data[position] <= last) {
     ++position;
   }
   return position;

@@ -76,8 +76,8 @@ iree_host_size_t iree_tokenizer_piece_state_process(
       }
     }
 
-    // Copy an ordinary run at once for the ASCII space policy. No character
-    // beyond the first can affect the prefix decision.
+    // Only the first scalar can trigger a prefix. Extend the copy up to
+    // the next possible separator without crossing the output limit.
     if (!unicode) {
       iree_host_size_t count =
           iree_min(input.size - read, output.size - written);
@@ -88,6 +88,14 @@ iree_host_size_t iree_tokenizer_piece_state_process(
       if (next < input.size && ((uint8_t)input.data[next] & 0xC0) == 0x80) {
         next -= iree_unicode_utf8_incomplete_tail_length(input.data + read,
                                                          next - read);
+      }
+    } else if (scalar < 0x80) {
+      // ASCII above space contains no Unicode whitespace.
+      iree_host_size_t limit =
+          read + iree_min(input.size - read, output.size - written);
+      if (next < limit) {
+        next += iree_unicode_ascii_range_prefix_length(
+            input.data + next, limit - next, 0x21, 0x7F);
       }
     }
     if (next == read || next - read > output.size - written) {

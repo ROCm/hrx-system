@@ -50,6 +50,18 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
     ++ascii_size;
   }
   FUZZ_ASSERT(iree_unicode_ascii_prefix_length(input.data, size) == ascii_size);
+  if (size >= 2) {
+    uint8_t a = data[size - 2] & 0x7F;
+    uint8_t b = data[size - 1] & 0x7F;
+    uint8_t first = iree_min(a, b);
+    uint8_t last = iree_max(a, b);
+    size_t end = 0;
+    while (end < size && data[end] >= first && data[end] <= last) {
+      ++end;
+    }
+    FUZZ_ASSERT(iree_unicode_ascii_range_prefix_length(input.data, size, first,
+                                                       last) == end);
+  }
 
   // Test UTF-8 validation and counting.
   const bool valid_utf8 = iree_unicode_utf8_validate(input);

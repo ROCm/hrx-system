@@ -154,14 +154,15 @@ TEST(TokenizerAddedTokensTest, FirstPieceAndUnicodeWhitespaceInSchema2) {
     "pre_tokenizer":{"type":"Split","pattern":{"String":"_"},
                      "behavior":"MergedWithNext"},
     "model":{"type":"WordLevel","unk_token":"?",
-             "vocab":{"?":0,"_a":1,"_b":2,"b":3}},
+             "vocab":{"?":0,"_parameter":1,"_b":2,"b":3}},
     "added_tokens":[{"id":4,"content":"#","special":true,"control":false,
                      "single_word":false,"normalized":false,"lstrip":false,"rstrip":false}]
   })");
   iree_tokenizer_t* tokenizer = nullptr;
   IREE_ASSERT_OK(iree_tokenizer_from_huggingface_json(
       json, iree_allocator_system(), &tokenizer));
-  ExpectStreamingEncoding(tokenizer, "a\u3000b#b", {1, 2, 4, 3});
+  ExpectStreamingEncoding(tokenizer, "parameter\u3000b#b", {1, 2, 4, 3});
+  ExpectStreamingEncoding(tokenizer, "parameter\t b#b", {1, 2, 4, 3}, 8);
   ExpectStreamingEncoding(tokenizer, "#b", {4, 3});
   iree_tokenizer_free(tokenizer);
 }
