@@ -1982,12 +1982,23 @@ static iree_status_t loom_view_region_table_analyze_op_tree(
   if (phase == LOOM_VIEW_REGION_ANALYZE_MEMORY) {
     loom_view_region_classify_entry_read(table, op, vtable, prior_writes);
   }
+  if (op->region_count == 0) {
+    return iree_ok_status();
+  }
+  // At the outermost repetition, a write in any region can precede a read
+  // in any other (e.g. a while body before the next condition). The retained
+  // transitive summaries include fences and unknown effects. Without those
+  // writes, every iteration inherits the same prior writes as the first.
+  const bool regions_repeat = repeated || !vtable || !vtable->region_branch;
+  if (regions_repeat && !repeated && phase == LOOM_VIEW_REGION_ANALYZE_MEMORY &&
+      loom_op_regions_have_write_effects(op)) {
+    loom_view_prior_write_state_make_unknown(prior_writes);
+  }
   loom_region_t* const* regions = loom_op_regions(op);
   for (uint8_t i = 0; i < op->region_count; ++i) {
     if (regions[i]) {
       IREE_RETURN_IF_ERROR(loom_view_region_table_analyze_region(
-          table, regions[i], phase,
-          repeated || !vtable || !vtable->region_branch, prior_writes));
+          table, regions[i], phase, regions_repeat, prior_writes));
     }
   }
   return iree_ok_status();
@@ -2004,10 +2015,8 @@ static iree_status_t loom_view_region_table_analyze_region(
       loom_value_fact_table_lookup_cfg_region(
           table->expression_context->fact_table, region);
   const loom_cfg_graph_t* graph = structure ? &structure->graph : NULL;
-  if (repeated || (!graph && region->block_count > 1)) {
-    // The forward prefix cannot prove what a previous iteration wrote. End
-    // this proof before entering repeated execution, including for subsequent
-    // blocks. Whole-root stability remains available independently.
+  if (!graph && region->block_count > 1) {
+    // Physical block order alone cannot establish the forward prefix.
     loom_view_prior_write_state_make_unknown(prior_writes);
   }
   uint16_t unreachable_index = 0;
@@ -2025,7 +2034,7 @@ static iree_status_t loom_view_region_table_analyze_region(
     const bool block_repeated =
         repeated || (graph && (!graph->blocks[block_index].reachable ||
                                graph->blocks[block_index].component_is_cyclic));
-    if (block_repeated) {
+    if (block_repeated && !repeated) {
       loom_view_prior_write_state_make_unknown(prior_writes);
     }
     const bool join_analyzed =

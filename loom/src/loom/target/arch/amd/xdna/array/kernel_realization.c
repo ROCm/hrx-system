@@ -352,12 +352,20 @@ static bool loom_xdna_kernel_needs_access_order(
 
 // A read through one alias must observe earlier writes through another.
 static bool loom_xdna_kernel_needs_refresh(
-    loom_xdna_kernel_realization_plan_t* plan) {
+    loom_xdna_kernel_realization_plan_t* plan,
+    const loom_view_region_table_t* regions) {
   const loom_block_t* entry =
       loom_region_entry_block(loom_func_like_body(plan->function));
   for (iree_host_size_t i = 0; i < plan->access_count; ++i) {
     const loom_xdna_kernel_access_plan_t* access = &plan->accesses[i];
-    if (access->operation->parent_block != entry) {
+    // This load sees the snapshot on every execution, even when nested.
+    if (loom_view_region_table_reads_entry_contents(regions,
+                                                    access->operation)) {
+      continue;
+    }
+    const bool nested = access->operation->parent_block != entry;
+    if (nested &&
+        loom_traits_have_observable_effects(access->operation->traits)) {
       return true;
     }
     for (uint16_t j = 0; j < access->binding_count; ++j) {
@@ -365,6 +373,11 @@ static bool loom_xdna_kernel_needs_refresh(
           &plan->access_bindings[access->binding_start + j];
       if (!iree_any_bit_set(binding->access, LOOM_VIEW_ACCESS_READ)) {
         continue;
+      }
+      // Walk order suffices in the single entry block. A nested read with
+      // no entry proof could follow a later store on the next iteration.
+      if (nested) {
+        return true;
       }
       for (uint16_t k = 0; k < plan->binding_count; ++k) {
         if (k != binding->binding_index && plan->bindings[k].written &&
@@ -374,6 +387,7 @@ static bool loom_xdna_kernel_needs_refresh(
         }
       }
     }
+    // Count nested stores as possible writes even on conditional paths.
     for (uint16_t j = 0; j < access->binding_count; ++j) {
       const loom_xdna_kernel_access_binding_t* binding =
           &plan->access_bindings[access->binding_start + j];
@@ -969,7 +983,7 @@ static iree_status_t loom_xdna_kernel_plan_bindings(
   if (iree_status_is_ok(status) && !plan->rejected) {
     if (needs_access_order &&
         plan->mode == LOOM_XDNA_KERNEL_REALIZATION_SNAPSHOT &&
-        loom_xdna_kernel_needs_refresh(plan)) {
+        loom_xdna_kernel_needs_refresh(plan, &regions)) {
       plan->mode = LOOM_XDNA_KERNEL_REALIZATION_COHERENT;
     }
     for (uint16_t i = 0; i < plan->binding_count; ++i) {

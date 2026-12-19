@@ -503,6 +503,19 @@ check.scenario @bitmask_walk_values {
       check.expect.bitwise actual(%output) expected(%output) : tensor<4xi32>
     }
   }
+  // Each store replaces the next mask. Starting at -1, the sums of set
+  // bit positions must cascade through 496, 30, 10, and 4.
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %storage = check.generate.iota offset(-3) step(2) : tensor<7xi32>
+    %input = check.tensor.view %storage offset(4) : tensor<7xi32> -> tensor<4xi32>
+    %output = check.tensor.view %storage offset(8) : tensor<7xi32> -> tensor<4xi32>
+    %last_sum = check.tensor.view %storage offset(20) : tensor<7xi32> -> tensor<1xi32>
+    %expected_last = check.generate.fill value(4) : tensor<1xi32>
+    check.compare<@bitmask_walk, @bitmask_walk_oracle>(%input, %output) : (tensor<4xi32>, tensor<4xi32>) -> () {
+      check.expect.bitwise actual(%storage) expected(%storage) : tensor<7xi32>
+      check.expect.bitwise actual(%last_sum) expected(%expected_last) : tensor<1xi32>
+    }
+  }
   check.trial[8](%trial: index, %entropy: check.entropy) {
     %seed = check.entropy.read %entropy[%trial] : check.entropy -> i64
     %input = check.generate.random.uniform seed(%seed) range(-2147483648 to 2147483647) : tensor<4xi32>

@@ -699,6 +699,82 @@ INSTANTIATE_TEST_SUITE_P(
                       LOOM_VALUE_FACT_MEMORY_SPACE_PRIVATE,
                       LOOM_VALUE_FACT_MEMORY_SPACE_WORKGROUP));
 
+enum class WhileEffect {
+  kReadOnly,
+  kPriorStore,
+  kBodyStore,
+  kBodyAcquire,
+  kBodyUnknown,
+};
+
+class WhileEntryReadTest : public ViewRegionsTest,
+                           public ::testing::WithParamInterface<WhileEffect> {};
+
+TEST_P(WhileEntryReadTest, ConditionObservesEffectsFromPreviousIterations) {
+  const WhileEffect effect = GetParam();
+  const loom_value_id_t source = DefineBufferArg();
+  const loom_value_id_t input = BuildView(source);
+  const loom_value_id_t output = BuildView(DefineBufferArg());
+  const loom_value_id_t enter = DefineScalarArg(LOOM_SCALAR_TYPE_I1);
+  const loom_value_id_t repeat = DefineScalarArg(LOOM_SCALAR_TYPE_I1);
+  loom_op_t* initial = BuildVectorLoad(input);
+  if (effect == WhileEffect::kPriorStore) {
+    BuildVectorStore(loom_vector_load_result(initial), output);
+  }
+
+  const loom_type_t payload_type = VectorType1D(4);
+  loom_op_t* loop = nullptr;
+  IREE_ASSERT_OK(loom_scf_while_build(&builder_, &enter, 1, nullptr,
+                                      &payload_type, 1, nullptr, 0,
+                                      LOOM_LOCATION_UNKNOWN, &loop));
+  loom_builder_ip_t saved =
+      loom_builder_enter_region(&builder_, loop, loom_scf_while_before(loop));
+  loom_op_t* read = BuildVectorLoad(input);
+  const loom_value_id_t condition =
+      loom_region_entry_arg_id(loom_scf_while_before(loop), 0);
+  const loom_value_id_t value = loom_vector_load_result(read);
+  loom_op_t* op = nullptr;
+  IREE_ASSERT_OK(loom_scf_condition_build(&builder_, condition, &value, 1,
+                                          LOOM_LOCATION_UNKNOWN, &op));
+  loom_builder_restore(&builder_, saved);
+  saved =
+      loom_builder_enter_region(&builder_, loop, loom_scf_while_after(loop));
+  if (effect == WhileEffect::kBodyStore) {
+    BuildVectorStore(loom_region_entry_arg_id(loom_scf_while_after(loop), 0),
+                     output);
+  } else if (effect == WhileEffect::kBodyAcquire) {
+    IREE_ASSERT_OK(loom_buffer_fence_build(&builder_, LOOM_ATOMIC_SCOPE_SYSTEM,
+                                           LOOM_ATOMIC_ORDERING_ACQUIRE,
+                                           LOOM_LOCATION_UNKNOWN, &op));
+  } else if (effect == WhileEffect::kBodyUnknown) {
+    IREE_ASSERT_OK(loom_test_clause_copy_build(&builder_, source, source,
+                                               LOOM_LOCATION_UNKNOWN, &op));
+  }
+  IREE_ASSERT_OK(
+      loom_scf_yield_build(&builder_, &repeat, 1, LOOM_LOCATION_UNKNOWN, &op));
+  loom_builder_restore(&builder_, saved);
+  loom_op_t* final = BuildVectorLoad(input);
+  BuildVectorStore(loom_scf_while_results(loop).values[0], output);
+
+  loom_value_fact_table_t facts = {};
+  ComputeFacts(&facts);
+  loom_view_region_table_t table = {};
+  Analyze(&facts, &table);
+  EXPECT_FALSE(AccessIsStable(&table, input));
+  EXPECT_TRUE(loom_view_region_table_reads_entry_contents(&table, initial));
+  EXPECT_EQ(loom_view_region_table_reads_entry_contents(&table, read),
+            effect == WhileEffect::kReadOnly);
+  EXPECT_EQ(loom_view_region_table_reads_entry_contents(&table, final),
+            effect == WhileEffect::kReadOnly);
+}
+
+INSTANTIATE_TEST_SUITE_P(ViewRegions, WhileEntryReadTest,
+                         ::testing::Values(WhileEffect::kReadOnly,
+                                           WhileEffect::kPriorStore,
+                                           WhileEffect::kBodyStore,
+                                           WhileEffect::kBodyAcquire,
+                                           WhileEffect::kBodyUnknown));
+
 TEST_F(ViewRegionsTest, RawByteLoadsRetainEntryContents) {
   const loom_value_id_t buffer = DefineBufferArg();
   const loom_value_id_t offset =

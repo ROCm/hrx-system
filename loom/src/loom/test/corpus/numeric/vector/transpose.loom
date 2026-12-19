@@ -629,3 +629,68 @@ check.scenario @transpose_narrowed_row_snapshot {
   }
   check.return
 }
+
+// Transpose a 2 x 2 table of independent row vectors, replacing one
+// row after the transpose. Flattening preserves the last write to each slot.
+func.def @transpose_rows(%input: buffer, %output: buffer) {
+  %origin = index.constant 0 : offset
+  %begin = index.constant 0 : index
+  %unit = index.constant 1 : index
+  %side = index.constant 2 : index
+  %count = index.constant 4 : index
+  %source = buffer.view %input[%origin] : buffer -> view<5x4xi32>
+  %target = buffer.view %output[%origin] : buffer -> view<16xi32>
+  %initial = vector.splati 0 : vector<2x2x4xi32>
+  %rows = scf.for %i = [%begin to %count step %unit](%table = %initial : vector<2x2x4xi32>) -> (vector<2x2x4xi32>) pipeline(%side) unroll {
+    %values = vector.load %source[%i, 0] : view<5x4xi32> -> vector<4xi32>
+    %row = index.rem %i, %side : index
+    %col = index.div %i, %side : index
+    %next = vector.insert %values into %table[%row, %col] : vector<4xi32>, vector<2x2x4xi32>
+    scf.yield %next : vector<2x2x4xi32>
+  }
+  %replacement = vector.load %source[4, 0] : view<5x4xi32> -> vector<4xi32>
+  %updated = vector.insert %replacement into %rows[1, 1] : vector<4xi32>, vector<2x2x4xi32>
+  %flat = vector.bitcast %updated : vector<2x2x4xi32> to vector<16xi32>
+  vector.store %flat, %target[0] : vector<16xi32>, view<16xi32>
+  func.return
+}
+
+func.def @transpose_rows_oracle(%input: buffer, %output: buffer) {
+  %origin = index.constant 0 : offset
+  %source = buffer.view %input[%origin] : buffer -> view<5x4xi32>
+  %target = buffer.view %output[%origin] : buffer -> view<4x4xi32>
+  %begin = index.constant 0 : index
+  %unit = index.constant 1 : index
+  %count = index.constant 4 : index
+  scf.for %col = [%begin to %count step %unit] {
+    %a = view.load %source[0, %col] : view<5x4xi32> -> i32
+    %b = view.load %source[2, %col] : view<5x4xi32> -> i32
+    %c = view.load %source[1, %col] : view<5x4xi32> -> i32
+    %d = view.load %source[4, %col] : view<5x4xi32> -> i32
+    view.store %a, %target[0, %col] : i32, view<4x4xi32>
+    view.store %b, %target[1, %col] : i32, view<4x4xi32>
+    view.store %c, %target[2, %col] : i32, view<4x4xi32>
+    view.store %d, %target[3, %col] : i32, view<4x4xi32>
+  }
+  func.return
+}
+
+check.scenario @flatten_transposed_rows {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %input = check.generate.iota offset(-11) step(7) : tensor<20xi32>
+    %output = check.generate.fill value(0) : tensor<16xi32>
+    check.compare<@transpose_rows, @transpose_rows_oracle>(%input, %output) : (tensor<20xi32>, tensor<16xi32>) -> () {
+      check.expect.bitwise actual(%output) expected(%output) : tensor<16xi32>
+    }
+  }
+  // Shift by a whole row so writes overlap the source while the scalar
+  // oracle can still process each column independently.
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %input = check.generate.iota offset(-11) step(7) : tensor<20xi32>
+    %output = check.tensor.view %input offset(16) : tensor<20xi32> -> tensor<16xi32>
+    check.compare<@transpose_rows, @transpose_rows_oracle>(%input, %output) : (tensor<20xi32>, tensor<16xi32>) -> () {
+      check.expect.bitwise actual(%input) expected(%input) : tensor<20xi32>
+    }
+  }
+  check.return
+}

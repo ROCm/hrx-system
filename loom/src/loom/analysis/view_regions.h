@@ -357,10 +357,10 @@ bool loom_view_region_table_access_is_stable(
 
 // Proves that an ordinary load observes contents unchanged since the analyzed
 // region's entry. Later writes do not invalidate this per-access fact. Earlier
-// writes, acquisition, and unknown effects exclude overlapping memory spaces;
-// repeated execution ends the forward prefix proof. This does not establish
-// stability before entry, address uniformity, or permission to ignore volatile
-// access. Requires completed analysis; performs no IR traversal.
+// writes, acquisition, and unknown effects exclude overlapping memory spaces.
+// Repeated regions preserve the prefix only when no iteration can invalidate
+// it. This does not establish stability before entry or address uniformity.
+// Volatile loads never qualify. Requires completed analysis.
 bool loom_view_region_table_reads_entry_contents(
     const loom_view_region_table_t* table, const loom_op_t* op);
 
