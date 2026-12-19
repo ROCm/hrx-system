@@ -881,6 +881,7 @@ iree_runtime_cc_test(
         "//runtime/src/iree/hal/driver/amd/gpu:failure",
         "//runtime/src/iree/hal/driver/amd/gpu:profile",
         "//runtime/src/iree/hal/driver/amd/gpu:publication",
+        "//runtime/src/iree/hal/driver/amd/gpu:tsan",
         "//runtime/src/iree/testing:gtest",
         "//runtime/src/iree/testing:gtest_main",
     ],
