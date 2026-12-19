@@ -168,18 +168,27 @@ operations, at the cost of occupying a CPU core while polling. It can improve
 request throughput and energy per request, but long GPU operations may consume
 more CPU without completing faster. Idle devices can sleep.
 
-`code_publication_timeout_ms` bounds each synchronous code publication
-(default 60,000 ms). The loader establishes one absolute deadline before host
-publication and carries it across every native upload chunk. While accepted
-work remains pending, native events are treated as wake hints and authoritative
-retirement is rechecked after waits of at most five milliseconds. On a USER
-queue, if the completion word is still pending when a wait expires, the loader
-also checks native queue status for faults. When available, failure reports
-include the last producer and consumed indices in PM4 DWORDs or AQL packets. Ring
-consumption alone cannot prove the code is ready. A native failure or deadline
-expiry fails the device and preserves the target allocation until native
-execution is proven stopped. The loader never resubmits an accepted command.
-Setting zero permits only the immediate retirement observation after submission.
+`code_publication_timeout_ms` sets the wait budget for publishing one
+executable image (default 60,000 ms). Concurrent loads share a private
+command buffer and completion signal. Application queues do not use either.
+One deadline covers flushing host writes, waiting to use the command buffer,
+and publishing every chunk of the image.
+
+- If the deadline expires waiting for the buffer or before the next chunk
+  is submitted, only that load fails. Any earlier chunks have retired.
+- If a command has been accepted and the driver cannot confirm completion,
+  the device fails and holds the target allocation until native execution
+  stops. The loader never resubmits an accepted command.
+- Zero requests an immediate attempt. A busy buffer fails only that load.
+  With an idle buffer the loader submits and checks retirement without waiting.
+  An unretired command still fails the device.
+
+A deadline cannot interrupt a native call in progress. For accepted work,
+the loader rechecks retirement after event waits of at most five milliseconds.
+If a USER queue's completion word is still pending when a wait expires, the
+loader also checks for native queue faults. Failure reports include the last
+producer and consumed indices when available, in PM4 DWORDs or AQL packets.
+Ring consumption alone cannot prove the code is ready.
 
 Each materialized device retains the fabric independently. Releasing the
 registry and driver leaves those devices operational. The fabric owns the native

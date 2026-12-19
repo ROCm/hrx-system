@@ -7,6 +7,7 @@
 #include "iree/hal/driver/amd/gpu/code.h"
 
 #include <array>
+#include <barrier>
 #include <cstring>
 #include <semaphore>
 #include <span>
@@ -271,6 +272,10 @@ class CodeTest : public ::testing::Test {
       auto* self = reinterpret_cast<CodeTest*>(queue);
       info->retired_submission = self->retired_;
       info->terminal_status = self->retirement_status_;
+      if (self->retirement_barrier_) {
+        self->retirement_barrier_->arrive_and_wait();
+        self->retirement_barrier_->arrive_and_wait();
+      }
       return AMDF_STATUS_OK;
     };
     api_.kernel_queue_wait = [](amdf_kernel_queue_t* queue, uint64_t point,
@@ -468,6 +473,9 @@ class CodeTest : public ::testing::Test {
   }
 
   void StopAndFreeUserCache(iree_hal_amd_gpu_code_queue_t* cache) {
+    EXPECT_EQ(iree_hal_amd_gpu_code_queue_close(
+                  cache, amdf_make_api_status(AMDF_STATUS_CODE_DEVICE_LOST)),
+              AMDF_STATUS_OK);
     amdf_status_t status = AMDF_STATUS_OK;
     EXPECT_TRUE(iree_hal_amd_gpu_code_queue_try_inactivate(cache, &status));
     EXPECT_EQ(status, AMDF_STATUS_OK);
@@ -492,7 +500,7 @@ class CodeTest : public ::testing::Test {
   amdf_api_t api_ = {};
   // Native compute submission dependency.
   amdf_gpu_api_t gpu_ = {};
-  // Queue control, final code, and optional USER publisher control.
+  // KERNEL queue control, code, and a second image or USER queue control.
   std::array<Memory, 3> memories_;
   // Number of native acquisition attempts, including rejected requests.
   uint32_t acquisitions_ = 0;
@@ -520,6 +528,8 @@ class CodeTest : public ::testing::Test {
   bool auto_retire_ = true;
   // Native notification enrollment has observed the accepted submission.
   std::counting_semaphore<> submitted_notification_{0};
+  // Lets a second caller act after native retirement but before query return.
+  std::barrier<>* retirement_barrier_ = nullptr;
   // Real allocation-domain registry and its native allocation owner.
   iree_hal_amd_fabric_t* fabric_ = nullptr;
   // Native ownership borrowed by the production loader and compute queue.
@@ -643,6 +653,62 @@ TEST_F(CodeTest, PublicationDeadlineKeepsTargetUntilNativeStop) {
   Stop();
 }
 
+TEST_F(CodeTest, BusyPublisherTimesOutOnlyTheWaitingLoad) {
+  resident_.host_access = control_.host_access;
+  IREE_ASSERT_OK(Allocate());
+  iree_hal_amd_fabric_memory_t second = {};
+  iree_hal_amd_gpu_code_upload_t* upload = nullptr;
+  iree_byte_span_t bytes;
+  IREE_ASSERT_OK(iree_hal_amd_gpu_code_allocate(&context_, &resident_, 4096, 64,
+                                                iree_allocator_system(),
+                                                &second, &upload, &bytes));
+  std::memset(bytes.data, 0x31, bytes.data_length);
+  auto publish_second = [&](iree_timeout_t timeout) {
+    return iree_hal_amd_gpu_code_publish(&context_, queue_, timeout, &second,
+                                         &upload);
+  };
+
+  std::barrier<> retirement{2};
+  retirement_barrier_ = &retirement;
+  std::thread first([&] { IREE_EXPECT_OK(Publish()); });
+  retirement.arrive_and_wait();
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_DEADLINE_EXCEEDED,
+                        publish_second(iree_make_timeout_ms(1)));
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_DEADLINE_EXCEEDED,
+                        publish_second(iree_immediate_timeout()));
+  EXPECT_FALSE(iree_hal_amd_gpu_code_queue_is_host_idle(queue_));
+  EXPECT_EQ(submitted_, 1u);
+  EXPECT_NE(second.handle, nullptr);
+  retirement.arrive_and_wait();
+  first.join();
+  retirement_barrier_ = nullptr;
+
+  IREE_EXPECT_OK(publish_second(iree_infinite_timeout()));
+  EXPECT_EQ(submitted_, 2u);
+  EXPECT_EQ(cache_actions_, 2u);
+  iree_hal_amd_fabric_memory_deinitialize(context_.api, context_.event_sink,
+                                          &second);
+}
+
+TEST_F(CodeTest, ExpiredDeadlineLeavesUserRingAndImageAvailable) {
+  iree_hal_amd_gpu_code_queue_t* cache = nullptr;
+  IREE_ASSERT_OK(AllocateUserCache(AMDF_QUEUE_COMMAND_TYPE_GPU_AQL,
+                                   AMDF_STATUS_OK, 1, &cache));
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_DEADLINE_EXCEEDED,
+      iree_hal_amd_gpu_code_publish(&context_, cache,
+                                    iree_make_deadline(iree_time_now()), &code_,
+                                    &upload_));
+  EXPECT_EQ(native_cache_.write_index, 0u);
+  EXPECT_EQ(native_cache_.wait_count, 0u);
+  EXPECT_NE(code_.handle, nullptr);
+  IREE_EXPECT_OK(iree_hal_amd_gpu_code_publish(
+      &context_, cache, iree_infinite_timeout(), &code_, &upload_));
+  EXPECT_EQ(native_cache_.write_index, 1u);
+  EXPECT_EQ(native_cache_.wait_count, 1u);
+  StopAndFreeUserCache(cache);
+}
+
 TEST_F(CodeTest, CheckedNativeFailureOverridesRetirementPosition) {
   IREE_ASSERT_OK(Allocate());
   retirement_status_ = amdf_make_api_status(AMDF_STATUS_CODE_DEVICE_LOST);
@@ -674,6 +740,38 @@ TEST_F(CodeTest, ClosingWakesPendingLoaderBeforeNativeStop) {
   EXPECT_TRUE(iree_hal_amd_gpu_code_queue_is_host_idle(queue_));
   Stop();
   EXPECT_EQ(stops_, 1u);
+}
+
+TEST_F(CodeTest, CloseDuringSuccessfulNativeQueryWakesTerminalJoin) {
+  IREE_ASSERT_OK(Allocate());
+  bool woke_join = false;
+  context_.execution_failure.user_data = &woke_join;
+  context_.execution_failure.wake = [](void* data) {
+    *static_cast<bool*>(data) = true;
+    return true;
+  };
+  std::barrier<> retirement{2};
+  retirement_barrier_ = &retirement;
+  std::thread loader([&] { IREE_EXPECT_OK(Publish()); });
+  retirement.arrive_and_wait();
+  const amdf_status_t error =
+      amdf_make_api_status(AMDF_STATUS_CODE_DEVICE_LOST);
+  EXPECT_EQ(iree_hal_amd_gpu_code_queue_close(queue_, error), AMDF_STATUS_OK);
+  amdf_status_t stop_status = AMDF_STATUS_OK;
+  EXPECT_FALSE(
+      iree_hal_amd_gpu_code_queue_try_inactivate(queue_, &stop_status));
+  retirement.arrive_and_wait();
+  loader.join();
+  retirement_barrier_ = nullptr;
+  context_.execution_failure = {};
+  EXPECT_TRUE(woke_join);
+  EXPECT_NE(code_.handle, nullptr);
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_DATA_LOSS,
+                        iree_hal_amd_gpu_code_queue_publish(
+                            queue_, iree_infinite_timeout(), &code_,
+                            iree_const_byte_span_empty()));
+  EXPECT_EQ(submitted_, 1u);
+  Stop();
 }
 
 TEST_F(CodeTest, FailedCachePublicationKeepsItsTargetUntilNativeStop) {

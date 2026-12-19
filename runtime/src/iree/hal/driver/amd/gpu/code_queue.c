@@ -8,6 +8,7 @@
 
 #include <inttypes.h>
 
+#include "iree/base/threading/notification.h"
 #include "iree/hal/driver/amd/fabric/event.h"
 #include "iree/hal/driver/amd/gpu/queue/aql/ring.h"
 #include "iree/hal/driver/amd/gpu/queue/pm4/barrier.h"
@@ -26,6 +27,13 @@ enum {
   IREE_HAL_AMD_GPU_CODE_QUEUE_DATA_WORDS = 16320,
 };
 
+enum {
+  // Only this borrower may change the native command and completion storage.
+  IREE_HAL_AMD_GPU_CODE_BORROWED = 1 << 0,
+  // No further borrows. The last release wakes the parent's failure join.
+  IREE_HAL_AMD_GPU_CODE_CLOSED = 1 << 1,
+};
+
 static uint64_t iree_hal_amd_gpu_code_queue_timeout_nanoseconds(
     iree_timeout_t timeout) {
   return iree_timeout_is_infinite(timeout)
@@ -38,19 +46,19 @@ struct iree_hal_amd_gpu_code_queue_t {
   iree_allocator_t host_allocator;
   // Borrowed native lifetime, including on failed cleanup.
   iree_hal_amd_gpu_context_t* context;
-  // Serializes the sole command buffer and completion between loading callers.
-  iree_slim_mutex_t mutex;
+  // Native storage ownership and terminal closure share one release point.
+  iree_atomic_int32_t ownership;
   // Selected compute protocol, independent of the target's instruction set.
   bool aql;
+  // Wakes a competing loader on release or all loaders on terminal closure.
+  iree_notification_t available;
   // USER native queue and mapping, absent for KERNEL publication.
   iree_hal_amd_gpu_user_queue_t user;
   // KERNEL command storage and checked native retirement, absent for USER.
   iree_hal_amd_gpu_pm4_kmq_storage_t* kernel;
   // USER completion signal and indirect command buffer.
   iree_hal_amd_fabric_memory_t control;
-  // Exact storage used by this publisher, borrowed from control or kernel.
-  iree_hal_amd_fabric_memory_t* command_memory;
-  // GPU address of command_memory byte zero.
+  // GPU address of byte zero in the USER or KERNEL command storage.
   uint64_t command_address;
   // Directly published AQL operands, including the monotonic packet position.
   iree_hal_amd_gpu_aql_ring_t aql_ring;
@@ -75,9 +83,9 @@ struct iree_hal_amd_gpu_code_queue_t {
   iree_async_event_native_t kernel_event;
   // Complete target-specific instruction and data cache action.
   uint32_t cache_control;
-  // First native failure, protected by mutex until loaders have joined.
+  // Status of the borrower's native publication, including failed retirement.
   amdf_status_t failure;
-  // Parent closes publication before joining a blocked loading caller.
+  // First terminal cause published by a failed loader or the parent.
   iree_atomic_int64_t closing_failure;
   // Failed publication's existing target, retained through native stop.
   iree_hal_amd_fabric_memory_t unretired;
@@ -97,7 +105,7 @@ iree_status_t iree_hal_amd_gpu_code_queue_allocate(
   queue->context = context;
   queue->aql = context->families[native_family_ordinal].command_type ==
                AMDF_QUEUE_COMMAND_TYPE_GPU_AQL;
-  iree_slim_mutex_initialize(&queue->mutex);
+  iree_notification_initialize(&queue->available);
   *out_queue = queue;
   if (context->target_info.gfx_ip.major != 9) {
     iree_hal_amd_gpu_pm4_barrier_profile_t profile;
@@ -116,7 +124,6 @@ iree_status_t iree_hal_amd_gpu_code_queue_allocate(
     IREE_RETURN_IF_ERROR(iree_hal_amd_gpu_pm4_kmq_storage_allocate(
         context, native_family_ordinal, IREE_HAL_AMD_GPU_CODE_QUEUE_CAPACITY, 1,
         control, host_allocator, &queue->kernel, &ring));
-    queue->command_memory = &queue->kernel->memory;
     queue->command_address = queue->kernel->address;
     return iree_ok_status();
   }
@@ -144,7 +151,6 @@ iree_status_t iree_hal_amd_gpu_code_queue_allocate(
   IREE_RETURN_IF_ERROR(iree_hal_amd_fabric_memory_allocate(
       context->api, control, IREE_HAL_AMD_GPU_CODE_QUEUE_CAPACITY, 64,
       context->event_sink, &queue->control, NULL));
-  queue->command_memory = &queue->control;
   IREE_RETURN_IF_ERROR(IREE_HAL_AMD_STATUS_FROM_AMDF(
       context->api->memory_query_address(queue->control.handle, 0,
                                          AMDF_MEMORY_ADDRESS_GPU,
@@ -219,16 +225,6 @@ static uint32_t* iree_hal_amd_gpu_code_queue_emit_cache(
 
 static amdf_status_t iree_hal_amd_gpu_code_queue_submit_user(
     iree_hal_amd_gpu_code_queue_t* queue, uint32_t word_count) {
-  iree_hal_amd_gpu_aql_signal_t* signal = (void*)queue->control.contents.data;
-  iree_atomic_store((iree_atomic_int64_t*)&signal->value, 1,
-                    iree_memory_order_release);
-  const amdf_status_t flush_status =
-      queue->context->api->host_mapping_cache_control(
-          queue->control.mapping, AMDF_HOST_CACHE_OPERATION_FLUSH, 0,
-          IREE_HAL_AMD_GPU_CODE_QUEUE_COMMAND_OFFSET + word_count * 4);
-  if (!amdf_status_is_ok(flush_status)) {
-    return flush_status;
-  }
   if (queue->aql) {
     const iree_hal_amd_gpu_aql_packet_t packet =
         iree_hal_amd_gpu_aql_packet_indirect_buffer(
@@ -294,7 +290,7 @@ static iree_status_t iree_hal_amd_gpu_code_queue_wait(
   const char* operation = "wait for compute code publication";
   const amdf_native_event_t notification =
       iree_hal_amd_fabric_event_native_handle(&queue->kernel_event);
-  if (queue->kernel && amdf_status_is_ok(queue->failure)) {
+  if (queue->kernel) {
     const uint64_t last_submission = (uint64_t)iree_atomic_load(
         &queue->kernel->last_submission, iree_memory_order_acquire);
     queue->failure = queue->context->api->kernel_queue_request_notification(
@@ -380,6 +376,64 @@ static iree_status_t iree_hal_amd_gpu_code_queue_wait(
   return IREE_HAL_AMD_STATUS_FROM_AMDF(queue->failure, operation);
 }
 
+// Closure also satisfies the wait while a previous native call is pending.
+static bool iree_hal_amd_gpu_code_queue_available(void* user_data) {
+  iree_hal_amd_gpu_code_queue_t* queue = user_data;
+  return iree_atomic_load(&queue->ownership, iree_memory_order_acquire) !=
+         IREE_HAL_AMD_GPU_CODE_BORROWED;
+}
+
+// Borrow the only command buffer and completion word within the same budget
+// used for native publication. An uncontended loader never enters a wait.
+static iree_status_t iree_hal_amd_gpu_code_queue_borrow(
+    iree_hal_amd_gpu_code_queue_t* queue, iree_timeout_t timeout) {
+  int32_t ownership = 0;
+  while (!iree_atomic_compare_exchange_strong(
+      &queue->ownership, &ownership, IREE_HAL_AMD_GPU_CODE_BORROWED,
+      iree_memory_order_acquire, iree_memory_order_acquire)) {
+    if (ownership & IREE_HAL_AMD_GPU_CODE_CLOSED) {
+      break;
+    }
+    if (iree_timeout_as_duration_ns(timeout) == 0 ||
+        !iree_notification_await(&queue->available,
+                                 iree_hal_amd_gpu_code_queue_available, queue,
+                                 timeout)) {
+      break;
+    }
+    ownership = 0;
+  }
+  if (ownership & IREE_HAL_AMD_GPU_CODE_CLOSED) {
+    return IREE_HAL_AMD_STATUS_FROM_AMDF(
+        (amdf_status_t)iree_atomic_load(&queue->closing_failure,
+                                        iree_memory_order_relaxed),
+        "compute code publisher is closed");
+  }
+  if (ownership) {
+    // A timeout racing the single wake must not strand another loader.
+    iree_notification_post(&queue->available, 1);
+    return iree_make_status(IREE_STATUS_DEADLINE_EXCEEDED,
+                            "waiting for compute code publication storage");
+  }
+  return iree_ok_status();
+}
+
+// Publish the cause before closing admission. Either close sees an idle slot
+// or its borrower sees closure on release and wakes the parent's join.
+static void iree_hal_amd_gpu_code_queue_close_admission(
+    iree_hal_amd_gpu_code_queue_t* queue, amdf_status_t failure) {
+  IREE_ASSERT(!amdf_status_is_ok(failure));
+  int64_t expected = 0;
+  iree_atomic_compare_exchange_strong(&queue->closing_failure, &expected,
+                                      failure, iree_memory_order_acq_rel,
+                                      iree_memory_order_acquire);
+  const int32_t ownership =
+      iree_atomic_fetch_or(&queue->ownership, IREE_HAL_AMD_GPU_CODE_CLOSED,
+                           iree_memory_order_acq_rel);
+  if (!(ownership & IREE_HAL_AMD_GPU_CODE_CLOSED)) {
+    iree_notification_post(&queue->available, IREE_ALL_WAITERS);
+  }
+}
+
 iree_status_t iree_hal_amd_gpu_code_queue_publish(
     iree_hal_amd_gpu_code_queue_t* queue, iree_timeout_t timeout,
     iree_hal_amd_fabric_memory_t* memory, iree_const_byte_span_t contents) {
@@ -391,15 +445,11 @@ iree_status_t iree_hal_amd_gpu_code_queue_publish(
               queue->context->api->memory_query_address(
                   memory->handle, 0, AMDF_MEMORY_ADDRESS_GPU, &address),
               "query code publication address"));
-  iree_slim_mutex_lock(&queue->mutex);
-  const amdf_status_t closing = (amdf_status_t)iree_atomic_load(
-      &queue->closing_failure, iree_memory_order_acquire);
-  if (!amdf_status_is_ok(closing) && amdf_status_is_ok(queue->failure)) {
-    queue->failure = closing;
-  }
-  iree_status_t status = IREE_HAL_AMD_STATUS_FROM_AMDF(
-      queue->failure, "compute code publisher is closed");
-  bool accepted = false;
+  IREE_RETURN_AND_END_ZONE_IF_ERROR(
+      z0, iree_hal_amd_gpu_code_queue_borrow(queue, timeout));
+  iree_hal_amd_fabric_memory_t* command_memory =
+      queue->kernel ? &queue->kernel->memory : &queue->control;
+  iree_status_t status = iree_ok_status();
   bool final = false;
   amdf_user_queue_status_t progress = {
       .type = AMDF_STRUCTURE_TYPE_USER_QUEUE_STATUS,
@@ -410,7 +460,7 @@ iree_status_t iree_hal_amd_gpu_code_queue_publish(
         (uint32_t)iree_min((contents.data_length - offset) / 4,
                            IREE_HAL_AMD_GPU_CODE_QUEUE_DATA_WORDS);
     final = offset + count * 4 == contents.data_length;
-    uint32_t* begin = (void*)(queue->command_memory->contents.data +
+    uint32_t* begin = (void*)(command_memory->contents.data +
                               IREE_HAL_AMD_GPU_CODE_QUEUE_COMMAND_OFFSET);
     uint32_t* words = begin;
     if (count) {
@@ -434,20 +484,11 @@ iree_status_t iree_hal_amd_gpu_code_queue_publish(
       if (padding) {
         words = iree_hal_amd_gpu_pm4_emit_nop(words, padding);
       }
-      queue->kernel->pending = (amdf_gpu_kernel_command_t){
-          .memory = queue->command_memory->handle,
-          .byte_offset = IREE_HAL_AMD_GPU_CODE_QUEUE_COMMAND_OFFSET,
-          .byte_length = (uint64_t)(words - begin) * 4,
-      };
-      queue->failure = queue->context->api->host_mapping_cache_control(
-          queue->command_memory->mapping, AMDF_HOST_CACHE_OPERATION_FLUSH,
-          IREE_HAL_AMD_GPU_CODE_QUEUE_COMMAND_OFFSET,
-          queue->kernel->pending.byte_length);
-      if (amdf_status_is_ok(queue->failure)) {
-        queue->failure =
-            iree_hal_amd_gpu_pm4_kmq_storage_submit(queue->kernel, 0);
-      }
     } else {
+      iree_hal_amd_gpu_aql_signal_t* signal =
+          (void*)command_memory->contents.data;
+      iree_atomic_store((iree_atomic_int64_t*)&signal->value, 1,
+                        iree_memory_order_release);
       if (!queue->aql) {
         words = iree_hal_amd_gpu_pm4_emit_release32(
             words, 0,
@@ -455,27 +496,70 @@ iree_status_t iree_hal_amd_gpu_code_queue_publish(
                 offsetof(iree_hal_amd_gpu_aql_signal_t, value),
             0);
       }
-      queue->failure = iree_hal_amd_gpu_code_queue_submit_user(
-          queue, (uint32_t)(words - begin));
     }
-    accepted = amdf_status_is_ok(queue->failure);
+    const uint32_t word_count = (uint32_t)(words - begin);
+    const uint32_t flush_offset =
+        queue->kernel ? IREE_HAL_AMD_GPU_CODE_QUEUE_COMMAND_OFFSET : 0;
+    queue->failure = queue->context->api->host_mapping_cache_control(
+        command_memory->mapping, AMDF_HOST_CACHE_OPERATION_FLUSH, flush_offset,
+        IREE_HAL_AMD_GPU_CODE_QUEUE_COMMAND_OFFSET - flush_offset +
+            word_count * 4);
+    if (amdf_status_is_ok(queue->failure)) {
+      queue->failure = (amdf_status_t)iree_atomic_load(
+          &queue->closing_failure, iree_memory_order_acquire);
+    }
+    if (amdf_status_is_ok(queue->failure)) {
+      // Any previous chunk has retired. Until we publish this chunk, the
+      // caller can roll back its image without stopping the device.
+      if (!iree_timeout_is_immediate(timeout) &&
+          iree_timeout_as_duration_ns(timeout) == 0) {
+        status = iree_make_status(IREE_STATUS_DEADLINE_EXCEEDED,
+                                  "deadline before compute code submission");
+        break;
+      }
+      if (queue->kernel) {
+        queue->kernel->pending = (amdf_gpu_kernel_command_t){
+            .memory = command_memory->handle,
+            .byte_offset = IREE_HAL_AMD_GPU_CODE_QUEUE_COMMAND_OFFSET,
+            .byte_length = word_count * 4,
+        };
+        queue->failure =
+            iree_hal_amd_gpu_pm4_kmq_storage_submit(queue->kernel, 0);
+      } else {
+        queue->failure =
+            iree_hal_amd_gpu_code_queue_submit_user(queue, word_count);
+      }
+    }
+    if (!amdf_status_is_ok(queue->failure)) {
+      // There is no pending native command or relevant retirement sample.
+      progress.state = 0;
+      status = IREE_HAL_AMD_STATUS_FROM_AMDF(queue->failure,
+                                             "submit compute code publication");
+      break;
+    }
     status = iree_hal_amd_gpu_code_queue_wait(queue, timeout, &progress);
-    if (iree_status_is_ok(status)) {
-      accepted = false;
-      offset += count * 4;
+    if (!iree_status_is_ok(status)) {
+      // Accepted work may still access the target, even if only a host wait
+      // failed. Preserve the original diagnostic and the allocation.
+      queue->unretired = *memory;
+      *memory = (iree_hal_amd_fabric_memory_t){.info = memory->info};
+      if (amdf_status_is_ok(queue->failure)) {
+        queue->failure = amdf_make_api_status(AMDF_STATUS_CODE_INTERNAL);
+      }
+      break;
     }
-  }
-  if (accepted) {
-    queue->unretired = *memory;
-    *memory = (iree_hal_amd_fabric_memory_t){.info = memory->info};
-  }
-  // An OS event failure has an IREE diagnostic, not a native status. Preserve
-  // that original result while closing the native ownership domain as well.
-  if (!iree_status_is_ok(status) && amdf_status_is_ok(queue->failure)) {
-    queue->failure = amdf_make_api_status(AMDF_STATUS_CODE_INTERNAL);
+    offset += count * 4;
   }
   const amdf_status_t failure = queue->failure;
-  iree_slim_mutex_unlock(&queue->mutex);
+  if (!amdf_status_is_ok(failure)) {
+    iree_hal_amd_gpu_code_queue_close_admission(queue, failure);
+  }
+  const int32_t ownership =
+      iree_atomic_fetch_and(&queue->ownership, ~IREE_HAL_AMD_GPU_CODE_BORROWED,
+                            iree_memory_order_acq_rel);
+  if (!(ownership & IREE_HAL_AMD_GPU_CODE_CLOSED)) {
+    iree_notification_post(&queue->available, 1);
+  }
   if (!amdf_status_is_ok(failure)) {
     char details[128];
     iree_hal_amd_gpu_execution_failure_observation_t observation = {
@@ -493,6 +577,8 @@ iree_status_t iree_hal_amd_gpu_code_queue_publish(
     iree_hal_amd_gpu_context_fail_execution_observed(
         queue->context, failure, "compute code publication",
         progress.state ? &observation : NULL);
+  }
+  if (ownership & IREE_HAL_AMD_GPU_CODE_CLOSED) {
     iree_hal_amd_gpu_context_wake_failure(queue->context);
   }
   IREE_TRACE_ZONE_END(z0);
@@ -504,10 +590,7 @@ amdf_status_t iree_hal_amd_gpu_code_queue_close(
   if (!queue) {
     return AMDF_STATUS_OK;
   }
-  int64_t expected = 0;
-  iree_atomic_compare_exchange_strong(&queue->closing_failure, &expected,
-                                      failure, iree_memory_order_release,
-                                      iree_memory_order_relaxed);
+  iree_hal_amd_gpu_code_queue_close_admission(queue, failure);
   if (queue->event) {
     return queue->context->gpu->event_signal(queue->event);
   }
@@ -522,11 +605,8 @@ bool iree_hal_amd_gpu_code_queue_is_host_idle(
   if (!queue) {
     return true;
   }
-  if (!iree_slim_mutex_try_lock(&queue->mutex)) {
-    return false;
-  }
-  iree_slim_mutex_unlock(&queue->mutex);
-  return true;
+  return !(iree_atomic_load(&queue->ownership, iree_memory_order_acquire) &
+           IREE_HAL_AMD_GPU_CODE_BORROWED);
 }
 
 bool iree_hal_amd_gpu_code_queue_try_inactivate(
@@ -535,13 +615,15 @@ bool iree_hal_amd_gpu_code_queue_try_inactivate(
     *out_status = AMDF_STATUS_OK;
     return true;
   }
-  if (!iree_slim_mutex_try_lock(&queue->mutex)) {
+  // No loader can enter after closure. An outstanding borrower must finish
+  // its native calls and transfer any unretired target before we stop.
+  if (iree_atomic_load(&queue->ownership, iree_memory_order_acquire) !=
+      IREE_HAL_AMD_GPU_CODE_CLOSED) {
     return false;
   }
   *out_status = queue->kernel
                     ? iree_hal_amd_gpu_pm4_kmq_storage_inactivate(queue->kernel)
                     : iree_hal_amd_gpu_user_queue_inactivate(&queue->user);
-  iree_slim_mutex_unlock(&queue->mutex);
   return true;
 }
 
@@ -583,7 +665,7 @@ amdf_status_t iree_hal_amd_gpu_code_queue_free(
       queue->context->api, queue->context->event_sink, &queue->control);
   iree_hal_amd_fabric_memory_deinitialize(
       queue->context->api, queue->context->event_sink, &queue->unretired);
-  iree_slim_mutex_deinitialize(&queue->mutex);
+  iree_notification_deinitialize(&queue->available);
   iree_allocator_free(queue->host_allocator, queue);
   return AMDF_STATUS_OK;
 }
