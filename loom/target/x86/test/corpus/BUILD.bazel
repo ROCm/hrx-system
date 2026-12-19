@@ -141,6 +141,7 @@ loom_corpus_test(
             "numeric/vector/lanes.loom",
             "numeric/vector/packed/dot.loom",
             "numeric/vector/packed/unpacking.loom",
+            "numeric/vector/rectangle_snapshot.loom",
             "numeric/vector/refinement.loom",
             "numeric/vector/scale_f64.loom",
             "numeric/vector/table_lookup.loom",

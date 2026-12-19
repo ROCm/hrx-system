@@ -171,6 +171,7 @@ _ADAPTER_ONLY_SCENARIOS = [
     "numeric/vector/packed/narrowing.loom",
     "numeric/vector/packed/selection.loom",
     "numeric/vector/packed/unpacking.loom",
+    "numeric/vector/rectangle_snapshot.loom",
     "numeric/vector/reductions.loom",
     "numeric/vector/refinement.loom",
     "numeric/vector/scale_f64.loom",
@@ -255,6 +256,7 @@ loom_corpus_test(
             "memory/storage/load_snapshot.loom",
             "numeric/vector/dynamic_windows.loom",
             "numeric/vector/packed/arithmetic.loom",
+            "numeric/vector/rectangle_snapshot.loom",
         ],
     },
     xfails = {
