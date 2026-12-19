@@ -131,6 +131,24 @@ TEST(UnigramStreamingTest, LongestPieceWrapsFrontierAcrossSplitScalars) {
                /*input_width=*/1, /*credit=*/1, /*ambiguous=*/false);
 }
 
+TEST(UnigramStreamingTest, CompetingEndsNeedOnlySettledPathNodes) {
+  ScopedVocabBuilder builder;
+  int32_t id = 0;
+  for (const char* spelling : {"a", "aa", "aaa", "aaaa"}) {
+    builder.AddTokenWithScore(id++, spelling, -1.0);
+  }
+  ScopedVocab vocab(builder.Build());
+  iree_tokenizer_model_t* raw_model = nullptr;
+  IREE_ASSERT_OK(iree_tokenizer_unigram_model_allocate(
+      vocab.get(), IREE_TOKENIZER_TOKEN_ID_INVALID, -10.0, 0,
+      iree_allocator_system(), &raw_model));
+  ScopedModel model(raw_model);
+  // Four two-piece paths tie. The earliest start reaching the last byte wins.
+  // Holding a tree node for every future end would exhaust inline storage.
+  ExpectStream(model.get(), "aaaaa", {0, 3}, {{0, 1}, {1, 5}}, 5, 1,
+               /*ambiguous=*/false, iree_allocator_null());
+}
+
 TEST(UnigramStreamingTest, UnknownExpansionRetainsWholePieceSpans) {
   for (bool complete_bytes : {false, true}) {
     ScopedVocabBuilder builder;
