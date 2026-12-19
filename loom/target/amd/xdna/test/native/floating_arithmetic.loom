@@ -104,3 +104,40 @@ check.scenario @mixed_lanes {
   }
   check.return
 }
+
+func.def @strict_product(%source_arg: buffer, %coefficient_arg: buffer, %destination_arg: buffer) {
+  %source, %coefficient, %destination = buffer.assume.noalias %source_arg, %coefficient_arg, %destination_arg : buffer, buffer, buffer
+  %origin = index.constant 0 : offset
+  %input = buffer.view %source[%origin] : buffer -> view<4xf32>
+  %scale = buffer.view %coefficient[%origin] : buffer -> view<1xf32>
+  %output = buffer.view %destination[%origin] : buffer -> view<2x4xf32>
+  %factor = view.load %scale[0] : view<1xf32> -> f32
+  %factors = vector.splat %factor : vector<4xf32>
+  %values = vector.load %input[0] : view<4xf32> -> vector<4xf32>
+  %products = vector.mulf %values, %factors : vector<4xf32>
+  vector.store %products, %output[0, 0] : vector<4xf32>, view<2x4xf32>
+  %begin = index.constant 0 : index
+  %lanes = index.constant 4 : index
+  %step = index.constant 1 : index
+  scf.for %lane = [%begin to %lanes step %step] {
+    %value = view.load %input[%lane] : view<4xf32> -> f32
+    %product = scalar.mulf %value, %factor : f32
+    view.store %product, %output[1, %lane] : f32, view<2x4xf32>
+  }
+  func.return
+}
+
+// In units of 2^-149, multiplying [1, 5, 9, 13] by -0.5 rounds
+// halfway products to [-0, -2, -4, -6] on both arithmetic paths.
+check.scenario @strict_product_subnormal_ties {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %input = check.generate.iota offset(1) step(4) : tensor<4xi32>
+    %scale = check.generate.fill value(-0.5) : tensor<1xf32>
+    %output = check.generate.fill value(0) : tensor<8xi32>
+    %expected = check.generate.iota offset(-2147483648) step(2) period(4) : tensor<8xi32>
+    check.compare<@strict_product>(%input, %scale, %output) : (tensor<4xi32>, tensor<1xf32>, tensor<8xi32>) -> () {
+      check.expect.bitwise actual(%output) expected(%expected) : tensor<8xi32>
+    }
+  }
+  check.return
+}

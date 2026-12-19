@@ -1383,7 +1383,8 @@ static const loom_target_legalizer_rule_t kMathLegalizerRules[] = {
     },
     {
         .root_kind = LOOM_OP_SCALAR_MULF,
-        .first_operand_element_types = LOOM_SCALAR_TYPE_SET_FLOAT_LE16,
+        .first_operand_element_types =
+            LOOM_SCALAR_TYPE_SET_FLOAT_LE16 | LOOM_SCALAR_TYPE_SET_F32,
         .legalize = loom_math_target_legalize_arithmetic,
         .flags = LOOM_TARGET_LEGALIZER_ENTRY_FLAG_REQUIRE_CONTRACT_REJECTION,
     },
@@ -1413,7 +1414,8 @@ static const loom_target_legalizer_rule_t kMathLegalizerRules[] = {
     },
     {
         .root_kind = LOOM_OP_VECTOR_MULF,
-        .first_operand_element_types = LOOM_SCALAR_TYPE_SET_FLOAT_LE16,
+        .first_operand_element_types =
+            LOOM_SCALAR_TYPE_SET_FLOAT_LE16 | LOOM_SCALAR_TYPE_SET_F32,
         .legalize = loom_math_target_legalize_arithmetic,
         .flags = LOOM_TARGET_LEGALIZER_ENTRY_FLAG_REQUIRE_CONTRACT_REJECTION,
     },

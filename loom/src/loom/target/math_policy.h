@@ -221,11 +221,12 @@ enum loom_target_math_recipe_e {
   LOOM_TARGET_MATH_RECIPE_RANGE_REDUCED_ACTIVATION = 47,
   // Reduce tanh, asinh, acosh, and atanh about multiples of log(2)/2.
   LOOM_TARGET_MATH_RECIPE_RANGE_REDUCED_HYPERBOLIC = 48,
+  // Round a product once using a required FMA with a negative-zero addend.
+  LOOM_TARGET_MATH_RECIPE_MUL_FMA = 49,
 };
 
 // Number of recipe ordinals available to recipe-indexed metadata tables.
-#define LOOM_TARGET_MATH_RECIPE_COUNT \
-  ((int)LOOM_TARGET_MATH_RECIPE_RANGE_REDUCED_HYPERBOLIC + 1)
+#define LOOM_TARGET_MATH_RECIPE_COUNT ((int)LOOM_TARGET_MATH_RECIPE_MUL_FMA + 1)
 
 // Reserved byte selecting REJECT in a policy rule instead of a recipe.
 #define LOOM_TARGET_MATH_POLICY_RECIPE_REJECT UINT8_MAX
