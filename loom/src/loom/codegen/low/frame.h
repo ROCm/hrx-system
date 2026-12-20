@@ -210,8 +210,8 @@ typedef iree_status_t (*loom_low_emission_frame_lower_spill_traffic_fn_t)(
     iree_diagnostic_emitter_t emitter, iree_arena_allocator_t* arena,
     loom_low_emission_frame_lower_spill_traffic_result_t* out_result);
 
-// Target callback that validates the accepted final spill-free frame after
-// target-independent packet addressability has already been checked.
+// Target callback for restrictions that depend on the final spill-free frame.
+// Register allocation already enforces every operand's low-subset bound.
 typedef iree_status_t (*loom_low_emission_frame_validate_fn_t)(
     void* user_data, const loom_low_emission_frame_t* frame,
     iree_arena_allocator_t* arena, bool* out_accepted);
@@ -286,12 +286,12 @@ iree_status_t loom_low_emission_frame_build(
 // Like loom_low_emission_frame_build, this path synthesizes allocation and
 // admits only absent or virtual allocation modes. It rejects assigned or fixed
 // modes before spill lowering or other IR mutation.
-// Materialization, final addressability, and final-frame validation diagnostics
-// return OK with |out_accepted| false. Allocation diagnostics may return a
-// partial frame containing the schedule and allocation failure table for
-// reporting; later emission stages have not validated that frame. A diagnostic
-// emitter is optional and does not control the semantic result. Both option
-// structures are required compiler-owned inputs.
+// Materialization and final-frame validation diagnostics return OK with
+// |out_accepted| false. Allocation diagnostics may return a partial frame
+// containing the schedule and allocation failure table for reporting. Later
+// emission stages have not validated that frame. A diagnostic emitter is
+// optional and does not control the semantic result. Both option structures
+// are required compiler-owned inputs.
 iree_status_t loom_low_emission_frame_build_spill_free(
     loom_module_t* module, loom_op_t* low_func_op,
     const loom_low_emission_frame_options_t* frame_options,

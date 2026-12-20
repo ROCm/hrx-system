@@ -149,3 +149,31 @@ low.func.def target<amdgpu.cdna2.core>(@target) @reject_accumulator_result(%addr
   %result = flat_atomic_cmpswap_x2_rtn %address, %pair : reg<amdgpu.agpr x2>
   return %result
 }
+
+// ====
+
+// Only the tuple base determines the source selector. The first store
+// straddles v255/v256. The second starts in the upper window.
+// RUN: emit amdgpu-native-words @store_across_window
+amdgpu.target<gfx1250> @target
+
+low.func.def schedule(locked) target<amdgpu.rdna4.gfx125x.core>(@target) @store_across_window(%live: reg<amdgpu.vgpr x261>, %output: reg<amdgpu.sgpr x2>) asm {
+  %address = slice %live[0] : reg<amdgpu.vgpr x261> -> reg<amdgpu.vgpr>
+  %crossing = slice %live[254] : reg<amdgpu.vgpr x261> -> reg<amdgpu.vgpr x4>
+  %upper = slice %live[258] : reg<amdgpu.vgpr x261> -> reg<amdgpu.vgpr x3>
+  global_store_b128_saddr %address, %crossing, %output
+  global_store_b96_saddr %address, %upper, %output {offset = 16}
+  return
+}
+
+// ----
+0xEE074000
+0x7F000000
+0x00000000
+0xBF860004
+0xEE070000
+0x01000000
+0x00001000
+0xBF860400
+0xBFC10000
+0xBFB00000

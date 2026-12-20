@@ -1066,7 +1066,9 @@ iree_status_t loom_math_legalize_build_evaluated_recipe(
                                             source->value_type),
           out_value);
     case LOOM_TARGET_MATH_RECIPE_CUBE_ROOT:
-      return loom_math_build_cube_root(source, out_value);
+    case LOOM_TARGET_MATH_RECIPE_CUBE_ROOT_LOG2_EXP2_F32:
+      return loom_math_build_cube_root(context->decision.recipe, source,
+                                       out_value);
     case LOOM_TARGET_MATH_RECIPE_RANGE_REDUCED_EXPONENTIAL:
       return loom_math_build_exponential(context->query.math_op, source,
                                          out_value);
@@ -1425,6 +1427,7 @@ iree_status_t loom_math_legalize_build_elementwise_recipe(
     }
     case LOOM_TARGET_MATH_RECIPE_GRADUAL_EXP2_F32:
     case LOOM_TARGET_MATH_RECIPE_CUBE_ROOT:
+    case LOOM_TARGET_MATH_RECIPE_CUBE_ROOT_LOG2_EXP2_F32:
     case LOOM_TARGET_MATH_RECIPE_RANGE_REDUCED_EXPONENTIAL:
     case LOOM_TARGET_MATH_RECIPE_RANGE_REDUCED_LOGARITHM:
     case LOOM_TARGET_MATH_RECIPE_INVERSE_HYPERBOLIC_F32:

@@ -669,8 +669,52 @@ static iree_status_t loom_math_cube_root_reduce(
   return iree_ok_status();
 }
 
+// Round 2^(log2(|x|)/3) directly to the source format. Nonzero finite
+// roots are normal in F32. Zero and infinity pass through -inf and +inf
+// in log2, so restoring the input sign also handles signed zero.
+static iree_status_t loom_math_cube_root_log2_exp2(
+    loom_math_evaluation_t* evaluation, loom_scalar_type_t source,
+    loom_math_evaluation_value_t* magnitude,
+    loom_math_evaluation_value_t* out_value) {
+  loom_math_evaluation_value_t logarithm, third, exponent, root;
+  IREE_RETURN_IF_ERROR(loom_math_evaluation_build_unary(
+      evaluation, LOOM_MATH_EVALUATION_UNARY_LOG2F, magnitude, &logarithm));
+  IREE_RETURN_IF_ERROR(
+      loom_math_evaluation_build_constant(evaluation, 0x1.555556p-2, &third));
+  if (source == LOOM_SCALAR_TYPE_F16 || source == LOOM_SCALAR_TYPE_BF16) {
+    // Some roots lie just above a narrow rounding midpoint. For BF16 a
+    // small bias keeps the entire one-ULP log2/exp2 error interval within
+    // the correct bin. For F16, shift the exponent by one before rounding
+    // so the smallest difficult inputs have finer exponent spacing.
+    loom_math_evaluation_value_t shift;
+    IREE_RETURN_IF_ERROR(loom_math_evaluation_build_constant(
+        evaluation, source == LOOM_SCALAR_TYPE_F16 ? 1.0 : 0x1p-18, &shift));
+    IREE_RETURN_IF_ERROR(loom_math_evaluation_build_fma(
+        evaluation, &logarithm, &third, &shift, &exponent));
+  } else {
+    IREE_RETURN_IF_ERROR(loom_math_evaluation_build_binary(
+        evaluation, LOOM_MATH_EVALUATION_BINARY_MULF, &logarithm, &third,
+        &exponent));
+  }
+  IREE_RETURN_IF_ERROR(loom_math_evaluation_build_unary(
+      evaluation, LOOM_MATH_EVALUATION_UNARY_EXP2F, &exponent, &root));
+  if (source == LOOM_SCALAR_TYPE_F16) {
+    // Undo the exponent shift. Intersecting the valid scale intervals
+    // for all F16 inputs leaves exactly one F32 multiplier, two ULPs
+    // above 1/2. The AMDGPU math policy test checks the cubed midpoints.
+    loom_math_evaluation_value_t scale;
+    IREE_RETURN_IF_ERROR(
+        loom_math_evaluation_build_constant(evaluation, 0x1.000004p-1, &scale));
+    IREE_RETURN_IF_ERROR(loom_math_evaluation_build_binary(
+        evaluation, LOOM_MATH_EVALUATION_BINARY_MULF, &root, &scale, &root));
+  }
+  return loom_math_evaluation_build_binary(
+      evaluation, LOOM_MATH_EVALUATION_BINARY_COPYSIGNF, &root,
+      &evaluation->input, out_value);
+}
+
 iree_status_t loom_math_build_cube_root(
-    loom_math_evaluation_t* evaluation,
+    loom_target_math_recipe_t recipe, loom_math_evaluation_t* evaluation,
     loom_math_evaluation_value_t* out_value) {
   // Interpolate ((1+t)^(1/3)-1)/t at cos(pi*(i+1/2)/n)/3, using
   // the limit 1/3 at zero. The separate leading term preserves powers
@@ -709,6 +753,11 @@ iree_status_t loom_math_build_cube_root(
   IREE_RETURN_IF_ERROR(loom_math_evaluation_build_unary(
       &arithmetic, LOOM_MATH_EVALUATION_UNARY_ABSF, &arithmetic.input,
       &magnitude));
+  if (recipe == LOOM_TARGET_MATH_RECIPE_CUBE_ROOT_LOG2_EXP2_F32) {
+    arithmetic.recipe_fastmath_flags = evaluation->recipe_fastmath_flags;
+    return loom_math_cube_root_log2_exp2(&arithmetic, source, &magnitude,
+                                         out_value);
+  }
   loom_value_id_t regular;
   IREE_RETURN_IF_ERROR(loom_math_evaluation_build_finite_interval(
       &arithmetic, &magnitude, wide ? 0x1p-1074 : 0x1p-149, &regular));

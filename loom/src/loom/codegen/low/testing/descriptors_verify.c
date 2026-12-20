@@ -2725,32 +2725,18 @@ static iree_status_t loom_low_verify_operand(
                             operand_index, (unsigned)operand->address_map_kind);
   }
   if (operand->address_map_kind == LOOM_LOW_OPERAND_ADDRESS_MAP_DIRECT &&
-      operand->addressable_unit_count != 0) {
+      (operand->addressable_unit_count != 0 || operand->address_state_slot)) {
     return iree_make_status(
         IREE_STATUS_INVALID_ARGUMENT,
         "low operand %" PRIu32
-        " has a direct address map with bounded addressable units",
+        " has a direct address map with a window or state slot",
         operand_index);
   }
-  const bool has_addressable_assignment =
-      operand->role == LOOM_LOW_OPERAND_ROLE_RESULT ||
-      loom_low_operand_role_is_packet_operand(operand->role);
-  if (loom_low_operand_address_map_kind_has_low_window(
-          operand->address_map_kind) &&
-      !has_addressable_assignment) {
-    return iree_make_status(
-        IREE_STATUS_INVALID_ARGUMENT,
-        "low operand %" PRIu32
-        " has a bounded address map without an SSA value operand",
-        operand_index);
-  }
-  if (loom_low_operand_address_map_kind_has_low_window(
-          operand->address_map_kind) &&
-      operand->addressable_unit_count == 0) {
+  if (operand->address_map_kind == LOOM_LOW_OPERAND_ADDRESS_MAP_TARGET_STATE &&
+      !operand->address_state_slot) {
     return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
                             "low operand %" PRIu32
-                            " has a bounded address map with no addressable "
-                            "units",
+                            " has a target-state map without a state slot",
                             operand_index);
   }
   IREE_RETURN_IF_ERROR(loom_low_verify_span(
@@ -2774,9 +2760,24 @@ static iree_status_t loom_low_verify_operand(
       }
     }
   }
-  if (loom_low_operand_address_map_kind_has_low_window(
-          operand->address_map_kind)) {
-    if (operand->addressable_unit_count < operand->unit_count) {
+  if (operand->address_map_kind != LOOM_LOW_OPERAND_ADDRESS_MAP_DIRECT) {
+    if (operand->role != LOOM_LOW_OPERAND_ROLE_RESULT &&
+        !loom_low_operand_role_is_packet_operand(operand->role)) {
+      return iree_make_status(
+          IREE_STATUS_INVALID_ARGUMENT,
+          "low operand %" PRIu32
+          " has a bounded address map without an SSA value operand",
+          operand_index);
+    }
+    if (operand->addressable_unit_count == 0) {
+      return iree_make_status(
+          IREE_STATUS_INVALID_ARGUMENT,
+          "low operand %" PRIu32
+          " has a bounded address map with no addressable units",
+          operand_index);
+    }
+    if (operand->address_map_kind == LOOM_LOW_OPERAND_ADDRESS_MAP_LOW_SUBSET &&
+        operand->addressable_unit_count < operand->unit_count) {
       return iree_make_status(
           IREE_STATUS_INVALID_ARGUMENT,
           "low operand %" PRIu32

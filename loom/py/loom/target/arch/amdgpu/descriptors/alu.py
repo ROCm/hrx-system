@@ -3087,6 +3087,24 @@ def _integer_bitwise_permute_overlays(
     *, include_vop3_literal_forms: bool = True
 ) -> tuple[AmdgpuDescriptorOverlay, ...]:
     return (
+        AmdgpuDescriptorOverlay(
+            descriptor_key="amdgpu.s_pack_ll_b32_b16",
+            instruction_name="S_PACK_LL_B32_B16",
+            mnemonic="s_pack_ll_b32_b16",
+            encoding_name="ENC_SOP2",
+            semantic_tag="integer.pack.low16",
+            schedule_class=_SCHEDULE_SALU,
+            operands=(
+                AmdgpuOperandOverlay("SDST", _sgpr_result()),
+                AmdgpuOperandOverlay(
+                    "SSRC0", _sgpr_operand("low", register_part=_REG_PART_SGPR_LOW16)
+                ),
+                AmdgpuOperandOverlay(
+                    "SSRC1", _sgpr_operand("high", register_part=_REG_PART_SGPR_LOW16)
+                ),
+            ),
+            flags=(DescriptorFlag.DEAD_REMOVABLE,),
+        ),
         _v_alignbit_b32_overlay(),
         _v_perm_b32_overlay(include_literal_operand_form=include_vop3_literal_forms),
         *(

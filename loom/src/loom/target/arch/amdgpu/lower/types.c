@@ -354,6 +354,17 @@ uint16_t loom_amdgpu_conversion_load_lanes(
     const loom_low_descriptor_set_t* descriptor_set, loom_scalar_type_t input,
     loom_scalar_type_t result) {
   if (input != LOOM_SCALAR_TYPE_F32) {
+    // Low-half packing can combine two words before crossing into VGPRs.
+    // Use a full scalar tuple so even 64-to-8 fills a four-dword store.
+    const uint32_t input_bits =
+        loom_amdgpu_integer_scalar_type_bit_count(input);
+    const uint32_t result_bits =
+        loom_amdgpu_integer_scalar_type_bit_count(result);
+    if ((input_bits == 32 || input_bits == 64) &&
+        (result_bits == 8 || result_bits == 16)) {
+      return (uint16_t)(LOOM_AMDGPU_MAX_SCALARIZED_32BIT_LANES * 32u /
+                        input_bits);
+    }
     return 0;
   }
   // V_CVT_F16_F32 and the packed nearest-even conversions can read

@@ -35,7 +35,7 @@ iree_status_t loom_math_build_exponent_count(
 
 // Builds the signed real cube root in the selected arithmetic domain.
 iree_status_t loom_math_build_cube_root(
-    loom_math_evaluation_t* evaluation,
+    loom_target_math_recipe_t recipe, loom_math_evaluation_t* evaluation,
     loom_math_evaluation_value_t* out_value);
 
 #ifdef __cplusplus

@@ -82,11 +82,11 @@ static bool loom_amdgpu_source_memory_has_scalar_carrier(
       loom_module_value(module, loom_op_const_results(load)[0]));
   const loom_op_t* narrow = use ? loom_use_user_op(*use) : NULL;
   if (!narrow || narrow->parent_block != load->parent_block ||
-      !loom_vector_fptrunc_isa(narrow)) {
+      !(loom_vector_fptrunc_isa(narrow) || loom_vector_trunci_isa(narrow))) {
     return false;
   }
   const loom_scalar_type_t element = loom_type_element_type(
-      loom_module_value_type(module, loom_vector_fptrunc_result(narrow)));
+      loom_module_value_type(module, loom_op_const_results(narrow)[0]));
   return loom_amdgpu_conversion_load_lanes(descriptor_set, storage.element_type,
                                            element) != 0;
 }

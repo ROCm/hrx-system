@@ -1000,37 +1000,6 @@ loom_cc_library(
 )
 
 loom_cc_library(
-    name = "addressability",
-    srcs = ["addressability.c"],
-    hdrs = ["addressability.h"],
-    deps = [
-        ":allocation",
-        ":descriptors",
-        ":diagnostics",
-        ":packet",
-        "//loom/src/loom/codegen/low/schedule",
-        "//loom/src/loom/error:emitter",
-        "//loom/src/loom/error:error_defs",
-        "//loom/src/loom/error:parameter",
-        "//runtime/src/iree/base",
-    ],
-)
-
-loom_cc_test(
-    name = "addressability_test",
-    srcs = ["addressability_test.cc"],
-    deps = [
-        ":addressability",
-        "//loom/src/loom/error:parameter",
-        "//loom/src/loom/ops/test",
-        "//loom/src/loom/target:facts_builder",
-        "//loom/src/loom/target/test:target_record_table",
-        "//runtime/src/iree/testing:gtest",
-        "//runtime/src/iree/testing:gtest_main",
-    ],
-)
-
-loom_cc_library(
     name = "transfer_alignment",
     hdrs = ["transfer_alignment.h"],
     deps = [
@@ -1111,7 +1080,6 @@ loom_cc_library(
     srcs = ["frame.c"],
     hdrs = ["frame.h"],
     deps = [
-        ":addressability",
         ":allocation",
         ":allocation_live_range_splitting",
         ":allocation_materialization",
