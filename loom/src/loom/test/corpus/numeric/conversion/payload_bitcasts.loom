@@ -58,7 +58,11 @@ check.scenario @all_float8_encodings {
 }
 
 func.def @reinterpret_halfwords(%input: buffer, %output: buffer) {
-  %source, %destination = buffer.assume.noalias %input, %output : buffer, buffer
+  // Permit packed halfword transfers in both directions. Every packet starts
+  // on an eight-byte boundary, including the first packet in the next row.
+  %in, %out = buffer.assume.noalias %input, %output : buffer, buffer
+  %source = buffer.assume.alignment %in {minimum_alignment = 8} : buffer
+  %destination = buffer.assume.alignment %out {minimum_alignment = 8} : buffer
   %base = index.constant 0 : offset
   %half_input = buffer.view %source[%base] : buffer -> view<144xf16>
   %bfloat_input = buffer.view %source[%base] : buffer -> view<144xbf16>

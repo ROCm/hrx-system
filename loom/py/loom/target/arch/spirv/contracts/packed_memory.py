@@ -373,9 +373,9 @@ def _bfloat_word_lanes(
         )
 
     shift = recipe.constant(16)
+    mask = recipe.constant(0xFFFF)
     if operation is SourceMemoryOperation.LOAD:
         lanes = []
-        mask = recipe.constant(0xFFFF)
         for pair_index in range(lane_count // 2):
             word = (
                 words
@@ -390,11 +390,14 @@ def _bfloat_word_lanes(
         for lane in range(0, lane_count, 2):
             low = component(value, lane_count, lane)
             high = component(value, lane_count, lane + 1)
+            # The upper bits of either carrier are unspecified. The shift
+            # discards them for the odd lane, the mask for the even lane.
+            lower = recipe.binary("bitwise_and", low, mask)
             upper = recipe.binary("shift_left_logical", high, shift)
             pairs.append(
                 recipe.emit(
                     "bitwise_or.i32",
-                    {"lhs": low, "rhs": upper},
+                    {"lhs": lower, "rhs": upper},
                     result=words if lane_count == 2 else None,
                 )
             )

@@ -1,6 +1,33 @@
 // Raw BDA, byte and halfword storage, and 32-bit register arithmetic.
 spirv.target<vulkan1_3> @storage {abi = hal_kernel, contract_feature_bits = 33158}
 
+// Truncation leaves arbitrary high bits in each 32-bit carrier. Packing
+// two BF16 payloads into a word must keep those bits out of the next lane.
+kernel.def target(@storage) @pack_truncated_halves() {
+  %unit = index.constant 1 : index
+  kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%unit, %unit, %unit) : index
+} launch(%words: buffer, %output: buffer) {
+  %base = index.constant 0 : offset
+  %source = buffer.view %words[%base] : buffer -> view<2xi32>
+  %target = buffer.view %output[%base] : buffer -> view<2xbf16>
+  %aligned = view.assume.alignment %target {minimum_alignment = 4} : view<2xbf16>
+  %wide = vector.load %source[0] : view<2xi32> -> vector<2xi32>
+  %low = vector.trunci %wide : vector<2xi32> to vector<2xi16>
+  %payload = vector.bitcast %low : vector<2xi16> to vector<2xbf16>
+  vector.store %payload, %aligned[0] : vector<2xbf16>, view<2xbf16>
+  kernel.return
+}
+
+check.case @packed_halfword_neighbors {
+  check.requires<hal.vulkan.feature> {feature = "storage_buffer_16bit_access"}
+  %words = check.generate.iota offset(-1) step(1) : tensor<2xi32>
+  %output = check.generate.fill value(42) : tensor<2xi16>
+  kernel.launch @pack_truncated_halves(%words, %output) : (tensor<2xi32>, tensor<2xi16>)
+  %expected = check.generate.iota offset(-1) step(1) : tensor<2xi16>
+  check.expect.bitwise actual(%output) expected(%expected) : tensor<2xi16>
+  check.return
+}
+
 func.def noinline @choose(%use_parameter: i1, %packed: i16, %parameter: i16) -> (i16) {
   %halfword = scf.if %use_parameter -> (i16) {
     scf.yield %parameter : i16
