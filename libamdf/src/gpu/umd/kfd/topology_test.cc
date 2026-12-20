@@ -909,37 +909,81 @@ TEST_F(KfdTopologyTest, DeviceCgroupDenialSkipsGpuBeforeSelectedEndpoint) {
 }
 
 TEST_F(KfdTopologyTest, DeviceCgroupDenialOmitsPeerBacking) {
-  WriteProperties("", 2);
+  WriteProperties("", 3);
   WritePeer(0, 2, 12345, 1);
   WritePeer(1, 8, 54321, 1);
-  FailAttributeReads(directory_ / "class/kfd/kfd/topology/nodes/2/gpu_id",
-                     EPERM);
+  WritePeer(2, 9, 67890, 1);
+  for (const char* attribute : {"6/p2p_links/1/properties", "8/gpu_id"}) {
+    SCOPED_TRACE(attribute);
+    FailAttributeReads(directory_ / "class/kfd/kfd/topology/nodes" / attribute,
+                       EPERM);
+    amdf_gpu_kfd_topology_t topology = {};
+    ASSERT_EQ(amdf_gpu_kfd_topology_initialize(
+                  &endpoint_, amdf_allocator_system(), &topology),
+              AMDF_STATUS_OK);
+    EXPECT_GT(read_failure_.attempts, 0u);
+    ASSERT_EQ(topology.memory_peers.count, 2u);
+    EXPECT_EQ(topology.memory_peers.gpu_ids[0], 12345u);
+    EXPECT_EQ(topology.memory_peers.gpu_ids[1], 67890u);
+    amdf_gpu_kfd_topology_deinitialize(&topology, amdf_allocator_system());
+  }
+}
+
+TEST_F(KfdTopologyTest, DenyingTheOnlyPeerPreservesTheComputeQueue) {
+  WriteProperties("cwsr_size 19185664\nctl_stack_size 16384\n", 1);
+  WritePeer(0, 2, 12345, 1);
+  FailAttributeReads(
+      directory_ / "class/kfd/kfd/topology/nodes/6/p2p_links/0/properties",
+      EPERM);
   amdf_gpu_kfd_topology_t topology = {};
   ASSERT_EQ(amdf_gpu_kfd_topology_initialize(
                 &endpoint_, amdf_allocator_system(), &topology),
             AMDF_STATUS_OK);
   EXPECT_GT(read_failure_.attempts, 0u);
-  ASSERT_EQ(topology.memory_peers.count, 1u);
-  EXPECT_EQ(topology.memory_peers.gpu_ids[0], 54321u);
+  EXPECT_EQ(topology.memory_peers.count, 0u);
   amdf_gpu_kfd_topology_deinitialize(&topology, amdf_allocator_system());
+
+  amdf_gpu_endpoint_profile_t* profile = nullptr;
+  ASSERT_EQ(amdf_gpu_umd_create_endpoint_profile(
+                &endpoint_, amdf_allocator_system(), &profile),
+            AMDF_STATUS_OK);
+  EXPECT_EQ(profile->queue_family_count, 1u);
+  EXPECT_EQ(profile->queue_families[0].command_type,
+            AMDF_QUEUE_COMMAND_TYPE_GPU_AQL);
+  amdf_free(amdf_allocator_system(), profile);
 }
 
 TEST_F(KfdTopologyTest, DeniedEndpointAndNativeReadFailuresPreserveOutput) {
-  WriteProperties("");
-  for (const int error : {EPERM, EACCES, EIO}) {
+  WriteProperties("io_links_count 2\n", 2);
+  WritePeer(0, 2, 12345, 1);
+  WritePeer(1, 8, 54321, 1);
+  WriteIoLink(0, 0, 0, 1);
+  // Skipping the second CPU route would incorrectly enable 64-bit atomics.
+  WriteIoLink(1, 1, 0, 9);
+  const auto expect_failure = [&](const char* attribute, int error,
+                                  amdf_status_t expected) {
+    SCOPED_TRACE(attribute);
     SCOPED_TRACE(error);
-    FailAttributeReads(directory_ / "class/kfd/kfd/topology/nodes/6/gpu_id",
+    FailAttributeReads(directory_ / "class/kfd/kfd/topology/nodes" / attribute,
                        error);
     amdf_gpu_kfd_topology_t topology;
     std::memset(&topology, 0xA5, sizeof(topology));
     const auto original = topology;
     EXPECT_EQ(amdf_gpu_kfd_topology_initialize(
                   &endpoint_, amdf_allocator_system(), &topology),
-              error == EPERM
-                  ? amdf_make_api_status(AMDF_STATUS_CODE_UNSUPPORTED)
-                  : amdf_linux_error(error));
+              expected);
     EXPECT_GT(read_failure_.attempts, 0u);
     EXPECT_EQ(std::memcmp(&topology, &original, sizeof(topology)), 0);
+  };
+  expect_failure("6/gpu_id", EPERM,
+                 amdf_make_api_status(AMDF_STATUS_CODE_UNSUPPORTED));
+  expect_failure("6/properties", EPERM, amdf_linux_error(EPERM));
+  expect_failure("6/io_links/1/properties", EPERM, amdf_linux_error(EPERM));
+  for (int error : {EACCES, EIO}) {
+    for (const char* attribute :
+         {"6/gpu_id", "6/p2p_links/1/properties", "8/gpu_id"}) {
+      expect_failure(attribute, error, amdf_linux_error(error));
+    }
   }
 }
 
