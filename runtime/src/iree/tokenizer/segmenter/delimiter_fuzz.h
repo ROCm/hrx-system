@@ -105,10 +105,13 @@ inline void FuzzDelimiter(
     if (!count && !consumed && (schedule & 1)) {
       // Each loan must extend the next segment, leaving a nonempty suffix
       // for the actual boundary even if a speculative match later fails.
-      const size_t prefix = iree_tokenizer_segmenter_state_take_prefix(state);
+      const size_t offered = iree_tokenizer_segmenter_state_prefix(state, 0);
+      const size_t prefix = (schedule & 2) ? (offered + 1) / 2 : offered;
       if (prefix) {
         if (next == expected_count || expected[next].start + lent != base ||
-            prefix >= available - base || prefix >= expected[next].end - base) {
+            offered >= available - base ||
+            offered >= expected[next].end - base ||
+            iree_tokenizer_segmenter_state_prefix(state, prefix) != offered) {
           iree_abort();
         }
         lent += prefix;

@@ -119,6 +119,10 @@ iree_status_t BlockingTokenizerEncode(iree_tokenizer_model_state_t* base_state,
   if (!segments.count || !output.capacity) {
     return iree_ok_status();
   }
+  if (segments.last_is_partial && segments.count == 1) {
+    base_state->input_position = segments.values[0].start;
+    return iree_ok_status();
+  }
   if (!state->entered) {
     state->entered = true;
     state->gate->EnterAndWait();

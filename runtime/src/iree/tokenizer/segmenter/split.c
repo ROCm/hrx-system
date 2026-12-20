@@ -393,8 +393,8 @@ static bool iree_tokenizer_segmenter_split_state_has_pending(
           iree_tokenizer_regex_cursor_has_pending(&self->regex));
 }
 
-static iree_host_size_t iree_tokenizer_segmenter_split_state_take_prefix(
-    iree_tokenizer_segmenter_state_t* state) {
+static iree_host_size_t iree_tokenizer_segmenter_split_state_prefix(
+    iree_tokenizer_segmenter_state_t* state, iree_host_size_t limit) {
   iree_tokenizer_segmenter_split_state_t* self =
       (iree_tokenizer_segmenter_split_state_t*)state;
   const iree_tokenizer_segmenter_split_t* segmenter =
@@ -417,14 +417,14 @@ static iree_host_size_t iree_tokenizer_segmenter_split_state_take_prefix(
   if (retained && same_segment && !segmenter->is_literal &&
       self->regex.best_branch != IREE_TOKENIZER_UTIL_REGEX_NO_BRANCH) {
     iree_host_size_t prefix =
-        iree_tokenizer_delimiter_take_prefix(delivery, self->regex.match_end);
+        iree_tokenizer_delimiter_prefix(delivery, self->regex.match_end, limit);
     // Deliver only the suffix still borrowed, preserving the DFA state,
     // the accepted endpoint, and the original span's anchor context.
     self->regex.match_start =
         iree_max(self->regex.match_start, delivery->input_base);
     return prefix;
   }
-  return iree_tokenizer_delimiter_take_prefix(delivery, gap_end);
+  return iree_tokenizer_delimiter_prefix(delivery, gap_end, limit);
 }
 
 static iree_status_t iree_tokenizer_segmenter_split_state_flush(
@@ -480,5 +480,5 @@ static const iree_tokenizer_segmenter_vtable_t
         .state_finalize = iree_tokenizer_segmenter_split_state_finalize,
         .state_has_pending = iree_tokenizer_segmenter_split_state_has_pending,
         .state_flush = iree_tokenizer_segmenter_split_state_flush,
-        .state_take_prefix = iree_tokenizer_segmenter_split_state_take_prefix,
+        .state_prefix = iree_tokenizer_segmenter_split_state_prefix,
 };

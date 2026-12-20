@@ -893,7 +893,8 @@ TEST(SplitSegmenterTest, RetainsLookaheadPastAnAcceptedMatch) {
     ASSERT_EQ(consumed, 0u);
     ASSERT_EQ(count, 0u);
     // Only "abb" is certain. Keep its last byte and the entire "cc" suffix.
-    EXPECT_EQ(iree_tokenizer_segmenter_state_take_prefix(state.get()), 2u);
+    EXPECT_EQ(iree_tokenizer_segmenter_state_prefix(state.get(), 0), 2u);
+    EXPECT_EQ(iree_tokenizer_segmenter_state_prefix(state.get(), 2), 2u);
     IREE_ASSERT_OK(iree_tokenizer_segmenter_state_finalize(
         state.get(), extend ? IREE_SV("bccz") : IREE_SV("bcc"), output,
         &count));

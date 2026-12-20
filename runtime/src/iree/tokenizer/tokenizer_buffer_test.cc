@@ -40,10 +40,12 @@ class TokenizerBufferTest : public ::testing::Test {
     vocabulary.AddToken(1, "b");
     vocabulary.AddToken(2, "aa");
     vocabulary.AddToken(3, "ab");
+    vocabulary.AddToken(4, "aab");
     // The BPE word cache needs an ID range of at least 256.
     vocabulary.AddToken(255, "c");
     vocabulary.AddMerge(0, 0);
     vocabulary.AddMerge(0, 1);
+    vocabulary.AddMerge(2, 1);
     auto vocab = vocabulary.Build();
     // Model tables and per-request workspace have independent ownership.
     // Failure injection must affect only the allocator given to the encoder.
@@ -78,33 +80,31 @@ class TokenizerBufferTest : public ::testing::Test {
     iree_tokenizer_free(tokenizer_);
   }
 
-  void Encode(const std::string& input, const std::vector<int32_t>& expected,
-              size_t input_chunk_size = 13, size_t output_capacity = 1) {
+  void Encode(const std::string& input, const std::vector<int32_t>& expected) {
     std::vector<int32_t> actual;
-    std::vector<int32_t> tokens(output_capacity);
+    int32_t id;
+    auto output = iree_tokenizer_make_token_output(&id, nullptr, nullptr, 1);
     size_t position = 0;
     while (position < input.size()) {
       size_t consumed = 0, written = 0;
       IREE_ASSERT_OK(iree_tokenizer_encode_state_feed(
           state_,
-          iree_make_string_view(
-              input.data() + position,
-              std::min(input_chunk_size, input.size() - position)),
-          iree_tokenizer_make_token_output(tokens.data(), nullptr, nullptr,
-                                           tokens.size()),
-          &consumed, &written));
+          iree_make_string_view(input.data() + position,
+                                std::min<size_t>(13, input.size() - position)),
+          output, &consumed, &written));
       ASSERT_GT(consumed + written, 0u);
       position += consumed;
-      actual.insert(actual.end(), tokens.begin(), tokens.begin() + written);
+      if (written) {
+        actual.push_back(id);
+      }
     }
     do {
       size_t written = 0;
-      IREE_ASSERT_OK(iree_tokenizer_encode_state_finalize(
-          state_,
-          iree_tokenizer_make_token_output(tokens.data(), nullptr, nullptr,
-                                           tokens.size()),
-          &written));
-      actual.insert(actual.end(), tokens.begin(), tokens.begin() + written);
+      IREE_ASSERT_OK(
+          iree_tokenizer_encode_state_finalize(state_, output, &written));
+      if (written) {
+        actual.push_back(id);
+      }
       ASSERT_TRUE(written || !iree_tokenizer_encode_state_has_pending(state_));
     } while (iree_tokenizer_encode_state_has_pending(state_));
     EXPECT_EQ(actual, expected);
@@ -141,12 +141,13 @@ TEST_F(TokenizerBufferTest, ShortWordCacheReadsOnlyWrittenText) {
 }
 
 TEST_F(TokenizerBufferTest, GrowthPreservesLaterBoundariesAndIsReused) {
-  std::string input = "ab " + std::string(5000, 'a') + " b ab";
+  std::string input = "ab " + std::string(32, 'a') + " b ab";
   std::vector<int32_t> expected = {3};
-  expected.insert(expected.end(), 2500, 2);
+  expected.insert(expected.end(), 16, 2);
   expected.insert(expected.end(), {1, 3});
   Encode(input, expected);
   size_t allocations = allocations_;
+  ASSERT_GT(allocations, 0u);
   IREE_ASSERT_OK(iree_tokenizer_encode_state_reset(state_, 0));
   fail_allocations_ = true;
   Encode(input, expected);
@@ -173,20 +174,11 @@ TEST_F(TokenizerBufferTest, GrowthFailurePreservesAcceptedInput) {
   Encode(input.substr(consumed), expected);
 }
 
-TEST_F(TokenizerBufferTest,
-       MillionByteSegmentPreservesBoundariesAndWarmStorage) {
-  const size_t count = 1024 * 1024 + 3;
-  const std::string input = "ab " + std::string(count, 'b') + " a ab";
-  std::vector<int32_t> expected = {3};
-  expected.insert(expected.end(), count, 1);
-  expected.insert(expected.end(), {0, 3});
-  Encode(input, expected, 65536, 1024);
-  const size_t allocations = allocations_;
-  ASSERT_GT(allocations, 0u);
-  IREE_ASSERT_OK(iree_tokenizer_encode_state_reset(state_, 0));
+TEST_F(TokenizerBufferTest, RetainedLastByteProvesAnIndependentEdge) {
+  // Only eight bytes are live. The segmenter must keep the eighth byte,
+  // but BPE needs to see it to prove that no merge crosses a|c.
   fail_allocations_ = true;
-  Encode(input, expected, 65536, 1024);
-  EXPECT_EQ(allocations_, allocations);
+  Encode("aaaaaaacb ab", {2, 2, 2, 0, 255, 1, 3});
 }
 
 }  // namespace

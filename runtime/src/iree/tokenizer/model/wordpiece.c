@@ -247,7 +247,7 @@ static iree_status_t iree_tokenizer_wordpiece_state_encode(
   *out_token_count = 0;
   iree_host_size_t segment_count = segments.count;
   if (segments.last_is_partial && segment_count) {
-    --segment_count;
+    base_state->input_position = segments.values[--segment_count].start;
   }
   iree_host_size_t index = 0, count = 0;
   iree_status_t status = iree_ok_status();

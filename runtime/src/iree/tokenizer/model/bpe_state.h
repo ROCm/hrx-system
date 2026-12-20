@@ -173,9 +173,11 @@ typedef struct iree_tokenizer_bpe_model_t {
 // interior prefix needs the caller to resubmit the unconsumed segment.
 typedef enum iree_tokenizer_bpe_phase_e {
   IREE_TOKENIZER_BPE_PHASE_SEGMENT_START = 0,
+  // An interior prefix drained. Resume at base.input_position even when
+  // the caller retains and resubmits the entire word.
+  IREE_TOKENIZER_BPE_PHASE_CONTINUE,
   IREE_TOKENIZER_BPE_PHASE_BACKTRACK_EMIT,
   IREE_TOKENIZER_BPE_PHASE_SYMBOL_EMIT,
-  IREE_TOKENIZER_BPE_PHASE_PREFIX_EMIT,
 } iree_tokenizer_bpe_phase_t;
 
 // Caller-provided fixed state with optional owned overflow workspace.
@@ -188,9 +190,9 @@ typedef struct iree_tokenizer_bpe_state_t {
 
   // Current encoding phase (see iree_tokenizer_bpe_phase_t).
   iree_tokenizer_bpe_phase_t phase;
-
-  // Logical byte origin of the current stack or symbol input.
-  iree_host_size_t segment_offset;
+  // Input bytes covered by an interior result, or zero at the true word end.
+  // The symbol queue bounds these positions to 32 bits.
+  uint32_t prefix_length;
 
   // Next compact token or live symbol to emit, according to phase.
   uint32_t emit_index;
@@ -405,10 +407,9 @@ iree_tokenizer_bpe_prefix_t iree_tokenizer_bpe_match_prefix(
     const iree_tokenizer_bpe_model_t* model, const uint8_t* data,
     iree_host_size_t size, bool ignore_merges);
 
-// Finds an interior boundary that no merge can cross.
+// Finds an interior boundary that no merge can cross for any continuation.
 iree_host_size_t iree_tokenizer_bpe_find_split(
-    const iree_tokenizer_model_t* base_model, iree_string_view_t input,
-    bool complete);
+    const iree_tokenizer_bpe_model_t* model, iree_string_view_t input);
 
 // Starts with the prefix found by the whole-segment lookup and populates
 // the backtrack stack if the input can be covered by reachable tokens.
@@ -418,12 +419,12 @@ bool iree_tokenizer_bpe_backtrack_encode(
     iree_tokenizer_bpe_prefix_t candidate);
 
 // Populates the stack with an independently encodable prefix of the
-// remaining nonempty input. Returns its byte length, or zero if the
-// remainder requires explicit merging. Whole-word overrides are resolved
-// before the first window and never apply to an interior spelling.
+// remaining nonempty input. With open input the cut must hold for every
+// continuation, even when all offered bytes fit the stack. Returns zero
+// when the proof fails. Whole-word overrides only apply to complete words.
 iree_host_size_t iree_tokenizer_bpe_backtrack_window(
     const iree_tokenizer_bpe_model_t* model, iree_tokenizer_bpe_state_t* state,
-    const uint8_t* data, iree_host_size_t size);
+    const uint8_t* data, iree_host_size_t size, bool complete);
 
 iree_status_t iree_tokenizer_bpe_encode_symbols(
     const iree_tokenizer_bpe_model_t* model, iree_tokenizer_bpe_state_t* state,

@@ -148,15 +148,12 @@ static iree_host_size_t iree_tokenizer_bpe_boundary_atom_length(
 }
 
 iree_host_size_t iree_tokenizer_bpe_find_split(
-    const iree_tokenizer_model_t* base_model, iree_string_view_t input,
-    bool complete) {
-  const iree_tokenizer_bpe_model_t* model =
-      (const iree_tokenizer_bpe_model_t*)base_model;
+    const iree_tokenizer_bpe_model_t* model, iree_string_view_t input) {
   const iree_host_size_t limit = model->backtrack_stack_capacity;
   // A new segment would get its own suffix or whole-word override.
   if (model->end_of_word_suffix_length ||
       iree_any_bit_set(model->flags, IREE_TOKENIZER_BPE_FLAG_IGNORE_MERGES) ||
-      input.size < 2 || (complete && input.size <= limit)) {
+      input.size < 2) {
     return 0;
   }
   const bool byte_level =
@@ -369,22 +366,37 @@ static bool iree_tokenizer_bpe_can_cut(
 
 iree_host_size_t iree_tokenizer_bpe_backtrack_window(
     const iree_tokenizer_bpe_model_t* model, iree_tokenizer_bpe_state_t* state,
-    const uint8_t* data, iree_host_size_t size) {
+    const uint8_t* data, iree_host_size_t size, bool complete) {
   // A suffix changes the last atom. Leave it for the explicit merge path.
   iree_host_size_t window_size =
       iree_min(model->backtrack_stack_capacity,
                model->end_of_word_suffix_length ? size - 1 : size);
+  bool interior = !complete || window_size < size;
   const bool byte_level =
       iree_any_bit_set(model->flags, IREE_TOKENIZER_BPE_FLAG_BYTE_LEVEL_INPUT);
-  if (window_size < size && !byte_level) {
+  if (interior && !byte_level) {
     window_size -= iree_unicode_utf8_incomplete_tail_length((const char*)data,
                                                             window_size);
   }
   const iree_host_size_t max_token_length =
       iree_tokenizer_vocab_max_token_length(model->vocab);
-  if (window_size < size &&
-      (!max_token_length || max_token_length > window_size / 4)) {
+  if (interior && (!max_token_length || max_token_length > window_size / 4)) {
     return 0;
+  }
+  if (interior) {
+    // A missing predecessor at the end of the window bypasses the path
+    // search below. Probe at most two UTF-8 scalar widths so a long
+    // vocabulary spelling cannot turn this into a second linear scan.
+    const iree_host_size_t tail =
+        window_size -
+        2 * iree_min(max_token_length, IREE_UNICODE_UTF8_MAX_BYTE_LENGTH);
+    const iree_host_size_t split = iree_tokenizer_bpe_find_split(
+        model,
+        iree_make_string_view((const char*)data + tail, window_size - tail));
+    if (split) {
+      window_size = tail + split;
+      interior = false;
+    }
   }
   iree_tokenizer_bpe_prefix_t prefix = iree_tokenizer_bpe_match_prefix(
       model, data, window_size, /*ignore_merges=*/false);
@@ -392,8 +404,8 @@ iree_host_size_t iree_tokenizer_bpe_backtrack_window(
                                            prefix)) {
     return 0;
   }
-  if (window_size == size) {
-    return size;
+  if (!interior) {
+    return window_size;
   }
 
   // Each prefix of the stack is canonical in isolation. It composes with

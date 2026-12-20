@@ -78,7 +78,7 @@ static iree_status_t iree_tokenizer_word_level_state_encode(
       (const iree_tokenizer_word_level_model_t*)state->model;
   iree_host_size_t complete_count = segments.count;
   if (segments.last_is_partial && complete_count > 0) {
-    --complete_count;
+    state->input_position = segments.values[--complete_count].start;
   }
   iree_status_t status = iree_ok_status();
   iree_host_size_t consumed = 0;

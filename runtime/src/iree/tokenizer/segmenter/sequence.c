@@ -318,12 +318,12 @@ static iree_status_t iree_tokenizer_segmenter_sequence_run(
       if (!produced && consumed) {
         continue;
       }
-      // An unmatched prefix may already be irrevocably part of the next
+      // A confirmed prefix may already be irrevocably part of the next
       // segment. Keep the next matcher open across that prefix so its own
       // partial matches and anchors survive.
       if (!produced && !last) {
         const iree_host_size_t prefix =
-            iree_tokenizer_segmenter_state_take_prefix(child);
+            iree_tokenizer_segmenter_state_prefix(child, IREE_HOST_SIZE_MAX);
         if (prefix) {
           span->start += prefix;
           parent = (iree_tokenizer_segment_t){0, prefix};
@@ -429,8 +429,8 @@ static bool iree_tokenizer_segmenter_sequence_state_has_pending(
 // At a stall, an open last child is holding a prefix lent through every
 // upstream child. If it can lend part of that same prefix to an enclosing
 // sequence, update the borrowed spans just as process would.
-static iree_host_size_t iree_tokenizer_segmenter_sequence_state_take_prefix(
-    iree_tokenizer_segmenter_state_t* base_state) {
+static iree_host_size_t iree_tokenizer_segmenter_sequence_state_prefix(
+    iree_tokenizer_segmenter_state_t* base_state, iree_host_size_t limit) {
   iree_tokenizer_segmenter_sequence_state_t* state =
       (iree_tokenizer_segmenter_sequence_state_t*)base_state;
   const iree_tokenizer_segmenter_sequence_t* segmenter =
@@ -439,10 +439,14 @@ static iree_host_size_t iree_tokenizer_segmenter_sequence_state_take_prefix(
   if (state->spans[last].kind != IREE_TOKENIZER_SEGMENTER_SPAN_OPEN) {
     return 0;
   }
-  state->spans[last].start += iree_tokenizer_segmenter_state_take_prefix(
-      iree_tokenizer_segmenter_sequence_get_child_state(state, segmenter,
-                                                        last));
-  return iree_tokenizer_segmenter_sequence_consume(state);
+  const iree_host_size_t available = iree_tokenizer_segmenter_state_prefix(
+      iree_tokenizer_segmenter_sequence_get_child_state(state, segmenter, last),
+      limit);
+  if (limit && available) {
+    state->spans[last].start += iree_min(available, limit);
+    iree_tokenizer_segmenter_sequence_consume(state);
+  }
+  return available;
 }
 
 //===----------------------------------------------------------------------===//
@@ -459,6 +463,5 @@ static const iree_tokenizer_segmenter_vtable_t
         .state_finalize = iree_tokenizer_segmenter_sequence_state_finalize,
         .state_has_pending =
             iree_tokenizer_segmenter_sequence_state_has_pending,
-        .state_take_prefix =
-            iree_tokenizer_segmenter_sequence_state_take_prefix,
+        .state_prefix = iree_tokenizer_segmenter_sequence_state_prefix,
 };
