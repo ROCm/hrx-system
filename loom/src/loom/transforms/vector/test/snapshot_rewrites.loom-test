@@ -757,3 +757,51 @@ func.def @adjacent_views(%data: buffer, %base: offset, %last: i32) {
   }
   func.return
 }
+
+// ====
+
+// RUN: pass target=spirv:vulkan1.3+bda+extended-types target-legalize{mode=eager},canonicalize,dce
+
+// Each four-lane read fits in a word. Keep the contiguous reads of each
+// input together and retire their differences before starting another group.
+func.def @subtract_byte_rows(%rows: view<2x256xi8>) {
+  %data = view.assume.alignment %rows {minimum_alignment = 16} : view<2x256xi8>
+  %x = vector.load %data[0, 0] : view<2x256xi8> -> vector<256xi8>
+  %y = vector.load %data[1, 0] : view<2x256xi8> -> vector<256xi8>
+  %r = vector.subi %x, %y : vector<256xi8>
+  vector.store %r, %data[0, 0] : vector<256xi8>, view<2x256xi8>
+  func.return
+}
+
+// ----
+func.def @subtract_byte_rows(%rows: view<2x256xi8>) {
+  %data = view.assume.alignment %rows {minimum_alignment = 16} : view<2x256xi8>
+  %5 = index.constant 0 : index
+  %6 = index.constant 256 : index
+  %7 = index.constant 16 : index
+  scf.for %8 = [%5 to %6 step %7] {
+    %9 = index.constant 4 : index
+    %10 = index.add %8, %9 : index
+    %11 = index.constant 8 : index
+    %12 = index.add %8, %11 : index
+    %13 = index.constant 12 : index
+    %14 = index.add %8, %13 : index
+    %15 = vector.load %data[0, %8] : view<2x256xi8> -> vector<4xi8>
+    %16 = vector.load %data[0, %10] : view<2x256xi8> -> vector<4xi8>
+    %17 = vector.load %data[0, %12] : view<2x256xi8> -> vector<4xi8>
+    %18 = vector.load %data[0, %14] : view<2x256xi8> -> vector<4xi8>
+    %19 = vector.load %data[1, %8] : view<2x256xi8> -> vector<4xi8>
+    %20 = vector.load %data[1, %10] : view<2x256xi8> -> vector<4xi8>
+    %21 = vector.load %data[1, %12] : view<2x256xi8> -> vector<4xi8>
+    %22 = vector.load %data[1, %14] : view<2x256xi8> -> vector<4xi8>
+    %23 = vector.subi %15, %19 : vector<4xi8>
+    %24 = vector.subi %16, %20 : vector<4xi8>
+    %25 = vector.subi %17, %21 : vector<4xi8>
+    %26 = vector.subi %18, %22 : vector<4xi8>
+    vector.store %23, %data[0, %8] : vector<4xi8>, view<2x256xi8>
+    vector.store %24, %data[0, %10] : vector<4xi8>, view<2x256xi8>
+    vector.store %25, %data[0, %12] : vector<4xi8>, view<2x256xi8>
+    vector.store %26, %data[0, %14] : vector<4xi8>, view<2x256xi8>
+  }
+  func.return
+}

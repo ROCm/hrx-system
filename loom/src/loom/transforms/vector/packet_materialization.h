@@ -109,6 +109,18 @@ iree_status_t loom_vector_packet_materialize(
     const loom_vector_packet_slice_t* slice,
     loom_vector_packetized_value_t** out_value);
 
+// Reads adjacent packets at the first use of each input. For a streamed group,
+// |slices| gives the packet coordinates and |base| is zero. For a snapshot,
+// |slices| is NULL and |base| advances through the static partition, so
+// full-width splats dominate later groups. The static operation limit bounds
+// the total number of input packets held for a multi-packet group.
+iree_status_t loom_vector_packet_capture_group(
+    loom_vector_packetization_t* packetization,
+    const loom_vector_packetized_value_t* root,
+    const loom_vector_packet_shape_t* shape, uint32_t base, uint32_t count,
+    const loom_vector_packet_slice_t* slices,
+    loom_vector_packet_value_t* results);
+
 // Computes the exact number of operations needed to materialize one dynamic
 // packet from every selected producer. Returns false when the offset facts do
 // not intersect the source domain or the operation count overflows.

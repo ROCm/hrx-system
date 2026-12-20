@@ -639,8 +639,8 @@ static loom_vector_packet_read_group_t loom_vector_packet_plan_read_group(
   return plan;
 }
 
-// Keep only the completed results live across the next packet's reads.
-// An invalid origin selects a bounded static prefix or suffix.
+// Issue one group of reads before its stores. An invalid origin selects
+// a bounded static prefix or suffix.
 static iree_status_t loom_vector_packet_store_read_group(
     loom_vector_packetization_t* packetization,
     const loom_vector_packet_shape_t* shape,
@@ -654,6 +654,14 @@ static iree_status_t loom_vector_packet_store_read_group(
   const bool native =
       iree_any_bit_set(packetization->selection_flags,
                        LOOM_VECTOR_PACKET_SELECTION_FLAG_NATIVE_TRANSFERS);
+  // Keep each input's reads together if even a full row group fits in
+  // one native packet. Use the same order in the prefix and suffix.
+  // For wider inputs, retire each packet's operands before the next reads.
+  const bool group_inputs =
+      native && count > 1 && packetization->streamed_load_count > 1 &&
+      (uint64_t)LOOM_VECTOR_PACKET_ROW_GROUP_LIMIT * shape->chunk_lane_count *
+              packetization->maximum_load_element_bit_count <=
+          packetization->policy->native_bit_counts[0];
   for (uint32_t slot = 0; slot < count; ++slot) {
     const uint32_t i = native ? slot : count - 1u - slot;
     if (origin == LOOM_VALUE_ID_INVALID) {
@@ -663,10 +671,18 @@ static iree_status_t loom_vector_packet_store_read_group(
           builder, shape, origin, first + i, destination->op->location,
           &slices[i]));
     }
-    loom_vector_packetized_value_t* value = NULL;
-    IREE_RETURN_IF_ERROR(loom_vector_packet_materialize(
-        packetization, destination->footprint->value, &slices[i], &value));
-    results[i] = value->packet;
+    if (!group_inputs) {
+      loom_vector_packetized_value_t* value = NULL;
+      IREE_RETURN_IF_ERROR(loom_vector_packet_materialize(
+          packetization, destination->footprint->value, &slices[i], &value));
+      results[i] = value->packet;
+    }
+  }
+  if (group_inputs) {
+    const loom_vector_packetized_value_t* root =
+        loom_vector_packet_find(packetization, destination->footprint->value);
+    IREE_RETURN_IF_ERROR(loom_vector_packet_capture_group(
+        packetization, root, shape, /*base=*/0, count, slices, results));
   }
   for (uint32_t i = 0; i < count; ++i) {
     IREE_RETURN_IF_ERROR(loom_vector_packet_store(
