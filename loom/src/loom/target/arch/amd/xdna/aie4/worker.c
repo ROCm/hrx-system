@@ -157,7 +157,7 @@ typedef struct loom_aie4_block_t {
   uint32_t first_cycle;
   // Positive on comparison headers replaced by LS, LE and LC setup.
   uint32_t trip_count;
-  // Final idle cycles expressed by widening the padding at LE.
+  // Final idle cycles covered by the padding before the next fetch group.
   uint8_t drain_cycles;
   // Bytes added to idle packets in the body before a useful LE packet.
   uint8_t idle_padding;
@@ -705,16 +705,25 @@ static iree_status_t loom_aie4_end_block(loom_aie4_core_program_t* program,
 
 // A jump destination is a 32-byte fetch boundary. Fallthrough-only
 // successors can start at the very next packet.
-static void loom_aie4_begin_block(loom_aie4_core_program_t* program,
-                                  loom_aie4_block_t* layout) {
+static void loom_aie4_begin_successor(loom_aie4_core_program_t* program,
+                                      loom_aie4_block_t* block,
+                                      uint32_t first) {
+  loom_aie4_block_t* next = &block[1];
   uint32_t address = loom_aie4_position(program);
-  if (layout->aligned) {
+  if (next->aligned) {
     const uint32_t padding = (0u - address) & (LOOM_AIE4_FETCH_BYTES - 1);
-    program->end += padding / sizeof(kNop);
+    if (padding) {
+      // A partial fetch group fits in two idle packets. Widen the last
+      // unoccupied cycles of the predecessor, including jump delay slots.
+      // |first| excludes the delay slots that align a call's return PC.
+      const uint32_t issued = iree_max(program->count, first);
+      block->drain_cycles = (uint8_t)iree_min(program->end - issued, 2u);
+      program->extra_bytes += padding;
+    }
     address += padding;
   }
-  layout->address = address;
-  layout->first_cycle = program->end;
+  next->address = address;
+  next->first_cycle = program->end;
 }
 
 // The preceding block drains before writing LS, LE and finally LC. These
@@ -1133,7 +1142,7 @@ static iree_status_t loom_aie4_layout_function(
     if (b && blocks[b - 1].trip_count) {
       loom_aie4_end_loop(&program, &blocks[b - 1], cycle, minimum_loop_end);
     }
-    loom_aie4_begin_block(&program, &blocks[b + 1]);
+    loom_aie4_begin_successor(&program, &blocks[b], first);
     // A jump may enter a target from anywhere or fall through its delay
     // slots. Count the guaranteed instruction bytes from that boundary.
     if (blocks[b].branches.count || blocks[b + 1].aligned) {
