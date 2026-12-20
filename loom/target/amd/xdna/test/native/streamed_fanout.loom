@@ -73,16 +73,11 @@ pipeline.def @receiver(%column: index, %row: index, %rounds: index, %base: index
   pipeline.compose @store_bands[%column, %row, %base, %count](%results, %output) : [index, index, index, index](channel<tile<16xf32>>, buffer)
 }
 
-pipeline.def @forward(%column: index, %near_row: index, %plane: index, %period: index, %count: index) run(%input: buffer, %left: channel<tile<16xf32>>, %right: channel<tile<16xf32>>) {
+pipeline.def @ingress(%column: index, %row: index, %start: index, %period: index, %count: index) run(%input: buffer, %records: channel<tile<16xf32>>) {
   %c0 = index.constant 0 : index
   %c1 = index.constant 1 : index
-  %c2 = index.constant 2 : index
-  %span = index.constant 51 : index
   %stride = index.constant 80 : index
-  %start = index.mul %plane, %span : index
-  %memory = pipeline.memory<workgroup>[%column, 1] : pool
-  %records = func.call @ring(%memory, %c2) : (pool, index) -> (channel<tile<16xf32>>)
-  pipeline.strand workers([%column, %near_row], [1, 1], [1, 1]) {
+  pipeline.strand workers([%column, %row], [1, 1], [1, 1]) {
     scf.for %i = [%c0 to %count step %c1] {
       %panel = index.rem %i, %period : index
       %record = index.add %start, %panel : index
@@ -96,6 +91,17 @@ pipeline.def @forward(%column: index, %near_row: index, %plane: index, %period: 
       channel.publish %write : write<tile<16xf32>>
     }
   }
+}
+
+pipeline.def @forward(%column: index, %near_row: index, %plane: index, %period: index, %count: index) run(%input: buffer, %left: channel<tile<16xf32>>, %right: channel<tile<16xf32>>) {
+  %c0 = index.constant 0 : index
+  %c1 = index.constant 1 : index
+  %c2 = index.constant 2 : index
+  %span = index.constant 51 : index
+  %start = index.mul %plane, %span : index
+  %memory = pipeline.memory<workgroup>[%column, 1] : pool
+  %records = func.call @ring(%memory, %c2) : (pool, index) -> (channel<tile<16xf32>>)
+  pipeline.compose @ingress[%column, %near_row, %start, %period, %count](%input, %records) : [index, index, index, index, index](buffer, channel<tile<16xf32>>)
   pipeline.strand workers([%column, %near_row], [1, 1], [1, 1]) {
     scf.for %i = [%c0 to %count step %c1] {
       %read, %payload = channel.acquire %records : channel<tile<16xf32>> -> (read<tile<16xf32>>, view<16xf32>)
@@ -289,7 +295,7 @@ pipeline.def<kernel> public retain @replicas() run(%source: buffer, %destination
   pipeline.compose @store_bands[%c1, %row, %c1, %count](%d1, %output) : [index, index, index, index](channel<tile<16xf32>>, buffer)
 }
 
-func.def @replicas_reference(%source: buffer, %destination: buffer) {
+func.def @gain_products(%source: buffer, %destination: buffer, %private: i1) {
   %origin = index.constant 0 : offset
   %input = buffer.view %source[%origin] : buffer -> view<2x51x20xf32>
   %output = buffer.view %destination[%origin] : buffer -> view<51x2x5x8xf32>
@@ -299,18 +305,32 @@ func.def @replicas_reference(%source: buffer, %destination: buffer) {
   %half = index.constant 8 : index
   %span = index.constant 17 : index
   %count = index.constant 51 : index
+  %groups = index.constant 3 : index
+  %other_base = scf.select %private, %groups, %c0 : index
   scf.for %i = [%c0 to %count step %c1] {
     %group = index.div %i, %span : index
+    %other = index.add %other_base, %group : index
     scf.for %j = [%c0 to %width step %c1] {
       %gain = view.load %input[0, %group, %j] : view<2x51x20xf32> -> f32
       %value = view.load %input[1, %i, %j] : view<2x51x20xf32> -> f32
+      %second = view.load %input[0, %other, %j] : view<2x51x20xf32> -> f32
       %scaled = scalar.mulf %value, %gain : f32
+      %product = scalar.mulf %value, %second : f32
       %row = index.div %j, %half : index
       %lane = index.rem %j, %half : index
       view.store %scaled, %output[%i, %row, 0, %lane] : f32, view<51x2x5x8xf32>
-      view.store %scaled, %output[%i, %row, 1, %lane] : f32, view<51x2x5x8xf32>
+      view.store %product, %output[%i, %row, 1, %lane] : f32, view<51x2x5x8xf32>
+      scf.if %private {
+        view.store %value, %output[%i, %row, 2, %lane] : f32, view<51x2x5x8xf32>
+      }
     }
   }
+  func.return
+}
+
+func.def @replicas_reference(%source: buffer, %destination: buffer) {
+  %private = scalar.constant false : i1
+  func.call @gain_products(%source, %destination, %private) : (buffer, buffer, i1)
   func.return
 }
 
@@ -319,6 +339,86 @@ check.scenario @unequal_rates {
     %input = check.generate.iota offset(1.0) step(1.0) : tensor<2040xf32>
     %output = check.generate.fill value(-13.0) : tensor<4080xf32>
     check.compare<@replicas, @replicas_reference>(%input, %output) : (tensor<2040xf32>, tensor<4080xf32>) -> () {
+      check.expect.bitwise actual(%input) expected(%input) : tensor<2040xf32>
+      check.expect.bitwise actual(%output) expected(%output) : tensor<4080xf32>
+    }
+  }
+  check.return
+}
+
+// Two receivers drain a private coefficient every 17 shared records. A
+// third receiver uses no coefficients and can reach the next record sooner.
+// The shared records enter from either column and wrap unequal rings.
+pipeline.def<kernel> public retain @mixed_readers() run(%source: buffer, %destination: buffer) {
+  %x, %y = buffer.assume.noalias %source, %destination : buffer, buffer
+  %input, %output = buffer.assume.alignment %x, %y {minimum_alignment = 64} : buffer, buffer
+  %c0 = index.constant 0 : index
+  %c1 = index.constant 1 : index
+  %c2 = index.constant 2 : index
+  %c3 = index.constant 3 : index
+  %count = index.constant 51 : index
+  %sender = config.get @inner_column : index
+  %memory = pipeline.memory<workgroup>[%sender, 1] : pool
+  %left = pipeline.memory<workgroup>[0, 2] : pool
+  %right = pipeline.memory<workgroup>[1, 2] : pool
+  %last = pipeline.memory<workgroup>[1, 3] : pool
+  %shared = func.call @ring(%memory, %c2) : (pool, index) -> (channel<tile<16xf32>>)
+  %a = func.call @ring(%left, %c1) : (pool, index) -> (channel<tile<16xf32>>)
+  %b = func.call @ring(%right, %c1) : (pool, index) -> (channel<tile<16xf32>>)
+  %c = func.call @ring(%last, %c2) : (pool, index) -> (channel<tile<16xf32>>)
+  %g0 = func.call @ring(%left, %c1) : (pool, index) -> (channel<tile<16xf32>>)
+  %g1 = func.call @ring(%right, %c1) : (pool, index) -> (channel<tile<16xf32>>)
+  %d0 = func.call @ring(%left, %c1) : (pool, index) -> (channel<tile<16xf32>>)
+  %d1 = func.call @ring(%right, %c1) : (pool, index) -> (channel<tile<16xf32>>)
+  %d2 = func.call @ring(%last, %c1) : (pool, index) -> (channel<tile<16xf32>>)
+  pipeline.compose @ingress[%sender, %c2, %count, %count, %count](%input, %shared) : [index, index, index, index, index](buffer, channel<tile<16xf32>>)
+  pipeline.compose @ingress[%c0, %c2, %c0, %c3, %c3](%input, %g0) : [index, index, index, index, index](buffer, channel<tile<16xf32>>)
+  pipeline.compose @ingress[%c1, %c2, %c3, %c3, %c3](%input, %g1) : [index, index, index, index, index](buffer, channel<tile<16xf32>>)
+  pipeline.strand workers([%sender, 2], [1, 1], [1, 1]) {
+    scf.for %i = [%c0 to %count step %c1] {
+      %read, %payload = channel.acquire %shared : channel<tile<16xf32>> -> (read<tile<16xf32>>, view<16xf32>)
+      %r0, %r1, %r2 = channel.fanout %read : read<tile<16xf32>> -> (read<tile<16xf32>>, read<tile<16xf32>>, read<tile<16xf32>>)
+      %w0, %v0 = channel.reserve %a : channel<tile<16xf32>> -> (write<tile<16xf32>>, view<16xf32>)
+      %w1, %v1 = channel.reserve %b : channel<tile<16xf32>> -> (write<tile<16xf32>>, view<16xf32>)
+      %w2, %v2 = channel.reserve %c : channel<tile<16xf32>> -> (write<tile<16xf32>>, view<16xf32>)
+      channel.copy %r0 -> %w0 : read<tile<16xf32>>, write<tile<16xf32>>
+      channel.copy %r1 -> %w1 : read<tile<16xf32>>, write<tile<16xf32>>
+      channel.copy %r2 -> %w2 : read<tile<16xf32>>, write<tile<16xf32>>
+    }
+  }
+  pipeline.strand workers([0, 2], [1, 1], [1, 1]) {
+    func.call @apply_gains(%g0, %a, %d0) : (channel<tile<16xf32>>, channel<tile<16xf32>>, channel<tile<16xf32>>)
+  }
+  pipeline.strand workers([1, 2], [1, 1], [1, 1]) {
+    func.call @apply_gains(%g1, %b, %d1) : (channel<tile<16xf32>>, channel<tile<16xf32>>, channel<tile<16xf32>>)
+  }
+  pipeline.strand workers([1, 3], [1, 1], [1, 1]) {
+    scf.for %i = [%c0 to %count step %c1] {
+      %read, %src = channel.acquire %c : channel<tile<16xf32>> -> (read<tile<16xf32>>, view<16xf32>)
+      %value = vector.load %src[0] : view<16xf32> -> vector<16xf32>
+      channel.release %read : read<tile<16xf32>>
+      %write, %dst = channel.reserve %d2 : channel<tile<16xf32>> -> (write<tile<16xf32>>, view<16xf32>)
+      vector.store %value, %dst[0] : vector<16xf32>, view<16xf32>
+      channel.publish %write : write<tile<16xf32>>
+    }
+  }
+  pipeline.compose @store_bands[%c0, %c2, %c0, %count](%d0, %output) : [index, index, index, index](channel<tile<16xf32>>, buffer)
+  pipeline.compose @store_bands[%c1, %c2, %c1, %count](%d1, %output) : [index, index, index, index](channel<tile<16xf32>>, buffer)
+  pipeline.compose @store_bands[%c1, %c3, %c2, %count](%d2, %output) : [index, index, index, index](channel<tile<16xf32>>, buffer)
+}
+
+func.def @mixed_reference(%source: buffer, %destination: buffer) {
+  %private = scalar.constant true : i1
+  func.call @gain_products(%source, %destination, %private) : (buffer, buffer, i1)
+  func.return
+}
+
+check.scenario @shared_values_private_gains {
+  check.trial[3](%trial: index, %entropy: check.entropy) {
+    %seed = check.entropy.read %entropy[%trial] : check.entropy -> i64
+    %input = check.generate.random.uniform seed(%seed) range(1.0 to 2.0) : tensor<2040xf32>
+    %output = check.generate.fill value(-13.0) : tensor<4080xf32>
+    check.compare<@mixed_readers, @mixed_reference>(%input, %output) : (tensor<2040xf32>, tensor<4080xf32>) -> () {
       check.expect.bitwise actual(%input) expected(%input) : tensor<2040xf32>
       check.expect.bitwise actual(%output) expected(%output) : tensor<4080xf32>
     }
