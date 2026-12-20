@@ -1305,11 +1305,12 @@ TEST_F(LowAllocationTargetConstraintsTest,
        FixedValuesRespectRetainedOperandWindow) {
   loom_module_t* module = module_;
   const uint16_t reg_class_id = RegisterClassId(IREE_SV("test.phys"));
+  constexpr uint32_t kUnitCount = 2;
   loom_value_id_t value;
   IREE_ASSERT_OK(loom_module_define_value(
       module,
       loom_low_register_type(target_.descriptor_set->stable_id, reg_class_id,
-                             1),
+                             kUnitCount),
       &value));
   loom_module_value_ordinal_scratch_acquire(module);
   loom_module_value_ordinal_scratch_set(module, value, 0);
@@ -1326,22 +1327,24 @@ TEST_F(LowAllocationTargetConstraintsTest,
   interval.value_class.register_descriptor_set_stable_id =
       target_.descriptor_set->stable_id;
   interval.value_class.register_class_id = reg_class_id;
-  interval.unit_count = 1;
+  interval.unit_count = kUnitCount;
   interval.end_point = 1;
-  uint32_t zero = 0, one = 1;
+  uint32_t interval_index = 0;
   loom_liveness_analysis_t liveness = {
       .intervals = &interval,
       .interval_count = 1,
       .value_ids = &value,
       .value_count = 1,
-      .value_interval_indices = &zero,
+      .value_interval_indices = &interval_index,
   };
   loom_low_allocation_unit_liveness_value_t unit_value = {};
+  uint32_t start_points[kUnitCount] = {0, 0};
+  uint32_t end_points[kUnitCount] = {1, 1};
   loom_low_allocation_unit_liveness_t unit_liveness = {
       .values = &unit_value,
-      .start_points = &zero,
-      .end_points = &one,
-      .point_count = 1,
+      .start_points = start_points,
+      .end_points = end_points,
+      .point_count = kUnitCount,
   };
   uint64_t incomplete_storage_words[] = {0};
   unit_liveness.values_with_incomplete_storage_segments = {
@@ -1352,9 +1355,9 @@ TEST_F(LowAllocationTargetConstraintsTest,
   loom_low_placement_table_t placement = {
       .operand_constraints_by_interval = &operand,
   };
-  // The class's ABI-fixed window at 32 is legal storage, but still cannot be
-  // encoded by an operand restricted to the first eight registers.
-  for (uint32_t location : {7, 8, 32}) {
+  // Only the first pair fits in the low subset. The pair at 7 straddles
+  // its end. Even the class's ABI-fixed range at 32 obeys this limit.
+  for (uint32_t location : {6, 7, 8, 32}) {
     DiagnosticCapture capture = {};
     const iree_diagnostic_emitter_t emitter = {CaptureDiagnostic, &capture};
     loom_low_allocation_target_constraints_t constraints = {};
@@ -1362,7 +1365,8 @@ TEST_F(LowAllocationTargetConstraintsTest,
         module, function_op_, &target_, nullptr, 0, nullptr, 0, emitter,
         &arena_, &constraints));
     const loom_low_allocation_fixed_value_t fixed = {
-        value, LOOM_LOW_ALLOCATION_LOCATION_PHYSICAL_REGISTER, location, 1};
+        value, LOOM_LOW_ALLOCATION_LOCATION_PHYSICAL_REGISTER, location,
+        kUnitCount};
     IREE_ASSERT_OK(
         loom_low_allocation_target_constraints_resolve_fixed_locations(
             &constraints, &liveness, &domain,
@@ -1374,9 +1378,9 @@ TEST_F(LowAllocationTargetConstraintsTest,
           loom_low_allocation_target_constraints_finalize_fixed_values(
               &constraints, &liveness, &unit_liveness, &arena_));
     }
-    EXPECT_EQ(constraints.error_count, location < 8 ? 0u : 1u);
-    EXPECT_EQ(constraints.fixed_value_count, location < 8 ? 1u : 0u);
-    if (location >= 8) {
+    EXPECT_EQ(constraints.error_count, location == 6 ? 0u : 1u);
+    EXPECT_EQ(constraints.fixed_value_count, location == 6 ? 1u : 0u);
+    if (location != 6) {
       EXPECT_EQ(capture.error, LOOM_ERR_BACKEND_022);
     }
   }

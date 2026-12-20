@@ -125,7 +125,8 @@ typedef enum loom_low_operand_address_map_kind_e {
   // Operand directly encodes only the low |addressable_unit_count| units. A
   // nonzero address-state slot also requires that slot's low window.
   LOOM_LOW_OPERAND_ADDRESS_MAP_LOW_SUBSET = 1,
-  // Operand encodes a low window selected by target-owned address state.
+  // Target state supplies high bits of the tuple base. Consecutive units
+  // may extend into the next window within the allocated register class.
   LOOM_LOW_OPERAND_ADDRESS_MAP_TARGET_STATE = 2,
 } loom_low_operand_address_map_kind_t;
 
@@ -955,13 +956,10 @@ typedef struct loom_low_operand_t {
   uint16_t unit_count;
   // Operand register-address mapping.
   loom_low_operand_address_map_kind_t address_map_kind;
-  // Directly addressable low units for bounded address maps, or zero when the
-  // map directly addresses the selected register class.
+  // LOW_SUBSET extent, TARGET_STATE base window size, or zero for DIRECT.
   uint16_t addressable_unit_count;
-  // Target-owned state slot controlling the encoded address window. For a
-  // target-state map it selects the assigned window; for a low-subset map it
-  // requires the low window. Zero means the operand does not participate in
-  // target address state.
+  // Slot selecting the base window for TARGET_STATE or window zero for
+  // LOW_SUBSET. Zero means the operand uses no target address state.
   uint16_t address_state_slot;
   // Target-owned data-format identifier.
   uint16_t data_format_id;
@@ -2402,10 +2400,6 @@ uint16_t loom_low_descriptor_operand_packet_index(
     const loom_low_descriptor_set_t* descriptor_set,
     const loom_low_descriptor_t* descriptor, uint16_t descriptor_operand_index);
 
-// Returns the stable diagnostic spelling for an operand address map.
-iree_string_view_t loom_low_operand_address_map_kind_name(
-    loom_low_operand_address_map_kind_t kind);
-
 // Returns true if |kind| names a known operand address map.
 static inline bool loom_low_operand_address_map_kind_is_valid(
     loom_low_operand_address_map_kind_t kind) {
@@ -2417,21 +2411,6 @@ static inline bool loom_low_operand_address_map_kind_is_valid(
     default:
       return false;
   }
-}
-
-// Returns true when |kind| uses an operand-local low-address window.
-static inline bool loom_low_operand_address_map_kind_has_low_window(
-    loom_low_operand_address_map_kind_t kind) {
-  return kind == LOOM_LOW_OPERAND_ADDRESS_MAP_LOW_SUBSET ||
-         kind == LOOM_LOW_OPERAND_ADDRESS_MAP_TARGET_STATE;
-}
-
-// Returns true when |operand| must fit a target-encodable low-register window
-// before final emission.
-static inline bool loom_low_operand_requires_low_window_assignment(
-    const loom_low_operand_t* operand) {
-  return loom_low_operand_address_map_kind_has_low_window(
-      operand->address_map_kind);
 }
 
 // Returns the stable diagnostic spelling for an immediate kind.

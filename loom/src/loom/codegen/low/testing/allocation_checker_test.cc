@@ -270,6 +270,16 @@ TEST_F(AllocationCheckerTest, RejectsRequiredRegisterInSpillSlot) {
             LOOM_LOW_ALLOCATION_CHECK_VIOLATION_ASSIGNMENT_SHAPE);
 }
 
+TEST_F(AllocationCheckerTest, ChecksTheAssignedRegisterAgainstTheLowSubset) {
+  loom_low_placement_operand_constraints_t constraints[2] = {};
+  frame_.allocation.placement.operand_constraints_by_interval = constraints;
+  constraints[1].addressable_unit_count = 2;
+  EXPECT_EQ(Check().violation_count, 0u);
+  assignments_[1].location_base = 2;
+  EXPECT_EQ(Check().first_violation.kind,
+            LOOM_LOW_ALLOCATION_CHECK_VIOLATION_ASSIGNMENT_SHAPE);
+}
+
 TEST_F(AllocationCheckerTest, RejectsExpandedDefinitionAwayFromDefinition) {
   assignments_[0].flags =
       LOOM_LOW_ALLOCATION_ASSIGNMENT_FLAG_EXPANDED_EXECUTION_DEFINITION;

@@ -67,6 +67,7 @@ static void loom_low_allocation_checker_record(
 }
 
 static bool loom_low_allocation_checker_assignment_shape_is_valid(
+    const loom_low_allocation_table_t* allocation,
     const loom_low_allocation_assignment_t* assignment,
     const loom_liveness_interval_t* interval) {
   const loom_low_allocation_assignment_flags_t unknown_flags =
@@ -85,6 +86,19 @@ static bool loom_low_allocation_checker_assignment_shape_is_valid(
                        LOOM_LOW_ALLOCATION_ASSIGNMENT_FLAG_REQUIRES_REGISTER) &&
       !loom_low_allocation_assignment_is_register_like(assignment)) {
     return false;
+  }
+  const loom_low_placement_operand_constraints_t* constraints =
+      allocation->placement.operand_constraints_by_interval;
+  if (constraints &&
+      loom_low_allocation_assignment_is_register_like(assignment)) {
+    const uint16_t limit =
+        constraints[interval - allocation->liveness.intervals]
+            .addressable_unit_count;
+    if (limit &&
+        (uint64_t)assignment->location_base + assignment->location_count >
+            limit) {
+      return false;
+    }
   }
   if (!iree_any_bit_set(
           assignment->flags,
@@ -354,8 +368,8 @@ static iree_status_t loom_low_allocation_checker_assignments(
     }
     seen[assignment_index] = 1;
     if (interval == NULL ||
-        !loom_low_allocation_checker_assignment_shape_is_valid(assignment,
-                                                               interval) ||
+        !loom_low_allocation_checker_assignment_shape_is_valid(
+            allocation, assignment, interval) ||
         assignment->end_point <
             loom_low_allocation_checker_storage_end_point(interval) ||
         assignment->unit_count != interval->unit_count ||

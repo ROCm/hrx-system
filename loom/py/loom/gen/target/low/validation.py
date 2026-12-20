@@ -93,44 +93,12 @@ _PHYSICAL_DESCRIPTOR_LIMITS = _PhysicalDescriptorLimits()
 
 @dataclass(frozen=True, slots=True)
 class _PhysicalComponent:
-    # Descriptor operand rows collapsed into this tied component.
-    operand_indices: tuple[int, ...]
-    # Canonical resources accepted by every row in this tied component.
-    resource_keys: frozenset[str]
     # Allocation units occupied before the packet executes.
     pre_width: int
     # Allocation units occupied after the packet executes.
     post_width: int
-
-
-@dataclass(frozen=True, slots=True)
-class _PhysicalAddressWindow:
-    # Allocation units in each independently addressable window.
-    window_size: int
-    # Largest base remainder that keeps the component inside one window.
-    maximum_base_remainder: int
-
-
-@dataclass(frozen=True, slots=True)
-class _PhysicalBaseDomain:
-    # Largest base that keeps the complete component inside the resource.
+    # Last base permitted by the bank and all low-subset operands tied here.
     maximum_base: int
-    # Periodic address-window restrictions applied to candidate bases.
-    address_windows: tuple[_PhysicalAddressWindow, ...]
-
-    def first_at_or_above(self, lower_bound: int) -> int | None:
-        """Returns the least admissible base at or above `lower_bound`."""
-
-        candidate = lower_bound
-        while candidate <= self.maximum_base:
-            previous_candidate = candidate
-            for window in self.address_windows:
-                remainder = candidate % window.window_size
-                if remainder > window.maximum_base_remainder:
-                    candidate += window.window_size - remainder
-            if candidate == previous_candidate:
-                return candidate
-        return None
 
 
 def _physical_resource_key(register_class: RegClass) -> str:
@@ -275,44 +243,8 @@ def _descriptor_tied_operand_roots(descriptor: Descriptor) -> tuple[int, ...]:
     return tuple(find(operand_index) for operand_index in range(len(parent)))
 
 
-def _component_base_domain(
-    descriptor: Descriptor,
-    component: _PhysicalComponent,
-    resource_capacity: int,
-    early_clobber_results: frozenset[int],
-) -> _PhysicalBaseDomain:
-    component_width = max(component.pre_width, component.post_width)
-    maximum_base = resource_capacity - component_width
-    address_windows = []
-    for operand_index in component.operand_indices:
-        operand = descriptor.operands[operand_index]
-        reads_pre, writes_post = _operand_phase_accesses(
-            operand,
-            is_early_clobber=operand_index in early_clobber_results,
-        )
-        if not reads_pre and not writes_post:
-            continue
-        if operand.address_map_kind is OperandAddressMapKind.LOW_SUBSET:
-            maximum_base = min(
-                maximum_base,
-                operand.addressable_unit_count - operand.unit_count,
-            )
-        elif operand.address_map_kind is OperandAddressMapKind.TARGET_STATE:
-            address_windows.append(
-                _PhysicalAddressWindow(
-                    window_size=operand.addressable_unit_count,
-                    maximum_base_remainder=(operand.addressable_unit_count - operand.unit_count),
-                )
-            )
-    return _PhysicalBaseDomain(
-        maximum_base=maximum_base,
-        address_windows=tuple(address_windows),
-    )
-
-
 def _solve_physical_component_order_pair(
     components: Sequence[_PhysicalComponent],
-    base_domains: Sequence[_PhysicalBaseDomain],
     pre_order: tuple[int, ...],
     post_order: tuple[int, ...],
 ) -> bool:
@@ -335,8 +267,8 @@ def _solve_physical_component_order_pair(
     while ready:
         component_index = ready.pop()
         visited_count += 1
-        base = base_domains[component_index].first_at_or_above(lower_bounds[component_index])
-        if base is None:
+        base = lower_bounds[component_index]
+        if base > components[component_index].maximum_base:
             return False
         for successor_index, width in successors[component_index]:
             lower_bounds[successor_index] = max(lower_bounds[successor_index], base + width)
@@ -347,20 +279,14 @@ def _solve_physical_component_order_pair(
 
 
 @cache
-def _physical_components_admit_placement(
-    components: tuple[_PhysicalComponent, ...],
-    base_domains: tuple[_PhysicalBaseDomain, ...],
-) -> bool:
+def _physical_components_admit_placement(components: tuple[_PhysicalComponent, ...]) -> bool:
+    if any(component.maximum_base < 0 for component in components):
+        return False
     pre_components = tuple(index for index, component in enumerate(components) if component.pre_width)
     post_components = tuple(index for index, component in enumerate(components) if component.post_width)
     for pre_order in permutations(pre_components):
         for post_order in permutations(post_components):
-            if _solve_physical_component_order_pair(
-                components,
-                base_domains,
-                pre_order,
-                post_order,
-            ):
+            if _solve_physical_component_order_pair(components, pre_order, post_order):
                 return True
     return False
 
@@ -580,12 +506,13 @@ def validate_physical_descriptor_set(
                         f"descriptor set '{descriptor_set.key}' descriptor '{descriptor.key}' assigns address-state slot {operand.address_state_slot} to multiple untied physical components"
                     )
 
-        components: list[_PhysicalComponent] = []
+        linear_components: dict[str, list[_PhysicalComponent]] = {}
         ordered_component_rows = list(rows_by_component.values())
         for component_rows in ordered_component_rows:
             legal_resource_keys: set[str] | None = None
             pre_width = 0
             post_width = 0
+            maximum_base = maximum_resource_capacity
             late_widths: dict[str, int] = {}
             for operand_index, operand, physical_classes in component_rows:
                 operand_resource_keys = {_physical_resource_key(register_class) for register_class in physical_classes}
@@ -601,6 +528,8 @@ def validate_physical_descriptor_set(
                     pre_width = max(pre_width, operand.unit_count)
                 if writes_post:
                     post_width = max(post_width, operand.unit_count)
+                if (reads_pre or writes_post) and operand.address_map_kind is OperandAddressMapKind.LOW_SUBSET:
+                    maximum_base = min(maximum_base, operand.addressable_unit_count - operand.unit_count)
                 physical_class_names = {register_class.name for register_class in physical_classes}
                 for alternative in operand.reg_alts:
                     if alternative.late_read_subgroup_size is not None and alternative.reg_class in physical_class_names:
@@ -611,15 +540,18 @@ def validate_physical_descriptor_set(
                 raise ValueError(f"descriptor set '{descriptor_set.key}' descriptor '{descriptor.key}' tied physical component [{operand_names}] has no common storage resource")
             # Each bank sees only the timing of its selected alternatives. The
             # envelope covers every execution width supported by the descriptor.
-            components.extend(
-                _PhysicalComponent(
-                    operand_indices=tuple(operand_index for operand_index, _, _ in component_rows),
-                    resource_keys=frozenset((resource_key,)),
-                    pre_width=pre_width,
-                    post_width=max(post_width, late_widths.get(resource_key, 0)),
+            for resource_key in sorted(legal_resource_keys):
+                # Explicit register domains are proved against their atomic storage below.
+                if resource_key == "explicit-physical-registers":
+                    continue
+                bank_post_width = max(post_width, late_widths.get(resource_key, 0))
+                linear_components.setdefault(resource_key, []).append(
+                    _PhysicalComponent(
+                        pre_width=pre_width,
+                        post_width=bank_post_width,
+                        maximum_base=min(maximum_base, resources[resource_key] - max(pre_width, bank_post_width)),
+                    )
                 )
-                for resource_key in sorted(legal_resource_keys)
-            )
 
         _validate_physical_metric(
             descriptor_set.key,
@@ -641,14 +573,7 @@ def validate_physical_descriptor_set(
         # Register-class alternatives are selected by the types in low IR, not
         # by this proof. Every independent component that accepts a resource can
         # therefore select it in the same packet and must fit simultaneously.
-        for resource_key, resource_capacity in resources.items():
-            resource_components = tuple(component for component in components if resource_key in component.resource_keys)
-            if not resource_components:
-                continue
-            # Exact physical domains were proved against their atomic storage
-            # above. They are not interchangeable positions in a linear bank.
-            if resource_key == "explicit-physical-registers":
-                continue
+        for resource_key, resource_components in linear_components.items():
             _validate_physical_metric(
                 descriptor_set.key,
                 f"resource '{resource_key}' component count",
@@ -666,18 +591,9 @@ def validate_physical_descriptor_set(
                 limits.maximum_phase_order_pair_count,
                 descriptor_key=descriptor.key,
             )
-            base_domains = tuple(
-                _component_base_domain(
-                    descriptor,
-                    component,
-                    resource_capacity,
-                    early_clobber_results,
-                )
-                for component in resource_components
-            )
-            if any(domain.first_at_or_above(0) is None for domain in base_domains) or not _physical_components_admit_placement(resource_components, base_domains):
+            if not _physical_components_admit_placement(tuple(resource_components)):
                 raise ValueError(
-                    f"descriptor set '{descriptor_set.key}' descriptor '{descriptor.key}' physical resource '{resource_key}' does not admit a legal pre/post placement within {resource_capacity} units"
+                    f"descriptor set '{descriptor_set.key}' descriptor '{descriptor.key}' physical resource '{resource_key}' does not admit a legal pre/post placement within {resources[resource_key]} units"
                 )
 
     _validate_physical_metric(
@@ -1562,7 +1478,7 @@ def validate_descriptor_operands(descriptor: Descriptor) -> DescriptorOperandLay
                 raise ValueError(f"descriptor '{descriptor.key}' operand '{operand.field_name}' bounded address map must apply to an SSA value operand")
             if operand.addressable_unit_count == 0:
                 raise ValueError(f"descriptor '{descriptor.key}' operand '{operand.field_name}' bounded address map must set an addressable unit count")
-            if operand.addressable_unit_count < operand.unit_count:
+            if operand.address_map_kind is OperandAddressMapKind.LOW_SUBSET and operand.addressable_unit_count < operand.unit_count:
                 raise ValueError(f"descriptor '{descriptor.key}' operand '{operand.field_name}' bounded address map covers fewer units than the operand consumes")
             if not any(reg_alt.reg_class is not None for reg_alt in operand.reg_alts):
                 raise ValueError(f"descriptor '{descriptor.key}' operand '{operand.field_name}' bounded address map requires a concrete register-class alternative")

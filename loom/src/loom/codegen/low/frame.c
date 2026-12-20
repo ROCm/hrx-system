@@ -8,7 +8,6 @@
 
 #include <string.h>
 
-#include "loom/codegen/low/addressability.h"
 #include "loom/codegen/low/allocation_live_range_splitting.h"
 #include "loom/codegen/low/diagnostics.h"
 #include "loom/codegen/low/function.h"
@@ -657,27 +656,6 @@ static void loom_low_emission_frame_accumulate_materialization(
   summary->spill_store_bytes += result->spill_bytes;
   summary->reload_count += result->reload_count;
   summary->reload_bytes += result->reload_bytes;
-}
-
-static iree_status_t loom_low_emission_frame_validate_final(
-    const loom_low_emission_frame_options_t* frame_options,
-    const loom_low_emission_frame_spill_free_options_t* options,
-    const loom_low_emission_frame_t* frame, iree_arena_allocator_t* arena,
-    bool* out_accepted) {
-  *out_accepted = false;
-  loom_low_addressability_validation_result_t addressability_result = {0};
-  IREE_RETURN_IF_ERROR(loom_low_addressability_validate_allocated_packets(
-      &frame->schedule, &frame->allocation, frame_options->emitter,
-      &addressability_result));
-  if (addressability_result.error_count != 0) {
-    return iree_ok_status();
-  }
-  if (options->validate_frame == NULL) {
-    *out_accepted = true;
-    return iree_ok_status();
-  }
-  return options->validate_frame(options->validate_frame_user_data, frame,
-                                 arena, out_accepted);
 }
 
 static bool loom_low_emission_frame_crosses_new_pressure_cliff(
@@ -1475,11 +1453,14 @@ static iree_status_t loom_low_emission_frame_build_spill_free_impl(
           module, low_func_op, frame_options, required_register_values,
           expanded_execution_values, rematerialization.per_user_values,
           frame_checkpoint, repair_arena, scratch_arena, statistics, &frame));
-      bool accepted = false;
-      IREE_RETURN_IF_ERROR(loom_low_emission_frame_validate_final(
-          frame_options, spill_free_options, &frame, scratch_arena, &accepted));
-      if (!accepted) {
-        return iree_ok_status();
+      if (spill_free_options->validate_frame) {
+        bool accepted = false;
+        IREE_RETURN_IF_ERROR(spill_free_options->validate_frame(
+            spill_free_options->validate_frame_user_data, &frame, scratch_arena,
+            &accepted));
+        if (!accepted) {
+          return iree_ok_status();
+        }
       }
       IREE_RETURN_IF_ERROR(
           loom_low_emission_frame_emit_diagnostics(frame_options, &frame));
