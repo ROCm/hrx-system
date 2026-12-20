@@ -969,6 +969,38 @@ static bool loom_value_fact_condition_result_is_unchanged(
          forwarded[loom_value_def_index(source)] == forwarded[result_index];
 }
 
+// A bit-clearing loop counts visits if its other state advances by one.
+// A predicate visits the body at most once, so a literal seed and its
+// folded successor also establish the equation, including across wrap.
+static bool loom_value_fact_loop_counts_bits(
+    const loom_value_fact_table_t* table, const loom_module_t* module,
+    loom_loop_like_t loop, const loom_op_t* yield, const loom_type_t* types,
+    const loom_value_fact_loop_equations_t* equations) {
+  const uint16_t mask = equations->domain.index;
+  const uint16_t tally = 1 - mask;
+  if (loom_value_fact_recurrence_increments_by_one(
+          loom_value_fact_recurrence_set_lookup(&equations->recurrences,
+                                                tally))) {
+    return true;
+  }
+  if (loom_type_element_type(types[mask]) != LOOM_SCALAR_TYPE_I1) {
+    return false;
+  }
+  const loom_value_fact_recurrence_operand_t seed =
+      loom_value_fact_recurrence_operand_make(
+          table, module, loom_loop_like_iter_args(loop).values[tally]);
+  const loom_value_fact_recurrence_operand_t next =
+      loom_value_fact_recurrence_operand_make(
+          table, module, loom_op_const_operands(yield)[tally]);
+  if (!seed.is_literal || !next.is_literal) {
+    return false;
+  }
+  const int32_t width =
+      loom_scalar_type_bitwidth(loom_type_element_type(types[tally]));
+  const uint64_t delta = (uint64_t)next.literal - (uint64_t)seed.literal;
+  return (delta & (UINT64_MAX >> (64 - width))) == 1;
+}
+
 static iree_status_t loom_value_fact_table_compute_condition_loop_summary(
     loom_value_fact_table_t* table, const loom_module_t* module,
     loom_loop_like_t loop, loom_loop_like_exits_t exits,
@@ -1048,8 +1080,6 @@ static iree_status_t loom_value_fact_table_compute_condition_loop_summary(
       IREE_RETURN_IF_ERROR(loom_value_fact_loop_build_condition_induction(
           table, module, loop, exits, scratch_arena, &induction));
       recurrence = loom_value_fact_induction_facts(table, module, &induction);
-      IREE_RETURN_IF_ERROR(loom_value_fact_table_set_condition_induction(
-          table, condition_region, induction));
       if (induction.value != LOOM_VALUE_ID_INVALID) {
         forwarding.domain.index =
             loom_value_def_index(loom_module_value(module, induction.value));
@@ -1061,7 +1091,17 @@ static iree_status_t loom_value_fact_table_compute_condition_loop_summary(
             &forwarding.recurrences));
         forwarding.domain.trip_count = recurrence.trip_count;
         forwarding.domain.trip_count_kind = recurrence.trip_count_kind;
+        // Preserve the tally equation after the solve releases its scratch.
+        if (induction.update ==
+                LOOM_VALUE_FACT_INDUCTION_UPDATE_CLEAR_LOWEST_BIT &&
+            header_count == 2 &&
+            loom_value_fact_loop_counts_bits(table, module, loop, yield, types,
+                                             &forwarding)) {
+          induction.flags |= LOOM_VALUE_FACT_INDUCTION_COUNTS_BITS;
+        }
       }
+      IREE_RETURN_IF_ERROR(loom_value_fact_table_set_condition_induction(
+          table, condition_region, induction));
     }
     if (recurrence.trip_count_kind == LOOM_LOOP_TRIP_COUNT_EXACT &&
         recurrence.trip_count == 0) {

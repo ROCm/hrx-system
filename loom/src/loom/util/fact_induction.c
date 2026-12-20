@@ -265,15 +265,27 @@ static loom_value_fact_induction_t loom_value_fact_induction_match(
     const loom_value_fact_table_t* table, const loom_module_t* module,
     const loom_value_fact_recurrence_scope_t* scope, const loom_block_t* header,
     const loom_value_id_t* initial, const loom_value_id_t* backedge,
-    const loom_op_t* compare, bool continue_on_true,
+    loom_value_id_t condition, const loom_op_t* compare, bool continue_on_true,
     loom_value_fact_induction_flags_t flags) {
   const loom_value_fact_induction_t unknown = {.value = LOOM_VALUE_ID_INVALID};
   loom_value_fact_induction_guard_t guard;
   loom_value_id_t bound;
   loom_loop_bound_flags_t bound_flags;
-  if (!loom_value_fact_induction_comparison(table, module, compare, header,
-                                            continue_on_true, &guard, &bound,
-                                            &bound_flags)) {
+  if (!compare) {
+    // For a one-bit mask x != 0 becomes x and x & (x - 1) becomes
+    // false. The backedge itself must supply the immutable zero.
+    const loom_value_t* predicate = loom_module_value(module, condition);
+    if (!continue_on_true || !loom_value_is_block_arg(predicate) ||
+        loom_value_def_block(predicate) != header) {
+      return unknown;
+    }
+    guard = (loom_value_fact_induction_guard_t){.counter = condition,
+                                                .step = LOOM_VALUE_ID_INVALID};
+    bound = backedge[loom_value_def_index(predicate)];
+    bound_flags = LOOM_LOOP_BOUND_NONE;
+  } else if (!loom_value_fact_induction_comparison(
+                 table, module, compare, header, continue_on_true, &guard,
+                 &bound, &bound_flags)) {
     return unknown;
   }
   const loom_value_id_t counter = guard.counter;
@@ -302,6 +314,12 @@ static loom_value_fact_induction_t loom_value_fact_induction_match(
       .bound_flags = bound_flags,
       .flags = flags,
   };
+  if (!compare) {
+    induction.update = LOOM_VALUE_FACT_INDUCTION_UPDATE_CLEAR_LOWEST_BIT;
+    return induction.bound.is_literal && induction.bound.literal == 0
+               ? induction
+               : unknown;
+  }
   const loom_value_id_t next =
       loom_value_fact_table_query_identity(table, induction.next_value);
   const loom_op_t* update = loom_value_fact_induction_defining_op(module, next);
@@ -419,9 +437,6 @@ static loom_value_fact_induction_t loom_value_fact_induction_recognize(
         .flags = LOOM_VALUE_FACT_INDUCTION_EXITS_AT_HEADER,
     };
   }
-  if (!compare) {
-    return unknown;
-  }
   const loom_cfg_edge_info_t* entry = &graph->edges[loop->entries.unique_index];
   const loom_cfg_edge_info_t* backedge =
       &graph->edges[loop->backedges.unique_index];
@@ -440,7 +455,8 @@ static loom_value_fact_induction_t loom_value_fact_induction_recognize(
   };
   return loom_value_fact_induction_match(
       table, module, &scope, header, loom_cfg_br_args(entry_branch).values,
-      loom_cfg_br_args(backedge_branch).values, compare, continue_on_true,
+      loom_cfg_br_args(backedge_branch).values, condition, compare,
+      continue_on_true,
       loop->exits.count > 1 ? LOOM_VALUE_FACT_INDUCTION_MAY_EXIT_EARLY
                             : LOOM_VALUE_FACT_INDUCTION_NONE);
 }
@@ -518,7 +534,7 @@ loom_value_fact_induction_t loom_value_fact_condition_loop_induction(
         .flags = LOOM_VALUE_FACT_INDUCTION_EXITS_AT_HEADER,
     };
   }
-  if (!compare || compare->parent_block != before) {
+  if (compare && compare->parent_block != before) {
     return unknown;
   }
   loom_value_fact_loop_scope_t owner = {.module = module, .loop = loop};
@@ -526,7 +542,7 @@ loom_value_fact_induction_t loom_value_fact_condition_loop_induction(
       loom_value_fact_loop_scope(&owner, exits);
   return loom_value_fact_induction_match(
       table, module, &scope, before, initial.values,
-      loom_op_const_operands(yield), compare, guard_truth,
+      loom_op_const_operands(yield), guard, compare, guard_truth,
       guard != selector || !guard_truth
           ? LOOM_VALUE_FACT_INDUCTION_MAY_EXIT_EARLY
           : LOOM_VALUE_FACT_INDUCTION_NONE);

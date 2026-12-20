@@ -85,6 +85,10 @@ loom_value_fact_recurrence_set_lookup(
   return set->records ? set->records[slot] : NULL;
 }
 
+// True when the retained translation advances by a literal one each trip.
+bool loom_value_fact_recurrence_increments_by_one(
+    const loom_value_fact_recurrence_t* recurrence);
+
 // Evaluates a retained equation using the current initial/increment facts and
 // an independently proven exact or upper-bounded trip count. Literal operands
 // retain their immutable numeric value through a solver reset. Every

@@ -32,6 +32,8 @@ enum loom_value_fact_induction_flag_bits_e {
   // The header guard compares the next state produced by the backedge update
   // instead of the current header argument.
   LOOM_VALUE_FACT_INDUCTION_GUARD_USES_NEXT = 1u << 3,
+  // In a two-state structured loop the other argument counts cleared bits.
+  LOOM_VALUE_FACT_INDUCTION_COUNTS_BITS = 1u << 4,
 };
 typedef uint8_t loom_value_fact_induction_flags_t;
 

@@ -433,6 +433,44 @@ check.scenario @bit_counts_wide_values {
   check.return
 }
 
+// Clearing the low bit counts at word width. The tally wraps at byte width.
+func.def @seeded_byte_tally(%input: buffer, %output: buffer) {
+  %base = index.constant 0 : offset
+  %inputs = buffer.view %input[%base] : buffer -> view<2xi32>
+  %output_word = buffer.view %output[%base] : buffer -> view<1xi32>
+  %word = view.load %inputs[0] : view<2xi32> -> i32
+  %initial = view.load %inputs[1] : view<2xi32> -> i32
+  %seed = scalar.trunci %initial : i32 to i8
+  %empty = scalar.constant 0 : i32
+  %step = scalar.constant 1 : i32
+  %visit = scalar.constant 1 : i8
+  %rest, %tally = scf.while(%remaining = %word : i32, %count = %seed : i8) -> (i32, i8) {
+    %more = scalar.cmpi ne, %remaining, %empty : i32
+    scf.condition %more, %remaining, %count : i1, i32, i8
+  } do(%bits: i32, %subtotal: i8) {
+    %below = scalar.subi %bits, %step : i32
+    %next = scalar.andi %bits, %below : i32
+    %updated = scalar.addi %subtotal, %visit : i8
+    scf.yield %next, %updated : i32, i8
+  }
+  %result = scalar.extsi %tally : i8 to i32
+  view.store %result, %output_word[0] : i32, view<1xi32>
+  func.return
+}
+
+check.scenario @seeded_byte_tally_values {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    // All 32 bits are set. Adding 32 to 127 wraps to -97.
+    %input = check.generate.iota offset(-1) step(128) : tensor<2xi32>
+    %output = check.generate.fill value(0) : tensor<1xi32>
+    %expected = check.generate.fill value(-97) : tensor<1xi32>
+    check.compare<@seeded_byte_tally>(%input, %output) : (tensor<2xi32>, tensor<1xi32>) -> () {
+      check.expect.bitwise actual(%output) expected(%expected) : tensor<1xi32>
+    }
+  }
+  check.return
+}
+
 // A sparse worklist repeatedly observes cttz under a nonzero loop condition.
 // Zero inputs skip the body; all-bits-set inputs visit the full word.
 func.def @bitmask_walk(%input: buffer, %output: buffer) {
