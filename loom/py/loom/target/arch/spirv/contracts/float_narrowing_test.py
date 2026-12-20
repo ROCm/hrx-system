@@ -17,7 +17,7 @@ from loom.target.arch.spirv.contracts.logical_core import (
     SPIRV_LOGICAL_CORE_CONTRACT_FRAGMENT,
 )
 from loom.target.arch.spirv.features import feature_bits_value
-from loom.target.contracts import DescriptorRule, GuardKind
+from loom.target.contracts import DescriptorEmitForm, DescriptorRule, GuardKind
 
 _FLOAT_KINDS = frozenset(
     {
@@ -144,6 +144,26 @@ def test_narrowing_preserves_packet_width_and_independent_register_types() -> No
                     assert (not_nan in selected_facts) == (not_nan in facts)
                 else:
                     assert first.report_key.startswith("exact_")
+
+
+def test_narrowing_to_halfwords_and_bytes_only_shifts_by_constants() -> None:
+    # With room for the fraction and rounding bits in a normal F32, no
+    # lane needs to keep its own subnormal shift distance or rounding bias.
+    for lanes in range(5):
+        for rule in float_width_narrow_rules(lanes):
+            shape = _narrowing_shape(rule)
+            if shape[2] == "f32":
+                continue
+            constants = set()
+            for step in rule.emit:
+                key = step.descriptor.key
+                if step.form is DescriptorEmitForm.CONST or (
+                    key.startswith("spirv.op_composite_construct.")
+                    and all(value in constants for value in step.operands.values())
+                ):
+                    constants.add(step.results["dst"])
+                elif key.startswith("spirv.op_shift_"):
+                    assert step.operands["rhs"] in constants, (shape, step)
 
 
 def test_bfloat_narrowing_exact_value_rules_use_the_short_recipe() -> None:

@@ -187,13 +187,12 @@ low.func.def target<x86.avx2.core> abi(object_function) abi_layout({signature = 
   %8 = copy %7 : reg<x86.gpr32> -> reg<x86.gpr32>
   %9 = and.imm.gpr32 %8 {imm32 = 1}
   %10 = add.imm.gpr32 %9 {imm32 = 32767}
-  %11 = copy %5 : reg<x86.gpr32> -> reg<x86.gpr32>
-  %12 = add.gpr32 %11, %10
-  %13 = shr.imm.gpr32 %12 {shift = 16}
-  %14 = and.imm.gpr32 %5 {imm32 = 2147483647}
-  %15 = cmp.sgt.imm.gpr32 %14, 2139095040
-  %16 = or.imm.gpr32 %7 {imm32 = 64}
-  %result = select.gpr32 %15, %16, %13
+  %11 = add.gpr32 %10, %5
+  %12 = shr.imm.gpr32 %11 {shift = 16}
+  %13 = and.imm.gpr32 %5 {imm32 = 2147483647}
+  %14 = cmp.sgt.imm.gpr32 %13, 2139095040
+  %15 = or.imm.gpr32 %7 {imm32 = 64}
+  %result = select.gpr32 %14, %15, %12
   return %result
 }
 

@@ -44,12 +44,11 @@ from loom.target.emit.float_narrowing import (
     F16_SOURCE_FORMAT,
     F32_FORMAT,
     F64_FORMAT,
-    BfloatNarrowing,
     BinaryFloatFormat,
+    FloatNarrowing,
     IntegerNarrowingDescriptors,
     IntegerNarrowingImmediateForms,
     NarrowFloatFormat,
-    build_f32_bits_to_bf16_emits,
     build_integer_bits_to_narrow_float_emits,
 )
 from loom.target.low_descriptors import Descriptor
@@ -317,35 +316,13 @@ def _rule(
     )
 
 
-def _f32_to_bf16_rule(
-    descriptor_lookup: _DescriptorLookup,
-    descriptors: IntegerNarrowingDescriptors,
-    narrowing: BfloatNarrowing,
-) -> DescriptorRule:
-    emits = (
-        _float_bits_emit(descriptor_lookup, 32),
-        *build_f32_bits_to_bf16_emits(
-            descriptors,
-            ValueRef.temporary("input_bits"),
-            ValueRef.result("result"),
-            narrowing=narrowing,
-        ),
-    )
-    return _rule(
-        _F32,
-        _BF16,
-        emits,
-        narrowing.report_key("binary32"),
-        fact_guards=narrowing.fact_guards(),
-    )
-
-
 def _f32_to_narrow_rule(
     descriptor_lookup: _DescriptorLookup,
     descriptors: IntegerNarrowingDescriptors,
     result_type: TypePattern,
     result_format: NarrowFloatFormat,
     result_name: str,
+    narrowing: FloatNarrowing = FloatNarrowing.RNE_PRESERVE_NAN,
 ) -> DescriptorRule:
     emits = (
         _float_bits_emit(descriptor_lookup, 32),
@@ -355,9 +332,16 @@ def _f32_to_narrow_rule(
             result_format,
             ValueRef.temporary("input_bits"),
             ValueRef.result("result"),
+            narrowing=narrowing,
         ),
     )
-    return _rule(_F32, result_type, emits, f"exact_binary32_to_{result_name}")
+    return _rule(
+        _F32,
+        result_type,
+        emits,
+        narrowing.report_key("binary32", result_name),
+        fact_guards=narrowing.fact_guards(),
+    )
 
 
 def _f64_to_narrow_rule(
@@ -418,64 +402,31 @@ def x86_float_narrowing_rules(
 
     i32_descriptors = _integer_narrowing_descriptors(descriptor_lookup, 32)
     i64_descriptors = _integer_narrowing_descriptors(descriptor_lookup, 64)
+    f16 = (_F16, F16_FORMAT, "binary16")
+    bf16 = (_BF16, BF16_FORMAT, "bfloat16")
+    float8 = (
+        (_F8E4M3, F8E4M3_FORMAT, "float8_e4m3"),
+        (_F8E5M2, F8E5M2_FORMAT, "float8_e5m2"),
+    )
     return (
         *(
-            _f32_to_bf16_rule(descriptor_lookup, i32_descriptors, narrowing)
-            for narrowing in BfloatNarrowing
-        ),
-        _f32_to_narrow_rule(
-            descriptor_lookup,
-            i32_descriptors,
-            _F16,
-            F16_FORMAT,
-            "binary16",
-        ),
-        _f32_to_narrow_rule(
-            descriptor_lookup,
-            i32_descriptors,
-            _F8E4M3,
-            F8E4M3_FORMAT,
-            "float8_e4m3",
-        ),
-        _f32_to_narrow_rule(
-            descriptor_lookup,
-            i32_descriptors,
-            _F8E5M2,
-            F8E5M2_FORMAT,
-            "float8_e5m2",
+            _f32_to_narrow_rule(descriptor_lookup, i32_descriptors, *bf16, narrowing)
+            for narrowing in FloatNarrowing
         ),
         *(
-            _integer_carrier_to_float8_rule(
-                i32_descriptors,
-                source_type,
-                source_format,
-                source_name,
-                result_type,
-                result_format,
-                result_name,
-            )
-            for source_type, source_format, source_name in (
+            _f32_to_narrow_rule(descriptor_lookup, i32_descriptors, *destination)
+            for destination in (f16, *float8)
+        ),
+        *(
+            _integer_carrier_to_float8_rule(i32_descriptors, *source, *destination)
+            for source in (
                 (_F16, F16_SOURCE_FORMAT, "binary16"),
                 (_BF16, BF16_SOURCE_FORMAT, "bfloat16"),
             )
-            for result_type, result_format, result_name in (
-                (_F8E4M3, F8E4M3_FORMAT, "float8_e4m3"),
-                (_F8E5M2, F8E5M2_FORMAT, "float8_e5m2"),
-            )
+            for destination in float8
         ),
         *(
-            _f64_to_narrow_rule(
-                descriptor_lookup,
-                i64_descriptors,
-                result_type,
-                result_format,
-                result_name,
-            )
-            for result_type, result_format, result_name in (
-                (_F16, F16_FORMAT, "binary16"),
-                (_BF16, BF16_FORMAT, "bfloat16"),
-                (_F8E4M3, F8E4M3_FORMAT, "float8_e4m3"),
-                (_F8E5M2, F8E5M2_FORMAT, "float8_e5m2"),
-            )
+            _f64_to_narrow_rule(descriptor_lookup, i64_descriptors, *destination)
+            for destination in (f16, bf16, *float8)
         ),
     )

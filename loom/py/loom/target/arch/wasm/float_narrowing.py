@@ -30,14 +30,11 @@ from loom.target.emit.float_narrowing import (
     F16_SOURCE_FORMAT,
     F32_FORMAT,
     F64_FORMAT,
-    BfloatNarrowing,
     BinaryFloatFormat,
+    FloatNarrowing,
     FloatNarrowingDescriptors,
     IntegerNarrowingDescriptors,
     NarrowFloatFormat,
-    NarrowFloatSubnormalRounding,
-    build_f32_bits_to_bf16_with_recipe,
-    build_f32_to_bf16_emits,
     build_float_bits_to_narrow_float_with_recipe,
     build_float_to_narrow_float_emits,
     build_integer_bits_to_narrow_float_emits,
@@ -138,22 +135,12 @@ class _PackedNarrowingRecipe(SimdProgram):
         return self.binary(result_name, descriptor.key, lhs, rhs)
 
     @staticmethod
-    def reinterpret_float_as_integer(
+    def unary(
         result_name: str, descriptor: Descriptor | None, value: ValueRef
     ) -> ValueRef:
         if descriptor is not None:
             raise ValueError(
                 "packed float and integer lanes must alias one v128 carrier"
-            )
-        return value
-
-    @staticmethod
-    def reinterpret_integer_as_float(
-        result_name: str, descriptor: Descriptor | None, value: ValueRef
-    ) -> ValueRef:
-        if descriptor is not None:
-            raise ValueError(
-                "packed integer and float lanes must alias one v128 carrier"
             )
         return value
 
@@ -245,13 +232,18 @@ def _f32_narrowing_descriptors(
     )
 
 
-def _f32_to_bf16_rule(
+def _f32_to_narrow_float_rule(
     descriptors: FloatNarrowingDescriptors,
     type_guard: Callable[[str, TypePattern], Guard],
-    narrowing: BfloatNarrowing,
+    result_type: TypePattern,
+    narrow_format: NarrowFloatFormat,
+    result_name: str,
+    narrowing: FloatNarrowing = FloatNarrowing.RNE_PRESERVE_NAN,
 ) -> DescriptorRule:
-    emits = build_f32_to_bf16_emits(
+    emits = build_float_to_narrow_float_emits(
         descriptors,
+        F32_FORMAT,
+        narrow_format,
         ValueRef.operand("input"),
         ValueRef.result("result"),
         narrowing=narrowing,
@@ -261,38 +253,11 @@ def _f32_to_bf16_rule(
         descriptor=emits[-1].descriptor,
         guards=(
             type_guard("input", _F32),
-            type_guard("result", _BF16),
+            type_guard("result", result_type),
             *narrowing.fact_guards(),
         ),
         emit=emits,
-        report_key=narrowing.report_key("binary32"),
-    )
-
-
-def _f32_to_narrow_float_rule(
-    descriptors: FloatNarrowingDescriptors,
-    type_guard: Callable[[str, TypePattern], Guard],
-    result_type: TypePattern,
-    narrow_format: NarrowFloatFormat,
-    report_key: str,
-) -> DescriptorRule:
-    emits = build_float_to_narrow_float_emits(
-        descriptors,
-        F32_FORMAT,
-        narrow_format,
-        ValueRef.operand("input"),
-        ValueRef.result("result"),
-        subnormal_rounding=NarrowFloatSubnormalRounding.RNE_FLOAT_ADD,
-    )
-    return DescriptorRule(
-        source_op=scalar_conversion.scalar_fptrunc,
-        descriptor=emits[-1].descriptor,
-        guards=(
-            type_guard("input", _F32),
-            type_guard("result", result_type),
-        ),
-        emit=emits,
-        report_key=report_key,
+        report_key=narrowing.report_key("binary32", result_name),
     )
 
 
@@ -386,24 +351,14 @@ def _f32_packet_to_narrow_float_rule(
         reinterpret_float_as_integer=None,
         reinterpret_integer_as_float=None,
     )
-    if result_element == "bf16":
-        build_f32_bits_to_bf16_with_recipe(
-            recipe,
-            ValueRef.operand("input"),
-            payloads,
-            narrowing=BfloatNarrowing.RNE_PRESERVE_NAN,
-        )
-    else:
-        build_float_bits_to_narrow_float_with_recipe(
-            recipe,
-            F32_FORMAT,
-            narrow_format,
-            ValueRef.operand("input"),
-            payloads,
-            subnormal_rounding=NarrowFloatSubnormalRounding.RNE_FLOAT_ADD,
-            preserve_nan=True,
-            float_descriptors=float_descriptors,
-        )
+    build_float_bits_to_narrow_float_with_recipe(
+        recipe,
+        F32_FORMAT,
+        narrow_format,
+        ValueRef.operand("input"),
+        payloads,
+        rne_add=float_descriptors,
+    )
     recipe.pack(payloads, ValueRef.result("result"), narrow_format.bit_width)
     result_type = Vector(result_element, minimum_lanes=1, maximum_lanes=4)
     return DescriptorRule(
@@ -428,68 +383,35 @@ def float_narrowing_rules(
     f32_descriptors = _f32_narrowing_descriptors(descriptor_lookup)
     i32_descriptors = f32_descriptors.integer
     i64_descriptors = _integer_narrowing_descriptors(descriptor_lookup, 64)
+    f16 = (_F16, F16_FORMAT, "f16")
+    bf16 = (_BF16, BF16_FORMAT, "bfloat16")
+    float8 = (
+        (_F8E4M3, F8E4M3_FORMAT, "f8e4m3"),
+        (_F8E5M2, F8E5M2_FORMAT, "f8e5m2"),
+    )
     rules = [
-        *(
-            _f32_to_bf16_rule(f32_descriptors, type_guard, narrowing)
-            for narrowing in BfloatNarrowing
-        ),
-        _f32_to_narrow_float_rule(
-            f32_descriptors,
-            type_guard,
-            _F16,
-            F16_FORMAT,
-            "exact_binary32_to_f16",
-        ),
-        _f32_to_narrow_float_rule(
-            f32_descriptors,
-            type_guard,
-            _F8E4M3,
-            F8E4M3_FORMAT,
-            "exact_binary32_to_f8e4m3",
-        ),
-        _f32_to_narrow_float_rule(
-            f32_descriptors,
-            type_guard,
-            _F8E5M2,
-            F8E5M2_FORMAT,
-            "exact_binary32_to_f8e5m2",
-        ),
+        _f32_to_narrow_float_rule(f32_descriptors, type_guard, *bf16, narrowing)
+        for narrowing in FloatNarrowing
     ]
     rules.extend(
+        _f32_to_narrow_float_rule(f32_descriptors, type_guard, *destination)
+        for destination in (f16, *float8)
+    )
+    rules.extend(
         _f64_to_narrow_float_rule(
-            descriptor_lookup,
-            i64_descriptors,
-            type_guard,
-            result_type,
-            narrow_format,
-            result_name,
+            descriptor_lookup, i64_descriptors, type_guard, *destination
         )
-        for result_type, narrow_format, result_name in (
-            (_F16, F16_FORMAT, "f16"),
-            (_BF16, BF16_FORMAT, "bfloat16"),
-            (_F8E4M3, F8E4M3_FORMAT, "f8e4m3"),
-            (_F8E5M2, F8E5M2_FORMAT, "f8e5m2"),
-        )
+        for destination in (f16, bf16, *float8)
     )
     rules.extend(
         _integer_carrier_to_float8_rule(
-            i32_descriptors,
-            type_guard,
-            source_type,
-            source_format,
-            source_name,
-            result_type,
-            narrow_format,
-            result_name,
+            i32_descriptors, type_guard, *source, *destination
         )
-        for source_type, source_format, source_name in (
+        for source in (
             (_F16, F16_SOURCE_FORMAT, "binary16"),
             (_BF16, BF16_SOURCE_FORMAT, "bfloat16"),
         )
-        for result_type, narrow_format, result_name in (
-            (_F8E4M3, F8E4M3_FORMAT, "f8e4m3"),
-            (_F8E5M2, F8E5M2_FORMAT, "f8e5m2"),
-        )
+        for destination in float8
     )
     rules.extend(
         _f32_packet_to_narrow_float_rule(
