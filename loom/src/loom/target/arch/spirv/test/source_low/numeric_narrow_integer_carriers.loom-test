@@ -133,3 +133,35 @@ low.func.def target<spirv.logical.core>(@target) abi(shader_entry_point) @extend
   %last = OpCompositeExtract.v3i32.i32 %unsigned, 2
   return %first, %last
 }
+
+// ====
+
+// Byte and halfword stores do not require subword shader registers.
+spirv.target<vulkan1_3> @target {contract_feature_bits = 390}
+
+func.def target(@target) @splat_narrow_words(%output: buffer) {
+  %aligned = buffer.assume.alignment %output {minimum_alignment = 4} : buffer
+  %base = index.constant 0 : offset
+  %byte_view = buffer.view %aligned[%base] : buffer -> view<8xi8>
+  %half_view = buffer.view %aligned[%base] : buffer -> view<4xi16>
+  %bytes = vector.splati -91 : vector<4xi8>
+  %halves = vector.splati 32767 : vector<2xi16>
+  vector.store %bytes, %byte_view[0] : vector<4xi8>, view<8xi8>
+  vector.store %halves, %half_view[2] : vector<2xi16>, view<4xi16>
+  func.return
+}
+
+// ----
+low.func.def target<spirv.logical.core>(@target) abi(shader_entry_point) @splat_narrow_words(%aligned: reg<spirv.ptr.storage_buffer>) asm {
+  %8 = OpConstant.i32 -91
+  %bytes = OpCompositeConstruct.v4i32 %8, %8, %8, %8
+  %10 = OpConstant.i32 32767
+  %halves = OpCompositeConstruct.v2i32 %10, %10
+  %12 = OpConstant.i32 0 : reg<spirv.id : index>
+  %13 = OpPtrAccessChain.storage_buffer.v4u8.address_index %aligned, %12
+  OpStore.storage_buffer.v4u8 %13, %bytes {alignment_log2 = 2}
+  %14 = OpConstant.i32 1 : reg<spirv.id : index>
+  %15 = OpPtrAccessChain.storage_buffer.v2u16.address_index %aligned, %14
+  OpStore.storage_buffer.v2u16 %15, %halves {alignment_log2 = 2}
+  return
+}

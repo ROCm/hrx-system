@@ -166,6 +166,7 @@ from loom.target.arch.spirv.scalar_alu import (
     UNSIGNED_INTEGER_BINARY_OPERATIONS,
     UNSIGNED_ORDERED_INTEGER_COMPARE_PREDICATES,
     WORD_FLOAT_TYPES,
+    WORD_INTEGER_TYPES,
     WORD_PAYLOAD_TYPES,
     BooleanConstant,
     ComparePredicate,
@@ -267,7 +268,7 @@ def _integer_constant_rule(scalar_pair: IntegerAluTypePair) -> DescriptorRule:
             Guard.value_type(
                 "result",
                 Scalar(
-                    ("i8", "i16", "i32")
+                    (*WORD_INTEGER_TYPES, scalar_pair.source_type)
                     if scalar_pair.bit_width == 32
                     else scalar_pair.source_type
                 ),
