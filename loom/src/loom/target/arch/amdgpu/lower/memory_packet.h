@@ -63,11 +63,13 @@ bool loom_amdgpu_memory_access_is_ds_pair(
 bool loom_amdgpu_memory_access_has_contiguous_vector_lanes(
     const loom_amdgpu_memory_access_t* access);
 
-// Selects one native packet from canonical term materialization facts. Logical
-// decomposition owns the payload span and the required result register class.
+// Selects one native packet from canonical term materialization facts.
+// |smem_byte_limit| is the contiguous span available to a scalar read, or
+// zero when a vector packet cannot be promoted. On success |access| describes
+// the selected footprint, which can exceed the original vector packet.
 bool loom_amdgpu_memory_access_select_packet(
     const loom_amdgpu_memory_packet_selection_context_t* selection_context,
-    loom_low_source_memory_operation_kind_t kind, bool allow_global_smem,
+    loom_low_source_memory_operation_kind_t kind, uint32_t smem_byte_limit,
     loom_amdgpu_memory_access_t* access,
     loom_amdgpu_memory_access_diagnostic_t* out_diagnostic);
 

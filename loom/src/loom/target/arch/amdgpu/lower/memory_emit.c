@@ -397,18 +397,6 @@ static loom_value_id_t loom_amdgpu_memory_load_result(
   return loom_op_const_results(source_op)[0];
 }
 
-static iree_status_t loom_amdgpu_materialize_memory_load_packet_for_result(
-    loom_low_lower_context_t* context, const loom_op_t* source_op,
-    bool result_is_vgpr, loom_value_id_t low_packet,
-    loom_value_id_t* out_low_packet) {
-  *out_low_packet = low_packet;
-  if (!result_is_vgpr) {
-    return iree_ok_status();
-  }
-  return loom_amdgpu_materialize_low_vgpr_b32_registers(
-      context, source_op, low_packet, out_low_packet);
-}
-
 static iree_status_t loom_amdgpu_emit_memory_load_extract(
     loom_low_lower_context_t* context, const loom_op_t* source_op,
     loom_value_id_t low_packet, uint32_t bit_offset, uint32_t bit_count,
@@ -461,18 +449,6 @@ static loom_value_id_t loom_amdgpu_memory_store_value(
   const loom_value_id_t value = loom_memory_access_value(access);
   IREE_ASSERT_NE(value, LOOM_VALUE_ID_INVALID);
   return value;
-}
-
-static iree_status_t loom_amdgpu_bind_memory_load_result(
-    loom_low_lower_context_t* context, const loom_op_t* source_op,
-    loom_type_t result_type, loom_value_id_t low_result) {
-  const loom_value_id_t source_result =
-      loom_amdgpu_memory_load_result(source_op);
-  const bool result_is_vgpr = loom_amdgpu_low_type_is_register_class(
-      context, result_type, LOOM_AMDGPU_REG_CLASS_ID_VGPR);
-  IREE_RETURN_IF_ERROR(loom_amdgpu_materialize_memory_load_packet_for_result(
-      context, source_op, result_is_vgpr, low_result, &low_result));
-  return loom_low_lower_bind_value(context, source_result, low_result);
 }
 
 // All address and fallback operands are ready before EXEC narrows. The tied
@@ -777,8 +753,12 @@ iree_status_t loom_amdgpu_lower_memory_load(
     loom_low_lower_context_t* context, const loom_op_t* source_op,
     const loom_amdgpu_memory_access_plan_t* plan) {
   IREE_ASSERT_GT(plan->packet_count, 0);
-  const loom_type_t result_type = loom_low_lower_value_binding_type(
-      context, loom_amdgpu_memory_load_result(source_op));
+  const loom_value_id_t source_result =
+      loom_amdgpu_memory_load_result(source_op);
+  const loom_type_t result_type =
+      loom_low_lower_value_binding_type(context, source_result);
+  const bool result_is_vgpr = loom_amdgpu_low_type_is_register_class(
+      context, result_type, LOOM_AMDGPU_REG_CLASS_ID_VGPR);
   IREE_RETURN_IF_ERROR(loom_amdgpu_emit_memory_ordering_prefix(
       context, source_op, &plan->source));
   const loom_amdgpu_memory_mask_plan_t* mask =
@@ -801,14 +781,15 @@ iree_status_t loom_amdgpu_lower_memory_load(
         /*shared_address=*/NULL, &low_result));
     IREE_RETURN_IF_ERROR(loom_amdgpu_emit_memory_ordering_suffix(
         context, source_op, &plan->source));
-    return loom_amdgpu_bind_memory_load_result(context, source_op, result_type,
-                                               low_result);
+    if (result_is_vgpr) {
+      IREE_RETURN_IF_ERROR(loom_amdgpu_materialize_low_vgpr_b32_registers(
+          context, source_op, low_result, &low_result));
+    }
+    return loom_low_lower_bind_value(context, source_result, low_result);
   }
 
   loom_value_id_t low_results[LOOM_AMDGPU_MAX_MEMORY_PACKET_COUNT];
   uint32_t low_result_count = 0;
-  const bool result_is_vgpr = loom_amdgpu_low_type_is_register_class(
-      context, result_type, LOOM_AMDGPU_REG_CLASS_ID_VGPR);
   loom_amdgpu_memory_address_operands_t shared_address_storage;
   const loom_amdgpu_memory_address_operands_t* shared_address = NULL;
   const bool shares_address = iree_any_bit_set(
@@ -828,7 +809,21 @@ iree_status_t loom_amdgpu_lower_memory_load(
         context, source_op, packet, fallback, condition, shared_address,
         &low_result));
     const uint32_t register_byte_offset = packet->payload_byte_offset % 4u;
-    if (register_byte_offset == 0) {
+    // A wide SMEM read owns one SGPR tuple. Keep the copies in vector
+    // transfer units so overlapping stores can reuse independent VGPR
+    // groups without allocating multiple contiguous copies of that tuple.
+    const uint32_t group_size = LOOM_AMDGPU_MAX_MEMORY_32BIT_LANES;
+    if (result_is_vgpr && packet->access.payload_register_count > group_size) {
+      loom_type_t group_type = loom_type_none();
+      IREE_RETURN_IF_ERROR(
+          loom_amdgpu_make_sgpr_range_type(context, group_size, &group_type));
+      for (uint32_t j = 0; j < packet->access.payload_register_count;
+           j += group_size) {
+        IREE_RETURN_IF_ERROR(loom_amdgpu_emit_low_slice(
+            context, source_op, low_result, j, group_type,
+            &low_results[low_result_count++]));
+      }
+    } else if (register_byte_offset == 0) {
       low_results[low_result_count++] = low_result;
     } else {
       // The final byte completes a zero-extended halfword in the same VGPR.
@@ -843,28 +838,25 @@ iree_status_t loom_amdgpu_lower_memory_load(
           low_results[low_result_count - 1u], low_result, lane_type,
           &low_results[low_result_count - 1u]));
     }
-    // Materialize complete words immediately, retaining the existing ordering
-    // for full-register packets. A following partial packet finishes this word.
-    if (i + 1u == plan->packet_count ||
-        plan->packets[i + 1u].payload_byte_offset % 4u == 0) {
-      IREE_RETURN_IF_ERROR(
-          loom_amdgpu_materialize_memory_load_packet_for_result(
-              context, source_op, result_is_vgpr,
-              low_results[low_result_count - 1u],
-              &low_results[low_result_count - 1u]));
+  }
+  // Issue independent reads before the first SGPR consumer can require a
+  // wait. A partial final word is complete before crossing register banks.
+  if (result_is_vgpr) {
+    for (uint32_t i = 0; i < low_result_count; ++i) {
+      IREE_RETURN_IF_ERROR(loom_amdgpu_materialize_low_vgpr_b32_registers(
+          context, source_op, low_results[i], &low_results[i]));
     }
   }
   if (low_result_count == 1) {
-    return loom_amdgpu_bind_memory_load_result(context, source_op, result_type,
-                                               low_results[0]);
+    return loom_low_lower_bind_value(context, source_result, low_results[0]);
   }
 
   loom_op_t* concat_op = NULL;
   IREE_RETURN_IF_ERROR(loom_low_concat_build(
       loom_low_lower_context_builder(context), low_results, low_result_count,
       result_type, source_op->location, &concat_op));
-  return loom_amdgpu_bind_memory_load_result(context, source_op, result_type,
-                                             loom_low_concat_result(concat_op));
+  return loom_low_lower_bind_value(context, source_result,
+                                   loom_low_concat_result(concat_op));
 }
 
 iree_status_t loom_amdgpu_lower_memory_store(

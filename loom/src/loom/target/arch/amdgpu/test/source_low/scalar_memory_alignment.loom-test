@@ -19,7 +19,7 @@ kernel.def @byte_origin() {
 // ----
 CHECK: * = global_load_b128_saddr *, * {offset = 1}
 CHECK: * = global_load_b128_saddr *, * {offset = 17}
-CHECK-NOT: * = s_load_dwordx4 *
+CHECK-NOT: * = s_load_*
 
 // ====
 
@@ -42,7 +42,7 @@ kernel.def @halfword_origin() {
 // ----
 CHECK: * = global_load_b128_saddr *, * {offset = 2}
 CHECK: * = global_load_b128_saddr *, * {offset = 18}
-CHECK-NOT: * = s_load_dwordx4 *
+CHECK-NOT: * = s_load_*
 
 // ====
 
@@ -63,6 +63,5 @@ kernel.def @word_origin() {
 }
 
 // ----
-CHECK: * = s_load_dwordx4 *, * {offset = 4}
-CHECK: * = s_load_dwordx4 *, * {offset = 20}
+CHECK: * = s_load_dwordx8 *, * {offset = 4}
 CHECK-NOT: * = global_load_*

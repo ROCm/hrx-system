@@ -118,6 +118,8 @@ _MEMORY_DESCRIPTOR_CANDIDATE_ROWS = (
     (_SM, _SMEM, _LD, 8, _S, _G, 2, "S_LOAD_DWORDX2"),
     (_SM, _SMEM, _LD, 12, _S, _G, 3, "S_LOAD_B96"),
     (_SM, _SMEM, _LD, 16, _S, _G, 4, "S_LOAD_DWORDX4"),
+    (_SM, _SMEM, _LD, 32, _S, _G, 8, "S_LOAD_DWORDX8"),
+    (_SM, _SMEM, _LD, 64, _S, _G, 16, "S_LOAD_DWORDX16"),
     (_GS, _SA, _LD, 1, _V, _G, 1, "GLOBAL_LOAD_I8_SADDR"),
     (_GS, _SA, _LD, 1, _V, _I8, 1, "GLOBAL_LOAD_I8_SADDR"),
     (_GS, _SA, _LD, 1, _V, _U8, 1, "GLOBAL_LOAD_U8_SADDR"),
