@@ -876,6 +876,52 @@ static iree_status_t loom_vector_packet_try_stream_tuple(
       /*loop_chunks=*/1, LOOM_VALUE_ID_INVALID, out_rewritten);
 }
 
+// Consume whole register packets and clip only at the edges of the window.
+// A shifted cut then stays local to one packet instead of forcing every
+// transfer to combine lanes from different producers.
+IREE_ATTRIBUTE_COLD static iree_status_t
+loom_vector_packet_store_snapshot_window(
+    loom_vector_packetization_t* packetization,
+    const loom_vector_packet_destination_t* destination,
+    const loom_value_fact_vector_partition_t* partition, uint32_t first_lane,
+    uint32_t lane_count, bool* out_rewritten) {
+  loom_rewriter_t* rewriter = packetization->context->rewriter;
+  loom_builder_t* builder = &rewriter->builder;
+  loom_builder_set_before(builder, destination->op);
+  const uint32_t width = partition->snapshot_lane_count;
+  const loom_value_fact_vector_partition_component_t* component =
+      partition->snapshot_components + first_lane / width;
+  int64_t skip = first_lane % width;
+  for (uint32_t offset = 0; offset < lane_count; ++component) {
+    const uint32_t count =
+        iree_min(lane_count - offset, component->lane_count - (uint32_t)skip);
+    loom_value_id_t value = component->value;
+    if (count != component->lane_count) {
+      loom_op_t* slice_op = NULL;
+      IREE_RETURN_IF_ERROR(loom_vector_slice_build(
+          builder, value, NULL, 0, &skip, 1,
+          loom_vector_packet_type(destination->footprint->vector_type, count),
+          destination->op->location, &slice_op));
+      value = loom_vector_slice_result(slice_op);
+    }
+    const loom_vector_packet_slice_t slice = {
+        .dynamic_lane_offset = LOOM_VALUE_ID_INVALID,
+        .static_lane_offset = offset,
+        .lane_count = count,
+    };
+    IREE_RETURN_IF_ERROR(loom_vector_packet_store(
+        packetization, destination->footprint, &slice,
+        (loom_vector_packet_value_t){.vector = value,
+                                     .scalar = LOOM_VALUE_ID_INVALID},
+        destination->cache, destination->op));
+    skip = 0;
+    offset += count;
+  }
+  IREE_RETURN_IF_ERROR(loom_rewriter_erase(rewriter, destination->op));
+  *out_rewritten = true;
+  return iree_ok_status();
+}
+
 // Each packet reads a window of the SSA snapshot and writes the corresponding
 // interval of the destination. Only the source starts at |first_lane|.
 static iree_status_t loom_vector_packet_store_captured_value(
@@ -1149,6 +1195,19 @@ iree_status_t loom_vector_packet_legalize_store(
           return iree_ok_status();
         }
         first_lane = loom_vector_slice_static_offsets(source_op).i64_array[0];
+        if (iree_any_bit_set(
+                partition.flags,
+                LOOM_VALUE_FACT_VECTOR_PARTITION_FLAG_COMPUTED_PACKETS) &&
+            !loom_vector_component_splits_tail(policy) &&
+            partition.snapshot_lane_count >= shape.chunk_lane_count &&
+            !loom_target_vector_packet_policy_requires_packets(
+                policy,
+                loom_vector_packet_type(store_footprint.vector_type,
+                                        partition.snapshot_lane_count))) {
+          return loom_vector_packet_store_snapshot_window(
+              &packetization, &destination, &partition, (uint32_t)first_lane,
+              shape.lane_count, out_rewritten);
+        }
       } else if (source_result.outcome != LOOM_TARGET_CONTRACT_QUERY_LEGAL) {
         return iree_ok_status();
       }

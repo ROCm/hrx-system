@@ -368,6 +368,8 @@ def test_memory_generator_covers_scalar_word_packets() -> None:
         (8, 2): "amdgpu.s_load_dwordx2",
         (12, 3): "amdgpu.s_load_b96",
         (16, 4): "amdgpu.s_load_dwordx4",
+        (32, 8): "amdgpu.s_load_dwordx8",
+        (64, 16): "amdgpu.s_load_dwordx16",
     }
 
 
@@ -422,13 +424,13 @@ def test_memory_generator_rejects_missing_descriptor_ref() -> None:
 
 def test_memory_generator_rejects_out_of_range_packet_shape() -> None:
     candidates = amdgpu_memory_candidates.amdgpu_memory_descriptor_candidates()
-    bad_candidate = replace(candidates[0], packet_byte_count=32)
+    bad_candidate = replace(candidates[0], packet_byte_count=128)
 
     with pytest.raises(
         ValueError,
         match=(
             r"AMDGPU memory descriptor candidate amdgpu\.buffer_load_i8 "
-            r"has packet_byte_count 32"
+            r"has packet_byte_count 128"
         ),
     ):
         amdgpu_memory_candidates._ordered_candidates((bad_candidate,))

@@ -691,3 +691,52 @@ check.scenario @overlapping_row_values {
   }
   check.return
 }
+
+// The first store changes a lane the conversion still needs. Writing the
+// upper byte window first also destroys words needed by the lower window.
+kernel.def @narrow_shared_snapshot() {
+  %unit = index.constant 1 : index
+  kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%unit, %unit, %unit) : index
+} launch(%storage: buffer) {
+  %base = index.constant 0 : offset
+  %words = buffer.view %storage[%base] : buffer -> view<260xi32>
+  %bytes = buffer.view %storage[%base] : buffer -> view<1040xi8>
+  %input = vector.load %words[0] : view<260xi32> -> vector<257xi32>
+  %clobber = scalar.constant 0 : i32
+  view.store %clobber, %words[256] : i32, view<260xi32>
+  %narrow = vector.trunci %input : vector<257xi32> to vector<257xi8>
+  %upper = vector.slice %narrow[121] : vector<257xi8> -> vector<136xi8>
+  %lower = vector.slice %narrow[0] : vector<257xi8> -> vector<121xi8>
+  vector.store %upper, %bytes[121] : vector<136xi8>, view<1040xi8>
+  vector.store %lower, %bytes[0] : vector<121xi8>, view<1040xi8>
+  kernel.return
+}
+
+// In increasing index order each byte overwrites an already consumed word.
+func.def @narrow_shared_snapshot_oracle(%storage: buffer) {
+  %base = index.constant 0 : offset
+  %words = buffer.view %storage[%base] : buffer -> view<260xi32>
+  %bytes = buffer.view %storage[%base] : buffer -> view<1040xi8>
+  %begin = index.constant 0 : index
+  %end = index.constant 257 : index
+  %step = index.constant 1 : index
+  scf.for %i = [%begin to %end step %step] {
+    %word = view.load %words[%i] : view<260xi32> -> i32
+    %byte = scalar.trunci %word : i32 to i8
+    view.store %byte, %bytes[%i] : i8, view<1040xi8>
+  }
+  %clobber = scalar.constant 0 : i32
+  view.store %clobber, %words[256] : i32, view<260xi32>
+  func.return
+}
+
+check.scenario @narrow_shared_snapshot_values {
+  check.trial[8](%trial: index, %entropy: check.entropy) {
+    %seed = check.entropy.read %entropy[%trial] : check.entropy -> i64
+    %storage = check.generate.random.uniform seed(%seed) range(-1000000 to 1000000) : tensor<260xi32>
+    check.compare<@narrow_shared_snapshot, @narrow_shared_snapshot_oracle>(%storage) : (tensor<260xi32>) -> () {
+      check.expect.bitwise actual(%storage) expected(%storage) : tensor<260xi32>
+    }
+  }
+  check.return
+}

@@ -15,8 +15,11 @@
 extern "C" {
 #endif
 
-// Maximum number of 32-bit lanes supported by direct memory descriptors.
+// Maximum number of 32-bit words in a vector memory transfer.
 #define LOOM_AMDGPU_MAX_MEMORY_32BIT_LANES 4u
+
+// Stable uniform reads can use wider scalar memory instructions.
+#define LOOM_AMDGPU_MAX_SMEM_32BIT_LANES 16u
 
 // Fixed lane workspace used by bounded arithmetic recipes. Logical vectors
 // and structural register tuples may be wider; shared packetization limits

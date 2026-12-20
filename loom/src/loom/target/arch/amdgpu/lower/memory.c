@@ -743,13 +743,13 @@ static bool loom_amdgpu_memory_access_make_packet(
 
 static bool loom_amdgpu_memory_access_plan_push_packet(
     const loom_amdgpu_memory_packet_selection_context_t* selection_context,
-    loom_low_source_memory_operation_kind_t kind, bool allow_global_smem,
+    loom_low_source_memory_operation_kind_t kind, uint32_t smem_byte_limit,
     uint32_t payload_byte_offset, loom_amdgpu_memory_access_t* access,
     loom_amdgpu_memory_access_selection_t* out_selection,
     loom_amdgpu_memory_access_diagnostic_t* out_diagnostic) {
   loom_amdgpu_memory_access_diagnostic_t packet_diagnostic = *out_diagnostic;
   if (!loom_amdgpu_memory_access_select_packet(selection_context, kind,
-                                               allow_global_smem, access,
+                                               smem_byte_limit, access,
                                                &packet_diagnostic)) {
     if (!selection_context->requires_scalar_payload ||
         access->packet_byte_count <= 4u ||
@@ -777,10 +777,10 @@ static bool loom_amdgpu_memory_access_plan_push_packet(
       return false;
     }
     return loom_amdgpu_memory_access_plan_push_packet(
-               selection_context, kind, allow_global_smem, payload_byte_offset,
-               &prefix, out_selection, out_diagnostic) &&
+               selection_context, kind, prefix.packet_byte_count,
+               payload_byte_offset, &prefix, out_selection, out_diagnostic) &&
            loom_amdgpu_memory_access_plan_push_packet(
-               selection_context, kind, allow_global_smem,
+               selection_context, kind, suffix.packet_byte_count,
                payload_byte_offset + prefix_byte_count, &suffix, out_selection,
                out_diagnostic);
   }
@@ -797,25 +797,6 @@ static bool loom_amdgpu_memory_access_plan_push_packet(
           .payload_byte_offset = payload_byte_offset,
       };
   return true;
-}
-
-static bool loom_amdgpu_memory_access_plan_push_chunk_packet(
-    const loom_amdgpu_memory_packet_selection_context_t* selection_context,
-    loom_low_source_memory_operation_kind_t kind, bool allow_global_smem,
-    const loom_amdgpu_memory_access_t* logical_access,
-    uint32_t payload_byte_offset, uint32_t payload_register_count,
-    uint32_t packet_byte_count,
-    loom_amdgpu_memory_access_selection_t* out_selection,
-    loom_amdgpu_memory_access_diagnostic_t* out_diagnostic) {
-  loom_amdgpu_memory_access_t packet_access = {0};
-  if (!loom_amdgpu_memory_access_make_packet(
-          logical_access, payload_byte_offset, packet_byte_count,
-          payload_register_count, &packet_access, out_diagnostic)) {
-    return false;
-  }
-  return loom_amdgpu_memory_access_plan_push_packet(
-      selection_context, kind, allow_global_smem, payload_byte_offset,
-      &packet_access, out_selection, out_diagnostic);
 }
 
 static bool loom_amdgpu_memory_access_make_strided_packet(
@@ -847,10 +828,13 @@ static bool loom_amdgpu_memory_access_plan_push_strided_packet(
           &packet_access, out_diagnostic)) {
     return false;
   }
-  const bool allow_global_smem = packet_access.packet_byte_count ==
-                                 packet_access.payload_register_count * 4u;
+  const uint32_t smem_byte_limit =
+      packet_access.packet_byte_count ==
+              packet_access.payload_register_count * 4u
+          ? packet_access.packet_byte_count
+          : 0;
   return loom_amdgpu_memory_access_plan_push_packet(
-      selection_context, kind, allow_global_smem, payload_byte_offset,
+      selection_context, kind, smem_byte_limit, payload_byte_offset,
       &packet_access, out_selection, out_diagnostic);
 }
 
@@ -1007,9 +991,8 @@ bool loom_amdgpu_memory_access_plan_select(
       loom_amdgpu_memory_access_t native_access = access;
       loom_amdgpu_memory_access_diagnostic_t native_diagnostic =
           *out_diagnostic;
-      const bool allow_global_smem = whole_register_payload;
       if (loom_amdgpu_memory_access_plan_push_packet(
-              &selection_context, kind, allow_global_smem,
+              &selection_context, kind, /*smem_byte_limit=*/0,
               /*payload_byte_offset=*/0, &native_access, out_selection,
               &native_diagnostic)) {
         return true;
@@ -1047,7 +1030,7 @@ bool loom_amdgpu_memory_access_plan_select(
             !loom_amdgpu_memory_access_requires_ds_pair_split(
                 &selection_context, &pair_access) &&
             loom_amdgpu_memory_access_plan_push_packet(
-                &selection_context, kind, /*allow_global_smem=*/false,
+                &selection_context, kind, /*smem_byte_limit=*/0,
                 pair_payload_byte_offset, &pair_access, out_selection,
                 &pair_diagnostic)) {
           lane_index += 2u;
@@ -1065,9 +1048,10 @@ bool loom_amdgpu_memory_access_plan_select(
   }
   if (access.payload_register_count <= LOOM_AMDGPU_MAX_MEMORY_32BIT_LANES &&
       (whole_register_payload || access.packet_byte_count <= 2)) {
-    const bool allow_global_smem = !is_atomic && whole_register_payload;
+    const uint32_t smem_byte_limit =
+        !is_atomic && whole_register_payload ? access.packet_byte_count : 0;
     return loom_amdgpu_memory_access_plan_push_packet(
-        &selection_context, kind, allow_global_smem, 0, &access, out_selection,
+        &selection_context, kind, smem_byte_limit, 0, &access, out_selection,
         out_diagnostic);
   }
   if (access.payload_register_count > LOOM_AMDGPU_MAX_SCALARIZED_32BIT_LANES) {
@@ -1085,20 +1069,22 @@ bool loom_amdgpu_memory_access_plan_select(
   uint32_t payload_byte_offset = 0;
   while (payload_byte_offset < access.packet_byte_count) {
     const uint32_t remaining = access.packet_byte_count - payload_byte_offset;
-    // Full registers use the widest packet. Sub-register tails use a halfword
-    // and then a byte, retaining both positions within the packed SSA value.
+    // Offer the widest vector packet and the remaining uniform read span.
+    // Sub-register tails use a halfword and then a byte in the same SSA word.
     const uint32_t packet_byte_count =
         remaining >= 4u
             ? iree_min(remaining / 4u, LOOM_AMDGPU_MAX_MEMORY_32BIT_LANES) * 4u
             : iree_min(remaining, 2u);
-    if (!loom_amdgpu_memory_access_plan_push_chunk_packet(
-            &selection_context, kind,
-            /*allow_global_smem=*/whole_register_payload, &access,
-            payload_byte_offset, (packet_byte_count + 3u) / 4u,
-            packet_byte_count, out_selection, out_diagnostic)) {
+    loom_amdgpu_memory_access_t packet;
+    if (!loom_amdgpu_memory_access_make_packet(
+            &access, payload_byte_offset, packet_byte_count,
+            (packet_byte_count + 3u) / 4u, &packet, out_diagnostic) ||
+        !loom_amdgpu_memory_access_plan_push_packet(
+            &selection_context, kind, whole_register_payload ? remaining : 0,
+            payload_byte_offset, &packet, out_selection, out_diagnostic)) {
       return false;
     }
-    payload_byte_offset += packet_byte_count;
+    payload_byte_offset += packet.packet_byte_count;
   }
   return true;
 }

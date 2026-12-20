@@ -28,24 +28,16 @@ low.func.def target<amdgpu.rdna4.core> abi(hal_kernel) @f64_to_subword_integer(%
   %unsigned_sign_extended = v_bfe_i32_offset_width_inline %scalar_u8 {offset = 0, width = 8}
   %56 = slice %vector[0] : reg<amdgpu.vgpr x4> -> reg<amdgpu.vgpr x2>
   %57 = v_cvt_i32_f64 %56
-  %58 = v_and_b32_lit %57, 255
-  %59 = slice %vector[2] : reg<amdgpu.vgpr x4> -> reg<amdgpu.vgpr x2>
-  %60 = v_cvt_i32_f64 %59
-  %61 = v_and_b32_lit %60, 255
-  %vector_i8 = v_lshl_add_u32_shift_imm %61, %58, 8
-  %64 = v_cvt_u32_f64 %56
-  %65 = v_and_b32_lit %64, 255
-  %67 = v_cvt_u32_f64 %59
-  %68 = v_and_b32_lit %67, 255
-  %vector_u8 = v_lshl_add_u32_shift_imm %68, %65, 8
-  %72 = v_and_b32_lit %57, 65535
-  %75 = v_and_b32_lit %60, 65535
-  %vector_i16 = v_lshl_add_u32_shift_imm %75, %72, 16
-  %79 = v_and_b32_lit %64, 65535
-  %82 = v_and_b32_lit %67, 65535
-  %vector_u16 = v_lshl_add_u32_shift_imm %82, %79, 16
-  %vector_i32 = concat(%57, %60) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
-  %vector_u32 = concat(%64, %67) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
+  %58 = slice %vector[2] : reg<amdgpu.vgpr x4> -> reg<amdgpu.vgpr x2>
+  %59 = v_cvt_i32_f64 %58
+  %vector_i8 = v_perm_b32_src2_lit %57, %59, 202113028
+  %62 = v_cvt_u32_f64 %56
+  %64 = v_cvt_u32_f64 %58
+  %vector_u8 = v_perm_b32_src2_lit %62, %64, 202113028
+  %vector_i16 = v_perm_b32_src2_lit %57, %59, 16778500
+  %vector_u16 = v_perm_b32_src2_lit %62, %64, 16778500
+  %vector_i32 = concat(%57, %59) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
+  %vector_u32 = concat(%62, %64) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
   return %scalar_i8, %scalar_u8, %scalar_i8, %scalar_u8, %scalar_i8, %scalar_u8, %signed_zero_extended, %unsigned_sign_extended, %vector_i8, %vector_u8, %vector_i16, %vector_u16, %vector_i32, %vector_u32
 }
 

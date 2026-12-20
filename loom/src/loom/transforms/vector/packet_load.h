@@ -93,6 +93,12 @@ iree_status_t loom_vector_packet_load_plan_emit(
     loom_target_legalization_context_t* context,
     loom_vector_packet_load_plan_t* plan);
 
+// Reads a packet at a fixed displacement from an admitted load's origin.
+iree_status_t loom_vector_packet_read_window(
+    loom_builder_t* builder, const loom_op_t* load,
+    const loom_vector_packet_memory_t* memory, uint32_t lane_offset,
+    loom_type_t type, loom_value_id_t* out_value);
+
 #ifdef __cplusplus
 }  // extern "C"
 #endif

@@ -1,0 +1,42 @@
+// RUN: emit source-low target=amdgpu:gfx9-4-generic output=low
+
+// The last word has no second source. Its unused bytes are zero.
+func.def @narrow_halfwords(%input: vector<5xi16>) -> (vector<5xi8>) {
+  %result = vector.trunci %input : vector<5xi16> to vector<5xi8>
+  func.return %result : vector<5xi8>
+}
+
+// ----
+low.func.def target<amdgpu.gfx9_4.generic.core> abi(hal_kernel) @narrow_halfwords(%input: reg<amdgpu.vgpr x3>) -> (reg<amdgpu.vgpr x2>) asm {
+  %5 = slice %input[0] : reg<amdgpu.vgpr x3> -> reg<amdgpu.vgpr>
+  %6 = slice %input[1] : reg<amdgpu.vgpr x3> -> reg<amdgpu.vgpr>
+  %7 = s_mov_b32 33555972
+  %8 = v_perm_b32 %5, %6, %7
+  %9 = slice %input[2] : reg<amdgpu.vgpr x3> -> reg<amdgpu.vgpr>
+  %10 = s_mov_b32 202116100
+  %11 = v_perm_b32 %9, %9, %10
+  %result = concat(%8, %11) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
+  return %result
+}
+
+// ====
+// RUN: emit source-low target=amdgpu:gfx11-generic output=low
+
+// Both even signs come from the shifted word. The final high half is padding.
+func.def @widen_bytes(%input: vector<3xi8>) -> (vector<3xi16>, vector<3xi16>) {
+  %signed = vector.extsi %input : vector<3xi8> to vector<3xi16>
+  %unsigned = vector.extui %input : vector<3xi8> to vector<3xi16>
+  func.return %signed, %unsigned : vector<3xi16>, vector<3xi16>
+}
+
+// ----
+low.func.def target<amdgpu.gfx11.generic.core> abi(hal_kernel) @widen_bytes(%input: reg<amdgpu.vgpr>) -> (reg<amdgpu.vgpr x2>, reg<amdgpu.vgpr x2>) asm {
+  %8 = v_lshlrev_b32_src0_inline %input, 8
+  %9 = v_perm_b32_src2_lit %8, %input, 134285824
+  %10 = v_perm_b32_src2_lit %8, %input, 202115842
+  %signed = concat(%9, %10) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
+  %12 = v_perm_b32_src2_lit %input, %input, 201395200
+  %13 = v_perm_b32_src2_lit %input, %input, 202116098
+  %unsigned = concat(%12, %13) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
+  return %signed, %unsigned
+}

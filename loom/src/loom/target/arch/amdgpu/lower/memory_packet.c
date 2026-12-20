@@ -203,10 +203,10 @@ enum {
   LOOM_AMDGPU_MEMORY_DESCRIPTOR_CANDIDATE_DOMAIN_BITS = 3u,
   LOOM_AMDGPU_MEMORY_DESCRIPTOR_CANDIDATE_ADDRESS_FORM_BITS = 3u,
   LOOM_AMDGPU_MEMORY_DESCRIPTOR_CANDIDATE_OPERATION_BITS = 1u,
-  LOOM_AMDGPU_MEMORY_DESCRIPTOR_CANDIDATE_PACKET_BYTE_COUNT_BITS = 5u,
+  LOOM_AMDGPU_MEMORY_DESCRIPTOR_CANDIDATE_PACKET_BYTE_COUNT_BITS = 7u,
   LOOM_AMDGPU_MEMORY_DESCRIPTOR_CANDIDATE_PAYLOAD_REGISTER_CLASS_BITS = 1u,
   LOOM_AMDGPU_MEMORY_DESCRIPTOR_CANDIDATE_PAYLOAD_FORMAT_BITS = 3u,
-  LOOM_AMDGPU_MEMORY_DESCRIPTOR_CANDIDATE_PAYLOAD_REGISTER_COUNT_BITS = 3u,
+  LOOM_AMDGPU_MEMORY_DESCRIPTOR_CANDIDATE_PAYLOAD_REGISTER_COUNT_BITS = 5u,
 
   LOOM_AMDGPU_MEMORY_DESCRIPTOR_CANDIDATE_DOMAIN_SHIFT = 0u,
   LOOM_AMDGPU_MEMORY_DESCRIPTOR_CANDIDATE_ADDRESS_FORM_SHIFT =
@@ -253,7 +253,7 @@ static_assert(LOOM_AMDGPU_MEMORY_DESCRIPTOR_DOMAIN_COUNT_ - 1u <=
 static_assert(LOOM_AMDGPU_MEMORY_ADDRESS_FORM_COUNT_ - 1u <=
                   LOOM_AMDGPU_MEMORY_DESCRIPTOR_CANDIDATE_ADDRESS_FORM_MAX,
               "memory address form key field is too small");
-static_assert(4u * LOOM_AMDGPU_MAX_MEMORY_32BIT_LANES <=
+static_assert(4u * LOOM_AMDGPU_MAX_SMEM_32BIT_LANES <=
                   LOOM_AMDGPU_MEMORY_DESCRIPTOR_CANDIDATE_PACKET_BYTE_COUNT_MAX,
               "memory packet byte count key field is too small");
 static_assert(
@@ -264,7 +264,7 @@ static_assert(LOOM_AMDGPU_MEMORY_PAYLOAD_FORMAT_COUNT_ - 1u <=
                   LOOM_AMDGPU_MEMORY_DESCRIPTOR_CANDIDATE_PAYLOAD_FORMAT_MAX,
               "memory payload format key field is too small");
 static_assert(
-    LOOM_AMDGPU_MAX_MEMORY_32BIT_LANES <=
+    LOOM_AMDGPU_MAX_SMEM_32BIT_LANES <=
         LOOM_AMDGPU_MEMORY_DESCRIPTOR_CANDIDATE_PAYLOAD_REGISTER_COUNT_MAX,
     "memory payload register count key field is too small");
 static_assert(
@@ -1385,7 +1385,7 @@ loom_amdgpu_memory_access_promote_scalar_materializable_terms_to_soffset(
 
 static bool loom_amdgpu_memory_access_try_select_global_smem(
     const loom_amdgpu_memory_packet_selection_context_t* selection_context,
-    loom_low_source_memory_operation_kind_t kind,
+    loom_low_source_memory_operation_kind_t kind, uint32_t smem_byte_limit,
     loom_amdgpu_memory_access_t* access) {
   loom_amdgpu_memory_access_t candidate = *access;
   // Scalar memory discards the address's two low bits. Packed element types
@@ -1408,6 +1408,16 @@ static bool loom_amdgpu_memory_access_try_select_global_smem(
     return false;
   }
 
+  // Only a full four-word prefix can have another 4 or 12 words available.
+  // Scale the element count with the payload so memory effects cover every
+  // byte of the selected instruction, including packed elements.
+  if (smem_byte_limit >= 32u) {
+    candidate.payload_register_count =
+        smem_byte_limit >= 64u ? LOOM_AMDGPU_MAX_SMEM_32BIT_LANES : 8u;
+    candidate.vector_lane_count *=
+        candidate.payload_register_count / LOOM_AMDGPU_MAX_MEMORY_32BIT_LANES;
+    candidate.packet_byte_count = candidate.payload_register_count * 4u;
+  }
   candidate.payload_register_class =
       LOOM_AMDGPU_MEMORY_PAYLOAD_REGISTER_CLASS_SGPR;
   const loom_low_descriptor_t* descriptor = NULL;
@@ -1677,7 +1687,7 @@ static loom_amdgpu_memory_address_attempt_result_t
 loom_amdgpu_memory_address_attempt_apply(
     const loom_amdgpu_memory_address_attempt_t* attempt,
     const loom_amdgpu_memory_packet_selection_context_t* selection_context,
-    loom_low_source_memory_operation_kind_t kind, bool allow_global_smem,
+    loom_low_source_memory_operation_kind_t kind, uint32_t smem_byte_limit,
     loom_amdgpu_memory_access_t* access,
     loom_amdgpu_memory_access_diagnostic_t* diagnostic) {
   switch (attempt->kind) {
@@ -1725,15 +1735,15 @@ loom_amdgpu_memory_address_attempt_apply(
                  ? LOOM_AMDGPU_MEMORY_ADDRESS_ATTEMPT_SELECTED
                  : LOOM_AMDGPU_MEMORY_ADDRESS_ATTEMPT_NOT_APPLICABLE;
     case LOOM_AMDGPU_MEMORY_ADDRESS_ATTEMPT_GLOBAL_SMEM:
-      if (!allow_global_smem || access->preserve_inactive ||
+      if (!smem_byte_limit || access->preserve_inactive ||
           selection_context->root_prefers_vgpr) {
         return LOOM_AMDGPU_MEMORY_ADDRESS_ATTEMPT_NOT_APPLICABLE;
       }
       if (!loom_amdgpu_memory_access_has_contiguous_vector_lanes(access)) {
         return LOOM_AMDGPU_MEMORY_ADDRESS_ATTEMPT_NOT_APPLICABLE;
       }
-      return loom_amdgpu_memory_access_try_select_global_smem(selection_context,
-                                                              kind, access)
+      return loom_amdgpu_memory_access_try_select_global_smem(
+                 selection_context, kind, smem_byte_limit, access)
                  ? LOOM_AMDGPU_MEMORY_ADDRESS_ATTEMPT_SELECTED
                  : LOOM_AMDGPU_MEMORY_ADDRESS_ATTEMPT_NOT_APPLICABLE;
     case LOOM_AMDGPU_MEMORY_ADDRESS_ATTEMPT_GLOBAL_SADDR:
@@ -1772,7 +1782,7 @@ loom_amdgpu_memory_address_attempt_apply(
 static bool loom_amdgpu_memory_access_select_address_form(
     const loom_amdgpu_memory_packet_selection_context_t* selection_context,
     loom_amdgpu_memory_descriptor_domain_t descriptor_domain,
-    loom_low_source_memory_operation_kind_t kind, bool allow_global_smem,
+    loom_low_source_memory_operation_kind_t kind, uint32_t smem_byte_limit,
     loom_amdgpu_memory_access_t* access,
     loom_amdgpu_memory_access_diagnostic_t* diagnostic) {
   const loom_amdgpu_memory_address_attempt_t* attempts =
@@ -1797,7 +1807,7 @@ static bool loom_amdgpu_memory_access_select_address_form(
   for (iree_host_size_t i = 0; i < attempt_count; ++i) {
     const loom_amdgpu_memory_address_attempt_result_t result =
         loom_amdgpu_memory_address_attempt_apply(
-            &attempts[i], selection_context, kind, allow_global_smem, access,
+            &attempts[i], selection_context, kind, smem_byte_limit, access,
             diagnostic);
     if (result == LOOM_AMDGPU_MEMORY_ADDRESS_ATTEMPT_SELECTED) {
       return true;
@@ -1811,7 +1821,7 @@ static bool loom_amdgpu_memory_access_select_address_form(
 
 bool loom_amdgpu_memory_access_select_packet(
     const loom_amdgpu_memory_packet_selection_context_t* selection_context,
-    loom_low_source_memory_operation_kind_t kind, bool allow_global_smem,
+    loom_low_source_memory_operation_kind_t kind, uint32_t smem_byte_limit,
     loom_amdgpu_memory_access_t* access,
     loom_amdgpu_memory_access_diagnostic_t* out_diagnostic) {
   access->address_form = LOOM_AMDGPU_MEMORY_ADDRESS_FORM_DEFAULT;
@@ -1848,8 +1858,8 @@ bool loom_amdgpu_memory_access_select_packet(
           LOOM_AMDGPU_MEMORY_ACCESS_REJECTION_VECTOR_AXIS_STRIDE;
       return false;
     }
-    if (loom_amdgpu_memory_access_try_select_global_smem(selection_context,
-                                                         kind, access)) {
+    if (loom_amdgpu_memory_access_try_select_global_smem(
+            selection_context, kind, smem_byte_limit, access)) {
       return true;
     }
     loom_amdgpu_memory_access_record_descriptor_missing(access, out_diagnostic);
@@ -1876,7 +1886,7 @@ bool loom_amdgpu_memory_access_select_packet(
   }
 
   return loom_amdgpu_memory_access_select_address_form(
-      selection_context, descriptor_domain, kind, allow_global_smem, access,
+      selection_context, descriptor_domain, kind, smem_byte_limit, access,
       out_diagnostic);
 }
 

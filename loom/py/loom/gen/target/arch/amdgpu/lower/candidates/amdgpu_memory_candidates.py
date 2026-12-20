@@ -65,8 +65,8 @@ _MEMORY_PAYLOAD_FORMAT_INDEX = {
     AmdgpuMemoryPayloadFormat.UNSIGNED_8BIT_INTEGER: 4,
 }
 
-_MEMORY_DESCRIPTOR_CANDIDATE_PACKET_BYTE_COUNT_MAX = 31
-_MEMORY_DESCRIPTOR_CANDIDATE_PAYLOAD_REGISTER_COUNT_MAX = 7
+_MEMORY_DESCRIPTOR_CANDIDATE_PACKET_BYTE_COUNT_MAX = 127
+_MEMORY_DESCRIPTOR_CANDIDATE_PAYLOAD_REGISTER_COUNT_MAX = 31
 
 
 def _candidate_range_key(
@@ -116,9 +116,9 @@ def _range_key_packed_value(
         | (_MEMORY_ADDRESS_FORM_INDEX[address_form] << 3)
         | (_MEMORY_OPERATION_KIND_INDEX[operation_kind] << 6)
         | (packet_byte_count << 7)
-        | (_MEMORY_PAYLOAD_REGISTER_CLASS_INDEX[payload_register_class] << 12)
-        | (_MEMORY_PAYLOAD_FORMAT_INDEX[payload_format] << 13)
-        | (payload_register_count << 16)
+        | (_MEMORY_PAYLOAD_REGISTER_CLASS_INDEX[payload_register_class] << 14)
+        | (_MEMORY_PAYLOAD_FORMAT_INDEX[payload_format] << 15)
+        | (payload_register_count << 18)
     )
 
 

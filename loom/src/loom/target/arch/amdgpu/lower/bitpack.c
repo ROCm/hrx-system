@@ -20,11 +20,11 @@
 
 enum {
   // V_PERM_B32 selector indices 0..3 read bytes from SRC1 and indices 4..7
-  // read bytes from SRC0. These selectors preserve Loom's logical packed-i8
-  // lane order: lane 0 in bits 0..7 and lane 3 in bits 24..31.
+  // read bytes from SRC0. Selector 12 fills a byte with zero.
   LOOM_AMDGPU_I8_BITPACK_PAIR_SELECTOR = 0x00000004u,
-  LOOM_AMDGPU_I8_BITPACK_PARTIAL_MERGE_SELECTOR = 0x00000504u,
-  LOOM_AMDGPU_I8_BITPACK_MERGE_SELECTOR = 0x01000504u,
+  LOOM_AMDGPU_I8_BITPACK_TWO_SELECTOR = 0x0C0C0004u,
+  LOOM_AMDGPU_I8_BITPACK_THREE_SELECTOR = 0x0C000504u,
+  LOOM_AMDGPU_PACK_LOW_HALFWORDS = 0x01000504u,
   LOOM_AMDGPU_U4_BITUNPACK_LOW_SELECTOR = 0x05010400u,
   LOOM_AMDGPU_U4_BITUNPACK_HIGH_SELECTOR = 0x07030602u,
 };
@@ -460,6 +460,35 @@ iree_status_t loom_amdgpu_pack_lane_bits_into_register(
       context, source_op, low_bits, bit_offset, lane_type, inout_packed);
 }
 
+iree_status_t loom_amdgpu_pack_word_with_permute(
+    loom_low_lower_context_t* context, const loom_op_t* source_op,
+    loom_amdgpu_byte_permute_emitter_t* emitter, const loom_value_id_t* lanes,
+    uint32_t lane_bit_count, uint32_t lane_count, loom_type_t lane_type,
+    loom_value_id_t* out_word) {
+  loom_value_id_t low = lanes[0], high = lanes[1];
+  if (lane_bit_count == 8) {
+    if (lane_count == 2) {
+      return loom_amdgpu_byte_permute_emitter_emit(
+          context, source_op, emitter, low, high,
+          LOOM_AMDGPU_I8_BITPACK_TWO_SELECTOR, lane_type, out_word);
+    }
+    IREE_RETURN_IF_ERROR(loom_amdgpu_byte_permute_emitter_emit(
+        context, source_op, emitter, low, high,
+        LOOM_AMDGPU_I8_BITPACK_PAIR_SELECTOR, lane_type, &low));
+    if (lane_count == 3) {
+      return loom_amdgpu_byte_permute_emitter_emit(
+          context, source_op, emitter, low, lanes[2],
+          LOOM_AMDGPU_I8_BITPACK_THREE_SELECTOR, lane_type, out_word);
+    }
+    IREE_RETURN_IF_ERROR(loom_amdgpu_byte_permute_emitter_emit(
+        context, source_op, emitter, lanes[2], lanes[3],
+        LOOM_AMDGPU_I8_BITPACK_PAIR_SELECTOR, lane_type, &high));
+  }
+  return loom_amdgpu_byte_permute_emitter_emit(
+      context, source_op, emitter, low, high, LOOM_AMDGPU_PACK_LOW_HALFWORDS,
+      lane_type, out_word);
+}
+
 iree_status_t loom_amdgpu_pack_i8_lanes_with_permute(
     loom_low_lower_context_t* context, const loom_op_t* source_op,
     const loom_amdgpu_byte_permute_plan_t* plan,
@@ -472,46 +501,16 @@ iree_status_t loom_amdgpu_pack_i8_lanes_with_permute(
   IREE_RETURN_IF_ERROR(
       loom_amdgpu_byte_permute_emitter_initialize(context, plan, &emitter));
 
-  const uint32_t register_count = (source_lane_count + 3u) / 4u;
-  for (uint32_t register_index = 0; register_index < register_count;
-       ++register_index) {
-    const uint32_t lane_base = register_index * 4u;
-    const uint32_t remaining_lane_count = source_lane_count - lane_base;
-    const uint32_t register_lane_count =
-        remaining_lane_count < 4u ? remaining_lane_count : 4u;
-    if (register_lane_count == 1u) {
+  for (uint32_t i = 0; i < source_lane_count; i += 4u) {
+    const uint32_t count = iree_min(source_lane_count - i, 4u);
+    if (count == 1u) {
       IREE_RETURN_IF_ERROR(loom_amdgpu_materialize_low_vgpr_b32(
-          context, source_op, source_lanes[lane_base],
-          &out_packed_registers[register_index]));
+          context, source_op, source_lanes[i], &out_packed_registers[i / 4u]));
       continue;
     }
-
-    loom_value_id_t packed_low = LOOM_VALUE_ID_INVALID;
-    IREE_RETURN_IF_ERROR(loom_amdgpu_byte_permute_emitter_emit(
-        context, source_op, &emitter, source_lanes[lane_base],
-        source_lanes[lane_base + 1], LOOM_AMDGPU_I8_BITPACK_PAIR_SELECTOR,
-        lane_type, &packed_low));
-    if (register_lane_count == 2u) {
-      out_packed_registers[register_index] = packed_low;
-      continue;
-    }
-    if (register_lane_count == 3u) {
-      IREE_RETURN_IF_ERROR(loom_amdgpu_byte_permute_emitter_emit(
-          context, source_op, &emitter, packed_low, source_lanes[lane_base + 2],
-          LOOM_AMDGPU_I8_BITPACK_PARTIAL_MERGE_SELECTOR, lane_type,
-          &out_packed_registers[register_index]));
-      continue;
-    }
-
-    loom_value_id_t packed_high = LOOM_VALUE_ID_INVALID;
-    IREE_RETURN_IF_ERROR(loom_amdgpu_byte_permute_emitter_emit(
-        context, source_op, &emitter, source_lanes[lane_base + 2],
-        source_lanes[lane_base + 3], LOOM_AMDGPU_I8_BITPACK_PAIR_SELECTOR,
-        lane_type, &packed_high));
-    IREE_RETURN_IF_ERROR(loom_amdgpu_byte_permute_emitter_emit(
-        context, source_op, &emitter, packed_low, packed_high,
-        LOOM_AMDGPU_I8_BITPACK_MERGE_SELECTOR, lane_type,
-        &out_packed_registers[register_index]));
+    IREE_RETURN_IF_ERROR(loom_amdgpu_pack_word_with_permute(
+        context, source_op, &emitter, &source_lanes[i], 8u, count, lane_type,
+        &out_packed_registers[i / 4u]));
   }
   return iree_ok_status();
 }
