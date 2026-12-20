@@ -201,3 +201,98 @@ func.def @forwards_guarded_loop_condition(%input: view<37xi32>, %start: index) -
 ^exit:
   func.return %position : index
 }
+
+// ====
+
+// Each check is private. The payload still proves that every incoming
+// value at the shared failure block is nonzero.
+func.decl import("reader") nothrow @next(%input: buffer) -> (i32)
+
+func.def @checked_reads(%input: buffer) -> (i32) {
+  %c0 = scalar.constant 0 : i32
+  %first = func.call @next(%input) : (buffer) -> (i32)
+  %ready = scalar.cmpi eq, %first, %c0 : i32
+  cfg.cond_br %ready, ^next, ^first
+^next:
+  %second = func.call @next(%input) : (buffer) -> (i32)
+  %failed = scalar.cmpi ne, %c0, %second : i32
+  cfg.cond_br %failed, ^second, ^success
+^success:
+  func.return %c0 : i32
+^first:
+  cfg.br ^failure(%first: i32)
+^second:
+  cfg.br ^failure(%second: i32)
+^failure(%cause: i32):
+  %invalid = scalar.cmpi eq, %cause, %c0 : i32
+  cfg.cond_br %invalid, ^unexpected, ^propagate
+^unexpected:
+  test.use %c0 : i32
+  func.return %c0 : i32
+^propagate:
+  func.return %cause : i32
+}
+
+// ----
+func.decl import("reader") nothrow @next(%input: buffer) -> (i32)
+
+func.def @checked_reads(%input: buffer) -> (i32) {
+  %c0 = scalar.constant 0 : i32
+  %first = func.call @next(%input) : (buffer) -> (i32)
+  %ready = scalar.cmpi eq, %first, %c0 : i32
+  cfg.cond_br %ready, ^next, ^first
+^next:
+  %second = func.call @next(%input) : (buffer) -> (i32)
+  %failed = scalar.cmpi ne, %c0, %second : i32
+  cfg.cond_br %failed, ^second, ^success
+^success:
+  func.return %c0 : i32
+^first:
+  cfg.br ^failure(%first: i32)
+^second:
+  cfg.br ^failure(%second: i32)
+^failure(%cause: i32):
+  func.return %cause : i32
+}
+
+// ====
+
+// Both alternatives reach a new comparison of the same result. The
+// incoming edge facts can thread the join in opposite directions.
+func.decl import("reader") nothrow @next(%input: buffer) -> (i32)
+
+func.def @recheck_at_join(%input: buffer, %yes: i32, %no: i32) -> (i32) {
+  %c0 = scalar.constant 0 : i32
+  %value = func.call @next(%input) : (buffer) -> (i32)
+  %ready = scalar.cmpi eq, %value, %c0 : i32
+  cfg.cond_br %ready, ^ready, ^rejected
+^ready:
+  test.use %yes : i32
+  cfg.br ^join
+^rejected:
+  test.use %no : i32
+  cfg.br ^join
+^join:
+  %failed = scalar.cmpi ne, %value, %c0 : i32
+  cfg.cond_br %failed, ^no, ^yes
+^yes:
+  func.return %yes : i32
+^no:
+  func.return %no : i32
+}
+
+// ----
+func.decl import("reader") nothrow @next(%input: buffer) -> (i32)
+
+func.def @recheck_at_join(%input: buffer, %yes: i32, %no: i32) -> (i32) {
+  %c0 = scalar.constant 0 : i32
+  %value = func.call @next(%input) : (buffer) -> (i32)
+  %ready = scalar.cmpi eq, %value, %c0 : i32
+  cfg.cond_br %ready, ^ready, ^rejected
+^ready:
+  test.use %yes : i32
+  func.return %yes : i32
+^rejected:
+  test.use %no : i32
+  func.return %no : i32
+}

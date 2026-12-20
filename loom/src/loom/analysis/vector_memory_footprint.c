@@ -1792,8 +1792,9 @@ static iree_status_t loom_vector_memory_footprint_push_cfg_blocks(
   }
   IREE_RETURN_IF_ERROR(loom_cfg_condition_relation_table_compute_from_edges(
       state->module, graph, state->fact_table, &state->dominance,
-      state->value_domain, &state->value_identities, &anchor_provider,
-      edge_facts, state->derivation_arena, state->arena, condition_table));
+      state->value_domain, &state->value_identities,
+      LOOM_CFG_CONDITION_QUERIES_IR, &anchor_provider, edge_facts,
+      state->derivation_arena, state->arena, condition_table));
   for (iree_host_size_t i = first_frame; i < stack->count; ++i) {
     loom_vector_memory_footprint_frame_t* frame = &stack->frames[i];
     const loom_cfg_condition_relation_view_t* block_view =

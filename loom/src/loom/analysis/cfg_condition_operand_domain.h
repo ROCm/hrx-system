@@ -12,6 +12,7 @@
 #include "iree/base/api.h"
 #include "loom/analysis/cfg_value_identity.h"
 #include "loom/analysis/condition_facts.h"
+#include "loom/util/cfg_dominance.h"
 #include "loom/util/fact_table.h"
 
 #ifdef __cplusplus
@@ -21,6 +22,17 @@ extern "C" {
 #define LOOM_CFG_CONDITION_OPERAND_INVALID UINT32_MAX
 
 typedef uint32_t loom_cfg_condition_operand_t;
+
+// Construction-only properties indexed by function-local ordinal. These
+// share the operand builder's scratch byte and never enter a retained table.
+enum loom_cfg_condition_operand_value_flag_bits_e {
+  LOOM_CFG_CONDITION_OPERAND_VALUE_FLAG_DOMAIN = 1u << 0,
+  LOOM_CFG_CONDITION_OPERAND_VALUE_FLAG_INTEGER_RELATION = 1u << 1,
+  // Exact operand with no CFG payload that could rename it.
+  LOOM_CFG_CONDITION_OPERAND_VALUE_FLAG_LITERAL = 1u << 2,
+  // Another SSA identity can query relations about this operand.
+  LOOM_CFG_CONDITION_OPERAND_VALUE_FLAG_DERIVED_ANCHOR = 1u << 3,
+};
 
 typedef struct loom_cfg_condition_operand_domain_t {
   // Borrowed local value domain used to index canonical SSA values.
@@ -41,6 +53,18 @@ typedef struct loom_cfg_condition_operand_domain_t {
   // Number of literal integers following the SSA values.
   uint32_t constant_count;
 } loom_cfg_condition_operand_domain_t;
+
+// Returns the local producer when this branch is the selector's only use.
+const loom_op_t* loom_cfg_condition_private_selector(
+    const loom_module_t* module, const loom_cfg_edge_info_t* edge);
+
+// Returns whether an edge assertion can refine this operand or a use of it.
+// Literals matter only through the other operand. Requires a private selector
+// and the completed domain and semantic anchors.
+bool loom_cfg_condition_operand_observed(
+    const loom_local_value_domain_t* domain, const uint8_t* value_flags,
+    const loom_cfg_dominance_t* dominance, const loom_cfg_edge_info_t* edge,
+    const loom_op_t* selector, loom_condition_integer_operand_t operand);
 
 // Returns the total number of dense operands in |domain|.
 uint32_t loom_cfg_condition_operand_domain_size(

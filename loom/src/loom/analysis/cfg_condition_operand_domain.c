@@ -6,6 +6,78 @@
 
 #include "loom/analysis/cfg_condition_operand_domain.h"
 
+#include "loom/ir/module.h"
+
+const loom_op_t* loom_cfg_condition_private_selector(
+    const loom_module_t* module, const loom_cfg_edge_info_t* edge) {
+  const loom_value_id_t id = edge->selector_value_id;
+  const loom_value_t* value = loom_module_value(module, id);
+  if (loom_value_is_block_arg(value) || !loom_value_has_single_use(value) ||
+      loom_value_has_attribute_uses(value) ||
+      loom_module_value_has_type_uses(module, id)) {
+    return NULL;
+  }
+  const loom_op_t* selector = loom_value_def_op(value);
+  return selector && selector->parent_block == edge->terminator->parent_block
+             ? selector
+             : NULL;
+}
+
+bool loom_cfg_condition_operand_observed(
+    const loom_local_value_domain_t* domain, const uint8_t* value_flags,
+    const loom_cfg_dominance_t* dominance, const loom_cfg_edge_info_t* edge,
+    const loom_op_t* selector, loom_condition_integer_operand_t operand) {
+  if (operand.kind == LOOM_CONDITION_INTEGER_OPERAND_CONSTANT) {
+    return false;
+  }
+  const loom_value_id_t id = operand.value_id;
+  const loom_value_t* value = loom_module_value(domain->module, id);
+  if (loom_value_is_block_arg(value)) {
+    return true;
+  }
+  const uint8_t flags =
+      value_flags[loom_local_value_domain_ordinal(domain, id)];
+  if (iree_any_bit_set(flags,
+                       LOOM_CFG_CONDITION_OPERAND_VALUE_FLAG_DERIVED_ANCHOR)) {
+    return true;
+  }
+  if (iree_any_bit_set(flags, LOOM_CFG_CONDITION_OPERAND_VALUE_FLAG_LITERAL)) {
+    return false;
+  }
+  if (loom_value_has_attribute_uses(value) ||
+      loom_module_value_has_type_uses(domain->module, id)) {
+    return true;
+  }
+  const loom_block_t* source = selector->parent_block;
+  const loom_op_t* definition = loom_value_def_op(value);
+  if (!definition || definition->parent_block != source) {
+    return true;
+  }
+
+  // A use dominated by the opposite alternative requires re-entering the
+  // source and redefining this local result. Keep uses at joins, in nested
+  // regions, or behind parallel edges to the same successor.
+  const uint16_t other =
+      loom_op_const_successors(edge->terminator)[1 - edge->successor_index]
+          ->region_index;
+  const loom_use_t* use = NULL;
+  loom_value_for_each_use(value, use) {
+    const loom_op_t* user = loom_use_user_op(*use);
+    if (user == selector) {
+      continue;
+    }
+    const loom_block_t* block = user->parent_block;
+    if (block->parent_region != source->parent_region ||
+        other == edge->target_block_index ||
+        dominance->entry_predecessors[other] != edge->source_block_index ||
+        !loom_cfg_dominance_block_dominates(dominance, other,
+                                            block->region_index)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 uint32_t loom_cfg_condition_operand_domain_size(
     const loom_cfg_condition_operand_domain_t* domain) {
   return domain->value_count + domain->constant_count;
