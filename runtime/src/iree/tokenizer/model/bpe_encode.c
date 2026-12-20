@@ -208,10 +208,15 @@ iree_tokenizer_bpe_encode_remainder(iree_tokenizer_bpe_state_t* state,
       const uint8_t* previous =
           data + (state->base.input_position - segment->start);
       // Equal interior windows prove the same IDs and relative offsets.
-      // Include the entire lookahead, even the right atom of a predecessor
-      // test at the very end of the stack.
-      const iree_host_size_t proof_size =
-          iree_max(limit, step + IREE_UNICODE_UTF8_MAX_BYTE_LENGTH);
+      // Include the entire stack window and the right atom of a split at
+      // its edge. ByteLevel consumes one input byte per atom even when its
+      // vocabulary spelling occupies several UTF-8 bytes.
+      const iree_host_size_t max_atom_size =
+          iree_any_bit_set(model->flags,
+                           IREE_TOKENIZER_BPE_FLAG_BYTE_LEVEL_INPUT)
+              ? 1
+              : IREE_UNICODE_UTF8_MAX_BYTE_LENGTH;
+      const iree_host_size_t proof_size = iree_max(limit, step + max_atom_size);
       const bool repeat =
           state->phase == IREE_TOKENIZER_BPE_PHASE_BACKTRACK_EMIT &&
           segment->end - state->base.input_position - step > proof_size &&
