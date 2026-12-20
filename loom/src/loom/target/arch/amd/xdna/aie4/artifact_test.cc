@@ -118,11 +118,12 @@ TEST_F(ControllerTest, LoadsUnequalColumnProgramsAtOneStride) {
 aie4.target<array> @device {device_profile = "amd.xdna.aie4:3x6+column-programs"}
 low.func.def retain target<amd.xdna.aie4.array>(@device) abi(array_program) @stream() asm {
   dma.load 1, 0, 0, 1, 128, 64
+  column.begin
 )";
   for (int i = 0; i < 64; ++i) {
     source += "  dma.load 0, " + std::to_string(64 * i) + ", 2, 5, 128, 64\n";
   }
-  source += "  return\n}\n";
+  source += "  column.end\n  return\n}\n";
   ModulePtr module;
   IREE_ASSERT_OK(ParseModule(iree_make_cstring_view(source.c_str()), &module));
   bool emitted = false;
@@ -158,6 +159,12 @@ low.func.def retain target<amd.xdna.aie4.array>(@device) abi(array_program) @str
     }
   }
   ASSERT_EQ(tables->header.relocation_count, 65u);
+  // The idle controller joins the standalone transfer and the whole
+  // sequence once each, using alternate remote resources before END_JOB.
+  const uint8_t* idle = bytes.data() + stride + 24;
+  EXPECT_EQ(iree_unaligned_load_le_u32(idle), 0x10012u);
+  EXPECT_EQ(iree_unaligned_load_le_u32(idle + 8), 0x20012u);
+  EXPECT_EQ(iree_unaligned_load_le_u32(idle + 16), 0x7u);
   for (uint32_t i = 0; i < tables->header.relocation_count; ++i) {
     const auto& field = tables->relocations[i];
     EXPECT_EQ(field.byte_offset / stride, i ? 2u : 0u);
@@ -1736,6 +1743,9 @@ TEST_F(ControllerTest, RejectsInvalidTransfersAndCoreReferences) {
            "program.group 2\nprogram.run @tile, 0, 2",
            "program.group 2\nprogram.run @tile, 0, 2\nprogram.run @tile, 0, 2",
            "program.group 2\ndma.load 0, 0, 0, 1, 0, 4",
+           "column.begin",
+           "column.end",
+           "column.begin\ncolumn.begin\ncolumn.end\ncolumn.end",
        }) {
     SCOPED_TRACE(instruction);
     const std::string source =

@@ -62,6 +62,8 @@ typedef struct loom_aie4_pipeline_t {
   loom_pass_t* pass;
   // Admitted physical partition.
   const loom_xdna_array_family_t* family;
+  // The deployment supplies one controller per column.
+  bool column_programs;
   // Placed SRAM selectable by construction.
   loom_pipeline_realization_inventory_t inventory;
   // Concurrent strands eligible between ordered child joins.
@@ -811,6 +813,10 @@ static iree_status_t loom_aie4_select_strand(
     // The opposite core starts and joins the transfer. A controller
     // borrow brackets the run when a FIFO supplies its address.
     if (worker->transport.indexed) {
+      if (cursor->streams->index->tile.column != coord.column ||
+          cursor->streams->transfer.tile.column != coord.column) {
+        pipeline->schedule.independent_columns = false;
+      }
       const loom_aie4_channel_t* origin =
           &pipeline->channels[cursor->streams->index->channel];
       if (origin->stream || origin->reader) {
@@ -841,6 +847,15 @@ static iree_status_t loom_aie4_select_strand(
     const iree_host_size_t channel =
         loom_pipeline_invocations_channel_index(invocations, action->channel);
     cursor->channels[j] = channel;
+    // Serial child joins order whole constructions. Between those joins
+    // strands communicate through FIFO credits. If all of a strand's
+    // credits live in its column, controller order implements these edges.
+    if (pipeline->schedule.independent_columns) {
+      const uint32_t pool = pipeline->channels[channel].storage.pool;
+      if (pipeline->inventory.memories[pool].coordinates[0] != coord.column) {
+        pipeline->schedule.independent_columns = false;
+      }
+    }
     if (pipeline->channels[channel].reader) {
       return loom_xdna_worker_reject(
           pass, action->op,
@@ -1221,9 +1236,9 @@ static iree_status_t loom_aie4_select(void* user_data, loom_module_t* module,
     }
   }
   loom_aie4_schedule_t* schedule = &pipeline->schedule;
-  IREE_RETURN_IF_ERROR(
-      loom_aie4_schedule_initialize(invocations, &pipeline->inventory,
-                                    pipeline->family, pass->arena, schedule));
+  IREE_RETURN_IF_ERROR(loom_aie4_schedule_initialize(
+      invocations, &pipeline->inventory, pipeline->family,
+      pipeline->column_programs, pass->arena, schedule));
   IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
       pass->arena, invocations->channel_count, sizeof(*pipeline->channels),
       (void**)&pipeline->channels));
@@ -1289,7 +1304,8 @@ static iree_status_t loom_aie4_select(void* user_data, loom_module_t* module,
     }
     remaining += pipeline->workers[i].count;
     if (schedule->scopes && pipeline->workers[i].count) {
-      loom_aie4_schedule_include(schedule, i);
+      loom_aie4_schedule_include(schedule, i,
+                                 (uint32_t)source->workers[i].axes[0].origin);
     }
   }
   if (pipeline->unmatched_streams) {
@@ -1399,6 +1415,9 @@ static iree_status_t loom_aie4_select(void* user_data, loom_module_t* module,
           pass, source->function.op,
           IREE_SV("enough ready FIFO slots to complete transfers and whole "
                   "AIE4 worker programs"));
+    }
+    if ((schedule->join_columns || !remaining) && pipeline->count) {
+      pipeline->actions[pipeline->count - 1].join_columns = true;
     }
   }
   *out_valid = true;
@@ -1950,9 +1969,15 @@ static iree_status_t loom_aie4_entry(
       links[LOOM_AIE4_CORE_LIMIT * LOOM_AIE4_CORE_SENDERS];
   iree_host_size_t link_count = 0;
   iree_host_size_t group = 0;
+  const bool independent_columns = pipeline->schedule.independent_columns;
   loom_op_t* op;
   for (iree_host_size_t i = 0; i < pipeline->count; ++i) {
     const loom_aie4_action_t* action = &pipeline->actions[i];
+    if (independent_columns && (!i || pipeline->actions[i - 1].join_columns)) {
+      IREE_RETURN_IF_ERROR(loom_aie4_emit_instruction(
+          &builder, set, AIE4_ARRAY_DESCRIPTOR_REF_ARRAY_COLUMN_BEGIN,
+          loom_symbol_ref_null(), 0, NULL, NULL, action->location));
+    }
     if (action->group_size) {
       group = i;
     }
@@ -2002,6 +2027,11 @@ static iree_status_t loom_aie4_entry(
         link_count = 0;
       }
     }
+    if (independent_columns && action->join_columns) {
+      IREE_RETURN_IF_ERROR(loom_aie4_emit_instruction(
+          &builder, set, AIE4_ARRAY_DESCRIPTOR_REF_ARRAY_COLUMN_END,
+          loom_symbol_ref_null(), 0, NULL, NULL, action->location));
+    }
   }
   IREE_RETURN_IF_ERROR(loom_low_return_build(&builder, NULL, 0, location, &op));
   loom_function_version_update(pipeline->pass->function_version,
@@ -2023,8 +2053,10 @@ static iree_status_t loom_aie4_lower_pipeline(loom_pass_t* pass,
     return loom_xdna_worker_reject(pass, function.op,
                                    IREE_SV("an exact AIE4 partition"));
   }
-  loom_aie4_pipeline_t state = {.pass = pass,
-                                .family = target->deployment->partition};
+  loom_aie4_pipeline_t state = {
+      .pass = pass,
+      .family = target->deployment->partition,
+      .column_programs = target->deployment->column_programs};
   IREE_RETURN_IF_ERROR(
       loom_xdna_array_inventory(state.family, pass->arena, &state.inventory));
   const loom_pipeline_realization_callback_t callback = {

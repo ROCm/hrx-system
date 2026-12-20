@@ -76,6 +76,97 @@ low.func.def public retain target<amd.xdna.aie4.array>(@array) abi(array_program
 
 // ====
 
+// RUN: emit source-low output=module
+
+// A local round trip on the second column runs concurrently with a copy
+// on the first. Both must finish before another column can read the result.
+aie4.target<array> @array {device_profile = "amd.xdna.aie4:3x6+column-programs"}
+
+pipeline.def @copy(%column: index, %owner: index) run(%from: buffer, %to: buffer) {
+  %pool = pipeline.memory<workgroup>[%column, 1] : pool
+  %word = index.constant 4 : offset
+  %origin = index.constant 0 : offset
+  %capacity = index.constant 1 : index
+  %storage = buffer.alloca<workgroup> pool(%pool) align(4) %word : buffer
+  %ring = buffer.view %storage[%origin] : buffer -> view<1x1xi32>
+  %fifo = channel.bind<fifo> %ring, %capacity : view<1x1xi32>, index -> channel<tile<1xi32>>
+  pipeline.strand workers([%owner, 2], [1, 1], [1, 1]) {
+    %source = buffer.view %from[%origin] : buffer -> view<1xi32>
+    %destination = buffer.view %to[%origin] : buffer -> view<1xi32>
+    %write, %slot = channel.reserve %fifo : channel<tile<1xi32>> -> (write<tile<1xi32>>, view<1xi32>)
+    %get = kernel.async.copy %source to %slot {cache_scope = workgroup, cache_temporal = regular, direction = global_to_workgroup} : view<1xi32> to view<1xi32> -> kernel.async.token
+    %input = kernel.async.group %get : kernel.async.token -> kernel.async.group
+    kernel.async.wait %input {newer_groups = 0} : kernel.async.group
+    channel.publish %write : write<tile<1xi32>>
+    %read, %ready = channel.acquire %fifo : channel<tile<1xi32>> -> (read<tile<1xi32>>, view<1xi32>)
+    %put = kernel.async.copy %ready to %destination {cache_scope = workgroup, cache_temporal = regular, direction = workgroup_to_global} : view<1xi32> to view<1xi32> -> kernel.async.token
+    %output = kernel.async.group %put : kernel.async.token -> kernel.async.group
+    kernel.async.wait %output {newer_groups = 0} : kernel.async.group
+    channel.release %read : read<tile<1xi32>>
+  }
+}
+
+pipeline.def @together() run(%x: buffer, %y: buffer, %a: buffer, %b: buffer) {
+  %c0 = index.constant 0 : index
+  %c1 = index.constant 1 : index
+  pipeline.compose @copy[%c0, %c0](%x, %y) : [index, index](buffer, buffer)
+  pipeline.serial {
+    pipeline.compose @copy[%c1, %c1](%x, %a) : [index, index](buffer, buffer)
+    pipeline.compose @copy[%c1, %c1](%a, %b) : [index, index](buffer, buffer)
+  }
+}
+
+pipeline.def<kernel> public retain target(@array) @handoff() run(%source: buffer, %result: buffer, %tmp: buffer, %next: buffer) {
+  %u, %v, %w, %z = buffer.assume.noalias %source, %result, %tmp, %next : buffer, buffer, buffer, buffer
+  %x, %y, %a, %b = buffer.assume.alignment %u, %v, %w, %z {minimum_alignment = 4} : buffer, buffer, buffer, buffer
+  %c2 = index.constant 2 : index
+  pipeline.serial {
+    pipeline.compose @together(%x, %y, %a, %b) : (buffer, buffer, buffer, buffer)
+    pipeline.compose @copy[%c2, %c2](%b, %y) : [index, index](buffer, buffer)
+  }
+}
+
+// A transport using another column's FIFO retains full transfer joins.
+pipeline.def<kernel> public retain target(@array) @remote() run(%source: buffer, %result: buffer) {
+  %x, %y = buffer.assume.alignment %source, %result {minimum_alignment = 4} : buffer, buffer
+  %c0 = index.constant 0 : index
+  %c1 = index.constant 1 : index
+  pipeline.serial {
+    pipeline.compose @copy[%c0, %c1](%x, %y) : [index, index](buffer, buffer)
+    pipeline.compose @copy[%c1, %c1](%y, %x) : [index, index](buffer, buffer)
+  }
+}
+
+// ----
+aie4.target<array> @array {device_profile = "amd.xdna.aie4:3x6+column-programs"}
+
+low.func.def public retain target<amd.xdna.aie4.array>(@array) abi(array_program) abi_layout({binding_count = 4}) @handoff() asm {
+  column.begin
+  dma.load 0, 0, 0, 1, 0, 4
+  dma.group 2
+  dma.store 1, 0, 0, 1, 0, 4
+  dma.load 0, 0, 1, 1, 0, 4
+  dma.store 2, 0, 1, 1, 0, 4
+  dma.load 2, 0, 1, 1, 0, 4
+  dma.store 3, 0, 1, 1, 0, 4
+  column.end
+  column.begin
+  dma.load 3, 0, 2, 1, 0, 4
+  dma.store 1, 0, 2, 1, 0, 4
+  column.end
+  return
+}
+
+low.func.def public retain target<amd.xdna.aie4.array>(@array) abi(array_program) abi_layout({binding_count = 2}) @remote() asm {
+  dma.load 0, 0, 0, 1, 0, 4
+  dma.store 1, 0, 0, 1, 0, 4
+  dma.load 1, 0, 1, 1, 0, 4
+  dma.store 0, 0, 1, 1, 0, 4
+  return
+}
+
+// ====
+
 // RUN: emit source-low output=none
 
 // Two sequential, independently scheduled transfers leave this core on the
