@@ -153,6 +153,10 @@ loom_target_function_version_projection_select_generated_name_namespace(
   for (loom_symbol_id_t symbol_id = 0; symbol_id < source_module->symbols.count;
        ++symbol_id) {
     const loom_symbol_t* symbol = &source_module->symbols.entries[symbol_id];
+    // Stable external references can leave vacant symbol slots after DCE.
+    if (symbol->name_id == LOOM_STRING_ID_INVALID) {
+      continue;
+    }
     uint32_t namespace_ordinal = 0;
     if (loom_target_function_version_projection_parse_generated_name_namespace(
             loom_string_table_get(&source_module->strings, symbol->name_id),

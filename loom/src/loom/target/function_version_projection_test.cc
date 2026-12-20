@@ -786,6 +786,7 @@ TEST_F(TargetFunctionVersionProjectionTest,
   ModulePtr source = Parse(R"(
 func.def @left() { func.return }
 func.def public @right() { func.return }
+func.def @tail() { func.return }
 )");
   const TestTargetProfile left_profile =
       MakeTestProfile(LOOM_TEST_TARGET_KIND_LOW_CORE);
@@ -810,7 +811,23 @@ func.def public @right() { func.return }
   IREE_ASSERT_OK(loom_op_erase(source.get(),
                                FindFunction(source.get(), IREE_SV("left")).op));
   EXPECT_EQ(loom_function_version_owner_prune_erased(owner), 1u);
+  IREE_ASSERT_OK(loom_op_erase(source.get(),
+                               FindFunction(source.get(), IREE_SV("tail")).op));
+
+  // While the entry is externally bound, compaction can remove the tail
+  // but must leave the erased first symbol vacant in both modules.
+  const auto entry = requests[1].function_ref;
   iree_host_size_t removed_symbol_count = 0;
+  IREE_ASSERT_OK(loom_module_compact_symbols_preserving_symbol_refs(
+      source.get(), &entry, 1, &version_arena_, &removed_symbol_count));
+  EXPECT_EQ(removed_symbol_count, 1u);
+  EXPECT_EQ(source->symbols.entries[0].name_id, LOOM_STRING_ID_INVALID);
+  ModulePtr snapshot = Project(source.get(), &owner->list);
+  EXPECT_EQ(snapshot->symbols.entries[0].name_id, LOOM_STRING_ID_INVALID);
+  const auto snapshot_entry = FindFunction(snapshot.get(), IREE_SV("right"));
+  EXPECT_EQ(loom_func_like_callee(snapshot_entry).symbol_id, entry.symbol_id);
+
+  // Once unbound the entry may move, but its target context stays unchanged.
   IREE_ASSERT_OK(loom_module_compact_symbols(source.get(), &version_arena_,
                                              &removed_symbol_count));
   EXPECT_EQ(removed_symbol_count, 1u);
