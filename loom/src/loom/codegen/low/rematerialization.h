@@ -16,8 +16,9 @@
 // inputs as external captures with stable contents and ownership. Recipes
 // preserve consuming order and clone each producer once, remapping all of its
 // results together. The original producer survives while any sibling result
-// remains used. Each distinct user receives a private producer graph, shared
-// by repeated operands of that user.
+// remains used. Allocation pressure first narrows a cross-block low.const to
+// each consuming block. Further pressure within a block can split the literal
+// again. Other repairs give each user a private graph shared by its operands.
 //
 // Allocation and scheduling supply function-local value domains and ordering
 // facts. Rematerialization computes closure once per original value in a repair
@@ -43,7 +44,7 @@ extern "C" {
 typedef struct loom_low_value_rematerialization_result_t {
   // SSA value whose defining packet was rematerialized or placement retained.
   loom_value_id_t value_id;
-  // Number of producer clones inserted across all distinct users.
+  // Number of producer clones inserted across all placements.
   uint32_t cloned_packet_count;
   // Number of operand uses rewritten to cloned packet results.
   uint32_t rewritten_operand_count;

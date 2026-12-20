@@ -268,13 +268,15 @@ low.func.def target<test.low.core>(@target) @narrow_consumers_keep_wide_capture(
 
 // ====
 
-// Recreating a shared literal avoids spilling an observed machine-state value.
+// Each block keeps its own literal. Both copies in ^use share one register
+// after the other sample retires, preserving the earlier machine state.
 // RUN: with-low-asm pass low-materialize-allocation{budgets=test.i32=2}
 
 test.target<low_core> @target
 
-low.func.def target<test.low.core>(@target) @shared_literal() -> (reg<test.f32>, reg<test.f32>, reg<test.f32>, reg<test.f32>) asm {
+low.func.def target<test.low.core>(@target) @shared_literal() -> (reg<test.f32>, reg<test.f32>, reg<test.f32>, reg<test.f32>, reg<test.f32>) asm {
   %literal = test.const.i32 7
+  %before = copy %literal : reg<test.i32> -> reg<test.f32>
   %retained = test.state.sample.i32
   low.br ^use
 ^use:
@@ -283,23 +285,24 @@ low.func.def target<test.low.core>(@target) @shared_literal() -> (reg<test.f32>,
   %first = copy %literal : reg<test.i32> -> reg<test.f32>
   %saved = copy %retained : reg<test.i32> -> reg<test.f32>
   %second = copy %literal : reg<test.i32> -> reg<test.f32>
-  return %other_result, %first, %saved, %second
+  return %before, %other_result, %first, %saved, %second
 }
 // ----
 test.target<low_core> @target
 
-low.func.def target<test.low.core>(@target) @shared_literal() -> (reg<test.f32>, reg<test.f32>, reg<test.f32>, reg<test.f32>) asm {
+low.func.def target<test.low.core>(@target) @shared_literal() -> (reg<test.f32>, reg<test.f32>, reg<test.f32>, reg<test.f32>, reg<test.f32>) asm {
+  %literal_remat$13 = test.const.i32 7
+  %before = copy %literal_remat$13 : reg<test.i32> -> reg<test.f32>
   %retained = test.state.sample.i32
   low.br ^use
 ^use:
   %other = test.state.sample.i32
   %other_result = copy %other : reg<test.i32> -> reg<test.f32>
-  %literal_remat$11 = test.const.i32 7
-  %first = copy %literal_remat$11 : reg<test.i32> -> reg<test.f32>
+  %literal_remat$14 = test.const.i32 7
+  %first = copy %literal_remat$14 : reg<test.i32> -> reg<test.f32>
   %saved = copy %retained : reg<test.i32> -> reg<test.f32>
-  %literal_remat$12 = test.const.i32 7
-  %second = copy %literal_remat$12 : reg<test.i32> -> reg<test.f32>
-  return %other_result, %first, %saved, %second
+  %second = copy %literal_remat$14 : reg<test.i32> -> reg<test.f32>
+  return %before, %other_result, %first, %saved, %second
 }
 
 // ====
