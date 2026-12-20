@@ -473,12 +473,18 @@ widening like the one above or a constant such as `1.5` supplies that
 proof. The F32 constant `0.123` would lose precision in BF16. The
 flags alone never authorize that rounding.
 
-Strict multiplication and FMA can require long sequences of integer
-instructions. For a strict calculation or an ordered reduction, a
-scalar loop without unrolling reuses one copy of the sequence for all
-iterations.
+For strict elementwise multiplication, write `vector.mulf` at the
+logical width. Both AIE generations can evaluate 16 exact F32 products
+at a time using widening integer multiplication. The same program handles
+FMA with a known signed zero addend. A general strict FMA also needs to
+align the addend and account for cancellation. Loom keeps the full
+calculation packed where possible and handles the final partial packet.
 
-Each tile has 16 KiB of program memory. After native selection, Loom
+An ordered product reduction depends on the preceding result at every step.
+A scalar loop without unrolling lets all iterations reuse one copy of
+the instruction sequence.
+
+Each AIE2P tile has 16 KiB of program memory. After native selection, Loom
 estimates the total size of the scalar software products in each function.
 Above 4 KiB, optional operand-form diagnostics include the `XDNA/068`
 remark. At 14 KiB or more, compilation stops with `XDNA/067` at the

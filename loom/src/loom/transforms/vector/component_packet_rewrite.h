@@ -81,7 +81,7 @@ typedef struct loom_vector_component_record_t {
   };
   // Compact component ordinal, remapped to the emission owner after selection.
   uint32_t component_index;
-  // Next member of the early store batch, then of the compact component.
+  // Next member of the early terminal batch, then of the compact component.
   uint32_t next_member_index;
   // Previous component member in producer-before-consumer order.
   uint32_t previous_member_index;
@@ -92,7 +92,7 @@ typedef struct loom_vector_component_record_t {
   // One-based record feeding the sole packet terminal, SHARED_TERMINAL for
   // multiple terminals, or zero if any path escapes the packet consumers.
   uint32_t packet_terminal;
-  // Target-native packet candidates for this operation, by policy ordinal.
+  // Admitted packet widths for this operation, by policy ordinal.
   uint64_t candidate_bits;
   // Candidate widths whose contract requires packet-local producer provenance.
   uint64_t producer_closure_candidate_bits;
@@ -126,7 +126,9 @@ typedef struct loom_vector_component_record_t {
   // downstream projection can split a single arithmetic consumer.
   uint8_t shared_conversion : 1;
   // Strongest partition requirement in the union.
-  loom_vector_component_partition_t union_partition : 5;
+  loom_vector_component_partition_t union_partition : 4;
+  // Every use selects a fixed scalar lane, or one use selects a dynamic lane.
+  uint8_t scalar_extracts : 1;
   // Register requirements of the terminal paths and their retained closure.
   loom_vector_component_snapshot_flags_t snapshot_flags : 3;
 } loom_vector_component_record_t;
@@ -218,8 +220,8 @@ struct loom_vector_component_plan_t {
   loom_vector_component_t* components;
   // One root per demanded record, decremented by each successful union.
   uint32_t component_count;
-  // First terminal in the batch of stores with a selected computation width.
-  uint32_t first_computation_store_index;
+  // First terminal with a selected computation width or scalar projection.
+  uint32_t first_computation_terminal;
 };
 
 static inline loom_type_t loom_vector_component_packet_type(
@@ -289,13 +291,13 @@ void loom_vector_component_record_window(loom_vector_component_plan_t* plan,
 iree_status_t loom_vector_component_prepare_terminals(
     loom_vector_component_plan_t* plan, uint32_t* out_rewritten_op_count);
 
-// Queues a single store for a producer whose recipe determines packet width.
-void loom_vector_component_select_computation_store(
-    loom_vector_component_plan_t* plan,
-    const loom_vector_component_record_t* record);
+// When no native packet exists, an extract can project the observed lanes
+// and a store can stream the computation at the recipe's working width.
+void loom_vector_component_select_computation(
+    loom_vector_component_plan_t* plan, uint32_t record_index);
 
 // Applies the queued partitions before the consumer claims a native width.
-iree_status_t loom_vector_component_partition_stores(
+iree_status_t loom_vector_component_rewrite_terminals(
     loom_vector_component_plan_t* plan, uint32_t* out_rewritten_op_count);
 
 // Places closed partial expressions at their first consumers and uses

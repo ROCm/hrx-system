@@ -4,7 +4,7 @@
 # See https://llvm.org/LICENSE.txt for license information.
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
-"""Builds single-rounding scalar FMA programs for elementwise legalization."""
+"""Builds single-rounding product and FMA programs for elementwise legalization."""
 
 from functools import partial
 
@@ -26,9 +26,15 @@ _FRACTION_BITS = {
 
 
 def _integer_fma(
-    builder: LoomBuilder, a: ValueRef, b: ValueRef, c: ValueRef
+    builder: LoomBuilder,
+    a: ValueRef,
+    b: ValueRef,
+    c: ValueRef,
+    *,
+    zero_addend: bool = False,
+    widening: bool = False,
 ) -> ValueRef:
-    """Adds the exact product and signed addend in two fixed-point limbs."""
+    """Rounds an exact fixed-point sum or an F32 product with a signed zero."""
     element = a.type
     fraction = _FRACTION_BITS[element]
     sign = 1 << (element.bitwidth - 1)
@@ -96,6 +102,104 @@ def _integer_fma(
         significand = sub(magnitude, left(sub(exponent, 1), fraction))
         return raw, magnitude, exponent, significand
 
+    def widened_pair(lhs, rhs):
+        # Keep the two halves of one 32x32 -> 64 multiply visible to selection.
+        a_wide = builder.scalar.extui(input=lhs, results=[I64])
+        b_wide = builder.scalar.extui(input=rhs, results=[I64])
+        pair = mul(a_wide, b_wide)
+        count = builder.scalar.constant(value=32, results=[I64])
+        high = builder.scalar.trunci(input=right(pair, count), results=[word])
+        low = builder.scalar.trunci(input=pair, results=[word])
+        return high, low
+
+    def normalize(top, scale, bits, tail=None):
+        # Fixed shifts keep normalization in vector lanes. In a two-word
+        # sum, steps 16, 8 and 4 move the leading one to bits 28..31.
+        # The remaining shifts can move bit 0 no higher than bit 3, below
+        # the F32 halfway bit at 7. Fold the entire low word into bit 0.
+        for step in (16, 8, 4, 2, 1):
+            if tail is not None and step == 2:
+                top = merge(top, nonzero(tail))
+                tail = None
+            grow = compare("ult" if bits == width else "slt", top, 1 << (bits - step))
+            advanced = left(top, step)
+            if tail is not None:
+                advanced = merge(advanced, right(tail, width - step))
+                tail = select(grow, left(tail, step), tail)
+            top = select(grow, advanced, top)
+            scale = select(grow, sub(scale, step), scale)
+        return top, scale
+
+    def rounded_f32(top, scale, guard):
+        # Exact zeros are handled separately. In a positive magnitude the
+        # lowest one is the only possible halfway bit. If the next higher
+        # bit is clear, decrement before rounding half up. For every other
+        # shift the decrement crosses no rounding boundary. This implements
+        # ties to even without a variable shift to recover discarded bits.
+        lowest = mask(top, sub(0, top))
+        even = compare("eq", mask(add(lowest, lowest), top), 0)
+        adjusted = select(even, sub(top, 1), top)
+        # A product can have one extra leading bit. A normalized sum
+        # already places the leading bit at the top of the word.
+        carry = 0
+        exponent = scale
+        if fraction + guard + 1 < width:
+            carry = right(top, fraction + guard + 1)
+            exponent = add(scale, carry)
+        down = minimum(maximum(sub(1, scale), carry), width - 1)
+        doubled = right(right(adjusted, guard - 1), down)
+        rounded = right(add(doubled, 1), 1)
+        result = add(left(maximum(sub(exponent, 1), 0), fraction), rounded)
+        return select(compare("sgt", exponent, last_exponent), limit, result)
+
+    if zero_addend:
+        # Resolve special values up front so neither raw factor is live
+        # across the widening multiply. Only an exact zero product takes
+        # its sign from both the product and the addend. Rounding a tiny
+        # negative product to zero must preserve its sign even if C is +0.
+        a_bits = builder.scalar.bitcast(input=a, results=[word])
+        b_bits = builder.scalar.bitcast(input=b, results=[word])
+        a_mag = mask(a_bits, sign - 1)
+        b_mag = mask(b_bits, sign - 1)
+        product_sign = mask(xor(a_bits, b_bits), sign)
+        small = minimum(a_mag, b_mag)
+        large = maximum(a_mag, b_mag)
+        c_bits = builder.scalar.bitcast(input=c, results=[word])
+        zero = compare("eq", small, 0)
+        special = compare("sge", large, limit)
+        exceptional = select(zero, nan, merge(product_sign, limit))
+        quiet_bit = 1 << (fraction - 1)
+        exceptional = select(
+            compare("sgt", b_mag, limit), merge(b_bits, quiet_bit), exceptional
+        )
+        exceptional = select(
+            compare("sgt", a_mag, limit), merge(a_bits, quiet_bit), exceptional
+        )
+        exceptional = select(special, exceptional, mask(product_sign, c_bits))
+        exception = merge(zero, special)
+
+        # Only the smaller magnitude needs normalization. If both factors
+        # are subnormal, even supplying the larger an implicit one rounds
+        # to zero. Fixed shifts move the leading one to bit 23 while
+        # adjusting the biased exponent, without per-lane leading-zero counts.
+        base = sub(maximum(right(small, fraction), 1), 1)
+        small_sig = sub(small, left(base, fraction))
+        scale = sub(add(base, right(large, fraction)), bias - 1)
+        small_sig, scale = normalize(small_sig, scale, fraction + 1)
+        large_sig = merge(mask(large, (1 << fraction) - 1), 1 << fraction)
+        high, low = widened_pair(small_sig, large_sig)
+
+        # The leading one is at bit 46 or 47. Keep bits 47..21 and OR
+        # discarded bits into the low bit. For a normal result drop two
+        # or three bits. For a subnormal, shift to the quantum 2^-149.
+        # Past the 27 retained bits the rounded magnitude is always zero.
+        top = merge(left(high, 11), right(low, 21))
+        sticky = nonzero(mask(low, (1 << 21) - 1))
+        top = merge(top, sticky)
+        result = rounded_f32(top, scale, 2)
+        result = select(exception, exceptional, merge(product_sign, result))
+        return builder.scalar.bitcast(input=result, results=[element])
+
     a_bits, a_mag, a_exp, a_sig = decode(a)
     b_bits, b_mag, b_exp, b_sig = decode(b)
     c_bits, c_mag, c_exp, c_sig = decode(c)
@@ -103,12 +207,40 @@ def _integer_fma(
     opposite = compare("ne", mask(c_bits, sign), product_sign)
     product_exp = sub(add(a_exp, b_exp), bias + fraction)
 
+    def special_values(ordinary):
+        # Without an ordinary result, collect the exceptional encodings
+        # before the multiply to shorten the live ranges of all three inputs.
+        zero_product = compare("eq", minimum(a_mag, b_mag), 0)
+        signed_zero = mask(product_sign, c_bits)
+        value = select(compare("eq", c_mag, 0), signed_zero, c_bits)
+        if ordinary is not None:
+            value = select(zero_product, value, ordinary)
+        largest = maximum(a_mag, b_mag)
+        if not finite_only:
+            infinite_c = compare("eq", c_mag, limit)
+            invalid = merge(zero_product, mask(infinite_c, opposite))
+            infinite = select(invalid, nan, merge(product_sign, limit))
+            infinite_product = compare("eq", largest, limit)
+            if ordinary is not None:
+                value = select(infinite_c, c_bits, value)
+            value = select(infinite_product, infinite, value)
+        magnitude = maximum(c_mag, largest)
+        result = select(compare("ugt", magnitude, limit), nan, value)
+        return result, zero_product, magnitude
+
+    if widening:
+        exceptional, zero_product, magnitude = special_values(None)
+        exception = merge(zero_product, compare("sge", magnitude, limit))
+
     # Retain the exact significand product and three low guard bits. Each
     # factor occupies fewer than width-1 bits, so the two cross products
     # and the carry from the low half fit in a single word.
     guarded = left(a_sig, 3)
-    product = mul(guarded, b_sig)
-    if split:
+    if widening:
+        product_high, product_low = widened_pair(guarded, b_sig)
+        product = product_low
+    elif split:
+        product = mul(guarded, b_sig)
         half = width // 2
         low_mask = (1 << half) - 1
         a_low, a_high = mask(guarded, low_mask), right(guarded, half)
@@ -118,6 +250,7 @@ def _integer_fma(
         product_high = add(mul(a_high, b_high), right(add(cross, carry), half))
         product_low = product
     else:
+        product = mul(guarded, b_sig)
         product_high = right(product, limb)
         product_low = mask(product, (1 << limb) - 1)
 
@@ -128,9 +261,13 @@ def _integer_fma(
     gap = sub(c_exp, product_exp)
     upper = compare("sge", gap, limb)
     offset = select(upper, sub(gap, limb), gap)
-    up = minimum(maximum(offset, 0), limb - 1)
-    down = minimum(maximum(sub(0, gap), 0), limb - 1)
-    scale = maximum(product_exp, sub(c_exp, up))
+    if widening:
+        offset = minimum(offset, width - 1)
+        scale = sub(c_exp, offset)
+    else:
+        up = minimum(maximum(offset, 0), limb - 1)
+        down = minimum(maximum(sub(0, gap), 0), limb - 1)
+        scale = maximum(product_exp, sub(c_exp, up))
     product = select(upper, merge(product_high, nonzero(product_low)), product)
 
     # Only a right shift larger than three can lose bits of C. Then at
@@ -138,11 +275,23 @@ def _integer_fma(
     # Arithmetic shift rounds a negative contribution down. Setting its low
     # bit on loss therefore rounds to odd for either sign.
     term = left(select(opposite, sub(0, c_sig), c_sig), 3)
-    term_low = merge(signed_right(left(term, up), down), discarded(term, down))
+    if widening:
+        # A left shift of a sign-extended word produces both directions.
+        # For negative offsets the high word is the shifted addend and the
+        # low word contains exactly the discarded bits.
+        below = compare("slt", offset, 0)
+        shift = mask(maximum(offset, 1 - width), width - 1)
+        lower = left(term, shift)
+        higher = signed_right(signed_right(term, 1), sub(width - 1, shift))
+        term_low = select(below, merge(higher, nonzero(lower)), lower)
+        term_high = select(below, signed_right(term, width - 1), higher)
+    else:
+        term_low = merge(signed_right(left(term, up), down), discarded(term, down))
     low = add(product, term_low)
     if split:
         # Split complementary shifts so neither can equal the word width.
-        term_high = signed_right(signed_right(term, 1), sub(width - 1, up))
+        if not widening:
+            term_high = signed_right(signed_right(term, 1), sub(width - 1, up))
         carry = bit(compare("ult", low, term_low))
         high = add(add(select(upper, 0, product_high), term_high), carry)
         negative = compare("slt", high, 0)
@@ -158,6 +307,21 @@ def _integer_fma(
 
     # Normalize into one word, retaining a sticky bit below the rounding
     # position even when the result uses the minimum subnormal quantum.
+    if widening:
+        # Zero factors were resolved above. Exact cancellation of two
+        # nonzero terms gives +0. Carry a single word of sign or exceptional
+        # result bits, plus a mask, through normalization and rounding.
+        cancelled = compare("eq", top, 0)
+        sum_sign = select(negative, xor(product_sign, sign), product_sign)
+        result_bits = select(exception, exceptional, select(cancelled, 0, sum_sign))
+        resolved = merge(exception, cancelled)
+        head, scale = normalize(top, scale, width, tail)
+        result = rounded_f32(
+            head, add(scale, width - 4 - fraction), width - 1 - fraction
+        )
+        result = merge(result_bits, select(resolved, 0, result))
+        return builder.scalar.bitcast(input=result, results=[element])
+
     lead = builder.scalar.ctlzi(input=merge(top, 1), results=[word])
     head = left(top, lead)
     if split:
@@ -179,21 +343,7 @@ def _integer_fma(
     result = select(compare("eq", top, 0), zero_sign, merge(result_sign, result))
 
     # Exact cancellation gives +0. A pair of negative zeros gives -0.
-    zero_product = compare("eq", minimum(a_mag, b_mag), 0)
-    result = select(
-        zero_product, select(compare("eq", c_mag, 0), zero_sign, c_bits), result
-    )
-    largest = maximum(a_mag, b_mag)
-    if not finite_only:
-        infinite_c = compare("eq", c_mag, limit)
-        invalid = merge(zero_product, mask(infinite_c, opposite))
-        infinite_product = select(invalid, nan, merge(product_sign, limit))
-        result = select(
-            compare("eq", largest, limit),
-            infinite_product,
-            select(infinite_c, c_bits, result),
-        )
-    result = select(compare("ugt", maximum(c_mag, largest), limit), nan, result)
+    result, _, _ = special_values(result)
     if storage != word:
         result = builder.scalar.trunci(input=result, results=[storage])
     return builder.scalar.bitcast(input=result, results=[element])
@@ -382,6 +532,8 @@ def fma_module() -> Module:
     module, builder = loom.module_builder()
     for name, recipe, types in (
         ("integer_fma", _integer_fma, _FRACTION_BITS),
+        ("integer_product", partial(_integer_fma, zero_addend=True), (F32,)),
+        ("widening_integer_fma", partial(_integer_fma, widening=True), (F32,)),
         ("wide_fma", _wide_fma, (F16, F32)),
         ("quiet_wide_fma", partial(_wide_fma, quiet=True), (F16,)),
         ("residue_fma", _residue_fma, (F32,)),

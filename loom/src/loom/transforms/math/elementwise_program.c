@@ -744,6 +744,14 @@ static const loom_math_program_t* loom_math_fma_program(
                                      : table->wide_fma_f32_feature_class;
   if (!wide && (!feature_class || !loom_target_math_policy_match_features(
                                       policy, target_bundle, feature_class))) {
+    if (!half && table->integer_product_packet_lanes &&
+        loom_type_is_vector(evaluation->value_type)) {
+      const loom_value_facts_t addend = loom_rewriter_float_element_facts(
+          evaluation->rewriter, operands[2], evaluation->value_type);
+      return loom_value_facts_float_range_within(element, addend, 0.0, 0.0)
+                 ? &kIntegerProductF32
+                 : &kWideningIntegerFmaF32;
+    }
     return half ? &kIntegerFmaF16 : &kIntegerFmaF32;
   }
   // Unconditional widening includes arithmetic NaN quieting. With optional
@@ -774,13 +782,33 @@ static const loom_math_program_t* loom_math_fma_program(
   return finite ? &kFiniteResidueFmaF32 : &kResidueFmaF32;
 }
 
-iree_status_t loom_math_build_fma(loom_math_evaluation_t* evaluation,
-                                  const loom_value_id_t operands[3],
-                                  loom_value_id_t* out_value) {
+iree_status_t loom_math_build_product(loom_math_evaluation_t* evaluation,
+                                      const loom_op_t* op,
+                                      uint8_t inactive_lanes,
+                                      loom_value_id_t* out_value) {
+  const loom_value_id_t* operands = loom_op_const_operands(op);
+  // Select using facts on the demanded lanes before padding the carrier.
   const loom_math_program_t* program =
-      loom_math_fma_program(evaluation, operands);
+      op->operand_count == 2 ? &kIntegerProductF32
+                             : loom_math_fma_program(evaluation, operands);
   loom_value_id_t values[kElementwiseValueCapacity];
-  memcpy(values, operands, 3 * sizeof(values[0]));
+  memcpy(values, operands, op->operand_count * sizeof(values[0]));
+  if (inactive_lanes) {
+    const loom_type_t type = evaluation->value_type;
+    evaluation->value_type =
+        loom_type_shaped_1d(LOOM_TYPE_VECTOR, loom_type_element_type(type),
+                            loom_type_dim(type, 0) + inactive_lanes, 0);
+    IREE_RETURN_IF_ERROR(loom_math_evaluation_pad_packet(
+        evaluation, inactive_lanes, op->operand_count, values));
+  }
+  if (op->operand_count == 2) {
+    // A negative zero addend preserves both signs of an exact zero product.
+    loom_op_t* zero = NULL;
+    IREE_RETURN_IF_ERROR(loom_vector_splatf_build(
+        &evaluation->rewriter->builder, -0.0, evaluation->value_type,
+        evaluation->location, &zero));
+    values[2] = loom_vector_splatf_result(zero);
+  }
   return loom_math_emit_elementwise_program(evaluation, program, values,
                                             out_value);
 }

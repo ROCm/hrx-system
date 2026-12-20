@@ -315,6 +315,58 @@ check.scenario @fused_rounding_f32 {
   check.return
 }
 
+// Adding +0 changes the sign of an exact -0 product (lanes 0 and 1).
+// A negative nonzero product that rounds to -0 keeps its sign (3 and 7).
+// Include both halfway directions, subnormal factors on either side,
+// a carry into the next exponent, overflow, infinities, and quiet NaNs.
+func.def @product_pairs_f32(%input: buffer, %expected: buffer) {
+  %origin = index.constant 0 : offset
+  %operands = buffer.view %input[%origin] : buffer -> view<2x16xi32>
+  %results = buffer.view %expected[%origin] : buffer -> view<2x16xi32>
+  %a = vector.constanti [-2147483648, 0, -2147483648, -2147483647, 1069547520, 8388607, 2139095039, -2147450881, 1065353217, 1065353219, 1065353215, 2139095039, -8388608, -2147483648, 1065353216, 2143289345] : vector<16xi32>
+  %b = vector.constanti [1065353216, -1082130432, -2147483648, 1056964608, 1, 1065353217, 1, 65535, 1069547520, 1069547520, 1065353217, 1073741824, 1073741824, 2139095040, -4194303, 1065353216] : vector<16xi32>
+  %product = vector.constanti [-2147483648, -2147483648, 0, -2147483648, 2, 8388608, 889192447, -2147483648, 1069547522, 1069547524, 1065353216, 2139095040, -8388608, 2143289344, 2143289344, 2143289344] : vector<16xi32>
+  %fused = vector.constanti [0, 0, 0, -2147483648, 2, 8388608, 889192447, -2147483648, 1069547522, 1069547524, 1065353216, 2139095040, -8388608, 2143289344, 2143289344, 2143289344] : vector<16xi32>
+  vector.store %a, %operands[0, 0] : vector<16xi32>, view<2x16xi32>
+  vector.store %b, %operands[1, 0] : vector<16xi32>, view<2x16xi32>
+  vector.store %product, %results[0, 0] : vector<16xi32>, view<2x16xi32>
+  vector.store %fused, %results[1, 0] : vector<16xi32>, view<2x16xi32>
+  func.return
+}
+
+func.def @product_and_zero_addend(%source: buffer, %destination: buffer) {
+  %origin = index.constant 0 : offset
+  %operands = buffer.view %source[%origin] : buffer -> view<2x16xf32>
+  %results = buffer.view %destination[%origin] : buffer -> view<2x16xi32>
+  %a = vector.load %operands[0, 0] : view<2x16xf32> -> vector<16xf32>
+  %b = vector.load %operands[1, 0] : view<2x16xf32> -> vector<16xf32>
+  %addend = vector.splatf 0.0 : vector<16xf32>
+  %product = vector.mulf %a, %b : vector<16xf32>
+  %fused = vector.fmaf %a, %b, %addend : vector<16xf32>
+  %product_bits = vector.bitcast %product : vector<16xf32> to vector<16xi32>
+  %fused_bits = vector.bitcast %fused : vector<16xf32> to vector<16xi32>
+  // NaN sign and payload can differ. Check every other bit, including quiet.
+  %mask = vector.constanti [-1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, 2143289344, 2143289344, 2143289344] : vector<16xi32>
+  %p = vector.andi %product_bits, %mask : vector<16xi32>
+  %f = vector.andi %fused_bits, %mask : vector<16xi32>
+  vector.store %p, %results[0, 0] : vector<16xi32>, view<2x16xi32>
+  vector.store %f, %results[1, 0] : vector<16xi32>, view<2x16xi32>
+  func.return
+}
+
+check.scenario @zero_addend_f32 {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %input = check.generate.fill value(0) : tensor<2x16xi32>
+    %expected = check.generate.fill value(0) : tensor<2x16xi32>
+    check.generate<@product_pairs_f32>(%input, %expected) : (tensor<2x16xi32>, tensor<2x16xi32>) -> ()
+    %output = check.generate.fill value(42) : tensor<2x16xi32>
+    check.compare<@product_and_zero_addend>(%input, %output) : (tensor<2x16xi32>, tensor<2x16xi32>) -> () {
+      check.expect.bitwise actual(%output) expected(%expected) : tensor<2x16xi32>
+    }
+  }
+  check.return
+}
+
 // Starting at -2, the first three terms reach 2^24, lose one unit to
 // rounding, then cancel. The next three cancel exactly.
 // The last FMA recovers (1 + 2^-23)^2 - (1 + 2^-22) = 2^-46.

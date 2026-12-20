@@ -1186,9 +1186,9 @@ iree_status_t loom_math_legalize_encoded_extremum(
   return iree_ok_status();
 }
 
-// Only query contracts that could need an FMA rewrite. Targets with native
+// Only query contracts that could need a product rewrite. Targets with native
 // F32 and F64 omit those types even when they need composition for FP8.
-static bool loom_math_matches_composed_fma(
+static bool loom_math_matches_composed_product(
     const loom_target_legalizer_entry_t* entry,
     const loom_target_legalization_context_t* context, const loom_op_t* op) {
   (void)entry;
@@ -1198,7 +1198,7 @@ static bool loom_math_matches_composed_fma(
   }
   // A rejected vector shape can still be partitioned into native packets.
   // Leave it intact through early legalization and boundary projection.
-  if (loom_vector_fmaf_isa(op) &&
+  if (!loom_scalar_fmaf_isa(op) &&
       context->mode == LOOM_TARGET_LEGALIZATION_MODE_EAGER &&
       context->policy != LOOM_TARGET_LEGALIZATION_POLICY_REFERENCE_ONLY) {
     return false;
@@ -1207,16 +1207,21 @@ static bool loom_math_matches_composed_fma(
       loom_module_value_type(context->module, loom_op_const_operands(op)[0]);
   // A constrained target streams wide stores before this expansion. Never
   // replicate the full integer recipe over an unpartitioned wide carrier.
-  if (policy->table->integer_fma_packet_lanes && loom_type_rank(type) == 1 &&
-      loom_type_dim(type, 0) > policy->table->integer_fma_packet_lanes) {
+  const bool multiply = loom_vector_mulf_isa(op);
+  const uint8_t lanes = multiply ? policy->table->integer_product_packet_lanes
+                                 : policy->table->integer_fma_packet_lanes;
+  if (lanes && loom_type_rank(type) == 1 && loom_type_dim(type, 0) > lanes) {
     return false;
+  }
+  if (multiply) {
+    return lanes != 0;
   }
   return loom_scalar_type_set_contains(
       policy->table->integer_fma_types | policy->table->wide_fma_types,
       loom_type_element_type(type));
 }
 
-static iree_status_t loom_math_legalize_fma(
+static iree_status_t loom_math_legalize_product(
     const loom_target_legalizer_entry_t* entry,
     loom_target_legalization_context_t* context, loom_op_t* op,
     loom_target_legalizer_result_t* out_result) {
@@ -1232,23 +1237,15 @@ static iree_status_t loom_math_legalize_fma(
   if (context->contract_query_result->outcome ==
           LOOM_TARGET_CONTRACT_QUERY_UNSUPPORTED &&
       loom_type_rank(type) == 1) {
-    uint64_t lanes = loom_type_dim(type, 0);
+    const uint64_t lanes = loom_type_dim(type, 0);
     const uint8_t scalar_lanes =
-        element == LOOM_SCALAR_TYPE_F32 ? table->scalar_f32_fma_lanes : 0;
-    if (scalar_lanes) {
-      // A sole static extract demands only one scalar product.
-      const loom_use_t* use = loom_value_single_use(
-          loom_module_value(context->module, loom_op_const_results(op)[0]));
-      if (use && loom_vector_extract_isa(loom_use_user_op(*use)) &&
-          loom_vector_extract_indices(loom_use_user_op(*use)).count == 0) {
-        lanes = 1;
-      }
-    }
+        element == LOOM_SCALAR_TYPE_F32 ? table->scalar_f32_product_lanes : 0;
     if (lanes == 1 || lanes <= scalar_lanes) {
       out_result->action = LOOM_TARGET_LEGALIZER_ACTION_NO_COMMENT;
       return iree_ok_status();
     }
-    inactive_lanes = loom_target_math_fma_padding_lanes(table, element, lanes);
+    inactive_lanes =
+        loom_target_math_product_padding_lanes(table, element, lanes);
   }
   loom_builder_set_before(&rewriter->builder, op);
   const loom_value_id_t checkpoint = loom_rewriter_value_checkpoint(rewriter);
@@ -1258,18 +1255,15 @@ static iree_status_t loom_math_legalize_fma(
       .fastmath_flags = loom_math_legalize_fastmath_flags(op->instance_flags),
       .location = op->location,
   };
-  const loom_value_id_t* operands = loom_op_const_operands(op);
-  loom_value_id_t padded[3];
-  if (inactive_lanes) {
-    evaluation.value_type = loom_type_shaped_1d(
-        LOOM_TYPE_VECTOR, element, table->integer_fma_packet_lanes, 0);
-    memcpy(padded, operands, sizeof(padded));
-    IREE_RETURN_IF_ERROR(loom_math_evaluation_pad_packet(
-        &evaluation, inactive_lanes, IREE_ARRAYSIZE(padded), padded));
-    operands = padded;
-  }
   loom_value_id_t result;
-  IREE_RETURN_IF_ERROR(loom_math_build_fma(&evaluation, operands, &result));
+  // The limb arithmetic can itself contain narrower native packets (e.g.
+  // 16-lane multiplies in a 32-lane FMA). Let the component planner claim
+  // those intermediates before the scalar legalizer visits them.
+  if (table->integer_fma_packet_lanes && loom_type_is_vector(type)) {
+    loom_target_legalization_record_component_packet_materialization(context);
+  }
+  IREE_RETURN_IF_ERROR(
+      loom_math_build_product(&evaluation, op, inactive_lanes, &result));
   if (inactive_lanes) {
     const int64_t offset = 0;
     loom_op_t* slice = NULL;
@@ -1291,14 +1285,20 @@ static iree_status_t loom_math_legalize_fma(
 // preferred, including packed BF16.
 static const loom_target_legalizer_rule_t kMathLegalizerRules[] = {
     {
+        .root_kind = LOOM_OP_VECTOR_MULF,
+        .first_operand_element_types = LOOM_SCALAR_TYPE_SET_F32,
+        .match = loom_math_matches_composed_product,
+        .legalize = loom_math_legalize_product,
+    },
+    {
         .root_kind = LOOM_OP_SCALAR_FMAF,
-        .match = loom_math_matches_composed_fma,
-        .legalize = loom_math_legalize_fma,
+        .match = loom_math_matches_composed_product,
+        .legalize = loom_math_legalize_product,
     },
     {
         .root_kind = LOOM_OP_VECTOR_FMAF,
-        .match = loom_math_matches_composed_fma,
-        .legalize = loom_math_legalize_fma,
+        .match = loom_math_matches_composed_product,
+        .legalize = loom_math_legalize_product,
     },
     {
         .root_kind = LOOM_OP_SCALAR_LDEXPF,

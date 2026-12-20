@@ -1667,13 +1667,13 @@ iree_status_t loom_vector_packet_select_value_shape(
         const bool native =
             query_result.outcome == LOOM_TARGET_CONTRACT_QUERY_LEGAL &&
             query_result.selected_descriptor != NULL;
-        const bool fills_packet = !native && loom_vector_fmaf_isa(op) &&
-                                  context->math_policy &&
-                                  context->math_policy->table &&
-                                  loom_target_math_fma_padding_lanes(
-                                      context->math_policy->table,
-                                      loom_type_element_type(source_type),
-                                      loom_type_dim(source_type, 0));
+        const bool fills_packet =
+            !native && (loom_vector_fmaf_isa(op) || loom_vector_mulf_isa(op)) &&
+            context->math_policy && context->math_policy->table &&
+            loom_target_math_product_padding_lanes(
+                context->math_policy->table,
+                loom_type_element_type(source_type),
+                loom_type_dim(source_type, 0));
         if ((native || fills_packet) &&
             loom_target_legalization_op_has_source_vector_carriers(context,
                                                                    op)) {

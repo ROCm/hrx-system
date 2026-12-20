@@ -1,4 +1,4 @@
-// RUN: with-checks emit source-low target=amd.xdna.aie2p:core output=low
+// RUN: with-checks compile-report target=amd.xdna.aie2p:core target-legalize{mode=final},canonicalize,dce,source-to-low
 
 // Widened operands alone do not authorize ignoring the sign of zero.
 func.def @missing_permission(%a: vector<16xbf16>, %b: vector<16xbf16>, %c: vector<16xf32>) -> (vector<16xf32>) {
@@ -9,8 +9,7 @@ func.def @missing_permission(%a: vector<16xbf16>, %b: vector<16xbf16>, %c: vecto
 }
 
 // ----
-CHECK: * = vmul.i16*
-CHECK-NOT: * = vmac.bf16*
+CHECK-COUNT-1: COMPILE-REPORT: source_low[*] * source_op=vector.muli selection=rule plan_key=integer_product.widening *
 
 // ====
 
@@ -30,7 +29,7 @@ CHECK-NOT: * = vmac.bf16*
 
 // ====
 
-// RUN: with-checks emit source-low target=amd.xdna.aie2p:core output=low
+// RUN: with-checks compile-report target=amd.xdna.aie2p:core target-legalize{mode=final},canonicalize,dce,source-to-low
 
 // Permissions do not authorize rounding arbitrary F32 inputs to BF16.
 func.def @full_width_factors(%a: vector<16xf32>, %b: vector<16xf32>, %c: vector<16xf32>) -> (vector<16xf32>) {
@@ -39,8 +38,7 @@ func.def @full_width_factors(%a: vector<16xf32>, %b: vector<16xf32>, %c: vector<
 }
 
 // ----
-CHECK: * = vmul.i16*
-CHECK-NOT: * = vmac.bf16*
+CHECK-COUNT-1: COMPILE-REPORT: source_low[*] * source_op=vector.muli selection=rule plan_key=integer_product.widening *
 
 // ====
 
@@ -54,21 +52,22 @@ func.def @fused_reduction(%a: vector<17xf32>, %b: vector<17xf32>, %c: f32) -> (f
 
 // ====
 
-// RUN: emit source-low target=amd.xdna.aie2p:core output=none
+// RUN: with-checks compile-report target=amd.xdna.aie2p:core target-legalize{mode=final},canonicalize,dce,source-to-low
 
-// Reassembling 31 independent products costs more code than chaining 31.
+// Both packets of an escaping vector use widening integer multiplication.
 func.def @independent_products(%a: vector<31xf32>, %b: vector<31xf32>) -> (vector<31xf32>) {
-  // ERROR@+1: XDNA/067 {multiplies="31", fmas="0"}
   %result = vector.mulf %a, %b : vector<31xf32>
   func.return %result : vector<31xf32>
 }
+
+// ----
+CHECK-COUNT-2: COMPILE-REPORT: source_low[*] * source_op=vector.muli selection=rule plan_key=integer_product.widening *
 
 // ====
 
 // RUN: emit source-low target=amd.xdna.aie2p:core diagnostics=all output=none
 
 func.def @squares(%a: vector<31xf32>) -> (vector<31xf32>) {
-  // REMARK@+1: XDNA/068 {multiplies="31", fmas="0"}
   %result = vector.mulf %a, %a : vector<31xf32>
   func.return %result : vector<31xf32>
 }
@@ -79,7 +78,6 @@ func.def @squares(%a: vector<31xf32>) -> (vector<31xf32>) {
 
 func.def @broadcast_factor(%a: vector<28xf32>, %factor: f32) -> (vector<28xf32>) {
   %b = vector.splat %factor : vector<28xf32>
-  // REMARK@+1: XDNA/068 {multiplies="28"}
   %result = vector.mulf %a, %b : vector<28xf32>
   func.return %result : vector<28xf32>
 }
@@ -89,24 +87,23 @@ func.def @broadcast_factor(%a: vector<28xf32>, %factor: f32) -> (vector<28xf32>)
 // RUN: emit source-low target=amd.xdna.aie2p:core diagnostics=all output=none
 
 // Short packets use scalar FMAs. Each lane reuses all three inputs.
-func.def @reuse_all_fma_inputs(%a: vector<4xf32>) -> (vector<4xf32>) {
-  %first = vector.fmaf %a, %a, %a : vector<4xf32>
-  // REMARK@+1: XDNA/068 {fmas="16"}
-  %second = vector.fmaf %first, %first, %first : vector<4xf32>
-  %third = vector.fmaf %second, %second, %second : vector<4xf32>
-  %result = vector.fmaf %third, %third, %third : vector<4xf32>
-  func.return %result : vector<4xf32>
+func.def @reuse_all_fma_inputs(%a: vector<2xf32>) -> (vector<2xf32>) {
+  %first = vector.fmaf %a, %a, %a : vector<2xf32>
+  %second = vector.fmaf %first, %first, %first : vector<2xf32>
+  // REMARK@+1: XDNA/068 {fmas="8"}
+  %third = vector.fmaf %second, %second, %second : vector<2xf32>
+  %result = vector.fmaf %third, %third, %third : vector<2xf32>
+  func.return %result : vector<2xf32>
 }
 
 // ====
 
-// RUN: emit source-low target=amd.xdna.aie2p:core output=none
+// RUN: emit source-low target=amd.xdna.aie2p:core diagnostics=all output=none
 
-// Only the final product in each lane is assembled. Both copies cost code.
+// Both stages retain their packets even though the row factor is shared.
 func.def @chained_scales(%row: f32, %columns: vector<16xf32>, %values: vector<16xf32>) -> (vector<16xf32>) {
   %rows = vector.splat %row : vector<16xf32>
   %scales = vector.mulf %rows, %columns : vector<16xf32>
-  // ERROR@+1: XDNA/067 {multiplies="32", fmas="0"}
   %result = vector.mulf %scales, %values : vector<16xf32>
   func.return %result : vector<16xf32>
 }
@@ -117,7 +114,6 @@ func.def @chained_scales(%row: f32, %columns: vector<16xf32>, %values: vector<16
 
 // Form the input packet once, then loop over the captured products.
 func.def @mixed_products(%a: vector<12xf32>, %b: vector<12xf32>, %seed: f32) -> (f32) {
-  // REMARK@+1: XDNA/068 {multiplies="12", fmas="1"}
   %first = vector.mulf %a, %b : vector<12xf32>
   %result = vector.dotf %first, %a, %seed : vector<12xf32>, vector<12xf32>, f32
   func.return %result : f32
@@ -147,11 +143,83 @@ func.def @product_reduction(%a: vector<32xf32>) -> (f32) {
 
 // ====
 
-// RUN: emit source-low target=amd.xdna.aie2p:core diagnostics=all output=none
+// RUN: emit source-low target=amd.xdna.aie2p:core output=none
 
-// Only the extracted lane needs a product.
-func.def @single_lane(%a: vector<16xf32>, %b: vector<16xf32>, %c: vector<16xf32>) -> (f32) {
-  %values = vector.fmaf %a, %b, %c : vector<16xf32>
-  %result = vector.extract %values[0] : vector<16xf32> -> f32
+// The second ordered reduction crosses the per-function budget.
+func.def @chained_reductions(%a: vector<32xf32>, %b: vector<32xf32>) -> (f32) {
+  %identity = scalar.constant 1.0 : f32
+  %first = vector.reduce<mulf> %a, %identity : vector<32xf32>, f32
+  // ERROR@+1: XDNA/067 {multiplies="63", fmas="0"}
+  %result = vector.reduce<mulf> %b, %first : vector<32xf32>, f32
   func.return %result : f32
+}
+
+// ====
+
+// RUN: pass target=amd.xdna.aie2p:core target-legalize{mode=eager},canonicalize,cse,dce
+
+// Fixed projections build only the two observed products.
+func.def @squares_at_two_lanes(%x: vector<16xf32>) -> (f32, f32) {
+  %square = vector.mulf %x, %x : vector<16xf32>
+  %a = vector.extract %square[2] : vector<16xf32> -> f32
+  %b = vector.extract %square[11] : vector<16xf32> -> f32
+  func.return %a, %b : f32, f32
+}
+
+// ----
+func.def @squares_at_two_lanes(%x: vector<16xf32>) -> (f32, f32) {
+  %9 = vector.extract %x[2] : vector<16xf32> -> f32
+  %a = scalar.mulf %9, %9 : f32
+  %6 = vector.extract %x[11] : vector<16xf32> -> f32
+  %b = scalar.mulf %6, %6 : f32
+  func.return %a, %b : f32, f32
+}
+
+// ====
+
+// RUN: pass target=amd.xdna.aie2p:core target-legalize{mode=eager},canonicalize,cse,dce
+
+// The selector can be defined after the product. Preserve operand order
+// and permissions at the dynamic use.
+func.def @single_lane(%x: vector<32xf32>, %y: vector<32xf32>, %index: i32) -> (f32) {
+  %values = vector.fmaf<nnan> %x, %y, %x : vector<32xf32>
+  %lane = index.cast %index : i32 to index
+  %result = vector.extract %values[%lane] : vector<32xf32> -> f32
+  func.return %result : f32
+}
+
+// ----
+func.def @single_lane(%x: vector<32xf32>, %y: vector<32xf32>, %index: i32) -> (f32) {
+  %lane = index.cast %index : i32 to index
+  %7 = vector.extract %x[%lane] : vector<32xf32> -> f32
+  %8 = vector.extract %y[%lane] : vector<32xf32> -> f32
+  %result = scalar.fmaf<nnan> %7, %8, %7 : f32
+  func.return %result : f32
+}
+
+// ====
+
+// RUN: pass target=amd.xdna.aie2p:core target-legalize{mode=eager},canonicalize,dce
+
+// Leave the ordered sum free to form a loop before expanding the product.
+func.def @ordered_sum(%input: view<96xf32>, %seed: f32) -> (f32) {
+  %x = vector.load %input[0] : view<96xf32> -> vector<96xf32>
+  %product = vector.fmaf %x, %x, %x : vector<96xf32>
+  %sum = vector.reduce<addf> %product, %seed : vector<96xf32>, f32
+  func.return %sum : f32
+}
+
+// ----
+func.def @ordered_sum(%input: view<96xf32>, %seed: f32) -> (f32) {
+  %6 = index.constant 0 : index
+  %7 = index.constant 96 : index
+  %8 = index.constant 1 : index
+  %sum = scf.for %9 = [%6 to %7 step %8](%10 = %seed : f32) -> (f32) {
+    %12 = view.load %input[%9] : view<96xf32> -> f32
+    %13 = vector.splat %12 : vector<1xf32>
+    %14 = vector.fmaf %13, %13, %13 : vector<1xf32>
+    %15 = vector.reduce<addf> %14, %10 : vector<1xf32>, f32
+    scf.yield %15 : f32
+  }
+  func.return %sum : f32
 }
