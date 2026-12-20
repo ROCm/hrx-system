@@ -223,6 +223,46 @@ loom_loop_recurrence_facts_t loom_loop_domain_shrui_to_zero_recurrence_facts(
   return result;
 }
 
+loom_loop_recurrence_facts_t loom_loop_domain_clear_lowest_bit_facts(
+    uint8_t bitwidth, loom_value_facts_t initial_values) {
+  initial_values = loom_value_facts_wrap_integer(initial_values, bitwidth);
+  const bool exact = loom_value_facts_is_exact(initial_values);
+  const uint8_t active_bits = initial_values.range_lo < 0
+                                  ? bitwidth
+                                  : loom_loop_domain_active_bit_count(
+                                        (uint64_t)initial_values.range_hi);
+  loom_loop_recurrence_facts_t result = {
+      .values = initial_values,
+      .body_values = loom_value_facts_unknown(),
+      .exit_value = loom_value_facts_exact_i64(0),
+      .trip_count = exact ? iree_math_count_ones_u64_width(
+                                (uint64_t)initial_values.range_lo, bitwidth)
+                          : active_bits,
+      .trip_count_kind =
+          exact ? LOOM_LOOP_TRIP_COUNT_EXACT : LOOM_LOOP_TRIP_COUNT_BOUNDED,
+  };
+  if (!result.trip_count) {
+    return result;
+  }
+
+  // Each mask retains its highest bit until the last trip. Negative masks
+  // therefore decrease to the signed minimum before reaching zero.
+  const int64_t minimum = -(INT64_MAX >> (64 - bitwidth)) - 1;
+  const int64_t body_lower = initial_values.range_lo < 0 ? minimum
+                             : exact ? INT64_C(1) << (active_bits - 1)
+                                     : 1;
+  // Clearing bits preserves all low zeros common to the initial masks.
+  const int64_t divisor =
+      initial_values.known_divisor & -initial_values.known_divisor;
+  result.values = loom_value_facts_make(
+      iree_min(body_lower, INT64_C(0)),
+      iree_max(initial_values.range_hi, INT64_C(0)), divisor);
+  result.body_values =
+      loom_value_facts_make(body_lower, initial_values.range_hi, divisor);
+  result.body_values.flags |= LOOM_VALUE_FACT_NON_ZERO;
+  return result;
+}
+
 static int64_t loom_loop_domain_value_from_rank(uint64_t rank) {
   const uint64_t sign_bit = UINT64_C(1) << 63;
   return rank >= sign_bit ? (int64_t)(rank - sign_bit)

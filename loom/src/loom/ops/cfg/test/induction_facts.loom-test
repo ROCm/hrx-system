@@ -1561,3 +1561,31 @@ func.def @different_guard_and_backedge_steps() -> (i64, i64) {
 CHECK: %mismatch_lo = scalar.constant -2147483648 : i64
 CHECK: %mismatch_hi = scalar.constant 2147483647 : i64
 CHECK-NOT: *test.fact_range_*
+
+// ====
+
+// RUN: with-checks pass canonicalize
+
+// Three scattered bits cause three visits. Continue on the false edge and
+// express the decrement as a commuted addition.
+func.def @sparse_index_visits() -> (i64) {
+  %mask = index.constant 41 : index
+  %empty = index.constant 0 : index
+  %decrement = index.constant -1 : index
+  %visit = index.constant 1 : index
+  cfg.br ^header(%mask: index, %empty: index)
+^header(%bits: index, %visits: index):
+  %done = index.cmp eq, %empty, %bits : index
+  cfg.cond_br %done, ^exit, ^body
+^body:
+  %below = index.add %decrement, %bits : index
+  %next = index.andi %bits, %below : index
+  %counted = index.add %visits, %visit : index
+  cfg.br ^header(%next: index, %counted: index)
+^exit:
+  %high = test.fact_range_hi %visits : index -> i64
+  func.return %high : i64
+}
+
+// ----
+CHECK: %high = scalar.constant 3 : i64

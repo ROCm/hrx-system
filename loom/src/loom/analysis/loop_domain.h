@@ -144,7 +144,7 @@ enum loom_loop_trip_count_kind_e {
 };
 typedef uint8_t loom_loop_trip_count_kind_t;
 
-// Source-integer facts for an additive recurrence over a finite loop domain.
+// Source-integer facts for a recurrence over a finite loop domain.
 typedef struct loom_loop_recurrence_facts_t {
   // Inclusive range of all header observations, including the exit state.
   // Unknown when the source-integer recurrence is unproven.
@@ -152,9 +152,9 @@ typedef struct loom_loop_recurrence_facts_t {
   // Inclusive range observed on entry to the body, excluding the terminal
   // value. Unknown for zero trips or an unproven source-integer recurrence.
   loom_value_facts_t body_values;
-  // Range of exit states, including zero-trip exits. A bounded count retains
-  // the complete header envelope, not the state after its maximum count.
-  // Unknown when the source-integer recurrence is unproven.
+  // Range of exit states, including zero-trip exits. A sole exit can fix
+  // the final state even when the trip count varies. Additional exits must
+  // include the intervening header observations.
   loom_value_facts_t exit_value;
   // Maximum body execution count for BOUNDED, exact count for EXACT, and zero
   // for UNKNOWN. A proven zero maximum is represented as EXACT.
@@ -176,6 +176,12 @@ typedef struct loom_loop_recurrence_facts_t {
 loom_loop_recurrence_facts_t loom_loop_domain_shrui_to_zero_recurrence_facts(
     uint8_t bitwidth, loom_value_facts_t initial_values,
     loom_value_facts_t shift);
+
+// While x != 0, x & (x - 1) clears exactly its lowest set bit. The body
+// executes popcount(initial) times and the sole exit observes zero. Ranged
+// inputs bound the count by the number of potentially active bit positions.
+loom_loop_recurrence_facts_t loom_loop_domain_clear_lowest_bit_facts(
+    uint8_t bitwidth, loom_value_facts_t initial_values);
 
 // Evaluates initial_values + iteration * step for the supplied exact trip
 // count. |initial_values| contains integer range and divisibility facts. The
