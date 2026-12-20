@@ -12,14 +12,14 @@ func.def @partial_i8x15(%input: buffer, %output: buffer) {
 
 // ----
 low.func.def target<wasm.core.simd128> abi(wasm_function) @partial_i8x15(%input: reg<wasm.i32>, %output: reg<wasm.i32>) asm {
-  %55 = i64.load %input
-  %56 = i32.load %input {offset = 8}
-  %57 = i32.load16_u %input {offset = 12}
-  %58 = i32.load8_u %input {offset = 14}
-  i64.store %output, %55
-  i32.store %output, %56 {offset = 8}
-  i32.store16 %output, %57 {offset = 12}
-  i32.store8 %output, %58 {offset = 14}
+  %16 = v128.load64_zero %input
+  %17 = v128.load32_zero %input {offset = 8}
+  %18 = v128.load16_splat %input {offset = 12}
+  %19 = v128.load8_splat %input {offset = 14}
+  v128.store64_lane %output, %16 {lane = 0}
+  v128.store32_lane %output, %17 {lane = 0, offset = 8}
+  v128.store16_lane %output, %18 {lane = 0, offset = 12}
+  v128.store8_lane %output, %19 {lane = 0, offset = 14}
   return
 }
 
@@ -37,12 +37,12 @@ func.def @partial_i16x7(%input: buffer, %output: buffer) {
 
 // ----
 low.func.def target<wasm.core.simd128> abi(wasm_function) @partial_i16x7(%input: reg<wasm.i32>, %output: reg<wasm.i32>) asm {
-  %43 = i64.load %input
-  %44 = i32.load %input {offset = 8}
-  %45 = i32.load16_u %input {offset = 12}
-  i64.store %output, %43
-  i32.store %output, %44 {offset = 8}
-  i32.store16 %output, %45 {offset = 12}
+  %13 = v128.load64_zero %input
+  %14 = v128.load32_zero %input {offset = 8}
+  %15 = v128.load16_splat %input {offset = 12}
+  v128.store64_lane %output, %13 {lane = 0}
+  v128.store32_lane %output, %14 {lane = 0, offset = 8}
+  v128.store16_lane %output, %15 {lane = 0, offset = 12}
   return
 }
 
@@ -61,16 +61,16 @@ func.def @partial_f32x3_packed(%input: buffer, %output: buffer) {
 
 // ----
 low.func.def target<wasm.core.simd128> abi(wasm_function) @partial_f32x3_packed(%input: reg<wasm.i32>, %output: reg<wasm.i32>) asm {
-  %31 = i64.load %input
-  %32 = i32.load %input {offset = 8}
-  i64.store %output, %31
-  i32.store %output, %32 {offset = 8}
+  %10 = v128.load64_zero %input
+  %11 = v128.load32_zero %input {offset = 8}
+  v128.store64_lane %output, %10 {lane = 0}
+  v128.store32_lane %output, %11 {lane = 0, offset = 8}
   return
 }
 
 // ====
 
-// One double lane is one eight-byte scalar access.
+// A single double occupies the low half of one register.
 func.def @partial_f64x1(%input: buffer, %output: buffer) {
   %base = index.constant 0 : offset
   %source = buffer.view %input[%base] : buffer -> view<1xf64>
@@ -82,7 +82,45 @@ func.def @partial_f64x1(%input: buffer, %output: buffer) {
 
 // ----
 low.func.def target<wasm.core.simd128> abi(wasm_function) @partial_f64x1(%input: reg<wasm.i32>, %output: reg<wasm.i32>) asm {
-  %17 = i64.load %input
-  i64.store %output, %17
+  %value = v128.load64_zero %input
+  v128.store64_lane %output, %value {lane = 0}
   return
+}
+
+// ====
+// RUN: pass target=wasm:simd128 target-legalize{mode=complete},canonicalize,dce
+
+// With 65 output packets the widening must stream. Each iteration reads
+// exactly eight bytes for sixteen bytes of output. The last lane reads two.
+func.def @widen_odd_extent(%a: buffer, %b: buffer) {
+  %in, %out = buffer.restrict.begin %a, %b : buffer, buffer
+  %base = index.constant 0 : offset
+  %source = buffer.view %in[%base] : buffer -> view<257xf16>
+  %destination = buffer.view %out[%base] : buffer -> view<257xf32>
+  %input = vector.load %source[0] : view<257xf16> -> vector<257xf16>
+  %output = vector.extf %input : vector<257xf16> to vector<257xf32>
+  vector.store %output, %destination[0] : vector<257xf32>, view<257xf32>
+  func.return
+}
+
+// ----
+func.def @widen_odd_extent(%a: buffer, %b: buffer) {
+  %in, %out = buffer.restrict.begin %a, %b : buffer, buffer
+  %base = index.constant 0 : offset
+  %source = buffer.view %in[%base] : buffer -> view<257xf16>
+  %destination = buffer.view %out[%base] : buffer -> view<257xf32>
+  %9 = index.constant 0 : index
+  %10 = index.constant 256 : index
+  %11 = index.constant 4 : index
+  scf.for %12 = [%9 to %10 step %11] {
+    %13 = vector.load %source[%12] : view<257xf16> -> vector<4xf16>
+    %14 = vector.extf %13 : vector<4xf16> to vector<4xf32>
+    vector.store %14, %destination[%12] : vector<4xf32>, view<257xf32>
+  }
+  %15 = view.load %source[256] : view<257xf16> -> f16
+  %16 = vector.splat %15 : vector<1xf16>
+  %17 = vector.extf %16 : vector<1xf16> to vector<1xf32>
+  %18 = vector.extract %17[0] : vector<1xf32> -> f32
+  view.store %18, %destination[256] : f32, view<257xf32>
+  func.return
 }

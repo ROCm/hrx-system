@@ -19,24 +19,21 @@ func.def @extend_byte_lanes(%input_buffer: buffer) -> (vector<8xi16>, vector<8xi
 
 // ----
 low.func.def target<wasm.core.simd128> abi(wasm_function) @extend_byte_lanes(%input_buffer: reg<wasm.i32>) -> (reg<wasm.v128>, reg<wasm.v128>, reg<wasm.v128>, reg<wasm.v128>, reg<wasm.v128>, reg<wasm.v128>) asm {
-  %42 = i64.load %input_buffer
-  %byte8 = i64x2.splat %42
-  %44 = i32.load %input_buffer
-  %byte4 = i32x4.splat %44
-  %46 = i32.load16_u %input_buffer
-  %byte2 = i16x8.splat %46
+  %byte8 = v128.load64_zero %input_buffer
+  %byte4 = v128.load32_zero %input_buffer
+  %byte2 = v128.load16_splat %input_buffer
   %signed16 = i16x8.extend_low_i8x16_s %byte8
   %unsigned16 = i16x8.extend_low_i8x16_u %byte8
-  %50 = i16x8.extend_low_i8x16_s %byte4
-  %signed32 = i32x4.extend_low_i16x8_s %50
-  %52 = i16x8.extend_low_i8x16_u %byte4
-  %unsigned32 = i32x4.extend_low_i16x8_u %52
-  %54 = i16x8.extend_low_i8x16_s %byte2
-  %55 = i32x4.extend_low_i16x8_s %54
-  %signed64 = i64x2.extend_low_i32x4_s %55
-  %57 = i16x8.extend_low_i8x16_u %byte2
-  %58 = i32x4.extend_low_i16x8_u %57
-  %unsigned64 = i64x2.extend_low_i32x4_u %58
+  %32 = i16x8.extend_low_i8x16_s %byte4
+  %signed32 = i32x4.extend_low_i16x8_s %32
+  %34 = i16x8.extend_low_i8x16_u %byte4
+  %unsigned32 = i32x4.extend_low_i16x8_u %34
+  %36 = i16x8.extend_low_i8x16_s %byte2
+  %37 = i32x4.extend_low_i16x8_s %36
+  %signed64 = i64x2.extend_low_i32x4_s %37
+  %39 = i16x8.extend_low_i8x16_u %byte2
+  %40 = i32x4.extend_low_i16x8_u %39
+  %unsigned64 = i64x2.extend_low_i32x4_u %40
   return %signed16, %unsigned16, %signed32, %unsigned32, %signed64, %unsigned64
 }
 
@@ -61,18 +58,15 @@ func.def @extend_word_lanes(%word_buffer: buffer, %dword_buffer: buffer) -> (vec
 
 // ----
 low.func.def target<wasm.core.simd128> abi(wasm_function) @extend_word_lanes(%word_buffer: reg<wasm.i32>, %dword_buffer: reg<wasm.i32>) -> (reg<wasm.v128>, reg<wasm.v128>, reg<wasm.v128>, reg<wasm.v128>, reg<wasm.v128>, reg<wasm.v128>) asm {
-  %44 = i64.load %word_buffer
-  %word4 = i64x2.splat %44
-  %46 = i32.load %word_buffer
-  %word2 = i32x4.splat %46
-  %48 = i64.load %dword_buffer
-  %dword2 = i64x2.splat %48
+  %word4 = v128.load64_zero %word_buffer
+  %word2 = v128.load32_zero %word_buffer
+  %dword2 = v128.load64_zero %dword_buffer
   %signed32 = i32x4.extend_low_i16x8_s %word4
   %unsigned32 = i32x4.extend_low_i16x8_u %word4
-  %52 = i32x4.extend_low_i16x8_s %word2
-  %signed64_from16 = i64x2.extend_low_i32x4_s %52
-  %54 = i32x4.extend_low_i16x8_u %word2
-  %unsigned64_from16 = i64x2.extend_low_i32x4_u %54
+  %34 = i32x4.extend_low_i16x8_s %word2
+  %signed64_from16 = i64x2.extend_low_i32x4_s %34
+  %36 = i32x4.extend_low_i16x8_u %word2
+  %unsigned64_from16 = i64x2.extend_low_i32x4_u %36
   %signed64_from32 = i64x2.extend_low_i32x4_s %dword2
   %unsigned64_from32 = i64x2.extend_low_i32x4_u %dword2
   return %signed32, %unsigned32, %signed64_from16, %unsigned64_from16, %signed64_from32, %unsigned64_from32
@@ -92,14 +86,13 @@ func.def @packetized_byte_to_dword(%input_buffer: buffer) -> (vector<4xi32>, vec
 
 // ----
 low.func.def target<wasm.core.simd128> abi(wasm_function) @packetized_byte_to_dword(%input_buffer: reg<wasm.i32>) -> (reg<wasm.v128>, reg<wasm.v128>) asm {
-  %22 = i64.load %input_buffer
-  %input = i64x2.splat %22
-  %24 = i16x8.extend_low_i8x16_u %input
-  %25 = i32x4.extend_low_i16x8_u %24
-  %26 = i8x16.shuffle %input, %input, 4, 5, 6, 7, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
-  %27 = i16x8.extend_low_i8x16_u %26
-  %28 = i32x4.extend_low_i16x8_u %27
-  return %25, %28
+  %input = v128.load64_zero %input_buffer
+  %18 = i16x8.extend_low_i8x16_u %input
+  %19 = i32x4.extend_low_i16x8_u %18
+  %20 = i8x16.shuffle %input, %input, 4, 5, 6, 7, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+  %21 = i16x8.extend_low_i8x16_u %20
+  %22 = i32x4.extend_low_i16x8_u %21
+  return %19, %22
 }
 
 // ====

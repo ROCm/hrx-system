@@ -11,15 +11,46 @@ from loom.target.arch.wasm.descriptors import (
     WASM_INTEGER_ARITHMETIC_INSTRUCTIONS,
     WASM_INTEGER_EXTENSION_INSTRUCTIONS,
     WASM_INTEGER_NARROWING_INSTRUCTIONS,
+    WasmEncodingFormat,
 )
-from loom.target.low_descriptors import ImmediateFlag, ImmediateKind
+from loom.target.low_descriptors import (
+    EffectKind,
+    ImmediateFlag,
+    ImmediateKind,
+    OperandRole,
+)
 
 
-def test_single_immediates_are_numeric_with_only_a_zero_offset_default():
+def test_stack_instructions_and_memory_arguments_match_their_wire_formats():
+    for descriptor in WASM_CORE_SIMD128_DESCRIPTOR_SET.descriptors:
+        encoding = descriptor.encoding_format_id
+        results = sum(
+            operand.role is OperandRole.RESULT for operand in descriptor.operands
+        )
+        if encoding == WasmEncodingFormat.STACK:
+            assert not descriptor.immediates and not descriptor.effects
+            assert results == 1
+        elif encoding in (WasmEncodingFormat.MEMARG, WasmEncodingFormat.LANE_MEMARG):
+            (effect,) = descriptor.effects
+            assert effect.width_bits in (8, 16, 32, 64, 128)
+            assert results == int(effect.kind is EffectKind.READ)
+            if encoding == WasmEncodingFormat.LANE_MEMARG:
+                lane, offset = descriptor.immediates
+                assert lane.field_name == "lane"
+                assert lane.unsigned_max == 128 // effect.width_bits - 1
+            else:
+                (offset,) = descriptor.immediates
+            assert offset.field_name == "offset"
+        elif encoding != WasmEncodingFormat.CONTROL:
+            assert descriptor.immediates and results == 1 and not descriptor.effects
+
+
+def test_numeric_immediates_have_only_a_zero_offset_default():
     for descriptor in WASM_CORE_SIMD128_DESCRIPTOR_SET.descriptors:
         if descriptor.key in ("wasm.v128.const", "wasm.i8x16.shuffle"):
             continue
-        assert len(descriptor.immediates) <= 1
+        if descriptor.encoding_format_id != WasmEncodingFormat.LANE_MEMARG:
+            assert len(descriptor.immediates) <= 1
         for immediate in descriptor.immediates:
             if descriptor.key in ("wasm.br", "wasm.br_if.i32"):
                 # Native control flow uses structural Low operations; symbolic

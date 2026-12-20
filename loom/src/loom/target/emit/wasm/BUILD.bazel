@@ -44,7 +44,6 @@ loom_cc_library(
     visibility = ["//loom/src/loom/tooling/target/wasm:__pkg__"],
     deps = [
         ":types",
-        "//loom/src/loom/codegen/low:descriptors",
         "//loom/src/loom/ir",
         "//runtime/src/iree/base",
     ],
@@ -69,6 +68,7 @@ loom_cc_library(
         "//loom/src/loom/target:artifact_diagnostics",
         "//loom/src/loom/target/arch/wasm/descriptors",
         "//runtime/src/iree/base",
+        "//runtime/src/iree/base/internal",
     ],
 )
 

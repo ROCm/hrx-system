@@ -85,13 +85,13 @@ func.def @store_constructed_window(%output: buffer, %a: i32, %b: i32, %c: i32, %
 
 // ----
 low.func.def target<wasm.core.simd128> abi(wasm_function) @store_constructed_window(%output: reg<wasm.i32>, %a: reg<wasm.i32>, %b: reg<wasm.i32>, %c: reg<wasm.i32>, %d: reg<wasm.i32>) asm {
-  %29 = i32x4.splat %b
-  %30 = i32x4.replace_lane %29, %a, 0
-  v128.store %output, %30
-  %31 = i32x4.splat %c
-  %32 = i32x4.replace_lane %31, %d, 1
-  %33 = i64x2.extract_lane %32, 0
-  i64.store %output, %33 {offset = 16}
-  i32.store %output, %d {offset = 24}
+  %20 = i32x4.splat %b
+  %21 = i32x4.replace_lane %20, %a, 0
+  v128.store %output, %21
+  %22 = i32x4.splat %c
+  %23 = i32x4.replace_lane %22, %d, 1
+  %24 = i32x4.splat %d
+  v128.store64_lane %output, %23 {lane = 0, offset = 16}
+  v128.store32_lane %output, %24 {lane = 0, offset = 24}
   return
 }

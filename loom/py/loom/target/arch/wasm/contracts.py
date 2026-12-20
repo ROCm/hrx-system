@@ -36,7 +36,11 @@ from loom.error.wasm import (
     ERR_WASM_005,
     ERR_WASM_006,
 )
-from loom.target.arch.wasm.descriptors import WASM_CORE_SIMD128_DESCRIPTOR_SET
+from loom.target.arch.wasm.descriptors import (
+    WASM_CORE_SIMD128_DESCRIPTOR_SET,
+    WASM_VECTOR_TRANSFERS,
+    WasmEncodingFormat,
+)
 from loom.target.arch.wasm.float_extension import float_extension_rules
 from loom.target.arch.wasm.float_narrowing import float_narrowing_rules
 from loom.target.arch.wasm.predicate import (
@@ -1352,13 +1356,11 @@ def _memory_rule(
     source_op: Op,
     operation: SourceMemoryOperation,
     value_type: TypePattern,
-    descriptor_key: str,
+    descriptor: Descriptor,
     *,
     element_byte_count: int,
-    lane_count: int,
     address_form: _MemoryAddressForm,
 ) -> DescriptorRule:
-    descriptor = _descriptor(descriptor_key)
     is_load = operation is SourceMemoryOperation.LOAD
     dynamic = address_form is not _MemoryAddressForm.STATIC
     register_bias = address_form is _MemoryAddressForm.REGISTER
@@ -1367,7 +1369,9 @@ def _memory_rule(
         root_kind=SourceMemoryRootKind.ANY,
         memory_spaces=_READABLE_LINEAR_SPACES if is_load else _WRITABLE_LINEAR_SPACES,
         element_byte_count=element_byte_count,
-        vector_lane_count=lane_count,
+        # The value guard fixes the transfer width. All packet sizes of
+        # this element share one contiguous address constraint.
+        vector_lane_count=None,
         vector_lane_byte_stride=element_byte_count,
         static_byte_offset_minimum=-(1 << 31) if register_bias else 0,
         static_byte_offset_maximum=(1 << 32) - 1,
@@ -1410,6 +1414,11 @@ def _memory_rule(
                 source_memory_byte_offset_materializer=materializer,
             )
         )
+    immediates = {
+        "offset": 0 if register_bias else SourceMemoryProject.static_byte_offset()
+    }
+    if descriptor.encoding_format_id == WasmEncodingFormat.LANE_MEMARG:
+        immediates["lane"] = 0
     emits.append(
         EmitDescriptorOp(
             descriptor=descriptor,
@@ -1420,11 +1429,7 @@ def _memory_rule(
                 "value": ValueRef.operand("value"),
             },
             results={"dst": ValueRef.result("result")} if is_load else {},
-            immediates={
-                "offset": 0
-                if register_bias
-                else SourceMemoryProject.static_byte_offset()
-            },
+            immediates=immediates,
             source_memory=source_memory,
             form=DescriptorEmitForm.OP,
         )
@@ -1435,6 +1440,49 @@ def _memory_rule(
         guards=(_value_type("result" if is_load else "value", value_type),),
         emit=tuple(emits),
     )
+
+
+def _linear_memory_rules() -> Iterable[DescriptorRule]:
+    transfers = [
+        (value_type, _descriptor(f"wasm.{load}"), _descriptor(f"wasm.{store}"))
+        for value_type, load, store in (
+            (_I32, "i32.load", "i32.store"),
+            (_I64, "i64.load", "i64.store"),
+            (_F32, "f32.load", "f32.store"),
+            (_F64, "f64.load", "f64.store"),
+            (_BYTE_STORAGE, "i32.load8_u", "i32.store8"),
+            (_WORD_STORAGE, "i32.load16_u", "i32.store16"),
+        )
+    ]
+    for width_bits, (load, store) in WASM_VECTOR_TRANSFERS.items():
+        for carrier in _NUMERIC_V128_TYPES:
+            lanes = carrier.lanes * width_bits // 128
+            if lanes:
+                transfers.append((Vector(carrier.elements, lanes=lanes), load, store))
+    for value_type, load, store in transfers:
+        is_vector = value_type.kind == "vector"
+        element_byte_count = load.effects[0].width_bits // (8 * (value_type.lanes or 1))
+        for source_op, operation, descriptor in (
+            (
+                vector.vector_load if is_vector else view.view_load,
+                SourceMemoryOperation.LOAD,
+                load,
+            ),
+            (
+                vector.vector_store if is_vector else view.view_store,
+                SourceMemoryOperation.STORE,
+                store,
+            ),
+        ):
+            for address_form in _MemoryAddressForm:
+                yield _memory_rule(
+                    source_op,
+                    operation,
+                    value_type,
+                    descriptor,
+                    element_byte_count=element_byte_count,
+                    address_form=address_form,
+                )
 
 
 WASM_CORE_SIMD128_CONTRACT_DIALECT_OPS = {
@@ -1945,92 +1993,7 @@ WASM_CORE_SIMD128_CONTRACT_FRAGMENT = ContractFragment(
             ) in _PARTIAL_NUMERIC_LANE_TYPES
         ),
         *(_shuffle_rule(value_type) for value_type in _NUMERIC_V128_TYPES),
-        *(
-            _memory_rule(
-                load_op if operation is SourceMemoryOperation.LOAD else store_op,
-                operation,
-                value_type,
-                "wasm."
-                + (
-                    load_descriptor
-                    if operation is SourceMemoryOperation.LOAD
-                    else store_descriptor
-                ),
-                element_byte_count=element_byte_count,
-                lane_count=lane_count,
-                address_form=address_form,
-            )
-            for (
-                value_type,
-                load_descriptor,
-                store_descriptor,
-                element_byte_count,
-                lane_count,
-                load_op,
-                store_op,
-            ) in (
-                (_I32, "i32.load", "i32.store", 4, 1, view.view_load, view.view_store),
-                (_I64, "i64.load", "i64.store", 8, 1, view.view_load, view.view_store),
-                (_F32, "f32.load", "f32.store", 4, 1, view.view_load, view.view_store),
-                (_F64, "f64.load", "f64.store", 8, 1, view.view_load, view.view_store),
-                (
-                    _BYTE_STORAGE,
-                    "i32.load8_u",
-                    "i32.store8",
-                    1,
-                    1,
-                    view.view_load,
-                    view.view_store,
-                ),
-                (
-                    _WORD_STORAGE,
-                    "i32.load16_u",
-                    "i32.store16",
-                    2,
-                    1,
-                    view.view_load,
-                    view.view_store,
-                ),
-                (
-                    _V16_BYTE_STORAGE,
-                    "v128.load",
-                    "v128.store",
-                    1,
-                    16,
-                    vector.vector_load,
-                    vector.vector_store,
-                ),
-                (
-                    _V8_WORD_STORAGE,
-                    "v128.load",
-                    "v128.store",
-                    2,
-                    8,
-                    vector.vector_load,
-                    vector.vector_store,
-                ),
-                (
-                    Vector(("i32", "f32"), lanes=4),
-                    "v128.load",
-                    "v128.store",
-                    4,
-                    4,
-                    vector.vector_load,
-                    vector.vector_store,
-                ),
-                (
-                    Vector(("i64", "f64"), lanes=2),
-                    "v128.load",
-                    "v128.store",
-                    8,
-                    2,
-                    vector.vector_load,
-                    vector.vector_store,
-                ),
-            )
-            for operation in (SourceMemoryOperation.LOAD, SourceMemoryOperation.STORE)
-            for address_form in _MemoryAddressForm
-        ),
+        *_linear_memory_rules(),
         *reduction_descriptor_rules(
             vector.vector_reduce,
             (

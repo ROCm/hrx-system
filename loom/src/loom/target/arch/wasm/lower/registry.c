@@ -286,7 +286,7 @@ static iree_status_t loom_wasm_emit_op(void* user_data,
 
 #include "loom/target/arch/wasm/contracts/tables.inl"
 
-static const uint16_t kWasmVectorPacketBitCounts[] = {128u};
+static const uint16_t kWasmVectorPacketBitCounts[] = {128u, 64u, 32u, 16u, 8u};
 static const uint16_t kWasmVectorPacketLaneCounts[] = {16u, 8u, 4u, 2u};
 static const loom_target_vector_packet_lane_limit_t
     kWasmVectorPacketStructuralLaneLimits[] = {

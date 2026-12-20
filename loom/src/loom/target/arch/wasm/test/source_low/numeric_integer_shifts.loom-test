@@ -127,21 +127,20 @@ func.def @signed_byte_pair(%values: vector<16xi8>, %counts: vector<16xi8>, %outp
 
 // ----
 low.func.def target<wasm.core.simd128> abi(wasm_function) @signed_byte_pair(%lhs: reg<wasm.v128>, %rhs: reg<wasm.v128>, %output: reg<wasm.i32>) asm {
-  %15 = i32.const 7
-  %16 = i8x16.extract_lane_u %lhs, 0
-  %17 = i32.extend8_s %16
-  %18 = i8x16.extract_lane_u %rhs, 0
-  %19 = i32.and %18, %15
-  %20 = i32.shr_s %17, %19
-  %21 = i8x16.splat %20
-  %22 = i8x16.extract_lane_u %lhs, 1
-  %23 = i32.extend8_s %22
-  %24 = i8x16.extract_lane_u %rhs, 1
-  %25 = i32.and %24, %15
-  %26 = i32.shr_s %23, %25
-  %result = i8x16.replace_lane %21, %26, 1
-  %28 = i16x8.extract_lane_u %result, 0
-  i32.store16 %output, %28
+  %11 = i32.const 7
+  %12 = i8x16.extract_lane_u %lhs, 0
+  %13 = i32.extend8_s %12
+  %14 = i8x16.extract_lane_u %rhs, 0
+  %15 = i32.and %14, %11
+  %16 = i32.shr_s %13, %15
+  %17 = i8x16.splat %16
+  %18 = i8x16.extract_lane_u %lhs, 1
+  %19 = i32.extend8_s %18
+  %20 = i8x16.extract_lane_u %rhs, 1
+  %21 = i32.and %20, %11
+  %22 = i32.shr_s %19, %21
+  %result = i8x16.replace_lane %17, %22, 1
+  v128.store16_lane %output, %result {lane = 0}
   return
 }
 
@@ -160,17 +159,14 @@ func.def @partial_i32_tail(%input: buffer, %output: buffer) {
 
 // ----
 low.func.def target<wasm.core.simd128> abi(wasm_function) @partial_i32_tail(%input: reg<wasm.i32>, %output: reg<wasm.i32>) asm {
-  %32 = i64.load %input
-  %33 = i64x2.splat %32
-  %34 = i32.load %input {offset = 8}
-  %35 = i32x4.splat %34
-  %values = i8x16.shuffle %33, %35, 0, 1, 2, 3, 4, 5, 6, 7, 16, 17, 18, 19, 0, 0, 0, 0
-  %37 = i32.const 5
-  %result = i32x4.shl %values, %37
-  %39 = i64x2.extract_lane %result, 0
-  i64.store %output, %39
-  %40 = i32x4.extract_lane %result, 2
-  i32.store %output, %40 {offset = 8}
+  %15 = v128.load32_zero %input {offset = 8}
+  %16 = v128.load64_zero %input
+  %values = i8x16.shuffle %16, %15, 0, 1, 2, 3, 4, 5, 6, 7, 16, 17, 18, 19, 0, 0, 0, 0
+  %18 = i32.const 5
+  %result = i32x4.shl %values, %18
+  v128.store64_lane %output, %result {lane = 0}
+  %20 = i8x16.shuffle %result, %result, 8, 9, 10, 11, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+  v128.store32_lane %output, %20 {lane = 0, offset = 8}
   return
 }
 

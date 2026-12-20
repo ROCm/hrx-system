@@ -15,11 +15,11 @@ func.def @dynamic_byte_window(%trial0: index, %input: buffer, %output: buffer) {
 
 // ----
 low.func.def target<wasm.core.simd128> abi(wasm_function) @dynamic_byte_window(%trial: reg<wasm.i32>, %input: reg<wasm.i32>, %output: reg<wasm.i32>) asm {
-  %26 = i32.add %input, %trial
-  %27 = v128.load %26
-  %29 = i32.load %26 {offset = 16}
-  v128.store %output, %27
-  i32.store %output, %29 {offset = 16}
+  %17 = i32.add %input, %trial
+  %18 = v128.load %17
+  %20 = v128.load32_zero %17 {offset = 16}
+  v128.store %output, %18
+  v128.store32_lane %output, %20 {lane = 0, offset = 16}
   return
 }
 
@@ -48,24 +48,22 @@ func.def @shared_dynamic_predicate_windows(%trial0: index, %input: buffer, %outp
 
 // ----
 low.func.def target<wasm.core.simd128> abi(wasm_function) @shared_dynamic_predicate_windows(%trial: reg<wasm.i32>, %input: reg<wasm.i32>, %output: reg<wasm.i32>) asm {
-  %33 = i32.const 0
-  %34 = i32x4.splat %33
-  %35 = i32.const 4
-  %36 = i32.mul %trial, %35
-  %37 = i32.add %input, %36
-  %38 = v128.load %37
-  %39 = i32x4.ne %38, %34
-  %first = i8x16.shuffle %39, %39, 0, 4, 8, 12, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
-  %42 = v128.load %37 {offset = 16}
-  %43 = i32x4.ne %42, %34
-  %second = i8x16.shuffle %43, %43, 0, 4, 8, 12, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
-  %45 = v128.const 72340172838076673, 72340172838076673
-  %first_bytes = v128.and %first, %45
-  %second_bytes = v128.and %second, %45
-  %49 = i32x4.extract_lane %first_bytes, 0
-  i32.store %output, %49
-  %50 = i32x4.extract_lane %second_bytes, 0
-  i32.store %output, %50 {offset = 4}
+  %25 = i32.const 0
+  %26 = i32x4.splat %25
+  %27 = i32.const 4
+  %28 = i32.mul %trial, %27
+  %29 = i32.add %input, %28
+  %30 = v128.load %29
+  %31 = i32x4.ne %30, %26
+  %first = i8x16.shuffle %31, %31, 0, 4, 8, 12, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+  %34 = v128.load %29 {offset = 16}
+  %35 = i32x4.ne %34, %26
+  %second = i8x16.shuffle %35, %35, 0, 4, 8, 12, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+  %37 = v128.const 72340172838076673, 72340172838076673
+  %first_bytes = v128.and %first, %37
+  %second_bytes = v128.and %second, %37
+  v128.store32_lane %output, %first_bytes {lane = 0}
+  v128.store32_lane %output, %second_bytes {lane = 0, offset = 4}
   return
 }
 
@@ -86,13 +84,13 @@ func.def @dynamic_shaped_tail(%trial0: index, %input: buffer, %output: buffer) {
 
 // ----
 low.func.def target<wasm.core.simd128> abi(wasm_function) @dynamic_shaped_tail(%trial: reg<wasm.i32>, %input: reg<wasm.i32>, %output: reg<wasm.i32>) asm {
-  %38 = i32.const 24
-  %39 = i32.mul %trial, %38
-  %40 = i32.add %input, %39
-  %41 = v128.load %40
-  %43 = i64.load %40 {offset = 16}
-  v128.store %output, %41
-  i64.store %output, %43 {offset = 16}
+  %29 = i32.const 24
+  %30 = i32.mul %trial, %29
+  %31 = i32.add %input, %30
+  %32 = v128.load %31
+  %34 = v128.load64_zero %31 {offset = 16}
+  v128.store %output, %32
+  v128.store64_lane %output, %34 {lane = 0, offset = 16}
   return
 }
 
