@@ -162,9 +162,10 @@ uint32_t loom_amdgpu_vector_i32_lane_count(loom_type_t type);
 // payload, or zero when the source type is not representable as that payload.
 uint32_t loom_amdgpu_vector_i32_register_count(loom_type_t type);
 
-// Returns true when the source type occupies complete 32-bit register words
-// within one memory packet. Packed element types preserve their exact bit span.
-bool loom_amdgpu_type_is_word_memory_payload(loom_type_t type);
+// Width of a scalar load a native narrowing conversion can consume, or zero.
+uint16_t loom_amdgpu_conversion_load_lanes(
+    const loom_low_descriptor_set_t* descriptor_set, loom_scalar_type_t input,
+    loom_scalar_type_t result);
 
 // Returns the rank-1 f32 lane count for a supported AMDGPU 32-bit vector
 // payload, or zero when the source type is not representable as that payload.

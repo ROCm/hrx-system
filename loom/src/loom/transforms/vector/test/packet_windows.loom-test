@@ -802,3 +802,110 @@ func.def @oversized_shared_snapshot(%input: view<1025xi64>, %output: view<1025xi
 // ----
 CHECK: * = buffer.alloca<private> *
 CHECK-NOT: *vector<1025xi64>*
+
+// ====
+// RUN: pass target=amdgpu:gfx1151 target-legalize{mode=eager,policy=require-native},canonicalize,dce
+
+// Uniform rows can retire a scalar load at each narrowing and share
+// one converted packet across the cut at lane 15.
+kernel.def @uniform_shared_narrowing() {
+  %c1 = index.constant 1 : index
+  %rows = index.constant 2 : index
+  kernel.launch.config workgroups(%rows, %c1, %c1) workgroup_size(%c1, %c1, %c1) : index
+} launch(%src: buffer, %dst: buffer) {
+  %row = kernel.workgroup.id<x> : index
+  %base = index.constant 0 : offset
+  %input = buffer.view %src[%base] : buffer -> view<2x33xf32>
+  %output = buffer.view %dst[%base] : buffer -> view<2x33xf16>
+  %values = vector.load %input[%row, 0] : view<2x33xf32> -> vector<33xf32>
+  %narrow = vector.fptrunc %values : vector<33xf32> to vector<33xf16>
+  %lo = vector.slice %narrow[0] : vector<33xf16> -> vector<15xf16>
+  vector.store %lo, %output[%row, 0] : vector<15xf16>, view<2x33xf16>
+  %hi = vector.slice %narrow[15] : vector<33xf16> -> vector<18xf16>
+  vector.store %hi, %output[%row, 15] : vector<18xf16>, view<2x33xf16>
+  kernel.return
+}
+
+// ----
+kernel.def @uniform_shared_narrowing() {
+  %c1 = index.constant 1 : index
+  %rows = index.constant 2 : index
+  kernel.launch.config workgroups(%rows, %c1, %c1) workgroup_size(%c1, %c1, %c1) : index
+} launch(%src: buffer, %dst: buffer) {
+  %row = kernel.workgroup.id<x> : index
+  %base = index.constant 0 : offset
+  %input = buffer.view %src[%base] : buffer -> view<2x33xf32>
+  %output = buffer.view %dst[%base] : buffer -> view<2x33xf16>
+  %12 = vector.load %input[%row, 0] : view<2x33xf32> -> vector<16xf32>
+  %13 = vector.fptrunc %12 : vector<16xf32> to vector<16xf16>
+  %14 = vector.load %input[%row, 16] : view<2x33xf32> -> vector<16xf32>
+  %15 = vector.fptrunc %14 : vector<16xf32> to vector<16xf16>
+  %16 = vector.load %input[%row, 32] : view<2x33xf32> -> vector<1xf32>
+  %17 = vector.fptrunc %16 : vector<1xf32> to vector<1xf16>
+  %20 = vector.concat<0> %13, %15 : vector<16xf16>, vector<16xf16> -> vector<32xf16>
+  %narrow = vector.concat<0> %20, %17 : vector<32xf16>, vector<1xf16> -> vector<33xf16>
+  %lo = vector.slice %13[0] : vector<16xf16> -> vector<15xf16>
+  vector.store %lo, %output[%row, 0] : vector<15xf16>, view<2x33xf16>
+  %hi = vector.slice %narrow[15] : vector<33xf16> -> vector<18xf16>
+  vector.store %hi, %output[%row, 15] : vector<18xf16>, view<2x33xf16>
+  kernel.return
+}
+
+// ====
+// RUN: pass target=amdgpu:gfx1151 target-legalize{mode=eager,policy=require-native},canonicalize,dce
+
+// Varying rows retain the input transfers together to overlap latency.
+kernel.def @varying_shared_narrowing() {
+  %c1 = index.constant 1 : index
+  %rows = index.constant 2 : index
+  kernel.launch.config workgroups(%c1, %c1, %c1) workgroup_size(%rows, %c1, %c1) : index
+} launch(%src: buffer, %dst: buffer) {
+  %row = kernel.workitem.id<x> : index
+  %base = index.constant 0 : offset
+  %input = buffer.view %src[%base] : buffer -> view<2x33xf32>
+  %output = buffer.view %dst[%base] : buffer -> view<2x33xf16>
+  %values = vector.load %input[%row, 0] : view<2x33xf32> -> vector<33xf32>
+  %narrow = vector.fptrunc %values : vector<33xf32> to vector<33xf16>
+  %lo = vector.slice %narrow[0] : vector<33xf16> -> vector<15xf16>
+  vector.store %lo, %output[%row, 0] : vector<15xf16>, view<2x33xf16>
+  %hi = vector.slice %narrow[15] : vector<33xf16> -> vector<18xf16>
+  vector.store %hi, %output[%row, 15] : vector<18xf16>, view<2x33xf16>
+  kernel.return
+}
+
+// ----
+kernel.def @varying_shared_narrowing() {
+  %c1 = index.constant 1 : index
+  %rows = index.constant 2 : index
+  kernel.launch.config workgroups(%c1, %c1, %c1) workgroup_size(%rows, %c1, %c1) : index
+} launch(%src: buffer, %dst: buffer) {
+  %row = kernel.workitem.id<x> : index
+  %base = index.constant 0 : offset
+  %input = buffer.view %src[%base] : buffer -> view<2x33xf32>
+  %output = buffer.view %dst[%base] : buffer -> view<2x33xf16>
+  %12 = vector.load %input[%row, 0] : view<2x33xf32> -> vector<4xf32>
+  %13 = vector.load %input[%row, 4] : view<2x33xf32> -> vector<4xf32>
+  %14 = vector.load %input[%row, 8] : view<2x33xf32> -> vector<4xf32>
+  %15 = vector.load %input[%row, 12] : view<2x33xf32> -> vector<4xf32>
+  %16 = vector.load %input[%row, 16] : view<2x33xf32> -> vector<4xf32>
+  %17 = vector.load %input[%row, 20] : view<2x33xf32> -> vector<4xf32>
+  %18 = vector.load %input[%row, 24] : view<2x33xf32> -> vector<4xf32>
+  %19 = vector.load %input[%row, 28] : view<2x33xf32> -> vector<4xf32>
+  %20 = view.load %input[%row, 32] : view<2x33xf32> -> f32
+  %34 = vector.splat %20 : vector<1xf32>
+  %23 = vector.concat<0> %12, %13 : vector<4xf32>, vector<4xf32> -> vector<8xf32>
+  %24 = vector.concat<0> %14, %15 : vector<4xf32>, vector<4xf32> -> vector<8xf32>
+  %25 = vector.concat<0> %23, %24 : vector<8xf32>, vector<8xf32> -> vector<16xf32>
+  %26 = vector.concat<0> %16, %17 : vector<4xf32>, vector<4xf32> -> vector<8xf32>
+  %27 = vector.concat<0> %18, %19 : vector<4xf32>, vector<4xf32> -> vector<8xf32>
+  %28 = vector.concat<0> %26, %27 : vector<8xf32>, vector<8xf32> -> vector<16xf32>
+  %29 = vector.concat<0> %25, %28 : vector<16xf32>, vector<16xf32> -> vector<32xf32>
+  %30 = vector.fptrunc %29 : vector<32xf32> to vector<32xf16>
+  %31 = vector.fptrunc %34 : vector<1xf32> to vector<1xf16>
+  %narrow = vector.concat<0> %30, %31 : vector<32xf16>, vector<1xf16> -> vector<33xf16>
+  %lo = vector.slice %30[0] : vector<32xf16> -> vector<15xf16>
+  vector.store %lo, %output[%row, 0] : vector<15xf16>, view<2x33xf16>
+  %hi = vector.slice %narrow[15] : vector<33xf16> -> vector<18xf16>
+  vector.store %hi, %output[%row, 15] : vector<18xf16>, view<2x33xf16>
+  kernel.return
+}

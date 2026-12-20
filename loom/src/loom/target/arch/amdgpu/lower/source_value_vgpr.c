@@ -57,6 +57,40 @@ static bool loom_amdgpu_source_memory_terms_prefer_vgpr(
   return false;
 }
 
+// A uniform read can feed several packets directly to a narrowing operation.
+// Its scalar words die at the conversion. Forwarding a wide tuple through
+// slices or across blocks can pin the scalar allocation until the last use.
+static bool loom_amdgpu_source_memory_has_scalar_carrier(
+    const loom_module_t* module,
+    const loom_low_descriptor_set_t* descriptor_set, const loom_op_t* load,
+    loom_type_t type) {
+  if (loom_amdgpu_type_is_i32(type) || loom_amdgpu_type_is_i64(type) ||
+      loom_amdgpu_type_is_f32(type) || loom_amdgpu_type_is_f64(type)) {
+    return true;
+  }
+  loom_amdgpu_vector_storage_t storage;
+  if (loom_type_rank(type) != 1 ||
+      !loom_amdgpu_type_vector_storage(type, &storage) ||
+      storage.element_count * storage.element_bit_count !=
+          storage.register_count * 32u) {
+    return false;
+  }
+  if (storage.register_count <= LOOM_AMDGPU_MAX_MEMORY_32BIT_LANES) {
+    return true;
+  }
+  const loom_use_t* use = loom_value_single_use(
+      loom_module_value(module, loom_op_const_results(load)[0]));
+  const loom_op_t* narrow = use ? loom_use_user_op(*use) : NULL;
+  if (!narrow || narrow->parent_block != load->parent_block ||
+      !loom_vector_fptrunc_isa(narrow)) {
+    return false;
+  }
+  const loom_scalar_type_t element = loom_type_element_type(
+      loom_module_value_type(module, loom_vector_fptrunc_result(narrow)));
+  return loom_amdgpu_conversion_load_lanes(descriptor_set, storage.element_type,
+                                           element) != 0;
+}
+
 static bool loom_amdgpu_source_memory_access_prefers_vgpr(
     const loom_module_t* module, const loom_value_fact_table_t* fact_table,
     const loom_view_region_table_t* view_regions,
@@ -68,7 +102,9 @@ static bool loom_amdgpu_source_memory_access_prefers_vgpr(
   if (fact_table == NULL || view_regions == NULL) {
     return true;
   }
-  if (!loom_amdgpu_type_is_word_memory_payload(source_type)) {
+  if (!loom_amdgpu_source_memory_has_scalar_carrier(
+          module, analysis ? analysis->descriptor_set : NULL, source_op,
+          source_type)) {
     return true;
   }
   loom_low_source_memory_access_plan_t plan = {0};

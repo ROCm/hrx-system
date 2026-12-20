@@ -2033,6 +2033,7 @@ static const loom_target_vector_packet_policy_t kAmdgpuVectorPacketPolicy = {
     .vector_register_units = 1,
     .vector_register_class = LOOM_AMDGPU_REG_CLASS_ID_VGPR,
     .register_unit_limit = loom_amdgpu_full_occupancy_register_limit,
+    .conversion_load_lanes = loom_amdgpu_conversion_load_lanes,
     .native_bit_counts = kAmdgpuVectorPacketBitCounts,
     .native_lane_counts = kAmdgpuVectorPacketLaneCounts,
     .flags = LOOM_TARGET_VECTOR_PACKET_POLICY_FLAG_STATIC_BITCAST_STORES |
