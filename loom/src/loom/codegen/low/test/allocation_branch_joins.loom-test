@@ -294,3 +294,37 @@ value %first: test.i32 -> target_id[3:1]
 value %second: test.i32 -> target_id[4:1]
 value %third: test.i32 -> target_id[3:1]
 value %joined: test.i32 -> target_id[4:1]
+
+// ====
+// The entry edge has no live destination. Only the second argument of the
+// join is live, with structured yields interleaved between its two inputs.
+// RUN: emit low-allocation-query @partial_payload_groups edge-moves values=%input,%selected,%value
+
+test.target<low_core> @target
+
+low.func.def target<test.low.core>(@target) @partial_payload_groups(%condition: reg<test.i32>, %choose_input: reg<test.i32>, %input: reg<test.i32>, %fallback: reg<test.i32>) -> (reg<test.i32>) asm {
+  low.br ^choose(%input: reg<test.i32>)
+^choose(%dead: reg<test.i32>):
+  low.cond_br %condition, ^original, ^select : reg<test.i32>
+^original:
+  low.br ^join(%fallback: reg<test.i32>, %input: reg<test.i32>)
+^select:
+  %selected = low.scf.if %choose_input -> (reg<test.i32>) {
+    low.scf.yield %input : reg<test.i32>
+  } else {
+    low.scf.yield %fallback : reg<test.i32>
+  }
+  low.br ^join(%input: reg<test.i32>, %selected: reg<test.i32>)
+^join(%unused: reg<test.i32>, %value: reg<test.i32>):
+  return %value
+}
+
+// ----
+payload edges: 3
+edge <anonymous> -> choose: moves=0
+edge original -> join: moves=0
+edge select -> join: moves=1
+move test.i32:target_id[3] <- test.i32:target_id[2]
+value %input: test.i32 -> target_id[3:1]
+value %selected: test.i32 -> target_id[2:1]
+value %value: test.i32 -> target_id[3:1]
