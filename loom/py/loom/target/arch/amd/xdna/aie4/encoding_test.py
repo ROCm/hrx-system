@@ -192,6 +192,13 @@ def test_cascade_and_master_ports(
     assert _packet(packet, _op(form, **fields)) == bytes.fromhex(expected)
 
 
+def test_tile_counter_read() -> None:
+    # LLVM-AIE packet for mov r19:r18, cntr.
+    assert _packet("I32_MV", _op("MOV_alu_mv_mv_mv_cntr2l", dst="l9")) == bytes.fromhex(
+        "7c ea e2 93"
+    )
+
+
 def test_integer_accumulator_slot() -> None:
     # LLVM-AIE BinaryOutput/{vadd,vsub}.mir, with a lane mode in R10.
     add = _op("VADD_vadd_int_Y_Y", dst="y6", src0="y0", src1="y3", c="r10")

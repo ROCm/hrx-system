@@ -229,6 +229,8 @@ class Operation:
     register_transfer: bool = False
     # Ordered transfer on the slave, master, or either cascade port.
     stream: str = ""
+    # Reads a changing hardware value at this position in the effect sequence.
+    observation: bool = False
     # The immediate is resolved against the linked worker's immutable data.
     read_only_address: bool = False
     # Native work class when register and memory effects alone are ambiguous.
@@ -1346,6 +1348,12 @@ _OPERATIONS = (
         (Register("src", "y"),),
         register_transfer=True,
     ),
+    Operation(
+        "mov.cycles",
+        "MOV_alu_mv_mv_mv_cntr2l",
+        (Register("dst", "l"),),
+        observation=True,
+    ),
     *_locks(),
     *_stream_reads(),
     *_cascade(),
@@ -1682,6 +1690,9 @@ def _descriptors():
                     consumer_event=event,
                 ),
             )
+        elif op.observation:
+            # A sample is an ordered observation, without a completion fence.
+            effects = (d.Effect(d.EffectKind.BARRIER),)
         elif op.access_bits:
             effects = (
                 d.Effect(
@@ -1776,7 +1787,7 @@ def _descriptors():
         else:
             instruction_classes = () if op.access_bits else (d.InstructionClass.OTHER,)
         flags = ()
-        if op.stream or op.lock == "acq":
+        if op.observation or op.stream or op.lock == "acq":
             # Blocking transfers and acquires gate subsequent execution.
             # Release allows independent register work to advance.
             flags = (d.DescriptorFlag.BARRIER,)
