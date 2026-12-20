@@ -6254,14 +6254,8 @@ def _v_cvt_pk_f16_packed8_overlay(
     )
 
 
-# VOP3 stores byte_sel's two logical selector bits in reversed OPSEL bit order.
+# Single-lane VOP3 byte_sel encodes the halfword first, then the byte.
 _PACKED8_BYTE_SELECTOR_OPSEL_VALUES = (0, 2, 1, 3)
-_PACKED8_BYTE_SELECTOR_OP_SEL_LITERALS = (
-    "",
-    "op_sel:[0,1,0]",
-    "op_sel:[1,0,0]",
-    "op_sel:[1,1,0]",
-)
 
 
 def _v_cvt_f32_packed8_byte_overlay(
@@ -6436,12 +6430,17 @@ def _v_cvt_scalef32_pk_packed8_overlay(
     source_type: str,
     target_type: str,
     result_units: int,
+    pair_selector: int,
     byte_selector: int,
 ) -> AmdgpuDescriptorOverlay:
     descriptor_suffix = "" if byte_selector == 0 else f".byte{byte_selector}"
     mnemonic_suffix = "" if byte_selector == 0 else f"_byte{byte_selector}"
-    semantic_suffix = "" if byte_selector == 0 else f".byte{byte_selector}"
     native_assembly_mnemonic = f"v_cvt_scalef32_pk_{target_type}_{source_type}"
+    modifiers = (
+        (_native_literal(f"op_sel:[{pair_selector & 1},{pair_selector >> 1},0]"),)
+        if pair_selector
+        else ()
+    )
     return AmdgpuDescriptorOverlay(
         descriptor_key=(
             f"amdgpu.v_cvt_scalef32_pk_{target_type}_{source_type}"
@@ -6453,7 +6452,7 @@ def _v_cvt_scalef32_pk_packed8_overlay(
         mnemonic=f"{native_assembly_mnemonic}{mnemonic_suffix}",
         encoding_name="ENC_VOP3",
         semantic_tag=(
-            f"convert.scale.float.{source_type}.ocpx2{semantic_suffix}.{target_type}x2"
+            f"convert.scale.float.{source_type}.ocpx2{descriptor_suffix}.{target_type}x2"
         ),
         schedule_class=_SCHEDULE_VALU,
         operands=(
@@ -6469,11 +6468,7 @@ def _v_cvt_scalef32_pk_packed8_overlay(
             ),
             AmdgpuOperandOverlay("SRC1", _sgpr_vgpr_operand("scale")),
         ),
-        fixed_encoding_fields=(
-            (("OP_SEL", _PACKED8_BYTE_SELECTOR_OPSEL_VALUES[byte_selector]),)
-            if byte_selector != 0
-            else ()
-        ),
+        fixed_encoding_fields=(("OP_SEL", pair_selector),) if pair_selector else (),
         asm_forms=_asm(
             native_assembly_mnemonic=(
                 native_assembly_mnemonic if byte_selector != 0 else None
@@ -6484,15 +6479,7 @@ def _v_cvt_scalef32_pk_packed8_overlay(
                 _native_result("dst"),
                 _native_operand("input"),
                 _native_operand("scale"),
-                *(
-                    (
-                        _native_literal(
-                            _PACKED8_BYTE_SELECTOR_OP_SEL_LITERALS[byte_selector]
-                        ),
-                    )
-                    if byte_selector != 0
-                    else ()
-                ),
+                *modifiers,
             ),
         ),
         flags=(DescriptorFlag.DEAD_REMOVABLE,),
@@ -6706,10 +6693,12 @@ def _v_cvt_f16_packed8_byte_overlays(
 
 
 def _v_cvt_scalef32_pk_packed8_overlays() -> tuple[AmdgpuDescriptorOverlay, ...]:
+    # SCALEF32_PK indexes pairs directly. OP_SEL[1:0] selects one of
+    # four FP4 bytes, while OP_SEL[0] selects one of two FP8 halfwords.
     return tuple(
-        _v_cvt_scalef32_pk_packed8_overlay(*row, byte_selector)
-        for row in _SCALEF32_PK_PACKED8_ROWS
-        for byte_selector in range(4)
+        _v_cvt_scalef32_pk_packed8_overlay(source, target, units, pair, byte)
+        for source, target, units in _SCALEF32_PK_PACKED8_ROWS
+        for pair, byte in enumerate(range(0, 4, 1 if source == "fp4" else 2))
     )
 
 

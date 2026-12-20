@@ -277,16 +277,19 @@ def test_byte_conversions_read_only_the_selected_register_half(target: str) -> N
                     for byte in range(4)
                 )
     if target == "cdna4":
-        rows.extend(
-            (
-                f"amdgpu.v_cvt_scalef32_pk_{destination}_{source}.ocp"
-                + (f".byte{byte}" if byte else ""),
-                byte,
-            )
-            for source in ("fp4", "fp8", "bf8")
-            for destination in ("f16", "bf16", "f32")
-            for byte in range(4)
-        )
+        # SCALEF32_PK reads two consecutive values starting at the
+        # selected bit position (CDNA4 ISA, VOP3A & VOP3B).
+        for source_name, bits in (("fp4", 4), ("fp8", 8), ("bf8", 8)):
+            for destination in ("f16", "bf16", "f32"):
+                base = f"amdgpu.v_cvt_scalef32_pk_{destination}_{source_name}.ocp"
+                for byte in range(4):
+                    key = base + (f".byte{byte}" if byte else "")
+                    if byte * 8 % (2 * bits):
+                        assert key not in overlays
+                        continue
+                    fields = dict(overlays[key].fixed_encoding_fields)
+                    assert fields.get("OP_SEL", 0) * 2 * bits == byte * 8, key
+                    rows.append((key, byte))
 
     for key, byte in rows:
         source = overlays[key].operands[1].descriptor_operand
