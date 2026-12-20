@@ -1,0 +1,110 @@
+vm.module core(0.0) {
+  section strings alignment(8) {
+    string @string0 = "vm"
+    string @string1 = "error"
+    string @string2 = "data"
+    string @string3 = "indirect"
+    string @string4 = "initialize"
+    string @string5 = "middle"
+    string @string6 = "propagate"
+    string @string7 = "report"
+    string @string8 = "require"
+    string @string9 = "wrong_type"
+  }
+
+  section ref_types alignment(8) {
+    namespace @ref_group0 name(@string0) {
+      ref_type @ref_type0 name(@string1)
+    }
+  }
+
+  section signatures alignment(8) {
+    signature @signature0 (ref(@ref_type0)) -> (ref(@ref_type0))
+    signature @signature1 (ref(@ref_type0)) -> (raised(@ref_type0))
+    signature @signature2 (ref(@ref_type0)) -> (i32, raised(@ref_type0), ref(@ref_type0), i32)
+    signature @signature3 (function(@callable1), ref(@ref_type0)) -> (raised(@ref_type0))
+  }
+
+  section callable_types alignment(8) {
+    callable @callable0 flags([]) depth(0) : @signature0
+    callable @callable1 flags([]) depth(0) : @signature1
+    callable @callable2 flags([yieldable]) depth(0) : @signature1
+    callable @callable3 flags([]) depth(0) : @signature2
+    callable @callable4 flags([]) depth(1) : @signature3
+  }
+
+  section exports alignment(8) {
+    export @export0 name(@string2) : @callable0 = @function0
+    export @export1 name(@string3) : @callable4 = @function4
+    export @export2 name(@string4) : @callable2 = @function2
+    export @export3 name(@string5) : @callable3 = @function3
+    export @export4 name(@string6) : @callable1 = @function1
+    export @export5 name(@string7) : @callable3 = @function5
+    export @export6 name(@string8) : @callable1 = @function6
+    export @export7 name(@string9) : @callable1 = @function7
+  }
+
+  section functions alignment(8) {
+    func @function0 : @callable0 flags([]) frame(local_bytes = 0, value_registers = 0, ref_registers = 1, function_registers = 0, local_refs = 0, local_functions = 0, call_values = 0) {
+    ^bb0:
+      control.block
+      control.return
+    }
+    func @function1 : @callable1 flags([]) frame(local_bytes = 0, value_registers = 0, ref_registers = 1, function_registers = 0, local_refs = 0, local_functions = 0, call_values = 0) {
+    ^bb0:
+      control.block
+      control.return
+    }
+    func @function2 : @callable2 flags([yieldable]) frame(local_bytes = 0, value_registers = 0, ref_registers = 1, function_registers = 0, local_refs = 0, local_functions = 0, call_values = 0) {
+    ^bb0:
+      control.block
+      control.yield.s32 ^bb1
+    ^bb1:
+      control.block
+      control.return
+    }
+    func @function3 : @callable3 flags([]) frame(local_bytes = 0, value_registers = 2, ref_registers = 2, function_registers = 0, local_refs = 0, local_functions = 0, call_values = 0) {
+    ^bb0:
+      control.block
+      %v0 = constant.s16 19
+      %v1 = constant.s16 37
+      %r1 = ref.move %r0
+      control.return
+    }
+    func @function4 : @callable4 flags([has_call]) frame(local_bytes = 0, value_registers = 0, ref_registers = 1, function_registers = 1, local_refs = 0, local_functions = 0, call_values = 0) {
+    ^bb0:
+      control.block
+      control.call.indirect %f0, @callable1 {direct_ref_move_mask = 0x0001}
+      control.return
+    }
+    func @function5 : @callable3 flags([]) frame(local_bytes = 0, value_registers = 2, ref_registers = 2, function_registers = 0, local_refs = 0, local_functions = 0, call_values = 0) {
+    ^bb0:
+      control.block
+      %v0 = error.code %r0
+      %r1 = error.constant aborted, @rodata0, @rodata1 {line = 42}
+      %r1 = error.join %r0, %r1
+      %r0 = ref.null
+      %v1 = error.code %r1
+      control.return
+    }
+    func @function6 : @callable1 flags([]) frame(local_bytes = 0, value_registers = 0, ref_registers = 1, function_registers = 0, local_refs = 0, local_functions = 0, call_values = 0) {
+    ^bb0:
+      control.block
+      %r0 = error.require %r0
+      control.return
+    }
+    func @function7 : @callable1 flags([]) frame(local_bytes = 0, value_registers = 1, ref_registers = 1, function_registers = 0, local_refs = 0, local_functions = 0, call_values = 0) {
+    ^bb0:
+      control.block
+      %r0 = buffer.rodata.load @rodata0
+      %v0 = error.code %r0
+      control.return
+    }
+  }
+
+  section rodata alignment(8) {
+    rodata @rodata0 alignment(1) = hex"636C65616E7570"
+    rodata @rodata1 alignment(1) = hex"776F726B2E6C6F6F6D"
+  }
+
+}

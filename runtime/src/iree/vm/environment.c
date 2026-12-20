@@ -7,7 +7,19 @@
 #include "iree/vm/environment.h"
 
 #include "iree/base/threading/mutex.h"
-#include "iree/vm/buffer_provider.h"
+#include "iree/vm/ref_provider.h"
+
+static const iree_vm_ref_types_t iree_vm_core_ref_types = {
+    .buffer = &iree_vm_buffer_descriptor,
+    .error = &iree_vm_error_descriptor,
+};
+
+const iree_vm_ref_type_table_t iree_vm_core_ref_table = {
+    sizeof(iree_vm_core_ref_table),
+    IREE_VM_REF_TYPE_TABLE_FLAG_NONE,
+    IREE_SVL("vm"),
+    {&iree_vm_core_ref_types, IREE_VM_REF_TYPE_COUNT},
+};
 
 // Maximum provider families registered in one version-zero environment,
 // including the automatically registered core "vm" family.
@@ -124,7 +136,7 @@ IREE_API_EXPORT iree_status_t iree_vm_environment_allocate(
   iree_slim_mutex_initialize(&environment->mutex);
 
   iree_status_t status = iree_vm_environment_register_ref_type_table(
-      environment, iree_vm_buffer_provider_table());
+      environment, &iree_vm_core_ref_table);
   if (iree_status_is_ok(status)) {
     *out_environment = environment;
   } else {

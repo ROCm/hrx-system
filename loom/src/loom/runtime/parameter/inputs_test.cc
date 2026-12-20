@@ -131,10 +131,9 @@ class WeightInputsTest : public ::testing::Test {
         iree_vm_variant_from_i64(length),
         iree_vm_variant_from_i64(alignment)};
     iree_vm_variant_t results[3] = {};
-    auto status =
-        iree_vm_invoke(loom_runtime_program_invocation(program_), function_,
-                       iree_vm_variant_span_from_array(arguments),
-                       iree_vm_variant_span_from_array(results));
+    auto status = loom_runtime_program_invoke(
+        program_, function_, iree_vm_variant_span_from_array(arguments),
+        iree_vm_variant_span_from_array(results));
     if (iree_status_is_ok(status)) {
       iree_vm_buffer_t* metadata = nullptr;
       status = iree_vm_buffer_ptr_from_variant_borrowed(&types_, results[0],
@@ -166,10 +165,9 @@ class WeightInputsTest : public ::testing::Test {
         iree_vm_buffer_variant_from_ptr_move(&types_, &buffer),
         iree_vm_variant_from_i64(alignment)};
     iree_vm_variant_t results[2] = {};
-    auto status = iree_vm_invoke(loom_runtime_program_invocation(program_),
-                                 buffer_function_,
-                                 iree_vm_variant_span_from_array(arguments),
-                                 iree_vm_variant_span_from_array(results));
+    auto status = loom_runtime_program_invoke(
+        program_, buffer_function_, iree_vm_variant_span_from_array(arguments),
+        iree_vm_variant_span_from_array(results));
     if (iree_status_is_ok(status)) {
       status = iree_vm_i64_from_variant(results[0], &offset_);
     }
@@ -196,9 +194,9 @@ class WeightInputsTest : public ::testing::Test {
         iree_vm_process_lookup_function(loom_runtime_program_process(program_),
                                         IREE_SV("model"), name, &function));
     iree_vm_variant_t arguments[] = {argument};
-    return iree_vm_invoke(loom_runtime_program_invocation(program_), function,
-                          iree_vm_variant_span_from_array(arguments),
-                          iree_vm_variant_span_empty());
+    return loom_runtime_program_invoke(
+        program_, function, iree_vm_variant_span_from_array(arguments),
+        iree_vm_variant_span_empty());
   }
 
   // Host allocation for the actual VM and file indexes.

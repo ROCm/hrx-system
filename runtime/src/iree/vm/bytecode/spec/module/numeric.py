@@ -56,6 +56,11 @@ SIGNATURE_KIND = _table(
         ("ref", 0x0100, "Owning handle to the exact ref type in the ordinal field."),
         ("ptr", 0x0101, "Borrowed handle to the exact ref type in the ordinal field."),
         (
+            "raised",
+            0x0102,
+            "Designated owning vm.error result, null on normal completion.",
+        ),
+        (
             "function",
             0x0200,
             "Exact callable type in the descriptor's ordinal field.",

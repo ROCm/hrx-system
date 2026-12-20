@@ -651,8 +651,12 @@ iree_status_t loom_runtime_input_invoke(iree_vm_module_t* base,
   loom_runtime_input_module_t* module = (loom_runtime_input_module_t*)base;
   *out_explained = false;
   module->explained = out_explained;
+  iree_vm_error_t* raised = NULL;
   iree_status_t status =
-      iree_vm_invoke(invocation, function, arguments, results);
+      iree_vm_invoke(invocation, function, arguments, results, &raised);
+  if (iree_status_is_ok(status) && raised) {
+    status = iree_vm_error_consume_status(raised);
+  }
   module->explained = NULL;
   return status;
 }

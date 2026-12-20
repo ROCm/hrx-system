@@ -11,6 +11,7 @@
 #include "iree/testing/gtest.h"
 #include "iree/testing/status_matchers.h"
 #include "iree/vm/bytecode/disassembler.h"
+#include "iree/vm/bytecode/error_testdata.h"
 #include "iree/vm/bytecode/execution_testdata.h"
 #include "iree/vm/bytecode/launch_config_testdata.h"
 #include "iree/vm/bytecode/reference_signature_testdata.h"
@@ -72,6 +73,7 @@ void VerifyCanonicalSource(iree_string_view_t source) {
 
 TEST(AssemblerTest, CanonicalSourcesCloseByteForByte) {
   const iree_file_toc_t* sources[] = {
+      iree_vm_bytecode_error_testdata_create(),
       iree_vm_bytecode_execution_testdata_create(),
       iree_vm_bytecode_launch_config_testdata_create(),
       iree_vm_bytecode_reference_signature_testdata_create(),

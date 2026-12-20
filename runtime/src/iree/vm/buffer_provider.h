@@ -85,9 +85,6 @@ iree_status_t iree_vm_buffer_map_range(
     iree_vm_buffer_access_flags_t required_access, iree_host_size_t offset,
     iree_host_size_t length, iree_byte_span_t* out_span);
 
-// Returns the process-static provider table for the core "vm" family.
-const iree_vm_ref_type_table_t* iree_vm_buffer_provider_table(void);
-
 #ifdef __cplusplus
 }  // extern "C"
 #endif  // __cplusplus

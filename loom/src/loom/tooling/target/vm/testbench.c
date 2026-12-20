@@ -384,9 +384,13 @@ static iree_status_t loom_vm_testbench_prepare(
                                          &invocation);
   }
   if (iree_status_is_ok(status)) {
-    status = iree_vm_process_create(program, invocation,
-                                    iree_vm_variant_span_empty(),
-                                    testbench->host_allocator, &process);
+    iree_vm_error_t* raised = NULL;
+    status = iree_vm_process_create(
+        program, invocation, iree_vm_variant_span_empty(),
+        testbench->host_allocator, &process, &raised);
+    if (iree_status_is_ok(status) && raised) {
+      status = iree_vm_error_consume_status(raised);
+    }
   }
   iree_vm_program_release(program);
   if (iree_status_is_ok(status) && product_invocation != NULL) {
@@ -684,10 +688,15 @@ static iree_status_t loom_vm_testbench_invoke_prepared(
     }
   }
   if (iree_status_is_ok(status)) {
+    iree_vm_error_t* raised = NULL;
     status = iree_vm_invoke(
         testbench->invocation, prepared->callee,
         iree_vm_variant_span_from_ptr(arguments, argument_count),
-        iree_vm_variant_span_from_ptr(results, prepared->result_count));
+        iree_vm_variant_span_from_ptr(results, prepared->result_count),
+        &raised);
+    if (iree_status_is_ok(status) && raised) {
+      status = iree_vm_error_consume_status(raised);
+    }
     // A failed invocation may have completed writes. Publish them while the
     // retained arguments still own their persistent mappings.
     for (iree_host_size_t i = 0; i < input_count; ++i) {

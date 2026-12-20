@@ -8,31 +8,10 @@
 #include <string.h>
 
 #include "iree/vm/buffer_provider.h"
+#include "iree/vm/ref_provider.h"
 
 #define IREE_VM_BUFFER_ACCESS_MASK \
   (IREE_VM_BUFFER_ACCESS_FLAG_READ | IREE_VM_BUFFER_ACCESS_FLAG_WRITE)
-
-static void iree_vm_buffer_destroy(void* object);
-
-static const iree_vm_ref_type_table_t iree_vm_buffer_type_table_;
-static const iree_vm_ref_type_descriptor_t iree_vm_buffer_type_ = {
-    iree_vm_buffer_destroy,
-    &iree_vm_buffer_type_table_,
-    {"buffer", 6},
-};
-static const iree_vm_ref_types_t iree_vm_buffer_types_ = {
-    &iree_vm_buffer_type_,
-};
-static const iree_vm_ref_type_table_t iree_vm_buffer_type_table_ = {
-    sizeof(iree_vm_buffer_type_table_),
-    IREE_VM_REF_TYPE_TABLE_FLAG_NONE,
-    {"vm", 2},
-    {&iree_vm_buffer_types_, IREE_VM_REF_TYPE_COUNT},
-};
-
-const iree_vm_ref_type_table_t* iree_vm_buffer_provider_table(void) {
-  return &iree_vm_buffer_type_table_;
-}
 
 static inline iree_vm_buffer_access_flags_t iree_vm_buffer_local_access(
     const iree_vm_buffer_t* buffer) {
@@ -174,6 +153,12 @@ static void iree_vm_buffer_destroy(void* object) {
   }
 }
 
+const iree_vm_ref_type_descriptor_t iree_vm_buffer_descriptor = {
+    iree_vm_buffer_destroy,
+    &iree_vm_core_ref_table,
+    IREE_SVL("buffer"),
+};
+
 IREE_API_EXPORT iree_status_t iree_vm_buffer_create(
     iree_host_size_t length, iree_host_size_t minimum_alignment,
     iree_allocator_t host_allocator, iree_vm_buffer_t** out_buffer) {
@@ -293,7 +278,7 @@ IREE_API_EXPORT void iree_vm_buffer_retain(iree_vm_buffer_t* buffer) {
 }
 
 IREE_API_EXPORT void iree_vm_buffer_release(iree_vm_buffer_t* buffer) {
-  iree_vm_ref_object_release(buffer, &iree_vm_buffer_type_);
+  iree_vm_ref_object_release(buffer, &iree_vm_buffer_descriptor);
 }
 
 IREE_API_EXPORT iree_vm_buffer_access_flags_t

@@ -8,6 +8,7 @@
 
 #include <string.h>
 
+#include "iree/vm/environment.h"
 #include "iree/vm/reflection.h"
 
 enum {
@@ -17,17 +18,19 @@ enum {
   IREE_VM_TEST_CALLABLE_ADD = 3,
   IREE_VM_TEST_CALLABLE_YIELD_ADD = 4,
   IREE_VM_TEST_CALLABLE_LAUNCH_CONFIG = 5,
-  IREE_VM_TEST_CALLABLE_F32 = 6,
-  IREE_VM_TEST_CALLABLE_BORROWED_CALL = 7,
-  IREE_VM_TEST_CALLABLE_YIELDING_CALL = 8,
-  IREE_VM_TEST_CALLABLE_RETURN_FUNCTION = 9,
-  IREE_VM_TEST_CALLABLE_CALL_FUNCTION = 10,
+  IREE_VM_TEST_CALLABLE_REQUIRE_ASYNC = 6,
+  IREE_VM_TEST_CALLABLE_F32 = 7,
+  IREE_VM_TEST_CALLABLE_BORROWED_CALL = 8,
+  IREE_VM_TEST_CALLABLE_YIELDING_CALL = 9,
+  IREE_VM_TEST_CALLABLE_RETURN_FUNCTION = 10,
+  IREE_VM_TEST_CALLABLE_CALL_FUNCTION = 11,
 };
 
 typedef enum iree_vm_test_frame_action_e {
   IREE_VM_TEST_FRAME_ACTION_CHILD = 0,
   IREE_VM_TEST_FRAME_ACTION_I32 = 1,
   IREE_VM_TEST_FRAME_ACTION_REF = 2,
+  IREE_VM_TEST_FRAME_ACTION_REQUIRE = 3,
 } iree_vm_test_frame_action_t;
 
 typedef struct iree_vm_test_frame_t {
@@ -85,11 +88,6 @@ static const iree_vm_ref_type_table_t iree_vm_test_type_table = {
     {&iree_vm_test_types, 2},
 };
 
-static const iree_vm_ref_type_t iree_vm_test_module_ref_types[] = {
-    &iree_vm_test_object_descriptor,
-    &iree_vm_test_wrong_object_descriptor,
-};
-
 void iree_vm_invocation_test_object_initialize(
     int* destroy_count, iree_vm_invocation_test_object_t* out_object) {
   memset(out_object, 0, sizeof(*out_object));
@@ -110,6 +108,16 @@ static const iree_vm_module_signature_type_t iree_vm_test_i32[] = {
 };
 static const iree_vm_module_signature_type_t iree_vm_test_ref[] = {
     {IREE_VM_MODULE_SIGNATURE_TYPE_KIND_REF, 0},
+};
+enum { IREE_VM_TEST_ERROR_TYPE = 2 };
+static const iree_vm_module_signature_type_t iree_vm_test_require_arguments[] =
+    {
+        {IREE_VM_SCALAR_TYPE_I32, 0},
+        {IREE_VM_MODULE_SIGNATURE_TYPE_KIND_REF, IREE_VM_TEST_ERROR_TYPE},
+};
+static const iree_vm_module_signature_type_t iree_vm_test_require_results[] = {
+    {IREE_VM_MODULE_SIGNATURE_TYPE_KIND_REF, IREE_VM_TEST_ERROR_TYPE},
+    {IREE_VM_MODULE_SIGNATURE_TYPE_KIND_RAISED, IREE_VM_TEST_ERROR_TYPE},
 };
 static const iree_vm_module_signature_type_t iree_vm_test_add_arguments[] = {
     {IREE_VM_SCALAR_TYPE_I32, 0},
@@ -189,6 +197,11 @@ static const iree_vm_module_callable_type_declaration_t
          IREE_VM_CALLABLE_TYPE_FLAG_NONE,
          0,
          0},
+        {{{iree_vm_test_require_arguments, 2, 1, 1, 0},
+          {iree_vm_test_require_results, 2, 0, 2, 0}},
+         IREE_VM_CALLABLE_TYPE_FLAG_MAY_YIELD,
+         0,
+         0},
         {{{iree_vm_test_f32_arguments,
            IREE_ARRAYSIZE(iree_vm_test_f32_arguments), 2, 0, 0},
           {iree_vm_test_f32_result, IREE_ARRAYSIZE(iree_vm_test_f32_result), 1,
@@ -261,6 +274,7 @@ static const iree_vm_module_import_declaration_t iree_vm_test_imports[] = {
   export(MULTIPLY_F32, multiply_f32, IREE_VM_TEST_CALLABLE_F32)            \
   export(NESTED_CALL, nested_call, IREE_VM_TEST_CALLABLE_ADD)              \
   export(NESTED_YIELD, nested_yield, IREE_VM_TEST_CALLABLE_YIELD_ADD)       \
+  export(REQUIRE_ASYNC, require_async, IREE_VM_TEST_CALLABLE_REQUIRE_ASYNC) \
   export(RETURN_IMPORT, return_import, IREE_VM_TEST_CALLABLE_RETURN_FUNCTION) \
   export(RETURN_LOCAL, return_local, IREE_VM_TEST_CALLABLE_RETURN_FUNCTION) \
   export(RETURN_OPTIONAL, return_optional, IREE_VM_TEST_CALLABLE_RETURN_FUNCTION) \
@@ -602,6 +616,9 @@ static iree_status_t iree_vm_test_function_start(
     case IREE_VM_TEST_FUNCTION_YIELD_TWICE:
       return iree_vm_test_suspend(module, params, IREE_VM_TEST_FRAME_ACTION_I32,
                                   2, out_outcome);
+    case IREE_VM_TEST_FUNCTION_REQUIRE_ASYNC:
+      return iree_vm_test_suspend(
+          module, params, IREE_VM_TEST_FRAME_ACTION_REQUIRE, 2, out_outcome);
     default:
       return iree_make_status(IREE_STATUS_INTERNAL,
                               "unknown test function ordinal");
@@ -633,6 +650,19 @@ static iree_status_t iree_vm_test_function_resume(
     iree_vm_ref_t ref = iree_vm_ref_null();
     iree_vm_call_ref_argument_load_move(&payload->call, 0, &ref);
     iree_vm_call_ref_result_store_move(&payload->call, 0, &ref);
+  } else if (payload->action == IREE_VM_TEST_FRAME_ACTION_REQUIRE) {
+    const bool accepted =
+        iree_vm_call_value_argument_load(&payload->call, 0) != 0;
+    iree_vm_ref_t cause = iree_vm_ref_null();
+    iree_vm_call_ref_argument_load_move(&payload->call, 0, &cause);
+    if (!accepted && !cause.object) {
+      return iree_make_status(IREE_STATUS_INVALID_ARGUMENT, "missing cause");
+    }
+    iree_vm_ref_t empty = iree_vm_ref_null();
+    iree_vm_call_ref_result_store_move(&payload->call, 0,
+                                       accepted ? &cause : &empty);
+    iree_vm_call_ref_result_store_move(&payload->call, 1,
+                                       accepted ? &empty : &cause);
   }
   iree_vm_invocation_pop_frame(params->execution.invocation, params->frame);
   *out_outcome = IREE_VM_EXECUTION_OUTCOME_COMPLETED;
@@ -693,18 +723,29 @@ iree_status_t iree_vm_invocation_test_module_initialize(
     iree_vm_invocation_test_module_t* out_module) {
   memset(out_module, 0, sizeof(*out_module));
   out_module->counters = counters;
+  iree_vm_environment_t* environment = NULL;
+  IREE_RETURN_IF_ERROR(
+      iree_vm_environment_allocate(iree_allocator_system(), &environment));
+  iree_vm_ref_types_t types;
+  iree_status_t status = iree_vm_ref_types_resolve(
+      iree_vm_environment_lookup_ref_type_table(environment, IREE_SV("vm")),
+      &types);
+  iree_vm_environment_free(environment);
+  IREE_RETURN_IF_ERROR(status);
+  out_module->ref_types[0] = &iree_vm_test_object_descriptor;
+  out_module->ref_types[1] = &iree_vm_test_wrong_object_descriptor;
+  out_module->ref_types[IREE_VM_TEST_ERROR_TYPE] = types.error;
   out_module->descriptor = (iree_vm_module_descriptor_t){
       IREE_SV("invocation.test"),
       IREE_VM_MODULE_FLAG_LINKABLE,
-      {iree_vm_test_module_ref_types,
-       IREE_ARRAYSIZE(iree_vm_test_module_ref_types)},
+      {out_module->ref_types, IREE_ARRAYSIZE(out_module->ref_types)},
       {IREE_VM_TEST_FUNCTION_COUNT,
        IREE_ARRAYSIZE(iree_vm_test_callable_types),
        IREE_ARRAYSIZE(iree_vm_test_import_groups),
        IREE_ARRAYSIZE(iree_vm_test_imports),
        IREE_ARRAYSIZE(iree_vm_test_exports),
        0,
-       {33, 6, 2}},
+       {34, 9, 2}},
       0,
   };
   return iree_vm_module_initialize(&iree_vm_test_module_vtable,

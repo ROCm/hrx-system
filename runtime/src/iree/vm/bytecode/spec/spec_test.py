@@ -114,7 +114,9 @@ class SpecificationTest(unittest.TestCase):
 
     def test_reference_signature_modes_keep_descriptor_layout(self) -> None:
         kinds = {value.name: value.value for value in SIGNATURE_KIND.values}
-        self.assertEqual((kinds["ref"], kinds["ptr"]), (0x0100, 0x0101))
+        self.assertEqual(
+            (kinds["ref"], kinds["ptr"], kinds["raised"]), (0x0100, 0x0101, 0x0102)
+        )
         self.assertEqual(SIGNATURE_DESCRIPTOR_ROW.byte_length, 4)
         self.assertEqual(SIGNATURE_DESCRIPTOR_ROW.alignment, 2)
 

@@ -92,9 +92,13 @@ iree_status_t InitializeBenchmarkContext(BenchmarkContext* context) {
         kInvocationStorageSize, iree_allocator_system(), &context->invocation);
   }
   if (iree_status_is_ok(status)) {
-    status = iree_vm_process_create(context->program, context->invocation,
-                                    iree_vm_variant_span_empty(),
-                                    iree_allocator_system(), &context->process);
+    iree_vm_error_t* raised = nullptr;
+    status = iree_vm_process_create(
+        context->program, context->invocation, iree_vm_variant_span_empty(),
+        iree_allocator_system(), &context->process, &raised);
+    if (iree_status_is_ok(status) && raised) {
+      status = iree_vm_error_consume_status(raised);
+    }
   }
   if (iree_status_is_ok(status)) {
     status = iree_vm_process_lookup_function(
@@ -177,9 +181,13 @@ iree_status_t RunLoadAndBindBenchmark(iree_benchmark_state_t* benchmark_state) {
             iree_allocator_system(), &program->program);
       }
       if (iree_status_is_ok(status)) {
+        iree_vm_error_t* raised = nullptr;
         status = iree_vm_process_create(
             program->program, context.invocation, iree_vm_variant_span_empty(),
-            iree_allocator_system(), &program->process);
+            iree_allocator_system(), &program->process, &raised);
+        if (iree_status_is_ok(status) && raised) {
+          status = iree_vm_error_consume_status(raised);
+        }
       }
       if (iree_status_is_ok(status)) {
         iree_vm_function_t function = iree_vm_function_null();
@@ -212,9 +220,13 @@ iree_status_t RunScalarLeafBenchmark(iree_benchmark_state_t* benchmark_state) {
          iree_benchmark_keep_running(benchmark_state, 1)) {
     iree_vm_variant_t arguments[] = {iree_vm_variant_from_i32(input)};
     iree_vm_variant_t results[1] = {};
+    iree_vm_error_t* raised = nullptr;
     status = iree_vm_invoke(context.invocation, context.function,
                             iree_vm_variant_span_from_array(arguments),
-                            iree_vm_variant_span_from_array(results));
+                            iree_vm_variant_span_from_array(results), &raised);
+    if (iree_status_is_ok(status) && raised) {
+      status = iree_vm_error_consume_status(raised);
+    }
     int32_t result = 0;
     if (iree_status_is_ok(status)) {
       status = iree_vm_i32_from_variant(results[0], &result);

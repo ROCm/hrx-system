@@ -137,9 +137,9 @@ iree_status_t loom_serve_text_chat_policy_initialize(
       program, IREE_ARRAYSIZE(bindings), bindings);
   iree_vm_variant_t result = {0};
   if (iree_status_is_ok(status)) {
-    status = iree_vm_invoke(out_policy->invocation, name_function,
-                            iree_vm_variant_span_empty(),
-                            iree_vm_variant_span_from_ptr(&result, 1));
+    status = loom_runtime_program_invoke(
+        program, name_function, iree_vm_variant_span_empty(),
+        iree_vm_variant_span_from_ptr(&result, 1));
   }
   if (iree_status_is_ok(status)) {
     status = iree_vm_buffer_ptr_from_variant_move(&out_policy->types, &result,
@@ -149,9 +149,9 @@ iree_status_t loom_serve_text_chat_policy_initialize(
   if (iree_status_is_ok(status)) {
     iree_vm_variant_t argument =
         iree_vm_buffer_variant_from_ptr_borrowed(&out_policy->types, options);
-    status = iree_vm_invoke(out_policy->invocation, defaults_function,
-                            iree_vm_variant_span_from_ptr(&argument, 1),
-                            iree_vm_variant_span_from_ptr(&result, 1));
+    status = loom_runtime_program_invoke(
+        program, defaults_function, iree_vm_variant_span_from_ptr(&argument, 1),
+        iree_vm_variant_span_from_ptr(&result, 1));
   }
   if (iree_status_is_ok(status)) {
     status = iree_vm_buffer_ptr_from_variant_move(&out_policy->types, &result,
@@ -182,9 +182,9 @@ iree_status_t loom_serve_text_chat_policy_initialize(
   iree_vm_variant_reset(&result);
   iree_vm_variant_t reasoning_values[3] = {0};
   if (iree_status_is_ok(status)) {
-    status = iree_vm_invoke(out_policy->invocation, reasoning_function,
-                            iree_vm_variant_span_empty(),
-                            iree_vm_variant_span_from_array(reasoning_values));
+    status = loom_runtime_program_invoke(
+        program, reasoning_function, iree_vm_variant_span_empty(),
+        iree_vm_variant_span_from_array(reasoning_values));
   }
   int32_t reasoning[IREE_ARRAYSIZE(reasoning_values)] = {0};
   for (iree_host_size_t i = 0;
@@ -198,9 +198,9 @@ iree_status_t loom_serve_text_chat_policy_initialize(
   iree_vm_variant_span_reset(iree_vm_variant_span_from_array(reasoning_values));
   iree_vm_variant_t image_limits[5] = {0};
   if (iree_status_is_ok(status)) {
-    status = iree_vm_invoke(out_policy->invocation, image_limits_function,
-                            iree_vm_variant_span_empty(),
-                            iree_vm_variant_span_from_array(image_limits));
+    status = loom_runtime_program_invoke(
+        program, image_limits_function, iree_vm_variant_span_empty(),
+        iree_vm_variant_span_from_array(image_limits));
   }
   int64_t limits[IREE_ARRAYSIZE(image_limits)] = {0};
   for (iree_host_size_t i = 0;

@@ -130,7 +130,9 @@ static iree_status_t iree_vm_bytecode_verify_strings(
 }
 
 static iree_status_t iree_vm_bytecode_verify_ref_types(
-    const iree_vm_bytecode_module_layout_t* layout) {
+    const iree_vm_bytecode_module_layout_t* layout,
+    uint32_t* out_error_type_ordinal) {
+  *out_error_type_ordinal = UINT32_MAX;
   if (!layout->ref_types.groups) {
     return iree_ok_status();
   }
@@ -172,6 +174,7 @@ static iree_status_t iree_vm_bytecode_verify_ref_types(
           IREE_STATUS_INVALID_ARGUMENT,
           "RefTypes namespaces must be strictly byte-sorted");
     }
+    const bool is_core = iree_string_view_equal(namespace_name, IREE_SV("vm"));
     iree_string_view_t previous_name = iree_string_view_empty();
     for (uint32_t entry_i = 0; entry_i < group->entry_count_u32; ++entry_i) {
       const iree_vm_bytecode_v0_ref_type_entry_row_t* entry =
@@ -186,6 +189,9 @@ static iree_status_t iree_vm_bytecode_verify_ref_types(
             IREE_STATUS_INVALID_ARGUMENT,
             "RefTypes names must be strictly byte-sorted within a namespace");
       }
+      if (is_core && iree_string_view_equal(name, IREE_SV("error"))) {
+        *out_error_type_ordinal = entry_base + entry_i;
+      }
       previous_name = name;
     }
     entry_base += group->entry_count_u32;
@@ -197,8 +203,8 @@ static iree_status_t iree_vm_bytecode_verify_ref_types(
 static iree_status_t iree_vm_bytecode_verify_signature_descriptors(
     const iree_vm_bytecode_module_layout_t* layout,
     const iree_vm_bytecode_v0_signature_descriptor_row_t* descriptors,
-    uint32_t count, uint16_t expected_value_count, uint16_t expected_ref_count,
-    uint16_t expected_function_count) {
+    uint32_t raised_type_ordinal, uint32_t count, uint16_t expected_value_count,
+    uint16_t expected_ref_count, uint16_t expected_function_count) {
   uint32_t value_count = 0;
   uint32_t ref_count = 0;
   uint32_t function_count = 0;
@@ -206,6 +212,16 @@ static iree_status_t iree_vm_bytecode_verify_signature_descriptors(
     IREE_RETURN_IF_ERROR(iree_vm_bytecode_verify_record(
         IREE_VM_BYTECODE_MODULE_RECORD_SIGNATURE_DESCRIPTOR_ROW,
         (const uint8_t*)&descriptors[i], layout));
+    if (iree_vm_module_signature_element_kind(descriptors[i].kind_u16) ==
+        IREE_VM_BYTECODE_SIGNATURE_KIND_RAISED) {
+      if (descriptors[i].kind_u16 != IREE_VM_BYTECODE_SIGNATURE_KIND_RAISED ||
+          descriptors[i].type_ordinal_u16 != raised_type_ordinal) {
+        return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                                "raised requires a single vm.error result");
+      }
+      // No further result can have this role. Arguments start with it disabled.
+      raised_type_ordinal = UINT32_MAX;
+    }
     if (iree_vm_module_signature_type_kind_is_span(descriptors[i].kind_u16)) {
       value_count = (value_count + 1u) / 2u * 2u + 2u;
     } else if (descriptors[i].kind_u16 >= IREE_VM_BYTECODE_SIGNATURE_KIND_I8 &&
@@ -228,7 +244,8 @@ static iree_status_t iree_vm_bytecode_verify_signature_descriptors(
 }
 
 static iree_status_t iree_vm_bytecode_verify_signatures(
-    const iree_vm_bytecode_module_layout_t* layout) {
+    const iree_vm_bytecode_module_layout_t* layout,
+    uint32_t error_type_ordinal) {
   if (!layout->signatures.rows) {
     return iree_ok_status();
   }
@@ -266,10 +283,11 @@ static iree_status_t iree_vm_bytecode_verify_signatures(
     const iree_vm_bytecode_v0_signature_descriptor_row_t* signature =
         layout->signatures.descriptors + row->descriptor_base_u32;
     IREE_RETURN_IF_ERROR(iree_vm_bytecode_verify_signature_descriptors(
-        layout, signature, argument_count, row->argument_value_count_u16,
-        row->argument_ref_count_u16, row->argument_function_count_u16));
+        layout, signature, UINT32_MAX, argument_count,
+        row->argument_value_count_u16, row->argument_ref_count_u16,
+        row->argument_function_count_u16));
     IREE_RETURN_IF_ERROR(iree_vm_bytecode_verify_signature_descriptors(
-        layout, signature + argument_count,
+        layout, signature + argument_count, error_type_ordinal,
         iree_vm_bytecode_signature_result_count(row),
         row->result_value_count_u16, row->result_ref_count_u16,
         row->result_function_count_u16));
@@ -980,8 +998,11 @@ iree_status_t iree_vm_bytecode_verify_module_layout(
   const iree_vm_bytecode_module_layout_t* layout = &plan->layout;
   IREE_RETURN_IF_ERROR(iree_vm_bytecode_verify_requirements(layout));
   IREE_RETURN_IF_ERROR(iree_vm_bytecode_verify_strings(layout));
-  IREE_RETURN_IF_ERROR(iree_vm_bytecode_verify_ref_types(layout));
-  IREE_RETURN_IF_ERROR(iree_vm_bytecode_verify_signatures(layout));
+  uint32_t error_type_ordinal = UINT32_MAX;
+  IREE_RETURN_IF_ERROR(
+      iree_vm_bytecode_verify_ref_types(layout, &error_type_ordinal));
+  IREE_RETURN_IF_ERROR(
+      iree_vm_bytecode_verify_signatures(layout, error_type_ordinal));
   IREE_RETURN_IF_ERROR(iree_vm_bytecode_verify_callable_types(layout));
   IREE_RETURN_IF_ERROR(iree_vm_bytecode_verify_imports(layout));
   IREE_RETURN_IF_ERROR(iree_vm_bytecode_verify_functions(layout));

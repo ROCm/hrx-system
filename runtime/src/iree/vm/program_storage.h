@@ -114,6 +114,10 @@ typedef struct iree_vm_program_callable_abi_t {
   bool has_span_arguments;
   // Logical host argument count, independently of physical padding and spans.
   uint16_t argument_count;
+  // Ordinary host results, excluding the designated raise.
+  uint16_t result_count;
+  // Physical raise slot in the result ref bank, or UINT16_MAX if absent.
+  uint16_t raised_ref_ordinal;
 } iree_vm_program_callable_abi_t;
 
 // Cached executable initializer plan.
@@ -230,20 +234,6 @@ static inline uint32_t iree_vm_program_target_callable_token(
 // Returns whether nonzero target bits name a possibly yielding function.
 static inline bool iree_vm_program_target_may_yield(uint64_t target_bits) {
   return (target_bits >> 63) != 0;
-}
-
-// Returns the logical argument count of one callable ABI.
-static inline iree_host_size_t iree_vm_program_callable_abi_argument_count(
-    const iree_vm_program_callable_abi_t* callable_abi) {
-  return callable_abi->argument_count;
-}
-
-// Returns the logical result count of one callable ABI.
-static inline iree_host_size_t iree_vm_program_callable_abi_result_count(
-    const iree_vm_program_callable_abi_t* callable_abi) {
-  return (iree_host_size_t)callable_abi->result_counts.value_count +
-         callable_abi->result_counts.ref_count +
-         callable_abi->result_counts.function_count;
 }
 
 // Returns whether one token names a linked callable ABI.

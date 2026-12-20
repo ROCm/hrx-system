@@ -7,6 +7,7 @@
 #include "iree/vm/module.h"
 
 #include "iree/base/internal/unicode.h"
+#include "iree/vm/ref_provider.h"
 #include "iree/vm/reflection.h"
 
 #define IREE_VM_MODULE_DIRECT_ORDINAL_CAPACITY \
@@ -247,9 +248,30 @@ static iree_status_t iree_vm_module_validate_signature_side(
   uint32_t expected_value_count = 0;
   uint16_t expected_ref_count = 0;
   uint16_t expected_function_count = 0;
+  bool has_raise = false;
   for (uint16_t i = 0; i < side.count; ++i) {
     IREE_RETURN_IF_ERROR(iree_vm_module_validate_signature_type(
         module->descriptor, side.data[i], current_callable_ordinal));
+    if (iree_vm_module_signature_element_kind(side.data[i].kind) ==
+        IREE_VM_MODULE_SIGNATURE_TYPE_KIND_RAISED) {
+      if (!is_result || has_raise ||
+          side.data[i].kind != IREE_VM_MODULE_SIGNATURE_TYPE_KIND_RAISED) {
+        return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                                "raised must designate a single result");
+      }
+      const iree_vm_ref_type_t type =
+          module->descriptor->ref_types.data[side.data[i].type_ordinal];
+      if (type != &iree_vm_error_descriptor &&
+          !(iree_any_bit_set(type->table->flags,
+                             IREE_VM_REF_TYPE_TABLE_FLAG_REFLECTION_ONLY) &&
+            iree_string_view_equal(type->table->namespace_name,
+                                   IREE_SV("vm")) &&
+            iree_string_view_equal(type->type_name, IREE_SV("error")))) {
+        return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                                "raised result requires vm.error");
+      }
+      has_raise = true;
+    }
     if (iree_vm_module_signature_type_kind_is_span(side.data[i].kind)) {
       if (is_result || may_yield) {
         return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,

@@ -10,10 +10,11 @@
 
 #include "iree/testing/gtest.h"
 #include "iree/testing/status_matchers.h"
-#include "iree/vm/buffer_provider.h"
+#include "iree/vm/buffer.h"
 #include "iree/vm/bytecode/module_fixture.h"
 #include "iree/vm/bytecode/verifier.h"
 #include "iree/vm/bytecode/verifier_testdata.h"
+#include "iree/vm/environment.h"
 
 namespace {
 
@@ -81,11 +82,16 @@ TEST_F(BytecodeProcessTest, DetachReleasesRefGlobals) {
   IREE_ASSERT_OK(iree_vm_buffer_wrap(IREE_VM_BUFFER_ACCESS_FLAG_READ,
                                      iree_byte_span_empty(), release_callback,
                                      iree_allocator_system(), &buffer));
-  void* buffer_ptr = buffer;
-  const iree_vm_ref_type_t buffer_type = iree_vm_ref_type_storage_at(
-      iree_vm_buffer_provider_table()->types, IREE_VM_REF_TYPE_BUFFER);
+  iree_vm_environment_t* environment = nullptr;
+  IREE_ASSERT_OK(
+      iree_vm_environment_allocate(iree_allocator_system(), &environment));
+  iree_vm_ref_types_t types;
+  IREE_ASSERT_OK(iree_vm_ref_types_resolve(
+      iree_vm_environment_lookup_ref_type_table(environment, IREE_SV("vm")),
+      &types));
+  iree_vm_environment_free(environment);
   iree_vm_bytecode_process_refs(&image_, process_storage_)[0] =
-      iree_vm_ref_from_ptr_move(&buffer_ptr, buffer_type);
+      iree_vm_buffer_ref_from_ptr_move(&types, &buffer);
 
   iree_vm_bytecode_process_detach_state(
       &image_.base_module,

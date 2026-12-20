@@ -35,8 +35,8 @@ typedef struct iree_vm_bytecode_image_t {
   iree_vm_bytecode_process_layout_t process_layout;
   // Canonical ref handles in module-local ordinal order.
   iree_vm_ref_type_t* resolved_ref_types;
-  // Canonical core vm.buffer descriptor used by interpreter operations.
-  iree_vm_ref_type_t buffer_type;
+  // Canonical core descriptors used by interpreter operations.
+  iree_vm_ref_types_t types;
   // Embedded module-owned read-only rodata roots.
   iree_vm_buffer_t* rodata_roots;
   // Coallocated generic module provider retaining this image.

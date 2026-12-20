@@ -45,8 +45,23 @@ destroy callbacks live for as long as any module or value can name them.
 
 A ref-type provider is simply the host library or static component that owns
 one immutable namespace table, such as the core `vm` table containing
-`vm.buffer`. It is a lifetime boundary, not an execution object or per-process
-allocation.
+`vm.buffer` and `vm.error`. Its lifetime bounds the use of its type handles.
+
+A [VM error](error.h) owns one or more immutable diagnostics. Null denotes
+success. Native code can move a failing status into an error and share it
+with the program. Joining errors preserves the original diagnostics in order.
+The first supplies the code. A host can inspect their payloads after process
+teardown or consume the owner when an API requires an `iree_status_t`.
+
+A callable may designate one owning `vm.error` result as `raised`. The
+designation is part of the exact signature, including on indirect calls. For
+example, if `@ref_type0` names `vm.error`, the signature
+`(i32) -> (i64, raised(@ref_type0), ref(@ref_type0))` has two ordinary results.
+The last one is error data and can be non-null on success. Between VM
+functions the designated result travels in the usual reference bank. At host
+entry it has a separate required receiver, `iree_vm_error_t** out_raise`.
+A failing native return status always terminates execution, even when it has
+the same code as an error a module deliberately raises.
 
 An `iree_vm_module_t` is one immutable implementation-defined module. Its
 public declarations contain imports, exports, structural callable types, and
@@ -168,7 +183,9 @@ relying on global-symbol pointer equality across dynamic-library boundaries.
 
 The following C flow starts with modules returned by their implementation
 factories. The executable in this example accepts no initialization arguments
-and exports `launch_config` with `(i32) -> i32`.
+and exports `launch_config` with one `i32` argument and one ordinary `i32`
+result. This host function returns one C status and converts an uncaught raise
+only on exit.
 
 ```c
 iree_vm_module_t* executable_module = /* module factory result */;
@@ -180,6 +197,7 @@ iree_vm_program_modules_t modules = {
 iree_vm_program_t* program = NULL;
 iree_vm_process_t* process = NULL;
 iree_vm_invocation_t* invocation = NULL;
+iree_vm_error_t* raised = NULL;
 iree_status_t status =
     iree_vm_program_create(modules, host_allocator, &program);
 
@@ -193,44 +211,43 @@ if (iree_status_is_ok(status)) {
 if (iree_status_is_ok(status)) {
   status = iree_vm_process_create(program, invocation,
                                   iree_vm_variant_span_empty(), host_allocator,
-                                  &process);
+                                  &process, &raised);
 }
 
 iree_vm_function_t function = iree_vm_function_null();
-if (iree_status_is_ok(status)) {
+if (iree_status_is_ok(status) && !raised) {
   status = iree_vm_process_lookup_function(
       process, IREE_SV("launches"), IREE_SV("launch_config"), &function);
 }
 
 iree_vm_variant_t arguments[] = {iree_vm_variant_from_i32(1024)};
 iree_vm_variant_t results[1] = {0};
-if (iree_status_is_ok(status)) {
+if (iree_status_is_ok(status) && !raised) {
   status = iree_vm_invoke(invocation, function,
                           iree_vm_variant_span_from_array(arguments),
-                          iree_vm_variant_span_from_array(results));
+                          iree_vm_variant_span_from_array(results), &raised);
 }
 
-// Reset arguments unconditionally. A structurally valid invocation consumed
-// them; an earlier rejection left them owned by this scope.
+// A structurally valid invocation consumes the arguments. An earlier
+// rejection leaves them owned by this scope.
 iree_vm_variant_span_reset(iree_vm_variant_span_from_array(arguments));
 int32_t workgroup_count = 0;
-if (iree_status_is_ok(status)) {
+if (iree_status_is_ok(status) && !raised) {
   status = iree_vm_i32_from_variant(results[0], &workgroup_count);
 }
-// Results began empty and are touched only when invoke returns OK, so the same
-// unconditional cleanup is valid on every path.
+// Results began empty and are touched only on ordinary completion.
 iree_vm_variant_span_reset(iree_vm_variant_span_from_array(results));
 
 iree_vm_process_release(process);
 iree_vm_invocation_free(invocation);
 iree_vm_program_release(program);
-return status;
+return raised ? iree_vm_error_consume_status(raised) : status;
 ```
 
-Argument and result counts are always exact. The VM never truncates extra
+Argument and ordinary result counts are always exact. The VM never truncates extra
 values or partially fills a short result span. After structural boundary
 validation, every invocation return consumes all arguments. Results are touched
-only on terminal success and then contain a complete initialized result set.
+only on ordinary completion and then contain a complete initialized result set.
 This makes pre-zeroed result arrays and unconditional cleanup the normal safe
 caller pattern.
 
@@ -246,15 +263,21 @@ Once a drive enters execution, a non-OK status is terminal for that operation.
 Input-boundary rejection occurs before execution and preserves the prior
 operation state. Successful drives report either
 `IREE_VM_EXECUTION_OUTCOME_COMPLETED` or
-`IREE_VM_EXECUTION_OUTCOME_SUSPENDED`:
+`IREE_VM_EXECUTION_OUTCOME_SUSPENDED`.
 
-| Drive result | Results | Outcome | Invocation |
-| --- | --- | --- | --- |
-| `OK + COMPLETED` | Initialized and transferred | `COMPLETED` | Idle |
-| `OK + SUSPENDED` | Untouched | `SUSPENDED` | Active |
-| Non-OK after begin | Untouched | Untouched | Idle |
-| Invalid `start` storage | Untouched | Untouched | Unchanged |
-| Invalid `resume` | Untouched | Untouched | Suspended |
+| Drive result | Ordinary results | `*out_raise` | Outcome | Invocation |
+| --- | --- | --- | --- | --- |
+| OK, returned | Initialized and transferred | Null | `COMPLETED` | Idle |
+| OK, raised | Untouched | Owned error | `COMPLETED` | Idle |
+| OK, suspended | Untouched | Untouched | `SUSPENDED` | Active |
+| Non-OK after begin | Untouched | Untouched | Untouched | Idle |
+| Invalid `start` storage | Untouched | Untouched | Untouched | Unchanged |
+| Invalid `resume` | Untouched | Untouched | Untouched | Suspended |
+
+Each drive borrows its output addresses only until it returns. The host
+supplies disjoint storage with no live output owners and can change all
+addresses on resume. A raised initializer completes with a null process. The
+VM releases the unpublished process before returning the error to the host.
 
 `Idle` describes invocation storage ownership only. A terminal failure unwinds
 VM frames and releases their owners, but it does not roll back mutable process

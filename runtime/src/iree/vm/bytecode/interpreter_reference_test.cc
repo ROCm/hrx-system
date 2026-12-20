@@ -116,9 +116,11 @@ class BytecodeReferenceTest : public ::testing::Test {
         iree_allocator_system(), &program_));
     IREE_ASSERT_OK(iree_vm_invocation_initialize(
         iree_make_byte_span(storage_.data(), storage_.size()), &invocation_));
-    IREE_ASSERT_OK(iree_vm_process_create(program_, invocation_,
-                                          iree_vm_variant_span_empty(),
-                                          iree_allocator_system(), &process_));
+    iree_vm_error_t* raised = nullptr;
+    IREE_ASSERT_OK(iree_vm_process_create(
+        program_, invocation_, iree_vm_variant_span_empty(),
+        iree_allocator_system(), &process_, &raised));
+    EXPECT_EQ(raised, nullptr);
   }
 
   void TearDown() override {
@@ -212,10 +214,12 @@ TEST_F(BytecodeReferenceTest, TransfersPreserveOwnershipAndReplaceDestination) {
               iree_vm_variant_from_ref_move(&destination),
           };
           iree_vm_variant_t results[4] = {};
-          IREE_EXPECT_OK(
-              iree_vm_invoke(invocation_, Lookup(test.name),
-                             iree_vm_variant_span_from_array(arguments),
-                             iree_vm_variant_span_from_array(results)));
+          iree_vm_error_t* raised = nullptr;
+          IREE_EXPECT_OK(iree_vm_invoke(
+              invocation_, Lookup(test.name),
+              iree_vm_variant_span_from_array(arguments),
+              iree_vm_variant_span_from_array(results), &raised));
+          EXPECT_EQ(raised, nullptr);
           const int32_t expected[] = {null_source ? 0
                                       : owned     ? test.owned_count
                                                   : 1 + test.borrowed_count,
@@ -257,9 +261,11 @@ TEST_F(BytecodeReferenceTest, IndexedTransfersCheckOffsetsAndUnwindOwners) {
           iree_vm_variant_from_ref_move(&destination),
       };
       iree_vm_variant_t results[4] = {};
+      iree_vm_error_t* raised = nullptr;
       iree_status_t status = iree_vm_invoke(
           invocation_, Lookup(name), iree_vm_variant_span_from_array(arguments),
-          iree_vm_variant_span_from_array(results));
+          iree_vm_variant_span_from_array(results), &raised);
+      EXPECT_EQ(raised, nullptr);
       if (offset == 0 || offset == 16) {
         IREE_EXPECT_OK(status);
       } else {
@@ -280,11 +286,13 @@ TEST_F(BytecodeReferenceTest, FailureRetiresCopiesWithoutConsumingHostAnchor) {
       iree_vm_variant_t arguments[] = {
           owned ? iree_vm_variant_from_ref_move(&source)
                 : iree_vm_variant_from_ref_borrowed(source)};
+      iree_vm_error_t* raised = nullptr;
       IREE_EXPECT_STATUS_IS(
           IREE_STATUS_ABORTED,
           iree_vm_invoke(invocation_, Lookup("fail"),
                          iree_vm_variant_span_from_array(arguments),
-                         iree_vm_variant_span_empty()));
+                         iree_vm_variant_span_empty(), &raised));
+      EXPECT_EQ(raised, nullptr);
       EXPECT_EQ(destroyed_, int(owned && !null_source));
       iree_vm_variant_span_reset(iree_vm_variant_span_from_array(arguments));
       iree_vm_ref_reset(&source);
@@ -305,10 +313,12 @@ TEST_F(BytecodeReferenceTest, ReturnedPointerProtectsItsEscapingLifetime) {
             owned ? iree_vm_variant_from_ref_move(&source)
                   : iree_vm_variant_from_ref_borrowed(source)};
         iree_vm_variant_t results[1] = {};
+        iree_vm_error_t* raised = nullptr;
         IREE_EXPECT_OK(
             iree_vm_invoke(invocation_, Lookup(name),
                            iree_vm_variant_span_from_array(arguments),
-                           iree_vm_variant_span_from_array(results)));
+                           iree_vm_variant_span_from_array(results), &raised));
+        EXPECT_EQ(raised, nullptr);
         iree_vm_ref_reset(&source);
         EXPECT_EQ(destroyed_, 0);
         void* pointer = nullptr;

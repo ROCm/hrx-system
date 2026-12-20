@@ -56,6 +56,8 @@ typedef struct iree_vm_invocation_test_module_t {
   iree_vm_module_t base;
   // Immutable descriptor published through |base|.
   iree_vm_module_descriptor_t descriptor;
+  // Module-local test objects followed by the core error type.
+  iree_vm_ref_type_t ref_types[3];
   // Test-owned callback observations.
   iree_vm_invocation_test_counters_t* counters;
 } iree_vm_invocation_test_module_t;

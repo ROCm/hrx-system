@@ -1526,8 +1526,12 @@ iree_status_t loom_serve_text_chat_output_next(
           policy->input_module, policy->invocation, policy->output_next, inputs,
           outputs, &out_output->has_explanation);
     } else {
+      iree_vm_error_t* raised = NULL;
       status = iree_vm_invoke(policy->invocation, policy->output_next, inputs,
-                              outputs);
+                              outputs, &raised);
+      if (iree_status_is_ok(status) && raised) {
+        status = iree_vm_error_consume_status(raised);
+      }
     }
   }
   int64_t values[4] = {0};

@@ -1294,8 +1294,8 @@ iree_status_t loom_runtime_preparation_evaluate(
     iree_vm_function_t function = {0};
     status = loom_runtime_program_lookup_service(program, entry, &function);
     if (iree_status_is_ok(status)) {
-      status = iree_vm_invoke(loom_runtime_program_invocation(program),
-                              function, arguments, results);
+      status =
+          loom_runtime_program_invoke(program, function, arguments, results);
     }
   }
   loom_runtime_program_free(program);

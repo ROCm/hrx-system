@@ -83,9 +83,9 @@ iree_status_t loom_serve_text_model_prepare_resize(
                                                model->source.control_state),
       iree_vm_variant_from_i64((int64_t)row_count)};
   iree_vm_variant_t results[1 + LOOM_SERVE_TEXT_STORAGE_RESULT_COUNT] = {0};
-  iree_status_t status = iree_vm_invoke(
-      loom_runtime_program_invocation(model->control.program),
-      model->control.resize_state, iree_vm_variant_span_from_array(arguments),
+  iree_status_t status = loom_runtime_program_invoke(
+      model->control.program, model->control.resize_state,
+      iree_vm_variant_span_from_array(arguments),
       iree_vm_variant_span_from_array(results));
   if (iree_status_is_ok(status)) {
     status = iree_vm_buffer_ptr_from_variant_move(

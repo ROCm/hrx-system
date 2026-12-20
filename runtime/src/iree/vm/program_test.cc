@@ -322,9 +322,10 @@ TEST(VMProgramTest, LinksOneSlabAndPrecomputesComposition) {
   EXPECT_TRUE(
       iree_vm_program_target_may_yield(program_a->initializer.target_bits));
   ASSERT_NE(program_a->initializer.callable_abi, nullptr);
-  EXPECT_EQ(iree_vm_program_callable_abi_argument_count(
-                program_a->initializer.callable_abi),
-            3u);
+  EXPECT_EQ(program_a->initializer.callable_abi->argument_count, 3u);
+  EXPECT_EQ(program_a->initializer.callable_abi->result_count, 0u);
+  EXPECT_EQ(program_a->initializer.callable_abi->raised_ref_ordinal,
+            UINT16_MAX);
   EXPECT_EQ(program_a->initializer.callable_abi->argument_counts.value_count,
             1u);
   EXPECT_EQ(program_a->initializer.callable_abi->argument_counts.ref_count, 1u);

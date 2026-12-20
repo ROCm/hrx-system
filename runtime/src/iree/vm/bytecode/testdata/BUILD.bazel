@@ -11,6 +11,7 @@ package(
 
 exports_files([
     "core_execution.vmasm",
+    "errors.vmasm",
     "launch_config.vmasm",
     "reference_signatures.vmasm",
     "reference_transport.vmasm",

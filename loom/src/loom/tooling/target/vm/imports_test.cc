@@ -177,9 +177,11 @@ class VMImportsTest : public ::testing::Test {
         iree_allocator_system(), &program_));
     IREE_ASSERT_OK(iree_vm_invocation_initialize(
         iree_make_byte_span(storage_.data(), storage_.size()), &invocation_));
-    IREE_ASSERT_OK(iree_vm_process_create(program_, invocation_,
-                                          iree_vm_variant_span_empty(),
-                                          iree_allocator_system(), &process_));
+    iree_vm_error_t* raised = nullptr;
+    IREE_ASSERT_OK(iree_vm_process_create(
+        program_, invocation_, iree_vm_variant_span_empty(),
+        iree_allocator_system(), &process_, &raised));
+    EXPECT_EQ(raised, nullptr);
   }
 
   void TearDown() override {
@@ -196,7 +198,10 @@ class VMImportsTest : public ::testing::Test {
     iree_vm_function_t function = iree_vm_function_null();
     IREE_RETURN_IF_ERROR(iree_vm_process_lookup_function(
         process_, IREE_SV("compiled"), name, &function));
-    return iree_vm_invoke(invocation_, function, arguments, results);
+    iree_vm_error_t* raised = nullptr;
+    IREE_RETURN_IF_ERROR(
+        iree_vm_invoke(invocation_, function, arguments, results, &raised));
+    return raised ? iree_vm_error_consume_status(raised) : iree_ok_status();
   }
 
   iree_vm_variant_t WrapBuffer(int* release_count) {

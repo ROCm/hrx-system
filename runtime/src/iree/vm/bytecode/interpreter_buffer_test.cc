@@ -11,14 +11,20 @@
 
 #include "iree/testing/gtest.h"
 #include "iree/testing/status_matchers.h"
+#include "iree/vm/environment.h"
 
 namespace iree::vm::bytecode {
 namespace {
 
 TEST(VMBytecodeInterpreterBufferTest, ChecksExactBufferRefs) {
-  iree_vm_ref_types_t types = {};
+  iree_vm_environment_t* environment = nullptr;
   IREE_ASSERT_OK(
-      iree_vm_ref_types_resolve(iree_vm_buffer_provider_table(), &types));
+      iree_vm_environment_allocate(iree_allocator_system(), &environment));
+  iree_vm_ref_types_t types;
+  IREE_ASSERT_OK(iree_vm_ref_types_resolve(
+      iree_vm_environment_lookup_ref_type_table(environment, IREE_SV("vm")),
+      &types));
+  iree_vm_environment_free(environment);
   iree_vm_buffer_t* buffer = nullptr;
   IREE_ASSERT_OK(iree_vm_buffer_create(8, 0, iree_allocator_system(), &buffer));
 

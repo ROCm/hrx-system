@@ -1154,11 +1154,10 @@ iree_status_t loom_service_finite_model_forecast_memory(
       iree_vm_buffer_variant_from_ptr_borrowed(&model->control.vm_types,
                                                descriptors)};
   iree_vm_variant_t results[3] = {0};
-  iree_status_t status =
-      iree_vm_invoke(loom_runtime_program_invocation(model->control.program),
-                     model->control.memory_forecast,
-                     iree_vm_variant_span_from_array(arguments),
-                     iree_vm_variant_span_from_array(results));
+  iree_status_t status = loom_runtime_program_invoke(
+      model->control.program, model->control.memory_forecast,
+      iree_vm_variant_span_from_array(arguments),
+      iree_vm_variant_span_from_array(results));
   int64_t bytes[3] = {0};
   for (iree_host_size_t i = 0;
        i < IREE_ARRAYSIZE(bytes) && iree_status_is_ok(status); ++i) {
@@ -1359,9 +1358,9 @@ iree_status_t loom_service_finite_model_prepare_batch(
                                       requests, NULL)};
   iree_vm_variant_t results[3] = {0};
   iree_vm_buffer_t* plan = NULL;
-  iree_status_t status = iree_vm_invoke(
-      loom_runtime_program_invocation(model->control.program),
-      model->control.prepare_batch, iree_vm_variant_span_from_array(arguments),
+  iree_status_t status = loom_runtime_program_invoke(
+      model->control.program, model->control.prepare_batch,
+      iree_vm_variant_span_from_array(arguments),
       iree_vm_variant_span_from_array(results));
   status = loom_service_finite_batch_end(model->control.batch, status);
   int32_t stage = 0;
@@ -1423,10 +1422,9 @@ iree_status_t loom_service_finite_model_collect_batch(
     loom_runtime_storage_module_set_access(model->control.storage,
                                            LOOM_RUNTIME_STORAGE_ACCESS_COLLECT);
   }
-  iree_status_t status = iree_vm_invoke(
-      loom_runtime_program_invocation(model->control.program),
-      model->control.collect_batch, iree_vm_variant_span_from_array(arguments),
-      iree_vm_variant_span_empty());
+  iree_status_t status = loom_runtime_program_invoke(
+      model->control.program, model->control.collect_batch,
+      iree_vm_variant_span_from_array(arguments), iree_vm_variant_span_empty());
   if (model->control.storage) {
     loom_runtime_storage_module_set_access(model->control.storage,
                                            LOOM_RUNTIME_STORAGE_ACCESS_NONE);
@@ -1521,10 +1519,10 @@ iree_status_t loom_service_finite_model_submit(
       loom_runtime_storage_module_set_access(
           model->control.storage, LOOM_RUNTIME_STORAGE_ACCESS_SUBMIT);
     }
-    status = iree_vm_invoke(
-        loom_runtime_program_invocation(model->control.program),
-        model->control.run, iree_vm_variant_span_from_array(arguments),
-        iree_vm_variant_span_empty());
+    status =
+        loom_runtime_program_invoke(model->control.program, model->control.run,
+                                    iree_vm_variant_span_from_array(arguments),
+                                    iree_vm_variant_span_empty());
     if (model->control.storage) {
       loom_runtime_storage_module_set_access(model->control.storage,
                                              LOOM_RUNTIME_STORAGE_ACCESS_NONE);

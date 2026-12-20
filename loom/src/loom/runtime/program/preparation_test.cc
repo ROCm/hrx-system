@@ -379,8 +379,7 @@ class PreparationCaptureTest : public PreparationTest {
     IREE_RETURN_IF_ERROR(
         iree_vm_process_lookup_function(loom_runtime_program_process(program),
                                         IREE_SV("model"), entry, &function));
-    return iree_vm_invoke(loom_runtime_program_invocation(program), function,
-                          arguments, results);
+    return loom_runtime_program_invoke(program, function, arguments, results);
   }
 
   iree_status_t DeclareSource(iree_string_view_t entry, iree_string_view_t path,

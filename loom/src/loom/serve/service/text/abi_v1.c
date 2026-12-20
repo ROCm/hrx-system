@@ -61,9 +61,9 @@ iree_status_t loom_serve_text_v1_allocate(loom_runtime_jit_t* jit,
   iree_vm_variant_t results[2] = {0};
   if (iree_status_is_ok(status)) {
     iree_vm_variant_t limit = iree_vm_variant_from_i32(token_capacity);
-    status = iree_vm_invoke(loom_runtime_program_invocation(v1->program),
-                            catalog, iree_vm_variant_span_from_ptr(&limit, 1),
-                            iree_vm_variant_span_from_array(results));
+    status = loom_runtime_program_invoke(
+        v1->program, catalog, iree_vm_variant_span_from_ptr(&limit, 1),
+        iree_vm_variant_span_from_array(results));
   }
   if (iree_status_is_ok(status)) {
     status =
@@ -102,10 +102,9 @@ iree_status_t loom_serve_text_v1_select_packets(
                                    iree_vm_variant_from_i32(next_tokens),
                                    iree_vm_variant_from_i32(next_spans)};
   iree_vm_variant_t results[4] = {0};
-  IREE_RETURN_IF_ERROR(
-      iree_vm_invoke(loom_runtime_program_invocation(v1->program), v1->packets,
-                     iree_vm_variant_span_from_array(arguments),
-                     iree_vm_variant_span_from_array(results)));
+  IREE_RETURN_IF_ERROR(loom_runtime_program_invoke(
+      v1->program, v1->packets, iree_vm_variant_span_from_array(arguments),
+      iree_vm_variant_span_from_array(results)));
   IREE_RETURN_IF_ERROR(iree_vm_i32_from_variant(results[0], &first->workload));
   IREE_RETURN_IF_ERROR(iree_vm_i32_from_variant(results[1], &first->capacity));
   IREE_RETURN_IF_ERROR(iree_vm_i32_from_variant(results[2], &next->workload));

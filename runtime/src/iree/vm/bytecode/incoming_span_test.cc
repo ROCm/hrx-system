@@ -150,16 +150,25 @@ section functions alignment(8) {
         {module_, {}}, iree_allocator_system(), &program_));
     IREE_RETURN_IF_ERROR(iree_vm_invocation_initialize(
         iree_make_byte_span(storage_.data(), storage_.size()), &invocation_));
-    IREE_RETURN_IF_ERROR(iree_vm_process_create(
-        program_, invocation_, {}, iree_allocator_system(), &process_));
+    iree_vm_error_t* raised = nullptr;
+    IREE_RETURN_IF_ERROR(iree_vm_process_create(program_, invocation_, {},
+                                                iree_allocator_system(),
+                                                &process_, &raised));
+    if (raised) {
+      return iree_vm_error_consume_status(raised);
+    }
     return iree_vm_process_lookup_function(process_, IREE_SV("arrays"),
                                            IREE_SV("run"), &function_);
   }
 
   iree_status_t Invoke(iree_vm_variant_span_t arguments, int64_t* result) {
     iree_vm_variant_t value = iree_vm_variant_empty();
-    IREE_RETURN_IF_ERROR(
-        iree_vm_invoke(invocation_, function_, arguments, {&value, 1}));
+    iree_vm_error_t* raised = nullptr;
+    IREE_RETURN_IF_ERROR(iree_vm_invoke(invocation_, function_, arguments,
+                                        {&value, 1}, &raised));
+    if (raised) {
+      return iree_vm_error_consume_status(raised);
+    }
     return iree_vm_i64_from_variant(value, result);
   }
 

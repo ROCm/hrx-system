@@ -62,8 +62,11 @@ static int Execute(loomc_byte_span_t contents) {
   IREE_CHECK_OK(iree_vm_invocation_initialize(
       iree_make_byte_span(storage, sizeof(storage)), &invocation));
   iree_vm_process_t* process = nullptr;
-  IREE_CHECK_OK(iree_vm_process_create(
-      program, invocation, iree_vm_variant_span_empty(), allocator, &process));
+  iree_vm_error_t* raised = nullptr;
+  IREE_CHECK_OK(iree_vm_process_create(program, invocation,
+                                       iree_vm_variant_span_empty(), allocator,
+                                       &process, &raised));
+  IREE_CHECK_OK(iree_vm_error_consume_status(raised));
   iree_vm_function_t function = iree_vm_function_null();
   IREE_CHECK_OK(iree_vm_process_lookup_function(process, IREE_SV("control"),
                                                 IREE_SV("entry"), &function));
@@ -83,9 +86,10 @@ static int Execute(loomc_byte_span_t contents) {
   iree_vm_variant_t arguments[] = {
       iree_vm_variant_from_ptr_borrowed(buffer, types.buffer)};
   iree_vm_variant_t results[1] = {};
-  IREE_CHECK_OK(iree_vm_invoke(invocation, function,
-                               iree_vm_variant_span_from_array(arguments),
-                               iree_vm_variant_span_from_array(results)));
+  IREE_CHECK_OK(iree_vm_invoke(
+      invocation, function, iree_vm_variant_span_from_array(arguments),
+      iree_vm_variant_span_from_array(results), &raised));
+  IREE_CHECK_OK(iree_vm_error_consume_status(raised));
   int32_t value = 0;
   IREE_CHECK_OK(iree_vm_i32_from_variant(results[0], &value));
   iree_vm_buffer_release(buffer);

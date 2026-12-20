@@ -181,26 +181,35 @@ IREE_API_EXPORT iree_status_t iree_vm_process_lookup_function(
 
 static iree_status_t iree_vm_process_complete_construction(
     iree_vm_invocation_t* invocation,
-    iree_vm_process_create_outcome_t* out_outcome) {
+    iree_vm_process_create_outcome_t* out_outcome,
+    iree_vm_error_t** out_raise) {
   iree_vm_process_t* process = invocation->process;
-  iree_status_t status = iree_vm_process_seal_modules(process);
-  if (iree_status_is_ok(status)) {
-    const iree_vm_cancel_reason_t cancel_reason =
-        iree_vm_invocation_claim_completion(invocation);
-    if (cancel_reason != IREE_VM_CANCEL_REASON_NONE) {
-      status = iree_vm_invocation_cancel_status(cancel_reason);
-    }
+  const iree_vm_call_packet_t packet =
+      iree_vm_invocation_root_packet(invocation);
+  iree_vm_ref_t* raised_ref = NULL;
+  iree_status_t status = iree_vm_invocation_validate_root_results(
+      invocation, &packet, &raised_ref);
+  if (iree_status_is_ok(status) && !raised_ref) {
+    status = iree_vm_process_seal_modules(process);
   }
   if (iree_status_is_ok(status)) {
-    iree_atomic_ref_count_init(&process->ref_count);
+    status =
+        iree_vm_invocation_claim_completion(invocation, raised_ref, out_raise);
+  }
+  if (iree_status_is_ok(status)) {
     iree_vm_invocation_finish(invocation);
+    if (!raised_ref) {
+      iree_atomic_ref_count_init(&process->ref_count);
+    }
     const iree_vm_process_create_outcome_t outcome = {
         .execution_outcome = IREE_VM_EXECUTION_OUTCOME_COMPLETED,
-        .process = process,
+        .process = raised_ref ? NULL : process,
     };
     *out_outcome = outcome;
   } else {
     iree_vm_invocation_abort(invocation);
+  }
+  if (!iree_status_is_ok(status) || raised_ref) {
     iree_vm_process_free_unpublished(process,
                                      process->program->linked_module_count);
   }
@@ -208,7 +217,8 @@ static iree_status_t iree_vm_process_complete_construction(
 }
 
 static iree_status_t iree_vm_process_finish_without_initializer(
-    iree_vm_process_t* process, iree_vm_process_create_outcome_t* out_outcome) {
+    iree_vm_process_t* process, iree_vm_process_create_outcome_t* out_outcome,
+    iree_vm_error_t** out_raise) {
   iree_status_t status = iree_vm_process_seal_modules(process);
   if (iree_status_is_ok(status)) {
     iree_atomic_ref_count_init(&process->ref_count);
@@ -217,6 +227,7 @@ static iree_status_t iree_vm_process_finish_without_initializer(
         .process = process,
     };
     *out_outcome = outcome;
+    *out_raise = NULL;
   } else {
     iree_vm_process_free_unpublished(process,
                                      process->program->linked_module_count);
@@ -229,10 +240,11 @@ IREE_API_EXPORT iree_status_t iree_vm_process_create_start(
     iree_vm_variant_span_t arguments,
     iree_vm_invocation_wake_callback_t wake_callback,
     iree_allocator_t host_allocator,
-    iree_vm_process_create_outcome_t* out_outcome) {
+    iree_vm_process_create_outcome_t* out_outcome,
+    iree_vm_error_t** out_raise) {
   IREE_RETURN_IF_ERROR(iree_vm_invocation_validate_boundary(
       invocation, arguments, iree_vm_variant_span_empty(),
-      iree_make_byte_span(out_outcome, sizeof(*out_outcome))));
+      iree_make_byte_span(out_outcome, sizeof(*out_outcome)), out_raise));
   if (!program || !iree_vm_invocation_is_idle(invocation)) {
     iree_vm_invocation_consume_arguments(arguments);
     return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
@@ -283,7 +295,8 @@ IREE_API_EXPORT iree_status_t iree_vm_process_create_start(
     return status;
   }
   if (!program->initializer.target_bits) {
-    return iree_vm_process_finish_without_initializer(process, out_outcome);
+    return iree_vm_process_finish_without_initializer(process, out_outcome,
+                                                      out_raise);
   }
 
   iree_vm_execution_outcome_t execution_outcome = UINT32_MAX;
@@ -303,12 +316,14 @@ IREE_API_EXPORT iree_status_t iree_vm_process_create_start(
     *out_outcome = outcome;
     return iree_ok_status();
   }
-  return iree_vm_process_complete_construction(invocation, out_outcome);
+  return iree_vm_process_complete_construction(invocation, out_outcome,
+                                               out_raise);
 }
 
 IREE_API_EXPORT iree_status_t
 iree_vm_process_create_resume(iree_vm_invocation_t* invocation,
-                              iree_vm_process_create_outcome_t* out_outcome) {
+                              iree_vm_process_create_outcome_t* out_outcome,
+                              iree_vm_error_t** out_raise) {
   if (!invocation || !out_outcome ||
       invocation->state != IREE_VM_INVOCATION_STATE_SUSPENDED ||
       invocation->operation != IREE_VM_INVOCATION_OPERATION_PROCESS_CREATE) {
@@ -317,7 +332,7 @@ iree_vm_process_create_resume(iree_vm_invocation_t* invocation,
   }
   IREE_RETURN_IF_ERROR(iree_vm_invocation_validate_boundary(
       invocation, iree_vm_variant_span_empty(), iree_vm_variant_span_empty(),
-      iree_make_byte_span(out_outcome, sizeof(*out_outcome))));
+      iree_make_byte_span(out_outcome, sizeof(*out_outcome)), out_raise));
   iree_vm_process_t* process = invocation->process;
   iree_vm_execution_outcome_t execution_outcome = UINT32_MAX;
   iree_status_t status =
@@ -336,5 +351,6 @@ iree_vm_process_create_resume(iree_vm_invocation_t* invocation,
     *out_outcome = outcome;
     return iree_ok_status();
   }
-  return iree_vm_process_complete_construction(invocation, out_outcome);
+  return iree_vm_process_complete_construction(invocation, out_outcome,
+                                               out_raise);
 }

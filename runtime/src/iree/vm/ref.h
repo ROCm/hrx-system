@@ -143,6 +143,67 @@ static inline iree_vm_ref_type_key_t iree_vm_ref_type_key(
 }
 
 //===----------------------------------------------------------------------===//
+// Core Reference Types
+//===----------------------------------------------------------------------===//
+
+// Append-only core "vm" ref-type ordinals.
+enum iree_vm_ref_type_ordinal_e {
+  // CPU-addressable byte buffer.
+  IREE_VM_REF_TYPE_BUFFER = 0,
+  // Immutable error with one or more ordered native diagnostics.
+  IREE_VM_REF_TYPE_ERROR = 1,
+  // Number of core ref types known by this API version.
+  IREE_VM_REF_TYPE_COUNT = 2,
+};
+typedef uint32_t iree_vm_ref_type_ordinal_t;
+
+// Consumer-owned prefix of the core "vm" family in exact ordinal order.
+// The provider's descriptors must outlive every use of these handles.
+typedef struct iree_vm_ref_types_t {
+  // Canonical vm.buffer descriptor.
+  iree_vm_ref_type_t buffer;
+  // Canonical vm.error descriptor.
+  iree_vm_ref_type_t error;
+} iree_vm_ref_types_t;
+
+static_assert(offsetof(iree_vm_ref_types_t, buffer) ==
+                  IREE_VM_REF_TYPE_BUFFER * sizeof(iree_vm_ref_type_t),
+              "core buffer type must remain at ordinal zero");
+static_assert(offsetof(iree_vm_ref_types_t, error) ==
+                  IREE_VM_REF_TYPE_ERROR * sizeof(iree_vm_ref_type_t),
+              "core error type must remain at ordinal one");
+static_assert(sizeof(iree_vm_ref_types_t) ==
+                  IREE_VM_REF_TYPE_COUNT * sizeof(iree_vm_ref_type_t),
+              "core ref-type fields must remain dense");
+
+// Resolves the core "vm" prefix known by this consumer. |table| must have been
+// returned by successful environment registration or lookup. Newer providers
+// may append fields. Failure leaves |out_types| untouched.
+static inline iree_status_t iree_vm_ref_types_resolve(
+    const iree_vm_ref_type_table_t* table, iree_vm_ref_types_t* out_types) {
+  if (!table || !out_types) {
+    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                            "table and out_types are required");
+  }
+  if (!iree_string_view_equal(table->namespace_name, IREE_SV("vm")) ||
+      table->types.count < IREE_VM_REF_TYPE_COUNT) {
+    return iree_make_status(IREE_STATUS_FAILED_PRECONDITION,
+                            "core ref-type prefix is unavailable");
+  }
+  const iree_vm_ref_types_t types = {
+      iree_vm_ref_type_storage_at(table->types, IREE_VM_REF_TYPE_BUFFER),
+      iree_vm_ref_type_storage_at(table->types, IREE_VM_REF_TYPE_ERROR),
+  };
+  if (!iree_string_view_equal(types.buffer->type_name, IREE_SV("buffer")) ||
+      !iree_string_view_equal(types.error->type_name, IREE_SV("error"))) {
+    return iree_make_status(IREE_STATUS_FAILED_PRECONDITION,
+                            "core ref-type ordinal mismatch");
+  }
+  *out_types = types;
+  return iree_ok_status();
+}
+
+//===----------------------------------------------------------------------===//
 // Reference-counted Objects
 //===----------------------------------------------------------------------===//
 

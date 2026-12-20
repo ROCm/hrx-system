@@ -140,6 +140,7 @@ static void iree_vm_program_build_signature_side_abi(
     const iree_vm_linked_module_t* linked_module,
     iree_vm_module_signature_side_t signature_side,
     iree_vm_program_field_storage_t* field_storage,
+    iree_vm_program_callable_abi_t* callable_abi,
     const iree_vm_program_scalar_field_abi_t** out_value_fields,
     const iree_vm_program_ref_field_abi_t** out_ref_fields,
     const iree_vm_program_function_field_abi_t** out_function_fields,
@@ -160,9 +161,11 @@ static void iree_vm_program_build_signature_side_abi(
     field_storage->scalar_fields += counts.value_count;
   }
   uint16_t value_ordinal = 0;
+  uint32_t variant_offset = 0;
   for (uint16_t i = 0; i < signature_side.count; ++i) {
     const iree_vm_module_signature_type_t type = signature_side.data[i];
     if (iree_vm_module_signature_type_kind_is_span(type.kind)) {
+      callable_abi->has_span_arguments = true;
       value_ordinal = (value_ordinal + 1u) / 2u * 2u;
       const uint16_t element_kind =
           iree_vm_module_signature_element_kind(type.kind);
@@ -175,7 +178,7 @@ static void iree_vm_program_build_signature_side_abi(
           .variant_metadata = IREE_VM_PROGRAM_FIELD_SPAN |
                               ((uint32_t)type.kind << 2) |
                               IREE_VM_VARIANT_TAG_SCALAR,
-          .variant_offset = (uint32_t)(i * sizeof(iree_vm_variant_t)),
+          .variant_offset = variant_offset,
       };
       value_ordinal += 2;
     } else if (type.kind > IREE_VM_SCALAR_TYPE_NONE &&
@@ -184,23 +187,34 @@ static void iree_vm_program_build_signature_side_abi(
           .payload_mask = iree_vm_scalar_type_payload_mask(type.kind),
           .variant_metadata =
               ((uint32_t)type.kind << 2) | IREE_VM_VARIANT_TAG_SCALAR,
-          .variant_offset = (uint32_t)(i * sizeof(iree_vm_variant_t)),
+          .variant_offset = variant_offset,
       };
     } else if (iree_vm_module_signature_type_kind_is_ref(type.kind)) {
+      const bool raised =
+          type.kind == IREE_VM_MODULE_SIGNATURE_TYPE_KIND_RAISED;
+      if (raised) {
+        callable_abi->raised_ref_ordinal =
+            (uint16_t)(field_storage->ref_fields - *out_ref_fields);
+        --callable_abi->result_count;
+      }
       *field_storage->ref_fields++ = (iree_vm_program_ref_field_abi_t){
           .type = linked_module->module->descriptor->ref_types
                       .data[type.type_ordinal],
-          .variant_offset = (uint32_t)(i * sizeof(iree_vm_variant_t)),
+          .variant_offset = raised ? UINT32_MAX : variant_offset,
       };
+      if (raised) {
+        continue;
+      }
     } else {
       *field_storage->function_fields++ =
           (iree_vm_program_function_field_abi_t){
               .callable_mapping =
                   program->callable_mappings[linked_module->callable_base +
                                              type.type_ordinal],
-              .variant_offset = (uint32_t)(i * sizeof(iree_vm_variant_t)),
+              .variant_offset = variant_offset,
           };
     }
+    variant_offset += sizeof(iree_vm_variant_t);
   }
   *out_counts = counts;
 }
@@ -244,20 +258,15 @@ static iree_vm_program_callable_abi_t iree_vm_program_build_callable_abi(
     iree_vm_program_field_storage_t* field_storage) {
   iree_vm_program_callable_abi_t callable_abi = {0};
   callable_abi.argument_count = declaration.signature.arguments.count;
-  for (uint16_t i = 0; i < declaration.signature.arguments.count; ++i) {
-    if (iree_vm_module_signature_type_kind_is_span(
-            declaration.signature.arguments.data[i].kind)) {
-      callable_abi.has_span_arguments = true;
-      break;
-    }
-  }
+  callable_abi.result_count = declaration.signature.results.count;
+  callable_abi.raised_ref_ordinal = UINT16_MAX;
   iree_vm_program_build_signature_side_abi(
       program, linked_module, declaration.signature.arguments, field_storage,
-      &callable_abi.value_arguments, &callable_abi.ref_arguments,
+      &callable_abi, &callable_abi.value_arguments, &callable_abi.ref_arguments,
       &callable_abi.function_arguments, &callable_abi.argument_counts);
   iree_vm_program_build_signature_side_abi(
       program, linked_module, declaration.signature.results, field_storage,
-      &callable_abi.value_results, &callable_abi.ref_results,
+      &callable_abi, &callable_abi.value_results, &callable_abi.ref_results,
       &callable_abi.function_results, &callable_abi.result_counts);
   callable_abi.root_layout = iree_vm_program_build_root_layout(
       callable_abi.argument_counts, callable_abi.result_counts);
@@ -648,11 +657,11 @@ static iree_status_t iree_vm_program_select_initializer(
                                  initializer_export.callable_type_ordinal];
   const iree_vm_program_callable_abi_t* callable_abi =
       &program->callable_abis[iree_vm_program_callable_token(mapping) - 1];
-  if (iree_vm_program_callable_abi_result_count(callable_abi) != 0) {
-    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                            "module '%.*s' initialize must return no results",
-                            (int)iree_min(descriptor->name.size, 128),
-                            descriptor->name.data);
+  if (callable_abi->result_count != 0) {
+    return iree_make_status(
+        IREE_STATUS_INVALID_ARGUMENT,
+        "module '%.*s' initialize must return no ordinary results",
+        (int)iree_min(descriptor->name.size, 128), descriptor->name.data);
   }
   program->initializer = (iree_vm_program_initializer_t){
       .target_bits = iree_vm_program_pack_target_bits(

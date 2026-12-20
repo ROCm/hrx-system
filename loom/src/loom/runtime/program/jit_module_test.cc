@@ -81,9 +81,11 @@ TEST_P(JitModuleTest, SourceDefaultsAndOverridesShareVmAndGpuState) {
   iree_vm_variant_t arguments[] = {
       iree_hal_buffer_variant_from_ptr_borrowed(&types_, buffer_)};
   iree_vm_variant_t results[1] = {};
-  auto status = iree_vm_invoke(invocation_, step_,
-                               iree_vm_variant_span_from_array(arguments),
-                               iree_vm_variant_span_from_array(results));
+  iree_vm_error_t* raised = nullptr;
+  auto status = iree_vm_invoke(
+      invocation_, step_, iree_vm_variant_span_from_array(arguments),
+      iree_vm_variant_span_from_array(results), &raised);
+  EXPECT_EQ(raised, nullptr);
   iree_vm_variant_span_reset(iree_vm_variant_span_from_array(arguments));
   iree_vm_variant_span_reset(iree_vm_variant_span_from_array(results));
   IREE_ASSERT_OK(status);
@@ -146,11 +148,14 @@ TEST_P(JitModuleTest, RebindingChangesWorkspaceWithoutRelinkingVm) {
     iree_vm_variant_t empty_arguments[] = {
         iree_hal_buffer_variant_from_ptr_borrowed(&types_, buffer_)};
     iree_vm_variant_t empty_results[1] = {};
+    iree_vm_error_t* raised = nullptr;
     IREE_EXPECT_STATUS_IS(
         IREE_STATUS_OUT_OF_RANGE,
         iree_vm_invoke(invocation_, step_,
                        iree_vm_variant_span_from_array(empty_arguments),
-                       iree_vm_variant_span_from_array(empty_results)));
+                       iree_vm_variant_span_from_array(empty_results),
+                       &raised));
+    EXPECT_EQ(raised, nullptr);
     iree_vm_variant_span_reset(
         iree_vm_variant_span_from_array(empty_arguments));
     iree_vm_variant_span_reset(iree_vm_variant_span_from_array(empty_results));
@@ -184,9 +189,10 @@ TEST_P(JitModuleTest, RebindingChangesWorkspaceWithoutRelinkingVm) {
     iree_vm_variant_t arguments[] = {
         iree_hal_buffer_variant_from_ptr_borrowed(&types_, buffer_)};
     iree_vm_variant_t results[1] = {};
-    auto status = iree_vm_invoke(invocation_, step_,
-                                 iree_vm_variant_span_from_array(arguments),
-                                 iree_vm_variant_span_from_array(results));
+    auto status = iree_vm_invoke(
+        invocation_, step_, iree_vm_variant_span_from_array(arguments),
+        iree_vm_variant_span_from_array(results), &raised);
+    EXPECT_EQ(raised, nullptr);
     iree_vm_variant_span_reset(iree_vm_variant_span_from_array(arguments));
     iree_vm_variant_span_reset(iree_vm_variant_span_from_array(results));
     IREE_ASSERT_OK(status);
@@ -273,9 +279,11 @@ TEST_P(JitModuleTest, DirectStagesReuseExactInputsAndOutliveCatalog) {
     iree_vm_variant_t arguments[] = {
         iree_hal_buffer_variant_from_ptr_borrowed(&types_, buffer_)};
     iree_vm_variant_t results[1] = {};
-    auto status = iree_vm_invoke(invocation_, step_,
-                                 iree_vm_variant_span_from_array(arguments),
-                                 iree_vm_variant_span_from_array(results));
+    iree_vm_error_t* raised = nullptr;
+    auto status = iree_vm_invoke(
+        invocation_, step_, iree_vm_variant_span_from_array(arguments),
+        iree_vm_variant_span_from_array(results), &raised);
+    EXPECT_EQ(raised, nullptr);
     iree_vm_variant_span_reset(iree_vm_variant_span_from_array(arguments));
     iree_vm_variant_span_reset(iree_vm_variant_span_from_array(results));
     IREE_ASSERT_OK(status);

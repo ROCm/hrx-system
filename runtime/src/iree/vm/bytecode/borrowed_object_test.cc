@@ -157,8 +157,11 @@ class BorrowedObjectTest : public ::testing::Test {
                                           iree_allocator_system(), &program_));
     IREE_ASSERT_OK(iree_vm_invocation_initialize(
         iree_make_byte_span(storage_.data(), storage_.size()), &invocation_));
+    iree_vm_error_t* raised = nullptr;
     IREE_ASSERT_OK(iree_vm_process_create(program_, invocation_, {},
-                                          iree_allocator_system(), &process_));
+                                          iree_allocator_system(), &process_,
+                                          &raised));
+    EXPECT_EQ(raised, nullptr);
     IREE_ASSERT_OK(iree_vm_process_lookup_function(process_, IREE_SV("borrow"),
                                                    IREE_SV("run"), &function_));
   }
@@ -207,8 +210,10 @@ TEST_F(BorrowedObjectTest, PreservesBorrowThroughRegistersLocalsAndNativeCall) {
   for (int i = 0; i < 2; ++i) {
     auto argument = Borrow();
     iree_vm_variant_t result{};
-    IREE_ASSERT_OK(
-        iree_vm_invoke(invocation_, function_, {&argument, 1}, {&result, 1}));
+    iree_vm_error_t* raised = nullptr;
+    IREE_ASSERT_OK(iree_vm_invoke(invocation_, function_, {&argument, 1},
+                                  {&result, 1}, &raised));
+    EXPECT_EQ(raised, nullptr);
     int32_t value = 0;
     IREE_ASSERT_OK(iree_vm_i32_from_variant(result, &value));
     EXPECT_EQ(value, 42);
@@ -228,8 +233,10 @@ TEST_F(BorrowedObjectTest, SelectionPreservesBorrowedOnlyStateAndAliases) {
     auto argument =
         present ? Borrow() : iree_vm_variant_from_ptr_borrowed(nullptr, &kType);
     iree_vm_variant_t result{};
-    IREE_ASSERT_OK(
-        iree_vm_invoke(invocation_, function_, {&argument, 1}, {&result, 1}));
+    iree_vm_error_t* raised = nullptr;
+    IREE_ASSERT_OK(iree_vm_invoke(invocation_, function_, {&argument, 1},
+                                  {&result, 1}, &raised));
+    EXPECT_EQ(raised, nullptr);
     int32_t value = 0;
     IREE_ASSERT_OK(iree_vm_i32_from_variant(result, &value));
     EXPECT_EQ(value, present ? 42 : 0);
@@ -257,8 +264,10 @@ TEST_P(BorrowedReferenceRangeTest, ValidatesTheWholeRangeBeforeClearing) {
   for (int i = 0; i < 2; ++i) {
     auto argument = Borrow();
     iree_vm_variant_t result = iree_vm_variant_from_i32(-1);
-    iree_status_t status =
-        iree_vm_invoke(invocation_, function_, {&argument, 1}, {&result, 1});
+    iree_vm_error_t* raised = nullptr;
+    iree_status_t status = iree_vm_invoke(
+        invocation_, function_, {&argument, 1}, {&result, 1}, &raised);
+    EXPECT_EQ(raised, nullptr);
     if (test.valid) {
       IREE_EXPECT_OK(status);
     } else {
@@ -289,9 +298,11 @@ TEST_F(BorrowedObjectTest, PreservesBorrowThroughOverflowArguments) {
   std::array<iree_vm_variant_t, 18> arguments;
   arguments.fill(Borrow());
   iree_vm_variant_t result{};
+  iree_vm_error_t* raised = nullptr;
   IREE_ASSERT_OK(iree_vm_invoke(invocation_, function_,
                                 {arguments.data(), arguments.size()},
-                                {&result, 1}));
+                                {&result, 1}, &raised));
+  EXPECT_EQ(raised, nullptr);
   int32_t value = 0;
   IREE_ASSERT_OK(iree_vm_i32_from_variant(result, &value));
   EXPECT_EQ(value, 42);
@@ -305,15 +316,18 @@ TEST_P(BorrowedRetainTest,
   Link();
   auto argument = Borrow();
   iree_vm_variant_t result = iree_vm_variant_from_i32(-1);
-  IREE_EXPECT_STATUS_IS(
-      IREE_STATUS_FAILED_PRECONDITION,
-      iree_vm_invoke(invocation_, function_, {&argument, 1}, {&result, 1}));
+  iree_vm_error_t* raised = nullptr;
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_FAILED_PRECONDITION,
+                        iree_vm_invoke(invocation_, function_, {&argument, 1},
+                                       {&result, 1}, &raised));
+  EXPECT_EQ(raised, nullptr);
   int32_t value = 0;
   IREE_ASSERT_OK(iree_vm_i32_from_variant(result, &value));
   EXPECT_EQ(value, -1);
   argument = iree_vm_variant_from_ptr_borrowed(nullptr, &kType);
-  IREE_ASSERT_OK(
-      iree_vm_invoke(invocation_, function_, {&argument, 1}, {&result, 1}));
+  IREE_ASSERT_OK(iree_vm_invoke(invocation_, function_, {&argument, 1},
+                                {&result, 1}, &raised));
+  EXPECT_EQ(raised, nullptr);
   IREE_ASSERT_OK(iree_vm_i32_from_variant(result, &value));
   EXPECT_EQ(value, 0);
 }
@@ -331,9 +345,11 @@ TEST_F(BorrowedObjectTest, ConsumesBorrowedArgumentsOnAdmissionFailure) {
   Link();
   iree_vm_variant_t arguments[] = {Borrow(), Borrow()};
   iree_vm_variant_t result{};
-  IREE_EXPECT_STATUS_IS(
-      IREE_STATUS_INVALID_ARGUMENT,
-      iree_vm_invoke(invocation_, function_, {arguments, 2}, {&result, 1}));
+  iree_vm_error_t* raised = nullptr;
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT,
+                        iree_vm_invoke(invocation_, function_, {arguments, 2},
+                                       {&result, 1}, &raised));
+  EXPECT_EQ(raised, nullptr);
   EXPECT_TRUE(iree_vm_variant_is_empty(arguments[0]));
   EXPECT_TRUE(iree_vm_variant_is_empty(arguments[1]));
 }
@@ -469,15 +485,19 @@ TEST_P(BorrowedPublicationTest, RejectsBorrowMasqueradingAsManagedStorage) {
   std::array<iree_vm_variant_t, 17> results{};
   results[0] = iree_vm_variant_from_i32(-1);
   const iree_vm_variant_span_t result_span = {results.data(), result_count};
+  iree_vm_error_t* raised = nullptr;
   IREE_EXPECT_STATUS_IS(
       overflow ? IREE_STATUS_FAILED_PRECONDITION : IREE_STATUS_INVALID_ARGUMENT,
-      iree_vm_invoke(invocation_, function_, {&argument, 1}, result_span));
+      iree_vm_invoke(invocation_, function_, {&argument, 1}, result_span,
+                     &raised));
+  EXPECT_EQ(raised, nullptr);
   int32_t value = 0;
   IREE_ASSERT_OK(iree_vm_i32_from_variant(results[0], &value));
   EXPECT_EQ(value, -1);
   argument = iree_vm_variant_from_ptr_borrowed(nullptr, &kType);
-  IREE_ASSERT_OK(
-      iree_vm_invoke(invocation_, function_, {&argument, 1}, result_span));
+  IREE_ASSERT_OK(iree_vm_invoke(invocation_, function_, {&argument, 1},
+                                result_span, &raised));
+  EXPECT_EQ(raised, nullptr);
   for (size_t i = 0; i < result_count; ++i) {
     EXPECT_TRUE(iree_vm_variant_is_null(results[i]));
   }
@@ -524,23 +544,27 @@ TEST(BorrowedObject, RejectsDeclaredAndUnexpectedSuspensionAndUnwinds) {
     IREE_ASSERT_OK(iree_vm_invocation_initialize(
         iree_make_byte_span(storage, sizeof(storage)), &invocation));
     iree_vm_process_t* process = nullptr;
-    IREE_ASSERT_OK(iree_vm_process_create(program, invocation, {},
-                                          iree_allocator_system(), &process));
+    iree_vm_error_t* raised = nullptr;
+    IREE_ASSERT_OK(iree_vm_process_create(
+        program, invocation, {}, iree_allocator_system(), &process, &raised));
+    EXPECT_EQ(raised, nullptr);
     iree_vm_function_t function{};
     IREE_ASSERT_OK(iree_vm_process_lookup_function(
         process, IREE_SV("native"), IREE_SV("inspect"), &function));
     auto argument = Borrow();
     iree_vm_variant_t result = iree_vm_variant_from_i32(-1);
-    IREE_EXPECT_STATUS_IS(
-        declared ? IREE_STATUS_INVALID_ARGUMENT
-                 : IREE_STATUS_FAILED_PRECONDITION,
-        iree_vm_invoke(invocation, function, {&argument, 1}, {&result, 1}));
+    IREE_EXPECT_STATUS_IS(declared ? IREE_STATUS_INVALID_ARGUMENT
+                                   : IREE_STATUS_FAILED_PRECONDITION,
+                          iree_vm_invoke(invocation, function, {&argument, 1},
+                                         {&result, 1}, &raised));
+    EXPECT_EQ(raised, nullptr);
     int32_t value = 0;
     IREE_ASSERT_OK(iree_vm_i32_from_variant(result, &value));
     EXPECT_EQ(value, -1);
     argument = iree_vm_variant_from_ptr_borrowed(nullptr, &kType);
-    IREE_ASSERT_OK(
-        iree_vm_invoke(invocation, function, {&argument, 1}, {&result, 1}));
+    IREE_ASSERT_OK(iree_vm_invoke(invocation, function, {&argument, 1},
+                                  {&result, 1}, &raised));
+    EXPECT_EQ(raised, nullptr);
     IREE_ASSERT_OK(iree_vm_i32_from_variant(result, &value));
     EXPECT_EQ(value, 0);
     iree_vm_process_release(process);

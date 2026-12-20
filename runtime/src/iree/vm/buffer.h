@@ -18,59 +18,6 @@ extern "C" {
 
 typedef struct iree_vm_buffer_t iree_vm_buffer_t;
 
-//===----------------------------------------------------------------------===//
-// Core Reference Types
-//===----------------------------------------------------------------------===//
-
-// Append-only core "vm" ref-type ordinals.
-enum iree_vm_ref_type_ordinal_e {
-  // CPU-addressable byte buffer type.
-  IREE_VM_REF_TYPE_BUFFER = 0,
-  // Number of core ref types known by this API version.
-  IREE_VM_REF_TYPE_COUNT = 1,
-};
-typedef uint32_t iree_vm_ref_type_ordinal_t;
-
-// Consumer-owned resolved prefix of the core "vm" ref-type family. Fields are
-// append-only and remain in exact ordinal order. Values borrow provider-owned
-// descriptors whose host-managed provider scope must remain live.
-typedef struct iree_vm_ref_types_t {
-  // Canonical core vm.buffer descriptor at ordinal zero.
-  iree_vm_ref_type_t buffer;
-} iree_vm_ref_types_t;
-
-static_assert(offsetof(iree_vm_ref_types_t, buffer) ==
-                  IREE_VM_REF_TYPE_BUFFER * sizeof(iree_vm_ref_type_t),
-              "core buffer type must remain at ordinal zero");
-static_assert(sizeof(iree_vm_ref_types_t) ==
-                  IREE_VM_REF_TYPE_COUNT * sizeof(iree_vm_ref_type_t),
-              "core ref-type fields must remain dense");
-
-// Resolves the core "vm" prefix known by this consumer. |table| must have been
-// returned by successful environment registration or lookup. Newer providers
-// may append fields. Failure leaves |out_types| untouched.
-static inline iree_status_t iree_vm_ref_types_resolve(
-    const iree_vm_ref_type_table_t* table, iree_vm_ref_types_t* out_types) {
-  if (!table || !out_types) {
-    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                            "table and out_types are required");
-  }
-  if (!iree_string_view_equal(table->namespace_name, IREE_SV("vm")) ||
-      table->types.count < IREE_VM_REF_TYPE_COUNT) {
-    return iree_make_status(IREE_STATUS_FAILED_PRECONDITION,
-                            "core ref-type prefix is unavailable");
-  }
-  iree_vm_ref_types_t types = {
-      iree_vm_ref_type_storage_at(table->types, IREE_VM_REF_TYPE_BUFFER),
-  };
-  if (!iree_string_view_equal(types.buffer->type_name, IREE_SV("buffer"))) {
-    return iree_make_status(IREE_STATUS_FAILED_PRECONDITION,
-                            "core ref-type ordinal mismatch");
-  }
-  *out_types = types;
-  return iree_ok_status();
-}
-
 IREE_VM_DEFINE_TYPE_ADAPTERS(iree_vm_buffer, iree_vm_ref_types_t, buffer,
                              iree_vm_buffer_t)
 

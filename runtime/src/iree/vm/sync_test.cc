@@ -35,9 +35,11 @@ class VMSyncTest : public ::testing::Test {
         iree_make_byte_span(invocation_storage_.data(),
                             invocation_storage_.size()),
         &invocation_));
-    IREE_ASSERT_OK(iree_vm_process_create(program_, invocation_,
-                                          iree_vm_variant_span_empty(),
-                                          iree_allocator_system(), &process_));
+    iree_vm_error_t* raised = nullptr;
+    IREE_ASSERT_OK(iree_vm_process_create(
+        program_, invocation_, iree_vm_variant_span_empty(),
+        iree_allocator_system(), &process_, &raised));
+    EXPECT_EQ(raised, nullptr);
     ASSERT_NE(process_, nullptr);
   }
 
@@ -77,9 +79,11 @@ TEST_F(VMSyncTest, InvokesImmediateFunction) {
       iree_vm_variant_from_i32(23),
   };
   std::array<iree_vm_variant_t, 1> results = {iree_vm_variant_empty()};
+  iree_vm_error_t* raised = nullptr;
   IREE_ASSERT_OK(iree_vm_invoke(invocation_, LookupFunction(IREE_SV("add")),
                                 MakeVariantSpan(arguments),
-                                MakeVariantSpan(results)));
+                                MakeVariantSpan(results), &raised));
+  EXPECT_EQ(raised, nullptr);
 
   EXPECT_TRUE(iree_vm_variant_is_empty(arguments[0]));
   EXPECT_TRUE(iree_vm_variant_is_empty(arguments[1]));
@@ -93,9 +97,11 @@ TEST_F(VMSyncTest, PreservesWakesPublishedBeforeEachWait) {
       iree_vm_variant_from_i32(31),
   };
   std::array<iree_vm_variant_t, 1> results = {iree_vm_variant_empty()};
-  IREE_ASSERT_OK(
-      iree_vm_invoke(invocation_, LookupFunction(IREE_SV("yield_twice")),
-                     MakeVariantSpan(arguments), MakeVariantSpan(results)));
+  iree_vm_error_t* raised = nullptr;
+  IREE_ASSERT_OK(iree_vm_invoke(
+      invocation_, LookupFunction(IREE_SV("yield_twice")),
+      MakeVariantSpan(arguments), MakeVariantSpan(results), &raised));
+  EXPECT_EQ(raised, nullptr);
 
   EXPECT_TRUE(iree_vm_variant_is_empty(arguments[0]));
   ExpectI32(results[0], 32);
@@ -112,10 +118,13 @@ TEST_F(VMSyncTest, FailureLeavesResultsUntouched) {
   const iree_vm_variant_t untouched_result =
       iree_vm_variant_from_i64(INT64_C(0x12345678));
   std::array<iree_vm_variant_t, 1> results = {untouched_result};
+  iree_vm_error_t* raised = nullptr;
   IREE_EXPECT_STATUS_IS(
       IREE_STATUS_ABORTED,
       iree_vm_invoke(invocation_, LookupFunction(IREE_SV("fail")),
-                     MakeVariantSpan(arguments), MakeVariantSpan(results)));
+                     MakeVariantSpan(arguments), MakeVariantSpan(results),
+                     &raised));
+  EXPECT_EQ(raised, nullptr);
 
   EXPECT_TRUE(iree_vm_variant_is_empty(arguments[0]));
   EXPECT_TRUE(iree_vm_variant_is_empty(arguments[1]));

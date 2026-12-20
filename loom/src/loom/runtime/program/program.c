@@ -347,9 +347,13 @@ iree_status_t loom_runtime_program_link(iree_vm_module_t* module,
         &program->invocation);
   }
   if (iree_status_is_ok(status)) {
+    iree_vm_error_t* raised = NULL;
     status = iree_vm_process_create(program->program, program->invocation,
                                     iree_vm_variant_span_empty(),
-                                    host_allocator, &program->process);
+                                    host_allocator, &program->process, &raised);
+    if (iree_status_is_ok(status) && raised) {
+      status = iree_vm_error_consume_status(raised);
+    }
   }
   if (iree_status_is_ok(status)) {
     *out_program = program;
@@ -527,6 +531,16 @@ iree_status_t loom_runtime_program_bind_service(
   iree_allocator_free(program->host_allocator, names);
   iree_allocator_free(program->host_allocator, roles);
   return status;
+}
+
+iree_status_t loom_runtime_program_invoke(loom_runtime_program_t* program,
+                                          iree_vm_function_t function,
+                                          iree_vm_variant_span_t arguments,
+                                          iree_vm_variant_span_t results) {
+  iree_vm_error_t* raised = NULL;
+  IREE_RETURN_IF_ERROR(iree_vm_invoke(program->invocation, function, arguments,
+                                      results, &raised));
+  return raised ? iree_vm_error_consume_status(raised) : iree_ok_status();
 }
 
 iree_vm_process_t* loom_runtime_program_process(

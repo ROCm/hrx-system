@@ -65,9 +65,11 @@ class BytecodeInterpreterTest : public ::testing::Test {
         iree_make_byte_span(invocation_storage_.data(),
                             invocation_storage_.size()),
         &invocation_));
-    IREE_ASSERT_OK(iree_vm_process_create(program_, invocation_,
-                                          iree_vm_variant_span_empty(),
-                                          iree_allocator_system(), &process_));
+    iree_vm_error_t* raised = nullptr;
+    IREE_ASSERT_OK(iree_vm_process_create(
+        program_, invocation_, iree_vm_variant_span_empty(),
+        iree_allocator_system(), &process_, &raised));
+    EXPECT_EQ(raised, nullptr);
   }
 
   void TearDown() override {
@@ -118,9 +120,11 @@ TEST_F(BytecodeInterpreterTest, InitializesAndInvokesGeneratedModule) {
 
   iree_vm_variant_t arguments[] = {iree_vm_variant_from_i32(5)};
   iree_vm_variant_t results[2] = {};
-  IREE_ASSERT_OK(iree_vm_invoke(invocation_, function,
-                                iree_vm_variant_span_from_array(arguments),
-                                iree_vm_variant_span_from_array(results)));
+  iree_vm_error_t* raised = nullptr;
+  IREE_ASSERT_OK(iree_vm_invoke(
+      invocation_, function, iree_vm_variant_span_from_array(arguments),
+      iree_vm_variant_span_from_array(results), &raised));
+  EXPECT_EQ(raised, nullptr);
 
   ExpectI32(results[0], 12);
 
@@ -140,9 +144,12 @@ TEST_F(BytecodeInterpreterTest, InitializesAndInvokesGeneratedModule) {
 TEST_F(BytecodeInterpreterTest, ExecutesScalarLeaf) {
   iree_vm_variant_t arguments[] = {iree_vm_variant_from_i32(7)};
   iree_vm_variant_t results[1] = {};
+  iree_vm_error_t* raised = nullptr;
   IREE_ASSERT_OK(iree_vm_invoke(invocation_, LookupFunction(IREE_SV("leaf")),
                                 iree_vm_variant_span_from_array(arguments),
-                                iree_vm_variant_span_from_array(results)));
+                                iree_vm_variant_span_from_array(results),
+                                &raised));
+  EXPECT_EQ(raised, nullptr);
 
   ExpectI32(results[0], -7);
 }
@@ -155,9 +162,12 @@ TEST_F(BytecodeInterpreterTest, DrivesLocalAndIndirectCalls) {
         iree_vm_variant_from_i32(23),
     };
     iree_vm_variant_t results[1] = {};
+    iree_vm_error_t* raised = nullptr;
     IREE_ASSERT_OK(iree_vm_invoke(invocation_, LookupFunction(name),
                                   iree_vm_variant_span_from_array(arguments),
-                                  iree_vm_variant_span_from_array(results)));
+                                  iree_vm_variant_span_from_array(results),
+                                  &raised));
+    EXPECT_EQ(raised, nullptr);
     ExpectI32(results[0], 42);
   }
 }
@@ -167,10 +177,12 @@ TEST_F(BytecodeInterpreterTest, ExecutesAllDirectBranchForms) {
        std::array<std::pair<int32_t, int32_t>, 2>{{{0, 20}, {1, 10}}}) {
     iree_vm_variant_t arguments[] = {iree_vm_variant_from_i32(input)};
     iree_vm_variant_t results[1] = {};
-    IREE_ASSERT_OK(iree_vm_invoke(invocation_,
-                                  LookupFunction(IREE_SV("control_flow")),
-                                  iree_vm_variant_span_from_array(arguments),
-                                  iree_vm_variant_span_from_array(results)));
+    iree_vm_error_t* raised = nullptr;
+    IREE_ASSERT_OK(
+        iree_vm_invoke(invocation_, LookupFunction(IREE_SV("control_flow")),
+                       iree_vm_variant_span_from_array(arguments),
+                       iree_vm_variant_span_from_array(results), &raised));
+    EXPECT_EQ(raised, nullptr);
     ExpectI32(results[0], expected);
   }
 }
@@ -181,10 +193,12 @@ TEST_F(BytecodeInterpreterTest, ExecutesSwitchCasesHolesAndDefault) {
            {{0, 10}, {1, 99}, {2, 12}, {3, 99}}}) {
     iree_vm_variant_t arguments[] = {iree_vm_variant_from_i32(input)};
     iree_vm_variant_t results[1] = {};
-    IREE_ASSERT_OK(iree_vm_invoke(invocation_,
-                                  LookupFunction(IREE_SV("switch")),
-                                  iree_vm_variant_span_from_array(arguments),
-                                  iree_vm_variant_span_from_array(results)));
+    iree_vm_error_t* raised = nullptr;
+    IREE_ASSERT_OK(
+        iree_vm_invoke(invocation_, LookupFunction(IREE_SV("switch")),
+                       iree_vm_variant_span_from_array(arguments),
+                       iree_vm_variant_span_from_array(results), &raised));
+    EXPECT_EQ(raised, nullptr);
     ExpectI32(results[0], expected);
   }
 }
@@ -195,9 +209,11 @@ TEST_F(BytecodeInterpreterTest, PersistsTypedProcessGlobals) {
        std::array<std::pair<int32_t, int32_t>, 2>{{{34, -42}, {5, -13}}}) {
     iree_vm_variant_t arguments[] = {iree_vm_variant_from_i32(input)};
     iree_vm_variant_t results[1] = {};
-    IREE_ASSERT_OK(iree_vm_invoke(invocation_, function,
-                                  iree_vm_variant_span_from_array(arguments),
-                                  iree_vm_variant_span_from_array(results)));
+    iree_vm_error_t* raised = nullptr;
+    IREE_ASSERT_OK(iree_vm_invoke(
+        invocation_, function, iree_vm_variant_span_from_array(arguments),
+        iree_vm_variant_span_from_array(results), &raised));
+    EXPECT_EQ(raised, nullptr);
     ExpectI32(results[0], expected);
   }
 }
@@ -209,10 +225,12 @@ TEST_F(BytecodeInterpreterTest, ExecutesBufferAndLocalMemoryRoundTrip) {
       iree_vm_buffer_variant_from_ptr_borrowed(&types_, buffer),
   };
   iree_vm_variant_t results[2] = {};
-  IREE_ASSERT_OK(iree_vm_invoke(invocation_,
-                                LookupFunction(IREE_SV("memory_roundtrip")),
-                                iree_vm_variant_span_from_array(arguments),
-                                iree_vm_variant_span_from_array(results)));
+  iree_vm_error_t* raised = nullptr;
+  IREE_ASSERT_OK(
+      iree_vm_invoke(invocation_, LookupFunction(IREE_SV("memory_roundtrip")),
+                     iree_vm_variant_span_from_array(arguments),
+                     iree_vm_variant_span_from_array(results), &raised));
+  EXPECT_EQ(raised, nullptr);
 
   ExpectI64(results[0], INT64_C(0x2211221122112211));
   ExpectI32(results[1], 0);
@@ -245,10 +263,12 @@ TEST_F(BytecodeInterpreterTest, ComparesBufferPositionsThroughOpaqueRefs) {
           iree_vm_variant_from_i64(right),
       };
       iree_vm_variant_t results[2] = {};
-      IREE_ASSERT_OK(iree_vm_invoke(invocation_,
-                                    LookupFunction(IREE_SV("positions")),
-                                    iree_vm_variant_span_from_array(arguments),
-                                    iree_vm_variant_span_from_array(results)));
+      iree_vm_error_t* raised = nullptr;
+      IREE_ASSERT_OK(
+          iree_vm_invoke(invocation_, LookupFunction(IREE_SV("positions")),
+                         iree_vm_variant_span_from_array(arguments),
+                         iree_vm_variant_span_from_array(results), &raised));
+      EXPECT_EQ(raised, nullptr);
       ExpectI32(results[0], left == right + 4);
       ExpectI32(results[1], left != right + 4);
     }
@@ -262,11 +282,13 @@ TEST_F(BytecodeInterpreterTest, ComparesBufferPositionsThroughOpaqueRefs) {
         iree_vm_variant_from_i64(0),
     };
     iree_vm_variant_t results[2] = {};
+    iree_vm_error_t* raised = nullptr;
     IREE_EXPECT_STATUS_IS(
         IREE_STATUS_OUT_OF_RANGE,
         iree_vm_invoke(invocation_, LookupFunction(IREE_SV("positions")),
                        iree_vm_variant_span_from_array(arguments),
-                       iree_vm_variant_span_from_array(results)));
+                       iree_vm_variant_span_from_array(results), &raised));
+    EXPECT_EQ(raised, nullptr);
   }
   iree_vm_buffer_release(roots[1]);
   iree_vm_buffer_release(roots[0]);
@@ -287,10 +309,12 @@ TEST_F(BytecodeInterpreterTest, ComparesNullAndEmptyBufferPositions) {
           iree_vm_variant_from_i64(0),
       };
       iree_vm_variant_t results[2] = {};
-      IREE_ASSERT_OK(iree_vm_invoke(invocation_,
-                                    LookupFunction(IREE_SV("positions")),
-                                    iree_vm_variant_span_from_array(arguments),
-                                    iree_vm_variant_span_from_array(results)));
+      iree_vm_error_t* raised = nullptr;
+      IREE_ASSERT_OK(
+          iree_vm_invoke(invocation_, LookupFunction(IREE_SV("positions")),
+                         iree_vm_variant_span_from_array(arguments),
+                         iree_vm_variant_span_from_array(results), &raised));
+      EXPECT_EQ(raised, nullptr);
       ExpectI32(results[0], left == right);
       ExpectI32(results[1], left != right);
     }
@@ -305,10 +329,12 @@ TEST_F(BytecodeInterpreterTest, TransfersValueOverflowAcrossNestedCall) {
     arguments[i] = iree_vm_variant_from_i32((int32_t)(i * 3));
   }
 
+  iree_vm_error_t* raised = nullptr;
   IREE_ASSERT_OK(iree_vm_invoke(
       invocation_, LookupFunction(IREE_SV("call_overflow_values")),
       iree_vm_variant_span_from_ptr(arguments.data(), arguments.size()),
-      iree_vm_variant_span_from_ptr(results.data(), results.size())));
+      iree_vm_variant_span_from_ptr(results.data(), results.size()), &raised));
+  EXPECT_EQ(raised, nullptr);
 
   for (iree_host_size_t i = 0; i < arguments.size(); ++i) {
     EXPECT_TRUE(iree_vm_variant_is_empty(arguments[i]));
@@ -334,10 +360,12 @@ TEST_F(BytecodeInterpreterTest, TransfersRefOverflowAcrossNestedCall) {
     argument = iree_vm_buffer_variant_from_ptr_retained(&types_, buffer);
   }
 
+  iree_vm_error_t* raised = nullptr;
   IREE_ASSERT_OK(iree_vm_invoke(
       invocation_, LookupFunction(IREE_SV("call_overflow_refs")),
       iree_vm_variant_span_from_ptr(arguments.data(), arguments.size()),
-      iree_vm_variant_span_from_ptr(results.data(), results.size())));
+      iree_vm_variant_span_from_ptr(results.data(), results.size()), &raised));
+  EXPECT_EQ(raised, nullptr);
 
   for (iree_host_size_t i = 0; i < arguments.size(); ++i) {
     EXPECT_TRUE(iree_vm_variant_is_empty(arguments[i]));
@@ -361,11 +389,13 @@ TEST_F(BytecodeInterpreterTest, FailsUnresolvedOptionalCallTransactionally) {
   const iree_vm_variant_t untouched_result =
       iree_vm_variant_from_i64(INT64_C(0x12345678));
   iree_vm_variant_t results[] = {untouched_result};
+  iree_vm_error_t* raised = nullptr;
   IREE_EXPECT_STATUS_IS(
       IREE_STATUS_NOT_FOUND,
       iree_vm_invoke(invocation_, LookupFunction(IREE_SV("call_optional")),
                      iree_vm_variant_span_from_array(arguments),
-                     iree_vm_variant_span_from_array(results)));
+                     iree_vm_variant_span_from_array(results), &raised));
+  EXPECT_EQ(raised, nullptr);
 
   EXPECT_TRUE(iree_vm_variant_is_empty(arguments[0]));
   EXPECT_TRUE(iree_vm_variant_is_empty(arguments[1]));
@@ -383,17 +413,22 @@ TEST_F(BytecodeInterpreterTest, YieldsToExplicitContinuation) {
       &wake_count,
   };
   iree_vm_execution_outcome_t outcome = IREE_VM_EXECUTION_OUTCOME_COMPLETED;
+  iree_vm_error_t* raised = nullptr;
   IREE_ASSERT_OK(iree_vm_invocation_start(
       invocation_, LookupFunction(IREE_SV("yield_once")),
       iree_vm_variant_span_from_array(arguments),
-      iree_vm_variant_span_from_array(results), wake_callback, &outcome));
+      iree_vm_variant_span_from_array(results), wake_callback, &outcome,
+      &raised));
+  EXPECT_EQ(raised, nullptr);
 
   EXPECT_EQ(outcome, IREE_VM_EXECUTION_OUTCOME_SUSPENDED);
   EXPECT_EQ(wake_count, 1);
   ExpectVariantEqual(results[0], untouched_result);
 
   IREE_ASSERT_OK(iree_vm_invocation_resume(
-      invocation_, iree_vm_variant_span_from_array(results), &outcome));
+      invocation_, iree_vm_variant_span_from_array(results), &outcome,
+      &raised));
+  EXPECT_EQ(raised, nullptr);
   EXPECT_EQ(outcome, IREE_VM_EXECUTION_OUTCOME_COMPLETED);
   ExpectI32(results[0], 42);
 }
@@ -414,10 +449,12 @@ TEST_F(BytecodeInterpreterTest, TransfersRefsThroughBorrowAndMoveCalls) {
       iree_vm_buffer_variant_from_ptr_borrowed(&types_, borrowed_buffer),
   };
   iree_vm_variant_t borrowed_results[1] = {};
-  IREE_ASSERT_OK(
-      iree_vm_invoke(invocation_, LookupFunction(IREE_SV("call_ref_borrow")),
-                     iree_vm_variant_span_from_array(borrowed_arguments),
-                     iree_vm_variant_span_from_array(borrowed_results)));
+  iree_vm_error_t* raised = nullptr;
+  IREE_ASSERT_OK(iree_vm_invoke(
+      invocation_, LookupFunction(IREE_SV("call_ref_borrow")),
+      iree_vm_variant_span_from_array(borrowed_arguments),
+      iree_vm_variant_span_from_array(borrowed_results), &raised));
+  EXPECT_EQ(raised, nullptr);
   iree_vm_buffer_t* returned_buffer = nullptr;
   IREE_ASSERT_OK(iree_vm_buffer_ptr_from_variant_borrowed(
       &types_, borrowed_results[0], &returned_buffer));
@@ -446,7 +483,8 @@ TEST_F(BytecodeInterpreterTest, TransfersRefsThroughBorrowAndMoveCalls) {
   IREE_ASSERT_OK(
       iree_vm_invoke(invocation_, LookupFunction(IREE_SV("call_ref_move")),
                      iree_vm_variant_span_from_array(moved_arguments),
-                     iree_vm_variant_span_from_array(moved_results)));
+                     iree_vm_variant_span_from_array(moved_results), &raised));
+  EXPECT_EQ(raised, nullptr);
   EXPECT_EQ(moved_buffer, nullptr);
   returned_buffer = nullptr;
   IREE_ASSERT_OK(iree_vm_buffer_ptr_from_variant_borrowed(
@@ -476,10 +514,12 @@ TEST_F(BytecodeInterpreterTest, SelectsOwnedRefBeforeReplacingAliasedRegister) {
         iree_vm_buffer_variant_from_ptr_move(&types_, &buffers[1]),
     };
     iree_vm_variant_t results[1] = {};
-    IREE_ASSERT_OK(iree_vm_invoke(invocation_,
-                                  LookupFunction(IREE_SV("select_refs")),
-                                  iree_vm_variant_span_from_array(arguments),
-                                  iree_vm_variant_span_from_array(results)));
+    iree_vm_error_t* raised = nullptr;
+    IREE_ASSERT_OK(
+        iree_vm_invoke(invocation_, LookupFunction(IREE_SV("select_refs")),
+                       iree_vm_variant_span_from_array(arguments),
+                       iree_vm_variant_span_from_array(results), &raised));
+    EXPECT_EQ(raised, nullptr);
     iree_vm_buffer_t* returned = nullptr;
     IREE_ASSERT_OK(iree_vm_buffer_ptr_from_variant_borrowed(&types_, results[0],
                                                             &returned));
@@ -507,10 +547,12 @@ TEST_F(BytecodeInterpreterTest, SelectsBorrowedAliasesAndNull) {
         iree_vm_buffer_variant_from_ptr_borrowed(&types_, right),
     };
     iree_vm_variant_t results[1] = {};
-    IREE_ASSERT_OK(iree_vm_invoke(invocation_,
-                                  LookupFunction(IREE_SV("select_refs")),
-                                  iree_vm_variant_span_from_array(arguments),
-                                  iree_vm_variant_span_from_array(results)));
+    iree_vm_error_t* raised = nullptr;
+    IREE_ASSERT_OK(
+        iree_vm_invoke(invocation_, LookupFunction(IREE_SV("select_refs")),
+                       iree_vm_variant_span_from_array(arguments),
+                       iree_vm_variant_span_from_array(results), &raised));
+    EXPECT_EQ(raised, nullptr);
     iree_vm_buffer_t* returned = nullptr;
     IREE_ASSERT_OK(iree_vm_buffer_ptr_from_variant_borrowed(&types_, results[0],
                                                             &returned));
@@ -537,10 +579,12 @@ TEST_F(BytecodeInterpreterTest, ReleasesMovedRefDiscardedByChild) {
   iree_vm_variant_t arguments[] = {
       iree_vm_buffer_variant_from_ptr_move(&types_, &buffer),
   };
+  iree_vm_error_t* raised = nullptr;
   IREE_ASSERT_OK(iree_vm_invoke(invocation_,
                                 LookupFunction(IREE_SV("call_ref_drop")),
                                 iree_vm_variant_span_from_array(arguments),
-                                iree_vm_variant_span_empty()));
+                                iree_vm_variant_span_empty(), &raised));
+  EXPECT_EQ(raised, nullptr);
 
   EXPECT_EQ(buffer, nullptr);
   EXPECT_EQ(release_count, 1);
@@ -581,11 +625,13 @@ TEST_F(BytecodeInterpreterTest, MixedCallsReleaseMovedOwnersInsideChild) {
         int wake_count = 0;
         iree_vm_execution_outcome_t outcome =
             IREE_VM_EXECUTION_OUTCOME_COMPLETED;
+        iree_vm_error_t* raised = nullptr;
         IREE_ASSERT_OK(iree_vm_invocation_start(
             invocation_, LookupFunction(iree_make_cstring_view(name)),
             iree_vm_variant_span_from_array(arguments),
             iree_vm_variant_span_from_array(results), {CountWake, &wake_count},
-            &outcome));
+            &outcome, &raised));
+        EXPECT_EQ(raised, nullptr);
         ASSERT_EQ(outcome, IREE_VM_EXECUTION_OUTCOME_SUSPENDED);
         EXPECT_EQ(wake_count, 1);
         // The child discarded its transferred owner before yielding. The
@@ -599,11 +645,14 @@ TEST_F(BytecodeInterpreterTest, MixedCallsReleaseMovedOwnersInsideChild) {
               IREE_STATUS_CANCELLED,
               iree_vm_invocation_resume(
                   invocation_, iree_vm_variant_span_from_array(results),
-                  &outcome));
+                  &outcome, &raised));
+          EXPECT_EQ(raised, nullptr);
           EXPECT_TRUE(iree_vm_variant_is_empty(results[0]));
         } else {
           IREE_ASSERT_OK(iree_vm_invocation_resume(
-              invocation_, iree_vm_variant_span_from_array(results), &outcome));
+              invocation_, iree_vm_variant_span_from_array(results), &outcome,
+              &raised));
+          EXPECT_EQ(raised, nullptr);
           EXPECT_EQ(outcome, IREE_VM_EXECUTION_OUTCOME_COMPLETED);
           iree_vm_buffer_t* returned_buffer = nullptr;
           IREE_ASSERT_OK(iree_vm_buffer_ptr_from_variant_borrowed(
@@ -636,10 +685,12 @@ TEST_F(BytecodeInterpreterTest,
       iree_vm_buffer_variant_from_ptr_move(&types_, &buffers[1]),
   };
   iree_vm_variant_t results[2] = {};
-  IREE_ASSERT_OK(iree_vm_invoke(invocation_,
-                                LookupFunction(IREE_SV("swap_borrowed_refs")),
-                                iree_vm_variant_span_from_array(arguments),
-                                iree_vm_variant_span_from_array(results)));
+  iree_vm_error_t* raised = nullptr;
+  IREE_ASSERT_OK(
+      iree_vm_invoke(invocation_, LookupFunction(IREE_SV("swap_borrowed_refs")),
+                     iree_vm_variant_span_from_array(arguments),
+                     iree_vm_variant_span_from_array(results), &raised));
+  EXPECT_EQ(raised, nullptr);
   for (size_t i = 0; i < 2; ++i) {
     iree_vm_buffer_t* returned = nullptr;
     IREE_ASSERT_OK(iree_vm_buffer_ptr_from_variant_borrowed(&types_, results[i],
@@ -670,12 +721,14 @@ TEST_F(BytecodeInterpreterTest, RejectsBorrowedRefBeforeYieldableEntry) {
   const iree_vm_variant_t untouched_result = iree_vm_variant_from_i32(123);
   iree_vm_variant_t results[] = {untouched_result};
   iree_vm_execution_outcome_t outcome = IREE_VM_EXECUTION_OUTCOME_COMPLETED;
+  iree_vm_error_t* raised = nullptr;
   IREE_EXPECT_STATUS_IS(
       IREE_STATUS_INVALID_ARGUMENT,
       iree_vm_invocation_start(
           invocation_, LookupFunction(IREE_SV("yield_ref")),
           iree_vm_variant_span_from_array(arguments),
-          iree_vm_variant_span_from_array(results), {}, &outcome));
+          iree_vm_variant_span_from_array(results), {}, &outcome, &raised));
+  EXPECT_EQ(raised, nullptr);
 
   EXPECT_TRUE(iree_vm_variant_is_empty(arguments[0]));
   ExpectVariantEqual(results[0], untouched_result);
@@ -709,17 +762,22 @@ TEST_F(BytecodeInterpreterTest, PreservesOwnedRefAcrossYield) {
       &wake_count,
   };
   iree_vm_execution_outcome_t outcome = IREE_VM_EXECUTION_OUTCOME_COMPLETED;
+  iree_vm_error_t* raised = nullptr;
   IREE_ASSERT_OK(iree_vm_invocation_start(
       invocation_, LookupFunction(IREE_SV("yield_ref")),
       iree_vm_variant_span_from_array(arguments),
-      iree_vm_variant_span_from_array(results), wake_callback, &outcome));
+      iree_vm_variant_span_from_array(results), wake_callback, &outcome,
+      &raised));
+  EXPECT_EQ(raised, nullptr);
   EXPECT_EQ(outcome, IREE_VM_EXECUTION_OUTCOME_SUSPENDED);
   EXPECT_EQ(wake_count, 1);
   ExpectVariantEqual(results[0], untouched_result);
   EXPECT_EQ(release_count, 0);
 
   IREE_ASSERT_OK(iree_vm_invocation_resume(
-      invocation_, iree_vm_variant_span_from_array(results), &outcome));
+      invocation_, iree_vm_variant_span_from_array(results), &outcome,
+      &raised));
+  EXPECT_EQ(raised, nullptr);
   EXPECT_EQ(outcome, IREE_VM_EXECUTION_OUTCOME_COMPLETED);
   iree_vm_buffer_t* returned_buffer = nullptr;
   IREE_ASSERT_OK(iree_vm_buffer_ptr_from_variant_borrowed(&types_, results[0],
@@ -752,10 +810,13 @@ TEST_F(BytecodeInterpreterTest, CancellationUnwindsSuspendedFrame) {
       &wake_count,
   };
   iree_vm_execution_outcome_t outcome = IREE_VM_EXECUTION_OUTCOME_COMPLETED;
+  iree_vm_error_t* raised = nullptr;
   IREE_ASSERT_OK(iree_vm_invocation_start(
       invocation_, LookupFunction(IREE_SV("yield_ref")),
       iree_vm_variant_span_from_array(arguments),
-      iree_vm_variant_span_from_array(results), wake_callback, &outcome));
+      iree_vm_variant_span_from_array(results), wake_callback, &outcome,
+      &raised));
+  EXPECT_EQ(raised, nullptr);
   ASSERT_EQ(outcome, IREE_VM_EXECUTION_OUTCOME_SUSPENDED);
   EXPECT_EQ(buffer, nullptr);
   EXPECT_EQ(release_count, 0);
@@ -766,8 +827,10 @@ TEST_F(BytecodeInterpreterTest, CancellationUnwindsSuspendedFrame) {
   EXPECT_EQ(wake_count, 2);
   IREE_EXPECT_STATUS_IS(
       IREE_STATUS_CANCELLED,
-      iree_vm_invocation_resume(
-          invocation_, iree_vm_variant_span_from_array(results), &outcome));
+      iree_vm_invocation_resume(invocation_,
+                                iree_vm_variant_span_from_array(results),
+                                &outcome, &raised));
+  EXPECT_EQ(raised, nullptr);
 
   EXPECT_EQ(outcome, IREE_VM_EXECUTION_OUTCOME_SUSPENDED);
   ExpectVariantEqual(results[0], untouched_result);
@@ -779,11 +842,13 @@ TEST_F(BytecodeInterpreterTest, FailureLeavesResultsUntouched) {
   const iree_vm_variant_t untouched_result =
       iree_vm_variant_from_i64(INT64_C(0x12345678));
   iree_vm_variant_t results[] = {untouched_result};
+  iree_vm_error_t* raised = nullptr;
   IREE_EXPECT_STATUS_IS(
       IREE_STATUS_ABORTED,
       iree_vm_invoke(invocation_, LookupFunction(IREE_SV("fail")),
                      iree_vm_variant_span_from_array(arguments),
-                     iree_vm_variant_span_from_array(results)));
+                     iree_vm_variant_span_from_array(results), &raised));
+  EXPECT_EQ(raised, nullptr);
 
   EXPECT_TRUE(iree_vm_variant_is_empty(arguments[0]));
   ExpectVariantEqual(results[0], untouched_result);

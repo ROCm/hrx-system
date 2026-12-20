@@ -31,6 +31,9 @@ IREE_STATIC_ASSERT_ENUM_EQ(IREE_VM_BYTECODE_SIGNATURE_KIND_REF,
 IREE_STATIC_ASSERT_ENUM_EQ(IREE_VM_BYTECODE_SIGNATURE_KIND_PTR,
                            IREE_VM_MODULE_SIGNATURE_TYPE_KIND_PTR,
                            "wire and generic ptr kinds must match");
+IREE_STATIC_ASSERT_ENUM_EQ(IREE_VM_BYTECODE_SIGNATURE_KIND_RAISED,
+                           IREE_VM_MODULE_SIGNATURE_TYPE_KIND_RAISED,
+                           "wire and generic raise kinds must match");
 IREE_STATIC_ASSERT_ENUM_EQ(IREE_VM_BYTECODE_SIGNATURE_KIND_FUNCTION,
                            IREE_VM_MODULE_SIGNATURE_TYPE_KIND_FUNCTION,
                            "wire and generic function kinds must match");
