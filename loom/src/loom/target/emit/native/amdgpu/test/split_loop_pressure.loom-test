@@ -1,0 +1,38 @@
+// RUN: with-checks emit amdgpu-kernel-assembly input=source
+
+// These reductions lower to 256 scalar updates and two pairs. Spills of
+// independent scalar values cannot justify packing the pairs or widening
+// reloads of their separately produced components.
+amdgpu.target<gfx1151> @target
+
+kernel.def target(@target) @split_updates() {
+  %c1 = index.constant 1 : index
+  %threads = index.constant 64 : index
+  kernel.launch.config workgroups(%c1, %c1, %c1) workgroup_size(%threads, %c1, %c1) : index
+} launch(%steps: i32, %input: buffer, %output: buffer) {
+  %lane = kernel.workitem.id<x> : index
+  %stride = index.constant 1040 : index
+  %pitch = index.constant 66560 : index
+  %base = index.mul %lane, %stride : index
+  %begin = index.constant 0 : index
+  %end = index.cast %steps : i32 to index
+  %step = index.constant 1 : index
+  %initial = vector.splatf 0.0 : vector<130xf32>
+  %result0, %result1 = scf.for %column = [%begin to %end step %step](%acc0 = %initial : vector<130xf32>, %acc1 = %initial : vector<130xf32>) -> (vector<130xf32>, vector<130xf32>) {
+    %row = index.mul %column, %pitch : index
+    %origin = index.add %row, %base : index
+    %source = buffer.view %input[%origin] : buffer -> view<2x130xf32>
+    %value0 = vector.load %source[0, 0] : view<2x130xf32> -> vector<130xf32>
+    %next0 = vector.addf %acc0, %value0 : vector<130xf32>
+    %value1 = vector.load %source[1, 0] : view<2x130xf32> -> vector<130xf32>
+    %next1 = vector.addf %acc1, %value1 : vector<130xf32>
+    scf.yield %next0, %next1 : vector<130xf32>, vector<130xf32>
+  }
+  %dest = buffer.view %output[%base] : buffer -> view<2x130xf32>
+  vector.store %result0, %dest[0, 0] : vector<130xf32>, view<2x130xf32>
+  vector.store %result1, %dest[1, 0] : vector<130xf32>, view<2x130xf32>
+  kernel.return
+}
+
+// ----
+CHECK: .amdhsa_private_segment_fixed_size 1480

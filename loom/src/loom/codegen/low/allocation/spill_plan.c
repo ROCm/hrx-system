@@ -154,13 +154,14 @@ typedef struct loom_low_spill_materialization_slice_group_t {
 } loom_low_spill_materialization_slice_group_t;
 
 // Slot sharing is decided before reloads or edge stores are planned. Only
-// independent arguments can add writers. Only a forwarded pair permits
-// coalescing its guarded component reads at equal byte cost.
+// independent arguments can add writers.
 enum loom_low_spill_sharing_e {
   LOOM_LOW_SPILL_SHARING_NONE = 0,
   LOOM_LOW_SPILL_SHARING_REQUIRED,
   LOOM_LOW_SPILL_SHARING_FORWARDED,
   LOOM_LOW_SPILL_SHARING_WRITERS,
+  // At least one writer packs the complete update before the branch.
+  LOOM_LOW_SPILL_SHARING_PACKED_WRITERS,
 };
 typedef uint8_t loom_low_spill_sharing_t;
 
@@ -562,9 +563,11 @@ static void loom_low_spill_materialization_prepare_slice_groups(
   // replace equal-byte component loads and their waits with one transfer.
   // Independent spill decisions retain the narrow live ranges used to cost
   // them. Larger tuples would take more than one natural transfer.
+  const loom_low_spill_sharing_t sharing =
+      loom_low_spill_sharing(builder, spill_plan_index);
   const bool shared_scratch_tuple =
-      loom_low_spill_sharing(builder, spill_plan_index) ==
-          LOOM_LOW_SPILL_SHARING_FORWARDED &&
+      (sharing == LOOM_LOW_SPILL_SHARING_FORWARDED ||
+       sharing == LOOM_LOW_SPILL_SHARING_PACKED_WRITERS) &&
       spill_plan->slot_space == LOOM_LOW_SPILL_SLOT_SPACE_SCRATCH &&
       assignment->unit_count ==
           loom_low_allocation_spill_plan_natural_chunk_units(
@@ -1312,7 +1315,8 @@ static iree_status_t loom_low_spill_materialization_share_branches(
       const loom_low_spill_sharing_t sharing =
           loom_low_spill_sharing(builder, to);
       if (from == to || loom_low_spill_sharing(builder, from) ||
-          (sharing && sharing != LOOM_LOW_SPILL_SHARING_WRITERS) ||
+          sharing == LOOM_LOW_SPILL_SHARING_REQUIRED ||
+          sharing == LOOM_LOW_SPILL_SHARING_FORWARDED ||
           !loom_low_allocation_spill_plan_removes_argument(
               table->module, builder->body, argument)) {
         continue;
@@ -1328,9 +1332,9 @@ static iree_status_t loom_low_spill_materialization_share_branches(
       const bool both_spilled = from != LOOM_VALUE_ORDINAL_INVALID &&
                                 to != LOOM_VALUE_ORDINAL_INVALID;
       const loom_op_t* definition = forwards ? NULL : loom_value_def_op(value);
-      const bool structural_transfer =
-          definition && loom_low_register_transfer_kind(definition) !=
-                            LOOM_LOW_REGISTER_TRANSFER_NONE;
+      const loom_low_register_transfer_kind_t transfer =
+          definition ? loom_low_register_transfer_kind(definition)
+                     : LOOM_LOW_REGISTER_TRANSFER_NONE;
       if (forwards) {
         if (sharing ||
             loom_value_def_block(value) ==
@@ -1340,7 +1344,7 @@ static iree_status_t loom_low_spill_materialization_share_branches(
         }
       } else if (to == LOOM_VALUE_ORDINAL_INVALID ||
                  definition->parent_block != edge->op->parent_block ||
-                 (!loom_low_op_isa(definition) && !structural_transfer)) {
+                 (!loom_low_op_isa(definition) && !transfer)) {
         continue;
       }
       const uint32_t* assignments = table->assignment_indices_by_value_ordinal;
@@ -1352,7 +1356,7 @@ static iree_status_t loom_low_spill_materialization_share_branches(
       // Keep its register if the bank fits the payload plus one whole
       // reload at the join. Direct writers need only fit the payload,
       // even for a spilled structural result carried in separate pieces.
-      if (!both_spilled || structural_transfer) {
+      if (!both_spilled || transfer) {
         const uint32_t budget = builder->spill_plans[index].budget_units;
         const uint32_t capacity =
             forwards ? budget - iree_min(budget, edge->unit_count) : budget;
@@ -1388,6 +1392,13 @@ static iree_status_t loom_low_spill_materialization_share_branches(
         if (!sharing) {
           IREE_RETURN_IF_ERROR(loom_low_spill_materialization_share_storage(
               builder, to, receiver, LOOM_LOW_SPILL_SHARING_WRITERS));
+        }
+        if (transfer == LOOM_LOW_REGISTER_TRANSFER_CONCAT &&
+            !iree_any_bit_set(
+                edge->flags,
+                LOOM_LOW_PLACEMENT_RELATION_FLAG_DECOMPOSE_SOURCE)) {
+          builder->shared_extents[to].sharing =
+              LOOM_LOW_SPILL_SHARING_PACKED_WRITERS;
         }
         loom_value_u32_scratch_store(builder->value_index, source, to);
       }

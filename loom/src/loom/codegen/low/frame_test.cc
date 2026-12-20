@@ -234,7 +234,7 @@ TEST_F(LowEmissionFrameTest, SourceOrderAvoidsMaterializingALocalSpill) {
       uint64_t reloads;
     } outcomes[3] = {};
     for (const auto policy :
-         {LOOM_LOW_SPILL_SCHEDULE_NONE, LOOM_LOW_SPILL_SCHEDULE_FITTING_BLOCKS,
+         {LOOM_LOW_SPILL_SCHEDULE_NONE, LOOM_LOW_SPILL_SCHEDULE_LOCAL_SPILLS,
           LOOM_LOW_SPILL_SCHEDULE_COMPARE_TRAFFIC}) {
       SCOPED_TRACE(policy);
       ModulePtr module = ParseModule(R"(
@@ -274,7 +274,7 @@ low.func.def target<test.low.core> @scale_lane(%address: reg<test.ptr>, %input: 
                           frame.materialized_reload_count};
     }
     const auto& ordinary = outcomes[LOOM_LOW_SPILL_SCHEDULE_NONE];
-    const auto& fitting = outcomes[LOOM_LOW_SPILL_SCHEDULE_FITTING_BLOCKS];
+    const auto& fitting = outcomes[LOOM_LOW_SPILL_SCHEDULE_LOCAL_SPILLS];
     const auto& priced = outcomes[LOOM_LOW_SPILL_SCHEDULE_COMPARE_TRAFFIC];
     if (limit == 5) {
       // Five registers fit when the loaded lane is consumed before the

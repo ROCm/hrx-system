@@ -209,7 +209,7 @@ TEST(LowPlacementTest, DefiningTransferPrecedesEarlierCollectedUses) {
                                                    &storage_origins));
     IREE_ASSERT_OK(loom_low_allocation_placement_build(
         &constraints, &kNoLoops, &domain, storage_origins, &liveness, nullptr,
-        0, {}, {preference_indices, &preference}, &module->arena,
+        0, nullptr, {preference_indices, &preference}, &module->arena,
         &module->arena, &placement, &preferences));
     // Explicit physical IDs are not linear bank coordinates. This target
     // preference is inapplicable even though both inputs are registers.
@@ -443,8 +443,8 @@ TEST(LowPlacementTest, RetainsOperandConstraintsAcrossExactTiesOnly) {
                                                    &storage_origins));
     IREE_ASSERT_OK(loom_low_allocation_placement_build(
         &constraints, &kNoLoops, &domain, storage_origins, &liveness, nullptr,
-        0, {}, {preference_indices, instruction_preferences}, &module->arena,
-        &module->arena, &placement, &preferences));
+        0, nullptr, {preference_indices, instruction_preferences},
+        &module->arena, &module->arena, &placement, &preferences));
     ASSERT_EQ(preferences.use_count, 3u);
     ASSERT_EQ(preferences.binding_count, 8u);
     EXPECT_EQ(preferences.instruction_use_count, 3u);
@@ -680,7 +680,8 @@ class LowPlacementStorageTest : public ::testing::Test {
         &domain_, 0, &result_arena_, &storage_origins));
     return loom_low_allocation_placement_build(
         &constraints, &kNoLoops, &domain_, storage_origins, &liveness_, nullptr,
-        0, {}, {}, &result_arena_, &result_arena_, out_table, &preferences);
+        0, nullptr, {}, &result_arena_, &result_arena_, out_table,
+        &preferences);
   }
 
   void ExpectRelations(const loom_low_placement_table_t& table) {

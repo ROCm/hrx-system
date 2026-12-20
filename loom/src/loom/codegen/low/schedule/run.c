@@ -1429,6 +1429,7 @@ static iree_status_t loom_low_schedule_run_list_scheduler(
       state, (uint32_t)node_count, ready_view_count, &ready_policy));
   IREE_RETURN_IF_ERROR(
       loom_low_schedule_candidate_policy_initialize(state, &candidate_policy));
+  const uint8_t nominee_capacity = candidate_policy.nominee_capacity;
 
   for (iree_host_size_t block_index = 0; block_index < state->body->block_count;
        ++block_index) {
@@ -1436,6 +1437,9 @@ static iree_status_t loom_low_schedule_run_list_scheduler(
     const uint32_t block_node_end =
         block_record->node_start + block_record->node_count;
     loom_low_schedule_block_begin(state, (uint32_t)block_index);
+    block_record->ordered_latch =
+        state->options->ordered_latches.words &&
+        iree_bitmap_test(state->options->ordered_latches, block_index);
     const loom_low_schedule_retained_blocks_t* retained =
         state->options->retained_blocks;
     if (retained != NULL &&
@@ -1445,6 +1449,10 @@ static iree_status_t loom_low_schedule_run_list_scheduler(
       continue;
     }
     if (uses_pressure) {
+      // A single nominee selects the first dependency-ready instruction.
+      // Keep that order across spill insertion only in the chosen latches.
+      candidate_policy.nominee_capacity =
+          block_record->ordered_latch ? 1 : nominee_capacity;
       if (block_record->has_issue_alternatives) {
         IREE_RETURN_IF_ERROR(loom_low_schedule_resource_demand_begin(
             state->target.schedule_model, state->scratch_arena,

@@ -745,6 +745,8 @@ typedef struct loom_low_schedule_block_t {
   bool has_issue_alternatives;
   // At least one packet in this block declares asynchronous storage ownership.
   bool has_storage_leases;
+  // Pack loop updates at their producers and transport the whole payloads.
+  bool ordered_latch;
 } loom_low_schedule_block_t;
 
 // Accepted resource-stall block schedules preserved by a scoped IR transform.
@@ -770,6 +772,8 @@ typedef struct loom_low_schedule_retained_blocks_t {
 typedef struct loom_low_schedule_options_t {
   // Optional accepted block outcomes preserved by the transformation owner.
   const loom_low_schedule_retained_blocks_t* retained_blocks;
+  // Latches to schedule in dependency-ready source order across spill repair.
+  iree_bitmap_t ordered_latches;
   // Optional source-derived memory summaries for the modeled function. Empty
   // uses conservative descriptor effect summaries.
   const loom_low_memory_access_map_t* memory_accesses;

@@ -14,6 +14,7 @@
 #include "loom/codegen/low/allocation/ordinal_component.h"
 #include "loom/codegen/low/allocation/unit_location.h"
 #include "loom/codegen/low/representation_binding.h"
+#include "loom/codegen/low/schedule/types.h"
 #include "loom/codegen/low/storage_identity.h"
 #include "loom/codegen/low/storage_relation.h"
 #include "loom/ops/low/ops.h"
@@ -58,6 +59,8 @@ typedef struct loom_low_placement_build_state_t {
   const loom_local_value_domain_t* value_domain;
   // Liveness analysis over |value_domain|.
   const loom_liveness_analysis_t* liveness;
+  // Accepted block orders, when allocation follows scheduling.
+  const loom_low_schedule_block_t* scheduled_blocks;
   // Concrete scheduled pair opportunities to convert into relations.
   loom_low_placement_pair_use_list_t pair_uses;
   // Borrowed instruction recipes indexed by the selected descriptor set.
@@ -848,21 +851,6 @@ static iree_status_t loom_low_placement_collect_preference(
   return iree_ok_status();
 }
 
-static bool loom_low_placement_concat_requires_register(
-    const loom_low_placement_build_state_t* state, loom_value_id_t value_id) {
-  const loom_value_t* result = loom_module_value(state->module, value_id);
-  const loom_use_t* use = NULL;
-  loom_value_for_each_use(result, use) {
-    // A required edge can execute under a different lane mask. Its
-    // destination must already hold the complete value at the branch.
-    if (!loom_direct_branch_isa(loom_use_user_op(*use)) ||
-        iree_any_bit_set(loom_use_flags(*use), LOOM_USE_FLAG_IDENTITY)) {
-      return true;
-    }
-  }
-  return false;
-}
-
 // A single returning edge gives the header one recurring layout. With
 // multiple latches, optimizing one can add transfers to the others.
 static bool loom_low_placement_is_unique_backedge(
@@ -873,6 +861,31 @@ static bool loom_low_placement_is_unique_backedge(
   const loom_cfg_edge_info_t* edge = loom_cfg_loop_nest_unique_backedge(
       nest, loom_direct_branch_dest(op)->region_index);
   return edge && edge->terminator == op;
+}
+
+static loom_low_placement_relation_flags_t loom_low_placement_concat_flags(
+    const loom_low_placement_build_state_t* state, const loom_block_t* block,
+    loom_value_id_t value_id) {
+  const loom_value_t* result = loom_module_value(state->module, value_id);
+  const loom_use_t* use = NULL;
+  loom_value_for_each_use(result, use) {
+    const loom_op_t* user = loom_use_user_op(*use);
+    // A required edge can execute under a different lane mask. Its
+    // destination must already hold the complete value at the branch.
+    if (!loom_direct_branch_isa(user) ||
+        iree_any_bit_set(loom_use_flags(*use), LOOM_USE_FLAG_IDENTITY)) {
+      return LOOM_LOW_PLACEMENT_RELATION_FLAG_MATERIALIZE_PART;
+    }
+    if (state->scheduled_blocks && loom_value_has_single_use(result) &&
+        user->parent_block == block &&
+        loom_low_placement_is_unique_backedge(state->loop_nest, user)) {
+      return LOOM_LOW_PLACEMENT_RELATION_FLAG_BACKEDGE_PART |
+             (state->scheduled_blocks[block->region_index].ordered_latch
+                  ? LOOM_LOW_PLACEMENT_RELATION_FLAG_MATERIALIZE_PART
+                  : 0);
+    }
+  }
+  return 0;
 }
 
 // Successive branch operands preserve tuple order when both the source lanes
@@ -940,7 +953,7 @@ static iree_status_t loom_low_placement_collect_op_relations(
   const loom_op_t* op = operation_point->op;
   const bool is_unique_backedge =
       loom_low_placement_is_unique_backedge(state->loop_nest, op);
-  bool materialize_concat = false;
+  loom_low_placement_relation_flags_t concat_flags = 0;
   loom_low_placement_forwarded_lane_t previous_lane = {0};
   const iree_host_size_t move_unit_start =
       state->packet_move_unit_count + state->branch_unit_count;
@@ -1010,13 +1023,10 @@ static iree_status_t loom_low_placement_collect_op_relations(
     }
     if (placement_relation.cause == LOOM_LOW_PLACEMENT_CAUSE_LOW_CONCAT) {
       if (placement_relation.result_unit_offset == 0) {
-        materialize_concat = loom_low_placement_concat_requires_register(
-            state, storage_relation.destination_value_id);
+        concat_flags = loom_low_placement_concat_flags(
+            state, op->parent_block, storage_relation.destination_value_id);
       }
-      if (materialize_concat) {
-        placement_relation.flags |=
-            LOOM_LOW_PLACEMENT_RELATION_FLAG_MATERIALIZE_PART;
-      }
+      placement_relation.flags |= concat_flags;
     }
     if (placement_relation.cause == LOOM_LOW_PLACEMENT_CAUSE_LOW_SCF_YIELD ||
         placement_relation.cause ==
@@ -1920,7 +1930,7 @@ iree_status_t loom_low_allocation_placement_build(
     const loom_liveness_analysis_t* liveness,
     const loom_low_allocation_fixed_value_t* fixed_values,
     iree_host_size_t fixed_value_count,
-    loom_low_placement_pair_use_list_t pair_uses,
+    const loom_low_schedule_table_t* schedule,
     loom_low_placement_instruction_preferences_t instruction_preferences,
     iree_arena_allocator_t* arena, iree_arena_allocator_t* preference_arena,
     loom_low_placement_table_t* out_table,
@@ -1945,7 +1955,9 @@ iree_status_t loom_low_allocation_placement_build(
       .value_domain = value_domain,
       .tied_storage_origins_by_value_ordinal = storage_origins,
       .liveness = liveness,
-      .pair_uses = pair_uses,
+      .scheduled_blocks = schedule ? schedule->blocks : NULL,
+      .pair_uses = schedule ? schedule->placement_pair_uses
+                            : loom_low_placement_pair_use_list_empty(),
       .instruction_preferences = instruction_preferences,
       .preference_arena = preference_arena,
       .arena = arena,
