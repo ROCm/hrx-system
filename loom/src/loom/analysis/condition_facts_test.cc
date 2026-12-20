@@ -1051,6 +1051,35 @@ TEST_F(ConditionFactsTest, ExactOperandFactsPreserveStructuralRelation) {
   EXPECT_EQ(relation.right.value_id, upper_bound);
 }
 
+TEST_F(ConditionFactsTest, ComparisonProofRefinesOnlyInexactOperands) {
+  const loom_value_id_t value = DefineIndexValue();
+  const loom_value_id_t bound = DefineIndexValue();
+  DefineFacts(bound, loom_value_facts_exact_i64(16));
+  const loom_value_id_t condition = loom_index_cmp_result(
+      BuildIndexCompare(LOOM_INDEX_CMP_PREDICATE_SLT, value, bound));
+  ASSERT_TRUE(Query(condition));
+
+  // Prove the comparison using the range of the dynamic operand. Looking up
+  // relations for the bound would visit every value compared with it.
+  const loom_condition_fact_resolver_t resolver = {
+      .user_data = &condition_facts_,
+      .apply_to_value_facts =
+          [](const void* user_data, const loom_value_fact_table_t* fact_table,
+             loom_value_id_t value_id, loom_value_facts_t* facts) {
+            EXPECT_FALSE(loom_value_facts_is_exact(*facts));
+            return loom_condition_fact_set_apply_to_value_facts(
+                static_cast<const loom_condition_fact_set_t*>(user_data),
+                fact_table, value_id, facts);
+          },
+  };
+  bool result = false;
+  bool proven = false;
+  IREE_ASSERT_OK(loom_condition_fact_resolver_proves_condition(
+      &condition_query_, &fact_table_, &resolver, condition, &result, &proven));
+  EXPECT_TRUE(proven);
+  EXPECT_TRUE(result);
+}
+
 TEST_F(ConditionFactsTest, ExactOperandFactsProveEquivalentLiteralRelation) {
   loom_value_id_t value = DefineIndexValue();
   loom_value_id_t expected = DefineIndexValue();
