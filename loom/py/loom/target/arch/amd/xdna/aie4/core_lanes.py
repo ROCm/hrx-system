@@ -1082,6 +1082,92 @@ def _emit_mask(program, words):
         _join_mask_halves(program, low, high, 32 * (len(words) - 2))
 
 
+def _predicate_lane(descriptor, operation, first, last, slot):
+    """Update or observe one bit without unpacking the predicate into bytes."""
+    insert = operation is vector.vector_insert
+    dynamic = slot is None
+    mask = ValueRef.operand("dest" if insert else "source")
+    program = LaneProgram(descriptor)
+    shape = _mask(first, last)
+    guards = (
+        Guard.value_type(mask.field, shape),
+        Guard.value_type("value" if insert else "result", Scalar("i1")),
+        Guard.operand_segment_count("indices", int(dynamic)),
+        Guard.i64_array_count("static_indices", 1),
+    )
+    if dynamic:
+        # With one coordinate and one index operand the bit is dynamic.
+        lane = ValueRef.operand("indices")
+        if last > 32:
+            low_bits = program.literal("low_bits", "mov.r", 31)
+            down = program.literal("down", "mov.r", -5)
+            index = program.op("index", "lshl.r", lane, down)
+            lane = program.op("bit", "and.r", lane, low_bits)
+        if not insert:
+            zero = program.literal("zero", "mov.r", 0)
+            lane = program.op("shift", "sub.r", zero, lane)
+    else:
+        start = 32 * slot
+        guards += (
+            Guard.i64_array_element_range("static_indices", 0, start, start + 31),
+        )
+        shift = (
+            AttrProject.i64_array_element_plus_literal(
+                "static_indices", element=0, literal=-start
+            )
+            if insert
+            else AttrProject.i64_array_literal_minus_element(
+                "static_indices", element=0, literal=start
+            )
+        )
+        lane = program.literal("shift", "mov.r", shift)
+
+    if last == 64 and (insert or dynamic):
+        words = [_mask_word(program, mask, 2, i) for i in range(2)]
+        word = (
+            program.op("word", "sel.nez", words[1], words[0], index, copy=("r27",))
+            if dynamic
+            else words[slot]
+        )
+    elif last == 128 and dynamic:
+        word = program.op("word", "vextract.32.r", mask, index)
+    else:
+        word = _mask_word(program, mask, last // 32, slot or 0)
+    one = program.literal("one", "mov.r", 1)
+    if insert:
+        # Toggle only the selected bit if it differs from the incoming value.
+        bit = program.op("mask_bit", "lshl.r", one, lane)
+        value = program.op("incoming", "lshl.r", ValueRef.operand("value"), lane)
+        difference = program.op("difference", "xor.r", word, value)
+        change = program.op("change", "and.r", difference, bit)
+        result = program.op("updated", "xor.r", word, change)
+        if last == 32:
+            _emit_mask(program, [result])
+        elif last == 64:
+            if dynamic:
+                words = [
+                    program.op(
+                        "low", "sel.nez", words[0], result, index, copy=("r27",)
+                    ),
+                    program.op(
+                        "high", "sel.nez", result, words[1], index, copy=("r27",)
+                    ),
+                ]
+            else:
+                words[slot] = result
+            _emit_mask(program, words)
+        elif slot == 0:
+            program.op(_RESULT, "vinsert.32.zero", mask, result)
+        else:
+            if not dynamic:
+                index = program.literal("index", "mov.r", slot)
+            program.op(_RESULT, "vinsert.32.r", mask, index, result, copy=("r29",))
+    else:
+        shifted = program.op("shifted", "lshl.r", word, lane)
+        program.op(_RESULT, "and.r", shifted, one)
+    return DescriptorRule(source_op=operation, guards=guards, emit=program.emits)
+
+
 def _shift_mask_words(program, words, count, down, up):
     # A negative LSHL shifts right. Each output combines the upper
     # bits of one word with the low bits of its successor.
@@ -1592,5 +1678,9 @@ def lane_rules(descriptor, payloads):
         ):
             yield _integer_to_float(descriptor, element, sign, first, last)
     yield from _accumulator_views(descriptor)
+    for operation in (vector.vector_insert, vector.vector_extract):
+        for first, last in ((1, 32), (33, 64), (65, 128)):
+            for slot in (*range(last // 32), None):
+                yield _predicate_lane(descriptor, operation, first, last, slot)
     yield from _predicate_slices(descriptor)
     yield from _predicate_concats(descriptor)
