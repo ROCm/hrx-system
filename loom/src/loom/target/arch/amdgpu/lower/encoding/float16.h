@@ -158,7 +158,8 @@ iree_status_t loom_amdgpu_emit_f32_to_f16_lane_with_descriptors(
     loom_value_id_t* out_lane);
 
 // Converts two f32 lanes to F16 with round-to-nearest-even semantics and packs
-// them into one register. The low source becomes the low 16-bit lane.
+// them into one register. An invalid high source leaves a zero high half.
+// Identical sources splat one converted lane.
 iree_status_t loom_amdgpu_emit_f32_pair_to_packed_f16_with_descriptors(
     loom_low_lower_context_t* context, const loom_op_t* source_op,
     const loom_amdgpu_float16_pack_descriptors_t* descriptors,
@@ -213,19 +214,6 @@ iree_status_t loom_amdgpu_widen_f16_range_lane_to_f32(
     loom_value_id_t low_source, uint32_t source_register_count,
     uint32_t lane_index, loom_type_t source_lane_type,
     loom_type_t result_lane_type, loom_value_id_t* out_lane);
-
-// Converts one F32 lane to F16 and packs it into one half of |inout_packed|.
-iree_status_t loom_amdgpu_pack_f32_lane_to_f16_register(
-    loom_low_lower_context_t* context, const loom_op_t* source_op,
-    loom_value_id_t source_lane, uint32_t register_lane, loom_type_t lane_type,
-    loom_value_id_t* inout_packed);
-
-// Converts one F32 lane to F16 and duplicates it into both packed lanes.
-iree_status_t loom_amdgpu_splat_f32_lane_to_packed_f16(
-    loom_low_lower_context_t* context, const loom_op_t* source_op,
-    const loom_low_lower_resolved_descriptor_t* pack_u16_descriptor,
-    loom_value_id_t source_lane, loom_type_t lane_type,
-    loom_value_id_t* out_packed);
 
 #ifdef __cplusplus
 }  // extern "C"

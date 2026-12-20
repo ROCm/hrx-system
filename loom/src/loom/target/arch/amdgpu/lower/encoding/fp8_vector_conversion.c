@@ -470,14 +470,12 @@ static iree_status_t loom_amdgpu_vector_fp8_pack_f32_lanes(
   IREE_ASSERT_GE(lane_count, 1u);
   IREE_ASSERT_LE(lane_count, 2u);
   *out_low_packed = LOOM_VALUE_ID_INVALID;
+  IREE_RETURN_IF_ERROR(
+      loom_amdgpu_vector_fp8_emit_state_ensure_float16_pack_descriptors(state));
+  loom_value_id_t high_lane =
+      lane_count == 2 ? low_f32_lanes[1] : LOOM_VALUE_ID_INVALID;
   if (state->plan->result_element_type == LOOM_SCALAR_TYPE_BF16) {
-    IREE_RETURN_IF_ERROR(
-        loom_amdgpu_vector_fp8_emit_state_ensure_float16_pack_descriptors(
-            state));
-    loom_value_id_t high_lane = LOOM_VALUE_ID_INVALID;
-    if (lane_count == 2u) {
-      high_lane = low_f32_lanes[1];
-    } else {
+    if (high_lane == LOOM_VALUE_ID_INVALID) {
       IREE_RETURN_IF_ERROR(
           loom_amdgpu_emit_const_u32(state->context, state->source_op,
                                      LOOM_AMDGPU_DESCRIPTOR_REF_V_MOV_B32, 0,
@@ -490,13 +488,9 @@ static iree_status_t loom_amdgpu_vector_fp8_pack_f32_lanes(
   }
 
   IREE_ASSERT_EQ(state->plan->result_element_type, LOOM_SCALAR_TYPE_F16);
-  for (uint32_t register_lane = 0; register_lane < lane_count;
-       ++register_lane) {
-    IREE_RETURN_IF_ERROR(loom_amdgpu_pack_f32_lane_to_f16_register(
-        state->context, state->source_op, low_f32_lanes[register_lane],
-        register_lane, state->result_lane_type, out_low_packed));
-  }
-  return iree_ok_status();
+  return loom_amdgpu_emit_f32_pair_to_packed_f16_with_descriptors(
+      state->context, state->source_op, state->float16_pack_descriptors,
+      low_f32_lanes[0], high_lane, state->result_lane_type, out_low_packed);
 }
 
 typedef enum loom_amdgpu_vector_fp8_packed_action_family_e {

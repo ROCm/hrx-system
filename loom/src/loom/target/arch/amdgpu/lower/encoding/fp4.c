@@ -958,8 +958,8 @@ typedef struct loom_amdgpu_fp4_scale_emission_state_t {
   loom_low_lower_resolved_descriptor_t native_scale_descriptor;
   // SGPR pair type used by encoded-scale compare/select packets.
   loom_type_t mask_type;
-  // Optional native u16 pair pack used to splat each decoded scale.
-  loom_low_lower_resolved_descriptor_t pack_u16_descriptor;
+  // Numeric F16 conversion and packing for decoded scales.
+  const loom_amdgpu_float16_pack_descriptors_t* float16_pack_descriptors;
   // Packed F16 multiply applying a decoded scale to one E2M1 pair.
   loom_low_lower_resolved_descriptor_t multiply_descriptor;
   // F32 exponent scales consumed directly by native MXFP4 conversions.
@@ -1001,11 +1001,9 @@ static iree_status_t loom_amdgpu_initialize_fp4_scale_emission(
     IREE_RETURN_IF_ERROR(loom_amdgpu_resolve_descriptor_ref_if_present(
         context, refs->lane, &state->native_scale_descriptor,
         &has_native_scale));
+    IREE_RETURN_IF_ERROR(loom_amdgpu_get_float16_pack_descriptors(
+        context, &state->float16_pack_descriptors));
     if (has_native_scale) {
-      bool has_pack;
-      IREE_RETURN_IF_ERROR(loom_amdgpu_resolve_descriptor_ref_if_present(
-          context, LOOM_AMDGPU_DESCRIPTOR_REF_V_CVT_PK_U16_U32,
-          &state->pack_u16_descriptor, &has_pack));
       return loom_amdgpu_resolve_descriptor_ref(
           context, LOOM_AMDGPU_DESCRIPTOR_REF_V_PK_MUL_F16,
           &state->multiply_descriptor);
@@ -1013,7 +1011,6 @@ static iree_status_t loom_amdgpu_initialize_fp4_scale_emission(
     IREE_RETURN_IF_ERROR(loom_amdgpu_get_fp8_decode_plan(
         context, LOOM_VALUE_FACT_NUMERIC_FORMAT_F8_E4M3FN,
         LOOM_VALUE_FACT_NUMERIC_FORMAT_F8_E4M3FN, &state->decode_plan));
-    state->pack_u16_descriptor = state->decode_plan->pack_u16_descriptor;
     state->multiply_descriptor = state->decode_plan->pk_mul_f16_descriptor;
   } else {
     IREE_ASSERT_EQ(plan->scale_format, LOOM_VALUE_FACT_NUMERIC_FORMAT_F8_E8M0);
@@ -1067,11 +1064,9 @@ static iree_status_t loom_amdgpu_emit_fp4_e4m3fn_packed_scale(
         LOOM_AMDGPU_FP8_DECODE_VALUE_FLAG_NOT_INF, vector_type, scalar_type,
         state->mask_type, &f32_scale));
   }
-  return loom_amdgpu_splat_f32_lane_to_packed_f16(
-      context, source_op,
-      state->pack_u16_descriptor.descriptor ? &state->pack_u16_descriptor
-                                            : NULL,
-      f32_scale, vector_type, out_packed_scale);
+  return loom_amdgpu_emit_f32_pair_to_packed_f16_with_descriptors(
+      context, source_op, state->float16_pack_descriptors, f32_scale, f32_scale,
+      vector_type, out_packed_scale);
 }
 
 static iree_status_t loom_amdgpu_initialize_fp4_bf16_emission_constants(

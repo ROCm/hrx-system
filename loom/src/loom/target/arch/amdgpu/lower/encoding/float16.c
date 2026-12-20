@@ -359,8 +359,6 @@ iree_status_t loom_amdgpu_emit_f32_to_f16_lane_with_descriptors(
   IREE_ASSERT_TRUE(iree_any_bit_set(
       descriptors->flags,
       LOOM_AMDGPU_FLOAT16_PACK_DESCRIPTOR_FLAG_HAS_F16_CONVERT));
-  IREE_RETURN_IF_ERROR(loom_amdgpu_materialize_low_vgpr_b32(
-      context, source_op, source_lane, &source_lane));
   return loom_amdgpu_emit_resolved_vgpr_unary(
       context, source_op, &descriptors->f16_convert_descriptor, source_lane,
       lane_type, out_lane);
@@ -375,10 +373,18 @@ iree_status_t loom_amdgpu_emit_f32_pair_to_packed_f16_with_descriptors(
   loom_value_id_t low_lane = LOOM_VALUE_ID_INVALID;
   IREE_RETURN_IF_ERROR(loom_amdgpu_emit_f32_to_f16_lane_with_descriptors(
       context, source_op, descriptors, low_source_lane, lane_type, &low_lane));
-  loom_value_id_t high_lane = LOOM_VALUE_ID_INVALID;
-  IREE_RETURN_IF_ERROR(loom_amdgpu_emit_f32_to_f16_lane_with_descriptors(
-      context, source_op, descriptors, high_source_lane, lane_type,
-      &high_lane));
+  if (high_source_lane == LOOM_VALUE_ID_INVALID) {
+    return loom_amdgpu_materialize_full_low_vgpr_b32(context, source_op,
+                                                     low_lane, out_packed);
+  }
+  loom_value_id_t high_lane = low_lane;
+  if (high_source_lane != low_source_lane) {
+    IREE_RETURN_IF_ERROR(loom_amdgpu_emit_f32_to_f16_lane_with_descriptors(
+        context, source_op, descriptors, high_source_lane, lane_type,
+        &high_lane));
+  }
+  // Both halfwords have already passed through a floating conversion.
+  // Raw payloads that may still be signaling NaNs need an integer pack.
   if (iree_any_bit_set(
           descriptors->flags,
           LOOM_AMDGPU_FLOAT16_PACK_DESCRIPTOR_FLAG_HAS_NATIVE_F16_PACK)) {
@@ -574,36 +580,4 @@ iree_status_t loom_amdgpu_widen_f16_range_lane_to_f32(
   return loom_amdgpu_emit_vgpr_unary(context, source_op,
                                      LOOM_AMDGPU_DESCRIPTOR_REF_V_CVT_F32_F16,
                                      f16_lane, result_lane_type, out_lane);
-}
-
-iree_status_t loom_amdgpu_pack_f32_lane_to_f16_register(
-    loom_low_lower_context_t* context, const loom_op_t* source_op,
-    loom_value_id_t source_lane, uint32_t register_lane, loom_type_t lane_type,
-    loom_value_id_t* inout_packed) {
-  loom_value_id_t half_lane = LOOM_VALUE_ID_INVALID;
-  IREE_RETURN_IF_ERROR(loom_amdgpu_emit_vgpr_unary(
-      context, source_op, LOOM_AMDGPU_DESCRIPTOR_REF_V_CVT_F16_F32, source_lane,
-      lane_type, &half_lane));
-  IREE_RETURN_IF_ERROR(loom_amdgpu_materialize_full_low_vgpr_b32(
-      context, source_op, half_lane, &half_lane));
-  return loom_amdgpu_pack_bits_into_register(context, source_op, half_lane,
-                                             register_lane * 16u, lane_type,
-                                             inout_packed);
-}
-
-iree_status_t loom_amdgpu_splat_f32_lane_to_packed_f16(
-    loom_low_lower_context_t* context, const loom_op_t* source_op,
-    const loom_low_lower_resolved_descriptor_t* pack_u16_descriptor,
-    loom_value_id_t source_lane, loom_type_t lane_type,
-    loom_value_id_t* out_packed) {
-  loom_value_id_t half_lane = LOOM_VALUE_ID_INVALID;
-  IREE_RETURN_IF_ERROR(loom_amdgpu_emit_vgpr_unary(
-      context, source_op, LOOM_AMDGPU_DESCRIPTOR_REF_V_CVT_F16_F32, source_lane,
-      lane_type, &half_lane));
-  IREE_RETURN_IF_ERROR(loom_amdgpu_materialize_full_low_vgpr_b32(
-      context, source_op, half_lane, &half_lane));
-
-  return loom_amdgpu_emit_packed_u16_lane_pair(
-      context, source_op, pack_u16_descriptor, half_lane, half_lane, lane_type,
-      out_packed);
 }

@@ -182,20 +182,24 @@ low.func.def target<amdgpu.cdna3.core>(@target) abi(hal_kernel) @exact_i8_to_f16
 
 amdgpu.target<gfx1100> @target
 
-func.def target(@target) @rounded_unknown_f32_to_f16(%input: vector<2xf32>) -> (vector<2xf16>) {
-  %narrow = vector.fptrunc %input : vector<2xf32> to vector<2xf16>
-  func.return %narrow : vector<2xf16>
+// The first two rounded halfwords share a register. Only the unpaired
+// third lane needs an explicit zero extension.
+func.def target(@target) @rounded_unknown_f32_to_f16(%input: vector<3xf32>) -> (vector<3xf16>) {
+  %narrow = vector.fptrunc %input : vector<3xf32> to vector<3xf16>
+  func.return %narrow : vector<3xf16>
 }
 
 // ----
-low.func.def target<amdgpu.rdna3.core>(@target) abi(hal_kernel) @rounded_unknown_f32_to_f16(%input: reg<amdgpu.vgpr x2>) -> (reg<amdgpu.vgpr>) asm {
-  %5 = slice %input[0] : reg<amdgpu.vgpr x2> -> reg<amdgpu.vgpr>
-  %6 = v_cvt_f16_f32 %5
-  %7 = v_bfe_u32_offset_0_width_inline_low16 %6
-  %8 = slice %input[1] : reg<amdgpu.vgpr x2> -> reg<amdgpu.vgpr>
-  %9 = v_cvt_f16_f32 %8
-  %10 = v_bfe_u32_offset_0_width_inline_low16 %9
-  %narrow = v_lshl_add_u32_shift_imm %10, %7, 16
+low.func.def target<amdgpu.rdna3.core>(@target) abi(hal_kernel) @rounded_unknown_f32_to_f16(%input: reg<amdgpu.vgpr x3>) -> (reg<amdgpu.vgpr x2>) asm {
+  %5 = slice %input[0] : reg<amdgpu.vgpr x3> -> reg<amdgpu.vgpr>
+  %6 = slice %input[1] : reg<amdgpu.vgpr x3> -> reg<amdgpu.vgpr>
+  %7 = v_cvt_f16_f32 %5
+  %8 = v_cvt_f16_f32 %6
+  %9 = v_pack_b32_f16 %7, %8
+  %10 = slice %input[2] : reg<amdgpu.vgpr x3> -> reg<amdgpu.vgpr>
+  %11 = v_cvt_f16_f32 %10
+  %12 = v_bfe_u32_offset_0_width_inline_low16 %11
+  %narrow = concat(%9, %12) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
   return %narrow
 }
 

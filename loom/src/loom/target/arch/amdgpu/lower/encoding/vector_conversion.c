@@ -1051,47 +1051,36 @@ static iree_status_t loom_amdgpu_lower_vector_f32_to_packed_f16(
     loom_type_t lane_type) {
   const loom_amdgpu_f16_pack_kind_t pack_kind = plan->strategy.f16_pack_kind;
   const loom_amdgpu_float16_pack_descriptors_t* descriptors = NULL;
-  if (pack_kind == LOOM_AMDGPU_F16_PACK_KIND_EXACT_NATIVE) {
-    IREE_RETURN_IF_ERROR(
-        loom_amdgpu_get_float16_pack_descriptors(context, &descriptors));
-  }
+  IREE_RETURN_IF_ERROR(
+      loom_amdgpu_get_float16_pack_descriptors(context, &descriptors));
   loom_value_id_t
       packed_registers[LOOM_AMDGPU_MAX_PACKED_16BIT_FLOAT_REGISTERS];
   for (uint32_t register_index = 0;
        register_index < plan->result_register_count; ++register_index) {
     const uint32_t lane_base = register_index * 2u;
-    if (pack_kind == LOOM_AMDGPU_F16_PACK_KIND_EXACT_NATIVE) {
-      loom_value_id_t low_source_lane = LOOM_VALUE_ID_INVALID;
+    loom_value_id_t low_source_lane = LOOM_VALUE_ID_INVALID;
+    IREE_RETURN_IF_ERROR(loom_amdgpu_extract_low_register_unit(
+        context, source_op, low_source, plan->source_register_count, lane_base,
+        source_lane_type, &low_source_lane));
+    loom_value_id_t high_source_lane = LOOM_VALUE_ID_INVALID;
+    if (lane_base + 1u < plan->lane_count) {
       IREE_RETURN_IF_ERROR(loom_amdgpu_extract_low_register_unit(
           context, source_op, low_source, plan->source_register_count,
-          lane_base, source_lane_type, &low_source_lane));
-      loom_value_id_t high_source_lane = low_source_lane;
-      if (lane_base + 1u < plan->lane_count) {
-        IREE_RETURN_IF_ERROR(loom_amdgpu_extract_low_register_unit(
-            context, source_op, low_source, plan->source_register_count,
-            lane_base + 1u, source_lane_type, &high_source_lane));
-      }
+          lane_base + 1u, source_lane_type, &high_source_lane));
+    }
+    if (pack_kind == LOOM_AMDGPU_F16_PACK_KIND_EXACT_NATIVE) {
       IREE_RETURN_IF_ERROR(
           loom_amdgpu_emit_exact_f32_pair_to_packed_f16_with_descriptors(
               context, source_op, descriptors, low_source_lane,
+              high_source_lane != LOOM_VALUE_ID_INVALID ? high_source_lane
+                                                        : low_source_lane,
+              lane_type, &packed_registers[register_index]));
+    } else {
+      IREE_RETURN_IF_ERROR(
+          loom_amdgpu_emit_f32_pair_to_packed_f16_with_descriptors(
+              context, source_op, descriptors, low_source_lane,
               high_source_lane, lane_type, &packed_registers[register_index]));
-      continue;
     }
-
-    loom_value_id_t packed = LOOM_VALUE_ID_INVALID;
-    for (uint32_t register_lane = 0; register_lane < 2u; ++register_lane) {
-      const uint32_t lane_index = lane_base + register_lane;
-      if (lane_index >= plan->lane_count) {
-        break;
-      }
-      loom_value_id_t source_lane = LOOM_VALUE_ID_INVALID;
-      IREE_RETURN_IF_ERROR(loom_amdgpu_extract_low_register_unit(
-          context, source_op, low_source, plan->source_register_count,
-          lane_index, source_lane_type, &source_lane));
-      IREE_RETURN_IF_ERROR(loom_amdgpu_pack_f32_lane_to_f16_register(
-          context, source_op, source_lane, register_lane, lane_type, &packed));
-    }
-    packed_registers[register_index] = packed;
   }
 
   return loom_amdgpu_bind_low_register_range(context, source_op, plan->result,
