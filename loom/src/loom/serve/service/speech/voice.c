@@ -92,16 +92,30 @@ iree_status_t loom_serve_speech_voice_request_initialize_from_sequences(
     const iree_byte_sequence_t* id, iree_string_view_t content_type,
     const iree_byte_sequence_t* audio, iree_allocator_t host_allocator,
     loom_serve_speech_voice_request_t* out_request) {
+  return loom_serve_speech_voice_request_initialize_recording_from_sequences(
+      id, NULL, content_type, audio, host_allocator, out_request);
+}
+
+iree_status_t
+loom_serve_speech_voice_request_initialize_recording_from_sequences(
+    const iree_byte_sequence_t* id, const iree_byte_sequence_t* transcript,
+    iree_string_view_t content_type, const iree_byte_sequence_t* audio,
+    iree_allocator_t host_allocator,
+    loom_serve_speech_voice_request_t* out_request) {
   *out_request = (loom_serve_speech_voice_request_t){0};
   if (!id || !audio) {
     return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
                             "voice ID and audio fields are required");
   }
   iree_string_builder_initialize(host_allocator, &out_request->id);
-  iree_string_builder_initialize(host_allocator, &out_request->storage);
   iree_string_builder_initialize(host_allocator, &out_request->transcript);
+  iree_string_builder_initialize(host_allocator, &out_request->storage);
   iree_status_t status =
       loom_serve_speech_voice_request_append_sequence(id, &out_request->id);
+  if (iree_status_is_ok(status) && transcript) {
+    status = loom_serve_speech_voice_request_append_sequence(
+        transcript, &out_request->transcript);
+  }
   if (iree_status_is_ok(status)) {
     status = loom_serve_speech_voice_request_append_sequence(
         audio, &out_request->storage);

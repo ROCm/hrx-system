@@ -15,8 +15,8 @@
 extern "C" {
 #endif
 
-// Parses model/id/file multipart input into an owned native upload. Original
-// bytes are copied once; no decoding, filesystem access, or model work occurs.
+// Gathers model, id, file, and optional transcript and return_take fields into
+// an owned upload. Original bytes are copied once without decoding audio.
 iree_status_t loom_serve_speech_voice_http_parse(
     const loom_serve_http_request_t* request, iree_string_view_t model,
     iree_allocator_t host_allocator,

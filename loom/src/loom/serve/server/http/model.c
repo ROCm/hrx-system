@@ -256,6 +256,11 @@ iree_status_t loom_serve_http_model_write_json(
   }
   IREE_RETURN_IF_ERROR(iree_string_builder_append_format(
       output, ",\"tokenize\":%s", service->tokenizer ? "true" : "false"));
+  if (admission->phase == LOOM_SERVE_REGISTRATION_READY &&
+      service->capabilities.ordered_voices) {
+    IREE_RETURN_IF_ERROR(iree_string_builder_append_cstring(
+        output, ",\"voice_selection\":\"ordered\""));
+  }
   if (service->capabilities.input_token_count) {
     IREE_RETURN_IF_ERROR(
         iree_string_builder_append_cstring(output, ",\"input_tokens\":true"));

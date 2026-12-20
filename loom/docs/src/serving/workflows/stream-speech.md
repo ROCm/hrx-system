@@ -145,18 +145,92 @@ curl --fail --silent --show-error --no-buffer \
 
 The package determines available voices, voice conditioning, text preparation,
 sampling and EOS. A voice selector may also be an object such as `{"id":"alba"}`.
-Speech ABI 2 models also accept [reference uploads](../http-profiles.md#voice-registration)
-using the same audio formats as dictation. An upload prepares a named voice once;
-subsequent synthesis requests reuse it. Playback buffering belongs
-to the client, so incremental HTTP output alone does not establish audible
-latency for a particular player.
+For another sample rate or channel count, request `pcm_native` and configure
+the player to match the response header. The
+[client guide](connect-model-clients.md#speech-clients) covers applications
+that buffer an entire performance before playback.
 
-The initial profile requires explicit `response_format:"pcm"`. Encoded file
-formats, transcription and a conversational realtime session have separate
-protocol requirements. Open WebUI's ordinary TTS path buffers the provider
-response and returns a cached audio file; the
-[client guide](connect-model-clients.md#speech-clients) explains its media-type
-requirements and the effect on playback latency.
+## Save a voice and continue a performance
+
+This example needs a deployment named `speaker` that supports portable
+takes, a listener with `manage` and `infer` grants, and a recording you
+have permission to use. Set `transcript` to
+the words spoken in that recording. Voice uploads alone do not imply take
+support. Some models can reuse a name only while it remains registered.
+
+```sh
+curl --fail-with-body http://127.0.0.1:8080/v1/audio/voices \
+  -F model=speaker -F id=narrator -F 'file=@reference.wav;type=audio/wav' \
+  --form-string 'transcript=Welcome home.' -F return_take=true \
+  --output narrator.json
+```
+
+The receipt contains a base64 `take`. A **reference** conditions the voice.
+**History** conditions a continuation on selected prior performances. Keep
+the reference and each completed line on the client. Both can contain
+recording or transcript data.
+
+```python
+import base64
+import json
+from pathlib import Path
+from urllib.request import Request, urlopen
+
+reference = json.loads(Path("narrator.json").read_bytes())["take"]
+
+
+def speak(text, history, filename):
+    body = {
+        "model": "speaker", "input": text, "references": [reference],
+        "history": history, "response_format": "pcm_native",
+        "stream_format": "sse", "return_take": True,
+    }
+    request = Request("http://127.0.0.1:8080/v1/audio/speech",
+                      json.dumps(body).encode(), {"Content-Type": "application/json"})
+    event = done = None
+    frames = 0
+    with urlopen(request) as stream, open(filename, "wb") as pcm:
+        for line in stream:
+            if line.startswith(b"event: "):
+                event = line[7:].strip()
+            elif line.startswith(b"data: "):
+                data = json.loads(line[6:])
+                if event == b"speech.audio.delta":
+                    samples = base64.b64decode(data["audio"], validate=True)
+                    expected = 2 * data["frames"] * data["channels"]
+                    if data["position"] != frames or len(samples) != expected:
+                        raise RuntimeError("Incomplete PCM block")
+                    if frames == 0:
+                        print(filename, data["sample_rate"], "Hz,", data["channels"], "channels")
+                    pcm.write(samples)
+                    frames += data["frames"]
+                elif event == b"speech.audio.done":
+                    done = data
+    if done is None or done["frames"] != frames:
+        raise RuntimeError("Incomplete performance")
+    if done.get("finish_reason") == "length" or "take" not in done:
+        raise RuntimeError("The performance ended without a reusable take")
+    return done["take"]
+
+
+first = speak("I thought you were still outside.", [], "first.pcm")
+Path("first.take").write_text(first)
+speak("Come in and warm up.", [first], "next.pcm")
+```
+
+After a restart, the same model can use the saved reference and
+`Path("first.take").read_text()` for the next line. Multiple clients can
+choose different continuations. A ready model reporting
+`loom.voice_selection: "ordered"` also accepts a list such as
+`"voice": ["narrator", "guest"]` for registered speakers. Speaker
+directions in the text depend on the package.
+
+For a context-aware model, shorten the history or increase the deployment's
+[`context_capacity`](../model-documents.md#speech-definitions) if the window
+fills. The final event reports `finish_reason: "length"` with the partial audio's
+frame count. The example preserves that audio and refuses to use it as
+history. The [HTTP reference](../http-profiles.md#speech-events) specifies the
+sample positions, counts, and completion fields.
 
 ## Keep voice weights available
 
