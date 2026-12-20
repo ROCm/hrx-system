@@ -395,20 +395,46 @@ static iree_string_view_t loom_runtime_program_scalar_name(
   return names[type];
 }
 
+// The host receives every guest result except the designated raise.
+// |out_raised| is its guest ordinal or results.count when absent.
+static uint32_t loom_runtime_program_count_results(
+    iree_vm_module_signature_side_t results, uint32_t* out_raised) {
+  uint32_t raised = 0;
+  while (raised < results.count &&
+         results.data[raised].kind !=
+             IREE_VM_MODULE_SIGNATURE_TYPE_KIND_RAISED) {
+    ++raised;
+  }
+  *out_raised = raised;
+  return results.count - (raised < results.count);
+}
+
+iree_host_size_t loom_runtime_program_host_result_count(
+    iree_vm_module_signature_t signature) {
+  uint32_t raised;
+  return loom_runtime_program_count_results(signature.results, &raised);
+}
+
 static iree_status_t loom_runtime_program_check_fields(
     const iree_vm_module_t* module, iree_string_view_t export_name,
-    const char* side, iree_vm_signature_type_span_t expected,
+    bool is_result, iree_vm_signature_type_span_t expected,
     iree_vm_module_signature_side_t actual) {
-  if (expected.count != actual.count) {
+  const char* side = is_result ? "result" : "argument";
+  uint32_t raised = actual.count;
+  const uint32_t ordinary_count =
+      is_result ? loom_runtime_program_count_results(actual, &raised)
+                : actual.count;
+  if (expected.count != ordinary_count) {
     return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
                             "model export '%.*s' %s count mismatch: host "
                             "expects %zu, source declares %u",
                             (int)export_name.size, export_name.data, side,
-                            expected.count, actual.count);
+                            expected.count, ordinary_count);
   }
   for (iree_host_size_t i = 0; i < expected.count; ++i) {
     const iree_vm_signature_type_t required = expected.data[i];
-    const iree_vm_module_signature_type_t field = actual.data[i];
+    const iree_vm_module_signature_type_t field =
+        actual.data[i + (i >= raised)];
     if (required.kind == IREE_VM_SIGNATURE_TYPE_KIND_FUNCTION) {
       return iree_make_status(
           IREE_STATUS_UNIMPLEMENTED,
@@ -490,10 +516,10 @@ static iree_status_t loom_runtime_program_bind_names(
                               (int)name.size, name.data);
     }
     IREE_RETURN_IF_ERROR(loom_runtime_program_check_fields(
-        program->module, name, "argument", binding->arguments,
+        program->module, name, /*is_result=*/false, binding->arguments,
         callable.signature.arguments));
     IREE_RETURN_IF_ERROR(loom_runtime_program_check_fields(
-        program->module, name, "result", binding->results,
+        program->module, name, /*is_result=*/true, binding->results,
         callable.signature.results));
     IREE_RETURN_IF_ERROR(iree_vm_function_from_export(
         program->process, export_value, binding->function));

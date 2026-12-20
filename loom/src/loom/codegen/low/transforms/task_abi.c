@@ -302,8 +302,9 @@ iree_status_t loom_low_task_materialize_kernel(
       LOOM_TARGET_ABI_HAL_KERNEL, loom_named_attr_slice_empty(),
       loom_low_kernel_def_abi_layout(source), export_symbol,
       loom_named_attr_slice_empty(), loom_func_like_callee(function),
-      argument_types, 3, &builder.word_type, 1, NULL, 0, requirements, NULL, 0,
-      source->location, &physical));
+      argument_types, 3, /*signature_flags=*/iree_const_byte_span_empty(),
+      &builder.word_type, 1, NULL, 0, requirements, NULL, 0, source->location,
+      &physical));
   loom_region_t* body = loom_low_func_def_body(physical);
   const loom_value_id_t* state_arguments =
       loom_region_entry_block(body)->arg_ids;
@@ -362,9 +363,9 @@ static iree_status_t loom_low_task_entry_build_query(
       descriptor_key, loom_symbol_ref_null(), LOOM_TARGET_ABI_OBJECT_FUNCTION,
       loom_named_attr_slice_empty(), loom_named_attr_slice_empty(),
       LOOM_STRING_ID_INVALID, loom_named_attr_slice_empty(), query_symbol,
-      arguments, 2, &builder->pointer_type, 1, NULL, 0,
-      loom_parameterized_attr_array_empty(), NULL, 0, builder->location,
-      &query));
+      arguments, 2, /*signature_flags=*/iree_const_byte_span_empty(),
+      &builder->pointer_type, 1, NULL, 0, loom_parameterized_attr_array_empty(),
+      NULL, 0, builder->location, &query));
   loom_region_t* body = loom_low_func_def_body(query);
   loom_builder_enter_region(&builder->ir, query, body);
   IREE_RETURN_IF_ERROR(lowering->emit_query(

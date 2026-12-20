@@ -6,10 +6,13 @@
 
 #include "loom/target/arch/vm/lower.h"
 
+#include "loom/codegen/low/lower/module_state.h"
 #include "loom/codegen/low/lower/source_memory.h"
 #include "loom/error/error_catalog.h"
+#include "loom/error/source.h"
 #include "loom/ir/context.h"
 #include "loom/ir/module.h"
+#include "loom/ops/error/ops.h"
 #include "loom/ops/global/ops.h"
 #include "loom/ops/low/ops.h"
 #include "loom/target/arch/vm/contracts/core.h"
@@ -215,6 +218,8 @@ static iree_status_t loom_vm_emit_entry_setup(
   return iree_ok_status();
 }
 
+#define LOOM_VM_PLAN_INACTIVE_RESULTS UINT32_MAX
+
 // The source symbol distinguishes immutable bytes from process value globals.
 // Keep that symbol in Low; the module writer assigns its final data ordinal.
 static iree_status_t loom_vm_select_op(void* user_data,
@@ -222,22 +227,131 @@ static iree_status_t loom_vm_select_op(void* user_data,
                                        const loom_op_t* source_op,
                                        loom_low_lower_plan_t* out_plan) {
   *out_plan = loom_low_lower_plan_empty();
-  if (!loom_global_load_isa(source_op)) {
+  const loom_module_t* module = loom_low_lower_context_module(context);
+  uint32_t id;
+  if (loom_error_constant_isa(source_op)) {
+    id = VM_CORE_DESCRIPTOR_REF_ERROR_CONSTANT;
+  } else if (loom_error_poison_isa(source_op)) {
+    id = LOOM_VM_PLAN_INACTIVE_RESULTS;
+  } else if (loom_global_load_isa(source_op)) {
+    const loom_symbol_ref_t symbol = loom_global_load_global(source_op);
+    if (!loom_global_rodata_def_isa(
+            module->symbols.entries[symbol.symbol_id].defining_op)) {
+      return iree_ok_status();
+    }
+    id = VM_CORE_DESCRIPTOR_REF_BUFFER_RODATA_LOAD;
+  } else {
     return iree_ok_status();
   }
+  for (uint16_t i = 0; i < source_op->result_count; ++i) {
+    const loom_value_id_t value = loom_op_const_results(source_op)[i];
+    loom_type_t type = loom_type_none();
+    IREE_RETURN_IF_ERROR(loom_vm_map_type(user_data, context, source_op,
+                                          loom_module_value_type(module, value),
+                                          &type));
+    if (loom_type_kind(type) == LOOM_TYPE_NONE) {
+      return iree_ok_status();
+    }
+    IREE_RETURN_IF_ERROR(loom_low_lower_plan_value_type(context, value, type));
+  }
+  *out_plan = loom_low_lower_plan_make(id, NULL);
+  return iree_ok_status();
+}
+
+// A literal's file and text share the module rodata pool. The VM captures
+// both when constructing a diagnostic so the resulting owner need not pin
+// the bytecode image.
+static iree_status_t loom_vm_error_text(loom_low_lower_context_t* context,
+                                        iree_string_view_t text,
+                                        loom_location_id_t location,
+                                        loom_attribute_t* out_attribute) {
+  loom_low_lower_module_state_t* state =
+      loom_low_lower_context_module_state(context);
+  loom_low_lower_read_only_data_id_t id;
+  IREE_RETURN_IF_ERROR(loom_low_lower_module_state_intern_read_only_data(
+      state, iree_make_const_byte_span(text.data, text.size), 1, location,
+      &id));
+  loom_symbol_ref_t symbol;
+  IREE_RETURN_IF_ERROR(loom_low_lower_module_state_reference_read_only_data(
+      state, loom_low_lower_context_module(context), id, &symbol));
+  *out_attribute = loom_attr_symbol(symbol);
+  return iree_ok_status();
+}
+
+static iree_status_t loom_vm_error_constant_attributes(
+    loom_low_lower_context_t* context, const loom_op_t* op,
+    loom_named_attr_t attributes[4]) {
   const loom_module_t* module = loom_low_lower_context_module(context);
-  const loom_symbol_ref_t symbol = loom_global_load_global(source_op);
-  const loom_op_t* definition =
-      module->symbols.entries[symbol.symbol_id].defining_op;
-  if (loom_global_rodata_def_isa(definition)) {
-    loom_type_t result_type;
-    IREE_RETURN_IF_ERROR(loom_low_lower_make_typed_register_type(
-        context, VM_CORE_REG_CLASS_ID_REF, 1, loom_type_buffer(),
-        &result_type));
-    IREE_RETURN_IF_ERROR(loom_low_lower_plan_value_type(
-        context, loom_global_load_result(source_op).values[0], result_type));
-    *out_plan = loom_low_lower_plan_make(
-        VM_CORE_DESCRIPTOR_REF_BUFFER_RODATA_LOAD, NULL);
+  const loom_location_entry_t* origin =
+      loom_source_file_location(module, op->location);
+  const iree_string_view_t file =
+      origin ? module->sources.entries[origin->file.source_id]
+             : iree_string_view_empty();
+  const iree_string_view_t message =
+      loom_error_constant_has_message(op)
+          ? loom_string_table_get(&module->strings,
+                                  loom_error_constant_message(op))
+          : iree_string_view_empty();
+  const iree_string_view_t keys[] = {
+      IREE_SVL("file_u16"),
+      IREE_SVL("line_u32"),
+      IREE_SVL("message_u16"),
+      IREE_SVL("status_u8"),
+  };
+  for (iree_host_size_t i = 0; i < IREE_ARRAYSIZE(keys); ++i) {
+    IREE_RETURN_IF_ERROR(
+        loom_builder_intern_string(loom_low_lower_context_builder(context),
+                                   keys[i], &attributes[i].name_id));
+  }
+  IREE_RETURN_IF_ERROR(
+      loom_vm_error_text(context, file, op->location, &attributes[0].value));
+  attributes[1].value = loom_attr_i64(origin ? origin->file.start_line : 0);
+  IREE_RETURN_IF_ERROR(
+      loom_vm_error_text(context, message, op->location, &attributes[2].value));
+  attributes[3].value = loom_attr_i64(loom_error_constant_code(op));
+  return iree_ok_status();
+}
+
+// Only the physical ABI needs concrete inactive fields. Source verification
+// already proved that these values accompany a nonempty cause. Seed every
+// register in the full return, including owning and borrowed refs.
+static iree_status_t loom_vm_emit_inactive_results(
+    loom_low_lower_context_t* context, const loom_op_t* op) {
+  const loom_low_descriptor_set_t* set =
+      loom_low_lower_context_descriptor_set(context);
+  loom_named_attr_t bits = {.name_id = LOOM_STRING_ID_INVALID,
+                            .value = loom_attr_i64(0)};
+  const loom_value_slice_t results = loom_error_poison_results(op);
+  for (uint16_t i = 0; i < results.count; ++i) {
+    const loom_value_id_t value = results.values[i];
+    const loom_type_t type = loom_low_lower_value_binding_type(context, value);
+    const loom_type_t payload = *loom_type_register_value_type(type);
+    loom_op_t* blank = NULL;
+    if (loom_type_is_scalar(payload)) {
+      if (bits.name_id == LOOM_STRING_ID_INVALID) {
+        IREE_RETURN_IF_ERROR(
+            loom_builder_intern_string(loom_low_lower_context_builder(context),
+                                       IREE_SV("bits"), &bits.name_id));
+      }
+      const loom_scalar_type_t scalar = loom_type_element_type(payload);
+      const uint32_t ordinal =
+          scalar == LOOM_SCALAR_TYPE_I64 || scalar == LOOM_SCALAR_TYPE_F64
+              ? VM_CORE_DESCRIPTOR_REF_CONSTANT_I64
+              : VM_CORE_DESCRIPTOR_REF_CONSTANT_I32;
+      const loom_low_lower_resolved_descriptor_t descriptor = {
+          .descriptor = &set->descriptors[ordinal]};
+      IREE_RETURN_IF_ERROR(loom_low_lower_emit_resolved_descriptor_const(
+          context, &descriptor, loom_make_named_attr_slice(&bits, 1), type,
+          op->location, &blank));
+    } else {
+      const loom_low_lower_resolved_descriptor_t descriptor = {
+          .descriptor = &set->descriptors[VM_CORE_DESCRIPTOR_REF_REF_NULL]};
+      IREE_RETURN_IF_ERROR(loom_low_lower_emit_resolved_descriptor_op(
+          context, &descriptor, NULL, 0, loom_named_attr_slice_empty(), &type,
+          1, NULL, 0, op->location, &blank));
+    }
+    IREE_RETURN_IF_ERROR(loom_low_lower_bind_value(
+        context, value, loom_op_const_results(blank)[0]));
   }
   return iree_ok_status();
 }
@@ -246,16 +360,24 @@ static iree_status_t loom_vm_emit_op(void* user_data,
                                      loom_low_lower_context_t* context,
                                      const loom_op_t* source_op,
                                      loom_low_lower_plan_t plan) {
-  loom_builder_t* builder = loom_low_lower_context_builder(context);
-  loom_string_id_t name = LOOM_STRING_ID_INVALID;
-  IREE_RETURN_IF_ERROR(
-      loom_builder_intern_string(builder, IREE_SV("rodata_u16"), &name));
-  const loom_named_attr_t attr = {
-      .name_id = name,
-      .value = loom_attr_symbol(loom_global_load_global(source_op)),
-  };
-  const loom_type_t result_type = loom_low_lower_value_binding_type(
-      context, loom_global_load_result(source_op).values[0]);
+  if (plan.id == LOOM_VM_PLAN_INACTIVE_RESULTS) {
+    return loom_vm_emit_inactive_results(context, source_op);
+  }
+  loom_named_attr_t attributes[4];
+  uint16_t count = 1;
+  if (plan.id == VM_CORE_DESCRIPTOR_REF_ERROR_CONSTANT) {
+    count = IREE_ARRAYSIZE(attributes);
+    IREE_RETURN_IF_ERROR(
+        loom_vm_error_constant_attributes(context, source_op, attributes));
+  } else {
+    IREE_RETURN_IF_ERROR(loom_builder_intern_string(
+        loom_low_lower_context_builder(context), IREE_SV("rodata_u16"),
+        &attributes[0].name_id));
+    attributes[0].value = loom_attr_symbol(loom_global_load_global(source_op));
+  }
+  const loom_value_id_t value = loom_op_const_results(source_op)[0];
+  const loom_type_t result_type =
+      loom_low_lower_value_binding_type(context, value);
   const loom_low_lower_resolved_descriptor_t descriptor = {
       .descriptor =
           &loom_low_lower_context_descriptor_set(context)->descriptors[plan.id],
@@ -263,11 +385,10 @@ static iree_status_t loom_vm_emit_op(void* user_data,
   loom_op_t* low_op = NULL;
   IREE_RETURN_IF_ERROR(loom_low_lower_emit_resolved_descriptor_op(
       context, &descriptor, NULL, 0,
-      (loom_named_attr_slice_t){.entries = &attr, .count = 1}, &result_type, 1,
-      NULL, 0, source_op->location, &low_op));
-  return loom_low_lower_bind_value(context,
-                                   loom_global_load_result(source_op).values[0],
-                                   loom_op_results(low_op)[0]);
+      loom_make_named_attr_slice(attributes, count), &result_type, 1, NULL, 0,
+      source_op->location, &low_op));
+  return loom_low_lower_bind_value(context, value,
+                                   loom_op_const_results(low_op)[0]);
 }
 
 // Reference allocations start null on every execution, including loop reuse.

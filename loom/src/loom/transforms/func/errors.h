@@ -31,6 +31,15 @@ iree_status_t loom_require_normal_exits(loom_pass_t* pass,
                                         loom_module_t* module,
                                         loom_region_t* region);
 
+// Tests the module type interner, including declaration-only arguments.
+bool loom_module_contains_error_type(const loom_module_t* module);
+
+// Projects errors to codes except in callable versions selected by |direct|,
+// an optional array of module->symbols.count booleans indexed by symbol.
+iree_status_t loom_project_error_values(loom_pass_t* pass,
+                                        loom_module_t* module,
+                                        const bool* direct);
+
 // Selects i32 as the representation of error values throughout an executable
 // module. Zero is empty. Messages and diagnostic origins have no runtime
 // representation under this policy.

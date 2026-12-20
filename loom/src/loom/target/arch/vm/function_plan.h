@@ -21,12 +21,6 @@
 extern "C" {
 #endif
 
-// Both declared ownership modes use the physical reference bank.
-static inline bool loom_vm_signature_kind_is_reference(uint16_t kind) {
-  return kind == IREE_VM_BYTECODE_SIGNATURE_KIND_REF ||
-         kind == IREE_VM_BYTECODE_SIGNATURE_KIND_PTR;
-}
-
 // Exact logical signature retained while building the program plan.
 typedef struct loom_vm_function_signature_t {
   // Physical argument/result counts. Program planning assigns descriptor_base.
@@ -61,8 +55,13 @@ typedef struct loom_vm_program_callable_t {
   uint16_t ordinal;
   // Source-ordered logical argument count.
   uint16_t argument_count;
-  // Canonical callable ordinal assigned by signature sorting.
+  // Interned field layout. Callable types with different yield permissions
+  // may share the same signature.
+  uint16_t signature_ordinal;
+  // Interned signature and behavior, used by exports, imports and calls.
   uint16_t callable_ordinal;
+  // Whether the function may suspend, independent of its result roles.
+  bool may_yield;
   // Wire control.call target kind, shared by local and imported calls.
   uint8_t target_kind;
   // Exact logical fields and their physical argument/result bank counts.
@@ -101,8 +100,8 @@ typedef struct loom_vm_program_build_t {
 
 // Schedules and allocates one planned VM function with the common frame
 // builder, then appends its final instruction stream to |stream|. |out_row|
-// preserves its caller-initialized callable ordinal and bytecode offset and
-// receives the final byte length and frame high waters. Branches target block
+// retains the callable ordinal, yield permission and bytecode offset and
+// receives the final byte length and frame requirements. Branches target block
 // markers using signed word offsets patched before this function returns.
 // Constants retain canonical Low form until planning chooses an equivalent
 // compact encoding of the complete value cell. Block offsets and byte lengths

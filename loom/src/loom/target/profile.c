@@ -80,6 +80,7 @@ static bool loom_target_profile_export_equal(
          iree_string_view_equal(lhs->calling_convention,
                                 rhs->calling_convention) &&
          lhs->abi_kind == rhs->abi_kind && lhs->linkage == rhs->linkage &&
+         lhs->may_yield == rhs->may_yield &&
          lhs->hal_kernel.required_workgroup_size.x ==
              rhs->hal_kernel.required_workgroup_size.x &&
          lhs->hal_kernel.required_workgroup_size.y ==

@@ -12,9 +12,10 @@
 
 // Bucket values store a u16 canonical ordinal and an index-domain tag. Static
 // type names retain their full string ID; inline handles use the validated
-// canonical declaration binding. Both source domains resolve only once.
+// canonical declaration binding. Builtins use their own type kind.
 #define LOOM_VM_REFERENCE_KEY_TAG (1u << 16)
 #define LOOM_VM_REFERENCE_DECLARATION_TAG (1u << 17)
+#define LOOM_VM_REFERENCE_BUILTIN_TAG (1u << 18)
 #define LOOM_VM_REFERENCE_SEGMENT_CAPACITY 32u
 
 static const loom_vm_reference_entry_t* loom_vm_reference_entry(
@@ -88,14 +89,18 @@ iree_status_t loom_vm_reference_plan_bind(loom_vm_reference_plan_t* plan,
         LOOM_VM_REFERENCE_SEGMENT_CAPACITY * sizeof(loom_vm_reference_entry_t),
         iree_alignof(loom_vm_reference_entry_t), &plan->overflow);
   }
-  const uint32_t source_tag =
-      loom_type_is_reference(type) ? LOOM_VM_REFERENCE_DECLARATION_TAG : 0;
-  const uint32_t source_id =
-      loom_type_is_reference(type) ? loom_type_reference_declaration_id(type)
-      : loom_type_is_buffer(type)  ? LOOM_STRING_ID_INVALID
-                                   : loom_type_dialect_name_id(type);
-  // Odd multiplication modulo 2^32 preserves every source ID bit, including
-  // the built-in buffer sentinel. It is an identity encoding, not a lossy hash.
+  uint32_t source_tag, source_id;
+  if (loom_type_is_reference(type)) {
+    source_tag = LOOM_VM_REFERENCE_DECLARATION_TAG;
+    source_id = loom_type_reference_declaration_id(type);
+  } else if (loom_type_is_dialect(type)) {
+    source_tag = 0;
+    source_id = loom_type_dialect_name_id(type);
+  } else {
+    source_tag = LOOM_VM_REFERENCE_BUILTIN_TAG;
+    source_id = loom_type_kind(type);
+  }
+  // Odd multiplication modulo 2^32 preserves all ID bits in each domain.
   const uint32_t source_hash = source_id * 2654435769u;
   const loom_vm_reference_query_t source_query = {.plan = plan,
                                                   .source_tag = source_tag};

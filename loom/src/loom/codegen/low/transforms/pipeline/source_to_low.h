@@ -17,6 +17,10 @@
 extern "C" {
 #endif
 
+// Selects the representation of portable errors after callgraph specialization.
+const loom_pass_info_t* loom_project_errors_pass_info(void);
+iree_status_t loom_project_errors_run(loom_pass_t* pass, loom_module_t* module);
+
 const loom_pass_info_t* loom_low_source_to_low_pass_info(void);
 
 iree_status_t loom_low_source_to_low_create(loom_pass_t* pass,

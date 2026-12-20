@@ -113,6 +113,27 @@ class RequestTest(unittest.TestCase):
                 self.assertEqual(result.stdout, "")
                 self.assertIn("require text service version 2", result.stderr)
 
+    def test_raised_result_preserves_chat_without_render_context(self):
+        source = (
+            (PACKAGE / "control.loom")
+            .read_text()
+            .replace("func.def public @chat_begin(", "func.def @fixture_begin(")
+        )
+        source += """
+func.def public @chat_begin(%request: buffer, %tools: buffer) -> (buffer, error {role = raised}, i64) {
+  %prefix = buffer.constant utf8("") : buffer
+  %ok = error.none : error
+  %state = scalar.constant 0 : i64
+  func.return %prefix, %ok, %state : buffer, error, i64
+}
+"""
+        with tempfile.TemporaryDirectory() as root:
+            control = Path(root) / "control.loom"
+            control.write_text(source)
+            result = self.execute(self.request(), "bx", control=control)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)["checkpoint"], "abxabx")
+
     def test_output_controls_require_both_callbacks(self):
         source = (PACKAGE / "control.loom").read_text()
         for before, after in (

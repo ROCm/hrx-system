@@ -16,6 +16,7 @@
 #include "iree/testing/gtest.h"
 #include "iree/testing/status_matchers.h"
 #include "iree/vm/buffer.h"
+#include "iree/vm/error.h"
 #include "iree/vm/module_test_util.h"
 #include "iree/vm/sync.h"
 #include "loom/model/card.h"
@@ -70,8 +71,8 @@ class ProgramTest : public ::testing::Test {
     IREE_ASSERT_OK(loom_runtime_input_module_create(environment_, nullptr,
                                                     host_allocator_, &input_));
     const iree_string_view_t roots[] = {
-        IREE_SVL("scalars"), IREE_SVL("references"), IREE_SVL("empty"),
-        IREE_SVL("uppercase")};
+        IREE_SVL("scalars"),   IREE_SVL("references"), IREE_SVL("empty"),
+        IREE_SVL("uppercase"), IREE_SVL("diagnostic"), IREE_SVL("delayed")};
     const loom_runtime_sources_t sources = {.base_directory = IREE_SV(".")};
     IREE_ASSERT_OK(loom_runtime_program_allocate(
         target_environment_, environment_, &sources,
@@ -100,7 +101,7 @@ class ProgramTest : public ::testing::Test {
   loomc_target_environment_t* target_environment_ = nullptr;
   // Canonical reference namespace outliving every module and returned value.
   iree_vm_environment_t* environment_ = nullptr;
-  // VM buffer identities used by the host call contract.
+  // Builtin VM identities used by the host call contract.
   iree_vm_ref_types_t vm_types_ = {};
   // HAL identities, with no device or GPU allocation required by these tests.
   iree_hal_vm_types_t hal_types_ = {};
@@ -470,6 +471,48 @@ TEST(ProgramBindingTest, PreservesDeclaredReferenceMode) {
     IREE_EXPECT_STATUS_IS(IREE_STATUS_UNIMPLEMENTED,
                           loom_runtime_program_bind(program, 1, &binding));
   }
+}
+
+TEST_F(ProgramTest, OnlyTheDesignatedErrorLeavesTheOrdinaryTuple) {
+  const auto name = IREE_SV("diagnostic");
+  const iree_vm_signature_type_t condition = Scalar(IREE_VM_SCALAR_TYPE_I32);
+  const iree_vm_signature_type_t outputs[] = {Scalar(IREE_VM_SCALAR_TYPE_I64),
+                                              Reference(vm_types_.error),
+                                              Reference(vm_types_.error)};
+  ExpectInvalidContract(Bind(name, {&condition, 1}, {outputs, 3}),
+                        "result count mismatch", "source declares 2");
+  IREE_ASSERT_OK(Bind(name, {&condition, 1}, {outputs, 2}));
+  for (int32_t fail : {0, 1}) {
+    iree_vm_variant_t arguments[] = {iree_vm_variant_from_i32(fail)};
+    iree_vm_variant_t results[] = {iree_vm_variant_from_i32(7),
+                                   iree_vm_variant_from_i32(9)};
+    iree_vm_error_t* raised = nullptr;
+    IREE_ASSERT_OK(
+        iree_vm_invoke(loom_runtime_program_invocation(program_), function_,
+                       iree_vm_variant_span_from_array(arguments),
+                       iree_vm_variant_span_from_array(results), &raised));
+    iree_vm_error_t* problem = raised;
+    if (fail) {
+      ASSERT_NE(raised, nullptr);
+      EXPECT_EQ(results[0].payload, 7u);
+      EXPECT_EQ(results[1].payload, 9u);
+    } else {
+      ASSERT_EQ(raised, nullptr);
+      EXPECT_EQ(results[0].payload, 42u);
+      IREE_ASSERT_OK(iree_vm_error_ptr_from_variant_move(
+          &vm_types_, &results[1], &problem));
+    }
+    EXPECT_EQ(iree_vm_error_code(problem), IREE_STATUS_INVALID_ARGUMENT);
+    iree_vm_error_release(problem);
+  }
+}
+
+TEST_F(ProgramTest, SynchronousBindingRejectsYieldPermission) {
+  IREE_ASSERT_OK(Bind(IREE_SV("empty"), {}, {}));
+  const iree_vm_function_t saved = function_;
+  ExpectInvalidContract(Bind(IREE_SV("delayed"), {}, {}),
+                        "must be synchronous");
+  EXPECT_EQ(std::memcmp(&saved, &function_, sizeof(saved)), 0);
 }
 
 TEST_F(ProgramTest, BindingDoesNotInvokeSourceAndRemainsCallable) {

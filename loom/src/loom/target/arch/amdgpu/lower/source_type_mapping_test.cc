@@ -200,8 +200,9 @@ class AmdgpuSourceTypeMappingTest : public ::testing::Test {
     IREE_ASSERT_OK(loom_low_func_def_build(
         &builder, 0, 0, 0, 0, 0, 0, 0, 0, 0, representation,
         loom_symbol_ref_null(), 0, {}, {}, LOOM_STRING_ID_INVALID, {},
-        {0, symbol}, &carrier, 1, &carrier, 1, nullptr, 0,
-        loom_parameterized_attr_array_empty(), nullptr, 0,
+        {0, symbol}, &carrier, 1,
+        /*signature_flags=*/iree_const_byte_span_empty(), &carrier, 1, nullptr,
+        0, loom_parameterized_attr_array_empty(), nullptr, 0,
         LOOM_LOCATION_UNKNOWN, &helper));
     loom_block_t* entry =
         loom_region_entry_block(loom_low_func_def_body(helper));

@@ -10,6 +10,7 @@ import pytest
 from iree.vm.bytecode.spec.isa import ControlFlow, FieldRole, Suspension
 from iree.vm.bytecode.spec.isa.core.buffer import BUFFER_RODATA_LOAD
 from iree.vm.bytecode.spec.isa.core.constant import CONSTANT_I32, CONSTANT_I64
+from iree.vm.bytecode.spec.isa.core.error import ERROR_CONSTANT
 from iree.vm.bytecode.spec.isa.core.float import (
     FloatBinarySemantics,
     FloatClampSemantics,
@@ -326,6 +327,7 @@ def test_lowering_uses_the_projected_descriptors():
         if descriptor.encoding_id
         not in (
             BUFFER_RODATA_LOAD.opcode,
+            ERROR_CONSTANT.opcode,
             REF_STACK_DISCARD_RANGE.opcode,
             SPAN_FROM_BUFFER.opcode,
         )

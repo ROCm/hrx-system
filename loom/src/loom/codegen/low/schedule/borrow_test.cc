@@ -72,6 +72,7 @@ class BorrowPlanTest : public ::testing::Test {
         /*effect_contract=*/0, /*temperature=*/0, /*inline_policy=*/0,
         /*allocation=*/0, /*schedule=*/0, contract_id, /*target=*/{}, /*abi=*/0,
         {}, {}, LOOM_STRING_ID_INVALID, {}, {0, symbol}, &owner_type_, 1,
+        /*signature_flags=*/iree_const_byte_span_empty(),
         /*result_types=*/nullptr, /*result_count=*/0,
         /*tied_results=*/nullptr, /*tied_result_count=*/0,
         loom_parameterized_attr_array_empty(),

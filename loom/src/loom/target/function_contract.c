@@ -78,8 +78,23 @@ static bool loom_target_function_contract_mul_u64(uint64_t lhs, uint64_t rhs,
   return true;
 }
 
+static iree_status_t loom_target_function_contract_reject_constraint(
+    iree_diagnostic_emitter_t diagnostic_emitter, const loom_op_t* function_op,
+    iree_string_view_t function_name, iree_string_view_t target_name,
+    iree_string_view_t constraint_key, bool* out_valid) {
+  const loom_diagnostic_param_t params[] = {
+      loom_param_string(function_name),
+      loom_param_string(target_name),
+      loom_param_string(constraint_key),
+  };
+  return loom_target_function_contract_reject(
+      diagnostic_emitter, function_op, LOOM_ERR_TARGET_022, params,
+      IREE_ARRAYSIZE(params), out_valid);
+}
+
 static iree_status_t loom_target_function_contract_apply_abi_attrs(
     const loom_module_t* module, const loom_func_symbol_facts_t* func_facts,
+    iree_string_view_t target_name,
     iree_diagnostic_emitter_t diagnostic_emitter, loom_named_attr_slice_t attrs,
     loom_target_export_plan_t* export_plan, bool* out_valid) {
   iree_status_t status = iree_ok_status();
@@ -94,6 +109,15 @@ static iree_status_t loom_target_function_contract_apply_abi_attrs(
         entry->value.kind == LOOM_ATTR_STRING) {
       export_plan->calling_convention =
           loom_string_table_get(&module->strings, entry->value.string_id);
+    } else if (export_plan->abi_kind == LOOM_TARGET_ABI_VM_FUNCTION &&
+               iree_string_view_equal(name, IREE_SV("may_yield"))) {
+      if (entry->value.kind == LOOM_ATTR_BOOL) {
+        export_plan->may_yield = loom_attr_as_bool(entry->value);
+      } else {
+        status = loom_target_function_contract_reject_constraint(
+            diagnostic_emitter, func_facts->func_op, func_facts->name,
+            target_name, IREE_SV("abi.may_yield must be boolean"), out_valid);
+      }
     } else {
       const loom_diagnostic_param_t params[] = {
           loom_param_string(func_facts->name),
@@ -140,20 +164,6 @@ static iree_status_t loom_target_function_contract_lookup_target(
   *out_target = target;
   *out_valid = true;
   return iree_ok_status();
-}
-
-static iree_status_t loom_target_function_contract_reject_constraint(
-    iree_diagnostic_emitter_t diagnostic_emitter, const loom_op_t* function_op,
-    iree_string_view_t function_name, iree_string_view_t target_name,
-    iree_string_view_t constraint_key, bool* out_valid) {
-  const loom_diagnostic_param_t params[] = {
-      loom_param_string(function_name),
-      loom_param_string(target_name),
-      loom_param_string(constraint_key),
-  };
-  return loom_target_function_contract_reject(
-      diagnostic_emitter, function_op, LOOM_ERR_TARGET_022, params,
-      IREE_ARRAYSIZE(params), out_valid);
 }
 
 static iree_status_t loom_target_function_contract_reject_flat_range(
@@ -377,6 +387,9 @@ static iree_status_t loom_target_function_contract_resolve_scoped_bundle(
   };
   loom_target_bundle_storage_rebind(out_bundle_storage);
   out_bundle_storage->export_plan.name = func_facts->name;
+  // Suspension permission belongs to the individual callable, even
+  // when it inherits a target context from a yielding caller.
+  out_bundle_storage->export_plan.may_yield = false;
   out_bundle_storage->export_plan.export_symbol = iree_string_view_empty();
   if (scope == LOOM_TARGET_FUNCTION_CONTRACT_SCOPE_MODULE_INTERNAL) {
     const loom_target_hal_kernel_abi_t default_hal_kernel =
@@ -402,8 +415,8 @@ static iree_status_t loom_target_function_contract_resolve_scoped_bundle(
   }
   *out_valid = true;
   IREE_RETURN_IF_ERROR(loom_target_function_contract_apply_abi_attrs(
-      module, func_facts, diagnostic_emitter, func_facts->abi_attrs,
-      &out_bundle_storage->export_plan, out_valid));
+      module, func_facts, target_name, diagnostic_emitter,
+      func_facts->abi_attrs, &out_bundle_storage->export_plan, out_valid));
   if (!*out_valid) {
     return iree_ok_status();
   }

@@ -118,11 +118,13 @@ TEST(VMModuleBinaryTest, ReadsDerivedTablesAcrossBatchBoundaries) {
   constexpr uint16_t kCount = 67;
   const std::string text(kCount, 'x');
   std::vector<iree_string_view_t> strings(kCount);
+  std::vector<iree_vm_bytecode_v0_callable_type_row_t> callables(kCount);
   std::vector<iree_vm_bytecode_v0_signature_row_t> signatures(kCount);
   std::vector<iree_vm_bytecode_v0_signature_descriptor_row_t> descriptors;
   std::vector<loom_vm_rodata_plan_t> blocks(kCount);
   for (uint16_t i = 0; i < kCount; ++i) {
     strings[i] = iree_make_string_view(text.data(), i);
+    callables[i].signature_ordinal_u16 = i;
     signatures[i].descriptor_base_u32 = (uint32_t)descriptors.size();
     signatures[i].argument_count_u16 = i;
     signatures[i].argument_value_count_u16 = i;
@@ -134,6 +136,8 @@ TEST(VMModuleBinaryTest, ReadsDerivedTablesAcrossBatchBoundaries) {
   const loom_vm_program_plan_t program = {
       .strings = strings.data(),
       .string_count = kCount,
+      .callable_types = callables.data(),
+      .callable_type_count = kCount,
       .signatures = signatures.data(),
       .signature_count = kCount,
       .signature_descriptors = descriptors.data(),

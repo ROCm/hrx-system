@@ -15,6 +15,7 @@
 #include "loom/ir/module.h"
 #include "loom/ops/global/ops.h"
 #include "loom/ops/low/ops.h"
+#include "loom/ops/signature_flags.h"
 #include "loom/target/arch/vm/descriptors/descriptors.h"
 #include "loom/target/arch/vm/function_plan.h"
 #include "loom/target/arch/vm/ops/type_builders.h"
@@ -25,11 +26,8 @@
 // A signature is ordered by argument count/types then result count/types,
 // exactly as the wire callable table requires. Ordinals are assigned by
 // sorting once; the runtime performs no hashing or interning.
-static int loom_vm_signature_compare(const void* lhs_ptr, const void* rhs_ptr) {
-  const loom_vm_program_callable_t* lhs =
-      *(const loom_vm_program_callable_t* const*)lhs_ptr;
-  const loom_vm_program_callable_t* rhs =
-      *(const loom_vm_program_callable_t* const*)rhs_ptr;
+static int loom_vm_signature_compare(const loom_vm_program_callable_t* lhs,
+                                     const loom_vm_program_callable_t* rhs) {
   int comparison = (int)lhs->argument_count - (int)rhs->argument_count;
   if (comparison) {
     return comparison;
@@ -64,6 +62,15 @@ static int loom_vm_signature_compare(const void* lhs_ptr, const void* rhs_ptr) {
     }
   }
   return 0;
+}
+
+static int loom_vm_callable_compare(const void* lhs_ptr, const void* rhs_ptr) {
+  const loom_vm_program_callable_t* lhs =
+      *(const loom_vm_program_callable_t* const*)lhs_ptr;
+  const loom_vm_program_callable_t* rhs =
+      *(const loom_vm_program_callable_t* const*)rhs_ptr;
+  const int order = loom_vm_signature_compare(lhs, rhs);
+  return order ? order : (int)lhs->may_yield - (int)rhs->may_yield;
 }
 
 static int loom_vm_export_compare(const void* lhs_ptr, const void* rhs_ptr) {
@@ -147,7 +154,7 @@ static bool loom_vm_signature_type(const loom_module_t* module,
       *out_kind |= modifier;
       return true;
     }
-    if (loom_type_is_buffer(*value_type) ||
+    if (loom_type_is_buffer(*value_type) || loom_type_is_error(*value_type) ||
         (loom_type_is_dialect(*value_type) &&
          loom_type_dialect_param_count(*value_type) == 0)) {
       *out_kind = IREE_VM_BYTECODE_SIGNATURE_KIND_REF;
@@ -240,11 +247,13 @@ static iree_status_t loom_vm_program_collect(
         .results = {loom_op_results(op), op->result_count},
     };
     entry->arguments = loom_func_like_arg_ids(function, &entry->argument_count);
+    const loom_target_facts_t* facts =
+        entry->function_version ? entry->function_version->function_target_facts
+                                : NULL;
+    const loom_target_bundle_t* bundle = loom_target_facts_bundle(facts);
+    entry->may_yield = bundle && bundle->export_plan->may_yield;
     loom_diagnostic_export_scope_t scope = {
-        .export_name = loom_target_facts_export_name(
-            entry->function_version
-                ? entry->function_version->function_target_facts
-                : NULL),
+        .export_name = loom_target_facts_export_name(facts),
         .target = emitter,
     };
     const iree_diagnostic_emitter_t function_emitter =
@@ -363,6 +372,8 @@ static iree_status_t loom_vm_program_resolve_signatures(
     const iree_diagnostic_emitter_t function_emitter =
         loom_diagnostic_export_scope_emitter(&scope);
     const uint32_t field_count = entry->argument_count + entry->results.count;
+    const uint32_t raised_field = (uint32_t)entry->argument_count +
+                                  loom_func_like_raised_result(entry->function);
     entry->signature.row.argument_count_u16 = entry->argument_count;
     entry->signature.row.result_count_u16 = entry->results.count;
     for (uint32_t j = 0;
@@ -382,10 +393,20 @@ static iree_status_t loom_vm_program_resolve_signatures(
       } else {
         iree_vm_bytecode_v0_signature_row_t* row = &entry->signature.row;
         uint16_t* bank_count = NULL;
+        if (j == raised_field) {
+          descriptors[j].kind_u16 = IREE_VM_BYTECODE_SIGNATURE_KIND_RAISED;
+        }
         const bool is_reference =
-            loom_vm_signature_kind_is_reference(descriptors[j].kind_u16);
+            iree_vm_module_signature_type_kind_is_ref(descriptors[j].kind_u16);
         const bool is_span =
             iree_vm_module_signature_type_kind_is_span(descriptors[j].kind_u16);
+        if (is_span && entry->may_yield) {
+          accepted = false;
+          status = loom_target_artifact_emit_requirement(
+              function_emitter, entry->function.op, IREE_SV("VM"),
+              IREE_SV("a synchronous callable for borrowed spans"));
+          break;
+        }
         if (is_span && j >= entry->argument_count) {
           accepted = false;
           status = loom_target_artifact_emit_requirement(
@@ -513,14 +534,25 @@ static iree_status_t loom_vm_program_build_metadata(
     }
   }
 
-  qsort(sorted, program->count, sizeof(*sorted), loom_vm_signature_compare);
+  qsort(sorted, program->count, sizeof(*sorted), loom_vm_callable_compare);
+  uint64_t descriptor_count = 0;
+  uint32_t signature_count = 0;
   uint32_t callable_count = 0;
+  const loom_vm_program_callable_t* previous = NULL;
   for (uint32_t i = 0; i < program->count; ++i) {
     loom_vm_program_callable_t* entry = sorted[i];
-    if (!callable_count ||
-        loom_vm_signature_compare(&sorted[callable_count - 1], &entry)) {
-      sorted[callable_count++] = entry;
+    const bool new_signature =
+        !previous || loom_vm_signature_compare(previous, entry);
+    if (new_signature) {
+      descriptor_count +=
+          (uint64_t)entry->argument_count + entry->results.count;
+      ++signature_count;
     }
+    if (new_signature || entry->may_yield != previous->may_yield) {
+      sorted[callable_count++] = entry;
+      previous = entry;
+    }
+    entry->signature_ordinal = (uint16_t)(signature_count - 1);
     entry->callable_ordinal = (uint16_t)(callable_count - 1);
   }
 
@@ -635,21 +667,20 @@ static iree_status_t loom_vm_program_build_metadata(
     string_byte_length += (uint32_t)strings[i].size;
   }
 
-  uint64_t descriptor_count = 0;
-  for (uint32_t i = 0; i < callable_count; ++i) {
-    descriptor_count +=
-        (uint64_t)sorted[i]->argument_count + sorted[i]->results.count;
-  }
   if (descriptor_count > UINT32_MAX) {
     return loom_target_artifact_emit_limit(
         emitter, NULL, IREE_SV("VM"), IREE_SV("signature descriptor count"),
         descriptor_count, UINT32_MAX);
   }
+  iree_vm_bytecode_v0_callable_type_row_t* callable_types = NULL;
   iree_vm_bytecode_v0_signature_row_t* signatures = NULL;
   iree_vm_bytecode_v0_signature_descriptor_row_t* signature_descriptors = NULL;
   if (callable_count) {
+    IREE_RETURN_IF_ERROR(iree_arena_allocate_array(plan_arena, callable_count,
+                                                   sizeof(*callable_types),
+                                                   (void**)&callable_types));
     IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
-        plan_arena, callable_count, sizeof(*signatures), (void**)&signatures));
+        plan_arena, signature_count, sizeof(*signatures), (void**)&signatures));
   }
   IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
       plan_arena, iree_max(descriptor_count, UINT64_C(1)),
@@ -657,8 +688,18 @@ static iree_status_t loom_vm_program_build_metadata(
   uint32_t descriptor_base = 0;
   for (uint32_t i = 0; i < callable_count; ++i) {
     const loom_vm_program_callable_t* entry = sorted[i];
-    signatures[i] = entry->signature.row;
-    signatures[i].descriptor_base_u32 = descriptor_base;
+    const uint16_t ordinal = entry->signature_ordinal;
+    callable_types[i] = (iree_vm_bytecode_v0_callable_type_row_t){
+        .signature_ordinal_u16 = ordinal,
+        .flags_u16 = entry->may_yield
+                         ? IREE_VM_BYTECODE_CALLABLE_TYPE_FLAG_MAY_YIELD
+                         : 0,
+    };
+    if (i && sorted[i - 1]->signature_ordinal == ordinal) {
+      continue;
+    }
+    signatures[ordinal] = entry->signature.row;
+    signatures[ordinal].descriptor_base_u32 = descriptor_base;
     const uint32_t field_count = entry->argument_count + entry->results.count;
     if (field_count) {
       memcpy(&signature_descriptors[descriptor_base], entry->signature.fields,
@@ -687,8 +728,10 @@ static iree_status_t loom_vm_program_build_metadata(
   out_plan->reference_group_count = reference_group_count;
   out_plan->reference_entries = reference_entries;
   out_plan->reference_count = references.count;
+  out_plan->callable_types = callable_types;
+  out_plan->callable_type_count = callable_count;
   out_plan->signatures = signatures;
-  out_plan->signature_count = callable_count;
+  out_plan->signature_count = signature_count;
   out_plan->signature_descriptors = signature_descriptors;
   out_plan->signature_descriptor_count = (uint32_t)descriptor_count;
   out_plan->import_groups = import_groups;
@@ -735,6 +778,8 @@ static iree_status_t loom_vm_program_build_functions(
     const iree_io_stream_pos_t offset = iree_io_stream_offset(stream);
     iree_vm_bytecode_v0_function_row_t row = {
         .callable_type_ordinal_u16 = entry->callable_ordinal,
+        .flags_u16 =
+            entry->may_yield ? IREE_VM_BYTECODE_FUNCTION_FLAG_MAY_YIELD : 0,
         .bytecode_offset_u32 = (uint32_t)offset,
     };
     bool function_accepted = false;

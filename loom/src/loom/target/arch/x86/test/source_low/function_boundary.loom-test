@@ -34,3 +34,17 @@ func.def public abi(object_function, {calling_convention = "sysv"}) @identity(%v
 low.func.def public target<x86.scalar.core> abi(object_function, {calling_convention = "sysv"}) @identity(%value: reg<x86.gpr64>) -> (reg<x86.gpr64>) asm {
   return %value
 }
+
+// ====
+
+// RUN: emit source-low target=x86:scalar output=low
+// Ordinary errors use the target's integer ABI when it has no error owner.
+func.def public @report(%cause: error) -> (i32) {
+  %code = error.code %cause : error -> i32
+  func.return %code : i32
+}
+
+// ----
+low.func.def public target<x86.scalar.core> abi(object_function) @report(%cause: reg<x86.gpr32>) -> (reg<x86.gpr32>) asm {
+  return %cause
+}

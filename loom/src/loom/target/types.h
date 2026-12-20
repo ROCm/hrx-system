@@ -304,6 +304,8 @@ typedef struct loom_target_export_plan_t {
   loom_target_abi_kind_t abi_kind;
   // ABI-required linkage for exported object functions or entry points.
   loom_target_linkage_t linkage;
+  // Whether a VM function may suspend before completing its call.
+  bool may_yield;
   // HAL kernel ABI facts when abi_kind is LOOM_TARGET_ABI_HAL_KERNEL.
   loom_target_hal_kernel_abi_t hal_kernel;
 } loom_target_export_plan_t;
