@@ -1431,6 +1431,21 @@ static iree_status_t loom_type_propagator_process_op_constraints(
     return iree_ok_status();
   }
 
+  const loom_func_like_t function = propagator->function;
+  if (function.op &&
+      loom_func_like_op_is_return(propagator->module, function, op)) {
+    // A refined result signature constrains every return, including inactive
+    // fields with no local value facts. Transfer only its static structure,
+    // exactly as for a CFG block signature. Each return keeps its own SSA
+    // dependencies until they specialize.
+    IREE_RETURN_IF_ERROR(loom_type_propagator_forward_source_tuple(
+        propagator, loom_op_const_results(function.op),
+        loom_op_const_operands(op), function.op->result_count));
+    if (propagator->conflict) {
+      return iree_ok_status();
+    }
+  }
+
   if (vtable->constraint_count > 0 && vtable->constraints) {
     for (uint8_t i = vtable->operand_dictionary_count;
          i < vtable->constraint_count; ++i) {

@@ -42,6 +42,11 @@ bool loom_op_is_trivially_dead(const loom_module_t* module,
 // Operation and region mutation
 //===----------------------------------------------------------------------===//
 
+// Transfers intact regions between two headers in the same block. The
+// replacement has empty slots at the same ordinals. Transfer before
+// unlinking |source| to preserve the nested operations' counted effects.
+void loom_op_transfer_regions(loom_op_t* source, loom_op_t* replacement);
+
 // Removes selected results from a variadic-result op and compacts trailing
 // storage in-place.
 //

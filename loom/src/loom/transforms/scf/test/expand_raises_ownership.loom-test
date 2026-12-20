@@ -1,0 +1,575 @@
+// RUN: pass expand-raises,cfg-simplify,canonicalize,dce,cfg-simplify,ownership-lifetime
+
+// A cleanup can cancel an early return. Its pending frame must stay alive
+// through finish and retire before the outer catch acquires a replacement.
+type.decl import("media", "frame") @Frame
+
+func.decl import("media") @acquire() -> (ref<@Frame>)
+
+func.decl import("media") @finish()
+
+func.def public @take(%early: i1, %cancel: i1) -> (ref<@Frame>) {
+  scf.try {
+    scf.try {
+      func.exit %early : i1 {
+        %frame = func.call @acquire() : () -> (ref<@Frame>)
+        func.return %frame : ref<@Frame>
+      }
+    } finally {
+      func.call @finish() : ()
+      scf.if %cancel {
+        %problem = error.constant<aborted> : error
+        scf.throw %problem : error
+      }
+    }
+  } catch(%cause: error) {
+    %replacement = func.call @acquire() : () -> (ref<@Frame>)
+    func.return %replacement : ref<@Frame>
+  }
+  %empty = ref.null : ref<@Frame>
+  func.return %empty : ref<@Frame>
+}
+
+// ----
+type.decl import("media", "frame") @Frame
+
+func.decl import("media") @acquire() -> (ref<@Frame>)
+
+func.decl import("media") @finish()
+
+func.def public @take(%early: i1, %cancel: i1) -> (ref<@Frame>) {
+  cfg.cond_br %early, ^_bb1, ^_bb2
+^_bb1:
+  %frame = func.call @acquire() : () -> (ref<@Frame>)
+  %14 = scalar.constant 1 : i1
+  cfg.br ^_bb3(%frame: ref<@Frame>, %14: i1)
+^_bb2:
+  %12 = ref.null : ref<@Frame>
+  %13 = scalar.constant 0 : i1
+  cfg.br ^_bb3(%12: ref<@Frame>, %13: i1)
+^_bb3(%10: ref<@Frame>, %11: i1):
+  func.call @finish() : ()
+  cfg.cond_br %cancel, ^_bb4, ^_bb5
+^_bb4:
+  ref.release %10 : ref<@Frame>
+  %replacement = func.call @acquire() : () -> (ref<@Frame>)
+  func.return %replacement : ref<@Frame>
+^_bb5:
+  cfg.cond_br %11, ^_bb6, ^_bb7
+^_bb6:
+  func.return %10 : ref<@Frame>
+^_bb7:
+  ref.release %10 : ref<@Frame>
+  %empty = ref.null : ref<@Frame>
+  func.return %empty : ref<@Frame>
+}
+
+// ====
+
+// RUN: pass expand-raises,cfg-simplify,canonicalize,dce,cfg-simplify,ownership-lifetime
+
+// This cleanup never resumes. Both paths transfer an owner, and only the
+// yielding path transfers a second one. The scalar payload has no observer.
+type.decl import("media", "frame") @Frame
+
+func.decl import("media") @acquire() -> (ref<@Frame>)
+
+func.decl import("media") @finish()
+
+func.def public @abandon(%early: i1) -> (ref<@Frame>, i32) {
+  scf.try {
+    %first, %second = scf.try -> (ref<@Frame>, ref<@Frame>) {
+      %frame = func.call @acquire() : () -> (ref<@Frame>)
+      func.exit %early : i1 {
+        %c0 = scalar.constant 0 : i32
+        func.return %frame, %c0 : ref<@Frame>, i32
+      }
+      %other = func.call @acquire() : () -> (ref<@Frame>)
+      scf.yield %frame, %other : ref<@Frame>, ref<@Frame>
+    } finally {
+      func.call @finish() : ()
+      %problem = error.constant<aborted> : error
+      scf.throw %problem : error
+    }
+    ref.release %second : ref<@Frame>
+    %ok = scalar.constant 0 : i32
+    func.return %first, %ok : ref<@Frame>, i32
+  } catch(%cause: error) {
+    %code = error.code %cause : error -> i32
+    %fallback = func.call @acquire() : () -> (ref<@Frame>)
+    func.return %fallback, %code : ref<@Frame>, i32
+  }
+  func.unreachable
+}
+
+// ----
+type.decl import("media", "frame") @Frame
+
+func.decl import("media") @acquire() -> (ref<@Frame>)
+
+func.decl import("media") @finish()
+
+func.def public @abandon(%early: i1) -> (ref<@Frame>, i32) {
+  %frame = func.call @acquire() : () -> (ref<@Frame>)
+  cfg.cond_br %early, ^_bb1, ^_bb2
+^_bb1:
+  %19 = ref.null : ref<@Frame>
+  cfg.br ^_bb3(%frame: ref<@Frame>, %19: ref<@Frame>)
+^_bb2:
+  %other = func.call @acquire() : () -> (ref<@Frame>)
+  cfg.br ^_bb3(%frame: ref<@Frame>, %other: ref<@Frame>)
+^_bb3(%17: ref<@Frame>, %18: ref<@Frame>):
+  func.call @finish() : ()
+  ref.release %17 : ref<@Frame>
+  ref.release %18 : ref<@Frame>
+  %code = scalar.constant 10 : i32
+  %fallback = func.call @acquire() : () -> (ref<@Frame>)
+  func.return %fallback, %code : ref<@Frame>, i32
+}
+
+// ====
+
+// RUN: pass expand-raises,cfg-simplify,canonicalize,dce,cfg-simplify,ownership-lifetime
+
+// Retrying still needs the original frame. Leave it in place through
+// cleanup and release it only when cancellation reaches the outer catch.
+type.decl import("media", "frame") @Frame
+
+func.decl import("media") @finish()
+
+func.def public @take(%frame: ref<@Frame>, %ready: i1, %cancel: i1, %count: index) -> (ref<@Frame>) {
+  %c0 = index.constant 0 : index
+  %c1 = index.constant 1 : index
+  scf.try {
+    scf.for %i = [%c0 to %count step %c1] {
+      scf.try {
+        func.exit %ready : i1 {
+          func.return %frame : ref<@Frame>
+        }
+      } finally {
+        func.call @finish() : ()
+        scf.if %cancel {
+          %problem = error.constant<aborted> : error
+          scf.throw %problem : error
+        }
+      }
+    }
+    func.return %frame : ref<@Frame>
+  } catch(%cause: error) {
+    %absent = ref.null : ref<@Frame>
+    func.return %absent : ref<@Frame>
+  }
+  func.unreachable
+}
+
+// ----
+type.decl import("media", "frame") @Frame
+
+func.decl import("media") @finish()
+
+func.def public @take(%frame: ref<@Frame>, %ready: i1, %cancel: i1, %count: index) -> (ref<@Frame>) {
+  %c0 = index.constant 0 : index
+  %c1 = index.constant 1 : index
+  cfg.br ^_bb1(%c0: index)
+^_bb1(%11: index):
+  %13 = index.cmp slt, %11, %count : index
+  cfg.cond_br %13, ^_bb2, ^_bb8
+^_bb2:
+  %i = index.assume %11 [range(%11, 0, 9223372036854775806), lt(%11, %count)] : index
+  cfg.cond_br %ready, ^_bb3, ^_bb4
+^_bb3:
+  %19 = scalar.constant 1 : i1
+  cfg.br ^_bb5(%19: i1)
+^_bb4:
+  %18 = scalar.constant 0 : i1
+  cfg.br ^_bb5(%18: i1)
+^_bb5(%16: i1):
+  func.call @finish() : ()
+  cfg.cond_br %cancel, ^_bb6, ^_bb7
+^_bb6:
+  ref.release %frame : ref<@Frame>
+  %absent = ref.null : ref<@Frame>
+  func.return %absent : ref<@Frame>
+^_bb7:
+  cfg.cond_br %16, ^_bb8, ^_bb9
+^_bb8:
+  func.return %frame : ref<@Frame>
+^_bb9:
+  %14 = index.add %i, %c1 : index
+  cfg.br ^_bb1(%14: index)
+}
+
+// ====
+
+// RUN: pass expand-raises,cfg-simplify,canonicalize,dce,cfg-simplify,ownership-lifetime
+
+// The nested call consumes one frame and an explicit release consumes
+// another. Both early results must move. The last frame remains available
+// through cleanup even though the continuation will release it.
+type.decl import("media", "frame") @Frame
+
+func.decl import("media") @consume(%frame: ref<@Frame>)
+
+func.decl import("media") @finish()
+
+func.def public @transfer(%early: i1, %a: ref<@Frame>, %b: ref<@Frame>, %c: ref<@Frame>) -> (ref<@Frame>, ref<@Frame>, ref<@Frame>) {
+  scf.try {
+    scf.try {
+      func.exit %early : i1 {
+        func.return %a, %b, %c : ref<@Frame>, ref<@Frame>, ref<@Frame>
+      }
+      scf.try {
+        func.call @consume(%a) : (ref<@Frame>)
+      } finally {
+        ref.release %b : ref<@Frame>
+      }
+    } finally {
+      func.call @finish() : ()
+    }
+    ref.release %c : ref<@Frame>
+  } catch(%unreachable: error) {
+  }
+  %x = ref.null : ref<@Frame>
+  %y = ref.null : ref<@Frame>
+  %z = ref.null : ref<@Frame>
+  func.return %x, %y, %z : ref<@Frame>, ref<@Frame>, ref<@Frame>
+}
+
+// ----
+type.decl import("media", "frame") @Frame
+
+func.decl import("media") @consume(%frame: ref<@Frame>)
+
+func.decl import("media") @finish()
+
+func.def public @transfer(%early: i1, %a: ref<@Frame>, %b: ref<@Frame>, %c: ref<@Frame>) -> (ref<@Frame>, ref<@Frame>, ref<@Frame>) {
+  cfg.cond_br %early, ^_bb1, ^_bb2
+^_bb1:
+  %18 = scalar.constant 1 : i1
+  cfg.br ^_bb3(%a: ref<@Frame>, %b: ref<@Frame>, %18: i1)
+^_bb2:
+  func.call @consume(%a) : (ref<@Frame>)
+  ref.release %b : ref<@Frame>
+  %15 = ref.null : ref<@Frame>
+  %16 = ref.null : ref<@Frame>
+  %17 = scalar.constant 0 : i1
+  cfg.br ^_bb3(%15: ref<@Frame>, %16: ref<@Frame>, %17: i1)
+^_bb3(%12: ref<@Frame>, %13: ref<@Frame>, %14: i1):
+  func.call @finish() : ()
+  cfg.cond_br %14, ^_bb4, ^_bb5
+^_bb4:
+  func.return %12, %13, %c : ref<@Frame>, ref<@Frame>, ref<@Frame>
+^_bb5:
+  ref.release %12 : ref<@Frame>
+  ref.release %13 : ref<@Frame>
+  ref.release %c : ref<@Frame>
+  %x = ref.null : ref<@Frame>
+  %y = ref.null : ref<@Frame>
+  %z = ref.null : ref<@Frame>
+  func.return %x, %y, %z : ref<@Frame>, ref<@Frame>, ref<@Frame>
+}
+
+// ====
+
+// RUN: pass expand-raises,cfg-simplify,canonicalize,dce,cfg-simplify,ownership-lifetime
+
+// Removing the unused integer rebuilds the yield. Both exits still move
+// the same frame, even after the preceding try becomes CFG blocks.
+type.decl import("media", "frame") @Frame
+
+func.decl import("media") @finish()
+
+func.decl import("media") @acquire() -> (ref<@Frame>)
+
+func.def public @take(%ready: i1) -> (ref<@Frame>) {
+  %frame = scf.try -> (ref<@Frame>) {
+    %resource = func.call @acquire() : () -> (ref<@Frame>)
+    scf.yield %resource : ref<@Frame>
+  } finally {
+    func.call @finish() : ()
+  }
+  %result, %unused = scf.try -> (ref<@Frame>, i32) {
+    func.exit %ready : i1 {
+      func.return %frame : ref<@Frame>
+    }
+    %c0 = scalar.constant 0 : i32
+    scf.yield %frame, %c0 : ref<@Frame>, i32
+  } finally {
+    func.call @finish() : ()
+  }
+  func.return %result : ref<@Frame>
+}
+
+// ----
+type.decl import("media", "frame") @Frame
+
+func.decl import("media") @finish()
+
+func.decl import("media") @acquire() -> (ref<@Frame>)
+
+func.def public @take(%ready: i1) -> (ref<@Frame>) {
+  %resource = func.call @acquire() : () -> (ref<@Frame>)
+  cfg.br ^_bb1(%resource: ref<@Frame>)
+^_bb1(%10: ref<@Frame>):
+  func.call @finish() : ()
+  cfg.br ^_bb2(%10: ref<@Frame>)
+^_bb2(%frame: ref<@Frame>):
+  cfg.cond_br %ready, ^_bb3, ^_bb4
+^_bb3:
+  %14 = scalar.constant 1 : i1
+  cfg.br ^_bb5(%frame: ref<@Frame>, %14: i1)
+^_bb4:
+  %13 = scalar.constant 0 : i1
+  cfg.br ^_bb5(%frame: ref<@Frame>, %13: i1)
+^_bb5(%11: ref<@Frame>, %12: i1):
+  func.call @finish() : ()
+  cfg.cond_br %12, ^_bb7, ^_bb8
+^_bb8:
+  cfg.br ^_bb6(%11: ref<@Frame>)
+^_bb6(%result: ref<@Frame>):
+  func.return %result : ref<@Frame>
+^_bb7:
+  func.return %11 : ref<@Frame>
+}
+
+// ====
+
+// RUN: pass expand-raises,cfg-simplify,canonicalize,dce,cfg-simplify,ownership-lifetime
+
+// The two exits have matching types but select different owners. A
+// cancellation retires the temporary before commit. The original frame
+// stays live through commit and transfers or retires exactly once.
+type.decl import("media", "frame") @Frame
+
+func.decl import("media") @acquire() -> (ref<@Frame>)
+
+func.decl import("media") @finish()
+
+func.decl import("media") @commit()
+
+func.def public @reserve(%ready: i1, %cancel: i1) -> (ref<@Frame>) {
+  %reserved = scf.try -> (ref<@Frame>) {
+    %frame = func.call @acquire() : () -> (ref<@Frame>)
+    scf.yield %frame : ref<@Frame>
+  } finally {
+    func.call @finish() : ()
+  }
+  scf.try {
+    scf.try {
+      %temporary = scf.try -> (ref<@Frame>) {
+        func.exit %ready : i1 {
+          func.return %reserved : ref<@Frame>
+        }
+        %other = func.call @acquire() : () -> (ref<@Frame>)
+        scf.yield %other : ref<@Frame>
+      } finally {
+        func.call @finish() : ()
+        scf.if %cancel {
+          %problem = error.constant<aborted> : error
+          scf.throw %problem : error
+        }
+      }
+      ref.release %temporary : ref<@Frame>
+    } finally {
+      func.call @commit() : ()
+    }
+  } catch(%cause: error) {
+    %absent = ref.null : ref<@Frame>
+    func.return %absent : ref<@Frame>
+  }
+  func.return %reserved : ref<@Frame>
+}
+
+// ----
+type.decl import("media", "frame") @Frame
+
+func.decl import("media") @acquire() -> (ref<@Frame>)
+
+func.decl import("media") @finish()
+
+func.decl import("media") @commit()
+
+func.def public @reserve(%ready: i1, %cancel: i1) -> (ref<@Frame>) {
+  %frame = func.call @acquire() : () -> (ref<@Frame>)
+  cfg.br ^_bb1(%frame: ref<@Frame>)
+^_bb1(%13: ref<@Frame>):
+  func.call @finish() : ()
+  cfg.br ^_bb2(%13: ref<@Frame>)
+^_bb2(%reserved: ref<@Frame>):
+  cfg.cond_br %ready, ^_bb3, ^_bb4
+^_bb3:
+  %20 = ref.null : ref<@Frame>
+  %21 = scalar.constant 1 : i1
+  cfg.br ^_bb5(%20: ref<@Frame>, %21: i1)
+^_bb4:
+  %other = func.call @acquire() : () -> (ref<@Frame>)
+  %19 = scalar.constant 0 : i1
+  cfg.br ^_bb5(%other: ref<@Frame>, %19: i1)
+^_bb5(%15: ref<@Frame>, %16: i1):
+  func.call @finish() : ()
+  cfg.cond_br %cancel, ^_bb6, ^_bb7
+^_bb6:
+  %problem = error.constant<aborted> : error
+  ref.release %15 : ref<@Frame>
+  cfg.br ^_bb9(%problem: error)
+^_bb7:
+  cfg.cond_br %16, ^_bb10, ^_bb11
+^_bb11:
+  cfg.br ^_bb8(%15: ref<@Frame>)
+^_bb8(%temporary: ref<@Frame>):
+  ref.release %temporary : ref<@Frame>
+  %26 = error.none : error
+  cfg.br ^_bb9(%26: error)
+^_bb9(%22: error):
+  func.call @commit() : ()
+  %30 = error.compare.none %22 : error
+  cfg.cond_br %30, ^_bb12, ^_bb13
+^_bb10:
+  ref.release %15 : ref<@Frame>
+  %28 = error.none : error
+  cfg.br ^_bb9(%28: error)
+^_bb12:
+  func.return %reserved : ref<@Frame>
+^_bb13:
+  ref.release %reserved : ref<@Frame>
+  %absent = ref.null : ref<@Frame>
+  func.return %absent : ref<@Frame>
+}
+
+// ====
+
+// RUN: pass expand-raises,cfg-simplify,canonicalize,dce,cfg-simplify,ownership-lifetime
+
+// Either child can cancel an unconditional return. No return reaches
+// finish, but on the healthy path the caller still needs the frame.
+type.decl import("media", "frame") @Frame
+
+func.decl import("media") @finish()
+
+func.def public @take(%frame: ref<@Frame>, %ready: i1, %again: i1) -> (ref<@Frame>) {
+  scf.try {
+    scf.try {
+      scf.if %ready {
+        scf.try {
+          func.return %frame : ref<@Frame>
+        } finally {
+          %problem = error.constant<aborted> : error
+          scf.throw %problem : error
+        }
+      }
+      scf.if %again {
+        scf.try {
+          func.return %frame : ref<@Frame>
+        } finally {
+          %unavailable = error.constant<unavailable> : error
+          scf.throw %unavailable : error
+        }
+      }
+    } finally {
+      func.call @finish() : ()
+    }
+  } catch(%cause: error) {
+    %absent = ref.null : ref<@Frame>
+    func.return %absent : ref<@Frame>
+  }
+  func.return %frame : ref<@Frame>
+}
+
+// ----
+type.decl import("media", "frame") @Frame
+
+func.decl import("media") @finish()
+
+func.def public @take(%frame: ref<@Frame>, %ready: i1, %again: i1) -> (ref<@Frame>) {
+  cfg.cond_br %ready, ^_bb1, ^_bb2
+^_bb1:
+  %problem = error.constant<aborted> : error
+  cfg.br ^_bb6(%problem: error)
+^_bb2:
+  cfg.cond_br %again, ^_bb3, ^_bb4
+^_bb3:
+  %unavailable = error.constant<unavailable> : error
+  cfg.br ^_bb6(%unavailable: error)
+^_bb4:
+  %15 = error.none : error
+  cfg.br ^_bb5(%15: error)
+^_bb5(%13: error):
+  func.call @finish() : ()
+  %16 = error.compare.none %13 : error
+  cfg.cond_br %16, ^_bb7, ^_bb8
+^_bb6(%11: error):
+  cfg.br ^_bb5(%11: error)
+^_bb7:
+  func.return %frame : ref<@Frame>
+^_bb8:
+  ref.release %frame : ref<@Frame>
+  %absent = ref.null : ref<@Frame>
+  func.return %absent : ref<@Frame>
+}
+
+// ====
+
+// RUN: pass expand-raises,cfg-simplify,canonicalize,dce,cfg-simplify,ownership-lifetime
+
+// The child returns a frame and a local view. Leave the frame available
+// on the outer continuation and rebind the view to its own dimension.
+type.decl import("media", "frame") @Frame
+
+func.decl import("media") @finish()
+
+func.def public @window(%frame: ref<@Frame>, %stop: i1, %data: buffer) -> (ref<@Frame>, %size: index, view<[%size]xi32>) {
+  %base = index.constant 0 : offset
+  %unused, %width, %items = scf.try -> (ref<@Frame>, index, view<[%width]xi32>) {
+    scf.if %stop {
+      scf.try {
+        %c4 = index.constant 4 : index
+        %head = buffer.view %data[%base] : buffer -> view<[%c4]xi32>
+        func.return %frame, %c4, %head : ref<@Frame>, index, view<[%c4]xi32>
+      } finally {
+        func.call @finish() : ()
+      }
+    }
+    %empty = ref.null : ref<@Frame>
+    %c8 = index.constant 8 : index
+    %all = buffer.view %data[%base] : buffer -> view<[%c8]xi32>
+    scf.yield %empty, %c8, %all : ref<@Frame>, index, view<[%c8]xi32>
+  } finally {
+    func.call @finish() : ()
+  }
+  ref.release %unused : ref<@Frame>
+  func.return %frame, %width, %items : ref<@Frame>, index, view<[%width]xi32>
+}
+
+// ----
+type.decl import("media", "frame") @Frame
+
+func.decl import("media") @finish()
+
+func.def public @window(%frame: ref<@Frame>, %stop: i1, %data: buffer) -> (ref<@Frame>, %size: index, view<[%size]xi32>) {
+  %base = index.constant 0 : offset
+  cfg.cond_br %stop, ^_bb1, ^_bb2
+^_bb1:
+  %c4 = index.constant 4 : index
+  %head = buffer.view %data[%base] : buffer -> view<[%c4]xi32>
+  func.call @finish() : ()
+  %28 = scalar.constant 1 : i1
+  cfg.br ^_bb3(%c4: index, %head: view<[%c4]xi32>, %28: i1)
+^_bb2:
+  %c8 = index.constant 8 : index
+  %all = buffer.view %data[%base] : buffer -> view<[%c8]xi32>
+  %26 = scalar.constant 0 : i1
+  cfg.br ^_bb3(%c8: index, %all: view<[%c8]xi32>, %26: i1)
+^_bb3(%23: index, %24: view<[%23]xi32>, %25: i1):
+  func.call @finish() : ()
+  cfg.cond_br %25, ^_bb4, ^_bb5
+^_bb4:
+  %33 = index.constant 4 : index
+  %32 = view.refine %24 : view<[%23]xi32> -> view<4xi32>
+  %30 = view.refine %32 : view<4xi32> -> view<[%33]xi32>
+  func.return %frame, %33, %30 : ref<@Frame>, index, view<[%33]xi32>
+^_bb5:
+  %width = index.constant 8 : index
+  %31 = view.refine %24 : view<[%23]xi32> -> view<8xi32>
+  %19 = view.refine %31 : view<8xi32> -> view<[%width]xi32>
+  func.return %frame, %width, %19 : ref<@Frame>, index, view<[%width]xi32>
+}

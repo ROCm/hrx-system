@@ -1240,6 +1240,7 @@ loom_func_like_t loom_func_like_raise_boundary(const loom_module_t* module,
                                                loom_func_like_t func);
 
 // True when this declaration or definition permits an implicit raise to escape.
+// A raised result already exposes the outcome as part of the ordinary tuple.
 static inline bool loom_func_like_declares_throws(loom_func_like_t func) {
   return func.vtable &&
          func.vtable->raise_contract_attr_index < func.op->attribute_count &&

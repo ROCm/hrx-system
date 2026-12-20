@@ -825,10 +825,6 @@ static iree_status_t loom_target_pipeline_build_expanded_source_body(
   IREE_RETURN_IF_ERROR(loom_template_expansion_pipeline_build(
       builder, loom_target_pipeline_build_cleanup_expanded_target_functions,
       NULL));
-  // Choose one representation across callable and block boundaries before
-  // target preparation splits into structured and CFG lowering.
-  IREE_RETURN_IF_ERROR(
-      loom_target_pipeline_build_run(builder, IREE_SV("project-errors")));
   IREE_RETURN_IF_ERROR(loom_target_pipeline_build_run(
       builder, IREE_SV("materialize-buffer-constants")));
   return loom_target_pipeline_build_run(builder,
@@ -1010,6 +1006,12 @@ static iree_status_t loom_target_pipeline_build_source_low_body(
   loom_op_t* for_op = NULL;
   IREE_RETURN_IF_ERROR(
       loom_target_pipeline_build_expanded_source_body(builder, user_data));
+  // Drop unreachable handlers before inlining functions into kernel or
+  // worker bodies. CFG targets keep live scopes until boundary projection.
+  IREE_RETURN_IF_ERROR(loom_target_pipeline_build_run(
+      builder, control_flow_lowering == LOOM_TARGET_CONTROL_FLOW_LOWERING_CFG
+                   ? IREE_SV("simplify-errors")
+                   : IREE_SV("project-errors")));
   IREE_RETURN_IF_ERROR(loom_target_pipeline_build_preparatory_source_inlining(
       builder, user_data));
   // Lexical loops can borrow view facts that their outlined formals would
@@ -1116,6 +1118,13 @@ static iree_status_t loom_target_pipeline_build_source_low_body(
   if (control_flow_lowering == LOOM_TARGET_CONTROL_FLOW_LOWERING_CFG) {
     IREE_RETURN_IF_ERROR(loom_target_pipeline_build_run(
         builder, IREE_SV("project-loop-boundary-representations")));
+    // Rewrite callable boundaries and their protected exits together before
+    // function-local CFG conversion. Earlier passes see ordinary successful
+    // return values and can remove calls without materializing error paths.
+    IREE_RETURN_IF_ERROR(
+        loom_target_pipeline_build_run(builder, IREE_SV("expand-raises")));
+    IREE_RETURN_IF_ERROR(
+        loom_target_pipeline_build_run(builder, IREE_SV("project-errors")));
     IREE_RETURN_IF_ERROR(loom_target_pipeline_build_for_target_functions(
         builder, IREE_SV("source"),
         loom_target_pipeline_build_cfg_source_finalization_after_bank_sroa,

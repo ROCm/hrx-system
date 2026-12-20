@@ -352,14 +352,23 @@ func.def public throws @check_twice(%cause: error) {
 
 // RUN: pass lower-error-codes
 
+// ERROR@+1: LOWERING/076 {op_name="func.decl", phase_name="lower-error-codes"}
 func.decl import("request") throws @prepare()
 
-func.def throws @requires_cleanup() {
+// ====
+
+// RUN: pass lower-error-codes
+
+func.decl import("request") @finish()
+
+func.def @requires_cleanup(%skip: i1) {
   // ERROR@+1: LOWERING/076 {op_name="scf.try", phase_name="lower-error-codes"}
   scf.try {
-    func.call @prepare() : ()
+    func.exit %skip : i1 {
+      func.return
+    }
   } finally {
-    func.call @prepare() : ()
+    func.call @finish() : ()
   }
   func.return
 }

@@ -1,0 +1,1820 @@
+// RUN: pass expand-raises,cfg-simplify,specialize-target-callgraph,refine-boundaries,project-boundary-representations,refine-boundaries,canonicalize,cfg-simplify,cse,dce
+
+// The logger rethrows, the middle function cleans up once without testing
+// the cause, and the caller reads the last element only on success. Both
+// bounds checks fold. The view projects to its root with a constant offset.
+test.target<low_core> @cpu
+
+func.decl import("input") throws @require(%condition: i32, %diagnostic: buffer)
+
+func.decl import("trace") @record(%trace: buffer, %event: i32)
+
+func.def throws noinline @lookup(%row: i32, %data: buffer) -> (%size: index, view<[%size]xi32>) {
+  %c0 = scalar.constant 0 : i32
+  %valid = scalar.cmpi sge, %row, %c0 : i32
+  %condition = scalar.extui %valid : i1 to i32
+  %diagnostic = buffer.constant utf8("negative row") : buffer
+  func.call @require(%condition, %diagnostic) : (i32, buffer)
+  %short_length = index.constant 8 : index
+  %long_length = index.constant 16 : index
+  %short = scalar.cmpi eq, %row, %c0 : i32
+  %size = scf.select %short, %short_length, %long_length : index
+  %skip = index.constant 4 : offset
+  %window = buffer.view %data[%skip] : buffer -> view<[%size]xi32>
+  func.return %size, %window : index, view<[%size]xi32>
+}
+
+func.def throws noinline @with_logging(%row: i32, %data: buffer, %trace: buffer) -> (%n: index, view<[%n]xi32>) {
+  scf.try {
+    %size, %window = func.call @lookup(%row, %data) : (i32, buffer) -> (index, view<[%size]xi32>)
+    func.return %size, %window : index, view<[%size]xi32>
+  } catch(%cause: error) {
+    %caught = scalar.constant 3 : i32
+    func.call @record(%trace, %caught) : (buffer, i32)
+    scf.throw %cause : error
+  }
+  func.unreachable
+}
+
+func.def throws noinline @with_cleanup(%row: i32, %data: buffer, %trace: buffer) -> (%n: index, view<[%n]xi32>) {
+  scf.try {
+    %size, %window = func.call @with_logging(%row, %data, %trace) : (i32, buffer, buffer) -> (index, view<[%size]xi32>)
+    func.return %size, %window : index, view<[%size]xi32>
+  } finally {
+    %clean = scalar.constant 5 : i32
+    func.call @record(%trace, %clean) : (buffer, i32)
+  }
+  func.unreachable
+}
+
+func.def public target(@cpu) @read_last(%row: i32, %data: buffer, %trace: buffer) -> (i32, error) {
+  %value, %reported = scf.try -> (i32, error) {
+    %n, %view = func.call @with_cleanup(%row, %data, %trace) : (i32, buffer, buffer) -> (index, view<[%n]xi32>)
+    %c0 = index.constant 0 : index
+    %c1 = index.constant 1 : index
+    %c8 = index.constant 8 : index
+    %empty = index.cmp eq, %n, %c0 : index
+    scf.if %empty {
+      %problem = error.constant<aborted> "EMPTY" : error
+      scf.throw %problem : error
+    }
+    %remainder = index.rem %n, %c8 : index
+    %partial = index.cmp ne, %remainder, %c0 : index
+    scf.if %partial {
+      %problem2 = error.constant<aborted> "PARTIAL" : error
+      scf.throw %problem2 : error
+    }
+    %last = index.sub %n, %c1 : index
+    %word = view.load %view[%last] : view<[%n]xi32> -> i32
+    %ok = error.none : error
+    scf.yield %word, %ok : i32, error
+  } catch(%cause: error) {
+    %missing = scalar.constant -1 : i32
+    scf.yield %missing, %cause : i32, error
+  }
+  func.return %value, %reported : i32, error
+}
+
+// ----
+test.target<low_core> @cpu
+
+func.decl import("input") @require(%condition: i32, %diagnostic: buffer) -> (error {role = raised})
+
+func.decl import("trace") @record(%trace: buffer, %event: i32)
+
+func.def noinline @lookup(%row: i32, %data: buffer) -> (%size: index, buffer, error {role = raised}) {
+  %c0 = scalar.constant 0 : i32
+  %valid = scalar.cmpi sge, %row, %c0 : i32
+  %condition = scalar.extui %valid : i1 to i32
+  %diagnostic = buffer.constant utf8("negative row") : buffer
+  %74 = func.call @require(%condition, %diagnostic) : (i32, buffer) -> (error {role = raised})
+  %75 = error.compare.none %74 : error
+  cfg.cond_br %75, ^_bb1, ^_bb2
+^_bb1:
+  %short_length = index.constant 8 : index
+  %long_length = index.constant 16 : index
+  %short = scalar.cmpi eq, %row, %c0 : i32
+  %size = scf.select %short, %short_length, %long_length : index
+  func.return %size, %data, %74 : index, buffer, error
+^_bb2:
+  %77 = error.poison %74 : error -> (index)
+  %98 = error.poison %74 : error -> (buffer)
+  func.return %77, %98, %74 : index, buffer, error
+}
+
+func.def noinline @with_logging(%row: i32, %data: buffer, %trace: buffer) -> (%n: index, buffer, error {role = raised}) {
+  %size, %window_root, %127 = func.call @lookup(%row, %data) : (i32, buffer) -> (index, buffer, error {role = raised})
+  %70 = error.compare.none %127 : error
+  cfg.cond_br %70, ^_bb1, ^_bb2
+^_bb1:
+  func.return %size, %window_root, %127 : index, buffer, error
+^_bb2:
+  %caught = scalar.constant 3 : i32
+  func.call @record(%trace, %caught) : (buffer, i32)
+  %72 = error.poison %127 : error -> (index)
+  %100 = error.poison %127 : error -> (buffer)
+  func.return %72, %100, %127 : index, buffer, error
+}
+
+func.def noinline @with_cleanup(%row: i32, %data: buffer, %trace: buffer) -> (%n: index, buffer, error {role = raised}) {
+  %size, %window_root, %130 = func.call @with_logging(%row, %data, %trace) : (i32, buffer, buffer) -> (index, buffer, error {role = raised})
+  %clean = scalar.constant 5 : i32
+  func.call @record(%trace, %clean) : (buffer, i32)
+  func.return %size, %window_root, %130 : index, buffer, error
+}
+
+func.def public target(@cpu) @read_last(%row: i32, %data: buffer, %trace: buffer) -> (i32, error) {
+  %124 = index.constant 4 : offset
+  %n, %view_root, %133 = func.call @with_cleanup(%row, %data, %trace) : (i32, buffer, buffer) -> (index, buffer, error {role = raised})
+  %view = buffer.view %view_root[%124] : buffer -> view<[%n]xi32>
+  %67 = error.compare.none %133 : error
+  cfg.cond_br %67, ^_bb2, ^_bb3
+^_bb1(%value: i32, %reported: error):
+  func.return %value, %reported : i32, error
+^_bb2:
+  %c1 = index.constant 1 : index
+  %last = index.sub %n, %c1 : index
+  %word = view.load %view[%last] : view<[%n]xi32> -> i32
+  %ok = error.none : error
+  cfg.br ^_bb1(%word: i32, %ok: error)
+^_bb3:
+  %missing = scalar.constant -1 : i32
+  cfg.br ^_bb1(%missing: i32, %133: error)
+}
+
+// ====
+
+// RUN: pass expand-raises,cfg-simplify,refine-boundaries,canonicalize,dce,cfg-simplify
+
+// Prune after expansion. The inactive width and view should disappear
+// together. Both the opaque check and cleanup still run.
+func.decl import("input") throws @require(%row: i32)
+
+func.decl import("trace") @close()
+
+func.def throws noinline @lookup(%row: i32, %data: buffer) -> (%n: index, view<[%n]xi32>) {
+  scf.try {
+    func.call @require(%row) : (i32)
+    %size = index.constant 8 : index
+    %base = index.constant 0 : offset
+    %window = buffer.view %data[%base] : buffer -> view<[%size]xi32>
+    func.return %size, %window : index, view<[%size]xi32>
+  } finally {
+    func.call @close() : ()
+  }
+  func.unreachable
+}
+
+func.def public throws @discard(%row: i32, %data: buffer) {
+  %length, %window = func.call @lookup(%row, %data) : (i32, buffer) -> (index, view<[%length]xi32>)
+  func.return
+}
+
+// ----
+func.decl import("input") @require(%row: i32) -> (error {role = raised})
+
+func.decl import("trace") @close()
+
+func.def noinline @lookup(%row: i32) -> (error {role = raised}) {
+  %19 = func.call @require(%row) : (i32) -> (error {role = raised})
+  func.call @close() : ()
+  func.return %19 : error
+}
+
+func.def public @discard(%row: i32, %data: buffer) -> (error {role = raised}) {
+  %25 = func.call @lookup(%row) : (i32) -> (error {role = raised})
+  func.return %25 : error
+}
+
+// ====
+
+// RUN: pass refine-boundaries,canonicalize,dce,expand-raises,cfg-simplify,refine-boundaries,canonicalize,dce,cfg-simplify
+
+// Pruning before expansion gives the same signature and transfers.
+func.decl import("input") throws @require(%row: i32)
+
+func.decl import("trace") @close()
+
+func.def throws noinline @lookup(%row: i32, %data: buffer) -> (%n: index, view<[%n]xi32>) {
+  scf.try {
+    func.call @require(%row) : (i32)
+    %size = index.constant 8 : index
+    %base = index.constant 0 : offset
+    %window = buffer.view %data[%base] : buffer -> view<[%size]xi32>
+    func.return %size, %window : index, view<[%size]xi32>
+  } finally {
+    func.call @close() : ()
+  }
+  func.unreachable
+}
+
+func.def public throws @discard(%row: i32, %data: buffer) {
+  %length, %window = func.call @lookup(%row, %data) : (i32, buffer) -> (index, view<[%length]xi32>)
+  func.return
+}
+
+// ----
+func.decl import("input") @require(%row: i32) -> (error {role = raised})
+
+func.decl import("trace") @close()
+
+func.def noinline @lookup(%row: i32) -> (error {role = raised}) {
+  %17 = func.call @require(%row) : (i32) -> (error {role = raised})
+  func.call @close() : ()
+  func.return %17 : error
+}
+
+func.def public @discard(%row: i32, %data: buffer) -> (error {role = raised}) {
+  %16 = func.call @lookup(%row) : (i32) -> (error {role = raised})
+  func.return %16 : error
+}
+
+// ====
+
+// RUN: pass expand-raises,cfg-simplify,refine-boundaries,cfg-simplify
+
+// Specializing the width also specializes the inactive view. It has no
+// successful value facts of its own and must follow the result signature.
+func.def throws noinline @lookup(%valid: i1, %data: buffer) -> (%length: index, view<[%length]xi32>) {
+  %size, %item = scf.if %valid -> (index, view<[%size]xi32>) {
+    %count = index.constant 4 : index
+    %base = index.constant 0 : offset
+    %window = buffer.view %data[%base] : buffer -> view<[%count]xi32>
+    scf.yield %count, %window : index, view<[%count]xi32>
+  } else {
+    %cause = error.constant<out_of_range> : error
+    scf.throw %cause : error
+  }
+  func.return %size, %item : index, view<[%size]xi32>
+}
+
+func.def public throws @first(%valid: i1, %data: buffer) -> (i32) {
+  %size, %item = func.call @lookup(%valid, %data) : (i1, buffer) -> (index, view<[%size]xi32>)
+  %value = view.load %item[0] : view<[%size]xi32> -> i32
+  func.return %value : i32
+}
+
+// ----
+func.def noinline @lookup(%valid: i1, %data: buffer) -> (view<4xi32>, error {role = raised}) {
+  cfg.cond_br %valid, ^_bb1, ^_bb2
+^_bb1:
+  %base = index.constant 0 : offset
+  %window = buffer.view %data[%base] : buffer -> view<4xi32>
+  %24 = error.none : error
+  func.return %window, %24 : view<4xi32>, error
+^_bb2:
+  %cause = error.constant<out_of_range> : error
+  %27 = error.poison %cause : error -> (view<4xi32>)
+  func.return %27, %cause : view<4xi32>, error
+}
+
+func.def public @first(%valid: i1, %data: buffer) -> (i32, error {role = raised}) {
+  %item, %29 = func.call pure @lookup(%valid, %data) : (i1, buffer) -> (view<4xi32>, error {role = raised})
+  %21 = error.compare.none %29 : error
+  cfg.cond_br %21, ^_bb1, ^_bb2
+^_bb1:
+  %value = view.load %item[0] : view<4xi32> -> i32
+  func.return %value, %29 : i32, error
+^_bb2:
+  %23 = error.poison %29 : error -> (i32)
+  func.return %23, %29 : i32, error
+}
+
+// ====
+
+// RUN: pass expand-raises,cfg-simplify,inline-callables,canonicalize,cfg-simplify,canonicalize
+
+// Inline a callee with both ordinary and raised exits.
+func.def throws @lookup(%valid: i1, %data: buffer) -> (%length: index, view<[%length]xi32>) {
+  %size, %item = scf.if %valid -> (index, view<[%size]xi32>) {
+    %count = index.constant 4 : index
+    %base = index.constant 0 : offset
+    %window = buffer.view %data[%base] : buffer -> view<[%count]xi32>
+    scf.yield %count, %window : index, view<[%count]xi32>
+  } else {
+    %cause = error.constant<out_of_range> : error
+    scf.throw %cause : error
+  }
+  func.return %size, %item : index, view<[%size]xi32>
+}
+
+func.def public throws @first(%valid: i1, %data: buffer) -> (i32) {
+  %size, %item = func.call @lookup(%valid, %data) : (i1, buffer) -> (index, view<[%size]xi32>)
+  %value = view.load %item[0] : view<[%size]xi32> -> i32
+  func.return %value : i32
+}
+
+// ----
+func.def public @first(%valid: i1, %data: buffer) -> (i32, error {role = raised}) {
+  cfg.cond_br %valid, ^_bb1, ^_bb2
+^_bb1:
+  %base = index.constant 0 : offset
+  %window = buffer.view %data[%base] : buffer -> view<4xi32>
+  %24 = error.none : error
+  cfg.br ^_bb3(%window: view<4xi32>, %24: error)
+^_bb2:
+  %cause = error.constant<out_of_range> : error
+  %27 = error.poison %cause : error -> (view<4xi32>)
+  cfg.br ^_bb3(%27: view<4xi32>, %cause: error)
+^_bb3(%item: view<4xi32>, %30: error):
+  %21 = error.compare.none %30 : error
+  cfg.cond_br %21, ^_bb4, ^_bb5
+^_bb4:
+  %value = view.load %item[0] : view<4xi32> -> i32
+  func.return %value, %30 : i32, error
+^_bb5:
+  %23 = error.poison %30 : error -> (i32)
+  func.return %23, %30 : i32, error
+}
+
+// ====
+
+// RUN: pass expand-raises,cfg-simplify,canonicalize,cse,dce
+
+// Early return, normal yield, and rethrow through one cleanup. A raise
+// from cleanup joins the pending cause in that order. Only a successful
+// yield reaches the observation after the scope.
+func.decl import("probe") throws @begin(%data: buffer) -> (%length: index, view<[%length]xi32>)
+
+func.decl import("probe") throws @finish()
+
+func.decl import("probe") @after(%length: index)
+
+func.def public throws @attempt(%data: buffer, %early: i1) -> (%n: index, view<[%n]xi32>) {
+  %width, %piece = scf.try -> (index, view<[%width]xi32>) {
+    %length, %window = func.call @begin(%data) : (buffer) -> (index, view<[%length]xi32>)
+    func.exit %early : i1 {
+      func.return %length, %window : index, view<[%length]xi32>
+    }
+    scf.yield %length, %window : index, view<[%length]xi32>
+  } catch(%cause: error) {
+    scf.throw %cause : error
+  } finally {
+    func.call @finish() : ()
+  }
+  func.call @after(%width) : (index)
+  func.return %width, %piece : index, view<[%width]xi32>
+}
+
+// ----
+func.decl import("probe") @begin(%data: buffer) -> (%length: index, view<[%length]xi32>, error {role = raised})
+
+func.decl import("probe") @finish() -> (error {role = raised})
+
+func.decl import("probe") @after(%length: index)
+
+func.def public @attempt(%data: buffer, %early: i1) -> (%n: index, view<[%n]xi32>, error {role = raised}) {
+  %length, %window, %23 = func.call @begin(%data) : (buffer) -> (index, view<[%length]xi32>, error {role = raised})
+  %24 = error.compare.none %23 : error
+  cfg.cond_br %24, ^_bb6, ^_bb7
+^_bb6:
+  cfg.cond_br %early, ^_bb1, ^_bb2
+^_bb1:
+  %40 = error.none : error
+  %41 = scalar.constant 1 : i1
+  cfg.br ^_bb3(%length: index, %window: view<[%length]xi32>, %40: error, %41: i1)
+^_bb2:
+  %38 = error.none : error
+  %39 = scalar.constant 0 : i1
+  cfg.br ^_bb3(%length: index, %window: view<[%length]xi32>, %38: error, %39: i1)
+^_bb3(%27: index, %28: view<[%27]xi32>, %29: error, %30: i1):
+  %21 = func.call @finish() : () -> (error {role = raised})
+  %22 = error.compare.none %21 : error
+  cfg.cond_br %22, ^_bb4, ^_bb5
+^_bb4:
+  %42 = error.compare.none %29 : error
+  cfg.cond_br %42, ^_bb9, ^_bb10
+^_bb5:
+  %31 = error.join %29, %21 : error
+  cfg.br ^_bb8(%31: error)
+^_bb7:
+  %35, %36 = error.poison %23 : error -> (index, view<[%35]xi32>)
+  %37 = scalar.constant 0 : i1
+  cfg.br ^_bb3(%35: index, %36: view<[%35]xi32>, %23: error, %37: i1)
+^_bb8(%32: error):
+  %33, %34 = error.poison %32 : error -> (index, view<[%33]xi32>)
+  func.return %33, %34, %32 : index, view<[%33]xi32>, error
+^_bb9:
+  cfg.cond_br %30, ^_bb11, ^_bb12
+^_bb10:
+  cfg.br ^_bb8(%29: error)
+^_bb11:
+  %43 = index.assume %27 [range(%27, 0, 9223372036854775807)] : index
+  %44 = view.refine %28 : view<[%27]xi32> -> view<[%43]xi32>
+  %45 = error.none : error
+  func.return %43, %44, %45 : index, view<[%43]xi32>, error
+^_bb12:
+  %width = index.assume %27 [range(%27, 0, 9223372036854775807)] : index
+  %16 = view.refine %28 : view<[%27]xi32> -> view<[%width]xi32>
+  func.call @after(%width) : (index)
+  %25 = error.none : error
+  func.return %width, %16, %25 : index, view<[%width]xi32>, error
+}
+
+// ====
+
+// RUN: pass expand-raises,expand-raises,cfg-simplify,canonicalize
+
+// One throw makes the entire recursive component fallible. Repeating
+// expansion leaves the role and immediate forwarding calls unchanged.
+func.def throws @even(%n: i32) -> (i1) {
+  %c0 = scalar.constant 0 : i32
+  %c1 = scalar.constant 1 : i32
+  %done = scalar.cmpi eq, %n, %c0 : i32
+  func.exit %done : i1 {
+    func.return %done : i1
+  }
+  %next = scalar.subi %n, %c1 : i32
+  %result = func.call @odd(%next) : (i32) -> (i1)
+  func.return %result : i1
+}
+
+func.def throws @odd(%n: i32) -> (i1) {
+  %c0 = scalar.constant 0 : i32
+  %c1 = scalar.constant 1 : i32
+  %invalid = scalar.cmpi slt, %n, %c0 : i32
+  scf.if %invalid {
+    %cause = error.constant<out_of_range> : error
+    scf.throw %cause : error
+  }
+  %done = scalar.cmpi eq, %n, %c0 : i32
+  func.exit %done : i1 {
+    func.return %invalid : i1
+  }
+  %next = scalar.subi %n, %c1 : i32
+  %result = func.call @even(%next) : (i32) -> (i1)
+  func.return %result : i1
+}
+
+// ----
+func.def @even(%n: i32) -> (i1, error {role = raised}) {
+  %c0 = scalar.constant 0 : i32
+  %done = scalar.cmpi eq, %n, %c0 : i32
+  cfg.cond_br %done, ^_bb1, ^_bb2
+^_bb1:
+  %23 = error.none : error
+  func.return %done, %23 : i1, error
+^_bb2:
+  %24 = scalar.constant -1 : i32
+  %next = scalar.addi %n, %24 : i32
+  %result, %22 = func.call @odd(%next) : (i32) -> (i1, error {role = raised})
+  func.return %result, %22 : i1, error
+}
+
+func.def @odd(%n: i32) -> (i1, error {role = raised}) {
+  %c0 = scalar.constant 0 : i32
+  %invalid = scalar.cmpi slt, %n, %c0 : i32
+  cfg.cond_br %invalid, ^_bb1, ^_bb2
+^_bb1:
+  %cause = error.constant<out_of_range> : error
+  %21 = error.poison %cause : error -> (i1)
+  func.return %21, %cause : i1, error
+^_bb2:
+  %done = scalar.cmpi eq, %n, %c0 : i32
+  cfg.cond_br %done, ^_bb3, ^_bb4
+^_bb3:
+  %19 = error.none : error
+  func.return %invalid, %19 : i1, error
+^_bb4:
+  %26 = scalar.constant -1 : i32
+  %next = scalar.addi %n, %26 : i32
+  %result, %18 = func.call @even(%next) : (i32) -> (i1, error {role = raised})
+  func.return %result, %18 : i1, error
+}
+
+// ====
+
+// RUN: pass expand-raises,cfg-simplify,canonicalize,cfg-simplify
+
+// Both protected edges must still exist when the solver sees the counted
+// loop. Its stride is the result of the preceding scope.
+func.decl import("worker") @finish()
+
+func.decl import("worker") @record(%i: index)
+
+func.def public @walk(%limit: index) {
+  %step = scf.try -> (index) {
+    %c1 = index.constant 1 : index
+    scf.yield %c1 : index
+  } finally {
+    func.call @finish() : ()
+  }
+  scf.try {
+    %c0 = index.constant 0 : index
+    scf.for %i = [%c0 to %limit step %step] {
+      func.call @record(%i) : (index)
+    }
+  } finally {
+    func.call @finish() : ()
+  }
+  func.return
+}
+
+// ----
+func.decl import("worker") @finish()
+
+func.decl import("worker") @record(%i: index)
+
+func.def public @walk(%limit: index) {
+  %c1 = index.constant 1 : index
+  func.call @finish() : ()
+  %c0 = index.constant 0 : index
+  cfg.br ^_bb1(%c0: index)
+^_bb1(%7: index):
+  %9 = index.cmp slt, %7, %limit : index
+  cfg.cond_br %9, ^_bb2, ^_bb3
+^_bb2:
+  %i = index.assume %7 [range(%7, 0, 9223372036854775806), lt(%7, %limit)] : index
+  func.call @record(%i) : (index)
+  %10 = index.add %i, %c1 : index
+  cfg.br ^_bb1(%10: index)
+^_bb3:
+  func.call @finish() : ()
+  func.return
+}
+
+// ====
+
+// RUN: pass expand-raises
+
+// Cleanup cannot make an unknown stride positive.
+func.def @walk(%limit: index, %step: index) {
+  %c0 = index.constant 0 : index
+  scf.try {
+    // ERROR@+1: STRUCTURE/035 {op_name="scf.for", pass_name="expand-raises"}
+    scf.for %i = [%c0 to %limit step %step] {
+    }
+  } finally {
+  }
+  func.return
+}
+
+// ====
+
+// RUN: pass expand-raises,cfg-simplify,canonicalize,cfg-simplify
+
+// None of these throwing exits supplies normal loop or arm results.
+func.decl import("trace") @close()
+
+func.def throws @first(%length: index) -> (i32) {
+  %c0 = index.constant 0 : index
+  %c1 = index.constant 1 : index
+  %count = scf.try -> (i32) {
+    %initial = scalar.constant 0 : i32
+    %result = scf.for %i = [%c0 to %length step %c1](%acc = %initial : i32) -> (i32) {
+      %cause = error.constant<data_loss> : error
+      scf.throw %cause : error
+    }
+    scf.yield %result : i32
+  } finally {
+    func.call @close() : ()
+  }
+  func.return %count : i32
+}
+
+func.def throws @before(%initial: i32) -> (i32) {
+  %result = scf.while(%current = %initial : i32) -> (i32) {
+    %cause = error.constant<aborted> : error
+    scf.throw %cause : error
+  } do(%next: i32) {
+    scf.yield %next : i32
+  }
+  func.return %result : i32
+}
+
+func.def throws @after(%again: i1, %initial: i32) -> (i32) {
+  %result = scf.while(%current = %initial : i32) -> (i32) {
+    scf.condition %again, %current : i1, i32
+  } do(%next: i32) {
+    %cause = error.constant<aborted> : error
+    scf.throw %cause : error
+  }
+  func.return %result : i32
+}
+
+func.def throws @index_case(%kind: index, %number: i32) -> (i32) {
+  %result = scf.switch %kind -> (i32) {
+    case 0 {
+      %cause = error.constant<not_found> : error
+      scf.throw %cause : error
+    }
+    default {
+      scf.yield %number : i32
+    }
+  }
+  func.return %result : i32
+}
+
+// ----
+func.decl import("trace") @close()
+
+func.def @first(%length: index) -> (i32, error {role = raised}) {
+  %65 = scalar.constant 0 : i32
+  %c0 = index.constant 0 : index
+  %35 = index.cmp slt, %c0, %length : index
+  cfg.cond_br %35, ^_bb1, ^_bb2
+^_bb1:
+  %cause = error.constant<data_loss> : error
+  cfg.br ^_bb3(%cause: error)
+^_bb2:
+  %61 = error.none : error
+  cfg.br ^_bb3(%61: error)
+^_bb3(%48: error):
+  func.call @close() : ()
+  %62 = error.compare.none %48 : error
+  cfg.cond_br %62, ^_bb4, ^_bb5
+^_bb4:
+  %58 = error.none : error
+  func.return %65, %58 : i32, error
+^_bb5:
+  %64 = error.poison %48 : error -> (i32)
+  func.return %64, %48 : i32, error
+}
+
+func.def @before(%initial: i32) -> (i32, error {role = raised}) {
+  %cause = error.constant<aborted> : error
+  %57 = error.poison %cause : error -> (i32)
+  func.return %57, %cause : i32, error
+}
+
+func.def @after(%again: i1, %initial: i32) -> (i32, error {role = raised}) {
+  cfg.cond_br %again, ^_bb1, ^_bb2
+^_bb1:
+  %cause = error.constant<aborted> : error
+  %54 = error.poison %cause : error -> (i32)
+  func.return %54, %cause : i32, error
+^_bb2:
+  %52 = error.none : error
+  func.return %initial, %52 : i32, error
+}
+
+func.def @index_case(%kind: index, %number: i32) -> (i32, error {role = raised}) {
+  %41 = index.constant 0 : index
+  %42 = index.cmp eq, %kind, %41 : index
+  cfg.cond_br %42, ^_bb1, ^_bb2
+^_bb1:
+  %cause = error.constant<not_found> : error
+  %51 = error.poison %cause : error -> (i32)
+  func.return %51, %cause : i32, error
+^_bb2:
+  %49 = error.none : error
+  func.return %number, %49 : i32, error
+}
+
+// ====
+
+// RUN: pass expand-raises,cfg-simplify,symbol-dce
+
+// An unreachable catch and its nested cleanup have no effect.
+func.decl import("request") throws @unreachable()
+
+func.decl import("trace") @close()
+
+func.def public @safe() {
+  scf.try {
+    func.call @close() : ()
+  } catch(%e: error) {
+    scf.try {
+      func.call @unreachable() : ()
+    } finally {
+      scf.throw %e : error
+    }
+  }
+  func.return
+}
+
+// ----
+func.decl import("request") @unreachable() -> (error {role = raised})
+
+func.decl import("trace") @close()
+
+func.def public @safe() {
+  func.call @close() : ()
+  func.return
+}
+
+// ====
+
+// RUN: pass expand-raises,cfg-simplify
+
+// One caught cause guarantees a joined error is nonempty.
+func.decl import("requests") throws @submit()
+
+func.def public throws @dispatch(%prefix: error) -> (i64) {
+  %count = scf.try -> (i64) {
+    func.call @submit() : ()
+    %c1 = scalar.constant 1 : i64
+    scf.yield %c1 : i64
+  } catch(%cause: error) {
+    %problem = error.join %prefix, %cause : error
+    scf.throw %problem : error
+  }
+  func.return %count : i64
+}
+
+// ----
+func.decl import("requests") @submit() -> (error {role = raised})
+
+func.def public @dispatch(%prefix: error) -> (i64, error {role = raised}) {
+  %9 = func.call @submit() : () -> (error {role = raised})
+  %10 = error.compare.none %9 : error
+  cfg.cond_br %10, ^_bb1, ^_bb2
+^_bb1:
+  %c1 = scalar.constant 1 : i64
+  %11 = error.none : error
+  func.return %c1, %11 : i64, error
+^_bb2:
+  %problem = error.join %prefix, %9 : error
+  %13 = error.poison %problem : error -> (i64)
+  func.return %13, %problem : i64, error
+}
+
+// ====
+
+// RUN: pass expand-raises
+
+func.def throws @unknown(%cause: error) -> (buffer) {
+  scf.throw %cause : error
+}
+
+// ----
+func.def @unknown(%cause: error) -> (buffer, error {role = raised}) {
+  %3 = error.require %cause : error
+  cfg.br ^_bb1(%3: error)
+^_bb1(%4: error):
+  %5 = error.poison %4 : error -> (buffer)
+  func.return %5, %4 : buffer, error
+}
+
+// ====
+
+// RUN: pass expand-raises,cfg-simplify,canonicalize,dce
+
+func.def @discard(%cause: error) {
+  scf.try {
+    scf.throw %cause : error
+  } catch(%unused: error) {
+  }
+  func.return
+}
+
+// ----
+func.def @discard(%cause: error) {
+  %2 = error.require %cause : error
+  func.return
+}
+
+// ====
+
+// RUN: pass expand-raises,cfg-simplify,canonicalize,cfg-simplify
+
+func.decl import("row") @measure() -> (index)
+
+func.decl import("row") @finish()
+
+func.decl import("row") @consume(%width: index)
+
+func.def @run(%stop: i1) {
+  %width = scf.try -> (index) {
+    func.exit %stop : i1 {
+      func.return
+    }
+    %n = func.call @measure() : () -> (index)
+    scf.yield %n : index
+  } finally {
+    func.call @finish() : ()
+  }
+  func.call @consume(%width) : (index)
+  func.return
+}
+
+// ----
+func.decl import("row") @measure() -> (index)
+
+func.decl import("row") @finish()
+
+func.decl import("row") @consume(%width: index)
+
+func.def @run(%stop: i1) {
+  cfg.cond_br %stop, ^_bb1, ^_bb2
+^_bb1:
+  %9 = index.constant 0 : index
+  %10 = scalar.constant 1 : i1
+  cfg.br ^_bb3(%9: index, %10: i1)
+^_bb2:
+  %n = func.call @measure() : () -> (index)
+  %8 = scalar.constant 0 : i1
+  cfg.br ^_bb3(%n: index, %8: i1)
+^_bb3(%6: index, %7: i1):
+  func.call @finish() : ()
+  cfg.cond_br %7, ^_bb4, ^_bb5
+^_bb4:
+  func.return
+^_bb5:
+  func.call @consume(%6) : (index)
+  func.return
+}
+
+// ====
+
+// RUN: pass expand-raises,cfg-simplify,refine-boundaries,canonicalize,dce,cfg-simplify,symbol-dce
+
+// Ignoring a caught error cannot erase an earlier write in the callee.
+func.def throws noinline @write_then_reject(%trace: buffer) {
+  %base = index.constant 0 : offset
+  %slot = buffer.view %trace[%base] : buffer -> view<1xi32>
+  %marker = scalar.constant 7 : i32
+  view.store %marker, %slot[0] : i32, view<1xi32>
+  %cause = error.constant<aborted> : error
+  scf.throw %cause : error
+}
+
+func.def public @swallow(%trace: buffer) {
+  scf.try {
+    func.call @write_then_reject(%trace) : (buffer)
+  } catch(%ignored: error) {
+  }
+  func.return
+}
+
+// ----
+func.def noinline @write_then_reject(%trace: buffer) -> (error {role = raised}) {
+  %base = index.constant 0 : offset
+  %slot = buffer.view %trace[%base] : buffer -> view<1xi32>
+  %marker = scalar.constant 7 : i32
+  view.store %marker, %slot[0] : i32, view<1xi32>
+  %cause = error.constant<aborted> : error
+  func.return %cause : error
+}
+
+func.def public @swallow(%trace: buffer) {
+  %8 = func.call @write_then_reject(%trace) : (buffer) -> (error {role = raised})
+  func.return
+}
+
+// ====
+
+// RUN: pass expand-raises,cfg-simplify,canonicalize,cfg-simplify
+
+// Forward the owner and cause directly to one cleanup. A second failure
+// abandons the prepared owner and returns only the joined cause as live.
+type.decl import("request", "input") @Request
+
+type.decl import("request", "prepared") @Prepared
+
+func.decl import("request") throws @prepare(%id: i32, %input: ref<@Request>) -> (ref<@Prepared>)
+
+func.decl import("request") throws @finish(%id: i32)
+
+func.def public throws noinline @attempt(%id: i32, %input: ref<@Request>) -> (ref<@Prepared>) {
+  scf.try {
+    %item = func.call @prepare(%id, %input) : (i32, ref<@Request>) -> (ref<@Prepared>)
+    func.return %item : ref<@Prepared>
+  } finally {
+    func.call @finish(%id) : (i32)
+  }
+  func.unreachable
+}
+
+// ----
+type.decl import("request", "input") @Request
+
+type.decl import("request", "prepared") @Prepared
+
+func.decl import("request") @prepare(%id: i32, %input: ref<@Request>) -> (ref<@Prepared>, error {role = raised})
+
+func.decl import("request") @finish(%id: i32) -> (error {role = raised})
+
+func.def public noinline @attempt(%id: i32, %input: ref<@Request>) -> (ref<@Prepared>, error {role = raised}) {
+  %item, %19 = func.call @prepare(%id, %input) : (i32, ref<@Request>) -> (ref<@Prepared>, error {role = raised})
+  cfg.br ^_bb1(%item: ref<@Prepared>)
+^_bb1(%11: ref<@Prepared>):
+  %17 = func.call @finish(%id) : (i32) -> (error {role = raised})
+  %18 = error.compare.none %17 : error
+  cfg.cond_br %18, ^_bb2, ^_bb3
+^_bb2:
+  func.return %11, %19 : ref<@Prepared>, error
+^_bb3:
+  ref.release %11 : ref<@Prepared>
+  %14 = error.join %19, %17 : error
+  %16 = error.poison %14 : error -> (ref<@Prepared>)
+  func.return %16, %14 : ref<@Prepared>, error
+}
+
+// ====
+
+// RUN: pass expand-raises
+
+// A single-block region from another dialect cannot contain a CFG escape.
+func.decl import("input") throws @require(%row: i32)
+
+func.def throws @nested(%row: i32) {
+  test.block_args %row : i32 do(%value: i32) {
+    // ERROR@+1: STRUCTURE/072 "func.call cannot call a throws boundary in this region"
+    func.call @require(%value) : (i32)
+    test.yield
+  }
+  func.return
+}
+
+// ====
+
+// RUN: pass expand-raises,cfg-simplify,refine-boundaries,canonicalize,dce,cfg-simplify,vector-memory-footprint
+
+// Zero is a real early result. Only the continuing path reads the last
+// word, and its width is a positive multiple of eight.
+func.decl import("row") @measure() -> (i1)
+
+func.decl import("row") @finish()
+
+func.decl import("row") @consume(%word: i32)
+
+func.def public @read_last(%stop: i1, %data: buffer) -> (index) {
+  %width = scf.try -> (index) {
+    func.exit %stop : i1 {
+      %c0 = index.constant 0 : index
+      func.return %c0 : index
+    }
+    %short = func.call @measure() : () -> (i1)
+    %c8 = index.constant 8 : index
+    %c16 = index.constant 16 : index
+    %selected = scf.select %short, %c8, %c16 : index
+    scf.yield %selected : index
+  } finally {
+    func.call @finish() : ()
+  }
+  %c1 = index.constant 1 : index
+  %last = index.sub %width, %c1 : index
+  %base = index.constant 0 : offset
+  %items = buffer.view %data[%base] : buffer -> view<[%width]xi32>
+  %word = view.load %items[%last] : view<[%width]xi32> -> i32
+  func.call @consume(%word) : (i32)
+  func.return %last : index
+}
+
+// ----
+func.decl import("row") @measure() -> (i1)
+
+func.decl import("row") @finish()
+
+func.decl import("row") @consume(%word: i32)
+
+func.def public @read_last(%stop: i1, %data: buffer) -> (index) {
+  cfg.cond_br %stop, ^_bb1, ^_bb2
+^_bb1:
+  %c0 = index.constant 0 : index
+  %21 = scalar.constant 1 : i1
+  cfg.br ^_bb3(%c0: index, %21: i1)
+^_bb2:
+  %short = func.call @measure() : () -> (i1)
+  %c8 = index.constant 8 : index
+  %c16 = index.constant 16 : index
+  %selected = scf.select %short, %c8, %c16 : index
+  %20 = scalar.constant 0 : i1
+  cfg.br ^_bb3(%selected: index, %20: i1)
+^_bb3(%18: index, %19: i1):
+  func.call @finish() : ()
+  cfg.cond_br %19, ^_bb4, ^_bb5
+^_bb4:
+  %23 = index.constant 0 : index
+  func.return %23 : index
+^_bb5:
+  %width = index.assume %18 [range(%18, 8, 16), multiple_of(%18, 8)] : index
+  %c1 = index.constant 1 : index
+  %last = index.sub %width, %c1 : index
+  %base = index.constant 0 : offset
+  %items = buffer.view %data[%base] : buffer -> view<[%width]xi32>
+  %word = view.load %items[%last] : view<[%width]xi32> -> i32
+  func.call @consume(%word) : (i32)
+  func.return %last : index
+}
+
+// ====
+
+// RUN: pass expand-raises,cfg-simplify,canonicalize,dce,vector-memory-footprint
+
+// A yielding catch contributes to the width. Its zero makes this load invalid.
+func.decl import("row") throws @check()
+
+func.decl import("row") @finish()
+
+func.def public @empty_on_refusal(%stop: i1, %data: buffer) -> (i32) {
+  %width = scf.try -> (index) {
+    func.exit %stop : i1 {
+      %missing = scalar.constant -1 : i32
+      func.return %missing : i32
+    }
+    func.call @check() : ()
+    %full = index.constant 8 : index
+    scf.yield %full : index
+  } catch(%cause: error) {
+    %empty = index.constant 0 : index
+    scf.yield %empty : index
+  } finally {
+    func.call @finish() : ()
+  }
+  %c1 = index.constant 1 : index
+  %last = index.sub %width, %c1 : index
+  %base = index.constant 0 : offset
+  %items = buffer.view %data[%base] : buffer -> view<[%width]xi32>
+  // ERROR@+1: SUBRANGE/023 {op_name="view.load", view_axis="0"}
+  %word = view.load %items[%last] : view<[%width]xi32> -> i32
+  func.return %word : i32
+}
+
+// ====
+
+// RUN: pass expand-raises,cfg-simplify,canonicalize,dce,cfg-simplify
+
+// Neither continuation needs to pass an owner through the cleanup. Both
+// early exits return the original frame and an ordinary yield iterates.
+type.decl import("media", "frame") @Frame
+
+func.decl import("requests") throws @prepare()
+
+func.decl import("requests") @finish()
+
+func.def public @select_frame(%frame: ref<@Frame>, %fast: i1, %attempts: index) -> (ref<@Frame>) {
+  %begin = index.constant 0 : index
+  %step = index.constant 1 : index
+  scf.for %i = [%begin to %attempts step %step] {
+    scf.try {
+      func.exit %fast : i1 {
+        func.return %frame : ref<@Frame>
+      }
+      func.call @prepare() : ()
+    } catch(%cause: error) {
+      func.return %frame : ref<@Frame>
+    } finally {
+      func.call @finish() : ()
+    }
+  }
+  func.return %frame : ref<@Frame>
+}
+
+// ----
+type.decl import("media", "frame") @Frame
+
+func.decl import("requests") @prepare() -> (error {role = raised})
+
+func.decl import("requests") @finish()
+
+func.def public @select_frame(%frame: ref<@Frame>, %fast: i1, %attempts: index) -> (ref<@Frame>) {
+  %begin = index.constant 0 : index
+  %step = index.constant 1 : index
+  cfg.br ^_bb1(%begin: index)
+^_bb1(%8: index):
+  %10 = index.cmp slt, %8, %attempts : index
+  cfg.cond_br %10, ^_bb2, ^_bb7
+^_bb2:
+  %i = index.assume %8 [range(%8, 0, 9223372036854775806), lt(%8, %attempts)] : index
+  cfg.cond_br %fast, ^_bb3, ^_bb4
+^_bb3:
+  %17 = scalar.constant 1 : i1
+  cfg.br ^_bb5(%17: i1)
+^_bb4:
+  %13 = func.call @prepare() : () -> (error {role = raised})
+  %14 = error.compare.none %13 : error
+  cfg.cond_br %14, ^_bb6, ^_bb3
+^_bb5(%15: i1):
+  func.call @finish() : ()
+  cfg.cond_br %15, ^_bb7, ^_bb8
+^_bb6:
+  %16 = scalar.constant 0 : i1
+  cfg.br ^_bb5(%16: i1)
+^_bb7:
+  func.return %frame : ref<@Frame>
+^_bb8:
+  %11 = index.add %i, %step : index
+  cfg.br ^_bb1(%11: index)
+}
+
+// ====
+
+// RUN: pass expand-raises,cfg-simplify,canonicalize,dce,cfg-simplify
+
+// The view is unused. The catch returns the error as application data.
+func.decl import("row") throws @check(%row: i32)
+
+func.decl import("row") @finish()
+
+func.def public @scope(%row: i32, %data: buffer) -> (i32, error) {
+  %answer, %n, %window = scf.try -> (i32, index, view<[%n]xi32>) {
+    func.call @check(%row) : (i32)
+    %size = index.constant 8 : index
+    %start = index.constant 4 : offset
+    %slice = buffer.view %data[%start] : buffer -> view<[%size]xi32>
+    scf.yield %row, %size, %slice : i32, index, view<[%size]xi32>
+  } catch(%cause: error) {
+    %c0 = scalar.constant 0 : i32
+    func.return %c0, %cause : i32, error
+  } finally {
+    func.call @finish() : ()
+  }
+  %ok = error.none : error
+  func.return %answer, %ok : i32, error
+}
+
+// ----
+func.decl import("row") @check(%row: i32) -> (error {role = raised})
+
+func.decl import("row") @finish()
+
+func.def public @scope(%row: i32, %data: buffer) -> (i32, error) {
+  %18 = func.call @check(%row) : (i32) -> (error {role = raised})
+  %19 = error.compare.none %18 : error
+  cfg.cond_br %19, ^_bb2, ^_bb3
+^_bb1(%22: error, %23: i1):
+  func.call @finish() : ()
+  cfg.cond_br %23, ^_bb4, ^_bb5
+^_bb2:
+  %25 = error.none : error
+  %26 = scalar.constant 0 : i1
+  cfg.br ^_bb1(%25: error, %26: i1)
+^_bb3:
+  %28 = scalar.constant 1 : i1
+  cfg.br ^_bb1(%18: error, %28: i1)
+^_bb4:
+  %31 = scalar.constant 0 : i32
+  func.return %31, %22 : i32, error
+^_bb5:
+  %ok = error.none : error
+  func.return %row, %ok : i32, error
+}
+
+// ====
+
+// RUN: pass refine-boundaries,canonicalize,dce,expand-raises,cfg-simplify,refine-boundaries,canonicalize,cse,dce,cfg-simplify
+
+// The caller discards the width and view. After private result pruning
+// the observation still needs the width, but an early return needs neither.
+func.decl import("probe") throws @begin(%data: buffer) -> (%length: index, view<[%length]xi32>)
+
+func.decl import("probe") throws @finish()
+
+func.decl import("probe") @after(%length: index)
+
+func.def throws noinline @attempt(%data: buffer, %early: i1) -> (%n: index, view<[%n]xi32>) {
+  %width, %piece = scf.try -> (index, view<[%width]xi32>) {
+    %length, %window = func.call @begin(%data) : (buffer) -> (index, view<[%length]xi32>)
+    func.exit %early : i1 {
+      func.return %length, %window : index, view<[%length]xi32>
+    }
+    scf.yield %length, %window : index, view<[%length]xi32>
+  } catch(%cause: error) {
+    scf.throw %cause : error
+  } finally {
+    func.call @finish() : ()
+  }
+  func.call @after(%width) : (index)
+  func.return %width, %piece : index, view<[%width]xi32>
+}
+
+func.def public throws @discard(%data: buffer, %early: i1) {
+  %length, %view = func.call @attempt(%data, %early) : (buffer, i1) -> (index, view<[%length]xi32>)
+  func.return
+}
+
+// ----
+func.decl import("probe") @begin(%data: buffer) -> (%length: index, view<[%length]xi32>, error {role = raised})
+
+func.decl import("probe") @finish() -> (error {role = raised})
+
+func.decl import("probe") @after(%length: index)
+
+func.def noinline @attempt(%data: buffer, %early: i1) -> (error {role = raised}) {
+  %length, %window, %28 = func.call @begin(%data) : (buffer) -> (index, view<[%length]xi32>, error {role = raised})
+  %29 = error.compare.none %28 : error
+  cfg.cond_br %29, ^_bb6, ^_bb7
+^_bb6:
+  cfg.cond_br %early, ^_bb1, ^_bb2
+^_bb1:
+  %41 = index.constant 0 : index
+  %42 = error.none : error
+  %43 = scalar.constant 1 : i1
+  cfg.br ^_bb3(%41: index, %42: error, %43: i1)
+^_bb2:
+  %39 = error.none : error
+  %40 = scalar.constant 0 : i1
+  cfg.br ^_bb3(%length: index, %39: error, %40: i1)
+^_bb3(%32: index, %33: error, %34: i1):
+  %26 = func.call @finish() : () -> (error {role = raised})
+  %27 = error.compare.none %26 : error
+  cfg.cond_br %27, ^_bb4, ^_bb5
+^_bb4:
+  %44 = error.compare.none %33 : error
+  cfg.cond_br %44, ^_bb9, ^_bb10
+^_bb5:
+  %35 = error.join %33, %26 : error
+  cfg.br ^_bb8(%35: error)
+^_bb7:
+  %37 = error.poison %28 : error -> (index)
+  %38 = scalar.constant 0 : i1
+  cfg.br ^_bb3(%37: index, %28: error, %38: i1)
+^_bb8(%36: error):
+  func.return %36 : error
+^_bb9:
+  cfg.cond_br %34, ^_bb11, ^_bb12
+^_bb10:
+  cfg.br ^_bb8(%33: error)
+^_bb11:
+  %45 = error.none : error
+  func.return %45 : error
+^_bb12:
+  %width = index.assume %32 [range(%32, 0, 9223372036854775807)] : index
+  func.call @after(%width) : (index)
+  %30 = error.none : error
+  func.return %30 : error
+}
+
+func.def public @discard(%data: buffer, %early: i1) -> (error {role = raised}) {
+  %25 = func.call @attempt(%data, %early) : (buffer, i1) -> (error {role = raised})
+  func.return %25 : error
+}
+
+// ====
+
+// RUN: pass expand-raises,cfg-simplify,canonicalize,cse,dce,cfg-simplify
+
+// The inner cleanup always raises, overriding an early return. Only the
+// handler's yield can resume after the outer cleanup.
+func.decl import("row") @finish()
+
+func.def public @abandon(%stop: i1, %value: i32) -> (i32) {
+  %result = scf.try -> (i32) {
+    scf.try {
+      func.exit %stop : i1 {
+        func.return %value : i32
+      }
+    } finally {
+      %problem = error.constant<aborted> : error
+      scf.throw %problem : error
+    }
+    scf.yield %value : i32
+  } catch(%cause: error) {
+    %code = error.code %cause : error -> i32
+    scf.yield %code : i32
+  } finally {
+    func.call @finish() : ()
+  }
+  func.return %result : i32
+}
+
+// ----
+func.decl import("row") @finish()
+
+func.def public @abandon(%stop: i1, %value: i32) -> (i32) {
+  %code = scalar.constant 10 : i32
+  func.call @finish() : ()
+  func.return %code : i32
+}
+
+// ====
+
+// RUN: pass expand-raises,cfg-simplify,canonicalize,dce,ownership-lifetime
+
+// Only the early path creates a frame before cleanup. A null ref on the
+// other path still requires a release before creating the next frame.
+type.decl import("media", "frame") @Frame
+
+func.decl import("media") @acquire() -> (ref<@Frame>)
+
+func.decl import("media") @finish()
+
+func.def public @take(%stop: i1) -> (ref<@Frame>) {
+  scf.try {
+    func.exit %stop : i1 {
+      %frame = func.call @acquire() : () -> (ref<@Frame>)
+      func.return %frame : ref<@Frame>
+    }
+  } finally {
+    func.call @finish() : ()
+  }
+  %next = func.call @acquire() : () -> (ref<@Frame>)
+  func.return %next : ref<@Frame>
+}
+
+// ----
+type.decl import("media", "frame") @Frame
+
+func.decl import("media") @acquire() -> (ref<@Frame>)
+
+func.decl import("media") @finish()
+
+func.def public @take(%stop: i1) -> (ref<@Frame>) {
+  cfg.cond_br %stop, ^_bb1, ^_bb2
+^_bb1:
+  %frame = func.call @acquire() : () -> (ref<@Frame>)
+  %9 = scalar.constant 1 : i1
+  cfg.br ^_bb3(%frame: ref<@Frame>, %9: i1)
+^_bb2:
+  %7 = ref.null : ref<@Frame>
+  %8 = scalar.constant 0 : i1
+  cfg.br ^_bb3(%7: ref<@Frame>, %8: i1)
+^_bb3(%5: ref<@Frame>, %6: i1):
+  func.call @finish() : ()
+  cfg.cond_br %6, ^_bb4, ^_bb5
+^_bb4:
+  func.return %5 : ref<@Frame>
+^_bb5:
+  ref.release %5 : ref<@Frame>
+  %next = func.call @acquire() : () -> (ref<@Frame>)
+  func.return %next : ref<@Frame>
+}
+
+// ====
+
+// RUN: pass expand-raises,cfg-simplify,refine-boundaries,canonicalize,dce,cfg-simplify
+
+// The yield and a dead catch both carry zero. Only positive widths can
+// reach the caller, so the size test folds and the private result disappears.
+func.decl import("row") @measure() -> (i1)
+
+func.decl import("row") @finish()
+
+func.decl import("row") @observe(%width: index)
+
+func.def noinline @length(%early: i1) -> (index) {
+  %token = scf.try -> (index) {
+    func.exit %early : i1 {
+      %bit = func.call @measure() : () -> (i1)
+      %c8 = index.constant 8 : index
+      %c16 = index.constant 16 : index
+      %width = scf.select %bit, %c8, %c16 : index
+      func.return %width : index
+    }
+    %c0 = index.constant 0 : index
+    scf.yield %c0 : index
+  } catch(%cause: error) {
+    %empty = index.constant 0 : index
+    func.return %empty : index
+  } finally {
+    func.call @finish() : ()
+  }
+  func.call @observe(%token) : (index)
+  %other = index.constant 8 : index
+  func.return %other : index
+}
+
+func.def public @available(%early: i1) -> (i1) {
+  %width = func.call @length(%early) : (i1) -> (index)
+  %c8 = index.constant 8 : index
+  %enough = index.cmp sge, %width, %c8 : index
+  func.return %enough : i1
+}
+
+// ----
+func.decl import("row") @measure() -> (i1)
+
+func.decl import("row") @finish()
+
+func.decl import("row") @observe(%width: index)
+
+func.def noinline @length(%early: i1) {
+  cfg.cond_br %early, ^_bb1, ^_bb2
+^_bb1:
+  %bit = func.call @measure() : () -> (i1)
+  %23 = scalar.constant 1 : i1
+  cfg.br ^_bb3(%23: i1)
+^_bb2:
+  %22 = scalar.constant 0 : i1
+  cfg.br ^_bb3(%22: i1)
+^_bb3(%21: i1):
+  func.call @finish() : ()
+  cfg.cond_br %21, ^_bb4, ^_bb5
+^_bb4:
+  func.return
+^_bb5:
+  %token = index.constant 0 : index
+  func.call @observe(%token) : (index)
+  func.return
+}
+
+func.def public @available(%early: i1) -> (i1) {
+  func.call @length(%early) : (i1)
+  %enough = scalar.constant true : i1
+  func.return %enough : i1
+}
+
+// ====
+
+// RUN: pass expand-raises,cfg-simplify,canonicalize,dce
+
+// The yielded view is unused, but its tuple supplies a matching shape for
+// the view returned by the early exit.
+func.decl import("row") @finish()
+
+func.def public @window(%stop: i1, %data: buffer) -> (%n: index, view<[%n]xi32>) {
+  %base = index.constant 0 : offset
+  %width, %items = scf.try -> (index, view<[%width]xi32>) {
+    func.exit %stop : i1 {
+      %c4 = index.constant 4 : index
+      %head = buffer.view %data[%base] : buffer -> view<[%c4]xi32>
+      func.return %c4, %head : index, view<[%c4]xi32>
+    }
+    %c8 = index.constant 8 : index
+    %all = buffer.view %data[%base] : buffer -> view<[%c8]xi32>
+    scf.yield %c8, %all : index, view<[%c8]xi32>
+  } finally {
+    func.call @finish() : ()
+  }
+  %start = index.constant 4 : offset
+  %tail = buffer.view %data[%start] : buffer -> view<[%width]xi32>
+  func.return %width, %tail : index, view<[%width]xi32>
+}
+
+// ----
+func.decl import("row") @finish()
+
+func.def public @window(%stop: i1, %data: buffer) -> (%n: index, view<[%n]xi32>) {
+  %base = index.constant 0 : offset
+  cfg.cond_br %stop, ^_bb1, ^_bb2
+^_bb1:
+  %c4 = index.constant 4 : index
+  %head = buffer.view %data[%base] : buffer -> view<[%c4]xi32>
+  %21 = scalar.constant 1 : i1
+  cfg.br ^_bb3(%c4: index, %head: view<[%c4]xi32>, %21: i1)
+^_bb2:
+  %c8 = index.constant 8 : index
+  %all = buffer.view %data[%base] : buffer -> view<[%c8]xi32>
+  %20 = scalar.constant 0 : i1
+  cfg.br ^_bb3(%c8: index, %all: view<[%c8]xi32>, %20: i1)
+^_bb3(%17: index, %18: view<[%17]xi32>, %19: i1):
+  func.call @finish() : ()
+  cfg.cond_br %19, ^_bb4, ^_bb5
+^_bb4:
+  %26 = index.constant 4 : index
+  %24 = view.refine %18 : view<[%17]xi32> -> view<4xi32>
+  %23 = view.refine %24 : view<4xi32> -> view<[%26]xi32>
+  func.return %26, %23 : index, view<[%26]xi32>
+^_bb5:
+  %width = index.constant 8 : index
+  %start = index.constant 4 : offset
+  %tail = buffer.view %data[%start] : buffer -> view<[%width]xi32>
+  func.return %width, %tail : index, view<[%width]xi32>
+}
+
+// ====
+
+// RUN: pass expand-raises
+
+// A local view has no corresponding value on the other path.
+func.decl import("row") @finish()
+
+func.def public @take(%stop: i1, %data: buffer) -> (view<4xi32>) {
+  %base = index.constant 0 : offset
+  // ERROR@+1: LOWERING/077 {op_name="scf.try", reason="cannot carry a path-local aggregate through finally with different yield and return types"}
+  scf.try {
+    func.exit %stop : i1 {
+      %items = buffer.view %data[%base] : buffer -> view<4xi32>
+      func.return %items : view<4xi32>
+    }
+  } finally {
+    func.call @finish() : ()
+  }
+  %next = buffer.view %data[%base] : buffer -> view<4xi32>
+  func.return %next : view<4xi32>
+}
+
+// ====
+
+// RUN: pass specialize-target-callgraph,project-boundary-representations,expand-raises,cfg-simplify,canonicalize,dce,cfg-simplify,vector-memory-footprint
+
+// Only the continuing path creates a view. Project its backing buffer and
+// offset first. The early path does not allocate, map, or load a buffer.
+test.target<low_core> @cpu
+
+func.decl import("row") @acquire() -> (buffer)
+
+func.decl import("row") @finish()
+
+func.def public target(@cpu) @first(%stop: i1) -> (f32) {
+  %items = scf.try -> (view<4xf32>) {
+    func.exit %stop : i1 {
+      %missing = scalar.constant -1.0 : f32
+      func.return %missing : f32
+    }
+    %data = func.call @acquire() : () -> (buffer)
+    %base = index.constant 4 : offset
+    %view = buffer.view %data[%base] : buffer -> view<4xf32>
+    scf.yield %view : view<4xf32>
+  } finally {
+    func.call @finish() : ()
+  }
+  %sample = view.load %items[0] : view<4xf32> -> f32
+  func.return %sample : f32
+}
+
+// ----
+test.target<low_core> @cpu
+
+func.decl import("row") @acquire() -> (buffer)
+
+func.decl import("row") @finish()
+
+func.def public target(@cpu) @first(%stop: i1) -> (f32) {
+  cfg.cond_br %stop, ^_bb1, ^_bb2
+^_bb1:
+  %missing = scalar.constant -1.0 : f32
+  %21 = buffer.null : buffer
+  %23 = scalar.constant 1 : i1
+  cfg.br ^_bb3(%21: buffer, %missing: f32, %23: i1)
+^_bb2:
+  %data = func.call @acquire() : () -> (buffer)
+  %19 = scalar.constant 0.0 : f32
+  %20 = scalar.constant 0 : i1
+  cfg.br ^_bb3(%data: buffer, %19: f32, %20: i1)
+^_bb3(%15: buffer, %16: f32, %18: i1):
+  func.call @finish() : ()
+  cfg.cond_br %18, ^_bb4, ^_bb5
+^_bb4:
+  func.return %16 : f32
+^_bb5:
+  %24 = index.constant 4 : offset
+  %items = buffer.view %15[%24] : buffer -> view<4xf32>
+  %sample = view.load %items[0] : view<4xf32> -> f32
+  func.return %sample : f32
+}
+
+// ====
+
+// RUN: pass expand-raises,cfg-simplify,canonicalize,dce
+
+// Removing an unreachable throw after expansion leaves the public result.
+func.def public throws noinline @read(%row: i32) -> (i32) {
+  %bad = scalar.constant 0 : i1
+  scf.if %bad {
+    %problem = error.constant<out_of_range> "invalid row" : error
+    scf.throw %problem : error
+  }
+  %step = scalar.constant 1 : i32
+  %next = scalar.addi %row, %step : i32
+  func.return %next : i32
+}
+
+func.def public @process(%row: i32) -> (i32) {
+  %result = scf.try -> (i32) {
+    %value = func.call @read(%row) : (i32) -> (i32)
+    scf.yield %value : i32
+  } catch(%reason: error) {
+    %code = error.code %reason : error -> i32
+    scf.yield %code : i32
+  }
+  func.return %result : i32
+}
+
+// ----
+func.def public noinline @read(%row: i32) -> (i32, error {role = raised}) {
+  %step = scalar.constant 1 : i32
+  %next = scalar.addi %row, %step : i32
+  %16 = error.none : error
+  func.return %next, %16 : i32, error
+}
+
+func.def public @process(%row: i32) -> (i32) {
+  %value, %14 = func.call pure @read(%row) : (i32) -> (i32, error {role = raised})
+  %15 = error.compare.none %14 : error
+  cfg.cond_br %15, ^_bb2, ^_bb3
+^_bb1(%result: i32):
+  func.return %result : i32
+^_bb2:
+  cfg.br ^_bb1(%value: i32)
+^_bb3:
+  %code = error.code %14 : error -> i32
+  cfg.br ^_bb1(%code: i32)
+}
+
+// ====
+
+// RUN: pass canonicalize,dce,refine-boundaries,expand-raises,cfg-simplify,canonicalize,dce,expand-raises
+
+// Removing it before expansion must produce the same external signature.
+// Local callers know it is empty, even across a second expansion.
+func.def public throws noinline @read(%row: i32) -> (i32) {
+  %bad = scalar.constant 0 : i1
+  scf.if %bad {
+    %problem = error.constant<out_of_range> "invalid row" : error
+    scf.throw %problem : error
+  }
+  %step = scalar.constant 1 : i32
+  %next = scalar.addi %row, %step : i32
+  func.return %next : i32
+}
+
+func.def public @process(%row: i32) -> (i32) {
+  %result = scf.try -> (i32) {
+    %value = func.call @read(%row) : (i32) -> (i32)
+    scf.yield %value : i32
+  } catch(%reason: error) {
+    %code = error.code %reason : error -> i32
+    scf.yield %code : i32
+  }
+  func.return %result : i32
+}
+
+// ----
+func.def public noinline @read(%row: i32) -> (i32, error {role = raised}) {
+  %step = scalar.constant 1 : i32
+  %next = scalar.addi %row, %step : i32
+  %15 = error.none : error
+  func.return %next, %15 : i32, error
+}
+
+func.def public @process(%row: i32) -> (i32) {
+  %value, %14 = func.call pure @read(%row) : (i32) -> (i32, error {role = raised})
+  func.return %value : i32
+}
+
+// ====
+
+// RUN: pass expand-raises,cfg-simplify,canonicalize,dce
+
+// The private throws field can disappear. The call must still match the
+// public signature, even though the definition only returns normally.
+func.def public throws noinline @select_row(%early: i1, %row: i32) -> (i32) {
+  func.exit %early : i1 {
+    %first = scalar.constant 0 : i32
+    func.return %first : i32
+  }
+  func.return %row : i32
+}
+
+func.def throws noinline @next(%enabled: i1, %row: i32) -> (i32) {
+  %value = scf.if %enabled -> (i32) {
+    %answer = func.call @select_row(%enabled, %row) : (i1, i32) -> (i32)
+    scf.yield %answer : i32
+  } else {
+    scf.yield %row : i32
+  }
+  func.return %value : i32
+}
+
+// ----
+func.def public noinline @select_row(%early: i1, %row: i32) -> (i32, error {role = raised}) {
+  func.exit %early : i1 {
+    %first = scalar.constant 0 : i32
+    %12 = error.none : error
+    func.return %first, %12 : i32, error
+  }
+  %11 = error.none : error
+  func.return %row, %11 : i32, error
+}
+
+func.def noinline @next(%enabled: i1, %row: i32) -> (i32) {
+  %value = scf.if %enabled -> (i32) {
+    %14 = scalar.constant true : i1
+    %answer, %10 = func.call @select_row(%14, %row) : (i1, i32) -> (i32, error {role = raised})
+    scf.yield %answer : i32
+  } else {
+    scf.yield %row : i32
+  }
+  func.return %value : i32
+}
+
+// ====
+
+// RUN: pass expand-raises,cfg-simplify,refine-boundaries,cse,canonicalize,cfg-simplify,dce
+
+// A handler can return an ordinary diagnostic. The public escape slot
+// stays empty and the local consumer can inspect the diagnostic directly.
+func.decl import("model") throws @check(%id: i32)
+
+func.def public throws noinline @validate(%id: i32) -> (error) {
+  scf.try {
+    func.call @check(%id) : (i32)
+    %ok = error.none : error
+    func.return %ok : error
+  } catch(%problem: error) {
+    func.return %problem : error
+  }
+  func.unreachable
+}
+
+func.def public @code(%id: i32) -> (i32) {
+  %note = scf.try -> (error) {
+    %value = func.call @validate(%id) : (i32) -> (error)
+    scf.yield %value : error
+  } catch(%raised: error) {
+    scf.yield %raised : error
+  }
+  %code = error.code %note : error -> i32
+  func.return %code : i32
+}
+
+// ----
+func.decl import("model") @check(%id: i32) -> (error {role = raised})
+
+func.def public noinline @validate(%id: i32) -> (error, error {role = raised}) {
+  %15 = func.call @check(%id) : (i32) -> (error {role = raised})
+  %16 = error.compare.none %15 : error
+  cfg.cond_br %16, ^_bb1, ^_bb2
+^_bb1:
+  %ok = error.none : error
+  func.return %ok, %ok : error, error
+^_bb2:
+  %17 = error.none : error
+  func.return %15, %17 : error, error
+}
+
+func.def public @code(%id: i32) -> (i32) {
+  %value, %14 = func.call @validate(%id) : (i32) -> (error, error {role = raised})
+  %code = error.code %value : error -> i32
+  func.return %code : i32
+}
+
+// ====
+
+// RUN: pass specialize-target-callgraph,expand-raises,project-boundary-representations,cfg-simplify,canonicalize,dce
+
+// The two specializations of @walk must each prove a different positive
+// stride. Boundary projection then consumes the replaced function headers.
+test.target<low_core> @wave32 {subgroup_size = 32}
+
+test.target<low_core> @wave64 {subgroup_size = 64}
+
+func.def throws noinline @walk(%reject: index) {
+  %c0 = index.constant 0 : index
+  %c16 = index.constant 16 : index
+  %c96 = index.constant 96 : index
+  %width = target.subgroup.size : index
+  %step = index.sub %width, %c16 : index
+  scf.for %row = [%c0 to %c96 step %step] {
+    %bad = index.cmp eq, %row, %reject : index
+    scf.if %bad {
+      %cause = error.constant<invalid_argument> : error
+      scf.throw %cause : error
+    }
+  }
+  func.return
+}
+
+func.def public throws target(@wave32) @scan32(%reject: index) {
+  func.call @walk(%reject) : (index)
+  func.return
+}
+
+func.def public throws target(@wave64) @scan64(%reject: index) {
+  func.call @walk(%reject) : (index)
+  func.return
+}
+
+// ----
+test.target<low_core> @wave32 {subgroup_size = 32}
+
+test.target<low_core> @wave64 {subgroup_size = 64}
+
+func.def noinline @walk(%reject: index) -> (error {role = raised}) {
+  %c0 = index.constant 0 : index
+  %c96 = index.constant 96 : index
+  %step = index.constant 16 : index
+  cfg.br ^_bb1(%c0: index)
+^_bb1(%20: index):
+  %22 = index.cmp slt, %20, %c96 : index
+  cfg.cond_br %22, ^_bb2, ^_bb5
+^_bb2:
+  %row = index.assume %20 [range(%20, 0, 80), multiple_of(%20, 16)] : index
+  %bad = index.cmp eq, %row, %reject : index
+  cfg.cond_br %bad, ^_bb3, ^_bb4
+^_bb3:
+  %cause = error.constant<invalid_argument> : error
+  func.return %cause : error
+^_bb4:
+  %23 = index.add %row, %step : index
+  cfg.br ^_bb1(%23: index)
+^_bb5:
+  %36 = error.none : error
+  func.return %36 : error
+}
+
+func.def noinline @walk_spec0(%reject: index) -> (error {role = raised}) {
+  %c0 = index.constant 0 : index
+  %c96 = index.constant 96 : index
+  %step = index.constant 48 : index
+  cfg.br ^_bb1(%c0: index)
+^_bb1(%24: index):
+  %26 = index.cmp slt, %24, %c96 : index
+  cfg.cond_br %26, ^_bb2, ^_bb5
+^_bb2:
+  %row = index.assume %24 [range(%24, 0, 48), multiple_of(%24, 48)] : index
+  %bad = index.cmp eq, %row, %reject : index
+  cfg.cond_br %bad, ^_bb3, ^_bb4
+^_bb3:
+  %cause = error.constant<invalid_argument> : error
+  func.return %cause : error
+^_bb4:
+  %27 = index.add %row, %step : index
+  cfg.br ^_bb1(%27: index)
+^_bb5:
+  %32 = error.none : error
+  func.return %32 : error
+}
+
+func.def public target(@wave32) @scan32(%reject: index) -> (error {role = raised}) {
+  %35 = func.call pure @walk(%reject) : (index) -> (error {role = raised})
+  func.return %35 : error
+}
+
+func.def public target(@wave64) @scan64(%reject: index) -> (error {role = raised}) {
+  %34 = func.call pure @walk_spec0(%reject) : (index) -> (error {role = raised})
+  func.return %34 : error
+}

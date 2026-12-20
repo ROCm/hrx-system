@@ -803,6 +803,18 @@ ERR_LOWERING_076 = ErrorDef(
     ),
 )
 
+ERR_LOWERING_077 = ErrorDef(
+    domain=ErrorDomain.LOWERING,
+    code=77,
+    severity=Severity.ERROR,
+    summary="The source exit needs a capability absent from raise expansion.",
+    message="cannot expand {op_name}: {reason}",
+    params=(
+        ErrorParam("op_name", ParamKind.STRING),
+        ErrorParam("reason", ParamKind.STRING),
+    ),
+)
+
 ALL_LOWERING_ERRORS: tuple[ErrorDef, ...] = (
     ERR_LOWERING_022,
     ERR_LOWERING_023,
@@ -848,4 +860,5 @@ ALL_LOWERING_ERRORS: tuple[ErrorDef, ...] = (
     ERR_LOWERING_074,
     ERR_LOWERING_075,
     ERR_LOWERING_076,
+    ERR_LOWERING_077,
 )

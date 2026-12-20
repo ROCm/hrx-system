@@ -288,3 +288,41 @@ func.def @inspect() -> (i1, error) {
   ref.release %object : ref<@Object>
   func.return %empty, %cause : i1, error
 }
+
+// ====
+
+// RUN: verify
+
+// An ordinary error in the same tuple may be nonempty. All exits
+// must supply the literal empty cause at the designated position.
+func.def @describe(%early: i1, %text: buffer, %note: error) -> (buffer, error {role = raised}, error) {
+  %ok = error.none : error
+  func.exit %early : i1 {
+    func.return %text, %ok, %note : buffer, error, error
+  }
+  func.return %text, %ok, %ok : buffer, error, error
+}
+
+func.def @use(%early: i1, %text: buffer, %note: error) -> (buffer, error) {
+  %body, %cause, %detail = func.call @describe(%early, %text, %note) : (i1, buffer, error) -> (buffer, error {role = raised}, error)
+  func.return %body, %detail : buffer, error
+}
+
+// ====
+
+// RUN: verify
+
+// Even one dynamic return invalidates the proof.
+func.def @describe(%early: i1, %text: buffer, %note: error) -> (buffer, error {role = raised}, error) {
+  %ok = error.none : error
+  func.exit %early : i1 {
+    func.return %text, %note, %ok : buffer, error, error
+  }
+  func.return %text, %ok, %ok : buffer, error, error
+}
+
+func.def @use(%early: i1, %text: buffer, %note: error) -> (buffer) {
+  %body, %cause, %detail = func.call @describe(%early, %text, %note) : (i1, buffer, error) -> (buffer, error {role = raised}, error)
+  // ERROR@+1: STRUCTURE/072 "without proving its raised error is empty"
+  func.return %body : buffer
+}

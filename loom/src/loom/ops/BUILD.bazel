@@ -165,14 +165,22 @@ loom_cc_library(
     srcs = ["value_refinement.c"],
     hdrs = ["value_refinement.h"],
     deps = [
+        ":builders",
         "//loom/src/loom/error:emitter",
         "//loom/src/loom/error:error_defs",
         "//loom/src/loom/error:parameter",
         "//loom/src/loom/ir",
         "//loom/src/loom/ir:facts",
+        "//loom/src/loom/ops/group:builders",
+        "//loom/src/loom/ops/tensor:builders",
+        "//loom/src/loom/ops/tile:builders",
+        "//loom/src/loom/ops/vector:builders",
+        "//loom/src/loom/ops/view:builders",
+        "//loom/src/loom/rewrite:remap",
         "//loom/src/loom/rewrite:rewriter",
         "//loom/src/loom/rewrite:type_propagation",
         "//runtime/src/iree/base",
+        "//runtime/src/iree/base/internal:arena",
     ],
 )
 

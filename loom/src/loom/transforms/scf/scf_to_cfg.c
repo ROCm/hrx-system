@@ -14,6 +14,7 @@
 #include "loom/ir/attribute.h"
 #include "loom/ir/context.h"
 #include "loom/ir/module.h"
+#include "loom/ir/type_refs.h"
 #include "loom/ir/types.h"
 #include "loom/ops/cfg/ops.h"
 #include "loom/ops/func/ops.h"
@@ -22,14 +23,15 @@
 #include "loom/ops/op_defs.h"
 #include "loom/ops/scalar/ops.h"
 #include "loom/ops/scf/ops.h"
+#include "loom/ops/value_refinement.h"
 #include "loom/pass/value_facts.h"
 #include "loom/rewrite/materialize.h"
 #include "loom/rewrite/remap.h"
 #include "loom/rewrite/rewriter.h"
 #include "loom/target/function_version.h"
 #include "loom/transforms/func/errors.h"
+#include "loom/util/fact_loop.h"
 #include "loom/util/predicate_facts.h"
-#include "loom/util/walk.h"
 
 //===----------------------------------------------------------------------===//
 // Statistics
@@ -59,6 +61,18 @@ static const loom_pass_info_t loom_scf_to_cfg_pass_info_storage = {
     .kind = LOOM_PASS_FUNCTION,
     .statistic_layout = &loom_scf_to_cfg_statistics_layout,
 };
+
+static const loom_pass_info_t loom_expand_raises_info = {
+    .name = IREE_SVL("expand-raises"),
+    .description = IREE_SVL("Expand deliberate raises and protected scopes "
+                            "into explicit results and CFG branches."),
+    .kind = LOOM_PASS_MODULE,
+    .statistic_layout = &loom_scf_to_cfg_statistics_layout,
+};
+
+const loom_pass_info_t* loom_expand_raises_pass_info(void) {
+  return &loom_expand_raises_info;
+}
 
 const loom_pass_info_t* loom_scf_to_cfg_pass_info(void) {
   return &loom_scf_to_cfg_pass_info_storage;
@@ -93,6 +107,7 @@ typedef enum loom_scf_to_cfg_lowering_kind_e {
   LOOM_SCF_TO_CFG_LOWERING_FOR = 2,
   LOOM_SCF_TO_CFG_LOWERING_WHILE = 3,
   LOOM_SCF_TO_CFG_LOWERING_SWITCH = 4,
+  LOOM_SCF_TO_CFG_LOWERING_TRY = 5,
 } loom_scf_to_cfg_lowering_kind_t;
 
 typedef struct loom_scf_to_cfg_block_insertion_t {
@@ -109,6 +124,8 @@ typedef struct loom_scf_to_cfg_frontier_entry_t {
   loom_op_t* op;
   // Lowering selected when the operation entered the frontier.
   loom_scf_to_cfg_lowering_kind_t lowering_kind;
+  // Counted-loop stride and termination proof before this frontier moves.
+  uint8_t for_control;
   // Physically appended blocks awaiting semantic ordering.
   loom_scf_to_cfg_block_insertion_t block_insertion;
 } loom_scf_to_cfg_frontier_entry_t;
@@ -135,13 +152,6 @@ enum loom_scf_to_cfg_for_control_bits_e {
 };
 typedef uint8_t loom_scf_to_cfg_for_control_t;
 
-typedef struct loom_scf_to_cfg_counted_loop_t {
-  // Source induction value indexing this record until its owning pass ends.
-  loom_value_id_t induction_value;
-  // Termination and bound facts established before any source operand moves.
-  loom_scf_to_cfg_for_control_t control;
-} loom_scf_to_cfg_counted_loop_t;
-
 typedef struct loom_scf_to_cfg_state_t {
   // Current pass instance used for diagnostics and statistics.
   loom_pass_t* pass;
@@ -149,25 +159,17 @@ typedef struct loom_scf_to_cfg_state_t {
   loom_func_like_t function;
   // Typed statistics storage for the current pass invocation.
   loom_scf_to_cfg_statistics_t* statistics;
+  // Protected exits, present only for whole-module raise expansion.
+  loom_raise_plan_t* raises;
   // Module being transformed.
   loom_module_t* module;
   // Rewriter used for use-list and type-use-aware mutations.
   loom_rewriter_t* rewriter;
   // Transient arena reset around each structured-op lowering.
   iree_arena_allocator_t* lowering_arena;
-  // Source snapshot for pending loops. Numeric transport queries only original
-  // loop results and region arguments, whose identities survive parent moves.
+  // Original structured result and region argument identities survive
+  // parent moves. Their bounds may no longer be evident in the final CFG.
   const loom_value_fact_table_t* source_facts;
-  // Sparse projection of counted-loop control, indexed by source induction
-  // value through the module's transient value-ordinal scratch.
-  struct {
-    // Pass-lifetime records in source visitation order.
-    loom_scf_to_cfg_counted_loop_t* values;
-    // Number of indexed counted loops.
-    iree_host_size_t count;
-    // Allocated record capacity.
-    iree_host_size_t capacity;
-  } counted_loops;
   // Region DFS stack for finding structured control flow.
   loom_scf_to_cfg_region_stack_t region_stack;
   // Outermost structured operations sharing one value-fact snapshot.
@@ -501,25 +503,136 @@ static iree_status_t loom_scf_to_cfg_lower_exit(
 }
 
 //===----------------------------------------------------------------------===//
-// scf.if
+// Structured arms and protected scopes
 //===----------------------------------------------------------------------===//
+
+// Parameterless arms have no SSA bindings to remap. Preserve nonlocal
+// exits for the module-wide lowering. Only a yield reaches the join.
+static iree_status_t loom_scf_to_cfg_move_arm(loom_scf_to_cfg_state_t* state,
+                                              loom_op_t* op,
+                                              loom_region_t* source,
+                                              loom_block_t* target,
+                                              loom_block_t* join) {
+  loom_block_t* body = loom_region_entry_block(source);
+  loom_op_t* exit = body->last_op;
+  while (body->first_op != exit) {
+    IREE_RETURN_IF_ERROR(loom_scf_to_cfg_move_op_to_block_end(
+        state, body->first_op, target, op->parent_op));
+  }
+  if (!loom_scf_yield_isa(exit)) {
+    return loom_scf_to_cfg_move_op_to_block_end(state, exit, target,
+                                                op->parent_op);
+  }
+  return loom_scf_to_cfg_build_br(state, target, op->parent_op, join,
+                                  loom_op_const_operands(exit),
+                                  exit->operand_count, exit->location);
+}
+
+static iree_status_t loom_scf_to_cfg_materialize_integer_facts(
+    loom_scf_to_cfg_state_t* state, loom_block_t* block, loom_op_t* parent_op,
+    const loom_value_id_t* structured_values,
+    const loom_value_id_t* lowered_values, uint16_t value_count,
+    uint16_t extra_position, const loom_predicate_t* extra_predicates,
+    uint16_t extra_predicate_count, loom_location_id_t location,
+    const loom_value_id_t** out_values);
+
+// Compare full signatures before pruning. An otherwise unused view can
+// still be the valid counterpart of a path-local view on an early return.
+static bool loom_scf_cfg_matching_results(const loom_module_t* module,
+                                          const loom_op_t* function,
+                                          const loom_op_t* op) {
+  if (function->result_count != op->result_count) {
+    return false;
+  }
+  const loom_type_value_remap_t remap = {
+      .source_values = loom_op_const_results(function),
+      .target_values = loom_op_const_results(op),
+      .count = op->result_count,
+      .flags = LOOM_TYPE_VALUE_REMAP_FLAG_SOURCE_DEFINITION_SLICE};
+  for (uint16_t i = 0; i < op->result_count; ++i) {
+    if (!loom_type_equal_after_value_remap(
+            module, loom_module_value_type(module, remap.source_values[i]),
+            loom_module_value_type(module, remap.target_values[i]), &remap)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+static iree_status_t loom_scf_to_cfg_lower_try(
+    loom_scf_to_cfg_state_t* state, loom_op_t* op,
+    loom_scf_to_cfg_block_insertion_t* out_insertion) {
+  iree_arena_reset(state->lowering_arena);
+  loom_scf_cfg_scope_t* scope = loom_expand_raises_scope(state->raises, op);
+  if (scope->returns && loom_scf_try_cleanup(op)) {
+    scope->matching =
+        loom_scf_cfg_matching_results(state->module, state->function.op, op);
+    if (!scope->matching && op->result_count) {
+      const uint16_t count = op->result_count;
+      IREE_RETURN_IF_ERROR(loom_scf_try_canonicalize(op, state->rewriter));
+      if (count != op->result_count) {
+        scope->matching = loom_scf_cfg_matching_results(state->module,
+                                                        state->function.op, op);
+      }
+    }
+  }
+  loom_block_t* source = op->parent_block;
+  scope->before = source;
+  loom_region_t* region = source->parent_region;
+  loom_scf_to_cfg_block_insertion_t insertion =
+      loom_scf_to_cfg_begin_block_insertion(source);
+  // Moving each arm preserves its transfer sites and the catch argument.
+  // Lexical destinations are already recorded for the whole module.
+  loom_block_t* body = NULL;
+  loom_block_t** targets[] = {&body, &scope->handler, &scope->cleanup};
+  loom_op_t** yields[] = {&scope->yields[0], &scope->yields[1], &scope->resume};
+  loom_region_t* arms[] = {loom_scf_try_body(op),
+                           scope->catches ? loom_scf_try_handler(op) : NULL,
+                           loom_scf_try_cleanup(op)};
+  for (iree_host_size_t i = 0; i < IREE_ARRAYSIZE(arms); ++i) {
+    if (!arms[i]) {
+      continue;
+    }
+    IREE_RETURN_IF_ERROR(loom_rewriter_move_region_blocks(
+        state->rewriter, arms[i], op, region, region->block_count,
+        op->parent_op, targets[i]));
+    loom_op_t* exit = (*targets[i])->last_op;
+    if (loom_scf_yield_isa(exit)) {
+      *yields[i] = exit;
+    }
+    ++insertion.block_count;
+  }
+  IREE_RETURN_IF_ERROR(
+      loom_scf_to_cfg_insert_block(state, &insertion, &scope->join));
+  loom_value_id_t* arguments = NULL;
+  IREE_RETURN_IF_ERROR(loom_scf_to_cfg_define_remapped_block_args(
+      state, scope->join, loom_op_const_results(op), op->result_count,
+      &arguments));
+  const loom_value_id_t* yielded = arguments;
+  if (scope->returns && scope->resume && op->result_count &&
+      (scope->yields[0] || scope->yields[1])) {
+    // Only yields reach the continuation. The earlier shared cleanup can
+    // carry an unrelated early return in the very same block argument.
+    IREE_RETURN_IF_ERROR(loom_scf_to_cfg_materialize_integer_facts(
+        state, scope->join, op->parent_op, loom_op_const_results(op), arguments,
+        op->result_count, UINT16_MAX, NULL, 0, op->location, &yielded));
+  }
+  IREE_RETURN_IF_ERROR(
+      loom_scf_to_cfg_move_tail_after_op(state, op, scope->join));
+  IREE_RETURN_IF_ERROR(loom_scf_to_cfg_build_br(state, source, op->parent_op,
+                                                body, NULL, 0, op->location));
+  IREE_RETURN_IF_ERROR(loom_scf_to_cfg_replace_results(state, op, yielded));
+  IREE_RETURN_IF_ERROR(loom_rewriter_erase(state->rewriter, op));
+  *out_insertion = insertion;
+  return iree_ok_status();
+}
 
 static iree_status_t loom_scf_to_cfg_lower_if(
     loom_scf_to_cfg_state_t* state, loom_op_t* op,
     loom_scf_to_cfg_block_insertion_t* out_block_insertion) {
   iree_arena_reset(state->lowering_arena);
 
-  loom_block_t* then_source_block = NULL;
-  loom_op_t* then_yield = NULL;
-  loom_scf_to_cfg_read_single_block_region(loom_scf_if_then_region(op),
-                                           &then_source_block, &then_yield);
-  loom_block_t* else_source_block = NULL;
-  loom_op_t* else_yield = NULL;
   loom_region_t* else_region = loom_scf_if_else_region(op);
-  if (else_region) {
-    loom_scf_to_cfg_read_single_block_region(else_region, &else_source_block,
-                                             &else_yield);
-  }
   IREE_RETURN_IF_ERROR(loom_scf_to_cfg_verify_op_preconditions(state, op));
 
   loom_block_t* source_block = op->parent_block;
@@ -545,42 +658,11 @@ static iree_status_t loom_scf_to_cfg_lower_if(
       state, join_block, loom_op_const_results(op), op->result_count,
       &join_args));
 
-  loom_ir_remap_t then_remap = {0};
-  IREE_RETURN_IF_ERROR(loom_scf_to_cfg_initialize_remap(state, &then_remap));
-  IREE_RETURN_IF_ERROR(loom_scf_to_cfg_move_block_body_to_end(
-      state, then_source_block, then_yield, then_block, op->parent_op,
-      &then_remap));
-  loom_value_id_t* then_yield_values = NULL;
-  if (op->result_count > 0) {
-    IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
-        state->lowering_arena, op->result_count, sizeof(*then_yield_values),
-        (void**)&then_yield_values));
-    IREE_RETURN_IF_ERROR(loom_scf_to_cfg_resolve_values(
-        &then_remap, loom_op_const_operands(then_yield), op->result_count,
-        then_yield_values));
-  }
-  IREE_RETURN_IF_ERROR(loom_scf_to_cfg_build_br(
-      state, then_block, op->parent_op, join_block, then_yield_values,
-      op->result_count, then_yield->location));
-
+  IREE_RETURN_IF_ERROR(loom_scf_to_cfg_move_arm(
+      state, op, loom_scf_if_then_region(op), then_block, join_block));
   if (else_region) {
-    loom_ir_remap_t else_remap = {0};
-    IREE_RETURN_IF_ERROR(loom_scf_to_cfg_initialize_remap(state, &else_remap));
-    IREE_RETURN_IF_ERROR(loom_scf_to_cfg_move_block_body_to_end(
-        state, else_source_block, else_yield, else_block, op->parent_op,
-        &else_remap));
-    loom_value_id_t* else_yield_values = NULL;
-    if (op->result_count > 0) {
-      IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
-          state->lowering_arena, op->result_count, sizeof(*else_yield_values),
-          (void**)&else_yield_values));
-      IREE_RETURN_IF_ERROR(loom_scf_to_cfg_resolve_values(
-          &else_remap, loom_op_const_operands(else_yield), op->result_count,
-          else_yield_values));
-    }
-    IREE_RETURN_IF_ERROR(loom_scf_to_cfg_build_br(
-        state, else_block, op->parent_op, join_block, else_yield_values,
-        op->result_count, else_yield->location));
+    IREE_RETURN_IF_ERROR(loom_scf_to_cfg_move_arm(state, op, else_region,
+                                                  else_block, join_block));
   }
 
   loom_builder_t* builder = &state->rewriter->builder;
@@ -602,7 +684,7 @@ static iree_status_t loom_scf_to_cfg_lower_if(
 }
 
 //===----------------------------------------------------------------------===//
-// scf.for
+// Integer facts on projected CFG values
 //===----------------------------------------------------------------------===//
 
 typedef struct loom_scf_to_cfg_integer_fact_scratch_t {
@@ -638,28 +720,36 @@ static bool loom_scf_to_cfg_integer_assume_kind(loom_type_t type,
   return false;
 }
 
-static uint16_t loom_scf_to_cfg_integer_refinement_count(
-    const loom_scf_to_cfg_state_t* state, loom_value_id_t structured_value,
-    loom_value_id_t lowered_value, loom_type_t type, uint16_t position,
-    bool uses_index_assume, uint16_t extra_position,
-    uint16_t extra_predicate_count) {
-  loom_predicate_t refinements[LOOM_VALUE_FACT_INTEGER_REFINEMENT_CAPACITY];
-  uint16_t count = loom_value_facts_export_integer_refinements(
-      lowered_value,
-      loom_index_integer_carrier_domain_facts(&state->source_facts->context,
+// A structured result has an SSA identity in the source table. An early
+// return has one operand tuple per site, summarized by signature ordinal.
+typedef struct loom_scf_integer_proof_t {
+  // Source facts for structured results and region arguments.
+  const loom_value_fact_table_t* table;
+  // Alternatively, joined facts for protected returns.
+  const loom_value_facts_t* returned;
+} loom_scf_integer_proof_t;
+
+static uint16_t loom_scf_integer_refinements(loom_scf_integer_proof_t proof,
+                                             loom_value_id_t source,
+                                             loom_value_id_t lowered,
+                                             loom_type_t type,
+                                             uint16_t position,
+                                             loom_predicate_t* out_predicates) {
+  const loom_value_facts_t facts =
+      proof.returned ? proof.returned[position]
+                     : loom_value_fact_table_lookup(proof.table, source);
+  const loom_fact_context_t* context =
+      proof.table ? &proof.table->context : NULL;
+  return loom_value_facts_export_integer_refinements(
+      lowered,
+      loom_index_integer_carrier_domain_facts(context,
                                               loom_type_element_type(type)),
-      loom_value_fact_table_lookup(state->source_facts, structured_value),
-      refinements, IREE_ARRAYSIZE(refinements));
-  if (uses_index_assume && position == extra_position) {
-    count += extra_predicate_count;
-  }
-  return count;
+      facts, out_predicates, LOOM_VALUE_FACT_INTEGER_REFINEMENT_CAPACITY);
 }
 
 static iree_status_t loom_scf_to_cfg_build_integer_fact_group(
-    loom_scf_to_cfg_state_t* state, loom_block_t* block, loom_op_t* parent_op,
-    const loom_value_id_t* structured_values, bool uses_index_assume,
-    loom_location_id_t location,
+    loom_builder_t* builder, const loom_value_id_t* structured_values,
+    bool uses_index_assume, loom_location_id_t location,
     loom_scf_to_cfg_integer_fact_scratch_t* scratch,
     loom_value_id_t* out_values) {
   if (scratch->value_count == 0) {
@@ -667,26 +757,23 @@ static iree_status_t loom_scf_to_cfg_build_integer_fact_group(
   }
 
   loom_predicate_t* predicates = NULL;
-  IREE_RETURN_IF_ERROR(
-      iree_arena_allocate_array(&state->module->arena, scratch->predicate_count,
-                                sizeof(*predicates), (void**)&predicates));
+  IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
+      &builder->module->arena, scratch->predicate_count, sizeof(*predicates),
+      (void**)&predicates));
   memcpy(predicates, scratch->predicates,
          scratch->predicate_count * sizeof(*predicates));
 
-  loom_builder_ip_t saved_ip =
-      loom_scf_to_cfg_set_block_end(state, block, parent_op);
   loom_op_t* assume_op = NULL;
   iree_status_t status =
       uses_index_assume
-          ? loom_index_assume_build(&state->rewriter->builder, scratch->values,
+          ? loom_index_assume_build(builder, scratch->values,
                                     scratch->value_count, predicates,
                                     scratch->predicate_count, scratch->types,
                                     scratch->value_count, location, &assume_op)
           : loom_scalar_assume_build(
-                &state->rewriter->builder, scratch->values,
-                scratch->value_count, predicates, scratch->predicate_count,
-                scratch->types, scratch->value_count, location, &assume_op);
-  loom_builder_restore(&state->rewriter->builder, saved_ip);
+                builder, scratch->values, scratch->value_count, predicates,
+                scratch->predicate_count, scratch->types, scratch->value_count,
+                location, &assume_op);
   IREE_RETURN_IF_ERROR(status);
 
   const loom_value_slice_t results =
@@ -695,18 +782,21 @@ static iree_status_t loom_scf_to_cfg_build_integer_fact_group(
   for (uint16_t i = 0; i < scratch->value_count; ++i) {
     const uint16_t position = scratch->positions[i];
     const loom_string_id_t name_id =
-        loom_module_value(state->module, structured_values[position])->name_id;
+        structured_values
+            ? loom_module_value(builder->module, structured_values[position])
+                  ->name_id
+            : LOOM_STRING_ID_INVALID;
     loom_value_t* input_value =
-        loom_module_value(state->module, scratch->values[i]);
+        loom_module_value(builder->module, scratch->values[i]);
     if (name_id != LOOM_STRING_ID_INVALID && input_value->name_id == name_id &&
         loom_value_is_block_arg(input_value)) {
       IREE_RETURN_IF_ERROR(
-          loom_module_clear_value_name(state->module, scratch->values[i]));
+          loom_module_clear_value_name(builder->module, scratch->values[i]));
     }
     out_values[position] = results.values[i];
     if (name_id != LOOM_STRING_ID_INVALID) {
       IREE_RETURN_IF_ERROR(loom_module_set_value_name(
-          state->module, out_values[position], name_id));
+          builder->module, out_values[position], name_id));
     }
   }
   scratch->value_count = 0;
@@ -717,9 +807,9 @@ static iree_status_t loom_scf_to_cfg_build_integer_fact_group(
 // Materializes integer facts proven on structured values as semantic identity
 // operations on their lowered CFG counterparts. Facts are grouped by dialect;
 // extremely large groups split only at the IR's 16-bit segment limit.
-static iree_status_t loom_scf_to_cfg_materialize_integer_facts(
-    loom_scf_to_cfg_state_t* state, loom_block_t* block, loom_op_t* parent_op,
-    const loom_value_id_t* structured_values,
+static iree_status_t loom_scf_cfg_project_integers(
+    loom_builder_t* builder, iree_arena_allocator_t* arena,
+    loom_scf_integer_proof_t proof, const loom_value_id_t* structured_values,
     const loom_value_id_t* lowered_values, uint16_t value_count,
     uint16_t extra_position, const loom_predicate_t* extra_predicates,
     uint16_t extra_predicate_count, loom_location_id_t location,
@@ -731,16 +821,22 @@ static iree_status_t loom_scf_to_cfg_materialize_integer_facts(
 
   uint16_t refined_value_count = 0;
   iree_host_size_t refined_predicate_count = 0;
+  bool has_dependent_shapes = false;
   for (uint16_t i = 0; i < value_count; ++i) {
     bool uses_index_assume = false;
     const loom_type_t type =
-        loom_module_value_type(state->module, lowered_values[i]);
+        loom_module_value_type(builder->module, lowered_values[i]);
     if (!loom_scf_to_cfg_integer_assume_kind(type, &uses_index_assume)) {
+      has_dependent_shapes |= loom_type_has_dimensions(type) &&
+                              loom_type_may_reference_values(type);
       continue;
     }
-    const uint16_t refinement_count = loom_scf_to_cfg_integer_refinement_count(
-        state, structured_values[i], lowered_values[i], type, i,
-        uses_index_assume, extra_position, extra_predicate_count);
+    loom_predicate_t refinements[LOOM_VALUE_FACT_INTEGER_REFINEMENT_CAPACITY];
+    uint16_t refinement_count = loom_scf_integer_refinements(
+        proof, structured_values[i], lowered_values[i], type, i, refinements);
+    if (uses_index_assume && i == extra_position) {
+      refinement_count += extra_predicate_count;
+    }
     if (refinement_count != 0) {
       ++refined_value_count;
       refined_predicate_count += refinement_count;
@@ -751,9 +847,9 @@ static iree_status_t loom_scf_to_cfg_materialize_integer_facts(
   }
 
   loom_value_id_t* materialized_values = NULL;
-  IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
-      state->lowering_arena, value_count, sizeof(*materialized_values),
-      (void**)&materialized_values));
+  IREE_RETURN_IF_ERROR(iree_arena_allocate_array(arena, value_count,
+                                                 sizeof(*materialized_values),
+                                                 (void**)&materialized_values));
   memcpy(materialized_values, lowered_values,
          value_count * sizeof(*materialized_values));
   *out_values = materialized_values;
@@ -761,24 +857,24 @@ static iree_status_t loom_scf_to_cfg_materialize_integer_facts(
   const iree_host_size_t predicate_capacity =
       iree_min((iree_host_size_t)UINT16_MAX, refined_predicate_count);
   loom_scf_to_cfg_integer_fact_scratch_t scratch = {0};
-  IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
-      state->lowering_arena, refined_value_count, sizeof(*scratch.values),
-      (void**)&scratch.values));
-  IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
-      state->lowering_arena, refined_value_count, sizeof(*scratch.types),
-      (void**)&scratch.types));
-  IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
-      state->lowering_arena, refined_value_count, sizeof(*scratch.positions),
-      (void**)&scratch.positions));
-  IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
-      state->lowering_arena, predicate_capacity, sizeof(*scratch.predicates),
-      (void**)&scratch.predicates));
+  IREE_RETURN_IF_ERROR(iree_arena_allocate_array(arena, refined_value_count,
+                                                 sizeof(*scratch.values),
+                                                 (void**)&scratch.values));
+  IREE_RETURN_IF_ERROR(iree_arena_allocate_array(arena, refined_value_count,
+                                                 sizeof(*scratch.types),
+                                                 (void**)&scratch.types));
+  IREE_RETURN_IF_ERROR(iree_arena_allocate_array(arena, refined_value_count,
+                                                 sizeof(*scratch.positions),
+                                                 (void**)&scratch.positions));
+  IREE_RETURN_IF_ERROR(iree_arena_allocate_array(arena, predicate_capacity,
+                                                 sizeof(*scratch.predicates),
+                                                 (void**)&scratch.predicates));
 
   for (uint8_t group = 0; group < 2; ++group) {
     const bool uses_index_assume = group == 0;
     for (uint16_t i = 0; i < value_count; ++i) {
       const loom_type_t type =
-          loom_module_value_type(state->module, lowered_values[i]);
+          loom_module_value_type(builder->module, lowered_values[i]);
       bool candidate_uses_index = false;
       if (!loom_scf_to_cfg_integer_assume_kind(type, &candidate_uses_index) ||
           candidate_uses_index != uses_index_assume) {
@@ -786,13 +882,8 @@ static iree_status_t loom_scf_to_cfg_materialize_integer_facts(
       }
 
       loom_predicate_t refinements[LOOM_VALUE_FACT_INTEGER_REFINEMENT_CAPACITY];
-      uint16_t refinement_count = loom_value_facts_export_integer_refinements(
-          lowered_values[i],
-          loom_index_integer_carrier_domain_facts(&state->source_facts->context,
-                                                  loom_type_element_type(type)),
-          loom_value_fact_table_lookup(state->source_facts,
-                                       structured_values[i]),
-          refinements, IREE_ARRAYSIZE(refinements));
+      const uint16_t refinement_count = loom_scf_integer_refinements(
+          proof, structured_values[i], lowered_values[i], type, i, refinements);
       const uint16_t value_extra_predicate_count =
           i == extra_position && uses_index_assume ? extra_predicate_count : 0;
       const uint16_t total_refinement_count =
@@ -804,8 +895,8 @@ static iree_status_t loom_scf_to_cfg_materialize_integer_facts(
       if (scratch.value_count == UINT16_MAX ||
           total_refinement_count > UINT16_MAX - scratch.predicate_count) {
         IREE_RETURN_IF_ERROR(loom_scf_to_cfg_build_integer_fact_group(
-            state, block, parent_op, structured_values, uses_index_assume,
-            location, &scratch, materialized_values));
+            builder, proof.returned ? NULL : structured_values,
+            uses_index_assume, location, &scratch, materialized_values));
       }
       scratch.values[scratch.value_count] = lowered_values[i];
       scratch.types[scratch.value_count] = type;
@@ -821,11 +912,53 @@ static iree_status_t loom_scf_to_cfg_materialize_integer_facts(
       }
     }
     IREE_RETURN_IF_ERROR(loom_scf_to_cfg_build_integer_fact_group(
-        state, block, parent_op, structured_values, uses_index_assume, location,
-        &scratch, materialized_values));
+        builder, proof.returned ? NULL : structured_values, uses_index_assume,
+        location, &scratch, materialized_values));
+  }
+  if (has_dependent_shapes) {
+    // The signature distinguishes siblings even if two incoming operands
+    // share one SSA value. Rebind dimensions to the refined sibling IDs.
+    return loom_value_refinement_bind(builder, structured_values, value_count,
+                                      location, arena, out_values);
   }
   return iree_ok_status();
 }
+
+static iree_status_t loom_scf_to_cfg_materialize_integer_facts(
+    loom_scf_to_cfg_state_t* state, loom_block_t* block, loom_op_t* parent_op,
+    const loom_value_id_t* structured_values,
+    const loom_value_id_t* lowered_values, uint16_t value_count,
+    uint16_t extra_position, const loom_predicate_t* extra_predicates,
+    uint16_t extra_predicate_count, loom_location_id_t location,
+    const loom_value_id_t** out_values) {
+  loom_builder_t* builder = &state->rewriter->builder;
+  loom_builder_ip_t saved =
+      loom_scf_to_cfg_set_block_end(state, block, parent_op);
+  iree_status_t status = loom_scf_cfg_project_integers(
+      builder, state->lowering_arena,
+      (loom_scf_integer_proof_t){.table = state->source_facts},
+      structured_values, lowered_values, value_count, extra_position,
+      extra_predicates, extra_predicate_count, location, out_values);
+  loom_builder_restore(builder, saved);
+  return status;
+}
+
+iree_status_t loom_scf_cfg_refine_return(loom_builder_t* builder,
+                                         iree_arena_allocator_t* scratch,
+                                         const loom_value_id_t* signature,
+                                         uint16_t count,
+                                         const loom_value_facts_t* facts,
+                                         loom_location_id_t location,
+                                         const loom_value_id_t** inout_fields) {
+  return loom_scf_cfg_project_integers(
+      builder, scratch, (loom_scf_integer_proof_t){.returned = facts},
+      signature, *inout_fields, count, UINT16_MAX, NULL, 0, location,
+      inout_fields);
+}
+
+//===----------------------------------------------------------------------===//
+// scf.for
+//===----------------------------------------------------------------------===//
 
 static uint16_t loom_scf_to_cfg_for_iv_bound_predicates(
     loom_scf_to_cfg_for_control_t control, loom_value_id_t value,
@@ -927,20 +1060,35 @@ static bool loom_scf_to_cfg_for_increment_is_nonwrapping(
 }
 
 static loom_scf_to_cfg_for_control_t loom_scf_to_cfg_for_control(
-    const loom_scf_to_cfg_state_t* state, loom_op_t* op, loom_value_id_t iv) {
+    const loom_scf_to_cfg_state_t* state, const loom_op_t* op) {
   const loom_value_fact_table_t* facts = state->source_facts;
+  // An enclosing projection may have replaced all three operands. The
+  // induction identity still indexes the domain recorded by the fact solver.
+  const loom_value_id_t iv =
+      loom_region_entry_block(loom_scf_for_body(op))->arg_ids[0];
+  const loom_loop_domain_t* recorded =
+      loom_value_fact_table_lookup_counted_loop_domain(facts, state->module,
+                                                       iv);
+  // A CFG block unreachable from entry has no solved induction. Its
+  // operands may still have independent proofs from a reachable block.
+  const loom_loop_domain_t domain =
+      recorded
+          ? *recorded
+          : (loom_loop_domain_t){.lower_bound = loom_scf_for_lower_bound(op),
+                                 .upper_bound = loom_scf_for_upper_bound(op),
+                                 .step = loom_scf_for_step(op)};
   const loom_value_facts_t step =
-      loom_value_fact_table_lookup(facts, loom_scf_for_step(op));
+      loom_value_fact_table_lookup(facts, domain.step);
   if (loom_value_facts_is_float(step) || !loom_value_facts_is_positive(step)) {
     return 0;
   }
-  const loom_value_id_t lower = loom_scf_for_lower_bound(op);
+  const loom_value_id_t lower = domain.lower_bound;
   const loom_value_facts_t upper_facts =
-      loom_value_fact_table_lookup(facts, loom_scf_for_upper_bound(op));
+      loom_value_fact_table_lookup(facts, domain.upper_bound);
   loom_scf_to_cfg_for_control_t control = LOOM_SCF_TO_CFG_FOR_POSITIVE_STEP;
   if (loom_scf_to_cfg_for_increment_is_nonwrapping(
           &facts->context,
-          loom_type_element_type(loom_module_value_type(state->module, lower)),
+          loom_type_element_type(loom_module_value_type(state->module, iv)),
           loom_value_fact_table_lookup(facts, iv), upper_facts, step)) {
     control |= LOOM_SCF_TO_CFG_FOR_NONWRAPPING_INCREMENT;
   }
@@ -955,46 +1103,38 @@ static loom_scf_to_cfg_for_control_t loom_scf_to_cfg_for_control(
   return control;
 }
 
-static iree_status_t loom_scf_to_cfg_capture_counted_loop(
-    void* user_data, loom_op_t* op, const loom_walk_context_t* context,
-    loom_walk_result_t* out_result) {
-  (void)context;
-  *out_result = LOOM_WALK_CONTINUE;
-  if (!loom_scf_for_isa(op)) {
-    return iree_ok_status();
-  }
-  loom_scf_to_cfg_state_t* state = user_data;
-  const loom_value_id_t iv =
-      loom_region_entry_block(loom_scf_for_body(op))->arg_ids[0];
-  if (state->counted_loops.count == state->counted_loops.capacity) {
-    IREE_RETURN_IF_ERROR(iree_arena_grow_array(
-        state->pass->arena, state->counted_loops.count,
-        state->counted_loops.count + 1, sizeof(*state->counted_loops.values),
-        &state->counted_loops.capacity, (void**)&state->counted_loops.values));
-  }
-  if (state->counted_loops.count == 0) {
-    loom_module_value_ordinal_scratch_acquire(state->module);
-  }
-  const loom_value_ordinal_t ordinal =
-      (loom_value_ordinal_t)state->counted_loops.count++;
-  state->counted_loops.values[ordinal] = (loom_scf_to_cfg_counted_loop_t){
-      .induction_value = iv,
-      .control = loom_scf_to_cfg_for_control(state, op, iv)};
-  loom_module_value_ordinal_scratch_set(state->module, iv, ordinal);
-  return iree_ok_status();
+// A nonlocal exit has no backedge, even when its operands happen to have
+// the same arity and type as a normal loop yield.
+static iree_status_t loom_scf_to_cfg_move_exit(loom_scf_to_cfg_state_t* state,
+                                               loom_op_t* exit,
+                                               loom_ir_remap_t* remap,
+                                               loom_block_t* target,
+                                               loom_op_t* parent) {
+  IREE_RETURN_IF_ERROR(
+      loom_ir_remap_op_references(state->rewriter, exit, remap));
+  return loom_scf_to_cfg_move_op_to_block_end(state, exit, target, parent);
 }
 
-static loom_scf_to_cfg_for_control_t loom_scf_to_cfg_counted_loop_control(
-    const loom_scf_to_cfg_state_t* state, const loom_op_t* op) {
-  const loom_value_id_t iv =
-      loom_region_entry_block(loom_scf_for_body(op))->arg_ids[0];
-  return state->counted_loops
-      .values[loom_module_value_ordinal_scratch_lookup(state->module, iv)]
-      .control;
+static iree_status_t loom_scf_to_cfg_finish_loop(
+    loom_scf_to_cfg_state_t* state, loom_op_t* op,
+    const loom_value_id_t* exit_values,
+    loom_scf_to_cfg_block_insertion_t insertion,
+    loom_scf_to_cfg_block_insertion_t* out_insertion) {
+  IREE_RETURN_IF_ERROR(loom_scf_to_cfg_replace_results(state, op, exit_values));
+  if (loom_scf_for_isa(op)) {
+    ++state->statistics->fors_lowered;
+  } else {
+    ++state->statistics->whiles_lowered;
+  }
+  IREE_RETURN_IF_ERROR(loom_rewriter_erase(state->rewriter, op));
+  *out_insertion = insertion;
+  iree_arena_reset(state->lowering_arena);
+  return iree_ok_status();
 }
 
 static iree_status_t loom_scf_to_cfg_lower_for(
     loom_scf_to_cfg_state_t* state, loom_op_t* op,
+    loom_scf_to_cfg_for_control_t control,
     loom_scf_to_cfg_block_insertion_t* out_block_insertion) {
   iree_arena_reset(state->lowering_arena);
 
@@ -1018,15 +1158,14 @@ static iree_status_t loom_scf_to_cfg_lower_for(
   loom_op_t* yield_op = NULL;
   loom_scf_to_cfg_read_single_block_region(loom_scf_for_body(op),
                                            &body_source_block, &yield_op);
-  const loom_scf_to_cfg_for_control_t control =
-      loom_scf_to_cfg_counted_loop_control(state, op);
   if (!(control & LOOM_SCF_TO_CFG_FOR_POSITIVE_STEP)) {
     return loom_scf_to_cfg_emit(state, op, LOOM_ERR_STRUCTURE_035);
   }
   IREE_RETURN_IF_ERROR(loom_scf_to_cfg_verify_op_preconditions(state, op));
   loom_value_slice_t iter_args = loom_scf_for_iter_args(op);
+  const bool backedge = loom_scf_yield_isa(yield_op);
   const bool guard_increment =
-      !(control & LOOM_SCF_TO_CFG_FOR_NONWRAPPING_INCREMENT);
+      backedge && !(control & LOOM_SCF_TO_CFG_FOR_NONWRAPPING_INCREMENT);
 
   loom_block_t* source_block = op->parent_block;
   loom_scf_to_cfg_block_insertion_t insertion =
@@ -1107,7 +1246,7 @@ static iree_status_t loom_scf_to_cfg_lower_for(
       &body_remap));
 
   loom_value_id_t* yielded_values = NULL;
-  if (iter_args.count > 0) {
+  if (backedge && iter_args.count > 0) {
     IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
         state->lowering_arena, iter_args.count, sizeof(*yielded_values),
         (void**)&yielded_values));
@@ -1155,6 +1294,12 @@ static iree_status_t loom_scf_to_cfg_lower_for(
         op->result_count, op->location));
   }
 
+  if (!backedge) {
+    IREE_RETURN_IF_ERROR(loom_scf_to_cfg_move_exit(state, yield_op, &body_remap,
+                                                   body_block, op->parent_op));
+    return loom_scf_to_cfg_finish_loop(state, op, exit_values, insertion,
+                                       out_block_insertion);
+  }
   if (guard_increment) {
     // The body guard proves a strictly positive mathematical distance to the
     // upper bound. Its raw unsigned representation fits the carrier even when
@@ -1211,12 +1356,8 @@ static iree_status_t loom_scf_to_cfg_lower_for(
       state, advance_block, op->parent_op, header_block, backedge_values,
       (uint16_t)(1 + iter_args.count), yield_op->location));
 
-  IREE_RETURN_IF_ERROR(loom_scf_to_cfg_replace_results(state, op, exit_values));
-  IREE_RETURN_IF_ERROR(loom_rewriter_erase(state->rewriter, op));
-  ++state->statistics->fors_lowered;
-  *out_block_insertion = insertion;
-  iree_arena_reset(state->lowering_arena);
-  return iree_ok_status();
+  return loom_scf_to_cfg_finish_loop(state, op, exit_values, insertion,
+                                     out_block_insertion);
 }
 
 //===----------------------------------------------------------------------===//
@@ -1239,7 +1380,7 @@ static iree_status_t loom_scf_to_cfg_lower_while(
   IREE_RETURN_IF_ERROR(loom_scf_to_cfg_verify_op_preconditions(state, op));
 
   loom_value_slice_t iter_args = loom_scf_while_iter_args(op);
-  loom_value_slice_t forwarded = loom_scf_condition_forwarded(condition_op);
+  const bool has_condition = loom_scf_condition_isa(condition_op);
 
   loom_block_t* source_block = op->parent_block;
   loom_scf_to_cfg_block_insertion_t insertion =
@@ -1249,10 +1390,12 @@ static iree_status_t loom_scf_to_cfg_lower_while(
   IREE_RETURN_IF_ERROR(
       loom_scf_to_cfg_insert_block(state, &insertion, &before_block));
   loom_block_t* after_block = NULL;
-  IREE_RETURN_IF_ERROR(
-      loom_scf_to_cfg_insert_block(state, &insertion, &after_block));
+  if (has_condition) {
+    IREE_RETURN_IF_ERROR(
+        loom_scf_to_cfg_insert_block(state, &insertion, &after_block));
+  }
   loom_block_t* exit_block = NULL;
-  if (op->result_count > 0) {
+  if (has_condition && op->result_count > 0) {
     IREE_RETURN_IF_ERROR(
         loom_scf_to_cfg_insert_block(state, &insertion, &exit_block));
   }
@@ -1291,6 +1434,16 @@ static iree_status_t loom_scf_to_cfg_lower_while(
       state, before_source_block, condition_op, before_block, op->parent_op,
       &before_remap));
 
+  IREE_RETURN_IF_ERROR(loom_scf_to_cfg_build_br(
+      state, source_block, op->parent_op, before_block, iter_args.values,
+      iter_args.count, op->location));
+  if (!has_condition) {
+    IREE_RETURN_IF_ERROR(loom_scf_to_cfg_move_exit(
+        state, condition_op, &before_remap, before_block, op->parent_op));
+    return loom_scf_to_cfg_finish_loop(state, op, exit_values, insertion,
+                                       out_block_insertion);
+  }
+  loom_value_slice_t forwarded = loom_scf_condition_forwarded(condition_op);
   loom_value_id_t condition_value = LOOM_VALUE_ID_INVALID;
   IREE_RETURN_IF_ERROR(loom_ir_remap_resolve_value(
       &before_remap, loom_scf_condition_condition(condition_op),
@@ -1319,6 +1472,20 @@ static iree_status_t loom_scf_to_cfg_lower_while(
       state, after_source_block, yield_op, after_block, op->parent_op,
       &after_remap));
 
+  IREE_RETURN_IF_ERROR(loom_scf_to_cfg_build_cond_br(
+      state, before_block, op->parent_op, condition_value, after_block,
+      exit_block ? exit_block : join_block, condition_op->location));
+  if (exit_block) {
+    IREE_RETURN_IF_ERROR(loom_scf_to_cfg_build_br(
+        state, exit_block, op->parent_op, join_block, forwarded_values,
+        op->result_count, condition_op->location));
+  }
+  if (!loom_scf_yield_isa(yield_op)) {
+    IREE_RETURN_IF_ERROR(loom_scf_to_cfg_move_exit(
+        state, yield_op, &after_remap, after_block, op->parent_op));
+    return loom_scf_to_cfg_finish_loop(state, op, exit_values, insertion,
+                                       out_block_insertion);
+  }
   loom_value_id_t* yielded_values = NULL;
   if (yield_op->operand_count > 0) {
     IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
@@ -1330,58 +1497,16 @@ static iree_status_t loom_scf_to_cfg_lower_while(
   }
 
   IREE_RETURN_IF_ERROR(loom_scf_to_cfg_build_br(
-      state, source_block, op->parent_op, before_block, iter_args.values,
-      iter_args.count, op->location));
-  IREE_RETURN_IF_ERROR(loom_scf_to_cfg_build_cond_br(
-      state, before_block, op->parent_op, condition_value, after_block,
-      exit_block ? exit_block : join_block, condition_op->location));
-  if (exit_block) {
-    IREE_RETURN_IF_ERROR(loom_scf_to_cfg_build_br(
-        state, exit_block, op->parent_op, join_block, forwarded_values,
-        op->result_count, condition_op->location));
-  }
-  IREE_RETURN_IF_ERROR(loom_scf_to_cfg_build_br(
       state, after_block, op->parent_op, before_block, yielded_values,
       yield_op->operand_count, yield_op->location));
 
-  IREE_RETURN_IF_ERROR(loom_scf_to_cfg_replace_results(state, op, exit_values));
-  IREE_RETURN_IF_ERROR(loom_rewriter_erase(state->rewriter, op));
-  ++state->statistics->whiles_lowered;
-  *out_block_insertion = insertion;
-  iree_arena_reset(state->lowering_arena);
-  return iree_ok_status();
+  return loom_scf_to_cfg_finish_loop(state, op, exit_values, insertion,
+                                     out_block_insertion);
 }
 
 //===----------------------------------------------------------------------===//
 // scf.switch
 //===----------------------------------------------------------------------===//
-
-static iree_status_t loom_scf_to_cfg_move_switch_case(
-    loom_scf_to_cfg_state_t* state, loom_op_t* op, loom_region_t* source_region,
-    loom_block_t* target_block, loom_block_t* join_block) {
-  loom_block_t* source_block = NULL;
-  loom_op_t* yield_op = NULL;
-  loom_scf_to_cfg_read_single_block_region(source_region, &source_block,
-                                           &yield_op);
-
-  loom_ir_remap_t remap = {0};
-  IREE_RETURN_IF_ERROR(loom_scf_to_cfg_initialize_remap(state, &remap));
-  IREE_RETURN_IF_ERROR(loom_scf_to_cfg_move_block_body_to_end(
-      state, source_block, yield_op, target_block, op->parent_op, &remap));
-
-  loom_value_id_t* yielded_values = NULL;
-  if (op->result_count > 0) {
-    IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
-        state->lowering_arena, op->result_count, sizeof(*yielded_values),
-        (void**)&yielded_values));
-    IREE_RETURN_IF_ERROR(
-        loom_scf_to_cfg_resolve_values(&remap, loom_op_const_operands(yield_op),
-                                       op->result_count, yielded_values));
-  }
-  return loom_scf_to_cfg_build_br(state, target_block, op->parent_op,
-                                  join_block, yielded_values, op->result_count,
-                                  yield_op->location);
-}
 
 static iree_status_t loom_scf_to_cfg_build_switch_dispatch(
     loom_scf_to_cfg_state_t* state, loom_op_t* op, loom_block_t* block,
@@ -1466,12 +1591,12 @@ static iree_status_t loom_scf_to_cfg_lower_switch(
       &join_args));
 
   for (uint8_t i = 0; i < case_regions.count; ++i) {
-    IREE_RETURN_IF_ERROR(loom_scf_to_cfg_move_switch_case(
+    IREE_RETURN_IF_ERROR(loom_scf_to_cfg_move_arm(
         state, op, case_regions.regions[i], case_blocks[i], join_block));
   }
-  IREE_RETURN_IF_ERROR(loom_scf_to_cfg_move_switch_case(
-      state, op, loom_scf_switch_default_region(op), default_block,
-      join_block));
+  IREE_RETURN_IF_ERROR(
+      loom_scf_to_cfg_move_arm(state, op, loom_scf_switch_default_region(op),
+                               default_block, join_block));
 
   if (case_regions.count == 0) {
     IREE_RETURN_IF_ERROR(loom_scf_to_cfg_build_br(state, source_block,
@@ -1512,6 +1637,9 @@ static bool loom_scf_to_cfg_classify_op(
         return false;
       }
       *out_lowering_kind = LOOM_SCF_TO_CFG_LOWERING_EXIT;
+      return true;
+    case LOOM_OP_SCF_TRY:
+      *out_lowering_kind = LOOM_SCF_TO_CFG_LOWERING_TRY;
       return true;
     case LOOM_OP_SCF_IF:
       *out_lowering_kind = LOOM_SCF_TO_CFG_LOWERING_IF;
@@ -1666,36 +1794,29 @@ static iree_status_t loom_scf_to_cfg_order_frontier_blocks(
   return iree_ok_status();
 }
 
-static void loom_scf_to_cfg_release_source(loom_scf_to_cfg_state_t* state) {
-  if (state->counted_loops.count != 0) {
-    for (iree_host_size_t i = 0; i < state->counted_loops.count; ++i) {
-      loom_module_value_ordinal_scratch_clear(
-          state->module, state->counted_loops.values[i].induction_value);
-    }
-    loom_module_value_ordinal_scratch_release(state->module);
-    state->counted_loops.count = 0;
-  }
-  state->source_facts = NULL;
-}
-
 static iree_status_t loom_scf_to_cfg_prepare_frontier(
     loom_scf_to_cfg_state_t* state) {
+  bool refreshed = false;
   for (iree_host_size_t i = 0; i < state->frontier.count; ++i) {
-    const loom_scf_to_cfg_frontier_entry_t* entry = &state->frontier.entries[i];
-    if (entry->lowering_kind != LOOM_SCF_TO_CFG_LOWERING_FOR &&
-        entry->lowering_kind != LOOM_SCF_TO_CFG_LOWERING_WHILE) {
+    loom_scf_to_cfg_frontier_entry_t* entry = &state->frontier.entries[i];
+    const bool counted = entry->lowering_kind == LOOM_SCF_TO_CFG_LOWERING_FOR;
+    if (!counted && entry->lowering_kind != LOOM_SCF_TO_CFG_LOWERING_WHILE) {
       continue;
     }
-    // A proven step remains positive through projection. If the source
-    // could not prove it, let the actual CFG establish legality before the
-    // counted loop diagnoses its stride.
-    if (state->source_facts &&
-        (entry->lowering_kind != LOOM_SCF_TO_CFG_LOWERING_FOR ||
-         (loom_scf_to_cfg_counted_loop_control(state, entry->op) &
-          LOOM_SCF_TO_CFG_FOR_POSITIVE_STEP))) {
-      continue;
+    if (state->source_facts) {
+      if (!counted) {
+        continue;
+      }
+      entry->for_control = loom_scf_to_cfg_for_control(state, entry->op);
+      // Protected exits are connected after the frontier finishes. Solving
+      // a partially connected CFG would discard live arms and loop domains.
+      if (state->raises || refreshed ||
+          (entry->for_control & LOOM_SCF_TO_CFG_FOR_POSITIVE_STEP)) {
+        continue;
+      }
     }
-    loom_scf_to_cfg_release_source(state);
+    // If the structured snapshot could not prove a positive stride, give
+    // the projected CFG one opportunity to establish it for this frontier.
     if (state->rewriter->flags & LOOM_REWRITER_FLAG_CHANGED) {
       loom_pass_value_fact_owner_invalidate(state->pass->value_facts);
     }
@@ -1707,13 +1828,10 @@ static iree_status_t loom_scf_to_cfg_prepare_frontier(
                                  state->pass->function_version)),
         &facts));
     state->source_facts = facts;
-    loom_walk_result_t walk_result = LOOM_WALK_CONTINUE;
-    return loom_walk_region(
-        state->module, loom_func_like_body(state->function),
-        LOOM_WALK_PRE_ORDER,
-        (loom_walk_callback_t){.fn = loom_scf_to_cfg_capture_counted_loop,
-                               .user_data = state},
-        &walk_result);
+    refreshed = true;
+    if (counted) {
+      entry->for_control = loom_scf_to_cfg_for_control(state, entry->op);
+    }
   }
   return iree_ok_status();
 }
@@ -1730,6 +1848,11 @@ static iree_status_t loom_scf_to_cfg_lower_frontier(
             state, entry->op, &entry->block_insertion));
         break;
       }
+      case LOOM_SCF_TO_CFG_LOWERING_TRY: {
+        IREE_RETURN_IF_ERROR(loom_scf_to_cfg_lower_try(
+            state, entry->op, &entry->block_insertion));
+        break;
+      }
       case LOOM_SCF_TO_CFG_LOWERING_IF: {
         IREE_RETURN_IF_ERROR(loom_scf_to_cfg_lower_if(state, entry->op,
                                                       &entry->block_insertion));
@@ -1737,7 +1860,7 @@ static iree_status_t loom_scf_to_cfg_lower_frontier(
       }
       case LOOM_SCF_TO_CFG_LOWERING_FOR: {
         IREE_RETURN_IF_ERROR(loom_scf_to_cfg_lower_for(
-            state, entry->op, &entry->block_insertion));
+            state, entry->op, entry->for_control, &entry->block_insertion));
         break;
       }
       case LOOM_SCF_TO_CFG_LOWERING_WHILE: {
@@ -1771,6 +1894,12 @@ iree_status_t loom_scf_to_cfg_run(loom_pass_t* pass, loom_module_t* module,
     return iree_ok_status();
   }
 
+  return loom_scf_to_cfg_expand(pass, module, function, NULL, NULL);
+}
+
+iree_status_t loom_scf_to_cfg_expand(
+    loom_pass_t* pass, loom_module_t* module, loom_func_like_t function,
+    loom_raise_plan_t* plan, const loom_value_fact_table_t* source_facts) {
   loom_rewriter_t rewriter;
   loom_rewriter_initialize(&rewriter, module, pass->arena);
 
@@ -1781,9 +1910,11 @@ iree_status_t loom_scf_to_cfg_run(loom_pass_t* pass, loom_module_t* module,
       .pass = pass,
       .function = function,
       .statistics = loom_scf_to_cfg_statistics(pass),
+      .raises = plan,
       .module = module,
       .rewriter = &rewriter,
       .lowering_arena = &lowering_arena,
+      .source_facts = source_facts,
   };
   iree_status_t status =
       loom_scf_to_cfg_region_stack_initialize(pass->arena, &state.region_stack);
@@ -1803,7 +1934,6 @@ iree_status_t loom_scf_to_cfg_run(loom_pass_t* pass, loom_module_t* module,
       break;
     }
   }
-  loom_scf_to_cfg_release_source(&state);
   if (rewriter.flags & LOOM_REWRITER_FLAG_CHANGED) {
     loom_pass_value_fact_owner_invalidate(pass->value_facts);
     if (iree_status_is_ok(status)) {
