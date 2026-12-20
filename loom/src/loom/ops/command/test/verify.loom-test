@@ -158,6 +158,46 @@ command.def @readonly_preparation() launch(%storage: buffer) {
 
 // ====
 
+func.decl pure @command_extent(%count: index) -> (index)
+
+template.decl pure @command_offset(%count: index) -> (index)
+
+command.def @relocatable_preparation(%count: index) launch(%storage: buffer) {
+  kernel.launch.serial {
+    %size = func.call pure @command_extent(%count) : (index) -> (index)
+    %offset = template.apply<@command_offset>(%size) pure : (index) -> (index)
+    %view = buffer.view %storage[%offset] : buffer -> view<8xi32>
+  }
+  command.return
+}
+
+// ====
+
+func.decl import("runtime") pure @get_count() -> (index)
+
+command.def @raising_preparation() launch() {
+  // ERROR@+1: STRUCTURE/053 {op_name="func.call"}
+  %count = func.call pure @get_count() : () -> (index)
+  command.return
+}
+
+// ====
+
+// A missing implementation cannot make ownership transfer provisional.
+type.decl import("images", "frame") @Frame
+
+func.decl pure @consume(%owner: ref<@Frame>)
+
+func.def @consume_in_schedule(%frame: ref<@Frame>) {
+  kernel.launch.serial {
+    // ERROR@+1: STRUCTURE/029 "func.call" "direct" "kernel launch schedule" "kernel.launch.serial"
+    func.call pure @consume(%frame) : (ref<@Frame>)
+  }
+  func.return
+}
+
+// ====
+
 func.decl @unknown_command_extent(%value: index) -> (index)
 
 command.def @nested_unknown_effect(%condition: i1, %value: index) launch() {

@@ -7,6 +7,7 @@
 #include "loom/ops/kernel/launch_config_contract.h"
 
 #include "loom/ir/module.h"
+#include "loom/ops/callable_effects.h"
 #include "loom/ops/func/ops.h"
 #include "loom/ops/kernel/launch_config.h"
 #include "loom/ops/kernel/launch_config_callable_summary.h"
@@ -87,12 +88,11 @@ static iree_status_t loom_kernel_launch_config_contract_classify_op(
   loom_kernel_launch_config_contract_analysis_t* analysis = user_data;
   const loom_trait_flags_t traits =
       loom_op_effective_traits(analysis->module, op);
-  const loom_trait_flags_t forbidden_traits =
-      LOOM_TRAIT_WRITES_MEMORY | LOOM_TRAIT_NON_DETERMINISTIC |
-      LOOM_TRAIT_UNKNOWN_EFFECTS | LOOM_TRAIT_UNIQUE_IDENTITY |
-      LOOM_TRAIT_CONVERGENT | LOOM_TRAIT_MEMORY_FENCE |
-      LOOM_TRAIT_OBSERVABLE_EFFECT;
-  if (iree_any_bit_set(traits, forbidden_traits)) {
+  bool allowed = false;
+  IREE_RETURN_IF_ERROR(loom_callable_effects_check_preparation(
+      analysis->module, op, traits, analysis->arena,
+      &analysis->callables.preparation, &allowed));
+  if (!allowed || iree_any_bit_set(traits, LOOM_TRAIT_UNIQUE_IDENTITY)) {
     loom_kernel_launch_config_contract_fail(
         analysis, LOOM_KERNEL_LAUNCH_CONFIG_CONTRACT_FAILURE_EFFECT, op);
     analysis->contract->failure_traits = traits;

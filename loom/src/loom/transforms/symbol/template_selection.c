@@ -18,11 +18,15 @@
 #include "loom/analysis/symbol_liveness.h"
 #include "loom/analysis/symbol_references.h"
 #include "loom/analysis/template_provider_catalog.h"
+#include "loom/error/emitter.h"
+#include "loom/error/error_catalog.h"
+#include "loom/error/parameter.h"
 #include "loom/ir/attribute.h"
 #include "loom/ir/context.h"
 #include "loom/ir/facts.h"
 #include "loom/ir/local_value_domain.h"
 #include "loom/ir/module.h"
+#include "loom/ops/callable_effects.h"
 #include "loom/ops/func/ops.h"
 #include "loom/ops/op_defs.h"
 #include "loom/ops/scf/ops.h"
@@ -246,6 +250,8 @@ typedef struct loom_template_selection_entry_t {
   loom_template_application_result_t application;
   // Original containing symbol, retained across application-to-call rewriting.
   loom_symbol_id_t source_symbol_id;
+  // Restriction on this application once its provider is known.
+  uint8_t preparation_scope;
   // Original application context, retained when constructing the inline edge.
   loom_symbol_reference_execution_scope_id_t execution_scope;
 } loom_template_selection_entry_t;
@@ -972,11 +978,13 @@ static iree_status_t loom_template_selection_mark_provider_live(
 
 static loom_template_application_result_t* loom_template_selection_append_entry(
     loom_template_selection_state_t* state, loom_symbol_id_t source_symbol_id,
-    loom_symbol_reference_execution_scope_id_t execution_scope) {
+    loom_symbol_reference_execution_scope_id_t execution_scope,
+    loom_preparation_scope_t preparation_scope) {
   IREE_ASSERT_LT(state->entry_count, state->entry_capacity);
   loom_template_selection_entry_t* entry = &state->entries[state->entry_count];
   entry->source_symbol_id = source_symbol_id;
   entry->execution_scope = execution_scope;
+  entry->preparation_scope = preparation_scope;
   ++state->entry_count;
   return &entry->application;
 }
@@ -1024,7 +1032,8 @@ static iree_status_t loom_template_selection_analyze_apply(
   const loom_symbol_ref_t family = loom_template_apply_family(apply_op);
   loom_template_application_result_t* entry =
       loom_template_selection_append_entry(state, context->source_symbol_id,
-                                           demand->execution_scope);
+                                           demand->execution_scope,
+                                           demand->preparation_scope);
   ++state->statistics->apply_sites;
 
   loom_template_applicability_target_t apply_target = {0};
@@ -1136,7 +1145,8 @@ static iree_status_t loom_template_selection_analyze_exact_call(
   }
   loom_template_application_result_t* entry =
       loom_template_selection_append_entry(state, context->source_symbol_id,
-                                           occurrence->execution_scope);
+                                           occurrence->execution_scope,
+                                           occurrence->preparation_scope);
   *entry = result;
   loom_template_selection_record_blocker(state, entry->blocker);
   return loom_template_selection_append_report_detail(
@@ -1222,14 +1232,15 @@ static iree_status_t loom_template_selection_emit_blockers(
 
 static iree_status_t loom_template_selection_rewrite_entry(
     loom_template_selection_state_t* state, loom_rewriter_t* rewriter,
-    const loom_template_selection_entry_t* selection) {
-  const loom_template_application_result_t* entry = &selection->application;
+    loom_template_selection_entry_t* selection) {
+  loom_template_application_result_t* entry = &selection->application;
   const loom_value_slice_t operands =
       loom_template_apply_operands(entry->application_op);
   loom_op_t* call_op = NULL;
   IREE_RETURN_IF_ERROR(loom_template_rewrite_apply_as_exact_call(
       rewriter, entry->application_op, entry->selected_provider->symbol,
       operands.values, &call_op));
+  entry->application_op = call_op;
   if (state->inline_plan) {
     loom_inline_callables_plan_append(
         state->inline_plan, selection->source_symbol_id,
@@ -1237,6 +1248,64 @@ static iree_status_t loom_template_selection_rewrite_entry(
         call_op);
   }
   loom_pass_mark_changed(state->pass);
+  return iree_ok_status();
+}
+
+// Selection can replace a provisional raise with a real one. Check the
+// exact graph before inlining removes the sites that carry the restriction.
+// Dead providers and ordinary calls outside preparation impose no obligation.
+static iree_status_t loom_template_selection_check_preparation(
+    loom_template_selection_state_t* state, loom_preparation_cache_t* cache,
+    loom_preparation_scope_t scope, const loom_op_t* op) {
+  if (scope == LOOM_PREPARATION_SCOPE_NONE ||
+      !loom_callable_effects_need_binding(op)) {
+    return iree_ok_status();
+  }
+  bool allowed = false;
+  IREE_RETURN_IF_ERROR(loom_callable_effects_check_preparation(
+      state->module, op, op->traits, state->arena, cache, &allowed));
+  if (allowed) {
+    return iree_ok_status();
+  }
+  const bool config = scope == LOOM_PREPARATION_SCOPE_LAUNCH_CONFIG;
+  const loom_diagnostic_param_t params[] = {
+      loom_param_string(loom_op_name(state->module, op)),
+      loom_param_string(IREE_SV("independently observable effects")),
+  };
+  const loom_diagnostic_emission_t emission = {
+      .module = state->module,
+      .op = op,
+      .error = config ? LOOM_ERR_STRUCTURE_058 : LOOM_ERR_STRUCTURE_053,
+      .params = params,
+      .param_count = config ? 2 : 1,
+  };
+  return iree_diagnostic_emit(state->pass->diagnostic_emitter, &emission);
+}
+
+static iree_status_t loom_template_selection_check_bound_effects(
+    loom_template_selection_state_t* state) {
+  loom_preparation_cache_t cache = {0};
+  for (iree_host_size_t i = 0; i < state->entry_count; ++i) {
+    const loom_template_selection_entry_t* entry = &state->entries[i];
+    if (entry->application.blocker == LOOM_TEMPLATE_APPLICATION_BLOCKER_NONE) {
+      IREE_RETURN_IF_ERROR(loom_template_selection_check_preparation(
+          state, &cache, entry->preparation_scope,
+          entry->application.application_op));
+    }
+  }
+  // A call to an ordinary helper can reach an application in its body.
+  // Only pre-existing direct call edges survive apply-to-call rewriting.
+  for (iree_host_size_t i = 0; i < state->references->occurrence_count; ++i) {
+    const loom_symbol_reference_occurrence_t* edge =
+        loom_symbol_reference_table_occurrence(state->references, i);
+    if (edge->kind == LOOM_SYMBOL_REFERENCE_OCCURRENCE_CALL &&
+        edge->preparation_scope != LOOM_PREPARATION_SCOPE_NONE &&
+        loom_symbol_liveness_is_live(&state->liveness,
+                                     edge->source_symbol_id)) {
+      IREE_RETURN_IF_ERROR(loom_template_selection_check_preparation(
+          state, &cache, edge->preparation_scope, edge->user_op));
+    }
+  }
   return iree_ok_status();
 }
 
@@ -1257,17 +1326,25 @@ static iree_status_t loom_template_selection_execute_rewrites(
   loom_rewriter_t rewriter = {0};
   loom_rewriter_initialize(&rewriter, state->module, state->pass->arena);
 
+  bool check_effects = false;
   iree_status_t status = iree_ok_status();
   for (iree_host_size_t i = 0;
        i < state->entry_count && iree_status_is_ok(status); ++i) {
-    const loom_template_selection_entry_t* entry = &state->entries[i];
+    loom_template_selection_entry_t* entry = &state->entries[i];
     if (entry->application.blocker != LOOM_TEMPLATE_APPLICATION_BLOCKER_NONE) {
       continue;
     }
     status = loom_template_selection_rewrite_entry(state, &rewriter, entry);
+    if (iree_status_is_ok(status)) {
+      check_effects |=
+          loom_callable_effects_need_binding(entry->application.application_op);
+    }
   }
 
   loom_rewriter_deinitialize(&rewriter);
+  if (iree_status_is_ok(status) && check_effects) {
+    status = loom_template_selection_check_bound_effects(state);
+  }
   return status;
 }
 
@@ -1536,6 +1613,9 @@ iree_status_t loom_template_selection_run(loom_pass_t* pass,
   }
 
   IREE_RETURN_IF_ERROR(loom_template_selection_execute_rewrites(&state));
+  if (loom_pass_has_error_diagnostics(pass)) {
+    return iree_ok_status();
+  }
   if (state.inline_plan) {
     loom_inline_callables_result_flags_t flags = 0;
     IREE_RETURN_IF_ERROR(

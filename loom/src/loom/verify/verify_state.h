@@ -11,6 +11,7 @@
 #include "loom/error/source.h"
 #include "loom/ir/context.h"
 #include "loom/ir/module.h"
+#include "loom/ops/callable_effects.h"
 #include "loom/ops/special_values.h"
 #include "loom/verify/verify.h"
 #include "loom/verify/verify_consumption.h"
@@ -153,6 +154,9 @@ typedef struct loom_verify_state_t {
 
   // Scratch arena for all verification-time allocations.
   iree_arena_allocator_t arena;
+
+  // Shared proof for helpers referenced by command preparation.
+  loom_preparation_cache_t preparation;
 
   // Functions awaiting access-bound checks after structural verification.
   struct loom_verify_argument_access_t* argument_access;

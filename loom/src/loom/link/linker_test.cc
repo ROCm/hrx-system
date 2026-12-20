@@ -237,6 +237,9 @@ func.def public pure @leaf(%offset: index) -> (index) {
   func.return %offset : index
 }
 )"));
+  // The local helper calls an ordinary declaration. Its control effects
+  // remain provisional until another object supplies the definition.
+  Verify(caller);
   Verify(Link({caller, provider}));
   Verify(Link({provider, caller}));
 
@@ -247,11 +250,12 @@ func.def public pure @leaf(%offset: index) -> (index) {
 }
 )"));
   Verify(raising);
-  loom_verify_result_t result = {};
-  loom_verify_options_t options = {};
-  IREE_ASSERT_OK(
-      loom_verify_module(Link({caller, raising}), &options, &result));
-  EXPECT_GT(result.error_count, 0u);
+  for (auto* linked : {Link({caller, raising}), Link({raising, caller})}) {
+    loom_verify_result_t result = {};
+    loom_verify_options_t options = {};
+    IREE_ASSERT_OK(loom_verify_module(linked, &options, &result));
+    EXPECT_GT(result.error_count, 0u);
+  }
 }
 
 TEST_F(LinkerTest, FileLocalEncodingAliasesDoNotConstrainImports) {

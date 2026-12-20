@@ -1531,6 +1531,8 @@ loom_cc_library(
         ":scc",
         "//loom/src/loom/ir",
         "//loom/src/loom/ops:op_defs",
+        "//loom/src/loom/ops/command:composition",
+        "//loom/src/loom/ops/kernel:op_defs",
         "//loom/src/loom/ops/pipeline",
         "//loom/src/loom/ops/scf",
         "//loom/src/loom/ops/template",

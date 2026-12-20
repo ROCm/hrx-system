@@ -9,6 +9,7 @@
 #include "loom/analysis/error_flow.h"
 #include "loom/error/error_catalog.h"
 #include "loom/ir/module_record.h"
+#include "loom/ops/callable_effects.h"
 #include "loom/ops/scf/ops.h"
 #include "loom/util/cfg_dominance.h"
 #include "loom/util/cfg_graph.h"
@@ -185,23 +186,22 @@ loom_verify_emit_non_command_effect(loom_verify_state_t* state,
                               IREE_ARRAYSIZE(params));
 }
 
-static IREE_ATTRIBUTE_ALWAYS_INLINE void loom_verify_command_effect_scope(
-    loom_verify_state_t* state, const loom_op_t* op,
-    const loom_op_vtable_t* vtable, loom_trait_flags_t traits) {
-  if (!state->region_scope.command_effects_only) {
-    return;
+static IREE_ATTRIBUTE_ALWAYS_INLINE iree_status_t
+loom_verify_command_effect_scope(loom_verify_state_t* state,
+                                 const loom_op_t* op,
+                                 const loom_op_vtable_t* vtable,
+                                 loom_trait_flags_t traits) {
+  if (!state->region_scope.command_effects_only ||
+      iree_any_bit_set(vtable->traits, LOOM_TRAIT_COMMAND_EFFECT)) {
+    return iree_ok_status();
   }
-  if (iree_any_bit_set(vtable->traits, LOOM_TRAIT_COMMAND_EFFECT)) {
-    return;
+  bool allowed = false;
+  IREE_RETURN_IF_ERROR(loom_callable_effects_check_preparation(
+      state->module, op, traits, &state->arena, &state->preparation, &allowed));
+  if (!allowed) {
+    loom_verify_emit_non_command_effect(state, op, vtable);
   }
-  const loom_trait_flags_t forbidden_traits =
-      LOOM_TRAIT_WRITES_MEMORY | LOOM_TRAIT_NON_DETERMINISTIC |
-      LOOM_TRAIT_UNKNOWN_EFFECTS | LOOM_TRAIT_CONVERGENT |
-      LOOM_TRAIT_MEMORY_FENCE | LOOM_TRAIT_OBSERVABLE_EFFECT;
-  if (!iree_any_bit_set(traits, forbidden_traits)) {
-    return;
-  }
-  loom_verify_emit_non_command_effect(state, op, vtable);
+  return iree_ok_status();
 }
 
 // Region-local declarations used only when a CFG has unreachable blocks.
@@ -636,7 +636,8 @@ loom_verify_op(loom_verify_state_t* state, const loom_op_t* op,
   // explicit command operations. Ordinary preparation may be deterministic
   // and read-only. This consumes the effective trait word already cached on
   // the op while the ordinary verifier traversal is visiting it.
-  loom_verify_command_effect_scope(state, op, vtable, effective_traits);
+  IREE_RETURN_IF_ERROR(
+      loom_verify_command_effect_scope(state, op, vtable, effective_traits));
   IREE_RETURN_IF_ERROR(loom_verify_pending_diagnostic_status(state));
 
   // Operand and result type payloads must satisfy core representation

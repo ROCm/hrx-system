@@ -12,6 +12,8 @@
 #include "loom/ir/context.h"
 #include "loom/ir/module.h"
 #include "loom/ir/structural_hash.h"
+#include "loom/ops/command/composition.h"
+#include "loom/ops/kernel/ops.h"
 #include "loom/ops/op_defs.h"
 #include "loom/ops/pipeline/ops.h"
 #include "loom/ops/scf/ops.h"
@@ -96,6 +98,8 @@ typedef struct loom_symbol_reference_source_scope_t {
   // Root region slot on symbol_id plus one, or zero for its contract.
   uint8_t root_region_index_plus_one;
 
+  // Preparation contract inherited by nested regions.
+  loom_preparation_scope_t preparation_scope;
   // True when an enclosing structured condition or CFG edge can supply facts.
   bool has_path_condition;
   // Child compositions complete at their position in this resident schedule.
@@ -234,6 +238,7 @@ static iree_status_t loom_symbol_reference_builder_append_occurrence(
       .role = role,
       .source_root_region_index_plus_one =
           source_scope.root_region_index_plus_one,
+      .preparation_scope = source_scope.preparation_scope,
       .execution_scope = source_scope.execution_scope,
       .attr_index = attr_index,
       .user_op = user_op,
@@ -354,6 +359,7 @@ static iree_status_t loom_symbol_reference_append_template_demand(
       .source_symbol_id = source_scope.symbol_id,
       .source_root_region_index_plus_one =
           source_scope.root_region_index_plus_one,
+      .preparation_scope = source_scope.preparation_scope,
       .has_path_condition = source_scope.has_path_condition,
       .execution_scope = source_scope.execution_scope,
       .apply_op = apply_op,
@@ -695,6 +701,16 @@ static iree_status_t loom_symbol_reference_visit_region(
         }
         const loom_region_descriptor_t* descriptor =
             loom_op_vtable_region_descriptor(vtable, i);
+        if (loom_kernel_def_isa(op) &&
+            regions[i] == loom_kernel_def_config(op)) {
+          child_source_scope.preparation_scope =
+              LOOM_PREPARATION_SCOPE_LAUNCH_CONFIG;
+        } else if ((descriptor &&
+                    iree_any_bit_set(descriptor->flags,
+                                     LOOM_REGION_COMMAND_EFFECTS_ONLY)) ||
+                   loom_command_composition_is_kernel_launch_schedule(op)) {
+          child_source_scope.preparation_scope = LOOM_PREPARATION_SCOPE_COMMAND;
+        }
         if (descriptor && descriptor->execution_target_attr_index_plus_one) {
           child_source_scope.serial_schedule = false;
           const loom_attribute_t attr = loom_op_const_attrs(

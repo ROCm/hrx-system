@@ -1170,6 +1170,10 @@ iree_status_t loom_kernel_launch_yield_verify(
 typedef struct loom_kernel_launch_schedule_verification_t {
   // Module containing the schedule being verified.
   const loom_module_t* module;
+  // Scratch shared by all calls within this schedule.
+  iree_arena_allocator_t* arena;
+  // Deferred control effects of the schedule's preparation helpers.
+  loom_preparation_cache_t preparation;
   // Destination for invalid preparation diagnostics.
   iree_diagnostic_emitter_t emitter;
 } loom_kernel_launch_schedule_verification_t;
@@ -1177,7 +1181,7 @@ typedef struct loom_kernel_launch_schedule_verification_t {
 static iree_status_t loom_kernel_verify_launch_preparation(
     void* user_data, loom_op_t* op, const loom_walk_context_t* context,
     loom_walk_result_t* out_result) {
-  const loom_kernel_launch_schedule_verification_t* verification = user_data;
+  loom_kernel_launch_schedule_verification_t* verification = user_data;
   *out_result = LOOM_WALK_CONTINUE;
   const loom_trait_flags_t traits =
       loom_op_effective_traits(verification->module, op);
@@ -1193,9 +1197,12 @@ static iree_status_t loom_kernel_verify_launch_preparation(
     *out_result = LOOM_WALK_SKIP;
     return iree_ok_status();
   }
-  if (!iree_any_bit_set(traits, LOOM_TRAIT_COMMAND_EFFECT) &&
-      loom_callable_effects_classify_traits(traits) !=
-          LOOM_CALLABLE_EFFECT_CONTRACT_UNSPECIFIED) {
+  bool allowed = false;
+  IREE_RETURN_IF_ERROR(loom_callable_effects_check_preparation(
+      verification->module, op, traits, verification->arena,
+      &verification->preparation, &allowed));
+  if (allowed && !iree_any_bit_set(traits, LOOM_TRAIT_COMMAND_EFFECT) &&
+      !loom_traits_may_create_resources(traits)) {
     return iree_ok_status();
   }
   *out_result = LOOM_WALK_ABORT;
@@ -1208,16 +1215,21 @@ iree_status_t loom_kernel_launch_schedule_verify(
     const loom_module_t* module, const loom_op_t* op,
     iree_diagnostic_emitter_t emitter) {
   loom_region_t* body = loom_op_regions(op)[0];
+  iree_arena_allocator_t arena;
+  iree_arena_initialize(module->arena.block_pool, &arena);
   loom_kernel_launch_schedule_verification_t verification = {
       .module = module,
+      .arena = &arena,
       .emitter = emitter,
   };
   loom_walk_result_t walk_result = LOOM_WALK_CONTINUE;
-  return loom_walk_region(
+  iree_status_t status = loom_walk_region(
       module, body, LOOM_WALK_PRE_ORDER,
       (loom_walk_callback_t){loom_kernel_verify_launch_preparation,
                              &verification},
       &walk_result);
+  iree_arena_deinitialize(&arena);
+  return status;
 }
 
 static iree_status_t loom_kernel_verify_barrier_attributes(

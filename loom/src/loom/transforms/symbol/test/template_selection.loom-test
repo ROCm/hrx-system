@@ -1263,3 +1263,84 @@ template.decl @demo.partial_target_identity(%value: i32) -> (i32)
 func.def public target(@external) @entry(%arg: i32) -> (i32) {
   func.return %arg : i32
 }
+
+// ====
+
+// RUN: pass select-templates{mode=final,rewrite=inline}
+
+// A memory-pure provider can still throw. Report the preparation call
+// before inlining erases the boundary that imposes this restriction.
+template.decl pure @grid(%rows: index) -> (index)
+
+template.def<@grid> pure @raising_grid(%rows: index) -> (index) {
+  %cause = error.constant<invalid_argument> "invalid size" : error
+  scf.throw %cause : error
+}
+
+kernel.def @launch(%rows: index) {
+  %c1 = index.constant 1 : index
+  // ERROR@+1: STRUCTURE/058
+  %groups = template.apply<@grid>(%rows) pure : (index) -> (index)
+  kernel.launch.config workgroups(%groups, %c1, %c1) workgroup_size(%c1, %c1, %c1) : index
+} launch() {
+  kernel.return
+}
+
+// ====
+
+// RUN: pass select-templates{mode=final}
+
+func.decl import("runtime") pure @checked_count(%rows: index) -> (index)
+
+template.decl pure @grid(%rows: index) -> (index)
+
+template.def<@grid> pure @grid_provider(%rows: index) -> (index) {
+  %groups = func.call pure @checked_count(%rows) : (index) -> (index)
+  template.return %groups : index
+}
+
+func.def pure @prepare(%count: index) -> (index) {
+  %groups = template.apply<@grid>(%count) pure : (index) -> (index)
+  func.return %groups : index
+}
+
+command.def public @dispatch(%count: index) launch(%storage: buffer) {
+  // ERROR@+1: STRUCTURE/053
+  %offset = func.call pure @prepare(%count) : (index) -> (index)
+  %view = buffer.view %storage[%offset] : buffer -> view<8xi32>
+  command.return
+}
+
+// ====
+
+// Only the selected provider contributes effects to the launch configuration.
+// RUN: pass select-templates{mode=final,rewrite=inline}
+
+template.decl pure @grid(%rows: index) -> (index)
+
+template.def<@grid> pure priority(-1) @raising_fallback(%rows: index) -> (index) {
+  %cause = error.constant<invalid_argument> "invalid size" : error
+  scf.throw %cause : error
+}
+
+template.def<@grid> pure @identity(%rows: index) -> (index) {
+  template.return %rows : index
+}
+
+kernel.def @launch(%rows: index) {
+  %c1 = index.constant 1 : index
+  %groups = template.apply<@grid>(%rows) pure : (index) -> (index)
+  kernel.launch.config workgroups(%groups, %c1, %c1) workgroup_size(%c1, %c1, %c1) : index
+} launch() {
+  kernel.return
+}
+
+// ----
+template.decl pure @grid(%rows: index) -> (index)
+
+kernel.def @launch(%rows: index) {
+  %c1 = index.constant 1 : index
+  kernel.launch.config workgroups(%rows, %c1, %c1) workgroup_size(%c1, %c1, %c1) : index
+} launch() {
+  kernel.return
+}

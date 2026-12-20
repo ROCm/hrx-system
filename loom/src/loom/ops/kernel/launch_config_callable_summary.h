@@ -10,6 +10,7 @@
 #define LOOM_OPS_KERNEL_LAUNCH_CONFIG_CALLABLE_SUMMARY_H_
 
 #include "iree/base/internal/arena.h"
+#include "loom/ops/callable_effects.h"
 #include "loom/ops/kernel/launch_config_contract.h"
 #include "loom/util/fact_table.h"
 
@@ -54,6 +55,8 @@ typedef struct loom_kernel_launch_config_callable_cache_t {
   const loom_module_t* module;
   // Caller-owned storage retaining summaries through contract analysis.
   iree_arena_allocator_t* arena;
+  // Control effects of helpers reachable from preparation.
+  loom_preparation_cache_t preparation;
   // Lazily allocated symbol-indexed summary pointers.
   loom_kernel_launch_config_callable_summary_t** summaries;
   // Lazily allocated fact owner for joined results and extension payloads.

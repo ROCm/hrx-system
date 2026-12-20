@@ -52,6 +52,55 @@ loom_callable_effect_contract_t loom_callable_effects_callee_contract(
 bool loom_callable_effects_may_raise(const loom_module_t* module,
                                      const loom_op_t* op);
 
+static inline bool loom_callable_effects_need_binding(const loom_op_t* op) {
+  // Unqualified calls stay conservative regardless of the callee.
+  const loom_trait_flags_t required =
+      LOOM_TRAIT_CALLABLE_BOUNDARY | LOOM_TRAIT_OBSERVABLE_EFFECT;
+  return (op->traits & (required | LOOM_TRAIT_UNKNOWN_EFFECTS)) == required;
+}
+
+// Scratch for verifying qualified calls in a single immutable module.
+// Zero initialization is allocation free. Only visible helper bodies with
+// provisional effects need worklist storage.
+typedef struct loom_preparation_cache_t {
+  // Membership of the closure of all successfully checked roots.
+  bool* visited;
+  // Reachable bodies whose provisional control effects remain to be checked.
+  loom_region_t** pending;
+  // Current worklist length.
+  iree_host_size_t count;
+  // Space for pending bodies.
+  iree_host_size_t capacity;
+} loom_preparation_cache_t;
+
+// Checks whether an observable effect is solely a provisional raise from a
+// relocatable helper or unselected family. The original traits remain in
+// force for optimization until the implementation is bound.
+iree_status_t loom_callable_effects_check_preparation_call(
+    const loom_module_t* module, const loom_op_t* op,
+    iree_arena_allocator_t* arena, loom_preparation_cache_t* cache,
+    bool* out_allowed);
+
+// The common case is a single trait test. Only qualified calls with a
+// provisional control effect need to consult declarations or walk helpers.
+static inline iree_status_t loom_callable_effects_check_preparation(
+    const loom_module_t* module, const loom_op_t* op, loom_trait_flags_t traits,
+    iree_arena_allocator_t* arena, loom_preparation_cache_t* cache,
+    bool* out_allowed) {
+  const loom_trait_flags_t forbidden =
+      LOOM_TRAIT_WRITES_MEMORY | LOOM_TRAIT_NON_DETERMINISTIC |
+      LOOM_TRAIT_UNKNOWN_EFFECTS | LOOM_TRAIT_CONVERGENT |
+      LOOM_TRAIT_MEMORY_FENCE;
+  *out_allowed =
+      !iree_any_bit_set(traits, forbidden | LOOM_TRAIT_OBSERVABLE_EFFECT);
+  if (*out_allowed || iree_any_bit_set(traits, forbidden) ||
+      !loom_callable_effects_need_binding(op)) {
+    return iree_ok_status();
+  }
+  return loom_callable_effects_check_preparation_call(module, op, arena, cache,
+                                                      out_allowed);
+}
+
 // Readers and linkers can construct calls before callee definitions and body
 // summaries are available. Bind provisional effects after selecting symbols.
 typedef struct loom_callable_bindings_t {
@@ -60,13 +109,6 @@ typedef struct loom_callable_bindings_t {
   // Applications awaiting final callee summaries.
   struct loom_callable_binding_t* pending;
 } loom_callable_bindings_t;
-
-static inline bool loom_callable_effects_need_binding(const loom_op_t* op) {
-  // Unqualified calls stay conservative regardless of the callee.
-  const loom_trait_flags_t required =
-      LOOM_TRAIT_CALLABLE_BOUNDARY | LOOM_TRAIT_OBSERVABLE_EFFECT;
-  return (op->traits & (required | LOOM_TRAIT_UNKNOWN_EFFECTS)) == required;
-}
 
 // Records an observable application with its enclosing symbol, if any.
 iree_status_t loom_callable_bindings_record(loom_callable_bindings_t* bindings,

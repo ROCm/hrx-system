@@ -96,6 +96,14 @@ typedef enum loom_symbol_reference_occurrence_kind_e {
   LOOM_SYMBOL_REFERENCE_OCCURRENCE_MODULE_ENCODING = 8,
 } loom_symbol_reference_occurrence_kind_t;
 
+// Context in which a call must finish before a dispatch can issue. Recorded
+// by the same traversal that establishes the owning symbol and root region.
+typedef enum loom_preparation_scope_e {
+  LOOM_PREPARATION_SCOPE_NONE = 0,
+  LOOM_PREPARATION_SCOPE_COMMAND = 1,
+  LOOM_PREPARATION_SCOPE_LAUNCH_CONFIG = 2,
+} loom_preparation_scope_t;
+
 // One symbol reference occurrence.
 typedef struct loom_symbol_reference_occurrence_t {
   // Symbol that owns this reference, or LOOM_SYMBOL_ID_INVALID for module-root
@@ -112,8 +120,10 @@ typedef struct loom_symbol_reference_occurrence_t {
   loom_symbol_reference_occurrence_id_t next_incoming_occurrence_id;
   // Attribute index on user_op when the occurrence came from an op attribute.
   uint8_t attr_index;
-  // Classified source of the occurrence. Shares one byte with its join fact.
-  uint8_t kind : 7;
+  // Classified source of the occurrence.
+  uint8_t kind : 5;
+  // Enclosing preparation contract, including nested control flow.
+  uint8_t preparation_scope : 2;
   // This composition completes before its enclosing resident schedule advances.
   uint8_t joins_composition : 1;
   // Compile-time graph role declared by the owning attribute schema.
@@ -163,7 +173,9 @@ typedef struct loom_template_demand_t {
 
   // True under structured conditions or in a non-entry CFG block. Applicability
   // may depend on path facts that are not available at the function boundary.
-  bool has_path_condition;
+  uint8_t has_path_condition : 1;
+  // Enclosing preparation contract retained until selection.
+  uint8_t preparation_scope : 2;
   // Execution context at the application, independent of captured-value facts.
   loom_symbol_reference_execution_scope_id_t execution_scope;
 } loom_template_demand_t;

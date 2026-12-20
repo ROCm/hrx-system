@@ -92,9 +92,31 @@ func.decl pure nothrow @compute(%count: index) -> (index)
 
 // ====
 
+// A relocatable module can depend on providers in another module.
+// Preserve these calls until linking and selection.
+func.decl pure @partition_size(%count: index) -> (index)
+
+template.decl pure @partition_count(%size: index) -> (index)
+
+func.def pure inline @partition(%count: index) -> (index) {
+  %size = func.call pure @partition_size(%count) : (index) -> (index)
+  func.return %size : index
+}
+
+kernel.def @partitioned_launch(%count: index) {
+  %c1 = index.constant 1 : index
+  %size = func.call pure @partition(%count) : (index) -> (index)
+  %groups = template.apply<@partition_count>(%size) pure : (index) -> (index)
+  kernel.launch.config workgroups(%groups, %c1, %c1) workgroup_size(%c1, %c1, %c1) : index
+} launch() {
+  kernel.return
+}
+
+// ====
+
 // RUN: verify
 
-func.decl pure @raising_extent() -> (index)
+func.decl import("runtime") pure @raising_extent() -> (index)
 
 kernel.def @raising_launch_configuration() {
   %c1 = index.constant 1 : index

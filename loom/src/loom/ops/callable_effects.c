@@ -13,6 +13,7 @@
 #include "loom/ops/op_defs.h"
 #include "loom/ops/scf/ops.h"
 #include "loom/ops/template/ops.h"
+#include "loom/util/walk.h"
 
 bool loom_callable_effects_may_access_memory(loom_func_like_t function) {
   if (!loom_func_like_isa(function)) {
@@ -354,6 +355,126 @@ bool loom_callable_effects_body_is_readonly(const loom_module_t* module,
       LOOM_CALLABLE_EFFECT_CONTRACT_READONLY);
 }
 
+static bool loom_callable_effects_consumes_owner(const loom_module_t* module,
+                                                 const loom_op_t* op) {
+  for (uint16_t i = 0; i < op->operand_count; ++i) {
+    const loom_value_id_t value = loom_op_const_operands(op)[i];
+    // Effective traits are also constructed for unresolved parser operands.
+    if (value == LOOM_VALUE_ID_INVALID) {
+      continue;
+    }
+    loom_type_t type = loom_module_value_type(module, value);
+    const loom_type_t* element = loom_type_register_value_type(type);
+    type = element ? *element : type;
+    if (loom_type_is_reference(type) &&
+        loom_type_reference_ownership(type) == LOOM_REFERENCE_OWNERSHIP_OWNED) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// Collect only dependencies that can account for a provisional raise.
+// A body with no observable operations needs no further proof. In particular,
+// a declaration waiting for the linker has no body, while an import has its
+// final ABI and must make the promise itself.
+typedef struct loom_preparation_proof_t {
+  // Symbols and maintained region summaries of the module being checked.
+  const loom_module_t* module;
+  // Caller scratch shared across preparation roots.
+  iree_arena_allocator_t* arena;
+  // Each ambiguous body is queued once, including recursive components.
+  loom_preparation_cache_t* cache;
+} loom_preparation_proof_t;
+
+static iree_status_t loom_preparation_collect(
+    void* user_data, loom_op_t* op, const loom_walk_context_t* context,
+    loom_walk_result_t* out_result) {
+  (void)context;
+  loom_preparation_proof_t* proof = user_data;
+  *out_result = LOOM_WALK_CONTINUE;
+  if (!loom_traits_have_observable_effects(op->traits)) {
+    if (!loom_op_regions_have_observable_effects(op)) {
+      *out_result = LOOM_WALK_SKIP;
+    }
+    return iree_ok_status();
+  }
+  // Consuming an owned reference is observable even when its callee cannot
+  // throw. An unselected template is checked against its eventual provider.
+  if (!loom_callable_effects_need_binding(op) ||
+      loom_callable_effects_consumes_owner(proof->module, op)) {
+    *out_result = LOOM_WALK_ABORT;
+    return iree_ok_status();
+  }
+  if (loom_template_apply_isa(op)) {
+    return iree_ok_status();
+  }
+  const loom_call_like_t call = loom_call_like_cast(proof->module, op);
+  if (!loom_call_like_is_direct_semantic(call) && !loom_template_call_isa(op)) {
+    *out_result = LOOM_WALK_ABORT;
+    return iree_ok_status();
+  }
+  const loom_symbol_ref_t callee = loom_call_like_callee(call);
+  const loom_func_like_t function =
+      loom_callable_effects_resolve(proof->module, callee);
+  if (!loom_func_like_isa(function) ||
+      loom_func_like_import_module(function) != LOOM_STRING_ID_INVALID ||
+      loom_func_like_import_symbol(function) != LOOM_STRING_ID_INVALID) {
+    *out_result = LOOM_WALK_ABORT;
+    return iree_ok_status();
+  }
+  loom_region_t* body = loom_func_like_body(function);
+  if (!body) {
+    return iree_ok_status();
+  }
+  if (body->block_count != 1 || loom_region_has_write_effects(body)) {
+    *out_result = LOOM_WALK_ABORT;
+    return iree_ok_status();
+  }
+  if (!loom_region_has_observable_effects(body)) {
+    return iree_ok_status();
+  }
+  loom_preparation_cache_t* cache = proof->cache;
+  if (!cache->visited) {
+    const iree_host_size_t count = proof->module->symbols.count;
+    IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
+        proof->arena, count, sizeof(*cache->visited), (void**)&cache->visited));
+    memset(cache->visited, 0, count * sizeof(*cache->visited));
+  }
+  if (!cache->visited[callee.symbol_id]) {
+    IREE_RETURN_IF_ERROR(iree_arena_grow_array(
+        proof->arena, cache->count, cache->count + 1, sizeof(*cache->pending),
+        &cache->capacity, (void**)&cache->pending));
+    cache->pending[cache->count++] = body;
+    cache->visited[callee.symbol_id] = true;
+  }
+  return iree_ok_status();
+}
+
+iree_status_t loom_callable_effects_check_preparation_call(
+    const loom_module_t* module, const loom_op_t* op,
+    iree_arena_allocator_t* arena, loom_preparation_cache_t* cache,
+    bool* out_allowed) {
+  loom_preparation_proof_t proof = {
+      .module = module, .arena = arena, .cache = cache};
+  loom_walk_result_t result = LOOM_WALK_CONTINUE;
+  IREE_RETURN_IF_ERROR(
+      loom_preparation_collect(&proof, (loom_op_t*)op, NULL, &result));
+  while (cache->count > 0 && result != LOOM_WALK_ABORT) {
+    loom_region_t* body = cache->pending[--cache->count];
+    IREE_RETURN_IF_ERROR(loom_walk_region(
+        module, body, LOOM_WALK_PRE_ORDER,
+        (loom_walk_callback_t){loom_preparation_collect, &proof}, &result));
+  }
+  *out_allowed = result != LOOM_WALK_ABORT;
+  if (!*out_allowed && cache->visited) {
+    // Later diagnostics need an independent proof after a rejected root.
+    memset(cache->visited, 0, module->symbols.count * sizeof(*cache->visited));
+    cache->count = 0;
+  }
+  return iree_ok_status();
+}
+
 loom_trait_flags_t loom_callable_effects_traits(
     const loom_module_t* module, const loom_op_t* op,
     loom_callable_effect_contract_t contract) {
@@ -382,20 +503,8 @@ loom_trait_flags_t loom_callable_effects_traits(
       break;
     }
   }
-  for (uint16_t i = 0; i < op->operand_count; ++i) {
-    const loom_value_id_t value = loom_op_const_operands(op)[i];
-    // Effective traits are also constructed for unresolved parser operands.
-    if (value == LOOM_VALUE_ID_INVALID) {
-      continue;
-    }
-    loom_type_t type = loom_module_value_type(module, value);
-    const loom_type_t* element = loom_type_register_value_type(type);
-    type = element ? *element : type;
-    if (loom_type_is_reference(type) &&
-        loom_type_reference_ownership(type) == LOOM_REFERENCE_OWNERSHIP_OWNED) {
-      traits = (traits & ~LOOM_TRAIT_PURE) | LOOM_TRAIT_OBSERVABLE_EFFECT;
-      break;
-    }
+  if (loom_callable_effects_consumes_owner(module, op)) {
+    traits = (traits & ~LOOM_TRAIT_PURE) | LOOM_TRAIT_OBSERVABLE_EFFECT;
   }
   return traits;
 }
