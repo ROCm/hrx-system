@@ -15,7 +15,6 @@
 #include "loom/analysis/cfg_value_identity.h"
 #include "loom/analysis/condition_fact_scope.h"
 #include "loom/analysis/condition_facts.h"
-#include "loom/analysis/memory_root_bounds.h"
 #include "loom/analysis/symbolic_expr.h"
 #include "loom/analysis/symbolic_expr_proof.h"
 #include "loom/analysis/symbolic_projection.h"
@@ -731,8 +730,7 @@ static iree_status_t loom_vector_memory_footprint_scale_axis_proof(
     const loom_symbolic_expr_t* origin, const loom_symbolic_expr_t* extent,
     const loom_symbolic_expr_t* bound, loom_symbolic_expr_t* out_end,
     loom_symbolic_expr_t* out_bound,
-    loom_symbolic_expr_t* out_diagnostic_extent,
-    int64_t* out_coordinate_scale) {
+    loom_symbolic_expr_t* out_diagnostic_extent) {
   const int64_t storage_element_count =
       footprint->axis_scale.storage_element_count;
   const int64_t logical_element_count =
@@ -753,7 +751,6 @@ static iree_status_t loom_vector_memory_footprint_scale_axis_proof(
         state, origin, out_diagnostic_extent, out_end);
   }
 
-  *out_coordinate_scale = logical_element_count;
   loom_symbolic_expr_t grouped_extent = *extent;
   if (!loom_vector_memory_footprint_axis_extent_is_group_aligned(
           state, &footprint->vector_access, view_axis,
@@ -854,16 +851,13 @@ loom_vector_memory_footprint_prove_axis_upper_bound_from_origin_relation(
   return iree_ok_status();
 }
 
-// Facts retained by the logical view proof for one axis.
+// Axis expressions used to check lane offsets against the view's element span.
 typedef struct loom_vector_memory_axis_bounds_t {
   // First logical coordinate before applying lane offsets.
   loom_symbolic_expr_t origin;
 
   // View dimension in addressed elements.
   loom_symbolic_expr_t bound;
-
-  // Maximum exclusive end in view coordinates, after any storage scaling.
-  int64_t maximum_end;
 } loom_vector_memory_axis_bounds_t;
 
 static iree_status_t loom_vector_memory_footprint_check_axis(
@@ -912,7 +906,6 @@ static iree_status_t loom_vector_memory_footprint_check_axis(
   IREE_RETURN_IF_ERROR(loom_vector_memory_footprint_expr_add(
       state, &origin, &extent, &full_end));
   loom_symbolic_expr_t end = full_end;
-  loom_value_facts_t end_facts = full_end.facts;
   bool has_tail_end = false;
   if (memory_access->vector_rank == 1 && vector_axis == 0) {
     loom_symbolic_expr_t tail_end = {0};
@@ -921,7 +914,6 @@ static iree_status_t loom_vector_memory_footprint_check_axis(
         &has_tail_end));
     if (has_tail_end) {
       end = tail_end;
-      loom_value_facts_minsi(&full_end.facts, &tail_end.facts, 64, &end_facts);
     }
   }
 
@@ -931,12 +923,10 @@ static iree_status_t loom_vector_memory_footprint_check_axis(
   loom_symbolic_expr_t proof_bound = bound;
   loom_symbolic_expr_t diagnostic_extent = extent;
   const bool axis_is_scaled = vector_axis == footprint->axis_scale.vector_axis;
-  int64_t coordinate_scale = 1;
   if (axis_is_scaled) {
     IREE_RETURN_IF_ERROR(loom_vector_memory_footprint_scale_axis_proof(
         state, footprint, view_axis, &origin, &extent, &bound, &end,
-        &proof_bound, &diagnostic_extent, &coordinate_scale));
-    end_facts = end.facts;
+        &proof_bound, &diagnostic_extent));
   }
   bool upper_proven = false;
   IREE_RETURN_IF_ERROR(loom_vector_memory_footprint_prove_le(
@@ -962,63 +952,20 @@ static iree_status_t loom_vector_memory_footprint_check_axis(
                     : IREE_SV("vector_footprint.full_vector_upper_bound"));
   }
   if (out_axis) {
-    // Keep the proved relation local to this access. A grouped fragment
-    // proof may scale both sides by the logical group size.
-    (void)loom_value_facts_refine_relation(LOOM_PREDICATE_LE, end_facts,
-                                           proof_bound.facts, &end_facts, NULL);
     out_axis->origin = origin;
     out_axis->bound = bound;
-    out_axis->maximum_end = coordinate_scale == 1
-                                ? end_facts.range_hi
-                                : end_facts.range_hi / coordinate_scale;
   }
   return iree_ok_status();
 }
 
-// Fold an axis into a linear element interval. Row-major coordinates
-// accumulate from outermost to innermost. Explicit strides weight each axis
-// independently, including broadcast axes with stride zero.
-static void loom_vector_memory_footprint_fold_axis(
-    const loom_vector_memory_access_t* memory_access, uint8_t axis,
-    const loom_value_facts_t* dimension, loom_memory_element_bounds_t indices,
-    loom_memory_element_bounds_t* elements) {
-  const loom_value_facts_t* stride = dimension;
-  loom_memory_element_bounds_t base = *elements;
-  if (memory_access->layout_kind == LOOM_VECTOR_MEMORY_LAYOUT_DENSE) {
-    base = indices;
-    indices = *elements;
-  } else {
-    stride = &memory_access->layout_summary.strides[axis];
-  }
-  // The logical proof establishes nonnegative coordinates. Select the
-  // appropriate endpoint for each stride bound and widen only the endpoint
-  // that overflows.
-  if (!iree_checked_mul_add_i64(
-          base.first, stride->range_lo,
-          stride->range_lo < 0 ? indices.last : indices.first,
-          &elements->first)) {
-    elements->first = INT64_MIN;
-  }
-  if (!iree_checked_mul_add_i64(
-          base.last, stride->range_hi,
-          stride->range_hi < 0 ? indices.first : indices.last,
-          &elements->last)) {
-    elements->last = INT64_MAX;
-  }
-}
-
-// For a sparse multidimensional mask, different axes may reach their extrema
-// in different lanes. Keep each active coordinate tuple together until it has
-// been linearized. Only small, explicitly enumerated masks enter this path.
+// Project a small static mask onto each logical axis. The last active
+// coordinate along each axis determines the extent to check.
 static iree_status_t loom_vector_memory_footprint_check_masked_grid(
     loom_vector_memory_footprint_state_t* state,
     const loom_vector_memory_footprint_t* footprint,
-    const loom_vector_memory_mask_bounds_t* mask_bounds,
-    loom_memory_element_bounds_t* out_elements) {
+    const loom_vector_memory_mask_bounds_t* mask_bounds) {
   const loom_vector_memory_access_t* memory_access = &footprint->vector_access;
   const uint32_t lanes = mask_bounds->possible_lanes;
-  loom_memory_element_bounds_t
-      elements[LOOM_VALUE_FACT_SMALL_STATIC_LANE_LIMIT] = {{0}};
   uint32_t lane_stride = 1;
   for (uint8_t axis = 0; axis < memory_access->vector_rank; ++axis) {
     lane_stride *=
@@ -1031,43 +978,16 @@ static iree_status_t loom_vector_memory_footprint_check_masked_grid(
                                     footprint->vector_type,
                                     axis - memory_access->first_vector_axis);
     lane_stride /= size;
-    uint32_t coordinates[LOOM_VALUE_FACT_SMALL_STATIC_LANE_LIMIT];
     uint32_t active_extent = 0;
     for (uint32_t bits = lanes; bits; bits &= bits - 1) {
       const uint32_t lane = (uint32_t)iree_math_count_trailing_zeros_u32(bits);
-      coordinates[lane] = (lane / lane_stride) % size;
-      active_extent = iree_max(active_extent, coordinates[lane] + 1);
+      const uint32_t coordinate = (lane / lane_stride) % size;
+      active_extent = iree_max(active_extent, coordinate + 1);
     }
-    loom_vector_memory_axis_bounds_t bounds;
     IREE_RETURN_IF_ERROR(loom_vector_memory_footprint_check_axis(
-        state, footprint, mask_bounds, axis, active_extent,
-        out_elements ? &bounds : NULL));
+        state, footprint, mask_bounds, axis, active_extent, NULL));
     if (state->current_access_failed) {
       return iree_ok_status();
-    }
-    if (!out_elements) {
-      continue;
-    }
-    const int64_t last_origin =
-        iree_max(bounds.maximum_end, (int64_t)active_extent) - active_extent;
-    const int64_t first_origin =
-        iree_min(iree_max(0, bounds.origin.facts.range_lo), last_origin);
-    for (uint32_t bits = lanes; bits; bits &= bits - 1) {
-      const int lane = iree_math_count_trailing_zeros_u32(bits);
-      const loom_memory_element_bounds_t indices = {
-          .first = first_origin + coordinates[lane],
-          .last = last_origin + coordinates[lane],
-      };
-      loom_vector_memory_footprint_fold_axis(
-          memory_access, axis, &bounds.bound.facts, indices, &elements[lane]);
-    }
-  }
-  if (out_elements) {
-    *out_elements = elements[iree_math_count_trailing_zeros_u32(lanes)];
-    for (uint32_t bits = lanes & (lanes - 1); bits; bits &= bits - 1) {
-      const int lane = iree_math_count_trailing_zeros_u32(bits);
-      out_elements->first = iree_min(out_elements->first, elements[lane].first);
-      out_elements->last = iree_max(out_elements->last, elements[lane].last);
     }
   }
   return iree_ok_status();
@@ -1076,46 +996,27 @@ static iree_status_t loom_vector_memory_footprint_check_masked_grid(
 static iree_status_t loom_vector_memory_footprint_check_direct(
     loom_vector_memory_footprint_state_t* state,
     const loom_vector_memory_footprint_t* footprint,
-    const loom_vector_memory_mask_bounds_t* mask_bounds,
-    loom_memory_element_bounds_t* out_elements) {
+    const loom_vector_memory_mask_bounds_t* mask_bounds) {
   const loom_vector_memory_access_t* memory_access = &footprint->vector_access;
   const uint32_t lanes = mask_bounds->possible_lanes;
-  uint32_t first_lane = 0;
   uint32_t active_extent = 0;
   if (lanes != UINT32_MAX) {
     if (footprint->kind == LOOM_VECTOR_MEMORY_FOOTPRINT_COMPRESS_EXPAND) {
       // Packed transfers always start at the origin.
       active_extent = iree_math_count_ones_u32(lanes);
     } else if (memory_access->vector_rank == 1) {
-      first_lane = iree_math_count_trailing_zeros_u32(lanes);
       active_extent = 32 - iree_math_count_leading_zeros_u32(lanes);
     } else if (loom_type_is_all_static(footprint->vector_type)) {
-      return loom_vector_memory_footprint_check_masked_grid(
-          state, footprint, mask_bounds, out_elements);
+      return loom_vector_memory_footprint_check_masked_grid(state, footprint,
+                                                            mask_bounds);
     }
   }
-  if (out_elements) {
-    *out_elements = (loom_memory_element_bounds_t){0};
-  }
   for (uint8_t axis = 0; axis < memory_access->view_rank; ++axis) {
-    loom_vector_memory_axis_bounds_t bounds;
     IREE_RETURN_IF_ERROR(loom_vector_memory_footprint_check_axis(
-        state, footprint, mask_bounds, axis, active_extent,
-        out_elements ? &bounds : NULL));
+        state, footprint, mask_bounds, axis, active_extent, NULL));
     if (state->current_access_failed) {
       return iree_ok_status();
     }
-    if (!out_elements) {
-      continue;
-    }
-    const int64_t last = iree_max(1, bounds.maximum_end) - 1;
-    int64_t first = iree_max(0, bounds.origin.facts.range_lo);
-    if (first_lane && axis == memory_access->first_vector_axis) {
-      first = iree_min(first, last - first_lane) + first_lane;
-    }
-    const loom_memory_element_bounds_t indices = {.first = first, .last = last};
-    loom_vector_memory_footprint_fold_axis(
-        memory_access, axis, &bounds.bound.facts, indices, out_elements);
   }
   return iree_ok_status();
 }
@@ -1268,8 +1169,7 @@ static iree_status_t loom_vector_memory_footprint_offset_bounds(
 static iree_status_t loom_vector_memory_footprint_check_offsets(
     loom_vector_memory_footprint_state_t* state,
     const loom_vector_memory_footprint_t* footprint,
-    const loom_vector_memory_mask_bounds_t* mask_bounds,
-    loom_memory_element_bounds_t* out_elements) {
+    const loom_vector_memory_mask_bounds_t* mask_bounds) {
   const loom_vector_memory_access_t* memory_access = &footprint->vector_access;
   if (memory_access->vector_rank != 1) {
     return loom_vector_memory_footprint_fail_unsupported_offset_rank(state,
@@ -1342,24 +1242,15 @@ static iree_status_t loom_vector_memory_footprint_check_offsets(
   IREE_RETURN_IF_ERROR(loom_vector_memory_footprint_expr_add_i64(
       state, &maximum_access, 1, &exclusive_end));
 
-  loom_symbolic_expr_t storage_span = {0};
+  loom_symbolic_expr_t view_span = {0};
   IREE_RETURN_IF_ERROR(loom_vector_memory_footprint_expr_add_i64(
-      state, &maximum_element_offset, 1, &storage_span));
+      state, &maximum_element_offset, 1, &view_span));
   bool upper_proven = false;
   IREE_RETURN_IF_ERROR(loom_vector_memory_footprint_prove_le(
-      state, &exclusive_end, &storage_span, &upper_proven));
+      state, &exclusive_end, &view_span, &upper_proven));
   if (!upper_proven) {
     return loom_vector_memory_footprint_fail_linear_span(state, footprint,
                                                          LOOM_ERR_SUBRANGE_016);
-  }
-  if (out_elements) {
-    (void)loom_value_facts_refine_relation(
-        LOOM_PREDICATE_LE, exclusive_end.facts, storage_span.facts,
-        &exclusive_end.facts, NULL);
-    *out_elements = (loom_memory_element_bounds_t){
-        .first = iree_max(0, minimum_access.facts.range_lo),
-        .last = iree_max(1, exclusive_end.facts.range_hi) - 1,
-    };
   }
   return iree_ok_status();
 }
@@ -1443,24 +1334,12 @@ static iree_status_t loom_vector_memory_footprint_check_access(
     return loom_vector_memory_footprint_fail_unresolved_layout(state,
                                                                footprint);
   }
-  loom_memory_root_bounds_t root;
-  const bool has_root_bounds =
-      loom_memory_root_bounds_query(state->fact_table, footprint, &root);
-  loom_memory_element_bounds_t elements;
   if (footprint->offsets != LOOM_VALUE_ID_INVALID) {
-    IREE_RETURN_IF_ERROR(loom_vector_memory_footprint_check_offsets(
-        state, footprint, &mask_bounds, has_root_bounds ? &elements : NULL));
-  } else {
-    IREE_RETURN_IF_ERROR(loom_vector_memory_footprint_check_direct(
-        state, footprint, &mask_bounds, has_root_bounds ? &elements : NULL));
+    return loom_vector_memory_footprint_check_offsets(state, footprint,
+                                                      &mask_bounds);
   }
-  if (has_root_bounds && !state->current_access_failed) {
-    IREE_RETURN_IF_ERROR(loom_memory_root_bounds_verify(
-        &state->expression_context, &root, footprint, elements,
-        state->options->emitter, &state->current_access_failed));
-    state->result->error_count += state->current_access_failed;
-  }
-  return iree_ok_status();
+  return loom_vector_memory_footprint_check_direct(state, footprint,
+                                                   &mask_bounds);
 }
 
 static bool loom_vector_memory_footprint_describe_op(
@@ -1481,21 +1360,6 @@ static bool loom_vector_memory_footprint_describe_op(
     return false;
   }
   const loom_type_t view_type = loom_module_value_type(state->module, view);
-  if (loom_type_is_buffer(view_type)) {
-    // A physical byte access has no logical axes. Its byte offset is
-    // already in the handle's coordinate system.
-    *out_access = (loom_vector_memory_footprint_t){
-        .access = memory_access,
-        .view = view,
-        .mask = LOOM_VALUE_ID_INVALID,
-        .offsets = LOOM_VALUE_ID_INVALID,
-        .view_type = view_type,
-        .axis_scale.vector_axis = UINT8_MAX,
-        .vector_access = {.layout_kind = LOOM_VECTOR_MEMORY_LAYOUT_DENSE,
-                          .static_element_byte_count = 1},
-    };
-    return true;
-  }
   if (!loom_type_is_view(view_type) ||
       !loom_vector_memory_footprint_access_is_scalar_element(
           state, op, memory_access, view_type)) {

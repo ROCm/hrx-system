@@ -1,5 +1,199 @@
 // RUN: pass vector-memory-footprint
 
+// Only byte zero is a UTF-8 lead byte. The table contents determine whether
+// to read the next byte even when the position range includes the last byte.
+func.def @guarded_continuation(%position: offset) -> (i32) where [range(%position, 0, 2)] {
+  %table = buffer.constant bytes("c2bb20") : buffer
+  %byte = buffer.load.i8.u %table[%position]
+  %lead = scalar.constant 194 : i32
+  %has_next = scalar.cmpi eq, %byte, %lead : i32
+  %result = scf.if %has_next -> (i32) {
+    %step = index.constant 1 : offset
+    %next = index.add %position, %step : offset
+    %continuation = buffer.load.i8.u %table[%next]
+    scf.yield %continuation : i32
+  } else {
+    scf.yield %byte : i32
+  }
+  func.return %result : i32
+}
+
+// ====
+
+// The first byte is a sentinel. Only positions 1 and 2 can reach the
+// displaced view, where the same coordinate reads the preceding byte.
+func.def @guarded_previous(%position: index) -> (i8) where [range(%position, 0, 2)] {
+  %storage = buffer.constant bytes("000708") : buffer
+  %origin = index.constant 0 : index
+  %table = buffer.view %storage[%origin] : buffer -> view<3xi8>
+  %current = view.load %table[%position] : view<3xi8> -> i8
+  %sentinel = scalar.constant 0 : i8
+  %has_previous = scalar.cmpi ne, %current, %sentinel : i8
+  %result = scf.if %has_previous -> (i8) {
+    %back = index.constant -1 : index
+    %previous = buffer.view %storage[%back] : buffer -> view<3xi8>
+    %byte = view.load %previous[%position] : view<3xi8> -> i8
+    scf.yield %byte : i8
+  } else {
+    scf.yield %sentinel : i8
+  }
+  func.return %result : i8
+}
+
+// ====
+
+// A header records the last word of a variable-length allocation. The
+// reloaded displacement has no numeric relation to the size in SSA.
+func.def @stored_displacement(%size: offset, %value: i32) where [range(%size, 8, 64), multiple_of(%size, 4)] {
+  %storage = buffer.alloca<private> align(4) %size : buffer
+  %begin = index.constant 0 : offset
+  %word = index.constant 4 : offset
+  %header = buffer.view %storage[%begin] : buffer -> view<1xi32>
+  %last = index.sub %size, %word : offset
+  %encoded = index.cast %last : offset to i32
+  view.store %encoded, %header[0] : i32, view<1xi32>
+  %saved = view.load %header[0] : view<1xi32> -> i32
+  %position = index.cast %saved : i32 to offset
+  %payload = buffer.view %storage[%position] : buffer -> view<1xi32>
+  view.store %value, %payload[0] : i32, view<1xi32>
+  func.return
+}
+
+// ====
+
+// Clipping both ends leaves every visited coordinate in [0, 7).
+func.def @clipped_chunk(%view: view<7xi32>, %base: index, %value: i32) where [range(%base, -2, 7)] {
+  %begin = index.constant 0 : index
+  %step = index.constant 1 : index
+  %chunk = index.constant 3 : index
+  %end = index.constant 7 : index
+  %skip = index.sub %begin, %base : index
+  %first = index.max %skip, %begin : index
+  %remaining = index.sub %end, %base : index
+  %stop = index.min %remaining, %chunk : index
+  scf.for %i = [%first to %stop step %step] {
+    %position = index.add %base, %i : index
+    view.store %value, %view[%position] : i32, view<7xi32>
+  }
+  func.return
+}
+
+// ====
+
+// Loop entry constrains the coordinate even with an unused induction value.
+func.def @last_element(%view: view<3xi32>, %base: index, %value: i32) where [range(%base, 0, 3)] {
+  %begin = index.constant 0 : index
+  %step = index.constant 1 : index
+  %end = index.constant 3 : index
+  %remaining = index.sub %end, %base : index
+  %stop = index.min %step, %remaining : index
+  scf.for %i = [%begin to %stop step %step] {
+    view.store %value, %view[%base] : i32, view<3xi32>
+  }
+  // ERROR@+1: SUBRANGE/024 {op_name="view.store"}
+  view.store %value, %view[%base] : i32, view<3xi32>
+  func.return
+}
+
+// ====
+
+// Selecting a checked packet origin proves both direct and indexed accesses.
+// The unchecked input retains its original range.
+func.def @selected_packet(%view: view<16xf32>, %origin: index) where [range(%origin, 0, 31)] {
+  %begin = index.constant 0 : index
+  %step = index.constant 1 : index
+  %packet_width = index.constant 4 : index
+  %limit = index.constant 16 : index
+  %end = index.add %origin, %packet_width : index
+  %fits = index.cmp ule, %end, %limit : index
+  %selected = scf.select %fits, %origin, %begin : index
+  %first = view.load %view[%selected] : view<16xf32> -> f32
+  %packet = vector.load %view[%selected] : view<16xf32> -> vector<4xf32>
+  %offsets = vector.iota %selected step %step : vector<4xindex>
+  %indexed = vector.gather %view[%begin][%offsets] : view<16xf32>, vector<4xindex> -> vector<4xf32>
+  // ERROR@+1: SUBRANGE/010 {op_name="vector.load"}
+  %unchecked = vector.load %view[%origin] : view<16xf32> -> vector<4xf32>
+  func.return
+}
+
+// ====
+
+func.def @selected_fragment(%view: view<4x8xf32>, %origin: index) where [range(%origin, 0, 7)] {
+  %begin = index.constant 0 : index
+  %rows = index.constant 2 : index
+  %columns = index.constant 8 : index
+  %limit = index.constant 4 : index
+  %end = index.add %origin, %rows : index
+  %fits = index.cmp ule, %end, %limit : index
+  %selected = scf.select %fits, %origin, %begin : index
+  %value = vector.fragment.load<init> %view[%selected, 0] shape [%rows, %columns] : view<4x8xf32> -> vector<8xf32>
+  func.return
+}
+
+// ====
+
+// The stride count of an SSA encoding becomes known during fact propagation.
+func.def @mismatched_stride_count(%storage: buffer, %base: offset) {
+  %layout = encoding.layout.strided [1] : encoding<layout>
+  %view = buffer.view %storage[%base] : buffer -> view<2x1xi32, %layout>
+  // ERROR@+1: SHAPE/001 "view" "2" "layout stride list" "1"
+  %value = view.load %view[0, 0] : view<2x1xi32, %layout> -> i32
+  func.return
+}
+
+// ====
+
+// The mask enables both rows but only the first column of the packet.
+func.def @masked_grid(%view: view<2x2xi32>, %values: vector<2x2xi32>) {
+  %mask = vector.constanti [1, 0, 1, 0] : vector<2x2xi1>
+  vector.store.mask %values, %view[0, 1], %mask : vector<2x2xi32>, view<2x2xi32>, vector<2x2xi1>
+  // ERROR@+1: SUBRANGE/010 {op_name="vector.store.mask", view_axis="0"}
+  vector.store.mask %values, %view[1, 0], %mask : vector<2x2xi32>, view<2x2xi32>, vector<2x2xi1>
+  func.return
+}
+
+// ====
+
+// The middle lanes fit in both directions. With step 2 the last lane does not.
+func.def @masked_variable_step(%view: view<5xi32>, %step: index, %values: vector<4xi32>) where [range(%step, 1, 2)] {
+  %start = index.constant 0 : index
+  %offsets = vector.iota %start step %step : vector<4xindex>
+  %middle = vector.constanti [0, 1, 1, 0] : vector<4xi1>
+  vector.scatter.mask %values, %view[0][%offsets], %middle : vector<4xi32>, view<5xi32>, vector<4xindex>, vector<4xi1>
+  %last = index.constant 4 : index
+  %back = index.sub %start, %step : index
+  %descending = vector.iota %last step %back : vector<4xindex>
+  %pair = vector.gather.mask %view[0][%descending], %middle, %values : view<5xi32>, vector<4xindex>, vector<4xi1>, vector<4xi32>
+  // ERROR@+1: SUBRANGE/014 {op_name="vector.gather"}
+  %all = vector.gather %view[0][%descending] : view<5xi32>, vector<4xindex> -> vector<4xi32>
+  func.return
+}
+
+// ====
+
+// With zero lanes the origin does not name an element to check.
+func.def @empty_packet(%view: view<1xi32>, %origin: index) {
+  %empty = index.constant 0 : index
+  %value = vector.load %view[%origin] : view<1xi32> -> vector<[%empty]xi32>
+  func.return
+}
+
+// ====
+
+// In i32 lanes zero and two have offsets 0 and -2 after wrapping.
+func.def @masked_wrapping_iota(%view: view<3xi32>, %values: vector<4xi32>) {
+  %start = scalar.constant 0 : i32
+  %step = scalar.constant 2147483647 : i32
+  %offsets = vector.iota %start step %step : vector<4xi32>
+  %even = vector.constanti [1, 0, 1, 0] : vector<4xi1>
+  %fits = vector.gather.mask %view[2][%offsets], %even, %values : view<3xi32>, vector<4xi32>, vector<4xi1>, vector<4xi32>
+  // ERROR@+1: SUBRANGE/014 {op_name="vector.gather.mask"}
+  %before = vector.gather.mask %view[1][%offsets], %even, %values : view<3xi32>, vector<4xi32>, vector<4xi1>, vector<4xi32>
+  func.return
+}
+
+// ====
+
 // Lane two wraps to -128. Mathematical affine endpoints cannot bound this
 // gather, even though the unwrapped endpoints would fit inside the view.
 func.def @wrapping_iota_cannot_prove_offsets(%input: buffer) -> (vector<4xi32>) {

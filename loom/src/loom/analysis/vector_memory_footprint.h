@@ -4,12 +4,10 @@
 // See https://llvm.org/LICENSE.txt for license information.
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
-// View memory footprint legality analysis.
-//
-// This is the production proof gate for view-based scalar and vector memory
-// ops. It keeps cheap structural checks in the ordinary verifier and proves
-// dynamic footprint inequalities with value facts, symbolic expressions, and
-// view region summaries immediately before lowering out of Loom IR.
+// Proves that active scalar and vector accesses fit the logical view.
+// Indexed lanes are checked against the view's span in elements. Neither
+// proof establishes bounds on the backing bytes. Source memory planning
+// owns byte address calculations.
 
 #ifndef LOOM_ANALYSIS_VECTOR_MEMORY_FOOTPRINT_H_
 #define LOOM_ANALYSIS_VECTOR_MEMORY_FOOTPRINT_H_
@@ -49,9 +47,9 @@ typedef struct loom_vector_memory_footprint_options_t {
 } loom_vector_memory_footprint_options_t;
 
 typedef struct loom_vector_memory_footprint_result_t {
-  // Number of memory ops checked.
+  // Number of view accesses checked.
   uint32_t checked_op_count;
-  // Number of memory ops skipped because no lane accesses memory.
+  // Number of view accesses skipped because no lane accesses memory.
   uint32_t skipped_op_count;
   // Number of footprint proof errors emitted.
   uint32_t error_count;

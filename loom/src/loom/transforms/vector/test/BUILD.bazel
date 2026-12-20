@@ -51,7 +51,6 @@ loom_check_test_suite(
         "memory_footprint_products.loom-test",
         "memory_footprint_quotient.loom-test",
         "memory_footprint_remainder.loom-test",
-        "memory_footprint_root_relations.loom-test",
         "memory_legalization.loom-test",
         "memory_to_scalar.loom-test",
         "mma_saturation.loom-test",

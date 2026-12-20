@@ -14,9 +14,9 @@
 
 #define LOOM_VECTOR_MEMORY_FOOTPRINT_STATISTICS(V, statistics_type) \
   V(statistics_type, ops_checked, "ops-checked",                    \
-    "Number of memory ops checked.")                                \
+    "Number of view accesses checked.")                             \
   V(statistics_type, ops_skipped, "ops-skipped",                    \
-    "Number of memory ops skipped because no lane accesses memory.")
+    "Number of view accesses skipped because no lane accesses memory.")
 
 LOOM_PASS_STATISTICS_DEFINE(loom_vector_memory_footprint_statistics,
                             loom_vector_memory_footprint_statistics_t,
@@ -24,8 +24,8 @@ LOOM_PASS_STATISTICS_DEFINE(loom_vector_memory_footprint_statistics,
 
 static const loom_pass_info_t loom_vector_memory_footprint_pass_info_storage = {
     .name = IREE_SVL("vector-memory-footprint"),
-    .description = IREE_SVL(
-        "Prove vector memory footprints are in bounds before lowering."),
+    .description =
+        IREE_SVL("Prove scalar and vector accesses fit their logical views."),
     .kind = LOOM_PASS_FUNCTION,
     .statistic_layout = &loom_vector_memory_footprint_statistics_layout,
 };
