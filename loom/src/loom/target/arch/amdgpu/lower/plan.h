@@ -285,6 +285,8 @@ enum loom_amdgpu_vector_float_conversion_strategy_e {
   LOOM_AMDGPU_VECTOR_FLOAT_CONVERSION_STRATEGY_FP8_ENCODE = 3,
   // The strategy payload contains selected FP8 decode actions.
   LOOM_AMDGPU_VECTOR_FLOAT_CONVERSION_STRATEGY_FP8_DECODE = 4,
+  // Round independent F32 lanes through F16 or BF16 without a packed result.
+  LOOM_AMDGPU_VECTOR_FLOAT_CONVERSION_STRATEGY_ROUND_LANES = 5,
 };
 
 typedef uint8_t loom_amdgpu_bf16_pack_kind_t;
@@ -396,6 +398,8 @@ typedef struct loom_amdgpu_vector_16bit_float_conversion_plan_t {
     loom_amdgpu_bf16_pack_kind_t bf16_pack_kind;
     // Selected F32-to-F16 pack action.
     loom_amdgpu_f16_pack_kind_t f16_pack_kind;
+    // Facts about the F32 storage operand when rounding independent lanes.
+    loom_value_fact_flags_t round_numeric_flags;
     // Packed FP4 decode strategy when strategy_kind is FP4_DECODE.
     loom_amdgpu_fp4_decode_plan_t fp4_decode;
     // Packed FP8 encode strategy when strategy_kind is FP8_ENCODE.

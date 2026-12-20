@@ -204,6 +204,87 @@ low.func.def target<amdgpu.rdna3.core>(@target) abi(hal_kernel) @rounded_unknown
 
 // ====
 
+// The intermediate has F16 precision, but its lanes need no shared register.
+amdgpu.target<gfx1100> @target
+
+func.def target(@target) @round_through_f16(%input: vector<2xf32>) -> (vector<2xf32>) {
+  %half = vector.fptrunc %input : vector<2xf32> to vector<2xf16>
+  %wide = vector.extf %half : vector<2xf16> to vector<2xf32>
+  func.return %wide : vector<2xf32>
+}
+
+// ----
+low.func.def target<amdgpu.rdna3.core>(@target) abi(hal_kernel) @round_through_f16(%input: reg<amdgpu.vgpr x2>) -> (reg<amdgpu.vgpr x2>) asm {
+  %6 = slice %input[0] : reg<amdgpu.vgpr x2> -> reg<amdgpu.vgpr>
+  %7 = v_cvt_f16_f32 %6
+  %8 = v_cvt_f32_f16 %7
+  %9 = slice %input[1] : reg<amdgpu.vgpr x2> -> reg<amdgpu.vgpr>
+  %10 = v_cvt_f16_f32 %9
+  %11 = v_cvt_f32_f16 %10
+  %wide = concat(%8, %11) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
+  return %wide
+}
+
+// ====
+
+// A second observer needs the packed representation.
+amdgpu.target<gfx1100> @target
+
+func.def target(@target) @share_rounded_pair(%input: vector<2xf32>) -> (vector<2xf16>, vector<2xf32>) {
+  %half = vector.fptrunc %input : vector<2xf32> to vector<2xf16>
+  %wide = vector.extf %half : vector<2xf16> to vector<2xf32>
+  func.return %half, %wide : vector<2xf16>, vector<2xf32>
+}
+
+// ----
+low.func.def target<amdgpu.rdna3.core>(@target) abi(hal_kernel) @share_rounded_pair(%input: reg<amdgpu.vgpr x2>) -> (reg<amdgpu.vgpr>, reg<amdgpu.vgpr x2>) asm {
+  %8 = slice %input[0] : reg<amdgpu.vgpr x2> -> reg<amdgpu.vgpr>
+  %9 = slice %input[1] : reg<amdgpu.vgpr x2> -> reg<amdgpu.vgpr>
+  %10 = v_cvt_f16_f32 %8
+  %half = v_cvt_f16_f32_output_high %10, %9
+  %12 = v_cvt_f32_f16 %half
+  %13 = v_cvt_f32_f16_input_high %half
+  %wide = concat(%12, %13) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
+  return %half, %wide
+}
+
+// ====
+
+// BF16 must retain the quieting and ties-to-even steps in both lanes.
+amdgpu.target<gfx1100> @target
+
+func.def target(@target) @round_through_bf16(%input: vector<2xf32>) -> (vector<2xf32>) {
+  %half = vector.fptrunc %input : vector<2xf32> to vector<2xbf16>
+  %wide = vector.extf %half : vector<2xbf16> to vector<2xf32>
+  func.return %wide : vector<2xf32>
+}
+
+// ----
+low.func.def target<amdgpu.rdna3.core>(@target) abi(hal_kernel) @round_through_bf16(%input: reg<amdgpu.vgpr x2>) -> (reg<amdgpu.vgpr x2>) asm {
+  %6 = slice %input[0] : reg<amdgpu.vgpr x2> -> reg<amdgpu.vgpr>
+  %7 = v_lshrrev_b32_src0_inline %6, 16
+  %8 = v_and_b32_src0_inline %7, 1
+  %9 = v_add3_u32_src2_lit %6, %8, 32767
+  %10 = v_lshrrev_b32_src0_inline %9, 16
+  %11 = v_cmp_u_f32 %6, %6
+  %12 = v_or_b32_src0_inline %7, 64
+  %13 = v_cndmask_b32 %10, %12, %11
+  %14 = v_lshlrev_b32_src0_16_low16 %13
+  %15 = slice %input[1] : reg<amdgpu.vgpr x2> -> reg<amdgpu.vgpr>
+  %16 = v_lshrrev_b32_src0_inline %15, 16
+  %17 = v_and_b32_src0_inline %16, 1
+  %18 = v_add3_u32_src2_lit %15, %17, 32767
+  %19 = v_lshrrev_b32_src0_inline %18, 16
+  %20 = v_cmp_u_f32 %15, %15
+  %21 = v_or_b32_src0_inline %16, 64
+  %22 = v_cndmask_b32 %19, %21, %20
+  %23 = v_lshlrev_b32_src0_16_low16 %22
+  %wide = concat(%14, %23) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
+  return %wide
+}
+
+// ====
+
 // CDNA4 can take only one distinct scalar register in the rounded pair.
 amdgpu.target<gfx950> @target
 
