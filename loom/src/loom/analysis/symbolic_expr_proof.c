@@ -105,6 +105,15 @@ static loom_symbolic_proof_result_t loom_symbolic_expr_prove_le_by_facts(
     return LOOM_SYMBOLIC_PROOF_UNKNOWN;
   }
   if (left_expression->facts.range_hi <= right_expression->facts.range_lo) {
+    // A mathematical expression can exceed the signed fact carrier. If the
+    // intervals touch at a saturated endpoint, exact terms may still decide
+    // the order after cancellation.
+    if ((left_expression->facts.range_hi == INT64_MAX &&
+         !loom_value_facts_is_exact(left_expression->facts)) ||
+        (right_expression->facts.range_lo == INT64_MIN &&
+         !loom_value_facts_is_exact(right_expression->facts))) {
+      return LOOM_SYMBOLIC_PROOF_UNKNOWN;
+    }
     return LOOM_SYMBOLIC_PROOF_TRUE;
   }
   if (left_expression->facts.range_lo > right_expression->facts.range_hi) {
@@ -1493,7 +1502,14 @@ static iree_status_t loom_symbolic_expr_prove_le_with_scope(
     const loom_symbolic_expr_t* right_expression,
     loom_symbolic_expr_proof_scope_t proof_scope,
     loom_symbolic_proof_result_t* out_result) {
-  *out_result = LOOM_SYMBOLIC_PROOF_UNKNOWN;
+  // An assumed range constrains the complete value even when expansion
+  // replaces it with its operands. Use that range before consulting path
+  // relations, which can contradict one another in unreachable arms.
+  *out_result =
+      loom_symbolic_expr_prove_le_by_facts(left_expression, right_expression);
+  if (*out_result != LOOM_SYMBOLIC_PROOF_UNKNOWN) {
+    return iree_ok_status();
+  }
   int64_t constant = 0;
   iree_host_size_t term_count = 0;
   bool linear = false;
@@ -1521,23 +1537,13 @@ static iree_status_t loom_symbolic_expr_prove_le_with_scope(
     }
     IREE_RETURN_IF_ERROR(loom_symbolic_expr_prove_le_by_scaled_relation(
         context, constant, terms, term_count, proof_scope, out_result));
-    if (*out_result != LOOM_SYMBOLIC_PROOF_UNKNOWN) {
-      return iree_ok_status();
-    }
-    if (proof_scope == LOOM_SYMBOLIC_EXPR_PROOF_SCOPE_SELECT_CASES) {
-      IREE_RETURN_IF_ERROR(loom_symbolic_expr_prove_le_by_select_cases(
+    if (*out_result == LOOM_SYMBOLIC_PROOF_UNKNOWN &&
+        proof_scope == LOOM_SYMBOLIC_EXPR_PROOF_SCOPE_SELECT_CASES) {
+      return loom_symbolic_expr_prove_le_by_select_cases(
           context, left_expression, right_expression, terms, term_count,
-          out_result));
-      if (*out_result != LOOM_SYMBOLIC_PROOF_UNKNOWN) {
-        return iree_ok_status();
-      }
+          out_result);
     }
   }
-  // Expanded expressions may still carry stronger facts from their defining
-  // SSA value, such as index.assume range facts on a value that algebraically
-  // expands back to its unconstrained source.
-  *out_result =
-      loom_symbolic_expr_prove_le_by_facts(left_expression, right_expression);
   return iree_ok_status();
 }
 

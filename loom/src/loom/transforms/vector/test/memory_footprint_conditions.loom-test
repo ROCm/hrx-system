@@ -447,6 +447,29 @@ func.def @cfg_affine_guard_with_constant_bound(%input: view<20xi32>, %raw: index
 
 // ====
 
+// A specialization with no suffix can leave this arm in the CFG. Entry to
+// ^active implies position < prefix, while ^suffix requires the opposite.
+// The complete index's range proves the access even in this unreachable arm.
+func.def @bounded_index_in_empty_suffix(%input: view<16xi32>, %position: index, %limit: index, %prefix: index) {
+  %end = index.min %limit, %prefix : index
+  %stop = index.assume %end [range(%end, 0, 32)] : index
+  %active = index.cmp ult, %position, %stop : index
+  cfg.cond_br %active, ^active, ^exit
+^active:
+  %in_prefix = index.cmp ult, %position, %prefix : index
+  cfg.cond_br %in_prefix, ^exit, ^suffix
+^suffix:
+  %delta = index.sub %position, %prefix : index
+  %index = index.assume %delta [range(%delta, 0, 15)] : index
+  %value = view.load %input[%index] : view<16xi32> -> i32
+  test.use %value : i32
+  cfg.br ^exit
+^exit:
+  func.return
+}
+
+// ====
+
 // A conversion outside the guard is value-preserving only on the guarded
 // path. Proving that path must leave the other arm and the join unproven.
 func.def @guarded_cast_proof_stays_local(%storage: buffer, %raw: index) {
