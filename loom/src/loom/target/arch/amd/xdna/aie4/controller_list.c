@@ -70,7 +70,7 @@ iree_string_view_t loom_aie4_plan_list(const loom_module_t* module,
   if (records / period > AIE4_LIST_MAX_SEGMENTS) {
     return IREE_SV("a segment count fitting the column DMA list");
   }
-  loom_aie4_shim_task_t* task = &fifo->transfer.shim;
+  loom_aie4_shim_task_t* task = &fifo->transfer.origin.shim;
   loom_aie4_segment_t segment;
   const iree_string_view_t reason =
       loom_aie4_plan_segment(module, op, shim, external, length, period, stride,
@@ -266,7 +266,8 @@ iree_status_t loom_aie4_receive_list(loom_aie4_controller_t* job,
   IREE_RETURN_IF_ERROR(loom_aie4_reserve(page, 4 + 20 + 24 + 64 + 28,
                                          2 * AIE4_UC_DMA_BD_BYTES + bytes));
   loom_aie4_chain_t chain = loom_aie4_begin_chain(page, 2, bytes);
-  loom_aie4_bind_origin(job, chain.offset, &fifo->transfer, &shim->facts->dma);
+  loom_aie4_bind_origin(job, chain.offset, &fifo->transfer.origin,
+                        &shim->facts->dma);
   uint8_t* record = loom_aie4_next_image(&chain, list->argument_base,
                                          AIE4_LIST_ARGUMENT_BYTES);
   for (uint32_t i = 0; i < IREE_ARRAYSIZE(list->arguments); ++i) {
@@ -406,7 +407,7 @@ static iree_status_t loom_aie4_install_list(loom_aie4_page_builder_t* page,
     const uint32_t destination = shim->base + shim->engine.pool_base +
                                  AIE4_COLUMN_BD_BYTES * (shim->slot + i);
     uint8_t* bd = loom_aie4_next_image(&chain, destination, 9 * 4);
-    loom_aie4_shim_dimensions(bd, &fifo->transfer.shim, 0);
+    loom_aie4_shim_dimensions(bd, &fifo->transfer.origin.shim, 0);
   }
 
   // Each token increments the same lock that the sender decrements.

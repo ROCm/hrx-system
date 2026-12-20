@@ -674,14 +674,18 @@ typedef struct loom_aie2p_native_worker_t {
   const uint32_t* configuration_records;
   // Autonomous descriptor iteration for a regular external transfer.
   struct {
+    // External origins in shim-descriptor order, borrowed from analysis.
+    const loom_pipeline_transport_phase_t* phase;
     // Local record count; zero for instruction/configuration engines.
     uint32_t count;
-    // First external record's byte offset from its caller binding.
-    uint64_t external_byte_offset;
     // Executions of the external descriptor; one when records are coalesced.
     uint32_t shim_repetitions;
-    // External descriptor geometry, excluding the relocated address pair.
-    uint32_t shim_words[8];
+    union {
+      // Coalesced geometry of a one-piece external record.
+      uint32_t shim_words[8];
+      // Contiguous length of a multi-piece record at the local endpoint.
+      uint32_t record_bytes;
+    };
   } repetition;
   // Semaphore released at the complete worker exit.
   uint16_t completion_lock;

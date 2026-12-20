@@ -1995,7 +1995,22 @@ TEST_F(ControllerTest, RejectsUnrepresentableOrConflictingFifos) {
       run +
       "fifo.load 0, 16, 0, 16 {capacity = 1, free_lock = 0, "
       "records = 24, period = 4, tile_stride = 16, binding_stride = 16, ";
+  const std::string chain =
+      run +
+      "fifo.load.chain 0, 2 {capacity = 2, free_lock = 0, "
+      "records = 65, tile_stride = 16}\n";
+  const std::string fixed =
+      "fifo.piece 0, 0, 8 {period = 1, binding_stride = 0}\n";
   for (const auto& schedule : {
+           chain + fixed,                  // Missing second piece.
+           chain + fixed + fixed + fixed,  // Unclaimed piece.
+           // The second piece cannot move all 65 records in one issue.
+           chain + fixed +
+               "fifo.piece 0, 16, 8 {period = 65, binding_stride = 8}\n",
+           // The start fits, but the final stride exceeds the address domain.
+           chain + fixed +
+               "fifo.piece 0, 144115188075855864, 8 "
+               "{period = 5, binding_stride = 8}\n",
            run + LoadTaskList(4093, 4, 4),    // Four terminal tasks must fit.
            run + LoadTaskList(1, 2, 4),       // Unaligned selector.
            run + LoadTaskList(2, 4, 2),       // No half-word selector.

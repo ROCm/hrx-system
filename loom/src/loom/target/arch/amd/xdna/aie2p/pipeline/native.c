@@ -435,6 +435,52 @@ static iree_status_t loom_aie2p_native_configure_channels(
   return iree_ok_status();
 }
 
+// One local descriptor can cover adjacent projections in issue order. Each
+// external descriptor then advances its own iterator once per whole record.
+// Concatenating visits of one piece would change the order on the wire.
+static uint32_t loom_aie2p_native_chain_length(
+    const loom_aie2p_native_context_t* context,
+    const loom_pipeline_worker_t* worker, bool ingress,
+    const loom_pipeline_transport_phase_t* phase,
+    const loom_xdna_dma_facts_t* shim) {
+  if (phase->piece_count > shim->buffer_descriptor_count ||
+      phase->transfers > loom_xdna_dma_queued_repetitions(shim) ||
+      phase->record_byte_offset < 0) {
+    return 0;
+  }
+  uint64_t end = (uint64_t)phase->record_byte_offset;
+  for (uint32_t i = 0; i < phase->piece_count; ++i) {
+    const loom_pipeline_transport_phase_t* piece = &phase[i];
+    const loom_movement_request_t* copy = &piece->transfer->request;
+    const loom_movement_endpoint_t* local =
+        ingress ? &copy->dest : &copy->source;
+    loom_storage_geometry_t geometry;
+    loom_storage_geometry_span_t span;
+    const loom_movement_endpoint_t* external =
+        ingress ? &copy->source : &copy->dest;
+    if (external->memory_space != LOOM_VALUE_FACT_MEMORY_SPACE_GLOBAL ||
+        piece->capture_count || piece->window || piece->base_byte_offset < 0 ||
+        piece->byte_stride < 0 ||
+        piece->byte_stride % shim->transfer_length_granularity ||
+        (piece->byte_stride &&
+         (piece->period > (UINT64_C(1) << shim->iteration_bits) ||
+          piece->byte_stride / shim->transfer_length_granularity >
+              (INT64_C(1) << shim->step_size_bits))) ||
+        (uint64_t)piece->record_byte_offset != end ||
+        copy->transferred_byte_count <= 0 ||
+        !loom_storage_geometry_query(&worker->facts->context,
+                                     context->code.module, local->type,
+                                     &geometry) ||
+        !loom_storage_geometry_measure(&geometry, 0, &span) ||
+        !loom_storage_geometry_span_is_dense(&span)) {
+      return 0;
+    }
+    end += (uint64_t)copy->transferred_byte_count;
+  }
+  const uint64_t length = end - (uint64_t)phase->record_byte_offset;
+  return length <= UINT32_MAX ? (uint32_t)length : 0;
+}
+
 // An independent external transfer can run entirely on a pair of DMA
 // engines. Their local FIFO exchange and external completion can occur at
 // different times in either direction.
@@ -495,15 +541,6 @@ static bool loom_aie2p_native_select_autonomous_transfer(
     // The shim can read a later record before its local slot is free.
     return false;
   }
-  // Local DMA fills a whole retained batch under one pair of lock actions.
-  // The shim gathers the same bytes with its own layout and record stride.
-  if (channel->replay.record_count &&
-      ((uint64_t)request->transferred_byte_count !=
-           channel->record_byte_length ||
-       phase->record_byte_offset != 0 ||
-       transport->repetitions % channel->replay.record_count)) {
-    return false;
-  }
   const int64_t begin = phase->base_byte_offset;
   const int64_t external_stride = phase->byte_stride;
   const loom_xdna_dma_facts_t* shim_dma =
@@ -515,31 +552,54 @@ static bool loom_aie2p_native_select_autonomous_transfer(
            .facts->dma;
   const uint32_t capacity = loom_aie2p_native_dma_slots(channel);
   const uint32_t slot_stride = capacity > 1 ? channel->byte_stride : 0;
-  loom_storage_geometry_t record;
   if (begin < 0 || external_stride < 0 || external_stride > UINT32_MAX ||
       transport->repetitions > UINT32_MAX ||
       capacity > (UINT64_C(1) << local_dma->iteration_bits) ||
       (slot_stride % local_dma->transfer_length_granularity) ||
       (external_stride % shim_dma->transfer_length_granularity) ||
       slot_stride / local_dma->transfer_length_granularity >
-          (UINT64_C(1) << local_dma->step_size_bits) ||
-      !loom_storage_geometry_query(&source->facts->context,
-                                   context->code.module, external->type,
-                                   &record)) {
+          (UINT64_C(1) << local_dma->step_size_bits)) {
     return false;
   }
-  uint32_t bytes = (uint32_t)request->transferred_byte_count;
-  uint32_t step = (uint32_t)external_stride;
+  const bool chain = phase->piece_count > 1;
+  uint32_t bytes = chain ? loom_aie2p_native_chain_length(
+                               context, source, ingress, phase, shim_dma)
+                         : (uint32_t)request->transferred_byte_count;
+  // Local DMA fills a whole retained batch under one pair of lock actions.
+  const uint32_t batch = channel->replay.record_count;
+  if (!bytes || (batch && (bytes != channel->record_byte_length ||
+                           phase->record_byte_offset != 0 ||
+                           transport->repetitions % batch))) {
+    return false;
+  }
   uint32_t count = (uint32_t)transport->repetitions;
-  const uint32_t local_count = channel->replay.record_count
-                                   ? count / channel->replay.record_count
-                                   : count;
+  const uint32_t local_count = batch ? count / batch : count;
   // Fully queued tasks still acquire each live FIFO credit. A longer
   // sequence needs a reader that can issue refills before it returns.
   if (ingress && local_count > loom_xdna_dma_queued_repetitions(local_dma) &&
       !loom_aie2p_native_cursor_has_bounded_owner(realization, peer)) {
     return false;
   }
+  if (chain) {
+    const uint64_t length = (uint64_t)bytes * (batch ? batch : 1);
+    if (length > UINT32_MAX || length / local_dma->transfer_length_granularity -
+                                       local_dma->transfer_length_offset >
+                                   local_dma->maximum_encoded_transfer_length) {
+      return false;
+    }
+    worker->repetition.record_bytes = (uint32_t)length;
+    worker->repetition.shim_repetitions = count;
+    worker->repetition.phase = phase;
+    worker->repetition.count = local_count;
+    return true;
+  }
+  loom_storage_geometry_t record;
+  if (!loom_storage_geometry_query(&source->facts->context,
+                                   context->code.module, external->type,
+                                   &record)) {
+    return false;
+  }
+  uint32_t step = (uint32_t)external_stride;
   uint32_t period = (uint32_t)phase->period;
   const loom_pipeline_transport_window_t* window = phase->window;
   if (window) {
@@ -565,7 +625,7 @@ static bool loom_aie2p_native_select_autonomous_transfer(
     return false;
   }
   worker->repetition.count = local_count;
-  worker->repetition.external_byte_offset = (uint64_t)begin;
+  worker->repetition.phase = phase;
   return true;
 }
 

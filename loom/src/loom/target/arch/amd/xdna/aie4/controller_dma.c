@@ -101,16 +101,16 @@ void loom_aie4_shim_dimensions(uint8_t* bd, const loom_aie4_shim_task_t* shim,
 }
 
 void loom_aie4_bind_origin(loom_aie4_controller_t* job, uint32_t offset,
-                           const loom_aie4_transfer_t* transfer,
+                           const loom_aie4_shim_piece_t* origin,
                            const loom_xdna_dma_facts_t* shim) {
   loom_aie4_controller_program_t* program = job->page.program;
   program->relocations[program->relocation_count++] =
       (iree_xdna_elf_relocation_record_t){
-          .source_ordinal = transfer->binding,
+          .source_ordinal = origin->binding,
           .byte_offset = offset,
           .kind = IREE_XDNA_ELF_RELOCATION_KIND_SHIM_ADDRESS_57,
-          .addend = (int64_t)transfer->binding_offset,
-          .maximum_value = shim->address_maximum - transfer->shim.span,
+          .addend = (int64_t)origin->offset,
+          .maximum_value = shim->address_maximum - origin->shim.span,
           .alignment = 4};
 }
 
@@ -147,12 +147,20 @@ static void loom_aie4_descriptor(loom_aie4_controller_t* job,
         }
         uint8_t* bd = loom_aie4_next_image(chain, address, 9 * 4);
         // An indexed stream repeats the same traversal with offsets
-        // supplied by the device. Finite pieces retain distinct bindings.
-        const loom_aie4_transfer_t* piece =
-            transfer->followers ? &transfer[i] : transfer;
+        // supplied by the device. A chained record instead visits its
+        // distinct bindings once under each local credit.
+        const loom_aie4_shim_piece_t* piece = &transfer->origin;
+        uint32_t piece_words = words;
+        if (transfer->followers) {
+          piece = &transfer[i].origin;
+          piece_words = transfer[i].remaining / 4;
+        } else if (fifo && fifo->pieces) {
+          if (i) {
+            piece = &fifo->pieces[i - 1];
+          }
+          piece_words = piece->length / 4;
+        }
         const loom_aie4_shim_task_t* shim = &piece->shim;
-        const uint32_t piece_words =
-            transfer->followers ? piece->remaining / 4 : words;
         iree_unaligned_store_le_u32(bd + 8,
                                     piece_words * shim->records_per_issue);
         const uint32_t next =
@@ -336,8 +344,8 @@ iree_status_t loom_aie4_issue_transfers(loom_aie4_controller_t* job,
       const bool ingress = !transfer->endpoints[0].tile.row;
       transfer->endpoints[ingress].offset += length;
       transfer->remaining = transfer->issue_length = 4;
-      transfer->binding_offset += transfer->shim.span - 4;
-      transfer->shim =
+      transfer->origin.offset += transfer->origin.shim.span - 4;
+      transfer->origin.shim =
           (loom_aie4_shim_task_t){.span = 4, .records_per_issue = 1};
     }
   }

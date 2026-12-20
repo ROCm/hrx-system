@@ -100,6 +100,8 @@ enum {
 typedef struct loom_aie4_stream_t {
   // Selected direction, binding and first record.
   loom_aie4_action_t transfer;
+  // Further binding projections in issue order, all borrowing the same slot.
+  const loom_aie4_action_t* pieces;
   union {
     // Transfer count and address progression for a binding.
     const loom_pipeline_transport_phase_t* phase;
@@ -131,6 +133,11 @@ typedef struct loom_aie4_stream_t {
   // This explicit distribution can bind several cores to the same sender.
   bool multicast;
 } loom_aie4_stream_t;
+
+static inline const loom_aie4_action_t* loom_aie4_stream_piece(
+    const loom_aie4_stream_t* stream, uint32_t index) {
+  return index ? &stream->pieces[index - 1] : &stream->transfer;
+}
 
 // The shape of an address is independent of when the core consumes it.
 // Even a single input acquired at entry can need a wide displacement.

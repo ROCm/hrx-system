@@ -50,6 +50,13 @@ restarts every period records and the local address every capacity records.
 The core and DMA exchange credits on free_lock and free_lock + 1. The group
 joins all cores and both ends of every stream before reusing the placement.
 
+fifo.load.chain and fifo.store.chain give the record's local start, number
+of pieces (at least two) and ring parameters. That many fifo.piece commands follow
+in byte order. Each names a binding, origin, length and word traversal. Its
+origin advances by binding_stride bytes and restarts after period records.
+Each piece occupies one shim descriptor. The core DMA takes and returns
+one credit for their concatenation.
+
 fifo.load.indexed and fifo.store.indexed add one unsigned byte displacement
 to the relocated binding address before enabling the shim. Its source is
 the aligned word at value_offset in tile (value_column, value_row). The
@@ -343,6 +350,13 @@ AIE4_ARRAY_DESCRIPTOR_SET = DescriptorSet(
         _operation("column.begin", ()),
         _operation("column.end", ()),
         _operation("program.address", ("binding", "tile_offset")),
+        _operation("fifo.load.chain", ("tile_offset", "pieces"), ("records", *_SLOTS)),
+        _operation("fifo.store.chain", ("tile_offset", "pieces"), ("records", *_SLOTS)),
+        _operation(
+            "fifo.piece",
+            ("binding", "binding_offset", "length"),
+            ("period", "binding_stride", *_WORD_DIMENSIONS),
+        ),
     ),
     requires_explicit_asm_surface=True,
 )

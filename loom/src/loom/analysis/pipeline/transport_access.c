@@ -357,13 +357,15 @@ static loom_pipeline_external_phases_t loom_pipeline_external_phases(
   if (transport->input && !transport->input->acquisition) {
     return (loom_pipeline_external_phases_t){
         .phases = transport->input->phases,
-        .count = transport->input->phase_count};
+        .count = transport->input->phase_count == 1
+                     ? transport->input->phases->piece_count
+                     : transport->input->phase_count};
   }
   const loom_pipeline_transport_phase_t* phase =
       transport->indexed && transport->stream_count ? &transport->indexed->phase
                                                     : transport->output;
-  return (loom_pipeline_external_phases_t){.phases = phase,
-                                           .count = phase != NULL};
+  return (loom_pipeline_external_phases_t){
+      .phases = phase, .count = phase ? phase->piece_count : 0};
 }
 
 static bool loom_pipeline_has_distinct_partition(
@@ -401,7 +403,7 @@ static loom_memory_space_mask_t loom_pipeline_transport_access_demand(
         *out_identity_count += ordered;
       } else if (worker->graph->has_cycles || worker->transport.indexed) {
         spaces |= 1u << external->memory_space;
-      } else if (records.count == 1) {
+      } else if (worker->transport.input->phase_count == 1) {
         single_inputs |= 1u << external->memory_space;
       }
     }
@@ -430,6 +432,7 @@ static void loom_pipeline_claim_records(loom_pipeline_outputs_t* outputs,
                                         loom_pipeline_worker_t* worker) {
   const loom_pipeline_external_phases_t records =
       loom_pipeline_external_phases(&worker->transport);
+  worker->transport.destination_exclusive = worker->transport.output != NULL;
   for (iree_host_size_t i = 0; i < records.count; ++i) {
     loom_pipeline_output_identity_t row = {.worker = worker,
                                            .phase = &records.phases[i]};
@@ -446,7 +449,7 @@ static void loom_pipeline_claim_records(loom_pipeline_outputs_t* outputs,
       outputs->roots[endpoint->memory_space] = endpoint->root_value_id;
     }
     if (worker->transport.output) {
-      worker->transport.destination_exclusive =
+      worker->transport.destination_exclusive &=
           loom_local_value_domain_ordinal(worker->value_domain,
                                           endpoint->root_value_id) >=
           worker->value_domain->definition_count;
@@ -917,18 +920,23 @@ iree_status_t loom_pipeline_prove_transport_access(
       if (!worker->transport.output) {
         continue;
       }
-      const loom_movement_endpoint_t* dest =
-          &worker->transport.output->transfer->request.dest;
-      if (contested_spaces & (1u << dest->memory_space)) {
+      const loom_pipeline_transport_phase_t* output = worker->transport.output;
+      const bool exclusive = worker->transport.destination_exclusive;
+      for (uint32_t j = 0; j < output->piece_count; ++j) {
+        const loom_movement_endpoint_t* dest =
+            &output[j].transfer->request.dest;
+        if (exclusive && !(contested_spaces & (1u << dest->memory_space))) {
+          continue;
+        }
         worker->transport.destination_exclusive = false;
-      }
-      if (source_spaces && !worker->transport.destination_exclusive) {
-        const loom_pipeline_lifetime_ancestry_t writer =
-            loom_pipeline_worker_ancestry(invocations, i);
-        loom_pipeline_add_modifier(&modifiers, dest->root_value_id, writer);
-        loom_pipeline_add_partition_modifiers(
-            &modifiers, dest->alias_scope_id,
-            conflicts[dest->memory_space] & source_spaces, writer);
+        if (source_spaces) {
+          const loom_pipeline_lifetime_ancestry_t writer =
+              loom_pipeline_worker_ancestry(invocations, i);
+          loom_pipeline_add_modifier(&modifiers, dest->root_value_id, writer);
+          loom_pipeline_add_partition_modifiers(
+              &modifiers, dest->alias_scope_id,
+              conflicts[dest->memory_space] & source_spaces, writer);
+        }
       }
     }
   }

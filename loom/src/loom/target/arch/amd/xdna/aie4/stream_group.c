@@ -140,10 +140,21 @@ bool loom_aie4_bindings_independent(const loom_aie4_action_t* a,
 
 bool loom_aie4_streams_independent(const loom_aie4_stream_t* a,
                                    const loom_aie4_stream_t* b) {
-  return loom_aie4_core_link(a) || loom_aie4_core_link(b) ||
-         (a->binding_policy == LOOM_AIE4_STREAM_EXCLUSIVE_OUTPUT &&
-          b->binding_policy == LOOM_AIE4_STREAM_EXCLUSIVE_OUTPUT) ||
-         loom_aie4_bindings_independent(&a->transfer, &b->transfer);
+  if (loom_aie4_core_link(a) || loom_aie4_core_link(b) ||
+      (loom_aie4_ingress(a) && loom_aie4_ingress(b)) ||
+      (a->binding_policy == LOOM_AIE4_STREAM_EXCLUSIVE_OUTPUT &&
+       b->binding_policy == LOOM_AIE4_STREAM_EXCLUSIVE_OUTPUT)) {
+    return true;
+  }
+  for (uint32_t i = 0; i < a->phase->piece_count; ++i) {
+    for (uint32_t j = 0; j < b->phase->piece_count; ++j) {
+      if (!loom_aie4_bindings_independent(loom_aie4_stream_piece(a, i),
+                                          loom_aie4_stream_piece(b, j))) {
+        return false;
+      }
+    }
+  }
+  return true;
 }
 
 static void loom_aie4_reserve_scratch(loom_aie4_column_scratch_t* scratch,
@@ -290,7 +301,8 @@ static void loom_aie4_share_input(const loom_xdna_array_family_t* family,
 static bool loom_aie4_adjacent_outputs(const loom_xdna_dma_facts_t* shim,
                                        const loom_aie4_stream_t* a,
                                        const loom_aie4_stream_t* b) {
-  if (a->index || b->index || a->transfer.ordinal != b->transfer.ordinal ||
+  if (a->index || b->index || a->pieces || b->pieces ||
+      a->transfer.ordinal != b->transfer.ordinal ||
       a->transfer.length != b->transfer.length ||
       a->phase->transfers != b->phase->transfers ||
       a->phase->period != b->phase->period ||
@@ -482,8 +494,9 @@ static bool loom_aie4_join_stream_group(
       const uint8_t ordinal = binding_count++;
       const bool leader = stream->peer == UINT8_MAX;
       if (leader && run->tile.column == column) {
-        if (stream->index) {
-          const uint32_t slots = stream->index->slots;
+        if (stream->index || stream->pieces) {
+          const uint32_t slots =
+              stream->index ? stream->index->slots : stream->phase->piece_count;
           if (loom_aie4_ingress(stream)) {
             second_input =
                 iree_max(second_input, iree_min(longest_input, slots));

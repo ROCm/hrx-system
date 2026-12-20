@@ -337,6 +337,19 @@ bool loom_aie2p_native_prepend_records(loom_storage_geometry_t* sequence,
   return true;
 }
 
+uint32_t loom_aie2p_native_shim_iterator(uint32_t period,
+                                         uint32_t word_stride) {
+  if (!word_stride) {
+    return 0;
+  }
+  return loom_xdna_register_field_encode(
+             LOOM_XDNA_REGISTER_FIELD_SHIM_NOC_DMA_BD_WORD6_ITERATION_WRAP,
+             period - 1) |
+         loom_xdna_register_field_encode(
+             LOOM_XDNA_REGISTER_FIELD_SHIM_NOC_DMA_BD_WORD6_ITERATION_STEP_SIZE,
+             word_stride - 1);
+}
+
 bool loom_aie2p_native_encode_shim_sequence(
     const loom_xdna_array_family_t* family,
     const loom_storage_geometry_t* record, const loom_xdna_dma_facts_t* dma,
@@ -365,13 +378,7 @@ bool loom_aie2p_native_encode_shim_sequence(
         step > (UINT64_C(1) << dma->step_size_bits)) {
       return false;
     }
-    words[6] =
-        loom_xdna_register_field_encode(
-            LOOM_XDNA_REGISTER_FIELD_SHIM_NOC_DMA_BD_WORD6_ITERATION_WRAP,
-            period - 1) |
-        loom_xdna_register_field_encode(
-            LOOM_XDNA_REGISTER_FIELD_SHIM_NOC_DMA_BD_WORD6_ITERATION_STEP_SIZE,
-            step - 1);
+    words[6] = loom_aie2p_native_shim_iterator(period, (uint32_t)step);
   }
   // A task chain duplicates descriptor-local iterator state. Repeated periods
   // must restart in the transfer dimensions or retain a single fixed address.
@@ -472,9 +479,36 @@ static iree_status_t loom_aie2p_native_build_lifetime(
   return iree_ok_status();
 }
 
+uint32_t loom_aie2p_native_repeat_tasks(
+    const loom_aie2p_native_memory_layout_t* layout,
+    loom_xdna_dma_direction_t direction, uint32_t repeat_limit,
+    uint32_t descriptor, uint32_t cycles, uint32_t* tasks) {
+  const bool sender = direction == LOOM_XDNA_DMA_DIRECTION_MEMORY_TO_STREAM;
+  const loom_xdna_register_field_id_t start =
+      layout
+          ? layout->directions[direction - 1].start
+          : (sender
+                 ? LOOM_XDNA_REGISTER_FIELD_SHIM_NOC_DMA_CHANNEL_MM2S_TASK_QUEUE_START_BD_ID
+                 : LOOM_XDNA_REGISTER_FIELD_SHIM_NOC_DMA_CHANNEL_S2MM_TASK_QUEUE_START_BD_ID);
+  const loom_xdna_register_field_id_t repeat =
+      layout
+          ? layout->directions[direction - 1].repeat
+          : (sender
+                 ? LOOM_XDNA_REGISTER_FIELD_SHIM_NOC_DMA_CHANNEL_MM2S_TASK_QUEUE_REPEAT_COUNT
+                 : LOOM_XDNA_REGISTER_FIELD_SHIM_NOC_DMA_CHANNEL_S2MM_TASK_QUEUE_REPEAT_COUNT);
+  uint32_t task = 0;
+  while (cycles) {
+    const uint32_t count = iree_min(cycles, repeat_limit);
+    tasks[task++] = loom_xdna_register_field_encode(start, descriptor) |
+                    loom_xdna_register_field_encode(repeat, count - 1);
+    cycles -= count;
+  }
+  return task;
+}
+
 // A finite DMA sequence fits all its tasks in the hardware queue before any
 // completion wait. Fixed-slot chains cover whole ring rotations. Queued tasks
-// can repeat the complete chain or an aligned suffix; a separate final prefix
+// can repeat the complete chain or an aligned suffix. A separate final prefix
 // covers a partial rotation.
 iree_status_t loom_aie2p_native_build_sequence(
     const loom_xdna_dma_facts_t* dma,
@@ -631,36 +665,19 @@ iree_status_t loom_aie2p_native_build_sequence(
                            loom_xdna_register_field_encode(chain_enable, 1);
     }
   }
-  const bool sender = direction == LOOM_XDNA_DMA_DIRECTION_MEMORY_TO_STREAM;
-  const loom_xdna_register_field_id_t start =
-      layout
-          ? layout->directions[direction - 1].start
-          : (sender
-                 ? LOOM_XDNA_REGISTER_FIELD_SHIM_NOC_DMA_CHANNEL_MM2S_TASK_QUEUE_START_BD_ID
-                 : LOOM_XDNA_REGISTER_FIELD_SHIM_NOC_DMA_CHANNEL_S2MM_TASK_QUEUE_START_BD_ID);
-  const loom_xdna_register_field_id_t repeat =
-      layout
-          ? layout->directions[direction - 1].repeat
-          : (sender
-                 ? LOOM_XDNA_REGISTER_FIELD_SHIM_NOC_DMA_CHANNEL_MM2S_TASK_QUEUE_REPEAT_COUNT
-                 : LOOM_XDNA_REGISTER_FIELD_SHIM_NOC_DMA_CHANNEL_S2MM_TASK_QUEUE_REPEAT_COUNT);
-  uint32_t task = 0;
-  while (cycles) {
-    const uint32_t count = iree_min(cycles, repeat_limit);
-    out_sequence->tasks[task++] =
-        loom_xdna_register_field_encode(start, out_sequence->descriptor) |
-        loom_xdna_register_field_encode(repeat, count - 1);
-    cycles -= count;
-  }
+  uint32_t task = loom_aie2p_native_repeat_tasks(layout, direction,
+                                                 repeat_limit, first_descriptor,
+                                                 cycles, out_sequence->tasks);
   if (suffix_length) {
-    out_sequence->tasks[task++] =
-        loom_xdna_register_field_encode(
-            start, out_sequence->descriptor + chain_length - suffix_length) |
-        loom_xdna_register_field_encode(repeat, suffix_cycles - 1);
+    task += loom_aie2p_native_repeat_tasks(
+        layout, direction, repeat_limit,
+        first_descriptor + chain_length - suffix_length, suffix_cycles,
+        &out_sequence->tasks[task]);
   }
   if (tail_length) {
-    out_sequence->tasks[task] = loom_xdna_register_field_encode(
-        start, out_sequence->descriptor + tail_descriptor);
+    loom_aie2p_native_repeat_tasks(layout, direction, repeat_limit,
+                                   first_descriptor + tail_descriptor, 1,
+                                   &out_sequence->tasks[task]);
   }
   *out_valid = true;
   return iree_ok_status();

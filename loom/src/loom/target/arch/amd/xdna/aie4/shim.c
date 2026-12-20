@@ -129,6 +129,17 @@ iree_string_view_t loom_aie4_plan_shim(
     return IREE_SV("a complete traversal in the shim address domain");
   }
   task->span = record.span + advance;
+  if (loom_low_op_descriptor(op) ==
+      AIE4_ARRAY_DESCRIPTOR_REF_ARRAY_FIFO_PIECE) {
+    // Folding several records into one issue would stream every copy of
+    // this piece before the next piece can complete the first local slot.
+    task->records_per_issue = 1;
+    if (period > 1 && stride &&
+        !loom_aie4_shim_iterator(shim, period, stride / 4, task)) {
+      return IREE_SV("a shim iterator for each piece of a FIFO record");
+    }
+    return iree_string_view_empty();
+  }
   if (out_replay) {
     // The memory tile owns repeated reads. The shim supplies each
     // distinct window once per traversal.

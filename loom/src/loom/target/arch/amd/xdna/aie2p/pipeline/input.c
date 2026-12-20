@@ -19,7 +19,7 @@ iree_status_t loom_aie2p_native_select_input(
   *out_eligible = false;
   const loom_pipeline_worker_t* source = &realization->workers[worker];
   const loom_pipeline_transport_input_t* plan = source->transport.input;
-  if (!plan) {
+  if (!plan || plan->phases->piece_count > 1) {
     return iree_ok_status();
   }
   const loom_pipeline_invocation_t* invocation =

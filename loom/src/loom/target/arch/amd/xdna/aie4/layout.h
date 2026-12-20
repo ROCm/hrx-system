@@ -134,6 +134,20 @@ typedef struct loom_aie4_shim_task_t {
   uint32_t steps[LOOM_AIE4_SHIM_OUTER_AXES];
 } loom_aie4_shim_task_t;
 
+// Advances an external address once per descriptor execution. The other
+// dimensions can still traverse the words of a single record.
+static inline bool loom_aie4_shim_iterator(const loom_xdna_dma_facts_t* shim,
+                                           uint64_t period,
+                                           uint64_t word_stride,
+                                           loom_aie4_shim_task_t* task) {
+  if (period > (UINT64_C(1) << shim->iteration_bits) ||
+      word_stride >= (UINT64_C(1) << shim->step_size_bits)) {
+    return false;
+  }
+  task->iteration = ((uint32_t)(period - 1) << 22) | (uint32_t)word_stride;
+  return true;
+}
+
 // D0 consumes consecutive words, D1 completes one selected prefix and
 // D2 advances by pitch bytes. A task writer selects whole groups of
 // records per row. With group zero the total word count encodes D1.

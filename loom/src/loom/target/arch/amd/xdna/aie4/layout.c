@@ -493,11 +493,8 @@ bool loom_aie4_shim_traversal(const loom_xdna_dma_facts_t* shim, uint32_t words,
       task->steps[axes++] = (uint32_t)stride;
       extent = (uint32_t)count;
       step = (uint32_t)stride;
-    } else if (allow_iteration &&
-               count <= (UINT64_C(1) << shim->iteration_bits) &&
-               (i == 2 || windows == 1)) {
-      // The independent iterator advances once after a complete BD.
-      task->iteration = ((uint32_t)(count - 1) << 22) | (uint32_t)stride;
+    } else if (allow_iteration && (i == 2 || windows == 1) &&
+               loom_aie4_shim_iterator(shim, count, stride, task)) {
       return true;
     } else if (fits) {
       uint32_t split = 2;
