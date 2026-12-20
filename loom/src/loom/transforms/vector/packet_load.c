@@ -257,7 +257,7 @@ iree_status_t loom_vector_packet_load_plan_select(
 }
 
 // Advances the shared origin for a packet, residual lane, or canonical slice.
-IREE_ATTRIBUTE_NOINLINE static iree_status_t loom_vector_packet_read_window(
+IREE_ATTRIBUTE_NOINLINE iree_status_t loom_vector_packet_read_window(
     loom_builder_t* builder, const loom_op_t* load,
     const loom_vector_packet_memory_t* memory, uint32_t lane_offset,
     loom_type_t type, loom_value_id_t* out_value) {

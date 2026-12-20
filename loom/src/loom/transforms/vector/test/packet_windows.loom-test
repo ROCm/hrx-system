@@ -737,3 +737,68 @@ func.def @split_conversion(%input: view<48xf32>, %output: view<48xbf16>) {
   vector.store %12, %output[32] : vector<16xbf16>, view<48xbf16>
   func.return
 }
+
+// ====
+// RUN: pass target=amdgpu:gfx942 target-legalize{mode=eager,policy=require-native},canonicalize,dce
+
+// Keep the original read ahead of the clobber. The two output windows
+// share one converted packet at lane 35.
+func.def @snapshot_before_clobber(%input: view<81xi64>, %output: view<81xi32>, %clobber: i64) {
+  %words = vector.load %input[0] : view<81xi64> -> vector<81xi64>
+  view.store %clobber, %input[80] : i64, view<81xi64>
+  %narrow = vector.trunci %words : vector<81xi64> to vector<81xi32>
+  %upper = vector.slice %narrow[35] : vector<81xi32> -> vector<46xi32>
+  vector.store %upper, %output[35] : vector<46xi32>, view<81xi32>
+  %lower = vector.slice %narrow[0] : vector<81xi32> -> vector<35xi32>
+  vector.store %lower, %output[0] : vector<35xi32>, view<81xi32>
+  func.return
+}
+
+// ----
+func.def @snapshot_before_clobber(%input: view<81xi64>, %output: view<81xi32>, %clobber: i64) {
+  %7 = vector.load %input[0] : view<81xi64> -> vector<16xi64>
+  %8 = vector.trunci %7 : vector<16xi64> to vector<16xi32>
+  %9 = vector.load %input[16] : view<81xi64> -> vector<16xi64>
+  %10 = vector.trunci %9 : vector<16xi64> to vector<16xi32>
+  %11 = vector.load %input[32] : view<81xi64> -> vector<16xi64>
+  %12 = vector.trunci %11 : vector<16xi64> to vector<16xi32>
+  %13 = vector.load %input[48] : view<81xi64> -> vector<16xi64>
+  %14 = vector.trunci %13 : vector<16xi64> to vector<16xi32>
+  %15 = vector.load %input[64] : view<81xi64> -> vector<16xi64>
+  %16 = vector.trunci %15 : vector<16xi64> to vector<16xi32>
+  %17 = vector.load %input[80] : view<81xi64> -> vector<1xi64>
+  %18 = vector.trunci %17 : vector<1xi64> to vector<1xi32>
+  view.store %clobber, %input[80] : i64, view<81xi64>
+  %21 = vector.slice %12[3] : vector<16xi32> -> vector<13xi32>
+  vector.store %21, %output[35] : vector<13xi32>, view<81xi32>
+  vector.store %14, %output[48] : vector<16xi32>, view<81xi32>
+  vector.store %16, %output[64] : vector<16xi32>, view<81xi32>
+  %22 = vector.extract %18[0] : vector<1xi32> -> i32
+  view.store %22, %output[80] : i32, view<81xi32>
+  vector.store %8, %output[0] : vector<16xi32>, view<81xi32>
+  vector.store %10, %output[16] : vector<16xi32>, view<81xi32>
+  %20 = vector.slice %12[0] : vector<16xi32> -> vector<3xi32>
+  vector.store %20, %output[32] : vector<3xi32>, view<81xi32>
+  func.return
+}
+
+// ====
+// RUN: with-checks pass target=amdgpu:gfx942 target-legalize{mode=eager,policy=require-native}
+
+// The three stores fit individually, but 65 register packets exceed the
+// static expansion budget. This snapshot needs private staging.
+func.def @oversized_shared_snapshot(%input: view<1025xi64>, %output: view<1025xi8>) {
+  %words = vector.load %input[0] : view<1025xi64> -> vector<1025xi64>
+  %bytes = vector.trunci %words : vector<1025xi64> to vector<1025xi8>
+  %a = vector.slice %bytes[0] : vector<1025xi8> -> vector<341xi8>
+  vector.store %a, %output[0] : vector<341xi8>, view<1025xi8>
+  %b = vector.slice %bytes[341] : vector<1025xi8> -> vector<342xi8>
+  vector.store %b, %output[341] : vector<342xi8>, view<1025xi8>
+  %c = vector.slice %bytes[683] : vector<1025xi8> -> vector<342xi8>
+  vector.store %c, %output[683] : vector<342xi8>, view<1025xi8>
+  func.return
+}
+
+// ----
+CHECK: * = buffer.alloca<private> *
+CHECK-NOT: *vector<1025xi64>*
