@@ -13,6 +13,14 @@ The [AIE4 transfer example](#aie4-fabric-transfers) describes the controller
 and array address formats, stream circuits, and completion conditions for a
 compute tile operating on external buffers.
 
+On both AIE2P and AIE4 a Loom array program uses 64-bit byte offsets into
+external bindings. A worker's coordinates and tile-local pointers remain
+32-bit. A DMA address is the relocated binding origin plus the selected
+byte displacement. The binding must fit the shim aperture including the
+last byte of every reachable transfer. AIE2P can issue from a worker
+using the low displacement word and carry, adding the high word when the
+displacement itself can exceed 32 bits.
+
 The AIE2P descriptor and array-task descriptions use the property tables in
 the AMD AI Engine driver and the MLIR-AIE `NPU2` target, which selects the
 `AIE2p` architecture. The Versal AIE-ML v2 Architecture Manual, AM027 revision

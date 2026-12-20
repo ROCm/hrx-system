@@ -162,7 +162,7 @@ struct loom_fact_context_t {
   // Resolves an authored region target through its owner's symbol-fact cache.
   // The returned immutable facts outlive this populated scope. Missing target
   // definitions or an absent resolver leave an explicitly targeted region
-  // unbound. Region seeding projects the selected environment to its worker.
+  // unbound. Numeric inference uses the selected environment's domains.
   struct {
     // Owner of the symbol-fact projection cache.
     void* user_data;
@@ -832,7 +832,9 @@ iree_status_t loom_value_fact_table_seed_root_target_scope(
 // Resolves direct child region targets once at their owning operation. Ordinary
 // structured regions inherit the operation's retained context; independently
 // executing regions use an explicit target or inherit the enclosing target
-// when their target attribute is absent, then project to its worker contract.
+// when their target attribute is absent. Effects in the region may address
+// resources of the full deployment. Outlining projects the contract for
+// executable worker code separately.
 iree_status_t loom_value_fact_table_seed_nested_target_scopes(
     loom_value_fact_table_t* table, const loom_module_t* module,
     const loom_op_t* op);

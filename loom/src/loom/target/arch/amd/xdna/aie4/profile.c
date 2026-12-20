@@ -10,7 +10,7 @@
 #include "loom/target/arch/amd/xdna/aie4/ops.h"
 #include "loom/target/facts_builder.h"
 
-static const loom_target_snapshot_t kSnapshot = {
+static const loom_target_snapshot_t kCoreSnapshot = {
     .name = IREE_SVL("amd-xdna-aie4"),
     .codegen_format = LOOM_TARGET_CODEGEN_FORMAT_LOW_NATIVE,
     .artifact_format = LOOM_TARGET_ARTIFACT_FORMAT_ELF,
@@ -37,11 +37,23 @@ static const loom_target_config_t kCoreConfig = {
 };
 const loom_target_bundle_t loom_aie4_core_target_bundle = {
     .name = IREE_SVL("aie4-core"),
-    .snapshot = &kSnapshot,
+    .snapshot = &kCoreSnapshot,
     .export_plan = &kCoreExport,
     .config = &kCoreConfig,
 };
 
+// The array addresses caller bindings through the shim. Its byte
+// displacements are wider than tile-local pointers and coordinates.
+static const loom_target_snapshot_t kArraySnapshot = {
+    .name = IREE_SVL("amd-xdna-aie4"),
+    .codegen_format = LOOM_TARGET_CODEGEN_FORMAT_LOW_NATIVE,
+    .artifact_format = LOOM_TARGET_ARTIFACT_FORMAT_ELF,
+    .default_pointer_bitwidth = 32,
+    .index_bitwidth = 32,
+    .maximum_index_bitwidth = 32,
+    .offset_bitwidth = 64,
+    .memory_spaces = {.descriptor = UINT32_MAX},
+};
 static const loom_target_export_plan_t kArrayExport = {
     .name = IREE_SVL("aie4-array-program"),
     .abi_kind = LOOM_TARGET_ABI_ARRAY_PROGRAM,
@@ -58,7 +70,7 @@ static const loom_target_config_t kArrayConfig = {
 };
 const loom_target_bundle_t loom_aie4_array_target_bundle = {
     .name = IREE_SVL("aie4-array"),
-    .snapshot = &kSnapshot,
+    .snapshot = &kArraySnapshot,
     .export_plan = &kArrayExport,
     .config = &kArrayConfig,
 };
@@ -127,6 +139,10 @@ static iree_status_t loom_aie4_project_worker(
   IREE_RETURN_IF_ERROR(loom_target_facts_builder_clone(facts, arena, &worker));
   loom_target_facts_builder_set_worker_contract(
       LOOM_AIE4_TARGET_KIND_CORE, &loom_aie4_core_target_bundle, worker);
+  // The extracted program addresses tile memory. External DMA displacements
+  // have already been assigned to the array or lowered to integer words.
+  worker->storage.snapshot.offset_bitwidth =
+      loom_aie4_core_target_bundle.snapshot->offset_bitwidth;
   *out_facts = worker;
   return iree_ok_status();
 }

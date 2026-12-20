@@ -12,6 +12,114 @@
 #include "loom/target/arch/amd/xdna/aie2p/pipeline/native.h"
 #include "loom/target/arch/amd/xdna/array/registers.h"
 
+// Evaluate the array's linear byte displacement in the integer domain.
+// Cloning an array offset expression into the core would select its 32-bit
+// local address carrier. The normalized identities retain the original
+// scalar inputs even when a relation names a cast to the array's offset.
+static iree_status_t loom_aie2p_native_dma_wide_displacement(
+    const loom_pipeline_worker_materialization_t* instance,
+    const loom_symbolic_expr_t* expression, loom_builder_t* builder,
+    loom_location_id_t location, loom_value_id_t* out_value) {
+  const loom_type_t wide = loom_type_scalar(LOOM_SCALAR_TYPE_I64);
+  loom_value_id_t sum = LOOM_VALUE_ID_INVALID;
+  if (expression->constant || !expression->term_count) {
+    loom_op_t* constant;
+    IREE_RETURN_IF_ERROR(
+        loom_scalar_constant_build(builder, loom_attr_i64(expression->constant),
+                                   wide, location, &constant));
+    sum = loom_scalar_constant_result(constant);
+  }
+  for (iree_host_size_t i = 0; i < expression->term_count; ++i) {
+    const loom_symbolic_term_t* term = &expression->terms[i];
+    loom_value_id_t value =
+        loom_pipeline_worker_materialization_value(instance, term->value_id);
+    loom_type_t type = loom_module_value_type(builder->module, value);
+    if (!loom_type_equal(type, wide)) {
+      loom_scalar_type_t element = loom_type_element_type(type);
+      loom_op_t* cast;
+      if (element == LOOM_SCALAR_TYPE_INDEX ||
+          element == LOOM_SCALAR_TYPE_OFFSET) {
+        IREE_RETURN_IF_ERROR(
+            loom_index_cast_build(builder, value, type, wide, location, &cast));
+      } else if (element == LOOM_SCALAR_TYPE_I1) {
+        IREE_RETURN_IF_ERROR(loom_scalar_extui_build(builder, value, type, wide,
+                                                     location, &cast));
+      } else {
+        IREE_RETURN_IF_ERROR(loom_scalar_extsi_build(builder, value, type, wide,
+                                                     location, &cast));
+      }
+      value = loom_op_results(cast)[0];
+    }
+    if (term->coefficient != 1) {
+      loom_op_t *scale, *product;
+      IREE_RETURN_IF_ERROR(loom_scalar_constant_build(
+          builder, loom_attr_i64(term->coefficient), wide, location, &scale));
+      IREE_RETURN_IF_ERROR(loom_scalar_muli_build(
+          builder, 0, value, loom_scalar_constant_result(scale), wide, location,
+          &product));
+      value = loom_scalar_muli_result(product);
+    }
+    if (sum != LOOM_VALUE_ID_INVALID) {
+      loom_op_t* add;
+      IREE_RETURN_IF_ERROR(
+          loom_scalar_addi_build(builder, 0, sum, value, wide, location, &add));
+      value = loom_scalar_addi_result(add);
+    }
+    sum = value;
+  }
+  *out_value = sum;
+  return iree_ok_status();
+}
+
+// Keep the native one-word path when the entire task fits. Both variants
+// use a two-word relocation and carry out of the low address word.
+static iree_status_t loom_aie2p_native_dma_external_words(
+    const loom_aie2p_native_transfer_t* transfer,
+    const loom_pipeline_worker_materialization_t* instance,
+    loom_builder_t* builder, loom_value_id_t* words) {
+  const loom_view_region_t* view = transfer->external_view;
+  loom_op_t* issue = loom_pipeline_worker_materialization_op(
+      instance, transfer->source->request.op);
+  const loom_type_t word = loom_type_scalar(LOOM_SCALAR_TYPE_I32);
+  if (!transfer->task->wide_external) {
+    loom_value_id_t offset;
+    if (view->begin_value_id != LOOM_VALUE_ID_INVALID) {
+      offset = loom_pipeline_worker_materialization_value(instance,
+                                                          view->begin_value_id);
+    } else {
+      IREE_RETURN_IF_ERROR(loom_pipeline_worker_materialization_offset(
+          instance, builder, &view->begin_byte_offset, view->view_value_id,
+          &offset));
+    }
+    loom_builder_set_before(builder, issue);
+    loom_op_t* integer;
+    IREE_RETURN_IF_ERROR(loom_index_cast_build(
+        builder, offset, loom_type_scalar(LOOM_SCALAR_TYPE_OFFSET), word,
+        issue->location, &integer));
+    words[0] = loom_index_cast_result(integer);
+    return iree_ok_status();
+  }
+  loom_builder_set_before(builder, issue);
+  const loom_type_t wide = loom_type_scalar(LOOM_SCALAR_TYPE_I64);
+  loom_value_id_t offset;
+  IREE_RETURN_IF_ERROR(loom_aie2p_native_dma_wide_displacement(
+      instance, &view->begin_byte_offset, builder, issue->location, &offset));
+  loom_op_t *low, *shift, *upper, *high;
+  IREE_RETURN_IF_ERROR(loom_scalar_trunci_build(builder, offset, wide, word,
+                                                issue->location, &low));
+  IREE_RETURN_IF_ERROR(loom_scalar_constant_build(
+      builder, loom_attr_i64(32), wide, issue->location, &shift));
+  IREE_RETURN_IF_ERROR(loom_scalar_shrui_build(
+      builder, offset, loom_scalar_constant_result(shift), wide,
+      issue->location, &upper));
+  IREE_RETURN_IF_ERROR(
+      loom_scalar_trunci_build(builder, loom_scalar_shrui_result(upper), wide,
+                               word, issue->location, &high));
+  words[0] = loom_scalar_trunci_result(low);
+  words[1] = loom_scalar_trunci_result(high);
+  return iree_ok_status();
+}
+
 static iree_status_t loom_aie2p_native_dma_local_word(
     const loom_aie2p_native_transfer_t* transfer,
     const loom_pipeline_worker_materialization_t* instance,
@@ -211,13 +319,15 @@ static iree_status_t loom_aie2p_native_restore_dma_descriptors(
               AIE2P_CORE_DESCRIPTOR_REF_MATERIALIZE_LOCAL_ADDRESS_I32, NULL, 0,
               loom_make_named_attr_slice(&address_attr, 1), &code->address_type,
               &relocated));
+          const uint64_t displacement =
+              (uint64_t)transfer->external_view->begin_byte_offset.constant;
           IREE_RETURN_IF_ERROR(loom_aie2p_worker_constant(
-              code, &builder,
-              (int32_t)transfer->external_view->begin_byte_offset.constant,
-              &offset));
+              code, &builder, (int32_t)displacement, &offset));
           IREE_RETURN_IF_ERROR(loom_aie2p_worker_external_address(
               code, &builder, relocated, offset,
-              descriptor->sequence.words[segment][2], &values[1], &values[2]));
+              descriptor->sequence.words[segment][2] |
+                  (uint32_t)(displacement >> 32),
+              &values[1], &values[2]));
         }
       }
       for (uint8_t word = 0; word < 8;) {
@@ -272,7 +382,10 @@ iree_status_t loom_aie2p_native_emit_transfers(
     IREE_RETURN_IF_ERROR(loom_aie2p_native_emit_submission(context, task));
     IREE_RETURN_IF_ERROR(loom_aie2p_native_dma_wait_helper(context, task));
     loom_value_id_t* arguments = NULL;
-    const iree_host_size_t maximum_argument_count = task->transfer_count * 2;
+    const iree_host_size_t maximum_argument_count =
+        task->transfer_count *
+        (task->shim_descriptor->address_dynamic * (1 + task->wide_external) +
+         task->local_descriptor->address_dynamic);
     if (maximum_argument_count) {
       IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
           context->pass->arena, maximum_argument_count, sizeof(*arguments),
@@ -282,29 +395,9 @@ iree_status_t loom_aie2p_native_emit_transfers(
     for (loom_aie2p_native_transfer_t* transfer = task->first_transfer;
          transfer; transfer = transfer->task_next) {
       if (task->shim_descriptor->address_dynamic) {
-        loom_value_id_t offset;
-        if (transfer->external_view->begin_value_id != LOOM_VALUE_ID_INVALID) {
-          offset = loom_pipeline_worker_materialization_value(
-              instance, transfer->external_view->begin_value_id);
-        } else {
-          IREE_RETURN_IF_ERROR(loom_pipeline_worker_materialization_offset(
-              instance, builder, &transfer->external_view->begin_byte_offset,
-              transfer->external_view->view_value_id, &offset));
-        }
-        loom_builder_set_before(builder,
-                                loom_pipeline_worker_materialization_op(
-                                    instance, transfer->source->request.op));
-        loom_op_t *integer, *narrowed;
-        IREE_RETURN_IF_ERROR(loom_index_cast_build(
-            builder, offset, loom_type_scalar(LOOM_SCALAR_TYPE_OFFSET),
-            loom_type_scalar(LOOM_SCALAR_TYPE_I64), LOOM_LOCATION_UNKNOWN,
-            &integer));
-        IREE_RETURN_IF_ERROR(
-            loom_scalar_trunci_build(builder, loom_op_results(integer)[0],
-                                     loom_type_scalar(LOOM_SCALAR_TYPE_I64),
-                                     loom_type_scalar(LOOM_SCALAR_TYPE_I32),
-                                     LOOM_LOCATION_UNKNOWN, &narrowed));
-        arguments[argument_count++] = loom_op_results(narrowed)[0];
+        IREE_RETURN_IF_ERROR(loom_aie2p_native_dma_external_words(
+            transfer, instance, builder, &arguments[argument_count]));
+        argument_count += 1 + task->wide_external;
       }
       if (task->local_descriptor->address_dynamic) {
         IREE_RETURN_IF_ERROR(loom_aie2p_native_dma_local_word(

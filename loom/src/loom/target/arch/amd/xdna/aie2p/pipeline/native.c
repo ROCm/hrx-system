@@ -516,8 +516,8 @@ static bool loom_aie2p_native_select_autonomous_transfer(
   const uint32_t capacity = loom_aie2p_native_dma_slots(channel);
   const uint32_t slot_stride = capacity > 1 ? channel->byte_stride : 0;
   loom_storage_geometry_t record;
-  if (begin < 0 || begin > UINT32_MAX || external_stride < 0 ||
-      external_stride > UINT32_MAX || transport->repetitions > UINT32_MAX ||
+  if (begin < 0 || external_stride < 0 || external_stride > UINT32_MAX ||
+      transport->repetitions > UINT32_MAX ||
       capacity > (UINT64_C(1) << local_dma->iteration_bits) ||
       (slot_stride % local_dma->transfer_length_granularity) ||
       (external_stride % shim_dma->transfer_length_granularity) ||
@@ -565,7 +565,7 @@ static bool loom_aie2p_native_select_autonomous_transfer(
     return false;
   }
   worker->repetition.count = local_count;
-  worker->repetition.external_byte_offset = (uint32_t)begin;
+  worker->repetition.external_byte_offset = (uint64_t)begin;
   return true;
 }
 

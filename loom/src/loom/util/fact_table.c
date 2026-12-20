@@ -13,7 +13,7 @@
 #include "loom/ir/context.h"
 #include "loom/ir/module.h"
 #include "loom/ops/op_defs.h"
-#include "loom/target/facts_builder.h"
+#include "loom/target/facts.h"
 #include "loom/util/fact_cfg.h"
 #include "loom/util/fact_loop.h"
 #include "loom/util/fact_loop_replay.h"
@@ -698,8 +698,6 @@ static iree_status_t loom_value_fact_table_seed_region_target(
             loom_attr_as_symbol(target), &target_facts));
       }
     }
-    IREE_RETURN_IF_ERROR(loom_target_facts_builder_project_worker(
-        target_facts, table->transient_arena, &target_facts));
   }
   return loom_value_fact_table_set_region_target_scope(
       table, loom_op_regions(op)[region_index], target_facts);

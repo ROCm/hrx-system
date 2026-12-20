@@ -104,14 +104,22 @@ static iree_status_t loom_pipeline_outline_collect(
         sizeof(*collection->entries), &collection->capacity,
         (void**)&collection->entries));
   }
-  loom_target_facts_t* target_facts = NULL;
+  const loom_target_facts_t* target_facts = NULL;
   if (!concurrent) {
     const loom_target_facts_t* source_target =
         loom_value_fact_table_block_target_facts(collection->facts,
                                                  loom_region_entry_block(body));
     if (source_target != NULL) {
-      IREE_RETURN_IF_ERROR(loom_target_facts_builder_clone(
+      // Source scopes describe every resource reachable from this strand.
+      // Only the outlined callable needs the narrower worker contract.
+      IREE_RETURN_IF_ERROR(loom_target_facts_builder_project_worker(
           source_target, collection->target_arena, &target_facts));
+      if (target_facts == source_target) {
+        loom_target_facts_t* retained;
+        IREE_RETURN_IF_ERROR(loom_target_facts_builder_clone(
+            source_target, collection->target_arena, &retained));
+        target_facts = retained;
+      }
     }
   }
   loom_pipeline_outline_entry_t* entry =

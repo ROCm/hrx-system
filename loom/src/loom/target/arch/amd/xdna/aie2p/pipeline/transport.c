@@ -503,15 +503,14 @@ static uint32_t loom_aie2p_native_ingress_records(
     if (copy_byte_offset > UINT32_MAX) {
       return 1;
     }
-    const int64_t offset =
-        first->begin_byte_offset.facts.range_lo + (int64_t)copy_byte_offset;
+    const uint64_t offset =
+        (uint64_t)first->begin_byte_offset.facts.range_lo + copy_byte_offset;
     if (copies == count ||
         request->source.byte_origin_value_id != first->byte_origin_value_id ||
         request->transferred_byte_count != channel->record_byte_length ||
-        request->source.begin_byte_offset.facts.range_lo != offset ||
-        request->source.end_byte_offset.facts.range_hi !=
-            offset + channel->record_byte_length ||
-        request->source.end_byte_offset.facts.range_hi > UINT32_MAX) {
+        (uint64_t)request->source.begin_byte_offset.facts.range_lo != offset ||
+        (uint64_t)request->source.end_byte_offset.facts.range_hi !=
+            offset + channel->record_byte_length) {
       return 1;
     }
     const loom_view_region_t* local_view;
@@ -723,7 +722,6 @@ static iree_status_t loom_aie2p_native_form_worker_transfers(
           !loom_symbolic_expr_is_linear(&external_view->begin_byte_offset) ||
           !loom_symbolic_expr_is_linear(&local_view->projection_byte_offset) ||
           external->begin_byte_offset.facts.range_lo < 0 ||
-          external->end_byte_offset.facts.range_hi > UINT32_MAX ||
           local_view->projection_byte_offset.facts.range_lo < 0 ||
           local_view->projection_byte_offset.facts.range_hi > UINT32_MAX) {
         return loom_aie2p_native_reject(
@@ -769,6 +767,13 @@ static iree_status_t loom_aie2p_native_form_worker_transfers(
           &context->tiles[(configuration ? local_tile : worker->tile)
                               ->coordinate.column *
                           context->family->row_count];
+      const uint64_t binding_end =
+          (uint64_t)external->end_byte_offset.facts.range_hi +
+          (uint64_t)(source_count - 1) * local_channel->byte_stride;
+      if (binding_end > shim->facts->dma.address_maximum) {
+        return loom_aie2p_native_reject(
+            context, request->op, IREE_SV("a shim-addressable binding span"));
+      }
       if (external->address_alignment < shim->facts->dma.address_alignment ||
           local->address_alignment < local_tile->facts->dma.address_alignment) {
         return loom_aie2p_native_reject(context, request->op,
@@ -865,6 +870,8 @@ static iree_status_t loom_aie2p_native_form_worker_transfers(
       queue->task->shim_address_dynamic |=
           !autonomous &&
           !loom_symbolic_expr_is_constant(&external_view->begin_byte_offset);
+      queue->task->wide_external |=
+          external->begin_byte_offset.facts.range_hi > UINT32_MAX;
       iree_string_view_t reason;
       if (autonomous) {
         memcpy(selected->shim_words, worker->repetition.shim_words,
@@ -942,10 +949,7 @@ static iree_status_t loom_aie2p_native_form_worker_transfers(
       }
       loom_aie2p_native_binding_t* binding =
           &context->bindings[selected->binding];
-      binding->byte_length = iree_max(
-          binding->byte_length,
-          (uint64_t)external->end_byte_offset.facts.range_hi +
-              (uint64_t)(source_count - 1) * local_channel->byte_stride);
+      binding->byte_length = iree_max(binding->byte_length, binding_end);
       binding->byte_alignment =
           iree_max(binding->byte_alignment, external->root_minimum_alignment);
       binding->access |= ingress ? LOOM_AIE2P_ARRAY_BINDING_ACCESS_READ

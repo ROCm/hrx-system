@@ -1,0 +1,62 @@
+// The control record names the start of an eight-byte header. Gather the
+// following value and increment it on the worker that owns the output.
+func.def inline @word(%memory: pool) -> (channel<tile<1xi64>>) {
+  %origin = index.constant 0 : offset
+  %bytes = index.constant 8 : offset
+  %c1 = index.constant 1 : index
+  %storage = buffer.alloca<workgroup> pool(%memory) align(8) %bytes : buffer
+  %slot = buffer.view %storage[%origin] : buffer -> view<1x1xi64>
+  %channel = channel.bind<fifo> %slot, %c1 : view<1x1xi64>, index -> channel<tile<1xi64>>
+  func.return %channel : channel<tile<1xi64>>
+}
+
+pipeline.def<kernel> public retain @wide_displacement() run(%input: buffer, %result: buffer) {
+  %x, %y = buffer.assume.noalias %input, %result : buffer, buffer
+  %bank, %command = buffer.assume.alignment %x, %y {minimum_alignment = 8} : buffer, buffer
+  %pool = pipeline.memory<workgroup>[0, 2] : pool
+  %origin = index.constant 0 : offset
+  %bytes = index.constant 8 : offset
+  %addresses = func.call @word(%pool) : (pool) -> (channel<tile<1xi64>>)
+  %values = func.call @word(%pool) : (pool) -> (channel<tile<1xi64>>)
+  %egress = func.call @word(%pool) : (pool) -> (channel<tile<1xi64>>)
+  pipeline.strand workers([0, 2], [1, 1], [1, 1]) {
+    %write, %slot = channel.reserve %addresses : channel<tile<1xi64>> -> (write<tile<1xi64>>, view<1xi64>)
+    %src = buffer.view %command[%origin] : buffer -> view<1xi64>
+    %copy = kernel.async.copy %src to %slot {cache_scope = workgroup, cache_temporal = regular, direction = global_to_workgroup} : view<1xi64> to view<1xi64> -> kernel.async.token
+    %group = kernel.async.group %copy : kernel.async.token -> kernel.async.group
+    kernel.async.wait %group {newer_groups = 0} : kernel.async.group
+    channel.publish %write : write<tile<1xi64>>
+  }
+  pipeline.strand workers([0, 3], [1, 1], [1, 1]) {
+    %read, %slot = channel.acquire %addresses : channel<tile<1xi64>> -> (read<tile<1xi64>>, view<1xi64>)
+    %raw = view.load %slot[0] : view<1xi64> -> i64
+    %bounded = scalar.assume %raw [range(%raw, 0, 8589934592), multiple_of(%raw, 8)] : i64
+    %offset = index.cast %bounded : i64 to offset
+    %at = index.add %offset, %bytes : offset
+    %value = buffer.view %bank[%at] : buffer -> view<1xi64>
+    %write, %payload = channel.reserve %values : channel<tile<1xi64>> -> (write<tile<1xi64>>, view<1xi64>)
+    %copy = kernel.async.copy %value to %payload {cache_scope = workgroup, cache_temporal = regular, direction = global_to_workgroup} : view<1xi64> to view<1xi64> -> kernel.async.token
+    %group = kernel.async.group %copy : kernel.async.token -> kernel.async.group
+    kernel.async.wait %group {newer_groups = 0} : kernel.async.group
+    channel.publish %write : write<tile<1xi64>>
+    channel.release %read : read<tile<1xi64>>
+  }
+  pipeline.strand workers([0, 2], [1, 1], [1, 1]) {
+    %read, %payload = channel.acquire %values : channel<tile<1xi64>> -> (read<tile<1xi64>>, view<1xi64>)
+    %value = view.load %payload[0] : view<1xi64> -> i64
+    channel.release %read : read<tile<1xi64>>
+    %w, %dst = channel.reserve %egress : channel<tile<1xi64>> -> (write<tile<1xi64>>, view<1xi64>)
+    %c1 = scalar.constant 1 : i64
+    %next = scalar.addi %value, %c1 : i64
+    view.store %next, %dst[0] : i64, view<1xi64>
+    channel.publish %w : write<tile<1xi64>>
+  }
+  pipeline.strand workers([0, 4], [1, 1], [1, 1]) {
+    %read, %payload = channel.acquire %egress : channel<tile<1xi64>> -> (read<tile<1xi64>>, view<1xi64>)
+    %target = buffer.view %command[%bytes] : buffer -> view<1xi64>
+    %copy = kernel.async.copy %payload to %target {cache_scope = workgroup, cache_temporal = regular, direction = workgroup_to_global} : view<1xi64> to view<1xi64> -> kernel.async.token
+    %group = kernel.async.group %copy : kernel.async.token -> kernel.async.group
+    kernel.async.wait %group {newer_groups = 0} : kernel.async.group
+    channel.release %read : read<tile<1xi64>>
+  }
+}

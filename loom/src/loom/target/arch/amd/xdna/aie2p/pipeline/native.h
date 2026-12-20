@@ -299,9 +299,9 @@ typedef struct loom_aie2p_native_dma_descriptor_t {
   // At least one assigned task needs issue-time addressing independently of
   // descriptor sharing. Refinement also retains this when variants cannot fit.
   bool address_required;
-  // Fixed/dynamic local-address submission groups shared by ordered uses of
-  // this physical family, indexed by address_dynamic on the original only.
-  loom_aie2p_native_dma_submit_t* submit_groups[2];
+  // Submissions of this physical family indexed by local address policy and
+  // external displacement width. Only the original descriptor owns groups.
+  loom_aie2p_native_dma_submit_t* submit_groups[2][2];
 } loom_aie2p_native_dma_descriptor_t;
 
 // Physical descriptor storage reused only at serial worker-entry boundaries.
@@ -408,6 +408,8 @@ struct loom_aie2p_native_transfer_task_t {
   bool local_address_dynamic;
   // Every shim descriptor address is patched at each issue.
   bool shim_address_dynamic;
+  // An issue-time displacement in the task can exceed one native word.
+  bool wide_external;
   // Retained external-patch sharing group, or NULL for inline-only submissions.
   loom_aie2p_native_dma_submit_t* submit_group;
   // Selected ordinary helper that submits both endpoint chains.
@@ -675,7 +677,7 @@ typedef struct loom_aie2p_native_worker_t {
     // Local record count; zero for instruction/configuration engines.
     uint32_t count;
     // First external record's byte offset from its caller binding.
-    uint32_t external_byte_offset;
+    uint64_t external_byte_offset;
     // Executions of the external descriptor; one when records are coalesced.
     uint32_t shim_repetitions;
     // External descriptor geometry, excluding the relocated address pair.

@@ -21,3 +21,13 @@ iree_c_embed_data(
     h_file_output = "configuration_testdata.h",
     identifier = "loomc_xdna_configuration_testdata",
 )
+
+iree_c_embed_data(
+    name = "wide_displacement",
+    testonly = True,
+    srcs = ["wide_displacement.loom"],
+    c_file_output = "wide_displacement.c",
+    flatten = True,
+    h_file_output = "wide_displacement.h",
+    identifier = "loomc_xdna_wide_displacement",
+)
