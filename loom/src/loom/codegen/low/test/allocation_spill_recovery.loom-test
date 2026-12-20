@@ -82,6 +82,40 @@ value %parts: test.pressure.alias64 -> physical_register[0:5]
 
 // ====
 
+// Issue order runs %saved ahead of %first. The spill requires %saved to
+// stay in a register and %first can no longer acquire a pair. Consuming
+// each writer near its store fits the four registers without cloning %saved.
+// RUN: emit low-allocation-query @blocked_by_spill strategy=resource-stall spill-free=compare-traffic spill-count repair-counts lifetimes=%first,%saved,%last
+
+test.target<low_core> @target
+
+low.func.def target<test.low.core>(@target) @blocked_by_spill(%input: reg<test.i32 x4>, %seed: reg<test.explicit32>) -> (reg<test.i32 x4>) asm {
+  %slot = storage {byte_alignment = 4, byte_length = 16} : low.storage<stack>
+  %first = test.explicit.expand.i32 %seed, %input
+  %upper = slice %first[1] : reg<test.explicit32 x2> -> reg<test.explicit32>
+  low.spill %upper, %slot : reg<test.explicit32>, low.storage<stack>
+  %saved = test.rematerialize.pair.explicit32 %seed, %seed
+  low.spill %saved, %slot {offset = 4} : reg<test.explicit32>, low.storage<stack>
+  %result = test.explicit.release.v4i32 %saved
+  %lane = slice %input[0] : reg<test.i32 x4> -> reg<test.i32>
+  %next = copy %lane : reg<test.i32> -> reg<test.explicit32>
+  %last = test.explicit.expand.i32 %next, %input
+  low.spill %last, %slot {offset = 8} : reg<test.explicit32 x2>, low.storage<stack>
+  return %result
+}
+
+// ----
+repair: frames=2 rematerialized_operands=0
+spills: 0
+materialized traffic: stores=0 reloads=0
+lifetime %first[0]: [2, 3)
+lifetime %first[1]: [2, 3)
+lifetime %saved[0]: [5, 7)
+lifetime %last[0]: [10, 11)
+lifetime %last[1]: [10, 11)
+
+// ====
+
 // A single reload wider than the physical bank cannot be repaired by a new
 // schedule or by recursively spilling its result.
 // RUN: emit low-allocation-query @oversized_reload strategy=resource-stall spill-free

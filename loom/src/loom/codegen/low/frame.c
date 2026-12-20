@@ -1042,6 +1042,15 @@ static iree_status_t loom_low_emission_frame_apply_materialization_summary(
   return iree_ok_status();
 }
 
+// Keep spill traffic near its users before trying to minimize peak pressure.
+// Spills can interfere with either end of a failed assignment. Within the
+// budget, ordering can also resolve fragmented aliases.
+static bool loom_low_emission_frame_prefers_source_order(
+    const loom_low_allocation_failure_t* failure) {
+  return failure->is_spill_traffic || failure->blocked_by_spill_traffic ||
+         failure->peak_live_units <= failure->budget_units;
+}
+
 // Changing the ready order can retire an interfering assignment sooner.
 // Spill helpers and source-ordered repairs have their own placement policy.
 static bool loom_low_emission_frame_can_reorder_blockers(
@@ -1175,15 +1184,14 @@ static iree_status_t loom_low_emission_frame_build_spill_free_impl(
         !iree_any_bit_set(frame_options->schedule_flags,
                           LOOM_LOW_SCHEDULE_FLAG_PREFER_SOURCE_ORDER);
     // Above budget, pressure is the next order after rematerialization.
-    // Try it while producers are still shared. Private setups and conflicts
-    // within budget have other repairs ahead of this order.
+    // Try it while producers are still shared unless source order comes first.
     const bool compare_pressure =
         schedule_policy == LOOM_LOW_SPILL_SCHEDULE_COMPARE_TRAFFIC &&
         initial_frame && frame.allocation.error_count != 0 &&
         loom_low_emission_frame_can_reorder_blockers(
             frame_options, &frame.allocation.failure) &&
-        frame.allocation.failure.peak_live_units >
-            frame.allocation.failure.budget_units &&
+        !loom_low_emission_frame_prefers_source_order(
+            &frame.allocation.failure) &&
         rematerialization.per_user_values.bit_count == 0;
     // Register-first banks can fail several allocations before spilling is
     // enabled. Neither those failures nor a replay-only plan price memory
@@ -1330,11 +1338,8 @@ static iree_status_t loom_low_emission_frame_build_spill_free_impl(
           continue;
         }
       }
-      // Fragmented aliases can also prevent placement when class pressure
-      // fits. Source priority still respects dependencies and issue limits.
       if (can_try_source_order &&
-          (failure->is_spill_traffic ||
-           failure->peak_live_units <= failure->budget_units)) {
+          loom_low_emission_frame_prefers_source_order(failure)) {
         repair_options.schedule_strategy =
             LOOM_LOW_SCHEDULE_STRATEGY_SOURCE_PRIORITY;
         loom_low_emission_frame_advance_repair_iteration(statistics);

@@ -174,6 +174,8 @@ typedef struct loom_low_allocation_failure_t {
   // The failed interval belongs to materialized spill traffic and cannot be
   // repaired by assigning that traffic to another spill slot.
   bool is_spill_traffic;
+  // The conflicting assignment must stay in a register for a spill or reload.
+  bool blocked_by_spill_traffic;
   // Program point where the failed interval starts, or UINT32_MAX for a move.
   uint32_t start_point;
   // Exclusive storage end of the failed interval, or UINT32_MAX for a move.

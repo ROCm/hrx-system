@@ -327,11 +327,29 @@ loom_low_allocation_interval_assignment_failure_candidate(
   return candidate;
 }
 
+// Structural traffic retains its requirement in the value domain. Lowered
+// target packets keep it in the repair owner's bitmap across frame builds.
+static bool loom_low_allocation_is_spill_traffic(
+    const loom_low_allocation_interval_assignment_context_t* context,
+    loom_value_id_t value_id, loom_low_register_requirement_t requirement) {
+  return requirement == LOOM_LOW_REGISTER_REQUIREMENT_MATERIALIZED_TRAFFIC ||
+         (value_id < context->required_register_values.bit_count &&
+          iree_bitmap_test(context->required_register_values, value_id));
+}
+
 static void loom_low_allocation_interval_assignment_failure_set_conflict(
-    loom_low_allocation_failure_t* failure, uint32_t assignment_index,
-    const loom_low_allocation_assignment_t* assignment) {
+    const loom_low_allocation_interval_assignment_context_t* context,
+    uint32_t assignment_index,
+    const loom_low_allocation_assignment_t* assignment,
+    loom_low_allocation_failure_t* failure) {
   failure->conflict_assignment_index = assignment_index;
   failure->conflict_value_id = assignment->value_id;
+  const loom_value_ordinal_t ordinal = loom_local_value_domain_ordinal(
+      context->value_domain, assignment->value_id);
+  failure->blocked_by_spill_traffic = loom_low_allocation_is_spill_traffic(
+      context, assignment->value_id,
+      loom_low_register_requirements_get(context->register_requirements,
+                                         ordinal));
   failure->conflict_start_point = assignment->start_point;
   failure->conflict_end_point = assignment->end_point;
   failure->conflict_location_kind = assignment->location_kind;
@@ -508,19 +526,20 @@ static iree_status_t loom_low_allocation_interval_assignment_record_failure(
         continue;
       }
       saw_active_conflict = true;
-      if (failure.conflict_value_id == LOOM_VALUE_ID_INVALID) {
-        loom_low_allocation_interval_assignment_failure_set_conflict(
-            &failure, assignment_index, assignment);
-      }
       bool can_spill = false;
       IREE_RETURN_IF_ERROR(loom_low_allocation_spill_search_assignment_capacity(
           &search_context, assignment, &can_spill, NULL));
-      if (!can_spill || (!interval_requires_register &&
-                         assignment->end_point <= interval_end)) {
+      const bool blocks_assignment =
+          !can_spill || (!interval_requires_register &&
+                         assignment->end_point <= interval_end);
+      if (blocks_assignment ||
+          failure.conflict_value_id == LOOM_VALUE_ID_INVALID) {
+        loom_low_allocation_interval_assignment_failure_set_conflict(
+            state->context, assignment_index, assignment, &failure);
+      }
+      if (blocks_assignment) {
         failure.blocking_kind =
             LOOM_LOW_ALLOCATION_FAILURE_BLOCKING_ACTIVE_ASSIGNMENT;
-        loom_low_allocation_interval_assignment_failure_set_conflict(
-            &failure, assignment_index, assignment);
         state->context->target_constraints->failure = failure;
         return iree_ok_status();
       }
@@ -1409,10 +1428,8 @@ static uint32_t loom_low_allocation_interval_assignment_publish_assignment(
   const uint32_t assignment_index = (uint32_t)state->result.assignment_count;
   state->result.assignments[state->result.assignment_count++] = *assignment;
   if (spill_requirement != LOOM_LOW_REGISTER_REQUIREMENT_NONE ||
-      (assignment->value_id <
-           state->context->required_register_values.bit_count &&
-       iree_bitmap_test(state->context->required_register_values,
-                        assignment->value_id))) {
+      loom_low_allocation_is_spill_traffic(state->context, assignment->value_id,
+                                           spill_requirement)) {
     state->result.assignments[assignment_index].flags |=
         LOOM_LOW_ALLOCATION_ASSIGNMENT_FLAG_REQUIRES_REGISTER;
   }
@@ -2034,12 +2051,8 @@ static iree_status_t loom_low_allocation_interval_assignment_assign(
     const loom_low_register_requirement_t spill_requirement =
         loom_low_register_requirements_get(context->register_requirements,
                                            value_ordinal);
-    const bool is_spill_traffic =
-        spill_requirement ==
-            LOOM_LOW_REGISTER_REQUIREMENT_MATERIALIZED_TRAFFIC ||
-        (interval->value_id < context->required_register_values.bit_count &&
-         iree_bitmap_test(context->required_register_values,
-                          interval->value_id));
+    const bool is_spill_traffic = loom_low_allocation_is_spill_traffic(
+        context, interval->value_id, spill_requirement);
     // A provisional spill shortens the value to its defining write and store.
     // Rebuilding the frame establishes physical leases for that write and
     // each reload; a producer lease does not require a lifetime-wide register.
