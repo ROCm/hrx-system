@@ -632,25 +632,17 @@ loom_callable_effect_contract_t loom_func_like_effect_contract(
       loom_op_attrs(func.op)[func.vtable->effect_contract_attr_index]);
 }
 
-const loom_op_t* loom_func_like_nothrow_promise(const loom_module_t* module,
-                                                loom_func_like_t func) {
+loom_func_like_t loom_func_like_raise_boundary(const loom_module_t* module,
+                                               loom_func_like_t func) {
   const loom_symbol_ref_t family = loom_func_like_template_family(func);
-  if (loom_symbol_ref_is_valid(family)) {
-    // Effective traits can be requested before a forward declaration is bound.
-    if (family.module_id != 0 || family.symbol_id >= module->symbols.count) {
-      return NULL;
-    }
-    func = loom_func_like_cast(
-        module, module->symbols.entries[family.symbol_id].defining_op);
+  if (!loom_symbol_ref_is_valid(family)) {
+    return func;
   }
-  if (!func.vtable ||
-      func.vtable->raise_contract_attr_index == LOOM_ATTR_INDEX_NONE) {
-    return NULL;
+  if (family.module_id != 0 || family.symbol_id >= module->symbols.count) {
+    return (loom_func_like_t){0};
   }
-  return loom_attr_is_absent(loom_op_const_attrs(
-             func.op)[func.vtable->raise_contract_attr_index])
-             ? NULL
-             : func.op;
+  return loom_func_like_cast(
+      module, module->symbols.entries[family.symbol_id].defining_op);
 }
 
 void loom_func_like_set_effect_contract(
@@ -1572,6 +1564,10 @@ iree_status_t loom_op_set_attr(loom_module_t* module, loom_op_t* op,
                                loom_attribute_t attribute) {
   IREE_RETURN_IF_ERROR(
       loom_module_set_op_attribute(module, op, attribute_index, attribute));
+  if (iree_any_bit_set(op->traits, LOOM_TRAIT_SYMBOL_DEFINE) &&
+      loom_func_like_declares_throws(loom_func_like_cast(module, op))) {
+    module->may_have_throws = true;
+  }
   loom_trait_flags_t old_traits = op->traits;
   loom_op_refresh_effective_traits(module, op);
   if (loom_direct_branch_isa(op) &&

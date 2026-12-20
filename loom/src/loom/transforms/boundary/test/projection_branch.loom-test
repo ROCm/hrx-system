@@ -303,7 +303,7 @@ func.def public target(@target) @pick(%valid: i1, %input_root: buffer, %input_of
 // projection inside a finally-only scope.
 test.target<low_core> @target
 
-func.def public target(@target) @counted(%count: index, %input: view<2xi32>) -> (view<2xi32>) {
+func.def public throws target(@target) @counted(%count: index, %input: view<2xi32>) -> (view<2xi32>) {
   %start = index.constant 0 : index
   %step = index.constant 1 : index
   %item = scf.try -> (view<2xi32>) {
@@ -322,7 +322,7 @@ func.def public target(@target) @counted(%count: index, %input: view<2xi32>) -> 
 // ----
 test.target<low_core> @target
 
-func.def public target(@target) @counted(%count: index, %input_root: buffer, %input_offset: offset) -> (buffer, offset) {
+func.def public throws target(@target) @counted(%count: index, %input_root: buffer, %input_offset: offset) -> (buffer, offset) {
   %input = buffer.view %input_root[%input_offset] : buffer -> view<2xi32>
   %start = index.constant 0 : index
   %step = index.constant 1 : index
@@ -348,7 +348,7 @@ func.def public target(@target) @counted(%count: index, %input_root: buffer, %in
 // never supplies an updated header.
 test.target<low_core> @target
 
-func.def public target(@target) @no_backedge(%continue: i1, %input: view<2xi32>) -> (i32, view<2xi32>) {
+func.def public throws target(@target) @no_backedge(%continue: i1, %input: view<2xi32>) -> (i32, view<2xi32>) {
   %value, %last = scf.while(%header = %input : view<2xi32>) -> (i32, view<2xi32>) {
     %first = view.load %header[0] : view<2xi32> -> i32
     scf.condition %continue, %first, %header : i1, i32, view<2xi32>
@@ -362,7 +362,7 @@ func.def public target(@target) @no_backedge(%continue: i1, %input: view<2xi32>)
 // ----
 test.target<low_core> @target
 
-func.def public target(@target) @no_backedge(%continue: i1, %input_root: buffer, %input_offset: offset) -> (i32, buffer, offset) {
+func.def public throws target(@target) @no_backedge(%continue: i1, %input_root: buffer, %input_offset: offset) -> (i32, buffer, offset) {
   %input = buffer.view %input_root[%input_offset] : buffer -> view<2xi32>
   %value, %last_root, %last_offset = scf.while(%header_root = %input_root : buffer, %header_offset = %input_offset : offset) -> (i32, buffer, offset) {
     %header = buffer.view %header_root[%header_offset] : buffer -> view<2xi32>
@@ -383,7 +383,7 @@ func.def public target(@target) @no_backedge(%continue: i1, %input_root: buffer,
 // surviving body yield against that signature.
 test.target<low_core> @target
 
-func.def public target(@target) @no_condition(%input: view<2xi32>) -> (i32) {
+func.def public throws target(@target) @no_condition(%input: view<2xi32>) -> (i32) {
   %last = scf.while(%header = %input : view<2xi32>) -> (i32) {
     %bad = error.constant<aborted> : error
     scf.throw %bad : error
@@ -396,7 +396,7 @@ func.def public target(@target) @no_condition(%input: view<2xi32>) -> (i32) {
 // ----
 test.target<low_core> @target
 
-func.def public target(@target) @no_condition(%input_root: buffer, %input_offset: offset) -> (i32) {
+func.def public throws target(@target) @no_condition(%input_root: buffer, %input_offset: offset) -> (i32) {
   %input = buffer.view %input_root[%input_offset] : buffer -> view<2xi32>
   %last = scf.while(%header_root = %input_root : buffer, %header_offset = %input_offset : offset) -> (i32) {
     %header = buffer.view %header_root[%header_offset] : buffer -> view<2xi32>
@@ -414,7 +414,7 @@ func.def public target(@target) @no_condition(%input_root: buffer, %input_offset
 // even though they send their operands to different destinations.
 test.target<low_core> @target
 
-func.decl import("requests") @validate()
+func.decl import("requests") throws @validate()
 
 func.def public target(@target) @recover(%first: view<2xi32>, %fallback: view<2xi32>) -> (view<2xi32>) {
   %item = scf.try -> (view<2xi32>) {
@@ -429,7 +429,7 @@ func.def public target(@target) @recover(%first: view<2xi32>, %fallback: view<2x
 // ----
 test.target<low_core> @target
 
-func.decl import("requests") @validate()
+func.decl import("requests") throws @validate()
 
 func.def public target(@target) @recover(%first_root: buffer, %first_offset: offset, %fallback_root: buffer, %fallback_offset: offset) -> (buffer, offset) {
   %first = buffer.view %first_root[%first_offset] : buffer -> view<2xi32>
@@ -450,7 +450,7 @@ func.def public target(@target) @recover(%first_root: buffer, %first_offset: off
 // continuation without adding any operands to either throw.
 test.target<low_core> @target
 
-func.def public target(@target) @all_raise(%missing: i1) -> (view<2xi32>) {
+func.def public throws target(@target) @all_raise(%missing: i1) -> (view<2xi32>) {
   %item = scf.if %missing -> (view<2xi32>) {
     %cause = error.constant<not_found> : error
     scf.throw %cause : error
@@ -464,7 +464,7 @@ func.def public target(@target) @all_raise(%missing: i1) -> (view<2xi32>) {
 // ----
 test.target<low_core> @target
 
-func.def public target(@target) @all_raise(%missing: i1) -> (buffer, offset) {
+func.def public throws target(@target) @all_raise(%missing: i1) -> (buffer, offset) {
   %5, %6 = scf.if %missing -> (buffer, offset) {
     %cause = error.constant<not_found> : error
     scf.throw %cause : error

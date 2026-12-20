@@ -74,8 +74,6 @@ typedef struct loom_bytecode_body_counts_t {
 typedef struct loom_bytecode_body_reader_t {
   // Shared module, attribute, and representation materialization state.
   loom_bytecode_body_policy_materializer_t* materializer;
-  // Symbol owning every application materialized under this root.
-  loom_symbol_id_t owner;
   // Root-region-local SSA value namespace and type-binding state.
   loom_bytecode_body_policy_value_scope_t values;
   // True while decoding the entry block owning the predefined values.
@@ -737,7 +735,7 @@ static bool loom_bytecode_body_reader_read_op(
     LOOM_BYTECODE_RETURN_IF_REJECTED(loom_bytecode_reader_check_status(
         loom_bytecode_body_policy_decoder(body_reader->materializer),
         loom_callable_bindings_record(&body_reader->materializer->bindings,
-                                      body_reader->owner, record.op)));
+                                      record.op)));
   }
   if (record.source_trivia.comment_count > 0) {
     LOOM_BYTECODE_RETURN_IF_REJECTED(loom_bytecode_reader_check_status(
@@ -978,9 +976,6 @@ bool LOOM_BYTECODE_BODY_MATERIALIZE_REGION(
       &cursor);
   loom_bytecode_body_reader_t body_reader = {
       .materializer = materializer,
-      .owner = loom_op_defining_symbol_id(
-          builder->module, parent_op,
-          loom_op_vtable(builder->module, parent_op)),
       .low_descriptor_set = low_descriptor_set,
   };
   loom_bytecode_body_policy_initialize_value_scope(

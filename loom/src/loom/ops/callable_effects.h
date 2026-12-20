@@ -45,19 +45,20 @@ bool loom_callable_effects_has_readonly_contract(loom_func_like_t function);
 loom_callable_effect_contract_t loom_callable_effects_callee_contract(
     const loom_module_t* module, loom_symbol_ref_t callee);
 
-// Conservative control-effect check for a payload-qualified application.
-// An explicit nothrow promise or a visible body with no possible source of
-// raises permits ordinary value and lifetime optimization. The full lexical
-// proof is only needed when checking promises or simplifying scopes.
+// Source control effect of an application. Only a throws boundary can
+// transfer control to a handler. An unresolved forward reference remains
+// observable until its signature is bound.
 bool loom_callable_effects_may_raise(const loom_module_t* module,
                                      const loom_op_t* op);
 
-// Readers and linkers can construct calls before callee definitions and body
-// summaries are available. Bind provisional effects after selecting symbols.
+// Refreshes a provisional application once its callee signature is available.
+void loom_callable_effects_bind(loom_module_t* module, loom_op_t* op);
+
+// Readers and linkers can construct calls before callee headers are bound.
 typedef struct loom_callable_bindings_t {
   // Scratch that lives until all requested symbols are materialized.
   iree_arena_allocator_t* arena;
-  // Applications awaiting final callee summaries.
+  // Applications awaiting their callee headers.
   struct loom_callable_binding_t* pending;
 } loom_callable_bindings_t;
 
@@ -68,15 +69,13 @@ static inline bool loom_callable_effects_need_binding(const loom_op_t* op) {
   return (op->traits & (required | LOOM_TRAIT_UNKNOWN_EFFECTS)) == required;
 }
 
-// Records an observable application with its enclosing symbol, if any.
+// Records a provisional application during materialization.
 iree_status_t loom_callable_bindings_record(loom_callable_bindings_t* bindings,
-                                            loom_symbol_id_t owner,
                                             loom_op_t* op);
 
-// Discharges provisional effects to a fixed point. This updates the traits
-// and containing-region summaries without modifying the authored contracts.
-iree_status_t loom_callable_bindings_finish(loom_callable_bindings_t* bindings,
-                                            loom_module_t* module);
+// Binds applications and their containing-region summaries in one pass.
+void loom_callable_bindings_finish(loom_callable_bindings_t* bindings,
+                                   loom_module_t* module);
 
 // Returns true when |provided| satisfies the effects promised by |required|.
 // An unspecified requirement accepts any provider. Pure providers satisfy

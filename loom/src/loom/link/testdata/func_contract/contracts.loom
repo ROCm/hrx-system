@@ -4,9 +4,9 @@ func.decl @selected(%value: i32) -> (i32)
 
 func.decl @selected_empty(%value: i32) -> (i32)
 
-func.decl nothrow @promised(%value: i32) -> (i32)
+func.decl throws @raising(%value: i32) -> (i32)
 
-func.def nothrow @nothrow_impl(%value: i32) -> (i32) {
+func.def throws @raising_impl(%value: i32) -> (i32) {
   func.return %value : i32
 }
 

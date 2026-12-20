@@ -327,13 +327,13 @@ static iree_status_t loom_link_func_contract_apply(
     loom_link_func_contract_mismatch_field(IREE_SV("func_like"), out_mismatch);
     return iree_ok_status();
   }
-  // Both sides must agree on the raise channel. Absence is a calling
-  // convention too, so importing a promise during merging is unsound.
+  // A raise channel changes the calling convention. A declaration cannot
+  // add one to a definition or inherit one during merging.
   if (loom_link_func_contract_attr_present(
           source, source->function->raise_contract_attr_index) !=
       loom_link_func_contract_attr_present(
           selected, selected->function->raise_contract_attr_index)) {
-    loom_link_func_contract_mismatch_field(IREE_SV("nothrow"), out_mismatch);
+    loom_link_func_contract_mismatch_field(IREE_SV("throws"), out_mismatch);
     return iree_ok_status();
   }
 

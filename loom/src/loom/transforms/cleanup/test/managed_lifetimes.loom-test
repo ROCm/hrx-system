@@ -26,9 +26,9 @@ func.def @empty() {
 // RUN: pass canonicalize,cse,dce,ownership-lifetime
 type.decl import("images", "frame") @Frame
 
-func.decl pure nothrow @size(%input: i32) -> (i32)
+func.decl pure @size(%input: i32) -> (i32)
 
-func.decl pure nothrow @create(%size: i32) -> (ref<@Frame>)
+func.decl pure @create(%size: i32) -> (ref<@Frame>)
 
 func.def @discard(%input: i32) {
   %size = func.call pure @size(%input) : (i32) -> (i32)
@@ -42,9 +42,9 @@ func.def @discard(%input: i32) {
 // ----
 type.decl import("images", "frame") @Frame
 
-func.decl pure nothrow @size(%input: i32) -> (i32)
+func.decl pure @size(%input: i32) -> (i32)
 
-func.decl pure nothrow @create(%size: i32) -> (ref<@Frame>)
+func.decl pure @create(%size: i32) -> (ref<@Frame>)
 
 func.def @discard(%input: i32) {
   func.return
@@ -56,7 +56,7 @@ func.def @discard(%input: i32) {
 // RUN: pass dce,ownership-lifetime
 type.decl import("images", "frame") @Frame
 
-func.decl pure nothrow @create() -> (i32, ref<@Frame>)
+func.decl pure @create() -> (i32, ref<@Frame>)
 
 func.def @size() -> (i32) {
   %size, %owner = func.call pure @create() : () -> (i32, ref<@Frame>)
@@ -67,7 +67,7 @@ func.def @size() -> (i32) {
 // ----
 type.decl import("images", "frame") @Frame
 
-func.decl pure nothrow @create() -> (i32, ref<@Frame>)
+func.decl pure @create() -> (i32, ref<@Frame>)
 
 func.def @size() -> (i32) {
   %size, %owner = func.call pure @create() : () -> (i32, ref<@Frame>)
@@ -110,7 +110,7 @@ func.def @discard_capture() {
 // RUN: pass canonicalize,cse,dce,ownership-lifetime
 type.decl import("images", "frame") @Frame
 
-func.decl pure nothrow @consume(%frame: ref<@Frame>)
+func.decl pure @consume(%frame: ref<@Frame>)
 
 func.def @consume_input(%frame: ref<@Frame>) {
   %copy = ref.duplicate %frame : ref<@Frame>
@@ -122,7 +122,7 @@ func.def @consume_input(%frame: ref<@Frame>) {
 // ----
 type.decl import("images", "frame") @Frame
 
-func.decl pure nothrow @consume(%frame: ref<@Frame>)
+func.decl pure @consume(%frame: ref<@Frame>)
 
 func.def @consume_input(%frame: ref<@Frame>) {
   %copy = ref.duplicate %frame : ref<@Frame>
@@ -137,7 +137,7 @@ func.def @consume_input(%frame: ref<@Frame>) {
 // RUN: pass canonicalize,cse,dce,ownership-lifetime
 type.decl import("images", "frame") @Frame
 
-func.decl pure nothrow @obtain(%frame: ptr<@Frame>) -> (ref<@Frame>)
+func.decl pure @obtain(%frame: ptr<@Frame>) -> (ref<@Frame>)
 
 func.def @discard_obtained(%input: ptr<@Frame>) {
   %owner = func.call pure @obtain(%input) : (ptr<@Frame>) -> (ref<@Frame>)
@@ -148,7 +148,7 @@ func.def @discard_obtained(%input: ptr<@Frame>) {
 // ----
 type.decl import("images", "frame") @Frame
 
-func.decl pure nothrow @obtain(%frame: ptr<@Frame>) -> (ref<@Frame>)
+func.decl pure @obtain(%frame: ptr<@Frame>) -> (ref<@Frame>)
 
 func.def @discard_obtained(%input: ptr<@Frame>) {
   func.return
@@ -160,7 +160,7 @@ func.def @discard_obtained(%input: ptr<@Frame>) {
 // RUN: pass canonicalize,cse,dce,ownership-lifetime
 type.decl import("images", "frame") @Frame
 
-func.decl pure nothrow @create() -> (ref<@Frame>)
+func.decl pure @create() -> (ref<@Frame>)
 
 func.def @pair() -> (ref<@Frame>, ref<@Frame>) {
   %left = func.call pure @create() : () -> (ref<@Frame>)
@@ -171,7 +171,7 @@ func.def @pair() -> (ref<@Frame>, ref<@Frame>) {
 // ----
 type.decl import("images", "frame") @Frame
 
-func.decl pure nothrow @create() -> (ref<@Frame>)
+func.decl pure @create() -> (ref<@Frame>)
 
 func.def @pair() -> (ref<@Frame>, ref<@Frame>) {
   %left = func.call pure @create() : () -> (ref<@Frame>)
@@ -185,7 +185,7 @@ func.def @pair() -> (ref<@Frame>, ref<@Frame>) {
 // RUN: pass canonicalize,cse,dce,ownership-lifetime
 type.decl import("images", "frame") @Frame
 
-func.decl pure nothrow @create() -> (ref<@Frame>)
+func.decl pure @create() -> (ref<@Frame>)
 
 func.def @compare() -> (i1) {
   %left = func.call pure @create() : () -> (ref<@Frame>)
@@ -199,7 +199,7 @@ func.def @compare() -> (i1) {
 // ----
 type.decl import("images", "frame") @Frame
 
-func.decl pure nothrow @create() -> (ref<@Frame>)
+func.decl pure @create() -> (ref<@Frame>)
 
 func.def @compare() -> (i1) {
   %left = func.call pure @create() : () -> (ref<@Frame>)
@@ -216,7 +216,7 @@ func.def @compare() -> (i1) {
 // RUN: pass dce,ownership-lifetime
 type.decl import("images", "frame") @Frame
 
-func.decl pure nothrow @create() -> (ref<@Frame>)
+func.decl pure @create() -> (ref<@Frame>)
 
 func.def @dead_choice(%condition: i1) {
   %owner = func.call pure @create() : () -> (ref<@Frame>)
@@ -235,7 +235,7 @@ func.def @dead_choice(%condition: i1) {
 // ----
 type.decl import("images", "frame") @Frame
 
-func.decl pure nothrow @create() -> (ref<@Frame>)
+func.decl pure @create() -> (ref<@Frame>)
 
 func.def @dead_choice(%condition: i1) {
   cfg.cond_br %condition, ^left, ^right
@@ -253,7 +253,7 @@ func.def @dead_choice(%condition: i1) {
 // RUN: pass dce,ownership-lifetime
 type.decl import("images", "frame") @Frame
 
-func.decl pure nothrow @create() -> (ref<@Frame>)
+func.decl pure @create() -> (ref<@Frame>)
 
 func.def @dead_cycle(%again: i1) {
   %owner = func.call pure @create() : () -> (ref<@Frame>)
@@ -272,7 +272,7 @@ func.def @dead_cycle(%again: i1) {
 // ----
 type.decl import("images", "frame") @Frame
 
-func.decl pure nothrow @create() -> (ref<@Frame>)
+func.decl pure @create() -> (ref<@Frame>)
 
 func.def @dead_cycle(%again: i1) {
   cfg.br ^loop
@@ -319,7 +319,7 @@ func.def pure noinline @empty() -> (ref<@Frame>) {
   func.return %owner : ref<@Frame>
 }
 
-func.def pure nothrow noinline @drop(%owner: ref<@Frame>) {
+func.def pure noinline @drop(%owner: ref<@Frame>) {
   ref.release %owner : ref<@Frame>
   func.return
 }
@@ -338,7 +338,7 @@ func.def pure noinline @empty() -> (ref<@Frame>) {
   func.return %owner : ref<@Frame>
 }
 
-func.def pure nothrow noinline @drop(%owner: ref<@Frame>) {
+func.def pure noinline @drop(%owner: ref<@Frame>) {
   ref.release %owner : ref<@Frame>
   func.return
 }
@@ -378,7 +378,7 @@ func.def @discard_region(%condition: i1) {
 // RUN: pass dce
 type.decl import("images", "frame") @Frame
 
-func.decl pure nothrow @create() -> (ref<@Frame>)
+func.decl pure @create() -> (ref<@Frame>)
 
 func.def @captured_owner(%input: ref<@Frame>, %condition: i1) {
   scf.if %condition {
@@ -394,7 +394,7 @@ func.def @captured_owner(%input: ref<@Frame>, %condition: i1) {
 // ----
 type.decl import("images", "frame") @Frame
 
-func.decl pure nothrow @create() -> (ref<@Frame>)
+func.decl pure @create() -> (ref<@Frame>)
 
 func.def @captured_owner(%input: ref<@Frame>, %condition: i1) {
   scf.if %condition {
@@ -412,9 +412,9 @@ func.def @captured_owner(%input: ref<@Frame>, %condition: i1) {
 // RUN: pass canonicalize,cse,dce,ownership-lifetime
 type.decl import("images", "frame") @Frame
 
-func.decl readonly nothrow @snapshot(%input: ptr<@Frame>) -> (ref<@Frame>)
+func.decl readonly @snapshot(%input: ptr<@Frame>) -> (ref<@Frame>)
 
-func.decl pure nothrow @finish(%input: ref<@Frame>) -> (i32)
+func.decl pure @finish(%input: ref<@Frame>) -> (i32)
 
 func.def @unused_computation(%owner: ref<@Frame>, %input: ptr<@Frame>) {
   %snapshot = func.call readonly @snapshot(%input) : (ptr<@Frame>) -> (ref<@Frame>)
@@ -426,9 +426,9 @@ func.def @unused_computation(%owner: ref<@Frame>, %input: ptr<@Frame>) {
 // ----
 type.decl import("images", "frame") @Frame
 
-func.decl readonly nothrow @snapshot(%input: ptr<@Frame>) -> (ref<@Frame>)
+func.decl readonly @snapshot(%input: ptr<@Frame>) -> (ref<@Frame>)
 
-func.decl pure nothrow @finish(%input: ref<@Frame>) -> (i32)
+func.decl pure @finish(%input: ref<@Frame>) -> (i32)
 
 func.def @unused_computation(%owner: ref<@Frame>, %input: ptr<@Frame>) {
   %unused = func.call pure @finish(%owner) : (ref<@Frame>) -> (i32)
@@ -437,8 +437,8 @@ func.def @unused_computation(%owner: ref<@Frame>, %input: ptr<@Frame>) {
 
 // ====
 
-// Unknown providers can raise. The separate, visible provider only produces
-// a null owner, whose entire unused lifetime can disappear.
+// Both pure families use ordinary contracts. The closed lifetime of each
+// local owner disappears, but the caller's input still needs its consumer.
 // RUN: pass canonicalize,cse,dce
 type.decl import("images", "frame") @Frame
 
@@ -473,8 +473,6 @@ template.def<@make> pure @empty() -> (ref<@Frame>) {
 }
 
 func.def @template_lifetimes(%input: ref<@Frame>) {
-  %demand = template.apply<@make>() pure : () -> (ref<@Frame>)
-  template.apply<@drop>(%demand) pure : (ref<@Frame>)
   template.apply<@drop>(%input) pure : (ref<@Frame>)
   func.return
 }

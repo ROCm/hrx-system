@@ -556,7 +556,7 @@ local: accessed=yes single_instance=yes
 
 // The same result can alias a different allocation at each nested return.
 // None of the returns captures the second, unused result.
-func.decl @validate()
+func.decl throws @validate()
 
 func.def @choose(%early: i1, %first: buffer, %fallback: buffer, %last: buffer, %other: buffer) -> (buffer, buffer) {
   scf.try {

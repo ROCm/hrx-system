@@ -2,11 +2,11 @@
 
 // Both unused calls can raise. Each must stay under its own handler and
 // execute only on iterations that enter the loop.
-func.decl import("request") pure @check(%id: i64) -> (i32)
+func.decl import("request") pure throws @check(%id: i64) -> (i32)
 
-func.decl import("request") nothrow @finish(%id: i64)
+func.decl import("request") @finish(%id: i64)
 
-func.def nothrow @prepare(%id: i64, %end: index) {
+func.def @prepare(%id: i64, %end: index) {
   %begin = index.constant 0 : index
   %step = index.constant 1 : index
   scf.for %i = [%begin to %end step %step] {
@@ -31,11 +31,11 @@ func.def nothrow @prepare(%id: i64, %end: index) {
 // RUN: pass canonicalize,cse,dce
 
 // A visible payload-pure definition can still deliberately raise.
-func.def pure @check(%cause: error) -> (i32) {
+func.def pure throws @check(%cause: error) -> (i32) {
   scf.throw %cause : error
 }
 
-func.def @invoke(%cause: error) -> (i32, i32) {
+func.def throws @invoke(%cause: error) -> (i32, i32) {
   %first = func.call pure @check(%cause) : (error) -> (i32)
   %second = func.call pure @check(%cause) : (error) -> (i32)
   func.return %first, %second : i32, i32
@@ -46,14 +46,14 @@ func.def @invoke(%cause: error) -> (i32, i32) {
 // RUN: pass cse,dce
 
 // The normal return does not prove the absence of a nested raise.
-func.def pure @check(%bad: i1, %cause: error, %number: i32) -> (i32) {
+func.def pure throws @check(%bad: i1, %cause: error, %number: i32) -> (i32) {
   scf.if %bad {
     scf.throw %cause : error
   }
   func.return %number : i32
 }
 
-func.def @invoke(%bad: i1, %cause: error, %number: i32) -> (i32, i32) {
+func.def throws @invoke(%bad: i1, %cause: error, %number: i32) -> (i32, i32) {
   %first = func.call pure @check(%bad, %cause, %number) : (i1, error, i32) -> (i32)
   %second = func.call pure @check(%bad, %cause, %number) : (i1, error, i32) -> (i32)
   func.return %first, %second : i32, i32
@@ -66,9 +66,9 @@ func.def @invoke(%bad: i1, %cause: error, %number: i32) -> (i32, i32) {
 // Even a closed, unused managed lifetime can have an observable raise.
 type.decl import("images", "frame") @Frame
 
-func.decl import("images") readonly @lookup() -> (ref<@Frame>)
+func.decl import("images") readonly throws @lookup() -> (ref<@Frame>)
 
-func.def @observe() {
+func.def throws @observe() {
   %frame = func.call readonly @lookup() : () -> (ref<@Frame>)
   ref.release %frame : ref<@Frame>
   func.return

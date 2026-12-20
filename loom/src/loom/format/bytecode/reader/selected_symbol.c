@@ -391,9 +391,9 @@ bool loom_bytecode_selected_symbols_materialize(
     }
     iree_arena_checkpoint_restore(&checkpoint);
   }
-  return accepted && loom_bytecode_reader_check_status(
-                         materializer->decoder,
-                         loom_callable_bindings_finish(
-                             &materializer->body_materializer.bindings,
-                             materializer->output_module));
+  if (accepted) {
+    loom_callable_bindings_finish(&materializer->body_materializer.bindings,
+                                  materializer->output_module);
+  }
+  return accepted;
 }

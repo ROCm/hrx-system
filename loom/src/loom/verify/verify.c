@@ -9,6 +9,7 @@
 #include "loom/analysis/error_flow.h"
 #include "loom/error/error_catalog.h"
 #include "loom/ir/module_record.h"
+#include "loom/ops/callable_effects.h"
 #include "loom/ops/scf/ops.h"
 #include "loom/util/cfg_dominance.h"
 #include "loom/util/cfg_graph.h"
@@ -411,6 +412,12 @@ static iree_status_t loom_verify_region(
                              ? contract->vtable->func_like->return_terminator
                              : LOOM_OP_KIND_UNKNOWN;
     scope->allows_raise = callable_op != NULL;
+    scope->has_raise_target =
+        callable_op && state->module->may_have_throws &&
+        loom_func_like_declares_throws(loom_func_like_raise_boundary(
+            state->module,
+            (loom_func_like_t){.op = (loom_op_t*)callable_op,
+                               .vtable = contract->vtable->func_like}));
     scope->in_template =
         contract->vtable->symbol_kind == LOOM_SYMBOL_TEMPLATE_DEF;
     scope->in_finally = false;
@@ -423,9 +430,13 @@ static iree_status_t loom_verify_region(
       contract &&
       (exits_callable ||
        iree_any_bit_set(contract->descriptor->flags, LOOM_REGION_ALLOWS_THROW));
-  if (contract && loom_scf_try_isa(contract->op) &&
-      loom_scf_try_cleanup(contract->op) == region) {
-    scope->in_finally = true;
+  if (contract && loom_scf_try_isa(contract->op)) {
+    if (loom_scf_try_cleanup(contract->op) == region) {
+      scope->in_finally = true;
+    } else if (loom_scf_try_body(contract->op) == region &&
+               loom_scf_try_handler(contract->op)) {
+      scope->has_raise_target = true;
+    }
   }
   if (contract && iree_any_bit_set(contract->descriptor->flags,
                                    LOOM_REGION_COMMAND_EFFECTS_ONLY)) {
@@ -791,22 +802,40 @@ loom_verify_op(loom_verify_state_t* state, const loom_op_t* op,
     };
     IREE_RETURN_IF_ERROR(vtable->verify(state->module, op, emitter));
   }
+  // Most raises have a lexical destination. An unprotected site can still
+  // be inside an unreachable handler. Only those sites need the scope proof.
+  const loom_verify_region_scope_t* scope = &state->region_scope;
+  if ((!scope->has_raise_target || !scope->allows_raise) &&
+      (loom_scf_throw_isa(op) ||
+       (state->module->may_have_throws &&
+        iree_any_bit_set(op->traits, LOOM_TRAIT_CALLABLE_BOUNDARY) &&
+        loom_callable_effects_may_raise(state->module, op))) &&
+      state->result->error_count == initial_error_count) {
+    if (!scope->allows_raise) {
+      const loom_diagnostic_param_t params[] = {
+          loom_param_string(loom_op_vtable_name(vtable)),
+          loom_param_string(
+              IREE_SV("cannot call a throws boundary in this region")),
+      };
+      loom_verify_emit_structured(state, op, LOOM_ERR_STRUCTURE_072, params,
+                                  IREE_ARRAYSIZE(params));
+    } else {
+      const loom_func_like_t owner =
+          loom_func_like_const_cast(state->module, scope->callable);
+      IREE_RETURN_IF_ERROR(loom_verify_require_error_flow(
+          state, loom_func_like_callee(owner).symbol_id));
+    }
+  }
   if (vtable->func_like && state->result->error_count == initial_error_count) {
     const loom_func_like_t function = {.op = (loom_op_t*)op,
                                        .vtable = vtable->func_like};
     IREE_RETURN_IF_ERROR(loom_verify_argument_access_record(state, function));
-    if (loom_func_like_body(function) &&
-        loom_func_like_nothrow_promise(state->module, function)) {
-      IREE_RETURN_IF_ERROR(loom_verify_require_error_flow(
-          state, loom_func_like_callee(function).symbol_id));
-    }
   }
   return iree_ok_status();
 }
 
-// Structural verification establishes complete regions and callee identities
-// before any promise is checked. Include only visible dependencies of the
-// selected definitions, even when verifying a single edited function.
+// Solve the selected scopes after structural verification. Caller obligations
+// follow the declared contract even if a visible body never raises.
 static iree_status_t loom_verify_callable_contracts(
     loom_verify_state_t* state) {
   IREE_RETURN_IF_ERROR(loom_verify_argument_access_check(state));
@@ -827,11 +856,11 @@ static iree_status_t loom_verify_callable_contracts(
     if (!site) {
       continue;
     }
-    const loom_op_t* promise_op = loom_func_like_nothrow_promise(
-        state->module,
-        loom_func_like_cast(state->module,
-                            state->module->symbols.entries[root].defining_op));
-    if (!promise_op) {
+    const loom_func_like_t function = loom_func_like_cast(
+        state->module, state->module->symbols.entries[root].defining_op);
+    const loom_func_like_t boundary =
+        loom_func_like_raise_boundary(state->module, function);
+    if (loom_func_like_declares_throws(boundary)) {
       continue;
     }
     const loom_diagnostic_param_t params[] = {
@@ -840,16 +869,16 @@ static iree_status_t loom_verify_callable_contracts(
         loom_param_string(
             loom_verify_symbol_name(state, (loom_symbol_ref_t){0, root})),
     };
-    const loom_diagnostic_related_op_t promise = {
-        .label = IREE_SV("nothrow promise"),
-        .op = promise_op,
+    const loom_diagnostic_related_op_t related = {
+        .label = IREE_SV("enclosing callable contract"),
+        .op = boundary.op,
     };
     const loom_diagnostic_emission_t emission = {
         .op = site,
         .error = LOOM_ERR_STRUCTURE_073,
         .params = params,
         .param_count = IREE_ARRAYSIZE(params),
-        .related_ops = &promise,
+        .related_ops = &related,
         .related_op_count = 1,
     };
     loom_verify_emit_diagnostic(state, &emission);

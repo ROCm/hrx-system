@@ -32,11 +32,11 @@ func.def @literals() -> (error, error, error) {
 
 // RUN: format bytecode
 
-func.decl import("request") @check(%request: i64)
+func.decl import("request") throws @check(%request: i64)
 
-func.decl import("request") nothrow @finish(%request: i64)
+func.decl import("request") @finish(%request: i64)
 
-func.def nothrow @check_request(%request: i64) -> (error) {
+func.def @check_request(%request: i64) -> (error) {
   %problem = scf.try -> (error) {
     func.call @check(%request) : (i64)
     %none = error.none : error
@@ -49,7 +49,7 @@ func.def nothrow @check_request(%request: i64) -> (error) {
   func.return %problem : error
 }
 
-func.def @rethrow(%request: i64) {
+func.def throws @rethrow(%request: i64) {
   scf.try {
     scf.try {
       func.call @check(%request) : (i64)
@@ -62,7 +62,7 @@ func.def @rethrow(%request: i64) {
   func.return
 }
 
-func.def @early(%problem: error, %number: i32) -> (i32) {
+func.def throws @early(%problem: error, %number: i32) -> (i32) {
   %result = scf.try -> (i32) {
     scf.throw %problem : error
   } catch(%cause: error) {

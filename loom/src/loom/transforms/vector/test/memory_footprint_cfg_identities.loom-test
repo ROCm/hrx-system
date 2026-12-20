@@ -1190,7 +1190,7 @@ func.def @compacted_join_reaches_changing_loop(%storage: buffer, %left: index, %
 
 // Blocks containing only calls still carry a guard to a nested access.
 // Only the true edge proves the bound, even after identical call prefixes.
-func.decl import("input") nothrow @enabled() -> (i1)
+func.decl import("input") @enabled() -> (i1)
 
 func.def @nested_access_after_calls(%storage: buffer, %position_raw: index, %length_raw: index) {
   %base = index.constant 0 : offset

@@ -146,9 +146,8 @@ template_decl = Op(
     group=template_ops,
     doc=(
         "Abstract compile-time callable-family declaration. The declaration "
-        "owns the stable signature and coarse applicability contract. A "
-        "nothrow promise applies to every implementation, so callers can "
-        "rely on it before specialization."
+        "owns the stable signature and coarse applicability contract. "
+        "Only a family declared throws permits raises to escape its implementations."
     ),
     traits=[SYMBOL_DEFINE],
     operands=[Operand("args", ANY, variadic=True)],

@@ -216,7 +216,7 @@ func.def @identity(%x: i32) -> (i32) {
   EXPECT_NE(text.find("func.def @identity"), std::string::npos);
 }
 
-TEST_F(LinkerTest, CommandPreparationFollowsLinkedCallEffects) {
+TEST_F(LinkerTest, CommandPreparationCanRelyOnAnOrdinaryDeclaration) {
   loom_module_t* caller = Parse(IREE_SV(R"(
 func.decl pure @leaf(%offset: index) -> (index)
 
@@ -237,21 +237,22 @@ func.def public pure @leaf(%offset: index) -> (index) {
   func.return %offset : index
 }
 )"));
+  Verify(caller);
   Verify(Link({caller, provider}));
   Verify(Link({provider, caller}));
 
   loom_module_t* raising = Parse(IREE_SV(R"(
-func.def public pure @leaf(%offset: index) -> (index) {
+func.def public pure throws @leaf(%offset: index) -> (index) {
   %cause = error.constant<out_of_range> "invalid offset" : error
   scf.throw %cause : error
 }
 )"));
   Verify(raising);
-  loom_verify_result_t result = {};
-  loom_verify_options_t options = {};
-  IREE_ASSERT_OK(
-      loom_verify_module(Link({caller, raising}), &options, &result));
-  EXPECT_GT(result.error_count, 0u);
+  loom_module_t* linked = nullptr;
+  IREE_ASSERT_OK(LinkStatus({caller, raising}, &linked));
+  EXPECT_EQ(linked, nullptr);
+  IREE_ASSERT_OK(LinkStatus({raising, caller}, &linked));
+  EXPECT_EQ(linked, nullptr);
 }
 
 TEST_F(LinkerTest, FileLocalEncodingAliasesDoNotConstrainImports) {

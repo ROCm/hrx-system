@@ -2,6 +2,16 @@
 
 test.target<low_core> @test_target
 
+// ERROR@+1: LOWERING/076 {op_name="func.def", phase_name="source-to-low"}
+func.def public throws target(@test_target) @unexpanded_abi() {
+  func.return
+}
+
+// ====
+// RUN: pass source-to-low
+
+test.target<low_core> @test_target
+
 func.def target(@test_target) @rejects_reduce_axes_without_target_legalization(%v: vector<4xi32>, %init: i32) -> (i32) {
   // ERROR@+1: TARGET/001 {op_name="vector.reduce.axes"}
   %r = vector.reduce.axes<addi> %v, %init axes [0] : vector<4xi32>, i32

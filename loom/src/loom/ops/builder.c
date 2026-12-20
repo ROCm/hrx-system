@@ -815,6 +815,10 @@ void loom_module_link_symbol_defining_op(loom_module_t* module, loom_op_t* op,
   }
   loom_attribute_t* attrs = loom_op_attrs(op);
   loom_symbol_ref_t ref = loom_attr_as_symbol(attrs[symbol_attr_index]);
+  if (loom_func_like_declares_throws(
+          (loom_func_like_t){.op = op, .vtable = vtable->func_like})) {
+    module->may_have_throws = true;
+  }
   if (loom_symbol_ref_is_valid(ref) && ref.module_id == 0 &&
       ref.symbol_id < module->symbols.count) {
     loom_symbol_t* symbol = &module->symbols.entries[ref.symbol_id];

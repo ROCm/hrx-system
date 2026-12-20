@@ -1346,7 +1346,7 @@ typedef struct loom_func_like_vtable_t {
   // LOOM_ATTR_INDEX_NONE if absent.
   uint8_t effect_contract_attr_index;
 
-  // Optional nothrow promise. LOOM_ATTR_INDEX_NONE for other callables.
+  // Optional throws modifier. LOOM_ATTR_INDEX_NONE for other callables.
   uint8_t raise_contract_attr_index;
 
   // Index of optional boundary flags in [arguments | results] order, or
@@ -2963,6 +2963,10 @@ typedef struct loom_module_t {
   // Set on construction of ordered sibling regions. Erasure may leave this
   // set. An unset bit lets scope analyses skip the module.
   bool may_have_ordered_regions;
+
+  // A callable has declared throws. Removing the contract may leave this set.
+  // Ordinary programs need no implicit call-edge checks or ABI expansion.
+  bool may_have_throws;
 } loom_module_t;
 
 // Returns true when the module contains any live poison materializer.

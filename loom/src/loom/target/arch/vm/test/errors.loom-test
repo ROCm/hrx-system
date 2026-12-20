@@ -51,7 +51,7 @@ func.def noinline @record(%primary: error, %secondary: error) -> (error) {
 
 // The visible callee cannot raise. Neither the catch nor the inspection
 // should introduce VM instructions or local storage.
-func.def public nothrow target(@vm) @inspect(%first: error, %second: error) -> (i32) {
+func.def public target(@vm) @inspect(%first: error, %second: error) -> (i32) {
   %cause = scf.try -> (error) {
     %result = func.call @record(%first, %second) : (error, error) -> (error)
     scf.yield %result : error
@@ -105,7 +105,7 @@ vm.module core(0.0) {
 
 vm.target<core> @vm
 
-func.def public target(@vm) @reject(%reason: error) {
+func.def public throws target(@vm) @reject(%reason: error) {
   // ERROR@+1: LOWERING/076 {op_name="scf.throw", phase_name="lower-error-codes"}
   scf.throw %reason : error
 }

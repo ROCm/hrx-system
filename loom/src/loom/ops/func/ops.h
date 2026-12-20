@@ -426,9 +426,9 @@ typedef enum loom_func_retain_e {
   LOOM_FUNC_RETAIN_COUNT_ = 2,
 } loom_func_retain_t;
 
-// Without a promise, an opaque callee may raise independently of its payload effects.
+// Omission forbids escaping raises. Local handling, ordinary error values, suspension, and terminal failures are independent.
 typedef enum loom_func_raise_contract_e {
-  LOOM_FUNC_RAISE_CONTRACT_NOTHROW = 1,
+  LOOM_FUNC_RAISE_CONTRACT_THROWS = 1,
   LOOM_FUNC_RAISE_CONTRACT_COUNT_ = 2,
 } loom_func_raise_contract_t;
 
@@ -473,7 +473,7 @@ enum loom_func_def_build_flag_bits_e {
   LOOM_FUNC_DEF_BUILD_FLAG_HAS_SIGNATURE_FLAGS = 1u << 12,
   LOOM_FUNC_DEF_BUILD_FLAG_HAS_REQUIRES = 1u << 13,
   LOOM_FUNC_DEF_BUILD_FLAG_HAS_PREDICATES = 1u << 14,
-  LOOM_FUNC_DEF_BUILD_FLAG_NOTHROW = 1u << 15,
+  LOOM_FUNC_DEF_BUILD_FLAG_THROWS = 1u << 15,
 };
 typedef uint32_t loom_func_def_build_flags_t;
 iree_status_t loom_func_def_build(
@@ -550,7 +550,7 @@ enum loom_func_decl_build_flag_bits_e {
   LOOM_FUNC_DECL_BUILD_FLAG_HAS_SIGNATURE_FLAGS = 1u << 13,
   LOOM_FUNC_DECL_BUILD_FLAG_HAS_REQUIRES = 1u << 14,
   LOOM_FUNC_DECL_BUILD_FLAG_HAS_PREDICATES = 1u << 15,
-  LOOM_FUNC_DECL_BUILD_FLAG_NOTHROW = 1u << 16,
+  LOOM_FUNC_DECL_BUILD_FLAG_THROWS = 1u << 16,
 };
 typedef uint32_t loom_func_decl_build_flags_t;
 iree_status_t loom_func_decl_build(

@@ -7,7 +7,7 @@
 
 amdgpu.target<gfx1151> @gfx1151
 
-template.decl nothrow @test.items_per_workgroup() -> (index)
+template.decl @test.items_per_workgroup() -> (index)
 
 template.def<@test.items_per_workgroup> target(@gfx1151) requires [#target.subgroup.size<32>] priority(20) @gfx1151_wave32_items_per_workgroup() -> (index) {
   %c2 = index.constant 2 : index

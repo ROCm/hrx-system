@@ -317,8 +317,7 @@ TEST_F(CallableEffectsTest, ReadonlyPropagationRetainsReadEffects) {
   EXPECT_EQ(loom_func_call_effect_contract(call_op),
             LOOM_CALLABLE_EFFECT_CONTRACT_READONLY);
   EXPECT_EQ(loom_func_call_effective_traits(module_, call_op),
-            LOOM_TRAIT_CALLABLE_BOUNDARY | LOOM_TRAIT_READS_MEMORY |
-                LOOM_TRAIT_OBSERVABLE_EFFECT);
+            LOOM_TRAIT_CALLABLE_BOUNDARY | LOOM_TRAIT_READS_MEMORY);
   EXPECT_TRUE(loom_region_has_read_effects(loom_func_like_body(caller)));
   EXPECT_FALSE(loom_region_has_write_effects(loom_func_like_body(caller)));
   EXPECT_TRUE(loom_callable_effects_may_access_memory(caller));
@@ -330,9 +329,15 @@ TEST_F(CallableEffectsTest, RetargetingRefreshesRaiseEffects) {
   loom_func_like_t visible = {};
   BuildDefinition(IREE_SV("visible"), &visible);
   AppendReturn(visible);
-  loom_func_like_t opaque = {};
-  BuildDeclaration(IREE_SV("opaque"), LOOM_CALLABLE_EFFECT_CONTRACT_PURE,
-                   &opaque);
+  loom_func_like_t raising = {};
+  BuildDeclaration(IREE_SV("raising"), LOOM_CALLABLE_EFFECT_CONTRACT_PURE,
+                   &raising);
+  EXPECT_FALSE(module_->may_have_throws);
+  IREE_ASSERT_OK(loom_op_set_attr(
+      module_, raising.op, raising.vtable->raise_contract_attr_index,
+      loom_attr_enum(LOOM_FUNC_RAISE_CONTRACT_THROWS)));
+  EXPECT_TRUE(module_->may_have_throws);
+  EXPECT_TRUE(loom_func_like_declares_throws(raising));
   loom_func_like_t caller = {};
   BuildDefinition(IREE_SV("caller"), &caller);
   loom_op_t* op = nullptr;
@@ -344,7 +349,7 @@ TEST_F(CallableEffectsTest, RetargetingRefreshesRaiseEffects) {
                                      LOOM_CALLABLE_EFFECT_CONTRACT_PURE);
   const loom_region_t* body = loom_func_like_body(caller);
   EXPECT_FALSE(loom_region_has_observable_effects(body));
-  loom_call_like_set_callee(module_, call, loom_func_like_callee(opaque));
+  loom_call_like_set_callee(module_, call, loom_func_like_callee(raising));
   EXPECT_TRUE(loom_region_has_observable_effects(body));
   EXPECT_FALSE(loom_region_has_write_effects(body));
   loom_call_like_set_callee(module_, call, loom_func_like_callee(visible));

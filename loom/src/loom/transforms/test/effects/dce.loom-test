@@ -21,44 +21,44 @@ func.def @dead_pure_call_dies(%value: i32) {
 
 // ====
 
-// A payload contract on an unresolved application cannot rule out a raise.
+// A pure application of a throws family may still raise.
 // RUN: pass canonicalize,dce
-template.decl @test.effect(%value: i32) -> (i32)
+template.decl throws @test.effect(%value: i32) -> (i32)
 
-func.def @unselected_pure_apply_stays(%value: i32) {
+func.def throws @unselected_pure_apply_stays(%value: i32) {
   %dead = template.apply<@test.effect>(%value) pure : (i32) -> (i32)
   func.return
 }
 
 // ----
-template.decl @test.effect(%value: i32) -> (i32)
+template.decl throws @test.effect(%value: i32) -> (i32)
 
-func.def @unselected_pure_apply_stays(%value: i32) {
+func.def throws @unselected_pure_apply_stays(%value: i32) {
   %dead = template.apply<@test.effect>(%value) pure : (i32) -> (i32)
   func.return
 }
 
 // ====
 
-// Both sites inherit a readonly payload contract. Only the exact declaration
-// promises that its read cannot raise.
+// Both sites inherit a readonly payload contract. Only the template family
+// declares throws and keeps its otherwise dead read observable.
 // RUN: pass canonicalize,dce
-func.decl readonly nothrow @read_first(%input: buffer) -> (i32)
+func.decl readonly @read_first(%input: buffer) -> (i32)
 
-template.decl readonly @test.read_first(%input: buffer) -> (i32)
+template.decl readonly throws @test.read_first(%input: buffer) -> (i32)
 
-func.def @readonly_applications(%input: buffer) {
+func.def throws @readonly_applications(%input: buffer) {
   %call = func.call @read_first(%input) : (buffer) -> (i32)
   %apply = template.apply<@test.read_first>(%input) : (buffer) -> (i32)
   func.return
 }
 
 // ----
-func.decl readonly nothrow @read_first(%input: buffer) -> (i32)
+func.decl readonly @read_first(%input: buffer) -> (i32)
 
-template.decl readonly @test.read_first(%input: buffer) -> (i32)
+template.decl readonly throws @test.read_first(%input: buffer) -> (i32)
 
-func.def @readonly_applications(%input: buffer) {
+func.def throws @readonly_applications(%input: buffer) {
   %apply = template.apply<@test.read_first>(%input) readonly : (buffer) -> (i32)
   func.return
 }

@@ -60,7 +60,7 @@ pipeline.def<kernel> @strand_is_not_a_kernel_exit_boundary() run(%done: i1) {
 
 // ====
 
-func.decl pure nothrow @pure_launch_extent(%value: index) -> (index)
+func.decl pure @pure_launch_extent(%value: index) -> (index)
 
 kernel.def @pure_launch_configuration_call(%count: index) {
   %c1 = index.constant 1 : index
@@ -74,7 +74,7 @@ kernel.def @pure_launch_configuration_call(%count: index) {
 
 // RUN: format bytecode
 
-// The proof can come from a forward declaration through a visible helper.
+// A forward call can use the ordinary contract of a separately compiled helper.
 kernel.def @forward_launch_configuration(%count: index) {
   %c1 = index.constant 1 : index
   %groups = func.call pure @extent(%count) : (index) -> (index)
@@ -88,17 +88,17 @@ func.def pure @extent(%count: index) -> (index) {
   func.return %groups : index
 }
 
-func.decl pure nothrow @compute(%count: index) -> (index)
+func.decl pure @compute(%count: index) -> (index)
 
 // ====
 
 // RUN: verify
 
-func.decl pure @raising_extent() -> (index)
+func.decl pure throws @raising_extent() -> (index)
 
 kernel.def @raising_launch_configuration() {
   %c1 = index.constant 1 : index
-  // ERROR@+1: STRUCTURE/058 {op_name="func.call", effect_kind="independently observable effects"}
+  // ERROR@+1: STRUCTURE/072 "func.call cannot call a throws boundary in this region"
   %workgroups = func.call pure @raising_extent() : () -> (index)
   kernel.launch.config workgroups(%workgroups, %c1, %c1) workgroup_size(%c1, %c1, %c1) : index
 } launch() {
@@ -191,7 +191,7 @@ kernel.def @helper_backed_workgroup_count(%counts: buffer) {
 
 // Nested helpers preserve the exact reference arguments selected by the
 // returned buffer. The unused hidden argument must not taint the read origin.
-func.decl pure nothrow @helper_hidden_storage() -> (buffer)
+func.decl pure @helper_hidden_storage() -> (buffer)
 
 func.def inline @select_workload_storage(%choose_left: i1, %left: buffer, %right: buffer, %unused: buffer) -> (buffer) {
   %selected = scf.select %choose_left, %left, %right : buffer
@@ -219,7 +219,7 @@ kernel.def @nested_helper_backed_workgroup_count(%choose_left: i1, %left: buffer
 
 // A helper result that can select hidden storage does not inherit the visible
 // workload argument's origin.
-func.decl pure nothrow @helper_hidden_storage() -> (buffer)
+func.decl pure @helper_hidden_storage() -> (buffer)
 
 func.def inline @load_maybe_hidden_workgroup_count(%choose_workload: i1, %workload: buffer, %hidden: buffer) -> (i32) {
   %selected = scf.select %choose_workload, %workload, %hidden : buffer
@@ -242,7 +242,7 @@ kernel.def @mixed_origin_helper_workgroup_count(%choose_workload: i1, %workload:
 // ====
 
 // A nested helper cannot erase a hidden source from a returned reference.
-func.decl pure nothrow @nested_helper_hidden_storage() -> (buffer)
+func.decl pure @nested_helper_hidden_storage() -> (buffer)
 
 func.def inline @select_maybe_hidden_storage(%choose_workload: i1, %workload: buffer) -> (buffer) {
   %hidden = func.call pure @nested_helper_hidden_storage() : () -> (buffer)
@@ -360,7 +360,7 @@ kernel.def @structured_workgroup_count(%choose: i1, %counts: buffer) {
 
 // ====
 
-func.decl readonly nothrow @opaque_launch_read(%counts: buffer) -> (i32)
+func.decl readonly @opaque_launch_read(%counts: buffer) -> (i32)
 
 kernel.def @opaque_read_launch_configuration(%counts: buffer) {
   // ERROR@+1: STRUCTURE/059 {op_name="func.call"}
@@ -374,7 +374,7 @@ kernel.def @opaque_read_launch_configuration(%counts: buffer) {
 
 // ====
 
-func.decl pure nothrow @hidden_launch_storage() -> (buffer)
+func.decl pure @hidden_launch_storage() -> (buffer)
 
 kernel.def @hidden_storage_launch_configuration() {
   %storage = func.call pure @hidden_launch_storage() : () -> (buffer)

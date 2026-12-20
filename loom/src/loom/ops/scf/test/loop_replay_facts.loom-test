@@ -195,7 +195,7 @@ func.def @nested_narrowing_withdrawal(%raw: i32, %count: index) {
 
 // The body never feeds the next header. A zero-trip for returns the
 // initial value. A false while condition returns the computed payload.
-func.def @complete_without_feedback(%count: index, %keep_going: i1) -> (i32, i32, i32) {
+func.def throws @complete_without_feedback(%count: index, %keep_going: i1) -> (i32, i32, i32) {
   %begin = index.constant 0 : index
   %step = index.constant 1 : index
   %c2 = scalar.constant 2 : i32
@@ -222,7 +222,7 @@ func.def @complete_without_feedback(%count: index, %keep_going: i1) -> (i32, i32
 }
 
 // ----
-func.def @complete_without_feedback(%count: index, %keep_going: i1) -> (i32, i32, i32) {
+func.def throws @complete_without_feedback(%count: index, %keep_going: i1) -> (i32, i32, i32) {
   %begin = index.constant 0 : index
   %step = index.constant 1 : index
   %c2 = scalar.constant 2 : i32

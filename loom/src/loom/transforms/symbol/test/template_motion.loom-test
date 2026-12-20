@@ -64,9 +64,9 @@ func.def @exact_contexts(%condition: i1, %value: i32) -> (i32, i32) {
 // Both callee and callsite inline policy require source-context preservation.
 // Runtime calls remain eligible for ordinary CSE (covered by effects/cse).
 // RUN: pass canonicalize,cse
-func.decl pure nothrow inline @declared_inline(%value: i32) -> (i32)
+func.decl pure inline @declared_inline(%value: i32) -> (i32)
 
-func.decl pure nothrow @ordinary(%value: i32) -> (i32)
+func.decl pure @ordinary(%value: i32) -> (i32)
 
 func.def @inline_contexts(%condition: i1, %value: i32) -> (i32, i32, i32) {
   %outer = func.call pure @declared_inline(%value) : (i32) -> (i32)
@@ -129,7 +129,7 @@ func.def @nested_context(%inner: i1, %outer: i1, %value: i32) {
 
 // Pending inline expansion blocks sinking but not erasure of unused pure work.
 // RUN: pass branch-sink,canonicalize,dce
-func.decl pure nothrow inline @declared_inline(%value: i32) -> (i32)
+func.decl pure inline @declared_inline(%value: i32) -> (i32)
 
 func.def @inline_motion(%condition: i1, %value: i32) {
   %unused = func.call pure @declared_inline(%value) : (i32) -> (i32)
@@ -142,7 +142,7 @@ func.def @inline_motion(%condition: i1, %value: i32) {
 }
 
 // ----
-func.decl pure nothrow inline @declared_inline(%value: i32) -> (i32)
+func.decl pure inline @declared_inline(%value: i32) -> (i32)
 
 func.def @inline_motion(%condition: i1, %value: i32) {
   %used = func.call pure @declared_inline(%value) : (i32) -> (i32)

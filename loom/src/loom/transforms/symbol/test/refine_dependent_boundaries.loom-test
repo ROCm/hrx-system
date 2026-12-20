@@ -125,7 +125,7 @@ func.def public @entry(%choose: i1, %data: buffer) {
 
 // Pruning the ignored result moves the width to slot 0. The handler
 // knows its own width exactly, but cannot change the shared view type.
-func.decl import("requests") @validate(%request: i32)
+func.decl import("requests") throws @validate(%request: i32)
 
 func.def noinline @row(%request: i32, %storage: buffer) -> (i32, %n: index, view<[%n]xi32>) {
   scf.try {
@@ -155,7 +155,7 @@ func.def public @first(%request: i32, %storage: buffer) -> (i32, i1) {
 }
 
 // ----
-func.decl import("requests") @validate(%request: i32)
+func.decl import("requests") throws @validate(%request: i32)
 
 func.def noinline @row(%request: i32, %storage: buffer) -> (%n: index, view<[%n]xi32>) {
   scf.try {
@@ -189,7 +189,7 @@ func.def public @first(%request: i32, %storage: buffer) -> (i32, i1) {
 
 // An agreeing pair of exits specializes the private result and its callers.
 // The recovered view and the ordinary view still have distinct buffers.
-func.decl import("requests") @validate()
+func.decl import("requests") throws @validate()
 
 func.def noinline @row(%fallback: buffer, %storage: buffer) -> (%n: index, view<[%n]xi32>) {
   %base = index.constant 0 : offset
@@ -212,7 +212,7 @@ func.def public @first(%fallback: buffer, %storage: buffer) -> (i32) {
 }
 
 // ----
-func.decl import("requests") @validate()
+func.decl import("requests") throws @validate()
 
 func.def noinline @row(%fallback: buffer, %storage: buffer) -> (view<5xi32>) {
   %base = index.constant 0 : offset

@@ -100,7 +100,7 @@ Modifiers sit on the definition or declaration whose behavior they constrain:
 | `public` | The symbol is visible outside the module. Absence means private. |
 | `pure` | The function is deterministic and has no memory effects. |
 | `readonly` | The function may read memory deterministically but cannot write, order memory, allocate unique identities, converge, or have other observable payload effects. |
-| `nothrow` | No deliberate raise can escape the function. It can return an error value, handle a raise, suspend, or fail terminally. |
+| `throws` | A deliberate raise can escape to the caller. Without it, the function must handle any such raise locally. |
 | `host` / `device` | The calling convention and intended execution domain. |
 | `inline` | The current IR stage must remove the callable boundary. |
 | `noinline` | The current IR stage preserves the callable boundary. |
@@ -154,14 +154,18 @@ cannot move it across an interfering write. An omitted effect modifier is
 conservative until canonicalization or another whole-module analysis proves a
 stronger contract.
 
-`nothrow` is independent of `pure` and `readonly`. An opaque callee with no
-`nothrow` promise can raise even when its result is unused. A declaration and
-the definition that satisfies it must agree on the promise. On a
-[`template.decl`](../reference/dialects/template/ops/decl.md), the promise
-applies to every implementation of the family. Verification reports
-`STRUCTURE/073` at a call or throw that can break the promise, with a note
-at the declaration or definition. Inference leaves authored signatures
-unchanged.
+`throws` is independent of `pure` and `readonly`. A raise is observable
+even when every result of a pure call is unused. A declaration and its
+definition must agree on `throws`. On a
+[`template.decl`](../reference/dialects/template/ops/decl.md), the contract
+applies to every implementation of the family.
+
+The call takes its raise behavior from the callee. To let a raise escape
+through a chain of calls, put `throws` on each forwarding function, including
+private helpers. The function that catches and handles it needs no modifier.
+Verification reports `STRUCTURE/073` at an unhandled call or throw, with a
+note at the enclosing function or template declaration. Returning an ordinary
+`error`, suspending, and failing terminally are independent of this contract.
 
 ## Invoke an authored Low fragment
 
@@ -499,7 +503,7 @@ and let its caller decide how to handle it. Here a row check adds to any
 earlier failure and returns both the code and the combined error.
 
 ```loom
-func.def public nothrow @check_rows(%rows: i32, %prior: error) -> (i32, error) {
+func.def public @check_rows(%rows: i32, %prior: error) -> (i32, error) {
   %zero = scalar.constant 0 : i32
   %valid = scalar.cmpi sgt, %rows, %zero : i32
   %current = scf.if %valid -> (error) {
@@ -539,11 +543,11 @@ catch, a finally, or both. The following source can be verified and saved as
 `.loombc`. It needs a live handler, which current executable targets reject.
 
 ```loom
-func.decl import("request") @prepare(%id: i64)
+func.decl import("request") throws @prepare(%id: i64)
 
-func.decl import("trace") nothrow @end_prepare(%id: i64)
+func.decl import("trace") @end_prepare(%id: i64)
 
-func.def nothrow @handle(%id: i64) -> (error) {
+func.def public @handle(%id: i64) -> (error) {
   %problem = scf.try -> (error) {
     func.call @prepare(%id) : (i64)
     %ok = error.none : error
@@ -559,7 +563,7 @@ func.def nothrow @handle(%id: i64) -> (error) {
 
 Normal completion of the body or catch yields the same result types. A
 deliberate raise enters the catch with one nonempty `error`. To propagate it
-to the caller, remove `nothrow` from `@handle` and replace the catch's yield
+to the caller, add `throws` to `@handle` and replace the catch's yield
 with [`scf.throw %cause : error`](../reference/dialects/scf/ops/throw.md).
 
 The finally clause takes no arguments and cannot return from the function.
@@ -572,7 +576,8 @@ result is no longer available for release in finally.
 `loom-opt --pass=simplify-errors` removes unreachable or forwarding catches
 and sequences cleanup after a body when no raise or early return can bypass
 it. Code-only lowering includes this simplification and reports `LOWERING/076`
-at any remaining scope or throw.
+at any remaining scope or throw. Source-to-Low also rejects a selected
+`throws` boundary, even when the implementation always succeeds.
 
 ## Counted loops carry state explicitly
 

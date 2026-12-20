@@ -87,7 +87,7 @@ func.def noinline target(@test_target) @choose(%reject: i1) -> (i32) {
   func.return %usual : i32
 }
 
-func.def public target(@test_target) @is_replacement(%reject: i1) -> (i1) {
+func.def public throws target(@test_target) @is_replacement(%reject: i1) -> (i1) {
   %result = func.call @choose(%reject) : (i1) -> (i32)
   %expected = scalar.constant 17 : i32
   %same = scalar.cmpi eq, %result, %expected : i32
@@ -115,7 +115,7 @@ func.def noinline target(@test_target) @choose(%reject: i1) -> (i32) {
   func.return %usual : i32
 }
 
-func.def public target(@test_target) @is_replacement(%reject: i1) -> (i1) {
+func.def public throws target(@test_target) @is_replacement(%reject: i1) -> (i1) {
   %result = func.call @choose(%reject) : (i1) -> (i32)
   %expected = scalar.constant 17 : i32
   %same = scalar.cmpi eq, %result, %expected : i32

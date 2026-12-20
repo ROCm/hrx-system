@@ -163,7 +163,7 @@ func.def public @choose(%reject: i1, %request: index) -> (index, i32) {
 
 // Only the successful arm instantiates the length and view tuple. The
 // throwing arm must survive refinement without acquiring result operands.
-func.def noinline @lookup(%valid: i1, %data: buffer) -> (%length: index, view<[%length]xi32>) {
+func.def throws noinline @lookup(%valid: i1, %data: buffer) -> (%length: index, view<[%length]xi32>) {
   %size, %item = scf.if %valid -> (index, view<[%size]xi32>) {
     %count = index.constant 4 : index
     %base = index.constant 0 : offset
@@ -176,14 +176,14 @@ func.def noinline @lookup(%valid: i1, %data: buffer) -> (%length: index, view<[%
   func.return %size, %item : index, view<[%size]xi32>
 }
 
-func.def public @first(%valid: i1, %data: buffer) -> (i32) {
+func.def public throws @first(%valid: i1, %data: buffer) -> (i32) {
   %size, %item = func.call @lookup(%valid, %data) : (i1, buffer) -> (index, view<[%size]xi32>)
   %value = view.load %item[0] : view<[%size]xi32> -> i32
   func.return %value : i32
 }
 
 // ----
-func.def noinline @lookup(%valid: i1, %data: buffer) -> (view<4xi32>) {
+func.def throws noinline @lookup(%valid: i1, %data: buffer) -> (view<4xi32>) {
   %size, %item = scf.if %valid -> (index, view<4xi32>) {
     %count = index.constant 4 : index
     %base = index.constant 0 : offset
@@ -196,7 +196,7 @@ func.def noinline @lookup(%valid: i1, %data: buffer) -> (view<4xi32>) {
   func.return %item : view<4xi32>
 }
 
-func.def public @first(%valid: i1, %data: buffer) -> (i32) {
+func.def public throws @first(%valid: i1, %data: buffer) -> (i32) {
   %item = func.call @lookup(%valid, %data) : (i1, buffer) -> (view<4xi32>)
   %value = view.load %item[0] : view<4xi32> -> i32
   func.return %value : i32
@@ -206,7 +206,7 @@ func.def public @first(%valid: i1, %data: buffer) -> (i32) {
 
 // The continuation adds ten. A handler yield passes through that addition,
 // a return goes straight to the caller, and a rethrow supplies no number.
-func.decl import("requests") @validate(%request: i64)
+func.decl import("requests") throws @validate(%request: i64)
 
 func.decl import("requests") @finish(%request: i64)
 
@@ -242,7 +242,7 @@ func.def noinline @return_early(%request: i64) -> (i32) {
   func.return %answer : i32
 }
 
-func.def noinline @rethrow(%request: i64) -> (i32) {
+func.def throws noinline @rethrow(%request: i64) -> (i32) {
   %c2 = scalar.constant 2 : i32
   %c10 = scalar.constant 10 : i32
   %n = scf.try -> (i32) {
@@ -257,7 +257,7 @@ func.def noinline @rethrow(%request: i64) -> (i32) {
   func.return %answer : i32
 }
 
-func.def public @check(%request: i64) -> (i1, i1, i1, i1, i1) {
+func.def public throws @check(%request: i64) -> (i1, i1, i1, i1, i1) {
   %c1 = scalar.constant 1 : i32
   %c11 = scalar.constant 11 : i32
   %c12 = scalar.constant 12 : i32
@@ -277,7 +277,7 @@ func.def public @check(%request: i64) -> (i1, i1, i1, i1, i1) {
 }
 
 // ----
-func.decl import("requests") @validate(%request: i64)
+func.decl import("requests") throws @validate(%request: i64)
 
 func.decl import("requests") @finish(%request: i64)
 
@@ -312,7 +312,7 @@ func.def noinline @return_early(%request: i64) -> (i32) {
   func.return %answer : i32
 }
 
-func.def noinline @rethrow(%request: i64) {
+func.def throws noinline @rethrow(%request: i64) {
   %c2 = scalar.constant 2 : i32
   %n = scf.try -> (i32) {
     func.call @validate(%request) : (i64)
@@ -325,7 +325,7 @@ func.def noinline @rethrow(%request: i64) {
   func.return
 }
 
-func.def public @check(%request: i64) -> (i1, i1, i1, i1, i1) {
+func.def public throws @check(%request: i64) -> (i1, i1, i1, i1, i1) {
   %c1 = scalar.constant 1 : i32
   %c11 = scalar.constant 11 : i32
   %a = func.call @recover(%request) : (i64) -> (i32)

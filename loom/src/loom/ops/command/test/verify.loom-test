@@ -124,7 +124,7 @@ command.def @invalid_parameter_patterns(%layer: index) launch(%parameters: buffe
 
 // ====
 
-func.decl pure nothrow @pure_command_extent(%value: index) -> (index)
+func.decl pure @pure_command_extent(%value: index) -> (index)
 
 kernel.decl @command_effect_kernel(%element_count: index) launch(%scratch: buffer)
 
@@ -140,7 +140,7 @@ command.def @pure_preparation_and_explicit_commands(%element_count: index) launc
 
 // ====
 
-func.decl readonly nothrow @readonly_command_extent(%storage: buffer) -> (index)
+func.decl readonly @readonly_command_extent(%storage: buffer) -> (index)
 
 kernel.decl @command_effect_kernel(%element_count: index) launch(%scratch: buffer)
 

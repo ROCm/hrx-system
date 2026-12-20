@@ -130,8 +130,7 @@ TEST_F(FuncPrinterTest, Definition) {
   loom_op_t* op = NULL;
   IREE_ASSERT_OK(loom_func_def_build(
       &builder_,
-      LOOM_FUNC_DEF_BUILD_FLAG_HAS_VISIBILITY |
-          LOOM_FUNC_DEF_BUILD_FLAG_NOTHROW,
+      LOOM_FUNC_DEF_BUILD_FLAG_HAS_VISIBILITY | LOOM_FUNC_DEF_BUILD_FLAG_THROWS,
       1, /*linkage=*/0, 0, 0, 0, 0, 0, loom_symbol_ref_null(),
       /*source_signature=*/loom_attr_absent(), 0, loom_named_attr_slice_empty(),
       LOOM_STRING_ID_INVALID, loom_named_attr_slice_empty(), callee, arg_types,
@@ -139,7 +138,7 @@ TEST_F(FuncPrinterTest, Definition) {
       NULL, 0, loom_parameterized_attr_array_empty(), NULL, 0,
       LOOM_LOCATION_UNKNOWN, &op));
   EXPECT_EQ(PrintOp(op),
-            "func.def public nothrow @entry(%0: f32) -> (f32) {\n"
+            "func.def public throws @entry(%0: f32) -> (f32) {\n"
             "}\n");
 }
 
